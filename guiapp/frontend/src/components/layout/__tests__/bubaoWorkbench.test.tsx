@@ -3384,6 +3384,29 @@ describe('布宝工作台', () => {
         expect(reply).toContain('编程规范检查');
         expect(reply).toContain('跟「编程」对得上的任务现在一共有 2 个');
     });
+    it('模型读成另一类、收窄了同一类：宿主认出的那几件照旧算数', async () => {
+        // 用户问「开发任务」，模型读成「编程」并只挑了两件 —— 它挑的那两件
+        // 在宿主按字面认出的那几件里：两类讲的是同一件事。宿主认出的那几件
+        // 照旧算数，同一类里数字不许比模型不参与时更小。
+        listTasksMock.mockResolvedValue([
+            { id: 'd1', name: '开发一个贪吃蛇游戏', project_path: 'D:/tasks/d1', active_workflow: { status: 'completed' } },
+            { id: 'd2', name: '开发一个俄罗斯方块', project_path: 'D:/tasks/d2', active_workflow: { status: 'completed' } },
+            { id: 'd3', name: '开发文档整理', project_path: 'D:/tasks/d3', active_workflow: { status: 'completed' } },
+        ]);
+        bubaoAnalyzeBoardIntentMock.mockResolvedValue({
+            used: true,
+            facet: 'total',
+            topic: '编程',
+            negated: false,
+            matched: ['开发一个贪吃蛇游戏', '开发一个俄罗斯方块'],
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('有几个开发任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('开发文档整理'));
+        const reply = screen.getByTestId('bubao-reply').textContent || '';
+        expect(reply).toContain('跟「编程」对得上的任务现在一共有 3 个');
+    });
     it('任务清单读不到时说实话，不报一个假数', async () => {
         listTasksMock.mockRejectedValue(new Error('store not ready'));
         renderDesk();

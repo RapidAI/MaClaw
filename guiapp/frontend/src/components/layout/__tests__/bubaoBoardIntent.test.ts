@@ -142,7 +142,7 @@ describe('板面问句的模型判读', () => {
             { bucket: 'done', title: '北京天气' },
         ];
         expect(bubaoCensusTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
-        const rows = bubaoPickRows(bubaoCensusMatches(snake, '编程'), ['开发一个贪吃蛇游戏，c++'], true);
+        const rows = bubaoPickRows(bubaoCensusMatches(snake, '编程'), [], ['开发一个贪吃蛇游戏，c++'], true);
         const census = bubaoCensusCount(snake, '编程', rows);
         expect(census.total).toBe(1);
         expect(census.titles).toEqual(['开发一个贪吃蛇游戏，c++']);
@@ -157,7 +157,12 @@ describe('板面问句的模型判读', () => {
             { bucket: 'done', title: '北京天气' },
         ];
         expect(bubaoCensusTopic(snake, '编程', '开发', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
-        const rows = bubaoPickRows(bubaoCensusMatches(snake, '编程'), ['开发一个贪吃蛇游戏，c++'], true);
+        const rows = bubaoPickRows(
+            bubaoCensusMatches(snake, '编程'),
+            bubaoCensusMatches(snake, '开发'),
+            ['开发一个贪吃蛇游戏，c++'],
+            true,
+        );
         expect(bubaoCensusCount(snake, '编程', rows).total).toBe(1);
     });
 
@@ -174,7 +179,7 @@ describe('板面问句的模型判读', () => {
             { bucket: 'done', title: '编程二' },
             { bucket: 'done', title: '写周报' },
         ];
-        const rows = bubaoPickRows(bubaoCensusMatches(many, '编程'), ['编程一'], true);
+        const rows = bubaoPickRows(bubaoCensusMatches(many, '编程'), bubaoCensusMatches(many, '编程'), ['编程一'], true);
         expect(rows).toEqual(['编程一', '编程二']);
         expect(bubaoCensusCount(many, '编程', rows).total).toBe(2);
     });
@@ -189,22 +194,49 @@ describe('板面问句的模型判读', () => {
         ];
         const literal = bubaoCensusMatches(wide, '北京天气');
         expect(literal).toEqual(['北京天气', '北京地铁']);
-        const picked = bubaoPickRows(literal, ['北京天气'], true);
+        const picked = bubaoPickRows(literal, literal, ['北京天气'], true);
         expect(picked).toEqual(['北京天气', '北京地铁']);
         expect(bubaoCensusCount(wide, '北京天气', picked).total).toBe(2);
     });
 
+    it('模型读成另一类、且收窄了同一类：宿主认出的那几件照旧算数', () => {
+        // 用户问「开发任务」，模型读成「编程」并只挑了其中两件 —— 它挑的那
+        // 两件在宿主按字面认出的那几件里：两类讲的是同一件事，宿主认出的
+        // 那几件也属于这一类。同一类里，数字不许比模型不参与时更小。
+        const dev: CensusEntry[] = [
+            { bucket: 'done', title: '开发一个贪吃蛇游戏' },
+            { bucket: 'done', title: '开发一个俄罗斯方块' },
+            { bucket: 'done', title: '开发文档整理' },
+        ];
+        const hostLiteral = bubaoCensusMatches(dev, '开发');
+        expect(hostLiteral).toHaveLength(3);
+        expect(bubaoCensusTopic(dev, '编程', '开发', ['开发一个贪吃蛇游戏', '开发一个俄罗斯方块'])).toBe('编程');
+        const rows = bubaoPickRows(
+            bubaoCensusMatches(dev, '编程'),
+            hostLiteral,
+            ['开发一个贪吃蛇游戏', '开发一个俄罗斯方块'],
+            true,
+        );
+        expect(bubaoCensusCount(dev, '编程', rows).total).toBe(3);
+    });
+
+    it('行名带空格也不漏算', () => {
+        const padded: CensusEntry[] = [{ bucket: 'done', title: ' 写周报 ' }];
+        const rows = bubaoPickRows(bubaoCensusMatches(padded, '写周报'), [], [], true);
+        expect(bubaoCensusCount(padded, '写周报', rows).total).toBe(1);
+    });
+
     it('模型把范围放宽的时候，它挑的那几件不算数', () => {
-        expect(bubaoPickRows(['北京天气'], ['成都天气', '北京天气'], false)).toEqual(['北京天气']);
+        expect(bubaoPickRows(['北京天气'], [], ['成都天气', '北京天气'], false)).toEqual(['北京天气']);
     });
 
     it('模型没挑出几件：还是按话题的字面认', () => {
-        expect(bubaoPickRows(bubaoCensusMatches(weatherRows, '天气'), [], true)).toEqual(['成都天气', '北京天气']);
+        expect(bubaoPickRows(bubaoCensusMatches(weatherRows, '天气'), [], [], true)).toEqual(['成都天气', '北京天气']);
     });
 
     it('模型没读出话题时，它挑的那几件不算数', () => {
         // 模型没读出话题 = 那一类没赢：它挑的行不进答案（空话题不赢）。
-        expect(bubaoPickRows(['写周报'], ['北京天气'], false)).toEqual(['写周报']);
+        expect(bubaoPickRows(['写周报'], [], ['北京天气'], false)).toEqual(['写周报']);
     });
 
     it('模型读的话题跟宿主的不一样，但认到的是同一类：还是模型的判读作数', () => {

@@ -1911,7 +1911,11 @@ export function BubaoWorkbench({
             // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
             // 模型只许加，不许减（它漏看的那几件不能因此少算）。
             const literal = bubaoCensusMatches(entries, topic);
-            const rows = bubaoPickRows(literal, modelRows, !!modelTopic && topic === modelTopic);
+            // 宿主自己那一类（用户自己那句话里的词）：模型读出的那一类跟它
+            // 是同一类时，它认出的那几件也照旧算数（模型不能把同一类的事说
+            // 少了）。空话题没有「那一类」—— 空话题在计数那边认领得到全部行。
+            const hostLiteral = ask.topic ? bubaoCensusMatches(entries, ask.topic) : [];
+            const rows = bubaoPickRows(literal, hostLiteral, modelRows, !!modelTopic && topic === modelTopic);
             const census = bubaoCensusCount(entries, topic, rows);
             const reply = stewardCensusReply(census, merged.question, lang, topic, merged.negated);
             logBubaoWorkbench("census", {
@@ -1988,7 +1992,10 @@ export function BubaoWorkbench({
             // 行集：模型挑的那几件补进来，宿主按字面认到的那几件照旧算数 ——
             // 模型只许加，不许减（它漏看的那几件不能因此少算）。
             const literal = bubaoListMatches(records, topic).map((record) => record.name);
-            const rows = bubaoPickRows(literal, modelRows, !!modelTopic && topic === modelTopic);
+            // 宿主自己那一类：模型读出的那一类跟它是同一类时，它认出的那几件
+            // 也照旧算数（空话题没有「那一类」）。
+            const hostLiteral = hostTopic ? bubaoListMatches(records, hostTopic).map((record) => record.name) : [];
+            const rows = bubaoPickRows(literal, hostLiteral, modelRows, !!modelTopic && topic === modelTopic);
             const matches = bubaoListMatches(records, topic, rows);
             const reply = stewardTaskListReply(matches, topic, lang);
             logBubaoWorkbench("task-list", {

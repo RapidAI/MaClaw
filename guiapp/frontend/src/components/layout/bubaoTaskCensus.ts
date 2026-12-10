@@ -215,8 +215,14 @@ export function bubaoPickTopic(
  * 数哪几件：模型挑的那几件，还是宿主按字面认到的那几件？
  *
  * 模型只许**加**，不许减：它挑出来的那几件补进来，宿主按字面认到的那
- * 几件照旧算数 —— 数字不许比模型不参与时更小（模型漏看一件，板上明摆
- * 着的一件就不该少报；用户宁可多看一件自己认得的活，也不要布宝少报一件）。
+ * 几件照旧算数 —— **同一类里，数字不许比模型不参与时更小**（模型漏看一
+ * 件，板上明摆着的一件就不该少报；用户宁可多看一件自己认得的活，也不要
+ * 布宝少报一件）。
+ *
+ * 「同一类」是这么认的：模型挑的那几件跟宿主按字面认到的那几件有交集 ——
+ * 两类讲的是同一件事，宿主认出的那几件也属于这一类，模型不能把同一类的事
+ * 说少了。没有交集就是模型读成了另一件事（那时候话题取舍已经留了宿主那一
+ * 类，模型挑的不算数）。
  *
  * 模型把范围放宽的时候（话题取舍里留了宿主那一类），它挑的那几件不算
  * 数 —— 那几件不属于用户问的那一类。
@@ -226,6 +232,8 @@ export function bubaoPickTopic(
 export function bubaoPickRows(
     /** 按字面认到的那几件（获胜话题的那一类）。 */
     literal: readonly string[],
+    /** 宿主自己那一类按字面认到的那几件（用户自己那句话里的词）。 */
+    hostLiteral: readonly string[],
     /** 模型看着板面挑出来的那几件。 */
     modelRows: readonly string[],
     /** 模型读出的那一类赢了话题取舍。 */
@@ -241,6 +249,14 @@ export function bubaoPickRows(
     };
     if (modelWon) {
         for (const name of modelRows || []) push(name);
+        // 两类是同一类：宿主按字面认到的那几件也属于这一类，照旧算数。
+        const host = new Set(
+            (hostLiteral || []).map((name) => (name || '').trim()).filter((name) => !!name),
+        );
+        const sameClass = (modelRows || []).some((name) => host.has((name || '').trim()));
+        if (sameClass) {
+            for (const name of hostLiteral || []) push(name);
+        }
     }
     for (const name of literal || []) push(name);
     return out;
@@ -310,8 +326,14 @@ export function bubaoCensusCount(
     /** 认领到的那几件（模型看着板面挑的）。给了就按它数，不再按话题的字面认。 */
     picked?: readonly string[],
 ): StewardTaskCensus {
+    // 行集里的名字按去空白的写法比：模型回抄的名字、宿主认出的名字都走
+    // 这一把尺子，行名逐字对得上（行名在源头已经收口过，这里再收一次是
+    // 为了不让一个空格把一行悄悄漏掉）。
+    const wantedRows = new Set(
+        (picked || []).map((name) => (name || '').trim()).filter((name) => !!name),
+    );
     const scoped = picked && picked.length
-        ? entries.filter((entry) => picked.includes(entry.title))
+        ? entries.filter((entry) => wantedRows.has(entry.title.trim()))
         : topic
             ? entries.filter((entry) => stewardCensusRowHit(topic, entry.title))
             : entries;
