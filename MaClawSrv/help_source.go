@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -82,6 +83,10 @@ var (
 	helpDiskAvailable        = archiveutil.AvailableBytes
 	helpGitObserveArgs       func([]string)
 	helpSyncPendingAfterRead func()
+	// helpGitSupportsProtocolV2 is a seam too: the answer depends on the
+	// git installed on the machine, so a test has to be able to pretend
+	// the machine runs an older git.
+	helpGitSupportsProtocolV2 = helpGitProbeProtocolV2
 
 	errHelpScheduleNotFound = errors.New("schedule not found")
 	errHelpScheduleNotArmed = errors.New("schedule is not armed")
@@ -147,13 +152,77 @@ var helpGitRetryDelay = func(attempt int) time.Duration {
 // fetch (missing blobs during checkout) is a nested git that reads the
 // repository config, so persistHelpGitTransport writes the same keys there.
 func helpGitNetworkConfigs() []string {
-	return []string{
+	configs := []string{
 		"-c", "http.version=HTTP/1.1",
 		"-c", "http.postBuffer=" + helpHTTPPostBuffer,
 		"-c", "http.lowSpeedLimit=" + helpHTTPLowSpeedLimit,
 		"-c", "http.lowSpeedTime=" + helpHTTPLowSpeedTime,
-		"-c", "protocol.version=2",
 	}
+	// protocol.version=2 needs git 2.18 or newer. An older git refuses the
+	// value outright - "fatal: unknown value for config
+	// 'protocol.version': 2" - and every fetch dies before it starts, so
+	// the mirror never advances.
+	if helpGitSupportsProtocolV2() {
+		configs = append(configs, "-c", "protocol.version=2")
+	}
+	return configs
+}
+
+// helpGitProbeProtocolV2 asks the local git whether it understands
+// protocol.version=2. The answer is read once per process: the version
+// cannot change under a running service.
+//
+// The probe asks for the real git on purpose. helpGitLookPath is a test
+// seam that points at the test binary, and asking that binary for its
+// version would run the whole suite again.
+var (
+	helpGitProtocolV2Once sync.Once
+	helpGitProtocolV2OK   bool
+)
+
+func helpGitProbeProtocolV2() bool {
+	helpGitProtocolV2Once.Do(func() {
+		bin, err := exec.LookPath("git")
+		if err != nil {
+			return
+		}
+		out, err := exec.Command(bin, "version").Output()
+		if err != nil {
+			return
+		}
+		helpGitProtocolV2OK = helpGitVersionSupportsProtocolV2(string(out))
+	})
+	return helpGitProtocolV2OK
+}
+
+// helpGitVersionSupportsProtocolV2 parses the output of "git version"
+// ("git version 2.17.1", "git version 2.39.3 (Apple Git-145)"). Git
+// learned protocol.version in 2.18, where v2 was still experimental; it
+// became the default in 2.26. Ubuntu 18.04 ships git 2.17.1, which is
+// exactly the version that rejects the value.
+func helpGitVersionSupportsProtocolV2(out string) bool {
+	for _, field := range strings.Fields(out) {
+		if field == "" || field[0] < '0' || field[0] > '9' {
+			continue
+		}
+		parts := strings.SplitN(field, ".", 3)
+		if len(parts) < 2 {
+			return false
+		}
+		major, err := strconv.Atoi(parts[0])
+		if err != nil {
+			return false
+		}
+		minor, err := strconv.Atoi(parts[1])
+		if err != nil {
+			return false
+		}
+		if major > 2 {
+			return true
+		}
+		return major == 2 && minor >= 18
+	}
+	return false
 }
 
 type helpNeverStartedError struct{ msg string }
@@ -1050,7 +1119,6 @@ func persistHelpGitTransport(ctx context.Context, dir, tokenPath, token, askpass
 		{"http.postBuffer", helpHTTPPostBuffer},
 		{"http.lowSpeedLimit", helpHTTPLowSpeedLimit},
 		{"http.lowSpeedTime", helpHTTPLowSpeedTime},
-		{"protocol.version", "2"},
 		{"credential.helper", ""},
 		{"core.hooksPath", os.DevNull},
 	}
@@ -1059,7 +1127,32 @@ func persistHelpGitTransport(ctx context.Context, dir, tokenPath, token, askpass
 			return err
 		}
 	}
-	return nil
+	// protocol.version belongs in the repository config only where the
+	// local git knows the value. An older git refuses it, and a mirror
+	// whose config already carries it fails every later fetch: the nested
+	// blob fetch reads this config, not the parent's -c flags. So drop the
+	// key instead of writing it - that also repairs a mirror that an older
+	// build already poisoned.
+	if helpGitSupportsProtocolV2() {
+		_, err := helpGit(ctx, dir, tokenPath, token, askpass, "config", "protocol.version", "2")
+		return err
+	}
+	return helpGitUnsetConfig(ctx, dir, tokenPath, token, askpass, "protocol.version")
+}
+
+// helpGitUnsetConfig removes a config key and tolerates the key being
+// absent: git exits 5 ("you try to unset an option which does not exist")
+// and prints nothing. The exit status is read from the message git leaves
+// behind, because the shared git helper reports stderr, not the code.
+func helpGitUnsetConfig(ctx context.Context, dir, tokenPath, token, askpass, key string) error {
+	_, err := helpGit(ctx, dir, tokenPath, token, askpass, "config", "--unset", key)
+	if err == nil {
+		return nil
+	}
+	if strings.Contains(err.Error(), "exit status 5") || strings.Contains(err.Error(), "exit status 1") {
+		return nil
+	}
+	return err
 }
 
 // materializeHelpWorktree fetches the blobs for rev into dir's object

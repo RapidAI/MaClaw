@@ -70,6 +70,12 @@ export interface BubaoChatMessage {
     /** 措辞还没定稿：模型正在改写这句话。定稿前不播报，免得声音和
      * 屏幕上的字对不上。 */
     composing?: boolean;
+    /** 这一条在等结果：屏幕上不落句子，只显示「在工作中」的动态指示。
+     *
+     * 等结果的那几类回合（件数问句、清单问句、指代状态问句）不再先落
+     * 一句套话（「我数一下板面上有几件在跑」）—— 用户看到的是几个波动
+     * 的小点，答案到了再把那句话换上去。 */
+    thinking?: boolean;
     /** 本次运行里从存档水合回来的历史：不是新到的，语音不播 —— 刚打开
      * 程序时盖子先挂载、存档后到，播报指针吃不到它们，得靠这个标记挡。
      * 落盘时剥掉：存档里不带它，下次装载重新打。 */
@@ -270,7 +276,10 @@ async function persistBubaoChatNow(): Promise<void> {
 
 /** 当前内存状态的落盘快照。composing 剥掉：那是「改写在途」的临时状态，
  * 重启后没有改写在进行，宿主那句当定稿。fromArchive 也剥掉：它是「这次
- * 运行里算不算历史」的临时标记，存档里不带它，下次装载重新打。 */
+ * 运行里算不算历史」的临时标记，存档里不带它，下次装载重新打。
+ *
+ * 等结果的那一条（thinking）整个不落盘：它还没有话可说，落下来只是一条
+ * 空气泡 —— 重启后它在存档里，界面上却什么都不显示（白占一个位置）。 */
 function snapshotBubaoChat(): BubaoChatPersistedState {
     const strip = (row: BubaoChatMessage): BubaoChatMessage => {
         if (!row.composing && !row.fromArchive) return row;
@@ -279,9 +288,11 @@ function snapshotBubaoChat(): BubaoChatPersistedState {
         if (row.fromArchive) delete rest.fromArchive;
         return rest;
     };
+    // 在等结果的那一条还没成话：存档里不留它。
+    const settled = (row: BubaoChatMessage): boolean => !row.thinking;
     return {
-        messages: messages.map(strip),
-        archived: archived.map(strip),
+        messages: messages.filter(settled).map(strip),
+        archived: archived.filter(settled).map(strip),
         spokenKeys: [...spokenReportKeys],
         cleared,
         lastSeq: seq,
@@ -433,6 +444,8 @@ export function bubaoChatSignature(rows: BubaoChatMessage[]): string {
         const parts = [
             String(row.id),
             String(row.text.length),
+            // 等结果的那一条还没有话可说：指示变成答复也算「下面有新东西」。
+            row.thinking ? 'thinking' : '',
             String(report?.conclusion?.length ?? 0),
             String(report?.body?.length ?? 0),
             String(report?.attachments?.length ?? 0),
@@ -708,12 +721,14 @@ export function appendBubaoChatMessage(
     role: BubaoChatMessage["role"],
     text: string,
     report?: BubaoChatReport,
-    options?: { composing?: boolean; taskKey?: string },
+    options?: { composing?: boolean; thinking?: boolean; taskKey?: string },
 ): number {
     seq += 1;
     const row: BubaoChatMessage = { role, text, id: seq };
     if (report) row.report = report;
     if (options?.composing) row.composing = true;
+    // 在等结果：屏幕上只放工作指示，这句话等真答复到了再换上去。
+    if (options?.thinking) row.thinking = true;
     // 汇报气泡自带路径：它属于哪件活不用另说一遍。
     const key = options?.taskKey ?? (report ? bubaoTaskKeyForPath(report.projectPath) : "");
     if (key) row.taskKey = key;
@@ -830,7 +845,7 @@ export function bubaoTaskKeyForPath(projectPath: string): string {
 export function updateBubaoChatMessage(
     id: number,
     text: string,
-    options?: { composing?: boolean; report?: BubaoChatReport; taskKey?: string; briefing?: BubaoProfileBriefing },
+    options?: { composing?: boolean; thinking?: boolean; report?: BubaoChatReport; taskKey?: string; briefing?: BubaoProfileBriefing },
 ): boolean {
     const patch = (row: BubaoChatMessage): BubaoChatMessage => {
         const next = { ...row };
@@ -838,6 +853,11 @@ export function updateBubaoChatMessage(
         if (options && "composing" in options) {
             if (options.composing) next.composing = true;
             else delete next.composing;
+        }
+        // 等到结果了：工作指示收掉，这一行开始说话。
+        if (options && "thinking" in options) {
+            if (options.thinking) next.thinking = true;
+            else delete next.thinking;
         }
         if (options?.report) next.report = options.report;
         if (options?.briefing) next.briefing = options.briefing;

@@ -947,6 +947,45 @@ describe('布宝工作台', () => {
         expect(prompts).toContain('把材料扩写成海报');
     });
 
+    // 「把项目的各个任务都…」：说的是家里已经存在的那几件，不是另起一件新活。
+    it('「把项目的各个任务都…」：范围是家里那几件，先摆给操作者看', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 's1', name: '优化 neon以及metal GPU上的推理性能', project_path: 'D:/work/QmStampRegV26/neon', active_workflow: { status: 'completed' } },
+            { id: 's2', name: '提升龙芯平台推理性能', project_path: 'D:/work/QmStampRegV26/loongson', active_workflow: { status: 'completed' } },
+            { id: 's3', name: '提升mips平台推理性能', project_path: 'D:/work/QmStampRegV26/mips', active_workflow: { status: 'completed' } },
+            { id: 'w1', name: '北京天气', project_path: 'D:/work/weather', active_workflow: { status: 'completed' } },
+        ]);
+        renderDesk();
+        await openWorkbench();
+        sendDraft('帮我把QmStampRegV26项目的各个任务都优化下性能');
+        // 范围是家里那三件：确认门先摆出来，一个任务都还没建。
+        const pieces = await screen.findByTestId('bubao-breakdown-pieces');
+        expect(pieces.textContent || '').toContain('提升龙芯平台推理性能');
+        expect(pieces.textContent || '').toContain('提升mips平台推理性能');
+        // 别的项目的那件不在范围里。
+        expect(pieces.textContent || '').not.toContain('北京天气');
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        // 认出了范围就不用再让模型改写那句：确认门摆出来的那句才是给用户看的。
+        expect(bubaoComposeReplyMock).not.toHaveBeenCalled();
+        // 认可了才建：一件一个任务，各自一行。
+        fireEvent.click(screen.getByTestId('bubao-confirm'));
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(3));
+        const names = bubaoCreateTaskMock.mock.calls.map((call) => String(call[0] || ''));
+        expect(names.join('|')).toContain('提升龙芯平台推理性能');
+        // 每一件的交待里点着它自己 —— 任务知道自己负责哪一件。
+        const prompts = bubaoCreateTaskMock.mock.calls.map((call) => String(call[1] || '')).join('\n');
+        expect(prompts).toContain('「提升龙芯平台推理性能」这一件');
+    });
+
+    it('不是「家里那几件」就不读家里：建任务那轮不白读任务清单', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把材料整理成周报');
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(1));
+        // 读一次任务清单不便宜 —— 不是「家里那几件」就别读。
+        expect(listTasksMock).not.toHaveBeenCalled();
+    });
+
     it('拆不出来就是一件活：老样子建一个任务', async () => {
         bubaoBreakdownMock.mockResolvedValue({ subtasks: [] });
         renderDesk();
@@ -3517,6 +3556,54 @@ describe('布宝工作台', () => {
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
 
+    // 等结果的时候不落套话：屏幕上只有一个「在工作中」的动态指示，
+    // 答复到了才把那条气泡换成答复。
+    it('件数问句在等结果时只有工作指示，不落「我数一下板面上有几件在跑」', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 'r1', name: '写周报', project_path: 'D:/tasks/r1', active_workflow: { status: 'running' } },
+        ]);
+        // 意图模型还没回：这一轮就停在等结果那一步。
+        let resolveIntent: (value: Record<string, unknown>) => void = () => {};
+        bubaoAnalyzeBoardIntentMock.mockImplementation(() => new Promise((resolve) => {
+            resolveIntent = resolve;
+        }));
+        renderDesk();
+        await openWorkbench();
+        sendDraft('现在有几个运行中的任务?');
+        await waitFor(() => expect(screen.getByTestId('bubao-working')).toBeTruthy());
+        // 读屏也念得出来：这是一个状态区，不是静悄悄的小点。
+        expect(screen.getByTestId('bubao-working').getAttribute('role')).toBe('status');
+        // 等结果的时候没有一句话落在屏幕上。
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+        expect(document.body.textContent || '').not.toContain('我数一下板面上有几件在跑');
+        // 答案到了，那条气泡才变成答复。
+        await act(async () => {
+            resolveIntent({ used: false, facet: 'total', topic: '', negated: false });
+        });
+        await waitFor(() => expect(screen.getByTestId('bubao-reply').textContent).toContain('1 个任务在跑'));
+        expect(screen.queryByTestId('bubao-working')).toBeNull();
+    });
+
+    it('「这个事呢？」在等结果时也是工作指示，不先说「我看看它」', async () => {
+        renderDesk();
+        await openWorkbench();
+        sendDraft('开发一个游戏');
+        await waitFor(() => expect(screen.getByTestId('bubao-task')).toHaveAttribute('data-project-path', 'D:/work/tasks/made'));
+        // 任务视图还没读回来：这一轮就停在等结果那一步。
+        let resolveStatus: (value: Record<string, unknown>) => void = () => {};
+        bubaoTaskStatusMock.mockImplementation(() => new Promise((resolve) => {
+            resolveStatus = resolve;
+        }));
+        sendDraft('这个事呢?');
+        await waitFor(() => expect(screen.getByTestId('bubao-working')).toBeTruthy());
+        expect(document.body.textContent || '').not.toContain('我看看它到哪一步了');
+        await act(async () => {
+            resolveStatus({ status: 'running', text: '正在改编译错误', round: 2 });
+        });
+        await waitFor(() => expect(replyText()).toContain('正在改编译错误'));
+        expect(screen.queryByTestId('bubao-working')).toBeNull();
+    });
+
     it('超过活窗口的历史自动归档，横条打开分页的历史对话框', async () => {
         renderDesk();
         await openWorkbench();
@@ -4091,10 +4178,22 @@ describe('布宝工作台', () => {
         });
 
         it('重启回来的用户行（聊天存档）也能召回，会话级附件不跟着回来', async () => {
-            appendBubaoChatMessage('user', '上一场对话里的请求');
+            // 这一行是**重启后从存档里回来的**：水合把它装回活窗口，↑ 才召得回来。
+            // （早先的写法是在挂载前往 store 里塞一行 —— 那条会被随后落地的存档
+            // 整个换掉，测的其实是产品里不存在的时序。）
+            loadBubaoChatStateMock.mockResolvedValue({
+                messages: [{ role: 'user', text: '上一场对话里的请求', id: 1 }],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 1,
+            });
             renderDesk();
             await openWorkbench();
+            // 等水合落定：那一行已经回到活窗口里了。
+            await waitFor(() => expect(screen.getAllByTestId('bubao-user').length).toBeGreaterThan(0));
             expect(await pressArrow('ArrowUp')).toHaveValue('上一场对话里的请求');
+            // 附件是会话级的：存档里没有它，召回也不该凭空多出附件。
             expect(screen.queryByTestId('bubao-attachment')).toBeNull();
         });
     });

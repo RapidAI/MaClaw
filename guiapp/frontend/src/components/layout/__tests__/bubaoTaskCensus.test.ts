@@ -56,6 +56,13 @@ describe('管理类问句（板面普查）', () => {
         expect(planStewardTurn('how many tasks are running').kind).toBe('status_census');
     });
 
+    it('件数问句不落套话：等结果时屏幕上只有工作指示', () => {
+        // 「我数一下板面上有几件在跑」是套话 —— 用户问的是件数，不是过程。
+        const plan = planStewardTurn('现在有几个运行中的任务?', [], [], 'zh');
+        expect(plan.kind).toBe('status_census');
+        expect(plan.reply).toBe('');
+    });
+
     it('件数问句不再被状态问句抢走', () => {
         // 「有几个任务还没做完」问的是件数，不是那一件活干到哪了 —— 数字得从
         // 板面上数，拿一件活的进度去答就是把话说歪。

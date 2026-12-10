@@ -795,6 +795,13 @@ func (s *HTTPServer) handleStreamRunEvents(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "streaming unsupported"})
 		return
 	}
+	// This stream lives as long as the run: it polls the event outbox every
+	// 300ms and ends when the run leaves the running state. The server write
+	// deadline is absolute (120s from the request headers) and writing frames
+	// does not move it, so a long run loses its stream in the middle - the
+	// same cut the platform runtime SSE hit on 2026-12-10. Extend it with the
+	// same budget the synchronous /messages path uses.
+	allowMessageResponseWrite(w)
 	instanceID := r.PathValue("instanceId")
 	runID := r.PathValue("runId")
 	w.Header().Set("Content-Type", "text/event-stream")
