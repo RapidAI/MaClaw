@@ -7043,9 +7043,59 @@ describe('DesktopBotWorkspace', () => {
         ]);
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('值班'));
-        expect(await screen.findByText('交给 Bot 6 了，他现在去做。')).toBeTruthy();
+        // The line says WHAT was delegated, not a fixed sentence.
+        expect(await screen.findByText('交给 Bot 6 了：安装一个pdf阅读器。')).toBeTruthy();
         expect(screen.queryByText('交给 Bot 6 了。装软件还是得你在他那边点一下。')).toBeNull();
         expect(sendTask).not.toHaveBeenCalled();
+    });
+
+    it('shows a Hub-started delegate once, with the task and without the server filler line', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
+            { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
+        ]);
+        pullCross.mockResolvedValue([
+            { id: 'n-hub', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '试玩一下', order: '用安卓平板真机试玩《怒鸟高级版》', started_by: 'hub', run_id: 'run_7' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 6'));
+        const group = await screen.findByTestId('desktop-bot-feed-group');
+        expect(group).toBeTruthy();
+        expect(screen.getByTestId('desktop-bot-feed-group-summary').textContent).toContain('试玩一下');
+        // One row for the delegation: the order line carries the task, so
+        // the fixed "在服务器上执行" line must not come on top of it.
+        expect(screen.getAllByTestId('desktop-bot-feed').length).toBe(1);
+        expect(screen.queryByText(/在服务器上执行/)).toBeNull();
+        expect(screen.queryByText(/关掉 MaClaw 也会继续/)).toBeNull();
+        expect(sendTask).not.toHaveBeenCalled();
+    });
+
+    it('does not draw a second row when the server notice for that delegate is already on screen', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1', primary: true },
+            { id: 'bot_6', title: 'Bot 6', description: '记录', instance_id: 'inst_6', primary: false },
+        ]);
+        // The claim path already drew the notice for this note.
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_6: [{
+                    id: 'm-hub',
+                    role: 'assistant',
+                    content: '已在服务器上开始做这件（run_7）：用安卓平板真机试玩《怒鸟高级版》',
+                    requestId: 'n-hub:hub',
+                    chat: true,
+                }],
+            },
+        }));
+        pullCross.mockResolvedValue([
+            { id: 'n-hub', from: 'bot_1', target: 'bot_6', kind: 'delegate', text: '试玩一下', order: '用安卓平板真机试玩《怒鸟高级版》', started_by: 'hub', run_id: 'run_7' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 6'));
+        await screen.findByTestId('desktop-bot-feed');
+        // One row only: the notice already says what is being worked on.
+        expect(screen.getAllByTestId('desktop-bot-feed').length).toBe(1);
+        expect(screen.getByTestId('desktop-bot-feed-summary').textContent).toContain('试玩');
     });
 
     it('does not arm or send a handoff another client already claimed', async () => {

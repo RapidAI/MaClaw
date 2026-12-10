@@ -1835,11 +1835,24 @@ export const DESKTOP_BOT_NOT_PRIMARY = '我不能去叫别的 MBot。你跟主 M
 
 // The line a target bot's chat shows when Hub (not this window) started a
 // delegated order: it runs on the server and finishes with MaClaw closed.
-export function desktopBotHubStartedText(runId: string): string {
+// The order travels with the notice, so the row says WHAT is being worked
+// on. The fixed "关掉 MaClaw 也会继续" sentence repeated on every row and
+// told the person nothing they can act on, so it is gone.
+export function desktopBotHubStartedText(runId: string, order = ''): string {
     const run = (runId || '').trim();
-    return run
-        ? `已在服务器上开始做这件（${run}），关掉 MaClaw 也会继续，做完结果会交回主 MBot。`
-        : '已在服务器上开始做这件，关掉 MaClaw 也会继续，做完结果会交回主 MBot。';
+    const task = (order || '').trim();
+    const head = run ? `已在服务器上开始做这件（${run}）` : '已在服务器上开始做这件';
+    return task ? `${head}：${task}` : head;
+}
+
+// desktopBotDelegationDrawn: one delegation is one row. The order row
+// ("<note>:target") and the server notice ("<note>:hub") are two ways of
+// saying the same thing, so whichever reached the transcript first wins —
+// whichever path runs second must not draw the task a second time.
+export function desktopBotDelegationDrawn(messages: Array<{ requestId?: string }>, noteId: string): boolean {
+    const id = (noteId || '').trim();
+    if (!id) return false;
+    return messages.some(item => item.requestId === `${id}:target` || item.requestId === `${id}:hub`);
 }
 
 export type DesktopBotConfirm = 'install' | 'confirm' | 'none';

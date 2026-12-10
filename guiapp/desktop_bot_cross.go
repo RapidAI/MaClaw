@@ -268,7 +268,42 @@ func desktopBotCrossPrimaryLine(kind string, names []string, text, order string)
 	// The word list stays until a later PR deletes it. It does not decide
 	// this handoff. The gate is the review of the call the other bot runs.
 	_ = desktopBotDestructive(body)
-	return "交给 " + name + " 了，他现在去做。"
+	// The line says WHAT was delegated. "交给 Bot 1 了，他现在去做。" repeated
+	// on every delegation and told the person nothing they can act on.
+	if task := desktopBotTaskSummary(body); task != "" {
+		return "交给 " + name + " 了：" + task + "。"
+	}
+	return "交给 " + name + " 了。"
+}
+
+// desktopBotTaskSummary: the delegated order as one short human line —
+// the same shape the GUI's botFeedSummary produces (leading list marks and
+// bold ticks off, first line only, at most 60 characters), so the two
+// sides of a handoff read the same.
+func desktopBotTaskSummary(body string) string {
+	text := strings.TrimSpace(body)
+	if text == "" {
+		return ""
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimLeft(line, "#> "))
+		line = strings.TrimSpace(strings.TrimLeft(line, "-*+ "))
+		line = strings.ReplaceAll(line, "**", "")
+		line = strings.ReplaceAll(line, "`", "")
+		runes := []rune(strings.TrimSpace(line))
+		if len(runes) == 0 {
+			continue
+		}
+		if len(runes) > 60 {
+			return string(runes[:59]) + "…"
+		}
+		return string(runes)
+	}
+	return ""
 }
 
 func itoa(n int) string {

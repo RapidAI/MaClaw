@@ -158,6 +158,28 @@ func TestPostDesktopBotCrossRefusesANonPrimaryAndFansOut(t *testing.T) {
 	}
 }
 
+// The line the person reads after a handoff must say WHAT was handed
+// over. "交给 Bot 1 了，他现在去做。" repeated on every delegation and said
+// nothing they can act on (2026-12-11).
+func TestDesktopBotCrossPrimaryLineCarriesTheTask(t *testing.T) {
+	got := desktopBotCrossPrimaryLine("delegate", []string{"Bot 1"}, "装一下", "安装一个pdf阅读器")
+	if got != "交给 Bot 1 了：安装一个pdf阅读器。" {
+		t.Fatalf("primary line = %q", got)
+	}
+	if strings.Contains(got, "他现在去做") {
+		t.Fatalf("primary line still carries the filler: %q", got)
+	}
+	// A long order is capped, not dumped whole.
+	long := desktopBotCrossPrimaryLine("delegate", []string{"Bot 1"}, "装一下", strings.Repeat("很", 200))
+	if len([]rune(long)) > 80 {
+		t.Fatalf("primary line too long: %q", long)
+	}
+	// Nothing to say: the line stays short instead of repeating itself.
+	if empty := desktopBotCrossPrimaryLine("delegate", []string{"Bot 1"}, "", ""); empty != "交给 Bot 1 了。" {
+		t.Fatalf("empty primary line = %q", empty)
+	}
+}
+
 func TestClaimDesktopBotCrossStartDoesNotAdmitTwice(t *testing.T) {
 	claims := 0
 	desktopBotExchangeOverride = func(_ context.Context, method, path string, body any, dest any, _ time.Duration, _ map[string]string) (int, error) {

@@ -1846,6 +1846,55 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   **水合期同一天不摆第二张**、**存档里同一天的几张卡留最新的那张**）。视觉自检走
   `bubao-workbench-preview.html?profile=1`（vite dev）。
 
+## 用户画像：跨端的服务对象档案 (corelib/user + guiapp)
+
+**这个人怎么干活**的档案。跟 M8 的开机画像不是一回事：开机画像是**机层**
+（本机项目、产出、活跃度，换台机器就得重算），这一节是**人层**（沟通方式、
+办事偏好、交付偏好、领域与专长、工具偏好、当前主线与目标、雷区与禁忌、
+协作节奏），要跨端可用。设计与分期见 `docs/user-profile-server-plan-zh.md`。
+
+- **人机两层，别混**：人层 8 条维度上云（阶段二），机层留在本机重算。M8 开机
+  画像整体属机层，它的素材口径与四道守门**一条都不动**。
+- **8 条人层口径，10 个存储维度**：旧 6 个维度名保留不动（SQLite 表和
+  `manage_user_model` 工具都按名字读写，改名砸数据），新增 4 个
+  （`delivery_preferences` / `current_goals` / `taboos` /
+  `collaboration_rhythm`）。「领域与专长」由 `domain_expertise` +
+  `technical_level` 组成，「工具偏好」由 `preferred_languages` +
+  `tool_preferences` 组成 —— **不合并成一条**，只是渲染时并到同一条人层维度里
+  （`corelib/user/dimensions.go` `LayerDimensions`）。
+- **画像按 owner 隔离**：同一台机器上跑着多个助手会话时，A 的偏好不能进 B 的
+  档案。桌面主助手（`desktop-user`）是**主档案**，用基座存储文件（老用户的画像
+  不丢）；其余助手身份各用各的文件，**不继承**老 JSON，也进不了别人的档案
+  （`corelib/user/model.go` `NewModelForOwner` / `ownerModelPathForOwner`，
+  `guiapp/app.go` `userModelForOwner`）。
+- **多值维度**：`Value` 保留原义，另加 `Values []string`。**补充不是矛盾** ——
+  「先说 Go 后说 Python」是并列，两个都在、置信度上升；**互斥才降置信度**
+  （同一维度内互斥取值，如「入门」vs「资深」；`exclusiveGroups`）。
+  跨端合并取**并集**，不是二选一（`MergeDimension`）。
+- **用户亲口说的压过模型推断**：`user_confirmed` 的维度永不被自动推断覆盖
+  （自动推断只补一条证据），也**永不过期**。
+- **时效分档**：协作节奏 30 天、当前主线 14 天、交付/沟通/办事 180 天、
+  领域与工具 365 天，**雷区不过期**。过期 ≠ 删除：置信度归零、值保留（仍可查），
+  只是不再进提示词（`Dimension.IsExpired` / `ExpireStale`）。
+- **采集端两件事都要做**：中文关键词表只是**快速信号**，**主力是 LLM 抽取**
+  （批量喂近 N 轮对话，抽 `dimension:value` 逐行，`im_evidence_hook.go`
+  `profileEvidenceSummarizer` 接的是真 LLM）。带拉丁字母的关键词按**词边界**
+  匹配 —— 否则「Java」会命中「JavaScript」。工具名归一（`Vim` / `vim` 是同一条）。
+- **一次性吐槽不是雷区**：只有「别再 / 不要再 / 以后别 / 禁止」这类明确信号才进
+  雷区，「这次别用 PDF」不算；雷区记的是**对象**（「生成 PDF」）不是触发词。
+- **稳定维度 1 天冷却，易变维度即时**：当前主线与协作节奏是易变的，其余稳定；
+  冷却挡的是「换结论」，不挡「补充」与「同值加强」。
+- **总开关 `MACLAW_PROFILE=off|shadow|on`，默认 shadow**：
+  `off` 画像完全不参与；`shadow` 照常采集存储但**不注入**，并把「本该注入什么」
+  记进 shadow 日志（`corelib/user/mode.go`）；`on` 全量生效。**上线按文档
+  §17.1 的四批次切，每批在 shadow 下观察够时间再切 on。**
+- **模型调用总闸**：每账号每日 ≤ 9 次（D17）。阶段一是本机计数
+  （`corelib/user/budget.go`），阶段二把计数搬到 Hub 跨端共享。额度用尽只降级
+  质量、不降级可用性：抽不到就不抽，画像停更但不清空。
+- 测试：`corelib/user/profile_stage1_test.go`（owner 隔离、主档案留老数据、
+  过期维度隐藏但保留、用户确认不过期、总开关三态、中文证据、一次性吐槽不算
+  雷区、合并保 user_confirmed / 多值取并集、每日总闸）、
+  `guiapp/profile_stage1_test.go`（owner 隔离、总开关三态、off 模式不采集）。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
@@ -3665,6 +3714,16 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   `text` + full instruction in `order`. GUI execution must use `order` (fallback
   `text`) while the collapsed row shows only the brief; the full order may stay
   behind the row expansion as `workOrder` detail.
+- A collaboration row may not carry a fixed sentence (2026-12-11). "在服务器上执行，
+  关掉 MaClaw 也会继续" and "交给 Bot 1 了，他现在去做。" repeated verbatim on every
+  delegation and told the person nothing they can act on. A row either carries the
+  real work or says nothing: the server-start notice carries the delegated order
+  (`desktopBotHubStartedText(runId, order)` → "已在服务器上开始做这件（run…）：<任务>")
+  and `botFeedLineOf` leaves the summary empty when no task is known; a delegation
+  is drawn ONCE — the order row ("主 MBot → Bot 1 | 交代任务 | <任务>") already says
+  what it is, so no second "started on the server" line is added next to it; the
+  sender side says WHAT was handed over (`desktopBotCrossPrimaryLine` /
+  `desktopBotCrossVisibleText` → "交给 Bot 1 了：<任务>").
 - Root-caused & fixed this session (v12801): desktop tool journal dedup keyed
   on run+tool_call_id replayed the first relay bash sub-call's output for all
   later sub-calls in one model tool call (stat output masqueraded as the

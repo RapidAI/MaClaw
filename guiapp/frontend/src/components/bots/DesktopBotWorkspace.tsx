@@ -158,6 +158,7 @@ import {
     desktopAckWorthSaying,
     desktopAckOwedOnDispatch,
     desktopBotHubStartedText,
+    desktopBotDelegationDrawn,
     desktopBotReportFeedText,
     desktopBotServerRunText,
     desktopBotNoticeSeen,
@@ -9074,19 +9075,31 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         drainIfIdle(botId);
     };
     recoverOrphansRef.current = recoverOrphanedTurns;
-    // A delegate Hub started itself: one bubble in the target's chat, and a
-    // queued copy of the same order is no longer shown as waiting.
-    const showHubStartedDelegate = (botId: string, noteId: string, order: string, runId: string) => {
+    // A queued copy of an order that Hub took over is not waiting here any
+    // more: it must not sit in the transcript as a job that will still start.
+    const clearQueuedDelegate = (botId: string, noteId: string, order: string) => {
         const words = (order || '').trim();
         const stored = messagesForBot(userId, botId);
         const next = stored.map(item => (item.queued && (item.crossNoteId === noteId || (words !== '' && item.content === words)) ? { ...item, queued: false } : item));
         if (next.some((item, i) => item !== stored[i])) commit(botId, next);
-        appendDesktopBotReport(userId, botId, {
-            content: desktopBotHubStartedText(runId),
-            failed: false,
-            requestId: `${noteId}:hub`,
-            chat: true,
-        });
+    };
+    // A delegate Hub started itself: one bubble in the target's chat, and a
+    // queued copy of the same order is no longer shown as waiting. The
+    // bubble carries the order, so the row says what is being worked on
+    // instead of the same fixed sentence on every delegation.
+    const showHubStartedDelegate = (botId: string, noteId: string, order: string, runId: string) => {
+        clearQueuedDelegate(botId, noteId, order);
+        // The order row for this note may already be on screen — the
+        // mailbox path draws it. One delegation is one row: a notice on
+        // top of it would only repeat the task.
+        if (!desktopBotDelegationDrawn(messagesForBot(userId, botId), noteId)) {
+            appendDesktopBotReport(userId, botId, {
+                content: desktopBotHubStartedText(runId, order),
+                failed: false,
+                requestId: `${noteId}:hub`,
+                chat: true,
+            });
+        }
         updateMessagesByBot(prev => ({ ...prev, [botId]: messagesForBot(userId, botId) }));
     };
     const drainIfIdle = (botId: string, fromList = false) => {
@@ -9271,11 +9284,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             if (from && known.has(from) && !desktopBotNoticeSeen(userId, `${id}:from`)) {
                 const name = bots.find(bot => bot.id === target)?.title || target;
                 const fromChoice = kind === 'notify' ? 'none' : desktopBotNoteConfirm({ confirm: (note as { confirm?: unknown }).confirm, order, text });
+                // The line says WHAT was delegated. "交给 Bot 1 了，他现在去做。"
+                // repeated on every delegation and told the person nothing.
+                const task = botFeedSummary(order || text);
                 const line = kind === 'notify'
-                    ? `跟 ${name} 说了一声：${botFeedSummary(text) || text}`
+                    ? `跟 ${name} 说了一声：${task || text}`
                     : fromChoice === 'confirm'
-                        ? `交给 ${name} 了。这一步要你在他那边点「允许」才会做。`
-                        : `交给 ${name} 了，他现在去做。`;
+                        ? `交给 ${name} 了${task ? `：${task}` : ''}。这一步要你在他那边点「允许」才会做。`
+                        : `交给 ${name} 了${task ? `：${task}` : ''}。`;
                 appendDesktopBotReport(userId, from, { content: line, failed: false, requestId: `${id}:from`, chat: true });
                 markDesktopBotNotice(userId, `${id}:from`);
                 show(from);
@@ -9297,15 +9313,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     crossNoteId: id,
                 });
             } else if (kind === 'delegate' && (String((note as { started_by?: string }).started_by || '') === 'hub' || String((note as { run_id?: string }).run_id || '').trim() !== '')) {
-                // Started by Hub (no GUI needed): its own bubble, never queued here.
-                appendDesktopBotReport(userId, target, {
-                    content: desktopBotCrossVisibleText(kind, text, order),
-                    failed: false,
-                    requestId: `${id}:target`,
-                    chat: true,
-                    workOrder: body,
-                });
-                showHubStartedDelegate(target, id, body, String((note as { run_id?: string }).run_id || ''));
+                // Started by Hub: it runs on the server, so this GUI never
+                // queues it. The claim path may already have drawn the
+                // notice for this note, and that one carries the task. When
+                // it has not, the order row below is the whole story — a
+                // second "started on the server" line would only repeat it.
+                if (!desktopBotDelegationDrawn(messagesForBot(userId, target), id)) {
+                    appendDesktopBotReport(userId, target, {
+                        content: desktopBotCrossVisibleText(kind, text, order),
+                        failed: false,
+                        requestId: `${id}:target`,
+                        chat: true,
+                        workOrder: body,
+                    });
+                }
+                clearQueuedDelegate(target, id, body);
             } else if (kind === 'delegate') {
                 appendDesktopBotReport(userId, target, {
                     content: desktopBotCrossVisibleText(kind, text, order),

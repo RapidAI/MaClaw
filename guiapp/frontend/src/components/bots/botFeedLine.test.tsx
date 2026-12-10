@@ -2,7 +2,7 @@
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { BOT_FEED_FILE_MISSING, BotFeedGroup, BotFeedLine, botFeedLineOf, botFeedSummary , botFeedLineInternal, groupBotFeedTranscript } from './botFeedLine';
-import { desktopBotCrossTargetText, desktopBotHubStartedText, desktopBotReportFeedText, desktopBotServerRunText } from './desktopBots';
+import { desktopBotCrossTargetText, desktopBotDelegationDrawn, desktopBotHubStartedText, desktopBotReportFeedText, desktopBotServerRunText } from './desktopBots';
 
 const bots = [{ id: 'b1', title: 'Bot 1' }, { id: 'b2', title: 'mybod' }];
 
@@ -29,6 +29,27 @@ describe('bot feed line', () => {
         expect(line.kind).toBe('开始执行');
         expect(line.summary).not.toContain('run_');
         expect(line.full).toContain('run_abc123');
+    });
+    it('puts the delegated task on a Hub-started row instead of the fixed sentence', () => {
+        const order = '问新成员会不会做安卓游戏，有没有安卓设备能出把试玩';
+        const line = botFeedLineOf(desktopBotHubStartedText('run_abc123', order), 'mybod')!;
+        expect(line).toMatchObject({ from: 'mybod', to: '服务器', kind: '开始执行' });
+        expect(line.summary).toBe(order);
+        expect(line.summary).not.toContain('关掉 MaClaw 也会继续');
+        expect(line.full).toContain('run_abc123');
+    });
+    it('counts one delegation as one row, whichever path drew it first', () => {
+        expect(desktopBotDelegationDrawn([{ requestId: 'note_1:target' }], 'note_1')).toBe(true);
+        expect(desktopBotDelegationDrawn([{ requestId: 'note_1:hub' }], 'note_1')).toBe(true);
+        expect(desktopBotDelegationDrawn([], 'note_1')).toBe(false);
+        expect(desktopBotDelegationDrawn([{ requestId: 'note_2:target' }], 'note_1')).toBe(false);
+    });
+    it('drops the fixed sentence from an older Hub-started notice', () => {
+        const line = botFeedLineOf('已在服务器上开始做这件（run_old），关掉 MaClaw 也会继续，做完结果会交回主 MBot。', 'mybod')!;
+        expect(line.kind).toBe('开始执行');
+        // Nothing to say: the row keeps its kind and shows no filler.
+        expect(line.summary).toBe('');
+        expect(line.full).toContain('关掉 MaClaw 也会继续');
     });
     it('shows files as chips on both sides of a report', () => {
         const out = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'artifact', text: '写好了', wake_run_id: 'run_1', files: [{ name: 'a.md' }] }, bots);

@@ -126,7 +126,24 @@ export function botFeedLineOf(content: string, self: string, opts: { feed?: BotF
     // 主 Bot is the pre-MBot brand; old persisted notices still carry it.
     let m = raw.match(/^(主 MBot|主 Bot) (交代|说)：([\s\S]*)$/);
     if (m) return done(m[1], me, m[2] === '交代' ? '交代任务' : '消息', m[3]);
-    if (raw.startsWith('已在服务器上开始做这件')) return done(me, '服务器', '开始执行', '在服务器上执行，关掉 MaClaw 也会继续');
+    // A run Hub started on the server. The notice carries the delegated
+    // task, so the row says WHAT is being worked on. An older notice (or
+    // one written before the task travelled along) carries only the fixed
+    // "关掉 MaClaw 也会继续" sentence: that sentence repeats on every row
+    // and says nothing the person can act on, so the row keeps its kind
+    // and drops the words.
+    m = raw.match(/^已在服务器上开始做这件(?:（[^）)]*）)?[：:，,]?\s*([\s\S]*)$/);
+    if (m) {
+        const task = m[1]
+            .replace(/关掉\s*MaClaw\s*也会继续/g, '')
+            .replace(/做完结果会交回主\s*MBot/g, '')
+            .replace(/[：:，,、。\s]+$/, '')
+            .trim()
+            .replace(/^[：:，,、。\s]+/, '')
+            .trim();
+        const line = done(me, '服务器', '开始执行', task);
+        return task ? line : { ...line, summary: '' };
+    }
     m = raw.match(/^发给 (.+?)（(.+?)）：([\s\S]*)$/);
     if (m) {
         const parts = splitFiles(m[3]);
