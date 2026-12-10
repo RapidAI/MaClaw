@@ -83,10 +83,33 @@ func UserFacingErrorWithProvider(err error, providerName string) string {
 	if msg := classifyDailyBillingQuotaError(err, providerName); msg != "" {
 		return msg
 	}
+	if msg := classifyUnresolvableEndpoint(err); msg != "" {
+		return msg
+	}
 	return err.Error()
 }
 
 const officialOwnerUnreachableMessage = "官方模型当前绑定的节点不可达，请稍后重试"
+
+// unresolvableEndpointMessage names the one thing the person can act on:
+// the model address does not resolve from this machine. The bare transport
+// text ("no such host") leaks a resolver address and reads like a network
+// glitch, while the real cause is usually an address that only exists on
+// another network — a LAN-only model gateway reached from the cloud.
+const unresolvableEndpointMessage = "模型地址无法解析（DNS 查不到该主机）。请确认该地址在当前这台机器上可达：内网地址在云端是连不通的，可改用官方模型或一个公网可达的地址。"
+
+// classifyUnresolvableEndpoint maps a name-resolution failure to the plain
+// sentence above. It returns "" for every other error, so the caller keeps
+// its own wording.
+func classifyUnresolvableEndpoint(err error) string {
+	if err == nil {
+		return ""
+	}
+	if !IsUnresolvableEndpoint(err) {
+		return ""
+	}
+	return unresolvableEndpointMessage
+}
 
 func officialGatewayTimeoutMessage(msg string) string {
 	nodeID := gatewayTimeoutNodeID(msg)

@@ -83,6 +83,14 @@ const (
 // the duration Hub asked for.
 var periodLimitWaitOverride time.Duration
 
+// unresolvableEndpointWindow bounds how long one episode keeps retrying an
+// endpoint whose host name does not resolve. A name that does not resolve
+// cannot start working by waiting, so the episode ends with an honest
+// error instead of spinning on the generic 5-fast + 40-keep-going attempt
+// budget (~25-45 minutes). It is long enough to ride out a resolver blip
+// and to let the provider failover switch to a reachable provider.
+const unresolvableEndpointWindow = 90 * time.Second
+
 type llmContinueKind int
 
 const (
@@ -111,6 +119,15 @@ type llmContinuationBudget struct {
 	// would still be spinning. Zero keeps the attempt budget alone.
 	window    time.Duration
 	startedAt time.Time
+	// unresolvableStartedAt is when this episode first met an endpoint
+	// whose host name does not resolve. The name cannot start working by
+	// waiting, so a continuous run of such failures ends the episode instead
+	// of spending the whole attempt budget (which spins for tens of
+	// minutes). It is separate from startedAt — the host window's own clock
+	// — so a DNS episode keeps its own start, and it is cleared by any
+	// other failure: a provider that has recovered is not the endpoint this
+	// clock was measuring.
+	unresolvableStartedAt time.Time
 }
 
 func (b *llmContinuationBudget) next(err error, now time.Time) (time.Duration, llmContinueKind) {
@@ -126,6 +143,21 @@ func (b *llmContinuationBudget) next(err error, now time.Time) (time.Duration, l
 	}
 	if !shouldRetrySimpleLLMError(err) {
 		return 0, llmContinueStop
+	}
+	// An endpoint whose host name does not resolve cannot recover by
+	// waiting. Give the episode its own short window instead of the
+	// generic attempt budget, so the turn ends with an honest error while
+	// the provider failover below still gets its chance to switch to a
+	// reachable provider. The window is deliberately not a hard stop: the
+	// failover runs after next() returns, so stopping here would skip it.
+	if llm.IsUnresolvableEndpoint(err) {
+		if b.unresolvableStartedAt.IsZero() {
+			b.unresolvableStartedAt = now
+		} else if now.Sub(b.unresolvableStartedAt) >= unresolvableEndpointWindow {
+			return 0, llmContinueStop
+		}
+	} else {
+		b.unresolvableStartedAt = time.Time{}
 	}
 	if b.window > 0 {
 		if b.startedAt.IsZero() {
