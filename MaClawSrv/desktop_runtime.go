@@ -4505,7 +4505,7 @@ func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime 
 		return "", err
 	}
 	if desktopShotSlotFrom(ctx) == nil {
-		return deliverFileOnItsOwn(ctx, scope, name, raw, itemID)
+		return deliverFileOnItsOwnFrom(ctx, scope, name, raw, itemID, filePath)
 	}
 	if err := desktopRefuseRepeatScheduleFile(ctx, scope, name, raw); err != nil {
 		return "", err
@@ -4517,12 +4517,28 @@ func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime 
 		noteDesktopPublishedFile(ctx, name)
 		return desktopDeliveryAlreadyPublishedText(name), nil
 	}
+	if desktopSlotAlreadyCarries(ctx, name) {
+		// This reply already carries a file under this name. Two files with
+		// one name in one message is the repeated output again, one step
+		// earlier.
+		return desktopDeliverySameReplyText(name), nil
+	}
+	if published, _ := desktopDeliverySameNameInSession(scope, name); published {
+		// This chat already received a file under this name. A second copy
+		// under the same name is the repeated output the person complained
+		// about: the report was rebuilt from scratch and handed over again
+		// with different bytes. The first copy is in the chat.
+		return desktopDeliverySameNameText(name, ""), nil
+	}
 	var text string
 	var err error
 	if base64.StdEncoding.EncodedLen(len(raw)) > desktopHubReplyFileMax {
 		text, err = desktopSayFile(ctx, scope, name, raw)
 		if err == nil {
 			desktopNoteFileClaim(scope.RunID, itemID, raw, name)
+			// The file went out as its own message: it reached the
+			// person already.
+			noteDesktopDeliveryPublished(scope, raw, name, filePath)
 		}
 	} else if err = noteDesktopFileItem(ctx, name, mime, raw, itemID); err != nil {
 		return "", err
@@ -4532,6 +4548,10 @@ func deliverHeldBytes(ctx context.Context, scope agentruntime.Scope, name, mime 
 	if err != nil {
 		return "", err
 	}
+	// The file is on the desktop and the reply carries it. Where it is
+	// belongs in the ledger, not in the reply: a cloud path in a person
+	// facing reply is a path the person cannot open.
+	noteDesktopDeliveryPrepared(scope, raw, name, filePath)
 	desktopNoteScheduleDelivered(ctx, scope, name, raw)
 	return text, nil
 }
@@ -4687,11 +4707,22 @@ func deliverLargeOnItsOwnItem(ctx context.Context, scope agentruntime.Scope, res
 // person's app saves the file in this bot's folder. The cloud path is not
 // what they open.
 func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name string, raw []byte, itemID string) (string, error) {
+	return deliverFileOnItsOwnFrom(ctx, scope, name, raw, itemID, "")
+}
+
+// deliverFileOnItsOwnFrom sends the file as its own chat message and knows
+// where the file is. The path is recorded with the delivery so a later turn
+// can hand the same file over again instead of building a second copy under
+// the same name.
+func deliverFileOnItsOwnFrom(ctx context.Context, scope agentruntime.Scope, name string, raw []byte, itemID, path string) (string, error) {
 	if text, skip := desktopSkipInboundDeliver(ctx, scope, name, "", raw, true); skip {
 		return text, nil
 	}
 	if err := desktopRefuseRepeatScheduleFile(ctx, scope, name, raw); err != nil {
 		return "", err
+	}
+	if published, _ := desktopDeliverySameNameInSession(scope, name); published {
+		return desktopDeliverySameNameText(name, ""), nil
 	}
 	ref, err := desktopSayUploadBytes(ctx, scope, name, desktopDeliverMIME(name), raw)
 	if err == nil {
@@ -4701,8 +4732,8 @@ func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name str
 		}
 		desktopNoteScheduleDelivered(ctx, scope, name, raw)
 		desktopNoteFileClaim(scope.RunID, itemID, raw, name)
-		noteDesktopDeliveryPublished(scope, raw, name)
-		return desktopAppendDeliverEvidence(deliverOwnText(text), name, raw), nil
+		noteDesktopDeliveryPublished(scope, raw, name, path)
+		return desktopAppendDeliverEvidence(deliverOwnText(desktopDeliveredAsOwnMessage(name, len(raw), text)), name, raw), nil
 	}
 	if !saidFileFitsInbox(name, desktopDeliverMIME(name), len(raw)) {
 		return "", deliverOwnError(fmt.Errorf("desktop document (%d bytes) could not be sent: %v. Do not shrink it", len(raw), err))
@@ -4712,8 +4743,25 @@ func deliverFileOnItsOwn(ctx context.Context, scope agentruntime.Scope, name str
 	}
 	desktopNoteScheduleDelivered(ctx, scope, name, raw)
 	desktopNoteFileClaim(scope.RunID, itemID, raw, name)
-	noteDesktopDeliveryPublished(scope, raw, name)
-	return desktopAppendDeliverEvidence(deliverOwnText(fmt.Sprintf("Delivered %s (%d bytes) as its own chat message. The person's MaClaw app has the file. Say that it was sent as a separate message.", name, len(raw))), name, raw), nil
+	noteDesktopDeliveryPublished(scope, raw, name, path)
+	return desktopAppendDeliverEvidence(deliverOwnText(desktopDeliveredAsOwnMessage(name, len(raw), "")), name, raw), nil
+}
+
+// desktopDeliveredAsOwnMessage is the receipt of a file that went out as its
+// own chat message.
+func desktopDeliveredAsOwnMessage(name string, size int, tail string) string {
+	text := fmt.Sprintf("Delivered %s (%d bytes) as its own chat message. The person's MaClaw app has the file. Say that it was sent as a separate message.", name, size)
+	if t := strings.TrimSpace(tail); t != "" {
+		if strings.HasPrefix(t, "Delivered ") {
+			// The tail is another delivery receipt. Keep what it says
+			// after it, so the record carries one receipt and not two.
+			if end := strings.Index(t, ". "); end > 0 {
+				t = strings.TrimSpace(t[end+2:])
+			}
+		}
+		text = text + " " + t
+	}
+	return text
 }
 
 // A schedule firing was handing the person the same PDF again. Touching the
@@ -4941,7 +4989,7 @@ func desktopDeliveryAlreadyPublishedText(name string) string {
 // this run, even when it went out as its own message instead of an
 // attachment on the reply. A turn continued after a restart must not send
 // the same file twice.
-func noteDesktopDeliveryPublished(scope agentruntime.Scope, raw []byte, name string) {
+func noteDesktopDeliveryPublished(scope agentruntime.Scope, raw []byte, name, path string) {
 	steps := currentDesktopSteps()
 	ledger, ok := steps.(agentservice.DesktopDeliveryLedger)
 	if !ok || ledger == nil {
@@ -4951,9 +4999,94 @@ func noteDesktopDeliveryPublished(scope agentruntime.Scope, raw []byte, name str
 	if runID == "" {
 		return
 	}
+	if rich, ok := ledger.(agentservice.DesktopDeliveryPathLedger); ok {
+		if err := rich.RecordDesktopDeliveryPublishedPath(runID, desktopDeliveryFingerprint(raw), name, path, scope.SessionID); err != nil {
+			log.Printf("[desktop-delivery] run=%s record %s: %v", runID, name, err)
+		}
+		return
+	}
 	if err := ledger.RecordDesktopDelivery(runID, desktopDeliveryFingerprint(raw), name); err != nil {
 		log.Printf("[desktop-delivery] run=%s record %s: %v", runID, name, err)
 	}
+}
+
+// noteDesktopDeliveryPrepared remembers a delivery whose reply has not gone
+// out yet: the file is on the desktop, the bytes are not with the person.
+// The path is kept here so a continuation can hand the same file over again
+// instead of building a second copy under the same name.
+func noteDesktopDeliveryPrepared(scope agentruntime.Scope, raw []byte, name, path string) {
+	steps := currentDesktopSteps()
+	ledger, ok := steps.(agentservice.DesktopDeliveryPathLedger)
+	if !ok || ledger == nil {
+		return
+	}
+	runID := strings.TrimSpace(scope.RunID)
+	if runID == "" {
+		return
+	}
+	if err := ledger.RecordDesktopDeliveryPath(runID, desktopDeliveryFingerprint(raw), name, path, scope.SessionID); err != nil {
+		log.Printf("[desktop-delivery] run=%s prepare %s: %v", runID, name, err)
+	}
+}
+
+// desktopDeliverySameNameInSession reports that this chat already received
+// a file under this name, and where that file is. A report delivered under
+// one name is one report: handing over a second copy under the same name
+// is the repeated output the person complained about, and the second copy is
+// always a rebuilt file with different bytes.
+func desktopDeliverySameNameInSession(scope agentruntime.Scope, name string) (bool, string) {
+	steps := currentDesktopSteps()
+	ledger, ok := steps.(agentservice.DesktopDeliveryPathLedger)
+	if !ok || ledger == nil {
+		return false, ""
+	}
+	sessionID := strings.TrimSpace(scope.SessionID)
+	if sessionID == "" {
+		return false, ""
+	}
+	found, path, err := ledger.DesktopDeliveryPublishedInSession(sessionID, strings.TrimSpace(name))
+	if err != nil {
+		log.Printf("[desktop-delivery] session lookup %s: %v", name, err)
+		return false, ""
+	}
+	return found, path
+}
+
+// desktopSlotAlreadyCarries reports that this reply already carries a file
+// under this name.
+func desktopSlotAlreadyCarries(ctx context.Context, name string) bool {
+	slot := desktopShotSlotFrom(ctx)
+	if slot == nil {
+		return false
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	for _, file := range slot.files {
+		if strings.TrimSpace(file.FileName) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// desktopDeliverySameReplyText tells the model that this message already
+// carries the file.
+func desktopDeliverySameReplyText(name string) string {
+	return fmt.Sprintf("%s 这条消息里已经带了一个同名文件，不要再附第二份。在回复里说明它已经随这条消息发出去了。", name)
+}
+
+// desktopDeliverySameNameText tells the model what to do when the chat
+// already has this file. It must not rebuild it: a rebuilt file is a
+// different file under the same name.
+//
+// The path is not in this text on purpose. This text ends up in the
+// person's chat, and a cloud path is a path the person cannot open.
+func desktopDeliverySameNameText(name, path string) string {
+	return fmt.Sprintf("%s 这份文件在这个聊天里已经交付过一次了。不要重新生成、也不要再交付第二份同名文件：如果人确实没收到，就在回复里说明它之前已经发过；如果人明确要再要一份，交付之前那个文件本身，不要重新生成同名的新文件。", name)
 }
 
 // noteDesktopPublishedDeliveries records the files this reply carried to the
@@ -4973,11 +5106,38 @@ func noteDesktopPublishedDeliveries(run *agentservice.Run, msg *agentservice.Mes
 	if runID == "" {
 		return
 	}
+	// The reply carries the bytes, not their path. The delivery step knows
+	// where the file is, so the path is taken from there: it is what lets a
+	// later turn hand the same file over again.
+	paths := map[string]string{}
+	if arts, ok := steps.(agentservice.DesktopDeliveredArtifacts); ok {
+		if found, err := arts.DesktopDeliveredArtifactPaths(runID); err == nil {
+			paths = found
+		}
+	}
 	for _, item := range msg.Attachments {
 		if item.Delivery != agent.AttachmentDeliveryFile || strings.TrimSpace(item.Data) == "" {
 			continue
 		}
-		if err := ledger.RecordDesktopDelivery(runID, fileFingerprint(item.Data), item.FileName); err != nil {
+		name := strings.TrimSpace(item.FileName)
+		fingerprint := fileFingerprint(item.Data)
+		if rich, ok := ledger.(agentservice.DesktopDeliveryPathLedger); ok {
+			// The reply carries the bytes, not their path. The delivery
+			// step knows where the file is, so the path is taken from
+			// there: it is what lets a later turn hand the same file
+			// over again.
+			path := paths[name]
+			if path == "" {
+				if found, ok, err := rich.DesktopDeliveryPath(runID, fingerprint); err == nil && ok {
+					path = found
+				}
+			}
+			if err := rich.RecordDesktopDeliveryPublishedPath(runID, fingerprint, name, path, run.SessionID); err != nil {
+				log.Printf("[desktop-delivery] run=%s record %s: %v", runID, name, err)
+			}
+			continue
+		}
+		if err := ledger.RecordDesktopDelivery(runID, fingerprint, item.FileName); err != nil {
 			log.Printf("[desktop-delivery] run=%s record %s: %v", runID, item.FileName, err)
 		}
 	}

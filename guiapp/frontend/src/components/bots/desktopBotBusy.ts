@@ -17,6 +17,36 @@ export function activeRunsOccupy(runs: readonly ActiveRunRef[] | null | undefine
 
 export type BusyPending = { pending?: boolean; phase?: string; stale: boolean };
 
+// How long a turn has to have been missing from Hub's active runs before it
+// is retired, and how many reads in a row have to miss it. One empty read
+// is not proof: Hub may be restarting.
+export const TURN_GONE_MISSES = 2;
+export const TURN_GONE_GRACE_MS = 60 * 1000;
+
+// One admitted turn, as this window knows it.
+export type HubTurnCandidate = {
+    // hubSeen marks a turn Hub has listed at least once. A turn Hub never
+    // listed is still being admitted here, so a list that cannot know about
+    // it must not retire it.
+    hubSeen: boolean;
+    // misses counts the reads in which Hub did not list this turn.
+    misses: number;
+    // ageMs is how long the turn has been running.
+    ageMs: number;
+};
+
+// turnRetiredByHub reports that a turn is over because Hub does not list it
+// any more. Hub is the authority on what is still running, and a turn it
+// drops is a turn whose reply is not coming: the result event was lost or
+// the window was reloaded. The busy row used to stay on screen forever in
+// that case (「正在一点点推进」 with nothing running).
+export function turnRetiredByHub(candidate: HubTurnCandidate): boolean {
+    if (!candidate || !candidate.hubSeen) return false;
+    if (candidate.misses < TURN_GONE_MISSES) return false;
+    if (candidate.ageMs < TURN_GONE_GRACE_MS) return false;
+    return true;
+}
+
 // Hub's active runs are the busy signal. The 31-minute clock is used only
 // when that read failed. A turn this page just admitted still counts, because
 // Hub may not have listed it yet.

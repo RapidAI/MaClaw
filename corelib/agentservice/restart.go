@@ -917,6 +917,7 @@ func commitmentRestartBriefBody(cp CommitmentCheckpoint) string {
 	if artifacts := commitmentDeliveredArtifactsBrief(cp.ExternalRefs); artifacts != "" {
 		b.WriteString("已生成并交付过的文件：" + artifacts + "\n")
 		b.WriteString("这些文件只有在回复真正发出时才会到达聊天：先看聊天里有没有附件，没有就重新 deliver 一次同一个文件，不要从头重做整条管线。\n")
+		b.WriteString("括号里是文件在桌面上的路径：文件还在就直接 deliver 那个路径，不要重新生成同名文件。重新生成会得到另一份内容不同、人却认不出的同名文件。这个路径只用来再次 deliver，不要把它当作给人打开的路径写进回复。\n")
 	}
 	b.WriteString("结果不确定、必须先核实的副作用：" + list(cp.UnknownEffects) + "\n")
 	if refs := commitmentCheckpointExternalRefsBrief(cp.ExternalRefs); refs != "" {

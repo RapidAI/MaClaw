@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
-import { activeRunsOccupy, botBusyPhase, reattachStalePending } from './desktopBotBusy';
+import { activeRunsOccupy, botBusyPhase, reattachStalePending, turnRetiredByHub, TURN_GONE_GRACE_MS } from './desktopBotBusy';
 
 const running = { run_id: 'run_6468df58', status: 'running', phase: 'execute' };
 
@@ -53,6 +53,26 @@ describe('bot busy from Hub active runs', () => {
             turnLive: true,
             pending: [{ pending: true, phase: 'execute', stale: false }],
         })).toBe('execute');
+    });
+});
+
+describe('a turn Hub no longer lists is over', () => {
+    const old = { hubSeen: true, misses: 2, ageMs: TURN_GONE_GRACE_MS + 1000 };
+
+    it('retires a turn Hub listed before and dropped after', () => {
+        expect(turnRetiredByHub(old)).toBe(true);
+    });
+
+    it('keeps a turn Hub never listed', () => {
+        expect(turnRetiredByHub({ ...old, hubSeen: false })).toBe(false);
+    });
+
+    it('does not retire on the first empty read', () => {
+        expect(turnRetiredByHub({ ...old, misses: 1 })).toBe(false);
+    });
+
+    it('does not retire a turn that is too young to have been listed', () => {
+        expect(turnRetiredByHub({ ...old, ageMs: 1000 })).toBe(false);
     });
 });
 
