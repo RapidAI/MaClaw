@@ -3,8 +3,10 @@ import { describe, expect, it, beforeEach } from 'vitest';
 import {
     appendBubaoBriefingMessage,
     getBubaoChatMessages,
+    hydrateBubaoChatFromBackend,
     markBubaoBriefingUsed,
     resetBubaoChatForTests,
+    setBubaoChatPersistBridgeForTests,
 } from '../bubaoChat';
 import type { BubaoProfileBriefing } from '../bubaoProfile';
 
@@ -83,5 +85,95 @@ describe('布宝的画像卡在聊天里', () => {
         markBubaoBriefingUsed(id, { picked: '把「天气看板」跑通' });
         appendBubaoBriefingMessage(briefing({ text_version: 'v2' }));
         expect(getBubaoChatMessages()[0].briefing?.picked).toBe('把「天气看板」跑通');
+    });
+
+    it('同一天又重做了一张卡：原地换掉早上那张，聊天里只留一张画像卡', () => {
+        const id = appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
+        const again = appendBubaoBriefingMessage(
+            briefing({ key: 'profile-2026-12-10-bbbbbb', greeting: '你手上有 4 个项目。' }),
+        );
+        expect(again).toBe(id);
+        expect(getBubaoChatMessages().length).toBe(1);
+        expect(getBubaoChatMessages()[0].briefing?.key).toBe('profile-2026-12-10-bbbbbb');
+        expect(getBubaoChatMessages()[0].text).toContain('4 个项目');
+    });
+
+    it('换卡不抹掉今天做过的决定', () => {
+        const id = appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
+        markBubaoBriefingUsed(id, { picked: '把「天气看板」跑通' });
+        appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-bbbbbb' }));
+        expect(getBubaoChatMessages()[0].briefing?.picked).toBe('把「天气看板」跑通');
+    });
+
+    it('别的日子那张卡是另一张卡：各摆各的', () => {
+        appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-aaaaaa' }));
+        appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-11-bbbbbb' }));
+        expect(getBubaoChatMessages().length).toBe(2);
+    });
+
+    it('存档里躺着同一天的两张卡：留最新的那张，聊天里只留一张', async () => {
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [
+                    {
+                        role: 'assistant',
+                        text: '早上那张卡',
+                        id: 1,
+                        briefing: briefing({
+                            key: 'profile-2026-12-10-aaaaaa',
+                            text_version: 'v1',
+                            greeting: '早上那张卡。',
+                            generated_at: '2026-12-10T08:00:00Z',
+                        }),
+                    },
+                    {
+                        role: 'assistant',
+                        text: '后来那张卡',
+                        id: 2,
+                        briefing: briefing({
+                            key: 'profile-2026-12-10-bbbbbb',
+                            text_version: 'v2',
+                            greeting: '后来那张卡。',
+                            generated_at: '2026-12-10T09:00:00Z',
+                        }),
+                    },
+                ],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 2,
+            }),
+            save: async () => {},
+        });
+        hydrateBubaoChatFromBackend();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(getBubaoChatMessages().length).toBe(1);
+        expect(getBubaoChatMessages()[0].briefing?.key).toBe('profile-2026-12-10-bbbbbb');
+        expect(getBubaoChatMessages()[0].text).toContain('后来那张卡');
+    });
+
+    it('存档里是早上那张卡：后来的那张原地换掉它，存档里也不留两张', async () => {
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [
+                    {
+                        role: 'assistant',
+                        text: '早上那张卡',
+                        id: 1,
+                        briefing: briefing({ key: 'profile-2026-12-10-aaaaaa' }),
+                    },
+                ],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 1,
+            }),
+            save: async () => {},
+        });
+        hydrateBubaoChatFromBackend();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        appendBubaoBriefingMessage(briefing({ key: 'profile-2026-12-10-bbbbbb' }));
+        expect(getBubaoChatMessages().length).toBe(1);
+        expect(getBubaoChatMessages()[0].briefing?.key).toBe('profile-2026-12-10-bbbbbb');
     });
 });
