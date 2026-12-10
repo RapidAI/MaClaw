@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +62,10 @@ const (
 	bubaoProfileStartDelay = 2 * time.Second
 	// bubaoProfileRetryDelay is when a first read came back empty.
 	bubaoProfileRetryDelay = 30 * time.Second
+	// bubaoProfileTextVersion marks the wording of the card. Bump it
+	// when the words the operator reads change: the card is then made
+	// again, and the old one is replaced in place instead of piling up.
+	bubaoProfileTextVersion = "v4"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -136,6 +142,10 @@ type BubaoProfileBriefing struct {
 	// Key identifies this briefing. The same day and the same projects mean
 	// the same key, so 布宝 does not post the same card twice a day.
 	Key string `json:"key"`
+	// TextVersion says which wording this card is written in. When the
+	// wording changes, the card is made again — otherwise the operator
+	// keeps reading the sentence that was replaced.
+	TextVersion string `json:"text_version,omitempty"`
 	// Profile is the read of the user.
 	Profile BubaoUserProfile `json:"profile"`
 	// Greeting is 布宝's own line for the card.
@@ -332,104 +342,233 @@ func bubaoProfileBuild(projects []BubaoProfileProject) BubaoUserProfile {
 // bubaoProfileFocus is the kind most of the projects share. It is the main
 // line of work, not the newest project: a user with six Go projects and one
 // design file is working on Go.
+// bubaoProfileFocus is the main line of work: the kind most of the
+// projects share. It names the shape of the work, not the machine's
+// bookkeeping.
 func bubaoProfileFocus(projects []BubaoProfileProject) string {
 	counts := map[string]int{}
-	for _, project := range projects {
-		if project.Kind == "" {
+	for _, workType := range bubaoProfileWorkTypes(projects) {
+		if workType.label == "" {
 			continue
 		}
-		counts[project.Kind]++
+		counts[workType.label]++
 	}
 	best := ""
 	bestCount := 0
-	for kind, count := range counts {
-		if count > bestCount || (count == bestCount && kind < best) {
-			best = kind
+	for label, count := range counts {
+		if count > bestCount || (count == bestCount && label < best) {
+			best = label
 			bestCount = count
 		}
 	}
 	return best
 }
 
-// bubaoProfileThreads are the subjects that show up in more than one project.
-func bubaoProfileThreads(projects []BubaoProfileProject) []string {
-	counts := map[string]int{}
+// bubaoProfileWorkType is what a project is, in words the operator reads.
+//
+// 项目的标签里混着系统的簿记标签（manual_task、recent_task、task_management
+// 这些是机器写下的，操作者从没手写过一个字）。把它们直接摆给用户，用户读到
+// 的是一串机器词，不是自己的活儿。所以每个项目归到一个「这类活」上 ——
+// 说的是活儿的形状，不是机器的记账。
+type bubaoProfileWorkType struct {
+	// key 是短核心词：接地时用它找依据（「手动发起」比整句话好找）。
+	key string
+	// label 是给用户看的完整说法。
+	label string
+}
+
+// bubaoProfileInternalTags are the machine's own bookkeeping markers. They
+// say how the program stores a task, not what the operator is doing.
+var bubaoProfileInternalTags = []string{
+	"manual_task", "recent_task", "task_management", "task_user_created",
+	"task_user_saved", "tangible_output", "task_sediment", "coding_dev",
+	"remote_coding_dev",
+}
+
+// bubaoProfileInternalWorkTypes maps the internal markers to a phrase the
+// operator can read. The order matters: the first hit wins, so the specific
+// kind of work (写代码) beats the generic bookkeeping one (手动发起).
+var bubaoProfileInternalWorkTypes = []struct {
+	tag   string
+	key   string
+	label string
+}{
+	{tag: "remote_coding_dev", key: "远端写代码", label: "远端写代码的活儿"},
+	{tag: "coding_dev", key: "写代码", label: "写代码的活儿"},
+	{tag: "task_user_saved", key: "自己存下", label: "自己存下的活儿"},
+	{tag: "task_user_created", key: "手动发起", label: "自己手动发起的小活儿"},
+	{tag: "manual_task", key: "手动发起", label: "自己手动发起的小活儿"},
+	{tag: "task_management", key: "任务管理", label: "任务管理"},
+}
+
+// bubaoProfileIsInternalTag says whether the tag is the machine's own.
+func bubaoProfileIsInternalTag(tag string) bool {
+	trimmed := strings.TrimSpace(tag)
+	for _, item := range bubaoProfileInternalTags {
+		if trimmed == item {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileWorkflowTypeLabel says the kind of work from the workflow
+// type. An unknown type is left out: a machine word the operator never
+// wrote is not a kind of work.
+func bubaoProfileWorkflowTypeLabel(project BubaoProfileProject) string {
+	kind := strings.TrimSpace(project.Kind)
+	if kind == "" {
+		return ""
+	}
+	label := workflowTypeLabel(kind)
+	if label == "" || label == kind {
+		return ""
+	}
+	return label + "这类活"
+}
+
+// bubaoProfileInternalWorkTypeOf says what kind of work the project is, by
+// its internal markers.
+func bubaoProfileInternalWorkTypeOf(project BubaoProfileProject) (bubaoProfileWorkType, bool) {
+	for _, item := range bubaoProfileInternalWorkTypes {
+		if bubaoProfileProjectHasTag(project, item.tag) {
+			return bubaoProfileWorkType{key: item.key, label: item.label}, true
+		}
+	}
+	return bubaoProfileWorkType{}, false
+}
+
+// bubaoProfileWorkTypes says what kind of work each project is — one label
+// per project.
+//
+// 一个项目只归一类：它身上好几个簿记标签（manual_task、recent_task、
+// task_management）说的是同一件事 —— 归成三条，用户读到的就是同一句话
+// 说三遍。
+//
+// 归类的顺序：机器的簿记标签先翻成人话；没有的话用用户自己写的标签（那是
+// 用户自己的词）；再没有就看活儿类型。
+func bubaoProfileWorkTypes(projects []BubaoProfileProject) []bubaoProfileWorkType {
+	// 用户自己写的标签先数一遍：反复出现的那个才是真正在反复做的活。
+	userTagCounts := map[string]int{}
 	for _, project := range projects {
 		seen := map[string]bool{}
 		for _, tag := range project.Tags {
-			if seen[tag] {
+			trimmed := strings.TrimSpace(tag)
+			if trimmed == "" || bubaoProfileIsInternalTag(trimmed) || seen[trimmed] {
 				continue
 			}
-			seen[tag] = true
-			counts[tag]++
+			seen[trimmed] = true
+			userTagCounts[trimmed]++
 		}
 	}
-	type thread struct {
-		tag   string
-		count int
+	out := make([]bubaoProfileWorkType, len(projects))
+	for i, project := range projects {
+		if workType, ok := bubaoProfileInternalWorkTypeOf(project); ok {
+			out[i] = workType
+			continue
+		}
+		best, bestCount := "", 0
+		for _, tag := range project.Tags {
+			trimmed := strings.TrimSpace(tag)
+			if trimmed == "" || bubaoProfileIsInternalTag(trimmed) {
+				continue
+			}
+			count := userTagCounts[trimmed]
+			if count > bestCount || (count == bestCount && trimmed < best) {
+				best, bestCount = trimmed, count
+			}
+		}
+		if best != "" {
+			out[i] = bubaoProfileWorkType{key: best, label: best}
+			continue
+		}
+		if label := bubaoProfileWorkflowTypeLabel(project); label != "" {
+			out[i] = bubaoProfileWorkType{key: label, label: label}
+		}
 	}
-	items := make([]thread, 0, len(counts))
-	for tag, count := range counts {
-		items = append(items, thread{tag: tag, count: count})
+	return out
+}
+
+// bubaoProfileTypeFor says which kind of work this project is, within the
+// profile it belongs to.
+func bubaoProfileTypeFor(project BubaoProfileProject, profile BubaoUserProfile) (bubaoProfileWorkType, bool) {
+	types := bubaoProfileWorkTypes(profile.Projects)
+	for i, item := range profile.Projects {
+		if item.Path != project.Path || item.Name != project.Name {
+			continue
+		}
+		if i < len(types) && types[i].label != "" {
+			return types[i], true
+		}
+		return bubaoProfileWorkType{}, false
+	}
+	return bubaoProfileWorkType{}, false
+}
+
+// bubaoProfileThread is one kind of work and how many projects show it.
+type bubaoProfileThread struct {
+	// label 是给用户看的说法。
+	label string
+	// count 是有几个项目是这一类。
+	count int
+}
+
+// bubaoProfileThreadsCounted counts the kinds of work the projects show.
+//
+// 一个项目只算一次：同一个项目身上好几个簿记标签（manual_task、
+// recent_task、task_management）说的是同一件事 —— 数成三条，用户读到的
+// 就是同一句话说三遍。
+func bubaoProfileThreadsCounted(projects []BubaoProfileProject, limit int) []bubaoProfileThread {
+	counts := map[string]int{}
+	for _, item := range bubaoProfileWorkTypes(projects) {
+		if item.label == "" {
+			continue
+		}
+		counts[item.label]++
+	}
+	items := make([]bubaoProfileThread, 0, len(counts))
+	for label, count := range counts {
+		items = append(items, bubaoProfileThread{label: label, count: count})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
 		if items[i].count != items[j].count {
 			return items[i].count > items[j].count
 		}
-		return items[i].tag < items[j].tag
+		return items[i].label < items[j].label
 	})
-	out := make([]string, 0, 4)
+	out := make([]bubaoProfileThread, 0, len(items))
 	for _, item := range items {
 		if item.count < 2 {
 			break
 		}
-		out = append(out, item.tag)
-		if len(out) >= 4 {
+		out = append(out, item)
+		if len(out) >= limit {
 			break
 		}
 	}
 	return out
 }
 
+// bubaoProfileThreads are the kinds of work that show up in more than one
+// project.
+func bubaoProfileThreads(projects []BubaoProfileProject) []string {
+	threads := bubaoProfileThreadsCounted(projects, 4)
+	out := make([]string, 0, len(threads))
+	for _, thread := range threads {
+		out = append(out, thread.label)
+	}
+	return out
+}
 
-// bubaoProfileRepeatedThreads are the subjects that show up in more than one
-// project. A subject that keeps coming back is the most valuable thing the
-// profile can notice: the work around it is repeatable.
+// bubaoProfileRepeatedThreads are the kinds of work that show up in more than
+// one project, with how many projects show them. A kind of work that keeps
+// coming back is the most valuable thing the profile can notice: the work
+// around it is repeatable.
 func bubaoProfileRepeatedThreads(projects []BubaoProfileProject) []string {
-	counts := map[string]int{}
-	for _, project := range projects {
-		seen := map[string]bool{}
-		for _, tag := range project.Tags {
-			if seen[tag] {
-				continue
-			}
-			seen[tag] = true
-			counts[tag]++
-		}
-	}
-	type thread struct {
-		tag   string
-		count int
-	}
-	items := make([]thread, 0, len(counts))
-	for tag, count := range counts {
-		items = append(items, thread{tag: tag, count: count})
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].count != items[j].count {
-			return items[i].count > items[j].count
-		}
-		return items[i].tag < items[j].tag
-	})
-	out := make([]string, 0, 3)
-	for _, item := range items {
-		if item.count < 2 {
-			break
-		}
-		out = append(out, fmt.Sprintf("%s（%d 个项目都有）", item.tag, item.count))
-		if len(out) >= 3 {
-			break
-		}
+	threads := bubaoProfileThreadsCounted(projects, 3)
+	out := make([]string, 0, len(threads))
+	for _, thread := range threads {
+		out = append(out, fmt.Sprintf("%s（%d 个项目都有）", thread.label, thread.count))
 	}
 	return out
 }
@@ -536,7 +675,7 @@ func bubaoProfileTendency(profile BubaoUserProfile) string {
 	case len(profile.Threads) > 0 && len(profile.Projects) >= 2:
 		return fmt.Sprintf(
 			"你做的是同一类活的反复（%s），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。",
-			strings.Join(profile.Threads, "、"),
+			strings.Join(bubaoProfileTopThreads(profile.Threads, 2), "、"),
 		)
 	case started > 0 && started > shipped:
 		return "你眼下更缺的是把手上这些收尾，不是再开新的 —— 先挑一件做完，比再开一件更省时间。"
@@ -553,13 +692,14 @@ func bubaoProfileTendency(profile BubaoUserProfile) string {
 // suggestion has to grow out of one of them.
 func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 	var facts []string
-	for _, project := range profile.Projects {
+	workTypes := bubaoProfileWorkTypes(profile.Projects)
+	for index, project := range profile.Projects {
 		var parts []string
 		if project.Kind != "" {
 			parts = append(parts, "类型 "+project.Kind)
 		}
-		if len(project.Tags) > 0 {
-			parts = append(parts, "标签 "+strings.Join(project.Tags, "、"))
+		if index < len(workTypes) && workTypes[index].label != "" {
+			parts = append(parts, "类型 "+workTypes[index].label)
 		}
 		if len(project.Artifacts) > 0 {
 			parts = append(parts, "产出 "+strings.Join(project.Artifacts, "、"))
@@ -577,10 +717,10 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 		facts = append(facts, clipBubaoRunes(line, bubaoProfileFactMaxRunes))
 	}
 	if len(profile.Threads) > 0 {
-		facts = append(facts, "反复出现的主题："+strings.Join(profile.Threads, "、"))
+		facts = append(facts, "反复做的是："+strings.Join(profile.Threads, "、"))
 	}
 	if profile.Focus != "" {
-		facts = append(facts, "多数项目都是 "+profile.Focus+" 一类")
+		facts = append(facts, "多数项目都是 "+profile.Focus)
 	}
 	if len(profile.Stalled) > 0 {
 		facts = append(facts, "很久没动的项目："+strings.Join(profile.Stalled, "、"))
@@ -594,6 +734,22 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 	return facts
 }
 
+// bubaoProfileGreetingCountMatches says whether the greeting counts the
+// projects right.
+//
+// 开场白里写错项目数，用户一眼就看见卡上自相矛盾（开场白说 11 个，紧挨着
+// 的摘要说 12 个）。数不对就用宿主那句 —— 它数得准。
+func bubaoProfileGreetingCountMatches(greeting string, profile BubaoUserProfile) bool {
+	if profile.ProjectCount <= 0 {
+		return true
+	}
+	for _, match := range regexp.MustCompile(`(\d+)\s*个项目`).FindAllStringSubmatch(greeting, -1) {
+		// 写了数就得数对；没提数就随它去。
+		return match[1] == strconv.Itoa(profile.ProjectCount)
+	}
+	return true
+}
+
 // bubaoProfileGreeting is 布宝's own line for the card. It names the
 // projects: a greeting that says nothing about the user's own work is a
 // template, and templates are what AGENTS.md keeps banning.
@@ -601,7 +757,14 @@ func bubaoProfileGreeting(profile BubaoUserProfile) string {
 	if len(profile.Projects) == 0 {
 		return ""
 	}
+	// 最近动过的那个：项目列表不是按最近活动排的，取第一个就可能说出
+	// 「最近在动」+「冷了很久」这种自相矛盾的话。
 	newest := profile.Projects[0]
+	for _, project := range profile.Projects[1:] {
+		if project.LastActivity > newest.LastActivity {
+			newest = project
+		}
+	}
 	switch len(profile.Projects) {
 	case 1:
 		return fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name)
@@ -678,17 +841,18 @@ func bubaoProfileWhyGrounded(why string, project BubaoProfileProject, profile Bu
 	if mentionsResolved {
 		return true
 	}
-	for _, tag := range project.Tags {
-		if tag != "" && strings.Contains(trimmed, tag) {
+	// 这件活是哪一类：依据点了这一类，接得上。
+	if workType, ok := bubaoProfileTypeFor(project, profile); ok {
+		if strings.Contains(trimmed, workType.label) || strings.Contains(trimmed, workType.key) {
 			return true
 		}
 	}
-	// 反复出现的主题：前提是这个项目确实带着那个主题。
+	// 反复出现的那一类活：前提是这个项目确实是这一类。
 	for _, thread := range profile.Threads {
 		if thread == "" || !strings.Contains(trimmed, thread) {
 			continue
 		}
-		if bubaoProfileProjectHasTag(project, thread) {
+		if bubaoProfileProjectIsType(project, profile, thread) {
 			return true
 		}
 	}
@@ -749,13 +913,13 @@ func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSu
 	if len(profile.Threads) > 0 {
 		thread := profile.Threads[0]
 		for _, project := range profile.Projects {
-			if used[projectKey(project)] || !bubaoProfileProjectHasTag(project, thread) {
+			if used[projectKey(project)] || !bubaoProfileProjectIsType(project, profile, thread) {
 				continue
 			}
 			used[projectKey(project)] = true
 			out = append(out, BubaoProfileSuggestion{
 				Title: fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name),
-				Why:   fmt.Sprintf("「%s」在好几个项目里都出现过 —— 重复的那部分不用你天天做", thread),
+				Why:   fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", thread, project.Name),
 				Prompt: fmt.Sprintf(
 					"在「%s」这个项目里，把每次都要重做的那部分排成每天早上 8:30 自动做一次；做完把结果发给我。",
 					project.Name,
@@ -840,6 +1004,49 @@ func bubaoProfileProjectHasTag(project BubaoProfileProject, tag string) bool {
 	return false
 }
 
+// bubaoProfileProjectIsType says whether the project is this kind of work.
+func bubaoProfileProjectIsType(project BubaoProfileProject, profile BubaoUserProfile, label string) bool {
+	workType, ok := bubaoProfileTypeFor(project, profile)
+	if !ok {
+		return false
+	}
+	return workType.label == label
+}
+
+// bubaoProfileTopThreads keeps the first few threads: a line that names
+// four kinds of work reads like a list, not like a read of the user.
+func bubaoProfileTopThreads(threads []string, limit int) []string {
+	if limit <= 0 || len(threads) <= limit {
+		return threads
+	}
+	return threads[:limit]
+}
+
+// bubaoProfileInternalMarkers are the machine's own words. A card that
+// shows them to the operator is showing bookkeeping, not their work — and
+// a sentence that names them is a sentence the model copied out of the
+// fact sheet, not one it wrote for the user.
+var bubaoProfileInternalMarkers = []string{
+	"manual_task", "recent_task", "task_management", "task_user_created",
+	"task_user_saved", "tangible_output", "task_sediment", "coding_dev",
+	"remote_coding_dev", "source:", "forked_",
+}
+
+// bubaoProfileLeaksInternals says whether the sentence shows the operator
+// a machine marker instead of their own work.
+func bubaoProfileLeaksInternals(text string) bool {
+	lowered := strings.ToLower(strings.TrimSpace(text))
+	if lowered == "" {
+		return false
+	}
+	for _, marker := range bubaoProfileInternalMarkers {
+		if strings.Contains(lowered, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 
 // bubaoProfileSystemPrompt tells the model what it may write.
 //
@@ -905,7 +1112,8 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 		return "", nil
 	}
 	greeting := clipBubaoRunes(strings.TrimSpace(answer.Greeting), bubaoProfileGreetingMaxRunes)
-	if greeting == "" || bubaoProfileSuggestionStock(greeting) {
+	if greeting == "" || bubaoProfileSuggestionStock(greeting) || bubaoProfileLeaksInternals(greeting) ||
+		!bubaoProfileGreetingCountMatches(greeting, profile) {
 		greeting = bubaoProfileGreeting(profile)
 	}
 	out := make([]BubaoProfileSuggestion, 0, len(answer.Suggestions))
@@ -922,6 +1130,10 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 			continue
 		}
 		if bubaoProfileSuggestionStock(suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt) {
+			continue
+		}
+		// 机器词漏给用户 = 这句话是从事实表里抄的，不是写给用户的话。
+		if bubaoProfileLeaksInternals(suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt) {
 			continue
 		}
 		if bubaoProfileSuggestionIsQuestion(suggestion.Prompt) {
@@ -1044,6 +1256,20 @@ func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 	}
 	greeting, suggestions := parseBubaoProfileAnswer(resp.Content, profile)
 	return greeting, suggestions, nil
+}
+
+// bubaoProfileBriefingReusable says whether the stored card can be handed
+// out again: same projects, same day, and the same wording.
+//
+// 文案版本对不上就重做这张卡 —— 用户该读到新的说法，而不是早上那句。
+func bubaoProfileBriefingReusable(file *bubaoProfileBriefingFile, key string) bool {
+	if file == nil || file.Key != key {
+		return false
+	}
+	if file.Briefing.TextVersion != bubaoProfileTextVersion {
+		return false
+	}
+	return len(file.Briefing.Suggestions) > 0
 }
 
 // bubaoProfileBriefingPath is where the card of the day is kept.
@@ -1174,7 +1400,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		return nil, nil
 	}
 	key := bubaoProfileKey(projects)
-	if file, err := a.loadBubaoProfileBriefingFile(); err == nil && file != nil && file.Key == key && len(file.Briefing.Suggestions) > 0 {
+	if file, err := a.loadBubaoProfileBriefingFile(); err == nil && bubaoProfileBriefingReusable(file, key) {
 		briefing := file.Briefing
 		// 这张卡昨天用过没有？用过就照旧记着，别再摆一遍让人点第二次。
 		if a.bubaoProfileApplySpentState(&briefing) {
@@ -1200,6 +1426,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	}
 	briefing := BubaoProfileBriefing{
 		Key:         key,
+		TextVersion: bubaoProfileTextVersion,
 		Profile:     profile,
 		Greeting:    greeting,
 		Suggestions: suggestions,

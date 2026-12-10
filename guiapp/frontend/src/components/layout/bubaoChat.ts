@@ -21,7 +21,7 @@
 import { LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
 import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
 import type { StewardAttachment } from "./bubaoSteward";
-import type { BubaoProfileBriefing } from "./bubaoProfile";
+import { bubaoProfileTextVersionRank, type BubaoProfileBriefing } from "./bubaoProfile";
 
 /** 汇报气泡带着的那份报告。
  *
@@ -497,6 +497,33 @@ function mergeBubaoBriefingSpent(
     return { ...target, picked: nextPicked, skipped: nextSkipped };
 }
 
+/**
+ * 同一张卡的两份样子：文案新的一份说了算，用过的状态两边都算。
+ *
+ * 后端换了说法就会重做这张卡（文案版本号跟着变）。那时候该把早上摆过的那张
+ * 原地换掉 —— 用户看的还是同一张卡，只是话说得更像人话；再摆一张新的，
+ * 聊天里就会堆着两张画像卡。
+ *
+ * refreshed 说文案是不是换了：换了才值得改写气泡，没换只是「用过没有」
+ * 要对齐。
+ */
+function mergeBubaoBriefingContent(
+    live?: BubaoProfileBriefing | null,
+    incoming?: BubaoProfileBriefing | null,
+): { briefing: BubaoProfileBriefing; refreshed: boolean } | null {
+    if (!live || !incoming) return null;
+    const refreshed = bubaoProfileTextVersionRank(incoming) > bubaoProfileTextVersionRank(live);
+    const base = refreshed ? incoming : live;
+    const picked = (incoming.picked || "").trim() || (live.picked || "").trim();
+    const skipped = !!(incoming.skipped || live.skipped);
+    const next: BubaoProfileBriefing = { ...base };
+    if (picked) next.picked = picked;
+    else delete next.picked;
+    if (skipped) next.skipped = true;
+    else delete next.skipped;
+    return { briefing: next, refreshed };
+}
+
 /** 把水合期间落进来的那条消息放回原位：同去重键的气泡就地合并，
  * 没有就按原 id 补一条新的。 */
 function restoreBubaoChatRow(row: BubaoChatMessage): void {
@@ -505,6 +532,12 @@ function restoreBubaoChatRow(row: BubaoChatMessage): void {
         // 存档里已经有同一张卡了：水合期再补一条就是同一张卡摆两次。
         const live = messages.find((item) => item.briefing?.key === briefingKey);
         if (live) {
+            // 存档里这份是更新的说法：活窗口里那张换成它。
+            const refreshed = mergeBubaoBriefingContent(live.briefing, row.briefing);
+            if (refreshed && refreshed.refreshed) {
+                updateBubaoChatMessage(live.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+                return;
+            }
             // 但水合期这条可能是用户刚点的：用户做过的决定算数。
             const merged = mergeBubaoBriefingSpent(live.briefing, row.briefing);
             if (merged) {
@@ -514,6 +547,11 @@ function restoreBubaoChatRow(row: BubaoChatMessage): void {
         }
         const archivedRow = archived.find((item) => item.briefing?.key === briefingKey);
         if (archivedRow) {
+            const refreshed = mergeBubaoBriefingContent(archivedRow.briefing, row.briefing);
+            if (refreshed && refreshed.refreshed) {
+                updateBubaoChatMessage(archivedRow.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+                return;
+            }
             const merged = mergeBubaoBriefingSpent(archivedRow.briefing, row.briefing);
             if (merged) {
                 updateBubaoChatMessage(archivedRow.id, "", { briefing: merged });
@@ -565,6 +603,13 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     if (!key) return -1;
     const live = messages.find((row) => row.briefing?.key === key);
     if (live) {
+        // 文案换过了：这张卡原地换成新说法。用户看的还是同一张卡，只是话
+        // 说得更像人话 —— 再摆一张新的，聊天里就会堆着两张画像卡。
+        const refreshed = mergeBubaoBriefingContent(live.briefing, briefing);
+        if (refreshed && refreshed.refreshed) {
+            updateBubaoChatMessage(live.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+            return live.id;
+        }
         // 同一张卡又来了：不新摆一张，只把「用过没有」对进去。
         const merged = mergeBubaoBriefingSpent(live.briefing, briefing);
         if (merged) {
@@ -574,6 +619,11 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     }
     const archivedRow = archived.find((row) => row.briefing?.key === key);
     if (archivedRow) {
+        const refreshed = mergeBubaoBriefingContent(archivedRow.briefing, briefing);
+        if (refreshed && refreshed.refreshed) {
+            updateBubaoChatMessage(archivedRow.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+            return archivedRow.id;
+        }
         const merged = mergeBubaoBriefingSpent(archivedRow.briefing, briefing);
         if (merged) {
             updateBubaoChatMessage(archivedRow.id, "", { briefing: merged });

@@ -22,12 +22,12 @@ const wire = {
             { name: "天气看板", path: "D:/work/weather", kind: "coding_dev", tags: ["go", "docker"], artifacts: ["weather.pdf"], has_output: true },
             { name: "报表工具", path: "D:/work/report", kind: "coding_dev", tags: ["go"] },
         ],
-        focus: "coding_dev",
-        threads: ["go"],
+        focus: "自己手动发起的小活儿",
+        threads: ["自己手动发起的小活儿"],
         stalled: ["报表工具"],
-        habits: ["你反复在做同一类活：go（2 个项目都有）", "这几个项目里只有 1 个做出了东西（开了 2 个）"],
+        habits: ["你反复在做同一类活：自己手动发起的小活儿（2 个项目都有）", "这几个项目里只有 1 个做出了东西（开了 2 个）"],
         tendency: "你眼下更缺的是把手上这些收尾，不是再开新的。",
-        facts: ["项目「天气看板」（目录 D:/work/weather）：类型 coding_dev"],
+        facts: ["项目「天气看板」（目录 D:/work/weather）：类型 自己手动发起的小活儿"],
     },
     suggestions: [
         { title: "把「天气看板」的部署说明补齐", why: "它最近在动，但产出还没写清", prompt: "在「天气看板」里补一份部署说明。", project_path: "D:/work/weather", project_name: "天气看板" },
@@ -45,7 +45,7 @@ describe("布宝的画像卡", () => {
         expect(briefing?.suggestions[0].why).toContain("产出还没写清");
         expect(briefing?.suggestions[0].project_path).toBe("D:/work/weather");
         expect(briefing?.profile.projects).toHaveLength(2);
-        expect(briefing?.profile.threads).toEqual(["go"]);
+        expect(briefing?.profile.threads).toEqual(["自己手动发起的小活儿"]);
         // 习惯与倾向是画像的内核：用户要看见自己是怎么干活的。
         expect(briefing?.profile.habits).toHaveLength(2);
         expect(briefing?.profile.habits?.[0]).toContain("反复在做同一类活");
@@ -63,12 +63,13 @@ describe("布宝的画像卡", () => {
         })).toBeNull();
     });
 
-    it("摘要说的是这份画像本身：几个项目、什么主线、什么主题", () => {
+    it("摘要说的是这份画像本身：几个项目、什么主线", () => {
         const briefing = normalizeBubaoProfileBriefing(wire);
         const summary = bubaoProfileSummary(briefing!);
         expect(summary).toContain("2 个项目");
-        expect(summary).toContain("coding_dev");
-        expect(summary).toContain("go");
+        expect(summary).toContain("自己手动发起的小活儿");
+        // 摘要不再摆一遍习惯：同一句话说两遍就是噪声。
+        expect(summary).not.toContain("反复出现");
     });
 
     it("卡用过了就是用过了：接下了哪一条、或者跳过了", () => {

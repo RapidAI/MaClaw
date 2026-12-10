@@ -64,4 +64,24 @@ describe('布宝的画像卡在聊天里', () => {
         appendBubaoBriefingMessage(briefing());
         expect(getBubaoChatMessages()[0].briefing?.skipped).toBe(true);
     });
+
+    it('文案换了就原地换掉那张卡：还是同一张卡，只是话说得像人话了', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        // 后端换了说法，重做了一张卡（文案版本号跟着变）。
+        const again = appendBubaoBriefingMessage(briefing({
+            text_version: 'v2',
+            greeting: '你手上有 3 个项目，清一色是手动发起的小活儿。',
+        }));
+        expect(again).toBe(id);
+        expect(getBubaoChatMessages().length).toBe(1);
+        expect(getBubaoChatMessages()[0].briefing?.greeting).toContain("清一色是手动发起");
+        expect(getBubaoChatMessages()[0].briefing?.text_version).toBe('v2');
+    });
+
+    it('换文案不抹掉用户做过的决定：用过的状态留住', () => {
+        const id = appendBubaoBriefingMessage(briefing());
+        markBubaoBriefingUsed(id, { picked: '把「天气看板」跑通' });
+        appendBubaoBriefingMessage(briefing({ text_version: 'v2' }));
+        expect(getBubaoChatMessages()[0].briefing?.picked).toBe('把「天气看板」跑通');
+    });
 });
