@@ -6441,6 +6441,17 @@ shop_checkout 扫描时把勾选清单（标题/数量/价格/勾选态）结构
 
 ## 联机帮助镜像：源码仓 + 文档仓（MaClawSrv + agentservice）
 
+- **`protocol.version=2` 要按本机 git 的能力给**：git 2.18 才有这个键（2.26 起默认
+  v2）。Ubuntu 18.04 的 git 2.17.1 **拒绝这个值**，每一次 fetch 都死在
+  `fatal: unknown value for config 'protocol.version': 2` —— 镜像永远停在旧
+  提交，客服读的是过期源码（2026-12-10 现场：`help-sync.json` 里 `ok:false`、
+  `sync_pending:true`、`last_error` 就是这句）。`helpGitNetworkConfigs()` 现在按
+  `helpGitSupportsProtocolV2()`（探测 `git version`，2.18+ 才给）决定要不要加这个
+  `-c`；`persistHelpGitTransport()` 在老 git 上**删掉**仓库配置里已有的
+  `protocol.version`（嵌套的 blob fetch 读的是仓库配置，不是父进程的 `-c`），
+  这样旧 build 写坏的镜像会被自愈。注意：`git config --unset` 删不存在的键会
+  退出码 5，得当成功处理。
+
 - MaClaw Help（`ve_employee_id = maclaw-help`）有两个只读镜像，都在实例
   runtime 目录下、workspace 之外：`help-source/`（产品源码，默认
   `https://github.com/RapidAI/MaClaw.git`，同步时排除 `build/`）和
