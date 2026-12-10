@@ -34,6 +34,38 @@ type DesktopDeliveryLedger interface {
 	DesktopDeliveryPublished(runID, fingerprint string) (bool, error)
 }
 
+// DesktopDeliveryPathLedger is the optional extension of the delivery
+// ledger. It remembers WHERE a delivered file is and WHICH chat session
+// received it. The name is what a continuation needs to reuse the file
+// instead of rebuilding the whole pipeline, and the session is what tells a
+// second copy of the same name apart from a fresh request.
+//
+// It is optional on purpose: a store that does not keep this extra fact
+// still serves the ledger contract above.
+type DesktopDeliveryPathLedger interface {
+	// RecordDesktopDeliveryPath remembers a delivery that is not published
+	// yet: the file is on the desktop, but the reply carrying it has not
+	// gone out. The path is what a continuation needs to hand the same file
+	// over again.
+	RecordDesktopDeliveryPath(runID, fingerprint, name, path, sessionID string) error
+	// RecordDesktopDeliveryPublishedPath remembers a delivery that reached
+	// the person, with the file's path and the chat session it went to.
+	RecordDesktopDeliveryPublishedPath(runID, fingerprint, name, path, sessionID string) error
+	// DesktopDeliveryPublishedInSession reports that this chat already
+	// received a file under this name.
+	DesktopDeliveryPublishedInSession(sessionID, name string) (found bool, path string, err error)
+	// DesktopDeliveryPath reports where a delivered file of this run is.
+	DesktopDeliveryPath(runID, fingerprint string) (string, bool, error)
+}
+
+// DesktopDeliveredArtifacts is the optional extension that reports where the
+// files a run delivered are. The ledger keeps the path; the reply that
+// carried the bytes does not, and it must not: a cloud path in a person
+// facing reply is a path the person cannot open.
+type DesktopDeliveredArtifacts interface {
+	DesktopDeliveredArtifactPaths(runID string) (map[string]string, error)
+}
+
 // DesktopStepper returns the sqlite step journal, or nil when this service
 // has no database. Resume does not send and does not persist from EndDesktopRound.
 func (s *Service) DesktopStepper() DesktopStepper {
@@ -138,9 +170,59 @@ func (s *SQLiteStore) ensureDesktopDeliveryLedgerLocked() error {
   fingerprint TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL,
+  path TEXT NOT NULL DEFAULT '',
+  session_id TEXT NOT NULL DEFAULT '',
+  published INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (run_id, fingerprint)
 )`)
-	return err
+	if err != nil {
+		return err
+	}
+	// A ledger written by an older binary has no path and no session. Those
+	// two columns are what let a later turn hand the same file over again
+	// instead of rebuilding it, so they are added in place.
+	for _, col := range []struct{ name, ddl string }{
+		{"path", `ALTER TABLE desktop_delivery_ledger ADD COLUMN path TEXT NOT NULL DEFAULT ''`},
+		{"session_id", `ALTER TABLE desktop_delivery_ledger ADD COLUMN session_id TEXT NOT NULL DEFAULT ''`},
+		{"published", `ALTER TABLE desktop_delivery_ledger ADD COLUMN published INTEGER NOT NULL DEFAULT 1`},
+	} {
+		has, err := s.desktopDeliveryLedgerHasColumnLocked(col.name)
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := s.db.Exec(col.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// desktopDeliveryLedgerHasColumnLocked reports whether the ledger already
+// carries a column. An older ledger is migrated in place, so the check has
+// to be the schema's own answer and not a version counter.
+func (s *SQLiteStore) desktopDeliveryLedgerHasColumnLocked(name string) (bool, error) {
+	rows, err := s.db.Query(`PRAGMA table_info(desktop_delivery_ledger)`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var colName, colType string
+		var notNull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if strings.EqualFold(strings.TrimSpace(colName), strings.TrimSpace(name)) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // RecordDesktopDelivery remembers that a reply carrying this file reached the
@@ -163,9 +245,135 @@ func (s *SQLiteStore) RecordDesktopDelivery(runID, fingerprint, name string) err
 	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`INSERT INTO desktop_delivery_ledger(run_id,fingerprint,name,created_at) VALUES(?,?,?,?) ON CONFLICT(run_id,fingerprint) DO UPDATE SET name=excluded.name`,
+	_, err := s.db.Exec(`INSERT INTO desktop_delivery_ledger(run_id,fingerprint,name,created_at,published) VALUES(?,?,?,?,1) ON CONFLICT(run_id,fingerprint) DO UPDATE SET name=excluded.name,published=1`,
 		runID, fingerprint, strings.TrimSpace(name), time.Now().UTC().Unix())
 	return err
+}
+
+// RecordDesktopDeliveryPath remembers a delivery that has NOT reached the
+// person yet: the file is on the desktop, but the reply that carries it has
+// not gone out. The path is what lets a continuation hand the same file
+// over again instead of generating a second copy under the same name.
+//
+// The row stays unpublished until the reply is published. A delivery whose
+// reply never went out must stay deliverable.
+func (s *SQLiteStore) RecordDesktopDeliveryPath(runID, fingerprint, name, path, sessionID string) error {
+	if s == nil {
+		return ErrServiceClosed
+	}
+	runID = strings.TrimSpace(runID)
+	fingerprint = strings.TrimSpace(fingerprint)
+	if runID == "" || fingerprint == "" {
+		return fmt.Errorf("a delivered file needs a run id and a fingerprint")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return err
+	}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO desktop_delivery_ledger(run_id,fingerprint,name,created_at,path,session_id,published) VALUES(?,?,?,?,?,?,0) ON CONFLICT(run_id,fingerprint) DO UPDATE SET name=excluded.name,path=excluded.path,session_id=excluded.session_id`,
+		runID, fingerprint, strings.TrimSpace(name), time.Now().UTC().Unix(), strings.TrimSpace(path), strings.TrimSpace(sessionID))
+	return err
+}
+
+// RecordDesktopDeliveryPublishedPath remembers that this file reached the
+// person, with the file's path and the chat session it went to.
+func (s *SQLiteStore) RecordDesktopDeliveryPublishedPath(runID, fingerprint, name, path, sessionID string) error {
+	if s == nil {
+		return ErrServiceClosed
+	}
+	runID = strings.TrimSpace(runID)
+	fingerprint = strings.TrimSpace(fingerprint)
+	if runID == "" || fingerprint == "" {
+		return fmt.Errorf("a delivered file needs a run id and a fingerprint")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return err
+	}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO desktop_delivery_ledger(run_id,fingerprint,name,created_at,path,session_id,published) VALUES(?,?,?,?,?,?,1) ON CONFLICT(run_id,fingerprint) DO UPDATE SET name=excluded.name,path=excluded.path,session_id=excluded.session_id,published=1`,
+		runID, fingerprint, strings.TrimSpace(name), time.Now().UTC().Unix(), strings.TrimSpace(path), strings.TrimSpace(sessionID))
+	return err
+}
+
+// DesktopDeliveryPublishedInSession reports that this chat session already
+// received a file under this name. It is the answer to "would this be a
+// second copy of the same report": the name is the identity, because a
+// report delivered under one name is one report.
+func (s *SQLiteStore) DesktopDeliveryPublishedInSession(sessionID, name string) (bool, string, error) {
+	if s == nil {
+		return false, "", ErrServiceClosed
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	name = strings.TrimSpace(name)
+	if sessionID == "" || name == "" {
+		return false, "", nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return false, "", err
+	}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return false, "", err
+	}
+	var path string
+	err := s.db.QueryRow(`SELECT path FROM desktop_delivery_ledger WHERE session_id=? AND name=? AND published=1 ORDER BY created_at DESC LIMIT 1`, sessionID, name).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		// A ledger written before the session column existed knows the run,
+		// and the run knows its session. The older deliveries count too:
+		// they reached the person in this same chat.
+		err = s.db.QueryRow(`SELECT l.path FROM desktop_delivery_ledger l JOIN as_runs r ON r.k=l.run_id WHERE r.session_id=? AND l.name=? AND l.published=1 ORDER BY l.created_at DESC LIMIT 1`, sessionID, name).Scan(&path)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "", nil
+	}
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return false, "", nil
+		}
+		return false, "", err
+	}
+	return true, path, nil
+}
+
+// DesktopDeliveryPath reports where a delivered file of this run is.
+func (s *SQLiteStore) DesktopDeliveryPath(runID, fingerprint string) (string, bool, error) {
+	if s == nil {
+		return "", false, ErrServiceClosed
+	}
+	runID = strings.TrimSpace(runID)
+	fingerprint = strings.TrimSpace(fingerprint)
+	if runID == "" || fingerprint == "" {
+		return "", false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return "", false, err
+	}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return "", false, err
+	}
+	var path string
+	err := s.db.QueryRow(`SELECT path FROM desktop_delivery_ledger WHERE run_id=? AND fingerprint=?`, runID, fingerprint).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(path) == "" {
+		return "", false, nil
+	}
+	return path, true, nil
 }
 
 // DesktopDeliveryPublished reports that this exact file already reached the
@@ -189,7 +397,7 @@ func (s *SQLiteStore) DesktopDeliveryPublished(runID, fingerprint string) (bool,
 		return false, err
 	}
 	var name string
-	err := s.db.QueryRow(`SELECT name FROM desktop_delivery_ledger WHERE run_id=? AND fingerprint=?`, runID, fingerprint).Scan(&name)
+	err := s.db.QueryRow(`SELECT name FROM desktop_delivery_ledger WHERE run_id=? AND fingerprint=? AND published=1`, runID, fingerprint).Scan(&name)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -689,6 +897,9 @@ func (s *SQLiteStore) DesktopStepRecoverySummary(runID string) (DesktopStepRecov
 	if err := s.ensureDesktopStepTableLocked(); err != nil {
 		return out, err
 	}
+	// Where the delivered files are. The ledger keeps it, because the
+	// person facing reply must not carry a cloud path.
+	paths := s.desktopDeliveredArtifactPathsLocked(runID)
 	rows, err := s.db.Query(`SELECT step_no,tool,idempotency_key,done,result FROM desktop_step_journal WHERE run_id=? ORDER BY step_no,idempotency_key`, strings.TrimSpace(runID))
 	if err != nil {
 		return out, err
@@ -712,7 +923,7 @@ func (s *SQLiteStore) DesktopStepRecoverySummary(runID string) (DesktopStepRecov
 				// received it, because the file only travels with a published
 				// reply. It is named as an artifact instead.
 				if name := desktopDeliveredArtifactName(result); name != "" {
-					out.DeliveredArtifacts = append(out.DeliveredArtifacts, name)
+					out.DeliveredArtifacts = append(out.DeliveredArtifacts, desktopDeliveredArtifactLabel(name, paths[name]))
 				}
 				continue
 			}
@@ -749,4 +960,62 @@ func desktopDeliveredArtifactName(result string) string {
 		rest = rest[:end]
 	}
 	return strings.TrimSpace(rest)
+}
+
+// desktopDeliveredArtifactLabel is what a continuation brief shows: the
+// name, and the path when the delivery recorded one. A name without a path
+// cannot be reused, so it is shown on its own only when there is no path.
+func desktopDeliveredArtifactLabel(name, path string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return name
+	}
+	return name + "（" + path + "）"
+}
+
+// DesktopDeliveredArtifactPaths reports where the files this run delivered
+// are, by name. The ledger keeps the path: the reply that carried the bytes
+// must not, because a cloud path in a person facing reply is a path the
+// person cannot open.
+func (s *SQLiteStore) DesktopDeliveredArtifactPaths(runID string) (map[string]string, error) {
+	out := map[string]string{}
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return out, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.guardDesktopStepsLocked(); err != nil {
+		return out, err
+	}
+	return s.desktopDeliveredArtifactPathsLocked(runID), nil
+}
+
+// desktopDeliveredArtifactPathsLocked reads the paths of one run's
+// deliveries out of the ledger.
+func (s *SQLiteStore) desktopDeliveredArtifactPathsLocked(runID string) map[string]string {
+	out := map[string]string{}
+	if err := s.ensureDesktopDeliveryLedgerLocked(); err != nil {
+		return out
+	}
+	rows, err := s.db.Query(`SELECT name,path FROM desktop_delivery_ledger WHERE run_id=? AND path<>''`, strings.TrimSpace(runID))
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, path string
+		if err := rows.Scan(&name, &path); err != nil {
+			return out
+		}
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		out[name] = path
+	}
+	return out
 }

@@ -218,7 +218,7 @@ import {
 import { botWindowIsForeground, setBotWindowForeground, subscribeBotUnread, unreadBotReplyCounts, unreadSnapshotFor, watchBotReplies } from './botUnread';
 import { applyBotOrder, botOrderIds, dropIndexForPointer, moveBotToIndex, sameBotOrder, sortBotsByName } from './desktopBotOrder';
 import { desktopBotCorrectAttachClaim } from './desktopBotDelivery';
-import { activeRunsOccupy, botBusyPhase, reattachStalePending } from './desktopBotBusy';
+import { activeRunsOccupy, botBusyPhase, reattachStalePending, turnRetiredByHub, TURN_GONE_GRACE_MS } from './desktopBotBusy';
 import { BotChipContext, BotMessageBody, botMessageIsStructured, splitBotBeats } from './botMessageBody';
 import { classifyBotPath, guiPathsFromMessages } from './desktopPathOrigin';
 import { DesktopPictureMissing } from './DesktopPictureMissing';
@@ -1278,6 +1278,9 @@ type DesktopBotSSHStateRow = {
     sessions?: DesktopBotSSHSessionRow[];
     background_tasks?: DesktopBotSSHBackgroundTaskRow[];
 };
+
+// What the bubble says when the reply of a finished turn never arrived.
+const DESKTOP_BOT_TURN_GONE_TEXT = '这项任务的回复没有送达，运行已经结束。';
 
 type DesktopBotActiveRunRow = {
     run_id: string;
@@ -3142,7 +3145,13 @@ function saveDesktopFile(file: DesktopBotFile) {
     URL.revokeObjectURL(url);
 }
 
-type PendingSend = { botId: string; messageId: string; settled: boolean; admitted: boolean };
+type PendingSend = { botId: string; messageId: string; settled: boolean; admitted: boolean;
+    // hubSeen marks a turn Hub has listed at least once. A turn Hub never
+    // listed is still being admitted here, so it must not be retired by a
+    // list that cannot know about it yet.
+    hubSeen?: boolean;
+    // hubMisses counts the reads in which Hub did not list this turn.
+    hubMisses?: number };
 
 // The page chooses the durable turn key before admission starts. A reload in
 // the admission window can then still match Hub's delivery exactly; waiting
@@ -6898,6 +6907,43 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         };
     }, [selectedId, panelSection, showDesktop, text.unavailable]);
 
+    // A turn Hub has listed and no longer lists is over: its reply is not
+    // coming, and the busy row would otherwise stay on screen forever
+    // (「正在一点点推进」 with nothing running). A turn Hub has never listed
+    // is still being admitted here, so it is left alone.
+    const settleTurnsHubNoLongerLists = (botId: string, runs: DesktopBotActiveRunRow[]) => {
+        const live = new Set<string>();
+        for (const row of runs || []) {
+            const id = String(row?.client_message_id || '').trim();
+            if (id) live.add(id);
+        }
+        const gone: string[] = [];
+        const now = Date.now();
+        for (const [key, value] of pendingRef.current) {
+            if (value.botId !== botId || value.settled || !value.admitted) continue;
+            const id = key.trim();
+            if (!id) continue;
+            if (live.has(id)) {
+                value.hubSeen = true;
+                value.hubMisses = 0;
+                continue;
+            }
+            value.hubMisses = (value.hubMisses || 0) + 1;
+            const started = botMessageStartedAt(value.messageId);
+            const ageMs = started > 0 ? now - started : TURN_GONE_GRACE_MS;
+            if (!turnRetiredByHub({ hubSeen: !!value.hubSeen, misses: value.hubMisses, ageMs })) continue;
+            value.settled = true;
+            pendingRef.current.delete(key);
+            gone.push(value.messageId);
+        }
+        if (!gone.length) return;
+        setTurnEpoch(value => value + 1);
+        const stored = transcriptForBot(userId, botId);
+        const next = stored.map(item => (gone.includes(item.id) && item.pending
+            ? { ...item, pending: false, content: (item.content || '').trim() || DESKTOP_BOT_TURN_GONE_TEXT }
+            : item));
+        commit(botId, next);
+    };
     // Busy state for every bot, not only the tasks tab. Hub's active runs
     // are the signal. One read is in flight per bot. A failure waits longer
     // before the next try. A hidden page does not poll. An idle bot that is
@@ -6927,6 +6973,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 const runs = Array.isArray(list) ? list as DesktopBotActiveRunRow[] : [];
                 setActiveRunsByBot(prev => ({ ...prev, [botId]: runs }));
                 setHubReachableByBot(prev => ({ ...prev, [botId]: true }));
+                settleTurnsHubNoLongerLists(botId, runs);
                 const stored = transcriptForBot(userId, botId);
                 const attached = reattachStalePending(stored, runs);
                 if (attached !== stored) commit(botId, attached);

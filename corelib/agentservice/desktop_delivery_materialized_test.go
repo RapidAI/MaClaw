@@ -1,8 +1,12 @@
 package agentservice
 
 import (
+	"database/sql"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
@@ -150,5 +154,182 @@ func TestDesktopDeliveryLedgerRemembersPublishedFiles(t *testing.T) {
 	published, err = db.DesktopDeliveryPublished("run-2", "fp-1")
 	if err != nil || published {
 		t.Fatalf("published=%v err=%v", published, err)
+	}
+}
+
+// A delivery whose reply has not gone out yet is not a delivery to the
+// person: the file may still be handed over, and the file's path is kept
+// so that a continuation can hand over the SAME file.
+func TestDesktopDeliveryPathIsKeptBeforeTheReplyGoesOut(t *testing.T) {
+	db, _ := openDurableDB(t)
+	const path = "/home/desktop/Desktop/报告.pdf"
+	if err := db.RecordDesktopDeliveryPath("run-prep", "fp-prep", "报告.pdf", path, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	// It did not reach the person yet.
+	published, err := db.DesktopDeliveryPublished("run-prep", "fp-prep")
+	if err != nil || published {
+		t.Fatalf("published=%v err=%v", published, err)
+	}
+	if found, _, err := db.DesktopDeliveryPublishedInSession("sess-1", "报告.pdf"); err != nil || found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	// But the path is there.
+	got, ok, err := db.DesktopDeliveryPath("run-prep", "fp-prep")
+	if err != nil || !ok || got != path {
+		t.Fatalf("path=%q ok=%v err=%v", got, ok, err)
+	}
+	// The reply goes out: the file reached the person.
+	if err := db.RecordDesktopDeliveryPublishedPath("run-prep", "fp-prep", "报告.pdf", path, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	published, err = db.DesktopDeliveryPublished("run-prep", "fp-prep")
+	if err != nil || !published {
+		t.Fatalf("published=%v err=%v", published, err)
+	}
+	found, got, err := db.DesktopDeliveryPublishedInSession("sess-1", "报告.pdf")
+	if err != nil || !found || got != path {
+		t.Fatalf("found=%v path=%q err=%v", found, got, err)
+	}
+}
+
+// The ledger remembers where the file is and which chat received it. A name
+// alone cannot be handed over again, and the session is what tells a second
+// copy of the same name apart from a fresh request.
+func TestDesktopDeliveryLedgerRemembersThePathAndTheSession(t *testing.T) {
+	db, _ := openDurableDB(t)
+	const path = "/home/desktop/Desktop/北京今日天气报告_2026-12-10.pdf"
+	if err := db.RecordDesktopDeliveryPublishedPath("run-1", "fp-1", "北京今日天气报告_2026-12-10.pdf", path, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	found, got, err := db.DesktopDeliveryPublishedInSession("sess-1", "北京今日天气报告_2026-12-10.pdf")
+	if err != nil || !found || got != path {
+		t.Fatalf("found=%v path=%q err=%v", found, got, err)
+	}
+	// Another chat never saw this file.
+	if found, _, err := db.DesktopDeliveryPublishedInSession("sess-2", "北京今日天气报告_2026-12-10.pdf"); err != nil || found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	// Another name is another file.
+	if found, _, err := db.DesktopDeliveryPublishedInSession("sess-1", "别的.pdf"); err != nil || found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+}
+
+// A delivery recorded before the session column existed still counts: the
+// row knows its run, and the run knows its session.
+func TestDesktopDeliveryPublishedInSessionFindsAnOlderRowByItsRun(t *testing.T) {
+	db, _ := openDurableDB(t)
+	if err := db.SaveRun(Run{
+		ID: "run-old-session", TenantID: "t", UserID: "u", InstanceID: "i",
+		SessionID: "sess-old", Status: RunStatusSucceeded, StartedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The old writer knew the name and the run, but not the session.
+	if err := db.RecordDesktopDelivery("run-old-session", "fp-old", "旧报告.pdf"); err != nil {
+		t.Fatal(err)
+	}
+	found, _, err := db.DesktopDeliveryPublishedInSession("sess-old", "旧报告.pdf")
+	if err != nil || !found {
+		t.Fatalf("found=%v err=%v", found, err)
+	}
+	if found, _, err := db.DesktopDeliveryPublishedInSession("sess-other", "旧报告.pdf"); err != nil || found {
+		t.Fatalf("another chat must not see it: found=%v err=%v", found, err)
+	}
+}
+
+// A ledger written by an older binary has no path and no session. It is
+// migrated in place: the old rows stay, and the new columns work.
+func TestDesktopDeliveryLedgerMigratesAnOlderLedger(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "service.db")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacySQL := "CREATE TABLE desktop_delivery_ledger (\n" +
+		"  run_id TEXT NOT NULL,\n" +
+		"  fingerprint TEXT NOT NULL,\n" +
+		"  name TEXT NOT NULL DEFAULT '',\n" +
+		"  created_at INTEGER NOT NULL,\n" +
+		"  PRIMARY KEY (run_id, fingerprint)\n)"
+	if _, err := raw.Exec(legacySQL); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO desktop_delivery_ledger(run_id,fingerprint,name,created_at) VALUES(?,?,?,?)`, "run-old", "fp-old", "旧文件.pdf", 1); err != nil {
+		_ = raw.Close()
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+
+	db, err := NewSQLiteStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	published, err := db.DesktopDeliveryPublished("run-old", "fp-old")
+	if err != nil || !published {
+		t.Fatalf("the old row must survive the migration: published=%v err=%v", published, err)
+	}
+	if err := db.RecordDesktopDeliveryPublishedPath("run-new", "fp-new", "新文件.pdf", "/x/新文件.pdf", "sess-9"); err != nil {
+		t.Fatal(err)
+	}
+	found, got, err := db.DesktopDeliveryPublishedInSession("sess-9", "新文件.pdf")
+	if err != nil || !found || got != "/x/新文件.pdf" {
+		t.Fatalf("found=%v path=%q err=%v", found, got, err)
+	}
+}
+
+// The recovery summary has to carry the path. A name alone cannot be
+// delivered again, and rebuilding the file is what produced the same report
+// twice under two different byte counts.
+func TestDesktopStepRecoverySummaryCarriesTheDeliveredPath(t *testing.T) {
+	db, _ := openDurableDB(t)
+	const path = "/home/desktop/Desktop/北京今日天气报告_2026-12-10.pdf"
+	if _, _, err := db.RunDesktopStep(desktopbot.Step{RunID: "run-path", Number: 1, Tool: "deliver", Key: "d1", Materialized: true}, "", func() (string, error) {
+		return "Delivered 北京今日天气报告_2026-12-10.pdf (90072 bytes) on this chat reply.", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The ledger keeps the path; the reply must not.
+	if err := db.RecordDesktopDeliveryPath("run-path", "fp-path", "北京今日天气报告_2026-12-10.pdf", path, "sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	summary, err := db.DesktopStepRecoverySummary("run-path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.DeliveredArtifacts) != 1 {
+		t.Fatalf("artifacts=%v", summary.DeliveredArtifacts)
+	}
+	if !strings.Contains(summary.DeliveredArtifacts[0], path) {
+		t.Fatalf("the artifact must carry the path: %q", summary.DeliveredArtifacts[0])
+	}
+	paths, err := db.DesktopDeliveredArtifactPaths("run-path")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if paths["北京今日天气报告_2026-12-10.pdf"] != path {
+		t.Fatalf("paths=%v", paths)
+	}
+}
+
+// The brief tells the model to reuse the delivered file instead of
+// rebuilding it.
+func TestRestartBriefTellsTheModelToReuseTheDeliveredFile(t *testing.T) {
+	brief := commitmentRestartBrief(CommitmentCheckpoint{
+		CommitmentID: "commit-2",
+		GoalSummary:  "生成北京今日天气 PDF",
+		ExternalRefs: `{"delivered_artifacts":"北京今日天气报告_2026-12-10.pdf（/home/desktop/Desktop/北京今日天气报告_2026-12-10.pdf）"}`,
+	})
+	if !strings.Contains(brief, "/home/desktop/Desktop/北京今日天气报告_2026-12-10.pdf") {
+		t.Fatalf("the brief must carry the path: %q", brief)
+	}
+	if !strings.Contains(brief, "不要重新生成") {
+		t.Fatalf("the brief must forbid rebuilding: %q", brief)
 	}
 }

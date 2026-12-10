@@ -153,6 +153,8 @@ func deliverDesktopLargeAtItem(ctx context.Context, scope agentruntime.Scope, re
 	}
 	desktopNoteScheduleDelivered(ctx, scope, name, raw)
 	desktopNoteFileClaim(scope.RunID, itemID, raw, name)
+	// The file went out as its own message: it reached the person.
+	noteDesktopDeliveryPublished(scope, raw, name, resolved)
 	return desktopAppendDeliverEvidence(text, name, raw), nil
 }
 
