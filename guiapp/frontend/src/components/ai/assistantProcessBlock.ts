@@ -142,6 +142,73 @@ export function sessionProcessThinkingItems(reasoning: string): string[] {
 }
 
 /**
+ * The goal of a session turn, and the rows behind it.
+ *
+ * The model states what it is about to do before it acts, and that sentence
+ * is the goal of the turn. It arrives in one of two places: the model's
+ * own words (the first paragraph) or its thinking. A turn that opens with
+ * a tool call writes no words at all — the transcript of such a turn has
+ * an empty body, thirty turns out of thirty in the stored sessions — so a
+ * goal read from the words alone would be missing exactly when the reader
+ * looks for it. The first thought that carries it is the goal then, and it
+ * is not repeated as a thinking row: the count on the closing line has to
+ * match the rows above it.
+ */
+export interface SessionProcessGoalParts {
+    /** The goal line's text. Empty when the model has not said anything yet. */
+    goal: string;
+    /** The text after the goal. */
+    rest: string;
+    /** The thinking behind the goal, in order. */
+    thoughts: string[];
+    /**
+     * Which thought became the goal: -1 when the goal came from the words
+     * or when there is none. That thought is the goal, not a row, so it is
+     * not drawn twice.
+     */
+    goalThoughtIndex: number;
+}
+
+/** A text that opens with a code fence cannot carry the goal line. */
+function sessionProcessStartsWithFence(text: string): boolean {
+    const trimmed = (text || "").trimStart();
+    return trimmed.startsWith("```") || trimmed.startsWith("~~~");
+}
+
+export function sessionProcessGoalParts(
+    words: string,
+    reasoning: string,
+): SessionProcessGoalParts {
+    const parts = sessionProcessTextParts(words);
+    const thoughts = sessionProcessThinkingItems(reasoning);
+    // A code block is not a goal: it goes to the body, where it is painted
+    // as a code block instead of raw fence markers on the goal row.
+    const fenced = sessionProcessStartsWithFence(parts.goal);
+    // The words after the goal. A block of code keeps the whole text: the
+    // fence is the first paragraph, so the paragraphs after it are not the
+    // body on their own.
+    const rest = fenced ? words : parts.rest;
+    const fromWords = fenced ? "" : sessionProcessGoalText(parts.goal);
+    if (fromWords) {
+        return { goal: fromWords, rest, thoughts, goalThoughtIndex: -1 };
+    }
+    // The model wrote nothing before it acted: its first thought is the
+    // goal. A thought that opens with a code fence cannot carry it — the
+    // fence would show its raw characters on the goal row — so the first
+    // thought that can carry it is the one.
+    const goalThoughtIndex = thoughts.findIndex((thought) => !sessionProcessStartsWithFence(thought));
+    if (goalThoughtIndex < 0) {
+        return { goal: "", rest, thoughts, goalThoughtIndex: -1 };
+    }
+    return {
+        goal: sessionProcessGoalText(thoughts[goalThoughtIndex]),
+        rest,
+        thoughts,
+        goalThoughtIndex,
+    };
+}
+
+/**
  * The answer the model gave after its last call.
  *
  * The transcript of a tool-using turn holds what the model said while it

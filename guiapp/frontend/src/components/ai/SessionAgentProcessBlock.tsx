@@ -8,11 +8,9 @@ import { codingAgentRoundSummaryText } from "./codingProcessRounds";
 import {
     sessionProcessCallRows,
     sessionProcessCounts,
-    sessionProcessGoalText,
-    sessionProcessTextParts,
-    sessionProcessThinkingItems,
+    sessionProcessGoalParts,
     type SessionProcessCallRow,
-    type SessionProcessTextParts,
+    type SessionProcessGoalParts,
 } from "./assistantProcessBlock";
 import { sessionToolIconKind, type AssistantToolCall } from "./assistantToolCall";
 import { codingAgentProcessLivePrefix } from "./CodingAgentProgressStatus";
@@ -53,10 +51,7 @@ function SessionProcessCallRowView({ row }: { row: SessionProcessCallRow }): Rea
  * answer. The memos below still run — the hook count must not change
  * between renders — but they have nothing to look at.
  */
-const NO_TEXT_PARTS: SessionProcessTextParts = { goal: "", rest: "" };
-
-/** A settled turn draws no thought rows: the trail is history. */
-const NO_THOUGHTS: string[] = [];
+const NO_GOAL_PARTS: SessionProcessGoalParts = { goal: "", rest: "", thoughts: [], goalThoughtIndex: -1 };
 
 /** One thought of a session turn, shaped like a coding trail thought. */
 function sessionThoughtItem(index: number, content: string): CodingAgentTimelineItem {
@@ -129,30 +124,31 @@ export function SessionAgentProcessBlock({
         if (live) setWasLive(true);
     }, [live]);
     const open = userOpen ?? wasLive;
-    // While the turn runs the first paragraph is the goal the model stated;
-    // once it settles the whole text is the answer.
-    // The split runs once per text, not once per render: a live turn
+    // While the turn runs it has a goal: what the model said it was about
+    // to do. The goal is the model's own words when it wrote any, and its
+    // first thought when it went straight to a tool call — a turn like that
+    // has no words at all, and a goal read from the words alone would be
+    // missing. Once the turn settles the whole text is the answer.
+    // The split runs once per turn, not once per render: a live turn
     // re-renders on every token flush.
-    const parts = React.useMemo(
-        () => (settled ? NO_TEXT_PARTS : sessionProcessTextParts(words)),
-        [settled, words],
+    const goalParts = React.useMemo(
+        () => (settled ? NO_GOAL_PARTS : sessionProcessGoalParts(words, reasoning)),
+        [settled, words, reasoning],
     );
-    const goalRaw = settled ? "" : parts.goal;
-    // A code block is not a goal: it goes to the body, where it is painted
-    // as a code block instead of raw fence markers on the goal row.
-    const goalFenced = goalRaw.startsWith("```") || goalRaw.startsWith("~~~");
-    const goal = goalFenced ? "" : sessionProcessGoalText(goalRaw);
-    const body = settled || goalFenced ? words : parts.rest;
+    const goal = goalParts.goal;
+    const body = settled ? words : goalParts.rest;
     // Every thought gets its own row, so the thinking is never one lump.
     // The rows keep their identity between renders, so a settled thought is
-    // not parsed again on every flush of the text below it.
-    const thoughts = React.useMemo(
-        () => (settled ? NO_THOUGHTS : sessionProcessThinkingItems(reasoning)),
-        [settled, reasoning],
-    );
+    // not parsed again on every flush of the text below it. The row that
+    // became the goal is not a row; the others keep their own index, so
+    // taking one away does not renumber the rest.
+    const thoughts = goalParts.thoughts;
     const thoughtItems = React.useMemo(
-        () => thoughts.map((content, index) => sessionThoughtItem(index, content)),
-        [thoughts],
+        () => thoughts
+            .map((content, index) => ({ content, index }))
+            .filter((entry) => entry.index !== goalParts.goalThoughtIndex)
+            .map((entry) => sessionThoughtItem(entry.index, entry.content)),
+        [thoughts, goalParts.goalThoughtIndex],
     );
     // The turn is over: the process is history. The goal the model stated,
     // the thoughts and the calls describe the work that is done, and the
@@ -189,7 +185,9 @@ export function SessionAgentProcessBlock({
     const thoughtLive = live && activity === thinkingLabel;
     // The live strip shows the call that runs now; the rows are the others.
     const rows = sessionProcessCallRows(calls, lang, liveCallId);
-    const counts = sessionProcessCounts(calls, thoughts.length);
+    // The count on the closing line names the rows above it: the thought
+    // that became the goal is not a row, so it is not counted either.
+    const counts = sessionProcessCounts(calls, thoughtItems.length);
     const summary = codingAgentRoundSummaryText(counts, lang, {
         livePrefix: live && open ? activity : undefined,
     });
