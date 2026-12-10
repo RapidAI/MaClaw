@@ -2812,6 +2812,10 @@ export function BotMailboxPermissionList():Promise<Array<Record<string, any>>>;
 
 export function SetBotMailboxPermission(arg1:string,arg2:boolean):Promise<Array<Record<string, any>>>;
 
+export function BotForgePermissionList():Promise<Array<Record<string, any>>>;
+
+export function SetBotForgePermission(arg1:string,arg2:boolean):Promise<Array<Record<string, any>>>;
+
 export function SetBotControlMode(arg1:string):Promise<string>;
 
 export function GetBotUploadLimit():Promise<number>;

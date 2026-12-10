@@ -169,18 +169,28 @@ func desktopSecretsForScope(scope agentruntime.Scope) map[string]string {
 		bot = desktopBotOfInstance(scope.InstanceID)
 	}
 	desktopEnsureRepoAuth(scope.TenantID, bot)
+	forgeTenant, forgeUser := desktopOwnerForgeAccount(scope)
 	turn := desktopBotTurnOf(bot)
 	if turn == nil {
-		return nil
+		return desktopOwnerForgeSecrets(forgeTenant, forgeUser)
 	}
 	turn.mu.Lock()
 	defer turn.mu.Unlock()
-	if len(turn.secrets) == 0 {
-		return nil
-	}
 	out := map[string]string{}
 	for k, v := range turn.secrets {
 		out[k] = v
+	}
+	// A team-wide forge grant belongs to the person, not to one bot: every
+	// bot of that owner may use the owner's GitHub/GitLab login instead of
+	// walking its own device-code login again. A credential the bot already
+	// authorized itself wins.
+	for name, value := range desktopOwnerForgeSecrets(forgeTenant, forgeUser) {
+		if strings.TrimSpace(out[name]) == "" {
+			out[name] = value
+		}
+	}
+	if len(out) == 0 {
+		return nil
 	}
 	return out
 }

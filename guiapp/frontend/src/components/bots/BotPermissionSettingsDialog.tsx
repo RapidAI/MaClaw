@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { localizeText } from '../../i18n';
-import { BotMailboxPermissionList, GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotMailboxPermission, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
+import { BotForgePermissionList, BotMailboxPermissionList, GetBotControlMode, GetBotUploadLimit, SetBotControlMode, SetBotForgePermission, SetBotMailboxPermission, SetBotUploadLimit } from '../../../wailsjs/go/main/App';
 import { MATERIAL_SETTING_MAX_MB, MATERIAL_MIN_MB } from './desktopBotMaterials';
 import { openSettingsTab } from '../../utils/settingsNavigation';
 
@@ -61,6 +61,24 @@ function words(lang: string) {
             'OAuth mailboxes are copied with their current login token. If the provider rotates that token, grant the permission here again or sign in again.',
             '网页登录邮箱会复制当前登录令牌。服务商轮换令牌导致失效时，请在这里重新授权或重新登录。',
             '網頁登入郵箱會複製目前登入令牌。服務商輪換令牌導致失效時，請在這裡重新授權或重新登入。'),
+        forgeTitle: L('Code forge permission', '代码托管授权', '程式碼託管授權'),
+        forgeHint: L(
+            'Choose which connected GitHub or GitLab account the whole MBot team may use. The bots clone and push with that credential, so nobody has to log in again with a device code.',
+            '选择允许整个 MBot 团队使用哪个已连接的 GitHub / GitLab 账号。Bot 用这个凭据拉取和推送代码，团队成员不用再各自登录一次。',
+            '選擇允許整個 MBot 團隊使用哪個已連線的 GitHub / GitLab 帳號。Bot 用這個憑證拉取和推送程式碼，團隊成員不用再各自登入一次。'),
+        forgeNotConnected: L('Not connected on this computer', '本机还没有连接', '本機還沒有連線'),
+        forgeConnectHint: L(
+            'Connect the account first in 「接入 → GitHub & GitLab」.',
+            '请先在「接入 → GitHub & GitLab」里登录这个账号。',
+            '請先在「接入 → GitHub & GitLab」裡登入這個帳號。'),
+        forgeGranted: L(
+            '{name} is now shared with the whole MBot team.',
+            '{name} 现在整个 MBot 团队都能用了。',
+            '{name} 現在整個 MBot 團隊都能用了。'),
+        forgeRevoked: L(
+            '{name} is no longer shared with the MBot team.',
+            '已取消共享 {name}，MBot 团队不能再使用。',
+            '已取消共享 {name}，MBot 團隊不能再使用。'),
         loading: L('Loading…', '加载中…', '載入中…'),
         close: L('Close', '关闭', '關閉'),
     };
@@ -76,6 +94,16 @@ type MailboxPermissionRow = {
     has_inbound_secret: boolean;
     has_outbound_secret: boolean;
     local: boolean;
+    granted: boolean;
+    updated_at?: string;
+};
+
+type ForgePermissionRow = {
+    service: string;
+    name: string;
+    host: string;
+    login: string;
+    connected: boolean;
     granted: boolean;
     updated_at?: string;
 };
@@ -117,8 +145,17 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
     const [mailboxNotice, setMailboxNotice] = useState('');
     const [mailboxBusyID, setMailboxBusyID] = useState('');
     const mailboxBusy = mailboxBusyID !== '';
-    const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy && !uploadBusy && !mailboxBusy });
-    const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!busy && !uploadBusy && !mailboxBusy) onClose(); } });
+    // The code forge section is the mailbox permission's twin: one switch
+    // per service grants the desktop's own connected credential to the
+    // whole MBot team.
+    const [forgeLoading, setForgeLoading] = useState(true);
+    const [forgeRows, setForgeRows] = useState<ForgePermissionRow[]>([]);
+    const [forgeNotice, setForgeNotice] = useState('');
+    const [forgeNoticeTone, setForgeNoticeTone] = useState<'error' | 'ok'>('error');
+    const [forgeBusyService, setForgeBusyService] = useState('');
+    const forgeBusy = forgeBusyService !== '';
+    const { backdropProps, dialogProps } = useSafeBackdropDismiss(onClose, { enabled: !busy && !uploadBusy && !mailboxBusy && !forgeBusy });
+    const { onKeyDown } = useModalFocusTrap(dialogRef, { onEscape: () => { if (!busy && !uploadBusy && !mailboxBusy && !forgeBusy) onClose(); } });
 
     useEffect(() => {
         let live = true;
@@ -158,6 +195,17 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
         return () => { live = false; };
     }, []);
 
+    useEffect(() => {
+        let live = true;
+        BotForgePermissionList()
+            .then(rows => { if (live) setForgeRows((rows || []) as ForgePermissionRow[]); })
+            .catch((error: unknown) => {
+                if (live) setForgeNotice(error instanceof Error ? error.message : String(error));
+            })
+            .finally(() => { if (live) setForgeLoading(false); });
+        return () => { live = false; };
+    }, []);
+
     const flip = async (full: boolean) => {
         const prev = mode;
         const next = full ? 'full' : 'ask';
@@ -184,6 +232,32 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
             setMailboxNotice(error instanceof Error ? error.message : String(error));
         } finally {
             setMailboxBusyID('');
+        }
+    };
+
+    const flipForge = async (row: ForgePermissionRow, granted: boolean) => {
+        setForgeNotice('');
+        setForgeNoticeTone('error');
+        setForgeBusyService(row.service);
+        try {
+            const rows = await SetBotForgePermission(row.service, granted);
+            setForgeRows((rows || []) as ForgePermissionRow[]);
+            setForgeNoticeTone('ok');
+            setForgeNotice((granted ? w.forgeGranted : w.forgeRevoked).replace('{name}', row.name));
+        } catch (error) {
+            setForgeNoticeTone('error');
+            setForgeNotice(error instanceof Error ? error.message : String(error));
+            // The hub can have stored the grant before the runtime could be
+            // reached, so the switch has to show the state the hub really
+            // has instead of the state from before the toggle.
+            try {
+                const rows = await BotForgePermissionList();
+                setForgeRows((rows || []) as ForgePermissionRow[]);
+            } catch {
+                // The original failure is the one the person has to read.
+            }
+        } finally {
+            setForgeBusyService('');
         }
     };
 
@@ -299,6 +373,41 @@ export function BotPermissionSettingsDialog({ heading, tabs, lang, onClose, onUp
                             </div>
                             <p className="bot-llm-dialog__subhint">{w.mailboxOAuthHint}</p>
                             {mailboxNotice ? <p className="bot-llm-dialog__notice" data-testid="bot-mailbox-notice" role="status">{mailboxNotice}</p> : null}
+                        </>
+                    )}
+                    <h4 className="bot-llm-dialog__section">{w.forgeTitle}</h4>
+                    <p className="bot-llm-dialog__hint">{w.forgeHint}</p>
+                    {forgeLoading ? <p className="bot-llm-dialog__subhint" data-testid="bot-forge-loading">{w.loading}</p> : (
+                        <>
+                            {forgeRows.map(row => {
+                                const busyRow = forgeBusyService === row.service;
+                                const canGrant = row.connected;
+                                return (
+                                    <div className="bot-setting-row" key={row.service} data-testid={`bot-forge-${row.service}`}>
+                                        <div className="bot-setting-row__text">
+                                            <span className="bot-setting-row__title">{row.name}</span>
+                                            <p className="bot-setting-row__hint">
+                                                {row.connected
+                                                    ? `${row.login || row.name}${row.host ? ` · ${row.host}` : ''}`
+                                                    : `${w.forgeNotConnected} · ${w.forgeConnectHint}`}
+                                                {busyRow ? ` · ${w.loading}` : ''}
+                                            </p>
+                                        </div>
+                                        <label className="bot-switch">
+                                            <input
+                                                type="checkbox"
+                                                checked={row.granted}
+                                                disabled={forgeBusy || (!row.granted && !canGrant)}
+                                                aria-label={`${w.forgeTitle}: ${row.name}`}
+                                                data-testid={`bot-forge-grant-${row.service}`}
+                                                onChange={e => { void flipForge(row, e.target.checked); }}
+                                            />
+                                            <span className="bot-switch__track" aria-hidden="true" />
+                                        </label>
+                                    </div>
+                                );
+                            })}
+                            {forgeNotice ? <p className={forgeNoticeTone === 'ok' ? 'bot-llm-dialog__notice--ok' : 'bot-llm-dialog__notice'} data-testid="bot-forge-notice" role="status">{forgeNotice}</p> : null}
                         </>
                     )}
                     <h4 className="bot-llm-dialog__section">{w.uploadTitle}</h4>

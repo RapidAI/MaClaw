@@ -5611,6 +5611,14 @@ export function SetBotMailboxPermission(arg1, arg2) {
   return window['go']['main']['App']['SetBotMailboxPermission'](arg1, arg2);
 }
 
+export function BotForgePermissionList() {
+  return window['go']['main']['App']['BotForgePermissionList']();
+}
+
+export function SetBotForgePermission(arg1, arg2) {
+  return window['go']['main']['App']['SetBotForgePermission'](arg1, arg2);
+}
+
 export function SetBotControlMode(arg1) {
   return window['go']['main']['App']['SetBotControlMode'](arg1);
 }

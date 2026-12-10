@@ -300,6 +300,9 @@ func runServer(ctx context.Context) error {
 	// so profile CRUD/rotation hot-refreshes cached per-user managers.
 	server.SetDatabaseProfileRuntime(executor, executor.DatabaseSecretResolver)
 	server.SetMailboxSecretDir(filepath.Join(dataRoot, "mailbox-secrets"), executor)
+	// The owner's team-wide forge grant lands here, so every bot of that
+	// owner can reuse the desktop's GitHub/GitLab login after a restart.
+	desktopForgeSecretDir = filepath.Join(dataRoot, "forge-secrets")
 	desktopRepoAuthDir = filepath.Join(dataRoot, "desktop-repo-auth")
 	// Route database tool audit events into the central tenant audit chain
 	// (replaces the per-user JSONL fallback inside the executor).

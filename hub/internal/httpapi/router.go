@@ -664,6 +664,11 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/mailbox-permissions", GetBotMailboxPermissionsHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/mailbox-permissions/{accountID}", PutBotMailboxPermissionHandler(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/mailbox-permissions/{accountID}", DeleteBotMailboxPermissionHandler(botSvc, identity))
+	// The forge permissions are team-wide like the mailbox ones, so they
+	// live outside the /bots/ subtree for the same mux reason.
+	mux.HandleFunc("GET /api/v1/forge-permissions", GetBotForgePermissionsHandler(botSvc, identity))
+	mux.HandleFunc("PUT /api/v1/forge-permissions/{service}", PutBotForgePermissionHandler(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/forge-permissions/{service}", DeleteBotForgePermissionHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/im-settings", GetBotIMSettingsHandler(botSvc, identity))
 	mux.HandleFunc("PUT /api/v1/bots/im-settings", PutBotIMSettingsHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/im-settings/weixin/qr/start", PostBotIMWeixinQRStartHandler(botSvc, identity))
