@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -949,16 +950,42 @@ func logFileCompanion(format string, args ...any) {
 	log.Printf("[file-companion] "+format, args...)
 }
 
+// fileCompanionBootFlagMarker is the exact script the startup shell
+// carries once the companion flag is set.
+//
+// The guard below must match THIS assignment, not the bare
+// "__MACLAW_FILE_COMPANION__" token: the shell itself reads that token (the
+// static splash skips the brand clip when the window is the companion), so a
+// token-shaped guard treated every real index.html as "already injected",
+// skipped the injection entirely, and the companion window booted the main
+// app instead of the companion UI.
+const fileCompanionBootFlagMarker = "window.__MACLAW_FILE_COMPANION__=true</script>"
+
+// shellHeadTagPattern matches the shell's opening <head> tag. The tag may
+// carry attributes (<head lang="en">), so a literal "<head>" match is not
+// enough: a shell that renders with attributes would silently miss the
+// injection and the companion window would boot the MAIN app again.
+var shellHeadTagPattern = regexp.MustCompile(`<head(\s[^>]*)?>`)
+
+// insertAfterShellHead inserts snippet right after the shell's opening <head>
+// tag. It returns the HTML unchanged when the shell has no <head> tag.
+func insertAfterShellHead(html []byte, snippet string) []byte {
+	loc := shellHeadTagPattern.FindIndex(html)
+	if loc == nil {
+		return html
+	}
+	out := make([]byte, 0, len(html)+len(snippet))
+	out = append(out, html[:loc[1]]...)
+	out = append(out, snippet...)
+	out = append(out, html[loc[1]:]...)
+	return out
+}
+
 // injectFileCompanionBootFlag marks index.html so the shell can choose the
 // companion window before any main-app effect runs.
 func injectFileCompanionBootFlag(html []byte) []byte {
-	const marker = `<head>`
-	const injected = "<head><script>window.__MACLAW_FILE_COMPANION__=true</script>"
-	if strings.Contains(string(html), "__MACLAW_FILE_COMPANION__") {
+	if strings.Contains(string(html), fileCompanionBootFlagMarker) {
 		return html
 	}
-	if !strings.Contains(string(html), marker) {
-		return html
-	}
-	return []byte(strings.Replace(string(html), marker, injected, 1))
+	return insertAfterShellHead(html, "<script>"+fileCompanionBootFlagMarker)
 }

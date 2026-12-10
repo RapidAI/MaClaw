@@ -352,13 +352,9 @@ func injectFileCompanionAppearance(html []byte, appearance UIAppearance) []byte 
 		");localStorage.setItem(\"maclaw.ai.lightScheme\"," +
 		strconv.Quote(normalized.LightScheme) +
 		");" + appearanceAttributeScript(normalized) + "}catch(e){}</script>"
-	const flag = "window.__MACLAW_FILE_COMPANION__=true</script>"
+	const flag = fileCompanionBootFlagMarker
 	if bytes.Contains(html, []byte(flag)) {
 		return bytes.Replace(html, []byte(flag), []byte(flag+snippet), 1)
 	}
-	const head = "<head>"
-	if bytes.Contains(html, []byte(head)) {
-		return bytes.Replace(html, []byte(head), []byte(head+snippet), 1)
-	}
-	return html
+	return insertAfterShellHead(html, snippet)
 }

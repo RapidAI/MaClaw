@@ -427,6 +427,71 @@ func TestInjectFileCompanionBootFlag(t *testing.T) {
 	}
 }
 
+// TestInjectFileCompanionBootFlagIntoRealShell guards the shipped startup
+// shell. index.html READS window.__MACLAW_FILE_COMPANION__ (the static splash
+// skips the brand clip when the window is the companion), so an idempotence
+// guard that matched the bare token skipped the injection for every real
+// shell: the companion window then booted the main app instead of the
+// companion UI. The test above only used a synthetic shell and could not
+// catch that.
+func TestInjectFileCompanionBootFlagIntoRealShell(t *testing.T) {
+	shell, err := os.ReadFile(filepath.Join("frontend", "index.html"))
+	if err != nil {
+		t.Fatalf("read frontend/index.html: %v", err)
+	}
+	got := string(injectFileCompanionBootFlag(shell))
+	assign := strings.Index(got, fileCompanionBootFlagMarker)
+	if assign < 0 {
+		t.Fatal("the shipped shell did not receive the companion boot flag")
+	}
+	read := strings.Index(got, "if (window.__MACLAW_FILE_COMPANION__)")
+	if read < 0 {
+		t.Fatal("the static splash companion check is gone from the shell")
+	}
+	if assign > read {
+		t.Fatal("the flag must be set before the shell reads it")
+	}
+	if strings.Count(got, fileCompanionBootFlagMarker) != 1 {
+		t.Fatal("the shell got the boot flag twice")
+	}
+
+	app := &App{}
+	handler := fileCompanionBootMiddleware(app, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write(shell)
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("x-wails-window-name", fileCompanionWindowName)
+	handler.ServeHTTP(rec, req)
+	if !strings.Contains(rec.Body.String(), fileCompanionBootFlagMarker) {
+		t.Fatal("the companion shell served to the window has no boot flag")
+	}
+	if strings.Count(rec.Body.String(), fileCompanionBootFlagMarker) != 1 {
+		t.Fatal("the companion shell served to the window got the boot flag twice")
+	}
+}
+
+// TestInjectFileCompanionBootFlagIntoAttributedHead covers a shell whose
+// <head> carries attributes. The injection has to land inside the head: a
+// silent miss would boot the MAIN app in the companion window, exactly like
+// the token-shaped guard bug this file guards against.
+func TestInjectFileCompanionBootFlagIntoAttributedHead(t *testing.T) {
+	got := string(injectFileCompanionBootFlag([]byte(
+		`<!DOCTYPE html><html><head lang="en"><title>x</title></head><body></body></html>`)))
+	assign := strings.Index(got, fileCompanionBootFlagMarker)
+	if assign < 0 {
+		t.Fatal("an attributed <head> shell did not receive the companion boot flag")
+	}
+	if strings.Index(got, "<title>") < assign {
+		t.Fatal("the flag must be the first thing in the head")
+	}
+	again := string(injectFileCompanionBootFlag([]byte(got)))
+	if strings.Count(again, fileCompanionBootFlagMarker) != 1 {
+		t.Fatal("the shell got the boot flag twice")
+	}
+}
+
 func TestCompanionBootPingsDoNotMarkMainReadiness(t *testing.T) {
 	app := &App{}
 	handler := recordAudioAssetMiddleware(app, http.NotFoundHandler())
