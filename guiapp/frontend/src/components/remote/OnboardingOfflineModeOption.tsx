@@ -52,7 +52,9 @@ export function OnboardingOfflineModeOption({ offlineMode, freeTrial, onToggle, 
                     alignItems: "center",
                     padding: "0 12px",
                     marginLeft: "auto",
-                    border: `1px solid ${!offlineMode && freeTrial ? colors.primary : colors.border}`,
+                    // House hairline accent border (same mix as --mc-btn-primary-border);
+                    // a solid accent line reads heavier than any selected card in the app.
+                    border: `1px solid ${!offlineMode && freeTrial ? `color-mix(in srgb, ${colors.primary} 34%, ${colors.border})` : colors.border}`,
                     background: !offlineMode && freeTrial ? "var(--theme-info-bg)" : colors.surfaceMuted,
                     color: offlineMode ? colors.textMuted : colors.text,
                     cursor: offlineMode ? "not-allowed" : "pointer",

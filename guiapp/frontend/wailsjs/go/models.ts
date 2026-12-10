@@ -16058,6 +16058,20 @@ export namespace main {
 	        this.degradation_reason = source["degradation_reason"];
 	    }
 	}
+	export class PetPreviewReel {
+	    frame_ms: number;
+	    frames: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new PetPreviewReel(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.frame_ms = source["frame_ms"];
+	        this.frames = source["frames"];
+	    }
+	}
 	export class PolicyEngine {
 	
 	

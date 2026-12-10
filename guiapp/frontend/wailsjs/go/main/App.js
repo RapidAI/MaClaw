@@ -2338,6 +2338,10 @@ export function GetPetPackPreviewDataURL(arg1) {
   return window['go']['main']['App']['GetPetPackPreviewDataURL'](arg1);
 }
 
+export function GetPetPackPreviewReel(arg1,arg2,arg3) {
+  return window['go']['main']['App']['GetPetPackPreviewReel'](arg1,arg2,arg3);
+}
+
 export function GetPetPackRuntimeInfo() {
   return window['go']['main']['App']['GetPetPackRuntimeInfo']();
 }

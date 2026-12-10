@@ -1182,6 +1182,8 @@ export function GetPendingUpdateNotice():Promise<main.PendingUpdateNotice>;
 
 export function GetPetPackPreviewDataURL(arg1:string):Promise<string>;
 
+export function GetPetPackPreviewReel(arg1:string,arg2:string,arg3:string):Promise<main.PetPreviewReel>;
+
 export function GetPetPackRuntimeInfo():Promise<main.PetPackRuntimeInfo>;
 
 export function GetPetPackStateFrameDataURL(arg1:string,arg2:string,arg3:string):Promise<string>;
