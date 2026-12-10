@@ -92,8 +92,9 @@ export function sessionProcessGoalText(text: string): string {
     return (text || "")
         // A heading.
         .replace(/^\s{0,3}#{1,6}(?:[ \t]*\n|[ \t]+|$)/u, "")
-        // A quote.
-        .replace(/^\s{0,3}>(?:[ \t]*\n|[ \t]+|$)/u, "")
+        // A quote. The space behind it is optional — ">引用" is a quote
+        // too, and the marker must not stand on the goal row.
+        .replace(/^\s{0,3}>[ \t]?/u, "")
         // A bullet.
         .replace(/^\s{0,3}(?:[-*+]|\u2022|\u00b7)(?:[ \t]*\n|[ \t]+|$)/u, "")
         // An ordered item.

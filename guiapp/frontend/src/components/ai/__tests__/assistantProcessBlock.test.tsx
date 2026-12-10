@@ -58,6 +58,8 @@ describe("session process block", () => {
         expect(sessionProcessGoalText("## 检查依赖")).toBe("检查依赖");
         expect(sessionProcessGoalText("### 检查依赖")).toBe("检查依赖");
         expect(sessionProcessGoalText("> 检查依赖")).toBe("检查依赖");
+        // The space behind the quote marker is optional.
+        expect(sessionProcessGoalText(">检查依赖")).toBe("检查依赖");
         expect(sessionProcessGoalText("- 检查依赖")).toBe("检查依赖");
         expect(sessionProcessGoalText("1. 检查依赖")).toBe("检查依赖");
         // Plain prose is untouched.
