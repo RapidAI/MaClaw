@@ -21,7 +21,11 @@
 import { LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
 import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
 import type { StewardAttachment } from "./bubaoSteward";
-import { bubaoProfileTextVersionRank, type BubaoProfileBriefing } from "./bubaoProfile";
+import {
+    bubaoProfileBriefingDay,
+    bubaoProfileTextVersionRank,
+    type BubaoProfileBriefing,
+} from "./bubaoProfile";
 
 /** 汇报气泡带着的那份报告。
  *
@@ -223,6 +227,11 @@ export function hydrateBubaoChatFromBackend(): void {
                             archived = archived.map(renumber);
                         }
                     }
+                    // 一天只留一张画像卡：存档里同一天的那几张（早上那张、
+                    // 后来重做的那张）合成一张，画面取最新的。
+                    const collapsed = collapseBubaoBriefingCardsByDay(messages, archived);
+                    messages = collapsed.hot;
+                    archived = collapsed.archived;
                 }
             }
             if (clearedDuringHydration) {
@@ -498,48 +507,135 @@ function mergeBubaoBriefingSpent(
 }
 
 /**
- * 同一张卡的两份样子：文案新的一份说了算，用过的状态两边都算。
+ * 新来的那张卡，把「用过没有」并进去。
  *
- * 后端换了说法就会重做这张卡（文案版本号跟着变）。那时候该把早上摆过的那张
- * 原地换掉 —— 用户看的还是同一张卡，只是话说得更像人话；再摆一张新的，
- * 聊天里就会堆着两张画像卡。
- *
- * refreshed 说文案是不是换了：换了才值得改写气泡，没换只是「用过没有」
- * 要对齐。
+ * 用过的状态两边都算：用户接下过哪一件、跳过没有 —— 那是用户做过的决定，
+ * 换一张卡不该把它抹掉。
  */
-function mergeBubaoBriefingContent(
-    live?: BubaoProfileBriefing | null,
-    incoming?: BubaoProfileBriefing | null,
-): { briefing: BubaoProfileBriefing; refreshed: boolean } | null {
-    if (!live || !incoming) return null;
-    const refreshed = bubaoProfileTextVersionRank(incoming) > bubaoProfileTextVersionRank(live);
-    const base = refreshed ? incoming : live;
-    const picked = (incoming.picked || "").trim() || (live.picked || "").trim();
-    const skipped = !!(incoming.skipped || live.skipped);
+function bubaoBriefingWithSpent(
+    base: BubaoProfileBriefing,
+    ...spentFrom: (BubaoProfileBriefing | null | undefined)[]
+): BubaoProfileBriefing {
+    let picked = "";
+    let skipped = false;
+    for (const other of spentFrom) {
+        if (!other) continue;
+        if (!picked) picked = (other.picked || "").trim();
+        skipped = skipped || !!other.skipped;
+    }
     const next: BubaoProfileBriefing = { ...base };
     if (picked) next.picked = picked;
     else delete next.picked;
     if (skipped) next.skipped = true;
     else delete next.skipped;
-    return { briefing: next, refreshed };
+    return next;
+}
+
+/**
+ * 这张卡是不是更新的那一张。
+ *
+ * 同一天里可能有两张卡：项目变了 → 画面变了 → 重做了一张。谁新谁说了算 ——
+ * 文案版本高的更新；版本一样时，后做的那张更新（生成时间晚）。存档里那堆
+ * 同一天的老卡就靠它压住，别让旧的那张盖过新的。
+ */
+function bubaoBriefingIsNewer(incoming: BubaoProfileBriefing, existing: BubaoProfileBriefing): boolean {
+    const rankDiff = bubaoProfileTextVersionRank(incoming) - bubaoProfileTextVersionRank(existing);
+    if (rankDiff !== 0) return rankDiff > 0;
+    const incomingAt = (incoming.generated_at || "").trim();
+    const existingAt = (existing.generated_at || "").trim();
+    if (incomingAt && existingAt && incomingAt !== existingAt) return incomingAt > existingAt;
+    return false;
+}
+
+/**
+ * 一天只留一张画像卡。
+ *
+ * 存档里可能躺着同一天的几张卡：早上那张、项目变了之后重做的那张。全摆
+ * 出来，聊天里就堆着一堆画像卡。留一张 —— 画面取最新的那张，用户做过的
+ * 决定并进去；位置留在活窗口里（用户看得见的那一段）。
+ */
+function collapseBubaoBriefingCardsByDay(
+    hot: BubaoChatMessage[],
+    archived: BubaoChatMessage[],
+): { hot: BubaoChatMessage[]; archived: BubaoChatMessage[] } {
+    interface DayEntry {
+        hot?: BubaoChatMessage;
+        archived?: BubaoChatMessage;
+        newest?: BubaoProfileBriefing;
+        spent: (BubaoProfileBriefing | null | undefined)[];
+    }
+    const days = new Map<string, DayEntry>();
+    const scan = (list: BubaoChatMessage[], isHot: boolean) => {
+        for (const row of list) {
+            const briefing = row.briefing;
+            if (!briefing) continue;
+            const day = bubaoProfileBriefingDay(briefing);
+            if (!day) continue;
+            const entry = days.get(day) || { spent: [] };
+            days.set(day, entry);
+            if (isHot) {
+                if (!entry.hot) entry.hot = row;
+            } else if (!entry.archived) {
+                entry.archived = row;
+            }
+            entry.spent.push(briefing);
+            if (!entry.newest || bubaoBriefingIsNewer(briefing, entry.newest)) {
+                entry.newest = briefing;
+            }
+        }
+    };
+    scan(hot, true);
+    scan(archived, false);
+    if (days.size === 0) return { hot, archived };
+
+    const contentFor = (day: string): BubaoProfileBriefing | null => {
+        const entry = days.get(day);
+        if (!entry || !entry.newest) return null;
+        return bubaoBriefingWithSpent(entry.newest, ...entry.spent);
+    };
+    const dropped = (row: BubaoChatMessage): boolean => {
+        const briefing = row.briefing;
+        if (!briefing) return false;
+        const day = bubaoProfileBriefingDay(briefing);
+        if (!day) return false;
+        const entry = days.get(day);
+        if (!entry) return false;
+        // 活窗口里那张留下，其余（活窗口里的旧卡、归档里的那张）丢掉。
+        if (entry.hot) return row !== entry.hot;
+        return row !== entry.archived;
+    };
+    const rewritten = (row: BubaoChatMessage): BubaoChatMessage => {
+        const briefing = row.briefing;
+        if (!briefing) return row;
+        const day = bubaoProfileBriefingDay(briefing);
+        if (!day) return row;
+        const content = contentFor(day);
+        if (!content) return row;
+        return { ...row, text: content.greeting || row.text, briefing: content };
+    };
+    return {
+        hot: hot.filter((row) => !dropped(row)).map(rewritten),
+        archived: archived.filter((row) => !dropped(row)).map(rewritten),
+    };
 }
 
 /** 把水合期间落进来的那条消息放回原位：同去重键的气泡就地合并，
  * 没有就按原 id 补一条新的。 */
 function restoreBubaoChatRow(row: BubaoChatMessage): void {
-    const briefingKey = (row.briefing?.key || "").trim();
-    if (briefingKey) {
+    const rowBriefing = row.briefing;
+    const briefingKey = (rowBriefing?.key || "").trim();
+    if (briefingKey && rowBriefing) {
         // 存档里已经有同一张卡了：水合期再补一条就是同一张卡摆两次。
         const live = messages.find((item) => item.briefing?.key === briefingKey);
         if (live) {
             // 存档里这份是更新的说法：活窗口里那张换成它。
-            const refreshed = mergeBubaoBriefingContent(live.briefing, row.briefing);
-            if (refreshed && refreshed.refreshed) {
-                updateBubaoChatMessage(live.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+            if (bubaoProfileTextVersionRank(rowBriefing) > bubaoProfileTextVersionRank(live.briefing)) {
+                const next = bubaoBriefingWithSpent(rowBriefing, live.briefing);
+                updateBubaoChatMessage(live.id, next.greeting || "", { briefing: next });
                 return;
             }
             // 但水合期这条可能是用户刚点的：用户做过的决定算数。
-            const merged = mergeBubaoBriefingSpent(live.briefing, row.briefing);
+            const merged = mergeBubaoBriefingSpent(live.briefing, rowBriefing);
             if (merged) {
                 updateBubaoChatMessage(live.id, "", { briefing: merged });
             }
@@ -547,16 +643,49 @@ function restoreBubaoChatRow(row: BubaoChatMessage): void {
         }
         const archivedRow = archived.find((item) => item.briefing?.key === briefingKey);
         if (archivedRow) {
-            const refreshed = mergeBubaoBriefingContent(archivedRow.briefing, row.briefing);
-            if (refreshed && refreshed.refreshed) {
-                updateBubaoChatMessage(archivedRow.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+            if (bubaoProfileTextVersionRank(rowBriefing) > bubaoProfileTextVersionRank(archivedRow.briefing)) {
+                const next = bubaoBriefingWithSpent(rowBriefing, archivedRow.briefing);
+                updateBubaoChatMessage(archivedRow.id, next.greeting || "", { briefing: next });
                 return;
             }
-            const merged = mergeBubaoBriefingSpent(archivedRow.briefing, row.briefing);
+            const merged = mergeBubaoBriefingSpent(archivedRow.briefing, rowBriefing);
             if (merged) {
                 updateBubaoChatMessage(archivedRow.id, "", { briefing: merged });
             }
             return;
+        }
+        // 同一天的另一张卡（存档里是早上那张，后来画面变了）：并进已经摆着
+        // 的那张，不摆第二张 —— 一天只留一张画像卡。
+        const day = bubaoProfileBriefingDay(rowBriefing);
+        if (day) {
+            const liveDay = messages.find((item) => item.briefing && bubaoProfileBriefingDay(item.briefing) === day);
+            const liveDayBriefing = liveDay?.briefing;
+            if (liveDay && liveDayBriefing) {
+                if (bubaoBriefingIsNewer(rowBriefing, liveDayBriefing)) {
+                    const next = bubaoBriefingWithSpent(rowBriefing, liveDayBriefing);
+                    updateBubaoChatMessage(liveDay.id, next.greeting || "", { briefing: next });
+                    return;
+                }
+                const merged = mergeBubaoBriefingSpent(liveDayBriefing, rowBriefing);
+                if (merged) {
+                    updateBubaoChatMessage(liveDay.id, "", { briefing: merged });
+                }
+                return;
+            }
+            const archivedDay = archived.find((item) => item.briefing && bubaoProfileBriefingDay(item.briefing) === day);
+            const archivedDayBriefing = archivedDay?.briefing;
+            if (archivedDay && archivedDayBriefing) {
+                if (bubaoBriefingIsNewer(rowBriefing, archivedDayBriefing)) {
+                    const next = bubaoBriefingWithSpent(rowBriefing, archivedDayBriefing);
+                    updateBubaoChatMessage(archivedDay.id, next.greeting || "", { briefing: next });
+                    return;
+                }
+                const merged = mergeBubaoBriefingSpent(archivedDayBriefing, rowBriefing);
+                if (merged) {
+                    updateBubaoChatMessage(archivedDay.id, "", { briefing: merged });
+                }
+                return;
+            }
         }
     }
     const key = (row.report?.key || "").trim();
@@ -605,9 +734,9 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     if (live) {
         // 文案换过了：这张卡原地换成新说法。用户看的还是同一张卡，只是话
         // 说得更像人话 —— 再摆一张新的，聊天里就会堆着两张画像卡。
-        const refreshed = mergeBubaoBriefingContent(live.briefing, briefing);
-        if (refreshed && refreshed.refreshed) {
-            updateBubaoChatMessage(live.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+        if (bubaoProfileTextVersionRank(briefing) > bubaoProfileTextVersionRank(live.briefing)) {
+            const next = bubaoBriefingWithSpent(briefing, live.briefing);
+            updateBubaoChatMessage(live.id, next.greeting || "", { briefing: next });
             return live.id;
         }
         // 同一张卡又来了：不新摆一张，只把「用过没有」对进去。
@@ -619,9 +748,9 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     }
     const archivedRow = archived.find((row) => row.briefing?.key === key);
     if (archivedRow) {
-        const refreshed = mergeBubaoBriefingContent(archivedRow.briefing, briefing);
-        if (refreshed && refreshed.refreshed) {
-            updateBubaoChatMessage(archivedRow.id, refreshed.briefing.greeting || "", { briefing: refreshed.briefing });
+        if (bubaoProfileTextVersionRank(briefing) > bubaoProfileTextVersionRank(archivedRow.briefing)) {
+            const next = bubaoBriefingWithSpent(briefing, archivedRow.briefing);
+            updateBubaoChatMessage(archivedRow.id, next.greeting || "", { briefing: next });
             return archivedRow.id;
         }
         const merged = mergeBubaoBriefingSpent(archivedRow.briefing, briefing);
@@ -629,6 +758,40 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
             updateBubaoChatMessage(archivedRow.id, "", { briefing: merged });
         }
         return -1;
+    }
+    // 同一天的另一张卡：项目变了 → 画面也变了 → 重做了一张。原地换掉它 ——
+    // 一天只留一张画像卡，聊天里不堆卡。
+    const day = bubaoProfileBriefingDay(briefing);
+    if (day) {
+        const sameDay = messages.find((row) => row.briefing && bubaoProfileBriefingDay(row.briefing) === day);
+        const sameDayBriefing = sameDay?.briefing;
+        if (sameDay && sameDayBriefing) {
+            // 新到的这张是刚送来的：摆着的那张不比它新，就换掉它。
+            if (!bubaoBriefingIsNewer(sameDayBriefing, briefing)) {
+                const next = bubaoBriefingWithSpent(briefing, sameDayBriefing);
+                updateBubaoChatMessage(sameDay.id, next.greeting || "", { briefing: next });
+                return sameDay.id;
+            }
+            const merged = mergeBubaoBriefingSpent(sameDayBriefing, briefing);
+            if (merged) {
+                updateBubaoChatMessage(sameDay.id, "", { briefing: merged });
+            }
+            return sameDay.id;
+        }
+        const sameDayArchived = archived.find((row) => row.briefing && bubaoProfileBriefingDay(row.briefing) === day);
+        const sameDayArchivedBriefing = sameDayArchived?.briefing;
+        if (sameDayArchived && sameDayArchivedBriefing) {
+            if (!bubaoBriefingIsNewer(sameDayArchivedBriefing, briefing)) {
+                const next = bubaoBriefingWithSpent(briefing, sameDayArchivedBriefing);
+                updateBubaoChatMessage(sameDayArchived.id, next.greeting || "", { briefing: next });
+                return sameDayArchived.id;
+            }
+            const merged = mergeBubaoBriefingSpent(sameDayArchivedBriefing, briefing);
+            if (merged) {
+                updateBubaoChatMessage(sameDayArchived.id, "", { briefing: merged });
+            }
+            return sameDayArchived.id;
+        }
     }
     seq += 1;
     const row: BubaoChatMessage = {

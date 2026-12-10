@@ -347,6 +347,52 @@ func TestBubaoProfileGreetingNamesTheMostRecentProject(t *testing.T) {
 	}
 }
 
+// 事实表里不许有机器词：模型照抄机器词，那条建议会被守门丢掉。
+func TestBubaoProfileFactsCarryNoMachineWords(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "天气看板", Path: "D:/work/weather", Kind: "coding_dev"},
+	})
+	facts := strings.Join(profile.Facts, "\n")
+	if strings.Contains(facts, "coding_dev") {
+		t.Fatalf("the fact sheet hands the model a machine word:\n%s", facts)
+	}
+	if !strings.Contains(facts, "写代码的活儿") {
+		t.Fatalf("the fact sheet must say what kind of work it is:\n%s", facts)
+	}
+}
+
+// 活儿类型与标签是同一件事：coding_dev 当任务模式、当标签，都归「写代码」。
+func TestBubaoProfileKindAndTagCountAsOneKindOfWork(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "甲", Path: "D:/a", Kind: "coding_dev"},
+		{Name: "乙", Path: "D:/b", Tags: []string{"coding_dev"}},
+	})
+	if len(profile.Threads) != 1 || profile.Threads[0] != "写代码的活儿" {
+		t.Fatalf("threads = %v, want one human label for both projects", profile.Threads)
+	}
+}
+
+// 日期从 key 里读：老卡没有 day 字段也认得是哪一天。
+func TestBubaoProfileKeyDayReadsTheDay(t *testing.T) {
+	if got := bubaoProfileKeyDay("profile-2026-12-10-abcdef"); got != "2026-12-10" {
+		t.Fatalf("day = %q, want 2026-12-10", got)
+	}
+	if got := bubaoProfileKeyDay("profile-nonsense"); got != "" {
+		t.Fatalf("day = %q, want empty for a key that is not a card", got)
+	}
+}
+
+// 没有活动数据就别声称「最近在动」：那句话是画像说的，得有依据。
+func TestBubaoProfileGreetingClaimsNoRecencyWithoutData(t *testing.T) {
+	profile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "甲", Path: "D:/a"},
+		{Name: "乙", Path: "D:/b"},
+	})
+	if strings.Contains(bubaoProfileGreeting(profile), "最近在动") {
+		t.Fatalf("greeting = %q, want no recency claim without activity data", bubaoProfileGreeting(profile))
+	}
+}
+
 // 画像没有项目时就没有建议：宁可不说，也不编。
 func TestBubaoProfileWithoutProjectsHasNoSuggestions(t *testing.T) {
 	profile := bubaoProfileBuild(nil)
@@ -522,7 +568,7 @@ func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	if err := app.SaveBubaoChatState(state); err != nil {
 		t.Fatalf("save chat state: %v", err)
 	}
-	picked, skipped := app.bubaoProfileSpentState(key)
+	picked, skipped := app.bubaoProfileSpentState(key, "")
 	if picked != "把「天气看板」跑通" || skipped {
 		t.Fatalf("spent state = (%q, %v), want the picked title", picked, skipped)
 	}
@@ -533,9 +579,14 @@ func TestBubaoProfileBriefingRemembersThatItWasUsed(t *testing.T) {
 	if briefing.Picked != "把「天气看板」跑通" {
 		t.Fatalf("briefing picked = %q, want the picked title", briefing.Picked)
 	}
-	// 别的卡不受这张卡的影响。
-	other := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
-	if app.bubaoProfileApplySpentState(other) {
-		t.Fatal("another card must not inherit this one's state")
+	// 别的日子不受这张卡的影响。
+	otherDay := &BubaoProfileBriefing{Key: "profile-2026-12-11-other"}
+	if app.bubaoProfileApplySpentState(otherDay) {
+		t.Fatal("another day's card must not inherit this one's state")
+	}
+	// 同一天的另一张卡要继承：今天已经接下过一件事，就别再让用户接第二件。
+	sameDay := &BubaoProfileBriefing{Key: "profile-2026-12-10-other"}
+	if !app.bubaoProfileApplySpentState(sameDay) {
+		t.Fatal("another card of the same day must inherit today's decision")
 	}
 }

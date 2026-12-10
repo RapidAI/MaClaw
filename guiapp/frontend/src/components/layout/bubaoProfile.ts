@@ -67,6 +67,8 @@ export interface BubaoProfileBriefing {
     key: string;
     /** 这张卡的文案版本：后端换了说法，这张卡就重做一遍。 */
     text_version?: string;
+    /** 这张卡是哪一天的：一天只留一张卡，重做的那张原地换掉。 */
+    day?: string;
     /** 布宝自己那句开场。 */
     greeting: string;
     /** 建议是谁写的：model 还是 rules。 */
@@ -89,6 +91,8 @@ interface BubaoProfileBriefingWire {
     Key?: string;
     text_version?: string;
     TextVersion?: string;
+    day?: string;
+    Day?: string;
     greeting?: string;
     Greeting?: string;
     source?: string;
@@ -194,6 +198,7 @@ export function normalizeBubaoProfileBriefing(raw: unknown): BubaoProfileBriefin
     return {
         key,
         text_version: wireString(source, "text_version", "TextVersion") || undefined,
+        day: wireString(source, "day", "Day") || undefined,
         greeting: wireString(source, "greeting", "Greeting"),
         source: wireString(source, "source", "Source") || undefined,
         generated_at: wireString(source, "generated_at", "GeneratedAt") || undefined,
@@ -243,6 +248,19 @@ export function bubaoProfileTextVersionRank(briefing?: BubaoProfileBriefing | nu
     if (!match) return 1;
     const value = Number(match[1]);
     return Number.isFinite(value) ? value : 1;
+}
+
+/**
+ * 这张卡是哪一天的。
+ *
+ * 后端把日期写进了 key（profile-2026-12-10-…），老卡没有 day 字段也从
+ * key 里读 —— 一天只留一张卡，前端靠它把重做的那张原地换掉。
+ */
+export function bubaoProfileBriefingDay(briefing?: BubaoProfileBriefing | null): string {
+    const explicit = (briefing?.day || "").trim();
+    if (explicit) return explicit;
+    const match = /^profile-(\d{4}-\d{2}-\d{2})-/.exec((briefing?.key || "").trim());
+    return match ? match[1] : "";
 }
 
 /** 画像里的工作习惯（卡片上逐条列出来用）。 */

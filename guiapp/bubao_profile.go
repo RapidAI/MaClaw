@@ -65,7 +65,7 @@ const (
 	// bubaoProfileTextVersion marks the wording of the card. Bump it
 	// when the words the operator reads change: the card is then made
 	// again, and the old one is replaced in place instead of piling up.
-	bubaoProfileTextVersion = "v4"
+	bubaoProfileTextVersion = "v5"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -146,6 +146,10 @@ type BubaoProfileBriefing struct {
 	// wording changes, the card is made again — otherwise the operator
 	// keeps reading the sentence that was replaced.
 	TextVersion string `json:"text_version,omitempty"`
+	// Day says which day this card belongs to. One card a day: when the
+	// projects change and the card is made again, it replaces the one
+	// from earlier that day instead of piling up next to it.
+	Day string `json:"day,omitempty"`
 	// Profile is the read of the user.
 	Profile BubaoUserProfile `json:"profile"`
 	// Greeting is 布宝's own line for the card.
@@ -438,6 +442,21 @@ func bubaoProfileInternalWorkTypeOf(project BubaoProfileProject) (bubaoProfileWo
 	return bubaoProfileWorkType{}, false
 }
 
+// bubaoProfileKindWorkType says what kind of work the project is, by its
+// workflow type.
+//
+// 活儿类型也是同一套标记：任务模式 coding_dev 与标签 coding_dev 说的是同一件
+// 事 —— 归成两类，画像里就会多出一条假的主题。
+func bubaoProfileKindWorkType(project BubaoProfileProject) (bubaoProfileWorkType, bool) {
+	kind := strings.TrimSpace(project.Kind)
+	for _, item := range bubaoProfileInternalWorkTypes {
+		if kind == item.tag {
+			return bubaoProfileWorkType{key: item.key, label: item.label}, true
+		}
+	}
+	return bubaoProfileWorkType{}, false
+}
+
 // bubaoProfileWorkTypes says what kind of work each project is — one label
 // per project.
 //
@@ -463,30 +482,51 @@ func bubaoProfileWorkTypes(projects []BubaoProfileProject) []bubaoProfileWorkTyp
 	}
 	out := make([]bubaoProfileWorkType, len(projects))
 	for i, project := range projects {
+		// 1. 机器的簿记标签先翻成人话（这类活是什么形状）。
 		if workType, ok := bubaoProfileInternalWorkTypeOf(project); ok {
 			out[i] = workType
 			continue
 		}
-		best, bestCount := "", 0
-		for _, tag := range project.Tags {
-			trimmed := strings.TrimSpace(tag)
-			if trimmed == "" || bubaoProfileIsInternalTag(trimmed) {
-				continue
-			}
-			count := userTagCounts[trimmed]
-			if count > bestCount || (count == bestCount && trimmed < best) {
-				best, bestCount = trimmed, count
-			}
-		}
-		if best != "" {
+		// 2. 用户自己写的标签 —— 那是用户自己的词，比机器的任务模式更该
+		//    摆给用户看。
+		if best, ok := bubaoProfileUserTag(project, userTagCounts); ok {
 			out[i] = bubaoProfileWorkType{key: best, label: best}
 			continue
 		}
+		// 3. 活儿类型（任务模式）。
+		if workType, ok := bubaoProfileKindWorkType(project); ok {
+			out[i] = workType
+			continue
+		}
+		// 4. 工作流名：认得的中文名才算数。
 		if label := bubaoProfileWorkflowTypeLabel(project); label != "" {
 			out[i] = bubaoProfileWorkType{key: label, label: label}
 		}
 	}
 	return out
+}
+
+// bubaoProfileUserTag picks the tag the operator wrote themselves that
+// shows up most often across the projects.
+//
+// 用户自己写的标签是用户自己的词（go、报表），比机器的任务模式更该摆给
+// 用户看 —— 所以它排在簿记标签之后、活儿类型之前。
+func bubaoProfileUserTag(project BubaoProfileProject, userTagCounts map[string]int) (string, bool) {
+	best, bestCount := "", 0
+	for _, tag := range project.Tags {
+		trimmed := strings.TrimSpace(tag)
+		if trimmed == "" || bubaoProfileIsInternalTag(trimmed) {
+			continue
+		}
+		count := userTagCounts[trimmed]
+		if count > bestCount || (count == bestCount && trimmed < best) {
+			best, bestCount = trimmed, count
+		}
+	}
+	if best == "" {
+		return "", false
+	}
+	return best, true
 }
 
 // bubaoProfileTypeFor says which kind of work this project is, within the
@@ -695,9 +735,8 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 	workTypes := bubaoProfileWorkTypes(profile.Projects)
 	for index, project := range profile.Projects {
 		var parts []string
-		if project.Kind != "" {
-			parts = append(parts, "类型 "+project.Kind)
-		}
+		// 只摆人话：机器词（coding_dev 这种任务模式名）进了事实表，模型就
+		// 会照抄 —— 照抄的那句会被守门丢掉，好建议白白没了。
 		if index < len(workTypes) && workTypes[index].label != "" {
 			parts = append(parts, "类型 "+workTypes[index].label)
 		}
@@ -734,6 +773,9 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 	return facts
 }
 
+// bubaoProfileProjectCountPattern finds the project count a greeting claims.
+var bubaoProfileProjectCountPattern = regexp.MustCompile(`(\d+)\s*个项目`)
+
 // bubaoProfileGreetingCountMatches says whether the greeting counts the
 // projects right.
 //
@@ -743,7 +785,7 @@ func bubaoProfileGreetingCountMatches(greeting string, profile BubaoUserProfile)
 	if profile.ProjectCount <= 0 {
 		return true
 	}
-	for _, match := range regexp.MustCompile(`(\d+)\s*个项目`).FindAllStringSubmatch(greeting, -1) {
+	for _, match := range bubaoProfileProjectCountPattern.FindAllStringSubmatch(greeting, -1) {
 		// 写了数就得数对；没提数就随它去。
 		return match[1] == strconv.Itoa(profile.ProjectCount)
 	}
@@ -769,6 +811,10 @@ func bubaoProfileGreeting(profile BubaoUserProfile) string {
 	case 1:
 		return fmt.Sprintf("这台机器上只有「%s」一个项目，我先看了看它现在的样子。", newest.Name)
 	default:
+		// 没有活动数据就不声称「最近在动」：那句话是画像说的，得有依据。
+		if newest.LastActivity == "" {
+			return fmt.Sprintf("这台机器上有 %d 个项目。我从里面挑了几件能接着做的事。", len(profile.Projects))
+		}
 		return fmt.Sprintf("这台机器上有 %d 个项目，最近在动「%s」。我从里面挑了几件能接着做的事。", len(profile.Projects), newest.Name)
 	}
 }
@@ -783,7 +829,40 @@ func bubaoProfileKey(projects []BubaoProfileProject) string {
 	}
 	sort.Strings(paths)
 	sum := sha256.Sum256([]byte(strings.Join(paths, "\n")))
-	return "profile-" + time.Now().Format("2006-01-02") + "-" + hex.EncodeToString(sum[:6])
+	return "profile-" + bubaoProfileToday() + "-" + hex.EncodeToString(sum[:6])
+}
+
+// bubaoProfileToday is the day the card of the day belongs to.
+func bubaoProfileToday() string {
+	return time.Now().Format("2006-01-02")
+}
+
+// bubaoProfileKeyDay says which day a card key belongs to.
+//
+// key 的形状是 profile-<日期>-<哈希>：日期从 key 里读出来 —— 老卡（还没有
+// day 字段的那些）也认得。
+func bubaoProfileKeyDay(key string) string {
+	trimmed := strings.TrimSpace(key)
+	if !strings.HasPrefix(trimmed, "profile-") {
+		return ""
+	}
+	rest := strings.TrimPrefix(trimmed, "profile-")
+	if len(rest) < len("2006-01-02") {
+		return ""
+	}
+	day := rest[:len("2006-01-02")]
+	if _, err := time.Parse("2006-01-02", day); err != nil {
+		return ""
+	}
+	return day
+}
+
+// bubaoProfileBriefingDay says which day a card belongs to.
+func bubaoProfileBriefingDay(briefing BubaoProfileBriefing) string {
+	if day := strings.TrimSpace(briefing.Day); day != "" {
+		return day
+	}
+	return bubaoProfileKeyDay(briefing.Key)
 }
 
 // bubaoProfileSuggestionGrounded says whether a suggestion really comes out
@@ -1427,6 +1506,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	briefing := BubaoProfileBriefing{
 		Key:         key,
 		TextVersion: bubaoProfileTextVersion,
+		Day:         bubaoProfileToday(),
 		Profile:     profile,
 		Greeting:    greeting,
 		Suggestions: suggestions,
@@ -1453,12 +1533,12 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 //
 // 「已经接下」是用户做过的决定，存档是这件事的记录。卡自己也得知道 ——
 // 否则重启之后同一张卡又摆出来，同一条建议能被点两次，一张卡开出两件活。
-func (a *App) bubaoProfileSpentState(key string) (picked string, skipped bool) {
+func (a *App) bubaoProfileSpentState(key string, day string) (picked string, skipped bool) {
 	if a == nil || strings.TrimSpace(key) == "" {
 		return "", false
 	}
 	// 存档读不出来不是错：这张卡就当还没用过。
-	return a.loadBubaoChatBriefingSpentState(key)
+	return a.loadBubaoChatBriefingSpentState(key, day)
 }
 
 // bubaoProfileApplySpentState copies what the operator already did onto the
@@ -1468,7 +1548,7 @@ func (a *App) bubaoProfileApplySpentState(briefing *BubaoProfileBriefing) bool {
 	if a == nil || briefing == nil {
 		return false
 	}
-	picked, skipped := a.bubaoProfileSpentState(briefing.Key)
+	picked, skipped := a.bubaoProfileSpentState(briefing.Key, bubaoProfileBriefingDay(*briefing))
 	changed := false
 	if picked != "" && briefing.Picked != picked {
 		briefing.Picked = picked

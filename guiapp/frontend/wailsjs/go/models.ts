@@ -22253,6 +22253,7 @@ export namespace tool {
 	export class BubaoProfileBriefing {
 	    key: string;
 	    text_version?: string;
+	    day?: string;
 	    profile: BubaoUserProfile;
 	    greeting: string;
 	    suggestions: Array<BubaoProfileSuggestion>;
@@ -22268,6 +22269,7 @@ export namespace tool {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.key = source["key"];
 	        this.text_version = source["text_version"];
+	        this.day = source["day"];
 	        this.profile = this.convertValues(source["profile"], BubaoUserProfile);
 	        this.greeting = source["greeting"];
 	        this.suggestions = this.convertValues(source["suggestions"], BubaoProfileSuggestion);

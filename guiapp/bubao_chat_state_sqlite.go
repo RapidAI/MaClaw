@@ -232,8 +232,12 @@ func (a *App) loadBubaoChatStateLocked() (BubaoChatState, error) {
 // 只读 briefing_json 这一列：回答「这张卡用过没有」不必把整份存档拉进
 // 内存（存档有热窗口与归档两段，每行还带着汇报 JSON）。按 key 精确找，
 // 也不受存档封顶的影响 —— 卡片被挤出归档，也不该忘记「已经接下」。
-func (a *App) loadBubaoChatBriefingSpentState(key string) (picked string, skipped bool) {
+//
+// 同一天的另一张卡也算数：项目变了 → 画面变了 → 重做了一张卡。今天已经
+// 接下过一件事，就别让用户再接第二件。
+func (a *App) loadBubaoChatBriefingSpentState(key string, day string) (picked string, skipped bool) {
 	key = strings.TrimSpace(key)
+	day = strings.TrimSpace(day)
 	if a == nil || key == "" {
 		return "", false
 	}
@@ -260,7 +264,10 @@ func (a *App) loadBubaoChatBriefingSpentState(key string) (picked string, skippe
 			continue
 		}
 		if briefing.Key != key {
-			continue
+			// 同一天的另一张卡（项目变了，画面也变了）也要算进来。
+			if day == "" || bubaoProfileKeyDay(briefing.Key) != day {
+				continue
+			}
 		}
 		if trimmed := strings.TrimSpace(briefing.Picked); trimmed != "" {
 			picked = trimmed
