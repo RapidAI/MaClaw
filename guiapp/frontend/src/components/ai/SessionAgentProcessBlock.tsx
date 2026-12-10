@@ -186,6 +186,11 @@ export function SessionAgentProcessBlock({
     // A thought is live only while the model is thinking. A call that runs
     // now belongs to the live strip, not to the thought above it.
     const thoughtLive = live && (liveThinking ?? activity === thinkingLabel);
+    // The live thought is the last one, and it is usually the last row — but a
+    // last thought that became the goal grows on the goal line above, and no
+    // row grows then. The rows must not claim the live mark for an earlier
+    // settled thought; the closing line still says 正在思考.
+    const liveThoughtIsRow = thoughtLive && goalParts.goalThoughtIndex !== thoughts.length - 1;
     // The live strip shows the call that runs now; the rows are the others.
     const rows = sessionProcessCallRows(calls, lang, liveCallId);
     // The count on the closing line names the rows above it: the thought
@@ -224,8 +229,8 @@ export function SessionAgentProcessBlock({
                     item={item}
                     theme={theme}
                     lang={lang}
-                    liveLabel={thoughtLive && index === thoughtItems.length - 1 ? activity : undefined}
-                    liveObject={thoughtLive && index === thoughtItems.length - 1 ? liveObject : undefined}
+                    liveLabel={liveThoughtIsRow && index === thoughtItems.length - 1 ? activity : undefined}
+                    liveObject={liveThoughtIsRow && index === thoughtItems.length - 1 ? liveObject : undefined}
                 />
             ))}
             {/* A turn that is thinking but has not written anything yet still
