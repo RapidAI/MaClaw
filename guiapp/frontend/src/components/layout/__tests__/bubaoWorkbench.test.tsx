@@ -947,6 +947,36 @@ describe('布宝工作台', () => {
         expect(prompts).toContain('把材料扩写成海报');
     });
 
+    // 「把项目的各个任务都…」：说的是家里已经存在的那几件，不是另起一件新活。
+    it('「把项目的各个任务都…」：范围是家里那几件，先摆给操作者看', async () => {
+        listTasksMock.mockResolvedValue([
+            { id: 's1', name: '优化 neon以及metal GPU上的推理性能', project_path: 'D:/work/QmStampRegV26/neon', active_workflow: { status: 'completed' } },
+            { id: 's2', name: '提升龙芯平台推理性能', project_path: 'D:/work/QmStampRegV26/loongson', active_workflow: { status: 'completed' } },
+            { id: 's3', name: '提升mips平台推理性能', project_path: 'D:/work/QmStampRegV26/mips', active_workflow: { status: 'completed' } },
+            { id: 'w1', name: '北京天气', project_path: 'D:/work/weather', active_workflow: { status: 'completed' } },
+        ]);
+        renderDesk();
+        await openWorkbench();
+        sendDraft('帮我把QmStampRegV26项目的各个任务都优化下性能');
+        // 范围是家里那三件：确认门先摆出来，一个任务都还没建。
+        const pieces = await screen.findByTestId('bubao-breakdown-pieces');
+        expect(pieces.textContent || '').toContain('提升龙芯平台推理性能');
+        expect(pieces.textContent || '').toContain('提升mips平台推理性能');
+        // 别的项目的那件不在范围里。
+        expect(pieces.textContent || '').not.toContain('北京天气');
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        // 认出了范围就不用再让模型改写那句：确认门摆出来的那句才是给用户看的。
+        expect(bubaoComposeReplyMock).not.toHaveBeenCalled();
+        // 认可了才建：一件一个任务，各自一行。
+        fireEvent.click(screen.getByTestId('bubao-confirm'));
+        await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalledTimes(3));
+        const names = bubaoCreateTaskMock.mock.calls.map((call) => String(call[0] || ''));
+        expect(names.join('|')).toContain('提升龙芯平台推理性能');
+        // 每一件的交待里点着它自己 —— 任务知道自己负责哪一件。
+        const prompts = bubaoCreateTaskMock.mock.calls.map((call) => String(call[1] || '')).join('\n');
+        expect(prompts).toContain('「提升龙芯平台推理性能」这一件');
+    });
+
     it('拆不出来就是一件活：老样子建一个任务', async () => {
         bubaoBreakdownMock.mockResolvedValue({ subtasks: [] });
         renderDesk();

@@ -120,6 +120,7 @@ import {
     type StewardTask,
 } from "./bubaoSteward";
 import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoScope, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
 import type { BubaoCatalogTask, BubaoSavedPet } from "./bubaoBoard";
@@ -1470,6 +1471,42 @@ export function BubaoWorkbench({
     }
 
     /**
+     * 「把项目的各个任务都…」：说的是家里**已经存在**的那几件，不是一件新活。
+     *
+     * 先读一次家里（任务清单 + 板面），认得出来的那几件就是这次的范围 —— 每件
+     * 各建一个任务，走拆解那道确认门（用户看得见认的是哪几件）。范围由宿主认：
+     * 行名与目录是事实，模型看不见家里有哪几件。
+     *
+     * 认不出来（话里没有范围，或家里没有对得上的）就照旧：还是一件新活。
+     */
+    async function scopePieces(plan: StewardPlan): Promise<{ assignment: string; pieces: StewardSubtask[] } | null> {
+        const goal = (plan.goal || '').trim();
+        if (!goal) return null;
+        let rows: BubaoScopeRow[] = [];
+        try {
+            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
+            rows = records.map((record) => ({ name: record.name, projectPath: record.projectPath }));
+            // 板面自己交待出去的那几件也在家里：清单还没记上的那几件。
+            for (const row of getStewardTasks()) {
+                rows.push({ name: row.name || row.goal || '', projectPath: row.projectPath || '' });
+            }
+        } catch {
+            // 读不到家里就照旧：还是一件新活，不瞎猜一批。
+            return null;
+        }
+        const scope = bubaoScope(goal, rows);
+        if (!scope) return null;
+        logBubaoWorkbench('scope', { word: scope.word, rows: scope.rows.length });
+        return {
+            assignment: scope.phrase,
+            pieces: scope.rows.map((row) => ({
+                name: stewardScopePieceName(scope, row.name),
+                goal: stewardScopePieceGoal(scope, row.name),
+            })),
+        };
+    }
+
+    /**
      * 问后端：这件交待要拆成几件。拆不出来就是一件 —— 原样建一个任务，
      * 和以前一样。问句不拆，操作者说别拆也不拆（后端那两把关）。
      */
@@ -2411,7 +2448,13 @@ export function BubaoWorkbench({
                 pendingRouteRef.current = { plan: finalPlan, files: finalFiles };
                 return;
             }
-            const composable = stewardReplyIsComposable(finalPlan) && !!finalPlan.facts;
+            // 「把项目的各个任务都…」：范围由宿主先认（家里已经存在的那几件）。
+            // 认出来了，这一轮就是拆开做的 —— 确认门摆出来的那句才是给用户看的，
+            // 不必再让模型改写宿主那句（改写会被确认门顶掉，白等一次模型）。
+            const scoped = finalPlan.kind === "create_task" && !finalPlan.subtasks?.length
+                ? await scopePieces(finalPlan)
+                : null;
+            const composable = !scoped && stewardReplyIsComposable(finalPlan) && !!finalPlan.facts;
             if (!composable && !finalPlan.needsConfirm) {
                 logBubaoWorkbench("compose-skip", { kind: finalPlan.kind, has_facts: !!finalPlan.facts, routed: true });
             }
@@ -2419,7 +2462,7 @@ export function BubaoWorkbench({
                 updateBubaoChatMessage(replyId, finalPlan.reply, { composing: true });
                 armVoiceDeadline(replyId, finalPlan.reply);
                 void composeReply(replyId, finalPlan, text);
-            } else {
+            } else if (!scoped) {
                 // A confirmation keeps the host wording; speak that, not a
                 // stale target-less draft.
                 updateBubaoChatMessage(replyId, finalPlan.reply, { composing: false });
@@ -2437,9 +2480,11 @@ export function BubaoWorkbench({
             // 拆解：一句交待可能要拆成几件。拆法先摆给操作者看，认可了才
             // 逐件建任务 —— 拆解不是布宝自己说了算。
             if (finalPlan.kind === "create_task" && !finalPlan.subtasks?.length) {
-                const pieces = await breakdownPieces(finalPlan, finalFiles);
+                // 范围认出来了就是那几件；认不出来才问模型怎么拆 —— 模型只拆措辞，
+                // 不认范围（它看不见家里有哪几件）。
+                const pieces = scoped ? scoped.pieces : await breakdownPieces(finalPlan, finalFiles);
                 if (pieces.length >= 2) {
-                    const assignment = (finalPlan.name || finalPlan.goal || "").trim();
+                    const assignment = scoped ? scoped.assignment : (finalPlan.name || finalPlan.goal || "").trim();
                     const gatePlan: StewardPlan = {
                         ...finalPlan,
                         needsConfirm: true,
