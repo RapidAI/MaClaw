@@ -64,6 +64,11 @@ describe("session process block", () => {
         expect(sessionProcessGoalText("先做一次连通性实测。")).toBe("先做一次连通性实测。");
         // A number that is not an item marker stays.
         expect(sessionProcessGoalText("2026 年的计划")).toBe("2026 年的计划");
+        // A marker with nothing behind it leaves no goal at all: the raw
+        // marker must not stand on the goal row either.
+        expect(sessionProcessGoalText("##")).toBe("");
+        expect(sessionProcessGoalText("1.")).toBe("");
+        expect(sessionProcessGoalText(">")).toBe("");
     });
 
     it("splits the thinking into one item per thought", () => {
@@ -654,6 +659,36 @@ describe("session process block", () => {
         expect(withCode.rest).toContain("netns dns show encryption");
     });
 
+    it("keeps code off the goal row and loses no thought", () => {
+        // The words open with prose and carry a block of code: the prose
+        // is the goal, the code goes to the body, where it is painted as
+        // code instead of showing its raw fence markers on the goal row.
+        const written = sessionProcessGoalParts("先做一次实测。\n```bash\nnetns dns show encryption\n```", "");
+        expect(written.goal).toBe("先做一次实测。");
+        expect(written.goal).not.toContain("```");
+        expect(written.rest).toContain("```bash");
+        expect(written.rest).toContain("netns dns show encryption");
+
+        // A thought that carries code cannot be the goal: the block
+        // belongs on a thinking row. The thought after it carries the
+        // goal instead, and the code stays where it was.
+        const fenced = sessionProcessGoalParts("", "让我先查状态。\n```bash\nnslookup example.com\n```\n\n再看解析。");
+        expect(fenced.goal).toBe("再看解析。");
+        expect(fenced.goalThoughtIndex).toBe(1);
+        expect(fenced.thoughts).toEqual([
+            "让我先查状态。\n```bash\nnslookup example.com\n```",
+            "再看解析。",
+        ]);
+
+        // A thought that leaves nothing to read is not a goal: it stays a
+        // row. Promoting it would swallow the thought and paint no goal
+        // in its place.
+        const empty = sessionProcessGoalParts("", "1. \n\n先看解析。");
+        expect(empty.goal).toBe("先看解析。");
+        expect(empty.goalThoughtIndex).toBe(1);
+        expect(empty.thoughts).toEqual(["1.", "先看解析。"]);
+    });
+
     it("leads with the goal the model stated in its thinking when it wrote no words", () => {
         const msg: ChatMessage = {
             id: "session-goal-from-thought",
@@ -692,6 +727,48 @@ describe("session process block", () => {
         expect(thoughts[0].textContent || "").toContain("再看解析代码");
         expect(thoughts[0].textContent || "").not.toContain("让我先查实际状态");
         // The count on the closing line matches the rows above it.
+        const summary = screen.getByTestId("assistant-process-summary");
+        expect(summary.textContent || "").toContain("思考 1 次");
+    });
+
+    it("keeps a code block in the thinking off the goal row", () => {
+        const msg: ChatMessage = {
+            id: "session-code-thought",
+            role: "assistant",
+            // The model thinks in code before it says anything.
+            content: marker("bash-1"),
+            reasoning: "让我先查实际状态。\n```bash\nnetns dns show encryption\n```\n\n再看解析代码。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        // The goal row is prose: the fence and the code stay out of it.
+        const goal = screen.getByTestId("assistant-process-goal");
+        expect(goal.textContent || "").toContain("目标");
+        expect(goal.textContent || "").toContain("再看解析代码");
+        expect(goal.textContent || "").not.toContain("```");
+        expect(goal.textContent || "").not.toContain("netns");
+        // The thought that carries the code stays a row, so nothing of
+        // the turn is lost and the count still names the rows above it.
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(1);
+        expect(thoughts[0].textContent || "").toContain("netns dns show encryption");
         const summary = screen.getByTestId("assistant-process-summary");
         expect(summary.textContent || "").toContain("思考 1 次");
     });

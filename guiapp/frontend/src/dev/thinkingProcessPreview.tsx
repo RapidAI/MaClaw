@@ -581,6 +581,21 @@ createRoot(rootEl).render(
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
                 </div>
+                {/* The goal row is prose, so a thought that carries code
+                    cannot be the goal (the block belongs on a thinking row)
+                    and a thought that reads as nothing but a marker stays a
+                    row as well. The goal comes from the thought that can
+                    carry it — no raw fence ever reaches the goal row. */}
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-code-thought',
+                        role: 'assistant',
+                        content: '<!--maclaw-tool:bash-1-->',
+                        reasoning: '让我先查实际状态，别猜。\n```bash\nnetns dns show encryption\n```\n\n1.\n\n再看解析代码。',
+                        toolCalls: [{ id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' }],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
             </div>
 
             <div className="tcp-section">

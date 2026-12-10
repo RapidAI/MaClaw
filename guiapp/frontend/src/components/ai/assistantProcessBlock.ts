@@ -91,13 +91,13 @@ export function sessionProcessTextParts(text: string): SessionProcessTextParts {
 export function sessionProcessGoalText(text: string): string {
     return (text || "")
         // A heading.
-        .replace(/^\s{0,3}#{1,6}\s+/u, "")
+        .replace(/^\s{0,3}#{1,6}(?:[ \t]*\n|[ \t]+|$)/u, "")
         // A quote.
-        .replace(/^\s{0,3}>\s?/u, "")
+        .replace(/^\s{0,3}>(?:[ \t]*\n|[ \t]+|$)/u, "")
         // A bullet.
-        .replace(/^\s{0,3}(?:[-*+]|\u2022|\u00b7)\s+/u, "")
+        .replace(/^\s{0,3}(?:[-*+]|\u2022|\u00b7)(?:[ \t]*\n|[ \t]+|$)/u, "")
         // An ordered item.
-        .replace(/^\s{0,3}\d+[.)]\s+/u, "")
+        .replace(/^\s{0,3}\d+[.)](?:[ \t]*\n|[ \t]+|$)/u, "")
         .trim();
 }
 
@@ -169,10 +169,36 @@ export interface SessionProcessGoalParts {
     goalThoughtIndex: number;
 }
 
-/** A text that opens with a code fence cannot carry the goal line. */
-function sessionProcessStartsWithFence(text: string): boolean {
-    const trimmed = (text || "").trimStart();
-    return trimmed.startsWith("```") || trimmed.startsWith("~~~");
+/**
+ * The prose in front of the first code fence, and the code behind it.
+ *
+ * The goal row is one line of prose: a code block would show its raw
+ * fence markers there, and raw markers on the goal row are the worst
+ * thing a goal row can show. So the goal is the prose, and the block
+ * itself goes where it can be painted as code.
+ */
+function sessionProcessProseAndCode(text: string): { prose: string; code: string } {
+    const lines = (text || "").split("\n");
+    let fence = "";
+    for (let index = 0; index < lines.length; index++) {
+        const trimmed = lines[index].trim();
+        if (fence) {
+            if (trimmed.startsWith(fence)) fence = "";
+            continue;
+        }
+        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+            return {
+                prose: lines.slice(0, index).join("\n").trim(),
+                code: lines.slice(index).join("\n").trim(),
+            };
+        }
+    }
+    return { prose: (text || "").trim(), code: "" };
+}
+
+/** A text that carries a code fence cannot carry the goal line. */
+function sessionProcessHasFence(text: string): boolean {
+    return sessionProcessProseAndCode(text).code !== "";
 }
 
 export function sessionProcessGoalParts(
@@ -181,31 +207,37 @@ export function sessionProcessGoalParts(
 ): SessionProcessGoalParts {
     const parts = sessionProcessTextParts(words);
     const thoughts = sessionProcessThinkingItems(reasoning);
-    // A code block is not a goal: it goes to the body, where it is painted
-    // as a code block instead of raw fence markers on the goal row.
-    const fenced = sessionProcessStartsWithFence(parts.goal);
-    // The words after the goal. A block of code keeps the whole text: the
-    // fence is the first paragraph, so the paragraphs after it are not the
-    // body on their own.
-    const rest = fenced ? words : parts.rest;
-    const fromWords = fenced ? "" : sessionProcessGoalText(parts.goal);
+    // The words: the first paragraph is the goal, the rest is the body.
+    // A code block is not a goal and may not sit on the goal row, so the
+    // goal is the prose in front of the first fence and the block itself
+    // goes to the body, where it is painted as a code block.
+    const written = sessionProcessProseAndCode(parts.goal);
+    const fromWords = sessionProcessGoalText(written.prose);
     if (fromWords) {
+        // The body keeps what the goal row cannot carry: the code that
+        // came with it, and the paragraphs after it.
+        const rest = [written.code, parts.rest]
+            .filter((piece) => piece.trim())
+            .join("\n\n");
         return { goal: fromWords, rest, thoughts, goalThoughtIndex: -1 };
     }
+    // The words were all code (or there were none): the body keeps them
+    // as they are, because the paragraphs after the fence are not the
+    // body on their own.
+    const rest = parts.goal.trim() ? words : parts.rest;
     // The model wrote nothing before it acted: its first thought is the
-    // goal. A thought that opens with a code fence cannot carry it — the
-    // fence would show its raw characters on the goal row — so the first
-    // thought that can carry it is the one.
-    const goalThoughtIndex = thoughts.findIndex((thought) => !sessionProcessStartsWithFence(thought));
-    if (goalThoughtIndex < 0) {
-        return { goal: "", rest, thoughts, goalThoughtIndex: -1 };
+    // goal. A thought that carries code cannot carry it — the block
+    // belongs on a thinking row, where it is painted as code — and a
+    // thought that leaves nothing to read is not a goal either: it stays
+    // a row, because a goal line that says nothing and a missing row are
+    // the same loss. So the first thought that can carry the goal is it.
+    for (let index = 0; index < thoughts.length; index++) {
+        if (sessionProcessHasFence(thoughts[index])) continue;
+        const candidate = sessionProcessGoalText(thoughts[index]);
+        if (!candidate) continue;
+        return { goal: candidate, rest, thoughts, goalThoughtIndex: index };
     }
-    return {
-        goal: sessionProcessGoalText(thoughts[goalThoughtIndex]),
-        rest,
-        thoughts,
-        goalThoughtIndex,
-    };
+    return { goal: "", rest, thoughts, goalThoughtIndex: -1 };
 }
 
 /**
