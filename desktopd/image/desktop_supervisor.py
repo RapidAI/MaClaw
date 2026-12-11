@@ -39,15 +39,13 @@ PROC = Path("/proc")
 MAX_RUNNING = 3
 DISPLAY_MIN = 20
 DISPLAY_MAX = 50
-# X11 sockets. Tests point this at a temp dir; production stays on /tmp.
-X11_DIR = Path("/tmp/.X11-unix")
 # The VNC gate fronts websockify on the published noVNC port; websockify
 # itself only listens on loopback so the raw screen cannot be reached.
 VNC_GATE_PORT = 6080
 VNC_WEBSOCKIFY_PORT = 6081
 # Per-bot displays (desktop_mode=isolated). A bot key is the owner's 16-hex
 # user key followed by 16 hex of the bot id. Each bot gets its own display
-# above DISPLAY_MIN with its own Xvfb, x11vnc and websockify. Chrome uses a working copy of
+# above DISPLAY_MIN with only Xvfb and xfwm4. Chrome uses a working copy of
 # the owner's master profile, not an empty profile under the bot key. The
 # owner's two published gates (CDP 19020, noVNC 6080) route a bot's token to
 # that bot's display, so no new container port is needed.
@@ -609,17 +607,7 @@ def main(argv):
         if not entry.get("display"):
             print("desktop was never opened", file=sys.stderr)
             return 1
-        try:
-            number = int(entry["display"])
-        except (TypeError, ValueError):
-            print("desktop was never opened", file=sys.stderr)
-            return 1
-        running = desktop_running(key)
-        # A bot display is not a view until its own Xvfb, x11vnc and
-        # websockify are up. The owner's shared :20 must not count.
-        if is_bot_key(key):
-            running = running and bot_screen_chain_ready(key, number)
-        print(json.dumps({"display": ":%d" % number, "running": running}))
+        print(json.dumps({"display": ":%d" % int(entry["display"]), "running": desktop_running(key)}))
         return 0
     if len(argv) == 2 and argv[1] == "bots-busy":
         print(json.dumps({"busy": [key for key in running_bot_keys() if bot_busy(key)]}))
@@ -3762,36 +3750,6 @@ AGENT_BROWSER_POLICY = json.dumps({
     "HomepageIsNewTabPage": False,
 }, indent=2, sort_keys=True) + "\n"
 
-# xdg-open shim. It refuses every scheme that is not web or local.
-# /usr/bin/xdg-open.real is the previous binary when the image is rebuilt.
-XDG_OPEN_SHIM = """#!/bin/sh
-# MaClaw: refuse non-web schemes. Needs the desktop image rebuild.
-target="$1"
-case "$target" in
-  [Hh][Tt][Tt][Pp]:*|[Hh][Tt][Tt][Pp][Ss]:*|[Ff][Ii][Ll][Ee]:*|[Aa][Bb][Oo][Uu][Tt]:*|[Dd][Aa][Tt][Aa]:*|[Bb][Ll][Oo][Bb]:*|[Cc][Hh][Rr][Oo][Mm][Ee]:*|[Cc][Hh][Rr][Oo][Mm][Ee]-[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]:*|[Dd][Ee][Vv][Tt][Oo][Oo][Ll][Ss]:*)
-    if [ -x /usr/bin/xdg-open.real ]; then
-      exec /usr/bin/xdg-open.real "$@"
-    fi
-    echo "no xdg-open for web schemes" >&2
-    exit 1
-    ;;
-esac
-echo "refused non-web scheme" >&2
-exit 1
-"""
-
-
-def scheme_allowed(target):
-    """True only for web and browser-internal schemes. No site list."""
-    text = (target or "").strip().lower()
-    for prefix in (
-        "http://", "https://", "file://", "about:", "data:", "blob:",
-        "chrome://", "chrome-extension://", "devtools://",
-    ):
-        if text.startswith(prefix):
-            return True
-    return False
-
 # xfce4-notifyd draws popups over the screen the agent reads. It is not
 # started with the session, and if a program starts it over D-Bus it stays
 # in do-not-disturb (notifications are still logged).
@@ -4016,16 +3974,6 @@ def install_browser_integration(root=Path("/")):
     if (root / "etc/xdg/picom.conf").exists() or (root / "usr/bin/picom").exists():
         write_if_changed(root / "etc/xdg/picom.conf", PICOM_CONF, 0o644)
     write_if_changed(root / "usr/bin/maclaw-browser", SHARED_BROWSER_WRAPPER, 0o755)
-    # The shim refuses weixin://, alipays:// and every other non-web scheme.
-    # A container picks this up on the next image build.
-    xdg = root / "usr/bin/xdg-open"
-    real = root / "usr/bin/xdg-open.real"
-    if xdg.exists() and not real.exists():
-        try:
-            xdg.replace(real)
-        except OSError:
-            pass
-    write_if_changed(xdg, XDG_OPEN_SHIM, 0o755)
     if (root / "etc/chromium.d").is_dir() or (root / "usr/bin/chromium").exists():
         write_if_changed(root / "etc/chromium.d/zz-maclaw-shared-browser", CHROMIUM_HOOK, 0o644)
         # Chromium without Google's API keys still offers "Allow Chromium
@@ -6446,9 +6394,6 @@ class H264Viewer:
                 self.touch_takeover()
                 # Watching alone must not refresh activity / block idle-sleep.
                 # human_input (real keys/pointer) still counts via handle().
-                # The viewer heartbeat only protects the display chain.
-                if self.key and is_bot_key(self.key):
-                    touch_bot_file(self.key, "viewer_seen")
                 self.screen.expire()
                 self.tick_lease()
         except OSError:
@@ -6730,19 +6675,6 @@ def bot_last_activity(key):
     return last
 
 
-BOT_VIEWER_SEEN_SECONDS = 15
-
-
-def bot_viewer_present(key):
-    """A player is connected to this bot display right now (heartbeat from
-    the H.264 lease loop). Watching never counts as activity, so it does not
-    keep the container awake, but it must not let watch_bot tear down the
-    picture chain a person is looking at: that is an idle stop nobody asked
-    for, and the extra display silently dropped back to :20 only."""
-    age = bot_file_age(key, "viewer_seen")
-    return age is not None and age < BOT_VIEWER_SEEN_SECONDS
-
-
 def bot_busy(key):
     """A bot display that must not be evicted: the person has it, or the bot
     used it within BOT_BUSY_SECONDS (a running task)."""
@@ -6901,13 +6833,7 @@ def ensure_bot(key, proxy=""):
             restart_bot_browser(key, display, route)
     ensure_watch(key, display)
     touch_bot_file(key, "activity", force=True)
-    return {
-        "display": ":%d" % display,
-        "cdp_port": proxy_port(DISPLAY_MIN),
-        "token": token,
-        "ready": True,
-        "ensured": True,
-    }
+    return {"display": ":%d" % display, "cdp_port": proxy_port(DISPLAY_MIN), "token": token}
 
 
 def stored_bot_proxy(key):
@@ -7545,40 +7471,33 @@ def ensure_gates():
 
 
 def ensure_bot_vnc(key, display):
-    """x11vnc + websockify for this bot display, not the owner's :20.
-
-    A missing binary or a pair that never listens is a failed ensure. The
-    caller must not report the screen ready from Xvfb alone.
-    """
-    display = int(display)
-    if not (DISPLAY_MIN < display <= DISPLAY_MAX):
-        raise SystemExit("bot display :%d is not an isolated screen" % display)
+    """x11vnc + websockify for one bot display, started on the first view."""
     if shutil.which("x11vnc") is None or shutil.which("websockify") is None:
-        raise SystemExit("bot display :%d picture chain is missing x11vnc or websockify" % display)
+        return 0
     with desktop_lock():
-        if not (pid_alive(current_pids(key, display).get("xvfb")) and (X11_DIR / ("X%d" % display)).exists()):
-            raise SystemExit("bot display :%d has no X server" % display)
+        if not desktop_running(key):
+            return 0
         pids = current_pids(key, display)
         ws = vnc_ws_port(display)
-        rfb = vnc_rfb_port(display)
-        if pid_alive(pids.get("x11vnc")) and pid_alive(pids.get("vnc")) and desktop_part(pids.get("vnc"), key, display) == "vnc":
-            if port_open(ws) and port_open(rfb):
-                return ws
+        if pid_alive(pids.get("x11vnc")) and pid_alive(pids.get("vnc")):
+            return ws
         kill_pid(pids.get("vnc"))
         kill_pid(pids.get("x11vnc"))
         log = open(ROOT / key / "desktop.log", "ab")
         env = os.environ.copy()
         env["DISPLAY"] = ":%d" % display
+        rfb = vnc_rfb_port(display)
         x11 = spawn(["x11vnc", "-display", ":%d" % display, "-nopw", "-localhost", "-forever", "-shared", "-rfbport", str(rfb)], env, log)
         web = spawn(["websockify", "--web", "/usr/share/novnc", "127.0.0.1:%d" % ws, "localhost:%d" % rfb], env, log)
         pids["x11vnc"] = x11.pid
         pids["vnc"] = web.pid
         write_pids(key, pids)
         for _ in range(40):
-            if port_open(ws) and port_open(rfb) and pid_alive(x11.pid) and pid_alive(web.pid):
-                return ws
+            if port_open(ws) and port_open(rfb):
+                break
             time.sleep(0.1)
-        raise SystemExit("bot display :%d picture chain did not start" % display)
+        return ws
+
 
 def start_bot_fcitx(key, display):
     """The input method for a person typing on a bot display (lazy)."""
@@ -7903,8 +7822,7 @@ def watch_bot(key, display):
                     heal_browser_window(key, display, "watch", wait_ticks=1)
                 except Exception as exc:  # never break the watcher
                     print("window heal: %s" % exc, file=sys.stderr)
-                if (takeover_state(key) is None and not bot_viewer_present(key)
-                        and time.time() - bot_last_activity(key) >= idle_limit):
+                if takeover_state(key) is None and time.time() - bot_last_activity(key) >= idle_limit:
                     print("bot display %s idle, stopping" % key, file=sys.stderr)
                     log_event("display_idle_timeout", key=key, idle_limit=idle_limit)
                     stop_desktop(key)
@@ -9076,7 +8994,7 @@ def ctl_window_info(wid, active):
                 geo[key.strip()] = int(value)
     info["x"], info["y"] = geo.get("X", 0), geo.get("Y", 0)
     info["width"], info["height"] = geo.get("WIDTH", 0), geo.get("HEIGHT", 0)
-    props = ctl_xprop(wid, "WM_CLASS", "_NET_WM_PID", "_NET_WM_DESKTOP", "_NET_WM_STATE", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR", "WM_WINDOW_ROLE")
+    props = ctl_xprop(wid, "WM_CLASS", "_NET_WM_PID", "_NET_WM_DESKTOP", "_NET_WM_STATE")
     m = re.search(r'WM_CLASS\(STRING\) = "([^"]*)", "([^"]*)"', props)
     info["class"] = m.group(2) if m else ""
     m = re.search(r"_NET_WM_PID\(CARDINAL\) = (\d+)", props)
@@ -9086,16 +9004,6 @@ def ctl_window_info(wid, active):
     state = props.split("_NET_WM_STATE(ATOM) = ", 1)[1].split("\n", 1)[0] if "_NET_WM_STATE(ATOM) = " in props else ""
     info["minimized"] = "_NET_WM_STATE_HIDDEN" in state
     info["maximized"] = "_NET_WM_STATE_MAXIMIZED_VERT" in state and "_NET_WM_STATE_MAXIMIZED_HORZ" in state
-    info["modal"] = "_NET_WM_STATE_MODAL" in props
-    info["transient"] = "WM_TRANSIENT_FOR" in props
-    info["type"] = ""
-    if "_NET_WM_WINDOW_TYPE_DIALOG" in props:
-        info["type"] = "_NET_WM_WINDOW_TYPE_DIALOG"
-    role = ""
-    marker = 'WM_WINDOW_ROLE(STRING) = "'
-    if marker in props:
-        role = props.split(marker, 1)[1].split('"', 1)[0]
-    info["role"] = role
     return info
 
 

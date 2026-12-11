@@ -376,10 +376,9 @@ type Service struct {
 	// desktopHeld maps a user to the bot that handed the desktop over.
 	// A later failed message, or another bot finishing, must not stop it.
 	desktopHeld map[string]string
-	// desktopAttention is the current handoff for that bot: an id plus the
-	// reason. It is not persisted. A process restart has none, and polls
-	// keep reporting one until that handoff is cleared.
-	desktopAttention map[string]desktopAttention
+	// desktopAttention is why that bot handed the screen over. It is not
+	// persisted. Polls keep reporting it until that handoff is cleared.
+	desktopAttention map[string]string
 	// desktopAwaiting is true only while that person still has the keyboard.
 	// The continuation takes the keyboard back as soon as it starts, but the
 	// desktop stays up until that bot finishes.
@@ -1083,11 +1082,6 @@ func (s *Service) load(ctx context.Context, tenantID string) (record, error) {
 	}
 	if out.Grants == nil {
 		out.Grants = []Grant{}
-	}
-	for key, st := range out.PausedRuns {
-		if st.Paused {
-			s.runPauses.Store(key, st)
-		}
 	}
 	return out, nil
 }

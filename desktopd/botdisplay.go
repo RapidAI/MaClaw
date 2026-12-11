@@ -99,11 +99,6 @@ func (s *Service) botDisplay(ctx context.Context, spec Spec) (string, bool, erro
 			running = true // an older supervisor that omits the flag is left as it was
 		}
 	}
-	// A recorded display whose screen is not running is not a display.
-	// An older supervisor that omits the flag is left as it was.
-	if _, ok := raw["running"]; ok && !status.Running {
-		return "", fmt.Errorf("%w: bot screen is not running", ErrDocker)
-	}
 	s.noteComputerScreen(spec, status.Display)
 	return status.Display, running, nil
 }
@@ -136,61 +131,6 @@ func (s *Service) ensureBotScreen(ctx context.Context, spec Spec) error {
 			// browser leaves the machine by the bot's route.
 			args := s.botEnsureArgs(name, key, spec)
 			out, execErr := s.docker(ctx, args...)
-			if execErr == nil {
-				if _, parseErr := desktop.ParseEnsure(out); parseErr != nil {
-					return parseErr
-				}
-				s.noteBotOwner(spec)
-				log.Printf("[desktopd] bot screen ensured tenant=%s user=%s bot=%s", spec.TenantID, spec.UserID, spec.BotID)
-				return nil
-			}
-			last = execErr
-			if botScreenOpenWait <= 0 || time.Now().After(deadline) || ctx.Err() != nil {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				return last
-			}
-			if !timer.Stop() {
-				select {
-				case <-timer.C:
-				default:
-				}
-			}
-			timer.Reset(botScreenOpenGap)
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-timer.C:
-			}
-		}
-	})
-}
-
-// How long a just-started container may take before its supervisor accepts
-// "ensure". The ensure command itself blocks until the screen is up; this
-// wait is only for docker exec failing while pid 1 is still coming up.
-var (
-	botScreenOpenWait = 8 * time.Second
-	botScreenOpenGap  = 200 * time.Millisecond
-)
-
-// ensureBotScreen opens one bot's screen inside an already running container.
-// Callers of the same bot share one flight, so three bots starting together
-// open three screens and two callers of one bot open it once.
-func (s *Service) ensureBotScreen(ctx context.Context, spec Spec) error {
-	key, err := specKey(spec)
-	if err != nil {
-		return err
-	}
-	return s.flightErr("botscreen\x00"+key, ctx, func(ctx context.Context) error {
-		name := containerName(spec.TenantID, spec.UserID)
-		deadline := time.Now().Add(botScreenOpenWait)
-		timer := time.NewTimer(botScreenOpenGap)
-		defer timer.Stop()
-		var last error
-		for {
-			out, execErr := s.docker(ctx, "exec", name, "python3", "/desktop_supervisor.py", "ensure", key)
 			if execErr == nil {
 				if _, parseErr := desktop.ParseEnsure(out); parseErr != nil {
 					return parseErr

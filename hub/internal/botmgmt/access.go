@@ -599,10 +599,7 @@ func replyImages(attachments []replyAttachment) []ReplyImage {
 // this user has no run left. A transport failure here also stops it, because
 // MaClawSrv never saw the command.
 func (s *Service) PostMessage(ctx context.Context, tenantID, userID, botID, content string) (Reply, error) {
-	// "run" is the synchronous command API: a classifier failure still posts
-	// the words, and it is not the arrange/run button. A chat admission with
-	// no phase is a discussion until the person starts it.
-	return s.PostMessagePhase(ctx, tenantID, userID, botID, content, "run", "")
+	return s.PostMessagePhase(ctx, tenantID, userID, botID, content, "", "")
 }
 
 type desktopCommitmentIDKey struct{}
@@ -901,16 +898,6 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	if !noDesktop && botNode != "" && s.LanDesktopAvailable != nil && !s.LanDesktopAvailable(ctx, tenantID, botNode) && !roomWake {
 		return BotAdmission{}, ErrBotComputerUnavailable
 	}
-	// A computer-less bot with a wired cloud router runs on a cloud_agents
-	// instance instead of the srv desktop: classify the task, ensure that
-	// kind of instance exists for this bot, and post the turn to it. The
-	// desktop route / queue / memory machinery below is computer-specific
-	// and does not apply; a bot with a computer keeps that path untouched.
-	if noDesktop && s.CloudRouter != nil {
-		admission, routeErr := s.deliverCloudMessage(ctx, tenantID, userID, botID, rec.Bots[index].Name, content, clientMessageID)
-		traceBot(botID, "cloud_route", routeErr, "instance", instanceID, "dur_ms", traceMS(time.Since(pipelineStarted)))
-		return admission, routeErr
-	}
 	gate := rec
 	if botNode != "" {
 		if view, ok := nodeView(rec, botNode); ok {
@@ -958,7 +945,6 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	var intakeAck, intakeKind, intakePhase string
 	intakeCommitmentID := desktopCommitmentIDFrom(ctx)
 	button := strings.TrimSpace(phase) == "execute"
-	var discussSession string
 	if !desktopReplay(ctx) {
 		next, steered, handled, steerErr := s.steerDesktopMessage(ctx, desktopSteerRequest{
 			TenantID: tenantID, UserID: userID, DesktopUser: desktopUser, BotID: botID,
@@ -1333,17 +1319,6 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	if callErr == nil {
 		paymentContinuationPosted = true
 		s.clearOwnerLLMRepairNote(ctx, tenantID, userID)
-		if action == "start" {
-			session := discussSession
-			if session == "" {
-				session = claim.session
-			}
-			tok := token
-			_ = s.markDesktopDiscussionExecuting(ctx, desktopSteerRequest{
-				TenantID: tenantID, UserID: userID, BotID: botID, InstanceID: instanceID,
-				TokenRec: &fresh, Token: &tok, HaveToken: true,
-			}, session)
-		}
 	}
 	traceBot(botID, "post_message", callErr,
 		"instance", instanceID,
@@ -1495,7 +1470,7 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 			// still needs that browser, so this failure must not stop it.
 			s.noteDesktopHeld(tenantID, userID, botID, body.Turn)
 			if reason != "" {
-				s.noteDesktopAttentionFor(tenantID, userID, botID, body.Turn, reason)
+				s.noteDesktopAttention(tenantID, userID, botID, reason)
 			}
 			s.finishDesktopOpen(tenantID, userID, instanceID, opened, false)
 		} else if !desktopCallTimedOut(body.CallErr) {
@@ -1528,7 +1503,7 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 			reply.AttentionReason = reason
 			reply.NovncURL = s.novncOnThisComputer(tenantID, userID, botID, novnc)
 		} else if reason != "" {
-			s.noteDesktopAttentionFor(tenantID, userID, botID, body.Turn, reason)
+			s.noteDesktopAttention(tenantID, userID, botID, reason)
 			reply.AttentionReason = reason
 		}
 		return reply, body.CallErr
@@ -1597,7 +1572,7 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 		// person can sign in, and the website login would be gone.
 		s.noteDesktopHeld(tenantID, userID, botID, body.Turn)
 		if reason != "" {
-			s.noteDesktopAttentionFor(tenantID, userID, botID, body.Turn, reason)
+			s.noteDesktopAttention(tenantID, userID, botID, reason)
 		}
 		reply.Handoff = true
 		reply.AttentionReason = reason
@@ -1605,7 +1580,7 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 	} else {
 		s.clearDesktopHeld(tenantID, userID, botID, body.Turn)
 		if reason != "" {
-			s.noteDesktopAttentionFor(tenantID, userID, botID, body.Turn, reason)
+			s.noteDesktopAttention(tenantID, userID, botID, reason)
 			reply.AttentionReason = reason
 		} else if !s.botHasLiveRun(tenantID, userID, botID) {
 			// A finished reply ends the handoff reason. The keyboard itself

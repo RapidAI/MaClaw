@@ -1231,38 +1231,6 @@ func PostDesktopMemoryHandler(pool *desktoppool.Pool, bots *botmgmt.Service) htt
 	}
 }
 
-// PostDesktopMemoryHandler reads the container's memory from desktopd.
-// It does not start or wake the desktop.
-func PostDesktopMemoryHandler(pool *desktoppool.Pool, bots *botmgmt.Service) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if pool == nil {
-			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "desktop service store is unavailable")
-			return
-		}
-		if !authorizeDesktopAPI(w, r) {
-			return
-		}
-		var in struct {
-			TenantID string `json:"tenant_id"`
-			UserID   string `json:"user_id"`
-			BotID    string `json:"bot_id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_DESKTOP_SERVICE", "invalid desktop service settings")
-			return
-		}
-		if strings.TrimSpace(in.BotID) != "" && bots != nil {
-			in.UserID = bots.IsolatedDesktopUser(r.Context(), in.TenantID, in.UserID, in.BotID)
-		}
-		used, limit, err := pool.ContainerMemory(r.Context(), in.TenantID, in.UserID)
-		if err != nil {
-			writeDesktopError(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]int64{"used_bytes": used, "limit_bytes": limit})
-	}
-}
-
 // PostDesktopStopHandler stops one user's desktop after MaClawSrv finishes the last run.
 func PostDesktopStopHandler(pool *desktoppool.Pool, bots *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

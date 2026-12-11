@@ -19,8 +19,6 @@ started = []
 running = set()
 sup.ensure_gates = lambda: None
 sup.ensure_watch = lambda key, display: None
-sup.ensure_bot_vnc = lambda key, display: 6081 + display - 20
-sup.bot_screen_chain_ready = lambda key, display: True
 sup.desktop_running = lambda key: key in running
 def start(key, display):
     started.append((key[-2:], display)); running.add(key)
@@ -632,8 +630,6 @@ busy = set()
 sup.ensure_gates = lambda: None
 sup.ensure_watch = lambda key, display: None
 sup.ensure_bot_panel = lambda key, display: None
-sup.ensure_bot_vnc = lambda key, display: 6081 + display - 20
-sup.bot_screen_chain_ready = lambda key, display: True
 sup.evict_bots = lambda key: None
 sup.touch_bot_file = lambda *a, **k: None
 sup.desktop_running = lambda key: key in running
@@ -671,117 +667,6 @@ except SystemExit as exc:
 	}
 }
 
-
-// A bot ensure is ready only when that display's own picture chain is up.
-// Xvfb without x11vnc/websockify, or the owner's :20 chain, is not ready.
-func TestSupervisorBotEnsureRequiresItsOwnPictureChain(t *testing.T) {
-	out := runSupervisorPython(t, fakeProcPrelude+`
-owner = "ab" * 8
-bot = owner + "11" * 8
-calls = []
-sup.ensure_gates = lambda: None
-sup.ensure_watch = lambda key, display: None
-sup.ensure_bot_panel = lambda *a, **k: None
-sup.evict_bots = lambda key: None
-sup.touch_bot_file = lambda *a, **k: None
-sup.desktop_running = lambda key: True
-sup.start_bot_desktop = lambda key, display: None
-class Proc:
-    def __init__(self, pid):
-        self.pid = pid
-seq = [80]
-def spawn(argv, env, log):
-    calls.append(argv)
-    seq[0] += 1
-    proc(seq[0], 1, 7000 + seq[0], argv, display=21)
-    return Proc(seq[0])
-sup.spawn = spawn
-sup.time.sleep = lambda *_a, **_k: None
-def kill(pid):
-    try:
-        pid = int(pid or 0)
-    except (TypeError, ValueError):
-        return
-    d = sup.PROC / str(pid)
-    if not d.exists():
-        return
-    for child in d.iterdir():
-        child.unlink()
-    d.rmdir()
-sup.kill_pid = kill
-def which(name):
-    return "/usr/bin/" + name if name in ("x11vnc", "websockify") else None
-sup.shutil.which = which
-live = {}
-def port_open(port):
-    return live.get(port, False)
-sup.X11_DIR = tmp / "x11"
-sup.X11_DIR.mkdir()
-sup.port_open = port_open
-def chain(display, xvfb=True, vnc=True, web=True, sock=True):
-    for pid in (30, 32, 33):
-        d = sup.PROC / str(pid)
-        if d.exists():
-            for child in d.iterdir():
-                child.unlink()
-            d.rmdir()
-    sock_path = sup.X11_DIR / ("X%d" % display)
-    if sock:
-        sock_path.parent.mkdir(parents=True, exist_ok=True)
-        sock_path.write_text("")
-    elif sock_path.exists():
-        sock_path.unlink()
-    if xvfb:
-        proc(30, 1, 5200, ["Xvfb", ":%d" % display, "-screen", "0", "1280x800x24"])
-    if vnc:
-        proc(32, 1, 5202, ["x11vnc", "-display", ":%d" % display, "-rfbport", str(5900 + display - 20)])
-    if web:
-        proc(33, 1, 5203, ["/usr/bin/python3", "/usr/bin/websockify", "--web", "/usr/share/novnc", "127.0.0.1:%d" % (6081 + display - 20), "localhost:%d" % (5900 + display - 20)])
-chain(20, xvfb=True, vnc=True, web=True, sock=True)
-sup.save_registry({"users": {owner: {"display": 20, "token": "aa" * 16, "last_used": 1}}})
-(sup.ROOT / bot).mkdir(exist_ok=True)
-def attempt(label, **flags):
-    calls.clear()
-    chain(21, **flags)
-    live.clear()
-    live[5901] = flags.get("vnc", False)
-    live[6082] = flags.get("web", False)
-    try:
-        got = sup.ensure(bot)
-    except SystemExit as exc:
-        print(label, "failed", "ready" not in str(exc), "ensured" not in str(exc))
-        return
-    print(label, "ready", got.get("ready"), got.get("ensured"), got.get("display"))
-attempt("xvfb-only", xvfb=True, vnc=False, web=False, sock=True)
-attempt("owner-chain", xvfb=False, vnc=False, web=False, sock=False)
-def port_later(port):
-    if calls and port in (5901, 6082):
-        live[port] = True
-        return True
-    return False
-sup.port_open = port_later
-attempt("own-chain", xvfb=True, vnc=False, web=False, sock=True)
-import io, contextlib
-buf = io.StringIO()
-with contextlib.redirect_stdout(buf):
-    rc = sup.main(["desktop_supervisor.py", "display", bot])
-print("query", rc, "ready" not in buf.getvalue(), "ensured" not in buf.getvalue(), json.loads(buf.getvalue())["running"], json.loads(buf.getvalue())["display"])
-print("spawned", [item[0] for item in calls], ":21" in " ".join(calls[0]), "6082" in " ".join(calls[1]), "5901" in " ".join(calls[1]))
-print("owner-untouched", not any(":20" in " ".join(item) for item in calls))
-`, botOwner)
-	want := strings.Join([]string{
-		"xvfb-only failed True True",
-		"owner-chain failed True True",
-		"own-chain ready True True :21",
-		"query 0 True True True :21",
-		"spawned ['x11vnc', 'websockify'] True True True",
-		"owner-untouched True",
-	}, "\n")
-	if out != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
-	}
-}
-
 func TestSupervisorReleasesAndPrunesGoneBots(t *testing.T) {
 	out := runSupervisorPython(t, `
 owner = "ab" * 8
@@ -810,133 +695,5 @@ print([g["display"] for g in got], sorted(v["display"] for v in reg.values()), s
 	want := "{'released': True, 'busy': False, 'display': 21} {'released': False, 'busy': True}\n[25] [20, 22, 23, 24] ['01']"
 	if out != want {
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
-	}
-}
-
-// A connected viewer keeps the bot's own picture chain up. Idle stop was
-// tearing down an extra display (:24) a person was watching, leaving only :20.
-// Without a viewer the idle limit still stops it.
-func TestSupervisorBotWatcherKeepsDisplayWhileViewed(t *testing.T) {
-	out := runSupervisorPython(t, `
-import time
-owner = "ab" * 8
-bot = owner + "11" * 8
-sup.save_registry({"users": {owner: {"display": 20}, bot: {"display": 24, "token": "a" * 32, "bot": True, "last_used": 1}}})
-(sup.ROOT / bot).mkdir()
-sup.touch_bot_file(bot, "activity", force=True)
-old = time.time() - 3600
-os.utime(sup.ROOT / bot / "activity", (old, old))
-print(sup.bot_viewer_present(bot))
-sup.touch_bot_file(bot, "viewer_seen", force=True)
-print(sup.bot_viewer_present(bot))
-os.utime(sup.ROOT / bot / "viewer_seen", (old, old))
-print(sup.bot_viewer_present(bot))
-`, botOwner)
-	want := "False\nTrue\nFalse"
-	if out != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
-	}
-}
-
-// The watch_bot loop is what actually tears down :24. It re-checks
-// desktop_running each iteration, then idles the display only when there is
-// no takeover, no viewer heartbeat, and last activity is older than the idle
-// limit. A viewer's lease_loop touches viewer_seen every 0.5s while someone
-// watches — that heartbeat does not count as activity, so the container can
-// still sleep, but it must stop watch_bot from dismantling the picture chain
-// under the person's eyes (the original :24-after-~10min symptom). This
-// drives the loop end to end: fake sleep collapses the 5s cycle and the 600s
-// idle limit so a real viewer_seen file, written the way lease_loop writes
-// it, is exercised against a real stop_desktop.
-func TestSupervisorBotWatchLoopKeepsDisplayWhileViewed(t *testing.T) {
-	out := runSupervisorPython(t, `
-import time, threading
-owner = "ab" * 8
-bot = owner + "11" * 8
-sup.save_registry({"users": {owner: {"display": 20}, bot: {"display": 24, "token": "a" * 32, "bot": True, "last_used": 1}}})
-(sup.ROOT / bot).mkdir()
-# The bot's last real activity is long past; only a viewer keeps this display.
-old = time.time() - 3600
-sup.touch_bot_file(bot, "activity", force=True)
-os.utime(sup.ROOT / bot / "activity", (old, old))
-# Collapse the loop: 5s cycle and the 600s idle limit both pass instantly.
-sup.time.sleep = lambda *_a, **_k: None
-# Everything the loop calls that is not the idle-stop decision is stubbed;
-# stop_desktop is real so a wrong stop is observable, not just counted.
-sup.ensure_gates = lambda: None
-sup.keep_screen_awake = lambda *_a: None
-sup.ensure_bot_panel = lambda *_a, **_k: None
-sup.heal_browser_window = lambda *_a, **_k: None
-sup.reap_children = lambda: None
-sup.takeover_expire_if_idle = lambda *_a, **_k: None
-sup.flush_browser = lambda *_a: None
-sup.profiles_of = lambda *_a: []
-sup.browser_pid = lambda *_a: 0
-running = {bot}
-sup.desktop_running = lambda key: key in running
-stopped = []
-real_stop = sup.stop_desktop
-def stop(key):
-    stopped.append(key)
-    running.discard(key)
-    return real_stop(key)
-sup.stop_desktop = stop
-sup.env_int = lambda name, default: 0
-sup.touch_bot_file(bot, "viewer_seen", force=True)
-thread = threading.Thread(target=sup.watch_bot, args=(bot, 24), daemon=True)
-thread.start()
-thread.join(10)
-print("after_viewer", sorted(stopped))
-`, botOwner)
-	// With a live viewer the loop must never call stop_desktop; it only exits
-	// when desktop_running goes false, which nothing here flips, so the thread
-	// is still alive (join timed out) and nothing was stopped.
-	want := "after_viewer []"
-	if out != want {
-		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
-	}
-}
-
-// Same loop, no viewer: the idle limit still stops the bot display. This is
-// the control that proves the test above is not just a loop that never stops
-// anything.
-func TestSupervisorBotWatchLoopStopsDisplayWithoutViewer(t *testing.T) {
-	out := runSupervisorPython(t, `
-import time, threading
-owner = "ab" * 8
-bot = owner + "11" * 8
-sup.save_registry({"users": {owner: {"display": 20}, bot: {"display": 24, "token": "a" * 32, "bot": True, "last_used": 1}}})
-(sup.ROOT / bot).mkdir()
-old = time.time() - 3600
-sup.touch_bot_file(bot, "activity", force=True)
-os.utime(sup.ROOT / bot / "activity", (old, old))
-sup.time.sleep = lambda *_a, **_k: None
-sup.ensure_gates = lambda: None
-sup.keep_screen_awake = lambda *_a: None
-sup.ensure_bot_panel = lambda *_a, **_k: None
-sup.heal_browser_window = lambda *_a, **_k: None
-sup.reap_children = lambda: None
-sup.takeover_expire_if_idle = lambda *_a, **_k: None
-sup.flush_browser = lambda *_a: None
-sup.profiles_of = lambda *_a: []
-sup.browser_pid = lambda *_a: 0
-running = {bot}
-sup.desktop_running = lambda key: key in running
-stopped = []
-def stop(key):
-    stopped.append(key)
-    running.discard(key)
-sup.stop_desktop = stop
-sup.env_int = lambda name, default: 0
-# No viewer_seen file: nobody is watching.
-thread = threading.Thread(target=sup.watch_bot, args=(bot, 24), daemon=True)
-thread.start()
-thread.join(10)
-print("after_idle", sorted(stopped))
-`, botOwner)
-	// watch_bot prints the idle line to stderr before calling stop_desktop;
-	// CombinedOutput carries it, so match on the trailing verdict line.
-	if !strings.HasSuffix(out, "after_idle ['abababababababab1111111111111111']") {
-		t.Fatalf("got:\n%s\nwant the bot stopped after idle", out)
 	}
 }

@@ -560,8 +560,9 @@ func NewRouter(
 			if edgeBroker == nil || edgeRegistry == nil {
 				return nil
 			}
-			edgeBroker.OnAttach = func(tenantID, nodeID string) {
-				botSvc.ReleaseNodeQueue(tenantID, nodeID)
+			node, err := edgeRegistry.Lookup(context.Background(), nodeID)
+			if err != nil {
+				return nil
 			}
 			return edgeBroker.Client(node.TenantID, node.ID, edgelink.TargetSrv)
 		}
@@ -703,9 +704,6 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/bots/{id}/queue/{cmid}", GetBotQueueHandler(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/queue/{cmid}", DeleteBotQueueHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/supplement", PostBotRunSupplementHandler(botSvc, identity))
-	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/interactions/{requestID}/decision", PostBotInteractionDecisionHandler(botSvc, identity))
-	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/interactions/{requestID}/desktop", PostBotInteractionDesktopHandler(botSvc, identity))
-	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/interactions/{requestID}/shot", GetBotInteractionShotHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/followup", PostBotFollowUpHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/supplements", GetBotRunSupplementsHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/cancel", PostBotRunCancelHandler(botSvc, identity))
@@ -733,7 +731,6 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/ack", PostBotRunAckHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/secret-fill", PostBotSecretFillHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/desktop", GetBotDesktopHandler(botSvc, identity))
-	mux.HandleFunc("GET /api/v1/bots/{id}/conversation", GetBotConversationHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop", PostBotDesktopWatchHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/handback", PostBotDesktopHandBackHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/desktop/qr-scan", PostBotDesktopQRScanHandler(desktopPool, botSvc, identity))
@@ -1783,12 +1780,6 @@ func NewRouter(
 			cloudSvc.Start(context.Background())
 			if rc != nil {
 				rc.Cloud = cloudSvc.Dispatcher()
-			}
-			// Give bot management a router into cloud agents so classified
-			// coding tasks can be provisioned on cloud instances instead of a
-			// desktop. botmgmt cannot import cloudagent, so httpapi bridges.
-			if botSvc != nil {
-				botSvc.CloudRouter = botCloudRouter{svc: cloudSvc}
 			}
 			users := cloudagent.UserHandler{Svc: cloudSvc, RC: rc, Viewer: cloudAgentViewer(identity)}
 			mux.HandleFunc("GET /api/v1/cloud-agents", users.List)

@@ -127,11 +127,6 @@ type PublishSpec struct {
 	// EditorURL unless ReuseDraft (the person asked to continue a draft).
 	OwnDrafts  []string
 	ReuseDraft bool
-	// DraftURL is this task's draft on this site (an editor URL or article
-	// id page recorded by an earlier call). Later publishes open it.
-	// NewDraft is the only way to open a fresh editor instead.
-	DraftURL string
-	NewDraft bool
 	// BeforeSubmit, when set, runs right before the submit click; an error
 	// stops the publish with nothing submitted.
 	BeforeSubmit func() error `json:"-"`
@@ -689,7 +684,6 @@ func (p *publishRun) observe() (string, error) {
 			// pictures and title leak into this post. A new post starts in a
 			// fresh editor.
 			fresh = true
-			target = p.spec.EditorURL
 			p.rep.fact("fresh_editor", 1)
 		}
 		if fresh {
@@ -923,10 +917,6 @@ func (p *publishRun) upload() (string, error) {
 			continue
 		}
 		out, done, err := p.waitUpload(t0, before, images, fmt.Sprintf("file input %d", i+1))
-		if done && err == nil && images && p.canPasteImages() && p.bodyImageCount() < len(p.spec.Files) {
-			p.pasteLater = true
-			return joinTried(tried, out+"; the editor body does not show them, so they will be dropped onto the editor"), nil
-		}
 		if done {
 			return joinTried(tried, out), err
 		}
@@ -954,10 +944,6 @@ func (p *publishRun) upload() (string, error) {
 			return "", fmt.Errorf("clicking %q opened no file chooser (err=%v)", p.spec.UploadTrigger, err)
 		}
 		out, done, err := p.waitUpload(t0, before, images, "intercepted chooser")
-		if done && err == nil && images && p.canPasteImages() && p.bodyImageCount() < len(p.spec.Files) {
-			p.pasteLater = true
-			return joinTried(tried, out+"; the editor body does not show them, so they will be dropped onto the editor"), nil
-		}
 		if done {
 			return joinTried(tried, out), err
 		}
@@ -2638,14 +2624,6 @@ func publishImageTabJS(texts []string) string {
 
 // canPasteImages: image files and a rich body editor; editors such as Zhihu's
 // take pictures pasted into the text rather than through a file input.
-func (p *publishRun) bodyImageCount() int {
-	obj, err := p.element(p.bodyExpr())
-	if err != nil || obj == "" {
-		return 0
-	}
-	return p.imgCount(obj)
-}
-
 func (p *publishRun) canPasteImages() bool {
 	if p.spec.Body == "" || !isImageExt(fileExt(p.spec.Files)) {
 		return false

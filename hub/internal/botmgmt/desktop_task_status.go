@@ -554,11 +554,6 @@ func (s *Service) refillDesktopRunMedia(ctx context.Context, tenantID, userID st
 	if len(keepFiles) > 0 && len(state.reply.Files) == 0 {
 		state.reply.Files = keepFiles
 	}
-	if len(state.reply.Images) > 0 || len(state.reply.Files) > 0 {
-		if err := s.keepDesktopRunMedia(tenantID, userID, state.botID, runID, state.reply.Images, state.reply.Files); err != nil {
-			log.Printf("[desktop-run-media] keep run=%s: %v", runID, err)
-		}
-	}
 	if strings.TrimSpace(state.reply.Text) == "" {
 		if text := strings.TrimSpace(view.Message.Content); text != "" {
 			state.reply.Text = text
@@ -590,10 +585,6 @@ func (s *Service) refillDesktopRunMedia(ctx context.Context, tenantID, userID st
 		}
 		if strings.TrimSpace(state.reply.AskUserOptionsJSON) == "" && strings.TrimSpace(meta["ask_user_options_json"]) != "" {
 			state.reply.AskUserOptionsJSON = strings.TrimSpace(meta["ask_user_options_json"])
-			persist = true
-		}
-		if strings.TrimSpace(state.reply.InteractionJSON) == "" && strings.TrimSpace(meta["interaction_json"]) != "" {
-			state.reply.InteractionJSON = strings.TrimSpace(meta["interaction_json"])
 			persist = true
 		}
 	}
@@ -1187,14 +1178,6 @@ func desktopTaskBody(task string) string {
 	task = strings.TrimSpace(task)
 	if strings.HasPrefix(task, desktopConfirmedOrderLead) {
 		task = strings.TrimSpace(strings.TrimPrefix(task, desktopConfirmedOrderLead))
-	}
-	// Earlier turns are context in front of the order. The title is the
-	// order itself, the line after 这次：, not the context heading.
-	if strings.HasPrefix(task, "此前对话：") {
-		const mark = "\n这次："
-		if i := strings.Index(task, mark); i >= 0 {
-			task = strings.TrimSpace(task[i+len(mark):])
-		}
 	}
 	return task
 }

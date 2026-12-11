@@ -452,7 +452,7 @@ func desktopLongJobPollScript(j *desktopLongJob) string {
 		"log=" + desktopLongJobQuote(j.LogFile),
 		`pid=""; [ -f "$pidf" ] && pid=$(cat "$pidf")`,
 		`if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo LONGJOB_ALIVE pid=$pid; else echo LONGJOB_DEAD pid=$pid; fi`,
-		`if [ -f "$exf" ]; then echo LONGJOB_EXIT=$(cat "$exf"); else echo LONGJOB_NO_EXIT; fi`,
+		`if [ -f "$exf" ]; then echo LONGJOB_EXIT=$(cat "$exf"); fi`,
 		`if [ -f "$log" ]; then echo LONGJOB_LOG_BYTES=$(wc -c < "$log"); echo LONGJOB_LOG_TAIL; tail -n 40 "$log"; fi`,
 	}, "\n")
 }
@@ -494,7 +494,6 @@ type desktopLongJobPoll struct {
 	Alive    bool
 	PID      string
 	ExitCode *int
-	NoExit   bool
 	Tail     string
 	Bytes    int
 	Raw      string
@@ -522,8 +521,6 @@ func desktopLongJobParsePoll(out string) desktopLongJobPoll {
 			if err == nil {
 				p.ExitCode = &n
 			}
-		case s == "LONGJOB_NO_EXIT":
-			p.NoExit = true
 		case strings.HasPrefix(s, "LONGJOB_LOG_BYTES="):
 			n, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(s, "LONGJOB_LOG_BYTES=")))
 			p.Bytes = n
@@ -837,10 +834,6 @@ func desktopLongJobPollAndStore(ctx context.Context, j *desktopLongJob) error {
 	}
 	out, err := desktopLongJobRun(ctx, desktopLongJobScope(j), desktopLongJobPollScript(j))
 	if err != nil {
-		j.ExitUnknown = "poll_failed"
-		j.Progress = "这次检查没能读到状态。"
-		log.Printf("[desktop-longjob] job=%s poll read failed: %v", j.ID, err)
-		_ = desktopLongJobSave(j)
 		return err
 	}
 	p := desktopLongJobParsePoll(out)
@@ -879,13 +872,11 @@ func desktopLongJobPollAndStore(ctx context.Context, j *desktopLongJob) error {
 			j.Status = "running"
 		}
 	case p.ExitCode != nil && *p.ExitCode == 0:
-		j.ExitUnknown = ""
 		j.Status = "done"
 		j.Alive = false
 	default:
 		j.Status = "failed"
 		j.Alive = false
-		j.ExitUnknown = desktopLongJobUnknownExit(p)
 	}
 	j.Progress = desktopLongJobProgressLine(j)
 	j.NextPoll = now.Add(desktopLongJobInterval(now.Sub(j.Started)))
@@ -900,7 +891,11 @@ func desktopLongJobProgressLine(j *desktopLongJob) string {
 	case "done":
 		return desktopLongJobDoneHead(j) + "。"
 	case "failed":
-		return "后台任务失败（" + desktopLongJobExitPhrase(j) + "）。"
+		code := "未知"
+		if j.ExitCode != nil {
+			code = strconv.Itoa(*j.ExitCode)
+		}
+		return "后台任务失败（退出码 " + code + "）。"
 	case "stalled":
 		return "后台任务还在，但已经 " + j.stallBound().Round(time.Second).String() + " 没有新的日志进展。"
 	case "unwatched":
@@ -1478,8 +1473,6 @@ func desktopLongJobResumeAs(ctx context.Context, j *desktopLongJob, dec desktopL
 		return false, desktopLongJobPermanent(err)
 	}
 	if run != nil {
-		j.FollowRun = run.ID
-		_ = desktopLongJobSave(j)
 		desktopLongJobNoteWatchRun(run.ID, j.ID)
 		go desktopLongJobFollowRunFiles(context.WithoutCancel(ctx), principal, j, run.ID, dec, files)
 	}

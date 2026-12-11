@@ -1,8 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
+	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"log"
 	"net/url"
 	"regexp"
@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
-	"github.com/RapidAI/CodeClaw/corelib/browser"
-	"github.com/RapidAI/CodeClaw/corelib/desktop/computeruse"
 )
 
 // Failure-class guard. The repeat guard only sees identical calls; a stuck
@@ -118,25 +116,8 @@ func desktopErrorClass(out string, err error) string {
 		return "element_not_found"
 	case strings.Contains(msg, "timeout") || strings.Contains(msg, "timed out") || strings.Contains(msg, "超时"):
 		return "timeout"
-	case errors.Is(err, computeruse.ErrArgShape):
-		return "bad_args"
-	}
-	if err != nil && !desktopUncountedError(msg) {
-		return "failed"
 	}
 	return ""
-}
-
-// desktopUncountedError is a refusal that is not a failed method: filling a
-// field that is not a password, or a fill that had no focus. Counting it
-// would block the next real attempt.
-func desktopUncountedError(msg string) bool {
-	switch strings.TrimSpace(msg) {
-	case "not_password_field", "no_focus", "unavailable":
-		return true
-	default:
-		return false
-	}
 }
 
 // desktopFailClassCheck refuses a call whose intent class is blocked.

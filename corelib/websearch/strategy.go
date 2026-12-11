@@ -1114,6 +1114,7 @@ func classifySearchError(err error) string {
 	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(strings.ToLower(err.Error()), "timeout") || strings.Contains(strings.ToLower(err.Error()), "timed out") {
 		return "timeout"
 	}
+	text := strings.ToLower(err.Error())
 	status := searchHTTPStatus(err)
 	for _, marker := range []string{"captcha", "verification", "challenge", "blocked", "反爬", "人机验证", "自動化查詢", "自动查询"} {
 		if strings.Contains(text, marker) {
@@ -1162,40 +1163,6 @@ func SafeSearchErrorDetail(err error) string {
 		return "request was rate limited"
 	default:
 		return "request failed"
-	}
-}
-
-func isMaclawHubUserError(text string) bool {
-	return strings.Contains(text, "signed-in hub") ||
-		strings.Contains(text, "hub account") ||
-		strings.Contains(text, "maclaw hub")
-}
-
-func isMaclawHubSignInError(text string) bool {
-	return strings.Contains(text, "signed-in hub") ||
-		strings.Contains(text, "hub account") ||
-		strings.Contains(text, "sign in to maclaw hub")
-}
-
-// RapidSearch never asks the user for a token or API key. Missing Hub login
-// is a sign-in prompt. Known RapidSearch failures stay explicit (blocked,
-// timed out, rate limited); parse and other Hub failures stay generic.
-func safeMaclawHubErrorDetail(err error) string {
-	if err != nil {
-		text := strings.ToLower(err.Error())
-		if isMaclawHubSignInError(text) {
-			return "sign in to MaClaw Hub"
-		}
-	}
-	switch classifySearchError(err) {
-	case "timeout":
-		return "request timed out"
-	case "blocked":
-		return "request was blocked or challenged"
-	case "rate_limited":
-		return "request was rate limited"
-	default:
-		return "MaClaw Hub search is unavailable"
 	}
 }
 

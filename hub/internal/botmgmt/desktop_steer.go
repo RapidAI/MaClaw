@@ -10,7 +10,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
@@ -71,15 +70,9 @@ type desktopIntake struct {
 }
 
 type desktopRunBrief struct {
-	RunID    string
-	Task     string
-	Status   string
-	Progress string
+	RunID string
+	Task  string
 }
-
-// desktopResumeWindow is how long a cancelled, failed, or interrupted run
-// stays available for "继续".
-const desktopResumeWindow = 30 * time.Minute
 
 type desktopSteerRequest struct {
 	TenantID        string
@@ -92,7 +85,6 @@ type desktopSteerRequest struct {
 	ClientMessageID string
 	ContinueSession string
 	Action          string
-	Button          bool
 	Admit           bool
 	NoDesktop       bool
 	NodeID          string
@@ -111,7 +103,6 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	if s == nil || content == "" || desktopReplay(ctx) || hubStartedTurn(in.ClientMessageID) {
 		return content, BotAdmission{}, false, nil
 	}
-	defer s.rememberDesktopTalk(in.TenantID, in.UserID, in.BotID, content)
 	explicitNew := desktopCanonicalContinue(in.BotID, in.ContinueSession) == strings.TrimSpace(in.BotID)
 	actionReturn := strings.EqualFold(strings.TrimSpace(in.Action), "return")
 	continuation, _ := desktopContinuation(ctx, in.Action, content)
@@ -153,35 +144,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			}
 		}
 	}
-	if decision.Kind == "new" && strings.TrimSpace(decision.Phase) != "plan" && !in.Button && !actionReturn {
-		decision.Kind = "discuss"
-		decision.Pace = "discuss"
-		if decision.Plan == nil && strings.TrimSpace(decision.Instruction) != "" {
-			goal := strings.TrimSpace(decision.Instruction)
-			decision.Plan = &DesktopPlan{Goal: goal}
-		}
-		decision.Instruction = ""
-		decision.Phase = ""
-	}
-	if in.Button && !desktopIntakeFailed(decision.Reason) && (decision.Kind == "discuss" || decision.Kind == "plan_amend") {
-		decision.Kind = "new"
-		decision.Phase = "execute"
-		if strings.TrimSpace(decision.Instruction) == "" {
-			decision.Instruction = content
-		}
-	}
-	// A caller that already named plan or execute is the existing run
-	// control. A classifier failure there still carries those words.
-	// A message with no phase stays a discussion: failure must not start work.
-	if desktopIntakeFailed(decision.Reason) && strings.TrimSpace(in.Phase) != "" {
-		decision.Kind = "new"
-		decision.Phase = "execute"
-		decision.Pace = "direct"
-		if strings.TrimSpace(decision.Instruction) == "" {
-			decision.Instruction = content
-		}
-	}
-	if strings.TrimSpace(decision.Phase) != "plan" && decision.Kind == "new" {
+	if strings.TrimSpace(decision.Phase) != "plan" {
 		decision.Phase = "execute"
 	}
 	base := BotAdmission{
@@ -310,7 +273,8 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
 		if err == nil || err == ErrPauseUnsupported {
-			settleDesktopWords(&base, decision.Ack)
+			base.Settled = true
+			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		}
 		// There is no run to pause. A pause is not a work order: the
@@ -349,27 +313,10 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			return content, base, true, nil
 		} else if decision.RunID != "" {
 			_, _ = s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID)
-			settleDesktopWords(&base, decision.Ack)
-			return content, base, true, nil
-		}
-	case "discuss", "plan_amend":
-		view, err := s.recordDesktopDiscussion(ctx, in, session, content, firstNonEmptyString(decision.Ack, decision.Told), decision.Persona, decision.Plan)
-		if err != nil {
-			// A discussion that cannot be written still must not start a run.
 			base.Settled = true
-			base.Kind = decision.Kind
-			base.RunID = ""
-			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		}
-		base.Settled = true
-		base.Kind = decision.Kind
-		base.Ack = decision.Ack
-		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
-		base.RunID = ""
-		base.Session = session
-		base.Discuss = &view
-		return content, base, true, nil
 	case "reply", "ask":
 		if decision.CommitmentID != "" {
 			// The message may be the answer to the question the bot asked
@@ -391,7 +338,8 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		text := firstNonEmptyString(decision.Told, decision.Ack)
 		if text != "" {
-			settleDesktopWords(&base, text)
+			base.Settled = true
+			base.Reply.Text = text
 			base.RunID = ""
 			return content, base, true, nil
 		}
@@ -407,13 +355,15 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	case "status":
 		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), "")
 		if err == nil && strings.TrimSpace(text) != "" {
-			settleDesktopWords(&base, text)
+			base.Settled = true
+			base.Reply.Text = text
 			base.RunID = ""
 			return content, base, true, nil
 		}
 	case "schedule":
 		if decision.Schedule != nil {
-			settleDesktopWords(&base, firstNonEmptyString(decision.Ack, decision.Told))
+			base.Settled = true
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
 			base.RunID = ""
 			return content, base, true, nil
 		}
@@ -421,10 +371,6 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	next := strings.TrimSpace(decision.Instruction)
 	if next == "" {
 		next = content
-	}
-	next = agentservice.FoldEarlierIntoInstruction(next, earlier)
-	if content != "" && !strings.Contains(next, content) {
-		next += "\n原话：" + content
 	}
 	base.Kind = "new"
 	base.RunID = ""
@@ -509,11 +455,7 @@ func (s *Service) desktopLiveRunBriefs(tenantID, userID, botID string) []desktop
 		if done || runID == "" {
 			continue
 		}
-		status := "running"
-		if s.runPauseStatus(tenantID, userID, botID, runID) == "paused" {
-			status = "paused"
-		}
-		out = append(out, desktopRunBrief{RunID: runID, Task: task, Status: status})
+		out = append(out, desktopRunBrief{RunID: runID, Task: task})
 	}
 	return out
 }
@@ -567,14 +509,7 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	if len(running) > 0 {
 		rows := make([]map[string]string, 0, len(running))
 		for _, r := range running {
-			row := map[string]string{"run_id": r.RunID, "task": r.Task}
-			if r.Status != "" {
-				row["status"] = r.Status
-			}
-			if r.Progress != "" {
-				row["progress"] = r.Progress
-			}
-			rows = append(rows, row)
+			rows = append(rows, map[string]string{"run_id": r.RunID, "task": r.Task})
 		}
 		body["running"] = rows
 	}

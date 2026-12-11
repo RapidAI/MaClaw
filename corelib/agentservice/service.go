@@ -14,7 +14,6 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
-	"github.com/RapidAI/CodeClaw/corelib/chatcard"
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
@@ -104,17 +103,6 @@ type Service struct {
 	// Guarded by dynamicSemanticMu, like dynamicSemantic: hosts may construct
 	// the publisher from a request-goroutine while routing is being configured.
 	registry *coretool.CapabilityRegistry
-
-	// chatCards is the durable interaction record. Nil keeps the older ask path.
-	chatCards *chatcard.Store
-	// chatCardObserver re-reads the current task when a person says they
-	// finished a handoff. Nil means verification cannot claim evidence.
-	chatCardObserver ChatCardObserver
-	// chatCardBeforeFinish, when set by a test, fails the delivery after the
-	// continuation has run and before its result is committed.
-	chatCardBeforeFinish func() error
-	chatCardMu           sync.Mutex
-	chatCardCancel       context.CancelFunc
 
 	// AssistantMessageMetadataHook lets the hosting server attach runtime
 	// capability metadata after an assistant response is produced.
@@ -206,13 +194,6 @@ type Service struct {
 	closed           bool
 	idempotencyMu    sync.Mutex
 	idempotencyLocks map[string]*idempotencyLock
-	// userConfigMu is the commit lock for a user's app config. A user-visible
-	// save and a Hub/admin save both take it around the read, merge, store
-	// write, and config file write. The user-visible path copies
-	// desktop_bot_capabilities from the row read under this lock, so an admin
-	// replacement or clear that landed after the user's earlier snapshot is
-	// the value that remains.
-	userConfigMu sync.Mutex
 	// inflightMu guards the side-effect calls dispatched and not yet returned.
 	// They are their own rows, not fields of the run row.
 	inflightMu     sync.Mutex
@@ -573,7 +554,6 @@ func NewService(cfg Config, store Store, executor Executor) (*Service, error) {
 	if n := service.reconcileOrphanRuns(); n > 0 {
 		log.Printf("[agentservice] marked %d orphaned running run(s) interrupted at startup", n)
 	}
-	service.restoreStoredPauses()
 	if setter, ok := executor.(interface{ SetDynamicOperationLedger(DynamicOperationLedger) }); ok {
 		setter.SetDynamicOperationLedger(dynamicOperations)
 	}
@@ -611,7 +591,6 @@ func (s *Service) Close() error {
 		return nil
 	}
 	s.closeOnce.Do(func() {
-		s.stopChatCardReconciler()
 		var closeErrs []error
 		collectCloseErr := func(err error) {
 			if err != nil {

@@ -58,11 +58,7 @@ func applyTaskOutcome(run *Run, msg *Message) string {
 	}
 	outcome := strings.TrimSpace(msg.Metadata[TaskOutcomeKey])
 	notice := strings.TrimSpace(msg.Metadata[TaskOutcomeNoticeKey])
-	if reply := strings.TrimSpace(msg.Metadata[TaskOutcomeReplyKey]); reply != "" {
-		msg.Content = reply
-	}
 	delete(msg.Metadata, TaskOutcomeNoticeKey)
-	delete(msg.Metadata, TaskOutcomeReplyKey)
 	if !ValidTaskOutcome(outcome) {
 		delete(msg.Metadata, TaskOutcomeKey)
 		return ""

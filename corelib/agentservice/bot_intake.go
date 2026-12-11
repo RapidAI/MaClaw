@@ -13,23 +13,13 @@ import (
 )
 
 // Intake decides what one new message does. The GUI only forwards the
-// words and shows the result. A timeout or a bad answer does not start
-// work: the message stays a discussion. Nothing is folded into a run the
-// model did not name.
+// words and shows the result. On a timeout or a bad answer the message is
+// a new task: nothing is folded into a run the model did not name.
 
 // BotIntakeRun is one task this bot is already doing.
 type BotIntakeRun struct {
 	RunID string `json:"run_id"`
 	Task  string `json:"task"`
-	// Status is running, paused, cancelled, failed, or interrupted.
-	// A paused run can be resumed. A cancelled, failed, or interrupted run
-	// is not started again until the person confirms.
-	Status string `json:"status,omitempty"`
-	// Progress is the last measured note for a resumable run.
-	Progress string `json:"progress,omitempty"`
-	// CompletedSteps are host-recorded steps already finished. A relaunch
-	// must confirm before repeating any of them.
-	CompletedSteps []string `json:"completed_steps,omitempty"`
 }
 
 // BotIntakeInput is one message to judge.
@@ -71,23 +61,12 @@ type BotIntakeSchedule struct {
 	DayOfWeek       *int   `json:"day_of_week,omitempty"`
 }
 
-// BotIntakePlan is the current plan for this conversation. Empty fields
-// are left as they were. A present empty list clears that list.
-type BotIntakePlan struct {
-	Goal        string    `json:"goal,omitempty"`
-	Constraints *[]string `json:"constraints,omitempty"`
-	Success     *[]string `json:"success,omitempty"`
-	Open        *[]string `json:"open_questions,omitempty"`
-}
-
 // BotIntake is the decision.
 //
-// Kind is discuss, plan_amend, new, supplement, change, stop, pause,
-// continue, reply, ask, schedule, or status. discuss and plan_amend never
-// start a run. new with phase plan is a destructive order and still starts
-// a plan-phase run. RunID names the live run when one applies. Instruction
-// is the work order. Ack is the first sentence the person sees; empty
-// means the caller shows its own neutral line.
+// Kind is new, supplement, change, stop, pause, continue, reply, ask,
+// schedule, or status. RunID names the live run for the first six when
+// one applies. Instruction is the work order. Ack is the first sentence
+// the person sees; empty means the caller shows its own neutral line.
 type BotIntake struct {
 	Kind         string             `json:"kind"`
 	RunID        string             `json:"run_id,omitempty"`
@@ -185,7 +164,6 @@ The object has these fields:
 - instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string. For supplement or change it is the whole updated order, not only the new sentence.
 - pace: direct, reply, ask, schedule, or status.
 - persona: the whole identity to keep after this message, or an empty string when it did not change, or a single hyphen when they withdraw it.
-- plan: an object for discuss and plan_amend. goal is one sentence. constraints and success are lists of short lines. open_questions lists what is still missing. Omit a list to leave it unchanged. An empty list clears it.
 - schedule: an object only when kind is schedule. mode is create or cancel. name is a short stable name. For create, either interval_minutes is a positive number of minutes, or hour (0-23) and minute (0-59) name a clock time. day_of_week is 0 for Sunday through 6 for Saturday; omit it to run every day. For cancel, name is the timer to stop, or empty to stop every timer of this bot.
 - spec: true or false. Leave it false for a clear one-step command: opening a named page, a screenshot, a lookup, a small change already spelled out, small talk, a status question, or a timer. Set spec true when the message is a class of work that still has to be specified with this person before it can be done faithfully — a post, a report, a program, a publication, or another multi-step delivery — and a detail that would change the result is missing and cannot be defaulted: who it is for, where it goes, the form, the source, the length, or what done looks like. Many details CAN be defaulted and must not open a spec: the length of a piece settles to a reasonable length, the audience of a post or publication settles to the public readers of that platform, draft versus direct publish settles to whatever the person's verb already said (发/发布/ publish means publish), and an unspecified pick among candidates settles to the first or hottest one. When every missing detail has such a default, spec stays false and the work starts at once. A spec already open is listed under "spec already open". A later message that fills that spec in keeps spec true.
 
@@ -407,7 +385,8 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		return BotIntake{}, ErrBotThreadsBadBot
 	}
 	if content == "" {
-		return discussIntake("empty"), nil
+		fallback.Reason = "empty"
+		return fallback, nil
 	}
 	running := liveIntakeRuns(in.Running)
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
@@ -1470,18 +1449,6 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 		card = strings.TrimSpace(out.Instruction)
 	}
 	if !specCardIsWritten(card) {
-		// The model marked this a spec yet wrote no structured card and named
-		// no open point anywhere — neither the stored card nor this turn's
-		// order carries a 还缺, and the model's own ack is not a question it is
-		// waiting on. With nothing actually missing and nothing being asked,
-		// the spec premise does not hold: an explicit order such as 「改成
-		// 小红书形式发在小红书」 is a go-ahead, not a question, and must run
-		// instead of settling to a chat bubble with no run. A 还缺 that does
-		// appear, or an ack that asks for a fact, still asks as before.
-		asking := specAckAsks(out.Ack) || specAckAsks(out.Told)
-		if !asking && specGapOpen(card) == "" && specGapOpen(out.Instruction) == "" {
-			return specRun(card, content, out)
-		}
 		sentence := specVisibleSentence(out.Ack, out.Told, out.Instruction, out.Phase == "execute")
 		if sentence == "" {
 			if out.Phase == "execute" {
@@ -2104,10 +2071,6 @@ func intakeWeatherTimeAt(runes []rune, i int) bool {
 	return unicode.IsDigit(runes[i])
 }
 
-func discussIntake(reason string) BotIntake {
-	return BotIntake{Kind: "discuss", Pace: "discuss", Reason: reason}
-}
-
 func liveIntakeRuns(in []BotIntakeRun) []BotIntakeRun {
 	var out []BotIntakeRun
 	seen := map[string]bool{}
@@ -2117,18 +2080,7 @@ func liveIntakeRuns(in []BotIntakeRun) []BotIntakeRun {
 			continue
 		}
 		seen[id] = true
-		steps := make([]string, 0, len(r.CompletedSteps))
-		for _, step := range r.CompletedSteps {
-			step = oneLineRunes(step, 200)
-			if step != "" {
-				steps = append(steps, step)
-			}
-		}
-		out = append(out, BotIntakeRun{
-			RunID: id, Task: oneLineRunes(r.Task, 400),
-			Status: oneLineRunes(r.Status, 40), Progress: oneLineRunes(r.Progress, 200),
-			CompletedSteps: steps,
-		})
+		out = append(out, BotIntakeRun{RunID: id, Task: oneLineRunes(r.Task, 400)})
 		if len(out) == 8 {
 			break
 		}
@@ -2218,15 +2170,6 @@ func intakeUserPromptClean(content string, in BotIntakeInput, running []BotIntak
 				task = "(no description)"
 			}
 			b.WriteString(oneLineRunes(task, 300))
-			if status := strings.TrimSpace(r.Status); status != "" && status != "running" {
-				b.WriteString(" [")
-				b.WriteString(oneLineRunes(status, 40))
-				b.WriteString("]")
-			}
-			if progress := strings.TrimSpace(r.Progress); progress != "" {
-				b.WriteString(" progress: ")
-				b.WriteString(oneLineRunes(progress, 160))
-			}
 		}
 	}
 	if len(commitments) > 0 {
@@ -2295,7 +2238,6 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Told        string             `json:"told"`
 		Persona     string             `json:"persona"`
 		Schedule    *BotIntakeSchedule `json:"schedule"`
-		Plan        *BotIntakePlan     `json:"plan"`
 		Reason      string             `json:"reason"`
 		Phase       string             `json:"phase"`
 		Spec        bool               `json:"spec"`
@@ -2397,37 +2339,8 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
 	}
 	instruction := strings.TrimSpace(in.Instruction)
-	phase := intakePhase(kind, in.Phase)
-	// Ordinary task talk is a discussion. A destructive order keeps the
-	// plan-phase run it already had.
-	if kind == "new" && phase != "plan" {
-		kind = "discuss"
-		if in.Plan == nil {
-			in.Plan = &BotIntakePlan{}
-		}
-		if strings.TrimSpace(in.Plan.Goal) == "" && instruction != "" {
-			in.Plan.Goal = oneLineRunes(instruction, 300)
-		}
-		instruction = ""
-		phase = ""
-	}
 	if instruction == "" && (kind == "new" || kind == "supplement" || kind == "change") {
 		instruction = content
-	}
-	// A reply that still carries a work order is work, not small talk: a
-	// short command such as 「测试接口」 must not settle as chatter and be
-	// silently dropped. When the decision wrote the order into instruction,
-	// that order is the signal. When it left instruction empty, the message
-	// itself is the only signal left, and the check is the imperative head —
-	// a verb that commands this bot — not a keyword table over the body and
-	// not the phase the model named. Asking for a missing fact (ask) and a
-	// bare greeting with no order stay settled kinds.
-	if kind == "reply" && instruction == "" && imperativeOrderLeads(content) {
-		instruction = content
-	}
-	if kind == "reply" && instruction != "" {
-		kind = "new"
-		in.Pace = ""
 	}
 	if kind == "change" && instruction != "" && !strings.HasPrefix(instruction, botIntakeChangeMark) {
 		instruction = botIntakeChangeMark + instruction
@@ -2449,9 +2362,7 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 	if kind == "schedule" {
 		sched, ok := validIntakeSchedule(in.Schedule)
 		if !ok {
-			held := discussIntake("bad schedule")
-			held.Ack = in.Ack
-			return held
+			return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "bad schedule"}
 		}
 		out.Schedule = sched
 		out.Pace = "schedule"
@@ -2475,7 +2386,7 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 			out.Told = out.Ack
 		}
 		if strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
-			return discussIntake("empty reply")
+			return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: "empty reply"}
 		}
 		out.Instruction = ""
 	}
@@ -2486,15 +2397,7 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 	if kind == "continue" {
 		out.Instruction = ""
 	}
-	if kind == "discuss" || kind == "plan_amend" {
-		out.Instruction = ""
-		out.Plan = in.Plan
-		if out.Pace == "" || out.Pace == "direct" {
-			out.Pace = "discuss"
-		}
-		phase = ""
-	}
-	out.Phase = phase
+	out.Phase = intakePhase(kind, in.Phase)
 	return out
 }
 
@@ -2551,9 +2454,6 @@ func normalizeSpecIntake(in BotIntake, kind, content string) (BotIntake, bool) {
 // continue and reply are follow-ups and always run. Anything other than
 // the word plan is execute. There is no keyword list over the message.
 func intakePhase(kind, raw string) string {
-	if kind == "discuss" || kind == "plan_amend" {
-		return ""
-	}
 	if kind == "continue" || kind == "reply" {
 		return "execute"
 	}
@@ -2565,10 +2465,8 @@ func intakePhase(kind, raw string) string {
 
 func canonicalIntakeKind(kind, pace string) string {
 	switch kind {
-	case "discuss", "plan_amend", "new", "supplement", "change", "stop", "pause", "continue", "reply", "ask", "schedule", "status":
+	case "new", "supplement", "change", "stop", "pause", "continue", "reply", "ask", "schedule", "status":
 		return kind
-	case "plan":
-		return "plan_amend"
 	case "chat", "small_talk":
 		return "reply"
 	case "new_task", "parallel", "separate":
@@ -2694,87 +2592,6 @@ func validIntakeSchedule(s *BotIntakeSchedule) (*BotIntakeSchedule, bool) {
 		out.DayOfWeek = &d
 	}
 	return out, true
-}
-
-func foldEarlierIntoInstruction(instruction string, earlier []string) string {
-	return FoldEarlierIntoInstruction(instruction, earlier)
-}
-
-func nothingToContinue(ack string) BotIntake {
-	text := "现在没有可以继续的事。"
-	if intakeSaysNoWork(ack) {
-		text = oneLineRunes(ack, 200)
-	}
-	return BotIntake{Kind: "reply", Ack: text, Told: text, Pace: "reply", Reason: "nothing to continue"}
-}
-
-func resumableStopped(r BotIntakeRun) bool {
-	switch strings.ToLower(strings.TrimSpace(r.Status)) {
-	case "cancelled", "canceled", "failed", "interrupted":
-		return true
-	}
-	return false
-}
-
-func relaunchStopped(r BotIntakeRun) BotIntake {
-	task := strings.TrimSpace(r.Task)
-	steps := make([]string, 0, len(r.CompletedSteps)+1)
-	for _, step := range r.CompletedSteps {
-		step = strings.TrimSpace(step)
-		if step != "" {
-			steps = append(steps, step)
-		}
-	}
-	if p := strings.TrimSpace(r.Progress); p != "" {
-		steps = append(steps, p)
-	}
-	ack := "这项停过。确认后才接着做，已经做过的步骤不会再自动做一遍。"
-	return BotIntake{
-		Kind: "ask", Instruction: task, Ack: ack, Told: ack,
-		Pace: "ask", Phase: "plan", Reason: "confirm resume " + strings.TrimSpace(r.Status),
-		CompletedSteps: steps, ConfirmBefore: append([]string(nil), steps...),
-	}
-}
-
-func continueResumable(in BotIntake, running []BotIntakeRun) (BotIntake, bool) {
-	idx := 0
-	if n, ok := atoi(in.RunID); ok {
-		idx = n
-	}
-	if idx >= 1 && idx <= len(running) {
-		picked := running[idx-1]
-		if resumableStopped(picked) {
-			return relaunchStopped(picked), true
-		}
-		ack := strings.TrimSpace(in.Ack)
-		if ack == "" || intakeSaysNoWork(ack) {
-			ack = "接着做。"
-		}
-		return BotIntake{Kind: "continue", RunID: picked.RunID, Ack: ack, Pace: "direct", Phase: "execute", Reason: "resume"}, true
-	}
-	var live, stopped []BotIntakeRun
-	for _, r := range running {
-		if resumableStopped(r) {
-			stopped = append(stopped, r)
-			continue
-		}
-		live = append(live, r)
-	}
-	if len(live) == 1 {
-		ack := strings.TrimSpace(in.Ack)
-		if ack == "" || intakeSaysNoWork(ack) {
-			ack = "接着做。"
-		}
-		return BotIntake{Kind: "continue", RunID: live[0].RunID, Ack: ack, Pace: "direct", Phase: "execute", Reason: "resume"}, true
-	}
-	if len(live) == 0 && len(stopped) == 1 {
-		return relaunchStopped(stopped[0]), true
-	}
-	if len(live) == 0 && len(stopped) > 1 {
-		text := "有好几件停了，说一下要继续哪一件。"
-		return BotIntake{Kind: "reply", Ack: text, Told: text, Pace: "reply", Reason: "which run"}, true
-	}
-	return BotIntake{}, false
 }
 
 func clipPersona(s string) string {

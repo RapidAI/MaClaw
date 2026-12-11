@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
@@ -40,13 +39,7 @@ func runPauseKey(tenantID, userID, botID, runID string) string {
 
 // PauseDesktopRun pauses one of the owner's runs at its next step boundary.
 func (s *Service) PauseDesktopRun(ctx context.Context, tenantID, userID, botID, runID, reason string, timeoutSec int64) (*RunPauseState, error) {
-	reason = strings.TrimSpace(reason)
-	body := map[string]any{"reason": reason}
-	if strings.EqualFold(reason, "takeover") && timeoutSec <= 0 {
-		// The person has the screen. A short pause timeout would cancel
-		// the run they are in the middle of.
-		timeoutSec = int64((6 * time.Hour).Seconds())
-	}
+	body := map[string]any{"reason": strings.TrimSpace(reason)}
 	if timeoutSec > 0 {
 		body["timeout_sec"] = timeoutSec
 	}
@@ -55,15 +48,7 @@ func (s *Service) PauseDesktopRun(ctx context.Context, tenantID, userID, botID, 
 		return nil, err
 	}
 	if st.Paused {
-		if strings.TrimSpace(st.Reason) == "" {
-			st.Reason = reason
-		}
-		key := runPauseKey(tenantID, userID, bot, st.RunID)
-		s.runPauses.Store(key, *st)
-		s.storePausedRun(ctx, tenantID, key, *st)
-	}
-	if strings.EqualFold(reason, "takeover") {
-		s.beginDesktopTakeover(ctx, tenantID, userID, bot)
+		s.runPauses.Store(runPauseKey(tenantID, userID, bot, st.RunID), *st)
 	}
 	return st, nil
 }
@@ -109,40 +94,8 @@ func (s *Service) ResumeDesktopRun(ctx context.Context, tenantID, userID, botID,
 	if err != nil {
 		return nil, err
 	}
-	key := runPauseKey(tenantID, userID, bot, strings.TrimSpace(runID))
-	s.runPauses.Delete(key)
-	s.dropPausedRun(ctx, tenantID, key)
+	s.runPauses.Delete(runPauseKey(tenantID, userID, bot, strings.TrimSpace(runID)))
 	return st, nil
-}
-
-func (s *Service) storePausedRun(ctx context.Context, tenantID, key string, st RunPauseState) {
-	if s == nil || s.System == nil {
-		return
-	}
-	rec, err := s.load(ctx, tenantID)
-	if err != nil {
-		return
-	}
-	if rec.PausedRuns == nil {
-		rec.PausedRuns = map[string]RunPauseState{}
-	}
-	rec.PausedRuns[key] = st
-	_ = s.save(ctx, tenantID, rec)
-}
-
-func (s *Service) dropPausedRun(ctx context.Context, tenantID, key string) {
-	if s == nil || s.System == nil {
-		return
-	}
-	rec, err := s.load(ctx, tenantID)
-	if err != nil || rec.PausedRuns == nil {
-		return
-	}
-	delete(rec.PausedRuns, key)
-	_ = s.save(ctx, tenantID, rec)
-	// load copies every saved pause back into memory. A resume that deleted
-	// the key first would otherwise see it return before this write lands.
-	s.runPauses.Delete(key)
 }
 
 func (s *Service) runPauseCall(ctx context.Context, tenantID, userID, botID, runID, verb string, body any) (*RunPauseState, string, error) {

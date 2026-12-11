@@ -950,27 +950,6 @@ func (p *Pool) ContainerMemory(ctx context.Context, tenantID, userID string) (in
 	return out.Used, out.Limit, nil
 }
 
-// ContainerMemory reads the desktop container's memory from desktopd.
-// used and limit are bytes.
-func (p *Pool) ContainerMemory(ctx context.Context, tenantID, userID string) (int64, int64, error) {
-	server, err := p.resolve(ctx, tenantID, userID)
-	if err != nil {
-		return 0, 0, err
-	}
-	var out struct {
-		Used  int64 `json:"used_bytes"`
-		Limit int64 `json:"limit_bytes"`
-	}
-	body := map[string]string{
-		"tenant_id": store.NormalizeTenantID(tenantID),
-		"user_id":   strings.TrimSpace(userID),
-	}
-	if err := p.call(ctx, server, http.MethodPost, "/v1/desktops/memory", body, &out); err != nil {
-		return 0, 0, err
-	}
-	return out.Used, out.Limit, nil
-}
-
 // PeekDesktopView returns the noVNC page for a desktop user whose screen is
 // already running (the owner's display, or one isolated bot's display in a
 // shared container). It never calls Ensure or OpenDesktop. An empty string
@@ -1323,7 +1302,6 @@ func (p *Pool) WriteFile(ctx context.Context, tenantID, userID, filePath, conten
 	}
 	var out struct {
 		Output string `json:"output"`
-		Code   string `json:"code"`
 	}
 	body := map[string]any{
 		"tenant_id": store.NormalizeTenantID(tenantID),
@@ -1701,29 +1679,14 @@ func wakeTimedOut(err error) bool {
 func (p *Pool) resolve(ctx context.Context, tenantID, userID string) (Server, error) {
 	owner, botID := desktop.SplitDesktopUser(userID)
 	if nodeID, ok := computerNodeOf(ctx); ok {
-		return p.resolveComputerOrAssigned(ctx, tenantID, owner, nodeID)
+		return p.resolveComputer(ctx, tenantID, owner, nodeID)
 	}
 	if botID != "" && p != nil && p.Home != nil {
 		if nodeID, ok := p.Home(ctx, tenantID, owner, botID); ok {
-			return p.resolveComputerOrAssigned(ctx, tenantID, owner, nodeID)
+			return p.resolveComputer(ctx, tenantID, owner, nodeID)
 		}
 	}
 	return p.resolveAssigned(ctx, tenantID, owner)
-}
-
-// resolveComputerOrAssigned is resolveComputer plus the assignment fallback.
-// A computer pin that names a node no desktop server is attached to — a node
-// the DesktopComputerNode hook reported but no server registered, or one the
-// admin removed — must not erase the user's assignments: with no own or
-// department match, the scope=global assignment still resolves. A computer
-// that does resolve is returned untouched, and a user assignment pointing at
-// the same node keeps winning through the normal resolveAssigned chain.
-func (p *Pool) resolveComputerOrAssigned(ctx context.Context, tenantID, userID, nodeID string) (Server, error) {
-	server, err := p.resolveComputer(ctx, tenantID, userID, nodeID)
-	if err == nil || !errors.Is(err, ErrNotAssigned) || strings.TrimSpace(nodeID) == "" {
-		return server, err
-	}
-	return p.resolveAssigned(ctx, tenantID, userID)
 }
 
 // resolveAssigned is the user's current computer: their assignment, then

@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 
@@ -92,17 +91,9 @@ func desktopSideNotePublish(runID string, spec browser.PublishSpec, rep *browser
 	if rep == nil {
 		return
 	}
-	ids := desktopArticleIDs(rep.EditorPage, rep.ResultURL, rep.PostID)
 	switch rep.State {
 	case browser.PublishLive, browser.PublishLiveIncomplete:
-		// A draft note written before this publish must not survive: the
-		// same article id is not an unpublished draft.
-		desktopSideDropIDs(runID, ids)
-		return
-	}
-	if desktopArticlePublished(runID, ids, rep.ResultURL) {
-		desktopSideDropIDs(runID, ids)
-		return
+		return // the reply link names live posts
 	}
 	submitted := false
 	for _, st := range rep.Steps {
