@@ -147,6 +147,7 @@ import {
 } from "./bubaoChat";
 import { BubaoProfileCard } from "./BubaoProfileCard";
 import { bubaoProfileUseDecision, type BubaoProfileBriefing, type BubaoProfileSuggestion } from "./bubaoProfile";
+import { profileBriefingClass, profileSuggestionClass, reportProfileSuggestionFeedback } from "./bubaoProfileFeedback";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
 import {
@@ -1400,6 +1401,8 @@ export function BubaoWorkbench({
             // 根本不会走到。
             onStart: () => {
                 if (decision.mark) markBubaoBriefingUsed(briefingId, decision.mark);
+                // 回流：接下了哪一类建议（§10.4）。报不报成都不挡这一轮。
+                void reportProfileSuggestionFeedback("suggestion_accepted", profileSuggestionClass(suggestion));
             },
         });
     }
@@ -1432,7 +1435,10 @@ export function BubaoWorkbench({
     /** 用户跳过了这张卡：整张作废，编号和自写都不再可用。 */
     function skipProfileBriefing(briefingId: number, briefing: BubaoProfileBriefing) {
         const decision = bubaoProfileUseDecision(briefing, { kind: "skip" });
-        if (decision.mark) markBubaoBriefingUsed(briefingId, decision.mark);
+        if (decision.mark && markBubaoBriefingUsed(briefingId, decision.mark)) {
+            // 回流：跳过了哪一类建议 —— 一条证据，不进雷区（D15）。
+            void reportProfileSuggestionFeedback("suggestion_skipped", profileBriefingClass(briefing));
+        }
     }
 
     /**

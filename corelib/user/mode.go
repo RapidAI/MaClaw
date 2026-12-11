@@ -56,6 +56,10 @@ const (
 	ShadowKindPreferenceOverlay = "preference_overlay"
 	// ShadowKindDesktopBot MBot 前台理解里「本该注入」的人层画像。
 	ShadowKindDesktopBot = "desktop_bot_preferences"
+	// ShadowKindSuggestion 布宝开机建议里「本该改哪一条」。
+	ShadowKindSuggestion = "suggestion"
+	// ShadowKindTaskSuggestions 欢迎页推荐里「本该推哪几条」。
+	ShadowKindTaskSuggestions = "task_suggestions"
 )
 
 // ShadowEvent 记一条「本该发生但没发生」的事。
@@ -74,7 +78,19 @@ const shadowEventLimit = 50
 var (
 	shadowMu     sync.Mutex
 	shadowEvents []ShadowEvent
+	shadowSink   func(ShadowEvent)
 )
+
+// SetShadowSink installs a place to persist shadow events.
+//
+// 进程内的环形缓冲只有 50 条，重启就没了 —— 「跑够时间再逐条核对」
+// （文档 §17.1 的切 on 判据）要跨会话看，记录必须落到文件里。
+// guiapp 启动时挂上（guiapp/profile_shadow_log.go）。
+func SetShadowSink(sink func(ShadowEvent)) {
+	shadowMu.Lock()
+	shadowSink = sink
+	shadowMu.Unlock()
+}
 
 // RecordShadow 记一条 shadow 对照事件。
 func RecordShadow(event ShadowEvent) {
@@ -82,11 +98,18 @@ func RecordShadow(event ShadowEvent) {
 		event.At = time.Now()
 	}
 	shadowMu.Lock()
-	defer shadowMu.Unlock()
 	shadowEvents = append(shadowEvents, event)
 	if len(shadowEvents) > shadowEventLimit {
 		shadowEvents = shadowEvents[len(shadowEvents)-shadowEventLimit:]
 	}
+	sink := shadowSink
+	shadowMu.Unlock()
+	if sink == nil {
+		return
+	}
+	// 落盘失败不该拖垮这一轮对话：shadow 只是旁路记录。
+	defer func() { _ = recover() }()
+	sink(event)
 }
 
 // RecentShadowEvents 返回最近的 shadow 事件（最新的在最后）。

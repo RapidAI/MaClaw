@@ -105,4 +105,27 @@ func TestRunEvidenceCollectionSkippedWhenProfileOff(t *testing.T) {
 	if count := app.evidenceCollectorCount(); count != 1 {
 		t.Fatalf("shadow mode collectors = %d, want 1", count)
 	}
+	// 采集是异步的：等它把画像写进存储再走。
+	//
+	// 不等就跟 TempDir 清理抢跑 —— 采集那边还在写盘（落盘前还会重开一份
+	// 模型），清理那边已经把目录删了，于是报「目录非空」。
+	waitForPersistedProfileValue(t, app, user.DimensionCommunicationStyle, "简短")
+}
+
+// waitForPersistedProfileValue 等异步采集把画像写进存储。
+//
+// 读的是**存储里**那份：改了但没落盘，这里读不出来。内存那份证明不了
+// 写盘已经发生，而写盘才是跟 TempDir 清理抢跑的那一步。
+func waitForPersistedProfileValue(t *testing.T, app *App, dimension string, want string) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		if value := persistedProfileValue(app, dimension); value == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("profile dimension %s was not persisted as %q", dimension, want)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }

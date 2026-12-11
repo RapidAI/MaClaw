@@ -183,6 +183,12 @@ func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus
 		if status.ModelCallsToday > 0 {
 			state.ModelCallsToday = status.ModelCallsToday
 		}
+		if direction == "pull" && status.HasDocument {
+			// Hub 上有画像文档：欢迎页层 2（「画像在 Hub 上却读不到时用本机
+			// 项目」）与诊断项的「画像是否存在」都靠这个信号（§14.5 / §18.2）。
+			// 以前没人写它 —— 那一层因此从来没跑过。
+			state.ProfileExists = true
+		}
 		if direction == "push" {
 			state.LastPushAt = time.Now()
 		} else {

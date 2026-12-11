@@ -11,16 +11,23 @@ import (
 // 人层渲染成一句句人话（§10.2），接进**已有的两个偏好通道** —— 布宝
 // （`memory_prompt_overlay.go`）与 MBot（`desktop_bot_understand.go`），
 // 不另开通道。shadow 模式下不返回内容，只把「本该注入什么」记进 shadow 日志。
-func (a *App) profileHumanLayerFor(ownerID string) string {
+//
+// kind 是那条 shadow 记录归到哪一类：两个通道注入的是同一份画像，但
+// **去处不同** —— 核对面要分得开哪一路会带上画像（`ShadowKindPreferenceOverlay`
+// / `ShadowKindDesktopBot`）。
+func (a *App) profileHumanLayerFor(ownerID string, kind string) string {
 	if a == nil {
 		return ""
+	}
+	if kind == "" {
+		kind = user.ShadowKindPreferenceOverlay
 	}
 	if !user.ProfileModeInjects() {
 		if user.ResolveProfileMode() == user.ProfileModeShadow {
 			if model := a.userModelForOwner(ownerID); model != nil {
 				if payload := model.FormatHumanLayer(); payload != "" {
 					user.RecordShadow(user.ShadowEvent{
-						Kind:    user.ShadowKindPreferenceOverlay,
+						Kind:    kind,
 						OwnerID: ownerID,
 						Payload: payload,
 					})
@@ -37,11 +44,11 @@ func (a *App) profileHumanLayerFor(ownerID string) string {
 }
 
 // profileHumanLayerFor is the handler-side view of the App helper.
-func (h *IMMessageHandler) profileHumanLayerFor(ownerID string) string {
+func (h *IMMessageHandler) profileHumanLayerFor(ownerID string, kind string) string {
 	if h == nil || h.app == nil {
 		return ""
 	}
-	return h.app.profileHumanLayerFor(ownerID)
+	return h.app.profileHumanLayerFor(ownerID, kind)
 }
 
 // mergeProfileHumanLayer appends the human-layer clauses to an existing

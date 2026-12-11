@@ -1882,12 +1882,43 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   匹配 —— 否则「Java」会命中「JavaScript」。工具名归一（`Vim` / `vim` 是同一条）。
 - **一次性吐槽不是雷区**：只有「别再 / 不要再 / 以后别 / 禁止」这类明确信号才进
   雷区，「这次别用 PDF」不算；雷区记的是**对象**（「生成 PDF」）不是触发词。
+  **两条进雷区的路都要守这一条**：关键词那条路（`corelib/user/evidence.go`
+  `Analyze`）与纠正那条路（`corelib/user/correction.go`）—— 两边判法不一样的话，
+  同一句话会一会儿进雷区一会儿不进。判定**按小句**看：「这次做完了，下次别再
+  生成 PDF」里「这次」管不着后半句。
 - **稳定维度 1 天冷却，易变维度即时**：当前主线与协作节奏是易变的，其余稳定；
   冷却挡的是「换结论」，不挡「补充」与「同值加强」。
 - **总开关 `MACLAW_PROFILE=off|shadow|on`，默认 shadow**：
   `off` 画像完全不参与；`shadow` 照常采集存储但**不注入**，并把「本该注入什么」
   记进 shadow 日志（`corelib/user/mode.go`）；`on` 全量生效。**上线按文档
   §17.1 的四批次切，每批在 shadow 下观察够时间再切 on。**
+- **shadow 期的对照记录要能逐条核对**：记录（「本该注入什么」「本该改哪条建议」）
+  **落盘**到 `<data>/profile_shadow.jsonl`（`guiapp/profile_shadow_log.go`），
+  跨会话留存 —— 进程内的环形缓冲只有 50 条，重启就没了，而切 on 的判据是
+  「跑够时间后逐条看过」（§17.1）。出口有三个：绑定 `ProfileShadowLog()`、
+  System Doctor 里的「用户画像 shadow 对照记录」一节（逐条列出 kind/时间/内容）、
+  doctor 的 `user.profile` 报「shadow 对照记录 N 条（最近：…）」。**切 on 之前
+  这份记录要过一遍人眼**：一次性吐槽被当成雷区、项目名被当成偏好、画像与用户
+  明说的话矛盾 —— 这三类都该在 shadow 期被发现。
+- **shadow 记录要串行落盘，写不进去要说出来**：记录来自好几个 goroutine
+  （对话轮次、开机那张卡、欢迎页），落盘与裁剪要加锁 —— 一个 goroutine 正在裁剪
+  文件，另一个刚追加进去的那条就被抹掉（`guiapp/profile_shadow_log.go`
+  `profileShadowLogMu`）。**落盘失败不许静默**：计数停在 0，运维会以为 shadow
+  一次都没跑过，而切 on 的判据正是这个计数 —— 失败要进日志并落到
+  `state.ShadowLastError`（doctor 的 `shadow_last_error` 一眼可见）。
+- **off 模式一条对照记录都不写**：§18.6 说 off 是「画像完全不参与」—— 写了就
+  等于「画像还在跑」，doctor 的计数也会跟着涨（`guiapp/bubao_profile.go`
+  `bubaoProfileCandidatePool`）。
+- **雷区折成关键词再匹配**：存的是对象（「给我搞竞品分析」），拿它去卡卡片标题
+  （「做一份可汇报的竞品分析」）时两边对不上 —— **「雷区是硬过滤」会落空**。
+  匹配用折过的关键词（`bubaoProfileTabooKeyword`），**画像里存的仍是原话**
+  （用户看到的是自己说的话）。
+- **召回池按分排**：拿不到排序结果时，「赢的那一类」仍要是赢的那一类 —— 拿五类的
+  固定优先级当顺序，第一条未必是赢的那一类（`bubaoProfileRecallCandidates`）。
+  排序器真的排了才用它的顺序，**排不出来就沿用旧逻辑**（order 传空，§11.9）。
+- **推荐卡片归到它自己命中的那一类**：全局分数最高的那一类不是每张卡片的归属 ——
+  归错了类，卡片就出现在一个跟它内容对不上的标签页下
+  （`bubaoProfileCategoryForValue`）。
 - **模型调用总闸**：每账号每日 ≤ 9 次（D17）。计数**存 Hub**（跨端共享：
   `POST /api/profile/budget` 领额度），Hub 不通时退回本机计数
   （`corelib/user/budget.go`）。额度用尽只降级质量、不降级可用性：抽不到就不抽，
@@ -1910,6 +1941,35 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   「置信度 +0.1」，**不定雷区**；用户直接纠正的写成 `user_confirmed`。入口是
   `App.RecordProfileFeedback`（`guiapp/app_profile_feedback.go`、
   `corelib/user/feedback.go`）。
+- **回流接在真实事件上**（§10.4）：接受建议 = M8 那张卡上点编号（**点选即交待**），
+  钩子在 `guiapp/frontend/src/components/layout/BubaoWorkbench.tsx` 的
+  `runProfileSuggestion`（记在 `onStart` —— 这一轮真开出去才算接下）；跳过建议 =
+  `skipProfileBriefing`（卡真被作废才记）。前端**只报「哪一类建议」**（`class`），
+  **画像词汇由后端写**（`guiapp/bubao_profile_feedback.go`
+  `bubaoProfileClassWorkPattern`）—— 内部类别键（schedule / finish / …）不进画像，
+  两边也不各写一份。回流失败**不许挡住用户**（`bubaoProfileFeedback.ts` 吞掉异常）。
+- **回流信号要把推荐带偏**（§14.6 的第三条候选来源、§14.4 的快捷任务一行）：
+  回流落在「办事偏好」上，欢迎页的**类别打分**要含这一维 —— 「最近接受过的同类活」
+  得能把对应的那一类顶上来（`guiapp/app_profile_suggestions.go`
+  `bubaoProfileTaskCategoryValues`）。但**项目匹配不含它**
+  （`bubaoProfileTaskMatchValues`）：那一维记的是一句办事方式（「反复做的活交给
+  定时任务」），它该决定「推哪一类」，不是「推哪个项目」。
+- **直接纠正只认强标记，而且要有立场**（§10.3 / §10.4）：
+  `corelib/user/correction.go` 的 `DetectCorrections` 认「以后用 X」「改用 X」
+  「一律用 X」「以后别 X」；**宁可漏、不可错**（认错一次就把一条维度钉死）。
+  否定句要**立场**才成立（「以后 / 从今以后 / 永远 / 一律 / 禁止」）——
+  「这次别用 PDF」是一次性吐槽，**不是雷区**（§17.1）；立场按小句传递
+  （「以后用 Go，别用 Python」两半是一件事）。纠正**立刻生效**，不受稳定维度的
+  1 天冷却与会话上限约束（`Model.ApplyCorrection`）。
+- **纠正钉住维度，但雷区不钉**：其余维度走 `CorrectDimension`（替换 +
+  `user_confirmed` + 永不过期）；**雷区是多值维度，一条一条加** —— 用户说
+  「别再搞竞品分析」不该抹掉之前说过的另一条。它的永不过期来自 TTL=0（D18），
+  **不靠 `user_confirmed` 钉住整个维度**（钉住了，用户以后就加不进新雷区了）。
+- **两类回流信号还没有产品事件**：改正产出（`deliverable_rewritten`）与完成方式
+  （`completion_pattern`）的**原语已备**（`corelib/user/feedback.go`），但产品里
+  **没有**「用户改了一个已交付的产出」与「一类活是怎么完成的」这两个事件可挂 ——
+  **不拿假事件凑数**。将来要接，分别落在：文件伴生窗口里用户改完已交付文件的那
+  一下、任务结算时带上「怎么完成的」那一次。
 - **诊断项**：`corelib/doctor/profile.go` 的 `user.profile` —— 模式、画像是否存在、
   维度数与过期数、上次同步时间、Hub 通不通、今天用了几次模型调用、最近错误
   （运行时状态在 `corelib/user/syncstate.go`）。
@@ -1918,7 +1978,104 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   雷区、合并保 user_confirmed / 多值取并集、每日总闸）、
   `guiapp/profile_stage1_test.go`（owner 隔离、总开关三态、off 模式不采集）、
   `hub/internal/httpapi/profile_handler_test.go`（scope 键稳定且互不串、两级
-  目录、文档存读删、每日总闸按账号共享）。
+  目录、文档存读删、每日总闸按账号共享）、
+  `corelib/user/feedback_test.go`（跳过只加证据、采纳落办事偏好、直接纠正
+  是 user_confirmed）、`guiapp/profile_stage3_test.go`（合并预算、跨 scope
+  文档合并）、`guiapp/profile_stage4_test.go`（召回覆盖五类、雷区硬过滤、
+  有界加分、排序不可信时不应用、类内取第一条、三层兜底与总开关）、
+  `guiapp/frontend/src/components/ai/__tests__/welcomeProfileSuggestions.test.ts`
+  （固定表 18 条一条没少、类别按画像排序、雷区命中的卡片不发）、
+  `corelib/user/correction_test.go`（纠正句的强标记、立场按小句传、一次性吐槽
+  不是雷区、纠正压过推断、雷区一条一条加不冻结）、
+  `guiapp/profile_feedback_test.go`（类别落成办事偏好、跳过只加证据、off 模式
+  不采集、认不出的类别不写）、
+  `guiapp/frontend/src/components/layout/bubaoProfileFeedback.test.ts`（五类类别、
+  卡的类别、接受/跳过各报一条、报错不挡用户）、
+  `corelib/user/taboo_scope_test.go`（一次性吐槽在任何一条路上都不进雷区、
+  「这次」管不着后半句、长期雷区照旧进画像）、
+  `guiapp/profile_feedback_promotion_test.go`（接下过哪一类建议，那一类就往前排）、
+  `guiapp/profile_review_fixes_test.go`（off 模式一条记录都不写、落盘失败要说得
+  出来、雷区折成关键词、召回池第一条是赢的那一类、**直接纠正要落盘**）、
+  `guiapp/profile_candidate_pool_test.go`（候选池 key 唯一、一份完整的排序被采信、
+  去重不动召回顺序的底座）、
+  `guiapp/profile_shadow_log_review_test.go`（同一条记录收并成一条、内容不同的
+  不许收、两个偏好通道各记各的、合并后的候选也要进对照记录）、
+  `guiapp/profile_state_test.go`（维度数/过期数/画像存在落到诊断状态、过期维度
+  也算有值、Hub 拉回来文档即置真）。
+- **推荐改造走两阶段**（§11.4）：**召回 → listwise 排序 → 生成文案 → 守门**。
+  召回层（`guiapp/bubao_profile_recall.go`）不调模型：机层是 M8 那五类倾向
+  **每类都出候选**（不再只出一类），人层是画像里的当前主线 / 领域 / 工具
+  推出来的方向。排序层（`guiapp/bubao_profile_rerank.go`）复用 `corelib/tool`
+  的 listwise 接口，**只排序不生成文案**；query = 人层画像摘要 + 候选单
+  （`corelib/user` 渲染的那一份，不另造）。
+- **排序是加分，不是替换**（D22）：召回分是客观依据（机层赢的那一类与人层命中
+  当前主线同档），排序器最多加 `bubaoProfileRerankBand`（2.0，照
+  `memoryRerankBand`）。排序超时 / 返回长度对不上 / 有编出来的 id / 空结果
+  —— **一律回到召回顺序，建议照常出**（§11.6）。排序永远不能导致「没有建议」。
+- **雷区是硬过滤**：召回阶段就把命中的候选**剔出候选池**，不是排在后面
+  （§11.5）：用户说过不要再碰 Y，Y 不该出现在推荐里。
+- **只放宽了「只留赢的那一类」这一条守门**（D25）：赢的那一类现在由**排序后
+  第一条候选**所在的那一类定，类内按新排序取第一条。仍然只出一类、仍然必须
+  点名项目、仍然要过其余四道守门（空壳 / 机器词 / 点名 / 依据接地）——
+  **其余四道一个字没动**（`guiapp/bubao_profile_decision.go`）。没有排序结果
+  （没配模型 / 调用失败）时逐字沿用旧逻辑，今天的行为一条不变。
+- **候选池的 key 必须唯一**：人层候选与机层候选可能指向**同一件事** —— 项目
+  既落在机层的某一类里，又因为画像里的一条取值命中了它而进了人层，两条候选
+  的 key 一样。排序器的输入就是候选 id：同一个 id 出现两次，模型怎么排都排
+  不对（输出两遍是「重复 id」，只输出一遍是「漏排」），两种都让整份排序作废
+  （§11.6）—— 那不是排序坏了，是排序**根本没跑成**，还白花一次模型调用。
+  合并的取法（`guiapp/bubao_profile_recall.go`
+  `bubaoProfileMergeDuplicateCandidates`）：**位置**留在机层那条（赢的那一类
+  仍在最前，排序不可信时才逐字回到旧行为）、**文案**取人层那条（依据指着
+  画像）、**分数**取高的那一条。
+- **画像落盘在 guiapp 层**：`corelib/user` 只管改内存里的画像，**不落盘** ——
+  它不知道数据目录在哪（与 shadow 对照记录同一条规矩）。落盘在
+  `guiapp/im_evidence_hook.go` 的 `saveProfileModel`：采集改了画像就写回存储
+  （`Collector.Analyze` 返回「有没有被改动」）。**用户亲口纠正的一句话要
+  留住** —— 只活在内存里的话，重启就没了，§10.3 的「立刻生效」成了空话。
+  落盘失败要说得出来（进日志）。
+- **画像的测试不用共用存储**：每个测试用自己的临时目录（`corelib/user`
+  `newTestModel`）—— 共用一个固定路径的话，谁往里写一条，后面每一个测试都
+  看得见（画像一旦落盘，整包测试互相串味，谁先跑谁倒霉）。
+- **异步采集要等写盘落地再走**：画像采集是异步的（`runEvidenceCollection` 起
+  goroutine → `Analyze` → `saveProfileModel` 落盘）。测试不等它就走，
+  `t.TempDir()` 的清理跟写盘抢跑 —— 落盘前还会**重开一份模型**，于是报
+  「目录非空」（Windows 上偶发）。等的是**存储里**那份读得到，不是内存那份：
+  改了但没落盘时内存里已经变了，读内存证明不了写盘发生过
+  （`guiapp/profile_stage1_test.go` 的 `waitForPersistedProfileValue`）。
+- **shadow 对照记录读回时收并同一条内容**（`guiapp/profile_shadow_log.go`
+  `collapseProfileShadowRecords`）：注入类记录是**每轮**都写一条的（同一份画像，
+  每轮注入的内容一模一样，布宝通道与 MBot 通道还交替着写）。不收的话，核对
+  面板上 50 条里 48 条是同一句话 —— 真正要看的「本该改哪条建议」被挤出去，
+  §17.1 的「逐条看过」就做不下去。收的是**读法**，不是文件：文件里一条不少
+  （doctor 的 `shadow_events` 照旧数全部，那是「跑够时间了没有」的判据）；
+  收完的每条带出现次数与第一次/最后一次的时刻。
+- **两个偏好通道各记各的**（§10.2）：布宝的偏好通道记
+  `ShadowKindPreferenceOverlay`，MBot 的前台理解记 `ShadowKindDesktopBot` ——
+  注入的是同一份画像，但**去处不同**，核对面上要分得开哪一路会带上画像
+  （`guiapp/profile_kill_switch.go` `profileHumanLayerFor` 带 kind 参数）。
+- **画像的实况要落到诊断状态**（`guiapp/app_profile_state.go` `syncProfileState`）：
+  **维度数、过期数、画像是否存在这三个字段以前没人写** —— doctor 里永远是
+  0 / false。「画像是看不见的子系统」（§18.2）：owner 隔离、跨端合并、每日总闸
+  三处出问题时运维看不见任何东西。欢迎页层 2（「画像在 Hub 上却读不到时用本机
+  项目」）也因为 `ProfileExists` 永远是 false 而**从来没跑过**。现在现算现写：
+  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把
+  `ProfileExists` 置真（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）。
+- **doctor 的 shadow 计数是「本次进程」的，不是总数**（`corelib/doctor/profile.go`
+  `shadow_events_scope`）：重启从零再数 —— 照那个数判断「shadow 跑够时间了
+  没有」会提前切 on。累计条数看 System Doctor 的「对照记录」那一节（每条带
+  出现次数与首次时刻，跨重启看得到）。
+- **对照记录里「画像命中了哪一条」看 Match，不看来路**：机层那条与人层那条
+  落在同一件事上时会并成一条（同一个 key），并完那条的来路仍是机层 —— 按
+  来路判就会漏掉它，而它恰恰是画像真正改变了的那一条
+  （`guiapp/bubao_profile.go` `bubaoProfileRecordShadowSuggestion`）。
+- **欢迎页的推荐是三层**（§14.5）：**画像驱动 → 本机项目 → 固定表兜底**。
+  固定表那 18 条**一条不删**（D26）—— 它不需要画像、不需要模型、离线可用；
+  画像驱动的部分只是「按画像给那 8 类排序 + 把雷区命中的卡片藏掉 + 加几张
+  点名用户自己项目的卡片」，**不改 UI，只换数据源**（D28 / D29）。
+- **前端绑定 `ProfileTaskSuggestions()`，且不挡界面**（D36 / D37）：接口慢或
+  失败 → **固定表立即出现**，画像到了再改顺序；「欢迎页不调模型」—— 排序放在
+  M8 那张卡上（每天一次），欢迎页每次打开都要立刻出卡片。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

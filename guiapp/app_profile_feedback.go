@@ -21,9 +21,14 @@ type ProfileFeedbackRequest struct {
 	// Dimension is the profile dimension the signal feeds (optional when the
 	// signal has a default dimension).
 	Dimension string `json:"dimension,omitempty"`
-	// Value is what was observed — the accepted kind, the rewritten format,
-	// the correction, and so on.
-	Value string `json:"value"`
+	// Value is what was observed — the rewritten format, the correction, and
+	// so on.
+	Value string `json:"value,omitempty"`
+	// Class is the suggestion class (schedule / finish / closeout /
+	// visible-result / recent-visible). Suggestion signals carry the class
+	// here instead of a raw value: the backend turns it into a work-pattern
+	// phrase, so an internal key never lands in the profile.
+	Class string `json:"class,omitempty"`
 }
 
 // RecordProfileFeedback writes one usage signal into the owner's profile.
@@ -50,7 +55,15 @@ func (a *App) RecordProfileFeedback(req ProfileFeedbackRequest) error {
 	if model == nil {
 		return fmt.Errorf("profile model is unavailable")
 	}
-	if err := model.RecordFeedback(signal, req.Dimension, req.Value); err != nil {
+	// 建议类的信号带的是类别，不是画像词汇：后端把它翻成一句办事方式
+	// （§10.4）。前端不自己编画像词汇 —— 两边各写一份，迟早对不上。
+	value := strings.TrimSpace(req.Value)
+	if class := strings.TrimSpace(req.Class); class != "" {
+		if pattern := bubaoProfileClassWorkPattern(class); pattern != "" {
+			value = pattern
+		}
+	}
+	if err := model.RecordFeedback(signal, req.Dimension, value); err != nil {
 		return err
 	}
 	if err := model.Save(); err != nil {

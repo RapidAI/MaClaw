@@ -28,6 +28,17 @@ type SyncState struct {
 	LastError string
 	// LastRevision is the revision of the last synced document.
 	LastRevision string
+	// ShadowEvents is how many shadow comparison records were persisted.
+	// 切 on 之前靠它判断「shadow 跑够时间了没有」（§17.1）。
+	ShadowEvents int
+	// ShadowLastAt / ShadowLastKind describe the newest persisted record.
+	ShadowLastAt   time.Time
+	ShadowLastKind string
+	// ShadowLastError is why the newest record could not be persisted.
+	//
+	// 静默失败最坏：计数停在 0，运维分不清「shadow 没跑过」与「日志写不进去」
+	// —— 而切 on 的判据正是这个计数（§17.1）。
+	ShadowLastError string
 }
 
 var syncStateStore struct {

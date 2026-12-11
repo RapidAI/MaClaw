@@ -8,7 +8,7 @@ import (
 )
 
 func TestNewModel_FileNotExist(t *testing.T) {
-	m, err := NewModel("/tmp/nonexistent_user_model_test.json")
+	m, err := NewModel(filepath.Join(t.TempDir(), "missing", "user_model.json"))
 	if err != nil {
 		t.Fatalf("NewModel should not error for missing file: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestNewModel_CorruptedJSON(t *testing.T) {
 }
 
 func TestUpdateDimension_NewValue(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev := Evidence{Observation: "uses Go", Timestamp: time.Now(), Source: "pattern"}
 
 	err := m.UpdateDimension("preferred_languages", "Go", ev)
@@ -93,7 +93,7 @@ func TestUpdateDimension_NewValue(t *testing.T) {
 }
 
 func TestUpdateDimension_Reinforcement(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev1 := Evidence{Observation: "uses Go", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("preferred_languages", "Go", ev1)
 
@@ -110,7 +110,7 @@ func TestUpdateDimension_Reinforcement(t *testing.T) {
 }
 
 func TestUpdateDimension_MultiValueIsSupplementNotContradiction(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev1 := Evidence{Observation: "uses Go", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("preferred_languages", "Go", ev1)
 
@@ -132,7 +132,7 @@ func TestUpdateDimension_MultiValueIsSupplementNotContradiction(t *testing.T) {
 }
 
 func TestUpdateDimension_Contradiction(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev1 := Evidence{Observation: "just starting", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("technical_level", "beginner", ev1)
 
@@ -154,7 +154,7 @@ func TestUpdateDimension_Contradiction(t *testing.T) {
 }
 
 func TestUpdateDimension_UnknownDimension(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev := Evidence{Observation: "test", Timestamp: time.Now(), Source: "pattern"}
 	err := m.UpdateDimension("nonexistent_dimension", "value", ev)
 	if err == nil {
@@ -163,7 +163,7 @@ func TestUpdateDimension_UnknownDimension(t *testing.T) {
 }
 
 func TestCorrectDimension(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	// Set initial value
 	ev := Evidence{Observation: "inferred", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("technical_level", "junior", ev)
@@ -187,7 +187,7 @@ func TestCorrectDimension(t *testing.T) {
 }
 
 func TestResetDimension(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev := Evidence{Observation: "test", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("domain_expertise", "backend", ev)
 
@@ -274,7 +274,7 @@ func TestSaveAndLoad(t *testing.T) {
 }
 
 func TestFormatForPrompt_Empty(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	result := m.FormatForPrompt()
 	if result != "" {
 		t.Errorf("expected empty string for empty profile, got %q", result)
@@ -282,7 +282,7 @@ func TestFormatForPrompt_Empty(t *testing.T) {
 }
 
 func TestFormatForPrompt_WithValues(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	m.CorrectDimension("communication_style", "concise")
 	ev := Evidence{Observation: "test", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("technical_level", "senior", ev)
@@ -313,7 +313,7 @@ func TestFormatForPrompt_WithValues(t *testing.T) {
 }
 
 func TestGetProfile_ReturnsCopy(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	ev := Evidence{Observation: "test", Timestamp: time.Now(), Source: "pattern"}
 	m.UpdateDimension("technical_level", "senior", ev)
 

@@ -199,8 +199,21 @@ type AdaptiveExportResult = {
     error?: string;
 };
 
+type ProfileShadowRecord = {
+    kind?: string;
+    owner_id?: string;
+    at?: string;
+    payload?: string;
+    /** How many times this same record was written (injection records repeat
+     * every turn, so the backend collapses them). */
+    count?: number;
+    /** When this record first appeared (at is the latest one). */
+    first_at?: string;
+};
+
 type GoApp = {
     RunDoctor?: () => Promise<DoctorReport>;
+    ProfileShadowLog?: (limit: number) => Promise<ProfileShadowRecord[]>;
     GetSharedAgentLoopStatus?: () => Promise<SharedAgentLoopStatus>;
     SetSharedAgentLoopEnabled?: (enabled: boolean) => Promise<SharedAgentLoopStatus>;
     SetSharedAgentLoopCanaryPercent?: (percent: number) => Promise<SharedAgentLoopStatus>;
@@ -222,6 +235,21 @@ async function callRunDoctor(): Promise<DoctorReport> {
         throw new Error('RunDoctor binding unavailable — rebuild GUI after wails generate');
     }
     return fn.call(app);
+}
+
+async function callShadowLog(): Promise<ProfileShadowRecord[] | null> {
+    const app = getGoApp();
+    const fn = app?.ProfileShadowLog;
+    if (typeof fn !== 'function') {
+        return null;
+    }
+    try {
+        return await fn.call(app, 50);
+    } catch {
+        // The comparison log is optional: a missing log must not fail the
+        // doctor report.
+        return null;
+    }
 }
 
 async function callSharedStatus(): Promise<SharedAgentLoopStatus | null> {
@@ -357,6 +385,10 @@ function PathBar({ shared, legacy }: { shared: number; legacy: number }) {
 export function SystemDoctorDialog({ open, onClose, t }: Props) {
     const [report, setReport] = useState<DoctorReport | null>(null);
     const [loopStatus, setLoopStatus] = useState<SharedAgentLoopStatus | null>(null);
+    /** Profile shadow comparison records: what would have been injected or
+     * changed while the profile was held back. Review them before switching
+     * the profile to on. */
+    const [shadowLog, setShadowLog] = useState<ProfileShadowRecord[] | null>(null);
     const [error, setError] = useState<string>('');
     const [loading, setLoading] = useState(false);
     const [toggling, setToggling] = useState(false);
@@ -375,10 +407,11 @@ export function SystemDoctorDialog({ open, onClose, t }: Props) {
     const load = () => {
         setLoading(true);
         setError('');
-        Promise.all([callRunDoctor(), callSharedStatus()])
-            .then(([r, st]) => {
+        Promise.all([callRunDoctor(), callSharedStatus(), callShadowLog()])
+            .then(([r, st, shadow]) => {
                 setReport(r);
                 setLoopStatus(st);
+                setShadowLog(shadow);
                 if (st) {
                     // Env-locked: show effective percent. Otherwise prefer config draft.
                     const pct = st.percent_from_env
@@ -397,6 +430,7 @@ export function SystemDoctorDialog({ open, onClose, t }: Props) {
                 console.error('SystemDoctor load failed:', err);
                 setReport(null);
                 setLoopStatus(null);
+                setShadowLog(null);
                 setError(err instanceof Error ? err.message : String(err));
             })
             .finally(() => setLoading(false));
@@ -1247,6 +1281,45 @@ export function SystemDoctorDialog({ open, onClose, t }: Props) {
                                     ))}
                                 </tbody>
                             </table>
+                            <details
+                                style={{ marginTop: 12, fontSize: '0.78rem' }}
+                                data-testid="system-doctor-profile-shadow"
+                            >
+                                <summary style={{ cursor: 'pointer', color: 'var(--theme-text-secondary)' }}>
+                                    {t('systemDoctorShadowLog')}
+                                    {shadowLog && shadowLog.length > 0 ? ` (${shadowLog.length})` : ''}
+                                </summary>
+                                <div style={{ marginTop: 6, color: 'var(--theme-text-secondary)' }}>
+                                    {t('systemDoctorShadowHint')}
+                                </div>
+                                {shadowLog && shadowLog.length > 0 ? (
+                                    <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                                        {shadowLog.map((record, index) => (
+                                            <div
+                                                key={`${record.at || ''}-${index}`}
+                                                data-testid={`system-doctor-profile-shadow-record-${index}`}
+                                                style={{
+                                                    border: '1px solid var(--theme-border)',
+                                                    borderRadius: 6,
+                                                    padding: '4px 6px',
+                                                }}
+                                            >
+                                                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: '0.72rem' }}>
+                                                    {record.kind || ''} · 
+                                                    {record.first_at && record.first_at !== record.at
+                                                        ? `${record.first_at} → `
+                                                        : ''}
+                                                    {record.at || ''}
+                                                    {record.count && record.count > 1 ? ` ×${record.count}` : ''}
+                                                </div>
+                                                <div style={{ whiteSpace: 'pre-wrap' }}>{record.payload || ''}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <div style={{ marginTop: 6 }}>{t('systemDoctorShadowEmpty')}</div>
+                                )}
+                            </details>
                             <div style={{ marginTop: 12, display: 'flex', gap: 8 }}>
                                 <button className="btn-secondary" onClick={load} type="button">
                                     {t('systemDoctorRefresh')}

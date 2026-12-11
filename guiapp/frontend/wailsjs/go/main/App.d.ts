@@ -3722,3 +3722,12 @@ export function BubaoConnectors():Promise<Array<{ id?: string; name?: string; so
 
 // MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
 export function BubaoProfileBriefing():Promise<{ key: string; profile: { project_count: number; projects: Array<{ name: string; path: string; kind?: string; tags?: Array<string>; artifacts?: Array<string>; last_activity?: string; entry_count?: number; has_output?: boolean; stale?: boolean }>; focus?: string; threads?: Array<string>; stalled?: Array<string>; habits?: Array<string>; tendency?: string; facts?: Array<string> }; greeting: string; suggestions: Array<{ title: string; why: string; prompt: string; project_path?: string; project_name?: string; mode?: string }>; source: string; generated_at: string; picked?: string; skipped?: boolean }>;
+
+// MANUAL SYNC: mirrors guiapp/profile_shadow_log.go ProfileShadowLog.
+export function ProfileShadowLog(arg1:number):Promise<Array<{ kind?: string; owner_id?: string; at?: string; payload?: string }>>;
+
+// MANUAL SYNC: mirrors guiapp/app_profile_suggestions.go ProfileTaskSuggestions.
+export function ProfileTaskSuggestions():Promise<{ suggestions: Array<{ id?: string; kind?: string; category?: string; title?: string; detail?: string; prompt?: string; project_path?: string; project_name?: string; source?: string }>; categories?: Array<string>; excluded?: Array<string>; blocked?: Array<string>; source?: string; mode?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/app_profile_feedback.go ProfileFeedbackRequest.
+export function RecordProfileFeedback(arg1:{ owner_id?: string; signal: string; dimension?: string; value?: string; class?: string }):Promise<void>;

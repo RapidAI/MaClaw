@@ -7503,3 +7503,18 @@ export function BubaoConnectors() {
 export function BubaoProfileBriefing() {
   return window['go']['main']['App']['BubaoProfileBriefing']();
 }
+
+// MANUAL SYNC: mirrors guiapp/profile_shadow_log.go ProfileShadowLog.
+export function ProfileShadowLog(arg1) {
+  return window['go']['main']['App']['ProfileShadowLog'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/app_profile_suggestions.go ProfileTaskSuggestions.
+export function ProfileTaskSuggestions() {
+  return window['go']['main']['App']['ProfileTaskSuggestions']();
+}
+
+// MANUAL SYNC: mirrors guiapp/app_profile_feedback.go ProfileFeedbackRequest.
+export function RecordProfileFeedback(arg1) {
+  return window['go']['main']['App']['RecordProfileFeedback'](arg1);
+}

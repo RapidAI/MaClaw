@@ -441,6 +441,18 @@ func bubaoProfileNextModelCalls(previous int, source string, charge bool) int {
 	return previous
 }
 
+// bubaoProfileModelCalls 是这一天花掉的模型调用次数。
+//
+// 生成的那一次照旧：模型答上来了、并且这一轮该计次，才算一次。排序的那
+// 一次也算 —— 它真的调了模型（§11.5），不能白花。
+func bubaoProfileModelCalls(previous int, source string, charge bool, rankingCalls int) int {
+	calls := bubaoProfileNextModelCalls(previous, source, charge)
+	if charge && rankingCalls > 0 {
+		calls += rankingCalls
+	}
+	return calls
+}
+
 // bubaoProfileCarriedModelCalls 是这一天、这一批项目已经花掉的次数。
 // 键里带着日期：换了一天，或换了一批项目，次数从零再数。同一天的文案重做
 // 仍看见原来的次数，所以那一次不计次之后，后面的变化还受同一天的上限约束。
@@ -621,4 +633,70 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。", project.Name, verb)
 	}
 	return suggestion
+}
+
+// bubaoProfileFilterSuggestionsByOrder 只留一条建议：排序后第一条（§11.9）。
+//
+// 「只留赢的那一类」这条守门被**放宽**了 —— 放宽的方向是「类内按新排序取
+// 第一条」，不是放松：仍然只出一类、仍然必须点名项目、仍然要过其余守门。
+//
+// 赢的那一类不再由五类开关的顺序定，而是由排序后的第一条候选所在的类定：
+// 召回阶段五类都出候选，排序器在整池里挑（§11.4）。没有排序结果（order 为空）
+// 时逐字沿用旧逻辑 —— 今天的行为一条不变。
+func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, order []string) []BubaoProfileSuggestion {
+	if len(order) == 0 {
+		return bubaoProfileFilterSuggestions(suggestions, profile)
+	}
+	type rankedCandidate struct {
+		rank  int
+		class string
+	}
+	byPair := map[string]rankedCandidate{}
+	byProject := map[string]rankedCandidate{}
+	for index, key := range order {
+		class, project := bubaoProfileCandidateKeyParts(key)
+		if project == "" {
+			continue
+		}
+		item := rankedCandidate{rank: index, class: class}
+		byPair[class+"|"+project] = item
+		if best, ok := byProject[project]; !ok || item.rank < best.rank {
+			byProject[project] = item
+		}
+	}
+	type keptSuggestion struct {
+		suggestion BubaoProfileSuggestion
+		rank       int
+	}
+	var kept []keptSuggestion
+	for _, suggestion := range suggestions {
+		project, found := bubaoProfileProjectFor(suggestion, profile)
+		if !found {
+			continue
+		}
+		projectKey := bubaoProfileProjectKey(project)
+		named := strings.TrimSpace(suggestion.Class)
+		item, ok := byProject[projectKey]
+		if named != "" {
+			if pair, pairOK := byPair[named+"|"+projectKey]; pairOK {
+				item, ok = pair, true
+			}
+		}
+		if !ok {
+			// 池子外的项目：这一轮不出 —— 候选池说了算（§11.4）。
+			continue
+		}
+		suggestion.Class = item.class
+		suggestion.ProjectPath = project.Path
+		suggestion.ProjectName = project.Name
+		kept = append(kept, keptSuggestion{suggestion: suggestion, rank: item.rank})
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		return kept[i].rank < kept[j].rank
+	})
+	// 只出一类：赢的那一类就是排第一的候选所在的那一类。
+	return []BubaoProfileSuggestion{kept[0].suggestion}
 }

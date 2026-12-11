@@ -7,6 +7,7 @@ package guiapp
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -78,7 +79,11 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 				fmt.Printf("[evidence_hook] panic in Analyze: %v\n", r)
 			}
 		}()
-		collector.Analyze(userMessage)
+		// 画像变了就落盘：用户亲口纠正的一句话不该只活在内存里 ——
+		// 重启就没了，那不叫「立刻生效」（§10.3）。
+		if collector.Analyze(userMessage) {
+			saveProfileModel(h.app, userID)
+		}
 		// 画像变了就推一份到 Hub（去抖、软失败，不挡对话）。
 		if h.app != nil {
 			h.app.ScheduleProfileSync(userID)
@@ -93,8 +98,29 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 					fmt.Printf("[evidence_hook] panic in FlushBatch: %v\n", r)
 				}
 			}()
-			_ = collector.FlushBatch(h.profileEvidenceSummarizer(userID))
+			if err := collector.FlushBatch(h.profileEvidenceSummarizer(userID)); err != nil {
+				fmt.Printf("[evidence_hook] flush batch failed: %v\n", err)
+			}
+			// 批量抽出来的东西也要留住（重启就忘了）。
+			saveProfileModel(h.app, userID)
 		}()
+	}
+}
+
+// saveProfileModel 把画像写回本地存储。
+//
+// 落盘失败要说得出来：用户亲口纠正的一句话丢在内存里，重启就忘了 ——
+// 而「立刻生效」是这一轮的口径。
+func saveProfileModel(app *App, ownerID string) {
+	if app == nil {
+		return
+	}
+	model := app.userModelForOwner(ownerID)
+	if model == nil {
+		return
+	}
+	if err := model.Save(); err != nil {
+		log.Printf("[profile] save failed owner=%q: %v", ownerID, err)
 	}
 }
 
@@ -116,7 +142,10 @@ func (h *IMMessageHandler) flushEvidenceOnSessionEnd(userID string) {
 				fmt.Printf("[evidence_hook] panic in session-end flush: %v\n", r)
 			}
 		}()
-		_ = collector.FlushBatch(h.profileEvidenceSummarizer(userID))
+		if err := collector.FlushBatch(h.profileEvidenceSummarizer(userID)); err != nil {
+			fmt.Printf("[evidence_hook] session-end flush failed: %v\n", err)
+		}
+		saveProfileModel(h.app, userID)
 		collector.ResetSession()
 	}()
 }

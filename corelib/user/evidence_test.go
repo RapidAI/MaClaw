@@ -7,7 +7,7 @@ import (
 )
 
 func TestNewCollector(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 	if c == nil {
 		t.Fatal("NewCollector returned nil")
@@ -24,7 +24,7 @@ func TestNewCollector(t *testing.T) {
 }
 
 func TestAnalyze_ProgrammingLanguage(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I've been writing a lot of Python lately")
@@ -39,7 +39,7 @@ func TestAnalyze_ProgrammingLanguage(t *testing.T) {
 }
 
 func TestAnalyze_GoLanguage(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("This is a golang project")
@@ -51,7 +51,7 @@ func TestAnalyze_GoLanguage(t *testing.T) {
 }
 
 func TestAnalyze_ToolPreference(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I use vim for all my editing")
@@ -63,7 +63,7 @@ func TestAnalyze_ToolPreference(t *testing.T) {
 }
 
 func TestAnalyze_ExpertiseLevel(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I'm a senior developer with 10 years experience")
@@ -75,7 +75,7 @@ func TestAnalyze_ExpertiseLevel(t *testing.T) {
 }
 
 func TestAnalyze_BeginnerLevel(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I'm a beginner programmer just starting out")
@@ -87,7 +87,7 @@ func TestAnalyze_BeginnerLevel(t *testing.T) {
 }
 
 func TestAnalyze_EmptyMessage(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("")
@@ -100,7 +100,7 @@ func TestAnalyze_EmptyMessage(t *testing.T) {
 }
 
 func TestAnalyze_MultiValueDimensionAccumulates(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	// First update should succeed
@@ -119,7 +119,7 @@ func TestAnalyze_MultiValueDimensionAccumulates(t *testing.T) {
 }
 
 func TestAnalyze_DifferentDimensionsNotRateLimited(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I use Python and vim")
@@ -134,7 +134,7 @@ func TestAnalyze_DifferentDimensionsNotRateLimited(t *testing.T) {
 }
 
 func TestAnalyze_AmbiguousSignalQueued(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I prefer to work with microservices architecture")
@@ -149,7 +149,7 @@ func TestAnalyze_AmbiguousSignalQueued(t *testing.T) {
 }
 
 func TestFlushBatch_EmptyQueue(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	err := c.FlushBatch(func(s string) (string, error) {
@@ -162,7 +162,7 @@ func TestFlushBatch_EmptyQueue(t *testing.T) {
 }
 
 func TestFlushBatch_ProcessesQueue(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	// Queue some observations
@@ -208,7 +208,7 @@ func TestFlushBatch_ProcessesQueue(t *testing.T) {
 }
 
 func TestFlushBatch_SummarizeError(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.mu.Lock()
@@ -235,7 +235,7 @@ func TestFlushBatch_SummarizeError(t *testing.T) {
 }
 
 func TestFlushBatch_MultiValueDimensionAccumulates(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	// First, do a direct update to preferred_languages
@@ -261,7 +261,7 @@ func TestFlushBatch_MultiValueDimensionAccumulates(t *testing.T) {
 }
 
 func TestResetSession(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	// Do an update
@@ -298,7 +298,7 @@ func TestResetSession(t *testing.T) {
 }
 
 func TestAnalyze_NoMatchNoUpdate(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("Hello, how are you today?")
@@ -316,7 +316,7 @@ func TestAnalyze_NoMatchNoUpdate(t *testing.T) {
 }
 
 func TestAnalyze_Docker(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I deploy everything with docker and kubernetes")
@@ -328,7 +328,7 @@ func TestAnalyze_Docker(t *testing.T) {
 }
 
 func TestAnalyze_VSCode(t *testing.T) {
-	m, _ := NewModel("/tmp/nonexistent.json")
+	m := newTestModel(t)
 	c := NewCollector(m)
 
 	c.Analyze("I use vscode as my primary editor")

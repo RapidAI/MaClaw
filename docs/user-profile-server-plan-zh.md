@@ -1464,7 +1464,7 @@ MBot 的「画像怎么影响它」走的是另一条路 —— **MBot 读用户
 - 前端：画像接口慢或失败 → 固定表**立即**出现，不卡界面。
 ---
 
-## 19. 实施记录：阶段一落地 (2026-12-11)
+## 19. 实施记录 (2026-12-11)
 
 阶段一（画像模型成形）已按 §17 的清单落地。**这一节记「代码实际长什么样」**，
 正文各章是「应该长什么样」—— 两处不一致时以本节为准（除非它与 §16 决策总表冲突）。
@@ -1554,4 +1554,355 @@ MBot 的「画像怎么影响它」走的是另一条路 —— **MBot 读用户
 - **回流入口是 App 方法**：五类信号的落点写在 `corelib/user/feedback.go`，
   App 侧的入口是 `RecordProfileFeedback`；**跳过信号不改维度值**（D15），
   只留证据 + 置信度 +0.1。
+
+### 19.7 阶段四落地（推荐改造）
+
+| 项 | 落点 |
+| --- | --- |
+| 召回层（机层五类 + 人层候选 + 雷区硬过滤） | `guiapp/bubao_profile_recall.go` |
+| 排序层（listwise + 有界加分 + 降级） | `guiapp/bubao_profile_rerank.go` |
+| 守门放宽（类内按新排序取第一条） | `guiapp/bubao_profile_decision.go` `bubaoProfileFilterSuggestionsByOrder` |
+| 候选单提示词与生成接线 | `guiapp/bubao_profile.go` `bubaoProfilePoolSystemPrompt` / `bubaoProfileAskWithPool` |
+| 欢迎页绑定（三层兜底） | `guiapp/app_profile_suggestions.go` `ProfileTaskSuggestions()` |
+| 前端接线（类别排序 / 雷区隐藏 / 项目卡片 / 非阻塞） | `guiapp/frontend/src/components/ai/AssistantWelcomeView.tsx` |
+| 固定表与助手（抽成可测模块） | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts` |
+
+**几处与正文的差异**：
+
+- **「赢的那一类」怎么定**：正文 §11.9 写的是「在这一类的候选里按新排序取第
+  一条」。实现取的是**排序后第一条候选所在的那一类** —— 召回阶段五类都出
+  候选，排序器在整池里挑；赢的那一类因此由排序定，而不是由五类开关的顺序
+  定。仍然只出一类、仍然必须点名项目、仍然要过其余四道守门。
+- **候选池里每一类出几条**：正文没写。实现是每类最多 3 条（最近还在动的），
+  池子上限 20（D23）。一条不够：模型常给同一类里的另一个项目写文案，池里
+  没有它，那条文案会被丢掉。
+- **排序分数怎么算**：正文只说「有界加分」。实现把召回分定成**档位**（机层
+  赢的那一类与人层命中当前主线 3.0；人层命中领域/工具 2.5；机层其余类
+  2.0），排序器的加分上限 2.0（照 `memoryRerankBand`）。
+- **欢迎页不调模型**：正文 §14.6 写「排序走 §11 的 listwise 排序」。实现
+  在欢迎页**不做** listwise 排序：那张卡每天出一次，欢迎页每次打开都要立刻
+  出卡片，把模型调用放在这条路上等于让界面等模型（D37）。欢迎页的顺序用
+  画像命中顺序（当前主线 → 领域/工具）+ 本机项目活跃度，**零模型调用**。
+- **欢迎页的卡片从哪来**：后端只给「按画像排序的 8 类顺序 + 雷区关键词 +
+  点名项目的卡片」，**固定表那 18 条仍在前端**（D26 / D29：一条不删、UI 不
+  改）。后端不复制那 18 条文案 —— 前端按类别取自己的表，后端只给顺序与
+  雷区，两边不会各写一份。
+- **英文界面不显示画像驱动的卡片**：后端只写中文文案，英文界面仍用固定表
+  （固定表自带 promptEn）。
+- **排序调用算不算模型额度**：算。排序真的调了模型，不能白花；生成的那一次
+  照旧「模型答上来且该计次才计」。
+- **总开关在两处都生效**：`off` / `shadow` 下画像**不进推荐**（M8 的建议与
+  欢迎页的类别顺序都跟今天一样），shadow 只是把「本该改哪条建议」「本该推
+  哪几条」记进对照日志（`ShadowKindSuggestion` / `ShadowKindTaskSuggestions`）。
+
+### 19.8 阶段四的验收结果
+
+- 五类都出候选（不再只出赢家那一类）✓（`guiapp/profile_stage4_test.go`）
+- 雷区命中的候选不进候选池 ✓
+- 排序加分有界（≤ 2.0），排序不可信时回到召回顺序 ✓
+- 类内按新排序取第一条；没有排序结果时与旧逻辑逐字一致 ✓
+- shadow / off 下推荐与今天一致；on 下类别按画像排序、雷区照实报给前端 ✓
+- 固定表 18 条一条没少（前端测试断言）✓
+
+### 19.9 shadow 对照记录的出口（切 on 的核对面）
+
+§17.1 的上线判据是「shadow 期记录的『本该注入什么』与『本该改哪条建议』逐条看过，
+没有离谱项」。**记录之前只留在进程内的环形缓冲里（50 条，重启就没了）—— 判据
+不可执行。** 这一轮把出口补上：
+
+| 项 | 落点 |
+| --- | --- |
+| 落盘钩子 | `corelib/user/mode.go` `SetShadowSink` |
+| 落盘与读回 | `guiapp/profile_shadow_log.go`（`<data>/profile_shadow.jsonl`，1MB 上限，超了留后一半） |
+| 启动挂钩 | `guiapp/app.go` `startProfileShadowLog` |
+| 绑定 | `ProfileShadowLog(limit)` |
+| doctor 字段 | `corelib/doctor/profile.go`（`shadow_events` / `shadow_last_at` / `shadow_last_kind` / `shadow_buffer`） |
+| 界面 | System Doctor 弹窗的「用户画像 shadow 对照记录」一节（逐条列出 kind/时间/内容） |
+
+**几处说明**：
+
+- **落盘在 guiapp 层，不在 corelib/user**：corelib/user 不知道数据目录在哪；
+  `corelib/user` 只提供一个 sink 钩子，guiapp 启动时挂上写文件的实现。
+- **路径每次现取**：数据目录可以改（`SetDataDir`），钉死启动时的路径会把记录
+  写到旧目录里去。
+- **落盘失败不拖垮对话**：sink 外面包了 recover —— shadow 只是旁路记录，
+  写不进去也不能影响这一轮对话。
+- **记录只增不改**：这是对照日志，不是画像数据；画像本身在 `user_model.db` 里。
+
+### 19.10 回流接线与直接纠正（阶段三补）
+
+§10.4 的五类信号此前**只有原语、没有接线**：`App.RecordProfileFeedback` 定义了
+五类信号，产品里没有任何地方调用它 —— 「越用越了解」这一环是空的。这一轮补上
+接得上真实事件的部分，并把「直接纠正」落到用户说的那句话上。
+
+| 项 | 落点 |
+| --- | --- |
+| 接受建议（点选即交待） | `guiapp/frontend/src/components/layout/BubaoWorkbench.tsx` `runProfileSuggestion` 的 `onStart` |
+| 跳过建议（整张卡作废） | 同文件 `skipProfileBriefing` |
+| 前端上报模块 | `guiapp/frontend/src/components/layout/bubaoProfileFeedback.ts`（认类别 + 报错不挡用户） |
+| 类别 → 画像词汇 | `guiapp/bubao_profile_feedback.go` `bubaoProfileClassWorkPattern` |
+| 回流入口 | `guiapp/app_profile_feedback.go` `RecordProfileFeedback`（新增 `class` 字段） |
+| 直接纠正的判定 | `corelib/user/correction.go` `DetectCorrections` |
+| 纠正的落库 | 同文件 `Model.ApplyCorrection` |
+| 纠正的接入点 | `corelib/user/evidence.go` `Collector.Analyze`（**先于**关键词推断落） |
+
+**几处与正文的差异**：
+
+- **前端只报「哪一类」，不报「什么值」**：正文的表只说「用户接受了某类建议」。
+  实现让前端带**类别键**（`schedule` / `finish` / `closeout` /
+  `visible-result` / `recent-visible`），由后端翻成一句办事方式
+  （「反复做的活交给定时任务」…）—— **内部键不进画像**，两边也不各写一份
+  词汇。接受与跳过用**同一套说法**：同一条证据要能比方向。
+- **「接下」记在这一轮真开出去的时候**，不是点击的时候：`onStart` 之前还有
+  几道门（正忙着、上一句被问句吃掉），那时候活儿还没开，卡也不该先记上
+  「接下了」。
+- **纠正只认强标记，而且要有立场**：正文 §10.4 的判定写的是「直接纠正
+  （「不是这样」「以后别」）」。实现只认「以后用 X」「改用 X」「一律用 X」
+  「以后别 X」这类**带立场的**句子 —— **宁可漏、不可错**：`user_confirmed`
+  是粘的，认错一次就一直错下去。否定句的**立场**从「以后 / 从今以后」起按小句
+  传递（「以后用 Go，别用 Python」两半是一件事），而「这次别用 PDF」是**一次性
+  吐槽**，不是雷区（§17.1 早就写死了这条）。
+- **纠正立刻生效，不受冷却约束**：稳定维度的 1 天冷却（D12）挡的是「换结论」，
+  挡不住用户亲口说的话 —— 明确纠正**绕过**冷却与会话上限（`ApplyCorrection`
+  直接写模型，不走 `Collector.tryUpdate`）。
+- **雷区是纠正的例外**：其余维度走 `CorrectDimension`（替换 + `user_confirmed`
+  + 永不过期）；**雷区是多值维度，一条一条加** —— 用户说「别再搞竞品分析」不该
+  抹掉之前说过的另一条。它的永不过期来自 TTL=0（D18），**不靠 `user_confirmed`
+  钉住整个维度**：钉住了，用户以后就再也加不进新雷区。
+- **两类信号仍然没有产品事件**：改正产出（`deliverable_rewritten`）与完成方式
+  （`completion_pattern`）的**原语已备**，但产品里**没有**「用户改了一个已交付的
+  产出」与「一类活是怎么完成的」这两个事件可挂。**不拿假事件凑数** —— 将来
+  有了再说。
+
+**验收结果**：
+
+- 接受建议 → 办事偏好落一句话；跳过建议 → 只加证据 + 置信度 +0.1，**值不变、
+  不进雷区** ✓（`guiapp/profile_feedback_test.go`）
+- off 模式下回流一条都不采 ✓；认不出的类别不写 ✓
+- 前端：五类类别认得出、卡上取第一条、接受/跳过各报一条、**绑定报错不挡用户** ✓
+  （`bubaoProfileFeedback.test.ts`）
+- 纠正：「以后用 Go」→ 语言维度立刻变 + `user_confirmed` + 压过后来的推断；
+  「以后别再生成 PDF」→ 雷区；「这次别用 PDF」→ **不进雷区**；「以后用 Go，别用
+  Python」→ 立场跨小句 ✓（`corelib/user/correction_test.go`）
+- 既有画像用例全绿（`corelib/user` 全量 + guiapp 画像相关 + doctor）✓
+
+### 19.11 回流信号回到推荐 + 一次性吐槽的口径统一
+
+上一轮把回流接上了真实事件，但**回流落进画像之后没人再读它** —— §14.6 列的第三条
+候选来源（「回流信号 → 同类候选上池」）还是空的：欢迎页的类别打分只看主线、领域、
+工具，落在「办事偏好」上的回流信号进不了排序。这一轮补上，同时把 §17.1 点名的
+第一类离谱项（一次性吐槽被当成雷区）在**两条路**上统一。
+
+| 项 | 落点 |
+| --- | --- |
+| 人层事实多一条（办事偏好） | `guiapp/bubao_profile_recall.go` `bubaoProfileHumanFacts.WorkPatterns` |
+| 类别打分**含**它 | `guiapp/app_profile_suggestions.go` `bubaoProfileTaskCategoryValues` |
+| 项目匹配**不含**它 | 同文件 `bubaoProfileTaskMatchValues` |
+| 关键词那条路按小句判雷区 | `corelib/user/evidence.go` `Analyze`（雷区单独走一遍） |
+| 一次性标记 | `oneOffScopePattern`（`corelib/user/correction.go`，两处共用） |
+
+**几处说明**：
+
+- **回流信号怎么把推荐带偏**：接受/跳过写进「办事偏好」的是一句办事方式
+  （「反复做的活交给定时任务」），欢迎页的类别打分拿它去过那 8 类自己的关键词
+  ——「定时」命中「自动化流程」，那一类就往前排。**没有对应就别硬凑**：另外四类
+  的说法在 8 类里没有对应，不动。
+- **项目匹配不含它**：那一维记的是一句办事方式，不是项目名或标签。拿它去匹配
+  项目会乱套 —— 它该决定「**推哪一类**」，不是「推哪个项目」。所以类别打分用它，
+  项目匹配不用。
+- **一次性吐槽的口径统一**：§17.1 说「这次别用 PDF」被记成「永远不要 PDF」是
+  切 on 前就该发现的问题。现在**两条进雷区的路都守这一条**：关键词那条路（雷区
+  单独走一遍）与纠正那条路（`correction.go`）。判定**按小句**看 ——「这次做完了，
+  下次别再生成 PDF」里「这次」管不着后半句，后半句仍然是长期雷区。
+- **旧的长期雷区口径一条没松**：「以后别再生成 PDF 了」照旧记成「生成 PDF」
+  （对象，不是触发词）。
+- **四个快捷任务没有按画像重排**：§14.4 那一行说「快捷任务永远是那 4 条」，但
+  这四个（会议纪要 / 客户邮件 / 周报 / 安排会议）里有三个在 8 类里同属「写作/沟通」，
+  按类别排也分不出先后，「安排会议」在 8 类里更是没有对应。为它硬造一个映射不如
+  不动 —— §14.9 的验收里也没有这一项。
+
+**验收结果**：
+
+- 一次性吐槽（关键词路）在任何情况下都不进雷区；「这次」管不着后半句 ✓
+  （`corelib/user/taboo_scope_test.go`）
+- 长期雷区照旧进画像 ✓
+- 接下过「排成定时任务」那一类建议 → 欢迎页的类别第一是「自动化流程」✓；
+  画像没有别的线索时也一样 ✓（`guiapp/profile_feedback_promotion_test.go`）
+- 固定表兜底照旧：8 类一个不少 ✓
+- `corelib/user` 全量 + guiapp 画像相关 + 四个包编译全绿 ✓
+
+### 19.12 复查轮：独立审查后的修复（review / fix / optimize）
+
+这一轮对已落地的改动做了一次独立复查（另起一个会话当 verifier，只看本次改动
+的文件），结论是 **FAIL**：八条里六条属实。逐条修完，并补了回归钉子。
+
+| # | 问题 | 修法 |
+| --- | --- | --- |
+| 1 | 英文的长期雷区在立场词后跟逗号时整条丢掉（「From now on, don't use PDF.」） | 否定句**不带立场标记**，立场由小句往下传（`corelib/user/correction.go`） |
+| 2 | **off 模式仍在写对照记录** | 只有 shadow 才记（`guiapp/bubao_profile.go`） |
+| 3 | 欢迎页层 2 的卡片绕过雷区过滤 | 传 `facts.Taboos`，不再传 `nil` |
+| 4 | 雷区存的是「给我搞竞品分析」，卡片写的是「做一份可汇报的竞品分析」——**硬过滤落空** | 匹配用折过的关键词（`bubaoProfileTabooKeyword`），画像里存的仍是原话 |
+| 5 | 排序失败时拿召回顺序当顺序，赢的那一类会悄悄换掉 | 召回池**按分排**；排序器真的排了才用它的顺序，排不出来**沿用旧逻辑**（order 传空） |
+| 6 | 每张推荐卡片都挂在全局最高的那一类下 | 卡片归到**它自己命中的那一类**（`bubaoProfileCategoryForValue`） |
+| 7 | 同一段取值拼法写了两遍，其中一份是死的 | 删掉死的那份，打分只算一次 |
+| 8 | 对照记录写不进去时静默失败 | 失败进日志并落到 `state.ShadowLastError`（doctor 的 `shadow_last_error`） |
+
+**顺带修掉的**：
+
+- **对照记录并发落盘会丢记录**：落盘与裁剪要加锁（`profileShadowLogMu`）—— 一个
+  goroutine 正在裁剪文件，另一个刚追加进去的那条就被抹掉，而这份记录正是切 on
+  之前核对用的。
+- **排序只排了一半时被照用**：模型只排了一半时，没提到的候选一个加分都拿不到，
+  会被压到最后 —— 那是漏排，不是排序，整份作废（`bubaoProfileParseRanking`）。
+- **纠正对象没有上限**：一整句话进画像既没用，又把提示词撑满 —— 截到 24 个字
+  （跟 `extractSignalObject` 同一个口径）。
+- **单字误命中**：否定句的对象是「讲」时，会命中「展开讲」—— 巧合不算数，不能
+  因此把一条维度钉死（否定句的匹配至少两个字）。
+- **英文纠正认不出来**：`From now on, use Go.` / `Never use Python.` 现在也认得
+  （立场词忽略大小写）。
+
+**验收结果**：
+
+- off 模式一条对照记录都不写 ✓（`guiapp/profile_review_fixes_test.go`）
+- 落盘失败说得出来（`state.ShadowLastError` + doctor 的 `shadow_last_error`）✓
+- 雷区折成关键词：「给我搞竞品分析」→「竞品分析」；剥过头就留原样 ✓
+- 召回池第一条是赢的那一类 ✓
+- 英文长期雷区（「From now on, don't use PDF.」）进画像 ✓
+- 漏排的排序整份作废 ✓（`guiapp/profile_stage4_test.go`）
+- `corelib/user` 全量 + `corelib/doctor` + guiapp 画像相关全绿 ✓
+
+### 19.13 复查轮二：候选池重号与画像落盘
+
+这一轮复查的是上一轮**没深查**的地方：M8 守门本体、欢迎页前端接线、
+doctor/开关语义，以及刚落地的那些修复。查出来两处真问题，都不是措辞问题，
+是**功能没跑成**。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 候选池重号 | 人层候选与机层候选指向同一件事时 key 一样 → 排序器的输入有重复 id → 模型怎么排都排不对（重复 id / 漏排）→ **整份排序每次都作废**，排序层等于没跑，还白花一次模型调用 | `guiapp/bubao_profile_recall.go` `bubaoProfileMergeDuplicateCandidates` |
+| 画像不落盘 | 采集只改内存里的画像，落盘要等到进程退出 → **用户亲口纠正的那句话重启就没了**，§10.3 的「立刻生效」成了空话 | `guiapp/im_evidence_hook.go` `saveProfileModel` + `Collector.Analyze` 返回「有没有被改动」 |
+
+**几处说明**：
+
+- **重号是常态，不是巧合**：项目既落在机层的某一类里（机层五类都出候选），
+  又因为画像里的一条取值命中了它而进了人层（人层按「当前主线 / 领域 / 工具」
+  推方向）—— 两条候选的 class 与项目都一样，key 自然一样。画像里只要有一条
+  取值命中了某个项目，重号就成立。
+- **重号为什么让排序全废**：`bubaoProfileParseRanking` 的两条规矩都不许
+  重号（输出两遍是「重复 id」，只输出一遍是「漏排」，长度对不上）。这是
+  §11.6 定的「排序坏了就回到召回顺序，不能让它变成新的失败点」—— 但重号
+  不是模型排坏了，是**池子本身有两条同名候选**，模型再对也排不对。所以要在
+  召回阶段就并掉。
+- **并的取法**：**位置**留在机层那条（召回顺序的底座，赢的那一类仍在最前 ——
+  排序不可信时那条路逐字沿用旧行为）、**文案**取人层那条（它的依据指着画像，
+  比机层那句「最近还在动」更贴用户）、**分数**取高的那一条（两个口径本来就在
+  同一把尺子上：机层 3.0/2.0、人层 3.0/2.5）。
+- **落盘放在 guiapp 层**：`corelib/user` 不知道数据目录在哪（与 shadow 对照
+  记录同一条规矩）。`Collector.Analyze` 只回答「画像有没有被改动」，写回存储
+  由 `guiapp/im_evidence_hook.go` 的 `saveProfileModel` 做；批量抽取（每 10 轮
+  一次）之后同样落盘。落盘失败进日志 —— 写不进去要说得出来。
+- **顺带拆掉一个雷**：`corelib/user` 的测试以前共用一个固定路径
+  （`/tmp/nonexistent.json`）。谁往里写一条，后面每一个测试都看得见 —— 画像
+  一旦落盘，整包测试互相串味，谁先跑谁倒霉。改成每个测试用自己的临时目录
+  （`newTestModel`）。
+
+**验收结果**：
+
+- 候选池 key 两两不同 ✓（`guiapp/profile_candidate_pool_test.go`）
+- 一份把每个候选都排到的排序**被采信**（重号修掉之前它一定被拒）✓
+- 去重不动召回顺序的底座：赢的那一类仍在第一条 ✓
+- 直接纠正落盘：重新打开一份画像读得到 ✓（`guiapp/profile_review_fixes_test.go`）
+- 关掉落盘这条钉子会红（钉子确实咬得住）✓
+- `corelib/user` 全量 + `corelib/doctor` + guiapp 画像相关全绿 ✓
+
+### 19.14 复查轮三：核对面读得下去
+
+这一轮查的是**切 on 的核对面**（§17.1 的「shadow 期逐条看过」）本身。结论：
+三处 —— 一处是上一轮的合并带出来的，两处是这一层本来就有的。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 核对面被重复灌满 | 注入类记录**每轮**都写一条（同一份画像，每轮注入的内容一模一样，布宝通道与 MBot 通道还交替着写）→ 核对面板 50 条里 48 条是同一句话 → 真正要看的「本该改哪条建议」被挤出去，§17.1 的「逐条看过」**做不下去** | `guiapp/profile_shadow_log.go` `collapseProfileShadowRecords`（读回时收并同一条内容，带次数与时间范围） |
+| 合并后的候选漏记 | 上一轮把机层与人层落在同一件事上的候选并成了一条，并完那条的来路仍是机层 → 对照记录按来路挑，漏掉的恰恰是**画像真正改变了的那一条** | `guiapp/bubao_profile.go` `bubaoProfileRecordShadowSuggestion` 改看 `Match` |
+| 两个通道混成一条 | `ShadowKindDesktopBot` 声明了却从不产生：布宝的偏好通道与 MBot 的前台理解注入同一份画像，都记成 `preference_overlay` → 核对时分不清哪一路会带上画像 | `guiapp/profile_kill_switch.go` `profileHumanLayerFor` 带 kind 参数；MBot 记 `ShadowKindDesktopBot` |
+| doctor 的计数看着像总数 | `shadow_events` 是**本次进程**写的条数，重启就从零再数 → 照它判断「shadow 跑够时间了没有」会**提前切 on** | `corelib/doctor/profile.go` 措辞写明「本次进程」，并加 `shadow_events_scope` |
+
+**几处说明**：
+
+- **收并的是读法，不是文件**：文件里一条不少，doctor 的 `shadow_events` 照旧
+  数全部 —— 那是「shadow 跑够时间了没有」的判据（§17.1）。收的是核对面板上的
+  读法：同一条内容收成一条，带上它出现过多少次、第一次与最后一次的时刻。
+  按**最后一次**出现的时刻排：面板要看的是最近还在发生的那几条。
+- **内容不同的不许收成一条**：那是两件事（`TestProfileShadowLogKeepsDifferentRecordsApart`）。
+- **两个通道的 kind 要分开**：注入内容一样、去处不同 —— 布宝的偏好通道
+  （`memory_prompt_overlay.go`）记 `preference_overlay`，MBot 的前台理解
+  （`desktop_bot_understand.go`）记 `desktop_bot_preferences`。
+- **顺带把核面对做成能点的**：System Doctor 那一节每条记录加了 testid，
+  次数与时间范围直接显示在那一行上（`×42`、`首时刻 → 末时刻`）。
+- **累计条数看记录那一节，不看 doctor 那个计数**：doctor 的 `shadow_events`
+  是本次进程写的条数（重启归零），累计要看「对照记录」那几行上的次数与
+  首次时刻 —— 那个跨重启看得到（§17.1 的判据靠它）。
+
+**验收结果**：
+
+- 同一条内容收成一条，次数与时间范围都在 ✓（`guiapp/profile_shadow_log_review_test.go`）
+- 内容不同的三条仍是三条 ✓
+- 文件与 doctor 的计数一条不少 ✓
+- 两个偏好通道各记各的 ✓
+- 合并后的候选进了对照记录 ✓（把改动回退，这条钉子会红）
+- 前端：次数与时间范围显示出来 ✓（`SystemDoctorDialog.test.tsx`）
+- `corelib/user` 全量 + `corelib/doctor` + guiapp 画像相关 + 前端 tsc/vitest 全绿 ✓
+
+### 19.15 复查轮四：没人写的那三个字段
+
+这一轮查的是「哪些代码看着在跑、其实从来没跑过」这一类。结论：诊断状态里的
+**三个字段从头到尾没人写**。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 维度数 / 过期数 / 画像是否存在 | `SyncState` 的 `Dimensions`、`Expired`、`ProfileExists` **没有任何一处赋值** → doctor 的 `user.profile` 永远是 `dimensions=0 expired=0 profile_exists=false`，消息里那句「dimensions=N expired=N」永远不出现 —— 而 §18.2 说这一项就是「看不见的子系统」的那条反馈回路 | `guiapp/app_profile_state.go` `syncProfileState`（现算现写） |
+| 欢迎页层 2 是死代码 | 层 2 的判断是「同步状态说那边有，本地是空的」→ `ProfileExists` 永远是 false → **「画像在 Hub 上却读不到时用本机项目」这一层从来没跑过** | 同上 + `guiapp/app_profile_sync.go` `recordProfileSyncResult`（拉回来一份文档就置真） |
+
+**几处说明**：
+
+- **「画像存在」是或的关系**：Hub 上有（拉回来过）或本机有，都算数。
+- **过期维度既算「有值」也算「过期」**：过期后值还留着（§15.3），所以维度数
+  照算，过期数也照算 —— 这正是「过期了但没清掉」这件事该被看见的原因。
+- **什么时候算**：doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份
+  文档时把 `ProfileExists` 置真。
+
+**验收结果**：
+
+- 维度数 / 过期数 / 画像存在落到诊断状态 ✓（`guiapp/profile_state_test.go`）
+- 过期维度也计入维度数与过期数 ✓
+- Hub 拉回来一份文档即置真 ✓（层 2 的前提）
+- `corelib/user` 全量 + `corelib/doctor` + guiapp 画像相关全绿 ✓
+
+### 19.16 复查轮五：提交前验证翻出来的写盘竞态
+
+这一轮没有新的功能改动 —— 是提交前跑完整验证时翻出来的一处**测试侧竞态**。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 异步采集跟 TempDir 清理抢跑 | `TestRunEvidenceCollectionSkippedWhenProfileOff` 偶发失败：`TempDir RemoveAll cleanup: unlinkat ...\.maclaw\data: The directory is not empty`。采集是异步的（`runEvidenceCollection` 起 goroutine → `Analyze` → `saveProfileModel` 落盘），测试不等它就走 → 清理把目录删了，采集那边还在写；落盘前还会**重开一份模型**（`userModelForOwner` 发现模型已被 `saveAndCloseUserModel` 关掉），于是在删掉的目录里又冒出文件 | `guiapp/profile_stage1_test.go` `waitForPersistedProfileValue`（等**存储里**那份读得到再走） |
+
+**几处说明**：
+
+- **等的是存储里那份，不是内存那份**：`UpdateDimension` 只改内存，`Save()` 才写盘
+  —— 内存那份改了但没落盘时就已经是新的了，读它证明不了写盘发生过；而跟 TempDir
+  清理抢跑的正是写盘那一步。
+- **生产侧没有这个 bug**：进程退出时 `model.Save()` 返回「store is closed」，失败进
+  日志，不会写坏数据。是测试清理得太快。
+- **这一轮的其余结论**：`guiapp/app.go` 在 HEAD 上就不是 gofmt-clean 的（结构体字段
+  对齐与一处空行），与本次改动无关，仓库也没有 gofmt 门禁 —— **不顺手整理**，免得
+  把无关改动混进这次提交。
+
+**验收结果**：
+
+- 那条钉子连跑三轮通过 ✓（`-count=3`）
+- `corelib/user` 全量 + `corelib/doctor` + guiapp 画像相关全绿 ✓
+- 前端 tsc + 370 文件 / 6941 用例全绿 ✓
+- 三道守门（编码、1882 个绑定、hook 顺序）全过 ✓
+
+
 

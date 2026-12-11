@@ -266,6 +266,9 @@ func (a *App) RunDoctor() doctor.Report {
 		Detail:  detail,
 		Hint:    "Toggle in System Doctor; force mode: MACLAW_SHARED_AGENT_LOOP=on|off|shadow; canary: MACLAW_SHARED_AGENT_LOOP_PERCENT=0..100; fleet: Hub adaptive_prompt heartbeat + export/merge",
 	})
+	// 画像的实况（维度数、过期数、有没有画像）现算现写：doctor 里那三个
+	// 字段以前永远是 0 / false（§18.2）。
+	a.syncProfileState(desktopUserID)
 	return doctor.Run(doctor.Input{
 		Config:      cfg,
 		ConfigPath:  cfgPath,

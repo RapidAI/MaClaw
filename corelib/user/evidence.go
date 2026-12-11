@@ -106,6 +106,18 @@ var chineseSignalRules = []keywordRule{
 	},
 }
 
+// tabooKeywords is the keyword list of the taboo dimension.
+//
+// 雷区单独走（见 Analyze）：一次性吐槽不算雷区，判定要按小句看（§17.1）。
+func tabooKeywords() []string {
+	for _, rule := range chineseSignalRules {
+		if rule.dimension == DimensionTaboos {
+			return rule.keywords
+		}
+	}
+	return nil
+}
+
 // softSignalDimensions are the dimensions whose keywords alone justify asking
 // the LLM for a second opinion: they are the ones where a keyword hit is a
 // weak signal, not a conclusion.
@@ -264,13 +276,26 @@ func containsWord(msg string, word string) bool {
 // Analyze processes a user message for profile signals.
 // For clear signals, it updates the model directly (respecting rate limits).
 // For ambiguous signals, it queues them for batch LLM analysis.
-func (c *Collector) Analyze(userMessage string) {
+//
+// 返回值说画像有没有被改动 —— 改了就得落盘：用户亲口纠正的一句话不该
+// 只活在内存里（§10.3 的「立即」是**立刻生效且留住**，不是重启就忘）。
+func (c *Collector) Analyze(userMessage string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	msg := strings.TrimSpace(userMessage)
 	if msg == "" {
-		return
+		return false
+	}
+	changed := false
+
+	// 明确纠正先落：它是结论级的信号 —— 立刻生效，不受冷却与会话上限约束。
+	// 放在关键词推断前面，后面的推断盖不掉它（user_confirmed 的维度只补
+	// 证据，不动结论）。
+	for _, correction := range DetectCorrections(msg) {
+		if c.model.ApplyCorrection(correction.Dimension, correction.Value, correctionEvidence(correction.Value)) == nil {
+			changed = true
+		}
 	}
 
 	// Chinese keywords first — 中文用户说的偏好，英文正则一个都认不出来。
@@ -279,6 +304,10 @@ func (c *Collector) Analyze(userMessage string) {
 	// 只算一次，别让中文表和英文正则各记一遍。
 	hitDimensions := map[string]bool{}
 	for _, rule := range chineseSignalRules {
+		if rule.dimension == DimensionTaboos {
+			// 雷区单独走：一次性吐槽不算雷区，要按小句判（§17.1）。
+			continue
+		}
 		for _, keyword := range rule.keywords {
 			if !keywordMatches(msg, keyword) {
 				continue
@@ -294,9 +323,9 @@ func (c *Collector) Analyze(userMessage string) {
 			if rule.dimension == DimensionToolPreferences {
 				value = normalizeToolName(keyword)
 			}
-			if rule.dimension == DimensionTaboos || rule.dimension == DimensionCurrentGoals {
-				// 雷区与主线要的是「对象」不是「触发词」：
-				// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
+			if rule.dimension == DimensionCurrentGoals {
+				// 主线要的是「对象」不是「触发词」：
+				// 「目标是把登录做完」记的是「把登录做完」。
 				value = extractSignalObject(msg, keyword)
 			}
 			if rule.dimension == DimensionTechnicalLevel {
@@ -304,11 +333,37 @@ func (c *Collector) Analyze(userMessage string) {
 					value = level
 				}
 			}
-			c.tryUpdate(rule.dimension, value, Evidence{
+			if c.tryUpdate(rule.dimension, value, Evidence{
 				Observation: fmt.Sprintf("中文关键词命中: %s", keyword),
 				Timestamp:   time.Now(),
 				Source:      "pattern",
-			})
+			}) {
+				changed = true
+			}
+			break
+		}
+	}
+
+	// 雷区单独走一遍：一次性吐槽不是雷区（§17.1），而且判定要**按小句**看 ——
+	// 「这次做完了，下次别再生成 PDF」里的「这次」管不着后半句。
+	for _, clause := range splitCorrectionClauses(msg) {
+		if oneOffScopePattern.MatchString(clause) {
+			continue
+		}
+		for _, keyword := range tabooKeywords() {
+			if !keywordMatches(clause, keyword) {
+				continue
+			}
+			hitDimensions[DimensionTaboos] = true
+			// 雷区要的是「对象」不是「触发词」：
+			// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
+			if c.tryUpdate(DimensionTaboos, extractSignalObject(clause, keyword), Evidence{
+				Observation: fmt.Sprintf("中文关键词命中: %s", keyword),
+				Timestamp:   time.Now(),
+				Source:      "pattern",
+			}) {
+				changed = true
+			}
 			break
 		}
 	}
@@ -316,21 +371,25 @@ func (c *Collector) Analyze(userMessage string) {
 	// Check for programming language mentions
 	if matches := languagePatterns.FindAllString(msg, -1); len(matches) > 0 && !hitDimensions[DimensionPreferredLanguages] {
 		lang := normalizeLangName(matches[0])
-		c.tryUpdate(DimensionPreferredLanguages, lang, Evidence{
+		if c.tryUpdate(DimensionPreferredLanguages, lang, Evidence{
 			Observation: fmt.Sprintf("Mentioned programming language: %s", lang),
 			Timestamp:   time.Now(),
 			Source:      "pattern",
-		})
+		}) {
+			changed = true
+		}
 	}
 
 	// Check for tool preferences
 	if matches := toolPatterns.FindAllString(msg, -1); len(matches) > 0 && !hitDimensions[DimensionToolPreferences] {
 		tool := normalizeToolName(matches[0])
-		c.tryUpdate(DimensionToolPreferences, tool, Evidence{
+		if c.tryUpdate(DimensionToolPreferences, tool, Evidence{
 			Observation: fmt.Sprintf("Mentioned tool preference: %s", tool),
 			Timestamp:   time.Now(),
 			Source:      "pattern",
-		})
+		}) {
+			changed = true
+		}
 	}
 
 	// Check for expertise indicators
@@ -341,11 +400,13 @@ func (c *Collector) Analyze(userMessage string) {
 		if match := pat.FindString(msg); match != "" {
 			level := classifyExpertiseLevel(match)
 			if level != "" {
-				c.tryUpdate(DimensionTechnicalLevel, level, Evidence{
+				if c.tryUpdate(DimensionTechnicalLevel, level, Evidence{
 					Observation: fmt.Sprintf("Expertise indicator: %s", match),
 					Timestamp:   time.Now(),
 					Source:      "pattern",
-				})
+				}) {
+					changed = true
+				}
 			}
 			break
 		}
@@ -360,6 +421,7 @@ func (c *Collector) Analyze(userMessage string) {
 			Timestamp: time.Now(),
 		})
 	}
+	return changed
 }
 
 // FlushBatch processes queued observations via LLM (called every 10 turns or session end).
@@ -396,6 +458,8 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) error {
 
 	// Parse and apply results
 	c.applyBatchResults(result)
+	// 落盘不在这里：corelib/user 不知道数据目录在哪，持久化归 guiapp 层
+	// （与 shadow 对照记录同一条规矩）。
 	return nil
 }
 
@@ -410,23 +474,27 @@ func (c *Collector) ResetSession() {
 
 // tryUpdate attempts to update a dimension, respecting the session limit and
 // the cooldown for stable dimensions.
-func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) {
+//
+// 返回值说维度有没有真的被改动 —— 调用方据此决定要不要落盘。
+func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 	canonical := CanonicalDimensionName(dimension)
 	if canonical == "" {
-		return
+		return false
 	}
 	if c.updateCounts[canonical] >= c.sessionLimit(canonical) {
 		// Rate limited: already updated this dimension this session
-		return
+		return false
 	}
 	if c.cooldownBlocks(canonical, value) {
-		return
+		return false
 	}
 
 	err := c.model.UpdateDimension(canonical, value, evidence)
 	if err == nil {
 		c.updateCounts[canonical]++
+		return true
 	}
+	return false
 }
 
 // sessionLimit is how many updates one dimension may take per session.

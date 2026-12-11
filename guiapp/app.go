@@ -3483,6 +3483,8 @@ func (a *App) finishDomReady(ctx context.Context) {
 	// things out of that profile. It runs in the background: the window
 	// must not wait for a model.
 	a.startBubaoProfileBriefing()
+	// 画像的 shadow 对照记录要跨会话留存：切 on 之前得能逐条核对。
+	a.startProfileShadowLog()
 	// Startup may begin maximised (low-res policy). Clamp after first paint so
 	// Win10 frameless windows do not sit under the taskbar.
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)

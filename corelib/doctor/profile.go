@@ -33,12 +33,22 @@ func ProfileCheck() Check {
 		"hub_reachable":     state.HubReachable,
 		"model_calls_today": used,
 		"last_error":        state.LastError,
+		// shadow 对照记录：切 on 之前靠它判断「跑够时间了没有」（§17.1）。
+		"shadow_events": state.ShadowEvents,
+		// 这个计数是**本次进程**写的条数：重启就从零再数。累计跑了多久
+		// 要看 System Doctor 的「对照记录」那一节（每条带出现次数与首次
+		// 时刻）—— 那个跨重启看得到。
+		"shadow_events_scope": "process",
+		"shadow_last_at":      formatProfileTime(state.ShadowLastAt),
+		"shadow_last_kind":    state.ShadowLastKind,
+		"shadow_last_error":   state.ShadowLastError,
+		"shadow_buffer":       len(user.RecentShadowEvents(0)),
 	}
 	if state.LastRevision != "" {
 		detail["revision"] = state.LastRevision
 	}
 
-	hint := "MACLAW_PROFILE=off|shadow|on; 默认 shadow（先观察再切 on）"
+	hint := "MACLAW_PROFILE=off|shadow|on; 默认 shadow（先观察再切 on）；shadow 对照记录在 System Doctor 里逐条核对"
 	msg := fmt.Sprintf("profile mode=%s", mode)
 	if state.Dimensions > 0 {
 		msg += fmt.Sprintf("; dimensions=%d expired=%d", state.Dimensions, state.Expired)
@@ -46,11 +56,22 @@ func ProfileCheck() Check {
 	if used > 0 {
 		msg += fmt.Sprintf("; model_calls_today=%d", used)
 	}
+	if state.ShadowEvents > 0 {
+		// 这个数是**本次进程**写的条数，重启就从零再数 —— 别说成总数：
+		// 照那个数判断「shadow 跑够时间了没有」会提前切 on。累计条数与
+		// 首次时刻在 System Doctor 的「对照记录」那一节（跨重启看得到）。
+		msg += fmt.Sprintf("; shadow 对照记录 本次进程 %d 条（最近：%s）", state.ShadowEvents, state.ShadowLastKind)
+	}
+	if state.ShadowLastError != "" {
+		// 记录写不进去：计数停在 0，运维会以为 shadow 一次都没跑过 ——
+		// 而切 on 的判据就是这个计数（§17.1）。
+		msg += "; shadow 记录写不进去=" + state.ShadowLastError
+	}
 	if state.LastError != "" {
 		msg += "; last_error=" + state.LastError
 	}
 	status := StatusInfo
-	if state.LastError != "" {
+	if state.LastError != "" || state.ShadowLastError != "" {
 		status = StatusWarn
 	}
 	return Check{

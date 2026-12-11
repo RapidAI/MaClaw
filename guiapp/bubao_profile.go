@@ -20,6 +20,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // 布宝的用户画像与开局建议。
@@ -198,8 +199,8 @@ var bubaoProfileBriefingOnce sync.Once
 
 // bubaoProfileBriefingFile is what lands in the data directory.
 type bubaoProfileBriefingFile struct {
-	Key         string               `json:"key"`
-	GeneratedAt string               `json:"generated_at"`
+	Key         string `json:"key"`
+	GeneratedAt string `json:"generated_at"`
 	// FactDigest is the facts this card was built from. The same day reuses
 	// the card while this digest still matches.
 	FactDigest string `json:"fact_digest,omitempty"`
@@ -1083,7 +1084,6 @@ func bubaoProfileLeaksInternals(text string) bool {
 	return false
 }
 
-
 // bubaoProfileSystemPrompt tells the model what it may write.
 //
 // The prompt names what a good card looks like and what a bad one looks
@@ -1143,6 +1143,66 @@ func bubaoProfileFactSheet(profile BubaoUserProfile) string {
 	return strings.Join(profile.Facts, "\n")
 }
 
+// bubaoProfilePoolSystemPrompt 是有候选单时的提示词（阶段四）。
+//
+// 与旧提示词的差别只有两处：写哪一条由候选单的顺序决定，class 与目录照抄
+// 候选单。守门（空壳、机器词、点名项目、依据接地）一个字没放松。
+func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileCandidate) string {
+	class := ""
+	if len(pool) > 0 {
+		class = pool[0].Class
+	}
+	return "你是布宝，用户在这台机器上的管家。程序刚打开，你读了用户手头的项目，\n" +
+		"读出了他的工作习惯，要给他一件能提效的待办。\n\n" +
+		"规则如下：\n" +
+		"- 下面有一份**候选单**：每一条都是一件具体的事，都点了名一个项目。\n" +
+		"  只从候选单里挑一条来写。\n" +
+		"- 候选单是**排好序**的：第一条是排序器认为最该做的那件。就写第一条；\n" +
+		"  它实在写不出来，才写下一条。\n" +
+		"- 每一条建议都必须从下面那份事实里长出来：要么点名某一个项目，要么点名\n" +
+		"  事实里出现过的一条习惯。不许提事实里没有的东西。\n" +
+		"- 每一条建议都要是**一件能省下用户以后时间的活**。能省时间的是这几种：\n" +
+		"  把一件反复做的活排成定时任务（从此不用人天天做）、把开了没收尾的做完、\n" +
+		"  把散着的东西归拢到一处、把下一次接手要重读的东西补上（说明、交接、\n" +
+		"  模板）、把冷掉的项目结掉。\n" +
+		"- 不许建议「优化代码」「提升效率」「完善功能」这类没有具体对象的空话。\n" +
+		"- 建议写的是交待，不是问句。问句会被读成「问进度」，不是「安排活」。\n" +
+		"- 不要写套话。不要出现「根据您的项目」「为您推荐」「建议您」「进一步\n" +
+		"  探索」「全面提升」这类没有内容的句子。\n" +
+		"- title 一句话说清要做什么；why 一句话说清为什么是现在（依据哪条习惯或\n" +
+		"  事实）；prompt 是用户点下之后你会发给任务的那句原话，必须自带项目名，\n" +
+		"  能直接执行。\n" +
+		"- greeting 一句话，像管家跟用户打招呼：" + bubaoProfileGreetingGuide(profile) +
+		"  再说他的活儿眼下是什么倾向。不要客套。\n" +
+		"- 每一条建议用和事实一样的语言写（事实是中文就写中文）。\n" +
+		"- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n\n" +
+		"输出格式：{\"greeting\": \"...\", \"suggestions\": [{\"title\": \"...\", \"why\": \"...\", \"prompt\": \"...\", \"project_path\": \"...\", \"project_name\": \"...\", \"class\": \"" + class + "\"}]}\n" +
+		"- suggestions 最多 1 条。\n" +
+		"- class 与 project_path 照抄候选单里那一条，不要自己另选一个项目。\n" +
+		"- 真的想不出值得做的事时，suggestions 给空数组，不要编。"
+}
+
+// bubaoProfilePoolFactSheet 是模型看到的事实：老的事实表 + 候选单。
+func bubaoProfilePoolFactSheet(profile BubaoUserProfile, pool []bubaoProfileCandidate) string {
+	facts := bubaoProfileFactSheet(profile)
+	if len(pool) == 0 {
+		return facts
+	}
+	var b strings.Builder
+	b.WriteString(facts)
+	if facts != "" {
+		b.WriteString("\n\n")
+	}
+	b.WriteString("候选单（按该做的顺序）：\n")
+	for _, candidate := range pool {
+		b.WriteString(candidate.Title)
+		b.WriteString(" —— ")
+		b.WriteString(candidate.Why)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // bubaoProfileModelAnswer is the model's answer.
 type bubaoProfileModelAnswer struct {
 	Greeting    string                   `json:"greeting"`
@@ -1157,6 +1217,15 @@ type bubaoProfileModelAnswer struct {
 // gate is dropped, not repaired — repairing it here would put a sentence the
 // model never wrote in front of the operator.
 func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []BubaoProfileSuggestion) {
+	return parseBubaoProfileAnswerWithOrder(raw, profile, nil)
+}
+
+// parseBubaoProfileAnswerWithOrder reads the model's JSON and keeps only the
+// suggestions that really come out of the profile — and, when the pool was
+// ranked, the one the ranking picked.
+//
+// order 为空时逐字沿用旧逻辑：今天的行为一条不变。
+func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, order []string) (string, []BubaoProfileSuggestion) {
 	text := extractJSONObject(raw)
 	if text == "" {
 		return "", nil
@@ -1215,8 +1284,9 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 			break
 		}
 	}
-	// 宿主只留赢的那一类的一条。滤空时调用方退回同一类的规则建议。
-	return greeting, bubaoProfileFilterSuggestions(out, profile)
+	// 宿主只留一条：排序后第一条（没有排序时是赢的那一类里第一条）。
+	// 滤空时调用方退回规则建议。
+	return greeting, bubaoProfileFilterSuggestionsByOrder(out, profile, order)
 }
 
 // bubaoProfileProjectFor finds the project a suggestion belongs to.
@@ -1263,42 +1333,171 @@ func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (Bubao
 // back to the rules when the model is not there or does not answer with
 // something grounded.
 //
+// 阶段四的顺序是：召回 → 排序 → 生成文案 → 守门（§11.4）。排序只决定
+// 「先做哪一条」，文案仍由模型写；排序坏了就按召回顺序走，建议照常出。
+//
 // The fallback is not a lesser answer: the rules also read the profile, they
 // just read it without a model. Either way the operator only sees
 // suggestions that name a project of their own.
-func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string) {
+func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string, int) {
 	rules := bubaoProfileSuggestionsFromRules(profile)
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
-		return bubaoProfileGreeting(profile), rules, "rules"
+		return bubaoProfileGreeting(profile), rules, "rules", 0
 	}
-	greeting, suggestions, err := a.bubaoProfileAsk(ctx, cfg, profile)
+	// 阶段四：召回 → 排序 → 生成文案 → 守门（§11.4）。
+	pool, order, rankingCalls := a.bubaoProfileCandidatePool(ctx, cfg, profile)
+	ask := func(cfg corelib.MaclawLLMConfig) (string, []BubaoProfileSuggestion, error) {
+		return a.bubaoProfileAskWithPool(ctx, cfg, profile, pool, order)
+	}
+	greeting, suggestions, err := ask(cfg)
 	if err != nil {
 		if isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error()) {
 			if fallback, found := a.bubaoReplyLLMConfig("rate_limited"); found && !sameBubaoReplyEndpoint(cfg, fallback) {
 				log.Printf("[bubao] profile briefing falls back to official auto: %v", err)
-				greeting, suggestions, err = a.bubaoProfileAsk(ctx, fallback, profile)
+				greeting, suggestions, err = ask(fallback)
 			}
 		}
 	}
 	if err != nil {
 		log.Printf("[bubao] profile briefing: %v", err)
-		return bubaoProfileGreeting(profile), rules, "rules"
+		return bubaoProfileGreeting(profile), rules, "rules", rankingCalls
 	}
 	if len(suggestions) == 0 {
-		return bubaoProfileGreeting(profile), rules, "rules"
+		// 模型没给出接地的建议：退回规则兜底（召回池的第一条）。
+		return bubaoProfileGreeting(profile), bubaoProfileRulesFromPool(pool, rules), "rules", rankingCalls
 	}
-	return greeting, suggestions, "model"
+	return greeting, suggestions, "model", rankingCalls
+}
+
+// bubaoProfileCandidatePool 召回候选并排好序（阶段四）。
+//
+// 总开关（§18.1）：off 与 shadow 下画像**不进推荐** —— 今天的建议一条不变。
+// shadow 只是把「本该改哪一条」记进对照日志，切 on 之前逐条核对。
+//
+// 排序失败不是错误：拿不到顺序就按召回顺序走，建议照常出（§11.6）。
+//
+// 返回的 order 是**排序器给出的顺序**；拿不到排序时是**空的** —— 空 order
+// 让「只留赢的那一类」逐字沿用旧逻辑（今天的行为一条不变，§11.9）。
+// 拿召回顺序当 order 不行：那是五类的固定优先级，第一条未必是赢的那一类。
+func (a *App) bubaoProfileCandidatePool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile) ([]bubaoProfileCandidate, []string, int) {
+	facts := a.bubaoProfileHumanFacts()
+	pool := bubaoProfileRecallCandidates(profile, facts)
+	if !user.ProfileModeInjects() {
+		if user.ResolveProfileMode() == user.ProfileModeShadow {
+			// off：画像**完全不参与**（§18.6）—— 一条对照记录都不写。
+			// 写了就等于「画像还在跑」，跟开关的意思相反。
+			a.bubaoProfileRecordShadowSuggestion(pool)
+		}
+		return nil, nil, 0
+	}
+	if len(pool) < 2 {
+		return pool, nil, 0
+	}
+	ranked, err := a.bubaoProfileRankCandidates(ctx, cfg, pool, facts)
+	if err != nil {
+		log.Printf("[bubao] profile rerank: %v", err)
+		return pool, nil, 0
+	}
+	if len(ranked) == 0 {
+		return pool, nil, 0
+	}
+	blended := bubaoProfileBlendCandidates(pool, ranked)
+	return blended, bubaoProfileCandidateOrder(blended), 1
+}
+
+// bubaoProfileFactsDigest 是画像那一部分的摘要。
+//
+// 画像变了，这张卡就该重做 —— 卡上的建议现在可能来自画像。
+func (a *App) bubaoProfileFactsDigest() string {
+	if !user.ProfileModeInjects() {
+		return ""
+	}
+	facts := a.bubaoProfileHumanFacts()
+	if facts.empty() {
+		return ""
+	}
+	values := append(append([]string{}, facts.Goals...), facts.Domain...)
+	values = append(values, facts.Tools...)
+	values = append(values, facts.Taboos...)
+	sum := sha256.Sum256([]byte(strings.Join(values, "|")))
+	return hex.EncodeToString(sum[:8])
+}
+
+// bubaoProfileHumanFacts 读桌面主助手那份画像里跟推荐有关的部分。
+func (a *App) bubaoProfileHumanFacts() bubaoProfileHumanFacts {
+	if a == nil {
+		return bubaoProfileHumanFacts{}
+	}
+	return bubaoProfileHumanFactsFromModel(a.userModelForOwner(desktopUserID))
+}
+
+// bubaoProfileRecordShadowSuggestion 记下「本该改哪一条建议」（§18.1）。
+//
+// shadow 模式的意义全在这：切 on 之前逐条核对这份记录，看画像会不会把
+// 建议带偏。
+func (a *App) bubaoProfileRecordShadowSuggestion(pool []bubaoProfileCandidate) {
+	var parts []string
+	for _, candidate := range pool {
+		// 判「画像有没有命中这条」看 Match，不看 Source：机层那条与人层那条
+		// 落在同一件事上时会并成一条（同一个 key），并完那条的来路仍是机层
+		// —— 按 Source 判就会漏掉它，而它恰恰是最该被看见的那条。
+		if candidate.Match == "" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s（命中：%s）", candidate.Title, candidate.Match))
+	}
+	if len(parts) == 0 {
+		return
+	}
+	user.RecordShadow(user.ShadowEvent{
+		Kind:    user.ShadowKindSuggestion,
+		OwnerID: desktopUserID,
+		Payload: strings.Join(parts, "；"),
+	})
+}
+
+// bubaoProfileRulesFromPool 是召回池的规则兜底：排第一那条的文案。
+//
+// 池子为空（画像没进推荐）时逐字沿用旧规则兜底。
+func bubaoProfileRulesFromPool(pool []bubaoProfileCandidate, fallback []BubaoProfileSuggestion) []BubaoProfileSuggestion {
+	if len(pool) == 0 {
+		return fallback
+	}
+	candidate := pool[0]
+	return []BubaoProfileSuggestion{{
+		Title:       candidate.Title,
+		Why:         candidate.Why,
+		Prompt:      candidate.Prompt,
+		ProjectPath: candidate.ProjectPath,
+		ProjectName: candidate.ProjectName,
+		Mode:        "coding_dev",
+		Class:       candidate.Class,
+	}}
 }
 
 // bubaoProfileAsk sends one suggestion request.
 func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, error) {
+	return a.bubaoProfileAskWithPool(ctx, cfg, profile, nil, nil)
+}
+
+// bubaoProfileAskWithPool sends one suggestion request, optionally bound to a
+// ranked candidate pool.
+//
+// pool 非空时模型只从候选单里挑一条来写；写出来的那一条过不了守门就丢掉，
+// 调用方退回规则兜底（§11.6）。
+func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile, pool []bubaoProfileCandidate, order []string) (string, []BubaoProfileSuggestion, error) {
 	facts := bubaoProfileFactSheet(profile)
+	system := bubaoProfileSystemPrompt(profile)
+	if len(pool) > 0 {
+		facts = bubaoProfilePoolFactSheet(profile, pool)
+		system = bubaoProfilePoolSystemPrompt(profile, pool)
+	}
 	if facts == "" {
 		return "", nil, errors.New("bubao profile: 没有可读的项目事实")
 	}
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": bubaoProfileSystemPrompt(profile)},
+		map[string]string{"role": "system", "content": system},
 		map[string]string{"role": "user", "content": facts},
 	}
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-profile"})
@@ -1310,7 +1509,7 @@ func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 	if resp == nil {
 		return "", nil, errors.New("bubao profile: empty response")
 	}
-	greeting, suggestions := parseBubaoProfileAnswer(resp.Content, profile)
+	greeting, suggestions := parseBubaoProfileAnswerWithOrder(resp.Content, profile, order)
 	return greeting, suggestions, nil
 }
 
@@ -1415,31 +1614,31 @@ func (a *App) startBubaoProfileBriefing() {
 	// 落盘、事件还发两遍。
 	bubaoProfileBriefingOnce.Do(func() {
 		go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("[bubao] profile briefing panicked: %v", r)
-			}
-		}()
-		time.Sleep(bubaoProfileStartDelay)
-		briefing, err := a.bubaoProfileBriefingNow()
-		if err != nil {
-			log.Printf("[bubao] profile briefing: %v", err)
-			return
-		}
-		if briefing == nil {
-			// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
-			time.Sleep(bubaoProfileRetryDelay)
-			retry, retryErr := a.bubaoProfileBriefingNow()
-			if retryErr != nil {
-				log.Printf("[bubao] profile briefing retry: %v", retryErr)
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[bubao] profile briefing panicked: %v", r)
+				}
+			}()
+			time.Sleep(bubaoProfileStartDelay)
+			briefing, err := a.bubaoProfileBriefingNow()
+			if err != nil {
+				log.Printf("[bubao] profile briefing: %v", err)
 				return
 			}
-			briefing = retry
-		}
-		if briefing == nil || len(briefing.Suggestions) == 0 {
-			return
-		}
-		a.emitEvent(EventBubaoProfileBriefing, briefing)
+			if briefing == nil {
+				// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
+				time.Sleep(bubaoProfileRetryDelay)
+				retry, retryErr := a.bubaoProfileBriefingNow()
+				if retryErr != nil {
+					log.Printf("[bubao] profile briefing retry: %v", retryErr)
+					return
+				}
+				briefing = retry
+			}
+			if briefing == nil || len(briefing.Suggestions) == 0 {
+				return
+			}
+			a.emitEvent(EventBubaoProfileBriefing, briefing)
 		}()
 	})
 }
@@ -1457,6 +1656,11 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	}
 	key := bubaoProfileKey(projects)
 	digest := bubaoProfileFactDigest(projects)
+	// 画像进了推荐之后，画像变了也要重做这张卡。shadow / off 下画像不影响
+	// 推荐，摘要照旧是空的 —— 那时候卡不该因为画像变而重做。
+	if extra := a.bubaoProfileFactsDigest(); extra != "" {
+		digest = digest + "+profile:" + extra
+	}
 	var existing *bubaoProfileBriefingFile
 	if file, err := a.loadBubaoProfileBriefingFile(); err == nil {
 		existing = file
@@ -1488,7 +1692,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	profile := bubaoProfileFinish(projects, truncation)
 	ctx, cancel := context.WithTimeout(context.Background(), bubaoProfileTimeout)
 	defer cancel()
-	greeting, suggestions, source := a.bubaoProfileSuggest(ctx, profile)
+	greeting, suggestions, source, rankingCalls := a.bubaoProfileSuggest(ctx, profile)
 	if len(suggestions) == 0 {
 		// 没有建议就不盖掉上一张卡。
 		return nil, nil
@@ -1514,7 +1718,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		Key:         key,
 		GeneratedAt: briefing.GeneratedAt,
 		FactDigest:  digest,
-		ModelCalls:  bubaoProfileNextModelCalls(previousCalls, source, decision.ChargeCall),
+		ModelCalls:  bubaoProfileModelCalls(previousCalls, source, decision.ChargeCall, rankingCalls),
 		Briefing:    briefing,
 	}); err != nil {
 		log.Printf("[bubao] profile briefing save: %v", err)

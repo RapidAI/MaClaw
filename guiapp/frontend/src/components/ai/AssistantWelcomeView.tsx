@@ -35,6 +35,15 @@ import {
     pickClipboardPrefillLabel,
     type WelcomeClipboardHit,
 } from "./welcomeClipboardSuggest";
+import {
+    REFERENCE_QUICK_TASKS,
+    REFERENCE_TASK_CATEGORIES,
+    REFERENCE_TASK_SUGGESTIONS,
+    orderWelcomeCategories,
+    welcomeSuggestionBlocked,
+    type ProfileTaskSuggestionsPayload,
+    type ReferenceTaskCategory,
+} from "./welcomeReferenceTasks";
 import { resolveWelcomeQuickHints } from "./welcomeQuickHints";
 import {
     customTemplateToWelcomePrompt,
@@ -69,6 +78,7 @@ import {
 import { WelcomeTemplatesImportPreviewPanel } from "./WelcomeTemplatesImportPreview";
 import {
 	UpdateLocalStartMenuTemplates,
+    ProfileTaskSuggestions,
     WelcomeSyncDelete,
     WelcomeSyncPull,
     WelcomeSyncPush,
@@ -275,93 +285,6 @@ const isScenarioTabId = (value: string | null): value is string => !!value && SC
 /** Max width for the main content column (input, tabs, cards). */
 const CONTENT_MAX_WIDTH = "850px";
 
-/** Four task starters shown on the reference workbench home. Keep these as
- * plain composer fills so a click never opens the legacy template wizard. */
-const REFERENCE_QUICK_TASKS = [
-    {
-        id: "meeting-notes",
-        label: "整理会议纪要",
-        labelEn: "Meeting notes",
-        prompt: "整理本周会议纪要，提炼关键决策、行动项、负责人和截止时间。",
-        promptEn: "Summarize this week's meeting notes, extracting decisions, action items, owners, and due dates.",
-        icon: "meeting",
-    },
-    {
-        id: "client-email",
-        label: "回复客户邮件",
-        labelEn: "Reply to client email",
-        prompt: "回复客户邮件：根据附件或上下文拟定礼貌、清晰的回复。",
-        promptEn: "Draft a polite, clear reply to the client email using the attached context.",
-        icon: "mail",
-    },
-    {
-        id: "weekly-report",
-        label: "制作周报",
-        labelEn: "Weekly report",
-        prompt: "制作本周工作周报，包含进展、风险和下周计划。",
-        promptEn: "Create this week's work update with progress, risks, and next week's plan.",
-        icon: "chart",
-    },
-    {
-        id: "schedule-meeting",
-        label: "安排会议",
-        labelEn: "Schedule a meeting",
-        prompt: "安排会议：根据参与人、时间偏好和议题给出会议安排建议。",
-        promptEn: "Schedule a meeting from the participants, preferred times, and agenda.",
-        icon: "schedule",
-    },
-] as const;
-
-/** Secondary task starters from the workbench reference. They stay local to
- * the welcome surface and only fill the composer when selected. */
-const REFERENCE_TASK_CATEGORIES = [
-    { id: "business", label: "经营分析", labelEn: "Business" },
-    { id: "ops", label: "运营排障", labelEn: "Operations" },
-    { id: "research", label: "科研资料", labelEn: "Research" },
-    { id: "grant", label: "科研申报", labelEn: "Grant writing" },
-    { id: "writing", label: "写作/沟通", labelEn: "Writing" },
-    { id: "knowledge", label: "知识文档", labelEn: "Knowledge" },
-    { id: "workflow", label: "自动化流程", labelEn: "Automation" },
-    { id: "data", label: "数据表格", labelEn: "Data" },
-] as const;
-type ReferenceTaskCategory = typeof REFERENCE_TASK_CATEGORIES[number]["id"];
-const REFERENCE_TASK_SUGGESTIONS: Record<ReferenceTaskCategory, readonly { id: string; title: string; titleEn: string; detail: string; detailEn: string; prompt: string; promptEn: string; icon: string }[]> = {
-    business: [
-        { id: "competitor", title: "做一份可汇报的竞品分析", titleEn: "Create a presentation-ready competitor analysis", detail: "结论、对比表、机会与下一步", detailEn: "Conclusions, comparison table, opportunities", prompt: "做一份可汇报的竞品分析，给出结论、对比表、机会和下一步。", promptEn: "Create a presentation-ready competitor analysis with conclusions, comparisons, opportunities, and next steps.", icon: "chart" },
-        { id: "project-plan", title: "把零散想法整理成项目方案", titleEn: "Turn scattered ideas into a project plan", detail: "目标、范围、里程碑、风险", detailEn: "Goals, scope, milestones, and risks", prompt: "把这些零散想法整理成项目方案，明确目标、范围、里程碑和风险。", promptEn: "Turn these scattered ideas into a project plan with goals, scope, milestones, and risks.", icon: "strategy" },
-        { id: "contract-review", title: "审查合同并列出谈判要点", titleEn: "Review a contract and list negotiation points", detail: "按风险等级给可改条款", detailEn: "Suggested changes grouped by risk", prompt: "审查这份合同，按风险等级列出谈判要点和可修改条款。", promptEn: "Review this contract and list negotiation points and suggested changes by risk level.", icon: "contract" },
-        { id: "quarter-review", title: "制定季度经营复盘", titleEn: "Plan a quarterly business review", detail: "指标、原因、下步动作", detailEn: "Metrics, causes, and next actions", prompt: "制定季度经营复盘，梳理指标、原因和下一步动作。", promptEn: "Plan a quarterly business review covering metrics, causes, and next actions.", icon: "target" },
-    ],
-    ops: [
-        { id: "incident", title: "整理线上故障复盘", titleEn: "Summarize an incident review", detail: "影响、时间线、根因、改进", detailEn: "Impact, timeline, root cause, fixes", prompt: "整理这次线上故障复盘，输出影响、时间线、根因和改进项。", promptEn: "Summarize this production incident with impact, timeline, root cause, and fixes.", icon: "bug" },
-        { id: "runbook", title: "生成一份运维排障手册", titleEn: "Generate an operations runbook", detail: "现象、检查、回滚、值班交接", detailEn: "Symptoms, checks, rollback, handoff", prompt: "根据现有资料生成运维排障手册，包含检查、回滚和交接步骤。", promptEn: "Generate an operations runbook with checks, rollback, and handoff steps.", icon: "server" },
-    ],
-    research: [
-        { id: "literature", title: "整理文献并提炼研究空白", titleEn: "Organize literature and identify gaps", detail: "主题、方法、结论、空白", detailEn: "Themes, methods, findings, gaps", prompt: "整理这些文献，按主题、方法和结论提炼研究空白。", promptEn: "Organize these papers by theme, method, findings, and research gaps.", icon: "knowledge" },
-        { id: "experiment", title: "设计一份实验方案", titleEn: "Design an experiment plan", detail: "变量、样本、步骤、评价指标", detailEn: "Variables, samples, steps, metrics", prompt: "设计一份可执行的实验方案，明确变量、样本、步骤和评价指标。", promptEn: "Design an executable experiment plan with variables, samples, steps, and metrics.", icon: "diagram" },
-    ],
-    grant: [
-        { id: "proposal", title: "搭建科研申报书框架", titleEn: "Build a research proposal outline", detail: "立项依据、目标、方法、预算", detailEn: "Rationale, goals, methods, budget", prompt: "搭建科研申报书框架，覆盖立项依据、目标、方法和预算。", promptEn: "Build a research proposal outline covering rationale, goals, methods, and budget.", icon: "form" },
-        { id: "abstract", title: "润色项目摘要", titleEn: "Polish a project abstract", detail: "突出创新点与可行性", detailEn: "Highlight novelty and feasibility", prompt: "润色项目摘要，突出创新点、可行性和预期成果。", promptEn: "Polish this project abstract to highlight novelty, feasibility, and outcomes.", icon: "write" },
-    ],
-    writing: [
-        { id: "email", title: "把要点写成一封清晰邮件", titleEn: "Turn notes into a clear email", detail: "语气、结构、行动请求", detailEn: "Tone, structure, and call to action", prompt: "把这些要点写成一封清晰、礼貌并带有行动请求的邮件。", promptEn: "Turn these notes into a clear, polite email with a call to action.", icon: "mail" },
-        { id: "brief", title: "整理一页汇报提纲", titleEn: "Draft a one-page briefing", detail: "背景、结论、建议", detailEn: "Context, conclusions, recommendations", prompt: "整理一页汇报提纲，包含背景、结论和建议。", promptEn: "Draft a one-page briefing with context, conclusions, and recommendations.", icon: "write" },
-    ],
-    knowledge: [
-        { id: "faq", title: "把资料整理成知识库问答", titleEn: "Turn materials into a knowledge FAQ", detail: "概念、步骤、常见问题", detailEn: "Concepts, steps, FAQs", prompt: "把这些资料整理成知识库问答，覆盖概念、步骤和常见问题。", promptEn: "Turn these materials into a knowledge FAQ covering concepts, steps, and common questions.", icon: "qa" },
-        { id: "checklist", title: "生成一份可执行检查清单", titleEn: "Generate an actionable checklist", detail: "按阶段拆分并标注负责人", detailEn: "Stages with owners", prompt: "生成一份可执行检查清单，按阶段拆分并标注负责人。", promptEn: "Generate an actionable checklist split by stage with owners.", icon: "checklist" },
-    ],
-    workflow: [
-        { id: "workflow", title: "把重复工作做成自动化流程", titleEn: "Turn repetitive work into a workflow", detail: "触发器、步骤、异常处理", detailEn: "Triggers, steps, exception handling", prompt: "把这项重复工作设计成自动化流程，包含触发器、步骤和异常处理。", promptEn: "Design an automation workflow with triggers, steps, and exception handling.", icon: "workflow" },
-        { id: "schedule", title: "安排一组周期性任务", titleEn: "Schedule recurring tasks", detail: "频率、提醒、交付物", detailEn: "Frequency, reminders, deliverables", prompt: "安排一组周期性任务，明确频率、提醒和交付物。", promptEn: "Schedule recurring tasks with frequency, reminders, and deliverables.", icon: "schedule" },
-    ],
-    data: [
-        { id: "table", title: "把数据整理成可读表格", titleEn: "Turn data into a readable table", detail: "字段、口径、异常、结论", detailEn: "Fields, definitions, outliers, findings", prompt: "把这些数据整理成可读表格，统一字段口径并标出异常和结论。", promptEn: "Turn this data into a readable table with consistent fields, outliers, and findings.", icon: "chart" },
-        { id: "dashboard", title: "设计一页管理看板", titleEn: "Design a one-page management dashboard", detail: "核心指标、趋势、预警", detailEn: "KPIs, trends, alerts", prompt: "设计一页管理看板，突出核心指标、趋势和预警。", promptEn: "Design a one-page management dashboard with KPIs, trends, and alerts.", icon: "monitor" },
-    ],
-};
-
 const ROLE_LABELS_ZH: Record<WelcomeUserRole, string> = {
     auto: "自动",
     dev: "研发",
@@ -545,6 +468,61 @@ export function AssistantWelcomeView({
     const [customTemplates, setCustomTemplates] = useState<WelcomeCustomTemplate[]>(() => loadWelcomeCustomTemplates());
     const [opsMode, setOpsMode] = useState<WelcomeOpsMode>("local");
     const [referenceTaskCategory, setReferenceTaskCategory] = useState<ReferenceTaskCategory>("business");
+    /** Profile-driven suggestions (stage four). They arrive in the background:
+     * the fixed table shows right away and the profile only reorders it when
+     * it lands (D37 — the welcome page must never wait for the backend). */
+    const [profileTaskSuggestions, setProfileTaskSuggestions] = useState<ProfileTaskSuggestionsPayload | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        void (async () => {
+            try {
+                const payload = await ProfileTaskSuggestions();
+                if (!cancelled && payload) setProfileTaskSuggestions(payload);
+            } catch {
+                // Third layer stays: the fixed table is always there.
+            }
+        })();
+        return () => { cancelled = true; };
+    }, []);
+
+    /** Category order: the profile order first, the rest after it. Categories
+     * the profile put off the table never show. */
+    const visibleReferenceCategories = useMemo<ReferenceTaskCategory[]>(
+        () => orderWelcomeCategories(
+            REFERENCE_TASK_CATEGORIES.map((category) => category.id),
+            profileTaskSuggestions?.categories,
+            profileTaskSuggestions?.excluded,
+        ),
+        [profileTaskSuggestions],
+    );
+
+    /** The visible rail, in order. */
+    const visibleReferenceCategoryList = useMemo(
+        () => visibleReferenceCategories
+            .map((id) => REFERENCE_TASK_CATEGORIES.find((category) => category.id === id))
+            .filter((category): category is (typeof REFERENCE_TASK_CATEGORIES)[number] => !!category),
+        [visibleReferenceCategories],
+    );
+
+    /** Taboo wording: fixed-table cards that hit it never show. */
+    const referenceBlockedKeywords = useMemo(() => (profileTaskSuggestions?.blocked || []).filter(Boolean), [profileTaskSuggestions]);
+
+    /** Profile-driven cards for the selected category. The backend writes
+     * Chinese copy only, so the English surface keeps the fixed table. */
+    const profileCategoryCards = useMemo(() => {
+        if (!isZh) return [];
+        return (profileTaskSuggestions?.suggestions || []).filter(
+            (card) => card && card.kind === "project" && !!card.prompt && card.category === referenceTaskCategory,
+        );
+    }, [profileTaskSuggestions, referenceTaskCategory, isZh]);
+
+    useEffect(() => {
+        if (!visibleReferenceCategories.length) return;
+        if (!visibleReferenceCategories.includes(referenceTaskCategory)) {
+            setReferenceTaskCategory(visibleReferenceCategories[0]);
+        }
+    }, [visibleReferenceCategories, referenceTaskCategory]);
 
     useEffect(() => {
         if (!active) setParamDialog(null);
@@ -1849,7 +1827,7 @@ export function AssistantWelcomeView({
             {/* Reference category rail and secondary task starters. */}
             <div data-testid="welcome-reference-suggestions" style={{ width: "100%", maxWidth: CONTENT_MAX_WIDTH, display: "flex", flexDirection: "column", gap: 10 }}>
                 <div className="awv-cat-tabs" role="tablist" aria-label={st(lang, "Task categories", "任务分类")}>
-                    {REFERENCE_TASK_CATEGORIES.map((category) => {
+                    {visibleReferenceCategoryList.map((category) => {
                         const selected = referenceTaskCategory === category.id;
                         return (
                             <button
@@ -1878,7 +1856,22 @@ export function AssistantWelcomeView({
                     })}
                 </div>
                 <div className="mc-reference-suggestion-grid" role="tabpanel" aria-label={st(lang, "Suggested tasks", "推荐任务")}>
-                    {(REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory] || REFERENCE_TASK_SUGGESTIONS.business).map((suggestion) => (
+                    {profileCategoryCards.map((card) => (
+                        <button
+                            key={card.id || card.prompt}
+                            type="button"
+                            data-testid={`welcome-profile-suggestion-${card.id || ""}`}
+                            onClick={() => onPromptSelect(card.prompt || "", { title: card.title || "", tabId: `profile-${card.category || referenceTaskCategory}` })}
+                            className="mc-reference-suggestion-card"
+                        >
+                            <span className="mc-reference-suggestion-card__icon"><WelcomePromptIcon name="target" color={t.btnColor || "#2f80ed"} /></span>
+                            <span className="mc-reference-suggestion-card__copy"><strong>{card.title}</strong><small>{card.detail}</small></span>
+                            <span className="mc-reference-suggestion-card__arrow" aria-hidden="true">›</span>
+                        </button>
+                    ))}
+                    {(REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory] || REFERENCE_TASK_SUGGESTIONS.business)
+                        .filter((suggestion) => !welcomeSuggestionBlocked(suggestion, referenceBlockedKeywords))
+                        .map((suggestion) => (
                         <button
                             key={suggestion.id}
                             type="button"
