@@ -750,6 +750,9 @@ func NewRouter(
 	// The knowledge cloud relay forwards the desktop's knowledge updates to
 	// the MaClawSrv library its bots read. Same viewer/machine auth family.
 	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/package", PostKnowledgeCloudImportPackage(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/text", PostKnowledgeCloudImportText(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/file", PostKnowledgeCloudImportFile(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/image", PostKnowledgeCloudImportImage(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/knowledge/cloud/sources", GetKnowledgeCloudSources(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/knowledge/cloud/sources/{sourceId}", DeleteKnowledgeCloudSource(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/knowledge/cloud/import/jobs/{jobId}", GetKnowledgeCloudImportJob(botSvc, identity))

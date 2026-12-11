@@ -810,7 +810,7 @@ export const mnTailPackF: Record<string, string> = {
     "Offline mode": "Офлайн горим",
     "Free trial": "Үнэгүй туршилт",
     "Register Hub to unlock all features including web search, WeChat binding, remote control, and Hub services.": "Вэб хайлт, WeChat холболт, алсын удирдлага болон Hub үйлчилгээг нээхийн тулд Hub-д бүртгүүлнэ үү.",
-    "Skip Hub registration and WeChat binding. Onboarding finishes after LLM setup is tested and saved.": "Hub бүртгэл болон WeChat холболтыг алгасна. LLM тохиргоог шалгаж хадгалсны дараа анхны тохиргоо дуусна.",
+    "Skip Hub registration. Onboarding finishes after LLM setup is tested and saved.": "Hub бүртгэлийг алгасна. LLM тохиргоог шалгаж хадгалсны дараа анхны тохиргоо дуусна.",
     "Your invitation registration link is confirmed. Complete verification to receive invitation Credits.": "Урилгын бүртгэлийн холбоос баталгаажлаа. Урилгын кредит авахын тулд баталгаажуулалтыг дуусгана уу.",
     "This invitation handoff has expired. Return to the invitation page and open MaClaw again.": "Энэ урилгын дамжуулалтын хугацаа дууссан. Урилгын хуудас руу буцаад MaClaw-г дахин нээнэ үү.",
     "Unable to load the Hub registration method. Try again shortly.": "Hub бүртгэлийн аргыг ачаалж чадсангүй. Түр хүлээгээд дахин оролдоно уу.",

@@ -106,12 +106,30 @@ func (c *coreAgentCallbacks) parentContext() context.Context {
 // --- Knowledge tool execution ---
 
 func (c *coreAgentCallbacks) executeKnowledgeSearch(args map[string]interface{}) string {
+	text, _, _ := c.knowledgeSearch(args, false)
+	return text
+}
+
+// knowledgeSearch runs one knowledge search and returns the model-facing text,
+// the number of hits behind it, and whether the read failed.
+//
+// The count and the failure flag matter to the host ladder: an empty library
+// is not evidence, so a turn that finds nothing must not hand the model a body
+// — but a read that FAILED is not an empty library, and the model has to see
+// that difference or a broken store looks like a library with nothing in it.
+// The tool path ignores both and shows the line it always showed.
+//
+// quiet keeps the empty-result line out of the log. The tool path wants it —
+// the model asked and got nothing, and the operator needs to know why. The
+// host ladder reads on every bot turn, where an empty library is the normal
+// case and the line would be noise.
+func (c *coreAgentCallbacks) knowledgeSearch(args map[string]interface{}, quiet bool) (string, int, bool) {
 	help := c.onlineHelpEmployee()
 	var opts knowledge.SearchOptions
 	if help {
 		bound, err := c.onlineHelpKnowledgeSearchOptions(args)
 		if err != nil {
-			return "Error: " + err.Error()
+			return "Error: " + err.Error(), 0, true
 		}
 		opts = bound
 	} else {
@@ -139,20 +157,22 @@ func (c *coreAgentCallbacks) executeKnowledgeSearch(args map[string]interface{})
 	}
 
 	if c.knowledgeStore == nil && strings.TrimSpace(c.dataDir) == "" {
-		return "Error: knowledge base is not configured"
+		return "Error: knowledge base is not configured", 0, true
 	}
 	if personalErr != nil && len(results) == 0 {
-		return fmt.Sprintf("Error: knowledge search failed: %v", personalErr)
+		return fmt.Sprintf("Error: knowledge search failed: %v", personalErr), 0, true
 	}
 	if len(results) == 0 {
 		// Empty is the confusing case: the store initialized fine, so a zero
 		// result usually means THIS owner's library is empty (2026-12-03
 		// online-help turn) or the query missed. One line pins which, without
 		// logging the query text.
-		log.Printf("[knowledge_search] empty result tenant=%s user=%s query_len=%d help=%v", c.principal.TenantID, c.principal.UserID, len([]rune(opts.Query)), help)
-		return knowledge.EmptySearchResultMessage
+		if !quiet {
+			log.Printf("[knowledge_search] empty result tenant=%s user=%s query_len=%d help=%v", c.principal.TenantID, c.principal.UserID, len([]rune(opts.Query)), help)
+		}
+		return knowledge.EmptySearchResultMessage, 0, false
 	}
-	return c.formatSearchResults(results, false)
+	return c.formatSearchResults(results, false), len(results), false
 }
 
 // executeKnowledgeImageSearch is the explicit image-evidence route. Unlike

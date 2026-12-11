@@ -2826,6 +2826,18 @@ export function SetBotUploadLimit(arg1:number):Promise<number>;
 
 export function GetBotSearchEngines():Promise<main.BotSearchEnginesView>;
 
+export function ListMBotKnowledge():Promise<{sources:Array<{id:string,title:string,kind:string,status:string,updated_at:string}>,truncated:boolean,total:number}>;
+
+export function DeleteMBotKnowledgeSource(arg1:string):Promise<void>;
+
+export function ImportMBotKnowledgeText(arg1:string,arg2:string,arg3:Array<string>):Promise<{imported:number,skipped:number,failed:number,notes?:Array<string>}>;
+
+export function ImportMBotKnowledgeDocuments(arg1:Array<string>):Promise<{imported:number,skipped:number,failed:number,notes?:Array<string>}>;
+
+export function ImportMBotKnowledgeDirectory(arg1:string):Promise<{imported:number,skipped:number,failed:number,notes?:Array<string>}>;
+
+export function SelectMBotKnowledgeImages():Promise<Array<string>>;
+
 export function SetBotSearchEngines(arg1:main.SaveBotSearchEnginesRequest):Promise<main.BotSearchEnginesView>;
 
 export function TestBotSearchEngine(arg1:main.BotSearchEngineTestRequest):Promise<main.BotSearchEngineTestResult>;

@@ -814,6 +814,12 @@ func (desktopRuntimeModule) ContributePrompt(ctx context.Context, request agentr
 		if desktopRoomWake(request) && desktopTurnHasNoDesktop(request) {
 			return desktopRoomReplyLead + desktopRoomPromptCloser(request), nil
 		}
+		// A bot without a cloud desktop still has a character, and the
+		// owner wrote it in the app. An IM line to that bot must not be
+		// answered by a stranger while the web front-end knows its soul.
+		if desktopHubBotTurn(request) && desktopTurnCarriesStyle(request) {
+			return desktopStylePrompt(request, promptparts.Voice, promptparts.Facts, promptparts.Honesty, promptparts.Progress, promptparts.Quiet), nil
+		}
 		return "", nil
 	}
 	if desktopTurnPhase(request) == "plan" {
@@ -5810,6 +5816,15 @@ func trimDesktopTabs(addr, attachedID string, targets []browser.TargetInfo) []br
 func desktopStylePrompt(request agentruntime.TurnRequest, ids ...promptparts.ID) string {
 	st := promptparts.StyleFromMeta(desktopMessageMeta(request))
 	return st.Character() + promptparts.Render(st.Overrides(), ids...)
+}
+
+// desktopTurnCarriesStyle reports whether this turn brings a personality.
+//
+// A turn with no soul and no memory has nothing to say about who the bot is,
+// so the default character is not forced onto it.
+func desktopTurnCarriesStyle(request agentruntime.TurnRequest) bool {
+	meta := desktopMessageMeta(request)
+	return meta[promptparts.MetaSoul] != "" || meta[promptparts.MetaMemory] != "" || meta[promptparts.MetaParts] != ""
 }
 
 // desktopWakeLabelAfter is how long a wake may take before the row says so.

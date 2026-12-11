@@ -540,6 +540,10 @@
   不要红背景，只要红标题): no red row wash, no red border; the failure signal
   is the red `.mc-execution-step-title` (plus the red icon mark and status
   pill); dark needs its own `!important` title rule to out-rank the dark
+  title lock. CSS status spellings follow the TS predicates
+  (codingStepIsFailed = failed|verify_failed|error; cancelled appears as both
+  `cancelled`/`canceled` in the wild) — a raw `error`/`canceled` row must get
+  the same red title/pill/icon as `failed`, never the muted default
   title lock. The old `.mc-execution-step > span:last-child` muted
   `!important` color lock in `110-mc-app-shell.css` was removed for exactly
   that, do not reinstate it. Gate CTAs carry colors as
@@ -576,12 +580,20 @@
   quiet palette. That block is now deleted (the scoped
   `.mc-task-execution` copies further down remain); the popover card is
   owned solely by the `#App [data-testid=coding-control-popover]
-  .mc-execution-*` block in 110-mc-app-shell.css + dark rules. Lesson
+  .mc-execution-*` block in 110-mc-app-shell.css + dark rules — as of
+  2026-12-11 that includes the card's radius/padding/background, consolidated
+  out of the old `.mc-execution-timeline` reference block earlier in the same
+  file (that block hid the card's live chrome in a lower cascade layer, the
+  same rule-fighting shape that let the skin override it; the deleted block's
+  row rules were all dominated by 110's popover grid + 120's washes). Lesson
   encoded in the harness: the preview renders the REAL testids since
   2026-12-11 (it used `preview-step-*` before, which is exactly why the
   collision shipped invisible) — keep it that way; never add unscoped
   `[data-testid^=…]` rules, prefix selectors catch every testid sharing the
-  prefix.
+  prefix. (Audit 2026-12-11: the remaining unscoped prefix selectors
+  — `[data-testid^='group-msg-content-']` / `'ve-msg-content-']` in
+  90-im-channels-markdown.css — are namespaced enough; the welcome-* and
+  sidebar task-* ones are container-scoped. No other live collisions.)
 - Plan-gate auto-approve (2026-12-01): the GUI workbench gate starts a
   60s countdown (`CODING_PLAN_GATE_AUTO_APPROVE_SECS`, AIAssistantPanel) when
   `codingPlanGateOpen` flips true, shown as 「待开始实施 · Ns 后自动开始」 on
@@ -8116,6 +8128,71 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   没有原因时保持旧行为）、`MaClawSrv/desktop_reason_test.go`
   （`TestDesktopStopCauseForRun` / `TestDesktopClearReasonCodeIf`）。
 
+## Bot 记忆按 bot 分域（corelib/agentservice + MaClawSrv + hub botmgmt，2026-12-11）
+
+- **bot 轮次的长期记忆 owner 是 `tenant:user:bot:<botID>`，普通助手对话仍是账号级 `tenant:user`**：
+  `botMemoryOwnerID`（`corelib/agentservice/core_agent_executor.go:1303`）用
+  `memory.FormatBotMemoryOwner` 生成 bot 域，和 GUI 侧的 `guiapp/bot_memory.go` 同一命名空间。
+  同一个 bot 的网页、移动端、IM 落到同一条记忆，账号里别的 bot 看不见。
+- **不要全局替换 `memoryOwnerIDForPrincipal`**：mailbox / SSH / database / goal 那二十来处调用点
+  语义不同（那是账号或目标物的记忆，不是某个 bot 的人格记忆），换掉会连带改坏别的语义。
+  bot 轮次只走 `coreAgentCallbacks.memoryOwner()`（`core_agent_executor.go:2064`）这一处推导：
+  `promptMemorySnapshot`、`desktopMemoryCall`、`memory` 工具的 `OwnerID`，以及
+  `corelib/agentservice/desktop_idle_summary.go` 的摘录刷新。
+- **记忆 API 认 `bot_id`**：`UserMemoryListInput.BotID` / `UserMemorySaveInput.BotID`（json `bot_id`），
+  `DeleteUserMemory` 多一个 botID 参数，owner 统一由
+  `corelib/agentservice/service_user_memory.go:69` 的 `userMemoryOwnerID` 推导。
+  `MaClawSrv/http_memory.go` 的 GET/DELETE 读 `?bot_id=`，POST/PUT 读 body `bot_id`。
+- **偏好（preference）必须按 bot 分域**：`SaveBotPreference` 本来就是 per-bot 的，落到账号域才是串味的
+  根因（`hub/internal/botmgmt/desktop_admit.go:1656` 带上 `bot_id`）；撤回时按 `?bot_id=` 列举与删除
+  （`desktop_admit.go:1705`），否则一个 bot 撤回了偏好，另一个 bot 的偏好也跟着没了。
+- **人格随实例元数据下发**：Hub 和 MaClawSrv 之间没有反向通道，IM 那句是实例在回答、不是 Hub 在回答，
+  人格不到实例上，IM 里的 bot 就是一个陌生人（网页前台知道它是谁，IM 不知道）。
+  `hub_bot_style_soul` / `hub_bot_style_memory` / `hub_bot_style_parts` 三个实例元数据键
+  （`hub/internal/botmgmt/bot_style_instance.go`）：`SetBotStyleForUser` / `RollbackBotStyleForUser`
+  在闭包内加锁保存、**释放锁之后**再推实例；推送自带 8s 超时，失败只记日志（人格本身已落盘，
+  下次同步会写同样的内容）。
+- **IM 补 bot 身份**：`MaClawSrv/im_bot_team.go` 的 `srvIMBotStyle`（:48）从实例元数据读人格并映射成
+  派发键（`style_soul` / `style_memory` / `style_parts`）；IM metadata 增加 `bot_id`（与 `im_bot_id`
+  并存），`botlog.FromMeta` 才能取到 bot，记忆才会落到 bot 域。
+  `MaClawSrv/desktop_runtime.go` 的 `desktopTurnCarriesStyle`（:5825）让「不用容器」的 hub bot 轮次
+  也带人格提示——此前只有容器轮次带 `desktopStylePrompt`。
+- **第三方 IM 网关（ESP32 等硬件设备）保持账号级作用域**：它走的是设备助手实例，不是 bot 团队成员，
+  按 bot 分域会让它看不见自己的记忆。
+- **测试**：`corelib/agentservice/desktop_memory_scope_test.go`、
+  `MaClawSrv/im_bot_team_identity_test.go`、`hub/internal/botmgmt/bot_style_instance_test.go`。
+
+## Bot 回合默认读自己的知识库（corelib/agentservice，2026-12-11）
+
+- **走宿主阶梯，不走系统提示**：`agent.ContentRetrievalHostRunner`
+  （`corelib/agent/loop.go:1026-1060`，调用点 `loop.go:2289`，每次模型请求前跑一次，
+  `contentRetrievalHostStepCap = 3`）本来就是给「宿主替模型先读一点东西」用的。
+  桌面 GUI 早就有这条阶梯（`guiapp/content_retrieval_order.go:437`，memory → knowledge → web），
+  **srv 侧没有**——所以云端 bot 只有 `knowledge_search` 工具，读不读库全看模型自己想起来没有。
+- **不能把正文注入系统提示**：仓库明令禁止（`corelib/agent/prompt_blocks.go:204-206` 的
+  `KnowledgeAutoRecallHeader` / `EnterpriseKnowledgeAutoRecallHeader` 是禁止标记，
+  `corelib/app_config.go:540-543`；`corelib/agentservice/core_agent_executor_test.go:1719`
+  断言 core prompt 不得出现 auto-recall 正文）。bot 的系统提示整段被 pin
+  （`pinDesktopSystemPrompt`），注进去的正文下一轮就过期，还会打掉 prompt 缓存。
+- **实现**：`corelib/agentservice/content_retrieval_host.go` 的 `RunContentRetrievalStep`（:22）
+  用用户原话作 query 调 `knowledgeSearch(args, true)`
+  （`corelib/agentservice/knowledge_integration.go:126`），命中时返回
+  `("knowledge_search", argsJSON, 正文, true)`——正文以**普通 tool 消息**进对话，模型看得到，
+  也能自己再往深处搜。闩锁 `contentRetrievalHostKnowledgeRan`
+  （`core_agent_executor.go:505`）保证一回合只读一次：这一轮读过没有，下一轮还是那批内容。
+- **只有 bot 回合自动读**：`contentRetrievalOwned`（:61）要求 botID 非空 + **知识库确实存在**
+  （store 非空，或者 dataDir 下的企业库在——只看 store 会让「只有企业库」的部署读不到自己那份）
+  + 没读过 + 不是显式的保存请求（`intent.ExplicitCapabilityRequestTrigger`——保存是写，不是问，
+  先读一遍会答错请求）。普通助手对话保持旧行为：由模型自己决定要不要调 `knowledge_search`。
+- **空库不注入，但失败要说**：没命中就什么都不给模型（空库不是证据），并且宿主这条路静音「空结果」日志
+  （`knowledgeSearch` 的 quiet 参数），否则每一轮都会刷一行空结果。**检索失败不是空库**：失败要把
+  原因给模型（`knowledgeSearch` 第三个返回值 failed），否则库坏了 bot 照样若无其事地答，
+  运维只看得到「答得不对」而看不到「读库失败」。
+- **知识库仍然是账号级**：srv 的 store 是 `knowledgeMgr.AgentStore()`，owner 作用域，账号里每个 bot
+  都检索它（不新增 per-bot 私有库，和 `guiapp/mbot_knowledge.go` 的注释一致）。
+- **测试**：`corelib/agentservice/content_retrieval_host_test.go`（命中进模型、空库不进、
+  助手轮次不进、保存请求不进、读库失败要告诉模型、只有企业库时也读、端到端断言请求体里有正文
+  且系统提示里没有）。
 ## Hub 侧与客户端渲染层：人读的那一句只有一个 (2026-12-11)
 
 - **Hub 下发的正文是宿主的句子，不是模型的 prose**（`hub/internal/botmgmt`）：

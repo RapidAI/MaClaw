@@ -109,12 +109,17 @@ type App struct {
 	// knowledgeCloudSync pushes local knowledge updates into the account's
 	// MaClawSrv library. One goroutine, woken by write triggers; the mutex
 	// guards the pace fields, never network I/O.
-	knowledgeCloudSyncMu           sync.Mutex
-	knowledgeCloudSyncStarted      bool
-	knowledgeCloudSyncWake         chan struct{}
-	knowledgeCloudSyncRunning      atomic.Bool
+	knowledgeCloudSyncMu            sync.Mutex
+	knowledgeCloudSyncStarted       bool
+	knowledgeCloudSyncWake          chan struct{}
+	knowledgeCloudSyncRunning       atomic.Bool
 	knowledgeCloudSyncNextAllowedAt time.Time
-	knowledgeCloudSyncFailures     int
+	knowledgeCloudSyncFailures      int
+	// knowledgeCloudBookMu serializes read-modify-write of the push book
+	// file. The pace lock above stays off the network; this one only covers
+	// the file, so a withdrawal saved while a cycle is uploading is merged
+	// into the book that cycle writes back.
+	knowledgeCloudBookMu sync.Mutex
 	// llmProfileHealth holds only non-sensitive, effective-profile probe
 	// results. It is deliberately separate from AppConfig: connection health is
 	// ephemeral and must never be persisted alongside credentials.
@@ -122,10 +127,10 @@ type App struct {
 	llmProfileHealth   map[string]maclawLLMProfileHealthRecord
 	// botLLMCacheMu guards botLLMChoice only. It is never held across Hub I/O,
 	// so a role lookup is not stuck behind a settings sync.
-	botLLMCacheMu sync.RWMutex
+	botLLMCacheMu  sync.RWMutex
 	desktopEnvOnce sync.Once
 	desktopEnvSvc  *desktopEnvService
-	botLLMChoice  map[string]DesktopBotLLM
+	botLLMChoice   map[string]DesktopBotLLM
 	// botLLMSyncMu keeps two migrations from uploading the same pins.
 	botLLMSyncMu sync.Mutex
 	// llmProfileHealthProbeMu serializes periodic and user-triggered profile
@@ -3886,6 +3891,7 @@ func (a *App) SetBootIntroSoundEnabled(enabled bool) error {
 	_, err := a.PatchConfigFields(map[string]interface{}{"boot_intro_sound_enabled": enabled})
 	return err
 }
+
 // prepareProcessExit runs before the quit deadline.
 func (a *App) prepareProcessExit() {
 	// Before the flush budget. Tray, --quit, and restart never call the pet

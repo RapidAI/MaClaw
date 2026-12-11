@@ -20,7 +20,6 @@ describe('onboardingFlow', () => {
         expect(flow.isTigerclaw).toBe(true);
         expect(flow.steps).toEqual(['register']);
         expect(flow.totalSteps).toBe(1);
-        expect(flow.llmStep).toBeNull();
         expect(getOnboardingStepLabels(flow, 'en')).toEqual(['Account']);
         expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true]);
         expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(true);
@@ -30,7 +29,6 @@ describe('onboardingFlow', () => {
         const flow = getOnboardingFlow({ brandId: 'qianxin', freeTrial: false });
 
         expect(flow.steps).toEqual(['register', 'llm']);
-        expect(flow.llmStep).toBe(2);
         expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(false);
         expect(isOnboardingComplete(flow, { regDone: true, llmDone: true })).toBe(true);
     });
@@ -41,7 +39,6 @@ describe('onboardingFlow', () => {
         expect(flow.isTigerclaw).toBe(false);
         expect(flow.steps).toEqual(['register']);
         expect(flow.totalSteps).toBe(1);
-        expect(flow.llmStep).toBeNull();
         expect(getOnboardingStepLabels(flow, 'zh-Hans')).toEqual(['\u8d26\u53f7\u6ce8\u518c']);
         expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true]);
         expect(isOnboardingComplete(flow, { regDone: true, llmDone: false })).toBe(true);
@@ -52,7 +49,6 @@ describe('onboardingFlow', () => {
 
         expect(flow.steps).toEqual(['register', 'llm']);
         expect(flow.totalSteps).toBe(2);
-        expect(flow.llmStep).toBe(2);
         expect(getOnboardingStepLabels(flow, 'zh-Hant')).toEqual(['\u5e33\u865f\u8a3b\u518a', '\u914d\u7f6e LLM']);
         expect(isCurrentOnboardingStep(flow, 2, 'llm')).toBe(true);
         expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true, false]);
@@ -64,7 +60,6 @@ describe('onboardingFlow', () => {
 
         expect(flow.steps).toEqual(['mode', 'llm']);
         expect(flow.totalSteps).toBe(2);
-        expect(flow.llmStep).toBe(2);
         expect(getOnboardingStepLabels(flow, 'en')).toEqual(['Mode', 'LLM']);
         expect(getOnboardingStepDone(flow, { regDone: true, llmDone: false })).toEqual([false, true, false]);
         expect(isOnboardingComplete(flow, { regDone: true, llmDone: true })).toBe(true);

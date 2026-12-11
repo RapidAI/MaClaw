@@ -145,38 +145,47 @@ func (s *Service) SetBotStyleForUser(ctx context.Context, tenantID, userID, botI
 			return BotStyleView{}, err
 		}
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load(ctx, tenantID)
+	view, err := func() (BotStyleView, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rec, err := s.load(ctx, tenantID)
+		if err != nil {
+			return BotStyleView{}, err
+		}
+		if !s.ownedBot(&rec, userID, botID) {
+			return BotStyleView{}, ErrNotFound
+		}
+		r := rec.Styles[botID]
+		if r == nil {
+			r = &botStyleRecord{}
+		}
+		next := r.Current
+		if in.Soul != nil {
+			next.Soul = promptparts.Clip(*in.Soul, promptparts.SoulMaxRunes)
+		}
+		if in.Memory != nil {
+			next.Memory = promptparts.Clip(*in.Memory, promptparts.MemoryMaxRunes)
+		}
+		if in.Parts != nil {
+			next.Parts = parts
+		}
+		s.pushStyle(r, next, userID)
+		if rec.Styles == nil {
+			rec.Styles = map[string]*botStyleRecord{}
+		}
+		rec.Styles[botID] = r
+		if err := s.save(ctx, tenantID, rec); err != nil {
+			return BotStyleView{}, err
+		}
+		return botStyleView(botID, r), nil
+	}()
 	if err != nil {
 		return BotStyleView{}, err
 	}
-	if !s.ownedBot(&rec, userID, botID) {
-		return BotStyleView{}, ErrNotFound
-	}
-	r := rec.Styles[botID]
-	if r == nil {
-		r = &botStyleRecord{}
-	}
-	next := r.Current
-	if in.Soul != nil {
-		next.Soul = promptparts.Clip(*in.Soul, promptparts.SoulMaxRunes)
-	}
-	if in.Memory != nil {
-		next.Memory = promptparts.Clip(*in.Memory, promptparts.MemoryMaxRunes)
-	}
-	if in.Parts != nil {
-		next.Parts = parts
-	}
-	s.pushStyle(r, next, userID)
-	if rec.Styles == nil {
-		rec.Styles = map[string]*botStyleRecord{}
-	}
-	rec.Styles[botID] = r
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		return BotStyleView{}, err
-	}
-	return botStyleView(botID, r), nil
+	// The instance answers the IM channel by itself, so a personality that
+	// stays in Hub is a personality the IM channel never hears.
+	s.pushBotStyleToInstanceNow(tenantID, userID, botID)
+	return view, nil
 }
 
 // RollbackBotStyleForUser makes an earlier version current again, as a new
@@ -185,33 +194,41 @@ func (s *Service) RollbackBotStyleForUser(ctx context.Context, tenantID, userID,
 	if s == nil {
 		return BotStyleView{}, ErrSettingsUnavailable
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	rec, err := s.load(ctx, tenantID)
+	view, err := func() (BotStyleView, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		rec, err := s.load(ctx, tenantID)
+		if err != nil {
+			return BotStyleView{}, err
+		}
+		if !s.ownedBot(&rec, userID, botID) {
+			return BotStyleView{}, ErrNotFound
+		}
+		r := rec.Styles[botID]
+		if r == nil {
+			return BotStyleView{}, ErrNotFound
+		}
+		var found *BotStyleVersion
+		for i := range r.History {
+			if r.History[i].Version == version {
+				found = &r.History[i]
+			}
+		}
+		if found == nil {
+			return BotStyleView{}, fmt.Errorf("%w: no style version %d", ErrInvalidInput, version)
+		}
+		s.pushStyle(r, *found, userID)
+		if err := s.save(ctx, tenantID, rec); err != nil {
+			return BotStyleView{}, err
+		}
+		return botStyleView(botID, r), nil
+	}()
 	if err != nil {
 		return BotStyleView{}, err
 	}
-	if !s.ownedBot(&rec, userID, botID) {
-		return BotStyleView{}, ErrNotFound
-	}
-	r := rec.Styles[botID]
-	if r == nil {
-		return BotStyleView{}, ErrNotFound
-	}
-	var found *BotStyleVersion
-	for i := range r.History {
-		if r.History[i].Version == version {
-			found = &r.History[i]
-		}
-	}
-	if found == nil {
-		return BotStyleView{}, fmt.Errorf("%w: no style version %d", ErrInvalidInput, version)
-	}
-	s.pushStyle(r, *found, userID)
-	if err := s.save(ctx, tenantID, rec); err != nil {
-		return BotStyleView{}, err
-	}
-	return botStyleView(botID, r), nil
+	// The rollback is a new personality, so it travels the same way.
+	s.pushBotStyleToInstanceNow(tenantID, userID, botID)
+	return view, nil
 }
 
 func (s *Service) pushStyle(r *botStyleRecord, next BotStyleVersion, userID string) {

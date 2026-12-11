@@ -61,13 +61,10 @@ type OnboardingSubmitSSOInputMsg struct {
 }
 type OnboardingCancelSSOMsg struct{ FlowID string }
 type OnboardingSSOTickMsg struct{ FlowID string }
-type OnboardingStartWeixinMsg struct{}
 type OnboardingActivateRemoteMsg struct {
 	Email        string
 	HubCenterURL string
 }
-type OnboardingPollWeixinMsg struct{ Token string }
-type OnboardingWeixinTickMsg struct{ Token string }
 type OnboardingFinishMsg struct{}
 type OnboardingLanguageChangedMsg struct{ Language string }
 
@@ -102,22 +99,6 @@ type OnboardingSSOResultMsg struct {
 	FromManual    bool
 }
 
-type OnboardingWeixinQRMsg struct {
-	Success bool
-	Message string
-	QR      string
-	Token   string
-}
-
-type OnboardingWeixinPollResultMsg struct {
-	Token     string
-	Status    string
-	Message   string
-	Success   bool
-	Completed bool
-	AccountID string
-}
-
 type OnboardingModel struct {
 	lang             string
 	width            int
@@ -144,14 +125,6 @@ type OnboardingModel struct {
 	codeSent         bool // verification code has been sent
 	codeCountdown    int
 	codeLength       int
-	weixinDone       bool
-	weixinBusy       bool
-	weixinStatus     string
-	weixinQR         string
-	weixinToken      string
-	weixinElapsed    int
-	weixinRefreshes  int
-	accountID        string
 	done             bool
 	message          string
 	tigerClaw        bool
@@ -167,17 +140,9 @@ type OnboardingModel struct {
 	ssoTicking       bool
 }
 
-const maxOnboardingWeixinRefreshes = 3
-
 // TigerClaw installs on the same path as MaClaw: Hub registration, then
 // MaClaw official service. Enterprise SSO is not the first-run default.
 var onboardingTigerClawDefault = false
-
-func onboardingWeixinTick(token string) tea.Cmd {
-	return tea.Tick(time.Second, func(time.Time) tea.Msg {
-		return OnboardingWeixinTickMsg{Token: token}
-	})
-}
 
 func onboardingSSOTick(flowID string) tea.Cmd {
 	return tea.Tick(time.Second, func(time.Time) tea.Msg {
@@ -239,7 +204,6 @@ func NewOnboardingModel(lang string) OnboardingModel {
 		hubCenterOptions: cloneOnboardingValues(remote.DefaultRemoteHubCenterURLs...),
 		hubCenterManual:  envHubCenterURL != "",
 		remoteStatus:     onboardingText(lang, "notActivated"),
-		weixinStatus:     onboardingText(lang, "notBound"),
 		tigerClaw:        onboardingTigerClawDefault,
 		ssoStatus:        onboardingText(lang, "ssoNotSignedIn"),
 		codeLength:       6,
@@ -278,7 +242,6 @@ func (m *OnboardingModel) SetLang(lang string) {
 	m.updateInputWidths()
 	m.remoteStatus = translateOnboardingStatus(m.remoteStatus, oldLang, m.lang, onboardingRemoteStatusKeys())
 	m.ssoStatus = translateOnboardingStatus(m.ssoStatus, oldLang, m.lang, onboardingSSOStatusKeys())
-	m.weixinStatus = translateOnboardingStatus(m.weixinStatus, oldLang, m.lang, onboardingWeixinStatusKeys())
 }
 
 func (m *OnboardingModel) LoadFromAppConfig(cfg corelib.AppConfig) {
@@ -332,13 +295,6 @@ func (m *OnboardingModel) LoadFromAppConfig(cfg corelib.AppConfig) {
 	} else {
 		m.remoteStatus = onboardingText(m.lang, "notActivated")
 	}
-	m.weixinDone = cfg.WeixinEnabled && cfg.WeixinToken != ""
-	if m.weixinDone {
-		m.weixinStatus = onboardingText(m.lang, "bound")
-		m.accountID = cfg.WeixinAccountID
-	} else {
-		m.weixinStatus = onboardingText(m.lang, "notBound")
-	}
 	m.done = cfg.OnboardingDone
 	if m.tigerClaw && !m.ssoDone && !cfg.OnboardingDone {
 		m.cursor = onboardingRowSSO
@@ -380,7 +336,7 @@ func (m OnboardingModel) RemoteDoneForTest() bool {
 func (m OnboardingModel) Init() tea.Cmd { return textinput.Blink }
 
 func (m OnboardingModel) IsEditing() bool {
-	return m.emailInput.Focused() || m.smsCodeInput.Focused() || m.hubCenterInput.Focused() || m.hubCenterSelect || m.ssoQR != "" || m.weixinQR != ""
+	return m.emailInput.Focused() || m.smsCodeInput.Focused() || m.hubCenterInput.Focused() || m.hubCenterSelect || m.ssoQR != ""
 }
 
 func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
@@ -584,7 +540,7 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 		} else if strings.TrimSpace(msg.ModelID) != "" {
 			m.ssoStatus += ": " + strings.TrimSpace(msg.ModelID)
 		}
-		m.cursor = onboardingRowWeixin
+		m.cursor = onboardingRowFinish
 		m.focusCursor()
 		return m, nil
 	case OnboardingSSOTickMsg:
@@ -594,69 +550,6 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 		m.ssoElapsed++
 		m.ssoTicking = false
 		return m, m.ensureSSOTick()
-	case OnboardingWeixinQRMsg:
-		if !m.weixinBusy {
-			return m, nil
-		}
-		m.weixinBusy = false
-		if !msg.Success {
-			m.weixinStatus = msg.Message
-			return m, nil
-		}
-		m.weixinQR = strings.TrimSpace(msg.QR)
-		m.weixinToken = strings.TrimSpace(msg.Token)
-		m.weixinElapsed = 0
-		m.weixinStatus = onboardingText(m.lang, "waitingScan")
-		return m, tea.Batch(
-			func() tea.Msg { return OnboardingPollWeixinMsg{Token: m.weixinToken} },
-			onboardingWeixinTick(m.weixinToken),
-		)
-	case OnboardingWeixinPollResultMsg:
-		if !m.weixinPollTokenMatches(strings.TrimSpace(msg.Token)) {
-			return m, nil
-		}
-		m.weixinStatus = msg.Message
-		if m.weixinStatus == "" {
-			m.weixinStatus = msg.Status
-		}
-		if msg.Completed {
-			m.weixinBusy = false
-			if msg.Success {
-				m.weixinDone = true
-				m.accountID = msg.AccountID
-				m.weixinQR = ""
-				m.weixinToken = ""
-				m.weixinElapsed = 0
-				m.weixinRefreshes = 0
-				m.weixinStatus = onboardingText(m.lang, "bound")
-			} else if strings.EqualFold(strings.TrimSpace(msg.Status), "expired") && m.weixinRefreshes < maxOnboardingWeixinRefreshes {
-				m.weixinRefreshes++
-				m.weixinQR = ""
-				m.weixinToken = ""
-				m.weixinElapsed = 0
-				m.weixinBusy = true
-				m.weixinStatus = onboardingText(m.lang, "refreshingQR")
-				return m, tea.Batch(
-					func() tea.Msg { return OnboardingStartWeixinMsg{} },
-					onboardingWeixinTick(""),
-				)
-			} else {
-				m.weixinQR = ""
-				m.weixinToken = ""
-				m.weixinElapsed = 0
-			}
-			return m, nil
-		}
-		if m.weixinToken != "" {
-			return m, func() tea.Msg { return OnboardingPollWeixinMsg{Token: m.weixinToken} }
-		}
-		return m, nil
-	case OnboardingWeixinTickMsg:
-		if !m.weixinPollTokenMatches(strings.TrimSpace(msg.Token)) || (m.weixinQR == "" && !m.weixinBusy) {
-			return m, nil
-		}
-		m.weixinElapsed++
-		return m, onboardingWeixinTick(m.weixinToken)
 	case tea.KeyMsg:
 		if m.ssoBusy && msg.String() == "esc" {
 			flowID := m.ssoFlowID
@@ -713,36 +606,7 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 			m.ssoInput, cmd = m.ssoInput.Update(msg)
 			return m, cmd
 		}
-		if m.weixinBusy && msg.String() == "esc" {
-			m.weixinBusy = false
-			m.weixinQR = ""
-			m.weixinToken = ""
-			m.weixinElapsed = 0
-			if !m.weixinDone {
-				m.weixinStatus = onboardingText(m.lang, "notBound")
-			}
-			return m, nil
-		}
-		if m.weixinQR != "" {
-			switch msg.String() {
-			case "esc":
-				m.weixinQR = ""
-				m.weixinToken = ""
-				m.weixinElapsed = 0
-				if !m.weixinDone {
-					m.weixinStatus = onboardingText(m.lang, "notBound")
-				}
-				return m, nil
-			case "enter", "r":
-				token := strings.TrimSpace(m.weixinToken)
-				if token == "" {
-					return m, nil
-				}
-				m.weixinStatus = onboardingText(m.lang, "waitingScan")
-				return m, func() tea.Msg { return OnboardingPollWeixinMsg{Token: token} }
-			}
-		}
-		if m.remoteBusy || m.ssoBusy || m.weixinBusy {
+		if m.remoteBusy || m.ssoBusy {
 			return m, nil
 		}
 		if m.hubCenterSelect {
@@ -824,16 +688,6 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 					return m, nil
 				}
 				return m.startVerifyCode()
-			case onboardingRowWeixin:
-				m.weixinBusy = true
-				m.weixinRefreshes = 0
-				m.weixinElapsed = 0
-				m.weixinStatus = onboardingText(m.lang, "requestingQR")
-				m.weixinQR = ""
-				return m, tea.Batch(
-					func() tea.Msg { return OnboardingStartWeixinMsg{} },
-					onboardingWeixinTick(""),
-				)
 			case onboardingRowFinish:
 				m.done = true
 				return m, func() tea.Msg { return OnboardingFinishMsg{} }
@@ -841,7 +695,7 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 		}
 	}
 
-	if m.cursor == onboardingRowEmail && !m.remoteBusy && !m.ssoBusy && !m.weixinBusy {
+	if m.cursor == onboardingRowEmail && !m.remoteBusy && !m.ssoBusy {
 		before := m.emailInput.Value()
 		var cmd tea.Cmd
 		m.emailInput, cmd = m.emailInput.Update(msg)
@@ -857,12 +711,12 @@ func (m OnboardingModel) Update(msg tea.Msg) (OnboardingModel, tea.Cmd) {
 		}
 		return m, cmd
 	}
-	if m.cursor == onboardingRowSMSCode && !m.remoteBusy && !m.ssoBusy && !m.weixinBusy {
+	if m.cursor == onboardingRowSMSCode && !m.remoteBusy && !m.ssoBusy {
 		var cmd tea.Cmd
 		m.smsCodeInput, cmd = m.smsCodeInput.Update(msg)
 		return m, cmd
 	}
-	if m.cursor == onboardingRowHubCenter && m.hubCenterManual && !m.remoteBusy && !m.ssoBusy && !m.weixinBusy {
+	if m.cursor == onboardingRowHubCenter && m.hubCenterManual && !m.remoteBusy && !m.ssoBusy {
 		before := m.hubCenterInput.Value()
 		var cmd tea.Cmd
 		m.hubCenterInput, cmd = m.hubCenterInput.Update(msg)
@@ -886,14 +740,6 @@ func (m OnboardingModel) AcceptsSSOFlow(flowID string) bool {
 	return m.ssoPollFlowMatches(flowID)
 }
 
-func (m OnboardingModel) weixinPollTokenMatches(token string) bool {
-	token = strings.TrimSpace(token)
-	if m.weixinToken != "" {
-		return token == m.weixinToken
-	}
-	return token == ""
-}
-
 func (m *OnboardingModel) clearRemoteFailureAfterEdit() {
 	if !m.remoteFailed {
 		return
@@ -909,9 +755,6 @@ func (m *OnboardingModel) clearRemoteFailureAfterEdit() {
 func (m OnboardingModel) View() string {
 	if m.ssoQR != "" {
 		return m.viewSSOQR()
-	}
-	if m.weixinQR != "" {
-		return m.viewWeixinQR()
 	}
 	if m.hubCenterSelect {
 		// HubCenter picker is available from Enter/Space on the hub row and must
@@ -943,7 +786,6 @@ func (m OnboardingModel) View() string {
 		}
 		b.WriteString(m.renderRow(onboardingRowActivate, onboardingText(m.lang, "remote"), m.remoteStatus, onboardingText(m.lang, "remoteHint")))
 	}
-	b.WriteString(m.renderRow(onboardingRowWeixin, onboardingText(m.lang, "weixin"), m.weixinStatusText(), onboardingText(m.lang, "weixinHint")))
 	b.WriteString(m.renderRow(onboardingRowFinish, onboardingText(m.lang, "finish"), m.finishValue(), m.finishHint()))
 
 	b.WriteString("\n  " + onboardingDim.Render(fitOnboarding(onboardingText(m.lang, "footer"), max(10, m.width-2))))
@@ -988,7 +830,6 @@ func (m OnboardingModel) compactRows() []string {
 		return []string{
 			m.renderRow(onboardingRowLanguage, onboardingText(m.lang, "language"), onboardingLanguageDisplay(m.lang), ""),
 			m.renderRow(onboardingRowSSO, onboardingText(m.lang, "sso"), m.ssoStatusText(), ""),
-			m.renderRow(onboardingRowWeixin, onboardingText(m.lang, "weixin"), m.weixinStatusText(), ""),
 			m.renderRow(onboardingRowFinish, onboardingText(m.lang, "finish"), m.finishValue(), ""),
 		}
 	}
@@ -1001,7 +842,6 @@ func (m OnboardingModel) compactRows() []string {
 	}
 	rows = append(rows,
 		m.renderRow(onboardingRowActivate, onboardingText(m.lang, "remote"), m.remoteStatus, ""),
-		m.renderRow(onboardingRowWeixin, onboardingText(m.lang, "weixin"), m.weixinStatusText(), ""),
 		m.renderRow(onboardingRowFinish, onboardingText(m.lang, "finish"), m.finishValue(), ""),
 	)
 	return rows
@@ -1044,27 +884,6 @@ func (m OnboardingModel) viewSSOQR() string {
 	return fitRenderedLines(b.String(), m.width)
 }
 
-func (m OnboardingModel) viewWeixinQR() string {
-	var b strings.Builder
-	b.WriteString(onboardingTitle.Render("  "+onboardingText(m.lang, "scan")) + "\n")
-	b.WriteString("  " + onboardingDim.Render(fitOnboarding(onboardingText(m.lang, "scanSubtitle"), max(10, m.width-2))) + "\n")
-	status := m.weixinStatusText()
-	b.WriteString("  " + onboardingDim.Render(fitOnboarding(onboardingText(m.lang, "weixin")+": "+status, max(10, m.width-2))) + "\n\n")
-	qrRows := 0
-	if m.height > 0 {
-		qrRows = max(1, m.height-10)
-	}
-	qrView, qrRendered := renderOnboardingQRWithLimitStatus(m.weixinQR, m.width, qrRows, m.lang)
-	b.WriteString(qrView)
-	if !qrRendered {
-		payloadPrefix := onboardingText(m.lang, "payloadPrefix")
-		payloadWidth := onboardingContentWidth(m.width, lipgloss.Width("  "+payloadPrefix))
-		b.WriteString("  " + onboardingDim.Render(payloadPrefix+fitOnboarding(m.weixinQR, payloadWidth)) + "\n")
-	}
-	b.WriteString("  " + onboardingDim.Render(fitOnboarding(onboardingText(m.lang, "scanFooter"), onboardingContentWidth(m.width, 2))))
-	return fitRenderedLines(b.String(), m.width)
-}
-
 func (m OnboardingModel) ssoStatusText() string {
 	status := strings.TrimSpace(m.ssoStatus)
 	if status == "" {
@@ -1072,17 +891,6 @@ func (m OnboardingModel) ssoStatusText() string {
 	}
 	if m.ssoElapsed > 0 {
 		status = fmt.Sprintf("%s (%ds)", status, m.ssoElapsed)
-	}
-	return status
-}
-
-func (m OnboardingModel) weixinStatusText() string {
-	status := strings.TrimSpace(m.weixinStatus)
-	if status == "" {
-		status = onboardingText(m.lang, "notBound")
-	}
-	if m.weixinElapsed > 0 {
-		status = fmt.Sprintf("%s (%ds)", status, m.weixinElapsed)
 	}
 	return status
 }
@@ -1096,10 +904,6 @@ func onboardingRemoteStatusKeys() []string {
 
 func onboardingSSOStatusKeys() []string {
 	return []string{"ssoNotSignedIn", "ssoSignedIn", "ssoRequestingQR", "ssoWaitingScan", "ssoValidating", "ssoPasteRequired"}
-}
-
-func onboardingWeixinStatusKeys() []string {
-	return []string{"notBound", "bound", "waitingScan", "requestingQR", "refreshingQR"}
 }
 
 func translateOnboardingStatus(status, oldLang, newLang string, keys []string) string {
@@ -1257,9 +1061,6 @@ func (m OnboardingModel) nextStepText() string {
 		if !m.ssoDone {
 			return onboardingText(m.lang, "nextSSO")
 		}
-		if !m.weixinDone {
-			return onboardingText(m.lang, "nextTigerWeixin")
-		}
 		return fmt.Sprintf(onboardingText(m.lang, "nextDone"), brand.Current().DisplayName)
 	}
 	if !m.remoteDone {
@@ -1270,9 +1071,6 @@ func (m OnboardingModel) nextStepText() string {
 			return onboardingText(m.lang, "nextSMSCode")
 		}
 		return onboardingText(m.lang, "nextEmail")
-	}
-	if !m.weixinDone {
-		return onboardingText(m.lang, "nextRedeemOptionalWeixin")
 	}
 	return onboardingText(m.lang, "nextRedeem")
 }
@@ -1363,20 +1161,18 @@ const (
 	onboardingRowHubCenter
 	onboardingRowActivate
 	onboardingRowSSO
-	onboardingRowWeixin
 	onboardingRowFinish
-	onboardingRowCount
 )
 
 func (m OnboardingModel) activeRows() []int {
 	if m.tigerClaw {
-		return []int{onboardingRowLanguage, onboardingRowSSO, onboardingRowWeixin, onboardingRowFinish}
+		return []int{onboardingRowLanguage, onboardingRowSSO, onboardingRowFinish}
 	}
 	rows := []int{onboardingRowLanguage, onboardingRowEmail}
 	if m.codeSent {
 		rows = append(rows, onboardingRowSMSCode)
 	}
-	rows = append(rows, onboardingRowActivate, onboardingRowWeixin, onboardingRowFinish)
+	rows = append(rows, onboardingRowActivate, onboardingRowFinish)
 	return rows
 }
 
@@ -1630,166 +1426,142 @@ func cloneOnboardingValues(values ...string) []string {
 func onboardingText(lang, key string) string {
 	if i18n.NormalizeLang(lang) == "en" {
 		texts := map[string]string{
-			"title":                    "First-run Setup",
-			"subtitle":                 "Register with email or phone to activate service. WeChat binding is optional.",
-			"language":                 "Language",
-			"languageHint":             "Space switches UI language",
-			"identity":                 "User ID",
-			"identityHint":             "email or phone; Enter to continue",
-			"identityRequired":         "enter email or phone number",
-			"verifyCode":               "Verify code",
-			"codeHint":                 "enter %d-digit code, then Enter",
-			"codeCountdown":            "%d-digit code; resend in %ds",
-			"codeResend":               "resend in %ds",
-			"codeExpiredHint":          "Enter on User ID row to resend",
-			"codeSent":                 "code sent, enter below",
-			"codeRequired":             "enter the verification code",
-			"resolving":                "resolving hub...",
-			"hubCenter":                "HubCenter",
-			"hubCenterHint":            "Enter chooses; Space cycles",
-			"hubCenterSelectFooter":    "Enter chooses, Esc closes; choose Manual input only for a private center.",
-			"manualInput":              "Manual input",
-			"hubURL":                   "Selected Hub",
-			"remote":                   "Status",
-			"remoteHint":               "shows activation status",
-			"sso":                      "Enterprise SSO",
-			"ssoHint":                  "Enter signs in; Esc cancels",
-			"ssoNotSignedIn":           "not signed in",
-			"ssoSignedIn":              "signed in",
-			"ssoRequestingQR":          "requesting SSO QR code...",
-			"ssoWaitingScan":           "waiting for SSO scan",
-			"ssoValidating":            "validating SSO token...",
-			"ssoPasteRequired":         "paste returned URL or token first",
-			"emailRequired":            "email is required",
-			"emailInvalid":             "enter a valid email address",
-			"hubCenterInvalid":         "HubCenter must be a valid http(s) URL",
-			"activating":               "activating...",
-			"requestingQR":             "requesting QR code...",
-			"refreshingQR":             "QR expired; refreshing...",
-			"weixin":                   "WeChat binding (optional)",
-			"weixinHint":               "optional; Enter to show QR",
-			"finish":                   "Done",
-			"finishValue":              "mark onboarding complete",
-			"finishRedeem":             "continue to Service Redeem",
-			"finishConfig":             "finish and open LLM settings",
-			"finishHintRedeem":         "Enter continues",
-			"finishHintConfig":         "Enter opens settings",
-			"notActivated":             "not activated",
-			"emailSaved":               "email saved",
-			"activated":                "activated",
-			"serviceReady":             "Hub service ready",
-			"serviceIncomplete":        "Hub activation incomplete; run activation again",
-			"notBound":                 "not bound",
-			"bound":                    "bound",
-			"waitingScan":              "waiting for scan",
-			"nextSSO":                  "Next: press Enter to sign in with enterprise SSO.",
-			"nextTigerWeixin":          "Next: WeChat binding is optional; finish when ready.",
-			"nextDone":                 "Next: finish onboarding and start using %s.",
-			"nextEmail":                "Next: enter email or phone, then Enter to receive verification code.",
-			"nextPhone":                "Next: enter email or phone, then Enter to receive verification code.",
-			"nextSMSCode":              "Next: enter the verification code, then press Enter to activate.",
-			"nextActivate":             "Next: press Enter to activate.",
-			"nextActivateFailed":       "Activation failed. Check your input and press Enter to retry.",
-			"nextRedeemOptionalWeixin": "Next: finish to redeem MaClaw official service. WeChat can be bound later.",
-			"nextRedeem":               "Next: finish to redeem MaClaw official service.",
-			"scan":                     "Scan with WeChat",
-			"scanSubtitle":             "Scan and confirm on the phone. Polling continues while this screen is open.",
-			"scanFooter":               "Esc returns; Enter checks now. Payload appears only when QR cannot fit; use phone WeChat, not a desktop browser.",
-			"ssoScan":                  "Enterprise SSO Login",
-			"ssoScanSubtitle":          "Scan with enterprise mobile SSO. Polling continues in the background.",
-			"ssoScanFooter":            "Esc cancels. If QR cannot fit, use the payload or login URL.",
-			"ssoLoginURL":              "login URL",
-			"ssoPastePrompt":           "returned URL/token",
-			"payloadPrefix":            "payload: ",
-			"qrFailed":                 "QR render failed",
-			"qrTooNarrow":              "Terminal is too narrow for QR. Use the payload below or enlarge the window.",
-			"qrTooSmall":               "Terminal is too small for QR. Use the payload below or enlarge the window.",
-			"footer":                   "Up/Down selects, Enter chooses/actions, Space cycles language or HubCenter.",
-			"footerCompact":            "Up/Down scrolls rows, Enter chooses/actions, Space cycles choices.",
-			"moreAbove":                "... %d more above",
-			"moreBelow":                "... %d more below",
+			"title":                 "First-run Setup",
+			"subtitle":              "Register with email or phone to activate service.",
+			"language":              "Language",
+			"languageHint":          "Space switches UI language",
+			"identity":              "User ID",
+			"identityHint":          "email or phone; Enter to continue",
+			"identityRequired":      "enter email or phone number",
+			"verifyCode":            "Verify code",
+			"codeHint":              "enter %d-digit code, then Enter",
+			"codeCountdown":         "%d-digit code; resend in %ds",
+			"codeResend":            "resend in %ds",
+			"codeExpiredHint":       "Enter on User ID row to resend",
+			"codeSent":              "code sent, enter below",
+			"codeRequired":          "enter the verification code",
+			"resolving":             "resolving hub...",
+			"hubCenter":             "HubCenter",
+			"hubCenterHint":         "Enter chooses; Space cycles",
+			"hubCenterSelectFooter": "Enter chooses, Esc closes; choose Manual input only for a private center.",
+			"manualInput":           "Manual input",
+			"hubURL":                "Selected Hub",
+			"remote":                "Status",
+			"remoteHint":            "shows activation status",
+			"sso":                   "Enterprise SSO",
+			"ssoHint":               "Enter signs in; Esc cancels",
+			"ssoNotSignedIn":        "not signed in",
+			"ssoSignedIn":           "signed in",
+			"ssoRequestingQR":       "requesting SSO QR code...",
+			"ssoWaitingScan":        "waiting for SSO scan",
+			"ssoValidating":         "validating SSO token...",
+			"ssoPasteRequired":      "paste returned URL or token first",
+			"emailRequired":         "email is required",
+			"emailInvalid":          "enter a valid email address",
+			"hubCenterInvalid":      "HubCenter must be a valid http(s) URL",
+			"activating":            "activating...",
+			"finish":                "Done",
+			"finishValue":           "mark onboarding complete",
+			"finishRedeem":          "continue to Service Redeem",
+			"finishConfig":          "finish and open LLM settings",
+			"finishHintRedeem":      "Enter continues",
+			"finishHintConfig":      "Enter opens settings",
+			"notActivated":          "not activated",
+			"emailSaved":            "email saved",
+			"activated":             "activated",
+			"serviceReady":          "Hub service ready",
+			"serviceIncomplete":     "Hub activation incomplete; run activation again",
+			"nextSSO":               "Next: press Enter to sign in with enterprise SSO.",
+			"nextDone":              "Next: finish onboarding and start using %s.",
+			"nextEmail":             "Next: enter email or phone, then Enter to receive verification code.",
+			"nextPhone":             "Next: enter email or phone, then Enter to receive verification code.",
+			"nextSMSCode":           "Next: enter the verification code, then press Enter to activate.",
+			"nextActivate":          "Next: press Enter to activate.",
+			"nextActivateFailed":    "Activation failed. Check your input and press Enter to retry.",
+			"nextRedeem":            "Next: finish to redeem MaClaw official service.",
+			"ssoScan":               "Enterprise SSO Login",
+			"ssoScanSubtitle":       "Scan with enterprise mobile SSO. Polling continues in the background.",
+			"ssoScanFooter":         "Esc cancels. If QR cannot fit, use the payload or login URL.",
+			"ssoLoginURL":           "login URL",
+			"ssoPastePrompt":        "returned URL/token",
+			"payloadPrefix":         "payload: ",
+			"qrFailed":              "QR render failed",
+			"qrTooNarrow":           "Terminal is too narrow for QR. Use the payload below or enlarge the window.",
+			"qrTooSmall":            "Terminal is too small for QR. Use the payload below or enlarge the window.",
+			"footer":                "Up/Down selects, Enter chooses/actions, Space cycles language or HubCenter.",
+			"footerCompact":         "Up/Down scrolls rows, Enter chooses/actions, Space cycles choices.",
+			"moreAbove":             "... %d more above",
+			"moreBelow":             "... %d more below",
 		}
 		return texts[key]
 	}
 	texts := map[string]string{
-		"title":                    "首次设置",
-		"subtitle":                 "输入邮箱或手机号注册激活服务；微信绑定可选。",
-		"language":                 "界面语言",
-		"languageHint":             "Space 切换界面语言",
-		"identity":                 "用户ID",
-		"identityHint":             "邮箱或手机号；Enter 继续",
-		"identityRequired":         "请输入邮箱或手机号",
-		"verifyCode":               "验证码",
-		"codeHint":                 "输入 %d 位验证码，Enter 确认",
-		"codeCountdown":            "%d 位验证码；%d 秒后可重发",
-		"codeResend":               "%d 秒后可重发",
-		"codeExpiredHint":          "在用户ID行按 Enter 重发",
-		"codeSent":                 "验证码已发送，在下方输入",
-		"codeRequired":             "请输入验证码",
-		"resolving":                "正在连接服务...",
-		"hubCenter":                "HubCenter",
-		"hubCenterHint":            "Enter 选择；Space 切换",
-		"hubCenterSelectFooter":    "Enter 选中，Esc 关闭；只有私有中心才使用手动输入。",
-		"manualInput":              "手动输入",
-		"hubURL":                   "已选择 Hub",
-		"remote":                   "状态",
-		"remoteHint":               "显示激活状态",
-		"sso":                      "企业 SSO",
-		"ssoHint":                  "Enter 登录；Esc 取消",
-		"ssoNotSignedIn":           "未登录",
-		"ssoSignedIn":              "已登录",
-		"ssoRequestingQR":          "正在请求 SSO 二维码...",
-		"ssoWaitingScan":           "等待 SSO 扫码",
-		"ssoValidating":            "正在验证 SSO token...",
-		"ssoPasteRequired":         "请先粘贴返回 URL 或 token",
-		"emailRequired":            "邮箱不能为空",
-		"emailInvalid":             "请输入有效邮箱地址",
-		"hubCenterInvalid":         "HubCenter 必须是有效的 http(s) 地址",
-		"activating":               "正在激活...",
-		"requestingQR":             "正在请求二维码...",
-		"refreshingQR":             "二维码已过期，正在刷新...",
-		"weixin":                   "微信绑定（可选）",
-		"weixinHint":               "可选；Enter 显示二维码",
-		"finish":                   "完成",
-		"finishValue":              "标记首次设置完成",
-		"finishRedeem":             "继续服务兑换",
-		"finishConfig":             "完成并打开 LLM 设置",
-		"finishHintRedeem":         "Enter 继续",
-		"finishHintConfig":         "Enter 打开设置",
-		"notActivated":             "未激活",
-		"emailSaved":               "邮箱已保存",
-		"activated":                "已激活",
-		"serviceReady":             "Hub 服务可用",
-		"serviceIncomplete":        "Hub 激活不完整，请重新激活",
-		"notBound":                 "未绑定",
-		"bound":                    "已绑定",
-		"waitingScan":              "等待扫码",
-		"nextSSO":                  "下一步：按 Enter 进行企业 SSO 登录。",
-		"nextTigerWeixin":          "下一步：微信绑定可选；准备好后完成。",
-		"nextDone":                 "下一步：完成 onboarding，进入 %s。",
-		"nextEmail":                "下一步：输入邮箱或手机号，按 Enter 接收验证码。",
-		"nextPhone":                "下一步：输入邮箱或手机号，按 Enter 接收验证码。",
-		"nextSMSCode":              "下一步：输入验证码，按 Enter 激活。",
-		"nextActivate":             "下一步：按 Enter 激活。",
-		"nextActivateFailed":       "激活失败。检查输入后按 Enter 重试。",
-		"nextRedeemOptionalWeixin": "下一步：完成后去服务兑换。微信可稍后再绑定。",
-		"nextRedeem":               "下一步：完成后去服务兑换。",
-		"scan":                     "用微信扫码",
-		"scanSubtitle":             "扫码后在手机上确认；停留在此页时会自动轮询。",
-		"scanFooter":               "Esc 返回；Enter 立即检查。只有二维码放不下时才显示载荷；请用手机微信打开/扫描。",
-		"ssoScan":                  "企业 SSO 登录",
-		"ssoScanSubtitle":          "用企业移动端扫码确认；TUI 会在后台轮询。",
-		"ssoScanFooter":            "Esc 取消。如果二维码放不下，使用 payload 或登录 URL。",
-		"ssoLoginURL":              "登录 URL",
-		"ssoPastePrompt":           "返回 URL/token",
-		"payloadPrefix":            "载荷: ",
-		"qrFailed":                 "二维码渲染失败",
-		"qrTooNarrow":              "终端太窄，无法完整显示二维码。请使用下方 payload，或放大窗口。",
-		"qrTooSmall":               "终端太小，无法完整显示二维码。请使用下方 payload，或放大窗口。",
-		"footer":                   "上下选择，Enter 选择或执行动作，Space 切换语言或 HubCenter。",
-		"footerCompact":            "上下滚动设置项，Enter 选择或执行，Space 切换选项。",
-		"moreAbove":                "... 上方还有 %d 项",
-		"moreBelow":                "... 下方还有 %d 项",
+		"title":                 "首次设置",
+		"subtitle":              "输入邮箱或手机号注册激活服务。",
+		"language":              "界面语言",
+		"languageHint":          "Space 切换界面语言",
+		"identity":              "用户ID",
+		"identityHint":          "邮箱或手机号；Enter 继续",
+		"identityRequired":      "请输入邮箱或手机号",
+		"verifyCode":            "验证码",
+		"codeHint":              "输入 %d 位验证码，Enter 确认",
+		"codeCountdown":         "%d 位验证码；%d 秒后可重发",
+		"codeResend":            "%d 秒后可重发",
+		"codeExpiredHint":       "在用户ID行按 Enter 重发",
+		"codeSent":              "验证码已发送，在下方输入",
+		"codeRequired":          "请输入验证码",
+		"resolving":             "正在连接服务...",
+		"hubCenter":             "HubCenter",
+		"hubCenterHint":         "Enter 选择；Space 切换",
+		"hubCenterSelectFooter": "Enter 选中，Esc 关闭；只有私有中心才使用手动输入。",
+		"manualInput":           "手动输入",
+		"hubURL":                "已选择 Hub",
+		"remote":                "状态",
+		"remoteHint":            "显示激活状态",
+		"sso":                   "企业 SSO",
+		"ssoHint":               "Enter 登录；Esc 取消",
+		"ssoNotSignedIn":        "未登录",
+		"ssoSignedIn":           "已登录",
+		"ssoRequestingQR":       "正在请求 SSO 二维码...",
+		"ssoWaitingScan":        "等待 SSO 扫码",
+		"ssoValidating":         "正在验证 SSO token...",
+		"ssoPasteRequired":      "请先粘贴返回 URL 或 token",
+		"emailRequired":         "邮箱不能为空",
+		"emailInvalid":          "请输入有效邮箱地址",
+		"hubCenterInvalid":      "HubCenter 必须是有效的 http(s) 地址",
+		"activating":            "正在激活...",
+		"finish":                "完成",
+		"finishValue":           "标记首次设置完成",
+		"finishRedeem":          "继续服务兑换",
+		"finishConfig":          "完成并打开 LLM 设置",
+		"finishHintRedeem":      "Enter 继续",
+		"finishHintConfig":      "Enter 打开设置",
+		"notActivated":          "未激活",
+		"emailSaved":            "邮箱已保存",
+		"activated":             "已激活",
+		"serviceReady":          "Hub 服务可用",
+		"serviceIncomplete":     "Hub 激活不完整，请重新激活",
+		"nextSSO":               "下一步：按 Enter 进行企业 SSO 登录。",
+		"nextDone":              "下一步：完成 onboarding，进入 %s。",
+		"nextEmail":             "下一步：输入邮箱或手机号，按 Enter 接收验证码。",
+		"nextPhone":             "下一步：输入邮箱或手机号，按 Enter 接收验证码。",
+		"nextSMSCode":           "下一步：输入验证码，按 Enter 激活。",
+		"nextActivate":          "下一步：按 Enter 激活。",
+		"nextActivateFailed":    "激活失败。检查输入后按 Enter 重试。",
+		"nextRedeem":            "下一步：完成后去服务兑换。",
+		"ssoScan":               "企业 SSO 登录",
+		"ssoScanSubtitle":       "用企业移动端扫码确认；TUI 会在后台轮询。",
+		"ssoScanFooter":         "Esc 取消。如果二维码放不下，使用 payload 或登录 URL。",
+		"ssoLoginURL":           "登录 URL",
+		"ssoPastePrompt":        "返回 URL/token",
+		"payloadPrefix":         "载荷: ",
+		"qrFailed":              "二维码渲染失败",
+		"qrTooNarrow":           "终端太窄，无法完整显示二维码。请使用下方 payload，或放大窗口。",
+		"qrTooSmall":            "终端太小，无法完整显示二维码。请使用下方 payload，或放大窗口。",
+		"footer":                "上下选择，Enter 选择或执行动作，Space 切换语言或 HubCenter。",
+		"footerCompact":         "上下滚动设置项，Enter 选择或执行，Space 切换选项。",
+		"moreAbove":             "... 上方还有 %d 项",
+		"moreBelow":             "... 下方还有 %d 项",
 	}
 	return texts[key]
 }

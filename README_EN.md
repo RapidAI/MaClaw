@@ -324,14 +324,14 @@ Desktop agents can also use `switch_llm_provider`, `set_nickname` (Hub group nic
 
 ## Quick Start
 
-### Four Steps After Installation
+### Getting Started After Installation
 
 | Step | Content | Description |
 |------|---------|-------------|
-| **Register** | Email or phone verification code | Complete registration to enable remote collaboration |
-| **Choose a mode** | Pro / Simple | Switchable at any time |
-| **Configure AI** | Pick an LLM provider | Enter an API key and test connectivity; OAuth and free trial are also supported |
-| **Bind IM (optional)** | Scan to bind WeChat and others | Then talk to MaClaw from IM at any time |
+| **Register** | Email or phone verification code | The default free-trial onboarding is just this step; complete registration to enable remote collaboration |
+| **Configure AI (optional)** | Pick an LLM provider | Appears in onboarding when the free trial is off or in offline mode; enter an API key and test connectivity; OAuth and free trial are also supported |
+| **Choose a mode** | Pro / Simple | Switchable at any time in Settings |
+| **Bind IM (optional)** | Settings → IM channels, scan to bind WeChat and others | Not part of first-run onboarding; then talk to MaClaw from IM at any time |
 
 ### Run
 

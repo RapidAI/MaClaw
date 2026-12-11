@@ -22,20 +22,80 @@
     return "这份文件在图形界面那台电脑上";
   }
 
+  // Same sentences as hub attentionDetailHuman for a bot that has a desktop.
+  // An unknown code stays blank so the bubble never shows the raw enum alone.
+  root.mbotAttentionCopy = function (reason) {
+    switch (String(reason || "").trim().toLowerCase()) {
+      case "payment_confirm":
+      case "payment_authorization":
+        return "这件到了支付一步，等你核对订单和金额并完成支付，我在桌面等你。";
+      case "payment_canceled":
+        return "这笔支付已经取消。";
+      case "login_wall":
+      case "login":
+      case "login_qr":
+        return "这件需要登录账号，我在桌面等你。";
+      case "captcha_widget":
+        return "这件遇到人机验证，需要你动手完成，我在桌面等你。";
+      case "mfa":
+        return "这件需要二次验证，我在桌面等你。";
+      case "consent_dialog":
+        return "这件需要你确认一个弹窗，我在桌面等你。";
+      case "computer_takeover":
+        return "这件需要你到桌面上操作一步，我在桌面等你。";
+      default:
+        return "";
+    }
+  };
+
+  // Watch body. The reason is top-level; an older nested watch object is the fallback.
+  // An unknown code stays blank, so the pane never shows the raw enum by itself.
+  root.mbotWatchAttention = function (view) {
+    view = view || {};
+    var reason = view.attention_reason;
+    if (!reason && view.watch) reason = view.watch.attention_reason;
+    return root.mbotAttentionCopy(reason);
+  };
+
   root.mbotPresentRow = function (entry) {
     if (!entry || entry.kind === "run" || entry.kind === "activity" || entry.kind !== "message") return null;
     var data = parseData(entry);
     if (isToolRow(data)) return null;
     var ask = data.askUser || data.ask_user || null;
-    var unresolved = !!(ask && ask.options && ask.options.length && !ask.answered && !ask.answer && !data.answered);
-    var takeover = unresolved && !!(data.attention_reason || data.attentionReason || ask.takeover || data.handoff);
+    var options = ask && ask.options && ask.options.length ? ask.options : null;
+    var cardOpen = !!(options && data.askResolved !== true && data.userControl !== true && data.user_control !== true);
+    var reason = data.attentionReason || data.attention_reason || "";
     return {
       id: entry.id,
       kind: "message",
+      role: data.role === "user" || data.role === "assistant" ? data.role : "",
       text: data.content || data.text || "",
+      failed: data.failed === true,
       attachmentNote: attachmentNote(data),
-      askOptions: unresolved ? ask.options.slice() : null,
-      takeover: takeover
+      askOptions: cardOpen ? options.slice() : null,
+      takeover: data.takeover === true,
+      attention: root.mbotAttentionCopy(reason)
+    };
+  };
+
+  // POST conversation is the journal upsert. patch merges askResolved onto the
+  // existing message; it is not a second send.
+  root.mbotResolveAsk = function (botId, entryId, clientId) {
+    return {
+      url: "/api/v1/bots/conversation",
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: {
+        client_id: clientId || "mbot",
+        entries: [{
+          bot_id: botId || "",
+          id: entryId || "",
+          kind: "message",
+          patch: true,
+          data: { askResolved: true }
+        }]
+      }
     };
   };
 
@@ -65,6 +125,18 @@
       wait: wait,
       credentials: "same-origin",
       headers: {}
+    };
+  };
+
+  // Hub reads content, not text. Prefer returns once the run is admitted;
+  // the reply arrives on the conversation poll, not on this response.
+  root.mbotSendMessage = function (botId, text, clientMessageID) {
+    return {
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/messages",
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", Prefer: "respond-async" },
+      body: { content: text || "", client_message_id: clientMessageID || "" }
     };
   };
 
@@ -105,6 +177,12 @@
 
   root.mbotNoComputerCopy = function () {
     return "这台机器人没有单独的电脑画面";
+  };
+
+  // The empty-query picture sample is view-only. Phone and tablet taps use
+  // their own input route, so this sentence is not their caption.
+  root.mbotReadOnlyCopy = function () {
+    return "当前不能操作这台电脑";
   };
 
   root.mbotLayoutMode = function (width) {
@@ -174,8 +252,32 @@
     return !!(state && state.bot && state.rooms && !state.failedClosed);
   };
 
+  root.mbotFeaturesDue = function (tick) {
+    return tick % 12 === 0;
+  };
+
+  root.mbotRoomNearBottom = function (thread) {
+    if (!thread) return false;
+    var height = thread.scrollHeight || 0;
+    var top = thread.scrollTop || 0;
+    var client = thread.clientHeight || 0;
+    return height - top - client < 80;
+  };
+
   root.mbotRoomsEmptyCopy = function () {
     return "还没有群聊";
+  };
+
+  root.mbotRoomsEmptyHint = function () {
+    return "建一个群，把几个 MBot 拉进来一起讨论。";
+  };
+
+  root.mbotRoomThreadEmptyCopy = function () {
+    return "还没有消息。用 @名字 点名某个 MBot。";
+  };
+
+  root.mbotRoomComposerPlaceholder = function () {
+    return "说点什么，@ 可以点名 MBot";
   };
 
   root.mbotRoomPutBody = function (current, next) {
@@ -258,11 +360,49 @@
   };
 
   // Human wake. Only a click posts this. The frame poll never does.
-  root.mbotDesktopWake = function (botId) {
+  // epoch, when this open of the page has one, stays on that same open.
+  root.mbotDesktopWake = function (botId, epoch) {
+    var body = { wake: true };
+    if (epoch > 0) body.epoch = epoch;
     return {
       method: "POST",
       url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/desktop",
-      body: { wake: true }
+      body: body
     };
+  };
+
+  // Watch hold. No wake field: an empty-of-wake body must not start a stopped desktop.
+  root.mbotDesktopHold = function (botId, epoch) {
+    var body = {};
+    if (epoch > 0) body.epoch = epoch;
+    return {
+      method: "POST",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/desktop",
+      body: body
+    };
+  };
+
+  // Leave the bot or fold the computer pane. epoch is this open, so a late
+  // release cannot drop a newer one.
+  root.mbotDesktopRelease = function (botId, epoch) {
+    var body = { release: true };
+    if (epoch > 0) body.epoch = epoch;
+    return {
+      method: "POST",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/desktop",
+      body: body
+    };
+  };
+
+  root.mbotDesktopUnavailableCopy = function () {
+    return "电脑暂时不可用";
+  };
+
+  // unavailable is its own sentence and has no wake button.
+  // display_stopped stays with asleep: the design does not give it a fourth line.
+  root.mbotDesktopEmptyKind = function (desktopState) {
+    if (desktopState === "unavailable") return "unavailable";
+    if (desktopState === "asleep" || desktopState === "display_stopped") return "asleep";
+    return "";
   };
 })(typeof window !== "undefined" ? window : this);

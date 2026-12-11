@@ -2060,8 +2060,8 @@
   border-color: color-mix(in srgb, var(--mc-done) 26%, var(--mc-line)) !important;
 }
 #App .mc-execution-step[data-status='running'] { background: color-mix(in srgb, var(--mc-accent) 9%, var(--mc-surface)) !important; }
-#App .mc-execution-step[data-status='failed'],
-#App .mc-execution-step[data-status='verify_failed'] { background: color-mix(in srgb, var(--theme-danger) 8%, var(--mc-surface)) !important; }
+/* Failed rows carry no red wash (2026-12-11): a red row read as an alarm
+   block inside the quiet card. The failure signal is the red title below. */
 /* Rows are separate chips now; the old sibling divider outlined every row
    after the first even when its state wash wanted no border. */
 #App .mc-execution-step + .mc-execution-step { border-color: transparent !important; }
@@ -2117,17 +2117,19 @@
 /* Pending plan-steps are the calm default state, not a warning: a five-row
    待确认 list painted the whole panel amber under the old --theme-warning
    wash. Reuse the header pill's quiet primary-wash trio (--mc-wait-*) with a
-   muted row so pending recedes and running/completed/failed stay the loud
-   states. Amber stays reserved for genuine needs-action chips. */
+   muted row so pending recedes. Running/completed keep their state washes;
+   failed rows went quiet on 2026-12-11 (red title carries the signal — see
+   below). Amber stays reserved for genuine needs-action chips. */
 #App .mc-execution-step[data-status='pending'] {
   background: var(--mc-wait-bg) !important;
   border-color: var(--mc-wait-border) !important;
   color: var(--mc-muted) !important;
 }
+/* Step rows are quiet since 2026-12-11: no red wash, no red border — the
+   failure reads from the red title (+ icon mark + status pill). The task-
+   header capsule is a needs-attention chip and keeps its treatment. */
 #App .mc-task-execution-status[data-status='failed'],
-#App .mc-task-execution-status[data-status='cancelled'],
-#App .mc-execution-step[data-status='failed'],
-#App .mc-execution-step[data-status='cancelled'] {
+#App .mc-task-execution-status[data-status='cancelled'] {
   background: color-mix(in srgb, var(--theme-danger) 10%, var(--mc-surface)) !important;
   border-color: color-mix(in srgb, var(--theme-danger) 34%, var(--mc-line)) !important;
   color: var(--theme-danger) !important;
@@ -2138,9 +2140,27 @@
 #App .mc-execution-step[data-status='running'] .aap-step-status { color: var(--mc-accent-strong); }
 #App .mc-execution-step[data-status='completed'] .aap-step-status,
 #App .mc-execution-step[data-status='passed'] .aap-step-status { color: var(--mc-done); }
+/* Status spellings follow the TS predicates (codingStepIsFailed /
+   codingStepIsSkipped): the failed family is failed|verify_failed|error and
+   cancelled appears as both spellings in the wild. A raw `error`/`canceled`
+   row must not fall through to the muted default. */
 #App .mc-execution-step[data-status='failed'] .aap-step-status,
 #App .mc-execution-step[data-status='verify_failed'] .aap-step-status,
-#App .mc-execution-step[data-status='cancelled'] .aap-step-status { color: var(--theme-danger); }
+#App .mc-execution-step[data-status='error'] .aap-step-status,
+#App .mc-execution-step[data-status='cancelled'] .aap-step-status,
+#App .mc-execution-step[data-status='canceled'] .aap-step-status { color: var(--theme-danger); }
+/* The failed title goes red instead of the old red row wash. Light inherits
+   over the row's primary ink; dark must out-rank the 110 dark title lock. */
+#App .mc-execution-step[data-status='failed'] .mc-execution-step-title,
+#App .mc-execution-step[data-status='verify_failed'] .mc-execution-step-title,
+#App .mc-execution-step[data-status='error'] .mc-execution-step-title,
+#App .mc-execution-step[data-status='cancelled'] .mc-execution-step-title,
+#App .mc-execution-step[data-status='canceled'] .mc-execution-step-title { color: var(--theme-danger); }
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='failed'] .mc-execution-step-title,
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='verify_failed'] .mc-execution-step-title,
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='error'] .mc-execution-step-title,
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='cancelled'] .mc-execution-step-title,
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='canceled'] .mc-execution-step-title { color: var(--theme-danger) !important; }
 
 #App :where(.global-status-bar, .status-bar, .bottom-status-bar) {
   background: var(--mc-muted-surface) !important;

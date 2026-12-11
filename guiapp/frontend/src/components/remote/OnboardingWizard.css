@@ -165,12 +165,6 @@
     color: var(--theme-text-secondary);
 }
 
-.onb-step[data-state="skipped"] .onb-step-dot {
-    background: var(--theme-control-well, var(--theme-surface-muted));
-    color: var(--theme-text-muted);
-    border-color: var(--theme-border);
-}
-
 .onb-step-link {
     flex: 1 1 24px;
     min-width: 24px;
@@ -299,8 +293,8 @@
 
 .onb-btn--ghost {
     /* Ghost buttons keep the old inline-block sizing: several of them sit in
-       text-align:center parents (WeChat QR refresh) or float alone in the
-       form flow (编辑), so they must shrink-wrap instead of filling. */
+       text-align:center parents or float alone in the form flow (编辑), so
+       they must shrink-wrap instead of filling. */
     display: inline-flex;
     background: transparent;
     color: var(--theme-text-secondary);

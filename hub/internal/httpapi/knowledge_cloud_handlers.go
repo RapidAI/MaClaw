@@ -10,8 +10,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // knowledgeCloudImportBodyLimit mirrors MaClawSrv's own package body cap, so
@@ -144,5 +146,122 @@ func GetKnowledgeCloudImportBatches(svc *botmgmt.Service, identity botAuthentica
 			return
 		}
 		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// knowledgeCloudUploadBodyLimit is one document (MaClawSrv's 50MB cap) plus
+// multipart framing. A directory is uploaded in batches that stay under this.
+const knowledgeCloudUploadBodyLimit = 52 << 20
+
+// knowledgeCloudTextBodyLimit matches MaClawSrv's JSON body cap. A larger
+// note would be refused after the relay had already accepted it.
+const knowledgeCloudTextBodyLimit = 1 << 20
+
+func writeKnowledgeImportError(w http.ResponseWriter, err error) {
+	var statusErr *upstream.StatusError
+	if errors.As(err, &statusErr) && statusErr.Status >= 400 && statusErr.Status < 500 {
+		writeError(w, statusErr.Status, "INVALID_KNOWLEDGE_CLOUD_REQUEST", statusErr.Error())
+		return
+	}
+	writeKnowledgeCloudError(w, err)
+}
+
+func knowledgeCloudPrincipal(w http.ResponseWriter, r *http.Request, identity botAuthenticator, svc *botmgmt.Service) (tenantID, userID string, ok bool) {
+	principal, ok := botMachine(w, r, identity)
+	if !ok || svc == nil {
+		if ok {
+			writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+		}
+		return "", "", false
+	}
+	return principal.TenantID, principal.UserID, true
+}
+
+// PostKnowledgeCloudImportText POST /api/v1/knowledge/cloud/import/text
+//
+// Saves one note into the account's shared library. Images that belong with
+// the note are a separate image upload; this body is text only.
+func PostKnowledgeCloudImportText(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, knowledgeCloudTextBodyLimit))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "text is too large or unreadable")
+			return
+		}
+		var req struct {
+			Text      string `json:"text"`
+			Title     string `json:"title"`
+			TopicHint string `json:"topic_hint"`
+			Labels    string `json:"labels"`
+			Kind      string `json:"kind"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "text import must be JSON")
+			return
+		}
+		if strings.TrimSpace(req.Text) == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "text is required")
+			return
+		}
+		if strings.TrimSpace(req.Labels) == "" {
+			req.Labels = "mbot"
+		}
+		body, err := json.Marshal(req)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "text import must be JSON")
+			return
+		}
+		var out map[string]any
+		if err := svc.ImportKnowledgeRelay(r.Context(), tenantID, userID, r.Header.Get("Idempotency-Key"), http.MethodPost, "/api/v1/knowledge/import/text", "application/json", body, &out); err != nil {
+			writeKnowledgeImportError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusCreated, out)
+	}
+}
+
+// PostKnowledgeCloudImportFile POST /api/v1/knowledge/cloud/import/file
+//
+// Forwards a multipart document upload. The desktop reads the files; a remote
+// MaClawSrv cannot see the person's folder, so this is also how a whole
+// directory arrives (as batches, or as a zip the server already extracts).
+func PostKnowledgeCloudImportFile(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return knowledgeCloudUpload(svc, identity, "/api/v1/knowledge/import/file", http.StatusAccepted)
+}
+
+// PostKnowledgeCloudImportImage POST /api/v1/knowledge/cloud/import/image
+//
+// Forwards one image. MaClawSrv indexes it (including OCR) into the same
+// per-user library the document and text imports use.
+func PostKnowledgeCloudImportImage(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return knowledgeCloudUpload(svc, identity, "/api/v1/knowledge/import/image", http.StatusOK)
+}
+
+func knowledgeCloudUpload(svc *botmgmt.Service, identity botAuthenticator, srvPath string, okStatus int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		contentType := r.Header.Get("Content-Type")
+		if !strings.HasPrefix(strings.ToLower(contentType), "multipart/form-data") {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "upload must be multipart")
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, knowledgeCloudUploadBodyLimit))
+		if err != nil || len(raw) == 0 {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "upload is empty or too large")
+			return
+		}
+		var out map[string]any
+		if err := svc.ImportKnowledgeRelay(r.Context(), tenantID, userID, r.Header.Get("Idempotency-Key"), http.MethodPost, srvPath, contentType, raw, &out); err != nil {
+			writeKnowledgeImportError(w, err)
+			return
+		}
+		writeJSON(w, okStatus, out)
 	}
 }

@@ -4113,6 +4113,103 @@
     }
 }
 
+.bot-knowledge__modes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.bot-knowledge__modes .bot-llm-dialog__option {
+    min-height: 72px;
+}
+
+.bot-knowledge__pick {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.bot-knowledge__pick-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+    color: var(--theme-text-secondary, #344054);
+}
+
+.bot-knowledge__text {
+    width: 100%;
+    min-height: 120px;
+    resize: vertical;
+    font: inherit;
+    line-height: 1.55;
+}
+
+.bot-knowledge__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.bot-knowledge__chip {
+    max-width: 100%;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
+    color: var(--theme-text-secondary, #344054);
+    font-size: 12px;
+}
+
+.bot-knowledge__list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 280px;
+    overflow: auto;
+}
+
+.bot-knowledge__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--theme-border-subtle, #dde9fa);
+    border-radius: 10px;
+    background: var(--theme-surface, #fff);
+}
+
+.bot-knowledge__name {
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--theme-text-primary, #101828);
+}
+
+.bot-knowledge__kind {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--mc-wait-bg, #f2f4f7);
+    color: var(--theme-text-muted, #667085);
+    font-size: 11px;
+}
+
+.bot-knowledge__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
 /* narrow-panel: overlay the chat, list stays */
 @media (max-width: 1180px) {
     .desktop-bot-workspace {

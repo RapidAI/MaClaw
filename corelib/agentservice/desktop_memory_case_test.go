@@ -28,7 +28,7 @@ func TestDesktopBotMemoryCases(t *testing.T) {
 	if !strings.Contains(first, memory.DesktopMemoryFenceOpen) || !strings.Contains(first, memory.DesktopMemoryFenceHeader) || !strings.Contains(first, "笔记: 无") {
 		t.Fatalf("excerpt = %q", first)
 	}
-	book := memory.DesktopBook("user-mem")
+	book := memory.DesktopBook("user-mem:bot:bot-mem")
 	if res := book.Write(memory.WriteRequest{Layer: memory.LayerProfile, Content: "住在杭州", Source: "user"}); res.Error != "" {
 		t.Fatal(res.Error)
 	}
@@ -109,7 +109,7 @@ func TestNoneBotMemoryIgnoresALeftoverComputerHelper(t *testing.T) {
 	if !strings.HasPrefix(got, "已写入") {
 		t.Fatalf("none write = %q", got)
 	}
-	owner := memory.DesktopBook("user-none")
+	owner := memory.DesktopBook("user-none:bot:bot-none")
 	if !strings.Contains(owner.Render(), "无电脑记下") {
 		t.Fatalf("owner book = %q", owner.Render())
 	}

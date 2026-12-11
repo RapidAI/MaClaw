@@ -33,15 +33,10 @@
 .mc-task-execution [data-status='completed']::before { content: '✓'; display: inline-grid; place-items: center; width: 17px; height: 17px; margin-right: 5px; border-radius: 50%; background: var(--mc-done, #64748b); color: #fff; font-size: 11px; font-weight: 700; }
 /* Dark themes flip --mc-done to a light slate; white on it is ~2:1, so invert to dark text. */
 #App[data-ai-theme='dark'] .mc-task-execution [data-status='completed']::before { color: #1c2536; }
-/* Execution timeline from the task reference */
-.mc-execution-timeline { border-radius: var(--radius-lg) !important; padding: 12px !important; background: color-mix(in srgb, var(--theme-surface-muted, #f1f6fc) 82%, var(--theme-surface)) !important; box-shadow: none; }
-.mc-execution-timeline > div:first-child { font-size: 14px; margin-bottom: 4px !important; }
-.mc-execution-step { min-height: 30px; padding: 4px 6px; border-radius: var(--radius-md); align-items: center; }
-.mc-execution-step + .mc-execution-step { border-top: none; }
-.mc-execution-step[data-status='passed'] { background: color-mix(in srgb, var(--mc-done, #64748b) 7%, transparent); }
-.mc-execution-step[data-status='running'] { background: rgba(47, 128, 237, .07); }
-.mc-execution-step[data-status='failed'], .mc-execution-step[data-status='verify_failed'] { background: rgba(220, 38, 38, .06); }
-.mc-execution-step > span:last-child { text-transform: none; font-size: 11px; }
+/* The old "Execution timeline from the task reference" block lived here and
+   fought the popover card below it; its LIVE chrome (radius/padding/background)
+   moved into that card's own block on 2026-12-11 and the dead row rules went
+   with it. .mc-execution-timeline has exactly one renderer — the popover card. */
 
 /* Real Wails sidebar shell alignment.
    The drag strip is pinned to the window top, while #App already reserves
@@ -6384,6 +6379,13 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* Card chrome consolidated here from the old task-reference timeline block
+     (2026-12-11) — this card's padding/background/radius used to hide in an
+     earlier cascade layer, which is how skin rules kept overruling it. */
+  border-radius: var(--radius-lg) !important;
+  padding: 12px !important;
+  background: color-mix(in srgb, var(--theme-surface-muted, #f1f6fc) 82%, var(--theme-surface)) !important;
+  box-shadow: none;
 }
 .mc-execution-head {
   display: flex;
@@ -6460,7 +6462,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 }
 .mc-execution-step[data-status='passed'] > span:first-child { background: transparent; color: var(--mc-done, #64748b); }
 .mc-execution-step[data-status='failed'] > span:first-child,
-.mc-execution-step[data-status='verify_failed'] > span:first-child { background: transparent; color: var(--theme-danger); }
+.mc-execution-step[data-status='verify_failed'] > span:first-child,
+.mc-execution-step[data-status='error'] > span:first-child { background: transparent; color: var(--theme-danger); }
 .mc-execution-step > span:nth-child(2) {
   display: inline-flex;
   align-items: center;
@@ -6832,7 +6835,8 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
 #App[data-ai-theme='dark'] .mc-execution-step > span:first-child { color: var(--theme-primary-strong) !important; }
 #App[data-ai-theme='dark'] .mc-execution-step[data-status='passed'] > span:first-child { background: color-mix(in srgb, var(--mc-done) 16%, var(--theme-surface)) !important; color: var(--mc-done) !important; }
 #App[data-ai-theme='dark'] .mc-execution-step[data-status='failed'] > span:first-child,
-#App[data-ai-theme='dark'] .mc-execution-step[data-status='verify_failed'] > span:first-child { background: color-mix(in srgb, var(--theme-danger) 16%, var(--theme-surface)) !important; color: var(--theme-danger) !important; }
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='verify_failed'] > span:first-child,
+#App[data-ai-theme='dark'] .mc-execution-step[data-status='error'] > span:first-child { background: color-mix(in srgb, var(--theme-danger) 16%, var(--theme-surface)) !important; color: var(--theme-danger) !important; }
 #App[data-ai-theme='dark'] .mc-message-avatar { border-color: var(--theme-border) !important; background: var(--theme-surface-muted) !important; color: var(--theme-primary-strong) !important; }
 
 /* Keep the execution timeline and live progress readable in dark mode.  The

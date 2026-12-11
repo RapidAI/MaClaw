@@ -810,27 +810,17 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 .mc-conversation-body [data-message-role='assistant'], .mc-conversation-body .assistant-message { max-width: 84%; border-radius: 4px 14px 14px 14px; }
 @media (max-width: 720px) { .mc-conversation-body { padding-inline: 14px; } }
 
-/* Execution steps from reference design */
-[data-testid='coding-step-statuses'] {
-  margin: 16px auto !important;
-  max-width: 700px;
-  padding: 18px 24px !important;
-  border: 1px solid color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)) !important;
-  border-radius: var(--radius-lg) !important;
-  background: var(--theme-surface) !important;
-  box-shadow: 0 4px 14px rgba(36,57,80,.05);
-  font-size: 13px !important;
-  max-height: none !important;
-}
-[data-testid^='coding-step-'] {
-  min-height: 34px;
-  align-items: center !important;
-  padding: 4px 0;
-  border-bottom: 1px solid var(--theme-border-subtle);
-}
-[data-testid^='coding-step-']:last-child { border-bottom: 0; }
-[data-testid^='coding-step-'][data-status='completed'] { color: var(--mc-done, #64748b) !important; }
-[data-testid^='coding-step-'][data-status='running'] { color: var(--theme-warning) !important; }
+/* Execution steps from the reference design lived in the task-execution
+   page; the scoped .mc-task-execution rules further down still carry that
+   skin. The old UNSCOPED [data-testid] rules had to go: the workbench
+   popover's step card reuses the same testids (coding-step-statuses /
+   coding-step-N), and the prefix selector matched the TIMELINE itself
+   ("coding-step-statuses" starts with "coding-step-"), whose
+   align-items:center !important shrank and centered every row inside the
+   flex-column card, while margin:auto / max-width / forced surface+border
+   !important wrecked the popover card's quiet palette. The popover card is
+   owned by the "#App [data-testid=coding-control-popover] .mc-execution-*"
+   block in 110-mc-app-shell.css. */
 
 /* Floating composer from reference design.
    --mc-composer-inset-x is the shared side inset for the input card, the

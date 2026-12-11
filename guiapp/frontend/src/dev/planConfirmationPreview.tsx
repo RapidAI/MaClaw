@@ -164,7 +164,11 @@ createRoot(rootEl).render(
                             <button type="button" className="aap-seg-btn aap-seg-btn--danger">拒绝</button>
                         </div>
                     </div>
-                    <div data-testid="preview-step-statuses" className="mc-execution-timeline" style={{ marginTop: 8, border: `1px solid ${chrome.border}`, fontSize: 11, color: chrome.muted }}>
+                    {/* Real testids (coding-step-statuses / coding-step-N), not
+                        preview-* ones: the pet-store reference skin keyed on the
+                        same prefix once and silently re-styled the real card while
+                        this preview stayed clean. Preview what the app renders. */}
+                    <div data-testid="coding-step-statuses" className="mc-execution-timeline" style={{ marginTop: 8, border: `1px solid ${chrome.border}`, fontSize: 11, color: chrome.muted }}>
                         <div className="mc-execution-head">
                             <span className="mc-execution-head-title">执行步骤</span>
                             <span className="mc-execution-head-progress">
@@ -183,7 +187,7 @@ createRoot(rootEl).render(
                             </span>
                         </div>
                         {mixedSteps.map((st) => (
-                            <div key={st.index} data-testid={`preview-step-${st.index}`} data-status={st.status} className="mc-execution-step">
+                            <div key={st.index} data-testid={`coding-step-${st.index}`} data-status={st.status} className="mc-execution-step">
                                 <span className="aap-step-icon" aria-hidden="true"><CodingStepMark status={st.status} live={true} /></span>
                                 <span className="aap-step-index" aria-hidden="true">{`T${st.index}`}</span>
                                 <span className="aap-step-summary">

@@ -6,7 +6,6 @@ export interface OnboardingFlow {
     readonly isTigerclaw: boolean;
     readonly steps: readonly OnboardingStepId[];
     readonly totalSteps: number;
-    readonly llmStep: number | null;
 }
 
 export interface OnboardingStepDoneState {
@@ -82,7 +81,6 @@ export const getOnboardingFlow = ({
         isTigerclaw,
         steps,
         totalSteps: steps.length,
-        llmStep: steps.includes('llm') ? steps.indexOf('llm') + 1 : null,
     };
 };
 

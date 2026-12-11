@@ -244,6 +244,7 @@ import { BotMotionSettingsDialog } from './BotMotionSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
 import { BotSearchEngineSettingsDialog } from './BotSearchEngineSettingsDialog';
+import { BotKnowledgeSettingsDialog } from './BotKnowledgeSettingsDialog';
 import { TaskResultArtifacts } from '../ai/assistantTaskArtifacts';
 import { BotArtifactTable, BotFileArtifactCard } from './BotFileArtifactCard';
 import { artifactFileSizes, collectBotArtifacts, ensureSaidFilePath, saveDesktopDeliveredFile, type BotArtifactRow } from './botFileArtifacts';
@@ -1965,6 +1966,7 @@ ${command}`,
             settingsTabPermission: 'Permissions',
             settingsTabIM: 'IM',
             settingsTabSearch: 'Search',
+            settingsTabKnowledge: 'Knowledge',
             pcTitle: 'Cloud computer',
             pcIntranetTitle: 'Intranet desktop',
             pcIntranetShared: 'This is the intranet desktopd you installed under Desktops. MBots created on this machine use it. Cloud MBots stay on the cloud computer. Restarting or resetting affects only the MBots on this machine.',
@@ -2352,6 +2354,7 @@ ${command}`,
             settingsTabPermission: '權限',
             settingsTabIM: 'IM',
             settingsTabSearch: '搜尋引擎',
+            settingsTabKnowledge: '知識庫',
             pcTitle: '雲端電腦',
             pcIntranetTitle: '內網桌面',
             pcIntranetShared: '這是你在「桌面」裡安裝的內網桌面。在這台機器上建立的 MBot 使用它，雲端 MBot 仍在雲端電腦。重新啟動或重設只影響這台機器上的 MBot。',
@@ -2737,6 +2740,7 @@ ${command}`,
         settingsTabPermission: '权限',
         settingsTabIM: 'IM',
         settingsTabSearch: '搜索引擎',
+        settingsTabKnowledge: '知识库',
         pcTitle: '云电脑',
         pcIntranetTitle: '内网桌面',
         pcIntranetShared: '这是你在「桌面」里安装的内网桌面。在这台机器上创建的 MBot 使用它，云端 MBot 仍在云电脑。重启或重置只影响这台机器上的 MBot。',
@@ -3859,6 +3863,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const [permissionOpen, setPermissionOpen] = useState(false);
     const [imOpen, setImOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
+    const [knowledgeOpen, setKnowledgeOpen] = useState(false);
     const [desktopOpen, setDesktopOpen] = useState(false);
     const [netState, setNetState] = useState<DesktopProxyModeState | null>(null);
     const [netSaving, setNetSaving] = useState(false);
@@ -7818,6 +7823,22 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     };
 
     const switchSettingsTab = (tab: BotSettingsTab) => {
+        if (tab === 'knowledge') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setMotionOpen(false);
+            setPermissionOpen(false);
+            setImOpen(false);
+            setSearchOpen(false);
+            setKnowledgeOpen(true);
+            return;
+        }
+        setKnowledgeOpen(false);
         if (tab === 'search') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -7923,7 +7944,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch };
+    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch, knowledge: text.settingsTabKnowledge };
 
     const submitNetwork = async (route: DesktopProxyModeValue, proxyUrl: string) => {
         if (netSaving) return;
@@ -11752,6 +11773,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     lang={lang}
                     tabs={<BotSettingsTabs active="search" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setSearchOpen(false)}
+                />
+            ) : null}
+            {knowledgeOpen ? (
+                <BotKnowledgeSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="knowledge" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setKnowledgeOpen(false)}
                 />
             ) : null}
             {pcOpen && pcState ? (

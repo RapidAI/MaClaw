@@ -55,6 +55,8 @@
     <aside id="computer" class="computer">
       <div class="pane-head"><strong>电脑</strong><button type="button" id="computer-close">收起</button></div>
       <div id="computer-stage" class="computer-stage"></div>
+      <p id="computer-lock" class="computer-note hidden"></p>
+      <p id="computer-attention" class="computer-note hidden"></p>
     </aside>
   </div>
 
@@ -75,7 +77,7 @@
       <div id="room-thread" class="room-thread"></div>
       <form id="room-composer" class="composer">
         <input id="room-name" placeholder="群名称">
-        <textarea id="room-text" placeholder="发到当前群"></textarea>
+        <textarea id="room-text" placeholder="说点什么，@ 可以点名 MBot"></textarea>
         <button type="submit" class="primary">发送</button>
       </form>
     </div>

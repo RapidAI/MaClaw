@@ -1544,6 +1544,12 @@ func (s *Service) httpClientFor(rec record, path, method string) *http.Client {
 		// person saw "bot service is unavailable" (papers 2026-10-30).
 		return &http.Client{Timeout: demoSkillCallTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}
+	if method == http.MethodPost && (strings.Contains(path, "/knowledge/import/file") || strings.Contains(path, "/knowledge/import/image")) {
+		// A document can be 50MB, and an image import waits on OCR. The
+		// default 15s client would report a failure for an upload that is
+		// still arriving.
+		return &http.Client{Timeout: 3 * time.Minute, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
+	}
 	if method == http.MethodDelete && instancePathOnly(path) {
 		return &http.Client{Timeout: instanceDeleteTimeout, Transport: base.Transport, CheckRedirect: base.CheckRedirect}
 	}

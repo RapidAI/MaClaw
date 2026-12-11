@@ -6,30 +6,20 @@ Welcome to **MaClaw** — your **Programming Little Crayfish (编程小龙虾)**
 
 Here is the detailed operation guide:
 
-## 1. First Launch & Onboarding (4 Steps)
+## 1. First Launch & Onboarding
 
-When you launch MaClaw for the first time, a guided wizard walks you through setup in just four steps:
+When you launch MaClaw for the first time, a guided wizard walks you through setup. The default free-trial path is a single step: register your account. Turn off the free trial (or choose offline mode) and the wizard adds an LLM configuration step.
 
 ### Step 1: Register
-*   Enter your email address to register (invitation code required in some regions)
-*   Registration unlocks remote programming capabilities
+*   Enter your email or phone number to register (invitation code required in some regions)
+*   Registration unlocks remote programming and the official model service (free trial)
 
-### Step 2: Choose Mode
-*   **Professional Mode (Pro)**: For developers — full access to all advanced features (three-state programming, Swarm orchestration, SSH/browser monitoring, MCP management, memory system, etc.)
-*   **Simplified Mode (Simple)**: For office workers & everyday users — streamlined zero-barrier interface focused on conversational AI. Write documents, build reports, look up info with ease
-*   Switch between modes at any time with one click — **developers use Pro mode to code, office workers use Simple mode to get things done. Everyone's covered.**
-
-### Step 3: Configure AI Model
+### Step 2: Configure AI Model (when free trial is off or in offline mode)
 *   Choose from preset LLM providers (e.g., GLM, DeepSeek, Mistral AI, etc.)
 *   Enter your API Key and test connectivity
 *   Also supports OAuth one-click login and free trial access
 
-### Step 4: Bind WeChat (Optional)
-*   Scan the QR code to bind your little crayfish to your WeChat
-*   Once bound, chat with your little crayfish anytime via WeChat
-*   Send messages from your phone to command it to write code, look up information, or process documents
-
-> Four steps and you're done — use the desktop interface on your PC, or command it via WeChat on your phone. Always online, always available.
+> IM binding (WeChat, Feishu, QQ, Telegram, Lansenger) is no longer part of first-run onboarding — scan in Settings → IM channels whenever you want it. UI mode (Pro/Simple) can also be switched anytime in Settings.
 
 ## 2. Startup and Environment Check
 

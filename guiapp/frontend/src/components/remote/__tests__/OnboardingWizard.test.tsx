@@ -1652,7 +1652,7 @@ describe('OnboardingWizard registration', () => {
         expect(baseProps.onRegistered).not.toHaveBeenCalled();
     });
 
-    it('tests first, then saves providers with final supports_vision in step 3', async () => {
+    it('tests first, then saves providers with final supports_vision in the LLM step', async () => {
         ActivateRemoteMock.mockResolvedValue({ vip_flag: true });
         GetMaclawLLMProvidersMock.mockResolvedValue({
             providers: [
@@ -1727,7 +1727,7 @@ describe('OnboardingWizard registration', () => {
         await waitFor(() => expect(baseProps.onLLMConfigured).toHaveBeenCalledTimes(1));
     });
 
-    it('does not save when llm detection fails in step 3', async () => {
+    it('does not save when llm detection fails in the LLM step', async () => {
         ActivateRemoteMock.mockResolvedValue({ vip_flag: true });
         GetMaclawLLMProvidersMock.mockResolvedValue({
             providers: [
