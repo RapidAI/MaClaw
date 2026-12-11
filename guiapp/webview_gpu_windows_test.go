@@ -5,6 +5,7 @@ package guiapp
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -71,6 +72,41 @@ func TestWebviewGPUFailureNotRecordedWhenGPUWasOff(t *testing.T) {
 	recordWebviewGPUFailure(dir, "software-rendered-blank")
 	if _, err := os.Stat(filepath.Join(dir, webviewGPUFailureMarkerName)); !os.IsNotExist(err) {
 		t.Fatalf("marker must not be written when GPU was not in use, stat err = %v", err)
+	}
+}
+
+
+// The presentation mode decides which browser switches reach WebView2. The
+// reader's invisible pointer is a presentation failure, so the two extra
+// modes have to keep the GPU rasteriser (the paint watchdog still has to be
+// able to blame the GPU for a blank window) while taking the DirectComposition
+// presentation away.
+func TestWebviewRenderModeSelection(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		env       string
+		wantName  string
+		wantArgs  []string
+		wantGPU   bool
+	}{
+		{env: "", wantName: "gpu", wantArgs: nil, wantGPU: true},
+		{env: "on", wantName: "gpu", wantArgs: nil, wantGPU: true},
+		{env: "off", wantName: "software", wantArgs: []string{"--disable-gpu"}, wantGPU: false},
+		{env: "nodcomp", wantName: "nodcomp", wantArgs: []string{"--disable-direct-composition"}, wantGPU: true},
+		{env: "nocomp", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
+	}
+	for _, tc := range cases {
+		t.Setenv(webviewGPUPolicyEnvKey, tc.env)
+		mode := resolveWebviewRenderMode(dir)
+		if mode.name != tc.wantName {
+			t.Errorf("%s=%q: mode = %q, want %q", webviewGPUPolicyEnvKey, tc.env, mode.name, tc.wantName)
+		}
+		if mode.gpuActive != tc.wantGPU {
+			t.Errorf("%s=%q: gpuActive = %v, want %v", webviewGPUPolicyEnvKey, tc.env, mode.gpuActive, tc.wantGPU)
+		}
+		if strings.Join(mode.args, " ") != strings.Join(tc.wantArgs, " ") {
+			t.Errorf("%s=%q: args = %v, want %v", webviewGPUPolicyEnvKey, tc.env, mode.args, tc.wantArgs)
+		}
 	}
 }
 

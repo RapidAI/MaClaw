@@ -5645,6 +5645,62 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
 - Resize cursors: the v2 fork patch (8-way edge cursors for frameless
   windows, 406407d5) needs NO port — v3's runtime implements all 8 natively
   (drag.ts cursorForEdge + corner detection) plus `wails:resize:` IPC.
+- **指针消失（伴读 / 全屏）**：整个窗口不画指针、但 hover/点击全部照常，移到工具栏一类
+  区域又自己回来。**根因在呈现层，不在光标本身**：GPU 合成时 WebView2 的内容经 DirectComposition
+  的 swapchain 上屏，DWM 会把这样一块「简单、铺满窗口」的表面提升成**硬件 overlay 平面**，
+  而**系统指针是画在这层平面之下**的——指针被内容盖住了。
+  决定性对照实验：`MACLAW_WEBVIEW_GPU=off`（即 `--disable-gpu`，整机软件渲染）启动后**指针立刻
+  可见**（用户实测），因为软件渲染根本没有 overlay 平面。
+  佐证：伴读窗口的子树里有 `Intermediate D3D Window`（WS_EX_LAYERED|WS_EX_NOREDIRECTIONBITMAP，
+  即 DComp 合成面），与窗口同尺寸。
+  - **OS 层面查不出来**：`GetCursorInfo` 报 `CURSOR_SHOWING=true`、句柄有效、位图有 144 个可见
+    像素（就是一枚正常箭头）。指针确实被「设置」了，只是没被画出来——**不要用 OS 报告反推可见性**。
+  - **为什么所有 OS 级检查都说「光标是好的」**：`CURSOR_SHOWING` 反映的是**光标所在窗口所属线程**的
+    绘制状态，不是调用线程的显示计数；而且它只看「有没有指针」，不看「这个精灵画出来是什么」。
+    实测：本线程计数压到 -3 时 `CURSOR_SHOWING` 仍是 true。所以 `ShowCursor` 配平方案在原理上
+    既测不到、也修不了这个问题（计数属于 WebView2 浏览器进程的线程，宿主进程够不着）。
+  - **呈现模式开关**（`guiapp/webview_render_mode.go` + `guiapp/webview_gpu_windows.go`，
+    环境变量 `MACLAW_WEBVIEW_GPU`，沿用旧的 `on/off` 同一把钥匙）：
+    - `gpu`（默认）：GPU 合成 + DirectComposition，无额外开关。
+    - `off`：`--disable-gpu`，整机软件渲染，**指针一定可见**（已实测），代价是 CPU 光栅。
+    - `nodcomp`：`--disable-direct-composition`，保留 GPU 光栅、拿掉 DComp 呈现。
+    - `nocomp`：`--disable-gpu-compositing`，保留 GPU 光栅、合成改到 CPU。
+    切换**不用重编**：改环境变量重启即可；`off` 永远是兜底。
+  - **顺带保留的上游绕过**：`guiapp/main_wails3.go` 的 `Windows.DisabledFeatures` 加
+    `HideCursorWhileTyping`（WebView2 152+ 的「键入时隐藏指针」；上游
+    MicrosoftEdge/WebView2Feedback#5687）。WebView2 会把 `--disable-features` 跟它自己的内置列表
+    合并、**命令行上最后一个生效**，所以同一个开关还要放进 app 级 `AdditionalBrowserArgs`（排最后）。
+    验证必须**按 pid 精确查本次启动的** `msedgewebview2.exe` 的 CommandLine——用
+    `Select-Object -First 1` 会命中历史遗留的浏览器进程而误判成「参数没生效」。
+  - **自愈层**（third_party/wails3 `webview_window_windows.go`）：窗口级 `WM_TIMER` 看门狗，每秒检查一次
+    **指针精灵的像素**（`w32.CursorSpriteVisiblePixels`）。连续 2 次读到「0 可见像素」且指针在本窗口上，
+    就用 `execJS` 把光标下那个元素的 `cursor` 临时改成 `default`（600ms 后还原）：这一次样式变化会让
+    WebView 出一帧，合成器就把待提交的光标换上来了，指针立刻回来。日志行：
+    `cursor: repaired an invisible pointer (Chromium left its empty placeholder cursor on screen)`。
+    检测条件**不能**用 `CURSOR_SHOWING`（见上）。Chromium 每次换光标都会短暂摆一次空光标，所以要
+    连续 2 次才动手。**注意它治的不是上面那条**：本故障里精灵并不为空（是一枚正常箭头），
+    看门狗不会触发；它治的是 Chromium 摆空占位光标那一种（确实在别的 WebView 上抓到过
+    `visiblePixels=0`）。
+  - **别再丢的守卫**（v2 fork 有、迁 wails3 时丢了的那条）：全屏/最大化时窗口没有可拖的边缘，
+    但 runtime 的 `drag.ts` 仍按 `SM_CYSIZEFRAME` 给边缘刷 resize 光标，而宿主**只在建窗时**
+    告诉前端「可缩放」，之后没人更新。现在 `pushResizableToFrontend()` 在 maximise/fullscreen
+    推 false，在 restore/unfullscreen 推回 `!DisableResize`。
+  - **伴读「全屏」并不重建窗口**：wails3 的 `fullscreen()` 只是把样式换成 `WS_POPUP` +
+    `SetWindowPos(SWP_FRAMECHANGED)`，HWND 和 WebView 都不变——所以「窗口销毁导致指针状态丢失」
+    这条假设不成立，别再往那个方向查。
+  - **排查工具**：`tools/cursorprobe`（原版的窗口类名还是 v2 的 `wailsWindow`，wails3 的类名
+    是 `WailsWebviewWindow`，所以它一直找不到窗口；现在用 `-pid`/`-title`/`-hwnd` 选窗口）。
+    两条纪律：**取样时绝不能移动鼠标**——在 WebView 上移动鼠标会让 Chromium 立刻重算光标，把故障
+    「治好」，于是永远测不到坏状态（`-watch` 只读不动；其它模式会动鼠标，只能用来对比）；
+    以及**必须看窗口归属的 pid**——双屏机器上指针常在另一块屏、另一个进程上（例如 MiniMax Code 自己的
+    WebView），照着 MaClaw 的窗口取样会一直在测别的程序。模式：`-scan` 列出显示器与可见顶层窗口；
+    `-watch N` 只看不碰并抓光标位图；`-sweep` 在窗口内网格扫描、找出「精灵为空」的位置；
+    `-setarrow` 测宿主进程能否用 `SetCursor` 覆盖（不能，指针归浏览器进程的窗口所有）；
+    `-fswatch` 点全屏后只观察。`tools/cursorverify` 引用的 `[cursor] abnormal cursor` 看门狗
+    在 wails3 迁移中已经不存在了。
+  - **截图标不出指针**：GDI `CopyFromScreen` 抓屏**不含**硬件指针（伴读窗口那张快照里的黄色
+    铅笔是阅读器自己的 UI 元素，不是鼠标——当时指针在另一个坐标），所以**没有自动判据**，
+    「指针看得见吗」只能靠人眼。
 - This machine runs MaClaw over an RDP session without GPU acceleration —
   keep `WebView2CompositionHosting` on for wails3 builds here.
 - Debugging caveat on this machine: when the RDP session is disconnected or
@@ -8535,11 +8591,17 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   `TestLoadPanelResourcesReadsTheSavedChoice`——手写的
   `desktop_resources.json` 在启动时能被读进来，并且盖过请求里的规格。
   没有这条钉子，「文件写了」和「文件生效」之间就隔着一个没人验的假设。
-- **/dev/shm 改不了**：`docker update` 没有 `--shm-size`（本机和节点上的
-  docker 都没有），只能重建容器；而工作容器的创建命令
-  （`desktopd/workspace.go`）**根本不传 `--shm-size`**，所以它永远是 docker
-  默认的 64 MiB。label 里的 `maclaw.shm=2g` 是桌面容器的规格，不是工作
-  容器的，别当成工作容器的真值。
+- **/dev/shm 只有新建的容器才准**：`docker update` 没有 `--shm-size`（本机
+  和节点上的 docker 都没有），所以**已经在跑**的工作容器只能重建才能改；而
+  工作容器的创建命令以前**根本不传 `--shm-size`**（`desktopd/workspace.go`），
+  连新建时都是 docker 默认的 64 MiB。2026-12-11 补上：创建工作容器时按
+  `spec.ShmSize` 传 `--shm-size`，和桌面容器一致（`desktopd/service.go`）；
+  空值不传（docker 拒绝空的 `--shm-size`）。**老容器要等重建**才拿到新规格。
+  label 里的 `maclaw.shm=2g` 是桌面容器的规格，不是工作容器的，别当成工作
+  容器的真值。
+- **钉子**（shm）：`desktopd/workspace_test.go` 的
+  `TestWorkspaceGetsTheDesktopShmSize`（工作容器带上了 `--shm-size`）与
+  `TestWorkspaceWithoutAShmSizeSkipsTheFlag`（空值不传这个参数）。
 - **label 不是真相**：label 是创建时写的，之后可能被一次 update 改小
   （工作容器 label 写着 6g/4/2g，实际被压成 3 GiB/1.5 CPU/64 MiB）。
   判内存永远看 cgroup limit + `docker inspect .HostConfig.Memory`。

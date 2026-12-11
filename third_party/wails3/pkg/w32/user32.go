@@ -139,6 +139,7 @@ var (
 	procGetCursorPos                  = moduser32.NewProc("GetCursorPos")
 	procSetCursorPos                  = moduser32.NewProc("SetCursorPos")
 	procSetCursor                     = moduser32.NewProc("SetCursor")
+	procGetCursorInfo                 = moduser32.NewProc("GetCursorInfo")
 	procCreateIcon                    = moduser32.NewProc("CreateIcon")
 	procDestroyIcon                   = moduser32.NewProc("DestroyIcon")
 	procMonitorFromPoint              = moduser32.NewProc("MonitorFromPoint")
@@ -1324,6 +1325,14 @@ func SetCursor(cursor HCURSOR) HCURSOR {
 		uintptr(cursor),
 	)
 	return HCURSOR(ret)
+}
+
+// CURSORINFO mirrors the Win32 CURSORINFO structure.
+type CURSORINFO struct {
+	Size      uint32
+	Flags     uint32
+	HCursor   HCURSOR
+	ScreenPos POINT
 }
 
 func CreateIcon(instance HINSTANCE, nWidth, nHeight int, cPlanes, cBitsPerPixel byte, ANDbits, XORbits *byte) HICON {

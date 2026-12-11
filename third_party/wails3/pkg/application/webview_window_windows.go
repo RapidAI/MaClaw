@@ -5,6 +5,7 @@ package application
 import (
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net/url"
 	"strconv"
@@ -69,6 +70,11 @@ type windowsWebviewWindow struct {
 	// so the last host-requested navigation is the only reliable record.
 	// Main-thread only, like the rest of the webview state.
 	lastNavigatedURL string
+	// cursorEmptyTicks counts the consecutive watchdog checks that saw an
+	// empty pointer sprite over this window. The repair only runs after a
+	// short run of them, because Chromium parks the empty cursor for a
+	// moment on every cursor change.
+	cursorEmptyTicks int
 	// webviewRecoveryAttempts counts consecutive process-failure recoveries
 	// that have not yet produced a completed navigation. navigationCompleted
 	// resets it, so a recovery that works costs nothing; a controller that
@@ -444,6 +450,117 @@ func (w *windowsWebviewWindow) setURL(url string) {
 
 func (w *windowsWebviewWindow) setResizable(resizable bool) {
 	w.setStyle(resizable, w32.WS_THICKFRAME)
+	w.pushResizableToFrontend(resizable)
+}
+
+// cursorSpriteWatchdog repairs a pointer that the WebView left invisible.
+//
+// Since M72 the viz compositor owns the cursor: Chromium hands the new
+// cursor shape to the compositor, and the compositor applies it when it
+// produces the next frame. While the update is pending Chromium parks an
+// empty (fully transparent) cursor on the window, and GetCursorInfo keeps
+// reporting CURSOR_SHOWING with a valid handle. So the pointer is invisible
+// while every OS-level check says that it is fine.
+//
+// A page that stopped producing frames - a static reader in fullscreen is
+// the usual case - never delivers that update and the empty placeholder
+// stays on screen: the pointer is gone while hover and clicks keep
+// working. The repair makes the WebView produce a frame and recompute the
+// cursor for the node under the mouse, which is exactly what the user does
+// by moving onto a toolbar button when the pointer comes back.
+//
+// The check runs on the window's own thread, which is where the cursor
+// sprite painted for this window is decided.
+const (
+	// cursorRepairTimerID is the WM_TIMER id of the pointer watchdog.
+	cursorRepairTimerID = 0x4D43
+	// cursorRepairIntervalMS is how often it checks. The check reads one
+	// sprite, and it does nothing at all while the pointer is visible.
+	cursorRepairIntervalMS = 1000
+	// cursorEmptyTicksBeforeRepair is how many consecutive checks must see
+	// an empty sprite before the repair runs. Chromium uses the empty
+	// cursor for a moment on every cursor change, so one empty tick is
+	// normal and must not trigger anything.
+	cursorEmptyTicksBeforeRepair = 2
+)
+
+// cursorSpriteHooks are the two probes the watchdog needs. The tests swap
+// them so the policy can be exercised without a live WebView.
+var cursorSpriteHooks = struct {
+	empty      func() bool
+	overWindow func(hwnd w32.HWND) bool
+}{
+	empty:      cursorSpriteIsEmpty,
+	overWindow: cursorPointerOverWindow,
+}
+
+// cursorSpriteIsEmpty reports whether the pointer sprite that would be
+// painted right now renders as nothing.
+func cursorSpriteIsEmpty() bool {
+	visible, ok := w32.CursorSpriteVisiblePixels()
+	return ok && visible == 0
+}
+
+// cursorPointerOverWindow reports whether the pointer sits over the given
+// window or over one of its children: the WebView renders into a child
+// window, so the child counts as the window.
+func cursorPointerOverWindow(hwnd w32.HWND) bool {
+	x, y, ok := w32.GetCursorPos()
+	if !ok {
+		return false
+	}
+	under := w32.WindowFromPoint(x, y)
+	if under == 0 {
+		return false
+	}
+	if under == hwnd {
+		return true
+	}
+	return w32.IsChild(hwnd, under)
+}
+
+// cursorWatchdogTick runs one watchdog step. It is separate from the window
+// so the policy can be tested without a live WebView.
+func (w *windowsWebviewWindow) cursorWatchdogTick(repair func()) {
+	if !cursorSpriteHooks.overWindow(w.hwnd) || !cursorSpriteHooks.empty() {
+		w.cursorEmptyTicks = 0
+		return
+	}
+	w.cursorEmptyTicks++
+	if w.cursorEmptyTicks < cursorEmptyTicksBeforeRepair {
+		return
+	}
+	w.cursorEmptyTicks = 0
+	repair()
+}
+
+// cursorRepairJS forces a cursor recompute for the node under the mouse.
+// The inline cursor is put back after a moment so the page keeps its own
+// cursor for that node.
+const cursorRepairJS = `(function(){var dpr=window.devicePixelRatio||1;var el=document.elementFromPoint(%d/dpr,%d/dpr)||document.body||document.documentElement;if(!el)return;var p=el.style.getPropertyValue("cursor");var pr=el.style.getPropertyPriority("cursor");el.style.setProperty("cursor","default","important");setTimeout(function(){if(pr){el.style.setProperty("cursor",p,pr);}else{el.style.removeProperty("cursor");}},600);})();`
+
+// repairCursorSprite makes the WebView recompute the pointer for the node
+// under the mouse. The style change produces a frame, the compositor
+// delivers the pending cursor update, and the pointer comes back.
+func (w *windowsWebviewWindow) repairCursorSprite() {
+	x, y, ok := w32.GetCursorPos()
+	if !ok {
+		return
+	}
+	clientX, clientY, ok := w32.ScreenToClient(w.hwnd, x, y)
+	if !ok {
+		return
+	}
+	w.execJS(fmt.Sprintf(cursorRepairJS, clientX, clientY))
+	log.Printf("[Windows] cursor: repaired an invisible pointer (Chromium left its empty placeholder cursor on screen)")
+}
+
+// pushResizableToFrontend tells the page whether the window can still be
+// resized. The runtime paints resize cursors on the window edges while the
+// window claims to be resizable; a maximised or fullscreen frame cannot be
+// resized, so the cursor would promise an edge drag that does nothing. The
+// v2 fork guarded this and the wails3 port lost the guard.
+func (w *windowsWebviewWindow) pushResizableToFrontend(resizable bool) {
 	w.execJS(fmt.Sprintf("window._wails.setResizable(%v);", resizable))
 }
 
@@ -652,6 +769,14 @@ func (w *windowsWebviewWindow) run() {
 	getNativeApplication().registerWindow(w)
 
 	w.setResizable(!options.DisableResize)
+
+	// Watchdog for a pointer that Chromium left invisible (see
+	// cursorSpriteWatchdog). The timer message is delivered to the
+	// window's own thread, which is where the pointer sprite that is
+	// painted for this window is decided.
+	if w32.SetTimer(w.hwnd, cursorRepairTimerID, cursorRepairIntervalMS, 0) == 0 {
+		log.Printf("[Windows] cursor: the pointer watchdog could not be started")
+	}
 
 	w.setIgnoreMouseEvents(options.IgnoreMouseEvents)
 
@@ -1090,6 +1215,8 @@ func (w *windowsWebviewWindow) unminimise() {
 
 func (w *windowsWebviewWindow) maximise() {
 	w32.ShowWindow(w.hwnd, w32.SW_MAXIMIZE)
+	// A maximised frame has no resize edges to drag.
+	w.pushResizableToFrontend(false)
 	if w.chromium.GetController() != nil {
 		w.chromium.Focus()
 	}
@@ -1102,6 +1229,7 @@ func (w *windowsWebviewWindow) unmaximise() {
 
 func (w *windowsWebviewWindow) restore() {
 	w32.ShowWindow(w.hwnd, w32.SW_RESTORE)
+	w.pushResizableToFrontend(!w.parent.options.DisableResize)
 	if w.chromium.GetController() != nil {
 		w.chromium.Focus()
 	}
@@ -1172,6 +1300,9 @@ func (w *windowsWebviewWindow) fullscreen() {
 	// Hide the menubar in fullscreen mode
 	w32.SetMenu(w.hwnd, 0)
 
+	// A fullscreen frame has no resize edges to drag.
+	w.pushResizableToFrontend(false)
+
 	if w.chromium.GetController() != nil {
 		w.chromium.Focus()
 	}
@@ -1201,6 +1332,7 @@ func (w *windowsWebviewWindow) unfullscreen() {
 	w32.SetWindowPos(w.hwnd, 0, 0, 0, 0, 0,
 		w32.SWP_NOMOVE|w32.SWP_NOSIZE|w32.SWP_NOZORDER|w32.SWP_NOOWNERZORDER|w32.SWP_FRAMECHANGED)
 	w.enableSizeConstraints()
+	w.pushResizableToFrontend(!w.parent.options.DisableResize)
 	w.parent.emit(events.Windows.WindowUnFullscreen)
 }
 
@@ -1798,6 +1930,9 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 
 	switch msg {
 	case w32.WM_ACTIVATE:
+		// The pointer can still be stuck from an earlier transition
+		// when the window comes back to the foreground.
+		w.cursorEmptyTicks = 0
 		if int(wparam&0xffff) == w32.WA_INACTIVE {
 			// Re-activating the window should return focus to the WebView.
 			w.focusHandoff.reset()
@@ -1824,6 +1959,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 			}
 		}
 	case w32.WM_DESTROY:
+		w32.KillTimer(w.hwnd, cursorRepairTimerID)
 		// The HWND is being torn down regardless of which path initiated it
 		// (Close(), the X button, or process shutdown). The Go-level destroy()
 		// hook only runs for the explicit WebviewWindow.Destroy() path, so the
@@ -1978,7 +2114,15 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 		w.processKeyBinding(uint(wparam))
 	case w32.WM_KEYUP:
 		w.parent.emit(events.Windows.WindowKeyUp)
+	case w32.WM_TIMER:
+		if wparam == cursorRepairTimerID {
+			w.cursorWatchdogTick(func() { w.repairCursorSprite() })
+			return 0
+		}
 	case w32.WM_SIZE:
+		// A shape change is when Chromium's pending cursor update is most
+		// likely to be dropped. The watchdog timer picks it up.
+		w.cursorEmptyTicks = 0
 		reassertVisualHostAfterSize := false
 		switch wparam {
 		case w32.SIZE_MAXIMIZED:

@@ -6,6 +6,11 @@ package guiapp
 // failure mode this record do not exist on the other platforms, whose webviews
 // handle acceleration themselves.
 
+// resolveWebviewRenderMode always reports the default mode off Windows:
+// the Windows only presentation modes exist for WebView2, which the other
+// platforms do not use.
+func resolveWebviewRenderMode(string) webviewRenderMode { return webviewRenderModeGPU }
+
 func webviewGPUDisabled(string) bool         { return false }
 func noteWebviewGPUActive(bool)              {}
 func recordWebviewGPUFailure(string, string) {}

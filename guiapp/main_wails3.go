@@ -211,25 +211,39 @@ func Main(v string) {
 	// Both windows share the brand-scoped WebView2 profile.
 	webviewUserDataPath := defaultWebviewUserDataPath()
 	clearWebviewAssetCacheIfNeeded(webviewUserDataPath)
-	gpuDisabled := webviewGPUDisabled(webviewUserDataPath)
+	renderMode := resolveWebviewRenderMode(webviewUserDataPath)
+	gpuDisabled := !renderMode.gpuActive
 	// The paint watchdog may only blame GPU compositing when acceleration was
 	// actually in use this launch (recordWebviewGPUFailure consults this flag),
 	// so a remembered --disable-gpu / RDP launch never records another GPU
 	// failure for an unrelated slow start.
-	noteWebviewGPUActive(!gpuDisabled)
+	noteWebviewGPUActive(renderMode.gpuActive)
 	// The opening title on the environment-check screen plays once with sound
 	// before any click. WebView2's default autoplay policy drops that audio.
 	// The Go loader clears WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS immediately
-	// before it creates the environment, so the flag has to ride the COM
+	// before it creates the environment, so every switch has to ride the COM
 	// AdditionalBrowserArgs channel, which applies to every window in this
 	// process. The file companion does not load this video.
-	browserArgs := []string{"--autoplay-policy=no-user-gesture-required"}
-	if gpuDisabled {
-		browserArgs = append(browserArgs, "--disable-gpu")
-		os.Setenv("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--disable-gpu")
+	browserArgs := []string{
+		"--autoplay-policy=no-user-gesture-required",
 	}
+	// The presentation mode comes from the GPU policy: it decides whether
+	// WebView2 composites on the GPU, and whether the content may reach the
+	// screen as a DirectComposition overlay plane (see webview_render_mode.go).
+	browserArgs = append(browserArgs, renderMode.args...)
+	// WebView2 merges --disable-features with its own built-in list and
+	// the last switch on the command line wins, so the feature list has
+	// to be the LAST switch handed over. HideCursorWhileTyping lets
+	// Chromium hide the pointer while typing, and WebView2 152+ shipped
+	// it with an unbalanced hide that leaves the pointer invisible over
+	// the whole app while the app keeps working
+	// (MicrosoftEdge/WebView2Feedback#5687). The wails3 window also
+	// watches the pointer sprite and repairs an empty one, so this
+	// switch is the belt to that pair of braces.
+	browserArgs = append(browserArgs,
+		"--disable-features=msSmartScreenProtection,HideCursorWhileTyping")
 	visualHosting := useVisualHostingWails3()
-	bootLog("wails3 gpuDisabled=%v visualHosting=%v remote=%v", gpuDisabled, visualHosting, perfSessionIsRemote())
+	bootLog("wails3 renderMode=%s gpuDisabled=%v visualHosting=%v remote=%v", renderMode.name, gpuDisabled, visualHosting, perfSessionIsRemote())
 	launch := classifyDesktopLaunch(args)
 	companionLaunch := launch.Mode == desktopLaunchFileCompanion
 	mainPending := companionLaunch || launch.StartHidden
@@ -273,6 +287,17 @@ func Main(v string) {
 			// the user's existing profile instead of a fresh default.
 			WebviewUserDataPath:  webviewUserDataPath,
 			AdditionalBrowserArgs: browserArgs,
+			// WebView2 152+ honours the Windows "hide pointer while typing"
+			// option, and it shipped with an unbalanced hide: the pointer
+			// can stay invisible over the whole app while the app keeps
+			// working exactly as before
+			// (MicrosoftEdge/WebView2Feedback#5687). The reader's own
+			// fullscreen button is enough to trigger it. The feature buys a
+			// desktop app nothing, so keep it off. The same switch also
+			// rides the app level browserArgs above, which is the copy that
+			// wins: WebView2 merges --disable-features with its own list
+			// and the last switch on the command line is the one in force.
+			DisabledFeatures: []string{"HideCursorWhileTyping"},
 		},
 		SingleInstance: &application.SingleInstanceOptions{
 			UniqueID: singleInstanceUniqueID(),

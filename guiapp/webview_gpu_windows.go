@@ -11,7 +11,7 @@ import (
 	"syscall"
 )
 
-// WebView2 GPU acceleration policy.
+// WebView2 presentation policy.
 //
 // GPU compositing is on by default. It is what makes scrolling, transitions and
 // the assistant's streaming output smooth; with it disabled every frame is
@@ -29,8 +29,22 @@ import (
 //
 // Operators can force either direction:
 //
-//	MACLAW_WEBVIEW_GPU=off  disable (same as the old behaviour)
-//	MACLAW_WEBVIEW_GPU=on   enable and clear any recorded failure
+//	MACLAW_WEBVIEW_GPU=on   GPU compositing + DirectComposition (default)
+//	MACLAW_WEBVIEW_GPU=off  software rendering (--disable-gpu)
+//
+// Two further modes exist for the reader's invisible pointer. That failure is
+// a presentation problem, not a raster problem: with GPU compositing the
+// WebView2 content reaches the screen through a DirectComposition swapchain
+// that DWM may promote to a hardware overlay plane, and the system pointer is
+// painted underneath that plane. The pointer disappears while every OS level
+// check still reports a perfectly normal arrow cursor (GetCursorInfo reports
+// CURSOR_SHOWING and a bitmap with visible pixels), so nothing in the app can
+// detect it. Software rendering never creates that plane and the pointer comes
+// back, at the cost of a CPU rasteriser for the whole app. The two extra modes
+// keep the GPU rasteriser and only move the presentation off that plane:
+//
+//	MACLAW_WEBVIEW_GPU=nodcomp  GPU raster, no DirectComposition presentation
+//	MACLAW_WEBVIEW_GPU=nocomp   GPU raster, the frame is composited on the CPU
 //
 // The marker lives beside the WebView profile so it is brand-isolated like the
 // rest of the WebView state.
@@ -45,24 +59,32 @@ const webviewGPUFailureMarkerName = ".maclaw-webview-gpu-failed"
 // watchdog only blames GPU compositing when it was actually in use.
 var webviewGPUActive atomic.Bool
 
-// webviewGPUDisabled reports whether WebView2 should start with --disable-gpu.
-func webviewGPUDisabled(userDataPath string) bool {
+// resolveWebviewRenderMode decides how this launch presents WebView2 content.
+// The precedence is: explicit env override > recorded blank-window failure >
+// remote session > default.
+func resolveWebviewRenderMode(userDataPath string) webviewRenderMode {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(webviewGPUPolicyEnvKey))) {
 	case "off", "0", "false", "no", "disable", "disabled":
 		log.Printf("[webview-gpu] disabled by %s", webviewGPUPolicyEnvKey)
-		return true
+		return webviewRenderModeSoftware
+	case "nodcomp", "no-dcomp", "nodirectcomposition":
+		log.Printf("[webview-gpu] %s=nodcomp: GPU raster stays on, the DirectComposition presentation is dropped", webviewGPUPolicyEnvKey)
+		return webviewRenderModeNoDirectComposition
+	case "nocomp", "no-gpu-compositing", "nogpucompositing":
+		log.Printf("[webview-gpu] %s=nocomp: GPU raster stays on, compositing moves to the CPU", webviewGPUPolicyEnvKey)
+		return webviewRenderModeNoGPUCompositing
 	case "on", "1", "true", "yes", "enable", "enabled":
 		// An explicit enable is a request to retry: drop the recorded failure
 		// so the next automatic decision starts clean.
 		clearWebviewGPUFailure(userDataPath)
 		log.Printf("[webview-gpu] enabled by %s", webviewGPUPolicyEnvKey)
-		return false
+		return webviewRenderModeGPU
 	}
 
 	if marker, err := webviewGPUFailureMarkerPath(userDataPath); err == nil {
 		if _, statErr := os.Stat(marker); statErr == nil {
 			log.Printf("[webview-gpu] disabled: previous launch recorded a blank-window failure marker=%q", marker)
-			return true
+			return webviewRenderModeSoftware
 		}
 	}
 
@@ -73,10 +95,15 @@ func webviewGPUDisabled(userDataPath string) bool {
 	// on exactly these GPU-less configurations (VMs, RDP, high-DPI NVIDIA).
 	if perfSessionIsRemote() {
 		log.Printf("[webview-gpu] disabled: remote desktop session without hardware acceleration")
-		return true
+		return webviewRenderModeSoftware
 	}
 
-	return false
+	return webviewRenderModeGPU
+}
+
+// webviewGPUDisabled reports whether this launch renders WebView2 in software.
+func webviewGPUDisabled(userDataPath string) bool {
+	return !resolveWebviewRenderMode(userDataPath).gpuActive
 }
 
 // noteWebviewGPUActive records whether this launch actually enabled GPU
