@@ -2966,8 +2966,8 @@ B，肯定看不到。
 | guiapp 全包（约 14k 用例） | **✓ 全绿**（867.4s，轮四十的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，203.4s） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败） |
 | MaClawSrv 全包 | **✓ 全绿**（328.8s） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
-| 真实 Hub 端到端 | **一半跑过了**（见 §19.55） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**现在也跑过了：`hub/profiletest` 起的是真的处理器 + 真的身份服务 + 真的落盘目录，客户端那一侧是真的 `guiapp.App`（`guiapp/profile_hub_e2e_test.go`：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；假 token 被拒 + 每日额度封顶）。**还没跑**的是 Hub **进程**本身（配置、启动、部署）与真正的第二台机器 —— 那两件要两台机器 |
-| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 要两台机器，步骤 6 要第二个租户里的同 email 账号 |
+| 真实 Hub 端到端 | **数据面跑过了**（见 §19.55、§19.56） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**还没跑**的是 Hub **进程**本身（配置、启动、部署）与真正的第二台机器 —— 那两件要两台机器 |
+| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 的**数据面**（推/拉、合并、删除）已经在真 Hub 上验过（§19.55、§19.56），剩下的只是**两台物理机器**；步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
 
@@ -3526,6 +3526,54 @@ flaky（`AGENTS.md` 已记），不是新问题。
 —— 认证 / 租户 / 目录权限这三件跑过了；**还没跑**的是 Hub **进程**本身（配置、
 启动、部署）与真正的第二台机器（步骤 3 / 步骤 6 仍要两台机器与第二个租户里的同
 email 账号）。
+
+### 19.56 复查轮四十三：§19.43 步骤 3 的另外两条跨端验收 —— 其中一条的守卫从来没被咬住
+
+上一轮（§19.55）把「推 → 云端落盘 → 另一台机器拉回来」「跨租户同 email 互不可见」
+「冲突链合并后云端两条都在」「假 token 被拒 + 每日额度封顶」跑到了真 Hub 上。
+§19.43 步骤 3 那张表里**还有两条**没上过真 Hub：
+
+| 步骤 3 的哪一条 | 以前在哪验的 |
+| --- | --- |
+| 第三条：同一维度冲突 → **用户确认（`user_confirmed`）的那条胜出** | `guiapp/profile_sync_confirmed_roundtrip_test.go` —— 对着**假 Hub** |
+| 第四条：A 删掉一条偏好 → B 上那条也没了（删除跟着画像跨端走，§4.5） | `guiapp/profile_sync_reset_test.go` —— 对着**假 Hub** |
+
+假 Hub 不认证、不分租户、也不落目录。**合并规则是在客户端做的**，所以合并规则
+本身没被假 Hub 改坏 —— 但「客户端发过去的那份字节，真 Hub 存下来还是不是那一
+份」没人验过：删除标记（`cleared_at`）就是靠这个活的（中间任何一层把它规范化一
+遍，「用户删了」与「这台机器不知道」又分不开）。
+
+这一轮把这两条也打到真 Hub 上（`guiapp/profile_hub_e2e_test.go`）。
+
+**顺带翻出来一条从来没被咬住的守卫**：
+
+§4.5 明写「用户亲口说的最大：`user_confirmed` 的一方胜出，**永不被自动推断覆盖**」。
+代码里这一条是 `MergeDimension` 的 `incoming.UserConfirmed && !dim.UserConfirmed`
+分支。A/B 掏空这一支 → **以前那条用例照绿**：合并后的值还是「简短」
+（`user_confirmed` ⇒ 置信度 1.0，置信度那把尺子给出的是同一个答案），而旧用例
+只断言值 —— 抓不到。
+
+掏空之后的实际后果不是「值错了」，是**赢的那份丢了「用户确认过」这个标记**、
+置信度被砍半（1.0 → 0.5）：值看着对，但「用户亲口说的」这件事没了 —— 以后任何
+一条机器推断都能盖掉它。
+
+所以这一轮把断言加严：合并之后赢的那份**还得带着 `user_confirmed` 标记、置信度
+还是 1.0**。加了这条之后掏空守卫 → 用例变红。
+
+**A/B 掏空**（三处守卫逐个掏空，逐个变红，还原后文件哈希原样）：
+
+| 掏空的动作 | 变红的用例 | 症状 |
+| --- | --- | --- |
+| `MergeDimension` 的 `user_confirmed` 分支 | `TestProfileSyncKeepsTheUserConfirmedValueAgainstTheRealHub` | 值还在，但 `user_confirmed` 标记没了、置信度砍半 —— **旧用例照绿** |
+| `MergeDimension` 的删除合并分支 | `TestProfileSyncPropagatesTheDeletionAgainstTheRealHub` | 「the deleted value is still on the other machine: 简短」 |
+| `profileSyncDocument` 的「删除标记也上云」 | `TestProfileSyncPropagatesTheDeletionAgainstTheRealHub` | 「the cloud document has no dimension communication_style」 |
+
+**§19.44 的收口跟着改**：步骤 3 的四条**数据面**验收（推/拉、不同维度合并、
+同一维度 `user_confirmed` 胜出、删除传播）现在都在真 Hub 上跑过了；**还没跑**的
+是 Hub **进程**本身（配置、启动、部署）与真正的第二台机器 —— 步骤 3 第一行里
+doctor 那一行的「上次推」「画像存在=是」仍是在本机那侧验的（走的是
+`recordProfileSyncResult`），它的数据源（真 Hub 回的 `has_document`）已经在真
+Hub 上验过（跨租户那条用例断言的就是「另一个租户看到的是没有文档」）。
 
 
 
