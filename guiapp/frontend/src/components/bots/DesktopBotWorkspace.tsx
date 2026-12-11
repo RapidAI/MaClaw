@@ -11827,6 +11827,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 <BotCapabilitySettingsDialog
                     heading={text.settingsTitle}
                     lang={lang}
+                    botId={selected?.id || ''}
+                    instanceId={selected?.instanceId || ''}
                     tabs={<BotSettingsTabs active="tools" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setToolsOpen(false)}
                 />

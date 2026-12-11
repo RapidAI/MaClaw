@@ -128,6 +128,8 @@ type Props = {
     heading: string;
     tabs?: ReactNode;
     lang: string;
+    botId?: string;
+    instanceId?: string;
     onClose: () => void;
 };
 
@@ -267,6 +269,9 @@ export function BotCapabilitySettingsDialog({ heading, tabs, lang, onClose }: Pr
             if (!live) return;
             setPage(next || { mcp: [], skills: [] });
             if (next?.warning) setNotice(next.warning);
+            const drafted: Record<string, string> = {};
+            for (const row of next?.mcp || []) drafted[row.id] = (row.read_tools || []).join(', ');
+            setReads(drafted);
         }).catch((error: unknown) => {
             if (live) setNotice(error instanceof Error ? error.message : String(error));
         });
