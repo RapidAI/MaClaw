@@ -465,7 +465,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 		fmt.Println("Git not found. Installing...")
 		if err := a.installGitBashCLI(); err != nil {
 			fmt.Printf("-ERROR: Failed to install Git: %v\n", err)
-			fmt.Println("Git installation failed. AI tools will be installed, but some features may not work.")
+			fmt.Println("Git installation failed. Some features may not work.")
 		} else {
 			fmt.Println("Verifying Git installation...")
 			a.updatePathForGit()
@@ -489,7 +489,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 	// ===== STEP 3: Visual C++ Redistributable =====
 	fmt.Println("\n[3/5] Step 3: Visual C++ Redistributable")
 	fmt.Println("--------------------------------------")
-	fmt.Println("Checking Visual C++ Redistributable (required for codex)...")
+	fmt.Println("Checking Visual C++ Redistributable...")
 
 	arch := os.Getenv("PROCESSOR_ARCHITECTURE")
 	fmt.Printf("System Architecture: %s\n", arch)
@@ -503,7 +503,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 		fmt.Println("Visual C++ Redistributable not found. Installing...")
 		if err := a.installVCRedist(); err != nil {
 			fmt.Printf("-WARNING: Failed to install VC Redistributable: %v\n", err)
-			fmt.Println("  Some tools like codex may not work properly without it.")
+			fmt.Println("  Some features may not work properly without it.")
 		} else {
 			fmt.Println("-Visual C++ Redistributable installed successfully")
 		}
@@ -546,7 +546,6 @@ func (a *App) RunEnvironmentCheckCLI() {
 	}
 
 	fmt.Println("\n-Base environment setup completed!")
-	fmt.Println("AI tools will be installed in background when the application starts.")
 }
 
 // detectMissingCoreTools performs a lightweight (<100ms) check for core runtime
@@ -580,8 +579,9 @@ func (a *App) detectMissingCoreTools() string {
 	return ""
 }
 
-// CheckEnvironment checks and installs base environment (Node.js, Git, VC++ Runtime)
-// Tools are checked and updated in background after base environment is ready
+// CheckEnvironment checks and installs base environment (Node.js, Git, VC++ Runtime).
+// External programming tools are no longer supported, so nothing else runs after
+// the base check.
 func (a *App) CheckEnvironment(force bool) {
 	noteEnvironmentCheckEntry()
 	go func() {
@@ -602,7 +602,6 @@ func (a *App) CheckEnvironment(force bool) {
 						a.log(a.tr("Skipping base environment check (core tools verified)."))
 						log.Printf("[startup-trace] emitting env-check-done (skip path)")
 						a.emitEvent("env-check-done")
-						go a.installToolsInBackground()
 						return
 					}
 					a.log(a.tr("Core tool missing: %s. Re-running environment setup...", coreMissing))
@@ -614,7 +613,6 @@ func (a *App) CheckEnvironment(force bool) {
 					a.ensureLocalNodeBinary()
 					log.Printf("[startup-trace] emitting env-check-done (config-missing skip path)")
 					a.emitEvent("env-check-done")
-					go a.installToolsInBackground()
 					return
 				}
 				a.log(a.tr("Config not loaded yet, but core tool missing: %s. Running environment setup...", coreMissing))
@@ -675,9 +673,6 @@ func (a *App) CheckEnvironment(force bool) {
 
 		log.Printf("[startup-trace] emitting env-check-done (full-check path)")
 		a.emitEvent("env-check-done")
-
-		// Always start background tool check/update after base environment is ready
-		go a.installToolsInBackground()
 	}()
 }
 
@@ -773,120 +768,6 @@ func (a *App) ensureGit() {
 	a.installMutex.Lock()
 	a.installingGit = false
 	a.installMutex.Unlock()
-}
-
-// installToolsInBackground checks, installs and updates AI tools in background
-// This runs on every application startup
-func (a *App) installToolsInBackground() {
-	a.log(a.tr("Starting background tool check/update..."))
-
-	// Verify npm is available
-	a.log(a.tr("Verifying npm is available before installing AI tools..."))
-
-	var npmExec string
-	var npmReady bool
-	maxRetries := 10
-	retryDelay := 3 * time.Second
-
-	for i := 0; i < maxRetries; i++ {
-		if i > 0 {
-			a.log(a.tr("Retrying npm verification (attempt %d/%d)...", i+1, maxRetries))
-			time.Sleep(retryDelay)
-		}
-
-		var err error
-		npmExec, err = exec.LookPath("npm")
-		if err != nil {
-			npmExec, err = exec.LookPath("npm.cmd")
-		}
-
-		if err != nil || npmExec == "" {
-			a.log(a.tr("npm not found in PATH, updating environment..."))
-			a.updatePathForNode()
-			continue
-		}
-
-		npmTestCmd := exec.Command(npmExec, "--version")
-		npmTestCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
-		if err := npmTestCmd.Run(); err != nil {
-			a.log(a.tr("npm command test failed: %v", err))
-			continue
-		}
-
-		npmReady = true
-		break
-	}
-
-	if !npmReady || npmExec == "" {
-		a.log(a.tr("WARNING: npm not found after %d attempts. Background checks will continue, but npm-based tools may not install or update.", maxRetries))
-	} else {
-		a.log(a.tr("npm verified successfully: %s", npmExec))
-	}
-
-	tm := NewToolManager(a)
-	tools := []string{"kilo", "claude", "codex", "opencode", "codebuddy", "iflow"}
-	expectedPrefix := filepath.Clean(privateToolsDirForApp(a))
-
-	for _, tool := range tools {
-		// Try to acquire lock for this tool
-		if !a.tryLockTool(tool) {
-			a.log(a.tr("Background: %s is being installed by user, skipping...", tool))
-			continue
-		}
-
-		a.log(a.tr("Background: Checking %s in private directory...", tool))
-		a.emitEvent("tool-checking", tool)
-		status := tm.GetToolStatus(tool)
-
-		if !status.Installed {
-			// Do NOT auto-install tools that the user hasn't explicitly installed.
-			// Auto-installation causes unwanted side effects: cmd window flashes,
-			// unexpected process launches (e.g. claude.exe --version triggers Node.js
-			// initialization), and wastes bandwidth/disk for unused tools.
-			// Users can install tools on-demand via the UI.
-			a.log(a.tr("Background: %s not installed, skipping (install via UI when needed).", tool))
-			a.unlockTool(tool)
-			continue
-		} else {
-			statusPath := filepath.Clean(status.Path)
-			if expectedPrefix == "" || (statusPath != expectedPrefix && !strings.HasPrefix(statusPath, expectedPrefix+string(os.PathSeparator))) {
-				a.log(a.tr("Background: WARNING: %s found at %s (not in private directory, skipping)", tool, status.Path))
-				a.unlockTool(tool)
-				continue
-			}
-
-			a.log(a.tr("Background: %s found in private directory at %s (version: %s).", tool, status.Path, status.Version))
-			a.log(a.tr("Background: Checking for %s updates...", tool))
-			needsUpdate, latest, err := tm.NeedsUpdate(tool, status.Version)
-			if err != nil {
-				a.log(a.tr("Background: Warning: failed to check updates for %s: %v", tool, err))
-			} else if needsUpdate {
-				a.log(a.tr("Background: New version available for %s: %s (current: %s). Updating...", tool, latest, status.Version))
-				a.emitEvent("tool-updating", tool)
-				if err := tm.UpdateTool(tool); err != nil {
-					errStr := err.Error()
-					if strings.Contains(errStr, "ripgrep") && strings.Contains(errStr, "403") {
-						a.log(a.tr("Background: Warning: %s update completed with ripgrep download issue.", tool))
-					} else if strings.Contains(errStr, "EPERM") || strings.Contains(errStr, "EBUSY") {
-						a.log(a.tr("Background: Warning: %s update failed due to file lock.", tool))
-					} else {
-						a.log(a.tr("Background: ERROR: Failed to update %s: %v", tool, err))
-					}
-				} else {
-					a.log(a.tr("Background: %s updated successfully to %s.", tool, latest))
-					a.emitEvent("tool-updated", tool)
-				}
-			} else {
-				a.log(a.tr("Background: %s is already up to date (version: %s).", tool, status.Version))
-			}
-		}
-
-		// Release lock for this tool
-		a.unlockTool(tool)
-	}
-
-	a.log(a.tr("Background tool check/update complete."))
-	a.emitEvent("tools-install-done")
 }
 
 // InstallToolOnDemand installs a specific tool when user clicks on it

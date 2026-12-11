@@ -23,7 +23,7 @@ const phaseLogs: string[] =
         : phase === 'install'
             ? ['[2/4] Checking Node.js...', 'Node.js found: v22.11.0', 'Installing Node.js runtime...']
             : phase === 'done'
-                ? ['[4/4] Checking Python environment...', '— Base environment check complete.', 'Background tool check/update complete.']
+                ? ['[4/4] Checking Python environment...', '— Base environment check complete.']
                 : []
 
 function EnvSplashPreview() {
