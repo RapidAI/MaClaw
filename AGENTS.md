@@ -2481,6 +2481,13 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   照常写盘，而推送被开关挡掉：**本地改了、云端没有**，回执还说「已设置」。用户
   以为改成了，另一台机器读到的还是老值。工具入口现在也查
   `user.ProfileModeCollects()`，off 模式一个字都不写。
+- **总开关还要罩住跨端同步的两个对外入口**（§18.1）：后台那条路查了开关
+  （`scheduleProfilePush` / `PullProfileInBackground`），但 `ProfileSyncPull` 与
+  `ProfileSyncPush` 这两个对外入口没查 —— off 模式下拉取会把云端那份**合并进
+  本机画像并落盘**，推送会把本机那份交给服务端。off 是出事时的回滚开关：回滚
+  之后画像还在读写，比没有这个开关还糟。两个入口现在各查一次
+  `user.ProfileModeCollects()`，off 时回「画像当前处于关闭状态（MACLAW_PROFILE=off），
+  本操作未生效」。冲突链（拉回来合并 → 再推）走的是这两个入口的下游，一并挡住。
 - **诊断状态是路径绑定的**（§18.2）：换数据目录后，上一个目录的画像实况（维度数、
   画像是否存在、上次同步时刻）全部作废 —— 不重置的话，doctor 报的是旧目录的
   画像，欢迎页层 2 也按旧状态判断。`resetPathBoundStateForDataDirChange` 现在

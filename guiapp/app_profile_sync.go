@@ -37,6 +37,11 @@ const (
 	// 一次就够：两台设备同时改同一份画像时，合并之后通常就推得上去；还不成
 	// 说明对方还在写 —— 那就软失败，等下一次改动再推（§6 跨端验收）。
 	profileSyncPushAttempts = 2
+	// profileSyncOffMessage 是总开关关着时同步入口的回执。
+	//
+	// 口径照 manage_user_model 那条路（off 模式直接回「未生效」）：off 是
+	// 出事时的回滚开关，回滚之后画像一个字都不许写、也不许读进来。
+	profileSyncOffMessage = "画像当前处于关闭状态（MACLAW_PROFILE=off），本操作未生效"
 	// profileSyncMaxAutoRetries 是推送失败之后自动重试的上限。
 	//
 	// 失败要重试（网络抖一下、另一台设备刚写完、Hub 刚升级），但不能无限
@@ -386,6 +391,15 @@ func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, er
 // 跨端冲突（服务端 revision 变了）在这条链路里就地解决：拉回来合并，再推
 // 一次（§6 跨端验收：合并后重推，不报「保存失败」）。
 func (a *App) ProfileSyncPush(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	// 总开关罩住所有入口（§18.1：off = 画像完全不参与）。
+	//
+	// 后台那条路早就查过开关（scheduleProfilePush），这两个是对外的入口 ——
+	// 它们不查的话，off 模式下拉取会把云端那份**合并进本机画像并落盘**，
+	// 推送会把本机那份交给服务端：off 模式「一个字都不写」这条红线就漏了。
+	// off 是出事时的回滚开关，回滚之后画像还在动是最坏的一种。
+	if !user.ProfileModeCollects() {
+		return ProfileSyncStatus{Error: profileSyncOffMessage}, nil
+	}
 	status, err := a.profileSyncPush(req, profileSyncPushAttempts)
 	// 推成没推成，运维得看得见（§18.2：画像是看不见的子系统）。
 	a.publishProfilePendingPush()
@@ -488,6 +502,9 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 // 拉回来合并之后，本机可能还与云端差着 —— 那部分要补一次推送（见
 // profileSyncPull 的 pushBack）。
 func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	if !user.ProfileModeCollects() {
+		return ProfileSyncStatus{Error: profileSyncOffMessage}, nil
+	}
 	return a.profileSyncPull(req, true)
 }
 

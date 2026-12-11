@@ -2861,7 +2861,9 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 
 然后跑 `maclaw-cli doctor --pretty`，找 `user.profile` 那一行：
 
-- 期望：`profile mode=shadow; 画像存在=是; Hub 通不通=是; dimensions=… expired=0`
+- 期望：`profile mode=shadow; 画像生效=否; 画像存在=是; Hub 通不通=是; dimensions=… expired=0`
+  （「画像生效=否」是 shadow 的正常样子：采集照常，但一个字都不进对话、不影响
+  推荐 —— §18.1。切 on 之后这一位才变成「是」。）
   （`dimensions` 是**存储维度**的条数：至少 3 —— 「Go」可能同时落
   `preferred_languages` 与 `tool_preferences`，所以条数可能比 4 句多）。
 - 「这次别用 PDF」进了雷区 ⇒ 是三类离谱项之一，切 on 前必须改口径。
@@ -2950,9 +2952,44 @@ B，肯定看不到。
 | 回归 | 状态 | 说明 |
 | --- | --- | --- |
 | guiapp 全包（约 14k 用例） | **✓ 全绿**（1054.6s） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
-| MaClawSrv 全包 | 没跑 | 与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），本轮改动碰不到它 |
+| MaClawSrv 全包 | **✓ 全绿**（328.8s） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | 没跑 | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真实 Hub** 的认证/租户/目录权限还没端到端跑过 —— 跨租户那一条还要第二个租户里的**同 email** 账号才验得了 |
 | 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43 |
+
+**五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
+
+| 项 | 差异 | 依据 |
+| --- | --- | --- |
+| §14.6 第一条候选来源没做 | 正文写「画像的『领域与专长』『工具偏好』→ 命中的**固定表条目**上候选池」。实现里后端只给「按画像排序的 8 类顺序 + 点名项目的卡片」，固定表那 18 条始终在前端 —— **条目级别**的提升没有，**类别顺序**的提升有（§14.9 的验收要的就是这一条） | §19.7「欢迎页的卡片从哪来」已记。§14.9 的验收（新用户看到 18 条固定表、科研申报类排在前面、雷区类看不到）全部达成 |
+| §14.5 层 2 的条件与 §14.9 的验收互相矛盾 | §14.5 的表写层 2 是「画像空，但本机有项目」；§14.9 的验收写「新用户（画像空）看到的推荐**与今天完全一样**（18 条固定表，一条不少）」。两条不能同时成立 | 实现取**后者**：层 2 要 `ProfileExists` 才进（否则新用户一进来就换成项目卡片，与「与今天完全一样」冲突）。这是**正文自相矛盾**，不是实现的偏差 |
+
+---
+
+### 19.45 复查轮三十四：总开关漏了跨端同步的两个入口 + doctor 少一个字段
+
+这一轮横向查的是「跨端同步」与「诊断」这两条接缝（前面三十一轮查的是采集、
+消费、守门、召回、排序）。翻出两处真的洞。
+
+| # | 缺陷 | 为什么不成立 | 修法 |
+| --- | --- | --- | --- |
+| 1 | **总开关没罩住跨端同步的两个对外入口** | §18.1 写「off = 画像完全不参与」「off 覆盖所有入口」，AGENTS.md 也写着「off 模式一个字都不写」。但后台那条路查了开关（`scheduleProfilePush` / `PullProfileInBackground`），**两个对外入口没查**：`ProfileSyncPull` 在 off 模式下会把云端那份**合并进本机画像并落盘**，`ProfileSyncPush` 会把本机那份交给服务端。off 是出事时的回滚开关 —— 回滚之后画像还在读写，比没有这个开关还糟 | `guiapp/app_profile_sync.go`：`ProfileSyncPush` / `ProfileSyncPull` 各查一次 `user.ProfileModeCollects()`，off 时回「画像当前处于关闭状态（MACLAW_PROFILE=off），本操作未生效」。冲突链（拉回来合并 → 再推）走的是这两个入口的下游，一并挡住 |
+| 2 | **doctor 少 `enabled` 这一项** | §18.2 的字段表里 `mode` 与 `enabled` 是两件事：`enabled` = 画像**现在到底生不生效**。shadow 下画像照常采集照常存，但一个字都不进对话、不影响推荐 —— 只看 `mode=shadow` 还得自己记着「shadow 是不生效的」。而 doctor 的输出只有一行 message（detail 谁都不渲染，§19.40）—— 这一项没进 message，运维就看不到 | `corelib/doctor/profile.go`：detail 补 `enabled`（= `ProfileModeInjects()`），message 补「画像生效=是/否」 |
+
+**钉子**：
+
+- `guiapp/profile_sync_kill_switch_test.go`（3 条）：off 模式下推送一个字节都不发出去、
+  拉取不把云端那份合并进本机；shadow 模式下同步照常（别把开关连同步一起堵死）。
+- `corelib/doctor/profile_visibility_test.go`（+1 条）：shadow / on 两态下诊断输出都要
+  说清「画像生效=是/否」，detail 里也要有 `enabled`。
+
+**A/B 掏空**：三处守卫**逐个**掏空 —— 推的守卫掏掉 → 推送用例红；拉的守卫掏掉 →
+拉取用例红；doctor 的 `enabled` 掏掉 → 诊断用例红。三处各自独立钉住，不是
+「一起红」。
+
+**顺带记下的两处口径差异**：见 §19.44 第五节（§14.6 第一条候选来源没做、
+§14.5 层 2 的条件与 §14.9 的验收互相矛盾）—— 都不改代码，写清楚免得下次当成
+bug 查。
+
 
 
 

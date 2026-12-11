@@ -31,7 +31,12 @@ func ProfileCheck() Check {
 		used = localUsed
 	}
 	detail := map[string]any{
-		"mode":           mode,
+		"mode": mode,
+		// 「生效」与「模式」是两件事（§18.2 的字段表里两项都有）：shadow 下
+		// 画像照常采集照常存，但**一个字都不进对话、不影响推荐**。切 on
+		// 之前运维要看的正是这一位 —— 只看 mode=shadow 还得自己记着
+		// 「shadow 是不生效的」。
+		"enabled":        user.ProfileModeInjects(),
 		"env":            strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
 		"profile_exists": state.ProfileExists,
 		"dimensions":     state.Dimensions,
@@ -68,6 +73,8 @@ func ProfileCheck() Check {
 
 	hint := "MACLAW_PROFILE=off|shadow|on; 默认 shadow（先观察再切 on）；shadow 对照记录在 System Doctor 里逐条核对"
 	msg := fmt.Sprintf("profile mode=%s", mode)
+	// 画像现在到底影不影响对话与推荐：shadow / off 下答案是「否」。
+	msg += fmt.Sprintf("; 画像生效=%s", profileYesNo(user.ProfileModeInjects()))
 	// 画像在不在、Hub 通不通：§18.6 的验收要「doctor 输出里能看到」——
 	// 而输出里只有这一行 message（detail 那一坨 CLI 的 FormatReport 与
 	// 前端的 SystemDoctorDialog **都不渲染**）。这两条以前只躺在 detail
