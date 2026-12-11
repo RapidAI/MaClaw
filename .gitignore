@@ -342,7 +342,16 @@ guiapp/_*
 *.o
 
 # Linux build outputs
-/build/linux/
+# The AppImage packaging scripts are release SOURCE, not artifacts: they must
+# stay tracked or the CI "Create AppImage" step has nothing to run. The old
+# "/build/linux/" rule ignored the whole directory, so the 2026-12-11 restore
+# commit silently dropped AppRun.sh (git add skips ignored paths) and every
+# Linux job died at "Create AppImage" with exit 127 (script not found).
+/build/linux/*
+!/build/linux/README.md
+!/build/linux/package_appimage.sh
+!/build/linux/smoke_gui.sh
+!/build/linux/AppRun.sh
 /build/maclawsrv_linux_amd64
 
 # Workflow GUI test fixtures (dozens of dated dirs per week)
