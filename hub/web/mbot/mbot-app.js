@@ -1,18 +1,12 @@
 (function () {
   var state = {
     step: "contact",
-    // The working workspace: what verify echoes. tenantSource says where it
-    // came from — "url"/"picked"/"typed" are the operator's explicit choice
-    // and get sent; "single" is this hub's only workspace; "resolved" came
-    // back on a send-code ack; "remembered" is last time's value. Email
-    // omits the workspace unless it is explicit — the server resolves the
-    // email itself. Phone has no resolver, so any source works for it.
+    // The working workspace: what verify echoes. It is never a question for
+    // the person — the server resolves the contact (local scans, then the
+    // HubCenter route plane), a send-code ack names it, and a shared link's
+    // ?tenant_id= pins it explicitly. The page never names a workspace.
     tenantId: "",
-    tenantSource: "",
-    tenantBase: "",
-    baseSource: "",
-    tenants: [],
-    pendingContact: "",
+    tenantExplicit: false,
     lastContact: "",
     contact: "",
     kind: "email",
@@ -57,7 +51,6 @@
   function showLogin(step) {
     state.step = step;
     document.documentElement.dataset.step = step;
-    $("screen-tenant").classList.toggle("hidden", step !== "tenant");
     $("screen-contact").classList.toggle("hidden", step !== "contact");
     $("screen-code").classList.toggle("hidden", step !== "code");
     $("login-back").classList.toggle("hidden", step === "contact");
@@ -66,7 +59,8 @@
 
   // ?tenant_id= from shared links — card_store and get-credits use the same
   // parameter. Parsed by hand so the page never depends on URLSearchParams
-  // being in the realm.
+  // being in the realm. The pin is honored silently; nothing on the page
+  // names a workspace.
   function mbotQueryParam(href, name) {
     var query = String(href || "").split("?")[1];
     if (!query) return "";
@@ -81,44 +75,13 @@
     return "";
   }
 
-  function tenantName(id) {
-    var rows = state.tenants || [];
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i] && rows[i].id === id) return rows[i].name || id;
-    }
-    return id;
-  }
-  function tenantIsExplicit() {
-    return state.tenantSource === "url" || state.tenantSource === "picked" || state.tenantSource === "typed";
-  }
-  function showTenantChip() {
-    var chip = $("login-tenant-chip");
-    if (state.tenantBase && (state.baseSource === "url" || state.baseSource === "single")) {
-      chip.textContent = "工作区：" + tenantName(state.tenantBase);
-      chip.classList.remove("hidden");
-    } else {
-      chip.classList.add("hidden");
-    }
-  }
-  function rememberTenant(id, source) {
-    state.tenantId = id;
-    state.tenantSource = source;
-    try { localStorage.setItem("maclawMbotLastTenant", id); } catch (err) {}
-    if (source === "url" || source === "single") {
-      state.tenantBase = id;
-      state.baseSource = source;
-      showTenantChip();
-    }
-  }
-
   function loginError(data) {
     var code = data && (data.code || data.error);
     var messages = {
-      TENANT_REQUIRED: "请填写工作区",
       CONTACT_REQUIRED: "请填写邮箱或手机号",
       CODE_REQUIRED: "请填写验证码",
-      TENANT_MISMATCH: "这个账号不在你填的工作区里",
-      TENANT_AMBIGUOUS: "这个邮箱对应多个工作区",
+      TENANT_MISMATCH: "这个账号不属于这个链接指向的团队",
+      TENANT_AMBIGUOUS: "这个邮箱或手机号对应多个账号，请联系管理员",
       EMAIL_ROUTED_TO_ANOTHER_HUB: "这个账号在另一台 Hub 上",
       ACCOUNT_NOT_FOUND: "没有这个账号",
       INVALID_VERIFY_CODE: "验证码不对",
@@ -149,92 +112,31 @@
     if (state.kind === "email") {
       path = "/api/mbot/auth/email/send-code";
       payload.email = contact;
-      if (tenantIsExplicit()) payload.tenant_id = state.tenantId;
     } else {
       path = "/api/mbot/auth/phone/send-code";
       payload.phone_number = contact;
-      payload.tenant_id = state.tenantId;
     }
+    // Only a pinned link sends a workspace; everything else is the server's
+    // job (local scans, then the HubCenter route plane).
+    if (state.tenantExplicit && state.tenantId) payload.tenant_id = state.tenantId;
     var sendGen = ++loginGen;
     json(path, payload).then(function (res) {
       if (sendGen !== loginGen) return;
       if (res.status >= 400 || !res.data || !res.data.ok) {
         loginError(res.data);
-        if (res.data && (res.data.code === "TENANT_AMBIGUOUS")) openTenantStep(contact);
         return;
       }
       // The ack names the workspace the code was stored under; verify echoes it.
       if (res.data.tenant_id) {
         state.tenantId = res.data.tenant_id;
-        state.tenantSource = "resolved";
+        state.tenantExplicit = false;
       }
       showLogin("code");
     }).catch(bindLoginFail(sendGen));
   }
 
-  // The workspace step: a picker over the hub's active tenants with the raw
-  // id input as the fallback. Reachable when a phone number has no workspace
-  // yet, or when an email matches several workspaces.
-  function openTenantStep(contact) {
-    state.pendingContact = contact;
-    renderTenantPicker();
-    // The boot-time list may have failed or been empty; ask again so the
-    // picker has names to offer. The raw id input stays as the fallback.
-    if (!(state.tenants && state.tenants.length)) {
-      api("/api/admin/login/tenants").then(function (res) { return res.json(); }).then(function (data) {
-        var rows = (data && data.tenants) || [];
-        for (var i = 0; i < rows.length; i++) {
-          if (rows[i] && rows[i].id && !state.tenants.some(function (known) { return known.id === rows[i].id; })) {
-            state.tenants.push(rows[i]);
-          }
-        }
-        renderTenantPicker();
-      }).catch(function () {});
-    }
-    if (state.tenantBase) $("mbot-tenant").value = state.tenantBase;
-    showLogin("tenant");
-  }
-  function renderTenantPicker() {
-    var host = $("tenant-picker");
-    host.textContent = "";
-    var rows = state.tenants || [];
-    if (!rows.length) {
-      host.classList.add("hidden");
-      return;
-    }
-    host.classList.remove("hidden");
-    rows.forEach(function (tenant) {
-      if (!tenant || !tenant.id) return;
-      var choice = document.createElement("button");
-      choice.type = "button";
-      choice.className = "tenant-choice";
-      choice.textContent = tenant.name || tenant.id;
-      choice.addEventListener("click", function () {
-        rememberTenant(tenant.id, "picked");
-        var contact = state.pendingContact;
-        state.pendingContact = "";
-        state.contact = contact;
-        $("login-error").textContent = "";
-        mbotSendCode(contact);
-      });
-      host.appendChild(choice);
-    });
-  }
-
   $("login-card").addEventListener("submit", function (event) {
     event.preventDefault();
-    if (state.step === "tenant") {
-      var tenant = $("mbot-tenant").value.trim();
-      if (!tenant) { loginError({ code: "TENANT_REQUIRED" }); return; }
-      rememberTenant(tenant, "typed");
-      var tenantContact = state.pendingContact;
-      state.pendingContact = "";
-      if (!tenantContact) { showLogin("contact"); return; }
-      state.contact = tenantContact;
-      $("login-error").textContent = "";
-      mbotSendCode(tenantContact);
-      return;
-    }
     if (state.step === "contact") {
       var contact = $("mbot-contact").value.trim();
       // The form is novalidate (the browser bubble fights the custom error
@@ -243,23 +145,15 @@
       // like a wrong account rather than an empty one.
       if (!contact) { loginError({ code: "CONTACT_REQUIRED" }); return; }
       if (contact !== state.lastContact) {
-        // A new contact starts over: a workspace picked for a different
-        // email does not follow it. The base prefill (link / this hub's
-        // single workspace / last time's value) still applies.
-        state.tenantId = state.tenantBase;
-        state.tenantSource = state.baseSource;
+        // A new contact starts over: a workspace pinned by a link for a
+        // different identity does not follow it.
+        state.tenantId = "";
+        state.tenantExplicit = false;
       }
       state.lastContact = contact;
       state.contact = contact;
       state.kind = contact.indexOf("@") >= 0 ? "email" : "phone";
       $("login-error").textContent = "";
-      // Phone has no email-style resolver on the hub, so it needs a
-      // workspace first. Email lets the server resolve unless the operator
-      // pinned one via a link or the picker.
-      if (state.kind === "phone" && !state.tenantId) {
-        openTenantStep(contact);
-        return;
-      }
       mbotSendCode(contact);
       return;
     }
@@ -274,7 +168,6 @@
   });
   $("login-back").addEventListener("click", function () {
     loginGen++;
-    state.pendingContact = "";
     showLogin("contact");
   });
 
@@ -1313,42 +1206,13 @@
   }
 
   window.addEventListener("resize", applyLayout);
+  // A shared link may pin the workspace (card_store/get-credits use the same
+  // parameter). The pin is honored silently; the page never names it.
   var urlTenant = mbotQueryParam(window.location.href, "tenant_id");
   if (urlTenant) {
-    state.tenantBase = urlTenant;
-    state.baseSource = "url";
-    state.tenantSource = "url";
-    try { localStorage.setItem("maclawMbotLastTenant", urlTenant); } catch (err) {}
-  } else {
-    var remembered = localStorage.getItem("maclawMbotLastTenant");
-    if (remembered) {
-      state.tenantBase = remembered;
-      state.baseSource = "remembered";
-      state.tenantSource = "remembered";
-    }
+    state.tenantId = urlTenant;
+    state.tenantExplicit = true;
   }
-  state.tenantId = state.tenantBase;
-  if (state.tenantBase) $("mbot-tenant").value = state.tenantBase;
-  showTenantChip();
-  // Single-workspace hubs (the common deployment) can answer the workspace
-  // question themselves: the admin login screen already lists active tenants
-  // without auth. A link's explicit workspace stays authoritative; last
-  // time's remembered value yields to this hub's only workspace.
-  api("/api/admin/login/tenants").then(function (res) { return res.json(); }).then(function (data) {
-    var rows = (data && data.tenants) || [];
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i] && rows[i].id) state.tenants.push(rows[i]);
-    }
-    if (state.tenants.length === 1 && state.baseSource !== "url" && state.tenants[0].id !== state.tenantBase) {
-      state.tenantBase = state.tenants[0].id;
-      state.baseSource = "single";
-      state.tenantSource = "single";
-      state.tenantId = state.tenantBase;
-      $("mbot-tenant").value = state.tenantBase;
-    }
-    // The chip names the workspace once the list (with display names) is in.
-    showTenantChip();
-  }).catch(function () {});
   $("room-text").placeholder = mbotRoomComposerPlaceholder();
   bindEnterToSend($("room-text"), $("room-composer"));
   // Normalize the login stage explicitly: the static classes carry the first

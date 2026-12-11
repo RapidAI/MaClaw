@@ -45,14 +45,16 @@ func TestMbotStaticTreeServesLoginAndScript(t *testing.T) {
 	t.Cleanup(server.Close)
 
 	index := mbotGet(t, server, "/mbot")
-	if index.StatusCode != http.StatusOK || !strings.Contains(index.Body, `name="tenant_id"`) || !strings.Contains(index.Body, "mbot-tenant") {
+	// The workspace question is gone from the page: the contact step is the
+	// first thing a person sees, and nothing on the page asks for a tenant.
+	if index.StatusCode != http.StatusOK || !strings.Contains(index.Body, "mbot-contact") || strings.Contains(index.Body, `name="tenant_id"`) || strings.Contains(index.Body, "mbot-tenant") {
 		t.Fatalf("index status=%d body=%s", index.StatusCode, index.Body)
 	}
 	if !strings.Contains(index.Header.Get("Cache-Control"), "no-cache") || !strings.Contains(index.Header.Get("Cache-Control"), "no-store") {
 		t.Fatalf("index cache=%q", index.Header.Get("Cache-Control"))
 	}
 	fallback := mbotGet(t, server, "/mbot/welcome")
-	if fallback.StatusCode != http.StatusOK || !strings.Contains(fallback.Body, "mbot-tenant") {
+	if fallback.StatusCode != http.StatusOK || !strings.Contains(fallback.Body, "mbot-contact") {
 		t.Fatalf("fallback status=%d", fallback.StatusCode)
 	}
 	if !strings.Contains(fallback.Header.Get("Cache-Control"), "no-store") {
@@ -344,13 +346,13 @@ func TestMbotLaunchTwice(t *testing.T) {
 		sessionBody, _ := io.ReadAll(session.Body)
 		session.Body.Close()
 		server.Close()
-		if page.StatusCode != http.StatusOK || !strings.Contains(page.Body, "tenant_id") {
+		if page.StatusCode != http.StatusOK || !strings.Contains(page.Body, "mbot-contact") {
 			t.Fatalf("launch %d page status=%d", i+1, page.StatusCode)
 		}
 		if session.StatusCode != http.StatusUnauthorized {
 			t.Fatalf("launch %d session status=%d body=%s", i+1, session.StatusCode, sessionBody)
 		}
-		t.Logf("launch %d GET /mbot %d tenant_field=%v GET /api/mbot/session %d", i+1, page.StatusCode, strings.Contains(page.Body, "tenant_id"), session.StatusCode)
+		t.Logf("launch %d GET /mbot %d contact_field=%v GET /api/mbot/session %d", i+1, page.StatusCode, strings.Contains(page.Body, "mbot-contact"), session.StatusCode)
 		var payload map[string]any
 		if err := json.Unmarshal(sessionBody, &payload); err != nil {
 			t.Fatal(err)

@@ -15,7 +15,6 @@ var mbotHarness = {
   roomList: null,
   said: null,
   roomMessage: null,
-  tenantsBody: null,
   sendCodeBody: null
 };
 
@@ -304,11 +303,6 @@ function mbotAnswer(rec) {
     return { status: 200, data: { desktop_state: "asleep", desktop_type: "android_phone" } };
   }
   if (url === "/api/admin/login/tenants") {
-    if (mbotHarness.tenantsBody) {
-      var scriptedTenants = mbotHarness.tenantsBody;
-      mbotHarness.tenantsBody = null;
-      return { status: 200, data: scriptedTenants };
-    }
     return { status: 200, data: { tenants: [] } };
   }
   if (url.indexOf("/auth/email/send-code") >= 0) {
@@ -449,38 +443,22 @@ if (typeof document === "undefined" || typeof mbotHarness === "undefined" || typ
 }
 if (!mbotHarness.pending.length) throw new Error("session was not held");
 if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("boot login did not open the contact step");
-if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("the workspace step showed before it was needed");
-// An ambiguous email opens the workspace picker; the pick resends with the
-// chosen workspace and advances.
-mbotHarness.tenantsBody = { tenants: [{ id: "tenant-one", name: "一号工作区" }, { id: "tenant-two", name: "二号工作区" }] };
-mbotHarness.sendCodeBody = { status: 400, data: { code: "TENANT_AMBIGUOUS", message: "This email matches more than one workspace" } };
+// An ambiguous email is refused with the explanation; the person is never
+// handed a workspace picker.
+mbotHarness.sendCodeBody = { status: 400, data: { code: "TENANT_AMBIGUOUS", message: "This contact matches more than one account" } };
 document.getElementById("mbot-contact").value = "shared@example.com";
 mbotSubmit(document.getElementById("login-card"));
-if (document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("ambiguous email did not open the workspace step");
-if (!document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("ambiguous email left the contact step visible");
-var pickerChoices = document.getElementById("tenant-picker").children;
-if (pickerChoices.length !== 2) throw new Error("picker choices " + pickerChoices.length);
-if (pickerChoices[0].textContent !== "一号工作区") throw new Error("picker label " + pickerChoices[0].textContent);
-mbotClick(pickerChoices[0]);
-if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("picked workspace did not advance");
-if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("picked workspace kept the workspace step");
-var pickedSends = mbotHarness.calls.filter(function (call) {
-  return call.url.indexOf("/auth/email/send-code") >= 0;
-});
-var pickedSend = pickedSends[pickedSends.length - 1];
-if (!pickedSend || !pickedSend.body || pickedSend.body.tenant_id !== "tenant-one" || pickedSend.body.email !== "shared@example.com") {
-  throw new Error("pick resend " + JSON.stringify(pickedSend && pickedSend.body));
-}
-mbotClick(document.getElementById("login-back"));
-if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("back did not return to the contact step");
+if (!document.getElementById("screen-code").classList.contains("hidden")) throw new Error("ambiguous email opened the code screen");
+if (document.getElementById("login-error").textContent.indexOf("联系管理员") < 0) throw new Error("ambiguous email stayed silent " + document.getElementById("login-error").textContent);
+mbotHarness.sendCodeBody = null;
 // The plain email flow: no workspace typed, the ack resolves it.
 document.getElementById("mbot-contact").value = "a@b.c";
 mbotSubmit(document.getElementById("login-card"));
 if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("email-only send-code did not open the code screen");
+if (document.getElementById("login-error").textContent) throw new Error("stale ambiguity text stayed " + document.getElementById("login-error").textContent);
 mbotHarness.flush();
 if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("late session 401 left the code step");
 if (!document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("late session 401 re-opened the contact step");
-if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("late session 401 showed the workspace step");
 mbotHarness.defer = null;
 mbotHarness.authBody = { status: 200, data: { ok: true } };
 document.getElementById("mbot-code").value = "123456";

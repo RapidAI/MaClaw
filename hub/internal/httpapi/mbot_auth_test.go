@@ -400,6 +400,42 @@ func TestMbotAmbiguousEmailIsShownAndNotFollowed(t *testing.T) {
 // The verify stage re-resolves an empty tenant the same way send-code did, so
 // the code stored under the resolved workspace is found and the session is
 // issued for that workspace's user.
+// A phone resolves to the workspace that owns it — through the legacy
+// "phone:" account address or a phone identity — so the login never asks the
+// person which workspace they belong to.
+func TestMbotResolveTenantByPhone(t *testing.T) {
+	identity, st, _ := newMbotAuthFixture(t)
+	mbotCreateUser(t, st, "user-phone", "tenant-phone", "phone:13800001234")
+	mbotCreateUser(t, st, "user-plain", "tenant-default", "plain@example.com")
+
+	tenantID, found, ambiguous, err := identity.ResolveTenantByPhone(context.Background(), "13800001234")
+	if err != nil || !found || ambiguous || tenantID != "tenant-phone" {
+		t.Fatalf("phone resolve tenant=%q found=%v ambiguous=%v err=%v", tenantID, found, ambiguous, err)
+	}
+	tenantID, found, ambiguous, err = identity.ResolveTenantByPhone(context.Background(), " 13800001234 ")
+	if err != nil || !found || ambiguous || tenantID != "tenant-phone" {
+		t.Fatalf("padded phone resolve tenant=%q found=%v ambiguous=%v err=%v", tenantID, found, ambiguous, err)
+	}
+	_, found, ambiguous, err = identity.ResolveTenantByPhone(context.Background(), "13900000000")
+	if err != nil || found || ambiguous {
+		t.Fatalf("unknown phone found=%v ambiguous=%v err=%v", found, ambiguous, err)
+	}
+	if _, _, _, err := identity.ResolveTenantByPhone(context.Background(), ""); err == nil {
+		t.Fatal("empty phone was accepted")
+	}
+	// An email contact is not a phone: the scan refuses it outright and
+	// never answers it.
+	var phoneTenant string
+	phoneTenant, found, _, err = identity.ResolveTenantByPhone(context.Background(), "plain@example.com")
+	if found || phoneTenant != "" {
+		t.Fatalf("email leaked into the phone scan tenant=%q found=%v", phoneTenant, found)
+	}
+	if err == nil {
+		t.Fatal("an email was accepted as a phone")
+	}
+	t.Logf("phone->tenant-phone resolved; unknown phone unfound; empty refused")
+}
+
 func TestMbotEmptyTenantVerifyPairsWithResolvedSend(t *testing.T) {
 	identity, st, bots := newMbotAuthFixture(t)
 	const email = "pair@example.com"

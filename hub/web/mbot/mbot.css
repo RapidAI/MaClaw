@@ -202,62 +202,10 @@ button, .bot-row, .room-row, .settings-item, .tool-btn, .icon-btn {
   transition: background-color .25s ease;
 }
 html[data-step="contact"] .login-steps li:nth-child(1),
-html[data-step="tenant"] .login-steps li:nth-child(-n+2),
 html[data-step="code"] .login-steps li { background: var(--primary); }
 .login-card p { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; }
 .login-card .login-steps + p { margin-top: 14px; }
-/* The pinned workspace from a link or a single-workspace hub. */
-.tenant-chip {
-  margin: 8px 0 0 !important;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--primary-softer);
-  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
-  color: var(--primary);
-  font-size: 12px;
-  font-weight: 700;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tenant-chip.hidden { display: none !important; }
-/* Pick a workspace by name when an email matches several (or a phone has
-   none yet); the raw id input stays below as the fallback. */
-.tenant-picker {
-  display: grid;
-  gap: 6px;
-  margin: 4px 0 2px;
-}
-.tenant-picker-label {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 700;
-  letter-spacing: .02em;
-  color: var(--muted);
-}
-.tenant-choice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  text-align: left;
-  padding: 9px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--line);
-  background: var(--panel-soft);
-  color: var(--ink);
-  font-weight: 600;
-  font-size: 13.5px;
-}
-.tenant-choice:hover {
-  border-color: color-mix(in srgb, var(--primary) 38%, var(--line));
-  background: var(--primary-softer);
-  color: var(--primary);
-}
+
 .login-card label {
   display: block;
   margin: 15px 0 6px;

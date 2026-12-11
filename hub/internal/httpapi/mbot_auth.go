@@ -318,15 +318,6 @@ func mbotReadLogin(w http.ResponseWriter, r *http.Request) (mbotLoginRequest, bo
 	return req, true
 }
 
-func mbotRequireTenant(w http.ResponseWriter, tenantID string) (string, bool) {
-	tenantID = strings.TrimSpace(tenantID)
-	if tenantID == "" {
-		writeError(w, http.StatusBadRequest, "TENANT_REQUIRED", "A workspace id is required")
-		return "", false
-	}
-	return tenantID, true
-}
-
 // mbotTenantForContactRequest resolves the workspace for a login contact so
 // the person never answers the workspace question. Layers, in order:
 //  1. an explicit tenant (body / X-Tenant-ID header / tenant_id query hint) —
