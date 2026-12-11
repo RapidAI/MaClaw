@@ -159,6 +159,8 @@ func TestDesktopInternalMonologue(t *testing.T) {
 		"编译已经完成，产物在 /tmp/gui-build.log。",
 		"已经发出去了，链接在上面。",
 		"这件事还在跑，我盯着它。",
+		// Naming one tool is still a message to the person.
+		"我用 action=deliver 把文件发给你了。",
 	} {
 		if desktopInternalMonologue(ok) {
 			t.Fatalf("%q was read as a monologue", ok)
@@ -185,6 +187,65 @@ func TestDesktopApplyDeliveryGuards(t *testing.T) {
 	}
 	if msg.Metadata["send_to_user"] != "" {
 		t.Fatalf("send_to_user %q", msg.Metadata["send_to_user"])
+	}
+}
+
+// The person reads send_to_user: the host's account of the cause has
+// to be in that field, or the truth stays in the run's record and never
+// reaches the person.
+func TestDesktopCauseSentenceReachesTheVisibleField(t *testing.T) {
+	runID := "run_cause_visible"
+	desktopNoteReasonCode(runID, desktopReasonPersonBusy, "")
+	defer desktopClearReasonCode(runID)
+	msg := &agentservice.Message{
+		Content:  "这件事没做完。",
+		Metadata: map[string]string{"send_to_user": "这件事没做完。"},
+	}
+	desktopApplyDeliveryGuards(runID, msg)
+	host := desktopReasonSentence(desktopReasonPersonBusy)
+	if !strings.Contains(msg.Metadata["send_to_user"], host) {
+		t.Fatalf("send_to_user %q has no host sentence", msg.Metadata["send_to_user"])
+	}
+	if !strings.Contains(msg.Content, host) {
+		t.Fatalf("content %q has no host sentence", msg.Content)
+	}
+	// The guards run twice on some paths (the receipt, then the timer
+	// round). The host's sentence must not be stacked.
+	desktopApplyDeliveryGuards(runID, msg)
+	if strings.Count(msg.Metadata["send_to_user"], host) != 1 {
+		t.Fatalf("host sentence stacked in send_to_user: %q", msg.Metadata["send_to_user"])
+	}
+	if strings.Count(msg.Content, host) != 1 {
+		t.Fatalf("host sentence stacked in content: %q", msg.Content)
+	}
+}
+
+// A delivery the host cleared stays cleared: the cause does not resurrect
+// it (the host decided this round has nothing new to say).
+func TestDesktopCauseSentenceDoesNotReviveAnEmptyDelivery(t *testing.T) {
+	runID := "run_cause_empty"
+	desktopNoteReasonCode(runID, desktopReasonPersonBusy, "")
+	defer desktopClearReasonCode(runID)
+	msg := &agentservice.Message{Metadata: map[string]string{"send_to_user": ""}}
+	desktopApplyDeliveryGuards(runID, msg)
+	if strings.TrimSpace(msg.Content) != "" {
+		t.Fatalf("content %q", msg.Content)
+	}
+	if strings.TrimSpace(msg.Metadata["send_to_user"]) != "" {
+		t.Fatalf("send_to_user %q", msg.Metadata["send_to_user"])
+	}
+}
+
+// The host's own instruction in a reply is the model talking to itself.
+// One host phrase is enough.
+func TestDesktopInternalMonologueHostPhraseAlone(t *testing.T) {
+	for _, leak := range []string{
+		"The timer round instruction says don't report.",
+		"This is the watcher turn.",
+	} {
+		if !desktopInternalMonologue(leak) {
+			t.Fatalf("%q was not read as a monologue", leak)
+		}
 	}
 }
 

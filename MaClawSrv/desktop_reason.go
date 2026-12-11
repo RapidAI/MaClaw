@@ -100,9 +100,23 @@ func desktopClearReasonCode(runID string) {
 	desktopReasonByRun.Delete(strings.TrimSpace(runID))
 }
 
+// desktopReasonPruneMu guards the sweep below, and desktopReasonPrunedAt
+// is when it last ran. The sweep walks every recorded cause, so it does not
+// run on every refusal: once a minute is plenty for a three hour window.
+var (
+	desktopReasonPruneMu  sync.Mutex
+	desktopReasonPrunedAt time.Time
+)
+
 // desktopPruneReasonCodes drops the causes of runs that ended long ago.
 func desktopPruneReasonCodes() {
+	desktopReasonPruneMu.Lock()
+	defer desktopReasonPruneMu.Unlock()
 	now := time.Now()
+	if now.Sub(desktopReasonPrunedAt) < time.Minute {
+		return
+	}
+	desktopReasonPrunedAt = now
 	desktopReasonByRun.Range(func(key, value any) bool {
 		r, _ := value.(desktopReasonRecord)
 		if now.Sub(r.At) > desktopReasonTTL {
@@ -255,12 +269,12 @@ func desktopReasonRewriteDelivery(runID, text string) string {
 // The words that name what a takeover request is about. The class is the
 // host's own reading of what the person has to do.
 var (
-	desktopTakeoverPaymentWords  = []string{"支付", "付款", "付钱", "收银", "下单", "支付密码", "pay"}
+	desktopTakeoverPaymentWords  = []string{"支付", "付款", "付钱", "收银", "下单", "支付密码", "payment", "pay now", "paypal"}
 	desktopTakeoverCaptchaWords  = []string{"验证码", "人机验证", "滑块", "captcha"}
 	desktopTakeoverQRWords       = []string{"扫码", "二维码"}
 	desktopTakeoverMFAWords      = []string{"mfa", "二次验证", "动态口令", "动态密码", "双因素"}
 	desktopTakeoverLoginWords    = []string{"登录", "登陆", "账号", "sign in", "log in", "signin", "login"}
-	desktopTakeoverConsentWords  = []string{"同意", "授权", "条款", "cookie", "允许访问"}
+	desktopTakeoverConsentWords  = []string{"同意授权", "同意条款", "点同意", "勾选同意", "允许访问", "cookie", "consent"}
 	desktopAttentionKnownClasses = []string{
 		"login_wall", "captcha_widget", "mfa", "login_qr", "payment_confirm",
 		"consent_dialog", "computer_takeover", "login",

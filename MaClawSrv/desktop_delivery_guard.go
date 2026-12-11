@@ -36,22 +36,23 @@ func desktopStripSilentToken(text string) (string, bool) {
 
 // desktopMonologueHostSentence is what a delivery says when the model's
 // own reply was its working notes.
-const desktopMonologueHostSentence = "这一轮我没有拿到可以汇报的结果。"
+const desktopMonologueHostSentence = "这一轮没有能给你看的结果。"
 
-// desktopInternalMonologueStrong are the words that only mean something
-// inside the host: a field of the message, a tool name, the host's own
-// instruction to the model. A reply that names them is the model talking
-// to itself, not to the person.
-var desktopInternalMonologueStrong = []string{
-	"send_to_user", "ask_user_question", "action=say", "action=deliver",
+// desktopInternalMonologueHost are the phrases that only exist inside the
+// host: the instructions the host gives the model, and the host's own
+// names for its machinery. A message to the person never contains them,
+// so one of them is enough to know the reply is the model talking to
+// itself.
+var desktopInternalMonologueHost = []string{
 	"round instruction", "timer round", "watcher turn",
 	"don't report", "do not report", "system prompt",
 }
 
-// desktopInternalMonologueWeak are the words that mean something inside the
-// host only in company: one of them is a run's plumbing, two of them are
-// a note to the model itself.
-var desktopInternalMonologueWeak = []string{
+// desktopInternalMonologueTool are the names of the host's fields and
+// tools. A reply may name one of them and still be talking to the person
+// ("我用 send_to_user 把文件发给你了"), so one of them is not enough.
+var desktopInternalMonologueTool = []string{
+	"send_to_user", "ask_user_question", "action=say", "action=deliver",
 	"job_", "run_id", "session_key", "request_id", "tool_call", "tool result",
 }
 
@@ -63,15 +64,26 @@ var desktopInternalMonologueWeak = []string{
 // delivered to the person as if it were an answer. The notes are the
 // model's own; the person must never read them.
 func desktopInternalMonologue(text string) bool {
-	t := strings.TrimSpace(text)
+	// The marks are lower case: a reply that shouts a field name is still
+	// the model's own notes.
+	t := strings.ToLower(strings.TrimSpace(text))
 	if t == "" {
 		return false
 	}
-	if desktopContainsAny(t, desktopInternalMonologueStrong) {
-		return true
+	// One host phrase is enough: the model quoting the host's instruction
+	// is talking to itself, not to the person.
+	for _, w := range desktopInternalMonologueHost {
+		if strings.Contains(t, w) {
+			return true
+		}
 	}
+	// Two tool names are enough: the reply is about the machinery. One is
+	// not: "我用 send_to_user 把文件发给你了" is a message to the person
+	// that happens to name a tool, and reading it as a monologue would
+	// replace a real result with the host's "there was nothing to show
+	// you" — that is lying to the person.
 	n := 0
-	for _, w := range desktopInternalMonologueWeak {
+	for _, w := range desktopInternalMonologueTool {
 		if strings.Contains(t, w) {
 			n++
 		}
@@ -110,23 +122,32 @@ func desktopApplyCauseSentence(runID string, msg *agentservice.Message) {
 	if host == "" || msg == nil {
 		return
 	}
-	// An empty delivery is the host's own decision (a round that says the
-	// same as the previous one leaves nothing visible). The cause does not
-	// resurrect it.
-	if strings.TrimSpace(msg.Content) == "" {
-		return
-	}
-	if strings.Contains(msg.Content, host) {
-		return
-	}
 	if !desktopDeliveryNotDone(msg) {
 		return
 	}
-	msg.Content = host + "\n" + msg.Content
-	if msg.Metadata == nil {
-		msg.Metadata = map[string]string{}
+	content := strings.TrimSpace(msg.Content)
+	send := ""
+	if msg.Metadata != nil {
+		send = strings.TrimSpace(msg.Metadata["send_to_user"])
 	}
-	if send := strings.TrimSpace(msg.Metadata["send_to_user"]); send != "" && !strings.Contains(send, host) {
+	// An empty delivery is the host's own decision (a round that says the
+	// same as the previous one leaves nothing visible). The cause does not
+	// resurrect it.
+	if content == "" && send == "" {
+		return
+	}
+	// The person reads send_to_user; Content is the run's record. The
+	// host's account of the cause belongs in the field they read, so both
+	// fields get it — each one only once, because the guards run twice on
+	// some paths and a field that already carries the cause must not
+	// carry it twice.
+	if content != "" && !strings.Contains(content, host) {
+		msg.Content = host + "\n" + msg.Content
+	}
+	if send != "" && !strings.Contains(send, host) {
+		if msg.Metadata == nil {
+			msg.Metadata = map[string]string{}
+		}
 		msg.Metadata["send_to_user"] = host + "\n" + send
 	}
 }

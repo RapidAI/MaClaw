@@ -7879,3 +7879,16 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **报告不是断言**（`desktopCauseDoneWords`）：「账号已经登录好了」「扫码成功」
   说的是墙已经过了，不是墙在那里；判定里先看这些词，免得把一句汇报当成「原因」
   去替换。路由类同理：「这轮没有新的进展」不是「这轮没有工具」。
+- **独白判定分两档**（`desktopInternalMonologue`）：宿主自己的指令短语
+  （round instruction / timer round / watcher turn / don't report / do not report /
+  system prompt）一个就够；宿主字段名与工具名（send_to_user / ask_user_question /
+  action=say / action=deliver / job_ / run_id / session_key / request_id /
+  tool_call / tool result）要两个。「我用 send_to_user 把文件发给你了」是给人看的
+  话里提了个工具名，判成独白会把真内容换成宿主那句「没有能给你看的结果」——那是
+  在骗人。判定大小写不敏感。
+- **原因句必须进 send_to_user**（`desktopApplyCauseSentence`）：人读的是
+  send_to_user，不是 Content（Content 是内部 prose，`desktopbot.Visible` 与 GUI
+  投递都只取 send_to_user）。原因句只进 Content 等于把真因留在运行记录里，人
+  永远读不到。Content 与 send_to_user 都写，且**每个字段只写一次**（护栏在部分
+  路径会跑两遍，重复叠句同样是噪音）。空交付（两个字段都空）直接跳过：空交付常
+  常是宿主自己判定的「这轮没有新东西可说」，原因句不该把它复活。
