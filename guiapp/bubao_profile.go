@@ -257,8 +257,14 @@ var bubaoProfileStockPhrases = []string{
 // bubaoProfileProjects）。没有这个口子，沉淀那条路只能靠人盯代码 ——
 // 而「函数写了但没人调」正是这条链最该防的那种坏。
 //
-// 只有卡片那一路读它（开机建卡），别的路照旧走 bubaoProfileProjects ——
-// 换源只换卡片，不换别的。
+// **本机项目那几路都读它**：开机建卡（bubaoProfileBriefingNow）与欢迎页的
+// 卡片（ProfileTaskSuggestions）。换源只换「本机项目从哪来」这一件事，
+// 别的路照旧。
+//
+// 欢迎页那层以前没有出口子 —— 它要本机项目才出卡片，而本机项目来自项目
+// 索引（sqlite），测试里造不出来。没有这个口子，欢迎页那张卡（层 1 画像
+// 驱动 / 层 2 本机项目驱动）的文案一条都验不到：那张卡的排期句跟不跟
+// 协作节奏走，正是靠这条链定的。
 var bubaoProfileProjectsSource = bubaoProfileProjects
 
 func bubaoProfileProjects(a *App) (projects []BubaoProfileProject, truncation string) {
@@ -1030,14 +1036,14 @@ func bubaoProfileSuggestionIsQuestion(prompt string) bool {
 // 每一条都是**一件能省下以后时间的活**：把重复的交给排期、把冷掉的交接
 // 掉、把开了没收尾的做完、把没说明的补上。规则也读画像，只是没有模型。
 func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSuggestion {
-	return bubaoProfileSuggestionsFromRulesWith(profile, nil)
+	return bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{})
 }
 
-// bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层的「办事偏好」。
+// bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层影响措辞的那两样。
 //
-// workPatterns 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
+// tone 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
 // off 下画像**不影响推荐**（§18.1），那时候它给的就是空的。
-func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, workPatterns []string) []BubaoProfileSuggestion {
+func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoProfileHumanTone) []BubaoProfileSuggestion {
 	class := bubaoProfileClassOf(profile)
 	if class == "" {
 		return nil
@@ -1047,7 +1053,7 @@ func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, workPatterns
 	if !ok {
 		return nil
 	}
-	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, workPatterns)}
+	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone)}
 }
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
@@ -1366,10 +1372,11 @@ func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (Bubao
 // just read it without a model. Either way the operator only sees
 // suggestions that name a project of their own.
 func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string, int) {
-	// 人层的「办事偏好」能改这句交待怎么说（§10.5）：偏好「先跑通」时文档类
-	// 项目也改成「跑通一次」，偏好「先写清楚」时反过来。shadow / off 下给的是
-	// 空的 —— 那时今天的建议一条都不许变（§18.1）。
-	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileWorkPatterns())
+	// 人层能改这句交待怎么说（§10.5 / §9.3 路径二）：「办事偏好」换动词
+	// （偏好「先跑通」时文档类项目也改成「跑通一次」，偏好「先写清楚」时反过来），
+	// 「协作节奏」换排期句的钟点。shadow / off 下给的是空的 —— 那时今天的建议
+	// 一条都不许变（§18.1）。
+	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileHumanTone())
 	// 人层对守门层的影响（on 模式才有）：雷区是硬过滤，规则兜底也不能建议
 	// 用户说过「别再碰」的那件事（§11.5）。
 	guards := a.bubaoProfileHumanGuards()
@@ -1466,15 +1473,18 @@ func (a *App) bubaoProfileFactsDigest() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// bubaoProfileWorkPatterns 是人层「办事偏好」的取值（on 模式才有）。
+// bubaoProfileHumanTone 是人层影响 M8 **措辞**的那两样（on 模式才有）。
+//
+// 办事偏好换动词（§10.5）、协作节奏换钟点（§9.3 路径二）。两样都只改措辞，
+// 不改「推荐什么活」—— 守门一条都不放松（§9.3 路径二那句「要克制」）。
 //
 // shadow / off 下画像**不影响推荐**（§18.1）—— 那时今天的建议一条都不许变，
 // 所以那时候给的是空的：文案照旧。
-func (a *App) bubaoProfileWorkPatterns() []string {
+func (a *App) bubaoProfileHumanTone() bubaoProfileHumanTone {
 	if a == nil || !user.ProfileModeInjects() {
-		return nil
+		return bubaoProfileHumanTone{}
 	}
-	return a.bubaoProfileHumanFacts().WorkPatterns
+	return a.bubaoProfileHumanFacts().tone()
 }
 
 // bubaoProfileHumanGuards 是人层画像对**守门层**的影响。

@@ -60,10 +60,25 @@ type bubaoProfileHumanFacts struct {
 	// WorkPatterns 是「办事偏好」的取值：回流信号落在这一维度上
 	// （用户接下 / 跳过了哪一类建议）。
 	WorkPatterns []string
+	// Rhythm 是「协作节奏」的取值：作息、活跃时段。
+	//
+	// 它决定排期句的钟点（§9.3 路径二）—— 写死的「每天早上 8:30」
+	// 会排在他根本不在的时候。
+	Rhythm []string
 	// Taboos 是「雷区与禁忌」的取值：命中它们的候选不进候选池。
 	Taboos []string
 	// Summary 是人层渲染（排序器的 query 用它，不另造一份）。
 	Summary string
+}
+
+// bubaoProfileHumanTone 是人层影响 M8 **文案**的那两样。
+//
+// 这两样都只改措辞，不放松任何一道守门（§9.3 路径二）。
+type bubaoProfileHumanTone struct {
+	// WorkPatterns 是「办事偏好」的取值：决定用哪个动词。
+	WorkPatterns []string
+	// Rhythm 是「协作节奏」的取值：决定排期句的钟点。
+	Rhythm []string
 }
 
 // bubaoProfileHumanFactsFromModel 读一份画像里跟推荐有关的部分。
@@ -82,6 +97,7 @@ func bubaoProfileHumanFactsFromModel(model *user.Model) bubaoProfileHumanFacts {
 	facts.Goals = bubaoProfileDimensionValues(profile, user.DimensionCurrentGoals)
 	facts.Delivery = bubaoProfileDimensionValues(profile, user.DimensionDeliveryPreferences)
 	facts.WorkPatterns = bubaoProfileDimensionValues(profile, user.DimensionWorkPatterns)
+	facts.Rhythm = bubaoProfileDimensionValues(profile, user.DimensionCollaborationRhythm)
 	facts.Taboos = bubaoProfileTabooKeywords(bubaoProfileDimensionValues(profile, user.DimensionTaboos))
 	facts.Summary = model.FormatHumanLayer()
 	return facts
@@ -175,6 +191,15 @@ func bubaoProfileDimensionValues(profile user.Profile, name string) []string {
 	return out
 }
 
+// tone 是人层影响 M8 **文案**的那两样。
+//
+// 协作节奏只在这里 —— 它改的是措辞（钟点），不改「推荐什么活」，所以
+// 不算进 empty()：画像里只有一条作息时，层 1 不该因此就启用（D30 的门槛
+// 是「有内容才启用」，内容指的是能指路的那些维度）。
+func (facts bubaoProfileHumanFacts) tone() bubaoProfileHumanTone {
+	return bubaoProfileHumanTone{WorkPatterns: facts.WorkPatterns, Rhythm: facts.Rhythm}
+}
+
 // empty 说画像里有没有跟推荐有关的取值。
 //
 // Summary 不算：它只是渲染，回流出来的字符串不代表画像有内容。
@@ -225,7 +250,7 @@ func bubaoProfileCandidateKeyParts(key string) (string, string) {
 // 顺序即召回顺序：机层在前（按五类的既有优先级），人层在后。排序器拿到的
 // 就是这个顺序，它的有界加分只能把它挪动有限的几位（§11.5）。
 func bubaoProfileRecallCandidates(profile BubaoUserProfile, facts bubaoProfileHumanFacts) []bubaoProfileCandidate {
-	candidates := bubaoProfileMachineCandidates(profile, facts.WorkPatterns)
+	candidates := bubaoProfileMachineCandidates(profile, facts.tone())
 	candidates = append(candidates, bubaoProfileProfileCandidates(profile, facts)...)
 	// 同一个 key 只能有一条：排序器的输入就是候选 id（§11.4）。
 	candidates = bubaoProfileMergeDuplicateCandidates(candidates)
@@ -293,7 +318,7 @@ func bubaoProfileMergeDuplicateCandidates(candidates []bubaoProfileCandidate) []
 //
 // 五类的顺序照 bubaoProfileClassOf 的既有优先级 —— 那一类判定出来的
 // （机层赢的那一类）召回分最高。
-func bubaoProfileMachineCandidates(profile BubaoUserProfile, workPatterns []string) []bubaoProfileCandidate {
+func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHumanTone) []bubaoProfileCandidate {
 	winner := bubaoProfileClassOf(profile)
 	classes := []string{
 		bubaoProfileClassSchedule,
@@ -310,7 +335,7 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, workPatterns []stri
 			projects = projects[:bubaoProfileMachinePerClass]
 		}
 		for _, project := range projects {
-			suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
+			suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
 			score := bubaoProfileScoreMachine
 			if class == winner {
 				score = bubaoProfileScoreMachineWinner
@@ -385,7 +410,7 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 	}
 	for _, goal := range facts.Goals {
 		for _, project := range bubaoProfileProjectsMatching(profile, goal) {
-			candidate, ok := bubaoProfileProfileCandidate(profile, project, goal, true, facts.WorkPatterns)
+			candidate, ok := bubaoProfileProfileCandidate(profile, project, goal, true, facts.tone())
 			if !ok {
 				continue
 			}
@@ -397,7 +422,7 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 	values := append(append([]string{}, facts.Domain...), facts.Tools...)
 	for _, value := range values {
 		for _, project := range bubaoProfileProjectsMatching(profile, value) {
-			candidate, ok := bubaoProfileProfileCandidate(profile, project, value, false, facts.WorkPatterns)
+			candidate, ok := bubaoProfileProfileCandidate(profile, project, value, false, facts.tone())
 			if !ok {
 				continue
 			}
@@ -412,12 +437,12 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 // bubaoProfileProfileCandidate 把一条画像命中变成候选。
 //
 // 候选必须点名项目：M8 的守门要求每条建议都能落到用户自己的项目上。
-func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfileProject, match string, focus bool, workPatterns []string) (bubaoProfileCandidate, bool) {
+func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfileProject, match string, focus bool, tone bubaoProfileHumanTone) (bubaoProfileCandidate, bool) {
 	class := bubaoProfileClassForProject(project, profile)
 	if class == "" {
 		return bubaoProfileCandidate{}, false
 	}
-	suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
+	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
 	score := bubaoProfileScoreProfileDomain
 	if focus {
 		score = bubaoProfileScoreProfileFocus

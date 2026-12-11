@@ -33,7 +33,7 @@ func TestProfileWorkPatternFlipsTheHandVerb(t *testing.T) {
 	}
 
 	// 偏好「先跑通」：文档类也改成「跑通一次」。
-	runFirst := bubaoProfileSuggestionsFromRulesWith(doc, []string{"先跑通"})
+	runFirst := bubaoProfileSuggestionsFromRulesWith(doc, bubaoProfileHumanTone{WorkPatterns: []string{"先跑通"}})
 	if len(runFirst) != 1 || !strings.Contains(runFirst[0].Prompt, "跑通一次") {
 		t.Fatalf("偏好先跑通时文档类文案 = %+v", runFirst)
 	}
@@ -42,7 +42,7 @@ func TestProfileWorkPatternFlipsTheHandVerb(t *testing.T) {
 	}
 
 	// 偏好「先写清楚」：反过来 —— 工程类也改成「整理手头的材料」。
-	writeFirst := bubaoProfileSuggestionsFromRulesWith(code, []string{"先写文档"})
+	writeFirst := bubaoProfileSuggestionsFromRulesWith(code, bubaoProfileHumanTone{WorkPatterns: []string{"先写文档"}})
 	if len(writeFirst) != 1 || !strings.Contains(writeFirst[0].Prompt, "整理手头的材料") {
 		t.Fatalf("偏好先写清楚时工程类文案 = %+v", writeFirst)
 	}
@@ -51,7 +51,7 @@ func TestProfileWorkPatternFlipsTheHandVerb(t *testing.T) {
 	}
 
 	// 两档都认不清时按老规矩。
-	other := bubaoProfileSuggestionsFromRulesWith(doc, []string{"自己动手", "别问我"})
+	other := bubaoProfileSuggestionsFromRulesWith(doc, bubaoProfileHumanTone{WorkPatterns: []string{"自己动手", "别问我"}})
 	if len(other) != 1 || !strings.Contains(other[0].Prompt, "整理手头的材料") {
 		t.Fatalf("认不出档位时文案 = %+v", other)
 	}
@@ -91,7 +91,7 @@ func TestProfileWorkPatternsStayEmptyInShadowMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := app.bubaoProfileWorkPatterns(); len(got) != 0 {
-		t.Fatalf("shadow 下办事偏好不该影响文案: %v", got)
+	if got := app.bubaoProfileHumanTone(); len(got.WorkPatterns) != 0 {
+		t.Fatalf("shadow 下办事偏好不该影响文案: %v", got.WorkPatterns)
 	}
 }

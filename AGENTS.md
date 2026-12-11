@@ -228,6 +228,15 @@
 
 ## Known test quirks
 
+- **`repairMergedTaskIdentityEntries(store)` takes the store as an argument on
+  purpose — do not "simplify" it back to reading `a.memoryStore`.** The
+  data-dir change path retires the old store and sets `a.memoryStore = nil`;
+  the old code read that field twice (nil-check, then `List`), and the retire
+  landed between the two reads, so the whole process died on a nil pointer
+  dereference. Reading a mutable field twice is a data race even when each
+  read is individually guarded. `repairMergedTaskIdentityEntriesHook` is the
+  test seam that pins that exact interleaving
+  (`guiapp/app_project_search_test.go`).
 - A full `go test ./MaClawSrv` on Windows is a clean baseline as of
   2026-12-11 (0 failures). The tests that used to fail here were fixed at
   their root rather than skipped: the checkout prompt contract
@@ -2111,7 +2120,10 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `guiapp/profile_shadow_log_review_test.go`（同一条记录收并成一条、内容不同的
   不许收、两个偏好通道各记各的、合并后的候选也要进对照记录）、
   `guiapp/profile_state_test.go`（维度数/过期数/画像存在落到诊断状态、过期维度
-  也算有值、Hub 拉回来文档即置真）。
+  也算有值、Hub 拉回来文档即置真）、
+  `guiapp/profile_rhythm_test.go`（协作节奏改排期句的钟点、认档取最具体的一档、
+  只改措辞不改推荐、守门没放松、只有协作节奏不启用画像驱动那一层、shadow 下是空的、
+  欢迎页层 1 与层 2 那两张卡都带着钟点）。
 - **推荐改造走两阶段**（§11.4）：**召回 → listwise 排序 → 生成文案 → 守门**。
   召回层（`guiapp/bubao_profile_recall.go`）不调模型：机层是 M8 那五类倾向
   **每类都出候选**（不再只出一类），人层是画像里的当前主线 / 领域 / 工具
@@ -2140,6 +2152,24 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   点名项目、仍然要过其余四道守门（空壳 / 机器词 / 点名 / 依据接地）——
   **其余四道一个字没动**（`guiapp/bubao_profile_decision.go`）。没有排序结果
   （没配模型 / 调用失败）时逐字沿用旧逻辑，今天的行为一条不变。
+- **人层影响 M8 的措辞，只改措辞**（§9.3 路径二「要克制」）：办事偏好换
+  动词、协作节奏换钟点、雷区整类硬过滤 —— **四道守门一条都不放松**
+  （空壳 / 机器词 / 点名 / 依据接地原样）。这一层**不改变「推荐什么活」**：推荐哪
+  一类活、哪个项目、标题与依据一个字都不变（`guiapp/bubao_profile_decision.go`
+  `bubaoProfileRuleSuggestion` 的 `tone` 参数）。
+- **协作节奏 → 排期句的钟点**（§9.3 路径二最后一行）：排期句写死「每天早上 8:30」
+  的时候，钟点跟用户什么时候在屏幕前没关系 —— 排在他根本不在的钟点上。认档**按包含**
+  （画像里那句可能是「习惯晚上写东西」）、**取最具体的那一档**（周末 > 晚上 > 下午 >
+  上午），认不出就照旧用默认那一档、一个字都不改；钟点按时段平移（下午 +6、晚上
+  +12、周末 +2，分钟沿用默认）。**协作节奏不计入 `facts.empty()`** —— D30 的门槛
+  是「有内容才启用」，内容指**能指路**的那些维度；只有一条作息时不该因此就启用
+  画像驱动那一层（`guiapp/bubao_profile_decision.go` `bubaoProfileRhythmSlots`）。
+- **人层措辞的总开关罩住这一层**：shadow / off 下给的是空的 —— 那时今天的建议一条
+  都不许变（§18.1，`guiapp/bubao_profile.go` `bubaoProfileHumanTone`）。
+- **本机项目来源留了一条缝给测试**（`guiapp/bubao_profile.go`
+  `bubaoProfileProjectsSource`）：开机建卡与欢迎页那两路都从它读本机项目，测试换掉
+  就能造出「有项目」的样子。**没有这条缝，欢迎页那张卡（层 1 画像驱动 / 层 2 本机
+  项目驱动）一条端到端用例都没有** —— 它的文案跟不跟画像走，验不出来。
 - **候选池的 key 必须唯一**：人层候选与机层候选可能指向**同一件事** —— 项目
   既落在机层的某一类里，又因为画像里的一条取值命中了它而进了人层，两条候选
   的 key 一样。排序器的输入就是候选 id：同一个 id 出现两次，模型怎么排都排
