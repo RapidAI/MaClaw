@@ -2373,6 +2373,23 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - 测试（这一轮的钉子）：`hub/internal/httpapi/profile_sync_race_test.go`（并发首次
   推送只能一个赢家；并发拉取拿到的正文与 revision 必须成对；云端已是这份文档不算
   冲突）。把两处修复分别掏空，钉子全红。
+- **每日总闸要罩住四处调用点**（§15.2 / D17）：总闸是账号级的一天 9 次，四处共享
+  —— 建议生成、证据抽取、listwise 排序、人层重算。以前只有**证据抽取**领了额度
+  （`guiapp/im_evidence_hook.go` `profileModelCallAllowed`），建议生成
+  （`bubao-profile`）与 listwise 排序（`bubao-profile-rerank`）直接打模型、不问额度
+  —— 总闸看着在跑，实际拦不住，「每账号每日不超过 9 次」在真实调用次数上不成立。
+  现在额度闸只有一处实现（`guiapp/app_profile_budget.go`
+  `App.profileModelCallAllowed`），四个调用点打模型前都先领额度；**额度用尽不是
+  故障**：排序不排（按召回顺序走）、文案退回规则兜底，建议照常出（§11.6 / §18.3）。
+- **revision 说的是内容，不是正文**（§4.2 / §4.3）：正文里带着 `updated_at`
+  （客户端每次推送都带新的时间戳）。哈希整份正文的话，同一份画像每次推送的
+  revision 都不同，「云端已经是这份文档」那条分支在真机上一次都进不去 —— 两份
+  内容一样的文档被判成冲突。`profileSyncRevisionOf` 先去掉 `updated_at` 再算。
+  **钉子要照真机形状写**：正文里带时间戳的两份同样内容，也要认成同一份。
+- 测试（这一轮的钉子）：`guiapp/profile_model_budget_test.go`（两个模型调用点都先
+  领额度；额度闸真的记在本机计数上、到上限就停；额度用尽时排序不排、候选单照旧
+  出）、`hub/internal/httpapi/profile_revision_test.go`（内容一样、只有时间戳不同的
+  两份画像不算冲突）。把两处修复分别掏空，钉子全红。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

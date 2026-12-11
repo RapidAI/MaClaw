@@ -211,6 +211,11 @@ func (a *App) bubaoProfileRankCandidates(ctx context.Context, cfg corelib.Maclaw
 	if len(candidates) < 2 {
 		return nil, nil
 	}
+	// 每日总闸（D17）：排序也是一次模型调用，也要领额度。额度用尽就不排 ——
+	// 调用方按召回顺序走，建议照常出（§11.6）。
+	if !profileModelCallGate(a, desktopUserID) {
+		return nil, errProfileModelBudget
+	}
 	if len(candidates) > bubaoProfileCandidatePoolLimit {
 		candidates = candidates[:bubaoProfileCandidatePoolLimit]
 	}
