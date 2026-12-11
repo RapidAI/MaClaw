@@ -19,9 +19,14 @@ func ProfileCheck() Check {
 	mode := user.ResolveProfileMode()
 	state := user.CurrentSyncState()
 
+	// 本机今日总额：额度按 owner 分桶（modelCallBudgetKey），只读桌面桶
+	// 的话，非桌面助手身份用掉的额度在诊断里永远是 0。
+	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(time.Now())
 	used := state.ModelCallsToday
 	if used == 0 {
-		used = user.DefaultModelCallBudget.Used("", time.Now())
+		// Hub 不通（或今天还没记账）时退回本机计数 —— 这条路以前读的是
+		// 桌面桶，别的 owner 用掉的额度看不见。
+		used = localUsed
 	}
 	detail := map[string]any{
 		"mode":           mode,
@@ -37,7 +42,10 @@ func ProfileCheck() Check {
 		"last_pull":         formatProfileTime(state.LastPullAt),
 		"hub_reachable":     state.HubReachable,
 		"model_calls_today": used,
-		"last_error":        state.LastError,
+		// 本机今日总额：Hub 那份是账号级（跨端共享），这一份是这台
+		// 机器上所有 owner 桶加起来。
+		"local_model_calls_today": localUsed,
+		"last_error":              state.LastError,
 		// 本地有改动还没上云：推失败是静默的 —— 用户以为画像已经上云了，
 		// 其实它停在本机上（§18.2）。
 		"pending_push": state.PendingPush,

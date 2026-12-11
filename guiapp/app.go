@@ -7371,6 +7371,10 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 		codingKnowledgeStoreMu.Unlock()
 	}
 	a.saveAndCloseUserModel("data_dir_change")
+	// 诊断状态是**路径绑定**的：换数据目录后，上一个目录的画像实况
+	// （维度数、画像是否存在、上次同步时刻）全部作废 —— 留着的话，
+	// doctor 报的是旧目录的画像，欢迎页层 2 也按旧状态判断（§18.2）。
+	user.ResetSyncState()
 	a.evidenceCollectorsMu.Lock()
 	a.evidenceCollectors = nil
 	a.evidenceCollectorsMu.Unlock()

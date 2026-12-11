@@ -2390,6 +2390,36 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   领额度；额度闸真的记在本机计数上、到上限就停；额度用尽时排序不排、候选单照旧
   出）、`hub/internal/httpapi/profile_revision_test.go`（内容一样、只有时间戳不同的
   两份画像不算冲突）。把两处修复分别掏空，钉子全红。
+- **回流在单值维度上只写第一次**（§10.4 / §2.4 规矩三）：`RecordFeedback` 的单值
+  分支是 `else if dim.Value == ""` —— 第一次把值写进去之后，后面每一次回流的新值
+  都被**静默丢掉**，而置信度照旧往上走：画像说的还是第一句，置信度却比事实更
+  自信。而「办事偏好」正是产品里唯一被回流信号写的单值维度（接受 / 跳过建议 →
+  一句办事方式）：用户接下过另一类建议，画像里的办事方式却永远停在第一句。现在
+  单值维度走与 `UpdateDimension` 同一把尺子：无值就写、同方向就加强（值不变）、
+  **方向变了就是矛盾**（换值 + 置信度减半）。一条跳过连方向都不算：值不变、
+  置信度 +0.1。
+- **总开关要罩住所有入口**（§18.1）：off 的语义是「画像完全不参与」，但采集端与
+  回流入口都查了开关，只有 `manage_user_model` 工具那条没查 —— off 模式下工具
+  照常写盘，而推送被开关挡掉：**本地改了、云端没有**，回执还说「已设置」。用户
+  以为改成了，另一台机器读到的还是老值。工具入口现在也查
+  `user.ProfileModeCollects()`，off 模式一个字都不写。
+- **诊断状态是路径绑定的**（§18.2）：换数据目录后，上一个目录的画像实况（维度数、
+  画像是否存在、上次同步时刻）全部作废 —— 不重置的话，doctor 报的是旧目录的
+  画像，欢迎页层 2 也按旧状态判断。`resetPathBoundStateForDataDirChange` 现在
+  跟着画像模型一起 `user.ResetSyncState()`。（`ProfileExists` 只增不减**不是**
+  缺陷：它是「或」语义 —— Hub 上有或本机有，都算画像存在。）
+- **本机额度要读所有 owner 桶**（§15.2 / §18.2）：本机兜底计数按 owner 分桶
+  （`modelCallBudgetKey` 把 owner 拼进键），而 doctor 只有一个画像诊断项，读的
+  是 `Used("")` —— 空 owner 归一成 `desktop-user`。别的助手身份在本机用掉的额度
+  在诊断里**永远是 0**：额度明明用掉了，运维看不见。
+  `ModelCallBudget.UsedTodayTotal` 读今日总额，doctor 另给一个
+  `local_model_calls_today` 字段。
+- 测试（这一轮的钉子）：`corelib/user/feedback_single_value_test.go`（单值维度上
+  方向变了要换值、置信度要降；同方向只加强、值不变；跳过不改值）、
+  `guiapp/profile_kill_switch_test.go`（off 模式下工具不许写画像；on 模式下照常
+  纠正）、`guiapp/profile_state_reset_test.go`（换数据目录后诊断状态归零）、
+  `corelib/doctor/profile_budget_test.go`（诊断里看得见非桌面 owner 用掉的额度）。
+  把四处修复分别掏空，钉子全红。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
