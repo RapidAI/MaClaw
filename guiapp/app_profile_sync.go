@@ -113,11 +113,7 @@ type profileSyncOwnerState struct {
 
 // profileSyncScope resolves the assistant scope for an owner.
 func profileSyncScope(ownerID string) string {
-	ownerID = strings.TrimSpace(ownerID)
-	if ownerID == "" {
-		return user.DesktopOwnerID
-	}
-	return ownerID
+	return user.NormalizeOwnerID(ownerID)
 }
 
 // profileCloudScope 取上云用的 scope。
@@ -146,6 +142,8 @@ func (a *App) profileSyncStateFor(ownerID string) *profileSyncOwnerState {
 	if a == nil {
 		return nil
 	}
+	// 键也要归一：空 owner 与桌面主助手是同一份画像的状态（§12.1）。
+	ownerID = user.NormalizeOwnerID(ownerID)
 	a.profileSyncMu.Lock()
 	defer a.profileSyncMu.Unlock()
 	if a.profileSyncOwners == nil {
@@ -168,7 +166,7 @@ func (a *App) ScheduleProfileSync(ownerID string) {
 	if a == nil || !user.ProfileModeCollects() {
 		return
 	}
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = user.NormalizeOwnerID(ownerID)
 	state := a.profileSyncStateFor(ownerID)
 	if state == nil {
 		return
@@ -289,7 +287,7 @@ func (a *App) PullProfileInBackground(ownerID string) {
 		// 测试里不自动连 Hub（同上）。
 		return
 	}
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = user.NormalizeOwnerID(ownerID)
 	state := a.profileSyncStateFor(ownerID)
 	if state == nil {
 		return
@@ -394,7 +392,7 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
-	ownerID := strings.TrimSpace(req.Scope)
+	ownerID := user.NormalizeOwnerID(req.Scope)
 	// 推之前先记着「本地有还没上云的改动」，推成了才清：推失败时没人会再
 	// 说这件事 —— 用户以为画像已经上云了，其实停在本机上（§18.2）。
 	state := a.profileSyncStateFor(ownerID)
@@ -481,7 +479,7 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
-	ownerID := strings.TrimSpace(req.Scope)
+	ownerID := user.NormalizeOwnerID(req.Scope)
 	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
 	statusCode, body, header, err := a.doProfileSyncRequestWithHeader(req, hubURL, token, http.MethodGet, path, nil)
 	if err != nil {
@@ -505,14 +503,16 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 		return ProfileSyncStatus{}, fmt.Errorf("merge cloud profile: %w", err)
 	}
 	status := ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, HasDocument: true}
+	// 云端当前 revision：拉回来之后，下一次推送要带它 ——
+	// 带旧的那次就是 409，而且会是那种永远解不开的 409。
+	//
+	// 状态没有就建一个（`setProfileSyncRevision` 自己建）：第一次推送之前先
+	// 拉过一次的机器，不该因为「还没有状态」把云端的 revision 丢掉 ——
+	// 丢掉之后每次推送都吃一个 409，白跑一趟「拉回来合并再推」。
+	a.setProfileSyncRevision(ownerID, header.Get("X-Profile-Revision"))
 	a.profileSyncMu.Lock()
 	if state := a.profileSyncOwners[ownerID]; state != nil {
 		state.lastPull = time.Now()
-		// 云端当前 revision：拉回来之后，下一次推送要带它 ——
-		// 带旧的那次就是 409，而且会是那种永远解不开的 409。
-		if revision := strings.TrimSpace(header.Get("X-Profile-Revision")); revision != "" {
-			state.revision = revision
-		}
 	}
 	a.profileSyncMu.Unlock()
 	return status, nil
@@ -713,6 +713,7 @@ func (a *App) profileSyncRevisionFor(ownerID string) string {
 	if a == nil {
 		return ""
 	}
+	ownerID = user.NormalizeOwnerID(ownerID)
 	a.profileSyncMu.Lock()
 	defer a.profileSyncMu.Unlock()
 	state := a.profileSyncOwners[ownerID]

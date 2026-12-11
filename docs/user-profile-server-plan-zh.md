@@ -854,6 +854,13 @@ type UserProfile struct {
 
 **Hub 侧的键也要跟着改**：存储键不能只是 email —— 一个账号下有多个助手会话时，画像应按 `账号 + 助手身份` 分。§4.3 的 `_email/<key>` 目录要变成 `_email/<key>/<profile-scope>/`，其中 scope 取助手身份（`desktop-user` / 项目页签 id / 专家 id 等）。**默认那个助手（`desktop-user`）是主档案**，其余助手各自一份。
 
+**一份画像文件只有一个 owner id**（§12.1 的落地口径）：基座文件（老用户那份）的
+规范主人是桌面主助手 —— **空 owner 与它指的是同一个文件**。两种写法必须落在**同
+一个 id** 上：同一个文件开成两份内存副本的话，落盘（先删后写）时后写的那份会把
+前一份的改动整份盖掉（§10.3 的「立刻生效且留住」就守不住，而且没人看得见）。
+owner id 的归一只有一个口径（`corelib/user/model.go` `NormalizeOwnerID`），模型
+缓存、采集器缓存、同步状态三处键全走它。
+
 **这是个新增的待确认项**（见 §12.5）。
 
 ### 12.2 缺陷二：单值维度装不下多值偏好
@@ -2275,6 +2282,36 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 - 删除标记重启后还在 ✓（`corelib/user/reset_persistence_test.go`；修前红：「the deletion marker was lost after reload」）
 - 回流信号不抹老取值 ✓（`corelib/user/feedback_legacy_value_test.go`；修前红：「values = "Excel", want it to keep "Markdown"」）
 - 把四处修复分别掏空，四条钉子全红 ✓
+### 19.29 复查轮十八：一份画像文件被开成两份内存副本，改动当场被盖掉
+
+这一轮查的是**画像的「主人」是怎么定的**：owner id 怎么变成缓存键、怎么变成文件。
+结论：两处。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 空 owner 与桌面主助手是同一份文件，却开了两份内存副本 | 基座文件（老用户那份）的规范主人是桌面主助手（`corelib/user/model.go` `NewModelForOwner`：owner 为空时用基座路径）—— **空 owner 与 `desktop-user` 指的是同一个文件**。但缓存按 owner 字符串分（`guiapp/app.go` `userModelForOwner`），两种写法就是**两份内存副本**。落盘是「先删后写」（`model_sqlite.go` `writeUserProfile`），**谁最后存谁说了算** | `corelib/user/model.go` 新增 `NormalizeOwnerID`（空 → `DesktopOwnerID`）；`guiapp/app.go` 的模型/采集器缓存键、`guiapp/app_profile_sync.go` 的同步状态键与推送/拉取的 owner 一律走它 —— **一份文件只能有一份内存副本** |
+| 拉回来时 revision 只记进「已经存在的」状态 | 拉取那条路直接往 `a.profileSyncOwners[ownerID]` 里写，**状态不存在时整段跳过** —— 第一次推送之前先拉过一次的机器（开机后台拉取就是这种），云端的 revision 白拉了：下一次推送照旧带「只许创建」，每次都吃一个 409，白跑一趟「拉回来合并再推」 | `guiapp/app_profile_sync.go` `ProfileSyncPull` 改走 `setProfileSyncRevision`（状态没有就建一个） |
+
+**几处说明**：
+
+- **症状是两个，不是一个**：一是「用户刚说过的话当场没了」（另一份副本落盘时把这份改动
+  整份盖掉 —— 退出时每个 owner 都要存一遍）；二是「拉回来了，画像却没生效」（合并进
+  的是那份**没人读**的副本：提示词读的是桌面主助手那份）。第二个更隐蔽，用户看到的
+  是「同步成功了」。
+- **落盘是「先删后写」**：一份文件只能有一份内存副本，否则最后写的那份说了算，
+  §10.3 的「立刻生效且留住」就守不住。
+- **拉取/推送是公开绑定**：scope 可以缺省。缺省时必须落进桌面主助手那份 —— 键归一
+  就是这条。
+- **归一只有一个口径**：`user.NormalizeOwnerID`。GUI 的模型缓存、采集器缓存、同步
+  状态、推送/拉取的 owner 四处全走它，不再各写各的。
+
+**验收结果**：
+
+- 空 owner 与桌面主助手是同一份画像 ✓（`guiapp/profile_owner_key_test.go`；修前红：「空 owner 与桌面主助手打开了两份画像副本」）
+- 另一份副本落盘不能盖掉这份改动 ✓（同文件；修前红：「另一份副本落盘时把这份改动整份盖掉了」）
+- 不带 scope 的拉取要落进提示词读的那一份 ✓（同文件；修前红：「拉回来了，画像却没生效」）
+- 拉取之后要记住云端的 revision ✓（同文件；修前红：「拉取之后没记住云端的 revision」）
+- 把两处修复分别掏空，钉子全红 ✓
 
 
 
