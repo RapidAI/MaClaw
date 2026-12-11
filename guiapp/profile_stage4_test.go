@@ -125,7 +125,7 @@ func TestProfileFilterByOrderPicksTheRankedProject(t *testing.T) {
 		bubaoProfileCandidateKey(bubaoProfileClassCloseout, BubaoProfileProject{Name: "老账本", Path: "d:/work/ledger"}),
 		bubaoProfileCandidateKey(bubaoProfileClassRecentVisible, BubaoProfileProject{Name: "报表工具", Path: "d:/work/report"}),
 	}
-	kept := bubaoProfileFilterSuggestionsByOrder(suggestions, profile, order)
+	kept := bubaoProfileFilterSuggestionsByOrder(suggestions, profile, order, bubaoProfileHumanGuards{})
 	if len(kept) != 1 {
 		t.Fatalf("kept = %d suggestions", len(kept))
 	}
@@ -133,8 +133,8 @@ func TestProfileFilterByOrderPicksTheRankedProject(t *testing.T) {
 		t.Fatalf("kept %q, want the ranked project", kept[0].ProjectName)
 	}
 	// 没有排序结果：逐字沿用旧逻辑（今天的行为一条不变）。
-	legacy := bubaoProfileFilterSuggestions(suggestions, profile)
-	withEmptyOrder := bubaoProfileFilterSuggestionsByOrder(suggestions, profile, nil)
+	legacy := bubaoProfileFilterSuggestions(suggestions, profile, bubaoProfileHumanGuards{})
+	withEmptyOrder := bubaoProfileFilterSuggestionsByOrder(suggestions, profile, nil, bubaoProfileHumanGuards{})
 	if len(withEmptyOrder) != len(legacy) {
 		t.Fatalf("empty order changed the result: %d vs %d", len(withEmptyOrder), len(legacy))
 	}

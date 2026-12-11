@@ -1217,7 +1217,7 @@ type bubaoProfileModelAnswer struct {
 // gate is dropped, not repaired — repairing it here would put a sentence the
 // model never wrote in front of the operator.
 func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []BubaoProfileSuggestion) {
-	return parseBubaoProfileAnswerWithOrder(raw, profile, nil)
+	return parseBubaoProfileAnswerWithOrder(raw, profile, nil, bubaoProfileHumanGuards{})
 }
 
 // parseBubaoProfileAnswerWithOrder reads the model's JSON and keeps only the
@@ -1225,7 +1225,7 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 // ranked, the one the ranking picked.
 //
 // order 为空时逐字沿用旧逻辑：今天的行为一条不变。
-func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, order []string) (string, []BubaoProfileSuggestion) {
+func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion) {
 	text := extractJSONObject(raw)
 	if text == "" {
 		return "", nil
@@ -1274,6 +1274,13 @@ func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, orde
 		if !bubaoProfileWhyGrounded(suggestion.Why, project, profile) {
 			continue
 		}
+		// 人层「沟通方式 = 简短」时，Why 行变短（§9.6）。
+		//
+		// 只剪长度，不动别的：四道守门刚才已经过完，剪完还要重新过一次接地
+		// 检查 —— 剪没了依据就保持原样（宁可不短，也不能没有依据）。
+		if guards.BriefWhy {
+			suggestion.Why = bubaoProfileClipBriefWhy(suggestion.Why, project, profile, bubaoProfileBriefWhyMaxRunes)
+		}
 		suggestion.ProjectPath = project.Path
 		suggestion.ProjectName = project.Name
 		if suggestion.Mode == "" {
@@ -1286,7 +1293,7 @@ func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, orde
 	}
 	// 宿主只留一条：排序后第一条（没有排序时是赢的那一类里第一条）。
 	// 滤空时调用方退回规则建议。
-	return greeting, bubaoProfileFilterSuggestionsByOrder(out, profile, order)
+	return greeting, bubaoProfileFilterSuggestionsByOrder(out, profile, order, guards)
 }
 
 // bubaoProfileProjectFor finds the project a suggestion belongs to.
@@ -1341,6 +1348,10 @@ func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (Bubao
 // suggestions that name a project of their own.
 func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string, int) {
 	rules := bubaoProfileSuggestionsFromRules(profile)
+	// 人层对守门层的影响（on 模式才有）：雷区是硬过滤，规则兜底也不能建议
+	// 用户说过「别再碰」的那件事（§11.5）。
+	guards := a.bubaoProfileHumanGuards()
+	rules = bubaoProfileDropTabooSuggestions(rules, profile, guards.Taboos)
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
 		return bubaoProfileGreeting(profile), rules, "rules", 0
@@ -1348,7 +1359,7 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 	// 阶段四：召回 → 排序 → 生成文案 → 守门（§11.4）。
 	pool, order, rankingCalls := a.bubaoProfileCandidatePool(ctx, cfg, profile)
 	ask := func(cfg corelib.MaclawLLMConfig) (string, []BubaoProfileSuggestion, error) {
-		return a.bubaoProfileAskWithPool(ctx, cfg, profile, pool, order)
+		return a.bubaoProfileAskWithPool(ctx, cfg, profile, pool, order, guards)
 	}
 	greeting, suggestions, err := ask(cfg)
 	if err != nil {
@@ -1433,6 +1444,39 @@ func (a *App) bubaoProfileFactsDigest() string {
 	return hex.EncodeToString(sum[:8])
 }
 
+// bubaoProfileHumanGuards 是人层画像对**守门层**的影响。
+//
+// shadow / off 下画像**不影响推荐**（§18.1）—— 那时今天的建议一条都不许变，
+// 所以那时候给的是空守卫：雷区不拦、Why 不剪短。
+func (a *App) bubaoProfileHumanGuards() bubaoProfileHumanGuards {
+	guards := bubaoProfileHumanGuards{}
+	if a == nil || !user.ProfileModeInjects() {
+		return guards
+	}
+	model := a.userModelForOwner(desktopUserID)
+	if model == nil {
+		return guards
+	}
+	profile := model.GetProfile()
+	guards.Taboos = bubaoProfileTabooKeywords(bubaoProfileDimensionValues(profile, user.DimensionTaboos))
+	guards.BriefWhy = bubaoProfileWantsBriefWhy(bubaoProfileDimensionValues(profile, user.DimensionCommunicationStyle))
+	return guards
+}
+
+// bubaoProfileWantsBriefWhy 说画像是不是要求「说得短一点」。
+//
+// 只认明确要短的那几种说法。画像说「详细一点」「展开讲」时反过来 —— 认错
+// 了就把 Why 剪短，而用户要的是详细（§9.6）。
+func bubaoProfileWantsBriefWhy(values []string) bool {
+	for _, value := range values {
+		switch strings.TrimSpace(value) {
+		case "简短", "简洁", "先给结论", "结论先行", "少说点":
+			return true
+		}
+	}
+	return false
+}
+
 // bubaoProfileHumanFacts 读桌面主助手那份画像里跟推荐有关的部分。
 func (a *App) bubaoProfileHumanFacts() bubaoProfileHumanFacts {
 	if a == nil {
@@ -1487,7 +1531,7 @@ func bubaoProfileRulesFromPool(pool []bubaoProfileCandidate, fallback []BubaoPro
 
 // bubaoProfileAsk sends one suggestion request.
 func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, error) {
-	return a.bubaoProfileAskWithPool(ctx, cfg, profile, nil, nil)
+	return a.bubaoProfileAskWithPool(ctx, cfg, profile, nil, nil, bubaoProfileHumanGuards{})
 }
 
 // bubaoProfileAskWithPool sends one suggestion request, optionally bound to a
@@ -1495,7 +1539,7 @@ func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 //
 // pool 非空时模型只从候选单里挑一条来写；写出来的那一条过不了守门就丢掉，
 // 调用方退回规则兜底（§11.6）。
-func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile, pool []bubaoProfileCandidate, order []string) (string, []BubaoProfileSuggestion, error) {
+func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile, pool []bubaoProfileCandidate, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion, error) {
 	facts := bubaoProfileFactSheet(profile)
 	system := bubaoProfileSystemPrompt(profile)
 	if len(pool) > 0 {
@@ -1523,7 +1567,7 @@ func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLM
 	if resp == nil {
 		return "", nil, errors.New("bubao profile: empty response")
 	}
-	greeting, suggestions := parseBubaoProfileAnswerWithOrder(resp.Content, profile, order)
+	greeting, suggestions := parseBubaoProfileAnswerWithOrder(resp.Content, profile, order, guards)
 	return greeting, suggestions, nil
 }
 

@@ -41,7 +41,7 @@ func TestProfileModelCallSitesClaimTheDailyBudgetFirst(t *testing.T) {
 		t.Fatal("the ranking called the model without asking for the daily budget")
 	}
 	profile := bubaoProfileBuild(testProfileProjects())
-	if _, _, err := app.bubaoProfileAskWithPool(context.Background(), corelib.MaclawLLMConfig{}, profile, nil, nil); err == nil {
+	if _, _, err := app.bubaoProfileAskWithPool(context.Background(), corelib.MaclawLLMConfig{}, profile, nil, nil, bubaoProfileHumanGuards{}); err == nil {
 		t.Fatal("the suggestion called the model without asking for the daily budget")
 	}
 	if *calls != 2 {
