@@ -3,8 +3,6 @@ package guiapp
 // 画像的本机实况 → 诊断状态（§18.2）。
 
 import (
-	"time"
-
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
@@ -24,26 +22,14 @@ func (a *App) syncProfileState(ownerID string) {
 	if model == nil {
 		return
 	}
-	profile := model.GetProfile()
-	now := time.Now()
-	dimensions, expired := 0, 0
-	for _, name := range user.DimensionNames {
-		dim, ok := user.ProfileDimension(profile, name)
-		if !ok {
-			continue
-		}
-		// 过期维度值还留着（§15.3），所以它既算「有值」，也算「过期」。
-		if dim.DisplayValue() == "" {
-			continue
-		}
-		dimensions++
-		if dim.IsExpired(now, user.DimensionTTL(name)) {
-			expired++
-		}
-	}
+	facts := user.ProfileFactsOf(model.GetProfile())
 	user.UpdateSyncState(func(state *user.SyncState) {
-		state.Dimensions = dimensions
-		state.Expired = expired
-		state.ProfileExists = state.ProfileExists || dimensions > 0
+		state.Dimensions = facts.Dimensions
+		state.Expired = facts.Expired
+		state.DimensionNames = facts.DimensionNames
+		state.ProfileExists = state.ProfileExists || facts.Dimensions > 0
+		// 这个进程确实看见了运行期状态 —— doctor 据此区分「没有」与
+		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
+		state.RuntimeObserved = true
 	})
 }

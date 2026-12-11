@@ -255,7 +255,7 @@ func Run(in Input) Report {
 	add(AdaptivePromptCheck())
 	add(WorkingStateCheck())
 	// --- user profile: mode / dimensions / sync / budget ---
-	add(ProfileCheck())
+	add(ProfileCheckAt(baseDir))
 	// --- cost-route tier stats + fleet daily $ ---
 	add(CostRouteCheck())
 	add(MoACheck(cfg))

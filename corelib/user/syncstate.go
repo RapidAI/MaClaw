@@ -17,6 +17,19 @@ type SyncState struct {
 	Dimensions int
 	// Expired is how many dimensions are past their TTL.
 	Expired int
+	// DimensionNames are the dimensions that carry a value, in table order.
+	//
+	// 光有「几个维度」看不出画像里有什么 —— 核对面要认得出「雷区那一维在
+	// 不在」（§19.43 步骤 1）。
+	DimensionNames []string
+	// RuntimeObserved says this process actually observed the profile's
+	// runtime state.
+	//
+	// **另一个进程里它是 false**：`maclaw-cli doctor` 与 GUI 是两个进程，
+	// 运行期状态不共享。不说清楚的话，CLI 会把「本进程没看见」显示成
+	// 「没有画像」「Hub 不通」—— 那两句话都是假的（§19.43 步骤 1 指定的
+	// 核对面就是 CLI）。
+	RuntimeObserved bool
 	// LastPushAt / LastPullAt / LastSyncAt are the last sync moments.
 	LastPushAt time.Time
 	LastPullAt time.Time

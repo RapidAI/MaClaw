@@ -2276,6 +2276,19 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   项目」）也因为 `ProfileExists` 永远是 false 而**从来没跑过**。现在现算现写：
   doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把
   `ProfileExists` 置真（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）。
+- **核对面在另一个进程里也要看得见本机画像**（§19.43 步骤 1 指定的核对面就是
+  `maclaw-cli doctor --pretty`）：`corelib/user` 的运行期状态（`SyncState`）是
+  **进程内**的，只有 GUI 进程写过它 —— CLI 读到的是零值，于是 doctor 把
+  「本进程没看见」显示成「没有画像」「Hub 不通」，**两句话都是假的**。现在运行期
+  状态没观察到时，doctor 从**本机存储**现算（`corelib/user/facts.go`
+  `LocalProfileFacts`，**只读**：存储不在就报「没有」，绝不凭空造一份画像出来）；
+  画像的实况**一处实现**（`user.ProfileFactsOf`），guiapp 与 doctor 共用 ——
+  以前两处各数一遍，迟早漂。
+- **没观察到的就别装成「否」**：doctor 那一行的「Hub 通不通」是三态 ——
+  是 / 否 / **未观察**（字段名照样在输出里：§18.6 关键字段必须看得见，值要
+  诚实）。诊断状态新增 `RuntimeObserved`：本进程看见过运行期状态才为真。
+  钉子：`corelib/user/facts_test.go`、`corelib/doctor/profile_store_test.go`、
+  `guiapp/profile_state_test.go`。
 - **doctor 的 shadow 计数是「本次进程」的，不是总数**（`corelib/doctor/profile.go`
   `shadow_events_scope`）：重启从零再数 —— 照那个数判断「shadow 跑够时间了
   没有」会提前切 on。累计条数看 System Doctor 的「对照记录」那一节（每条带

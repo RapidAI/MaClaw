@@ -5,9 +5,11 @@ package doctor
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
@@ -16,8 +18,28 @@ import (
 // 画像是「看不见的子系统」：owner 隔离、跨端合并、每日总闸三处出问题时
 // 用户和运维都看不见 —— 这一项就是那条反馈回路。
 func ProfileCheck() Check {
+	return ProfileCheckAt("")
+}
+
+// ProfileCheckAt is ProfileCheck with an explicit home dir.
+//
+// **CLI 与 GUI 看到的不是同一份状态**：运行期状态（推/拉时刻、shadow 计数、
+// Hub 通不通）只在 GUI 进程里有 —— `maclaw-cli doctor` 是另一个进程，那份
+// 内存状态是空的。但**本机画像在磁盘上**：这个进程没观察到运行期状态时，
+// doctor 从存储里现算一遍 —— §19.43 步骤 1 指定的核对面就是那条命令，它
+// 得真能看到画像采得对不对。
+func ProfileCheckAt(baseDir string) Check {
 	mode := user.ResolveProfileMode()
 	state := user.CurrentSyncState()
+	if !state.RuntimeObserved {
+		// 这个进程没观察到运行期状态（另一个进程）：从本机存储现算。
+		if facts, ok := user.LocalProfileFacts(profileStorePath(baseDir), user.DesktopOwnerID); ok {
+			state.Dimensions = facts.Dimensions
+			state.Expired = facts.Expired
+			state.DimensionNames = facts.DimensionNames
+			state.ProfileExists = state.ProfileExists || facts.Dimensions > 0
+		}
+	}
 
 	// 本机今日总额：额度按 owner 分桶（modelCallBudgetKey），只读桌面桶
 	// 的话，非桌面助手身份用掉的额度在诊断里永远是 0。
@@ -36,12 +58,15 @@ func ProfileCheck() Check {
 		// 画像照常采集照常存，但**一个字都不进对话、不影响推荐**。切 on
 		// 之前运维要看的正是这一位 —— 只看 mode=shadow 还得自己记着
 		// 「shadow 是不生效的」。
-		"enabled":        user.ProfileModeInjects(),
-		"env":            strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
-		"profile_exists": state.ProfileExists,
-		"dimensions":     state.Dimensions,
-		"expired":        state.Expired,
-		"last_sync":      formatProfileTime(state.LastSyncAt),
+		"enabled":         user.ProfileModeInjects(),
+		"env":             strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
+		"profile_exists":  state.ProfileExists,
+		"dimensions":      state.Dimensions,
+		"expired":         state.Expired,
+		"dimension_names": state.DimensionNames,
+		// 运行期状态本进程有没有看见：CLI 与 GUI 的差别就在这里。
+		"runtime_observed": state.RuntimeObserved,
+		"last_sync":        formatProfileTime(state.LastSyncAt),
 		// 推与拉分开记：「上次同步」只有一个时刻，看不出是本机的改动上去了
 		// （推），还是只是把云端那份拉回来了（拉）—— 只拉过就说明本机的
 		// 改动还没上云（§17.1 的判据靠这个）。
@@ -80,9 +105,22 @@ func ProfileCheck() Check {
 	// 前端的 SystemDoctorDialog **都不渲染**）。这两条以前只躺在 detail
 	// 里，等于**看不见**：画像没了、Hub 断了，运维看不出所以然。
 	msg += fmt.Sprintf("; 画像存在=%s", profileYesNo(state.ProfileExists))
-	msg += fmt.Sprintf("; Hub 通不通=%s", profileYesNo(state.HubReachable))
+	if state.RuntimeObserved {
+		msg += fmt.Sprintf("; Hub 通不通=%s", profileYesNo(state.HubReachable))
+	} else {
+		// **不是「否」，是「没看见」**：另一个进程里没有运行期状态。
+		// 说成「否」就是撒谎 —— 运维会以为 Hub 断了。字段名照样在输出里
+		// （§18.6：关键字段必须看得见），值是第三态。
+		msg += "; Hub 通不通=未观察（运行期状态不在本进程：推拉、shadow 计数请用 GUI 的 System Doctor 看）"
+	}
 	if state.Dimensions > 0 {
 		msg += fmt.Sprintf("; dimensions=%d expired=%d", state.Dimensions, state.Expired)
+		if len(state.DimensionNames) > 0 {
+			// 规范名（taboos / current_goals …）—— 与文档里的维度表一一
+			// 对得上，grep 得到。中文层名在 LayerDimensions 里（那一层是
+			// 8 条的口径，跟这里的存储维度不是一回事，两边混着写会看错）。
+			msg += "; 维度=" + strings.Join(state.DimensionNames, ",")
+		}
 	}
 	if used > 0 {
 		msg += fmt.Sprintf("; model_calls_today=%d", used)
@@ -127,6 +165,20 @@ func ProfileCheck() Check {
 		Hint:    hint,
 		Detail:  detail,
 	}
+}
+
+// profileStorePath 是本机画像存储的位置。
+//
+// 数据目录是 `<base>/data`（`maclawpath.DataDir()`），画像存储在那底下。
+func profileStorePath(baseDir string) string {
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir == "" {
+		baseDir = maclawpath.BaseDir()
+	}
+	if baseDir == "" {
+		return ""
+	}
+	return filepath.Join(baseDir, "data", "user_model.json")
 }
 
 // profileYesNo renders a boolean for the doctor message.
