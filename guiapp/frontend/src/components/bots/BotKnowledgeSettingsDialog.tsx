@@ -42,7 +42,6 @@ type NoticeKind = '' | 'ok' | 'note' | 'error';
 function words(lang: string) {
     const L = (en: string, zh: string, hant?: string) => localizeText(lang, en, zh, hant);
     return {
-        title: L('Knowledge', '知识库', '知識庫'),
         hint: L(
             'One library for this account. Every MBot you own can search it.',
             '这个知识库属于当前账号，你的每个 MBot 都能检索。',
@@ -326,7 +325,9 @@ export function BotKnowledgeSettingsDialog({ heading, tabs, lang, onClose }: Pro
                             {mode === 'document' ? (
                                 <div className="bot-knowledge__pick bot-kb__zone">
                                     <button type="button" className="btn-secondary" disabled={busy} data-testid="bot-knowledge-pick-files" onClick={() => {
-                                        void Promise.resolve(SelectKnowledgeFiles()).then(picked => { if (picked && picked.length) setFiles(picked); });
+                                        void Promise.resolve(SelectKnowledgeFiles()).then(picked => {
+                                            if (picked && picked.length) setFiles([...new Set(picked)]);
+                                        });
                                     }}>{w.chooseFiles}</button>
                                     {files.length ? (
                                         <span className="bot-knowledge__chips bot-kb__zone-files">
@@ -365,7 +366,9 @@ export function BotKnowledgeSettingsDialog({ heading, tabs, lang, onClose }: Pro
                                     />
                                     <div className="bot-knowledge__pick bot-kb__zone">
                                         <button type="button" className="btn-secondary" disabled={busy} data-testid="bot-knowledge-pick-images" onClick={() => {
-                                            void Promise.resolve(SelectMBotKnowledgeImages()).then(picked => { if (picked && picked.length) setImages(picked); });
+                                            void Promise.resolve(SelectMBotKnowledgeImages()).then(picked => {
+                                                if (picked && picked.length) setImages([...new Set(picked)]);
+                                            });
                                         }}>{w.addImages}</button>
                                         {images.length ? (
                                             <span className="bot-knowledge__chips">
