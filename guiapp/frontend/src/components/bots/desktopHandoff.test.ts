@@ -19,6 +19,18 @@ describe('desktop handoff', () => {
         expect(visibleDesktopText('payment_confirm', 'en')).toContain('Take control first');
     });
 
+    it('does not talk about signing in when the step is not a login', () => {
+        // The server speaks in closed classes now, and a takeover that is
+        // not a login must not read like one.
+        expect(isMachineAttention('computer_takeover')).toBe(true);
+        expect(visibleDesktopText('computer_takeover', 'zh-Hans')).toContain('手动做完');
+        expect(visibleDesktopText('computer_takeover', 'zh-Hans')).not.toContain('登录');
+        expect(visibleDesktopText('computer_takeover', 'zh-Hant')).toContain('電腦上動手');
+        expect(visibleDesktopText('computer_takeover', 'en')).toContain('Take control');
+        expect(visibleDesktopText('consent_dialog', 'zh-Hans')).toContain('确认或同意');
+        expect(visibleDesktopText('login_qr', 'zh-Hans')).toContain('扫描二维码');
+    });
+
     it('keeps a return alive while its continuation runs, then lets it lapse', () => {
         const closed = { at: 1_000, reason: 'captcha_widget' };
         expect(returnedHandoffLive(closed, 1_000 + RETURNED_HANDOFF_GRACE_MS - 1, false)).toBe(true);

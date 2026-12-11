@@ -199,7 +199,9 @@ func TestDesktopPersonBlockerUnavailableComputerAsksAPerson(t *testing.T) {
 		t.Fatalf("the takeover question does not say what to do: %q", question)
 	}
 	handoff, attention := takeDesktopTurn(tenant, user, instance, run)
-	if !handoff || attention != "desktop_unavailable" {
+	// The attention channel speaks in the host's own words: the person must
+	// not read a raw class.
+	if !handoff || attention == "desktop_unavailable" || !strings.Contains(attention, "电脑") {
 		t.Fatalf("the takeover flags were not written for this run: handoff=%v attention=%q", handoff, attention)
 	}
 }

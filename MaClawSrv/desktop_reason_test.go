@@ -188,6 +188,61 @@ func TestDesktopApplyDeliveryGuards(t *testing.T) {
 	}
 }
 
+// The attention channel takes a closed class or the host's own
+// sentence. Free text never enters it: the attention line is the host's
+// voice, and a model's summary of it is how a wrong cause became the
+// host's account.
+func TestDesktopAttentionValueIsAClosedClass(t *testing.T) {
+	for _, class := range []string{"login_wall", "captcha_widget", "mfa", "login_qr", "payment_confirm", "consent_dialog", "computer_takeover", "login"} {
+		if got := desktopAttentionValue(class); got != class {
+			t.Fatalf("%q: %q", class, got)
+		}
+	}
+	if got := desktopAttentionValue("  "); got != "" {
+		t.Fatalf("empty reason %q", got)
+	}
+	// A code the clients do not know becomes the host's own sentence: the
+	// person must not read a raw class.
+	unavailable := desktopAttentionValue("desktop_unavailable")
+	if unavailable == "desktop_unavailable" || !strings.Contains(unavailable, "电脑") {
+		t.Fatalf("desktop_unavailable %q", unavailable)
+	}
+	// A free text reason becomes the host's reading of what the person has
+	// to do.
+	if got := desktopAttentionValue("请在收银台完成支付"); got != "payment_confirm" {
+		t.Fatalf("free text %q", got)
+	}
+	if got := desktopAttentionValue("本机桌面工具本轮被限制，无法继续执行命令"); !desktopAttentionClassKnown(got) {
+		t.Fatalf("free text %q is not a class", got)
+	}
+}
+
+// The stored attention is the host's value, not the caller's text.
+func TestNoteDesktopAttentionStoresTheHostClass(t *testing.T) {
+	scope := agentruntime.Scope{TenantID: "t", UserID: "alice", InstanceID: "inst-attention"}
+	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, "本机桌面工具本轮被限制，无法继续执行命令")
+	reason := takeDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID)
+	if !desktopAttentionClassKnown(reason) {
+		t.Fatalf("attention %q", reason)
+	}
+}
+
+// A report is not a claim: the wall is already past, and the round has
+// nothing new to report.
+func TestDesktopReasonRewriteKeepsReportsAboutPastWalls(t *testing.T) {
+	runID := "run_reason_past_wall"
+	desktopNoteReasonCode(runID, desktopReasonPersonBusy, "")
+	defer desktopClearReasonCode(runID)
+	for _, text := range []string{
+		"账号已经登录好了，我接着做。",
+		"这轮没有新的进展，我先停一下。",
+	} {
+		if got := desktopReasonRewriteDelivery(runID, text); got != text {
+			t.Fatalf("a report was rewritten: %q", got)
+		}
+	}
+}
+
 // A delivery that did not finish leads with the host's own account of
 // the cause: the person must not be left with "中途出了问题" and the
 // model's guess.

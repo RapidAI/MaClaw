@@ -100,7 +100,10 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 	// same sentence became the run's conclusion.
 	desktopEmitNote(scope, "takeover_request", "human", reason)
 	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, class, scope.RunID)
-	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, desktopAttentionHostSentence(class), scope.RunID)
+	// The handoff reason is the attention channel too: the hold the srv
+	// sends to Hub carries it as the attention_reason the client reads, so
+	// it stays the closed class and not a sentence.
+	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, class, scope.RunID)
 	desktopNoteAskOrTakeover(scope.RunID)
 	return "Takeover requested. The person now sees this desktop with your reason: " + reason +
 		". Do not use the desktop any more in this turn. End your turn now with one short, friendly sentence in your own voice telling them what to do. Do not tell them to press 交还: the desktop comes back to you by itself once they are signed in, have published, or stop touching it, and you continue then.", nil

@@ -137,8 +137,11 @@ var (
 	// are restricted.
 	desktopCauseToolClaim   = regexp.MustCompile(`(?i)(工具|命令|脚本|tool|command)[^。！？\n]{0,12}(被限制|受限|不可用|被禁用|被拦|被关掉)|(工具|命令|脚本|tool|command)[^。！？\n]{0,4}(没法|无法|不能)(再)?(执行|运行|调用|用|跑|做)|本轮[^。！？\n]{0,10}(被限制|受限|不可用)`)
 	desktopCauseBudgetClaim = regexp.MustCompile(`(?i)(额度|配额|余额|限额|预算|quota|credit)[^。！？\n]{0,8}(耗尽|用完|用尽|用光|超限|上限|不够|已满|exhausted|spent)`)
-	desktopCauseRouteClaim  = regexp.MustCompile(`(?i)不在本轮|本轮不可用|这轮没有|没有列入|没列进|工具清单|这一轮可用工具里没有`)
-	desktopCauseLoginClaim  = regexp.MustCompile(`(?i)(要|需要|请|去|还没|未)登录|登录(不上|失败|墙)|验证码|人机验证|扫码登录|需要扫码|请扫码|二维码登录|\bmfa\b`)
+	desktopCauseRouteClaim  = regexp.MustCompile(`(?i)不在本轮|本轮路由|本轮不可用|这轮没有(这个)?工具|这一轮可用工具里没有|没有列入|没列进|工具清单`)
+	// A report that the wall is already past is not a claim that it is
+	// there: 「账号已经登录好了，我接着做」 is the other way round.
+	desktopCauseDoneWords  = []string{"已经登录", "已登录", "登录成功", "登录好了", "扫码成功", "已通过扫码"}
+	desktopCauseLoginClaim = regexp.MustCompile(`(?i)(要|需要|请|去|还没|未)登录|登录(不上|失败|墙)|验证码|人机验证|扫码登录|需要扫码|请扫码|二维码登录|\bmfa\b`)
 	// The person words are the host's own refusal sentences: the model
 	// repeats them when it tells the person why it stopped.
 	desktopCausePersonWords = []string{
@@ -176,7 +179,7 @@ func desktopCauseOf(text string) desktopCause {
 		return desktopCauseBudgetSpent
 	case desktopCauseRouteClaim.MatchString(t):
 		return desktopCauseRouteSubset
-	case desktopCauseLoginClaim.MatchString(t):
+	case desktopCauseLoginClaim.MatchString(t) && !desktopContainsAny(t, desktopCauseDoneWords):
 		return desktopCauseLoginWall
 	case desktopCauseToolClaim.MatchString(t):
 		return desktopCauseToolRestricted
@@ -275,41 +278,16 @@ func desktopTakeoverAttentionClass(reason string) string {
 		return "payment_confirm"
 	case desktopContainsAny(t, desktopTakeoverCaptchaWords):
 		return "captcha_widget"
-	case desktopContainsAny(t, desktopTakeoverQRWords):
+	case desktopContainsAny(t, desktopTakeoverQRWords) && !desktopContainsAny(t, desktopCauseDoneWords):
 		return "login_qr"
 	case desktopContainsAny(t, desktopTakeoverMFAWords):
 		return "mfa"
-	case desktopContainsAny(t, desktopTakeoverLoginWords):
+	case desktopContainsAny(t, desktopTakeoverLoginWords) && !desktopContainsAny(t, desktopCauseDoneWords):
 		return "login_wall"
 	case desktopContainsAny(t, desktopTakeoverConsentWords):
 		return "consent_dialog"
 	default:
 		return "computer_takeover"
-	}
-}
-
-// desktopAttentionHostSentence is the host's own sentence for an attention
-// class.
-//
-// The class stays the prefix: the handoff's reason decides the payment
-// class by its prefix (desktop_handoff_keepalive.go), and the sentence
-// behind it is what the person reads on the takeover panel.
-func desktopAttentionHostSentence(class string) string {
-	switch class {
-	case "payment_confirm":
-		return "payment_confirm：这一步是支付，需要你在当前桌面的浏览器里完成支付。"
-	case "captcha_widget":
-		return "captcha_widget：页面有验证码或人机验证，需要你在当前桌面里完成。"
-	case "login_qr":
-		return "login_qr：页面要扫码登录，需要你在当前桌面里完成扫码。"
-	case "mfa":
-		return "mfa：页面要二次验证，需要你在当前桌面里完成验证。"
-	case "login_wall":
-		return "login_wall：页面要求登录，需要你在当前桌面的浏览器里完成登录。"
-	case "consent_dialog":
-		return "consent_dialog：页面要你确认或同意，需要你在当前桌面里点确认。"
-	default:
-		return "computer_takeover：这一步需要你在当前桌面里动手。"
 	}
 }
 
@@ -323,4 +301,32 @@ func desktopAttentionClassKnown(value string) bool {
 		}
 	}
 	return false
+}
+
+// desktopAttentionValue is what the attention channel carries: a machine
+// class the clients know, or the host's own sentence.
+//
+// The attention line is the host's account of what the person has to do. It
+// used to be whatever the model wrote, and that is how a wrong cause became
+// the host's voice (Bot 1, 2026-12-10: the model asked for a takeover
+// because it believed the desktop tool was restricted, and the host stored
+// that sentence as the attention the person read). Free text never enters
+// this channel.
+func desktopAttentionValue(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return ""
+	}
+	if desktopAttentionClassKnown(reason) {
+		return reason
+	}
+	switch reason {
+	case "desktop_unavailable":
+		// The bot's computer service is down: there is no screen for the
+		// person to take over, so this is a sentence, not a takeover.
+		return "这台 Bot 的电脑连不上桌面服务，这一步得你来处理。"
+	}
+	// A free text reason becomes the host's own reading of what the person
+	// has to do.
+	return desktopTakeoverAttentionClass(reason)
 }

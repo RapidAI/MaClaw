@@ -7748,3 +7748,17 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   被限制」仍会被判成交接而续跑；Hub 侧与 guiapp 前端的渲染层也没接原因码。
 - **测试**：`MaClawSrv/desktop_reason_test.go`（原因句替换、闭集类、哨兵过滤、
   独白判定、误伤回归）。
+- **attention 通道结构化**（2026-12-11 复审补）：`noteDesktopAttention` 与
+  `noteDesktopHandoffReason` 内部都过 `desktopAttentionValue`：闭集类原样留下，
+  客户端不认识的类（`desktop_unavailable`）换成宿主自己的一句人话，其余自由文本
+  按宿主的读法归类。**handoff 的 reason 也是 attention 通道**：它随 hold 发到 Hub
+  时就是 `attention_reason`（`desktopHubClient.Hold`），所以那里只能放闭集类，
+  不能放句子。
+- **类的文案在前端翻**（`guiapp/frontend/src/components/bots/desktopHandoff.ts`
+  的 `visibleDesktopText`）：srv 只说类，人读的话由前端按语言给。原先只有
+  captcha_widget 与 payment_confirm 两句，别的类一律落进「请完成登录或验证」那句
+  默认文案——`computer_takeover`（要人动手，不是要人登录）会被说成要登录。现补
+  computer_takeover / consent_dialog / login_qr 三句。
+- **报告不是断言**（`desktopCauseDoneWords`）：「账号已经登录好了」「扫码成功」
+  说的是墙已经过了，不是墙在那里；判定里先看这些词，免得把一句汇报当成「原因」
+  去替换。路由类同理：「这轮没有新的进展」不是「这轮没有工具」。
