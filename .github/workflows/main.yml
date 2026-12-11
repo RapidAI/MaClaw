@@ -242,6 +242,16 @@ jobs:
           set -euo pipefail
           python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
           python3 scripts/check-workflow-yaml.py
+      - name: Verify every release asset the workflow reads is in the tree
+        run: |
+          set -euo pipefail
+          # b51954d00 deleted build/linux/, build/darwin/ and
+          # build/scripts_*/ in one sweep. The release kept reading those
+          # paths, so it died late and three times in a row, each time on a
+          # different job. This check walks the workflow files and fails as
+          # soon as a path it reads is neither in the tree nor produced by
+          # the workflow itself.
+          python3 scripts/check-release-assets.py
       - name: Verify release packaging scripts are present and executable
         run: |
           set -euo pipefail
