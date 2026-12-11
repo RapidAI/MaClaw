@@ -5119,7 +5119,7 @@ func (a *App) userModelForOwner(ownerID string) *user.Model {
 	if a == nil {
 		return nil
 	}
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = user.NormalizeOwnerID(ownerID)
 	a.userModelsMu.Lock()
 	defer a.userModelsMu.Unlock()
 	if a.userModels == nil {
@@ -5144,7 +5144,7 @@ func (a *App) setUserModel(ownerID string, model *user.Model) {
 	if a == nil {
 		return
 	}
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = user.NormalizeOwnerID(ownerID)
 	a.userModelsMu.Lock()
 	defer a.userModelsMu.Unlock()
 	if a.userModels == nil {
@@ -5162,7 +5162,7 @@ func (a *App) setEvidenceCollector(ownerID string, collector *user.Collector) {
 	if a == nil {
 		return
 	}
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = user.NormalizeOwnerID(ownerID)
 	a.evidenceCollectorsMu.Lock()
 	defer a.evidenceCollectorsMu.Unlock()
 	if a.evidenceCollectors == nil {
@@ -5200,7 +5200,7 @@ func (a *App) evidenceCollectorForOwner(ownerID string) *user.Collector {
 	if a == nil {
 		return nil
 	}
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = user.NormalizeOwnerID(ownerID)
 	a.evidenceCollectorsMu.Lock()
 	defer a.evidenceCollectorsMu.Unlock()
 	if a.evidenceCollectors == nil {

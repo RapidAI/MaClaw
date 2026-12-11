@@ -81,15 +81,31 @@ func NewModel(filePath string) (*Model, error) {
 	return NewModelForOwner(filePath, "")
 }
 
+// NormalizeOwnerID 归一画像的 owner id。
+//
+// 基座文件（老用户那份）的规范主人是桌面主助手（DesktopOwnerID）：**空 owner
+// 与它指的是同一个文件**（§12.1：主档案用基座文件，老用户的画像不丢）。
+//
+// 两种写法必须落在**同一个 id** 上 —— 同一个文件开成两份内存副本的话，落盘
+// （先删后写）时后写的那份会把前一份的改动整份盖掉：用户刚说过的话当场
+// 没了，而且没有任何人看得见。
+func NormalizeOwnerID(ownerID string) string {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return DesktopOwnerID
+	}
+	return ownerID
+}
+
 // NewModelForOwner loads or initializes the profile of one owner.
 //
 // 桌面主助手（DesktopOwnerID）用基座文件 —— 老用户的画像不丢；
 // 其余助手身份各自一份存储文件，A 的证据不会进 B 的档案（§12.1）。
 func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
-	ownerID = strings.TrimSpace(ownerID)
+	ownerID = NormalizeOwnerID(ownerID)
 	storePath := filePath
 	allowLegacyImport := true
-	if ownerID != "" && ownerID != DesktopOwnerID {
+	if ownerID != DesktopOwnerID {
 		storePath = ownerModelPathForOwner(filePath, ownerID)
 		allowLegacyImport = false
 	}
