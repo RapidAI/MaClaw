@@ -579,6 +579,12 @@ func TestAdminOwnerCanCreateOperatorAndOperatorCannotManageAdmins(t *testing.T) 
 		{http.MethodPost, "/api/v1/admin/tenants/" + ownerTenant.ID + "/users/" + ownerUser.ID + "/credentials/missing/rotate-secret", `{}`},
 		{http.MethodPost, "/api/v1/admin/tenants/" + ownerTenant.ID + "/users/" + ownerUser.ID + "/credentials/missing/rotate-key", `{}`},
 		{http.MethodDelete, "/api/v1/admin/tenants/" + ownerTenant.ID + "/users/" + ownerUser.ID + "/credentials/missing", ``},
+		// The keepalive write and the help mirror schedule writes are
+		// owner-only: an operator session may read them but not change them.
+		{http.MethodPut, "/api/v1/admin/desktop/keepalive", `{"minutes":30}`},
+		{http.MethodPut, "/api/v1/admin/help-source/schedules/tenant-missing", `{"instance_id":"missing"}`},
+		{http.MethodDelete, "/api/v1/admin/help-source/schedules/tenant-missing", ``},
+		{http.MethodPost, "/api/v1/admin/help-source/schedules/tenant-missing/sync", `{}`},
 	}
 	for _, tc := range ownerOnlyChecks {
 		req = httptest.NewRequest(tc.method, tc.path, bytes.NewBufferString(tc.body))

@@ -255,7 +255,9 @@ import { useBotCollab } from './collab/useBotCollab';
 import { BotCollabStatus } from './collab/BotCollabStatus';
 import { BotSaidInline, DesktopBotProcessNote, saidFileIsImage } from './collab/BotSaidInline';
 import { BotRoomsDialog } from './collab/BotRoomsDialog';
-import { applyBotStatusLine, applyRunScopedText, placeChatSays, shownDesktopBotActivity } from './collab/botCollab';
+import { applyBotStatusLine, applyRunScopedText, placeChatSays, saidForChat, shownDesktopBotActivity } from './collab/botCollab';
+import { useSaidUnread } from './collab/useSaidUnread';
+import { useOptionalToast } from '../Toast';
 import { noteDesktopBotRooms } from './desktopBotHeaderBridge';
 import './DesktopBotWorkspace.css';
 import { DemoSkillPanel } from './DemoSkillPanel';
@@ -4290,6 +4292,26 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         const ids = bots.map(bot => bot.id);
         return placeChatSays(collab.said, selected?.id || '', !!selected?.primary, messages.filter(message => !message.pending), ids, ids);
     }, [bots, collab.said, messages, selected]);
+    // 「bot 主动说的话」只有在那个 bot 自己的聊天里才会露脸：每个 bot 都有
+    // 自己的窗口，所以主聊天里看不到别人家的话（saidForChat 的 ownChats
+    // 就是全部 bot）。结果就是一条承诺提醒到了、你没打开那个 bot 的对话，
+    // 它就一直没有出口。这里记一份「还没看过」的账：行尾角标 + 一条 toast。
+    const saidToast = useOptionalToast();
+    const saidBotIds = useMemo(() => bots.map(bot => bot.id), [bots]);
+    const visibleSaidIds = useMemo(() => {
+        if (!selected) return [] as string[];
+        return saidForChat(collab.said, selected.id, !!selected.primary, 0, saidBotIds, saidBotIds).map(item => item.id);
+    }, [collab.said, selected, saidBotIds]);
+    const saidUnreadState = useSaidUnread({
+        items: collab.said,
+        liveBots: saidBotIds,
+        visibleIds: visibleSaidIds,
+        scope: userId,
+        bots,
+        lang,
+        enabled: collab.features.say,
+        onNotify: (message) => { saidToast?.showToast(message, 'info', 8000); },
+    });
     const artifactRows = useMemo(() => {
         if (!selected) return [];
         return collectBotArtifacts({
@@ -10422,7 +10444,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             const description = botDescriptionOf(bot, text);
                             const rowPhase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id));
                             const modeLabel = desktopModeLabelOf(bot, text);
-                            const unreadCount = unreadByBot[bot.id] || 0;
+                            // 聊天回复的未读 + 主动说话的未读（承诺提醒走的是后者）。
+                            const unreadCount = (unreadByBot[bot.id] || 0) + (saidUnreadState.counts[bot.id] || 0);
                             return (
                                 <li
                                     key={bot.id}

@@ -2040,6 +2040,10 @@ func (s *HTTPServer) handleHelpScheduleGet(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *HTTPServer) handleHelpScheduleDelete(w http.ResponseWriter, r *http.Request) {
+	// Disarming a schedule stops the help mirror of a tenant: owner-only.
+	if !s.requireAdminOwner(w, r) {
+		return
+	}
 	id := strings.TrimSpace(r.PathValue("hubTenantID"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
@@ -2067,6 +2071,12 @@ func (s *HTTPServer) handleHelpScheduleDelete(w http.ResponseWriter, r *http.Req
 }
 
 func (s *HTTPServer) handleHelpSchedulePut(w http.ResponseWriter, r *http.Request) {
+	// Pointing a tenant at a git remote (and storing its token) is an
+	// owner-only change: an operator session may read the schedule but not
+	// rewrite it. The Hub proxies this route with the root admin secret.
+	if !s.requireAdminOwner(w, r) {
+		return
+	}
 	id := strings.TrimSpace(r.PathValue("hubTenantID"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
@@ -2275,6 +2285,10 @@ func writeHelpSyncOutcome(w http.ResponseWriter, out helpSyncOutcome) {
 }
 
 func (s *HTTPServer) handleHelpScheduleSync(w http.ResponseWriter, r *http.Request) {
+	// A manual sync runs a git fetch against the tenant remote: owner-only.
+	if !s.requireAdminOwner(w, r) {
+		return
+	}
 	id := strings.TrimSpace(r.PathValue("hubTenantID"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hub tenant id is required"})
