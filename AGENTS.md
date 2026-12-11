@@ -459,6 +459,22 @@
   `pkg/application/webview_window_windows_corners.go`. guiapp passes 8 on
   Win10 / 0 on Win11 via `framelessCornerRadiusForPlatform` (platform_*.go);
   the main window and the file companion are both wired.
+- **A region-clipped window MUST be `WS_EX_LAYERED`** (`framelessWindowExStyle`
+  in `webview_window_windows.go` adds the style whenever the corner clip is
+  active — frameless, solid background and `FramelessCornerRadius > 0`).
+  SetWindowRgn removes the rounded corners from the window and nobody paints
+  the removed area: the host's WM_ERASEBKGND fill is clipped by the same
+  region and DWM clips the WebView2 surface to it too. On an opaque window
+  that leaves an unwritten hole in the redirection surface, which DWM
+  composites as **solid black** — the "black blocks" in the four corners of
+  the Windows 10 shell (reported 2026-12-12; measured as #000000 and matched
+  against the user's screenshot). A layered window keeps per-pixel alpha, so
+  the hole stays transparent and the desktop shows through the rounded
+  corners, matching native Windows 11 rounding. After every SetWindowRgn the
+  layered attributes are refreshed (`refreshLayeredShape`) so the layered
+  hit-test region follows the new shape. Do NOT drop the layer style: the
+  symptom returns as black corner blocks; `MACLAW_WIN10_ROUNDED_CORNERS=off`
+  (square corners) is the fallback.
 - The clip is applied to the host hwnd AND every descendant — WebView2's
   rendering lives in a child chain (`Chrome_WidgetWin_0/1`,
   `Chrome_RenderWidgetHostHWND`, `Intermediate D3D Window`), and each window
@@ -472,6 +488,14 @@
   `w32.EnumChildWindows` convenience wrapper in a repeating context: it
   allocates an immutable `syscall.NewCallback` thunk per call and leaks;
   `EnumChildWindowsRaw` with one persistent callback exists for that reason.
+  **Measured correction (2026-12-12):** the per-descendant regions are a
+  **no-op for the rendered result** — DWM clips the whole DirectComposition
+  tree to the *top-level* window's region. Probe results with a minimal
+  WebView2 shell: clipping the descendants only gives square corners and no
+  black; clipping the top-level only gives the same black cut-out as
+  clipping both. The descendant walk is kept so a child that paints itself
+  (windowed-mode controller) cannot spill outside the rounded shape; it is
+  not the mechanism that produces the rounding.
 - Maximised/fullscreen windows drop the region (square corners fill the work
   area), restore re-applies. Minimise keeps the clip untouched.
 - Region corners are hard-edged (no anti-aliasing) — inherent to
@@ -491,6 +515,10 @@
   impossible there — use GetWindowRgn/GetRgnBox on the hwnd chain for
   programmatic verification and ask the user for visual confirmation.
   DPI-aware capture code must set `SetProcessDpiAwarenessContext(-4)` AND
+  A screen capture also reflects the *console* session rather than the RDP
+  session the window lives in, so it can show an unrelated desktop;
+  `PrintWindow` on the window hwnd is the only reliable in-session capture,
+  and it flattens alpha, so it cannot prove per-pixel transparency.
   declare ctypes restype c_void_p for gdi32/user32 handles or every handle
   truncates to 32 bits (BitBlt fails with ERROR_INVALID_HANDLE).
 

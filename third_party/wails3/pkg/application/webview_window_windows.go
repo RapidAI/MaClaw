@@ -631,6 +631,64 @@ func (w *windowsWebviewWindow) newChromium() *edge.Chromium {
 	return chromium
 }
 
+// framelessWindowExStyle computes the extended window style for a window.
+//
+// The corner-region clip (Windows.FramelessCornerRadius > 0) requires
+// WS_EX_LAYERED. SetWindowRgn removes the rounded corners from the window,
+// and the removed area ends up painted by nobody: the host's WM_ERASEBKGND
+// fill is clipped by the same region, and DWM clips the WebView2 surface to
+// it as well. On an opaque window that leaves an unwritten hole in the
+// redirection surface, which DWM composites as solid black — the "black
+// blocks" that used to sit in the four corners of the Windows 10 shell.
+//
+// A layered window keeps per-pixel alpha, so the hole stays transparent and
+// the desktop shows through the rounded corners, matching the native Windows
+// 11 DWM rounding that this path replaces. (Verified empirically against a
+// WebView2 shell: an opaque region-clipped window renders the cut-out as
+// #000000, while the layered variant leaves it transparent.)
+//
+// The clip is only applied to the top-level window on purpose: DWM clips the
+// whole DirectComposition tree to the top-level window's region, and the
+// per-descendant regions are a no-op for the rendered result.
+func framelessWindowExStyle(options WebviewWindowOptions, ignoreMouseEvents bool) uint32 {
+	exStyle := uint32(w32.WS_EX_CONTROLPARENT)
+	if options.BackgroundType != BackgroundTypeSolid {
+		if ignoreMouseEvents {
+			// WS_EX_TRANSPARENT makes WM_NCHITTEST return HTTRANSPARENT, so the window
+			// passes mouse input through to whatever is behind it. Only apply it when
+			// the caller explicitly opts in via IgnoreMouseEvents — applying it to every
+			// frameless + transparent window causes clicks to fall through to the desktop
+			// in any area the child WebView2 HWND does not currently cover (issue #4871).
+			exStyle |= uint32(w32.WS_EX_TRANSPARENT | w32.WS_EX_LAYERED)
+		} else {
+			// Transparent/translucent composition via DirectComposition.
+			exStyle |= uint32(w32.WS_EX_NOREDIRECTIONBITMAP)
+		}
+	}
+	if options.Frameless && options.BackgroundType == BackgroundTypeSolid && options.Windows.FramelessCornerRadius > 0 {
+		// Per-pixel alpha for the region cut-out; see the comment above. The
+		// condition mirrors framelessCornersEnabled(): only a window that
+		// really gets the region clip needs the layered style, so an
+		// unrelated window is never made layered by a stray radius value.
+		exStyle |= uint32(w32.WS_EX_LAYERED)
+	}
+	if options.AlwaysOnTop {
+		exStyle |= uint32(w32.WS_EX_TOPMOST)
+	}
+	// WS_EX_TOOLWINDOW hides the window from the taskbar without blocking keyboard focus.
+	// WS_EX_NOACTIVATE (previously used here) prevents the window from being activated,
+	// which blocks keyboard focus and causes click-through issues after Win+D or Alt+Tab.
+	if options.Windows.HiddenOnTaskbar {
+		exStyle |= uint32(w32.WS_EX_TOOLWINDOW)
+	} else {
+		exStyle |= uint32(w32.WS_EX_APPWINDOW)
+	}
+
+	if options.Windows.ExStyle != 0 {
+		exStyle = uint32(options.Windows.ExStyle)
+	}
+	return exStyle
+}
 func (w *windowsWebviewWindow) run() {
 
 	options := w.parent.options
@@ -641,35 +699,7 @@ func (w *windowsWebviewWindow) run() {
 
 	w.chromium = w.newChromium()
 
-	exStyle := w32.WS_EX_CONTROLPARENT
-	if options.BackgroundType != BackgroundTypeSolid {
-		if w.parent.options.IgnoreMouseEvents {
-			// WS_EX_TRANSPARENT makes WM_NCHITTEST return HTTRANSPARENT, so the window
-			// passes mouse input through to whatever is behind it. Only apply it when
-			// the caller explicitly opts in via IgnoreMouseEvents — applying it to every
-			// frameless + transparent window causes clicks to fall through to the desktop
-			// in any area the child WebView2 HWND does not currently cover (issue #4871).
-			exStyle |= w32.WS_EX_TRANSPARENT | w32.WS_EX_LAYERED
-		} else {
-			// Transparent/translucent composition via DirectComposition.
-			exStyle |= w32.WS_EX_NOREDIRECTIONBITMAP
-		}
-	}
-	if options.AlwaysOnTop {
-		exStyle |= w32.WS_EX_TOPMOST
-	}
-	// WS_EX_TOOLWINDOW hides the window from the taskbar without blocking keyboard focus.
-	// WS_EX_NOACTIVATE (previously used here) prevents the window from being activated,
-	// which blocks keyboard focus and causes click-through issues after Win+D or Alt+Tab.
-	if options.Windows.HiddenOnTaskbar {
-		exStyle |= w32.WS_EX_TOOLWINDOW
-	} else {
-		exStyle |= w32.WS_EX_APPWINDOW
-	}
-
-	if options.Windows.ExStyle != 0 {
-		exStyle = options.Windows.ExStyle
-	}
+	exStyle := framelessWindowExStyle(options, w.parent.options.IgnoreMouseEvents)
 
 	bounds := Rect{
 		X:      options.X,
