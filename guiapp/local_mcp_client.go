@@ -167,18 +167,18 @@ func (c *LocalMCPClient) tryStart(ctx context.Context) error {
 
 	childCtx, cancel := context.WithCancel(ctx)
 
-	cmd := exec.CommandContext(childCtx, c.entry.Command, c.entry.Args...)
+	// LookPath only sees the PATH from process launch. uv/npx installers
+	// write the new directory into the logon Path, so a bare "uvx" is
+	// resolved there and that directory is prepended for the child.
+	bin, env := coretool.ProgramCommand(c.entry.Command, os.Environ(), c.entry.Env)
+	cmd := exec.CommandContext(childCtx, bin, c.entry.Args...)
+	coretool.NoteMissingProgram(cmd, c.entry.Command)
 	coretool.PrepareCommandForTreeKill(cmd)
 	cmd.Cancel = func() error {
 		coretool.TerminateCommandTree(cmd)
 		return nil
 	}
-
-	// Inherit current environment, then overlay custom env vars.
-	cmd.Env = os.Environ()
-	for k, v := range c.entry.Env {
-		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
-	}
+	cmd.Env = env
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {

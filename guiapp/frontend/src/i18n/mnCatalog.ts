@@ -612,7 +612,6 @@ export const mnCatalog: Record<string, string> = {
     envCheckPhasePython: "Python орчныг шалгаж байна…",
     envCheckPhaseInstalling: "Бүрэлдэхүүнийг татаж суулгаж байна…",
     envCheckPhaseBaseDone: "Үндсэн орчны шалгалт дууслаа.",
-    envCheckPhaseToolsDone: "Дэвсгэр багаж шалгаж шинэчиллээ.",
     envCheckPhaseVerified: "Гол багажууд бэлэн — үндсэн шалгалтыг алгаслав.",
     envCheckRuntimeNode: "Node.js",
     envCheckRuntimeNodeDesc: "JavaScript ажиллах орчин",

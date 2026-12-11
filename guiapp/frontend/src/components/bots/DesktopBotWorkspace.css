@@ -4115,12 +4115,35 @@
 
 .bot-knowledge__modes {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: 1fr;
     gap: 8px;
 }
 
+/* 知识页签双栏后模式卡竖排：卡片内容自己撑高（图标行 + 说明），
+   不再钉 72px 最小高；内边距收紧一档，卡与卡之间靠 8px 缝隙分开。 */
 .bot-knowledge__modes .bot-llm-dialog__option {
-    min-height: 72px;
+    min-height: 0;
+    padding: 10px 12px;
+}
+
+/* 卡内说明缩进到名称文字下（图标 14 + 缝 9 + 圆点 16 + 缝 9 = 48px 起），
+   与行内其他从属说明同一套从属语言。 */
+.bot-knowledge__modes .bot-llm-dialog__hint {
+    margin: 3px 0 0;
+    padding-left: 48px;
+    font-size: 12px;
+}
+
+/* 模式卡左侧的 14px 线性图标：默认次级灰，选中卡上跟主题色走。 */
+.bot-knowledge__mode-icon {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    color: var(--theme-text-secondary, #475467);
+}
+
+.bot-knowledge__modes .bot-llm-dialog__option.is-selected .bot-knowledge__mode-icon {
+    color: var(--theme-primary, #2e75cb);
 }
 
 .bot-knowledge__pick {
@@ -4162,6 +4185,165 @@
     font-size: 12px;
 }
 
+/* 知识页签是 720px 双栏（bot-llm-dialog--kb）：左栏「导入」，右栏「库里已有」。
+   列宽各占一半余量，窄视口下整行折回单列（flex-wrap），与 --cap 页签
+   「左轨道 + 右面板」同骨架但互不牵连。 */
+.bot-kb__layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 16px;
+    min-width: 0;
+}
+
+.bot-kb__import,
+.bot-kb__library {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+/* 选择区是虚线「投放台」：按钮和选中内容住在同一张淡底卡里，和纯表单
+   （文本模式的标题/正文输入）在视觉上分成两族。 */
+.bot-kb__zone {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding: 10px 12px;
+    border: 1px dashed color-mix(in srgb, var(--theme-text-muted, #667085) 30%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--theme-text-muted, #667085) 4%, transparent);
+}
+
+/* 文档模式选中的多份文件折行占满整行；文本模式的图片 chips 跟在按钮后。 */
+.bot-kb__zone-files {
+    flex: 1 0 100%;
+}
+
+/* chip 上的小移除钮：10px 线性叉，悬停浮出淡红底。 */
+.bot-knowledge__chip-x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-left: 2px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: none;
+    color: var(--theme-text-muted, #667085);
+    cursor: pointer;
+}
+
+.bot-knowledge__chip-x:hover {
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 12%, transparent);
+    color: var(--theme-danger, #d92d20);
+}
+
+/* 库列表行的动作是 ghost 文字钮：常态只有字色，悬停浮出淡红底——一列
+   行不再被 5+ 个描边小按钮钉满。两步确认的「确认移除」常态就带危险色。 */
+.bot-knowledge__row-btn {
+    flex: 0 0 auto;
+    padding: 3px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: none;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--theme-text-muted, #667085);
+    cursor: pointer;
+    transition: background var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
+}
+
+.bot-knowledge__row-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 8%, transparent);
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-knowledge__row-btn--danger {
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-knowledge__row-btn:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+/* 行悬停：发丝边框提亮一档，配合 ghost 钮的淡红底。 */
+.bot-knowledge__row:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, var(--theme-border-subtle, #dde9fa));
+}
+
+.bot-kb__import {
+    flex: 1 1 250px;
+}
+
+.bot-kb__library {
+    flex: 1 1 300px;
+}
+
+/* 两列并排时右栏以发丝线分界；折回单列时取消，避免整块行上挂左竖线。 */
+@media (min-width: 660px) {
+    .bot-kb__library {
+        padding-left: 14px;
+        border-left: 1px solid var(--theme-border-subtle, #dde9fa);
+    }
+}
+
+/* 总数 pill 与 bot-cap__tab-count 同一套 token 语言，住进「库里已有」标题里。 */
+.bot-kb__count {
+    display: inline-block;
+    margin-left: 8px;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-text-muted, #667085) 10%, transparent);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: center;
+    color: var(--theme-text-muted, #667085);
+}
+
+/* 行尾更新时间：比类型 pill 更轻一档，等宽数字对齐。 */
+.bot-knowledge__time {
+    flex: 0 0 auto;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--theme-text-muted, #667085);
+}
+
+/* 空库引导块：虚线描边卡片 + 居中图标与一句话，代替原来的一行灰字。 */
+.bot-kb__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 22px 16px;
+    border: 1px dashed color-mix(in srgb, var(--theme-text-muted, #667085) 28%, transparent);
+    border-radius: 10px;
+    text-align: center;
+}
+
+.bot-kb__empty svg {
+    color: var(--theme-text-muted, #667085);
+    opacity: 0.7;
+}
+
+.bot-kb__empty strong {
+    font-size: 13px;
+    color: var(--theme-text-secondary, #475467);
+}
+
+.bot-kb__empty p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--theme-text-muted, #667085);
+}
+
 .bot-knowledge__list {
     display: flex;
     flex-direction: column;
@@ -4169,7 +4351,8 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    max-height: 280px;
+    /* 双栏后右栏有高度余量，列表上限放宽（单列旧版是 280px）。 */
+    max-height: 460px;
     overflow: auto;
 }
 
@@ -4204,10 +4387,18 @@
     font-size: 11px;
 }
 
+/* 导入主按钮占满左栏整行：它是一栏里唯一的主动作，通栏比右对齐短钮
+   更有「提交这一栏」的份量。 */
 .bot-knowledge__actions {
     display: flex;
-    justify-content: flex-end;
     gap: 8px;
+    margin-top: 2px;
+}
+
+.bot-knowledge__actions .btn-primary {
+    width: 100%;
+    min-height: 34px;
+    font-size: 0.85rem;
 }
 
 /* narrow-panel: overlay the chat, list stays */
@@ -5124,6 +5315,12 @@ button.desktop-bot-feed__file {
    要有地方展开。与 --nodes 同一档宽度，修饰类只加在
    BotCapabilitySettingsDialog 根元素上。 */
 .modal-content.custom-dialog.bot-llm-dialog--cap {
+    width: min(720px, calc(100vw - 40px));
+}
+
+/* 知识库页签是左右双栏（.bot-kb__layout：左导入 / 右库列表），与 --cap
+   同档宽度。修饰类只加在 BotKnowledgeSettingsDialog 根元素上。 */
+.modal-content.custom-dialog.bot-llm-dialog--kb {
     width: min(720px, calc(100vw - 40px));
 }
 

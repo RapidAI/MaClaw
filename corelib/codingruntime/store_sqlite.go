@@ -591,6 +591,15 @@ func (s *SQLiteStore) appendEventTx(tx *sql.Tx, attemptID, taskID, eventType, pa
 	return event, nil
 }
 
+func (s *SQLiteStore) appendSettleEventsTx(tx *sql.Tx, attempt *Attempt, input FinishInput, now time.Time) error {
+	adoptedType, adoptedPayload, terminalType, terminalPayload := settleAuditEvents(input)
+	if _, err := s.appendEventTx(tx, attempt.AttemptID, attempt.TaskID, adoptedType, adoptedPayload, now); err != nil {
+		return err
+	}
+	_, err := s.appendEventTx(tx, attempt.AttemptID, attempt.TaskID, terminalType, terminalPayload, now)
+	return err
+}
+
 func (s *SQLiteStore) GetAttempt(attemptID string) (*Attempt, error) {
 	return s.getAttempt(s.db, attemptID)
 }
@@ -1263,6 +1272,86 @@ func (s *SQLiteStore) FinishAttempt(attemptID, leaseOwner string, input FinishIn
 		return nil, err
 	}
 	attempt.Status, attempt.SideEffectState, attempt.WorkspaceAfter, attempt.ErrorCode, attempt.ErrorSummary, attempt.FinishedAt, attempt.LeaseUntil = input.Status, input.SideEffectState, cloneProbe(input.WorkspaceAfter), input.ErrorCode, input.ErrorSummary, now, time.Time{}
+	attempt.Version++
+	attempt.EvidenceDigest = input.EvidenceDigest
+	return attempt, nil
+}
+
+// SettleWriterAttempt applies the result of the executor that is still
+// running this attempt. A sweep may have marked the attempt interrupted
+// while that executor was on the stack. The executor's result replaces that
+// interrupt. A newer attempt or a cancellation is left untouched.
+func (s *SQLiteStore) SettleWriterAttempt(attemptID, leaseOwner string, input FinishInput, now time.Time) (*Attempt, error) {
+	input = normalizeFinishInputForLedger(input)
+	if input.Status != TaskInterrupted && !input.Status.Terminal() {
+		return nil, fmt.Errorf("%w: settle attempt", ErrInvalidTransition)
+	}
+	if !localWriterLive(attemptID) {
+		return nil, ErrStaleAttempt
+	}
+	if s.retired() {
+		return nil, ErrStoreRetired
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	attempt, err := s.getAttempt(tx, attemptID)
+	if err != nil {
+		return nil, err
+	}
+	if attempt.Status != TaskInterrupted || attempt.LeaseOwner != leaseOwner {
+		return nil, ErrStaleAttempt
+	}
+	var later int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM coding_runtime_attempts WHERE task_id=? AND attempt_no>?`, attempt.TaskID, attempt.AttemptNo).Scan(&later); err != nil {
+		return nil, err
+	}
+	if later > 0 {
+		return nil, ErrStaleAttempt
+	}
+	task, err := s.getTask(tx, attempt.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if task.Status != TaskInterrupted && task.Status != TaskQueued {
+		return nil, ErrStaleAttempt
+	}
+	// The admission version is stale once a sweep interrupted the row. The
+	// live-writer, interrupted-status, and no-newer-attempt checks are the
+	// guard. The row version only makes this write atomic with itself.
+	input.ExpectedVersion = attempt.Version
+	if err = validateFinishInputForLedger(input); err != nil {
+		return nil, err
+	}
+	finishedAt, taskUpdated := settleClock(input.Status, attempt.FinishedAt, task.UpdatedAt, now)
+	after, _ := json.Marshal(input.WorkspaceAfter)
+	res, err := tx.Exec(`UPDATE coding_runtime_attempts SET lease_until=0,status=?,side_effect_state=?,workspace_after_json=?,error_code=?,error_summary=?,finished_at=?,version=version+1,evidence_digest=? WHERE attempt_id=? AND status=? AND version=?`, input.Status, input.SideEffectState, string(after), input.ErrorCode, input.ErrorSummary, unixNanos(finishedAt), input.EvidenceDigest, attemptID, TaskInterrupted, attempt.Version)
+	if err != nil {
+		return nil, err
+	}
+	if affected, raErr := res.RowsAffected(); raErr != nil {
+		return nil, raErr
+	} else if affected != 1 {
+		return nil, ErrStaleAttempt
+	}
+	taskRes, err := tx.Exec(`UPDATE coding_runtime_tasks SET status=?,updated_at=? WHERE task_id=? AND status IN (?,?)`, input.Status, unixNanos(taskUpdated), attempt.TaskID, TaskInterrupted, TaskQueued)
+	if err != nil {
+		return nil, err
+	}
+	if affected, raErr := taskRes.RowsAffected(); raErr != nil {
+		return nil, raErr
+	} else if affected != 1 {
+		return nil, ErrStaleAttempt
+	}
+	if err = s.appendSettleEventsTx(tx, attempt, input, now); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	attempt.Status, attempt.SideEffectState, attempt.WorkspaceAfter, attempt.ErrorCode, attempt.ErrorSummary, attempt.FinishedAt, attempt.LeaseUntil = input.Status, input.SideEffectState, cloneProbe(input.WorkspaceAfter), input.ErrorCode, input.ErrorSummary, finishedAt, time.Time{}
 	attempt.Version++
 	attempt.EvidenceDigest = input.EvidenceDigest
 	return attempt, nil

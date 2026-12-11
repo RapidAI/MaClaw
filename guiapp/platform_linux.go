@@ -123,8 +123,9 @@ func (a *App) detectMissingCoreTools() string {
 	return ""
 }
 
-// CheckEnvironment checks and installs base environment (Node.js)
-// Tools are checked and updated in background after base environment is ready
+// CheckEnvironment checks and installs base environment (Node.js).
+// External programming tools are no longer supported, so nothing else runs after
+// the base check.
 func (a *App) CheckEnvironment(force bool) {
 	noteEnvironmentCheckEntry()
 	go func() {
@@ -152,7 +153,6 @@ func (a *App) CheckEnvironment(force bool) {
 				if coreMissing == "" {
 					a.log(a.tr("Skipping base environment check (core tools verified)."))
 					a.emitEvent("env-check-done")
-					go a.installToolsInBackground()
 					return
 				}
 				a.log(a.tr("Core tool missing: %s. Re-running environment setup...", coreMissing))
@@ -282,80 +282,7 @@ func (a *App) CheckEnvironment(force bool) {
 		}
 
 		a.emitEvent("env-check-done")
-
-		// Always start background tool check/update after base environment is ready
-		go a.installToolsInBackground()
 	}()
-}
-
-// installToolsInBackground checks, installs and updates AI tools in background
-// This runs on every application startup
-func (a *App) installToolsInBackground() {
-	a.log(a.tr("Starting background tool check/update..."))
-
-	tm := NewToolManager(a)
-	tools := []string{"kilo", "claude", "codex", "opencode", "codebuddy", "iflow"}
-	expectedPrefix := filepath.Clean(privateToolsDirForApp(a))
-
-	for _, tool := range tools {
-		// Try to acquire lock for this tool
-		if !a.tryLockTool(tool) {
-			a.log(a.tr("Background: %s is being installed by user, skipping...", tool))
-			continue
-		}
-
-		a.log(a.tr("Background: Checking %s...", tool))
-		a.emitEvent("tool-checking", tool)
-		status := tm.GetToolStatus(tool)
-
-		if !status.Installed {
-			a.log(a.tr("Background: %s not found. Installing...", tool))
-			a.emitEvent("tool-installing", tool)
-			if err := tm.InstallTool(tool); err != nil {
-				a.log(a.tr("Background: ERROR: Failed to install %s: %v", tool, err))
-			} else {
-				a.log(a.tr("Background: %s installed successfully.", tool))
-				a.updatePathForNode()
-				a.emitEvent("tool-installed", tool)
-			}
-		} else {
-			statusPath := filepath.Clean(status.Path)
-			if expectedPrefix == "" || (statusPath != expectedPrefix && !strings.HasPrefix(statusPath, expectedPrefix+string(os.PathSeparator))) {
-				a.log(a.tr("Background: WARNING: %s found at %s (not in private directory, skipping)", tool, status.Path))
-				a.unlockTool(tool)
-				continue
-			}
-
-			a.log(a.tr("Background: %s found at %s (version: %s).", tool, status.Path, status.Version))
-			a.log(a.tr("Background: Checking for %s updates...", tool))
-			needsUpdate, latest, err := tm.NeedsUpdate(tool, status.Version)
-			if err != nil {
-				a.log(a.tr("Background: Warning: failed to check updates for %s: %v", tool, err))
-			} else if needsUpdate {
-				a.log(a.tr("Background: New version available for %s: %s (current: %s). Updating...", tool, latest, status.Version))
-				a.emitEvent("tool-updating", tool)
-				if err := tm.UpdateTool(tool); err != nil {
-					errStr := err.Error()
-					if strings.Contains(errStr, "ripgrep") && strings.Contains(errStr, "403") {
-						a.log(a.tr("Background: Warning: %s update completed with ripgrep download issue.", tool))
-					} else {
-						a.log(a.tr("Background: ERROR: Failed to update %s: %v", tool, err))
-					}
-				} else {
-					a.log(a.tr("Background: %s updated successfully to %s.", tool, latest))
-					a.emitEvent("tool-updated", tool)
-				}
-			} else {
-				a.log(a.tr("Background: %s is already up to date (version: %s).", tool, status.Version))
-			}
-		}
-
-		// Release lock for this tool
-		a.unlockTool(tool)
-	}
-
-	a.log(a.tr("Background tool check/update complete."))
-	a.emitEvent("tools-install-done")
 }
 
 // InstallToolOnDemand installs a specific tool when user clicks on it

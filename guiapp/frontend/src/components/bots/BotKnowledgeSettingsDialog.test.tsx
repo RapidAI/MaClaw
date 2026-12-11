@@ -88,4 +88,51 @@ describe('MBot knowledge settings', () => {
         fireEvent.click(screen.getByTestId('bot-knowledge-confirm-src_9'));
         await waitFor(() => expect(remove).toHaveBeenCalledWith('src_9'));
     });
+
+    it('shows the total count and each source update time', async () => {
+        list.mockResolvedValue({
+            sources: [
+                { id: 'src_1', title: '北京天气', kind: 'text', status: 'ready', updated_at: '2026-12-11T00:00:00Z' },
+                { id: 'src_2', title: '周报', kind: 'file', status: 'ready', updated_at: '' },
+            ],
+            truncated: false,
+            total: 2,
+        });
+        render(<BotKnowledgeSettingsDialog heading="设置" lang="zh-CN" onClose={() => {}} />);
+        expect((await screen.findByTestId('bot-kb-count')).textContent).toBe('2');
+        expect(screen.getByTestId('bot-knowledge-time-src_1')).toBeTruthy();
+        // 空时间的行不渲染时间槽：queryByTestId 是 2 行里的 src_2，不是一致性查询。
+        expect(screen.queryByTestId('bot-knowledge-time-src_2')).toBeNull();
+    });
+
+    it('marks a clean import with the green feedback banner', async () => {
+        list.mockResolvedValue({ sources: [], truncated: false, total: 0 });
+        importText.mockResolvedValue({ imported: 1, skipped: 0, failed: 0, notes: [] });
+        render(<BotKnowledgeSettingsDialog heading="设置" lang="zh-CN" onClose={() => {}} />);
+        fireEvent.click(screen.getByTestId('bot-knowledge-mode-text'));
+        fireEvent.change(screen.getByTestId('bot-knowledge-text'), { target: { value: '今晚的会议纪要' } });
+        fireEvent.click(screen.getByTestId('bot-knowledge-import'));
+        const notice = await screen.findByTestId('bot-knowledge-notice');
+        await waitFor(() => expect(notice.className).toContain('bot-llm-dialog__notice--ok'));
+    });
+
+    it('lets a picked document chip be removed before import', async () => {
+        list.mockResolvedValue({ sources: [], truncated: false, total: 0 });
+        pickFiles.mockResolvedValue(['C:\\a\\周报.md', 'C:\\b\\todo.txt']);
+        importDocuments.mockResolvedValue({ imported: 1, skipped: 0, failed: 0, notes: [] });
+        render(<BotKnowledgeSettingsDialog heading="设置" lang="zh-CN" onClose={() => {}} />);
+        fireEvent.click(screen.getByTestId('bot-knowledge-mode-document'));
+        fireEvent.click(screen.getByTestId('bot-knowledge-pick-files'));
+        expect(await screen.findByText('周报.md')).toBeTruthy();
+        fireEvent.click(screen.getByTestId('bot-knowledge-chip-x-0'));
+        fireEvent.click(screen.getByTestId('bot-knowledge-import'));
+        await waitFor(() => expect(importDocuments).toHaveBeenCalledWith(['C:\\b\\todo.txt']));
+    });
+
+    it('renders the empty-state card when the library has nothing', async () => {
+        list.mockResolvedValue({ sources: [], truncated: false, total: 0 });
+        render(<BotKnowledgeSettingsDialog heading="设置" lang="zh-CN" onClose={() => {}} />);
+        expect(await screen.findByTestId('bot-knowledge-empty')).toBeTruthy();
+        expect(screen.getByText('库还是空的')).toBeTruthy();
+    });
 });

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -28,6 +29,9 @@ const (
 	codingCommandResultExitError  codingCommandResultKind = "exit_error"
 	codingCommandResultTimeout    codingCommandResultKind = "timeout"
 	codingCommandResultCancelled  codingCommandResultKind = "cancelled"
+	// codingCommandResultRunning means the process was still alive when both
+	// the command budget and the caller wait ended. There is no exit code.
+	codingCommandResultRunning codingCommandResultKind = "running"
 )
 
 type codingCommandExecutionResult struct {
@@ -85,7 +89,10 @@ func (r codingCommandExecutionResult) toolOutcome() codingToolOutcome {
 	switch r.Kind {
 	case codingCommandResultOK:
 		outcome = codingToolOutcomeSuccess
-	case codingCommandResultTimeout:
+	case codingCommandResultTimeout, codingCommandResultRunning:
+		// A process that never exited did not pass. The result text says it
+		// is still running; the outcome stays unfinished so a missing exit
+		// is not recorded as a successful build.
 		outcome = codingToolOutcomeTimeout
 	case codingCommandResultCancelled:
 		outcome = codingToolOutcomeFailed
@@ -274,7 +281,10 @@ func runCodingBash(parent context.Context, args map[string]interface{}, onProgre
 		}
 	}()
 
-	err := coretool.WaitCommandWithContext(ctx, cmd)
+	// ctx is only this command's budget. parent is the coding turn. A budget
+	// that does not stop the process is not the command's result: cmake keeps
+	// running, and the exit code arrives when the process actually exits.
+	err := coretool.WaitCommandThrough(ctx, parent, cmd)
 	close(done)
 
 	stderrLimit := codingBashStderrLimit(command, args)
@@ -292,11 +302,28 @@ func runCodingBash(parent context.Context, args map[string]interface{}, onProgre
 		output = appendCodingCommandExitStatus(output, 0)
 		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultOK, ExitCode: 0}, keepStreams, stdout, stderr)
 	}
-	if ctx.Err() == context.DeadlineExceeded {
+	// The budget context is already expired once a long command is followed
+	// past it. Classify the wait error, not that expired context: a process
+	// that exited 0 after the budget is a success, and a process that never
+	// exited is not a timeout.
+	var survived *coretool.CommandSurvivedContext
+	if errors.As(err, &survived) {
+		// A cancelled turn is a cancellation even when the process outlived
+		// the stop request: the operator asked to stop, and the wait reports
+		// that. The budget case is the one that says the command is still
+		// running.
+		if errors.Is(err, context.Canceled) {
+			output = appendCodingCommandStatus(output, "command cancelled")
+			return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultCancelled, ExitCode: -1}, keepStreams, stdout, stderr)
+		}
+		output = appendCodingCommandStatus(output, "command is still running; its exit was not observed")
+		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultRunning, ExitCode: -1}, keepStreams, stdout, stderr)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
 		output = appendCodingCommandStatus(output, fmt.Sprintf("command timed out after %d seconds", timeout))
 		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultTimeout, ExitCode: -1}, keepStreams, stdout, stderr)
 	}
-	if ctx.Err() == context.Canceled {
+	if errors.Is(err, context.Canceled) {
 		output = appendCodingCommandStatus(output, "command cancelled")
 		return codingCommandStreams(codingCommandExecutionResult{Text: output, Kind: codingCommandResultCancelled, ExitCode: -1}, keepStreams, stdout, stderr)
 	}
