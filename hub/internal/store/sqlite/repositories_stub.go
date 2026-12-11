@@ -929,6 +929,45 @@ const listTenantIDsByEmailSQL = `
 	JOIN users u ON u.id = ui.user_id AND u.tenant_id = ui.tenant_id
 	WHERE ui.type = 'email' AND ui.value = ?`
 
+// ListTenantIDsByPhone returns the distinct tenants that already own this
+// phone number through a phone identity. Phone values are stored digits-only
+// (see normalizeUserIdentity), so the caller passes the same shape.
+func (r *userRepo) ListTenantIDsByPhone(ctx context.Context, phone string) ([]string, error) {
+	_, phone = normalizeUserIdentity("phone", phone)
+	if r == nil || phone == "" {
+		return nil, nil
+	}
+	db := r.readDB
+	if db == nil {
+		db = r.db
+	}
+	if db == nil {
+		return nil, errors.New("user store is closed")
+	}
+	rows, err := db.QueryContext(ctx, listTenantIDsByPhoneSQL, phone, phone)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var tenantID string
+		if err := rows.Scan(&tenantID); err != nil {
+			return nil, err
+		}
+		ids = append(ids, tenantID)
+	}
+	return ids, rows.Err()
+}
+
+const listTenantIDsByPhoneSQL = `
+	SELECT tenant_id FROM users WHERE email = 'phone:' || ?
+	UNION
+	SELECT u.tenant_id
+	FROM user_identities ui
+	JOIN users u ON u.id = ui.user_id AND u.tenant_id = ui.tenant_id
+	WHERE ui.type = 'phone' AND ui.value = ?`
+
 func (r *userRepo) GetByTenantIdentity(ctx context.Context, tenantID, identityType, value string) (*store.User, error) {
 	identityType, value = normalizeUserIdentity(identityType, value)
 	if identityType == "" || value == "" {

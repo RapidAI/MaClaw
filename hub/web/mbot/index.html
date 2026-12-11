@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-Hans" data-step="tenant">
+<html lang="zh-Hans" data-step="contact">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,14 +16,16 @@
       </div>
       <h1>MaClaw</h1>
       <ol class="login-steps" aria-hidden="true"><li></li><li></li><li></li></ol>
-      <p id="login-lead">先填写工作区，再验证邮箱或手机号。</p>
-      <section id="screen-tenant">
-        <label for="mbot-tenant">工作区</label>
-        <input id="mbot-tenant" name="tenant_id" autocomplete="organization" required>
-      </section>
-      <section id="screen-contact" class="hidden">
+      <p id="login-lead">填写邮箱或手机号，我们会自动识别你所在的工作区。</p>
+      <section id="screen-contact">
         <label for="mbot-contact">邮箱或手机号</label>
         <input id="mbot-contact" name="contact" autocomplete="username" required>
+        <p id="login-tenant-chip" class="tenant-chip hidden"></p>
+      </section>
+      <section id="screen-tenant" class="hidden">
+        <div id="tenant-picker" class="tenant-picker hidden"></div>
+        <label for="mbot-tenant">工作区</label>
+        <input id="mbot-tenant" name="tenant_id" autocomplete="organization" required>
       </section>
       <section id="screen-code" class="hidden">
         <label for="mbot-code">验证码</label>

@@ -2568,6 +2568,27 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   照常写盘，而推送被开关挡掉：**本地改了、云端没有**，回执还说「已设置」。用户
   以为改成了，另一台机器读到的还是老值。工具入口现在也查
   `user.ProfileModeCollects()`，off 模式一个字都不写。
+- **总开关还要罩住批量抽取的 flush 路**（§18.1）：采集入口
+  （`runEvidenceCollection`）查了开关，所以 off 模式下不会有新的话进队；但**上一个
+  进程攒下的那批还在磁盘上**（队列落盘是为了「重启不丢用户说过的话」）。而
+  `/new`、`/exit`、「新会话」三个入口都走 `flushEvidenceOnSessionEnd` →
+  `flushEvidenceBatch` —— 这条路以前没查开关，于是 off 模式下照样打模型（烧掉共享
+  的每日额度）、照样把维度写进画像并落盘、队列空了磁盘上那份也被删掉。off 是出事
+  时的回滚开关：回滚之后画像还在读写，比没有这个开关还糟。`flushEvidenceBatch`
+  现在查 `user.ProfileModeCollects()`（拦住**抽与写**），
+  `flushEvidenceOnSessionEnd` 也查（拦住**建库** —— `getEvidenceCollector` 会打开
+  画像的 SQLite 存储，off 模式下不该在用户的数据目录里凭空造一份出来）。
+  **off 只是「不参与」，不是「把用户说过的话扔了」**：队列原样留在磁盘上，切回
+  shadow/on 之后照旧能被抽出来。
+- **诊断读画像也只能读**（§18.1 / §18.2）：GUI 的 doctor 从 `syncProfileState` 拿
+  画像实况，而那条路以前走 `userModelForOwner` —— **那会把画像存储按读写打开**（建表、
+  补列、导旧档案），于是 `off` 模式下打开一次 System Doctor（系统诊断），就在用户的
+  data 目录里凭空造出 `user_model.db`。命令行那侧早就是只读的（`corelib/user/facts.go`
+  的 `LocalProfileFacts` → `openUserModelStoreReadOnly`：「诊断命令要读本机画像，但它
+  不该改用户的存储」）—— 两边诊断同一份东西，规矩却不一样。现在 `syncProfileState`
+  改成：内存里已经加载好的那份直接用，没有就读磁盘上那份**只读**（新增
+  `loadedUserModelForOwner` 只看内存、不开存储）。**不建库 ≠ 诊断瞎了**：off 模式下
+  诊断照样报得出「画像存在=是/否」「dimensions=N」。
 - **总开关还要罩住跨端同步的两个对外入口**（§18.1）：后台那条路查了开关
   （`scheduleProfilePush` / `PullProfileInBackground`），但 `ProfileSyncPull` 与
   `ProfileSyncPush` 这两个对外入口没查 —— off 模式下拉取会把云端那份**合并进

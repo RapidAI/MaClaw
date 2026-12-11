@@ -97,6 +97,16 @@ func mbotErrorCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 	return code
 }
 
+func mbotJSONField(t *testing.T, rec *httptest.ResponseRecorder, field string) string {
+	t.Helper()
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	value, _ := payload[field].(string)
+	return value
+}
+
 func mbotCookieFrom(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
 	t.Helper()
 	for _, cookie := range rec.Result().Cookies() {
@@ -121,14 +131,27 @@ func TestMbotEmailLoginSetsViewerCookie(t *testing.T) {
 	send := MbotEmailSendCodeHandler(identity, mailer)
 	verify := MbotEmailVerifyHandler(identity)
 
+	// An empty tenant resolves from the email itself. user-a lives in the
+	// default tenant, so the code is keyed there and the ack names it.
 	empty := mbotPost(send, `{"tenant_id":"","email":"mbot-login@example.com"}`, nil)
-	if empty.Code != http.StatusBadRequest {
+	if empty.Code != http.StatusOK {
 		t.Fatalf("empty tenant status=%d body=%s", empty.Code, empty.Body.String())
 	}
-	if !storeVerifyCode(store.DefaultTenantID, mbotVerifyCodePrefix+email, "000000") {
-		t.Fatal("empty tenant was stored under the default tenant")
+	if got := mbotJSONField(t, empty, "tenant_id"); got != store.DefaultTenantID {
+		t.Fatalf("empty tenant resolved to %q body=%s", got, empty.Body.String())
 	}
 	deleteVerifyCode(store.DefaultTenantID, mbotVerifyCodePrefix+email)
+
+	// An email that only exists in another workspace resolves there too.
+	mbotCreateUser(t, st, "user-c", "tenant-c", "mbot-c@example.com")
+	resolved := mbotPost(send, `{"tenant_id":"","email":"mbot-c@example.com"}`, nil)
+	if resolved.Code != http.StatusOK {
+		t.Fatalf("resolved send status=%d body=%s", resolved.Code, resolved.Body.String())
+	}
+	if got := mbotJSONField(t, resolved, "tenant_id"); got != "tenant-c" {
+		t.Fatalf("cross-tenant email resolved to %q body=%s", got, resolved.Body.String())
+	}
+	deleteVerifyCode("tenant-c", mbotVerifyCodePrefix+"mbot-c@example.com")
 
 	unknown := mbotPost(send, `{"tenant_id":"tenant_default","email":"missing@example.com"}`, nil)
 	if unknown.Code != http.StatusNotFound || mbotErrorCode(t, unknown) != "ACCOUNT_NOT_FOUND" {
@@ -312,8 +335,8 @@ func TestMbotEmailLoginSetsViewerCookie(t *testing.T) {
 	if sessionRec.Code != http.StatusUnauthorized {
 		t.Fatalf("session status=%d body=%s", sessionRec.Code, sessionRec.Body.String())
 	}
-	t.Logf("empty tenant %d no default substitution; unknown %d %s; resend %d %s; wrong code %d %s; fifth wrong %d %s; cookie HttpOnly=%v SameSiteLax=%v Path=%s Secure=%v; X-Forwarded-Proto https with r.TLS nil sets Secure; neither TLS nor that proto leaves Secure unset; logout cookies=%s; cookie-only GET /api/v1/bots %d; no Authorization %d %s; bearer user=%s machine=%s ignores cookie",
-		empty.Code, unknown.Code, mbotErrorCode(t, unknown), resent.Code, mbotErrorCode(t, resent),
+	t.Logf("empty tenant %d resolved to %s; cross-tenant email %d resolved to %s; unknown %d %s; resend %d %s; wrong code %d %s; fifth wrong %d %s; cookie HttpOnly=%v SameSiteLax=%v Path=%s Secure=%v; X-Forwarded-Proto https with r.TLS nil sets Secure; neither TLS nor that proto leaves Secure unset; logout cookies=%s; cookie-only GET /api/v1/bots %d; no Authorization %d %s; bearer user=%s machine=%s ignores cookie",
+		empty.Code, mbotJSONField(t, empty, "tenant_id"), resolved.Code, mbotJSONField(t, resolved, "tenant_id"), unknown.Code, mbotErrorCode(t, unknown), resent.Code, mbotErrorCode(t, resent),
 		wrong.Code, mbotErrorCode(t, wrong), locked.Code, mbotErrorCode(t, locked),
 		cookie.HttpOnly, cookie.SameSite == http.SameSiteLaxMode, cookie.Path, cookie.Secure,
 		strings.Join(cleared, " | "), cookieOnly.Code, noAuth.Code, mbotErrorCode(t, noAuth),
@@ -330,10 +353,16 @@ func TestMbotLoginShowsRoutedAndAmbiguousSeparately(t *testing.T) {
 	if routed.Code != http.StatusConflict || mbotErrorCode(t, routed) != "EMAIL_ROUTED_TO_ANOTHER_HUB" {
 		t.Fatalf("routed status=%d body=%s", routed.Code, routed.Body.String())
 	}
+	// The same rejection holds when the workspace resolves itself: resolution
+	// lands on the account's own tenant, and the route check still refuses.
+	emptyRouted := mbotPost(send, `{"tenant_id":"","email":"routed@example.com"}`, nil)
+	if emptyRouted.Code != http.StatusConflict || mbotErrorCode(t, emptyRouted) != "EMAIL_ROUTED_TO_ANOTHER_HUB" {
+		t.Fatalf("empty-tenant routed status=%d body=%s", emptyRouted.Code, emptyRouted.Body.String())
+	}
 	if mailer.calls != 0 {
 		t.Fatal("routed account was sent a code")
 	}
-	t.Logf("EMAIL_ROUTED_TO_ANOTHER_HUB status=%d shown not followed mail_calls=%d", routed.Code, mailer.calls)
+	t.Logf("EMAIL_ROUTED_TO_ANOTHER_HUB typed=%d empty=%d shown not followed mail_calls=%d", routed.Code, emptyRouted.Code, mailer.calls)
 }
 
 func TestMbotAmbiguousEmailIsShownAndNotFollowed(t *testing.T) {
@@ -348,11 +377,63 @@ func TestMbotAmbiguousEmailIsShownAndNotFollowed(t *testing.T) {
 	if mailer.calls != 0 {
 		t.Fatal("ambiguous email was sent a code")
 	}
+	// Empty tenant + shared email: resolution refuses loudly BEFORE any
+	// verify-code state is touched, so the default-tenant key stays free.
+	emptyAmbiguous := mbotPost(MbotEmailSendCodeHandler(identity, mailer), `{"tenant_id":"","email":"shared@example.com"}`, nil)
+	if emptyAmbiguous.Code != http.StatusBadRequest || mbotErrorCode(t, emptyAmbiguous) != "TENANT_AMBIGUOUS" {
+		t.Fatalf("empty-tenant ambiguous status=%d body=%s", emptyAmbiguous.Code, emptyAmbiguous.Body.String())
+	}
+	if mailer.calls != 0 {
+		t.Fatal("ambiguous empty-tenant email was sent a code")
+	}
+	if !storeVerifyCode(store.DefaultTenantID, mbotVerifyCodePrefix+"shared@example.com", "000000") {
+		t.Fatal("ambiguous resolution consumed the default-tenant cooldown")
+	}
+	deleteVerifyCode(store.DefaultTenantID, mbotVerifyCodePrefix+"shared@example.com")
 	typed := mbotPost(MbotEmailSendCodeHandler(identity, mailer), `{"tenant_id":"tenant-one","email":"shared@example.com"}`, nil)
 	if typed.Code != http.StatusOK {
 		t.Fatalf("typed workspace status=%d body=%s", typed.Code, typed.Body.String())
 	}
-	t.Logf("TENANT_AMBIGUOUS status=%d shown not followed; typed tenant status=%d", rec.Code, typed.Code)
+	t.Logf("TENANT_AMBIGUOUS typed=%d empty=%d shown not followed; typed tenant status=%d", rec.Code, emptyAmbiguous.Code, typed.Code)
+}
+
+// The verify stage re-resolves an empty tenant the same way send-code did, so
+// the code stored under the resolved workspace is found and the session is
+// issued for that workspace's user.
+func TestMbotEmptyTenantVerifyPairsWithResolvedSend(t *testing.T) {
+	identity, st, bots := newMbotAuthFixture(t)
+	const email = "pair@example.com"
+	mbotCreateUser(t, st, "user-pair", "tenant-pair", email)
+	// Bot settings are keyed per workspace: non-default tenants read
+	// "tenant:<id>:bot_management".
+	if err := st.System.Set(context.Background(), "tenant:tenant-pair:"+botmgmt.SettingsKey, `{"bots":[{"id":"bot-p","name":"Pair","owner_user_id":"user-pair","instance_id":"inst","created_at":"2026-01-01T00:00:00Z"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	mailer := &mbotCaptureMail{}
+	send := MbotEmailSendCodeHandler(identity, mailer)
+	verify := MbotEmailVerifyHandler(identity)
+	sent := mbotPost(send, `{"tenant_id":"","email":"pair@example.com"}`, nil)
+	if sent.Code != http.StatusOK || mbotJSONField(t, sent, "tenant_id") != "tenant-pair" {
+		t.Fatalf("send status=%d body=%s", sent.Code, sent.Body.String())
+	}
+	code := mbotCode(t, mailer.body)
+	verified := mbotPost(verify, `{"tenant_id":"","email":"pair@example.com","verify_code":"`+code+`"}`, nil)
+	if verified.Code != http.StatusOK {
+		t.Fatalf("verify status=%d body=%s", verified.Code, verified.Body.String())
+	}
+	cookie := mbotCookieFrom(t, verified)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/bots", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	ListBotsHandler(bots, identity).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "bot-p") {
+		t.Fatalf("resolved session list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	principal, ok := botViewerPrincipal(httptest.NewRecorder(), req, identity)
+	if !ok || principal.UserID != "user-pair" {
+		t.Fatalf("resolved principal ok=%v principal=%+v", ok, principal)
+	}
+	t.Logf("empty-tenant send/verify pair on tenant-pair; cookie principal=%s bots=%d", principal.UserID, rec.Code)
 }
 
 func TestMbotMiniprogramStillReturnsJSONToken(t *testing.T) {
