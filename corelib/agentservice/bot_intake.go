@@ -115,7 +115,38 @@ var BotIntakeBudget = 8000 * time.Millisecond
 // Hub's 15s, and the first pass takes 8s of it.
 var BotIntakeFallbackBudget = 5000 * time.Millisecond
 
+// BotSmallTalkBudget bounds the answer to a small-talk message. A
+// greeting needs one sentence, not a decision, so it gets a fraction of
+// the intake budget: a person who says hello should not wait for the
+// heavy prompt to come back.
+//
+// Four seconds is what the model needs for one sentence here: the same
+// model took 1.0s and 1.4s for two greetings and over 2.5s for a third,
+// and a greeting answered from the shared line reads like a form letter
+// where the model's own sentence does not. The shared line stays the
+// fallback for a model that misses this too.
+var BotSmallTalkBudget = 4000 * time.Millisecond
+
 const botIntakeChangeMark = "【改变做法】"
+
+// botSmallTalkSystem writes the answer to a greeting. It is a different
+// job from the intake decision and a much smaller one: one sentence to
+// the person who just said hello.
+//
+// The line the decision prompt used to write for a greeting ("你好！我是
+// 可以帮助你的AI助手。收到你的消息：「你好：）」) read like a form letter
+// and repeated the person's own words back at them. The rules below are
+// what stop that.
+const botSmallTalkSystem = `One person sent a short greeting, a thank-you, or a question about you. Answer it in one short sentence.
+
+Return one JSON object and nothing else: {"reply": "..."}
+
+- reply: one sentence, in the language the person wrote in, the way you would answer a colleague who just said hello.
+- Do not introduce yourself and do not say you are an AI assistant, unless they asked what you are.
+- Do not repeat or quote what they wrote, and do not mention that you received a message.
+- Do not start any work, promise a result, or ask for permission.
+- Say you are here, and ask what they need, in the same sentence.
+- No lists, no emoji, no question on a line of its own.`
 
 // botIntakeNoRoutingVoice is the one rule about how the sentence sounds.
 // The main and the late prompt share it so the two cannot drift: a routing
@@ -242,6 +273,97 @@ func lateIntakeDecision(ctx context.Context, classify BotIntakeClassifier, syste
 	return raw, true
 }
 
+// IsBotSmallTalkPrompt reports whether a prompt is the greeting answer
+// rather than the decision. The srv logs both under [bot-intake], and a log
+// that cannot tell them apart cannot tell a slow greeting from a slow
+// decision.
+func IsBotSmallTalkPrompt(system string) bool {
+	return system == botSmallTalkSystem
+}
+
+// botSmallTalkUserPrompt is the person's own words, the shape of them and
+// the identity they keep, so the answer speaks in that voice.
+func botSmallTalkUserPrompt(st desktopbot.SmallTalk, content, persona string) string {
+	rs := []rune(strings.TrimSpace(content))
+	if len(rs) > 120 {
+		rs = rs[:120]
+	}
+	prompt := "The person wrote: " + string(rs) + "\nWhat it is: " + st.Category
+	if p := strings.TrimSpace(persona); p != "" {
+		prompt += "\nThe person keeps this identity: " + oneLineRunes(p, 400) + "\nAnswer in that voice."
+	}
+	return prompt
+}
+
+// smallTalkIntake is the decision for a message that asks for no work: a
+// greeting, a thank-you, a question about the bot. It is answered in
+// words and never becomes a task.
+//
+// The answer is the model's own sentence when the model answers at all;
+// the shared line is what the person reads when it does not. Either way
+// the person gets words, not a work order for their own hello.
+func smallTalkIntake(ctx context.Context, classify BotIntakeClassifier, st desktopbot.SmallTalk, content, persona string) BotIntake {
+	reply := ""
+	if classify != nil && ctx != nil {
+		cctx, cancel := context.WithTimeout(ctx, BotSmallTalkBudget)
+		raw, err := classify(cctx, botSmallTalkSystem, botSmallTalkUserPrompt(st, content, persona))
+		cancel()
+		if err == nil {
+			reply = parseSmallTalkReply(raw)
+		}
+	}
+	if strings.TrimSpace(reply) == "" {
+		reply = desktopbot.SmallTalkReply(st.Category)
+	}
+	return BotIntake{
+		Kind:   "reply",
+		Ack:    reply,
+		Told:   reply,
+		Pace:   "reply",
+		Phase:  "execute",
+		Reason: "small talk",
+	}
+}
+
+// parseSmallTalkReply reads the one sentence out of the model's answer.
+// The JSON object is what the prompt asked for; a bare line is accepted
+// too, because some models answer with the sentence alone. Anything else
+// is left empty, so the shared line is used instead.
+func parseSmallTalkReply(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}"); start >= 0 && end > start {
+		var v struct {
+			Reply string `json:"reply"`
+		}
+		if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil {
+			return ""
+		}
+		return oneLineRunes(strings.TrimSpace(v.Reply), 120)
+	}
+	line := strings.TrimSpace(strings.SplitN(raw, "\n", 2)[0])
+	line = strings.Trim(line, "\"'“”「」『』")
+	if line == "" || len([]rune(line)) > 60 {
+		return ""
+	}
+	return line
+}
+
+// intakeFallbackDecision is the decision when the model never answered.
+//
+// A greeting is still a greeting: answering it as a new task would hand the
+// person a work order for their own hello. Everything else keeps the old
+// shape — the person's own words start their own task, because a task that
+// was never understood is still better read as work than dropped.
+func intakeFallbackDecision(content, reason, persona string) BotIntake {
+	if st, ok := desktopbot.DetectSmallTalk(content); ok {
+		return smallTalkIntake(nil, nil, st, content, persona)
+	}
+	return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
+}
+
 // IntakeBotMessage decides what a message does. A classifier that misses
 // twice, times out twice, or answers something unusable yields a new task
 // whose instruction is the person's own words.
@@ -269,6 +391,21 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	running := liveIntakeRuns(in.Running)
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
 	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
+	// A greeting, a thank-you or a question about the bot is not a work
+	// order. It is answered in words, and the check is local and exact,
+	// so it costs nothing and cannot time out.
+	//
+	// The decision prompt below is the one that timed out in the field:
+	// a greeting waited for it, the wait ran out twice, and the message
+	// came back as a new task with the person's own words as the order
+	// — the bot read "你好" as work. An open spec or an open commitment
+	// is a thread with the person, so the decision prompt stays in
+	// charge there.
+	if draft == "" && len(commitments) == 0 {
+		if st, ok := desktopbot.DetectSmallTalk(content); ok {
+			return smallTalkIntake(ctx, classify, st, content, in.Persona), nil
+		}
+	}
 	if classify == nil {
 		if draft != "" {
 			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, "no classifier"), nil
@@ -323,8 +460,11 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		// their own task only when that pass misses too.
 		late, ok := lateIntakeDecision(ctx, classify, botIntakeFallbackSystemFor(noDesktop), user)
 		if !ok {
-			fallback.Reason = miss
-			return fallback, nil
+			// The decision never arrived. A greeting is still a greeting:
+			// answering it as a new task would hand the person a work
+			// order for their own hello. The model is not asked again
+			// here — two passes already used the whole wait.
+			return intakeFallbackDecision(content, miss, in.Persona), nil
 		}
 		parsed, decided = parseBotIntake(late)
 		if !decided {
@@ -2102,8 +2242,22 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Phase       string             `json:"phase"`
 		Spec        bool               `json:"spec"`
 	}
-	if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil || v.Run == nil {
+	if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil {
 		return BotIntake{}, false
+	}
+	// A decision that names no run is a decision about no run. The model is
+	// asked for the field, but one that leaves it out used to throw the whole
+	// answer away: the message then fell back to "a new task with the
+	// person's own words", and the chat showed the canned receipt instead
+	// of the sentence the model had written. A kind that needs a run still
+	// gets one from the running list, or it becomes that same new task
+	// (normalizeBotIntake, "no run").
+	run := 0
+	if v.Run != nil {
+		run = *v.Run
+	}
+	if run < 0 {
+		run = 0
 	}
 	out := BotIntake{
 		Kind:         strings.ToLower(strings.TrimSpace(v.Kind)),
@@ -2118,12 +2272,8 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Phase:        strings.ToLower(strings.TrimSpace(v.Phase)),
 		Spec:         v.Spec,
 	}
-	out.RunID = itoa(*v.Run) // temporary: the index, rewritten by normalize
-	if *v.Run < 0 {
-		out.RunID = "0"
-	}
-	// stash the numeric index in Reason's neighbor via RunID prefix
-	out.RunID = itoa(*v.Run)
+	// temporary: the index, rewritten by normalize
+	out.RunID = itoa(run)
 	return out, true
 }
 

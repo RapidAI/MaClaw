@@ -913,6 +913,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			if steered.ClientMessageID == "" {
 				steered.ClientMessageID = clientMessageID
 			}
+			if steered.Kind == "reply" {
+				// The reply was written by the srv's own model, and the
+				// srv needs this owner's model config to keep writing it.
+				// The settled path does not prepare the instance, so the
+				// config is ensured here.
+				s.ensureOwnerLLMForChat(ctx, tenantID, fresh, userID, noDesktop, botID)
+			}
 			return steered, nil
 		}
 		content = next

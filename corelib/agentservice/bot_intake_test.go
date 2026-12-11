@@ -171,7 +171,10 @@ func TestIntakeStopPauseContinueNeedALiveRun(t *testing.T) {
 func TestIntakeReplyAskScheduleAndStatus(t *testing.T) {
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
-	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "你好"}, func(context.Context, string, string) (string, error) {
+	// A greeting is judged before the decision prompt and answered on its
+	// own path (TestIntakeAnswersAGreetingWithoutWork). This case keeps the
+	// reply pass-through for a message the small-talk list does not claim.
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "我有点累了"}, func(context.Context, string, string) (string, error) {
 		return `{"kind":"reply","run":0,"instruction":"","ack":"在的。","told":"在的，说吧。","pace":"reply"}`, nil
 	})
 	if err != nil || got.Kind != "reply" || got.Told != "在的，说吧。" || got.Instruction != "" {
@@ -195,6 +198,23 @@ func TestIntakeReplyAskScheduleAndStatus(t *testing.T) {
 	})
 	if err != nil || got.Kind != "status" || got.Ack != "" || got.Instruction != "当前任务" {
 		t.Fatalf("status = %+v %v", got, err)
+	}
+}
+
+// A decision that names no run is still a decision. The old parse threw
+// the whole answer away, so the chat fell back to the canned receipt
+// instead of the sentence the model had written (2026-12-11, hub3).
+func TestIntakeKeepsADecisionThatNamesNoRun(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "帮我查一下北京天气"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"new","instruction":"查询北京天气","ack":"我来查北京天气。","pace":"direct"}`, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Kind != "new" || got.Ack != "我来查北京天气。" || got.Instruction != "查询北京天气" {
+		t.Fatalf("the decision was thrown away: %+v", got)
 	}
 }
 

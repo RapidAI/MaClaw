@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // desktopIntakeBudget bounds the srv decision. The ack is part of that
@@ -341,6 +343,15 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.RunID = ""
 			return content, base, true, nil
 		}
+		if decision.Kind == "reply" {
+			// A reply that carries no line is still a reply. Falling through
+			// here would hand the person a work order for a message that
+			// asked for none.
+			base.Settled = true
+			base.Reply.Text = desktopbot.SmallTalkReply("")
+			base.RunID = ""
+			return content, base, true, nil
+		}
 	case "status":
 		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), "")
 		if err == nil && strings.TrimSpace(text) != "" {
@@ -449,10 +460,24 @@ func (s *Service) desktopLiveRunBriefs(tenantID, userID, botID string) []desktop
 	return out
 }
 
+// desktopFallbackIntake is the decision Hub makes when the server's decision never arrived.
+//
+// A greeting is still a greeting. Handing the person a work order for their
+// own hello is the one thing this must not do: on 2026-12-11 the bot on
+// hub3 answered "你不好" with "收到「你不好」，这就开始做。" and opened a
+// desktop run for it, because the decision had timed out twice. Everything
+// else keeps the old shape — the person's own words start their own task.
+func desktopFallbackIntake(content, reason string) desktopIntake {
+	if st, ok := desktopbot.DetectSmallTalk(content); ok {
+		reply := desktopbot.SmallTalkReply(st.Category)
+		return desktopIntake{Kind: "reply", Ack: reply, Told: reply, Pace: "reply", Phase: "execute", Reason: "small talk"}
+	}
+	return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(content), Pace: "direct", Phase: "execute", Reason: reason}
+}
+
 func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest, running []desktopRunBrief) (desktopIntake, error) {
-	fallback := desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "fallback"}
 	if s == nil || strings.TrimSpace(in.InstanceID) == "" {
-		return fallback, nil
+		return desktopFallbackIntake(in.Content, "fallback"), nil
 	}
 	rec := in.TokenRec
 	token := in.Token
@@ -460,10 +485,9 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		fresh, tk, err := s.tokenForBot(ctx, in.TenantID, in.UserID, in.BotID)
 		if err != nil {
 			if nodeLinkOffline(err) {
-				return fallback, err
+				return desktopFallbackIntake(in.Content, "fallback"), err
 			}
-			fallback.Reason = "no token"
-			return fallback, nil
+			return desktopFallbackIntake(in.Content, "no token"), nil
 		}
 		rec = &fresh
 		token = &tk
@@ -498,21 +522,22 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	err := s.authAsOwner(rctx, in.TenantID, in.UserID, rec, token, http.MethodPost, path, body, &out)
 	if err != nil || strings.TrimSpace(out.Kind) == "" {
 		if nodeLinkOffline(err) {
-			return fallback, err
+			return desktopFallbackIntake(in.Content, "fallback"), err
 		}
+		reason := "fallback"
 		if rctx.Err() != nil {
-			fallback.Reason = "timeout"
+			reason = "timeout"
 		}
 		// The fallback decides the first sentence the person reads. Logging
 		// why the decision never arrived — timeout, transport error, or an
 		// empty answer — is what separates a slow model from a dead one;
 		// without this line both look like the canned ack in the chat.
 		traceBot(in.BotID, "intake_fell_back", err,
-			"reason", fallback.Reason,
+			"reason", reason,
 			"timeout", traceYes(rctx.Err() != nil),
 			"dur_ms", traceMS(time.Since(step)),
 		)
-		return fallback, nil
+		return desktopFallbackIntake(in.Content, reason), nil
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))
 	out.RunID = strings.TrimSpace(out.RunID)
