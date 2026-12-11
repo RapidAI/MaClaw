@@ -3739,7 +3739,7 @@ export function BubaoProfileBriefing():Promise<{ key: string; profile: { project
 export function ProfileShadowLog(arg1:number):Promise<Array<{ kind?: string; owner_id?: string; at?: string; payload?: string }>>;
 
 // MANUAL SYNC: mirrors guiapp/app_profile_suggestions.go ProfileTaskSuggestions.
-export function ProfileTaskSuggestions():Promise<{ suggestions: Array<{ id?: string; kind?: string; category?: string; title?: string; detail?: string; prompt?: string; project_path?: string; project_name?: string; source?: string }>; categories?: Array<string>; excluded?: Array<string>; blocked?: Array<string>; source?: string; mode?: string }>;
+export function ProfileTaskSuggestions():Promise<{ suggestions: Array<{ id?: string; kind?: string; category?: string; title?: string; detail?: string; prompt?: string; project_path?: string; project_name?: string; source?: string }>; categories?: Array<string>; excluded?: Array<string>; blocked?: Array<string>; highlights?: { [key: string]: Array<string> }; source?: string; mode?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/app_profile_feedback.go ProfileFeedbackRequest.
 export function RecordProfileFeedback(arg1:{ owner_id?: string; signal: string; dimension?: string; value?: string; class?: string }):Promise<void>;
