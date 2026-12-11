@@ -336,15 +336,6 @@ func mergeValues(existing []string, incoming string) []string {
 	return out
 }
 
-// mergeValueSets 合并两组值（跨设备合并时用）。
-func mergeValueSets(left []string, right []string) []string {
-	out := left
-	for _, value := range right {
-		out = mergeValues(out, value)
-	}
-	return out
-}
-
 // sortValues 让值的顺序稳定，便于比较与测试。
 func sortValues(values []string) []string {
 	if len(values) == 0 {
