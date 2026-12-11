@@ -1286,13 +1286,18 @@ requireIncludes('guiapp/frontend/src/i18n/appTranslations.ts', '"codeRepository"
 requireIncludes('guiapp/frontend/src/components/MemoryHealthDialog.tsx', 'GetMemoryHealth', 'memory health backend wiring');
 requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', 'QuerySecurityEvents', 'security events backend wiring');
 // Refreshed 2026-10-17: TigerClaw first-run now mirrors MaClaw (register ->
-// official service / manual LLM -> WeChat); enterprise SSO stays available
-// later but is no longer the install default, so the old two-step assertion
-// was replaced by the shared-flow one below.
+// official service / manual LLM); enterprise SSO stays available later but
+// is no longer the install default, so the old two-step assertion was
+// replaced by the shared-flow one below.
+// Refreshed 2026-12-11: the first-run wizard has no WeChat step any more —
+// the free trial is registration only, and WeChat binding happens later in
+// the remote panel. The rule's intent does not change: a free trial must
+// not push the person through LLM setup. Only the shape did, so the stale
+// ['register', 'wechat'] literal and the old test name went with it.
 requireIncludes('guiapp/frontend/src/components/remote/onboardingFlow.ts', 'const isTigerclaw = isTigerClawBrand(brandId);', 'TigerClaw brand still detected in centralized flow');
 requireIncludes('guiapp/frontend/src/components/remote/OnboardingWizard.tsx', "isCurrentOnboardingStep(onboardingFlow, step, 'sso')", 'TigerClaw SSO step still rendered via centralized flow');
-requireIncludes('guiapp/frontend/src/components/remote/onboardingFlow.ts', "['register', 'wechat']", 'free trial skips LLM setup in centralized flow');
-requireIncludes('guiapp/frontend/src/components/remote/__tests__/onboardingFlow.test.ts', 'keeps standard free trial to register plus WeChat', 'free trial onboarding flow regression test');
+requireIncludes('guiapp/frontend/src/components/remote/onboardingFlow.ts', "? ['register']", 'free trial skips LLM setup in centralized flow');
+requireIncludes('guiapp/frontend/src/components/remote/__tests__/onboardingFlow.test.ts', 'keeps standard free trial to registration only', 'free trial onboarding flow regression test');
 requireIncludes('guiapp/frontend/src/components/remote/__tests__/OnboardingWizard.test.tsx', 'uses MaClaw official service for a fresh TigerClaw install', 'TigerClaw onboarding regression test');
 requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', "t('securityEventsDeniedSummary')", 'security events summary localization');
 requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', "t('securityEventsTime')", 'security events table header localization');

@@ -8019,3 +8019,26 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **还没修的（下一层）**：手机端 App 要发版才吃到 `send_to_user` 解析与补齐的
   类表（旧版 App 靠 Hub 改正文也能显示宿主的话）；云端 srv 的发版要等流水线
   跑 main（Bot 1 那台没有 shell 通道）。
+
+## 前端守卫也是发版的一道门 (scripts/check-main-ui-guards.mjs)
+
+- **守卫红 = 桌面发不出去，手机端也跟着发不出去**：CI 的 `build-windows` 步骤跑
+  `npm run build`，npm 会先跑 `prebuild`，prebuild 里跑
+  `check-main-ui-guards.mjs`；release job `needs: build-windows`，所以守卫红
+  一次，整个 release（连 MaClawGo.apk）都发不出去。修交付链的时候别把这条
+  忘了。
+- **守卫固定的是产品契约，契约变了守卫要一起变**（2026-12-11）：守卫里那两条
+  断言写的是旧形状（免费试用 = `['register', 'wechat']`、用例名
+  `keeps standard free trial to register plus WeChat`）。上游把向导的微信步骤
+  去掉了（向导自己的回归测试明确断言「只有注册这一步，没有微信绑定步骤」，
+  微信绑定挪到远控面板），守卫没跟上就一直红着。改的时候按**意图**改：免费
+  试用不得把人推去配 LLM 这条意图没变，变的只是形状，所以改成断言新形状
+  （`? ['register']` 与新用例名），并在守卫文件里留日期与原因。
+- **别为了让守卫变绿把旧契约改回去**：那是把上游已经改掉的流程改回来。守卫
+  过时是守卫的债，债该在守卫身上还。
+- **行数上限是纪律**：`aiAssistantPanelTypes.ts` 过了 300 行就抽内容，不调上限。
+  这次把 hook 契约抽到 `aiAssistantPanelHookTypes.ts`，原文件再导出，别的文件
+  一个 import 都不用改。
+- **发版是打 tag 触发的**：`main.yml` 只在 `[Vv]*` tag 或手动 dispatch 时
+  跑（桌面安装包 + maclawsrv + MaClawGo.apk 一起发）。推 main 不会发版，
+  只跑 CI（`mobilebot.yml` 出的是 debug APK，不发布）。
