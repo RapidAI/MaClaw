@@ -468,13 +468,23 @@
   that leaves an unwritten hole in the redirection surface, which DWM
   composites as **solid black** — the "black blocks" in the four corners of
   the Windows 10 shell (reported 2026-12-12; measured as #000000 and matched
-  against the user's screenshot). A layered window keeps per-pixel alpha, so
-  the hole stays transparent and the desktop shows through the rounded
+  against the user's screenshot). A layered window is composited with alpha and
+  the pixels excluded by the region are not part of the window's output at
+  all, so the hole stays transparent and the desktop shows through the rounded
   corners, matching native Windows 11 rounding. After every SetWindowRgn the
   layered attributes are refreshed (`refreshLayeredShape`) so the layered
   hit-test region follows the new shape. Do NOT drop the layer style: the
   symptom returns as black corner blocks; `MACLAW_WIN10_ROUNDED_CORNERS=off`
   (square corners) is the fallback.
+- **What was measured, and what was not** (2026-12-12): the opaque behaviour
+  was confirmed by pixel analysis of a minimal WebView2 shell (the cut-out
+  renders as #000000), and the per-descendant regions were confirmed to be a
+  no-op for the rendered result. The layered variant was verified at the API
+  level only — `WS_EX_LAYERED` set, region intact, WebView2 content still
+  rendering — because its per-pixel transparency cannot be captured locally:
+  a screen capture from an RDP session reflects the *console* session, and
+  `PrintWindow` flattens alpha. The final visual check (rounded corners show
+  the desktop, not black) therefore has to happen on a Win10 desktop session.
 - The clip is applied to the host hwnd AND every descendant — WebView2's
   rendering lives in a child chain (`Chrome_WidgetWin_0/1`,
   `Chrome_RenderWidgetHostHWND`, `Intermediate D3D Window`), and each window

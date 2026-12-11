@@ -641,11 +641,20 @@ func (w *windowsWebviewWindow) newChromium() *edge.Chromium {
 // redirection surface, which DWM composites as solid black — the "black
 // blocks" that used to sit in the four corners of the Windows 10 shell.
 //
-// A layered window keeps per-pixel alpha, so the hole stays transparent and
-// the desktop shows through the rounded corners, matching the native Windows
-// 11 DWM rounding that this path replaces. (Verified empirically against a
-// WebView2 shell: an opaque region-clipped window renders the cut-out as
-// #000000, while the layered variant leaves it transparent.)
+// A layered window is composited with alpha, and the pixels excluded by the
+// region are not part of the window's output at all, so the desktop shows
+// through the rounded corners, matching the native Windows 11 DWM rounding
+// that this path replaces.
+//
+// What was measured, and what was not: a pixel analysis of a minimal WebView2
+// shell confirmed the opaque behaviour (the cut-out renders as #000000) and
+// confirmed that the per-descendant regions do not affect the rendered
+// result. The layered variant was verified at the API level only —
+// WS_EX_LAYERED set, region intact, WebView2 content still rendering —
+// because its per-pixel transparency cannot be captured locally: a screen
+// capture from an RDP session reflects the console session instead of the
+// one the window lives in, and PrintWindow flattens alpha. Confirm the
+// rounded corners visually on a Win10 desktop session.
 //
 // The clip is only applied to the top-level window on purpose: DWM clips the
 // whole DirectComposition tree to the top-level window's region, and the
