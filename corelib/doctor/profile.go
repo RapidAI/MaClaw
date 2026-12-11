@@ -22,7 +22,9 @@ func ProfileCheck() Check {
 	// 本机今日总额：额度按 owner 分桶（modelCallBudgetKey），只读桌面桶
 	// 的话，非桌面助手身份用掉的额度在诊断里永远是 0。
 	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(time.Now())
-	used := state.ModelCallsToday
+	// 跨零点要清：昨天用满 9 次，今天诊断里不能还显示 9 次（§18.2 的反馈
+	// 回路说的是**今天**）。计数带日子，日期对不上就是 0。
+	used := state.ModelCallsTodayCount(time.Now())
 	if used == 0 {
 		// Hub 不通（或今天还没记账）时退回本机计数 —— 这条路以前读的是
 		// 桌面桶，别的 owner 用掉的额度看不见。
@@ -66,6 +68,12 @@ func ProfileCheck() Check {
 
 	hint := "MACLAW_PROFILE=off|shadow|on; 默认 shadow（先观察再切 on）；shadow 对照记录在 System Doctor 里逐条核对"
 	msg := fmt.Sprintf("profile mode=%s", mode)
+	// 画像在不在、Hub 通不通：§18.6 的验收要「doctor 输出里能看到」——
+	// 而输出里只有这一行 message（detail 那一坨 CLI 的 FormatReport 与
+	// 前端的 SystemDoctorDialog **都不渲染**）。这两条以前只躺在 detail
+	// 里，等于**看不见**：画像没了、Hub 断了，运维看不出所以然。
+	msg += fmt.Sprintf("; 画像存在=%s", profileYesNo(state.ProfileExists))
+	msg += fmt.Sprintf("; Hub 通不通=%s", profileYesNo(state.HubReachable))
 	if state.Dimensions > 0 {
 		msg += fmt.Sprintf("; dimensions=%d expired=%d", state.Dimensions, state.Expired)
 	}
@@ -112,6 +120,14 @@ func ProfileCheck() Check {
 		Hint:    hint,
 		Detail:  detail,
 	}
+}
+
+// profileYesNo renders a boolean for the doctor message.
+func profileYesNo(v bool) string {
+	if v {
+		return "是"
+	}
+	return "否"
 }
 
 // formatProfileTime renders a sync moment for the doctor detail.

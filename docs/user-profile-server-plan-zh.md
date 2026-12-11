@@ -2715,6 +2715,37 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 - 把三处修复分别掏空，钉子全红 ✓
 - 既有画像/清理/同步用例全绿 ✓（hub httpapi 子集 24.4s）
 
+### 19.40 复查轮二十九：doctor 的两个字段看不见 + 额度跨零点不清零
+
+横向复查又报了两条，回代码核对**都属实**。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 「画像是否存在 / Hub 通不通」看不见 | `corelib/doctor/profile.go` 算出了 `profile_exists` / `hub_reachable`，但只放进 `detail`。而 doctor 的**输出**只有一行 `message` —— CLI 的 `FormatReport`（`corelib/doctor/format.go:43`）与前端的 `SystemDoctorDialog.tsx:1266` 都只渲染 `message`/`hint`，**detail 那一坨谁都不渲染**。§18.6 的验收明写「doctor 输出里能看到：模式、画像是否存在、…Hub 通不通…」—— 这两条等于**没有** | `corelib/doctor/profile.go`：两条写进 `message`（`画像存在=是/否`、`Hub 通不通=是/否`）。不动前端、不动 i18n —— 前端那一格本来就渲染 message |
+| 额度跨零点不清零 | 客户端把 Hub 报的 `model_calls_today` 记进 `SyncState.ModelCallsToday`，但只在 `> 0` 时才记（`guiapp/app_profile_sync.go:326`）—— Hub 权威地说 0（今天还没用）时，本机留着**昨天**的数，诊断里于是显示「今天用了 9 次」。而计数本身没有日子，跨零点分不出「昨天那个数」 | `corelib/user/syncstate.go`：`SyncState` 加 `ModelCallsDay`（UTC `2006-01-02`），加 `ModelCallsTodayCount(now)` —— 日子对不上就是 0；`guiapp/app_profile_sync.go`：数与日子一起记，跨零点把昨天的数清掉；`corelib/doctor/profile.go` 读 `ModelCallsTodayCount` |
+
+**几处说明**：
+
+- **为什么不是「Hub 说 0 就照抄 0」**：拉取那条路**不报额度**（`profileSyncPull` 拿的是
+  画像正文，不是状态视图），照抄 0 会把本机刚记下的真实计数抹掉。所以口径是
+  「数与日子一起记；日子对不上就清零」，不是「每次同步都覆盖」。
+- **谁在什么时候刷新这个数**：领额度（`ClaimProfileModelCall` 拿 Hub 的
+  `budget.used`）与推送（Hub 的视图里带 `model_calls_today`）—— 这两条都是
+  Hub 权威值。拉取不刷新（它不知道）。
+- **本机兜底数另有口径**：`corelib/user/budget.go` 的键本来就带日期
+  （`modelCallBudgetKey`），跨零点自动归零；doctor 的 `local_model_calls_today`
+  读的就是它。
+- **前端与 i18n 不用动**：诊断项在 GUI 里渲染的就是 `message` —— 补字段补在 Go 侧
+  那一行，前端那一格立刻就有。
+
+**验收结果**：
+
+- doctor 输出里能看到「画像存在=是/否」「Hub 通不通=是/否」✓（`corelib/doctor/profile_visibility_test.go`）
+- 昨天的额度今天不计入（doctor 与客户端两处）✓（同文件 + `guiapp/profile_budget_day_test.go`）
+- Hub 报了今天的额度 → 数与日子一起记 ✓（`guiapp/profile_budget_day_test.go`）
+- 把四处修复分别掏空，钉子全红 ✓
+- 既有画像用例全绿 ✓（corelib/user + corelib/doctor 全包；guiapp 画像子集 21.4s）
+
 
 
 
