@@ -83,10 +83,13 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 		// 重启就没了，那不叫「立刻生效」（§10.3）。
 		if collector.Analyze(userMessage) {
 			saveProfileModel(h.app, userID)
-		}
-		// 画像变了就推一份到 Hub（去抖、软失败，不挡对话）。
-		if h.app != nil {
-			h.app.ScheduleProfileSync(userID)
+			// 画像变了就推一份到 Hub（去抖、软失败，不挡对话）。
+			//
+			// 只在**真的变了**的时候推 —— 每来一句话就推一次是 Hub 上的无谓
+			// 往返，而且会把「有改动还没上云」这条信号冲淡。
+			if h.app != nil {
+				h.app.ScheduleProfileSync(userID)
+			}
 		}
 	}()
 
@@ -98,13 +101,29 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 					fmt.Printf("[evidence_hook] panic in FlushBatch: %v\n", r)
 				}
 			}()
-			if err := collector.FlushBatch(h.profileEvidenceSummarizer(userID)); err != nil {
+			if _, err := h.flushEvidenceBatch(userID, h.profileEvidenceSummarizer(userID)); err != nil {
 				fmt.Printf("[evidence_hook] flush batch failed: %v\n", err)
 			}
-			// 批量抽出来的东西也要留住（重启就忘了）。
-			saveProfileModel(h.app, userID)
 		}()
 	}
+}
+
+// flushEvidenceBatch 把批量队列抽一遍：抽到的东西要留住，也要上云。
+//
+// 以前这条路上只落盘、不上云 —— 批量抽取是「主力」采集路径（沟通方式、
+// 办事偏好这些最该跨端的维度），抽出来的东西停在本地，另一台机器看不到。
+func (h *IMMessageHandler) flushEvidenceBatch(userID string, summarize func(string) (string, error)) (int, error) {
+	collector := h.getEvidenceCollector(userID)
+	if collector == nil {
+		return 0, nil
+	}
+	applied, err := collector.FlushBatch(summarize)
+	// 批量抽出来的东西也要留住（重启就忘了）。
+	saveProfileModel(h.app, userID)
+	if applied > 0 && h.app != nil {
+		h.app.ScheduleProfileSync(userID)
+	}
+	return applied, err
 }
 
 // saveProfileModel 把画像写回本地存储。
@@ -142,10 +161,9 @@ func (h *IMMessageHandler) flushEvidenceOnSessionEnd(userID string) {
 				fmt.Printf("[evidence_hook] panic in session-end flush: %v\n", r)
 			}
 		}()
-		if err := collector.FlushBatch(h.profileEvidenceSummarizer(userID)); err != nil {
+		if _, err := h.flushEvidenceBatch(userID, h.profileEvidenceSummarizer(userID)); err != nil {
 			fmt.Printf("[evidence_hook] session-end flush failed: %v\n", err)
 		}
-		saveProfileModel(h.app, userID)
 		collector.ResetSession()
 	}()
 }

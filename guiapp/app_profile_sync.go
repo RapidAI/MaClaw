@@ -20,8 +20,6 @@ import (
 )
 
 const (
-	// profileSyncDebounce is the minimum gap between two automatic pushes.
-	profileSyncDebounce = 2 * time.Minute
 	// profileSyncPullInterval is the minimum gap between two automatic pulls.
 	profileSyncPullInterval = 30 * time.Minute
 	// profileSyncTimeout bounds one Hub round trip.
@@ -72,6 +70,11 @@ type ProfileSyncStatus struct {
 	Error    string `json:"error,omitempty"`
 }
 
+// profileSyncDebounce is the minimum gap between two automatic pushes.
+//
+// 它是 var 而不是 const：测试要能把它缩小（尾随重投那条路要等它到期）。
+var profileSyncDebounce = 2 * time.Minute
+
 // profileSyncOwnerState tracks the debounce window of one owner.
 type profileSyncOwnerState struct {
 	dirty    bool
@@ -80,6 +83,16 @@ type profileSyncOwnerState struct {
 	lastPull time.Time
 	// revision is the cloud revision of the last successful push.
 	revision string
+	// generation counts the profile changes; the last successful push
+	// carries the generation it saw.
+	//
+	// 推送期间发生的改动**不能**被这次推送的「成功」顺手清掉 —— 那样它就
+	// 再也不会上云，而 doctor 还会说「没有待推送」（§18.2 的反馈回路）。
+	generation uint64
+	// trailing is the trailing debounce timer: when the window closes and
+	// something is still unpushed, push it without waiting for the next
+	// message.
+	trailing *time.Timer
 }
 
 // profileSyncScope resolves the assistant scope for an owner.
@@ -132,13 +145,11 @@ func (a *App) profileSyncStateFor(ownerID string) *profileSyncOwnerState {
 
 // ScheduleProfileSync marks the profile of one owner dirty and pushes it
 // in the background once the debounce window opens. Never blocks the caller.
+//
+// 只在**画像真的变了**的时候调它 —— 「每来一句话就推一次」是 Hub 上的无谓
+// 往返，而且会把「有改动还没上云」这条信号冲淡。
 func (a *App) ScheduleProfileSync(ownerID string) {
 	if a == nil || !user.ProfileModeCollects() {
-		return
-	}
-	if testing.Testing() {
-		// 测试里不自动连 Hub：后台拉取会读配置、写数据目录，撞 TempDir 清理。
-		// 同步本身仍可用 ProfileSyncPush / ProfileSyncPull 直接测。
 		return
 	}
 	ownerID = strings.TrimSpace(ownerID)
@@ -147,27 +158,79 @@ func (a *App) ScheduleProfileSync(ownerID string) {
 		return
 	}
 	a.profileSyncMu.Lock()
+	// 记下「画像又变了一次」：推送结束时按这个号数判断「这次推的有没有带上
+	// 这一处改动」—— 推送期间发生的改动不能被这次推送的「成功」顺手清掉。
 	state.dirty = true
-	pending := state.pending
-	if !pending && time.Since(state.lastPush) >= profileSyncDebounce {
-		state.pending = true
-		pending = true
-	}
+	state.generation++
+	leading := !state.pending && time.Since(state.lastPush) >= profileSyncDebounce
 	a.profileSyncMu.Unlock()
-	if !pending {
+	if leading {
+		a.scheduleProfilePush(ownerID)
+	}
+	// 尾随：防抖窗口到了还没推干净，就再推一次。
+	//
+	// 不靠「下一句话」来触发 —— 推送期间发生的改动如果等下一句话才上云，
+	// 用户不再说话时它就永远停在本地。
+	a.armProfileTrailingPush(ownerID)
+}
+
+// scheduleProfilePush 起一次后台推送：已经在推、或者没什么可推，就不起。
+func (a *App) scheduleProfilePush(ownerID string) {
+	if a == nil || !user.ProfileModeCollects() {
 		return
 	}
-	go func() {
-		defer func() {
-			a.profileSyncMu.Lock()
-			if current := a.profileSyncOwners[ownerID]; current != nil {
-				current.pending = false
-			}
-			a.profileSyncMu.Unlock()
-		}()
-		status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
-		a.recordProfileSyncResult("push", status, err)
+	state := a.profileSyncStateFor(ownerID)
+	if state == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	if state.pending || !state.dirty {
+		a.profileSyncMu.Unlock()
+		return
+	}
+	state.pending = true
+	a.profileSyncMu.Unlock()
+	if testing.Testing() {
+		// 测试里不自动连 Hub：后台拉取会读配置、写数据目录，撞 TempDir 清理。
+		// 同步本身仍可用 ProfileSyncPush / ProfileSyncPull 直接测。
+		return
+	}
+	go a.pushProfileToHub(ownerID)
+}
+
+// armProfileTrailingPush 挂上尾随重投的定时器：防抖窗口到了还没推干净就再推。
+func (a *App) armProfileTrailingPush(ownerID string) {
+	state := a.profileSyncStateFor(ownerID)
+	if state == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	if state.trailing != nil {
+		state.trailing.Stop()
+	}
+	state.trailing = time.AfterFunc(profileSyncDebounce, func() {
+		a.scheduleProfilePush(ownerID)
+	})
+	a.profileSyncMu.Unlock()
+}
+
+// pushProfileToHub 推一份画像到 Hub；推完之后按「还有没有没推干净的改动」
+// 决定要不要再推一次。
+func (a *App) pushProfileToHub(ownerID string) {
+	defer func() {
+		a.profileSyncMu.Lock()
+		state := a.profileSyncOwners[ownerID]
+		if state != nil {
+			state.pending = false
+		}
+		again := state != nil && state.dirty
+		a.profileSyncMu.Unlock()
+		if again {
+			a.scheduleProfilePush(ownerID)
+		}
 	}()
+	status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
+	a.recordProfileSyncResult("push", status, err)
 }
 
 // PullProfileInBackground pulls the cloud profile for one owner once per
@@ -290,8 +353,12 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	// 说这件事 —— 用户以为画像已经上云了，其实停在本机上（§18.2）。
 	state := a.profileSyncStateFor(ownerID)
 	a.profileSyncMu.Lock()
+	// 记下这份文档带走的号数：推送期间又发生的改动，不能被这次推送的
+	// 「成功」顺手清掉 —— 那样它们就再也不会上云，doctor 还会说「没有待推送」。
+	pushGeneration := uint64(0)
 	if state != nil {
 		state.dirty = true
+		pushGeneration = state.generation
 	}
 	a.profileSyncMu.Unlock()
 	model := a.userModelForOwner(ownerID)
@@ -350,7 +417,8 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	a.profileSyncMu.Lock()
 	if state := a.profileSyncOwners[ownerID]; state != nil {
 		state.lastPush = time.Now()
-		state.dirty = false
+		// 只有「这次推的这份带上了当前全部改动」才算推干净了。
+		state.dirty = state.generation != pushGeneration
 		state.revision = status.Revision
 	}
 	a.profileSyncMu.Unlock()

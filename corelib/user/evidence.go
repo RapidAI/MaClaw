@@ -425,11 +425,14 @@ func (c *Collector) Analyze(userMessage string) bool {
 }
 
 // FlushBatch processes queued observations via LLM (called every 10 turns or session end).
-func (c *Collector) FlushBatch(summarize func(string) (string, error)) error {
+//
+// 返回值说**真正落进画像的有几条** —— 抽到了东西就得落盘、得上云，调用方靠
+// 它决定要不要推一份到 Hub（抽了个空就推是白跑一趟 Hub）。
+func (c *Collector) FlushBatch(summarize func(string) (string, error)) (int, error) {
 	c.mu.Lock()
 	if len(c.batchQueue) == 0 {
 		c.mu.Unlock()
-		return nil
+		return 0, nil
 	}
 
 	// Collect queued observations
@@ -447,20 +450,20 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) error {
 	c.mu.Unlock()
 
 	if summarize == nil {
-		return nil
+		return 0, nil
 	}
 
 	// Call the summarize callback outside the lock
 	result, err := summarize(queued)
 	if err != nil {
-		return fmt.Errorf("batch LLM analysis failed: %w", err)
+		return 0, fmt.Errorf("batch LLM analysis failed: %w", err)
 	}
 
 	// Parse and apply results
-	c.applyBatchResults(result)
+	applied := c.applyBatchResults(result)
 	// 落盘不在这里：corelib/user 不知道数据目录在哪，持久化归 guiapp 层
 	// （与 shadow 对照记录同一条规矩）。
-	return nil
+	return applied, nil
 }
 
 // ResetSession resets per-session rate limits and clears the batch queue.
@@ -552,21 +555,27 @@ func dimensionContainsValue(dim Dimension, value string) bool {
 
 // applyBatchResults parses the LLM summarization result and applies updates.
 // Expected format: one update per line as "dimension:value"
-func (c *Collector) applyBatchResults(result string) {
+// applyBatchResults applies the extracted dimensions and reports how many
+// actually landed in the profile.
+func (c *Collector) applyBatchResults(result string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	applied := 0
 	for _, line := range strings.Split(result, "\n") {
 		dimension, value, ok := parseBatchUpdate(line)
 		if !ok {
 			continue
 		}
-		c.tryUpdate(dimension, value, Evidence{
+		if c.tryUpdate(dimension, value, Evidence{
 			Observation: fmt.Sprintf("Batch LLM analysis: %s", value),
 			Timestamp:   time.Now(),
 			Source:      "llm",
-		})
+		}) {
+			applied++
+		}
 	}
+	return applied
 }
 
 // parseBatchUpdate parses one "dimension: value" line from the LLM output.
