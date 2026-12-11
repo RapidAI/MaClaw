@@ -44,6 +44,7 @@
 
   function showLogin(step) {
     state.step = step;
+    document.documentElement.dataset.step = step;
     $("screen-tenant").classList.toggle("hidden", step !== "tenant");
     $("screen-contact").classList.toggle("hidden", step !== "contact");
     $("screen-code").classList.toggle("hidden", step !== "code");
@@ -55,6 +56,8 @@
     var code = data && (data.code || data.error);
     var messages = {
       TENANT_REQUIRED: "请填写工作区",
+      CONTACT_REQUIRED: "请填写邮箱或手机号",
+      CODE_REQUIRED: "请填写验证码",
       TENANT_MISMATCH: "这个账号不在你填的工作区里",
       TENANT_AMBIGUOUS: "这个邮箱对应多个工作区",
       EMAIL_ROUTED_TO_ANOTHER_HUB: "这个账号在另一台 Hub 上",
@@ -92,6 +95,12 @@
     }
     if (state.step === "contact") {
       state.contact = $("mbot-contact").value.trim();
+      // The form is novalidate (the browser bubble fights the custom error
+      // line), so every step checks its own field. The tenant step already
+      // did; an empty contact used to travel to the server and came back as
+      // "没有这个账号", which reads like a wrong account rather than an
+      // empty field.
+      if (!state.contact) { loginError({ code: "CONTACT_REQUIRED" }); return; }
       state.kind = state.contact.indexOf("@") >= 0 ? "email" : "phone";
       var payload = { tenant_id: state.tenantId };
       var path = "/api/mbot/auth/email/send-code";
@@ -101,8 +110,10 @@
       json(path, payload).then(bindLogin(sendGen, function () { showLogin("code"); })).catch(bindLoginFail(sendGen));
       return;
     }
+    var verifyCode = $("mbot-code").value.trim();
+    if (!verifyCode) { loginError({ code: "CODE_REQUIRED" }); return; }
     var verifyPath = state.kind === "email" ? "/api/mbot/auth/email/verify" : "/api/mbot/auth/phone/verify";
-    var verifyBody = { tenant_id: state.tenantId, verify_code: $("mbot-code").value.trim() };
+    var verifyBody = { tenant_id: state.tenantId, verify_code: verifyCode };
     if (state.kind === "email") verifyBody.email = state.contact;
     else verifyBody.phone_number = state.contact;
     var verifyGen = ++loginGen;
@@ -126,7 +137,9 @@
     state.layout = mode;
     shell.dataset.list = state.listOpen ? "open" : "closed";
     shell.dataset.computer = state.computerOpen ? "open" : "closed";
-    $("list-open").classList.toggle("hidden", mode !== "phone" || state.listOpen);
+    // The hamburger reappears in every layout whenever the list is folded;
+    // the old phone-only gate left a folded list unrecoverable on wide screens.
+    $("list-open").classList.toggle("hidden", state.listOpen);
   }
 
   function selectedBot() {
@@ -134,21 +147,37 @@
     return null;
   }
 
+  // Row visuals hang off attributes (avatar initial, device tag) so the
+  // button's textContent stays exactly the bot name.
+  function mbotTypeLabel(bot) {
+    var kind = String((bot && bot.desktop_type) || "");
+    if (kind === "android_phone") return "手机";
+    if (kind === "android_tablet") return "平板";
+    if (kind === "ios_simulator") return "iOS 模拟器";
+    if (kind === "macos") return "Mac";
+    if (kind === "windows") return "Windows";
+    if (kind === "linux" || kind === "") return "电脑";
+    return "";
+  }
+
   function renderBots() {
     var host = $("bot-rows");
     host.textContent = "";
     var sorted = mbotSortBots(state.bots, document.documentElement.lang);
     sorted.forEach(function (bot) {
+      var name = bot.name || bot.id;
       var button = document.createElement("button");
       button.type = "button";
       button.className = "bot-row" + (bot.id === state.selected ? " is-selected" : "");
-      var name = document.createElement("span");
-      name.textContent = bot.name || bot.id;
-      button.appendChild(name);
+      button.dataset.initial = (Array.from(String(name))[0] || "").toUpperCase();
+      button.dataset.type = mbotTypeLabel(bot);
+      var nameEl = document.createElement("span");
+      nameEl.textContent = name;
+      button.appendChild(nameEl);
       if (state.seen[bot.id]) {
         var mark = document.createElement("small");
         mark.className = "unread";
-        mark.textContent = "有未看的消息";
+        mark.textContent = "未读";
         button.appendChild(mark);
       }
       button.addEventListener("click", function () {
@@ -182,6 +211,7 @@
       bubble.appendChild(body);
       if (row.attachmentNote) {
         var note = document.createElement("div");
+        note.className = "attachment-note";
         note.textContent = row.attachmentNote;
         bubble.appendChild(note);
       }
@@ -255,6 +285,22 @@
     sendText(text);
   });
 
+  // Enter sends, Shift+Enter breaks a line; the composing guard keeps IME
+  // candidate confirmation from firing the send.
+  function bindEnterToSend(textarea, form) {
+    textarea.addEventListener("keydown", function (event) {
+      if (event.key !== "Enter" || event.shiftKey) return;
+      if (event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      if (typeof form.requestSubmit === "function") {
+        form.requestSubmit();
+        return;
+      }
+      form.dispatchEvent(new Event("submit", { cancelable: true }));
+    });
+  }
+  bindEnterToSend($("composer-text"), $("composer"));
+
   var conversationTimer = 0;
   var conversationGen = 0;
   function pollConversation() {
@@ -312,6 +358,16 @@
   function clearComputerNotes() {
     showComputerNote("computer-lock", "");
     showComputerNote("computer-attention", "");
+  }
+  function showStageNote(copy) {
+    var stage = $("computer-stage");
+    stage.textContent = "";
+    var box = document.createElement("div");
+    box.className = "computer-empty";
+    var note = document.createElement("p");
+    note.textContent = copy;
+    box.appendChild(note);
+    stage.appendChild(box);
   }
   function nextWatchEpoch() {
     state.watchSeq += 1;
@@ -466,7 +522,7 @@
     stage.dataset.wake = "";
     stage.onpointerdown = null;
     if (!bot || bot.desktop_mode === "none" || bot.desktop_type === "none") {
-      stage.textContent = mbotNoComputerCopy();
+      showStageNote(mbotNoComputerCopy());
       return;
     }
     if (!state.computerOpen) return;
@@ -483,7 +539,7 @@
     json(hold.url, hold.body, "POST", { signal: controller.signal }).then(function (res) {
       if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
       if (!res || res.status >= 400) {
-        stage.textContent = mbotNoComputerCopy();
+        showStageNote(mbotNoComputerCopy());
         return;
       }
       var view = res.data || {};
@@ -498,7 +554,7 @@
       if (pointer) {
         showComputerNote("computer-lock", "");
         showComputerNote("computer-attention", mbotWatchAttention(view));
-        stage.textContent = "正在读取这台设备的画面";
+        showStageNote("正在读取这台设备的画面");
         stage.onpointerdown = function (event) {
           if (event.target && event.target.closest && event.target.closest("button")) return;
           var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: event.offsetX, y: event.offsetY });
@@ -525,7 +581,7 @@
       state.h264Close = attachH264(canvas, socket);
     }).catch(function () {
       if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
-      stage.textContent = mbotNoComputerCopy();
+      showStageNote(mbotNoComputerCopy());
     });
   }
 
@@ -722,7 +778,10 @@
       var button = document.createElement("button");
       button.type = "button";
       button.className = "room-row";
-      button.textContent = room.name || room.id;
+      button.dataset.initial = (Array.from(String(room.name || room.id))[0] || "").toUpperCase();
+      var roomLabel = document.createElement("span");
+      roomLabel.textContent = room.name || room.id;
+      button.appendChild(roomLabel);
       button.addEventListener("click", function () {
         roomGen++;
         state.roomId = room.id;
@@ -859,7 +918,15 @@
     if (!state.roomId) {
       json("/api/v1/bot-rooms", { name: name || "群聊", members: state.selected ? [state.selected] : [] }).then(function (res) {
         var room = res.data && (res.data.room || res.data);
-        if (room && room.id) { state.roomId = room.id; state.roomName = room.name || name; loadRooms(); }
+        if (room && room.id) {
+          state.roomId = room.id;
+          state.roomName = room.name || name;
+          loadRooms();
+          // The text typed before the room existed goes with the room:
+          // creating a room must not swallow what the operator wrote. Enter
+          // makes this the normal path — a fresh group chat has no room yet.
+          if (text) sendRoomMessage(room.id, text);
+        }
       });
       return;
     }
@@ -868,10 +935,13 @@
       json("/api/v1/bot-rooms/" + encodeURIComponent(state.roomId), body, "PUT").then(function () { state.roomName = body.name; });
     }
     if (!text) return;
+    sendRoomMessage(state.roomId, text);
+  });
+
+  function sendRoomMessage(roomId, text) {
     var sendGen = roomGen;
-    var sendRoom = state.roomId;
-    json("/api/v1/bot-rooms/" + encodeURIComponent(sendRoom) + "/messages", { text: text }).then(function (res) {
-      if (sendGen !== roomGen || state.roomId !== sendRoom || !state.roomsOpen) return;
+    json("/api/v1/bot-rooms/" + encodeURIComponent(roomId) + "/messages", { text: text }).then(function (res) {
+      if (sendGen !== roomGen || state.roomId !== roomId || !state.roomsOpen) return;
       if (!res || res.status >= 400) return;
       var message = res.data && res.data.message;
       if (!message || typeof message !== "object") return;
@@ -889,7 +959,7 @@
       if (follow) host.scrollTop = host.scrollHeight;
       if ($("room-text").value.trim() === text) $("room-text").value = "";
     });
-  });
+  }
 
   function hiddenFor() {
     if (!document.hidden) return 0;
@@ -972,17 +1042,17 @@
   function renderSettings(page) {
     var gen = ++settingsGen;
     var pages = mbotSettingsPages();
+    var current = page || "account";
     var nav = $("settings-nav");
     nav.textContent = "";
     pages.forEach(function (item) {
       var button = document.createElement("button");
       button.type = "button";
-      button.className = "settings-item";
+      button.className = "settings-item" + (item.id === current ? " is-active" : "");
       button.textContent = item.label;
       button.addEventListener("click", function () { renderSettings(item.id); });
       nav.appendChild(button);
     });
-    var current = page || "account";
     var title = "设置";
     pages.forEach(function (item) { if (item.id === current) title = item.label; });
     $("settings-title").textContent = title;
@@ -1088,6 +1158,7 @@
   var remembered = localStorage.getItem("maclawMbotLastTenant");
   if (remembered) $("mbot-tenant").value = remembered;
   $("room-text").placeholder = mbotRoomComposerPlaceholder();
+  bindEnterToSend($("room-text"), $("room-composer"));
   var sessionGen = loginGen;
   api("/api/mbot/session").then(function (res) {
     if (sessionGen !== loginGen) return;
