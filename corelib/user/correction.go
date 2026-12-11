@@ -40,7 +40,7 @@ var correctionRules = []correctionRule{
 	{pattern: regexp.MustCompile(`(?:从今以后|以后|今后)\s*(?:都|一律|统一|全部)?\s*(?:改用|换成|用)\s*(.+)`)},
 	{pattern: regexp.MustCompile(`(?:改用|换成)\s*(.+)`)},
 	{pattern: regexp.MustCompile(`一律用\s*(.+)`)},
-	{pattern: regexp.MustCompile(`(?:别再|再也不|不要|不用|别)\s*(.+)`), taboo: true},
+	{pattern: regexp.MustCompile(`(?:别再|再也不|不再|不要|不用|别)\s*(.+)`), taboo: true},
 	// 英文的同一套规矩：产品以中文为主，但英文用户也得被认出来。
 	//
 	// 英文的否定句**不带立场标记**：「From now on, don't use PDF.」里
@@ -78,16 +78,26 @@ func DetectCorrections(msg string) []Correction {
 	var out []Correction
 	// 肯定句：标记与对象相邻，整句上找就行 —— 对象会在第一个标点处截断，
 	// 所以「以后用 Go，别用 Python」取到的正是「Go」。
+	//
+	// 立场要成立（§17.1）：一次性的吐槽与否定句都不是立场纠正 ——
+	// 「这次先别改用 Python 了」说的是相反的意思，把它写成「偏好语言 =
+	// Python」是用户明说的话被读反（§10.3 的「宁可漏、不可错」）。
+	//
+	// 英文的标记与对象可能落在两个小句上（"From now on, use Go."），所以
+	// 立场**按匹配点所在的那个小句**判，不按整句。
 	for _, rule := range correctionRules {
 		if rule.taboo {
 			continue
 		}
-		match := rule.pattern.FindStringSubmatch(msg)
-		if len(match) < 2 {
+		loc := rule.pattern.FindStringSubmatchIndex(msg)
+		if loc == nil || loc[2] < 0 {
 			continue
 		}
-		object := cleanCorrectionObject(match[1])
+		object := cleanCorrectionObject(msg[loc[2]:loc[3]])
 		if object == "" {
+			continue
+		}
+		if !correctionStanceHolds(msg, loc[0]) {
 			continue
 		}
 		dimension, value := resolveCorrectionValue(object, false)
@@ -139,6 +149,84 @@ func DetectCorrections(msg string) []Correction {
 		}
 	}
 	return out
+}
+
+// negationMarkers 是「不要 X」这类否定标记。
+//
+// 否定句不许产生**正面偏好结论**：用户说「我不要 PDF」，画像里不能是
+// 「交付偏好 = PDF」—— 那正是 §17.1 点名的第三类离谱项（画像与用户明说的
+// 话矛盾），而且交付偏好 180 天不过期，写进去就改不动了。
+var negationMarkers = []string{
+	"不要", "不用", "不再", "不喜欢", "不想要", "不想", "不需要", "没必要",
+	"暂不要", "先不要", "暂时不", "先不",
+	"别", "勿", "甭",
+}
+
+// correctionStanceHolds 说匹配点所在的那一小句算不算「往后的立场」。
+//
+// 两种情况不算：
+//   - 一次性的吐槽（§17.1）：「这次先别改用 Python 了」说的是这一次的
+//     意思，不是往后的偏好；
+//   - 否定：「先别改用 Python」「不要改用 Python」—— 那是相反的意思。
+//
+// 判的是**匹配点所在的那个小句**：
+//   - 「这次先别改用 Python 了」→ 整句都在否定里 → 不成立；
+//   - 「不要用 Go，以后用 Python」→ 「以后用 Python」那半句没有否定 →
+//     成立（前面那半句的否定管不到它）。
+func correctionStanceHolds(msg string, start int) bool {
+	// 一次性的吐槽不是立场（§17.1）—— 判的是**整个小句**：「这次先别改用
+	// Python 了」里「这次」在匹配点之前，只看匹配点之后就漏掉了。
+	if oneOffScopePattern.MatchString(clauseAt(msg, start)) {
+		return false
+	}
+	head := clauseHeadAt(msg, start)
+	for _, marker := range negationMarkers {
+		if strings.Contains(head, marker) {
+			return false
+		}
+	}
+	return true
+}
+
+// clauseAt 取 msg 里 pos 所在的那一小句。
+//
+// 小句边界用 splitCorrectionClauses 那一套字符 —— 立场、否定、一次性都是
+// 按小句判的，边界口径必须一致。
+func clauseAt(msg string, pos int) string {
+	if pos < 0 || pos > len(msg) {
+		return ""
+	}
+	best := 0
+	for _, clause := range splitCorrectionClauses(msg) {
+		idx := strings.Index(msg[best:], clause)
+		if idx < 0 {
+			break
+		}
+		start := best + idx
+		end := start + len(clause)
+		if pos >= start && pos <= end {
+			return clause
+		}
+		best = end
+	}
+	return ""
+}
+
+// clauseHeadAt 取 msg 里 pos 所在小句中、pos 之前的那一段。
+func clauseHeadAt(msg string, pos int) string {
+	clause := clauseAt(msg, pos)
+	if clause == "" {
+		return ""
+	}
+	idx := strings.Index(msg, clause)
+	if idx < 0 {
+		return ""
+	}
+	head := pos - idx
+	if head < 0 || head > len(clause) {
+		return ""
+	}
+	return clause[:head]
 }
 
 // splitCorrectionClauses 把一句话拆成小句。
@@ -209,7 +297,10 @@ func resolveCorrectionValue(object string, suffixOnly bool) (string, string) {
 			case DimensionToolPreferences:
 				candidate = normalizeToolName(keyword)
 			}
-			if !correctionValueMatches(object, keyword, suffixOnly) {
+			// 比较用**归一后**的候选值：「以后用 python」要能认成「Python」
+			// （§19.3：工具名与语言名归一，`vim` 与 `Vim` 是同一个值）。拿原始
+			// keyword 比，大小写一差就整条丢掉 —— 用户明说的话没有粘性。
+			if !correctionValueMatches(object, candidate, suffixOnly) {
 				continue
 			}
 			length := len([]rune(candidate))
@@ -236,9 +327,40 @@ func correctionValueMatches(object string, keyword string, suffixOnly bool) bool
 		// 至少两个字：单个字命中的是巧合（「讲」←「展开讲」），
 		// 而认错一次就把一条维度钉死了。
 		length := len([]rune(object))
-		return length >= 2 && length < len([]rune(keyword)) && strings.HasSuffix(keyword, object)
+		if length < 2 || length >= len([]rune(keyword)) {
+			return false
+		}
+		// 否定句的尾巴匹配，只认**本身带否定词**的关键词。
+		//
+		// 「以后别写文档」的对象是「写文档」，它正好是「先写文档」的尾巴 —
+		// 照旧写法会判成「办事偏好 = 先写文档」，而且是 user_confirmed：
+		// 用户明说的是相反的话，画像却把相反的那句钉死了（§10.3 的「宁可漏、
+		// 不可错」）。正面偏好短语（「先跑通」「自己动手」「一步步来」）不该被
+		// 否定句命中 —— 否定它们的是「雷区」，不是「另一条正面偏好」。
+		if !negationPrefixedKeyword(keyword) {
+			return false
+		}
+		return strings.HasSuffix(keyword, object)
 	}
-	return strings.HasPrefix(object, keyword)
+	// 大小写不敏感：「以后用 python」要能认成「Python」（§19.3：工具名与
+	// 语言名归一，`vim` 与 `Vim` 是同一个值）。大小写一差就整条丢掉 ——
+	// 用户明说的话粘不粘得住，取决于他打不打大写。
+	return strings.HasPrefix(strings.ToLower(object), strings.ToLower(keyword))
+}
+
+// negationPrefixedKeyword 说这个关键词本身带否定词。
+//
+// 否定句的对象是关键词的尾巴（「问我」←「别问我」），而尾巴匹配只对
+// 「别问我」「别啰嗦」这类**本身就带否定词**的关键词成立 —— 那种词表项
+// 说的就是「不要那样」。
+func negationPrefixedKeyword(keyword string) bool {
+	keyword = strings.TrimSpace(keyword)
+	for _, prefix := range []string{"别", "不要", "不用", "不许", "禁止", "勿", "甭"} {
+		if strings.HasPrefix(keyword, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyCorrection writes one explicit correction into the profile.
