@@ -9,6 +9,12 @@ import (
 	"testing"
 )
 
+// renderModeKeepsGPU reports whether the resolved presentation mode keeps
+// GPU acceleration on.
+func renderModeKeepsGPU(dir string) bool {
+	return resolveWebviewRenderMode(dir).gpuActive
+}
+
 // The GPU policy must be decided before the window is created, so it cannot
 // depend on anything the running app reports later. These tests pin the
 // precedence order: explicit env override > recorded failure > remote session >
@@ -21,7 +27,7 @@ func TestWebviewGPUExplicitEnvOverrideWins(t *testing.T) {
 	}
 
 	t.Setenv(webviewGPUPolicyEnvKey, "on")
-	if webviewGPUDisabled(dir) {
+	if !renderModeKeepsGPU(dir) {
 		t.Fatal("MACLAW_WEBVIEW_GPU=on must enable GPU even with a failure marker")
 	}
 	// The explicit enable also clears the marker so the next automatic run is clean.
@@ -30,7 +36,7 @@ func TestWebviewGPUExplicitEnvOverrideWins(t *testing.T) {
 	}
 
 	t.Setenv(webviewGPUPolicyEnvKey, "off")
-	if !webviewGPUDisabled(dir) {
+	if renderModeKeepsGPU(dir) {
 		t.Fatal("MACLAW_WEBVIEW_GPU=off must disable GPU")
 	}
 }
@@ -46,7 +52,7 @@ func TestWebviewGPUFailureMarkerDisables(t *testing.T) {
 	t.Cleanup(func() { noteWebviewGPUActive(false) })
 
 	recordWebviewGPUFailure(dir, "test")
-	if !webviewGPUDisabled(dir) {
+	if renderModeKeepsGPU(dir) {
 		t.Fatal("GPU should be disabled after a recorded failure")
 	}
 	if _, err := os.Stat(filepath.Join(dir, webviewGPUFailureMarkerName)); err != nil {
@@ -55,7 +61,7 @@ func TestWebviewGPUFailureMarkerDisables(t *testing.T) {
 
 	// Recording twice must be idempotent and keep the app running.
 	recordWebviewGPUFailure(dir, "test-again")
-	if !webviewGPUDisabled(dir) {
+	if renderModeKeepsGPU(dir) {
 		t.Fatal("GPU should stay disabled")
 	}
 }
@@ -75,7 +81,6 @@ func TestWebviewGPUFailureNotRecordedWhenGPUWasOff(t *testing.T) {
 	}
 }
 
-
 // The presentation mode decides which browser switches reach WebView2. The
 // reader's invisible pointer is a presentation failure, so the two extra
 // modes have to keep the GPU rasteriser (the paint watchdog still has to be
@@ -84,17 +89,16 @@ func TestWebviewGPUFailureNotRecordedWhenGPUWasOff(t *testing.T) {
 func TestWebviewRenderModeSelection(t *testing.T) {
 	dir := t.TempDir()
 	cases := []struct {
-		env       string
-		wantName  string
-		wantArgs  []string
-		wantGPU   bool
+		env      string
+		wantName string
+		wantArgs []string
+		wantGPU  bool
 	}{
 		{env: "", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
 		{env: "on", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
 		{env: "nocomp", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
 		{env: "dcomp", wantName: "dcomp", wantArgs: nil, wantGPU: true},
 		{env: "nodcomp", wantName: "nodcomp", wantArgs: []string{"--disable-direct-composition"}, wantGPU: true},
-		{env: "nocomp", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
 		{env: "nombcr", wantName: "nombcr", wantArgs: []string{"--disable-gpu-memory-buffer-compositor-resources"}, wantGPU: true},
 		{env: "off", wantName: "software", wantArgs: []string{"--disable-gpu"}, wantGPU: false},
 	}

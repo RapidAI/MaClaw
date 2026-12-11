@@ -1,10 +1,8 @@
 package guiapp
 
-// webviewRenderMode describes how this launch presents WebView2 content.
-//
-// The type lives in a file without a build tag because the mode is chosen
-// before any window exists, and the non-Windows build still has to answer the
-// question even though it never uses the Windows specific modes.
+// The mode is chosen before any window exists, so the type lives in a file
+// without a build tag: the non-Windows build still has to answer the question,
+// it just never uses the Windows specific modes.
 
 // webviewRenderMode describes how this launch presents WebView2 content.
 type webviewRenderMode struct {

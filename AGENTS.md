@@ -51,6 +51,13 @@
   stub FS and the app starts with a fake index.html — startup "works" but the UI never
   loads. Do not use a stub build for end-to-end checks.
 
+- **非 Windows 的桩文件只跑 Windows 构建是发现不了的**：`guiapp/webview_gpu_other.go`
+  （`//go:build !windows`）和 Windows 版共享同一批类型名与常量名，改名之后 Windows 构建照常通过，
+  非 Windows 构建却直接挂（这次就踩到：桩里还引用着已改名的 `webviewRenderModeGPU`）。
+  改共享符号后补跑一遍：
+  `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -tags purego ./guiapp/`
+  （不带 `purego` 标签时 vendored wails3 的 buildguard 先报错，根本走不到 guiapp 这一层）。
+
 ## Vendored Wails runtime JS
 
 - After editing `third_party/wails/internal/frontend/runtime/desktop/*.js`,
@@ -5742,7 +5749,9 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
     WebView 出一帧，合成器就把待提交的光标换上来了，指针立刻回来。日志行：
     `cursor: repaired an invisible pointer (Chromium left its empty placeholder cursor on screen)`。
     检测条件**不能**用 `CURSOR_SHOWING`（见上）。Chromium 每次换光标都会短暂摆一次空光标，所以要
-    连续 2 次才动手。**注意它治的不是上面那条**：本故障里精灵并不为空（是一枚正常箭头），
+    连续 2 次才动手。数像素前**先看位深**：颜色面必须 32bpp（可见性在 alpha 通道），单色面必须
+    1bpp，其它格式（比如 24bpp 的光标）按「读不出来」处理——否则 alpha 恒为 0 会被误判成空精灵，
+    每 2 秒空修一次。**注意它治的不是上面那条**：本故障里精灵并不为空（是一枚正常箭头），
     看门狗不会触发；它治的是 Chromium 摆空占位光标那一种（确实在别的 WebView 上抓到过
     `visiblePixels=0`）。
   - **别再丢的守卫**（v2 fork 有、迁 wails3 时丢了的那条）：全屏/最大化时窗口没有可拖的边缘，

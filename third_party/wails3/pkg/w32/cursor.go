@@ -88,6 +88,22 @@ func CursorSpriteVisiblePixels() (visible int, ok bool) {
 	if source == 0 {
 		return 0, false
 	}
+	// The visible pixels are counted in the alpha channel of the colour
+	// plane, or in the AND plane of a monochrome cursor. A bitmap in
+	// neither format (a 24bpp cursor, for example) would count as "no
+	// visible pixel" and make the watchdog repair a pointer that is
+	// perfectly fine, so an unknown format is reported as unknown.
+	var bmp BITMAP
+	if GetObject(source, unsafe.Sizeof(bmp), unsafe.Pointer(&bmp)) == 0 {
+		return 0, false
+	}
+	if mono {
+		if bmp.BmBitsPixel != 1 {
+			return 0, false
+		}
+	} else if bmp.BmBitsPixel != 32 {
+		return 0, false
+	}
 
 	size := cursorSpriteMaxDim
 	hdc := GetDC(0)
@@ -95,10 +111,10 @@ func CursorSpriteVisiblePixels() (visible int, ok bool) {
 	dc := CreateCompatibleDC(hdc)
 	defer DeleteDC(dc)
 	bmi := BITMAPINFO{BmiHeader: BITMAPINFOHEADER{
-		BiSize:   uint32(unsafe.Sizeof(BITMAPINFOHEADER{})),
-		BiWidth:  int32(size),
-		BiHeight: int32(-size),
-		BiPlanes: 1,
+		BiSize:     uint32(unsafe.Sizeof(BITMAPINFOHEADER{})),
+		BiWidth:    int32(size),
+		BiHeight:   int32(-size),
+		BiPlanes:   1,
 		BiBitCount: 32,
 	}}
 	var bits unsafe.Pointer
