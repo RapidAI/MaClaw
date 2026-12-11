@@ -257,6 +257,13 @@ func runServer(ctx context.Context) error {
 			})
 		}
 		srvLog().Info("knowledge initialized")
+		// The cloud knowledge mirror: the notes the person's own computers
+		// publish to the Hub are pulled into the library the bots search, so
+		// a bot that cannot reach that computer still knows what it holds.
+		knowledgeCloudSync := startKnowledgeCloudSync(svc, knowledgeMgr.Store())
+		if knowledgeCloudSync != nil {
+			defer knowledgeCloudSync.Stop()
+		}
 	}
 
 	// Hub→local enterprise digital assets sync (per-user data dirs; non-fatal).

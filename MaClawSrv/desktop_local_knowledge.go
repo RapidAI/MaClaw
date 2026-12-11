@@ -213,6 +213,11 @@ func localKnowledgeCloudOwners(request agentruntime.TurnRequest) []localKnowledg
 	}
 	if inst, ok := turnInstance(request); ok {
 		add(inst.TenantID, inst.UserID)
+		// The Hub account of the person. The notes their own computers
+		// publish to the Hub are filed under it, so a bot that asks
+		// under the desktop account only would read an empty library and
+		// say the person never wrote the note down.
+		add(strings.TrimSpace(inst.Metadata["hub_tenant_id"]), strings.TrimSpace(inst.Metadata["hub_user_id"]))
 	}
 	scope := desktopOwner(request.Scope)
 	add(scope.TenantID, scope.UserID)
