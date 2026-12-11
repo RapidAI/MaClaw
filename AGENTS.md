@@ -5695,10 +5695,16 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   区域又自己回来。**根因在呈现层，不在光标本身**：GPU 合成时 WebView2 的内容经 DirectComposition
   的 swapchain 上屏，DWM 会把这样一块「简单、铺满窗口」的表面提升成**硬件 overlay 平面**，
   而**系统指针是画在这层平面之下**的——指针被内容盖住了。
-  决定性对照实验：`MACLAW_WEBVIEW_GPU=off`（即 `--disable-gpu`，整机软件渲染）启动后**指针立刻
-  可见**（用户实测），因为软件渲染根本没有 overlay 平面。
+  决定性对照实验（真机实测，逐个模式起进程看）：
+  - `--disable-gpu-compositing`（默认模式 `nocomp`）：**指针可见，且 PDF 页面照常渲染**——两全。
+    GPU 光栅保留、合成改到 CPU，合成器不再把「可提升的 swapchain」交给 DWM，指针就回到内容之上。
+  - `--disable-direct-composition`（`nodcomp`）：指针也可见，但 **PDF 画布整片空白**（工具栏正常、
+    页码正常，页面内容全白）——DComp 表面是 GPU 画布上屏的唯一通道，所以它只能当诊断手段。
+  - `--disable-gpu`（`off`）：指针可见，但整机软件渲染，代价太大，只当兜底。
   佐证：伴读窗口的子树里有 `Intermediate D3D Window`（WS_EX_LAYERED|WS_EX_NOREDIRECTIONBITMAP，
   即 DComp 合成面），与窗口同尺寸。
+  **代价**：合成搬到 CPU 后，每帧多一次 CPU 侧的合成与上传；聊天工作台这种 DOM 界面无感，
+  阅读器这种「GPU 画布 + DOM」混排也没见异常（真机看过 PDF 页面与正文都正常）。
   - **OS 层面查不出来**：`GetCursorInfo` 报 `CURSOR_SHOWING=true`、句柄有效、位图有 144 个可见
     像素（就是一枚正常箭头）。指针确实被「设置」了，只是没被画出来——**不要用 OS 报告反推可见性**。
   - **为什么所有 OS 级检查都说「光标是好的」**：`CURSOR_SHOWING` 反映的是**光标所在窗口所属线程**的
@@ -5707,10 +5713,15 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
     既测不到、也修不了这个问题（计数属于 WebView2 浏览器进程的线程，宿主进程够不着）。
   - **呈现模式开关**（`guiapp/webview_render_mode.go` + `guiapp/webview_gpu_windows.go`，
     环境变量 `MACLAW_WEBVIEW_GPU`，沿用旧的 `on/off` 同一把钥匙）：
-    - `gpu`（默认）：GPU 合成 + DirectComposition，无额外开关。
-    - `off`：`--disable-gpu`，整机软件渲染，**指针一定可见**（已实测），代价是 CPU 光栅。
-    - `nodcomp`：`--disable-direct-composition`，保留 GPU 光栅、拿掉 DComp 呈现。
-    - `nocomp`：`--disable-gpu-compositing`，保留 GPU 光栅、合成改到 CPU。
+    - `nocomp`（**默认**）：`--disable-gpu-compositing`。GPU 光栅保留、合成改到 CPU。
+      **指针可见 + PDF 页面照常渲染，真机实测通过**。
+    - `dcomp`：完整 GPU 合成 + DirectComposition 呈现（旧的默认行为），指针问题会回来；
+      留着做 A/B 对照和回退。
+    - `nodcomp`：`--disable-direct-composition`，保留 GPU 光栅、拿掉 DComp 呈现。指针可见，
+      但 **PDF 画布整片空白**——只能当诊断手段。
+    - `nombcr`：`--disable-gpu-memory-buffer-compositor-resources`，掐掉合成器使用 GPU 内存缓冲
+      （硬件 overlay 平面的来源），DComp 与 GPU 画布都保留——备选，未实测。
+    - `off`：`--disable-gpu`，整机软件渲染，指针也一定可见，代价是 CPU 光栅。
     切换**不用重编**：改环境变量重启即可；`off` 永远是兜底。
   - **顺带保留的上游绕过**：`guiapp/main_wails3.go` 的 `Windows.DisabledFeatures` 加
     `HideCursorWhileTyping`（WebView2 152+ 的「键入时隐藏指针」；上游

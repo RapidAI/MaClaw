@@ -29,8 +29,9 @@ import (
 //
 // Operators can force either direction:
 //
-//	MACLAW_WEBVIEW_GPU=on   GPU compositing + DirectComposition (default)
-//	MACLAW_WEBVIEW_GPU=off  software rendering (--disable-gpu)
+//	MACLAW_WEBVIEW_GPU=on     the default mode (GPU raster, CPU compositing)
+//	MACLAW_WEBVIEW_GPU=dcomp  the full DirectComposition presentation
+//	MACLAW_WEBVIEW_GPU=off    software rendering (--disable-gpu)
 //
 // Two further modes exist for the reader's invisible pointer. That failure is
 // a presentation problem, not a raster problem: with GPU compositing the
@@ -67,18 +68,25 @@ func resolveWebviewRenderMode(userDataPath string) webviewRenderMode {
 	case "off", "0", "false", "no", "disable", "disabled":
 		log.Printf("[webview-gpu] disabled by %s", webviewGPUPolicyEnvKey)
 		return webviewRenderModeSoftware
+	case "nombcr", "no-memory-buffer-resources":
+		log.Printf("[webview-gpu] %s=nombcr: GPU raster stays on, the compositor stops using GPU memory buffer resources", webviewGPUPolicyEnvKey)
+		return webviewRenderModeNoMemoryBufferResources
 	case "nodcomp", "no-dcomp", "nodirectcomposition":
 		log.Printf("[webview-gpu] %s=nodcomp: GPU raster stays on, the DirectComposition presentation is dropped", webviewGPUPolicyEnvKey)
 		return webviewRenderModeNoDirectComposition
-	case "nocomp", "no-gpu-compositing", "nogpucompositing":
-		log.Printf("[webview-gpu] %s=nocomp: GPU raster stays on, compositing moves to the CPU", webviewGPUPolicyEnvKey)
-		return webviewRenderModeNoGPUCompositing
-	case "on", "1", "true", "yes", "enable", "enabled":
+	case "on", "nocomp", "no-gpu-compositing", "nogpucompositing", "1", "true", "yes", "enable", "enabled":
 		// An explicit enable is a request to retry: drop the recorded failure
 		// so the next automatic decision starts clean.
 		clearWebviewGPUFailure(userDataPath)
 		log.Printf("[webview-gpu] enabled by %s", webviewGPUPolicyEnvKey)
-		return webviewRenderModeGPU
+		return webviewRenderModeNoGPUCompositing
+	case "dcomp", "gpu", "directcomposition":
+		// Opt back into the full DirectComposition presentation: that is
+		// the behaviour the app had before the pointer bug was traced to
+		// the overlay plane. Keep it reachable for A/B checks.
+		clearWebviewGPUFailure(userDataPath)
+		log.Printf("[webview-gpu] %s=dcomp: full DirectComposition presentation", webviewGPUPolicyEnvKey)
+		return webviewRenderModeDirectComposition
 	}
 
 	if marker, err := webviewGPUFailureMarkerPath(userDataPath); err == nil {
@@ -98,7 +106,11 @@ func resolveWebviewRenderMode(userDataPath string) webviewRenderMode {
 		return webviewRenderModeSoftware
 	}
 
-	return webviewRenderModeGPU
+	// Default: the GPU rasteriser stays on, the compositor builds the
+	// frame on the CPU. DWM then never gets a promotable swapchain from
+	// the WebView, so the system pointer stays on top of the content -
+	// while the GPU still rasterises the reader's PDF canvas.
+	return webviewRenderModeNoGPUCompositing
 }
 
 // webviewGPUDisabled reports whether this launch renders WebView2 in software.

@@ -89,11 +89,14 @@ func TestWebviewRenderModeSelection(t *testing.T) {
 		wantArgs  []string
 		wantGPU   bool
 	}{
-		{env: "", wantName: "gpu", wantArgs: nil, wantGPU: true},
-		{env: "on", wantName: "gpu", wantArgs: nil, wantGPU: true},
-		{env: "off", wantName: "software", wantArgs: []string{"--disable-gpu"}, wantGPU: false},
+		{env: "", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
+		{env: "on", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
+		{env: "nocomp", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
+		{env: "dcomp", wantName: "dcomp", wantArgs: nil, wantGPU: true},
 		{env: "nodcomp", wantName: "nodcomp", wantArgs: []string{"--disable-direct-composition"}, wantGPU: true},
 		{env: "nocomp", wantName: "nocomp", wantArgs: []string{"--disable-gpu-compositing"}, wantGPU: true},
+		{env: "nombcr", wantName: "nombcr", wantArgs: []string{"--disable-gpu-memory-buffer-compositor-resources"}, wantGPU: true},
+		{env: "off", wantName: "software", wantArgs: []string{"--disable-gpu"}, wantGPU: false},
 	}
 	for _, tc := range cases {
 		t.Setenv(webviewGPUPolicyEnvKey, tc.env)
