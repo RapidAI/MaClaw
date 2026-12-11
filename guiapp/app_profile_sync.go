@@ -36,6 +36,12 @@ const (
 	// 一次就够：两台设备同时改同一份画像时，合并之后通常就推得上去；还不成
 	// 说明对方还在写 —— 那就软失败，等下一次改动再推（§6 跨端验收）。
 	profileSyncPushAttempts = 2
+	// profileSyncMaxAutoRetries 是推送失败之后自动重试的上限。
+	//
+	// 失败要重试（网络抖一下、另一台设备刚写完、Hub 刚升级），但不能无限
+	// 重试：Hub 不可达或老 Hub 上，一次接一次的无尽重推只是噪音。超过上限
+	// 就停下，等下一次画像改动再推（那次改动会重来一次 leading 推送）。
+	profileSyncMaxAutoRetries = 3
 )
 
 // ProfileSyncRequest carries optional Hub overrides (defaults to current login).
@@ -75,6 +81,13 @@ type ProfileSyncStatus struct {
 // 它是 var 而不是 const：测试要能把它缩小（尾随重投那条路要等它到期）。
 var profileSyncDebounce = 2 * time.Minute
 
+// profileSyncNetworkInTests 允许测试真的把请求发到假 Hub。
+//
+// 后台推送在测试里默认是关掉的（后台拉取会读配置、写数据目录，撞 TempDir
+// 清理）。但「推送失败之后会怎样」这条路径只有真的发过请求才算跑过 ——
+// 这个开关只给测试用，生产里永远是关的。
+var profileSyncNetworkInTests = false
+
 // profileSyncOwnerState tracks the debounce window of one owner.
 type profileSyncOwnerState struct {
 	dirty    bool
@@ -93,6 +106,9 @@ type profileSyncOwnerState struct {
 	// something is still unpushed, push it without waiting for the next
 	// message.
 	trailing *time.Timer
+	// autoRetries counts the consecutive failed pushes of the trailing retry
+	// chain (重试有上限，见 profileSyncMaxAutoRetries).
+	autoRetries int
 }
 
 // profileSyncScope resolves the assistant scope for an owner.
@@ -190,9 +206,11 @@ func (a *App) scheduleProfilePush(ownerID string) {
 	}
 	state.pending = true
 	a.profileSyncMu.Unlock()
-	if testing.Testing() {
+	if testing.Testing() && !profileSyncNetworkInTests {
 		// 测试里不自动连 Hub：后台拉取会读配置、写数据目录，撞 TempDir 清理。
 		// 同步本身仍可用 ProfileSyncPush / ProfileSyncPull 直接测。
+		// （要验「推送失败之后会怎样」那条路，测试可以打开
+		// profileSyncNetworkInTests，让它真的发到假 Hub。）
 		return
 	}
 	go a.pushProfileToHub(ownerID)
@@ -214,22 +232,50 @@ func (a *App) armProfileTrailingPush(ownerID string) {
 	a.profileSyncMu.Unlock()
 }
 
-// pushProfileToHub 推一份画像到 Hub；推完之后按「还有没有没推干净的改动」
-// 决定要不要再推一次。
+// pushProfileToHub 推一份画像到 Hub；推完之后按「这次推送的结果」决定要不要
+// 再推一次。
+//
+// 「再推一次」有两种，**不能混成一句「还脏就再推」**：
+//
+//   - 推成了，而且推送期间又来了新改动 → 立刻再推一次。那正是「推送期间
+//     发生的改动不许被这次推送的『成功』清掉」要修的那件事。
+//   - 推失败了 → **不立刻重推**。立刻重推会变成「推一次失败、立刻再推、
+//     还是失败」的死循环：Hub 不可达、老 Hub、冲突解不开的时候永远停不
+//     下来，Hub 上一轮无谓往返接一轮。失败改成走尾随重投（有上限），超过
+//     上限就等下一次画像改动再推（§4.4：软失败，继续用本地那份）。
 func (a *App) pushProfileToHub(ownerID string) {
+	pushed := false
 	defer func() {
 		a.profileSyncMu.Lock()
 		state := a.profileSyncOwners[ownerID]
 		if state != nil {
 			state.pending = false
 		}
-		again := state != nil && state.dirty
+		again := false
+		trailing := false
+		if state != nil {
+			if pushed {
+				// 推成了：dirty 在这里的意思是「推送期间又来了新改动」——
+				// 那部分改动不在这份文档里，要再推一次才上得去。
+				again = state.dirty
+			} else {
+				// 推失败了：dirty 的意思是「还有改动没上云」。留着它，doctor
+				// 才说得出「有改动还没上云」（§18.2 的反馈回路）。
+				state.autoRetries++
+				trailing = state.autoRetries <= profileSyncMaxAutoRetries
+			}
+		}
 		a.profileSyncMu.Unlock()
 		if again {
 			a.scheduleProfilePush(ownerID)
+			return
+		}
+		if trailing {
+			a.armProfileTrailingPush(ownerID)
 		}
 	}()
 	status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
+	pushed = err == nil && status.Error == ""
 	a.recordProfileSyncResult("push", status, err)
 }
 
@@ -420,6 +466,8 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 		// 只有「这次推的这份带上了当前全部改动」才算推干净了。
 		state.dirty = state.generation != pushGeneration
 		state.revision = status.Revision
+		// 推通了：失败计数归零，下一次失败又从第一次开始算。
+		state.autoRetries = 0
 	}
 	a.profileSyncMu.Unlock()
 	return status, nil
@@ -615,7 +663,11 @@ func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
 		dimensions[name] = cleaned
 	}
 	doc := map[string]any{
-		"owner_id":   model.OwnerID(),
+		// owner_id 也不许带本机路径：项目页签的助手身份是
+		// 「desktop-user:<项目路径>」，原样上云就是把这台机器的目录结构交给
+		// 了服务端（§2.3 / §4.6 的人层不含本机路径）。它跟 scope 用同一套
+		// 口径：带路径就换成摘要，不带路径原样留着。
+		"owner_id":   profileCloudScope(model.OwnerID()),
 		"scope":      scope,
 		"dimensions": dimensions,
 		"updated_at": time.Now().UTC().Format(time.RFC3339),
