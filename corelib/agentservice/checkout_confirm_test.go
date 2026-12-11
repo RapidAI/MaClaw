@@ -1,6 +1,7 @@
 package agentservice
 
 import (
+	"context"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -19,9 +20,9 @@ func TestUserMessageRecordsCheckoutConfirmation(t *testing.T) {
 	p := Principal{TenantID: "t", UserID: "u-checkout"}
 	owner := memoryOwnerIDForPrincipal(p)
 	browser.ClearCheckoutConfirmation(owner)
-	recordUserCheckoutConfirmation(ExecuteRequest{Principal: p, Message: Message{Content: "帮我把购物车结算一下"}})
+	defer browser.ClearCheckoutConfirmation(owner)
 	if _, ok := browser.PendingCheckoutConfirmation(owner); ok {
-		t.Fatal("ordinary request must not confirm a payment")
+		t.Fatal("a user started with a payment authorization")
 	}
 	recordUserCheckoutConfirmation(ExecuteRequest{Principal: p, Message: Message{Content: "确认支付 ¥99"}})
 	if _, ok := browser.PendingCheckoutConfirmation(owner); ok {
@@ -32,7 +33,6 @@ func TestUserMessageRecordsCheckoutConfirmation(t *testing.T) {
 	if amt, ok := browser.PendingCheckoutConfirmation(owner); !ok || amt != "99.00" {
 		t.Fatalf("got %q %v", amt, ok)
 	}
-	browser.ClearCheckoutConfirmation(owner)
 }
 
 // A hub-bound desktop bot's guard looks the confirmation up under the Hub

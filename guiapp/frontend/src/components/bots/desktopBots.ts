@@ -981,6 +981,7 @@ export interface DesktopBotMessage {
     takeover?: boolean;
     phase?: BotPhase;
     askUser?: DesktopBotAsk;
+    interaction?: import('./chatInteractionCard').ChatInteraction;
     askResolved?: boolean;
     requestId?: string;
     // Set just before the order goes to SendDesktopBotTask. A pending bubble
@@ -1794,6 +1795,7 @@ export function settlePendingBotReply(userId: string, botId: string, patch: { co
         attentionReason: reason,
         handoffResolved: false,
         askUser: patch.askUser || previous.askUser,
+        interaction: patch.interaction || previous.interaction,
         images: patch.failed || shotPaths || attachmentIds ? undefined : desktopBotImages(patch.images),
         shotPaths,
         attachmentIds,
@@ -2051,6 +2053,7 @@ export function appendDesktopBotReport(userId: string, botId: string, patch: { c
         takeover: patch.takeover === true ? true : undefined,
         attentionReason: reason,
         askUser: patch.askUser,
+        interaction: patch.interaction,
         images: patch.failed || shotPaths || attachmentIds ? undefined : desktopBotImages(patch.images),
         shotPaths,
         attachmentIds,

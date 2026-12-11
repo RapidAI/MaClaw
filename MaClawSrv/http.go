@@ -23,6 +23,7 @@ import (
 	transporthttp "github.com/RapidAI/CodeClaw/MaClawSrv/transport/http"
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/chatcard"
 	"github.com/RapidAI/CodeClaw/corelib/codingruntime"
 	coreconfig "github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/database"
@@ -111,6 +112,8 @@ type HTTPServer struct {
 	// codingRuntimeStore is transport-neutral task/attempt history. HTTP and
 	// future service executors use adapters; the server never imports GUI code.
 	codingRuntimeStore *codingruntime.SQLiteStore
+	chatCards          *chatcard.Store
+	stopChatCards      context.CancelFunc
 	// codingRuntimeRecoveryProber is a test seam around the otherwise fixed
 	// local, read-only workspace probe. Production leaves it nil and uses the
 	// local Git prober below; it must never supply a mutating probe.

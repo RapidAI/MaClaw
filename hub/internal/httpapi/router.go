@@ -560,9 +560,8 @@ func NewRouter(
 			if edgeBroker == nil || edgeRegistry == nil {
 				return nil
 			}
-			node, err := edgeRegistry.Lookup(context.Background(), nodeID)
-			if err != nil {
-				return nil
+			edgeBroker.OnAttach = func(tenantID, nodeID string) {
+				botSvc.ReleaseNodeQueue(tenantID, nodeID)
 			}
 			return edgeBroker.Client(node.TenantID, node.ID, edgelink.TargetSrv)
 		}
@@ -704,6 +703,9 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/bots/{id}/queue/{cmid}", GetBotQueueHandler(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/queue/{cmid}", DeleteBotQueueHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/supplement", PostBotRunSupplementHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/interactions/{requestID}/decision", PostBotInteractionDecisionHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/interactions/{requestID}/desktop", PostBotInteractionDesktopHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/interactions/{requestID}/shot", GetBotInteractionShotHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/followup", PostBotFollowUpHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/supplements", GetBotRunSupplementsHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/cancel", PostBotRunCancelHandler(botSvc, identity))

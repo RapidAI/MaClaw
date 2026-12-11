@@ -39,6 +39,7 @@ export const hubOutcomeSuite = {
       "TestDelegatedRunEndLeavesRunningJobOpen",
       "TestPendingReceiptIsNotDone",
       "TestPendingReceiptWaitsUntilReady",
+      "TestChatCardDecisionReachesHub",
     ],
   },
 };
