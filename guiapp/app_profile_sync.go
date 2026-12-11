@@ -6,6 +6,8 @@ package guiapp
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -87,6 +89,27 @@ func profileSyncScope(ownerID string) string {
 		return user.DesktopOwnerID
 	}
 	return ownerID
+}
+
+// profileCloudScope 取上云用的 scope。
+//
+// scope 是**上云的键**，不是本机的 owner 标识：owner 标识里带项目路径
+// （desktop-user:D:/work/prj），原样上云就把这台机器的目录结构交给了服务端
+// —— 文档的 scope 字段、Hub 的目录名、meta.json 三处都带着（§2.3 / §4.6
+// 的人层不含本机路径）。§12.1 说的 scope 是「助手身份 id」，不是路径。
+//
+// 带路径的 owner 标识在这里换成一段摘要：同一台机器上的同一个助手身份还是
+// 同一个 scope（各存各的），服务端看不见路径。
+func profileCloudScope(ownerID string) string {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return user.DesktopOwnerID
+	}
+	if !user.ContainsLocalPath(ownerID) {
+		return ownerID
+	}
+	sum := sha256.Sum256([]byte(ownerID))
+	return "scope-" + hex.EncodeToString(sum[:])[:16]
 }
 
 // profileSyncStateFor returns the debounce state of one owner.
@@ -217,7 +240,7 @@ func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, er
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
-	path := "/api/profile/status?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
+	path := "/api/profile/status?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodGet, path, nil)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -275,7 +298,7 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	if model == nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: "profile model unavailable"}, nil
 	}
-	document, err := profileSyncDocument(model, profileSyncScope(req.Scope))
+	document, err := profileSyncDocument(model, profileCloudScope(req.Scope))
 	if err != nil {
 		return ProfileSyncStatus{}, err
 	}
@@ -297,7 +320,7 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	if err != nil {
 		return ProfileSyncStatus{}, err
 	}
-	path := "/api/profile?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
+	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPut, path, payload)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -343,7 +366,7 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
 	ownerID := strings.TrimSpace(req.Scope)
-	path := "/api/profile?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
+	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
 	statusCode, body, header, err := a.doProfileSyncRequestWithHeader(req, hubURL, token, http.MethodGet, path, nil)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -514,10 +537,14 @@ func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
 		if !ok {
 			continue
 		}
-		if dim.DisplayValue() == "" && len(dim.Evidence) == 0 {
+		// 上云的那份人层不许带本机路径（§4.6）：取值与证据观测里带路径的
+		// 那几条剔掉。**本地那份不动** —— 用户亲口说的「别再改 D:/work/x」
+		// 在本机仍然管用，只是不跟着上云（那条路径换台机器本来也对不上）。
+		cleaned, keep := user.StripLocalPaths(dim)
+		if !keep {
 			continue
 		}
-		dimensions[name] = dim
+		dimensions[name] = cleaned
 	}
 	doc := map[string]any{
 		"owner_id":   model.OwnerID(),
