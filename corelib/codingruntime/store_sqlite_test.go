@@ -7,6 +7,108 @@ import (
 	"time"
 )
 
+func TestSQLiteSettleWriterAttemptReplacesItsOwnInterrupt(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "coding_runtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 12, 11, 11, 0, 0, 0, time.UTC)
+	task, err := store.CreateTask(Task{ProjectRef: "sdk", Mode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := store.StartAttempt(task.TaskID, "owner", time.Hour, PolicySnapshot{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markLocalLiveWriter(attempt.AttemptID)
+	defer unmarkLocalLiveWriter(attempt.AttemptID)
+	if _, err := store.FinishAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain}, now); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := store.SettleWriterAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskCompleted, SideEffectState: SideEffectConfirmed, EvidenceDigest: "sha256:built"}, now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settled.Status != TaskCompleted || settled.EvidenceDigest != "sha256:built" {
+		t.Fatalf("settled=%+v", settled)
+	}
+	got, err := store.GetTask(task.TaskID)
+	if err != nil || got.Status != TaskCompleted {
+		t.Fatalf("task=%+v err=%v", got, err)
+	}
+	if !got.UpdatedAt.Equal(now.Add(time.Minute)) || !settled.FinishedAt.Equal(now.Add(time.Minute)) {
+		t.Fatalf("completed clock task=%s attempt=%s, want the writer's finish", got.UpdatedAt, settled.FinishedAt)
+	}
+}
+
+func TestSQLiteSettleInterruptedWriterKeepsTheDeathClock(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "coding_runtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 12, 11, 11, 10, 0, 0, time.UTC)
+	death := now.Add(2 * time.Minute)
+	task, err := store.CreateTask(Task{ProjectRef: "sdk", Mode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := store.StartAttempt(task.TaskID, "owner", time.Hour, PolicySnapshot{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markLocalLiveWriter(attempt.AttemptID)
+	defer unmarkLocalLiveWriter(attempt.AttemptID)
+	if _, err := store.FinishAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain}, death); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := store.SettleWriterAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain, ErrorSummary: "context ended"}, death.Add(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settled.FinishedAt.Equal(death) {
+		t.Fatalf("attempt finished_at=%s, want death %s", settled.FinishedAt, death)
+	}
+	got, err := store.GetTask(task.TaskID)
+	if err != nil || got.Status != TaskInterrupted || !got.UpdatedAt.Equal(death) {
+		t.Fatalf("task=%+v err=%v, want interrupted at %s", got, err, death)
+	}
+}
+
+func TestSQLiteSettleWriterAttemptRefusesANewerAttempt(t *testing.T) {
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "coding_runtime.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	now := time.Date(2026, 12, 11, 11, 30, 0, 0, time.UTC)
+	task, err := store.CreateTask(Task{ProjectRef: "sdk", Mode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := store.StartAttempt(task.TaskID, "owner", time.Hour, PolicySnapshot{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markLocalLiveWriter(attempt.AttemptID)
+	defer unmarkLocalLiveWriter(attempt.AttemptID)
+	if _, err := store.FinishAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.MarkTaskReadyForRecovery(task.TaskID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.StartAttempt(task.TaskID, "recovery", time.Hour, PolicySnapshot{}, now); err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.SettleWriterAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskCompleted, SideEffectState: SideEffectConfirmed, EvidenceDigest: "sha256:late"}, now.Add(time.Minute))
+	if !errors.Is(err, ErrStaleAttempt) {
+		t.Fatalf("settle err=%v, want ErrStaleAttempt", err)
+	}
+}
+
 func TestInterruptRunsForReplacementClosesWaitingApproval(t *testing.T) {
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "coding_runtime.db"))
 	if err != nil {

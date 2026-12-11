@@ -474,6 +474,91 @@ func (s *MemoryStore) FinishAttempt(attemptID, leaseOwner string, input FinishIn
 	return cloneAttempt(attempt), nil
 }
 
+// settleClock is the time a settled row publishes. An interrupt that is
+// settled again stays at the death already recorded, so a later notice does
+// not outrank a failure that finished after the lease ended. A real outcome
+// is stamped at the writer's own finish.
+func settleClock(status TaskStatus, recordedFinished, recordedUpdated, now time.Time) (finishedAt, updatedAt time.Time) {
+	if status != TaskInterrupted {
+		return now, now
+	}
+	finishedAt = recordedFinished
+	if finishedAt.IsZero() {
+		finishedAt = now
+	}
+	updatedAt = recordedUpdated
+	if updatedAt.IsZero() {
+		updatedAt = now
+	}
+	return finishedAt, updatedAt
+}
+
+// settleAuditEvents is the pair written only after a settle lands: the adopt
+// itself, then the same terminal audit a still-running finish records.
+func settleAuditEvents(input FinishInput) (adoptedType, adoptedPayload, terminalType, terminalPayload string) {
+	adoptedType, adoptedPayload = normalizeEventForLedger("writer_result_adopted", input.EvidenceDigest)
+	digest := input.ErrorCode
+	if digest == "" {
+		digest = string(input.Status)
+	}
+	terminalType, terminalPayload = normalizeEventForLedger("attempt_terminal_"+string(input.Status), digest)
+	return adoptedType, adoptedPayload, terminalType, terminalPayload
+}
+
+func (s *MemoryStore) appendSettleEventsLocked(attempt *Attempt, input FinishInput, now time.Time) {
+	adoptedType, adoptedPayload, terminalType, terminalPayload := settleAuditEvents(input)
+	base := uint64(len(s.events[attempt.AttemptID]))
+	s.events[attempt.AttemptID] = append(s.events[attempt.AttemptID],
+		Event{TaskID: attempt.TaskID, AttemptID: attempt.AttemptID, Sequence: base + 1, Type: adoptedType, PayloadDigest: adoptedPayload, CreatedAt: now},
+		Event{TaskID: attempt.TaskID, AttemptID: attempt.AttemptID, Sequence: base + 2, Type: terminalType, PayloadDigest: terminalPayload, CreatedAt: now},
+	)
+}
+
+// SettleWriterAttempt applies the result of the executor that is still
+// running this attempt. A sweep may have marked the attempt interrupted
+// while that executor was on the stack. The executor's result replaces that
+// interrupt. A newer attempt or a cancellation is left untouched.
+func (s *MemoryStore) SettleWriterAttempt(attemptID, leaseOwner string, input FinishInput, now time.Time) (*Attempt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	input = normalizeFinishInputForLedger(input)
+	attempt := s.attempts[attemptID]
+	if attempt == nil {
+		return nil, ErrNotFound
+	}
+	if !localWriterLive(attemptID) || attempt.Status != TaskInterrupted || attempt.LeaseOwner != leaseOwner {
+		return nil, ErrStaleAttempt
+	}
+	for _, other := range s.attempts {
+		if other.TaskID == attempt.TaskID && other.AttemptNo > attempt.AttemptNo {
+			return nil, ErrStaleAttempt
+		}
+	}
+	task := s.tasks[attempt.TaskID]
+	if task == nil || (task.Status != TaskInterrupted && task.Status != TaskQueued) {
+		return nil, ErrStaleAttempt
+	}
+	if input.Status != TaskInterrupted && !input.Status.Terminal() {
+		return nil, fmt.Errorf("%w: settle attempt", ErrInvalidTransition)
+	}
+	// The admission version is stale once a sweep interrupted the row. The
+	// live-writer, interrupted-status, and no-newer-attempt checks are the
+	// guard. The row version only makes this write atomic with itself.
+	input.ExpectedVersion = attempt.Version
+	if err := validateFinishInputForLedger(input); err != nil {
+		return nil, err
+	}
+	finishedAt, taskUpdated := settleClock(input.Status, attempt.FinishedAt, task.UpdatedAt, now)
+	attempt.Status, attempt.SideEffectState = input.Status, input.SideEffectState
+	attempt.WorkspaceAfter, attempt.ErrorCode, attempt.ErrorSummary, attempt.FinishedAt = cloneProbe(input.WorkspaceAfter), input.ErrorCode, input.ErrorSummary, finishedAt
+	attempt.LeaseUntil = time.Time{}
+	attempt.Version++
+	attempt.EvidenceDigest = input.EvidenceDigest
+	task.Status, task.UpdatedAt = input.Status, taskUpdated
+	s.appendSettleEventsLocked(attempt, input, now)
+	return cloneAttempt(attempt), nil
+}
+
 // CancelTask makes user cancellation durable for the whole task subtree. A
 // parent may be waiting without a lease while read-only children run, so only
 // cancelling the parent's current Attempt is insufficient: descendants would

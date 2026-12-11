@@ -655,6 +655,61 @@ func TestRunnerDiscardsLateExecutorResultAfterAttemptWasClosed(t *testing.T) {
 	}
 }
 
+func TestRunnerAdoptsTheLiveWritersResultAfterItsOwnInterrupt(t *testing.T) {
+	store := NewMemoryStore()
+	now := time.Date(2026, 8, 12, 12, 0, 0, 0, time.UTC)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan struct{})
+	var (
+		gotTask    *Task
+		gotAttempt *Attempt
+		gotErr     error
+	)
+	runner := Runner{Store: store, LeaseOwner: "owner", LeaseDuration: time.Hour, Now: func() time.Time { return now }}
+	go func() {
+		gotTask, gotAttempt, gotErr = runner.Run(context.Background(), Task{TaskID: "adopt-own"}, PolicySnapshot{}, executorFunc(func(context.Context, ExecutionRequest) ExecutionResult {
+			close(started)
+			<-release
+			return ExecutionResult{Status: TaskCompleted, SideEffectState: SideEffectConfirmed}
+		}))
+		close(done)
+	}()
+	<-started
+	attempts, err := store.ListAttempts("adopt-own")
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("attempts=%+v err=%v", attempts, err)
+	}
+	if _, err := store.FinishAttempt(attempts[0].AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain}, now); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if gotErr != nil || gotTask == nil || gotTask.Status != TaskCompleted || gotAttempt == nil || gotAttempt.Status != TaskCompleted {
+		t.Fatalf("task=%#v attempt=%#v err=%v", gotTask, gotAttempt, gotErr)
+	}
+	events, err := store.ListEvents(attempts[0].AttemptID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adopted := false
+	terminal := false
+	for _, event := range events {
+		if event.Type == "stale_callback_discarded" {
+			t.Fatalf("live writer was discarded: %+v", events)
+		}
+		if event.Type == "writer_result_adopted" {
+			adopted = true
+		}
+		if event.Type == "attempt_terminal_completed" {
+			terminal = true
+		}
+	}
+	if !adopted || !terminal {
+		t.Fatalf("events=%+v, want writer_result_adopted and attempt_terminal_completed", events)
+	}
+}
+
 func TestRunnerDiscardsLateExecutorResultAfterExplicitCancellation(t *testing.T) {
 	store := NewMemoryStore()
 	now := time.Date(2026, 8, 11, 11, 0, 0, 0, time.UTC)

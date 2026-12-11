@@ -258,6 +258,22 @@ func verifiedGUINoChangeResult(result *CodingSubAgentResult) bool {
 	return strings.TrimSpace(result.ExplorationSummary) != "" || strings.TrimSpace(result.VerificationSummary) != ""
 }
 
+// codingClosedAttemptStepResult is the step outcome when the ledger refused
+// to apply a late callback. The step is interrupted, not failed, and the
+// text is the attempt's own record. The stale-callback sentinel is not a
+// description of the work.
+func codingClosedAttemptStepResult(task *codingruntime.Task, attempt *codingruntime.Attempt) *CodingSubAgentResult {
+	summary := "Execution interrupted; read-only recovery probe required"
+	if attempt != nil && strings.TrimSpace(attempt.ErrorSummary) != "" {
+		summary = attempt.ErrorSummary
+	}
+	taskID := ""
+	if task != nil {
+		taskID = task.TaskID
+	}
+	return &CodingSubAgentResult{Status: TaskExecInterrupted, Summary: summary, Error: summary, RuntimeTaskID: taskID}
+}
+
 func codingRuntimeDigest(value string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(value)))
 	return fmt.Sprintf("sha256:%x", sum[:])
@@ -391,6 +407,12 @@ func runGUICodingTaskWithLedgerWithOptions(ctx context.Context, store codingrunt
 	if errors.Is(err, codingruntime.ErrStaleAttempt) && task != nil && task.Status == codingruntime.TaskCancelled {
 		return &CodingSubAgentResult{Status: TaskExecInterrupted, Summary: "Execution cancelled by user; no further tool work will be accepted.", Error: "task_cancelled", RuntimeTaskID: task.TaskID}, attempt, nil
 	}
+	if errors.Is(err, codingruntime.ErrStaleAttempt) {
+		// The sentinel is an audit fact. Publishing it as the step failure
+		// makes a discarded callback look like the work failed, and later
+		// steps then stop on that sentence.
+		return codingClosedAttemptStepResult(task, attempt), attempt, nil
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		runtimeTaskID := ""
 		if task != nil {
@@ -503,6 +525,10 @@ func runGUIRemoteCodingTaskWithStartAndContinuation(ctx context.Context, store c
 	}
 	if errors.Is(err, codingruntime.ErrStaleAttempt) && task != nil && task.Status == codingruntime.TaskCancelled {
 		return &RemoteCodingSubAgentResult{Status: "cancelled", Summary: "Execution cancelled by user; no further remote tool work will be accepted.", Error: "task_cancelled", RuntimeTaskID: task.TaskID}, attempt, nil
+	}
+	if errors.Is(err, codingruntime.ErrStaleAttempt) {
+		closed := codingClosedAttemptStepResult(task, attempt)
+		return &RemoteCodingSubAgentResult{Status: "interrupted", Summary: closed.Summary, Error: closed.Error, RuntimeTaskID: closed.RuntimeTaskID}, attempt, nil
 	}
 	if _, waiting := err.(codingruntime.ApprovalRequiredError); waiting && task != nil {
 		return &RemoteCodingSubAgentResult{

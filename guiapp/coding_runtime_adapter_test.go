@@ -191,6 +191,82 @@ func TestGUIGatedWriterInitializesGitBaselineForNonGitWorkspace(t *testing.T) {
 	}
 }
 
+func TestGUILiveWriterInterruptBecomesTheStepResult(t *testing.T) {
+	store := codingruntime.NewMemoryStore()
+	started := make(chan codingruntime.ExecutionRequest, 1)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	var (
+		result *CodingSubAgentResult
+		err    error
+	)
+	go func() {
+		result, _, err = runGUICodingTaskWithLedgerWithStart(context.Background(), store, "gui:test", "workflow", "phase", "D:/repo", "build the sdk", nil, func(request codingruntime.ExecutionRequest) {
+			started <- request
+		}, func() *CodingSubAgentResult {
+			<-release
+			return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "cmake finished"}
+		})
+		close(done)
+	}()
+	request := <-started
+	if _, finishErr := store.FinishAttempt(request.Attempt.AttemptID, "gui:test", codingruntime.FinishInput{Status: codingruntime.TaskInterrupted, SideEffectState: codingruntime.SideEffectUncertain}, time.Now()); finishErr != nil {
+		t.Fatal(finishErr)
+	}
+	close(release)
+	<-done
+	if err != nil || result == nil || result.Status != TaskExecPassed || result.Summary != "cmake finished" {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+	if strings.Contains(result.Summary, "stale attempt") || strings.Contains(result.Error, "ledger failed") {
+		t.Fatalf("live writer was published as a ledger failure: %#v", result)
+	}
+}
+
+func TestGUIReplacedAttemptDoesNotFailTheStepWithTheStaleSentinel(t *testing.T) {
+	store := codingruntime.NewMemoryStore()
+	started := make(chan codingruntime.ExecutionRequest, 1)
+	release := make(chan struct{})
+	done := make(chan struct{})
+	var (
+		result *CodingSubAgentResult
+		err    error
+	)
+	go func() {
+		result, _, err = runGUICodingTaskWithLedgerWithStart(context.Background(), store, "gui:test", "workflow", "phase", "D:/repo", "build the sdk", nil, func(request codingruntime.ExecutionRequest) {
+			started <- request
+		}, func() *CodingSubAgentResult {
+			<-release
+			return &CodingSubAgentResult{Status: TaskExecPassed, Summary: "late completion"}
+		})
+		close(done)
+	}()
+	request := <-started
+	now := time.Now()
+	if _, finishErr := store.FinishAttempt(request.Attempt.AttemptID, "gui:test", codingruntime.FinishInput{Status: codingruntime.TaskInterrupted, SideEffectState: codingruntime.SideEffectUncertain}, now); finishErr != nil {
+		t.Fatal(finishErr)
+	}
+	if _, readyErr := store.MarkTaskReadyForRecovery(request.Task.TaskID, now); readyErr != nil {
+		t.Fatal(readyErr)
+	}
+	newer, startErr := store.StartAttempt(request.Task.TaskID, "recovery", time.Hour, codingruntime.PolicySnapshot{}, now)
+	if startErr != nil {
+		t.Fatal(startErr)
+	}
+	close(release)
+	<-done
+	if err != nil || result == nil || result.Status != TaskExecInterrupted {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+	if strings.Contains(result.Summary, "stale attempt") || strings.Contains(result.Error, "ledger failed") || strings.Contains(result.Summary, "coding execution ledger failed") {
+		t.Fatalf("discarded callback was published as the step failure: %#v", result)
+	}
+	current, getErr := store.GetAttempt(newer.AttemptID)
+	if getErr != nil || current.Status != codingruntime.TaskRunning {
+		t.Fatalf("newer attempt=%#v err=%v", current, getErr)
+	}
+}
+
 func TestGUILoopCancellationPersistsRuntimeCancellationAndDiscardsLateResult(t *testing.T) {
 	store := codingruntime.NewMemoryStore()
 	loop := NewLoopContext("coding-runtime-cancel", 3, nil)
