@@ -1796,6 +1796,12 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
 	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
 	a.bubaoProfileSedimentHumanLayer(profile)
+	// 人层渲染成「卡」（§9.3 路径三）：人层维度是唯一真相源 —— 卡上的习惯
+	// 从人层渲染，机层特有的内容仍然现算（§9.4）。
+	//
+	// 放在沉淀**之后**：这一轮刚沉淀上去的结论，这一轮就该上卡（不然要等到
+	// 下一次开程序才看见）。
+	a.bubaoProfileApplyHumanCard(&profile)
 	ctx, cancel := context.WithTimeout(context.Background(), bubaoProfileTimeout)
 	defer cancel()
 	greeting, suggestions, source, rankingCalls := a.bubaoProfileSuggest(ctx, profile)
