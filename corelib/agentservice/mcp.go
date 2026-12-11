@@ -1467,17 +1467,18 @@ func (c *localMCPClient) Start(ctx context.Context) error {
 		return fmt.Errorf("%w: %q", errLocalMCPSpawnSuppressedUnderTest, c.entry.Command)
 	}
 	childCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(childCtx, c.entry.Command, c.entry.Args...)
+	// Same logon-Path resolution as the desktop local MCP client: a bare
+	// command installed after this process started is not on the launch PATH.
+	bin, env := coretool.ProgramCommand(c.entry.Command, os.Environ(), c.entry.Env)
+	cmd := exec.CommandContext(childCtx, bin, c.entry.Args...)
+	coretool.NoteMissingProgram(cmd, c.entry.Command)
 	coretool.PrepareCommandForTreeKill(cmd)
 	cmd.Cancel = func() error {
 		coretool.TerminateCommandTree(cmd)
 		return nil
 	}
 	cmd.Dir = safeLocalMCPDir(c.entry)
-	cmd.Env = os.Environ()
-	for k, v := range c.entry.Env {
-		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", k, v))
-	}
+	cmd.Env = env
 	coretool.HideCommandWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

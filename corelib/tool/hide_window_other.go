@@ -17,11 +17,15 @@ func ResolveCmdExe() string {
 
 // Command creates an exec.Cmd. On Windows this hides the console window.
 func Command(name string, args ...string) *exec.Cmd {
-	return exec.Command(name, args...)
+	cmd := exec.Command(commandProgramName(name), args...)
+	NoteMissingProgram(cmd, name)
+	return cmd
 }
 
 // CommandContext creates an exec.Cmd with context.
 // On Windows this hides the console window.
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, commandProgramName(name), args...)
+	NoteMissingProgram(cmd, name)
+	return cmd
 }
