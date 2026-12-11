@@ -1,6 +1,7 @@
 package user
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -24,6 +25,11 @@ type SyncState struct {
 	HubReachable bool
 	// ModelCallsToday is how many model calls the account used today.
 	ModelCallsToday int
+	// ModelCallsDay is the UTC day that count belongs to.
+	//
+	// 跨零点要能认出「昨天那个数」：只存一个数的话，昨天用满 9 次，今天诊断
+	// 里还显示 9 次 —— 而 §18.2 的反馈回路说的是**今天**用了几次。
+	ModelCallsDay string
 	// LastError is the most recent sync failure reason.
 	LastError string
 	// LastRevision is the revision of the last synced document.
@@ -67,6 +73,25 @@ func CurrentSyncState() SyncState {
 	syncStateStore.mu.Lock()
 	defer syncStateStore.mu.Unlock()
 	return syncStateStore.state
+}
+
+// ProfileCallDay returns the UTC day key the daily model call budget uses.
+//
+// 账号级计数存在 Hub 上，Hub 用的也是这个口径（Hub 的 `profileBudgetDay`）。
+func ProfileCallDay(now time.Time) string {
+	return now.UTC().Format("2006-01-02")
+}
+
+// ModelCallsTodayCount 返回这个账号**今天**用掉了几份额度。
+//
+// 计数带日子：昨天的数今天不算数（跨零点清零）。日子对不上时返回 0 ——
+// 调用方（doctor）会退回本机计数。
+func (s SyncState) ModelCallsTodayCount(now time.Time) int {
+	day := strings.TrimSpace(s.ModelCallsDay)
+	if day != "" && day != ProfileCallDay(now) {
+		return 0
+	}
+	return s.ModelCallsToday
 }
 
 // ResetSyncState clears the runtime sync state (tests, data dir change).

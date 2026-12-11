@@ -323,8 +323,18 @@ func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus
 		if status.Revision != "" {
 			state.LastRevision = status.Revision
 		}
+		// 额度计数要带日子：昨天那个数今天不算数。
+		//
+		// 以前是「> 0 才记」—— Hub 权威地说 0（今天还没用）时，本机留着
+		// 昨天的数，诊断里于是显示「今天用了 9 次」（§18.2 的反馈回路说的
+		// 是今天）。现在：数与日子一起记，跨零点把昨天的数清掉。
+		today := user.ProfileCallDay(time.Now())
 		if status.ModelCallsToday > 0 {
 			state.ModelCallsToday = status.ModelCallsToday
+			state.ModelCallsDay = today
+		} else if state.ModelCallsDay != today {
+			state.ModelCallsToday = 0
+			state.ModelCallsDay = today
 		}
 		if direction == "pull" && status.HasDocument {
 			// Hub 上有画像文档：欢迎页层 2（「画像在 Hub 上却读不到时用本机
@@ -684,6 +694,7 @@ func (a *App) ClaimProfileModelCall(ownerID string) (granted bool, reachedHub bo
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.HubReachable = true
 		state.ModelCallsToday = budget.Used
+		state.ModelCallsDay = user.ProfileCallDay(time.Now())
 	})
 	return budget.Granted > 0, true
 }

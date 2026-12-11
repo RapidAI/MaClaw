@@ -2071,7 +2071,11 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   一下、任务结算时带上「怎么完成的」那一次。
 - **诊断项**：`corelib/doctor/profile.go` 的 `user.profile` —— 模式、画像是否存在、
   维度数与过期数、上次同步时间、Hub 通不通、今天用了几次模型调用、最近错误
-  （运行时状态在 `corelib/user/syncstate.go`）。
+  （运行时状态在 `corelib/user/syncstate.go`）。**这些字段要写进 `message` 行** ——
+  doctor 的输出（CLI 的 `FormatReport` 与前端的 `SystemDoctorDialog`）只渲染
+  `message`/`hint`，`detail` 那一坨谁都不渲染：只放进 detail 等于**看不见**
+  （§18.6 的验收要「输出里能看到」）。**额度计数带日子**（`SyncState.ModelCallsDay`，
+  UTC `2006-01-02`）：跨零点要把昨天的数清掉 —— 昨天用满 9 次，今天不能还显示 9 次。
 - 测试：`corelib/user/profile_stage1_test.go`（owner 隔离、主档案留老数据、
   过期维度隐藏但保留、用户确认不过期、总开关三态、中文证据、一次性吐槽不算
   雷区、合并保 user_confirmed / 多值取并集、每日总闸）、
@@ -2080,6 +2084,9 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   目录、文档存读删、每日总闸按账号共享）、
   `hub/internal/httpapi/profile_tenant_scope_test.go`（同 email 的两个租户各有一份
   画像、额度互不吃、删号不误删另一个租户、旧目录只被本租户收编、清理连带旧目录）、
+  `corelib/doctor/profile_visibility_test.go`（画像存在与 Hub 通不通写进输出行、
+  昨天的额度今天不计入）、
+  `guiapp/profile_budget_day_test.go`（额度数与日子一起记、跨零点清昨天的数）、
   `corelib/user/feedback_test.go`（跳过只加证据、采纳落办事偏好、直接纠正
   是 user_confirmed）、`guiapp/profile_stage3_test.go`（合并预算、跨 scope
   文档合并）、`guiapp/profile_stage4_test.go`（召回覆盖五类、雷区硬过滤、
