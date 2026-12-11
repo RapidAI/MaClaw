@@ -1449,6 +1449,18 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 		card = strings.TrimSpace(out.Instruction)
 	}
 	if !specCardIsWritten(card) {
+		// The model marked this a spec yet wrote no structured card and named
+		// no open point anywhere — neither the stored card nor this turn's
+		// order carries a 还缺, and the model's own ack is not a question it is
+		// waiting on. With nothing actually missing and nothing being asked,
+		// the spec premise does not hold: an explicit order such as 「改成
+		// 小红书形式发在小红书」 is a go-ahead, not a question, and must run
+		// instead of settling to a chat bubble with no run. A 还缺 that does
+		// appear, or an ack that asks for a fact, still asks as before.
+		asking := specAckAsks(out.Ack) || specAckAsks(out.Told)
+		if !asking && specGapOpen(card) == "" && specGapOpen(out.Instruction) == "" {
+			return specRun(card, content, out)
+		}
 		sentence := specVisibleSentence(out.Ack, out.Told, out.Instruction, out.Phase == "execute")
 		if sentence == "" {
 			if out.Phase == "execute" {
@@ -2341,6 +2353,21 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 	instruction := strings.TrimSpace(in.Instruction)
 	if instruction == "" && (kind == "new" || kind == "supplement" || kind == "change") {
 		instruction = content
+	}
+	// A reply that still carries a work order is work, not small talk: a
+	// short command such as 「测试接口」 must not settle as chatter and be
+	// silently dropped. When the decision wrote the order into instruction,
+	// that order is the signal. When it left instruction empty, the message
+	// itself is the only signal left, and the check is the imperative head —
+	// a verb that commands this bot — not a keyword table over the body and
+	// not the phase the model named. Asking for a missing fact (ask) and a
+	// bare greeting with no order stay settled kinds.
+	if kind == "reply" && instruction == "" && imperativeOrderLeads(content) {
+		instruction = content
+	}
+	if kind == "reply" && instruction != "" {
+		kind = "new"
+		in.Pace = ""
 	}
 	if kind == "change" && instruction != "" && !strings.HasPrefix(instruction, botIntakeChangeMark) {
 		instruction = botIntakeChangeMark + instruction

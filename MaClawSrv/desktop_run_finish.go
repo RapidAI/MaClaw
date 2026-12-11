@@ -656,8 +656,18 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 	if fin.Status == "success" {
 		fin.Next, fin.Plan = desktopSuccessImprovement(runID)
 	}
-	_ = why
 	return fin, true
+}
+
+// desktopPartialNeedsUser is true only when the gap itself asks the person
+// to act, or the turn already has a question only that person can answer.
+// A missing file or an unknown cause is not that question.
+func desktopPartialNeedsUser(why, kind, ask string) bool {
+	if strings.TrimSpace(ask) != "" && (kind == "login" || kind == "missing_info") {
+		return true
+	}
+	text := strings.ToLower(why + " " + kind)
+	return strings.Contains(text, "ask_user") || strings.Contains(text, "login") || strings.Contains(text, "需要你") || strings.Contains(text, "请你")
 }
 
 func desktopRunMeasuredResults(runID string) []string {

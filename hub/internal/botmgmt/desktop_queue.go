@@ -859,7 +859,15 @@ func (s *Service) nodeOfflineAdmission(ctx context.Context, admit bool, tenantID
 			return parked, nil, true
 		}
 	}
-	return BotAdmission{}, ErrNodeOffline, false
+	// A real tunnel drop that could not be parked (sync send, replay, or a
+	// queue that will not take it) reads as the offline sentence. An unready
+	// node keeps its own error — "no srv on this node" / "admin secret missing"
+	// — so the surface tells the owner to link or configure the node, not that
+	// it merely dropped.
+	if nodeLinkOffline(err) {
+		return BotAdmission{}, ErrNodeOffline, false
+	}
+	return BotAdmission{}, err, false
 }
 
 // failAdmit ends a desktop send that stopped before the message was posted.

@@ -190,6 +190,11 @@ type CreateInput struct {
 	// srv spec keeps it and a re-provision without it preserves the old value.
 	ThinkingMode string `json:"thinking_mode,omitempty"`
 	LLMMode      string `json:"llm_mode"`
+	// BotID is optional: only the bot task router sets it, marking the new
+	// instance as that bot's session or coding worker. The GUI create path
+	// leaves it empty, which keeps bot instances out of the user's list
+	// view should they ever surface there.
+	BotID string `json:"bot_id,omitempty"`
 }
 
 // PatchInput renames an instance or switches its LLM mode. Kind is rejected.

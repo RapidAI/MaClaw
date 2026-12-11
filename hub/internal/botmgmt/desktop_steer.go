@@ -273,8 +273,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
 		if err == nil || err == ErrPauseUnsupported {
-			base.Settled = true
-			base.Reply.Text = decision.Ack
+			settleDesktopWords(&base, decision.Ack)
 			return content, base, true, nil
 		}
 		// There is no run to pause. A pause is not a work order: the
@@ -313,8 +312,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			return content, base, true, nil
 		} else if decision.RunID != "" {
 			_, _ = s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID)
-			base.Settled = true
-			base.Reply.Text = decision.Ack
+			settleDesktopWords(&base, decision.Ack)
 			return content, base, true, nil
 		}
 	case "reply", "ask":
@@ -338,8 +336,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		text := firstNonEmptyString(decision.Told, decision.Ack)
 		if text != "" {
-			base.Settled = true
-			base.Reply.Text = text
+			settleDesktopWords(&base, text)
 			base.RunID = ""
 			return content, base, true, nil
 		}
@@ -355,15 +352,13 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	case "status":
 		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), "")
 		if err == nil && strings.TrimSpace(text) != "" {
-			base.Settled = true
-			base.Reply.Text = text
+			settleDesktopWords(&base, text)
 			base.RunID = ""
 			return content, base, true, nil
 		}
 	case "schedule":
 		if decision.Schedule != nil {
-			base.Settled = true
-			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+			settleDesktopWords(&base, firstNonEmptyString(decision.Ack, decision.Told))
 			base.RunID = ""
 			return content, base, true, nil
 		}

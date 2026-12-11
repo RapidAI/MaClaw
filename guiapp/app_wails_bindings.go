@@ -3036,6 +3036,7 @@ func (a *App) SendDesktopBotTaskTo(botID, text, phase, continueSession, askRun, 
 	requestID = desktopBotClientRequestID(requestID)
 	setDesktopContinueSession(requestID, continueSession)
 	setDesktopAskRun(requestID, askRun)
+	a.desktopBotOutboxSeed(botID, userID, requestID, text)
 	log.Printf("[desktop bot] enqueue request_id=%s user=%q instance=%q phase=%s text_len=%d", requestID, userID, instanceID, phase, len(text))
 	botlog.Write(botID, "gui.enqueue", nil,
 		"request_id", requestID,
