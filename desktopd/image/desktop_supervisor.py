@@ -3762,6 +3762,36 @@ AGENT_BROWSER_POLICY = json.dumps({
     "HomepageIsNewTabPage": False,
 }, indent=2, sort_keys=True) + "\n"
 
+# xdg-open shim. It refuses every scheme that is not web or local.
+# /usr/bin/xdg-open.real is the previous binary when the image is rebuilt.
+XDG_OPEN_SHIM = """#!/bin/sh
+# MaClaw: refuse non-web schemes. Needs the desktop image rebuild.
+target="$1"
+case "$target" in
+  [Hh][Tt][Tt][Pp]:*|[Hh][Tt][Tt][Pp][Ss]:*|[Ff][Ii][Ll][Ee]:*|[Aa][Bb][Oo][Uu][Tt]:*|[Dd][Aa][Tt][Aa]:*|[Bb][Ll][Oo][Bb]:*|[Cc][Hh][Rr][Oo][Mm][Ee]:*|[Cc][Hh][Rr][Oo][Mm][Ee]-[Ee][Xx][Tt][Ee][Nn][Ss][Ii][Oo][Nn]:*|[Dd][Ee][Vv][Tt][Oo][Oo][Ll][Ss]:*)
+    if [ -x /usr/bin/xdg-open.real ]; then
+      exec /usr/bin/xdg-open.real "$@"
+    fi
+    echo "no xdg-open for web schemes" >&2
+    exit 1
+    ;;
+esac
+echo "refused non-web scheme" >&2
+exit 1
+"""
+
+
+def scheme_allowed(target):
+    """True only for web and browser-internal schemes. No site list."""
+    text = (target or "").strip().lower()
+    for prefix in (
+        "http://", "https://", "file://", "about:", "data:", "blob:",
+        "chrome://", "chrome-extension://", "devtools://",
+    ):
+        if text.startswith(prefix):
+            return True
+    return False
+
 # xfce4-notifyd draws popups over the screen the agent reads. It is not
 # started with the session, and if a program starts it over D-Bus it stays
 # in do-not-disturb (notifications are still logged).
@@ -3986,6 +4016,16 @@ def install_browser_integration(root=Path("/")):
     if (root / "etc/xdg/picom.conf").exists() or (root / "usr/bin/picom").exists():
         write_if_changed(root / "etc/xdg/picom.conf", PICOM_CONF, 0o644)
     write_if_changed(root / "usr/bin/maclaw-browser", SHARED_BROWSER_WRAPPER, 0o755)
+    # The shim refuses weixin://, alipays:// and every other non-web scheme.
+    # A container picks this up on the next image build.
+    xdg = root / "usr/bin/xdg-open"
+    real = root / "usr/bin/xdg-open.real"
+    if xdg.exists() and not real.exists():
+        try:
+            xdg.replace(real)
+        except OSError:
+            pass
+    write_if_changed(xdg, XDG_OPEN_SHIM, 0o755)
     if (root / "etc/chromium.d").is_dir() or (root / "usr/bin/chromium").exists():
         write_if_changed(root / "etc/chromium.d/zz-maclaw-shared-browser", CHROMIUM_HOOK, 0o644)
         # Chromium without Google's API keys still offers "Allow Chromium
@@ -9036,7 +9076,7 @@ def ctl_window_info(wid, active):
                 geo[key.strip()] = int(value)
     info["x"], info["y"] = geo.get("X", 0), geo.get("Y", 0)
     info["width"], info["height"] = geo.get("WIDTH", 0), geo.get("HEIGHT", 0)
-    props = ctl_xprop(wid, "WM_CLASS", "_NET_WM_PID", "_NET_WM_DESKTOP", "_NET_WM_STATE")
+    props = ctl_xprop(wid, "WM_CLASS", "_NET_WM_PID", "_NET_WM_DESKTOP", "_NET_WM_STATE", "_NET_WM_WINDOW_TYPE", "WM_TRANSIENT_FOR", "WM_WINDOW_ROLE")
     m = re.search(r'WM_CLASS\(STRING\) = "([^"]*)", "([^"]*)"', props)
     info["class"] = m.group(2) if m else ""
     m = re.search(r"_NET_WM_PID\(CARDINAL\) = (\d+)", props)
@@ -9046,6 +9086,16 @@ def ctl_window_info(wid, active):
     state = props.split("_NET_WM_STATE(ATOM) = ", 1)[1].split("\n", 1)[0] if "_NET_WM_STATE(ATOM) = " in props else ""
     info["minimized"] = "_NET_WM_STATE_HIDDEN" in state
     info["maximized"] = "_NET_WM_STATE_MAXIMIZED_VERT" in state and "_NET_WM_STATE_MAXIMIZED_HORZ" in state
+    info["modal"] = "_NET_WM_STATE_MODAL" in props
+    info["transient"] = "WM_TRANSIENT_FOR" in props
+    info["type"] = ""
+    if "_NET_WM_WINDOW_TYPE_DIALOG" in props:
+        info["type"] = "_NET_WM_WINDOW_TYPE_DIALOG"
+    role = ""
+    marker = 'WM_WINDOW_ROLE(STRING) = "'
+    if marker in props:
+        role = props.split(marker, 1)[1].split('"', 1)[0]
+    info["role"] = role
     return info
 
 

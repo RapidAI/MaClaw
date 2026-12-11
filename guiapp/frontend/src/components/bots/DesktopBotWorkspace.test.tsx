@@ -109,6 +109,7 @@ const resumeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitm
 const answerCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string, _answer?: string) => undefined));
 const reprioritizeCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string, _priority?: number) => undefined));
 const armAdmitCancel = vi.hoisted(() => vi.fn(async (_botId?: string) => undefined));
+const armAdmitPause = vi.hoisted(() => vi.fn(async (_botId?: string, _reason?: string) => undefined));
 type DesktopBusyMock = { seq: number; marks: Array<{ owner_id?: string; bot_id: string; count: number }>; runs?: string[] };
 const getDesktopBusy = vi.hoisted(() => vi.fn(async (_owner?: string): Promise<DesktopBusyMock> => ({ seq: 0, marks: [] })));
 const evaluateSupplement = vi.hoisted(() => vi.fn(async (_taskText?: string, _content?: string, _lang?: string): Promise<{ is_supplement?: boolean; decision?: string; instruction?: string } | null> => null));
@@ -237,6 +238,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     AnswerDesktopBotCommitment: (botId: string, commitmentId: string, answer: string) => answerCommitment(botId, commitmentId, answer),
     ReprioritizeDesktopBotCommitment: (botId: string, commitmentId: string, priority: number) => reprioritizeCommitment(botId, commitmentId, priority),
     ArmDesktopBotAdmitCancel: (botId: string) => armAdmitCancel(botId),
+    ArmDesktopBotAdmitPause: (botId: string, reason?: string) => armAdmitPause(botId, reason),
     GetActiveDesktopRuns: (botId: string) => listActiveRuns(botId),
     GetDesktopBotBusy: (owner: string) => getDesktopBusy(owner),
     EvaluateDesktopTaskSupplement: (taskText: string, content: string, lang: string) => evaluateSupplement(taskText, content, lang),
@@ -358,10 +360,10 @@ function told(text: string, phase: BotPhase = 'plan'): string {
     return `表述:${text}`;
 }
 
-// While the bot drives, the panel offers only 停止: no takeover controls.
+// While the bot drives, the panel offers takeover (pause) and an explicit stop.
 function expectStopOnly() {
-    expect(screen.queryByTestId('desktop-bot-takeover')).toBeNull();
-    expect(screen.queryByTestId('desktop-bot-take-control')).toBeNull();
+    expect(screen.getByTestId('desktop-bot-takeover')).toBeTruthy();
+    expect(screen.getByTestId('desktop-bot-take-control')).toBeTruthy();
     expect(screen.getByTestId('desktop-bot-panel-stop')).toBeTruthy();
 }
 
@@ -1936,7 +1938,8 @@ describe('DesktopBotWorkspace', () => {
             text: '已打开 example.org',
             send_to_user: '已打开 example.org',
         });
-        const idle = await screen.findByTestId('desktop-bot-takeover');
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-panel-stop')).toBeNull());
+        const idle = screen.getByTestId('desktop-bot-takeover');
         expect((idle as HTMLButtonElement).disabled).toBe(false);
         const watching = screen.getByTestId('desktop-bot-handoff');
         fireEvent.click(idle);
@@ -4395,10 +4398,11 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(screen.getByTestId('desktop-bot-send'));
         await waitFor(() => expect(sendTask).toHaveBeenCalled());
         const pause = await screen.findByTestId('desktop-bot-pause');
-        expect(pause.getAttribute('aria-label')).toBe('停下');
+        expect(pause.getAttribute('aria-label')).toBe('暂停');
         fireEvent.click(pause);
-        expect(await screen.findByText('停了。去小红书打招呼 不再继续。')).toBeTruthy();
-        expect(cancelRun).toHaveBeenCalledWith('bot_1', 'run-xhs');
+        expect(await screen.findByText('先暂停了。交还或说继续后，同一项接着做。')).toBeTruthy();
+        expect(pauseRun).toHaveBeenCalledWith('bot_1', 'run-xhs', 'pause');
+        expect(cancelRun).not.toHaveBeenCalled();
     });
 
     it('stops a run this window did not start, found on Hub, once per tap burst', async () => {
@@ -4418,9 +4422,10 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(pause);
         fireEvent.click(pause);
         fireEvent.click(pause);
-        await waitFor(() => expect(cancelRun).toHaveBeenCalledWith('bot_1', 'run_eafb6f42'));
-        expect(await screen.findByText('停了。做摘要发知乎 不再继续。')).toBeTruthy();
-        expect(cancelRun).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(pauseRun).toHaveBeenCalledWith('bot_1', 'run_eafb6f42', 'pause'));
+        expect(await screen.findByText('先暂停了。交还或说继续后，同一项接着做。')).toBeTruthy();
+        expect(pauseRun).toHaveBeenCalledTimes(1);
+        expect(cancelRun).not.toHaveBeenCalled();
         expect(screen.queryByText(/nothing|Say plainly/i)).toBeNull();
     });
 
@@ -7972,15 +7977,16 @@ describe('the page forwards words and renders the server decision', () => {
         }
     });
 
-    it('still cancels from the stop control, which is an explicit action', async () => {
+    it('pauses from the pause control and does not cancel', async () => {
         listActiveRuns.mockResolvedValue([{ run_id: 'run_live', task_text: '打开示例网站', status: 'running' }]);
         sendTask.mockResolvedValue({ request_id: 'desktop-bot-live', deferred: true, session_key: 'alice:bot_1' });
         await openDuty();
         await typeAndSend('打开示例网站');
         const mark = await screen.findByTestId('desktop-bot-pause');
         fireEvent.click(mark);
-        await waitFor(() => expect(cancelRun).toHaveBeenCalledWith('bot_1', 'run_live'));
-        expect(await screen.findByText('还在收尾，停稳了告诉你。')).toBeTruthy();
+        await waitFor(() => expect(pauseRun).toHaveBeenCalledWith('bot_1', 'run_live', 'pause'));
+        expect(cancelRun).not.toHaveBeenCalled();
+        expect(await screen.findByText('先暂停了。交还或说继续后，同一项接着做。')).toBeTruthy();
     });
 
     it('forwards 继续 instead of treating it as a keyword', async () => {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
@@ -70,9 +71,15 @@ type desktopIntake struct {
 }
 
 type desktopRunBrief struct {
-	RunID string
-	Task  string
+	RunID    string
+	Task     string
+	Status   string
+	Progress string
 }
+
+// desktopResumeWindow is how long a cancelled, failed, or interrupted run
+// stays available for "继续".
+const desktopResumeWindow = 30 * time.Minute
 
 type desktopSteerRequest struct {
 	TenantID        string
@@ -103,6 +110,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	if s == nil || content == "" || desktopReplay(ctx) || hubStartedTurn(in.ClientMessageID) {
 		return content, BotAdmission{}, false, nil
 	}
+	defer s.rememberDesktopTalk(in.TenantID, in.UserID, in.BotID, content)
 	explicitNew := desktopCanonicalContinue(in.BotID, in.ContinueSession) == strings.TrimSpace(in.BotID)
 	actionReturn := strings.EqualFold(strings.TrimSpace(in.Action), "return")
 	continuation, _ := desktopContinuation(ctx, in.Action, content)
@@ -367,6 +375,10 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	if next == "" {
 		next = content
 	}
+	next = agentservice.FoldEarlierIntoInstruction(next, earlier)
+	if content != "" && !strings.Contains(next, content) {
+		next += "\n原话：" + content
+	}
 	base.Kind = "new"
 	base.RunID = ""
 	return next, base, false, nil
@@ -450,7 +462,11 @@ func (s *Service) desktopLiveRunBriefs(tenantID, userID, botID string) []desktop
 		if done || runID == "" {
 			continue
 		}
-		out = append(out, desktopRunBrief{RunID: runID, Task: task})
+		status := "running"
+		if s.runPauseStatus(tenantID, userID, botID, runID) == "paused" {
+			status = "paused"
+		}
+		out = append(out, desktopRunBrief{RunID: runID, Task: task, Status: status})
 	}
 	return out
 }
@@ -504,7 +520,14 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	if len(running) > 0 {
 		rows := make([]map[string]string, 0, len(running))
 		for _, r := range running {
-			rows = append(rows, map[string]string{"run_id": r.RunID, "task": r.Task})
+			row := map[string]string{"run_id": r.RunID, "task": r.Task}
+			if r.Status != "" {
+				row["status"] = r.Status
+			}
+			if r.Progress != "" {
+				row["progress"] = r.Progress
+			}
+			rows = append(rows, row)
 		}
 		body["running"] = rows
 	}

@@ -1083,6 +1083,11 @@ func (s *Service) load(ctx context.Context, tenantID string) (record, error) {
 	if out.Grants == nil {
 		out.Grants = []Grant{}
 	}
+	for key, st := range out.PausedRuns {
+		if st.Paused {
+			s.runPauses.Store(key, st)
+		}
+	}
 	return out, nil
 }
 

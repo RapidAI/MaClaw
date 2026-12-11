@@ -47,6 +47,7 @@ import { openLLMProviderManagement, openSettingsTab } from '../../utils/settings
 import {
     ArmDesktopBotSchedule,
     ArmDesktopBotAdmitCancel,
+    ArmDesktopBotAdmitPause,
     LogFrontendDiagnostic,
     CreateDesktopBot,
     CreateDesktopBotWithComputer,
@@ -1786,7 +1787,7 @@ function copy(lang: string) {
             takeoverBusyHint: 'This MBot is using its desktop. Take over to stop it and take the keyboard.',
             botDrivingNote: 'The MBot is using the desktop. Stop it first if you need the computer.',
             stopBot: 'Stop',
-            stopWork: 'Stop',
+            stopWork: 'Pause',
             takeoverActive: 'You have the desktop. Release it to hand the keyboard back.',
             controlHeldElsewhere: 'Another device is using this screen. This one can only watch.',
             myDesktop: 'My desktop',
@@ -8423,6 +8424,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         }
         const admitting = !!desktopRunByBotRef.current[botId];
         if (!local || local.length === 0) {
+            if (admitting && kind === 'pause') {
+                held.release(false);
+                try {
+                    await ArmDesktopBotAdmitPause(botId, asked ? 'pause' : 'takeover');
+                } catch {
+                    return desktopBotStopFailedSentence('', lang);
+                }
+                if (userIdRef.current !== ownerId) return '';
+                return lang.startsWith('zh') ? '先暂停了。交还或说继续后，同一项接着做。' : 'Paused. Hand it back or say continue, and the same task goes on.';
+            }
             if (admitting) {
                 // Hub names the run only when the admit call returns, which
                 // can take the whole 45-minute budget. Arm the cancel now
@@ -8443,6 +8454,23 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             return desktopBotLine('idle', { lang, persona: personaForBot(ownerId, botId), recent: recentChat(ownerId, botId) }, desktopBotStopIdleSentence(lang));
         }
         const hadNext = held.hadNext;
+        if (kind === 'pause') {
+            held.release(false);
+            let reason = '';
+            const why = asked ? 'pause' : 'takeover';
+            for (const run of local) {
+                try {
+                    await PauseDesktopBotRun(botId, run.runId, why, 0);
+                } catch (error) {
+                    reason = failureMessage(error).trim();
+                    break;
+                }
+            }
+            if (userIdRef.current !== ownerId) return '';
+            if (reason) return desktopBotLine('stop_failed', { lang, persona: personaForBot(ownerId, botId), recent: recentChat(ownerId, botId), instruction: reason }, desktopBotStopFailedSentence(reason, lang));
+            if (!asked) return '';
+            return lang.startsWith('zh') ? '先暂停了。交还或说继续后，同一项接着做。' : 'Paused. Hand it back or say continue, and the same task goes on.';
+        }
         held.release(true);
         let reason = '';
         for (const run of local) {
@@ -8613,7 +8641,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
           }
         })();
     };
-    stopForTakeoverRef.current = (botId: string) => answerDesktopControl(botId, '', 'stop', 'quiet', 'takeover');
+    stopForTakeoverRef.current = (botId: string) => answerDesktopControl(botId, '', 'pause', 'quiet', 'takeover');
 
     const deliverCross = async (botId: string, cross: { kind: string; target: string; text: string; order: string }) => {
         const self = botsRef.current.find(item => item.id === botId);
@@ -10942,7 +10970,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         ) : null}
                         {botPending(selected.id) ? (
                             <p className="desktop-bot-chat__processing" data-testid="desktop-bot-processing" role="status">
-                                <button type="button" className="desktop-bot-chat__processing-mark" data-testid="desktop-bot-pause" aria-label={text.stopWork} onClick={() => answerDesktopControl(selected.id, '', 'stop', 'quiet', 'pause-button')} />
+                                <button type="button" className="desktop-bot-chat__processing-mark" data-testid="desktop-bot-pause" aria-label={text.stopWork} onClick={() => answerDesktopControl(selected.id, '', 'pause', 'quiet', 'pause-button')} />
                                 <span className="desktop-bot-chat__processing-label">{understandingByBot[selected.id] && !askingByBot[selected.id] ? desktopBotUnderstandingLabel(lang) : desktopBotWorkingLabel(askingByBot[selected.id] || '', shownDesktopBotActivity(activityByBot[selected.id]))}{liveRunsOf(selected.id) > 1 ? <span className="desktop-bot-chat__processing-count" data-testid="desktop-bot-run-count">{lang.startsWith('zh') ? ` · ${liveRunsOf(selected.id)} 件同时在做` : ` · ${liveRunsOf(selected.id)} jobs at once`}</span> : null}</span>
                                 {statusByBot[selected.id]?.text ? (
                                     <span className="desktop-bot-chat__processing-status" data-testid="desktop-bot-status-line" title={statusByBot[selected.id].text}>{statusByBot[selected.id].text}</span>
@@ -11530,7 +11558,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                 <ScreenWatchIcon />
                                                 {text.viewOnly}
                                             </button>
-                                            {botDriving ? null : <button
+                                            <button
                                                 type="button"
                                                 className="desktop-bot-stage__mode-btn"
                                                 data-testid="desktop-bot-take-control"
@@ -11541,7 +11569,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                             >
                                                 <ScreenControlIcon />
                                                 {text.takeControl}
-                                            </button>}
+                                            </button>
                                         </div>
                                         <button
                                             type="button"
@@ -11617,6 +11645,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 {botDriving ? (
                                     <>
                                         <span className="desktop-bot-chat__ops-note" role="status">{text.botDrivingNote}</span>
+                                        <button
+                                            type="button"
+                                            data-testid="desktop-bot-takeover"
+                                            className="desktop-bot-chat__takeover"
+                                            disabled={otherIsolated}
+                                            title={text.takeoverBusyHint}
+                                            onClick={() => enterTakeover(selected.id)}
+                                        >{text.takeover}</button>
                                         <button
                                             type="button"
                                             data-testid="desktop-bot-panel-stop"
