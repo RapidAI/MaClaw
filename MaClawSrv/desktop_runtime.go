@@ -5195,8 +5195,12 @@ func noteDesktopFileItem(ctx context.Context, name, mime string, raw []byte, ite
 	if !desktopMIMEOK(mime) {
 		return fmt.Errorf("desktop document could not be attached to this reply")
 	}
+	kind := "file"
+	if mime == "image/png" || mime == "image/jpeg" {
+		kind = "image"
+	}
 	file := agent.MessageAttachment{
-		Type:     "file",
+		Type:     kind,
 		FileName: name,
 		MimeType: mime,
 		Data:     encoded,

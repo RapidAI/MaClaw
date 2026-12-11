@@ -55,6 +55,33 @@ export function saidPictureSource(name: string, file: SaidFileBytes | null | und
 }
 
 
+export type SaidImage = { mime: string; data: string };
+
+function saidFileIsImage(file: { name?: string; mime?: string }): boolean {
+    const mime = String(file.mime || '').toLowerCase();
+    if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg') return true;
+    return /\.(png|jpe?g)$/i.test(file.name || '');
+}
+
+// SaidImageInline paints a png or jpeg from a said note. The bytes are
+// fetched the same way a staged screenshot is: not left as a file chip.
+function SaidImageInline({ noteId, name, mime, loadImage }: { noteId: string; name: string; mime?: string; loadImage?: (noteId: string, name: string) => Promise<SaidImage | null> }) {
+    const [src, setSrc] = useState('');
+    useEffect(() => {
+        if (!loadImage) return;
+        let live = true;
+        void loadImage(noteId, name).then(image => {
+            const kind = String(image?.mime || mime || '').toLowerCase();
+            const data = String(image?.data || '').replace(/\s+/g, '');
+            if (!live || (kind !== 'image/png' && kind !== 'image/jpeg') || !data) return;
+            setSrc(`data:${kind};base64,${data}`);
+        }).catch(() => undefined);
+        return () => { live = false; };
+    }, [noteId, name, mime, loadImage]);
+    if (!src) return <span className="bot-said__image-pending">{name}</span>;
+    return <img className="bot-said__image" data-testid={`bot-said-image-${noteId}-${name}`} alt={name} src={src} />;
+}
+
 // SaidFileChip opens one file a server-started turn said with its message
 // (Hub keeps the bytes on the said note). A failure shows on the chip.
 function SaidFileChip({ noteId, name, onOpenFile }: { noteId: string; name: string; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {

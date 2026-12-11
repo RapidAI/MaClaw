@@ -2342,6 +2342,9 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 	}
 	outcome, why := desktopRunOutcome(runID, &msg)
 	if outcome == "" {
+		outcome = desktopRecordsOutcome(desktopPublishRunRecords(runID))
+	}
+	if outcome == "" {
 		desktopSideTake(runID)
 		return nil
 	}
@@ -2380,9 +2383,9 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 	} else {
 		desktopSideTake(runID)
 	}
-	if fix := desktopPostCorrection(runID, msg.Content); fix != "" {
+	if fix := desktopPostCorrection(runID, visible); fix != "" {
 		n = strings.TrimSpace(fix + "\n" + n)
-	} else if posted := desktopPostedNotice(runID, msg.Content); posted != "" {
+	} else if posted := desktopPostedNotice(runID, visible); posted != "" {
 		n = strings.TrimSpace(n + "\n" + posted)
 	}
 	if n != "" {
@@ -2447,6 +2450,9 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 		out["send_to_user"] = sentence
 	}
 	if sentence, ok := desktopFinishSentence(runID); ok && sentence != "" {
+		if reply, ok := desktopReconcilePublishReply(runID, sentence); ok {
+			sentence = reply
+		}
 		out["send_to_user"] = sentence
 	}
 	return out

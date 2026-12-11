@@ -127,6 +127,11 @@ type PublishSpec struct {
 	// EditorURL unless ReuseDraft (the person asked to continue a draft).
 	OwnDrafts  []string
 	ReuseDraft bool
+	// DraftURL is this task's draft on this site (an editor URL or article
+	// id page recorded by an earlier call). Later publishes open it.
+	// NewDraft is the only way to open a fresh editor instead.
+	DraftURL string
+	NewDraft bool
 	// BeforeSubmit, when set, runs right before the submit click; an error
 	// stops the publish with nothing submitted.
 	BeforeSubmit func() error `json:"-"`
@@ -684,6 +689,7 @@ func (p *publishRun) observe() (string, error) {
 			// pictures and title leak into this post. A new post starts in a
 			// fresh editor.
 			fresh = true
+			target = p.spec.EditorURL
 			p.rep.fact("fresh_editor", 1)
 		}
 		if fresh {

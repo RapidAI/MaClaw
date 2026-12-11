@@ -3166,6 +3166,23 @@ async function loadSaidPicture(noteId: string, name: string): Promise<{ mime: st
 
 // openFeedFile downloads a file a bot shared with a Hub message (the same
 // bytes on every client). A failure is thrown to the chip, which shows it.
+async function loadSaidImage(noteId: string, name: string): Promise<{ mime: string; data: string } | null> {
+    const file = await FetchDesktopBotMailFile(noteId, name);
+    const mime = String(file?.mime || '').trim().toLowerCase();
+    const data = String(file?.data || '').replace(/\s+/g, '');
+    if (data && (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg')) {
+        return { mime: mime === 'image/jpg' ? 'image/jpeg' : mime, data };
+    }
+    if (file?.local_path) {
+        const shot = await ReadDesktopBotShot(file.local_path);
+        const record = shot as { mime?: unknown; MIME?: unknown; data?: unknown; Data?: unknown } | undefined;
+        const kind = String(record?.mime || record?.MIME || mime || '').trim().toLowerCase();
+        const bytes = String(record?.data || record?.Data || '').replace(/\s+/g, '');
+        if ((kind === 'image/png' || kind === 'image/jpeg') && bytes) return { mime: kind, data: bytes };
+    }
+    return null;
+}
+
 async function openFeedFile(noteId: string, name: string): Promise<void> {
     const file = await FetchDesktopBotMailFile(noteId, name) as { name?: string; mime?: string; data?: string; local_path?: string; LocalPath?: string } | undefined;
     const path = String(file?.local_path || file?.LocalPath || '');
@@ -3176,6 +3193,19 @@ async function openFeedFile(noteId: string, name: string): Promise<void> {
     }
     if (!file || !file.data) throw new Error('Hub 上没有这个文件');
     saveDesktopFile({ name: file.name || name, mime: file.mime || 'application/octet-stream', data: file.data } as DesktopBotFile);
+}
+
+function inlineImageMIME(file: { mime?: string; name?: string }): 'image/png' | 'image/jpeg' {
+    const mime = String(file.mime || '').toLowerCase();
+    if (mime === 'image/jpeg' || mime === 'image/jpg' || /\.jpe?g$/i.test(file.name || '')) return 'image/jpeg';
+    return 'image/png';
+}
+
+function fileIsInlineImage(file: { mime?: string; name?: string; data?: string }): boolean {
+    const mime = String(file.mime || '').toLowerCase();
+    const name = file.name || '';
+    const image = mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg' || /\.(png|jpe?g)$/i.test(name);
+    return image && !!file.data;
 }
 
 function saveDesktopFile(file: DesktopBotFile) {
