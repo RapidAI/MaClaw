@@ -66,9 +66,20 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 	if value == "" {
 		return fmt.Errorf("feedback signal %s needs a value", signal)
 	}
+	evidence := Evidence{
+		Observation: fmt.Sprintf("feedback %s: %s", signal, value),
+		Timestamp:   time.Now(),
+		Source:      "feedback",
+	}
 	if signal == FeedbackDirectCorrection {
 		// 用户直接纠正 —— user_confirmed，永不被自动推断覆盖。
-		return m.CorrectDimension(canonical, value)
+		//
+		// 走 ApplyCorrection 而不是 CorrectDimension：雷区是**多值**维度，一条
+		// 一条加（§2.4 规矩二的例外）。CorrectDimension 对多值维度是整体替换
+		// —— 用户说过「别用 PDF」，这里再补一条「别再搞竞品分析」，前一条当场
+		// 没了。工具那条路（manage_user_model correct）已经绕开了这个坑，
+		// 两扇「直接纠正」的门必须是同一套语义。
+		return m.ApplyCorrection(canonical, value, evidence)
 	}
 
 	m.mu.Lock()
@@ -77,11 +88,6 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 	dim := m.getDimension(canonical)
 	if dim == nil {
 		return fmt.Errorf("unknown dimension: %s", canonical)
-	}
-	evidence := Evidence{
-		Observation: fmt.Sprintf("feedback %s: %s", signal, value),
-		Timestamp:   time.Now(),
-		Source:      "feedback",
 	}
 	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 	if dim.UserConfirmed {

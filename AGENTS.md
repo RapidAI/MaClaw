@@ -2280,6 +2280,25 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `guiapp/profile_sync_confirmed_roundtrip_test.go`（§6「跨端」四条验收的端到
   端：机器 A 写 → 机器 B 读得到且进提示词；两台改不同维度 → 合并后都在；两台
   改同一维度 → 用户确认的那条胜出）。
+- **用工具改画像要上云**（§4.4 / §6）：`manage_user_model` 的 correct / reset
+  以前只落盘、**不排推送** —— 用户最硬的一句纠正（user_confirmed）只停在本机：
+  另一台机器还留着旧值，用户等于没改（聊天里说同一句话走采集端，会排推送；
+  回流那条路也排，只有工具这条不排）。现在两条路都 `ScheduleProfileSync`
+  （`guiapp/im_tools_user_model.go` `scheduleProfileSyncForModel`），跟聊天里
+  说同一句话走的是同一条上云路（去抖、软失败、只在画像真变了的时候推）。
+- **重置也要上云**：用户把一条偏好删掉了，那条偏好不该继续活在另一台机器上。
+- **两扇「直接纠正」的门同一套语义**（§2.4 规矩二的例外）：工具那条路走
+  `ApplyCorrection`（雷区是多值维度，一条一条加 —— 轮八修过的坑），回流信号
+  `direct_correction` 却走 `CorrectDimension` —— 那对多值维度是**整体替换**：
+  用户说过「别用 PDF」，再补一条「别再搞竞品分析」，前一条当场没了。现在
+  `corelib/user/feedback.go` `RecordFeedback` 的直接纠正分支也走
+  `ApplyCorrection`（evidence 提前构造，两条路共用一份）。
+- 测试（这一轮的钉子）：`guiapp/profile_tool_sync_test.go`（用工具纠正排上
+  推送；重置排上推送；直接纠正只加不抹）。
+- **写完文档扫一遍重复坏字**：`scripts/check-encoding.mjs --strict-mojibake`
+  查的是替换字符（U+FFFD），而「一个汉字被写成三个同样的字」（`调用点` →
+  `调上上上点`）它查不出来 —— 那是生成时的重复字，不是编码坏字节。方案文档
+  这种长文，写完扫一遍「三连及以上相同汉字」，别让坏字随提交出厂。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
