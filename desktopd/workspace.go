@@ -3,6 +3,7 @@ package desktopd
 import (
 	"context"
 	"log"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,23 @@ const (
 	workspaceHold      = `trap 'exit 0' TERM INT; sleep infinity & wait`
 	workspaceStopGrace = "5"
 )
+
+// workspaceShmChanged reports whether the running workspace's shared
+// memory differs from the size it should have. docker's own value is the
+// truth: a label can promise a size the container never got. A value that
+// cannot be read is not a reason to recreate — only a known difference is,
+// so an old container is left alone instead of being rebuilt on every call.
+func workspaceShmChanged(actual, want string) bool {
+	have, err := strconv.ParseInt(strings.TrimSpace(actual), 10, 64)
+	if err != nil || have <= 0 {
+		return false
+	}
+	size, err := desktop.ShmBytes(want)
+	if err != nil {
+		return false
+	}
+	return have != size
+}
 
 func workspaceName(tenantID, userID string) string {
 	key, err := desktop.UserKey(tenantID, userID)
@@ -108,22 +126,27 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 	if err != nil {
 		return "", err
 	}
-	// The format still contains maclaw.work.image. Proxy and network names
-	// are extra fields; a three-field fake keeps the old image and mount checks.
-	format := `{{.State.Running}}|{{index .Config.Labels "` + workspaceImageLbl + `"}}|{{range .Mounts}}{{.Name}}={{.Destination}} {{end}}|{{index .Config.Labels "` + desktopProxyLabel + `"}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`
+	// The format still contains maclaw.work.image. Proxy, shared memory and
+	// network names are extra fields; a three-field fake keeps the old image
+	// and mount checks. The shared memory is docker's own HostConfig value,
+	// not a label: an older desktopd wrote maclaw.shm without ever passing
+	// --shm-size, so the label can promise a size the container never got.
+	format := `{{.State.Running}}|{{index .Config.Labels "` + workspaceImageLbl + `"}}|{{range .Mounts}}{{.Name}}={{.Destination}} {{end}}|{{index .Config.Labels "` + desktopProxyLabel + `"}}|{{.HostConfig.ShmSize}}|{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}`
 	out, inspectErr := s.docker(ctx, "inspect", "--format", format, name)
 	exists := inspectErr == nil
 	if inspectErr != nil && !missingObject(inspectErr) {
 		return "", inspectErr
 	}
 	if exists {
-		parts := strings.SplitN(strings.TrimSpace(out), "|", 5)
+		parts := strings.SplitN(strings.TrimSpace(out), "|", 6)
 		needRecreate := false
 		reason := ""
 		if len(parts) >= 2 && parts[1] != image {
 			needRecreate, reason = true, "image "+image
 		} else if len(parts) < 3 || !packageMountsReady(parts[2], spec) {
 			needRecreate, reason = true, "package volumes"
+		} else if len(parts) > 4 && workspaceShmChanged(parts[4], spec.ShmSize) {
+			needRecreate, reason = true, "shm size changed"
 		}
 		if !needRecreate {
 			proxy := ""
@@ -131,8 +154,8 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 			if len(parts) > 3 {
 				proxy = labelValue(parts[3])
 			}
-			if len(parts) > 4 {
-				networks = splitNetworkNames(parts[4])
+			if len(parts) > 5 {
+				networks = splitNetworkNames(parts[5])
 			}
 			// Flag off: an empty proxy label is not stale, and "bridge"
 			// alone is not a reason. Flag on: empty label and any other

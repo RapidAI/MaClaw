@@ -2509,7 +2509,10 @@ func workspaceSweep(t *testing.T, isolation bool, nets string, modes *ProxyModeS
 			case args[0] == "ps":
 				return work + "\ttenant\talice\t" + image, nil
 			case args[0] == "inspect" && strings.Contains(line, "maclaw.work.image"):
-				return "true|" + image + "|" + mountText.String() + "||" + nets, nil
+				// running|image|mounts|proxy|shm|networks. The shared
+				// memory is left empty: this fake is about the network,
+				// and an unknown size is not a reason to rebuild.
+				return "true|" + image + "|" + mountText.String() + "|||" + nets, nil
 			case args[0] == "inspect" && strings.Contains(line, "{{.Image}}"):
 				return image + "|" + image, nil
 			case args[0] == "inspect" && strings.Contains(line, "range $k"):

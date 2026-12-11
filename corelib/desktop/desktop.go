@@ -748,6 +748,36 @@ func NormalizeMemory(raw string) (string, error) {
 	return raw, nil
 }
 
+// ShmBytes turns a shared memory size into bytes, the way docker counts
+// it. The spelling is the one NormalizeMemory accepts: a number with a
+// k/m/g unit and an optional "i" and "b" suffix ("2g", "2Gi", "512mb").
+// docker reports the size of a running container as bytes, so comparing the
+// two needs the same unit on both sides.
+func ShmBytes(raw string) (int64, error) {
+	size := strings.ToLower(strings.TrimSpace(raw))
+	size = strings.TrimSuffix(size, "b")
+	size = strings.TrimSuffix(size, "i")
+	if len(size) < 2 {
+		return 0, fmt.Errorf("%w: shm size is invalid", ErrInvalid)
+	}
+	var mult int64
+	switch size[len(size)-1] {
+	case 'g':
+		mult = 1 << 30
+	case 'm':
+		mult = 1 << 20
+	case 'k':
+		mult = 1 << 10
+	default:
+		return 0, fmt.Errorf("%w: shm size is invalid", ErrInvalid)
+	}
+	value, err := strconv.ParseInt(size[:len(size)-1], 10, 64)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("%w: shm size is invalid", ErrInvalid)
+	}
+	return value * mult, nil
+}
+
 func NormalizeCPUs(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	value, err := strconv.ParseFloat(raw, 64)

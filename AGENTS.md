@@ -8713,6 +8713,17 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 - **钉子**（shm）：`desktopd/workspace_test.go` 的
   `TestWorkspaceGetsTheDesktopShmSize`（工作容器带上了 `--shm-size`）与
   `TestWorkspaceWithoutAShmSizeSkipsTheFlag`（空值不传这个参数）。
+- **工作容器也按 shm 自愈**（2026-12-12 补）：工作容器的重建判定以前只看
+  镜像、包卷、代理和网络，**不看 shm**，所以规格改了也不会重建。判据用
+  docker 自己的 `{{.HostConfig.ShmSize}}`（字节），**不要用 label**——旧包
+  写过 `maclaw.shm` label 却没传 `--shm-size`，label 写着 2g、容器实际
+  64 MiB，拿 label 判会永远认为「没问题」。读不到值就不重建（只有**已知
+  不同**才重建），免得每次调用都重建一遍工作容器、bot 的在途任务全丢。
+- **钉子**（工作容器自愈）：`desktopd/workspace_test.go` 的
+  `TestWorkspaceIsRebuiltWhenTheShmSizeDiffers`（64 MiB vs 2g → 重建）与
+  `TestWorkspaceKeepsAMatchingShmSize`（已是 2g → 不重建）；
+  `corelib/desktop` 的 `TestShmBytesCountsLikeDocker`（尺寸换算要和
+  docker 一个单位）。
 - **label 不是真相**：label 是创建时写的，之后可能被一次 update 改小
   （工作容器 label 写着 6g/4/2g，实际被压成 3 GiB/1.5 CPU/64 MiB）。
   判内存永远看 cgroup limit + `docker inspect .HostConfig.Memory`。

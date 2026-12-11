@@ -199,6 +199,33 @@ func TestNormalizeResourcesUsesContainerDefaults(t *testing.T) {
 	}
 }
 
+// ShmBytes has to agree with docker: docker reports the size of a running
+// container in bytes, so the wanted size has to be turned into the same unit.
+func TestShmBytesCountsLikeDocker(t *testing.T) {
+	cases := map[string]int64{
+		"2g":   2 << 30,
+		"2G":   2 << 30,
+		"2Gi":  2 << 30,
+		"2GiB": 2 << 30,
+		"2gb":  2 << 30,
+		"1g":   1 << 30,
+		"512m": 512 << 20,
+		"64m":  64 << 20,
+		"1k":   1 << 10,
+	}
+	for size, want := range cases {
+		got, err := ShmBytes(size)
+		if err != nil || got != want {
+			t.Fatalf("%q -> %d want %d err=%v", size, got, want, err)
+		}
+	}
+	for _, bad := range []string{"", "2", "g", "0g", "-1g", "2t", "2 g"} {
+		if _, err := ShmBytes(bad); err == nil {
+			t.Fatalf("%q was accepted", bad)
+		}
+	}
+}
+
 func TestParseEnsureReadsSupervisorLine(t *testing.T) {
 	got, err := ParseEnsure("starting\n{\"display\":\":20\",\"cdp_port\":19020}\n")
 	if err != nil || got.Display != ":20" || got.CDPPort != 19020 {

@@ -18,8 +18,11 @@ type fakeHost struct {
 	desktop   string // "", "stopped", "running"
 	work      string
 	workImage string
-	calls     []string
-	execs     []string
+	// workShm is the shared memory the running workspace really has, in
+	// bytes, the way docker reports it. Empty means "not reported".
+	workShm string
+	calls   []string
+	execs   []string
 }
 
 func (h *fakeHost) packageMountText() string {
@@ -60,7 +63,7 @@ func (h *fakeHost) run(_ context.Context, a ...string) (string, error) {
 		}
 		if strings.Contains(line, "maclaw.work.image") {
 			running := map[bool]string{true: "true", false: "false"}[h.work == "running"]
-			return running + "|" + h.workImage + "|" + h.packageMountText(), nil
+			return running + "|" + h.workImage + "|" + h.packageMountText() + "||" + h.workShm + "|", nil
 		}
 		return map[bool]string{true: "true", false: "false"}[h.work == "running"], nil
 	case a[0] == "run" && strings.Contains(line, "--name "+work):
@@ -434,6 +437,40 @@ func TestWorkspaceGetsTheDesktopShmSize(t *testing.T) {
 	run := workspaceRun(t, h)
 	if !strings.Contains(run, "--shm-size 1g") {
 		t.Fatalf("workspace run without the shm size: %s", run)
+	}
+}
+
+// A workspace whose shared memory is not what it should be is rebuilt.
+// An older desktopd wrote the maclaw.shm label but never passed
+// --shm-size, so the container ran with docker's 64 MiB default while the
+// label promised more. Only docker's own value counts.
+func TestWorkspaceIsRebuiltWhenTheShmSizeDiffers(t *testing.T) {
+	h := &fakeHost{desktop: "stopped", work: "running", workImage: "sha256:state1", workShm: "67108864"}
+	svc := h.service(t)
+	spec := Spec{TenantID: "tenant", UserID: "alice", Image: DefaultImage, Memory: "3g", CPUs: "1.5", ShmSize: "2g"}
+	if _, err := svc.ensureWorkspace(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	run := workspaceRun(t, h)
+	if !strings.Contains(run, "--shm-size 2g") {
+		t.Fatalf("workspace run without the shm size: %s", run)
+	}
+}
+
+// The other half of the rule: a workspace that already has the wanted
+// shared memory is left alone. Rebuilding it on every call would cost the
+// bot its working state.
+func TestWorkspaceKeepsAMatchingShmSize(t *testing.T) {
+	h := &fakeHost{desktop: "stopped", work: "running", workImage: "sha256:state1", workShm: "2147483648"}
+	svc := h.service(t)
+	spec := Spec{TenantID: "tenant", UserID: "alice", Image: DefaultImage, Memory: "3g", CPUs: "1.5", ShmSize: "2g"}
+	if _, err := svc.ensureWorkspace(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range h.calls {
+		if strings.Contains(c, "run -d --name "+workspaceName("tenant", "alice")) {
+			t.Fatalf("a workspace with the right shm size was rebuilt: %s", c)
+		}
 	}
 }
 
