@@ -901,7 +901,7 @@ export function desktopBotAccountId(config: { remote_user_id?: unknown; remote_e
 export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved' | 'askUser' | 'askResolved' | 'workOrder' | 'confirm'>): DesktopTaskStep {
     if (messageHoldsTheComputer(reply)) return 'assist';
     const ask = reply.askUser;
-    if (ask && !reply.askResolved && (ask.question || ask.secretName || (ask.options && ask.options.length > 0))) return 'ask';
+    if (ask && !reply.askResolved && !reply.askWithdrawn && (ask.question || ask.secretName || (ask.options && ask.options.length > 0))) return 'ask';
     const content = reply.content || '';
     if ((reply.localPaths && reply.localPaths.length > 0) || (reply.files && reply.files.length > 0)) return 'done';
     const remaining = REMAINING_WORK.test(content);
@@ -983,6 +983,9 @@ export interface DesktopBotMessage {
     askUser?: DesktopBotAsk;
     interaction?: import('./chatInteractionCard').ChatInteraction;
     askResolved?: boolean;
+    // The question was superseded: a newer message arrived, or the run ended.
+    // The card stays so the person can see what was asked, and it does not accept a click.
+    askWithdrawn?: boolean;
     requestId?: string;
     // Set just before the order goes to SendDesktopBotTask. A pending bubble
     // without it never left this app: after a restart nothing will answer it.
@@ -1076,6 +1079,9 @@ export interface DesktopBotMessage {
     // When this conversation was last attached to the bubble, for the
     // short sticky window on the page.
     conversationAt?: number;
+    // Server creation time in milliseconds. Late deliveries sort by this,
+    // and a reply sits with the user turn it answers.
+    serverAt?: number;
     // On the person's line: the earlier task thread the page routed it to
     // by content (ClassifyDesktopFollowUp), its title for the visible
     // line, and whether the person undid that choice.
@@ -1802,6 +1808,7 @@ export function settlePendingBotReply(userId: string, botId: string, patch: { co
         localPaths,
         files: patch.failed || localPaths ? undefined : desktopBotFiles(patch.files),
         runId: (patch.runId || '').trim() || previous.runId,
+        serverAt: patch.serverAt || previous.serverAt,
         ...withConversation(previous, patch),
     };
     saveBotMessages(userId, botId, foldPlanConfirmation(next, index));
@@ -2067,6 +2074,7 @@ export function appendDesktopBotReport(userId: string, botId: string, patch: { c
         chat: patch.chat === true ? true : undefined,
         feed: patch.feed,
         runId: runId || undefined,
+        serverAt: patch.serverAt,
         ...withConversation({} as DesktopBotMessage, patch),
     };
     saveBotMessages(userId, botId, [...current, message]);

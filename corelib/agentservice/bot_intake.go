@@ -2696,56 +2696,8 @@ func validIntakeSchedule(s *BotIntakeSchedule) (*BotIntakeSchedule, bool) {
 	return out, true
 }
 
-// FoldEarlierIntoInstruction puts recent conversation turns in front of a
-// new run's order when that order does not already carry them. A short
-// follow-up such as "京东下单啊" then still has the earlier request
-// (what to buy, how many, which address) in the session the run sees.
-func FoldEarlierIntoInstruction(instruction string, earlier []string) string {
-	instruction = strings.TrimSpace(instruction)
-	if instruction == "" || len(earlier) == 0 {
-		return instruction
-	}
-	var missing []string
-	for _, line := range earlier {
-		line = strings.TrimSpace(line)
-		if line == "" || line == instruction || strings.Contains(instruction, line) {
-			continue
-		}
-		missing = append(missing, line)
-		if len(missing) == 8 {
-			break
-		}
-	}
-	if len(missing) == 0 {
-		return instruction
-	}
-	var b strings.Builder
-	b.WriteString("此前对话：\n")
-	for _, line := range missing {
-		b.WriteString("- ")
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
-	b.WriteString("这次：")
-	b.WriteString(instruction)
-	return b.String()
-}
-
 func foldEarlierIntoInstruction(instruction string, earlier []string) string {
 	return FoldEarlierIntoInstruction(instruction, earlier)
-}
-
-func intakeSaysNoWork(ack string) bool {
-	a := strings.ToLower(strings.TrimSpace(ack))
-	if a == "" {
-		return false
-	}
-	for _, m := range []string{"没有可以继续", "没有在做", "没在做", "无任务", "nothing to continue", "no work", "nothing running", "不用继续"} {
-		if strings.Contains(a, m) {
-			return true
-		}
-	}
-	return false
 }
 
 func nothingToContinue(ack string) BotIntake {

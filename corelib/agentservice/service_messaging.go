@@ -482,6 +482,9 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	if !admissionEventCommitted {
 		s.emitRunEvent(run, admissionEvent.Type, admissionEvent.Payload)
 	}
+	// A newer message or a newer run retires every other ask on this
+	// conversation. The run that is executing now is the one that stays.
+	s.supersedeWaitingAsks(p, instanceID, sess.ID, run.ID)
 	if in.onRunCreated != nil {
 		in.onRunCreated(run)
 		if in.asyncAdmission && releaseIdempotency != nil {
@@ -828,6 +831,102 @@ func (s *Service) PostMessage(ctx context.Context, p Principal, instanceID, sess
 	_ = s.store.SaveSession(sess)
 	_ = s.recordAudit(auditRecord{TenantID: p.TenantID, UserID: p.UserID, Action: "run." + string(run.Status), ResourceType: "run", ResourceID: run.ID, ActorType: "system", ActorTenantID: p.TenantID, ActorUserID: p.UserID, Metadata: mergeCorrelationMetadata(ctx, map[string]string{"instance_id": instanceID, "session_id": sessionID, "assistant_message_id": assistant.ID})})
 	return &run, &assistant, nil
+}
+
+// resumeAwaitingRun reopens the run named by bot_ask_run when that run is
+// still waiting on the person. The answer is a new user message on the same
+// run, not a new execute.
+var askResumeMu sync.Map
+
+func (s *Service) resumeAwaitingRun(p Principal, instanceID, sessionID string, meta map[string]string, userMessageID string) (Run, bool) {
+	if s == nil || s.store == nil || meta == nil {
+		return Run{}, false
+	}
+	id := strings.TrimSpace(meta["bot_ask_run"])
+	if id == "" {
+		return Run{}, false
+	}
+	gate, _ := askResumeMu.LoadOrStore(id, &sync.Mutex{})
+	gate.(*sync.Mutex).Lock()
+	defer gate.(*sync.Mutex).Unlock()
+	existing, err := s.store.GetRun(p.TenantID, p.UserID, instanceID, id)
+	if err != nil || existing.SessionID != sessionID {
+		return Run{}, false
+	}
+	waiting := existing.WaitingForUser
+	if existing.Metadata != nil && existing.Metadata[TaskOutcomeKey] == TaskOutcomeAwaitingUser {
+		waiting = true
+	}
+	if !waiting {
+		return Run{}, false
+	}
+	existing.Status = RunStatusRunning
+	existing.WaitingForUser = false
+	existing.CompletedAt = nil
+	existing.DurationMs = 0
+	existing.Error = ""
+	existing.ResponseSource = ""
+	existing.UserMessageID = userMessageID
+	existing.AssistantMessageID = ""
+	if existing.Metadata == nil {
+		existing.Metadata = map[string]string{}
+	}
+	delete(existing.Metadata, TaskOutcomeKey)
+	existing.Metadata["resumed_from_ask"] = "1"
+	// Persist the claim before returning. A second answer then sees the run
+	// is no longer waiting and does not start another execute.
+	if err := s.store.SaveRun(existing); err != nil {
+		return Run{}, false
+	}
+	return existing, true
+}
+
+// clearWaitingRun drops waiting_for_user when the run that asked has ended.
+func (s *Service) clearWaitingRun(p Principal, instanceID, runID, because string) {
+	runID = strings.TrimSpace(runID)
+	if s == nil || s.store == nil || runID == "" {
+		return
+	}
+	run, err := s.store.GetRun(p.TenantID, p.UserID, instanceID, runID)
+	if err != nil || !run.WaitingForUser {
+		return
+	}
+	run.WaitingForUser = false
+	if run.Metadata == nil {
+		run.Metadata = map[string]string{}
+	}
+	if run.Metadata[TaskOutcomeKey] == TaskOutcomeAwaitingUser {
+		delete(run.Metadata, TaskOutcomeKey)
+	}
+	run.Metadata["ask_superseded"] = strings.TrimSpace(because)
+	_ = s.store.SaveRun(run)
+}
+
+// supersedeWaitingAsks clears waiting_for_user on every other run in this
+// conversation. A newer message or a newer run means those questions are
+// over. The run kept is the one this post is executing.
+func (s *Service) supersedeWaitingAsks(p Principal, instanceID, sessionID, keepRunID string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	runs, err := s.store.ListRuns(p.TenantID, p.UserID, instanceID)
+	if err != nil {
+		return
+	}
+	for _, item := range runs {
+		if item.ID == keepRunID || item.SessionID != sessionID || !item.WaitingForUser {
+			continue
+		}
+		item.WaitingForUser = false
+		if item.Metadata == nil {
+			item.Metadata = map[string]string{}
+		}
+		if item.Metadata[TaskOutcomeKey] == TaskOutcomeAwaitingUser {
+			delete(item.Metadata, TaskOutcomeKey)
+		}
+		item.Metadata["ask_superseded"] = "1"
+		_ = s.store.SaveRun(item)
+	}
 }
 
 // enforceRuntimeRateLimit is intentionally placed after idempotency replay
