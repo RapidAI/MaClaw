@@ -2253,6 +2253,20 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - 测试（这一轮的钉子）：`guiapp/profile_sync_retry_test.go`（推送失败不立刻
   再推；自动重试有上限）、`guiapp/profile_sync_privacy_test.go`（上云文档里的
   owner_id 不带本机路径）。
+- **抽取失败不许把用户说过的话弄丢**（§18.3）：批量抽取是画像的主采集路径
+  （§2.5：主力交给 LLM 抽取）。以前那一批在调用模型**之前**就从队列里清掉
+  了 —— 模型没配、额度用尽、网络不通、模型超时，任何一种失败都让那些偏好
+  凭空消失，除非用户再说一遍。现在失败就把这一批放回队列
+  （`corelib/user/evidence.go` `restoreBatchQueue`），下一次 flush 再试
+  （§18.3：只降级质量，不降级可用性）。
+- **会话结束不清批量队列**：那些是用户说过的话（偏好），不是会话状态 ——
+  `/new`、`/reset`、`/exit` 之后它们还在队列里等着下一次抽取。
+  （`corelib/user/evidence.go` `ResetSession` 只清会话上限计数。）
+- **批量队列有上限**（`maxBatchQueue`）：抽取一直失败时队列不会无限涨 ——
+  满了丢最老的那些，新的信号更要紧。
+- 测试（这一轮的钉子）：`corelib/user/evidence_batch_test.go`（抽取失败后
+  那批还在、下一次抽取真的落进画像；队列有上限；会话结束队列还在）。
+  `corelib/user/evidence_test.go` 里两条钉住旧行为的用例一并改了口径。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
