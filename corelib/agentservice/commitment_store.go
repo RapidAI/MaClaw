@@ -832,6 +832,7 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 		return ErrStaleCommitmentEpoch
 	}
 	status, wait, health, closeReason := commitmentProjectionForRunOutcome(outcome, taskOutcome)
+	nextAction := commitmentNextActionForProjection(status, wait)
 	preserveUserPause := false
 	if strings.TrimSpace(outcome) == string(RunStatusInterrupted) || wait == CommitmentWaitExternalJob {
 		var currentStatus, currentWait string
@@ -866,6 +867,7 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 		if missedRequirementCount > 0 {
 			status, wait, health, closeReason = CommitmentStatusOpen, CommitmentWaitNone, CommitmentHealthHealthy, ""
 		}
+		nextAction = commitmentNextActionForProjection(status, wait)
 	}
 	completedAt, closedAt := int64(0), int64(0)
 	if status == CommitmentStatusCompleted {
@@ -894,9 +896,9 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 			verification.UnverifiedReason = ""
 		}
 		verificationJSON := commitmentVerificationJSON("run_receipt", verification, now.Unix())
-		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,verification_json=?,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, verificationJSON, strings.TrimSpace(verification.UnverifiedReason), completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,verification_json=?,unverified_reason=?,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, verificationJSON, strings.TrimSpace(verification.UnverifiedReason), completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	} else {
-		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
+		res, err = tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=CASE WHEN ?=1 THEN blocker ELSE ? END,active_run_id=CASE WHEN ?=1 THEN active_run_id ELSE '' END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=?`, status, wait, health, closeReason, nextAction, preservePausedInt, strings.TrimSpace(detail), preservePausedInt, completedAt, completedAt, closedAt, closedAt, now.Unix(), l.CommitmentID, epoch)
 	}
 	if err != nil {
 		return err
@@ -958,6 +960,41 @@ func commitmentProjectionForRunOutcome(outcome, taskOutcome string) (status, wai
 	default:
 		return CommitmentStatusWaiting, CommitmentWaitManualReview, CommitmentHealthDegraded, ""
 	}
+}
+
+// commitmentNextActionForProjection names what the duty is waiting for.
+//
+// The creation-time placeholder ("awaiting execution") must not survive into
+// a row that is parked on a person: the task list then showed 等待回复 next to
+// "awaiting execution", two lines that contradict each other. A wait reason
+// names exactly one thing it waits for, and the line says that.
+func commitmentNextActionForProjection(status, wait string) string {
+	switch strings.TrimSpace(status) {
+	case CommitmentStatusCompleted, CommitmentStatusClosed:
+		return ""
+	case CommitmentStatusInProgress:
+		return "running"
+	case CommitmentStatusVerifying:
+		return "verifying the result"
+	case CommitmentStatusWaiting:
+		switch strings.TrimSpace(wait) {
+		case CommitmentWaitUserInput:
+			return "waiting for your answer"
+		case CommitmentWaitManualReview:
+			return "waiting for manual review"
+		case CommitmentWaitUserPause:
+			return "paused by you"
+		case CommitmentWaitExternalJob:
+			return "waiting for the external job"
+		case CommitmentWaitTimer:
+			return "waiting for the next scheduled timer"
+		case CommitmentWaitResource:
+			return "waiting for execution resource"
+		case CommitmentWaitWorkerOffline:
+			return "waiting for the worker to come back"
+		}
+	}
+	return "awaiting execution"
 }
 
 // CommitmentForRun follows the durable lease history backwards from a run to
@@ -1280,12 +1317,14 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcome(ctx context.Context, commitment
 func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Context, commitmentID string, epoch int, outcome, taskOutcome, detail string, verification CommitmentVerificationInput) error {
 	now := time.Now().UTC()
 	status, wait, health, closeReason := commitmentProjectionForRunOutcome(outcome, taskOutcome)
+	nextAction := commitmentNextActionForProjection(status, wait)
 	verifiedCompletion := strings.TrimSpace(taskOutcome) == TaskOutcomeDone &&
 		verificationEvidenceAccepted(verification.EvidenceClass) && strings.TrimSpace(verification.Evidence) != "" &&
 		strings.TrimSpace(verification.AcceptanceScope) != "criterion_uncovered"
 	if verifiedCompletion {
 		status, wait, health, closeReason = CommitmentStatusCompleted, CommitmentWaitNone, CommitmentHealthHealthy, ""
 	}
+	nextAction = commitmentNextActionForProjection(status, wait)
 	completedAt, closedAt := int64(0), int64(0)
 	if status == CommitmentStatusCompleted {
 		completedAt = now.Unix()
@@ -1309,7 +1348,7 @@ func (s *SQLiteStore) ProjectRecoveredRunOutcomeWithVerification(ctx context.Con
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=? AND status NOT IN ('completed','closed')`, status, wait, health, closeReason, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
+	res, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,execution_health=?,close_reason=?,next_action=?,blocker=?,active_run_id='',verification_json=CASE WHEN ?=1 THEN ? ELSE verification_json END,unverified_reason=CASE WHEN ?=1 THEN ? ELSE unverified_reason END,completed_at=CASE WHEN ?=0 THEN completed_at ELSE ? END,closed_at=CASE WHEN ?=0 THEN closed_at ELSE ? END,updated_at=? WHERE id=? AND execution_epoch=? AND status NOT IN ('completed','closed')`, status, wait, health, closeReason, nextAction, strings.TrimSpace(detail), writeVerificationInt, verificationJSON, writeVerificationInt, unverifiedReason, completedAt, completedAt, closedAt, closedAt, now.Unix(), commitmentID, epoch)
 	if err != nil {
 		return err
 	}
