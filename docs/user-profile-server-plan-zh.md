@@ -2937,7 +2937,8 @@ flush 路没查开关（off 模式下照样打模型、照样写画像、照样�
 
 | 动作 | 期望 |
 | --- | --- |
-| 聊天说一句话 | 画像**一个字都不写**：`dimensions` 不变、`user_model.db` 的 mtime 不变 |
+| 聊天说一句话 | 画像**一个字都不写**：`dimensions` 不变、`user_model.db` 的 mtime 不变；**数据目录里也不该凭空多出画像库**（`user_model.db` 与 `-wal` / `-shm` 都不该有 —— 组一次系统提示词不该建库，§19.63） |
+| 启动一次程序（开机建 M8 卡） | 不建画像库 —— 候选池那条路以前是「先读画像、再判开关」，off 模式下照样建库（§19.63） |
 | 说 `/new` 或 `/exit`（会话结束） | 不建新库、不抽队列、不打模型（`model_calls_today` 不涨） |
 | 打开系统诊断（设置 → 系统诊断） | 诊断**只读**：不建库、不改库（`user_model.db` 的 mtime 不变），但仍然报得出「画像存在=是/否」「dimensions=N」 |
 | 切回 `shadow` | 之前排队的话还在（磁盘上那份队列没被删），照旧能被抽出来 |
@@ -2981,11 +2982,11 @@ flush 路没查开关（off 模式下照样打模型、照样写画像、照样�
 
 | 回归 | 状态 | 说明 |
 | --- | --- | --- |
-| guiapp 全包（约 14k 用例） | **✓ 全绿**（914.7s，轮四十四的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
+| guiapp 全包（约 14k 用例） | **✓ 全绿**（1221.491s，轮四十九，origin/main 基线 + 本轮补丁） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，180.7s，轮四十五独占跑的） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败）。**别和别的重活并发跑** —— 轮四十五与 MaClawSrv 并发时有一条 `waitFor` 超时的**假失败**，单独复跑那条是绿的（§19.58） |
 | MaClawSrv 全包 | **✓ 全绿**（453.7s，轮四十五） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | **进程也起过了**（见 §19.55、§19.56、§19.57） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**连真 Hub 进程本身也起过了**（§19.57）：真配置 → 真 `app.Bootstrap` → **真路由表** → 真 socket → 真身份服务铸造 token → 真落盘布局。**还没跑**的是**部署**（容器 / 进程守护 / 反向代理）与真正的第二台机器 —— 那两件要两台机器 |
-| **off 档（回滚开关）** | **一次没跑** | §19.43 前六步全程在 shadow 下跑 —— **off 档没进清单**，于是「off 模式下画像一个字都不写」这条一直没人验（轮四十七因此发现批量抽取的 flush 路没查开关，见 §19.60；诊断面建库，见 §19.61）。§19.43 现在补了**步骤 7 · 回滚档**：off 模式下聊天不写画像、`/new` 与 `/exit` 不建库不抽队列不烧额度、**打开系统诊断也不建库不改库**、切回 shadow 之前排队的话还在。**这条要在真机上跑一遍**（本地用例已钉住：`guiapp/profile_kill_switch_flush_test.go`、`guiapp/profile_doctor_readonly_test.go`） |
+| **off 档（回滚开关）** | **一次没跑** | §19.43 前六步全程在 shadow 下跑 —— **off 档没进清单**，于是「off 模式下画像一个字都不写」这条一直没人验（轮四十七因此发现批量抽取的 flush 路没查开关，见 §19.60；诊断面建库，见 §19.61）。§19.43 现在补了**步骤 7 · 回滚档**：off 模式下聊天不写画像、`/new` 与 `/exit` 不建库不抽队列不烧额度、**打开系统诊断也不建库不改库**、切回 shadow 之前排队的话还在。**轮四十九又查出两处建库**（提示词路与推荐路都是「先取画像、再判开关」，见 §19.63）。**这条要在真机上跑一遍**（本地用例已钉住：`guiapp/profile_kill_switch_flush_test.go`、`guiapp/profile_doctor_readonly_test.go`、`guiapp/profile_kill_switch_store_test.go`） |
 | 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 的**数据面**（推/拉、合并、删除）已经在**真 Hub 进程**上验过（§19.55、§19.56、§19.57），剩下的只是**两台物理机器**；步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
@@ -3917,6 +3918,62 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 `domain_expertise` + `technical_level` 组成、「工具偏好」由 `preferred_languages` +
 `tool_preferences` 组成，D9 定的「不合并」就是**各自的存储维度都留着**，渲染时并回
 同一条人层维度（`corelib/user/dimensions.go:12-14`）。
+### 19.63 复查轮四十九：off 模式下画像存储照样被建出来 —— 闸判晚了
+
+这一轮查的是 §18.1 那条红线里最容易被漏掉的一半：**off 模式下「画像一个字都不写」，
+除了不写内容，也包括不在用户的数据目录里凭空造出一份画像库出来。**
+
+轮四十七给诊断面立了这条规矩（§19.61）：诊断读画像要用只读那把尺子，不能把存储按
+读写打开。这一轮把同一把尺子量到剩下两条**热路径**上 —— 结果两处都是**先取画像、
+再判开关**。
+
+| 漏闸的路 | 现象 | 落点 |
+| --- | --- | --- |
+| 提示词注入路 | `userProfilePromptSection` 先 `h.getUserModel(ownerID)` 再判开关 —— 取模型会打开画像的 SQLite 存储（建表、补列、导旧档案）。而这条路是**每轮组系统提示词都要走一遍**的：off 模式下用户只要说一句话，`user_model.db` 就凭空出现在用户的数据目录里 | `guiapp/profile_kill_switch.go:110` 开关**先**判，off 直接返回（连模型都不取） |
+| 推荐候选池路 | `bubaoProfileCandidatePool` 先 `a.bubaoProfileHumanFacts()` 再判开关 —— 读画像同样会开库。而这条路是**开机建 M8 卡**时走的：off 模式下只要启动一次程序，画像库就被建出来 | `guiapp/bubao_profile.go:1437` 开关**先**判；只有 shadow 分支才去读画像（它得记「本该改哪一条」） |
+
+**为什么两条路都漏了**：它们的**语义**闸（画像不注入 / 画像不进推荐）都成立，所以从
+行为上看不出任何问题 —— 漏掉的只是「开库」这个副作用。可开库在 off 档是实打实的
+副作用：用户的数据目录里多出一个 SQLite 库（还带 `-wal` / `-shm` 两个文件），画像的
+表结构被建出来，旧 JSON 档案被导入 —— 这些都是「画像在参与」。换句话说：**闸判晚了
+一步，画像就已经在动了。**
+
+**修法不是「换一把只读的尺子」，而是先把开关判掉**：off 模式下画像根本不该被读，
+也就不该被开。shadow 仍要取画像（它得记下「本该注入什么」），而 shadow 下画像
+照常采集存储，存储本来就在，不算副作用 —— 所以只动 off 那一档。
+
+**这一轮钉上的**（`guiapp/profile_kill_switch_store_test.go`）：
+
+- `TestProfilePromptSectionDoesNotOpenTheProfileStoreWhenTheProfileIsOff`（`:34`）——
+  off 模式下组一次提示词，画像库不该被建出来、画像一份都不该加载；
+- `TestProfileCandidatePoolDoesNotOpenTheProfileStoreWhenTheProfileIsOff`（`:56`）——
+  off 模式下开一次 M8 卡，同上，候选池还得是空的；
+- `TestProfilePromptSectionStillRecordsShadowWhenTheProfileIsShadow`（`:76`）——
+  shadow 下「本该注入什么」照旧要记，别把闸关死；
+- `TestProfileCandidatePoolStillOpensTheProfileStoreWhenTheProfileIsOn`（`:104`）——
+  on 下画像库照旧被建出来。
+
+**A/B 掏空**：两道闸**各钉各的**，没有一处冗余：
+
+| 掏空哪道 | 哪条钉子变红 | 哪条还是绿的 |
+| --- | --- | --- |
+| 提示词路的闸（开关放回取模型之后） | `TestProfilePromptSectionDoesNotOpenTheProfileStoreWhenTheProfileIsOff`（「off 模式下组一次提示词就建出了画像库」） | shadow 那条 |
+| 推荐路的闸（开关放回读画像之后） | `TestProfileCandidatePoolDoesNotOpenTheProfileStoreWhenTheProfileIsOff`（「off 模式下开一次 M8 卡就建出了画像库」） | on 那条 |
+
+还原后两个文件的哈希与掏空前逐字节一致（`C7C1CFC4…` / `A23C7933…`）。
+
+**验收结果**：
+
+- 画像子集全绿（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`，48.6s）
+- `corelib/user` + `corelib/doctor` 全绿
+- guiapp 全包回归全绿（1221.491s）
+- gofmt / 编码门禁 / 净删除门禁通过
+
+**顺带把排查口径补一条**（§19.60 那条「列开关清单时要问『这条路的下游呢』」的
+补充）：**「查了开关」不等于「开关判在取画像之前」**。判在取画像之后的那种闸，从
+行为上看不出问题 —— 它挡住的只是「画像参与决策」，没挡住「画像参与开库」。off 档
+验收（§19.43 步骤 7）要看的不只是「聊天里没有画像」，还要看**用户的数据目录里有没有
+多出画像库**。
 
 
 

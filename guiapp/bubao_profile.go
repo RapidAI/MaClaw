@@ -1427,16 +1427,27 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 // 让「只留赢的那一类」逐字沿用旧逻辑（今天的行为一条不变，§11.9）。
 // 拿召回顺序当 order 不行：那是五类的固定优先级，第一条未必是赢的那一类。
 func (a *App) bubaoProfileCandidatePool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile) ([]bubaoProfileCandidate, []string, int) {
-	facts := a.bubaoProfileHumanFacts()
-	pool := bubaoProfileRecallCandidates(profile, facts)
-	if !user.ProfileModeInjects() {
-		if user.ResolveProfileMode() == user.ProfileModeShadow {
-			// off：画像**完全不参与**（§18.6）—— 一条对照记录都不写。
-			// 写了就等于「画像还在跑」，跟开关的意思相反。
+	// 总开关**先**判（§18.1）：off 模式下画像**完全不参与** —— 连画像存储
+	// 都不该开。
+	//
+	// 以前这里是先读画像再判开关：读画像会打开画像的 SQLite 存储（建表、
+	// 补列、导旧档案），而这条路是**开机建 M8 卡**时走的 —— off 模式下
+	// 只要启动一次程序，`user_model.db` 就凭空出现在用户的数据目录里。
+	// 开库这件事本身就是「画像在参与」。
+	mode := user.ResolveProfileMode()
+	if mode != user.ProfileModeOn {
+		if mode == user.ProfileModeShadow {
+			// shadow：把「本该改哪一条」记进对照日志。
+			facts := a.bubaoProfileHumanFacts()
+			pool := bubaoProfileRecallCandidates(profile, facts)
 			a.bubaoProfileRecordShadowSuggestion(pool)
 		}
+		// off：一条对照记录都不写 —— 写了就等于「画像还在跑」，跟开关的
+		// 意思相反。
 		return nil, nil, 0
 	}
+	facts := a.bubaoProfileHumanFacts()
+	pool := bubaoProfileRecallCandidates(profile, facts)
 	if len(pool) < 2 {
 		return pool, nil, 0
 	}
