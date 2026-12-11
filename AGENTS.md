@@ -2113,6 +2113,8 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   出来、雷区折成关键词、召回池第一条是赢的那一类、**直接纠正要落盘**）、
   `guiapp/profile_candidate_pool_test.go`（候选池 key 唯一、一份完整的排序被采信、
   去重不动召回顺序的底座）、
+  `guiapp/profile_recall_dedupe_test.go`（同一个项目在池子里只有一条、id 数 ==
+  不同项目的数、机层归类跟人层同一把尺子）、
   `guiapp/profile_shadow_log_review_test.go`（同一条记录收并成一条、内容不同的
   不许收、两个偏好通道各记各的、合并后的候选也要进对照记录）、
   `guiapp/profile_state_test.go`（维度数/过期数/画像存在落到诊断状态、过期维度
@@ -2123,6 +2125,13 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   推出来的方向。排序层（`guiapp/bubao_profile_rerank.go`）复用 `corelib/tool`
   的 listwise 接口，**只排序不生成文案**；query = 人层画像摘要 + 候选单
   （`corelib/user` 渲染的那一份，不另造）。
+- **召回阶段要「去重、按项目归类」（§11.4）**：**一个项目只进一类**，
+  归类用 `bubaoProfileClassForProject`（跟人层候选、与赢家那一类
+  `bubaoProfileClassOf` 是同一把尺子）。以前五类各自挑项目，而
+  `visible-result` 与 `recent-visible` 对**任何**项目都成立 —— 同一个项目
+  进了池子两次（两个 id、两句文案）：排序器为同一件事付两次 id，模型若把同一
+  个项目只写一次 → 长度对不上 → **整份排序作废**（§11.6），排序这一层等于
+  没跑。M8 守门那条路用的 `bubaoProfileProjectInClass` **没动**。
 - **排序是加分，不是替换**（D22）：召回分是客观依据（机层赢的那一类与人层命中
   当前主线同档），排序器最多加 `bubaoProfileRerankBand`（2.0，照
   `memoryRerankBand`）。排序超时 / 返回长度对不上 / 有编出来的 id / 空结果
