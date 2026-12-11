@@ -115,7 +115,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 		result.Blocked = facts.Taboos
 		result.Excluded = bubaoProfileExcludedCategories(facts.Taboos)
 		result.Categories = bubaoProfileTaskCategoryOrder(bubaoProfileCategoryScores(bubaoProfileTaskCategoryValues(facts)))
-		result.Suggestions = bubaoProfileTaskCards(profile, bubaoProfileTaskMatchValues(facts), result.Categories[0], facts.Taboos)
+		result.Suggestions = bubaoProfileTaskCards(profile, bubaoProfileTaskMatchValues(facts), result.Categories[0], facts.Taboos, facts.WorkPatterns)
 		if len(result.Suggestions) > 0 {
 			return result, nil
 		}
@@ -123,7 +123,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 	// 层 2 · 本机项目驱动：画像在 Hub 上却读不到（同步状态说那边有，本地是空的）。
 	if user.CurrentSyncState().ProfileExists && len(projects) > 0 {
 		// 雷区照旧是硬过滤：画像读得到雷区时，命中雷区的项目一样不出卡片。
-		cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, result.Categories[0], facts.Taboos)
+		cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, result.Categories[0], facts.Taboos, facts.WorkPatterns)
 		if len(cards) > 0 {
 			result.Source = "project"
 			result.Suggestions = cards
@@ -264,7 +264,7 @@ func bubaoProfileExcludedCategories(taboos []string) []string {
 // bubaoProfileTaskCards 是画像命中的项目卡片。
 //
 // 顺序即画像的证据强度：当前主线在最前，其次是领域与工具。
-func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category string, taboos []string) []ProfileTaskSuggestion {
+func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category string, taboos []string, workPatterns []string) []ProfileTaskSuggestion {
 	var out []ProfileTaskSuggestion
 	seen := map[string]bool{}
 	for _, value := range values {
@@ -277,7 +277,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category s
 			if bubaoProfileTaskProjectBlocked(project, taboos) {
 				continue
 			}
-			out = append(out, bubaoProfileTaskCard(profile, project, bubaoProfileCategoryForValue(value, category), value))
+			out = append(out, bubaoProfileTaskCard(profile, project, bubaoProfileCategoryForValue(value, category), value, workPatterns))
 			if len(out) >= 3 {
 				return out
 			}
@@ -289,7 +289,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category s
 // bubaoProfileTaskCardsForProjects 把本机项目变成卡片（层 2）。
 //
 // 命中雷区的项目不出卡片：雷区是硬过滤（§11.5）。
-func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []BubaoProfileProject, category string, taboos []string) []ProfileTaskSuggestion {
+func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []BubaoProfileProject, category string, taboos []string, workPatterns []string) []ProfileTaskSuggestion {
 	var out []ProfileTaskSuggestion
 	seen := map[string]bool{}
 	for _, project := range projects {
@@ -301,7 +301,7 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 		if bubaoProfileTaskProjectBlocked(project, taboos) {
 			continue
 		}
-		out = append(out, bubaoProfileTaskCard(profile, project, category, ""))
+		out = append(out, bubaoProfileTaskCard(profile, project, category, "", workPatterns))
 		if len(out) >= 3 {
 			break
 		}
@@ -312,9 +312,9 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 // bubaoProfileTaskCard 把一个项目变成一张卡片。
 //
 // 文案照规则那一套：每张卡片都点名项目，用户点下去才知道是在哪件事上。
-func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject, category string, match string) ProfileTaskSuggestion {
+func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject, category string, match string, workPatterns []string) ProfileTaskSuggestion {
 	class := bubaoProfileClassForProject(project, profile)
-	suggestion := bubaoProfileRuleSuggestion(class, project, profile)
+	suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
 	detail := bubaoProfileClassLabel(class)
 	if match != "" {
 		detail = fmt.Sprintf("%s · %s", detail, match)
@@ -384,7 +384,7 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 			parts = append(parts, fmt.Sprintf("%s 排到第 %d 位", category, index+1))
 		}
 	}
-	for _, card := range bubaoProfileTaskCards(profile, values, order[0], facts.Taboos) {
+	for _, card := range bubaoProfileTaskCards(profile, values, order[0], facts.Taboos, facts.WorkPatterns) {
 		parts = append(parts, card.Title)
 	}
 	if len(parts) == 0 {

@@ -1019,6 +1019,14 @@ func bubaoProfileSuggestionIsQuestion(prompt string) bool {
 // 每一条都是**一件能省下以后时间的活**：把重复的交给排期、把冷掉的交接
 // 掉、把开了没收尾的做完、把没说明的补上。规则也读画像，只是没有模型。
 func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSuggestion {
+	return bubaoProfileSuggestionsFromRulesWith(profile, nil)
+}
+
+// bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层的「办事偏好」。
+//
+// workPatterns 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
+// off 下画像**不影响推荐**（§18.1），那时候它给的就是空的。
+func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, workPatterns []string) []BubaoProfileSuggestion {
 	class := bubaoProfileClassOf(profile)
 	if class == "" {
 		return nil
@@ -1028,7 +1036,7 @@ func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSu
 	if !ok {
 		return nil
 	}
-	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile)}
+	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, workPatterns)}
 }
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
@@ -1347,7 +1355,10 @@ func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (Bubao
 // just read it without a model. Either way the operator only sees
 // suggestions that name a project of their own.
 func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string, int) {
-	rules := bubaoProfileSuggestionsFromRules(profile)
+	// 人层的「办事偏好」能改这句交待怎么说（§10.5）：偏好「先跑通」时文档类
+	// 项目也改成「跑通一次」，偏好「先写清楚」时反过来。shadow / off 下给的是
+	// 空的 —— 那时今天的建议一条都不许变（§18.1）。
+	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileWorkPatterns())
 	// 人层对守门层的影响（on 模式才有）：雷区是硬过滤，规则兜底也不能建议
 	// 用户说过「别再碰」的那件事（§11.5）。
 	guards := a.bubaoProfileHumanGuards()
@@ -1442,6 +1453,17 @@ func (a *App) bubaoProfileFactsDigest() string {
 	}
 	sum := sha256.Sum256([]byte(summary))
 	return hex.EncodeToString(sum[:8])
+}
+
+// bubaoProfileWorkPatterns 是人层「办事偏好」的取值（on 模式才有）。
+//
+// shadow / off 下画像**不影响推荐**（§18.1）—— 那时今天的建议一条都不许变，
+// 所以那时候给的是空的：文案照旧。
+func (a *App) bubaoProfileWorkPatterns() []string {
+	if a == nil || !user.ProfileModeInjects() {
+		return nil
+	}
+	return a.bubaoProfileHumanFacts().WorkPatterns
 }
 
 // bubaoProfileHumanGuards 是人层画像对**守门层**的影响。

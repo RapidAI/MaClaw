@@ -212,11 +212,56 @@ func bubaoProfileProjectIsDocumentWork(project BubaoProfileProject) bool {
 
 // bubaoProfileHandVerb 是这一件交待怎么说。文档类产出用整理材料、补说明；
 // 其余仍是跑通一次。任务模式不跟着改。
-func bubaoProfileHandVerb(project BubaoProfileProject) string {
+//
+// 人层「办事偏好」能反过来（§10.5）：偏好「先跑通」时，**文档类项目**的建议
+// 也改成「跑通一次」；偏好「先写清楚」时反过来。两句话都是现成的，不新造文案。
+func bubaoProfileHandVerb(project BubaoProfileProject, workPatterns []string) string {
+	// 先认「先跑通」这档：「先跑再补文档」里也有「文档」，认错档就反了。
+	if bubaoProfilePrefersRunFirst(workPatterns) {
+		return "跑通一次"
+	}
+	if bubaoProfilePrefersWriteFirst(workPatterns) {
+		return "整理手头的材料，补上缺的说明"
+	}
 	if bubaoProfileProjectIsDocumentWork(project) {
 		return "整理手头的材料，补上缺的说明"
 	}
 	return "跑通一次"
+}
+
+// bubaoProfilePrefersRunFirst 说「办事偏好」是不是偏向「先跑通」。
+//
+// 认的是画像里那几句现成的话（§2.5 的中文关键词表）：「先跑通」「先跑起来」
+// 「先跑再补文档」「直接做」。
+func bubaoProfilePrefersRunFirst(values []string) bool {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if strings.Contains(value, "跑通") || strings.Contains(value, "跑起来") ||
+			strings.Contains(value, "先跑") || strings.Contains(value, "直接做") {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfilePrefersWriteFirst 说「办事偏好」是不是偏向「先写清楚」。
+//
+// 认的是「先写文档」「先给计划」那几句，以及模型抽出来的同义说法。
+func bubaoProfilePrefersWriteFirst(values []string) bool {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if strings.Contains(value, "先写") || strings.Contains(value, "写清楚") ||
+			strings.Contains(value, "写文档") || strings.Contains(value, "先给计划") {
+			return true
+		}
+	}
+	return false
 }
 
 // bubaoProfileScheduleClock 读前端每日汇总的默认钟点。读不到就用 8 点 30 分，
@@ -693,8 +738,8 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 }
 
 // bubaoProfileRuleSuggestion 是这一类的那一条规则建议。
-func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile) BubaoProfileSuggestion {
-	verb := bubaoProfileHandVerb(project)
+func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, workPatterns []string) BubaoProfileSuggestion {
+	verb := bubaoProfileHandVerb(project, workPatterns)
 	suggestion := BubaoProfileSuggestion{
 		ProjectPath: project.Path,
 		ProjectName: project.Name,
