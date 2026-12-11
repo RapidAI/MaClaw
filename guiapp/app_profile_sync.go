@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -473,7 +474,22 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 
 // ProfileSyncPull downloads the cloud profile of one scope and merges it
 // into the local model by dimension (§4.5).
+//
+// 拉回来合并之后，本机可能还与云端差着 —— 那部分要补一次推送（见
+// profileSyncPull 的 pushBack）。
 func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	return a.profileSyncPull(req, true)
+}
+
+// profileSyncPull 拉回云端那份并按维度合并。
+//
+// pushBack 说合并之后要不要补一次推送。拉回来只是把**云端**那份收进本机：
+// 本机赢下的结论、多值并集出来的那几条、用户在本机删掉的那一条，仍然只在
+// 本地 —— 合并不会把它们送上去。不补一次推送的话那部分永远停在本地：拉取
+// 看着成功了，两边其实不一致（§4.4「本地画像有更新 → 推一次」）。
+//
+// 冲突链那条路不补：它紧接着自己就要再推一次，补了会多推一趟。
+func (a *App) profileSyncPull(req ProfileSyncRequest, pushBack bool) (ProfileSyncStatus, error) {
 	req = a.fillProfileSyncIdentity(req)
 	hubURL, token, err := a.resolveProfileSyncHub(req)
 	if err != nil {
@@ -499,7 +515,8 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 	if model == nil {
 		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: "profile model unavailable"}, nil
 	}
-	if err := applyProfileDocument(model, body); err != nil {
+	diverged, err := applyProfileDocumentDiff(model, body)
+	if err != nil {
 		return ProfileSyncStatus{}, fmt.Errorf("merge cloud profile: %w", err)
 	}
 	status := ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, HasDocument: true}
@@ -515,7 +532,33 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 		state.lastPull = time.Now()
 	}
 	a.profileSyncMu.Unlock()
+	if pushBack && diverged {
+		// 合并之后本机与云端还差着：本机赢下的结论、多值并集出来的那几条、
+		// 用户在本机删掉的那一条 —— 它们只在本地。补一次推送，带的是刚拉
+		// 到的 revision；服务端那边「内容相同就不算冲突」会吃掉无谓的写入
+		// （§4.3）。
+		a.pushProfileBackAfterPull(ownerID)
+	}
 	return status, nil
+}
+
+// pushProfileBackAfterPull 在拉取合并之后把本机剩下的那份推上去。
+//
+// 「本机有改动还没上云」这个记账要在这里重算：合并改的是**本机**，
+// 所以合并之后本机与云端不一致时，这一维就得重新算成「没上云」。
+func (a *App) pushProfileBackAfterPull(ownerID string) {
+	if a == nil {
+		return
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	state := a.profileSyncStateFor(ownerID)
+	if state == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	state.dirty = true
+	a.profileSyncMu.Unlock()
+	a.scheduleProfilePush(ownerID)
 }
 
 // resolveProfileSyncConflict 处理一次跨端冲突：把云端那份拉回来合并，再推一次。
@@ -539,7 +582,8 @@ func (a *App) resolveProfileSyncConflict(
 	//
 	// 拉不回来就别再推了：没有合并过就重推，还是带着过期的 revision，
 	// 只会再吃一个 409，白跑一趟。
-	status, err := a.ProfileSyncPull(req)
+	// 冲突链里紧跟着自己就要再推一次，所以这条拉取不补推（会多推一趟）。
+	status, err := a.profileSyncPull(req, false)
 	if err != nil || status.Error != "" {
 		reason := "cloud profile changed on another device"
 		if err != nil {
@@ -690,12 +734,22 @@ func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
 // 按维度合并，不整份覆盖（§4.5）：user_confirmed 的一方胜出，多值取并集，
 // 互斥取值取新的并降置信度。
 func applyProfileDocument(model *user.Model, raw []byte) error {
+	_, err := applyProfileDocumentDiff(model, raw)
+	return err
+}
+
+// applyProfileDocumentDiff 合并云端那份，并回报「合并之后本机与云端还差着」。
+//
+// 差着就是「本机这份里有云端没有的东西」：本机赢下的结论、多值并集出来的
+// 那几条、用户在本机删掉的那一条。它们都只在本地 —— 合并不会把它们送上去。
+func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 	var doc struct {
 		Dimensions map[string]user.Dimension `json:"dimensions"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return err
+		return false, err
 	}
+	diverged := false
 	for name, incoming := range doc.Dimensions {
 		canonical := user.CanonicalDimensionName(name)
 		if canonical == "" {
@@ -704,8 +758,55 @@ func applyProfileDocument(model *user.Model, raw []byte) error {
 		if err := model.MergeDimension(canonical, incoming); err != nil {
 			continue
 		}
+		after, ok := model.DimensionSnapshot(canonical)
+		if !ok {
+			continue
+		}
+		if dimensionDiverged(after, incoming) {
+			diverged = true
+		}
 	}
-	return model.Save()
+	if err := model.Save(); err != nil {
+		return false, err
+	}
+	return diverged, nil
+}
+
+// dimensionDiverged 说合并之后本机这一维与云端那份还差着。
+func dimensionDiverged(local user.Dimension, remote user.Dimension) bool {
+	localValues := profileDimensionValueSet(local)
+	remoteValues := profileDimensionValueSet(remote)
+	if len(localValues) != len(remoteValues) {
+		return true
+	}
+	for i := range localValues {
+		if localValues[i] != remoteValues[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// profileDimensionValueSet 把一维的取值摊平成一个集合（去重、排序）。
+//
+// 比的是**集合**不是拼接串：多值维度的 DisplayValue 是用「、」连起来的，
+// 两边的顺序不一定一样（云端那份是原样存回来的）。
+func profileDimensionValueSet(dim user.Dimension) []string {
+	values := make([]string, 0, len(dim.Values)+1)
+	values = append(values, dim.Values...)
+	values = append(values, dim.Value)
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // profileSyncRevisionFor returns the revision of the last pushed document.
