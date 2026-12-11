@@ -731,6 +731,44 @@ func bubaoProfileDropTabooSuggestions(suggestions []BubaoProfileSuggestion, prof
 	return out
 }
 
+// bubaoProfileApplyBriefWhy 给「说得短一点」的画像一句更短的依据（§9.6）。
+//
+// 只换依据那句话：标题、prompt 与点名的那件活一律不动 —— 守门那几道
+// 一道都不许松。
+func bubaoProfileApplyBriefWhy(suggestions []BubaoProfileSuggestion, brief bool) []BubaoProfileSuggestion {
+	if !brief || len(suggestions) == 0 {
+		return suggestions
+	}
+	out := make([]BubaoProfileSuggestion, 0, len(suggestions))
+	for _, suggestion := range suggestions {
+		if short := bubaoProfileBriefRuleWhy(suggestion); short != "" {
+			suggestion.Why = short
+		}
+		out = append(out, suggestion)
+	}
+	return out
+}
+
+// bubaoProfileBriefRuleWhy 是「说得短一点」时规则兜底那句短依据。
+//
+// 每句都点名项目 —— 依据不能没有（§17.1 的第四道守门）。
+func bubaoProfileBriefRuleWhy(suggestion BubaoProfileSuggestion) string {
+	name := strings.TrimSpace(suggestion.ProjectName)
+	if name == "" {
+		return ""
+	}
+	switch suggestion.Class {
+	case bubaoProfileClassSchedule:
+		return fmt.Sprintf("「%s」这类活还在做", name)
+	case bubaoProfileClassFinish:
+		return fmt.Sprintf("「%s」还没收尾", name)
+	case bubaoProfileClassCloseout:
+		return fmt.Sprintf("「%s」很久没人动了", name)
+	default:
+		return fmt.Sprintf("「%s」还在动", name)
+	}
+}
+
 // bubaoProfileBriefWhyMaxRunes 是「要短一点」时 Why 行的上限。
 //
 // 平常那行是 120 字（bubaoProfileWhyMaxRunes）；画像说了要简短，就收到

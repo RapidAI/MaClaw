@@ -1381,6 +1381,12 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 	// 用户说过「别再碰」的那件事（§11.5）。
 	guards := a.bubaoProfileHumanGuards()
 	rules = bubaoProfileDropTabooSuggestions(rules, profile, guards.Taboos)
+	// 「沟通方式 = 简短」时，规则兜底那句依据也要短（§9.6）。
+	//
+	// 模型那条路上 Why 是模型写的，剪到 60 字；规则兜底这条路上 Why 是模板，
+	// 截断截不出短句来 —— 换一句短的才是「变短」。模型不可用、额度用尽、
+	// 模型没写出接地建议时走的就是这条路（§18.3 的降级）。
+	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy)
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
 		return bubaoProfileGreeting(profile), rules, "rules", 0
@@ -1506,14 +1512,101 @@ func (a *App) bubaoProfileHumanGuards() bubaoProfileHumanGuards {
 	return guards
 }
 
-// bubaoProfileWantsBriefWhy 说画像是不是要求「说得短一点」。
+// bubaoProfileBriefWhyMarkers 是「说得短一点」的几种说法。
 //
-// 只认明确要短的那几种说法。画像说「详细一点」「展开讲」时反过来 —— 认错
-// 了就把 Why 剪短，而用户要的是详细（§9.6）。
+// 画像里的取值**不只**是关键词表写下的那五个：§2.5 的主力路是 LLM 批量
+// 抽取，写进来的是一句自由文本（「回答要简短一些」「说话简短点」）——
+// 逐字相等只认得下关键词表那几句，模型抽成别的样子就当用户没说过。
+// 所以这里认**包含**，跟同仓里「办事偏好」那两个消费端
+// （bubaoProfilePrefersRunFirst）用同一把尺子。
+var bubaoProfileBriefWhyMarkers = []string{
+	"简短", "简洁", "精简", "简单", "结论先行", "先给结论", "少说", "短一点",
+}
+
+// bubaoProfileBriefWhyPhrases 是「说得短一点」的整句说法。
+//
+// 这些句子里那个否定词否定的是「啰嗦」而不是「简短」——「不要啰嗦」要的
+// 就是短，所以它们不走下面那套否定判定。
+var bubaoProfileBriefWhyPhrases = []string{
+	"不要啰嗦", "别啰嗦", "不啰嗦", "少啰嗦", "太啰嗦",
+}
+
+// bubaoProfileBriefWhyDetailMarkers 是「要详细」的说法。
+//
+// 认错方向比认错方向更糟：用户要的是详细，画像却把 Why 剪短了（§9.6）。
+var bubaoProfileBriefWhyDetailMarkers = []string{
+	"详细", "展开", "完整", "充分", "长一点", "长一些", "篇幅", "多写", "多讲", "多说", "写全",
+}
+
+// bubaoProfileBriefWhyNegations 是「不要」的那几种词。
+//
+// 「不要简短」里那个「简短」前面紧挨着「不要」—— 那不是「要短」，是
+// 「不要短」。反过来「别写太详细」里的「详细」也是被否掉的。
+var bubaoProfileBriefWhyNegations = []string{
+	"不要", "不用", "不必", "不需要", "不想", "不太", "别", "不", "没", "无",
+}
+
+// bubaoProfileWantsBriefWhy 说画像是不是要求「说得短一点」。
 func bubaoProfileWantsBriefWhy(values []string) bool {
 	for _, value := range values {
-		switch strings.TrimSpace(value) {
-		case "简短", "简洁", "先给结论", "结论先行", "少说点":
+		if bubaoProfileValueWantsBrief(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileValueWantsBrief 说这一句取值是不是「要短一点」。
+//
+// 三个方向都得认：
+//   - 「回答要简短一些」→ 要短（LLM 抽出来的自由文本）；
+//   - 「详细一点」「展开讲」→ 要详细，**不能**剪短；
+//   - 「不要太简短」→ 短的那个词本身被否掉了 → 不要短。
+func bubaoProfileValueWantsBrief(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if bubaoProfileValueWantsMarker(value, bubaoProfileBriefWhyPhrases) {
+		return true
+	}
+	if bubaoProfileValueWantsMarker(value, bubaoProfileBriefWhyDetailMarkers) {
+		return false
+	}
+	return bubaoProfileValueWantsMarker(value, bubaoProfileBriefWhyMarkers)
+}
+
+// bubaoProfileValueWantsMarker 说这行字里有没有那个词，而那个词**没有被否定**。
+func bubaoProfileValueWantsMarker(value string, markers []string) bool {
+	for _, marker := range markers {
+		rest := value
+		for {
+			index := strings.Index(rest, marker)
+			if index < 0 {
+				break
+			}
+			if !bubaoProfileValueNegatedPrefix(rest[:index]) {
+				return true
+			}
+			rest = rest[index+len(marker):]
+		}
+	}
+	return false
+}
+
+// bubaoProfileValueNegatedPrefix 说这个词前面那几个字里有没有否定词。
+//
+// 看的是**紧挨着的那几个字**，不是整句：「先给结论，别写太详细」里
+// 「详细」前面挨着「别」→ 那不是要详细，是别写详细；「回答要简短一些」
+// 前面那两个字里没有否定词 → 就是要短。
+func bubaoProfileValueNegatedPrefix(prefix string) bool {
+	runes := []rune(strings.TrimSpace(prefix))
+	if len(runes) > 6 {
+		runes = runes[len(runes)-6:]
+	}
+	window := string(runes)
+	for _, word := range bubaoProfileBriefWhyNegations {
+		if strings.Contains(window, word) {
 			return true
 		}
 	}
@@ -1766,6 +1859,16 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	if file, err := a.loadBubaoProfileBriefingFile(); err == nil {
 		existing = file
 	}
+	profile := bubaoProfileFinish(projects, truncation)
+	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
+	//
+	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
+	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
+	//
+	// **放在复用判断之前**：卡被复用（当天第二次打开程序）时这张卡是现成的，
+	// 原来那条提前返回把沉淀一起带走了 —— 「M8 算出的结论沉淀进人层」就只
+	// 在**重做新卡**那天成立，其余时间这一层画像一直是空的。
+	a.bubaoProfileSedimentHumanLayer(profile)
 	decision := bubaoProfileDecideRefresh(existing, key, digest)
 	if decision.Reuse || decision.KeepExisting {
 		if existing == nil {
@@ -1790,12 +1893,6 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		bubaoProfileState.Unlock()
 		return &briefing, nil
 	}
-	profile := bubaoProfileFinish(projects, truncation)
-	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
-	//
-	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
-	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
-	a.bubaoProfileSedimentHumanLayer(profile)
 	// 人层渲染成「卡」（§9.3 路径三）：人层维度是唯一真相源 —— 卡上的习惯
 	// 从人层渲染，机层特有的内容仍然现算（§9.4）。
 	//

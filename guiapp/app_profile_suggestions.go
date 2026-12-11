@@ -321,18 +321,19 @@ func bubaoProfileTaskCategoryOrder(scores map[string]int) []string {
 // bubaoProfileExcludedCategories 是整类不发的那几类。
 //
 // 雷区说的是一整类事（「别再给我搞科研申报」）时，那一类一条都不发。
+//
+// **跟类别打分同一把尺子**（bubaoProfileCategoryMatches 的那张关键词表）：
+// 以前这里比的是类别 Label，于是雷区写「竞品分析」时整类发不出去 ——
+// 「经营分析」那一类的 Label 是「经营分析」，雷区值里没有它；可同一类别的
+// 关键词表里有「竞品」，打分那一路就是按关键词算的。两把尺子 → 雷区既没
+// 把那一类藏起来，又在打分那一路把这一类顶到最前面（§14.4 的「整类不发」
+// 与 §14.9 的验收都指着关键词）。
 func bubaoProfileExcludedCategories(taboos []string) []string {
 	var out []string
+	matches := bubaoProfileCategoryMatches(taboos)
 	for _, category := range bubaoProfileTaskCategories {
-		for _, taboo := range taboos {
-			taboo = strings.TrimSpace(taboo)
-			if taboo == "" {
-				continue
-			}
-			if bubaoProfileTextHasValue(category.Label, taboo) {
-				out = append(out, category.ID)
-				break
-			}
+		if len(matches[category.ID]) > 0 {
+			out = append(out, category.ID)
 		}
 	}
 	return out
