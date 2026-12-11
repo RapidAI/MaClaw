@@ -130,6 +130,12 @@ var softSignalDimensions = map[string]bool{
 	DimensionCollaborationRhythm: true,
 }
 
+// maxBatchQueue is how many observations the batch queue may hold.
+//
+// 队列在内存里：抽取一直失败时（没配模型、额度用尽、模型超时），队列不能
+// 无限涨 —— 满了就丢最老的那些（新的信号更要紧）。
+const maxBatchQueue = 40
+
 // maxValuesPerSession is how many distinct values one multi-value dimension
 // may take in a single session.
 const maxValuesPerSession = 5
@@ -420,6 +426,7 @@ func (c *Collector) Analyze(userMessage string) bool {
 			Message:   msg,
 			Timestamp: time.Now(),
 		})
+		c.trimBatchQueueLocked()
 	}
 	return changed
 }
@@ -445,17 +452,23 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) (int, err
 	}
 	queued := sb.String()
 
-	// Clear the queue before releasing the lock
+	// 把这一批从队列里取出来 —— 但**留着它**：抽取失败要放回去
+	// （见 restoreBatchQueue）。
+	pending := c.batchQueue
 	c.batchQueue = nil
 	c.mu.Unlock()
 
 	if summarize == nil {
+		c.restoreBatchQueue(pending)
 		return 0, nil
 	}
 
 	// Call the summarize callback outside the lock
 	result, err := summarize(queued)
 	if err != nil {
+		// 抽取失败不该把用户的话弄丢：放回队列，下一次 flush 再试
+		// （§18.3：预算只降级质量，不降级可用性）。
+		c.restoreBatchQueue(pending)
 		return 0, fmt.Errorf("batch LLM analysis failed: %w", err)
 	}
 
@@ -466,13 +479,49 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) (int, err
 	return applied, nil
 }
 
-// ResetSession resets per-session rate limits and clears the batch queue.
+// restoreBatchQueue 把这一批放回队列。
+//
+// 抽取失败（模型没配、额度用尽、网络不通、超时）时，用户说过的话不该凭空
+// 消失 —— 批量抽取是画像的主采集路径（§2.5），丢了它那些偏好就再也学不到，
+// 除非用户再说一遍。
+//
+// 放回时这批更老，排在前面；抽取期间新来的观察接在后面。队列有上限
+// （maxBatchQueue），一直失败也不会无限涨。
+func (c *Collector) restoreBatchQueue(pending []pendingObservation) {
+	if len(pending) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	merged := make([]pendingObservation, 0, len(pending)+len(c.batchQueue))
+	merged = append(merged, pending...)
+	merged = append(merged, c.batchQueue...)
+	c.batchQueue = merged
+	c.trimBatchQueueLocked()
+}
+
+// trimBatchQueueLocked 把队列裁到上限：满了丢最老的那些。
+//
+// 调用方要握着 c.mu。
+func (c *Collector) trimBatchQueueLocked() {
+	if len(c.batchQueue) <= maxBatchQueue {
+		return
+	}
+	c.batchQueue = append([]pendingObservation(nil), c.batchQueue[len(c.batchQueue)-maxBatchQueue:]...)
+}
+
+// ResetSession resets per-session rate limits.
+//
+// **批量队列留着**：那些是用户说过的话（偏好），不是会话状态 —— 会话结束
+// 不该把它们扔掉。尤其是抽取失败的时候：那一批刚被放回队列
+// （restoreBatchQueue），再被这里清掉，用户的话就白说了
+// （§18.3：只降级质量，不降级可用性）。队列有上限（maxBatchQueue），
+// 不会无限涨。
 func (c *Collector) ResetSession() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	c.updateCounts = make(map[string]int)
-	c.batchQueue = nil
 }
 
 // tryUpdate attempts to update a dimension, respecting the session limit and

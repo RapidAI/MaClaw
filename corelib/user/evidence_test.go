@@ -226,10 +226,11 @@ func TestFlushBatch_SummarizeError(t *testing.T) {
 		t.Error("expected error from FlushBatch")
 	}
 
-	// Queue should still be cleared (observations are discarded on error)
+	// 队列要留着那一批：抽取失败不该把用户说过的话弄丢
+	// （§18.3：预算只降级质量，不降级可用性）。以前这里是「失败即丢弃」。
 	c.mu.Lock()
-	if len(c.batchQueue) != 0 {
-		t.Error("expected empty queue after failed flush")
+	if len(c.batchQueue) != 1 {
+		t.Errorf("expected the observation to survive a failed flush, got %d queued", len(c.batchQueue))
 	}
 	c.mu.Unlock()
 }
@@ -284,8 +285,10 @@ func TestResetSession(t *testing.T) {
 	if len(c.updateCounts) != 0 {
 		t.Error("expected empty update counts after reset")
 	}
-	if len(c.batchQueue) != 0 {
-		t.Error("expected empty batch queue after reset")
+	// 批量队列留着：那些是用户说过的话（偏好），不是会话状态 ——
+	// 会话结束不该把它们扔掉（抽取失败时尤其不能扔）。
+	if len(c.batchQueue) != 1 {
+		t.Errorf("expected the queued observation to survive the reset, got %d queued", len(c.batchQueue))
 	}
 	c.mu.Unlock()
 
