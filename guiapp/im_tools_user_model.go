@@ -110,6 +110,22 @@ func (h *IMMessageHandler) userModelView(model *user.Model) string {
 	return b.String()
 }
 
+// scheduleProfileSyncForModel 排一次上云推送。
+//
+// 用户用工具纠正/重置的那一句是最硬的一句（user_confirmed）—— 它不能只停在
+// 本机：另一台机器还留着旧值，用户等于没改（§4.4：本地画像有更新就推一次；
+// §6 跨端：机器 A 写画像 → 机器 B 能读到）。
+func (h *IMMessageHandler) scheduleProfileSyncForModel(model *user.Model) {
+	if h == nil || h.app == nil || model == nil {
+		return
+	}
+	ownerID := strings.TrimSpace(model.OwnerID())
+	if ownerID == "" {
+		ownerID = h.profileOwnerID()
+	}
+	h.app.ScheduleProfileSync(ownerID)
+}
+
 // userModelCorrect sets a dimension to a user-confirmed value.
 func (h *IMMessageHandler) userModelCorrect(model *user.Model, args map[string]interface{}) string {
 	dimension := stringVal(args, "dimension")
@@ -145,6 +161,10 @@ func (h *IMMessageHandler) userModelCorrect(model *user.Model, args map[string]i
 	if err := model.Save(); err != nil {
 		return fmt.Sprintf("保存失败: %v", err)
 	}
+	// 画像变了就推一份到 Hub（去抖、软失败）——
+	// 用户用工具纠正的那一句是最硬的一句（user_confirmed），它不能只停在本机：
+	// 另一台机器还留着旧值，用户等于没改（§4.4：本地画像有更新就推一次）。
+	h.scheduleProfileSyncForModel(model)
 
 	if isTaboo {
 		// 雷区是**加一条**，不是「设置成」—— 话要说准。
@@ -167,6 +187,8 @@ func (h *IMMessageHandler) userModelReset(model *user.Model, args map[string]int
 	if err := model.Save(); err != nil {
 		return fmt.Sprintf("保存失败: %v", err)
 	}
+	// 重置也要上云：用户把一条偏好删掉了，另一台机器还留着它（§4.4）。
+	h.scheduleProfileSyncForModel(model)
 
 	return fmt.Sprintf("已重置 %s", dimension)
 }
