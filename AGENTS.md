@@ -2347,6 +2347,20 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - 测试（这一轮的钉子）：`hub/internal/httpapi/profile_budget_race_test.go`（并发领额度
   不超每日上限、计数与发放对得上；串行领额度到上限就停）。钉子跑 30 轮、每轮一个
   独立账号 —— 单轮不一定撞上那个窗口。把锁掏空，钉子红。
+- **服务端那份先决条件要串行**（§4.3）：先决条件（`if_match_revision`）是**查了再
+  写** —— 先看云端现在这份在不在，再决定写不写。以前 `UploadProfileHandler` 这两步
+  之间没有锁：两个并发请求同时读到「云端还没有」→ 都落盘 → **后写的那份把先写
+  的那份盖掉**，而且**两边都收到 200** —— 「只许创建」声称要堵住的首次同步竞态
+  其实还开着。现在用 `profileSyncFileMu`（进程级互斥，照 `virtualRepositorySyncFileMu`
+  的先例）把「读 → 判先决条件 → 落盘」串起来，GET / DELETE 一并纳入（否则拉取会
+  读到「新正文 + 旧 revision」这种半份状态）。锁序 `profileSyncFileMu` →
+  `profileBudgetMu`。
+- **云端已经是这份文档时不算冲突**（§4.3 / §4.4）：照 `virtual_repository_sync`
+  的先例 —— 两台机器收敛到同一份文档时，过期的 `if_match_revision` 不是真冲突。
+  判成冲突的话客户端会白白走一遍「拉回来合并再推」，而重推只给一次机会。
+- 测试（这一轮的钉子）：`hub/internal/httpapi/profile_sync_race_test.go`（并发首次
+  推送只能一个赢家；并发拉取拿到的正文与 revision 必须成对；云端已是这份文档不算
+  冲突）。把两处修复分别掏空，钉子全红。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

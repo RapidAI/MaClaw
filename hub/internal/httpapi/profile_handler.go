@@ -38,6 +38,21 @@ const (
 	profileSyncCreateOnlyRevision = "*"
 )
 
+// profileSyncFileMu 串行化画像文档的「读 → 判先决条件 → 落盘」。
+//
+// 先决条件是**查了再写**：先看云端现在这份在不在、revision 对不对得上，再
+// 决定写不写。这两步之间不串起来的话，两个并发请求会同时读到「云端还没有」
+// → 都落盘 → **后写的那份把先写的那份盖掉**，而且两边都收到 200 —— 那个
+// 「只许创建」的先决条件声称要堵住的首次同步竞态，其实还开着（§4.4 / §4.5）。
+//
+// 照 virtual_repository_sync 的先例（`virtual_repository_sync_handler.go`
+// `virtualRepositorySyncFileMu`）：整段读-判-写放在一把锁里，GET / DELETE 一并
+// 纳入（否则拉取会读到「新正文 + 旧 revision」这种半份状态）。
+//
+// 锁序：profileSyncFileMu → profileBudgetMu（状态视图读额度计数）。反向没有，
+// 不会死锁。
+var profileSyncFileMu sync.Mutex
+
 // ProfileSyncView is returned by status / upload endpoints.
 type ProfileSyncView struct {
 	OwnerUserID     string `json:"owner_user_id,omitempty"`
@@ -101,7 +116,9 @@ func ProfileStatusHandler(identity *auth.IdentityService, baseDir string) http.H
 			return
 		}
 		scope := profileScopeFromRequest(r)
+		profileSyncFileMu.Lock()
 		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
+		profileSyncFileMu.Unlock()
 		writeJSON(w, http.StatusOK, profileSyncViewFromMeta(meta, path != "", principal, scope, baseDir))
 	}
 }
@@ -134,8 +151,23 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 			return
 		}
 
+		// 「读 → 判先决条件 → 落盘」整段串起来：先决条件是**查了再写**，不串
+		// 起来的话两个并发请求会同时读到「云端还没有」→ 都落盘 → 后写的那份把
+		// 先写的那份盖掉，而两边都收到 200（§4.4 / §4.5：整份 last-write-wins
+		// 会让两台机器互相抹掉）。
+		profileSyncFileMu.Lock()
+		defer profileSyncFileMu.Unlock()
 		existing, existingPath := loadProfileSyncMeta(baseDir, principal, scope)
 		ifMatch := strings.TrimSpace(req.IfMatchRevision)
+		revision := profileSyncRevision(raw)
+		if existing != nil && existingPath != "" && strings.TrimSpace(existing.Revision) != "" && existing.Revision == revision {
+			// 云端已经是这份文档 —— **不是冲突**。照 virtual_repository_sync 的
+			// 先例：两台机器收敛到同一份文档时，过期的 if_match 不该把推送打成
+			// 冲突（那会让客户端白白走一遍「拉回来合并再推」，而重推只给一次
+			// 机会，白白用掉）。
+			writeJSON(w, http.StatusOK, profileSyncViewFromMeta(existing, true, principal, scope, baseDir))
+			return
+		}
 		if ifMatch == profileSyncCreateOnlyRevision && existing != nil && existingPath != "" {
 			// 只许创建，而云端已经有那份 → 409。客户端会走「拉服务端现状 →
 			// 按维度合并 → 再推」（§4.4 的行为表），另一台机器攒的画像不会
@@ -185,6 +217,11 @@ func DownloadProfileHandler(identity *auth.IdentityService, baseDir string) http
 			return
 		}
 		scope := profileScopeFromRequest(r)
+		// 读也在锁里：正文和 revision 必须成对 —— 不串起来的话，一次推送正在
+		// 落盘时拉取会拿到「新正文 + 旧 revision」，客户端记下的 revision 于是
+		// 对不上，下一次推送白吃一个 409。
+		profileSyncFileMu.Lock()
+		defer profileSyncFileMu.Unlock()
 		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
 		if meta == nil || path == "" {
 			writeError(w, http.StatusNotFound, "PROFILE_NOT_FOUND", "no cloud profile document")
@@ -219,6 +256,9 @@ func DeleteProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 			return
 		}
 		scope := profileScopeFromRequest(r)
+		// 删也在锁里：别跟一次推送撞车 —— 删完又被写回去，那份画像就还在。
+		profileSyncFileMu.Lock()
+		defer profileSyncFileMu.Unlock()
 		if err := deleteProfileSyncDocument(baseDir, principal, scope); err != nil {
 			writeError(w, http.StatusInternalServerError, "PROFILE_DELETE_FAILED", err.Error())
 			return
@@ -474,6 +514,10 @@ func profileBudgetDay() string {
 
 // profileModelCallsUsed returns how many model calls the account used today.
 func profileModelCallsUsed(baseDir string, principal *auth.ViewerPrincipal) int {
+	// 读也要跟写串起来：Windows 上「原子写」是先删后改名（`writeWelcomeSyncFileAtomic`
+	// 的回退路径），读的人正好撞上那个窗口会看到文件不在 → 计数读成 0。
+	profileBudgetMu.Lock()
+	defer profileBudgetMu.Unlock()
 	return loadProfileBudget(baseDir, principal).Calls
 }
 
