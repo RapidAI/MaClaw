@@ -229,14 +229,19 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 	}
 
 	if meta.Multi {
-		hadValues := len(dim.Values) > 0
-		if index, conflict := exclusiveConflict(dim.Values, newValue, meta.ExclusiveGroups); conflict {
+		// 取值集合按「有效取值」算：老画像（从旧 JSON 导入的）多值维度只有
+		// Value、Values 是空的 —— 按 Values 走会把那份 Value 直接丢掉，
+		// 用户的「偏好 Go」当场消失（§12.2：多值维度取并集）。
+		existing := dimensionValueSet(*dim)
+		hadValues := len(existing) > 0
+		if index, conflict := exclusiveConflict(existing, newValue, meta.ExclusiveGroups); conflict {
 			// 互斥取值：换掉那一档，置信度下降。
-			dim.Values[index] = newValue
+			existing[index] = newValue
+			dim.Values = existing
 			dim.Confidence = dim.Confidence * 0.5
 		} else {
 			// 补充：并入取值集合，证据变多，置信度往上走一点。
-			dim.Values = sortValues(mergeValues(dim.Values, newValue))
+			dim.Values = sortValues(mergeValues(existing, newValue))
 			if !hadValues {
 				// 第一条取值：与单值维度同口径，从 0.5 起步。
 				dim.Confidence = 0.5
@@ -443,6 +448,23 @@ func (m *Model) FormatHumanLayer() string {
 	return strings.Join(parts, " | ")
 }
 
+// dimensionValueSet 取一个维度的有效取值集合。
+//
+// 多值维度正常有 Values；但老画像（从旧 JSON 导入的）只有 Value，Values
+// 是空的。合并与更新都按 Values 走的话，那份 Value 就被丢掉了 —— 两个
+// 都是老画像的机器一合并，那条维度直接变成空的：用户的偏好当场消失，
+// 还没有任何人说过话。
+func dimensionValueSet(dim Dimension) []string {
+	if len(dim.Values) > 0 {
+		return copyStrings(dim.Values)
+	}
+	value := strings.TrimSpace(dim.Value)
+	if value == "" {
+		return nil
+	}
+	return []string{value}
+}
+
 // DisplayValue is what a dimension reads as: the multi-value set when it has
 // one, otherwise the single value.
 func (d *Dimension) DisplayValue() string {
@@ -607,12 +629,25 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	localWins := dim.Confidence > incoming.Confidence ||
 		(dim.Confidence == incoming.Confidence && dim.UpdatedAt.After(incoming.UpdatedAt))
 
+	// 过期状态也参与合并（§15.3）。
+	//
+	// 以前合并完全不看过期：本机这条已经过期（标记还在、置信度被归零），
+	// 对方推来一条新鲜的，合并后**过期标记还在** —— 而 IsExpired 只看
+	// 标记与 TTL，于是对方刚推来的新值在本机永远不进提示词。跨端同步
+	// 看起来成功了，画像却一直没生效。
+	now := time.Now()
+	ttl := DimensionTTL(name)
+	localExpired := dim.IsExpired(now, ttl)
+	incomingExpired := incoming.IsExpired(now, ttl)
+
 	if incoming.UserConfirmed && !dim.UserConfirmed {
 		// 用户亲口说的压过一切。
 		merged := incoming
 		merged.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
-		merged.Values = sortValues(mergeValueSets(dim.Values, incoming.Values))
-		merged.Value = primaryValue(merged.Values)
+		// 取用户确认的那一份，**不并入本机旧的自动推断取值**：用户说
+		// 「以后只用 Python」，本机残留的 Go 不该跟着回来（§4.5：用户
+		// 确认过的维度永不被自动推断覆盖）。
+		merged.ExpiredAt = nil
 		*dim = merged
 		return nil
 	}
@@ -632,10 +667,47 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 		return nil
 	}
 
+	// 本机这条根本没有取值、对方有 → 取对方那份（§4.5「一边有、一边无 →
+	// 取有的」）。
+	//
+	// 这一条要在过期判定之前：过期只决定「谁的结论算数」，不是「要不要收下」。
+	// 对方那份已经过期的也要收下 —— 过期不等于删除（§15.3：值保留、仍可查）。
+	if dim.DisplayValue() == "" && incoming.DisplayValue() != "" {
+		merged := incoming
+		merged.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		*dim = merged
+		return nil
+	}
+
+	// 过期的那一份只补证据，不参与取值与置信度（§15.3）。
+	//
+	// 两边都活着时走下面的正常合并；只有一边活着时，活着的那份说了算 ——
+	// 陈旧的结论不是「矛盾」，不该覆盖本机，也不该把置信度打对折。
+	if localExpired != incomingExpired {
+		evidence := trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+		if localExpired {
+			// 本机这份过期、对方还活着：取对方那份，并**解除本机的过期标记**。
+			//
+			// 不解除的话，对方刚推来的新值在本机永远不进提示词（§15.3：过期
+			// 维度不进提示词）。本机那些过期取值也不跟着复活 —— 复活了就
+			// 会跟着进提示词，等于把陈旧结论又用了一遍。
+			merged := incoming
+			merged.Evidence = evidence
+			merged.ExpiredAt = nil
+			*dim = merged
+			return nil
+		}
+		// 本机还活着、对方那份过期：保留本机结论，只补证据。
+		dim.Evidence = evidence
+		dim.ExpiredAt = nil
+		return nil
+	}
+
 	if meta.Multi {
-		values := copyStrings(dim.Values)
+		// 两边都按「有效取值」算：老画像那条只有 Value，按 Values 走会被抹空。
+		values := dimensionValueSet(*dim)
 		conflicted := false
-		for _, value := range incoming.Values {
+		for _, value := range dimensionValueSet(incoming) {
 			if index, conflict := exclusiveConflict(values, value, meta.ExclusiveGroups); conflict {
 				// 互斥的那一档也按「赢的那一份」来（§4.5）：对方拉回来的那份
 				// 不一定更新。
