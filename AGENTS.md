@@ -7662,3 +7662,46 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   目的 → 思考 → 工具 → 汇总，折叠态的箭头）。`AIAssistantPanel.test.tsx` 的
   「changes the thinking-panel label to the current action」也跟着改了：会话路径
   不再有思考面板，实时动作改由汇总行前缀点名。
+
+## 桌面的拒绝要有原因码，交付位只说宿主的话 (MaClawSrv)
+
+- **宿主知道真因，模型不知道**（2026-12-11 修 Bot 1）：Bot 1 那个「本机桌面工具
+  本轮被限制，无法继续执行命令」的结论，真因是**人正在用它的桌面**。宿主把真因
+  降级成一句自然语言的 tool error，模型自行总结成假结论，宿主再把这句话原样
+  当成自己的口径回显（`request_desktop_takeover` 的 `reason` 直接进
+  `noteDesktopAttention`），最后这句假结论成了交付。
+- **原因码是闭集，由宿主写死**（`MaClawSrv/desktop_reason.go`）：
+  `person_busy` / `takeover_pending` / `route_subset` / `budget_spent` /
+  `login_wall`。记录点：`desktopBotYield`（人占用/接管中）、
+  `desktopBlockedByPerson`（人在登录）、`desktopBudgetActionsLocked`（额度用完）、
+  `finishDesktopActionPhase`（登录墙）。每码配一句宿主自己的话
+  （`desktopReasonSentence`），人读到的因果只有这一句。
+- **attention 通道只收闭集类**：`request_takeover` 现在按模型原话算出闭集类
+  （`desktopTakeoverAttentionClass`：payment_confirm / captcha_widget /
+  login_qr / mfa / login_wall / consent_dialog / computer_takeover），
+  `noteDesktopAttention` 收到的是这个类，**不是模型的自由文本**；模型原话走
+  human note（`desktopEmitNote(..., "human", reason)`）。handoff 的 reason 是
+  「类名：宿主句子」，前缀仍能判 payment（`desktop_handoff_keepalive.go` 按
+  `HasPrefix(reason, "payment")`）。
+- **交付位用宿主的话**（`desktopReasonRewriteDelivery`）：模型那句指名了一个
+  宿主没记下的原因（「工具被限制」），就用宿主那句换掉；没有指名原因的话不动。
+  判定用高精度正则（主语和受限词必须挨着：「桌面没法截图，我换用页面脚本读
+  内容」是报告，不是「工具被限制」的断言）。没做完的交付（outcome blocked/
+  partial/… 或「没做成」这类措辞）前面还会加宿主的原因句
+  （`desktopApplyCauseSentence`）。
+- **等待不是交接**：`noteDesktopReplyHandoff` 看到宿主记下的 person_busy /
+  takeover_pending / route_subset / budget_spent 就不再按措辞判交接；这类原因
+  也不进 `desktopBlockerKind`，所以不会起改进轮、不会挂看门狗。
+- **静默词与内部独白不进交付**（`MaClawSrv/desktop_delivery_guard.go`）：
+  - `NO_UPDATE` 在主 receipt 路径补了过滤（与承诺路径
+    `commitmentNotificationBody`、长任务路径 `desktopLongJobWatchReply` 同形）：
+    整行是哨兵就删行，删完还剩话就留话，全是哨兵就不交付。
+  - 引用宿主内部机制的话（`send_to_user`、`action=say`、timer round
+    instruction、job id、"don't report"）判为内部独白，不作交付，换成宿主那句。
+  - 护栏挂在四处：`desktopEnsureReceipt`（回执）、`desktopTurnSettleFinish`
+    （定时轮改写之后）、`desktopSay`（模型中途说的话）、长任务 watcher 回复。
+- **还没修的（下一层）**：`corelib/agent/loop.go` 的自动续跑仍看模型的措辞
+  （`answerHandsWorkBackToUser` → `answerReportsToolRestriction`），「桌面工具
+  被限制」仍会被判成交接而续跑；Hub 侧与 guiapp 前端的渲染层也没接原因码。
+- **测试**：`MaClawSrv/desktop_reason_test.go`（原因句替换、闭集类、哨兵过滤、
+  独白判定、误伤回归）。

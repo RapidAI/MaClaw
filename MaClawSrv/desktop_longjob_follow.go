@@ -156,7 +156,7 @@ func desktopLongJobFollowRunFiles(ctx context.Context, p agentservice.Principal,
 		}
 		text := ""
 		if !spoke {
-			text = desktopLongJobWatchReplyWith(reply, len(attached))
+			text = desktopLongJobWatchReplyWith(desktopGuardDeliveryText(runID, reply), len(attached))
 		}
 		if text == "" && len(attached) == 0 {
 			log.Printf("[desktop-longjob] job=%s watch run %s (%s): nothing new, silent", jobID, runID, dec)

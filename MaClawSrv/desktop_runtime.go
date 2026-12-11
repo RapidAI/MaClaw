@@ -977,6 +977,9 @@ type desktopRoundWake struct {
 
 func desktopBlockedByPerson(scope agentruntime.Scope) error {
 	if person, ok := desktopPersonInstanceID(scope); ok && (person != strings.TrimSpace(scope.InstanceID) || desktopUnattended(scope.InstanceID)) {
+		// The person is at the keyboard: the host knows why the step
+		// stopped, and the delivery says so in the host's own words.
+		desktopNoteReasonCode(scope.RunID, desktopReasonPersonBusy, "the person is signing in on the desktop")
 		return fmt.Errorf("用户正在这个桌面里登录或验证，请等这次完成后再操作")
 	}
 	return nil
@@ -1834,6 +1837,7 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	}
 	if reason == "login_wall" || reason == "mfa" {
 		desktopNoteRunBlocker(scope.RunID, reason)
+		desktopNoteReasonCode(scope.RunID, desktopReasonLoginWall, reason)
 	}
 	if reason == "payment_confirm" {
 		// 刚刚才问过这一笔支付，就不要再问一次：主动路径早有这个宽限
@@ -2067,6 +2071,15 @@ func desktopReplyNeedsComputer(text string) string {
 // nobody at the desktop, so it does not hold the keyboard.
 func noteDesktopReplyHandoff(tenantID, userID, instanceID, text string, runID ...string) {
 	if desktopUnattended(instanceID) {
+		return
+	}
+	// The host knows why the step stopped, and a wait is not a handoff.
+	// The person using the desktop, a route without the desktop tool and a
+	// spent budget are waits: the reply must not turn them into a hand-back
+	// by wording, and a hand-back there asks the person for a click they do
+	// not have to make (the hand back is automatic).
+	switch code, _ := desktopReasonCodeOf(desktopFlagRunID(runID)); code {
+	case desktopReasonPersonBusy, desktopReasonTakeoverPending, desktopReasonRouteSubset, desktopReasonBudgetSpent:
 		return
 	}
 	// The tool path already held the desktop for this turn. A second note

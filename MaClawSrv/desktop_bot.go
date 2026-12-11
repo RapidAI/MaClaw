@@ -56,6 +56,10 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 	if reason == "" {
 		return "", fmt.Errorf("request_takeover requires reason")
 	}
+	// The class is the host's own reading of what the person has to do.
+	// The reason stays the model's own words: it goes to the human channel
+	// (the note below), never to the attention line the host speaks with.
+	class := desktopTakeoverAttentionClass(reason)
 	// A run whose own way is blocked (method blocked, goal blocked or out
 	// of budget, last step failed) may always hand the step to the person:
 	// refusing that too left run_854d0758 with no permitted way forward. A
@@ -75,7 +79,7 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 		if refusal := desktopLedgerTakeoverRefusal(scope); refusal != "" {
 			return "", fmt.Errorf("%s", refusal)
 		}
-		desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "publish_takeover", Host: desktopLedgerHost(desktopTaskSpecFor(scope.RunID).EditorURL), Run: scope.RunID, Detail: reason})
+		desktopLedgerAdd(desktopLedgerKey(scope), desktopLedgerEntry{Kind: "publish_takeover", Host: desktopLedgerHost(desktopTaskSpecFor(scope.RunID).EditorURL), Run: scope.RunID, Detail: class})
 	}
 	// Hand back is automatic now (signed in / published / idle): the person
 	// is not told to press 交还.
@@ -88,9 +92,15 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 			return "", fmt.Errorf("request_takeover failed: %w", err)
 		}
 	}
+	// The attention line and the handoff carry the host's own class and
+	// the host's own sentence. The model's reason was free text, and it
+	// used to become the host's account: Bot 1 (2026-12-10) asked for a
+	// takeover because it believed the desktop tool was restricted, the
+	// host stored that sentence as the attention the person read, and the
+	// same sentence became the run's conclusion.
 	desktopEmitNote(scope, "takeover_request", "human", reason)
-	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
-	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
+	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, class, scope.RunID)
+	noteDesktopHandoffReason(scope.TenantID, scope.UserID, scope.InstanceID, desktopAttentionHostSentence(class), scope.RunID)
 	desktopNoteAskOrTakeover(scope.RunID)
 	return "Takeover requested. The person now sees this desktop with your reason: " + reason +
 		". Do not use the desktop any more in this turn. End your turn now with one short, friendly sentence in your own voice telling them what to do. Do not tell them to press 交还: the desktop comes back to you by itself once they are signed in, have published, or stop touching it, and you continue then.", nil
@@ -171,10 +181,18 @@ func desktopBotYield(ctx context.Context, scope agentruntime.Scope) error {
 	if yield, _ := out["yield"].(bool); !yield && lease != "human" {
 		return nil
 	}
+	// The person using the desktop is not a handoff and not a tool
+	// restriction: the host records why the step stopped, so the delivery
+	// can name the real cause instead of the model's guess. The old text
+	// told the model to end the turn and ask the person to press 交还 —
+	// the hand back is automatic now, and that instruction is what turned
+	// a busy desktop into a handed-back one.
 	if takeover, _ := out["takeover"].(bool); takeover {
-		return fmt.Errorf("用户正在接管这个桌面（%v），请等用户交还后再操作；现在结束本轮并告诉用户完成后点交还", out["reason"])
+		desktopNoteReasonCode(scope.RunID, desktopReasonTakeoverPending, "the person has the bot's display")
+		return fmt.Errorf("refused: person_busy — 用户正在接管这个桌面，本轮不要再操作它：用一句话告诉用户你在等这个人用完桌面，然后结束本轮。桌面交还是自动的，不要让用户点交还")
 	}
-	return fmt.Errorf("用户刚刚在这个桌面上输入，正在操作；请暂停桌面动作，结束本轮并告诉用户完成后点交还")
+	desktopNoteReasonCode(scope.RunID, desktopReasonPersonBusy, "the person just typed on the bot's display")
+	return fmt.Errorf("refused: person_busy — 用户刚刚在这个桌面上输入，正在操作；本轮不要再操作桌面：用一句话告诉用户你在等这个人用完桌面，然后结束本轮")
 }
 
 var desktopHandBackAskRe = regexp.MustCompile(`[，,。；;、 ]*(完成|弄好|登录|操作|做完|处理)?(后|之后|以后|好了)?(请)?(再)?(点|按|点击)(一下)?(右上角)?(「|“|")?交还(」|”|")?(按钮)?(给我|一下)?[。！!]?`)
