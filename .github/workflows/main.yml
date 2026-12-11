@@ -245,7 +245,8 @@ jobs:
             build/linux/README.md \
             build/linux/package_appimage.sh \
             build/linux/AppRun.sh \
-            build/linux/smoke_gui.sh
+            build/linux/smoke_gui.sh \
+            build/darwin/entitlements.plist
           do
             if [ ! -f "$f" ]; then
               echo "::error::release script missing from the checkout: $f"
