@@ -721,7 +721,7 @@ func (c *desktopHubClient) postDirect(ctx context.Context, rawURL string, body a
 	}
 	if dest != nil && len(bytes.TrimSpace(payload)) > 0 {
 		if err := json.Unmarshal(payload, dest); err != nil {
-			return fmt.Errorf("desktop service returned invalid status")
+			return desktopInvalidBodyError{}
 		}
 	}
 	return nil
