@@ -649,6 +649,99 @@ func TestProfileSyncPropagatesTheDeletionAgainstTheRealHub(t *testing.T) {
 	}
 }
 
+// 真 Hub **进程**：真配置 + 真 Bootstrap + 真路由表 + 真 socket。
+//
+// 前面那几条对着真 Hub 的用例，走的是 hub/profiletest 手接的五条路由 —— 它们
+// 验的是处理器、认证、租户、落盘，**没验路由表**：router.go 里那五条画像
+// 路由要是改了路径，手接那一份照绿（它自己注册了自己那五条），产品却已经坏了
+// （客户端打过去是 404）。这一条走的是真路由表：真的配置文件 → 真的 Bootstrap
+// → 真的 mux → 真的监听端口。
+func TestProfileSyncAgainstTheRealHubProcess(t *testing.T) {
+	t.Setenv(user.ProfileModeEnvVar, "on")
+
+	// 真进程开着好几个 sqlite（mobile/state.db 等），Windows 上文件锁要等进程
+	// 收干净才松开 —— 数据目录不用 t.TempDir()：删不掉也不让测试红。
+	dataDir, err := os.MkdirTemp("", "maclaw-profile-hub-*")
+	if err != nil {
+		t.Fatalf("make hub data dir: %v", err)
+	}
+	t.Cleanup(func() {
+		for i := 0; i < 5; i++ {
+			if err := os.RemoveAll(dataDir); err == nil {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	})
+	hub, err := profiletest.StartProcess(dataDir)
+	if err != nil {
+		t.Fatalf("start the real hub process: %v", err)
+	}
+	t.Cleanup(hub.Close)
+
+	// token 走真的身份服务（真的建号 + 真的铸造），不是往库里手写一行。
+	token, err := hub.IssueViewerToken("tenant-a", "process@example.com")
+	if err != nil {
+		t.Fatalf("issue viewer token: %v", err)
+	}
+
+	appA := newProfileTestApp(t)
+	defer appA.saveAndCloseUserModel("test")
+	defer stopProfileTestMemoryStore(appA)
+	profileHubE2ESeed(t, appA, user.DimensionPreferredLanguages, "Go")
+
+	status, err := appA.ProfileSyncPush(ProfileSyncRequest{
+		HubURL:   hub.BaseURL,
+		HubToken: token,
+		TenantID: "tenant-a",
+		Email:    "process@example.com",
+		Scope:    user.DesktopOwnerID,
+	})
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if status.Error != "" {
+		t.Fatalf("push error: %s", status.Error)
+	}
+
+	// 云端落在**真布局**里：<数据目录>/profile-sync/_email/<账号键>/<助手键>/document.json
+	// （真进程模式下落盘目录是配置文件算出来的，不是测试硬塞的）。
+	paths, err := hub.DocumentPaths()
+	if err != nil {
+		t.Fatalf("list cloud documents: %v", err)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("cloud documents = %v, want one", paths)
+	}
+	if !strings.HasPrefix(paths[0], filepath.Join(dataDir, "profile-sync")) {
+		t.Fatalf("the cloud document is not in the production layout: %s", paths[0])
+	}
+	if got := profileHubE2ECloudValue(t, paths[0], user.DimensionPreferredLanguages); !strings.Contains(got, "Go") {
+		t.Fatalf("cloud document value = %q, want Go", got)
+	}
+
+	// 另一台机器（另一个数据目录）拉回来。
+	appB := newProfileTestApp(t)
+	defer appB.saveAndCloseUserModel("test")
+	defer stopProfileTestMemoryStore(appB)
+	status, err = appB.ProfileSyncPull(ProfileSyncRequest{
+		HubURL:   hub.BaseURL,
+		HubToken: token,
+		TenantID: "tenant-a",
+		Email:    "process@example.com",
+		Scope:    user.DesktopOwnerID,
+	})
+	if err != nil {
+		t.Fatalf("pull: %v", err)
+	}
+	if status.Error != "" {
+		t.Fatalf("pull error: %s", status.Error)
+	}
+	if got := profileHubE2EValue(t, appB, user.DimensionPreferredLanguages); !strings.Contains(got, "Go") {
+		t.Fatalf("the other machine did not get the profile back: %q", got)
+	}
+}
+
 // profileModelCallDailyLimitForTest 是 D17 的每日总额（9 次）。
 //
 // 这个数是 Hub 那边定的（hub/internal/httpapi 的 profileModelCallDailyLimit），
