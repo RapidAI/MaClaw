@@ -927,7 +927,9 @@ func desktopFlagRunID(runID []string) string {
 }
 
 func noteDesktopAttention(tenantID, userID, instanceID, reason string, runID ...string) {
-	reason = strings.TrimSpace(reason)
+	// The channel takes a closed class or the host's own sentence, never
+	// free text: the attention line is the host's voice.
+	reason = desktopAttentionValue(reason)
 	if reason == "" {
 		return
 	}
@@ -1042,6 +1044,9 @@ func noteDesktopHandoff(tenantID, userID, instanceID string, runID ...string) {
 }
 
 func noteDesktopHandoffReason(tenantID, userID, instanceID, reason string, runID ...string) {
+	// The reason rides to Hub as the attention_reason the client reads, so
+	// it is a closed class and never free text.
+	reason = desktopAttentionValue(reason)
 	key := desktopHandoffKey(tenantID, userID, instanceID)
 	desktopHandoff.Store(key, true)
 	desktopHandoffRun.Store(key, desktopFlagRunID(runID))

@@ -168,6 +168,16 @@ func desktopSay(ctx context.Context, request agentruntime.TurnRequest, args map[
 	if kind == desktopMsgProcess {
 		desktopRecordProcess(strings.TrimSpace(request.Scope.RunID), text)
 	}
+	if kind != desktopMsgProcess {
+		// The host's own checks run before the text reaches the person: the
+		// silent token is a machine word, the model's notes about the host's
+		// machinery are not a message, and a wrong account of the cause is
+		// the host's sentence instead of the model's.
+		text = desktopGuardDeliveryText(request.Scope.RunID, text)
+		if text == "" {
+			return "NOT SENT nothing_to_say: that was the machine's own words, not a message the person can read. Say something the person can read, or end the turn.", nil
+		}
+	}
 	inst, ok := turnInstance(request)
 	if !ok {
 		return "", fmt.Errorf("say: this run has no bot instance")

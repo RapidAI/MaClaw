@@ -2509,6 +2509,17 @@ func (c *coreAgentCallbacks) DesktopFinishDeclared() (string, bool) {
 	return DesktopFinishSentence(c.runID)
 }
 
+// DesktopStopCause is the host's account of why this run's desktop step
+// stopped. The loop asks it before it keeps the turn open, so a closing
+// sentence that reads like a handoff cannot talk the loop into another
+// step the host already knows cannot succeed.
+func (c *coreAgentCallbacks) DesktopStopCause() (string, bool) {
+	if c == nil || strings.TrimSpace(c.runID) == "" || DesktopStopCause == nil {
+		return "", false
+	}
+	return DesktopStopCause(c.runID)
+}
+
 func (c *coreAgentCallbacks) ArmDesktopFinishStep() {
 	if c != nil {
 		c.finishOnly = true

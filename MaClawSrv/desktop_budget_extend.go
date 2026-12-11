@@ -155,6 +155,11 @@ func desktopBudgetActionsLocked(st *desktopRunState) error {
 		log.Printf("[desktop-budget] run=%s stopped at %d actions (limit %d, %d extensions): no progress; %s", st.scope.RunID, st.actions, limit, st.budget.extensions, where)
 	}
 	if chunk <= 0 {
+		// The budget is the host's own ceiling. The model must not be the
+		// one to name it: it used to summarize the refusal as "the desktop
+		// tool is restricted", and the person read that instead of the
+		// truth.
+		desktopNoteReasonCode(st.scope.RunID, desktopReasonBudgetSpent, fmt.Sprintf("%d desktop actions, limit %d", st.actions, limit))
 		return fmt.Errorf("desktop run budget spent: %d desktop actions in this run (limit %d). Stop operating the desktop now and tell the person what was done and what is left", st.actions, limit)
 	}
 	return fmt.Errorf("desktop run stopped for lack of progress: %d desktop actions in this run, and %s. Stop operating the desktop now and tell the person what was done, where it is stuck (the step above) and what is left", st.actions, where)

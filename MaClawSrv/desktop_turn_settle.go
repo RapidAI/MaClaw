@@ -137,6 +137,10 @@ func desktopTurnSettleFinish(ctx context.Context, svc *agentservice.Service, sco
 	// reads from that measurement and from the draft the run left.
 	if receipt != nil {
 		desktopScheduleReplyRewrite(ctx, svc, scope, run, receipt)
+		// The timer's round writes its own sentence after the receipt, so
+		// the guards run again on it: the silent token and the model's own
+		// notes must not reach the person here either.
+		desktopApplyDeliveryGuards(run.ID, receipt)
 	}
 	// A reply that repeats, word for word, the message the person read just
 	// before says nothing new the second time.

@@ -38,6 +38,13 @@ var DesktopFinishSentence func(runID string) (string, bool)
 // action=say. Nil leaves the turn alone. MaClawSrv sets it from the say ledger.
 var DesktopRoomSayMissing func(runID string) bool
 
+// DesktopStopCause is the host's own account of why a run's desktop step
+// stopped, and whether that cause still stops the turn. The loop consults
+// it before it keeps a turn open: a closing sentence that reads like a
+// handoff is only a handoff while the host has nothing to say. Nil leaves
+// the model's wording in charge.
+var DesktopStopCause func(runID string) (code string, ok bool)
+
 func (s *Service) SendMessage(ctx context.Context, p Principal, instanceID string, in SendMessageInput) (*Session, *Run, *Message, error) {
 	if err := s.beginRequest(); err != nil {
 		return nil, nil, nil, err

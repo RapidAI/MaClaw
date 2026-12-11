@@ -7867,3 +7867,101 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   目的 → 思考 → 工具 → 汇总，折叠态的箭头）。`AIAssistantPanel.test.tsx` 的
   「changes the thinking-panel label to the current action」也跟着改了：会话路径
   不再有思考面板，实时动作改由汇总行前缀点名。
+
+## 桌面的拒绝要有原因码，交付位只说宿主的话 (MaClawSrv)
+
+- **宿主知道真因，模型不知道**（2026-12-11 修 Bot 1）：Bot 1 那个「本机桌面工具
+  本轮被限制，无法继续执行命令」的结论，真因是**人正在用它的桌面**。宿主把真因
+  降级成一句自然语言的 tool error，模型自行总结成假结论，宿主再把这句话原样
+  当成自己的口径回显（`request_desktop_takeover` 的 `reason` 直接进
+  `noteDesktopAttention`），最后这句假结论成了交付。
+- **原因码是闭集，由宿主写死**（`MaClawSrv/desktop_reason.go`）：
+  `person_busy` / `takeover_pending` / `route_subset` / `budget_spent` /
+  `login_wall`。记录点：`desktopBotYield`（人占用/接管中）、
+  `desktopBlockedByPerson`（人在登录）、`desktopBudgetActionsLocked`（额度用完）、
+  `finishDesktopActionPhase`（登录墙）。每码配一句宿主自己的话
+  （`desktopReasonSentence`），人读到的因果只有这一句。
+- **attention 通道只收闭集类**：`request_takeover` 现在按模型原话算出闭集类
+  （`desktopTakeoverAttentionClass`：payment_confirm / captcha_widget /
+  login_qr / mfa / login_wall / consent_dialog / computer_takeover），
+  `noteDesktopAttention` 收到的是这个类，**不是模型的自由文本**；模型原话走
+  human note（`desktopEmitNote(..., "human", reason)`）。handoff 的 reason 是
+  「类名：宿主句子」，前缀仍能判 payment（`desktop_handoff_keepalive.go` 按
+  `HasPrefix(reason, "payment")`）。
+- **交付位用宿主的话**（`desktopReasonRewriteDelivery`）：模型那句指名了一个
+  宿主没记下的原因（「工具被限制」），就用宿主那句换掉；没有指名原因的话不动。
+  判定用高精度正则（主语和受限词必须挨着：「桌面没法截图，我换用页面脚本读
+  内容」是报告，不是「工具被限制」的断言）。没做完的交付（outcome blocked/
+  partial/… 或「没做成」这类措辞）前面还会加宿主的原因句
+  （`desktopApplyCauseSentence`）。
+- **等待不是交接**：`noteDesktopReplyHandoff` 看到宿主记下的 person_busy /
+  takeover_pending / route_subset / budget_spent 就不再按措辞判交接；这类原因
+  也不进 `desktopBlockerKind`，所以不会起改进轮、不会挂看门狗。
+- **静默词与内部独白不进交付**（`MaClawSrv/desktop_delivery_guard.go`）：
+  - `NO_UPDATE` 在主 receipt 路径补了过滤（与承诺路径
+    `commitmentNotificationBody`、长任务路径 `desktopLongJobWatchReply` 同形）：
+    整行是哨兵就删行，删完还剩话就留话，全是哨兵就不交付。
+  - 引用宿主内部机制的话（`send_to_user`、`action=say`、timer round
+    instruction、job id、"don't report"）判为内部独白，不作交付，换成宿主那句。
+  - 护栏挂在四处：`desktopEnsureReceipt`（回执）、`desktopTurnSettleFinish`
+    （定时轮改写之后）、`desktopSay`（模型中途说的话）、长任务 watcher 回复。
+- **还没修的（下一层）**：Hub 侧与 guiapp 前端的渲染层还没接原因码（srv 只说
+  闭集类，人读的话由前端按语言给）。
+- **测试**：`MaClawSrv/desktop_reason_test.go`（原因句替换、闭集类、哨兵过滤、
+  独白判定、误伤回归）。
+- **attention 通道结构化**（2026-12-11 复审补）：`noteDesktopAttention` 与
+  `noteDesktopHandoffReason` 内部都过 `desktopAttentionValue`：闭集类原样留下，
+  客户端不认识的类（`desktop_unavailable`）换成宿主自己的一句人话，其余自由文本
+  按宿主的读法归类。**handoff 的 reason 也是 attention 通道**：它随 hold 发到 Hub
+  时就是 `attention_reason`（`desktopHubClient.Hold`），所以那里只能放闭集类，
+  不能放句子。
+- **类的文案在前端翻**（`guiapp/frontend/src/components/bots/desktopHandoff.ts`
+  的 `visibleDesktopText`）：srv 只说类，人读的话由前端按语言给。原先只有
+  captcha_widget 与 payment_confirm 两句，别的类一律落进「请完成登录或验证」那句
+  默认文案——`computer_takeover`（要人动手，不是要人登录）会被说成要登录。现补
+  computer_takeover / consent_dialog / login_qr 三句。
+- **报告不是断言**（`desktopCauseDoneWords`）：「账号已经登录好了」「扫码成功」
+  说的是墙已经过了，不是墙在那里；判定里先看这些词，免得把一句汇报当成「原因」
+  去替换。路由类同理：「这轮没有新的进展」不是「这轮没有工具」。
+- **独白判定分两档**（`desktopInternalMonologue`）：宿主自己的指令短语
+  （round instruction / timer round / watcher turn / don't report / do not report /
+  system prompt）一个就够；宿主字段名与工具名（send_to_user / ask_user_question /
+  action=say / action=deliver / job_ / run_id / session_key / request_id /
+  tool_call / tool result）要两个。「我用 send_to_user 把文件发给你了」是给人看的
+  话里提了个工具名，判成独白会把真内容换成宿主那句「没有能给你看的结果」——那是
+  在骗人。判定大小写不敏感。
+- **原因句必须进 send_to_user**（`desktopApplyCauseSentence`）：人读的是
+  send_to_user，不是 Content（Content 是内部 prose，`desktopbot.Visible` 与 GUI
+  投递都只取 send_to_user）。原因句只进 Content 等于把真因留在运行记录里，人
+  永远读不到。Content 与 send_to_user 都写，且**每个字段只写一次**（护栏在部分
+  路径会跑两遍，重复叠句同样是噪音）。空交付（两个字段都空）直接跳过：空交付常
+  常是宿主自己判定的「这轮没有新东西可说」，原因句不该把它复活。
+
+## 桌面原因码到 agent 层（2026-12-11）
+
+- **续跑判定看宿主的原因码，不看模型的措辞**：`corelib/agent/loop.go` 的
+  `answerHandsWorkBackToUser` → `answerReportsToolRestriction` 仍按措辞判「桌面
+  工具被限制」是不是交接，命中就把工具重新列进本轮、系统 nudge 让模型继续。
+  宿主明明知道真因（人占用 / 接管中 / 额度用完 / 登录墙），模型那句猜错的
+  话却决定了这一轮还要不要跑（Bot 1，2026-12-10）。现在 loop 在这个闸门前
+  先问宿主：`DesktopStopCauseSource`（`cb.(X)` 断言探测，和 `DesktopFinishGate` /
+  `DesktopRoomSayGate` 同一套约定）。宿主有原因就不续跑——再走一轮同一个工具
+  也不可能成功，只会让模型那句猜错的话变成这一轮的结论。
+- **落点沿用 agentservice 的宿主钩子**：`corelib/agentservice/service_messaging.go`
+  的 `var DesktopStopCause func(runID string) (code string, ok bool)`（和
+  `DesktopFinishSentence` / `DesktopTurnNeedsFinish` 同一批），MaClawSrv 在
+  `desktop_container.go` 的 `init()` 里装配成 `desktopStopCauseForRun`，
+  `coreAgentCallbacks.DesktopStopCause()` 把它交给 loop。agent 包不依赖
+  agentservice（会成环），所以接口在 agent 侧，实现方在宿主侧。
+- **哪些原因停住这一轮**（`desktopStopCauseForRun`）：person_busy /
+  takeover_pending / budget_spent / login_wall 都要人，不要再来一轮模型步；
+  route_subset 不算——工具这一轮没上清单，把工具重新列回去正是续跑要做的事。
+  宿主没记原因时，模型措辞仍然算数（`answerReportsToolRestriction` 的旧行为
+  保留：工具只是没被路由到时，重新列一次是对的）。
+- **原因码不能活得比它描述的阻塞更久**（`desktopClearReasonCodeIf`）：宿主从
+  supervisor 那边看到桌面已经没人了（`desktopBotYield` 的 not-blocked 分支）
+  就把 person_busy / takeover_pending 记掉。留下的过期原因码会让后面一次无关
+  的失败也按旧原因把这一轮停掉。
+- **测试**：`corelib/agent/loop_desktop_stop_cause_test.go`（宿主有原因时不续跑 /
+  没有原因时保持旧行为）、`MaClawSrv/desktop_reason_test.go`
+  （`TestDesktopStopCauseForRun` / `TestDesktopClearReasonCodeIf`）。

@@ -30,6 +30,23 @@ export function visibleDesktopText(content: string, lang: string): string {
         if (script === 'hant') return '這一步是支付。請先點「人類接管」，在這個桌面的瀏覽器裡核對訂單和金額並完成支付；支付後再點「交還給 MBot」，bot 會接著核驗結果。';
         return '这一步是支付。请先点「人类接管」，在这个桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」，bot 会接着核验结果。';
     }
+    // A takeover that is not a login: the host asks for the person at the
+    // computer, and the default sentence below would talk about signing in.
+    if (reason === 'computer_takeover') {
+        if (script === 'en') return 'This step needs you at the computer. Press Take control in the desktop panel, finish it on that screen, then press Hand back to MBot.';
+        if (script === 'hant') return '這一步需要你在電腦上動手。請先點「人類接管」，在這個桌面上把這一步做完，然後點「交還給 MBot」，我接著往下做。';
+        return '这一步需要你在电脑上手动做完。请先点「人类接管」，在当前桌面上完成这一步，然后点「交还给 MBot」，我接着往下做。';
+    }
+    if (reason === 'consent_dialog') {
+        if (script === 'en') return 'This step needs your confirmation on the page. Press Take control in the desktop panel, confirm it there, then press Hand back to MBot.';
+        if (script === 'hant') return '這一步需要你在頁面上確認或同意。請先點「人類接管」，在這個桌面上點確認，然後點「交還給 MBot」，我接著往下做。';
+        return '这一步需要你在页面上确认或同意。请先点「人类接管」，在当前桌面上点确认，然后点「交还给 MBot」，我接着往下做。';
+    }
+    if (reason === 'login_qr') {
+        if (script === 'en') return 'Scan the QR code in this browser to finish the sign-in. The sign-in stays here for the bot.';
+        if (script === 'hant') return '請在這個桌面的瀏覽器裡掃描二維碼完成登入。登入會留在這個瀏覽器裡，完成後交還。';
+        return '请在这个桌面的浏览器里扫描二维码完成登录。登录会留在这个浏览器里，完成后交还。';
+    }
     if (script === 'en') return 'Finish the login or verification in this browser. The login stays here for the bot.';
     if (script === 'hant') return '請在這個桌面的瀏覽器裡完成登入或驗證。登入會留在這個瀏覽器裡，完成後交還。';
     return '请在这个桌面的浏览器里完成登录或验证。登录会留在这个浏览器里，完成后交还。';

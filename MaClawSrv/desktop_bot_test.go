@@ -51,7 +51,9 @@ func TestRequestTakeoverMarksTheBotDisplayAndYields(t *testing.T) {
 		t.Fatalf("takeover %v %q", err, text)
 	}
 	handoff, attention := takeDesktopTurn(scope.TenantID, scope.UserID, scope.InstanceID)
-	if !handoff || attention != "请登录" {
+	// The attention line is the host's closed class, never the model's own
+	// reason: the reason was free text and it became the host's account.
+	if !handoff || attention != "login_wall" {
 		t.Fatalf("handoff %v attention %q", handoff, attention)
 	}
 	if err := desktopBotYield(context.Background(), scope); err == nil {

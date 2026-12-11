@@ -669,6 +669,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 				msg.Content = posted + "\n" + msg.Content
 			}
 		}
+		desktopApplyDeliveryGuards(run.ID, msg)
 		desktopSyncVisible(msg)
 		status = string(run.Status)
 		if outcome != "" {
@@ -759,6 +760,7 @@ func desktopEnsureReceipt(scope agentruntime.Scope, run *agentservice.Run, msg *
 	}
 	msg.Metadata["receipt"] = "srv"
 	desktopApplyOutcome(msg, outcome, why)
+	desktopApplyDeliveryGuards(run.ID, msg)
 	desktopSyncVisible(msg)
 	desktopLedgerAdd(key, desktopLedgerEntry{Kind: "run_end", Run: run.ID, Detail: status + " receipt_by_srv"})
 	log.Printf("[watchdog] run=%s ended without a reply; srv receipt sent (status=%s)", run.ID, status)
