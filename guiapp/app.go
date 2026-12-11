@@ -1575,7 +1575,7 @@ func (a *App) ensureMemoryStore() {
 		// upsert, so recovery would keep rewriting it instead of recreating
 		// per-task records. Task list is derived from the memory index, not
 		// from scanning data/tasks.
-		if n := a.repairMergedTaskIdentityEntries(); n > 0 {
+		if n := a.repairMergedTaskIdentityEntries(ms); n > 0 {
 			log.Printf("[ensureMemoryStore] repaired %d merged task identity entries", n)
 		}
 		// Recover before the evolution-LLM refresh so the first ListTasks
