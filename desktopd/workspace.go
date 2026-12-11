@@ -179,17 +179,28 @@ func (s *Service) ensureWorkspaceLocked(ctx context.Context, spec Spec) (string,
 		"--restart", "no",
 		"--memory", spec.Memory,
 		"--cpus", spec.CPUs,
-		"--label", workspaceTenantLbl + "=" + spec.TenantID,
-		"--label", workspaceUserLbl + "=" + spec.UserID,
-		"--label", workspaceImageLbl + "=" + image,
-		"--env", "HOME=/home/desktop",
-		"--env", "HTTP_PROXY=" + s.desktopProxy(),
-		"--env", "HTTPS_PROXY=" + s.desktopProxy(),
-		"--env", "http_proxy=" + s.desktopProxy(),
-		"--env", "https_proxy=" + s.desktopProxy(),
-		"--env", "NO_PROXY=" + desktopProxyNoProxy,
-		"--env", "no_proxy=" + desktopProxyNoProxy,
 	}
+	// The workspace is the desktop's sibling, so it gets the desktop's shm
+	// size too. docker run without --shm-size hands the container the 64 MiB
+	// default, and a build that fills /dev/shm then dies in the workspace
+	// while the desktop has room (the desktop container already passes
+	// --shm-size, see service.go). An empty size is skipped: docker rejects
+	// an empty --shm-size.
+	if spec.ShmSize != "" {
+		args = append(args, "--shm-size", spec.ShmSize)
+	}
+	args = append(args,
+		"--label", workspaceTenantLbl+"="+spec.TenantID,
+		"--label", workspaceUserLbl+"="+spec.UserID,
+		"--label", workspaceImageLbl+"="+image,
+		"--env", "HOME=/home/desktop",
+		"--env", "HTTP_PROXY="+s.desktopProxy(),
+		"--env", "HTTPS_PROXY="+s.desktopProxy(),
+		"--env", "http_proxy="+s.desktopProxy(),
+		"--env", "https_proxy="+s.desktopProxy(),
+		"--env", "NO_PROXY="+desktopProxyNoProxy,
+		"--env", "no_proxy="+desktopProxyNoProxy,
+	)
 	// maclaw.tenant stays off this container: the reaper filters that label.
 	// The proxy label is written only while isolation is on.
 	if s.userIsolation() {

@@ -419,3 +419,47 @@ func TestPackageVolumesAreSharedAcrossDesktopAndWorkspace(t *testing.T) {
 		t.Fatal("package mounts not ready")
 	}
 }
+
+// The workspace is the desktop's sibling: it must get the same shm size.
+// Without --shm-size docker hands the container its 64 MiB default, so a
+// build that fills /dev/shm dies in the workspace while the desktop (which
+// does pass --shm-size) has room.
+func TestWorkspaceGetsTheDesktopShmSize(t *testing.T) {
+	h := &fakeHost{desktop: "stopped"}
+	svc := h.service(t)
+	spec := Spec{TenantID: "tenant", UserID: "alice", Image: DefaultImage, Memory: "3g", CPUs: "1.5", ShmSize: "1g"}
+	if _, err := svc.ensureWorkspace(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	run := workspaceRun(t, h)
+	if !strings.Contains(run, "--shm-size 1g") {
+		t.Fatalf("workspace run without the shm size: %s", run)
+	}
+}
+
+// An empty size must not be passed on: docker rejects an empty --shm-size.
+func TestWorkspaceWithoutAShmSizeSkipsTheFlag(t *testing.T) {
+	h := &fakeHost{desktop: "stopped"}
+	svc := h.service(t)
+	spec := Spec{TenantID: "tenant", UserID: "alice", Image: DefaultImage, Memory: "3g", CPUs: "1.5"}
+	if _, err := svc.ensureWorkspace(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	run := workspaceRun(t, h)
+	if strings.Contains(run, "--shm-size") {
+		t.Fatalf("workspace run carries an empty shm size: %s", run)
+	}
+}
+
+// workspaceRun is the docker run that created the workspace container.
+func workspaceRun(t *testing.T, h *fakeHost) string {
+	t.Helper()
+	needle := "run -d --name " + workspaceName("tenant", "alice")
+	for _, c := range h.calls {
+		if strings.Contains(c, needle) {
+			return c
+		}
+	}
+	t.Fatalf("workspace not created: %v", h.calls)
+	return ""
+}
