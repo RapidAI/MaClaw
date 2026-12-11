@@ -7248,6 +7248,11 @@ func buildToolsForModelRequest(cb LoopCallbacks, userText string, iteration int)
 		tools = cb.BuildTools(userText)
 	}
 	tools = FilterToolDefinitionsByAuthorizer(cb, tools)
+	if gate, ok := cb.(DesktopFinishGate); ok {
+		if armed, name := gate.DesktopFinishArmed(); armed {
+			tools = finishOnlyTools(tools, name)
+		}
+	}
 	if pinner, ok := cb.(PromptToolPinner); ok {
 		tools = pinner.PinModelTools(tools)
 	}

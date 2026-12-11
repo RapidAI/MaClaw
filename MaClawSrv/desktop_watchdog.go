@@ -2446,6 +2446,9 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 	} else if sentence, ok := desktopFinishSentence(runID); ok && sentence != "" {
 		out["send_to_user"] = sentence
 	}
+	if sentence, ok := desktopFinishSentence(runID); ok && sentence != "" {
+		out["send_to_user"] = sentence
+	}
 	return out
 }
 
