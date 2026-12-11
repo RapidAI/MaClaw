@@ -60,8 +60,24 @@ func botViewerPrincipal(w http.ResponseWriter, r *http.Request, identity botAuth
 	machineID := strings.TrimSpace(r.Header.Get("X-Machine-ID"))
 	token := extractBearerToken(r)
 	if token == "" {
-		writeError(w, http.StatusUnauthorized, "MACHINE_UNAUTHORIZED", "machine authorization required")
-		return nil, false
+		// A browser session is the cookie alone. It is a viewer token, so the
+		// principal stays without a machine id: a typed machine header must
+		// not turn this cookie into a machine credential. A Bearer token, when
+		// present, is the only credential and the cookie is left unread.
+		cookie, err := r.Cookie(mbotSessionCookie)
+		if err != nil || cookie == nil || strings.TrimSpace(cookie.Value) == "" {
+			writeError(w, http.StatusUnauthorized, "MACHINE_UNAUTHORIZED", "machine authorization required")
+			return nil, false
+		}
+		viewer, err := identity.AuthenticateViewer(r.Context(), strings.TrimSpace(cookie.Value))
+		if err != nil || viewer == nil {
+			writeError(w, http.StatusUnauthorized, "MACHINE_UNAUTHORIZED", "machine authorization required")
+			return nil, false
+		}
+		return &auth.MachinePrincipal{
+			TenantID: viewer.TenantID,
+			UserID:   viewer.UserID,
+		}, true
 	}
 	if machineID != "" {
 		principal, err := identity.AuthenticateMachine(r.Context(), machineID, token)

@@ -1,0 +1,345 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/RapidAI/CodeClaw/corelib/brand"
+)
+
+func mbotWebRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 8; i++ {
+		candidate := filepath.Join(dir, "web", "mbot", "index.html")
+		info, err := os.Stat(candidate)
+		if err == nil && !info.IsDir() {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	t.Fatal("web/mbot was not found from the test working directory")
+	return ""
+}
+
+func TestMbotStaticTreeServesLoginAndScript(t *testing.T) {
+	root := mbotWebRoot(t)
+	t.Chdir(root)
+	mux := http.NewServeMux()
+	registerAdminStaticRoutes(mux, "./web/mbot", "/mbot")
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	index := mbotGet(t, server, "/mbot")
+	if index.StatusCode != http.StatusOK || !strings.Contains(index.Body, `name="tenant_id"`) || !strings.Contains(index.Body, "mbot-tenant") {
+		t.Fatalf("index status=%d body=%s", index.StatusCode, index.Body)
+	}
+	if !strings.Contains(index.Header.Get("Cache-Control"), "no-cache") || !strings.Contains(index.Header.Get("Cache-Control"), "no-store") {
+		t.Fatalf("index cache=%q", index.Header.Get("Cache-Control"))
+	}
+	fallback := mbotGet(t, server, "/mbot/welcome")
+	if fallback.StatusCode != http.StatusOK || !strings.Contains(fallback.Body, "mbot-tenant") {
+		t.Fatalf("fallback status=%d", fallback.StatusCode)
+	}
+	if !strings.Contains(fallback.Header.Get("Cache-Control"), "no-store") {
+		t.Fatalf("fallback cache=%q", fallback.Header.Get("Cache-Control"))
+	}
+	script := mbotGet(t, server, "/mbot/mbot-logic.js")
+	if script.StatusCode != http.StatusOK || strings.Contains(script.Body, "mbot-tenant") || !strings.Contains(script.Body, "mbotHandoffSocket") {
+		t.Fatalf("script status=%d is html? %v", script.StatusCode, strings.Contains(script.Body, "mbot-tenant"))
+	}
+	if !strings.Contains(script.Header.Get("Content-Type"), "javascript") {
+		t.Fatalf("script type=%q", script.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(script.Header.Get("Cache-Control"), "no-store") {
+		t.Fatalf("script cache=%q", script.Header.Get("Cache-Control"))
+	}
+	head, err := http.NewRequest(http.MethodHead, server.URL+"/mbot", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	headRes, err := server.Client().Do(head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer headRes.Body.Close()
+	if !strings.Contains(headRes.Header.Get("Cache-Control"), "no-store") {
+		t.Fatalf("head cache=%q", headRes.Header.Get("Cache-Control"))
+	}
+	missing := mbotGet(t, server, "/mbot/missing-file.js")
+	if missing.StatusCode != http.StatusNotFound || strings.Contains(missing.Body, "mbot-tenant") {
+		t.Fatalf("missing script status=%d body=%s", missing.StatusCode, missing.Body)
+	}
+
+	cache := newStaticContentCache()
+	html, ok := cache.adminIndex(filepath.Join(root, "web", "mbot", "index.html"), "Northwind")
+	if !ok || !strings.Contains(string(html), "Northwind") || strings.Contains(string(html), "MaClaw") {
+		t.Fatalf("branded html ok=%v", ok)
+	}
+	js, ok := cache.brandedJS(filepath.Join(root, "web", "mbot", "mbot-logic.js"), "Northwind")
+	if !ok || !strings.Contains(string(js), "Northwind") || strings.Contains(string(js), "MaClaw") {
+		t.Fatalf("branded js ok=%v", ok)
+	}
+	if brand.Current().DisplayName == "MaClaw" && !strings.Contains(index.Body, "MaClaw") {
+		t.Fatal("default brand dropped the product name")
+	}
+
+	served := mbotReadTree(t, filepath.Join(root, "web", "mbot"))
+	for _, banned := range []string{"从本机复制", "桌面环境", "本地四阶段", "宠物", "剪贴板", "maclawHubAdminToken", "desktop-env", "local-mcp", "h264.html", "input_granted", "?vnc="} {
+		if strings.Contains(served, banned) {
+			t.Fatalf("served tree contains %s", banned)
+		}
+	}
+	if strings.Contains(served, "<iframe") || strings.Contains(served, "iframe.src") {
+		t.Fatal("computer pane uses an iframe")
+	}
+}
+
+func TestMbotShippedLogic(t *testing.T) {
+	root := mbotWebRoot(t)
+	logic := filepath.Join(root, "web", "mbot", "mbot-logic.js")
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not available to evaluate the shipped script")
+	}
+	script := `
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.env.MBOT_LOGIC, "utf8");
+const sandbox = { console, URL, Intl, TextDecoder, TextEncoder, DataView, Uint8Array, ArrayBuffer, JSON };
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+if (Object.prototype.hasOwnProperty.call(sandbox, "module") || Object.prototype.hasOwnProperty.call(sandbox, "require")) {
+  throw new Error("node globals leaked into the realm");
+}
+vm.runInContext(code, sandbox, { filename: "mbot-logic.js" });
+const w = sandbox.window;
+const rows = w.mbotVisibleRows([
+  { id: "m", kind: "message", data: { content: "hello", attachmentIds: ["a1"] } },
+  { id: "ask", kind: "message", data: { content: "which", askUser: { options: ["A"], takeover: true } } },
+  { id: "run", kind: "run", data: { content: "running" } },
+  { id: "act", kind: "activity", data: { content: "tool" } },
+  { id: "tool", kind: "message", data: { role: "tool", content: "secret-bytes" } }
+]);
+if (rows.length !== 2) throw new Error("rows " + rows.length);
+if (rows[0].attachmentNote.indexOf("图形界面") < 0) throw new Error("attachment");
+if (rows[0].text.indexOf("secret") >= 0) throw new Error("bytes");
+if (!rows[1].askOptions || rows[1].askOptions[0] !== "A" || !rows[1].takeover) throw new Error("ask");
+const poll = w.mbotConversationPoll("bot 1", 3);
+if (poll.wait > 25 || poll.credentials !== "same-origin" || poll.headers["X-Machine-ID"]) throw new Error("poll " + JSON.stringify(poll));
+const socket = w.mbotPictureSocket({ novnc_url: "/api/v1/desktop-handoff/tok/vnc.html?autoconnect=1", direct_url: "http://evil.example/vnc.html" }, "https://hub.example/mbot");
+if (socket !== "wss://hub.example/api/v1/desktop-handoff/tok/h264") throw new Error("socket " + socket);
+if (socket.indexOf("?") >= 0 || socket.indexOf("input") >= 0) throw new Error("query " + socket);
+for (const raw of ["http://127.0.0.1/vnc.html", "https://desktopd.box/vnc.html", "https://x.node.invalid/vnc.html", "https://other.example/api/v1/desktop-handoff/tok/vnc.html"]) {
+  if (w.mbotHandoffSocket(raw, "https://hub.example/mbot")) throw new Error("accepted " + raw);
+}
+const phone = w.mbotPointerInput("android_phone", "bot", { action: "tap", x: 1, y: 2 });
+if (!phone || phone.method !== "POST" || phone.url.indexOf("/desktop/input") < 0) throw new Error("phone");
+if (w.mbotPointerInput("linux", "bot", { action: "tap" })) throw new Error("linux click");
+const modes = [1181, 1180, 721, 720, 390].map(w.mbotLayoutMode);
+if (modes.join(",") !== "wide,overlay,overlay,phone,phone") throw new Error(modes.join(","));
+const ids = w.mbotSettingsPages().map(function (page) { return page.id; });
+for (const banned of ["desktop-env", "local-mcp", "redeem"]) if (ids.indexOf(banned) >= 0) throw new Error(banned);
+if (w.mbotSettingsPages().some(function (page) { return page.label.indexOf("群聊") >= 0; })) throw new Error("rooms setting");
+if (w.mbotSelectableComputers([{ id: "a", no_desktop: true }, { id: "b" }]).length !== 1) throw new Error("computers");
+if (w.mbotNetworkFailure(400) !== "DESKTOP_NETWORK_SHARED_DESKTOP") throw new Error("shared");
+if (w.mbotNetworkFailure(403) !== "DESKTOP_PROXY_MODE_LOCKED") throw new Error("locked");
+let rooms = w.mbotRoomsState(null, { bot: false, ok: true, rooms: true });
+if (w.mbotRoomsShown(rooms)) throw new Error("no bot");
+rooms = w.mbotRoomsState(rooms, { bot: true, ok: true, rooms: false });
+if (w.mbotRoomsShown(rooms)) throw new Error("rooms false");
+rooms = w.mbotRoomsState(null, { bot: true, ok: false });
+if (w.mbotRoomsShown(rooms)) throw new Error("first failure");
+rooms = w.mbotRoomsState(null, { bot: true, ok: true, rooms: true });
+rooms = w.mbotRoomsState(rooms, { bot: true, ok: false });
+if (!w.mbotRoomsShown(rooms)) throw new Error("later failure cleared rooms");
+const put = w.mbotRoomPutBody({ name: "same" }, { name: "same", members: ["b"] });
+if (Object.prototype.hasOwnProperty.call(put, "name") || !put.members) throw new Error("put " + JSON.stringify(put));
+const said = w.mbotSaidRequest("room 1");
+if (said.url.indexOf("room=room%201") < 0 || said.intervalMs !== 4000) throw new Error(said.url);
+if (w.mbotRequestsUnscopedSaid() || w.mbotRequestsAssignments()) throw new Error("unscoped");
+if (w.mbotRoomsEmptyCopy() !== "还没有群聊") throw new Error("empty");
+if (w.mbotShouldPoll(60000) !== true || w.mbotShouldPoll(60001) !== false) throw new Error("hidden");
+if (w.mbotEscapeTarget({ roomsOpen: true, computerOpen: true }) !== "rooms") throw new Error("escape");
+const sorted = w.mbotSortBots([{ name: "Bot 10" }, { name: "Bot 2" }, { name: "阿凡提" }, { name: "北京" }], "zh-Hans");
+const names = sorted.map(function (b) { return b.name; });
+if (names.indexOf("Bot 2") > names.indexOf("Bot 10") || names.indexOf("阿凡提") > names.indexOf("北京")) throw new Error(names.join(","));
+const held = w.mbotFrameRequest("tok-1");
+if (JSON.stringify(held) !== '{"frame_token":"tok-1"}' || Object.prototype.hasOwnProperty.call(held, "wake")) throw new Error("held " + JSON.stringify(held));
+if (JSON.stringify(w.mbotFrameRequest("")) !== "{}") throw new Error("first frame body");
+const unchanged = w.mbotFrameView({ ok: true, mime: "image/jpeg", unchanged: true, frame_token: "tok-1" });
+if (unchanged.dataURL !== "" || unchanged.frameToken !== "tok-1" || unchanged.intervalMs !== 30000 || unchanged.empty) throw new Error("unchanged " + JSON.stringify(unchanged));
+const picture = w.mbotFrameView({ ok: true, mime: "image/jpeg", image_base64: "aGVsbG8=", frame_token: "tok-2", desktop_state: "running" });
+if (picture.dataURL !== "data:image/jpeg;base64,aGVsbG8=" || picture.frameToken !== "tok-2" || picture.empty) throw new Error("picture " + JSON.stringify(picture));
+if (JSON.stringify(w.mbotFrameRequest(picture.frameToken)) !== '{"frame_token":"tok-2"}') throw new Error("next token");
+if (w.mbotFramePollIntervalMs() !== 30000) throw new Error("interval");
+const asleep = w.mbotFrameView({ ok: true, desktop_state: "asleep", desktop_type: "android_phone" });
+if (!asleep.empty || asleep.dataURL) throw new Error("asleep " + JSON.stringify(asleep));
+if (!w.mbotFrameView({ desktop_state: "unavailable" }).empty) throw new Error("unavailable");
+if (!w.mbotFrameView({ desktop_state: "display_stopped" }).empty) throw new Error("display_stopped");
+if (w.mbotDesktopNeedsWake("running") || w.mbotDesktopNeedsWake("adb_not_ready")) throw new Error("running wake");
+const wake = w.mbotDesktopWake("bot 1");
+if (wake.method !== "POST" || wake.url !== "/api/v1/bots/bot%201/desktop" || JSON.stringify(wake.body) !== '{"wake":true}') throw new Error("wake " + JSON.stringify(wake));
+if (wake.url.indexOf("frame") >= 0) throw new Error("wake frame");
+if (w.mbotDesktopAsleepCopy() === w.mbotNoComputerCopy()) throw new Error("asleep copy");
+vm.runInContext([
+  'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
+  "var headerBytes = new TextEncoder().encode(header);",
+  "var annex = new Uint8Array([0, 0, 0, 1, 101]);",
+  "var buf = new ArrayBuffer(8 + headerBytes.length + annex.length);",
+  "var dv = new DataView(buf);",
+  "dv.setUint32(0, headerBytes.length);",
+  "dv.setUint32(4, annex.length);",
+  "new Uint8Array(buf, 8, headerBytes.length).set(headerBytes);",
+  "new Uint8Array(buf, 8 + headerBytes.length).set(annex);",
+  "var msg = window.mbotH264VideoMessage(buf);",
+  'if (!msg.h || msg.h.key !== true || msg.h.codec !== "avc1.42C029" || msg.h.seq !== 7) throw new Error("header " + JSON.stringify(msg.h));',
+  "if (!msg.data || msg.data.length !== 5 || msg.data[3] !== 1 || msg.data[4] !== 101) throw new Error(\"annex\");"
+].join("\n"), sandbox);
+console.log("PASS");
+`
+	cmd := exec.Command(node, "-e", script)
+	cmd.Env = append(os.Environ(), "MBOT_LOGIC="+logic)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("realm failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "PASS") {
+		t.Fatalf("realm output: %s", out)
+	}
+	app, err := os.ReadFile(filepath.Join(root, "web", "mbot", "mbot-app.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := string(app)
+	for _, need := range []string{
+		"mbotH264VideoMessage",
+		"new VideoDecoder",
+		"drawImage",
+		"EncodedVideoChunk",
+		"mbotFrameRequest",
+		"mbotFrameView",
+		"mbotDesktopWake",
+		"mbotFramePollIntervalMs",
+		"mbotDesktopNeedsWake",
+	} {
+		if !strings.Contains(page, need) {
+			t.Fatalf("computer pane does not call %s", need)
+		}
+	}
+	if strings.Contains(page, "wake: true") || strings.Contains(page, "res.data.image") || strings.Contains(page, "onmessage = function ()") {
+		t.Fatal("frame poll still posts wake or drops binary frames")
+	}
+}
+
+func TestMbotPreviewServer(t *testing.T) {
+	if os.Getenv("MBOT_PREVIEW") == "" {
+		t.Skip("preview server")
+	}
+	root := mbotWebRoot(t)
+	t.Chdir(root)
+	identity, _, _ := newMbotAuthFixture(t)
+	mux := http.NewServeMux()
+	registerAdminStaticRoutes(mux, "./web/mbot", "/mbot")
+	mux.HandleFunc("GET /api/mbot/session", MbotSessionHandler(identity))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	urlFile := os.Getenv("MBOT_PREVIEW_URL_FILE")
+	if urlFile == "" {
+		t.Fatal("MBOT_PREVIEW_URL_FILE is required")
+	}
+	if err := os.WriteFile(urlFile, []byte(server.URL), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	select {}
+}
+
+func TestMbotLaunchTwice(t *testing.T) {
+	root := mbotWebRoot(t)
+	t.Chdir(root)
+	for i := 0; i < 2; i++ {
+		identity, _, _ := newMbotAuthFixture(t)
+		mux := http.NewServeMux()
+		registerAdminStaticRoutes(mux, "./web/mbot", "/mbot")
+		mux.HandleFunc("GET /api/mbot/session", MbotSessionHandler(identity))
+		server := httptest.NewServer(mux)
+		page := mbotGet(t, server, "/mbot")
+		session, err := server.Client().Get(server.URL + "/api/mbot/session")
+		if err != nil {
+			server.Close()
+			t.Fatal(err)
+		}
+		sessionBody, _ := io.ReadAll(session.Body)
+		session.Body.Close()
+		server.Close()
+		if page.StatusCode != http.StatusOK || !strings.Contains(page.Body, "tenant_id") {
+			t.Fatalf("launch %d page status=%d", i+1, page.StatusCode)
+		}
+		if session.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("launch %d session status=%d body=%s", i+1, session.StatusCode, sessionBody)
+		}
+		t.Logf("launch %d GET /mbot %d tenant_field=%v GET /api/mbot/session %d", i+1, page.StatusCode, strings.Contains(page.Body, "tenant_id"), session.StatusCode)
+		var payload map[string]any
+		if err := json.Unmarshal(sessionBody, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if payload["code"] != "MACHINE_UNAUTHORIZED" {
+			t.Fatalf("launch %d code=%v", i+1, payload["code"])
+		}
+	}
+}
+
+type mbotHTTPResult struct {
+	StatusCode int
+	Header     http.Header
+	Body       string
+}
+
+func mbotGet(t *testing.T, server *httptest.Server, path string) mbotHTTPResult {
+	t.Helper()
+	res, err := server.Client().Get(server.URL + path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return mbotHTTPResult{StatusCode: res.StatusCode, Header: res.Header, Body: string(body)}
+}
+
+func mbotReadTree(t *testing.T, dir string) string {
+	t.Helper()
+	var buf strings.Builder
+	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		buf.Write(data)
+		buf.WriteByte('\n')
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}

@@ -157,20 +157,27 @@ func srvSlackRuntimeConfigKey(cfg corelib.AppConfig) (string, bool) {
 	if !cfg.SlackEnabled || token == "" {
 		return "", false
 	}
-	// The bot user id is filled by auth.test when empty. A later id still
-	// has to rebuild the gateway, or replies keep the id from the first start.
-	return token + "\x00" + strings.TrimSpace(cfg.SlackBotUserID), true
+	// The socket is the bot token. Start asks auth.test and replaces the
+	// in-memory bot user id before the first poll, so the stored id is not
+	// connection state. Including it here restarts the poller and drops
+	// the in-memory cursor on a write that only touches the id.
+	return token, true
 }
 
 func srvSlackIncoming(msg slack.IncomingMessage, send func(context.Context, string, string, string) error) srvIMIncomingMessage {
 	channelID := strings.TrimSpace(msg.ChannelID)
 	threadTS := strings.TrimSpace(msg.ThreadTS)
+	// Slack's ts is the message. The poll cursor overlaps two seconds so a
+	// message at the clock boundary is not lost, and a restart replays that
+	// window. The event id has to be that ts: client_message_id then finds
+	// the turn that already exists instead of starting another one. A clock
+	// reading would be a different id on every delivery.
 	return srvIMIncomingMessage{
 		Platform:      "slack",
 		ContactID:     channelID,
 		Title:         "Slack " + channelID,
 		Text:          msg.Text,
-		ClientEventID: srvIMMessageID("slack", channelID, time.Time{}, msg.Text, "", "", 0),
+		ClientEventID: srvSlackEventID(channelID, threadTS, msg.TS, msg.Text),
 		Extra: map[string]string{
 			"user_id":   strings.TrimSpace(msg.UserID),
 			"thread_ts": threadTS,
@@ -193,6 +200,22 @@ func newSrvSlackRuntimeGateway(cfg corelib.AppConfig, handler func(srvIMIncoming
 		}))
 	})
 	return srvSlackGateway{gw}
+}
+
+func srvSlackEventID(channelID, threadTS, ts, text string) string {
+	channelID = strings.TrimSpace(channelID)
+	threadTS = strings.TrimSpace(threadTS)
+	ts = strings.TrimSpace(ts)
+	if ts == "" {
+		return srvIMMessageID("slack", channelID, time.Time{}, text, "", "", 0)
+	}
+	// A top-level message and a reply can share one ts across conversations.
+	// The thread is part of the id only when it names a different parent.
+	id := "slack:" + channelID + ":" + ts
+	if threadTS != "" && threadTS != ts {
+		id += ":" + threadTS
+	}
+	return id
 }
 
 func srvQQRuntimeConfigKey(cfg corelib.AppConfig) (string, bool) {

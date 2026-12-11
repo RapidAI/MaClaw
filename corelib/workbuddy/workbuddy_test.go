@@ -3,6 +3,7 @@ package workbuddy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -360,7 +361,7 @@ func TestRunLoginPollsUntilToken(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(r.URL.Path, "/auth/state"):
-			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://example.test/login"}}`)
+			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://www.codebuddy.cn/login"}}`)
 		case strings.Contains(r.URL.Path, "/auth/token"):
 			polls++
 			if polls < 2 {
@@ -391,7 +392,7 @@ func TestRunLoginPollsUntilToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opened != "https://example.test/login" {
+	if opened != "https://www.codebuddy.cn/login" {
 		t.Fatalf("opened %q", opened)
 	}
 	if cred.AccessToken != "access" || cred.RefreshToken != "refresh" || cred.UserID != "u1" || cred.EnterpriseID != "e1" {
@@ -408,7 +409,7 @@ func TestRunLoginKeepsPollingOnUnauthorized(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(r.URL.Path, "/auth/state"):
-			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://example.test/login"}}`)
+			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://www.codebuddy.cn/login"}}`)
 		case strings.Contains(r.URL.Path, "/auth/token"):
 			polls++
 			if polls == 1 {
@@ -463,7 +464,7 @@ func TestRunLoginFailsFastOnHTTPStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(r.URL.Path, "/auth/state") {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://example.test/login"}}`)
+			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://www.workbuddy.ai/login"}}`)
 			return
 		}
 		http.Error(w, "missing", http.StatusNotFound)
@@ -482,6 +483,83 @@ func TestRunLoginFailsFastOnHTTPStatus(t *testing.T) {
 	}
 	if time.Since(start) > 2*time.Second {
 		t.Fatalf("login waited %s on HTTP 404", time.Since(start))
+	}
+}
+
+func TestLoginURLAllowed(t *testing.T) {
+	china := ChinaProfile()
+	global := GlobalProfile()
+	allowed := []struct {
+		profile Profile
+		raw     string
+	}{
+		{china, "https://www.codebuddy.cn/login"},
+		{china, "https://copilot.tencent.com/login"},
+		{china, "https://graph.qq.com/login"},
+		{global, "https://www.workbuddy.ai/login"},
+		{global, "https://workbuddy.ai/login"},
+		{global, "https://www.workbuddy.ai:443/login"},
+		{Profile{}, "https://www.workbuddy.ai/login"},
+	}
+	for _, tc := range allowed {
+		if !LoginURLAllowed(tc.profile, tc.raw) {
+			t.Errorf("rejected %s for %q", tc.raw, tc.profile.ID)
+		}
+	}
+	rejected := []struct {
+		profile Profile
+		raw     string
+	}{
+		{global, "http://www.workbuddy.ai/login"},
+		{china, "https://evil.example/login"},
+		{global, "https://www.workbuddy.ai.evil.example/login"},
+		{china, "https://eviltencent.com/login"},
+		{china, "https://codebuddy.cn.evil.example/login"},
+		{global, "https://user@www.workbuddy.ai/login"},
+		{global, "https://www.tencent.com/login"},
+		{global, "https://github.com/login/oauth"},
+		{china, "https://github.com/login"},
+		{Profile{}, "https://www.tencent.com/login"},
+		{global, ""},
+		{global, "not a url"},
+	}
+	for _, tc := range rejected {
+		if LoginURLAllowed(tc.profile, tc.raw) {
+			t.Errorf("accepted %q for %q", tc.raw, tc.profile.ID)
+		}
+	}
+}
+
+func TestBeginLoginRejectsUntrustedAuthURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://evil.example/login?state=secret"}}`)
+	}))
+	defer srv.Close()
+	profile := ChinaProfile()
+	profile.APIRoot = srv.URL
+	opened := false
+	prev := openBrowser
+	openBrowser = func(string) error {
+		opened = true
+		return nil
+	}
+	t.Cleanup(func() { openBrowser = prev })
+
+	session, err := BeginLogin(context.Background(), profile, nil)
+	if session != nil {
+		session.Close()
+		t.Fatal("session returned for an untrusted host")
+	}
+	if !errors.Is(err, errUntrustedLoginURL) {
+		t.Fatalf("begin = %v", err)
+	}
+	_, runErr := RunLogin(context.Background(), profile, nil)
+	if !errors.Is(runErr, errUntrustedLoginURL) {
+		t.Fatalf("run = %v", runErr)
+	}
+	if opened {
+		t.Fatal("browser opened for an untrusted host")
 	}
 }
 
@@ -546,7 +624,7 @@ func (r *headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
 	return &http.Response{
 		StatusCode: 200,
 		Status:     "200 OK",
-		Body: io.NopCloser(strings.NewReader(`{"id":"c","object":"chat.completion","created":1,"model":"deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`)),
+		Body:       io.NopCloser(strings.NewReader(`{"id":"c","object":"chat.completion","created":1,"model":"deepseek-v4.1-flash","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`)),
 		Header:     http.Header{"Content-Type": []string{"application/json"}},
 	}, nil
 }

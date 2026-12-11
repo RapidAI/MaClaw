@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -224,25 +223,5 @@ func workbuddyProfileForMode(mode string) (workbuddy.Profile, bool) {
 // selected edition. The state inside the URL is a login capability, so an
 // unexpected host is refused before the browser opens.
 func workbuddyLoginURLAllowed(profile workbuddy.Profile, raw string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.User != nil || !strings.EqualFold(parsed.Scheme, "https") {
-		return false
-	}
-	host := strings.ToLower(parsed.Hostname())
-	if host == "" {
-		return false
-	}
-	if profile.ID == workbuddy.ChinaProfile().ID {
-		return hostAllowed(host, "codebuddy.cn", "tencent.com", "qq.com")
-	}
-	return hostAllowed(host, "workbuddy.ai")
-}
-
-func hostAllowed(host string, suffixes ...string) bool {
-	for _, suffix := range suffixes {
-		if host == suffix || strings.HasSuffix(host, "."+suffix) {
-			return true
-		}
-	}
-	return false
+	return workbuddy.LoginURLAllowed(profile, raw)
 }

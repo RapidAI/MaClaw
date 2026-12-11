@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MaClaw</title>
+  <link rel="stylesheet" href="/mbot/mbot.css">
+</head>
+<body>
+  <main id="login" class="login">
+    <form id="login-card" class="login-card">
+      <h1>MaClaw</h1>
+      <p id="login-lead">先填写工作区，再验证邮箱或手机号。</p>
+      <section id="screen-tenant">
+        <label for="mbot-tenant">工作区</label>
+        <input id="mbot-tenant" name="tenant_id" autocomplete="organization" required>
+      </section>
+      <section id="screen-contact" class="hidden">
+        <label for="mbot-contact">邮箱或手机号</label>
+        <input id="mbot-contact" name="contact" autocomplete="username" required>
+      </section>
+      <section id="screen-code" class="hidden">
+        <label for="mbot-code">验证码</label>
+        <input id="mbot-code" name="verify_code" inputmode="numeric" autocomplete="one-time-code" required>
+      </section>
+      <p id="login-error" class="login-error" role="alert"></p>
+      <div class="row">
+        <button type="button" id="login-back" class="ghost hidden">返回</button>
+        <button type="submit" id="login-next" class="primary">继续</button>
+      </div>
+    </form>
+  </main>
+
+  <div id="app" class="shell hidden" data-layout="wide" data-list="open" data-computer="open">
+    <aside id="bot-list" class="list">
+      <div class="pane-head"><strong>机器人</strong><button type="button" id="list-close">收起</button></div>
+      <div id="bot-rows" class="bot-list"></div>
+      <div class="list-foot">
+        <button type="button" id="open-settings" data-testid="desktop-bot-llm">设置</button>
+      </div>
+    </aside>
+    <section class="chat">
+      <div class="chat-head">
+        <button type="button" id="list-open" class="hidden">列表</button>
+        <strong id="chat-title">选择一个机器人</strong>
+        <button type="button" id="open-rooms" class="hidden">群聊</button>
+        <button type="button" id="computer-toggle">电脑</button>
+      </div>
+      <div id="thread" class="thread"></div>
+      <form id="composer" class="composer">
+        <textarea id="composer-text" placeholder="发一条消息"></textarea>
+        <button type="submit" class="primary">发送</button>
+      </form>
+    </section>
+    <aside id="computer" class="computer">
+      <div class="pane-head"><strong>电脑</strong><button type="button" id="computer-close">收起</button></div>
+      <div id="computer-stage" class="computer-stage"></div>
+    </aside>
+  </div>
+
+  <div id="settings" class="overlay hidden">
+    <div class="settings">
+      <nav id="settings-nav"></nav>
+      <section>
+        <div class="pane-head"><strong id="settings-title">设置</strong><button type="button" id="settings-close">关闭</button></div>
+        <div id="settings-body" class="settings-body"></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="rooms" class="overlay hidden">
+    <div class="rooms">
+      <div class="pane-head"><strong>群聊</strong><button type="button" id="rooms-close">关闭</button></div>
+      <div id="room-list" class="room-list"></div>
+      <div id="room-thread" class="room-thread"></div>
+      <form id="room-composer" class="composer">
+        <input id="room-name" placeholder="群名称">
+        <textarea id="room-text" placeholder="发到当前群"></textarea>
+        <button type="submit" class="primary">发送</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/mbot/mbot-logic.js"></script>
+  <script src="/mbot/mbot-app.js"></script>
+</body>
+</html>

@@ -19,7 +19,7 @@ func TestWorkBuddyLoginListsModelsAndConnectsProvider(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case strings.Contains(r.URL.Path, "/auth/state"):
-			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://example.test/login"}}`)
+			_, _ = io.WriteString(w, `{"code":0,"data":{"state":"st","authUrl":"https://www.codebuddy.cn/login"}}`)
 		case strings.Contains(r.URL.Path, "/auth/token") && !strings.Contains(r.URL.Path, "refresh"):
 			polls++
 			if polls < 2 {
@@ -48,7 +48,7 @@ func TestWorkBuddyLoginListsModelsAndConnectsProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start login: %v", err)
 	}
-	if started.AuthURL != "https://example.test/login" || started.Edition != workbuddy.EditionChina {
+	if started.AuthURL != "https://www.codebuddy.cn/login" || started.Edition != workbuddy.EditionChina {
 		t.Fatalf("start = %#v", started)
 	}
 

@@ -1397,6 +1397,14 @@ func NewRouter(
 	mux.HandleFunc("POST /api/miniprogram/auth/phone/send-code", MiniprogramPhoneSendCodeHandler(identity, system, nil))
 	mux.HandleFunc("POST /api/miniprogram/auth/phone/verify", MiniprogramPhoneVerifyHandler(identity, system, nil))
 	mux.HandleFunc("GET /api/miniprogram/session", MiniprogramSessionHandler(identity))
+
+	// Browser MBot client. The session is an HttpOnly cookie, not a JSON token.
+	mux.HandleFunc("POST /api/mbot/auth/email/send-code", MbotEmailSendCodeHandler(identity, mailer))
+	mux.HandleFunc("POST /api/mbot/auth/email/verify", MbotEmailVerifyHandler(identity))
+	mux.HandleFunc("POST /api/mbot/auth/phone/send-code", MbotPhoneSendCodeHandler(identity, system, nil))
+	mux.HandleFunc("POST /api/mbot/auth/phone/verify", MbotPhoneVerifyHandler(identity, system, nil))
+	mux.HandleFunc("GET /api/mbot/session", MbotSessionHandler(identity))
+	mux.HandleFunc("POST /api/mbot/auth/logout", MbotLogoutHandler())
 	mux.HandleFunc("POST /api/entry/probe", EntryProbeHandler(entrySvc))
 	mux.HandleFunc("GET /api/machines", ListMachinesHandler(identity, deviceSvc))
 	mux.HandleFunc("POST /api/machines/clear-offline", ClearOfflineMachinesForViewerHandler(identity, deviceSvc))
@@ -1846,6 +1854,7 @@ func NewRouter(
 
 	registerStaticRoutes(mux, "./web/knowledge_shares", "/hub/knowledge/shares/mine")
 	registerAdminStaticRoutes(mux, "./web/admin", "/admin")
+	registerAdminStaticRoutes(mux, "./web/mbot", "/mbot")
 	registerBindStaticRoutes(mux, "./web/bind", "/bind")
 	registerGetCreditsStaticRoutes(mux, "./web/get-credits", "/get-credits")
 	registerCardStoreStaticRoutes(mux, "./web/card_store", "/card_store")

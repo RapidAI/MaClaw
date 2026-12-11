@@ -24,6 +24,11 @@ const (
 // ErrLoginTimeout means the browser login session expired before completion.
 var ErrLoginTimeout = errors.New("登录会话已过期，请重新发起登录")
 
+// errUntrustedLoginURL means the authorization URL is not an official login
+// host for the selected edition. The state inside that URL is a login
+// capability, so it is refused before any browser opens.
+var errUntrustedLoginURL = errors.New("WorkBuddy 登录链接不受信任")
+
 type statusError struct {
 	Status int
 }
@@ -182,6 +187,9 @@ func startLogin(ctx context.Context, profile Profile, proxy ProxyFunc) (*loginSe
 	if st.State == "" || st.AuthURL == "" {
 		return nil, errors.New("上游未返回登录链接")
 	}
+	if !LoginURLAllowed(profile, st.AuthURL) {
+		return nil, errUntrustedLoginURL
+	}
 	owned = true
 	return &loginSession{
 		state:   st.State,
@@ -191,6 +199,34 @@ func startLogin(ctx context.Context, profile Profile, proxy ProxyFunc) (*loginSe
 		close:   cleanup,
 		profile: profile,
 	}, nil
+}
+
+// LoginURLAllowed accepts only the official HTTPS login hosts for the
+// selected edition. The state inside the URL is a login capability, so an
+// unexpected host is refused before a browser opens. An unknown edition
+// uses the global host list.
+func LoginURLAllowed(profile Profile, raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.User != nil || !strings.EqualFold(parsed.Scheme, "https") {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host == "" {
+		return false
+	}
+	if profile.ID == ChinaProfile().ID {
+		return loginHostAllowed(host, "codebuddy.cn", "tencent.com", "qq.com")
+	}
+	return loginHostAllowed(host, "workbuddy.ai")
+}
+
+func loginHostAllowed(host string, suffixes ...string) bool {
+	for _, suffix := range suffixes {
+		if host == suffix || strings.HasSuffix(host, "."+suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *loginSession) poll(ctx context.Context) (*AccountCredential, bool, error) {

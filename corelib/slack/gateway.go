@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -81,19 +82,50 @@ type Gateway struct {
 	userLocksMu sync.Mutex
 	handlerWg   sync.WaitGroup
 
-	// cursors are per conversation. One global cursor drops a message
-	// when a newer conversation advances it past a channel whose read failed.
+	// cursors are the conversations.history watermark, per conversation.
+	// One global cursor drops a message when a newer conversation advances
+	// it past a channel whose read failed. threadCursors is that
+	// conversation's reply floor, fixed when the conversation is first
+	// polled: a reply under an older message has a ts behind a newer
+	// top-level message, and sharing the history watermark drops that reply.
+	// parentCursors moves per thread. One conversation-wide reply cursor
+	// drops a reply the same way, when a newer thread advances it past a
+	// thread whose read failed.
 	// startedAt is fixed when polling begins. A channel discovered later
 	// still uses it, so the DM that just arrived is not treated as history.
 	startedAt     string
 	cursors       map[string]string
-	replyCounts   map[string]int
-	threadScanAt  map[string]time.Time
+	threadCursors map[string]string
+	parentCursors map[string]string
+	// replyCounts is the last sealed gauge. An equal count is not the same
+	// set of replies: a delete and a new reply can land back on that number.
+	// latest_reply on the parent is the ts that unseals that case.
+	replyCounts  map[string]int
+	threadScanAt map[string]time.Time
+	// seenParents remembers a top-level message after it leaves the newest
+	// history page. The page is only the latest 15; a later reply on an
+	// older parent never comes back through that page. The inner value is
+	// the last reply cursor observed for that parent, empty until one is.
+	// parentScanAt is that parent's own probe interval, same key as the
+	// reply gauge, so a quiet parent is not fetched on every scan.
+	seenParents   map[string]map[string]string
+	parentScanAt  map[string]time.Time
 	channelIDs    []string
 	channelsAt    time.Time
 	channelCursor int
-	lastErrByChan map[string]string
-	errText       string
+	// A conversations.list walk that stops after a few pages is not the
+	// whole set. The cursor and the ids already read stay until the walk
+	// finishes; the next refresh continues instead of starting over.
+	channelWalkCursor string
+	channelWalkIDs    []string
+	// historyResumeCursor is the conversations.history page still unread.
+	// historyHigh is the newest ts seen while that resume is open. The
+	// watermark moves to it only when the resume is finished, so a full
+	// page does not skip the older messages the cursor had not reached.
+	historyResumeCursor map[string]string
+	historyHigh         map[string]string
+	lastErrByChan       map[string]string
+	errText             string
 }
 
 // rateLimitError is Slack's 429 or {"error":"ratelimited"}.
@@ -311,7 +343,10 @@ func (g *Gateway) pollOnce(ctx context.Context) error {
 	}
 	for _, channelID := range g.nextChannels() {
 		wm := g.cursorOf(channelID)
-		messages, err := g.history(ctx, channelID, wm)
+		// Read before the history watermark moves. The thread cursor is
+		// seeded here, from the same start instant, not from a top-level ts.
+		threadWM := g.threadCursorOf(channelID)
+		messages, next, err := g.history(ctx, channelID, wm, g.historyResume(channelID))
 		if err != nil {
 			if isRateLimit(err) || isTerminalSlackError(err) {
 				return err
@@ -322,6 +357,11 @@ func (g *Gateway) pollOnce(ctx context.Context) error {
 		g.clearChannelError(channelID)
 		newest := wm
 		for _, msg := range messages {
+			// Register the parent even when this row is dropped or already
+			// past the watermark. A thread_broadcast is not itself a parent:
+			// it names the parent in thread_ts, and that parent may already
+			// have left this page. The channel copy is not a delivery.
+			g.rememberHistoryParent(channelID, msg)
 			if slackTSAfter(msg.TS, newest) {
 				newest = msg.TS
 			}
@@ -330,19 +370,28 @@ func (g *Gateway) pollOnce(ctx context.Context) error {
 			}
 			g.dispatch(incomingFrom(channelID, msg))
 		}
-		if len(messages) == 0 {
-			replyNewest, err := g.consumeThreadReplies(ctx, channelID, wm)
-			if err != nil {
-				if isRateLimit(err) || isTerminalSlackError(err) {
-					return err
-				}
-				g.logChannelError(channelID+":thread", err)
-			} else if slackTSAfter(replyNewest, newest) {
-				newest = replyNewest
+		// History only moves for top-level timestamps. A thread reply's ts
+		// must not become the oldest bound for a top-level message that
+		// has not been returned yet. A page that still has a cursor has not
+		// reached the older messages, so the watermark stays and the next
+		// poll continues from that cursor.
+		if next != "" {
+			g.setHistoryResume(channelID, next, newest)
+		} else if high := g.clearHistoryResume(channelID); slackTSAfter(newest, high) {
+			if slackTSAfter(newest, wm) {
+				g.setWatermark(channelID, newest)
 			}
+		} else if slackTSAfter(high, wm) {
+			g.setWatermark(channelID, high)
 		}
-		if slackTSAfter(newest, wm) {
-			g.setWatermark(channelID, newest)
+		// Replies under an older parent never show up in this history
+		// window. Scan them on their own cursor even when this page has
+		// new top-level messages; otherwise a busy channel never looks.
+		if err := g.consumeThreadReplies(ctx, channelID, threadWM); err != nil {
+			if isRateLimit(err) || isTerminalSlackError(err) {
+				return err
+			}
+			g.logChannelError(channelID+":thread", err)
 		}
 	}
 	return nil
@@ -360,12 +409,16 @@ func (g *Gateway) refreshChannels(ctx context.Context) error {
 	if fresh {
 		return nil
 	}
-	ids, err := g.listIMChannels(ctx)
+	ids, complete, err := g.listIMChannels(ctx)
 	if err != nil {
 		return err
 	}
 	g.mu.Lock()
-	g.channelIDs = ids
+	if complete || len(g.channelIDs) == 0 {
+		g.channelIDs = ids
+	} else {
+		g.channelIDs = mergeChannelIDs(g.channelIDs, ids)
+	}
 	g.channelsAt = time.Now()
 	g.mu.Unlock()
 	return nil
@@ -397,58 +450,385 @@ func (g *Gateway) cursorOf(channelID string) string {
 	if g.cursors == nil {
 		g.cursors = map[string]string{}
 	}
-	if wm, ok := g.cursors[channelID]; ok {
-		return wm
+	wm, ok := g.cursors[channelID]
+	if !ok {
+		wm = g.startWatermarkLocked()
+		g.cursors[channelID] = wm
 	}
-	wm := g.startedAt
-	if wm == "" {
-		wm = slackTSNowOffset(-initialLookback)
+	// Seed the thread cursor at the same instant. A later lazy seed would
+	// copy the history watermark after a top-level message had already
+	// moved it, and the reply in between would never be fetched.
+	if g.threadCursors == nil {
+		g.threadCursors = map[string]string{}
 	}
-	g.cursors[channelID] = wm
+	if _, has := g.threadCursors[channelID]; !has {
+		seed := g.startWatermarkLocked()
+		if !ok {
+			seed = wm
+		}
+		g.threadCursors[channelID] = seed
+	}
 	return wm
 }
 
-func (g *Gateway) consumeThreadReplies(ctx context.Context, channelID, wm string) (string, error) {
-	if !g.dueForThreadScan(channelID) {
-		return "", nil
+func (g *Gateway) startWatermarkLocked() string {
+	if g.startedAt != "" {
+		return g.startedAt
 	}
+	return slackTSNowOffset(-initialLookback)
+}
+
+func (g *Gateway) threadCursorOf(channelID string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.threadCursors == nil {
+		g.threadCursors = map[string]string{}
+	}
+	if wm, ok := g.threadCursors[channelID]; ok {
+		return wm
+	}
+	wm := g.startWatermarkLocked()
+	g.threadCursors[channelID] = wm
+	return wm
+}
+
+func (g *Gateway) parentCursor(channelID, parentTS, floor string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.parentCursors == nil {
+		g.parentCursors = map[string]string{}
+	}
+	key := channelID + "\x00" + parentTS
+	if wm, ok := g.parentCursors[key]; ok && wm != "" {
+		return wm
+	}
+	if floor == "" {
+		floor = g.startWatermarkLocked()
+	}
+	g.parentCursors[key] = floor
+	return floor
+}
+
+func (g *Gateway) advanceParentCursor(channelID, parentTS, ts string) {
+	ts = strings.TrimSpace(ts)
+	parentTS = strings.TrimSpace(parentTS)
+	if ts == "" || parentTS == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.parentCursors == nil {
+		g.parentCursors = map[string]string{}
+	}
+	key := channelID + "\x00" + parentTS
+	if prev := g.parentCursors[key]; prev != "" && !slackTSAfter(ts, prev) {
+		return
+	}
+	g.parentCursors[key] = ts
+	g.rememberSeenCursorLocked(channelID, parentTS, ts)
+}
+
+// clearThreadScan gives back the slot dueForThreadScan already took.
+// A failed read has to run again on the next poll.
+func (g *Gateway) clearThreadScan(channelID string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.threadScanAt, channelID)
+}
+
+func (g *Gateway) consumeThreadReplies(ctx context.Context, channelID, wm string) error {
+	if !g.dueForThreadScan(channelID) {
+		return nil
+	}
+	// The live page stays the newest 15. Next_cursor is not a substitute
+	// for a parent that has already scrolled off this page.
 	parents, _, err := g.historyPage(ctx, channelID, "", "", 15)
 	if err != nil {
-		return "", err
+		g.clearThreadScan(channelID)
+		return err
 	}
-	newest := ""
+	inWindow := map[string]struct{}{}
 	for _, parent := range parents {
+		// The newest page can be the only place a broadcast names a parent
+		// the history walk has not reached yet.
+		g.rememberHistoryParent(channelID, parent)
 		parentTS := strings.TrimSpace(parent.TS)
-		if parent.ReplyCount <= 0 || parentTS == "" {
+		if parentTS == "" || threadParentTS(parent) != "" {
 			continue
 		}
-		key := channelID + "\x00" + parentTS
-		if parent.ReplyCount <= g.replyCount(key) {
-			continue
-		}
-		replies, err := g.threadReplies(ctx, channelID, parentTS, wm)
+		inWindow[parentTS] = struct{}{}
+	}
+	// Newest first. A newer thread that fails must not be reached after an
+	// older thread's cursor has already moved.
+	if err := g.consumeListedParents(ctx, channelID, wm, parents); err != nil {
+		return err
+	}
+	for _, parentTS := range g.parentsOutside(channelID, wm, inWindow) {
+		key := replyCountKey(channelID, parentTS)
+		g.stampParentScan(key)
+		parent, ok, err := g.threadParent(ctx, channelID, parentTS)
 		if err != nil {
-			return newest, err
+			g.clearThreadScan(channelID)
+			g.clearParentScan(key)
+			return err
 		}
-		g.setReplyCount(key, parent.ReplyCount)
-		for _, msg := range replies {
-			if strings.TrimSpace(msg.TS) == parentTS {
-				continue
-			}
-			if slackTSAfter(msg.TS, newest) {
-				newest = msg.TS
-			}
-			if !g.acceptMessage(msg) || !slackTSAfter(msg.TS, wm) {
-				continue
-			}
-			incoming := incomingFrom(channelID, msg)
-			if incoming.ThreadTS == "" {
-				incoming.ThreadTS = parentTS
-			}
-			g.dispatch(incoming)
+		if !ok {
+			g.forgetSeenParent(channelID, parentTS)
+			continue
+		}
+		if err := g.consumeOneParent(ctx, channelID, wm, parent); err != nil {
+			return err
 		}
 	}
-	return newest, nil
+	return nil
+}
+
+func (g *Gateway) consumeListedParents(ctx context.Context, channelID, wm string, parents []slackMessage) error {
+	for _, parent := range parents {
+		if err := g.consumeOneParent(ctx, channelID, wm, parent); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (g *Gateway) consumeOneParent(ctx context.Context, channelID, wm string, parent slackMessage) error {
+	parentTS := strings.TrimSpace(parent.TS)
+	if parent.ReplyCount <= 0 || parentTS == "" || threadParentTS(parent) != "" {
+		return nil
+	}
+	key := replyCountKey(channelID, parentTS)
+	if !g.parentHasNewReply(channelID, parentTS, wm, parent) {
+		return nil
+	}
+	// This thread's own cursor. Another thread's newer reply must not
+	// become the oldest bound for a thread whose read has not finished.
+	oldest := g.parentCursor(channelID, parentTS, wm)
+	replies, truncated, err := g.threadReplies(ctx, channelID, parentTS, oldest)
+	if err != nil {
+		g.clearThreadScan(channelID)
+		g.clearParentScan(key)
+		return err
+	}
+	observed := ""
+	for _, msg := range replies {
+		ts := strings.TrimSpace(msg.TS)
+		if ts == "" || ts == parentTS {
+			continue
+		}
+		if slackTSAfter(ts, observed) {
+			observed = ts
+		}
+		if !g.acceptThreadReply(msg) || !slackTSAfter(ts, oldest) {
+			continue
+		}
+		incoming := incomingFrom(channelID, msg)
+		if incoming.ThreadTS == "" {
+			incoming.ThreadTS = parentTS
+		}
+		g.dispatch(incoming)
+	}
+	if observed != "" {
+		g.advanceParentCursor(channelID, parentTS, observed)
+	}
+	// A short page is not the whole thread. Sealing reply_count here
+	// would skip the parent next time, and the replies past this page
+	// would never be fetched.
+	if !truncated {
+		g.setReplyCount(key, parent.ReplyCount)
+	}
+	g.stampParentScan(key)
+	return nil
+}
+
+func replyCountKey(channelID, parentTS string) string {
+	return channelID + "\x00" + parentTS
+}
+
+// rememberHistoryParent records the channel parent a history row belongs to.
+// A thread_broadcast names its parent in thread_ts and is not itself a parent.
+// The broadcast row is not a delivery: the thread copy carries the same ts.
+func (g *Gateway) rememberHistoryParent(channelID string, msg slackMessage) {
+	if parentTS := threadParentTS(msg); parentTS != "" {
+		g.noteSeenParent(channelID, parentTS)
+		return
+	}
+	if parentTS := strings.TrimSpace(msg.TS); parentTS != "" {
+		g.noteSeenParent(channelID, parentTS)
+	}
+}
+
+// noteSeenParent records a top-level message. A thread reply is not a
+// parent of channel history, and an empty ts is not a message. A cursor
+// already stored for this parent is left as it is.
+func (g *Gateway) noteSeenParent(channelID, parentTS string) {
+	channelID = strings.TrimSpace(channelID)
+	parentTS = strings.TrimSpace(parentTS)
+	if channelID == "" || parentTS == "" {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seenParents == nil {
+		g.seenParents = map[string]map[string]string{}
+	}
+	row := g.seenParents[channelID]
+	if row == nil {
+		row = map[string]string{}
+		g.seenParents[channelID] = row
+	}
+	if _, ok := row[parentTS]; ok {
+		return
+	}
+	row[parentTS] = ""
+}
+
+func (g *Gateway) rememberSeenCursorLocked(channelID, parentTS, ts string) {
+	if g.seenParents == nil {
+		g.seenParents = map[string]map[string]string{}
+	}
+	row := g.seenParents[channelID]
+	if row == nil {
+		row = map[string]string{}
+		g.seenParents[channelID] = row
+	}
+	if prev := row[parentTS]; prev != "" && !slackTSAfter(ts, prev) {
+		return
+	}
+	row[parentTS] = ts
+}
+
+func (g *Gateway) seenParentCursor(channelID, parentTS string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seenParents == nil {
+		return ""
+	}
+	row := g.seenParents[channelID]
+	if row == nil {
+		return ""
+	}
+	return row[parentTS]
+}
+
+func (g *Gateway) forgetSeenParent(channelID, parentTS string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.seenParents != nil {
+		if row := g.seenParents[channelID]; row != nil {
+			delete(row, parentTS)
+		}
+	}
+	delete(g.parentScanAt, replyCountKey(channelID, parentTS))
+}
+
+// parentsOutside lists registered parents that are not on the current page
+// and are due for a probe, newest first.
+func (g *Gateway) parentsOutside(channelID, floor string, inWindow map[string]struct{}) []string {
+	g.mu.Lock()
+	var ids []string
+	if g.seenParents != nil {
+		for parentTS := range g.seenParents[channelID] {
+			if _, in := inWindow[parentTS]; in {
+				continue
+			}
+			ids = append(ids, parentTS)
+		}
+	}
+	g.mu.Unlock()
+	due := make([]string, 0, len(ids))
+	for _, parentTS := range ids {
+		if g.parentsDue(channelID, parentTS, floor) {
+			due = append(due, parentTS)
+		}
+	}
+	sort.Slice(due, func(i, j int) bool {
+		return slackTSAfter(due[i], due[j])
+	})
+	return due
+}
+
+// parentsDue is true when this parent has never been opened, or its reply
+// cursor is still not past the scan floor, or its own probe interval has
+// elapsed. A stamp from a probe that already ran this interval holds the
+// parent back, including one that still has no reply cursor.
+func (g *Gateway) parentsDue(channelID, parentTS, floor string) bool {
+	if g.parentScanFresh(replyCountKey(channelID, parentTS)) {
+		return false
+	}
+	cursor := g.seenParentCursor(channelID, parentTS)
+	floor = strings.TrimSpace(floor)
+	// Both arms are due. The split is the rule: an unopened parent and a
+	// parent whose cursor already moved are probed on the same interval,
+	// and only the stamp above keeps either one quiet.
+	if cursor == "" || !slackTSAfter(cursor, floor) {
+		return true
+	}
+	return true
+}
+
+func (g *Gateway) parentScanFresh(key string) bool {
+	every := g.threadScanEvery
+	if every <= 0 {
+		every = threadScanEvery
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.parentScanAt == nil {
+		return false
+	}
+	stamped := g.parentScanAt[key]
+	return !stamped.IsZero() && time.Since(stamped) < every
+}
+
+func (g *Gateway) stampParentScan(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.parentScanAt == nil {
+		g.parentScanAt = map[string]time.Time{}
+	}
+	g.parentScanAt[key] = time.Now()
+}
+
+func (g *Gateway) clearParentScan(key string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.parentScanAt, key)
+}
+
+// threadParent reads one parent that is no longer on the newest page.
+// oldest and latest are that parent's own ts, and inclusive keeps the
+// boundary message. A deleted parent comes back as ok=false.
+func (g *Gateway) threadParent(ctx context.Context, channelID, parentTS string) (slackMessage, bool, error) {
+	q := url.Values{}
+	q.Set("channel", channelID)
+	q.Set("limit", "1")
+	q.Set("oldest", parentTS)
+	q.Set("latest", parentTS)
+	q.Set("inclusive", "true")
+	var payload struct {
+		OK       bool           `json:"ok"`
+		Error    string         `json:"error"`
+		Messages []slackMessage `json:"messages"`
+	}
+	if err := g.get(ctx, "conversations.history", q, &payload); err != nil {
+		return slackMessage{}, false, err
+	}
+	if !payload.OK {
+		if payload.Error == "ratelimited" {
+			return slackMessage{}, false, &rateLimitError{wait: 30 * time.Second}
+		}
+		if payload.Error == "" {
+			payload.Error = "unknown"
+		}
+		return slackMessage{}, false, fmt.Errorf("%s", payload.Error)
+	}
+	for _, msg := range payload.Messages {
+		if strings.TrimSpace(msg.TS) == parentTS {
+			return msg, true, nil
+		}
+	}
+	return slackMessage{}, false, nil
 }
 
 func incomingFrom(channelID string, msg slackMessage) IncomingMessage {
@@ -486,6 +866,33 @@ func (g *Gateway) dueForThreadScan(channelID string) bool {
 	return true
 }
 
+// parentHasNewReply reports a reply this scan has not consumed.
+// A higher reply_count is enough. The same count still counts when
+// latest_reply is ahead of this thread's cursor.
+func (g *Gateway) parentHasNewReply(channelID, parentTS, floor string, parent slackMessage) bool {
+	if parent.ReplyCount > g.replyCount(channelID+"\x00"+parentTS) {
+		return true
+	}
+	latest := strings.TrimSpace(parent.LatestReply)
+	if latest == "" {
+		return false
+	}
+	cursor := g.peekParentCursor(channelID, parentTS)
+	if cursor == "" {
+		cursor = strings.TrimSpace(floor)
+	}
+	return slackTSAfter(latest, cursor)
+}
+
+func (g *Gateway) peekParentCursor(channelID, parentTS string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.parentCursors == nil {
+		return ""
+	}
+	return g.parentCursors[channelID+"\x00"+parentTS]
+}
+
 func (g *Gateway) replyCount(key string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -501,35 +908,78 @@ func (g *Gateway) setReplyCount(key string, n int) {
 	g.replyCounts[key] = n
 }
 
-func (g *Gateway) threadReplies(ctx context.Context, channelID, parentTS, oldest string) ([]slackMessage, error) {
+func (g *Gateway) threadReplies(ctx context.Context, channelID, parentTS, oldest string) ([]slackMessage, bool, error) {
+	var collected []slackMessage
+	cursor := ""
+	for page := 0; page < 4; page++ {
+		batch, next, hasMore, err := g.threadReplyPage(ctx, channelID, parentTS, oldest, cursor)
+		if err != nil {
+			return nil, false, err
+		}
+		collected = append(collected, batch...)
+		next = strings.TrimSpace(next)
+		if next == "" || page == 3 {
+			truncated := replyPageTruncated(len(batch), next, hasMore)
+			for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
+				collected[i], collected[j] = collected[j], collected[i]
+			}
+			return collected, truncated, nil
+		}
+		cursor = next
+	}
+	return collected, true, nil
+}
+
+// replyPageTruncated reports that this page is not the end of the thread.
+// A missing has_more together with a full page is treated as truncated:
+// Slack omits the flag often enough that sealing the parent would drop the rest.
+// An explicit has_more=false is complete even when the page is full.
+func replyPageTruncated(n int, next string, hasMore *bool) bool {
+	if next != "" {
+		return true
+	}
+	if hasMore != nil {
+		return *hasMore
+	}
+	return n >= 50
+}
+
+func (g *Gateway) threadReplyPage(ctx context.Context, channelID, parentTS, oldest, cursor string) ([]slackMessage, string, *bool, error) {
 	q := url.Values{}
 	q.Set("channel", channelID)
 	q.Set("ts", parentTS)
 	q.Set("limit", "50")
+	// Slack treats oldest as exclusive. The reply that lands on the cursor
+	// would otherwise stay out of every later page.
+	q.Set("inclusive", "true")
 	if oldest != "" {
 		q.Set("oldest", oldest)
 	}
+	if cursor != "" {
+		q.Set("cursor", cursor)
+	}
 	var payload struct {
-		OK       bool           `json:"ok"`
-		Error    string         `json:"error"`
-		Messages []slackMessage `json:"messages"`
+		OK               bool           `json:"ok"`
+		Error            string         `json:"error"`
+		HasMore          *bool          `json:"has_more"`
+		Messages         []slackMessage `json:"messages"`
+		ResponseMetadata struct {
+			NextCursor string `json:"next_cursor"`
+		} `json:"response_metadata"`
 	}
 	if err := g.get(ctx, "conversations.replies", q, &payload); err != nil {
-		return nil, err
+		return nil, "", nil, err
 	}
 	if !payload.OK {
 		if payload.Error == "ratelimited" {
-			return nil, &rateLimitError{wait: 30 * time.Second}
+			return nil, "", nil, &rateLimitError{wait: 30 * time.Second}
 		}
 		if payload.Error == "" {
 			payload.Error = "unknown"
 		}
-		return nil, fmt.Errorf("%s", payload.Error)
+		return nil, "", nil, fmt.Errorf("%s", payload.Error)
 	}
-	for i, j := 0, len(payload.Messages)-1; i < j; i, j = i+1, j-1 {
-		payload.Messages[i], payload.Messages[j] = payload.Messages[j], payload.Messages[i]
-	}
-	return payload.Messages, nil
+	return payload.Messages, payload.ResponseMetadata.NextCursor, payload.HasMore, nil
 }
 
 func (g *Gateway) setWatermark(channelID, ts string) {
@@ -582,6 +1032,16 @@ func (g *Gateway) acceptMessage(msg slackMessage) bool {
 	return true
 }
 
+// acceptThreadReply delivers the copy that lives in the thread. Slack keeps
+// subtype thread_broadcast on that copy as well as on the channel copy.
+// History still drops the channel copy, so the same ts is posted once.
+func (g *Gateway) acceptThreadReply(msg slackMessage) bool {
+	if msg.Subtype == "thread_broadcast" && threadParentTS(msg) != "" {
+		msg.Subtype = ""
+	}
+	return g.acceptMessage(msg)
+}
+
 func (g *Gateway) dispatch(msg IncomingMessage) {
 	if g.handler == nil {
 		return
@@ -630,9 +1090,15 @@ func (g *Gateway) authTest(ctx context.Context) (string, error) {
 	return payload.UserID, nil
 }
 
-func (g *Gateway) listIMChannels(ctx context.Context) ([]string, error) {
-	var ids []string
-	cursor := ""
+func (g *Gateway) listIMChannels(ctx context.Context) ([]string, bool, error) {
+	g.mu.Lock()
+	cursor := g.channelWalkCursor
+	walk := append([]string{}, g.channelWalkIDs...)
+	g.mu.Unlock()
+	seen := make(map[string]struct{}, len(walk))
+	for _, id := range walk {
+		seen[id] = struct{}{}
+	}
 	for page := 0; page < 5; page++ {
 		q := url.Values{}
 		q.Set("types", "im,mpim")
@@ -652,50 +1118,92 @@ func (g *Gateway) listIMChannels(ctx context.Context) ([]string, error) {
 			} `json:"response_metadata"`
 		}
 		if err := g.get(ctx, "conversations.list", q, &payload); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if !payload.OK {
 			if payload.Error == "ratelimited" {
-				return nil, &rateLimitError{wait: 30 * time.Second}
+				return nil, false, &rateLimitError{wait: 30 * time.Second}
 			}
 			if payload.Error == "" {
 				payload.Error = "unknown"
 			}
-			return nil, fmt.Errorf("slack list failed: %s", payload.Error)
+			return nil, false, fmt.Errorf("slack list failed: %s", payload.Error)
 		}
 		for _, ch := range payload.Channels {
-			if id := strings.TrimSpace(ch.ID); id != "" {
-				ids = append(ids, id)
+			id := strings.TrimSpace(ch.ID)
+			if id == "" {
+				continue
 			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			walk = append(walk, id)
 		}
 		cursor = strings.TrimSpace(payload.ResponseMetadata.NextCursor)
 		if cursor == "" {
 			break
 		}
 	}
-	return ids, nil
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if cursor == "" {
+		g.channelWalkCursor = ""
+		g.channelWalkIDs = nil
+		return walk, true, nil
+	}
+	g.channelWalkCursor = cursor
+	g.channelWalkIDs = append([]string{}, walk...)
+	return walk, false, nil
+}
+
+func mergeChannelIDs(base, extra []string) []string {
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, batch := range [][]string{base, extra} {
+		for _, id := range batch {
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 type slackMessage struct {
-	TS         string `json:"ts"`
-	ThreadTS   string `json:"thread_ts"`
-	User       string `json:"user"`
-	Text       string `json:"text"`
-	BotID      string `json:"bot_id"`
-	Subtype    string `json:"subtype"`
-	ReplyCount int    `json:"reply_count"`
+	TS          string `json:"ts"`
+	ThreadTS    string `json:"thread_ts"`
+	User        string `json:"user"`
+	Text        string `json:"text"`
+	BotID       string `json:"bot_id"`
+	Subtype     string `json:"subtype"`
+	ReplyCount  int    `json:"reply_count"`
+	LatestReply string `json:"latest_reply"`
 }
 
-func (g *Gateway) history(ctx context.Context, channelID, oldest string) ([]slackMessage, error) {
+func (g *Gateway) history(ctx context.Context, channelID, oldest, resume string) ([]slackMessage, string, error) {
 	var collected []slackMessage
-	cursor := ""
+	cursor := resume
+	next := ""
 	for page := 0; page < 4; page++ {
-		msgs, next, err := g.historyPage(ctx, channelID, oldest, cursor, 20)
+		msgs, pageNext, err := g.historyPage(ctx, channelID, oldest, cursor, 20)
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		collected = append(collected, msgs...)
-		if next == "" || len(msgs) == 0 {
+		next = strings.TrimSpace(pageNext)
+		// An empty page is not the end. Slack returns zero rows with a
+		// cursor while more messages sit behind it. Clearing that cursor
+		// lets the watermark move over the tail that was never read.
+		// The same cursor on an empty page is not progress: keep it, and
+		// leave the watermark where it is. A repeated cursor that still
+		// carries rows is a later page, so the walk continues.
+		if next == "" || (len(msgs) == 0 && next == cursor) {
 			break
 		}
 		cursor = next
@@ -704,7 +1212,37 @@ func (g *Gateway) history(ctx context.Context, channelID, oldest string) ([]slac
 	for i, j := 0, len(collected)-1; i < j; i, j = i+1, j-1 {
 		collected[i], collected[j] = collected[j], collected[i]
 	}
-	return collected, nil
+	return collected, next, nil
+}
+
+func (g *Gateway) historyResume(channelID string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.historyResumeCursor[channelID]
+}
+
+func (g *Gateway) setHistoryResume(channelID, cursor, newest string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.historyResumeCursor == nil {
+		g.historyResumeCursor = map[string]string{}
+	}
+	g.historyResumeCursor[channelID] = cursor
+	if g.historyHigh == nil {
+		g.historyHigh = map[string]string{}
+	}
+	if slackTSAfter(newest, g.historyHigh[channelID]) {
+		g.historyHigh[channelID] = newest
+	}
+}
+
+func (g *Gateway) clearHistoryResume(channelID string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.historyResumeCursor, channelID)
+	high := g.historyHigh[channelID]
+	delete(g.historyHigh, channelID)
+	return high
 }
 
 func (g *Gateway) historyPage(ctx context.Context, channelID, oldest, cursor string, limit int) ([]slackMessage, string, error) {
