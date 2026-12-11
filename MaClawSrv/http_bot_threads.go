@@ -111,9 +111,17 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
 		started := time.Now()
+		// A greeting and a decision both run here. The log has to say
+		// which one it was: they use different budgets, and a slow
+		// greeting that looks like a slow decision sends the reader to
+		// the wrong place.
+		pass := "decision"
+		if agentservice.IsBotSmallTalkPrompt(system) {
+			pass = "chat"
+		}
 		cfg, err := s.svc.ControlPlaneLLMConfig(p)
 		if err != nil {
-			log.Printf("[bot-intake] classify user=%s config_err=%v dur_ms=%d", p.UserID, err, time.Since(started).Milliseconds())
+			log.Printf("[bot-intake] classify user=%s pass=%s config_err=%v dur_ms=%d", p.UserID, pass, err, time.Since(started).Milliseconds())
 			return "", err
 		}
 		cfg = srvIntentLLMConfig(cfg)
@@ -140,10 +148,10 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 			// The ack the person reads depends on this call. A timeout or a
 			// provider error both surface in the chat as the same canned
 			// receipt, so the cause has to live here.
-			log.Printf("[bot-intake] classify user=%s err=%v dur_ms=%d", p.UserID, err, time.Since(started).Milliseconds())
+			log.Printf("[bot-intake] classify user=%s pass=%s err=%v dur_ms=%d", p.UserID, pass, err, time.Since(started).Milliseconds())
 			return "", err
 		}
-		log.Printf("[bot-intake] classify user=%s ok dur_ms=%d out_len=%d", p.UserID, time.Since(started).Milliseconds(), len(resp.Content))
+		log.Printf("[bot-intake] classify user=%s pass=%s ok dur_ms=%d out_len=%d", p.UserID, pass, time.Since(started).Milliseconds(), len(resp.Content))
 		return resp.Content, nil
 	}
 }

@@ -86,6 +86,32 @@ func (s *Service) writeBotOwnerLLM(ctx context.Context, tenantID string, rec rec
 	return s.markOwnerLLMPushed(ctx, tenantID, hubUserID, token, endpoint, stamp)
 }
 
+// ensureOwnerLLMForChat keeps the srv able to answer the next message.
+//
+// A chat is settled without preparing the instance, so the owner's model
+// config is ensured here instead. Without it the srv's classifier has no
+// model to ask, and the next message that needs a decision comes back as a
+// new task with the person's own words as the order — the failure this
+// whole path exists to prevent. A failure here is not fatal: the chat is
+// answered from the shared line either way.
+func (s *Service) ensureOwnerLLMForChat(ctx context.Context, tenantID string, rec record, userID string, noDesktop bool, botID string) {
+	if s == nil || s.OwnerLLM == nil || strings.TrimSpace(userID) == "" {
+		return
+	}
+	llmRec := rec
+	if noDesktop {
+		if public, err := s.load(ctx, tenantID); err == nil {
+			llmRec = public
+		}
+	}
+	step := time.Now()
+	err := s.ensureBotOwnerLLM(ctx, tenantID, llmRec, userID)
+	traceBot(botID, "owner_llm_chat", err,
+		"group", botLLMServiceGroupID,
+		"dur_ms", traceMS(time.Since(step)),
+	)
+}
+
 // llmConfigIncomplete is MaClaw refusing the turn before the agent starts.
 // Readiness uses one fixed sentence. Matching only that sentence keeps a
 // later failure, even one that mentions the same words, from sending the

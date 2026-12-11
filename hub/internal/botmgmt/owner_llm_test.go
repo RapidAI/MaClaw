@@ -112,7 +112,7 @@ func TestBotMessageUsesOwnerViewerTokenOnSystemFree(t *testing.T) {
 	svc.OwnerLLM = issuer
 	ctx := context.Background()
 
-	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "hello"); err != nil {
+	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "do the report"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "again"); err != nil {
@@ -240,7 +240,7 @@ func TestBotMessageWithoutPublicURLDoesNotCallTheModel(t *testing.T) {
 	svc := NewService(settings)
 	svc.HTTP = srv.Client()
 	svc.OwnerLLM = issuer
-	_, err = svc.PostMessage(context.Background(), "tenant-a", "alice", "bot_alice", "hello")
+	_, err = svc.PostMessage(context.Background(), "tenant-a", "alice", "bot_alice", "do the report")
 	if !errors.Is(err, ErrSrv) || !strings.Contains(err.Error(), "hub public url is not configured") {
 		t.Fatalf("err = %v", err)
 	}
@@ -301,7 +301,7 @@ func TestOwnerLLMTokenStaysOnProvisionedPrincipal(t *testing.T) {
 	svc.Now = func() time.Time { return time.Date(2026, 10, 9, 3, 0, 0, 0, time.UTC) }
 	svc.OwnerLLM = issuer
 	ctx := context.Background()
-	for _, text := range []string{"hello", "again"} {
+	for _, text := range []string{"do the report", "again"} {
 		if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", text); err != nil {
 			t.Fatal(err)
 		}
@@ -379,7 +379,7 @@ func TestRepeatedMessageSkipsUnchangedInstanceMetadata(t *testing.T) {
 	svc := NewService(settings)
 	svc.HTTP = srv.Client()
 	ctx := context.Background()
-	for _, text := range []string{"hello", "again"} {
+	for _, text := range []string{"do the report", "again"} {
 		if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", text); err != nil {
 			t.Fatal(err)
 		}
@@ -436,7 +436,7 @@ func TestOwnerBearerIsReusedUntilItExpires(t *testing.T) {
 	svc.HTTP = srv.Client()
 	svc.Now = func() time.Time { return now }
 	ctx := context.Background()
-	for _, text := range []string{"hello", "again"} {
+	for _, text := range []string{"do the report", "again"} {
 		if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", text); err != nil {
 			t.Fatal(err)
 		}
@@ -508,7 +508,7 @@ func TestRejectedOwnerBearerIsRetriedOnce(t *testing.T) {
 	svc := newOwnerBearerService(t, srv)
 	svc.Now = func() time.Time { return now }
 	ctx := context.Background()
-	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "hello"); err != nil {
+	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "do the report"); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -562,7 +562,7 @@ func TestRejectedOwnerBearerStopsAfterOneRetry(t *testing.T) {
 	defer srv.Close()
 	svc := newOwnerBearerService(t, srv)
 	svc.Now = func() time.Time { return now }
-	_, err := svc.PostMessage(context.Background(), "tenant-a", "alice", "bot_alice", "hello")
+	_, err := svc.PostMessage(context.Background(), "tenant-a", "alice", "bot_alice", "do the report")
 	if err == nil || !strings.Contains(err.Error(), "status 401") {
 		t.Fatalf("error = %v", err)
 	}
@@ -654,7 +654,7 @@ func TestWipedOwnerLLMConfigIsPushedAgain(t *testing.T) {
 	svc.Now = func() time.Time { return now }
 	svc.OwnerLLM = &countingOwnerLLM{url: "https://hub.example/api/llm/v1"}
 	ctx := context.Background()
-	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "hello"); err != nil {
+	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "do the report"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "again"); err != nil {
@@ -805,7 +805,7 @@ func TestBotMessagePushesSelectedAnthropicProvider(t *testing.T) {
 	svc.HTTP = srv.Client()
 	svc.OwnerLLM = &countingOwnerLLM{url: endpoint}
 	ctx := context.Background()
-	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "hello"); err != nil {
+	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "do the report"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := svc.PostMessage(ctx, "tenant-a", "alice", "bot_alice", "again"); err != nil {
