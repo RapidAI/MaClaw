@@ -496,7 +496,11 @@
   (`.aap-step-status`) is a currentColor-tinted pill: muted by default
   (pending/skipped/interrupted/held), re-tinted per row `data-status`
   (running/completed/failed) by rules in `120-app-responsive.css` that win on
-  specificity alone — the old `.mc-execution-step > span:last-child` muted
+  specificity alone — failed rows went QUIET on 2026-12-11 (operator: 出错的
+  不要红背景，只要红标题): no red row wash, no red border; the failure signal
+  is the red `.mc-execution-step-title` (plus the red icon mark and status
+  pill); dark needs its own `!important` title rule to out-rank the dark
+  title lock. The old `.mc-execution-step > span:last-child` muted
   `!important` color lock in `110-mc-app-shell.css` was removed for exactly
   that, do not reinstate it. Gate CTAs carry colors as
   `--capc-gate-bg/-fg/-bd` custom properties (component inline) while
@@ -517,6 +521,27 @@
   components pattern as top-header-preview.html; `#App` there is only the
   theme-token carrier (product `#App` layout rules do not apply, the preview
   nests a `.pcp-page` wrapper).
+- The popover step card's testids are `coding-step-statuses` (timeline) and
+  `coding-step-N` (rows) — the ONLY renderer is AIAssistantPanel's 编程环境
+  popover. The pet-store reference skin (100-pet-store-mc.css) once carried
+  UNSCOPED `[data-testid='coding-step-statuses']` /
+  `[data-testid^='coding-step-']` rules for the retired task-execution-page
+  layout; the prefix selector matched the TIMELINE itself
+  ("coding-step-statuses" starts with "coding-step-"), and its
+  `align-items: center !important` on the flex-column card shrank every row
+  to content width and centered it (2026-12-11 screenshot: T1/T2 looked
+  full-width only because their long summaries filled the row; T3-T5 were
+  floating centered pills), while `margin:16px auto / max-width:700px /
+  padding / surface+border / font-size` `!important`s wrecked the card's
+  quiet palette. That block is now deleted (the scoped
+  `.mc-task-execution` copies further down remain); the popover card is
+  owned solely by the `#App [data-testid=coding-control-popover]
+  .mc-execution-*` block in 110-mc-app-shell.css + dark rules. Lesson
+  encoded in the harness: the preview renders the REAL testids since
+  2026-12-11 (it used `preview-step-*` before, which is exactly why the
+  collision shipped invisible) — keep it that way; never add unscoped
+  `[data-testid^=…]` rules, prefix selectors catch every testid sharing the
+  prefix.
 - Plan-gate auto-approve (2026-12-01): the GUI workbench gate starts a
   60s countdown (`CODING_PLAN_GATE_AUTO_APPROVE_SECS`, AIAssistantPanel) when
   `codingPlanGateOpen` flips true, shown as 「待开始实施 · Ns 后自动开始」 on
@@ -2043,6 +2068,24 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   「目录非空」（Windows 上偶发）。等的是**存储里**那份读得到，不是内存那份：
   改了但没落盘时内存里已经变了，读内存证明不了写盘发生过
   （`guiapp/profile_stage1_test.go` 的 `waitForPersistedProfileValue`）。
+- **`manage_user_model` 的 correct 对雷区不许「替换 + 钉死」**（D18）：雷区是
+  多值维度，一条一条加。这个工具以前走 `CorrectDimension` —— 多值维度**整体
+  替换**（用户说过「别用 PDF」，模型再补一条「别再搞竞品分析」，前一条当场
+  没了），而且把维度钉成 `user_confirmed`（钉住了以后采集端只补证据、再也加
+  不进新雷区 → 用户说「以后别用 PPT」进不了雷区，**雷区过滤对新雷区失效**）。
+  现在走 `ApplyCorrection`：雷区走 `UpdateDimension`（一条一条加、不钉），
+  其它维度照旧是「替换 + 用户确认」（§2.4 的规矩二）
+  （`guiapp/im_tools_user_model.go`）。话也要说准：雷区是「加一条」，回复写
+  「已加入雷区: X」，不说「置信度 1.00, 用户确认」。
+- **shadow 台账的裁剪要原子替换**（§17.1）：裁剪原来直接 `os.WriteFile` ——
+  那是「先截断再写」，写失败（磁盘满、权限、文件被占用）整份台账当场没了，
+  而且一声不响。现在先写 `<path>.tmp` 再改名（house pattern：
+  `corelib/agentgroup/persist.go` 那一套），失败进 `shadow_last_error`，台账
+  原封不动。追加路径也补了 close 的错误检查 —— 「写成功但没真正落盘」只有
+  close 才报得出来。
+- **维度别名表要有钉子**（§3.3 / §6）：旧 6 个维度名、中文标签、口语别名都要
+  认得 —— 别名表少一条，老用户那条维度就读不到了，而且**静默**（读不到就当
+  没设置）。`corelib/user/dimension_alias_test.go`。
 - **跨端冲突要「合并后重推」，不是只拉不推**（§6 跨端验收）：Hub 端用
   `if_match_revision` 做乐观并发，服务端 revision 变了就回 409。客户端这时要
   **拉回来合并 → 换掉过期的 revision → 再推一次**

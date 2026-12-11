@@ -6,6 +6,7 @@ package guiapp
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
@@ -121,7 +122,23 @@ func (h *IMMessageHandler) userModelCorrect(model *user.Model, args map[string]i
 		return "缺少 value 参数"
 	}
 
-	if err := model.CorrectDimension(dimension, value); err != nil {
+	// 走 ApplyCorrection，而不是直接 CorrectDimension。
+	//
+	// 雷区是**多值**维度：一条一条加（D18）。CorrectDimension 对多值维度是
+	// **整体替换** —— 用户说过「别用 PDF」，模型再用这个工具补一条
+	// 「别再搞竞品分析」，前一条当场没了。而且它把维度钉成 user_confirmed，
+	// 钉住了以后采集端就加不进新雷区了（UpdateDimension 见到 user_confirmed
+	// 只补证据、不动结论）—— 用户以后说「以后别用 PPT」都进不了雷区，
+	// 雷区过滤对新雷区失效。
+	//
+	// 其它维度照旧是「替换 + 用户确认」（§2.4 的规矩二）。
+	canonical := user.CanonicalDimensionName(dimension)
+	isTaboo := canonical == user.DimensionTaboos
+	if err := model.ApplyCorrection(canonical, value, user.Evidence{
+		Observation: fmt.Sprintf("用户明确纠正: %s", value),
+		Timestamp:   time.Now(),
+		Source:      "user",
+	}); err != nil {
 		return fmt.Sprintf("修正失败: %v", err)
 	}
 
@@ -129,6 +146,10 @@ func (h *IMMessageHandler) userModelCorrect(model *user.Model, args map[string]i
 		return fmt.Sprintf("保存失败: %v", err)
 	}
 
+	if isTaboo {
+		// 雷区是**加一条**，不是「设置成」—— 话要说准。
+		return fmt.Sprintf("已加入雷区: %s", value)
+	}
 	return fmt.Sprintf("已将 %s 设置为: %s (置信度: 1.00, 用户确认)", dimension, value)
 }
 
