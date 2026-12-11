@@ -167,6 +167,61 @@ func (s *Service) ensureBotScreen(ctx context.Context, spec Spec) error {
 	})
 }
 
+// How long a just-started container may take before its supervisor accepts
+// "ensure". The ensure command itself blocks until the screen is up; this
+// wait is only for docker exec failing while pid 1 is still coming up.
+var (
+	botScreenOpenWait = 8 * time.Second
+	botScreenOpenGap  = 200 * time.Millisecond
+)
+
+// ensureBotScreen opens one bot's screen inside an already running container.
+// Callers of the same bot share one flight, so three bots starting together
+// open three screens and two callers of one bot open it once.
+func (s *Service) ensureBotScreen(ctx context.Context, spec Spec) error {
+	key, err := specKey(spec)
+	if err != nil {
+		return err
+	}
+	return s.flightErr("botscreen\x00"+key, ctx, func(ctx context.Context) error {
+		name := containerName(spec.TenantID, spec.UserID)
+		deadline := time.Now().Add(botScreenOpenWait)
+		timer := time.NewTimer(botScreenOpenGap)
+		defer timer.Stop()
+		var last error
+		for {
+			out, execErr := s.docker(ctx, "exec", name, "python3", "/desktop_supervisor.py", "ensure", key)
+			if execErr == nil {
+				if _, parseErr := desktop.ParseEnsure(out); parseErr != nil {
+					return parseErr
+				}
+				s.noteBotOwner(spec)
+				log.Printf("[desktopd] bot screen ensured tenant=%s user=%s bot=%s", spec.TenantID, spec.UserID, spec.BotID)
+				return nil
+			}
+			last = execErr
+			if botScreenOpenWait <= 0 || time.Now().After(deadline) || ctx.Err() != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				return last
+			}
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(botScreenOpenGap)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-timer.C:
+			}
+		}
+	})
+}
+
 // stopOwnerOnlyWhileBotsBusy stops only the owner's own display when an
 // isolated bot of this owner is working or has a person on it. docker stop
 // would end that bot's task. It reports whether it handled the stop.
