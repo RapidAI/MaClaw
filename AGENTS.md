@@ -228,14 +228,54 @@
 
 ## Known test quirks
 
-- A full `go test ./MaClawSrv` on Windows is not a clean baseline: tests that
-  expect Linux desktop tooling fail when `docker`/`setsid` are absent, and
-  `TestDesktopPromptStopsBeforeOrderOrPayment`, `TestModelServiceLogPath`,
-  `TestScreenshotBeforeOpenScreenIsRefused`, `TestLongJobKillStopsTheChildProcess`,
-  `TestLongJobKillSkipsARecycledPid`, and `TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop`
-  were observed failing together in that environment. Re-run targeted tests or
-  compile-only (`-run TestNonExistentCompileOnly -count=0`) before treating a
-  MaClawSrv full-suite failure as a regression from local changes.
+- A full `go test ./MaClawSrv` on Windows is a clean baseline as of
+  2026-12-11 (0 failures). The tests that used to fail here were fixed at
+  their root rather than skipped: the checkout prompt contract
+  (`TestDesktopPromptRoutesPaymentThroughTheCheckoutGate`), the notify counter's
+  test state (`TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop`), the platform-neutral
+  log path (`TestModelServiceLogPath`), the OpenAPI route table
+  (`TestOpenAPICoversRegisteredAdminRoutes`), the numeric `protocol_version` in
+  `/health` and `/version` (`TestSystemEndpoints`), the checkout hold's
+  ownership pin (`TestHubBotUsesThePersonsDesktop`,
+  `TestScreenScanCacheIsDroppedAfterAScreenAffectingAction`), the docker-free screen
+  refusal (`TestScreenshotBeforeOpenScreenIsRefused`) and the probed Python
+  interpreter (`TestRecoveryFileTransformRegressionThroughInvokeTool`).
+  `TestLongJobKillStopsTheChildProcess` and
+  `TestLongJobKillSkipsARecycledPid` still need `setsid` on Linux.
+  Re-run targeted tests or compile-only
+  (`-run TestNonExistentCompileOnly -count=0`) before treating a MaClawSrv
+  full-suite failure as a regression from local changes.
+- An admin route registered with `s.mux.HandleFunc` needs an `openAPIRoutes`
+  entry, and that entry needs a registered route:
+  `TestOpenAPICoversRegisteredAdminRoutes` compares both directions. A mutation under
+  `/api/v1/admin/` is owner-only by default (`isOwnerOpenAPIRoute` or
+  `AdminRole: "owner"`); a handler that only authenticates an admin session
+  belongs in the explicit `allowedOperatorOrPublic` list of
+  `TestOpenAPIAdminMutationsAreOwnerOnlyUnlessExplicitlyAllowed`.
+- A checkout hold pins the desktop for its person: `noteDesktopHold` stores
+  `desktopPersonInstance[tenant\0user]`, and `desktopBlockedByPerson` then
+  refuses every later step of that user with "用户正在这个桌面里登录或验证".
+  The pin is process state, so a test that holds a checkout must clear it:
+  `desktopCheckoutGateStateCleanup` in `desktop_checkout_gate_test.go` does
+  that. Without it, the next test of the same user reads a desktop that is
+  "at the keyboard".
+- The notify cap is durable process state: `multibotStatePath` points at the
+  real `~/.maclaw/multibot-state.json`, so a notify test that does not call
+  `useTempMultibotState(t)` spends the real per-run budget and the next run of
+  that test is refused with "already sent 8 messages".
+- Desktop tests must not need docker: stub `desktopEnsureFn` for the endpoint and
+  `desktopRemoteScreenshot` for the capture, the way
+  `TestScreenshotBeforeOpenScreenIsRefused` does. The screen of an isolated
+  bot is opened once before its first screen step (the cold-container fix),
+  so a test that asserts the screen was never opened encodes the old
+  contract.
+- On Windows `python3` is the Microsoft Store alias stub and only prints
+  "Python was not found"; `desktopRecoveryPythonBin` probes the interpreter
+  (`import csv`) and falls back to `python`, and skips when none works.
+- `/health` and `/version` carry a numeric `protocol_version` next to the
+  string fields: decode them into `map[string]any`, not `map[string]string`.
+- `modelServiceLogPath` is a local file path: assert it with
+  `filepath.Join`, never with a hard-coded POSIX suffix.
 - Frontend vitest must run from `guiapp/frontend/` (the `npm test` cwd), not
   `frontend/src/`: several suites read CSS with
   `join(process.cwd(), 'src/...')`, so a `src` cwd fails them with ENOENT on
@@ -8129,6 +8169,32 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   跑（桌面安装包 + maclawsrv + MaClawGo.apk 一起发）。推 main 不会发版，
   只跑 CI（`mobilebot.yml` 出的是 debug APK，不发布）。
 
+## 任务行自己说清楚在等什么（next_action 跟随投影）
+
+- **`next_action` 不是创建时写死的一句话**：它原来只在建行时写成
+  `awaiting execution`，之后再没人改。结果一条等人回复的承诺在任务列表里
+  同时出现「等待回复」和「awaiting execution」两行互相矛盾的话
+  （2026-12-11，桌面自动交还后停了一夜的那条）。现在每次投影（lease 结束、
+  恢复投影）都按 `status` + `wait_reason` 重写它：
+  `commitmentNextActionForProjection`（`corelib/agentservice/commitment_store.go`）。
+  一个等待原因只对应一个下一步，终态清空。
+- **等人的上限没变**：`commitmentWaitingCloseAfter` 仍是 72 小时
+  （`corelib/agentservice/service_commitments.go`）。到期自动关闭并给一条
+  通知，没到期就靠提醒唤醒与用户的回复推进——所以「等人回复」是设计上的
+  停靠，不是被遗弃的行。
+- **交还续跑必须带任务名**：Hub 侧把「这条任务叫什么」一起发下去
+  （message metadata 的 `bot_task`），节点侧不再从续跑指令正文里取标题
+  （`desktop_continuation` 标记，`stampBotRunIdentity`）。以前任务列表第一行
+  直接是「桌面已自动交还给你（对方一段时间没再操作）。先看清当前页面：…」。
+  没有任务名的续跑用「继续刚才的任务」兜底；人的原话仍然用自己的话命名。
+- **前端跟这条规矩对齐**：等你的任务行是琥珀色 attention（以前没记录到问题
+  时是灰色 `is-muted`，和「等待回复」自相矛盾），占位文案不再当步骤显示，
+  交还提示里也不许出现占位文案。
+- **测试**：`corelib/agentservice/commitment_next_action_test.go`、
+  `corelib/agentservice/bot_run_meta_continuation_test.go`、
+  `hub/internal/botmgmt/desktop_task_label_test.go`、
+  `guiapp/frontend/src/components/bots/DesktopBotWorkspace.test.tsx`。
+
 ## 发版资源必须入库：被"清理 build 目录"吃掉的三样东西 (2026-12-11)
 
 V8.6.0.12894 → 12895 这一轮把同一类根因挖出来了：**发版要用的资源不在仓库里**。
@@ -8157,3 +8223,29 @@ V8.6.0.12894 → 12895 这一轮把同一类根因挖出来了：**发版要用�
 checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷到
 `build/appicon.png`（与 run 579 成功那次的资产是同一个 blob）。
 
+
+## 并发会话的工作区：提交前必须逐处核对净删除 (2026-12-11)
+
+多会话同时改这个仓库时，工作区里会混着**别的会话的在途改动**。2026-12-11 这一轮
+就遇到一次：一份改动把三处**已落地的根因修复连同钉子一起删了** ——
+
+| 被删的 | 护住什么 |
+| --- | --- |
+| `hub/internal/httpapi/profile_handler.go` 的 `profileSyncFileMu` | 首次同步「只许创建」的竞态（两个并发请求都落盘，后写覆盖先写，两边都收到 200） |
+| 同上的 `profileBudgetMu` | 每日模型调用总闸的读-改-写（并发下发比记的多） |
+| `corelib/user/model.go` 的 `NormalizeOwnerID` | 空 owner 与桌面主助手是同一份文件却开成两份内存副本（谁最后存谁说了算） |
+| `guiapp/app_profile_sync.go` 的 `setProfileSyncRevision` | 拉取后记不住云端 revision → 下次推送每次都吃 409 |
+
+三个钉子文件（`profile_sync_race_test.go`、`profile_budget_race_test.go`、
+`guiapp/profile_owner_key_test.go`）同时被删，AGENTS.md 与
+`docs/user-profile-server-plan-zh.md` 里对应的记录也被抹掉 —— **钉子被删掉，
+根因就又开着，而 CI 是绿的**。
+
+四条规矩：
+
+1. **提交前先看净删除**：`git diff --numstat HEAD` 里出现成百行的负数，先问
+   「这是重构还是回退」。**代码 + 测试 + 文档记录同时消失**，几乎一定是回退。
+2. **删测试文件比删实现更需要理由**：钉子没了，修复就等于没做。
+3. **恢复别人改坏的文件用 `git checkout HEAD -- <path>`**：工作区回到 HEAD 时
+   不产生提交，也不会误伤同文件里别人的新改动。
+4. **提交一律路径限定**：`git commit -- <paths>`，不要 `git commit -a`。
