@@ -8404,6 +8404,10 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   panel 选择优先于 Hub 下发的规格（`desktopd/service.go` 里 spec 归一化处），
   之后 reconcile 就不会再压回 3g。容器本身不用重启，desktopd 重启后
   boot watch 会把已经在跑的桌面认回来。
+- **钉子**：`desktopd/panel_resources_test.go` 的
+  `TestLoadPanelResourcesReadsTheSavedChoice`——手写的
+  `desktop_resources.json` 在启动时能被读进来，并且盖过请求里的规格。
+  没有这条钉子，「文件写了」和「文件生效」之间就隔着一个没人验的假设。
 - **/dev/shm 改不了**：`docker update` 没有 `--shm-size`（本机和节点上的
   docker 都没有），只能重建容器；而工作容器的创建命令
   （`desktopd/workspace.go`）**根本不传 `--shm-size`**，所以它永远是 docker

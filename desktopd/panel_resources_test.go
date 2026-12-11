@@ -38,6 +38,37 @@ func TestPanelResourcesOverrideTheRequestedSize(t *testing.T) {
 	}
 }
 
+// The file a node gets by hand is read the same way at startup. Without
+// this, a saved size is a sheet of paper: the process only reads it once,
+// when it boots, and a file written after that is never seen (2026-12-11:
+// this file is what keeps a node's containers at 6g while the Hub link is
+// down and the local default would say 3g).
+func TestLoadPanelResourcesReadsTheSavedChoice(t *testing.T) {
+	dir := t.TempDir()
+	t.Cleanup(func() { panelResources.Store(nil) })
+	if err := os.WriteFile(filepath.Join(dir, "desktop_resources.json"), []byte(`{"memory":"6g","cpus":"4","shm_size":"2g"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	LoadPanelResources(dir)
+	choice := panelResourceChoice()
+	if choice == nil || choice.Memory != "6g" || choice.CPUs != "4" || choice.ShmSize != "2g" {
+		t.Fatalf("loaded panel size = %+v", choice)
+	}
+	// And it wins over the size that was asked for.
+	spec, err := normalize(Spec{TenantID: "tenant-a", UserID: "alice", Memory: "3g", CPUs: "1.5", ShmSize: "1g"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spec.Memory != "6g" || spec.CPUs != "4" || spec.ShmSize != "2g" {
+		t.Fatalf("panel size did not reach the spec: %+v", spec)
+	}
+	// A file the loader cannot read leaves the size alone.
+	LoadPanelResources(filepath.Join(dir, "missing"))
+	if panelResourceChoice() != nil {
+		t.Fatal("a missing file must not leave a size behind")
+	}
+}
+
 func TestAdminResourceSaveRejectsAnEmptySize(t *testing.T) {
 	dir := t.TempDir()
 	t.Cleanup(func() { panelResources.Store(nil) })
