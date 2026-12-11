@@ -8067,3 +8067,32 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **发版是打 tag 触发的**：`main.yml` 只在 `[Vv]*` tag 或手动 dispatch 时
   跑（桌面安装包 + maclawsrv + MaClawGo.apk 一起发）。推 main 不会发版，
   只跑 CI（`mobilebot.yml` 出的是 debug APK，不发布）。
+
+## 发版资源必须入库：被"清理 build 目录"吃掉的三样东西 (2026-12-11)
+
+V8.6.0.12894 → 12895 这一轮把同一类根因挖出来了：**发版要用的资源不在仓库里**。
+三样都曾被 `b51954d00`「清理 build 脚本目录」删掉，而后来那次「恢复 build/linux CI
+脚本」的提交只补回了 `build/linux` 的一部分 —— `git add` 会静默跳过被 `.gitignore`
+忽略的路径，于是少掉的文件没人发现：
+
+| 缺什么 | 谁要它 | 症状 |
+| --- | --- | --- |
+| `build/linux/AppRun.sh` | Linux AppImage 入口脚本 | 全部 build-linux / build-linux-arm64 job 死在 "Create AppImage"（checkout 里没有脚本 = exit 127；补回脚本后 = `missing AppRun.sh` 的 exit 1） |
+| `build/darwin/entitlements.plist` | macOS `codesign --entitlements` 的输入 | build-macos 死在第 16 步，矩阵兄弟被 fail-fast 取消，release job 随之 skipped |
+| 应用图标 | AppImage / .app bundle | 资产其实在 `guiapp/build/appicon.png`，workflow 读的是被 gitignore 的根 `build/appicon.png` → 产物是"声明了图标却没有图标文件" |
+
+三条规矩：
+
+1. **发版要的脚本/模板/资产必须在库里**。`build/` 下只有产物才忽略；CI 打包脚本
+   （`build/linux/*.sh`）与 macOS 签名输入（`build/darwin/entitlements.plist`）是**源码**。
+2. **`.gitignore` 不要整目录忽略一个还含源文件的目录**。`/build/linux/` 这种写法会让
+   `git add build/linux` 跳过目录里的新脚本；改成 `/build/linux/*` + 逐个反向规则。
+   改忽略规则前先 `git check-ignore -v <file>` 确认命中的是哪一条。
+3. **workflow 引用的仓库内路径必须能被 checkout 命中**。新增/移动脚本后，做一次
+   「workflow 里引用的 `build/…` 路径 vs HEAD 树」的对照；`main.yml` 的
+   `verify-release-assets` job 会在几秒内报出缺失的打包脚本与签名输入。
+
+图标这类"脚本按固定路径读、但路径被忽略"的资产，CI 里要显式暂存：相关 job 的
+checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷到
+`build/appicon.png`（与 run 579 成功那次的资产是同一个 blob）。
+
