@@ -53,3 +53,31 @@ func TestProfileCheckDoesNotCountYesterdaysModelCalls(t *testing.T) {
 		t.Fatalf("model_calls_today = %d, want 0 (yesterday's count does not count today)", used)
 	}
 }
+
+// 「画像生效」与「画像在不在」是两件事（§18.2 的字段表里两项都有）。
+//
+// shadow 下画像照常采集照常存，但一个字都不进对话、不影响推荐（§18.1）——
+// 切 on 之前运维要看的正是这一位，只看 mode=shadow 还得自己记着「shadow 是不
+// 生效的」。诊断输出（只有一行 message）里必须能一眼看出来。
+func TestProfileCheckSaysWhetherTheProfileTakesEffect(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	t.Setenv(user.ProfileModeEnvVar, "shadow")
+	check := ProfileCheck()
+	if !strings.Contains(check.Message, "画像生效=否") {
+		t.Fatalf("the doctor output does not say the profile is inert in shadow mode: %q", check.Message)
+	}
+	if enabled, ok := check.Detail["enabled"].(bool); !ok || enabled {
+		t.Fatalf("enabled = %v, want false in shadow mode", check.Detail["enabled"])
+	}
+
+	t.Setenv(user.ProfileModeEnvVar, "on")
+	check = ProfileCheck()
+	if !strings.Contains(check.Message, "画像生效=是") {
+		t.Fatalf("the doctor output does not say the profile takes effect in on mode: %q", check.Message)
+	}
+	if enabled, ok := check.Detail["enabled"].(bool); !ok || !enabled {
+		t.Fatalf("enabled = %v, want true in on mode", check.Detail["enabled"])
+	}
+}
