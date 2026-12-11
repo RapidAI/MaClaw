@@ -121,9 +121,14 @@ func appendProfileShadowLog(path string, event user.ShadowEvent) {
 		return
 	}
 	_, writeErr := file.Write(append(line, '\n'))
-	_ = file.Close()
+	closeErr := file.Close()
 	if writeErr != nil {
 		profileShadowLogFailed("write", writeErr)
+		return
+	}
+	if closeErr != nil {
+		// 关文件时的错误才是「写成功但没真正落盘」的那一种。
+		profileShadowLogFailed("close", closeErr)
 		return
 	}
 	trimProfileShadowLog(path)
@@ -162,7 +167,23 @@ func trimProfileShadowLog(path string) {
 	if idx := strings.IndexByte(string(keep), '\n'); idx >= 0 {
 		keep = keep[idx+1:]
 	}
-	_ = os.WriteFile(path, keep, 0o600)
+	// 原子替换：先写临时文件再改名。
+	//
+	// 直接 os.WriteFile 是「先截断再写」—— 写失败（磁盘满、权限）的话整份
+	// 台账当场没了，而且一声不响。而这份台账正是切 on 之前逐条核对的依据
+	// （§17.1）：它没了，doctor 那个「本次进程 N 条」还在涨，运维以为 shadow
+	// 跑得好好的。
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, keep, 0o600); err != nil {
+		profileShadowLogFailed("trim", err)
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		profileShadowLogFailed("trim", err)
+		_ = os.Remove(tmp)
+		return
+	}
 }
 
 // ProfileShadowLog 返回最近的对照记录（最新的在后）。
