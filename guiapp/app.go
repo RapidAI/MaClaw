@@ -3459,6 +3459,44 @@ func (a *App) domReady(ctx context.Context) {
 	a.finishDomReady(ctx)
 }
 
+// startProfileRuntimeSteps 是「HTML 到位之后」要起的那三样的实现。
+//
+// 它是**测试口子**：把三样换掉，就能钉住「两条就绪路都起它们」，
+// 而不必在测试里真的起后台东西。
+var startProfileRuntimeSteps = func(a *App) {
+	a.startProfileShadowLog()
+	a.startBubaoWatch()
+	a.startBubaoProfileBriefing()
+}
+
+// startProfileRuntime 起「HTML 到位之后」的那三样后台东西：
+//
+//   - shadow 对照记录的落盘钩子（切 on 的核对面要跨会话留存）；
+//   - 布宝的 watcher（它盯着布宝自己排的活）；
+//   - 布宝开机画像卡（读项目索引，在后台做，不卡窗口）。
+//
+// 它们原来只挂在 `finishDomReady` 一条路上，而**那条路有一个提前返回**：
+// index.html 的 boot ping 还没到就 return（about:blank 先完成导航）。
+// 真正进 index.html 那次导航会再来一遍 —— **前提是 ping 那时已经到**。
+// ping 迟到、或者干脆没到（AGENTS.md 记着「有些启动它就没到」），这条路上
+// 就再没有第二次机会：那三样**一次都没起过**，而症状是静默的：
+//
+//   - shadow 对照记录永远不落盘 → 切 on 的核对面（§17.1 / §19.43 步骤 2）
+//     永远是空的，读起来像「shadow 一次都没跑过」；
+//   - 布宝开机画像卡不生成；
+//   - 布宝的 watcher 不启动。
+//
+// `markFrontendHTMLReady` 是那条备份路（boot ping 或绑定上报 html-ready）：
+// 它补的是环境检查与更新检查，**不补这三样**。现在两处都调这一处 ——
+// 三样各自都有自己的一次性保护（briefing 是包级 sync.Once，watch 自带
+// running 判断，shadow 落盘只是重挂一次 sink），起两遍也不出事。
+func (a *App) startProfileRuntime() {
+	if a == nil {
+		return
+	}
+	startProfileRuntimeSteps(a)
+}
+
 func (a *App) finishDomReady(ctx context.Context) {
 	a.frontendDOMReady.Store(true)
 	perfMarkDOMReady()
@@ -3468,6 +3506,13 @@ func (a *App) finishDomReady(ctx context.Context) {
 	log.Printf("[domReady] err=none wails navigation completed htmlReady=%v warmup_done=%v", a.frontendHTMLReady.Load(), a.warmupDone.Load())
 	if !a.frontendHTMLReady.Load() {
 		// about:blank completes navigation before index.html is requested.
+		//
+		// 这里提前返回，整段启动动作（环境检查、更新检查、布宝 watcher、
+		// 开机画像卡、shadow 落盘钩子）就都没起。真正进 index.html 那次
+		// 导航会再来一遍 —— **前提是 boot ping 那时已经到**。ping 迟到、
+		// 或者干脆没到（AGENTS.md 记着「有些启动它就没到」），这条路上就
+		// 再没有第二次机会：那三样一次都没起过，症状是静默的（详见
+		// `startProfileRuntime`）。所以它们由 HTML 到位那条路补上。
 		return
 	}
 	if !a.domReadyFinished.CompareAndSwap(false, true) {
@@ -3480,16 +3525,10 @@ func (a *App) finishDomReady(ctx context.Context) {
 	// Always arm the loop: each attempt re-reads check_update_on_startup so
 	// enabling/disabling mid-session takes effect without a restart.
 	a.startBackgroundUpdateChecks()
-	// 布宝 watches the tasks it arranged. The watcher has to run whether or
-	// not the workbench cover is open: a task that finishes while the cover
-	// is closed still has to be reported.
-	a.startBubaoWatch()
-	// 布宝 reads the operator's projects at startup and proposes a few
-	// things out of that profile. It runs in the background: the window
-	// must not wait for a model.
-	a.startBubaoProfileBriefing()
-	// 画像的 shadow 对照记录要跨会话留存：切 on 之前得能逐条核对。
-	a.startProfileShadowLog()
+	// 布宝的 watcher、开机画像卡、shadow 对照记录的落盘钩子。
+	// **两处都调**（DOM 就绪与 HTML 到位）：它们原来只挂在这一条路上，
+	// 而这条路上有个提前返回。
+	a.startProfileRuntime()
 	// Startup may begin maximised (low-res policy). Clamp after first paint so
 	// Win10 frameless windows do not sit under the taskbar.
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)
@@ -3619,6 +3658,9 @@ func (a *App) markFrontendHTMLReady() {
 	hideNativeEnvCheckSplash()
 	a.startStartupEnvironmentCheck()
 	a.startBackgroundUpdateChecks()
+	// DOM 就绪那条路可能因为 ping 没到而整段没跑（`finishDomReady` 的
+	// 提前返回）：那三样由这条备份路补上。
+	a.startProfileRuntime()
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)
 	a.watchEnvCheckPromote()
 	a.startCloudWorkspaceTaskSync(a.ctx)
