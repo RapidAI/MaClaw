@@ -256,8 +256,28 @@
     return tick % 12 === 0;
   };
 
+  root.mbotRoomNearBottom = function (thread) {
+    if (!thread) return false;
+    var height = thread.scrollHeight || 0;
+    var top = thread.scrollTop || 0;
+    var client = thread.clientHeight || 0;
+    return height - top - client < 80;
+  };
+
   root.mbotRoomsEmptyCopy = function () {
     return "还没有群聊";
+  };
+
+  root.mbotRoomsEmptyHint = function () {
+    return "建一个群，把几个 MBot 拉进来一起讨论。";
+  };
+
+  root.mbotRoomThreadEmptyCopy = function () {
+    return "还没有消息。用 @名字 点名某个 MBot。";
+  };
+
+  root.mbotRoomComposerPlaceholder = function () {
+    return "说点什么，@ 可以点名 MBot";
   };
 
   root.mbotRoomPutBody = function (current, next) {

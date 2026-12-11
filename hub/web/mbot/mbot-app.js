@@ -589,14 +589,136 @@
     armFeatureCadence();
   }
 
+  var roomList = [];
+  var deleteArmedId = "";
+  var deleteArmTimer = 0;
+  var roomEditing = false;
+
+  function syncRoomEditorChrome() {
+    $("room-thread").classList.toggle("hidden", roomEditing);
+    $("room-composer").classList.toggle("hidden", roomEditing);
+  }
+
+  function renderRoomsEmpty(host) {
+    var block = document.createElement("div");
+    block.className = "room-empty";
+    var title = document.createElement("p");
+    title.className = "room-empty-title";
+    title.textContent = mbotRoomsEmptyCopy();
+    var hint = document.createElement("p");
+    hint.className = "room-empty-hint";
+    hint.textContent = mbotRoomsEmptyHint();
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "primary";
+    button.id = "bot-room-empty-new";
+    button.textContent = "新建群聊";
+    button.addEventListener("click", function () {
+      roomEditing = true;
+      renderRooms(roomList);
+    });
+    block.appendChild(title);
+    block.appendChild(hint);
+    block.appendChild(button);
+    host.appendChild(block);
+  }
+
+  function renderRoomEditor(host) {
+    var picked = [];
+    var bots = state.bots || [];
+    for (var i = 0; i < bots.length; i++) {
+      if (bots[i] && bots[i].id) picked.push(bots[i]);
+    }
+    var wrap = document.createElement("div");
+    wrap.className = "room-editor";
+    var name = document.createElement("input");
+    name.type = "text";
+    name.className = "room-editor-name";
+    name.maxLength = 60;
+    name.placeholder = "群聊";
+    var members = document.createElement("div");
+    members.className = "room-editor-members";
+    var boxes = [];
+    picked.forEach(function (bot) {
+      var label = document.createElement("label");
+      label.className = "room-editor-member";
+      var box = document.createElement("input");
+      box.type = "checkbox";
+      box.checked = true;
+      box.dataset.id = bot.id;
+      var text = document.createElement("span");
+      text.textContent = bot.name || bot.id;
+      label.appendChild(box);
+      label.appendChild(text);
+      members.appendChild(label);
+      boxes.push(box);
+    });
+    var notice = document.createElement("p");
+    notice.className = "room-editor-notice";
+    var actions = document.createElement("div");
+    actions.className = "room-editor-actions";
+    var cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "取消";
+    cancel.addEventListener("click", function () {
+      roomEditing = false;
+      renderRooms(roomList);
+    });
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.id = "bot-room-save";
+    save.textContent = "保存";
+    save.addEventListener("click", function () {
+      var ids = [];
+      for (var n = 0; n < boxes.length; n++) if (boxes[n].checked) ids.push(boxes[n].dataset.id);
+      if (!ids.length) {
+        notice.textContent = "至少选一个 MBot";
+        return;
+      }
+      var roomName = name.value.trim() || "群聊";
+      json("/api/v1/bot-rooms", { name: roomName, members: ids }).then(function (res) {
+        if (!res || res.status >= 400) {
+          notice.textContent = "保存失败";
+          return;
+        }
+        roomEditing = false;
+        var room = res.data && (res.data.room || res.data);
+        if (room && room.id) {
+          state.roomId = room.id;
+          state.roomName = room.name || roomName;
+        }
+        loadRooms();
+        if (state.roomId) pollRoom();
+      }).catch(function () {
+        notice.textContent = "保存失败";
+      });
+    });
+    actions.appendChild(cancel);
+    actions.appendChild(save);
+    wrap.appendChild(name);
+    wrap.appendChild(members);
+    wrap.appendChild(notice);
+    wrap.appendChild(actions);
+    host.appendChild(wrap);
+  }
+
   function renderRooms(list) {
+    roomList = list || [];
     var host = $("room-list");
     host.textContent = "";
-    if (!list || !list.length) {
-      host.textContent = mbotRoomsEmptyCopy();
+    syncRoomEditorChrome();
+    if (roomEditing) {
+      renderRoomEditor(host);
       return;
     }
-    list.forEach(function (room) {
+    if (!roomList.length) {
+      renderRoomsEmpty(host);
+      return;
+    }
+    roomList.forEach(function (room) {
+      var row = document.createElement("div");
+      row.className = "room-item";
       var button = document.createElement("button");
       button.type = "button";
       button.className = "room-row";
@@ -606,9 +728,63 @@
         state.roomId = room.id;
         state.roomName = room.name || "";
         $("room-thread").textContent = "";
+        showRoomThreadEmpty($("room-thread"));
         pollRoom();
       });
-      host.appendChild(button);
+      var del = document.createElement("button");
+      del.type = "button";
+      del.className = "room-delete";
+      del.id = "bot-room-delete-" + room.id;
+      del.textContent = deleteArmedId === room.id ? "确认删除" : "删除";
+      del.addEventListener("click", function () { armDelete(room.id); });
+      row.appendChild(button);
+      row.appendChild(del);
+      host.appendChild(row);
+    });
+  }
+
+  function armDelete(id) {
+    if (deleteArmedId === id) {
+      window.clearTimeout(deleteArmTimer);
+      deleteArmTimer = 0;
+      deleteArmedId = "";
+      confirmDelete(id);
+      return;
+    }
+    window.clearTimeout(deleteArmTimer);
+    deleteArmedId = id;
+    var timer = window.setTimeout(function () {
+      if (deleteArmTimer !== timer) return;
+      window.clearTimeout(timer);
+      deleteArmTimer = 0;
+      deleteArmedId = "";
+      if (state.roomsOpen) renderRooms(roomList);
+    }, 3000);
+    deleteArmTimer = timer;
+    renderRooms(roomList);
+  }
+
+  function confirmDelete(id) {
+    json("/api/v1/bot-rooms/" + encodeURIComponent(id), {}, "DELETE").then(function (res) {
+      if (!res || res.status >= 400) {
+        if (state.roomsOpen) renderRooms(roomList);
+        return;
+      }
+      var next = [];
+      for (var i = 0; i < roomList.length; i++) {
+        if (roomList[i].id !== id) next.push(roomList[i]);
+      }
+      roomList = next;
+      if (state.roomId === id) {
+        roomGen++;
+        state.roomId = "";
+        state.roomName = "";
+        window.clearTimeout(state.roomTimer);
+        $("room-thread").textContent = "";
+      }
+      if (state.roomsOpen) renderRooms(roomList);
+    }).catch(function () {
+      if (state.roomsOpen) renderRooms(roomList);
     });
   }
 
@@ -626,6 +802,28 @@
     }
     return false;
   }
+  function clearRoomThreadEmpty(host) {
+    if (!host || !host.children) return;
+    for (var i = host.children.length - 1; i >= 0; i--) {
+      var kid = host.children[i];
+      if (kid.classList && kid.classList.contains("room-thread-empty")) host.removeChild(kid);
+    }
+  }
+  function roomThreadHasBubble(host) {
+    var kids = (host && host.children) || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].classList && kids[i].classList.contains("bubble")) return true;
+    }
+    return false;
+  }
+  function showRoomThreadEmpty(host) {
+    if (!host || !state.roomId || roomThreadHasBubble(host)) return;
+    clearRoomThreadEmpty(host);
+    var note = document.createElement("p");
+    note.className = "room-thread-empty";
+    note.textContent = mbotRoomThreadEmptyCopy();
+    host.appendChild(note);
+  }
   function pollRoom() {
     window.clearTimeout(state.roomTimer);
     if (!state.roomId || !state.roomsOpen || !mbotShouldPoll(hiddenFor())) return;
@@ -636,6 +834,9 @@
       if (gen !== roomGen || state.roomId !== roomId || !state.roomsOpen) return;
       var host = $("room-thread");
       var items = (data && (data.items || data.messages)) || [];
+      clearRoomThreadEmpty(host);
+      var follow = mbotRoomNearBottom(host);
+      var added = false;
       items.forEach(function (item) {
         if (item && item.id && roomAlreadyShown(host, item.id)) return;
         var bubble = document.createElement("div");
@@ -643,7 +844,10 @@
         if (item && item.id) bubble.dataset.id = item.id;
         bubble.textContent = (item && (item.text || item.content)) || "";
         host.appendChild(bubble);
+        added = true;
       });
+      if (follow && added) host.scrollTop = host.scrollHeight;
+      if (!added) showRoomThreadEmpty(host);
     }).catch(function () {});
     state.roomTimer = window.setTimeout(pollRoom, 4000);
   }
@@ -675,11 +879,14 @@
       if (message.id && roomAlreadyShown(host, message.id)) return;
       var shown = message.text || message.content || "";
       if (!shown) return;
+      clearRoomThreadEmpty(host);
+      var follow = mbotRoomNearBottom(host);
       var bubble = document.createElement("div");
       bubble.className = "bubble";
       if (message.id) bubble.dataset.id = message.id;
       bubble.textContent = shown;
       host.appendChild(bubble);
+      if (follow) host.scrollTop = host.scrollHeight;
       if ($("room-text").value.trim() === text) $("room-text").value = "";
     });
   });
@@ -707,7 +914,30 @@
 
   function onEscape() {
     var target = mbotEscapeTarget({ roomsOpen: state.roomsOpen, computerOpen: state.computerOpen, listOpen: state.listOpen });
-    if (target === "rooms") { closeRooms(); return; }
+    if (target === "rooms") {
+      if (roomEditing) {
+        roomEditing = false;
+        if (state.roomId) {
+          roomGen++;
+          state.roomId = "";
+          state.roomName = "";
+          $("room-thread").textContent = "";
+          pollRoom();
+        }
+        renderRooms(roomList);
+        return;
+      }
+      if (state.roomId) {
+        roomGen++;
+        state.roomId = "";
+        state.roomName = "";
+        $("room-thread").textContent = "";
+        pollRoom();
+        return;
+      }
+      closeRooms();
+      return;
+    }
     if (target === "computer") { state.computerOpen = false; stopPicture(); applyLayout(); return; }
     if (target === "list") { state.listOpen = false; applyLayout(); }
   }
@@ -731,6 +961,7 @@
   });
   function closeRooms() {
     roomGen++;
+    roomEditing = false;
     state.roomsOpen = false;
     window.clearTimeout(state.roomTimer);
     $("rooms").classList.add("hidden");
@@ -856,6 +1087,7 @@
   window.addEventListener("resize", applyLayout);
   var remembered = localStorage.getItem("maclawMbotLastTenant");
   if (remembered) $("mbot-tenant").value = remembered;
+  $("room-text").placeholder = mbotRoomComposerPlaceholder();
   var sessionGen = loginGen;
   api("/api/mbot/session").then(function (res) {
     if (sessionGen !== loginGen) return;

@@ -665,6 +665,39 @@ sentKids = sentThread.children || [];
 for (var sj = 0; sj < sentKids.length; sj++) if (sentKids[sj].dataset && sentKids[sj].dataset.id === "mine-2") storedCount++;
 if (storedCount !== 1) throw new Error("poll duplicated the stored message " + storedCount);
 
+var roomHost = document.getElementById("room-thread");
+roomHost.clientHeight = 100;
+roomHost.scrollHeight = 500;
+roomHost.scrollTop = 300;
+mbotHarness.said = [{ id: "mine-2", text: "存下来的那句" }, { id: "reply-2", text: "甲回了" }, { id: "far-1", text: "远处的新话" }];
+var farPolls = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
+if (farPolls.length !== 1) throw new Error("room poll before far " + farPolls.length);
+farPolls[0].fn();
+if (roomHost.textContent.indexOf("远处的新话") < 0) throw new Error("far reply missing " + roomHost.textContent);
+if (roomHost.scrollTop !== 300) throw new Error("far reader followed " + roomHost.scrollTop);
+roomHost.scrollTop = 340;
+mbotHarness.said = [{ id: "mine-2", text: "存下来的那句" }, { id: "reply-2", text: "甲回了" }, { id: "far-1", text: "远处的新话" }, { id: "near-1", text: "贴底的新话" }];
+var nearPolls = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
+if (nearPolls.length !== 1) throw new Error("room poll before near " + nearPolls.length);
+nearPolls[0].fn();
+if (roomHost.textContent.indexOf("贴底的新话") < 0) throw new Error("near reply missing " + roomHost.textContent);
+if (roomHost.scrollTop !== roomHost.scrollHeight) throw new Error("near reader stayed " + roomHost.scrollTop);
+roomHost.scrollTop = 300;
+mbotHarness.roomMessage = { id: "send-far", text: "远处发出的" };
+document.getElementById("room-text").value = "远处发出的草稿";
+mbotSubmit(document.getElementById("room-composer"));
+if (roomHost.textContent.indexOf("远处发出的") < 0) throw new Error("far send missing " + roomHost.textContent);
+if (roomHost.textContent.indexOf("远处发出的草稿") >= 0) throw new Error("far send painted the draft");
+if (roomHost.scrollTop !== 300) throw new Error("far send followed " + roomHost.scrollTop);
+roomHost.scrollTop = 340;
+mbotHarness.roomMessage = { id: "send-near", text: "贴底发出的" };
+document.getElementById("room-text").value = "贴底发出的草稿";
+mbotSubmit(document.getElementById("room-composer"));
+if (roomHost.textContent.indexOf("贴底发出的") < 0) throw new Error("near send missing " + roomHost.textContent);
+if (roomHost.scrollTop !== roomHost.scrollHeight) throw new Error("near send stayed " + roomHost.scrollTop);
+var roomPollsLeft = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
+if (roomPollsLeft.length !== 1) throw new Error("room poll after stick " + roomPollsLeft.length);
+
 document.getElementById("composer-text").value = "你好";
 mbotSubmit(document.getElementById("composer"));
 var chatSends = mbotHarness.calls.filter(function (call) {
@@ -722,6 +755,179 @@ var assignAfter = mbotHarness.calls.filter(function (call) {
 if (saidAfter !== saidBefore || assignAfter !== assignBefore) throw new Error("features polled the wrong lists");
 var roomStill = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
 if (roomStill.length !== 1 || mbotFeatureTimers().length !== 1) throw new Error("feature cadence left room " + roomStill.length + " feature " + mbotFeatureTimers().length);
+
+function mbotRoomDelete(id) {
+  return mbotFind(document.getElementById("room-list"), function (el) {
+    return el.tagName === "button" && el.id === "bot-room-delete-" + id;
+  }, "bot-room-delete-" + id);
+}
+function mbotRoomName(name) {
+  function walk(el) {
+    if (!el) return null;
+    if (el.tagName === "button" && el.className === "room-row" && el.textContent === name) return el;
+    var kids = el.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var found = walk(kids[i]);
+      if (found) return found;
+    }
+    return null;
+  }
+  return walk(document.getElementById("room-list"));
+}
+var deletesBefore = mbotHarness.calls.filter(function (call) { return call.method === "DELETE"; }).length;
+mbotClick(mbotRoomDelete("r1"));
+var armTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 3000; });
+if (armTimers.length !== 1) throw new Error("delete arm " + armTimers.length);
+if (mbotHarness.calls.filter(function (call) { return call.method === "DELETE"; }).length !== deletesBefore) throw new Error("first click deleted");
+if (mbotRoomDelete("r1").textContent !== "确认删除") throw new Error("arm label " + mbotRoomDelete("r1").textContent);
+if (!mbotRoomName("甲") || !mbotRoomName("乙")) throw new Error("arm dropped a room");
+armTimers[0].fn();
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 3000; }).length !== 0) throw new Error("expired arm stayed");
+if (mbotRoomDelete("r1").textContent !== "删除") throw new Error("timeout label " + mbotRoomDelete("r1").textContent);
+if (!mbotRoomName("甲")) throw new Error("timeout removed the room");
+mbotClick(mbotRoomDelete("r2"));
+mbotClick(mbotRoomDelete("r1"));
+if (mbotRoomDelete("r2").textContent !== "删除") throw new Error("other arm stayed");
+if (mbotRoomDelete("r1").textContent !== "确认删除") throw new Error("switched arm");
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 3000; }).length !== 1) throw new Error("switched arms left extra timers");
+mbotClick(mbotRoomDelete("r1"));
+var roomDeletes = mbotHarness.calls.filter(function (call) {
+  return call.method === "DELETE" && call.url === "/api/v1/bot-rooms/r1";
+});
+if (roomDeletes.length !== 1) throw new Error("delete url " + roomDeletes.length);
+if (mbotRoomName("甲")) throw new Error("deleted room stayed");
+if (!mbotRoomName("乙") || mbotRoomDelete("r2").textContent !== "删除") throw new Error("other room dropped");
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 3000; }).length !== 0) throw new Error("delete timer left");
+
+mbotClick(mbotRoomName("乙"));
+var opened = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
+if (opened.length !== 1) throw new Error("open room polls " + opened.length);
+mbotKey("Escape");
+if (document.getElementById("rooms").className.indexOf("hidden") >= 0) throw new Error("first escape closed the dialog");
+if (!mbotRoomName("乙")) throw new Error("room list lost");
+if ((document.getElementById("room-thread").textContent || "") !== "") throw new Error("room thread stayed");
+var mid = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
+if (mid.length !== 0) throw new Error("open room still polling " + mid.length);
+mbotKey("Escape");
+if (document.getElementById("rooms").className.indexOf("hidden") < 0) throw new Error("second escape left the dialog");
+var featureLeft = mbotHarness.timers.filter(function (timer) { return timer.ms === 5000; });
+if (featureLeft.length !== 1) throw new Error("escape moved the feature cadence " + featureLeft.length);
+
+function mbotRoomWalk(pred) {
+  function walk(el) {
+    if (!el) return null;
+    if (pred(el)) return el;
+    var kids = el.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      var found = walk(kids[i]);
+      if (found) return found;
+    }
+    return null;
+  }
+  return walk(document.getElementById("room-list"));
+}
+function mbotRoomBoxes() {
+  var found = [];
+  function walk(el) {
+    if (!el) return;
+    if (el.tagName === "input" && el.type === "checkbox") found.push(el);
+    var kids = el.children || [];
+    for (var i = 0; i < kids.length; i++) walk(kids[i]);
+  }
+  walk(document.getElementById("room-list"));
+  return found;
+}
+function mbotRoomCreates() {
+  return mbotHarness.calls.filter(function (call) {
+    return call.method === "POST" && call.url === "/api/v1/bot-rooms";
+  });
+}
+mbotHarness.roomList = [];
+var createsBefore = mbotRoomCreates().length;
+mbotClick(document.getElementById("open-rooms"));
+var emptyList = document.getElementById("room-list");
+if (emptyList.textContent.indexOf("还没有群聊") < 0) throw new Error("empty title " + emptyList.textContent);
+if (emptyList.textContent.indexOf("建一个群，把几个 MBot 拉进来一起讨论。") < 0) throw new Error("empty hint " + emptyList.textContent);
+var emptyNew = mbotRoomWalk(function (el) { return el.tagName === "button" && el.id === "bot-room-empty-new"; });
+if (!emptyNew || emptyNew.textContent !== "新建群聊") throw new Error("empty new " + (emptyNew && emptyNew.textContent));
+mbotClick(emptyNew);
+if (mbotRoomCreates().length !== createsBefore) throw new Error("empty button created a room");
+if (document.getElementById("rooms").className.indexOf("hidden") >= 0) throw new Error("editor closed the dialog");
+if (emptyList.textContent.indexOf("还没有群聊") >= 0) throw new Error("editor kept the empty title");
+var editorName = mbotRoomWalk(function (el) { return el.tagName === "input" && el.className === "room-editor-name"; });
+if (!editorName || editorName.placeholder !== "群聊") throw new Error("editor name " + (editorName && editorName.placeholder));
+var editorBoxes = mbotRoomBoxes();
+if (editorBoxes.length !== 3) throw new Error("editor members " + editorBoxes.length);
+for (var eb = 0; eb < editorBoxes.length; eb++) if (!editorBoxes[eb].checked) throw new Error("member starts unchecked");
+if (mbotRoomWalk(function (el) { return el.tagName === "select"; })) throw new Error("editor showed listen levels");
+if (emptyList.textContent.indexOf("（主）") >= 0 || emptyList.textContent.indexOf("不听") >= 0) throw new Error("editor copied listen copy");
+mbotKey("Escape");
+if (document.getElementById("rooms").className.indexOf("hidden") >= 0) throw new Error("editor escape closed the dialog");
+if (!mbotRoomWalk(function (el) { return el.tagName === "button" && el.id === "bot-room-empty-new"; })) throw new Error("editor escape left the editor");
+mbotClick(mbotRoomWalk(function (el) { return el.tagName === "button" && el.id === "bot-room-empty-new"; }));
+editorBoxes = mbotRoomBoxes();
+for (var eu = 0; eu < editorBoxes.length; eu++) editorBoxes[eu].checked = false;
+mbotClick(mbotRoomWalk(function (el) { return el.tagName === "button" && el.id === "bot-room-save"; }));
+if (mbotRoomCreates().length !== createsBefore) throw new Error("empty members created a room");
+if (emptyList.textContent.indexOf("至少选一个 MBot") < 0) throw new Error("member notice " + emptyList.textContent);
+for (var ek = 0; ek < editorBoxes.length; ek++) if (editorBoxes[ek].dataset.id === "linux-1") editorBoxes[ek].checked = true;
+editorName = mbotRoomWalk(function (el) { return el.tagName === "input" && el.className === "room-editor-name"; });
+editorName.value = "新群";
+mbotClick(mbotRoomWalk(function (el) { return el.tagName === "button" && el.id === "bot-room-save"; }));
+var created = mbotRoomCreates();
+if (created.length !== createsBefore + 1) throw new Error("editor save " + created.length);
+var createdBody = created[created.length - 1].body || {};
+if (createdBody.name !== "新群" || !createdBody.members || createdBody.members.length !== 1 || createdBody.members[0] !== "linux-1" || createdBody.attention) {
+  throw new Error("editor body " + JSON.stringify(createdBody));
+}
+if (!mbotRoomWalk(function (el) { return el.tagName === "button" && el.id === "bot-room-empty-new"; })) throw new Error("save left the editor");
+mbotKey("Escape");
+if (document.getElementById("rooms").className.indexOf("hidden") < 0) throw new Error("empty escape left the dialog");
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; }).length !== 0) throw new Error("empty editor polled");
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 5000; }).length !== 1) throw new Error("empty editor moved the feature cadence");
+
+function mbotMessagePosts() {
+  return mbotHarness.calls.filter(function (call) {
+    return call.method === "POST" && call.url.indexOf("/messages") >= 0;
+  }).length;
+}
+var emptyChatPosts = mbotMessagePosts();
+mbotHarness.roomList = [{ id: "empty-room", name: "空群" }];
+mbotHarness.said = [];
+mbotClick(document.getElementById("open-rooms"));
+var emptyRoom = mbotRoomName("空群");
+if (!emptyRoom) throw new Error("empty room missing");
+mbotClick(emptyRoom);
+var emptyThread = document.getElementById("room-thread");
+if ((emptyThread.textContent || "") !== "还没有消息。用 @名字 点名某个 MBot。") throw new Error("empty chat " + emptyThread.textContent);
+var emptyNote = null;
+var threadKids = emptyThread.children || [];
+for (var en = 0; en < threadKids.length; en++) {
+  if (threadKids[en].className === "room-thread-empty") emptyNote = threadKids[en];
+}
+if (!emptyNote || emptyNote.tagName !== "p") throw new Error("empty chat node");
+if (mbotMessagePosts() !== emptyChatPosts) throw new Error("empty chat posted");
+mbotHarness.said = [{ id: "m-empty", text: "第一条" }];
+var emptyPolls = mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; });
+if (emptyPolls.length !== 1) throw new Error("empty chat poll " + emptyPolls.length);
+emptyPolls[emptyPolls.length - 1].fn();
+if ((emptyThread.textContent || "").indexOf("还没有消息") >= 0) throw new Error("empty chat stayed " + emptyThread.textContent);
+if ((emptyThread.textContent || "").indexOf("第一条") < 0) throw new Error("empty chat bubble " + emptyThread.textContent);
+threadKids = emptyThread.children || [];
+for (var es = 0; es < threadKids.length; es++) {
+  if (threadKids[es].className === "room-thread-empty") throw new Error("empty node stayed beside the bubble");
+}
+mbotKey("Escape");
+mbotKey("Escape");
+if ((document.getElementById("room-thread").textContent || "") !== "") throw new Error("left room kept the empty chat");
+if (document.getElementById("rooms").className.indexOf("hidden") < 0) throw new Error("empty chat escape left the dialog");
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 4000; }).length !== 0) throw new Error("empty chat left a room poll");
+if (mbotHarness.timers.filter(function (timer) { return timer.ms === 5000; }).length !== 1) throw new Error("empty chat moved the feature cadence");
+mbotHarness.said = null;
+
+var roomComposer = document.getElementById("room-text");
+if (!roomComposer || roomComposer.placeholder !== "说点什么，@ 可以点名 MBot") throw new Error("room placeholder " + (roomComposer && roomComposer.placeholder));
+if (roomComposer.placeholder === "发到当前群") throw new Error("room placeholder stayed");
 
 mbotHarness.nextConversation = {
   entries: [{
