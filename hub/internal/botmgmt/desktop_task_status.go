@@ -554,6 +554,11 @@ func (s *Service) refillDesktopRunMedia(ctx context.Context, tenantID, userID st
 	if len(keepFiles) > 0 && len(state.reply.Files) == 0 {
 		state.reply.Files = keepFiles
 	}
+	if len(state.reply.Images) > 0 || len(state.reply.Files) > 0 {
+		if err := s.keepDesktopRunMedia(tenantID, userID, state.botID, runID, state.reply.Images, state.reply.Files); err != nil {
+			log.Printf("[desktop-run-media] keep run=%s: %v", runID, err)
+		}
+	}
 	if strings.TrimSpace(state.reply.Text) == "" {
 		if text := strings.TrimSpace(view.Message.Content); text != "" {
 			state.reply.Text = text
