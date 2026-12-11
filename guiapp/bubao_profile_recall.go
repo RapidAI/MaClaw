@@ -302,9 +302,14 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, workPatterns []stri
 		bubaoProfileClassVisibleResult,
 		bubaoProfileClassRecentVisible,
 	}
+	grouped := bubaoProfileGroupProjectsByClass(profile)
 	var out []bubaoProfileCandidate
 	for _, class := range classes {
-		for _, project := range bubaoProfileProjectsInClass(profile, class, bubaoProfileMachinePerClass) {
+		projects := grouped[class]
+		if len(projects) > bubaoProfileMachinePerClass {
+			projects = projects[:bubaoProfileMachinePerClass]
+		}
+		for _, project := range projects {
 			suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
 			score := bubaoProfileScoreMachine
 			if class == winner {
@@ -326,20 +331,36 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, workPatterns []stri
 	return out
 }
 
-// bubaoProfileProjectsInClass 取这一类里的项目，最近还在动的在前。
-func bubaoProfileProjectsInClass(profile BubaoUserProfile, class string, limit int) []BubaoProfileProject {
-	var out []BubaoProfileProject
+// bubaoProfileGroupProjectsByClass 把项目分到五类里，**一个项目只进一类**
+// （§11.4 的「去重、按项目归类」）。
+//
+// 以前是「每一类各自挑项目」（`bubaoProfileProjectInClass`）：那五类里
+// `visible-result` 与 `recent-visible` 对**任何**项目都成立，于是同一个项目
+// 在池子里出现两次（两个 id、两句文案）—— 排序器要为同一件事付两次 id，
+// 池子 20 个名额里只有 12-14 个不同项目就是这么来的；而模型若把同一个项目
+// 只写一次 → 长度对不上 → **整份排序作废**（§11.6）：排序这一层就等于没跑，
+// 还白花一次模型调用。
+//
+// 归类用 `bubaoProfileClassForProject` —— 跟人层候选、与赢家那一类
+// （`bubaoProfileClassOf`）是同一把尺子：机层与人层说的是同一件事，两条
+// 候选才会并成一条（`bubaoProfileMergeDuplicateCandidates`）。
+//
+// **每一类仍然各出候选**（§11.4 的放宽）：五支都还在，只是同一个项目不再
+// 同时落进两支。
+func bubaoProfileGroupProjectsByClass(profile BubaoUserProfile) map[string][]BubaoProfileProject {
+	out := make(map[string][]BubaoProfileProject, 5)
 	for _, project := range profile.Projects {
-		if !bubaoProfileProjectInClass(project, profile, class) {
+		class := bubaoProfileClassForProject(project, profile)
+		if class == "" {
 			continue
 		}
-		out = append(out, project)
+		out[class] = append(out[class], project)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return bubaoProfileNewerThan(out[i], out[j])
-	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	for class, projects := range out {
+		sort.SliceStable(projects, func(i, j int) bool {
+			return bubaoProfileNewerThan(projects[i], projects[j])
+		})
+		out[class] = projects
 	}
 	return out
 }
