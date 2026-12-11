@@ -279,6 +279,77 @@ func containsWord(msg string, word string) bool {
 	return false
 }
 
+// keywordHitIsNegated 说这个关键词的命中是不是被否定词否定的。
+//
+// 全部命中都被否定才算否定：「我不要 PDF，但给我 PDF」里后者不否定，
+// 所以还是照记。
+func keywordHitIsNegated(msg string, keyword string) bool {
+	positions := keywordHitPositions(msg, keyword)
+	if len(positions) == 0 {
+		return false
+	}
+	for _, pos := range positions {
+		if !hitNegatedAt(msg, pos) {
+			return false
+		}
+	}
+	return true
+}
+
+// hitNegatedAt 说 msg 里 pos 处这次命中是不是被否定词否定的。
+//
+// 判据是**同一个小句里、命中之前**有没有否定标记。宁可漏、不可错：
+// 漏掉的只是这一条信号，写错的会在画像里留 180 天（§15.3）。
+func hitNegatedAt(msg string, pos int) bool {
+	head := clauseHeadAt(msg, pos)
+	for _, marker := range negationMarkers {
+		if strings.Contains(head, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// keywordHitPositions 给出关键词在消息里的所有命中位置（字节偏移）。
+func keywordHitPositions(msg string, keyword string) []int {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil
+	}
+	var out []int
+	if hasASCIILetter(keyword) {
+		// 带拉丁字母的关键词按词边界匹配（同 containsWord）。
+		lowerMsg := strings.ToLower(msg)
+		lowerWord := strings.ToLower(keyword)
+		offset := 0
+		for offset <= len(lowerMsg)-len(lowerWord) {
+			idx := strings.Index(lowerMsg[offset:], lowerWord)
+			if idx < 0 {
+				break
+			}
+			start := offset + idx
+			end := start + len(lowerWord)
+			leftOK := start == 0 || isWordBoundaryChar(lowerMsg[start-1])
+			rightOK := end == len(lowerMsg) || isWordBoundaryChar(lowerMsg[end])
+			if leftOK && rightOK {
+				out = append(out, start)
+			}
+			offset = start + 1
+		}
+		return out
+	}
+	offset := 0
+	for {
+		idx := strings.Index(msg[offset:], keyword)
+		if idx < 0 {
+			break
+		}
+		out = append(out, offset+idx)
+		offset = offset + idx + 1
+	}
+	return out
+}
+
 // Analyze processes a user message for profile signals.
 // For clear signals, it updates the model directly (respecting rate limits).
 // For ambiguous signals, it queues them for batch LLM analysis.
@@ -318,6 +389,14 @@ func (c *Collector) Analyze(userMessage string) bool {
 			if !keywordMatches(msg, keyword) {
 				continue
 			}
+			// 否定句不产生**正面偏好结论**：用户说「我不要 PDF」，画像里
+			// 不能是「交付偏好 = PDF」（§17.1 点名的第三类离谱项：画像与
+			// 用户明说的话矛盾）。否定判定看的是**同一个小句里、命中之前**
+			// 有没有否定标记 ——「我不要 PDF，用 Excel」里 PDF 被否定，
+			// Excel 没有。
+			if keywordHitIsNegated(msg, keyword) {
+				continue
+			}
 			hitDimensions[rule.dimension] = true
 			if softSignalDimensions[rule.dimension] {
 				hitSoft = true
@@ -339,8 +418,15 @@ func (c *Collector) Analyze(userMessage string) bool {
 					value = level
 				}
 			}
+			// 结论是抽出来的**对象**时，证据不能只写触发词 —— 画像里得看得出
+			// 用户到底说了什么，§17.1 的逐条核对（切 on 前人工过一遍）才做得
+			// 了。
+			observation := fmt.Sprintf("中文关键词命中: %s", keyword)
+			if value != keyword {
+				observation = fmt.Sprintf("中文关键词命中: %s（观察到：%s）", keyword, value)
+			}
 			if c.tryUpdate(rule.dimension, value, Evidence{
-				Observation: fmt.Sprintf("中文关键词命中: %s", keyword),
+				Observation: observation,
 				Timestamp:   time.Now(),
 				Source:      "pattern",
 			}) {
@@ -363,8 +449,11 @@ func (c *Collector) Analyze(userMessage string) bool {
 			hitDimensions[DimensionTaboos] = true
 			// 雷区要的是「对象」不是「触发词」：
 			// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
-			if c.tryUpdate(DimensionTaboos, extractSignalObject(clause, keyword), Evidence{
-				Observation: fmt.Sprintf("中文关键词命中: %s", keyword),
+			// 证据也带上对象：光有「别再」这个触发词，画像里看不出用户说了
+			// 什么，§17.1 的逐条核对在这一维上做不了。
+			object := extractSignalObject(clause, keyword)
+			if c.tryUpdate(DimensionTaboos, object, Evidence{
+				Observation: fmt.Sprintf("中文关键词命中: %s（观察到：%s）", keyword, object),
 				Timestamp:   time.Now(),
 				Source:      "pattern",
 			}) {
@@ -375,26 +464,35 @@ func (c *Collector) Analyze(userMessage string) bool {
 	}
 
 	// Check for programming language mentions
-	if matches := languagePatterns.FindAllString(msg, -1); len(matches) > 0 && !hitDimensions[DimensionPreferredLanguages] {
-		lang := normalizeLangName(matches[0])
-		if c.tryUpdate(DimensionPreferredLanguages, lang, Evidence{
-			Observation: fmt.Sprintf("Mentioned programming language: %s", lang),
-			Timestamp:   time.Now(),
-			Source:      "pattern",
-		}) {
-			changed = true
+	//
+	// 否定句同样不产生正面偏好：「I don't use Python」不该写进偏好语言
+	// （§17.1 第三类离谱项）。判的是**这次命中**所在小句。
+	if matches := languagePatterns.FindAllStringIndex(msg, -1); len(matches) > 0 && !hitDimensions[DimensionPreferredLanguages] {
+		start, end := matches[0][0], matches[0][1]
+		if !hitNegatedAt(msg, start) {
+			lang := normalizeLangName(msg[start:end])
+			if c.tryUpdate(DimensionPreferredLanguages, lang, Evidence{
+				Observation: fmt.Sprintf("Mentioned programming language: %s", lang),
+				Timestamp:   time.Now(),
+				Source:      "pattern",
+			}) {
+				changed = true
+			}
 		}
 	}
 
 	// Check for tool preferences
-	if matches := toolPatterns.FindAllString(msg, -1); len(matches) > 0 && !hitDimensions[DimensionToolPreferences] {
-		tool := normalizeToolName(matches[0])
-		if c.tryUpdate(DimensionToolPreferences, tool, Evidence{
-			Observation: fmt.Sprintf("Mentioned tool preference: %s", tool),
-			Timestamp:   time.Now(),
-			Source:      "pattern",
-		}) {
-			changed = true
+	if matches := toolPatterns.FindAllStringIndex(msg, -1); len(matches) > 0 && !hitDimensions[DimensionToolPreferences] {
+		start, end := matches[0][0], matches[0][1]
+		if !hitNegatedAt(msg, start) {
+			tool := normalizeToolName(msg[start:end])
+			if c.tryUpdate(DimensionToolPreferences, tool, Evidence{
+				Observation: fmt.Sprintf("Mentioned tool preference: %s", tool),
+				Timestamp:   time.Now(),
+				Source:      "pattern",
+			}) {
+				changed = true
+			}
 		}
 	}
 
