@@ -408,12 +408,20 @@ func profileScopeFromRequest(r *http.Request) string {
 	return scope
 }
 
+// profileUserDir 返回这个账号在这个租户下的画像目录。
+//
+// 键带租户（见 profileAccountKey）⇒ 同一 email 的两个租户各有一份、互不可见
+// （§4.6 / §12.1）。目录形状仍是 §12.1 要求的两级：
+// `_email/<account-key>/<scope-key>/`。
 func profileUserDir(baseDir string, principal *auth.ViewerPrincipal) string {
 	if principal == nil {
 		return ""
 	}
-	user := sanitizeKnowledgeSyncPathPart(knowledgeSyncUserStorageKey(principal))
-	return filepath.Join(baseDir, "_email", user)
+	key := profileAccountKey(principal)
+	if key == "" {
+		return ""
+	}
+	return filepath.Join(baseDir, "_email", key)
 }
 
 func profileScopeDir(baseDir string, principal *auth.ViewerPrincipal, scope string) string {
@@ -445,6 +453,12 @@ func loadProfileSyncMeta(baseDir string, principal *auth.ViewerPrincipal, scope 
 	dir := profileScopeDir(baseDir, principal, scope)
 	if dir == "" {
 		return nil, ""
+	}
+	// 旧目录收编：目标这份还没有时，才去旧目录里找属于本租户的那份（见
+	// adoptLegacyProfileUserDirs）。收编是**搬**不是拷 —— 搬完旧目录里就没
+	// 重复的一份，删号即清才删得干净。
+	if _, statErr := os.Stat(filepath.Join(dir, "meta.json")); statErr != nil {
+		_ = adoptLegacyProfileUserDirs(baseDir, principal)
 	}
 	metaPath := filepath.Join(dir, "meta.json")
 	data, err := os.ReadFile(metaPath)
@@ -484,6 +498,10 @@ func deleteProfileSyncDocument(baseDir string, principal *auth.ViewerPrincipal, 
 	dir := profileScopeDir(baseDir, principal, scope)
 	if dir == "" {
 		return nil
+	}
+	// 旧目录里那份（归属对得上才删）也得删：「一键清空」要真的清干净。
+	if err := removeLegacyProfileScopeDir(baseDir, principal, scope); err != nil {
+		return err
 	}
 	return os.RemoveAll(dir)
 }

@@ -5220,6 +5220,9 @@ func (a *App) evidenceCollectorForOwner(ownerID string) *user.Collector {
 		return nil
 	}
 	collector := user.NewCollector(model)
+	// 队列从磁盘读回来：上一个进程排队的话不该因为重启就消失 ——
+	// 批量抽取是画像的主力采集路径（§2.5）。
+	restoreProfileBatchQueue(model, collector)
 	a.evidenceCollectors[ownerID] = collector
 	return collector
 }

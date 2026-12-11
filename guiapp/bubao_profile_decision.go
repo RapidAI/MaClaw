@@ -212,11 +212,56 @@ func bubaoProfileProjectIsDocumentWork(project BubaoProfileProject) bool {
 
 // bubaoProfileHandVerb 是这一件交待怎么说。文档类产出用整理材料、补说明；
 // 其余仍是跑通一次。任务模式不跟着改。
-func bubaoProfileHandVerb(project BubaoProfileProject) string {
+//
+// 人层「办事偏好」能反过来（§10.5）：偏好「先跑通」时，**文档类项目**的建议
+// 也改成「跑通一次」；偏好「先写清楚」时反过来。两句话都是现成的，不新造文案。
+func bubaoProfileHandVerb(project BubaoProfileProject, workPatterns []string) string {
+	// 先认「先跑通」这档：「先跑再补文档」里也有「文档」，认错档就反了。
+	if bubaoProfilePrefersRunFirst(workPatterns) {
+		return "跑通一次"
+	}
+	if bubaoProfilePrefersWriteFirst(workPatterns) {
+		return "整理手头的材料，补上缺的说明"
+	}
 	if bubaoProfileProjectIsDocumentWork(project) {
 		return "整理手头的材料，补上缺的说明"
 	}
 	return "跑通一次"
+}
+
+// bubaoProfilePrefersRunFirst 说「办事偏好」是不是偏向「先跑通」。
+//
+// 认的是画像里那几句现成的话（§2.5 的中文关键词表）：「先跑通」「先跑起来」
+// 「先跑再补文档」「直接做」。
+func bubaoProfilePrefersRunFirst(values []string) bool {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if strings.Contains(value, "跑通") || strings.Contains(value, "跑起来") ||
+			strings.Contains(value, "先跑") || strings.Contains(value, "直接做") {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfilePrefersWriteFirst 说「办事偏好」是不是偏向「先写清楚」。
+//
+// 认的是「先写文档」「先给计划」那几句，以及模型抽出来的同义说法。
+func bubaoProfilePrefersWriteFirst(values []string) bool {
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if strings.Contains(value, "先写") || strings.Contains(value, "写清楚") ||
+			strings.Contains(value, "写文档") || strings.Contains(value, "先给计划") {
+			return true
+		}
+	}
+	return false
 }
 
 // bubaoProfileScheduleClock 读前端每日汇总的默认钟点。读不到就用 8 点 30 分，
@@ -557,12 +602,100 @@ func bubaoProfileLabelBeats(label string, count int, best string, bestCount int,
 	return label < best
 }
 
+// bubaoProfileHumanGuards 是人层画像对**守门层**的影响。
+//
+// 雷区是硬过滤（§10.5 / §11.5）：画像说了不要再碰 Y，Y 就不能出现在推荐里 ——
+// 哪怕候选池空了、哪怕排序器没跑成。那道过滤原来只在**召回阶段**，而召回
+// 的结果只管召回阶段：池子被清空时走的是旧事实表，排序没跑成时走的是旧
+// 守门，两条路上都没有这道过滤 —— 用户说过「别再碰 Y」，卡上照样建议 Y。
+//
+// 「沟通方式 = 简短」只影响 Why 行的长度（§9.6），不放松任何一道既有守门。
+type bubaoProfileHumanGuards struct {
+	// Taboos 是雷区关键词（已折过：只剩能当关键词用的那个词）。
+	Taboos []string
+	// BriefWhy 说 Why 行要不要收短。
+	BriefWhy bool
+}
+
+// bubaoProfileSuggestionHitsTaboo 说这条建议是不是碰到了雷区。
+//
+// 判据与召回阶段那道一致（§11.5）：项目本身命中（名字/标签）算，建议的
+// 文案里命中也算 —— 用户说的是「不要再碰这件事」。
+func bubaoProfileSuggestionHitsTaboo(suggestion BubaoProfileSuggestion, project BubaoProfileProject, taboos []string) bool {
+	if len(taboos) == 0 {
+		return false
+	}
+	if bubaoProfileTaskProjectBlocked(project, taboos) {
+		return true
+	}
+	haystack := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
+	for _, taboo := range taboos {
+		taboo = strings.TrimSpace(taboo)
+		if taboo == "" {
+			continue
+		}
+		if bubaoProfileTextHasValue(haystack, taboo) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileDropTabooSuggestions 把碰到雷区的建议剔掉。
+//
+// 规则兜底那条路上也要过这道：模型没答上来时退回规则建议，而规则建议
+// 挑的是「赢的那一类里最近还在动的那个项目」—— 那正是用户说过「别再碰」
+// 的那个项目时，卡上就会建议它（§11.5）。
+func bubaoProfileDropTabooSuggestions(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, taboos []string) []BubaoProfileSuggestion {
+	if len(taboos) == 0 || len(suggestions) == 0 {
+		return suggestions
+	}
+	out := make([]BubaoProfileSuggestion, 0, len(suggestions))
+	for _, suggestion := range suggestions {
+		project, _ := bubaoProfileProjectFor(suggestion, profile)
+		if bubaoProfileSuggestionHitsTaboo(suggestion, project, taboos) {
+			continue
+		}
+		out = append(out, suggestion)
+	}
+	return out
+}
+
+// bubaoProfileBriefWhyMaxRunes 是「要短一点」时 Why 行的上限。
+//
+// 平常那行是 120 字（bubaoProfileWhyMaxRunes）；画像说了要简短，就收到
+// 一半 —— 「变短」是明写的，「短到多少」没写，取一个说得出口的数。
+const bubaoProfileBriefWhyMaxRunes = 60
+
+// bubaoProfileClipBriefWhy 把 Why 行剪短（§9.6：人层「沟通方式 = 简短」时
+// M8 建议的 Why 行变短）。
+//
+// 剪完要**重新过一次接地检查**：剪到一半把「为什么是现在」剪没了依据，
+// 那就宁可保持原样 —— 宁可不短，也不能没有依据。
+func bubaoProfileClipBriefWhy(why string, project BubaoProfileProject, profile BubaoUserProfile, maxRunes int) string {
+	why = strings.TrimSpace(why)
+	if why == "" || maxRunes <= 0 {
+		return why
+	}
+	runes := []rune(why)
+	if len(runes) <= maxRunes {
+		return why
+	}
+	trimmed := strings.TrimSpace(string(runes[:maxRunes]))
+	if !bubaoProfileWhyGrounded(trimmed, project, profile) {
+		return why
+	}
+	return trimmed
+}
+
 // bubaoProfileFilterSuggestions 只留赢的那一类的一条。
 //
 // 优先留在这一类里最近还在动的那个项目上；模型没写到那个项目，才留这一类
 // 里第一条合格的。写了别的类的丢掉。没写类的，只要项目属于这一类就留。
 // 这一类没有合格项目，整张建议为空，不改落到别的类。
-func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile) []BubaoProfileSuggestion {
+//
+// 雷区是硬过滤：命中雷区的建议这里就丢（§11.5）。
+func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, guards bubaoProfileHumanGuards) []BubaoProfileSuggestion {
 	class := bubaoProfileClassOf(profile)
 	if class == "" {
 		return nil
@@ -581,6 +714,9 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 		}
 		project, found := bubaoProfileProjectFor(suggestion, profile)
 		if !found || !bubaoProfileProjectInClass(project, profile, class) {
+			continue
+		}
+		if bubaoProfileSuggestionHitsTaboo(suggestion, project, guards.Taboos) {
 			continue
 		}
 		suggestion.Class = class
@@ -602,8 +738,8 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 }
 
 // bubaoProfileRuleSuggestion 是这一类的那一条规则建议。
-func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile) BubaoProfileSuggestion {
-	verb := bubaoProfileHandVerb(project)
+func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, workPatterns []string) BubaoProfileSuggestion {
+	verb := bubaoProfileHandVerb(project, workPatterns)
 	suggestion := BubaoProfileSuggestion{
 		ProjectPath: project.Path,
 		ProjectName: project.Name,
@@ -643,9 +779,9 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 // 赢的那一类不再由五类开关的顺序定，而是由排序后的第一条候选所在的类定：
 // 召回阶段五类都出候选，排序器在整池里挑（§11.4）。没有排序结果（order 为空）
 // 时逐字沿用旧逻辑 —— 今天的行为一条不变。
-func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, order []string) []BubaoProfileSuggestion {
+func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, order []string, guards bubaoProfileHumanGuards) []BubaoProfileSuggestion {
 	if len(order) == 0 {
-		return bubaoProfileFilterSuggestions(suggestions, profile)
+		return bubaoProfileFilterSuggestions(suggestions, profile, guards)
 	}
 	type rankedCandidate struct {
 		rank  int
@@ -672,6 +808,9 @@ func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, 
 	for _, suggestion := range suggestions {
 		project, found := bubaoProfileProjectFor(suggestion, profile)
 		if !found {
+			continue
+		}
+		if bubaoProfileSuggestionHitsTaboo(suggestion, project, guards.Taboos) {
 			continue
 		}
 		projectKey := bubaoProfileProjectKey(project)

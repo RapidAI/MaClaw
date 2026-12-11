@@ -2014,14 +2014,23 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   （`corelib/user/budget.go`）。额度用尽只降级质量、不降级可用性：抽不到就不抽，
   画像停更但不清空。
 - **存上 Hub**：按账号 + 助手身份两级目录 `_email/<key>/<profile-scope>/`
-  （`hub/internal/httpapi/profile_handler.go`）。`GET/PUT/DELETE /api/profile`
-  + `GET /api/profile/status`；`PUT` 带 `if_match_revision` 做乐观并发，冲突
-  回 409（另一台设备改过）→ **软失败**：先拉回来合并，再推。
+  （`hub/internal/httpapi/profile_handler.go`）。**键里带租户**（§4.6「跨租户不可见」
+  / §12.1「存储键不能只是 email」）：`<key>` = 小写 email + `(tenant, email)` 的
+  sha256 前 6 字节（`hub/internal/httpapi/profile_tenant_scope.go`
+  `profileAccountKey`）—— 同一个 email 在两个租户各有一个账号，只用 email 做键会让
+  两份画像互相覆盖、每日额度互相吃、删号误删对方的。**旧目录（键只有 email）逐个
+  scope 收编**：只搬 `meta.json` 里 `tenant_id` 对得上本租户的那份，对不上的留在
+  原处；旧 `budget.json` 不收编（没有租户信息，日计数器重置一次无害）。
+  `GET/PUT/DELETE /api/profile` + `GET /api/profile/status`；`PUT` 带
+  `if_match_revision` 做乐观并发，冲突回 409（另一台设备改过）→ **软失败**：
+  先拉回来合并，再推。
 - **客户端同步**：推去抖（2 分钟）、拉节流（30 分钟），**全程软失败** —— Hub
   不通、断网、401 都不挡对话，画像只停更不清空（`guiapp/app_profile_sync.go`）。
   合并**按维度**做，不整份覆盖（`user.Model.MergeDimension`）。
 - **删号即清**：画像是私有用户数据，账号删除时连同 `profile-sync` 目录一起清
-  （`hub/internal/httpapi/user_purger.go` 的 `ProfileSyncDir`）。
+  （`hub/internal/httpapi/user_purger.go` 的 `ProfileSyncDir`）。**只删本租户那一份**
+  （`removeProfileUserDirs`）—— 同一 email 的另一个租户不受影响；旧目录里只删
+  归属对得上本租户的那几个 scope。
 - **接进两个已有的偏好通道**（§10.2）：人层渲染成一句句人话、用 ` | ` 连接，进
   布宝的「用户偏好与指令」块（600 字预算，`guiapp/memory_prompt_overlay.go`）与
   MBot 的 `user preferences:` 段（300 字预算，`guiapp/desktop_bot_understand.go`）
@@ -2069,6 +2078,8 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `guiapp/profile_stage1_test.go`（owner 隔离、总开关三态、off 模式不采集）、
   `hub/internal/httpapi/profile_handler_test.go`（scope 键稳定且互不串、两级
   目录、文档存读删、每日总闸按账号共享）、
+  `hub/internal/httpapi/profile_tenant_scope_test.go`（同 email 的两个租户各有一份
+  画像、额度互不吃、删号不误删另一个租户、旧目录只被本租户收编、清理连带旧目录）、
   `corelib/user/feedback_test.go`（跳过只加证据、采纳落办事偏好、直接纠正
   是 user_confirmed）、`guiapp/profile_stage3_test.go`（合并预算、跨 scope
   文档合并）、`guiapp/profile_stage4_test.go`（召回覆盖五类、雷区硬过滤、
@@ -2506,11 +2517,46 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - 测试（这一轮的钉子）：`corelib/user/correction_negation_test.go`（否定正面偏好
   不产生正面偏好；一次性吐槽不是立场；小写语言/工具认得出来；否定只管它那一小句；
   否定句不产生关键词结论；证据带得上对象）。把五处修复分别掏空，钉子全红。
-- **已知未修（下一轮）**：批量队列只活在内存（`Collector.batchQueue` 不落盘，
-  退出与换目录都没有 flush）→ 退出前说的那几句需要 LLM 才能抽的偏好白说。修法是
-  给队列一个落盘位置，入队落盘、flush 成功后清空、启动时恢复。
-  （§19.25 已修的是另外两处：抽取失败那一批放回队列、会话结束不清队列；
-  剩下的是**进程退出**与**换数据目录**这两条路。）
+- **批量队列要落盘**：批量抽取队列（`Collector.batchQueue`，上限 40）以前只活在
+  内存里 —— `FlushBatch` 只有两个调用点（每 10 轮、会话结束），**应用退出没有
+  任何 flush**，换数据目录时 `evidenceCollectors` 直接置 nil → 队列整批消失：
+  退出前说的那几句需要 LLM 才能抽的偏好，用户说过的话白说，且没有任何日志。
+  现在队列跟着**这个 owner 的画像文件**落盘（`<画像文件>.batch-queue.json`，
+  `guiapp/profile_batch_queue.go`）：入队后落盘、flush 之后重新落盘（抽成功 →
+  队列空了 = 删文件；抽失败 → 那批被放回去了 = 写回文件），collector 创建时
+  恢复（`guiapp/app.go` `evidenceCollectorForOwner`）。落盘归 guiapp 层
+  （corelib/user 不知道数据目录在哪，与 `FlushBatch` 里那条注释、shadow 对照
+  记录同一条规矩），`corelib/user` 只提供一对接口 `BatchQueueSnapshot()` /
+  `RestoreBatchQueue()`。
+- **队列的三个细节**：① 队列文件**跟着画像数据走** —— 换数据目录等于换了一份
+  画像，旧目录里那份留在旧目录，不会被带进新账号；数据目录整体迁移时它跟着
+  搬过去。② 恢复的那份**更老**，排在前面（磁盘上那份是上一个进程留下的，比
+  内存里新到的那些更早，先被抽）。③ **快照与写盘在同一把锁里** —— 分开的话
+  两个 goroutine 会拿到不同时刻的队列、先后写反，后写的那个是旧的，用户刚说过
+  的话就没了；写盘是原子的（先写 `.tmp` 再改名），队列空了要删文件（留个空文件，
+  下次启动会以为「还有队列」）。
+- 测试（这一轮的钉子）：`corelib/user/batch_queue_persist_test.go`（快照与恢复
+  是一对、恢复的那份排在前面、恢复也受队列上限约束）、
+  `guiapp/profile_batch_queue_test.go`（重启后队列还在、抽完之后队列文件被清掉、
+  抽取失败时那批话留在磁盘上、两个 owner 各有各的队列、换数据目录不被带进新账号、
+  采集这条路也落盘）。把五处修复分别掏空，钉子全红。
+- **雷区这道硬过滤要挂在守门层，不能只挂在召回阶段**：雷区是硬过滤（§11.5），
+  但过滤原来只在召回 —— 而召回只管召回：**池子空掉**（走旧事实表）与**排序没跑
+  成**（走旧守门）这两条降级路上都没有它，用户说过「别再碰 X」，卡上照样建议 X。
+  现在雷区检查补到守门层（旧守门、按 order 取第一条、规则兜底三条路）
+  （`guiapp/bubao_profile_decision.go` `bubaoProfileHumanGuards`）。**守卫只在
+  on 模式有值**：shadow / off 下今天的建议一条不许变（§18.1）。
+- **排序提示词里的示例 id 必须与真实候选同形**：真实 id 是「类别|小写路径」
+  （`bubaoProfileProjectKey`），而解析器对**任意一个**未知 id 就整份作废 ——
+  示例给成项目名，模型照着写，排序每次都被判不可信丢掉，**排序这一层从来没跑成**
+  （`guiapp/bubao_profile_rerank.go`）。
+- **人层「沟通方式 = 简短」要让 Why 变短**（§9.6）：剪到 60 字，**剪完重新过一次
+  接地检查** —— 剪没了依据就保持原样（宁可不短，也不能没有依据）。
+- **人层「办事偏好」要接到建议文案上**（§10.5）：偏好「先跑通」时，**文档类项目**的
+  建议也改成「跑通一次」；偏好「先写清楚」时反过来（`bubaoProfileHandVerb` 认两
+  档，两句话都是现成的，不新造文案）。**先跑那档先认** ——「先跑再补文档」里也有
+  「文档」，认错档就反了；认不出档位（自己动手 / 一步步来 / 别问我）就按老规矩。
+  shadow / off 下不接（§18.1）。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

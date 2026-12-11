@@ -91,6 +91,10 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 				h.app.ScheduleProfileSync(userID)
 			}
 		}
+		// 队列入队后立刻落盘：用户说过的话不该因为进程退出就消失 ——
+		// 批量抽取是画像的主力采集路径（§2.5），这一批没抽出来就一直排着，
+		// 直到抽出来为止。
+		saveProfileBatchQueue(h.app, userID, collector)
 	}()
 
 	// Flush batch every 10 turns.
@@ -120,6 +124,9 @@ func (h *IMMessageHandler) flushEvidenceBatch(userID string, summarize func(stri
 	applied, err := collector.FlushBatch(summarize)
 	// 批量抽出来的东西也要留住（重启就忘了）。
 	saveProfileModel(h.app, userID)
+	// 队列在 flush 之后要重新落盘：抽成功 → 队列空了（删文件）；抽失败 →
+	// 那批被放回去了（写回文件），下次开机还在。
+	saveProfileBatchQueue(h.app, userID, collector)
 	if applied > 0 && h.app != nil {
 		h.app.ScheduleProfileSync(userID)
 	}
