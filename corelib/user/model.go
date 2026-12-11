@@ -599,6 +599,14 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	}
 	meta, _ := DimensionMeta(name)
 
+	// 哪一边赢（§4.5）：置信度高的赢，相同则 UpdatedAt 新的赢。
+	//
+	// 这一条要在改任何值之前算出来 —— 值冲突时只有赢的那一份留下。以前是
+	// 无条件取对方那份：对方先推、本机后改是很常见的顺序，于是本机刚改的
+	// 结论被旧的盖掉，连「什么时候改的」都被抹掉。
+	localWins := dim.Confidence > incoming.Confidence ||
+		(dim.Confidence == incoming.Confidence && dim.UpdatedAt.After(incoming.UpdatedAt))
+
 	if incoming.UserConfirmed && !dim.UserConfirmed {
 		// 用户亲口说的压过一切。
 		merged := incoming
@@ -626,9 +634,15 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 
 	if meta.Multi {
 		values := copyStrings(dim.Values)
+		conflicted := false
 		for _, value := range incoming.Values {
 			if index, conflict := exclusiveConflict(values, value, meta.ExclusiveGroups); conflict {
-				values[index] = value
+				// 互斥的那一档也按「赢的那一份」来（§4.5）：对方拉回来的那份
+				// 不一定更新。
+				conflicted = true
+				if !localWins {
+					values[index] = value
+				}
 				continue
 			}
 			values = mergeValues(values, value)
@@ -637,6 +651,11 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 		dim.Value = primaryValue(dim.Values)
 		if incoming.Confidence > dim.Confidence {
 			dim.Confidence = incoming.Confidence
+		}
+		if conflicted {
+			// 互斥的那一档撞上了：降置信度（§4.5）。不互斥的取值是补充，
+			// 不是矛盾 —— 那是并集，置信度照旧往上走。
+			dim.Confidence = dim.Confidence * 0.5
 		}
 		dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
 		if incoming.UpdatedAt.After(dim.UpdatedAt) {
@@ -664,10 +683,18 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 		}
 		return nil
 	}
-	// 互斥取值冲突：取新的，降置信度。
-	dim.Value = incoming.Value
-	dim.Confidence = dim.Confidence * 0.5
-	dim.UpdatedAt = incoming.UpdatedAt
+	// 值冲突（非 confirmed）：取赢的那一份（置信度高的，相同则 UpdatedAt 新的），
+	// 并降低置信度（§4.5，沿用 UpdateDimension 矛盾分支的语义）。
+	//
+	// 不比的话，对方拉回来的那份永远赢 —— 对方先推、本机后改是很常见的顺序，
+	// 于是本机刚改的结论被旧的盖掉，连「什么时候改的」都被抹掉。
+	winnerConfidence := dim.Confidence
+	if !localWins {
+		dim.Value = incoming.Value
+		dim.UpdatedAt = incoming.UpdatedAt
+		winnerConfidence = incoming.Confidence
+	}
+	dim.Confidence = winnerConfidence * 0.5
 	dim.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
 	return nil
 }

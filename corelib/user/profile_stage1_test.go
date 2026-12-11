@@ -303,6 +303,57 @@ func TestMergeDimensionUnionsMultiValues(t *testing.T) {
 	}
 }
 
+// 本机刚改的那条结论不能被云端旧的那条盖掉（§4.5：取置信度高的，相同则取
+// UpdatedAt 新的）。
+//
+// 以前是无条件取对方那份 —— 对方先推、本机后改是很常见的顺序，于是本机刚改的
+// 结论被旧的盖掉，连「什么时候改的」都被抹掉。
+func TestMergeDimensionKeepsTheNewerConclusion(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+
+	m, err := NewModel(filepath.Join(dir, "user_model.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	ev := Evidence{Observation: "本机刚改的", Timestamp: now, Source: "pattern"}
+	if err := m.UpdateDimension("communication_style", "简短", ev); err != nil {
+		t.Fatal(err)
+	}
+	// 云端那份更旧，置信度一样。
+	incoming := Dimension{Value: "详细一点", Confidence: 0.5, UpdatedAt: now.Add(-24 * time.Hour)}
+	if err := m.MergeDimension("communication_style", incoming); err != nil {
+		t.Fatal(err)
+	}
+	profile := m.GetProfile()
+	if profile.CommunicationStyle.Value != "简短" {
+		t.Fatalf("the stale cloud value overwrote the newer local one: %q", profile.CommunicationStyle.Value)
+	}
+	// 两边矛盾：置信度要降一档（§4.5）。
+	if profile.CommunicationStyle.Confidence >= 0.5 {
+		t.Fatalf("confidence = %v, want it lowered after a conflict", profile.CommunicationStyle.Confidence)
+	}
+
+	// 反过来：云端那份更新 → 云端赢。
+	other, err := NewModel(filepath.Join(dir, "user_model_other.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if err := other.UpdateDimension("communication_style", "简短", ev); err != nil {
+		t.Fatal(err)
+	}
+	newer := Dimension{Value: "详细一点", Confidence: 0.5, UpdatedAt: now.Add(24 * time.Hour)}
+	if err := other.MergeDimension("communication_style", newer); err != nil {
+		t.Fatal(err)
+	}
+	if got := other.GetProfile().CommunicationStyle.Value; got != "详细一点" {
+		t.Fatalf("the newer cloud value did not win: %q", got)
+	}
+}
+
 // --- 模型调用总闸（D17） ---
 
 func TestModelCallBudgetIsPerOwnerPerDay(t *testing.T) {

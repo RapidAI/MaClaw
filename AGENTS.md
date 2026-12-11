@@ -2043,6 +2043,30 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   「目录非空」（Windows 上偶发）。等的是**存储里**那份读得到，不是内存那份：
   改了但没落盘时内存里已经变了，读内存证明不了写盘发生过
   （`guiapp/profile_stage1_test.go` 的 `waitForPersistedProfileValue`）。
+- **跨端冲突要「合并后重推」，不是只拉不推**（§6 跨端验收）：Hub 端用
+  `if_match_revision` 做乐观并发，服务端 revision 变了就回 409。客户端这时要
+  **拉回来合并 → 换掉过期的 revision → 再推一次**
+  （`guiapp/app_profile_sync.go` `resolveProfileSyncConflict`）。只拉不推的话，
+  本机的改动永远上不了云；不换 revision 的话下一次推送继续 409 —— 这台机器的
+  画像就此停在上云之前。冲突时的拉取要走 `ProfileSyncPull`（不带 30 分钟节流），
+  走带节流的后台拉取会把修复挡掉。**拉回来之后 revision 要换成云端当前那份**
+  （响应头 `X-Profile-Revision`；冲突响应里也带着，`status.revision`）。
+  重试只给一次：还不成说明对方还在写，软失败等下一次改动再推。
+- **「有改动还没上云」要看得见**（§18.2）：推送状态里的 `dirty` 以前写了三处、
+  读了零处 —— 推失败了没人知道。推送前记着、推成了才清，doctor 里报出来
+  （`user.profile` 的「有改动还没上云」+ `pending_push`）。**上次同步要说清是推
+  还是拉**：只拉过说明本机的改动还没上云（`last_push` / `last_pull`）。
+- **跨端合并取「赢的那一份」，不是无条件取对方那份**（§4.5）：两边值冲突时
+  按**置信度高**的赢，**置信度一样取 `UpdatedAt` 新的**
+  （`corelib/user/model.go` `MergeDimension` 里的 `localWins`）。无条件取对方
+  那份的话，「对方先推、本机后改」这个很常见的顺序会让本机刚改的结论被旧的盖
+  掉，连「什么时候改的」都被抹掉。赢的那一份留下、置信度降一档（两边矛盾）；
+  两边**不互斥**的取值照旧取并集（那是补充，不是矛盾）。
+- **删号即清、账号隔离、人层不含本机路径**：三条各有钉子
+  （`hub/internal/httpapi/profile_purger_test.go`、`guiapp/profile_privacy_test.go`）。
+  人层文档只含 `user.DimensionNames` 里的维度（机层的项目/产出/活跃度不许混
+  进来），文档里不许有路径类的键、也不许有盘符形态的字符串 —— 人层是要上云的
+  （§2.3 / §4.6 / §6 边界）。
 - **shadow 对照记录读回时收并同一条内容**（`guiapp/profile_shadow_log.go`
   `collapseProfileShadowRecords`）：注入类记录是**每轮**都写一条的（同一份画像，
   每轮注入的内容一模一样，布宝通道与 MBot 通道还交替着写）。不收的话，核对

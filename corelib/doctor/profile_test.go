@@ -5,6 +5,7 @@ package doctor
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
@@ -41,5 +42,55 @@ func TestProfileCheckReportsShadowRecords(t *testing.T) {
 	// 时间了没有」会提前切 on（§17.1）。
 	if !strings.Contains(check.Message, "本次进程") {
 		t.Fatalf("message does not scope the counter to this process: %q", check.Message)
+	}
+}
+
+// 「上次同步」要说清是推还是拉：只拉过说明本机的改动还没上云。
+func TestProfileCheckDistinguishesPushFromPull(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	at := time.Now().UTC().Truncate(time.Second)
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.LastSyncAt = at
+		state.LastPullAt = at
+		state.LastPushAt = at.Add(-time.Hour)
+	})
+	check := ProfileCheck()
+	if _, ok := check.Detail["last_push"]; !ok {
+		t.Fatalf("doctor detail has no last_push: %+v", check.Detail)
+	}
+	if _, ok := check.Detail["last_pull"]; !ok {
+		t.Fatalf("doctor detail has no last_pull: %+v", check.Detail)
+	}
+	if !strings.Contains(check.Message, "上次拉") {
+		t.Fatalf("message does not say the last sync was a pull: %q", check.Message)
+	}
+
+	// 推比拉新 —— 那一次同步是推出去的。
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.LastPushAt = at.Add(time.Hour)
+	})
+	check = ProfileCheck()
+	if !strings.Contains(check.Message, "上次推") {
+		t.Fatalf("message does not say the last sync was a push: %q", check.Message)
+	}
+}
+
+// 推失败是静默的：用户以为画像已经上云了，其实它停在本机上。
+// doctor 这一项就是那条反馈回路（§18.2）。
+func TestProfileCheckReportsPendingPush(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.PendingPush = true
+	})
+	check := ProfileCheck()
+	if pending, _ := check.Detail["pending_push"].(bool); !pending {
+		t.Fatalf("doctor detail does not report the pending push: %+v", check.Detail)
+	}
+	if !strings.Contains(check.Message, "没上云") {
+		t.Fatalf("message does not mention the pending push: %q", check.Message)
 	}
 }

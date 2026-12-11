@@ -24,15 +24,23 @@ func ProfileCheck() Check {
 		used = user.DefaultModelCallBudget.Used("", time.Now())
 	}
 	detail := map[string]any{
-		"mode":              mode,
-		"env":               strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
-		"profile_exists":    state.ProfileExists,
-		"dimensions":        state.Dimensions,
-		"expired":           state.Expired,
-		"last_sync":         formatProfileTime(state.LastSyncAt),
+		"mode":           mode,
+		"env":            strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
+		"profile_exists": state.ProfileExists,
+		"dimensions":     state.Dimensions,
+		"expired":        state.Expired,
+		"last_sync":      formatProfileTime(state.LastSyncAt),
+		// 推与拉分开记：「上次同步」只有一个时刻，看不出是本机的改动上去了
+		// （推），还是只是把云端那份拉回来了（拉）—— 只拉过就说明本机的
+		// 改动还没上云（§17.1 的判据靠这个）。
+		"last_push":         formatProfileTime(state.LastPushAt),
+		"last_pull":         formatProfileTime(state.LastPullAt),
 		"hub_reachable":     state.HubReachable,
 		"model_calls_today": used,
 		"last_error":        state.LastError,
+		// 本地有改动还没上云：推失败是静默的 —— 用户以为画像已经上云了，
+		// 其实它停在本机上（§18.2）。
+		"pending_push": state.PendingPush,
 		// shadow 对照记录：切 on 之前靠它判断「跑够时间了没有」（§17.1）。
 		"shadow_events": state.ShadowEvents,
 		// 这个计数是**本次进程**写的条数：重启就从零再数。累计跑了多久
@@ -66,6 +74,21 @@ func ProfileCheck() Check {
 		// 记录写不进去：计数停在 0，运维会以为 shadow 一次都没跑过 ——
 		// 而切 on 的判据就是这个计数（§17.1）。
 		msg += "; shadow 记录写不进去=" + state.ShadowLastError
+	}
+	if !state.LastSyncAt.IsZero() {
+		// 上次同步要说清是推还是拉：只拉过说明本机的改动还没上云。
+		which := "同步"
+		switch {
+		case state.LastPushAt.After(state.LastPullAt):
+			which = "推"
+		case state.LastPullAt.After(state.LastPushAt):
+			which = "拉"
+		}
+		msg += fmt.Sprintf("; 上次%s %s", which, formatProfileTime(state.LastSyncAt))
+	}
+	if state.PendingPush {
+		// 有改动没上云：这句话不说，运维看不出「这台机器的画像停在半路上」。
+		msg += "; 有改动还没上云"
 	}
 	if state.LastError != "" {
 		msg += "; last_error=" + state.LastError

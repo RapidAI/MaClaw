@@ -28,6 +28,12 @@ type SyncState struct {
 	LastError string
 	// LastRevision is the revision of the last synced document.
 	LastRevision string
+	// PendingPush says the device holds profile changes that have not
+	// reached the Hub yet.
+	//
+	// 静默最坏：推失败了没人知道，这台机器的画像就停在半路上 —— 而用户
+	// 以为它已经上云了（§18.2：画像是看不见的子系统）。
+	PendingPush bool
 	// ShadowEvents is how many shadow comparison records were persisted.
 	// 切 on 之前靠它判断「shadow 跑够时间了没有」（§17.1）。
 	ShadowEvents int

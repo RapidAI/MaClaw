@@ -24,6 +24,12 @@ const (
 	profileSyncPullInterval = 30 * time.Minute
 	// profileSyncTimeout bounds one Hub round trip.
 	profileSyncTimeout = 20 * time.Second
+	// profileSyncPushAttempts is how many times one push may try to settle a
+	// cross-device conflict (冲突 → 拉回来合并 → 再推).
+	//
+	// 一次就够：两台设备同时改同一份画像时，合并之后通常就推得上去；还不成
+	// 说明对方还在写 —— 那就软失败，等下一次改动再推（§6 跨端验收）。
+	profileSyncPushAttempts = 2
 )
 
 // ProfileSyncRequest carries optional Hub overrides (defaults to current login).
@@ -229,13 +235,36 @@ func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, er
 }
 
 // ProfileSyncPush uploads the local profile of one owner to the Hub.
+//
+// 跨端冲突（服务端 revision 变了）在这条链路里就地解决：拉回来合并，再推
+// 一次（§6 跨端验收：合并后重推，不报「保存失败」）。
 func (a *App) ProfileSyncPush(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	status, err := a.profileSyncPush(req, profileSyncPushAttempts)
+	// 推成没推成，运维得看得见（§18.2：画像是看不见的子系统）。
+	a.publishProfilePendingPush()
+	return status, err
+}
+
+// profileSyncPush uploads the local profile, settling a cross-device conflict
+// at most attempts-1 times.
+//
+// attempts 是**总次数**而不是重试次数：只剩一次机会时，冲突就如实报出来
+// （软失败），不去跟另一台设备来回顶。
+func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSyncStatus, error) {
 	req = a.fillProfileSyncIdentity(req)
 	hubURL, token, err := a.resolveProfileSyncHub(req)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
 	ownerID := strings.TrimSpace(req.Scope)
+	// 推之前先记着「本地有还没上云的改动」，推成了才清：推失败时没人会再
+	// 说这件事 —— 用户以为画像已经上云了，其实停在本机上（§18.2）。
+	state := a.profileSyncStateFor(ownerID)
+	a.profileSyncMu.Lock()
+	if state != nil {
+		state.dirty = true
+	}
+	a.profileSyncMu.Unlock()
 	model := a.userModelForOwner(ownerID)
 	if model == nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: "profile model unavailable"}, nil
@@ -264,7 +293,9 @@ func (a *App) ProfileSyncPush(req ProfileSyncRequest) (ProfileSyncStatus, error)
 	}
 	if statusCode == http.StatusConflict {
 		// 另一台设备改过同一份画像：软失败 —— 先拉回来合并，再推。
-		a.PullProfileInBackground(ownerID)
+		if attempts > 1 {
+			return a.resolveProfileSyncConflict(req, ownerID, body, hubURL, attempts-1)
+		}
 		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: "cloud profile changed on another device"}, nil
 	}
 	if statusCode < 200 || statusCode >= 300 {
@@ -296,7 +327,7 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 	}
 	ownerID := strings.TrimSpace(req.Scope)
 	path := "/api/profile?scope=" + url.QueryEscape(profileSyncScope(req.Scope))
-	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodGet, path, nil)
+	statusCode, body, header, err := a.doProfileSyncRequestWithHeader(req, hubURL, token, http.MethodGet, path, nil)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
 	}
@@ -321,9 +352,107 @@ func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error)
 	a.profileSyncMu.Lock()
 	if state := a.profileSyncOwners[ownerID]; state != nil {
 		state.lastPull = time.Now()
+		// 云端当前 revision：拉回来之后，下一次推送要带它 ——
+		// 带旧的那次就是 409，而且会是那种永远解不开的 409。
+		if revision := strings.TrimSpace(header.Get("X-Profile-Revision")); revision != "" {
+			state.revision = revision
+		}
 	}
 	a.profileSyncMu.Unlock()
 	return status, nil
+}
+
+// resolveProfileSyncConflict 处理一次跨端冲突：把云端那份拉回来合并，再推一次。
+//
+// 「先拉回来合并，再推」是三个动作，缺一不可（§6 跨端验收）：只拉不推，
+// 本机的改动仍然没上云；不换掉过期的 revision，下一次推送照样 409 —— 这台
+// 机器的画像就此停在上云之前，还没有人看得见。
+//
+// 拉取直接走 ProfileSyncPull，不走带 30 分钟节流的后台拉取：冲突时的拉取
+// 必须真的发生，节流会把修复挡掉。
+func (a *App) resolveProfileSyncConflict(
+	req ProfileSyncRequest,
+	ownerID string,
+	conflictBody []byte,
+	hubURL string,
+	attempts int,
+) (ProfileSyncStatus, error) {
+	// 云端当前 revision：冲突响应里就带着（Hub 的 409 带着当前状态）。
+	a.setProfileSyncRevision(ownerID, profileSyncConflictRevision(conflictBody))
+	// 先拉回来合并（按维度合并，user_confirmed 胜出）。
+	//
+	// 拉不回来就别再推了：没有合并过就重推，还是带着过期的 revision，
+	// 只会再吃一个 409，白跑一趟。
+	status, err := a.ProfileSyncPull(req)
+	if err != nil || status.Error != "" {
+		reason := "cloud profile changed on another device"
+		if err != nil {
+			reason += ": " + err.Error()
+		} else if status.Error != "" {
+			reason += ": " + status.Error
+		}
+		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL, Error: reason}, nil
+	}
+	// 再推一次：带上云端当前的 revision。
+	return a.profileSyncPush(req, attempts)
+}
+
+// profileSyncConflictRevision reads the cloud revision out of a conflict body.
+//
+// Hub 的 409 带着当前状态，revision 就在里面 —— 不必再问一次（冲突时更该
+// 少说多问）。
+func profileSyncConflictRevision(body []byte) string {
+	var payload struct {
+		Status struct {
+			Revision string `json:"revision"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(payload.Status.Revision)
+}
+
+// setProfileSyncRevision 记下云端当前的 revision。
+func (a *App) setProfileSyncRevision(ownerID string, revision string) {
+	revision = strings.TrimSpace(revision)
+	if revision == "" {
+		return
+	}
+	state := a.profileSyncStateFor(ownerID)
+	if state == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	state.revision = revision
+	a.profileSyncMu.Unlock()
+}
+
+// profileSyncPendingPush says whether any owner still holds local changes that
+// have not reached the Hub.
+func (a *App) profileSyncPendingPush() bool {
+	a.profileSyncMu.Lock()
+	defer a.profileSyncMu.Unlock()
+	for _, state := range a.profileSyncOwners {
+		if state != nil && state.dirty {
+			return true
+		}
+	}
+	return false
+}
+
+// publishProfilePendingPush 把「本地有改动还没上云」写进诊断状态。
+//
+// 推失败是静默的：用户以为画像已经上云了，其实它停在本机上。doctor 的
+// user.profile 这一项就是那条反馈回路（§18.2）。
+func (a *App) publishProfilePendingPush() {
+	if a == nil {
+		return
+	}
+	pending := a.profileSyncPendingPush()
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.PendingPush = pending
+	})
 }
 
 // ClaimProfileModelCall takes one call from the shared daily model call
@@ -449,6 +578,21 @@ func (a *App) doProfileSyncRequest(
 	body []byte,
 ) (int, []byte, error) {
 	return a.doWelcomeSyncRequest(WelcomeSyncRequest{
+		HubURL:   req.HubURL,
+		HubToken: req.HubToken,
+		TenantID: req.TenantID,
+		Email:    req.Email,
+	}, hubURL, token, method, path, body, profileSyncTimeout)
+}
+
+// doProfileSyncRequestWithHeader 是 doProfileSyncRequest 的带响应头版本：
+// 拉取时要读云端当前的 revision（响应头 X-Profile-Revision）。
+func (a *App) doProfileSyncRequestWithHeader(
+	req ProfileSyncRequest,
+	hubURL, token, method, path string,
+	body []byte,
+) (int, []byte, http.Header, error) {
+	return a.doWelcomeSyncRequestWithHeader(WelcomeSyncRequest{
 		HubURL:   req.HubURL,
 		HubToken: req.HubToken,
 		TenantID: req.TenantID,
