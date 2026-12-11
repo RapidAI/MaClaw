@@ -2966,7 +2966,7 @@ B，肯定看不到。
 | guiapp 全包（约 14k 用例） | **✓ 全绿**（867.4s，轮四十的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，203.4s） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败） |
 | MaClawSrv 全包 | **✓ 全绿**（328.8s） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
-| 真实 Hub 端到端 | 没跑 | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真实 Hub** 的认证/租户/目录权限还没端到端跑过 —— 跨租户那一条还要第二个租户里的**同 email** 账号才验得了 |
+| 真实 Hub 端到端 | **一半跑过了**（见 §19.55） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**现在也跑过了：`hub/profiletest` 起的是真的处理器 + 真的身份服务 + 真的落盘目录，客户端那一侧是真的 `guiapp.App`（`guiapp/profile_hub_e2e_test.go`：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；假 token 被拒 + 每日额度封顶）。**还没跑**的是 Hub **进程**本身（配置、启动、部署）与真正的第二台机器 —— 那两件要两台机器 |
 | 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 要两台机器，步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
@@ -3473,6 +3473,60 @@ flaky（`AGENTS.md` 已记），不是新问题。
 | doctor 的 `dimensions` 只统计桌面主助手那份 | 额度那一项已经按 owner 修过；维度数这一项要改 doctor 的读法（读全部 owner 的桶），是另一件事 |
 | `bubaoProfileHumanFacts.empty()` 不算「协作节奏」 | 与 D30 的门槛自洽：协作节奏是措辞那一层，不指路 |
 | `bubaoProfileFactsDigest()` 只哈希取值、不含置信度 | 与「跳过只 +0.1、不改结论」自洽 |
+
+---
+
+### 19.55 复查轮四十二：画像跨端第一次真的对着真 Hub 跑过
+
+前面几十轮的跨端验证，对的都是**假 Hub**：httptest 里手写一个处理器，回什么由
+自己说了算 —— 认证、租户隔离、目录权限这三件事一件都没验过（假 Hub 不认证、
+不分租户、也不落目录）。§19.43 步骤 3 那张表（「跨端（要两台机器）」）照着跑，
+跑的是假 Hub。
+
+这一轮把那三个空档补上：**真的 Hub 处理器 + 真的身份服务 + 真的落盘目录**，
+客户端那一侧也是真的 `guiapp.App`（真的 `ProfileSyncPush` / `ProfileSyncPull`）。
+
+| 跑通的 | 在真 Hub 上验到了什么 |
+| --- | --- |
+| 推 → 云端落盘 → 另一台机器拉回来 | 真的 viewer token 认证过了；文档落在 `_email/<account-key>/<scope-key>/document.json`；另一台机器（另一个数据目录）真的把那份拉回来、合并进本机**并落盘** |
+| 同一个 email 在两个租户里各有一份 | 两个租户落的是两个目录；另一个租户查状态看到的是「没有文档」，拉回来也拉不到东西 |
+| 两台机器各改不同维度 → 冲突链 | 第二台机器没拉过就推 → 吃 409 → 客户端自己走「拉回来合并 → 再推一次」；云端那份最后两个维度都在，第二台机器自己也拿到了对方那条 |
+| 假 token + 每日额度 | 假 token 被真的身份服务挡下（401）；额度一天 9 次（D17），第 10 次不再给 |
+
+**接缝是怎么接的**（两个限制逼出来的）：
+
+| 限制 | 后果 |
+| --- | --- |
+| Hub 的画像处理器在 `hub/internal/httpapi` 里 —— internal 包只能被 `hub/` 那棵子树引用 | 端到端用例不能放在 guiapp 包里「直接 import 真处理器」 |
+| guiapp 的 `App.testHomeDir` / `effectiveBaseDir` 是**未导出**字段 | 客户端的数据目录只有**在 guiapp 包里**才隔离得开 —— 否则它会去读用户真实的 `~/.maclaw` |
+
+于是加了一个测试接线包 `hub/profiletest`：它起一份真的画像 Hub（真的处理器 +
+真的身份服务 + 真的落盘目录 + 签发真的 viewer token），放在 `hub/` 下面（所以
+能引用 internal），又不在 internal 里面（所以 guiapp 的用例能引用）。端到端用例
+本身留在 **guiapp 包**里（`guiapp/profile_hub_e2e_test.go`），那里能用
+`testHomeDir` 给两台机器各一个数据目录。
+
+**踩过的一个坑**（写钉子时）：第一版把用例放在 **hub 包**里、用
+`corelib.SetMaclawBaseDir` 改数据目录 —— 结果客户端读的是**用户真实的**
+`~/.maclaw/data/user_model.db`（推上去的是真画像）。原因是
+`applyDataDirFromConfigLocked`：配置里没有 `data_dir` 时，base dir 会被重算成
+`DefaultBaseDir()`（进程内只算一次的那个），改不动。**测试里要给 App 自己的数据
+目录，就用 `testHomeDir`**，别去改全局。
+
+**A/B 掏空**（四处守卫逐个掏空，逐个变红，还原后文件哈希原样）：
+
+| 掏空的动作 | 变红的用例 |
+| --- | --- |
+| Hub 的账号键不把租户分进来 | `TestProfileSyncKeepsTheSameEmailApartAcrossTenants` |
+| 客户端冲突链不再重推 | `TestProfileSyncConflictChainAgainstTheRealHub` |
+| Hub 不验 viewer token | `TestProfileHubRejectsABogusTokenAndCapsTheDailyBudget` |
+| 拉回来不落盘 | `TestProfileSyncEndToEndAgainstTheRealHub` |
+
+**§19.44 的收口跟着改**：「真实 Hub 端到端」那一项从「没跑」改成「一半跑过了」
+—— 认证 / 租户 / 目录权限这三件跑过了；**还没跑**的是 Hub **进程**本身（配置、
+启动、部署）与真正的第二台机器（步骤 3 / 步骤 6 仍要两台机器与第二个租户里的同
+email 账号）。
+
 
 
 
