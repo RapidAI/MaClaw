@@ -4571,6 +4571,28 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByTestId('desktop-bot-ssh-empty')).toBeNull();
     });
 
+    it('never shows the creation-time placeholder as the step of a duty that waits on the person', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting',
+                task: '桌面已自动交还给你（对方一段时间没再操作）',
+                commitment_id: 'cmt_handback', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_next_action: 'awaiting execution', started_at: '2026-12-10T11:52:29Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const taskRows = await screen.findAllByTestId('desktop-bot-task-row');
+        expect(within(taskRows[0]).getByText('等待回复').className).toContain('is-attention');
+        // The placeholder the backend wrote when the duty was created names
+        // no piece of work: it must not stand in as the step.
+        expect(screen.queryByText('awaiting execution')).toBeNull();
+    });
+
     it('shows the durable commitment projection for active and waiting tasks', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
         listTaskRuns.mockResolvedValue([
