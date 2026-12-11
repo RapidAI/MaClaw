@@ -24,6 +24,12 @@ const (
 	profileSyncPullInterval = 30 * time.Minute
 	// profileSyncTimeout bounds one Hub round trip.
 	profileSyncTimeout = 20 * time.Second
+	// profileSyncCreateOnlyRevision is the create-only precondition.
+	//
+	// 照 virtual_repository_sync 的规矩：「*」=「我只看到云端没有那份」。
+	// 云端已经有的话服务端回 409，我们拉回来合并再推 —— 不至于把另一台机器
+	// 攒的画像整份盖掉（§4.4 / §4.5）。
+	profileSyncCreateOnlyRevision = "*"
 	// profileSyncPushAttempts is how many times one push may try to settle a
 	// cross-device conflict (冲突 → 拉回来合并 → 再推).
 	//
@@ -273,9 +279,20 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	if err != nil {
 		return ProfileSyncStatus{}, err
 	}
+	// 带什么 revision 推：看见过云端那份就带它的 revision；没看见过（第一次
+	// 推送、或者开机拉取还没回来）就带「只许创建」——
+	// 云端已经有的话服务端回 409，我们拉回来合并再推（§4.4 的行为表）。
+	//
+	// 以前这里带的是空串：空串在服务端等于「不检查」，于是这份推送直接盖掉
+	// 云端那份 —— 另一台机器攒的画像当场没了（§4.5：整份 last-write-wins 会
+	// 让两台机器互相抹掉）。
+	revision := a.profileSyncRevisionFor(ownerID)
+	if revision == "" {
+		revision = profileSyncCreateOnlyRevision
+	}
 	payload, err := json.Marshal(map[string]any{
 		"payload":           json.RawMessage(document),
-		"if_match_revision": a.profileSyncRevisionFor(ownerID),
+		"if_match_revision": revision,
 	})
 	if err != nil {
 		return ProfileSyncStatus{}, err

@@ -28,6 +28,13 @@ const (
 	profileModelCallDailyLimit = 9
 	// profileDefaultScope is the desktop main assistant — the primary profile.
 	profileDefaultScope = "desktop-user"
+	// profileSyncCreateOnlyRevision is the create-only precondition.
+	//
+	// 照 virtual_repository_sync 的规矩："*" 是「我只看到云端没有那份」的先决
+	// 条件 —— 它堵住首次同步的竞态：两台刚注册的机器都还没拉过，第二个 PUT
+	// 会把第一个刚写上去的那份静默盖掉（§4.5：整份 last-write-wins 会让两
+	// 台机器互相抹掉）。
+	profileSyncCreateOnlyRevision = "*"
 )
 
 // ProfileSyncView is returned by status / upload endpoints.
@@ -128,7 +135,18 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 
 		existing, existingPath := loadProfileSyncMeta(baseDir, principal, scope)
 		ifMatch := strings.TrimSpace(req.IfMatchRevision)
-		if ifMatch != "" && existing != nil && existingPath != "" && strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
+		if ifMatch == profileSyncCreateOnlyRevision && existing != nil && existingPath != "" {
+			// 只许创建，而云端已经有那份 → 409。客户端会走「拉服务端现状 →
+			// 按维度合并 → 再推」（§4.4 的行为表），另一台机器攒的画像不会
+			// 被整份盖掉。
+			writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
+				"cloud profile was updated on another device",
+				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
+			return
+		}
+		if ifMatch != "" && ifMatch != profileSyncCreateOnlyRevision && existing != nil && existingPath != "" &&
+			strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
+			// 拿的是过期的 revision → 409，同上。
 			writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
 				"cloud profile was updated on another device",
 				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})

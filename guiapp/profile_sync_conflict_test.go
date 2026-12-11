@@ -26,12 +26,14 @@ import (
 type profileSyncFakeHub struct {
 	server *httptest.Server
 
-	mu        sync.Mutex
-	document  []byte
-	revision  string
-	puts      int
-	pulls     int
-	conflicts int
+	mu           sync.Mutex
+	document     []byte
+	revision     string
+	puts         int
+	pulls        int
+	conflicts    int
+	firstIfMatch string
+	lastIfMatch  string
 }
 
 // newProfileSyncFakeHub 起一个假 Hub，云端先存着 document（空 = 还没有）。
@@ -70,7 +72,22 @@ func (h *profileSyncFakeHub) handlePut(w http.ResponseWriter, r *http.Request) {
 	h.puts++
 	current := h.revision
 	ifMatch := strings.TrimSpace(req.IfMatchRevision)
-	if ifMatch != "" && current != "" && ifMatch != current {
+	h.lastIfMatch = ifMatch
+	if h.puts == 1 {
+		h.firstIfMatch = ifMatch
+	}
+	// 乐观并发（照 Hub 的规矩）：「*」= 只许创建；带 revision = 必须对上；
+	// 空串 = 不检查（老客户端的宽松路径）。
+	conflicted := false
+	if current != "" {
+		switch {
+		case ifMatch == "*":
+			conflicted = true
+		case ifMatch != "" && ifMatch != current:
+			conflicted = true
+		}
+	}
+	if conflicted {
 		h.conflicts++
 		h.mu.Unlock()
 		// Hub 的 409 带着当前状态，revision 就在里面。
@@ -130,6 +147,13 @@ func (h *profileSyncFakeHub) snapshot() (document string, revision string, puts 
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return string(h.document), h.revision, h.puts, h.conflicts
+}
+
+// firstPrecondition 读回第一次推送带的先决条件。
+func (h *profileSyncFakeHub) firstPrecondition() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.firstIfMatch
 }
 
 func profileSyncFakeRevision(document []byte) string {
@@ -213,6 +237,64 @@ func TestProfileSyncConflictMergesThenPushesAgain(t *testing.T) {
 	// 本机记的 revision 要换成云端当前那份 —— 否则下一次推送继续 409。
 	if got := app.profileSyncRevisionFor(user.DesktopOwnerID); got != revision {
 		t.Fatalf("local revision = %q, want %q", got, revision)
+	}
+}
+
+// 第一次推送（还不知道云端的 revision）不许把云端那份抹掉：拉回来合并再推。
+//
+// 这台设备刚开机（拉取还没回来）就改了画像，第一次推送带的 revision 是空的 ——
+// 以前 Hub 直接让它落盘：另一台设备攒的画像当场没了，而且两边都不知道发生过
+// 什么（§4.5：整份 last-write-wins 会让两台机器互相抹掉）。
+func TestProfileSyncFirstPushDoesNotWipeTheCloudCopy(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+
+	hub := newProfileSyncFakeHub(t, profileSyncOtherDeviceDocument(t, app))
+
+	// 本机那份：用户亲口确认的沟通方式。
+	model := app.userModelForOwner(user.DesktopOwnerID)
+	if model == nil {
+		t.Fatal("profile model missing")
+	}
+	if err := model.CorrectDimension(user.DimensionCommunicationStyle, "简短"); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 本机还不知道云端的 revision（第一次推送）。
+	status, err := app.ProfileSyncPush(ProfileSyncRequest{
+		HubURL:   hub.server.URL,
+		HubToken: "test-token",
+		Scope:    user.DesktopOwnerID,
+	})
+	if err != nil {
+		t.Fatalf("push failed: %v", err)
+	}
+	if status.Error != "" {
+		t.Fatalf("push reported %q", status.Error)
+	}
+
+	document, _, puts, conflicts := hub.snapshot()
+	if conflicts == 0 {
+		t.Fatal("the cloud copy was overwritten without a conflict")
+	}
+	if puts < 2 {
+		t.Fatalf("puts = %d, want the conflict to be followed by a re-push", puts)
+	}
+	// 第一次推送带的是「只许创建」的先决条件（照 virtual_repository_sync
+	// 的规矩），不是空串 —— 空串在服务端等于「不检查」，那份推送会直接盖掉
+	// 云端那份。
+	if got := hub.firstPrecondition(); got != "*" {
+		t.Fatalf("the first push carried %q, want the create-only precondition", got)
+	}
+	// 合并之后两份都在：云端那台设备写的 + 本机写的。
+	if !strings.Contains(document, "Python") {
+		t.Fatalf("the cloud document lost the cloud side: %s", document)
+	}
+	if !strings.Contains(document, "简短") {
+		t.Fatalf("the cloud document lost the local side: %s", document)
 	}
 }
 
