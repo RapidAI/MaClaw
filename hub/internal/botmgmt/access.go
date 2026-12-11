@@ -623,6 +623,30 @@ func desktopCommitmentIDFrom(ctx context.Context) string {
 	return strings.TrimSpace(v)
 }
 
+type desktopTaskLabelKey struct{}
+
+// withDesktopTaskLabel names the work a post continues. The task list shows
+// the name of a duty, and the sentence a host posts ("桌面已自动交还给你…")
+// is an instruction to the bot, not the name of the work.
+func withDesktopTaskLabel(ctx context.Context, label string) context.Context {
+	label = strings.TrimSpace(label)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if label == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, desktopTaskLabelKey{}, label)
+}
+
+func desktopTaskLabelFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(desktopTaskLabelKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
 // BotAdmission is one desktop command MaClawSrv has accepted.
 // Settled means the reply is already in Reply. Otherwise RunID keeps
 // running after this call returns, and DesktopRunResult reports it later.
@@ -1198,6 +1222,17 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	}
 	if intakeCommitmentID != "" {
 		messageMeta["commitment_id"] = intakeCommitmentID
+	}
+	// The task list names a duty by its label. A continuation carries the name
+	// of the work it continues; one that carries no name says so in words
+	// instead of letting the host's instruction become the title.
+	if label := desktopTaskLabelFrom(ctx); label != "" {
+		messageMeta["bot_task"] = label
+	} else if continues {
+		messageMeta["bot_task"] = desktopContinuationTaskLabel
+	}
+	if continues {
+		messageMeta["desktop_continuation"] = "1"
 	}
 	if route.Via == "clarify" && route.Ambiguous {
 		if payload := desktopRouteClarificationPayload(rec.Bots[index].ID, route.Candidates); payload != "" {
