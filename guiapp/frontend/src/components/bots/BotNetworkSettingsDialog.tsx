@@ -151,9 +151,9 @@ export function validateProxyUrl(raw: string): ProxyUrlError {
     return '';
 }
 
-export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'permission' | 'im' | 'search';
+export type BotSettingsTab = 'model' | 'network' | 'computer' | 'desktop' | 'local' | 'tools' | 'voice' | 'motion' | 'permission' | 'im' | 'search' | 'knowledge';
 
-export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; permission?: string; im?: string; search?: string };
+export type BotSettingsTabsLabels = { model: string; network: string; computer: string; desktop?: string; local?: string; tools?: string; voice?: string; motion?: string; permission?: string; im?: string; search?: string; knowledge?: string };
 
 function ModelTabIcon() {
     return (
@@ -260,6 +260,15 @@ function SearchTabIcon() {
     );
 }
 
+function KnowledgeTabIcon() {
+    return (
+        <svg className="bot-settings-tabs__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3.2 2.4h6.2a2.4 2.4 0 0 1 2.4 2.4v8.8H5.2a2 2 0 0 1-2-2z" />
+            <path d="M3.2 2.4v9.2a2 2 0 0 1 2-2h6.6" />
+        </svg>
+    );
+}
+
 /** The tab strip shared by the tabs of the Settings dialog. Each tab saves on its own. */
 export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
     active: BotSettingsTab;
@@ -271,6 +280,7 @@ export function BotSettingsTabs({ active, labels, disabled, onSelect }: {
         { id: 'model', icon: <ModelTabIcon /> },
         { id: 'network', icon: <NetworkTabIcon /> },
         ...(labels.search ? [{ id: 'search' as BotSettingsTab, icon: <SearchTabIcon /> }] : []),
+        ...(labels.knowledge ? [{ id: 'knowledge' as BotSettingsTab, icon: <KnowledgeTabIcon /> }] : []),
         { id: 'computer', icon: <ComputerTabIcon /> },
         ...(labels.desktop ? [{ id: 'desktop' as BotSettingsTab, icon: <DesktopTabIcon /> }] : []),
         ...(labels.local ? [{ id: 'local' as BotSettingsTab, icon: <LocalTabIcon /> }] : []),

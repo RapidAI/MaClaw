@@ -8,10 +8,12 @@ package botmgmt
 // itself — the package streams through.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -140,4 +142,21 @@ func (s *Service) KnowledgeImportBatches(ctx context.Context, tenantID, hubUserI
 		return nil, err
 	}
 	return out, nil
+}
+
+// ImportKnowledgeRelay forwards one already-encoded body to a MaClawSrv user
+// knowledge route under the account's own principal. The Hub does not keep
+// the bytes. idempotencyKey, when set, rides Idempotency-Key so a retried
+// upload cannot admit the same batch twice.
+func (s *Service) ImportKnowledgeRelay(ctx context.Context, tenantID, hubUserID, idempotencyKey, method, path, contentType string, body []byte, dest any) error {
+	rec, bearer, err := s.knowledgeCloudBearer(ctx, tenantID, hubUserID)
+	if err != nil {
+		return err
+	}
+	ctx = withKnowledgeIdempotencyKey(ctx, idempotencyKey)
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	return s.callReader(ctx, rec, bearer, "", method, path, reader, int64(len(body)), contentType, dest)
 }

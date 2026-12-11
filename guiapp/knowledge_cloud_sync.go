@@ -94,6 +94,23 @@ type knowledgeCloudMapping struct {
 	PushedAt    time.Time `json:"pushed_at"`
 }
 
+// knowledgeCloudHold is one copy the person removed from the shared library.
+// The local note stays. Sync must not put that exact content back; a later
+// edit (a different hash) is a different copy and syncs again.
+type knowledgeCloudHold struct {
+	ContentHash string `json:"content_hash"`
+}
+
+// knowledgeCloudTombstone is written when a cloud id leaves the list, before
+// that mapping is deleted. It is not a hold. A later delete of the same cloud
+// id consults it, and only the same local note with the same content hash
+// becomes a hold. A disappearance the person did not withdraw still re-queues
+// the push.
+type knowledgeCloudTombstone struct {
+	LocalID     string `json:"local_id"`
+	ContentHash string `json:"content_hash"`
+}
+
 // knowledgeCloudSyncState is the book plus the status fields the settings
 // page shows after a restart.
 type knowledgeCloudSyncState struct {
@@ -106,6 +123,12 @@ type knowledgeCloudSyncState struct {
 	LastErrorAt     time.Time                        `json:"last_error_at,omitempty"`
 	PendingPush     int                              `json:"pending_push,omitempty"`
 	PendingDelete   int                              `json:"pending_delete,omitempty"`
+	// Holds is local source id → the content hash the person withdrew from
+	// the shared library. Old books omit it.
+	Holds map[string]knowledgeCloudHold `json:"holds,omitempty"`
+	// LastCloud is cloud id → the local note that mapping named, written at
+	// prune time. Old books omit it. It is not itself a hold.
+	LastCloud map[string]knowledgeCloudTombstone `json:"last_cloud,omitempty"`
 }
 
 func (a *App) knowledgeCloudSyncSettingsPath() string {
@@ -114,6 +137,60 @@ func (a *App) knowledgeCloudSyncSettingsPath() string {
 
 func (a *App) knowledgeCloudSyncStatePath() string {
 	return filepath.Join(a.GetDataDir(), knowledgeCloudSyncStateFileName)
+}
+
+// rememberKnowledgeCloudWithdrawal writes the hold before the cloud row is
+// deleted. The book is the only place a cloud id meets a local note. When
+// prune has already dropped that line, the tombstone plus this computer's
+// own notes is what still names the copy. A row this computer never mapped
+// records nothing. Opening the library is required: a store error stops the
+// delete, so a withdrawal is not lost as "nothing to hold".
+func (a *App) rememberKnowledgeCloudWithdrawal(cloudID string) error {
+	if a == nil {
+		return nil
+	}
+	locals, err := a.knowledgeCloudWithdrawalLocals()
+	if err != nil {
+		return err
+	}
+	a.knowledgeCloudBookMu.Lock()
+	defer a.knowledgeCloudBookMu.Unlock()
+	path := a.knowledgeCloudSyncStatePath()
+	state := loadKnowledgeCloudSyncState(path)
+	if !knowledgeCloudNoteWithdrawal(&state, cloudID, locals) {
+		return nil
+	}
+	return saveKnowledgeCloudSyncState(path, state)
+}
+
+// knowledgeCloudWithdrawalLocals lists the notes this computer can name.
+// An empty machine id names nothing. Notes of another computer stay out.
+func (a *App) knowledgeCloudWithdrawalLocals() ([]knowledge.Source, error) {
+	store, err := a.openKnowledgeStore()
+	if err != nil {
+		return nil, err
+	}
+	defer store.Close()
+	machine := strings.TrimSpace(a.knowledgeMachineID())
+	if machine == "" {
+		return nil, nil
+	}
+	sources, machines, err := knowledgeCloudLocalSources(a.knowledgeContext(), store, nil, knowledgeCloudLocalPageSize)
+	if err != nil {
+		return nil, err
+	}
+	ours := make([]knowledge.Source, 0, len(sources))
+	for _, source := range sources {
+		named := strings.TrimSpace(source.MachineID)
+		if named == "" {
+			named = strings.TrimSpace(machines[source.ID])
+		}
+		if named != machine {
+			continue
+		}
+		ours = append(ours, source)
+	}
+	return ours, nil
 }
 
 func loadKnowledgeCloudSyncSettings(path string) knowledgeCloudSyncSettings {
@@ -340,6 +417,14 @@ type knowledgeCloudSyncCycle struct {
 	State     *knowledgeCloudSyncState
 	Budget    knowledgeCloudSyncBudget
 	Now       func() time.Time
+	// RefreshHolds re-reads withdrawals recorded while this cycle was
+	// already running. Nil in tests: the state they pass is the book.
+	RefreshHolds func() map[string]knowledgeCloudHold
+	// LiveLocals are the local notes this cycle saw. The caller uses them
+	// after the cycle: the merge of a withdrawal saved during the cycle
+	// must not bring back the ones the cycle dropped because their note
+	// is gone.
+	LiveLocals map[string]knowledge.Source
 }
 
 func (c *knowledgeCloudSyncCycle) now() time.Time {
@@ -360,7 +445,7 @@ type knowledgeCloudSyncResult struct {
 // runKnowledgeCloudSyncCycle reconciles one round: deletions, then pushes,
 // then the mapping prune. Every network failure leaves the book untouched for
 // the rows it concerned, so a retried cycle re-does exactly the missing part.
-func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCycle) (knowledgeCloudSyncResult, error) {
+func runKnowledgeCloudSyncCycle(ctx context.Context, cycle *knowledgeCloudSyncCycle) (knowledgeCloudSyncResult, error) {
 	var result knowledgeCloudSyncResult
 	if cycle.API == nil || cycle.Store == nil || cycle.State == nil {
 		return result, errors.New("knowledge cloud sync is not wired")
@@ -405,6 +490,10 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 	if unknownOrigin > 0 {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%d 条来源不明的笔记没有推送（不冒认归属）", unknownOrigin))
 	}
+	// A withdrawal outlives the local note it named. Once that note is gone
+	// there is nothing to keep out of the cloud.
+	cycle.LiveLocals = localByID
+	dropKnowledgeCloudHoldsForMissingLocals(cycle.State, localByID)
 
 	// Deletions: book rows whose local source is gone. The local list was
 	// confirmed above, so a source that is not in it really is gone. A cloud
@@ -432,21 +521,32 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 	}
 
 	// Prune: book rows whose cloud row vanished (deleted on the server, or a
-	// database restore). Removing the line re-queues the push below. A
-	// truncated list cannot prove that a row vanished — it may simply be
-	// past the page the server showed — so nothing is pruned while the list
-	// is incomplete.
+	// database restore). Removing the line re-queues the push below, except
+	// a copy the person withdrew: that hold is what keeps it from coming
+	// back. A truncated list cannot prove that a row vanished — it may
+	// simply be past the page the server showed — so nothing is pruned
+	// while the list is incomplete.
 	for localID, mapping := range cycle.State.Mappings {
 		if _, ok := cloudByID[mapping.CloudID]; !ok && !cloudList.Truncated {
+			// Record the cloud id before the line goes. A later delete can
+			// still find this local note. The tombstone does not stop the
+			// re-push below.
+			noteKnowledgeCloudTombstone(cycle.State, mapping.CloudID, localID, mapping.ContentHash)
 			delete(cycle.State.Mappings, localID)
 			result.Pruned++
 		}
 	}
 
 	// Push list: sources the book does not know, and sources whose content
-	// moved since the push.
+	// moved since the push. A copy the person withdrew from the shared
+	// library stays withdrawn until its content changes. Pruning a vanished
+	// mapping would otherwise queue that same copy again.
+	cycle.refreshHolds(localByID)
 	var pending []knowledge.Source
 	for _, source := range ours {
+		if knowledgeCloudHeld(cycle.State, source) {
+			continue
+		}
 		mapping, ok := cycle.State.Mappings[source.ID]
 		if !ok || mapping.ContentHash != source.ContentHash {
 			pending = append(pending, source)
@@ -460,7 +560,8 @@ func runKnowledgeCloudSyncCycle(ctx context.Context, cycle knowledgeCloudSyncCyc
 		result.Warnings = append(result.Warnings, warnings...)
 		// The status reads the persisted book: keep the leftover count true
 		// for this cycle (batches that failed or hit the per-cycle cap).
-		cycle.State.PendingPush = len(pending) - pushed
+		// A withdrawal recorded during the upload is not leftover work.
+		cycle.State.PendingPush = knowledgeCloudStillPending(cycle.State, pending)
 		if err != nil {
 			return result, err
 		}
@@ -486,18 +587,30 @@ func (c *knowledgeCloudSyncCycle) pushPending(ctx context.Context, pending []kno
 		return 0, warnings, err
 	}
 	pushed := 0
+	sentBatches := 0
 	authoritative := map[string]string{}
-	for i, batch := range batches {
-		if i >= c.Budget.MaxBatchesPerCycle {
-			warnings = append(warnings, fmt.Sprintf("本轮推送了 %d 批，剩余 %d 条下轮继续", i, len(pending)-pushed))
+	sent := make([]knowledge.Source, 0, len(pending))
+	for _, batch := range batches {
+		// A withdrawal can land while an earlier batch of this cycle is
+		// still uploading. Re-read it before this batch leaves. A batch
+		// that is entirely withdrawn does not spend the cycle's batch cap.
+		c.refreshHolds(nil)
+		batch = knowledgeSourcesNotHeld(c.State, batch)
+		if len(batch) == 0 {
+			continue
+		}
+		if sentBatches >= c.Budget.MaxBatchesPerCycle {
+			warnings = append(warnings, fmt.Sprintf("本轮推送了 %d 批，剩余 %d 条下轮继续", sentBatches, len(pending)-pushed))
 			break
 		}
 		job, err := c.pushOneBatch(ctx, batch)
 		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("第 %d 批推送失败：%v", i+1, err))
+			warnings = append(warnings, fmt.Sprintf("第 %d 批推送失败：%v", sentBatches+1, err))
 			return pushed, warnings, nil
 		}
+		sentBatches++
 		pushed += len(batch)
+		sent = append(sent, batch...)
 		for localID, cloudID := range knowledgeCloudJobMapping(batch, job) {
 			authoritative[localID] = cloudID
 		}
@@ -506,7 +619,7 @@ func (c *knowledgeCloudSyncCycle) pushPending(ctx context.Context, pending []kno
 	// note landed; only the notes the job could not speak for are looked up
 	// in the cloud list.
 	if pushed > 0 {
-		warnings = append(warnings, c.assignMappings(ctx, pending[:pushed], authoritative)...)
+		warnings = append(warnings, c.assignMappings(ctx, sent, authoritative)...)
 	}
 	return pushed, warnings, nil
 }
@@ -667,7 +780,220 @@ func (c *knowledgeCloudSyncCycle) recordMapping(ctx context.Context, localID, cl
 		ContentHash: source.ContentHash,
 		PushedAt:    now,
 	}
+	// The withdrawal named the previous bytes. This mapping is a newer copy.
+	// The same hash stays held, so a push that raced the withdrawal does
+	// not erase it. The tombstone for this local note is spent either way:
+	// the book line is the mapping again.
+	if hold, ok := c.State.Holds[localID]; ok && hold.ContentHash != source.ContentHash {
+		delete(c.State.Holds, localID)
+	}
+	dropKnowledgeCloudTombstonesForLocal(c.State, localID)
 	return warnings
+}
+
+// knowledgeCloudNoteWithdrawal records that the person removed this cloud
+// row from the shared library. The local note stays. A live mapping is
+// enough on its own. After prune has deleted that line, locals is the
+// only way to see that the same local note still has the tombstone's
+// hash. locals is matched by local id, never by scanning content hashes.
+// Nil locals leaves an unknown id, and a tombstone, unheld.
+func knowledgeCloudNoteWithdrawal(state *knowledgeCloudSyncState, cloudID string, locals []knowledge.Source) bool {
+	cloudID = strings.TrimSpace(cloudID)
+	if state == nil || cloudID == "" {
+		return false
+	}
+	noted := false
+	for localID, mapping := range state.Mappings {
+		if strings.TrimSpace(mapping.CloudID) != cloudID {
+			continue
+		}
+		hash := strings.TrimSpace(mapping.ContentHash)
+		if localID == "" || hash == "" {
+			continue
+		}
+		if state.Holds == nil {
+			state.Holds = map[string]knowledgeCloudHold{}
+		}
+		state.Holds[localID] = knowledgeCloudHold{ContentHash: hash}
+		noted = true
+	}
+	if noted {
+		delete(state.LastCloud, cloudID)
+		return true
+	}
+	return knowledgeCloudHoldFromTombstone(state, cloudID, locals)
+}
+
+func knowledgeCloudHoldFromTombstone(state *knowledgeCloudSyncState, cloudID string, locals []knowledge.Source) bool {
+	tomb, ok := state.LastCloud[cloudID]
+	if !ok {
+		return false
+	}
+	localID := strings.TrimSpace(tomb.LocalID)
+	hash := strings.TrimSpace(tomb.ContentHash)
+	if localID == "" || hash == "" {
+		return false
+	}
+	for _, source := range locals {
+		if strings.TrimSpace(source.ID) != localID {
+			continue
+		}
+		if strings.TrimSpace(source.ContentHash) != hash {
+			return false
+		}
+		if state.Holds == nil {
+			state.Holds = map[string]knowledgeCloudHold{}
+		}
+		state.Holds[localID] = knowledgeCloudHold{ContentHash: hash}
+		delete(state.LastCloud, cloudID)
+		return true
+	}
+	return false
+}
+
+func noteKnowledgeCloudTombstone(state *knowledgeCloudSyncState, cloudID, localID, hash string) {
+	cloudID = strings.TrimSpace(cloudID)
+	localID = strings.TrimSpace(localID)
+	hash = strings.TrimSpace(hash)
+	if state == nil || cloudID == "" || localID == "" || hash == "" {
+		return
+	}
+	if state.LastCloud == nil {
+		state.LastCloud = map[string]knowledgeCloudTombstone{}
+	}
+	state.LastCloud[cloudID] = knowledgeCloudTombstone{LocalID: localID, ContentHash: hash}
+}
+
+func dropKnowledgeCloudTombstonesForLocal(state *knowledgeCloudSyncState, localID string) {
+	if state == nil || localID == "" {
+		return
+	}
+	for cloudID, tomb := range state.LastCloud {
+		if tomb.LocalID == localID {
+			delete(state.LastCloud, cloudID)
+		}
+	}
+}
+
+func knowledgeCloudHeld(state *knowledgeCloudSyncState, source knowledge.Source) bool {
+	if state == nil || len(state.Holds) == 0 {
+		return false
+	}
+	hold, ok := state.Holds[source.ID]
+	return ok && hold.ContentHash != "" && hold.ContentHash == source.ContentHash
+}
+
+func knowledgeSourcesNotHeld(state *knowledgeCloudSyncState, batch []knowledge.Source) []knowledge.Source {
+	kept := make([]knowledge.Source, 0, len(batch))
+	for _, source := range batch {
+		if knowledgeCloudHeld(state, source) {
+			continue
+		}
+		kept = append(kept, source)
+	}
+	return kept
+}
+
+func knowledgeCloudStillPending(state *knowledgeCloudSyncState, pending []knowledge.Source) int {
+	n := 0
+	for _, source := range pending {
+		if knowledgeCloudHeld(state, source) {
+			continue
+		}
+		mapping, ok := state.Mappings[source.ID]
+		if ok && mapping.ContentHash == source.ContentHash {
+			continue
+		}
+		n++
+	}
+	return n
+}
+
+func dropKnowledgeCloudHoldsForMissingLocals(state *knowledgeCloudSyncState, localByID map[string]knowledge.Source) {
+	// A nil list is "the notes are unknown", not "there are no notes". The
+	// empty list is the truth that drops the withdrawals.
+	if state == nil || localByID == nil {
+		return
+	}
+	for localID := range state.Holds {
+		if _, ok := localByID[localID]; !ok {
+			delete(state.Holds, localID)
+		}
+	}
+	for cloudID, tomb := range state.LastCloud {
+		if _, ok := localByID[strings.TrimSpace(tomb.LocalID)]; !ok {
+			delete(state.LastCloud, cloudID)
+		}
+	}
+}
+
+// refreshHolds merges withdrawals that were saved after this cycle loaded
+// the book. live, when set, ignores a hold whose local note is already gone.
+func (c *knowledgeCloudSyncCycle) refreshHolds(live map[string]knowledge.Source) {
+	if c == nil || c.State == nil || c.RefreshHolds == nil {
+		return
+	}
+	fresh := c.RefreshHolds()
+	if len(fresh) == 0 {
+		return
+	}
+	if c.State.Holds == nil {
+		c.State.Holds = map[string]knowledgeCloudHold{}
+	}
+	for id, hold := range fresh {
+		id = strings.TrimSpace(id)
+		hold.ContentHash = strings.TrimSpace(hold.ContentHash)
+		if id == "" || hold.ContentHash == "" {
+			continue
+		}
+		if live != nil {
+			if _, ok := live[id]; !ok {
+				continue
+			}
+		}
+		// This cycle already published a newer copy of the same note.
+		if mapping, ok := c.State.Mappings[id]; ok && mapping.ContentHash != "" && mapping.ContentHash != hold.ContentHash {
+			continue
+		}
+		c.State.Holds[id] = hold
+	}
+}
+
+// knowledgeCloudWriteBack merges the withdrawals saved while the cycle was
+// on the network into the book the cycle produced.
+//
+// The merge can bring back a withdrawal whose local note is gone: the cycle
+// dropped it, the file still has it. The drop therefore runs after the merge,
+// so a withdrawal dies with its note — otherwise the book keeps a hold for a
+// note that no longer exists, and the next cycle brings it back again.
+func knowledgeCloudWriteBack(state, fresh *knowledgeCloudSyncState, live map[string]knowledge.Source) {
+	if state == nil {
+		return
+	}
+	if fresh != nil {
+		mergeKnowledgeCloudHolds(state, fresh)
+	}
+	dropKnowledgeCloudHoldsForMissingLocals(state, live)
+}
+
+func mergeKnowledgeCloudHolds(dst, src *knowledgeCloudSyncState) {
+	if dst == nil || src == nil {
+		return
+	}
+	for id, hold := range src.Holds {
+		id = strings.TrimSpace(id)
+		hold.ContentHash = strings.TrimSpace(hold.ContentHash)
+		if id == "" || hold.ContentHash == "" {
+			continue
+		}
+		if mapping, ok := dst.Mappings[id]; ok && mapping.ContentHash != "" && mapping.ContentHash != hold.ContentHash {
+			continue
+		}
+		if dst.Holds == nil {
+			dst.Holds = map[string]knowledgeCloudHold{}
+		}
+		dst.Holds[id] = hold
+	}
 }
 
 func pushedIDs(pushed []knowledge.Source) []string {
@@ -999,14 +1325,18 @@ func (a *App) runKnowledgeCloudSyncOnce(ctx context.Context) error {
 		return errors.New("app 未就绪")
 	}
 	statePath := a.knowledgeCloudSyncStatePath()
+	a.knowledgeCloudBookMu.Lock()
 	state := loadKnowledgeCloudSyncState(statePath)
+	a.knowledgeCloudBookMu.Unlock()
 	machine := a.knowledgeMachineID()
+	freshBook := false
 	if state.MachineID != machine || state.Version != knowledgeCloudSyncStateVersion {
 		// A machine id change (re-registration) starts a fresh book: the
 		// cloud rows of the old id stay (that computer still owns them), and
 		// MaClawSrv dedupes the re-push by URI and content hash.
 		state = knowledgeCloudSyncState{Version: knowledgeCloudSyncStateVersion, Mappings: map[string]knowledgeCloudMapping{}}
 		state.MachineID = machine
+		freshBook = true
 	}
 	store, err := a.openKnowledgeStore()
 	if err != nil {
@@ -1021,14 +1351,37 @@ func (a *App) runKnowledgeCloudSyncOnce(ctx context.Context) error {
 		State:     &state,
 		Budget:    defaultKnowledgeCloudSyncBudget(),
 	}
-	result, err := runKnowledgeCloudSyncCycle(ctx, cycle)
+	if !freshBook {
+		cycle.RefreshHolds = func() map[string]knowledgeCloudHold {
+			a.knowledgeCloudBookMu.Lock()
+			defer a.knowledgeCloudBookMu.Unlock()
+			fresh := loadKnowledgeCloudSyncState(statePath)
+			if fresh.MachineID != machine {
+				return nil
+			}
+			return fresh.Holds
+		}
+	}
+	result, err := runKnowledgeCloudSyncCycle(ctx, &cycle)
 	state.LastError = ""
 	state.LastErrorAt = time.Time{}
 	if err != nil {
 		state.LastError = err.Error()
 		state.LastErrorAt = time.Now()
 	}
+	a.knowledgeCloudBookMu.Lock()
+	var fresh *knowledgeCloudSyncState
+	if !freshBook {
+		// A withdrawal saved while this cycle was on the network has to
+		// survive the write-back. A re-registration starts empty on purpose.
+		loaded := loadKnowledgeCloudSyncState(statePath)
+		if loaded.MachineID == machine {
+			fresh = &loaded
+		}
+	}
+	knowledgeCloudWriteBack(&state, fresh, cycle.LiveLocals)
 	saveErr := saveKnowledgeCloudSyncState(statePath, state)
+	a.knowledgeCloudBookMu.Unlock()
 	if err != nil {
 		if saveErr != nil {
 			a.log("knowledge cloud sync: " + err.Error() + "; state save failed: " + saveErr.Error())

@@ -167,7 +167,7 @@ func saveSyncTitle(t *testing.T, store *knowledge.SQLiteStore, machine, title, t
 }
 
 func runSyncCycle(store *knowledge.SQLiteStore, machineID string, state *knowledgeCloudSyncState, api knowledgeCloudSyncAPI, budget knowledgeCloudSyncBudget) (knowledgeCloudSyncResult, error) {
-	return runKnowledgeCloudSyncCycle(context.Background(), knowledgeCloudSyncCycle{
+	return runKnowledgeCloudSyncCycle(context.Background(), &knowledgeCloudSyncCycle{
 		API:       api,
 		Store:     store,
 		Cfg:       corelib.AppConfig{},
@@ -319,6 +319,176 @@ func TestKnowledgeCloudSyncPrunesAMappingWhoseCloudRowVanished(t *testing.T) {
 	}
 	if _, ok := state.Mappings[source.ID]; !ok {
 		t.Fatal("re-push did not restore the mapping")
+	}
+	if len(state.Holds) != 0 {
+		t.Fatalf("a server-side disappearance is not a withdrawal: %#v", state.Holds)
+	}
+	if len(state.LastCloud) != 0 {
+		t.Fatalf("re-push should retire the tombstone: %#v", state.LastCloud)
+	}
+}
+
+func TestKnowledgeCloudNoteWithdrawalRemembersTheLocalCopy(t *testing.T) {
+	state := knowledgeCloudSyncState{Mappings: map[string]knowledgeCloudMapping{
+		"local-1": {CloudID: "srv_9", ContentHash: "h1"},
+	}}
+	if !knowledgeCloudNoteWithdrawal(&state, "srv_9", nil) {
+		t.Fatal("expected the pushed row to be noted")
+	}
+	if state.Holds["local-1"].ContentHash != "h1" {
+		t.Fatalf("hold = %#v", state.Holds)
+	}
+	if knowledgeCloudNoteWithdrawal(&state, "not-ours", nil) {
+		t.Fatal("an import this computer did not push has nothing to hold")
+	}
+	// Same bytes on a different local id are not this mapping.
+	state = knowledgeCloudSyncState{LastCloud: map[string]knowledgeCloudTombstone{
+		"srv_9": {LocalID: "local-1", ContentHash: "h1"},
+	}}
+	if knowledgeCloudNoteWithdrawal(&state, "srv_9", []knowledge.Source{{ID: "local-2", ContentHash: "h1"}}) {
+		t.Fatal("a different note with the same bytes is not this mapping")
+	}
+	if len(state.Holds) != 0 {
+		t.Fatalf("hash scan held a note: %#v", state.Holds)
+	}
+	if knowledgeCloudNoteWithdrawal(&state, "srv_9", nil) {
+		t.Fatal("a tombstone without the local note must not become a hold")
+	}
+	changed := knowledge.Source{ID: "local-1", ContentHash: "h2"}
+	if knowledgeCloudNoteWithdrawal(&state, "srv_9", []knowledge.Source{changed}) {
+		t.Fatal("a changed copy is a new note")
+	}
+	if state.LastCloud["srv_9"].ContentHash != "h1" {
+		t.Fatal("tombstone dropped before the bytes matched")
+	}
+	if !knowledgeCloudNoteWithdrawal(&state, "srv_9", []knowledge.Source{{ID: "local-1", ContentHash: "h1"}}) {
+		t.Fatal("the same local note with the same hash should be held")
+	}
+	if _, ok := state.LastCloud["srv_9"]; ok {
+		t.Fatal("tombstone should be spent once the hold is recorded")
+	}
+}
+
+func TestKnowledgeCloudSyncDoesNotRestoreACopyThePersonWithdrew(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	source := saveSyncText(t, store, "m_self", "从共享库里删掉的笔记")
+	api := &fakeKnowledgeCloud{}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	if _, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget()); err != nil {
+		t.Fatal(err)
+	}
+	cloudID := state.Mappings[source.ID].CloudID
+	if !knowledgeCloudNoteWithdrawal(&state, cloudID, nil) {
+		t.Fatal("withdrawal did not find the mapping")
+	}
+	api.mu.Lock()
+	api.rows = nil
+	api.mu.Unlock()
+	result, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Pruned != 1 || result.Pushed != 0 {
+		t.Fatalf("withdrawn reconcile: pruned %d pushed %d (%v)", result.Pruned, result.Pushed, result.Warnings)
+	}
+	if _, ok := state.Mappings[source.ID]; ok {
+		t.Fatal("the vanished mapping should be pruned")
+	}
+	if state.Holds[source.ID].ContentHash != source.ContentHash {
+		t.Fatalf("hold lost: %#v", state.Holds)
+	}
+	again, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil || again.Pushed != 0 || again.Pruned != 0 {
+		t.Fatalf("second cycle restored the copy: %+v (%v)", again, err)
+	}
+	other := saveSyncText(t, store, "m_self", "另一条笔记")
+	pushed, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil || pushed.Pushed != 1 {
+		t.Fatalf("new note: pushed %d (%v)", pushed.Pushed, err)
+	}
+	if _, ok := state.Mappings[other.ID]; !ok {
+		t.Fatal("the new note was not mapped")
+	}
+	if _, ok := state.Mappings[source.ID]; ok {
+		t.Fatal("the withdrawn note was mapped again")
+	}
+}
+
+func TestKnowledgeCloudSyncDoesNotRestoreACopyWhoseMappingWasAlreadyPruned(t *testing.T) {
+	store := newKnowledgeCloudSyncTestStore(t)
+	source := saveSyncText(t, store, "m_self", "剪枝之后才删的笔记")
+	api := &fakeKnowledgeCloud{}
+	state := knowledgeCloudSyncState{MachineID: "m_self", Mappings: map[string]knowledgeCloudMapping{}}
+	if _, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget()); err != nil {
+		t.Fatal(err)
+	}
+	cloudID := state.Mappings[source.ID].CloudID
+	api.mu.Lock()
+	api.rows = nil
+	api.mu.Unlock()
+	// Prune without spending a push, the window where the mapping is already
+	// gone and the person has not deleted the cloud row yet.
+	budget := syncTestBudget()
+	budget.MaxBatchesPerCycle = 0
+	pruned, err := runSyncCycle(store, "m_self", &state, api, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pruned.Pruned != 1 || pruned.Pushed != 0 {
+		t.Fatalf("prune without push: pruned %d pushed %d (%v)", pruned.Pruned, pruned.Pushed, pruned.Warnings)
+	}
+	if _, ok := state.Mappings[source.ID]; ok {
+		t.Fatal("the vanished mapping should be pruned")
+	}
+	if len(state.Holds) != 0 {
+		t.Fatalf("prune is not a withdrawal: %#v", state.Holds)
+	}
+	tomb, ok := state.LastCloud[cloudID]
+	if !ok || tomb.LocalID != source.ID || tomb.ContentHash != source.ContentHash {
+		t.Fatalf("tombstone = %#v ok=%v", tomb, ok)
+	}
+	if !knowledgeCloudNoteWithdrawal(&state, cloudID, []knowledge.Source{source}) {
+		t.Fatal("delete after prune did not record the hold")
+	}
+	if state.Holds[source.ID].ContentHash != source.ContentHash {
+		t.Fatalf("hold = %#v", state.Holds)
+	}
+	quiet, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil || quiet.Pushed != 0 {
+		t.Fatalf("held note was pushed: %+v (%v)", quiet, err)
+	}
+	other := saveSyncText(t, store, "m_self", "另一条还能同步的笔记")
+	pushed, err := runSyncCycle(store, "m_self", &state, api, syncTestBudget())
+	if err != nil || pushed.Pushed != 1 {
+		t.Fatalf("other note: pushed %d (%v)", pushed.Pushed, err)
+	}
+	if _, ok := state.Mappings[other.ID]; !ok {
+		t.Fatal("the other note was not mapped")
+	}
+	if _, ok := state.Mappings[source.ID]; ok {
+		t.Fatal("the withdrawn note was mapped again")
+	}
+}
+
+func TestDropKnowledgeCloudTombstoneWhenTheLocalNoteIsGone(t *testing.T) {
+	state := knowledgeCloudSyncState{
+		Holds: map[string]knowledgeCloudHold{"gone": {ContentHash: "h"}},
+		LastCloud: map[string]knowledgeCloudTombstone{
+			"srv":  {LocalID: "gone", ContentHash: "h"},
+			"keep": {LocalID: "stay", ContentHash: "h"},
+		},
+	}
+	dropKnowledgeCloudHoldsForMissingLocals(&state, map[string]knowledge.Source{
+		"stay": {ID: "stay"},
+	})
+	if _, ok := state.Holds["gone"]; ok {
+		t.Fatal("hold for a missing note survived")
+	}
+	if _, ok := state.LastCloud["srv"]; ok {
+		t.Fatal("tombstone for a missing note survived")
+	}
+	if state.LastCloud["keep"].LocalID != "stay" {
+		t.Fatal("tombstone for a live note was dropped")
 	}
 }
 
@@ -611,5 +781,43 @@ func TestKnowledgeCloudURIShapeMatchesThroughTheSanitizer(t *testing.T) {
 	}
 	if knowledgeCloudURIShape("file:///C:/Users/me/note.md") != "" {
 		t.Fatal("file URIs have no matchable host shape")
+	}
+}
+
+// A withdrawal dies with its note.
+//
+// The cycle drops the withdrawal of a note that is gone, but the write-back
+// merges the withdrawals saved while the cycle was on the network, and the
+// file still had the dropped one. The merge must not bring it back: a hold
+// for a note that no longer exists keeps the book growing, cycle after
+// cycle, and nothing is left to keep out of the cloud.
+func TestKnowledgeCloudHoldDiesWithItsNote(t *testing.T) {
+	state := &knowledgeCloudSyncState{Holds: map[string]knowledgeCloudHold{"s1": {ContentHash: "h1"}}}
+	fresh := &knowledgeCloudSyncState{Holds: map[string]knowledgeCloudHold{"s1": {ContentHash: "h1"}}}
+	knowledgeCloudWriteBack(state, fresh, map[string]knowledge.Source{})
+	if len(state.Holds) != 0 {
+		t.Fatalf("the merge brought a withdrawn note back: %#v", state.Holds)
+	}
+}
+
+// The withdrawal of a note that is still there stays: it is what keeps that
+// copy out of the shared library.
+func TestKnowledgeCloudHoldOfALiveNoteSurvivesTheWriteBack(t *testing.T) {
+	state := &knowledgeCloudSyncState{}
+	fresh := &knowledgeCloudSyncState{Holds: map[string]knowledgeCloudHold{"s1": {ContentHash: "h1"}}}
+	knowledgeCloudWriteBack(state, fresh, map[string]knowledge.Source{"s1": {ID: "s1", ContentHash: "h1"}})
+	if len(state.Holds) != 1 {
+		t.Fatalf("the withdrawal of a live note was lost: %#v", state.Holds)
+	}
+}
+
+// The notes are unknown, not gone. A cycle that could not read the library
+// must not drop the withdrawals: that would put withdrawn copies back into
+// the cloud.
+func TestKnowledgeCloudHoldSurvivesAnUnknownLocalList(t *testing.T) {
+	state := &knowledgeCloudSyncState{Holds: map[string]knowledgeCloudHold{"s1": {ContentHash: "h1"}}}
+	knowledgeCloudWriteBack(state, nil, nil)
+	if len(state.Holds) != 1 {
+		t.Fatalf("an unknown local list dropped the withdrawals: %#v", state.Holds)
 	}
 }

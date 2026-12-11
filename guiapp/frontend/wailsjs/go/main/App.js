@@ -5639,6 +5639,30 @@ export function GetBotSearchEngines() {
   return window['go']['main']['App']['GetBotSearchEngines']();
 }
 
+export function ListMBotKnowledge() {
+  return window['go']['main']['App']['ListMBotKnowledge']();
+}
+
+export function DeleteMBotKnowledgeSource(arg1) {
+  return window['go']['main']['App']['DeleteMBotKnowledgeSource'](arg1);
+}
+
+export function ImportMBotKnowledgeText(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ImportMBotKnowledgeText'](arg1, arg2, arg3);
+}
+
+export function ImportMBotKnowledgeDocuments(arg1) {
+  return window['go']['main']['App']['ImportMBotKnowledgeDocuments'](arg1);
+}
+
+export function ImportMBotKnowledgeDirectory(arg1) {
+  return window['go']['main']['App']['ImportMBotKnowledgeDirectory'](arg1);
+}
+
+export function SelectMBotKnowledgeImages() {
+  return window['go']['main']['App']['SelectMBotKnowledgeImages']();
+}
+
 export function SetBotSearchEngines(arg1) {
   return window['go']['main']['App']['SetBotSearchEngines'](arg1);
 }
