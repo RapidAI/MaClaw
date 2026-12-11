@@ -2014,14 +2014,23 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   （`corelib/user/budget.go`）。额度用尽只降级质量、不降级可用性：抽不到就不抽，
   画像停更但不清空。
 - **存上 Hub**：按账号 + 助手身份两级目录 `_email/<key>/<profile-scope>/`
-  （`hub/internal/httpapi/profile_handler.go`）。`GET/PUT/DELETE /api/profile`
-  + `GET /api/profile/status`；`PUT` 带 `if_match_revision` 做乐观并发，冲突
-  回 409（另一台设备改过）→ **软失败**：先拉回来合并，再推。
+  （`hub/internal/httpapi/profile_handler.go`）。**键里带租户**（§4.6「跨租户不可见」
+  / §12.1「存储键不能只是 email」）：`<key>` = 小写 email + `(tenant, email)` 的
+  sha256 前 6 字节（`hub/internal/httpapi/profile_tenant_scope.go`
+  `profileAccountKey`）—— 同一个 email 在两个租户各有一个账号，只用 email 做键会让
+  两份画像互相覆盖、每日额度互相吃、删号误删对方的。**旧目录（键只有 email）逐个
+  scope 收编**：只搬 `meta.json` 里 `tenant_id` 对得上本租户的那份，对不上的留在
+  原处；旧 `budget.json` 不收编（没有租户信息，日计数器重置一次无害）。
+  `GET/PUT/DELETE /api/profile` + `GET /api/profile/status`；`PUT` 带
+  `if_match_revision` 做乐观并发，冲突回 409（另一台设备改过）→ **软失败**：
+  先拉回来合并，再推。
 - **客户端同步**：推去抖（2 分钟）、拉节流（30 分钟），**全程软失败** —— Hub
   不通、断网、401 都不挡对话，画像只停更不清空（`guiapp/app_profile_sync.go`）。
   合并**按维度**做，不整份覆盖（`user.Model.MergeDimension`）。
 - **删号即清**：画像是私有用户数据，账号删除时连同 `profile-sync` 目录一起清
-  （`hub/internal/httpapi/user_purger.go` 的 `ProfileSyncDir`）。
+  （`hub/internal/httpapi/user_purger.go` 的 `ProfileSyncDir`）。**只删本租户那一份**
+  （`removeProfileUserDirs`）—— 同一 email 的另一个租户不受影响；旧目录里只删
+  归属对得上本租户的那几个 scope。
 - **接进两个已有的偏好通道**（§10.2）：人层渲染成一句句人话、用 ` | ` 连接，进
   布宝的「用户偏好与指令」块（600 字预算，`guiapp/memory_prompt_overlay.go`）与
   MBot 的 `user preferences:` 段（300 字预算，`guiapp/desktop_bot_understand.go`）
@@ -2069,6 +2078,8 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `guiapp/profile_stage1_test.go`（owner 隔离、总开关三态、off 模式不采集）、
   `hub/internal/httpapi/profile_handler_test.go`（scope 键稳定且互不串、两级
   目录、文档存读删、每日总闸按账号共享）、
+  `hub/internal/httpapi/profile_tenant_scope_test.go`（同 email 的两个租户各有一份
+  画像、额度互不吃、删号不误删另一个租户、旧目录只被本租户收编、清理连带旧目录）、
   `corelib/user/feedback_test.go`（跳过只加证据、采纳落办事偏好、直接纠正
   是 user_confirmed）、`guiapp/profile_stage3_test.go`（合并预算、跨 scope
   文档合并）、`guiapp/profile_stage4_test.go`（召回覆盖五类、雷区硬过滤、

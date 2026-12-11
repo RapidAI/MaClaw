@@ -681,7 +681,8 @@ func (p *UserDataPurger) deleteUserFiles(tenantID, userID string, emails []strin
 		}
 		if p.ProfileSyncDir != "" {
 			// 删号即清：画像是私有用户数据（§4.5 / D7）。
-			logErr("profile_sync_files", os.RemoveAll(profileUserDir(p.ProfileSyncDir, principal)))
+			// 只删本租户那一份 —— 同一 email 的另一个租户不受影响（§4.6）。
+			logErr("profile_sync_files", removeProfileUserDirs(p.ProfileSyncDir, principal))
 		}
 	}
 	if p.VirtualRepositorySyncDir != "" && userID != "" {
