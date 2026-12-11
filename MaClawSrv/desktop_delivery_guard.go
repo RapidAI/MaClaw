@@ -110,6 +110,12 @@ func desktopApplyCauseSentence(runID string, msg *agentservice.Message) {
 	if host == "" || msg == nil {
 		return
 	}
+	// An empty delivery is the host's own decision (a round that says the
+	// same as the previous one leaves nothing visible). The cause does not
+	// resurrect it.
+	if strings.TrimSpace(msg.Content) == "" {
+		return
+	}
 	if strings.Contains(msg.Content, host) {
 		return
 	}
