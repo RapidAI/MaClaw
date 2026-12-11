@@ -2423,6 +2423,7 @@
       + '<input id="botLLMRoleModel_' + key + '" list="botLLMRoleModelList_' + key + '" value="' + value + '" placeholder="' + escapeHtml(placeholder) + '" autocomplete="off" spellcheck="false"' + disabled + '>'
       + '<datalist id="botLLMRoleModelList_' + key + '">' + options + '</datalist>'
       + fetch
+      + roleVisionHTML(draft, key, state.official)
       + '</div>';
   }
 
