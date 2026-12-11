@@ -8212,15 +8212,16 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 ## 发版资源必须入库：被"清理 build 目录"吃掉的三样东西 (2026-12-11)
 
 V8.6.0.12894 → 12895 这一轮把同一类根因挖出来了：**发版要用的资源不在仓库里**。
-三样都曾被 `b51954d00`「清理 build 脚本目录」删掉，而后来那次「恢复 build/linux CI
-脚本」的提交只补回了 `build/linux` 的一部分 —— `git add` 会静默跳过被 `.gitignore`
-忽略的路径，于是少掉的文件没人发现：
+下面四样都曾被 `b51954d00`「清理 build 脚本目录」删掉 —— 它把 `build/` 下的**源码**
+当产物清了。后来那次「恢复 build/linux CI 脚本」的提交只补回了 `build/linux` 的
+一部分 —— `git add` 会静默跳过被 `.gitignore` 忽略的路径，于是少掉的文件没人发现：
 
 | 缺什么 | 谁要它 | 症状 |
 | --- | --- | --- |
 | `build/linux/AppRun.sh` | Linux AppImage 入口脚本 | 全部 build-linux / build-linux-arm64 job 死在 "Create AppImage"（checkout 里没有脚本 = exit 127；补回脚本后 = `missing AppRun.sh` 的 exit 1） |
 | `build/darwin/entitlements.plist` | macOS `codesign --entitlements` 的输入 | build-macos 死在第 16 步，矩阵兄弟被 fail-fast 取消，release job 随之 skipped |
 | 应用图标 | AppImage / .app bundle | 资产其实在 `guiapp/build/appicon.png`，workflow 读的是被 gitignore 的根 `build/appicon.png` → 产物是"声明了图标却没有图标文件" |
+| `build/scripts_{x64,arm64,universal}/` | macOS `pkgbuild --scripts` 的输入（`preinstall` / `postinstall` / `install-companion-browser.sh`） | run 591 的 build-macos 死在第 18 步 "Create PKGs"（`chmod +x "$SCRIPTS_DIR/preinstall"` 在文件不存在时直接失败）；第 12 步 srv 那个 job 被 fail-fast 取消，release 再次 skipped |
 
 三条规矩：
 
@@ -8232,6 +8233,12 @@ V8.6.0.12894 → 12895 这一轮把同一类根因挖出来了：**发版要用�
 3. **workflow 引用的仓库内路径必须能被 checkout 命中**。新增/移动脚本后，做一次
    「workflow 里引用的 `build/…` 路径 vs HEAD 树」的对照；`main.yml` 的
    `verify-release-assets` job 会在几秒内报出缺失的打包脚本与签名输入。
+4. **光靠人记不住，改成机器查**：`scripts/check-release-assets.py` 扫所有 workflow
+   里出现的 `build/…` 路径字面量，既不在树里、又不是 workflow 自己生成的，立刻
+   报错（生成物有白名单：`build/bin/`、`build/pkg_root_*`、`build/tp_pkg_scripts/`、
+   `build/*.iconset`、`build/*.icns`、`build/windows/*.tmp` …）。它接在
+   `verify-release-assets` job 里 —— 下一把刀砍下来时它几秒内红，而不是三十分钟后
+   死在某个 job 里。补回资源后要**两个方向都验**：对着坏树红，对着好树绿。
 
 图标这类"脚本按固定路径读、但路径被忽略"的资产，CI 里要显式暂存：相关 job 的
 checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷到

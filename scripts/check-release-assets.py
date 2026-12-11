@@ -96,16 +96,23 @@ def main():
         if not os.path.isfile(full):
             continue
         with open(full, encoding="utf-8") as fh:
-            text = fh.read()
-        for raw in PATH_RE.findall(text):
-            path = raw.rstrip("/")
-            if path in tree:
+            lines = fh.read().splitlines()
+        for line in lines:
+            # A comment mentions paths ("build/scripts_*/") that are not read
+            # by the workflow. Only real instructions count.
+            if line.lstrip().startswith("#"):
                 continue
-            if any(t.startswith(path + "/") for t in tree):
-                continue
-            if is_generated(path):
-                continue
-            problems.append((wf, path))
+            for raw in PATH_RE.findall(line):
+                path = raw.rstrip("/")
+                if path.endswith("*"):
+                    continue
+                if path in tree:
+                    continue
+                if any(t.startswith(path + "/") for t in tree):
+                    continue
+                if is_generated(path):
+                    continue
+                problems.append((wf, path))
 
     for path in REQUIRED:
         if path not in tree:
