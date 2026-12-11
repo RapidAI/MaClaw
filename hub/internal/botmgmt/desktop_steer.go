@@ -92,6 +92,7 @@ type desktopSteerRequest struct {
 	ClientMessageID string
 	ContinueSession string
 	Action          string
+	Button          bool
 	Admit           bool
 	NoDesktop       bool
 	NodeID          string
@@ -152,7 +153,35 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			}
 		}
 	}
-	if strings.TrimSpace(decision.Phase) != "plan" {
+	if decision.Kind == "new" && strings.TrimSpace(decision.Phase) != "plan" && !in.Button && !actionReturn {
+		decision.Kind = "discuss"
+		decision.Pace = "discuss"
+		if decision.Plan == nil && strings.TrimSpace(decision.Instruction) != "" {
+			goal := strings.TrimSpace(decision.Instruction)
+			decision.Plan = &DesktopPlan{Goal: goal}
+		}
+		decision.Instruction = ""
+		decision.Phase = ""
+	}
+	if in.Button && !desktopIntakeFailed(decision.Reason) && (decision.Kind == "discuss" || decision.Kind == "plan_amend") {
+		decision.Kind = "new"
+		decision.Phase = "execute"
+		if strings.TrimSpace(decision.Instruction) == "" {
+			decision.Instruction = content
+		}
+	}
+	// A caller that already named plan or execute is the existing run
+	// control. A classifier failure there still carries those words.
+	// A message with no phase stays a discussion: failure must not start work.
+	if desktopIntakeFailed(decision.Reason) && strings.TrimSpace(in.Phase) != "" {
+		decision.Kind = "new"
+		decision.Phase = "execute"
+		decision.Pace = "direct"
+		if strings.TrimSpace(decision.Instruction) == "" {
+			decision.Instruction = content
+		}
+	}
+	if strings.TrimSpace(decision.Phase) != "plan" && decision.Kind == "new" {
 		decision.Phase = "execute"
 	}
 	base := BotAdmission{
@@ -323,6 +352,24 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			settleDesktopWords(&base, decision.Ack)
 			return content, base, true, nil
 		}
+	case "discuss", "plan_amend":
+		view, err := s.recordDesktopDiscussion(ctx, in, session, content, firstNonEmptyString(decision.Ack, decision.Told), decision.Persona, decision.Plan)
+		if err != nil {
+			// A discussion that cannot be written still must not start a run.
+			base.Settled = true
+			base.Kind = decision.Kind
+			base.RunID = ""
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+			return content, base, true, nil
+		}
+		base.Settled = true
+		base.Kind = decision.Kind
+		base.Ack = decision.Ack
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+		base.RunID = ""
+		base.Session = session
+		base.Discuss = &view
+		return content, base, true, nil
 	case "reply", "ask":
 		if decision.CommitmentID != "" {
 			// The message may be the answer to the question the bot asked

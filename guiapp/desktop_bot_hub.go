@@ -146,6 +146,10 @@ var desktopBotWatchOverride func(ctx context.Context, botID string) (novncURL st
 // Hub post reads it. An empty value is not stored.
 var desktopContinueByRequest sync.Map
 
+// desktopActionByRequest is an explicit control for one send, such as
+// "start". A chat sentence is not an action.
+var desktopActionByRequest sync.Map
+
 // desktopAskRunByRequest is the plan-phase ask this send answers, keyed by
 // the per-turn request id. An empty value is not stored.
 var desktopAskRunByRequest sync.Map
@@ -174,6 +178,32 @@ func takeDesktopAskRun(requestID string) string {
 	}
 	runID, _ := value.(string)
 	return strings.TrimSpace(runID)
+}
+
+func setDesktopBotAction(requestID, action string) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return
+	}
+	action = strings.TrimSpace(action)
+	if action == "" {
+		desktopActionByRequest.Delete(requestID)
+		return
+	}
+	desktopActionByRequest.Store(requestID, action)
+}
+
+func takeDesktopBotAction(requestID string) string {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return ""
+	}
+	val, ok := desktopActionByRequest.LoadAndDelete(requestID)
+	if !ok {
+		return ""
+	}
+	action, _ := val.(string)
+	return strings.TrimSpace(action)
 }
 
 func setDesktopContinueSession(requestID, session string) {
@@ -2561,11 +2591,22 @@ type desktopBotWireSchedule struct {
 	DayOfWeek       *int   `json:"day_of_week"`
 }
 
-func (a *App) emitDesktopBotIntake(botID, requestID, kind, ack string, queued, held bool, runID string) {
+type desktopBotDiscuss struct {
+	State   string `json:"state"`
+	Session string `json:"session"`
+	Plan    struct {
+		Goal        string   `json:"goal"`
+		Constraints []string `json:"constraints"`
+		Success     []string `json:"success"`
+		Open        []string `json:"open_questions"`
+	} `json:"plan"`
+}
+
+func (a *App) emitDesktopBotIntake(botID, requestID, kind, ack string, queued, held bool, runID string, discuss *desktopBotDiscuss) {
 	if a == nil {
 		return
 	}
-	a.emitEvent("desktop-bot-intake", map[string]any{
+	payload := map[string]any{
 		"bot_id":     strings.TrimSpace(botID),
 		"request_id": strings.TrimSpace(requestID),
 		"kind":       strings.TrimSpace(kind),
@@ -2573,7 +2614,16 @@ func (a *App) emitDesktopBotIntake(botID, requestID, kind, ack string, queued, h
 		"queued":     queued,
 		"held":       held,
 		"run_id":     strings.TrimSpace(runID),
-	})
+	}
+	if discuss != nil {
+		payload["discuss_state"] = strings.TrimSpace(discuss.State)
+		payload["discuss_session"] = strings.TrimSpace(discuss.Session)
+		payload["plan_goal"] = strings.TrimSpace(discuss.Plan.Goal)
+		payload["plan_constraints"] = discuss.Plan.Constraints
+		payload["plan_success"] = discuss.Plan.Success
+		payload["plan_open"] = discuss.Plan.Open
+	}
+	a.emitEvent("desktop-bot-intake", payload)
 }
 
 // pollDesktopBotQueue waits until Hub has started a parked message or
@@ -2662,8 +2712,12 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		Position        int                     `json:"position"`
 		Instruction     string                  `json:"instruction"`
 		Schedule        *desktopBotWireSchedule `json:"schedule"`
+		Discuss         *desktopBotDiscuss      `json:"discuss"`
 	}
 	body := map[string]any{"content": text, "client_message_id": requestID}
+	if action := takeDesktopBotAction(requestID); action != "" {
+		body["action"] = action
+	}
 	if name, value := takeStagedBotSecret(botID); name != "" && value != "" {
 		body["secret_name"] = name
 		body["secret_value"] = value

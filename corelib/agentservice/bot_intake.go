@@ -13,8 +13,9 @@ import (
 )
 
 // Intake decides what one new message does. The GUI only forwards the
-// words and shows the result. On a timeout or a bad answer the message is
-// a new task: nothing is folded into a run the model did not name.
+// words and shows the result. A timeout or a bad answer does not start
+// work: the message stays a discussion. Nothing is folded into a run the
+// model did not name.
 
 // BotIntakeRun is one task this bot is already doing.
 type BotIntakeRun struct {
@@ -70,12 +71,23 @@ type BotIntakeSchedule struct {
 	DayOfWeek       *int   `json:"day_of_week,omitempty"`
 }
 
+// BotIntakePlan is the current plan for this conversation. Empty fields
+// are left as they were. A present empty list clears that list.
+type BotIntakePlan struct {
+	Goal        string    `json:"goal,omitempty"`
+	Constraints *[]string `json:"constraints,omitempty"`
+	Success     *[]string `json:"success,omitempty"`
+	Open        *[]string `json:"open_questions,omitempty"`
+}
+
 // BotIntake is the decision.
 //
-// Kind is new, supplement, change, stop, pause, continue, reply, ask,
-// schedule, or status. RunID names the live run for the first six when
-// one applies. Instruction is the work order. Ack is the first sentence
-// the person sees; empty means the caller shows its own neutral line.
+// Kind is discuss, plan_amend, new, supplement, change, stop, pause,
+// continue, reply, ask, schedule, or status. discuss and plan_amend never
+// start a run. new with phase plan is a destructive order and still starts
+// a plan-phase run. RunID names the live run when one applies. Instruction
+// is the work order. Ack is the first sentence the person sees; empty
+// means the caller shows its own neutral line.
 type BotIntake struct {
 	Kind         string             `json:"kind"`
 	RunID        string             `json:"run_id,omitempty"`
@@ -173,6 +185,7 @@ The object has these fields:
 - instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string. For supplement or change it is the whole updated order, not only the new sentence.
 - pace: direct, reply, ask, schedule, or status.
 - persona: the whole identity to keep after this message, or an empty string when it did not change, or a single hyphen when they withdraw it.
+- plan: an object for discuss and plan_amend. goal is one sentence. constraints and success are lists of short lines. open_questions lists what is still missing. Omit a list to leave it unchanged. An empty list clears it.
 - schedule: an object only when kind is schedule. mode is create or cancel. name is a short stable name. For create, either interval_minutes is a positive number of minutes, or hour (0-23) and minute (0-59) name a clock time. day_of_week is 0 for Sunday through 6 for Saturday; omit it to run every day. For cancel, name is the timer to stop, or empty to stop every timer of this bot.
 - spec: true or false. Leave it false for a clear one-step command: opening a named page, a screenshot, a lookup, a small change already spelled out, small talk, a status question, or a timer. Set spec true when the message is a class of work that still has to be specified with this person before it can be done faithfully — a post, a report, a program, a publication, or another multi-step delivery — and a detail that would change the result is missing and cannot be defaulted: who it is for, where it goes, the form, the source, the length, or what done looks like. Many details CAN be defaulted and must not open a spec: the length of a piece settles to a reasonable length, the audience of a post or publication settles to the public readers of that platform, draft versus direct publish settles to whatever the person's verb already said (发/发布/ publish means publish), and an unspecified pick among candidates settles to the first or hottest one. When every missing detail has such a default, spec stays false and the work starts at once. A spec already open is listed under "spec already open". A later message that fills that spec in keeps spec true.
 
@@ -394,8 +407,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		return BotIntake{}, ErrBotThreadsBadBot
 	}
 	if content == "" {
-		fallback.Reason = "empty"
-		return fallback, nil
+		return discussIntake("empty"), nil
 	}
 	running := liveIntakeRuns(in.Running)
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
@@ -2092,6 +2104,10 @@ func intakeWeatherTimeAt(runes []rune, i int) bool {
 	return unicode.IsDigit(runes[i])
 }
 
+func discussIntake(reason string) BotIntake {
+	return BotIntake{Kind: "discuss", Pace: "discuss", Reason: reason}
+}
+
 func liveIntakeRuns(in []BotIntakeRun) []BotIntakeRun {
 	var out []BotIntakeRun
 	seen := map[string]bool{}
@@ -2279,6 +2295,7 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Told        string             `json:"told"`
 		Persona     string             `json:"persona"`
 		Schedule    *BotIntakeSchedule `json:"schedule"`
+		Plan        *BotIntakePlan     `json:"plan"`
 		Reason      string             `json:"reason"`
 		Phase       string             `json:"phase"`
 		Spec        bool               `json:"spec"`
@@ -2380,6 +2397,20 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
 	}
 	instruction := strings.TrimSpace(in.Instruction)
+	phase := intakePhase(kind, in.Phase)
+	// Ordinary task talk is a discussion. A destructive order keeps the
+	// plan-phase run it already had.
+	if kind == "new" && phase != "plan" {
+		kind = "discuss"
+		if in.Plan == nil {
+			in.Plan = &BotIntakePlan{}
+		}
+		if strings.TrimSpace(in.Plan.Goal) == "" && instruction != "" {
+			in.Plan.Goal = oneLineRunes(instruction, 300)
+		}
+		instruction = ""
+		phase = ""
+	}
 	if instruction == "" && (kind == "new" || kind == "supplement" || kind == "change") {
 		instruction = content
 	}
@@ -2418,7 +2449,9 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 	if kind == "schedule" {
 		sched, ok := validIntakeSchedule(in.Schedule)
 		if !ok {
-			return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "bad schedule"}
+			held := discussIntake("bad schedule")
+			held.Ack = in.Ack
+			return held
 		}
 		out.Schedule = sched
 		out.Pace = "schedule"
@@ -2442,7 +2475,7 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 			out.Told = out.Ack
 		}
 		if strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
-			return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: "empty reply"}
+			return discussIntake("empty reply")
 		}
 		out.Instruction = ""
 	}
@@ -2453,7 +2486,15 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 	if kind == "continue" {
 		out.Instruction = ""
 	}
-	out.Phase = intakePhase(kind, in.Phase)
+	if kind == "discuss" || kind == "plan_amend" {
+		out.Instruction = ""
+		out.Plan = in.Plan
+		if out.Pace == "" || out.Pace == "direct" {
+			out.Pace = "discuss"
+		}
+		phase = ""
+	}
+	out.Phase = phase
 	return out
 }
 
@@ -2510,6 +2551,9 @@ func normalizeSpecIntake(in BotIntake, kind, content string) (BotIntake, bool) {
 // continue and reply are follow-ups and always run. Anything other than
 // the word plan is execute. There is no keyword list over the message.
 func intakePhase(kind, raw string) string {
+	if kind == "discuss" || kind == "plan_amend" {
+		return ""
+	}
 	if kind == "continue" || kind == "reply" {
 		return "execute"
 	}
@@ -2521,8 +2565,10 @@ func intakePhase(kind, raw string) string {
 
 func canonicalIntakeKind(kind, pace string) string {
 	switch kind {
-	case "new", "supplement", "change", "stop", "pause", "continue", "reply", "ask", "schedule", "status":
+	case "discuss", "plan_amend", "new", "supplement", "change", "stop", "pause", "continue", "reply", "ask", "schedule", "status":
 		return kind
+	case "plan":
+		return "plan_amend"
 	case "chat", "small_talk":
 		return "reply"
 	case "new_task", "parallel", "separate":

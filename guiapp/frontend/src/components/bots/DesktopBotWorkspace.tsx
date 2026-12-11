@@ -11047,6 +11047,24 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 >{lang.startsWith('zh') ? '改为新的事' : 'New message'}</button>
                             </div>
                         ) : null}
+                        {(() => {
+                            const plan = discussByBot[selected.id];
+                            if (!plan || (plan.state !== 'discuss' && plan.state !== 'planned')) return null;
+                            if (!plan.goal && plan.constraints.length === 0 && plan.success.length === 0 && plan.open.length === 0) return null;
+                            return (
+                                <div className="desktop-bot-plan" data-testid="desktop-bot-plan" data-bot-id={selected.id} data-state={plan.state}>
+                                    <p data-testid="desktop-bot-plan-goal">{selected.title}{plan.goal ? `：${plan.goal}` : ''}</p>
+                                    {plan.open.length > 0 ? <p data-testid="desktop-bot-plan-open">{plan.open.join('；')}</p> : null}
+                                    {plan.goal ? (
+                                        <button
+                                            type="button"
+                                            data-testid="desktop-bot-plan-start"
+                                            onClick={() => { void StartDesktopBotPlan(selected.id, plan.session || selected.id); }}
+                                        >按这个计划开始</button>
+                                    ) : null}
+                                </div>
+                            );
+                        })()}
                         <DesktopBotComposer
                             userId={userId}
                             botId={selected.id}

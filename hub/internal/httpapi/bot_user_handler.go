@@ -570,6 +570,7 @@ func PostBotMessageHandler(svc *botmgmt.Service, identity botAuthenticator) http
 					"send_to_user":      visible,
 					"instruction":       admission.Instruction,
 					"schedule":          admission.Schedule,
+					"discuss":           admission.Discuss,
 				}
 				switch {
 				case admission.Queued:

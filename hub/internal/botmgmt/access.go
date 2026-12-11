@@ -599,7 +599,10 @@ func replyImages(attachments []replyAttachment) []ReplyImage {
 // this user has no run left. A transport failure here also stops it, because
 // MaClawSrv never saw the command.
 func (s *Service) PostMessage(ctx context.Context, tenantID, userID, botID, content string) (Reply, error) {
-	return s.PostMessagePhase(ctx, tenantID, userID, botID, content, "", "")
+	// "run" is the synchronous command API: a classifier failure still posts
+	// the words, and it is not the arrange/run button. A chat admission with
+	// no phase is a discussion until the person starts it.
+	return s.PostMessagePhase(ctx, tenantID, userID, botID, content, "run", "")
 }
 
 type desktopCommitmentIDKey struct{}
@@ -955,6 +958,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	var intakeAck, intakeKind, intakePhase string
 	intakeCommitmentID := desktopCommitmentIDFrom(ctx)
 	button := strings.TrimSpace(phase) == "execute"
+	var discussSession string
 	if !desktopReplay(ctx) {
 		next, steered, handled, steerErr := s.steerDesktopMessage(ctx, desktopSteerRequest{
 			TenantID: tenantID, UserID: userID, DesktopUser: desktopUser, BotID: botID,
@@ -1329,6 +1333,17 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	if callErr == nil {
 		paymentContinuationPosted = true
 		s.clearOwnerLLMRepairNote(ctx, tenantID, userID)
+		if action == "start" {
+			session := discussSession
+			if session == "" {
+				session = claim.session
+			}
+			tok := token
+			_ = s.markDesktopDiscussionExecuting(ctx, desktopSteerRequest{
+				TenantID: tenantID, UserID: userID, BotID: botID, InstanceID: instanceID,
+				TokenRec: &fresh, Token: &tok, HaveToken: true,
+			}, session)
+		}
 	}
 	traceBot(botID, "post_message", callErr,
 		"instance", instanceID,

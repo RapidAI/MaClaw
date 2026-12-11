@@ -156,6 +156,7 @@ const syncLiveWatchView = (payload: unknown) => {
 };
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
+    StartDesktopBotPlan: (botId: string, session: string) => sendTask(botId, 'start', session),
     SendDesktopBotTask: (...args: unknown[]) => sendTask(...args),
     SendDesktopBotTaskTo: (botId: string, text: string, phase: string, continueSession?: string, askRun?: string, requestId?: string) => {
         continueSessionSent(String(continueSession || ''));
