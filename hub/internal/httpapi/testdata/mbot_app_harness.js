@@ -14,7 +14,9 @@ var mbotHarness = {
   creditsBody: null,
   roomList: null,
   said: null,
-  roomMessage: null
+  roomMessage: null,
+  tenantsBody: null,
+  sendCodeBody: null
 };
 
 function PromiseSync(executor) {
@@ -165,6 +167,13 @@ function mbotMakeEl(tag) {
     }
     return null;
   };
+  el.setAttribute = function (name, value) {
+    el._attrs = el._attrs || {};
+    el._attrs[String(name)] = String(value);
+  };
+  el.getAttribute = function (name) {
+    return (el._attrs || {})[String(name)] || null;
+  };
   el.getContext = function () {
     return { drawImage: function () { mbotHarness.paintCount += 1; } };
   };
@@ -294,6 +303,25 @@ function mbotAnswer(rec) {
     if (rec.body && rec.body.wake) return { status: 200, data: { ok: true, desktop_state: "running" } };
     return { status: 200, data: { desktop_state: "asleep", desktop_type: "android_phone" } };
   }
+  if (url === "/api/admin/login/tenants") {
+    if (mbotHarness.tenantsBody) {
+      var scriptedTenants = mbotHarness.tenantsBody;
+      mbotHarness.tenantsBody = null;
+      return { status: 200, data: scriptedTenants };
+    }
+    return { status: 200, data: { tenants: [] } };
+  }
+  if (url.indexOf("/auth/email/send-code") >= 0) {
+    if (mbotHarness.sendCodeBody) {
+      var scriptedSend = mbotHarness.sendCodeBody;
+      mbotHarness.sendCodeBody = null;
+      return scriptedSend;
+    }
+    return {
+      status: 200,
+      data: { ok: true, kind: "email", tenant_id: (rec.body && rec.body.tenant_id) || "tenant_default" }
+    };
+  }
   if (url.indexOf("/api/mbot/auth/") >= 0 && mbotHarness.authBody) return mbotHarness.authBody;
   return { status: 200, data: {} };
 }
@@ -420,17 +448,41 @@ if (typeof document === "undefined" || typeof mbotHarness === "undefined" || typ
   throw new Error("app realm lost the document stand-in");
 }
 if (!mbotHarness.pending.length) throw new Error("session was not held");
-document.getElementById("mbot-tenant").value = "t1";
+if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("boot login did not open the contact step");
+if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("the workspace step showed before it was needed");
+// An ambiguous email opens the workspace picker; the pick resends with the
+// chosen workspace and advances.
+mbotHarness.tenantsBody = { tenants: [{ id: "tenant-one", name: "一号工作区" }, { id: "tenant-two", name: "二号工作区" }] };
+mbotHarness.sendCodeBody = { status: 400, data: { code: "TENANT_AMBIGUOUS", message: "This email matches more than one workspace" } };
+document.getElementById("mbot-contact").value = "shared@example.com";
 mbotSubmit(document.getElementById("login-card"));
-if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("tenant step did not advance");
-mbotHarness.flush();
-if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("late session 401 left the contact step");
-if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("late session 401 returned to the tenant step");
-mbotHarness.defer = null;
-mbotHarness.authBody = { status: 200, data: { ok: true } };
+if (document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("ambiguous email did not open the workspace step");
+if (!document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("ambiguous email left the contact step visible");
+var pickerChoices = document.getElementById("tenant-picker").children;
+if (pickerChoices.length !== 2) throw new Error("picker choices " + pickerChoices.length);
+if (pickerChoices[0].textContent !== "一号工作区") throw new Error("picker label " + pickerChoices[0].textContent);
+mbotClick(pickerChoices[0]);
+if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("picked workspace did not advance");
+if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("picked workspace kept the workspace step");
+var pickedSends = mbotHarness.calls.filter(function (call) {
+  return call.url.indexOf("/auth/email/send-code") >= 0;
+});
+var pickedSend = pickedSends[pickedSends.length - 1];
+if (!pickedSend || !pickedSend.body || pickedSend.body.tenant_id !== "tenant-one" || pickedSend.body.email !== "shared@example.com") {
+  throw new Error("pick resend " + JSON.stringify(pickedSend && pickedSend.body));
+}
+mbotClick(document.getElementById("login-back"));
+if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("back did not return to the contact step");
+// The plain email flow: no workspace typed, the ack resolves it.
 document.getElementById("mbot-contact").value = "a@b.c";
 mbotSubmit(document.getElementById("login-card"));
-if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("send-code did not open the code screen during boot");
+if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("email-only send-code did not open the code screen");
+mbotHarness.flush();
+if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("late session 401 left the code step");
+if (!document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("late session 401 re-opened the contact step");
+if (!document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("late session 401 showed the workspace step");
+mbotHarness.defer = null;
+mbotHarness.authBody = { status: 200, data: { ok: true } };
 document.getElementById("mbot-code").value = "123456";
 mbotSubmit(document.getElementById("login-card"));
 var botRows = document.getElementById("bot-rows");
@@ -1032,15 +1084,13 @@ if (document.getElementById("computer-lock").textContent) throw new Error("unava
 
 mbotClick(document.getElementById("login-back"));
 mbotClick(document.getElementById("login-back"));
-if (document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("login step was not reset to tenant");
+if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("login step was not reset to the contact");
 function mbotBotGets() {
   return mbotHarness.calls.filter(function (call) {
     return call.method === "GET" && call.url === "/api/v1/bots";
   }).length;
 }
 mbotHarness.authBody = { status: 200, data: { ok: true } };
-document.getElementById("mbot-tenant").value = "t1";
-mbotSubmit(document.getElementById("login-card"));
 document.getElementById("mbot-contact").value = "a@b.c";
 mbotHarness.defer = function (rec) { return rec.url.indexOf("/send-code") >= 0; };
 mbotSubmit(document.getElementById("login-card"));
@@ -1048,11 +1098,9 @@ if (!mbotHarness.pending.length) throw new Error("send-code was not held");
 mbotClick(document.getElementById("login-back"));
 mbotHarness.flush();
 if (!document.getElementById("screen-code").classList.contains("hidden")) throw new Error("stale send-code opened the code screen");
-if (document.getElementById("screen-tenant").classList.contains("hidden")) throw new Error("stale send-code left the tenant step");
+if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("stale send-code left the contact step");
 if (document.getElementById("login-error").textContent) throw new Error("stale send-code painted " + document.getElementById("login-error").textContent);
 mbotHarness.defer = null;
-mbotSubmit(document.getElementById("login-card"));
-document.getElementById("mbot-contact").value = "a@b.c";
 mbotSubmit(document.getElementById("login-card"));
 if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("send-code did not open the code screen");
 document.getElementById("mbot-code").value = "123456";

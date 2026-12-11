@@ -37,9 +37,10 @@ type mbotLoginRequest struct {
 	VerifyCode  string `json:"verify_code"`
 }
 
-// MbotEmailSendCodeHandler emails a code to an existing account. An empty
-// tenant id is rejected before the verify-code map can substitute the default
-// tenant. The code key is prefixed so it cannot collide with other logins.
+// MbotEmailSendCodeHandler emails a code to an existing account. The workspace
+// resolves from the request when given, then from the email itself
+// (mbotTenantForContactRequest), so the person never answers the workspace
+// question. The code key is prefixed so it cannot collide with other logins.
 func MbotEmailSendCodeHandler(identity *auth.IdentityService, mailer mbotMailSender) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if identity == nil {
@@ -50,13 +51,13 @@ func MbotEmailSendCodeHandler(identity *auth.IdentityService, mailer mbotMailSen
 		if !ok {
 			return
 		}
-		tenantID, ok := mbotRequireTenant(w, req.TenantID)
-		if !ok {
-			return
-		}
 		email := strings.TrimSpace(strings.ToLower(req.Email))
 		if !looksLikeRegistrationContactEmail(email) {
 			writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
+			return
+		}
+		tenantID, ok := mbotTenantForContactRequest(w, r, identity, req.TenantID, "email", email)
+		if !ok {
 			return
 		}
 		if mailer == nil {
@@ -110,13 +111,16 @@ func MbotEmailVerifyHandler(identity *auth.IdentityService) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		tenantID, ok := mbotRequireTenant(w, req.TenantID)
-		if !ok {
-			return
-		}
 		email := strings.TrimSpace(strings.ToLower(req.Email))
 		if !looksLikeRegistrationContactEmail(email) {
 			writeError(w, http.StatusBadRequest, "INVALID_EMAIL", "Valid email is required")
+			return
+		}
+		// Re-resolve when the body omits the tenant: the code was stored under
+		// the tenant send-code resolved, and verifyCodeKey substitutes the
+		// default tenant for an empty id.
+		tenantID, ok := mbotTenantForContactRequest(w, r, identity, req.TenantID, "email", email)
+		if !ok {
 			return
 		}
 		user, ok := mbotLookupEmail(w, r, identity, tenantID, email)
@@ -154,13 +158,15 @@ func MbotPhoneSendCodeHandler(identity *auth.IdentityService, system store.Syste
 		if !ok {
 			return
 		}
-		tenantID, ok := mbotRequireTenant(w, req.TenantID)
-		if !ok {
-			return
-		}
 		phoneNumber := normalizePhoneNumber(req.PhoneNumber)
 		if !validRegistrationPhoneNumber(phoneNumber) {
 			writeError(w, http.StatusBadRequest, "INVALID_PHONE_NUMBER", "Valid phone number is required")
+			return
+		}
+		// The phone has no email-domain signal, but its identities and the
+		// route plane still answer the workspace question.
+		tenantID, ok := mbotTenantForContactRequest(w, r, identity, req.TenantID, "phone", phoneNumber)
+		if !ok {
 			return
 		}
 		user, ok := mbotLookupPhone(w, r, identity, tenantID, phoneNumber)
@@ -226,13 +232,15 @@ func MbotPhoneVerifyHandler(identity *auth.IdentityService, system store.SystemS
 		if !ok {
 			return
 		}
-		tenantID, ok := mbotRequireTenant(w, req.TenantID)
-		if !ok {
-			return
-		}
 		phoneNumber := normalizePhoneNumber(req.PhoneNumber)
 		if !validRegistrationPhoneNumber(phoneNumber) {
 			writeError(w, http.StatusBadRequest, "INVALID_PHONE_NUMBER", "Valid phone number is required")
+			return
+		}
+		// Same resolution as send-code, so the code is consumed under the
+		// workspace it was stored in.
+		tenantID, ok := mbotTenantForContactRequest(w, r, identity, req.TenantID, "phone", phoneNumber)
+		if !ok {
 			return
 		}
 		cfg, err := loadRegistrationAuthConfigForTenant(r, system, tenantID)
@@ -317,6 +325,73 @@ func mbotRequireTenant(w http.ResponseWriter, tenantID string) (string, bool) {
 		return "", false
 	}
 	return tenantID, true
+}
+
+// mbotTenantForContactRequest resolves the workspace for a login contact so
+// the person never answers the workspace question. Layers, in order:
+//  1. an explicit tenant (body / X-Tenant-ID header / tenant_id query hint) —
+//     operator intent, e.g. a shared link
+//  2. the local identity scan (email: accounts and configured workspace
+//     domains; phone: phone identities)
+//  3. the HubCenter route plane — the ownership record of where the contact
+//     was enrolled; it names a tenant when the local scan could not
+//  4. a contact that is still ambiguous with no route-plane answer is refused
+//     with a clear message — never put to the person as a choice
+//  5. an unknown contact falls to the default tenant, where the later account
+//     lookup reports ACCOUNT_NOT_FOUND
+//
+// Resolution happens BEFORE the verify-code map is touched: verifyCodeKey
+// substitutes the default tenant for an empty id, so an unresolved empty
+// tenant would silently key the code under tenant_default.
+func mbotTenantForContactRequest(w http.ResponseWriter, r *http.Request, identity *auth.IdentityService, explicitTenantID, kind, contact string) (string, bool) {
+	if tenantID := strings.TrimSpace(explicitTenantID); tenantID != "" {
+		return tenantID, true
+	}
+	if tenantID := r.Header.Get("X-Tenant-ID"); tenantID != "" {
+		return tenantID, true
+	}
+	if tenantID := r.URL.Query().Get("tenant_id"); tenantID != "" {
+		return tenantID, true
+	}
+	localAmbiguous := false
+	if kind == "phone" {
+		tenantID, found, ambiguous, err := identity.ResolveTenantByPhone(r.Context(), contact)
+		if err != nil && !errors.Is(err, auth.ErrInvalidPhoneNumber) {
+			writeError(w, http.StatusInternalServerError, "LOOKUP_FAILED", "The account could not be looked up")
+			return "", false
+		}
+		localAmbiguous = ambiguous
+		if !ambiguous && found && strings.TrimSpace(tenantID) != "" {
+			return tenantID, true
+		}
+	} else {
+		tenantID, found, ambiguous, err := identity.ResolveTenantByEmail(r.Context(), contact)
+		if err != nil && !errors.Is(err, auth.ErrRoutedToAnotherHub) {
+			writeError(w, http.StatusInternalServerError, "LOOKUP_FAILED", "The account could not be looked up")
+			return "", false
+		}
+		localAmbiguous = ambiguous
+		if !ambiguous && found && strings.TrimSpace(tenantID) != "" {
+			return tenantID, true
+		}
+	}
+	// The route plane is the ownership record: where this contact was
+	// enrolled, and under which tenant on that hub. It answers what the local
+	// scan could not — including phones, which have no local resolver signal
+	// beyond their identities. A route naming ANOTHER hub carries no tenant
+	// here; the account lookup's route check reports it.
+	_, routeTenant, ok, err := identity.ResolveUserRouteTenant(r.Context(), contact)
+	if err == nil && ok && strings.TrimSpace(routeTenant) != "" {
+		return routeTenant, true
+	}
+	if err != nil {
+		log.Printf("[mbot-login] route_tenant_lookup_failed contact=%s err=%v", kind, err)
+	}
+	if localAmbiguous {
+		writeError(w, http.StatusBadRequest, "TENANT_AMBIGUOUS", "This contact matches more than one workspace")
+		return "", false
+	}
+	return store.DefaultTenantID, true
 }
 
 func mbotLookupEmail(w http.ResponseWriter, r *http.Request, identity *auth.IdentityService, tenantID, email string) (*store.User, bool) {

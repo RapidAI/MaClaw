@@ -2925,6 +2925,24 @@ B，肯定看不到。
 
 切 `MACLAW_PROFILE=on`；出问题 `MACLAW_PROFILE=off` 立刻回到「没有画像」。
 
+**步骤 7 · 回滚档（off 模式也要验）**
+
+`MACLAW_PROFILE=off` 是出事时的回滚开关（§18.1），而这份清单前六步**全程在 shadow 下跑**
+—— 于是 off 档漏掉了三件事，直到轮四十七才被发现（§19.60、§19.61）：批量抽取的
+flush 路没查开关（off 模式下照样打模型、照样写画像、照样把队列删掉），会话结束时
+照样建出画像库，以及**打开系统诊断也会建出画像库**（诊断是读，但它读的那条路把
+存储按读写打开了）。**回滚开关本身也要验收**，不然出事那一回你才发现它不干净。
+
+把 `MACLAW_PROFILE=off` 之后重启，然后：
+
+| 动作 | 期望 |
+| --- | --- |
+| 聊天说一句话 | 画像**一个字都不写**：`dimensions` 不变、`user_model.db` 的 mtime 不变 |
+| 说 `/new` 或 `/exit`（会话结束） | 不建新库、不抽队列、不打模型（`model_calls_today` 不涨） |
+| 打开系统诊断（设置 → 系统诊断） | 诊断**只读**：不建库、不改库（`user_model.db` 的 mtime 不变），但仍然报得出「画像存在=是/否」「dimensions=N」 |
+| 切回 `shadow` | 之前排队的话还在（磁盘上那份队列没被删），照旧能被抽出来 |
+| 看推荐 | 欢迎页仍是固定表、布宝卡与今天一致（§18.1：off 与 shadow 都不影响推荐） |
+
 **出问题时看哪**
 
 | 现象 | 看 doctor 的哪一项 |
@@ -2967,6 +2985,7 @@ B，肯定看不到。
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，180.7s，轮四十五独占跑的） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败）。**别和别的重活并发跑** —— 轮四十五与 MaClawSrv 并发时有一条 `waitFor` 超时的**假失败**，单独复跑那条是绿的（§19.58） |
 | MaClawSrv 全包 | **✓ 全绿**（453.7s，轮四十五） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | **进程也起过了**（见 §19.55、§19.56、§19.57） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**连真 Hub 进程本身也起过了**（§19.57）：真配置 → 真 `app.Bootstrap` → **真路由表** → 真 socket → 真身份服务铸造 token → 真落盘布局。**还没跑**的是**部署**（容器 / 进程守护 / 反向代理）与真正的第二台机器 —— 那两件要两台机器 |
+| **off 档（回滚开关）** | **一次没跑** | §19.43 前六步全程在 shadow 下跑 —— **off 档没进清单**，于是「off 模式下画像一个字都不写」这条一直没人验（轮四十七因此发现批量抽取的 flush 路没查开关，见 §19.60；诊断面建库，见 §19.61）。§19.43 现在补了**步骤 7 · 回滚档**：off 模式下聊天不写画像、`/new` 与 `/exit` 不建库不抽队列不烧额度、**打开系统诊断也不建库不改库**、切回 shadow 之前排队的话还在。**这条要在真机上跑一遍**（本地用例已钉住：`guiapp/profile_kill_switch_flush_test.go`、`guiapp/profile_doctor_readonly_test.go`） |
 | 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 的**数据面**（推/拉、合并、删除）已经在**真 Hub 进程**上验过（§19.55、§19.56、§19.57），剩下的只是**两台物理机器**；步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
@@ -3683,6 +3702,148 @@ LLM 批量抽取那一处就是「证据抽取」那一点；记忆层那个 L5 
 （`corelib/memory/profile_consolidator.go`，7 天一次）是**另一个子系统**（TiMem 的
 人格档案，不是人层画像），它不领人层画像的额度。所以 D17 的「四点共享」在实现里
 是「**三点共享**」，三处都领了额度。
+
+---
+
+### 19.60 复查轮四十七：off 模式下批量抽取队列照样被抽 —— 画像还在写
+
+这一轮查的是 §18.1 那条红线本身：「**off 模式下画像一个字都不写**」（§18.6）。
+做法是把所有会碰画像的消费路与写入路逐个列出来，逐处核对总开关：
+
+| 消费路 | 查开关的位置 |
+| --- | --- |
+| 欢迎页推荐 | `app_profile_suggestions.go:115`（`ProfileModeInjects`） |
+| 布宝候选池 / 摘要 / 语气 / 守门 | `bubao_profile.go:1432 / 1469 / 1490 / 1502` |
+| 人层卡 | `bubao_profile_human_card.go:193` |
+| 提示词注入 / 偏好通道 / MBot | `profile_kill_switch.go:25 / 103` |
+| 采集入口 | `im_evidence_hook.go:61`（`ProfileModeCollects`） |
+| 工具 `manage_user_model` | `im_tools_user_model.go:54` |
+| 回流入口 | `app_profile_feedback.go:42` |
+| 跨端同步五个入口 | `app_profile_sync.go:172 / 199 / 289 / 400 / 505` |
+| M8 沉淀 | `bubao_profile_sediment.go:121` |
+
+九条路都查了。**漏掉的是第十条**：批量抽取队列的 **flush** 路。
+
+（还有一条不在这个表里：**诊断面**。它不查开关也不该查 —— 诊断是「读」，
+问题出在读的时候把存储**建**出来了，见 §19.61。）
+
+**缺陷**：`off` 模式下队列照样被抽，抽出来的东西照样写进画像并落盘。
+
+采集入口（`runEvidenceCollection`）查了开关，所以 off 模式下不会有**新**的话进队；
+但**上一个进程攒下的那批还在磁盘上**（队列落盘，`profile_batch_queue.go` —— 队列
+落盘是为了「重启不丢用户说过的话」）。而 `/new`、`/exit`、「新会话」三个入口
+都走 `flushEvidenceOnSessionEnd` → `flushEvidenceBatch`，**这条路以前没查开关**：
+
+1. **打模型** —— 抽一次烧掉共享的每日额度（D17 的 9 次/天是账号级的）；
+2. **写画像** —— 抽出来的维度 `tryUpdate` 进模型，`saveProfileModel` 落盘；
+3. **队列被清空** —— 抽成功队列空了，磁盘上那份也被删掉（用户说过的话没了）。
+
+off 是出事时的回滚开关（§18.1）：回滚之后画像还在读写，比没有这个开关还糟。
+这正是 §19.45 修跨端同步那两个入口时写下的同一句话 —— 只是这次漏的是采集侧
+的下游。
+
+**这一轮改的**（`guiapp/im_evidence_hook.go`）：
+
+- `flushEvidenceBatch` 查一次 `user.ProfileModeCollects()`：off 时**不打模型、
+  不写画像、队列原样留在磁盘上**（off 只是「不参与」，不是「把用户说过的话扔了」
+  —— 那批话切回 shadow/on 之后照旧能被抽出来）；
+- `flushEvidenceOnSessionEnd` 也查一次：off 时**连 collector 都不建** ——
+  `getEvidenceCollector` 会打开画像的 SQLite 存储（建表、补列、导旧档案），
+  off 模式下那是不该发生的副作用：画像「一个字都不写」也包括不在用户的数据目录里
+  凭空造一份出来。`flushEvidenceBatch` 那道闸拦住的是**抽与写**，这一道拦的是
+  **建库**。
+
+**这一轮钉上的**（`guiapp/profile_kill_switch_flush_test.go`）：
+
+- `TestProfileBatchFlushIsRefusedWhenTheProfileIsOff`：off 模式下抽取函数一次都
+  不该被调用、维度一条都不该落进画像、磁盘上那份队列不该被删；
+- `TestProfileSessionEndDoesNotOpenTheProfileStoreWhenTheProfileIsOff`：off 模式下
+  `user_model.db` 不该被建出来、画像一份都不该被加载；
+- `TestProfileBatchFlushStillRunsWhenTheProfileIsOn`：on 模式下队列照常被抽 ——
+  这是上面那条的护栏，别把闸关死。
+
+**A/B 掏空**：两道闸**各钉各的**，没有一处冗余：
+
+| 掏空哪道 | 哪条钉子变红 |
+| --- | --- |
+| `flushEvidenceBatch` 的闸 | `TestProfileBatchFlushIsRefusedWhenTheProfileIsOff` 红（「off 模式下抽了队列 —— 画像还在参与（还烧了额度）」） |
+| `flushEvidenceOnSessionEnd` 的闸 | `TestProfileSessionEndDoesNotOpenTheProfileStoreWhenTheProfileIsOff` 红（「off 模式下建出了画像库: …user_model.db」） |
+
+两次掏空时另一条钉子都是绿的 —— 证明两道闸各有各的职责，不是一道顶两道。
+还原后文件哈希与掏空前逐字节一致（`A7652A62…`）。
+
+**顺带发现：验收清单里根本没有 off 档**。§19.43 那份上线清单前六步**全程在 shadow
+下跑** —— shadow 只验「采到了、对不对」，不验「关掉时干净不干净」。off 是出事时的
+回滚开关，回滚那一档没进清单，于是这条缺陷一直没被抓住（轮四十一到四十六查的
+都是 shadow/on 两条路）。§19.43 现在补了**步骤 7 · 回滚档（off 模式也要验）**：
+off 模式下聊天不写画像、`/new` 与 `/exit` 不建库不抽队列不烧额度、切回 shadow 之后
+之前排队的话还在。
+
+**这一轮的核对方式**（留给下次）：把「所有会碰画像的路」逐个列出来 —— 消费路九条、
+写入路六条 —— 再逐处核对开关。列出来之后才发现 flush 那条**既不是消费路也不在写入路
+的清单里**：它是一条**下游**，由采集入口派生出来，而采集入口查了闸不代表它的下游
+也查了。列清单的时候要问一句「这条路的下游呢」，而不只是「这条路查了没有」。
+
+---
+
+### 19.61 复查轮四十七（续）：诊断读画像时会建库 —— 打开一次 System Doctor 就造出画像库
+
+上一节修的是采集侧的下游（flush 路）。同一条红线（§18.1「off 模式下画像一个字
+都不写」）还有**另一处**：**诊断面**。
+
+**缺陷**：`off` 模式下打开一次 System Doctor（设置 → 系统诊断），用户的 data 目录里
+就会凭空多出一个 `user_model.db`。
+
+GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（维度数、
+过期数、画像是否存在），而 `syncProfileState` 走的是 `userModelForOwner` ——
+**那会把画像存储按读写打开**：`openUserModelStore` 建表、补列、导旧档案，存储
+不在就建一份出来。于是「诊断看一眼」这个纯读的动作，副作用是在用户的数据目录里
+写了一份画像库。
+
+**命令行那侧早就是只读的**（`corelib/user/facts.go` 的 `LocalProfileFacts` →
+`openUserModelStoreReadOnly`），那边的注释写着理由：「诊断命令要读本机画像，但它
+不该改用户的存储：建表、补列、导旧档案全都跳过 —— 存储不在就当『没有画像』，
+而不是在用户的 data 目录里凭空造一份出来。」**两边诊断同一份东西，规矩却不一样。**
+
+这一条与 §19.60 是同一个主题：**off 是出事时的回滚开关，回滚之后画像还在读写，
+比没有这个开关还糟**。而且它坑的正是最该干净的场景：出事那一回，运维第一件事
+就是打开诊断看 —— 结果这一看就在用户的 data 目录里留下了画像库。
+
+**这一轮改的**（`guiapp/app_profile_state.go`）：
+
+- `syncProfileState` 不再走 `userModelForOwner`：内存里已经加载好的那份**直接用**
+  （那是新鲜的：刚纠正过、还没落盘的那一维，诊断要看得见）；没有就读**磁盘上那份**，
+  **只读**（`user.LocalProfileFacts` —— 存储不在就当「没有画像」）；
+- 顺带加 `loadedUserModelForOwner`：只看内存里有没有，**不开存储**。
+
+诊断因此**不再建库，也不再改库** —— 但**读到的还是真相**：off 模式下打开诊断照样
+报得出「画像存在=是/否」「dimensions=N」，因为读的是磁盘上那份。
+
+**这一轮钉上的**（`guiapp/profile_doctor_readonly_test.go`）：
+
+- `TestProfileDoctorDoesNotCreateTheProfileStoreWhenTheProfileIsOff`：off 模式下跑
+  一次**真 doctor**（`app.RunDoctor()`，不是直接调那个函数），`user_model.db` 不该
+  被建出来；诊断照样要报得出「画像存在=否」；
+- `TestProfileDoctorReadsTheStoreWithoutWritingIt`：画像在磁盘上时，doctor 读得到它
+  （「画像存在=是」「dimensions=1」），库文件的 mtime 与大小**一个字都不许变**，而且
+  不许把画像按读写加载进内存。
+
+**A/B 掏空**（把 `profileFactsForState` 改回走 `userModelForOwner`）：
+
+| 掏空哪处 | 哪条钉子变红 |
+| --- | --- |
+| 诊断改回读写开库 | `TestProfileDoctorDoesNotCreateTheProfileStoreWhenTheProfileIsOff` 红（「off 模式下跑一次 doctor 就建出了画像库: …user_model.db」） |
+| 同上 | `TestProfileDoctorReadsTheStoreWithoutWritingIt` 红（「the doctor loaded the profile store into memory (1 models)」） |
+
+还原后文件哈希与掏空前逐字节一致（`E4015162…`）。
+
+**这一轮又冒出来的一句话**：诊断这类**只读面**也要过一遍「它会不会顺手建库」——
+「查一下」这三个字在实现里常常是「打开存储」，而打开存储在存储不在时会**写**。
+读存储有只读那一把尺子（`openUserModelStoreReadOnly`），写存储的那把
+（`openUserModelStore`）顺手把「建表、补列、导旧档案」也做了 —— 于是「查一下」
+就变成了「建一份」。诊断、预览、导出这类路都要用只读那一把。
+
+
 
 
 

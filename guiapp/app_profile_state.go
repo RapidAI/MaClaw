@@ -14,15 +14,28 @@ import (
 // 时用本机项目」）也因为 `ProfileExists` 永远是 false 而**从来没跑过**。
 //
 // 「画像存在」是**或**的关系：Hub 上有（拉回来过）或本机有，都算数。
+//
+// **诊断是读，不是写**：这条路的实况只该读出来。以前它走
+// `userModelForOwner` —— 那会把画像存储按读写打开：存储不在就建一份出来
+// （建表、补列、导旧档案）。于是 off 模式下（§18.1：画像一个字都不写）
+// 打开一次 System Doctor，就在用户的 data 目录里凭空造出 `user_model.db`。
+// 命令行那侧的 doctor 早就是只读的（`corelib/user/facts.go` 的
+// `LocalProfileFacts`：「存储不在就当『没有画像』，而不是在用户的 data 目录里
+// 凭空造一份出来」）—— 两边诊断同一份东西，规矩却不一样。
 func (a *App) syncProfileState(ownerID string) {
 	if a == nil {
 		return
 	}
-	model := a.userModelForOwner(ownerID)
-	if model == nil {
+	facts, ok := a.profileFactsForState(ownerID)
+	if !ok {
+		// 本机没有画像（或读不动）：实况是「没有画像」。
+		// 运行期状态这个进程是看得见的 —— doctor 据此区分「没有」与
+		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
+		user.UpdateSyncState(func(state *user.SyncState) {
+			state.RuntimeObserved = true
+		})
 		return
 	}
-	facts := user.ProfileFactsOf(model.GetProfile())
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.Dimensions = facts.Dimensions
 		state.Expired = facts.Expired
@@ -32,4 +45,32 @@ func (a *App) syncProfileState(ownerID string) {
 		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
 		state.RuntimeObserved = true
 	})
+}
+
+// profileFactsForState 算这个 owner 的画像实况，**绝不新建存储**。
+//
+// 内存里已经有一份就用它（那是新鲜的：刚纠正过、还没落盘的那一维，诊断要
+// 看得见）；没有就读磁盘上那份 —— **只读**（存储不在就当「没有画像」）。
+func (a *App) profileFactsForState(ownerID string) (user.ProfileFacts, bool) {
+	if model := a.loadedUserModelForOwner(ownerID); model != nil {
+		return user.ProfileFactsOf(model.GetProfile()), true
+	}
+	return user.LocalProfileFacts(a.userModelPath(), ownerID)
+}
+
+// loadedUserModelForOwner 返回内存里已经加载好的画像模型，**不开存储**。
+//
+// 与 `userModelForOwner` 的差别就是这一句：那边会顺手把存储打开（存储不在
+// 就建一份出来），这边只是看一眼内存里有没有。
+func (a *App) loadedUserModelForOwner(ownerID string) *user.Model {
+	if a == nil {
+		return nil
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	a.userModelsMu.Lock()
+	defer a.userModelsMu.Unlock()
+	if model, ok := a.userModels[ownerID]; ok && model != nil {
+		return model
+	}
+	return nil
 }

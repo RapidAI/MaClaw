@@ -2434,6 +2434,35 @@ func (s *Service) ResolveEntryHubs(ctx context.Context, contact string) (string,
 	return "", nil, lastErr
 }
 
+// ResolveUserRouteTenant answers WHERE this contact lives: the hub the route
+// names and the tenant that hub's entry attributes to it. The route plane is
+// an ownership record, so it outranks the local scans when they disagree.
+// Implements auth.UserRouteTenantResolver; the type assertion in
+// IdentityService.SetUserRouteSyncer picks it up from the bootstrap wiring.
+// Returns ("", "", nil) when the center has no route answer, and the foreign
+// hub id (with an empty tenant) when the contact lives on another hub.
+func (s *Service) ResolveUserRouteTenant(ctx context.Context, contact string) (string, string, error) {
+	record, err := s.loadRegistration(ctx)
+	if err != nil {
+		return "", "", err
+	}
+	ownHubID := strings.TrimSpace(record.HubID)
+	hubID, hubs, err := s.ResolveEntryHubs(ctx, contact)
+	if err != nil {
+		return "", "", err
+	}
+	hubID = strings.TrimSpace(hubID)
+	for _, hub := range hubs {
+		if strings.TrimSpace(hub.HubID) == ownHubID {
+			if tenantID := strings.TrimSpace(hub.TenantID); tenantID != "" {
+				return ownHubID, tenantID, nil
+			}
+			break
+		}
+	}
+	return hubID, "", nil
+}
+
 // OriginTrusted reports whether center knows origin as a live hub. An
 // unregistered hub trusts the invite proof alone. A registered hub fails
 // closed when center cannot be asked.

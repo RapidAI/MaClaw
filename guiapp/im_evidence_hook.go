@@ -116,7 +116,23 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 //
 // 以前这条路上只落盘、不上云 —— 批量抽取是「主力」采集路径（沟通方式、
 // 办事偏好这些最该跨端的维度），抽出来的东西停在本地，另一台机器看不到。
+//
+// 总开关（§18.1）：off 模式下画像**一个字都不写** —— 这一条以前漏了。
+//
+// 采集入口（`runEvidenceCollection`）查了开关，所以 off 模式下不会有新的话
+// 进队；但**上一个进程攒下的那批还在磁盘上**（队列落盘）。`/new`、`/exit`、
+// 「新会话」三个入口都会走到这里 —— 于是 off 模式下照样打模型（烧掉共享的
+// 每日额度）、照样把维度写进画像并落盘、队列空了磁盘上那份也被删掉。
+//
+// off 是出事时的回滚开关：回滚之后画像还在读写，比没有这个开关还糟。
+//
+// **队列不清**：off 只是「不参与」，不是「把用户说过的话扔了」—— 那批话
+// 留在磁盘上，切回 shadow/on 之后照旧能被抽出来。
 func (h *IMMessageHandler) flushEvidenceBatch(userID string, summarize func(string) (string, error)) (int, error) {
+	if !user.ProfileModeCollects() {
+		// off：画像完全不参与 —— 不打模型、不写画像、队列原样留在磁盘上。
+		return 0, nil
+	}
 	collector := h.getEvidenceCollector(userID)
 	if collector == nil {
 		return 0, nil
@@ -153,7 +169,20 @@ func saveProfileModel(app *App, ownerID string) {
 // flushEvidenceOnSessionEnd flushes the evidence batch queue and resets the
 // session state. Called on /new, /reset, /exit commands. Runs in a goroutine
 // to avoid blocking the command response.
+//
+// 总开关（§18.1）：off 模式下整条路都不走 —— 连 collector 都不建。
+//
+// `getEvidenceCollector` 会打开画像的 SQLite 存储（建表、导旧档案），off 模式
+// 下那是不该发生的副作用：画像「一个字都不写」也包括不在用户的数据目录里
+// 凭空造一份出来。`flushEvidenceBatch` 里那道闸拦住的是**抽**与**写**，这一道
+// 拦的是**建库**。
 func (h *IMMessageHandler) flushEvidenceOnSessionEnd(userID string) {
+	if !user.ProfileModeCollects() {
+		// off：画像完全不参与（§18.6）。队列原样留在磁盘上，切回 shadow/on
+		// 之后照旧能被抽出来。
+		evidenceTurnCounters.Delete(userID)
+		return
+	}
 	collector := h.getEvidenceCollector(userID)
 	if collector == nil {
 		return
