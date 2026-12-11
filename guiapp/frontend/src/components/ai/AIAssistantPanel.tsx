@@ -256,7 +256,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const panelWindow = props.window || props;
     // Nav rail + task pane collapse toggles (from App); optional so embeds/tests render without them.
     const sidebarToggles = (props.sidebarToggles || undefined) as SidebarTogglesState | undefined;
-    const { messages: propMessages, messagesStore, progressStore, progressMessages: propProgressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [] } = state;
+    const { messages: propMessages, messagesStore, progressStore, progressMessages: propProgressMessages = [], sending, sendingSessionKey: rawSendingSessionKey, busySessionKeys: rawBusySessionKeys, offscreenLiveSessionKeys: rawOffscreenLiveSessionKeys, streaming, streamingSessionKey: rawStreamingSessionKey, streamingSessionKeys: rawStreamingSessionKeys, visualBusy, ready, initStatus, selectedFilePath: selectedFilePathFromState = "", submittedPrompts = [], submittedPromptAttachments = [], draftInputValue = "", draftInputExternal = false, trialReflectEnabled = false, scrollToTopSeq, onboardingIncomplete, showTraceEntry = false, active: panelActive = true, agentView = null, chatTasks = [] } = state;
     // The hook's transcript lives in an external store so a stream flush
     // re-renders this panel without waking the App root. Panels fed a plain
     // `messages` prop (tests, embeds) read that instead.
@@ -274,7 +274,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         progressStore ? progressStore.get : getEmptyAssistantProgressMessages,
     );
     const progressMessages = progressStore ? storeProgressMessages : propProgressMessages;
-    const { browseFile, clearSelectedFile, setSelectedFilePaths, removeSelectedFile, sendMessage, sendBtwMessage, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, refreshNews, onOpenOnboarding, cancelSession, onOpenTutorial, onTaskPrefsChanged, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle } = actions;
+    const { browseFile, clearSelectedFile, setSelectedFilePaths, removeSelectedFile, sendMessage, sendBtwMessage, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, refreshNews, onOpenOnboarding, cancelSession, onOpenTutorial, onTaskPrefsChanged, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle, publishDraftInputValue } = actions;
     const selectedFilePaths = Array.isArray(state.selectedFilePaths) ? state.selectedFilePaths : (selectedFilePathFromState ? [selectedFilePathFromState] : []);
     const selectedFilePath = selectedFilePaths[0] || "";
     const { inline, maximized = false, onToggleMaximize, onHideWindow } = panelWindow || {};
@@ -469,8 +469,17 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // True only while a new task is being created. The welcome composer is the
     // one on screen then, and a paste must not attach to a message already sent.
     const blockComposerFilesRef = useRef(false);
-    const { flushLocalDraft, syncLocalDraft } = useAssistantLocalDraftSync(setDraftInputValue);
-    const guideDraft = useNewTaskGuideDraft(draftInputValue, syncLocalDraft, blockComposerFilesRef);
+    // The composer's own publish is an echo, not an outside write: the owner
+    // mirrors it back with a lag. Without the split, the panel could not tell
+    // "the field changed behind my back" from "my own snapshot came back" —
+    // and adopting the mirror rolled the field back and ate the characters
+    // typed since the snapshot.
+    //
+    // A host that provides no publish path cannot make that distinction. It
+    // gets the owner write instead, which is the behaviour before the split.
+    const publishDraft = publishDraftInputValue ?? setDraftInputValue;
+    const { flushLocalDraft, syncLocalDraft } = useAssistantLocalDraftSync(publishDraft);
+    const guideDraft = useNewTaskGuideDraft(draftInputValue, syncLocalDraft, blockComposerFilesRef, draftInputExternal);
     const cancelRestoreSeqRef = useRef(0);
     const closeAllPreviewPanelsRef = useRef<(() => void) | null>(null);
     const pendingSkillRecDataRef = useRef<any>(null);
@@ -6196,10 +6205,12 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     useCiteMermaidDiagramDraft({ lang, inputRef, updateInputValue, resizeInput });
     useEffect(() => {
         if (activeTab.type === "project" || activeTab.type === "expert") return;
-        // The persisted draft echoes what the panel just stored; adopting it
-        // would drop the text the composer owns.
+        // Only a write from the outside owns the field. Our own echo lags
+        // behind the text the composer owns: adopting it would roll the field
+        // back to a snapshot and eat the characters typed since.
+        if (!draftInputExternal) return;
         draft.adopt(draftInputValue);
-    }, [activeTab.type, draft.adopt, draftInputValue]);
+    }, [activeTab.type, draft.adopt, draftInputExternal, draftInputValue]);
     useEffect(() => {
         const timer = setTimeout(() => inputRef.current?.focus(), 100);
         return () => clearTimeout(timer);

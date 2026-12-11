@@ -72,6 +72,19 @@ describe("useComposerDraft", () => {
         expect(result.current.epoch).toBe(epochBefore + 1);
     });
 
+    it("follows an owner write that takes the field", () => {
+        vi.useFakeTimers();
+        const { result } = renderHook(() => useComposerDraft(""));
+
+        act(() => { result.current.schedule("typed"); });
+        const epochBefore = result.current.epoch;
+
+        act(() => { result.current.adopt("restored from storage"); });
+
+        expect(result.current.value).toBe("restored from storage");
+        expect(result.current.epoch).toBe(epochBefore + 1);
+    });
+
     it("flushes a queued draft on demand", () => {
         vi.useFakeTimers();
         const { result } = renderHook(() => useComposerDraft(""));

@@ -4821,12 +4821,28 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     const [promptHistory, setPromptHistory] = useState<PromptHistoryEntry[]>(loadPersistedPromptHistory);
     const submittedPrompts = useMemo(() => promptHistory.map(entry => entry.text), [promptHistory]);
     const submittedPromptAttachments = useMemo(() => promptHistory.map(entry => entry.attachments), [promptHistory]);
-    const [draftInputValue, setDraftInputValue] = useState(() => {
-        try { return localStorage.getItem("ai_assistant_local_draft") || ""; } catch { return ""; }
+    // The composer owns the text while the user types and hands the owner a
+    // snapshot of it. The owner mirrors that snapshot back, and the mirror
+    // lags: it can carry a value from before the last keystrokes. The panel
+    // has to tell the two apart — an echo of our own text (which must never
+    // roll the field back) and a write the owner made on its own (which owns
+    // the field) — so the value travels with its origin.
+    const [draftInput, setDraftInput] = useState(() => {
+        try { return { value: localStorage.getItem("ai_assistant_local_draft") || "", external: false }; } catch { return { value: "", external: false }; }
     });
+    const draftInputValue = draftInput.value;
     useEffect(() => {
         try { localStorage.setItem("ai_assistant_local_draft", draftInputValue); } catch { }
     }, [draftInputValue]);
+    // The composer's own publish: the owner mirrors what we handed it. The
+    // composer still owns the text, so this is not a write from the outside.
+    const publishDraftInputValue = useCallback((text: string) => {
+        setDraftInput(current => (current.value === text && !current.external ? current : { value: text, external: false }));
+    }, []);
+    // A write from the outside (clear, restore). The field follows it.
+    const setDraftInputValue = useCallback((text: string) => {
+        setDraftInput({ value: text, external: true });
+    }, []);
     // Progress events arrive in bursts during a coding turn (tool calls,
     // thoughts, phase changes). The value lives in an external store, so a
     // progress flush re-renders only the panel subscribed to it instead of
@@ -8913,11 +8929,14 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         submittedPrompts,
         submittedPromptAttachments,
         draftInputValue,
+        // True when the owner wrote the draft itself. Our own echo lags and
+        // must not be read as an outside write.
+        draftInputExternal: draftInput.external,
         trialReflectEnabled,
         scrollToTopSeq,
         agentView,
         chatTasks,
-    }), [messagesStore, progressStore, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, submittedPrompts, submittedPromptAttachments, draftInputValue, trialReflectEnabled, scrollToTopSeq, agentView, chatTasks]);
+    }), [messagesStore, progressStore, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, submittedPrompts, submittedPromptAttachments, draftInputValue, draftInput.external, trialReflectEnabled, scrollToTopSeq, agentView, chatTasks]);
 
     const deactivateRecordingSession = useCallback((messageId: string) => {
         const id = String(messageId || "").trim();
@@ -8944,6 +8963,7 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         clearHistory,
         recordSubmittedPrompt,
         setDraftInputValue,
+        publishDraftInputValue,
         executeAction,
         refreshNews: doFetchNews,
         cancelSession,
@@ -8959,9 +8979,9 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         waitForForegroundIdle,
         isExpertSessionIdle,
         waitForExpertSessionIdle,
-    }), [browseFile, clearSelectedFile, setSelectedFiles, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, doFetchNews, cancelSession, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle]);
+    }), [browseFile, clearSelectedFile, setSelectedFiles, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, injectSupplementary, guideLaunchReference, clearHistory, recordSubmittedPrompt, setDraftInputValue, publishDraftInputValue, executeAction, doFetchNews, cancelSession, submitAgentView, dismissAgentView, deactivateRecordingSession, dispatchChatTask, resumeChatTask, cancelChatTask, steerChatTask, answerChatTask, isSessionIdle, waitForForegroundIdle, isExpertSessionIdle, waitForExpertSessionIdle]);
 
-    return { get messages() { return messagesStore.get(); }, messagesStore, progressStore, submittedPrompts, submittedPromptAttachments, draftInputValue, get progressMessages() { return latestProgressMessagesRef.current; }, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, trialReflectEnabled, agentView, browseFile, clearSelectedFile, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, clearHistory, recordSubmittedPrompt, setDraftInputValue, executeAction, refreshNews: doFetchNews, scrollToTopSeq, cancelSession, injectSupplementary, guideLaunchReference, submitAgentView, dismissAgentView, panelState, panelActions };
+    return { get messages() { return messagesStore.get(); }, messagesStore, progressStore, submittedPrompts, submittedPromptAttachments, draftInputValue, get progressMessages() { return latestProgressMessagesRef.current; }, sending, sendingSessionKey, busySessionKeys, offscreenLiveSessionKeys, streaming, streamingSessionKey, streamingSessionKeys, visualBusy, ready, initStatus, selectedFilePaths, trialReflectEnabled, agentView, browseFile, clearSelectedFile, removeSelectedFile, sendMessage, sendBtwMessage, sendMessageInBackground, clearHistory, recordSubmittedPrompt, setDraftInputValue, publishDraftInputValue, executeAction, refreshNews: doFetchNews, scrollToTopSeq, cancelSession, injectSupplementary, guideLaunchReference, submitAgentView, dismissAgentView, panelState, panelActions };
 }
 
 // Polyfill for Array.findLastIndex (not available in all environments)

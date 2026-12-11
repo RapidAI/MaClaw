@@ -34,6 +34,14 @@ export interface ComposerDraft {
  *  - the owner learns about it on a trailing tick, so a burst of keystrokes
  *    costs one owner render instead of one per character.
  *
+ * The owner mirrors the draft back (it persists the snapshot it was handed,
+ * and the persisted value comes back as a prop). That mirror lags: it can
+ * carry a value from before the last keystrokes. The owner therefore says
+ * where the value came from — an echo of our own text, or a write it made on
+ * its own — and only the latter may take the field. A bare string cannot say
+ * that, and guessing from the text is how a lagging echo rolled the field
+ * back and dropped the characters typed since it.
+ *
  * `epoch` marks the writes that came from the outside (template insert,
  * history recall, tab switch), so the composer knows when to drop the text it
  * owns and follow the owner's again.
@@ -77,6 +85,8 @@ export function useComposerDraft(initial: string, publishDelayMs = DRAFT_PUBLISH
     }, [clearTimer]);
 
     const adopt = useCallback((next: string) => {
+        // Only a write from the outside reaches this, so it owns the field:
+        // the composer drops the text it owns and follows the owner.
         if (next === syncedRef.current) return;
         replace(next);
     }, [replace]);

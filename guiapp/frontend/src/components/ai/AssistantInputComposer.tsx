@@ -140,6 +140,10 @@ export function AssistantInputComposer(props: AssistantInputComposerProps) {
         [autocompleteOpen, cancelPending, flushBottom, inline, inputOverlay, isExpandedInput, ready, t],
     );
 
+    // The box follows the text. Measuring a textarea forces a layout of the
+    // whole document, so the measurement only reads what it needs and writes
+    // the height only when it changed — a write that repeats the current
+    // height still invalidates the layout the browser was going to do anyway.
     useEffect(() => {
         resizeInput(textareaRef.current ?? undefined);
     }, [displayedInputValue, resizeInput, textareaRef]);

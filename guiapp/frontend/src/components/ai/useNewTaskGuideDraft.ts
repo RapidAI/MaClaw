@@ -12,12 +12,31 @@ export function useNewTaskGuideDraft(
     draftInputValue: string,
     syncDraftInputValue: (next: string, deferParent: boolean) => void,
     fileInputLock?: { current: boolean },
+    /**
+     * True when the owner wrote the draft itself. Our own echo lags behind
+     * the text this field owns and must not roll it back.
+     */
+    draftInputExternal = false,
 ) {
     const guideInputRef = useRef<HTMLTextAreaElement | null>(null);
     const [guideInputValue, setGuideInputValue] = useState(draftInputValue);
+    // The guide seeds itself from the owner's draft, and it owns the text
+    // from the first keystroke on.
+    //
+    //  - a write from the outside owns the field (clear, restore);
+    //  - before the user typed anything, the owner's draft seeds the field;
+    //  - after that, the owner's mirror is just a lagging snapshot of what
+    //    we handed it. Following it would roll the field back to a snapshot
+    //    and eat the characters typed since.
+    const ownedRef = useRef(false);
     useEffect(() => {
+        if (draftInputExternal) {
+            setGuideInputValue(draftInputValue);
+            return;
+        }
+        if (ownedRef.current) return;
         setGuideInputValue(draftInputValue);
-    }, [draftInputValue]);
+    }, [draftInputExternal, draftInputValue]);
     const {
         handlePaste: pasteGuideFiles,
         handleDragOver: dragOverGuideFiles,
@@ -54,10 +73,13 @@ export function useNewTaskGuideDraft(
 
     const updateGuideDraft = useCallback((next: string, options?: { deferParent?: boolean }) => {
         setGuideInputValue(next);
+        ownedRef.current = true;
         syncDraftInputValue(next, options?.deferParent === true);
     }, [syncDraftInputValue]);
 
     const clearGuideDraft = useCallback(() => {
+        // The field stays owned: the user emptied it on purpose, so the
+        // owner's draft must not fill it again.
         setGuideInputValue("");
         syncDraftInputValue("", false);
         if (guideInputRef.current) guideInputRef.current.value = "";

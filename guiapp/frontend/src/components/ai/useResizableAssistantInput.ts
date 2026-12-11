@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 const INPUT_STACK_MIN_HEIGHT = 72;
 const INPUT_STACK_MAX_HEIGHT = 420;
@@ -9,16 +9,33 @@ export function useResizableAssistantInput(
     onResizeEnd?: () => void,
 ) {
     const [inputAreaHeight, setInputAreaHeight] = useState<number | null>(null);
+    // Length of the text the box was last measured for. A shorter text is the
+    // only case where the box can be taller than its content.
+    const measuredLengthRef = useRef(-1);
 
     const resizeInput = useCallback((target?: HTMLTextAreaElement) => {
         const input = target ?? inputRef.current;
         if (!input) return;
         if (inputAreaHeight) {
-            input.style.height = "100%";
+            setBoxHeight(input, "100%");
             return;
         }
-        input.style.height = "auto";
-        input.style.height = Math.min(input.scrollHeight, INPUT_TEXTAREA_DEFAULT_MAX_HEIGHT) + "px";
+        const length = input.value.length;
+        // scrollHeight never reports less than the current box, so a box that
+        // is taller than its content only shows up after the reset to "auto".
+        // Reading it forces a layout of the whole document, and the reset
+        // invalidates it, so the reset runs only when the text did not grow.
+        // A keystroke grows the text, and that is the case that must stay
+        // cheap: it is the one that runs between two keypresses.
+        let contentHeight: number;
+        if (measuredLengthRef.current < 0 || length <= measuredLengthRef.current) {
+            input.style.height = "auto";
+            contentHeight = input.scrollHeight;
+        } else {
+            contentHeight = input.scrollHeight;
+        }
+        measuredLengthRef.current = length;
+        setBoxHeight(input, Math.min(contentHeight, INPUT_TEXTAREA_DEFAULT_MAX_HEIGHT) + "px");
     }, [inputAreaHeight, inputRef]);
 
     useEffect(() => {
@@ -48,4 +65,15 @@ export function useResizableAssistantInput(
     }, [inputAreaHeight, onResizeEnd]);
 
     return { inputAreaHeight, resizeInput, startInputResize };
+}
+
+/**
+ * Write the box height only when it changed.
+ *
+ * An unchanged height still invalidates the layout, and the browser then
+ * lays the document out a second time before it paints.
+ */
+function setBoxHeight(input: HTMLTextAreaElement, height: string) {
+    if (input.style.height === height) return;
+    input.style.height = height;
 }

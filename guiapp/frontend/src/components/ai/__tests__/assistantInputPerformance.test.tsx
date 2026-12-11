@@ -67,6 +67,47 @@ describe("assistant input draft synchronization", () => {
         expect(setDraftInputValue).toHaveBeenLastCalledWith("draft 19");
     });
 
+    it("measures a growing draft without resetting the box height", () => {
+        const input = document.createElement("textarea");
+        let scrollHeight = 40;
+        // The height the box had when the content was measured. A reset to
+        // "auto" invalidates the layout the browser was going to do anyway,
+        // so it must not run while the text grows.
+        const measuredWith: string[] = [];
+        Object.defineProperty(input, "scrollHeight", {
+            configurable: true,
+            get: () => {
+                measuredWith.push(input.style.height);
+                return scrollHeight;
+            },
+        });
+
+        const inputRef = { current: input };
+        const { result } = renderHook(() => useResizableAssistantInput(inputRef));
+        expect(input.style.height).toBe("40px");
+
+        // A keystroke grows the text: the measurement reads the content
+        // height as it is, without the reset.
+        input.value = "a longer draft that still fits";
+        act(() => { result.current.resizeInput(input); });
+        expect(measuredWith[measuredWith.length - 1]).not.toBe("auto");
+        expect(input.style.height).toBe("40px");
+
+        // The content outgrows the box: the height has to follow.
+        scrollHeight = 96;
+        input.value = "a much longer draft that needs more room";
+        act(() => { result.current.resizeInput(input); });
+        expect(input.style.height).toBe("96px");
+
+        // Text that got shorter may leave the box taller than its content.
+        // Only the reset can tell, so it runs for that case.
+        scrollHeight = 24;
+        input.value = "short";
+        act(() => { result.current.resizeInput(input); });
+        expect(measuredWith[measuredWith.length - 1]).toBe("auto");
+        expect(input.style.height).toBe("24px");
+    });
+
     it("flushes the latest pending draft on unmount", () => {
         vi.useFakeTimers();
         const setDraftInputValue = vi.fn();

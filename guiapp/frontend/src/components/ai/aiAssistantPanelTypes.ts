@@ -58,6 +58,11 @@ export interface AIAssistantPanelHookState {
     /** Files attached to each submittedPrompts entry, same index order. */
     submittedPromptAttachments?: PromptHistoryAttachment[][];
     draftInputValue: string;
+    /**
+     * True when the owner wrote the draft itself. The composer's own echo
+     * lags behind the text it owns and must not be read as an outside write.
+     */
+    draftInputExternal?: boolean;
     trialReflectEnabled: boolean;
     scrollToTopSeq: number;
     agentView: AgentView | null;
@@ -100,6 +105,15 @@ export interface AIAssistantPanelHookActions {
     clearHistory: () => Promise<void>;
     recordSubmittedPrompt: (text: string, attachments?: PromptHistoryAttachment[]) => void;
     setDraftInputValue: (text: string) => void;
+    /**
+     * The composer's own publish. The owner mirrors it back, and that mirror
+     * lags: the field must not follow it.
+     *
+     * A host that cannot provide this cannot tell "my own snapshot came
+     * back" from "the draft changed behind my back", and the field then
+     * follows the owner — the behaviour before the split.
+     */
+    publishDraftInputValue: (text: string) => void;
     executeAction: (command: string, routeOptions?: AIAssistantActionRouteOptions) => Promise<boolean | undefined | void>;
     refreshNews: () => void;
     /** Stop the open session's work. Pass a key to stop a round that paints this transcript under another session key. */
