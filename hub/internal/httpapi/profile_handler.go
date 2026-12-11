@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
@@ -423,6 +424,17 @@ func deleteProfileSyncDocument(baseDir string, principal *auth.ViewerPrincipal, 
 	return os.RemoveAll(dir)
 }
 
+// profileBudgetMu 串行化每日额度计数器的读-改-写。
+//
+// 计数器的家在 Hub（两台机器共享一份额度，D17）：`budget.json` 是一次读-改-写。
+// 不串行的话，两个请求同时进来都读到同一个旧值，都以为自己还有额度 ——
+// **发出去的额度比记下来的多**：总闸看着在跑，实际拦不住（两台机器同时
+// 抽取时最常见）。
+//
+// 跟 `checkinGrantMu` 同一类（进程级互斥）：只护住「读 → 算 → 落盘」这一段，
+// 临界区里只有一次文件读写。
+var profileBudgetMu sync.Mutex
+
 // profileBudgetFile is the shared daily model call counter.
 type profileBudgetFile struct {
 	Day   string `json:"day"`
@@ -474,6 +486,10 @@ func claimProfileModelCalls(baseDir string, principal *auth.ViewerPrincipal, cal
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return ProfileBudgetView{}, err
 	}
+	// 读 → 算 → 落盘这一段必须串行（见 profileBudgetMu）：不串行的话并发请求
+	// 都读到同一个旧计数，发出去的额度比记下来的多。
+	profileBudgetMu.Lock()
+	defer profileBudgetMu.Unlock()
 	budget := loadProfileBudget(baseDir, principal)
 	if budget.Day == "" {
 		budget.Day = profileBudgetDay()
