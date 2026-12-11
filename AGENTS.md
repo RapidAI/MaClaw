@@ -8270,3 +8270,61 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 3. **恢复别人改坏的文件用 `git checkout HEAD -- <path>`**：工作区回到 HEAD 时
    不产生提交，也不会误伤同文件里别人的新改动。
 4. **提交一律路径限定**：`git commit -- <paths>`，不要 `git commit -a`。
+
+## 承诺投影文案与提醒投递链路 (corelib/agentservice)
+
+- **next_action 是投影，不是状态**：`corelib/agentservice/commitment_store.go`
+  的 `commitmentNextActionForProjection(status, wait)` 是唯一映射：waiting +
+  user_input → "waiting for your answer"、manual_review → "waiting for manual
+  review"、user_pause → "paused by you"、external_job → "waiting for the
+  external job"、timer → "waiting for the next scheduled timer"、resource →
+  "waiting for execution resource"、worker_offline → "waiting for the worker to
+  come back"；completed/closed → ""；in_progress → "running"；verifying →
+  "verifying the result"；其余 → "awaiting execution"。创建时的占位
+  "awaiting execution" 不能留在一条等人回复的行上（任务列表会出现「等待回复」
+  配「awaiting execution」两行自相矛盾）。
+- **陈旧投影由启动自愈，不再靠人记得回填**：`SQLiteStore.RepairStaleNextAction`
+  （`corelib/agentservice/commitment_store.go`）在 `agentservice.NewService`
+  启动时跑一次，位置跟 `ReconcileCommitmentLeasesAtStartup` 同一处。它只改
+  `status='waiting' AND next_action='awaiting execution'` 的行，按投影刷成
+  对应文案；不动 status / wait_reason / updated_at，不触发续跑，不给 bot 发消息；
+  幂等，再跑一次是 0。占位文案抽成了常量
+  `commitmentNextActionAwaitingExecution`，**映射的唯一真相是
+  `commitmentNextActionForProjection`**——别在脚本里另抄一份映射表，
+  那会漂。2026-12-11 在两台 Hub 的承诺库手工做过同一件事（hub.maclaw.top 2 行、
+  hub.mypapers.top 17 行），改前留了 `service.db.bak-nextaction-<ts>` 备份。
+- **钉子**：`corelib/agentservice/commitment_next_action_test.go`。
+  `TestCommitmentNextActionNamesEveryWaitReason` 把 7 个 wait reason 的
+  文案全钉住（原来只覆盖 user_input，其余 6 个没有钉子）；新增常量忘了写文案，
+  `TestCommitmentNextActionCoversEveryDeclaredWaitReason` 扫包源码里
+  `CommitmentWaitXxx = "..."` 的声明，红给你看；
+  `TestRepairStaleNextActionFixesParkedRowsOnly` 钉住修复只碰自相矛盾的
+  行、不动 updated_at、再跑是 0。
+- **提醒有两条落地通道，两条都到**：`executeUserInputReminder` 排
+  `notification_outbox` 行（id `notice:remind:<commitment>:<wakeup>`）→
+  `deliverCommitmentNotification` ① 往 session 存一条 assistant 消息
+  （metadata 带 `send_to_user` + `commitment_notification_id`）② 调
+  `CommitmentNotificationDeliverer` → Hub `POST /api/v1/desktop-services/say`
+  → Hub 存成 `cross_notes` 里 kind=say / target=human 的一条。
+  2026-12-10 20:38（12:38Z）那条 user_input_reminder 两边都查到了
+  （session 里的 idx 12；Hub `note_952178b62a2f633f`），所以「发件箱 sent」
+  是可信的，链路上没有丢。
+- **「发到了 Hub」不等于「你看见了」**（GUI 侧三道闸）：
+  ① `saidForChat`（`guiapp/frontend/src/components/bots/collab/botCollab.ts`）
+  只把「有自己聊天窗口的子 bot」的话放进它自己的窗口，主 bot 窗口里听不到；
+  ② `saidSince` 把内联说的下界取成 `max(now-12h, 最后一条消息时间)`，
+  超过 12 小时的提醒永远不会内联出现；③ Hub 的 `pruneCrossNotes` 用
+  `desktopTaskUndeliveredKeep`（7 天，未读）/`desktopTaskDeliveredKeep`（6 小时，
+  已读）裁剪。**承诺提醒没有推/通知出口**：它只落进聊天记录，没有 toast、没有
+  角标、没有系统通知。人不在电脑前时，第二天回来看到的只是聊天里一条旧气泡。
+- **桌面容器的内存与 /dev/shm 会被「规格漂移」改小**（2026-12-11 实测）：
+  容器创建时的 label 写着 6g / 4cpu / 2g shm，后来一次 `docker update` 把它
+  压到 3 GiB / 1.5 CPU，`/dev/shm` 留在 docker 默认的 64 MiB。判内存要三方
+  对齐：`/sys/fs/cgroup/memory/memory.limit_in_bytes`（cgroup v1 的权威值）、
+  `docker inspect .HostConfig.Memory`、`docker stats` 的 MEM LIMIT；
+  **不要读 `/sys/fs/cgroup/memory.max`**——cgroup v1 主机上这个文件依然存在，
+  报的是 30 GiB 的过期值，会让人得出「本机 30GB 上限不够」的错误结论。
+  `desktopd/hostcap.go` 的 `HostCapacity()` 读 MemTotal，
+  `corelib/desktop/hostfit.go` 的 `FitHostResources` 只给 3g/4g/6g 三档：
+  62 GiB 的机器建出来是 6g，被 OOM 杀掉的是 3 GiB 容器里的编译进程
+  （`dmesg` 的 "Memory cgroup out of memory" + `memory.max_usage_in_bytes`）。

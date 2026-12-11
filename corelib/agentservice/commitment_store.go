@@ -28,6 +28,11 @@ const (
 	CommitmentWaitResource      = "resource"
 	CommitmentWaitManualReview  = "manual_review"
 
+	// commitmentNextActionAwaitingExecution is the line a duty carries before
+	// its first projection. It names no wait, so it must not survive on a row
+	// that is parked on something.
+	commitmentNextActionAwaitingExecution = "awaiting execution"
+
 	// commitmentWakeupClaimTTL is how long a claimed wakeup keeps counting
 	// as a live forward edge. A claim older than this belongs to a worker that
 	// never finished, so the row must not wait on it forever.
@@ -463,7 +468,7 @@ func (s *SQLiteStore) createCommitmentIdempotentOnce(ctx context.Context, in Cre
 	if commitmentID == "" {
 		commitmentID = NewID("commitment")
 	}
-	c := Commitment{ID: commitmentID, TenantID: in.TenantID, UserID: in.UserID, BotID: in.BotID, SessionID: in.SessionID, Title: title, OriginalRequest: in.Request, CurrentSpec: in.Request, SpecVersion: 1, AcceptanceCriteria: acceptanceCriteria, Verification: "{}", Status: CommitmentStatusOpen, WaitReason: CommitmentWaitNone, ExecutionHealth: CommitmentHealthHealthy, Priority: in.Priority, NextAction: "awaiting execution", LastUserMessageID: in.MessageID, CreatedAt: now, UpdatedAt: now}
+	c := Commitment{ID: commitmentID, TenantID: in.TenantID, UserID: in.UserID, BotID: in.BotID, SessionID: in.SessionID, Title: title, OriginalRequest: in.Request, CurrentSpec: in.Request, SpecVersion: 1, AcceptanceCriteria: acceptanceCriteria, Verification: "{}", Status: CommitmentStatusOpen, WaitReason: CommitmentWaitNone, ExecutionHealth: CommitmentHealthHealthy, Priority: in.Priority, NextAction: commitmentNextActionAwaitingExecution, LastUserMessageID: in.MessageID, CreatedAt: now, UpdatedAt: now}
 	_, err = tx.ExecContext(ctx, `INSERT INTO commitments(id,tenant_id,user_id,bot_id,session_id,title,original_request,current_spec,spec_version,acceptance_criteria_json,verification_json,unverified_reason,status,wait_reason,execution_health,close_reason,priority,progress_summary,next_action,open_question,blocker,active_run_id,execution_epoch,checkpoint_version,next_wake_at,wake_reason,last_user_message_id,last_progress_at,created_at,updated_at,completed_at,closed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, c.ID, c.TenantID, c.UserID, c.BotID, c.SessionID, c.Title, c.OriginalRequest, c.CurrentSpec, c.SpecVersion, c.AcceptanceCriteria, c.Verification, c.UnverifiedReason, c.Status, c.WaitReason, c.ExecutionHealth, c.CloseReason, c.Priority, c.ProgressSummary, c.NextAction, c.OpenQuestion, c.Blocker, c.ActiveRunID, c.ExecutionEpoch, c.CheckpointVersion, 0, c.WakeReason, c.LastUserMessageID, 0, now.Unix(), now.Unix(), 0, 0)
 	if err != nil {
 		return Commitment{}, false, err
@@ -994,7 +999,64 @@ func commitmentNextActionForProjection(status, wait string) string {
 			return "waiting for the worker to come back"
 		}
 	}
-	return "awaiting execution"
+	return commitmentNextActionAwaitingExecution
+}
+
+// RepairStaleNextAction rewrites the line of a duty that is parked on
+// something but still carries the creation-time placeholder. A row written
+// by an older build kept "awaiting execution" until its next projection,
+// so the task list showed the wait and that placeholder at the same time.
+//
+// Only rows whose line contradicts the projection of their own status and
+// wait reason are touched, and updated_at is left alone: the repair changes
+// what the row says, not when it was last worked on. It is idempotent, so
+// running it again repairs nothing and changes nothing.
+func (s *SQLiteStore) RepairStaleNextAction(ctx context.Context) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,wait_reason FROM commitments WHERE status=? AND next_action=?`, CommitmentStatusWaiting, commitmentNextActionAwaitingExecution)
+	if err != nil {
+		return 0, err
+	}
+	type parked struct {
+		id   string
+		wait string
+	}
+	targets := []parked{}
+	for rows.Next() {
+		var p parked
+		if err := rows.Scan(&p.id, &p.wait); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		targets = append(targets, p)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	repaired := 0
+	for _, p := range targets {
+		next := commitmentNextActionForProjection(CommitmentStatusWaiting, p.wait)
+		if next == commitmentNextActionAwaitingExecution {
+			continue
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE commitments SET next_action=? WHERE id=? AND status=? AND next_action=?`, next, p.id, CommitmentStatusWaiting, commitmentNextActionAwaitingExecution)
+		if err != nil {
+			return repaired, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			repaired += int(n)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return repaired, err
+	}
+	return repaired, nil
 }
 
 // CommitmentForRun follows the durable lease history backwards from a run to
