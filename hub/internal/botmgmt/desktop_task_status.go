@@ -500,7 +500,9 @@ func (s *Service) fillPendingMedia(ctx context.Context, tenantID, userID string,
 			}
 			need.state.mu.Lock()
 			if need.index >= 0 && need.index < len(out) {
-				out[need.index].Reply = need.state.reply
+				// The same body rule as deliveryFromState: the host's
+				// sentence, never the run's prose.
+				out[need.index].Reply = need.state.reply.PersonFacing()
 			}
 			need.state.mu.Unlock()
 		}(need)
@@ -760,6 +762,10 @@ func deliveryFromState(state *desktopAdmitState) DesktopTaskDelivery {
 	if strings.TrimSpace(reply.Text) == "" && view.Error != "" {
 		reply.Text = view.Error
 	}
+	// The body on the wire is the host's sentence: the run's prose stays
+	// on the record, the person reads what the host said (the same
+	// sentence the GUI shows).
+	reply = reply.PersonFacing()
 	phase := strings.TrimSpace(state.phase)
 	if phase != "plan" && phase != "execute" {
 		phase = ""

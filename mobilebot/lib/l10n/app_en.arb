@@ -852,6 +852,7 @@
   "chatAttentionQr": "You need to scan a QR code to sign in",
   "chatAttentionPayment": "You need to confirm the payment",
   "chatAttentionTakeover": "You need to take over the computer",
+  "chatAttentionConsent": "You need to confirm on the page",
   "chatQueueHeld": "Held (you are currently taking over the computer)",
   "chatQueuedPosition": "Queued · position {position}",
   "@chatQueuedPosition": {

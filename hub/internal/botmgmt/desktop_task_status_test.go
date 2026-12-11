@@ -107,7 +107,9 @@ func TestDesktopTaskStatusQueryAndOfflineDelivery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pending) == 1 && pending[0].Reply.Text == "我点了下载，文件在下载目录。" && strings.Contains(pending[0].Reply.SendToUser, "报表已下载") && pending[0].Reply.TaskOutcome == "unverified" {
+		// The body on the wire is the host's sentence, not the prose the
+		// run wrote.
+		if len(pending) == 1 && pending[0].Reply.Text == pending[0].Reply.SendToUser && strings.Contains(pending[0].Reply.SendToUser, "报表已下载") && pending[0].Reply.TaskOutcome == "unverified" {
 			if pending[0].ClientMessageID != "turn-1" || pending[0].Session == "" {
 				t.Fatalf("delivery correlation = %#v", pending[0])
 			}
@@ -126,7 +128,7 @@ func TestDesktopTaskStatusQueryAndOfflineDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].RunID != admission.RunID || pending[0].ClientMessageID != "turn-1" || pending[0].Session == "" || pending[0].Reply.Text != "我点了下载，文件在下载目录。" || !strings.Contains(pending[0].Reply.SendToUser, "报表已下载") || pending[0].Reply.TaskOutcome != "unverified" {
+	if len(pending) != 1 || pending[0].RunID != admission.RunID || pending[0].ClientMessageID != "turn-1" || pending[0].Session == "" || pending[0].Reply.Text != pending[0].Reply.SendToUser || !strings.Contains(pending[0].Reply.SendToUser, "报表已下载") || pending[0].Reply.TaskOutcome != "unverified" {
 		t.Fatalf("restarted pending = %#v", pending)
 	}
 	shown, shownItems, err := restarted.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_alice", "下载报表", "zh-Hans")
@@ -619,7 +621,7 @@ func TestDesktopTaskSendToUserSurvivesRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pending) == 1 && pending[0].Reply.Text == "无变化" && strings.Contains(pending[0].Reply.SendToUser, "首页没打开。") && pending[0].Reply.TaskOutcome == "unverified" {
+		if len(pending) == 1 && pending[0].Reply.Text == pending[0].Reply.SendToUser && strings.Contains(pending[0].Reply.SendToUser, "首页没打开。") && pending[0].Reply.TaskOutcome == "unverified" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -652,7 +654,7 @@ func TestDesktopTaskSendToUserSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Reply.Text != "无变化" || !strings.Contains(pending[0].Reply.SendToUser, "首页没打开。") || pending[0].Reply.TaskOutcome != "unverified" {
+	if len(pending) != 1 || pending[0].Reply.Text != pending[0].Reply.SendToUser || !strings.Contains(pending[0].Reply.SendToUser, "首页没打开。") || pending[0].Reply.TaskOutcome != "unverified" {
 		t.Fatalf("restarted pending = %#v", pending)
 	}
 }
@@ -766,7 +768,7 @@ func TestDesktopTaskSendToUserFillsFromRunMetadata(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(pending) == 1 && pending[0].Reply.SendToUser == "首页没打开。" && pending[0].Reply.Text == "无变化" && pending[0].Reply.AskUserQuestion == "下一步？" && pending[0].Reply.AskUserSecretName == "SITE_PASSWORD" {
+		if len(pending) == 1 && pending[0].Reply.SendToUser == "首页没打开。" && pending[0].Reply.Text == "首页没打开。" && pending[0].Reply.AskUserQuestion == "下一步？" && pending[0].Reply.AskUserSecretName == "SITE_PASSWORD" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -797,7 +799,7 @@ func TestDesktopTaskSendToUserFillsFromRunMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0].Reply.Text != "无变化" || pending[0].Reply.SendToUser != "首页没打开。" || pending[0].Reply.AskUserQuestion != "下一步？" || pending[0].Reply.AskUserSecretName != "SITE_PASSWORD" {
+	if len(pending) != 1 || pending[0].Reply.Text != "首页没打开。" || pending[0].Reply.SendToUser != "首页没打开。" || pending[0].Reply.AskUserQuestion != "下一步？" || pending[0].Reply.AskUserSecretName != "SITE_PASSWORD" {
 		t.Fatalf("saved backfill = %#v", pending)
 	}
 }

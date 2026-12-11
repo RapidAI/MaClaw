@@ -7953,3 +7953,47 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **测试**：`corelib/agent/loop_desktop_stop_cause_test.go`（宿主有原因时不续跑 /
   没有原因时保持旧行为）、`MaClawSrv/desktop_reason_test.go`
   （`TestDesktopStopCauseForRun` / `TestDesktopClearReasonCodeIf`）。
+
+## Hub 侧与客户端渲染层：人读的那一句只有一个 (2026-12-11)
+
+- **Hub 下发的正文是宿主的句子，不是模型的 prose**（`hub/internal/botmgmt`）：
+  `Reply.Text` 过去装的是 `body.Text`（模型自己写的运行记录），
+  `send_to_user` 才是人读的那一句。GUI 读 `send_to_user`
+  （`visibleDesktopTurn` / `desktopTurnFromPayload` 只取这个字段），
+  手机端读 `text`（`bot_chat_controller` 的气泡正文）——同一轮在电脑上显示
+  宿主的话，在手机上显示模型自己复述的「本机桌面工具本轮被限制，无法再执行
+  构建命令」，真因明明在宿主手里，却被模型的措辞盖住了。
+  现在 `Reply.PersonFacing()` 把 `send_to_user` 写回 `Text`：wire 上只有一个
+  正文，就是宿主的那句。GUI 行为不变（它本来就优先 `send_to_user`），
+  手机端和**还没发版的旧 App** 立刻显示宿主的话。四个出口都过它：
+  `settleDesktopCommand`（live settle）、`noneDesktopSettle`（没有电脑的 bot）、
+  `desktopSentenceReply`（失败/提问那条）、`desktopServerRunReply`
+  （Hub 没受理过的那次跑），以及投递那条（`deliveryFromState` 与
+  `fillPendingMedia` 里那次覆盖——从文本 pin 复原的投递也要换，否则它仍带
+  prose）。上 wire 的正文一律是宿主那句；台账里留的那份是运行记录（从文本
+  pin 复原的那条路径上仍是模型写的 prose，投递前也会换成宿主那句）。
+- **没有句子就不替换**：`PersonFacing()` 只在 `send_to_user` 非空时改 `Text`。
+  一条没有句子的回复保留自己的 text（记录不丢内容）。
+- **契约变了，旧断言要一起变**：`Reply.Text` 过去被 9 处断言固定成「模型写的
+  content」（`desktop_admit_test.go` / `desktop_run_reconcile_test.go` /
+  `desktop_task_status_test.go` / `desktop_silence_case_test.go` /
+  `desktop_admit_noresult_test.go`）。这些断言固定的正是有缺陷的那条语义，
+  改按新契约断言（正文 = 宿主那句，prose 不在正文里）。GUI 侧的
+  `DesktopBotWorkspace.tsx` 早就 `reply.send_to_user || reply.text`，不受影响。
+- **手机端要认 `send_to_user`**（`mobilebot/lib/features/bots/bot_models.dart`）：
+  `BotReply` 过去根本不解析这个字段，气泡正文只取 `reply.text`。现在解析它，
+  并加 `bodyText`（有句子用句子，没有才用自己的 text）；气泡正文、重复气泡的
+  去重比较、状态页的摘要预览都走 `bodyText`。`isEmpty` 也按 `bodyText` 判：
+  只有句子没有 text 的回复不是空回复。
+- **原因类表要盖满闭集**（`attentionReasonLabel`）：桌面发的是
+  login_wall / login / captcha_widget / mfa / login_qr / payment_confirm /
+  consent_dialog / computer_takeover 八个类，手机端原来只认六个，
+  `consent_dialog` 与 `login` 落进默认分支，把机器类原样显示给人。补齐后与
+  GUI（`desktopHandoff.ts` 的 `MACHINE_ATTENTION`）同一套闭集。新增文案走
+  l10n（`chatAttentionConsent`），四个 ARB（zh / zh_Hant / en / mn）都要有。
+- **测试**：`hub/internal/botmgmt/desktop_person_facing_test.go`（正文是宿主
+  句子、没句子保留原样、失败/提问/未受理三条出口）、
+  `mobilebot/test/bot_models_test.dart`（bodyText 优先级、原因类表全覆盖）。
+- **还没修的（下一层）**：手机端 App 要发版才吃到 `send_to_user` 解析与补齐的
+  类表（旧版 App 靠 Hub 改正文也能显示宿主的话）；云端 srv 的发版要等流水线
+  跑 main（Bot 1 那台没有 shell 通道）。

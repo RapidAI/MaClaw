@@ -344,7 +344,7 @@ func desktopServerRunReply(view desktopRunView) Reply {
 	}
 	reply.Images = replyImages(view.Message.Attachments)
 	reply.Files = replyFiles(view.Message.Attachments)
-	return reply
+	return reply.PersonFacing()
 }
 
 // desktopServerRunTask is the request the run worked on, when MaClawSrv

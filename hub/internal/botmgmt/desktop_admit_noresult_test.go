@@ -185,7 +185,9 @@ func TestAdmittedFillerRunSettlesLikeAnEmptyBody(t *testing.T) {
 	if settleErr == nil || !strings.Contains(settleErr.Error(), "without a result") || !strings.Contains(settleErr.Error(), "failed") || strings.Contains(settleErr.Error(), "maclawsrv") {
 		t.Fatalf("filler run error=%v", settleErr)
 	}
-	if reply.Text != "" || strings.Contains(reply.Text, "无变化") {
+	// The body on the wire is the host's sentence: the filler prose is
+	// not on it, and neither is the model's own account of the failure.
+	if strings.Contains(reply.Text, "无变化") || reply.Text != reply.SendToUser {
 		t.Fatalf("filler stayed on the reply: %+v", reply)
 	}
 	// A failed run with nothing else to show still says what happened, so

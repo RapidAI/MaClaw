@@ -138,7 +138,9 @@ func TestAdmittedDesktopRunFinishesAfterTheCallerReturns(t *testing.T) {
 				}
 				return
 			}
-			if reply.Handoff || reply.Text != "页面已打开" || reply.AskUserQuestion != "下一步？" {
+			// The body on the wire is the host's sentence: the ask wins
+			// over the model's prose, the same sentence the GUI shows.
+			if reply.Handoff || reply.Text != "下一步？" || reply.AskUserQuestion != "下一步？" {
 				t.Fatalf("reply = %#v", reply)
 			}
 		})
@@ -302,7 +304,7 @@ func TestAdmittedFailedRunKeepsSendToUser(t *testing.T) {
 	}
 	// An ask wins the user-facing sentence: the real question shows instead
 	// of the send_to_user line (desktopOutcomeSentence, 5eae8ea7).
-	if reply.SendToUser != "下一步？" || reply.Text != "" || strings.Contains(reply.Text, "无变化") || reply.AskUserQuestion != "下一步？" || reply.AskUserSecretName != "SITE_PASSWORD" {
+	if reply.SendToUser != "下一步？" || reply.Text != "下一步？" || strings.Contains(reply.Text, "无变化") || reply.AskUserQuestion != "下一步？" || reply.AskUserSecretName != "SITE_PASSWORD" {
 		t.Fatalf("reply = %#v", reply)
 	}
 	pending, err := svc.PendingDesktopDeliveries(context.Background(), "tenant-a", "alice")
@@ -404,7 +406,7 @@ func TestAdmittedFailedRunKeepsHandoff(t *testing.T) {
 	}
 	// The asked question wins the user-facing sentence here too; the
 	// send_to_user explanation lives in the message metadata instead.
-	if !reply.Handoff || reply.AttentionReason != "login_wall" || reply.SendToUser != "请输入密码。" || reply.AskUserQuestion != "请输入密码。" || reply.AskUserSecretName != "SITE_PASSWORD" || reply.Text != "" || strings.Contains(reply.Text, "安装过程") {
+	if !reply.Handoff || reply.AttentionReason != "login_wall" || reply.SendToUser != "请输入密码。" || reply.AskUserQuestion != "请输入密码。" || reply.AskUserSecretName != "SITE_PASSWORD" || reply.Text != "请输入密码。" || strings.Contains(reply.Text, "安装过程") {
 		t.Fatalf("reply = %#v", reply)
 	}
 	if !strings.HasPrefix(reply.NovncURL, "/api/v1/desktop-handoff/") || strings.Contains(reply.NovncURL, "dockerd.example") {

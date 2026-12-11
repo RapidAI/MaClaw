@@ -852,6 +852,7 @@
   "chatAttentionQr": "QR код уншуулж нэвтрэх шаардлагатай",
   "chatAttentionPayment": "Төлбөрийг баталгаажуулах шаардлагатай",
   "chatAttentionTakeover": "Компьютерийг таны хяналтанд авах шаардлагатай",
+  "chatAttentionConsent": "Та хуудсан дээр баталгаажуулах шаардлагатай",
   "chatQueueHeld": "Хүлээлгэнд байна (компьютерийг та одоо хяналтандаа авч байна)",
   "chatQueuedPosition": "Дараалалд · {position} дахь",
   "@chatQueuedPosition": {

@@ -180,10 +180,12 @@ bool botHasComputer(String mode) => mode != 'none';
 /// unknown reason falls back to itself, so a newer desktop still reads sensibly.
 String attentionReasonLabel(String reason, AppLocalizations S) => switch (reason.trim()) {
   'login_wall' => S.chatAttentionLoginWall,
+  'login' => S.chatAttentionLoginWall,
   'captcha_widget' => S.chatAttentionCaptcha,
   'mfa' => S.chatAttentionMfa,
   'login_qr' => S.chatAttentionQr,
   'payment_confirm' => S.chatAttentionPayment,
+  'consent_dialog' => S.chatAttentionConsent,
   'computer_takeover' => S.chatAttentionTakeover,
   _ => reason.trim(),
 };
@@ -406,6 +408,15 @@ List<String> attachmentIdsFrom(Map<String, dynamic> data) {
 /// share this shape.
 class BotReply {
   final String text;
+
+  /// The host's own sentence for this turn (the wire's `send_to_user`).
+  ///
+  /// `text` is the model's prose — its own account of what happened. The
+  /// GUI reads this sentence and ignores the prose; a client that renders
+  /// `text` as the bubble body showed the person the model's version
+  /// ("本机桌面工具本轮被限制，无法再执行构建命令") while the host knew the
+  /// real cause all along.
+  final String sendToUser;
   final String novncUrl;
   final bool handoff;
   final bool userControl;
@@ -427,6 +438,7 @@ class BotReply {
 
   const BotReply({
     this.text = '',
+    this.sendToUser = '',
     this.novncUrl = '',
     this.handoff = false,
     this.userControl = false,
@@ -439,7 +451,14 @@ class BotReply {
     this.phase,
   });
 
-  bool get isEmpty => text.trim().isEmpty && images.isEmpty && files.isEmpty;
+  /// The body a person reads: the host's sentence when there is one, and
+  /// the reply's own text when it has none.
+  String get bodyText {
+    final sentence = sendToUser.trim();
+    return sentence.isNotEmpty ? sentence : text;
+  }
+
+  bool get isEmpty => bodyText.trim().isEmpty && images.isEmpty && files.isEmpty;
 
   bool get needsDesktop => handoff || novncUrl.trim().isNotEmpty;
 
@@ -451,6 +470,7 @@ class BotReply {
 
   factory BotReply.fromJson(Map<String, dynamic> json) => BotReply(
     text: syncText(json['text']).toString(),
+    sendToUser: syncText(json['send_to_user']).trim(),
     novncUrl: syncText(json['novnc_url']).trim(),
     handoff: json['handoff'] == true,
     userControl: json['user_control'] == true,
