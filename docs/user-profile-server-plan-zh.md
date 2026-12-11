@@ -3843,6 +3843,81 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 （`openUserModelStore`）顺手把「建表、补列、导旧档案」也做了 —— 于是「查一下」
 就变成了「建一份」。诊断、预览、导出这类路都要用只读那一把。
 
+---
+
+### 19.62 复查轮四十八：§16 的 37 条决策逐条对回代码 —— 没有一条与实现不一致
+
+上一轮修的是 §18.1 那条红线。这一轮换一种查法：**不查某一条路，查整张决策表**。
+
+§16 是本方案**唯一的拍板清单**（37 条）。代码全部按 §16 的默认值实现，而拍板实际是
+「确认默认值」—— 那就得有一份**默认值 ↔ 代码落点**的对照，否则「拍板」只能靠记忆。
+这一轮把 37 条逐条对回代码，顺手把周边几条约定也核了一遍。
+
+| # | 决定 | 代码落点 | 结论 |
+| --- | --- | --- | --- |
+| D1 | 人层上云、机层留本机 | `guiapp/app_profile_sync.go:723` 只把 10 条人层存储维度写进云端文档；机层候选（`guiapp/bubao_profile_recall.go`）只在本机 | ✓ |
+| D2 | Hub 一份文档 + `if_match_revision` | 客户端 `guiapp/app_profile_sync.go:454` 推 `if_match_revision`；服务端 `hub/internal/httpapi/profile_handler.go` 判 409 | ✓ |
+| D3 | 维度表 | `corelib/user/dimensions.go:55`（10 条存储维度）/ `:79`（8 条人层维度） | ✓（8 vs 10 的口径见 §19.1） |
+| D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:653` `MergeDimension` | ✓ |
+| D5 | M8 素材口径与守门不动 | 四道守门原样：空壳过滤 `guiapp/bubao_profile.go:216`、机器词泄漏 `:1099`、依据接地 `:953` + 点名守门 | ✓ 一条没松 |
+| D6 | F1 分层贯通 | `guiapp/profile_kill_switch.go:18` 人层只改措辞与取舍 | ✓ |
+| D7 | 账号 + scope 两级目录 | `hub/internal/httpapi/profile_tenant_scope.go:33` `profileAccountKey`（键里带租户）+ scope 键 | ✓ |
+| D8 | `Value` 保留 + `Values []string` | `corelib/user/model.go:21` | ✓ |
+| D9 | 不合并 | 存储 10 条、人层 8 条各自独立（`dimensions.go:55` / `:79`） | ✓ |
+| D10 | 必须落盘 | `corelib/user/model_sqlite.go:34` SQLite 存储（不是内存存储） | ✓ |
+| D11 | 渲染进**已有**两个偏好通道 | `guiapp/profile_kill_switch.go:18`（布宝/偏好通道）+ `:95`（提示词段）+ `guiapp/desktop_bot_understand.go:736`（MBot 的 `user preferences:` 段） | ✓ 没另开通道 |
+| D12 | 事件驱动 + 稳定维度 1 天冷却 | `corelib/user/evidence.go:730` `cooldownBlocks`；**两条采集路都走**它（关键词那条与 LLM 批量那条都经 `tryUpdate`） | ✓ |
+| D13 | 易变 = 当前主线、协作节奏 | `corelib/user/dimensions.go:151` / `:162` `Volatile: true`（就这两条） | ✓ |
+| D14 | 回流信号 5 类 | `corelib/user/feedback.go:57` `RecordFeedback` | ✓ |
+| D15 | 跳过不定雷区（只 +0.1） | 同上 | ✓ |
+| D16 | 只影响排序与取舍，不放松守门 | `guiapp/bubao_profile.go:1500` `bubaoProfileHumanGuards`（只有 on 模式下才有值） | ✓ |
+| D17 | 每账号每日 ≤ 9 次，四点共享，计数存 Hub | 客户端上限 `corelib/user/budget.go:12` = 9；闸门 `guiapp/app_profile_budget.go:31`；Hub 上限 `hub/internal/httpapi/profile_handler.go:29` = 9，串行锁 `:518` | ✓ 两端同一个数 |
+| D18 | TTL 分档 30/14/180/365 天 | `corelib/user/dimensions.go:112-140` `dimensionMetas` | ✓ |
+| D19 | 过期语义照记忆层 | `corelib/user/model.go:539` `ExpireStale`（置信度归零、值保留） | ✓ |
+| D20 | 召回 → 排序 → 生成 → 守门 | `bubao_profile_recall.go` → `bubao_profile_rerank.go:50` → `bubao_profile.go` → `bubao_profile_decision.go:892` | ✓ |
+| D21 | 复用 `corelib/tool` 的 listwise 接口 | `guiapp/bubao_profile_rerank.go:50` `Rerank`（入参是 `corelib/tool.CandidateSummary`） | ✓ |
+| D22 | 有界加分不替换 | `corelib/memory/rerank.go:41` `blendRelevanceRerank`，band 2.0（`:14`） | ✓（归一方式见 §19.42） |
+| D23 | 候选池上限 20 | `guiapp/bubao_profile_recall.go:25` | ✓ |
+| D24 | 向量召回只加不替换 | **没做** —— §11.8 标注可选，语义等价于「这一步一直跳过」，规则召回照常（§19.44 一） | ✓ 按文档标注不做 |
+| D25 | 类内按新排序取第一条 | `guiapp/bubao_profile_decision.go:892` `bubaoProfileFilterSuggestionsByOrder` | ✓ |
+| D26 | 固定表保留，一条不删 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:57`（18 条） | ✓ |
+| D27 | 层序：画像 → 本机项目 → 固定表 | `guiapp/app_profile_suggestions.go:126`（profile）/ `:143`（project）/ 其余归固定表 | ✓ |
+| D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
+| D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
+| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:206` `empty()`（协作节奏不算，与门槛自洽） | ✓ |
+| D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:375` / `:736` | ✓ |
+| D32 | 四阶段分期 | §17（实现顺序） | ✓ |
+| D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
+| D34 | doctor 新增画像诊断项 | `corelib/doctor/profile.go:31` `ProfileCheckAt` | ✓ |
+| D35 | 触顶只降级质量 | 文案退规则兜底 `guiapp/bubao_profile.go:1691`；排序跳过 `guiapp/bubao_profile_rerank.go:218` | ✓ |
+| D36 | 新增 `ProfileTaskSuggestions()` | `guiapp/app_profile_suggestions.go:103` | ✓ |
+| D37 | 画像接口慢或失败不挡界面 | `AssistantWelcomeView.tsx:482-493`：后台 await + try/catch，固定表先出 | ✓ |
+
+**周边几处约定也一并核了**（这一轮的「顺手」部分）：
+
+| 约定 | 落点 | 结论 |
+| --- | --- | --- |
+| 建议生成触顶 → 退规则兜底，卡的来源标 `rules` | `guiapp/bubao_profile.go:1392/1410/1414`；钉子 `guiapp/profile_brief_why_test.go` | ✓ |
+| 排序触顶 → 跳过排序，按召回顺序走 | `guiapp/bubao_profile_rerank.go:218` | ✓ |
+| 抽取触顶 → 本轮不抽、下轮再抽，画像停更但不清空 | `corelib/user/evidence.go` `restoreBatchQueue`；钉子 `guiapp/profile_model_budget_test.go` | ✓ |
+| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:731` `StripLocalPaths` —— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
+| Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
+| 文档里声称的钉子都真存在 | 文档引用的 31 个 `TestXxx` 全部在仓库里找得到 | ✓ |
+| 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
+
+**这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
+没做不算缺口）。周边约定也都对得上。
+
+**这一轮的价值在拍板这一头**：§16 那张表一直是「一句话 + 默认值」，拍板的人要自己判断
+「代码到底按这条实现了吗」。现在每一行都带着**文件:行号** —— 拍板时对着代码看就行，
+不必再问「这条落在哪了」。
+
+**顺带记一条口径**（写在这里免得下次当成 bug 查）：D3/D9 写的是「8 条」，代码里是
+10 条**存储**维度 —— 不矛盾：8 条是**人层口径**（§2.2），其中「领域与专长」由
+`domain_expertise` + `technical_level` 组成、「工具偏好」由 `preferred_languages` +
+`tool_preferences` 组成，D9 定的「不合并」就是**各自的存储维度都留着**，渲染时并回
+同一条人层维度（`corelib/user/dimensions.go:12-14`）。
+
 
 
 
