@@ -160,12 +160,18 @@ var dimensionMetas = map[string]dimensionMeta{
 		Multi:    true,
 		TTL:      30 * 24 * time.Hour,
 		Volatile: true,
+		// 互斥分组照 §19.47：**四组**（上午 / 下午 / 晚上 / 周末），另把
+		// 「下班后」并进晚上那组 —— 认档表里「下班后」就是晚上（§19.47
+		// 「关键词照维度表里协作节奏的互斥分组…另认『下班后』= 晚上」）。
+		//
+		// 「工作日」**不是一档**：它是周末的**补集**。「我周末休息、工作日忙」
+		// 是两条兼容的事实，不是矛盾 —— 把它单列一组会让「工作日」与「晚上」
+		// 互相顶掉，画像把用户的意思改窄（§19.64）。
 		ExclusiveGroups: [][]string{
 			{"上午", "早上", "早晨", "morning"},
 			{"下午", "afternoon"},
-			{"晚上", "夜里", "夜间", "evening", "night"},
+			{"晚上", "夜里", "夜间", "下班后", "evening", "night"},
 			{"周末", "weekend"},
-			{"工作日", "weekday"},
 		},
 	},
 }
@@ -366,6 +372,13 @@ func exclusiveGroupIndex(value string, groups [][]string) int {
 // exclusiveConflict 找出与新值互斥的已有取值。
 //
 // 「入门」与「资深」互斥（换结论）；「senior」与「expert」同档（互相加强）。
+//
+// **互斥 = 不同档**（§12.2 / §2.4 第 3 条）：同一组里的取值是同一档，互相
+// 加强；不同组里的取值才互斥。落在**任何一组之外**的取值（说不出是哪一档）
+// 跟谁都不互斥 —— 它是补充。
+//
+// 这一条以前判反了（同组当成矛盾、不同组当成补充）：单值维度走
+// `sameExclusiveGroup` 躲过了，多值维度（协作节奏）整套判反了（§19.64）。
 func exclusiveConflict(existing []string, incoming string, groups [][]string) (int, bool) {
 	if len(groups) == 0 {
 		return 0, false
@@ -375,11 +388,48 @@ func exclusiveConflict(existing []string, incoming string, groups [][]string) (i
 		return 0, false
 	}
 	for i, value := range existing {
-		if exclusiveGroupIndex(value, groups) == newGroup {
+		group := exclusiveGroupIndex(value, groups)
+		if group >= 0 && group != newGroup {
 			return i, true
 		}
 	}
 	return 0, false
+}
+
+// dropExclusiveTier 把某一档的取值从集合里摘掉。
+//
+// 一档一个位：说「晚上」之后，同一档的旧取值（上午、早上）要**一起**让位 ——
+// 只换掉一个还留着另一个，画像里就还是有两档打架的作息（§19.64）。
+func dropExclusiveTier(values []string, tier int, groups [][]string) []string {
+	if tier < 0 {
+		return values
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if exclusiveGroupIndex(value, groups) == tier {
+			continue
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
+// DimensionExclusiveGroups 返回某个维度的互斥取值分组（只读副本）。
+//
+// 认档表（guiapp 的协作节奏分档）与维度表要**同一份**关键词：两份各写一份
+// 的坏处是「认得出的档位」与「判得了互斥的档位」对不上 —— 「下班后」在一边
+// 算晚上、在另一边不算任何组；「工作日」在一边算一档、在另一边没人认
+// （§19.64）。
+func DimensionExclusiveGroups(name string) [][]string {
+	meta, ok := dimensionMetas[CanonicalDimensionName(name)]
+	if !ok {
+		return nil
+	}
+	out := make([][]string, len(meta.ExclusiveGroups))
+	for i, group := range meta.ExclusiveGroups {
+		out[i] = append([]string(nil), group...)
+	}
+	return out
 }
 
 // sameExclusiveGroup 说两个取值是否落在同一互斥分组（同档）。
