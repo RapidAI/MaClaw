@@ -8648,14 +8648,30 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 
 ## 桌面容器规格：拉回 6g，并让它不再漂回去 (desktopd)
 
-- **为什么会被改小**：节点上的 desktopd 是 2026-11-16 的旧包
+- **为什么会被改小**：节点上的 desktopd 原本是 12/09 的旧包
   （`/opt/maclaw-node/desktopd`，systemd 单元 `maclaw-desktopd.service`，
   `EnvironmentFile=/etc/maclaw/desktopd.env`，
   `DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd`）。Hub 的 link 从 12/09 起
   就是断的，它拿不到 Hub 下发的规格，退回本地默认值 3g / 1.5 CPU，
   reconcile 时把容器 `docker update` 压下去（`desktopd/service.go` 里
   `docker update --memory --cpus` 是**唯一**一处 update，而且**不带
-  `--shm-size`**）。
+  `--shm-size`**）。**旧包连 panel 选择文件都不认**，所以光写文件没用。
+- **节点上换二进制不是 `deploy_desktopd.cmd` 那条路**（2026-12-11 实做）：
+  `deploy_desktopd.cmd` 装的是 GUI 拉的那套（`/data/soft/maclaw_desktopd`，
+  root + plink + 交互输密码）；节点这台是 `/opt/maclaw-node/desktopd`，
+  单元 `ExecStart=/opt/maclaw-node/desktopd`、
+  `EnvironmentFile=/etc/maclaw/desktopd.env`。换包走这几步：
+  ① 本地交叉编译 `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build
+  -ldflags "-s -w -X main.serviceVersion=<build_number> -X main.serviceCommit=<sha>
+  -X main.serviceBuiltAt=<时间>" -o desktopd ./desktopd/cmd/desktopd`
+  （这三个版本变量是全仓库协议；节点上看 `journalctl -u maclaw-desktopd`
+  的 `version=` 行——旧包那里是 `version=dev commit= built_at=`）；
+  ② SFTP 传到 `/tmp/desktopd.new`，**先备份**到
+  `/opt/maclaw-node/backup/desktopd.bak-<时间戳>`；
+  ③ **换 inode，不要原地覆盖**：运行中的二进制直接 cp 会 ETXTBSY，
+  要 `cp` 成 `.new` 再 `mv -f` 覆盖；
+  ④ `systemctl restart maclaw-desktopd`，再用 `systemctl is-active` 确认。
+  重启不会动已经在跑的容器：boot watch 会把它们认回来。
 - **两步才稳**（2026-12-11 在 10.58.34.75 实做）：
   ① `docker update --memory 6g --cpus 4 --memory-swap 12g <工作容器>`——
   立刻生效，不重启容器、不丢容器内状态；判生效看 cgroup 的权威值
@@ -8681,6 +8697,15 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   空值不传（docker 拒绝空的 `--shm-size`）。**老容器要等重建**才拿到新规格。
   label 里的 `maclaw.shm=2g` 是桌面容器的规格，不是工作容器的，别当成工作
   容器的真值。
+- **2026-12-11 在 10.58.34.75 实测（换了新二进制之后）**：新建的工作容器
+  `docker inspect` 是 `mem=6442450944 nano=4000000000 shm=2147483648`，
+  容器里 `df -h /dev/shm` 直接显示 **2.0G**（修复前是 64 MiB）——同一台
+  机器上 panel 规格 `{"memory":"6g","cpus":"4","shm_size":"2g"}` 也真的被
+  读进去了（6g/4 来自那个文件，不是本地默认的 3g/1.5）。
+  还在跑的那个工作容器 shm 仍是 64 MiB（`docker update` 改不了），
+  **等它下次重建**才拿到 2g；桌面容器的 label 写着 `maclaw.shm=1g`，
+  和 panel 的 2g 对不上 → **下一次合法的唤醒会重建桌面容器**
+  （重建前先 flush 浏览器登录，卷都留着），重建后就是 6g/4/2g。
 - **钉子**（shm）：`desktopd/workspace_test.go` 的
   `TestWorkspaceGetsTheDesktopShmSize`（工作容器带上了 `--shm-size`）与
   `TestWorkspaceWithoutAShmSizeSkipsTheFlag`（空值不传这个参数）。
