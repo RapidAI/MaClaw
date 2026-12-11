@@ -34,12 +34,17 @@ type profileSyncFakeHub struct {
 	conflicts    int
 	firstIfMatch string
 	lastIfMatch  string
+	// gate 卡住每一次 PUT（测试用）：制造「推送期间又发生了改动」那一种现场。
+	gate chan struct{}
+	// started 在第一次 PUT 到达服务端时关闭（测试用）。
+	started     chan struct{}
+	startedOnce sync.Once
 }
 
 // newProfileSyncFakeHub 起一个假 Hub，云端先存着 document（空 = 还没有）。
 func newProfileSyncFakeHub(t *testing.T, document []byte) *profileSyncFakeHub {
 	t.Helper()
-	hub := &profileSyncFakeHub{document: document}
+	hub := &profileSyncFakeHub{document: document, started: make(chan struct{})}
 	if len(document) > 0 {
 		hub.revision = profileSyncFakeRevision(document)
 	}
@@ -59,6 +64,13 @@ func newProfileSyncFakeHub(t *testing.T, document []byte) *profileSyncFakeHub {
 	return hub
 }
 
+// setGate 卡住之后的每一次 PUT，直到那个 channel 被关掉。
+func (h *profileSyncFakeHub) setGate(gate chan struct{}) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gate = gate
+}
+
 func (h *profileSyncFakeHub) handlePut(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Payload         json.RawMessage `json:"payload"`
@@ -67,6 +79,14 @@ func (h *profileSyncFakeHub) handlePut(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
+	}
+	// 闸门：先告诉测试「这次推送到了服务端」，再等它放行。
+	h.mu.Lock()
+	gate := h.gate
+	h.mu.Unlock()
+	h.startedOnce.Do(func() { close(h.started) })
+	if gate != nil {
+		<-gate
 	}
 	h.mu.Lock()
 	h.puts++

@@ -152,7 +152,7 @@ func TestFlushBatch_EmptyQueue(t *testing.T) {
 	m := newTestModel(t)
 	c := NewCollector(m)
 
-	err := c.FlushBatch(func(s string) (string, error) {
+	_, err := c.FlushBatch(func(s string) (string, error) {
 		t.Error("summarize should not be called for empty queue")
 		return "", nil
 	})
@@ -178,7 +178,7 @@ func TestFlushBatch_ProcessesQueue(t *testing.T) {
 	c.mu.Unlock()
 
 	called := false
-	err := c.FlushBatch(func(text string) (string, error) {
+	_, err := c.FlushBatch(func(text string) (string, error) {
 		called = true
 		if text == "" {
 			t.Error("expected non-empty text")
@@ -218,7 +218,7 @@ func TestFlushBatch_SummarizeError(t *testing.T) {
 	})
 	c.mu.Unlock()
 
-	err := c.FlushBatch(func(s string) (string, error) {
+	_, err := c.FlushBatch(func(s string) (string, error) {
 		return "", fmt.Errorf("LLM timeout")
 	})
 
