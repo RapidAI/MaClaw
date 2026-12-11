@@ -31,6 +31,10 @@ func ProfileCheck() Check {
 func ProfileCheckAt(baseDir string) Check {
 	mode := user.ResolveProfileMode()
 	state := user.CurrentSyncState()
+	// 对照记录的实况从**落盘那份**现算：另一个进程（`maclaw-cli doctor`）
+	// 的运行期状态是空的，「本次进程 N 条」永远是 0 —— 而切 on 的判据恰恰
+	// 是这份记录（§17.1）。文件里那条不少（上限 1MB，超了留后一半）。
+	shadowFacts := user.ShadowLogFactsOf(profileShadowLogPath(baseDir))
 	if !state.RuntimeObserved {
 		// 这个进程没观察到运行期状态（另一个进程）：从本机存储现算。
 		if facts, ok := user.LocalProfileFacts(profileStorePath(baseDir), user.DesktopOwnerID); ok {
@@ -91,6 +95,13 @@ func ProfileCheckAt(baseDir string) Check {
 		"shadow_last_kind":    state.ShadowLastKind,
 		"shadow_last_error":   state.ShadowLastError,
 		"shadow_buffer":       len(user.RecentShadowEvents(0)),
+		// 落盘那份的实况：跨重启看得到，命令行也看得到（另一个进程只有它）。
+		"shadow_records_total":    shadowFacts.Total,
+		"shadow_records_by_kind":  shadowFacts.ByKind,
+		"shadow_records_first_at": shadowFacts.FirstAt,
+		"shadow_records_last_at":  shadowFacts.LastAt,
+		"shadow_records_path":     shadowFacts.Path,
+		"shadow_records_scope":    "file",
 	}
 	if state.LastRevision != "" {
 		detail["revision"] = state.LastRevision
@@ -127,9 +138,31 @@ func ProfileCheckAt(baseDir string) Check {
 	}
 	if state.ShadowEvents > 0 {
 		// 这个数是**本次进程**写的条数，重启就从零再数 —— 别说成总数：
-		// 照那个数判断「shadow 跑够时间了没有」会提前切 on。累计条数与
-		// 首次时刻在 System Doctor 的「对照记录」那一节（跨重启看得到）。
+		// 照那个数判断「shadow 跑够时间了没有」会提前切 on。累计条数在下面
+		// 那一行（从落盘那份现算，跨重启看得到）。
 		msg += fmt.Sprintf("; shadow 对照记录 本次进程 %d 条（最近：%s）", state.ShadowEvents, state.ShadowLastKind)
+	}
+	// 累计条数：从落盘那份现算。
+	//
+	// 另一个进程（`maclaw-cli doctor`）的运行期状态是空的，上面那行**根本
+	// 不会出现**（本次进程 0 条）—— 而 §19.43 步骤 2 让人在命令行看的就是
+	// 这一位。没有它，切 on 的判据在命令行就没法执行：看到的只有一片
+	// 空白，读起来像「shadow 一次都没跑过」。
+	if shadowFacts.Exists {
+		msg += fmt.Sprintf("; shadow 对照记录 累计 %d 条（跨重启，落盘 %s）", shadowFacts.Total, shadowFacts.Path)
+		if shadowFacts.FirstAt != "" {
+			msg += fmt.Sprintf("，最早 %s", shadowFacts.FirstAt)
+		}
+		if shadowFacts.LastAt != "" {
+			msg += fmt.Sprintf("，最近 %s", shadowFacts.LastAt)
+		}
+		if summary := shadowFacts.KindSummary(); summary != "" {
+			msg += "；" + summary
+		}
+	} else {
+		// 文件不在要说得清楚是哪一种「不在」：GUI 没写过、还是数据目录
+		// 被改过。这两种都不等于「画像有问题」，但排查的路子完全不同。
+		msg += fmt.Sprintf("; shadow 对照记录 累计 0 条（记录文件不在 %s：GUI 没写过，或数据目录被改过）", shadowFacts.Path)
 	}
 	if state.ShadowLastError != "" {
 		// 记录写不进去：计数停在 0，运维会以为 shadow 一次都没跑过 ——
@@ -171,6 +204,28 @@ func ProfileCheckAt(baseDir string) Check {
 //
 // 数据目录是 `<base>/data`（`maclawpath.DataDir()`），画像存储在那底下。
 func profileStorePath(baseDir string) string {
+	dir := profileDataDir(baseDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "user_model.json")
+}
+
+// profileShadowLogPath 是 shadow 对照记录的落盘位置。
+//
+// 与 GUI 写的那份是同一个约定（`guiapp/profile_shadow_log.go` 的
+// `a.GetDataDir()` = `<base>/data`）—— 口径不一样的话，doctor 读的是
+// 另一份文件（一份永远是空的）。
+func profileShadowLogPath(baseDir string) string {
+	dir := profileDataDir(baseDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, user.ShadowLogFileName)
+}
+
+// profileDataDir 是本机的数据目录（`<base>/data`）。
+func profileDataDir(baseDir string) string {
 	baseDir = strings.TrimSpace(baseDir)
 	if baseDir == "" {
 		baseDir = maclawpath.BaseDir()
@@ -178,7 +233,7 @@ func profileStorePath(baseDir string) string {
 	if baseDir == "" {
 		return ""
 	}
-	return filepath.Join(baseDir, "data", "user_model.json")
+	return filepath.Join(baseDir, "data")
 }
 
 // profileYesNo renders a boolean for the doctor message.

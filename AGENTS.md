@@ -1992,13 +1992,25 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   记进 shadow 日志（`corelib/user/mode.go`）；`on` 全量生效。**上线按文档
   §17.1 的四批次切，每批在 shadow 下观察够时间再切 on。**
 - **shadow 期的对照记录要能逐条核对**：记录（「本该注入什么」「本该改哪条建议」）
-  **落盘**到 `<data>/profile_shadow.jsonl`（`guiapp/profile_shadow_log.go`），
+  **落盘**到 `<data>/profile_shadow.jsonl`（落盘在 `guiapp/profile_shadow_log.go`，
+  **读法在 `corelib/user/shadowlog.go`** —— guiapp 与 doctor 共用一份实现；写与读
+  各写一份格式迟早漂，字段一改，核对面上的内容**看起来仍然是正常的**），
   跨会话留存 —— 进程内的环形缓冲只有 50 条，重启就没了，而切 on 的判据是
-  「跑够时间后逐条看过」（§17.1）。出口有三个：绑定 `ProfileShadowLog()`、
+  「跑够时间后逐条看过」（§17.1）。出口有四个：绑定 `ProfileShadowLog()`、
   System Doctor 里的「用户画像 shadow 对照记录」一节（逐条列出 kind/时间/内容）、
-  doctor 的 `user.profile` 报「shadow 对照记录 N 条（最近：…）」。**切 on 之前
+  doctor 的 `user.profile` 报「本次进程 N 条（最近：…）」与「**累计 N 条（跨重启，
+  落盘 <路径>）**」。**累计那一行是跨进程都读得到的**（从落盘那份现算）：另一个
+  进程没有运行期状态，「本次进程」那一行在命令行**根本不出现** —— 读不到不等于
+  没跑过，别把一片空白当成「shadow 一次都没跑过」。**切 on 之前
   这份记录要过一遍人眼**：一次性吐槽被当成雷区、项目名被当成偏好、画像与用户
   明说的话矛盾 —— 这三类都该在 shadow 期被发现。
+- **两条就绪路都要起画像运行时的那三样**（`guiapp/app.go` `startProfileRuntime`）：
+  DOM 就绪（`finishDomReady`）与 HTML 到位（`markFrontendHTMLReady`）**两条都调**。
+  它们原来只挂在 DOM 就绪那条路上，而那条路**有一个提前返回**（index.html 的
+  boot ping 还没到就 return —— about:blank 先完成导航）：ping 迟到、或者干脆
+  没到时，那条路上再没有第二次机会 —— **shadow 对照记录永远不落盘**（切 on 的
+  核对面永远是空的）、布宝开机画像卡不生成、布宝的 watcher 不启动，而屏幕上
+  **什么异常都没有**。起两遍不要紧：三样各自都有一次性保护。
 - **shadow 记录要串行落盘，写不进去要说出来**：记录来自好几个 goroutine
   （对话轮次、开机那张卡、欢迎页），落盘与裁剪要加锁 —— 一个 goroutine 正在裁剪
   文件，另一个刚追加进去的那条就被抹掉（`guiapp/profile_shadow_log.go`
@@ -2258,12 +2270,13 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   人层文档只含 `user.DimensionNames` 里的维度（机层的项目/产出/活跃度不许混
   进来），文档里不许有路径类的键、也不许有盘符形态的字符串 —— 人层是要上云的
   （§2.3 / §4.6 / §6 边界）。
-- **shadow 对照记录读回时收并同一条内容**（`guiapp/profile_shadow_log.go`
-  `collapseProfileShadowRecords`）：注入类记录是**每轮**都写一条的（同一份画像，
+- **shadow 对照记录读回时收并同一条内容**（`corelib/user/shadowlog.go`
+  `user.CollapseShadowRecords`）：注入类记录是**每轮**都写一条的（同一份画像，
   每轮注入的内容一模一样，布宝通道与 MBot 通道还交替着写）。不收的话，核对
   面板上 50 条里 48 条是同一句话 —— 真正要看的「本该改哪条建议」被挤出去，
   §17.1 的「逐条看过」就做不下去。收的是**读法**，不是文件：文件里一条不少
-  （doctor 的 `shadow_events` 照旧数全部，那是「跑够时间了没有」的判据）；
+  （doctor 的 `shadow_events` 照旧数**本次进程**写的，`shadow_records_total` 数
+  **落盘那份**的全部 —— 两个口径都在，切 on 的判据靠后者）；
   收完的每条带出现次数与第一次/最后一次的时刻。
 - **两个偏好通道各记各的**（§10.2）：布宝的偏好通道记
   `ShadowKindPreferenceOverlay`，MBot 的前台理解记 `ShadowKindDesktopBot` ——

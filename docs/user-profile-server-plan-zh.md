@@ -2871,8 +2871,11 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 **步骤 2 · shadow 对照记录（切 on 的核对面）**
 
 GUI：设置 → 系统诊断 → 「用户画像 shadow 对照记录」一节；命令行看 doctor 那行的
-`shadow 对照记录 本次进程 N 条`。
+`shadow 对照记录 累计 N 条（跨重启，落盘 <路径>）`。
 
+- **`累计`那一行是跨进程都读得到的**（从落盘那份现算，`maclaw-cli doctor` 里也有）；
+  `本次进程 N 条` 只有 GUI 进程里才有（那是这个进程写的条数，重启从零再数）——
+  命令行看不到它**是正常的**，别把一片空白当成「shadow 一次都没跑过」。
 - 期望每轮都有一条 `prompt_profile`；布宝与 MBot 两条通道各记各的
   （`preference_overlay` / `desktop_bot_preferences`）；布宝建议记 `suggestion`；
   欢迎页记 `task_suggestions`。
@@ -2951,11 +2954,11 @@ B，肯定看不到。
 
 | 回归 | 状态 | 说明 |
 | --- | --- | --- |
-| guiapp 全包（约 14k 用例） | **✓ 全绿**（873.3s，轮三十九的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
+| guiapp 全包（约 14k 用例） | **✓ 全绿**（867.4s，轮四十的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，203.4s） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败） |
 | MaClawSrv 全包 | **✓ 全绿**（328.8s） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | 没跑 | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真实 Hub** 的认证/租户/目录权限还没端到端跑过 —— 跨租户那一条还要第二个租户里的**同 email** 账号才验得了 |
-| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51）—— 但批次本身仍然一次没跑：步骤 3 要两台机器，步骤 6 要第二个租户里的同 email 账号 |
+| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 要两台机器，步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
 
@@ -3291,6 +3294,125 @@ profile mode=shadow; 画像生效=否; 画像存在=是; Hub 通不通=未观察
 **§19.44 的收口跟着改**：批次 1 的**核对面**修通了（步骤 1 现在能在单机上
 照着跑），但**批次本身仍然一次没跑** —— 步骤 3/6 还要两台机器与第二个租户里的
 同 email 账号。
+
+### 19.52 复查轮四十：核对面在命令行是空的 —— `maclaw-cli doctor` 读不到 shadow 对照记录
+
+轮三十九把 §19.43 步骤 1 的核对面修通了（画像在不在、几维）。这一轮接着查
+步骤 2，而它有一句更硬的承诺：
+
+> GUI：设置 → 系统诊断 → 「用户画像 shadow 对照记录」一节；命令行看 doctor 那行的
+> `shadow 对照记录 本次进程 N 条`。
+
+**命令行那一半是死路。** `shadow_events` 是**进程内**的计数，只有 GUI 进程写过它
+（落盘钩子挂在 GUI 上，`guiapp/profile_shadow_log.go`）。`maclaw-cli doctor` 是
+另一个进程：
+
+| 读法 | GUI 进程 | `maclaw-cli doctor` |
+| --- | --- | --- |
+| `shadow 对照记录 本次进程 N 条` | 有（N 是这个进程写的） | **那一行根本不出现**（N=0，代码里就不拼） |
+| 累计条数（跨重启） | System Doctor 的「对照记录」一节能看 | **读不到** |
+
+于是切 on 的判据（§17.1「shadow 期记录逐条看过，没有离谱项」）在命令行**没法
+执行**：看到的只有一片空白，读起来像「shadow 一次都没跑过」。而记录本身**就在
+磁盘上**（`<data>/profile_shadow.jsonl`）—— 另一个进程读得到它，只是没人去读。
+
+修法（与轮三十九同形：**没观察到的别装成「没有」，落盘那份才是真的**）：
+
+> **口径**：那个「累计」是**落盘文件里的条数**，不是「历史上写过多少条」—— 文件有
+> 1MB 上限，超了留后一半（`trimProfileShadowLog`）。它与 System Doctor 的
+> 「对照记录」那一节读的是同一份文件，口径一致。
+
+| 谁 | 做什么 |
+| --- | --- |
+| `corelib/user/shadowlog.go`（新） | 对照记录的**读法**挪到这里：记录结构、文件名约定、读回、同内容收并，以及「从文件现算的实况」（`ShadowLogFactsOf`：总条数、各类条数、最早/最近）—— **一处实现**，guiapp 与 doctor 共用 |
+| `guiapp/profile_shadow_log.go` | 落盘仍在这一层（它知道数据目录在哪）；记录类型改成 `user.ShadowRecord` 的**别名**，读回改为调 `user.ReadShadowLog` |
+| `corelib/doctor/profile.go` | 新增 `profileShadowLogPath`（与 GUI 的 `a.GetDataDir()` 同一口径：`<base>/data`）；输出里补「累计 N 条（跨重启，落盘 <路径>）」「最早/最近」「各类条数」；**文件不在要说清楚是哪一种「不在」**（GUI 没写过，还是数据目录被改过），不装成「0 条」 |
+| `corelib/doctor/profile.go` 的 detail | 新增 `shadow_records_total` / `shadow_records_by_kind` / `shadow_records_first_at` / `shadow_records_last_at` / `shadow_records_path` / `shadow_records_scope=file`（运行期那个 `shadow_events_scope=process` 保留 —— 两个口径都在） |
+
+**「一处实现」是这一轮的重点**：落盘在 guiapp、读在 doctor，两边各写一份格式
+迟早漂（字段一改，写进去的和读出来的对不上，而核对面上的内容**看起来仍然是
+正常的**）。现在记录结构只有一份（`user.ShadowRecord`），guiapp 那边是别名。
+
+**没动的东西**：
+
+- 落盘、裁剪、串行化仍在 guiapp（`profileShadowLogMu`、`profileShadowLogMaxBytes`、
+  原子替换）—— 那是写盘那一侧的职责，doctor 只读不写；
+- 运行期计数（`shadow_events`）**照旧数本次进程写的条数**，一个字没改 —— 那个
+  数的意义就是「这个进程跑了多少」；
+- 记录内容一个字没动：核对面上的「本该注入什么」还是那几句；
+- 总开关没碰。
+
+**钉子**（A/B 逐个掏空验过，四处各一条用例独立钉住）：
+
+| 文件 | 钉住的 |
+| --- | --- |
+| `corelib/user/shadowlog_test.go` | 落盘那份的实况（总条数、各类条数、最早/最近）、文件不在时报「没有」、读回时同内容收成一条、内容不同的不收并 |
+| `corelib/doctor/profile_shadow_test.go` | 另一个进程里累计条数从落盘那份现算（含各类条数与路径）、文件不在时说得清是哪一种「不在」、GUI 那一档「本次进程」与「累计」两个数都在 |
+| `guiapp/profile_shadow_doctor_test.go` | **GUI 写的那份与 doctor 读的那份是同一个文件** —— 两边路径口径漂了的话，doctor 读的是另一份（一份永远是空的） |
+
+**§19.44 的收口跟着改**：批次 1 的**核对面**现在两步都能照着跑（步骤 1 看画像，
+步骤 2 看对照记录），但**批次本身仍然一次没跑** —— 步骤 3/6 还要两台机器与第二个
+租户里的同 email 账号。
+
+### 19.53 复查轮四十之二：boot ping 迟到时，那三样后台东西一次都没起过
+
+上一节修的是「核对面在命令行读不到」。这一节查的是另一件事：**核对面在 GUI
+那一侧也可能永远是空的** —— 而且没有一行日志说它空了。
+
+`guiapp/app.go` 的 `finishDomReady`（Wails 的 OnDomReady 回调）长这样：
+
+```go
+if !a.frontendHTMLReady.Load() {
+	// about:blank completes navigation before index.html is requested.
+	return
+}
+```
+
+这个提前返回是对的（about:blank 先完成导航）。但它**顺带把整段启动动作带走了**：
+
+| 被带走的 | 后果 |
+| --- | --- |
+| `startProfileShadowLog()` | **shadow 对照记录永远不落盘** → 切 on 的核对面（§17.1 / §19.43 步骤 2）永远是空的，读起来像「shadow 一次都没跑过」 |
+| `startBubaoProfileBriefing()` | 布宝开机画像卡不生成 |
+| `startBubaoWatch()` | 布宝的 watcher 不启动 |
+
+真正进 index.html 那次导航会**再来一遍** `finishDomReady` —— **前提是 boot ping
+那时已经到**。ping 迟到、或者干脆没到（`AGENTS.md` 记着「有些启动它就没到」，
+而 `markFrontendHTMLReady` 就是为它准备的备份路），这条路上就**再没有第二次
+机会**。
+
+备份路 `markFrontendHTMLReady` 补的是环境检查、更新检查、闪屏收起、窗口夹紧 ——
+**不补这三样**。于是这类启动上：核对面是空的、开机那张卡不出现，而**屏幕上什么
+异常都没有**（这正是最难查的一类）。
+
+修法：**一处起、两处调**。
+
+| 谁 | 做什么 |
+| --- | --- |
+| `guiapp/app.go` `startProfileRuntime()` | 三样收进一处（带测试口子 `startProfileRuntimeSteps`） |
+| `guiapp/app.go` `finishDomReady` | 原来那三行调用换成 `a.startProfileRuntime()` |
+| `guiapp/app.go` `markFrontendHTMLReady` | **补上** `a.startProfileRuntime()` —— 备份路现在也起它们 |
+
+起两遍不要紧：三样各自都有一次性保护（briefing 是包级 `sync.Once`，watch 自带
+running 判断，shadow 落盘只是重挂一次 sink）。
+
+**钉子**（`guiapp/profile_runtime_startup_test.go`，A/B 掏空验过，两处各红）：
+
+| 用例 | 钉住的 |
+| --- | --- |
+| `TestProfileRuntimeWaitsForTheHTML` | HTML 到位之前**不许**起（DOM 就绪那条路的提前返回原样保留） |
+| `TestProfileRuntimeStartsWhenTheHTMLBecomesReady` | HTML 到位那条路**必须**起 —— 掏掉它就红 |
+| `TestProfileShadowRecordsLandWhenTheHTMLBecomesReady` | 不是「起了个空壳」：HTML 到位之后对照记录**真的落盘** |
+| `TestProfileRuntimeStillStartsOnTheDomReadyPath` | DOM 就绪那条路照旧起（正常路径没被改坏） |
+
+**顺带记一笔**：写钉子时踩了「本地 relay 在测试进程里真起来，往测试目录里写文件，
+跟 TempDir 清理撞车」（`TempDir RemoveAll cleanup: directory is not empty`）。
+钉子用 `preventLocalRelay` 把它拦住 —— 这是仓库里既有的那类 Windows 文件锁
+flaky（`AGENTS.md` 已记），不是新问题。
+
+**§19.44 的收口跟着改**：批次 1 的核对面现在**两条路都通**（命令行读得到累计
+条数；GUI 侧那三样在 boot ping 迟到时也照起），但**批次本身仍然一次没跑** ——
+步骤 3/6 还要两台机器与第二个租户里的同 email 账号。
 
 
 
