@@ -512,3 +512,12 @@ build/linux_deploy/
 /build/maclawsrv.scope[0-9]
 /guiapp/plugintest.exe
 /guiapp/frontend/plugintest.exe
+
+# 本机 Go 工具链探测记录：含机器名与绝对路径，只入库模板（*.example.md）
+docs/env/go-toolchain.md
+docs/go-toolchain-local.md
+
+# esp32s3-maclaw-client 已于 f76519ef3 重命名为 iot-agentos/；这里剩下的
+# 是重命名前的旧副本（managed_components + 三份 build 缓存，3836 个文件），
+# 每一份有效源码在 iot-agentos/ 里都已有对应，不得再入库。
+/esp32s3-maclaw-client/
