@@ -260,6 +260,7 @@ func ResumeFrom(steps []Step) int {
 // ResumeExecution starts after the last completed step. The progress file
 // still supplies the person-facing line. A line that would repeat a completed
 // send or deploy is blocked, and the plan never carries a sentence to send.
+// A claimed effect with no outcome is blocked too: resume does not replay it.
 func ResumeExecution(fileText string, copy Sections, steps []Step) ResumePlan {
 	plan := ResumePlan{
 		Start:    ResumeFrom(steps),
@@ -278,11 +279,11 @@ func ResumeExecution(fileText string, copy Sections, steps []Step) ResumePlan {
 		if !ProgressRepeatsDone(progress, step.Tool) {
 			continue
 		}
-		if _, ok := seen[step.Key]; ok {
+		if _, ok := seen[key]; ok {
 			continue
 		}
-		seen[step.Key] = struct{}{}
-		plan.Blocked = append(plan.Blocked, step.Key)
+		seen[key] = struct{}{}
+		plan.Blocked = append(plan.Blocked, key)
 	}
 	plan.Sentence = ""
 	return plan

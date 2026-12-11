@@ -19,6 +19,9 @@ import (
 // agentservice_state stays 1.
 type DesktopStepper interface {
 	RunDesktopStep(step desktopbot.Step, command string, run func() (string, error)) (text string, replayed bool, err error)
+	// RunAuthorized is the server permit path. cap_mcp should use this with
+	// an EffectPermit instead of a model tool-call id.
+	RunAuthorized(permit desktopbot.EffectPermit, command string, run func() (string, error)) (text string, replayed bool, err error)
 	ResumeDesktopRound(runID, progressNext string) (desktopbot.ResumePlan, error)
 	FinishedDesktopStep(key string) (text string, done bool, err error)
 }
@@ -637,9 +640,9 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 	}
 	keys := desktopStepCandidateKeys(step)
 	s.mu.Lock()
-	if err := s.guardDesktopStepsLocked(); err != nil {
-		s.mu.Unlock()
-		return "", false, err
+	err := s.guardDesktopStepsLocked()
+	if err == nil && strings.TrimSpace(step.Key) != "" {
+		err = s.ensureDesktopStepTableLocked()
 	}
 	if len(keys) == 0 {
 		s.mu.Unlock()
@@ -753,7 +756,7 @@ func (s *SQLiteStore) RunDesktopStep(step desktopbot.Step, command string, run f
 	delete(s.liveSteps, key)
 	s.mu.Unlock()
 	if err != nil {
-		return text, false, err
+		return "", false, err
 	}
 	if runErr != nil {
 		return text, false, runErr

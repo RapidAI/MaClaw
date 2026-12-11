@@ -1010,7 +1010,7 @@ func operateDesktop(ctx context.Context, scope agentruntime.Scope, args map[stri
 	}
 	steps := currentDesktopSteps()
 	if steps == nil {
-		return operateDesktopBody(ctx, scope, args)
+		return "", desktopbot.ErrEffectIdentity{}
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -1039,7 +1039,11 @@ func operateDesktop(ctx context.Context, scope agentruntime.Scope, args map[stri
 		// this turn publishes.
 		Materialized: desktopbot.MaterializedEffect(action),
 	}
-	text, _, err := steps.RunDesktopStep(step, command, func() (string, error) {
+	// The tool-call id is intentionally unused. A new model id is not a new
+	// authorization. Fresh is consumed only after the user confirms.
+	_ = agentruntime.ToolCallID(ctx)
+	permit.Fresh = takeDesktopUserEffectAuth(scope)
+	text, _, err := steps.RunAuthorized(permit, command, func() (string, error) {
 		return operateDesktopBody(ctx, scope, args)
 	})
 	return text, err
@@ -1071,11 +1075,8 @@ func desktopStepKey(runID, toolCallID string) string {
 	if toolCallID == "" {
 		return ""
 	}
-	runID = strings.TrimSpace(runID)
-	if runID == "" {
-		return desktopbot.StepKey("", toolCallID, 0)
-	}
-	return runID + ":" + toolCallID
+	value, _ := args["host"].(string)
+	return strings.TrimSpace(value)
 }
 
 func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[string]any) (out string, err error) {
