@@ -70,6 +70,7 @@ import {
     DeleteDesktopBot,
     DeleteDesktopBotSchedule,
     GetDesktopBotScreen,
+    GetHubConnectionState,
     HandBackDesktopBot,
     SetDesktopBotDesktopMode,
     FillBotSecret,
@@ -4816,7 +4817,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     // A handoff keeps the keyboard when this bot is not using it.
     const botAskedForDesktop = (botId: string) => {
         if (!botId) return false;
-        if (handoffNotice?.botId === botId) return true;
+        if (handoffByBot[botId]?.reason) return true;
         const view = liveDesktop[botId];
         if (view?.userControl || view?.attentionReason) return true;
         return transcriptForBot(userId, botId).some(item => messageHoldsTheComputer(item));
@@ -5628,6 +5629,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             if (foreignQuiet || anotherAdmittedTurn) return;
             latchRef.current[botId] = false;
             delete latchRequestRef.current[botId];
+            forgetHandoff(botId);
             setLiveDesktop(prev => prev[botId] ? { ...prev, [botId]: undefined } : prev);
             setDesktopPanels(prev => prev[botId] === 'user' ? prev : { ...prev, [botId]: 'off' });
             setScreenExpandedByBot(prev => prev[botId] ? { ...prev, [botId]: false } : prev);
@@ -5635,11 +5637,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         }
         const attention = screen.userControl || screen.reason !== '';
         const latched = latchRef.current[botId] === true;
-        if (screen.reported && !screen.userControl && screen.reason === '' && latched) {
+        if (screen.reported && !screen.userControl && screen.reason === '') {
             if (foreignQuiet) return;
+            // Hub says this bot is not waiting. The notice follows that
+            // report even when this page never latched the handoff itself.
+            forgetHandoff(botId);
+            if (!latched) return;
             latchRef.current[botId] = false;
             delete latchRequestRef.current[botId];
-            setHandoffNotice(prev => prev?.botId === botId ? null : prev);
             const panel = panelsRef.current[botId];
             if (panel === 'auto' || panel === 'user') {
                 const url = screen.url || liveRef.current[botId]?.url || '';
@@ -6361,6 +6366,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setDesktopPanels({});
         setSectionByBot({});
         setLiveDesktop({});
+        setHandoffByBot({});
         setTakeoverByBot({});
         setTakeoverHoldByBot({});
         setDesktopBusyByBot({});
@@ -6407,6 +6413,25 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             const merged = mergeListed(list);
             botsRef.current = merged;
             setBots(merged);
+            const known = new Set(merged.map(bot => bot.id));
+            setHandoffByBot(prev => {
+                let changed = false;
+                const next = { ...prev };
+                for (const id of Object.keys(next)) {
+                    if (!known.has(id)) {
+                        delete next[id];
+                        changed = true;
+                    }
+                }
+                return changed ? next : prev;
+            });
+            for (const bot of merged) {
+                const askedAt = Date.now();
+                void GetDesktopBotScreen(bot.id).then(view => {
+                    if (gen !== loadGen.current) return;
+                    applyServerHandoff(bot.id, view, askedAt);
+                }).catch(() => undefined);
+            }
             if (pendingCrossNotes.current.length > 0) landCrossRef.current(pendingCrossNotes.current);
             // The live queue is this session's authority. Storage is only the
             // reload copy, so a list that arrives after the user already queued
@@ -7441,7 +7466,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             const joinedLine = joined ? String(handed?.reply?.send_to_user || handed?.reply?.text || '').trim() : '';
             if (joinedLine) stored.push({ id: messageID(), role: 'assistant', content: joinedLine, phase: 'execute' });
             commit(botId, stored);
-            setHandoffNotice(prev => prev?.botId === botId ? null : prev);
+            forgetHandoff(botId);
             clearLiveFlags(botId);
             latchRef.current[botId] = false;
             delete latchRequestRef.current[botId];
@@ -7462,7 +7487,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             if (timedOut || handedOnHub) {
                 const stored = clearReturnedHandoffRows(transcriptForBot(userId, botId));
                 commit(botId, stored);
-                setHandoffNotice(prev => prev?.botId === botId ? null : prev);
+                forgetHandoff(botId);
                 clearLiveFlags(botId);
                 latchRef.current[botId] = false;
                 delete latchRequestRef.current[botId];

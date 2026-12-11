@@ -134,6 +134,7 @@ export function screenOf(data: Record<string, unknown>): DesktopBotScreenEvent {
     const reported = ['user_control', 'desktop_user_control', 'UserControl', 'DesktopUserControl', 'desktop_handoff', 'DesktopHandoff'].some(key => Object.prototype.hasOwnProperty.call(data, key));
     const userControl = data.user_control === true || data.desktop_user_control === true || data.UserControl === true || data.DesktopUserControl === true || data.desktop_handoff === true || data.DesktopHandoff === true;
     const reason = String(data.attention_reason || data.desktop_attention_reason || data.AttentionReason || '').trim();
+    const attentionId = String(data.attention_id || data.AttentionID || data.run_id || data.RunID || data.request_id || data.RequestID || '').trim();
     const cleared = data.cleared === true || data.Cleared === true;
     // The takeover bit is the structured signal: this turn needs a person on
     // the computer. The free-text wording stays a fallback.
