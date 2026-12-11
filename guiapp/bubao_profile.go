@@ -1505,6 +1505,11 @@ func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLM
 	if facts == "" {
 		return "", nil, errors.New("bubao profile: 没有可读的项目事实")
 	}
+	// 每日总闸（D17）：四处调用点共享一份额度，额度用尽就不硬跑（§18.3）——
+	// 调用方退回规则兜底，建议照常出（§11.6）。
+	if !profileModelCallGate(a, desktopUserID) {
+		return "", nil, errProfileModelBudget
+	}
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": system},
 		map[string]string{"role": "user", "content": facts},

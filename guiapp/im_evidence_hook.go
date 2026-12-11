@@ -169,11 +169,12 @@ func (h *IMMessageHandler) flushEvidenceOnSessionEnd(userID string) {
 }
 
 // profileModelCallAllowed asks for one call from the shared daily budget.
+//
+// 额度闸只有一处实现（`app_profile_budget.go`）：画像侧的四个模型调用点共用
+// 它，问一次 Hub、Hub 不通退回本机计数。
 func (h *IMMessageHandler) profileModelCallAllowed(ownerID string) bool {
 	if h != nil && h.app != nil {
-		if granted, reachedHub := h.app.ClaimProfileModelCall(ownerID); reachedHub {
-			return granted
-		}
+		return h.app.profileModelCallAllowed(ownerID)
 	}
 	return user.DefaultModelCallBudget.Allow(ownerID, time.Now())
 }

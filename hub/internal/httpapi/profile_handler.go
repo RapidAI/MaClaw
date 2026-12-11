@@ -159,7 +159,7 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 		defer profileSyncFileMu.Unlock()
 		existing, existingPath := loadProfileSyncMeta(baseDir, principal, scope)
 		ifMatch := strings.TrimSpace(req.IfMatchRevision)
-		revision := profileSyncRevision(raw)
+		revision := profileSyncRevisionOf(raw)
 		if existing != nil && existingPath != "" && strings.TrimSpace(existing.Revision) != "" && existing.Revision == revision {
 			// 云端已经是这份文档 —— **不是冲突**。照 virtual_repository_sync 的
 			// 先例：两台机器收敛到同一份文档时，过期的 if_match 不该把推送打成
@@ -192,7 +192,7 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 			OwnerUserEmail:  principal.Email,
 			TenantID:        principal.TenantID,
 			Scope:           scope,
-			Revision:        profileSyncRevision(raw),
+			Revision:        profileSyncRevisionOf(raw),
 			StoredSizeBytes: int64(len(raw)),
 			DimensionCount:  profileSyncDimensionCount(raw),
 			CreatedAt:       now,
@@ -238,7 +238,7 @@ func DownloadProfileHandler(identity *auth.IdentityService, baseDir string) http
 		}
 		revision := strings.TrimSpace(meta.Revision)
 		if revision == "" {
-			revision = profileSyncRevision(data)
+			revision = profileSyncRevisionOf(data)
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("X-Profile-Revision", revision)
@@ -345,6 +345,30 @@ func profileSyncDimensionCount(raw []byte) int {
 func profileSyncRevision(raw []byte) string {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+// profileSyncRevisionOf 是**内容**的哈希，不是正文的哈希。
+//
+// revision 说的是「这份内容是哪一版」（§4.2：revision = 内容的 sha256）。
+// 正文里带着「这份是几点生成的」（updated_at）—— 那是时间戳不是内容：
+// 客户端每次推送都带上新的 updated_at，于是同一份画像每次推送算出来的
+// revision 都不一样，「云端已经是这份文档」那条分支就永远进不去（两份
+// 内容一样的文档被判成冲突，客户端白跑一趟「拉回来合并再推」，而重推
+// 只给一次机会）。
+func profileSyncRevisionOf(raw []byte) string {
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return profileSyncRevision(raw)
+	}
+	if _, ok := obj["updated_at"]; !ok {
+		return profileSyncRevision(raw)
+	}
+	delete(obj, "updated_at")
+	cleaned, err := json.Marshal(obj)
+	if err != nil {
+		return profileSyncRevision(raw)
+	}
+	return profileSyncRevision(cleaned)
 }
 
 func profileSyncViewFromMeta(meta *profileSyncMeta, hasDocument bool, principal *auth.ViewerPrincipal, scope string, baseDir string) ProfileSyncView {
