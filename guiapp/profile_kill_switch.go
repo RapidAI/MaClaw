@@ -91,26 +91,40 @@ func mergeProfileHumanLayer(base string, human string, maxRunes int) string {
 // 总开关（D33）：
 //   - on     —— 注入画像；
 //   - shadow —— 不注入，但把「本该注入什么」记进 shadow 日志，切 on 前逐条核对；
-//   - off    —— 画像完全不参与。
+//   - off    —— 画像完全不参与（**连画像存储都不开**）。
 func (h *IMMessageHandler) userProfilePromptSection(ownerID string) func() string {
 	if h == nil {
+		return nil
+	}
+	// 总开关**先**判（§18.1）：off 模式下画像**完全不参与** —— 连画像存储
+	// 都不该开。
+	//
+	// 以前这里是先取模型再判开关：取模型会打开画像的 SQLite 存储（建表、
+	// 补列、导旧档案），而这条路是**每轮组系统提示词都要走一遍**的 ——
+	// off 模式下只要用户说一句话，`user_model.db` 就凭空出现在用户的数据
+	// 目录里。「画像一个字都不写」也包括不在用户目录里造出一份出来
+	// （§19.61 给诊断面立的是同一条规矩）。
+	//
+	// shadow 仍要取模型：它得把「本该注入什么」记进对照日志。shadow 下
+	// 画像照常采集存储，存储本来就在，不算副作用。
+	mode := user.ResolveProfileMode()
+	if mode == user.ProfileModeOff {
 		return nil
 	}
 	model := h.getUserModel(ownerID)
 	if model == nil {
 		return nil
 	}
-	if user.ProfileModeInjects() {
+	if mode == user.ProfileModeOn {
 		return func() string { return model.FormatForPrompt() }
 	}
-	if user.ResolveProfileMode() == user.ProfileModeShadow {
-		if payload := model.FormatForPrompt(); payload != "" {
-			user.RecordShadow(user.ShadowEvent{
-				Kind:    user.ShadowKindPromptProfile,
-				OwnerID: ownerID,
-				Payload: payload,
-			})
-		}
+	// shadow：不注入，只把「本该注入什么」记进对照日志。
+	if payload := model.FormatForPrompt(); payload != "" {
+		user.RecordShadow(user.ShadowEvent{
+			Kind:    user.ShadowKindPromptProfile,
+			OwnerID: ownerID,
+			Payload: payload,
+		})
 	}
 	return nil
 }
