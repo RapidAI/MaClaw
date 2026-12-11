@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime/promptparts"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/textutil"
 )
@@ -33,6 +34,35 @@ type srvIMBot struct {
 	// empty for a bot that runs on another machine: the channel can name
 	// it, but cannot reach it.
 	Instance string
+	// Style is the bot's personality in the keys a dispatched turn reads
+	// (style_soul, style_memory, style_parts). It comes from the instance
+	// metadata Hub wrote, so an IM line is answered by the same character
+	// the web front-end shows.
+	Style map[string]string
+}
+
+// srvIMBotStyle reads one bot's personality from the instance metadata.
+//
+// The keys are the ones a dispatched turn carries, so the IM turn speaks as
+// the bot the owner described in the app.
+func srvIMBotStyle(meta map[string]string) map[string]string {
+	if meta == nil {
+		return nil
+	}
+	out := map[string]string{}
+	for key, source := range map[string]string{
+		promptparts.MetaSoul:   "hub_bot_style_soul",
+		promptparts.MetaMemory: "hub_bot_style_memory",
+		promptparts.MetaParts:  "hub_bot_style_parts",
+	} {
+		if value := strings.TrimSpace(meta[source]); value != "" {
+			out[key] = value
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // srvIMTeamLine is one bot of the roster Hub writes into the
@@ -115,7 +145,11 @@ func srvIMBotRoster(ctx context.Context, svc *agentservice.Service, p agentservi
 		if botID == "" {
 			continue
 		}
-		add(botID).Instance = inst.ID
+		bot := add(botID)
+		bot.Instance = inst.ID
+		if style := srvIMBotStyle(inst.Metadata); len(style) > 0 {
+			bot.Style = style
+		}
 	}
 	// Every instance carries the roster Hub wrote. They normally say the
 	// same thing, but one of them can still be a version behind. The roster
@@ -435,17 +469,28 @@ func srvIMDeliverToBot(ctx context.Context, svc *agentservice.Service, p agentse
 		}
 		return reason, true, nil
 	}
+	// The bot's identity and personality ride with the turn.
+	//
+	// Without the id the run has no bot, so the memory of this bot would be
+	// the account's memory and the account's other bots would answer with
+	// each other's facts. Without the soul the IM channel is answered by a
+	// stranger while the web front-end knows this character.
+	extra := map[string]string{
+		"runtime":     "maclawsrv",
+		"im_bot_id":   target.ID,
+		"im_bot_name": target.Name,
+		"bot_id":      target.ID,
+		"destination_id": agentservice.TrustedChannelDestinationID(map[string]string{
+			"contact_id": strings.TrimSpace(contactID),
+		}),
+	}
+	for key, value := range target.Style {
+		extra[key] = value
+	}
 	metadata := agentservice.IMMessageMetadata(agentservice.IMMessageMetadataInput{
 		Platform:  platform,
 		ContactID: contactID,
-		Extra: map[string]string{
-			"runtime":     "maclawsrv",
-			"im_bot_id":   target.ID,
-			"im_bot_name": target.Name,
-			"destination_id": agentservice.TrustedChannelDestinationID(map[string]string{
-				"contact_id": strings.TrimSpace(contactID),
-			}),
-		},
+		Extra:     extra,
 	})
 	sendInput := agentservice.SendMessageInput{
 		Title:            platform + " " + contactID,

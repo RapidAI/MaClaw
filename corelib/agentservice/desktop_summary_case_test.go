@@ -23,7 +23,7 @@ func TestDesktopBotSummaryCases(t *testing.T) {
 	t.Run("commit_refreshes_excerpt", func(t *testing.T) {
 		cb := summaryCallbacks("conv-sum", "user-sum")
 		first := cb.promptMemorySnapshot()
-		book := memory.DesktopBook("user-sum")
+		book := memory.DesktopBook("user-sum:bot:bot-sum")
 		if res := book.Write(memory.WriteRequest{Layer: memory.LayerProfile, Content: "住在杭州", Source: "user"}); res.Error != "" {
 			t.Fatal(res.Error)
 		}
@@ -69,7 +69,7 @@ func TestDesktopBotSummaryCases(t *testing.T) {
 	t.Run("return_keeps_excerpt", func(t *testing.T) {
 		cb := summaryCallbacks("conv-back", "user-back")
 		first := cb.promptMemorySnapshot()
-		book := memory.DesktopBook("user-back")
+		book := memory.DesktopBook("user-back:bot:bot-sum")
 		if res := book.Write(memory.WriteRequest{Layer: memory.LayerProfile, Content: "临时地址", Source: "user"}); res.Error != "" {
 			t.Fatal(res.Error)
 		}

@@ -1665,6 +1665,18 @@ func (s *Service) desktopIdentityMetadata(ctx context.Context, rec *record, toke
 	metadata["hub_bot_id"] = bot.ID
 	metadata["hub_user_id"] = userID
 	metadata["hub_tenant_id"] = tenantID
+	// The personality rides with the identity. The instance answers the IM
+	// channel by itself and cannot ask Hub who it is speaking as, so a soul
+	// written in the app has to reach the instance, not only the dispatcher.
+	if style := botStyleInstanceMeta(rec, bot.ID); len(style) > 0 {
+		for key, value := range style {
+			metadata[key] = value
+		}
+	} else {
+		delete(metadata, desktopBotStyleSoulKey)
+		delete(metadata, desktopBotStyleMemoryKey)
+		delete(metadata, desktopBotStylePartsKey)
+	}
 	if team := botTeamMetadata(rec, userID); team != "" {
 		metadata[desktopBotTeamMetadataKey] = team
 	} else {

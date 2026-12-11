@@ -498,7 +498,12 @@ type coreAgentCallbacks struct {
 	mutationScope                 v2.MutationScope
 	opsApprovedCommands           []v2.OpsApprovedCommand
 	knowledgeStore                KnowledgeStore
-	auditReader                   reviewedHostAuditReader
+	// contentRetrievalHostKnowledgeRan latches the host knowledge read of
+	// this turn. The loop asks the host before every model request, so
+	// without the latch the same question would be searched again on the
+	// next iteration.
+	contentRetrievalHostKnowledgeRan bool
+	auditReader                      reviewedHostAuditReader
 	configManager                 reviewedHostConfigManager
 	mcpProvider                   MCPToolProvider
 	dynamicOperationLedger        DynamicOperationLedger
@@ -1289,6 +1294,27 @@ func memoryOwnerIDForPrincipal(principal Principal) string {
 	return tenantID + ":" + userID
 }
 
+// botMemoryOwnerID scopes one bot's long-term memory under the account owner.
+//
+// A bot turn must not share the account's book with the account's other bots:
+// two personalities end up remembering each other's facts. The scope is the
+// same one the GUI uses for a bot's memory, so one bot answers with one
+// memory no matter which channel the person wrote from.
+func botMemoryOwnerID(baseOwner, botID string) string {
+	baseOwner = strings.TrimSpace(baseOwner)
+	botID = strings.TrimSpace(botID)
+	if baseOwner == "" || botID == "" {
+		return baseOwner
+	}
+	owner, err := memory.FormatBotMemoryOwner(baseOwner, botID)
+	if err != nil {
+		// A bot id the scope cannot carry keeps the account scope: sharing
+		// is wrong, but a turn that cannot remember at all is worse.
+		return baseOwner
+	}
+	return owner
+}
+
 func (e *CoreAgentExecutor) taskStoreForSession(sessionID string) *task.Store {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -2023,13 +2049,27 @@ func (c *coreAgentCallbacks) promptMemorySnapshot() string {
 		}
 		return c.memory.StaticMemorySectionForPrompt(memory.RecallHintAndGuidePromptOptions(true, memory.BuildTUIProactiveMemoryPrompt()))
 	}
-	owner := memoryOwnerIDForPrincipal(c.principal)
-	if owner == "" {
-		owner = strings.TrimSpace(c.user.ID)
-	}
+	owner := c.memoryOwner()
 	book := memory.DesktopBook(owner)
 	book.SeedFromStore(c.memory, owner)
 	return book.Excerpt()
+}
+
+// memoryOwner is where this turn's long-term memory lives.
+//
+// A bot turn uses the bot's own scope, so the same bot answers with the same
+// memory from the web front-end, the phone and an IM channel, and the
+// account's other bots keep their own memory. An ordinary assistant turn, one
+// with no bot behind it, keeps the account-wide scope.
+func (c *coreAgentCallbacks) memoryOwner() string {
+	if c == nil {
+		return ""
+	}
+	base := memoryOwnerIDForPrincipal(c.principal)
+	if base == "" {
+		base = strings.TrimSpace(c.user.ID)
+	}
+	return botMemoryOwnerID(base, c.botID)
 }
 
 func (c *coreAgentCallbacks) desktopMemoryCall(name string, args map[string]interface{}) string {
@@ -2037,10 +2077,7 @@ func (c *coreAgentCallbacks) desktopMemoryCall(name string, args map[string]inte
 	helper := false
 	helperID := ""
 	if c != nil {
-		owner = memoryOwnerIDForPrincipal(c.principal)
-		if owner == "" {
-			owner = strings.TrimSpace(c.user.ID)
-		}
+		owner = c.memoryOwner()
 		// A bot with no computer keeps the person's own book. A leftover
 		// computer_helper mark would file the note on the desktop helper
 		// book, which refuses a profile write.
@@ -3795,7 +3832,7 @@ func (c *coreAgentCallbacks) executeToolStructuredUnguarded(name, argsJSON strin
 		return toolTextResult(memory.HandleTool(c.memory, args, memory.ToolOptions{
 			ProjectPath: c.workspace,
 			ContextHint: c.userText,
-			OwnerID:     memoryOwnerIDForPrincipal(c.principal),
+			OwnerID:     c.memoryOwner(),
 			LoopID:      c.loopID,
 		}))
 	case "memory_write", "memory_forget", "memory_search":

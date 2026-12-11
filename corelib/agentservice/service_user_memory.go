@@ -16,6 +16,9 @@ type UserMemoryListInput struct {
 	Query    string
 	Limit    int
 	Offset   int
+	// BotID scopes the call to one bot's memory. Empty is the account's
+	// own memory.
+	BotID string
 }
 
 const (
@@ -38,6 +41,8 @@ type UserMemorySaveInput struct {
 	Content  string   `json:"content"`
 	Category string   `json:"category"`
 	Tags     []string `json:"tags"`
+	// BotID files the entry under one bot instead of the account.
+	BotID string `json:"bot_id,omitempty"`
 }
 
 type UserMemoryView struct {
@@ -56,6 +61,15 @@ type UserMemoryView struct {
 	Protected   bool            `json:"protected"`
 }
 
+// userMemoryOwnerID is the scope one memory call works in.
+//
+// A bot's memory lives in the bot's own scope, so the same bot answers with
+// the same memory from every channel and the account's other bots keep
+// theirs. A call that names no bot stays in the account scope.
+func userMemoryOwnerID(p Principal, botID string) string {
+	return botMemoryOwnerID(memoryOwnerIDForPrincipal(p), botID)
+}
+
 func (s *Service) ListUserMemories(ctx context.Context, p Principal, in UserMemoryListInput) (*UserMemoryListResult, error) {
 	_ = ctx
 	if _, err := s.store.GetUser(p.TenantID, p.UserID); err != nil {
@@ -71,7 +85,7 @@ func (s *Service) ListUserMemories(ctx context.Context, p Principal, in UserMemo
 		return nil, err
 	}
 	entries := store.List("", strings.TrimSpace(in.Query))
-	ownerID := memoryOwnerIDForPrincipal(p)
+	ownerID := userMemoryOwnerID(p, in.BotID)
 	owned := make([]memory.Entry, 0, len(entries))
 	categoryCounts := map[string]int{}
 	for _, entry := range entries {
@@ -140,7 +154,7 @@ func (s *Service) SaveUserMemory(ctx context.Context, p Principal, in UserMemory
 	if err != nil {
 		return nil, err
 	}
-	ownerID := memoryOwnerIDForPrincipal(p)
+	ownerID := userMemoryOwnerID(p, in.BotID)
 	entry := memory.Entry{ID: NewID("mem"), Content: content, Category: category, Tags: tags, OwnerID: ownerID, SourceType: "manual"}
 	if err := store.UpsertEntriesByID([]memory.Entry{entry}); err != nil {
 		return nil, err
@@ -181,7 +195,7 @@ func (s *Service) UpdateUserMemory(ctx context.Context, p Principal, id string, 
 		return nil, err
 	}
 	defer release()
-	ownerID := memoryOwnerIDForPrincipal(p)
+	ownerID := userMemoryOwnerID(p, in.BotID)
 	if entry, ok := findMutableMemoryEntry(store, id, ownerID); !ok {
 		return nil, ErrRecordNotFound
 	} else if entry.Category.IsProtected() {
@@ -199,7 +213,7 @@ func (s *Service) UpdateUserMemory(ctx context.Context, p Principal, id string, 
 	return &out, nil
 }
 
-func (s *Service) DeleteUserMemory(ctx context.Context, p Principal, id string) error {
+func (s *Service) DeleteUserMemory(ctx context.Context, p Principal, id, botID string) error {
 	_ = ctx
 	if _, err := s.store.GetUser(p.TenantID, p.UserID); err != nil {
 		return err
@@ -213,7 +227,7 @@ func (s *Service) DeleteUserMemory(ctx context.Context, p Principal, id string) 
 		return err
 	}
 	defer release()
-	if entry, ok := findMutableMemoryEntry(store, id, memoryOwnerIDForPrincipal(p)); !ok {
+	if entry, ok := findMutableMemoryEntry(store, id, userMemoryOwnerID(p, botID)); !ok {
 		return ErrRecordNotFound
 	} else if entry.Category.IsProtected() {
 		return fmt.Errorf("protected memory cannot be deleted here")

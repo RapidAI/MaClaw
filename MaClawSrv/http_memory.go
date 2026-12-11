@@ -11,7 +11,7 @@ import (
 func (s *HTTPServer) handleListMemory(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
 	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
 	offset, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("offset")))
-	out, err := s.svc.ListUserMemories(r.Context(), p, agentservice.UserMemoryListInput{Category: r.URL.Query().Get("category"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: offset})
+	out, err := s.svc.ListUserMemories(r.Context(), p, agentservice.UserMemoryListInput{Category: r.URL.Query().Get("category"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: offset, BotID: strings.TrimSpace(r.URL.Query().Get("bot_id"))})
 	if err != nil {
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return
@@ -48,7 +48,7 @@ func (s *HTTPServer) handleUpdateMemory(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *HTTPServer) handleDeleteMemory(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
-	if err := s.svc.DeleteUserMemory(r.Context(), p, r.PathValue("id")); err != nil {
+	if err := s.svc.DeleteUserMemory(r.Context(), p, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("bot_id"))); err != nil {
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return
 	}

@@ -1,7 +1,6 @@
 package agentservice
 
 import (
-	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -21,10 +20,7 @@ func (c *coreAgentCallbacks) noteDesktopIdleSummary(result agent.LoopResult) {
 		tokens = agent.EstimatePromptTokens(c.history, c.userText)
 		estimated = true
 	}
-	owner := memoryOwnerIDForPrincipal(c.principal)
-	if owner == "" {
-		owner = strings.TrimSpace(c.user.ID)
-	}
+	owner := c.memoryOwner()
 	if owner == "" {
 		owner = "desktop-user"
 	}

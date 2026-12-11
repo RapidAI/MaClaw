@@ -1651,7 +1651,9 @@ func (s *Service) SaveBotPreference(ctx context.Context, tenantID, userID, botID
 	var out struct {
 		ID string `json:"id"`
 	}
-	body := map[string]string{"content": content, "category": "preference"}
+	// The preference belongs to this bot: it is filed in the bot's own
+	// memory scope, so the account's other bots do not answer with it.
+	body := map[string]string{"content": content, "category": "preference", "bot_id": botID}
 	return s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, "/api/v1/memory", body, &out)
 }
 
@@ -1698,7 +1700,10 @@ func (s *Service) WithdrawBotPreference(ctx context.Context, tenantID, userID, b
 	}
 	for rounds := 0; rounds < botPreferenceWithdrawRounds; rounds++ {
 		listed.Items = nil
-		if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, "/api/v1/memory?category=preference", nil, &listed); err != nil {
+		// Only this bot's own preferences are withdrawn: the account's
+		// other bots keep theirs.
+		listPath := "/api/v1/memory?category=preference&bot_id=" + url.QueryEscape(botID)
+		if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, listPath, nil, &listed); err != nil {
 			return err
 		}
 		if len(listed.Items) == 0 {
@@ -1709,7 +1714,8 @@ func (s *Service) WithdrawBotPreference(ctx context.Context, tenantID, userID, b
 			if id == "" {
 				continue
 			}
-			if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodDelete, "/api/v1/memory/"+url.PathEscape(id), nil, nil); err != nil {
+			deletePath := "/api/v1/memory/" + url.PathEscape(id) + "?bot_id=" + url.QueryEscape(botID)
+			if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodDelete, deletePath, nil, nil); err != nil {
 				return err
 			}
 		}
