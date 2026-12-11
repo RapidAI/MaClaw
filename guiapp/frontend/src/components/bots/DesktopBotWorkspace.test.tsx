@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ReactElement } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { DialogProvider } from '../CustomDialog';
+import { ToastProvider } from '../Toast';
 import { EVENT_DESKTOP_STAGE_CLOSED } from '../../constants/events';
 
 // Loose signatures: these mocks are exercised with mockResolvedValue,
@@ -33,6 +34,7 @@ const handBack = vi.hoisted(() => vi.fn(async (_botId?: string): Promise<{ hande
 const setDesktopMode = vi.hoisted(() => vi.fn(async (_botId?: string, mode?: string) => mode || 'shared'));
 const desktopAdmin = vi.hoisted(() => vi.fn(async () => false));
 const collabFeatures = vi.hoisted(() => vi.fn(async () => ({ assignments: false, peer_review: false, say: false, rooms: false })));
+const listBotSaid = vi.hoisted(() => vi.fn(async (_room?: string): Promise<Array<{ id: string; from: string; target: string; kind: string; message_kind?: string; text: string; created_at: string }>> => []));
 const releaseWatch = vi.hoisted(() => vi.fn(async (_botId?: string, _epoch?: number) => undefined));
 const saveSecret = vi.hoisted(() => vi.fn(async (_name?: string, _value?: string) => undefined));
 const recallSecret = vi.hoisted(() => vi.fn(async (_name?: string) => false));
@@ -183,7 +185,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     SetDesktopBotDesktopMode: (botId: string, mode: string) => setDesktopMode(botId, mode),
     DesktopBotDesktopAdmin: () => desktopAdmin(),
     GetBotCollabFeatures: () => collabFeatures(),
-    ListBotSaid: () => Promise.resolve([]),
+    ListBotSaid: (room?: string) => listBotSaid(room),
     ListBotAssignments: () => Promise.resolve([]),
     SaveBotSecret: (name: string, value: string) => saveSecret(name, value),
     StageDesktopBotSecret: vi.fn(),
@@ -537,6 +539,8 @@ beforeEach(() => {
     fillSecret.mockResolvedValue({ filled: 'SITE_PASSWORD' });
     collabFeatures.mockReset();
     collabFeatures.mockResolvedValue({ assignments: false, peer_review: false, say: false, rooms: false });
+    listBotSaid.mockReset();
+    listBotSaid.mockResolvedValue([]);
     resetDesktopBotHeaderBridgeForTests();
     listBots.mockReset();
     listBots.mockResolvedValue([]);
@@ -1370,6 +1374,62 @@ describe('DesktopBotWorkspace', () => {
         } finally {
             document.hasFocus = hasFocus;
             setBotWindowForeground(false);
+        }
+    });
+
+    // 承诺提醒走的是「主动说话」那条通道：它只出现在那个 bot 自己的
+    // 窗口里，人没打开那个窗口就没有出口。所以除了行尾的角标，还要有
+    // 一条 toast——「发到了 Hub」不等于「你看见了」。
+    it('raises one toast and lights the row for a said note the person has not seen', async () => {
+        localStorage.clear();
+        try {
+            adoptExistingBotReplies();
+            // 上一次关掉 GUI 之前看到的那条，水位就停在那儿。
+            localStorage.setItem('maclaw:said-unread-v1:alice', JSON.stringify({ bot_1: Date.now() - 60 * 60 * 1000 }));
+            collabFeatures.mockResolvedValue({ assignments: false, peer_review: false, say: true, rooms: false });
+            listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' }]);
+            listBotSaid.mockResolvedValue([{ id: 'n1', from: 'bot_1', target: 'human', kind: 'say', text: '该你回答了', created_at: new Date().toISOString() }]);
+            render(
+                <ToastProvider>
+                    <DialogProvider>
+                        <DesktopBotWorkspace lang="zh-Hans" userId="alice" />
+                    </DialogProvider>
+                </ToastProvider>,
+            );
+            await screen.findByText('Bot 1');
+            // 一条 toast，说清楚是哪个 bot、有几条。
+            await waitFor(() => expect(screen.getByText(/Bot 1 有 1 条新消息/)).toBeTruthy());
+            // 行尾的角标也跟着亮。
+            await waitFor(() => expect(screen.getByTestId('desktop-bot-row-unread-bot_1')).toBeTruthy());
+            expect(screen.getByTestId('desktop-bot-row-unread-bot_1').querySelector('b')?.textContent).toBe('1');
+        } finally {
+            localStorage.clear();
+        }
+    });
+
+    // 从来没有过水位的账号，第一批只是历史：不许一开 GUI 就把 Hub 里还
+    // 留着的老 note 全喊一遍。
+    it('takes the first batch of a fresh profile as the baseline and stays quiet', async () => {
+        localStorage.clear();
+        try {
+            adoptExistingBotReplies();
+            collabFeatures.mockResolvedValue({ assignments: false, peer_review: false, say: true, rooms: false });
+            listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '', instance_id: '' }]);
+            listBotSaid.mockResolvedValue([{ id: 'n1', from: 'bot_1', target: 'human', kind: 'say', text: '历史消息', created_at: new Date().toISOString() }]);
+            render(
+                <ToastProvider>
+                    <DialogProvider>
+                        <DesktopBotWorkspace lang="zh-Hans" userId="alice" />
+                    </DialogProvider>
+                </ToastProvider>,
+            );
+            await screen.findByText('Bot 1');
+            // 基线落盘了，说明这批已经被当成历史。
+            await waitFor(() => expect(localStorage.getItem('maclaw:said-unread-v1:alice')).toBeTruthy());
+            expect(screen.queryByText(/条新消息/)).toBeNull();
+            expect(screen.queryByTestId('desktop-bot-row-unread-bot_1')).toBeNull();
+        } finally {
+            localStorage.clear();
         }
     });
 

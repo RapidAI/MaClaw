@@ -1074,13 +1074,6 @@ func TestOpenAPIAdminMutationsAreOwnerOnlyUnlessExplicitlyAllowed(t *testing.T) 
 		http.MethodPost + " /api/v1/admin/sandbox/smoke-test":                                true,
 		http.MethodPost + " /api/v1/admin/sandbox/diagnose":                                  true,
 		http.MethodPost + " /api/v1/admin/sandbox/profiles/{profileName}/validate":           true,
-		// These handlers authenticate an admin session but do not require the
-		// owner role, so they are listed here instead of being described as
-		// owner-only in the OpenAPI document.
-		http.MethodPut + " /api/v1/admin/desktop/keepalive":                         true,
-		http.MethodPut + " /api/v1/admin/help-source/schedules/{hubTenantID}":       true,
-		http.MethodDelete + " /api/v1/admin/help-source/schedules/{hubTenantID}":    true,
-		http.MethodPost + " /api/v1/admin/help-source/schedules/{hubTenantID}/sync": true,
 	}
 	for _, route := range openAPIRoutes {
 		if !strings.HasPrefix(route.Path, "/api/v1/admin/") {

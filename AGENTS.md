@@ -8328,3 +8328,87 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   `corelib/desktop/hostfit.go` 的 `FitHostResources` 只给 3g/4g/6g 三档：
   62 GiB 的机器建出来是 6g，被 OOM 杀掉的是 3 GiB 容器里的编译进程
   （`dmesg` 的 "Memory cgroup out of memory" + `memory.max_usage_in_bytes`）。
+
+## admin 变更类路由收紧成 owner-only (MaClawSrv)
+
+- **哪些是「变更类」**：下面 4 条会改线上状态，operator 级别的 admin 会话
+  不再允许调用，只认 owner 会话或 root admin secret：
+  `PUT /api/v1/admin/desktop/keepalive`、
+  `PUT|DELETE /api/v1/admin/help-source/schedules/{hubTenantID}`、
+  `POST /api/v1/admin/help-source/schedules/{hubTenantID}/sync`。
+  实现是在 handler 第一行调 `s.requireAdminOwner(w, r)`
+  （`MaClawSrv/admin_auth.go`：admin secret 或 owner 会话都放行），
+  **必须放在解析请求体之前**——operator 拿到的是 403，不是 400/404。
+  同族的 GET（keepalive GET、schedules GET、help-source/ready）仍是 admin 级。
+- **Hub 照常可用**：Hub 走 `botmgmt.doAdmin` → `s.call(ctx, rec, "",
+  rec.AdminSecret, ...)`，带的是 root admin secret，`requireAdminOwner` 的
+  第一条分支就放行。收紧的是「人拿 operator 会话去改」，不是「Hub 改不动」。
+- **文档必须跟着实现走**：`MaClawSrv/openapi.go` 这 4 条加
+  `AdminRole: "owner"`；`MaClawSrv/http_test.go` 的
+  `TestOpenAPIAdminMutationsAreOwnerOnlyUnlessExplicitlyAllowed` 白名单里
+  **删掉**这 4 条（那个白名单 = 明确允许 operator 调用的 admin 变更）。
+  以后新增一条 admin 变更路由，只能二选一：给 handler 加 owner 校验并在
+  openapi 标 owner，或者写进白名单并写清理由。
+- **钉子**：`MaClawSrv/admin_owner_routes_test.go` 的
+  `TestAdminOwnerOnlyMutationsRejectOperatorSessions`（operator → 403；
+  owner 会话与 root admin secret → 放行；owner 写 keepalive 真的落盘）。
+  `MaClawSrv/admin_auth_test.go` 的 `ownerOnlyChecks` 也加了这 4 条，
+  末尾 `len(deniedEvents) != len(ownerOnlyChecks)+4` 是公式，跟着变。
+
+## 承诺提醒的通知出口 (guiapp/frontend/src/components/bots/collab)
+
+- **为什么提醒会「没送到」**：每个 bot 都有自己的聊天窗口，
+  `saidForChat` 的 `ownChats` 传的就是全部 bot id，所以 bot X 说的话只
+  出现在 X 自己的窗口里；人没打开那个窗口，这条提醒就没有出口。
+  `saidSince` 的 12 小时下界又让更早的内联块不再冒出来。
+- **未读是「看过」的账，不是「新鲜度」**：`saidUnread.ts` 给每个 bot 记一个
+  「已经看到哪一条」的时间水位，存在 localStorage
+  `maclaw:said-unread-v1:<账号>`，跨重启有效。未读 = 没在当前窗口里显示
+  且 比该 bot 的水位新 且 不到 7 天（Hub 未读 note 也只留 7 天）。
+  **别去放宽 `saidSince` 的 12 小时窗口**——那会把旧消息全推回来。
+- **新装账号没有水位，第一批当基线**：否则一开 GUI 就把 Hub 里还留着的老
+  note 全喊一遍。基线之后新到的才算数。
+- **出口有两个**：① `useSaidUnread` 对每个新批次发**一条** toast
+  （`components/Toast.tsx` 的 `useOptionalToast()`，在
+  `DesktopBotWorkspace.tsx` 里接），不是每条提醒一个；② bot 列表行尾的
+  未读角标（复用 `unreadByBot` 那套 `desktop-bot-workspace__state is-unread`
+  结构，聊天回复的未读与「主动说话」的未读相加）。
+  注意 toast 只在 **Bots 页打开时**才有：`useBotCollab` 只在这个页面挂载。
+- **钉子**：`guiapp/frontend/src/components/bots/collab/saidUnread.test.ts`。
+  纯逻辑：窗口里已经显示的不算未读、水位之前的不算、bot 已经不存在的不算、
+  超过一周的不算、角标计数、toast 文案（含「其中一条等你回复」）。
+  hook：首屏基线不吵、基线之后新到的只响一次 toast、窗口里已显示的不再喊、
+  关掉 GUI 期间到的提醒下次启动仍算未读。
+  前端 vitest 必须从 `guiapp/frontend/` 跑（cwd 不对会读不到 src 下的 CSS）。
+
+## 桌面容器规格：拉回 6g，并让它不再漂回去 (desktopd)
+
+- **为什么会被改小**：节点上的 desktopd 是 2026-11-16 的旧包
+  （`/opt/maclaw-node/desktopd`，systemd 单元 `maclaw-desktopd.service`，
+  `EnvironmentFile=/etc/maclaw/desktopd.env`，
+  `DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd`）。Hub 的 link 从 12/09 起
+  就是断的，它拿不到 Hub 下发的规格，退回本地默认值 3g / 1.5 CPU，
+  reconcile 时把容器 `docker update` 压下去（`desktopd/service.go` 里
+  `docker update --memory --cpus` 是**唯一**一处 update，而且**不带
+  `--shm-size`**）。
+- **两步才稳**（2026-12-11 在 10.58.34.75 实做）：
+  ① `docker update --memory 6g --cpus 4 --memory-swap 12g <工作容器>`——
+  立刻生效，不重启容器、不丢容器内状态；判生效看 cgroup 的权威值
+  `/sys/fs/cgroup/memory/docker/<cid>/memory.limit_in_bytes` = 6442450944
+  （不要读 `/sys/fs/cgroup/memory.max`，cgroup v1 上它是过期值）。
+  ② 把规格写进 desktopd 的 panel 选择文件
+  `/var/lib/maclaw/desktopd/desktop_resources.json`
+  （`{"memory":"6g","cpus":"4","shm_size":"2g"}`）并
+  `systemctl restart maclaw-desktopd`——**这个文件只在启动时读**
+  （`LoadPanelResources`，`desktopd/panel_resources.go`），不重启就是废纸。
+  panel 选择优先于 Hub 下发的规格（`desktopd/service.go` 里 spec 归一化处），
+  之后 reconcile 就不会再压回 3g。容器本身不用重启，desktopd 重启后
+  boot watch 会把已经在跑的桌面认回来。
+- **/dev/shm 改不了**：`docker update` 没有 `--shm-size`（本机和节点上的
+  docker 都没有），只能重建容器；而工作容器的创建命令
+  （`desktopd/workspace.go`）**根本不传 `--shm-size`**，所以它永远是 docker
+  默认的 64 MiB。label 里的 `maclaw.shm=2g` 是桌面容器的规格，不是工作
+  容器的，别当成工作容器的真值。
+- **label 不是真相**：label 是创建时写的，之后可能被一次 update 改小
+  （工作容器 label 写着 6g/4/2g，实际被压成 3 GiB/1.5 CPU/64 MiB）。
+  判内存永远看 cgroup limit + `docker inspect .HostConfig.Memory`。

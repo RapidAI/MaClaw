@@ -127,6 +127,12 @@ func (s *HTTPServer) handleAdminDesktopKeepalive(w http.ResponseWriter, r *http.
 			"disabled_with":   0,
 		})
 	case http.MethodPut:
+		// Writing the keepalive changes how long a desktop session is held
+		// open for a tenant, so it needs the owner role. The Hub proxies this
+		// route with the root admin secret and stays unaffected.
+		if !s.requireAdminOwner(w, r) {
+			return
+		}
 		var body struct {
 			Minutes int    `json:"minutes"`
 			Tenant  string `json:"tenant"`
