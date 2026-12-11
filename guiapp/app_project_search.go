@@ -5029,8 +5029,21 @@ func (a *App) recoverOneManagedTaskFromDisk(store *memory.Store, pi *memory.Proj
 // managed task can recover its own identity entry; the entry keeps the task
 // its SourceURL points to (fallback: first managed-dir tag, matching
 // inferProjectPath's first-path-tag rule).
-func (a *App) repairMergedTaskIdentityEntries() int {
-	if a == nil || a.memoryStore == nil {
+// repairMergedTaskIdentityEntriesHook 是给测试留的口子。
+//
+// 它落在「判空之后、真正读库之前」那一步。换数据目录那条路（retire 旧库）
+// 正好在这两步之间把 a.memoryStore 置 nil —— 原来那份代码读两遍字段，
+// 第二遍拿到 nil，整个进程崩在 nil 解引用上。测试用这个口子把那一刻钉住。
+var repairMergedTaskIdentityEntriesHook = func() {}
+
+func (a *App) repairMergedTaskIdentityEntries(store *memory.Store) int {
+	// store 由调用方传进来，**不从 a.memoryStore 上读**。
+	//
+	// 读字段是有竞态的：换数据目录那条路会把 a.memoryStore 置 nil（retire
+	// 旧库），而这里原来读了两遍字段 —— 判空那遍还是非 nil，真正 List 的
+	// 那遍已经被置 nil，于是 nil 解引用整个进程崩掉（guiapp/app.go 的
+	// ensureMemoryStore：解锁之后、repair 之前正好是那个窗口）。
+	if a == nil || store == nil {
 		return 0
 	}
 	tasksRoot := normalizeProjectSessionPath(filepath.Join(a.GetDataDir(), "tasks"))
@@ -5052,7 +5065,8 @@ func (a *App) repairMergedTaskIdentityEntries() int {
 		return ""
 	}
 	repaired := 0
-	for _, entry := range a.memoryStore.List(memory.CategoryTaskArtifact, "") {
+	repairMergedTaskIdentityEntriesHook()
+	for _, entry := range store.List(memory.CategoryTaskArtifact, "") {
 		if !memory.IsDurableTaskManagementEntry(&entry) {
 			continue
 		}
@@ -5079,7 +5093,7 @@ func (a *App) repairMergedTaskIdentityEntries() int {
 		updated := entry
 		updated.Tags = keep
 		updated.UpdatedAt = time.Now()
-		if err := a.memoryStore.UpdateEntriesByID([]memory.Entry{updated}); err != nil {
+		if err := store.UpdateEntriesByID([]memory.Entry{updated}); err != nil {
 			log.Printf("[project_search] repair merged task entry %s: %v", entry.ID, err)
 			continue
 		}

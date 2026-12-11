@@ -5132,7 +5132,7 @@ func TestRepairMergedTaskIdentityEntriesRestoresAbsorbedTasks(t *testing.T) {
 	}
 	app.memoryStore.WaitRebuild()
 
-	if n := app.repairMergedTaskIdentityEntries(); n != 1 {
+	if n := app.repairMergedTaskIdentityEntries(app.memoryStore); n != 1 {
 		t.Fatalf("repairMergedTaskIdentityEntries = %d, want 1", n)
 	}
 	// The merged entry keeps its own task but no longer carries B's dir tag.
@@ -5165,6 +5165,37 @@ func TestRepairMergedTaskIdentityEntriesRestoresAbsorbedTasks(t *testing.T) {
 	}
 	if !paths[taskA.ProjectPath] || !paths[taskB.ProjectPath] {
 		t.Fatalf("ListTasks = %#v, want both surviving and absorbed tasks", paths)
+	}
+}
+
+// 库被 retire 掉的那一刻正好夹在「判空」与「读库」之间 —— 这一路不能再崩。
+//
+// 原来那份代码读两遍字段（判空一遍、List 一遍）：换数据目录那条路把
+// a.memoryStore 置 nil，第二遍拿到 nil，整个进程崩在 nil 解引用上
+// （guiapp/app.go 的 ensureMemoryStore：解锁之后、repair 之前正好是那个
+// 窗口）。
+func TestRepairMergedTaskIdentityEntriesSurvivesAConcurrentRetire(t *testing.T) {
+	app := newProjectSearchTestApp(t)
+	app.disableBackgroundEmbeddingForTest = true
+	app.ensureMemoryStore()
+
+	store := app.memoryStore
+	if store == nil {
+		t.Fatal("memory store missing")
+	}
+	// 库归这条用例自己关：a.memoryStore 会被置 nil，应用那份清理就关不到它了。
+	t.Cleanup(func() { store.Stop() })
+
+	original := repairMergedTaskIdentityEntriesHook
+	repairMergedTaskIdentityEntriesHook = func() {
+		app.memoryStoreMu.Lock()
+		app.memoryStore = nil
+		app.memoryStoreMu.Unlock()
+	}
+	t.Cleanup(func() { repairMergedTaskIdentityEntriesHook = original })
+
+	if n := app.repairMergedTaskIdentityEntries(store); n != 0 {
+		t.Fatalf("repairMergedTaskIdentityEntries = %d, want 0", n)
 	}
 }
 
