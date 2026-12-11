@@ -1302,6 +1302,7 @@ func (p *Pool) WriteFile(ctx context.Context, tenantID, userID, filePath, conten
 	}
 	var out struct {
 		Output string `json:"output"`
+		Code   string `json:"code"`
 	}
 	body := map[string]any{
 		"tenant_id": store.NormalizeTenantID(tenantID),
