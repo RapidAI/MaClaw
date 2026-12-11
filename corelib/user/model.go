@@ -27,6 +27,14 @@ type Dimension struct {
 	// ExpiredAt 非空表示这条自动推断的结论已过期：置信度归零、值保留
 	// 但不进提示词。语义照记忆层的 entryExpiredAt（§15.3）。
 	ExpiredAt *time.Time `json:"expired_at,omitempty"`
+	// ClearedAt 非空表示用户**明确删掉**过这一维度：值与证据都清了，
+	// 但删除这件事要跟着画像走 —— 另一台机器上那条偏好也得跟着没。
+	//
+	// 为什么要有这个标记：文档里少一个维度，两种意思分不开 ——「这台机器
+	// 不知道这一维」与「用户把它删了」。以前不分，用户在 A 上删掉的偏好，
+	// 在 B 上拉回来时原封不动（合并只处理文档里有的维度）。带着这个标记
+	// 才分得开：空值 + 删除时刻 = 删过（§4.5）。
+	ClearedAt *time.Time `json:"cleared_at,omitempty"`
 }
 
 // Evidence records an observation that informed a dimension.
@@ -139,6 +147,7 @@ func (m *Model) GetProfile() Profile {
 		dim.Evidence = copyEvidence(dim.Evidence)
 		dim.Values = copyStrings(dim.Values)
 		dim.ExpiredAt = copyTimePointer(dim.ExpiredAt)
+		dim.ClearedAt = copyTimePointer(dim.ClearedAt)
 	}
 	return p
 }
@@ -255,6 +264,8 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		dim.Value = primaryValue(dim.Values)
 		dim.UpdatedAt = time.Now()
 		dim.ExpiredAt = nil
+		// 这一维又有取值了 → 之前那次删除不再成立（ClearedAt 撤掉）。
+		dim.ClearedAt = nil
 		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 		return nil
 	}
@@ -265,6 +276,7 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		dim.Confidence = 0.5
 		dim.UpdatedAt = time.Now()
 		dim.ExpiredAt = nil
+		dim.ClearedAt = nil
 		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 		return nil
 	}
@@ -278,6 +290,7 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		}
 		dim.UpdatedAt = time.Now()
 		dim.ExpiredAt = nil
+		dim.ClearedAt = nil
 		dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 		return nil
 	}
@@ -288,6 +301,7 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 	dim.Confidence = dim.Confidence * 0.5
 	dim.UpdatedAt = time.Now()
 	dim.ExpiredAt = nil
+	dim.ClearedAt = nil
 	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 	return nil
 }
@@ -323,6 +337,8 @@ func (m *Model) CorrectDimension(dimension string, value string) error {
 	dim.UserConfirmed = true
 	dim.UpdatedAt = time.Now()
 	dim.ExpiredAt = nil
+	// 用户又给了这一维的值 → 删除标记撤掉（这一维现在有东西了）。
+	dim.ClearedAt = nil
 	dim.Evidence = trimEvidence(append(dim.Evidence, Evidence{
 		Observation: fmt.Sprintf("User explicitly set to: %s", value),
 		Timestamp:   time.Now(),
@@ -332,6 +348,11 @@ func (m *Model) CorrectDimension(dimension string, value string) error {
 }
 
 // ResetDimension clears a dimension back to empty state.
+//
+// 删除要**留痕**（§4.5）：清空值与证据，但记下删除时刻（ClearedAt）。
+// 没有这个标记的话，「用户删了」与「这台机器从来没有过这一维」在云端
+// 文档里分不开 —— 另一台机器拉回来时只处理文档里有的维度，用户在 A 上
+// 删掉的偏好在 B 上会原封不动。
 func (m *Model) ResetDimension(dimension string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -349,6 +370,8 @@ func (m *Model) ResetDimension(dimension string) error {
 	dim.UserConfirmed = false
 	dim.UpdatedAt = time.Time{}
 	dim.ExpiredAt = nil
+	clearedAt := time.Now()
+	dim.ClearedAt = &clearedAt
 	return nil
 }
 
@@ -538,6 +561,7 @@ func ProfileDimension(profile Profile, name string) (Dimension, bool) {
 	out.Evidence = copyEvidence(target.Evidence)
 	out.Values = copyStrings(target.Values)
 	out.ExpiredAt = copyTimePointer(target.ExpiredAt)
+	out.ClearedAt = copyTimePointer(target.ClearedAt)
 	return out, true
 }
 
@@ -601,6 +625,7 @@ func (m *Model) DimensionSnapshot(dimension string) (Dimension, bool) {
 	out.Evidence = copyEvidence(dim.Evidence)
 	out.Values = copyStrings(dim.Values)
 	out.ExpiredAt = copyTimePointer(dim.ExpiredAt)
+	out.ClearedAt = copyTimePointer(dim.ClearedAt)
 	return out, true
 }
 
@@ -639,6 +664,59 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	ttl := DimensionTTL(name)
 	localExpired := dim.IsExpired(now, ttl)
 	incomingExpired := incoming.IsExpired(now, ttl)
+
+	// **删除也参与合并**（§4.5）：删掉这件事要跟着画像走。
+	//
+	// 没有这一条，删除永远只停在那台机器上：用户在这台机器上把一条偏好
+	// 删了，另一台机器拉回来时本机那条旧值原封不动 —— 用户等于没删。
+	//
+	// 判据是**谁更晚**：「删过」与「有值」这两件事按时刻决胜负，跟 §4.5
+	// 「值冲突取新的」同一把尺子。
+	//
+	//   - 本机删过、对方还有值：对方那条更晚 → 对方赢（用户在别处又给了
+	//     值）；本机删除更晚 → 保持删除，不收对方那条旧的。
+	//   - 对方删过、本机还有值：本机那条更晚 → 保留本机；否则跟着删。
+	//   - 两边都删过：留更晚的那次删除时刻。
+	localCleared := dim.ClearedAt != nil
+	incomingCleared := incoming.ClearedAt != nil
+	if localCleared || incomingCleared {
+		if localCleared && !incomingCleared && incoming.DisplayValue() != "" {
+			if incoming.UpdatedAt.After(*dim.ClearedAt) {
+				// 对方那条更晚 → 对方赢。
+				merged := incoming
+				merged.Evidence = trimEvidence(mergeEvidence(dim.Evidence, incoming.Evidence))
+				*dim = merged
+				return nil
+			}
+			// 本机删除更晚 → 保持删除，不收对方那条旧的。
+			return nil
+		}
+		if incomingCleared && !localCleared {
+			clearedAt := *incoming.ClearedAt
+			if dim.UpdatedAt.IsZero() || !dim.UpdatedAt.After(clearedAt) {
+				// 本机这条没有更晚的结论 → 跟着删。
+				dim.Value = ""
+				dim.Values = nil
+				dim.Confidence = 0
+				dim.Evidence = nil
+				dim.UserConfirmed = false
+				dim.UpdatedAt = clearedAt
+				dim.ExpiredAt = nil
+				dim.ClearedAt = &clearedAt
+				return nil
+			}
+			// 本机这条比删除更晚 → 保留本机结论，不采纳对方的删除。
+			return nil
+		}
+		if localCleared && incomingCleared {
+			// 两边都删过：留更晚的那次删除时刻。
+			if incoming.ClearedAt.After(*dim.ClearedAt) {
+				clearedAt := *incoming.ClearedAt
+				dim.ClearedAt = &clearedAt
+			}
+			return nil
+		}
+	}
 
 	if incoming.UserConfirmed && !dim.UserConfirmed {
 		// 用户亲口说的压过一切。

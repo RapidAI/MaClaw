@@ -332,6 +332,15 @@ DELETE /api/profile            清空这个账号的人层画像
 | 两边各有**非互斥**的取值（多值维度） | **取并集**，置信度上升（补充不是矛盾，§12.2） |
 | 两边各有**互斥**的取值 | 取新的，并降低置信度（同上） |
 | Evidence | 合并去重，按时间截断到上限（每维度 50 条，照 `model.go:78`） |
+| 一边**删过**、另一边还有值 | 按时刻决胜负：删得更晚 → 跟着删；有值更晚 → 保留有值那一边 |
+| 两边都**删过** | 留更晚的那次删除时刻 |
+
+**删除也要跨端**。「文档里没有这个维度」与「用户把它删了」是两件事：前者是这台机器
+不知道，后者是用户不要了。文档里少一个维度，两边分不开 —— 用户在 A 上删掉的偏好，
+在 B 上拉回来时原封不动（合并只处理文档里有的维度）。所以维度上带一个删除标记
+（`cleared_at`）：**空值 + 删除时刻 = 删过**。它跟「有值」按时刻决胜负，跟上面
+「值冲突取新的」同一把尺子；任何重新有值的写入都把这个标记撤掉（「有值」与「删过」
+互斥）。
 
 ### 4.6 隐私边界
 
@@ -368,6 +377,7 @@ DELETE /api/profile            清空这个账号的人层画像
 - 机器 A 写画像 → 机器 B（同一账号）能读到，且 B 上 `manage_user_model` view 得到同样内容。
 - A 与 B 同时改**不同**维度 → 合并后两个维度都在。
 - A 与 B 同时改**同一**维度 → 不丢用户确认的那条（`user_confirmed` 胜出）。
+- A **删掉**一条偏好 → B 上那条也没了（删除跟着画像跨端走，§4.5）。
 - 推的时候服务端 revision 变了 → 客户端合并后重推，不报「保存失败」。
 
 **服务端**
@@ -2231,6 +2241,40 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 - 工具重置排上推送 ✓（同文件；修前红：「重置没有排上推送」）
 - 直接纠正只加不抹 ✓（同文件；修前红：「先说的那条雷区没了: "竞品分析"」）
 - 把两处修复分别掏空，三条钉子全红 ✓
+### 19.28 复查轮十七：用户删掉的偏好，在另一台机器上还活着
+
+这一轮查的是**画像写进去之后**：证据裁剪、置信度衰减，以及跨端的删除语义。结论：两处。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 跨端丢删除 | `profileSyncDocument` 对被重置的维度，值空、证据空 → `StripLocalPaths` 判 `keep=false` → 那一维**整个从云端文档里消失**。另一台机器 `applyProfileDocument` 按维度合并，**只合并文档里有的维度** → 本机那条旧值原封不动：用户在这台机器删掉的偏好，在另一台机器还在 | 维度加删除标记 `cleared_at`（`corelib/user/model.go` `Dimension.ClearedAt`）：`ResetDimension` 留痕，各写入路径撤标记，`MergeDimension` 让删除参与合并（按时刻决胜负）；`guiapp/app_profile_sync.go` `profileSyncDocument` 对带删除标记的维度仍然写进文档（§4.5） |
+| 回流信号抹掉老取值 | `RecordFeedback` 的多值分支直接用 `dim.Values` 合并（`mergeValues(dim.Values, value)`），绕过 `dimensionValueSet`：老画像（只有 `Value`、`Values` 空）那条取值当场没了 | `corelib/user/feedback.go` `RecordFeedback` 改走 `dimensionValueSet(*dim)` —— 与 `UpdateDimension` / `MergeDimension` 同一把尺子 |
+
+**几处说明**：
+
+- **为什么「文档里少一个维度」不够**：上云文档只写「有什么」，不写「没有什么」。
+  「这台机器不知道这一维」与「用户把它删了」在文档里长得一模一样 —— 以前两者不分，
+  于是删除只停在那台机器上。带删除标记才分得开：**空值 + 删除时刻 = 删过**。
+- **删除与「有值」互斥**：任何重新有值的写入（`UpdateDimension` 四个分支、
+  `CorrectDimension`）都把删除标记撤掉 —— 否则「用户后来又给了值」会被旧的那次删除
+  盖掉。
+- **按时刻决胜负**：删除跟「有值」用同一把尺子（§4.5「值冲突取新的」）：本机删过、
+  对方那条更晚 → 对方赢；对方删过、本机没有更晚的结论 → 跟着删；两边都删过 → 留
+  更晚的那次删除时刻。
+- **删除也要落盘**：删除标记跟值、证据一样写进 SQLite（`cleared_at_unix_nano`）。
+  不落盘的话重启之后这次删除等于没发生 —— 重启后这份画像又被推上云。
+- **回流信号这条最疼**：回流信号（改产出 → `deliverable_rewritten`）落的正是多值
+  维度（交付偏好）—— 用户以前说的「产出用 Markdown」在一次回流信号后就没了。
+- **老画像的取值集合**：`dimensionValueSet` 这把尺子本来就在 `UpdateDimension` /
+  `MergeDimension` 上用过，`RecordFeedback` 是第三处漏网的。
+
+**验收结果**：
+
+- 删掉的维度仍在上云文档里 ✓（`guiapp/profile_sync_reset_test.go`；修前红：「the reset dimension vanished from the cloud document」）
+- 另一台机器上那条也没了 ✓（同文件；修前红：「device B still has the deleted value "简短"」）
+- 删除标记重启后还在 ✓（`corelib/user/reset_persistence_test.go`；修前红：「the deletion marker was lost after reload」）
+- 回流信号不抹老取值 ✓（`corelib/user/feedback_legacy_value_test.go`；修前红：「values = "Excel", want it to keep "Markdown"」）
+- 把四处修复分别掏空，四条钉子全红 ✓
 
 
 
