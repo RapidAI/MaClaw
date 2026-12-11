@@ -14,6 +14,17 @@ type pendingObservation struct {
 	Timestamp time.Time
 }
 
+// BatchObservation is one queued observation of the batch extraction queue.
+//
+// 导出是因为队列要落盘：落盘归 guiapp 层（corelib/user 不知道数据目录
+// 在哪，持久化归 guiapp 层 —— 与 FlushBatch 里那条注释同一条规矩），
+// 但落下来的那份得是**同一种东西**：读回来才知道是哪句话等着被抽，
+// 而不是一堆看不懂的字符串。
+type BatchObservation struct {
+	Message   string    `json:"message"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
 // Collector analyzes user messages for profile signals.
 //
 // 一个 owner 一个 collector（§12.1）：updateCounts 与批量队列都按 owner 分开，
@@ -606,6 +617,63 @@ func (c *Collector) trimBatchQueueLocked() {
 		return
 	}
 	c.batchQueue = append([]pendingObservation(nil), c.batchQueue[len(c.batchQueue)-maxBatchQueue:]...)
+}
+
+// BatchQueueSnapshot 返回当前队列的一份拷贝。
+//
+// 队列要落盘（进程退出、换数据目录都不能把用户说过的话弄丢），落盘的事
+// 由调用方做 —— corelib/user 不写盘（它不知道数据目录在哪）。
+func (c *Collector) BatchQueueSnapshot() []BatchObservation {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.batchQueue) == 0 {
+		return nil
+	}
+	out := make([]BatchObservation, 0, len(c.batchQueue))
+	for _, observation := range c.batchQueue {
+		out = append(out, BatchObservation{
+			Message:   observation.Message,
+			Timestamp: observation.Timestamp,
+		})
+	}
+	return out
+}
+
+// RestoreBatchQueue 把落盘的那份放回队列。
+//
+// 恢复的这些**更老**，排在前面 —— 与 restoreBatchQueue 同一口径：磁盘上
+// 那份是上一个进程留下的，比内存里新到的那些更早，先被抽。
+//
+// 空消息丢掉；没有时刻的补一个当前时刻（不然排序会乱）。
+func (c *Collector) RestoreBatchQueue(observations []BatchObservation) {
+	if c == nil || len(observations) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	restored := make([]pendingObservation, 0, len(observations))
+	for _, observation := range observations {
+		message := strings.TrimSpace(observation.Message)
+		if message == "" {
+			continue
+		}
+		timestamp := observation.Timestamp
+		if timestamp.IsZero() {
+			timestamp = time.Now()
+		}
+		restored = append(restored, pendingObservation{Message: message, Timestamp: timestamp})
+	}
+	if len(restored) == 0 {
+		return
+	}
+	merged := make([]pendingObservation, 0, len(restored)+len(c.batchQueue))
+	merged = append(merged, restored...)
+	merged = append(merged, c.batchQueue...)
+	c.batchQueue = merged
+	c.trimBatchQueueLocked()
 }
 
 // ResetSession resets per-session rate limits.
