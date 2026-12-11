@@ -2720,6 +2720,16 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   光断言值等于没断言这条守卫。同理：对着**假 Hub** 验过的合并规则，说明不了
   「客户端发过去的那份字节，真 Hub 存下来还是不是那一份」—— 删除标记
   （`cleared_at`）就是靠这个活的。
+- **对着真 Hub 跑，不等于对着真路由表跑**（§19.57）：`hub/profiletest` 手接的
+  那五条路由绕过了 `hub/internal/httpapi/router.go` 的路由表 —— 路由表里那五条
+  画像路由改了路径，手接那一份照绿（它注册的是自己那五条），产品却已经坏了
+  （客户端打过去 404）。token 那头也一样：手接那一份是**往库里手写一行**，
+  绕过了身份服务真的铸造（`hashToken` + 30 天有效期 + 租户归属）。真进程接线在
+  `hub/profiletest.StartProcess`：真配置 → 真 `app.Bootstrap` → 真 mux → 真
+  socket → 真 `IssueViewerTokenForUser`。**真进程开着好几个 sqlite**
+  （`mobile/state.db` 等），Windows 上文件锁要等进程收干净才松 —— 数据目录
+  **不能用 `t.TempDir()`**（TempDir 清理会把用例判红），用 `os.MkdirTemp` +
+  尽力删。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

@@ -2966,8 +2966,8 @@ B，肯定看不到。
 | guiapp 全包（约 14k 用例） | **✓ 全绿**（867.4s，轮四十的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，203.4s） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败） |
 | MaClawSrv 全包 | **✓ 全绿**（328.8s） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
-| 真实 Hub 端到端 | **数据面跑过了**（见 §19.55、§19.56） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**还没跑**的是 Hub **进程**本身（配置、启动、部署）与真正的第二台机器 —— 那两件要两台机器 |
-| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 的**数据面**（推/拉、合并、删除）已经在真 Hub 上验过（§19.55、§19.56），剩下的只是**两台物理机器**；步骤 6 要第二个租户里的同 email 账号 |
+| 真实 Hub 端到端 | **进程也起过了**（见 §19.55、§19.56、§19.57） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**连真 Hub 进程本身也起过了**（§19.57）：真配置 → 真 `app.Bootstrap` → **真路由表** → 真 socket → 真身份服务铸造 token → 真落盘布局。**还没跑**的是**部署**（容器 / 进程守护 / 反向代理）与真正的第二台机器 —— 那两件要两台机器 |
+| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 的**数据面**（推/拉、合并、删除）已经在**真 Hub 进程**上验过（§19.55、§19.56、§19.57），剩下的只是**两台物理机器**；步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
 
@@ -3574,6 +3574,55 @@ email 账号）。
 doctor 那一行的「上次推」「画像存在=是」仍是在本机那侧验的（走的是
 `recordProfileSyncResult`），它的数据源（真 Hub 回的 `has_document`）已经在真
 Hub 上验过（跨租户那条用例断言的就是「另一个租户看到的是没有文档」）。
+
+### 19.57 复查轮四十四：对着**真 Hub 进程**跑了一次 —— 路由表与 token 铸造这两个盲区
+
+前面两轮（§19.55、§19.56）对着真 Hub 跑的用例，走的都是 `hub/profiletest`
+**手接**的五条路由：真的处理器、真的身份服务、真的落盘目录 —— 但**路由表本身
+没被验过**。
+
+漏在哪：手接那一份自己注册了 `GET/PUT/DELETE /api/profile`、
+`GET /api/profile/status`、`POST /api/profile/budget` 五条。
+`hub/internal/httpapi/router.go` 里那五条**要是改了路径**，手接那一份照绿（它
+注册的是自己那五条），产品却已经坏了：客户端打过去是 404。
+
+（真路由表外面没有全局中间件 —— `NewRouter` 直接 `return mux`，画像路由是裸
+注册的。所以「手接 vs 真路由」的差别就只剩**路径字符串**与**落盘目录的算法**
+这两样。token 那头也一样：手接那一份是**往库里手写一行** token，绕过了身份
+服务真的铸造（`hashToken` + 30 天有效期 + 租户归属）。）
+
+这一轮把真进程接上（`hub/profiletest.StartProcess`）：
+
+| 接的是 | 怎么接的 |
+| --- | --- |
+| 真配置 | 写一份 YAML（数据库指到数据目录；HubCenter / 邮件 / 飞书全关 —— 测试里不许有网络） |
+| 真 Bootstrap | `config.Load` + `app.Bootstrap` —— 与 `hub/cmd/hub` 的启动路径同一条 |
+| 真路由表 | `app.Bootstrap` 返回的 `HTTPHandler`（hub 真实路由表） |
+| 真 socket | `net.Listen("127.0.0.1:0")` + `http.Serve` —— 不是 httptest 包一层 |
+| 真身份服务 | token 走 `ManualBindForTenant` + `IssueViewerTokenForUser`（真铸造），不是往库里手写一行 |
+| 真落盘布局 | 画像文档落在 `<数据目录>/profile-sync/_email/<账号键>/<助手键>/document.json` —— 目录是配置算出来的 |
+
+跑通的那一条（`guiapp/profile_hub_e2e_test.go` 的
+`TestProfileSyncAgainstTheRealHubProcess`）：推 → 云端落在真布局里 → 另一台机器
+拉回来（并落盘）。
+
+**A/B 掏空**（两处，逐个变红，还原后文件哈希原样）—— 关键是**旧用例照绿、新
+用例变红**，这正是这一轮要证明的：手接那一份看不见这两处。
+
+| 掏空的动作 | 变红的用例 | 照绿的用例 |
+| --- | --- | --- |
+| `router.go` 里 `PUT /api/profile` 改成 `PUT /api/profile-off` | `TestProfileSyncAgainstTheRealHubProcess` | 手接那四条真 Hub 用例全绿（它注册的是自己那五条） |
+| 身份服务 `IssueViewerTokenForUser` 的哈希写错 | `TestProfileSyncAgainstTheRealHubProcess`（401） | `TestProfileSyncEndToEndAgainstTheRealHub`（它自己写 token 行，绕过了铸造） |
+
+**踩过的坑**：真进程开着好几个 sqlite（`mobile/state.db` 等），Windows 上文件锁
+要等进程收干净才松开 —— 数据目录**不能用 `t.TempDir()`**（`TempDir RemoveAll
+cleanup` 会把用例直接判红）。用 `os.MkdirTemp` + 尽力删：删不掉就算了，不让
+测试因为临时目录残留而红。
+
+**§19.44 的收口跟着改**：「真实 Hub 端到端」那一项从「数据面跑过了」改成
+「**进程也起过了**」—— 真配置、真 Bootstrap、真路由表、真 socket、真身份服务、
+真落盘布局都验过；**还没跑**的是**部署**（容器 / 进程守护 / 反向代理）与真正
+的第二台机器。
 
 
 
