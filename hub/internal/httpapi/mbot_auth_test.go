@@ -312,6 +312,12 @@ func TestMbotEmailLoginSetsViewerCookie(t *testing.T) {
 	if sessionRec.Code != http.StatusUnauthorized {
 		t.Fatalf("session status=%d body=%s", sessionRec.Code, sessionRec.Body.String())
 	}
+	t.Logf("empty tenant %d no default substitution; unknown %d %s; resend %d %s; wrong code %d %s; fifth wrong %d %s; cookie HttpOnly=%v SameSiteLax=%v Path=%s Secure=%v; X-Forwarded-Proto https with r.TLS nil sets Secure; neither TLS nor that proto leaves Secure unset; logout cookies=%s; cookie-only GET /api/v1/bots %d; no Authorization %d %s; bearer user=%s machine=%s ignores cookie",
+		empty.Code, unknown.Code, mbotErrorCode(t, unknown), resent.Code, mbotErrorCode(t, resent),
+		wrong.Code, mbotErrorCode(t, wrong), locked.Code, mbotErrorCode(t, locked),
+		cookie.HttpOnly, cookie.SameSite == http.SameSiteLaxMode, cookie.Path, cookie.Secure,
+		strings.Join(cleared, " | "), cookieOnly.Code, noAuth.Code, mbotErrorCode(t, noAuth),
+		bearerPrincipal.UserID, bearerPrincipal.MachineID)
 }
 
 func TestMbotLoginShowsRoutedAndAmbiguousSeparately(t *testing.T) {
@@ -327,6 +333,7 @@ func TestMbotLoginShowsRoutedAndAmbiguousSeparately(t *testing.T) {
 	if mailer.calls != 0 {
 		t.Fatal("routed account was sent a code")
 	}
+	t.Logf("EMAIL_ROUTED_TO_ANOTHER_HUB status=%d shown not followed mail_calls=%d", routed.Code, mailer.calls)
 }
 
 func TestMbotAmbiguousEmailIsShownAndNotFollowed(t *testing.T) {
@@ -345,6 +352,7 @@ func TestMbotAmbiguousEmailIsShownAndNotFollowed(t *testing.T) {
 	if typed.Code != http.StatusOK {
 		t.Fatalf("typed workspace status=%d body=%s", typed.Code, typed.Body.String())
 	}
+	t.Logf("TENANT_AMBIGUOUS status=%d shown not followed; typed tenant status=%d", rec.Code, typed.Code)
 }
 
 func TestMbotMiniprogramStillReturnsJSONToken(t *testing.T) {
@@ -364,6 +372,7 @@ func TestMbotMiniprogramStillReturnsJSONToken(t *testing.T) {
 			t.Fatal("miniprogram set mbot_session")
 		}
 	}
+	t.Logf("miniprogram JSON access_token status=%d mbot_session unset", rec.Code)
 }
 
 func TestMbotAdminLoginStillSucceeds(t *testing.T) {
@@ -381,4 +390,5 @@ func TestMbotAdminLoginStillSucceeds(t *testing.T) {
 			t.Fatal("admin login set mbot_session")
 		}
 	}
+	t.Logf("admin login status=%d access_token present mbot_session unset", rec.Code)
 }

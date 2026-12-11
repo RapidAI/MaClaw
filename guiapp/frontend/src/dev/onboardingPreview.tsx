@@ -23,7 +23,6 @@ const canned: Record<string, unknown> = {
     },
     GetRemoteRegistrationAuth: { method: 'email', email_verification_required: true, code_length: 6 },
     GetHubLLMServiceStatus: undefined,
-    GetWeixinStatus: 'disconnected',
     ProbeRemoteHub: undefined,
 }
 
@@ -49,7 +48,7 @@ createRoot(rootEl).render(
                 opacity: 0.55,
             }} />
         </div>
-        <p className="obp-hint">onboarding-preview — 点「离网模式」可查看 mode/LLM 两步流；?theme=dark 为暗色。</p>
+        <p className="obp-hint">onboarding-preview — 默认（免费试用）只有账号注册一步；点「离网模式」可查看 mode/LLM 两步流；?theme=dark 为暗色。</p>
         <OnboardingWizard
             lang="zh-Hans"
             hubUrl="https://hub.example.com"

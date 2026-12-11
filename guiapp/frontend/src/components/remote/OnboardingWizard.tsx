@@ -360,7 +360,8 @@ export function OnboardingWizard({ lang, hubUrl, email, referralHandoff, brandId
     const [modelSaving, setModelSaving] = useState(false);
     const [modelSaved, setModelSaved] = useState(false);
 
-    const effectiveRegDone = offlineMode || regDone;    const stepDone = useMemo(() => getOnboardingStepDone(onboardingFlow, {
+    const effectiveRegDone = offlineMode || regDone;
+    const stepDone = useMemo(() => getOnboardingStepDone(onboardingFlow, {
         regDone: effectiveRegDone,
         llmDone,
     }), [onboardingFlow, effectiveRegDone, llmDone]);

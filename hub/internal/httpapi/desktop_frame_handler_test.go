@@ -15,25 +15,25 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
-	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // desktopFrameFake answers desktopd's view and ctl routes. The view state
 // and the screen capture are set per test; every hit is recorded so a test
 // can prove the route never started the container.
 type desktopFrameFake struct {
-	mu             sync.Mutex
-	hits           []string
-	state          string
-	novnc          string
-	ctlBody        map[string]any
-	ctlStatus      int
-	ctlCalls       []map[string]any
-	holdSession    chan struct{}
-	sessionStarted chan struct{}
+	mu              sync.Mutex
+	hits            []string
+	state           string
+	novnc           string
+	ctlBody         map[string]any
+	ctlStatus       int
+	ctlCalls        []map[string]any
+	holdSession     chan struct{}
+	sessionStarted  chan struct{}
 	sessionCanceled chan struct{}
 }
 
@@ -187,6 +187,7 @@ func TestDesktopInputRoutesTheTouchAndRefusesLinux(t *testing.T) {
 	if len(fakeLinux.hits) != 0 {
 		t.Fatalf("linux bot reached desktopd via %v", fakeLinux.hits)
 	}
+	t.Logf("phone tap status=%d action=%v; linux status=%d desktopd_calls=%d", rec.Code, out["action"], rec2.Code, len(fakeLinux.hits))
 }
 
 // Keys a client smuggles into the input body never reach the desktop

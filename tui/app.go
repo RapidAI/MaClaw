@@ -51,7 +51,6 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/task"
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	"github.com/RapidAI/CodeClaw/corelib/tts"
-	"github.com/RapidAI/CodeClaw/corelib/weixin"
 	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 	"github.com/RapidAI/CodeClaw/tui/commands"
 	"github.com/RapidAI/CodeClaw/tui/views"
@@ -1037,12 +1036,6 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cancelCodeGenSSOFlow(msg.FlowID)
 		return m, nil
 
-	case views.OnboardingStartWeixinMsg:
-		return m, m.startWeixinFromTUI()
-
-	case views.OnboardingPollWeixinMsg:
-		return m, m.pollWeixinFromTUI(msg.Token)
-
 	case views.OnboardingLanguageChangedMsg:
 		return m, m.saveOnboardingLanguage(msg.Language)
 
@@ -1110,19 +1103,6 @@ func (m *tuiModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if result, ok := msg.(views.OnboardingSSOResultMsg); ok && result.Success && accepted {
 			m.reloadConfigBackedViews()
 			m.root.StatusBar.SetMessage(tuiText(m.uiLang(), "codeGenSSOSuccess"))
-		}
-		return m, cmd
-
-	case views.OnboardingWeixinQRMsg, views.OnboardingWeixinPollResultMsg:
-		var cmd tea.Cmd
-		m.root, cmd = m.root.Update(msg)
-		if result, ok := msg.(views.OnboardingWeixinPollResultMsg); ok && result.Success {
-			m.reloadConfigBackedViews()
-			m.root.StatusBar.SetMessage(tuiText(m.uiLang(), "weixinBound"))
-			// Start WeChat gateway after successful binding.
-			if m.app.weixinGateway != nil {
-				m.app.weixinGateway.Start()
-			}
 		}
 		return m, cmd
 
@@ -3066,108 +3046,6 @@ func appendUniqueString(values []string, value string) []string {
 		}
 	}
 	return append(values, value)
-}
-
-func (m *tuiModel) startWeixinFromTUI() tea.Cmd {
-	lang := m.uiLang()
-	return func() tea.Msg {
-		cfg := m.app.appConfig
-		baseURL := strings.TrimSpace(cfg.WeixinBaseURL)
-		if baseURL == "" {
-			baseURL = weixin.DefaultBaseURL
-		}
-		qr, token, err := weixin.StartQRLogin(context.Background(), baseURL, weixin.DefaultBotType)
-		if err != nil {
-			return views.OnboardingWeixinQRMsg{Success: false, Message: err.Error()}
-		}
-		qr = strings.TrimSpace(qr)
-		token = strings.TrimSpace(token)
-		if qr == "" || token == "" {
-			return views.OnboardingWeixinQRMsg{Success: false, Message: tuiText(lang, "weixinQREmpty")}
-		}
-		return views.OnboardingWeixinQRMsg{Success: true, QR: qr, Token: token}
-	}
-}
-
-func (m *tuiModel) pollWeixinFromTUI(token string) tea.Cmd {
-	lang := m.uiLang()
-	return func() tea.Msg {
-		if strings.TrimSpace(token) == "" {
-			return views.OnboardingWeixinPollResultMsg{Status: "error", Message: tuiText(lang, "weixinQREmpty"), Completed: true}
-		}
-		time.Sleep(1 * time.Second)
-		cfg := m.app.appConfig
-		baseURL := strings.TrimSpace(cfg.WeixinBaseURL)
-		if baseURL == "" {
-			baseURL = weixin.DefaultBaseURL
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		result, status, err := weixin.PollQRStatus(ctx, baseURL, token)
-		if err != nil {
-			return views.OnboardingWeixinPollResultMsg{Token: token, Status: "error", Message: err.Error(), Completed: !weixin.IsQRLoginRetryableError(err)}
-		}
-		msg := tuiWeixinQRStatusMessage(lang, status, result)
-		if status == weixin.QRLoginStatusConfirmed {
-			if result == nil || !result.Connected {
-				return views.OnboardingWeixinPollResultMsg{Token: token, Status: status.String(), Message: msg, Completed: true}
-			}
-			store := commands.NewFileConfigStore(commands.ResolveDataDir())
-			cfg, _ := store.LoadConfig()
-			cfg.WeixinEnabled = true
-			cfg.WeixinToken = result.BotToken
-			cfg.WeixinAccountID = result.AccountID
-			if result.BaseURL != "" {
-				cfg.WeixinBaseURL = result.BaseURL
-			}
-			if cfg.WeixinLocalMode == nil {
-				local := true
-				cfg.WeixinLocalMode = &local
-			}
-			if err := store.SaveConfig(cfg); err != nil {
-				return views.OnboardingWeixinPollResultMsg{Token: token, Status: status.String(), Message: tuiFormat(lang, "saveConfigFailed", err.Error()), Completed: true}
-			}
-			m.app.appConfig = cfg
-			return views.OnboardingWeixinPollResultMsg{Token: token, Status: status.String(), Message: tuiText(lang, "weixinBoundShort"), Success: true, Completed: true, AccountID: result.AccountID}
-		}
-		if status == weixin.QRLoginStatusExpired {
-			return views.OnboardingWeixinPollResultMsg{Token: token, Status: status.String(), Message: msg, Completed: true}
-		}
-		statusText := status.String()
-		return views.OnboardingWeixinPollResultMsg{Token: token, Status: statusText, Message: msg, Completed: tuiWeixinQRStatusIsTerminal(statusText)}
-	}
-}
-
-func tuiWeixinQRStatusIsTerminal(status string) bool {
-	switch strings.ToLower(strings.TrimSpace(status)) {
-	case "error", "failed", "fail", "cancelled", "canceled":
-		return true
-	default:
-		return false
-	}
-}
-
-func tuiWeixinQRStatusMessage(lang string, status weixin.QRLoginStatus, result *weixin.QRLoginResult) string {
-	switch status {
-	case weixin.QRLoginStatusWait:
-		return tuiText(lang, "weixinWaitingScan")
-	case weixin.QRLoginStatusScanned:
-		return tuiText(lang, "weixinScannedConfirm")
-	case weixin.QRLoginStatusConfirmed:
-		if result != nil && result.Connected {
-			return tuiText(lang, "weixinBoundShort")
-		}
-	case weixin.QRLoginStatusExpired:
-		return tuiText(lang, "weixinQRExpired")
-	}
-	if result != nil && strings.TrimSpace(result.Message) != "" {
-		return result.Message
-	}
-	statusText := status.String()
-	if tuiWeixinQRStatusIsTerminal(statusText) {
-		return tuiText(lang, "weixinQRFailed")
-	}
-	return statusText
 }
 
 func (m *tuiModel) finishOnboardingFromTUI() tea.Cmd {

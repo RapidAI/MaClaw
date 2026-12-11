@@ -17,7 +17,10 @@
     roomsOpen: false,
     frameToken: "",
     frameBot: "",
-    pictureSocket: null
+    pictureSocket: null,
+    watchBot: "",
+    watchEpoch: 0,
+    watchSeq: 0
   };
 
   function $(id) { return document.getElementById(id); }
@@ -27,11 +30,13 @@
     options.headers = options.headers || {};
     return fetch(path, options);
   }
-  function json(path, body, method) {
+  function json(path, body, method, options) {
+    options = options || {};
     return api(path, {
       method: method || "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {})
+      body: JSON.stringify(body || {}),
+      signal: options.signal
     }).then(function (res) {
       return res.json().then(function (data) { return { status: res.status, data: data }; });
     });
@@ -61,12 +66,27 @@
     $("login-error").textContent = messages[code] || (data && data.message) || "没能登录";
   }
 
+  var loginGen = 0;
+  function bindLogin(gen, advance) {
+    return function (res) {
+      if (gen !== loginGen) return;
+      if (res.status >= 400 || !res.data || !res.data.ok) { loginError(res.data); return; }
+      advance();
+    };
+  }
+  function bindLoginFail(gen) {
+    return function () {
+      if (gen !== loginGen) return;
+      loginError({ message: "网络不通" });
+    };
+  }
   $("login-card").addEventListener("submit", function (event) {
     event.preventDefault();
     if (state.step === "tenant") {
       state.tenantId = $("mbot-tenant").value.trim();
       if (!state.tenantId) { loginError({ code: "TENANT_REQUIRED" }); return; }
       localStorage.setItem("maclawMbotLastTenant", state.tenantId);
+      loginGen++;
       showLogin("contact");
       return;
     }
@@ -77,22 +97,19 @@
       var path = "/api/mbot/auth/email/send-code";
       if (state.kind === "email") payload.email = state.contact;
       else { payload.phone_number = state.contact; path = "/api/mbot/auth/phone/send-code"; }
-      json(path, payload).then(function (res) {
-        if (res.status >= 400 || !res.data.ok) { loginError(res.data); return; }
-        showLogin("code");
-      }).catch(function () { loginError({ message: "网络不通" }); });
+      var sendGen = ++loginGen;
+      json(path, payload).then(bindLogin(sendGen, function () { showLogin("code"); })).catch(bindLoginFail(sendGen));
       return;
     }
     var verifyPath = state.kind === "email" ? "/api/mbot/auth/email/verify" : "/api/mbot/auth/phone/verify";
     var verifyBody = { tenant_id: state.tenantId, verify_code: $("mbot-code").value.trim() };
     if (state.kind === "email") verifyBody.email = state.contact;
     else verifyBody.phone_number = state.contact;
-    json(verifyPath, verifyBody).then(function (res) {
-      if (res.status >= 400 || !res.data.ok) { loginError(res.data); return; }
-      enterApp();
-    }).catch(function () { loginError({ message: "网络不通" }); });
+    var verifyGen = ++loginGen;
+    json(verifyPath, verifyBody).then(bindLogin(verifyGen, enterApp)).catch(bindLoginFail(verifyGen));
   });
   $("login-back").addEventListener("click", function () {
+    loginGen++;
     showLogin(state.step === "code" ? "contact" : "tenant");
   });
 
@@ -102,7 +119,9 @@
     shell.dataset.layout = mode;
     if (mode === "phone" && state.layout !== "phone") {
       state.listOpen = false;
+      var shutComputer = state.computerOpen;
       state.computerOpen = false;
+      if (shutComputer) stopPicture();
     }
     state.layout = mode;
     shell.dataset.list = state.listOpen ? "open" : "closed";
@@ -140,6 +159,7 @@
         $("chat-title").textContent = bot.name || bot.id;
         $("thread").textContent = "";
         refreshRooms();
+        startFeatureCadence();
         renderBots();
         applyLayout();
         openComputer();
@@ -152,14 +172,24 @@
   function renderRows(entries) {
     var rows = mbotVisibleRows(entries);
     var thread = $("thread");
+    var added = false;
     rows.forEach(function (row) {
       var bubble = document.createElement("div");
-      bubble.className = "bubble";
-      bubble.textContent = row.text || "";
+      bubble.className = "bubble" + (row.role === "user" ? " mine" : "") + (row.failed ? " failed" : "");
+      if (row.id) bubble.dataset.id = String(row.id);
+      var body = document.createElement("div");
+      body.textContent = row.text || "";
+      bubble.appendChild(body);
       if (row.attachmentNote) {
         var note = document.createElement("div");
         note.textContent = row.attachmentNote;
         bubble.appendChild(note);
+      }
+      if (row.attention) {
+        var why = document.createElement("div");
+        why.className = "attention";
+        why.textContent = row.attention;
+        bubble.appendChild(why);
       }
       if (row.askOptions) {
         var ask = document.createElement("div");
@@ -168,34 +198,54 @@
           var choice = document.createElement("button");
           choice.type = "button";
           choice.textContent = String(option);
-          choice.addEventListener("click", function () { sendText(String(option)); });
+          choice.addEventListener("click", function () {
+            if (!state.selected || !row.id) return;
+            sendText(String(option));
+            var patch = mbotResolveAsk(state.selected, row.id, "mbot");
+            api(patch.url, { method: patch.method, headers: patch.headers, body: JSON.stringify(patch.body) });
+            if (ask.parentNode && ask.parentNode.removeChild) ask.parentNode.removeChild(ask);
+          });
           ask.appendChild(choice);
         });
-        if (row.takeover) {
-          var take = document.createElement("button");
-          take.type = "button";
-          take.textContent = "打开电脑";
-          take.addEventListener("click", function () {
-            state.computerOpen = true;
-            applyLayout();
-            openComputer();
-          });
-          ask.appendChild(take);
-        }
         bubble.appendChild(ask);
       }
-      thread.appendChild(bubble);
+      if (row.takeover) {
+        var take = document.createElement("button");
+        take.type = "button";
+        take.textContent = "接管";
+        take.addEventListener("click", function () {
+          state.computerOpen = true;
+          applyLayout();
+          openComputer();
+        });
+        bubble.appendChild(take);
+      }
+      var existing = null;
+      if (row.id) {
+        var kids = thread.children || [];
+        for (var i = 0; i < kids.length; i++) {
+          if (kids[i].dataset && kids[i].dataset.id === String(row.id)) { existing = kids[i]; break; }
+        }
+      }
+      if (existing && existing.replaceWith) {
+        existing.replaceWith(bubble);
+      } else {
+        thread.appendChild(bubble);
+        added = true;
+      }
     });
-    thread.scrollTop = thread.scrollHeight;
+    if (added) thread.scrollTop = thread.scrollHeight;
   }
 
+  var chatSendSeq = 0;
   function sendText(text) {
     if (!state.selected || !text) return;
     var mine = document.createElement("div");
     mine.className = "bubble mine";
     mine.textContent = text;
     $("thread").appendChild(mine);
-    json("/api/v1/bots/" + encodeURIComponent(state.selected) + "/messages", { text: text });
+    var req = mbotSendMessage(state.selected, text, "mbot-" + (++chatSendSeq));
+    api(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body) });
   }
 
   $("composer").addEventListener("submit", function (event) {
@@ -206,24 +256,36 @@
   });
 
   var conversationTimer = 0;
+  var conversationGen = 0;
   function pollConversation() {
     window.clearTimeout(conversationTimer);
+    var gen = ++conversationGen;
+    if (state.conversationAbort) {
+      state.conversationAbort.abort();
+      state.conversationAbort = null;
+    }
     if (!state.selected || !mbotShouldPoll(hiddenFor())) return;
-    var poll = mbotConversationPoll(state.selected, state.after);
+    var botId = state.selected;
+    var poll = mbotConversationPoll(botId, state.after);
     var controller = new AbortController();
     state.conversationAbort = controller;
     api(poll.url, { signal: controller.signal }).then(function (res) { return res.json(); }).then(function (page) {
+      if (gen !== conversationGen || state.selected !== botId) return;
       var entries = (page && page.entries) || [];
-      if (page && page.next) state.after = page.next;
+      if (page && page.reset) $("thread").textContent = "";
+      if (page && typeof page.next === "number") state.after = page.next;
       var visible = mbotVisibleRows(entries);
-      if (document.hidden && visible.length) state.seen[state.selected] = true;
+      if (document.hidden && visible.length) state.seen[botId] = true;
       renderRows(entries);
       renderBots();
     }).catch(function () {}).then(function () {
+      if (gen !== conversationGen) return;
       conversationTimer = window.setTimeout(pollConversation, 400);
     });
   }
 
+  var pictureGen = 0;
+  var pictureAbort = null;
   function closePicture() {
     window.clearTimeout(state.frameTimer);
     if (state.pictureSocket) {
@@ -236,28 +298,85 @@
       state.h264Close = null;
     }
   }
+  function showComputerNote(id, copy) {
+    var node = $(id);
+    if (!node) return;
+    if (copy) {
+      node.textContent = copy;
+      node.classList.remove("hidden");
+    } else {
+      node.textContent = "";
+      node.classList.add("hidden");
+    }
+  }
+  function clearComputerNotes() {
+    showComputerNote("computer-lock", "");
+    showComputerNote("computer-attention", "");
+  }
+  function nextWatchEpoch() {
+    state.watchSeq += 1;
+    return state.watchSeq;
+  }
+  function releaseWatch() {
+    var botId = state.watchBot;
+    var epoch = state.watchEpoch;
+    state.watchBot = "";
+    state.watchEpoch = 0;
+    if (!botId || !(epoch > 0)) return;
+    var release = mbotDesktopRelease(botId, epoch);
+    json(release.url, release.body).then(function () {}, function () {});
+  }
+  function abandonPicture() {
+    pictureGen++;
+    if (pictureAbort) {
+      pictureAbort.abort();
+      pictureAbort = null;
+    }
+    closePicture();
+    clearComputerNotes();
+  }
+  function stopPicture() {
+    releaseWatch();
+    abandonPicture();
+  }
 
-  function showAsleep(botId) {
+  function showAsleep(botId, kind) {
     var stage = $("computer-stage");
-    if (stage.dataset.wake === botId) return;
+    if (kind !== "unavailable") kind = "asleep";
+    if (stage.dataset.wake === botId + ":" + kind) return;
     stage.textContent = "";
-    stage.dataset.wake = botId;
+    stage.dataset.wake = botId + ":" + kind;
     var box = document.createElement("div");
     box.className = "computer-empty";
     var note = document.createElement("p");
+    if (kind === "unavailable") {
+      note.textContent = mbotDesktopUnavailableCopy();
+      box.appendChild(note);
+      stage.appendChild(box);
+      return;
+    }
     note.textContent = mbotDesktopAsleepCopy();
     var button = document.createElement("button");
     button.type = "button";
     button.className = "primary";
     button.textContent = "唤醒";
     button.addEventListener("click", function () {
-      var wake = mbotDesktopWake(botId);
+      var wake = mbotDesktopWake(botId, state.watchEpoch);
+      var gen = pictureGen;
       button.disabled = true;
-      json(wake.url, wake.body).then(function () {
+      json(wake.url, wake.body).then(function (res) {
+        if (gen !== pictureGen || state.selected !== botId || !state.computerOpen) return;
+        if (res.status >= 400 || (res.data && res.data.ok === false)) {
+          button.disabled = false;
+          return;
+        }
         stage.dataset.wake = "";
         state.frameToken = "";
         openComputer();
-      }).catch(function () { button.disabled = false; });
+      }).catch(function () {
+        if (gen !== pictureGen || state.selected !== botId) return;
+        button.disabled = false;
+      });
     });
     box.appendChild(note);
     box.appendChild(button);
@@ -336,60 +455,103 @@
   }
 
   function openComputer() {
-    closePicture();
+    var bot = selectedBot();
+    var keeping = !!(bot && state.computerOpen && state.watchBot === bot.id && state.watchEpoch > 0 && bot.desktop_mode !== "none" && bot.desktop_type !== "none");
+    var epoch = keeping ? state.watchEpoch : 0;
+    if (!keeping) releaseWatch();
+    abandonPicture();
+    var gen = pictureGen;
     var stage = $("computer-stage");
     stage.textContent = "";
     stage.dataset.wake = "";
     stage.onpointerdown = null;
-    var bot = selectedBot();
     if (!bot || bot.desktop_mode === "none" || bot.desktop_type === "none") {
       stage.textContent = mbotNoComputerCopy();
       return;
     }
+    if (!state.computerOpen) return;
     if (state.frameBot !== bot.id) {
       state.frameToken = "";
       state.frameBot = bot.id;
     }
-    var pointer = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap" });
-    if (pointer) {
-      stage.textContent = "正在读取这台设备的画面";
-      stage.onpointerdown = function (event) {
-        if (event.target && event.target.closest && event.target.closest("button")) return;
-        var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: event.offsetX, y: event.offsetY });
-        if (!body) return;
-        json(body.url, body.body);
-      };
-      pollFrame(bot.id);
-      return;
-    }
-    api("/api/v1/bots/" + encodeURIComponent(bot.id) + "/desktop").then(function (res) { return res.json(); }).then(function (view) {
-      if (state.selected !== bot.id) return;
+    if (!(epoch > 0)) epoch = nextWatchEpoch();
+    state.watchBot = bot.id;
+    state.watchEpoch = epoch;
+    var hold = mbotDesktopHold(bot.id, epoch);
+    var controller = new AbortController();
+    pictureAbort = controller;
+    json(hold.url, hold.body, "POST", { signal: controller.signal }).then(function (res) {
+      if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
+      if (!res || res.status >= 400) {
+        stage.textContent = mbotNoComputerCopy();
+        return;
+      }
+      var view = res.data || {};
+      var kind = mbotDesktopEmptyKind(view.desktop_state);
+      if (kind) {
+        showComputerNote("computer-lock", "");
+        showComputerNote("computer-attention", mbotWatchAttention(view));
+        showAsleep(bot.id, kind);
+        return;
+      }
+      var pointer = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap" });
+      if (pointer) {
+        showComputerNote("computer-lock", "");
+        showComputerNote("computer-attention", mbotWatchAttention(view));
+        stage.textContent = "正在读取这台设备的画面";
+        stage.onpointerdown = function (event) {
+          if (event.target && event.target.closest && event.target.closest("button")) return;
+          var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: event.offsetX, y: event.offsetY });
+          if (!body) return;
+          json(body.url, body.body);
+        };
+        pollFrame(bot.id);
+        return;
+      }
       var socketURL = mbotPictureSocket(view, window.location.href);
-      if (mbotDesktopNeedsWake(view && view.desktop_state) || !socketURL) {
-        showAsleep(bot.id);
+      if (!socketURL) {
+        showComputerNote("computer-lock", "");
+        showComputerNote("computer-attention", mbotWatchAttention(view));
+        showAsleep(bot.id, "asleep");
         return;
       }
       stage.textContent = "";
+      showComputerNote("computer-lock", mbotReadOnlyCopy());
+      showComputerNote("computer-attention", mbotWatchAttention(view));
       var canvas = document.createElement("canvas");
       stage.appendChild(canvas);
       var socket = new WebSocket(socketURL);
       state.pictureSocket = socket;
       state.h264Close = attachH264(canvas, socket);
-    }).catch(function () { stage.textContent = mbotNoComputerCopy(); });
+    }).catch(function () {
+      if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
+      stage.textContent = mbotNoComputerCopy();
+    });
   }
 
   function pollFrame(botId) {
     window.clearTimeout(state.frameTimer);
-    if (!mbotShouldPoll(hiddenFor())) return;
+    var gen = pictureGen;
+    if (pictureAbort) {
+      pictureAbort.abort();
+      pictureAbort = null;
+    }
+    if (!state.computerOpen || !mbotShouldPoll(hiddenFor())) return;
     if (state.selected !== botId) return;
-    json("/api/v1/bots/" + encodeURIComponent(botId) + "/desktop/frame", mbotFrameRequest(state.frameToken)).then(function (res) {
-      if (state.selected !== botId) return;
+    var controller = new AbortController();
+    pictureAbort = controller;
+    json("/api/v1/bots/" + encodeURIComponent(botId) + "/desktop/frame", mbotFrameRequest(state.frameToken), "POST", { signal: controller.signal }).then(function (res) {
+      if (gen !== pictureGen || !state.computerOpen || state.selected !== botId) return;
       var view = mbotFrameView(res.data || {});
       if (view.frameToken) state.frameToken = view.frameToken;
-      if (view.empty) { showAsleep(botId); return; }
+      var frameKind = mbotDesktopEmptyKind(view.desktopState);
+      if (frameKind) { showAsleep(botId, frameKind); return; }
       if (view.dataURL) paintFrame(view.dataURL);
     }).catch(function () {});
-    state.frameTimer = window.setTimeout(function () { pollFrame(botId); }, mbotFramePollIntervalMs());
+    state.frameTimer = window.setTimeout(function () {
+      if (gen !== pictureGen) return;
+      pollFrame(botId);
+    }, mbotFramePollIntervalMs());
   }
 
   function refreshRooms() {
@@ -409,6 +571,24 @@
     });
   }
 
+  var featureTicks = 0;
+  function armFeatureCadence() {
+    window.clearTimeout(state.featureTimer);
+    if (!selectedBot()) return;
+    state.featureTimer = window.setTimeout(featureTick, 5000);
+  }
+  function featureTick() {
+    window.clearTimeout(state.featureTimer);
+    if (!selectedBot()) return;
+    featureTicks++;
+    if (mbotFeaturesDue(featureTicks)) refreshRooms();
+    armFeatureCadence();
+  }
+  function startFeatureCadence() {
+    featureTicks = 0;
+    armFeatureCadence();
+  }
+
   function renderRooms(list) {
     var host = $("room-list");
     host.textContent = "";
@@ -422,8 +602,10 @@
       button.className = "room-row";
       button.textContent = room.name || room.id;
       button.addEventListener("click", function () {
+        roomGen++;
         state.roomId = room.id;
         state.roomName = room.name || "";
+        $("room-thread").textContent = "";
         pollRoom();
       });
       host.appendChild(button);
@@ -436,15 +618,26 @@
     }).catch(function () { renderRooms([]); });
   }
 
+  var roomGen = 0;
+  function roomAlreadyShown(host, id) {
+    var kids = host.children || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].dataset && kids[i].dataset.id === id) return true;
+    }
+    return false;
+  }
   function pollRoom() {
     window.clearTimeout(state.roomTimer);
     if (!state.roomId || !state.roomsOpen || !mbotShouldPoll(hiddenFor())) return;
-    var request = mbotSaidRequest(state.roomId);
+    var gen = roomGen;
+    var roomId = state.roomId;
+    var request = mbotSaidRequest(roomId);
     api(request.url).then(function (res) { return res.json(); }).then(function (data) {
+      if (gen !== roomGen || state.roomId !== roomId || !state.roomsOpen) return;
       var host = $("room-thread");
       var items = (data && (data.items || data.messages)) || [];
       items.forEach(function (item) {
-        if (item && item.id && host.querySelector('[data-id="' + item.id + '"]')) return;
+        if (item && item.id && roomAlreadyShown(host, item.id)) return;
         var bubble = document.createElement("div");
         bubble.className = "bubble";
         if (item && item.id) bubble.dataset.id = item.id;
@@ -471,12 +664,24 @@
       json("/api/v1/bot-rooms/" + encodeURIComponent(state.roomId), body, "PUT").then(function () { state.roomName = body.name; });
     }
     if (!text) return;
-    var mine = document.createElement("div");
-    mine.className = "bubble mine";
-    mine.textContent = text;
-    $("room-thread").appendChild(mine);
-    $("room-text").value = "";
-    json("/api/v1/bot-rooms/" + encodeURIComponent(state.roomId) + "/messages", { text: text });
+    var sendGen = roomGen;
+    var sendRoom = state.roomId;
+    json("/api/v1/bot-rooms/" + encodeURIComponent(sendRoom) + "/messages", { text: text }).then(function (res) {
+      if (sendGen !== roomGen || state.roomId !== sendRoom || !state.roomsOpen) return;
+      if (!res || res.status >= 400) return;
+      var message = res.data && res.data.message;
+      if (!message || typeof message !== "object") return;
+      var host = $("room-thread");
+      if (message.id && roomAlreadyShown(host, message.id)) return;
+      var shown = message.text || message.content || "";
+      if (!shown) return;
+      var bubble = document.createElement("div");
+      bubble.className = "bubble";
+      if (message.id) bubble.dataset.id = message.id;
+      bubble.textContent = shown;
+      host.appendChild(bubble);
+      if ($("room-text").value.trim() === text) $("room-text").value = "";
+    });
   });
 
   function hiddenFor() {
@@ -502,8 +707,8 @@
 
   function onEscape() {
     var target = mbotEscapeTarget({ roomsOpen: state.roomsOpen, computerOpen: state.computerOpen, listOpen: state.listOpen });
-    if (target === "rooms") { state.roomsOpen = false; $("rooms").classList.add("hidden"); return; }
-    if (target === "computer") { state.computerOpen = false; applyLayout(); return; }
+    if (target === "rooms") { closeRooms(); return; }
+    if (target === "computer") { state.computerOpen = false; stopPicture(); applyLayout(); return; }
     if (target === "list") { state.listOpen = false; applyLayout(); }
   }
   document.addEventListener("keydown", function (event) {
@@ -512,21 +717,29 @@
 
   $("list-close").addEventListener("click", function () { state.listOpen = false; applyLayout(); });
   $("list-open").addEventListener("click", function () { state.listOpen = true; applyLayout(); });
-  $("computer-close").addEventListener("click", function () { state.computerOpen = false; closePicture(); applyLayout(); });
+  $("computer-close").addEventListener("click", function () { state.computerOpen = false; stopPicture(); applyLayout(); });
   $("computer-toggle").addEventListener("click", function () {
     state.computerOpen = !state.computerOpen;
     applyLayout();
     if (state.computerOpen) openComputer();
-    else closePicture();
+    else stopPicture();
   });
   $("open-rooms").addEventListener("click", function () {
     state.roomsOpen = true;
     $("rooms").classList.remove("hidden");
     loadRooms();
   });
-  $("rooms-close").addEventListener("click", function () { state.roomsOpen = false; $("rooms").classList.add("hidden"); });
+  function closeRooms() {
+    roomGen++;
+    state.roomsOpen = false;
+    window.clearTimeout(state.roomTimer);
+    $("rooms").classList.add("hidden");
+  }
+  $("rooms-close").addEventListener("click", closeRooms);
 
+  var settingsGen = 0;
   function renderSettings(page) {
+    var gen = ++settingsGen;
     var pages = mbotSettingsPages();
     var nav = $("settings-nav");
     nav.textContent = "";
@@ -557,12 +770,14 @@
     }
     if (current === "credits") {
       api("/api/v1/bots/credits").then(function (res) { return res.json(); }).then(function (data) {
+        if (gen !== settingsGen) return;
         body.textContent = JSON.stringify(data);
       });
       return;
     }
     if (current === "computer") {
       api("/api/v1/bots/desktop-node").then(function (res) { return res.json(); }).then(function (data) {
+        if (gen !== settingsGen) return;
         var rows = mbotSelectableComputers(data.items || data.nodes || data || []);
         rows.forEach(function (row) {
           var line = document.createElement("div");
@@ -587,6 +802,7 @@
       var result = document.createElement("p");
       save.addEventListener("click", function () {
         json("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network", { route: route.value.trim() }, "PUT").then(function (res) {
+          if (gen !== settingsGen) return;
           var code = (res.data && res.data.code) || mbotNetworkFailure(res.status);
           result.textContent = res.status + (code ? " " + code : "");
         });
@@ -595,6 +811,7 @@
       body.appendChild(save);
       body.appendChild(result);
       api("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network").then(function (res) { return res.json(); }).then(function (data) {
+        if (gen !== settingsGen) return;
         if (data && data.route) route.value = data.route;
       }).catch(function () {});
       return;
@@ -610,10 +827,14 @@
     };
     if (!loads[current]) { body.textContent = title; return; }
     api(loads[current]).then(function (res) { return res.json(); }).then(function (data) {
+      if (gen !== settingsGen) return;
       var pre = document.createElement("pre");
       pre.textContent = JSON.stringify(data, null, 2);
       body.appendChild(pre);
-    }).catch(function () { body.textContent = "读不到这一页"; });
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.textContent = "读不到这一页";
+    });
   }
 
   $("open-settings").addEventListener("click", function () {
@@ -635,9 +856,14 @@
   window.addEventListener("resize", applyLayout);
   var remembered = localStorage.getItem("maclawMbotLastTenant");
   if (remembered) $("mbot-tenant").value = remembered;
+  var sessionGen = loginGen;
   api("/api/mbot/session").then(function (res) {
+    if (sessionGen !== loginGen) return;
     if (res.status === 401) { showLogin("tenant"); return; }
     if (!res.ok) { showLogin("tenant"); return; }
     enterApp();
-  }).catch(function () { showLogin("tenant"); });
+  }).catch(function () {
+    if (sessionGen !== loginGen) return;
+    showLogin("tenant");
+  });
 })();

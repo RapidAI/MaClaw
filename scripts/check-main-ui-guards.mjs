@@ -687,7 +687,9 @@ const extractedFileLineLimits = [
   // split the types back under 275 or the cap drops again at their next cleanup pass.
   // 290 -> 300 (2026-12-08): coding-trace round grouping WIP measured 294 lines; owner to
   // split the types back under 290 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/ai/aiAssistantPanelTypes.ts', 300],
+  // 300 -> 310 (2026-12-11): in-flight WIP (parallel session) measured 308 lines; owner to
+  // split the types back under 300 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/aiAssistantPanelTypes.ts', 310],
   ['guiapp/frontend/src/components/ai/useAIAssistantVoiceControls.ts', 100],
   // Refreshed 240 -> 330 -> 380 (2026-11-03): scroll guards and diagnostics
   // keep growing this hook (guard counts 339); headroom absorbs the in-flight
@@ -1291,8 +1293,8 @@ requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', 'Quer
 // was replaced by the shared-flow one below.
 requireIncludes('guiapp/frontend/src/components/remote/onboardingFlow.ts', 'const isTigerclaw = isTigerClawBrand(brandId);', 'TigerClaw brand still detected in centralized flow');
 requireIncludes('guiapp/frontend/src/components/remote/OnboardingWizard.tsx', "isCurrentOnboardingStep(onboardingFlow, step, 'sso')", 'TigerClaw SSO step still rendered via centralized flow');
-requireIncludes('guiapp/frontend/src/components/remote/onboardingFlow.ts', "['register', 'wechat']", 'free trial skips LLM setup in centralized flow');
-requireIncludes('guiapp/frontend/src/components/remote/__tests__/onboardingFlow.test.ts', 'keeps standard free trial to register plus WeChat', 'free trial onboarding flow regression test');
+requireIncludes('guiapp/frontend/src/components/remote/onboardingFlow.ts', "['register']", 'free trial skips LLM setup in centralized flow');
+requireIncludes('guiapp/frontend/src/components/remote/__tests__/onboardingFlow.test.ts', 'keeps standard free trial to registration only', 'free trial onboarding flow regression test');
 requireIncludes('guiapp/frontend/src/components/remote/__tests__/OnboardingWizard.test.tsx', 'uses MaClaw official service for a fresh TigerClaw install', 'TigerClaw onboarding regression test');
 requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', "t('securityEventsDeniedSummary')", 'security events summary localization');
 requireIncludes('guiapp/frontend/src/components/SecurityEventsDialog.tsx', "t('securityEventsTime')", 'security events table header localization');

@@ -475,9 +475,6 @@ func TestOnboardingSetLangRelocalizesStatuses(t *testing.T) {
 	if got := m.remoteStatus; got != onboardingText("en", "notActivated") {
 		t.Fatalf("remote status = %q", got)
 	}
-	if got := m.weixinStatus; got != onboardingText("en", "notBound") {
-		t.Fatalf("weixin status = %q", got)
-	}
 }
 
 func TestOnboardingSetLangPreservesActivatedMachineID(t *testing.T) {
@@ -511,7 +508,7 @@ func TestOnboardingLoadTreatsHubViewerAsServiceReady(t *testing.T) {
 	if m.cursor != onboardingRowFinish {
 		t.Fatalf("cursor = %d, want finish row", m.cursor)
 	}
-	if got := m.nextStepText(); got != onboardingText("zh", "nextRedeemOptionalWeixin") {
+	if got := m.nextStepText(); got != onboardingText("zh", "nextRedeem") {
 		t.Fatalf("next step = %q", got)
 	}
 	m.SetLang("en")
@@ -521,66 +518,10 @@ func TestOnboardingLoadTreatsHubViewerAsServiceReady(t *testing.T) {
 }
 
 func TestOnboardingQRUsesCompactTerminalRendering(t *testing.T) {
-	rendered := renderOnboardingQR("https://example.com/weixin-login?token=test", 120)
+	rendered := renderOnboardingQR("https://example.com/login?token=test", 120)
 	lines := strings.Split(strings.TrimSpace(stripANSIForTest(rendered)), "\n")
 	if len(lines) > 20 {
 		t.Fatalf("compact QR rendered too many lines: %d", len(lines))
-	}
-}
-
-func TestOnboardingQRViewHidesSetupRowsToFitTerminal(t *testing.T) {
-	m := NewOnboardingModel("zh")
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-	view := stripANSIForTest(m.View())
-	if strings.Contains(view, "HubCenter") || strings.Contains(view, "Hub 激活") {
-		t.Fatalf("QR view should prioritize the scan panel instead of full setup rows:\n%s", view)
-	}
-	if strings.Contains(view, "payload:") || strings.Contains(view, "token=test") {
-		t.Fatalf("QR view should not expose payload when the QR fits:\n%s", view)
-	}
-}
-
-func TestOnboardingQRViewHidesPayloadWhenQRFits(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 60})
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-
-	view := stripANSIForTest(m.View())
-	if strings.Contains(view, "payload:") || strings.Contains(view, "token=test") {
-		t.Fatalf("QR payload should stay hidden when rendered QR fits:\n%s", view)
-	}
-	if !strings.Contains(view, "Payload appears only when QR cannot fit") {
-		t.Fatalf("scan footer should explain payload fallback:\n%s", view)
-	}
-}
-
-func TestOnboardingQRPayloadFitsNarrowTerminal(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m, _ = m.Update(tea.WindowSizeMsg{Width: 24, Height: 8})
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-
-	view := stripANSIForTest(m.View())
-	if !strings.Contains(view, "payload:") {
-		t.Fatalf("narrow QR view should expose payload fallback:\n%s", view)
-	}
-	for _, line := range strings.Split(view, "\n") {
-		if got := lipgloss.Width(line); got > 24 {
-			t.Fatalf("line width = %d, want <= 24: %q\nview:\n%s", got, line, view)
-		}
-	}
-}
-
-func TestOnboardingQRPayloadPrefixFollowsLanguage(t *testing.T) {
-	m := NewOnboardingModel("zh")
-	m, _ = m.Update(tea.WindowSizeMsg{Width: 24, Height: 8})
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-
-	view := stripANSIForTest(m.View())
-	if !strings.Contains(view, "载荷:") {
-		t.Fatalf("Chinese QR fallback should localize payload prefix:\n%s", view)
-	}
-	if strings.Contains(view, "payload:") {
-		t.Fatalf("Chinese QR fallback should not keep the English payload prefix:\n%s", view)
 	}
 }
 
@@ -590,141 +531,6 @@ func TestFitOnboardingRespectsTinyWidths(t *testing.T) {
 		if lipgloss.Width(got) > max(0, width) {
 			t.Fatalf("fitOnboarding width %d produced %q with display width %d", width, got, lipgloss.Width(got))
 		}
-	}
-}
-
-func TestOnboardingQRViewEscReturnsToSetupRows(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-	m.weixinToken = "token-test"
-
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	view := stripANSIForTest(m.View())
-	if m.weixinQR != "" || m.weixinToken != "" {
-		t.Fatalf("QR state should be cleared after Esc, qr=%q token=%q", m.weixinQR, m.weixinToken)
-	}
-	if m.weixinStatus != onboardingText("en", "notBound") {
-		t.Fatalf("status after Esc = %q, want not bound", m.weixinStatus)
-	}
-	if !strings.Contains(view, "First-run Setup") || !strings.Contains(view, "HubCenter") {
-		t.Fatalf("Esc should return to setup rows:\n%s", view)
-	}
-}
-
-func TestOnboardingQRPollAfterEscIsIgnored(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-	m.weixinToken = "token-test"
-
-	m, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	m, _ = m.Update(OnboardingWeixinPollResultMsg{Token: "token-test", Status: "confirmed", Message: "bound", Success: true, Completed: true})
-	if m.weixinDone || m.weixinStatus != onboardingText("en", "notBound") {
-		t.Fatalf("late poll after Esc should be ignored, done=%v status=%q", m.weixinDone, m.weixinStatus)
-	}
-}
-
-func TestOnboardingQRStalePollResultIsIgnored(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/weixin-login?token=new"
-	m.weixinToken = "new-token"
-	m.weixinStatus = "waiting"
-
-	m, _ = m.Update(OnboardingWeixinPollResultMsg{Token: "old-token", Status: "expired", Message: "expired", Completed: true})
-	if m.weixinQR == "" || m.weixinToken != "new-token" || m.weixinStatus != "waiting" {
-		t.Fatalf("stale poll should not mutate current QR state: qr=%q token=%q status=%q", m.weixinQR, m.weixinToken, m.weixinStatus)
-	}
-}
-
-func TestOnboardingQREmptyTokenPollDuringActiveQRIsIgnored(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/weixin-login?token=new"
-	m.weixinToken = "new-token"
-	m.weixinStatus = "waiting"
-
-	m, _ = m.Update(OnboardingWeixinPollResultMsg{Status: "error", Message: "empty token", Completed: true})
-	if m.weixinQR == "" || m.weixinToken != "new-token" || m.weixinStatus != "waiting" {
-		t.Fatalf("empty-token poll should not mutate active QR state: qr=%q token=%q status=%q", m.weixinQR, m.weixinToken, m.weixinStatus)
-	}
-}
-
-func TestOnboardingQRMessageTrimsTokenForPolling(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinBusy = true
-
-	m, cmd := m.Update(OnboardingWeixinQRMsg{Success: true, QR: " https://example.com/qr ", Token: " token-test "})
-	if m.weixinQR != "https://example.com/qr" || m.weixinToken != "token-test" {
-		t.Fatalf("QR state not trimmed, qr=%q token=%q", m.weixinQR, m.weixinToken)
-	}
-	msg, ok := onboardingPollMsgFromCmdForTest(cmd)
-	if !ok || msg.Token != "token-test" {
-		t.Fatalf("poll cmd = %#v, want trimmed token", msg)
-	}
-}
-
-func TestOnboardingQRTickShowsProgress(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/qr"
-	m.weixinToken = "token-test"
-	m.weixinStatus = onboardingText("en", "waitingScan")
-
-	m, cmd := m.Update(OnboardingWeixinTickMsg{Token: "token-test"})
-	if m.weixinElapsed != 1 || cmd == nil {
-		t.Fatalf("tick should advance and keep ticking, elapsed=%d cmdNil=%v", m.weixinElapsed, cmd == nil)
-	}
-	view := stripANSIForTest(m.View())
-	if !strings.Contains(view, "(1s)") {
-		t.Fatalf("view should show elapsed polling progress:\n%s", view)
-	}
-}
-
-func TestOnboardingQRExpiredAutoRefreshes(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-	m.weixinToken = "token-test"
-
-	m, cmd := m.Update(OnboardingWeixinPollResultMsg{Token: "token-test", Status: "expired", Message: "expired", Completed: true})
-	if cmd == nil {
-		t.Fatal("expired QR should request a fresh QR automatically")
-	}
-	if m.weixinRefreshes != 1 || !m.weixinBusy || m.weixinQR != "" || m.weixinToken != "" {
-		t.Fatalf("refresh state = refreshes=%d busy=%v qr=%q token=%q", m.weixinRefreshes, m.weixinBusy, m.weixinQR, m.weixinToken)
-	}
-	if !onboardingStartMsgFromCmdForTest(cmd) {
-		t.Fatalf("command = %#v, want OnboardingStartWeixinMsg", cmd())
-	}
-}
-
-func TestOnboardingQRBusyTickShowsProgress(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinBusy = true
-	m.weixinStatus = onboardingText("en", "requestingQR")
-
-	m, cmd := m.Update(OnboardingWeixinTickMsg{})
-	if m.weixinElapsed != 1 || cmd == nil {
-		t.Fatalf("busy tick should advance and keep ticking, elapsed=%d cmdNil=%v", m.weixinElapsed, cmd == nil)
-	}
-	view := stripANSIForTest(m.View())
-	if !strings.Contains(view, "(1s)") {
-		t.Fatalf("busy view should show elapsed progress:\n%s", view)
-	}
-}
-
-func TestOnboardingQRAutoRefreshCanBeCancelled(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinBusy = true
-	m.weixinStatus = onboardingText("en", "refreshingQR")
-
-	m, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-	if cmd != nil {
-		t.Fatalf("cancel command = %#v, want nil", cmd)
-	}
-	if m.weixinBusy || m.weixinQR != "" || m.weixinToken != "" || m.weixinStatus != onboardingText("en", "notBound") {
-		t.Fatalf("cancel state busy=%v qr=%q token=%q status=%q", m.weixinBusy, m.weixinQR, m.weixinToken, m.weixinStatus)
-	}
-
-	m, _ = m.Update(OnboardingWeixinQRMsg{Success: true, QR: "https://example.com/stale", Token: "stale-token"})
-	if m.weixinQR != "" || m.weixinToken != "" {
-		t.Fatalf("stale QR response should be ignored after cancel, qr=%q token=%q", m.weixinQR, m.weixinToken)
 	}
 }
 
@@ -920,98 +726,6 @@ func TestOnboardingSSOPollFailureKeepsManualInputOpen(t *testing.T) {
 	}
 }
 
-func TestOnboardingQRViewEnterRefreshesPollWhileBusy(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/qr"
-	m.weixinToken = "token-test"
-	m.weixinBusy = true
-
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-	if cmd == nil {
-		t.Fatal("Enter during active QR should trigger a status refresh")
-	}
-	msg, ok := cmd().(OnboardingPollWeixinMsg)
-	if !ok || msg.Token != "token-test" {
-		t.Fatalf("command = %#v, want poll for token-test", msg)
-	}
-}
-
-func TestOnboardingQRCompletedFailureReturnsToSetupRows(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-	m.weixinToken = "token-test"
-	m.weixinRefreshes = maxOnboardingWeixinRefreshes
-
-	m, _ = m.Update(OnboardingWeixinPollResultMsg{Token: "token-test", Status: "expired", Message: "expired", Completed: true})
-	if m.weixinQR != "" || m.weixinToken != "" {
-		t.Fatalf("QR state should clear after terminal poll failure, qr=%q token=%q", m.weixinQR, m.weixinToken)
-	}
-	view := stripANSIForTest(m.View())
-	if !strings.Contains(view, "First-run Setup") || !strings.Contains(view, "expired") {
-		t.Fatalf("completed failure should return to setup rows with status:\n%s", view)
-	}
-}
-
-func TestOnboardingQRViewUsesPayloadOnShortTerminal(t *testing.T) {
-	m := NewOnboardingModel("en")
-	m, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 10})
-	m.weixinQR = "https://example.com/weixin-login?token=test"
-
-	view := stripANSIForTest(m.View())
-	if !strings.Contains(view, "Terminal is too small for QR") {
-		t.Fatalf("short terminal should show QR height fallback:\n%s", view)
-	}
-	if !strings.Contains(view, "payload:") {
-		t.Fatalf("short terminal should keep payload fallback visible:\n%s", view)
-	}
-}
-
-func onboardingPollMsgFromCmdForTest(cmd tea.Cmd) (OnboardingPollWeixinMsg, bool) {
-	if cmd == nil {
-		return OnboardingPollWeixinMsg{}, false
-	}
-	msg := cmd()
-	if poll, ok := msg.(OnboardingPollWeixinMsg); ok {
-		return poll, true
-	}
-	batch, ok := msg.(tea.BatchMsg)
-	if !ok {
-		return OnboardingPollWeixinMsg{}, false
-	}
-	for _, item := range batch {
-		if item == nil {
-			continue
-		}
-		if poll, ok := item().(OnboardingPollWeixinMsg); ok {
-			return poll, true
-		}
-	}
-	return OnboardingPollWeixinMsg{}, false
-}
-
-func onboardingStartMsgFromCmdForTest(cmd tea.Cmd) bool {
-	if cmd == nil {
-		return false
-	}
-	msg := cmd()
-	if _, ok := msg.(OnboardingStartWeixinMsg); ok {
-		return true
-	}
-	batch, ok := msg.(tea.BatchMsg)
-	if !ok {
-		return false
-	}
-	for _, item := range batch {
-		if item == nil {
-			continue
-		}
-		if _, ok := item().(OnboardingStartWeixinMsg); ok {
-			return true
-		}
-	}
-	return false
-}
-
 func onboardingPollSSOMsgFromCmdForTest(cmd tea.Cmd) (OnboardingPollSSOMsg, bool) {
 	if cmd == nil {
 		return OnboardingPollSSOMsg{}, false
@@ -1148,20 +862,15 @@ func TestOnboardingNextStepGuidance(t *testing.T) {
 	}
 
 	m.remoteDone = true
-	if got := m.nextStepText(); got != onboardingText("zh", "nextRedeemOptionalWeixin") {
-		t.Fatalf("remote done next step = %q", got)
-	}
-
-	m.weixinDone = true
 	if got := m.nextStepText(); got != onboardingText("zh", "nextRedeem") {
-		t.Fatalf("all done next step = %q", got)
+		t.Fatalf("remote done next step = %q", got)
 	}
 }
 
-func TestOnboardingLabelsWeixinOptional(t *testing.T) {
-	view := stripANSIForTest(NewOnboardingModel("zh").View())
-	if !strings.Contains(view, "微信绑定（可选）") {
-		t.Fatalf("onboarding should label WeChat as optional: %s", view)
+func TestOnboardingHidesWeChatBindingRow(t *testing.T) {
+	view := stripANSIForTest(NewOnboardingModel("en").View())
+	if strings.Contains(view, "WeChat") {
+		t.Fatalf("onboarding should not show a WeChat binding row:\n%s", view)
 	}
 }
 
@@ -1241,11 +950,11 @@ func TestOnboardingResolveIdentityPhoneShowsCodeInput(t *testing.T) {
 
 	// Simulate resolve result: phone method, code sent
 	m, cmd := m.Update(OnboardingResolveIdentityResultMsg{
-		Success:  true,
-		Identity: "13800138000",
-		Method:   "phone",
-		HubURL:   "https://hub.example",
-		TenantID: "tenant-1",
+		Success:    true,
+		Identity:   "13800138000",
+		Method:     "phone",
+		HubURL:     "https://hub.example",
+		TenantID:   "tenant-1",
 		CodeLength: 6,
 	})
 	if cmd == nil {
@@ -1319,10 +1028,10 @@ func TestOnboardingVerifyCodeSuccess(t *testing.T) {
 	m.remoteBusy = true
 
 	m, _ = m.Update(OnboardingVerifyCodeResultMsg{
-		Success:     true,
-		Message:     "activated",
-		HubURL:      "https://hub.example",
-		MachineID:   "machine-123",
+		Success:      true,
+		Message:      "activated",
+		HubURL:       "https://hub.example",
+		MachineID:    "machine-123",
 		MachineReady: true,
 	})
 	if !m.remoteDone {

@@ -97,6 +97,10 @@ func TestMbotStaticTreeServesLoginAndScript(t *testing.T) {
 	if brand.Current().DisplayName == "MaClaw" && !strings.Contains(index.Body, "MaClaw") {
 		t.Fatal("default brand dropped the product name")
 	}
+	t.Logf("GET /mbot %d login html cache=%s; fallback cache=%s; GET /mbot/mbot-logic.js type=%s cache=%s html=%v; HEAD cache=%s; brand Northwind replaces MaClaw",
+		index.StatusCode, index.Header.Get("Cache-Control"), fallback.Header.Get("Cache-Control"),
+		script.Header.Get("Content-Type"), script.Header.Get("Cache-Control"), strings.Contains(script.Body, "mbot-tenant"),
+		headRes.Header.Get("Cache-Control"))
 
 	served := mbotReadTree(t, filepath.Join(root, "web", "mbot"))
 	for _, banned := range []string{"从本机复制", "桌面环境", "本地四阶段", "宠物", "剪贴板", "maclawHubAdminToken", "desktop-env", "local-mcp", "h264.html", "input_granted", "?vnc="} {
@@ -129,18 +133,33 @@ if (Object.prototype.hasOwnProperty.call(sandbox, "module") || Object.prototype.
 vm.runInContext(code, sandbox, { filename: "mbot-logic.js" });
 const w = sandbox.window;
 const rows = w.mbotVisibleRows([
-  { id: "m", kind: "message", data: { content: "hello", attachmentIds: ["a1"] } },
-  { id: "ask", kind: "message", data: { content: "which", askUser: { options: ["A"], takeover: true } } },
+  { id: "m", kind: "message", data: { role: "assistant", content: "hello", attachmentIds: ["a1"], failed: true } },
+  { id: "ask", kind: "message", data: { role: "assistant", content: "which", askUser: { options: ["A"] }, takeover: true, attentionReason: "payment_confirm" } },
+  { id: "done", kind: "message", data: { content: "settled", askUser: { options: ["A"] }, askResolved: true, takeover: true } },
+  { id: "held", kind: "message", data: { content: "held", askUser: { options: ["B"] }, userControl: true } },
   { id: "run", kind: "run", data: { content: "running" } },
   { id: "act", kind: "activity", data: { content: "tool" } },
   { id: "tool", kind: "message", data: { role: "tool", content: "secret-bytes" } }
 ]);
-if (rows.length !== 2) throw new Error("rows " + rows.length);
-if (rows[0].attachmentNote.indexOf("图形界面") < 0) throw new Error("attachment");
+if (rows.length !== 4) throw new Error("rows " + rows.length);
+if (rows[0].attachmentNote.indexOf("图形界面") < 0 || rows[0].failed !== true) throw new Error("attachment");
 if (rows[0].text.indexOf("secret") >= 0) throw new Error("bytes");
-if (!rows[1].askOptions || rows[1].askOptions[0] !== "A" || !rows[1].takeover) throw new Error("ask");
+if (!rows[1].askOptions || rows[1].askOptions[0] !== "A" || rows[1].takeover !== true) throw new Error("ask");
+if (!rows[1].attention || rows[1].attention.indexOf("支付") < 0 || rows[1].attention.indexOf("payment_confirm") >= 0) throw new Error("attention " + rows[1].attention);
+if (rows[2].askOptions || rows[2].takeover !== true) throw new Error("resolved " + JSON.stringify(rows[2]));
+if (rows[3].askOptions || rows[3].takeover) throw new Error("held " + JSON.stringify(rows[3]));
+const askBit = w.mbotPresentRow({ id: "bit", kind: "message", data: { content: "q", askUser: { options: ["A"], takeover: true } } });
+if (!askBit || !askBit.askOptions || askBit.takeover) throw new Error("ask.takeover lit the button");
+const patch = w.mbotResolveAsk("bot 1", "m-3", "mbot");
+const patched = patch.body && patch.body.entries && patch.body.entries[0];
+if (patch.method !== "POST" || patch.url !== "/api/v1/bots/conversation" || patch.body.client_id !== "mbot") throw new Error("resolve url " + patch.url);
+if (!patched || patched.bot_id !== "bot 1" || patched.id !== "m-3" || patched.kind !== "message" || patched.patch !== true || !patched.data || patched.data.askResolved !== true) throw new Error("resolve body " + JSON.stringify(patch.body));
 const poll = w.mbotConversationPoll("bot 1", 3);
 if (poll.wait > 25 || poll.credentials !== "same-origin" || poll.headers["X-Machine-ID"]) throw new Error("poll " + JSON.stringify(poll));
+const send = w.mbotSendMessage("bot 1", "你好", "turn-1");
+if (send.method !== "POST" || send.url !== "/api/v1/bots/bot%201/messages") throw new Error("send url " + send.url);
+if (!send.body || send.body.content !== "你好" || send.body.text || send.body.client_message_id !== "turn-1") throw new Error("send body " + JSON.stringify(send.body));
+if (!send.headers || send.headers.Prefer !== "respond-async") throw new Error("send prefer " + JSON.stringify(send.headers));
 const socket = w.mbotPictureSocket({ novnc_url: "/api/v1/desktop-handoff/tok/vnc.html?autoconnect=1", direct_url: "http://evil.example/vnc.html" }, "https://hub.example/mbot");
 if (socket !== "wss://hub.example/api/v1/desktop-handoff/tok/h264") throw new Error("socket " + socket);
 if (socket.indexOf("?") >= 0 || socket.indexOf("input") >= 0) throw new Error("query " + socket);
@@ -167,6 +186,8 @@ if (w.mbotRoomsShown(rooms)) throw new Error("first failure");
 rooms = w.mbotRoomsState(null, { bot: true, ok: true, rooms: true });
 rooms = w.mbotRoomsState(rooms, { bot: true, ok: false });
 if (!w.mbotRoomsShown(rooms)) throw new Error("later failure cleared rooms");
+if (!w.mbotFeaturesDue(0) || !w.mbotFeaturesDue(12) || !w.mbotFeaturesDue(24)) throw new Error("features due");
+if (w.mbotFeaturesDue(1) || w.mbotFeaturesDue(11)) throw new Error("features early");
 const put = w.mbotRoomPutBody({ name: "same" }, { name: "same", members: ["b"] });
 if (Object.prototype.hasOwnProperty.call(put, "name") || !put.members) throw new Error("put " + JSON.stringify(put));
 const said = w.mbotSaidRequest("room 1");
@@ -195,7 +216,21 @@ if (w.mbotDesktopNeedsWake("running") || w.mbotDesktopNeedsWake("adb_not_ready")
 const wake = w.mbotDesktopWake("bot 1");
 if (wake.method !== "POST" || wake.url !== "/api/v1/bots/bot%201/desktop" || JSON.stringify(wake.body) !== '{"wake":true}') throw new Error("wake " + JSON.stringify(wake));
 if (wake.url.indexOf("frame") >= 0) throw new Error("wake frame");
+const wakeEpoch = w.mbotDesktopWake("bot 1", 7);
+if (JSON.stringify(wakeEpoch.body) !== '{"wake":true,"epoch":7}') throw new Error("wake epoch " + JSON.stringify(wakeEpoch.body));
+const hold = w.mbotDesktopHold("bot 1", 7);
+if (hold.method !== "POST" || hold.url !== wake.url || JSON.stringify(hold.body) !== '{"epoch":7}' || Object.prototype.hasOwnProperty.call(hold.body, "wake") || Object.prototype.hasOwnProperty.call(hold.body, "release")) throw new Error("hold " + JSON.stringify(hold));
+const released = w.mbotDesktopRelease("bot 1", 7);
+if (released.method !== "POST" || released.url !== wake.url || JSON.stringify(released.body) !== '{"release":true,"epoch":7}' || Object.prototype.hasOwnProperty.call(released.body, "wake")) throw new Error("release " + JSON.stringify(released));
 if (w.mbotDesktopAsleepCopy() === w.mbotNoComputerCopy()) throw new Error("asleep copy");
+if (w.mbotDesktopUnavailableCopy() !== "电脑暂时不可用" || w.mbotDesktopUnavailableCopy() === w.mbotDesktopAsleepCopy()) throw new Error("unavailable copy");
+if (w.mbotDesktopEmptyKind("unavailable") !== "unavailable" || w.mbotDesktopEmptyKind("asleep") !== "asleep" || w.mbotDesktopEmptyKind("display_stopped") !== "asleep" || w.mbotDesktopEmptyKind("running") !== "") throw new Error("empty kind");
+if (w.mbotReadOnlyCopy() !== "当前不能操作这台电脑") throw new Error("readonly copy");
+const loginNote = w.mbotWatchAttention({ attention_reason: "login_wall", input_granted: false });
+if (loginNote.indexOf("登录") < 0 || loginNote.indexOf("login_wall") >= 0) throw new Error("watch attention " + loginNote);
+const nestedNote = w.mbotWatchAttention({ watch: { attention_reason: "payment_confirm" } });
+if (nestedNote.indexOf("支付") < 0 || nestedNote.indexOf("payment_confirm") >= 0) throw new Error("nested attention " + nestedNote);
+if (w.mbotWatchAttention({ attention_reason: "not_a_code" }) !== "" || w.mbotWatchAttention(null) !== "") throw new Error("raw attention");
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
   "var headerBytes = new TextEncoder().encode(header);",
@@ -210,15 +245,28 @@ vm.runInContext([
   'if (!msg.h || msg.h.key !== true || msg.h.codec !== "avc1.42C029" || msg.h.seq !== 7) throw new Error("header " + JSON.stringify(msg.h));',
   "if (!msg.data || msg.data.length !== 5 || msg.data[3] !== 1 || msg.data[4] !== 101) throw new Error(\"annex\");"
 ].join("\n"), sandbox);
+console.log("CHAT rows=" + rows.length + " note=" + rows[0].attachmentNote + " ask=" + rows[1].askOptions.join(",") + " takeover=" + rows[1].takeover + " poll.wait=" + poll.wait + " credentials=" + poll.credentials + " x-machine=" + (poll.headers["X-Machine-ID"] || ""));
+console.log("COMPUTER socket=" + socket + " query_empty=1 input=0 direct_ignored=1");
+console.log("SETTINGS modes=" + modes.join(",") + " ids=" + ids.join(",") + " said=" + said.url + " interval=" + said.intervalMs + " empty=" + w.mbotRoomsEmptyCopy() + " hidden60000=" + w.mbotShouldPoll(60000) + " hidden60001=" + w.mbotShouldPoll(60001) + " escape=" + w.mbotEscapeTarget({ roomsOpen: true, computerOpen: true }));
+const harness = fs.readFileSync(process.env.MBOT_HARNESS, "utf8").split(/\r?\n\/\/ SPLIT\r?\n/);
+if (harness.length !== 2) throw new Error("harness parts " + harness.length);
+vm.runInContext(harness[0], sandbox, { filename: "mbot-harness-prelude.js" });
+vm.runInContext(fs.readFileSync(process.env.MBOT_APP, "utf8"), sandbox, { filename: "mbot-app.js" });
+vm.runInContext(harness[1], sandbox, { filename: "mbot-harness-assert.js" });
 console.log("PASS");
 `
 	cmd := exec.Command(node, "-e", script)
-	cmd.Env = append(os.Environ(), "MBOT_LOGIC="+logic)
+	cmd.Env = append(os.Environ(),
+		"MBOT_LOGIC="+logic,
+		"MBOT_APP="+filepath.Join(root, "web", "mbot", "mbot-app.js"),
+		"MBOT_HARNESS="+filepath.Join(root, "internal", "httpapi", "testdata", "mbot_app_harness.js"),
+	)
 	out, err := cmd.CombinedOutput()
+	t.Logf("realm output:\n%s", out)
 	if err != nil {
 		t.Fatalf("realm failed: %v\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "PASS") {
+	if !strings.Contains(string(out), "PASS") || !strings.Contains(string(out), "COMPUTER_APP ") {
 		t.Fatalf("realm output: %s", out)
 	}
 	app, err := os.ReadFile(filepath.Join(root, "web", "mbot", "mbot-app.js"))
@@ -234,8 +282,11 @@ console.log("PASS");
 		"mbotFrameRequest",
 		"mbotFrameView",
 		"mbotDesktopWake",
+		"mbotDesktopHold",
+		"mbotDesktopRelease",
+		"mbotDesktopEmptyKind",
+		"mbotDesktopUnavailableCopy",
 		"mbotFramePollIntervalMs",
-		"mbotDesktopNeedsWake",
 	} {
 		if !strings.Contains(page, need) {
 			t.Fatalf("computer pane does not call %s", need)

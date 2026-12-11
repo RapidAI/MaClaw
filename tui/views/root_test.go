@@ -225,15 +225,14 @@ func TestRootQuestionMarkDoesNotStealOnboardingEmailInput(t *testing.T) {
 func TestRootRoutesOnboardingProgressWhileOnAnotherTab(t *testing.T) {
 	m := NewRootModel("en")
 	m.SetTab(TabChat)
-	m.Onboarding.weixinBusy = true
-	m.Onboarding.weixinStatus = onboardingText("en", "requestingQR")
+	m.Onboarding.codeCountdown = 2
 
-	updated, cmd := m.Update(OnboardingWeixinTickMsg{})
+	updated, cmd := m.Update(OnboardingSMSTickMsg{})
 	if updated.ActiveTab() != TabChat {
 		t.Fatalf("active tab = %d, want chat", updated.ActiveTab())
 	}
-	if updated.Onboarding.weixinElapsed != 1 || cmd == nil {
-		t.Fatalf("onboarding progress not updated off-tab: elapsed=%d cmdNil=%v", updated.Onboarding.weixinElapsed, cmd == nil)
+	if updated.Onboarding.codeCountdown != 1 || cmd == nil {
+		t.Fatalf("onboarding progress not updated off-tab: countdown=%d cmdNil=%v", updated.Onboarding.codeCountdown, cmd == nil)
 	}
 }
 

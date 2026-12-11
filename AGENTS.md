@@ -500,6 +500,10 @@
   不要红背景，只要红标题): no red row wash, no red border; the failure signal
   is the red `.mc-execution-step-title` (plus the red icon mark and status
   pill); dark needs its own `!important` title rule to out-rank the dark
+  title lock. CSS status spellings follow the TS predicates
+  (codingStepIsFailed = failed|verify_failed|error; cancelled appears as both
+  `cancelled`/`canceled` in the wild) — a raw `error`/`canceled` row must get
+  the same red title/pill/icon as `failed`, never the muted default
   title lock. The old `.mc-execution-step > span:last-child` muted
   `!important` color lock in `110-mc-app-shell.css` was removed for exactly
   that, do not reinstate it. Gate CTAs carry colors as
@@ -536,12 +540,20 @@
   quiet palette. That block is now deleted (the scoped
   `.mc-task-execution` copies further down remain); the popover card is
   owned solely by the `#App [data-testid=coding-control-popover]
-  .mc-execution-*` block in 110-mc-app-shell.css + dark rules. Lesson
+  .mc-execution-*` block in 110-mc-app-shell.css + dark rules — as of
+  2026-12-11 that includes the card's radius/padding/background, consolidated
+  out of the old `.mc-execution-timeline` reference block earlier in the same
+  file (that block hid the card's live chrome in a lower cascade layer, the
+  same rule-fighting shape that let the skin override it; the deleted block's
+  row rules were all dominated by 110's popover grid + 120's washes). Lesson
   encoded in the harness: the preview renders the REAL testids since
   2026-12-11 (it used `preview-step-*` before, which is exactly why the
   collision shipped invisible) — keep it that way; never add unscoped
   `[data-testid^=…]` rules, prefix selectors catch every testid sharing the
-  prefix.
+  prefix. (Audit 2026-12-11: the remaining unscoped prefix selectors
+  — `[data-testid^='group-msg-content-']` / `'ve-msg-content-']` in
+  90-im-channels-markdown.css — are namespaced enough; the welcome-* and
+  sidebar task-* ones are container-scoped. No other live collisions.)
 - Plan-gate auto-approve (2026-12-01): the GUI workbench gate starts a
   60s countdown (`CODING_PLAN_GATE_AUTO_APPROVE_SECS`, AIAssistantPanel) when
   `codingPlanGateOpen` flips true, shown as 「待开始实施 · Ns 后自动开始」 on
