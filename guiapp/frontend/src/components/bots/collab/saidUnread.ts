@@ -16,6 +16,9 @@ export const SAID_UNREAD_STORAGE_KEY = 'maclaw:said-unread-v1';
 /** A say older than this is not news any more. The Hub prunes those too. */
 export const SAID_UNREAD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+/** The speech kind of a process note: a collapsed row, not a message. */
+export const SAID_PROCESS_KIND = 'process';
+
 /** botId -> the newest say of that bot the person has already seen (ms). */
 export type SaidSeen = Record<string, number>;
 
@@ -34,14 +37,26 @@ export function isPersonSay(item: SaidItem, liveBots: string[]): boolean {
 }
 
 /**
+ * Is this narration rather than something to read? A process note is the
+ * collapsed 「过程」 row the chat already shows; a bot working emits one
+ * every few seconds, so counting them as unread would turn the badge and
+ * the toast into a wall of progress lines (2026-12-11).
+ */
+export function isProcessSay(item: SaidItem): boolean {
+    return String(item.message_kind || '') === SAID_PROCESS_KIND;
+}
+
+/**
  * saidUnread: the says the person has not looked at yet, oldest first.
- * A say is out of sight when it is not in the chat on screen and it is
- * newer than the mark of its own bot.
+ * A say is out of sight when it is not in the chat on screen, it is not
+ * narration, it is newer than the mark of its own bot, and it is not older
+ * than a week.
  */
 export function saidUnread(items: SaidItem[], seen: SaidSeen, liveBots: string[], visibleIds: Set<string>, now = Date.now()): SaidItem[] {
     return items
         .filter(item => {
             if (!isPersonSay(item, liveBots)) return false;
+            if (isProcessSay(item)) return false;
             if (visibleIds.has(item.id)) return false;
             const at = saidTime(item);
             if (!at) return false;

@@ -51,6 +51,17 @@ describe('saidUnread', () => {
         expect(saidUnread([room, toBot], {}, ['m', 'a'], new Set())).toEqual([]);
     });
 
+    it('does not count a process note as something to read', () => {
+        // A bot working emits a process note every few seconds. They are
+        // narration, not messages: counting them turns the badge and the
+        // toast into a wall of progress lines.
+        const process = say('n7', 'a', T_NEW, { message_kind: 'process' });
+        expect(saidUnread([process], {}, ['m', 'a'], new Set())).toEqual([]);
+        // A real message from the same bot still counts.
+        const real = say('n8', 'a', T_NEW);
+        expect(saidUnread([real], {}, ['m', 'a'], new Set()).map(i => i.id)).toEqual([real.id]);
+    });
+
     it('drops a say older than a week', () => {
         const old = say('n6', 'a', T_STALE);
         expect(saidUnread([old], {}, ['m', 'a'], new Set())).toEqual([]);
@@ -186,5 +197,36 @@ describe('useSaidUnread', () => {
         }));
         expect(notify).toHaveBeenCalledTimes(1);
         expect(result.current.counts.a).toBe(1);
+    });
+
+    it('merges two batches into one toast', async () => {
+        const notify = vi.fn();
+        const props = {
+            liveBots: ['m', 'a'],
+            visibleIds: [] as string[],
+            scope: 'u1',
+            bots,
+            lang: 'zh-Hans',
+            enabled: true,
+            onNotify: notify,
+            toastGapMs: 30,
+        };
+        const { rerender } = renderHook(
+            ({ items }: { items: SaidItem[] }) => useSaidUnread({ ...props, items }),
+            { initialProps: { items: [OLD] as SaidItem[] } },
+        );
+        act(() => { rerender({ items: [OLD, NEW] }); });
+        expect(notify).toHaveBeenCalledTimes(1);
+
+        // The next batch lands inside the gap: no second toast yet.
+        const newer = say('n3', 'a', T_NEW + 1000);
+        act(() => { rerender({ items: [OLD, NEW, newer] }); });
+        expect(notify).toHaveBeenCalledTimes(1);
+
+        // After the gap the toast carries what piled up, and its count is
+        // the one the row badge shows.
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 90)); });
+        expect(notify).toHaveBeenCalledTimes(2);
+        expect(String(notify.mock.calls[1]?.[0] || '')).toContain('2');
     });
 });

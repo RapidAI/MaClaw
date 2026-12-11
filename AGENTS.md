@@ -8354,6 +8354,12 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   owner 会话与 root admin secret → 放行；owner 写 keepalive 真的落盘）。
   `MaClawSrv/admin_auth_test.go` 的 `ownerOnlyChecks` 也加了这 4 条，
   末尾 `len(deniedEvents) != len(ownerOnlyChecks)+4` 是公式，跟着变。
+- **还有一道源码级守卫**：`MaClawSrv/openapi_owner_guard_test.go` 的
+  `TestOpenAPIOwnerOnlyRoutesEnforceTheOwnerRole`——文档标 owner-only 的
+  每一条 admin 路由，handler 必须真的能走到 owner 校验
+  （`requireAdminOwner`、它调到的 helper，或者手写的 `Role != "owner"`）。
+  「文档写 owner、代码没写」= operator 还能改，这条守卫防的就是这个。
+  它读的是包源码（`go/ast`），所以 handler 把活交给 helper 也认。
 
 ## 承诺提醒的通知出口 (guiapp/frontend/src/components/bots/collab)
 
@@ -8368,17 +8374,24 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   **别去放宽 `saidSince` 的 12 小时窗口**——那会把旧消息全推回来。
 - **新装账号没有水位，第一批当基线**：否则一开 GUI 就把 Hub 里还留着的老
   note 全喊一遍。基线之后新到的才算数。
-- **出口有两个**：① `useSaidUnread` 对每个新批次发**一条** toast
-  （`components/Toast.tsx` 的 `useOptionalToast()`，在
-  `DesktopBotWorkspace.tsx` 里接），不是每条提醒一个；② bot 列表行尾的
+- **过程类通知不算「没看过」**：`message_kind=process` 的是聊天里那行
+  折叠的「过程」，bot 干活时每几秒就有一条。把它算进未读，角标和 toast
+  就变成一堵进度墙（`saidUnread.ts` 的 `isProcessSay`）。要人回答的
+  `needs_user`、结论 `outcome` 和普通说话才算未读。
+- **出口有两个**：① `useSaidUnread` 发 toast（`components/Toast.tsx` 的
+  `useOptionalToast()`，在 `DesktopBotWorkspace.tsx` 里接）；② bot 列表行尾的
   未读角标（复用 `unreadByBot` 那套 `desktop-bot-workspace__state is-unread`
   结构，聊天回复的未读与「主动说话」的未读相加）。
+- **toast 必须合并**：`SAID_UNREAD_TOAST_GAP_MS`（30 秒）之内到的合成一条，
+  条数按**当前未读**算（和角标一个口径）。轮询 5 秒一次，不合并就是一堵墙，
+  等于没有出口。已报过的 id 记在 `notifiedRef` 里，且有上限（500 条）。
   注意 toast 只在 **Bots 页打开时**才有：`useBotCollab` 只在这个页面挂载。
 - **钉子**：`guiapp/frontend/src/components/bots/collab/saidUnread.test.ts`。
   纯逻辑：窗口里已经显示的不算未读、水位之前的不算、bot 已经不存在的不算、
-  超过一周的不算、角标计数、toast 文案（含「其中一条等你回复」）。
-  hook：首屏基线不吵、基线之后新到的只响一次 toast、窗口里已显示的不再喊、
-  关掉 GUI 期间到的提醒下次启动仍算未读。
+  超过一周的不算、**过程类通知不算**、角标计数、toast 文案
+  （含「其中一条等你回复」）。
+  hook：首屏基线不吵、基线之后新到的只响一次 toast、**间隔内的两批合成一条**、
+  窗口里已显示的不再喊、关掉 GUI 期间到的提醒下次启动仍算未读。
   前端 vitest 必须从 `guiapp/frontend/` 跑（cwd 不对会读不到 src 下的 CSS）。
 
 ## 桌面容器规格：拉回 6g，并让它不再漂回去 (desktopd)

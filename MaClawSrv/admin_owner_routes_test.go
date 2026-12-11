@@ -13,8 +13,8 @@ import (
 
 // The desktop keepalive write and the three help mirror schedule writes are
 // owner-only. They change what stays alive on a tenant's desktop or pull a
-// remote git tree into the service, so an operator session may read them but
-// must not change them. The Hub calls them with the root admin secret
+// remote git tree into the service, so an operator session may read them
+// but must not change them. The Hub calls them with the root admin secret
 // (botmgmt.doAdmin), which stays unaffected.
 func TestAdminOwnerOnlyMutationsRejectOperatorSessions(t *testing.T) {
 	isolateKeepaliveConfig(t)
@@ -37,31 +37,31 @@ func TestAdminOwnerOnlyMutationsRejectOperatorSessions(t *testing.T) {
 		server.Handler().ServeHTTP(w, req)
 		return w
 	}
+	// One login, one token: asking twice would leave a second session
+	// behind and hide which token the rest of the test used.
+	login := func(username, password string) string {
+		t.Helper()
+		w := post("/api/v1/admin/auth/login", `{"username":"`+username+`","password":"`+password+`"}`, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s login = %d body = %s", username, w.Code, w.Body.String())
+		}
+		var out struct {
+			Token string `json:"token"`
+		}
+		if err := json.NewDecoder(w.Body).Decode(&out); err != nil {
+			t.Fatalf("decode %s login: %v", username, err)
+		}
+		return out.Token
+	}
 
 	if w := post("/api/v1/admin/bootstrap/initialize", `{"setup_token":"setup-token-owner-only-routes","username":"owner","password":"owner-password-123"}`, ""); w.Code != http.StatusCreated {
 		t.Fatalf("bootstrap initialize = %d body = %s", w.Code, w.Body.String())
 	}
-	if w := post("/api/v1/admin/auth/login", `{"username":"owner","password":"owner-password-123"}`, ""); w.Code != http.StatusOK {
-		t.Fatalf("owner login = %d body = %s", w.Code, w.Body.String())
-	}
-	var ownerLogin struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(post("/api/v1/admin/auth/login", `{"username":"owner","password":"owner-password-123"}`, "").Body).Decode(&ownerLogin); err != nil {
-		t.Fatalf("decode owner login: %v", err)
-	}
-	if w := post("/api/v1/admin/auth/users", `{"username":"ops","password":"operator-password-123","display_name":"Ops","role":"operator","locale":"en_US"}`, ownerLogin.Token); w.Code != http.StatusCreated {
+	ownerToken := login("owner", "owner-password-123")
+	if w := post("/api/v1/admin/auth/users", `{"username":"ops","password":"operator-password-123","display_name":"Ops","role":"operator","locale":"en_US"}`, ownerToken); w.Code != http.StatusCreated {
 		t.Fatalf("create operator = %d body = %s", w.Code, w.Body.String())
 	}
-	if w := post("/api/v1/admin/auth/login", `{"username":"ops","password":"operator-password-123"}`, ""); w.Code != http.StatusOK {
-		t.Fatalf("operator login = %d body = %s", w.Code, w.Body.String())
-	}
-	var operatorLogin struct {
-		Token string `json:"token"`
-	}
-	if err := json.NewDecoder(post("/api/v1/admin/auth/login", `{"username":"ops","password":"operator-password-123"}`, "").Body).Decode(&operatorLogin); err != nil {
-		t.Fatalf("decode operator login: %v", err)
-	}
+	operatorToken := login("ops", "operator-password-123")
 
 	cases := []struct {
 		name   string
@@ -89,13 +89,13 @@ func TestAdminOwnerOnlyMutationsRejectOperatorSessions(t *testing.T) {
 				return w
 			}
 
-			if w := call(operatorLogin.Token); w.Code != http.StatusForbidden {
+			if w := call(operatorToken); w.Code != http.StatusForbidden {
 				t.Fatalf("operator %s %s should be forbidden, got %d body = %s", tc.method, tc.path, w.Code, w.Body.String())
 			}
 			// The owner session and the root admin secret must both pass the
 			// gate: a 403 here would mean the tightening also locked out the
 			// Hub, which calls these routes with the root admin secret.
-			if w := call(ownerLogin.Token); w.Code == http.StatusForbidden {
+			if w := call(ownerToken); w.Code == http.StatusForbidden {
 				t.Fatalf("owner %s %s was refused: %s", tc.method, tc.path, w.Body.String())
 			}
 			if w := call("root-admin-secret"); w.Code == http.StatusForbidden {
@@ -108,7 +108,7 @@ func TestAdminOwnerOnlyMutationsRejectOperatorSessions(t *testing.T) {
 	// must actually store the value, otherwise the gate passes but the write
 	// never happened.
 	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/desktop/keepalive", bytes.NewBufferString(`{"minutes":45}`))
-	req.Header.Set("X-MaClaw-Admin-Secret", ownerLogin.Token)
+	req.Header.Set("X-MaClaw-Admin-Secret", ownerToken)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)
