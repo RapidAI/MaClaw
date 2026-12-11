@@ -74,3 +74,32 @@ func TestProfileCloudScopeHidesProjectPath(t *testing.T) {
 		t.Fatalf("scope = %q, want %q", got, "desktop-user:acp:one")
 	}
 }
+
+// owner_id 那条路也不许带本机路径。
+//
+// 项目页签的助手身份就是「desktop-user:<项目路径>」（§19.5：scope 取助手
+// 身份本身）。以前这条红线只点了取值、证据、scope 三处路，owner_id 是第
+// 四条 —— 它照样把项目目录结构原样交给了服务端。
+func TestProfileDocumentCarriesNoLocalPathOwnerID(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+
+	ownerID := "desktop-user:D:/work/prj"
+	model, err := user.NewModelForOwner(app.userModelPath(), ownerID)
+	if err != nil {
+		t.Fatalf("owner model: %v", err)
+	}
+	defer model.Close()
+
+	document, err := profileSyncDocument(model, profileCloudScope(ownerID))
+	if err != nil {
+		t.Fatalf("document: %v", err)
+	}
+	if strings.Contains(string(document), "D:/work/prj") {
+		t.Fatalf("上云的文档里带着本机路径（owner_id 那条路）: %s", document)
+	}
+	// 摘要要能对上：owner_id 与 scope 走同一套口径。
+	if !strings.Contains(string(document), profileCloudScope(ownerID)) {
+		t.Fatalf("上云的文档里没有那个不带路径的身份摘要: %s", document)
+	}
+}
