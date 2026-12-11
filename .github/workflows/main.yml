@@ -237,6 +237,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+      - name: Validate workflow YAML (duplicate keys, step schema)
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 scripts/check-workflow-yaml.py
       - name: Verify release packaging scripts are present and executable
         run: |
           set -euo pipefail
@@ -880,6 +885,14 @@ jobs:
             goos: linux
     steps:
       - uses: actions/checkout@v5
+      - name: Stage app icon
+        run: |
+          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
+          # (package_appimage.sh, the .icns generator) read build/appicon.png
+          # relative to the repo root - and that path is gitignored, so the
+          # released AppImage / .app bundle shipped with no icon at all.
+          mkdir -p build
+          cp guiapp/build/appicon.png build/appicon.png
 
       - uses: actions/setup-go@v6
         with:
@@ -887,15 +900,6 @@ jobs:
           cache: true
 
       - name: Extract version
-        shell: bash
-      - name: Stage app icon
-        run: |
-          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
-          # (package_appimage.sh, the .icns generator) read build/appicon.png
-          # relative to the repo root — and that path is gitignored, so the
-          # released AppImage / .app bundle shipped with no icon at all.
-          mkdir -p build
-          cp guiapp/build/appicon.png build/appicon.png
         shell: bash
         run: |
           TAG="${{ github.ref_name }}"
@@ -1230,21 +1234,20 @@ jobs:
         brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
     steps:
       - uses: actions/checkout@v5
+      - name: Stage app icon
+        run: |
+          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
+          # (package_appimage.sh, the .icns generator) read build/appicon.png
+          # relative to the repo root - and that path is gitignored, so the
+          # released AppImage / .app bundle shipped with no icon at all.
+          mkdir -p build
+          cp guiapp/build/appicon.png build/appicon.png
 
       - name: Compute brand variables
         run: |
           BRAND="${{ matrix.brand }}"
           if [ -n "$BRAND" ]; then
             BRAND_FILE_NAME=""
-            # Brand display name mapping (case instead of declare -A for macOS bash 3.x compat)
-      - name: Stage app icon
-        run: |
-          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
-          # (package_appimage.sh, the .icns generator) read build/appicon.png
-          # relative to the repo root — and that path is gitignored, so the
-          # released AppImage / .app bundle shipped with no icon at all.
-          mkdir -p build
-          cp guiapp/build/appicon.png build/appicon.png
             # Brand display name mapping (case instead of declare -A for macOS bash 3.x compat)
             case "$BRAND" in
               qianxin) DISPLAY_NAME="TigerClaw"; ICON_PNG="assets/qianxin.png" ;;
@@ -1753,16 +1756,15 @@ jobs:
     runs-on: ${{ matrix.os_version }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Compute brand variables
       - name: Stage app icon
         run: |
           # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
           # (package_appimage.sh, the .icns generator) read build/appicon.png
-          # relative to the repo root — and that path is gitignored, so the
+          # relative to the repo root - and that path is gitignored, so the
           # released AppImage / .app bundle shipped with no icon at all.
           mkdir -p build
           cp guiapp/build/appicon.png build/appicon.png
+
       - name: Compute brand variables
         run: |
           BRAND="${{ matrix.brand }}"
@@ -2020,16 +2022,15 @@ jobs:
     runs-on: ${{ matrix.os_version }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Compute brand variables
       - name: Stage app icon
         run: |
           # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
           # (package_appimage.sh, the .icns generator) read build/appicon.png
-          # relative to the repo root — and that path is gitignored, so the
+          # relative to the repo root - and that path is gitignored, so the
           # released AppImage / .app bundle shipped with no icon at all.
           mkdir -p build
           cp guiapp/build/appicon.png build/appicon.png
+
       - name: Compute brand variables
         run: |
           BRAND="${{ matrix.brand }}"
