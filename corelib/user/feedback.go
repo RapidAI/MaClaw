@@ -103,11 +103,32 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			// 上都已经绕开这个坑，回流这条路以前漏了）。
 			dim.Values = sortValues(mergeValues(dimensionValueSet(*dim), value))
 			dim.Value = primaryValue(dim.Values)
-		} else if dim.Value == "" {
-			dim.Value = value
+			dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+		} else {
+			// 单值维度：值只有一个，新旧不同就是**矛盾**，不是「补充」。
+			//
+			// 以前这里是 `else if dim.Value == ""` —— 第一次写下之后，
+			// 后面每一次回流的新值都被**静默丢掉**，而置信度照旧往上走：
+			// 画像说的与用户后来的行为对不上，置信度却比事实更自信。
+			// §2.4 的规矩三：矛盾要降置信度，不要静默改写。
+			switch {
+			case dim.Value == "":
+				dim.Value = value
+				dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+			case dim.Value == value || sameExclusiveGroup(dim.Value, value, meta.ExclusiveGroups):
+				// 同一方向：加强，值不变。
+				dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+			default:
+				// 矛盾：换值、降置信度。那 0.1 不加 —— 矛盾不是
+				// 「又一条同方向的证据」。
+				dim.Value = value
+				dim.Confidence = dim.Confidence * 0.5
+			}
 		}
+	} else {
+		// 跳过不改值，但证据照样多了一条：置信度 +0.1（D15）。
+		dim.Confidence = dim.Confidence + FeedbackConfidenceGain
 	}
-	dim.Confidence = dim.Confidence + FeedbackConfidenceGain
 	if dim.Confidence > 1 {
 		dim.Confidence = 1
 	}

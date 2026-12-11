@@ -48,6 +48,13 @@ func (h *IMMessageHandler) toolManageUserModel(args map[string]interface{}) stri
 		return "缺少 action 参数（可选值: view, correct, reset）"
 	}
 
+	// 总开关（§18.1）：off 模式下画像**完全不参与** —— 工具这条路也
+	// 不例外。以前这里照常写盘，而推送被开关挡掉：本地改了、云端没有，
+	// 回执还说「已设置」—— 用户以为改成了，其实只有本机改了。
+	if !user.ProfileModeCollects() {
+		return "用户画像当前处于关闭状态（MACLAW_PROFILE=off），本操作未生效"
+	}
+
 	model := h.getUserModel(h.profileOwnerID())
 	if model == nil {
 		return "用户画像模块未初始化"
