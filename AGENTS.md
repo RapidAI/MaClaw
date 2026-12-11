@@ -2700,6 +2700,17 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   档，两句话都是现成的，不新造文案）。**先跑那档先认** ——「先跑再补文档」里也有
   「文档」，认错档就反了；认不出档位（自己动手 / 一步步来 / 别问我）就按老规矩。
   shadow / off 下不接（§18.1）。
+- **画像跨端要对着真 Hub 验，别只对着假 Hub**（§19.55）：假 Hub（httptest 里手写
+  一个处理器）不认证、不分租户、也不落目录 —— §19.43 步骤 3 那张表照着跑，跑的是
+  假 Hub。真 Hub 的接线在 `hub/profiletest`（真的处理器 + 真的身份服务 + 真的落盘
+  目录 + 签发真的 viewer token）；端到端用例在 `guiapp/profile_hub_e2e_test.go`
+  （**留在 guiapp 包里** —— `App.testHomeDir` 是未导出字段，只有在这里才隔离得开
+  客户端的数据目录）。**别用 `corelib.SetMaclawBaseDir` 给测试换数据目录**：
+  配置里没有 `data_dir` 时 base dir 会被重算成 `DefaultBaseDir()`（进程内只算
+  一次），改不动 —— 客户端会去读用户真实的 `~/.maclaw`（第一版接线就是这么把
+  真画像推上了测试 Hub）。Hub 的画像处理器在 `hub/internal/httpapi`（internal 包
+  只能被 `hub/` 那棵子树引用）—— 所以接线包放在 `hub/profiletest`：在 `hub/`
+  下面（能引用 internal），又不在 internal 里面（guiapp 的用例能引用）。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
