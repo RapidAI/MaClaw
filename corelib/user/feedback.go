@@ -97,7 +97,11 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 	if FeedbackAppliesValue(signal) {
 		meta, _ := DimensionMeta(canonical)
 		if meta.Multi {
-			dim.Values = sortValues(mergeValues(dim.Values, value))
+			// 按「有效取值」算：老画像（从旧 JSON 导入的）多值维度只有 Value、
+			// Values 是空的。直接拿 dim.Values 合并的话，那份 Value 就被丢掉
+			// —— 用户以前说的那条当场没了（UpdateDimension / MergeDimension
+			// 上都已经绕开这个坑，回流这条路以前漏了）。
+			dim.Values = sortValues(mergeValues(dimensionValueSet(*dim), value))
 			dim.Value = primaryValue(dim.Values)
 		} else if dim.Value == "" {
 			dim.Value = value

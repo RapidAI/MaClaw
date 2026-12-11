@@ -2300,6 +2300,28 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   那是生成时的重复字，不是编码坏字节。方案文档这种长文，写完扫一遍「三连及
   以上相同汉字」，别让坏字随提交出厂（也别把坏字当例子留在文件里 —— 那会让
   这条自查自己打脸）。
+- **删除也要跨端**（§4.5 / §6）：上云文档里少一个维度，两种意思分不开 ——「这台机器
+  不知道这一维」与「用户把它删了」。以前分不清：`profileSyncDocument` 对被重置的
+  维度（值空、证据空）判 `keep=false`，那一维**整个从云端文档里消失**；另一台机器
+  `applyProfileDocument` 按维度合并时**只合并文档里有的维度** → 用户在这台机器删掉
+  的偏好，在另一台机器原封不动。现在维度带删除标记 `cleared_at`（`corelib/user/
+  model.go` `Dimension.ClearedAt`）：`ResetDimension` 留痕，`MergeDimension` 让删除
+  参与合并（与「有值」按时刻决胜负，跟 §4.5「值冲突取新的」同一把尺子），
+  `guiapp/app_profile_sync.go` `profileSyncDocument` 对带删除标记的维度仍然写进文档。
+- **「有值」与「删过」互斥**：任何重新有值的写入（`UpdateDimension` 四个分支、
+  `CorrectDimension`）都把删除标记撤掉 —— 否则用户后来又给了值，会被旧的那次删除
+  盖掉。
+- **删除标记也要落盘**（`corelib/user/model_sqlite.go` 加 `cleared_at_unix_nano`
+  列）：不落盘的话重启之后这次删除等于没发生 —— 重启后这份画像又被推上云。
+- **多值维度的「有效取值」第三处也补齐**（`dimensionValueSet`）：这把尺子（`Values`
+  为空时退回 `Value`，老画像从旧 JSON 导入的就是这样）本来用在 `UpdateDimension`
+  与 `MergeDimension` 上，`corelib/user/feedback.go` `RecordFeedback` 的多值分支
+  漏了 —— 直接 `mergeValues(dim.Values, value)`，老画像那条取值当场没了。回流信号
+  落的正是多值维度（交付偏好），这一处最疼。
+- 测试（这一轮的钉子）：`guiapp/profile_sync_reset_test.go`（删掉的维度仍在上云
+  文档里；另一台机器上那条也没了）、`corelib/user/reset_persistence_test.go`（删除
+  标记重启后还在）、`corelib/user/feedback_legacy_value_test.go`（回流信号不抹老
+  取值）。四处修复分别掏空，四条钉子全红。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进

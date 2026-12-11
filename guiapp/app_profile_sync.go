@@ -658,7 +658,16 @@ func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
 		// 在本机仍然管用，只是不跟着上云（那条路径换台机器本来也对不上）。
 		cleaned, keep := user.StripLocalPaths(dim)
 		if !keep {
-			continue
+			// 删过的维度也得跟着上云（§4.5）：云端文档里少一个维度，两种
+			// 意思分不开 ——「这台机器不知道这一维」与「用户把它删了」。
+			// 以前直接 continue：用户在 A 上删掉的偏好，在 B 上拉回来时
+			// 原封不动（合并只处理文档里有的维度），等于没删。
+			//
+			// 带删除标记的维度值与证据本来就是空的（ResetDimension 清了），
+			// StripLocalPaths 判 keep=false；这里按删除标记兜住。
+			if dim.ClearedAt == nil {
+				continue
+			}
 		}
 		dimensions[name] = cleaned
 	}

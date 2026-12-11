@@ -54,7 +54,8 @@ CREATE TABLE IF NOT EXISTS user_profile_dimensions (
     confidence REAL NOT NULL DEFAULT 0,
     user_confirmed INTEGER NOT NULL DEFAULT 0,
     updated_at_unix_nano INTEGER NOT NULL DEFAULT 0,
-    expired_at_unix_nano INTEGER NOT NULL DEFAULT 0
+    expired_at_unix_nano INTEGER NOT NULL DEFAULT 0,
+    cleared_at_unix_nano INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS user_profile_evidence (
     dimension_name TEXT NOT NULL,
@@ -121,6 +122,8 @@ func ensureUserProfileColumns(db *sql.DB) error {
 		{"value_set", "TEXT NOT NULL DEFAULT ''"},
 		{"updated_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
 		{"expired_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
+		// 删除标记：用户删过这一维的记录（§4.5 的删除也要跨端）。
+		{"cleared_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, addition := range additions {
 		if existing[addition.name] {
@@ -169,7 +172,7 @@ func importLegacyUserProfile(db *sql.DB, jsonPath string) error {
 func loadUserProfile(db *sql.DB) (Profile, error) {
 	profile := Profile{}
 	rows, err := db.Query(`SELECT name, value, value_set, confidence, user_confirmed,
-		updated_at_unix_nano, expired_at_unix_nano FROM user_profile_dimensions`)
+		updated_at_unix_nano, expired_at_unix_nano, cleared_at_unix_nano FROM user_profile_dimensions`)
 	if err != nil {
 		return profile, fmt.Errorf("load user dimensions: %w", err)
 	}
@@ -180,7 +183,8 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 		var valueSet string
 		var updatedAt int64
 		var expiredAt int64
-		if err := rows.Scan(&name, &dimension.Value, &valueSet, &dimension.Confidence, &confirmed, &updatedAt, &expiredAt); err != nil {
+		var clearedAt int64
+		if err := rows.Scan(&name, &dimension.Value, &valueSet, &dimension.Confidence, &confirmed, &updatedAt, &expiredAt, &clearedAt); err != nil {
 			_ = rows.Close()
 			return profile, fmt.Errorf("scan user dimension: %w", err)
 		}
@@ -192,6 +196,10 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 		if expiredAt != 0 {
 			deadline := time.Unix(0, expiredAt)
 			dimension.ExpiredAt = &deadline
+		}
+		if clearedAt != 0 {
+			cleared := time.Unix(0, clearedAt)
+			dimension.ClearedAt = &cleared
 		}
 		if target := profileDimension(&profile, name); target != nil {
 			*target = dimension
@@ -265,11 +273,16 @@ func writeUserProfile(tx *sql.Tx, profile Profile) error {
 		if dimension.ExpiredAt != nil {
 			expiredAt = dimension.ExpiredAt.UnixNano()
 		}
-		if _, err := tx.Exec(`INSERT INTO user_profile_dimensions(name, value, value_set, confidence, user_confirmed, updated_at_unix_nano, expired_at_unix_nano)
-			VALUES(?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,
+		var clearedAt int64
+		if dimension.ClearedAt != nil {
+			clearedAt = dimension.ClearedAt.UnixNano()
+		}
+		if _, err := tx.Exec(`INSERT INTO user_profile_dimensions(name, value, value_set, confidence, user_confirmed, updated_at_unix_nano, expired_at_unix_nano, cleared_at_unix_nano)
+			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,
 			value_set=excluded.value_set, confidence=excluded.confidence, user_confirmed=excluded.user_confirmed,
-			updated_at_unix_nano=excluded.updated_at_unix_nano, expired_at_unix_nano=excluded.expired_at_unix_nano`,
-			name, dimension.Value, encodeDimensionValues(dimension.Values), dimension.Confidence, confirmed, updatedAt, expiredAt); err != nil {
+			updated_at_unix_nano=excluded.updated_at_unix_nano, expired_at_unix_nano=excluded.expired_at_unix_nano,
+			cleared_at_unix_nano=excluded.cleared_at_unix_nano`,
+			name, dimension.Value, encodeDimensionValues(dimension.Values), dimension.Confidence, confirmed, updatedAt, expiredAt, clearedAt); err != nil {
 			return err
 		}
 		for position, evidence := range dimension.Evidence {
