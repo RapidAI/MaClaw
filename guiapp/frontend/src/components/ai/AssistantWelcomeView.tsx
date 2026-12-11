@@ -40,6 +40,8 @@ import {
     REFERENCE_TASK_CATEGORIES,
     REFERENCE_TASK_SUGGESTIONS,
     orderWelcomeCategories,
+    orderWelcomeTaskSuggestions,
+    welcomeSelectedCategory,
     welcomeSuggestionBlocked,
     type ProfileTaskSuggestionsPayload,
     type ReferenceTaskCategory,
@@ -468,6 +470,10 @@ export function AssistantWelcomeView({
     const [customTemplates, setCustomTemplates] = useState<WelcomeCustomTemplate[]>(() => loadWelcomeCustomTemplates());
     const [opsMode, setOpsMode] = useState<WelcomeOpsMode>("local");
     const [referenceTaskCategory, setReferenceTaskCategory] = useState<ReferenceTaskCategory>("business");
+    /** True once the user picks a category themselves. The profile may
+     * reorder the rail, but it must not yank the tab away from a
+     * deliberate choice. */
+    const [referenceTaskCategoryPinned, setReferenceTaskCategoryPinned] = useState(false);
     /** Profile-driven suggestions (stage four). They arrive in the background:
      * the fixed table shows right away and the profile only reorders it when
      * it lands (D37 — the welcome page must never wait for the backend). */
@@ -508,6 +514,13 @@ export function AssistantWelcomeView({
     /** Taboo wording: fixed-table cards that hit it never show. */
     const referenceBlockedKeywords = useMemo(() => (profileTaskSuggestions?.blocked || []).filter(Boolean), [profileTaskSuggestions]);
 
+    /** The fixed table for this category, with the entries the profile hit
+     * first (§14.6's first candidate source: entry-level promotion). */
+    const referenceFixedSuggestions = useMemo(() => {
+        const list = REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory] || REFERENCE_TASK_SUGGESTIONS.business;
+        return orderWelcomeTaskSuggestions(list, profileTaskSuggestions?.highlights?.[referenceTaskCategory]);
+    }, [referenceTaskCategory, profileTaskSuggestions]);
+
     /** Profile-driven cards for the selected category. The backend writes
      * Chinese copy only, so the English surface keeps the fixed table. */
     const profileCategoryCards = useMemo(() => {
@@ -517,12 +530,15 @@ export function AssistantWelcomeView({
         );
     }, [profileTaskSuggestions, referenceTaskCategory, isZh]);
 
+    /** The profile's first category wins until the user picks a tab.
+     *
+     * A welcome page that still opens on the default tab shows the fixed
+     * table and hides everything the profile drove behind one click: the
+     * profile-driven category sits in the rail but is not on screen. */
     useEffect(() => {
-        if (!visibleReferenceCategories.length) return;
-        if (!visibleReferenceCategories.includes(referenceTaskCategory)) {
-            setReferenceTaskCategory(visibleReferenceCategories[0]);
-        }
-    }, [visibleReferenceCategories, referenceTaskCategory]);
+        const next = welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned);
+        if (next !== referenceTaskCategory) setReferenceTaskCategory(next);
+    }, [visibleReferenceCategories, referenceTaskCategory, referenceTaskCategoryPinned]);
 
     useEffect(() => {
         if (!active) setParamDialog(null);
@@ -1837,7 +1853,10 @@ export function AssistantWelcomeView({
                                 aria-selected={selected}
                                 data-testid={`welcome-reference-category-${category.id}`}
                                 className="mc-welcome-reference-category"
-                                onClick={() => setReferenceTaskCategory(category.id)}
+                                onClick={() => {
+                                    setReferenceTaskCategory(category.id);
+                                    setReferenceTaskCategoryPinned(true);
+                                }}
                                 style={{
                                     flexShrink: 0,
                                     minHeight: 32,
@@ -1869,7 +1888,7 @@ export function AssistantWelcomeView({
                             <span className="mc-reference-suggestion-card__arrow" aria-hidden="true">›</span>
                         </button>
                     ))}
-                    {(REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory] || REFERENCE_TASK_SUGGESTIONS.business)
+                    {referenceFixedSuggestions
                         .filter((suggestion) => !welcomeSuggestionBlocked(suggestion, referenceBlockedKeywords))
                         .map((suggestion) => (
                         <button

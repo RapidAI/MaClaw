@@ -4,6 +4,8 @@ import {
     REFERENCE_TASK_CATEGORIES,
     REFERENCE_TASK_SUGGESTIONS,
     orderWelcomeCategories,
+    orderWelcomeTaskSuggestions,
+    welcomeSelectedCategory,
     welcomeSuggestionBlocked,
 } from "../welcomeReferenceTasks";
 
@@ -43,5 +45,45 @@ describe("welcome task suggestions (stage four)", () => {
         expect(welcomeSuggestionBlocked(competitor!, [])).toBe(false);
         const plan = REFERENCE_TASK_SUGGESTIONS.business.find((item) => item.id === "project-plan");
         expect(welcomeSuggestionBlocked(plan!, ["竞品分析"])).toBe(false);
+    });
+
+    it("promotes the fixed entry the profile hit, and drops nothing", () => {
+        // The backend sends the keyword it matched per category; the entry
+        // lives here, so the matching happens where the copy is.
+        const ordered = orderWelcomeTaskSuggestions(REFERENCE_TASK_SUGGESTIONS.grant, ["科研申报", "申报"]);
+        expect(ordered.map((item) => item.id)).toEqual(["proposal", "abstract"]);
+        expect(ordered).toHaveLength(REFERENCE_TASK_SUGGESTIONS.grant.length);
+    });
+
+    it("keeps the fixed order when the profile hit nothing", () => {
+        expect(orderWelcomeTaskSuggestions(REFERENCE_TASK_SUGGESTIONS.grant, []).map((item) => item.id))
+            .toEqual(["proposal", "abstract"]);
+        expect(orderWelcomeTaskSuggestions(REFERENCE_TASK_SUGGESTIONS.grant, undefined).map((item) => item.id))
+            .toEqual(["proposal", "abstract"]);
+    });
+
+    it("prefers the longer hit — 「科研申报」比「申报」说得准", () => {
+        const ordered = orderWelcomeTaskSuggestions(REFERENCE_TASK_SUGGESTIONS.business, ["合同", "竞品分析"]);
+        expect(ordered[0].id).toBe("competitor");
+        expect(ordered[1].id).toBe("contract-review");
+    });
+
+    it("still shows all 18 fixed entries after the promotion", () => {
+        const all = Object.values(REFERENCE_TASK_SUGGESTIONS)
+            .flatMap((list) => orderWelcomeTaskSuggestions(list, ["数据", "申报"]));
+        expect(all).toHaveLength(18);
+    });
+
+    it("follows the profile's category until the user picks a tab", () => {
+        // The profile's first category wins: a welcome page that still opens
+        // on the default tab shows the fixed table and hides everything the
+        // profile drove behind one click.
+        expect(welcomeSelectedCategory("business", ["grant", "business"], false)).toBe("grant");
+        // A pinned tab is the user's own choice.
+        expect(welcomeSelectedCategory("business", ["grant", "business"], true)).toBe("business");
+        // The current category was excluded by the profile — move anyway.
+        expect(welcomeSelectedCategory("writing", ["grant", "business"], true)).toBe("grant");
+        // Nothing visible: keep what we had.
+        expect(welcomeSelectedCategory("business", [], false)).toBe("business");
     });
 });

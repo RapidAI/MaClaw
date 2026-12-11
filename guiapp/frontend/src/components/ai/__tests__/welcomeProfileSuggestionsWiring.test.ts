@@ -1,0 +1,37 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+// The welcome view is too heavy to mount here, so its wiring is pinned by
+// reading the shipped source. The decision itself is pure and unit-tested
+// in welcomeProfileSuggestions.test.ts; what this file guards is that the
+// view actually *uses* those decisions — a helper nobody calls is the same
+// as no helper at all.
+const here = dirname(fileURLToPath(import.meta.url));
+const view = readFileSync(resolve(here, "../AssistantWelcomeView.tsx"), "utf8");
+
+describe("welcome view profile wiring", () => {
+    it("lets the profile pick the selected category", () => {
+        expect(view).toContain(
+            "welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned)",
+        );
+        expect(view).toContain("setReferenceTaskCategory(next)");
+        // The old rule only moved the tab when the current category was
+        // excluded — the profile's category sat in the rail but never on
+        // screen, so everything the profile drove stayed behind one click.
+        expect(view).not.toContain("if (!visibleReferenceCategories.includes(referenceTaskCategory)) {");
+    });
+
+    it("keeps the user's own pick", () => {
+        expect(view).toContain("setReferenceTaskCategoryPinned(true)");
+    });
+
+    it("orders the fixed entries with the profile's keywords", () => {
+        expect(view).toContain("orderWelcomeTaskSuggestions(list,");
+        expect(view).toContain("profileTaskSuggestions?.highlights?.[referenceTaskCategory]");
+        // The fixed table must still come from the local constant — the
+        // backend only says which keyword it hit.
+        expect(view).toContain("REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory]");
+    });
+});
