@@ -4177,12 +4177,16 @@
 }
 
 .bot-knowledge__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     max-width: 100%;
-    padding: 3px 8px;
+    padding: 3px 4px 3px 8px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
     color: var(--theme-text-secondary, #344054);
     font-size: 12px;
+    line-height: 1.4;
 }
 
 /* 知识页签是 720px 双栏（bot-llm-dialog--kb）：左栏「导入」，右栏「库里已有」。

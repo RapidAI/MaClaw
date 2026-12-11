@@ -1,15 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-Hans">
+<html lang="zh-Hans" data-step="tenant">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0d1218" media="(prefers-color-scheme: dark)">
   <title>MaClaw</title>
   <link rel="stylesheet" href="/mbot/mbot.css">
 </head>
 <body>
   <main id="login" class="login">
-    <form id="login-card" class="login-card">
+    <form id="login-card" class="login-card" novalidate>
+      <div class="login-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-8.4 8.3 8.9 8.9 0 0 1-3.8-.85L3.2 20.2l1.25-4.2A8.2 8.2 0 0 1 3.4 11.5 8.4 8.4 0 0 1 11.8 3.2 8.4 8.4 0 0 1 21 11.5z"/><path d="M8.6 10.2h.01M12.2 10.2h.01M15.8 10.2h.01"/></svg>
+      </div>
       <h1>MaClaw</h1>
+      <ol class="login-steps" aria-hidden="true"><li></li><li></li><li></li></ol>
       <p id="login-lead">先填写工作区，再验证邮箱或手机号。</p>
       <section id="screen-tenant">
         <label for="mbot-tenant">工作区</label>
@@ -25,7 +31,7 @@
       </section>
       <p id="login-error" class="login-error" role="alert"></p>
       <div class="row">
-        <button type="button" id="login-back" class="ghost hidden">返回</button>
+        <button type="button" id="login-back" class="ghost hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>返回</button>
         <button type="submit" id="login-next" class="primary">继续</button>
       </div>
     </form>
@@ -33,27 +39,27 @@
 
   <div id="app" class="shell hidden" data-layout="wide" data-list="open" data-computer="open">
     <aside id="bot-list" class="list">
-      <div class="pane-head"><strong>机器人</strong><button type="button" id="list-close">收起</button></div>
+      <div class="pane-head"><strong>机器人</strong><button type="button" id="list-close" class="icon-btn" title="收起列表" aria-label="收起列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 17l-5-5 5-5M18 17l-5-5 5-5"/></svg></button></div>
       <div id="bot-rows" class="bot-list"></div>
       <div class="list-foot">
-        <button type="button" id="open-settings" data-testid="desktop-bot-llm">设置</button>
+        <button type="button" id="open-settings" data-testid="desktop-bot-llm" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.2 5.2l1.9 1.9M16.9 16.9l1.9 1.9M18.8 5.2l-1.9 1.9M7.1 16.9l-1.9 1.9"/></svg>设置</button>
       </div>
     </aside>
     <section class="chat">
       <div class="chat-head">
-        <button type="button" id="list-open" class="hidden">列表</button>
+        <button type="button" id="list-open" class="icon-btn hidden" title="机器人列表" aria-label="打开机器人列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
         <strong id="chat-title">选择一个机器人</strong>
-        <button type="button" id="open-rooms" class="hidden">群聊</button>
-        <button type="button" id="computer-toggle">电脑</button>
+        <button type="button" id="open-rooms" class="tool-btn hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.2" r="3.2"/><path d="M3.4 19.2c.7-3.2 3-5.2 5.6-5.2s4.9 2 5.6 5.2"/><circle cx="17.2" cy="9.4" r="2.5"/><path d="M15.8 14.6c2.4.4 4.2 2.2 4.8 4.6"/></svg>群聊</button>
+        <button type="button" id="computer-toggle" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg>电脑</button>
       </div>
       <div id="thread" class="thread"></div>
       <form id="composer" class="composer">
         <textarea id="composer-text" placeholder="发一条消息"></textarea>
-        <button type="submit" class="primary">发送</button>
+        <button type="submit" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
       </form>
     </section>
     <aside id="computer" class="computer">
-      <div class="pane-head"><strong>电脑</strong><button type="button" id="computer-close">收起</button></div>
+      <div class="pane-head"><strong>电脑</strong><button type="button" id="computer-close" class="icon-btn" title="收起电脑画面" aria-label="收起电脑画面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 17l5-5-5-5M6 17l5-5-5-5"/></svg></button></div>
       <div id="computer-stage" class="computer-stage"></div>
       <p id="computer-lock" class="computer-note hidden"></p>
       <p id="computer-attention" class="computer-note hidden"></p>
@@ -64,7 +70,7 @@
     <div class="settings">
       <nav id="settings-nav"></nav>
       <section>
-        <div class="pane-head"><strong id="settings-title">设置</strong><button type="button" id="settings-close">关闭</button></div>
+        <div class="pane-head"><strong id="settings-title">设置</strong><button type="button" id="settings-close" class="icon-btn" title="关闭设置" aria-label="关闭设置"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>
         <div id="settings-body" class="settings-body"></div>
       </section>
     </div>
@@ -72,13 +78,13 @@
 
   <div id="rooms" class="overlay hidden">
     <div class="rooms">
-      <div class="pane-head"><strong>群聊</strong><button type="button" id="rooms-close">关闭</button></div>
+      <div class="pane-head"><strong>群聊</strong><button type="button" id="rooms-close" class="icon-btn" title="关闭群聊" aria-label="关闭群聊"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>
       <div id="room-list" class="room-list"></div>
       <div id="room-thread" class="room-thread"></div>
       <form id="room-composer" class="composer">
         <input id="room-name" placeholder="群名称">
         <textarea id="room-text" placeholder="说点什么，@ 可以点名 MBot"></textarea>
-        <button type="submit" class="primary">发送</button>
+        <button type="submit" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
       </form>
     </div>
   </div>

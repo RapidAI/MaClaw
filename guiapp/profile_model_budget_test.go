@@ -1,15 +1,22 @@
 package guiapp
 
-// 每日模型调用总闸（§15.2 / D17）只管住了一个调用点。
+// 每日模型调用总闸（§15.2 / D17）：画像侧的模型调用点都要先领额度。
 //
-// 总闸是账号级的：一天最多 9 次，四处调用点共享 —— 建议生成、证据抽取、
-// listwise 排序、人层重算。以前只有证据抽取那一处领额度：建议生成
-// （`bubao-profile`）与 listwise 排序（`bubao-profile-rerank`）直接打模型，
-// 不问额度。总闸看着在跑，实际拦不住 ——「每账号每日不超过 9 次」在真实调用
-// 次数上不成立。
+// 总闸是账号级的：一天最多 9 次，几个调用点共享 —— 建议生成、证据抽取、
+// listwise 排序。以前只有证据抽取那一处领额度：建议生成（`bubao-profile`）与
+// listwise 排序（`bubao-profile-rerank`）直接打模型，不问额度。总闸看着在跑，
+// 实际拦不住 ——「每账号每日不超过 9 次」在真实调用次数上不成立（轮三十二修的）。
+//
+// 证据抽取那一处（`im_evidence_hook.go` `profileEvidenceSummarizer`）走的是
+// handler 那条接缝（`h.profileModelCallAllowed`），不是 App 侧那个替身
+// （`profileModelCallGate`）—— 于是「数领了几次」的那条钉子**数不到它**：
+// 把它的闸掏空，整套画像用例照绿（轮四十六钉上）。
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -46,6 +53,62 @@ func TestProfileModelCallSitesClaimTheDailyBudgetFirst(t *testing.T) {
 	}
 	if *calls != 2 {
 		t.Fatalf("the daily budget was consulted %d times, want 2 —— 建议生成与 listwise 排序都要先领额度", *calls)
+	}
+}
+
+// 证据抽取那处也要先领额度（D17 的第三点）。
+//
+// 这一处以前**没有任何用例咬住**：它走 handler 那条接缝
+// （`h.profileModelCallAllowed`），不是 App 侧那个替身
+// （`profileModelCallGate`）—— 「数领了几次」的那条钉子数不到它。把这里的
+// 闸掏空，整套画像用例照绿：额度用尽时抽取照样打模型，「每账号每日不超过
+// 9 次」在真实调用次数上就不成立（抽取还是**最忙**的一条路：每 10 轮一次）。
+func TestProfileEvidenceExtractionClaimsTheDailyBudgetFirst(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+	user.DefaultModelCallBudget.Reset()
+	t.Cleanup(func() { user.DefaultModelCallBudget.Reset() })
+
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&requests, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"preferred_languages: Go"},"finish_reason":"stop"}]}`))
+	}))
+	defer srv.Close()
+
+	h := &IMMessageHandler{app: app, standaloneConfig: &StandaloneConfig{
+		LLMConfigFunc: func() corelib.MaclawLLMConfig {
+			return corelib.MaclawLLMConfig{Model: "test-model", URL: srv.URL, Key: "k"}
+		},
+	}}
+	summarize := h.profileEvidenceSummarizer(desktopUserID)
+
+	// 第一件：打模型之前先领额度 —— 本机计数上多一条（Hub 不通时退回本机那份，
+	// §15.2）。
+	if _, err := summarize("以后都用 Go 写"); err != nil {
+		t.Fatalf("evidence extraction failed: %v", err)
+	}
+	used := user.DefaultModelCallBudget.Used(desktopUserID, time.Now())
+	if used != 1 {
+		t.Fatalf("the daily budget was used %d times, want 1 —— 证据抽取那处没有先领额度", used)
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("the model was called %d times, want 1", got)
+	}
+
+	// 第二件：额度用尽就不打模型 —— 模型那头一个请求都不该再收到。
+	used = user.DefaultModelCallBudget.Used(desktopUserID, time.Now())
+	for i := used; i < user.ModelCallDailyLimit; i++ {
+		if !user.DefaultModelCallBudget.Allow(desktopUserID, time.Now()) {
+			t.Fatalf("the local budget refused call %d before the daily limit", i+1)
+		}
+	}
+	if _, err := summarize("以后都用 Go 写"); err == nil {
+		t.Fatal("the extraction called the model after the daily budget was exhausted")
+	}
+	if got := atomic.LoadInt32(&requests); got != 1 {
+		t.Fatalf("the model was called %d times, want 1 —— 额度用尽后不该再打模型", got)
 	}
 }
 
