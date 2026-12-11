@@ -250,6 +250,17 @@ var bubaoProfileStockPhrases = []string{
 // Only what the profile needs: name, directory, kind, tags, artifacts and
 // when it was last touched. Archived projects are skipped — a project the
 // operator filed away is not a live interest.
+// bubaoProfileProjectsSource 是机层项目的来源。
+//
+// 单独拎出来是为了让「卡片建出来 → 结论沉淀进人层」这条链**测得到**：项目从
+// 哪来是本机索引，测试里换掉它就能造出「有项目」的样子（生产永远是
+// bubaoProfileProjects）。没有这个口子，沉淀那条路只能靠人盯代码 ——
+// 而「函数写了但没人调」正是这条链最该防的那种坏。
+//
+// 只有卡片那一路读它（开机建卡），别的路照旧走 bubaoProfileProjects ——
+// 换源只换卡片，不换别的。
+var bubaoProfileProjectsSource = bubaoProfileProjects
+
 func bubaoProfileProjects(a *App) (projects []BubaoProfileProject, truncation string) {
 	if a == nil {
 		return nil, bubaoProfileTruncationNone
@@ -1730,7 +1741,7 @@ func (a *App) startBubaoProfileBriefing() {
 // cost three model calls and does not change the advice under the operator's
 // feet.
 func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
-	projects, truncation := bubaoProfileProjects(a)
+	projects, truncation := bubaoProfileProjectsSource(a)
 	if len(projects) == 0 {
 		return nil, nil
 	}
@@ -1770,6 +1781,11 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		return &briefing, nil
 	}
 	profile := bubaoProfileFinish(projects, truncation)
+	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
+	//
+	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
+	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
+	a.bubaoProfileSedimentHumanLayer(profile)
 	ctx, cancel := context.WithTimeout(context.Background(), bubaoProfileTimeout)
 	defer cancel()
 	greeting, suggestions, source, rankingCalls := a.bubaoProfileSuggest(ctx, profile)
