@@ -886,6 +886,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
         run: |
           # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
           # (package_appimage.sh, the .icns generator) read build/appicon.png
@@ -1235,6 +1238,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
         run: |
           # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
           # (package_appimage.sh, the .icns generator) read build/appicon.png
@@ -1757,6 +1763,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
         run: |
           # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
           # (package_appimage.sh, the .icns generator) read build/appicon.png
@@ -2023,6 +2032,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
         run: |
           # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
           # (package_appimage.sh, the .icns generator) read build/appicon.png
