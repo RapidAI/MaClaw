@@ -1409,18 +1409,27 @@ func (a *App) bubaoProfileCandidatePool(ctx context.Context, cfg corelib.MaclawL
 // bubaoProfileFactsDigest 是画像那一部分的摘要。
 //
 // 画像变了，这张卡就该重做 —— 卡上的建议现在可能来自画像。
+//
+// 摘要取**人层渲染**（FormatHumanLayer）：那是画像影响这张卡的全部入口 ——
+// 类别打分（主线/领域/工具/办事偏好）、候选匹配（主线/领域/工具）、雷区过滤，
+// 以及排序器的 query（人层摘要本身就是 query 的一部分，§11.7）。
+//
+// 以前这里只算了主线、领域、工具、雷区四条 —— **「办事偏好」与「交付偏好」
+// 漏在外面**：回流信号恰恰落在那两维上（§10.4：接受/跳过/完成方式 →
+// 办事偏好；改产出 → 交付偏好）。它们一改，类别顺序就变了，摘要却没变 →
+// 卡片被直接复用 → 「回流信号回到推荐」这条链在最后一步断了（同一天里
+// 看不到任何变化）。
 func (a *App) bubaoProfileFactsDigest() string {
 	if !user.ProfileModeInjects() {
 		return ""
 	}
 	facts := a.bubaoProfileHumanFacts()
-	if facts.empty() {
+	summary := strings.TrimSpace(facts.Summary)
+	if summary == "" {
+		// 画像里什么都没有 —— 卡片不该因为画像变而重做。
 		return ""
 	}
-	values := append(append([]string{}, facts.Goals...), facts.Domain...)
-	values = append(values, facts.Tools...)
-	values = append(values, facts.Taboos...)
-	sum := sha256.Sum256([]byte(strings.Join(values, "|")))
+	sum := sha256.Sum256([]byte(summary))
 	return hex.EncodeToString(sum[:8])
 }
 

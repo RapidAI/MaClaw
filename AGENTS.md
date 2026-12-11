@@ -2267,6 +2267,19 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - 测试（这一轮的钉子）：`corelib/user/evidence_batch_test.go`（抽取失败后
   那批还在、下一次抽取真的落进画像；队列有上限；会话结束队列还在）。
   `corelib/user/evidence_test.go` 里两条钉住旧行为的用例一并改了口径。
+- **卡片的复用键要算上回流信号落的那一维**（§10.4 / §14.6）：回流信号落在「办
+  事偏好」与「交付偏好」上，而卡片「画像变了就重做」的判据（画像摘要）以前
+  只算主线、领域、工具、雷区 —— 那一维变了，类别顺序就变了，摘要却没变 →
+  卡片被直接复用 → 「回流信号回到推荐」这条链在最后一步断了（同一天里看不到
+  变化）。摘要现在取**人层渲染**（`guiapp/bubao_profile.go`
+  `bubaoProfileFactsDigest`）：那是画像影响这张卡的全部入口（类别打分、候选
+  匹配、雷区过滤、排序器的 query）。
+- 测试（这一轮的钉子）：`guiapp/profile_card_remake_test.go`（回流信号改了画像
+  → 复用键变了、那张卡要重做）、`guiapp/profile_sync_roundtrip_test.go`、
+  `guiapp/profile_sync_conflict_roundtrip_test.go`、
+  `guiapp/profile_sync_confirmed_roundtrip_test.go`（§6「跨端」四条验收的端到
+  端：机器 A 写 → 机器 B 读得到且进提示词；两台改不同维度 → 合并后都在；两台
+  改同一维度 → 用户确认的那条胜出）。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
