@@ -344,3 +344,52 @@ func TestDesktopReceiptDropsTheSilentToken(t *testing.T) {
 		t.Fatalf("send_to_user %q", send)
 	}
 }
+
+// The loop must not keep a turn open on the model's wording when the host
+// knows why the step stopped: a person at the keyboard, a pending
+// takeover, a spent budget and a login wall all need the person, not
+// another model step. A route subset is not one of them — the tool was
+// simply not offered this turn.
+func TestDesktopStopCauseForRun(t *testing.T) {
+	runID := "run_stop_cause"
+	defer desktopClearReasonCode(runID)
+	if _, ok := desktopStopCauseForRun(runID); ok {
+		t.Fatal("a run without a cause stopped the turn")
+	}
+	for _, code := range []string{desktopReasonPersonBusy, desktopReasonTakeoverPending, desktopReasonBudgetSpent, desktopReasonLoginWall} {
+		desktopNoteReasonCode(runID, code, "")
+		got, ok := desktopStopCauseForRun(runID)
+		if !ok || got != code {
+			t.Fatalf("cause %q: got %q ok=%v", code, got, ok)
+		}
+	}
+	desktopNoteReasonCode(runID, desktopReasonRouteSubset, "")
+	if _, ok := desktopStopCauseForRun(runID); ok {
+		t.Fatal("a route subset stopped the turn")
+	}
+	// The service wires the host's account into the loop.
+	desktopNoteReasonCode(runID, desktopReasonPersonBusy, "")
+	if agentservice.DesktopStopCause == nil {
+		t.Fatal("the service did not wire the host's account")
+	}
+	if got, ok := agentservice.DesktopStopCause(runID); !ok || got != desktopReasonPersonBusy {
+		t.Fatalf("wired cause: got %q ok=%v", got, ok)
+	}
+}
+
+// The record must not outlive the block it describes: a cause that stayed
+// after the person left the desktop would keep the loop from continuing
+// on a later, unrelated failure.
+func TestDesktopClearReasonCodeIf(t *testing.T) {
+	runID := "run_clear_cause"
+	defer desktopClearReasonCode(runID)
+	desktopNoteReasonCode(runID, desktopReasonPersonBusy, "")
+	desktopClearReasonCodeIf(runID, desktopReasonTakeoverPending)
+	if code, _ := desktopReasonCodeOf(runID); code != desktopReasonPersonBusy {
+		t.Fatalf("a different cause cleared the record: %q", code)
+	}
+	desktopClearReasonCodeIf(runID, desktopReasonPersonBusy)
+	if code, _ := desktopReasonCodeOf(runID); code != "" {
+		t.Fatalf("the record stayed: %q", code)
+	}
+}

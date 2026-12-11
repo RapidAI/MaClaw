@@ -100,6 +100,40 @@ func desktopClearReasonCode(runID string) {
 	desktopReasonByRun.Delete(strings.TrimSpace(runID))
 }
 
+// desktopStopCauseForRun is the host's account of why this run's desktop
+// step stopped, and whether it still stops the turn.
+//
+// The loop must not keep a turn open on the model's wording when the host
+// knows the cause: a person at the keyboard, a pending takeover, a spent
+// budget and a login wall all need the person, not another model step
+// (Bot 1, 2026-12-10). A route subset is not one of them: the tool was
+// simply not offered this turn, and re-listing it is exactly what the
+// loop's continuation does.
+func desktopStopCauseForRun(runID string) (string, bool) {
+	code, _ := desktopReasonCodeOf(runID)
+	switch code {
+	case desktopReasonPersonBusy, desktopReasonTakeoverPending, desktopReasonBudgetSpent, desktopReasonLoginWall:
+		return code, true
+	}
+	return "", false
+}
+
+// desktopClearReasonCodeIf drops the recorded cause when it is the one the
+// host just observed to be over. The record must not outlive the block it
+// describes: a cause that stayed after the person left the desktop would
+// keep the loop from continuing on a later, unrelated failure.
+func desktopClearReasonCodeIf(runID, code string) {
+	runID = strings.TrimSpace(runID)
+	code = strings.TrimSpace(code)
+	if runID == "" || code == "" {
+		return
+	}
+	if current, _ := desktopReasonCodeOf(runID); current != code {
+		return
+	}
+	desktopReasonByRun.Delete(runID)
+}
+
 // desktopReasonPruneMu guards the sweep below, and desktopReasonPrunedAt
 // is when it last ran. The sweep walks every recorded cause, so it does not
 // run on every refusal: once a minute is plenty for a three hour window.

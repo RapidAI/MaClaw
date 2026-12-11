@@ -530,6 +530,20 @@ type DesktopFinishDeclarer interface {
 	DesktopFinishDeclared() (string, bool)
 }
 
+// DesktopStopCauseSource is a host that knows why a desktop step stopped.
+//
+// The loop used to read the model's own sentence to decide whether the turn
+// may go on: "the tool is restricted" was read as "the tool is still there,
+// keep going". But the host knows the real cause — the person is at the
+// keyboard, a takeover is pending, the budget is spent — and a retry cannot
+// succeed. When the host has that account, the model's wording must not
+// decide: the turn ends and the host's own sentence is the answer.
+type DesktopStopCauseSource interface {
+	// DesktopStopCause returns the host's cause code for this run and
+	// whether the host recorded one.
+	DesktopStopCause() (code string, ok bool)
+}
+
 func toolSurfaceInvocationPolicyForRequest(cb LoopCallbacks, cfg corelib.MaclawLLMConfig, iteration int) (ToolSurfaceInvocationPolicy, error) {
 	expected := toolSurfaceInvocationPolicyForConfig(cfg)
 	policy := expected
@@ -4148,7 +4162,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// this turn going. A count of earlier calls is not a quota.
 			// Two such replies in a row, with no tool call between them,
 			// are a deferral loop: the model was told to call and did not.
-			if answerHandsWorkBackToUser(content) && repeatAutoContinues < 2 && iteration+1 < maxIter {
+			if answerHandsWorkBackToUser(content) && !hostStopCauseStops(cb) && repeatAutoContinues < 2 && iteration+1 < maxIter {
 				// An unknown or still-running attempt must not be followed by
 				// another call. The command may already have run.
 				if repeatWaveName == "" && !LatestToolResultUnsettled(historyDelta) {
@@ -5649,6 +5663,27 @@ func commitLands(name string, poll bool) bool {
 // user to restart. The loop uses the same check before it keeps the turn open.
 func AnswerHandsWorkBack(content string) bool {
 	return answerHandsWorkBackToUser(content)
+}
+
+// hostStopCauseStops reports that the host recorded why this run's step
+// stopped, so another model step cannot help.
+//
+// The host's account outranks the model's wording: a person at the
+// keyboard, a pending takeover, a spent budget and a login wall all need
+// the person, not another turn of the same tool. A host that tracks no
+// cause leaves the wording in charge, and the loop keeps its old
+// behavior — a closing sentence that reads like a handoff is a handoff
+// then, and the tool goes back on the list.
+func hostStopCauseStops(cb LoopCallbacks) bool {
+	if cb == nil {
+		return false
+	}
+	source, ok := cb.(DesktopStopCauseSource)
+	if !ok {
+		return false
+	}
+	_, stopped := source.DesktopStopCause()
+	return stopped
 }
 
 func answerHandsWorkBackToUser(content string) bool {

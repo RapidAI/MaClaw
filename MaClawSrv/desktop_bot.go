@@ -182,6 +182,11 @@ func desktopBotYield(ctx context.Context, scope agentruntime.Scope) error {
 	desktopNoteAutoHandback(scope, out)
 	desktopNoteLease(scope, lease, out)
 	if yield, _ := out["yield"].(bool); !yield && lease != "human" {
+		// The display is free again. A cause recorded while the person
+		// held it is over, and a cause that outlives the block would
+		// keep the loop from continuing on a later, unrelated failure.
+		desktopClearReasonCodeIf(scope.RunID, desktopReasonPersonBusy)
+		desktopClearReasonCodeIf(scope.RunID, desktopReasonTakeoverPending)
 		return nil
 	}
 	// The person using the desktop is not a handoff and not a tool

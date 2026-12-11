@@ -7873,9 +7873,8 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
     instruction、job id、"don't report"）判为内部独白，不作交付，换成宿主那句。
   - 护栏挂在四处：`desktopEnsureReceipt`（回执）、`desktopTurnSettleFinish`
     （定时轮改写之后）、`desktopSay`（模型中途说的话）、长任务 watcher 回复。
-- **还没修的（下一层）**：`corelib/agent/loop.go` 的自动续跑仍看模型的措辞
-  （`answerHandsWorkBackToUser` → `answerReportsToolRestriction`），「桌面工具
-  被限制」仍会被判成交接而续跑；Hub 侧与 guiapp 前端的渲染层也没接原因码。
+- **还没修的（下一层）**：Hub 侧与 guiapp 前端的渲染层还没接原因码（srv 只说
+  闭集类，人读的话由前端按语言给）。
 - **测试**：`MaClawSrv/desktop_reason_test.go`（原因句替换、闭集类、哨兵过滤、
   独白判定、误伤回归）。
 - **attention 通道结构化**（2026-12-11 复审补）：`noteDesktopAttention` 与
@@ -7905,3 +7904,32 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   永远读不到。Content 与 send_to_user 都写，且**每个字段只写一次**（护栏在部分
   路径会跑两遍，重复叠句同样是噪音）。空交付（两个字段都空）直接跳过：空交付常
   常是宿主自己判定的「这轮没有新东西可说」，原因句不该把它复活。
+
+## 桌面原因码到 agent 层（2026-12-11）
+
+- **续跑判定看宿主的原因码，不看模型的措辞**：`corelib/agent/loop.go` 的
+  `answerHandsWorkBackToUser` → `answerReportsToolRestriction` 仍按措辞判「桌面
+  工具被限制」是不是交接，命中就把工具重新列进本轮、系统 nudge 让模型继续。
+  宿主明明知道真因（人占用 / 接管中 / 额度用完 / 登录墙），模型那句猜错的
+  话却决定了这一轮还要不要跑（Bot 1，2026-12-10）。现在 loop 在这个闸门前
+  先问宿主：`DesktopStopCauseSource`（`cb.(X)` 断言探测，和 `DesktopFinishGate` /
+  `DesktopRoomSayGate` 同一套约定）。宿主有原因就不续跑——再走一轮同一个工具
+  也不可能成功，只会让模型那句猜错的话变成这一轮的结论。
+- **落点沿用 agentservice 的宿主钩子**：`corelib/agentservice/service_messaging.go`
+  的 `var DesktopStopCause func(runID string) (code string, ok bool)`（和
+  `DesktopFinishSentence` / `DesktopTurnNeedsFinish` 同一批），MaClawSrv 在
+  `desktop_container.go` 的 `init()` 里装配成 `desktopStopCauseForRun`，
+  `coreAgentCallbacks.DesktopStopCause()` 把它交给 loop。agent 包不依赖
+  agentservice（会成环），所以接口在 agent 侧，实现方在宿主侧。
+- **哪些原因停住这一轮**（`desktopStopCauseForRun`）：person_busy /
+  takeover_pending / budget_spent / login_wall 都要人，不要再来一轮模型步；
+  route_subset 不算——工具这一轮没上清单，把工具重新列回去正是续跑要做的事。
+  宿主没记原因时，模型措辞仍然算数（`answerReportsToolRestriction` 的旧行为
+  保留：工具只是没被路由到时，重新列一次是对的）。
+- **原因码不能活得比它描述的阻塞更久**（`desktopClearReasonCodeIf`）：宿主从
+  supervisor 那边看到桌面已经没人了（`desktopBotYield` 的 not-blocked 分支）
+  就把 person_busy / takeover_pending 记掉。留下的过期原因码会让后面一次无关
+  的失败也按旧原因把这一轮停掉。
+- **测试**：`corelib/agent/loop_desktop_stop_cause_test.go`（宿主有原因时不续跑 /
+  没有原因时保持旧行为）、`MaClawSrv/desktop_reason_test.go`
+  （`TestDesktopStopCauseForRun` / `TestDesktopClearReasonCodeIf`）。
