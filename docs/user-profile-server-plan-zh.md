@@ -2951,11 +2951,11 @@ B，肯定看不到。
 
 | 回归 | 状态 | 说明 |
 | --- | --- | --- |
-| guiapp 全包（约 14k 用例） | **✓ 全绿**（927.2s，轮三十八的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
+| guiapp 全包（约 14k 用例） | **✓ 全绿**（873.3s，轮三十九的定稿代码） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，203.4s） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败） |
 | MaClawSrv 全包 | **✓ 全绿**（328.8s） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | 没跑 | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真实 Hub** 的认证/租户/目录权限还没端到端跑过 —— 跨租户那一条还要第二个租户里的**同 email** 账号才验得了 |
-| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43 |
+| 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51）—— 但批次本身仍然一次没跑：步骤 3 要两台机器，步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
 
@@ -3158,6 +3158,8 @@ bug 查。
 
 ---
 
+---
+
 ### 19.50 复查轮三十八：欢迎页的画像驱动推荐默认看不见 + 固定表条目没有被提到前面
 
 这一轮横查 §14.6 剩下的那条接缝，翻出两处「代码在跑、用户看不见」。
@@ -3224,6 +3226,72 @@ bug 查。
 
 **五、§19.44 的收口跟着改**：§14.6 第一条候选来源从「没做」移出（已做），剩下的是
 「候选池 + listwise 排序」那一层 —— 那一层跟 D37 冲突，实现取 D37。
+
+---
+
+### 19.51 复查轮三十九：核对面在另一个进程里是空的 —— `maclaw-cli doctor` 看不见本机画像
+
+这一轮查的是 §19.43 那份批次 1 验收清单**能不能照着跑**。清单里写死了一句：
+
+> 然后跑 `maclaw-cli doctor --pretty`，找 `user.profile` 那一行：
+> 期望：`profile mode=shadow; 画像生效=否; 画像存在=是; Hub 通不通=是; dimensions=… expired=0`
+
+**这条命令是另一个进程，它读到的运行期状态是空的。**
+
+| 字段 | GUI 进程 | `maclaw-cli doctor` |
+| --- | --- | --- |
+| 画像存在 | 是/否（真的） | **永远是「否」** |
+| dimensions / expired | 数得出来 | **那一段根本不出现** |
+| Hub 通不通 | 是/否（真的） | **永远是「否」**（其实是「没看过」） |
+| 上次推/拉、有没有改动没上云 | 有 | 没有 |
+
+`corelib/user` 的运行期状态（`SyncState`）是**进程内**的，只有 GUI 进程写过它
+（`guiapp/app_profile_state.go` `syncProfileState`）。CLI 是另一个进程，那份状态
+是零值 —— 于是 doctor 那一行把「本进程没看见」显示成「没有画像」「Hub 不通」。
+**两句话都是假的**，而这正是切 on 之前要照着核对的那一面。
+
+修法：**本机画像在磁盘上**，CLI 直接读它。
+
+| 谁 | 做什么 |
+| --- | --- |
+| `corelib/user/facts.go` `ProfileFactsOf` | 一份画像的实况：有值的有几维、其中几维过期、是哪几维（**一处实现**，guiapp 与 doctor 共用 —— 以前两处各数一遍，迟早漂） |
+| `corelib/user/facts.go` `LocalProfileFacts` | 打开本机存储现算 —— **只读**：存储不在就报「没有」，绝不因为诊断跑一趟就在用户的 data 目录里凭空造一份画像出来 |
+| `corelib/user/syncstate.go` | 新增 `RuntimeObserved`（本进程有没有看见运行期状态）与 `DimensionNames` |
+| `corelib/doctor/profile.go` | `ProfileCheckAt(baseDir)`：没观察到运行期状态时从存储现算；输出里补上「维度=…」 |
+| `guiapp/app_profile_state.go` | 改用 `user.ProfileFactsOf`，并标记「本进程看见过」 |
+
+**没观察到的就别装成「否」**：doctor 那一行的「Hub 通不通」现在是三态 ——
+是 / 否 / **未观察**。字段名照样在输出里（§18.6：关键字段必须看得见），值要
+诚实。CLI 那一行现在长这样：
+
+```
+profile mode=shadow; 画像生效=否; 画像存在=是; Hub 通不通=未观察（运行期状态不在本进程：推拉、shadow 计数请用 GUI 的 System Doctor 看）; dimensions=4 expired=0; 维度=taboos,preferred_languages
+```
+
+**「维度=…」给的是规范名**（`taboos` / `current_goals`）：与文档里的维度表一一
+对得上，grep 得到。中文层名（`LayerDimensions` 那 8 条）是另一套口径，两边
+混着写会看错。
+
+**这一轮没做的事**（别顺手加）：
+
+- **没让 CLI 去探 Hub**：那是网络探测；画像同步的 Hub 通不通由 GUI 那个进程知道。
+- **没把 shadow 对照记录搬到 CLI**：记录落在 GUI 的 data 目录里，CLI 要读它得
+  把读记录的代码搬进 corelib —— 那是另一件事（§19.44 里记着）。
+- **没动 GUI 那一档的输出**：运行期状态观察到时，老话一句不改（老用例逐字钉着）。
+- **没碰总开关**：本轮只改诊断面，画像参与不参与一个字没动。
+
+**钉子**（A/B 逐个掏空验过，六处各一条用例独立钉住）：
+
+| 文件 | 钉住的 |
+| --- | --- |
+| `corelib/user/facts_test.go` | 实况数得对（过期维度也算有值）、从存储读得到、**诊断不会凭空造一份存储出来** |
+| `corelib/doctor/profile_store_test.go` | 另一个进程看得见本机画像与维度名、**不许把「没看见」说成「Hub 不通」**、观察到那一档老话照说 |
+| `guiapp/profile_state_test.go` | 诊断状态标「本进程看见过」、并带上维度名 |
+
+**§19.44 的收口跟着改**：批次 1 的**核对面**修通了（步骤 1 现在能在单机上
+照着跑），但**批次本身仍然一次没跑** —— 步骤 3/6 还要两台机器与第二个租户里的
+同 email 账号。
+
 
 
 

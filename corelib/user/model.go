@@ -103,10 +103,9 @@ func NormalizeOwnerID(ownerID string) string {
 // 其余助手身份各自一份存储文件，A 的证据不会进 B 的档案（§12.1）。
 func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
 	ownerID = NormalizeOwnerID(ownerID)
-	storePath := filePath
+	storePath := localStorePath(filePath, ownerID)
 	allowLegacyImport := true
 	if ownerID != DesktopOwnerID {
-		storePath = ownerModelPathForOwner(filePath, ownerID)
 		allowLegacyImport = false
 	}
 	store, err := openUserModelStore(storePath, allowLegacyImport)

@@ -88,6 +88,26 @@ CREATE TABLE IF NOT EXISTS user_profile_meta (
 	return store, nil
 }
 
+// openUserModelStoreReadOnly opens the store for reading only.
+//
+// 诊断命令（`maclaw-cli doctor`）要读本机画像，但它不该改用户的存储：
+// 建表、补列、导旧档案全都跳过 —— 存储不在就当「没有画像」，而不是在
+// 用户的 data 目录里凭空造一份出来。
+func openUserModelStoreReadOnly(jsonPath string) (*userModelStore, error) {
+	dbPath := userModelDBPath(jsonPath)
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		return nil, fmt.Errorf("open user model database: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(0)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open user model database: %w", err)
+	}
+	return &userModelStore{db: db, path: dbPath}, nil
+}
+
 // ensureUserProfileColumns adds the columns newer builds need to older stores.
 //
 // 老库只有 value / confidence / user_confirmed；多值、更新时间、过期时刻都是后加的。

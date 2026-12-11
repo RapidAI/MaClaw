@@ -1,0 +1,83 @@
+package user
+
+// 画像的实况：哪些维度有值、其中几个过期 —— 诊断面要的就是这几样。
+//
+// 以前这两个数各写一份（guiapp 的 syncProfileState 一处、doctor 要用的地方
+// 又得自己算一遍），两处迟早漂：doctor 报的是 3 个维度、诊断面板显示 4 个，
+// 运维对着两个数猜哪里出了问题。
+
+import (
+	"os"
+	"strings"
+	"time"
+)
+
+// ProfileFacts 是一份画像的实况。
+type ProfileFacts struct {
+	// Dimensions 是有值的维度条数。
+	Dimensions int
+	// Expired 是其中已过期的条数。
+	//
+	// 过期维度**也算有值**：它的值还留在库里，只是过期了（§15.3）——
+	// 诊断面要看出「这条过期了」，不是「这条没了」。
+	Expired int
+	// DimensionNames 是有值的那些维度的规范名（顺序即维度表顺序）。
+	DimensionNames []string
+}
+
+// ProfileFactsOf 算一份画像的实况。
+func ProfileFactsOf(profile Profile) ProfileFacts {
+	facts := ProfileFacts{}
+	now := time.Now()
+	for _, name := range DimensionNames {
+		dim, ok := ProfileDimension(profile, name)
+		if !ok {
+			continue
+		}
+		if strings.TrimSpace(dim.DisplayValue()) == "" {
+			continue
+		}
+		facts.Dimensions++
+		facts.DimensionNames = append(facts.DimensionNames, name)
+		if dim.IsExpired(now, DimensionTTL(name)) {
+			facts.Expired++
+		}
+	}
+	return facts
+}
+
+// LocalProfileFacts 打开本机存储，算出这个 owner 的画像实况。
+//
+// **只读**：存储不在就报「没有」，绝不因为诊断跑一趟就在用户的 data 目录
+// 里凭空造一份画像出来（旧档案的导入也不做 —— 那是 GUI 启动时的事）。
+//
+// 读的是**落盘那份**：另一个进程（`maclaw-cli doctor`）没有运行期状态，
+// 只有磁盘上这份是真的 —— 而 §19.43 步骤 1 指定的核对面就是那条命令。
+func LocalProfileFacts(filePath string, ownerID string) (ProfileFacts, bool) {
+	storePath := localStorePath(filePath, ownerID)
+	if _, err := os.Stat(userModelDBPath(storePath)); err != nil {
+		return ProfileFacts{}, false
+	}
+	store, err := openUserModelStoreReadOnly(storePath)
+	if err != nil {
+		return ProfileFacts{}, false
+	}
+	defer store.db.Close()
+	profile, err := loadUserProfile(store.db)
+	if err != nil {
+		return ProfileFacts{}, false
+	}
+	return ProfileFactsOf(profile), true
+}
+
+// localStorePath 是某个 owner 的存储文件路径。
+//
+// 与 `NewModelForOwner` 同一把尺子 —— 两处算出来的路径不一样的话，
+// doctor 读的就是另一份文件（一份永远是空的）。
+func localStorePath(filePath string, ownerID string) string {
+	ownerID = NormalizeOwnerID(ownerID)
+	if ownerID == DesktopOwnerID {
+		return filePath
+	}
+	return ownerModelPathForOwner(filePath, ownerID)
+}
