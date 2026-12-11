@@ -224,6 +224,63 @@ jobs:
         run: python3 .github/scripts/test_firmware_release_contract.py
 
   # ============================================================
+  # Release assets: the scripts the build jobs execute must be tracked
+  # ============================================================
+  # 2026-12-11: .gitignore ignored the whole /build/linux/ directory, so the
+  # "restore the CI scripts" commit re-added package_appimage.sh but silently
+  # dropped AppRun.sh (git add skips ignored paths). Every Linux job then died
+  # at "Create AppImage" with exit 127 (script not found) and the release job
+  # was skipped with no obvious cause. These packaging scripts are release
+  # SOURCE, not artifacts: check them in seconds instead of 40 minutes later.
+  verify-release-assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate workflow YAML (duplicate keys, step schema)
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 scripts/check-workflow-yaml.py
+      - name: Verify every release asset the workflow reads is in the tree
+        run: |
+          set -euo pipefail
+          # b51954d00 deleted build/linux/, build/darwin/ and
+          # build/scripts_*/ in one sweep. The release kept reading those
+          # paths, so it died late and three times in a row, each time on a
+          # different job. This check walks the workflow files and fails as
+          # soon as a path it reads is neither in the tree nor produced by
+          # the workflow itself.
+          python3 scripts/check-release-assets.py
+      - name: Verify release packaging scripts are present and executable
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in \
+            build/linux/README.md \
+            build/linux/package_appimage.sh \
+            build/linux/AppRun.sh \
+            build/linux/smoke_gui.sh \
+            build/darwin/entitlements.plist
+          do
+            if [ ! -f "$f" ]; then
+              echo "::error::release script missing from the checkout: $f"
+              missing=1
+            fi
+          done
+          for f in \
+            build/linux/package_appimage.sh \
+            build/linux/AppRun.sh \
+            build/linux/smoke_gui.sh
+          do
+            if [ -f "$f" ] && [ ! -x "$f" ]; then
+              echo "::error::release script is not executable: $f"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+  # ============================================================
   # Windows: GUI (amd64/arm64) + TUI + maclaw-tool + NSIS installer
   # ============================================================
   build-windows:
@@ -838,6 +895,17 @@ jobs:
             goos: linux
     steps:
       - uses: actions/checkout@v5
+      - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
+        run: |
+          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
+          # (package_appimage.sh, the .icns generator) read build/appicon.png
+          # relative to the repo root - and that path is gitignored, so the
+          # released AppImage / .app bundle shipped with no icon at all.
+          mkdir -p build
+          cp guiapp/build/appicon.png build/appicon.png
 
       - uses: actions/setup-go@v6
         with:
@@ -1179,6 +1247,17 @@ jobs:
         brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
     steps:
       - uses: actions/checkout@v5
+      - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
+        run: |
+          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
+          # (package_appimage.sh, the .icns generator) read build/appicon.png
+          # relative to the repo root - and that path is gitignored, so the
+          # released AppImage / .app bundle shipped with no icon at all.
+          mkdir -p build
+          cp guiapp/build/appicon.png build/appicon.png
 
       - name: Compute brand variables
         run: |
@@ -1693,6 +1772,17 @@ jobs:
     runs-on: ${{ matrix.os_version }}
     steps:
       - uses: actions/checkout@v5
+      - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
+        run: |
+          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
+          # (package_appimage.sh, the .icns generator) read build/appicon.png
+          # relative to the repo root - and that path is gitignored, so the
+          # released AppImage / .app bundle shipped with no icon at all.
+          mkdir -p build
+          cp guiapp/build/appicon.png build/appicon.png
 
       - name: Compute brand variables
         run: |
@@ -1951,6 +2041,17 @@ jobs:
     runs-on: ${{ matrix.os_version }}
     steps:
       - uses: actions/checkout@v5
+      - name: Stage app icon
+        # bash on purpose: the windows-latest leg of build-tigerproxy would
+        # otherwise run this under PowerShell, where `mkdir -p` is an error.
+        shell: bash
+        run: |
+          # The GUI embeds guiapp/build/appicon.png, but the packaging scripts
+          # (package_appimage.sh, the .icns generator) read build/appicon.png
+          # relative to the repo root - and that path is gitignored, so the
+          # released AppImage / .app bundle shipped with no icon at all.
+          mkdir -p build
+          cp guiapp/build/appicon.png build/appicon.png
 
       - name: Compute brand variables
         run: |
@@ -2803,7 +2904,7 @@ jobs:
     # workflow_dispatch supplies a branch name, so it may validate builds but
     # must never publish or enter the release boundary.
     if: github.ref_type == 'tag'
-    needs: [verify-agent-architecture, build-windows, build-ins-maclaw, build-tigerproxy, build-macos, build-linux, build-linux-arm64, build-clawmate-maker, build-android]
+    needs: [verify-agent-architecture, verify-release-assets, build-windows, build-ins-maclaw, build-tigerproxy, build-macos, build-linux, build-linux-arm64, build-clawmate-maker, build-android]
     runs-on: ubuntu-latest
     # The R2 credentials and firmware release keys may be environment
     # secrets. Keep asset generation, mirror upload and public read-back under

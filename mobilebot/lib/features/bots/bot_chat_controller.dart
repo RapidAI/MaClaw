@@ -683,7 +683,7 @@ class BotChatController extends Notifier<ChatState> {
         final message = ChatMessage(
           id: 'delivery-${delivery.runId}',
           role: 'assistant',
-          content: reply.text,
+          content: reply.bodyText,
           phase: delivery.phase,
           handoffUrl: reply.novncUrl,
           userControl: reply.userControl,
@@ -1234,7 +1234,7 @@ class BotChatController extends Notifier<ChatState> {
 
   void _settleReply(BotReply reply, {String? sentMessageId}) {
     final messages = [...state.messages];
-    final text = reply.isEmpty ? sharedL10n.chatDoneNoReply : reply.text;
+    final text = reply.isEmpty ? sharedL10n.chatDoneNoReply : reply.bodyText;
     // The same reply may already be visible: another client (or the Hub's
     // own journal projection) can land it through the long-poll before the
     // run poll returns. Adding it again would double the bubble — and
@@ -1248,7 +1248,7 @@ class BotChatController extends Notifier<ChatState> {
         if (m.role == 'assistant' &&
             !m.ack &&
             !m.failed &&
-            m.content == reply.text &&
+            m.content == reply.bodyText &&
             (m.at == null ||
                 DateTime.now().difference(m.at!) <
                     const Duration(minutes: 5))) {

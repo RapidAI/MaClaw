@@ -408,4 +408,63 @@ void main() {
       expect(PendingDelivery.fromJson({'continuation': true}).continuation, isTrue);
     });
   });
+
+  group('BotReply', () {
+    test('the body a person reads is the host sentence, not the prose', () {
+      final reply = BotReply.fromJson({
+        'text': '本机桌面工具本轮被限制，无法再执行构建命令',
+        'send_to_user': '这一步需要你接管电脑。',
+      });
+      expect(reply.sendToUser, '这一步需要你接管电脑。');
+      // The phone used to render the reply's text as the bubble body, so
+      // the person read the model's own account of what happened while
+      // the host knew the real cause.
+      expect(reply.bodyText, '这一步需要你接管电脑。');
+      expect(reply.isEmpty, isFalse);
+    });
+
+    test('a reply without a host sentence keeps its own text', () {
+      final reply = BotReply.fromJson({'text': '做完了。'});
+      expect(reply.sendToUser, isEmpty);
+      expect(reply.bodyText, '做完了。');
+      expect(reply.isEmpty, isFalse);
+    });
+
+    test('a host sentence with no text is still a reply', () {
+      final reply = BotReply.fromJson({'send_to_user': '做完了。'});
+      expect(reply.bodyText, '做完了。');
+      expect(reply.isEmpty, isFalse);
+    });
+
+    test('an empty reply stays empty', () {
+      expect(BotReply.fromJson({}).isEmpty, isTrue);
+    });
+  });
+
+  group('attentionReasonLabel', () {
+    test('every desktop reason class reads as a sentence', () {
+      // The closed set the desktop sends. A code outside it is passed
+      // through on purpose, so a newer desktop still reads sensibly.
+      const classes = [
+        'login_wall',
+        'login',
+        'captcha_widget',
+        'mfa',
+        'login_qr',
+        'payment_confirm',
+        'consent_dialog',
+        'computer_takeover',
+      ];
+      for (final reason in classes) {
+        final label = attentionReasonLabel(reason, S);
+        expect(label, isNotEmpty);
+        expect(label, isNot(reason));
+        expect(label, matches(RegExp(r'[\u4e00-\u9fa5]')));
+      }
+    });
+
+    test('an unknown class is not hidden', () {
+      expect(attentionReasonLabel('brand_new_reason', S), 'brand_new_reason');
+    });
+  });
 }

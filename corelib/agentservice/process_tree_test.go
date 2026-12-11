@@ -11,13 +11,28 @@ import (
 	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
 
+// windowsTestShell picks the Windows PowerShell host instead of assuming
+// one: a machine that ships only PowerShell 7 has no "powershell" on PATH, and
+// the test then dies before it checks anything about the tree kill.
+func windowsTestShell(t *testing.T) string {
+	t.Helper()
+	for _, name := range []string{"powershell", "pwsh"} {
+		if _, err := exec.LookPath(name); err == nil {
+			return name
+		}
+	}
+	t.Skip("no Windows PowerShell host (powershell or pwsh) on PATH")
+	return ""
+}
+
 func TestWaitCommandWithContextKillsProcessTree(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("Windows process-tree regression test")
 	}
+	shell := windowsTestShell(t)
 
-	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", strings.Join([]string{
-		"$child = Start-Process powershell -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru",
+	cmd := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", strings.Join([]string{
+		"$child = Start-Process " + shell + " -WindowStyle Hidden -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 30' -PassThru",
 		"Write-Output $child.Id",
 		"Start-Sleep -Seconds 30",
 	}, "; "))
@@ -58,7 +73,7 @@ func TestWaitCommandWithContextKillsProcessTree(t *testing.T) {
 	}
 
 	for i := 0; i < 20; i++ {
-		probe := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Id "+childID+" -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }")
+		probe := exec.Command(shell, "-NoProfile", "-NonInteractive", "-Command", "if (Get-Process -Id "+childID+" -ErrorAction SilentlyContinue) { exit 1 } else { exit 0 }")
 		coretool.PrepareCommandForTreeKill(probe)
 		if err := probe.Run(); err == nil {
 			return

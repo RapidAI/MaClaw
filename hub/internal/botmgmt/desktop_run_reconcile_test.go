@@ -112,7 +112,10 @@ func TestDesktopServerRunClaimDeliversFinishedUnadmittedRun(t *testing.T) {
 	if strings.TrimSpace(item.Reply.SendToUser) != "请接管支付这一步。" {
 		t.Fatalf("the sentence was not carried: %#v", item.Reply)
 	}
-	if strings.TrimSpace(item.Reply.Text) != "这一步需要你接管支付。" {
+	// The body on the wire is the host's sentence, not the prose the run
+	// wrote: the person reads what the host said, the same sentence the
+	// GUI shows.
+	if strings.TrimSpace(item.Reply.Text) != "请接管支付这一步。" {
 		t.Fatalf("the reply text was not carried: %#v", item.Reply)
 	}
 	if strings.TrimSpace(item.Task) != "续跑支付" {

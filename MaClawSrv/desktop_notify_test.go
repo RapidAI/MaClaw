@@ -229,6 +229,10 @@ func TestDesktopNotifyMainSendsSharedFileBytes(t *testing.T) {
 }
 
 func TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop(t *testing.T) {
+	// The per-run notify counter lives in the user's data directory: a test
+	// that counts there spends the real budget and the next run of this
+	// test is refused before it reads anything.
+	useTempMultibotState(t)
 	oldRead := desktopNotifyReadFile
 	var seen agentruntime.Scope
 	desktopNotifyReadFile = func(_ context.Context, scope agentruntime.Scope, p string) (string, string, []byte, error) {

@@ -873,6 +873,7 @@
   "chatAttentionQr": "需要扫码登录",
   "chatAttentionPayment": "需要确认支付",
   "chatAttentionTakeover": "需要你接管电脑",
+  "chatAttentionConsent": "需要你在页面上确认",
   "chatQueueHeld": "已暂存（电脑正被你接管中）",
   "chatQueuedPosition": "排队中 · 第 {position} 位",
   "@chatQueuedPosition": {

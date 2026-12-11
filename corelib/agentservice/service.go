@@ -566,6 +566,14 @@ func NewService(cfg Config, store Store, executor Executor) (*Service, error) {
 		} else if n > 0 {
 			log.Printf("[commitment] marked %d in-progress commitment(s) unknown at startup", n)
 		}
+		// A duty parked on someone must say what it waits for. Rows written
+		// before the projection existed kept the creation-time placeholder, so
+		// the task list showed a wait and that placeholder at the same time.
+		if n, err := db.RepairStaleNextAction(context.Background()); err != nil {
+			log.Printf("[commitment] startup next action repair failed: %v", err)
+		} else if n > 0 {
+			log.Printf("[commitment] repaired %d parked commitment(s) with a stale next action line at startup", n)
+		}
 		service.commitmentWatchdogStop = make(chan struct{})
 		go service.commitmentLeaseReconciler(db, service.commitmentWatchdogStop)
 		// Notification rows are durable precisely for the crash-before-delivery

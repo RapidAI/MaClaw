@@ -554,6 +554,7 @@
   "chatAttentionQr": "需要掃碼登錄",
   "chatAttentionPayment": "需要確認支付",
   "chatAttentionTakeover": "需要你接管電腦",
+  "chatAttentionConsent": "需要你在頁面上確認",
   "chatQueueHeld": "已暫存（電腦正被你接管中）",
   "chatQueuedPosition": "排隊中 · 第 {position} 位",
   "chatQueuedBusy": "排隊中，MBot 忙完後處理",

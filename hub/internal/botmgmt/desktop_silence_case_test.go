@@ -91,7 +91,7 @@ func TestDesktopBotSilenceCases(t *testing.T) {
 		Attention: "payment_confirm",
 		Text:      "安装过程写在这里",
 	})
-	if err == nil || err.Error() != "browser broke" || reply.Handoff || reply.AttentionReason != "payment_confirm" || reply.Text != "" || reply.NovncURL != "" {
+	if err == nil || err.Error() != "browser broke" || reply.Handoff || reply.AttentionReason != "payment_confirm" || !strings.Contains(reply.Text, "没做成") || strings.Contains(reply.Text, "安装过程") || reply.NovncURL != "" {
 		t.Fatalf("failed attention = %+v err=%v", reply, err)
 	}
 }

@@ -1074,6 +1074,13 @@ func TestOpenAPIAdminMutationsAreOwnerOnlyUnlessExplicitlyAllowed(t *testing.T) 
 		http.MethodPost + " /api/v1/admin/sandbox/smoke-test":                                true,
 		http.MethodPost + " /api/v1/admin/sandbox/diagnose":                                  true,
 		http.MethodPost + " /api/v1/admin/sandbox/profiles/{profileName}/validate":           true,
+		// These handlers authenticate an admin session but do not require the
+		// owner role, so they are listed here instead of being described as
+		// owner-only in the OpenAPI document.
+		http.MethodPut + " /api/v1/admin/desktop/keepalive":                         true,
+		http.MethodPut + " /api/v1/admin/help-source/schedules/{hubTenantID}":       true,
+		http.MethodDelete + " /api/v1/admin/help-source/schedules/{hubTenantID}":    true,
+		http.MethodPost + " /api/v1/admin/help-source/schedules/{hubTenantID}/sync": true,
 	}
 	for _, route := range openAPIRoutes {
 		if !strings.HasPrefix(route.Path, "/api/v1/admin/") {
@@ -2901,11 +2908,14 @@ func TestSystemEndpoints(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s status = %d body = %s", path, w.Code, w.Body.String())
 		}
-		var out map[string]string
+		// The payload carries a numeric protocol_version next to the
+		// string fields, so it is decoded into a generic map.
+		var out map[string]any
 		if err := json.NewDecoder(w.Body).Decode(&out); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
 		}
-		if out["status"] == "" {
+		status, _ := out["status"].(string)
+		if status == "" {
 			t.Fatalf("missing status payload for %s: %#v", path, out)
 		}
 		if _, ok := out["data_root"]; ok {
@@ -2922,11 +2932,11 @@ func TestSystemEndpoints(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("/version status = %d body = %s", w.Code, w.Body.String())
 	}
-	var version map[string]string
+	var version map[string]any
 	if err := json.NewDecoder(w.Body).Decode(&version); err != nil {
 		t.Fatalf("decode /version: %v", err)
 	}
-	if version["version"] == "" {
+	if build, _ := version["version"].(string); build == "" {
 		t.Fatalf("unexpected version payload: %#v", version)
 	}
 }

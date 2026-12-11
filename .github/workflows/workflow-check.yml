@@ -1,0 +1,33 @@
+# Structural gate for the workflow files themselves.
+#
+# 2026-12-11: a bad hand-edit to main.yml made every release run of that
+# window fail in ~90 seconds with "Invalid workflow file" - ONE broken file
+# takes down every tag push, including runs pushed by other people. This
+# workflow lives in its OWN file on purpose: a broken main.yml cannot stop it
+# from running.
+#
+# The same check runs locally before a tag is pushed:
+#   python3 scripts/check-workflow-yaml.py
+
+name: Workflow check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-yaml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Validate workflow YAML (duplicate keys, step schema)
+        run: |
+          set -euo pipefail
+          python3 -c "import yaml" 2>/dev/null || python3 -m pip install --quiet pyyaml
+          python3 scripts/check-workflow-yaml.py

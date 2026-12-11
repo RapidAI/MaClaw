@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"strings"
+	"path/filepath"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -110,7 +110,10 @@ func visionTurn(model, override string, detected bool) agentruntime.TurnRequest 
 }
 
 func TestModelServiceLogPath(t *testing.T) {
-	if got := modelServiceLogPath("/data"); !strings.HasSuffix(got, "/logs/maclaw-models.log") {
-		t.Fatalf("log path = %s", got)
+	// The path is a local file path, so it is joined the way this platform
+	// joins paths: a POSIX suffix check would fail on Windows.
+	want := filepath.Join("/data", "logs", "maclaw-models.log")
+	if got := modelServiceLogPath("/data"); got != want {
+		t.Fatalf("log path = %s, want %s", got, want)
 	}
 }

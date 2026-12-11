@@ -1029,7 +1029,7 @@ class _GlobalStatusBody extends ConsumerWidget {
                       style: Theme.of(context).textTheme.titleSmall,
                     ),
                     subtitle: Text(
-                      '${_botName(delivery.botId, S)} · ${delivery.reply.text.isNotEmpty ? delivery.reply.text : delivery.status}',
+                      '${_botName(delivery.botId, S)} · ${delivery.reply.bodyText.isNotEmpty ? delivery.reply.bodyText : delivery.status}',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall,

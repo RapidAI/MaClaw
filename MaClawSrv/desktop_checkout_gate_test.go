@@ -470,6 +470,32 @@ func TestCheckoutGateHoldsDeterministicShopSubmit(t *testing.T) {
 	}
 }
 
+// desktopCheckoutGateStateCleanup drops the process state a checkout hold
+// leaves behind: the hold count, the ownership pin and the handoff flags.
+// The pin is per user, so a test that keeps it makes the next test of the
+// same user read a desktop that is "at the keyboard" and refuse its step.
+func desktopCheckoutGateStateCleanup(scope agentruntime.Scope) {
+	key := desktopRunKey(scope.TenantID, scope.UserID)
+	handoffKey := desktopHandoffKey(scope.TenantID, scope.UserID, scope.InstanceID)
+	desktopHandoff.Delete(handoffKey)
+	desktopHandoffRun.Delete(handoffKey)
+	desktopHandoffAt.Delete(handoffKey)
+	desktopHandoffWaiting.Delete(handoffKey)
+	desktopHandoffWaitReason.Delete(handoffKey)
+	desktopHandoffTakeoverOK.Delete(handoffKey)
+	desktopAttention.Delete(handoffKey)
+	desktopAttentionRun.Delete(handoffKey)
+	desktopPersonInstance.Delete(key)
+	desktopResumeFocus.Delete(desktopResumeKey(scope))
+	desktopResumeUser.Delete(key)
+	desktopLoginDocument.Delete(key)
+	desktopClearRunFinishFacts(scope.RunID)
+	desktopRunsMu.Lock()
+	delete(desktopHolds, key)
+	delete(desktopSpentHolds, key)
+	desktopRunsMu.Unlock()
+}
+
 // A commit on the cashier page moves money and can drop straight into a
 // bank password, OTP or scan. The gate must hand the desktop to the person
 // with the takeover button there, not ask for a typed confirmation the bot
@@ -479,12 +505,14 @@ func TestCheckoutGateHandsOffCashierPaymentToThePerson(t *testing.T) {
 	oldLedger := desktopLedgerDir
 	ledgerDir := t.TempDir()
 	desktopLedgerDir = func() string { return ledgerDir }
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-cashier", InstanceID: "inst-cashier"}
 	t.Cleanup(func() {
 		desktopReadCheckoutPage = prevPage
 		desktopLedgerDir = oldLedger
 		desktopLedgerRunKeys.Delete("run-cashier")
 		browser.ClearCheckoutConfirmation("tenant-a:alice")
 		browser.ClearRunCart("run-cashier")
+		desktopCheckoutGateStateCleanup(scope)
 	})
 	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
 		return browser.CheckoutPage{
@@ -492,7 +520,6 @@ func TestCheckoutGateHandsOffCashierPaymentToThePerson(t *testing.T) {
 			Focused: "立即支付", Selected: nil,
 		}
 	}
-	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-cashier", InstanceID: "inst-cashier"}
 	approval, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "click", map[string]any{"text": "立即支付"})
 	if !hold || !approval.Takeover {
 		t.Fatalf("cashier payment click did not become a takeover hold: hold=%v ask=%#v", hold, approval)
@@ -674,12 +701,14 @@ func TestCheckoutGateShopSubmitOnPayVerbPageIsTakeover(t *testing.T) {
 	oldLedger := desktopLedgerDir
 	ledgerDir := t.TempDir()
 	desktopLedgerDir = func() string { return ledgerDir }
+	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-payverb-submit", InstanceID: "inst-payverb-submit"}
 	t.Cleanup(func() {
 		desktopReadCheckoutPage = prevPage
 		desktopLedgerDir = oldLedger
 		desktopLedgerRunKeys.Delete("run-payverb-submit")
 		browser.ClearCheckoutConfirmation("tenant-a:alice")
 		browser.ClearRunCart("run-payverb-submit")
+		desktopCheckoutGateStateCleanup(scope)
 	})
 	desktopReadCheckoutPage = func(*browser.BrowserAgentSession) browser.CheckoutPage {
 		return browser.CheckoutPage{
@@ -687,7 +716,6 @@ func TestCheckoutGateShopSubmitOnPayVerbPageIsTakeover(t *testing.T) {
 			Context: "商品结算\n收货人信息 张三 北京海淀区上地街道\n红牛饮料 500ml\n应付总额 ¥34.50\n立即支付",
 		}
 	}
-	scope := agentruntime.Scope{TenantID: "tenant-a", UserID: "alice", RunID: "run-payverb-submit", InstanceID: "inst-payverb-submit"}
 	approval, hold := desktopHoldCheckout(context.Background(), scope, nil, ":1", "shop_submit", map[string]any{})
 	if !hold || !approval.Takeover {
 		t.Fatalf("shop_submit on a 立即支付 order page must be a takeover, not a typed confirmation: hold=%v ask=%#v", hold, approval)

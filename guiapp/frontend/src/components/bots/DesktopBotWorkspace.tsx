@@ -1318,11 +1318,21 @@ type DesktopBotActiveRunRow = {
 // and it must not hide the row's own next action either.
 const HANDOFF_STEP_MAX = 20;
 
+// A placeholder the backend wrote when the duty was created. It names no
+// piece of work, so it must never be shown as the step.
+const PLACEHOLDER_TASK_LABELS = new Set(['awaiting execution', 'continue execution']);
+
+function isPlaceholderTaskLabel(value: unknown): boolean {
+    const label = String(value ?? '').trim().toLowerCase();
+    return PLACEHOLDER_TASK_LABELS.has(label);
+}
+
 function handoffStepLabel(value: unknown): string {
     const step = String(value ?? '').trim();
     if (!step || step.length > HANDOFF_STEP_MAX) return '';
     if (/[。！？，；：、]/.test(step)) return ''; // prose, not a label
     if (/[?？]\s*$/.test(step)) return '';        // a question is not a step
+    if (isPlaceholderTaskLabel(step)) return '';  // a placeholder is not a step
     return step;
 }
 
@@ -1339,6 +1349,24 @@ export function handoffStepOf(rows: DesktopBotActiveRunRow[] | undefined): strin
     for (const candidate of [row.step, row.commitment_next_action, row.next_step]) {
         const label = handoffStepLabel(candidate);
         if (label) return label;
+    }
+    return '';
+}
+
+// The step line names the work the bot is on. A duty that waits on the
+// person already says so in its state pill, and its next action is a
+// placeholder the backend wrote when the duty was created: neither is a
+// step, so the line stays empty instead of contradicting the pill.
+function taskStepText(row: DesktopBotActiveRunRow): string {
+    const wait = (row.commitment_wait_reason || '').trim();
+    const waitsOnPerson = wait === 'user_input' || wait === 'manual_review';
+    const candidates = waitsOnPerson
+        ? [row.step, row.next_step]
+        : [row.step, row.commitment_next_action, row.next_step];
+    for (const candidate of candidates) {
+        const label = String(candidate ?? '').trim();
+        if (!label || isPlaceholderTaskLabel(label)) continue;
+        return label;
     }
     return '';
 }
@@ -1373,7 +1401,10 @@ function commitmentTaskTone(row: DesktopBotActiveRunRow, opts: { queued: boolean
     if (opts.userPaused) return 'is-muted';
     const status = (row.commitment_status || '').trim();
     const wait = (row.commitment_wait_reason || '').trim();
-    if (status === 'waiting') return wait === 'external_job' || wait === 'timer' || wait === 'resource' ? 'is-waiting' : 'is-muted';
+    if (status === 'waiting') {
+        if (wait === 'user_input' || wait === 'manual_review') return 'is-attention';
+        return wait === 'external_job' || wait === 'timer' || wait === 'resource' ? 'is-waiting' : 'is-muted';
+    }
     if (status === 'verifying') return 'is-working';
     return 'is-live';
 }
@@ -1384,7 +1415,11 @@ function commitmentTaskGlyph(row: DesktopBotActiveRunRow, opts: { queued: boolea
     if (opts.queued) return <TaskClockIcon />;
     if (opts.userPaused) return <TaskPauseIcon />;
     const status = (row.commitment_status || '').trim();
-    if (status === 'waiting') return <TaskClockIcon />;
+    const wait = (row.commitment_wait_reason || '').trim();
+    if (status === 'waiting') {
+        if (wait === 'user_input' || wait === 'manual_review') return <TaskAnswerIcon />;
+        return <TaskClockIcon />;
+    }
     return <TaskPlayIcon />;
 }
 
@@ -10942,7 +10977,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const started = taskStartedStamp(row.started_at);
                                         const nextWake = taskStartedStamp(row.commitment_next_wake_at || '');
                                         const title = taskExcerpt(row.task) || text.taskUntitled;
-                                        const step = taskExcerpt(row.step || row.commitment_next_action || row.next_step || '', 120);
+                                        const step = taskExcerpt(taskStepText(row), 120);
                                         const question = taskExcerpt(row.commitment_open_question || '', 160);
                                         const blocker = taskExcerpt(row.commitment_blocker || '', 160);
                                         const priority = row.commitment_priority || 0;

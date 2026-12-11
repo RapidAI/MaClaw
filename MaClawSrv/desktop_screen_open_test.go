@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 func TestBashDoesNotOpenTheBotScreen(t *testing.T) {
@@ -114,6 +116,10 @@ func TestBashWindowPixmapDoesNotRun(t *testing.T) {
 	}
 }
 
+// A screen step needs the screen. When the desktop still reports its
+// screen as closed, the step is refused with the coded BOT_SCREEN_CLOSED
+// and the model is told to call action=open_screen. The container is
+// replaced here so the rule is checked without a docker desktop.
 func TestScreenshotBeforeOpenScreenIsRefused(t *testing.T) {
 	req := d97Env(t)
 	opens := 0
@@ -121,12 +127,25 @@ func TestScreenshotBeforeOpenScreenIsRefused(t *testing.T) {
 		opens++
 		return nil
 	}
+	prevEnsure := desktopEnsureFn
+	desktopEnsureFn = func(string) (desktopEndpoint, error) {
+		return desktopEndpoint{CDP: "http://127.0.0.1:9", Display: ":9"}, nil
+	}
+	t.Cleanup(func() { desktopEnsureFn = prevEnsure })
+	prevShot := desktopRemoteScreenshot
+	desktopRemoteScreenshot = func(context.Context, string, string, string) ([]byte, error) {
+		return nil, fmt.Errorf("%s: invalid desktop request: this bot's desktop is not open yet", desktopbot.CodeBotScreenClosed)
+	}
+	t.Cleanup(func() { desktopRemoteScreenshot = prevShot })
 	operateDesktopFunc = operateDesktop
 	_, err := invoke(t, req, map[string]any{"action": "screenshot"})
 	if err == nil || !strings.Contains(err.Error(), "action=open_screen") || !strings.Contains(err.Error(), "BOT_SCREEN_CLOSED") {
 		t.Fatalf("err=%v", err)
 	}
-	if opens != 0 {
+	// The bot's own screen is opened once before its first screen step, so
+	// a cold container does not fail the step with "not open yet". The
+	// refusal above is the desktop still reporting the screen as closed.
+	if opens != 1 {
 		t.Fatalf("opens=%d", opens)
 	}
 }

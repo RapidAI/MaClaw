@@ -177,6 +177,29 @@ type Reply struct {
 	TaskOutcome string `json:"task_outcome,omitempty"`
 }
 
+// PersonFacing returns the reply the person reads: the sentence the run
+// spoke, never the assistant prose.
+//
+// The prose is the model's own working text. The GUI reads send_to_user
+// and ignores it, but a client that renders `text` as the message body —
+// the phone app does — showed the person the model's own account of what
+// happened ("本机桌面工具本轮被限制，无法再执行构建命令") while the host
+// knew the real cause all along. One message body on the wire, and it is
+// the host's sentence.
+//
+// A reply with no sentence keeps its text: the run still said something,
+// and the record must not lose it.
+//
+// It is applied where a reply goes out to a client (the settles and the
+// delivery), so the body on the wire is always the host's sentence.
+func (r Reply) PersonFacing() Reply {
+	out := r
+	if s := strings.TrimSpace(r.SendToUser); s != "" {
+		out.Text = s
+	}
+	return out
+}
+
 // ReplyFile is one document the bot produced for this chat.
 // Data is standard base64, without a data: URL prefix.
 type ReplyFile struct {
@@ -597,6 +620,30 @@ func desktopCommitmentIDFrom(ctx context.Context) string {
 		return ""
 	}
 	v, _ := ctx.Value(desktopCommitmentIDKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+type desktopTaskLabelKey struct{}
+
+// withDesktopTaskLabel names the work a post continues. The task list shows
+// the name of a duty, and the sentence a host posts ("桌面已自动交还给你…")
+// is an instruction to the bot, not the name of the work.
+func withDesktopTaskLabel(ctx context.Context, label string) context.Context {
+	label = strings.TrimSpace(label)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if label == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, desktopTaskLabelKey{}, label)
+}
+
+func desktopTaskLabelFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	v, _ := ctx.Value(desktopTaskLabelKey{}).(string)
 	return strings.TrimSpace(v)
 }
 
@@ -1176,6 +1223,17 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	if intakeCommitmentID != "" {
 		messageMeta["commitment_id"] = intakeCommitmentID
 	}
+	// The task list names a duty by its label. A continuation carries the name
+	// of the work it continues; one that carries no name says so in words
+	// instead of letting the host's instruction become the title.
+	if label := desktopTaskLabelFrom(ctx); label != "" {
+		messageMeta["bot_task"] = label
+	} else if continues {
+		messageMeta["bot_task"] = desktopContinuationTaskLabel
+	}
+	if continues {
+		messageMeta["desktop_continuation"] = "1"
+	}
 	if route.Via == "clarify" && route.Ambiguous {
 		if payload := desktopRouteClarificationPayload(rec.Bots[index].ID, route.Candidates); payload != "" {
 			messageMeta["bot_route_clarification"] = "1"
@@ -1464,8 +1522,11 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 			strings.TrimSpace(body.Metadata["send_to_user_kind"]) == "ask" ||
 			desktopTaskChoiceLine(body.Metadata["ask_user_options_json"]) != ""
 	}
-	// Prose is kept on Reply.Text for the run record. The person sees only
-	// send_to_user. An empty handoff keeps the desktop and does not invent a sentence.
+	// Prose is kept on Reply.Text for the run record; the person reads
+	// send_to_user. PersonFacing() puts that sentence in the reply's text
+	// below, so a client that renders `text` shows the host's words and
+	// not the model's. An empty handoff keeps the desktop and does not
+	// invent a sentence.
 	// Nobody waiting on an empty body is a quiet success. A person who is waiting
 	// on a body with nothing in it still gets the missed-reply error.
 	// 「无变化」 stays on the record so a later read can attach send_to_user.
@@ -1528,7 +1589,7 @@ func (s *Service) settleDesktopCommand(tenantID, userID, botID, instanceID, novn
 		}
 	}
 	s.finishDesktopOpen(tenantID, userID, instanceID, opened, false)
-	return reply, nil
+	return reply.PersonFacing(), nil
 }
 
 // noneDesktopSettle is the reply for a bot that has no computer. It keeps
@@ -1576,7 +1637,7 @@ func noneDesktopSettle(body desktopCommandBody) (Reply, error) {
 		reply.AskUserOptionsJSON = strings.TrimSpace(meta["ask_user_options_json"])
 		reply.AskUserTakeover = desktopAskUserTakeover(meta)
 	}
-	return reply, nil
+	return reply.PersonFacing(), nil
 }
 
 // desktopSentenceReply is the send_to_user sentence, plus the files that
@@ -1612,7 +1673,7 @@ func desktopSentenceReply(body desktopCommandBody) Reply {
 		reply.AskUserQuestion == "" && reply.AskUserSecretName == "" && reply.AskUserOptionsJSON == "" {
 		reply.SendToUser = desktopFailureLine(body.CallErr)
 	}
-	return reply
+	return reply.PersonFacing()
 }
 
 // desktopFailureLine is the one line a failed run shows when it produced no

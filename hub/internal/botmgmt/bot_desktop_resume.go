@@ -186,13 +186,18 @@ func (s *Service) resumeAfterHandBack(tenantID, desktopUser, key string, resume 
 	// with nothing to continue is not admitted at all: read as free text
 	// it starts a new task, and the bot opens the same page again — the
 	// loop that kept a task the person had stopped coming back.
-	commitmentID, known := s.desktopResumeCommitment(ctx, tenantID, owner, botID, sinceAt)
+	commitmentID, taskTitle, known := s.desktopResumeCommitment(ctx, tenantID, owner, botID, sinceAt)
 	if known && commitmentID == "" {
 		log.Printf("[bot-desktop] auto hand back (%s): bot %s has no open commitment, nothing to resume", trigger, botID)
 		return
 	}
 	if commitmentID != "" {
 		ctx = withDesktopCommitmentID(ctx, commitmentID)
+	}
+	// The resume continues the work the takeover was waiting for, so that
+	// work's name is the name of this task. The instruction sentence is not.
+	if title := strings.TrimSpace(taskTitle); title != "" {
+		ctx = withDesktopTaskLabel(ctx, title)
 	}
 	err := desktopResumeAdmit(s, ctx, tenantID, owner, botID, message, "execute", "handback-"+botID+"-"+since)
 	log.Printf("[bot-desktop] auto hand back (%s) resumed bot %s commitment=%s: err=%v", trigger, botID, commitmentID, err)
@@ -207,27 +212,27 @@ func (s *Service) resumeAfterHandBack(tenantID, desktopUser, key string, resume 
 // known is false when the commitments could not be read: the caller then
 // admits the resume unbound rather than dropping a continuation it could
 // not judge.
-func (s *Service) desktopResumeCommitment(ctx context.Context, tenantID, userID, botID string, since time.Time) (string, bool) {
+func (s *Service) desktopResumeCommitment(ctx context.Context, tenantID, userID, botID string, since time.Time) (string, string, bool) {
 	if s == nil {
-		return "", false
+		return "", "", false
 	}
 	rec, err := s.loadForUser(ctx, tenantID, userID)
 	if err != nil {
 		log.Printf("[bot-desktop] auto hand back: load bot %s: %v", botID, err)
-		return "", false
+		return "", "", false
 	}
 	index := indexOf(rec.Bots, botID)
 	if index < 0 || rec.Bots[index].OwnerUserID != userID {
-		return "", true
+		return "", "", true
 	}
 	botID = rec.Bots[index].ID
 	instanceID := strings.TrimSpace(rec.Bots[index].InstanceID)
 	rows, err := s.srvOpenCommitments(ctx, tenantID, userID, rec.Bots[index].NodeID)
 	if err != nil {
 		log.Printf("[bot-desktop] auto hand back: open commitments for %s: %v", botID, err)
-		return "", false
+		return "", "", false
 	}
-	best, bestAt := "", time.Time{}
+	best, bestAt, bestTitle := "", time.Time{}, ""
 	for _, row := range rows {
 		if !commitmentOwnedByBot(row, botID, instanceID) {
 			continue
@@ -245,10 +250,10 @@ func (s *Service) desktopResumeCommitment(ctx context.Context, tenantID, userID,
 			continue
 		}
 		if best == "" || created.After(bestAt) {
-			best, bestAt = row.ID, created
+			best, bestAt, bestTitle = row.ID, created, row.Title
 		}
 	}
-	return best, true
+	return best, bestTitle, true
 }
 
 // storeDesktopOrientation writes the rotated orientation onto the bot and its

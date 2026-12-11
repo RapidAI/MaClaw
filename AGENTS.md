@@ -228,14 +228,54 @@
 
 ## Known test quirks
 
-- A full `go test ./MaClawSrv` on Windows is not a clean baseline: tests that
-  expect Linux desktop tooling fail when `docker`/`setsid` are absent, and
-  `TestDesktopPromptStopsBeforeOrderOrPayment`, `TestModelServiceLogPath`,
-  `TestScreenshotBeforeOpenScreenIsRefused`, `TestLongJobKillStopsTheChildProcess`,
-  `TestLongJobKillSkipsARecycledPid`, and `TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop`
-  were observed failing together in that environment. Re-run targeted tests or
-  compile-only (`-run TestNonExistentCompileOnly -count=0`) before treating a
-  MaClawSrv full-suite failure as a regression from local changes.
+- A full `go test ./MaClawSrv` on Windows is a clean baseline as of
+  2026-12-11 (0 failures). The tests that used to fail here were fixed at
+  their root rather than skipped: the checkout prompt contract
+  (`TestDesktopPromptRoutesPaymentThroughTheCheckoutGate`), the notify counter's
+  test state (`TestNotifyMainReadsSharedFilesFromTheBotsOwnDesktop`), the platform-neutral
+  log path (`TestModelServiceLogPath`), the OpenAPI route table
+  (`TestOpenAPICoversRegisteredAdminRoutes`), the numeric `protocol_version` in
+  `/health` and `/version` (`TestSystemEndpoints`), the checkout hold's
+  ownership pin (`TestHubBotUsesThePersonsDesktop`,
+  `TestScreenScanCacheIsDroppedAfterAScreenAffectingAction`), the docker-free screen
+  refusal (`TestScreenshotBeforeOpenScreenIsRefused`) and the probed Python
+  interpreter (`TestRecoveryFileTransformRegressionThroughInvokeTool`).
+  `TestLongJobKillStopsTheChildProcess` and
+  `TestLongJobKillSkipsARecycledPid` still need `setsid` on Linux.
+  Re-run targeted tests or compile-only
+  (`-run TestNonExistentCompileOnly -count=0`) before treating a MaClawSrv
+  full-suite failure as a regression from local changes.
+- An admin route registered with `s.mux.HandleFunc` needs an `openAPIRoutes`
+  entry, and that entry needs a registered route:
+  `TestOpenAPICoversRegisteredAdminRoutes` compares both directions. A mutation under
+  `/api/v1/admin/` is owner-only by default (`isOwnerOpenAPIRoute` or
+  `AdminRole: "owner"`); a handler that only authenticates an admin session
+  belongs in the explicit `allowedOperatorOrPublic` list of
+  `TestOpenAPIAdminMutationsAreOwnerOnlyUnlessExplicitlyAllowed`.
+- A checkout hold pins the desktop for its person: `noteDesktopHold` stores
+  `desktopPersonInstance[tenant\0user]`, and `desktopBlockedByPerson` then
+  refuses every later step of that user with "用户正在这个桌面里登录或验证".
+  The pin is process state, so a test that holds a checkout must clear it:
+  `desktopCheckoutGateStateCleanup` in `desktop_checkout_gate_test.go` does
+  that. Without it, the next test of the same user reads a desktop that is
+  "at the keyboard".
+- The notify cap is durable process state: `multibotStatePath` points at the
+  real `~/.maclaw/multibot-state.json`, so a notify test that does not call
+  `useTempMultibotState(t)` spends the real per-run budget and the next run of
+  that test is refused with "already sent 8 messages".
+- Desktop tests must not need docker: stub `desktopEnsureFn` for the endpoint and
+  `desktopRemoteScreenshot` for the capture, the way
+  `TestScreenshotBeforeOpenScreenIsRefused` does. The screen of an isolated
+  bot is opened once before its first screen step (the cold-container fix),
+  so a test that asserts the screen was never opened encodes the old
+  contract.
+- On Windows `python3` is the Microsoft Store alias stub and only prints
+  "Python was not found"; `desktopRecoveryPythonBin` probes the interpreter
+  (`import csv`) and falls back to `python`, and skips when none works.
+- `/health` and `/version` carry a numeric `protocol_version` next to the
+  string fields: decode them into `map[string]any`, not `map[string]string`.
+- `modelServiceLogPath` is a local file path: assert it with
+  `filepath.Join`, never with a hard-coded POSIX suffix.
 - Frontend vitest must run from `guiapp/frontend/` (the `npm test` cwd), not
   `frontend/src/`: several suites read CSS with
   `join(process.cwd(), 'src/...')`, so a `src` cwd fails them with ENOENT on
@@ -8136,11 +8176,11 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   （`pinDesktopSystemPrompt`），注进去的正文下一轮就过期，还会打掉 prompt 缓存。
 - **实现**：`corelib/agentservice/content_retrieval_host.go` 的 `RunContentRetrievalStep`（:22）
   用用户原话作 query 调 `knowledgeSearch(args, true)`
-  （`corelib/agentservice/knowledge_integration.go:124`），命中时返回
+  （`corelib/agentservice/knowledge_integration.go:126`），命中时返回
   `("knowledge_search", argsJSON, 正文, true)`——正文以**普通 tool 消息**进对话，模型看得到，
   也能自己再往深处搜。闩锁 `contentRetrievalHostKnowledgeRan`
   （`core_agent_executor.go:505`）保证一回合只读一次：这一轮读过没有，下一轮还是那批内容。
-- **只有 bot 回合自动读**：`contentRetrievalOwned`（:54）要求 botID 非空 + **知识库确实存在**
+- **只有 bot 回合自动读**：`contentRetrievalOwned`（:61）要求 botID 非空 + **知识库确实存在**
   （store 非空，或者 dataDir 下的企业库在——只看 store 会让「只有企业库」的部署读不到自己那份）
   + 没读过 + 不是显式的保存请求（`intent.ExplicitCapabilityRequestTrigger`——保存是写，不是问，
   先读一遍会答错请求）。普通助手对话保持旧行为：由模型自己决定要不要调 `knowledge_search`。
@@ -8153,3 +8193,215 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **测试**：`corelib/agentservice/content_retrieval_host_test.go`（命中进模型、空库不进、
   助手轮次不进、保存请求不进、读库失败要告诉模型、只有企业库时也读、端到端断言请求体里有正文
   且系统提示里没有）。
+## Hub 侧与客户端渲染层：人读的那一句只有一个 (2026-12-11)
+
+- **Hub 下发的正文是宿主的句子，不是模型的 prose**（`hub/internal/botmgmt`）：
+  `Reply.Text` 过去装的是 `body.Text`（模型自己写的运行记录），
+  `send_to_user` 才是人读的那一句。GUI 读 `send_to_user`
+  （`visibleDesktopTurn` / `desktopTurnFromPayload` 只取这个字段），
+  手机端读 `text`（`bot_chat_controller` 的气泡正文）——同一轮在电脑上显示
+  宿主的话，在手机上显示模型自己复述的「本机桌面工具本轮被限制，无法再执行
+  构建命令」，真因明明在宿主手里，却被模型的措辞盖住了。
+  现在 `Reply.PersonFacing()` 把 `send_to_user` 写回 `Text`：wire 上只有一个
+  正文，就是宿主的那句。GUI 行为不变（它本来就优先 `send_to_user`），
+  手机端和**还没发版的旧 App** 立刻显示宿主的话。四个出口都过它：
+  `settleDesktopCommand`（live settle）、`noneDesktopSettle`（没有电脑的 bot）、
+  `desktopSentenceReply`（失败/提问那条）、`desktopServerRunReply`
+  （Hub 没受理过的那次跑），以及投递那条（`deliveryFromState` 与
+  `fillPendingMedia` 里那次覆盖——从文本 pin 复原的投递也要换，否则它仍带
+  prose）。上 wire 的正文一律是宿主那句；台账里留的那份是运行记录（从文本
+  pin 复原的那条路径上仍是模型写的 prose，投递前也会换成宿主那句）。
+- **没有句子就不替换**：`PersonFacing()` 只在 `send_to_user` 非空时改 `Text`。
+  一条没有句子的回复保留自己的 text（记录不丢内容）。
+- **契约变了，旧断言要一起变**：`Reply.Text` 过去被 9 处断言固定成「模型写的
+  content」（`desktop_admit_test.go` / `desktop_run_reconcile_test.go` /
+  `desktop_task_status_test.go` / `desktop_silence_case_test.go` /
+  `desktop_admit_noresult_test.go`）。这些断言固定的正是有缺陷的那条语义，
+  改按新契约断言（正文 = 宿主那句，prose 不在正文里）。GUI 侧的
+  `DesktopBotWorkspace.tsx` 早就 `reply.send_to_user || reply.text`，不受影响。
+- **手机端要认 `send_to_user`**（`mobilebot/lib/features/bots/bot_models.dart`）：
+  `BotReply` 过去根本不解析这个字段，气泡正文只取 `reply.text`。现在解析它，
+  并加 `bodyText`（有句子用句子，没有才用自己的 text）；气泡正文、重复气泡的
+  去重比较、状态页的摘要预览都走 `bodyText`。`isEmpty` 也按 `bodyText` 判：
+  只有句子没有 text 的回复不是空回复。
+- **原因类表要盖满闭集**（`attentionReasonLabel`）：桌面发的是
+  login_wall / login / captcha_widget / mfa / login_qr / payment_confirm /
+  consent_dialog / computer_takeover 八个类，手机端原来只认六个，
+  `consent_dialog` 与 `login` 落进默认分支，把机器类原样显示给人。补齐后与
+  GUI（`desktopHandoff.ts` 的 `MACHINE_ATTENTION`）同一套闭集。新增文案走
+  l10n（`chatAttentionConsent`），四个 ARB（zh / zh_Hant / en / mn）都要有。
+- **测试**：`hub/internal/botmgmt/desktop_person_facing_test.go`（正文是宿主
+  句子、没句子保留原样、失败/提问/未受理三条出口）、
+  `mobilebot/test/bot_models_test.dart`（bodyText 优先级、原因类表全覆盖）。
+- **还没修的（下一层）**：手机端 App 要发版才吃到 `send_to_user` 解析与补齐的
+  类表（旧版 App 靠 Hub 改正文也能显示宿主的话）；云端 srv 的发版要等流水线
+  跑 main（Bot 1 那台没有 shell 通道）。
+
+## 前端守卫也是发版的一道门 (scripts/check-main-ui-guards.mjs)
+
+- **守卫红 = 桌面发不出去，手机端也跟着发不出去**：CI 的 `build-windows` 步骤跑
+  `npm run build`，npm 会先跑 `prebuild`，prebuild 里跑
+  `check-main-ui-guards.mjs`；release job `needs: build-windows`，所以守卫红
+  一次，整个 release（连 MaClawGo.apk）都发不出去。修交付链的时候别把这条
+  忘了。
+- **守卫固定的是产品契约，契约变了守卫要一起变**（2026-12-11）：守卫里那两条
+  断言写的是旧形状（免费试用 = `['register', 'wechat']`、用例名
+  `keeps standard free trial to register plus WeChat`）。上游把向导的微信步骤
+  去掉了（向导自己的回归测试明确断言「只有注册这一步，没有微信绑定步骤」，
+  微信绑定挪到远控面板），守卫没跟上就一直红着。改的时候按**意图**改：免费
+  试用不得把人推去配 LLM 这条意图没变，变的只是形状，所以改成断言新形状
+  （`? ['register']` 与新用例名），并在守卫文件里留日期与原因。
+- **别为了让守卫变绿把旧契约改回去**：那是把上游已经改掉的流程改回来。守卫
+  过时是守卫的债，债该在守卫身上还。
+- **行数上限是纪律**：`aiAssistantPanelTypes.ts` 过了 300 行就抽内容，不调上限。
+  这次把 hook 契约抽到 `aiAssistantPanelHookTypes.ts`，原文件再导出，别的文件
+  一个 import 都不用改。
+- **发版是打 tag 触发的**：`main.yml` 只在 `[Vv]*` tag 或手动 dispatch 时
+  跑（桌面安装包 + maclawsrv + MaClawGo.apk 一起发）。推 main 不会发版，
+  只跑 CI（`mobilebot.yml` 出的是 debug APK，不发布）。
+
+## 任务行自己说清楚在等什么（next_action 跟随投影）
+
+- **`next_action` 不是创建时写死的一句话**：它原来只在建行时写成
+  `awaiting execution`，之后再没人改。结果一条等人回复的承诺在任务列表里
+  同时出现「等待回复」和「awaiting execution」两行互相矛盾的话
+  （2026-12-11，桌面自动交还后停了一夜的那条）。现在每次投影（lease 结束、
+  恢复投影）都按 `status` + `wait_reason` 重写它：
+  `commitmentNextActionForProjection`（`corelib/agentservice/commitment_store.go`）。
+  一个等待原因只对应一个下一步，终态清空。
+- **等人的上限没变**：`commitmentWaitingCloseAfter` 仍是 72 小时
+  （`corelib/agentservice/service_commitments.go`）。到期自动关闭并给一条
+  通知，没到期就靠提醒唤醒与用户的回复推进——所以「等人回复」是设计上的
+  停靠，不是被遗弃的行。
+- **交还续跑必须带任务名**：Hub 侧把「这条任务叫什么」一起发下去
+  （message metadata 的 `bot_task`），节点侧不再从续跑指令正文里取标题
+  （`desktop_continuation` 标记，`stampBotRunIdentity`）。以前任务列表第一行
+  直接是「桌面已自动交还给你（对方一段时间没再操作）。先看清当前页面：…」。
+  没有任务名的续跑用「继续刚才的任务」兜底；人的原话仍然用自己的话命名。
+- **前端跟这条规矩对齐**：等你的任务行是琥珀色 attention（以前没记录到问题
+  时是灰色 `is-muted`，和「等待回复」自相矛盾），占位文案不再当步骤显示，
+  交还提示里也不许出现占位文案。
+- **测试**：`corelib/agentservice/commitment_next_action_test.go`、
+  `corelib/agentservice/bot_run_meta_continuation_test.go`、
+  `hub/internal/botmgmt/desktop_task_label_test.go`、
+  `guiapp/frontend/src/components/bots/DesktopBotWorkspace.test.tsx`。
+
+## 发版资源必须入库：被"清理 build 目录"吃掉的三样东西 (2026-12-11)
+
+V8.6.0.12894 → 12895 这一轮把同一类根因挖出来了：**发版要用的资源不在仓库里**。
+下面四样都曾被 `b51954d00`「清理 build 脚本目录」删掉 —— 它把 `build/` 下的**源码**
+当产物清了。后来那次「恢复 build/linux CI 脚本」的提交只补回了 `build/linux` 的
+一部分 —— `git add` 会静默跳过被 `.gitignore` 忽略的路径，于是少掉的文件没人发现：
+
+| 缺什么 | 谁要它 | 症状 |
+| --- | --- | --- |
+| `build/linux/AppRun.sh` | Linux AppImage 入口脚本 | 全部 build-linux / build-linux-arm64 job 死在 "Create AppImage"（checkout 里没有脚本 = exit 127；补回脚本后 = `missing AppRun.sh` 的 exit 1） |
+| `build/darwin/entitlements.plist` | macOS `codesign --entitlements` 的输入 | build-macos 死在第 16 步，矩阵兄弟被 fail-fast 取消，release job 随之 skipped |
+| 应用图标 | AppImage / .app bundle | 资产其实在 `guiapp/build/appicon.png`，workflow 读的是被 gitignore 的根 `build/appicon.png` → 产物是"声明了图标却没有图标文件" |
+| `build/scripts_{x64,arm64,universal}/` | macOS `pkgbuild --scripts` 的输入（`preinstall` / `postinstall` / `install-companion-browser.sh`） | run 591 的 build-macos 死在第 18 步 "Create PKGs"（`chmod +x "$SCRIPTS_DIR/preinstall"` 在文件不存在时直接失败）；第 12 步 srv 那个 job 被 fail-fast 取消，release 再次 skipped |
+
+三条规矩：
+
+1. **发版要的脚本/模板/资产必须在库里**。`build/` 下只有产物才忽略；CI 打包脚本
+   （`build/linux/*.sh`）与 macOS 签名输入（`build/darwin/entitlements.plist`）是**源码**。
+2. **`.gitignore` 不要整目录忽略一个还含源文件的目录**。`/build/linux/` 这种写法会让
+   `git add build/linux` 跳过目录里的新脚本；改成 `/build/linux/*` + 逐个反向规则。
+   改忽略规则前先 `git check-ignore -v <file>` 确认命中的是哪一条。
+3. **workflow 引用的仓库内路径必须能被 checkout 命中**。新增/移动脚本后，做一次
+   「workflow 里引用的 `build/…` 路径 vs HEAD 树」的对照；`main.yml` 的
+   `verify-release-assets` job 会在几秒内报出缺失的打包脚本与签名输入。
+4. **光靠人记不住，改成机器查**：`scripts/check-release-assets.py` 扫所有 workflow
+   里出现的 `build/…` 路径字面量，既不在树里、又不是 workflow 自己生成的，立刻
+   报错（生成物有白名单：`build/bin/`、`build/pkg_root_*`、`build/tp_pkg_scripts/`、
+   `build/*.iconset`、`build/*.icns`、`build/windows/*.tmp` …）。它接在
+   `verify-release-assets` job 里 —— 下一把刀砍下来时它几秒内红，而不是三十分钟后
+   死在某个 job 里。补回资源后要**两个方向都验**：对着坏树红，对着好树绿。
+
+图标这类"脚本按固定路径读、但路径被忽略"的资产，CI 里要显式暂存：相关 job 的
+checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷到
+`build/appicon.png`（与 run 579 成功那次的资产是同一个 blob）。
+
+
+## 并发会话的工作区：提交前必须逐处核对净删除 (2026-12-11)
+
+多会话同时改这个仓库时，工作区里会混着**别的会话的在途改动**。2026-12-11 这一轮
+就遇到一次：一份改动把三处**已落地的根因修复连同钉子一起删了** ——
+
+| 被删的 | 护住什么 |
+| --- | --- |
+| `hub/internal/httpapi/profile_handler.go` 的 `profileSyncFileMu` | 首次同步「只许创建」的竞态（两个并发请求都落盘，后写覆盖先写，两边都收到 200） |
+| 同上的 `profileBudgetMu` | 每日模型调用总闸的读-改-写（并发下发比记的多） |
+| `corelib/user/model.go` 的 `NormalizeOwnerID` | 空 owner 与桌面主助手是同一份文件却开成两份内存副本（谁最后存谁说了算） |
+| `guiapp/app_profile_sync.go` 的 `setProfileSyncRevision` | 拉取后记不住云端 revision → 下次推送每次都吃 409 |
+
+三个钉子文件（`profile_sync_race_test.go`、`profile_budget_race_test.go`、
+`guiapp/profile_owner_key_test.go`）同时被删，AGENTS.md 与
+`docs/user-profile-server-plan-zh.md` 里对应的记录也被抹掉 —— **钉子被删掉，
+根因就又开着，而 CI 是绿的**。
+
+四条规矩：
+
+1. **提交前先看净删除**：`git diff --numstat HEAD` 里出现成百行的负数，先问
+   「这是重构还是回退」。**代码 + 测试 + 文档记录同时消失**，几乎一定是回退。
+2. **删测试文件比删实现更需要理由**：钉子没了，修复就等于没做。
+3. **恢复别人改坏的文件用 `git checkout HEAD -- <path>`**：工作区回到 HEAD 时
+   不产生提交，也不会误伤同文件里别人的新改动。
+4. **提交一律路径限定**：`git commit -- <paths>`，不要 `git commit -a`。
+
+## 承诺投影文案与提醒投递链路 (corelib/agentservice)
+
+- **next_action 是投影，不是状态**：`corelib/agentservice/commitment_store.go`
+  的 `commitmentNextActionForProjection(status, wait)` 是唯一映射：waiting +
+  user_input → "waiting for your answer"、manual_review → "waiting for manual
+  review"、user_pause → "paused by you"、external_job → "waiting for the
+  external job"、timer → "waiting for the next scheduled timer"、resource →
+  "waiting for execution resource"、worker_offline → "waiting for the worker to
+  come back"；completed/closed → ""；in_progress → "running"；verifying →
+  "verifying the result"；其余 → "awaiting execution"。创建时的占位
+  "awaiting execution" 不能留在一条等人回复的行上（任务列表会出现「等待回复」
+  配「awaiting execution」两行自相矛盾）。
+- **陈旧投影由启动自愈，不再靠人记得回填**：`SQLiteStore.RepairStaleNextAction`
+  （`corelib/agentservice/commitment_store.go`）在 `agentservice.NewService`
+  启动时跑一次，位置跟 `ReconcileCommitmentLeasesAtStartup` 同一处。它只改
+  `status='waiting' AND next_action='awaiting execution'` 的行，按投影刷成
+  对应文案；不动 status / wait_reason / updated_at，不触发续跑，不给 bot 发消息；
+  幂等，再跑一次是 0。占位文案抽成了常量
+  `commitmentNextActionAwaitingExecution`，**映射的唯一真相是
+  `commitmentNextActionForProjection`**——别在脚本里另抄一份映射表，
+  那会漂。2026-12-11 在两台 Hub 的承诺库手工做过同一件事（hub.maclaw.top 2 行、
+  hub.mypapers.top 17 行），改前留了 `service.db.bak-nextaction-<ts>` 备份。
+- **钉子**：`corelib/agentservice/commitment_next_action_test.go`。
+  `TestCommitmentNextActionNamesEveryWaitReason` 把 7 个 wait reason 的
+  文案全钉住（原来只覆盖 user_input，其余 6 个没有钉子）；新增常量忘了写文案，
+  `TestCommitmentNextActionCoversEveryDeclaredWaitReason` 扫包源码里
+  `CommitmentWaitXxx = "..."` 的声明，红给你看；
+  `TestRepairStaleNextActionFixesParkedRowsOnly` 钉住修复只碰自相矛盾的
+  行、不动 updated_at、再跑是 0。
+- **提醒有两条落地通道，两条都到**：`executeUserInputReminder` 排
+  `notification_outbox` 行（id `notice:remind:<commitment>:<wakeup>`）→
+  `deliverCommitmentNotification` ① 往 session 存一条 assistant 消息
+  （metadata 带 `send_to_user` + `commitment_notification_id`）② 调
+  `CommitmentNotificationDeliverer` → Hub `POST /api/v1/desktop-services/say`
+  → Hub 存成 `cross_notes` 里 kind=say / target=human 的一条。
+  2026-12-10 20:38（12:38Z）那条 user_input_reminder 两边都查到了
+  （session 里的 idx 12；Hub `note_952178b62a2f633f`），所以「发件箱 sent」
+  是可信的，链路上没有丢。
+- **「发到了 Hub」不等于「你看见了」**（GUI 侧三道闸）：
+  ① `saidForChat`（`guiapp/frontend/src/components/bots/collab/botCollab.ts`）
+  只把「有自己聊天窗口的子 bot」的话放进它自己的窗口，主 bot 窗口里听不到；
+  ② `saidSince` 把内联说的下界取成 `max(now-12h, 最后一条消息时间)`，
+  超过 12 小时的提醒永远不会内联出现；③ Hub 的 `pruneCrossNotes` 用
+  `desktopTaskUndeliveredKeep`（7 天，未读）/`desktopTaskDeliveredKeep`（6 小时，
+  已读）裁剪。**承诺提醒没有推/通知出口**：它只落进聊天记录，没有 toast、没有
+  角标、没有系统通知。人不在电脑前时，第二天回来看到的只是聊天里一条旧气泡。
+- **桌面容器的内存与 /dev/shm 会被「规格漂移」改小**（2026-12-11 实测）：
+  容器创建时的 label 写着 6g / 4cpu / 2g shm，后来一次 `docker update` 把它
+  压到 3 GiB / 1.5 CPU，`/dev/shm` 留在 docker 默认的 64 MiB。判内存要三方
+  对齐：`/sys/fs/cgroup/memory/memory.limit_in_bytes`（cgroup v1 的权威值）、
+  `docker inspect .HostConfig.Memory`、`docker stats` 的 MEM LIMIT；
+  **不要读 `/sys/fs/cgroup/memory.max`**——cgroup v1 主机上这个文件依然存在，
+  报的是 30 GiB 的过期值，会让人得出「本机 30GB 上限不够」的错误结论。
+  `desktopd/hostcap.go` 的 `HostCapacity()` 读 MemTotal，
+  `corelib/desktop/hostfit.go` 的 `FitHostResources` 只给 3g/4g/6g 三档：
+  62 GiB 的机器建出来是 6g，被 OOM 杀掉的是 3 GiB 容器里的编译进程
+  （`dmesg` 的 "Memory cgroup out of memory" + `memory.max_usage_in_bytes`）。

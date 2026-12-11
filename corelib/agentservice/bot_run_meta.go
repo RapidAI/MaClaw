@@ -33,7 +33,7 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	if meta != nil {
 		task = clipBotTask(meta[botTaskMetaKey])
 	}
-	if task == "" && !controlInputMeta(meta) {
+	if task == "" && !controlInputMeta(meta) && !desktopContinuationMeta(meta) {
 		// A machine-injected control instruction (the long-job outcome brief,
 		// the watch sweep, the self-continuation) is not the person's words:
 		// deriving the title from it leaked the instruction itself into task
@@ -66,6 +66,20 @@ func clipBotTask(content string) string {
 		return content
 	}
 	return string(runes[:botTaskRunes]) + "…"
+}
+
+// desktopContinuationMeta reports whether the input is a handoff
+// continuation: the sentence is the host's instruction ("桌面已自动交还给你…"),
+// not the person's words, so it must never become the duty's title.
+func desktopContinuationMeta(meta map[string]string) bool {
+	if meta == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(meta["desktop_continuation"])) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
 }
 
 // controlInputMeta reports whether the input was machine-injected control

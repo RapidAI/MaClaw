@@ -40,6 +40,10 @@ const desktopContinuePostingGrace = 2 * time.Minute
 const (
 	DesktopContinueJoinedLine = "好，刚才的交还已经在接着做了，这次不再另开一件。"
 	desktopContinueDoneLine   = "这次交还已经接着做完了，不再重复做一遍；还要做别的，直接告诉我。"
+	// desktopContinuationTaskLabel names a continuation that carries no task
+	// of its own. The task list needs a name for the duty, and the host's
+	// instruction sentence is not one.
+	desktopContinuationTaskLabel = "继续刚才的任务"
 )
 
 // seq is the handoff this continuation answers (0: none known, e.g. after a

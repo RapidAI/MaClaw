@@ -55,6 +55,25 @@ func recoveryTurn(tenant, user, run, task string) agentruntime.TurnRequest {
 	}
 }
 
+// desktopRecoveryPythonBin picks the interpreter the file transform uses
+// for the CSV parse. The desktop container has python3; a Windows dev box
+// has a python3 alias that is the Microsoft Store stub, so the interpreter is
+// probed instead of assumed.
+func desktopRecoveryPythonBin(t *testing.T) string {
+	t.Helper()
+	for _, bin := range []string{"python3", "python"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			continue
+		}
+		if err := exec.Command(bin, "-c", "import csv").Run(); err != nil {
+			continue
+		}
+		return bin
+	}
+	t.Skip("no python interpreter with a csv module is available")
+	return ""
+}
+
 func invoke(t *testing.T, req agentruntime.TurnRequest, args map[string]any) (string, error) {
 	t.Helper()
 	out, err := desktopRuntimeModule{}.InvokeTool(context.Background(), req, desktopToolName, args)
@@ -482,7 +501,7 @@ func TestRecoveryFileTransformRegressionThroughInvokeTool(t *testing.T) {
 	if _, err := invoke(t, req, map[string]any{"action": "recover", "goal": "orders.json", "hypothesis": "awk splits on every comma, so quoted names with a comma make 4 fields and those rows are dropped", "uncertainty": "whether other rows have quotes", "strategy": "parse with a real CSV parser (python csv module) instead of splitting on commas", "test": "convert and goal_check", "expect": []any{"items:orders.json>=120"}}); err != nil {
 		t.Fatal(err)
 	}
-	good := `cd /home/desktop/work && python3 -c 'import csv,json;print(json.dumps(list(csv.DictReader(open("orders.csv")))))' > orders.json`
+	good := `cd /home/desktop/work && ` + desktopRecoveryPythonBin(t) + ` -c 'import csv,json;print(json.dumps(list(csv.DictReader(open("orders.csv")))))' > orders.json`
 	if _, err := invoke(t, req, map[string]any{"action": "bash", "command": good}); err != nil {
 		t.Fatal(err)
 	}
