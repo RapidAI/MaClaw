@@ -4385,6 +4385,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 - `corelib/user` + `corelib/doctor` 全包全绿；
 - 画像子集全绿（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）；
 - 上面两组在**新基线**（origin/main + 本轮改动）上复跑，全绿；
-- guiapp 全包回归（`go test ./guiapp/ -short`）：见本节末尾；
+- guiapp 全包回归（`go test ./guiapp/ -short`）全绿 —— 跑在 **rebase 前的 origin/main（`beccfede`）+ 本轮改动 + 别人那个文件两行本地临时补丁**上（那个补丁不提交）；
+- 写文档这段时间 origin/main 前进到 `39cf6bb0`（别人那批 ACP 特性，**没碰画像那些文件**）：rebase 之后又把上面两组复跑了一遍，仍全绿 —— **全包回归没在新基线上重跑**，这一点据实记下；
 - gofmt / 编码 / 净删除门禁通过；
 - **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的 `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、`emitDesktopBotIntake` 参数对不上）。错在**他们的文件**上，本轮没碰、也不该由本轮碰（与 §19.67 同一道理：不属画像这一轮的范围）。
