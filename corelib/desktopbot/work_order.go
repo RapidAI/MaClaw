@@ -84,6 +84,10 @@ var workOrderVerbStarts = []string{
 	"查", "找", "写", "做", "装", "跑", "修", "开", "建", "画",
 	"读", "录", "发", "改", "删", "配", "加", "拉", "抓", "爬",
 	"把",
+	// 「检查」与「查」是同一件事的两个说法（「查一下」是动词 + 一下，
+	// 「检查一下」也是）。它不在 workOrderMarkers 里 —— 「检查」单独出现
+	// 时多半是在描述（「这个检查很奇怪」），只有**开头**才是下单。
+	"检查",
 }
 
 // workOrderEnglishMarkers are the English request markers. They are
