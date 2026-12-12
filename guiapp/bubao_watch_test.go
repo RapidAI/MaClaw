@@ -345,7 +345,10 @@ type bubaoPlanSend struct {
 func (l *bubaoPlanSendLog) install(t *testing.T) {
 	t.Helper()
 	original := bubaoPlanApproveFn
-	t.Cleanup(func() { bubaoPlanApproveFn = original })
+	t.Cleanup(func() {
+		bubaoBackgroundWait()
+		bubaoPlanApproveFn = original
+	})
 	bubaoPlanApproveFn = func(a *App, path, command, id string) error {
 		l.mu.Lock()
 		l.calls = append(l.calls, bubaoPlanSend{path: path, command: command, id: id})
@@ -588,7 +591,10 @@ func TestBubaoPlanWatchApprovesLocalGate(t *testing.T) {
 	logSend := &bubaoPlanSendLog{}
 	logSend.install(t)
 	originalJudge := bubaoImproveJudgeFn
-	t.Cleanup(func() { bubaoImproveJudgeFn = originalJudge })
+	t.Cleanup(func() {
+		bubaoBackgroundWait()
+		bubaoImproveJudgeFn = originalJudge
+	})
 	bubaoImproveJudgeFn = func(a *App, ctx context.Context, req bubaoImproveRequest) (bubaoImproveVerdict, error) {
 		t.Errorf("a plan gate must not be judged as an improvement")
 		return bubaoImproveVerdict{}, errors.New("judge must not run")
@@ -1093,6 +1099,7 @@ func TestBubaoPlanApproveInFlightSkipsASecondSend(t *testing.T) {
 	original := bubaoPlanApproveFn
 	t.Cleanup(func() {
 		releaseFn()
+		bubaoBackgroundWait()
 		bubaoPlanApproveFn = original
 	})
 	bubaoPlanApproveFn = func(a *App, projectPath, command, confirmationID string) error {

@@ -101,9 +101,27 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			// Values 是空的。直接拿 dim.Values 合并的话，那份 Value 就被丢掉
 			// —— 用户以前说的那条当场没了（UpdateDimension / MergeDimension
 			// 上都已经绕开这个坑，回流这条路以前漏了）。
-			dim.Values = sortValues(mergeValues(dimensionValueSet(*dim), value))
+			existing := dimensionValueSet(*dim)
+			if index, conflict := exclusiveConflict(existing, value, meta.ExclusiveGroups); conflict {
+				// 互斥的那一档撞上了：换结论 + 降置信度（§19.65）。
+				//
+				// 这一条以前漏了：回流这条路只并集、不认互斥分组，而采集
+				// （UpdateDimension）与合并（MergeDimension）两处都认。于是同一
+				// 维度有三个写法、两种判据 —— 同一条信号从采集那条路进来会换
+				// 结论，从回流这条路进来却把两档同时留着。
+				//
+				// **整档一起换**（§19.64）：「上午」与「早上」是同一档，两个都在。
+				// 只换掉一个的话，剩下的那个与新值仍然打架 —— 画像里就还是有
+				// 两档作息。
+				tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
+				dim.Values = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), value))
+				dim.Confidence = dim.Confidence * 0.5
+			} else {
+				// 补充：并入取值集合，置信度往上走一点。
+				dim.Values = sortValues(mergeValues(existing, value))
+				dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+			}
 			dim.Value = primaryValue(dim.Values)
-			dim.Confidence = dim.Confidence + FeedbackConfidenceGain
 		} else {
 			// 单值维度：值只有一个，新旧不同就是**矛盾**，不是「补充」。
 			//

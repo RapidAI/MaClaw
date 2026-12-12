@@ -4058,6 +4058,169 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 的取值往哪一档落」**。互斥分组的语义是**判据**，判据写反了不会让任何既有测试变红 —— 它只会
 让画像悄悄地记下错的东西：重复说同一档反而降置信度、说了两档打架的反而两条都留着。
 
+### 19.65 复查轮五十一：回流那条路不认互斥分组 —— 同一维度三个写入口、两套判据
+
+这一轮先扫并发（race detector 跑画像那几条 goroutine 路：采集、推送、拉取），扫完顺手把
+「**谁在写这一维**」数了一遍 —— 数出**三个**写入口，判据却只有**两套**。
+
+| 写入口 | 落点 | 认不认互斥分组 |
+| --- | --- | --- |
+| 采集（关键词推断 / 批量抽取） | `corelib/user/model.go` `UpdateDimension`（多值分支） | 认（§19.64 掰正过） |
+| 跨端合并 | `corelib/user/model.go` `MergeDimension`（多值分支） | 认（§19.64 掰正过） |
+| 回流（用户行为反馈） | `corelib/user/feedback.go` `RecordFeedback`（多值分支） | **不认**（只并集） |
+
+**回流那条路以前只并集**：一条回流信号落进「协作节奏」时，画像里「上午」与「晚上」**两条
+同时留着** —— 两档作息并存，画像自己跟自己打架。同样的信号从采集那条路进来，画像会换
+结论、置信度降一档。于是**画像记下什么取决于信号从哪条路进来** —— 而回流是**用户行为**，
+比模型推断更该被听进去。
+
+**今天打不到，但那是产品接口的事**：「协作节奏」是唯一带互斥分组的多值维度，而前端只发
+`{signal, class}`、**不指名维度**（§10.4），维度由信号自己定（`FeedbackDimension`）→ 落到
+「办事偏好」（单值）与「交付偏好」（多值、**没有**互斥分组）。但 `RecordProfileFeedback` 的
+`dimension` 字段是**公开绑定**（Wails），显式点名维度就能打到 —— 那不是死代码。
+
+**修法**：回流那条路也走 `exclusiveConflict` —— **不同档**才换结论（**整档一起换**、置信度
+降一档），同档互相加强，任何一组之外的取值跟谁都不互斥。没有互斥分组的维度（交付偏好等）
+照旧并集，行为一个字没变。
+
+**这一轮钉上的**：
+
+- `corelib/user/feedback_multi_value_test.go`（5 条）：
+  - `TestRecordFeedbackSwapsTheTierAMultiValueSignalContradicts` —— 换档：「上午」→「晚上」，
+    旧的那一档要没、置信度要降；
+  - `TestRecordFeedbackDropsTheWholeTierAMultiValueSignalContradicts` —— 整档让位：「上午」+
+    「早上」（同一档两个取值）→「晚上」，两条一起走（§19.64 的那一半）；
+  - `TestRecordFeedbackKeepsBothValuesOfTheSameTier` —— 护栏：同档两条都在、置信度往上走；
+  - `TestRecordFeedbackKeepsAValueOutsideEveryExclusiveGroup` —— 护栏：「工作日」说不出是哪一档，
+    跟谁都不互斥（判据不能收得太宽）；
+  - `TestRecordFeedbackUnionsAMultiValueDimensionWithoutExclusiveGroups` —— 护栏：没有互斥分组
+    的多值维度照旧并集；
+- `guiapp/profile_feedback_exclusive_test.go`（1 条）——
+  `TestProfileFeedbackHonorsExclusiveGroupsOnAnExplicitDimension`：产品侧那道接缝
+  （`RecordProfileFeedback` 显式点名维度）也守同一套判据。
+
+**A/B 掏空**：把回流那条路的互斥闸掏空（判据去掉），**两条换档钉子红、三条护栏绿** ——
+闸与钉子一一对应，没有一处冗余：
+
+| 掏空哪道 | 哪条钉子变红 | 哪条还是绿的 |
+| --- | --- | --- |
+| 回流多值分支的互斥判据 | `TestRecordFeedbackSwapsTheTierAMultiValueSignalContradicts`、`TestRecordFeedbackDropsTheWholeTierAMultiValueSignalContradicts` | 同档 / 组外 / 无分组那三条护栏 |
+
+还原后 `corelib/user/feedback.go` 与掏空前逐字节一致。
+
+**顺带记下一条观察（这一轮没有改）**：多值维度的取值集合**跨会话没有总量上限** —— 文档只
+规定「一个多值维度每会话最多 5 个取值」（§19.3 的 `maxValuesPerSession`），集合本身可以一直
+长（每个会话加一条）。提示词那侧有字数预算（600 / 300）兜着，上云那侧有 Hub 的 256 KiB
+上限兜着，所以现在不会出事；**要不要加一个总量上限属于 §16 的决策范围** —— 这一轮没有替
+用户拍板，记在这里等拍板。
+
+**顺带把排查口径再补一条**（接 §19.63 与 §19.64 那两条）：**「这一维的取值往哪一档落」之外，
+还要问「这一维有几种写法」**。同一维度的结论可能由好几条路写（采集、跨端合并、回流、工具
+那条路），**判据必须共用一套** —— 漏掉某一条路不会让任何既有测试变红，它只会让画像在不同
+入口上记下不一样的结论。
+
+### 19.66 复查轮五十一（续）：race detector 扫出两处数据竞争 —— 后台 goroutine 没人管
+
+并发这一轮用的是 race detector（`go test -race`），扫的是画像那几条 goroutine 路：采集
+（`runEvidenceCollection`）、推送（`pushProfileToHub`）、拉取（`PullProfileInBackground`）、
+合并（`applyProfileDocumentDiff`）。**画像那几条路干净** —— 一条竞争都没报。
+
+报出来的是**布宝 watcher** 那边的两处，还是**同一个变量**：
+
+```
+WARNING: DATA RACE
+Write at 0x00014bbcca90 by goroutine 268:
+  guiapp.newBubaoTestApp.func3()
+      guiapp/bubao_improve_test.go:79 +0x30
+Previous read at 0x00014bbcca90 by goroutine 269:
+  guiapp.(*App).emitBubaoTaskStatus()
+      guiapp/bubao_watch.go:991 +0x7f0
+  guiapp.(*App).bubaoJudgeAndImprove()
+      guiapp/bubao_watch.go:827 +0xa4c
+  guiapp.(*App).bubaoWatchJudge.gowrap1()
+      guiapp/bubao_watch.go:740 +0x186
+```
+
+**写的是测试替身，读的是后台判定 goroutine**：`bubaoReportEnabled` 是包级变量（替身），
+测试在 `t.Cleanup` 里把它换回去；而 watcher 的判定是**脱管**的（`bubaoWatchJudge` →
+`go a.bubaoJudgeAndImprove(...)`），那个 goroutine 可能还在跑 —— 它读 `bubaoReportEnabled`
+决定要不要发富汇报，测试正好在写同一个变量。
+
+**产品上不受影响**（生产里这几个替身只读不写），但它是两件真事：
+
+1. **替身这条路是数据竞争**：换回去的动作与后台 goroutine 的读并发。race detector 抓到它，
+   两条用例直接判失败（`TestBubaoWatchCheckJudgesATaskThatFallsShort` 与
+   `TestBubaoWatchCheckDoesNotRepeatTheReportForAnEmptyResult`）。**同一个形状的竞争还有五处**
+   （`bubaoImproveJudgeFn` / `bubaoImproveSendFn` / `bubaoReportHistoryFunc` /
+   `bubaoRetryLimitFn` / `bubaoPlanApproveFn`）—— 判定 goroutine 读的就是它们，测试换回去
+   的时机只是碰巧没撞上。
+2. **后台 goroutine 没人管**：判定跑完没有人等，测试结束了它还在跑（这正是
+   `newBubaoTestApp` 注释里说的「测试早就结束了它还在写临时目录」）。进程退出时它也可能
+   被砍在半路，用户等的那句「我改了」就没了。
+
+**修法**：给布宝的后台 goroutine 记一个**在飞计数**（`bubaoBackgroundWg`），测试在把替身
+换回去之前先等它跑完（`bubaoBackgroundWait()`）。判定与富汇报两处都记上；**轮询那个长驻
+goroutine 不记** —— 它一辈子都在跑，等它等于等到天亮。
+
+**这一轮钉上的**：`guiapp/bubao_background_test.go`
+（`TestBubaoBackgroundWaitWaitsForTheJudgment`）—— 判定还卡在替身里时去等，不该立刻回来；
+放出来之后要能回来。
+
+**A/B 掏空**：把在飞计数去掉（`Add` / `Done` 那一对），钉子立刻变红（「the wait returned
+while the judgment was still running」），其余 watcher 用例照旧绿。还原后 diff 逐字节一致。
+
+**验收结果**：
+
+- `go test -race` 跑「画像 + 布宝」那个子集：watcher 那两处竞争**没了**；整轮还剩一处，
+  在意图分类器那条路上（§19.67，不属本轮范围）
+- bubao 子集全绿（14.1s）
+- 画像子集全绿
+- `corelib/user` + `corelib/doctor` 全绿
+- guiapp 全包回归全绿
+- gofmt / 编码门禁 / 净删除门禁通过
+
+**顺带把排查口径再补一条**（接 §19.65 那条）：**「这一维有几种写法」之外，还要问「这个
+goroutine 归谁管」**。脱管的 goroutine（`go xxx()`）读的是包级变量时，测试换回替身就会与
+它并发 —— race detector 扫得出来，但它在**正常跑**的测试里是绿的：`-race` 不开的话，
+这条竞争一直躺在那儿。
+
+### 19.67 复查轮五十一（续）：race detector 还扫出一处在意图分类器那边 —— 本轮不修，记下来
+
+第二轮扫描（修完 watcher 之后）只剩**一处**竞争，在另一套子系统里：
+
+```
+WARNING: DATA RACE
+Write at 0x00c0297766e0 by goroutine 6590:
+  guiapp.(*App).activateIntentClassifierEmbedderAsync.(*App).initEarlyClassifier.func2()
+      guiapp/app_embedding.go:59 +0x164
+  sync.(*Once).doSlow()
+Previous read at 0x00c0297766e0 by goroutine 6167:
+  guiapp.newIMMessageHandler()
+      guiapp/im_handler_wiring.go:947 +0x1584
+```
+
+**同一份字段，两个 goroutine，一个写一个读，中间没有同步**：写的是
+`App.unifiedClassifier`（`app_embedding.go:59`，`initEarlyClassifier` 在 `classifierOnce`
+里赋值，由 `ensureMemoryStore` 那个后台 goroutine 调起）；读的是 `newIMMessageHandler`
+构造 IM 处理器时抄的那一份（`im_handler_wiring.go:947`）。
+
+**这一处跟画像没关系** —— 它在意图分类器与 IM 接线那边。触发它的是
+`TestBubaoStopTaskStopsWatching`（`BubaoStopTask` → `ensureHubClient` →
+`prepareHubClientSync` → `newIMMessageHandler`），跟画像那几条路（采集、推送、拉取、
+合并）没关系 —— **画像那几条路经两次扫描都是干净的**。
+
+**这一轮不修**，理由有三条：
+
+1. **不属画像这一轮的范围**：改它要动意图分类器与 IM 接线（`app_embedding.go` /
+   `im_handler_wiring.go`），那是另一套子系统，另有别人在改；
+2. **怎么修是个设计决定**：`App.unifiedClassifier` 是「谁拥有它」的问题 —— 换成原子
+   指针、还是加锁、还是把创建挪到所有读者之前（`classifierOnce` 只保证「只创建一次」，
+   **不保证「读者看得见」**），三种改法的影响面不一样；
+3. **画像那几条路两次扫描都没有报出任何竞争** —— 本轮要修的东西已经修完了。
+
+**钉子留到下一轮**：并发竞争在**不开** `-race` 的测试里是绿的，只能靠 race detector 抓
+—— 钉子得是「`-race` 下那两条用例不红」，不是普通用例。
+
 
 
 

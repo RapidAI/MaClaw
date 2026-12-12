@@ -2644,6 +2644,23 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   「下班后」并进晚上那组 —— 认档表与维度表**同一份**关键词（钉子
   `guiapp/profile_rhythm_table_test.go`）；**「工作日」不是一档**（它是周末的补集）。
   多值分支换结论时**整档一起换**：同一档可能不止一个取值，只换掉一个还留着另一个。
+- **同一维度有多处写入口时，判据要共用一套**（§12.2 / §19.65）：这一维的结论有三个写
+  入口 —— 采集（`corelib/user/model.go` `UpdateDimension`）、跨端合并（同文件
+  `MergeDimension`）、回流（`corelib/user/feedback.go` `RecordFeedback`）。三处以前是**两套
+  判据**：前两处认互斥分组，回流那条路**只并集**。于是同一条信号从采集那条路进来会换
+  结论，从回流那条路进来却把两档同时留着 —— 画像记下什么取决于信号从哪条路进来，而
+  用户行为比模型推断更该被听进去。回流那条路现在也走 `exclusiveConflict`：**不同档**才
+  换结论（**整档一起换**、置信度降一档），同档互相加强，任何一组之外的取值跟谁都不互斥。
+  **判据漏了某一条路不会让任何既有测试变红** —— 这是 §19.64 的教训：三处写同一维度就要
+  共用一把尺子。钉子：`corelib/user/feedback_multi_value_test.go`（换档 / 整档让位两条 +
+  三条护栏）、`guiapp/profile_feedback_exclusive_test.go`（产品侧那道接缝也守同一套判据）。
+- **脱管的 goroutine 要有人管**（§19.66）：`go a.bubaoJudgeAndImprove(...)` 这种脱管的
+  goroutine 读的是**包级替身**时，测试把替身换回去就会与它并发 —— **数据竞争**。race
+  detector 一抓一个准（画像那几条路干净，布宝 watcher 那两条红了）。后台 goroutine 记一个
+  在飞计数（`guiapp/bubao_watch.go` `bubaoBackgroundWg`），测试在换回替身之前先
+  `bubaoBackgroundWait()`；**长驻的轮询 goroutine 不记**（等它等于等到天亮）。钉子：
+  `guiapp/bubao_background_test.go`。**`-race` 不开的话，这条竞争一直躺在那儿** —— 正常
+  跑的测试是绿的，竞争只在替身换回去的那一瞬间发生。
 - **开关要判在「取画像」之前**（§18.1 / §19.63）：off 模式下「画像一个字都不写」
   也包括**不在用户的数据目录里凭空造出画像库**。`guiapp/profile_kill_switch.go` 的
   `userProfilePromptSection`（每轮组系统提示词都要走一遍）与 `guiapp/bubao_profile.go`
