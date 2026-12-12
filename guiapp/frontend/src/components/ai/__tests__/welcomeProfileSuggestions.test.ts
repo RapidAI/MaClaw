@@ -93,7 +93,10 @@ describe("welcome task suggestions (stage four)", () => {
         // ship -- so the profile's first category can be one with no card
         // at all. Opening there shows the fixed table and none of the
         // profile layer.
-        expect(welcomeSelectedCategory("business", ["grant", "competitor", "business"], false, ["competitor"])).toBe("competitor");
+        // 「竞品分析」是 business 那一栏里的**卡片**，不是一个分类 —— 分类只有
+        // REFERENCE_TASK_CATEGORIES 里那八个（rail 上也是从那八个排出来的）。
+        // 画像的第一分类「grant」没有卡片时，落到有卡片的那一栏。
+        expect(welcomeSelectedCategory("business", ["grant", "business"], false, ["business"])).toBe("business");
         // The profile's first category still wins when it has a card.
         expect(welcomeSelectedCategory("business", ["grant", "business"], false, ["grant"])).toBe("grant");
         // No card anywhere: the profile's first category, as before.
