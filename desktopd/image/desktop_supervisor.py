@@ -9753,7 +9753,7 @@ def desktop_exec_argv(exec_line):
         return []
 
 
-def resolve_app_icon(name, roots=None):
+def resolve_app_icon(name, roots=None, themes=None):
     name = str(name or "").strip()
     if not name or name.startswith("-"):
         return ""
@@ -9764,7 +9764,7 @@ def resolve_app_icon(name, roots=None):
     names = [name]
     if ext.lower() not in (".png", ".svg", ".xpm"):
         names = [name + suffix for suffix in (".png", ".svg", ".xpm")]
-    themes = ("Papirus", "Papirus-Light", "Adwaita", "hicolor", "gnome")
+    themes = themes or ("Papirus", "Papirus-Light", "Adwaita", "hicolor", "gnome")
     sizes = ("48x48", "64x64", "32x32", "24x24", "128x128", "scalable")
     folders = ("apps", "places", "actions", "devices", "categories", "mimetypes", "status")
     for base in bases:
@@ -9855,6 +9855,21 @@ APP_MENU_CATEGORIES = (
     ("附件", ("Utility",), ("TextEditor", "Archiving", "Calculator", "Clock", "Accessibility", "Core")),
     ("其他", (), ()),
 )
+# Colorful category glyphs. ePapirus is the modern set; the drawn fallback
+# is only used when that SVG cannot be rasterized.
+APP_MENU_CATEGORY_ICONS = (
+    ("互联网", "applications-internet"),
+    ("图形", "applications-graphics"),
+    ("办公", "applications-office"),
+    ("影音", "applications-multimedia"),
+    ("开发", "applications-development"),
+    ("系统", "applications-system"),
+    ("附件", "applications-accessories"),
+    ("其他", "applications-other"),
+)
+APP_MENU_CATEGORY_ICON = {label: icon for label, icon in APP_MENU_CATEGORY_ICONS}
+CATEGORY_ICON_THEMES = ("ePapirus", "Papirus", "Papirus-Light", "Adwaita", "hicolor", "gnome")
+MENU_ICON_SIZE = 22
 APP_MENU_CATEGORY_RANK = {}
 for _index, (_label, _main, _extra) in enumerate(APP_MENU_CATEGORIES):
     for _key in _main:
@@ -9925,7 +9940,7 @@ def app_menu_panel_box(count, screen_width, screen_height, anchor_x, anchor_y, w
     count = max(1, int(count or 1))
     width = min(int(width or 280), max(220, screen_width - 24))
     row_h = 36
-    height = min(count * row_h + 84, max(180, int(anchor_y) - 16))
+    height = min(count * row_h + 96, max(180, int(anchor_y) - 16))
     x = min(max(8, int(anchor_x)), max(8, screen_width - width - 8))
     y = max(8, int(anchor_y) - height - 8)
     return {"x": x, "y": y, "width": width, "height": height, "row_h": row_h}
@@ -9939,7 +9954,7 @@ def app_menu_child_box(parent, count, screen_width, screen_height, width=320, do
     width = min(int(width or 320), max(220, screen_width - 24))
     row_h = parent.get("row_h", 36)
     bottom = max(24, screen_height - max(0, int(dock_reserve or 0)))
-    height = min(count * row_h + 36, max(140, bottom - 16))
+    height = min(count * row_h + 48, max(140, bottom - 16))
     right = int(parent["x"]) + int(parent["width"]) + 6
     if right + width > screen_width - 8:
         right = max(8, int(parent["x"]) - width - 6)
@@ -10326,11 +10341,13 @@ def rasterize_svg_png(text, size):
     return _encode_png(canvas)
 
 
-def rasterize_icon(path, size=APP_GRID_ICON, dest=None):
+def rasterize_icon(path, size=APP_GRID_ICON, dest=None, flat_fallback=True):
     """Turn an SVG (or any ImageMagick image) into a PNG PhotoImage can show.
 
     PNG and XPM are already displayable. A failed conversion returns "" so the
     grid can fall back to a letter tile instead of a blank blue square.
+    flat_fallback draws one solid color when both converters are missing.
+    The start menu turns that off and draws a shaped glyph instead.
     """
     path = str(path or "")
     if not path or not os.path.isfile(path):
@@ -10360,7 +10377,7 @@ def rasterize_icon(path, size=APP_GRID_ICON, dest=None):
             continue
         if dest.is_file() and dest.stat().st_size > 32:
             return str(dest)
-    if ext == ".svg":
+    if ext == ".svg" and flat_fallback:
         try:
             dest.write_bytes(rasterize_svg_png(Path(path).read_text(encoding="utf-8", errors="replace"), size))
         except OSError:
@@ -10710,6 +10727,12 @@ def load_layout(path):
 
 items = load_rows(rows_path)
 box = load_layout(layout_path)
+icons = {}
+if len(sys.argv) > 4 and os.path.isfile(sys.argv[4]):
+    for line in open(sys.argv[4], encoding="utf-8").read().splitlines():
+        parts = line.split("\x1f")
+        if len(parts) >= 2 and parts[1] and os.path.isfile(parts[1]):
+            icons[parts[0]] = parts[1]
 groups = []
 seen = []
 for name, icon, desktop_id, category in items:
@@ -10804,21 +10827,20 @@ def round_pill(parent):
 
 def hover(row, on):
     mark = row.mark
-    if on:
-        mark.itemconfigure(row.chip, fill=ACCENT, outline=ACCENT)
-        for widget in row.parts:
+    mark.itemconfigure(row.chip, fill=ACCENT if on else FROST, outline=ACCENT if on else FROST)
+    for widget in row.parts:
+        role = getattr(widget, "role", "")
+        # The icon stays above the blue chip. A frost plate would hide it.
+        if role == "glyph":
             try:
-                widget.configure(bg=ACCENT, fg="#ffffff")
+                widget.configure(bg=ACCENT if on else FROST)
             except tk.TclError:
                 pass
-    else:
-        mark.itemconfigure(row.chip, fill=FROST, outline=FROST)
-        colors = {"label": INK, "arrow": MUTED, "glyph": FROST}
-        for widget in row.parts:
-            try:
-                widget.configure(bg=FROST, fg=colors.get(getattr(widget, "role", ""), INK))
-            except tk.TclError:
-                pass
+            continue
+        try:
+            widget.configure(bg=ACCENT if on else FROST, fg="#ffffff" if on else (MUTED if role == "arrow" else INK))
+        except tk.TclError:
+            pass
 
 def menu_row(parent, text, photo, arrow=False):
     row = tk.Frame(parent, bg=FROST, height=box["row_h"])
@@ -10834,13 +10856,13 @@ def menu_row(parent, text, photo, arrow=False):
     mark.bind("<Configure>", resize)
     parts = []
     if photo is not None:
-        glyph = tk.Label(row, image=photo, bg=FROST)
+        glyph = tk.Label(row, image=photo, bg=FROST, borderwidth=0, highlightthickness=0, padx=0, pady=0)
         glyph.role = "glyph"
-        glyph.place(x=14, rely=0.5, anchor="w")
+        glyph.place(x=16, rely=0.5, anchor="w")
         parts.append(glyph)
     label = tk.Label(row, text=text, bg=FROST, fg=INK, anchor="w", font=("Noto Sans CJK SC", 11))
     label.role = "label"
-    label.place(x=44 if photo is not None else 16, rely=0.5, anchor="w")
+    label.place(x=46 if photo is not None else 16, rely=0.5, anchor="w")
     parts.append(label)
     if arrow:
         caret = tk.Label(row, text="›", bg=FROST, fg=MUTED, font=("Noto Sans CJK SC", 14))
@@ -10864,10 +10886,23 @@ def bind_menu(row, parts, enter, leave, click):
 def photo_for(path):
     if not path or not os.path.isfile(path):
         return None
+    photo = None
     try:
         photo = tk.PhotoImage(file=path)
     except tk.TclError:
-        return None
+        photo = None
+    if photo is None:
+        try:
+            from PIL import Image, ImageTk
+            photo = ImageTk.PhotoImage(Image.open(path).convert("RGBA"))
+        except Exception:
+            return None
+    try:
+        if photo.width() > 28 and hasattr(photo, "subsample"):
+            factor = max(2, int((photo.width() + 23) / 24))
+            photo = photo.subsample(factor, factor)
+    except (tk.TclError, AttributeError, TypeError):
+        pass
     images.append(photo)
     return photo
 
@@ -10876,7 +10911,7 @@ def place_child(win, row_y, count_n):
     # Stop above the dock instead of using the full screen height.
     width = min(320, max(220, box["screen_w"] - 24))
     bottom = max(24, box["screen_h"] - box.get("dock", 56))
-    height = min(max(1, count_n) * box["row_h"] + 36, max(140, bottom - 16))
+    height = min(max(1, count_n) * box["row_h"] + 48, max(140, bottom - 16))
     x = box["x"] + box["width"] + 6
     if x + width > box["screen_w"] - 8:
         x = max(8, box["x"] - width - 6)
@@ -10964,7 +10999,7 @@ def paint():
         return
     shown = groups
     for category, apps in shown:
-        row, parts = menu_row(body, category, None, arrow=True)
+        row, parts = menu_row(body, category, photo_for(icons.get(category, "")), arrow=True)
         def enter(_event, category=category, apps=apps, row=row):
             prev = child["row"]
             if prev is not None and prev is not row:
@@ -11035,14 +11070,253 @@ open(out_path, "w", encoding="utf-8").write("%s\t%s" % (result["action"], result
 '''
 
 
+def category_glyph_png(label, size=MENU_ICON_SIZE):
+    """Shaped color mark for one category. Transparent outside the mark.
+
+    Used only when ePapirus (then Papirus and the other themes) cannot be
+    turned into a PNG. Each category is a different color and a different
+    shape, not one solid square.
+    """
+    size = max(16, min(48, int(size or MENU_ICON_SIZE)))
+    canvas = _blank(size)
+    cx = (size - 1) / 2.0
+    clear = (0, 0, 0, 0)
+    white = (255, 255, 255, 255)
+    palette = {
+        "互联网": (59, 130, 246),
+        "图形": (168, 85, 247),
+        "办公": (245, 158, 11),
+        "影音": (236, 72, 153),
+        "开发": (34, 197, 94),
+        "系统": (100, 116, 139),
+        "附件": (20, 184, 166),
+        "其他": (234, 179, 8),
+    }
+    ink = palette.get(label, palette["其他"]) + (255,)
+    if label == "互联网":
+        _fill(canvas, ink, _disc(cx, cx, size * 0.46))
+        _fill(canvas, clear, _disc(cx, cx, size * 0.32))
+        _fill(canvas, ink, lambda x, y: abs(x - cx) <= size * 0.07 and abs(y - cx) <= size * 0.46)
+        _fill(canvas, ink, lambda x, y: abs(y - cx) <= size * 0.07 and abs(x - cx) <= size * 0.46)
+        _fill(canvas, clear, _disc(cx, cx, size * 0.10))
+    elif label == "图形":
+        _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.10, size * 0.16, size * 0.80, size * 0.66, size * 0.12))
+        _fill(canvas, clear, lambda x, y: _in_round_rect(x, y, size * 0.22, size * 0.30, size * 0.56, size * 0.38, size * 0.08))
+        _fill(canvas, ink, _disc(size * 0.36, size * 0.42, size * 0.08))
+    elif label == "办公":
+        _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.22, size * 0.08, size * 0.56, size * 0.82, size * 0.08))
+        _fill(canvas, white, lambda x, y: size * 0.34 <= x <= size * 0.66 and abs(y - size * 0.36) <= size * 0.045)
+        _fill(canvas, white, lambda x, y: size * 0.34 <= x <= size * 0.66 and abs(y - size * 0.54) <= size * 0.045)
+        _fill(canvas, white, lambda x, y: size * 0.34 <= x <= size * 0.54 and abs(y - size * 0.72) <= size * 0.045)
+    elif label == "影音":
+        _fill(canvas, ink, _disc(cx, cx, size * 0.46))
+        _fill(canvas, white, lambda x, y: _in_triangle(
+            x, y, cx - size * 0.14, cx - size * 0.18, cx - size * 0.14, cx + size * 0.18, cx + size * 0.22, cx,
+        ))
+    elif label == "开发":
+        _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.06, size * 0.06, size * 0.88, size * 0.88, size * 0.18))
+        _fill(canvas, white, lambda x, y: _in_triangle(
+            x, y, size * 0.42, size * 0.28, size * 0.42, size * 0.72, size * 0.18, cx,
+        ))
+        _fill(canvas, white, lambda x, y: _in_triangle(
+            x, y, size * 0.58, size * 0.28, size * 0.58, size * 0.72, size * 0.82, cx,
+        ))
+    elif label == "系统":
+        _fill(canvas, ink, _disc(cx, cx, size * 0.16))
+        for step in range(8):
+            angle = math.radians(step * 45)
+            _fill(canvas, ink, _disc(cx + math.cos(angle) * size * 0.32, cx + math.sin(angle) * size * 0.32, size * 0.07))
+    elif label == "附件":
+        _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.30, size * 0.06, size * 0.28, size * 0.58, size * 0.10))
+        _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, size * 0.16, size * 0.52, size * 0.68, size * 0.18, size * 0.06))
+    else:
+        for ox, oy in ((0.30, 0.30), (0.70, 0.30), (0.30, 0.70), (0.70, 0.70)):
+            _fill(canvas, ink, _disc(size * ox, size * oy, size * 0.12))
+    return _encode_png(canvas)
+
+
+def app_badge_png(name, size=24):
+    """Small two-tone badge when an application has no displayable icon.
+
+    Corners stay transparent and a white mark sits on the color, so a missing
+    icon is not an empty gap or a solid square.
+    """
+    size = max(16, min(48, int(size or 24)))
+    canvas = _blank(size)
+    digest = hashlib.sha1((" ".join(str(name or "应用").split()) or "应用").encode("utf-8")).digest()
+    color = (48 + digest[0] % 160, 56 + digest[1] % 150, 64 + digest[2] % 150, 255)
+    _fill(canvas, color, lambda x, y: _in_round_rect(x, y, 1, 1, size - 2, size - 2, max(4, size // 5)))
+    white = (255, 255, 255, 255)
+    letter = (" ".join(str(name or "").split())[:1] or "?").upper()
+    bits = {
+        "A": ("01110", "10001", "10001", "11111", "10001", "10001", "10001"),
+        "B": ("11110", "10001", "11110", "10001", "10001", "10001", "11110"),
+        "C": ("01111", "10000", "10000", "10000", "10000", "10000", "01111"),
+        "D": ("11110", "10001", "10001", "10001", "10001", "10001", "11110"),
+        "E": ("11111", "10000", "11110", "10000", "10000", "10000", "11111"),
+        "F": ("11111", "10000", "11110", "10000", "10000", "10000", "10000"),
+        "G": ("01111", "10000", "10000", "10111", "10001", "10001", "01111"),
+        "H": ("10001", "10001", "11111", "10001", "10001", "10001", "10001"),
+        "I": ("11111", "00100", "00100", "00100", "00100", "00100", "11111"),
+        "L": ("10000", "10000", "10000", "10000", "10000", "10000", "11111"),
+        "M": ("10001", "11011", "10101", "10001", "10001", "10001", "10001"),
+        "N": ("10001", "11001", "10101", "10011", "10001", "10001", "10001"),
+        "O": ("01110", "10001", "10001", "10001", "10001", "10001", "01110"),
+        "P": ("11110", "10001", "10001", "11110", "10000", "10000", "10000"),
+        "R": ("11110", "10001", "10001", "11110", "10100", "10010", "10001"),
+        "S": ("01111", "10000", "10000", "01110", "00001", "00001", "11110"),
+        "T": ("11111", "00100", "00100", "00100", "00100", "00100", "00100"),
+        "U": ("10001", "10001", "10001", "10001", "10001", "10001", "01110"),
+        "W": ("10001", "10001", "10001", "10101", "10101", "11011", "10001"),
+        "X": ("10001", "10001", "01010", "00100", "01010", "10001", "10001"),
+        "Y": ("10001", "10001", "01010", "00100", "00100", "00100", "00100"),
+    }.get(letter)
+    if bits:
+        scale = 2 if size >= 22 else 1
+        x0 = (size - 5 * scale) // 2
+        y0 = (size - 7 * scale) // 2
+        for y, row in enumerate(bits):
+            for x, bit in enumerate(row):
+                if bit == "1":
+                    _fill(canvas, white, lambda px, py, x0=x0 + x * scale, y0=y0 + y * scale, scale=scale: x0 <= px < x0 + scale and y0 <= py < y0 + scale)
+    else:
+        for index, (ox, oy) in enumerate(((0.32, 0.34), (0.68, 0.34), (0.50, 0.66))):
+            if digest[3 + index] % 2 == 0 or index == 2:
+                _fill(canvas, white, _disc(size * ox, size * oy, max(1.4, size * 0.08)))
+    return _encode_png(canvas)
+
+
+def _menu_icon_dir():
+    """Where row icons are cached. /tmp in the container, else the process temp."""
+    candidates = [Path("/tmp/maclaw-app-icons")]
+    temp = os.environ.get("TEMP") or os.environ.get("TMP")
+    if temp:
+        candidates.append(Path(temp) / "maclaw-app-icons")
+    for folder in candidates:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            return folder
+        except OSError:
+            continue
+    return Path(".")
+
+
+def _png_has_ink(path, minimum=16):
+    """False when a conversion wrote a blank image. Unknown PNGs are kept."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return False
+    rows = _read_png(data)
+    if not rows:
+        return True
+    ink = 0
+    for row in rows:
+        for pixel in row:
+            if pixel[3] > 24:
+                ink += 1
+                if ink >= minimum:
+                    return True
+    return False
+
+
+def _write_menu_png(dest, payload):
+    dest = Path(dest)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(payload)
+    except OSError:
+        return ""
+    if dest.is_file() and dest.stat().st_size > 32:
+        return str(dest)
+    return ""
+
+
+def _scaled_png(path, size, dest):
+    """Fit a PNG into size. Pillow covers palette PNGs the raw reader skips."""
+    fitted = _load_png(path, size)
+    if fitted:
+        return _write_menu_png(dest, _encode_png(fitted))
+    try:
+        from PIL import Image
+    except ImportError:
+        return ""
+    try:
+        image = Image.open(path).convert("RGBA")
+        resample = Image.Resampling.LANCZOS if hasattr(Image, "Resampling") else Image.LANCZOS
+        image.thumbnail((size, size), resample)
+        canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        canvas.paste(image, ((size - image.size[0]) // 2, (size - image.size[1]) // 2))
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        canvas.save(str(dest), "PNG")
+    except (OSError, ValueError):
+        return ""
+    if dest.is_file() and dest.stat().st_size > 32:
+        return str(dest)
+    return ""
+
+
+def menu_shown_icon(icon, name, size=24):
+    """PNG a submenu or search row can show. Never an empty path.
+
+    A real PNG is scaled to the row. An SVG goes through rsvg-convert. A
+    missing converter does not leave a solid square; the row gets a badge.
+    """
+    size = max(16, min(48, int(size or 24)))
+    icon = str(icon or "")
+    shown = rasterize_icon(icon, size, flat_fallback=False) if icon else ""
+    if shown and os.path.splitext(shown)[1].lower() == ".png" and not _png_has_ink(shown):
+        shown = ""
+    if shown and os.path.splitext(shown)[1].lower() == ".png":
+        digest = hashlib.sha1(("%s:%d" % (shown, size)).encode("utf-8")).hexdigest()[:16]
+        scaled = _scaled_png(shown, size, _menu_icon_dir() / ("%s.png" % digest))
+        if scaled:
+            return scaled
+    if shown and os.path.isfile(shown) and os.path.getsize(shown) > 32:
+        return shown
+    digest = hashlib.sha1(("badge:%s:%d" % (name, size)).encode("utf-8")).hexdigest()[:16]
+    return _write_menu_png(_menu_icon_dir() / ("badge-%s.png" % digest), app_badge_png(name, size))
+
+
+def menu_category_icon_file(label, folder, roots=None, size=MENU_ICON_SIZE):
+    """One category PNG: ePapirus first, then a drawn color mark."""
+    size = max(16, min(48, int(size or MENU_ICON_SIZE)))
+    folder = Path(folder)
+    icon_name = APP_MENU_CATEGORY_ICON.get(label, "applications-other")
+    dest = folder / ("%s.png" % icon_name)
+    found_png = resolve_app_icon(icon_name + ".png", roots, CATEGORY_ICON_THEMES)
+    if found_png:
+        scaled = _scaled_png(found_png, size, dest)
+        if scaled and _png_has_ink(scaled):
+            return scaled
+    found = resolve_app_icon(icon_name + ".svg", roots, CATEGORY_ICON_THEMES) or resolve_app_icon(icon_name, roots, CATEGORY_ICON_THEMES)
+    shown = rasterize_icon(found, size, dest, flat_fallback=False) if found else ""
+    if shown and os.path.isfile(shown) and os.path.getsize(shown) > 32 and os.path.splitext(shown)[1].lower() == ".png" and _png_has_ink(shown):
+        return shown
+    if shown and os.path.splitext(shown)[1].lower() == ".xpm" and os.path.isfile(shown):
+        return shown
+    return _write_menu_png(dest, category_glyph_png(label, size))
+
+
+def menu_category_icon_text(folder, roots=None, size=MENU_ICON_SIZE):
+    """label, png path. One line per category, including empty ones."""
+    lines = []
+    for label, _icon in APP_MENU_CATEGORY_ICONS:
+        path = menu_category_icon_file(label, folder, roots, size)
+        if path:
+            lines.append("%s\x1f%s" % (label, path))
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def start_menu_rows_text(rows):
     """One application per line: name, icon, desktop id, category."""
     lines = []
     for item in rows or ():
         name, icon, desktop_id = item[0], item[1], item[2]
         category = item[4] if len(item) > 4 else "其他"
-        shown = rasterize_icon(icon, 24) if icon else ""
         safe_name = " ".join(str(name or "应用").split()) or "应用"
+        shown = menu_shown_icon(icon, safe_name, 24)
         if "/" in str(desktop_id) or not str(desktop_id).endswith(".desktop"):
             continue
         if category not in {label for label, _main, _extra in APP_MENU_CATEGORIES}:
@@ -11101,15 +11375,17 @@ def start_menu_show(rows):
         folder.mkdir(parents=True, exist_ok=True)
         rows_path = folder / "rows.txt"
         layout_path = folder / "layout.txt"
+        icons_path = folder / "icons.txt"
         out_path = folder / "choice.txt"
         rows_path.write_text(start_menu_rows_text(rows), encoding="utf-8")
         layout_path.write_text(start_menu_layout_text(box), encoding="utf-8")
+        icons_path.write_text(menu_category_icon_text(folder / "icons"), encoding="utf-8")
         script = folder / "menu.py"
         script.write_text(start_menu_script(), encoding="utf-8")
         env = os.environ.copy()
         env.setdefault("DISPLAY", ":20")
         subprocess.run(
-            [sys.executable, str(script), str(rows_path), str(layout_path), str(out_path)],
+            [sys.executable, str(script), str(rows_path), str(layout_path), str(out_path), str(icons_path)],
             env=env, timeout=180, check=False,
         )
         text = out_path.read_text(encoding="utf-8") if out_path.is_file() else "close\t"

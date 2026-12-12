@@ -357,13 +357,42 @@ print(edge["x"] + edge["width"] <= 1440, edge["x"] < 1200, edge["y"] + edge["hei
 low = sup.app_menu_child_box({"x": 80, "y": 760, "width": 280, "height": 200, "row_y": 820, "row_h": 36}, 12, 1440, 900)
 print(low["y"] + low["height"] <= 900 - sup.DOCK_RESERVE_PX)
 script = sup.start_menu_script()
-print("overrideredirect(True)" in script, "Toplevel" in script, "Escape" in script, "name[:11]" not in script, "photo_for" in script, "outside" in script, "not covering" in script, "yview_scroll" in script, "searching" in script, "grab_set_global" not in script, "rounded" in script, "搜索" in script, "0a84ff" in script, "transparentcolor" not in script, "MaclawMenu" in script, "bind_menu" in script, 'child["category"]' in script, "pill.canvas" in script)
+print("overrideredirect(True)" in script, "Toplevel" in script, "Escape" in script, "name[:11]" not in script, "photo_for" in script, "outside" in script, "not covering" in script, "yview_scroll" in script, "searching" in script, "grab_set_global" not in script, "rounded" in script, "搜索" in script, "0a84ff" in script, "transparentcolor" not in script, "MaclawMenu" in script, "bind_menu" in script, 'child["category"]' in script, "pill.canvas" in script, "stays above the blue chip" in script, "icons.get" in script)
 print("app_grid_show" not in script, "zenity" not in script, "grid(" not in script)
 print(sup.app_menu_command(rows)[-1] == "apps", sup.dock_app_grid.__name__ == "dock_app_grid")
 print("start_menu_show" in sup.dock_start_menu.__code__.co_names, "app_grid_show" not in sup.dock_start_menu.__code__.co_names)
 print("app_grid_show" not in sup.dock_app_grid.__code__.co_names)
+icons = sup.menu_category_icon_text(tmp / "caticons")
+print(all(label in icons for label in ("互联网", "图形", "办公", "影音", "开发", "系统", "附件", "其他")))
+paths = [line.split("\x1f")[1] for line in icons.splitlines() if "\x1f" in line]
+print(len(paths) == 8, all(os.path.isfile(path) and os.path.getsize(path) > 32 and open(path, "rb").read(8) == b"\x89PNG\r\n\x1a\n" for path in paths))
+print(len({open(path, "rb").read() for path in paths}) == 8)
+theme = tmp / "icons"
+(theme / "ePapirus/48x48/apps").mkdir(parents=True)
+(theme / "Papirus/48x48/apps").mkdir(parents=True)
+(theme / "ePapirus/48x48/apps/applications-internet.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+(theme / "Papirus/48x48/apps/applications-internet.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+print("ePapirus" in sup.resolve_app_icon("applications-internet", [theme], sup.CATEGORY_ICON_THEMES))
+print(sup.APP_MENU_CATEGORY_ICON["互联网"] == "applications-internet", sup.APP_MENU_CATEGORY_ICON["其他"] == "applications-other")
+png = tmp / "app.png"
+png.write_bytes(sup.apps_grid_png(24))
+row = sup.start_menu_rows_text([("Writer", str(png), "writer.desktop", "libreoffice --writer", "办公")])
+print(str(png) in row or row.split("\x1f")[1].endswith(".png"), "writer.desktop" in row)
+blank = sup.start_menu_rows_text([("终端", "", "terminal.desktop", "xfce4-terminal", "系统")])
+blank_icon = blank.split("\x1f")[1]
+print(blank_icon.endswith(".png"), os.path.isfile(blank_icon), os.path.getsize(blank_icon) > 32)
+office_png = theme / "ePapirus/48x48/apps/applications-office.png"
+office_png.write_bytes(sup.apps_grid_png(48))
+office = sup.menu_category_icon_file("办公", tmp / "office-icon", [theme])
+print(office.endswith(".png"), open(office, "rb").read() != sup.category_glyph_png("办公", 22))
+print("borderwidth=0" in script, "highlightthickness=0" in script)
+(theme / "ePapirus/48x48/apps/applications-graphics.svg").write_text("<svg xmlns='http://www.w3.org/2000/svg'/>")
+(theme / "ePapirus/24x24/apps").mkdir(parents=True)
+(theme / "ePapirus/24x24/apps/applications-graphics.png").write_bytes(sup.apps_grid_png(24))
+graphic = sup.menu_category_icon_file("图形", tmp / "graphic-icon", [theme])
+print(open(graphic, "rb").read() != sup.category_glyph_png("图形", 22))
 `)
-	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True\nTrue True True True True\nTrue True\nTrue True\nTrue True\nTrue True True True\nTrue True True\nTrue True True\nTrue\nTrue True True True True True True True True True True True True True True True True True\nTrue True True\nTrue True\nTrue True\nTrue"
+	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True\nTrue True True True True\nTrue True\nTrue True\nTrue True\nTrue True True True\nTrue True True\nTrue True True\nTrue\nTrue True True True True True True True True True True True True True True True True True True True\nTrue True True\nTrue True\nTrue True\nTrue\nTrue\nTrue True\nTrue\nTrue\nTrue True\nTrue True\nTrue True True\nTrue True\nTrue True\nTrue"
 	if out != want {
 		t.Fatalf("app grid: %q", out)
 	}
