@@ -105,10 +105,10 @@ func TestProfileShadowSeparatesTheTwoPreferenceChannels(t *testing.T) {
 	}
 
 	t.Setenv(user.ProfileModeEnvVar, "shadow")
-	if got := app.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindPreferenceOverlay); got != "" {
+	if got := app.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindPreferenceOverlay, 600); got != "" {
 		t.Fatalf("shadow mode injected the human layer: %q", got)
 	}
-	if got := app.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot); got != "" {
+	if got := app.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot, 300); got != "" {
 		t.Fatalf("shadow mode injected the human layer: %q", got)
 	}
 	if _, ok := user.LastShadowEvent(user.ShadowKindPreferenceOverlay); !ok {

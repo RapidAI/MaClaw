@@ -25,7 +25,7 @@ func (h *IMMessageHandler) appendCurrentMemoryFacts(b *strings.Builder, userID s
 	b.WriteString(facts)
 	// 人层画像渲染进**这条已有的偏好通道**（§10.2），不另开通道：
 	// 通道的 600 字预算还在，画像占一部分，记忆偏好让出另一半。
-	human := h.profileHumanLayerFor(userID, user.ShadowKindPreferenceOverlay)
+	human := h.profileHumanLayerFor(userID, user.ShadowKindPreferenceOverlay, 600)
 	preferenceBudget := 600
 	if human != "" {
 		preferenceBudget = 400

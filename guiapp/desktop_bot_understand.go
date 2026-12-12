@@ -374,7 +374,7 @@ func (a *App) understandDesktopBotTask(content, phase, lang string, earlier []st
 	}
 	// 人层画像渲染进 MBot 的 `user preferences:` 段（§10.2 / D31）：
 	// 同一份画像，布宝与 MBot 对用户的理解才一致。
-	if human := a.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot); human != "" {
+	if human := a.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot, 300); human != "" {
 		userPref = mergeProfileHumanLayer(userPref, human, 300)
 	}
 	roster := parseDesktopBotRoster(catalog)
