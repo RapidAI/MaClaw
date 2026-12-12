@@ -5923,3 +5923,49 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
   生成 PDF」→ 画像里一条雷区「生成 PDF」、两条证据），**不重复**。会多出一条的
   是模型那一条（它可能写成「PDF」，是另一个取值）—— 这一轮靠「模型不写雷区」把
   那个重复源头掐掉了。
+
+## §19.88 轮六十七的部署：8.6.0.12915
+
+本轮改了产品代码（两处），所以按惯例重新部署。
+
+| 项 | 值 |
+| --- | --- |
+| 版本 | **8.6.0.12915**（`build_number` = 12915，`guiapp/frontend/src/version.ts` = 8.6.0.12915 —— 上一条教训：About 页读的是后者） |
+| 来源 | 主工作树（HEAD `5842acd2`）+ **合并补丁** `.tmp/r67-deploy.patch`（`5842acd2` → `945da789`） |
+| 补丁的路径列表 | `corelib/user/`、`corelib/agent/prompt_bundle_types.go`、`guiapp/bubao_profile_recall.go`、`guiapp/profile_kill_switch.go`、`guiapp/memory_prompt_overlay.go`、`guiapp/desktop_bot_understand.go`、`guiapp/im_system_prompt.go` |
+
+**补丁的路径列表是按「主工作树落后了多少轮」列的，不是按「本轮改了什么」列的**
+（§19.84 的第一条教训）：主工作树的 HEAD 停在 `5842acd2`（轮五十七），
+落后 origin/main **23 个提交**，其中**画像产品代码**改了 **5 个**（轮五十八存量拆分、
+轮五十九取值级时效、轮六十条数上限+存量归一、轮六十一诊断真只读、轮六十五对照面忠实）
+—— 少列一个路径就漏一轮。
+
+### 一、指纹
+
+| 符号 | 结果 |
+| --- | --- |
+| `prompt_profile_skipped` | ✅ True（本轮新增的对照 kind） |
+| `recordProfileSkippedForLightTurn` | ✅ True（本轮新增的记录函数） |
+| `profileHumanLayerCut` / `readOnlyDSN` / `mode=ro` / `PromptValues` / `ValueUpdatedAt` / `FreshValues` / `stampLegacyValueTimes` / `splitDimensionValues` / `value_times` / `migrateLegacyNormalization` | ✅ 全 True（前面几轮的产品改动都在） |
+| `ProfileSectionMaxBytesOnLightTurn` | False —— **常量被内联**，查不到属正常（与 `maxPromptValues` 同理） |
+| `8.6.0.12915` | ✅ True |
+
+### 二、真机复验（客户端运行中）
+
+| 项 | 结果 |
+| --- | --- |
+| doctor 前后画像库所有文件 | **零变化**（`user_model.db` 与两个 owner 库的 db/-wal/-shm，size 与 mtime 都没动） |
+| doctor 的画像行 | `mode=shadow; 画像生效=否; 画像存在=是; dimensions=4 expired=0; shadow 对照记录 累计 4 条（preference_overlay×2, prompt_profile×2）` |
+| 五份副本 | 全部 8.6.0.12915 |
+| 客户端进程 | PID 43092，19:19:41 起 |
+
+### 三、还没在真机上验过的一条
+
+新 kind `prompt_profile_skipped` **还没在真机上出现过** —— 它要有一条真实的
+**轻量轮次**才会记（本机没配 IM 通道，也没有真对话轮次）。§19.86 那四条钉子都是
+单测级别的接线验证；真机验证要一台跑得出轻量轮次的机器。
+
+（另：``corelib/user/mode.go` 里新增的 kind 与 `corelib/user/evidence.go` 里那三行守卫
+都进了 `corelib/user/` 这条补丁路径 —— 指纹表里查不到它们是因为 kind 字符串
+被内联、守卫那三行是分支不是符号；「`prompt_profile_skipped`」查得到，是因为它
+是字符串常量进了数据段。）
