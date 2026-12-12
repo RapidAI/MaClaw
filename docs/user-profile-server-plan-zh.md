@@ -3910,7 +3910,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D27 | 层序：画像 → 本机项目 → 固定表 | `guiapp/app_profile_suggestions.go:126`（profile）/ `:143`（project）/ 其余归固定表 | ✓ |
 | D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
 | D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
-| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:256` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
+| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:322` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
 | D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:377`（注入点）/ `:741`（写出点） | ✓ |
 | D32 | 四阶段分期 | §17（实现顺序） | ✓ |
 | D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
@@ -5476,7 +5476,7 @@ M8 自己那份在 guiapp 侧：
 | D13 | `corelib/user/dimensions.go:151` / `:162` | `:164` / `:175` |
 | D16 | `guiapp/bubao_profile.go:1500` | `:1511`（类型在 `guiapp/bubao_profile_decision.go:683`） |
 | D18 | `corelib/user/dimensions.go:112-140` | `:114` 起（表体到 `:190`） |
-| D30 | `guiapp/bubao_profile_recall.go:254` | `:208` `empty()` |
+| D30 | `guiapp/bubao_profile_recall.go:254` | `:322` `empty()` |
 | D35 | `guiapp/bubao_profile.go:1691`；`bubao_profile_rerank.go:218` | `:1702`；`:219` |
 | 周边「排序触顶」 | `guiapp/bubao_profile_rerank.go:218` | `:219` |
 | 周边「隐私红线」 | `guiapp/app_profile_sync.go:740` `StripLocalPaths` | `:740` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
@@ -5494,7 +5494,7 @@ M8 自己那份在 guiapp 侧：
    `CorrectDimensionWithEvidence`（`:426`）、`RecordFeedback`（`corelib/user/feedback.go:116`）、
    `MergeDimension`（`:936`）。
 4. **条数上限 + 存量归一（轮六十）— 成立，三面同一把尺子**：`PromptValues` 在提示词面（`:531`）、
-   人层面（`:571`）、推荐面（`guiapp/bubao_profile_recall.go:235`）三处**全部**调用。
+   人层面（`:571`）、推荐面（`guiapp/bubao_profile_recall.go:301`）三处**全部**调用。
 5. **只读（轮六十一）— 成立，doctor 走的就是这条路**：`ProfileCheckAt` → `LocalProfileFacts` →
    `openUserModelStoreReadOnly` → `readOnlyDSN`（`mode=ro`），全链路没有读写连接。
 6. **纠正的证据由调用方给（轮五十五）— 成立**：`CorrectDimensionWithEvidence`（`:397`），只有调用方
@@ -5544,7 +5544,7 @@ M8 自己那份在 guiapp 侧：
 §19.77 定的是「条数上限只作用在渲染面」：库里一条都不删，进上下文（提示词 / 人层 / 推荐）时
 最多十条。轮六十把这条实现落在 `Dimension.PromptValues`（`corelib/user/model.go:709`，上限常量
 `maxPromptValues = 10` 在 `:696`），三个渲染面都走它（提示词 `:531`、人层 `:571`、推荐
-`guiapp/bubao_profile_recall.go:234`）。
+`guiapp/bubao_profile_recall.go:300`）。
 
 **但渲染面之外还有一条路，这条路上「带全部」没人守。**
 
@@ -5582,7 +5582,7 @@ M8 自己那份在 guiapp 侧：
 | --- | --- | --- |
 | 提示词（`FormatForPrompt`） | ✅ 套（`corelib/user/model.go:531`） | `corelib/user/value_cap_test.go` 5 条 |
 | 人层（`FormatHumanLayer`） | ✅ 套（`:571`） | `corelib/user/value_cap_test.go:174`（轮六十三） |
-| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:234`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
+| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:300`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
 | **上云那份**（`profileSyncDocument`） | ❌ **不套**（应该不套） | `guiapp/profile_sync_value_cap_test.go`（**本轮**） |
 
 ### 二、回归
@@ -5749,7 +5749,7 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 
 | 项 | 结论 |
 | --- | --- |
-| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:234` |
+| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:300` |
 | 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:729` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
 | 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
 | 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
@@ -6701,11 +6701,11 @@ because it is being used by another process.
 
 | 位置 | 原来 | 改成 |
 | --- | --- | --- |
-| §19.62 落点表（D30 行） | `bubao_profile_recall.go:208` | `:251` |
-| §19.79 那张表（D30 行） | `bubao_profile_recall.go:206` / `:208` | `:253` / `:255` |
-| §19.79 正文 | `bubao_profile_recall.go:187` | `:235` |
-| §19.82 正文 | `bubao_profile_recall.go:186` | `:234` |
-| §19.85 那张表 | `bubao_profile_recall.go:186` | `:234` |
+| §19.62 落点表（D30 行） | `bubao_profile_recall.go:208` | `:322` |
+| §19.79 那张表（D30 行） | `bubao_profile_recall.go:206` / `:208` | `:254` / `:322` |
+| §19.79 正文 | `bubao_profile_recall.go:187` | `:301` |
+| §19.82 正文 | `bubao_profile_recall.go:186` | `:300` |
+| §19.85 那张表 | `bubao_profile_recall.go:186` | `:300` |
 | §19.87 那张表 | `corelib/user/correction.go:179` | `:191` |
 | §19.68 正文 | `bubaoProfileWordRune`（现在在 `:564`） | `:609` —— **指错**：那个行号是 `bubaoProfileTextHasValue` |
 | §19.68 正文 | 四处匹配的 `bubao_profile_recall.go:412`、`:424` | `:550`、`:554` —— **指错**：那两个行号早已不是匹配点 |
@@ -6768,6 +6768,97 @@ because it is being used by another process.
   本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
 - §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
+
+---
+
+## §19.99 轮七十三：雷区折词那把尺子把词切坏了 —— 「以后别再发说明书」那一类照发
+
+这一轮接着查**消费面**：把真实短语喂进折词那把尺子，看它折出来的词**还能不能
+挡住**那件事。查出**一处真缺陷 + 一处上一轮引入的退化**。
+
+### 一、折词那把尺子把词切坏了
+
+折词那把尺子（`guiapp/bubao_profile_recall.go` 的 `bubaoProfileTabooKeyword`）是
+**按字符剥**的：开头剥客套话与动作词，结尾也剥动作词。问题是**动作词常常是某个
+词的头**：
+
+| 雷区对象 | 折出来的词 | 本该是 | 后果 |
+| --- | --- | --- | --- |
+| 发说明书 | **明书** | 说明书 | 「说明书」是「知识文档」那一类的关键词 → **那一类照发**（用户说「以后别再发说明书」，欢迎页照样推知识文档类） |
+| 整理文档 | 理文档 | 文档 | 切坏 |
+| 发用户中心的改动 | 户中心的改动 | 用户中心的改动 | 切坏 |
+| 提问题 | 提问题 | 问题 | 没剥动作词 → 死关键词 |
+| 报告撰写 | 报告撰 | 报告撰写 | 切坏（**上一轮引入的**：尾部剥词不看后面是不是拉丁词） |
+| 搞写作 | 搞写作 | 写作 | **比上一轮改之前还差**（原来「写作」）：尾部剥词把「作」剥出来，兜底把整句退回去了 |
+
+切坏的词在候选文案里**永远不会出现** → 用户明说的长期禁令一条候选都挡不住
+（§11.5：雷区是硬过滤，不是排在后面），连整类过滤都会失效。
+
+### 二、修法：那把尺子分成三类，动作词最多剥一个
+
+| 类 | 词表 | 剥几次 |
+| --- | --- | --- |
+| 客套话 | 帮我 / 给我 / 替我 / 我要 | 随便剥 |
+| 指类指示词 | 那种 / 这种 / 这类 / 此类 | 随便剥 |
+| **动作词** | 生成 / 整理 / 改用 / 建立 / … / 搞 / 做 / 写 / … | **最多剥一个** |
+
+**动作词最多剥一个** —— 剥第二个就会把词切坏（「发说明书」→「说明书」→「明书」）。
+两字动作词（整理 / 改用 / 建立 / 发布 / …）排在前面：它们**本身就是一个词**，
+剥掉整段才不会切坏后面的东西（「整理文档」→「文档」，不是「理文档」）。
+
+**尾部那个动作词**只在**后面还剩一个拉丁词**时才剥：「Python 写」→「Python」；
+「报告撰写」→「报告撰写」（不剥）—— 中文里那个动作字常常是某个词的尾巴，剥了
+就切坏了。
+
+### 三、顺带撤掉一处多余的守卫
+
+折词原先还有一道「剥完至少剩两个字」的兜底。这一轮 **A/B 掏空它发现用例不红**
+—— 拉丁词那道门已经把「写**作**」→「作」挡掉了（「作」不是拉丁词），那一条
+**永远轮不到它**。按「只有一处守卫 = 必须有对应的钉子」的规矩，**把它撤掉**，
+而不是给它硬造一条用例。
+
+### 四、钉子与 A/B
+
+`guiapp/profile_taboo_keyword_test.go`（+2 条）：
+
+- `TestProfileTabooKeywordKeepsTheWordItself`：折出来的词**就是那个词本身**；
+- `TestProfileTabooStillExcludesTheCategoryAfterFolding`：词没被切坏 → 那一类才
+  真的整类不发（知识文档那一类被排除 + 带「说明书」的项目被挡下来）。
+
+**A/B 四个方向各红一次**：
+
+| 撤掉什么 | 哪条钉子红 |
+| --- | --- |
+| （基线：轮七十二那一版代码） | 两条新钉子**都**红 |
+| 动作词上限 | 两条新钉子都红 |
+| 尾部那道拉丁词门 | 「报告撰写」那例红 |
+| 两字动作词表（去掉「整理」） | 「整理文档」那例红 |
+
+### 五、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 4.445s / 0.229s |
+| `guiapp` 画像子集 | ✅ 46.439s |
+| `guiapp` 全包（`-short`） | ✅ 见 §19.100 |
+
+### 六、落点表的行号又漂了一次
+
+折词那段重写成三类表 + 注释（+66 行），文档里被引用的行号跟着漂：`:234` →
+`:300`、`:256` → `:322`。已就地改正，`check1967.py` 那 82 条断言同步改，
+mismatched 归零。
+
+（§19.97 那张表里的「改成」列记的也是**当前**的值 —— 折词那段每轮都在动，
+现值以 §19.99 这张为准。）
+
+### 七、这一轮仍然没有解决的
+
+- **雷区对象取错跨度**（「以后那种报告就别再给我弄了」记成「给我弄」）；
+- **指件指示词不剥**（「这个项目」→ 剥成「项目」会清空整张推荐表）；
+- **量词不剥**（「别再搞个竞品分析」折成「个竞品分析」——「竞品」那一类照样被
+  排除，但项目名里只写「竞品分析」的那个挡不住）；
+- 「每次」不算一次性吐槽（「不要每次都写测试」现在什么都不记）；
+- 「以后不写 X」这类长期禁令**仍记不进画像**（§19.95 第五节那条还在）。
 
 ---
 

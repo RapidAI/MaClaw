@@ -57,3 +57,49 @@ func TestProfileTabooDropsTheCandidatesAboutTheBannedThing(t *testing.T) {
 		}
 	}
 }
+
+// 折词那把尺子**不能把词切坏**。
+//
+// 切坏的词在候选文案里**永远不会出现** → 用户明说的长期禁令一条候选都
+// 挡不住（§11.5：雷区是硬过滤），连整类过滤都会失效（「说明书」是
+// 「知识文档」那一类的关键词，关键词被切坏 → 那一类照发）。
+//
+// 动作词常常是某个词的头：「说」+「明书」（说明书）、「发」+「用户中心的
+// 改动」、「提」+「交需求」—— 剥第二个动作词就会把它们切坏。
+func TestProfileTabooKeywordKeepsTheWordItself(t *testing.T) {
+	cases := map[string]string{
+		"发说明书":       "说明书",
+		"整理文档":       "文档",
+		"提问题":         "问题",
+		"发用户中心的改动":   "用户中心的改动",
+		"报告撰写":       "报告撰写",
+		"搞写作":         "写作",
+	}
+	for in, want := range cases {
+		if got := bubaoProfileTabooKeyword(in); got != want {
+			t.Errorf("bubaoProfileTabooKeyword(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// 词没被切坏 → 那一类才真的整类不发（§14.4 的「整类不发」）。
+//
+// 「以后别再发说明书」→ 关键词「说明书」→ 「知识文档」那一类的关键词表里
+// 正有「说明书」→ 那一类一条都不发；项目名带这个词的也照样挡下来。
+func TestProfileTabooStillExcludesTheCategoryAfterFolding(t *testing.T) {
+	keywords := bubaoProfileTabooKeywords([]string{"发说明书"})
+	excluded := bubaoProfileExcludedCategories(keywords)
+	found := false
+	for _, id := range excluded {
+		if id == "knowledge" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("知识文档那一类没被整类排除：excluded=%v keywords=%v", excluded, keywords)
+	}
+	project := BubaoProfileProject{Name: "产品说明书", Path: "d:/work/shuomingshu"}
+	if !bubaoProfileTaskProjectBlocked(project, keywords) {
+		t.Fatalf("带「说明书」的项目没被挡下来：%+v", project)
+	}
+}
