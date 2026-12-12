@@ -104,24 +104,16 @@ COPY theme/plank-themes/ /usr/share/plank/themes/
 COPY theme/panel-top.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml
 COPY theme/gtk-panel.css /etc/maclaw/gtk-panel.css
 COPY theme/maclaw-icon-64.png /usr/share/icons/hicolor/64x64/apps/maclaw.png
+# Same diagonal as theme/gen_wallpapers.py gray() and theme/write_gray_gradient.py:
+# t=(x+y)/(W+H), top-left #eef2f7 (238,242,247) to bottom-right #c5ced9
+# (197,206,217). A newline inside a quoted python3 -c string is a new
+# instruction (Docker 20.10 and buildx both report "unknown instruction: FOR"),
+# so the generator is a copied file, not an inline string.
+COPY theme/write_gray_gradient.py /usr/lib/maclaw/write_gray_gradient.py
 RUN set -eux; \
     mkdir -p /etc/dconf/profile; printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user; dconf update; \
     mkdir -p /usr/share/backgrounds/maclaw /etc/maclaw; echo soft25 > /etc/maclaw/theme; gtk-update-icon-cache -f /usr/share/icons/hicolor || true; \
-    # Same diagonal as theme/gen_wallpapers.py gray(): t=(x+y)/(W+H), top-left
-    # #eef2f7 (238,242,247) to bottom-right #c5ced9 (197,206,217). Rotating a
-    # linear gradient then cropping fills the bottom-right with the white page
-    # background, so interpolate in place and do not rotate or crop.
-    python3 -c 'import struct,zlib; W,H=1920,1200; tl=(238,242,247); br=(197,206,217); den=float(W+H); rows=[]
-for y in range(H):
- row=bytearray(1+W*3); o=1
- for x in range(W):
-  t=(x+y)/den; u=1-t
-  row[o]=int(u*tl[0]+t*br[0]+0.5); row[o+1]=int(u*tl[1]+t*br[1]+0.5); row[o+2]=int(u*tl[2]+t*br[2]+0.5); o+=3
- rows.append(bytes(row))
-def chunk(tag,data):
- return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
-raw=b"".join(rows)
-open("/usr/share/backgrounds/maclaw/gray-gradient.png","wb").write(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",W,H,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(raw,9))+chunk(b"IEND",b""))'; \
+    python3 /usr/lib/maclaw/write_gray_gradient.py /usr/share/backgrounds/maclaw/gray-gradient.png; \
     printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MaClaw theme (wallpaper, picom, Plank)' \
       'Exec=/usr/bin/maclaw-theme' 'OnlyShowIn=XFCE;' 'X-GNOME-Autostart-Phase=Panel' > /etc/xdg/autostart/maclaw-theme.desktop; \
     for d in /etc/skel /home/desktop; do \

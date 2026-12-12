@@ -487,11 +487,11 @@ func TestDefaultWallpaperIsLightGrayBlueDiagonal(t *testing.T) {
 			}
 		case "image/Dockerfile.v2":
 			text := string(body)
-			if !strings.Contains(text, "(x+y)/den") || !strings.Contains(text, "gray-gradient.png") || strings.Contains(text, "-rotate 45") || strings.Contains(text, "radial-gradient") {
+			if !strings.Contains(text, "write_gray_gradient.py") || !strings.Contains(text, "gray-gradient.png") || strings.Contains(text, "-rotate 45") || strings.Contains(text, "radial-gradient") {
 				t.Fatalf("image default wallpaper is not the diagonal gray-blue: %s", path)
 			}
-			if !strings.Contains(text, "197,206,217") || strings.Contains(text, "-crop 1920x1200") {
-				t.Fatalf("image wallpaper still rotates or crops a white corner: %s", path)
+			if !strings.Contains(text, "197,206,217") || strings.Contains(text, "-crop 1920x1200") || strings.Contains(text, "python3 -c 'import struct,zlib") {
+				t.Fatalf("image wallpaper still rotates, crops, or embeds a multiline python string: %s", path)
 			}
 		case "image/theme/maclaw-theme-variant.sh":
 			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/gray-gradient.png;") {
