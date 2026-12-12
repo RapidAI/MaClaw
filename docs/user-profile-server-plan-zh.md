@@ -2989,7 +2989,7 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 
 | 回归 | 状态 | 说明 |
 | --- | --- | --- |
-| guiapp 全包（约 14k 用例） | **✓ 全绿**（1261.509s，轮五十，origin/main 基线 + 本轮补丁） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
+| guiapp 全包（约 14k 用例） | **✓ 全绿**（轮六十二跑了两遍：origin/main 基线 `35227c89` **1094.895s**；**修好 origin/main 编译断之后**（本地提交 `db07276f`）**792.736s**） | `go test ./guiapp/ -short -count=1 -timeout 40m` |
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，180.7s，轮四十五独占跑的） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败）。**别和别的重活并发跑** —— 轮四十五与 MaClawSrv 并发时有一条 `waitFor` 超时的**假失败**，单独复跑那条是绿的（§19.58） |
 | MaClawSrv 全包 | **✓ 全绿**（453.7s，轮四十五） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | **进程也起过了**（见 §19.55、§19.56、§19.57） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**连真 Hub 进程本身也起过了**（§19.57）：真配置 → 真 `app.Bootstrap` → **真路由表** → 真 socket → 真身份服务铸造 token → 真落盘布局。**还没跑**的是**部署**（容器 / 进程守护 / 反向代理）与真正的第二台机器 —— 那两件要两台机器 |
@@ -5399,6 +5399,7 @@ readonly」→ 才真正咬住。
 | `go build ./guiapp/`（origin/main 原始版本） | **EXIT=1**，复现上面两处错 |
 | `go build ./guiapp/`（打了修法） | **EXIT=0** ✅ |
 | `gofmt -l guiapp/desktop_bot_hub.go` | 无输出 ✅ |
+| `go test ./guiapp/ -short -count=1 -timeout 40m`（全包，**打了修法之后**） | **✓ 全绿**（792.736s，轮六十二） ✅ |
 | 单独跑会红的 6 条用例 | **与本改动无关**：改前那份（字段 + `nil` 的临时绕过版）同样红、同样这几条。它们是「单独跑就塌、跟着全包跑就绿」的隔离性失败 |
 
 ### 五、状态
