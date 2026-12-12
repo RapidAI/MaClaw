@@ -38,14 +38,15 @@ func (h *IMMessageHandler) profileOwnerID() string {
 
 // toolManageUserModel handles the manage_user_model tool call.
 // Parameters:
-//   - action (string, required): "view", "correct", or "reset"
-//   - dimension (string, optional): the profile dimension to correct/reset
-//   - value (string, optional): the new value for the dimension (required for "correct")
+//   - action (string, required): "view", "correct", "reset", or "remove"
+//   - dimension (string, optional): the profile dimension to correct/reset/remove
+//   - value (string, optional): the new value for the dimension (required for
+//     "correct"); the value to delete (required for "remove")
 func (h *IMMessageHandler) toolManageUserModel(args map[string]interface{}) string {
 	actionText := stringVal(args, "action")
 	action := normalizeUserModelAction(actionText)
 	if strings.TrimSpace(actionText) == "" {
-		return "缺少 action 参数（可选值: view, correct, reset）"
+		return "缺少 action 参数（可选值: view, correct, reset, remove）"
 	}
 
 	// 总开关（§18.1）：off 模式下画像**完全不参与** —— 工具这条路也
@@ -67,8 +68,10 @@ func (h *IMMessageHandler) toolManageUserModel(args map[string]interface{}) stri
 		return h.userModelCorrect(model, args)
 	case userModelActionReset:
 		return h.userModelReset(model, args)
+	case userModelActionRemove:
+		return h.userModelRemove(model, args)
 	default:
-		return fmt.Sprintf("未知 action: %s（可选值: view, correct, reset）", action)
+		return fmt.Sprintf("未知 action: %s（可选值: view, correct, reset, remove）", action)
 	}
 }
 
@@ -198,4 +201,60 @@ func (h *IMMessageHandler) userModelReset(model *user.Model, args map[string]int
 	h.scheduleProfileSyncForModel(model)
 
 	return fmt.Sprintf("已重置 %s", dimension)
+}
+
+// userModelRemove 删掉一个维度里的**某一条**取值（§19.111）。
+//
+// reset 是整条维度清空，这一条是「把雷区里 PDF 那条删掉」—— 别的取值留着。
+//
+// 判据在模型层（corelib/user/model.go 的 RemoveDimensionValue）：按**匹配键**
+// 认「是哪一条」（雷区按折词后的关键词算，与消费端卡候选的是同一个词），
+// 归一后再比一次（画像里存着「Go」，用户说的可能是「golang」）；删掉的
+// 那一件留**逐值墓碑**，跨端合并时不会复活（§19.109）。
+func (h *IMMessageHandler) userModelRemove(model *user.Model, args map[string]interface{}) string {
+	dimension := stringVal(args, "dimension")
+	if dimension == "" {
+		return fmt.Sprintf("缺少 dimension 参数（可选值: %s）", strings.Join(user.DimensionNames, ", "))
+	}
+
+	value := stringVal(args, "value")
+	if value == "" {
+		return "缺少 value 参数（要删掉的是哪一条）"
+	}
+
+	result, err := model.RemoveDimensionValue(dimension, value, user.Evidence{
+		Observation: fmt.Sprintf("用户明确删除: %s", value),
+		Timestamp:   time.Now(),
+		Source:      "user",
+	})
+	if err != nil {
+		return fmt.Sprintf("删除失败: %v", err)
+	}
+
+	// 没有这一条 → 说清楚现在有什么。假装删了比删错更坏：用户以为那条
+	// 没了，于是照着它安排事情，而它还在画像里。
+	if len(result.Removed) == 0 {
+		current := "（空）"
+		if len(result.Remaining) > 0 {
+			current = strings.Join(result.Remaining, "、")
+		}
+		return fmt.Sprintf("%s 里没有「%s」这一条（现在有: %s）", dimension, value, current)
+	}
+
+	if err := model.Save(); err != nil {
+		return fmt.Sprintf("保存失败: %v", err)
+	}
+	// 删掉了也要上云：另一台机器还留着那一条的话，用户等于没删（§4.4）。
+	// 墓碑跟着走 —— 多值维度合并取并集，没有墓碑那条会被推回来复活。
+	h.scheduleProfileSyncForModel(model)
+
+	removed := strings.Join(result.Removed, "、")
+	if result.Cleared {
+		// 单值维度只有一条取值：删掉它等于清掉整条。
+		return fmt.Sprintf("已删掉 %s 的那一条: %s（这一维只有一条取值，已整条清空）", dimension, removed)
+	}
+	if len(result.Remaining) > 0 {
+		return fmt.Sprintf("已从 %s 删掉: %s（还剩: %s）", dimension, removed, strings.Join(result.Remaining, "、"))
+	}
+	return fmt.Sprintf("已从 %s 删掉: %s", dimension, removed)
 }

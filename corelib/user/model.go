@@ -477,9 +477,21 @@ func (m *Model) ResetDimension(dimension string) error {
 	defer m.mu.Unlock()
 
 	name := CanonicalDimensionName(dimension)
+	if m.getDimension(name) == nil {
+		return fmt.Errorf("unknown dimension: %s", dimension)
+	}
+	m.resetDimensionLocked(name)
+	return nil
+}
+
+// resetDimensionLocked 是 ResetDimension 的锁内版本。
+//
+// 锁不可重入（RWMutex）：已经拿着写锁的时候不能再调 ResetDimension ——
+// 那是自己等自己。
+func (m *Model) resetDimensionLocked(name string) {
 	dim := m.getDimension(name)
 	if dim == nil {
-		return fmt.Errorf("unknown dimension: %s", dimension)
+		return
 	}
 
 	dim.Value = ""
@@ -493,7 +505,6 @@ func (m *Model) ResetDimension(dimension string) error {
 	dim.ExpiredAt = nil
 	clearedAt := time.Now()
 	dim.ClearedAt = &clearedAt
-	return nil
 }
 
 // valueMatchKey 说一条取值在「同一件事」的判据下是哪个键。
@@ -545,33 +556,42 @@ func (m *Model) ApplyTabooLift(value string, evidence Evidence) bool {
 	key := valueMatchKey(DimensionTaboos, value)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.liftTabooValuesLocked(func(_ string, itemKey string) bool {
+	return len(m.removeValuesLocked(DimensionTaboos, func(_ string, itemKey string) bool {
 		return itemKey == key
-	}, evidence)
+	}, evidence)) > 0
 }
 
-// liftTabooValuesLocked 撤掉匹配的那些雷区取值，并给撤掉的那些留墓碑。
+// removeValuesLocked 撤掉匹配的那些取值，并给撤掉的那些留墓碑。
+//
+// **通用的一把尺子**：解除（§19.109）与逐值删除（§19.111）是同一件事 ——
+// 「这一条不要了」，只是触发它的说法不同（用户改口 vs 用户用工具点名删）。
 //
 // 墓碑按**匹配键**记（§19.109）：一条键可能对应好几条取值（画像里既有
-// 「PDF」又有「生成 PDF」），它们折出来是同一个词，消费端卡的是同一个词。
-func (m *Model) liftTabooValuesLocked(matches func(value string, key string) bool, evidence Evidence) bool {
-	dim := m.getDimension(DimensionTaboos)
+// 「PDF」又有「生成 PDF」），它们折出来是同一个词，消费端卡的是同一个词 ——
+// 撤掉了还照样被挡等于没撤。
+//
+// 返回被撤掉的那些取值；一条都没撤到时返回 nil（**不留证据**：没这一条就
+// 什么都不做，不凭空造一条，也不留下对不上的证据）。
+func (m *Model) removeValuesLocked(dimension string, matches func(value string, key string) bool, evidence Evidence) []string {
+	dim := m.getDimension(dimension)
 	if dim == nil {
-		return false
+		return nil
 	}
 	values := dimensionValueSet(*dim)
 	kept := make([]string, 0, len(values))
+	removed := make([]string, 0, len(values))
 	clearedKeys := map[string]bool{}
 	for _, item := range values {
-		key := valueMatchKey(DimensionTaboos, item)
+		key := valueMatchKey(dimension, item)
 		if !matches(item, key) {
 			kept = append(kept, item)
 			continue
 		}
+		removed = append(removed, item)
 		clearedKeys[key] = true
 	}
-	if len(clearedKeys) == 0 {
-		return false
+	if len(removed) == 0 {
+		return nil
 	}
 	now := time.Now()
 	dim.Values = sortValues(kept)
@@ -585,7 +605,7 @@ func (m *Model) liftTabooValuesLocked(matches func(value string, key string) boo
 	}
 	dim.UpdatedAt = now
 	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
-	return true
+	return removed
 }
 
 // liftableByCorrectionDimensions 是「正向纠正能撤掉雷区」的维度白名单。
@@ -615,14 +635,107 @@ func (m *Model) liftTabooForCorrection(dimension string, value string, evidence 
 	value = normalizeProfileValue(dimension, value)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.liftTabooValuesLocked(func(_ string, key string) bool {
+	return len(m.removeValuesLocked(DimensionTaboos, func(_ string, key string) bool {
 		if key == value {
 			return true
 		}
 		// 别名也算同一个东西：「golang」与「Go」是同一条（§19.44 的归一
 		// 尺子）—— 雷区那边存的是用户原话，这边认的是归一后的名字。
 		return normalizeProfileValue(dimension, key) == value
-	}, evidence)
+	}, evidence)) > 0
+}
+
+// RemoveValueResult 说一次逐值删除的结果。
+type RemoveValueResult struct {
+	// Dimension 是规范维度名。
+	Dimension string
+	// Removed 是被删掉的取值。一个匹配键可能对应好几条取值（画像里既有
+	// 「PDF」又有「生成 PDF」）—— 删的是**那一个键**下的全部。
+	Removed []string
+	// Remaining 是这一维剩下的取值（单值维度被清空后是空的）。
+	Remaining []string
+	// Cleared 说这一维被**整条**清空了 —— 单值维度只有一条取值，删掉它
+	// 就是清掉整条（与 reset 同一件事，维度级删除标记记着）。
+	Cleared bool
+}
+
+// removeValueMatcher 说被要求删掉的那一条与画像里某条取值是不是同一个。
+//
+// **两把尺子叠着用**（§19.65 的同一件事）：
+//
+//   - **匹配键**（valueMatchKey）：雷区按折词后的关键词算 —— 消费端
+//     （guiapp/bubao_profile_recall.go）拿那个词卡候选文案，删掉了却还照样
+//     被挡等于没删。
+//   - **归一**（normalizeProfileValue）：画像里存着「Go」，用户说的可能是
+//     「golang」—— 那是同一条。
+func removeValueMatcher(dimension string, value string) func(stored string, key string) bool {
+	requestKey := valueMatchKey(dimension, value)
+	requestNorm := normalizeProfileValue(dimension, requestKey)
+	return func(_ string, key string) bool {
+		if key == requestKey {
+			return true
+		}
+		return normalizeProfileValue(dimension, key) == requestNorm
+	}
+}
+
+// RemoveDimensionValue 删掉一个维度里的**某一条**取值（§19.111）。
+//
+// 这是「直接删掉」那条通路：用户明说「把雷区里 PDF 那条删掉」，模型用工具
+// 调它 —— 以前只有 reset（整条维度清空）与「改口解除」（§19.109）。
+//
+// 三条判据：
+//
+//   - **只删用户点名的那一条**：匹配键 + 归一（removeValueMatcher）。
+//   - **删了要留墓碑**：跨端合并取并集（§12.2），没有墓碑的话，用户在 A 上
+//     删掉的那条会被 B 推回来时复活（§19.109 的那把尺子）。
+//   - **没这一条就什么都不做**：不删别的、不留对不上的证据。
+//
+// 单值维度只有一条取值：删掉它 = 清掉整条（维度级删除标记 ClearedAt 记着，
+// 与 reset 同一件事）。
+func (m *Model) RemoveDimensionValue(dimension string, value string, evidence Evidence) (RemoveValueResult, error) {
+	name := CanonicalDimensionName(dimension)
+	if name == "" {
+		return RemoveValueResult{}, fmt.Errorf("unknown dimension: %s", dimension)
+	}
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return RemoveValueResult{}, fmt.Errorf("dimension %s: empty value", dimension)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	dim := m.getDimension(name)
+	if dim == nil {
+		return RemoveValueResult{}, fmt.Errorf("unknown dimension: %s", dimension)
+	}
+	if evidence.Timestamp.IsZero() {
+		evidence.Timestamp = time.Now()
+	}
+	meta, _ := DimensionMeta(name)
+	matcher := removeValueMatcher(name, value)
+
+	if !meta.Multi {
+		// 单值维度只有一条取值：删掉它就是清掉整条（与 reset 同一件事）。
+		values := dimensionValueSet(*dim)
+		matched := false
+		for _, item := range values {
+			if matcher(item, valueMatchKey(name, item)) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return RemoveValueResult{Dimension: name, Remaining: values}, nil
+		}
+		m.resetDimensionLocked(name)
+		return RemoveValueResult{Dimension: name, Removed: values, Cleared: true}, nil
+	}
+
+	removed := m.removeValuesLocked(name, matcher, evidence)
+	remaining := dimensionValueSet(*m.getDimension(name))
+	return RemoveValueResult{Dimension: name, Removed: removed, Remaining: remaining}, nil
 }
 
 // reconcileValueTombstones 把两边的逐值墓碑对账一遍（§19.109）。
