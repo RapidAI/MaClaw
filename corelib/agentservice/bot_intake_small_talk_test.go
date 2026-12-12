@@ -92,7 +92,7 @@ func TestIntakeAnswersAGreetingWhenTheModelIsDown(t *testing.T) {
 // started rather than dropped. Only a message that names no work stays a
 // discussion.
 func TestIntakeFallbackDecisionSettlesTheMessageLocally(t *testing.T) {
-	chat := intakeFallbackDecision("你不好", "timeout", "", "")
+	chat := intakeFallbackDecision("你不好", "timeout", "", "", nil)
 	if chat.Kind != "reply" {
 		t.Fatalf("the fallback turned a greeting into a task: %+v", chat)
 	}
@@ -105,7 +105,7 @@ func TestIntakeFallbackDecisionSettlesTheMessageLocally(t *testing.T) {
 	// A bare confirmation names no work: it never opens a task, not even
 	// with the phase that starts one.
 	for _, phase := range []string{"", "execute"} {
-		bare := intakeFallbackDecision("确认", "timeout", "", phase)
+		bare := intakeFallbackDecision("确认", "timeout", "", phase, nil)
 		if bare.Kind != "reply" || bare.Instruction != "" {
 			t.Fatalf("the fallback turned a bare confirmation into a task: %+v", bare)
 		}
@@ -114,12 +114,12 @@ func TestIntakeFallbackDecisionSettlesTheMessageLocally(t *testing.T) {
 	// decision timed out twice for a person who asked for a Flutter game
 	// with 3D, and the request was thrown away.
 	for _, content := range []string{"打开报表", "需要flutter+3d的native 游戏"} {
-		work := intakeFallbackDecision(content, "timeout", "", "")
+		work := intakeFallbackDecision(content, "timeout", "", "", nil)
 		if work.Kind != "new" || work.Instruction != content {
 			t.Fatalf("the fallback dropped a work order: %+v", work)
 		}
 	}
-	order := intakeFallbackDecision("打开报表", "timeout", "", "execute")
+	order := intakeFallbackDecision("打开报表", "timeout", "", "execute", nil)
 	if order.Kind != "new" || order.Instruction != "打开报表" {
 		t.Fatalf("the fallback dropped an explicit order: %+v", order)
 	}
