@@ -4058,21 +4058,254 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 的取值往哪一档落」**。互斥分组的语义是**判据**，判据写反了不会让任何既有测试变红 —— 它只会
 让画像悄悄地记下错的东西：重复说同一档反而降置信度、说了两档打架的反而两条都留着。
 
+### 19.65 复查轮五十一：回流那条路不认互斥分组 —— 同一维度三个写入口、两套判据
 
+这一轮先扫并发（race detector 跑画像那几条 goroutine 路：采集、推送、拉取），扫完顺手把
+「**谁在写这一维**」数了一遍 —— 数出**三个**写入口，判据却只有**两套**。
 
+| 写入口 | 落点 | 认不认互斥分组 |
+| --- | --- | --- |
+| 采集（关键词推断 / 批量抽取） | `corelib/user/model.go` `UpdateDimension`（多值分支） | 认（§19.64 掰正过） |
+| 跨端合并 | `corelib/user/model.go` `MergeDimension`（多值分支） | 认（§19.64 掰正过） |
+| 回流（用户行为反馈） | `corelib/user/feedback.go` `RecordFeedback`（多值分支） | **不认**（只并集） |
 
+**回流那条路以前只并集**：一条回流信号落进「协作节奏」时，画像里「上午」与「晚上」**两条
+同时留着** —— 两档作息并存，画像自己跟自己打架。同样的信号从采集那条路进来，画像会换
+结论、置信度降一档。于是**画像记下什么取决于信号从哪条路进来** —— 而回流是**用户行为**，
+比模型推断更该被听进去。
 
+**今天打不到，但那是产品接口的事**：「协作节奏」是唯一带互斥分组的多值维度，而前端只发
+`{signal, class}`、**不指名维度**（§10.4），维度由信号自己定（`FeedbackDimension`）→ 落到
+「办事偏好」（单值）与「交付偏好」（多值、**没有**互斥分组）。但 `RecordProfileFeedback` 的
+`dimension` 字段是**公开绑定**（Wails），显式点名维度就能打到 —— 那不是死代码。
 
+**修法**：回流那条路也走 `exclusiveConflict` —— **不同档**才换结论（**整档一起换**、置信度
+降一档），同档互相加强，任何一组之外的取值跟谁都不互斥。没有互斥分组的维度（交付偏好等）
+照旧并集，行为一个字没变。
 
+**这一轮钉上的**：
 
+- `corelib/user/feedback_multi_value_test.go`（5 条）：
+  - `TestRecordFeedbackSwapsTheTierAMultiValueSignalContradicts` —— 换档：「上午」→「晚上」，
+    旧的那一档要没、置信度要降；
+  - `TestRecordFeedbackDropsTheWholeTierAMultiValueSignalContradicts` —— 整档让位：「上午」+
+    「早上」（同一档两个取值）→「晚上」，两条一起走（§19.64 的那一半）；
+  - `TestRecordFeedbackKeepsBothValuesOfTheSameTier` —— 护栏：同档两条都在、置信度往上走；
+  - `TestRecordFeedbackKeepsAValueOutsideEveryExclusiveGroup` —— 护栏：「工作日」说不出是哪一档，
+    跟谁都不互斥（判据不能收得太宽）；
+  - `TestRecordFeedbackUnionsAMultiValueDimensionWithoutExclusiveGroups` —— 护栏：没有互斥分组
+    的多值维度照旧并集；
+- `guiapp/profile_feedback_exclusive_test.go`（1 条）——
+  `TestProfileFeedbackHonorsExclusiveGroupsOnAnExplicitDimension`：产品侧那道接缝
+  （`RecordProfileFeedback` 显式点名维度）也守同一套判据。
 
+**A/B 掏空**：把回流那条路的互斥闸掏空（判据去掉），**两条换档钉子红、三条护栏绿** ——
+闸与钉子一一对应，没有一处冗余：
 
+| 掏空哪道 | 哪条钉子变红 | 哪条还是绿的 |
+| --- | --- | --- |
+| 回流多值分支的互斥判据 | `TestRecordFeedbackSwapsTheTierAMultiValueSignalContradicts`、`TestRecordFeedbackDropsTheWholeTierAMultiValueSignalContradicts` | 同档 / 组外 / 无分组那三条护栏 |
 
+还原后 `corelib/user/feedback.go` 与掏空前逐字节一致。
 
+**顺带记下一条观察（这一轮没有改）**：多值维度的取值集合**跨会话没有总量上限** —— 文档只
+规定「一个多值维度每会话最多 5 个取值」（§19.3 的 `maxValuesPerSession`），集合本身可以一直
+长（每个会话加一条）。提示词那侧有字数预算（600 / 300）兜着，上云那侧有 Hub 的 256 KiB
+上限兜着，所以现在不会出事；**要不要加一个总量上限属于 §16 的决策范围** —— 这一轮没有替
+用户拍板，记在这里等拍板。
 
+**顺带把排查口径再补一条**（接 §19.63 与 §19.64 那两条）：**「这一维的取值往哪一档落」之外，
+还要问「这一维有几种写法」**。同一维度的结论可能由好几条路写（采集、跨端合并、回流、工具
+那条路），**判据必须共用一套** —— 漏掉某一条路不会让任何既有测试变红，它只会让画像在不同
+入口上记下不一样的结论。
 
+### 19.66 复查轮五十一（续）：race detector 扫出两处数据竞争 —— 后台 goroutine 没人管
 
+并发这一轮用的是 race detector（`go test -race`），扫的是画像那几条 goroutine 路：采集
+（`runEvidenceCollection`）、推送（`pushProfileToHub`）、拉取（`PullProfileInBackground`）、
+合并（`applyProfileDocumentDiff`）。**画像那几条路干净** —— 一条竞争都没报。
 
+报出来的是**布宝 watcher** 那边的两处，还是**同一个变量**：
 
+```
+WARNING: DATA RACE
+Write at 0x00014bbcca90 by goroutine 268:
+  guiapp.newBubaoTestApp.func3()
+      guiapp/bubao_improve_test.go:79 +0x30
+Previous read at 0x00014bbcca90 by goroutine 269:
+  guiapp.(*App).emitBubaoTaskStatus()
+      guiapp/bubao_watch.go:991 +0x7f0
+  guiapp.(*App).bubaoJudgeAndImprove()
+      guiapp/bubao_watch.go:827 +0xa4c
+  guiapp.(*App).bubaoWatchJudge.gowrap1()
+      guiapp/bubao_watch.go:740 +0x186
+```
 
+**写的是测试替身，读的是后台判定 goroutine**：`bubaoReportEnabled` 是包级变量（替身），
+测试在 `t.Cleanup` 里把它换回去；而 watcher 的判定是**脱管**的（`bubaoWatchJudge` →
+`go a.bubaoJudgeAndImprove(...)`），那个 goroutine 可能还在跑 —— 它读 `bubaoReportEnabled`
+决定要不要发富汇报，测试正好在写同一个变量。
 
+**产品上不受影响**（生产里这几个替身只读不写），但它是两件真事：
+
+1. **替身这条路是数据竞争**：换回去的动作与后台 goroutine 的读并发。race detector 抓到它，
+   两条用例直接判失败（`TestBubaoWatchCheckJudgesATaskThatFallsShort` 与
+   `TestBubaoWatchCheckDoesNotRepeatTheReportForAnEmptyResult`）。**同一个形状的竞争还有五处**
+   （`bubaoImproveJudgeFn` / `bubaoImproveSendFn` / `bubaoReportHistoryFunc` /
+   `bubaoRetryLimitFn` / `bubaoPlanApproveFn`）—— 判定 goroutine 读的就是它们，测试换回去
+   的时机只是碰巧没撞上。
+2. **后台 goroutine 没人管**：判定跑完没有人等，测试结束了它还在跑（这正是
+   `newBubaoTestApp` 注释里说的「测试早就结束了它还在写临时目录」）。进程退出时它也可能
+   被砍在半路，用户等的那句「我改了」就没了。
+
+**修法**：给布宝的后台 goroutine 记一个**在飞计数**（`bubaoBackgroundWg`），测试在把替身
+换回去之前先等它跑完（`bubaoBackgroundWait()`）。判定与富汇报两处都记上；**轮询那个长驻
+goroutine 不记** —— 它一辈子都在跑，等它等于等到天亮。
+
+**这一轮钉上的**：`guiapp/bubao_background_test.go`
+（`TestBubaoBackgroundWaitWaitsForTheJudgment`）—— 判定还卡在替身里时去等，不该立刻回来；
+放出来之后要能回来。
+
+**A/B 掏空**：把在飞计数去掉（`Add` / `Done` 那一对），钉子立刻变红（「the wait returned
+while the judgment was still running」），其余 watcher 用例照旧绿。还原后 diff 逐字节一致。
+
+**验收结果**：
+
+- `go test -race` 跑「画像 + 布宝」那个子集：watcher 那两处竞争**没了**；整轮还剩一处，
+  在意图分类器那条路上（§19.67，不属本轮范围）
+- bubao 子集全绿（14.1s）
+- 画像子集全绿
+- `corelib/user` + `corelib/doctor` 全绿
+- guiapp 全包回归全绿（1642.7s，跑在 rebase 前的基线 `4c2dc7f9` 上）—— rebase 到新的
+  `origin/main`（`1e40ae64`）之后**那一版编不过**：`guiapp/desktop_bot_hub.go:546` 的
+  `DesktopBotWatch.AttentionID` 字段不存在、`:2893` 的 `emitDesktopBotIntake` 参数对不上。
+  **与本轮无关**（那两个文件不是本轮碰的，本轮的文件没有类型错误），是改它们的那一版
+  自己带进来的 —— 那一处由改它的会话自己修。
+- gofmt / 编码门禁 / 净删除门禁通过
+
+**顺带把排查口径再补一条**（接 §19.65 那条）：**「这一维有几种写法」之外，还要问「这个
+goroutine 归谁管」**。脱管的 goroutine（`go xxx()`）读的是包级变量时，测试换回替身就会与
+它并发 —— race detector 扫得出来，但它在**正常跑**的测试里是绿的：`-race` 不开的话，
+这条竞争一直躺在那儿。
+
+### 19.67 复查轮五十一（续）：race detector 还扫出一处在意图分类器那边 —— 本轮不修，记下来
+
+第二轮扫描（修完 watcher 之后）只剩**一处**竞争，在另一套子系统里：
+
+```
+WARNING: DATA RACE
+Write at 0x00c0297766e0 by goroutine 6590:
+  guiapp.(*App).activateIntentClassifierEmbedderAsync.(*App).initEarlyClassifier.func2()
+      guiapp/app_embedding.go:59 +0x164
+  sync.(*Once).doSlow()
+Previous read at 0x00c0297766e0 by goroutine 6167:
+  guiapp.newIMMessageHandler()
+      guiapp/im_handler_wiring.go:947 +0x1584
+```
+
+**同一份字段，两个 goroutine，一个写一个读，中间没有同步**：写的是
+`App.unifiedClassifier`（`app_embedding.go:59`，`initEarlyClassifier` 在 `classifierOnce`
+里赋值，由 `ensureMemoryStore` 那个后台 goroutine 调起）；读的是 `newIMMessageHandler`
+构造 IM 处理器时抄的那一份（`im_handler_wiring.go:947`）。
+
+**这一处跟画像没关系** —— 它在意图分类器与 IM 接线那边。触发它的是
+`TestBubaoStopTaskStopsWatching`（`BubaoStopTask` → `ensureHubClient` →
+`prepareHubClientSync` → `newIMMessageHandler`），跟画像那几条路（采集、推送、拉取、
+合并）没关系 —— **画像那几条路经两次扫描都是干净的**。
+
+**这一轮不修**，理由有三条：
+
+1. **不属画像这一轮的范围**：改它要动意图分类器与 IM 接线（`app_embedding.go` /
+   `im_handler_wiring.go`），那是另一套子系统，另有别人在改；
+2. **怎么修是个设计决定**：`App.unifiedClassifier` 是「谁拥有它」的问题 —— 换成原子
+   指针、还是加锁、还是把创建挪到所有读者之前（`classifierOnce` 只保证「只创建一次」，
+   **不保证「读者看得见」**），三种改法的影响面不一样；
+3. **画像那几条路两次扫描都没有报出任何竞争** —— 本轮要修的东西已经修完了。
+
+**钉子留到下一轮**：并发竞争在**不开** `-race` 的测试里是绿的，只能靠 race detector 抓
+—— 钉子得是「`-race` 下那两条用例不红」，不是普通用例。
+
+### 19.68 复查轮五十二：汉字被当成「词内字符」 + 只读诊断在老库上撒谎
+
+本轮三处真缺陷。其中两处是「同一件事两处判据不一致」那种形状 —— 判据写反了**不会让任何既有测试变红**，只能靠对着代码读出来。第三处来自一次独立审查（存储层横扫），结论逐条回代码核对过。
+
+#### 缺陷一：汉字被当成「词内字符」—— 画像取值在中文语境下永远匹配不上
+
+`guiapp/bubao_profile_recall.go` 的 `bubaoProfileWordRune`（现在在 `:564`）用 `unicode.IsLetter(r) || unicode.IsNumber(r)` 判「这个词内字符」—— **汉字也是 letter**。于是：
+
+| 场景 | 期望 | 实际 |
+| --- | --- | --- |
+| 画像写着「VS Code」、项目叫「用VS Code重构登录模块」 | 命中 | **不命中**（左侧那个「用」被判成词内字符） |
+| 画像写着「Go」、项目叫「用Go语言重构登录模块」 | 命中 | **不命中** |
+| 雷区写着「Java」、候选文案写着「用Java重构登录模块」 | **拦下** | **漏放** |
+
+取值不是编的：采集端把 `vscode` / `vs code` / `visual studio code` 归一成 **「VS Code」**（`corelib/user/evidence.go` 的 `canonicalToolNames`），语言表里就是 Go / Java / Python / Rust 这一串。
+
+**为什么是错的**：采集端（`corelib/user/evidence.go:264` 的 `isWordBoundaryChar`）只认 ASCII 字母/数字/下划线 —— 汉字算**边界**。仓库里第三处实现（`guiapp/workflow_v2_integration.go:547`）也明确写着「CJK char is always a boundary」。**三处里只有这一处不是**，而且不一致的方向正好是最坏的方向：
+
+- 人层拿画像里的工具偏好去找项目（`bubaoProfileProjectsMatching`）→ 一个都找不到，画像采了白采；
+- 雷区是**硬过滤**（§11.5：用户说过不要再碰的东西不是「排在最后」，而是不出现）→ 中文语境下的雷区**漏放**。
+
+这条匹配函数以前**一条用例都没有**（全仓 `*_test.go` grep 无命中）—— 它一直没被发现的根因就在这儿。
+
+**修法**：`bubaoProfileWordRune` 只认 ASCII 的字母、数字与下划线，与采集端同一把尺子。「取值是不是纯 ASCII 才走词边界」这一层**不变**（那是对的：「Google」不该命中「Go」）。
+
+**这一轮改了 M8 雷区的实际行为**：ASCII 取值（`PDF`、`Java`、`Go`）在中文语境下现在会被拦下，以前不会。守门本身（`bubaoProfileStockPhrases` / `bubaoProfileLeaksInternals` / 点名守门 / 依据接地）一个字都没动。
+
+四处「画像取值 → 项目名/标签」的匹配（`bubao_profile_recall.go:412`、`:424`，`app_profile_suggestions.go:349`、`:420`）**全走同一对函数**，所以是一处判据、一处修法。
+
+#### 缺陷二：只读诊断在老库上把「有画像」报成「没有」
+
+首版库（`ddf28aef`）的 `user_profile_dimensions` 只有四列：`name / value / confidence / user_confirmed`（后加的几列在那份库里根本不存在，首版也没有补列逻辑）。而现在：
+
+- 读写路径开库会补列（`ensureUserProfileColumns`）；
+- **只读诊断不补列**（诊断不改库，§19.61）；
+- `loadUserProfile` 的 SELECT 却**照着新表结构写死**（`corelib/user/model_sqlite.go:225`）。
+
+于是老库上诊断面在 prepare 阶段就报 `no such column: value_set` → `LocalProfileFacts` 把那个错误当成「没有画像」→ doctor 报「画像存在=否；dimensions=0」。**同一份磁盘上的画像，读写路径报 N 维、只读路径报「没有」** —— 而 §19.43 步骤 1 指定的核对面（`maclaw-cli doctor`）正是那条只读路径。触发窗口：用户从首版那套升上来、GUI 还没用新代码打开过这个库之前。
+
+**修法**：`loadUserProfile` 按库里**实际有的列**取（`userProfileDimensionColumns` 用 `PRAGMA table_info` 读一次，缺哪列就少扫哪个，缺的保持零值）。
+
+#### 缺陷三：补列是 check-then-act，并发开库时后一个直接开不起来
+
+`ensureUserProfileColumns` 先 `PRAGMA table_info` 看有哪些列，再逐列 `ALTER TABLE ... ADD COLUMN`，而**任何** ALTER 错误都当致命错误。两个进程同时开同一个旧库时：后一个在自己的 PRAGMA 之后撞上「duplicate column name」—— 而列其实**已经被前一个加好了**，补列这步已经成功，报错的只是那一下多余的 ALTER。以前这里直接返回错误 → 开库失败 → `NewModelForOwner` 失败 → **整个画像不可用**（不是「少一列」，是「整个画像没有」）。
+
+**修法**：ALTER 失败就**再看一眼列在不在**，在就算成功（「补列那一下」单独拎成一层 `ensureUserProfileColumnsWith`，好让并发那种情形在单进程里能复现）。
+
+#### 本轮没做的（据实说明）
+
+- **只读打开其实是以读写方式打开的**（DSN 没有 `mode=ro`）：热 WAL 场景下诊断关闭连接会触发 checkpoint，主库文件的 mtime/大小会变 —— 与 §19.61「诊断不改库」的承诺有出入。没改的原因是：SQLite 的 WAL 库**不能**只读打开（`mode=ro` 需要 `-shm` 可写，而库在 WAL 模式下），硬加 `mode=ro` 会让诊断在 GUI 没跑的时候**打不开库**，把「可能改库」换成「一定报没有画像」—— 更糟。留着，记在这儿。
+- **库损坏 → 诊断报「没有画像」**：`NewModel` 的注释承诺「a missing or corrupted file produces an empty profile」，那条承诺只对旧 JSON 成立（JSON 解析错误被忽略），对 SQLite 没有等价降级。
+- **首版库若缺 `legacy_json_imported` 标记**，读写打开会把库里的画像当成空的重新导一遍（真实首版库带这个标记，所以是罕见路径）。
+
+#### 这一轮钉上的用例
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `guiapp/profile_recall_match_test.go` `TestProfileValueMatchesLatinTextNextToChinese` | 汉字紧挨拉丁取值的匹配（9 个用例，含 3 条护栏：Go 不该命中 Google / Golang） |
+| 同文件 `TestProfileToolValueFindsTheProjectNamedInChinese` | 人层拿工具偏好找项目 |
+| 同文件 `TestProfileTabooDropsALatinValueNextToChinese` | 雷区在中文语境下不漏放 |
+| `corelib/user/legacy_store_test.go` `TestLocalProfileFactsReadsALegacyStore` | 只读诊断在老库上不报「没有」 |
+| 同文件 `TestNewModelForOwnerUpgradesALegacyStore` | 读写打开老库要补列，且**列名要对** |
+| 同文件 `TestEnsureUserProfileColumnsToleratesAConcurrentAdd` | 并发补列不致命 |
+| `corelib/doctor/profile_legacy_store_test.go` `TestProfileCheckSeesALegacyStore` | 核对面（`maclaw-cli doctor`）在老库上说真话 |
+
+**A/B 掏空**：四处守卫逐个掏空，每一条对应的钉子都变红。
+
+| 掏空 | 变红的钉子 |
+| --- | --- |
+| `bubaoProfileWordRune` 换回 `unicode.IsLetter` | guiapp 那三条**全红** |
+| `loadUserProfile` 改回写死八列 | `TestLocalProfileFactsReadsALegacyStore` + `TestProfileCheckSeesALegacyStore` |
+| 去掉 `ensureUserProfileColumns` 的调用 | `TestNewModelForOwnerUpgradesALegacyStore` |
+| 去掉 ALTER 失败后的复查 | `TestEnsureUserProfileColumnsToleratesAConcurrentAdd` |
+
+**钉子逮到过一次我自己引入的回归**：拆「补列那一下」的测试缝隙时把列名落在缝合处（`ADD COLUMN TEXT` 而不是 `ADD COLUMN value_set`）—— 是 `TestNewModelForOwnerUpgradesALegacyStore` 把它逮住的。
+
+#### 验收结果
+
+- 画像子集全绿（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）；
+- `corelib/user` + `corelib/doctor` 全包全绿；
+- 上面两组在**新基线**（origin/main + 本轮改动）上复跑，全绿；
+- guiapp 全包回归（`go test ./guiapp/ -short`）全绿 —— 跑在 **origin/main + 本轮改动 + 别人那个文件两行本地临时补丁**上（那个补丁不提交）；
+- gofmt / 编码 / 净删除门禁通过；
+- **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的 `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、`emitDesktopBotIntake` 参数对不上）。这两处错在**他们的文件**上，本轮没碰、也不该由本轮碰 —— 跟 §19.67 记的那一处数据竞争是同一个道理：不属画像这一轮的范围，那套子系统另有别人在改。

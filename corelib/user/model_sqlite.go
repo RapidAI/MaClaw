@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS user_profile_meta (
 		_ = db.Close()
 		return nil, fmt.Errorf("create user model schema: %w", err)
 	}
+
 	if err := ensureUserProfileColumns(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -112,9 +113,60 @@ func openUserModelStoreReadOnly(jsonPath string) (*userModelStore, error) {
 //
 // 老库只有 value / confidence / user_confirmed；多值、更新时间、过期时刻都是后加的。
 func ensureUserProfileColumns(db *sql.DB) error {
+	return ensureUserProfileColumnsWith(db, addUserProfileColumn)
+}
+
+// ensureUserProfileColumnsWith 补列；ALTER 那一下交给调用方。
+//
+// 单独拎出这一层，是为了让「补列」这一步能被换掉：并发开库的那种情形在
+// 单进程里复现不了（§19.68）。
+func ensureUserProfileColumnsWith(db *sql.DB, alter func(*sql.DB, string) error) error {
+	existing, err := userProfileDimensionColumns(db)
+	if err != nil {
+		return err
+	}
+
+	additions := []struct {
+		name   string
+		column string
+	}{
+		{"value_set", "value_set TEXT NOT NULL DEFAULT ''"},
+		{"updated_at_unix_nano", "updated_at_unix_nano INTEGER NOT NULL DEFAULT 0"},
+		{"expired_at_unix_nano", "expired_at_unix_nano INTEGER NOT NULL DEFAULT 0"},
+		// 删除标记：用户删过这一维的记录（§4.5 的删除也要跨端）。
+		{"cleared_at_unix_nano", "cleared_at_unix_nano INTEGER NOT NULL DEFAULT 0"},
+	}
+	for _, addition := range additions {
+		if existing[addition.name] {
+			continue
+		}
+		if err := alter(db, addition.column); err != nil {
+			// 可能是**别人**刚把这一列加上了（并发开库）：列在不在，再看一眼。
+			// 在的话补列这步其实已经成功，报错的是那一下多余的 ALTER。
+			if now, readErr := userProfileDimensionColumns(db); readErr == nil && now[addition.name] {
+				continue
+			}
+			return fmt.Errorf("add user model column %s: %w", addition.name, err)
+		}
+	}
+	return nil
+}
+
+// addUserProfileColumn 补一列（column 是**完整的列定义**，含列名）。
+func addUserProfileColumn(db *sql.DB, column string) error {
+	_, err := db.Exec("ALTER TABLE user_profile_dimensions ADD COLUMN " + column)
+	return err
+}
+
+// userProfileDimensionColumns 读维度表实际有哪些列。
+//
+// 老库（首版）只有 value / confidence / user_confirmed —— 后面几列是后加的。
+// 只读诊断**不补列**（诊断不改库，§19.61），所以读的时候得按库里**实际
+// 有什么**来，不能照着新表结构写死。
+func userProfileDimensionColumns(db *sql.DB) (map[string]bool, error) {
 	rows, err := db.Query(`PRAGMA table_info(user_profile_dimensions)`)
 	if err != nil {
-		return fmt.Errorf("read user model columns: %w", err)
+		return nil, fmt.Errorf("read user model columns: %w", err)
 	}
 	existing := map[string]bool{}
 	for rows.Next() {
@@ -125,35 +177,16 @@ func ensureUserProfileColumns(db *sql.DB) error {
 		var pk int
 		if err := rows.Scan(&cid, &name, &columnType, &notNull, &defaultValue, &pk); err != nil {
 			_ = rows.Close()
-			return fmt.Errorf("scan user model columns: %w", err)
+			return nil, fmt.Errorf("scan user model columns: %w", err)
 		}
 		existing[name] = true
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
-		return fmt.Errorf("read user model columns: %w", err)
+		return nil, fmt.Errorf("read user model columns: %w", err)
 	}
 	_ = rows.Close()
-
-	additions := []struct {
-		name string
-		ddl  string
-	}{
-		{"value_set", "TEXT NOT NULL DEFAULT ''"},
-		{"updated_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
-		{"expired_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
-		// 删除标记：用户删过这一维的记录（§4.5 的删除也要跨端）。
-		{"cleared_at_unix_nano", "INTEGER NOT NULL DEFAULT 0"},
-	}
-	for _, addition := range additions {
-		if existing[addition.name] {
-			continue
-		}
-		if _, err := db.Exec(fmt.Sprintf("ALTER TABLE user_profile_dimensions ADD COLUMN %s %s", addition.name, addition.ddl)); err != nil {
-			return fmt.Errorf("add user model column %s: %w", addition.name, err)
-		}
-	}
-	return nil
+	return existing, nil
 }
 
 func importLegacyUserProfile(db *sql.DB, jsonPath string) error {
@@ -191,8 +224,21 @@ func importLegacyUserProfile(db *sql.DB, jsonPath string) error {
 
 func loadUserProfile(db *sql.DB) (Profile, error) {
 	profile := Profile{}
-	rows, err := db.Query(`SELECT name, value, value_set, confidence, user_confirmed,
-		updated_at_unix_nano, expired_at_unix_nano, cleared_at_unix_nano FROM user_profile_dimensions`)
+	columns, err := userProfileDimensionColumns(db)
+	if err != nil {
+		return profile, err
+	}
+	// **按库里实际有的列取**：老库只有四列（value / confidence /
+	// user_confirmed），后加的几列在那份库里根本不存在。照着新表结构写死
+	// 的话，老库上读画像会在 prepare 阶段就报 no such column —— 而诊断面
+	// 把那个错误当成「没有画像」，一份明明在的画像被报成没有（§19.68）。
+	selected := []string{"name", "value", "confidence", "user_confirmed"}
+	for _, optional := range []string{"value_set", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
+		if columns[optional] {
+			selected = append(selected, optional)
+		}
+	}
+	rows, err := db.Query(`SELECT ` + strings.Join(selected, ", ") + ` FROM user_profile_dimensions`)
 	if err != nil {
 		return profile, fmt.Errorf("load user dimensions: %w", err)
 	}
@@ -204,7 +250,21 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 		var updatedAt int64
 		var expiredAt int64
 		var clearedAt int64
-		if err := rows.Scan(&name, &dimension.Value, &valueSet, &dimension.Confidence, &confirmed, &updatedAt, &expiredAt, &clearedAt); err != nil {
+		// 缺哪列就少扫哪个 —— 缺的那列保持零值（老库里本来就没有）。
+		targets := []any{&name, &dimension.Value, &dimension.Confidence, &confirmed}
+		for _, optional := range selected[4:] {
+			switch optional {
+			case "value_set":
+				targets = append(targets, &valueSet)
+			case "updated_at_unix_nano":
+				targets = append(targets, &updatedAt)
+			case "expired_at_unix_nano":
+				targets = append(targets, &expiredAt)
+			case "cleared_at_unix_nano":
+				targets = append(targets, &clearedAt)
+			}
+		}
+		if err := rows.Scan(targets...); err != nil {
 			_ = rows.Close()
 			return profile, fmt.Errorf("scan user dimension: %w", err)
 		}

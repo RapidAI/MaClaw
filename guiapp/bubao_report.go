@@ -218,7 +218,10 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string, extra map[str
 	if name == "" {
 		name = bubaoReportFileName(path)
 	}
+	// 脱管，但要**记着**：它读的是替身（包级变量），测试换回替身之前要能等它。
+	bubaoBackgroundWg.Add(1)
 	go func() {
+		defer bubaoBackgroundWg.Done()
 		items := bubaoReportHistoryFunc(a, path)
 		body := bubaoReportBody(items, view, reason)
 		remote := strings.TrimSpace(view.RemoteHost) != ""

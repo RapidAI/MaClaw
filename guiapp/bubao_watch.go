@@ -718,6 +718,23 @@ func (a *App) bubaoWatchVerdict(path string, view mcpTaskView) (string, bool) {
 	return reason, true
 }
 
+// bubaoBackgroundWg 记着布宝还在跑的后台 goroutine。
+//
+// 判定与富汇报都是**脱管**的：慢模型不能挡住轮询。但「脱管」不等于「没人管」——
+// 测试要把替身换回去（替身是包级变量），换之前必须等这些 goroutine 跑完：它读
+// 替身时测试正好在写同一个变量，那是**数据竞争**（race detector 一抓一个准，
+// §19.65）。进程退出前也要等它们把话说完。
+//
+// 轮询那个长驻 goroutine **不在这里**：它一辈子都在跑，等它等于等到天亮。
+var bubaoBackgroundWg sync.WaitGroup
+
+// bubaoBackgroundWait 等后台 goroutine 跑完。
+//
+// 测试在换回替身之前调它；关停那条路也可以调它。
+func bubaoBackgroundWait() {
+	bubaoBackgroundWg.Wait()
+}
+
 // bubaoWatchJudge takes one terminal round through the requirement check.
 //
 // It returns true when the round is handled here: the task is being improved,
@@ -737,7 +754,12 @@ func (a *App) bubaoWatchJudge(path string, view mcpTaskView, reason string) bool
 		// 这一轮已经判过了，结果也没换：同一件事不判第二遍。
 		return true
 	}
-	go a.bubaoJudgeAndImprove(path, view, reason)
+	// 脱管，但要**记着**：它读的是替身（包级变量），测试换回替身之前要能等它。
+	bubaoBackgroundWg.Add(1)
+	go func() {
+		defer bubaoBackgroundWg.Done()
+		a.bubaoJudgeAndImprove(path, view, reason)
+	}()
 	return true
 }
 
