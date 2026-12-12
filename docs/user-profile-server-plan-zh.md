@@ -8843,9 +8843,16 @@ message 行补一句「其中 N 个读不动」，detail 多一个 `other_profil
 - `go test ./corelib/doctor/ -count=1` 全绿（0.956s）；
 - `go vet ./corelib/user/ ./corelib/doctor/` 通过；
 - `gofmt -l corelib/user corelib/doctor guiapp/bubao_profile.go` 无输出；
-- `go test ./guiapp/ -run 'TestProfileShadow' -count=1 -short` 全绿；
+- `go test ./guiapp/ -run 'TestProfileShadow' -count=1 -short` 全绿（3.233s）；
+- 画像子集 `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'
+  -count=1 -short` 全绿（214.169s）；
 - guiapp 全包：按 8 块跑（§19.114 的方案），**这一轮的跑批在合并之后重启**，结果见
   §19.119 —— **没出结果前不记「通过」**。
+
+**这一轮机器上另一件事**：共享机器上**另一个会话在同一棵工作树上同时在改代码** ——
+跑批期间 `corelib/docgen/style_paint.go` 出现过一次「写到一半」的编译错（syntax
+error），几分钟后自己好了。所以分块跑批期间**任何一次 build failed 都要先看是不是
+那个**，别记成代码回归。
 
 ### 本轮没做的
 
