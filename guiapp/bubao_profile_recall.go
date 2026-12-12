@@ -553,8 +553,16 @@ func bubaoProfileASCIIWord(value string) bool {
 }
 
 // bubaoProfileWordRune 说这个字符是不是词内字符。
+//
+// **只认 ASCII 的字母、数字与下划线**：汉字、假名、西里尔字母都算**边界**。
+//
+// 这跟采集端 `corelib/user/evidence.go` 的 `isWordBoundaryChar` 是同一把
+// 尺子。以前这里用的是 `unicode.IsLetter` —— 汉字也是 letter，于是**紧挨
+// 汉字的拉丁取值永远匹配不上**：画像写着「VS Code」、项目叫「用VS Code重构
+// 登录模块」→ 判成词内字符 → 匹配不上；雷区写着「Java」、候选文案写着
+// 「用Java重构」→ 硬过滤漏放（§19.68）。
 func bubaoProfileWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r)
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
 
 // bubaoProfileDropTabooCandidates 把命中雷区的候选剔掉。
