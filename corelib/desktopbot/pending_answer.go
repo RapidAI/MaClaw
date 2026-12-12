@@ -80,6 +80,37 @@ var pendingAnswerRefusals = map[string]bool{
 // to arrive while a question is open.
 const pendingAnswerMaxRunes = 120
 
+// pendingAnswerRequestIntroducers ask for something FOR the person. 「帮我
+// 查一下天气」 is a new job even while a question is open, and these words
+// never appear in a sentence that reports what the person did or points at
+// where the answer is.
+//
+// The front-only rule missed them: a request that carried its word in the
+// middle of the sentence was read as the answer to the open question, and
+// the request was dropped instead of opening a task (review 2026-12-13:
+// 「另外帮我查一下天气」 became the answer to a Mac mini question).
+var pendingAnswerRequestIntroducers = []string{
+	"帮我", "给我", "替我", "请帮", "请给",
+}
+
+// pendingAnswerAdditionalPrefixes open a SECOND request: 「顺便把报告也做了」
+// is another thing to do, not the answer to the question that is open.
+//
+// A prefix alone is not enough: 「另外地址发你了」 still answers the question.
+// The prefix has to be followed by a verb that means work.
+var pendingAnswerAdditionalPrefixes = []string{
+	"顺便", "另外", "还有", "再有", "外加", "此外", "除了", "对了",
+}
+
+// pendingAnswerWorkVerbs are the verbs that mean WORK when one of the
+// additional prefixes opens the sentence. The verbs that carry a value
+// instead of work are left out on purpose: 「另外地址发给你了」 and
+// 「顺便截图发我」 are answers, not orders.
+var pendingAnswerWorkVerbs = []string{
+	"把", "做", "查", "找", "写", "建", "装", "删", "改", "翻译", "整理",
+	"生成", "下载", "上传", "配置", "启动", "打开", "关闭", "修", "跑", "画",
+}
+
 // PendingAnswer is one detected reply to an open question.
 type PendingAnswer struct {
 	// Kind is one of the PendingAnswer constants.
@@ -206,6 +237,40 @@ func pendingAnswerOpensItsOwnSubject(core string, flat string) bool {
 			if workOrderHasContentAfter(rest[len(verb):]) {
 				return true
 			}
+		}
+	}
+	// A request that asks for something FOR the person is a new job
+	// wherever it sits in the sentence. 「另外帮我查一下天气」 does not
+	// open with a marker, but it names work that has to run, and the
+	// contract keeps a real request from being swallowed by the question
+	// that happens to be open.
+	for _, introducer := range pendingAnswerRequestIntroducers {
+		idx := strings.Index(core, introducer)
+		if idx < 0 {
+			continue
+		}
+		// A negated request is not a request: 「不用帮我查了」 takes the
+		// word back, the same contract DetectWorkOrder keeps.
+		if workOrderNegatedBefore(core[:idx]) {
+			continue
+		}
+		if workOrderHasContentAfter(core[idx+len(introducer):]) {
+			return true
+		}
+	}
+	// 「顺便把报告也做了」 opens a second request. The prefix has to be
+	// followed by a verb that means work, or the sentence is still an
+	// answer: 「另外地址发你了」 answers the question.
+	for _, prefix := range pendingAnswerAdditionalPrefixes {
+		if !strings.HasPrefix(core, prefix) {
+			continue
+		}
+		rest := core[len(prefix):]
+		for _, verb := range pendingAnswerWorkVerbs {
+			if !strings.Contains(rest, verb) {
+				continue
+			}
+			return true
 		}
 	}
 	words := strings.Fields(flat)
