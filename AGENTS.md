@@ -9026,3 +9026,43 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 - **label 不是真相**：label 是创建时写的，之后可能被一次 update 改小
   （工作容器 label 写着 6g/4/2g，实际被压成 3 GiB/1.5 CPU/64 MiB）。
   判内存永远看 cgroup limit + `docker inspect .HostConfig.Memory`。
+
+
+## 用户数据设置页：画像的查看与清除 (guiapp + guiapp/frontend)
+
+**设置 → 数据与记忆 → 用户数据**。用户相关的数据操作收在这一页：画像的查看
+与清除、数据目录、记忆与知识库的入口。
+
+- **查看是只读的**（§19.61）：`App.UserProfileSnapshot` 内存里有就用内存里
+  那份（新鲜的：刚纠正过、还没落盘的那一维也要看得见），没有就只读磁盘上
+  那份（`user.LocalProfileSnapshot`，`corelib/user/snapshot.go`）。**存储
+  不在就报「没有画像」，读不动就报出原因，绝不因为用户看了一眼设置页就在
+  他的 data 目录里凭空造出一份画像出来** —— off 模式下画像一个字都不写，
+  这条红线查看与清除两头都不能破。
+- **清除走的是画像自己的删除留痕**（§4.5）：`App.ClearUserProfile` 逐条
+  `ResetDimension` + `Save`，**不是删文件**。值与证据清空、删除时刻记进
+  画像（`ClearedAt`），随云端文档推上去 —— 另一台设备拉回来时那份偏好跟
+  着消失，否则用户在这台机器上删了等于没删。
+- **清除不许与后台拉取赛跑**：`ClearUserProfile` 自己开存储
+  （`user.NewModelForOwner` + `setUserModel`），**不走 `userModelForOwner`
+  —— 那条路会起一次后台拉取，拉回来的旧画像会把刚清掉的维度带回来**：用户
+  点了「清除」几秒后画像又回来了，那就不是清除，是刷新。
+- **off 模式：遗留的那份仍然能删，但不许造出新的**。存储不存在 = 没有东西
+  可清，也不造一份出来（前端也先挡一层：没有画像时点「清除」只提示，不调
+  后端）。存储存在 = 删掉它 —— 那是删，不是写。
+- **云端那份是后台推的**：推去抖是 2 分钟，用户刚点完「清除」时云端那份还
+  留着，用户会以为没删干净。推送是软失败（§4.4）—— 本机已经删干净了，
+  云端那份只是还没跟上。**结果以结构化字段报出来**（`hub_status`：
+  pending / synced / error，外加 `hub_error`），不塞一句中文句子：前端要按
+  当前界面语言把这句话说出来，后端只报事实（§18.2：画像是看不见的子系统）。
+- **数据目录从「系统」页签搬过来了**：用户数据落盘的地方就在这一页。「记忆
+  管理」「知识库」保留独立页签，从这一页跳过去 —— 直接摘掉会打断现有使用
+  路径。
+- 绑定：`UserProfileSnapshot()` / `ClearUserProfile()`（`guiapp/app_user_data.go`），
+  模型在 `wailsjs/go/models.ts` 的 `main.UserProfileSnapshot` /
+  `main.UserProfileDimensionView`。
+- 测试：`guiapp/app_user_data_test.go`（只读不建存储 / 维度展示 / 清除全部
+  维度 / off 模式不建存储 / off 模式删遗留 / 删除标记进云端文档）、
+  `guiapp/frontend/src/components/settings/__tests__/UserDataSettingsPanel.test.tsx`、
+  `__tests__/SettingsTabsRail.test.tsx`（页签落在「数据与记忆」组里、紧挨
+  「记忆管理」）。

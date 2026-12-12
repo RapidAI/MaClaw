@@ -189,6 +189,20 @@ describe('SettingsTabsRail', () => {
         expect(systemIndex).toBeGreaterThan(integrationIndex);
     });
 
+    it('puts the user data tab next to the memory tab in the data group', () => {
+        const { container } = render(
+            <SettingsTabsRail tabs={getSettingsTabOptions('zh-Hans')} activeTab="userData" onChange={vi.fn()} />,
+        );
+        const dataGroup = Array.from(container.querySelectorAll('.settings-top-tabs__group')).find(
+            (group) => group.querySelector('.settings-top-tabs__group-label')?.textContent === '数据与记忆',
+        );
+        expect(dataGroup).toBeTruthy();
+        const items = Array.from(dataGroup?.querySelectorAll('.settings-top-tab__label') || []).map((node) => node.textContent);
+        expect(items).toContain('用户数据');
+        expect(items.indexOf('用户数据')).toBe(items.indexOf('记忆管理') + 1);
+        expect(dataGroup?.querySelector('.settings-top-tab.active')?.textContent).toBe('用户数据');
+    });
+
     it('renders tabs without a group under no group label', () => {
         const { container } = render(<SettingsTabsRail tabs={tabs} activeTab="general" onChange={vi.fn()} />);
 

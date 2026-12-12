@@ -36,6 +36,7 @@ import {
     BubaoSettingsPanel,
     TTSConfigPanel,
     UISettingsPanel,
+    UserDataSettingsPanel,
     VirtualEmployeeSettingsPanel,
     WebSearchConfigPanel,
     TokenBankPanel,
@@ -480,6 +481,16 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         case 'memory':
             body = wrapPanel('settings-content settings-panel', (
                 <MemoryManagementPanel lang={lang} traceFocus={memoryTraceFocus} />
+            ));
+            break;
+        case 'userData':
+            body = wrapPanel('settings-content settings-panel', (
+                <UserDataSettingsPanel
+                    lang={lang}
+                    config={config}
+                    setConfig={setConfig}
+                    showToastMessage={showToastMessage}
+                />
             ));
             break;
         case 'botCatalog':

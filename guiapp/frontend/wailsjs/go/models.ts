@@ -22279,6 +22279,86 @@ export namespace tool {
 		return a;
 	}
 	}
+	// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileDimensionView.
+	export class UserProfileDimensionView {
+	    name: string;
+	    label: string;
+	    value: string;
+	    values: Array<string>;
+	    confidence: number;
+	    user_confirmed: boolean;
+	    expired: boolean;
+	    updated_at: string;
+	    has_value: boolean;
+	    cleared: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new UserProfileDimensionView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.label = source["label"];
+	        this.value = source["value"];
+	        this.values = source["values"];
+	        this.confidence = source["confidence"];
+	        this.user_confirmed = source["user_confirmed"];
+	        this.expired = source["expired"];
+	        this.updated_at = source["updated_at"];
+	        this.has_value = source["has_value"];
+	        this.cleared = source["cleared"];
+	    }
+	}
+	// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileSnapshot.
+	export class UserProfileSnapshot {
+	    owner_id: string;
+	    mode: string;
+	    store_path: string;
+	    exists: boolean;
+	    dimensions: Array<UserProfileDimensionView>;
+	    filled: number;
+	    expired: number;
+	    read_error: string;
+	    hub_status: string;
+	    hub_error: string;
+
+	    static createFrom(source: any = {}) {
+	        return new UserProfileSnapshot(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.owner_id = source["owner_id"];
+	        this.mode = source["mode"];
+	        this.store_path = source["store_path"];
+	        this.exists = source["exists"];
+	        this.dimensions = this.convertValues(source["dimensions"], UserProfileDimensionView);
+	        this.filled = source["filled"];
+	        this.expired = source["expired"];
+	        this.read_error = source["read_error"];
+	        this.hub_status = source["hub_status"];
+	        this.hub_error = source["hub_error"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+	        if (!a) {
+	            return a;
+	        }
+	        if (a.slice && a.map) {
+	            return (a as any[]).map(elem => this.convertValues(elem, classs));
+	        } else if ("object" === typeof a) {
+	            if (asMap) {
+	                for (const key of Object.keys(a)) {
+	                    a[key] = new classs(a[key]);
+	                }
+	                return a;
+	            }
+	            return new classs(a);
+	        }
+	        return a;
+	    }
+	}
 	// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
 	export class BubaoProfileBriefing {
 	    key: string;
