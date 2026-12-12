@@ -5248,8 +5248,9 @@ checkpoint 不是写事务。实测（库副本上三种方式各跑一遍，前
 | --- | --- |
 | `corelib/user/profile_readonly_test.go` `TestTheReadonlyOpenDoesNotTouchTheStore` | 只读打开存储不改用户的存储（主库 mtime 不变） |
 | 同文件 `TestLocalProfileFactsDoesNotTouchTheStore` | 诊断面那个入口也一样 |
+| 同文件 `TestTheReadonlyOpenIsReallyReadOnlyAndEscapesThePath` | 只读连接**真的只读**（写不进去），且路径里的 `#` 不会把连接带到另一个文件 |
 
-**这两条钉子第一版红了 0 条** —— 构造前提错了：WAL checkpoint 发生在「最后一个连接关闭」
+**前两条钉子第一版红了 0 条** —— 构造前提错了：WAL checkpoint 发生在「最后一个连接关闭」
 的时候，而测试里写连接一直开着 → 只读连接关掉时什么也不发生。改成**复制 db + wal + shm
 三件套到副本**、再关掉写连接（副本上只剩待测的只读连接，与真机一致）→ 掏空 `mode=ro`
 时红了 2 条 ✅
@@ -5279,4 +5280,62 @@ checkpoint 不是写事务。实测（库副本上三种方式各跑一遍，前
 - `corelib/user` + `corelib/doctor` 全包全绿；
 - 画像子集（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）全绿；
 - gofmt / 编码门禁通过；
-- **真机复验**（部署 8.6.0.12912 之后）：见下面补记。
+- **真机复验**（部署 8.6.0.12912 之后，2026-12-12 16:29）：
+
+  | 场景 | 结果 |
+  | --- | --- |
+  | 指纹核对 | 二进制里有 `readOnlyDSN` 与 `mode=ro` ✅（`maxPromptValues` 是常量，名字不进二进制，指纹里那项 False 属正常） |
+  | 客户端**运行中**跑 `maclaw-cli doctor` | **所有文件零变化**（主库 mtime 仍是 16:19:51、wal 还是 0 字节、shm 的 mtime 也没变）；画像那四项照常报得出（mode=shadow / 画像存在=是 / dimensions=4 / 维度清单） |
+  | 客户端**停掉后**再跑一次 | 主库 **mtime 仍是 16:19:51**、**wal 仍在盘上（0 字节，没被 checkpoint 掉）** → 「诊断不改库」成立 ✅ |
+
+  一个要写清楚的细节：**`-shm` 的 mtime 会变**。那是 WAL 索引（派生文件，不是用户数据，
+  SQLite 自己会重建）—— 读一个 WAL 库必然要维护它。**判据是主库与 wal**：主库 mtime 不变、
+  wal 不被 checkpoint、wal 里的内容不被吞。
+
+### 七、第三条钉子：查「只读」到底只读到什么程度
+
+前两条钉子钉的是「不改库」。真机复验时顺手查了两件更细的事：**这条连接真的只读吗**，
+以及**路径里的特殊字符会不会把它带沟里**。两件都查出了东西。
+
+#### 7.1 `mode=ro` 是在 SQLite 层生效的（不是驱动层的巧合）
+
+`modernc.org/sqlite`（仓库用的是 v1.46.1）处理 DSN 分两路：
+
+- **不以 `file:` 开头** → 驱动自己把 `?` 后面的当查询参数吃掉，前面那段当**文件名**；
+- **以 `file:` 开头** → **整条 DSN 原样交给 SQLite**，并带上 `SQLITE_OPEN_URI` → URI 由
+  SQLite 解析（`mode=ro` 是 SQLite 的 URI 参数，不是驱动自己认识的参数）。
+
+所以 `readOnlyDSN` 必须是 `file:` URI 才对。实测**不转义**时那条连接是**读写**的：
+
+| 打开方式 | 读到东西吗 | 写进去吗 |
+| --- | --- | --- |
+| `file:C:/.../data dir#with space/user_model.db?mode=ro`（**不转义**） | ❌ 读不到（`no such table`） | ⚠️ 连接是**读写**的，而且指向一个**被顺手建出来的空库** |
+| `file:C:/.../data%20dir%23with%20space/user_model.db?...&mode=ro`（**转义**） | ✅ | ❌ `attempt to write a readonly database` |
+
+不转义为什么会坏：URI 里 `#` 是 **fragment 的分隔符**（Windows 文件名允许 `#`），路径从
+那里被截断 → `?mode=ro` 跟着掉进 fragment 里 → **只读参数也一起丢了**。空格反而没事
+（SQLite 容忍 URI 里的空格）—— 所以这条要用 `#` 才咬得住。
+
+#### 7.2 钉子
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `corelib/user/profile_readonly_test.go` `TestTheReadonlyOpenIsReallyReadOnlyAndEscapesThePath` | 只读连接**写不进去**（且失败的理由是 readonly，不是别的）；路径里的 `#` 不会把连接带到另一个文件 |
+
+**这条钉子第一版也咬不住** —— 它复用了前两条钉子的 helper，而那个 helper 会把库**搬到**
+另一个干净的临时目录再返回 → 带 `#` 的路径**根本没被测到**（掏空转义时它照样绿）。
+改成在带 `#` 的目录里**就地造库、就地读**，并直接断言「写要失败、且失败的理由是
+readonly」→ 才真正咬住。
+
+#### 7.3 A/B 掏空两轮
+
+| 轮次 | 掏空什么 | 变红的用例 |
+| --- | --- | --- |
+| 一 | 只读打开退回读写连接（去掉 `mode=ro`） | **3 条**（前两条 + 第三条） |
+| 二 | 只读 DSN 不转义路径（`#` 把路径截断） | **1 条**（第三条） |
+
+还原后三条全绿。
+
+**顺带查清的**（一次性验证，没进仓库）：`mode=ro` 在 WAL 库的三种状态下都打得开 ——
+只有主库（客户端正常退出后 SQLite 把 wal 与 shm 清掉了）、wal 在而 shm 不在（客户端被
+强杀）、wal 与 shm 都在（客户端运行中）—— 三种都读得到数据，都不动主库。

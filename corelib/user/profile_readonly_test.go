@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -142,5 +143,67 @@ func TestLocalProfileFactsDoesNotTouchTheStore(t *testing.T) {
 	if !after.ModTime().Equal(before.ModTime()) {
 		t.Fatalf("mtime = %v, want %v —— 诊断读画像不该改用户的存储",
 			after.ModTime().Format(time.RFC3339Nano), before.ModTime().Format(time.RFC3339Nano))
+	}
+}
+
+// TestTheReadonlyOpenIsReallyReadOnlyAndEscapesThePath：只读连接真的只读，
+// 而且路径里的特殊字符不把它带沟里。
+//
+// 这一条同时咬两个守卫：
+//
+//  1. **真只读** —— 连接写不进去。`mode=ro` 没了的话它就红（写进去了）。
+//  2. **URI 转义** —— 只读 DSN 走 `file:` URI，路径里的 `#` 是 fragment 的
+//     分隔符（Windows 文件名允许 `#`），不转义就把路径截断了：SQLite 会
+//     打开**另一个**文件（还会顺手把它建出来），顺带 `mode=ro` 也一起丢掉
+//     —— 实测：不转义时那条连接是**读写**的，而且指向一个空库。
+//
+// 空格（`C:\Users\John Smith\...`）在 URI 里 SQLite 反而容忍，咬不住 ——
+// `#` 才是那个真会断的字符。
+func TestTheReadonlyOpenIsReallyReadOnlyAndEscapesThePath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data dir#with space")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	jsonPath := filepath.Join(dir, "user_model.json")
+	dbPath := userModelDBPath(jsonPath)
+
+	writer, err := sql.Open("sqlite", dbPath+"?_pragma=journal_mode(WAL)")
+	if err != nil {
+		t.Fatalf("open writer: %v", err)
+	}
+	writer.SetMaxOpenConns(1)
+	if _, err := writer.Exec(`CREATE TABLE user_profile_dimensions (
+		name TEXT PRIMARY KEY,
+		value TEXT NOT NULL DEFAULT '',
+		confidence REAL NOT NULL DEFAULT 0,
+		user_confirmed INTEGER NOT NULL DEFAULT 0
+	)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	if _, err := writer.Exec(`INSERT INTO user_profile_dimensions(name, value) VALUES('communication_style', '先给结论')`); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close writer: %v", err)
+	}
+
+	store, err := openUserModelStoreReadOnly(jsonPath)
+	if err != nil {
+		t.Fatalf("openUserModelStoreReadOnly: %v", err)
+	}
+	defer func() { _ = store.db.Close() }()
+
+	var value string
+	if err := store.db.QueryRow(`SELECT value FROM user_profile_dimensions LIMIT 1`).Scan(&value); err != nil {
+		t.Fatalf("query: %v —— 路径里的 # 没转义，只读连接打开了另一个文件", err)
+	}
+	if value != "先给结论" {
+		t.Fatalf("value = %q, want %q", value, "先给结论")
+	}
+
+	if _, err := store.db.Exec(`INSERT INTO user_profile_dimensions(name, value) VALUES('x', 'y')`); err == nil {
+		t.Fatalf("只读连接竟然写进去了 —— 那不是只读")
+	} else if !strings.Contains(err.Error(), "readonly") {
+		t.Fatalf("写失败的理由不对: %v —— 该报 readonly 才对", err)
 	}
 }
