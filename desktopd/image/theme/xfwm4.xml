@@ -6,7 +6,7 @@
     <property name="theme" type="string" value="Arc"/>
     <property name="title_font" type="string" value="Noto Sans CJK SC Bold 10"/>
     <property name="title_alignment" type="string" value="center"/>
-    <property name="button_layout" type="string" value="O|HMC"/>
+    <property name="button_layout" type="string" value="|HMC"/>
     <property name="workspace_count" type="int" value="1"/>
     <property name="placement_ratio" type="int" value="100"/>
     <property name="placement_mode" type="string" value="center"/>

@@ -119,3 +119,74 @@ func TestPendingAnswerReplyIsNotATaskReceipt(t *testing.T) {
 		}
 	}
 }
+
+// A new request that does not open the sentence must not be swallowed by the
+// question that is open. The front-only rule read 「另外帮我查一下天气」 as
+// the answer to the open question, and the request was lost (review
+// 2026-12-13).
+func TestDetectPendingAnswerKeepsANewRequestThatDoesNotOpenTheSentence(t *testing.T) {
+	question := "要在 mini 上训练，我需要一个能连上的入口。"
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"a request introducer in the middle", "另外帮我查一下天气"},
+		{"a request introducer after a clause", "还有一件事，帮我把文档翻译一下"},
+		{"an additional request", "顺便把报告也做了"},
+		{"an additional request with a by-the-way", "对了，顺便把那个 PDF 也发我"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := DetectPendingAnswer(tc.text, question); ok {
+				t.Fatalf("DetectPendingAnswer(%q) = an answer, want not an answer: a real request must not be swallowed", tc.text)
+			}
+		})
+	}
+}
+
+// A request that opens with a word that says nothing about what is asked for
+// is still a request: 「能不能帮我装一下」 asks for the same work as 「帮我装一下」,
+// and 「现在查一下日志」 asks for the same work as 「查一下日志」.
+//
+// The front-only rule missed these, and the request was swallowed by the
+// question that happened to be open.
+func TestDetectPendingAnswerKeepsARequestBehindAnOpeningWord(t *testing.T) {
+	question := "要在 mini 上训练，我需要一个能连上的入口。"
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"a modal in front", "能不能帮我装一下"},
+		{"a modal in front of an english ask", "could you install the sdk"},
+		{"now in front", "现在查一下日志"},
+		{"right away in front", "马上跑一下测试"},
+		{"first in front", "先把安卓环境装好"},
+		{"an english pronoun in front", "i need the sdk"},
+		{"an english request word in front", "can you install the sdk"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := DetectPendingAnswer(tc.text, question); ok {
+				t.Fatalf("DetectPendingAnswer(%q) = an answer, want not an answer: a real request must not be swallowed", tc.text)
+			}
+		})
+	}
+}
+
+// A sentence that reports where the facts are is still the answer, even when
+// it carries a word the work-order table reads as a request.
+func TestDetectPendingAnswerKeepsAPointerToTheFacts(t *testing.T) {
+	question := "要在 mini 上训练，我需要一个能连上的入口。"
+	cases := []string{
+		"已经存入知识库，你检索下",
+		"知识库中有呀，你检索下",
+		"另外地址发给你了",
+		"顺便，密码是sunion123",
+		"还有那个地址是192.168.1.155",
+	}
+	for _, text := range cases {
+		if _, ok := DetectPendingAnswer(text, question); !ok {
+			t.Fatalf("DetectPendingAnswer(%q) = not an answer, want an answer", text)
+		}
+	}
+}

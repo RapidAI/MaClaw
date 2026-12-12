@@ -1123,3 +1123,64 @@ func TestSaveMaclawLLMProfilesRejectsEmptyLocalRolePin(t *testing.T) {
 		t.Fatal("expected empty local pin to be rejected")
 	}
 }
+
+// The decision role is a role of its own. Reading it as the foreground one
+// showed the conversation model on the decision row, so the model's own pin
+// was invisible (review 2026-12-13).
+func TestResolveMaclawLLMRoleDecisionReadsItsOwnPin(t *testing.T) {
+	app := newRoleTestApp(t, corelib.AppConfig{
+		MaclawLLMProviders:       roleTestProviders(),
+		MaclawLLMCurrentProvider: "Local",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "local", Model: "assistant-model"},
+			Foreground: corelib.MaclawLLMRoleAssignment{
+				ProviderID: "local", Model: "foreground-model", InheritHub: boolPtr(false),
+			},
+			Decision: corelib.MaclawLLMRoleAssignment{
+				ProviderID: "local", Model: "decision-model", InheritHub: boolPtr(false),
+			},
+		},
+	})
+	got, err := app.ResolveMaclawLLMRole(maclawLLMRoleDecision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Model != "decision-model" {
+		t.Fatalf("decision role = %q, want the model the owner pinned for it", got.Model)
+	}
+	foreground, err := app.ResolveMaclawLLMRole(maclawLLMRoleForeground)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if foreground.Model != "foreground-model" {
+		t.Fatalf("foreground role = %q, want the foreground model", foreground.Model)
+	}
+}
+
+// The settings panel reads the decision row back like every other role. An
+// empty field there said the owner had no decision model even when they had
+// pinned one (review 2026-12-13).
+func TestMaclawLLMProfilePanelStateCarriesTheDecisionRow(t *testing.T) {
+	app := newRoleTestApp(t, corelib.AppConfig{
+		MaclawLLMProviders:       roleTestProviders(),
+		MaclawLLMCurrentProvider: "Local",
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "local", Model: "assistant-model"},
+			Decision: corelib.MaclawLLMRoleAssignment{
+				ProviderID: "local", Model: "decision-model", InheritHub: boolPtr(false),
+			},
+		},
+	})
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Decision.Role != maclawLLMRoleDecision {
+		t.Fatalf("decision row role = %q, want %q", state.Decision.Role, maclawLLMRoleDecision)
+	}
+	if state.Decision.Model != "decision-model" || !state.Decision.Configured {
+		t.Fatalf("decision row = %+v, want the pinned decision model", state.Decision)
+	}
+}

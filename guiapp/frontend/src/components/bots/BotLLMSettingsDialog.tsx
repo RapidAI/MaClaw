@@ -249,7 +249,10 @@ export function BotLLMSettingsDialog({
     };
 
     const setModel = (key: RoleKey, model: string) => {
-        setDrafts(prev => (prev[key].model === model ? prev : { ...prev, [key]: { ...prev[key], model } }));
+        // A model the owner picked is a choice, not an inheritance. The row
+        // kept `inherit` otherwise, the payload was `{inherit:true}`, and
+        // the choice was thrown away on save (review 2026-12-13).
+        setDrafts(prev => ({ ...prev, [key]: { ...prev[key], model, inherit: false } }));
     };
 
     const setGrounderUnused = (unused: boolean) => {
@@ -270,7 +273,9 @@ export function BotLLMSettingsDialog({
     };
 
     const setLocalModel = (key: RoleKey, model: string) => {
-        setLocalDrafts(prev => (prev[key].model === model ? prev : { ...prev, [key]: { ...prev[key], model } }));
+        // The same contract as the cloud row: picking a model ends the
+        // inheritance (review 2026-12-13).
+        setLocalDrafts(prev => ({ ...prev, [key]: { ...prev[key], model, inherit: false } }));
     };
 
     const submit = () => {
@@ -433,11 +438,11 @@ export function BotLLMSettingsDialog({
 
                     {localDesktop ? (
                         <div className="bot-llm-dialog__local" data-testid="bot-llm-local">
-                            <h4 className="bot-llm-dialog__section">{t('Local four-stage models', '本地四阶段模型', '本地四階段模型')}</h4>
+                            <h4 className="bot-llm-dialog__section">{t('Local stage models', '本地阶段模型', '本地階段模型')}</h4>
                             <p className="bot-llm-dialog__hint">{t(
-                                'A local desktop always uses these four stages. Default and Custom above apply only to the cloud. Each stage starts as MaClaw official.',
-                                '本地桌面固定使用这四个阶段。上面的默认和自定义只影响云端。每一阶段默认是 MaClaw 官方。',
-                                '本地桌面固定使用這四個階段。上面的預設和自訂只影響雲端。每一階段預設是 MaClaw 官方。',
+                                'A local desktop always uses these stages. Default and Custom above apply only to the cloud. Each stage starts as MaClaw official.',
+                                '本地桌面固定使用这些阶段。上面的默认和自定义只影响云端。每一阶段默认是 MaClaw 官方。',
+                                '本地桌面固定使用這些階段。上面的預設和自訂只影響雲端。每一階段預設是 MaClaw 官方。',
                             )}</p>
                             <div className="bot-llm-dialog__roles" data-testid="bot-local-roles">
                                 {rows.map(([key, title]) => (
@@ -545,6 +550,14 @@ function RoleRow({
                 <div className="bot-role-assignments__label" title={hint}>
                     <span className="bot-role-assignments__title">{title}</span>
                     <span className="bot-role-assignments__hint">{hint}</span>
+                    {draft.inherit ? (
+                        <span
+                            className="bot-role-assignments__inherit"
+                            data-testid={`${testIdPrefix}-${roleKey}-inherit`}
+                        >
+                            {t('Follows the foreground model', '跟随前台交互模型', '跟隨前台互動模型')}
+                        </span>
+                    ) : null}
                 </div>
                 {onUnused ? (
                     <label className="bot-role-assignments__follow">

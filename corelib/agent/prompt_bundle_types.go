@@ -70,6 +70,15 @@ func lightCorePrinciples(liveDataFact bool) string {
 // BuildPromptBundle builds the system prompt as cache-friendly segments.
 // When Config.PromptProfile is light, bulk policy (coding gate, SSH, MCP,
 // skill catalog, long evidence rules) is omitted to cut token cost on simple turns.
+// ProfileSectionMaxBytesOnLightTurn 是轻量轮次上画像段的最大字节数。
+//
+// 轻量轮次要省上下文：画像段超过这个大小就**整段不注入** —— 省下来的比
+// 画像本身重要（一段几百字的画像换一次完整轮次不划算）。
+//
+// 这个数**只有这一处**定义：画像那一层（guiapp）要拿它判「这一轮到底注不
+// 注入」，才能把对照记录记成真的（§19.86）。两边各写一份，迟早漂。
+const ProfileSectionMaxBytesOnLightTurn = 800
+
 func BuildPromptBundle(deps SystemPromptDeps, userMessage string, isFirstTurn bool) PromptBundle {
 	var stable strings.Builder
 	var session strings.Builder
@@ -254,7 +263,7 @@ func BuildPromptBundle(deps SystemPromptDeps, userMessage string, isFirstTurn bo
 	}
 	if deps.UserProfileSection != nil {
 		if section := strings.TrimSpace(deps.UserProfileSection()); section != "" {
-			if !light || len(section) < 800 {
+			if !light || len(section) < ProfileSectionMaxBytesOnLightTurn {
 				retrieved.WriteString("\n\n")
 				retrieved.WriteString(section)
 			}

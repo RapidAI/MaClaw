@@ -48,36 +48,45 @@ func ProfileCheckAt(baseDir string) Check {
 			state.Dimensions = facts.Dimensions
 			state.Expired = facts.Expired
 			state.DimensionNames = facts.DimensionNames
-			state.ProfileExists = state.ProfileExists || facts.Dimensions > 0
+			// 本机那半：桌面主助手那份（诊断项只看主档案，§18.2）。
+			state.SetProfileLocal(user.DesktopOwnerID, facts.Dimensions > 0)
 		}
 	}
 
-	// 本机今日总额：额度按 owner 分桶（modelCallBudgetKey），只读桌面桶
-	// 的话，非桌面助手身份用掉的额度在诊断里永远是 0。
+	// 本机除桌面主档案之外还有几份画像 —— 每个助手身份一份，任务级身份就是
+	// 其中一类（owner id = 任务的工作目录）。核对面以前**只报桌面那一份**：
+	// 这台机器上有 5 份画像时，核对面说「dimensions=4」，另外 4 份没人看得见
+	// —— 看得见才谈得上核对（§19.112）。
+	//
+	// **只读**：每一份都是只读打开的（诊断不改用户的存储，§19.61）；读不动
+	// 的那一份照样列出来（只是没内容）—— 报成「没有」是撒谎（§19.69）。
+	ownerProfiles, ownerErr := user.LocalOwnerProfiles(profileStorePath(baseDir))
+	ownerWithValues := 0
+	ownerDimensions := 0
+	ownerStoreNames := make([]string, 0, len(ownerProfiles))
+	for _, profile := range ownerProfiles {
+		ownerStoreNames = append(ownerStoreNames, profile.StoreName)
+		if profile.Dimensions > 0 {
+			ownerWithValues++
+		}
+		ownerDimensions += profile.Dimensions
+	}
+	ownerErrText := ""
+	if ownerErr != nil {
+		ownerErrText = ownerErr.Error()
+	}
+
+	// 本机今日总额：额度按**账号**分桶（modelCallBudgetKey），只读一个账号桶
+	// 的话，别的账号在这台机器上用掉的额度在诊断里永远是 0。
 	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(time.Now())
 	// 跨零点要清：昨天用满 9 次，今天诊断里不能还显示 9 次（§18.2 的反馈
 	// 回路说的是**今天**）。计数带日子，日期对不上就是 0。
-	used := state.ModelCallsTodayCount(time.Now())
-	if used == 0 {
-		// Hub 不通（或今天还没记账）时退回本机计数 —— 这条路以前读的是
-		// 桌面桶，别的 owner 用掉的额度看不见。
-		used = localUsed
-	}
-	// 本机除桌面主档案之外还有几份画像（§19.77）：核对面以前只报桌面那
-	// 一份 —— 任务级身份各留一份（owner id = 任务的工作目录），运维看不见。
-	// **看得见才谈得上核对**（§17.1 的核对是按条对值的）。
-	otherOwners, otherErr := user.LocalOwnerProfiles(profileStorePath(baseDir))
-	otherWithValues := 0
-	otherDimensionTotal := 0
-	otherStoreNames := make([]string, 0, len(otherOwners))
-	for _, owner := range otherOwners {
-		otherStoreNames = append(otherStoreNames, owner.StoreName)
-		if owner.Dimensions > 0 {
-			otherWithValues++
-		}
-		otherDimensionTotal += owner.Dimensions
-	}
-
+	// Hub 那份与本机兜底那份是**同一份额度的两半，不重叠**：Hub 答了的调用
+	// 由 Hub 记（账号级，跨端共享），Hub 没答的才走本机那份。所以今天真实
+	// 用掉的次数是**加起来** —— 以前只取一份（Hub 那份非 0 就用它，为 0 才
+	// 用本机那份）：Hub 一连通，本机离线时用掉的那几次就被抹掉了，额度用掉了
+	// 诊断却说没用（§19.91）。
+	used := state.ModelCallsTodayCount(time.Now()) + localUsed
 	detail := map[string]any{
 		"mode": mode,
 		// 「生效」与「模式」是两件事（§18.2 的字段表里两项都有）：shadow 下
@@ -86,12 +95,18 @@ func ProfileCheckAt(baseDir string) Check {
 		// 「shadow 是不生效的」。
 		"enabled":        user.ProfileModeInjects(),
 		"env":            strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
-		"profile_exists": state.ProfileExists,
+		"profile_exists": state.ProfileExistsFor(user.DesktopOwnerID),
 		// 「读不动」的原因：核对面要能看出是**存储的问题**，还是真没画像。
 		"profile_read_error": state.ProfileReadError,
 		"dimensions":         state.Dimensions,
 		"expired":            state.Expired,
 		"dimension_names":    state.DimensionNames,
+		// 本机另外那几份（每个助手身份一份）：核对面以前只报桌面那一份。
+		"other_profiles":                len(ownerProfiles),
+		"other_profiles_with_values":    ownerWithValues,
+		"other_profile_dimension_total": ownerDimensions,
+		"other_profile_stores":          ownerStoreNames,
+		"other_profiles_read_error":     ownerErrText,
 		// 运行期状态本进程有没有看见：CLI 与 GUI 的差别就在这里。
 		"runtime_observed": state.RuntimeObserved,
 		"last_sync":        formatProfileTime(state.LastSyncAt),
@@ -126,15 +141,6 @@ func ProfileCheckAt(baseDir string) Check {
 		"shadow_records_last_at":  shadowFacts.LastAt,
 		"shadow_records_path":     shadowFacts.Path,
 		"shadow_records_scope":    "file",
-		// 本机除桌面主档案之外的那几份画像：只有文件名（owner id 里有本机
-		// 路径，诊断面不报路径 —— §4.6「人层不含本机路径」）。
-		"other_profiles":                len(otherOwners),
-		"other_profiles_with_values":    otherWithValues,
-		"other_profile_dimension_total": otherDimensionTotal,
-		"other_profile_stores":          otherStoreNames,
-	}
-	if otherErr != nil {
-		detail["other_profiles_error"] = otherErr.Error()
 	}
 	if state.LastRevision != "" {
 		detail["revision"] = state.LastRevision
@@ -149,6 +155,10 @@ func ProfileCheckAt(baseDir string) Check {
 	// 前端的 SystemDoctorDialog **都不渲染**）。这两条以前只躺在 detail
 	// 里，等于**看不见**：画像没了、Hub 断了，运维看不出所以然。
 	msg += fmt.Sprintf("; 画像存在=%s", profileExistsLabel(state))
+	// 本机另外那几份画像：只报文件名不报路径（owner id 里有本机路径，§4.6）。
+	if len(ownerProfiles) > 0 {
+		msg += fmt.Sprintf("; 另有 %d 个助手身份的画像（%d 个有值，共 %d 条维度）不在本核对面", len(ownerProfiles), ownerWithValues, ownerDimensions)
+	}
 	if state.RuntimeObserved {
 		msg += fmt.Sprintf("; Hub 通不通=%s", profileYesNo(state.HubReachable))
 	} else {
@@ -165,12 +175,6 @@ func ProfileCheckAt(baseDir string) Check {
 			// 8 条的口径，跟这里的存储维度不是一回事，两边混着写会看错）。
 			msg += "; 维度=" + strings.Join(state.DimensionNames, ",")
 		}
-	}
-	if len(otherOwners) > 0 {
-		// 这一行是 §19.77 那次核对的产物：核对面只报桌面那一份时，
-		// 「本机有 5 份画像、核对面说 dimensions=4」这件事没人看得见 ——
-		// 另外那几份（任务级身份就是其中一类）也就永远没人核对。
-		msg += fmt.Sprintf("; 另有 %d 个助手身份的画像（%d 个有值，共 %d 条维度）不在本核对面", len(otherOwners), otherWithValues, otherDimensionTotal)
 	}
 	if used > 0 {
 		msg += fmt.Sprintf("; model_calls_today=%d", used)
@@ -289,7 +293,7 @@ func profileExistsLabel(state user.SyncState) string {
 	if strings.TrimSpace(state.ProfileReadError) != "" {
 		return "读不动"
 	}
-	return profileYesNo(state.ProfileExists)
+	return profileYesNo(state.ProfileExistsFor(user.DesktopOwnerID))
 }
 
 // profileYesNo renders a boolean for the doctor message.

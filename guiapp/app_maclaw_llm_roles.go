@@ -41,7 +41,8 @@ type MaclawLLMRoleSummary struct {
 func (a *App) ResolveMaclawLLMRole(role string) (corelib.MaclawLLMConfig, error) {
 	role = strings.ToLower(strings.TrimSpace(role))
 	switch role {
-	case maclawLLMRoleForeground, maclawLLMRoleBackground, maclawLLMRoleComputerUse:
+	case maclawLLMRoleForeground, maclawLLMRoleBackground, maclawLLMRoleComputerUse,
+		maclawLLMRoleDecision:
 	default:
 		return corelib.MaclawLLMConfig{}, fmt.Errorf("unknown LLM role %q", role)
 	}
@@ -201,6 +202,11 @@ func explicitDesktopBotRole(choice DesktopBotLLM, role string) (DesktopBotLLMRol
 		spec = choice.Roles.ComputerUse
 	case maclawLLMRoleGrounder:
 		spec = choice.Roles.Grounder
+	case maclawLLMRoleDecision:
+		// The decision row is the owner's own choice for the classifier.
+		// Reading the foreground row here showed the conversation model
+		// instead of the one they pinned (review 2026-12-13).
+		spec = choice.Roles.Decision
 	}
 	if spec.Inherit || spec.Unused {
 		return spec, false
@@ -226,6 +232,8 @@ func effectiveDesktopBotRole(choice DesktopBotLLM, role string) (DesktopBotLLMRo
 		spec = choice.Effective.ComputerUse
 	case maclawLLMRoleGrounder:
 		spec = choice.Effective.Grounder
+	case maclawLLMRoleDecision:
+		spec = choice.Effective.Decision
 	}
 	if spec.Unused || spec.Inherit {
 		return spec, false
@@ -268,6 +276,11 @@ func maclawLLMRoleAssignment(profiles corelib.MaclawLLMProfiles, role string) co
 		return profiles.Background
 	case maclawLLMRoleComputerUse:
 		return profiles.ComputerUse
+	case maclawLLMRoleDecision:
+		// The decision has its own assignment. Reading it as the
+		// foreground one showed the conversation model on the decision
+		// row, so a pin the owner made was invisible (review 2026-12-13).
+		return profiles.Decision
 	default:
 		return profiles.Foreground
 	}

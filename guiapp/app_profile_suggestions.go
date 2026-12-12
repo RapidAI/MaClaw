@@ -136,7 +136,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 		}
 	}
 	// 层 2 · 本机项目驱动：画像在 Hub 上却读不到（同步状态说那边有，本地是空的）。
-	if user.CurrentSyncState().ProfileExists && len(projects) > 0 {
+	if user.CurrentSyncState().ProfileExistsFor(desktopUserID) && len(projects) > 0 {
 		// 雷区照旧是硬过滤：画像读得到雷区时，命中雷区的项目一样不出卡片。
 		cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, result.Categories[0], facts.Taboos, facts.tone())
 		if len(cards) > 0 {

@@ -325,7 +325,8 @@ func hitNegatedAt(msg string, pos int) bool {
 			return true
 		}
 	}
-	return false
+	// 紧挨着的那个「不」也是否定 —— 与纠正路共用一把尺子（§19.65）。
+	return negatedByTrailingBu(head)
 }
 
 // keywordHitPositions 给出关键词在消息里的所有命中位置（字节偏移）。
@@ -389,6 +390,14 @@ func (c *Collector) Analyze(userMessage string) bool {
 	// 证据，不动结论）。
 	for _, correction := range DetectCorrections(msg) {
 		if c.model.ApplyCorrection(correction.Dimension, correction.Value, correctionEvidence(correction.Value)) == nil {
+			changed = true
+		}
+	}
+
+	// 解除：用户明说「那条不算数了」—— 撤掉的是他自己刚说的那条禁令
+	//（§19.109）。认不出来的取值不撤：撤错一条用户明说的禁令，代价太大。
+	for _, lift := range DetectLifts(msg) {
+		if c.model.ApplyTabooLift(lift, liftEvidence(lift)) {
 			changed = true
 		}
 	}
@@ -457,6 +466,12 @@ func (c *Collector) Analyze(userMessage string) bool {
 	// 雷区单独走一遍：一次性吐槽不是雷区（§17.1），而且判定要**按小句**看 ——
 	// 「这次做完了，下次别再生成 PDF」里的「这次」管不着后半句。
 	for _, clause := range splitCorrectionClauses(msg) {
+		// 「以后不用再禁 X 了」是**解除**，不是新的禁令（§19.109）：
+		// 这一小句说的是「那条不算数了」，不是「别用 X」。
+		if clauseIsUnban(clause) {
+			continue
+		}
+
 		if oneOffScopePattern.MatchString(clause) {
 			continue
 		}
@@ -469,7 +484,16 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
 			// 证据也带上对象：光有「别再」这个触发词，画像里看不出用户说了
 			// 什么，§17.1 的逐条核对在这一维上做不了。
-			object := extractSignalObject(clause, keyword)
+			object := extractTabooObject(clause, keyword)
+			// 一两个字的雷区不写 —— 与纠正路同一把尺子（纠正路早就认这条：
+			//「一两个字多半是口气话」）。
+			//
+			// 雷区是**硬过滤**：匹配面是「候选文案里含这个词」，而「问」「做」
+			// 这种字几乎出现在每一条候选里 —— 写进去等于把整张推荐表清空。
+			// 用户说「以后别问了」时真正该记住的不是「问」这个字。
+			if len([]rune(object)) < 2 {
+				break
+			}
 			if c.tryUpdate(DimensionTaboos, object, Evidence{
 				Observation: fmt.Sprintf("中文关键词命中: %s（观察到：%s）", keyword, object),
 				Timestamp:   time.Now(),
@@ -817,6 +841,18 @@ func (c *Collector) applyBatchResults(result string) int {
 	for _, line := range strings.Split(result, "\n") {
 		dimension, value, ok := parseBatchUpdate(line)
 		if !ok {
+			continue
+		}
+		// 雷区**不收**这条路的产出（§19.87）：批量抽取的结果认不出它出自
+		// 哪一句，所以「立场成不成立」判不了 —— 一次性的吐槽（「这次别用
+		// PDF」）会被它变成一条**永不过期**的雷区（TTL=0），而雷区是硬过滤
+		// （那一类候选整类不发）。
+		//
+		// 雷区由那两条**确定性**的路写：关键词表（带一次性守卫）与纠正
+		// （带立场词）—— 它们按小句判，判得准。文档的口径也是「雷区只收
+		// 「别再 / 不要再 / 以后别 / 禁止」这类明确信号」（§16 的口径表）。
+		// 这条路提出来的雷区一律不落。
+		if dimension == DimensionTaboos {
 			continue
 		}
 		// 一行里的几个取值是**几条**取值（§19.72）：模型一句「偏好语言:

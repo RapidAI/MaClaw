@@ -103,53 +103,13 @@ func bubaoProfileHumanFactsFromModel(model *user.Model) bubaoProfileHumanFacts {
 	return facts
 }
 
-// bubaoProfileTabooPrefixes 是雷区对象开头常见的客套话与动作词。
-//
-// 长词在前：「给我搞」要先于「给我」被剥掉。
-var bubaoProfileTabooPrefixes = []string{
-	"给我搞", "给我来", "帮我", "给我", "替我", "我要",
-	"搞", "做", "写", "生成", "出", "改", "加", "提", "整", "弄", "用", "说", "问", "发", "建",
-}
-
 // bubaoProfileTabooKeyword 把一句雷区折成能当关键词用的那个词。
 //
-// 存的是对象（「给我搞竞品分析」），拿它去卡卡片标题（「做一份可汇报的
-// 竞品分析」）时两边对不上 —— 用户要挡的是「竞品分析」这件事，不是「给我搞」
-// 这个动作。去掉开头的客套话与动作词，剩下的才是那个词。
-//
-// **只影响匹配**：画像里存的还是原话（用户看到的是自己说的话）。
+// 尺子在 corelib/user（user.TabooObjectKeyword）：采集端也要用同一把尺子
+// 判断「触发词后面还有没有那件事本身」—— 两边各折一套就会对不上，画像里
+// 就会多出一条用户其实没禁过的硬过滤（§19.65）。
 func bubaoProfileTabooKeyword(phrase string) string {
-	keyword := strings.TrimSpace(phrase)
-	if keyword == "" {
-		return ""
-	}
-	for round := 0; round < 2; round++ {
-		trimmed := bubaoProfileStripTabooPrefix(keyword)
-		if trimmed == keyword {
-			break
-		}
-		keyword = trimmed
-	}
-	// 剥到只剩一两个字，多半剥过头了：宁可留原样。
-	if len([]rune(keyword)) < 2 {
-		return strings.TrimSpace(phrase)
-	}
-	return keyword
-}
-
-// bubaoProfileStripTabooPrefix 去掉对象开头的一个客套话或动作词。
-func bubaoProfileStripTabooPrefix(phrase string) string {
-	for _, prefix := range bubaoProfileTabooPrefixes {
-		if !strings.HasPrefix(phrase, prefix) {
-			continue
-		}
-		trimmed := strings.TrimSpace(strings.TrimPrefix(phrase, prefix))
-		if trimmed == "" {
-			continue
-		}
-		return trimmed
-	}
-	return phrase
+	return user.TabooObjectKeyword(phrase)
 }
 
 // bubaoProfileTabooKeywords 把一整组雷区折成关键词。
@@ -173,15 +133,17 @@ func bubaoProfileDimensionValues(profile user.Profile, name string) []string {
 	if !ok {
 		return nil
 	}
-	if ttl := user.DimensionTTL(name); ttl > 0 && dim.IsExpired(time.Now(), ttl) {
+	ttl := user.DimensionTTL(name)
+	if ttl > 0 && dim.IsExpired(time.Now(), ttl) {
 		return nil
 	}
-	values := dim.Values
-	if len(values) == 0 {
-		if value := strings.TrimSpace(dim.Value); value != "" {
-			values = []string{value}
-		}
-	}
+	// **同一把尺子**（§19.65）：取值级时效与条数上限都在这一把里 ——
+	// 推荐面与提示词面必须一致：过了期的取值不该推今天的活（§15.3），
+	// 一堆取值也不该把推荐撑爆（§19.77）。
+	//
+	// 这一处以前只按**维度级**过期过滤：同一条维里某一条取值过期了，它照样
+	// 跟着进推荐 —— 用户半年前才说过的偏好，还在推今天的活。
+	values := dim.PromptValues(time.Now(), ttl)
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if value = strings.TrimSpace(value); value != "" {

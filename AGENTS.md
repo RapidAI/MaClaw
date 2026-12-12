@@ -5,7 +5,7 @@
 - All four binaries (maclaw-gui, maclawsrv, desktopd, maclaw-hub) carry
   `-X main.serviceVersion/serviceCommit/serviceBuiltAt` ldflags, fed from the
   repo `build_number` (the same number the GUI uses as the 4th part of its
-  `8.6.0.<n>` release version). Never invent per-deploy date/label versions —
+  `8.7.0.<n>` release version). Never invent per-deploy date/label versions —
   the comparison logic relies on the shared monotonic build number.
 - Services report their version: hub `GET /version` + `GET /api/version` and
   the `hub_version` field in machine.hello/heartbeat acks; maclawsrv
@@ -2015,19 +2015,16 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   「先说 Go 后说 Python」是并列，两个都在、置信度上升；**互斥才降置信度**
   （同一维度内互斥取值，如「入门」vs「资深」；`exclusiveGroups`）。
   跨端合并取**并集**，不是二选一（`MergeDimension`）。
-- **一个维度最多 12 条取值**（`corelib/user/value_cap.go` `maxValuesPerDimension`）：
-  会话额度（每会话 5 条）挡的是「一轮里写太多」，这条挡的是「攒成一堆」—— 一条
-  LLM 输出拆出 20 个取值也照收，画像里于是有 20 条语言偏好，没有一条是用户真说过的。
-  **只挡自动推断**（采集 / 回流 / 跨端合并三条路）；**用户亲口说的永不被挡** ——
-  雷区是「一条一条加」，用户说「别再搞竞品分析」不能被上限挡掉；**满了不挤掉旧的** ——
-  新值进不来就不进，挤掉旧值是在替用户做决定。被挡掉的那条**不留证据**（记一条
-  「模型说用户偏好 Zig」而画像里没有 Zig，逐条核对时看着像画像坏了）。
-- **老画像里整串塞进去的取值，载入即拆**（`corelib/user/value_repair.go`）：
-  「一条取值就是一条」（§19.72）之后新写入的都是分开的，但**已经存进去的那些**没人
-  回溯处理 —— 画像里那条「Go, Python」还在，之后再写「Python」就变成两条（同一件事
-  记了两遍）。载入时按拆分那把尺子（`splitProfileValue`）拆开并落盘；只拆多值维度
-  —— 单值维度那一条是用户自己的话，拆开只取一半会把意思改窄。拆不动不拦启动
-  （修不了的那条下次载入再修，这个修复是幂等的）。
+- **一条维度最多 10 条取值进上下文**（`corelib/user/model.go` `maxPromptValues`，§19.77）：
+  上限作用在**渲染面**（提示词、人层、推荐），**库里一条都不删**（过期不等于删除，
+  §15.3）—— 诊断面与工具查看看得到全部，上云那份文档也带全部。取的是**最近提到**的
+  那几条（§19.76 的取值级时刻），不是挡下用户刚说的；**用户明说的不设上限** ——
+  `user_confirmed` 与雷区（用户亲口说的「别做 X」）少一条都可能出事。
+- **存量画像按变更层那两把尺子各跑一遍**（§19.75 / §19.77，
+  `corelib/user/legacy_split.go` / `corelib/user/legacy_normalize.go`）：拆分
+  （`splitProfileValue`，一条取值就是一条）与归一（`normalizeProfileValue`）用的是
+  **新写入那把尺子**，不新造一把 —— 存量与新写入必须落成同一份画像。**不刷新时间戳与
+  置信度**：迁移不是新证据，刷新 UpdatedAt 等于给存量的老取值续命。
 - **用户亲口说的压过模型推断**：`user_confirmed` 的维度永不被自动推断覆盖
   （自动推断只补一条证据），也**永不过期**。
 - **时效分档**：协作节奏 30 天、当前主线 14 天、交付/沟通/办事 180 天、
@@ -2078,7 +2075,7 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - **off 模式一条对照记录都不写**：§18.6 说 off 是「画像完全不参与」—— 写了就
   等于「画像还在跑」，doctor 的计数也会跟着涨（`guiapp/bubao_profile.go`
   `bubaoProfileSuggest` 里那段 shadow 记账，off 档压根不进）。
-- **shadow 的对照记录不许挂在「有没有模型」这道门后面**（2026-12-13，§19.79）：
+- **shadow 的对照记录不许挂在「有没有模型」这道门后面**（2026-12-13，§19.115）：
   「本该改哪一条建议」那条记录原来写在 `bubaoProfileCandidatePool` 里，而那条路的
   前一站是「布宝的模型配置能不能解析出来」—— **没配模型时直接回退规则兜底，候选池
   不计算，记录也就没有**。于是**没配 LLM 的机器上，这条对照记录永远出不来**（那台
@@ -2175,7 +2172,7 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   内存不变），一条卡住就拖垮整包且拿不到任何结论。按用例名前缀分 8 块跑
   （`^Test[A-B]` / `^TestC` / `^Test[D-F]` / `^Test[G-K]` / `^Test[L-N]` /
   `^Test[O-R]` / `^TestS` / `^Test[T-Z]`，覆盖不重不漏），每块各自 `-timeout`、
-  各自出结论 —— **一条卡住只毁一块**。分块清单与现况见 §19.78。
+  各自出结论 —— **一条卡住只毁一块**。分块清单与现况见 §19.114。
 - **诊断项**：`corelib/doctor/profile.go` 的 `user.profile` —— 模式、画像是否存在、
   维度数与过期数、上次同步时间、Hub 通不通、今天用了几次模型调用、最近错误
   （运行时状态在 `corelib/user/syncstate.go`）。**这些字段要写进 `message` 行** ——
@@ -2372,9 +2369,10 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   **维度数、过期数、画像是否存在这三个字段以前没人写** —— doctor 里永远是
   0 / false。「画像是看不见的子系统」（§18.2）：owner 隔离、跨端合并、每日总闸
   三处出问题时运维看不见任何东西。欢迎页层 2（「画像在 Hub 上却读不到时用本机
-  项目」）也因为 `ProfileExists` 永远是 false 而**从来没跑过**。现在现算现写：
-  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把
-  `ProfileExists` 置真（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）。
+  项目」）也因为「画像存在」永远是 false 而**从来没跑过**。现在现算现写：
+  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把**那个 owner**
+  的「Hub 那半」记为有（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）——
+  「画像存在」是**按 owner** 记的（`SyncState.ProfileOwners`，§19.93）。
 - **核对面在另一个进程里也要看得见本机画像**（§19.43 步骤 1 指定的核对面就是
   `maclaw-cli doctor --pretty`）：`corelib/user` 的运行期状态（`SyncState`）是
   **进程内**的，只有 GUI 进程写过它 —— CLI 读到的是零值，于是 doctor 把
@@ -2738,14 +2736,16 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - **诊断状态是路径绑定的**（§18.2）：换数据目录后，上一个目录的画像实况（维度数、
   画像是否存在、上次同步时刻）全部作废 —— 不重置的话，doctor 报的是旧目录的
   画像，欢迎页层 2 也按旧状态判断。`resetPathBoundStateForDataDirChange` 现在
-  跟着画像模型一起 `user.ResetSyncState()`。（`ProfileExists` 只增不减**不是**
-  缺陷：它是「或」语义 —— Hub 上有或本机有，都算画像存在。）
-- **本机额度要读所有 owner 桶**（§15.2 / §18.2）：本机兜底计数按 owner 分桶
-  （`modelCallBudgetKey` 把 owner 拼进键），而 doctor 只有一个画像诊断项，读的
-  是 `Used("")` —— 空 owner 归一成 `desktop-user`。别的助手身份在本机用掉的额度
-  在诊断里**永远是 0**：额度明明用掉了，运维看不见。
+  跟着画像模型一起 `user.ResetSyncState()`。（「画像存在」是「或」语义 —— Hub 上有
+  或本机有，都算画像存在；它现在是**按 owner** 记的 `ProfileOwners`，两半各自
+  可复位 —— §19.93。）
+- **本机额度要读所有账号桶**（§15.2 / §18.2）：本机兜底计数按**账号**分桶
+  （`modelCallBudgetKey` 把账号拼进键 —— 账号级，owner 不进键；没有账号就落机器级
+  桶），而 doctor 只有一个画像诊断项。别的账号在这台机器上用掉的额度在诊断里
+  **永远是 0**：额度明明用掉了，运维看不见。
   `ModelCallBudget.UsedTodayTotal` 读今日总额，doctor 另给一个
-  `local_model_calls_today` 字段。
+  `local_model_calls_today` 字段；Hub 那份与本机兜底那份**相加**才是真实用量
+  （§19.91）。
 - 测试（这一轮的钉子）：`corelib/user/feedback_single_value_test.go`（单值维度上
   方向变了要换值、置信度要降；同方向只加强、值不变；跳过不改值）、
   `guiapp/profile_kill_switch_test.go`（off 模式下工具不许写画像；on 模式下照常

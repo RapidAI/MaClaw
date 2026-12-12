@@ -10,9 +10,33 @@ import (
 //
 // 画像是「看不见的子系统」：owner 隔离、跨端合并、每日总闸三处出问题时
 // 用户和运维都看不见 —— doctor 读这份状态（§18.2）。
+// ProfilePresence 说一个 owner 的画像在哪儿。
+//
+// 「画像存在」由两半组成：Hub 上有一份（拉回来过/看得到）与本机有一份。
+// 任何一半都算「存在」（§14.5 层 2 的前提是「Hub 上有，本机读不到」）。
+//
+// 两半分开记不是为了好看：**只有分开才能复位** —— 合成一个布尔就再也分不清
+// 「Hub 上那份还在」与「本机那份还在」，删掉哪一份都复位不了（§19.93）。
+type ProfilePresence struct {
+	// Local says this device holds a profile with content for that owner.
+	Local bool
+	// Hub says the Hub holds a profile document for that owner.
+	Hub bool
+}
+
+// Exists says the profile exists for that owner (either half).
+func (p ProfilePresence) Exists() bool {
+	return p.Local || p.Hub
+}
+
 type SyncState struct {
-	// ProfileExists says whether a profile document is known on this device.
-	ProfileExists bool
+	// ProfileOwners says, per owner, where that owner's profile is known to be.
+	//
+	// 画像是**按 owner 隔离**的（§12.1），「画像存在」也就不是一个全局布尔：
+	// 以前那个全局位有两个毛病 —— 任一 owner 拉回来一份就把全局置真（A 身份在
+	// Hub 上有画像，被说成「桌面主助手有画像」），而且**永不复位**（Hub 上那份
+	// 删掉了也还当真）。欢迎页层 2 与诊断的「画像存在」都读它（§19.93）。
+	ProfileOwners map[string]ProfilePresence
 	// Dimensions is how many dimensions currently carry a value.
 	Dimensions int
 	// Expired is how many dimensions are past their TTL.
@@ -94,6 +118,42 @@ func CurrentSyncState() SyncState {
 	syncStateStore.mu.Lock()
 	defer syncStateStore.mu.Unlock()
 	return syncStateStore.state
+}
+
+// ProfilePresenceFor 返回这个 owner 的画像在哪儿。
+func (s SyncState) ProfilePresenceFor(ownerID string) ProfilePresence {
+	return s.ProfileOwners[NormalizeOwnerID(ownerID)]
+}
+
+// ProfileExistsFor 说这个 owner 的画像是否存在（Hub 那半或本机那半）。
+func (s SyncState) ProfileExistsFor(ownerID string) bool {
+	return s.ProfilePresenceFor(ownerID).Exists()
+}
+
+// SetProfileLocal 记下「本机有没有这个 owner 的画像」。
+func (s *SyncState) SetProfileLocal(ownerID string, exists bool) {
+	s.setProfilePresence(ownerID, func(p *ProfilePresence) { p.Local = exists })
+}
+
+// SetProfileHub 记下「Hub 上有没有这个 owner 的画像」。
+func (s *SyncState) SetProfileHub(ownerID string, exists bool) {
+	s.setProfilePresence(ownerID, func(p *ProfilePresence) { p.Hub = exists })
+}
+
+// setProfilePresence 改一份画像存在性，**换新 map**（不原地改）。
+//
+// 这份状态是按值拷出去的（CurrentSyncState 返回副本）：原地改 map 的话，
+// 之前拿到的副本会跟着变 —— 那份副本可能正在别的 goroutine 里读。
+func (s *SyncState) setProfilePresence(ownerID string, mutate func(*ProfilePresence)) {
+	ownerID = NormalizeOwnerID(ownerID)
+	next := make(map[string]ProfilePresence, len(s.ProfileOwners)+1)
+	for key, presence := range s.ProfileOwners {
+		next[key] = presence
+	}
+	presence := next[ownerID]
+	mutate(&presence)
+	next[ownerID] = presence
+	s.ProfileOwners = next
 }
 
 // ProfileCallDay returns the UTC day key the daily model call budget uses.

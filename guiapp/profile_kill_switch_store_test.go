@@ -37,7 +37,7 @@ func TestProfilePromptSectionDoesNotOpenTheProfileStoreWhenTheProfileIsOff(t *te
 	t.Setenv(user.ProfileModeEnvVar, "off")
 
 	h := &IMMessageHandler{app: app}
-	if section := h.userProfilePromptSection(user.DesktopOwnerID); section != nil {
+	if section := h.userProfilePromptSection(user.DesktopOwnerID, false); section != nil {
 		t.Fatal("off 模式不该注入画像")
 	}
 
@@ -88,7 +88,7 @@ func TestProfilePromptSectionStillRecordsShadowWhenTheProfileIsShadow(t *testing
 	t.Setenv(user.ProfileModeEnvVar, "shadow")
 	before := time.Now()
 	h := &IMMessageHandler{app: app}
-	if section := h.userProfilePromptSection(user.DesktopOwnerID); section != nil {
+	if section := h.userProfilePromptSection(user.DesktopOwnerID, false); section != nil {
 		t.Fatal("shadow 模式不该注入画像")
 	}
 	event, ok := user.LastShadowEvent(user.ShadowKindPromptProfile)

@@ -1,4 +1,8 @@
 /* MaClaw top bar: dark text on the light panel (Arc's default is faint gray). */
+/* Client windows: a little more air and a quieter title, closer to a flat dock. */
+decoration, .titlebar, headerbar { border-radius: 12px 12px 0 0; }
+.titlebar, headerbar, .titlebar label, headerbar label { font-weight: 500; }
+window { border-radius: 12px; }
 .xfce4-panel, .xfce4-panel label, .xfce4-panel button, .xfce4-panel button label,
 #tasklist-button label, .tasklist button label { color: #23262b; }
 .xfce4-panel button:checked label, .tasklist button:checked label { color: #000000; font-weight: bold; }

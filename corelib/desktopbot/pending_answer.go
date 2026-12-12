@@ -75,6 +75,42 @@ var pendingAnswerRefusals = map[string]bool{
 	"stop":    true,
 }
 
+// pendingAnswerMaxRunes bounds a message that can be a plain answer. An
+// answer to a question is short. A long paragraph is a new order that happens
+// to arrive while a question is open.
+const pendingAnswerMaxRunes = 120
+
+// pendingAnswerRequestIntroducers ask for something FOR the person. 「帮我
+// 查一下天气」 is a new job even while a question is open, and these words
+// never appear in a sentence that reports what the person did or points at
+// where the answer is.
+//
+// The front-only rule missed them: a request that carried its word in the
+// middle of the sentence was read as the answer to the open question, and
+// the request was dropped instead of opening a task (review 2026-12-13:
+// 「另外帮我查一下天气」 became the answer to a Mac mini question).
+var pendingAnswerRequestIntroducers = []string{
+	"帮我", "给我", "替我", "请帮", "请给",
+}
+
+// pendingAnswerAdditionalPrefixes open a SECOND request: 「顺便把报告也做了」
+// is another thing to do, not the answer to the question that is open.
+//
+// A prefix alone is not enough: 「另外地址发你了」 still answers the question.
+// The prefix has to be followed by a verb that means work.
+var pendingAnswerAdditionalPrefixes = []string{
+	"顺便", "另外", "还有", "再有", "外加", "此外", "除了", "对了",
+}
+
+// pendingAnswerWorkVerbs are the verbs that mean WORK when one of the
+// additional prefixes opens the sentence. The verbs that carry a value
+// instead of work are left out on purpose: 「另外地址发给你了」 and
+// 「顺便截图发我」 are answers, not orders.
+var pendingAnswerWorkVerbs = []string{
+	"把", "做", "查", "找", "写", "建", "装", "删", "改", "翻译", "整理",
+	"生成", "下载", "上传", "配置", "启动", "打开", "关闭", "修", "跑", "画",
+}
+
 // pendingAnswerRequestPrefixes are the words a request can open with
 // before the request itself.
 //
@@ -87,23 +123,23 @@ var pendingAnswerRefusals = map[string]bool{
 // answers as orders as well, and an order read as an answer is the one
 // mistake this table cannot make: the person asked for work and got a
 // line that says the waiting work continues.
+//
+// 「顺便」 and 「另外」 are not in this list: the additional-prefix rule
+// reads them, and it wants the verb that follows them before it calls
+// the sentence a request.
 var pendingAnswerRequestPrefixes = []string{
-	"能不能", "可不可以", "可以", "现在", "马上", "立刻", "顺便",
-	"另外", "然后", "回头", "再", "还", "先", "你",
+	"能不能", "可不可以", "可以", "现在", "马上", "立刻",
+	"然后", "回头", "再", "还", "先", "你",
 }
 
 // pendingAnswerEnglishLeadWords are the words an English request can
 // open with before the request itself. 「can you install the sdk」 asks
-// for the same work as 「install the sdk」.
+// for the same work as 「install the sdk」, and 「i need the sdk」 names
+// the request in its second word.
 var pendingAnswerEnglishLeadWords = map[string]bool{
 	"i": true, "we": true, "you": true, "can": true, "could": true,
 	"would": true, "will": true, "let": true, "lets": true,
 }
-
-// pendingAnswerMaxRunes bounds a message that can be a plain answer. An
-// answer to a question is short. A long paragraph is a new order that happens
-// to arrive while a question is open.
-const pendingAnswerMaxRunes = 120
 
 // PendingAnswer is one detected reply to an open question.
 type PendingAnswer struct {
@@ -202,32 +238,31 @@ func PendingAnswerReply() string {
 // The English words are matched as the first word of the sentence, the
 // same way workOrderFlat keeps them apart from the rest of the text.
 func pendingAnswerOpensItsOwnSubject(core string, flat string) bool {
-	// The request vocabulary is read after the word the sentence opens
-	// with. A modal in front of a request does not make the request an
-	// answer.
-	core = trimPendingAnswerRequestPrefixes(core)
+	// The request can open with a word that says nothing about what is
+	// asked for, so the front checks read the sentence behind it.
+	front := trimPendingAnswerRequestPrefixes(core)
 	for _, marker := range workOrderMarkers {
-		if !strings.HasPrefix(core, marker) {
+		if !strings.HasPrefix(front, marker) {
 			continue
 		}
 		// A marker alone asks for nothing, the same contract
 		// DetectWorkOrder keeps.
-		if workOrderHasContentAfter(core[len(marker):]) {
+		if workOrderHasContentAfter(front[len(marker):]) {
 			return true
 		}
 	}
 	for _, verb := range workOrderVerbStarts {
-		if !strings.HasPrefix(core, verb) {
+		if !strings.HasPrefix(front, verb) {
 			continue
 		}
-		if workOrderHasContentAfter(core[len(verb):]) {
+		if workOrderHasContentAfter(front[len(verb):]) {
 			return true
 		}
 	}
 	// 「去查一下」 is a request that opens with 去. The verb behind it is
 	// the one that says what to do.
-	if strings.HasPrefix(core, "去") {
-		rest := core[len("去"):]
+	if strings.HasPrefix(front, "去") {
+		rest := front[len("去"):]
 		for _, verb := range workOrderVerbStarts {
 			if !strings.HasPrefix(rest, verb) {
 				continue
@@ -237,14 +272,48 @@ func pendingAnswerOpensItsOwnSubject(core string, flat string) bool {
 			}
 		}
 	}
-	words := strings.Fields(flat)
-	if len(words) < 2 {
-		return false
+	// A request that asks for something FOR the person is a new job
+	// wherever it sits in the sentence. 「另外帮我查一下天气」 does not
+	// open with a marker, but it names work that has to run, and the
+	// contract keeps a real request from being swallowed by the question
+	// that happens to be open.
+	for _, introducer := range pendingAnswerRequestIntroducers {
+		idx := strings.Index(core, introducer)
+		if idx < 0 {
+			continue
+		}
+		// A negated request is not a request: 「不用帮我查了」 takes the
+		// word back, the same contract DetectWorkOrder keeps.
+		if workOrderNegatedBefore(core[:idx]) {
+			continue
+		}
+		if workOrderHasContentAfter(core[idx+len(introducer):]) {
+			return true
+		}
+	}
+	// 「顺便把报告也做了」 opens a second request. The prefix has to be
+	// followed by a verb that means work, or the sentence is still an
+	// answer: 「另外地址发你了」 answers the question.
+	for _, prefix := range pendingAnswerAdditionalPrefixes {
+		if !strings.HasPrefix(core, prefix) {
+			continue
+		}
+		rest := core[len(prefix):]
+		for _, verb := range pendingAnswerWorkVerbs {
+			if !strings.Contains(rest, verb) {
+				continue
+			}
+			return true
+		}
 	}
 	// An English request can open with a function word: 「i need the sdk」
 	// asks for the same work as 「need the sdk」. The request word has to
 	// come before any other word, so a word that is neither a marker nor
 	// a lead word ends the search.
+	words := strings.Fields(flat)
+	if len(words) < 2 {
+		return false
+	}
 	for i, word := range words {
 		if workOrderHasEnglishMarker(word) {
 			return i+1 < len(words)

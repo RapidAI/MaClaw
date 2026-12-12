@@ -2,10 +2,10 @@
 position='bottom'
 alignment='center'
 hide-mode='none'
-icon-size=36
+icon-size=42
 zoom-enabled=false
 theme='MaClaw-Light'
 show-dock-item=false
 lock-items=true
 pressure-reveal=false
-dock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'windows.dockitem']
+dock-items=['applications.dockitem', 'maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'windows.dockitem']

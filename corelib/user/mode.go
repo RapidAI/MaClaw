@@ -56,6 +56,13 @@ const (
 	ShadowKindPreferenceOverlay = "preference_overlay"
 	// ShadowKindDesktopBot MBot 前台理解里「本该注入」的人层画像。
 	ShadowKindDesktopBot = "desktop_bot_preferences"
+	// ShadowKindPromptProfileSkipped 轻量轮次上「有画像但这一轮不注入」。
+	//
+	// 轻量轮次走的是另一条提示词构造路，**整条不带画像段** —— 对照面于是
+	// **没有这一轮的任何记录**。而 §19.43 步骤 2 明写「期望每轮都有一条
+	// `prompt_profile`」：没有记录，运维会把「这一轮是轻量轮次」误当成
+	// 「画像是空的」（§19.86）。
+	ShadowKindPromptProfileSkipped = "prompt_profile_skipped"
 	// ShadowKindSuggestion 布宝开机建议里「本该改哪一条」。
 	ShadowKindSuggestion = "suggestion"
 	// ShadowKindTaskSuggestions 欢迎页推荐里「本该推哪几条」。

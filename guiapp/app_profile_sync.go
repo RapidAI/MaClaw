@@ -280,7 +280,7 @@ func (a *App) pushProfileToHub(ownerID string) {
 	}()
 	status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
 	pushed = err == nil && status.Error == ""
-	a.recordProfileSyncResult("push", status, err)
+	a.recordProfileSyncResult("push", ownerID, status, err)
 }
 
 // PullProfileInBackground pulls the cloud profile for one owner once per
@@ -307,12 +307,12 @@ func (a *App) PullProfileInBackground(ownerID string) {
 	a.profileSyncMu.Unlock()
 	go func() {
 		status, err := a.ProfileSyncPull(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
-		a.recordProfileSyncResult("pull", status, err)
+		a.recordProfileSyncResult("pull", ownerID, status, err)
 	}()
 }
 
 // recordProfileSyncResult keeps the runtime sync state for the doctor (§18.2).
-func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus, err error) {
+func (a *App) recordProfileSyncResult(direction string, ownerID string, status ProfileSyncStatus, err error) {
 	if a == nil {
 		return
 	}
@@ -341,11 +341,14 @@ func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus
 			state.ModelCallsToday = 0
 			state.ModelCallsDay = today
 		}
-		if direction == "pull" && status.HasDocument {
-			// Hub 上有画像文档：欢迎页层 2（「画像在 Hub 上却读不到时用本机
-			// 项目」）与诊断项的「画像是否存在」都靠这个信号（§14.5 / §18.2）。
-			// 以前没人写它 —— 那一层因此从来没跑过。
-			state.ProfileExists = true
+		if direction == "pull" && err == nil && status.Error == "" && status.LoggedIn {
+			// Hub 那半：**按 owner 记**（画像按 owner 隔离，§12.1）。以前是一个
+			// 全局位：任一 owner 拉回来一份就把全局置真，桌面主助手那份明明是空的
+			// 也被说成「画像存在」（§19.93）。
+			//
+			// 记成「有/没有」而不是「有就置真」：Hub 上那份删掉了，这一半要能复位
+			// （以前永不复位）。拉失败时不改 —— 那时候是**不知道**，不是「没有」。
+			state.SetProfileHub(ownerID, status.HasDocument)
 		}
 		if direction == "push" {
 			state.LastPushAt = time.Now()
@@ -685,11 +688,17 @@ func (a *App) publishProfilePendingPush() {
 // ClaimProfileModelCall takes one call from the shared daily model call
 // budget (D17). The Hub holds the counter so two machines share one
 // allowance; when the Hub is unreachable the local counter takes over.
-func (a *App) ClaimProfileModelCall(ownerID string) (granted bool, reachedHub bool) {
+//
+// 额度是**账号级**的：请求里只带「几次」，不带动手身份 —— Hub 那边按登录
+// 身份（租户 + email）计。这个方法以前收一个 owner 参数却从来没用过，那是
+// 「额度按 owner 分桶」的错觉的源头（§19.91）。
+//
+// request 里的 Hub 身份优先（按请求指定时用），空着就取本机配置里那份。
+func (a *App) ClaimProfileModelCall(request ProfileSyncRequest) (granted bool, reachedHub bool) {
 	if a == nil {
 		return false, false
 	}
-	req := a.fillProfileSyncIdentity(ProfileSyncRequest{})
+	req := a.fillProfileSyncIdentity(request)
 	hubURL, token, err := a.resolveProfileSyncHub(req)
 	if err != nil {
 		return false, false

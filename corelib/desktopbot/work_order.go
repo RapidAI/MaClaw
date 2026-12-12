@@ -83,7 +83,7 @@ var workOrderMarkers = []string{
 var workOrderVerbStarts = []string{
 	"查", "找", "写", "做", "装", "跑", "修", "开", "建", "画",
 	"读", "录", "发", "改", "删", "配", "加", "拉", "抓", "爬",
-	"把", "检查",
+	"把",
 }
 
 // workOrderEnglishMarkers are the English request markers. They are

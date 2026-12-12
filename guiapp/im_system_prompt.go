@@ -65,6 +65,10 @@ func (h *IMMessageHandler) buildIMEntrySystemPrompt(msg IMUserMessage, history [
 
 	var systemPrompt string
 	if profile.IsLight() {
+		// 轻量轮次整条不带画像段（`buildLightIMSystemPrompt`）—— 对照面仍要
+		// **每轮有一条**（§19.43 步骤 2），否则「这一轮是轻量轮次」会被当成
+		// 「画像是空的」（§19.86）。
+		h.recordProfileSkippedForLightTurn(h.promptRuntimeUserID(loopCtx))
 		promptMsg := msg
 		promptMsg.Text = promptMessage
 		var carried []string
@@ -511,7 +515,7 @@ func (h *IMMessageHandler) buildSystemPromptBaseWithExperienceContext(includeMem
 	//
 	// 总开关（D33）：默认 shadow —— 照常采集存储，但系统提示词里没有画像；
 	// shadow 模式把「本该注入什么」记下来，切 on 前逐条核对（§18.1）。
-	if section := h.userProfilePromptSection(promptUserID); section != nil {
+	if section := h.userProfilePromptSection(promptUserID, promptProfile.IsLight()); section != nil {
 		deps.UserProfileSection = section
 	}
 

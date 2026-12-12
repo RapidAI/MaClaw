@@ -14,8 +14,11 @@ const view = readFileSync(resolve(here, "../AssistantWelcomeView.tsx"), "utf8");
 describe("welcome view profile wiring", () => {
     it("lets the profile pick the selected category", () => {
         expect(view).toContain(
-            "welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned)",
+            "welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned, profileCardCategories)",
         );
+        // The card categories are what the selection reads: the profile's
+        // first category and the category the cards live in can differ.
+        expect(view).toContain("const profileCardCategories = useMemo<ReferenceTaskCategory[]>(() => {");
         expect(view).toContain("setReferenceTaskCategory(next)");
         // The old rule only moved the tab when the current category was
         // excluded — the profile's category sat in the rail but never on

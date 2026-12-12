@@ -642,7 +642,7 @@ func TestProfileSyncPropagatesTheDeletionAgainstTheRealHub(t *testing.T) {
 	}
 	// 提示词里也不能再有它。
 	handlerB := &IMMessageHandler{app: appB}
-	if section := handlerB.userProfilePromptSection(user.DesktopOwnerID); section != nil {
+	if section := handlerB.userProfilePromptSection(user.DesktopOwnerID, false); section != nil {
 		if payload := section(); strings.Contains(payload, "简短") {
 			t.Fatalf("the deleted value is still in the prompt: %q", payload)
 		}
