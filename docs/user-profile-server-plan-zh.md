@@ -5339,3 +5339,70 @@ readonly」→ 才真正咬住。
 **顺带查清的**（一次性验证，没进仓库）：`mode=ro` 在 WAL 库的三种状态下都打得开 ——
 只有主库（客户端正常退出后 SQLite 把 wal 与 shm 清掉了）、wal 在而 shm 不在（客户端被
 强杀）、wal 与 shm 都在（客户端运行中）—— 三种都读得到数据，都不动主库。
+
+## §19.80 origin/main 的 guiapp 整包编不过 —— 两次 merge 丢了 hunk（不是缺文件）
+
+这一轮查画像落点表时顺手撞见的：**origin/main 上 `guiapp` 整包编译不过**，两处错：
+
+| 位置 | 报错 |
+| --- | --- |
+| `guiapp/desktop_bot_hub.go:546` | `unknown field AttentionID in struct literal of type DesktopBotWatch` |
+| `guiapp/desktop_bot_hub.go:2893` | `not enough arguments in call to a.emitDesktopBotIntake` |
+
+画像这两轮都靠**本地 worktree 打补丁绕过**才跑得起来（那两行补丁不进仓库）。这一轮把它
+查清楚了 —— **不是缺文件，是两次 merge 的冲突解决把 hunk 丢了**。
+
+### 一、根因（有提交为证）
+
+| merge | 丢了什么 | 留下了什么 |
+| --- | --- | --- |
+| `2956b2ee`「merge: origin/cursor/handoff-notice-per-bot-d361 → main（以 main 为主）」 | `DesktopBotWatch` 类型上的 `AttentionID` **字段声明** | 字段的所有**消费点**：wire 结构、字面量、`watchDesktopBot` 的返回值 |
+| `20ebb2f7`「merge: origin/cursor/discuss-then-start-d361 → main（以 main 为主）」 | 调用点那一行（`emitDesktopBotIntake(...)` 少一个实参） | `desktopBotDiscuss` 类型、新签名、响应体的 `Discuss` 字段、payload 的六个键 |
+
+第一处为什么会丢：`4f925bc8`「fix: drop a desktop handoff notice when Hub no longer asks」给
+**两个类型**都加了 `AttentionID`（`DesktopBotWatch` 与 `DesktopBotScreen`）—— 而 main 侧那个
+结构体已经分叉（多出 `InputGranted`/`ScanReason`/`ScanDirection`/`DesktopState`/`DesktopType`/
+`Code`），冲突按「以 main 为主」解决 → **生产者（字段声明）被删、消费者（用它的那些地方）留存**
+→ `unknown field AttentionID`。同一个提交给 `DesktopBotScreen` 加的同名字段因为上下文不冲突而
+保住了（`guiapp/desktop_bot_hub.go:345`）。
+
+为什么一直没人发现：`DesktopBotWatch.AttentionID` **没有任何测试覆盖** —— 自带的
+`guiapp/desktop_bot_screen_test.go:41` 断言的是 `DesktopBotScreen` 那半边。
+
+### 二、修法（复原上游那两个 hunk，不是新设计）
+
+| # | 文件 | 改法 |
+| --- | --- | --- |
+| A | `guiapp/desktop_bot_hub.go` 的 `DesktopBotWatch` 类型 | 在 `AttentionReason` 之后加回 `AttentionID string `+"`json:"attention_id,omitempty"`"+` —— 与同文件 `DesktopBotScreen`（:345）、wire 结构（:509 `json:"attention_id"`）同名同 tag；前端 `desktopBotResultStore.ts:137` 读的就是 `data.attention_id` |
+| B | `guiapp/desktop_bot_hub.go` 调用点（:2893） | `emitDesktopBotIntake(..., strings.TrimSpace(out.RunID), out.Discuss)` —— 上游 `cd6f4e79` 的原样写法 |
+
+**为什么传 `out.Discuss` 而不是 `nil`**：响应结构体（`:2778`）本来就带
+`Discuss *desktopBotDiscuss`，上游就是这么改的。`nil` 也能编译 —— 函数体内对 `discuss` 的
+解引用全在 `if discuss != nil` 守卫内（`:2681-2688`，逐行核过，传 nil 不会 panic）—— 但那等于
+把唯一调用点的参数**永久钉死成「没有 discuss」**。今天两者运行时行为一样（Hub 侧已不输出
+`discuss`，见第三节），接线留着，Hub 一旦恢复就自动生效。
+
+### 三、这个特性今天只剩一半（决定为什么只修这两处）
+
+`5710c4af`「merge: 老分支文件与 main 的编译对齐（以 main 为主）—— 回退到 main 版本/删除 main
+不存在的分支独有文件」删掉了 discuss 特性的**服务端一半**（`corelib/agentservice/bot_discuss.go`、
+`hub/internal/botmgmt/desktop_discuss.go`），`1b625323`「fix(mbot): 修复合并残留」又删掉了前端的
+`discussByBot` 计划面板 → 所以 `out.Discuss` 今天恒为 nil。
+
+**因此本轮只修这两处**（让 origin/main 自洽），**不复活被显式删除的服务端/前端文件** ——
+那属于另一个特性的取舍，不在「修编译错」的范畴里。
+
+### 四、验证
+
+| 检查 | 结果 |
+| --- | --- |
+| `go build ./guiapp/`（origin/main 原始版本） | **EXIT=1**，复现上面两处错 |
+| `go build ./guiapp/`（打了修法） | **EXIT=0** ✅ |
+| `gofmt -l guiapp/desktop_bot_hub.go` | 无输出 ✅ |
+| 单独跑会红的 6 条用例 | **与本改动无关**：改前那份（字段 + `nil` 的临时绕过版）同样红、同样这几条。它们是「单独跑就塌、跟着全包跑就绿」的隔离性失败 |
+
+### 五、状态
+
+- 修法已落地并验证（**本地提交，推送待确认** —— 这处文件是别的会话的在制品，不在「画像相关
+  文件」的常规推送范围内）；
+- 主工作树里那份是那个会话自己的 WIP（多一处无关 hunk），**本轮没动**。
