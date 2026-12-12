@@ -103,21 +103,37 @@ func bubaoProfileHumanFactsFromModel(model *user.Model) bubaoProfileHumanFacts {
 	return facts
 }
 
-// bubaoProfileTabooPrefixes 是雷区对象开头常见的客套话与动作词。
+// bubaoProfileTabooPoliteness 是雷区对象开头的客套话。
 //
-// 长词在前：「给我搞」要先于「给我」被剥掉。
-var bubaoProfileTabooPrefixes = []string{
-	"给我搞", "给我来", "帮我", "给我", "替我", "我要",
-	"搞", "做", "写", "生成", "出", "改", "加", "提", "整", "弄", "用", "说", "问", "发", "建",
-	// 指类指示词：「那种周报」「这种文档」—— 指的是**那一类**，不是某一件。
-	// 剥掉它，剩下的就是那件事本身；留着它，这个词在候选文案里**永远不会
-	// 出现**（候选写的是「做一份周报」「周报工具」），用户明说的长期禁令
-	// 一条候选都挡不住（§11.5：雷区是硬过滤，不是排在后面）。
-	//
-	// 指件指示词（「这个 / 那个 / 这些 / 那些」）**不剥**：那指的是某一件，
-	// 剥掉剩下的常常是个泛称 ——「这个项目」→「项目」会把整张推荐表清空。
-	// 宁可漏、不可错（§10.3）。
-	"那种", "这种", "这类", "此类",
+// 这些是**整块**的（「给我」「帮我」），剥掉不会切坏后面的词。
+var bubaoProfileTabooPoliteness = []string{"帮我", "给我", "替我", "我要"}
+
+// bubaoProfileTabooPointers 是指类的指示词。
+//
+// 「那种周报」指的是**那一类**，不是某一件 —— 剥掉它，剩下的就是那件事本身；
+// 留着它，这个词在候选文案里**永远不会出现**（候选写的是「做一份周报」
+// 「周报工具」），用户明说的长期禁令一条候选都挡不住（§11.5：雷区是硬
+// 过滤，不是排在后面）。
+//
+// 指件指示词（「这个 / 那个 / 这些 / 那些」）**不剥**：那指的是某一件，剥掉
+// 剩下的常常是个泛称 ——「这个项目」→「项目」会把整张推荐表清空。宁可漏、
+// 不可错（§10.3）。
+var bubaoProfileTabooPointers = []string{"那种", "这种", "这类", "此类"}
+
+// bubaoProfileTabooVerbs 是雷区对象开头的动作词。
+//
+// **最多剥一个** —— 动作词常常是某个词的头：「说」+「明书」（说明书）、
+// 「发」+「用户中心的改动」、「提」+「交需求」。剥第二个就会把词切坏，
+// 切坏的词在候选文案里**永远不会出现** → 用户明说的长期禁令一条候选都
+// 挡不住（§11.5），连整类过滤都会失效（「说明书」是「知识文档」那一类的
+// 关键词，关键词被切坏 → 那一类照发）。
+//
+// 两字动作词在前：它们**本身就是一个词**，剥掉整段才不会切坏后面的东西
+// （「整理文档」→「文档」，而不是「理文档」）。
+var bubaoProfileTabooVerbs = []string{
+	"生成", "整理", "改用", "建立", "发布", "产出", "编写", "输出", "完成", "处理",
+	"执行", "操作", "准备", "解决", "增加", "改进", "发送", "提交", "撰写", "汇报",
+	"搞", "做", "写", "出", "改", "加", "提", "整", "弄", "用", "说", "问", "发", "建",
 }
 
 // bubaoProfileTabooSuffixes 是雷区对象**结尾**常见的动作词。
@@ -146,11 +162,13 @@ func bubaoProfileTabooKeyword(phrase string) string {
 	if keyword == "" {
 		return ""
 	}
-	// 剥到不再变为止：功能词能叠三层（「给我弄那种周报」），固定两轮剥不完 ——
-	// 剥不完就留下「那种周报」这种在候选文案里永远不会出现的词，用户的长期
-	// 禁令一条候选都挡不住。
+	// 剥到不再变为止：客套话与指类指示词能叠三层（「给我弄那种周报」），
+	// 固定两轮剥不完 —— 剥不完就留下「那种周报」这种在候选文案里永远不会
+	// 出现的词，用户的长期禁令一条候选都挡不住。
+	verbs := 0
 	for round := 0; round < bubaoProfileTabooStripRounds; round++ {
-		trimmed := bubaoProfileStripTabooPrefix(keyword)
+		trimmed, used := bubaoProfileStripTabooPrefix(keyword, verbs)
+		verbs += used
 		trimmed = bubaoProfileStripTabooSuffix(trimmed)
 		if trimmed == keyword {
 			break
@@ -164,14 +182,60 @@ func bubaoProfileTabooKeyword(phrase string) string {
 	return keyword
 }
 
-// bubaoProfileStripTabooPrefix 去掉对象开头的一个客套话或动作词。
-func bubaoProfileStripTabooPrefix(phrase string) string {
-	for _, prefix := range bubaoProfileTabooPrefixes {
-		if !strings.HasPrefix(phrase, prefix) {
+// bubaoProfileStripTabooPrefix 去掉对象开头的一个客套话 / 指类指示词 / 动作词。
+//
+// 第二个返回值是**剥掉了几个动作词**：动作词最多剥一个 —— 剥第二个就会把词
+// 切坏（「发说明书」→「说明书」→「明书」）。
+func bubaoProfileStripTabooPrefix(phrase string, verbs int) (string, int) {
+	for _, prefix := range bubaoProfileTabooPoliteness {
+		if trimmed, ok := bubaoProfileTrimTabooPrefix(phrase, prefix); ok {
+			return trimmed, 0
+		}
+	}
+	for _, prefix := range bubaoProfileTabooPointers {
+		if trimmed, ok := bubaoProfileTrimTabooPrefix(phrase, prefix); ok {
+			return trimmed, 0
+		}
+	}
+	if verbs > 0 {
+		return phrase, 0
+	}
+	for _, prefix := range bubaoProfileTabooVerbs {
+		if trimmed, ok := bubaoProfileTrimTabooPrefix(phrase, prefix); ok {
+			return trimmed, 1
+		}
+	}
+	return phrase, 0
+}
+
+// bubaoProfileTrimTabooPrefix 剥掉一个前缀；剥完什么都不剩就当没剥。
+func bubaoProfileTrimTabooPrefix(phrase string, prefix string) (string, bool) {
+	if !strings.HasPrefix(phrase, prefix) {
+		return phrase, false
+	}
+	trimmed := strings.TrimSpace(strings.TrimPrefix(phrase, prefix))
+	if trimmed == "" {
+		return phrase, false
+	}
+	return trimmed, true
+}
+
+// bubaoProfileStripTabooSuffix 去掉对象结尾的一个动作词。
+//
+// **只剥后面还剩一个拉丁词的时候**：中文里那个动作字常常是某个词的尾巴
+// （「报告撰**写**」→「报告撰」），剥了就切坏了；拉丁词没这个问题
+// （「Python **写**」→「Python」）。
+//
+// 这一条也顺带管住了「剥到只剩一个字」：中文词剥完不会还剩一个拉丁字母，
+// 所以「写**作**」→「作」那种半截词压根剥不出来（「作」不是拉丁词）。
+// 真剥到一个字母时，折词最后那道「剥过头就留原样」的兜底会把它退回去。
+func bubaoProfileStripTabooSuffix(phrase string) string {
+	for _, suffix := range bubaoProfileTabooSuffixes {
+		if !strings.HasSuffix(phrase, suffix) {
 			continue
 		}
-		trimmed := strings.TrimSpace(strings.TrimPrefix(phrase, prefix))
-		if trimmed == "" {
+		trimmed := strings.TrimSpace(strings.TrimSuffix(phrase, suffix))
+		if !bubaoProfileEndsWithLatinWord(trimmed) {
 			continue
 		}
 		return trimmed
@@ -179,19 +243,21 @@ func bubaoProfileStripTabooPrefix(phrase string) string {
 	return phrase
 }
 
-// bubaoProfileStripTabooSuffix 去掉对象结尾的一个动作词。
-func bubaoProfileStripTabooSuffix(phrase string) string {
-	for _, suffix := range bubaoProfileTabooSuffixes {
-		if !strings.HasSuffix(phrase, suffix) {
-			continue
+// bubaoProfileEndsWithLatinWord 说这个取值是不是以一个拉丁词结尾。
+//
+// 「Python 写」剥掉尾部动作词后剩下「Python」—— 拉丁词，剥；「报告撰写」
+// 剥掉之后剩下「报告撰」—— 最后一个字是中文，不剥。
+func bubaoProfileEndsWithLatinWord(value string) bool {
+	runes := []rune(strings.TrimSpace(value))
+	for i := len(runes) - 1; i >= 0; i-- {
+		if bubaoProfileWordRune(runes[i]) {
+			return true
 		}
-		trimmed := strings.TrimSpace(strings.TrimSuffix(phrase, suffix))
-		if trimmed == "" {
-			continue
+		if !unicode.IsSpace(runes[i]) {
+			return false
 		}
-		return trimmed
 	}
-	return phrase
+	return false
 }
 
 // bubaoProfileTabooStripRounds 是折词最多剥几轮。
