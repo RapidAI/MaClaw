@@ -7402,3 +7402,65 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 - origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推**。
 
 ---
+## §19.104 轮七十五的部署记录（8.6.0.12923）
+
+### 一、这一轮部署了什么
+
+| | |
+| --- | --- |
+| 版本 | **8.6.0.12923**（`build_number` 12922 → 12923） |
+| 画像代码 | `corelib/user/taboo_object.go`（立场词表 + 剥立场词）+ `corelib/user/correction.go`（立场表改成从词表生成） |
+| 画像测试 | `corelib/user/taboo_every_time_test.go`（新）+ `guiapp/profile_taboo_every_time_test.go`（新） |
+| 文档 | `docs/user-profile-server-plan-zh.md`（§19.103 + §19.44 第六节同步 + §19.62 落点表同步） |
+| 提交 | `9440a91d`「fix(profile): 「每次都」= 总是 —— 立场词夹在触发词与那件事中间」（**只含 5 个画像文件**，推前 `git diff origin/main..HEAD --name-only` 逐条核过） |
+
+### 二、指纹
+
+**本轮新增的符号全部 True**：
+
+| 符号 | 结果 | 符号 | 结果 |
+| --- | --- | --- | --- |
+| `tabooObjectStripScope` | ✅ True | `tabooObjectStripPrefix` | ✅ True |
+| `tabooObjectTrimPrefix` | ✅ True | `tabooObjectStripTrailer` | ✅ True |
+| `tabooObjectStripSuffix` | ✅ True | `tabooObjectEndsWithLatinWord` | ✅ True |
+| `tabooObjectWordRune` | ✅ True | `TabooObjectKeyword` | ✅ True |
+| `TabooObjectContent` | ✅ True | `extractTabooObject` | ✅ True |
+| `extractTabooHeadObject` | ✅ True | `tabooHeadObject` | ✅ True |
+| `every time`（词表里的英文那条） | ✅ True | `8.6.0.12923` | ✅ True |
+
+查不到符号的：`tabooObjectScopeWords`（❌）—— 它是**包级 var（切片字面量）**，被 `-s`
+去掉了符号，与 `TabooObjectPoliteness` / `negationMarkers` 同一回事（§19.102 第三节），
+**不是回归**。
+
+### 三、换装与验证
+
+| 项 | 结果 |
+| --- | --- |
+| 五份副本 | `dist/MaClaw_amd64.exe`、`dist/MaClaw.exe`、`build/bin/MaClaw.exe`、`guiapp/gui.exe`、`guiapp/frontend/gui.exe` 全 **8.6.0.12923** |
+| 客户端 | PID 33828，版本 8.6.0.12923 |
+| 画像库 | **零变化**：部署前停掉客户端取基线，部署后再取 —— `user_model.db`、`user_model.db-shm`、`user_model.db-wal`、四个 `user_model.owner-*.db` 与那份 batch-queue json，**8 个文件的 SHA256 逐字节一致**（与轮七十四那次的基线也一致） |
+| 收尾 | 补丁带进来的 **17 个新文件逐个 `rm`**（走回收站，可恢复）；主工作树的画像路径回到部署前状态，只留 `build_number` / `version.ts` 的递增 |
+
+### 四、全包回归这一轮是多少条 FAIL
+
+| 项 | 结果 |
+| --- | --- |
+| `--- PASS:` 行 | 6973 |
+| `--- FAIL:` 行 | **71**（71 条都互不相同） |
+| 其中**画像相关**的 | **0 条** |
+| 包级摘要 | `ok  github.com/RapidAI/CodeClaw/guiapp  706.297s` |
+
+71 条落在轮七十三、轮七十四那 70~80 条的同一区间里（§19.102 第五节已定性：Windows 环境型
+flake —— 配置库 `TempDir RemoveAll` 句柄竞态、Windows 路径分隔符、要联网的探针），
+**本轮改动没有新增任何一条**。
+
+### 五、这一轮仍然没有解决的
+
+- §19.103 第九节那几条（指件指示词不剥是**有意**的、长期否定与 LLM 批量路要等协议能
+  回传出处、IM 动作、真机批次）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推** ——
+  本次部署的前端 prebuild 末步（绑定漂移守门）报的也还是那个 `GetDesktopBotConversation`，
+  与本轮画像改动无关；
+- 换装脚本那 1 秒等待没修（这轮又没撞上）。
+
+---
