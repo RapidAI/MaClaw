@@ -311,13 +311,13 @@ type DesktopBotWatch struct {
 	// AttentionID names the pending attention request the holder has to
 	// answer. The watch endpoint already returns it; the struct just lost
 	// the field in a merge, so the literal below stopped compiling.
-	AttentionID     string `json:"attention_id,omitempty"`
-	ScanReason      string `json:"scan_reason,omitempty"`
-	ScanDirection   string `json:"scan_direction,omitempty"`
-	DesktopMode     string `json:"desktop_mode,omitempty"`
-	DesktopState    string `json:"desktop_state,omitempty"`
-	DesktopType     string `json:"desktop_type,omitempty"`
-	Code            string `json:"code,omitempty"`
+	AttentionID   string `json:"attention_id,omitempty"`
+	ScanReason    string `json:"scan_reason,omitempty"`
+	ScanDirection string `json:"scan_direction,omitempty"`
+	DesktopMode   string `json:"desktop_mode,omitempty"`
+	DesktopState  string `json:"desktop_state,omitempty"`
+	DesktopType   string `json:"desktop_type,omitempty"`
+	Code          string `json:"code,omitempty"`
 }
 
 // desktopCodedError is a Hub failure that carried a code field. Callers
