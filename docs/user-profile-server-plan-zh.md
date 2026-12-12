@@ -60,11 +60,11 @@
 
 | 事实 | 证据 |
 | --- | --- |
-| 6 个维度：沟通方式 / 技术水平 / 偏好语言 / 领域专长 / 工作模式 / 工具偏好 | `model.go:27-32` |
-| 每个维度带 `Value` / `Confidence` / `Evidence[]` / `UserConfirmed` | `model.go:11-21` |
-| 矛盾时**降置信度并直接改写值** | `UpdateDimension` `model.go:91`（矛盾分支 `dim.Confidence * 0.5`） |
-| 用户显式修正 → 置信度 1.0 + `UserConfirmed` | `CorrectDimension` `model.go:130` |
-| 证据上限 50 条/维度 | `maxEvidencePerDimension` `model.go:78` |
+| 维度表（10 个维度、每个维度的 TTL 与互斥分组） | `corelib/user/dimensions.go` 的 `dimensionMetas` |
+| 每个维度带 `Value` / `Confidence` / `Evidence[]` / `UserConfirmed` | `model.go:19-35` |
+| 矛盾时**降置信度并直接改写值** | `UpdateDimension` `model.go:234`（矛盾分支 `dim.Confidence * 0.5`） |
+| 用户显式修正 → 置信度 1.0 + `UserConfirmed` | `CorrectDimension` `model.go:333` |
+| 证据上限 50 条/维度 | `maxEvidencePerDimension` `model.go:188` |
 | 存本机 SQLite（`<data>/user_model.db`，从 json 路径推导） | `model_sqlite.go:17` `userModelDBPath`；`app.go:5083` `userModelPath` |
 | 注入系统提示词 | `guiapp/im_system_prompt.go:512` → `deps.UserProfileSection`；`corelib/agent/prompt_bundle_types.go:255` |
 | 暴露 `manage_user_model` 工具（view/correct/reset） | `guiapp/tool_registry_builtin.go:805`；`im_tools_user_model.go` |
@@ -351,11 +351,11 @@ revision 对不对得上，再决定写不写。这两步之间不串起来的�
 | 本地某维度 `user_confirmed` | **永不被覆盖** —— 用户亲口说的最大 |
 | 服务端某维度 `user_confirmed` | 同上，本地自动推断不覆盖它 |
 | 两边都有值、置信度不同 | 取置信度高的；相同则取 `UpdatedAt` 新的 |
-| 值冲突（非 confirmed） | 取新的，并**降低置信度**（沿用 `UpdateDimension` 矛盾分支的语义，`model.go:91`） |
+| 值冲突（非 confirmed） | 取**赢的那一份**（置信度高的，相同则 `UpdatedAt` 新的），并**降低置信度**（沿用 `UpdateDimension` 矛盾分支的语义，`model.go:234`） |
 | 一边有、一边无 | 取有的 |
-| 两边各有**非互斥**的取值（多值维度） | **取并集**，置信度上升（补充不是矛盾，§12.2） |
+| 两边各有**非互斥**的取值（多值维度） | **取并集**，置信度**取高的那个**（补充不是矛盾，§12.2）。合并**不抬**置信度 —— 跨端来回推同一份画像时抬一次涨一格，永远停不下来（口径更正见 §19.69） |
 | 两边各有**互斥**的取值 | 取新的，并降低置信度（同上） |
-| Evidence | 合并去重，按时间截断到上限（每维度 50 条，照 `model.go:78`） |
+| Evidence | 合并去重，按时间截断到上限（每维度 50 条，照 `model.go:188`） |
 | 一边**删过**、另一边还有值 | 按时刻决胜负：删得更晚 → 跟着删；有值更晚 → 保留有值那一边 |
 | 两边都**删过** | 留更晚的那次删除时刻 |
 
@@ -1188,7 +1188,9 @@ listwise 排序、人层重算四处共享同一份额度，每打一次模型�
 **两条配套**：
 
 1. **过期不等于删除**：过期后置信度归零、值保留但**不进提示词**（照 `entryExpiredAt` 的过滤语义）。
-2. **用户确认的维度不过期**：只有 `user_confirmed` 的维度才永不失效；自动推断出来的雷区仍会过期 —— 用户可能早就换了主意。
+2. **用户确认的维度不过期**，**雷区也不自动过期**（与上表一致，也照 D18）：`user_confirmed` 的维度与雷区（TTL=0）都永不失效。
+
+   > **口径更正（§19.69）**：这一条原来写的是「自动推断出来的雷区仍会过期 —— 用户可能早就换了主意」。那句话与**上表**（雷区「永不自动过期」）、与 **D18**、与**代码**（`corelib/user/dimensions.go` 的 `dimensionMetas`：雷区 `TTL: 0`）三处都打架，作废。雷区是用户明说的「不要再」，说过就不该过期 —— 要解除得由用户显式纠正或直接删掉。
 
 ### 15.4 缺口四：实施顺序缺失 —— 26 条决定 + 十几处改动，没有先后
 
@@ -4309,3 +4311,81 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 - guiapp 全包回归（`go test ./guiapp/ -short`）全绿 —— 跑在 **origin/main + 本轮改动 + 别人那个文件两行本地临时补丁**上（那个补丁不提交）；
 - gofmt / 编码 / 净删除门禁通过；
 - **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的 `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、`emitDesktopBotIntake` 参数对不上）。这两处错在**他们的文件**上，本轮没碰、也不该由本轮碰 —— 跟 §19.67 记的那一处数据竞争是同一个道理：不属画像这一轮的范围，那套子系统另有别人在改。
+
+### 19.69 复查轮五十三：诊断把「读不动」报成「没有」 + 回流不撤两个标记 + 会话预算数错了口径
+
+本轮四处真缺陷，外加三处**文档自相矛盾**。其中两条来自一次独立审查（变更层横扫），逐条回代码核对过。
+
+**独立审查的基线要选对**：审查读的是主工作树（HEAD=`1e40ae64`），**不含**本会话前两轮的提交 —— 它报的「回流那条路不认互斥分组」，在 §19.65 就修好了。子代理的结论要回代码核对，而且要核对**当前**的代码。
+
+#### 缺陷一：诊断把「读不动」报成「没有画像」
+
+`corelib/user/facts.go` 的 `LocalProfileFacts` 以前只返回 `(facts, bool)`，三种失败全塌成同一个「没有」：存储不在、库损坏/被独占锁/目录读不了、schema 不兼容。
+
+`guiapp/app_profile_state.go` 的注释自己写着「本机没有画像（**或读不动**）」—— 代码知道有两种，报告里却只有一种。
+
+后果：运维看到「画像存在=否」会去找「为什么没采到」，而真相是「存储坏了，要修存储」—— §18.2 的反馈回路指向了反方向。
+
+**修法**：三态。`LocalProfileFacts` 改成 `(ProfileFacts, bool, error)`；doctor 的「画像存在」多一档「读不动」（与同一段里「Hub 通不通=未观察」同一个道理：不是「否」，是「没看见」）；`user.SyncState` 加 `ProfileReadError`；GUI 那条路把原因带进诊断状态。
+
+#### 缺陷二：回流写值不撤删除标记
+
+§4.5 的不变量：「有值」与「删过」**互斥** —— 任何重新有值的写入都要把删除标记撤掉。
+
+`UpdateDimension`（`model.go:287`）与 `CorrectDimension`（`model.go:360`）每次写入都撤；`RecordFeedback`（回流那条路）**一次都没撤**。
+
+后果不只是标记脏：这条值推到云端时带着删除标记，对端拉回来时按「已删除」处理 —— 用户刚产生的反馈跨端静默失效。
+
+#### 缺陷三：回流写值不撤过期标记
+
+`UpdateDimension`（`model.go:285`）与 `CorrectDimension`（`model.go:358`）都把 `ExpiredAt` 清掉；回流这条路不碰。
+
+后果：过期维度上的回流值**永远不进提示词**，而且**取决于进程重启过没有** —— 重启时 `ExpireStale` 写下过期标记（没重启时标记是空的，维度靠 TTL 分支复活）。同一条调用，两种运行状态下结论相反。
+
+#### 缺陷四：会话预算按「写入次数」算，不是按「取值个数」算
+
+`maxValuesPerSession = 5` 的注释自己写着 "how many **distinct values**"，doc §19.3 也写着「每会话最多 5 个**取值**」。但 `tryUpdate` 每次成功写入都 `++`，**重复说同一个值也算一次**。
+
+后果：用户把同一件事说三遍（「Go、Go、Go」）就把额度用光 —— 第 3 个语言永远记不上，而且**静默丢弃**，没有任何提示。
+
+**修法**：计数改成「本会话写过几个**不同的取值**」（大小写算同一个）。
+
+#### 本轮顺手改的三处文档自相矛盾
+
+- **§15.3 配套第 2 条**说「自动推断出来的雷区仍会过期」，与同节的表格（「雷区永不自动过期」）、与 D18、与代码（雷区 `TTL: 0`）三处打架 → **代码对，文档错**，改文档。
+- **§4.5 合并表**说非互斥取值合并时「置信度上升」，代码（`MergeDimension`）只取高的那个 → **代码对**：合并抬置信度的话，跨端来回推同一份画像会永远涨一格 → 改文档，并写清为什么不抬。
+- **§4.5 合并表**「值冲突（非 confirmed）」那条写着「取新的」，而现行代码取的是**赢的那一份**（置信度高的，相同则 `UpdatedAt` 新的，§19.17/§19.18 定的规矩）→ 代码对，文档过期 → 改文档。
+
+另修四处过期行号引用（`model.go:78` → `model.go:188` 等）。
+
+#### 这一轮钉上的用例
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `corelib/user/legacy_store_test.go` `TestLocalProfileFactsReportsAnUnreadableStore` | 库坏了要说「读不动」，不是「没有画像」 |
+| `corelib/doctor/profile_legacy_store_test.go` `TestProfileCheckSaysTheStoreCannotBeRead` | 核对面说「画像存在=读不动」，且这一项是 warn |
+| `guiapp/profile_state_test.go` `TestProfileStateReportsAStoreItCannotRead` | GUI 侧诊断状态带上读不动的原因 |
+| `corelib/user/feedback_marks_test.go` `TestRecordFeedbackClearsTheDeletedMark` | 回流撤删除标记（§4.5 的互斥不变量） |
+| 同文件 `TestRecordFeedbackClearsTheExpiredMark` | 回流撤过期标记（§15.3） |
+| `corelib/user/collector_budget_test.go` `TestCollectorSessionBudgetCountsDistinctValues` | 预算按取值个数算，且 5 个的上限还在 |
+| 同文件 `TestCollectorSessionBudgetResetsWithTheSession` | 会话结束预算清零 |
+
+**A/B 掏空**：五处守卫逐个掏空，对应的钉子都变红（三态 / doctor 第三态 / 撤删除标记 / 撤过期标记 / 预算口径）。
+
+#### 本轮没做的（独立审查报出，据实记下）
+
+- **取值归一只做了两条路**：关键词路与纠正识别路归一（`normalizeLangName` / `normalizeToolName`），**LLM 批量抽取那条路与工具落库那条路不归一** —— 批量抽回「偏好语言: golang」就原样存成 "golang"，而关键词路存的是 "Go"，画像里于是有两条。下一轮修（要动变更层，影响面比这一轮大）。
+- **`ExpireStale` 只在载入时跑**：长跑进程里过期维度的置信度不会归零，落盘与云端留着旧置信度，重启后才变 0（doc §15.3 要求归零）。
+- **多值维度没有维度级条数上限**：只有会话上限，跨会话可无限累积 → 画像可能把系统提示词撑大（doc 没定义这一条，属文档缺口）。
+- **技术水平的取值在两条采集路里是两种语言**：关键词路给 "senior"，LLM 路按提示原样给「资深」。
+- **`ApplyCorrection` 收下 evidence 却不用**（非雷区维度）：画像里留下的是自己合成的 `"User explicitly set to: X"`，用户原话与信号来源看不到。
+
+#### 验收结果
+
+- `corelib/user` + `corelib/doctor` 全包全绿；
+- 画像子集全绿（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）；
+- 上面两组在**新基线**（origin/main + 本轮改动）上复跑，全绿；
+- guiapp 全包回归（`go test ./guiapp/ -short`）全绿 —— 跑在 **rebase 前的 origin/main（`beccfede`）+ 本轮改动 + 别人那个文件两行本地临时补丁**上（那个补丁不提交）；
+- 写文档这段时间 origin/main 前进到 `39cf6bb0`（别人那批 ACP 特性，**没碰画像那些文件**）：rebase 之后又把上面两组复跑了一遍，仍全绿 —— **全包回归没在新基线上重跑**，这一点据实记下；
+- gofmt / 编码 / 净删除门禁通过；
+- **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的 `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、`emitDesktopBotIntake` 参数对不上）。错在**他们的文件**上，本轮没碰、也不该由本轮碰（与 §19.67 同一道理：不属画像这一轮的范围）。

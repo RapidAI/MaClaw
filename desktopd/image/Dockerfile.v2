@@ -60,7 +60,7 @@ RUN set -eux; \
       xvfb fluxbox xdotool x11vnc novnc python3 python3-websockify chromium \
       dbus-x11 xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf \
       thunar xfce4-terminal xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-notifyd \
-      xfce4-appfinder mousepad ristretto xarchiver adwaita-icon-theme xdg-utils \
+      xfce4-appfinder zenity mousepad ristretto xarchiver adwaita-icon-theme xdg-utils \
       locales tzdata fonts-noto-cjk fonts-noto-color-emoji \
       fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 \
       sudo ca-certificates curl wget gnupg git unzip xz-utils less nano procps psmisc iproute2 \
@@ -89,7 +89,7 @@ COPY --from=shim /src/libclose_range_shim.so /usr/lib/x86_64-linux-gnu/libclose_
 RUN echo /usr/lib/x86_64-linux-gnu/libclose_range_shim.so > /etc/ld.so.preload
 COPY fcitx5-profile /etc/xdg/fcitx5/profile
 # Clean desktop theme: xfwm4 (Arc) + picom (xrender, shadows/fades) + bottom
-# Plank dock, no xfce4-panel/xfdesktop, gray gradient wallpaper, Papirus icons,
+# Plank dock, no xfce4-panel/xfdesktop, light gray-blue diagonal wallpaper, Papirus icons,
 # Noto Sans CJK SC. Plank keeps a strut (hide-mode none) so maximized windows
 # stop above it, and it lists running apps for switching windows.
 COPY theme/xfce4-session.xml theme/xfwm4.xml theme/xsettings.xml /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/
@@ -107,7 +107,7 @@ COPY theme/maclaw-icon-64.png /usr/share/icons/hicolor/64x64/apps/maclaw.png
 RUN set -eux; \
     mkdir -p /etc/dconf/profile; printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user; dconf update; \
     mkdir -p /usr/share/backgrounds/maclaw /etc/maclaw; echo soft25 > /etc/maclaw/theme; gtk-update-icon-cache -f /usr/share/icons/hicolor || true; \
-    convert -size 1920x1200 radial-gradient:'#f1f3f5-#bfc4cb' -depth 8 /usr/share/backgrounds/maclaw/gray-gradient.png; \
+    convert -size 2400x2400 gradient:'#eef2f7-#c5ced9' -rotate 45 -gravity center -crop 1920x1200+0+0 +repage -depth 8 /usr/share/backgrounds/maclaw/gray-gradient.png; \
     printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MaClaw theme (wallpaper, picom, Plank)' \
       'Exec=/usr/bin/maclaw-theme' 'OnlyShowIn=XFCE;' 'X-GNOME-Autostart-Phase=Panel' > /etc/xdg/autostart/maclaw-theme.desktop; \
     for d in /etc/skel /home/desktop; do \
@@ -119,6 +119,9 @@ RUN set -eux; \
       printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=主目录' 'Icon=user-home' \
         'Exec=thunar /home/desktop' 'StartupWMClass=Thunar' 'Terminal=false' > $d/.local/share/applications/maclaw-home.desktop; \
       printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-home.desktop\n' > $d/.config/plank/dock1/launchers/home.dockitem; \
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=窗口' 'Comment=切换、最小化或关闭已打开的窗口' 'Icon=preferences-system-windows' \
+        'Exec=/desktop_supervisor.py windows' 'StartupWMClass=maclaw-windows' 'Terminal=false' 'NoDisplay=true' > $d/.local/share/applications/maclaw-windows.desktop; \
+      printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-windows.desktop\n' > $d/.config/plank/dock1/launchers/windows.dockitem; \
       printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-browser.desktop\n' > $d/.config/plank/dock1/launchers/maclaw-browser.dockitem; \
     done; \
     chown -R desktop:desktop /home/desktop/.config /home/desktop/.local; \

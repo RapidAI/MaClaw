@@ -143,6 +143,20 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 				dim.Confidence = dim.Confidence * 0.5
 			}
 		}
+		// 重新有值的写入要**撤掉删除标记与过期标记**：
+		//
+		//   - 删除标记（§4.5）：「有值」与「删过」**互斥** —— 用户删过这一
+		//     维，后来又有了新值，那条删除记录就不该再带着（不然跨端会把
+		//     这条值当「已删除」丢掉：用户刚产生的反馈跨端静默失效）。
+		//   - 过期标记（§15.3）：这一维刚有了新证据，不再是过期那条 ——
+		//     不撤的话，过期维度上的回流值永远不进提示词，而且**取决于
+		//     进程重启过没有**（重启时 ExpireStale 写下标记，没重启时
+		//     标记还是空的）。
+		//
+		// UpdateDimension 与 CorrectDimension 每次写入都做这两件事，
+		// 回流这条路以前一件都没做（§19.69）。
+		dim.ClearedAt = nil
+		dim.ExpiredAt = nil
 	} else {
 		// 跳过不改值，但证据照样多了一条：置信度 +0.1（D15）。
 		dim.Confidence = dim.Confidence + FeedbackConfidenceGain

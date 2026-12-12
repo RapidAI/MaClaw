@@ -61,7 +61,7 @@ curl -sI -H "Authorization: Bearer $T" \
 | 能力 | 说明 |
 | --- | --- |
 | 桌面 | Debian 12 + XFCE(xfwm4、Thunar、xfce4-terminal、Mousepad、LibreOffice Writer),`startxfce4` 启动;没有 XFCE 的旧镜像自动回退 fluxbox |
-| 外观 | 默认主题 `soft25`:淡彩渐变壁纸、浅色 Arc GTK/xfwm4 主题、Papirus 图标、Noto Sans CJK SC;无顶部面板、无桌面图标;底部居中磨砂 Plank dock 只钉浏览器、终端、文件管理器、主目录(Writer、Mousepad 仍在菜单里,不占任务栏;运行中的程序带指示点、点击切换窗口;hide-mode none 保留约 50px strut,最大化不压住 dock);picom(xrender、窗口圆角 12px、最大化/全屏保持直角、阴影+短淡入淡出、无 GPU)。见下文「桌面主题」 |
+| 外观 | 默认主题 `soft25`:浅灰蓝斜向渐变壁纸、浅色 Arc GTK/xfwm4 主题、Papirus 图标、Noto Sans CJK SC;无顶部面板、无桌面图标;底部居中磨砂 Plank dock 只钉浏览器、终端、文件管理器、主目录和一个固定「窗口」项(Writer、Mousepad 仍在菜单里,不占任务栏;运行中的程序带指示点、点自己的图标切换;「窗口」项列出已打开窗口并可切换、最小化、关闭,不是完整任务栏;hide-mode none 加 xfwm4 `margin_bottom=56`,最大化停在 dock 上方);picom(xrender、窗口圆角 12px、最大化/全屏保持直角、阴影+短淡入淡出、无 GPU)。见下文「桌面主题」 |
 | 浏览器 | Chromium,CDP 端口经 token gate 暴露;登录态写在每用户 profile 卷里 |
 | 共用浏览器 | 面板/底部 dock 的“网络浏览器”、应用菜单、`xdg-open`/`exo-open`、`x-www-browser` 都进入**同一个**受监管 Chromium(同 profile、同登录态、带 CDP):有窗口就恢复并激活(含最小化窗口),带链接就作为新标签打开;浏览器被关掉/崩溃时只重启浏览器(恢复 CDP 与登录态),不会再起第二套桌面。实现见 `desktop_supervisor.py browser` 与 `/usr/bin/maclaw-browser`、`/etc/chromium.d/zz-maclaw-shared-browser` |
 | 中文输入 | fcitx5 + 拼音,默认输入法列表 `keyboard-us` + `pinyin`,**Ctrl+Space** 切换;`GTK_IM_MODULE/QT_IM_MODULE/XMODIFIERS=fcitx`,`LANG=zh_CN.UTF-8` |
@@ -80,15 +80,15 @@ curl -sI -H "Authorization: Bearer $T" \
 
 ```sh
 # 在容器内(桌面会话的 DISPLAY / DBUS_SESSION_BUS_ADDRESS / HOME=/home/desktop)即时切换:
-maclaw-theme-variant soft25      # 默认:淡彩(25%)
+maclaw-theme-variant soft25      # 默认:浅灰蓝斜向渐变,无桌面图标
 maclaw-theme-variant soft40      # 中等淡彩;soft55 更浓
 maclaw-theme-variant soft-topbar # soft40 + 28px 顶栏(应用菜单、窗口按钮、托盘/fcitx、时钟)
 maclaw-theme-variant clean       # 灰色渐变;dark = Arc-Dark + 深色壁纸;colorful = 鲜艳渐变
 ```
 
 - 选择记在 `~/.config/maclaw-theme`;新桌面的默认值在镜像的 `/etc/maclaw/theme`。
-- 壁纸由 `theme/gen_wallpapers.py`(Pillow+numpy)程序生成,不含第三方图片;dark 壁纸用仓库自带的 MaClaw logo。
-- Plank 主题 `MaClaw-Light` / `MaClaw-Dark` 在 `/usr/share/plank/themes/`;启动项在 `~/.config/plank/dock1/launchers/`。底部只钉四项:浏览器、终端、文件管理器、主目录(`maclaw-home.desktop` 用 Thunar 打开 `/home/desktop`)。Writer 和 Mousepad 仍安装、仍在应用菜单,不钉在任务栏。浏览器启动项指向 supervisor 按用户生成的 `~/.local/share/applications/maclaw-browser.desktop`(StartupWMClass 匹配 `chromium (<profile>)`),dock 不会出现第二个浏览器图标。
+- 壁纸由 `theme/gen_wallpapers.py`(Pillow+numpy)程序生成,不含第三方图片;默认 `gray-gradient.png` 是左上到右下的浅灰蓝渐变,桌面不放图标或 logo。dark 壁纸用仓库自带的 MaClaw logo。
+- Plank 主题 `MaClaw-Light` / `MaClaw-Dark` 在 `/usr/share/plank/themes/`;启动项在 `~/.config/plank/dock1/launchers/`。底部钉浏览器、终端、文件管理器、主目录和一个固定「窗口」项(`maclaw-windows.desktop` 调 `desktop_supervisor.py windows`)。Writer 和 Mousepad 仍安装、仍在应用菜单,不钉在任务栏,也不把 xfce4-panel 加回来。「窗口」项先用 zenity 列出已打开窗口,再问切换、最小化或关闭(bookworm zenity 3.44 的额外按钮不带回所选行,所以分成两步;关闭走 `wmctrl -c`,没有 wmctrl 时用 Alt+F4)。浏览器启动项指向 supervisor 按用户生成的 `~/.local/share/applications/maclaw-browser.desktop`(StartupWMClass 匹配 `chromium (<profile>)`),dock 不会出现第二个浏览器图标。
 - picom `corner-radius = 12`(Debian bookworm 的 picom 9.1,只裁合成画面)。最大化、全屏、dock、菜单和提示排除在外,最大化仍填满 dock 上方的工作区。
 - Agent 侧:Plank、xfce4-panel 不在 `window_list` 里;工作区 `_NET_WORKAREA` 已扣除 dock/顶栏,`wmctrl` 最大化、app_probe、截图都不受影响;`keep_screen_awake` 不变。
 - 已有用户容器(或由旧 state 镜像重建的容器)的 home 保留旧配置,只有新容器使用新外观。

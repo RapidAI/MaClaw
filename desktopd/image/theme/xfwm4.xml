@@ -12,5 +12,7 @@
     <property name="placement_mode" type="string" value="center"/>
     <property name="snap_to_border" type="bool" value="true"/>
     <property name="wrap_windows" type="bool" value="false"/>
+    <!-- Centered Plank does not reserve the full bottom edge. This keeps a maximized window above the dock. -->
+    <property name="margin_bottom" type="int" value="56"/>
   </property>
 </channel>

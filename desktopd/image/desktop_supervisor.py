@@ -560,6 +560,10 @@ def main(argv):
         return open_shared_browser(argv[2:])
     if len(argv) == 3 and argv[1] == "ctl":
         return run_ctl(argv[2])
+    if len(argv) == 2 and argv[1] == "windows":
+        # Pinned dock item. Lists open windows and switches, minimizes or
+        # closes the one the person picks. Does not start xfce4-panel.
+        return dock_window_switcher()
     if len(argv) == 3 and argv[1] == "restore-login":
         if not valid_key(argv[2]):
             return 2
@@ -3824,10 +3828,12 @@ def set_ini_value(path, section, key, value):
     return write_if_changed(path, "\n".join(out) + "\n", 0o644)
 
 
-# Bottom dock only: browser, terminal, files, home. Writer and Mousepad stay
-# installed and in the menu; they are not pinned. The home item opens the
-# desktop user's folder, not a copied website or a second file manager.
-CLEAN_DOCK_ITEMS = ("maclaw-browser.dockitem", "xfce4-terminal.dockitem", "thunar.dockitem", "home.dockitem")
+# Bottom dock only: browser, terminal, files, home, and one pinned window
+# switcher. Writer and Mousepad stay installed and in the menu; they are not
+# pinned. The home item opens the desktop user's folder, not a copied website
+# or a second file manager. The switcher is not a taskbar: it opens a short
+# list of windows already open, then switches, minimizes or closes one.
+CLEAN_DOCK_ITEMS = ("maclaw-browser.dockitem", "xfce4-terminal.dockitem", "thunar.dockitem", "home.dockitem", "windows.dockitem")
 HOME_LAUNCHER = """[Desktop Entry]
 Type=Application
 Name=主目录
@@ -3835,6 +3841,16 @@ Icon=user-home
 Exec=thunar /home/desktop
 StartupWMClass=Thunar
 Terminal=false
+"""
+WINDOWS_LAUNCHER = """[Desktop Entry]
+Type=Application
+Name=窗口
+Comment=切换、最小化或关闭已打开的窗口
+Icon=preferences-system-windows
+Exec=/desktop_supervisor.py windows
+StartupWMClass=maclaw-windows
+Terminal=false
+NoDisplay=true
 """
 
 
@@ -3856,6 +3872,7 @@ rounded-corners-exclude = [
   "window_type = 'popup_menu'",
   "window_type = 'dropdown_menu'",
   "class_g = 'Plank'",
+  "class_g = 'Zenity'",
   "_NET_WM_STATE@:32a *= '_NET_WM_STATE_MAXIMIZED_VERT'",
   "_NET_WM_STATE@:32a *= '_NET_WM_STATE_FULLSCREEN'"
 ];
@@ -3868,6 +3885,7 @@ shadow-offset-x = -12;
 shadow-offset-y = -10;
 shadow-exclude = [
   "class_g = 'Plank'",
+  "class_g = 'Zenity'",
   "class_g = 'fcitx'",
   "window_type = 'desktop'",
   "window_type = 'dock'",
@@ -3899,7 +3917,7 @@ wintypes: {
 
 
 def install_clean_dock(root=Path("/")):
-    """Pin the four bottom icons for a new image and an already running one.
+    """Pin the bottom icons for a new image and an already running one.
 
     dconf's system db is the default only until the user database has the
     key. ensure() therefore also rewrites a text user dock list: Writer and
@@ -3909,6 +3927,15 @@ def install_clean_dock(root=Path("/")):
     system = root / "etc/dconf/db/local.d/10-maclaw-plank"
     if system.exists():
         set_ini_value(system, "net/launchpad/plank/docks/dock1", "dock-items", "[%s]" % ", ".join("'%s'" % item for item in CLEAN_DOCK_ITEMS))
+        # MaClaw-Light is the rounded translucent bar. Transparent is square
+        # and fully clear, which reads as no dock. An already running image
+        # picks this up on the next ensure without a rebuild.
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "theme", "'MaClaw-Light'")
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "alignment", "'center'")
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "position", "'bottom'")
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "hide-mode", "'none'")
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "zoom-enabled", "false")
+        set_ini_value(system, "net/launchpad/plank/docks/dock1", "lock-items", "true")
     for home in (root / "etc/skel", root / "home/desktop"):
         apps = home / ".local/share/applications"
         launchers = home / ".config/plank/dock1/launchers"
@@ -3916,6 +3943,8 @@ def install_clean_dock(root=Path("/")):
             continue
         write_if_changed(apps / "maclaw-home.desktop", HOME_LAUNCHER, 0o644)
         write_if_changed(launchers / "home.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-home.desktop\n", 0o644)
+        write_if_changed(apps / "maclaw-windows.desktop", WINDOWS_LAUNCHER, 0o644)
+        write_if_changed(launchers / "windows.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-windows.desktop\n", 0o644)
         for stale in ("libreoffice-writer.dockitem", "org.xfce.mousepad.dockitem"):
             try:
                 (launchers / stale).unlink()
@@ -3928,7 +3957,7 @@ def install_clean_dock(root=Path("/")):
 
 
 def clean_dock_list(value):
-    """The four pinned icons, plus anything the person added themselves.
+    """The pinned icons, plus anything the person added themselves.
 
     Writer and Mousepad were the old image default. They come off the bar.
     An icon the person pinned later stays, in the same order.
@@ -3961,6 +3990,73 @@ def set_user_dock_items(path):
     return write_if_changed(path, "\n".join(out) + "\n", 0o600)
 
 
+def xfwm4_with_dock_margin(text, px=None):
+    """Put the dock reserve into an xfwm4 channel, once.
+
+    The close/minimize/maximize button layout and every other property stay.
+    """
+    px = DOCK_RESERVE_PX if px is None else int(px)
+    prop = '    <property name="margin_bottom" type="int" value="%d"/>' % px
+    if 'name="margin_bottom"' in text:
+        return re.sub(r'[ \t]*<property name="margin_bottom" type="int" value="\d+"\s*/>', prop, text, count=1)
+    closing = text.rfind("  </property>")
+    if closing < 0:
+        return text
+    return text[:closing] + prop + "\n" + text[closing:]
+
+
+def install_dock_margin(root=Path("/")):
+    """Keep a maximized window above the dock on a new image and a running one.
+
+    The system channel is the default until a user channel exists. A running
+    session is updated over xfconf, which is what xfwm4 actually reads.
+    """
+    root = Path(root)
+    path = root / "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+    if path.exists():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            text = ""
+        if text:
+            write_if_changed(path, xfwm4_with_dock_margin(text), 0o644)
+    if root != Path("/"):
+        return
+    reserve_dock_workarea(DISPLAY_MIN)
+
+
+_dock_margin_set = set()
+
+
+def reserve_dock_workarea(display):
+    """Tell this display's xfwm4 to stop maximized windows above the dock.
+
+    Idempotent. A missing xfconf, or a window manager that is not up yet,
+    is retried by the next watch. Does not start a panel or touch Plank.
+    """
+    try:
+        display = int(display)
+    except (TypeError, ValueError):
+        return False
+    if display in _dock_margin_set or shutil.which("xfconf-query") is None:
+        return display in _dock_margin_set
+    env = desktop_env(display)
+    bus = Path("/tmp/.maclaw-dbus-%d" % display)
+    if bus.exists():
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s" % bus
+    try:
+        code = subprocess.call(
+            ["xfconf-query", "-c", "xfwm4", "-p", "/general/margin_bottom", "-n", "-t", "int", "-s", str(DOCK_RESERVE_PX)],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if code == 0:
+        _dock_margin_set.add(display)
+        return True
+    return False
+
+
 def install_browser_integration(root=Path("/")):
     """Make the desktop's browser entries open the supervised browser.
 
@@ -3970,6 +4066,7 @@ def install_browser_integration(root=Path("/")):
     """
     root = Path(root)
     install_clean_dock(root)
+    install_dock_margin(root)
     # v1 has no compositor. Only rewrite picom when this image already has one.
     if (root / "etc/xdg/picom.conf").exists() or (root / "usr/bin/picom").exists():
         write_if_changed(root / "etc/xdg/picom.conf", PICOM_CONF, 0o644)
@@ -7044,20 +7141,26 @@ def start_bot_desktop(key, display, proxy=""):
     write_pids(key, pids)
 
 
-# A bot display has no XFCE session: without a wallpaper and a window list a
-# minimized Chromium leaves a black screen with no way back. Each bot display
-# gets the theme wallpaper (feh sets the root pixmap once and exits) and a
-# light bottom xfce4-panel with only a tasklist. The panel runs on its own
-# private D-Bus with its own XDG config dir, so its xfconfd reads this panel
-# file, not the owner's ~/.config (shared by every display) and not the
-# xfconfd that xfwm4 already started on the bot's session bus. It sets a
-# strut, so a maximized Chromium ends above it. NO_AT_BRIDGE keeps it out of
-# the AT-SPI tree the agent reads. About 13 MB PSS per display.
+# A bot display has no XFCE session: without a wallpaper a minimized Chromium
+# leaves a black screen. Each display gets the theme wallpaper (feh sets the
+# root pixmap once and exits) and a bottom-centered rounded translucent Plank
+# dock, not the full XFCE taskbar (no menu, window list, tray or clock).
+# The owner's dock is started by XFCE autostart; a bot has no session, so the
+# supervisor starts Plank once on a private D-Bus with its own config dir.
+# A centered Plank does not reserve the full bottom edge, so xfwm4's margin
+# keeps a maximized window above the dock. The watch loop only checks that
+# the dock is still alive: it does not rewrite it, restart it, or kill it.
+# A leftover xfce4-panel from an older supervisor is quit once.
+# NO_AT_BRIDGE keeps the dock out of the AT-SPI tree the agent reads.
 
 BOT_PANEL_SIZE = 34
+# Icon plus the theme's padding, for both the 36px user dock and the 40px bot
+# dock. xfwm4 subtracts this from a maximized window. A centered Plank strut
+# does not, so the same value is the no-wmctrl fill fallback.
+DOCK_RESERVE_PX = 56
 BOT_PANEL_RETRY_SECONDS = 60
 BOT_WALLPAPERS = {
-    "soft25": "maclaw-soft-25.jpg", "soft40": "maclaw-soft-40.jpg", "soft55": "maclaw-soft-55.jpg",
+    "soft25": "gray-gradient.png", "soft40": "maclaw-soft-40.jpg", "soft55": "maclaw-soft-55.jpg",
     "soft-topbar": "maclaw-soft-40.jpg", "dark": "maclaw-dark.jpg", "colorful": "maclaw-colorful.jpg",
     "topbar": "maclaw-colorful.jpg", "clean": "gray-gradient.png",
 }
@@ -7158,7 +7261,7 @@ def set_bot_wallpaper(display, log):
     if wall and shutil.which("feh"):
         argv = ["feh", "--no-fehbg", "--bg-fill", wall]
     elif shutil.which("xsetroot"):
-        argv = ["xsetroot", "-solid", "#dde1ea"]
+        argv = ["xsetroot", "-solid", "#d7dee8"]
     else:
         return
     try:
@@ -7180,13 +7283,45 @@ lock-items=true
 pressure-reveal=false
 dock-items=[%s]
 """
-# MaClaw-Light without transparency: a bot display has no compositor (picom
-# alone would cost ~27 MB), and Plank's translucent fill is drawn over black
-# there, which showed a gray box. Same light colours, opaque, square.
-BOT_DOCK_THEME = """# MaClaw bot dock (MaClaw-Light, opaque). Written by /desktop_supervisor.py.
+# Same rounded translucent bar as MaClaw-Light. Plank paints this alpha itself
+# only when a compositor is running; ensure_bot_panel starts picom once for the
+# bot display and does not restart it. Without picom the same shape is written
+# opaque, so the bar does not become a gray box on black.
+BOT_DOCK_THEME = """# MaClaw bot dock (MaClaw-Light). Written by /desktop_supervisor.py.
 [PlankTheme]
-TopRoundness=0
-BottomRoundness=0
+TopRoundness=10
+BottomRoundness=10
+LineWidth=1
+OuterStrokeColor=0;;0;;0;;40
+FillStartColor=255;;255;;255;;175
+FillEndColor=245;;246;;250;;160
+InnerStrokeColor=255;;255;;255;;120
+
+[PlankDockTheme]
+HorizPadding=6
+TopPadding=2
+BottomPadding=3
+ItemPadding=8
+IndicatorSize=4
+IconShadowSize=0
+UrgentBounceHeight=0
+LaunchBounceHeight=0
+FadeOpacity=1
+ClickTime=120
+UrgentBounceTime=0
+LaunchBounceTime=0
+ActiveTime=150
+SlideTime=150
+FadeTime=150
+HideTime=150
+GlowSize=0
+GlowTime=0
+GlowPulseTime=2000
+"""
+BOT_DOCK_THEME_OPAQUE = """# MaClaw bot dock without a compositor. Same shape, opaque fill.
+[PlankTheme]
+TopRoundness=10
+BottomRoundness=10
 LineWidth=1
 OuterStrokeColor=200;;203;;210;;255
 FillStartColor=250;;250;;252;;255
@@ -7214,20 +7349,21 @@ GlowSize=0
 GlowTime=0
 GlowPulseTime=2000
 """
-# (dock item, Name, Icon, StartupWMClass, command). {profile} and {lo} are
-# this bot's Chromium profile and LibreOffice user dir. A launcher is shown
-# only when its program is installed.
+# (dock item, Name, Icon, StartupWMClass, command, installed path). {profile}
+# and {home} are this display's Chromium profile and the desktop user's home.
+# Same order as the owner's dock, including the pinned window switcher. A
+# launcher is shown only when its program is installed. LibreOffice stays
+# installed and in the menu.
 BOT_DOCK_APPS = (
     ("browser", "Chromium", "chromium", "chromium ({profile})", ["/usr/bin/maclaw-browser"], "/usr/bin/maclaw-browser"),
-    ("files", "文件管理器", "org.xfce.thunar", "Thunar", ["thunar"], "thunar"),
     ("terminal", "终端", "org.xfce.terminal", "Xfce4-terminal", ["xfce4-terminal"], "xfce4-terminal"),
-    ("writer", "LibreOffice Writer", "libreoffice-writer", "libreoffice-writer", ["libreoffice", "--writer", "-env:UserInstallation=file://{lo}"], "/usr/share/applications/libreoffice-writer.desktop"),
-    ("calc", "LibreOffice Calc", "libreoffice-calc", "libreoffice-calc", ["libreoffice", "--calc", "-env:UserInstallation=file://{lo}"], "/usr/share/applications/libreoffice-calc.desktop"),
-    ("impress", "LibreOffice Impress", "libreoffice-impress", "libreoffice-impress", ["libreoffice", "--impress", "-env:UserInstallation=file://{lo}"], "/usr/share/applications/libreoffice-impress.desktop"),
+    ("files", "文件管理器", "org.xfce.thunar", "Thunar", ["thunar"], "thunar"),
+    ("home", "主目录", "user-home", "Thunar", ["thunar", "{home}"], "thunar"),
+    ("windows", "窗口", "preferences-system-windows", "maclaw-windows", ["/desktop_supervisor.py", "windows"], "/desktop_supervisor.py"),
 )
 
 
-BOT_DOCK_IDS = {'browser': 'maclaw-bot-browser', 'files': 'thunar', 'terminal': 'xfce4-terminal', 'writer': 'libreoffice-writer', 'calc': 'libreoffice-calc', 'impress': 'libreoffice-impress'}
+BOT_DOCK_IDS = {'browser': 'maclaw-bot-browser', 'terminal': 'xfce4-terminal', 'files': 'thunar', 'home': 'maclaw-home', 'windows': 'maclaw-windows'}
 
 
 def bot_app_env_script(display):
@@ -7251,12 +7387,16 @@ def bot_app_env_script(display):
 
 
 def write_bot_dock(key, display, cfg):
-    """Settings, launchers and desktop entries of one bot display's dock."""
+    """Settings, launchers and desktop entries of one bot display's dock.
+
+    Written only when the dock is started. A later watch does not call this:
+    rewriting the keyfile would make Plank reload and look like a restart.
+    """
     user = user_key_of(key)
     if not user:
-        return
+        return False
     profile = screen_profile(user, display)
-    lo = ROOT / key / "libreoffice"
+    home = os.environ.get("HOME") or "/home/desktop"
     run = cfg / "run"
     write_if_changed(run, bot_app_env_script(display), 0o700)
     apps = cfg / "data" / "applications"
@@ -7265,7 +7405,7 @@ def write_bot_dock(key, display, cfg):
     for item, name, icon, wmclass, argv, needs in BOT_DOCK_APPS:
         if not (os.path.exists(needs) or shutil.which(needs)):
             continue
-        cmd = " ".join(shlex.quote(part.format(profile=profile, lo=lo)) for part in [str(run)] + argv)
+        cmd = " ".join(shlex.quote(part.format(profile=profile, home=home)) for part in [str(run)] + argv)
         desktop = "\n".join([
             "[Desktop Entry]", "Type=Application", "Name=%s" % name, "Icon=%s" % icon,
             "Exec=%s" % cmd, "StartupWMClass=%s" % wmclass.format(profile=profile), "Terminal=false", "",
@@ -7276,7 +7416,8 @@ def write_bot_dock(key, display, cfg):
         write_if_changed(path, desktop, 0o600)
         write_if_changed(launchers / ("%s.dockitem" % item), "[PlankDockItemPreferences]\nLauncher=file://%s\n" % path, 0o600)
         items.append("'%s.dockitem'" % item)
-    write_if_changed(cfg / "data" / "plank" / "themes" / "MaClaw-Bot" / "dock.theme", BOT_DOCK_THEME, 0o600)
+    theme = BOT_DOCK_THEME if shutil.which("picom") else BOT_DOCK_THEME_OPAQUE
+    write_if_changed(cfg / "data" / "plank" / "themes" / "MaClaw-Bot" / "dock.theme", theme, 0o600)
     write_if_changed(cfg / "glib-2.0" / "settings" / "keyfile", BOT_DOCK_SETTINGS % ", ".join(items), 0o600)
     link = cfg / BOT_DOCK_NAME
     if not link.is_symlink():
@@ -7287,6 +7428,7 @@ def write_bot_dock(key, display, cfg):
         # Started under its own name: maclaw-theme's "pgrep -x plank" must
         # keep seeing only the owner's dock.
         os.symlink(shutil.which("plank"), str(link))
+    return True
 
 
 def desktop_menu_entry(text, run):
@@ -7303,105 +7445,85 @@ def desktop_menu_entry(text, run):
     return "\n".join(out) + "\n"
 
 
-def write_desktop_panel(key, display, cfg):
-    """Taskbar config of one display: launchers and a menu that run on it."""
-    run = cfg / "run"
-    write_if_changed(run, bot_app_env_script(display), 0o700)
-    user = user_key_of(key) if is_bot_key(key) else ""
-    profile = screen_profile(user, display) if user else ""
-    lo = ROOT / key / "libreoffice"
-    panel_dir = cfg / "xfce4" / "panel"
-    names = []
-    for n, (item, name, icon, wmclass, argv, needs) in enumerate(BOT_DOCK_APPS[:4]):
-        if not (os.path.exists(needs) or shutil.which(needs)):
-            continue
-        if item == "browser":
-            argv = ["/usr/bin/maclaw-browser"]
-        cmd = " ".join(shlex.quote(part.format(profile=profile, lo=lo)) for part in [str(run)] + list(argv))
-        entry = "\n".join(["[Desktop Entry]", "Type=Application", "Name=%s" % name, "Icon=%s" % icon,
-                           "Exec=%s" % cmd, "Terminal=false", ""])
-        fname = "%s.desktop" % item
-        write_if_changed(panel_dir / ("launcher-%d" % (10 + len(names))) / fname, entry, 0o600)
-        names.append(fname)
-    # Whisker Menu reads its button from its own rc file.
-    write_if_changed(panel_dir / "whiskermenu-1.rc", "button-title=应用程序\nshow-button-title=true\nshow-button-icon=true\n", 0o600)
-    apps = cfg / "data" / "applications"
-    src = Path("/usr/share/applications")
-    if src.is_dir():
-        for path in src.glob("*.desktop"):
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            write_if_changed(apps / path.name, desktop_menu_entry(text, run), 0o600)
-    write_if_changed(cfg / "xfce4" / "xfconf" / "xfce-perchannel-xml" / "xfce4-panel.xml", bot_panel_xml(names), 0o600)
+def quit_display_panels(display):
+    """Quit a leftover full taskbar on this display. Never touches Plank.
 
-
-def kill_display_docks(display):
-    """Plank docks on this display: the taskbar replaces them."""
+    An older supervisor started xfce4-panel and killed the dock. After this
+    file is deployed the next watch quits that panel once, so an already
+    running container converges without a rebuild. The owner's session dock
+    and a bot dock are left running.
+    """
     for entry in PROC.iterdir():
         if not entry.name.isdigit():
             continue
-        argv = proc_argv(int(entry.name))
-        if not argv or os.path.basename(argv[0]) not in ("plank", BOT_DOCK_NAME):
+        pid = int(entry.name)
+        argv = proc_argv(pid)
+        if not argv or os.path.basename(argv[0]) != "xfce4-panel":
             continue
         try:
             raw = (entry / "environ").read_bytes().split(b"\0")
         except OSError:
             continue
-        # The XFCE session exports DISPLAY=:N.0, the supervisor :N.
         if ("DISPLAY=:%d" % display).encode() in raw or ("DISPLAY=:%d.0" % display).encode() in raw:
-            kill_pid(int(entry.name))
+            kill_pid(pid)
 
 
 def ensure_bot_panel(key, display, pids=None, log=None):
-    """Wallpaper and the bottom taskbar on a running display.
+    """Wallpaper and the bottom-centered dock on a running display.
 
-    Every display (the owner's and each bot's) gets the full XFCE taskbar
-    (menu, launchers, window list, tray, clock) instead of a bare dock, so the
-    person sees and works a whole desktop. It runs on a private D-Bus with
-    its own config dir (not ~/.config, shared by every display); its strut
-    keeps maximized windows above it, so screen coordinates stay whole-screen.
-    Started at most once per BOT_PANEL_RETRY_SECONDS. Never touches Chromium.
+    The owner's Plank is started by XFCE autostart. A bot has no session, so
+    this starts Plank once on a private bus. A later watch only checks that
+    the recorded dock is still alive: it does not rewrite the dock, restart
+    it, or kill it. A leftover xfce4-panel is quit. Never starts the full
+    taskbar and never touches Chromium. MACLAW_BOT_PANEL=0 skips the dock.
     """
-    if shutil.which("dbus-daemon") is None or shutil.which("xfce4-panel") is None:
-        return
     if os.environ.get("MACLAW_BOT_PANEL", "1").strip() == "0":
         return
     if not Path("/tmp/.X11-unix/X%d" % display).exists():
         return
     if pids is None:
         pids = current_pids(key, display)
+    quit_display_panels(display)
+    try:
+        reserve_dock_workarea(display)
+    except Exception as exc:  # a missing xfconf must not stop the dock
+        print("dock margin: %s" % exc, file=sys.stderr)
+    if display == DISPLAY_MIN:
+        # The session dock is not this process. Leave it alone, including
+        # when it has not appeared yet: the next watch must not start a second one.
+        return
     panel = pids.get("panel")
     if pid_alive(panel):
         argv = proc_argv(panel) or [""]
-        if os.path.basename(argv[0]) != BOT_DOCK_NAME:
-            if display == DISPLAY_MIN:
-                kill_display_docks(display)  # the session's autostart dock
+        if os.path.basename(argv[0]) == BOT_DOCK_NAME:
             return
-        kill_pid(pids.pop("panel"))  # the old dock gives way to the taskbar
+        # A panel recorded by an older supervisor. Quit it, then start the dock
+        # below. A dock that is already the recorded process is never killed.
+        kill_pid(pids.pop("panel"))
+        kill_pid(pids.pop("panelbus", None))
     now = time.time()
     if now - _bot_panel_tried.get(key, 0) < BOT_PANEL_RETRY_SECONDS:
         return
     _bot_panel_tried[key] = now
+    if shutil.which("plank") is None or shutil.which("dbus-daemon") is None:
+        return
     home = ROOT / key
     home.mkdir(mode=0o700, exist_ok=True)
     if log is None:
         log = open(home / "desktop.log", "ab")
-    if display != DISPLAY_MIN:
-        set_bot_wallpaper(display, log)
+    set_bot_wallpaper(display, log)
     cfg = home / "panel-config"
     try:
-        write_desktop_panel(key, display, cfg)
-        write_if_changed(cfg / "gtk-3.0" / "gtk.css", BOT_PANEL_CSS, 0o600)
+        if not write_bot_dock(key, display, cfg):
+            return
     except OSError as exc:
-        print("desktop panel config: %s" % exc, file=sys.stderr)
+        print("desktop dock config: %s" % exc, file=sys.stderr)
         return
-    kill_display_docks(display)
     env = desktop_env(display)
     env["XDG_CONFIG_HOME"] = str(cfg)
     env["XDG_CONFIG_DIRS"] = str(cfg)
     env["XDG_DATA_HOME"] = str(cfg / "data")
+    env["GSETTINGS_BACKEND"] = "keyfile"
     env["NO_AT_BRIDGE"] = "1"
     for name in ("QT_ACCESSIBILITY", "QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "SESSION_MANAGER"):
         env.pop(name, None)
@@ -7411,17 +7533,25 @@ def ensure_bot_panel(key, display, pids=None, log=None):
         os.unlink(bus)
     except OSError:
         pass
-    # xfconfd is started by this bus and inherits its environment: the
-    # panel's own config dir.
     pids["panelbus"] = spawn(["dbus-daemon", "--session", "--nofork", "--nopidfile", "--address=unix:path=%s" % bus], env, log).pid
     for _ in range(40):
         if Path(bus).exists():
             break
         time.sleep(0.05)
     env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s" % bus
-    pids["panel"] = spawn(["xfce4-panel", "--disable-wm-check"], env, log).pid
+    # One compositor for this display, started with the dock and not again.
+    # Plank's translucent fill is a gray box on black without it.
+    if shutil.which("picom") and not pids.get("picom"):
+        picom = ["picom"]
+        if Path("/etc/xdg/picom.conf").is_file():
+            picom += ["--config", "/etc/xdg/picom.conf"]
+        picom += ["--backend", "xrender", "--daemon"]
+        pids["picom"] = spawn(picom, env, log).pid
+    # The symlink name is what pgrep and desktop_part see. Plank has no
+    # --preferences flag; GSETTINGS_BACKEND=keyfile reads the file written above.
+    pids["panel"] = spawn([str(cfg / BOT_DOCK_NAME)], env, log).pid
     write_pids(key, pids)
-    log_event("desktop_panel_started", key=key, display=display)
+    log_event("desktop_dock_started", key=key, display=display)
 
 
 def ensure_gates():
@@ -9028,6 +9158,152 @@ def ctl_windows(request):
     return {"ok": True, "windows": windows, "wmctrl": shutil.which("wmctrl") is not None}
 
 
+DOCK_CHROME_CLASSES = ("xfdesktop", "xfce4-panel", "wrapper-2.0", "plank", "maclaw-windows", "zenity")
+
+
+def dock_window_rows(windows):
+    """Open windows a person can switch, minus the dock, panel and this picker.
+
+    Same classes window_list skips, plus the picker itself so it is not listed
+    as a window to switch to. Agent ctl and AT-SPI are not called from here.
+    """
+    rows = []
+    for info in windows or []:
+        if str(info.get("class") or "").strip().lower() in DOCK_CHROME_CLASSES:
+            continue
+        title = str(info.get("title") or info.get("class") or "窗口").replace("\n", " ").strip() or "窗口"
+        rows.append((str(info.get("id") or ""), title[:48], bool(info.get("minimized"))))
+    return rows
+
+
+def dock_window_menu(rows):
+    """Zenity radio list of open windows. OK prints the hidden id column.
+
+    Bookworm zenity 3.44 does not print the selected row when an extra button
+    is pressed, so minimize and close are a second dialog. Empty when nothing
+    is open.
+    """
+    if not rows:
+        return ["zenity", "--info", "--title=窗口", "--width=360", "--text=没有已打开的窗口"]
+    argv = ["zenity", "--list", "--radiolist", "--title=窗口", "--width=460", "--height=320",
+            "--text=选择要操作的窗口",
+            "--column=选", "--column=编号", "--column=窗口", "--column=状态",
+            "--hide-column=2", "--print-column=2",
+            "--ok-label=选择", "--cancel-label=取消"]
+    for n, (wid, title, minimized) in enumerate(rows, 1):
+        argv.extend(["TRUE" if n == 1 else "FALSE", wid, "%d. %s" % (n, title), "最小化" if minimized else "打开"])
+    return argv
+
+
+def dock_window_action_menu():
+    """Second dialog. Extra-button labels are printed; cancel prints nothing."""
+    return ["zenity", "--question", "--title=窗口", "--width=360",
+            "--text=对这个窗口做什么？",
+            "--ok-label=切换", "--cancel-label=取消",
+            "--extra-button=最小化", "--extra-button=关闭"]
+
+
+def dock_window_action(label):
+    """Map the picker's button to a ctl window action. Unknown stays a switch."""
+    return {"切换": "activate", "最小化": "minimize", "关闭": "close"}.get(str(label or "").strip(), "activate")
+
+
+def dock_window_choice(returncode, stdout, stderr=""):
+    """Question dialog result: switch, minimize, close, or nothing on cancel.
+
+    zenity 3.44 writes an extra-button label with printf (stdout) and exits 1,
+    the same code as cancel. OK exits 0 and prints no label.
+    """
+    label = ""
+    for blob in (stdout, stderr):
+        for line in (blob or "").splitlines():
+            text = line.strip()
+            if text in ("最小化", "关闭", "切换"):
+                label = text
+    if returncode == 0:
+        return "activate"
+    if label:
+        return dock_window_action(label)
+    return ""
+
+
+def dock_window_apply(wid, action):
+    """Switch, minimize or politely close one window id from the picker.
+
+    The hidden column is the hex id ctl_window_info prints. A decimal string
+    is not accepted: int("42", 16) would aim at a different window.
+    """
+    if action not in ("activate", "minimize", "close"):
+        return
+    text = str(wid or "").strip().lower()
+    if text.startswith("0x"):
+        text = text[2:]
+    if not text or any(ch not in "0123456789abcdef" for ch in text):
+        return
+    try:
+        number = int(text, 16)
+    except (TypeError, ValueError):
+        return
+    if number <= 0:
+        return
+    if shutil.which("wmctrl"):
+        if action == "minimize":
+            ctl_run(["xdotool", "windowminimize", str(number)])
+        elif action == "close":
+            ctl_run(["wmctrl", "-i", "-c", wid])
+        else:
+            ctl_run(["wmctrl", "-i", "-a", wid])
+        return
+    number = str(number)
+    if action == "minimize":
+        ctl_run(["xdotool", "windowminimize", number])
+    elif action == "close":
+        ctl_run(["xdotool", "windowactivate", "--sync", number])
+        ctl_run(["xdotool", "key", "--clearmodifiers", "alt+F4"])
+    else:
+        ctl_run(["xdotool", "windowmap", number])
+        ctl_run(["xdotool", "windowactivate", "--sync", number])
+
+
+def dock_window_switcher():
+    """Pinned dock item: list open windows, then switch, minimize or close one.
+
+    Uses the same polite close as ctl (wmctrl -c, else Alt+F4). It does not
+    start xfce4-panel, and it does not rewrite window_list or the AT-SPI tree.
+    """
+    os.environ.setdefault("DISPLAY", ":20")
+    try:
+        ids, active = ctl_client_windows()
+        windows = [ctl_window_info(wid, active) for wid in ids]
+    except OSError:
+        windows = []
+    rows = dock_window_rows(windows)
+    if shutil.which("zenity") is None:
+        print("zenity is not installed", file=sys.stderr)
+        return 1
+    env = os.environ.copy()
+    env["NO_AT_BRIDGE"] = "1"
+    try:
+        picked = subprocess.run(dock_window_menu(rows), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+    if not rows or picked.returncode != 0:
+        return 0
+    chosen_lines = [line.strip() for line in picked.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+    wid = chosen_lines[-1] if chosen_lines else ""
+    if not wid:
+        return 0
+    try:
+        chosen = subprocess.run(dock_window_action_menu(), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+    action = dock_window_choice(chosen.returncode, chosen.stdout.decode("utf-8", "replace"), chosen.stderr.decode("utf-8", "replace"))
+    if not action:
+        return 0
+    dock_window_apply(wid, action)
+    return 0
+
+
 def ctl_find_window(request):
     raw = str(request.get("id") or "").strip()
     ids, active = ctl_client_windows()
@@ -9096,11 +9372,12 @@ def ctl_window(request):
         elif ctl_maximize_by_key(wid):
             steps = []
         else:
-            # Without wmctrl: fill the work area the panel leaves free.
+            # Without wmctrl: fill the work area, still stopping above the dock.
             code, out, _ = ctl_run(["xprop", "-root", "_NET_WORKAREA"], timeout=3)
             nums = [int(n) for n in re.findall(r"\d+", out.decode().split("=", 1)[-1])][:4] if code == 0 else []
             if len(nums) < 4:
                 nums = [0, 0] + ctl_screen_size()
+            nums = dock_work_area(nums, ctl_screen_size())
             steps = [["xdotool", "windowactivate", str(wid)], ["xdotool", "windowmove", str(wid), str(nums[0]), str(nums[1])],
                      ["xdotool", "windowsize", str(wid), str(nums[2]), str(nums[3])]]
     elif op in ("move", "resize", "move_resize"):
@@ -9137,6 +9414,24 @@ def ctl_window(request):
         # maximized=false that reads like a failure.
         window["filled_work_area"] = True
     return {"ok": True, "do": op, "window": window, "method": method}
+
+
+def dock_work_area(nums, screen):
+    """Shrink a full-screen work area so a fill stops above the dock.
+
+    A work area that already ends at or above the reserve is returned as it
+    is, so the xfwm4 margin and this fallback are not applied twice.
+    """
+    try:
+        nums = [int(n) for n in list(nums)[:4]]
+        height = int(screen[1])
+    except (TypeError, ValueError, IndexError):
+        return list(nums) if nums is not None else []
+    if len(nums) < 4 or height <= 0:
+        return nums
+    if nums[1] + nums[3] > height - DOCK_RESERVE_PX:
+        nums[3] = max(50, height - nums[1] - DOCK_RESERVE_PX)
+    return nums
 
 
 def ctl_screen_size():

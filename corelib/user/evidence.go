@@ -30,18 +30,25 @@ type BatchObservation struct {
 // 一个 owner 一个 collector（§12.1）：updateCounts 与批量队列都按 owner 分开，
 // A 的证据不会进 B 的档案。
 type Collector struct {
-	model        *Model
-	batchQueue   []pendingObservation
-	updateCounts map[string]int // dimension → updates this session
-	mu           sync.Mutex
+	model      *Model
+	batchQueue []pendingObservation
+	// sessionValues 记每个维度本会话写过哪些**取值**（键是小写，大小写算
+	// 同一个）。
+	//
+	// 预算按**取值个数**算，不按写入次数算（§19.3：一个多值维度每会话最多
+	// 5 个取值）。以前这里记的是「写了几次」，于是「Go、Python、Go、Go、
+	// Python」把 5 个额度用光 —— 用户只是把同一件事说了三遍，第 3 个语言
+	// 却永远记不上（maxValuesPerSession 的注释自己写着 distinct values）。
+	sessionValues map[string]map[string]bool
+	mu            sync.Mutex
 }
 
 // NewCollector creates an evidence collector bound to a user model.
 func NewCollector(model *Model) *Collector {
 	return &Collector{
-		model:        model,
-		batchQueue:   nil,
-		updateCounts: make(map[string]int),
+		model:         model,
+		batchQueue:    nil,
+		sessionValues: make(map[string]map[string]bool),
 	}
 }
 
@@ -687,7 +694,7 @@ func (c *Collector) ResetSession() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.updateCounts = make(map[string]int)
+	c.sessionValues = make(map[string]map[string]bool)
 }
 
 // tryUpdate attempts to update a dimension, respecting the session limit and
@@ -699,8 +706,9 @@ func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 	if canonical == "" {
 		return false
 	}
-	if c.updateCounts[canonical] >= c.sessionLimit(canonical) {
-		// Rate limited: already updated this dimension this session
+	if c.sessionValueCount(canonical) >= c.sessionLimit(canonical) {
+		// Rate limited: this dimension already took enough **distinct values**
+		// this session（重复说同一个值不算额度 —— §19.69）。
 		return false
 	}
 	if c.cooldownBlocks(canonical, value) {
@@ -709,10 +717,32 @@ func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 
 	err := c.model.UpdateDimension(canonical, value, evidence)
 	if err == nil {
-		c.updateCounts[canonical]++
+		c.noteSessionValue(canonical, value)
 		return true
 	}
 	return false
+}
+
+// noteSessionValue 记下这个维度本会话写过的一个取值。
+func (c *Collector) noteSessionValue(dimension string, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	seen, ok := c.sessionValues[dimension]
+	if !ok {
+		seen = map[string]bool{}
+		c.sessionValues[dimension] = seen
+	}
+	seen[strings.ToLower(value)] = true
+}
+
+// sessionValueCount 说这个维度本会话写过几个**不同的取值**。
+//
+// 预算是「取值个数」，不是「写入次数」（§19.3：多值维度每会话最多 5 个
+// 取值）。同一件事说三遍不该把额度吃光 —— 那样第 3 个语言永远记不上。
+func (c *Collector) sessionValueCount(dimension string) int {
+	return len(c.sessionValues[dimension])
 }
 
 // sessionLimit is how many updates one dimension may take per session.

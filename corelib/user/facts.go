@@ -7,6 +7,8 @@ package user
 // 运维对着两个数猜哪里出了问题。
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -53,21 +55,35 @@ func ProfileFactsOf(profile Profile) ProfileFacts {
 //
 // 读的是**落盘那份**：另一个进程（`maclaw-cli doctor`）没有运行期状态，
 // 只有磁盘上这份是真的 —— 而 §19.43 步骤 1 指定的核对面就是那条命令。
-func LocalProfileFacts(filePath string, ownerID string) (ProfileFacts, bool) {
+//
+// **三态，不是两态**（§19.69）：
+//
+//   - 存储不在 → (facts, false, nil)：确实没有画像；
+//   - 存储在但**读不动**（库损坏 / 被独占锁 / 目录读不了）→ (facts, false, err)；
+//   - 读到了 → (facts, true, nil)。
+//
+// 「读不动」以前也报成「没有画像」：运维看到「画像存在=否」会去找「为什么
+// 没采到」，而真相是「存储坏了，要修存储」—— 方向完全相反（§18.2 的反馈
+// 回路）。
+func LocalProfileFacts(filePath string, ownerID string) (ProfileFacts, bool, error) {
 	storePath := localStorePath(filePath, ownerID)
 	if _, err := os.Stat(userModelDBPath(storePath)); err != nil {
-		return ProfileFacts{}, false
+		if errors.Is(err, os.ErrNotExist) {
+			return ProfileFacts{}, false, nil
+		}
+		// 目录都读不了：这是「读不动」，不是「没有画像」。
+		return ProfileFacts{}, false, fmt.Errorf("stat user model store: %w", err)
 	}
 	store, err := openUserModelStoreReadOnly(storePath)
 	if err != nil {
-		return ProfileFacts{}, false
+		return ProfileFacts{}, false, err
 	}
 	defer store.db.Close()
 	profile, err := loadUserProfile(store.db)
 	if err != nil {
-		return ProfileFacts{}, false
+		return ProfileFacts{}, false, err
 	}
-	return ProfileFactsOf(profile), true
+	return ProfileFactsOf(profile), true, nil
 }
 
 // localStorePath 是某个 owner 的存储文件路径。
