@@ -4565,3 +4565,91 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 - 推上去的那棵树本身编不过（`origin/main` 带着别人未完成的
   `guiapp/desktop_bot_hub.go`）—— 错在**他们的文件**上，本轮没碰、也不该由本轮碰
   （与 §19.67 同一道理：不属画像这一轮的范围）。
+
+## §19.72 多值维度存进去的是一整串 —— 一条取值就是一条
+
+§19.70 末尾记下的第二条（LLM 路多值不切分）这一轮做了。形态不是维度错了，是
+**集合的成员错了**：多值维度的取值集合里，本该一个一个的取值，被整串塞进去当
+成了**一个**成员。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| LLM 一行里的几个取值被当成一个取值 | 模型回「偏好语言: Go, Python」，采集那条路把**整串**写进去：画像里那条取值就叫「Go, Python」。三个后果：①之后再有关键词路写「Python」，集合变成「Go, Python」加「Python」—— 同一件事记了两遍，画像读出来是「Go、Python、Python」；②认档是按**包含关系**判的（`exclusiveGroupIndex` 用 `strings.Contains`），整串「上午、晚上」落在「上午」那一档 —— 再写「晚上」时判成换档，整串被摘掉，画像只剩「晚上」、置信度砍半；③会话额度按**取值个数**算（§19.3），一条两个取值只算一份 | `corelib/user/model.go`：新增 `splitProfileValue(dimension, value)` —— **拆分**那把尺子；`corelib/user/evidence.go` `applyBatchResults`：一行里的几个取值逐条落，每条带自己的证据 |
+
+### 判据：一条取值就是一条
+
+多值维度的取值集合里，成员是**单个取值**：一句给了几个，就在集合里落几个。
+
+- **多值维度**：按明确分隔符拆（「、」「，」「,」「;」「；」、换行），每条再走归一；
+- **单值维度**：不拆 —— 一条就是一条（技术水平那种「资深、专家」由档位归一收成
+  一个名字，§19.44；沟通方式、办事偏好是用户自己的话，拆开只取一半会把意思改窄）；
+- **斜杠不是分隔符**：它出现在单个取值里面 —— C/C++、C#、CI/CD、.NET。拿它当分隔符
+  会把一个取值劈成两个，而**劈出来的每一条都是画像里的一条错结论**。宁可少拆，
+  不可错拆。
+
+归一与拆分是**两把尺子**，都放在变更层：归一那把是 `normalizeProfileValue`
+（§19.44，五扇门共用），拆分这把是 `splitProfileValue`（本节）。写入口共用：
+
+| 路 | 落点 |
+| --- | --- |
+| LLM 批量抽取 | `corelib/user/evidence.go` `applyBatchResults`：一行里的几个取值逐条落，每条带自己的证据（证据写的是**这一条**取值，§17.1 的逐条核对才对得上） |
+| 采集（关键词路）与工具纠正（雷区） | `corelib/user/model.go` `UpdateDimension`：多值分支逐条并入 —— 雷区那条路本来就该一条一条加（用户说「以后别用 PDF、PPT」是两条雷区，不是一条叫「PDF、PPT」的雷区；雷区过滤按单条比对） |
+| 纠正（用户亲口说的） | `corelib/user/model.go` `CorrectDimensionWithEvidence` → `splitUserValues`（一直就是拆的，这一轮只把分隔符收紧） |
+| 回流 | `corelib/user/feedback.go` `RecordFeedback`：与采集、纠正、合并同一把尺子（§19.65 定的「同一维度一个判据」） |
+
+### 三处为什么这么定
+
+1. **拆在变更层，不在采集层**：同一个维度有多处写入口时判据要共用一套（§19.65）。
+   只在采集层拆，工具纠正与回流那两条路就会把整串塞回去 —— 同一维度两种写法，
+   画像里又是两条取值。
+2. **档位按条判，不按整串判**：协作节奏「上午、晚上」拆成两条后走互斥判据 ——
+   不同档=换结论、置信度降一档（§19.64），后写的档位赢。这与「用户明说的结论
+   覆盖先前的」是同一条口径。
+3. **证据逐条**：以前一行只有一条证据，拆完之后每条取值各带一条（写的是这一条
+   取值），画像里逐条对得上；反过来整串塞进去时，证据写的是整串，画像里看不出
+   哪一条成员是从哪句话来的。
+
+### 钉子
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `corelib/user/multi_value_split_test.go` `TestBatchResultSplitsIntoSeparateValues` | LLM 一行里的两个取值落成两条，不是一条整串 |
+| 同文件 `TestLaterValueDoesNotDuplicateTheCombinedOne` | 之后再写「Python」不多出一条（同一件事不记两遍） |
+| 同文件 `TestExclusiveTierIsJudgedPerValue` | 互斥档位按条判：同一条档位再写一次是加强，置信度不降 |
+| 同文件 `TestSessionBudgetCountsEachValue` | 会话额度按**取值个数**算（一条两个取值占两份） |
+| 同文件 `TestFreeTextSingleValueDimensionIsNotSplit` | 单值自由文本维度不拆（用户自己的话不拆） |
+| 同文件 `TestSlashIsNotASeparator` | C/C++ 是一个语言，不劈成两个 |
+| 同文件 `TestTabooCorrectionAddsOneTabooEach` | 工具纠正那条路：雷区一条一条加 |
+| 同文件 `TestCorrectDimensionSplitsUserValues` | 纠正那条路：用户说「Go、Python」落成两条 |
+| 同文件 `TestRecordFeedbackSplitsIntoSeparateValues` | 回流那条路与采集同一把尺子 |
+
+### A/B 掏空五轮
+
+| 轮次 | 掏空什么 | 变红的用例 |
+| --- | --- | --- |
+| 一 | LLM 批量路不拆（整串写进去） | 2 条（拆成两条 / 额度按取值个数算） |
+| 二 | 变更层不拆（`UpdateDimension` 整串并） | 1 条（雷区一条一条加） |
+| 三 | 斜杠又成分隔符 | 1 条（C/C++ 是一个语言） |
+| 四 | 回流那条路不拆 | 1 条（回流与采集同一把尺子） |
+| 五 | 单值维度也拆 | 1 条（自由文本单值维度不拆） |
+
+### 本轮没做的
+
+- `ExpireStale` 只在载入时跑（§19.70 剩下的那条）；
+- 多值维度没有维度级条数上限（文档缺口）：一条 LLM 输出拆成 20 个取值也照收，
+  只有会话额度（每会话 5 个取值）挡着；
+- **已经存进画像的整串取值不会被追溯拆开** —— 这一轮改的是新写入的那些。老画像
+  里那条「Go, Python」还在，要清理得单独做（下一轮候选）；
+- 协作节奏那条「上午、晚上」拆完之后画像只留后写的那一档（换结论口径，§19.64）——
+  这不是漏做，是这一维本来就只放一档。
+
+### 验收结果
+
+- `corelib/user` + `corelib/doctor` 全包全绿；
+- 画像子集（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）全绿；
+- guiapp 全包回归（`go test ./guiapp/ -short -timeout 40m`）全绿 ——
+  `ok  github.com/RapidAI/CodeClaw/guiapp  623.679s`；
+- gofmt / 编码门禁通过；
+- **推上去的那棵树本身编不过**（`origin/main` 带着别人未完成的
+  `guiapp/desktop_bot_hub.go`：两处参数/字段对不上）—— 错在**他们的文件**上，
+  本轮没碰、也不该由本轮碰（与 §19.67、§19.71 同一道理：不属画像这一轮的范围）。

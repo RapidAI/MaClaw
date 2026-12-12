@@ -819,12 +819,21 @@ func (c *Collector) applyBatchResults(result string) int {
 		if !ok {
 			continue
 		}
-		if c.tryUpdate(dimension, value, Evidence{
-			Observation: fmt.Sprintf("Batch LLM analysis: %s", value),
-			Timestamp:   time.Now(),
-			Source:      "llm",
-		}) {
-			applied++
+		// 一行里的几个取值是**几条**取值（§19.72）：模型一句「偏好语言:
+		// Go, Python」要落成两条。整串塞进去的话，画像里会有一条叫
+		// 「Go, Python」的取值（之后再写「Python」就成两条，同一件事记了
+		// 两遍），会话额度也少算一个（额度按取值个数算，§19.3）。
+		//
+		// 每条带自己的证据：证据写的是**这一条**取值，画像里逐条对得上
+		// （§17.1 的逐条核对）。
+		for _, part := range splitProfileValue(dimension, value) {
+			if c.tryUpdate(dimension, part, Evidence{
+				Observation: fmt.Sprintf("Batch LLM analysis: %s", part),
+				Timestamp:   time.Now(),
+				Source:      "llm",
+			}) {
+				applied++
+			}
 		}
 	}
 	return applied

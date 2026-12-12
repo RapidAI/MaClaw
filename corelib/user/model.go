@@ -261,28 +261,36 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		// 用户的「偏好 Go」当场消失（§12.2：多值维度取并集）。
 		existing := dimensionValueSet(*dim)
 		hadValues := len(existing) > 0
-		if index, conflict := exclusiveConflict(existing, newValue, meta.ExclusiveGroups); conflict {
-			// 互斥取值：换掉那一档，置信度下降。
-			//
-			// **整档一起换**（§19.64）：同一档可能不止一个取值（「上午」与
-			// 「早上」是同一档，两个都在）。只换掉一个的话，剩下的那个与新值
-			// 仍然打架 —— 画像里就还是有两档作息。
-			tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
-			dim.Values = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), newValue))
-			dim.Confidence = dim.Confidence * 0.5
-		} else {
-			// 补充：并入取值集合，证据变多，置信度往上走一点。
-			dim.Values = sortValues(mergeValues(existing, newValue))
-			if !hadValues {
-				// 第一条取值：与单值维度同口径，从 0.5 起步。
-				dim.Confidence = 0.5
+		// 一条取值就是一条（§19.72）：模型一句「偏好语言: Go, Python」是
+		// **两条**取值。整串塞进去的话，画像里会有一条叫「Go, Python」的
+		// 取值 —— 之后再写「Python」就成两条（同一件事记了两遍），互斥档位
+		// 也会被整串当成一档（§19.64）。
+		for _, part := range splitProfileValue(name, newValue) {
+			if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
+				// 互斥取值：换掉那一档，置信度下降。
+				//
+				// **整档一起换**（§19.64）：同一档可能不止一个取值（「上午」与
+				// 「早上」是同一档，两个都在）。只换掉一个的话，剩下的那个与新值
+				// 仍然打架 —— 画像里就还是有两档作息。
+				tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
+				existing = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), part))
+				dim.Confidence = dim.Confidence * 0.5
 			} else {
-				dim.Confidence = dim.Confidence + (1.0-dim.Confidence)*0.1
-				if dim.Confidence > 1.0 {
-					dim.Confidence = 1.0
+				// 补充：并入取值集合，证据变多，置信度往上走一点。
+				existing = sortValues(mergeValues(existing, part))
+				if !hadValues {
+					// 第一条取值：与单值维度同口径，从 0.5 起步。
+					dim.Confidence = 0.5
+				} else {
+					dim.Confidence = dim.Confidence + (1.0-dim.Confidence)*0.1
+					if dim.Confidence > 1.0 {
+						dim.Confidence = 1.0
+					}
 				}
 			}
+			hadValues = true
 		}
+		dim.Values = existing
 		dim.Value = primaryValue(dim.Values)
 		dim.UpdatedAt = time.Now()
 		dim.ExpiredAt = nil
@@ -928,12 +936,16 @@ func primaryValue(values []string) string {
 
 // splitUserValues splits an explicit user value into a multi-value set.
 //
-// 只按明确的分隔符切（「、」「，」「,」「;」「；」「/」），不按「和」切 ——
+// 只按明确的分隔符切（「、」「，」「,」「;」「；」），不按「和」切 ——
 // 「Go 和 Rust 团队」切错了比不切更糟。
+//
+// **'/' 不是分隔符**（§19.72）：它出现在单个取值里面 —— C/C++、C#、
+// CI/CD、.NET。拿它当分隔符会把一个取值劈成两个，而劈出来的每一条都是
+// 画像里的一条**错结论**。宁可少拆，不可错拆。
 func splitUserValues(dimension string, value string) []string {
 	parts := strings.FieldsFunc(value, func(r rune) bool {
 		switch r {
-		case '、', '，', ',', ';', '；', '/', '\n':
+		case '、', '，', ',', ';', '；', '\n':
 			return true
 		}
 		return false
@@ -954,4 +966,20 @@ func splitUserValues(dimension string, value string) []string {
 		return []string{fallback}
 	}
 	return sortValues(values)
+}
+
+// splitProfileValue 把一条取值拆成「几条取值」（§19.72）。
+//
+// 多值维度的集合里，成员是**单个取值**：一句「偏好语言: Go, Python」要落成
+// 两条，不是一条叫「Go, Python」的取值。单值维度不拆 —— 一条就是一条
+// （技术水平那种「资深、专家」由档位归一收成一个名字，§19.44）。
+//
+// 这是**拆分**那把尺子；归一那把尺子是 normalizeProfileValue（§19.44）。
+// 两把尺子都在变更层，写入口共用（采集、纠正、工具、合并、回流）。
+func splitProfileValue(dimension string, value string) []string {
+	meta, ok := DimensionMeta(dimension)
+	if !ok || !meta.Multi {
+		return []string{value}
+	}
+	return splitUserValues(dimension, value)
 }
