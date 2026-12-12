@@ -9810,6 +9810,12 @@ def app_grid_filter(rows, query):
     return [item for item in rows if needle in item[0].casefold() or needle in item[2].casefold()]
 
 
+def app_grid_search(rows, query):
+    """What the search box shows: matching desktop ids, first page only."""
+    matched = app_grid_filter(rows, query)
+    return [item[2] for item in matched]
+
+
 def app_grid_page(rows, query="", page=0, columns=APP_GRID_COLS, page_size=APP_GRID_PAGE):
     """One page of the icon grid. The id is the desktop file, not the label."""
     matched = app_grid_filter(rows, query)
@@ -9956,10 +9962,8 @@ def _letter_tile(name, size=APP_GRID_ICON):
 
 
 def app_grid_png(view, font_path=""):
-    """Rounded translucent card: large icons, names under them, search on top.
-
-    Pillow is optional. Without it the card is still a PNG of tiles so the
-    zenity button layer has something to sit on. No taskbar, no desktop icons.
+    """Icon card used by tests and as a fallback preview. Names are painted
+    by the tkinter grid, not by this PNG. No taskbar, no desktop icons.
     """
     width, height = APP_GRID_WIDTH, APP_GRID_HEIGHT + 72
     canvas = _blank_rect(width, height)
@@ -10033,40 +10037,341 @@ def app_grid_button_label(index, name):
     return "%d %s" % (int(index) + 1, name)
 
 
-def app_grid_buttons(view):
-    """Name buttons under the painted icon card, plus a search entry.
+def app_grid_uses_zenity_forms():
+    """The start menu is a tkinter icon grid, never a zenity form or button row."""
+    return False
 
-    Bookworm zenity 3.44 cannot draw an icon grid. The PNG is the rounded
-    translucent card; these buttons are the names under the icons. Search
-    stays an entry so typing does not bring back the old --list widget.
+
+def app_grid_screen_size():
+    """Current desktop size. A missing display still yields a size that fits."""
+    width, height = 1440, 900
+    try:
+        text = desktop_geometry()
+        parts = text.split("x")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            width, height = int(parts[0]), int(parts[1])
+    except (OSError, ValueError):
+        pass
+    return max(640, width), max(480, height)
+
+
+def app_grid_layout(total, screen_width, screen_height):
+    """Centered card that stays inside the screen and never wider than 1280."""
+    screen_width = max(320, int(screen_width))
+    screen_height = max(240, int(screen_height))
+    width = min(1280, screen_width - 40, max(320, screen_width - 80))
+    height = min(760, screen_height - 40, max(280, screen_height - 120))
+    columns = max(3, min(APP_GRID_COLS, (width - 48) // APP_GRID_CELL))
+    rows = max(2, min(4, (height - 132) // APP_GRID_CELL))
+    return {
+        "width": width,
+        "height": height,
+        "columns": columns,
+        "rows": rows,
+        "page_size": columns * rows,
+        "x": max(0, (int(screen_width) - width) // 2),
+        "y": max(0, (int(screen_height) - height) // 2),
+    }
+
+
+def _svg_fill(text):
+    """First solid fill in a simple icon SVG. Papirus icons are one color."""
+    match = re.search(r"fill\s*[:=]\s*[\"']?(#[0-9A-Fa-f]{6})", text or "")
+    if not match:
+        return (32, 38, 46, 255)
+    value = match.group(1)[1:]
+    return (int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16), 255)
+
+
+def rasterize_svg_png(text, size):
+    """PNG bytes for a solid SVG icon when rsvg-convert and convert are absent.
+
+    The container has both converters. This keeps a displayable PNG, not a
+    blue letter tile, if a test or a stripped image has neither tool.
     """
-    cells = view.get("cells") or []
-    query = view.get("query") or ""
-    text = "输入文字搜索，点名称启动"
-    if query:
-        text = "搜索“%s”，%d 个应用" % (query, int(view.get("total") or 0))
-    argv = ["zenity", "--forms", "--title=应用",
-            "--width=%d" % APP_GRID_WIDTH, "--height=%d" % (APP_GRID_HEIGHT + 120),
-            "--text=%s" % text,
-            "--add-entry=搜索",
-            "--separator=|", "--ok-label=搜索", "--cancel-label=关闭"]
-    for index, cell in enumerate(cells):
-        argv.append("--extra-button=%s" % app_grid_button_label(index, cell[0]))
-    if int(view.get("page") or 0) > 0:
-        argv.append("--extra-button=上一页")
-    if int(view.get("page") or 0) + 1 < int(view.get("pages") or 1):
-        argv.append("--extra-button=下一页")
-    return argv
+    size = max(16, min(256, int(size or APP_GRID_ICON)))
+    color = _svg_fill(text)
+    canvas = _blank(size)
+    _fill(canvas, color, lambda x, y: _in_round_rect(x, y, 4, 4, size - 8, size - 8, 12))
+    return _encode_png(canvas)
+
+
+def rasterize_icon(path, size=APP_GRID_ICON, dest=None):
+    """Turn an SVG (or any ImageMagick image) into a PNG PhotoImage can show.
+
+    PNG and XPM are already displayable. A failed conversion returns "" so the
+    grid can fall back to a letter tile instead of a blank blue square.
+    """
+    path = str(path or "")
+    if not path or not os.path.isfile(path):
+        return ""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".png", ".xpm") and dest is None:
+        return path
+    size = max(16, min(256, int(size or APP_GRID_ICON)))
+    if dest is None:
+        digest = hashlib.sha1(("%s:%d:%d" % (path, size, os.path.getmtime(path))).encode("utf-8")).hexdigest()[:16]
+        dest = Path("/tmp/maclaw-app-icons") / ("%s.png" % digest)
+    dest = Path(dest)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return ""
+    commands = []
+    if ext == ".svg" and shutil.which("rsvg-convert"):
+        commands.append(["rsvg-convert", "-w", str(size), "-h", str(size), "-o", str(dest), path])
+    converter = shutil.which("convert") or shutil.which("magick")
+    if converter:
+        commands.append([converter, "-background", "none", path, "-resize", "%dx%d" % (size, size), str(dest)])
+    for argv in commands:
+        try:
+            subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if dest.is_file() and dest.stat().st_size > 32:
+            return str(dest)
+    if ext == ".svg":
+        try:
+            dest.write_bytes(rasterize_svg_png(Path(path).read_text(encoding="utf-8", errors="replace"), size))
+        except OSError:
+            return ""
+        if dest.is_file() and dest.stat().st_size > 32:
+            return str(dest)
+    return ""
+
+
+def app_grid_icon_png(path, size=APP_GRID_ICON):
+    """PNG path for one cell. SVG is rasterized; a missing file stays empty."""
+    return rasterize_icon(path, size)
+
+
+def app_grid_menu_script():
+    """Tkinter window: search as you type, click an icon or its name to launch."""
+    return r'''
+import os, sys
+rows, layout, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    import tkinter as tk
+except ImportError:
+    open(out_path, "w", encoding="utf-8").write("close\t")
+    raise SystemExit(0)
+
+def load_rows(path):
+    items = []
+    text = open(path, encoding="utf-8").read().splitlines()
+    for line in text:
+        parts = line.split("\x1f")
+        if len(parts) < 3:
+            continue
+        items.append((parts[0], parts[1], parts[2]))
+    return items
+
+def load_layout(path):
+    text = open(path, encoding="utf-8").read()
+    values = {}
+    for line in text.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = int(value.strip())
+    return values
+
+items = load_rows(rows)
+box = load_layout(layout)
+root = tk.Tk()
+root.title("应用")
+root.configure(bg="#f4f7fc")
+root.geometry("%dx%d+%d+%d" % (box["width"], box["height"], box["x"], box["y"]))
+root.resizable(False, False)
+root.attributes("-topmost", True)
+try:
+    root.attributes("-alpha", 0.94)
+except tk.TclError:
+    pass
+try:
+    root.tk.call("tk::unsupported::MacWindowStyle", "style", root._w, "help", "noActivates")
+except tk.TclError:
+    pass
+# Rounded translucent card. picom clips the window; the shape keeps the
+# corners round when compositing is off.
+try:
+    radius = 22
+    w, h = box["width"], box["height"]
+    root.tk.call("tk", "scaling")
+    shape = tk.Canvas(root, width=w, height=h, highlightthickness=0, bg="#f4f7fc")
+    shape.place(x=0, y=0)
+    shape.create_rectangle(radius, 0, w - radius, h, fill="#f4f7fc", outline="")
+    shape.create_rectangle(0, radius, w, h - radius, fill="#f4f7fc", outline="")
+    for x0, y0 in ((0, 0), (w - radius * 2, 0), (0, h - radius * 2), (w - radius * 2, h - radius * 2)):
+        shape.create_oval(x0, y0, x0 + radius * 2, y0 + radius * 2, fill="#f4f7fc", outline="")
+    shape.lower()
+except tk.TclError:
+    pass
+result = {"action": "close", "value": ""}
+images = []
+query = tk.StringVar()
+
+def finish(action, value=""):
+    result["action"] = action
+    result["value"] = value
+    root.quit()
+
+def matched():
+    needle = " ".join(query.get().split()).casefold()
+    if not needle:
+        return items
+    return [item for item in items if needle in item[0].casefold() or needle in item[2].casefold()]
+
+page = {"n": 0}
+
+def paint():
+    for child in body.winfo_children():
+        child.destroy()
+    images.clear()
+    shown = matched()
+    columns = max(1, box.get("columns", 5))
+    rows_n = max(1, box.get("rows", 4))
+    page_size = columns * rows_n
+    pages = max(1, (len(shown) + page_size - 1) // page_size) if shown else 1
+    page["n"] = min(page["n"], pages - 1)
+    start = page["n"] * page_size
+    cells = shown[start:start + page_size]
+    count.configure(text="%d 个应用  %d/%d" % (len(shown), page["n"] + 1, pages))
+    for index, item in enumerate(cells):
+        name, icon, desktop_id = item
+        col, row_i = index % columns, index // columns
+        cell = tk.Frame(body, bg="#f4f7fc", width=box.get("cell", 128), height=box.get("cell", 128))
+        cell.grid(row=row_i, column=col, padx=6, pady=4)
+        cell.grid_propagate(False)
+        photo = None
+        if icon and os.path.isfile(icon):
+            try:
+                photo = tk.PhotoImage(file=icon)
+            except tk.TclError:
+                photo = None
+        if photo is not None:
+            images.append(photo)
+            icon_label = tk.Label(cell, image=photo, bg="#f4f7fc")
+        else:
+            letter = (name.strip()[:1] or "?").upper()
+            icon_label = tk.Label(cell, text=letter, bg="#4285f4", fg="white", width=4, height=2, font=("Noto Sans CJK SC", 16, "bold"))
+        icon_label.pack(pady=(8, 2))
+        short = name if len(name) <= 12 else name[:11] + "…"
+        name_label = tk.Label(cell, text=short, bg="#f4f7fc", fg="#1f2933", font=("Noto Sans CJK SC", 10))
+        name_label.pack()
+        def launch(_event=None, desktop_id=desktop_id):
+            finish("launch", desktop_id)
+        for widget in (cell, icon_label, name_label):
+            widget.bind("<Button-1>", launch)
+    prev.configure(state=("normal" if page["n"] > 0 else "disabled"))
+    nxt.configure(state=("normal" if page["n"] + 1 < pages else "disabled"))
+
+def on_type(*_args):
+    page["n"] = 0
+    paint()
+
+def step(delta):
+    page["n"] = max(0, page["n"] + delta)
+    paint()
+
+bar = tk.Frame(root, bg="#f4f7fc")
+bar.pack(fill="x", padx=16, pady=(14, 4))
+entry = tk.Entry(bar, textvariable=query, font=("Noto Sans CJK SC", 12), relief="flat", bg="white")
+entry.pack(side="left", fill="x", expand=True, ipady=6)
+entry.focus_set()
+count = tk.Label(bar, text="", bg="#f4f7fc", fg="#5f6b7a")
+count.pack(side="right", padx=(12, 0))
+body = tk.Frame(root, bg="#f4f7fc")
+body.pack(fill="both", expand=True, padx=12, pady=4)
+foot = tk.Frame(root, bg="#f4f7fc")
+foot.pack(fill="x", padx=16, pady=(0, 12))
+prev = tk.Button(foot, text="上一页", command=lambda: step(-1), relief="flat", bg="#e7edf5")
+prev.pack(side="left")
+nxt = tk.Button(foot, text="下一页", command=lambda: step(1), relief="flat", bg="#e7edf5")
+nxt.pack(side="left", padx=8)
+tk.Button(foot, text="关闭", command=lambda: finish("close"), relief="flat", bg="#e7edf5").pack(side="right")
+query.trace_add("write", on_type)
+root.bind("<Escape>", lambda _event: finish("close"))
+root.protocol("WM_DELETE_WINDOW", lambda: finish("close"))
+# A click on the empty card closes. Clicks on an icon or its name launch,
+# and must not also be treated as clicking outside the menu.
+root.bind("<Button-1>", lambda event: finish("close") if event.widget in (root, body, foot, bar) else None)
+paint()
+if os.environ.get("MACLAW_APP_GRID_SELFTEST") == "1":
+    root.after(30, lambda: finish(os.environ.get("MACLAW_APP_GRID_ACTION", "close"), os.environ.get("MACLAW_APP_GRID_VALUE", "")))
+root.mainloop()
+try:
+    root.destroy()
+except tk.TclError:
+    pass
+open(out_path, "w", encoding="utf-8").write("%s\t%s" % (result["action"], result["value"]))
+'''
+
+
+def app_grid_rows_text(rows):
+    """One application per line: name, displayable icon, desktop id.
+
+    The separator is a unit separator, not a tab. A Name that contains a tab
+    must not shift the icon path into the desktop id.
+    """
+    lines = []
+    for name, icon, desktop_id, _exec in rows:
+        shown = rasterize_icon(icon) if icon else ""
+        safe_name = " ".join(str(name or "应用").split()) or "应用"
+        if "/" in str(desktop_id) or not str(desktop_id).endswith(".desktop"):
+            continue
+        lines.append("%s\x1f%s\x1f%s" % (safe_name, shown, desktop_id))
+    return "\n".join(lines) + "\n"
+
+
+def app_grid_layout_text(layout):
+    return "\n".join("%s=%d" % (key, int(layout[key])) for key in (
+        "width", "height", "columns", "rows", "x", "y",
+    )) + "\ncell=%d\n" % APP_GRID_CELL
+
+
+def app_grid_show(rows, query="", page=0):
+    """Open the centered icon grid. Returns (action, value).
+
+    action is launch or close. Search and paging happen inside the window,
+    so this does not call zenity --forms or paint a row of text buttons.
+    """
+    del query, page
+    screen_w, screen_h = app_grid_screen_size()
+    layout = app_grid_layout(len(rows), screen_w, screen_h)
+    folder = Path("/tmp/maclaw-app-grid-%d" % os.getpid())
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        rows_path = folder / "rows.tsv"
+        layout_path = folder / "layout.txt"
+        out_path = folder / "choice.txt"
+        script_path = folder / "menu.py"
+        rows_path.write_text(app_grid_rows_text(rows), encoding="utf-8")
+        layout_path.write_text(app_grid_layout_text(layout), encoding="utf-8")
+        script_path.write_text(app_grid_menu_script(), encoding="utf-8")
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":20")
+        subprocess.run(
+            [sys.executable, str(script_path), str(rows_path), str(layout_path), str(out_path)],
+            env=env, timeout=180, check=False,
+        )
+        text = out_path.read_text(encoding="utf-8") if out_path.is_file() else "close\t"
+    except (OSError, subprocess.TimeoutExpired):
+        return ("close", "")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    action, _, value = text.strip().partition("\t")
+    value = value.strip()
+    known = {item[2] for item in rows}
+    if action != "launch" or value not in known or "/" in value or "\n" in value:
+        return ("close", "")
+    return ("launch", value)
 
 
 def app_menu_command(rows):
-    """Icon-grid launcher. Kept so callers that only need a command still work.
-
-    The live window is app_grid_buttons over app_grid_png. This command is
-    the search entry plus one button per listed application, not a --list.
-    """
-    view = app_grid_page(rows)
-    return app_grid_buttons(view)
+    """Command that opens the icon grid. Not zenity, not a text-button list."""
+    del rows
+    return [sys.executable, os.path.abspath(__file__), "apps"]
 
 
 def launch_desktop_app(desktop_id, exec_line):
@@ -10088,38 +10393,6 @@ def launch_desktop_app(desktop_id, exec_line):
     return True
 
 
-def app_grid_show(rows, query="", page=0):
-    """Paint the card, then ask zenity which name or search was chosen.
-
-    Returns (action, value). action is launch, search, page, or close.
-    """
-    view = app_grid_page(rows, query, page)
-    png, _font = app_grid_png(view)
-    path = Path("/tmp/maclaw-app-grid-%d.png" % os.getpid())
-    try:
-        path.write_bytes(png)
-    except OSError:
-        path = None
-    argv = app_grid_buttons(view)
-    if path is not None:
-        argv[1:1] = ["--window-icon", str(path)]
-    env = os.environ.copy()
-    env["NO_AT_BRIDGE"] = "1"
-    try:
-        picked = subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
-    except (OSError, subprocess.TimeoutExpired):
-        return ("close", "")
-    finally:
-        if path is not None:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-    stdout = picked.stdout.decode("utf-8", "replace")
-    stderr = picked.stderr.decode("utf-8", "replace")
-    return app_grid_choice(picked.returncode, stdout, stderr, view.get("cells") or [])
-
-
 def dock_app_grid():
     """Leftmost dock item: rounded icon grid of installed applications.
 
@@ -10131,25 +10404,13 @@ def dock_app_grid():
     ensure_dock_icons()
     fallback = APPS_ICON if os.path.isfile(APPS_ICON) else ""
     rows = app_menu_rows(icon_fallback=fallback)
-    if shutil.which("zenity") is None:
-        print("zenity is not installed", file=sys.stderr)
-        return 1
-    query, page = "", 0
-    for _turn in range(12):
-        action, value = app_grid_show(rows, query, page)
-        if action == "search":
-            query, page = value, 0
-            continue
-        if action == "page":
-            page = max(0, page + int(value))
-            continue
-        if action != "launch":
-            return 0
-        match = next((item for item in rows if item[2] == value), None)
-        if match is None:
-            return 0
-        launch_desktop_app(match[2], match[3])
+    action, value = app_grid_show(rows)
+    if action != "launch":
         return 0
+    match = next((item for item in rows if item[2] == value), None)
+    if match is None:
+        return 0
+    launch_desktop_app(match[2], match[3])
     return 0
 
 

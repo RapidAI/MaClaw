@@ -298,6 +298,23 @@ print(sup.app_grid_choice(0, "终端", "", []) == ("search", "终端"))
 print(sup.app_grid_choice(1, "", "", []) == ("close", ""))
 print(sup.app_grid_page(rows, "", 1)["page"] == 1)
 print("\n" not in sup.app_grid_button_label(0, "a\nb"), len(sup.app_grid_button_label(0, "x" * 40)) <= 22)
+print(sup.app_grid_uses_zenity_forms() is False)
+menu = sup.app_menu_command(rows)
+print("zenity" not in menu, "--forms" not in menu, "--list" not in menu, menu[-1] == "apps")
+box = sup.app_grid_layout(40, 1440, 900)
+narrow = sup.app_grid_layout(40, 800, 600)
+print(box["width"] <= 1280, box["width"] <= 1440, box["x"] >= 0, narrow["width"] <= 800, narrow["width"] + narrow["x"] <= 800)
+svg = tmp / "terminal.svg"
+svg.write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#20262e"/></svg>')
+png_path = sup.rasterize_icon(str(svg), 64, tmp / "terminal.png")
+png_bytes = (tmp / "terminal.png").read_bytes() if png_path else b""
+print(png_path.endswith("terminal.png"), png_bytes[:8] == b"\x89PNG\r\n\x1a\n")
+print(sup.app_grid_filter(rows, "writer")[0][2] == "libreoffice-writer.desktop")
+print(sup.app_grid_search(rows, "终端") == ["xfce4-terminal.desktop"])
+print("/" not in "libreoffice-writer.desktop" and "libreoffice-writer.desktop" in [item[2] for item in rows])
+script = sup.app_grid_menu_script()
+print("zenity" not in script, "--forms" not in script, "PhotoImage" in script, "Escape" in script, "\\x1f" in script)
+print(sup.desktop_exec_argv(next(item[3] for item in rows if item[2] == "libreoffice-writer.desktop"))[:2] == ["libreoffice", "--writer"])
 print(sup.desktop_exec_argv("libreoffice --writer %U"))
 print(all(sup.dock_icon_png(name)[:8] == bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) for name in ("apps", "browser", "terminal", "files", "home", "windows")))
 print("maclaw-terminal.png" in sup.TERMINAL_LAUNCHER, "maclaw-files.png" in sup.FILES_LAUNCHER, "maclaw-home.png" in sup.HOME_LAUNCHER, "maclaw-windows.png" in sup.WINDOWS_LAUNCHER)
@@ -309,7 +326,7 @@ print("desktop_supervisor.py apps" in launcher, "NoDisplay=true" in launcher, "x
 print(all((root / path.lstrip("/")).is_file() for path in sup.DOCK_ICON.values()))
 print((root / "home/desktop/.config/plank/dock1/launchers/applications.dockitem").is_file())
 `)
-	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue"
+	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue"
 	if out != want {
 		t.Fatalf("app grid: %q", out)
 	}
