@@ -4225,21 +4225,87 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 **钉子留到下一轮**：并发竞争在**不开** `-race` 的测试里是绿的，只能靠 race detector 抓
 —— 钉子得是「`-race` 下那两条用例不红」，不是普通用例。
 
+### 19.68 复查轮五十二：汉字被当成「词内字符」 + 只读诊断在老库上撒谎
 
+本轮三处真缺陷。其中两处是「同一件事两处判据不一致」那种形状 —— 判据写反了**不会让任何既有测试变红**，只能靠对着代码读出来。第三处来自一次独立审查（存储层横扫），结论逐条回代码核对过。
 
+#### 缺陷一：汉字被当成「词内字符」—— 画像取值在中文语境下永远匹配不上
 
+`guiapp/bubao_profile_recall.go` 的 `bubaoProfileWordRune`（现在在 `:564`）用 `unicode.IsLetter(r) || unicode.IsNumber(r)` 判「这个词内字符」—— **汉字也是 letter**。于是：
 
+| 场景 | 期望 | 实际 |
+| --- | --- | --- |
+| 画像写着「VS Code」、项目叫「用VS Code重构登录模块」 | 命中 | **不命中**（左侧那个「用」被判成词内字符） |
+| 画像写着「Go」、项目叫「用Go语言重构登录模块」 | 命中 | **不命中** |
+| 雷区写着「Java」、候选文案写着「用Java重构登录模块」 | **拦下** | **漏放** |
 
+取值不是编的：采集端把 `vscode` / `vs code` / `visual studio code` 归一成 **「VS Code」**（`corelib/user/evidence.go` 的 `canonicalToolNames`），语言表里就是 Go / Java / Python / Rust 这一串。
 
+**为什么是错的**：采集端（`corelib/user/evidence.go:264` 的 `isWordBoundaryChar`）只认 ASCII 字母/数字/下划线 —— 汉字算**边界**。仓库里第三处实现（`guiapp/workflow_v2_integration.go:547`）也明确写着「CJK char is always a boundary」。**三处里只有这一处不是**，而且不一致的方向正好是最坏的方向：
 
+- 人层拿画像里的工具偏好去找项目（`bubaoProfileProjectsMatching`）→ 一个都找不到，画像采了白采；
+- 雷区是**硬过滤**（§11.5：用户说过不要再碰的东西不是「排在最后」，而是不出现）→ 中文语境下的雷区**漏放**。
 
+这条匹配函数以前**一条用例都没有**（全仓 `*_test.go` grep 无命中）—— 它一直没被发现的根因就在这儿。
 
+**修法**：`bubaoProfileWordRune` 只认 ASCII 的字母、数字与下划线，与采集端同一把尺子。「取值是不是纯 ASCII 才走词边界」这一层**不变**（那是对的：「Google」不该命中「Go」）。
 
+**这一轮改了 M8 雷区的实际行为**：ASCII 取值（`PDF`、`Java`、`Go`）在中文语境下现在会被拦下，以前不会。守门本身（`bubaoProfileStockPhrases` / `bubaoProfileLeaksInternals` / 点名守门 / 依据接地）一个字都没动。
 
+四处「画像取值 → 项目名/标签」的匹配（`bubao_profile_recall.go:412`、`:424`，`app_profile_suggestions.go:349`、`:420`）**全走同一对函数**，所以是一处判据、一处修法。
 
+#### 缺陷二：只读诊断在老库上把「有画像」报成「没有」
 
+首版库（`ddf28aef`）的 `user_profile_dimensions` 只有四列：`name / value / confidence / user_confirmed`（后加的几列在那份库里根本不存在，首版也没有补列逻辑）。而现在：
 
+- 读写路径开库会补列（`ensureUserProfileColumns`）；
+- **只读诊断不补列**（诊断不改库，§19.61）；
+- `loadUserProfile` 的 SELECT 却**照着新表结构写死**（`corelib/user/model_sqlite.go:225`）。
 
+于是老库上诊断面在 prepare 阶段就报 `no such column: value_set` → `LocalProfileFacts` 把那个错误当成「没有画像」→ doctor 报「画像存在=否；dimensions=0」。**同一份磁盘上的画像，读写路径报 N 维、只读路径报「没有」** —— 而 §19.43 步骤 1 指定的核对面（`maclaw-cli doctor`）正是那条只读路径。触发窗口：用户从首版那套升上来、GUI 还没用新代码打开过这个库之前。
 
+**修法**：`loadUserProfile` 按库里**实际有的列**取（`userProfileDimensionColumns` 用 `PRAGMA table_info` 读一次，缺哪列就少扫哪个，缺的保持零值）。
 
+#### 缺陷三：补列是 check-then-act，并发开库时后一个直接开不起来
 
+`ensureUserProfileColumns` 先 `PRAGMA table_info` 看有哪些列，再逐列 `ALTER TABLE ... ADD COLUMN`，而**任何** ALTER 错误都当致命错误。两个进程同时开同一个旧库时：后一个在自己的 PRAGMA 之后撞上「duplicate column name」—— 而列其实**已经被前一个加好了**，补列这步已经成功，报错的只是那一下多余的 ALTER。以前这里直接返回错误 → 开库失败 → `NewModelForOwner` 失败 → **整个画像不可用**（不是「少一列」，是「整个画像没有」）。
+
+**修法**：ALTER 失败就**再看一眼列在不在**，在就算成功（「补列那一下」单独拎成一层 `ensureUserProfileColumnsWith`，好让并发那种情形在单进程里能复现）。
+
+#### 本轮没做的（据实说明）
+
+- **只读打开其实是以读写方式打开的**（DSN 没有 `mode=ro`）：热 WAL 场景下诊断关闭连接会触发 checkpoint，主库文件的 mtime/大小会变 —— 与 §19.61「诊断不改库」的承诺有出入。没改的原因是：SQLite 的 WAL 库**不能**只读打开（`mode=ro` 需要 `-shm` 可写，而库在 WAL 模式下），硬加 `mode=ro` 会让诊断在 GUI 没跑的时候**打不开库**，把「可能改库」换成「一定报没有画像」—— 更糟。留着，记在这儿。
+- **库损坏 → 诊断报「没有画像」**：`NewModel` 的注释承诺「a missing or corrupted file produces an empty profile」，那条承诺只对旧 JSON 成立（JSON 解析错误被忽略），对 SQLite 没有等价降级。
+- **首版库若缺 `legacy_json_imported` 标记**，读写打开会把库里的画像当成空的重新导一遍（真实首版库带这个标记，所以是罕见路径）。
+
+#### 这一轮钉上的用例
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `guiapp/profile_recall_match_test.go` `TestProfileValueMatchesLatinTextNextToChinese` | 汉字紧挨拉丁取值的匹配（9 个用例，含 3 条护栏：Go 不该命中 Google / Golang） |
+| 同文件 `TestProfileToolValueFindsTheProjectNamedInChinese` | 人层拿工具偏好找项目 |
+| 同文件 `TestProfileTabooDropsALatinValueNextToChinese` | 雷区在中文语境下不漏放 |
+| `corelib/user/legacy_store_test.go` `TestLocalProfileFactsReadsALegacyStore` | 只读诊断在老库上不报「没有」 |
+| 同文件 `TestNewModelForOwnerUpgradesALegacyStore` | 读写打开老库要补列，且**列名要对** |
+| 同文件 `TestEnsureUserProfileColumnsToleratesAConcurrentAdd` | 并发补列不致命 |
+| `corelib/doctor/profile_legacy_store_test.go` `TestProfileCheckSeesALegacyStore` | 核对面（`maclaw-cli doctor`）在老库上说真话 |
+
+**A/B 掏空**：四处守卫逐个掏空，每一条对应的钉子都变红。
+
+| 掏空 | 变红的钉子 |
+| --- | --- |
+| `bubaoProfileWordRune` 换回 `unicode.IsLetter` | guiapp 那三条**全红** |
+| `loadUserProfile` 改回写死八列 | `TestLocalProfileFactsReadsALegacyStore` + `TestProfileCheckSeesALegacyStore` |
+| 去掉 `ensureUserProfileColumns` 的调用 | `TestNewModelForOwnerUpgradesALegacyStore` |
+| 去掉 ALTER 失败后的复查 | `TestEnsureUserProfileColumnsToleratesAConcurrentAdd` |
+
+**钉子逮到过一次我自己引入的回归**：拆「补列那一下」的测试缝隙时把列名落在缝合处（`ADD COLUMN TEXT` 而不是 `ADD COLUMN value_set`）—— 是 `TestNewModelForOwnerUpgradesALegacyStore` 把它逮住的。
+
+#### 验收结果
+
+- 画像子集全绿（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）；
+- `corelib/user` + `corelib/doctor` 全包全绿；
+- 上面两组在**新基线**（origin/main + 本轮改动）上复跑，全绿；
+- guiapp 全包回归（`go test ./guiapp/ -short`）全绿 —— 跑在 **origin/main + 本轮改动 + 别人那个文件两行本地临时补丁**上（那个补丁不提交）；
+- gofmt / 编码 / 净删除门禁通过；
+- **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的 `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、`emitDesktopBotIntake` 参数对不上）。这两处错在**他们的文件**上，本轮没碰、也不该由本轮碰 —— 跟 §19.67 记的那一处数据竞争是同一个道理：不属画像这一轮的范围，那套子系统另有别人在改。
