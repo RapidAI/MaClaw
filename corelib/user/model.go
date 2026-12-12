@@ -120,6 +120,19 @@ func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
 	model := &Model{profile: profile, filePath: storePath, ownerID: ownerID, store: store}
 	// 载入即结算过期：过期维度置信度归零、值保留但不再进提示词。
 	model.ExpireStale(time.Now())
+	// 迁移（§19.75）：存量画像里多值维度存着的整串取值，按新写入那把尺子
+	// 拆开 —— 存量与新写入必须落成同一份画像。
+	//
+	// **在写那条路上**：只读诊断那条路（openUserModelStoreReadOnly）不迁移
+	// —— 诊断是读，不是写（§19.61）。
+	//
+	// **尊重总开关**：off 模式下画像一个字都不写（§18.1），迁移也不做。
+	//
+	// 放在过期结算**之后**：落盘那份要连结算一起落（§19.73）—— 落一份
+	// 没结算过的东西，等于把过期又写回磁盘。
+	if ProfileModeCollects() && migrateLegacySplitValues(&model.profile) {
+		_ = model.Save()
+	}
 	return model, nil
 }
 
@@ -718,6 +731,12 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	// （画像里于是有两条）；单值维度还会被当成值冲突，置信度直接砍半。
 	incoming = normalizeDimensionValues(name, incoming)
 	*dim = normalizeDimensionValues(name, *dim)
+	// 拆分（§19.72）：对方推来的可能还是整串 —— 老客户端推的，或云端存着
+	// 升级前的那份。合并也是一条写入口，同一把尺子（§19.65）：一条取值就是
+	// 一条。这一条以前漏了（§19.72 的表里没有合并那一路，正文却写着
+	// 「与采集、纠正、合并同一把尺子」—— 见 §19.75）。
+	splitDimensionValues(&incoming, name)
+	splitDimensionValues(dim, name)
 
 	// 哪一边赢（§4.5）：置信度高的赢，相同则 UpdatedAt 新的赢。
 	//
@@ -996,4 +1015,49 @@ func splitProfileValue(dimension string, value string) []string {
 		return []string{value}
 	}
 	return splitUserValues(dimension, value)
+}
+
+// splitDimensionValues 把一个维度快照里存着的整串取值按拆分尺子拆开。
+//
+// 返回 true 表示这一维被改动了。
+//
+// **跨端合并要用**：对方推来的可能还是整串（「Go, Python」）—— 老客户端推的，
+// 或者云端存着升级前的那份。合并也是一条写入口，同一把尺子（§19.65、§19.72）：
+// 一条取值就是一条。§19.72 的表里**漏了合并这一路**，正文却写着「与采集、纠正、
+// 合并同一把尺子」—— 合并那条路以前只归一不拆分（§19.75）。
+//
+// **单值维度不拆**：一条就是一条（§19.72）。
+//
+// **不刷新时间戳**：拆整串不是新证据。
+func splitDimensionValues(dim *Dimension, dimension string) bool {
+	if dim == nil {
+		return false
+	}
+	meta, ok := DimensionMeta(dimension)
+	if !ok || !meta.Multi {
+		return false
+	}
+	// 有效取值集合：老画像可能只有 Value、Values 是空的（§12.2）。
+	existing := dimensionValueSet(*dim)
+	if len(existing) == 0 {
+		return false
+	}
+	// 先看有没有整串：没有整串就不动。
+	split := make([]string, 0, len(existing))
+	blob := false
+	for _, value := range existing {
+		parts := splitProfileValue(dimension, value)
+		if len(parts) > 1 {
+			blob = true
+		}
+		for _, part := range parts {
+			split = mergeValues(split, part)
+		}
+	}
+	if !blob {
+		return false
+	}
+	dim.Values = sortValues(split)
+	dim.Value = primaryValue(dim.Values)
+	return true
 }
