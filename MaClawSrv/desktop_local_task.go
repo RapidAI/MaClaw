@@ -166,7 +166,8 @@ func localKnowledgeTool() agentruntime.ToolDefinition {
 			"Each result carries origin=local (their computer) or origin=cloud, and local_status says whether their computer answered; if it did not, their own notes were NOT searched, so say the computer was unreachable instead of concluding the information does not exist. " +
 			"The call rides the MaClaw app's outbound Hub connection (never dial the computer's IP); if the app is offline the answer is plain text saying so. " +
 			"query is required. limit defaults to 8, maximum 50. Results are excerpts with source titles you can cite. " +
-			"The computer the person is talking from answers, unless machine= names another one of their computers; the payload names the computer that answered in local_machine.",
+			"The computer the person is talking from answers, unless machine= names another one of their computers; the payload names the computer that answered in local_machine. " +
+			"When another computer of the account answers, the payload also carries sender_machine and answered_by_other_machine: the computer in front of the person was NOT read, so name the computer that was searched and do not conclude that the information does not exist.",
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
