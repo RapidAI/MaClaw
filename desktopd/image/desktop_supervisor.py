@@ -568,9 +568,9 @@ def main(argv):
         # closes the one the person picks. Does not start xfce4-panel.
         return dock_window_switcher()
     if len(argv) == 2 and argv[1] == "apps":
-        # Leftmost dock item. Lists installed applications the person can
-        # start. Does not start xfce4-panel or xfdesktop.
-        return dock_app_grid()
+        # Leftmost dock item. Opens a layered start menu above that icon.
+        # Does not start xfce4-panel or xfdesktop, and does not open an icon grid.
+        return dock_start_menu()
     if len(argv) == 3 and argv[1] == "restore-login":
         if not valid_key(argv[2]):
             return 2
@@ -9825,8 +9825,9 @@ def app_menu_rows(dirs=None, icon_fallback=""):
                 continue
             name = fields.get("Name[zh_CN]") or fields.get("Name[zh_CN.UTF-8]") or fields.get("Name") or path.stem
             icon = resolve_app_icon(fields.get("Icon", "")) or icon_fallback
+            category = app_menu_category(fields.get("Categories", ""))
             seen.add(path.name)
-            rows.append((name, icon, path.name, exec_line))
+            rows.append((name, icon, path.name, exec_line, category))
     if any(item[2] == "maclaw-browser.desktop" for item in rows):
         rows = [item for item in rows if item[2] != "chromium.desktop"]
     rows.sort(key=lambda item: item[0].casefold())
@@ -9839,6 +9840,112 @@ APP_GRID_ICON = 64
 APP_GRID_PAGE = 20
 APP_GRID_WIDTH = APP_GRID_COLS * APP_GRID_CELL
 APP_GRID_HEIGHT = 4 * APP_GRID_CELL
+
+# Windows-style start menu. First column is a category; hovering or clicking
+# it opens the applications in that category. The first tuple is the main
+# freedesktop category; later tokens are more specific and win over a generic
+# neighbour such as Utility or System.
+APP_MENU_CATEGORIES = (
+    ("办公", ("Office",), ("WordProcessor", "Spreadsheet", "Presentation", "Chart", "FlowChart", "ContactManagement")),
+    ("图形", ("Graphics",), ("Photography", "RasterGraphics", "VectorGraphics", "2DGraphics", "3DGraphics", "Viewer")),
+    ("互联网", ("Network",), ("WebBrowser", "Email", "InstantMessaging", "IRCClient", "FileTransfer", "News", "P2P", "RemoteAccess")),
+    ("影音", ("AudioVideo",), ("Audio", "Video", "Player", "Recorder")),
+    ("开发", ("Development",), ("IDE", "GUIDesigner", "Profiling", "RevisionControl", "WebDevelopment", "Building", "Debugger")),
+    ("系统", ("System",), ("TerminalEmulator", "FileManager", "Monitor", "Security", "Filesystem")),
+    ("附件", ("Utility",), ("TextEditor", "Archiving", "Calculator", "Clock", "Accessibility", "Core")),
+    ("其他", (), ()),
+)
+APP_MENU_CATEGORY_RANK = {}
+for _index, (_label, _main, _extra) in enumerate(APP_MENU_CATEGORIES):
+    for _key in _main:
+        APP_MENU_CATEGORY_RANK[_key] = (_index, 1)
+    for _key in _extra:
+        APP_MENU_CATEGORY_RANK[_key] = (_index, 0)
+
+
+def app_menu_category(categories):
+    """Best matching freedesktop category for the start-menu column.
+
+    A specific token wins over a generic one: TerminalEmulator;Utility is
+    系统, not 附件. An empty or unknown Categories line is 其他. Settings
+    never reach here; app_menu_rows already drops them.
+    """
+    tokens = desktop_tokens(categories)
+    best = (len(APP_MENU_CATEGORIES) - 1, 1)
+    for token in tokens:
+        rank = APP_MENU_CATEGORY_RANK.get(token)
+        if rank is not None and rank < best:
+            best = rank
+    return APP_MENU_CATEGORIES[best[0]][0]
+
+
+def app_menu_groups(rows):
+    """Categories that have at least one application, in column order.
+
+    Each group is (label, rows). A row is (name, icon, desktop id, exec,
+    category). The category is the last field so older four-field rows still
+    group under 其他.
+    """
+    buckets = {label: [] for label, _main, _extra in APP_MENU_CATEGORIES}
+    for item in rows or ():
+        label = item[4] if len(item) > 4 else "其他"
+        if label not in buckets:
+            label = "其他"
+        buckets[label].append(item)
+    return [(label, buckets[label]) for label, _main, _extra in APP_MENU_CATEGORIES if buckets[label]]
+
+
+def app_menu_search(rows, query):
+    """Applications whose name or desktop id contains the query. Empty query is empty."""
+    needle = app_grid_query(query)
+    if not needle:
+        return []
+    return [item for item in rows or () if needle in item[0].casefold() or needle in item[2].casefold()]
+
+
+def app_menu_anchor(screen_width, screen_height, dock_width=0, dock_x=-1):
+    """Top-left of the leftmost dock icon, so the menu can sit just above it.
+
+    Plank is centered. Without a measured dock, the icon is estimated from the
+    six pinned items. A measured dock is preferred when xdotool can see it.
+    """
+    screen_width = max(320, int(screen_width or 1440))
+    screen_height = max(240, int(screen_height or 900))
+    icon = 64
+    if int(dock_width or 0) > 0 and int(dock_x) >= 0:
+        return int(dock_x) + 8, screen_height - DOCK_RESERVE_PX
+    estimated = max(280, min(520, icon * 6 + 48))
+    return max(8, (screen_width - estimated) // 2 + 8), screen_height - DOCK_RESERVE_PX
+
+
+def app_menu_panel_box(count, screen_width, screen_height, anchor_x, anchor_y, width=280):
+    """Compact category card above the dock icon. It does not fill the screen."""
+    screen_width = max(320, int(screen_width or 1440))
+    screen_height = max(240, int(screen_height or 900))
+    count = max(1, int(count or 1))
+    width = min(int(width or 280), max(220, screen_width - 24))
+    row_h = 36
+    height = min(count * row_h + 64, max(160, int(anchor_y) - 16))
+    x = min(max(8, int(anchor_x)), max(8, screen_width - width - 8))
+    y = max(8, int(anchor_y) - height - 8)
+    return {"x": x, "y": y, "width": width, "height": height, "row_h": row_h}
+
+
+def app_menu_child_box(parent, count, screen_width, screen_height, width=320):
+    """Submenu beside its parent row. Flip left when the right edge would leave the screen."""
+    screen_width = max(320, int(screen_width or 1440))
+    screen_height = max(240, int(screen_height or 900))
+    count = max(1, int(count or 1))
+    width = min(int(width or 320), max(220, screen_width - 24))
+    row_h = parent.get("row_h", 36)
+    height = min(count * row_h + 16, max(120, screen_height - 24))
+    right = int(parent["x"]) + int(parent["width"]) + 6
+    if right + width > screen_width - 8:
+        right = max(8, int(parent["x"]) - width - 6)
+    y = int(parent.get("row_y", parent["y"]))
+    if y + height > screen_height - 8:
+        y = max(8, screen_height - height - 8)
+    return {"x": right, "y": y, "width": width, "height": height, "row_h": row_h}
 
 
 def app_grid_query(text):
@@ -10558,17 +10665,396 @@ def launch_desktop_app(desktop_id, exec_line):
 
 
 def dock_app_grid():
-    """Leftmost dock item: rounded icon grid of installed applications.
+    """Leftmost dock item: layered start menu, not an icon grid.
 
-    Typing in the search entry filters the same list. Clicking a name
-    starts that application. Does not start xfce4-panel or xfdesktop,
-    and does not put icons on the wallpaper.
+    Kept as the old name so a caller that still says dock_app_grid opens the
+    same menu. The grid window is not shown.
+    """
+    return dock_start_menu()
+
+
+def start_menu_script():
+    """Tkinter cascade above the dock icon. Categories, then applications.
+
+    Search replaces the category column with matching names. A click launches
+    and closes. Escape or a click outside closes. The child stays next to its
+    parent and is moved back onto the screen. Names are the full desktop Name.
+    """
+    return r'''
+import os, sys
+rows_path, layout_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    import tkinter as tk
+except ImportError:
+    open(out_path, "w", encoding="utf-8").write("close\t")
+    raise SystemExit(0)
+
+def load_rows(path):
+    items = []
+    for line in open(path, encoding="utf-8").read().splitlines():
+        parts = line.split("\x1f")
+        if len(parts) < 4:
+            continue
+        items.append((parts[0], parts[1], parts[2], parts[3]))
+    return items
+
+def load_layout(path):
+    values = {}
+    for line in open(path, encoding="utf-8").read().splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = int(value.strip())
+    return values
+
+items = load_rows(rows_path)
+box = load_layout(layout_path)
+groups = []
+seen = []
+for name, icon, desktop_id, category in items:
+    if category not in seen:
+        seen.append(category)
+        groups.append((category, []))
+    groups[-1][1].append((name, icon, desktop_id))
+
+BG = "#f4f7fc"
+ROW = "#f4f7fc"
+HOVER = "#e4ebf6"
+INK = "#1c2430"
+MUTED = "#5d6b80"
+LINE = "#d5deea"
+
+root = tk.Tk()
+root.configure(bg=BG)
+root.overrideredirect(True)
+root.resizable(False, False)
+try:
+    root.attributes("-topmost", True)
+except tk.TclError:
+    pass
+try:
+    root.attributes("-alpha", 0.96)
+except tk.TclError:
+    pass
+result = {"action": "close", "value": ""}
+images = []
+query = tk.StringVar()
+child = {"win": None}
+inside = {"n": 0}
+
+def finish(action, value=""):
+    result["action"] = action
+    result["value"] = value
+    try:
+        root.grab_release()
+    except tk.TclError:
+        pass
+    root.quit()
+
+def photo_for(path):
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        photo = tk.PhotoImage(file=path)
+    except tk.TclError:
+        return None
+    images.append(photo)
+    return photo
+
+def place_child(win, row_y, count_n):
+    # Sit beside the parent row, aligned to that row, not covering it.
+    # A short category list must not push the child down over the dock.
+    width = min(320, max(220, box["screen_w"] - 24))
+    height = min(max(1, count_n) * box["row_h"] + 16, max(120, box["screen_h"] - 24))
+    x = box["x"] + box["width"] + 6
+    if x + width > box["screen_w"] - 8:
+        x = max(8, box["x"] - width - 6)
+    y = int(row_y)
+    if y < 8:
+        y = box["y"]
+    if y + height > box["screen_h"] - 8:
+        y = max(8, box["screen_h"] - height - 8)
+    win.geometry("%dx%d+%d+%d" % (width, height, x, y))
+
+def close_child():
+    win = child["win"]
+    child["win"] = None
+    if win is not None:
+        try:
+            win.destroy()
+        except tk.TclError:
+            pass
+
+def open_child(category, apps, row_y):
+    close_child()
+    if not apps:
+        return
+    win = tk.Toplevel(root)
+    child["win"] = win
+    win.configure(bg=BG)
+    win.overrideredirect(True)
+    try:
+        win.attributes("-topmost", True)
+        win.attributes("-alpha", 0.96)
+    except tk.TclError:
+        pass
+    place_child(win, row_y, len(apps))
+    canvas = tk.Canvas(win, bg=BG, highlightthickness=0, borderwidth=0)
+    canvas.pack(fill="both", expand=True)
+    frame = tk.Frame(canvas, bg=BG)
+    window_id = canvas.create_window((0, 0), window=frame, anchor="nw")
+    def fit(_event=None):
+        canvas.configure(scrollregion=canvas.bbox("all") or (0, 0, 0, 0))
+        canvas.itemconfigure(window_id, width=canvas.winfo_width())
+    frame.bind("<Configure>", fit)
+    canvas.bind("<Configure>", fit)
+    def wheel(event):
+        canvas.yview_scroll(int(-event.delta / 120) if event.delta else (-1 if event.num == 4 else 1), "units")
+    canvas.bind("<MouseWheel>", wheel)
+    canvas.bind("<Button-4>", wheel)
+    canvas.bind("<Button-5>", wheel)
+    frame.pack_propagate(True)
+    for name, icon, desktop_id in apps:
+        row = tk.Frame(frame, bg=ROW, height=box["row_h"])
+        row.pack(fill="x", pady=1)
+        row.pack_propagate(False)
+        photo = photo_for(icon)
+        if photo is not None:
+            glyph = tk.Label(row, image=photo, bg=ROW)
+            glyph.pack(side="left", padx=(8, 6))
+        label = tk.Label(row, text=name, bg=ROW, fg=INK, anchor="w", font=("Noto Sans CJK SC", 10))
+        label.pack(side="left", fill="x", expand=True)
+        def enter(_event, widgets=(row,)):
+            for widget in row.winfo_children() + [row]:
+                try:
+                    widget.configure(bg=HOVER)
+                except tk.TclError:
+                    pass
+        def leave(_event, widgets=(row,)):
+            for widget in row.winfo_children() + [row]:
+                try:
+                    widget.configure(bg=ROW)
+                except tk.TclError:
+                    pass
+        def launch(_event, desktop_id=desktop_id):
+            finish("launch", desktop_id)
+        for widget in (row, label):
+            widget.bind("<Enter>", enter)
+            widget.bind("<Leave>", leave)
+            widget.bind("<Button-1>", launch)
+        if photo is not None:
+            glyph.bind("<Enter>", enter)
+            glyph.bind("<Leave>", leave)
+            glyph.bind("<Button-1>", launch)
+    win.bind("<Enter>", lambda _event: inside.__setitem__("n", inside["n"] + 1))
+    win.bind("<Escape>", lambda _event: finish("close"))
+
+def matched():
+    needle = " ".join(query.get().split()).casefold()
+    if not needle:
+        return []
+    return [item for item in items if needle in item[0].casefold() or needle in item[2].casefold()]
+
+def paint():
+    close_child()
+    for widget in body.winfo_children():
+        widget.destroy()
+    found = matched()
+    searching = bool(" ".join(query.get().split()))
+    if searching:
+        if not found:
+            empty = tk.Label(body, text="没有匹配的应用", bg=BG, fg=MUTED, anchor="w", font=("Noto Sans CJK SC", 10))
+            empty.pack(fill="x", padx=12, pady=8)
+            return
+        for name, icon, desktop_id, _category in found:
+            row = tk.Frame(body, bg=ROW, height=box["row_h"])
+            row.pack(fill="x", pady=1)
+            row.pack_propagate(False)
+            photo = photo_for(icon)
+            if photo is not None:
+                glyph = tk.Label(row, image=photo, bg=ROW)
+                glyph.pack(side="left", padx=(8, 6))
+            label = tk.Label(row, text=name, bg=ROW, fg=INK, anchor="w", font=("Noto Sans CJK SC", 10))
+            label.pack(side="left", fill="x", expand=True)
+            def launch(_event, desktop_id=desktop_id):
+                finish("launch", desktop_id)
+            targets = [row, label] + ([glyph] if photo is not None else [])
+            for widget in targets:
+                widget.bind("<Button-1>", launch)
+        return
+    shown = groups
+    for category, apps in shown:
+        row = tk.Frame(body, bg=ROW, height=box["row_h"])
+        row.pack(fill="x", pady=1)
+        row.pack_propagate(False)
+        label = tk.Label(row, text=category, bg=ROW, fg=INK, anchor="w", font=("Noto Sans CJK SC", 11))
+        label.pack(side="left", fill="x", expand=True, padx=(12, 4))
+        arrow = tk.Label(row, text="›", bg=ROW, fg=MUTED, font=("Noto Sans CJK SC", 14))
+        arrow.pack(side="right", padx=(0, 10))
+        def enter(_event, category=category, apps=apps, row=row):
+            for widget in row.winfo_children() + [row]:
+                try:
+                    widget.configure(bg=HOVER)
+                except tk.TclError:
+                    pass
+            open_child(category, apps, row.winfo_rooty())
+        def leave(_event, row=row):
+            for widget in row.winfo_children() + [row]:
+                try:
+                    widget.configure(bg=ROW)
+                except tk.TclError:
+                    pass
+        def click(_event, category=category, apps=apps, row=row):
+            if " ".join(query.get().split()) and len(apps) == 1:
+                finish("launch", apps[0][2])
+                return
+            open_child(category, apps, row.winfo_rooty())
+        for widget in (row, label, arrow):
+            widget.bind("<Enter>", enter)
+            widget.bind("<Leave>", leave)
+            widget.bind("<Button-1>", click)
+
+search = tk.Entry(root, textvariable=query, relief="flat", bg="#ffffff", fg=INK,
+                   insertbackground=INK, font=("Noto Sans CJK SC", 11))
+search.pack(fill="x", padx=12, pady=(12, 6), ipady=4)
+search.bind("<KeyRelease>", lambda _event: paint())
+search.bind("<Escape>", lambda _event: finish("close"))
+body = tk.Frame(root, bg=BG)
+body.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+root.geometry("%dx%d+%d+%d" % (box["width"], box["height"], box["x"], box["y"]))
+paint()
+root.bind("<Escape>", lambda _event: finish("close"))
+
+def hit(win, event):
+    try:
+        x, y = win.winfo_rootx(), win.winfo_rooty()
+        return x <= event.x_root <= x + win.winfo_width() and y <= event.y_root <= y + win.winfo_height()
+    except tk.TclError:
+        return False
+
+def outside(event):
+    # A click on neither card closes the menu. The gap between the two cards
+    # is outside. Local grab still delivers that click here, and a click on
+    # the submenu is handled by the submenu itself.
+    win = child["win"]
+    if hit(root, event) or (win is not None and hit(win, event)):
+        return
+    finish("close")
+
+root.bind("<Button-1>", outside)
+root.update_idletasks()
+root.deiconify()
+try:
+    root.grab_set()
+except tk.TclError:
+    pass
+search.focus_set()
+root.mainloop()
+open(out_path, "w", encoding="utf-8").write("%s\t%s" % (result["action"], result["value"]))
+'''
+
+
+def start_menu_rows_text(rows):
+    """One application per line: name, icon, desktop id, category."""
+    lines = []
+    for item in rows or ():
+        name, icon, desktop_id = item[0], item[1], item[2]
+        category = item[4] if len(item) > 4 else "其他"
+        shown = rasterize_icon(icon, 24) if icon else ""
+        safe_name = " ".join(str(name or "应用").split()) or "应用"
+        if "/" in str(desktop_id) or not str(desktop_id).endswith(".desktop"):
+            continue
+        if category not in {label for label, _main, _extra in APP_MENU_CATEGORIES}:
+            category = "其他"
+        lines.append("%s\x1f%s\x1f%s\x1f%s" % (safe_name, shown, desktop_id, category))
+    return "\n".join(lines) + "\n"
+
+
+def start_menu_layout_text(layout):
+    return "\n".join("%s=%d" % (key, int(layout[key])) for key in (
+        "x", "y", "width", "height", "row_h", "screen_w", "screen_h",
+    )) + "\n"
+
+
+def start_menu_dock_anchor():
+    """Measured left edge of the centered dock, else an estimate."""
+    screen_w, screen_h = app_grid_screen_size()
+    dock_x, dock_w = -1, 0
+    try:
+        text = subprocess.run(
+            ["xdotool", "search", "--class", "plank"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=False,
+            text=True,
+        ).stdout
+        for line in text.split():
+            geo = subprocess.run(
+                ["xdotool", "getwindowgeometry", "--shell", line],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2, check=False,
+                text=True,
+            ).stdout
+            values = {}
+            for part in geo.splitlines():
+                if "=" in part:
+                    key, value = part.split("=", 1)
+                    if value.strip().lstrip("-").isdigit():
+                        values[key.strip()] = int(value.strip())
+            if values.get("WIDTH", 0) > 80 and values.get("Y", 0) > screen_h // 2:
+                dock_x, dock_w = values.get("X", -1), values.get("WIDTH", 0)
+                break
+    except (OSError, subprocess.TimeoutExpired):
+        dock_x, dock_w = -1, 0
+    return app_menu_anchor(screen_w, screen_h, dock_w, dock_x) + (screen_w, screen_h)
+
+
+def start_menu_show(rows):
+    """Open the cascade above the dock icon. Returns (action, value)."""
+    anchor_x, anchor_y, screen_w, screen_h = start_menu_dock_anchor()
+    groups = app_menu_groups(rows)
+    box = app_menu_panel_box(max(1, len(groups)), screen_w, screen_h, anchor_x, anchor_y)
+    box["screen_w"] = screen_w
+    box["screen_h"] = screen_h
+    folder = Path("/tmp/maclaw-start-menu-%d" % os.getpid())
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        rows_path = folder / "rows.txt"
+        layout_path = folder / "layout.txt"
+        out_path = folder / "choice.txt"
+        rows_path.write_text(start_menu_rows_text(rows), encoding="utf-8")
+        layout_path.write_text(start_menu_layout_text(box), encoding="utf-8")
+        script = folder / "menu.py"
+        script.write_text(start_menu_script(), encoding="utf-8")
+        env = os.environ.copy()
+        env.setdefault("DISPLAY", ":20")
+        subprocess.run(
+            [sys.executable, str(script), str(rows_path), str(layout_path), str(out_path)],
+            env=env, timeout=180, check=False,
+        )
+        text = out_path.read_text(encoding="utf-8") if out_path.is_file() else "close\t"
+    except (OSError, subprocess.TimeoutExpired):
+        return ("close", "")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    action, _, value = text.strip().partition("\t")
+    value = value.strip()
+    known = {item[2] for item in rows}
+    if action != "launch" or value not in known or "/" in value or "\n" in value:
+        return ("close", "")
+    return ("launch", value)
+
+
+def dock_start_menu():
+    """Leftmost dock item: layered start menu just above that icon.
+
+    Categories come from the desktop Categories field. Hover or click opens
+    the applications in that category, with a small icon and the full name.
+    Search lists matches directly. Does not open an icon grid, start
+    xfce4-panel or xfdesktop, or put icons on the wallpaper.
     """
     os.environ.setdefault("DISPLAY", ":20")
     ensure_dock_icons()
     fallback = APPS_ICON if os.path.isfile(APPS_ICON) else ""
     rows = app_menu_rows(icon_fallback=fallback)
-    action, value = app_grid_show(rows)
+    action, value = start_menu_show(rows)
     if action != "launch":
         return 0
     match = next((item for item in rows if item[2] == value), None)
