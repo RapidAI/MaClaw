@@ -3910,7 +3910,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D27 | 层序：画像 → 本机项目 → 固定表 | `guiapp/app_profile_suggestions.go:126`（profile）/ `:143`（project）/ 其余归固定表 | ✓ |
 | D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
 | D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
-| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:251` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
+| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:256` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
 | D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:377`（注入点）/ `:741`（写出点） | ✓ |
 | D32 | 四阶段分期 | §17（实现顺序） | ✓ |
 | D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
@@ -5476,7 +5476,7 @@ M8 自己那份在 guiapp 侧：
 | D13 | `corelib/user/dimensions.go:151` / `:162` | `:164` / `:175` |
 | D16 | `guiapp/bubao_profile.go:1500` | `:1511`（类型在 `guiapp/bubao_profile_decision.go:683`） |
 | D18 | `corelib/user/dimensions.go:112-140` | `:114` 起（表体到 `:190`） |
-| D30 | `guiapp/bubao_profile_recall.go:249` | `:208` `empty()` |
+| D30 | `guiapp/bubao_profile_recall.go:254` | `:208` `empty()` |
 | D35 | `guiapp/bubao_profile.go:1691`；`bubao_profile_rerank.go:218` | `:1702`；`:219` |
 | 周边「排序触顶」 | `guiapp/bubao_profile_rerank.go:218` | `:219` |
 | 周边「隐私红线」 | `guiapp/app_profile_sync.go:740` `StripLocalPaths` | `:740` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
@@ -5494,7 +5494,7 @@ M8 自己那份在 guiapp 侧：
    `CorrectDimensionWithEvidence`（`:426`）、`RecordFeedback`（`corelib/user/feedback.go:116`）、
    `MergeDimension`（`:936`）。
 4. **条数上限 + 存量归一（轮六十）— 成立，三面同一把尺子**：`PromptValues` 在提示词面（`:531`）、
-   人层面（`:571`）、推荐面（`guiapp/bubao_profile_recall.go:230`）三处**全部**调用。
+   人层面（`:571`）、推荐面（`guiapp/bubao_profile_recall.go:235`）三处**全部**调用。
 5. **只读（轮六十一）— 成立，doctor 走的就是这条路**：`ProfileCheckAt` → `LocalProfileFacts` →
    `openUserModelStoreReadOnly` → `readOnlyDSN`（`mode=ro`），全链路没有读写连接。
 6. **纠正的证据由调用方给（轮五十五）— 成立**：`CorrectDimensionWithEvidence`（`:397`），只有调用方
@@ -5544,7 +5544,7 @@ M8 自己那份在 guiapp 侧：
 §19.77 定的是「条数上限只作用在渲染面」：库里一条都不删，进上下文（提示词 / 人层 / 推荐）时
 最多十条。轮六十把这条实现落在 `Dimension.PromptValues`（`corelib/user/model.go:709`，上限常量
 `maxPromptValues = 10` 在 `:696`），三个渲染面都走它（提示词 `:531`、人层 `:571`、推荐
-`guiapp/bubao_profile_recall.go:229`）。
+`guiapp/bubao_profile_recall.go:234`）。
 
 **但渲染面之外还有一条路，这条路上「带全部」没人守。**
 
@@ -5582,7 +5582,7 @@ M8 自己那份在 guiapp 侧：
 | --- | --- | --- |
 | 提示词（`FormatForPrompt`） | ✅ 套（`corelib/user/model.go:531`） | `corelib/user/value_cap_test.go` 5 条 |
 | 人层（`FormatHumanLayer`） | ✅ 套（`:571`） | `corelib/user/value_cap_test.go:174`（轮六十三） |
-| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:229`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
+| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:234`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
 | **上云那份**（`profileSyncDocument`） | ❌ **不套**（应该不套） | `guiapp/profile_sync_value_cap_test.go`（**本轮**） |
 
 ### 二、回归
@@ -5749,7 +5749,7 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 
 | 项 | 结论 |
 | --- | --- |
-| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:229` |
+| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:234` |
 | 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:729` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
 | 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
 | 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
@@ -6702,10 +6702,10 @@ because it is being used by another process.
 | 位置 | 原来 | 改成 |
 | --- | --- | --- |
 | §19.62 落点表（D30 行） | `bubao_profile_recall.go:208` | `:251` |
-| §19.79 那张表（D30 行） | `bubao_profile_recall.go:206` / `:208` | `:249` / `:251` |
-| §19.79 正文 | `bubao_profile_recall.go:187` | `:230` |
-| §19.82 正文 | `bubao_profile_recall.go:186` | `:229` |
-| §19.85 那张表 | `bubao_profile_recall.go:186` | `:229` |
+| §19.79 那张表（D30 行） | `bubao_profile_recall.go:206` / `:208` | `:253` / `:255` |
+| §19.79 正文 | `bubao_profile_recall.go:187` | `:235` |
+| §19.82 正文 | `bubao_profile_recall.go:186` | `:234` |
+| §19.85 那张表 | `bubao_profile_recall.go:186` | `:234` |
 | §19.87 那张表 | `corelib/user/correction.go:179` | `:191` |
 | §19.68 正文 | `bubaoProfileWordRune`（现在在 `:564`） | `:609` —— **指错**：那个行号是 `bubaoProfileTextHasValue` |
 | §19.68 正文 | 四处匹配的 `bubao_profile_recall.go:412`、`:424` | `:550`、`:554` —— **指错**：那两个行号早已不是匹配点 |
@@ -6722,6 +6722,52 @@ because it is being used by another process.
 - **「每次」不算一次性吐槽**：「不要每次都写测试」现在什么都不记 —— 「每次都」= 总是，
   是长期立场，不是「就这一次」；顺带那条的对象「每次都写测试」本身也是个死关键词；
 - 「以后不写 X」这类长期禁令**仍记不进画像**（§19.95 第五节那条还在）。
+
+---
+
+## §19.98 轮七十二部署：8.6.0.12920（「禁止」不再被读成正面偏好 + 雷区关键词折到「那件事本身」）
+
+### 一、这次装进去的是什么
+
+- 源：`origin/main` = `3448d30b`（轮七十二的否定表补硬禁止 + 雷区折词 + §19.97）；
+- 目标：**主工作树**（沿用 §19.88 的做法 —— 主工作树自洽，origin/main 自己编不过）；
+- 版本：`build_number` 12920、`guiapp/frontend/src/version.ts` 8.6.0.12920；
+- 五份副本（dist/MaClaw_amd64.exe、dist/MaClaw.exe、build/bin/MaClaw.exe、guiapp/gui.exe、
+  guiapp/frontend/gui.exe）全部 8.6.0.12920；
+- 客户端已重启（PID 67956，21:51:39 起）。
+
+### 二、部署路上没撞上上一轮那个坑
+
+§19.96 记的那个「换装只等 1 秒 → Windows 未释放 exe 句柄 → 复制失败」，这一轮**没撞上**：
+换装一次过（`Swap complete` + `Started`）。但**脚本还是没修** —— 没撞上不等于修好了，
+慢盘或杀软扫描时照样可能失败（重跑一次换装即可）。
+
+其余照旧：prebuild 的最后一步（`go run scripts/check_wails_bindings.go`）仍报上游那处
+绑定漂移（`GetDesktopBotConversation`），跳过那一步，其余全过；收尾把补丁带来的 **12 个
+新增文件**逐个 `rm`（走 mavis-trash，可恢复）—— 这轮的补丁里**不含**本轮新增的那个
+测试文件（`guiapp/profile_taboo_keyword_test.go` 不用进构建），所以是 12 个而不是 13 个。
+
+### 三、验收
+
+| 项 | 结果 |
+| --- | --- |
+| 前端构建 | ✅ `tsc` + `vite build`（产物 `assets/index-CdUrUGgV.js`）；prebuild 除最后一步绑定漂移外全过 |
+| Go 构建 | ✅ `go build -tags wails3,desktop,production`；欢迎页校验与资源图标校验都过 |
+| 指纹 | ✅ 旧的那批全 True；本轮新增的 `bubaoProfileStripTabooSuffix=True`、`8.6.0.12920=True`。**两个数据表查不到符号名**（`negationMarkers` / `bubaoProfileTabooSuffixes` 是切片字面量，符号被 `-s -w` 剥掉）—— 那一层由单元测试钉着 |
+| 嵌入前端 | ✅ 二进制里是**本次构建**的资源（`assets/index-CdUrUGgV.js`），上一版（`index-BaAjMayw.js`）不在 |
+| 五份副本 | ✅ 全部 8.6.0.12920 |
+| 真机复验 | ✅ doctor 前后画像库**零变化**；诊断报得出「画像存在=是 / dimensions=4 / expired=0 / 画像生效=否（shadow）/ 对照记录累计 6 条（preference_overlay×3、prompt_profile×3）」，`profile_exists=true` |
+
+### 四、这一轮仍然没有解决的
+
+- **换装脚本那 1 秒的等待**没修（这轮没撞上，但没修）；
+- **雷区对象取错跨度**（「以后那种报告就别再给我弄了」记成「给我弄」）、**指件指示词不剥**、
+  **「每次」不算一次性吐槽** —— 三条都记在 §19.44 第六节；
+- 「以后不写 X」这类长期禁令**仍记不进画像**（§19.95 第五节那条还在）；
+- **origin/main 的 guiapp 整包还是编不过**，前端构建的门禁也还是红的 —— 三处修法都在
+  本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
+- §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
 
 ---
 
