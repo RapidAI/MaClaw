@@ -6194,3 +6194,39 @@ D17 写的是「**每账号**每日不超过 9 次，四点共享，计数存 Hu
 - **多账号一台机器**：诊断里「Hub 那份」是某一个账号的，「本机那份」是这台机器
   所有账号求和 —— 多账号时这个数偏大（偏保守的方向）。
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点。
+
+## §19.92 轮六十九部署：8.6.0.12917（额度那把尺子统一成账号级）
+
+### 一、这次装进去的是什么
+
+- 源：`origin/main` = `7d43fa6c`（轮六七的 Go 改动 + 轮六十八的前端改动 + 轮六十九的额度账号级改动 + §19.90/§19.91）；
+- 目标：**主工作树**（沿用 §19.88 的做法 —— 主工作树自洽，origin/main 自己编不过）；
+- 版本：`build_number` 12917、`guiapp/frontend/src/version.ts` 8.6.0.12917；
+- 五份副本（dist/MaClaw_amd64.exe、dist/MaClaw.exe、build/bin/MaClaw.exe、guiapp/gui.exe、
+  guiapp/frontend/gui.exe）全部 8.6.0.12917；
+- 客户端已重启（PID 9040，20:20:56 起）。
+
+### 二、部署路上没有新断点
+
+上一轮（§19.90）记的两处「干净树构建不了前端」这轮照旧：**门禁那处**用本地改法过
+（`scripts/check-main-ui-guards.mjs` 的本地未提交改动），**孤立绑定那处**仍在上游（
+origin/main 上就红）—— prebuild 的最后一步照旧跳过那一步，其余检查全过。
+
+### 三、验收
+
+| 项 | 结果 |
+| --- | --- |
+| 前端构建 | ✅ `tsc` + `vite build`（20.30s）；prebuild 除最后一步绑定漂移外全过 |
+| Go 构建 | ✅ `go build -tags wails3,desktop,production` |
+| 指纹 | ✅ 全 True（旧的那批 + 本轮新增：`AllowAccount` / `UsedAccount` / `profileBudgetAccountKey` / `profileBudgetAccountID` / `modelCallBudgetKey` / `8.6.0.12917`） |
+| 嵌入前端 | ✅ 二进制里是**本次构建**的资源（`assets/index-Bd891qKn.js`），不含旧版本串 |
+| 五份副本 | ✅ 全部 8.6.0.12917 |
+| 真机复验 | ✅ doctor 前后画像库**零变化**（`user_model.db` 与各 owner 库逐字节未动）；诊断报得出「画像存在=是 / dimensions=4 / expired=0 / 画像生效=否（shadow）/ 对照记录累计 4 条（preference_overlay×2、prompt_profile×2）」 |
+
+### 四、这一轮仍然没有解决的
+
+- **origin/main 的 guiapp 整包还是编不过**，前端构建的门禁也还是红的 —— 三处修法都在本地
+  （`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
+- 本机兜底那份是**进程内**的（§19.91 第六节那条）；
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
+- §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
