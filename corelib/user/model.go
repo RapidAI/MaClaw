@@ -260,8 +260,12 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		hadValues := len(existing) > 0
 		if index, conflict := exclusiveConflict(existing, newValue, meta.ExclusiveGroups); conflict {
 			// 互斥取值：换掉那一档，置信度下降。
-			existing[index] = newValue
-			dim.Values = existing
+			//
+			// **整档一起换**（§19.64）：同一档可能不止一个取值（「上午」与
+			// 「早上」是同一档，两个都在）。只换掉一个的话，剩下的那个与新值
+			// 仍然打架 —— 画像里就还是有两档作息。
+			tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
+			dim.Values = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), newValue))
 			dim.Confidence = dim.Confidence * 0.5
 		} else {
 			// 补充：并入取值集合，证据变多，置信度往上走一点。
@@ -806,7 +810,9 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 				// 不一定更新。
 				conflicted = true
 				if !localWins {
-					values[index] = value
+					// 整档一起换（§19.64）：那一档可能不止一个取值。
+					tier := exclusiveGroupIndex(values[index], meta.ExclusiveGroups)
+					values = append(dropExclusiveTier(values, tier, meta.ExclusiveGroups), value)
 				}
 				continue
 			}
