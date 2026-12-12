@@ -72,6 +72,9 @@ func BuildResponsesAPIRequestData(
 	messages []interface{},
 	opts ResponsesAPIRequestOptions,
 ) (endpoint string, body []byte, err error) {
+	if err = refuseCursorChat(cfg); err != nil {
+		return "", nil, err
+	}
 	base := cfg.URL
 	if corelib.IsOpenCodeURL(cfg.URL) {
 		base = corelib.OpenCodeUpstreamBaseFor(cfg.URL, cfg.UpstreamModel(), cfg.Key)

@@ -1,6 +1,8 @@
 package agentservice
 
 import (
+	"strings"
+
 	"github.com/RapidAI/CodeClaw/corelib"
 )
 
@@ -39,3 +41,167 @@ func (s *Service) ControlPlaneLLMConfig(p Principal) (corelib.MaclawLLMConfig, e
 	}
 	return PinHubBotLLMServiceGroup(fallback), nil
 }
+// DecisionLLMConfig resolves the model that decides what a message MEANS.
+//
+// The decision is its own question — is this a new task, a supplement, the
+// answer to the question the bot asked, a chat line, a status question? —
+// and it is asked on every single message, before anything else happens.
+//
+// On 2026-12-12 that question went to the bot's foreground model, and on
+// the bot that mattered it never came back: grok-4.7 needs 6-26s even at
+// its cheapest setting while the decision budget is 8s plus a 5s late
+// pass, so every message fell through to the local fallback. The fallback
+// is honest and local, but the model was supposed to answer, and a
+// decision the owner never gets to hear is a decision they cannot correct.
+//
+// So the decision may run on its own model. It is resolved in this order:
+//
+//  1. the owner's own decision pin (their bot settings, custom mode),
+//  2. the Decision role Hub wrote for this bot (an administrator pin),
+//  3. the owner's model_routes["intent"] (their own explicit route),
+//  4. the owner's auxiliary_llm (their own explicit cheap model),
+//  5. the foreground role — exactly what every bot did before.
+//
+// A user who configured none of those keeps the model they pinned for
+// their bot, and a bot whose Decision pin cannot be resolved keeps the
+// foreground role too: a broken pin must never take the decision path
+// down.
+func (s *Service) DecisionLLMConfig(p Principal) (corelib.MaclawLLMConfig, error) {
+	if _, err := s.store.GetUser(p.TenantID, p.UserID); err != nil {
+		return corelib.MaclawLLMConfig{}, err
+	}
+	cfg, err := s.getOrLoadUserConfig(p.TenantID, p.UserID)
+	if err != nil {
+		return corelib.MaclawLLMConfig{}, err
+	}
+	// The owner's own pin (the model they chose for the decision in their
+	// bot settings) wins when they run in custom mode; in default mode the
+	// owner follows the service.
+	if strings.EqualFold(strings.TrimSpace(cfg.AppConfig.MaclawGoLLMMode), corelib.MaclawGoLLMModeCustom) {
+		if pinned, ok, err := resolveProfileRolePin(cfg.AppConfig, LLMRoleDecision); ok && err == nil {
+			return PinHubBotLLMServiceGroup(pinned), nil
+		}
+	}
+	// The service (Hub bot management) pinned a model for the decision.
+	if decision, ok := decisionLLMFromRolePin(cfg.AppConfig); ok {
+		return decision, nil
+	}
+	if decision, ok := decisionLLMFromRoutes(cfg.AppConfig); ok {
+		return decision, nil
+	}
+	if decision, ok := decisionLLMFromAuxiliary(cfg.AppConfig); ok {
+		return decision, nil
+	}
+	return s.ControlPlaneLLMConfig(p)
+}
+
+// decisionLLMFromRolePin resolves the Hub Decision role.
+//
+// A pin that names a provider that is gone, or a provider with no URL, is
+// not used: the decision falls through to the owner's own route, and then
+// to the foreground role.
+func decisionLLMFromRolePin(cfg corelib.AppConfig) (corelib.MaclawLLMConfig, bool) {
+	assignment := cfg.MaclawHubBotRoles.Decision
+	if !strings.EqualFold(strings.TrimSpace(assignment.Mode), corelib.MaclawHubBotRolePin) {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	name := strings.TrimSpace(assignment.Provider)
+	if name == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	provider, ok := findMaclawProviderByName(cfg.MaclawLLMProviders, name)
+	if !ok && (strings.EqualFold(name, OfficialHubLLMProviderName) ||
+		strings.EqualFold(name, "maclaw_official_group") || strings.EqualFold(name, "system-free")) {
+		provider, ok = findOfficialHubProvider(cfg.MaclawLLMProviders)
+	}
+	if !ok {
+		// A pin that names a provider this account does not have is not
+		// used. The decision then follows the owner's own route or the
+		// foreground role, exactly as it did before the pin existed.
+		return corelib.MaclawLLMConfig{}, false
+	}
+	resolved, err := ResolveLLMConfig(configWithCurrentProvider(cfg, provider.Name))
+	if err != nil || strings.TrimSpace(resolved.URL) == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if strings.TrimSpace(assignment.Model) != "" && !hubPinIgnoresModel(cfg, resolved) {
+		resolved = applyHubPinModel(cfg, assignment, resolved)
+	}
+	return PinHubBotLLMServiceGroup(resolved), true
+}
+
+// decisionLLMFromRoutes reads the owner's own route for the decision.
+//
+// A route that names only a model inherits the primary endpoint, the same
+// way the rest of the routing does; a route with its own URL and key is
+// self-contained. A masked key (the value the config store shows for a
+// secret it holds elsewhere) is not a usable credential.
+func decisionLLMFromRoutes(cfg corelib.AppConfig) (corelib.MaclawLLMConfig, bool) {
+	for _, key := range []string{"intent", "decision"} {
+		route, ok := cfg.ModelRoutes[key]
+		if !ok {
+			continue
+		}
+		model := strings.TrimSpace(route.Model)
+		url := strings.TrimSpace(route.URL)
+		secret := strings.TrimSpace(route.Key)
+		if model == "" && url == "" {
+			continue
+		}
+		if url == "" || secret == "" {
+			base, err := ResolveLLMConfig(cfg)
+			if err != nil {
+				continue
+			}
+			if url == "" {
+				url = strings.TrimSpace(base.URL)
+			}
+			if secret == "" {
+				secret = strings.TrimSpace(base.Key)
+			}
+			if model == "" {
+				model = strings.TrimSpace(base.Model)
+			}
+		}
+		if maskedSecretPlaceholder(secret) {
+			continue
+		}
+		built := corelib.MaclawLLMConfig{
+			URL:           url,
+			Key:           secret,
+			Model:         model,
+			Protocol:      strings.TrimSpace(route.Protocol),
+			ProviderName:  strings.TrimSpace(route.Provider),
+			ContextLength: route.ContextLength,
+		}
+		return corelib.ApplyGlobalThinkingLevel(built, cfg.MaclawLLMThinkingMode), true
+	}
+	return corelib.MaclawLLMConfig{}, false
+}
+
+// decisionLLMFromAuxiliary reads the owner's auxiliary model.
+//
+// The auxiliary model is the one the owner pointed at for cheap work; the
+// decision is cheap work. It needs all three of URL, key and model: a
+// partial entry cannot answer.
+func decisionLLMFromAuxiliary(cfg corelib.AppConfig) (corelib.MaclawLLMConfig, bool) {
+	aux := cfg.AuxiliaryLLM
+	url := strings.TrimSpace(aux.URL)
+	secret := strings.TrimSpace(aux.Key)
+	model := strings.TrimSpace(aux.Model)
+	if url == "" || secret == "" || model == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if maskedSecretPlaceholder(secret) {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	built := corelib.MaclawLLMConfig{
+		URL:           url,
+		Key:           secret,
+		Model:         model,
+		Protocol:      strings.TrimSpace(aux.Protocol),
+		ContextLength: aux.ContextLength,
+	}
+	return corelib.ApplyGlobalThinkingLevel(built, cfg.MaclawLLMThinkingMode), true
+}
+

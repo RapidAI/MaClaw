@@ -14,6 +14,11 @@ func newScrollTestStore(t *testing.T, n int) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The store keeps a sqlite handle on archive.db next to the JSON. On
+	// Windows an open handle keeps the temp dir from being removed, and
+	// the cleanup fails the test for a reason that has nothing to do with
+	// the behaviour under test.
+	t.Cleanup(store.Stop)
 	for i := 0; i < n; i++ {
 		entry := Entry{
 			Content:   "test entry content number " + string(rune('A'+i%26)) + " with some text for token counting item " + string(rune('0'+i%10)),

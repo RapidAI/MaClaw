@@ -138,6 +138,11 @@ func TestCoreMemoryDirectEntryWritesStayInAllowedBoundaries(t *testing.T) {
 			"(*Store).applyEntryEmbeddingIfReady":     true,
 			"(*Store).applyEntryEmbeddingLocked":      true,
 			"(*Store).applyCompactFormIfReady":        true,
+			// The flush writes the version the backend just assigned back
+			// into the row it flushed. The in-memory version has to follow
+			// the backend's, or the sync poll merges a remote write that is
+			// older than this store's own write.
+			"(*Store).flush": true,
 		},
 	}
 

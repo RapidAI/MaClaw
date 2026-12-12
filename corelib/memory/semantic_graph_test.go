@@ -1613,6 +1613,8 @@ func TestStoreSemanticRecallDebugForProjectUsesProjectScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewStore: %v", err)
 	}
+	// The archive's sqlite handle keeps the temp dir locked on Windows.
+	t.Cleanup(store.Stop)
 	now := time.Date(2026, 5, 2, 12, 0, 0, 0, time.UTC)
 	if err := store.Save(Entry{
 		ID:        "alpha-debug-port",

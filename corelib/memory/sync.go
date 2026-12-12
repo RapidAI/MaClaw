@@ -11,6 +11,9 @@ const (
 	DefaultSyncInterval = 3 * time.Second
 )
 
+// syncBeforeSince counts row scans in tests. Production leaves it nil.
+var syncBeforeSince func()
+
 // SyncConfig controls the sync loop behavior.
 type SyncConfig struct {
 	// Enabled controls whether the sync loop runs. Set to true for maclawsrv
@@ -32,6 +35,11 @@ type syncState struct {
 	instanceID  string
 	interval    time.Duration
 	stopCh      chan struct{}
+	// ownVersions are row versions this process assigned. Sync polls the
+	// same database it writes, so those rows come back from Since and used
+	// to be merged as if another instance had changed them. Versions at or
+	// below lastVersion are dropped once the watermark passes them.
+	ownVersions map[int64]struct{}
 }
 
 // startSyncLoop launches the background sync goroutine if the backend supports
@@ -100,6 +108,21 @@ func (s *Store) syncOnce() {
 	default:
 	}
 
+	// Deletes and edits both allocate a new version, so a matching watermark
+	// means Since would return two empty scans. The idle poll is every few
+	// seconds; one meta read is enough until something actually commits.
+	if maxV, err := s.backend.MaxVersion(); err == nil {
+		s.mu.RLock()
+		caughtUp := s.sync != nil && maxV <= s.sync.lastVersion
+		s.mu.RUnlock()
+		if caughtUp {
+			return
+		}
+	}
+	if syncBeforeSince != nil {
+		syncBeforeSince()
+	}
+
 	modified, deletedIDs, err := s.backend.Since(s.sync.lastVersion)
 	if err != nil {
 		log.Printf("[memory_sync] poll error: %v", err)
@@ -111,6 +134,15 @@ func (s *Store) syncOnce() {
 	}
 
 	s.mu.Lock()
+	modified, ownMax := s.dropOwnVersionsLocked(modified)
+	if len(modified) == 0 && len(deletedIDs) == 0 {
+		if s.sync != nil && ownMax > s.sync.lastVersion {
+			s.sync.lastVersion = ownMax
+		}
+		s.pruneOwnVersionsLocked()
+		s.mu.Unlock()
+		return
+	}
 	merged, added, deleted := s.applyRemoteSyncBatchLocked(modified, deletedIDs)
 	// Capture the rebuild-done channel before releasing the lock so we can
 	// wait for the async index rebuild below (outside s.mu).
@@ -140,13 +172,50 @@ func (s *Store) syncOnce() {
 		return
 	default:
 	}
-	if maxV, err := s.backend.MaxVersion(); err == nil && maxV > s.sync.lastVersion {
-		s.sync.lastVersion = maxV
+	if maxV, err := s.backend.MaxVersion(); err == nil {
+		s.mu.Lock()
+		if s.sync != nil && maxV > s.sync.lastVersion {
+			s.sync.lastVersion = maxV
+		}
+		s.pruneOwnVersionsLocked()
+		s.mu.Unlock()
 	}
 
 	if merged > 0 || added > 0 || deleted > 0 {
 		log.Printf("[memory_sync] synced: %d merged, %d added, %d deleted (version=%d)",
 			merged, added, deleted, s.sync.lastVersion)
+	}
+}
+
+// dropOwnVersionsLocked removes rows this process committed. Caller MUST hold s.mu.
+func (s *Store) dropOwnVersionsLocked(modified []Entry) ([]Entry, int64) {
+	if s.sync == nil || len(s.sync.ownVersions) == 0 {
+		return modified, 0
+	}
+	kept := make([]Entry, 0, len(modified))
+	var ownMax int64
+	for _, entry := range modified {
+		if _, ok := s.sync.ownVersions[entry.Version]; ok {
+			if entry.Version > ownMax {
+				ownMax = entry.Version
+			}
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept, ownMax
+}
+
+// pruneOwnVersionsLocked drops remembered versions the watermark has passed.
+// Caller MUST hold s.mu.
+func (s *Store) pruneOwnVersionsLocked() {
+	if s.sync == nil {
+		return
+	}
+	for version := range s.sync.ownVersions {
+		if version <= s.sync.lastVersion {
+			delete(s.sync.ownVersions, version)
+		}
 	}
 }
 

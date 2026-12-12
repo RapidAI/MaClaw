@@ -273,6 +273,9 @@ func clampGoogleGenerationMaxOutputTokens(body map[string]interface{}, stream bo
 
 // BuildGoogleGenerateContentRequestData returns the endpoint and JSON body.
 func BuildGoogleGenerateContentRequestData(cfg corelib.MaclawLLMConfig, messages []interface{}, opts GoogleGenerateRequestOptions) (string, []byte, error) {
+	if err := refuseCursorChat(cfg); err != nil {
+		return "", nil, err
+	}
 	endpoint, err := GoogleGenerateContentEndpoint(cfg.URL, cfg.UpstreamModel(), opts.Stream)
 	if err != nil {
 		return "", nil, err

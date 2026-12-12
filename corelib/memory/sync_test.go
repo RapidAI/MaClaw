@@ -55,6 +55,89 @@ func newSyncTestStores(t *testing.T) (store1, store2 *Store, dbPath string) {
 	return store1, store2, dbPath
 }
 
+func TestSyncOnceSkipsTheRowScanWhenTheWatermarkIsCurrent(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "memory.db")
+	b1, err := NewSQLiteBackend(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store1, err := NewStore(filepath.Join(dir, "s1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store1.SetBackend(b1, SyncConfig{Enabled: false, InstanceID: "instance-1"})
+
+	b2, err := NewSQLiteBackend(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store2, err := NewStore(filepath.Join(dir, "s2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The loop stays quiet. This test calls syncOnce itself.
+	store2.SetBackend(b2, SyncConfig{Enabled: true, Interval: time.Hour, InstanceID: "instance-2"})
+	t.Cleanup(func() {
+		store1.Stop()
+		store2.Stop()
+		b1.Close()
+		b2.Close()
+	})
+
+	scans := 0
+	previous := syncBeforeSince
+	syncBeforeSince = func() { scans++ }
+	t.Cleanup(func() { syncBeforeSince = previous })
+
+	store2.syncOnce()
+	if scans != 0 {
+		t.Fatalf("scans = %d, want none while the watermark is current", scans)
+	}
+
+	now := time.Now().UTC()
+	entry := Entry{
+		ID: "idle-sync-1", Content: "对面写的一条", Category: CategoryUserFact,
+		Strength: 1, AccessCount: 1, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := store1.backend.SaveEntry(&entry); err != nil {
+		t.Fatal(err)
+	}
+	store2.syncOnce()
+	if scans != 1 {
+		t.Fatalf("scans = %d, want one after the other instance writes", scans)
+	}
+	store2.mu.RLock()
+	found := store2.findEntryIndexByIDLocked("idle-sync-1") >= 0
+	store2.mu.RUnlock()
+	if !found {
+		t.Fatal("store2 missed the row the scan was supposed to read")
+	}
+
+	store2.syncOnce()
+	if scans != 1 {
+		t.Fatalf("scans = %d, want no second scan once the watermark caught up", scans)
+	}
+
+	if err := store1.backend.DeleteEntry("idle-sync-1"); err != nil {
+		t.Fatal(err)
+	}
+	store2.syncOnce()
+	if scans != 2 {
+		t.Fatalf("scans = %d, want a scan when a delete raises the version", scans)
+	}
+	store2.mu.RLock()
+	gone := store2.findEntryIndexByIDLocked("idle-sync-1") < 0
+	store2.mu.RUnlock()
+	if !gone {
+		t.Fatal("store2 still has the deleted row")
+	}
+	store2.syncOnce()
+	if scans != 2 {
+		t.Fatalf("scans = %d, want the idle poll to stop after the delete is applied", scans)
+	}
+}
+
 func TestSyncLoop_BasicSync(t *testing.T) {
 	store1, store2, _ := newSyncTestStores(t)
 
@@ -407,4 +490,95 @@ func TestSyncLoop_MultipleEntries(t *testing.T) {
 	if count != 10 {
 		t.Errorf("expected 10 entries in store2, got %d", count)
 	}
+}
+
+// TestSyncOnceSkipsVersionsThisProcessWrote is the single-process case: a
+// store that writes a row must not merge that row back as a remote edit, and
+// another store sharing the database must still see it.
+func TestSyncOnceSkipsVersionsThisProcessWrote(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "memory.db")
+	b1, err := NewSQLiteBackend(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteBackend store1: %v", err)
+	}
+	store1, err := NewStore(filepath.Join(dir, "s1.json"))
+	if err != nil {
+		t.Fatalf("NewStore store1: %v", err)
+	}
+	store1.SetBackend(b1, SyncConfig{Enabled: true, Interval: time.Hour, InstanceID: "local"})
+
+	b2, err := NewSQLiteBackend(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLiteBackend store2: %v", err)
+	}
+	store2, err := NewStore(filepath.Join(dir, "s2.json"))
+	if err != nil {
+		t.Fatalf("NewStore store2: %v", err)
+	}
+	store2.SetBackend(b2, SyncConfig{Enabled: true, Interval: time.Hour, InstanceID: "peer"})
+	t.Cleanup(func() {
+		store1.Stop()
+		store2.Stop()
+		b1.Close()
+		b2.Close()
+	})
+
+	resets := 0
+	store1.SubscribeMutations(func(event MutationEvent) {
+		if event.Kind == MutationReset && event.Origin == "sync" {
+			resets++
+		}
+	})
+
+	now := time.Now().UTC()
+	for _, id := range []string{"row-a", "row-b", "row-c"} {
+		entry := Entry{
+			ID: id, Content: "body-" + id, Category: CategoryUserFact,
+			Strength: 1, AccessCount: 1, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := store1.Save(entry); err != nil {
+			t.Fatalf("Save %s: %v", id, err)
+		}
+	}
+	if err := store1.Flush(); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	before := b1MaxVersion(t, b1)
+	// A second flush with nothing newly dirtied must not hand every row a
+	// fresh version. That rewrite is what made sync merge the whole store.
+	if err := store1.Flush(); err != nil {
+		t.Fatalf("second Flush: %v", err)
+	}
+	after := b1MaxVersion(t, b1)
+	if after != before {
+		t.Fatalf("idle flush moved max version %d -> %d", before, after)
+	}
+
+	store1.syncOnce()
+	if resets != 0 {
+		t.Fatalf("own writes published %d sync resets", resets)
+	}
+
+	store2.syncOnce()
+	store2.mu.RLock()
+	defer store2.mu.RUnlock()
+	seen := map[string]bool{}
+	for _, entry := range store2.entries {
+		seen[entry.Content] = true
+	}
+	for _, id := range []string{"row-a", "row-b", "row-c"} {
+		if !seen["body-"+id] {
+			t.Errorf("peer store missing body-%s", id)
+		}
+	}
+}
+
+func b1MaxVersion(t *testing.T, backend StorageBackend) int64 {
+	t.Helper()
+	version, err := backend.MaxVersion()
+	if err != nil {
+		t.Fatalf("MaxVersion: %v", err)
+	}
+	return version
 }

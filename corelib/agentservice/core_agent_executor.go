@@ -786,6 +786,22 @@ func (e *CoreAgentExecutor) executeDirect(ctx context.Context, req ExecuteReques
 	return e.executeDirectWithRuntimeBinding(ctx, req, nil, nil, nil)
 }
 
+// refreshTurnOAuthTokens gives a turn whose OAuth provider grant is at or past
+// the refresh margin a fresh token before the first model call. Best-effort:
+// a failed refresh leaves the config alone and the turn proceeds on the token
+// it has (the agent loop's transient-token retry may still recover it).
+func (e *CoreAgentExecutor) refreshTurnOAuthTokens(ctx context.Context, req ExecuteRequest) corelib.AppConfig {
+	svc := e.getService()
+	if svc == nil {
+		return req.Config
+	}
+	updated, err := svc.RefreshTurnOAuthTokens(ctx, req.Principal, req.Config)
+	if err != nil {
+		log.Printf("[llm-oauth] turn oauth refresh for %s/%s did not persist: %v", req.Principal.TenantID, req.Principal.UserID, err)
+	}
+	return updated
+}
+
 // executeDirectWithRuntimeBinding retains the ordinary request path, with an
 // optional ephemeral binding for a ledger-backed parent attempt.  Only the
 // explicit local coding-runtime adapter supplies that binding; normal REST
@@ -795,6 +811,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		return &ExecuteResult{Content: text, OutputType: "text/plain"}, nil
 	}
 	recordUserCheckoutConfirmation(req)
+	req.Config = e.refreshTurnOAuthTokens(ctx, req)
 	llmCfg, err := ResolveTurnLLMRole(req.Config, req.Message.Metadata, req.Instance.Metadata)
 	if err != nil {
 		return nil, err

@@ -644,6 +644,15 @@ func (s *conversationSQLiteStore) loadBranchFromTip(userID, tipID string) ([]Con
 	return entries, rows.Err()
 }
 
+// noteSessionEntriesLoad counts a transcript read. Tests set it. Production
+// leaves it nil, and a session whose entries are already in memory does not
+// call it.
+var noteSessionEntriesLoad func(userID string)
+
+// blockSessionEntriesLoad, when it reports true, leaves that transcript
+// unread. Tests use it for a failed read. Production leaves it nil.
+var blockSessionEntriesLoad func(userID string) bool
+
 func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
 	if !cm.sqliteActive() {
 		return
@@ -656,9 +665,17 @@ func (cm *ConversationMemory) ensureSessionEntriesLoaded(userID string) {
 		return
 	}
 	sh.mu.Unlock()
+	if noteSessionEntriesLoad != nil {
+		noteSessionEntriesLoad(userID)
+	}
+	if blockSessionEntriesLoad != nil && blockSessionEntriesLoad(userID) {
+		return
+	}
 	entries, orders, err := cm.sqlite.loadEntries(userID)
 	if err != nil {
-		cm.loadBroken.Store(true)
+		// One session's transcript staying unread is not a partial store.
+		// Flush already skips bodies that are not loaded, so this must not
+		// freeze every other session's save.
 		log.Printf("[ConversationMemory] SQLite entry load failed user=%q err=%v", userID, err)
 		return
 	}

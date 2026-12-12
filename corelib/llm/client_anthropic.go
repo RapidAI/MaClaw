@@ -104,6 +104,9 @@ func BuildAnthropicMessagesRequestData(
 	messages []interface{},
 	opts AnthropicMessagesRequestOptions,
 ) (endpoint string, body []byte, err error) {
+	if err = refuseCursorChat(cfg); err != nil {
+		return "", nil, err
+	}
 	endpoint = corelib.AnthropicMessagesEndpoint(cfg.URL)
 	body, err = json.Marshal(BuildAnthropicMessagesRequestBody(cfg, messages, opts))
 	return endpoint, body, err

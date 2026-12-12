@@ -51,40 +51,62 @@ func (s *SQLiteStore) SaveURL(ctx context.Context, req URLSaveRequest) (Source, 
 	// the origin keeps that answer, even when the answer is "no computer".
 	source.MachineID = strings.TrimSpace(req.MachineID)
 	source.machineKnown = req.MachineKnown
-	tx, err := s.db.BeginTx(ctx, nil)
+	// Same commit rule as SaveText: derived cards and embeddings are built
+	// before the write transaction, and a deadline spent on that work does
+	// not roll the page back.
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return Source{}, ctx.Err()
+	}
+	prepCtx := ctx
+	if prepCtx == nil {
+		prepCtx = context.Background()
+	}
+	prepared, err := s.prepareDistilledCards(prepCtx, source, nodes, req.DistillMode)
+	if err != nil {
+		return Source{}, err
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return Source{}, ctx.Err()
+	}
+	writeCtx, cancelWrite := saveWriteContext(ctx)
+	defer cancelWrite()
+	if err := writeCtx.Err(); err != nil {
+		return Source{}, err
+	}
+	tx, err := s.db.BeginTx(writeCtx, nil)
 	if err != nil {
 		return Source{}, err
 	}
 	defer tx.Rollback()
 	isDuplicate := false
-	if existing, ok, err := findExistingURLSourceForSave(ctx, tx, source); err != nil {
+	if existing, ok, err := findExistingURLSourceForSave(writeCtx, tx, source); err != nil {
 		return Source{}, err
 	} else if ok {
 		isDuplicate = true
 		source.ID = existing.ID
 		source.CreatedAt = existing.CreatedAt
 		source = preserveStoredOwner(source, existing)
-		if err := deleteSourceDerivedRows(ctx, tx, existing.ID); err != nil {
+		if err := deleteSourceDerivedRows(writeCtx, tx, existing.ID); err != nil {
 			return Source{}, err
 		}
-		for i := range nodes {
-			nodes[i].SourceID = source.ID
+	}
+	rebindSavedTextIdentity(source, nodes, prepared)
+	if err := s.insertSource(writeCtx, tx, source); err != nil {
+		return Source{}, err
+	}
+	if err := addSourceLabelsTx(writeCtx, tx, source.ID, ingestLabelsForSource(source, req.Labels, req.AutoLabels)); err != nil {
+		return Source{}, err
+	}
+	if err := insertDocumentNodes(writeCtx, tx, nodes); err != nil {
+		return Source{}, err
+	}
+	if prepared != nil {
+		source, err = s.writeDistilledCards(writeCtx, tx, source, prepared)
+		if err != nil {
+			return Source{}, err
 		}
 	}
-	if err := s.insertSource(ctx, tx, source); err != nil {
-		return Source{}, err
-	}
-	if err := addSourceLabelsTx(ctx, tx, source.ID, ingestLabelsForSource(source, req.Labels, req.AutoLabels)); err != nil {
-		return Source{}, err
-	}
-	if err := insertDocumentNodes(ctx, tx, nodes); err != nil {
-		return Source{}, err
-	}
-	source, err = s.DistillAndSaveCardsWithMode(ctx, tx, source, nodes, req.DistillMode)
-	if err != nil {
-		return Source{}, err
-	}
-	if err := insertSourceVersionTx(ctx, tx, source, "save_url"); err != nil {
+	if err := insertSourceVersionTx(writeCtx, tx, source, "save_url"); err != nil {
 		return Source{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -94,7 +116,7 @@ func (s *SQLiteStore) SaveURL(ctx context.Context, req URLSaveRequest) (Source, 
 	_, _ = s.refreshSourceTopicLinksFast(ctx, source.ID, importTopicLinkLimit, nil)
 	// Commit is the success boundary. Post-commit hydration is best-effort so
 	// context expiry cannot report a persisted source as failed/retryable.
-	return s.finalizeCommittedSource(ctx, source, isDuplicate), nil
+	return s.finalizeCommittedSource(writeCtx, source, isDuplicate), nil
 }
 
 func (s *SQLiteStore) SaveURLs(ctx context.Context, req URLBatchSaveRequest) URLBatchSaveResult {

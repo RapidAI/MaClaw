@@ -3,10 +3,16 @@ package knowledge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// saveWriteBudget is the commit window for a note whose optional
+// distillation or embedding already spent the caller's deadline.
+// The write itself is a short SQLite transaction.
+const saveWriteBudget = 30 * time.Second
 
 const maxSavedTextRunes = 20_000_000
 
@@ -35,7 +41,29 @@ func (s *SQLiteStore) SaveText(ctx context.Context, req TextSaveRequest) (Source
 	// computer".
 	source.MachineID = strings.TrimSpace(req.MachineID)
 	source.machineKnown = req.MachineKnown
-	tx, err := s.db.BeginTx(ctx, nil)
+	// Derived cards and embeddings are built before the write transaction.
+	// A deadline spent on that optional work does not cancel the commit;
+	// a caller cancellation still does.
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return Source{}, ctx.Err()
+	}
+	prepCtx := ctx
+	if prepCtx == nil {
+		prepCtx = context.Background()
+	}
+	prepared, err := s.prepareDistilledCards(prepCtx, source, nodes, req.DistillMode)
+	if err != nil {
+		return Source{}, err
+	}
+	if ctx != nil && errors.Is(ctx.Err(), context.Canceled) {
+		return Source{}, ctx.Err()
+	}
+	writeCtx, cancelWrite := saveWriteContext(ctx)
+	defer cancelWrite()
+	if err := writeCtx.Err(); err != nil {
+		return Source{}, err
+	}
+	tx, err := s.db.BeginTx(writeCtx, nil)
 	if err != nil {
 		return Source{}, err
 	}
@@ -45,7 +73,7 @@ func (s *SQLiteStore) SaveText(ctx context.Context, req TextSaveRequest) (Source
 	// Content-hash dedup remaps to another source id. Skip when ForceID is set so
 	// callers (e.g. coding experience UpdateExperience) keep a stable identity.
 	if forceID == "" {
-		if existing, ok, err := findExistingTextSourceForSave(ctx, tx, source); err != nil {
+		if existing, ok, err := findExistingTextSourceForSave(writeCtx, tx, source); err != nil {
 			return Source{}, err
 		} else if ok {
 			isDuplicate = true
@@ -54,45 +82,45 @@ func (s *SQLiteStore) SaveText(ctx context.Context, req TextSaveRequest) (Source
 			source.CreatedAt = existing.CreatedAt
 			source = preserveStoredOwner(source, existing)
 			source = preserveStoredProjectPath(source, existing)
-			if err := deleteSourceDerivedRows(ctx, tx, existing.ID); err != nil {
+			if err := deleteSourceDerivedRows(writeCtx, tx, existing.ID); err != nil {
 				return Source{}, err
-			}
-			for i := range nodes {
-				nodes[i].SourceID = source.ID
 			}
 		}
 	}
 	if forceID != "" {
 		// Keep the source row and replace derived rows in this transaction so an
 		// update cannot delete the experience before the replacement is durable.
-		if err := deleteSourceDerivedRows(ctx, tx, forceID); err != nil {
+		if err := deleteSourceDerivedRows(writeCtx, tx, forceID); err != nil {
 			return Source{}, err
 		}
 	}
-	if err := s.insertSource(ctx, tx, source); err != nil {
+	rebindSavedTextIdentity(source, nodes, prepared)
+	if err := s.insertSource(writeCtx, tx, source); err != nil {
 		return Source{}, err
 	}
 	if requestedProject != "" && requestedProject != strings.TrimSpace(source.ProjectPath) {
-		if err := assignSourceMembershipsTx(ctx, tx, Source{ID: source.ID, OwnerID: source.OwnerID, ProjectPath: requestedProject}); err != nil {
+		if err := assignSourceMembershipsTx(writeCtx, tx, Source{ID: source.ID, OwnerID: source.OwnerID, ProjectPath: requestedProject}); err != nil {
 			return Source{}, err
 		}
 	}
 	labels := ingestLabelsForSource(source, req.Labels, req.AutoLabels)
 	if forceID != "" {
-		if err := replaceSourceLabelsTx(ctx, tx, source.ID, labels); err != nil {
+		if err := replaceSourceLabelsTx(writeCtx, tx, source.ID, labels); err != nil {
 			return Source{}, err
 		}
-	} else if err := addSourceLabelsTx(ctx, tx, source.ID, labels); err != nil {
+	} else if err := addSourceLabelsTx(writeCtx, tx, source.ID, labels); err != nil {
 		return Source{}, err
 	}
-	if err := insertDocumentNodes(ctx, tx, nodes); err != nil {
+	if err := insertDocumentNodes(writeCtx, tx, nodes); err != nil {
 		return Source{}, err
 	}
-	source, err = s.DistillAndSaveCardsWithMode(ctx, tx, source, nodes, req.DistillMode)
-	if err != nil {
-		return Source{}, err
+	if prepared != nil {
+		source, err = s.writeDistilledCards(writeCtx, tx, source, prepared)
+		if err != nil {
+			return Source{}, err
+		}
 	}
-	if err := insertSourceVersionTx(ctx, tx, source, "save_text"); err != nil {
+	if err := insertSourceVersionTx(writeCtx, tx, source, "save_text"); err != nil {
 		return Source{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -102,11 +130,44 @@ func (s *SQLiteStore) SaveText(ctx context.Context, req TextSaveRequest) (Source
 	_, _ = s.refreshSourceTopicLinksFast(ctx, source.ID, importTopicLinkLimit, nil)
 	// The source is durable once Commit succeeds. Hydration only enriches the
 	// returned view, so cancellation here must not trigger duplicate retries.
-	source = s.finalizeCommittedSource(ctx, source, isDuplicate)
+	source = s.finalizeCommittedSource(writeCtx, source, isDuplicate)
 	if !isDuplicate && strings.TrimSpace(req.ForceID) == "" {
 		s.syncVerifiedTextFact(ctx, source, req)
 	}
 	return source, nil
+}
+
+// saveWriteContext returns the caller context while it is still live.
+// After a deadline, the note commit uses a fresh budget detached from that
+// deadline. Cancellation is returned unchanged so the write does not start.
+func saveWriteContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil || ctx.Err() == nil {
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		return ctx, func() {}
+	}
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), saveWriteBudget)
+}
+
+// rebindSavedTextIdentity points nodes and derived cards at the source the
+// write will store. Dedup can replace the id and owner that distillation saw.
+func rebindSavedTextIdentity(source Source, nodes []DocumentNode, prepared *distilledCardWrite) {
+	for i := range nodes {
+		nodes[i].SourceID = source.ID
+	}
+	if prepared == nil {
+		return
+	}
+	for i := range prepared.cards {
+		prepared.cards[i].SourceID = source.ID
+		prepared.cards[i].OwnerID = source.OwnerID
+		prepared.cards[i].TenantID = source.TenantID
+		prepared.cards[i].ProjectPath = source.ProjectPath
+	}
 }
 
 func buildTextSourceAndNodes(req TextSaveRequest, existing Source) (Source, []DocumentNode, error) {
