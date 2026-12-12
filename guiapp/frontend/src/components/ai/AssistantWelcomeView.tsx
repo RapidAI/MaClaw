@@ -535,10 +535,30 @@ export function AssistantWelcomeView({
      * A welcome page that still opens on the default tab shows the fixed
      * table and hides everything the profile drove behind one click: the
      * profile-driven category sits in the rail but is not on screen. */
+    /** The categories that actually carry a profile-driven card.
+     *
+     * The rail order scores every profile value; a card belongs to the
+     * category its own value matched; only the first three cards ship.
+     * The profile's first category and the cards' category can differ, and
+     * opening on a category with no card shows the fixed table with none of
+     * the profile layer on screen.
+     */
+    const profileCardCategories = useMemo<ReferenceTaskCategory[]>(() => {
+        const known = new Set<string>(REFERENCE_TASK_CATEGORIES.map((category) => category.id));
+        const out: ReferenceTaskCategory[] = [];
+        for (const card of profileTaskSuggestions?.suggestions || []) {
+            if (!card || card.kind !== "project" || !card.prompt) continue;
+            const category = card.category || "";
+            if (!known.has(category)) continue;
+            out.push(category as ReferenceTaskCategory);
+        }
+        return out;
+    }, [profileTaskSuggestions]);
+
     useEffect(() => {
-        const next = welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned);
+        const next = welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned, profileCardCategories);
         if (next !== referenceTaskCategory) setReferenceTaskCategory(next);
-    }, [visibleReferenceCategories, referenceTaskCategory, referenceTaskCategoryPinned]);
+    }, [visibleReferenceCategories, referenceTaskCategory, referenceTaskCategoryPinned, profileCardCategories]);
 
     useEffect(() => {
         if (!active) setParamDialog(null);

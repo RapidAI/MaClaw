@@ -5969,3 +5969,74 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
 都进了 `corelib/user/` 这条补丁路径 —— 指纹表里查不到它们是因为 kind 字符串
 被内联、守卫那三行是分支不是符号；「`prompt_profile_skipped`」查得到，是因为它
 是字符串常量进了数据段。）
+
+## §19.89 复查轮六十八：欢迎页的两把尺子 —— 自动选中的那一类，可能一张画像卡片都没有
+
+§19.50（轮三十八）修过一次欢迎页：那 8 个分类标签的**顺序**早就按画像排了，但
+**选中的那个**一直停在 `business` —— 改成「画像到了以后，选中的分类跟着画像的
+第一类走」。这一轮查的是那一条修复**够不够**。
+
+### 一、查出来的：两把尺子
+
+| # | 尺子 | 算的是什么 | 落点 |
+| --- | --- | --- | --- |
+| 1 | **标签栏顺序 / 自动选中的那一类** | **所有**画像取值（主线 + 领域 + 工具 + **办事偏好**）按类别关键词打分，取最高的那一类 | `guiapp/app_profile_suggestions.go:129`（打分用的取值含办事偏好：`:157`） |
+| 2 | **一张卡片属于哪一类** | **单条**取值自己命中的那一类（定不出类才用第一类兜底） | `guiapp/app_profile_suggestions.go:177` + `:358` |
+
+前端按 `card.category === referenceTaskCategory` 过滤
+（`guiapp/frontend/src/components/ai/AssistantWelcomeView.tsx:529`）——
+自动选中的那一类没有卡片，就**一张都不显示**。
+
+### 二、什么时候会撞上
+
+| 情形 | 后果 |
+| --- | --- |
+| **办事偏好**把某一类顶到第一（它只参与打分，不参与配卡 —— `bubaoProfileTaskCategoryValues` 与 `bubaoProfileTaskMatchValues` 的差就在这儿） | 那一类没有卡片 |
+| 分数最高的那一类的取值**没匹配到本机项目** | 那一类没有卡片 |
+| 卡片只取**前 3 张**（`bubaoProfileTaskCards` 的 `len(out) >= 3`，`:359`） | 前 3 张被别的类占满 → 第一类一张都没有 |
+
+三种都不是「画像没有内容」，是**画像有内容、卡片在别处**。而 §19.50 那次修复的
+本意正是「让用户一打开就看到画像驱动的那一层」—— 那一层还是看不见。
+
+### 三、修法：选中的那一类，取标签栏顺序里**第一张真有卡片的那一类**
+
+两条口径一条没动：
+
+- **卡片仍留在自己那一类**（§19.50 的口径：归错了类，卡片会出现在一个跟它内容对不上的
+  标签页下）；
+- **标签栏顺序仍按画像的分数排**（D28：按画像排序/置灰，不新增类别）。
+
+改的是**选中**那一步：`welcomeSelectedCategory`（`guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:185`）
+多收一个「哪些类别真有卡片」，取**标签栏顺序里第一个有卡片的类别**
+（`:194`）；一个都没有时照旧取第一类。视图那边把卡片类别算出来传进去
+（`AssistantWelcomeView.tsx:546` → `:559`）。
+
+### 四、钉子（2 条）
+
+| 钉子 | 钉住什么 |
+| --- | --- |
+| `welcomeProfileSuggestions.test.ts`「opens on the category that actually carries a profile card」 | 画像的第一类没有卡片时，选中的是**第一张卡片所在的那一类**；第一类有卡片时照旧；一张都没有时照旧；被雷区排除的那一类不算；用户自己点过的标签仍然优先 |
+| `welcomeProfileSuggestionsWiring.test.ts`「lets the profile pick the selected category」 | 视图**真的**把卡片类别传进去了（接线字面量 + 那段计算） |
+
+**A/B 两个方向各红一次**：掏空「第一张真有卡片的那一类」→ 第一条红（
+`expected 'grant' to be 'competitor'`）；摘掉视图里传进去的卡片类别 → 第二条红。
+
+### 五、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `npx vitest --run components/ai/__tests__/welcomeProfileSuggestions.test.ts components/ai/__tests__/welcomeProfileSuggestionsWiring.test.ts` | ✅ 绿（13 条用例） |
+| `npx vitest --run`（整个前端套件） | ✅ 绿（**672 个测试文件 / 11485 条用例**，192.90s） |
+
+**前端套件在隔离 worktree 里跑不了**：worktree 没有 `node_modules`，联接过去之后 
+vitest 把 `katex/dist/katex.min.css` 解析成 `/@fs/` 路径而加载失败
+（73 个文件加载失败 + 1 条用例红，**与本轮改动无关** —— 同一条用例在主工作树绿）。
+所以全量在**主工作树**跑：先把本轮那 4 个文件拷过去，跑完 `git checkout --` 还原
+（那 4 个文件在主工作树里本来干净，且与 origin/main 同版）。
+
+### 六、这一轮没有解决的
+
+- **额度那两把尺子**：Hub 不通时本机兜底按 **owner** 分桶（三个调用点 owner 不同），
+  doctor 又把所有 owner 桶求和当账号级 —— 同一账号一天可超 9 次，诊断数与闸门自相矛盾。
+  下一轮。
+- `ProfileExists` 是**全局布尔**（任一 owner 拉回就置真且永不复位）—— 下一轮。

@@ -173,16 +173,28 @@ export function orderWelcomeTaskSuggestions<T extends { title: string; detail: s
  * welcome page that still opens on the default tab shows the fixed table
  * and hides everything the profile drove behind one click. A pinned tab
  * is the user's own choice and is never overridden.
+ *
+ * `withCards` is the categories that actually carry a profile-driven card.
+ * The rail order scores **every** profile value, a card belongs to the
+ * category its own value matched, and only the first three cards ship -- so
+ * the profile's first category and the category the cards live in can be
+ * different ones. Opening on a category with no card shows the fixed table
+ * and none of the profile layer, which is exactly what this function exists
+ * to prevent.
  */
 export function welcomeSelectedCategory(
     current: ReferenceTaskCategory,
     visible: readonly ReferenceTaskCategory[],
     pinned: boolean,
+    withCards: readonly ReferenceTaskCategory[] = [],
 ): ReferenceTaskCategory {
     if (!visible.length) return current;
-    if (!visible.includes(current)) return visible[0];
+    // The first visible category that carries a card; the profile's first
+    // category when there is no card anywhere.
+    const preferred = visible.find((id) => withCards.includes(id)) ?? visible[0];
+    if (!visible.includes(current)) return preferred;
     if (pinned) return current;
-    return visible[0];
+    return preferred;
 }
 
 /** The category order the profile asked for, with the rest after it.

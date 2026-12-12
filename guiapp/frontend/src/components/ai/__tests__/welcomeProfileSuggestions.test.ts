@@ -86,4 +86,23 @@ describe("welcome task suggestions (stage four)", () => {
         // Nothing visible: keep what we had.
         expect(welcomeSelectedCategory("business", [], false)).toBe("business");
     });
+
+    it("opens on the category that actually carries a profile card", () => {
+        // The rail order scores every profile value, a card belongs to the
+        // category its own value matched, and only the first three cards
+        // ship -- so the profile's first category can be one with no card
+        // at all. Opening there shows the fixed table and none of the
+        // profile layer.
+        expect(welcomeSelectedCategory("business", ["grant", "competitor", "business"], false, ["competitor"])).toBe("competitor");
+        // The profile's first category still wins when it has a card.
+        expect(welcomeSelectedCategory("business", ["grant", "business"], false, ["grant"])).toBe("grant");
+        // No card anywhere: the profile's first category, as before.
+        expect(welcomeSelectedCategory("business", ["grant", "business"], false, [])).toBe("grant");
+        // A card in a category the profile excluded does not win.
+        expect(welcomeSelectedCategory("business", ["grant", "business"], false, ["writing"])).toBe("grant");
+        // The user's own pick still wins over a category with a card.
+        expect(welcomeSelectedCategory("business", ["grant", "business"], true, ["grant"])).toBe("business");
+        // The current category was excluded: move to the one with a card.
+        expect(welcomeSelectedCategory("writing", ["grant", "business"], true, ["business"])).toBe("business");
+    });
 });
