@@ -7577,3 +7577,13 @@ export function PauseDesktopBotRun(arg1, arg2, arg3, arg4) {
 export function ArmDesktopBotAdmitPause(arg1, arg2) {
   return window['go']['main']['App']['ArmDesktopBotAdmitPause'](arg1, arg2);
 }
+
+// MANUAL SYNC (stub): the interaction-card lineage calls these bindings but
+// the Go side does not bind them yet. Calling them rejects loudly.
+export function SubmitDesktopBotInteraction(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SubmitDesktopBotInteraction'](arg1, arg2, arg3, arg4);
+}
+
+export function OpenDesktopBotInteraction(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['OpenDesktopBotInteraction'](arg1, arg2, arg3, arg4, arg5);
+}
