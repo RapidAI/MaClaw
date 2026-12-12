@@ -222,7 +222,101 @@ func LinearSequence(out, x, weight, bias []float32, steps, in, outDim int) error
 	if len(x) != steps*in || len(out) != steps*outDim {
 		return fmt.Errorf("kokoro: linear sequence shape mismatch")
 	}
-	for t := 0; t < steps; t++ {
+	if len(weight) != outDim*in {
+		return fmt.Errorf("kokoro: linear weight length %d, want %d", len(weight), outDim*in)
+	}
+	return linearSteps4x4(out, x, weight, bias, 0, steps, in, outDim)
+}
+
+// linearSeqUses4x4 is the four-token weight reuse. It stays on only when
+// Linear itself uses the 8-wide FMA, so the two paths stay the same values.
+func linearSeqUses4x4(in int) bool {
+	return kokoroDot4x4 && useKokoroStridedFMA() && in >= 16 && in&15 == 0
+}
+
+// linearSteps4x4 evaluates a run of sequence steps. When the 4-position
+// kernel is available and the input width is a multiple of 16, four tokens
+// share each weight load. The products are the same 8-wide FMAs as Linear,
+// so the values match a per-step Linear.
+func linearSteps4x4(out, x, weight, bias []float32, t0, t1, in, outDim int) error {
+	if !linearSeqUses4x4(in) {
+		for t := t0; t < t1; t++ {
+			if err := Linear(out[t*outDim:(t+1)*outDim], x[t*in:(t+1)*in], weight, bias, in, outDim); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	t := t0
+	for ; t+3 < t1; t += 4 {
+		o := 0
+		for ; o+3 < outDim; o += 4 {
+			p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15 := dotStridedFMA4x4(
+				x[t*in:], in, weight[o*in:], in, in, 1, in)
+			b0, b1, b2, b3 := float32(0), float32(0), float32(0), float32(0)
+			if bias != nil {
+				b0, b1, b2, b3 = bias[o], bias[o+1], bias[o+2], bias[o+3]
+			}
+			out[t*outDim+o] = p0 + b0
+			out[(t+1)*outDim+o] = p1 + b0
+			out[(t+2)*outDim+o] = p2 + b0
+			out[(t+3)*outDim+o] = p3 + b0
+			out[t*outDim+o+1] = p4 + b1
+			out[(t+1)*outDim+o+1] = p5 + b1
+			out[(t+2)*outDim+o+1] = p6 + b1
+			out[(t+3)*outDim+o+1] = p7 + b1
+			out[t*outDim+o+2] = p8 + b2
+			out[(t+1)*outDim+o+2] = p9 + b2
+			out[(t+2)*outDim+o+2] = p10 + b2
+			out[(t+3)*outDim+o+2] = p11 + b2
+			out[t*outDim+o+3] = p12 + b3
+			out[(t+1)*outDim+o+3] = p13 + b3
+			out[(t+2)*outDim+o+3] = p14 + b3
+			out[(t+3)*outDim+o+3] = p15 + b3
+		}
+		for ; o < outDim; o++ {
+			row := weight[o*in : (o+1)*in]
+			b := float32(0)
+			if bias != nil {
+				b = bias[o]
+			}
+			for k := 0; k < 4; k++ {
+				out[(t+k)*outDim+o] = dot32(x[(t+k)*in:(t+k+1)*in], row) + b
+			}
+		}
+	}
+	// Two leftover tokens share one weight load. The products match two
+	// per-step Linear calls.
+	if t+1 < t1 {
+		o := 0
+		for ; o+3 < outDim; o += 4 {
+			r0, r1, r2, r3, r4, r5, r6, r7 := dotStridedFMA4x2(
+				x[t*in:], in, weight[o*in:], in, in, 1, in)
+			b0, b1, b2, b3 := float32(0), float32(0), float32(0), float32(0)
+			if bias != nil {
+				b0, b1, b2, b3 = bias[o], bias[o+1], bias[o+2], bias[o+3]
+			}
+			out[t*outDim+o] = r0 + b0
+			out[(t+1)*outDim+o] = r1 + b0
+			out[t*outDim+o+1] = r2 + b1
+			out[(t+1)*outDim+o+1] = r3 + b1
+			out[t*outDim+o+2] = r4 + b2
+			out[(t+1)*outDim+o+2] = r5 + b2
+			out[t*outDim+o+3] = r6 + b3
+			out[(t+1)*outDim+o+3] = r7 + b3
+		}
+		for ; o < outDim; o++ {
+			row := weight[o*in : (o+1)*in]
+			b := float32(0)
+			if bias != nil {
+				b = bias[o]
+			}
+			out[t*outDim+o] = dot32(x[t*in:(t+1)*in], row) + b
+			out[(t+1)*outDim+o] = dot32(x[(t+1)*in:(t+2)*in], row) + b
+		}
+		t += 2
+	}
+	for ; t < t1; t++ {
 		if err := Linear(out[t*outDim:(t+1)*outDim], x[t*in:(t+1)*in], weight, bias, in, outDim); err != nil {
 			return err
 		}
@@ -277,36 +371,111 @@ func LinearSequenceTensor(out, x []float32, weight *Tensor, bias []float32, step
 		tensor.MatMulBias(out, x, w, bias, steps, outDim, in)
 		return nil
 	}
+	// Four tokens share each weight load. Same values as per-step Linear.
+	// Quantized direct dots stay on LinearTensor.
+	if linearSeqUses4x4(in) && weight != nil && !(weight.DType == TensorQ8Rowwise && useKokoroQ8Direct()) {
+		w, err := weight.Float32()
+		if err != nil {
+			return err
+		}
+		if len(w) != in*outDim {
+			return fmt.Errorf("kokoro: linear sequence weight shape mismatch")
+		}
+		// minChunk 4: a shorter slice never enters the four-token kernel.
+		return linearSequenceParallel(steps, in, outDim, 4, func(t0, t1 int) error {
+			return linearSteps4x4(out, x, w, bias, t0, t1, in, outDim)
+		})
+	}
+	return linearSequenceParallel(steps, in, outDim, 1, func(t0, t1 int) error {
+		for t := t0; t < t1; t++ {
+			if err := LinearTensor(out[t*outDim:(t+1)*outDim], x[t*in:(t+1)*in], weight, bias, in, outDim); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func linearSequenceParallel(steps, in, outDim, minChunk int, run func(t0, t1 int) error) error {
 	workers := runtime.GOMAXPROCS(0)
 	if steps >= 8 && in*outDim >= 1<<16 && workers > 1 {
-		if workers > steps {
-			workers = steps
-		}
 		if workers > 8 {
 			workers = 8
 		}
+		if minChunk < 1 {
+			minChunk = 1
+		}
+		var ranges [][2]int
+		if minChunk == 1 {
+			if workers > steps {
+				workers = steps
+			}
+			chunk := (steps + workers - 1) / workers
+			for w := 0; w < workers; w++ {
+				start := w * chunk
+				end := start + chunk
+				if end > steps {
+					end = steps
+				}
+				if start >= end {
+					break
+				}
+				ranges = append(ranges, [2]int{start, end})
+			}
+		} else {
+			// Whole groups of minChunk. A leftover of one or two tokens goes
+			// to a worker that has fewer groups, so it does not add a weight
+			// pass on every worker.
+			groups := steps / minChunk
+			if groups < 2 {
+				return run(0, steps)
+			}
+			if workers > groups {
+				workers = groups
+			}
+			counts := make([]int, workers)
+			for g := 0; g < groups; g++ {
+				counts[g%workers] += minChunk
+			}
+			rem := steps - groups*minChunk
+			lightest := func() int {
+				dst := 0
+				for i := 1; i < len(counts); i++ {
+					if counts[i] < counts[dst] {
+						dst = i
+					}
+				}
+				return dst
+			}
+			if rem >= 2 {
+				counts[lightest()] += 2
+				rem -= 2
+			}
+			if rem == 1 {
+				counts[lightest()]++
+			}
+			pos := 0
+			for _, n := range counts {
+				if n == 0 {
+					continue
+				}
+				ranges = append(ranges, [2]int{pos, pos + n})
+				pos += n
+			}
+		}
+		if len(ranges) < 2 {
+			return run(0, steps)
+		}
 		var wg sync.WaitGroup
-		errCh := make(chan error, workers)
-		chunk := (steps + workers - 1) / workers
-		for w := 0; w < workers; w++ {
-			start := w * chunk
-			end := start + chunk
-			if end > steps {
-				end = steps
-			}
-			if start >= end {
-				break
-			}
+		errCh := make(chan error, len(ranges))
+		for _, rg := range ranges {
 			wg.Add(1)
 			go func(t0, t1 int) {
 				defer wg.Done()
-				for t := t0; t < t1; t++ {
-					if err := LinearTensor(out[t*outDim:(t+1)*outDim], x[t*in:(t+1)*in], weight, bias, in, outDim); err != nil {
-						errCh <- err
-						return
-					}
+				if err := run(t0, t1); err != nil {
+					errCh <- err
 				}
-			}(start, end)
+			}(rg[0], rg[1])
 		}
 		wg.Wait()
 		close(errCh)
@@ -315,12 +484,7 @@ func LinearSequenceTensor(out, x []float32, weight *Tensor, bias []float32, step
 		}
 		return nil
 	}
-	for t := 0; t < steps; t++ {
-		if err := LinearTensor(out[t*outDim:(t+1)*outDim], x[t*in:(t+1)*in], weight, bias, in, outDim); err != nil {
-			return err
-		}
-	}
-	return nil
+	return run(0, steps)
 }
 
 func Embedding(out []float32, ids []int, table []float32, vocab, dim int) error {
@@ -372,6 +536,12 @@ func LayerNormLastDim(out, x, gamma, beta []float32, rows, dim int, eps float32)
 // transposeChannelTime writes dst[t*channels+c] = x[c*T+t] using 8x8 AVX2
 // blocks with scalar fallbacks for edge blocks.
 func transposeChannelTime(dst, x []float32, channels, T int) {
+	// A direct 8x8 over the full time stride touches one cache line per
+	// element. Pack a short time tile (contiguous loads) and transpose that.
+	if useKokoroSIMD() && channels >= 16 && channels%8 == 0 && T >= 64 {
+		transposeChannelTimePacked(dst, x, channels, T)
+		return
+	}
 	if useKokoroSIMD() && channels >= 8 && T >= 8 {
 		cBlocks := channels / 8
 		tBlocks := T / 8
@@ -400,6 +570,92 @@ func transposeChannelTime(dst, x []float32, channels, T int) {
 		src := x[c*T : (c+1)*T]
 		for t, v := range src {
 			dst[t*channels+c] = v
+		}
+	}
+}
+
+var transposeTilePool sync.Pool
+
+func transposeTile(n int) []float32 {
+	if v := transposeTilePool.Get(); v != nil {
+		b := v.([]float32)
+		if cap(b) >= n {
+			return b[:n]
+		}
+	}
+	return make([]float32, n)
+}
+
+func putTransposeTile(b []float32) {
+	if cap(b) > 0 && cap(b) <= 1<<20 {
+		transposeTilePool.Put(b[:0])
+	}
+}
+
+func transposeChannelTimePacked(dst, x []float32, channels, T int) {
+	const tile = 64
+	tFull := T / tile * tile
+	// Large vocoder activations are one core at a time in front of the
+	// parallel conv. Splitting time tiles across cores is a disjoint write.
+	if runtime.GOMAXPROCS(0) >= 2 && channels*T >= 1<<20 && tFull >= tile*2 {
+		transposeChannelTimePackedParallel(dst, x, channels, T, tile, tFull)
+		return
+	}
+	buf := transposeTile(channels * tile)
+	defer putTransposeTile(buf)
+	packTransposeRange(dst, x, buf, channels, T, tile, 0, tFull)
+	transposeChannelTimeTail(dst, x, channels, T, tFull)
+}
+
+func transposeChannelTimePackedParallel(dst, x []float32, channels, T, tile, tFull int) {
+	nTiles := tFull / tile
+	workers := runtime.GOMAXPROCS(0)
+	if workers > nTiles {
+		workers = nTiles
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var wg sync.WaitGroup
+	chunk := (nTiles + workers - 1) / workers
+	for w := 0; w < workers; w++ {
+		a := w * chunk
+		b := a + chunk
+		if b > nTiles {
+			b = nTiles
+		}
+		if a >= b {
+			break
+		}
+		wg.Add(1)
+		go func(t0, t1 int) {
+			defer wg.Done()
+			buf := transposeTile(channels * tile)
+			defer putTransposeTile(buf)
+			packTransposeRange(dst, x, buf, channels, T, tile, t0, t1)
+		}(a*tile, b*tile)
+	}
+	wg.Wait()
+	transposeChannelTimeTail(dst, x, channels, T, tFull)
+}
+
+func packTransposeRange(dst, x, buf []float32, channels, T, tile, t0, t1 int) {
+	for ; t0 < t1; t0 += tile {
+		for c := 0; c < channels; c++ {
+			copy(buf[c*tile:(c+1)*tile], x[c*T+t0:c*T+t0+tile])
+		}
+		for j := 0; j < tile; j += 8 {
+			for c := 0; c < channels; c += 8 {
+				transpose8x8F32AVX2(buf[c*tile+j:], tile, dst[(t0+j)*channels+c:], channels)
+			}
+		}
+	}
+}
+
+func transposeChannelTimeTail(dst, x []float32, channels, T, tFull int) {
+	for t := tFull; t < T; t++ {
+		for c := 0; c < channels; c++ {
+			dst[t*channels+c] = x[c*T+t]
 		}
 	}
 }
@@ -482,15 +738,7 @@ func conv1DMatMul(out, x, weight, bias []float32, inC, inT, outC, kernel, stride
 		matMulInto32(mm, inputK, weightK, inC)
 		addInplace32(partial, mm)
 	}
-	for oc := 0; oc < outC; oc++ {
-		b := float32(0)
-		if bias != nil {
-			b = bias[oc]
-		}
-		for ot := 0; ot < outT; ot++ {
-			out[oc*outT+ot] = partial[ot*outC+oc] + b
-		}
-	}
+	writeChannelMajorFromTimeMajor(out, partial, bias, outT, outC)
 	return nil
 }
 
@@ -511,9 +759,38 @@ func conv1DPointwiseSIMD(out, x, weight, bias []float32, inC, inT, outC int) err
 		})
 		return nil
 	}
+	// weight [outC, inC] times x [inC, T] is already [outC, T]. vek walks K
+	// in the same order as the transposed [T, inC] x [inC, outC] product, so
+	// the values match and the activation transpose and scatter go away.
+	if runtime.GOARCH == "amd64" {
+		return conv1DPointwiseDirect(out, x, weight, bias, inC, inT, outC)
+	}
 	weightColMajor := make([]float32, inC*outC)
 	transposePointwiseConv1DWeight(weightColMajor, weight, inC, outC)
 	return conv1DPointwiseSIMDColMajor(out, x, weightColMajor, bias, inC, inT, outC)
+}
+
+// conv1DPointwiseDirect multiplies weight by the channel-major input into out.
+// The multiply is bounded to outC*inT. A longer slice must not add extra
+// columns: vek sizes the product from the slice lengths.
+func conv1DPointwiseDirect(out, x, weight, bias []float32, inC, inT, outC int) error {
+	if inC <= 0 || inT <= 0 || outC <= 0 {
+		return fmt.Errorf("kokoro: pointwise shape inC %d inT %d outC %d", inC, inT, outC)
+	}
+	needX := inC * inT
+	needW := outC * inC
+	needO := outC * inT
+	if len(x) < needX || len(weight) < needW || len(out) < needO {
+		return fmt.Errorf("kokoro: pointwise length out %d x %d weight %d", len(out), len(x), len(weight))
+	}
+	matMulInto32(out[:needO], weight[:needW], x[:needX], inC)
+	if bias == nil {
+		return nil
+	}
+	for oc := 0; oc < outC; oc++ {
+		addNumberInplace32(out[oc*inT:(oc+1)*inT], bias[oc])
+	}
+	return nil
 }
 
 // conv1DPointwiseFromMatMul transposes activation to [T, C], multiplies by
@@ -525,15 +802,7 @@ func conv1DPointwiseFromMatMul(out, x, weight, bias []float32, inC, inT, outC in
 	defer putConvScratch(outT)
 	transposeChannelTime(inputT, x, inC, inT)
 	gemm(outT, inputT, weight, inT, outC, inC)
-	for oc := 0; oc < outC; oc++ {
-		b := float32(0)
-		if bias != nil {
-			b = bias[oc]
-		}
-		for t := 0; t < inT; t++ {
-			out[oc*inT+t] = outT[t*outC+oc] + b
-		}
-	}
+	writeChannelMajorFromTimeMajor(out, outT, bias, inT, outC)
 }
 
 func transposePointwiseConv1DWeight(weightColMajor, weight []float32, inC, outC int) {
@@ -548,18 +817,28 @@ func conv1DPointwiseSIMDColMajor(out, x, weightColMajor, bias []float32, inC, in
 	inputT := getConvScratch(inT * inC)
 	defer putConvScratch(inputT)
 	transposeChannelTime(inputT, x, inC, inT)
-	outT := make([]float32, inT*outC)
+	outT := getConvScratch(inT * outC)
+	defer putConvScratch(outT)
 	matMulInto32(outT, inputT, weightColMajor, inC)
+	writeChannelMajorFromTimeMajor(out, outT, bias, inT, outC)
+	return nil
+}
+
+// writeChannelMajorFromTimeMajor stores a [T, C] matrix as [C, T] and adds
+// a per-channel bias. The blocked path moves the same floats as the scalar loop.
+func writeChannelMajorFromTimeMajor(out, timeMajor, bias []float32, inT, outC int) {
+	if scatterTimeMajor8x8(out, timeMajor, bias, inT, outC) {
+		return
+	}
 	for oc := 0; oc < outC; oc++ {
 		b := float32(0)
 		if bias != nil {
 			b = bias[oc]
 		}
 		for t := 0; t < inT; t++ {
-			out[oc*inT+t] = outT[t*outC+oc] + b
+			out[oc*inT+t] = timeMajor[t*outC+oc] + b
 		}
 	}
-	return nil
 }
 
 func ConvTranspose1D(out, x, weight, bias []float32, inC, inT, outC, kernel, stride, padding, outputPadding, groups int) error {
@@ -726,9 +1005,13 @@ func conv1DSIMDTransposedWeight(out, x, weightT, bias, residual []float32, inC, 
 				// Accumulate all kernel taps in one FMA pass per output, four
 				// output channels at a time. The zero halo on inputT lets every
 				// position, edges included, flow through these blocked kernels.
+				// wide4 feeds one weight load to four adjacent times. It needs
+				// rows whose width is a multiple of 16.
+				wide4 := kokoroDot4x4 && inC >= 16 && inC&15 == 0
 				// The time axis is tiled so each tile's x window stays resident
-				// in this core's L2 while every channel quad of the worker
-				// passes over it.
+				// in this core's L2 while every output channel of the worker
+				// passes over it. Channel-group outer reloaded that tile once
+				// per 16 channels.
 				winRows := (kernel-1)*dilation + 1
 				tileRows := 512*1024/(inC*4) - winRows
 				if tileRows < 8 {
@@ -737,15 +1020,15 @@ func conv1DSIMDTransposedWeight(out, x, weightT, bias, residual []float32, inC, 
 				// Halo row index for output ot: it+padRows = ot*stride+xPadOff.
 				xPadOff := padRows - padding
 				ocQuadsEnd := ocStart + (ocEnd-ocStart)/4*4
-				for qg := ocStart; qg < ocQuadsEnd; qg += 16 {
-					qgEnd := qg + 16
-					if qgEnd > ocQuadsEnd {
-						qgEnd = ocQuadsEnd
+				for t0 := otStart; t0 < otEnd; t0 += tileRows {
+					t1 := t0 + tileRows
+					if t1 > otEnd {
+						t1 = otEnd
 					}
-					for t0 := otStart; t0 < otEnd; t0 += tileRows {
-						t1 := t0 + tileRows
-						if t1 > otEnd {
-							t1 = otEnd
+					for qg := ocStart; qg < ocQuadsEnd; qg += 16 {
+						qgEnd := qg + 16
+						if qgEnd > ocQuadsEnd {
+							qgEnd = ocQuadsEnd
 						}
 						for oc := qg; oc < qgEnd; oc += 4 {
 							var b0, b1, b2, b3 float32
@@ -767,6 +1050,46 @@ func conv1DSIMDTransposedWeight(out, x, weightT, bias, residual []float32, inC, 
 							weightQuad := weightT[weightBase:]
 							ot := t0
 							if stride == 1 {
+								if wide4 {
+									for ; ot+3 < t1; ot += 4 {
+										xRow := inputT[(ot+xPadOff)*inC:]
+										p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15 := dotStridedFMA4x4(xRow, dilInC, weightQuad, inC, kernel*inC, kernel, inC)
+										if residual != nil {
+											p0 += res0[ot]
+											p1 += res0[ot+1]
+											p2 += res0[ot+2]
+											p3 += res0[ot+3]
+											p4 += res1[ot]
+											p5 += res1[ot+1]
+											p6 += res1[ot+2]
+											p7 += res1[ot+3]
+											p8 += res2[ot]
+											p9 += res2[ot+1]
+											p10 += res2[ot+2]
+											p11 += res2[ot+3]
+											p12 += res3[ot]
+											p13 += res3[ot+1]
+											p14 += res3[ot+2]
+											p15 += res3[ot+3]
+										}
+										outRow0[ot] = b0 + p0
+										outRow0[ot+1] = b0 + p1
+										outRow0[ot+2] = b0 + p2
+										outRow0[ot+3] = b0 + p3
+										outRow1[ot] = b1 + p4
+										outRow1[ot+1] = b1 + p5
+										outRow1[ot+2] = b1 + p6
+										outRow1[ot+3] = b1 + p7
+										outRow2[ot] = b2 + p8
+										outRow2[ot+1] = b2 + p9
+										outRow2[ot+2] = b2 + p10
+										outRow2[ot+3] = b2 + p11
+										outRow3[ot] = b3 + p12
+										outRow3[ot+1] = b3 + p13
+										outRow3[ot+2] = b3 + p14
+										outRow3[ot+3] = b3 + p15
+									}
+								}
 								for ; ot+1 < t1; ot += 2 {
 									xRow := inputT[(ot+xPadOff)*inC:]
 									r0, r1, r2, r3, r4, r5, r6, r7 := dotStridedFMA4x2(xRow, dilInC, weightQuad, inC, kernel*inC, kernel, inC)
@@ -1064,27 +1387,62 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 	}
 	transposeChannelTime(inputT[halo*inC:], x, inC, inT)
 	workers := runtime.GOMAXPROCS(0)
-	if workers > outC {
-		workers = outC
-	}
 	if workers < 1 {
 		workers = 1
 	}
-	// Align worker ranges to groups of 4 output channels so the blocked
-	// kernel below never straddles a goroutine boundary.
-	chunk := ((outC+workers-1)/workers + 3) &^ 3
+	// Channel-split re-reads the input once per worker. Time-split does that
+	// once and re-reads the smaller weight set, the same choice as conv1d.
+	timeSplit := false
+	if workers > 1 && outC >= 4 && inC > 0 && outT > 0 {
+		xBytes := int64(inT) * int64(inC) * 4
+		wBytes := int64(kernel) * int64(outC) * int64(inC) * 4
+		quads := outC / 4
+		if quads < 1 {
+			quads = 1
+		}
+		if wBytes*int64(workers) < xBytes*int64(quads) {
+			tw := workers
+			if tw > outT/32 {
+				tw = outT / 32
+			}
+			if tw >= 2 {
+				workers = tw
+				timeSplit = true
+			}
+		}
+	}
+	var chunk int
+	if timeSplit {
+		chunk = (outT + workers - 1) / workers
+	} else {
+		if workers > outC {
+			workers = outC
+		}
+		// Align worker ranges to groups of 4 output channels so the blocked
+		// kernel below never straddles a goroutine boundary.
+		chunk = ((outC+workers-1)/workers + 3) &^ 3
+	}
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
-		start := w * chunk
-		end := start + chunk
-		if end > outC {
-			end = outC
+		ocStart, ocEnd, otStart, otEnd := 0, outC, 0, outT
+		if timeSplit {
+			otStart = w * chunk
+			otEnd = otStart + chunk
+			if otEnd > outT {
+				otEnd = outT
+			}
+		} else {
+			ocStart = w * chunk
+			ocEnd = ocStart + chunk
+			if ocEnd > outC {
+				ocEnd = outC
+			}
 		}
-		if start >= end {
+		if ocStart >= ocEnd || otStart >= otEnd {
 			break
 		}
 		wg.Add(1)
-		go func(ocStart, ocEnd int) {
+		go func(ocStart, ocEnd, otStart, otEnd int) {
 			defer wg.Done()
 			if useKokoroStridedFMA() {
 				// Taps per position depend only on the residue class of
@@ -1097,9 +1455,8 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 				ocQuadsEnd := ocStart + (ocEnd-ocStart)/4*4
 				// Two outputs one stride apart share a residue class, so
 				// their input rows are one row apart and their weights match.
-				// dotStridedFMA4x2 loads those weights once. inC >= 8 is the
-				// AVX/NEON kernel's minimum width. Desktop keeps the
-				// single-position loop.
+				// The four-position kernel covers that case when inC is a
+				// multiple of 16. The two-position pair stays off on desktop.
 				pairTimes := useKokoroConvTransposePair() && inC >= 8
 				for oc := ocStart; oc < ocQuadsEnd; oc += 4 {
 					var bias4 []float32
@@ -1107,9 +1464,66 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 						bias4 = bias[oc : oc+4]
 					}
 					weightBase := (oc * inC)
+					// Four residue-class times sit on four consecutive input rows and
+					// share the weight walk. The products match four single-position dots.
+					if kokoroDot4x4 && inC >= 16 && inC&15 == 0 {
+						for r := 0; r < stride; r++ {
+							ot, ok := convTransposeFirstOt(otStart, otEnd, r, stride)
+							if !ok {
+								continue
+							}
+							for ; ot+3*stride < otEnd; ot += 4 * stride {
+								base := ot + padding
+								k0 := base % stride
+								count := ktab[k0]
+								it0 := (base - k0) / stride
+								kMax := k0 + (count-1)*stride
+								p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15 := dotStridedFMA4x4(
+									inputT[(it0-(count-1)+halo)*inC:], inC,
+									weightT[(kMax*outC)*inC+weightBase:], wStride, inC,
+									count, inC)
+								out[oc*outT+ot] = biasOrZero(bias4, 0) + p0
+								out[oc*outT+ot+stride] = biasOrZero(bias4, 0) + p1
+								out[oc*outT+ot+2*stride] = biasOrZero(bias4, 0) + p2
+								out[oc*outT+ot+3*stride] = biasOrZero(bias4, 0) + p3
+								out[(oc+1)*outT+ot] = biasOrZero(bias4, 1) + p4
+								out[(oc+1)*outT+ot+stride] = biasOrZero(bias4, 1) + p5
+								out[(oc+1)*outT+ot+2*stride] = biasOrZero(bias4, 1) + p6
+								out[(oc+1)*outT+ot+3*stride] = biasOrZero(bias4, 1) + p7
+								out[(oc+2)*outT+ot] = biasOrZero(bias4, 2) + p8
+								out[(oc+2)*outT+ot+stride] = biasOrZero(bias4, 2) + p9
+								out[(oc+2)*outT+ot+2*stride] = biasOrZero(bias4, 2) + p10
+								out[(oc+2)*outT+ot+3*stride] = biasOrZero(bias4, 2) + p11
+								out[(oc+3)*outT+ot] = biasOrZero(bias4, 3) + p12
+								out[(oc+3)*outT+ot+stride] = biasOrZero(bias4, 3) + p13
+								out[(oc+3)*outT+ot+2*stride] = biasOrZero(bias4, 3) + p14
+								out[(oc+3)*outT+ot+3*stride] = biasOrZero(bias4, 3) + p15
+							}
+							for ; ot < otEnd; ot += stride {
+								base := ot + padding
+								k0 := base % stride
+								count := ktab[k0]
+								it0 := (base - k0) / stride
+								kMax := k0 + (count-1)*stride
+								r0, r1, r2, r3 := dotStridedFMA4(
+									inputT[(it0-(count-1)+halo)*inC:], inC,
+									weightT[(kMax*outC)*inC+weightBase:], wStride, inC,
+									count, inC)
+								out[oc*outT+ot] = biasOrZero(bias4, 0) + r0
+								out[(oc+1)*outT+ot] = biasOrZero(bias4, 1) + r1
+								out[(oc+2)*outT+ot] = biasOrZero(bias4, 2) + r2
+								out[(oc+3)*outT+ot] = biasOrZero(bias4, 3) + r3
+							}
+						}
+						continue
+					}
 					if pairTimes {
-						for r := 0; r < stride && r < outT; r++ {
-							for ot := r; ot < outT; {
+						for r := 0; r < stride; r++ {
+							ot, ok := convTransposeFirstOt(otStart, otEnd, r, stride)
+							if !ok {
+								continue
+							}
+							for ot < otEnd {
 								base := ot + padding
 								k0 := base % stride
 								count := ktab[k0]
@@ -1117,7 +1531,7 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 								kMax := k0 + (count-1)*stride
 								xRow := inputT[(it0-(count-1)+halo)*inC:]
 								wRow := weightT[(kMax*outC)*inC+weightBase:]
-								if ot+stride < outT {
+								if ot+stride < otEnd {
 									p0, p1, p2, p3, p4, p5, p6, p7 := dotStridedFMA4x2(xRow, inC, wRow, wStride, inC, count, inC)
 									out[oc*outT+ot] = biasOrZero(bias4, 0) + p0
 									out[oc*outT+ot+stride] = biasOrZero(bias4, 0) + p1
@@ -1141,7 +1555,7 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 						continue
 					}
 					// Each position is written once.
-					for ot := 0; ot < outT; ot++ {
+					for ot := otStart; ot < otEnd; ot++ {
 						base := ot + padding
 						k0 := base % stride
 						count := ktab[k0]
@@ -1162,7 +1576,7 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 					if bias != nil {
 						bias1 = bias[oc : oc+1]
 					}
-					for ot := 0; ot < outT; ot++ {
+					for ot := otStart; ot < otEnd; ot++ {
 						base := ot + padding
 						k0 := base % stride
 						count := ktab[k0]
@@ -1182,7 +1596,7 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 					b = bias[oc]
 				}
 				outRow := out[oc*outT : (oc+1)*outT]
-				for ot := 0; ot < outT; ot++ {
+				for ot := otStart; ot < otEnd; ot++ {
 					sum := b
 					for k := 0; k < kernel; k++ {
 						itNumer := ot + padding - k
@@ -1198,10 +1612,24 @@ func convTranspose1DSIMDTransposedWeight(out, x, weightT, bias []float32, inC, i
 					outRow[ot] = sum
 				}
 			}
-		}(start, end)
+		}(ocStart, ocEnd, otStart, otEnd)
 	}
 	wg.Wait()
 	return nil
+}
+
+func convTransposeFirstOt(otStart, otEnd, residue, stride int) (int, bool) {
+	if stride <= 0 || residue < 0 || residue >= stride || otStart >= otEnd {
+		return 0, false
+	}
+	ot := residue
+	if ot < otStart {
+		ot += ((otStart - ot + stride - 1) / stride) * stride
+	}
+	if ot >= otEnd {
+		return 0, false
+	}
+	return ot, true
 }
 
 func biasOrZero(bias []float32, i int) float32 {

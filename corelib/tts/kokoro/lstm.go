@@ -182,14 +182,13 @@ func lstmIHDotRange(gates, xt []float32, w LSTMWeights, ihScr []float32, wantIH 
 	return nil
 }
 
-// useKokoroLSTMHH4 is the vector 4-row recurrent dot. Android arm64 takes
-// the NEON kernel. amd64 takes AVX when the LSTM flag is forced, so the
-// numeric test runs on Windows. Darwin arm64 keeps per-row dotNEON.
+// useKokoroLSTMHH4 is the vector 4-row recurrent dot. arm64 takes the NEON
+// kernel; amd64 takes the AVX2 4-wide dot when the LSTM flag is on.
 func useKokoroLSTMHH4() bool {
 	if !kokoroLSTMGEMM || !useKokoroStridedFMA() {
 		return false
 	}
-	if runtime.GOARCH == "arm64" && !useKokoroAndroidBlockedFMA() {
+	if runtime.GOARCH == "arm64" && !useKokoroBlockedFMA() {
 		return false
 	}
 	return true

@@ -87,8 +87,8 @@ func defaultKokoroSeqGEMM() bool {
 // kokoroLSTMGEMM projects every phoneme step through weight_ih in one GEMM
 // and accumulates weight_hh four gate rows at a time on the vector 4-wide
 // dot. Default on for Android. KOKORO_LSTM_GEMM=0 keeps the per-step dots
-// so desktop audio is unchanged. Darwin stays on per-row dots even when the
-// flag is forced: its 4-wide kernel is scalar Go, slower than dotNEON.
+// so desktop prosody stays put. When the flag is on, arm64 uses the NEON
+// 4-wide body.
 var kokoroLSTMGEMM = defaultKokoroLSTMGEMM()
 
 func defaultKokoroLSTMGEMM() bool {
@@ -102,17 +102,18 @@ func defaultKokoroLSTMGEMM() bool {
 	}
 }
 
-// useKokoroAndroidBlockedFMA selects the NEON 4-channel conv kernels. They
-// are Android-only: the same source on darwin arm64 stays on the scalar
-// dots, so Mac audio does not move.
-func useKokoroAndroidBlockedFMA() bool {
-	return runtime.GOOS == "android" && runtime.GOARCH == "arm64" && useKokoroFusedConvASM()
+// useKokoroBlockedFMA selects the NEON 4-channel conv kernels on every
+// arm64 (phone and Mac). The scalar 4-wide body stays only when the fused
+// assembly switch is off.
+func useKokoroBlockedFMA() bool {
+	return runtime.GOARCH == "arm64" && useKokoroFusedConvASM()
 }
 
 // kokoroConvTransposePair evaluates two upsample outputs that share a
 // residue class in one 4-wide dot, so the weight rows are loaded once.
-// Default on for Android. KOKORO_CONV_TRANSPOSE_PAIR=0 keeps one output
-// time per call, which is what desktop audio already uses.
+// Default on for Android. A Zen 4 measurement of the same AVX2 body was
+// a tie, so desktop stays on one output time per call.
+// KOKORO_CONV_TRANSPOSE_PAIR=1 forces the pair.
 var kokoroConvTransposePair = defaultKokoroConvTransposePair()
 
 func defaultKokoroConvTransposePair() bool {
@@ -126,13 +127,13 @@ func defaultKokoroConvTransposePair() bool {
 	}
 }
 
-// useKokoroConvTransposePair is the vector pair kernel. Darwin arm64 stays
-// on the single-position dot: its 4x2 body is scalar Go.
+// useKokoroConvTransposePair is the vector pair kernel. arm64 without the
+// NEON 4-wide body stays on the single-position dot: that fallback is scalar.
 func useKokoroConvTransposePair() bool {
 	if !kokoroConvTransposePair || !useKokoroStridedFMA() {
 		return false
 	}
-	if runtime.GOARCH == "arm64" && !useKokoroAndroidBlockedFMA() {
+	if runtime.GOARCH == "arm64" && !useKokoroBlockedFMA() {
 		return false
 	}
 	return true
@@ -141,7 +142,7 @@ func useKokoroConvTransposePair() bool {
 // AccelNote is a one-line description of the kernels the voice library is
 // actually using, for the Android log.
 func AccelNote() string {
-	return "neon=" + bool01(useKokoroSIMD()) + " seqgemm=" + bool01(kokoroSeqGEMM) + " pointwise=" + bool01(useKokoroPointwiseGEMM()) + " blocked=" + bool01(useKokoroAndroidBlockedFMA()) + " lstm=" + bool01(kokoroLSTMGEMM) + " tpair=" + bool01(useKokoroConvTransposePair()) + " fast=" + bool01(kokoroFastMath) + " albert=" + bool01(kokoroAlbertGEMM) + " pool=" + bool01(kokoroBufferPoolEnabled)
+	return "neon=" + bool01(useKokoroSIMD()) + " seqgemm=" + bool01(kokoroSeqGEMM) + " pointwise=" + bool01(useKokoroPointwiseGEMM()) + " blocked=" + bool01(useKokoroBlockedFMA()) + " lstm=" + bool01(kokoroLSTMGEMM) + " tpair=" + bool01(useKokoroConvTransposePair()) + " fast=" + bool01(kokoroFastMath) + " albert=" + bool01(kokoroAlbertGEMM) + " pool=" + bool01(kokoroBufferPoolEnabled)
 }
 
 func bool01(v bool) string {
@@ -179,6 +180,19 @@ func addInplace32(dst, x []float32) {
 	}
 	for i, v := range x {
 		dst[i] += v
+	}
+}
+
+func addNumberInplace32(x []float32, a float32) {
+	if a == 0 || len(x) == 0 {
+		return
+	}
+	if useKokoroSIMD() {
+		vek32.AddNumber_Inplace(x, a)
+		return
+	}
+	for i := range x {
+		x[i] += a
 	}
 }
 

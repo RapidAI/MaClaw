@@ -9,10 +9,9 @@ import "runtime"
 
 // BackendLabel names the path the model actually runs on.
 //
-// "npu" when the PL-BERT text encoder sits on an NNAPI accelerator,
-// otherwise the CPU path: "neon" (arm64), "avx2" (amd64) or "scalar".
-// The Metal path of the desktop is not covered yet — the mobile app has no
-// Metal build.
+// "npu" when the PL-BERT text encoder sits on an NNAPI accelerator, "metal"
+// when a generator stage has run on the GPU, otherwise the CPU path:
+// "neon" (arm64), "avx2" (amd64) or "scalar".
 func (m *Model) BackendLabel() string {
 	if m == nil {
 		return ""

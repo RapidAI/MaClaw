@@ -1,9 +1,11 @@
 package kokoro
 
 import (
-	"github.com/viterin/vek/vek32"
 	"math"
+	"runtime"
 	"sync"
+
+	"github.com/viterin/vek/vek32"
 )
 
 type Complex64 struct{ Re, Im float32 }
@@ -172,13 +174,51 @@ func stftMagnitudePhase(x []float32, nFFT, hop int) ([]float32, []float32, int) 
 	mag := make([]float32, bins*frames)
 	phase := make([]float32, bins*frames)
 	win := hannWindow(nFFT)
-	buf := make([]float32, nFFT)
-	spec := make([]Complex64, bins)
 	// nFFT=20 is the vocoder source size. The float32 transform plus
 	// fast hypot/atan2 run only under kokoroFastMath, so desktop libm
 	// magnitude and phase stay bit-identical.
 	fast20 := kokoroFastMath && nFFT == 20
-	for t := 0; t < frames; t++ {
+	// Each frame writes its own time column. Splitting the columns does
+	// not change a magnitude or a phase.
+	workers := 1
+	if frames >= 1024 {
+		workers = runtime.GOMAXPROCS(0)
+		if workers > frames/256 {
+			workers = frames / 256
+		}
+	}
+	if workers < 2 {
+		buf := make([]float32, nFFT)
+		spec := make([]Complex64, bins)
+		stftWriteFrames(mag, phase, x, padded, win, buf, spec, n, pad, nFFT, hop, frames, 0, frames, fast20)
+		return mag, phase, frames
+	}
+	bufs := make([]float32, workers*nFFT)
+	specs := make([]Complex64, workers*bins)
+	var wg sync.WaitGroup
+	chunk := (frames + workers - 1) / workers
+	for w := 0; w < workers; w++ {
+		t0 := w * chunk
+		t1 := t0 + chunk
+		if t1 > frames {
+			t1 = frames
+		}
+		if t0 >= t1 {
+			break
+		}
+		wg.Add(1)
+		go func(w, t0, t1 int) {
+			defer wg.Done()
+			stftWriteFrames(mag, phase, x, padded, win, bufs[w*nFFT:(w+1)*nFFT], specs[w*bins:(w+1)*bins], n, pad, nFFT, hop, frames, t0, t1, fast20)
+		}(w, t0, t1)
+	}
+	wg.Wait()
+	return mag, phase, frames
+}
+
+func stftWriteFrames(mag, phase, x, padded, win, buf []float32, spec []Complex64, n, pad, nFFT, hop, frames, t0, t1 int, fast20 bool) {
+	bins := nFFT/2 + 1
+	for t := t0; t < t1; t++ {
 		start := t * hop
 		if padded != nil {
 			for i := 0; i < nFFT; i++ {
@@ -210,31 +250,12 @@ func stftMagnitudePhase(x []float32, nFFT, hop int) ([]float32, []float32, int) 
 			}
 		}
 	}
-	return mag, phase, frames
 }
 
-func istft(mag, phase []float32, frames, nFFT, hop int) []float32 {
+func istftOneFrame(out, den, mag, phase, reFull, imFull, win []float32, frames, nFFT, hop int) {
 	bins := nFFT/2 + 1
-	outLen := (frames-1)*hop + nFFT
-	out := make([]float32, outLen)
-	den := make([]float32, outLen)
-	win := hannWindow(nFFT)
 	spec := make([]Complex64, bins)
 	frame := make([]float32, nFFT)
-	// Bulk sin/cos is the desktop path: vek stays bit-identical there.
-	// kokoroFastMath (Android, or KOKORO_FAST_MATH=1) takes both values
-	// from one reduction per bin and does not build those four buffers.
-	var reFull, imFull []float32
-	if !kokoroFastMath && useKokoroSIMD() && optRound2 && len(phase) >= 64 {
-		cosBuf := make([]float32, len(phase))
-		sinBuf := make([]float32, len(phase))
-		vek32.Cos_Into(cosBuf, phase)
-		vek32.Sin_Into(sinBuf, phase)
-		reFull = make([]float32, len(phase))
-		imFull = make([]float32, len(phase))
-		vek32.Mul_Into(reFull, mag, cosBuf)
-		vek32.Mul_Into(imFull, mag, sinBuf)
-	}
 	for t := 0; t < frames; t++ {
 		if reFull != nil {
 			for b := 0; b < bins; b++ {
@@ -264,6 +285,30 @@ func istft(mag, phase []float32, frames, nFFT, hop int) []float32 {
 			out[start+i] += frame[i] * w
 			den[start+i] += w * w
 		}
+	}
+}
+
+func istft(mag, phase []float32, frames, nFFT, hop int) []float32 {
+	outLen := (frames-1)*hop + nFFT
+	out := make([]float32, outLen)
+	den := make([]float32, outLen)
+	win := hannWindow(nFFT)
+	// Bulk sin/cos is the desktop path: vek stays bit-identical there.
+	// kokoroFastMath (Android, or KOKORO_FAST_MATH=1) takes both values
+	// from one reduction per bin and does not build those four buffers.
+	var reFull, imFull []float32
+	if !kokoroFastMath && useKokoroSIMD() && optRound2 && len(phase) >= 64 {
+		cosBuf := make([]float32, len(phase))
+		sinBuf := make([]float32, len(phase))
+		vek32.Cos_Into(cosBuf, phase)
+		vek32.Sin_Into(sinBuf, phase)
+		reFull = make([]float32, len(phase))
+		imFull = make([]float32, len(phase))
+		vek32.Mul_Into(reFull, mag, cosBuf)
+		vek32.Mul_Into(imFull, mag, sinBuf)
+	}
+	if reFull == nil || !istft20Across(out, den, reFull, imFull, win, frames, nFFT, hop) {
+		istftOneFrame(out, den, mag, phase, reFull, imFull, win, frames, nFFT, hop)
 	}
 	for i := range out {
 		if den[i] > 1e-8 {

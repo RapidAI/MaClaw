@@ -181,3 +181,34 @@ func TestConv1DResidualFuzz(t *testing.T) {
 		}
 	}
 }
+
+func TestLinearSequenceStaysOnLinearWhenFMAIsOff(t *testing.T) {
+	saved := kokoroFusedConvFMAEnabled
+	t.Cleanup(func() { kokoroFusedConvFMAEnabled = saved })
+	kokoroFusedConvFMAEnabled = false
+	const steps, in, outDim = 6, 32, 8
+	x := make([]float32, steps*in)
+	w := make([]float32, outDim*in)
+	bias := make([]float32, outDim)
+	for i := range x {
+		x[i] = float32((i%13)-6) * 0.02
+	}
+	for i := range w {
+		w[i] = float32((i%9)-4) * 0.03
+	}
+	got := make([]float32, steps*outDim)
+	want := make([]float32, steps*outDim)
+	if err := LinearSequence(got, x, w, bias, steps, in, outDim); err != nil {
+		t.Fatal(err)
+	}
+	for s := 0; s < steps; s++ {
+		if err := Linear(want[s*outDim:(s+1)*outDim], x[s*in:(s+1)*in], w, bias, in, outDim); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("at %d got %v want %v", i, got[i], want[i])
+		}
+	}
+}

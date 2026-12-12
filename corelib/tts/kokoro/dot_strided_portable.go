@@ -5,8 +5,16 @@ package kokoro
 import "unsafe"
 
 // dotStridedFMA4x2Scalar is the pure-Go body of dotStridedFMA4x2. arm64
-// dispatches the Android voice library to a NEON kernel and keeps this
-// path for darwin, so Mac audio does not move.
+// uses it only when the fused assembly switch is off; otherwise the NEON
+// kernel runs.
+
+// kokoroDot4x4 is the amd64 AVX-512VL 4-position kernel. Other architectures
+// stay on their 2-position dot.
+const kokoroDot4x4 = false
+
+func dotStridedFMA4x4(x []float32, xStride int, w []float32, wStride int, wOcStride int, taps, n int) (r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15 float32) {
+	panic("dotStridedFMA4x4 is amd64 only")
+}
 func dotStridedFMA4x2Scalar(x []float32, xStride int, w []float32, wStride int, wOcStride int, taps, n int) (r0, r1, r2, r3, r4, r5, r6, r7 float32) {
 	w0 := unsafe.Pointer(unsafe.SliceData(w))
 	for t := 0; t < taps; t++ {
@@ -47,6 +55,10 @@ func dotStridedFMA4Scalar(x []float32, xStride int, w []float32, wStride int, wO
 
 // transpose8x8F32AVX2 transposes one 8x8 float32 block between strided
 // buffers. Strides are in float32 elements.
+func scatterTimeMajor8x8(out, timeMajor, bias []float32, inT, outC int) bool {
+	return false
+}
+
 func transpose8x8F32AVX2(src []float32, srcStride int, dst []float32, dstStride int) {
 	for i := 0; i < 8; i++ {
 		for j := 0; j < 8; j++ {
@@ -105,3 +117,17 @@ func conv4x2G(x []float32, xStride int, w []float32, wStride, wOcStride int, tap
 // wAt reads w[i] relative to the slice start; i may be negative because the
 // strided conv kernels walk weight taps with a negative stride.
 func wAt(w0 unsafe.Pointer, i int) float32 { return *(*float32)(unsafe.Add(w0, i*4)) }
+
+func idftAccum(sum []float64, re, im []float32, cos, sin float64, doubled bool) {
+	for t := range sum {
+		term := float64(re[t])*cos - float64(im[t])*sin
+		if doubled {
+			term *= 2
+		}
+		sum[t] += term
+	}
+}
+
+func istft20Across(out, den, reFull, imFull, win []float32, frames, nFFT, hop int) bool {
+	return false
+}

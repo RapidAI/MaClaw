@@ -2,6 +2,7 @@ package kokoro
 
 import (
 	"math"
+	"runtime"
 	"testing"
 )
 
@@ -263,6 +264,39 @@ func TestSTFTReflectMatchesPaddedOracle(t *testing.T) {
 	}
 }
 
+func TestSTFTParallelMatchesSerial(t *testing.T) {
+	saved := kokoroFastMath
+	t.Cleanup(func() { kokoroFastMath = saved })
+	x := make([]float32, 20000)
+	for i := range x {
+		x[i] = 0.01*float32(i%17) - 0.08
+	}
+	kokoroFastMath = false
+	gotM, gotP, gotF := stftMagnitudePhase(x, 20, 5)
+	wantM, wantP, wantF := paddedSTFTOracle(x, 20, 5)
+	if gotF != wantF || len(gotM) != len(wantM) {
+		t.Fatalf("frames %d vs %d", gotF, wantF)
+	}
+	for i := range wantM {
+		if gotM[i] != wantM[i] || gotP[i] != wantP[i] {
+			t.Fatalf("libm bin %d mag %g/%g phase %g/%g", i, gotM[i], wantM[i], gotP[i], wantP[i])
+		}
+	}
+	kokoroFastMath = true
+	fastM, fastP, frames := stftMagnitudePhase(x, 20, 5)
+	serialM := make([]float32, len(fastM))
+	serialP := make([]float32, len(fastP))
+	win := hannWindow(20)
+	buf := make([]float32, 20)
+	spec := make([]Complex64, 11)
+	stftWriteFrames(serialM, serialP, x, nil, win, buf, spec, len(x), 10, 20, 5, frames, 0, frames, true)
+	for i := range serialM {
+		if fastM[i] != serialM[i] || fastP[i] != serialP[i] {
+			t.Fatalf("fast bin %d mag %g/%g phase %g/%g", i, fastM[i], serialM[i], fastP[i], serialP[i])
+		}
+	}
+}
+
 func TestSTFTFastMathClose(t *testing.T) {
 	saved := kokoroFastMath
 	t.Cleanup(func() { kokoroFastMath = saved })
@@ -306,6 +340,37 @@ func TestSTFTFastMathClose(t *testing.T) {
 	}
 	if maxMag > 2e-3 || maxPhase > 2e-3 {
 		t.Fatalf("stft fast mag=%g phase=%g", maxMag, maxPhase)
+	}
+}
+
+func TestISTFT20AcrossMatchesFrameLoop(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("across-frame istft is amd64")
+	}
+	for _, frames := range []int{1, 3, 4, 5, 20, 31, 256, 257, 1024, 41281} {
+		const bins = 11
+		re := make([]float32, bins*frames)
+		im := make([]float32, bins*frames)
+		for i := range re {
+			re[i] = float32((i%19)-9) * 0.02
+			im[i] = float32((i%11)-5) * 0.03
+		}
+		nFFT, hop := 20, 5
+		outLen := (frames-1)*hop + nFFT
+		win := hannWindow(nFFT)
+		got := make([]float32, outLen)
+		denG := make([]float32, outLen)
+		want := make([]float32, outLen)
+		denW := make([]float32, outLen)
+		if !istft20Across(got, denG, re, im, win, frames, nFFT, hop) {
+			t.Fatal("across-frame istft refused nFFT=20")
+		}
+		istftOneFrame(want, denW, re, re, re, im, win, frames, nFFT, hop)
+		for i := range want {
+			if got[i] != want[i] || denG[i] != denW[i] {
+				t.Fatalf("frames %d at %d out %g want %g den %g want %g", frames, i, got[i], want[i], denG[i], denW[i])
+			}
+		}
 	}
 }
 

@@ -60,6 +60,55 @@ func TestLinearSequenceGEMMMatchesRowDots(t *testing.T) {
 	}
 }
 
+func TestLinearSequenceRejectsShortWeight(t *testing.T) {
+	out := make([]float32, 2*4)
+	x := make([]float32, 2*16)
+	w := make([]float32, 3)
+	err := LinearSequence(out, x, w, nil, 2, 16, 4)
+	if err == nil {
+		t.Fatal("expected a weight length error")
+	}
+}
+
+func TestLinearSequenceMatchesPerStep(t *testing.T) {
+	shapes := [][3]int{{2, 32, 8}, {3, 32, 8}, {6, 32, 5}, {7, 48, 21}, {5, 16, 4}, {9, 32, 6}, {4, 24, 8}, {16, 256, 256}, {24, 256, 256}, {10, 128, 512}, {47, 256, 256}, {50, 256, 256}}
+	for _, s := range shapes {
+		steps, in, outDim := s[0], s[1], s[2]
+		x := make([]float32, steps*in)
+		w := make([]float32, outDim*in)
+		bias := make([]float32, outDim)
+		for i := range x {
+			x[i] = float32((i%23)-11) * 0.01
+		}
+		for i := range w {
+			w[i] = float32((i%17)-8) * 0.02
+		}
+		for i := range bias {
+			bias[i] = float32(i%5) * 0.1
+		}
+		got := make([]float32, steps*outDim)
+		want := make([]float32, steps*outDim)
+		if err := LinearSequence(got, x, w, bias, steps, in, outDim); err != nil {
+			t.Fatal(err)
+		}
+		weight := &Tensor{Dims: []int{outDim, in}, Data: w}
+		gotT := make([]float32, steps*outDim)
+		if err := LinearSequenceTensor(gotT, x, weight, bias, steps, in, outDim); err != nil {
+			t.Fatal(err)
+		}
+		for s := 0; s < steps; s++ {
+			if err := Linear(want[s*outDim:(s+1)*outDim], x[s*in:(s+1)*in], w, bias, in, outDim); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range want {
+			if got[i] != want[i] || gotT[i] != want[i] {
+				t.Fatalf("steps=%d in=%d out=%d at %d seq=%v tensor=%v want=%v", steps, in, outDim, i, got[i], gotT[i], want[i])
+			}
+		}
+	}
+}
+
 func TestPointwiseLayoutMatchesConv1D(t *testing.T) {
 	const inC, inT, outC = 4, 5, 3
 	x := make([]float32, inC*inT)
@@ -373,4 +422,164 @@ func TestISTFTRoundTripSmoke(t *testing.T) {
 			t.Fatalf("non-finite istft sample %d: %v", i, v)
 		}
 	}
+}
+
+func TestPointwiseDirectMatchesTransposedGEMM(t *testing.T) {
+	shapes := [][3]int{
+		{16, 32, 16},
+		{22, 40, 24},
+		{22, 31, 17},
+		{22, 41280, 128},
+		{32, 100, 8},
+		{17, 7, 5},
+	}
+	for _, s := range shapes {
+		inC, inT, outC := s[0], s[1], s[2]
+		x := make([]float32, inC*inT)
+		w := make([]float32, outC*inC)
+		bias := make([]float32, outC)
+		for i := range x {
+			x[i] = float32((i%29)-14) * 0.05
+		}
+		for i := range w {
+			w[i] = float32((i%19)-9) * 0.03
+		}
+		for i := range bias {
+			bias[i] = float32((i%5)-2) * 0.25
+		}
+		got := make([]float32, outC*inT)
+		want := make([]float32, outC*inT)
+		if err := conv1DPointwiseDirect(got, x, w, bias, inC, inT, outC); err != nil {
+			t.Fatal(err)
+		}
+		wCol := make([]float32, inC*outC)
+		transposePointwiseConv1DWeight(wCol, w, inC, outC)
+		if err := conv1DPointwiseSIMDColMajor(want, x, wCol, bias, inC, inT, outC); err != nil {
+			t.Fatal(err)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("inC=%d T=%d outC=%d at %d got %v want %v", inC, inT, outC, i, got[i], want[i])
+			}
+		}
+		// A nil bias leaves the product untouched.
+		gotNil := make([]float32, outC*inT)
+		wantNil := make([]float32, outC*inT)
+		if err := conv1DPointwiseDirect(gotNil, x, w, nil, inC, inT, outC); err != nil {
+			t.Fatal(err)
+		}
+		if err := conv1DPointwiseSIMDColMajor(wantNil, x, wCol, nil, inC, inT, outC); err != nil {
+			t.Fatal(err)
+		}
+		for i := range wantNil {
+			if gotNil[i] != wantNil[i] {
+				t.Fatalf("nil bias inC=%d T=%d outC=%d at %d got %v want %v", inC, inT, outC, i, gotNil[i], wantNil[i])
+			}
+		}
+	}
+	// A whole extra input column and output row must stay out of the product.
+	const inC, inT, outC = 4, 3, 2
+	x := make([]float32, inC*(inT+1))
+	w := make([]float32, (outC+1)*inC)
+	for i := range x {
+		x[i] = float32(i + 1)
+	}
+	for i := range w {
+		w[i] = float32(i%5) * 0.5
+	}
+	out := make([]float32, outC*inT+8)
+	for i := range out {
+		out[i] = -1
+	}
+	if err := conv1DPointwiseDirect(out, x, w, nil, inC, inT, outC); err != nil {
+		t.Fatal(err)
+	}
+	exact := make([]float32, outC*inT)
+	if err := conv1DPointwiseDirect(exact, x[:inC*inT], w[:outC*inC], nil, inC, inT, outC); err != nil {
+		t.Fatal(err)
+	}
+	for i := range exact {
+		if out[i] != exact[i] {
+			t.Fatalf("long slice at %d got %v want %v", i, out[i], exact[i])
+		}
+	}
+	for i := outC * inT; i < len(out); i++ {
+		if out[i] != -1 {
+			t.Fatalf("wrote past the product at %d: %v", i, out[i])
+		}
+	}
+}
+
+func TestPointwiseChannelMajorScatterExact(t *testing.T) {
+	shapes := [][2]int{{16, 16}, {20, 24}, {8, 8}, {7, 16}, {16, 7}, {9, 10}, {128, 96}, {1024, 128}}
+	for _, s := range shapes {
+		inT, outC := s[0], s[1]
+		timeMajor := make([]float32, inT*outC)
+		bias := make([]float32, outC)
+		for i := range timeMajor {
+			timeMajor[i] = float32((i%23)-11) * 0.125
+		}
+		for i := range bias {
+			bias[i] = float32((i%5)-2) * 0.25
+		}
+		got := make([]float32, inT*outC)
+		want := make([]float32, inT*outC)
+		writeChannelMajorFromTimeMajor(got, timeMajor, bias, inT, outC)
+		for oc := 0; oc < outC; oc++ {
+			for tt := 0; tt < inT; tt++ {
+				want[oc*inT+tt] = timeMajor[tt*outC+oc] + bias[oc]
+			}
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("T=%d C=%d at %d got %v want %v", inT, outC, i, got[i], want[i])
+			}
+		}
+		for i := range got {
+			got[i] = 123
+		}
+		writeChannelMajorFromTimeMajor(got, timeMajor, nil, inT, outC)
+		for oc := 0; oc < outC; oc++ {
+			for tt := 0; tt < inT; tt++ {
+				if got[oc*inT+tt] != timeMajor[tt*outC+oc] {
+					t.Fatalf("nil bias T=%d C=%d", inT, outC)
+				}
+			}
+		}
+	}
+}
+
+func TestPointwiseDirtyScratchMatchesConv1D(t *testing.T) {
+	const inC, inT, outC = 32, 64, 24
+	x := make([]float32, inC*inT)
+	w := make([]float32, outC*inC)
+	bias := make([]float32, outC)
+	for i := range x {
+		x[i] = float32((i%17)-8) * 0.1
+	}
+	for i := range w {
+		w[i] = float32((i%13)-6) * 0.05
+	}
+	for i := range bias {
+		bias[i] = float32(i%4) * 0.2
+	}
+	poisonOut := make([]float32, inT*outC)
+	poisonIn := make([]float32, inT*inC)
+	for i := range poisonOut {
+		poisonOut[i] = float32(math.NaN())
+	}
+	for i := range poisonIn {
+		poisonIn[i] = float32(math.NaN())
+	}
+	putConvScratch(poisonOut)
+	putConvScratch(poisonIn)
+	want := make([]float32, outC*inT)
+	if err := Conv1D(want, x, w, bias, inC, inT, outC, 1, 1, 0, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]float32, outC*inT)
+	if err := conv1DPointwiseSIMD(got, x, w, bias, inC, inT, outC); err != nil {
+		t.Fatal(err)
+	}
+	requireSliceClose(t, got, want)
 }

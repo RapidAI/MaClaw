@@ -151,6 +151,33 @@ func TestConvTranspose1DStridedFMA(t *testing.T) {
 	}
 	requireSliceClose(t, got, want)
 
+	// Long enough that the input is larger than the weights, so the workers
+	// split time instead of channels.
+	{
+		const inC, inT, outC, kernel, stride, padding = 32, 800, 16, 12, 6, 3
+		outT := (inT-1)*stride - 2*padding + kernel
+		x := make([]float32, inC*inT)
+		w := make([]float32, inC*outC*kernel)
+		for i := range x {
+			x[i] = float32((i%23)-11) * 0.009
+		}
+		for i := range w {
+			w[i] = float32((i%7)-3) * 0.021
+		}
+		b := make([]float32, outC)
+		wT := make([]float32, kernel*outC*inC)
+		transposeConvTranspose1DWeight(wT, w, inC, outC, kernel)
+		got := make([]float32, outC*outT)
+		if err := convTranspose1DSIMDTransposedWeight(got, x, wT, b, inC, inT, outC, kernel, stride, padding, outT); err != nil {
+			t.Fatal(err)
+		}
+		want := make([]float32, outC*outT)
+		if err := ConvTranspose1D(want, x, w, b, inC, inT, outC, kernel, stride, padding, 0, 1); err != nil {
+			t.Fatal(err)
+		}
+		requireSliceClose(t, got, want)
+	}
+
 	saved := kokoroConvTransposePair
 	kokoroConvTransposePair = true
 	t.Cleanup(func() { kokoroConvTransposePair = saved })
@@ -371,5 +398,311 @@ func TestConv1DMultiStride(t *testing.T) {
 				t.Fatalf("case %+v at %d got=%v want=%v", c, i, got[i], want[i])
 			}
 		}
+	}
+}
+
+func TestDotVNNI4x8MatchesScalar(t *testing.T) {
+	if !cpuSupportsKokoroVNNI256() {
+		t.Skip("AVX-512 VNNI unavailable")
+	}
+	// posMul and tapMul stay independent: a dilated conv keeps adjacent
+	// positions one row apart and steps taps by dilation rows.
+	for _, n := range []int{16, 32, 48, 128} {
+		for _, taps := range []int{1, 3, 7} {
+			for _, posMul := range []int{1, 3} {
+				for _, tapMul := range []int{1, 3} {
+					checkDotVNNI4x8(t, n, taps, n*posMul, n*tapMul)
+				}
+			}
+		}
+	}
+}
+
+func TestDotVNNI4x8ZeroInputs(t *testing.T) {
+	if !cpuSupportsKokoroVNNI256() {
+		t.Skip("AVX-512 VNNI unavailable")
+	}
+	x := make([]int8, 64)
+	w := make([]int8, 64)
+	dst := make([]int32, 32)
+	for i := range dst {
+		dst[i] = 7
+	}
+	dotVNNI4x8(&x[0], 16, 16, &w[0], 0, 0, 16, &dst[0])
+	for i, v := range dst {
+		if v != 0 {
+			t.Fatalf("taps=0 lane %d = %d", i, v)
+		}
+	}
+	for i := range dst {
+		dst[i] = 7
+	}
+	dotVNNI4x8(&x[0], 16, 16, &w[0], 0, 3, 0, &dst[0])
+	for i, v := range dst {
+		if v != 0 {
+			t.Fatalf("n=0 lane %d = %d", i, v)
+		}
+	}
+}
+
+func TestDotVNNI4x8SignedCorrection(t *testing.T) {
+	if !cpuSupportsKokoroVNNI256() {
+		t.Skip("AVX-512 VNNI unavailable")
+	}
+	for _, n := range []int{16, 128} {
+		for _, taps := range []int{1, 7} {
+			for _, tapMul := range []int{1, 3} {
+				posStride := n
+				tapStride := n * tapMul
+				x := make([]int8, 3*posStride+(taps-1)*tapStride+n)
+				w := make([]int8, taps*8*n)
+				for i := range x {
+					x[i] = int8((i % 19) - 9)
+				}
+				for i := range w {
+					w[i] = int8((i % 17) - 8)
+				}
+				// Extremes sit in lane 0 so a wrong bias (127 vs 128) cannot hide.
+				x[0] = -128
+				x[1] = 127
+				w[0] = -128
+				w[1] = 127
+				dst := make([]int32, 32)
+				dotVNNI4x8(&x[0], posStride, tapStride, &packVNNI8Shifted(w, taps, n)[0], (n/4)*32, taps, n, &dst[0])
+				sums := sumVNNIRows(x, posStride, tapStride, taps, n)
+				correctVNNISigned(dst, &sums)
+				want := refVNNI4x8Signed(x, posStride, tapStride, w, taps, n)
+				for p := 0; p < 4; p++ {
+					for c := 0; c < 8; c++ {
+						if dst[p*8+c] != want[p][c] {
+							t.Fatalf("n=%d taps=%d tapMul=%d pos=%d ch=%d got=%d want=%d", n, taps, tapMul, p, c, dst[p*8+c], want[p][c])
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func checkDotVNNI4x8(t *testing.T, n, taps, posStride, tapStride int) {
+	t.Helper()
+	x := make([]int8, 3*posStride+(taps-1)*tapStride+n)
+	w := make([]int8, taps*8*n)
+	for i := range x {
+		x[i] = int8((i % 19) - 9)
+	}
+	for i := range w {
+		w[i] = int8((i % 11) - 5)
+	}
+	dst := make([]int32, 32)
+	dotVNNI4x8(&x[0], posStride, tapStride, &packVNNI8(w, taps, n)[0], (n/4)*32, taps, n, &dst[0])
+	want := refVNNI4x8(x, posStride, tapStride, w, taps, n)
+	for p := 0; p < 4; p++ {
+		for c := 0; c < 8; c++ {
+			if dst[p*8+c] != want[p][c] {
+				t.Fatalf("n=%d taps=%d posStride=%d tapStride=%d pos=%d ch=%d got=%d want=%d", n, taps, posStride, tapStride, p, c, dst[p*8+c], want[p][c])
+			}
+		}
+	}
+}
+
+func packVNNI8(w []int8, taps, n int) []int8 {
+	pack := make([]int8, taps*(n/4)*32)
+	for t := 0; t < taps; t++ {
+		for g := 0; g < n/4; g++ {
+			for c := 0; c < 8; c++ {
+				for e := 0; e < 4; e++ {
+					pack[(t*(n/4)+g)*32+c*4+e] = w[(t*8+c)*n+g*4+e]
+				}
+			}
+		}
+	}
+	return pack
+}
+
+// packVNNI8Shifted stores uint8(w+128) in the VNNI layout. The low 8 bits of
+// w+128 are the unsigned byte VPDPBUSD reads.
+func packVNNI8Shifted(w []int8, taps, n int) []int8 {
+	shifted := make([]int8, len(w))
+	for i, v := range w {
+		shifted[i] = int8(int(v) + 128)
+	}
+	return packVNNI8(shifted, taps, n)
+}
+
+func sumVNNIRows(x []int8, posStride, tapStride, taps, n int) [4]int32 {
+	var sums [4]int32
+	for p := 0; p < 4; p++ {
+		var s int32
+		for t := 0; t < taps; t++ {
+			base := p*posStride + t*tapStride
+			for k := 0; k < n; k++ {
+				s += int32(x[base+k])
+			}
+		}
+		sums[p] = s
+	}
+	return sums
+}
+
+func refVNNI4x8Signed(x []int8, posStride, tapStride int, w []int8, taps, n int) [4][8]int32 {
+	var acc [4][8]int32
+	for t := 0; t < taps; t++ {
+		for p := 0; p < 4; p++ {
+			base := p*posStride + t*tapStride
+			for c := 0; c < 8; c++ {
+				var s int32
+				wb := (t*8 + c) * n
+				for k := 0; k < n; k++ {
+					s += int32(x[base+k]) * int32(w[wb+k])
+				}
+				acc[p][c] += s
+			}
+		}
+	}
+	return acc
+}
+
+func refVNNI4x8(x []int8, posStride, tapStride int, w []int8, taps, n int) [4][8]int32 {
+	var acc [4][8]int32
+	for t := 0; t < taps; t++ {
+		for p := 0; p < 4; p++ {
+			base := p*posStride + t*tapStride
+			for c := 0; c < 8; c++ {
+				var s int32
+				wb := (t*8 + c) * n
+				for k := 0; k < n; k++ {
+					// VPDPBUSD: unsigned weight byte times signed activation.
+					s += int32(x[base+k]) * int32(uint8(w[wb+k]))
+				}
+				acc[p][c] += s
+			}
+		}
+	}
+	return acc
+}
+
+func TestDotStridedFMA4x4Matches4x2(t *testing.T) {
+	if !cpuSupportsKokoroAVX512VL() {
+		t.Skip("AVX-512VL unavailable")
+	}
+	for _, n := range []int{16, 32, 48, 64, 128, 256} {
+		for _, taps := range []int{1, 3, 7} {
+			for _, xMul := range []int{1, 3} {
+				xStride := n * xMul
+				x := make([]float32, 4*n+(taps-1)*xStride+n)
+				w := make([]float32, 4*taps*n)
+				for i := range x {
+					x[i] = float32((i%19)-9) * 0.013
+				}
+				for i := range w {
+					w[i] = float32((i%11)-5) * 0.017
+				}
+				g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14, g15 := dotStridedFMA4x4(x, xStride, w, n, taps*n, taps, n)
+				got := []float32{g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14, g15}
+				a0, a1, a2, a3, a4, a5, a6, a7 := dotStridedFMA4x2(x, xStride, w, n, taps*n, taps, n)
+				b0, b1, b2, b3, b4, b5, b6, b7 := dotStridedFMA4x2(x[2*n:], xStride, w, n, taps*n, taps, n)
+				want := []float32{
+					a0, a1, b0, b1,
+					a2, a3, b2, b3,
+					a4, a5, b4, b5,
+					a6, a7, b6, b7,
+				}
+				for i := range got {
+					// The 4x4 kernel keeps the same 8-lane partition per
+					// (channel, position) and the same reduction tree as
+					// the 4x2 one, so the two must be bit-identical.
+					if got[i] != want[i] {
+						t.Fatalf("n=%d taps=%d xMul=%d lane %d got=%v want=%v", n, taps, xMul, i, got[i], want[i])
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestDotStridedFMA4x4NegativeStrideMatchesFMA4(t *testing.T) {
+	if !kokoroDot4x4 {
+		t.Skip("4x4 off")
+	}
+	for _, tc := range []struct{ n, taps, stride, outC int }{
+		{256, 2, 6, 128},
+		{512, 2, 10, 256},
+		{128, 3, 4, 128},
+	} {
+		n, taps := tc.n, tc.taps
+		wStride := -tc.stride * tc.outC * n
+		x := make([]float32, (4+taps)*n)
+		w := make([]float32, (taps-1)*(-wStride)+4*n)
+		for i := range x {
+			x[i] = float32((i%19)-9) * 0.01
+		}
+		for i := range w {
+			w[i] = float32((i%11)-5) * 0.02
+		}
+		wRow := w[(taps-1)*(-wStride):]
+		var want [16]float32
+		for p := 0; p < 4; p++ {
+			r0, r1, r2, r3 := dotStridedFMA4(x[p*n:], n, wRow, wStride, n, taps, n)
+			want[p] = r0
+			want[4+p] = r1
+			want[8+p] = r2
+			want[12+p] = r3
+		}
+		g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14, g15 := dotStridedFMA4x4(x, n, wRow, wStride, n, taps, n)
+		got := [...]float32{g0, g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14, g15}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("n=%d taps=%d lane %d got %v want %v", n, taps, i, got[i], want[i])
+			}
+		}
+	}
+}
+
+// TestSquareInplaceMatchesScalar pins the AVX2 square against the scalar
+// loop. The kernel is a plain multiply, so the two must be bit-identical.
+func TestSquareInplaceMatchesScalar(t *testing.T) {
+	for _, n := range []int{0, 1, 7, 8, 9, 15, 16, 33, 64} {
+		x := make([]float32, n)
+		for i := range x {
+			x[i] = float32((i%17)-8) * 0.125
+		}
+		want := make([]float32, n)
+		for i, v := range x {
+			want[i] = v * v
+		}
+		squareInplace(x)
+		for i := range want {
+			if x[i] != want[i] {
+				t.Fatalf("n=%d at %d got=%v want=%v", n, i, x[i], want[i])
+			}
+		}
+	}
+}
+
+// TestNormScaleScaledIntoMatchesScalar pins the fused AVX2+FMA body against
+// the scalar fallback. The kernel computes (x-mean)*scale+beta under one
+// FMA, while the fallback rounds the multiply and the add separately, so
+// the two differ in the last float32 bits. closeEnough (1e-4) is the bound
+// here for the same reason TestNormScaleInto uses it.
+func TestNormScaleScaledIntoMatchesScalar(t *testing.T) {
+	const mean, scale, beta, a = 0.3, 1.7, -0.2, 0.9
+	for _, n := range []int{0, 1, 7, 8, 9, 15, 16, 33, 64} {
+		x := make([]float32, n)
+		for i := range x {
+			x[i] = float32((i%23)-11) * 0.05
+		}
+		dst := make([]float32, n)
+		scaled := make([]float32, n)
+		wantDst := make([]float32, n)
+		wantScaled := make([]float32, n)
+		for i, v := range x {
+			d := (v-mean)*scale + beta
+			wantDst[i] = d
+			wantScaled[i] = a * d
+		}
+		normScaleScaledInto(dst, scaled, x, mean, scale, beta, a)
+		requireSliceClose(t, dst, wantDst)
+		requireSliceClose(t, scaled, wantScaled)
 	}
 }
