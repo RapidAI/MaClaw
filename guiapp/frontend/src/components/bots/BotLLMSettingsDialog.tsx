@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { buildSidebarModelOptions, replaceCachedModelsWithLiveCatalog } from '../../utils/sidebarModelOptions';
+import { hubCapabilityModelOptions, orderCapabilityModels } from '../../utils/capabilityModelLabel';
 import { isQoderProvider, providerNameForModelFetch } from '../remote/providerLogos';
 import { panelText } from '../../i18n/mnPanel';
 import { FetchProviderModels } from '../../../wailsjs/go/main/App';
@@ -146,6 +147,13 @@ function modelChoices(provider: BotLLMProviderOption | undefined, current: strin
         cachedModels: provider?.models ?? [],
         fetchedModels: fetched,
     };
+    if (provider?.isHubService) {
+        // The official service publishes capability bands (auto, low, mid,
+        // high) and does not answer a catalog request here, so the bands are
+        // synthesized. The decision row needs them: the question every
+        // message asks cannot wait for the slowest band to answer.
+        return orderCapabilityModels([input.configuredModel, ...hubCapabilityModelOptions([])]);
+    }
     return isQoderProvider(provider?.name)
         ? replaceCachedModelsWithLiveCatalog(input)
         : buildSidebarModelOptions(input);
