@@ -4176,7 +4176,11 @@ while the judgment was still running」），其余 watcher 用例照旧绿。�
 - bubao 子集全绿（14.1s）
 - 画像子集全绿
 - `corelib/user` + `corelib/doctor` 全绿
-- guiapp 全包回归全绿
+- guiapp 全包回归全绿（1642.7s，跑在 rebase 前的基线 `4c2dc7f9` 上）—— rebase 到新的
+  `origin/main`（`1e40ae64`）之后**那一版编不过**：`guiapp/desktop_bot_hub.go:546` 的
+  `DesktopBotWatch.AttentionID` 字段不存在、`:2893` 的 `emitDesktopBotIntake` 参数对不上。
+  **与本轮无关**（那两个文件不是本轮碰的，本轮的文件没有类型错误），是改它们的那一版
+  自己带进来的 —— 那一处由改它的会话自己修。
 - gofmt / 编码门禁 / 净删除门禁通过
 
 **顺带把排查口径再补一条**（接 §19.65 那条）：**「这一维有几种写法」之外，还要问「这个
