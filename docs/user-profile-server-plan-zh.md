@@ -5529,3 +5529,60 @@ M8 自己那份在 guiapp 侧：
 `corelib/user` 那侧的钉子钉着（那五条用的是包内常量）。
 
 这一轮**只加钉子，不改产品代码** —— 三个面本来就都用 `PromptValues`（§19.79 核过）。
+
+## §19.82 复查轮六十四：「上云那份要带全部取值」没有钉子
+
+§19.77 定的是「条数上限只作用在渲染面」：库里一条都不删，进上下文（提示词 / 人层 / 推荐）时
+最多十条。轮六十把这条实现落在 `Dimension.PromptValues`（`corelib/user/model.go:709`，上限常量
+`maxPromptValues = 10` 在 `:696`），三个渲染面都走它（提示词 `:531`、人层 `:571`、推荐
+`guiapp/bubao_profile_recall.go:186`）。
+
+**但渲染面之外还有一条路，这条路上「带全部」没人守。**
+
+上云那份文档是 `guiapp/app_profile_sync.go:720` `profileSyncDocument`：逐维取
+`user.ProfileDimension`（`corelib/user/model.go:820`）→ `user.StripLocalPaths(dim)`（`:731`，
+剔本机路径）→ `dimensions[name] = cleaned`（`:744`）。这一条路**不经过 `PromptValues`**，
+取的就是库里那一份全量。合并那头 `applyProfileDocumentDiff`（`:773`）→
+`user.MergeDimension`（`corelib/user/model.go:905`）也不套上限 —— 多值维度那里走的是**并集**。
+
+后果：哪天有人觉得「文档也该按上限裁一刀」（云端那份十几条看着乱，或者纯粹为了省流量），
+改了 `profileSyncDocument` —— **没有一条用例会红**。而云端那份少一条就等于**画像少一条**：
+另一台机器拉回来时拿到的是残缺的画像，用户在界面上看不出来（推荐照常，只是少了几条），
+直到某天他在这台机器上又说了一句，前一台机器上说过的那几条再也不出现。
+
+按「一处守卫必须对应一条会红的用例」，这一轮补一条：
+
+| 钉子 | 咬住什么 | A/B 掏空 |
+| --- | --- | --- |
+| `guiapp/profile_sync_value_cap_test.go` `TestProfileDocumentCarriesEveryValue` | 上云那份带**全部**取值 + **全部**取值级时刻；另一台机器合完一条不少 | 文档构造改成 `dim.Values = dim.PromptValues(...)` → **红** ✅ |
+
+**一处要写清楚的口径**：钉子用 **12 条**取值（上限是 10），留出两条余量 —— 用 11 条也能红，
+但用 10 条就分不清「上限恰好等于条数」与「没被截断」。取值级时刻也一起断言（12 条对 12 条）：
+§19.76 之后每个取值都带自己的「最后一次被提到」时刻，上云那份漏了时刻表，另一台机器合回来的
+取值就退回**维度级**时效（§19.76 的降级路径）—— 值还在，但过期判据变粗了。
+
+**另一半的钉子在库里那一头**：`corelib/user/value_cap_test.go:69`
+`TestTheCapDoesNotDeleteStoredValues` 钉的是「上限不删库里的值」。两头合起来才是
+「上限只管进上下文」：库里的全留着，上云的也是全的，只有进上下文的那一步才裁。
+
+这一轮**只加钉子，不改产品代码** —— 上云那条路本来就没套上限（这一轮是核对出来的，不是改出来的）。
+
+### 一、这一轮顺带核过的四条路
+
+| 路 | 有没有套上限 | 钉子 |
+| --- | --- | --- |
+| 提示词（`FormatForPrompt`） | ✅ 套（`corelib/user/model.go:531`） | `corelib/user/value_cap_test.go` 5 条 |
+| 人层（`FormatHumanLayer`） | ✅ 套（`:571`） | `corelib/user/value_cap_test.go:174`（轮六十三） |
+| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:186`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
+| **上云那份**（`profileSyncDocument`） | ❌ **不套**（应该不套） | `guiapp/profile_sync_value_cap_test.go`（**本轮**） |
+
+### 二、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `go test ./corelib/user/ ./corelib/doctor/ -count=1` | ✅ 绿（3.523s / 0.207s） |
+| `go test ./guiapp/ -run 'TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel' -count=1 -timeout 20m` | ✅ 绿（18.989s） |
+
+A/B 两轮：文档构造套上上限 → **红**（「云端那份带了 10 条取值 … want 12 条」，报错精确指向
+「上限只作用在渲染面，上云那份带全部」）；`git checkout -- guiapp/app_profile_sync.go` 还原后
+工作树只剩本轮新增的测试文件。
