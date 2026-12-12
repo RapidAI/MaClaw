@@ -48,7 +48,8 @@ func ProfileCheckAt(baseDir string) Check {
 			state.Dimensions = facts.Dimensions
 			state.Expired = facts.Expired
 			state.DimensionNames = facts.DimensionNames
-			state.ProfileExists = state.ProfileExists || facts.Dimensions > 0
+			// 本机那半：桌面主助手那份（诊断项只看主档案，§18.2）。
+			state.SetProfileLocal(user.DesktopOwnerID, facts.Dimensions > 0)
 		}
 	}
 
@@ -71,7 +72,7 @@ func ProfileCheckAt(baseDir string) Check {
 		// 「shadow 是不生效的」。
 		"enabled":        user.ProfileModeInjects(),
 		"env":            strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
-		"profile_exists": state.ProfileExists,
+		"profile_exists": state.ProfileExistsFor(user.DesktopOwnerID),
 		// 「读不动」的原因：核对面要能看出是**存储的问题**，还是真没画像。
 		"profile_read_error": state.ProfileReadError,
 		"dimensions":         state.Dimensions,
@@ -259,7 +260,7 @@ func profileExistsLabel(state user.SyncState) string {
 	if strings.TrimSpace(state.ProfileReadError) != "" {
 		return "读不动"
 	}
-	return profileYesNo(state.ProfileExists)
+	return profileYesNo(state.ProfileExistsFor(user.DesktopOwnerID))
 }
 
 // profileYesNo renders a boolean for the doctor message.

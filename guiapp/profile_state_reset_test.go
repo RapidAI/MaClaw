@@ -21,14 +21,14 @@ func TestProfileDiagnosticStateIsResetWhenTheDataDirChanges(t *testing.T) {
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.Dimensions = 3
 		state.Expired = 1
-		state.ProfileExists = true
+		state.SetProfileLocal(user.DesktopOwnerID, true)
 		state.LastSyncAt = time.Now()
 	})
 
 	app.resetPathBoundStateForDataDirChange()
 
 	state := user.CurrentSyncState()
-	if state.Dimensions != 0 || state.Expired != 0 || state.ProfileExists {
+	if state.Dimensions != 0 || state.Expired != 0 || state.ProfileExistsFor(user.DesktopOwnerID) {
 		t.Fatalf("the diagnostic state survived the data dir change: %+v", state)
 	}
 }

@@ -17,7 +17,7 @@ func TestProfileSyncRecordsTheDayOfTheModelCallCount(t *testing.T) {
 	user.ResetSyncState()
 	t.Cleanup(func() { user.ResetSyncState() })
 
-	app.recordProfileSyncResult("push", ProfileSyncStatus{LoggedIn: true, ModelCallsToday: 3}, nil)
+	app.recordProfileSyncResult("push", user.DesktopOwnerID, ProfileSyncStatus{LoggedIn: true, ModelCallsToday: 3}, nil)
 	state := user.CurrentSyncState()
 	if state.ModelCallsToday != 3 {
 		t.Fatalf("model calls today = %d, want 3", state.ModelCallsToday)
@@ -40,7 +40,7 @@ func TestProfileSyncDropsYesterdaysModelCallCount(t *testing.T) {
 		state.ModelCallsDay = user.ProfileCallDay(yesterday)
 	})
 
-	app.recordProfileSyncResult("pull", ProfileSyncStatus{LoggedIn: true}, nil)
+	app.recordProfileSyncResult("pull", user.DesktopOwnerID, ProfileSyncStatus{LoggedIn: true}, nil)
 	state := user.CurrentSyncState()
 	if state.ModelCallsToday != 0 {
 		t.Fatalf("model calls today = %d, want 0 (yesterday's count does not count today)", state.ModelCallsToday)

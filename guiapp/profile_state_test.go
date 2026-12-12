@@ -39,7 +39,7 @@ func TestProfileStateFeedsTheDoctorCounters(t *testing.T) {
 	if state.Expired != 0 {
 		t.Fatalf("expired = %d, want 0", state.Expired)
 	}
-	if !state.ProfileExists {
+	if !state.ProfileExistsFor(user.DesktopOwnerID) {
 		t.Fatal("profile exists = false, want true")
 	}
 }
@@ -136,8 +136,8 @@ func TestProfilePullMarksTheProfileAsExisting(t *testing.T) {
 	user.ResetSyncState()
 	t.Cleanup(func() { user.ResetSyncState() })
 
-	app.recordProfileSyncResult("pull", ProfileSyncStatus{LoggedIn: true, HasDocument: true}, nil)
-	if !user.CurrentSyncState().ProfileExists {
+	app.recordProfileSyncResult("pull", user.DesktopOwnerID, ProfileSyncStatus{LoggedIn: true, HasDocument: true}, nil)
+	if !user.CurrentSyncState().ProfileExistsFor(user.DesktopOwnerID) {
 		t.Fatal("a pull that found a document did not mark the profile as existing")
 	}
 }

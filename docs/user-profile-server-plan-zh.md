@@ -1939,11 +1939,11 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 
 **几处说明**：
 
-- **「画像存在」是或的关系**：Hub 上有（拉回来过）或本机有，都算数。
+- **「画像存在」是或的关系**：Hub 上有（拉回来过）或本机有，都算数（现在按 owner 分开记，两半各自可复位 —— §19.93）。
 - **过期维度既算「有值」也算「过期」**：过期后值还留着（§15.3），所以维度数
   照算，过期数也照算 —— 这正是「过期了但没清掉」这件事该被看见的原因。
 - **什么时候算**：doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份
-  文档时把 `ProfileExists` 置真。
+  文档时把**那个 owner** 的「Hub 那半」记为有（`SetProfileHub` —— §19.93 改成按 owner 记）。
 
 **验收结果**：
 
@@ -2468,7 +2468,7 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 
 - **「看着在跑」的第四种形态**：前几轮修的是「功能没接线」，这一轮四条里有三条是「接线接上了，但那个开关 / 那个口径不是它以为的那个」。总开关查的是一个入口而不是**所有**入口；额度读的是一个桶而不是**所有**桶；诊断状态跨了目录没清。**接缝处的口径要一个一个对**，不能因为主路径通了就当整条通了。
 - **矛盾要换值，不是「忽略」**（§2.4 规矩三）：单值维度上「反复做的活交给定时任务」与「周报要带图表」不是两条补充，是两个结论。静默丢掉新值 + 置信度照旧上升，是「画像比事实更自信」的最短路径。
-- **`ProfileExists` 只增不减不是缺陷**：它是「或」语义 —— Hub 上有（拉回来过）或本机有，都算画像存在；本机维度被清空但云端还有时，欢迎页层 2 用本机项目正是对的。真正该清的是**换目录**那一刻：换的是目录，整份实况都换了主人。
+- **「画像存在」是「或」语义**：Hub 上有（拉回来过）或本机有，都算画像存在；本机维度被清空但云端还有时，欢迎页层 2 用本机项目正是对的。真正该清的是**换目录**那一刻：换的是目录，整份实况都换了主人。（这一条现在按 **owner** 记、两半各自可复位 —— §19.93 改的；以前那一个全局位只增不减。）
 
 **验收结果**：
 
@@ -2809,10 +2809,11 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 
 **二、欢迎页层 2（「画像在 Hub 上却读不到时用本机项目」）—— 没有缺陷**
 
-层 2 的判据是 `user.CurrentSyncState().ProfileExists`（`app_profile_suggestions.go:124`），
-而 `ProfileExists` 由两处写：拉回来过（`recordProfileSyncResult`，方向 pull 且
-`HasDocument`）与本机画像非空（`syncProfileState`）。层 1 先跑、层 1 出不来卡片
-才轮到层 2 —— 顺序与 §14.5 一致 ✓。
+层 2 的判据是 `user.CurrentSyncState().ProfileExistsFor(desktopUserID)`
+（`app_profile_suggestions.go:139`），而「画像存在」由两处写：拉回来过
+（`recordProfileSyncResult`，方向 pull 且 `HasDocument`）与本机画像非空
+（`syncProfileState`）—— 两处现在都**按 owner** 记（§19.93）。层 1 先跑、
+层 1 出不来卡片才轮到层 2 —— 顺序与 §14.5 一致 ✓。
 
 **三、排序加分的归一口径 —— 仍然记着，但把话说透了**
 
@@ -3876,8 +3877,8 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 
 | # | 决定 | 代码落点 | 结论 |
 | --- | --- | --- | --- |
-| D1 | 人层上云、机层留本机 | `guiapp/app_profile_sync.go:729` 只把 10 条**存储**维度写进云端文档；机层候选（`guiapp/bubao_profile_recall.go`）只在本机 | ✓ |
-| D2 | Hub 一份文档 + `if_match_revision` | 客户端 `guiapp/app_profile_sync.go:454` 推 `if_match_revision`；服务端 `hub/internal/httpapi/profile_handler.go` 判 409 | ✓ |
+| D1 | 人层上云、机层留本机 | `guiapp/app_profile_sync.go:732` 只把 10 条**存储**维度写进云端文档；机层候选（`guiapp/bubao_profile_recall.go`）只在本机 | ✓ |
+| D2 | Hub 一份文档 + `if_match_revision` | 客户端 `guiapp/app_profile_sync.go:457` 推 `if_match_revision`；服务端 `hub/internal/httpapi/profile_handler.go` 判 409 | ✓ |
 | D3 | 维度表 | `corelib/user/dimensions.go:55`（10 条存储维度）/ `:79`（8 条人层维度） | ✓（8 vs 10 的口径见 §19.1） |
 | D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:905` `MergeDimension` | ✓ |
 | D5 | M8 素材口径与守门不动 | 四道守门原样：空壳过滤 `guiapp/bubao_profile.go:216`、机器词泄漏 `:1099`、依据接地 `:953` + 点名守门 `bubaoProfileSuggestionGrounded` `:927` | ✓ 一条没松 |
@@ -3921,7 +3922,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | 建议生成触顶 → 退规则兜底，卡的来源标 `rules` | `guiapp/bubao_profile.go:1392/1410/1414`；钉子 `guiapp/profile_brief_why_test.go` | ✓ |
 | 排序触顶 → 跳过排序，按召回顺序走 | `guiapp/bubao_profile_rerank.go:219` | ✓ |
 | 抽取触顶 → 本轮不抽、下轮再抽，画像停更但不清空 | `corelib/user/evidence.go:606` `restoreBatchQueue`；钉子 `guiapp/profile_model_budget_test.go` | ✓ |
-| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:737` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
+| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:740` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
@@ -5474,7 +5475,7 @@ M8 自己那份在 guiapp 侧：
 | D30 | `guiapp/bubao_profile_recall.go:206` | `:208` `empty()` |
 | D35 | `guiapp/bubao_profile.go:1691`；`bubao_profile_rerank.go:218` | `:1702`；`:219` |
 | 周边「排序触顶」 | `guiapp/bubao_profile_rerank.go:218` | `:219` |
-| 周边「隐私红线」 | `guiapp/app_profile_sync.go:737` `StripLocalPaths` | `:737` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
+| 周边「隐私红线」 | `guiapp/app_profile_sync.go:740` `StripLocalPaths` | `:740` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
 | 周边「抽取触顶」 | `corelib/user/evidence.go` `restoreBatchQueue` | `:606`（`:578`/`:587` 两处回灌） |
 | 周边「钉子都真存在」 | 「31 个」 | 「**134 个**真实测试名，缺 0 个」 |
 
@@ -5543,7 +5544,7 @@ M8 自己那份在 guiapp 侧：
 
 **但渲染面之外还有一条路，这条路上「带全部」没人守。**
 
-上云那份文档是 `guiapp/app_profile_sync.go:726` `profileSyncDocument`：逐维取
+上云那份文档是 `guiapp/app_profile_sync.go:729` `profileSyncDocument`：逐维取
 `user.ProfileDimension`（`corelib/user/model.go:820`）→ `user.StripLocalPaths(dim)`（`:737`，
 剔本机路径）→ `dimensions[name] = cleaned`（`:744`）。这一条路**不经过 `PromptValues`**，
 取的就是库里那一份全量。合并那头 `applyProfileDocumentDiff`（`:773`）→
@@ -5745,7 +5746,7 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 | 项 | 结论 |
 | --- | --- |
 | `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:186` |
-| 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:726` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
+| 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:729` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
 | 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
 | 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
 
@@ -6039,7 +6040,7 @@ vitest 把 `katex/dist/katex.min.css` 解析成 `/@fs/` 路径而加载失败
 - **额度那两把尺子**：Hub 不通时本机兜底按 **owner** 分桶（三个调用点 owner 不同），
   doctor 又把所有 owner 桶求和当账号级 —— 同一账号一天可超 9 次，诊断数与闸门自相矛盾。
   下一轮。
-- `ProfileExists` 是**全局布尔**（任一 owner 拉回就置真且永不复位）—— 下一轮。
+- `ProfileExists` 是**全局布尔**（任一 owner 拉回就置真且永不复位）—— 已在 §19.93 处理。
 
 ## §19.90 轮六十八部署：8.6.0.12916（含欢迎页两把尺子）＋ 部署路上的两处上游断点
 
@@ -6229,4 +6230,134 @@ origin/main 上就红）—— prebuild 的最后一步照旧跳过那一步，�
   （`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
 - 本机兜底那份是**进程内**的（§19.91 第六节那条）；
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
+- §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
+
+## §19.93 轮七十：「画像存在」改成按 owner 记（两半各自可复位）
+
+### 一、这轮修的是什么
+
+诊断状态里那个「画像是否存在」以前是一个全局布尔 `SyncState.ProfileExists`。两个毛病：
+
+1. **任一 owner 拉回一份就把全局置真**：画像是按 owner 隔离的（§12.1）。项目里那个
+   身份（`desktop-user:D:/projects/a`）在 Hub 上有画像，桌面主助手（`desktop-user`）
+   那份明明是空的，诊断里却说「画像存在=是」—— 运维看诊断、看欢迎页，看到的可能是
+   **别人的**画像。
+2. **永不复位**：写入口只有「置真」，没有「置假」。Hub 上那份删掉了、本机那份清空了，
+   诊断里还当真（换目录那一档由 `resetPathBoundStateForDataDirChange` 兜着，
+   但**同一份画像在 Hub 上被删**这一档没人管）。
+
+现在改成**按 owner 记**，并且**拆成两半**：
+
+| 半 | 谁写 | 什么时候复位 |
+| --- | --- | --- |
+| 本机那半 `Local` | `syncProfileState(ownerID)` 现算现写 | 每次都重算：库在但没值 → 假；库不在 → 假 |
+| Hub 那半 `Hub` | `recordProfileSyncResult("pull", ownerID, …)` | 拉成功且**看到**「Hub 上没有」→ 假 |
+
+**拉失败不改** —— 那时候是**不知道**，不是「没有」。把「不知道」记成「没有」，下次拉
+成功也纠正不回来。
+
+**为什么拆成两半，而不是合成一个布尔**：合成一个布尔就再也分不清「Hub 上那份还在」
+与「本机那份还在」，删掉哪一份都复位不了。拆开记，各管各的。
+
+**「或」语义没变**（§19.15 那条：「Hub 上有（拉回来过）或本机有，都算数」）—— 变的只是
+**粒度**：从「全局一个布尔」收窄到「每个 owner 一个布尔」。
+
+### 二、代码落点
+
+| 位置 | 改了什么 |
+| --- | --- |
+| `corelib/user/syncstate.go:20` | 新类型 `ProfilePresence{Local, Hub}` + `Exists()`（或语义） |
+| `corelib/user/syncstate.go:39` | `SyncState.ProfileOwners map[string]ProfilePresence` —— **换掉** `ProfileExists bool` |
+| `corelib/user/syncstate.go:124` / `:129` | 读：`ProfilePresenceFor(owner)` / `ProfileExistsFor(owner)` |
+| `corelib/user/syncstate.go:134` / `:139` / `:147` | 写：`SetProfileLocal` / `SetProfileHub` / `setProfilePresence`（**换新 map**，不原地改） |
+| `guiapp/app_profile_state.go:44` | 库不在 → 本机那半**复位** |
+| `guiapp/app_profile_state.go:56` | 本机那半按 **owner** 记，且按「这次读到有没有值」重算 |
+| `guiapp/app_profile_sync.go:315` / `:351` | `recordProfileSyncResult` 带上 owner；pull 成功且看到「有/没有」才记 Hub 那半 |
+| `guiapp/app_profile_suggestions.go:139` | 欢迎页层 2 读 `ProfileExistsFor(desktopUserID)` |
+| `corelib/doctor/profile.go:52` / `:75` / `:263` | 诊断项只看**桌面主助手**那一份 |
+
+**为什么诊断只看桌面主助手那份**：§18.2 的画像诊断项是**一条**（`user.profile`），
+读的是主档案（基座文件）。别的助手身份有画像、桌面这份没有，就要说没有。
+
+**为什么「换新 map」不原地改**：这份状态是按值拷出去的（`CurrentSyncState` 返回
+副本）。原地改 map 的话，之前拿到的副本会跟着变 —— 那份副本可能正在别的 goroutine 里读。
+
+**为什么拉失败不记「没有」**：拉失败是**不知道**。记成「没有」，下次拉成功也纠正不回来；
+这一档只能由「换目录」那个总闸兜（`resetPathBoundStateForDataDirChange` →
+`user.ResetSyncState()`）。
+
+### 三、钉子
+
+| 文件 | 用例 | 咬住什么 |
+| --- | --- | --- |
+| `corelib/user/profile_presence_test.go` | `TestProfilePresenceIsPerOwnerAndResettable` | 按 owner 记；本机那半与 Hub 那半都能复位；空 owner 归一到桌面主助手 |
+| 同上 | `TestProfilePresenceCopyOnWrite` | 副本与原状态互不影响 |
+| `corelib/doctor/profile_presence_test.go` | `TestProfileCheckReportsTheDesktopOwnerPresenceOnly` | 别的身份有画像、桌面这份没有 → `profile_exists=false` |
+| 同上 | `TestProfileCheckSaysNoWhenTheStoreHasNoValues` | 存储在但没值 → 「画像存在=否」（空壳不是画像） |
+| `guiapp/profile_presence_test.go` | `TestProfilePresenceIsRecordedPerOwner` | 拉回来是**那个 owner** 的；别的 owner 不受影响；Hub 上删掉会复位 |
+| 同上 | `TestSyncProfileStateRecordsTheOwnerItWasGiven` | 本机那半按 owner 记 |
+| 同上 | `TestSyncProfileStateResetsTheLocalPresenceWhenTheProfileIsGone` | 库在但没值 → 本机那半复位 |
+| 同上 | `TestSyncProfileStateClearsTheLocalPresenceWhenTheStoreIsGone` | 库不在 → 本机那半复位 |
+| 同上 | `TestProfileTaskSuggestionsDoesNotUseAnotherOwnersProfile` | 欢迎页层 2 不因别的身份的画像而触发 |
+
+**既有测试改写**（字段名没了，改成 per-owner 写法，断言一个字没改）：
+`corelib/doctor/profile_store_test.go` `TestProfileCheckKeepsTheRuntimeFactsWhenObserved`、
+`corelib/doctor/profile_visibility_test.go` `TestProfileCheckMessageShowsProfileExistsAndHubReachability`、
+`guiapp/profile_state_test.go` `TestProfileStateFeedsTheDoctorCounters` 与
+`TestProfilePullMarksTheProfileAsExisting`、
+`guiapp/profile_state_reset_test.go` `TestProfileDiagnosticStateIsResetWhenTheDataDirChanges`。
+
+> **教训**：`go build` **不编译测试文件** —— 这一轮改完 `go build ./guiapp/` 是绿的，
+> 编译错全在 4 个既有测试文件里（`state.ProfileExists` 字段已删）。验编译要用
+> `go vet` 或 `go test`，不能只 `go build`。
+
+### 四、A/B 五个方向各红一次
+
+| 掏空什么 | 哪条钉子红 |
+| --- | --- |
+| per-owner 读掏成全局读（`ProfileExistsFor` → `len(s.ProfileOwners) > 0`） | `TestProfilePresenceIsPerOwnerAndResettable`：「没写过的 owner 被说成有画像」；`TestProfileCheckReportsTheDesktopOwnerPresenceOnly` 与 `TestProfileCheckSaysNoWhenTheStoreHasNoValues`：「profile_exists = true, want false」；guiapp 五条同红（「别的 owner … 被说成桌面主助手也有」「层 2 用上了别的身份的画像」） |
+| Hub 那半只置真不复位（`SetProfileHub` → `p.Hub = p.Hub || exists`） | `TestProfilePresenceIsPerOwnerAndResettable`：「Hub 那半复位了，却还说画像存在」；`TestProfilePresenceIsRecordedPerOwner`：「Hub 上那份删掉了，画像存在却还当真」 |
+| 「库不在 → 复位」掏空（`app_profile_state.go:44`） | `TestSyncProfileStateClearsTheLocalPresenceWhenTheStoreIsGone`：「本机那份画像已经不在了，画像存在却还当真」 |
+| 「库在但没值 → 复位」掏空（`app_profile_state.go:56`） | `TestSyncProfileStateResetsTheLocalPresenceWhenTheProfileIsGone`：「画像已经清空了，画像存在却还当真」 |
+| doctor 的本机那半恒为真（`doctor/profile.go:52`） | `TestProfileCheckSaysNoWhenTheStoreHasNoValues`：「profile_exists = true, want false —— 存储在，但里面没有值」 |
+
+### 五、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `go test ./corelib/user/ ./corelib/doctor/ -count=1` | ✅ 绿（user 4.198s / doctor 0.195s） |
+| `go test ./guiapp/ -run 'TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel' -count=1 -timeout 20m` | ✅ 绿（19.038s） |
+| `go test ./guiapp/ -short -count=1 -timeout 40m` | ✅ 绿（747.774s） |
+
+### 六、口径更正（行内五处 + AGENTS.md 三处）
+
+文档新增章节一律追加在文末；改正既有行内的错误表述是允许的，但出处记在这里。
+
+**`docs/user-profile-server-plan-zh.md`**：
+
+| 位置 | 改成什么 |
+| --- | --- |
+| §19.15「几处说明」第一条 | 「画像存在」是或的关系 → 补上「现在按 owner 分开记，两半各自可复位 —— §19.93」 |
+| §19.15「什么时候算」那条 | 「Hub 拉回来一份文档时把 `ProfileExists` 置真」→ 「把**那个 owner** 的『Hub 那半』记为有（`SetProfileHub`）」 |
+| §19.33「几处说明」那条 | 「`ProfileExists` 只增不减不是缺陷」→ 改成「『画像存在』是『或』语义 …… 现在按 **owner** 记、两半各自可复位」 |
+| §19.42 第二节 | 层 2 的判据 `user.CurrentSyncState().ProfileExists`（`app_profile_suggestions.go:124`）→ `ProfileExistsFor(desktopUserID)`（`:139`），并补「两处现在都**按 owner** 记」 |
+| §19.90 第六节 | 「`ProfileExists` 是全局布尔 —— 下一轮」→ 「已在 §19.93 处理」 |
+
+**`AGENTS.md`**：
+
+| 位置 | 改成什么 |
+| --- | --- |
+| 画像章节「画像的实况要落到诊断状态」 | 「把 `ProfileExists` 置真」→ 「把**那个 owner** 的『Hub 那半』记为有」，并补「按 owner 记（`SyncState.ProfileOwners`，§19.93）」 |
+| 「诊断状态是路径绑定的」 | 「（`ProfileExists` 只增不减**不是**缺陷 …）」→「『画像存在』是『或』语义 …… 现在是**按 owner** 记的 `ProfileOwners`，两半各自可复位」 |
+| 「本机额度要读所有 owner 桶」 | **轮六十九的遗留**：那条还写着「按 owner 分桶 … 读的是 `Used("")`」—— 额度已经改成**账号级**（`UsedAccount` / `UsedTodayTotal`，§19.91），照旧文字与代码矛盾，顺带改正 |
+
+### 七、这一轮没有解决的
+
+- **Hub 那半只看「拉回来时看到的那一眼」**：Hub 上那份被别人删了、本机没再拉过，诊断里
+  还当真 —— 要等下一次拉成功才知道。这是**同步语义**的固有延迟，不是本轮能消掉的。
+- **诊断项只有一条**：别的助手身份（项目身份、专家身份）有画像、桌面这份没有，诊断只
+  说桌面这份。前端要看别的身份的画像存在性，得等 profile-scope 那档（阶段二）。
+- **origin/main 的 guiapp 整包还是编不过**，前端构建的门禁也还是红的 —— 三处修法都在
+  本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推。
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点。
 - §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
