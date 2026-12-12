@@ -3022,6 +3022,7 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | 雷区对象取错跨度（对象在触发词**之前**） | **✓ 已做**（2026-12-13，§19.101）：触发词后面没有内容时改取**前面**那段，但**只认指类名词短语**（那种 / 这种 / 这类 / 此类）—— 前面是话题而不是对象时不取，两头都取不到就**不写碎片** | —— |
 | 指件指示词（「这个 / 那个」）不剥 | **没做**（2026-12-12，§19.97 第七节）：「以后别再改这个项目了」折出来是「这个项目」—— 剥成「项目」会清空整张推荐表 | 宁可漏、不可错（§10.3）；剥的是**指类**指示词（「那种 / 这种 / 这类」，§19.97 第三节） |
 | 「每次」不算一次性吐槽 | **✓ 已做**（2026-12-13，§19.103）：立场词表认「每次」（立场成立，那句话不再被整句跳过）+ 折词那把尺子把它从对象两头剥掉（折出「测试」不是「每次都写测试」这种死关键词）—— 两处共用**一份**词表（§19.65） | —— |
+| 雷区对象里的「我」与客套话没剥（折出「我需求」「邮件给我」这种死关键词） | **✓ 已做**（2026-12-13，§19.105）：末尾的客套话（「给我」）与说话人自己（「我」「我们」）剥掉，动作词后面紧跟的受事代词也剥掉（问我需求 → 需求）；剥成半截词（「提醒」→「醒」）就不剥 | —— |
 | 长期否定（「以后不写 X」）没落成雷区 | **没做**（2026-12-12，§19.95 第五节）：「以后不写 Python」这类句子照旧**不落** —— 它原先会被记成**正面偏好**「偏好语言 = Python」，那是 §17.1 的第三类离谱项，§19.95 已经堵上；现在它什么都不记 | 通用否定（「不 + 动词」）只用来**挡掉正面偏好**，不加进雷区标记表 —— 猜错一次就是一条永不过期的**硬过滤**（§10.3 的「宁可漏、不可错」）。那正是上一行那条缺口的另一半：批量路要能落雷区，得先让模型回传出处 |
 
 ---
@@ -3930,6 +3931,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
 | 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:94` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:473` `extractTabooObject`、`corelib/user/correction.go:155`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
+| 雷区对象里的「我」与客套话要剥掉（§19.105） | `corelib/user/taboo_object.go:256` `tabooObjectStripTrailing`（末尾的客套话与说话人自己）/ `:279` `tabooObjectStripPatient`（动作词后面紧跟的受事代词）/ `:245` `tabooObjectTooShort`（剥成半截词就不剥）/ `:221` `tabooObjectPronounWords` | ✓ 折出来的词要真的能挡住那件事（§11.5） —— 轮七十六 §19.105 |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
 
 **这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
@@ -7046,11 +7048,12 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 
 | 角色 | 落点 |
 | --- | --- |
-| 尺子本体 | `corelib/user/taboo_object.go:94` `TabooObjectKeyword`（折词）/ `:124` `TabooObjectContent`（这段里还有没有「那件事本身」） |
+| 尺子本体 | `corelib/user/taboo_object.go:94` `TabooObjectKeyword`（折词）/ `:126` `TabooObjectContent`（这段里还有没有「那件事本身」） |
 | 采集面（关键词路） | `corelib/user/evidence.go:473` `extractTabooObject` |
 | 采集面（纠正路） | `corelib/user/correction.go:155` |
 | 消费面 | `guiapp/bubao_profile_recall.go:112` —— 只剩**薄封装**，尺子本体不在 guiapp 了 |
-| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:301` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
+| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:399` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
+| 雷区对象里的代词与客套话 | `corelib/user/taboo_object.go:221` `tabooObjectPronounWords`（谁） / `:256` `tabooObjectStripTrailing`（末尾） / `:279` `tabooObjectStripPatient`（动作词后面的受事） / `:245` `tabooObjectTooShort`（剥成半截就不剥） / `:232` `tabooObjectBreaksWord`（别把「自我」拆了） |
 
 为什么必须共用一把：采集端说「这里没有内容词」而消费端折出来还有（或反过来），画像里
 就会多出一条**用户其实没禁过**的永不过期硬过滤（§10.3：宁可漏、不可错）。两条路各折
@@ -7462,5 +7465,144 @@ flake —— 配置库 `TempDir RemoveAll` 句柄竞态、Windows 路径分隔�
   本次部署的前端 prebuild 末步（绑定漂移守门）报的也还是那个 `GetDesktopBotConversation`，
   与本轮画像改动无关；
 - 换装脚本那 1 秒等待没修（这轮又没撞上）。
+
+---
+---
+## §19.105 轮七十六：雷区对象里的「我」与客套话 —— 「以后别再问我需求」折成「我需求」
+
+这一轮接着查**消费面那把折词尺子**（§19.99~§19.103 查的是同一条）：把采集端真记下来的
+对象喂进尺子，看它折出来的词**还能不能挡住**那件事。查出**四处真缺陷**，顺带查出
+**一处更早的漏记**。
+
+### 一、四处真缺陷
+
+| 用户说的 | 采集端记下的对象 | 折出来的词 | 本该是 | 后果 |
+| --- | --- | --- | --- | --- |
+| 以后别再提醒我了 | 提醒我 | **醒我** | 提醒 | 「提醒」是提醒类候选的关键词 → 那一类照发 |
+| 以后别再问我需求了 | 问我需求 | **我需求** | 需求 | 死关键词，一条都匹配不上 |
+| 以后别再发邮件给我了 | 发邮件给我 | **邮件给我** | 邮件 | 死关键词 |
+| 以后别再问我的需求了 | 问我的需求 | **我的需求** | 需求 | 死关键词 |
+
+**死关键词**的意思是：折出来的这个词在候选文案里**永远不会出现**（候选写的是
+「每日提醒」「写一份需求文档」「用 Python 重构登录模块」），用户明说的长期禁令一条
+候选都挡不住（§11.5：雷区是**硬过滤**，不是排在后面）。
+
+**本来就对、这一轮不能改坏的**（对照面）：「问我要需求」→「需求」、「给我发邮件」→
+「邮件」、「给我加需求」→「需求」、「提醒」→（改之前）靠那道兜底仍是「提醒」、
+「写周报」→「周报」。
+
+三类根因：
+
+| # | 根因 | 例子 | 这一轮怎么管 |
+| --- | --- | --- | --- |
+| 1 | **末尾那个「我」没人剥** | 提醒我 → 醒我 | 末尾剥离（新增） |
+| 2 | **动作词后面那个「我」没人剥** —— 那是那个动作的**受事**（ask me），不是被禁的那件事 | 问我需求 → 我需求 | 受事代词剥离（新增） |
+| 3 | **末尾的客套话没人剥** | 发邮件给我 → 邮件给我 | 末尾剥离（新增） |
+
+还有一处**把词切坏**：剥「提」把「提醒」切成「醒」。所以新加的剥词必须带一道护栏 ——
+**剥成不足两个字就不剥**。
+
+### 二、修法：那把尺子加三条规则 + 两道护栏
+
+全部落在 `corelib/user/taboo_object.go` —— **采集端与消费端共用的那一把**（§19.65），
+消费面 `guiapp/bubao_profile_recall.go:112` 仍只是薄封装。
+
+| 规则 | 落点 | 做什么 | 例子 |
+| --- | --- | --- | --- |
+| 末尾剥离 | `taboo_object.go:256` `tabooObjectStripTrailing` | 剥掉末尾的客套话与说话人自己 | 发邮件给我 → 发邮件；提醒我 → 提醒 |
+| 受事代词剥离 | `taboo_object.go:279` `tabooObjectStripPatient` | 剥掉动作词后面紧跟的受事代词（连它后面的「的」） | 问我需求 → 需求；问我的需求 → 需求 |
+| 半截词护栏 | `taboo_object.go:245` `tabooObjectTooShort` | 剥动作词会剥成不足两个字时**不剥** | 提醒 → 提醒（不剥成「醒」） |
+| 词内护栏 | `taboo_object.go:232` `tabooObjectBreaksWord` | 「我」在「自我」「自己」里时不剥 | 分析自我 → 分析自我 |
+| 词表 | `taboo_object.go:221` `tabooObjectPronounWords` | 谁：只有「我们」「我」—— **不说别人**（他们 / 您 / 你 不在表里） | — |
+
+两条顺序上的讲究：
+
+1. **末尾剥离要在剥动作词之前跑**：「提醒我」要是先剥「提」，「提醒」就被切成「醒」了；
+2. **受事代词让位给客套话**：「问我要需求」里那个「我」是「要」的一部分（客套话），
+   不是受事 —— 客套话那一路会把它剥成「需求」。
+
+### 三、顺带查出的另一处：那句话**根本没记下来**
+
+「以后别再提醒了」（没有「我」）这一条，改之前**一条都没记**：内容判定
+（`TabooObjectContent`）把「提醒」剥掉动作词「提」后只剩「醒」一个字 → 判成「这里没有
+那件事」→ **不写**。用户明说的长期禁令就这么被吞掉了。
+
+那半截词判定是 §19.99 撤掉过的一道兜底（当时它「永远轮不到」），轮七十四把尺子搬进
+采集层时又回来了。现在剥成半截就**不剥**（「提醒」原样留下），那句话记下来了。
+
+### 四、撤掉一处多余守卫
+
+末尾剥代词那道「剥到不足两个字就当没剥」的检查，**A/B 掏空它，用例一条都不红** →
+按「只有一处守卫 = 必须有对应的钉子」的规矩**撤掉**（不是给它硬造用例）。
+
+撤掉之后反而更好：「以后别再帮我了」这种**纯客套话**不再被当成雷区记下来 —— 碎片
+既挡不住任何候选，又占掉会话额度（§19.3），画像里还多一条用户没说过的话。
+
+### 五、钉子与 A/B
+
+`corelib/user/taboo_pronoun_test.go`（10 条）：
+
+- `TestTheTrailingMeIsNotPartOfTheBannedThing` —— 末尾那个「我」不是那件事的一部分；
+- `TestTheMeAfterTheActionWordIsNotPartOfTheThing` —— 动作词后面那个「我」是**受事**；
+- `TestTheTrailingGiveMeIsNotPartOfTheThing` —— 末尾的客套话（「给我」）也不是；
+- `TestThePossessiveMeIsNotPartOfTheThing` —— 带「的」的受事代词一起走；
+- `TestTheVerbStripNeverBreaksAWordIntoHalf` —— 剥动作词不得把词切成半截；
+- `TestTheStrippedMeLeavesAWholeWord` —— 剥掉代词之后得剩下一个**完整的词**；
+- `TestTheMeInsideAWordIsNotStripped` —— 「我」在「自我」「自己」里时不剥；
+- `TestTheContentCheckAndTheFoldSeeTheSameWord` —— 内容判定与折词看**同一个词**（§19.65）；
+- `TestTheWePronounIsNotPartOfTheThing` —— 「我们」也是说话人自己；
+- `TestTheSpeakerPronounDoesNotSplitTheConclusion` —— 两句话说的是同一件事，折出来的词必须一样。
+
+`guiapp/profile_taboo_pronoun_test.go`（2 条）：
+
+- `TestProfileTabooKeywordDropsTheSpeakerPronoun` —— 产品侧那把尺子把说话人自己剥掉；
+- `TestProfileTabooWithTheSpeakerPronounStillBlocksTheCandidate` —— **端到端**：从「以后
+  再提醒我了」一路走到匹配面，那条候选得被挡下来。
+
+A/B 九向（每个方向都红、基线全绿）：
+
+| 撤掉哪一处 | 会红的钉子 |
+| --- | --- |
+| M1 折词那条路不剥末尾的代词 | `TestTheTrailingMeIsNotPartOfTheBannedThing` + `TestTheTrailingGiveMeIsNotPartOfTheThing` + `TestTheSpeakerPronounDoesNotSplitTheConclusion` |
+| M2 受事代词不剥 | `TestTheMeAfterTheActionWordIsNotPartOfTheThing` + `TestThePossessiveMeIsNotPartOfTheThing` + `TestTheWePronounIsNotPartOfTheThing` |
+| M3 剥动作词可以把词切成半截 | `TestTheTrailingMeIsNotPartOfTheBannedThing` + `TestTheContentCheckAndTheFoldSeeTheSameWord` + `TestTheSpeakerPronounDoesNotSplitTheConclusion` |
+| M4 受事代词压过客套话 | `TestProfileTabooEveryTimeFoldsToTheThingItself`（§19.103 那条钉子） |
+| M5 末尾剥「我」可以把词拆了 | `TestTheStrippedMeLeavesAWholeWord` + `TestTheMeInsideAWordIsNotStripped` |
+| M6 代词表丢掉「我们」 | `TestTheWePronounIsNotPartOfTheThing` |
+| M7 内容判定不剥末尾的代词 | `TestTheContentCheckAndTheFoldSeeTheSameWord` |
+| M8 受事代词后面那个「的」不剥 | `TestThePossessiveMeIsNotPartOfTheThing` |
+| M9 词内护栏丢掉「自」 | `TestTheStrippedMeLeavesAWholeWord` + `TestTheMeInsideAWordIsNotStripped` |
+
+**没有多余守卫**：唯一一处抽不出红钉的检查已按第四节撤掉。
+
+### 六、验收结果
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 4.136s / 0.208s |
+| `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 22.848s |
+| `guiapp` 全包（`-short`；判据按 §19.100 —— 数 `-v` 里的 `--- FAIL:` 行，不看包级 `ok`） | ⚠️ 637.258s / **6972 PASS / 72 条 FAIL**，**画像相关 0 条** —— 与轮七十三~七十五同一批 Windows 环境型 flake（§19.102 第五节），本轮改动**没有新增任何一条** |
+| A/B 九向 | ✅ 每个方向都红、基线全绿 |
+| §19.62 落点表断言 | ✅ 102 条（原 96 条 + 本轮新增 6 条）mismatched 0 |
+| gofmt | ✅ |
+
+### 七、这一轮对文档既有表述的更正（出处）
+
+| 哪一处 | 原来 | 现在 |
+| --- | --- | --- |
+| §19.101 那张「角色」表里的 `corelib/user/taboo_object.go:124` | `:124` | `:126` |
+| §19.101 那张「角色」表里的 `corelib/user/taboo_object.go:301` | `:301` | `:399` |
+| §19.44 第六节「雷区对象里的「我」与客套话没剥」 | （**没有这一行**） | **补一行**，状态「✓ 已做（2026-12-13，§19.105）」 |
+
+### 八、这一轮仍然没有解决的
+
+- 动词表里没有「找」「催」：「以后别再找我要数据了」折出来还是「找我要数据」（**宁可漏**：
+  动词表越收越全，切坏词的风险越大 —— §19.99 那条教训）；
+- 指件指示词（「这个 / 那个」）不剥 —— **有意**（§19.97 第七节）；
+- 长期否定与 LLM 批量路提的雷区不落 —— 要等协议能回传出处（§19.87 的另一半）；
+- §19.43 步骤 7 剩下两条 IM 动作 + 真机验 `prompt_profile_skipped`（要一台配了 IM 的机器）；
+- 真机批次 1~4 与「切 on」（要一台有可用 LLM 端点的机器）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推**；
+- 换装脚本那 1 秒等待没修。
 
 ---

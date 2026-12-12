@@ -98,9 +98,11 @@ func TabooObjectKeyword(phrase string) string {
 	}
 	verbs := 0
 	for round := 0; round < tabooObjectStripRounds; round++ {
-		trimmed, used := tabooObjectStripPrefix(keyword, verbs)
+		// 末尾先剥：「提醒我」要是先剥「提」，「提醒」就被切成「醒」了。
+		trimmed := tabooObjectStripTrailing(keyword)
+		next, used := tabooObjectStripPrefix(trimmed, verbs)
 		verbs += used
-		trimmed = tabooObjectStripSuffix(trimmed)
+		trimmed = tabooObjectStripSuffix(next)
 		if trimmed == keyword {
 			break
 		}
@@ -128,7 +130,8 @@ func TabooObjectContent(phrase string) string {
 	}
 	verbs := 0
 	for round := 0; round < tabooObjectStripRounds; round++ {
-		next, used := tabooObjectStripPrefix(trimmed, verbs)
+		next := tabooObjectStripTrailing(trimmed)
+		next, used := tabooObjectStripPrefix(next, verbs)
 		verbs += used
 		if next == trimmed {
 			break
@@ -165,7 +168,17 @@ func tabooObjectStripPrefix(phrase string, verbs int) (string, int) {
 	}
 	for _, prefix := range TabooObjectVerbs {
 		if trimmed, ok := tabooObjectTrimPrefix(phrase, prefix); ok {
-			return tabooObjectStripTrailer(trimmed), 1
+			trimmed = tabooObjectStripTrailer(trimmed)
+			// 动作词后面那个「我」是那个动作的**受事**（「问**我**需求」），
+			// 不是被禁的那件事 —— 留着它，折出来的词永远匹配不上。
+			trimmed = tabooObjectStripPatient(trimmed)
+			if tabooObjectTooShort(trimmed) {
+				// 剥完只剩一个字：多半把词切坏了（「提醒」剥「提」→「醒」）。
+				// 半截词在候选文案里永远不会出现，用户明说的禁令一条都挡不住
+				// （§11.5）。宁可留着那个动作词。
+				continue
+			}
+			return trimmed, 1
 		}
 	}
 	return phrase, 0
@@ -193,6 +206,91 @@ func tabooObjectTrimSuffix(phrase string, suffix string) (string, bool) {
 		return phrase, false
 	}
 	return trimmed, true
+}
+
+// tabooObjectPronounWords 是「说话人自己」的那些词。
+//
+// 中文里「我」可以是那件事的一部分（「我方需求」），但更常见的是动作词的
+// **受事**：「提醒我」「问我需求」「发邮件给我」—— 用户在说「别对我做这件
+// 事」。
+//
+// 留着它，折出来的词（「醒我」「我需求」「邮件给我」）在候选文案里**永远
+// 不会出现** → 用户明说的长期禁令一条候选都挡不住（§11.5：雷区是硬过滤）。
+//
+// 长词在前：「我们」不能被剥成「们」。
+var tabooObjectPronounWords = []string{"我们", "我"}
+
+// tabooObjectPronounKeepSuffixes 是剥掉代词之后不许出现的词尾。
+//
+// 「自」「己」—— 前面那个「我」是「自我」「自己」的一部分，不是受事。
+var tabooObjectPronounKeepSuffixes = []string{"自", "己"}
+
+// tabooObjectBreaksWord 说剥掉代词之后是不是把一个词拆了。
+//
+// 「自我」「我们自己」里的「我」是**词的一部分**：剥掉它剩下的是「分析自」
+// 「自己」这种半截词，在候选文案里永远不会出现（§11.5）。
+func tabooObjectBreaksWord(trimmed string) bool {
+	for _, keep := range tabooObjectPronounKeepSuffixes {
+		if strings.HasSuffix(trimmed, keep) {
+			return true
+		}
+	}
+	return false
+}
+
+// tabooObjectTooShort 说这个词是不是短得没法当关键词用。
+//
+// 两个字以下是半截词（「醒」「我」）—— 候选文案里**永远不会出现**，当关键词
+// 等于没记（§11.5）。
+func tabooObjectTooShort(phrase string) bool {
+	return len([]rune(strings.TrimSpace(phrase))) < 2
+}
+
+// tabooObjectStripTrailing 剥掉对象**末尾**的客套话与说话人自己。
+//
+// 「发邮件给我」→「发邮件」、「提醒我」→「提醒」。
+//
+// **在剥动作词之前跑**：「提醒我」要是先剥「提」，「提醒」就被切成「醒」了。
+//
+// 剥到不足两个字就当没剥（「自我」不许剥成「自」）。
+func tabooObjectStripTrailing(phrase string) string {
+	for _, politeness := range TabooObjectPoliteness {
+		if trimmed, ok := tabooObjectTrimSuffix(phrase, politeness); ok {
+			return trimmed
+		}
+	}
+	for _, pronoun := range tabooObjectPronounWords {
+		if trimmed, ok := tabooObjectTrimSuffix(phrase, pronoun); ok {
+			if tabooObjectBreaksWord(trimmed) {
+				continue
+			}
+			return trimmed
+		}
+	}
+	return phrase
+}
+
+// tabooObjectStripPatient 剥掉动作词后面紧跟的受事代词。
+//
+// 「问我需求」里那个「我」是「问」的受事（ask me），不是被禁的那件事；
+// 「问我的需求」里还跟着个「的」—— 它是那个代词的一部分，一起走。
+//
+// 「我要需求」不动：那是客套话（「要」+「需求」），客套话那一路会剥干净。
+func tabooObjectStripPatient(phrase string) string {
+	for _, pronoun := range tabooObjectPronounWords {
+		if !strings.HasPrefix(phrase, pronoun) {
+			continue
+		}
+		for _, politeness := range TabooObjectPoliteness {
+			if strings.HasPrefix(phrase, politeness) {
+				return phrase
+			}
+		}
+		trimmed := strings.TrimSpace(strings.TrimPrefix(phrase, pronoun))
+		trimmed = strings.TrimSpace(strings.TrimPrefix(trimmed, "的"))
+		return trimmed
+	}
+	return phrase
 }
 
 // tabooObjectStripScope 剥掉对象开头或结尾的一个立场词。
