@@ -439,6 +439,74 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	return next, base, false, nil
 }
 
+// desktopPendingAnswerBudget is how long Hub waits for the server's open
+// commitment list while settling a message it could not decide.
+//
+// The person has already waited for the decision that timed out. This read
+// is one row on the server's own store, so it answers in moments; the cap
+// only keeps a server that cannot answer from holding the person a second
+// time. Without the row the fallback falls back to its old behavior, which
+// is worse but not worse than an extra wait.
+const desktopPendingAnswerBudget = 4 * time.Second
+
+// desktopPendingAnswer is the open commitment that is waiting for this
+// person's answer, as Hub can read it.
+//
+// It is the one whose wait is on the person: a question the bot asked and
+// nobody answered yet. A timer wait, an external wait and a resource wait
+// are not answers — those keep their own wakeup, and a reply to them is an
+// ordinary message.
+type desktopPendingAnswer struct {
+	ID           string
+	OpenQuestion string
+}
+
+// pendingDesktopAnswer is the newest open commitment waiting on this person.
+//
+// Hub reads this from the server's own projection, so the answer lands on
+// the same card the person sees. The newest one is the question they are
+// answering: the bot asked the most recent question last.
+func (s *Service) pendingDesktopAnswer(ctx context.Context, in desktopSteerRequest) *desktopPendingAnswer {
+	if s == nil {
+		return nil
+	}
+	// The person is already waiting on the decision that timed out. This read
+	// is a local row on the server, so it answers in moments — but a server
+	// that cannot answer must not hold the person a second time. The wait is
+	// short on purpose: without the row the fallback behaves as it did
+	// before, and the person still gets their words read as an order.
+	ctx, cancel := context.WithTimeout(ctx, desktopPendingAnswerBudget)
+	defer cancel()
+	items, err := s.srvOpenCommitments(ctx, in.TenantID, in.UserID, in.NodeID)
+	if err != nil {
+		return nil
+	}
+	var found *desktopPendingAnswer
+	for _, c := range items {
+		if strings.TrimSpace(c.Status) != "waiting" {
+			continue
+		}
+		wait := strings.TrimSpace(c.WaitReason)
+		if wait != "user_input" && wait != "manual_review" {
+			continue
+		}
+		if c.BotID != in.BotID {
+			continue
+		}
+		candidate := &desktopPendingAnswer{ID: strings.TrimSpace(c.ID), OpenQuestion: strings.TrimSpace(c.OpenQuestion)}
+		if candidate.ID == "" {
+			continue
+		}
+		if found == nil {
+			found = candidate
+			continue
+		}
+		// srv returns them newest first; the first match is the newest.
+		break
+	}
+	return found
+}
+
 // answerWaitingDesktopCommitment records the person's words as the answer when
 // the target commitment is explicitly waiting for user input. It returns
 // handled=false for timer/external waits so those commitments keep their own
@@ -543,6 +611,16 @@ func (s *Service) desktopLiveRunBriefs(tenantID, userID, botID string) []desktop
 //   - an explicit execute is the person pressing the control that starts
 //     the work. Those words are the order the moment the decision is gone.
 func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, reason string) desktopIntake {
+	return desktopFallbackIntakeWithPending(in, running, reason, nil)
+}
+
+// desktopFallbackIntakeWithPending is the fallback with the open commitment
+// that is waiting for this person's answer.
+//
+// pending is nil when there is no such commitment. It is not read from the
+// network here: the caller passes what it already has, and the fallback
+// stays a local decision.
+func desktopFallbackIntakeWithPending(in desktopSteerRequest, running []desktopRunBrief, reason string, pending *desktopPendingAnswer) desktopIntake {
 	content := strings.TrimSpace(in.Content)
 	if st, ok := desktopbot.DetectSmallTalk(content); ok {
 		reply := desktopbot.SmallTalkReply(st.Category)
@@ -555,6 +633,26 @@ func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, re
 	if _, ok := desktopbot.DetectStatusQuestion(content); ok {
 		return desktopIntake{Kind: "status", Instruction: content, Pace: "status", Phase: "execute", Reason: "status question"}
 	}
+	// A reply to the question that is open belongs to that question. It
+	// settles the wait, so the work continues instead of waiting for an
+	// answer that already arrived, and it never opens a task of its own.
+	//
+	// The same table srv reads decides this, so the two cannot drift apart.
+	if pending != nil {
+		if _, ok := desktopbot.DetectPendingAnswer(content, pending.OpenQuestion); ok {
+			line := desktopbot.PendingAnswerReply()
+			return desktopIntake{
+				Kind:         "continue",
+				CommitmentID: pending.ID,
+				Instruction:  "",
+				Ack:          line,
+				Told:         line,
+				Pace:         "direct",
+				Phase:        "execute",
+				Reason:       "answer to an open question",
+			}
+		}
+	}
 	// The answer to a question the bot asked belongs to the run that
 	// asked. The run id travels with the message, so this route survives
 	// a missing decision.
@@ -562,17 +660,38 @@ func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, re
 	if askRun != "" && briefHas(running, askRun) {
 		return desktopIntake{Kind: "continue", RunID: askRun, Instruction: "", Pace: "direct", Phase: "execute", Reason: desktopIntakeReasonAnswer}
 	}
+	// A bare confirmation names no work of its own: it is an answer to
+	// something the bot asked, or a request to go on. It never opens a
+	// task, not even with the phase that starts one — 「确认」 must not
+	// become a job called 「确认」 (hub3, 2026-12-12, six times over).
+	if _, ok := desktopbot.DetectBareConfirmation(content); ok {
+		line := desktopbot.BareConfirmationReply(content)
+		if line == "" {
+			line = desktopbot.UndecidedChatReply()
+		}
+		return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
+	}
 	// The person pressed the control that starts the work. Those words
 	// are the order, and the missing decision must not swallow it.
 	if strings.EqualFold(strings.TrimSpace(in.Phase), "execute") {
 		return desktopIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
 	}
+	// A work order is not thrown away. The decision never arrived, but the
+	// words still name work, and a request that names work is work: on
+	// 2026-12-12 a person on hub3 asked for a Flutter game with 3D, the
+	// decision timed out twice, and the request was dropped instead of
+	// started.
+	//
+	// The table that decides this is the same one srv's fallback reads, so
+	// the two cannot drift apart: a greeting, a question about running work
+	// and a bare confirmation were settled above, and a marker alone is
+	// not an order.
+	if _, ok := desktopbot.DetectWorkOrder(content); ok {
+		return desktopIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
+	}
 	// Nothing said this is work, so nothing is started. The person is told
 	// that plainly instead of being handed a receipt for a task.
-	line := desktopbot.BareConfirmationReply(content)
-	if line == "" {
-		line = desktopbot.UndecidedChatReply()
-	}
+	line := desktopbot.UndecidedChatReply()
 	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
 }
 
@@ -659,7 +778,11 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 			// slow to decide keeps the words as a discussion.
 			return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no decision"}, nil
 		}
-		return desktopFallbackIntake(in, running, reason), nil
+		// The server was too slow to decide. The local settlement has to
+		// know that a question is open: a reply to that question settles
+		// the wait, and opening a task for it instead leaves the card
+		// waiting for an answer that already arrived.
+		return desktopFallbackIntakeWithPending(in, running, reason, s.pendingDesktopAnswer(ctx, in)), nil
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))
 	out.RunID = strings.TrimSpace(out.RunID)

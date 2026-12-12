@@ -1753,7 +1753,9 @@ func companionRemoteShareSnapshotFetch(ctx context.Context, ownerID string, cont
 			// chat_revision belongs in the stamp: a host line on a share that
 			// lives on another Hub moves only that counter, and the home Hub's
 			// remote_seq is the sole signal the participant's quiet poll sees.
-			fmt.Fprintf(stampHash, "%v|%v|%v|%v|%v\n", share["token"], share["revision"], share["notes_revision"], share["marks_revision"], share["chat_revision"])
+			// talk_revision stays off this line. Counting it would move remote_seq
+			// and send older desktops through the full share list.
+			fmt.Fprintf(stampHash, "%s\n", companionRemoteShareStampLine(share))
 			shares = append(shares, share)
 		}
 	}
@@ -1767,6 +1769,12 @@ func companionRemoteShareSnapshotFetch(ctx context.Context, ownerID string, cont
 	}
 	companionRemoteSnapCache.Unlock()
 	return shares, stamp
+}
+
+// companionRemoteShareStampLine is the part of a remote share that moves
+// remote_seq. talk_revision is deliberately absent.
+func companionRemoteShareStampLine(share map[string]any) string {
+	return fmt.Sprintf("%v|%v|%v|%v|%v", share["token"], share["revision"], share["notes_revision"], share["marks_revision"], share["chat_revision"])
 }
 
 func companionFetchRemoteShares(ctx context.Context, invite companionRemoteInvite) ([]map[string]any, bool) {

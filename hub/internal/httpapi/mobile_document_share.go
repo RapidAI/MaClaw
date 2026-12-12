@@ -756,6 +756,7 @@ func companionShareView(share companionDocShare, r *http.Request) map[string]any
 		"revision":       share.Revision,
 		"marks_revision": share.MarksRevision,
 		"chat_revision":  share.ChatRevision,
+		"talk_revision":  companionTalkPublished(share.Token),
 	}
 	if !share.ExpiresAt.IsZero() {
 		view["expires_at"] = share.ExpiresAt.UTC().Format(time.RFC3339)
@@ -900,6 +901,7 @@ func CompanionDocumentShareChangesHandler(identity *auth.IdentityService) http.H
 		contacts := companionViewerContactSet(identity, r.Context(), principal)
 		groups := companionReadableGroupIDs(ownerID, contacts)
 		loadCompanionDocShares()
+		talkRevs := companionTalkRevisionSnapshot()
 		now := time.Now().UTC()
 		type changeRow struct {
 			Token         string `json:"token"`
@@ -907,6 +909,7 @@ func CompanionDocumentShareChangesHandler(identity *auth.IdentityService) http.H
 			NotesRevision int    `json:"notes_revision"`
 			MarksRevision int    `json:"marks_revision"`
 			ChatRevision  int    `json:"chat_revision"`
+			TalkRevision  int    `json:"talk_revision"`
 			// Identity fields travel with the counters. A chat line and a host
 			// transfer can share one sequence, and the desktop skips the full
 			// list only when every field it can see here is unchanged.
@@ -947,6 +950,7 @@ func CompanionDocumentShareChangesHandler(identity *auth.IdentityService) http.H
 				NotesRevision: share.NotesRevision,
 				MarksRevision: share.MarksRevision,
 				ChatRevision:  share.ChatRevision,
+				TalkRevision:  talkRevs[share.Token],
 				Visibility:    share.Visibility,
 				ExpiresAt:     expires,
 				Target:        target,
@@ -979,6 +983,7 @@ type companionRemoteChangeRow struct {
 	NotesRevision int    `json:"notes_revision"`
 	MarksRevision int    `json:"marks_revision"`
 	ChatRevision  int    `json:"chat_revision"`
+	TalkRevision  int    `json:"talk_revision"`
 }
 
 func companionRemoteChangeRows(shares []map[string]any) []companionRemoteChangeRow {
@@ -998,6 +1003,7 @@ func companionRemoteChangeRows(shares []map[string]any) []companionRemoteChangeR
 			NotesRevision: companionJSONInt(share["notes_revision"]),
 			MarksRevision: companionJSONInt(share["marks_revision"]),
 			ChatRevision:  companionJSONInt(share["chat_revision"]),
+			TalkRevision:  companionJSONInt(share["talk_revision"]),
 		})
 	}
 	return rows
@@ -1289,6 +1295,7 @@ func CompanionDocumentShareDeleteHandler(identity *auth.IdentityService) http.Ha
 		go revokeCompanionShareNotification(share.Token)
 		go revokeCompanionHostTransferNotifications(share.Token)
 		go companionRelayRemoteShareNotices(share, "revoke")
+		companionTalkClose(share.Token)
 		mobileDeleteDocumentBlob(share.BlobPath)
 		if share.MarksPath != "" {
 			mobileDeleteDocumentBlob(share.MarksPath)

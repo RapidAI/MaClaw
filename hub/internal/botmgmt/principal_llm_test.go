@@ -1155,3 +1155,86 @@ func stampOf(principal *ownerPrincipal) string {
 	}
 	return principal.LLMConfigStamp
 }
+
+func TestOwnerLLMOverrideCarriesOAuthGrantAndRotations(t *testing.T) {
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, record{})
+	ctx := context.Background()
+	// The desktop hydrates the OAuth grant of a managed login before the save
+	// leaves the machine, so the srv can refresh the grant itself near expiry.
+	in := ownerLLMTestCustomInput("sk-oauth-access")
+	in.Name = "xAI-Grok"
+	in.URL = "https://api.x.ai/v1"
+	in.Model = "grok-4.7"
+	in.AuthType = "oauth"
+	in.RefreshToken = "refresh-1"
+	in.TokenExpiresAt = 1730000000
+	view, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := ownerLLMProviderEntry(t, recorder.last(t), "xAI-Grok")
+	if !ok {
+		t.Fatalf("override provider missing = %#v", recorder.last(t)["maclaw_llm_providers"])
+	}
+	if entry["auth_type"] != "oauth" || entry["refresh_token"] != "refresh-1" || entry["token_expires_at"] != float64(1730000000) {
+		t.Fatalf("oauth grant missing from srv row: %#v", entry)
+	}
+	// The stored choice never reaches a view: the refresh token stays in the
+	// settings record, next to the key.
+	viewJSON, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(viewJSON), "refresh-1") {
+		t.Fatalf("view leaked the refresh token: %s", viewJSON)
+	}
+
+	// A rotation-only save (new expiry, blank everything else) must still
+	// rewrite the srv config: the stamp hashes the grant, so an unchanged
+	// stamp would leave the srv on the token about to die.
+	before := recorder.count()
+	next := ownerLLMTestCustomInput("")
+	next.Name = "xAI-Grok"
+	next.URL = "https://api.x.ai/v1"
+	next.Model = "grok-4.7"
+	next.TokenExpiresAt = 1730003600
+	if _, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", next); err != nil {
+		t.Fatal(err)
+	}
+	if recorder.count() == before {
+		t.Fatal("rotation-only save did not rewrite the srv config")
+	}
+	entry, _ = ownerLLMProviderEntry(t, recorder.last(t), "xAI-Grok")
+	if entry["token_expires_at"] != float64(1730003600) {
+		t.Fatalf("rotated expiry did not ride: %#v", entry)
+	}
+	if entry["refresh_token"] != "refresh-1" {
+		t.Fatalf("blank refresh token did not keep the stored one: %#v", entry)
+	}
+}
+
+func TestOwnerLLMRoleRowsCarryOAuthGrant(t *testing.T) {
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, record{})
+	ctx := context.Background()
+	in := PrincipalLLMInput{
+		Mode: "custom",
+		Roles: &PrincipalLLMRolesInput{
+			Foreground: PrincipalLLMRoleInput{
+				Name: "xAI-Grok", URL: "https://api.x.ai/v1", Key: "sk-oauth-access",
+				Model: "grok-4.7", Protocol: "openai", WireAPI: "responses",
+				AuthType: "oauth", RefreshToken: "refresh-1", TokenExpiresAt: 1730000000,
+			},
+			Background: PrincipalLLMRoleInput{Official: true, Model: "auto"},
+		},
+	}
+	if _, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", in); err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := ownerLLMProviderEntry(t, recorder.last(t), "xAI-Grok")
+	if !ok {
+		t.Fatalf("role provider missing = %#v", recorder.last(t)["maclaw_llm_providers"])
+	}
+	if entry["auth_type"] != "oauth" || entry["refresh_token"] != "refresh-1" || entry["token_expires_at"] != float64(1730000000) {
+		t.Fatalf("oauth grant missing from role row: %#v", entry)
+	}
+}

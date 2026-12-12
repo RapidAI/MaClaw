@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -37,6 +38,13 @@ type ownerLLMOverride struct {
 	// Official means this role uses the MaClaw Hub route already written for
 	// the owner (hub-llm) and only overrides the model. No credential is stored.
 	Official bool `json:"official,omitempty"`
+	// AuthType carries "oauth" for a managed login. RefreshToken and
+	// TokenExpiresAt ride with it so the owner's MaClawSrv can refresh the
+	// grant itself near expiry. They stay in the settings record next to Key
+	// (same trust boundary) and never reach a view.
+	AuthType       string `json:"auth_type,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 }
 
 // PrincipalLLMInput is one owner LLM save. Mode "default" returns every role
@@ -45,14 +53,19 @@ type ownerLLMOverride struct {
 // computer use all take that provider, and the grounder stays unused. A blank
 // key on a role whose provider name did not change keeps the stored key.
 type PrincipalLLMInput struct {
-	Mode     string                  `json:"mode"`
-	Name     string                  `json:"name"`
-	URL      string                  `json:"url"`
-	Key      string                  `json:"key"`
-	Model    string                  `json:"model"`
-	Protocol string                  `json:"protocol"`
-	WireAPI  string                  `json:"wire_api"`
-	Roles    *PrincipalLLMRolesInput `json:"roles,omitempty"`
+	Mode     string `json:"mode"`
+	Name     string `json:"name"`
+	URL      string `json:"url"`
+	Key      string `json:"key"`
+	Model    string `json:"model"`
+	Protocol string `json:"protocol"`
+	WireAPI  string `json:"wire_api"`
+	// OAuth grant fields for the legacy single-provider body. The desktop
+	// hydrates them for managed logins; an older GUI just leaves them empty.
+	AuthType       string                  `json:"auth_type,omitempty"`
+	RefreshToken   string                  `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64                   `json:"token_expires_at,omitempty"`
+	Roles          *PrincipalLLMRolesInput `json:"roles,omitempty"`
 	// LocalRoles is the four-stage model for bots on a desktop the user
 	// installed. It is independent of Mode: default and custom only choose
 	// what cloud bots run. Empty leaves a previously saved local choice.
@@ -61,16 +74,22 @@ type PrincipalLLMInput struct {
 
 // PrincipalLLMRoleInput is one role in a custom save. Unused is grounder-only.
 // Official selects the Hub route and a model, without a provider credential.
+// The OAuth grant fields ride for managed-login rows only; the desktop fills
+// them and a blank refresh token keeps the stored one when the provider name
+// did not change.
 type PrincipalLLMRoleInput struct {
-	Unused   bool   `json:"unused"`
-	Official bool   `json:"official"`
-	Inherit  bool   `json:"inherit"`
-	Name     string `json:"name"`
-	URL      string `json:"url"`
-	Key      string `json:"key"`
-	Model    string `json:"model"`
-	Protocol string `json:"protocol"`
-	WireAPI  string `json:"wire_api"`
+	Unused         bool   `json:"unused"`
+	Official       bool   `json:"official"`
+	Inherit        bool   `json:"inherit"`
+	Name           string `json:"name"`
+	URL            string `json:"url"`
+	Key            string `json:"key"`
+	Model          string `json:"model"`
+	Protocol       string `json:"protocol"`
+	WireAPI        string `json:"wire_api"`
+	AuthType       string `json:"auth_type,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 }
 
 // PrincipalLLMRolesInput is the four bot roles. A nil Roles pointer on the
@@ -80,6 +99,10 @@ type PrincipalLLMRolesInput struct {
 	Background  PrincipalLLMRoleInput `json:"background"`
 	ComputerUse PrincipalLLMRoleInput `json:"computer_use"`
 	Grounder    PrincipalLLMRoleInput `json:"grounder"`
+	// Decision is the model that decides what a message means. It inherits
+	// by default: an owner who did not choose one keeps the foreground
+	// model, which is what every bot ran on before this role existed.
+	Decision PrincipalLLMRoleInput `json:"decision"`
 }
 
 // PrincipalLLMView is what the settings UI reads back. The key stays in the
@@ -134,6 +157,9 @@ type PrincipalLLMRolesView struct {
 	Background  PrincipalLLMRoleView `json:"background"`
 	ComputerUse PrincipalLLMRoleView `json:"computer_use"`
 	Grounder    PrincipalLLMRoleView `json:"grounder"`
+	// Decision is the model that decides what a message means. Inherit
+	// means the decision follows the foreground role.
+	Decision PrincipalLLMRoleView `json:"decision"`
 }
 
 // ownerLLMOverrideOf returns the override stored for an owner, or nil when
@@ -304,8 +330,32 @@ func normalizeCustomProvider(in PrincipalLLMInput, choice ownerBotLLM, prev *own
 			return nil, fmt.Errorf("%w: llm provider key is required", ErrInvalidInput)
 		}
 	}
+	// OAuth grant fields ride with the row. A blank refresh token keeps the
+	// stored one when the provider name did not change, mirroring the key.
+	authType := strings.TrimSpace(in.AuthType)
+	refreshToken := strings.TrimSpace(in.RefreshToken)
+	tokenExpiresAt := in.TokenExpiresAt
+	if prev != nil && !prev.Official && corelib.MaclawLLMProviderNameEqual(prev.Name, name) {
+		if refreshToken == "" {
+			refreshToken = strings.TrimSpace(prev.RefreshToken)
+		}
+		if tokenExpiresAt == 0 {
+			tokenExpiresAt = prev.TokenExpiresAt
+		}
+		if authType == "" {
+			authType = strings.TrimSpace(prev.AuthType)
+		}
+	}
 	return &ownerLLMOverride{
-		Name: name, URL: rawURL, Key: key, Model: model, Protocol: protocol, WireAPI: wireAPI,
+		Name:           name,
+		URL:            rawURL,
+		Key:            key,
+		Model:          model,
+		Protocol:       protocol,
+		WireAPI:        wireAPI,
+		AuthType:       authType,
+		RefreshToken:   refreshToken,
+		TokenExpiresAt: tokenExpiresAt,
 	}, nil
 }
 
@@ -334,7 +384,9 @@ func resolveOwnerLLMWireAPI(raw string) (string, error) {
 }
 
 // principalLLMStamp names the override. The key contributes only its hash, so
-// the stamp never carries a credential.
+// the stamp never carries a credential. The OAuth grant fields hash the same
+// way: a rotated refresh token or a moved expiry must make the stored config
+// look new, or the push would leave the srv on a token that is about to die.
 func principalLLMStamp(override *ownerLLMOverride) string {
 	if override == nil {
 		return ""
@@ -350,8 +402,12 @@ func principalLLMStamp(override *ownerLLMOverride) string {
 	_, _ = io.WriteString(hash, strings.TrimSpace(override.Model)+"\n")
 	_, _ = io.WriteString(hash, strings.TrimSpace(override.Protocol)+"\n")
 	_, _ = io.WriteString(hash, strings.TrimSpace(override.WireAPI)+"\n")
+	_, _ = io.WriteString(hash, strings.TrimSpace(override.AuthType)+"\n")
 	sum := sha256.Sum256([]byte(override.Key))
 	_, _ = io.WriteString(hash, hex.EncodeToString(sum[:])+"\n")
+	refreshSum := sha256.Sum256([]byte(override.RefreshToken))
+	_, _ = io.WriteString(hash, hex.EncodeToString(refreshSum[:])+"\n")
+	_, _ = io.WriteString(hash, strconv.FormatInt(override.TokenExpiresAt, 10)+"\n")
 	return hex.EncodeToString(hash.Sum(nil))
 }
 

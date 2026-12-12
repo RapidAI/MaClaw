@@ -67,15 +67,29 @@ func TestDesktopFallbackIntakeKeepsAStatusQuestionOutOfTheTaskPath(t *testing.T)
 	}
 }
 
-// A message whose decision never arrived is not known to be work, so it
-// stays a discussion. Starting it would open a task the person never
-// asked for, and it would take the keyboard for it.
+// A message whose decision never arrived is settled locally. A request
+// that names work is started: dropping it loses the request outright.
 //
-// This is the production shape of the bug: on hub3 the intake decision
-// timed out for every message, and every message became a task with the
-// person's own words as the order.
-func TestDesktopFallbackIntakeWithoutADecisionStartsNoTask(t *testing.T) {
-	for _, content := range []string{"发个小红书", "查一下北京天气", "用flutter开发手机native版本阿", "继续", "确认"} {
+// This is the production shape of the bug, both ways round: on hub3 the
+// intake decision timed out for four of every five messages, and every
+// message became a task with the person's own words as the order. The
+// fix has to keep the first half (a greeting, a status question and a
+// bare confirmation start nothing) and drop the second half (a request
+// is not thrown away).
+func TestDesktopFallbackIntakeWithoutADecisionStartsOnlyTheWorkItNames(t *testing.T) {
+	for _, content := range []string{"发个小红书", "查一下北京天气", "用flutter开发手机native版本阿"} {
+		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
+		if got.Kind != "new" {
+			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a new task", content, got)
+		}
+		if got.Instruction != content {
+			t.Fatalf("desktopFallbackIntake(%q) instruction = %q, want the order", content, got.Instruction)
+		}
+		if got.RunID != "" {
+			t.Fatalf("desktopFallbackIntake(%q) run = %q, want none", content, got.RunID)
+		}
+	}
+	for _, content := range []string{"继续", "确认"} {
 		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
 		if got.Kind != "discuss" {
 			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a discussion", content, got)
