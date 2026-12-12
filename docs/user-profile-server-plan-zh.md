@@ -3880,12 +3880,12 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D3 | 维度表 | `corelib/user/dimensions.go:55`（10 条存储维度）/ `:79`（8 条人层维度） | ✓（8 vs 10 的口径见 §19.1） |
 | D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:905` `MergeDimension` | ✓ |
 | D5 | M8 素材口径与守门不动 | 四道守门原样：空壳过滤 `guiapp/bubao_profile.go:216`、机器词泄漏 `:1099`、依据接地 `:953` + 点名守门 `bubaoProfileSuggestionGrounded` `:927` | ✓ 一条没松 |
-| D6 | F1 分层贯通 | `guiapp/profile_kill_switch.go:18` 人层只改措辞与取舍 | ✓ |
+| D6 | F1 分层贯通 | `guiapp/profile_kill_switch.go:23` 人层只改措辞与取舍 | ✓ |
 | D7 | 账号 + scope 两级目录 | `hub/internal/httpapi/profile_tenant_scope.go:33` `profileAccountKey`（键里带租户）+ scope 键 | ✓ |
 | D8 | `Value` 保留 + `Values []string` + 取值级时刻 `ValueUpdatedAt` + 删除标记 `ClearedAt` | `corelib/user/model.go:19`（`ValueUpdatedAt` `:38`、`ClearedAt` `:46`） | ✓（轮五十八/五十九后结构变过） |
 | D9 | 不合并 | 存储 10 条、人层 8 条各自独立（`dimensions.go:55` / `:79`） | ✓ |
 | D10 | 必须落盘 | `corelib/user/model_sqlite.go:35` SQLite 存储（不是内存存储） | ✓ |
-| D11 | 渲染进**已有**两个偏好通道 | `guiapp/profile_kill_switch.go:18`（布宝/偏好通道）+ `:95`（提示词段）+ `guiapp/desktop_bot_understand.go:741`（MBot 的 `user preferences:` 段） | ✓ 没另开通道 |
+| D11 | 渲染进**已有**两个偏好通道 | `guiapp/profile_kill_switch.go:23`（布宝/偏好通道）+ `:126`（提示词段）+ `guiapp/desktop_bot_understand.go:741`（MBot 的 `user preferences:` 段）。人层的裁剪点收在**一处** `profileHumanLayerCut`（`:68`）—— 记录与注入同一把尺子（§19.83） | ✓ 没另开通道 |
 | D12 | 事件驱动 + 稳定维度 1 天冷却 | `corelib/user/evidence.go:767` `cooldownBlocks`；**两条采集路都走**它（关键词那条与 LLM 批量那条都经 `tryUpdate`） | ✓ |
 | D13 | 易变 = 当前主线、协作节奏 | `corelib/user/dimensions.go:164` / `:175` `Volatile: true`（就这两条） | ✓ |
 | D14 | 回流信号 5 类 | `corelib/user/feedback.go:57` `RecordFeedback` | ✓ |
@@ -3905,7 +3905,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
 | D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
 | D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:208` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
-| D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:375` / `:741` | ✓ |
+| D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:377`（注入点）/ `:741`（写出点） | ✓ |
 | D32 | 四阶段分期 | §17（实现顺序） | ✓ |
 | D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
 | D34 | doctor 新增画像诊断项 | `corelib/doctor/profile.go:31` `ProfileCheckAt`；诊断走**只读**连接（`corelib/user/facts.go:68` → `corelib/user/model_sqlite.go:132` `mode=ro`），GUI 进程内 `RuntimeObserved` 为真时根本不碰存储 | ✓ |
@@ -3922,7 +3922,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | 抽取触顶 → 本轮不抽、下轮再抽，画像停更但不清空 | `corelib/user/evidence.go:606` `restoreBatchQueue`；钉子 `guiapp/profile_model_budget_test.go` | ✓ |
 | 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:731` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
-| 文档里声称的钉子都真存在 | 文档引用的 **134 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，缺 0 个 | ✓ |
+| 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
 
 **这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
@@ -5703,3 +5703,53 @@ guiapp 文件（`profile_kill_switch.go` / `memory_prompt_overlay.go` /
 | 部署来源 | 主工作树 + 画像产品路径的合并补丁（构建后反向回退） |
 | 指纹 | `profileHumanLayerCut` / `readOnlyDSN` / `mode=ro` / `PromptValues` / `ValueUpdatedAt` / `FreshValues` / `stampLegacyValueTimes` / `splitDimensionValues` / `value_times` / `migrateLegacyNormalization` **全部 True** |
 | 真机复验 | 客户端运行中跑 doctor：**画像库所有文件零变化**（主库 mtime、wal、shm 全没动）；诊断仍报得出「画像存在=是」「dimensions=4」「画像生效=否」（shadow 档） |
+
+## §19.85 复查轮六十六：§19.62 那张落点表又漂了三轮 —— 语义仍全对，漂的是行号
+
+§19.62 是拍板时的核对面（37 条决策 ↔ 代码落点）。轮六十二刷过一次，轮六十三~六十五
+又改了六轮代码，那张表的**行号**该再对一遍。
+
+这一轮的查法：不看新功能，**把表里每一个 `文件:行号` 引用对回当前代码**，看三件事 ——
+行号还指着同一个东西吗、语义还成立吗、有没有**新出现**的落点该补进去。
+
+### 一、结论
+
+| | |
+| --- | --- |
+| 核对的 `文件:行号` 引用 | **69 处**（逐条断言「该行必须含某个符号」，不是只比行号） |
+| 行号漂了、语义未变的 | **3 处** |
+| 语义有变的 | **0 处** |
+| 表里该补的落点 | **1 处**（D11 补上裁剪点） |
+| 文档引用的钉子 | 现在 **141 个**真实测试名，**缺 0 个**（轮六十三~六十五新增 7 条） |
+| 画像代码里的桩 | 仍然 **0 个**（`guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体） |
+
+### 二、漂的三处（改的是行号，语义一条没变）
+
+| 编号 | 原来 | 现在 | 为什么漂 |
+| --- | --- | --- | --- |
+| D6 | `guiapp/profile_kill_switch.go:18` | `:23` | 轮六十五在函数头上加了参数说明的注释 |
+| D11 | `guiapp/profile_kill_switch.go:18` / `:95` | `:23` / `:126` | 同上；`:95` 那处是因为新加的 `profileHumanLayerCut`（`:68`）插在它前面，**往后挪了 31 行** |
+| D31 | `guiapp/desktop_bot_understand.go:375` | `:377` | `:375` 是那句注释，注入点在下一行 —— 这次是**把表里本来就偏了一行的引用指准** |
+
+### 三、表里补的一处（D11 的语义补充）
+
+D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮六十五把「裁剪」这件事从
+`mergeProfileHumanLayer` 里**收成一处** `profileHumanLayerCut`
+（`guiapp/profile_kill_switch.go:68`）—— 裁剪点从「注入那一步」提到了「人层渲染那一步」，
+所以它成了人层这条路的**新落点**，得进表：**记录与注入用同一把尺子**（§19.83）。
+
+### 四、这一轮顺手核过的四处（都没变）
+
+| 项 | 结论 |
+| --- | --- |
+| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:186` |
+| 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:720` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
+| 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
+| 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
+
+### 五、查法上的一处改进
+
+轮六十二用的是「grep 找行」—— 行号对但**指着别的东西**（比如函数挪了位置而引用没动）
+是查不出来的。这一轮改成**逐条断言「该行必须含某个符号」**：
+`文件` + `行号` + `期望内容` 三样都过了才算数。
+上面那三处漂移，就是这个查法当场报出来的。
