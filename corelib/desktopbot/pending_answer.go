@@ -57,22 +57,22 @@ var pendingAnswerOptionLetters = map[string]bool{
 // spaces are removed, has to be one of them. 「算了」 inside a longer
 // sentence is not a refusal, because that sentence may still be the answer.
 var pendingAnswerRefusals = map[string]bool{
-	"算了":   true,
-	"算了吧":  true,
-	"不用了":  true,
-	"不需要了": true,
-	"先不用了": true,
-	"先停":   true,
-	"先停下":  true,
-	"停一下":  true,
-	"暂停":   true,
-	"别做了":  true,
-	"不做了":  true,
-	"不做了别做了": true,
-	"算了不做了": true,
+	"算了":        true,
+	"算了吧":       true,
+	"不用了":       true,
+	"不需要了":      true,
+	"先不用了":      true,
+	"先停":        true,
+	"先停下":       true,
+	"停一下":       true,
+	"暂停":        true,
+	"别做了":       true,
+	"不做了":       true,
+	"不做了别做了":    true,
+	"算了不做了":     true,
 	"nevermind": true,
-	"cancel":  true,
-	"stop":    true,
+	"cancel":    true,
+	"stop":      true,
 }
 
 // pendingAnswerMaxRunes bounds a message that can be a plain answer. An
