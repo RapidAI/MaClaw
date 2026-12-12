@@ -12,6 +12,7 @@ package user
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -56,7 +57,10 @@ func TestLocalProfileFactsReadsALegacyStore(t *testing.T) {
 	jsonPath := filepath.Join(t.TempDir(), "user_model.json")
 	writeLegacyProfileStore(t, jsonPath)
 
-	facts, ok := LocalProfileFacts(jsonPath, DesktopOwnerID)
+	facts, ok, err := LocalProfileFacts(jsonPath, DesktopOwnerID)
+	if err != nil {
+		t.Fatalf("老库上的画像读不动：%v", err)
+	}
 	if !ok {
 		t.Fatal("老库上的画像被读成了「没有画像」")
 	}
@@ -65,6 +69,29 @@ func TestLocalProfileFactsReadsALegacyStore(t *testing.T) {
 	}
 	if len(facts.DimensionNames) != 1 || facts.DimensionNames[0] != DimensionPreferredLanguages {
 		t.Fatalf("维度名不对：%v", facts.DimensionNames)
+	}
+}
+
+// 库坏了 ≠ 没有画像：读不动要说「读不动」。
+//
+// 诊断面以前把这两种情况报成同一句「画像存在=否」—— 运维会去找「为什么没
+// 采到」，而真相是「存储坏了，要修存储」（§18.2 的反馈回路）。
+func TestLocalProfileFactsReportsAnUnreadableStore(t *testing.T) {
+	jsonPath := filepath.Join(t.TempDir(), "user_model.json")
+	dbPath := userModelDBPath(jsonPath)
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("this is not a sqlite database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	facts, ok, err := LocalProfileFacts(jsonPath, DesktopOwnerID)
+	if err == nil {
+		t.Fatal("a store that cannot be read was reported as 'no profile'")
+	}
+	if ok {
+		t.Fatalf("a store that cannot be read was reported as a profile: %+v", facts)
 	}
 }
 

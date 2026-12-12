@@ -16,6 +16,39 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
+// 库坏了：核对面要说「读不动」，不是「没有画像」。
+//
+// 说成「画像存在=否」的话，运维会去找「为什么没采到」—— 而真相是「存储
+// 读不动，要修存储」（§18.2 的反馈回路）。
+func TestProfileCheckSaysTheStoreCannotBeRead(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	base := t.TempDir()
+	path := filepath.Join(base, "data", "user_model.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".db"
+	if err := os.WriteFile(dbPath, []byte("this is not a sqlite database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	check := ProfileCheckAt(base)
+	if strings.Contains(check.Message, "画像存在=否") {
+		t.Fatalf("a store that cannot be read was reported as 'no profile': %q", check.Message)
+	}
+	if !strings.Contains(check.Message, "画像存在=读不动") {
+		t.Fatalf("the check does not say the store cannot be read: %q", check.Message)
+	}
+	if !strings.Contains(check.Message, "画像存储读不动=") {
+		t.Fatalf("the check does not carry the reason: %q", check.Message)
+	}
+	if check.Status != StatusWarn {
+		t.Fatalf("an unreadable store is not a warning: %v", check.Status)
+	}
+}
+
 func TestProfileCheckSeesALegacyStore(t *testing.T) {
 	user.ResetSyncState()
 	t.Cleanup(func() { user.ResetSyncState() })

@@ -37,7 +37,14 @@ func ProfileCheckAt(baseDir string) Check {
 	shadowFacts := user.ShadowLogFactsOf(profileShadowLogPath(baseDir))
 	if !state.RuntimeObserved {
 		// 这个进程没观察到运行期状态（另一个进程）：从本机存储现算。
-		if facts, ok := user.LocalProfileFacts(profileStorePath(baseDir), user.DesktopOwnerID); ok {
+		facts, ok, readErr := user.LocalProfileFacts(profileStorePath(baseDir), user.DesktopOwnerID)
+		switch {
+		case readErr != nil:
+			// **「读不动」不是「没有」**（§19.69）：库坏了 / 被独占锁 / 目录读不了。
+			// 报成「画像存在=否」的话，运维会去找「为什么没采到」—— 而真相是
+			// 「存储读不动，要修存储」（§18.2 的反馈回路）。
+			state.ProfileReadError = readErr.Error()
+		case ok:
 			state.Dimensions = facts.Dimensions
 			state.Expired = facts.Expired
 			state.DimensionNames = facts.DimensionNames
@@ -62,12 +69,14 @@ func ProfileCheckAt(baseDir string) Check {
 		// 画像照常采集照常存，但**一个字都不进对话、不影响推荐**。切 on
 		// 之前运维要看的正是这一位 —— 只看 mode=shadow 还得自己记着
 		// 「shadow 是不生效的」。
-		"enabled":         user.ProfileModeInjects(),
-		"env":             strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
-		"profile_exists":  state.ProfileExists,
-		"dimensions":      state.Dimensions,
-		"expired":         state.Expired,
-		"dimension_names": state.DimensionNames,
+		"enabled":        user.ProfileModeInjects(),
+		"env":            strings.TrimSpace(os.Getenv(user.ProfileModeEnvVar)),
+		"profile_exists": state.ProfileExists,
+		// 「读不动」的原因：核对面要能看出是**存储的问题**，还是真没画像。
+		"profile_read_error": state.ProfileReadError,
+		"dimensions":         state.Dimensions,
+		"expired":            state.Expired,
+		"dimension_names":    state.DimensionNames,
 		// 运行期状态本进程有没有看见：CLI 与 GUI 的差别就在这里。
 		"runtime_observed": state.RuntimeObserved,
 		"last_sync":        formatProfileTime(state.LastSyncAt),
@@ -115,7 +124,7 @@ func ProfileCheckAt(baseDir string) Check {
 	// 而输出里只有这一行 message（detail 那一坨 CLI 的 FormatReport 与
 	// 前端的 SystemDoctorDialog **都不渲染**）。这两条以前只躺在 detail
 	// 里，等于**看不见**：画像没了、Hub 断了，运维看不出所以然。
-	msg += fmt.Sprintf("; 画像存在=%s", profileYesNo(state.ProfileExists))
+	msg += fmt.Sprintf("; 画像存在=%s", profileExistsLabel(state))
 	if state.RuntimeObserved {
 		msg += fmt.Sprintf("; Hub 通不通=%s", profileYesNo(state.HubReachable))
 	} else {
@@ -187,8 +196,12 @@ func ProfileCheckAt(baseDir string) Check {
 	if state.LastError != "" {
 		msg += "; last_error=" + state.LastError
 	}
+	// 存储读不动：说清楚是「读不动」，不是「没有画像」。
+	if state.ProfileReadError != "" {
+		msg += "; 画像存储读不动=" + state.ProfileReadError
+	}
 	status := StatusInfo
-	if state.LastError != "" || state.ShadowLastError != "" {
+	if state.LastError != "" || state.ShadowLastError != "" || state.ProfileReadError != "" {
 		status = StatusWarn
 	}
 	return Check{
@@ -234,6 +247,19 @@ func profileDataDir(baseDir string) string {
 		return ""
 	}
 	return filepath.Join(baseDir, "data")
+}
+
+// profileExistsLabel renders the profile-existence state.
+//
+// **三态**：「是」/「否」/「读不动」。存储在但读不动的时候说「否」是撒谎
+// —— 运维会朝「为什么没采到」的方向查，而真相是「存储读不动」（§18.2、
+// §19.69）。这跟同一段里「Hub 通不通=未观察」是同一个道理：不是「否」，
+// 是「没看见」。
+func profileExistsLabel(state user.SyncState) string {
+	if strings.TrimSpace(state.ProfileReadError) != "" {
+		return "读不动"
+	}
+	return profileYesNo(state.ProfileExists)
 }
 
 // profileYesNo renders a boolean for the doctor message.

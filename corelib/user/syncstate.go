@@ -22,6 +22,14 @@ type SyncState struct {
 	// 光有「几个维度」看不出画像里有什么 —— 核对面要认得出「雷区那一维在
 	// 不在」（§19.43 步骤 1）。
 	DimensionNames []string
+	// ProfileReadError is why the local profile store could not be read.
+	//
+	// **空 = 读到了（或压根没有存储）**。非空 = 存储在，但读不动：库损坏、
+	// 被独占锁、数据目录读不了。
+	//
+	// 这一条存在的理由：doctor 以前把「读不动」报成「画像存在=否」，
+	// 运维朝「为什么没采到」的方向查，而真相是「存储要修」（§19.69）。
+	ProfileReadError string
 	// RuntimeObserved says this process actually observed the profile's
 	// runtime state.
 	//

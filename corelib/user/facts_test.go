@@ -59,7 +59,10 @@ func TestLocalProfileFactsReadsTheStore(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	facts, ok := LocalProfileFacts(path, DesktopOwnerID)
+	facts, ok, err := LocalProfileFacts(path, DesktopOwnerID)
+	if err != nil {
+		t.Fatalf("the store could not be read: %v", err)
+	}
 	if !ok {
 		t.Fatal("the store was not read")
 	}
@@ -76,7 +79,11 @@ func TestLocalProfileFactsDoesNotCreateAStore(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "user_model.json")
 
-	if _, ok := LocalProfileFacts(path, DesktopOwnerID); ok {
+	_, ok, err := LocalProfileFacts(path, DesktopOwnerID)
+	if err != nil {
+		t.Fatalf("a missing store must not be an error: %v", err)
+	}
+	if ok {
 		t.Fatal("a missing store must not be reported as a profile")
 	}
 	if _, err := os.Stat(userModelDBPath(path)); err == nil {

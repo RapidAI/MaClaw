@@ -26,13 +26,19 @@ func (a *App) syncProfileState(ownerID string) {
 	if a == nil {
 		return
 	}
-	facts, ok := a.profileFactsForState(ownerID)
+	facts, ok, readErr := a.profileFactsForState(ownerID)
 	if !ok {
-		// 本机没有画像（或读不动）：实况是「没有画像」。
+		// 本机没有画像，**或者读不动**（§19.69）：这两种要分开说 ——
+		// 说成同一句的话，运维看到「没有画像」会去找「为什么没采到」，
+		// 而真相是「存储读不动，要修存储」。
 		// 运行期状态这个进程是看得见的 —— doctor 据此区分「没有」与
 		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
 		user.UpdateSyncState(func(state *user.SyncState) {
 			state.RuntimeObserved = true
+			state.ProfileReadError = ""
+			if readErr != nil {
+				state.ProfileReadError = readErr.Error()
+			}
 		})
 		return
 	}
@@ -41,6 +47,8 @@ func (a *App) syncProfileState(ownerID string) {
 		state.Expired = facts.Expired
 		state.DimensionNames = facts.DimensionNames
 		state.ProfileExists = state.ProfileExists || facts.Dimensions > 0
+		// 读到了：把上一轮的「读不动」清掉，别留着一个过期的错。
+		state.ProfileReadError = ""
 		// 这个进程确实看见了运行期状态 —— doctor 据此区分「没有」与
 		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
 		state.RuntimeObserved = true
@@ -50,10 +58,11 @@ func (a *App) syncProfileState(ownerID string) {
 // profileFactsForState 算这个 owner 的画像实况，**绝不新建存储**。
 //
 // 内存里已经有一份就用它（那是新鲜的：刚纠正过、还没落盘的那一维，诊断要
-// 看得见）；没有就读磁盘上那份 —— **只读**（存储不在就当「没有画像」）。
-func (a *App) profileFactsForState(ownerID string) (user.ProfileFacts, bool) {
+// 看得见）；没有就读磁盘上那份 —— **只读**（存储不在就当「没有画像」，
+// 读不动就报出原因，§19.69）。
+func (a *App) profileFactsForState(ownerID string) (user.ProfileFacts, bool, error) {
 	if model := a.loadedUserModelForOwner(ownerID); model != nil {
-		return user.ProfileFactsOf(model.GetProfile()), true
+		return user.ProfileFactsOf(model.GetProfile()), true, nil
 	}
 	return user.LocalProfileFacts(a.userModelPath(), ownerID)
 }

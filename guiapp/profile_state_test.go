@@ -3,6 +3,9 @@ package guiapp
 // 复查轮四：画像的本机实况 → 诊断状态（§18.2）。
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -96,6 +99,32 @@ func TestProfileStateMarksTheRuntimeAsObserved(t *testing.T) {
 	}
 	if len(state.DimensionNames) != 1 || state.DimensionNames[0] != user.DimensionTaboos {
 		t.Fatalf("dimension names = %v", state.DimensionNames)
+	}
+}
+
+// 存储读不动：诊断状态要带上原因，不能报成「没有画像」（§19.69）。
+//
+// 诊断是**读**：读到的是一份读不动的库时，说「没有画像」是撒谎 —— 运维
+// 会朝「为什么没采到」的方向查。
+func TestProfileStateReportsAStoreItCannotRead(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer stopProfileTestMemoryStore(app)
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	jsonPath := app.userModelPath()
+	dbPath := strings.TrimSuffix(jsonPath, filepath.Ext(jsonPath)) + ".db"
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dbPath, []byte("this is not a sqlite database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app.syncProfileState(user.DesktopOwnerID)
+	state := user.CurrentSyncState()
+	if state.ProfileReadError == "" {
+		t.Fatal("a store that cannot be read was reported as 'no profile'")
 	}
 }
 
