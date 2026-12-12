@@ -89,7 +89,7 @@ func TestProfileEvidenceExtractionClaimsTheDailyBudgetFirst(t *testing.T) {
 	if _, err := summarize("以后都用 Go 写"); err != nil {
 		t.Fatalf("evidence extraction failed: %v", err)
 	}
-	used := user.DefaultModelCallBudget.Used(desktopUserID, time.Now())
+	used := user.DefaultModelCallBudget.UsedAccount(app.profileBudgetAccountID(), time.Now())
 	if used != 1 {
 		t.Fatalf("the daily budget was used %d times, want 1 —— 证据抽取那处没有先领额度", used)
 	}
@@ -98,9 +98,9 @@ func TestProfileEvidenceExtractionClaimsTheDailyBudgetFirst(t *testing.T) {
 	}
 
 	// 第二件：额度用尽就不打模型 —— 模型那头一个请求都不该再收到。
-	used = user.DefaultModelCallBudget.Used(desktopUserID, time.Now())
+	used = user.DefaultModelCallBudget.UsedAccount(app.profileBudgetAccountID(), time.Now())
 	for i := used; i < user.ModelCallDailyLimit; i++ {
-		if !user.DefaultModelCallBudget.Allow(desktopUserID, time.Now()) {
+		if !user.DefaultModelCallBudget.AllowAccount(app.profileBudgetAccountID(), time.Now()) {
 			t.Fatalf("the local budget refused call %d before the daily limit", i+1)
 		}
 	}
@@ -117,11 +117,13 @@ func TestProfileModelCallGateCountsTheLocalBudgetWhenTheHubIsUnreachable(t *test
 	app := newProfileTestApp(t)
 	user.DefaultModelCallBudget.Reset()
 	t.Cleanup(func() { user.DefaultModelCallBudget.Reset() })
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
 
 	if !app.profileModelCallAllowed(desktopUserID) {
 		t.Fatal("the first call must be allowed")
 	}
-	if used := user.DefaultModelCallBudget.Used(desktopUserID, time.Now()); used != 1 {
+	if used := user.DefaultModelCallBudget.UsedAccount(app.profileBudgetAccountID(), time.Now()); used != 1 {
 		t.Fatalf("used = %d, want 1: 额度没有被记下来", used)
 	}
 	for i := 1; i < user.ModelCallDailyLimit; i++ {

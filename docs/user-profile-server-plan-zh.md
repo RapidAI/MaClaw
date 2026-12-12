@@ -1471,12 +1471,12 @@ listwise 排序、人层重算四处共享同一份额度，每打一次模型�
 | `last_sync` | 上次拉/推成功的时间 |
 | `hub_reachable` | Hub 通不通 |
 | `model_calls_today` | 今天用了几次（对照总闸） |
-| `local_model_calls_today` | 本机今日总额（所有 owner 桶加起来） |
+| `local_model_calls_today` | 本机今日总额（所有账号桶加起来） |
 | `last_error` | 最近一次失败的原因 |
 
 **诊断状态是路径绑定的**：换数据目录后，上一个目录的画像实况（维度数、画像是否存在、上次同步时刻）全部作废 —— 不重置的话，doctor 报的是旧目录的画像，而「画像是看不见的子系统」那条反馈回路会指着错的目录说话。
 
-**额度是按 owner 分桶的**：本机兜底计数按 owner 分桶（`modelCallBudgetKey`），而诊断项只有一条 `model_calls_today` —— 只读桌面桶的话，非桌面助手身份在本机用掉的额度在诊断里永远是 0。所以本机那一份要读**今日总额**（所有 owner 桶加起来）。
+**额度是按账号分桶的**：本机兜底计数按**账号**分桶（`modelCallBudgetKey`，账号 = 租户 + email；口径见 §19.91），而诊断项只有一条 `model_calls_today` —— 只读一个账号桶的话，这台机器上别的账号用掉的额度在诊断里永远是 0。所以本机那一份要读**今日总额**（所有账号桶加起来）。
 
 **为什么必须有**：§12.1 的 owner 隔离、§15.2 的跨端总闸、§4.5 的合并冲突 —— 这三处出问题时，**用户和运维都看不见**。画像是「看不见的子系统」，没有诊断项就等于没有反馈回路。
 
@@ -2462,7 +2462,7 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 | 回流信号在单值维度上只写第一次 | `RecordFeedback` 的单值分支是 `else if dim.Value == ""`：第一次把值写进去之后，后面每一次回流的新值都被**静默丢掉**，而置信度照旧往上走。画像说的还是第一句，置信度却比事实更自信。而「办事偏好」正是产品里唯一被回流信号写的单值维度（接受 / 跳过建议 → 一句办事方式，§19.10）：用户接下过另一类建议，画像里的办事方式却永远停在第一句 | `corelib/user/feedback.go`：单值维度走与 `UpdateDimension` 同一把尺子 —— 无值就写、同方向就加强（值不变）、**方向变了就是矛盾**（换值 + 置信度减半，§2.4 规矩三）。跳过连方向都不算：值不变、置信度 +0.1（D15） |
 | 总开关漏了 `manage_user_model` 这条路 | off 的语义是「画像完全不参与」（§18.1），但采集端（`Analyze`）与回流入口（`RecordProfileFeedback`）都查了开关，只有工具那条没查：off 模式下 `manage_user_model correct` 照常写盘，而推送被开关挡掉 —— **本地改了、云端没有**，回执还说「已设置」。用户以为改成了，另一台机器读到的还是老值 | `guiapp/im_tools_user_model.go`：工具入口也查 `user.ProfileModeCollects()`，off 模式直接回「画像当前处于关闭状态，本操作未生效」，一个字都不写 |
 | 换数据目录后诊断状态不重置 | 诊断状态（维度数、画像是否存在、上次同步时刻）说的是**本机画像的实况**，而画像文件是路径绑定的。换数据目录后旧状态整份留着：doctor 报的是上一个目录的画像，欢迎页层 2（「画像在 Hub 上却读不到时用本机项目」）也按旧状态判断 | `guiapp/app.go` `resetPathBoundStateForDataDirChange`：跟着画像模型一起 `user.ResetSyncState()` |
-| 诊断读不到非桌面 owner 用掉的额度 | 本机兜底计数按 owner 分桶（`modelCallBudgetKey` 把 owner 拼进键），而 doctor 只有一个画像诊断项，读的是 `Used("")` —— 空 owner 归一成 `desktop-user`。别的助手身份（非桌面 owner）在本机用掉的额度在诊断里**永远是 0**：额度明明用掉了，运维看不见 | `corelib/user/budget.go` 新增 `UsedTodayTotal`（本机今日所有 owner 桶加起来）；`corelib/doctor/profile.go` 读它，另给一个 `local_model_calls_today` 字段 |
+| 诊断读不到别的身份用掉的额度 | 本机兜底计数按**账号**分桶（`modelCallBudgetKey` 把账号拼进键），而 doctor 只有一个画像诊断项，读的是那一个账号桶 —— 这台机器上别的账号用掉的额度在诊断里**永远是 0**：额度明明用掉了，运维看不见 | `corelib/user/budget.go` 新增 `UsedTodayTotal`（本机今日所有账号桶加起来）；`corelib/doctor/profile.go` 读它，另给一个 `local_model_calls_today` 字段（口径见 §19.91：账号级，owner 不进键） |
 
 **几处说明**：
 
@@ -3876,7 +3876,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 
 | # | 决定 | 代码落点 | 结论 |
 | --- | --- | --- | --- |
-| D1 | 人层上云、机层留本机 | `guiapp/app_profile_sync.go:723` 只把 10 条**存储**维度写进云端文档；机层候选（`guiapp/bubao_profile_recall.go`）只在本机 | ✓ |
+| D1 | 人层上云、机层留本机 | `guiapp/app_profile_sync.go:729` 只把 10 条**存储**维度写进云端文档；机层候选（`guiapp/bubao_profile_recall.go`）只在本机 | ✓ |
 | D2 | Hub 一份文档 + `if_match_revision` | 客户端 `guiapp/app_profile_sync.go:454` 推 `if_match_revision`；服务端 `hub/internal/httpapi/profile_handler.go` 判 409 | ✓ |
 | D3 | 维度表 | `corelib/user/dimensions.go:55`（10 条存储维度）/ `:79`（8 条人层维度） | ✓（8 vs 10 的口径见 §19.1） |
 | D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:905` `MergeDimension` | ✓ |
@@ -3892,7 +3892,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D14 | 回流信号 5 类 | `corelib/user/feedback.go:57` `RecordFeedback` | ✓ |
 | D15 | 跳过不定雷区（只 +0.1） | 同上 | ✓ |
 | D16 | 只影响排序与取舍，不放松守门 | `guiapp/bubao_profile.go:1511` `bubaoProfileHumanGuards`（类型在 `guiapp/bubao_profile_decision.go:683`；只有 on 模式下才有值） | ✓ |
-| D17 | 每账号每日 ≤ 9 次，四点共享，计数存 Hub | 客户端上限 `corelib/user/budget.go:12` = 9；闸门 `guiapp/app_profile_budget.go:31`；Hub 上限 `hub/internal/httpapi/profile_handler.go:29` = 9，串行锁 `:518` | ✓ 两端同一个数 |
+| D17 | 每账号每日 ≤ 9 次，四点共享，计数存 Hub | 客户端上限 `corelib/user/budget.go:12` = 9；闸门 `guiapp/app_profile_budget.go:40`；本机兜底那份按**账号**分桶 `corelib/user/budget.go:49`（键 `:116`）+ 账号身份 `guiapp/app_profile_budget.go:103`；Hub 上限 `hub/internal/httpapi/profile_handler.go:29` = 9，串行锁 `:518` | ✓ 两端同一个数、同一把尺子（账号级，§19.91） |
 | D18 | TTL 分档 30/14/180/365 天 | `corelib/user/dimensions.go:114` 起 `dimensionMetas`（表体到 `:190`） | ✓ |
 | D19 | 过期语义照记忆层 | `corelib/user/model.go:784` `ExpireStale`（置信度归零、值保留，`:803-805`）；**结算在写那条路也做**：`Save()` `:492` → `expireStaleLocked` `:792` | ✓（轮五十七起；载入时那次结算仍在 `:131`） |
 | D20 | 召回 → 排序 → 生成 → 守门 | `bubao_profile_recall.go` → `bubao_profile_rerank.go:50` → `bubao_profile.go` → `bubao_profile_decision.go:892` | ✓ |
@@ -3921,7 +3921,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | 建议生成触顶 → 退规则兜底，卡的来源标 `rules` | `guiapp/bubao_profile.go:1392/1410/1414`；钉子 `guiapp/profile_brief_why_test.go` | ✓ |
 | 排序触顶 → 跳过排序，按召回顺序走 | `guiapp/bubao_profile_rerank.go:219` | ✓ |
 | 抽取触顶 → 本轮不抽、下轮再抽，画像停更但不清空 | `corelib/user/evidence.go:606` `restoreBatchQueue`；钉子 `guiapp/profile_model_budget_test.go` | ✓ |
-| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:731` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
+| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:737` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
@@ -5474,7 +5474,7 @@ M8 自己那份在 guiapp 侧：
 | D30 | `guiapp/bubao_profile_recall.go:206` | `:208` `empty()` |
 | D35 | `guiapp/bubao_profile.go:1691`；`bubao_profile_rerank.go:218` | `:1702`；`:219` |
 | 周边「排序触顶」 | `guiapp/bubao_profile_rerank.go:218` | `:219` |
-| 周边「隐私红线」 | `guiapp/app_profile_sync.go:731` `StripLocalPaths` | `:731` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
+| 周边「隐私红线」 | `guiapp/app_profile_sync.go:737` `StripLocalPaths` | `:737` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
 | 周边「抽取触顶」 | `corelib/user/evidence.go` `restoreBatchQueue` | `:606`（`:578`/`:587` 两处回灌） |
 | 周边「钉子都真存在」 | 「31 个」 | 「**134 个**真实测试名，缺 0 个」 |
 
@@ -5543,8 +5543,8 @@ M8 自己那份在 guiapp 侧：
 
 **但渲染面之外还有一条路，这条路上「带全部」没人守。**
 
-上云那份文档是 `guiapp/app_profile_sync.go:720` `profileSyncDocument`：逐维取
-`user.ProfileDimension`（`corelib/user/model.go:820`）→ `user.StripLocalPaths(dim)`（`:731`，
+上云那份文档是 `guiapp/app_profile_sync.go:726` `profileSyncDocument`：逐维取
+`user.ProfileDimension`（`corelib/user/model.go:820`）→ `user.StripLocalPaths(dim)`（`:737`，
 剔本机路径）→ `dimensions[name] = cleaned`（`:744`）。这一条路**不经过 `PromptValues`**，
 取的就是库里那一份全量。合并那头 `applyProfileDocumentDiff`（`:773`）→
 `user.MergeDimension`（`corelib/user/model.go:905`）也不套上限 —— 多值维度那里走的是**并集**。
@@ -5745,7 +5745,7 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 | 项 | 结论 |
 | --- | --- |
 | `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:186` |
-| 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:720` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
+| 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:726` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
 | 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
 | 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
 
@@ -6106,3 +6106,91 @@ vitest 把 `katex/dist/katex.min.css` 解析成 `/@fs/` 路径而加载失败
 - 上面那两处**构建修法**也等用户定夺（它们不是画像文件）；
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
 - §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
+
+## §19.91 额度那把尺子 —— 账号级总闸，本机兜底那份也按账号算
+
+### 一、同一份额度，两把尺子
+
+D17 写的是「**每账号**每日不超过 9 次，四点共享，计数存 Hub」（§16）。三处代码
+却各按各的理解走：
+
+| 地方 | 口径 | 对不对 |
+| --- | --- | --- |
+| Hub 的计数器（`hub/internal/httpapi/profile_handler.go`） | **账号级**：键是租户 + email（`profileAccountKey`），请求里只收「几次」，不收助手身份 | 对 |
+| 客户端本机兜底那份（`corelib/user/budget.go` `modelCallBudgetKey`） | **助手身份级**：把 owner 拼进键 | 错 |
+| 诊断（`corelib/doctor/profile.go`） | **账号级**：`local_model_calls_today` 是所有 owner 桶求和；`model_calls_today` 取 Hub 那份（非 0 就用它，为 0 才用本机那份） | 与闸门不是一把尺子 |
+
+两个后果：
+
+1. **闸门拦不住**：桌面身份领满 9 次，项目里那个助手身份（owner 带着路径）
+   照样能领 —— 「每账号每日不超过 9 次」在真实调用次数上不成立。
+2. **诊断与闸门互相打脸**：诊断报的是账号级总数（可能已经超过 9），闸门却按
+   owner 一个个放行；反过来，Hub 一连通，本机离线时用掉的那几次又被
+   `model_calls_today` 抹掉 —— 额度明明用掉了，诊断说没用。
+
+### 二、改法：一把尺子，账号级
+
+- **额度桶按账号分桶**：`corelib/user/budget.go` 的 `Allow`/`Used` 改成 `AllowAccount`/`UsedAccount`，
+  `modelCallBudgetKey` 拼的是**账号**；owner 彻底不进键（原来那两个按 owner 的
+  入口删掉 —— 留着就还会被传错）。
+- **账号身份**：`guiapp/app_profile_budget.go` 的 `profileBudgetAccountID()` 取本机配置里的
+  Hub 身份（租户 + email，清洗成小写，与 Hub 那边 `profileAccountKey` 同一套口径）；
+  **没登录 Hub 时退回机器级桶** —— 分不出账号时宁可这台机器严一点，也不能让某个
+  账号超发。
+- **闸门按总数判**：`profileModelCallAllowed` 里「Hub 那份 + 本机兜底那份」相加 —— 两次
+  计数**不重叠**（Hub 答了的由 Hub 记，Hub 没答的才走本机那份），所以相加才是这个
+  账号今天真实用掉的次数。先按**已经知道的**那份判（超了就别去问 Hub：问一次就是
+  记一次，额度会被白白吃掉一份，而那次调用根本不会发生）；Hub 答了之后再用它报
+  回来的 `used`（已含这一次）复核一次。
+- **诊断报同一个数**：`corelib/doctor/profile.go` 的 `model_calls_today` = Hub 那份 + 本机兜底
+  那份（不再「取其一」）。
+- **`ClaimProfileModelCall` 不再收 owner**：那个参数从来没用过（请求里只有「几次」）
+  —— 留着只会让人以为额度按助手身份算。改成按请求带 Hub 身份（`ProfileSyncRequest`），
+  空着就取本机配置里那份。
+
+### 三、钉子（7 条）与 A/B 四个方向
+
+| 钉子 | 钉住什么 |
+| --- | --- |
+| `corelib/user/profile_stage1_test.go` `TestModelCallBudgetIsPerAccountPerDay` | 额度按**账号**分桶：一个账号用满 9 次就领不到，另一个账号不受影响（原来那条钉子钉的是旧口径「按 owner 分桶」，这一轮改名换口径） |
+| `guiapp/profile_budget_account_test.go` `TestProfileModelCallGateSharesOneBudgetAcrossAssistantIdentities` | 桌面身份领满后，**另一个助手身份**（项目里的助手）领不到，模型那头一个请求都不再收到 |
+| 同上 `TestProfileBudgetAccountKeyIsTheHubIdentity` | 桶键 = 租户 + 小写 email；只有 email / 只有租户 / 两样都没有（机器级桶）四种形状 |
+| 同上 `TestProfileBudgetAccountIDWithoutALoginIsTheMachineBucket` | 没登 Hub 时落在机器级桶 |
+| 同上 `TestProfileModelCallGateCountsTheHubAndTheLocalFallbackTogether` | 「Hub 那份 + 本机兜底那份」相加：4 + 5 = 9 时不再给，且**不去问 Hub**（问一次就是记一次）；客户端不知道 Hub 那份时，Hub 报回 5 → 5 + 5 = 10 → 也不给 |
+| 同上 `TestProfileClaimModelCallAsksTheHubForOneCall` | Hub 那条路本身：真的问一次 Hub，答「给了」，本机把 Hub 那份计数记下来 |
+| `corelib/doctor/profile_budget_test.go` `TestProfileCheckAddsTheHubCountAndTheLocalFallback` | 诊断报的是**加起来**（Hub 3 + 本机 2 = 5），不是取其一 |
+
+**A/B 四个方向各红一次**：
+
+| 掏空什么 | 哪条钉子红 |
+| --- | --- |
+| 兜底那份改回按 owner 分桶（`account := ownerID`） | `TestProfileModelCallGateSharesOneBudgetAcrossAssistantIdentities`：「another assistant identity got its own budget」 |
+| 去掉闸门里的总数判 | `TestProfileModelCallGateCountsTheHubAndTheLocalFallbackTogether`：「the gate handed out a call past the account limit (Hub 5 + 本机 5)」 |
+| 诊断只取 Hub 那份 | `TestProfileCheckAddsTheHubCountAndTheLocalFallback`：「model_calls_today = 3, want 5」 |
+| 额度桶不分账号 | `TestModelCallBudgetIsPerAccountPerDay`：「one account's allowance leaked into another account」 |
+
+### 四、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `go test ./corelib/user/ ./corelib/doctor/ -count=1` | ✅ 绿（user 4.769s / doctor 0.279s） |
+| `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel' -count=1 -timeout 20m` | ✅ 绿（22.893s） |
+| `go test ./guiapp/ -short -count=1 -timeout 40m` | ✅ 绿（769.687s） |
+
+### 五、口径更正（行内三处）
+
+本轮改的是「本机兜底那份按什么分桶」这个口径，文档里有三处按旧口径写的表述就地
+改正，出处记在这里：
+
+- §18.2 字段表：`local_model_calls_today`「所有 owner 桶加起来」→「所有账号桶加起来」；
+- §18.2「额度是按 owner 分桶的」那段 → 改成按账号分桶，并指向本节；
+- §19.44 那张表「诊断读不到非桌面 owner 用掉的额度」一行 → 改成账号口径。
+
+### 六、这一轮没有解决的
+
+- **本机兜底那份是进程内的**：重启后归零（Hub 那份在文件里，跨重启还在）。所以
+  「重启前离线用掉的那几次」在重启后看不见 —— 除非 Hub 那份也记着，额度可能超发。
+  本轮只把**同一进程内**的两把尺子统一了。
+- **多账号一台机器**：诊断里「Hub 那份」是某一个账号的，「本机那份」是这台机器
+  所有账号求和 —— 多账号时这个数偏大（偏保守的方向）。
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点。

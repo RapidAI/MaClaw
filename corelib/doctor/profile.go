@@ -52,17 +52,17 @@ func ProfileCheckAt(baseDir string) Check {
 		}
 	}
 
-	// 本机今日总额：额度按 owner 分桶（modelCallBudgetKey），只读桌面桶
-	// 的话，非桌面助手身份用掉的额度在诊断里永远是 0。
+	// 本机今日总额：额度按**账号**分桶（modelCallBudgetKey），只读一个账号桶
+	// 的话，别的账号在这台机器上用掉的额度在诊断里永远是 0。
 	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(time.Now())
 	// 跨零点要清：昨天用满 9 次，今天诊断里不能还显示 9 次（§18.2 的反馈
 	// 回路说的是**今天**）。计数带日子，日期对不上就是 0。
-	used := state.ModelCallsTodayCount(time.Now())
-	if used == 0 {
-		// Hub 不通（或今天还没记账）时退回本机计数 —— 这条路以前读的是
-		// 桌面桶，别的 owner 用掉的额度看不见。
-		used = localUsed
-	}
+	// Hub 那份与本机兜底那份是**同一份额度的两半，不重叠**：Hub 答了的调用
+	// 由 Hub 记（账号级，跨端共享），Hub 没答的才走本机那份。所以今天真实
+	// 用掉的次数是**加起来** —— 以前只取一份（Hub 那份非 0 就用它，为 0 才
+	// 用本机那份）：Hub 一连通，本机离线时用掉的那几次就被抹掉了，额度用掉了
+	// 诊断却说没用（§19.91）。
+	used := state.ModelCallsTodayCount(time.Now()) + localUsed
 	detail := map[string]any{
 		"mode": mode,
 		// 「生效」与「模式」是两件事（§18.2 的字段表里两项都有）：shadow 下

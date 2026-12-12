@@ -212,7 +212,9 @@ func (h *IMMessageHandler) profileModelCallAllowed(ownerID string) bool {
 	if h != nil && h.app != nil {
 		return h.app.profileModelCallAllowed(ownerID)
 	}
-	return user.DefaultModelCallBudget.Allow(ownerID, time.Now())
+	// 没有 App 就分不出账号（账号身份读的是 App 上的配置）：退回机器级桶 ——
+	// 宁可这台机器严一点，也不能让某个账号超发（D17 是账号级总闸）。
+	return user.DefaultModelCallBudget.AllowAccount("", time.Now())
 }
 
 // profileEvidenceSummarizer wires the real LLM extraction callback.
