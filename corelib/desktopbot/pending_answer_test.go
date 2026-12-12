@@ -81,6 +81,31 @@ func TestDetectPendingAnswerRejectsANewOrder(t *testing.T) {
 	}
 }
 
+// A new order that OPENS the sentence is not swallowed by the open question.
+// The request vocabulary is the one DetectWorkOrder reads, so a person can
+// order something else while a question is open and that order still runs.
+func TestDetectPendingAnswerKeepsANewOrderThatOpensTheSentence(t *testing.T) {
+	question := "要在 mini 上训练，我需要一个能连上的入口。"
+	cases := []struct {
+		name string
+		text string
+	}{
+		{"a request verb", "查一下知识库里的 Mac mini"},
+		{"a request marker", "检索下 Mac mini 的地址"},
+		{"an install order", "安装一下安卓环境"},
+		{"a do-it order", "把桌面上那个文件删了"},
+		{"a go-do-it order", "去查一下那台机器"},
+		{"an english request", "search for the mac mini address"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := DetectPendingAnswer(tc.text, question); ok {
+				t.Fatalf("DetectPendingAnswer(%q) = an answer, want not an answer", tc.text)
+			}
+		})
+	}
+}
+
 // The answer line says the answer was received and the work goes on. It
 // must not read like a receipt for a NEW task.
 func TestPendingAnswerReplyIsNotATaskReceipt(t *testing.T) {

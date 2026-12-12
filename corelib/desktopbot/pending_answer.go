@@ -98,8 +98,9 @@ type PendingAnswer struct {
 // waited forever.
 //
 // openQuestion is the question the task is waiting on. It is empty when the
-// task is waiting without a question, and then a bare confirmation still
-// settles it: 「确认」 answers a permission question that was asked.
+// task is waiting without a recorded question, and then a bare confirmation
+// is NOT an answer: it names no target, and the contract keeps a bare
+// confirmation out of the task path. Such a message stays a chat line.
 func DetectPendingAnswer(text string, openQuestion string) (PendingAnswer, bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" {
@@ -139,7 +140,7 @@ func DetectPendingAnswer(text string, openQuestion string) (PendingAnswer, bool)
 	// A sentence that opens with its own subject is a new job. The person can
 	// order something else while a question is open, and that order must not
 	// be swallowed by the question.
-	if pendingAnswerOpensItsOwnSubject(core) {
+	if pendingAnswerOpensItsOwnSubject(core, workOrderFlat(trimmed)) {
 		return PendingAnswer{}, false
 	}
 	if r := []rune(core); len(r) > pendingAnswerMaxRunes {
@@ -157,43 +158,62 @@ func PendingAnswerReply() string {
 	return "收到，按你说的继续。"
 }
 
-// pendingAnswerNewOrderMarks are the phrases that open a request for
-// something NEW rather than an answer to the question that is open.
-//
-// 「帮我把文件删了」 asks for a job. 「已经存入知识库，你检索下」 reports
-// what the person did and points the bot at it, which is an answer. The
-// difference is who the sentence is addressed to: a request names the
-// assistant as the one to act, an answer talks about what already happened.
-//
-// The list is the same request vocabulary DetectWorkOrder uses, so a
-// sentence that names new work is never swallowed by an open question.
-var pendingAnswerNewOrderMarks = []string{
-	"帮我", "帮忙", "替我", "麻烦", "请你", "请帮", "请给",
-	"我要", "我想", "我需要", "我想要", "我打算",
-	"给我", "做一", "做一个", "写个", "写一个", "写份", "写段",
-	"搭个", "画个", "开始做", "去做", "去把", "去弄", "去查",
-}
-
 // pendingAnswerOpensItsOwnSubject reports whether a message asks for
 // something new instead of answering the question that is open.
 //
 // The person can order something else while a question is open, and that
-// order must not be swallowed by the question. A request marker at the
-// front of the sentence is what says so: the sentence is addressed to the
+// order must not be swallowed by the question. What says so is the request
+// vocabulary at the FRONT of the sentence: the sentence is addressed to the
 // assistant as the one to act.
 //
-// The check is narrow on purpose. A sentence that only reports and points
-// (「已经存入知识库，你检索下」) has no request marker at its front, so it
-// stays an answer.
-func pendingAnswerOpensItsOwnSubject(core string) bool {
-	for _, mark := range pendingAnswerNewOrderMarks {
-		if !strings.HasPrefix(core, mark) {
+// The vocabulary is the one DetectWorkOrder reads — the same lists, in the
+// same package, so the two tables cannot drift apart. Only the position
+// differs: DetectWorkOrder looks for a marker anywhere (a fallback has to
+// catch 「把安卓环境装好」), while this check counts a request that OPENS
+// the sentence. 「已经存入知识库，你检索下」 reports what the person did
+// and points the bot at it, so it stays an answer; 「查一下知识库里的
+// Mac mini」 opens with a request and is a new job.
+//
+// The English words are matched as the first word of the sentence, the
+// same way workOrderFlat keeps them apart from the rest of the text.
+func pendingAnswerOpensItsOwnSubject(core string, flat string) bool {
+	for _, marker := range workOrderMarkers {
+		if !strings.HasPrefix(core, marker) {
 			continue
 		}
-		rest := core[len(mark):]
 		// A marker alone asks for nothing, the same contract
 		// DetectWorkOrder keeps.
-		if workOrderHasContentAfter(rest) {
+		if workOrderHasContentAfter(core[len(marker):]) {
+			return true
+		}
+	}
+	for _, verb := range workOrderVerbStarts {
+		if !strings.HasPrefix(core, verb) {
+			continue
+		}
+		if workOrderHasContentAfter(core[len(verb):]) {
+			return true
+		}
+	}
+	// 「去查一下」 is a request that opens with 去. The verb behind it is
+	// the one that says what to do.
+	if strings.HasPrefix(core, "去") {
+		rest := core[len("去"):]
+		for _, verb := range workOrderVerbStarts {
+			if !strings.HasPrefix(rest, verb) {
+				continue
+			}
+			if workOrderHasContentAfter(rest[len(verb):]) {
+				return true
+			}
+		}
+	}
+	words := strings.Fields(flat)
+	if len(words) < 2 {
+		return false
+	}
+	for _, marker := range workOrderEnglishMarkers {
+		if words[0] == marker {
 			return true
 		}
 	}
