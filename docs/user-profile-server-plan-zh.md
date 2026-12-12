@@ -6557,3 +6557,64 @@ if len([]rune(object)) < 2 {
   本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
 - §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
+
+## §19.96 轮七十一部署：8.6.0.12919（否定那条尺子补上「不 + 动词」）
+
+### 一、这次装进去的是什么
+
+- 源：`origin/main` = `b97c4018`（轮七十一的否定那条尺子 + 雷区对象下限 + §19.95）；
+- 目标：**主工作树**（沿用 §19.88 的做法 —— 主工作树自洽，origin/main 自己编不过）；
+- 版本：`build_number` 12919、`guiapp/frontend/src/version.ts` 8.6.0.12919；
+- 五份副本（dist/MaClaw_amd64.exe、dist/MaClaw.exe、build/bin/MaClaw.exe、guiapp/gui.exe、
+  guiapp/frontend/gui.exe）全部 8.6.0.12919；
+- 客户端已重启（PID 66936，21:15:58 起）。
+
+### 二、部署路上撞到两件事
+
+**一、换装那一步撞上文件锁（新的）**
+
+`scripts/swap_maclaw_gui.ps1` 停掉旧进程后只等 **1 秒**就去 `Copy-Item`，而 Windows
+这时候还没释放那个 exe 的句柄：
+
+```
+Copy-Item : The process cannot access the file 'D:\workprj\aicoder\dist\MaClaw_amd64.exe'
+because it is being used by another process.
+```
+
+二进制本身是好的（指纹全 True、欢迎页与资源校验都过），只是没换上。**重跑一次换装**
+（那时旧进程已经退出）就过了 —— PID 66936 是那次重跑起来的。
+
+这一条**还没有修进脚本**：1 秒的等待不保险（慢盘、杀软扫描都可能更久）。修法是让
+换装脚本「复制失败就重试，直到能复制为止」，或者把等待改成「进程没了且文件能打开」
+两个条件都满足。本轮只记下来，没改仓库里的脚本。
+
+**二、§19.94 记的那个坑这轮没踩到**
+
+部署脚本的 `$FILES` 这轮只放**已跟踪**的路径（补丁带来的新增文件单列），所以
+`git checkout --` 那一步**正常执行了** —— 上一轮它整条失败、一个文件都没还原。
+收尾照旧：13 个新增文件逐个 `rm`（走 mavis-trash，可恢复）。
+
+另外，prebuild 的最后一步（`go run scripts/check_wails_bindings.go`）仍报上游那处
+绑定漂移（`GetDesktopBotConversation`），照旧跳过那一步；其余检查全过 —— 这一轮连
+「Main UI guard check passed」都打出来了（门禁那处的本地修法在主工作树里生效）。
+
+### 三、验收
+
+| 项 | 结果 |
+| --- | --- |
+| 前端构建 | ✅ `tsc` + `vite build`（产物 `assets/index-BaAjMayw.js`）；prebuild 除最后一步绑定漂移外全过 |
+| Go 构建 | ✅ `go build -tags wails3,desktop,production`；欢迎页校验与资源图标校验都过 |
+| 指纹 | ✅ 全 True（旧的那批 + 本轮新增：`ProfilePresence` / `ProfileOwners` / `ProfileExistsFor` / `SetProfileLocal` / `SetProfileHub` / `8.6.0.12919`） |
+| 嵌入前端 | ✅ 二进制里是**本次构建**的资源（`assets/index-BaAjMayw.js`），上一版（`index-B7-vAWY8.js`）不在 |
+| 五份副本 | ✅ 全部 8.6.0.12919 |
+| 真机复验 | ✅ doctor 前后画像库**零变化**；诊断报得出「画像存在=是 / dimensions=4 / expired=0 / 画像生效=否（shadow）/ 对照记录累计 6 条（preference_overlay×3、prompt_profile×3）」，`profile_exists=true` |
+
+### 四、这一轮仍然没有解决的
+
+- **换装脚本那 1 秒的等待**没修（见第二节第一条）；
+- 「以后不写 X」这类长期禁令**记不进画像**（§19.95 第五节的理由）；
+- 雷区对象**取错跨度**的形状还在（「以后那种报告就别再给我弄了」记成「给我弄」）；
+- **origin/main 的 guiapp 整包还是编不过**，前端构建的门禁也还是红的 —— 三处修法都在
+  本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
+- §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
