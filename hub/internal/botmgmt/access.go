@@ -71,7 +71,6 @@ func WithDesktopSecret(ctx context.Context, name, value string) context.Context 
 	return context.WithValue(ctx, desktopSecretKey{}, desktopSecret{name: name, value: value})
 }
 
-// WithDesktopAskRun marks this post as the answer to one plan-phase ask.
 // desktopAskRunOf is the run id of the plan-phase question this post
 // answers, when the client named one.
 func desktopAskRunOf(ctx context.Context) string {
@@ -82,6 +81,7 @@ func desktopAskRunOf(ctx context.Context) string {
 	return strings.TrimSpace(run)
 }
 
+// WithDesktopAskRun marks this post as the answer to one plan-phase ask.
 func WithDesktopAskRun(ctx context.Context, run string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()

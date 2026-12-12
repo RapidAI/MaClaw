@@ -18,42 +18,58 @@ import "strings"
 // build tools; the answer 「确认」 became a task named 「确认」, six times
 // over, while the work it answered waited for it. A word that names no
 // target cannot be a task, whatever the model says about it.
-var bareConfirmationPhrases = map[string]bool{
-	// 确认
-	"确认":   true,
-	"确认了":  true,
-	"确认好":  true,
-	"确认吧":  true,
-	"对的":   true,
-	"对":    true,
-	"好的":   true,
-	"好吧":   true,
-	"可以":   true,
-	"行":    true,
-	"行吧":   true,
-	"嗯":    true,
-	"嗯嗯":   true,
-	"ok":   true,
-	"okay": true,
-	"yes":  true,
-	"yep":  true,
-	"sure": true,
-	"同意":   true,
-	"没问题":  true,
-	// 继续
-	"继续":        true,
-	"继续吧":       true,
-	"接着":        true,
-	"接着吧":       true,
-	"接着干":       true,
-	"continue":  true,
-	"goon":      true,
-	"keepgoing": true,
-	"carryon":   true,
+//
+// The two categories answer different questions, so the person gets a
+// different line for each: an agreement says nothing about what is
+// running, a request to go on does.
+const (
+	// BareConfirmationAgree is an agreement with no target: 「确认」,
+	// 「好的」, 「ok」.
+	BareConfirmationAgree = "agree"
+	// BareConfirmationContinue is a request to go on with nothing named:
+	// 「继续」, 「接着」, "continue".
+	BareConfirmationContinue = "continue"
+)
+
+// bareConfirmationPhrases is the whole list. The key is the message with
+// punctuation and spaces removed and letters lowercased; the value is the
+// category it belongs to.
+var bareConfirmationPhrases = map[string]string{
+	// an agreement
+	"确认":   BareConfirmationAgree,
+	"确认了":  BareConfirmationAgree,
+	"确认好":  BareConfirmationAgree,
+	"对的":   BareConfirmationAgree,
+	"对":    BareConfirmationAgree,
+	"好的":   BareConfirmationAgree,
+	"好吧":   BareConfirmationAgree,
+	"可以":   BareConfirmationAgree,
+	"行":    BareConfirmationAgree,
+	"行吧":   BareConfirmationAgree,
+	"嗯":    BareConfirmationAgree,
+	"嗯嗯":   BareConfirmationAgree,
+	"ok":   BareConfirmationAgree,
+	"okay": BareConfirmationAgree,
+	"yes":  BareConfirmationAgree,
+	"yep":  BareConfirmationAgree,
+	"sure": BareConfirmationAgree,
+	"同意":   BareConfirmationAgree,
+	"没问题":  BareConfirmationAgree,
+
+	// a request to go on
+	"继续":        BareConfirmationContinue,
+	"继续吧":       BareConfirmationContinue,
+	"接着":        BareConfirmationContinue,
+	"接着吧":       BareConfirmationContinue,
+	"接着干":       BareConfirmationContinue,
+	"continue":  BareConfirmationContinue,
+	"goon":      BareConfirmationContinue,
+	"keepgoing": BareConfirmationContinue,
+	"carryon":   BareConfirmationContinue,
 }
 
 // DetectBareConfirmation reports whether a message is only an agreement or
-// a request to go on.
+// a request to go on, and which of the two it is.
 //
 // It is local and exact, so it costs nothing and cannot time out. That
 // matters for the same reason the other local tables matter: the decision
@@ -72,8 +88,29 @@ func DetectBareConfirmation(text string) (string, bool) {
 	if r := []rune(core); len(r) > 12 {
 		return "", false
 	}
-	if bareConfirmationPhrases[core] {
-		return core, true
+	category, ok := bareConfirmationPhrases[core]
+	if !ok {
+		return "", false
 	}
-	return "", false
+	return category, true
+}
+
+// BareConfirmationReply is the line a bare confirmation gets when it could
+// not be routed to the work it belongs to.
+//
+// A request to go on gets the truth about the running work: there is
+// nothing to continue. An agreement gets the general line: nothing was
+// started, and the person is asked for the order once more.
+//
+// The text is empty when the message is not a bare confirmation, so the
+// caller can use it as the whole check.
+func BareConfirmationReply(text string) string {
+	category, ok := DetectBareConfirmation(text)
+	if !ok {
+		return ""
+	}
+	if category == BareConfirmationContinue {
+		return NothingRunningReply()
+	}
+	return UndecidedChatReply()
 }

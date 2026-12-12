@@ -329,8 +329,11 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// The message answers a question this run asked. It is
 			// delivered to that run, so the work continues with the
 			// person's answer instead of waiting for them. A bare
-			// "继续" with nothing to say is only a resume.
-			if strings.TrimSpace(content) != "" {
+			// 「继续」 with nothing to say is only a resume: it carries
+			// no words the run has not heard.
+			category, bare := desktopbot.DetectBareConfirmation(content)
+			bareContinue := bare && category == desktopbot.BareConfirmationContinue
+			if strings.TrimSpace(content) != "" && (decision.Reason == desktopIntakeReasonAnswer || !bareContinue) {
 				if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, content); err == nil {
 					base.Settled = true
 					base.Reply.Text = decision.Ack
@@ -343,6 +346,15 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		}
+		// Nothing to continue: no run and no commitment. A 「继续」
+		// with nothing behind it asks for no work, so it is a chat
+		// line. Falling through would run the person's own words as an
+		// order and open a task named 「继续」.
+		base.Settled = true
+		base.Reply.Text = desktopbot.NothingRunningReply()
+		base.RunID = ""
+		base.Instruction = ""
+		return content, base, true, nil
 	case "reply", "ask":
 		if decision.CommitmentID != "" {
 			// The message may be the answer to the question the bot asked
@@ -557,7 +569,10 @@ func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, re
 	}
 	// Nothing said this is work, so nothing is started. The person is told
 	// that plainly instead of being handed a receipt for a task.
-	line := desktopbot.UndecidedChatReply()
+	line := desktopbot.BareConfirmationReply(content)
+	if line == "" {
+		line = desktopbot.UndecidedChatReply()
+	}
 	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
 }
 

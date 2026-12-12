@@ -441,7 +441,7 @@ func parseBotIntakeAnswer(raw string) string {
 // became a task named 「确认」 on hub3.
 //
 // askRun is the run that asked. running is the live runs of this bot.
-func (s *Service) answerIntakeQuestion(ctx context.Context, p Principal, bot, askRun string, running []BotIntakeRun, content string, in BotIntakeInput, classify BotIntakeClassifier) (BotIntake, bool) {
+func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, running []BotIntakeRun, content string, classify BotIntakeClassifier) (BotIntake, bool) {
 	askRun = strings.TrimSpace(askRun)
 	if askRun == "" {
 		return BotIntake{}, false
@@ -464,7 +464,10 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, p Principal, bot, as
 	// the routing prompt would read 「确认」 as work to be classified.
 	ack := ""
 	if classify != nil && ctx != nil {
-		cctx, cancel := context.WithTimeout(ctx, BotIntakeBudget)
+		// The wording is one sentence, like a greeting: it gets the
+		// small-talk budget, not the whole decision budget. The route is
+		// already decided, so a slow model must not hold the answer.
+		cctx, cancel := context.WithTimeout(ctx, BotSmallTalkBudget)
 		raw, err := classify(cctx, botIntakeAnswerSystem, botIntakeAnswerUserPrompt(content))
 		cancel()
 		if err == nil {
@@ -561,7 +564,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	// 「确认」, and that answer became a task named 「确认」 — six times
 	// over, while the work it answered waited for it.
 	if askRun := strings.TrimSpace(in.AskRun); askRun != "" {
-		if ans, ok := s.answerIntakeQuestion(ctx, p, bot, askRun, running, content, in, classify); ok {
+		if ans, ok := s.answerIntakeQuestion(ctx, askRun, running, content, classify); ok {
 			return ans, nil
 		}
 	}
@@ -699,8 +702,13 @@ func bareConfirmationKeepsTheWordsOutOfTheTaskPath(content string, out BotIntake
 	if _, ok := desktopbot.DetectBareConfirmation(content); !ok {
 		return out
 	}
-	line := desktopbot.UndecidedChatReply()
-	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: "bare confirmation"}
+	line := desktopbot.BareConfirmationReply(content)
+	if line == "" {
+		line = desktopbot.UndecidedChatReply()
+	}
+	// The persona is kept: a person who says 「好的」 does not withdraw
+	// who the bot is, and dropping it here would change the next turn.
+	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Persona: out.Persona, Reason: "bare confirmation"}
 }
 
 // persistIntakeCommitmentRequirement makes an accepted supplement durable at
