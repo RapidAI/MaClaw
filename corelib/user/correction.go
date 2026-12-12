@@ -54,7 +54,14 @@ var correctionRules = []correctionRule{
 // standingScopePattern 是「站在往后的立场上」的词。
 //
 // 英文词要忽略大小写（「From now on」与「from now on」是一件事）。
-var standingScopePattern = regexp.MustCompile(`(?i)从今以后|以后|今后|from now on|going forward|always`)
+//
+// **中文那部分与折词那把尺子共用一份词表**（`taboo_object.go` 的
+// `tabooObjectScopeWords`）：立场表认「每次」，尺子也得认「每次」—— 立场
+// 不成立就整句不记，尺子不认就折出「每次都写测试」这种**永远匹配不到**的
+// 死关键词（§11.5）。同一个包里两处写同一个规则，迟早会漂（§19.65）。
+var standingScopePattern = regexp.MustCompile(`(?i)` +
+	strings.Join(tabooObjectScopeWords, "|") +
+	`|from now on|going forward|always`)
 
 // absoluteScopePattern 是不需要「以后」也成立的说法（永远、一律、禁止）。
 var absoluteScopePattern = regexp.MustCompile(`(?i)永远|再也不|一律|禁止|不许|never|stop`)

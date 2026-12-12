@@ -3019,9 +3019,9 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | 取值级时效（每条取值按自己的时刻过期） | **✓ 已做**（2026-12-12，§19.76）：每条取值带自己的时刻，过期按自己的算；存量只补多值维度 | —— |
 | 存量多值维度里存着的整串取值 | **✓ 已做**（2026-12-12，§19.75）：迁移按 §19.72 那把尺子拆开，落在写那条路上，只读诊断不碰，off 档不做 | —— |
 | LLM 批量路提的雷区**不落** —— 协议没改 | **没做**（2026-12-12，§19.87 的一半）：这一轮只把「不落」这条守住 —— 模型仍然会提雷区（提示词的维度表里还有它），只是不落 | 要让它提得准，得让模型**回传出处**（改批量抽取的协议），且模型的配合度不可控。雷区是硬过滤 + 永不过期，先按「只认确定性来源」守着 |
-| 雷区对象取错跨度（对象在触发词**之前**） | **没做**（2026-12-12，§19.97 第七节）：「以后那种报告就别再给我弄了」记成「给我弄」—— 触发词后面没有内容时取不到那件事 | 修它要猜「那一句到底禁的是哪件事」，猜错一次就是一条**永不过期的硬过滤**（§10.3 的「宁可漏、不可错」） |
+| 雷区对象取错跨度（对象在触发词**之前**） | **✓ 已做**（2026-12-13，§19.101）：触发词后面没有内容时改取**前面**那段，但**只认指类名词短语**（那种 / 这种 / 这类 / 此类）—— 前面是话题而不是对象时不取，两头都取不到就**不写碎片** | —— |
 | 指件指示词（「这个 / 那个」）不剥 | **没做**（2026-12-12，§19.97 第七节）：「以后别再改这个项目了」折出来是「这个项目」—— 剥成「项目」会清空整张推荐表 | 宁可漏、不可错（§10.3）；剥的是**指类**指示词（「那种 / 这种 / 这类」，§19.97 第三节） |
-| 「每次」不算一次性吐槽 | **没做**（2026-12-12，§19.97 第七节）：「不要每次都写测试」现在什么都不记 —— 「每次都」= 总是，是长期立场；顺带那条的对象「每次都写测试」本身也是死关键词 | 立场表（`standingScopePattern`）与一次性表（`oneOffScopePattern`）都还没认「每次」 |
+| 「每次」不算一次性吐槽 | **✓ 已做**（2026-12-13，§19.103）：立场词表认「每次」（立场成立，那句话不再被整句跳过）+ 折词那把尺子把它从对象两头剥掉（折出「测试」不是「每次都写测试」这种死关键词）—— 两处共用**一份**词表（§19.65） | —— |
 | 长期否定（「以后不写 X」）没落成雷区 | **没做**（2026-12-12，§19.95 第五节）：「以后不写 Python」这类句子照旧**不落** —— 它原先会被记成**正面偏好**「偏好语言 = Python」，那是 §17.1 的第三类离谱项，§19.95 已经堵上；现在它什么都不记 | 通用否定（「不 + 动词」）只用来**挡掉正面偏好**，不加进雷区标记表 —— 猜错一次就是一条永不过期的**硬过滤**（§10.3 的「宁可漏、不可错」）。那正是上一行那条缺口的另一半：批量路要能落雷区，得先让模型回传出处 |
 
 ---
@@ -3929,7 +3929,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:740` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
-| 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:93` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:473` `extractTabooObject`、`corelib/user/correction.go:148`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
+| 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:94` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:473` `extractTabooObject`、`corelib/user/correction.go:155`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
 
 **这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
@@ -5857,7 +5857,7 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
 | 写雷区的路 | 一次性守卫 | 落点 |
 | --- | --- | --- |
 | 关键词表（中文信号表的雷区那条） | ✓ 按小句判 | `corelib/user/evidence.go:460` |
-| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:119` / `:191` |
+| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:126` / `:235` |
 | **LLM 批量抽取** | **✗ 没有** | `corelib/user/evidence.go:812` `applyBatchResults` |
 
 第三条路为什么判不了：批量抽取的产物是一行 `dimension:value`，**认不出它出自哪
@@ -7048,9 +7048,9 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 | --- | --- |
 | 尺子本体 | `corelib/user/taboo_object.go:94` `TabooObjectKeyword`（折词）/ `:124` `TabooObjectContent`（这段里还有没有「那件事本身」） |
 | 采集面（关键词路） | `corelib/user/evidence.go:473` `extractTabooObject` |
-| 采集面（纠正路） | `corelib/user/correction.go:148` |
+| 采集面（纠正路） | `corelib/user/correction.go:155` |
 | 消费面 | `guiapp/bubao_profile_recall.go:112` —— 只剩**薄封装**，尺子本体不在 guiapp 了 |
-| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:262` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
+| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:301` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
 
 为什么必须共用一把：采集端说「这里没有内容词」而消费端折出来还有（或反过来），画像里
 就会多出一条**用户其实没禁过**的永不过期硬过滤（§10.3：宁可漏、不可错）。两条路各折
@@ -7274,5 +7274,131 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
   本次部署的前端 prebuild 末步（绑定漂移守门）报的还是那个 `GetDesktopBotConversation`，
   与本轮画像改动无关；
 - 换装脚本那 1 秒等待没修（这轮又没撞上）。
+
+---
+
+## §19.103 复查轮七十五：「每次都」= 总是 —— 立场词夹在触发词与那件事中间
+
+§19.44 第六节挂着的那条「「每次」不算一次性吐槽」—— 这一轮就查它。
+
+### 一、查法
+
+同轮七十四：拿真实句子喂进采集器，再看真实消费面（探针跑完即删）。
+
+### 二、查出来的两处
+
+| # | 现象 | 后果 |
+| --- | --- | --- |
+| 1 | **立场表不认「每次」** —— `standingScopePattern` 里只有「以后 / 今后 / 从今以后 / always」那几件 | 「不要每次都写测试」**整句被跳过** → 用户明说的长期禁令**一条都没记** |
+| 2 | **对象被「每次都」污染** —— 触发词后面紧跟着的那截是「每次都」，不是那件事 | 落库「每次都写测试」→ 折出来还是「每次都写测试」→ 候选文案写的是「补充单元测试」「单元测试覆盖率」，**一条都匹配不上**（§11.5：雷区是**硬过滤**，挡不住就等于没记） |
+
+第 1 条是「立场」问题，第 2 条是「跨度」问题 —— 同一个病根：**立场词站错了位置**。
+
+「以后」这类词通常在触发词**前面**（「以后别再写测试」），系统早就会跳过它；「每次都」
+这类却常常夹在触发词与那件事**中间**（「不要每次都写测试」），系统不认得它，于是：
+
+```
+触发词 「不要」 ｜ 立场词 「每次都」 ｜ 那件事 「写测试」
+```
+
+英文是镜像的那一面："don't write tests **every time**" —— 立场词在**后面**。
+
+### 三、修法：立场词认「每次」，并把「立场词」这两个字收成一份词表
+
+| 改哪 | 怎么改 |
+| --- | --- |
+| `corelib/user/taboo_object.go` | 词表 `tabooObjectScopeWords` 认「每次都」「每次」「every time」 |
+| `corelib/user/taboo_object.go` | 新增 `tabooObjectStripScope`（`:207`）—— 把立场词从对象**两头**剥掉（中文在前、英文在后） |
+| `corelib/user/taboo_object.go` | `tabooObjectStripPrefix`（`:148`）**先剥立场词** —— 折词与「这段里还有没有那件事」的判据都走它 |
+| `corelib/user/taboo_object.go` | `tabooHeadObject`（`:371`）改用**同一份**词表 —— 触发词前面那段也一样认「每次」 |
+| `corelib/user/correction.go` | `standingScopePattern`（`:62`）改成**从那份词表生成**（`strings.Join(tabooObjectScopeWords, "|")`）+ 英文那几件 |
+
+**为什么立场表要改成「从词表生成」**：立场表认「每次」，折词那把尺子也得认「每次」——
+立场不成立就整句不记，尺子不认就折出「每次都写测试」这种永远匹配不到的死关键词。
+同一个包里两处各写一份「每次」，迟早会漂（§19.65：**同一维度只有一把尺子**）。
+
+**一次性表不用动**：`oneOffScopePattern` 认的是「**这**次」，与「每**次**」是两个字，
+本来就碰不到（「这次先别写测试」照旧不记 —— 有钉子守着，§19.103 第六节）。
+
+### 四、修完之后的实际行为（探针复核，跑完即删）
+
+| 用户说的 | 落库 | 折出来 |
+| --- | --- | --- |
+| 不要每次都写测试 | 「每次都写测试」 | **「测试」** |
+| 以后不要写测试 | 「写测试」 | **「测试」** |
+| 不要每次都问我要需求文档 | 「每次都问我要需求文档」 | 「需求文档」 |
+| 不要每次都写文档 | 「每次都写文档」 | 「文档」 |
+| 每次都别再写测试了 | 「写测试」 | 「测试」 |
+| 以后每次都别再写测试了 | 「写测试」 | 「测试」 |
+| **这次先别写测试** | **（不记）** | —— |
+| **每次都要写测试** | **（不记）** | —— |
+
+最后两行是**刻意不记**：一次性的吐槽不算雷区（§17.1）；没有否定的那句也不是禁令。
+
+**记一条取舍**：落库的是**用户原话**「每次都写测试」，折词时才把立场词剥掉 —— 画像里
+存的那条还是用户自己说的话（§10.3 的「不改用户的话」），代价是同一件事的两种说法
+（「不要每次都写测试」与「以后不要写测试」）会落成**两条**取值（折出来是同一个词，
+过滤行为一样）。选「不改用户的话」这一边，是因为剥离立场词也可能剥坏（「以后的方案」
+会变成「的方案」）—— 宁可多记一条，也别把用户的话改坏。
+
+### 五、A/B 掏空（五个方向）
+
+| 掏空哪一处 | 哪条钉子变红 |
+| --- | --- |
+| M1 词表丢掉「每次」 | `TestEveryTimeIsAStandingScope` + `TestTheEveryTimeScopeIsNotPartOfTheThing` + `TestTheEveryTimeObjectFoldsLikeThePlainOne` + `TestTheHeadAlsoTakesTheEveryTimeScope` |
+| M2 `tabooObjectStripScope` 空转 | `TestTheEveryTimeScopeIsNotPartOfTheThing` + `TestTheEveryTimeObjectFoldsLikeThePlainOne` + `TestTheHeadAlsoTakesTheEveryTimeScope` |
+| M3 折词那条路不剥立场词 | `TestTheEveryTimeScopeIsNotPartOfTheThing` + `TestTheEveryTimeObjectFoldsLikeThePlainOne` |
+| M4 触发词前面那段自己写一份词表 | `TestTheHeadAlsoTakesTheEveryTimeScope` |
+| M5 产品侧（guiapp）折词不剥立场词 | `TestProfileTabooEveryTimeFoldsToTheThingItself` + `TestProfileTabooEveryTimeStillBlocksTheCandidate` |
+
+还原后基线全绿（`corelib/user` 0 条红、`guiapp` 0 条红）。**每一处守卫都有一条会红的
+钉子**，没有多余守卫。
+
+### 六、这一轮钉上的（8 条）
+
+`corelib/user/taboo_every_time_test.go`（6 条）：
+
+- `TestEveryTimeIsAStandingScope` —— 「每次都」= 总是，这句话要能记成雷区；
+- `TestTheEveryTimeScopeIsNotPartOfTheThing` —— 立场词不是那件事的一部分（折出来是「测试」）；
+- `TestTheEveryTimeObjectFoldsLikeThePlainOne` —— 两句话说的是同一件事，折出来的词必须一样；
+- `TestAOneOffComplaintIsStillNotATaboo` —— **护栏**：立场表加词不能把一次性吐槽捞进来；
+- `TestTheHeadAlsoTakesTheEveryTimeScope` —— 触发词**前面**那段也认「每次」（两处共用一份词表）；
+
+`guiapp/profile_taboo_every_time_test.go`（2 条）：
+
+- `TestProfileTabooEveryTimeFoldsToTheThingItself` —— 产品侧那把尺子把立场词剥掉；
+- `TestProfileTabooEveryTimeStillBlocksTheCandidate` —— **端到端**：从「不要每次都写测试」
+  一路走到匹配面，那条候选得被挡下来。
+
+### 七、验收结果
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 4.177s / 0.241s |
+| `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 19.302s |
+| `guiapp` 全包（`-short`；判据按 §19.100 —— 数 `-v` 里的 `--- FAIL:` 行，不看包级 `ok`） | ⚠️ 706.297s / **6973 PASS / 71 条 FAIL**，**画像相关 0 条** —— 与轮七十三、轮七十四同一批 Windows 环境型 flake（§19.102 第五节），本轮改动**没有新增任何一条** |
+| A/B 五向 | ✅ 每个方向都红、基线全绿 |
+| §19.62 落点表断言 | ✅ 96 条（原 82 条 + 两轮新增 14 条）mismatched 0 |
+| gofmt | ✅ |
+
+### 八、这一轮对文档既有表述的更正（出处）
+
+| 哪一处 | 原来 | 现在 |
+| --- | --- | --- |
+| §19.44 第六节「「每次」不算一次性吐槽」 | 「**没做**」 | 「**✓ 已做**（2026-12-13，§19.103）」 |
+| §19.44 第六节「雷区对象取错跨度」 | 「**没做**」 | 「**✓ 已做**（2026-12-13，§19.101）」—— 轮七十四做完，这一轮补记 |
+| §19.62 落点表「雷区折词只有一把尺子」那行 | `taboo_object.go:93` / `correction.go:148` | `:94` / `:155` |
+| §19.87 那张表里的 `corelib/user/correction.go:119` / `:191` | `:119` / `:191` | `:126` / `:235` |
+| §19.101 那张表里的 `corelib/user/correction.go:148` | `:148` | `:155` |
+| §19.101 那张表里的 `corelib/user/taboo_object.go:262` | `:262` | `:301` |
+
+### 九、这一轮仍然没有解决的
+
+- 指件指示词（「这个 / 那个」）不剥 —— **有意**：剥成「项目」会把整张推荐表清空（§10.3）；
+- 长期否定（「以后不写 X」）没落成雷区 —— 要等批量抽取的协议能回传出处（§19.44 第六节）；
+- LLM 批量路提的雷区不落 —— 同上（§19.87 的另一半）；
+- §19.43 步骤 7 剩下两条 IM 动作 + 真机验 `prompt_profile_skipped`（要一台配了 IM 的机器）；
+- 真机批次 1~4 与「切 on」（要一台有可用 LLM 端点的机器）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推**。
 
 ---

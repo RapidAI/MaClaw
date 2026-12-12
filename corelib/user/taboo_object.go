@@ -141,11 +141,15 @@ func TabooObjectContent(phrase string) string {
 	return trimmed
 }
 
-// tabooObjectStripPrefix 去掉对象开头的一个客套话 / 指类指示词 / 动作词。
+// tabooObjectStripPrefix 去掉对象开头的一个立场词 / 客套话 / 指类指示词 / 动作词。
 //
 // 第二个返回值是**剥掉了几个动作词**：动作词最多剥一个 —— 剥第二个就会把词
 // 切坏（「发说明书」→「说明书」→「明书」）。
 func tabooObjectStripPrefix(phrase string, verbs int) (string, int) {
+	// 立场词排在最前：它包着的是那件事（「每次都写测试」里那件事是「写测试」）。
+	if trimmed := tabooObjectStripScope(phrase); trimmed != phrase {
+		return trimmed, 0
+	}
 	for _, prefix := range TabooObjectPoliteness {
 		if trimmed, ok := tabooObjectTrimPrefix(phrase, prefix); ok {
 			return trimmed, 0
@@ -177,6 +181,41 @@ func tabooObjectTrimPrefix(phrase string, prefix string) (string, bool) {
 		return phrase, false
 	}
 	return trimmed, true
+}
+
+// tabooObjectTrimSuffix 剥掉一个后缀；剥完什么都不剩就当没剥。
+func tabooObjectTrimSuffix(phrase string, suffix string) (string, bool) {
+	if !strings.HasSuffix(phrase, suffix) {
+		return phrase, false
+	}
+	trimmed := strings.TrimSpace(strings.TrimSuffix(phrase, suffix))
+	if trimmed == "" {
+		return phrase, false
+	}
+	return trimmed, true
+}
+
+// tabooObjectStripScope 剥掉对象开头或结尾的一个立场词。
+//
+// 立场词夹在触发词与那件事中间时（中文「不要每次都写测试」、英文
+// "don't write tests every time"），它不是那件事的一部分 —— 留着它，折出来
+// 的词在候选文案里**永远匹配不到**（§11.5：用户明说的长期禁令一条候选都
+// 挡不住，等于没记）。
+//
+// 一次只剥一个：剥完什么都不剩就当没剥（「以后」本身就是那件事的时候不该
+// 剥成空）。
+func tabooObjectStripScope(phrase string) string {
+	for _, scope := range tabooObjectScopeWords {
+		if trimmed, ok := tabooObjectTrimPrefix(phrase, scope); ok {
+			return trimmed
+		}
+	}
+	for _, scope := range tabooObjectScopeWords {
+		if trimmed, ok := tabooObjectTrimSuffix(phrase, scope); ok {
+			return trimmed
+		}
+	}
+	return phrase
 }
 
 // tabooObjectStripTrailer 剥掉刚剥掉的动作词后面跟的助词与量词。
@@ -266,11 +305,19 @@ func tabooObjectWordRune(r rune) bool {
 	return !isWordBoundaryChar(byte(r))
 }
 
-// tabooHeadScopeWords 是触发词**前面**那些「往后的」作用域词。
+// tabooObjectScopeWords 是「往后的立场」的那些词。
 //
-// 「以后那种报告就别再给我弄了」里前面那段是「以后那种报告就」—— 剥掉
-// 「以后」与结尾的「就」，剩下「那种报告」才是那件事。
-var tabooHeadScopeWords = []string{"从今以后", "今后以后", "以后", "今后", "永远", "再也", "真的", "千万", "绝对", "务必"}
+// 「以后」「永远」这类通常在触发词**前面**（「以后别再写测试」），而「每次都」
+// 这类常常夹在触发词与那件事**中间**（「不要每次都写测试」）—— 触发词后面紧
+// 跟着的那截**不总是**那件事本身。中文在前、英文在后（"don't write tests
+// every time"），所以两头都要认。
+//
+// **立场表（`standingScopePattern`）用的是同一份词表** —— 立场表认「每次」，
+// 这把尺子也得认「每次」：同一个包里两处写同一个规则，迟早会漂（§19.65）。
+var tabooObjectScopeWords = []string{
+	"从今以后", "今后以后", "以后", "今后", "永远", "再也", "真的", "千万", "绝对", "务必",
+	"每次都", "每次", "every time",
+}
 
 // tabooHeadTailWords 是触发词前面那段**末尾**的连接词与语气词。
 var tabooHeadTailWords = []string{"就", "也", "啊", "呀", "呢", "吧", "了", "的", "哦", "嘛"}
@@ -323,15 +370,10 @@ func extractTabooHeadObject(clause string, keyword string) string {
 // 各取各的就会一条路记「那种报告」、另一条记「给我弄」。
 func tabooHeadObject(head string) string {
 	head = strings.TrimSpace(head)
+	// 立场词与折词那把尺子共用一份词表（§19.65）。
 	for {
-		trimmed := ""
-		for _, scope := range tabooHeadScopeWords {
-			if next, ok := tabooObjectTrimPrefix(head, scope); ok {
-				trimmed = next
-				break
-			}
-		}
-		if trimmed == "" {
+		trimmed := tabooObjectStripScope(head)
+		if trimmed == head {
 			break
 		}
 		head = trimmed
