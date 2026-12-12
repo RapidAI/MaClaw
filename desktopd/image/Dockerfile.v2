@@ -107,7 +107,21 @@ COPY theme/maclaw-icon-64.png /usr/share/icons/hicolor/64x64/apps/maclaw.png
 RUN set -eux; \
     mkdir -p /etc/dconf/profile; printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user; dconf update; \
     mkdir -p /usr/share/backgrounds/maclaw /etc/maclaw; echo soft25 > /etc/maclaw/theme; gtk-update-icon-cache -f /usr/share/icons/hicolor || true; \
-    convert -size 2400x2400 gradient:'#eef2f7-#c5ced9' -rotate 45 -gravity center -crop 1920x1200+0+0 +repage -depth 8 /usr/share/backgrounds/maclaw/gray-gradient.png; \
+    # Same diagonal as theme/gen_wallpapers.py gray(): t=(x+y)/(W+H), top-left
+    # #eef2f7 (238,242,247) to bottom-right #c5ced9 (197,206,217). Rotating a
+    # linear gradient then cropping fills the bottom-right with the white page
+    # background, so interpolate in place and do not rotate or crop.
+    python3 -c 'import struct,zlib; W,H=1920,1200; tl=(238,242,247); br=(197,206,217); den=float(W+H); rows=[]
+for y in range(H):
+ row=bytearray(1+W*3); o=1
+ for x in range(W):
+  t=(x+y)/den; u=1-t
+  row[o]=int(u*tl[0]+t*br[0]+0.5); row[o+1]=int(u*tl[1]+t*br[1]+0.5); row[o+2]=int(u*tl[2]+t*br[2]+0.5); o+=3
+ rows.append(bytes(row))
+def chunk(tag,data):
+ return struct.pack(">I",len(data))+tag+data+struct.pack(">I",zlib.crc32(tag+data)&0xffffffff)
+raw=b"".join(rows)
+open("/usr/share/backgrounds/maclaw/gray-gradient.png","wb").write(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",W,H,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(raw,9))+chunk(b"IEND",b""))'; \
     printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MaClaw theme (wallpaper, picom, Plank)' \
       'Exec=/usr/bin/maclaw-theme' 'OnlyShowIn=XFCE;' 'X-GNOME-Autostart-Phase=Panel' > /etc/xdg/autostart/maclaw-theme.desktop; \
     for d in /etc/skel /home/desktop; do \
@@ -116,12 +130,21 @@ RUN set -eux; \
         test -f /usr/share/applications/$a.desktop; \
         printf '[PlankDockItemPreferences]\nLauncher=file:///usr/share/applications/%s.desktop\n' $a > $d/.config/plank/dock1/launchers/$a.dockitem; \
       done; \
-      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=主目录' 'Icon=user-home' \
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=主目录' 'Icon=/usr/share/icons/hicolor/64x64/apps/maclaw-home.png' \
         'Exec=thunar /home/desktop' 'StartupWMClass=Thunar' 'Terminal=false' > $d/.local/share/applications/maclaw-home.desktop; \
       printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-home.desktop\n' > $d/.config/plank/dock1/launchers/home.dockitem; \
-      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=窗口' 'Comment=切换、最小化或关闭已打开的窗口' 'Icon=preferences-system-windows' \
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=终端' 'Icon=/usr/share/icons/hicolor/64x64/apps/maclaw-terminal.png' \
+        'Exec=xfce4-terminal' 'StartupWMClass=Xfce4-terminal' 'Terminal=false' > $d/.local/share/applications/maclaw-terminal.desktop; \
+      printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-terminal.desktop\n' > $d/.config/plank/dock1/launchers/xfce4-terminal.dockitem; \
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=文件管理器' 'Icon=/usr/share/icons/hicolor/64x64/apps/maclaw-files.png' \
+        'Exec=thunar' 'StartupWMClass=Thunar' 'Terminal=false' > $d/.local/share/applications/maclaw-files.desktop; \
+      printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-files.desktop\n' > $d/.config/plank/dock1/launchers/thunar.dockitem; \
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=窗口' 'Comment=切换、最小化或关闭已打开的窗口' 'Icon=/usr/share/icons/hicolor/64x64/apps/maclaw-windows.png' \
         'Exec=/desktop_supervisor.py windows' 'StartupWMClass=maclaw-windows' 'Terminal=false' 'NoDisplay=true' > $d/.local/share/applications/maclaw-windows.desktop; \
       printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-windows.desktop\n' > $d/.config/plank/dock1/launchers/windows.dockitem; \
+      printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=应用' 'Comment=已安装的应用' 'Icon=/usr/share/icons/hicolor/64x64/apps/maclaw-apps.png' \
+        'Exec=/desktop_supervisor.py apps' 'StartupWMClass=maclaw-apps' 'Terminal=false' 'NoDisplay=true' > $d/.local/share/applications/maclaw-apps.desktop; \
+      printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-apps.desktop\n' > $d/.config/plank/dock1/launchers/applications.dockitem; \
       printf '[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-browser.desktop\n' > $d/.config/plank/dock1/launchers/maclaw-browser.dockitem; \
     done; \
     chown -R desktop:desktop /home/desktop/.config /home/desktop/.local; \
@@ -151,8 +174,17 @@ RUN chmod 755 /desktop_supervisor.py \
 # bubbles, downloads to ~/Downloads without a prompt, notifications blocked)
 # and keeps xfce4-notifyd popups off (autostart hidden, do-not-disturb).
 RUN python3 /desktop_supervisor.py install-browser \
- && test -x /usr/bin/maclaw-browser && test -f /etc/chromium.d/zz-maclaw-shared-browser \
- && grep -q 'corner-radius = 12;' /etc/xdg/picom.conf \
+ && dconf update \
+  && test -f /usr/share/icons/hicolor/64x64/apps/maclaw-apps.png \
+  && test -f /usr/share/icons/hicolor/64x64/apps/maclaw-browser.png \
+  && test -f /usr/share/icons/hicolor/64x64/apps/maclaw-terminal.png \
+  && test -f /usr/share/icons/hicolor/64x64/apps/maclaw-files.png \
+  && test -f /usr/share/icons/hicolor/64x64/apps/maclaw-home.png \
+  && test -f /usr/share/icons/hicolor/64x64/apps/maclaw-windows.png \
+  && test -f /home/desktop/.config/plank/dock1/launchers/applications.dockitem \
+  && grep -q "'applications.dockitem'" /etc/dconf/db/local.d/10-maclaw-plank \
+  && test -x /usr/bin/maclaw-browser && test -f /etc/chromium.d/zz-maclaw-shared-browser \
+  && grep -q 'corner-radius = 16;' /etc/xdg/picom.conf \
  && grep -qx 'WebBrowser=chromium' /etc/xdg/xfce4/helpers.rc \
  && test -f /etc/chromium/policies/managed/maclaw-agent.json \
  && grep -qx 'Hidden=true' /home/desktop/.config/autostart/xfce4-notifyd.desktop \

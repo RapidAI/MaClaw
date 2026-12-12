@@ -1,12 +1,12 @@
 # MaClaw Plank theme (MaClaw-Dark). Self-made, no third-party assets.
 [PlankTheme]
-TopRoundness=10
-BottomRoundness=10
-LineWidth=1
-OuterStrokeColor=0;;0;;0;;120
-FillStartColor=40;;46;;58;;200
-FillEndColor=28;;32;;42;;200
-InnerStrokeColor=255;;255;;255;;25
+TopRoundness=18
+BottomRoundness=18
+LineWidth=0
+OuterStrokeColor=255;;255;;255;;28
+FillStartColor=48;;54;;66;;188
+FillEndColor=32;;36;;46;;176
+InnerStrokeColor=255;;255;;255;;18
 
 [PlankDockTheme]
 HorizPadding=4

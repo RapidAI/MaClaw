@@ -16,6 +16,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import hmac
+import io
 import json
 import math
 import os
@@ -31,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -564,6 +566,10 @@ def main(argv):
         # Pinned dock item. Lists open windows and switches, minimizes or
         # closes the one the person picks. Does not start xfce4-panel.
         return dock_window_switcher()
+    if len(argv) == 2 and argv[1] == "apps":
+        # Leftmost dock item. Lists installed applications the person can
+        # start. Does not start xfce4-panel or xfdesktop.
+        return dock_app_grid()
     if len(argv) == 3 and argv[1] == "restore-login":
         if not valid_key(argv[2]):
             return 2
@@ -1713,11 +1719,12 @@ def write_dock_browser_entry(profile):
         return
     lines = []
     for line in src.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("StartupWMClass="):
+        if line.startswith("StartupWMClass=") or line.startswith("Icon="):
             continue
         lines.append(line)
         if line.strip() == "[Desktop Entry]":
             lines.append("StartupWMClass=chromium (%s)" % profile)
+            lines.append("Icon=%s" % DOCK_ICON["browser"])
     target = Path("/home/desktop/.local/share/applications/maclaw-browser.desktop")
     target.parent.mkdir(parents=True, exist_ok=True)
     write_if_changed(target, "\n".join(lines) + "\n", 0o644)
@@ -3828,34 +3835,71 @@ def set_ini_value(path, section, key, value):
     return write_if_changed(path, "\n".join(out) + "\n", 0o644)
 
 
-# Bottom dock only: browser, terminal, files, home, and one pinned window
-# switcher. Writer and Mousepad stay installed and in the menu; they are not
-# pinned. The home item opens the desktop user's folder, not a copied website
-# or a second file manager. The switcher is not a taskbar: it opens a short
-# list of windows already open, then switches, minimizes or closes one.
-CLEAN_DOCK_ITEMS = ("maclaw-browser.dockitem", "xfce4-terminal.dockitem", "thunar.dockitem", "home.dockitem", "windows.dockitem")
+# Bottom dock only: an app grid, then browser, terminal, files, home, and one
+# pinned window switcher. Writer and Mousepad stay in the grid, not pinned.
+# The home item opens the desktop user's folder, not a copied website or a
+# second file manager. The grid and the switcher are not a taskbar.
+CLEAN_DOCK_ITEMS = ("applications.dockitem", "maclaw-browser.dockitem", "xfce4-terminal.dockitem", "thunar.dockitem", "home.dockitem", "windows.dockitem")
+APPS_ICON = "/usr/share/icons/hicolor/64x64/apps/maclaw-apps.png"
+# Flat rounded icons painted by the supervisor. Absolute paths beat the
+# system icon theme, so Plank and the app grid do not fall back to the old
+# Chromium circle, orange folder arrow, or stacked-window glyph.
+DOCK_ICON = {
+    "apps": APPS_ICON,
+    "browser": "/usr/share/icons/hicolor/64x64/apps/maclaw-browser.png",
+    "terminal": "/usr/share/icons/hicolor/64x64/apps/maclaw-terminal.png",
+    "files": "/usr/share/icons/hicolor/64x64/apps/maclaw-files.png",
+    "home": "/usr/share/icons/hicolor/64x64/apps/maclaw-home.png",
+    "windows": "/usr/share/icons/hicolor/64x64/apps/maclaw-windows.png",
+}
+APPS_LAUNCHER = """[Desktop Entry]
+Type=Application
+Name=应用
+Comment=已安装的应用
+Icon=%s
+Exec=/desktop_supervisor.py apps
+StartupWMClass=maclaw-apps
+Terminal=false
+NoDisplay=true
+""" % APPS_ICON
 HOME_LAUNCHER = """[Desktop Entry]
 Type=Application
 Name=主目录
-Icon=user-home
+Icon=%s
 Exec=thunar /home/desktop
 StartupWMClass=Thunar
 Terminal=false
-"""
+""" % DOCK_ICON["home"]
 WINDOWS_LAUNCHER = """[Desktop Entry]
 Type=Application
 Name=窗口
 Comment=切换、最小化或关闭已打开的窗口
-Icon=preferences-system-windows
+Icon=%s
 Exec=/desktop_supervisor.py windows
 StartupWMClass=maclaw-windows
 Terminal=false
 NoDisplay=true
-"""
+""" % DOCK_ICON["windows"]
+TERMINAL_LAUNCHER = """[Desktop Entry]
+Type=Application
+Name=终端
+Icon=%s
+Exec=xfce4-terminal
+StartupWMClass=Xfce4-terminal
+Terminal=false
+""" % DOCK_ICON["terminal"]
+FILES_LAUNCHER = """[Desktop Entry]
+Type=Application
+Name=文件管理器
+Icon=%s
+Exec=thunar
+StartupWMClass=Thunar
+Terminal=false
+""" % DOCK_ICON["files"]
 
 
 # Same file the image copies to /etc/xdg/picom.conf. ensure() writes it again
-# so a container from an older image gets the 12px clip without a rebuild.
+# so a container from an older image gets the 16px clip without a rebuild.
 # corner-radius only clips the composited picture; the excludes keep a
 # maximized window, a fullscreen window, the dock and menus square.
 PICOM_CONF = """# maclaw-gui:2: CPU-only compositor (Xvfb has no GPU).
@@ -3863,7 +3907,7 @@ PICOM_CONF = """# maclaw-gui:2: CPU-only compositor (Xvfb has no GPU).
 # composited window; maximized windows are excluded so they still fill
 # the work area above the dock.
 backend = "xrender";
-corner-radius = 12;
+corner-radius = 16;
 rounded-corners-exclude = [
   "window_type = 'dock'",
   "window_type = 'desktop'",
@@ -3945,6 +3989,12 @@ def install_clean_dock(root=Path("/")):
         write_if_changed(launchers / "home.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-home.desktop\n", 0o644)
         write_if_changed(apps / "maclaw-windows.desktop", WINDOWS_LAUNCHER, 0o644)
         write_if_changed(launchers / "windows.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-windows.desktop\n", 0o644)
+        write_if_changed(apps / "maclaw-apps.desktop", APPS_LAUNCHER, 0o644)
+        write_if_changed(launchers / "applications.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-apps.desktop\n", 0o644)
+        write_if_changed(apps / "maclaw-terminal.desktop", TERMINAL_LAUNCHER, 0o644)
+        write_if_changed(launchers / "xfce4-terminal.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-terminal.desktop\n", 0o644)
+        write_if_changed(apps / "maclaw-files.desktop", FILES_LAUNCHER, 0o644)
+        write_if_changed(launchers / "thunar.dockitem", "[PlankDockItemPreferences]\nLauncher=file:///home/desktop/.local/share/applications/maclaw-files.desktop\n", 0o644)
         for stale in ("libreoffice-writer.dockitem", "org.xfce.mousepad.dockitem"):
             try:
                 (launchers / stale).unlink()
@@ -3953,7 +4003,36 @@ def install_clean_dock(root=Path("/")):
         user_db = home / ".config/dconf/user"
         if user_db.is_file():
             set_user_dock_items(user_db)
+    ensure_dock_icons(root)
     return True
+
+
+def reload_dock_icons(display):
+    """Ask a running Plank to reread icons after the PNG files changed.
+
+    Plank keeps the old pixbuf until it is signaled. One SIGHUP per process
+    is enough; a missing dock is not an error and is not restarted here.
+    """
+    signaled = False
+    for entry in PROC.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        argv = proc_argv(pid)
+        if not argv or os.path.basename(argv[0]) != "plank":
+            continue
+        try:
+            raw = (entry / "environ").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if ("DISPLAY=:%d" % display).encode() not in raw and ("DISPLAY=:%d.0" % display).encode() not in raw:
+            continue
+        try:
+            os.kill(pid, signal.SIGHUP)
+            signaled = True
+        except OSError:
+            continue
+    return signaled
 
 
 def clean_dock_list(value):
@@ -4026,6 +4105,7 @@ def install_dock_margin(root=Path("/")):
 
 
 _dock_margin_set = set()
+_dock_items_pinned = set()
 
 
 def reserve_dock_workarea(display):
@@ -7289,13 +7369,13 @@ dock-items=[%s]
 # opaque, so the bar does not become a gray box on black.
 BOT_DOCK_THEME = """# MaClaw bot dock (MaClaw-Light). Written by /desktop_supervisor.py.
 [PlankTheme]
-TopRoundness=10
-BottomRoundness=10
-LineWidth=1
-OuterStrokeColor=0;;0;;0;;40
-FillStartColor=255;;255;;255;;175
-FillEndColor=245;;246;;250;;160
-InnerStrokeColor=255;;255;;255;;120
+TopRoundness=18
+BottomRoundness=18
+LineWidth=0
+OuterStrokeColor=255;;255;;255;;70
+FillStartColor=255;;255;;255;;150
+FillEndColor=244;;247;;252;;128
+InnerStrokeColor=255;;255;;255;;90
 
 [PlankDockTheme]
 HorizPadding=6
@@ -7320,12 +7400,12 @@ GlowPulseTime=2000
 """
 BOT_DOCK_THEME_OPAQUE = """# MaClaw bot dock without a compositor. Same shape, opaque fill.
 [PlankTheme]
-TopRoundness=10
-BottomRoundness=10
-LineWidth=1
-OuterStrokeColor=200;;203;;210;;255
-FillStartColor=250;;250;;252;;255
-FillEndColor=240;;241;;245;;255
+TopRoundness=18
+BottomRoundness=18
+LineWidth=0
+OuterStrokeColor=228;;232;;238;;255
+FillStartColor=252;;253;;255;;255
+FillEndColor=244;;247;;252;;255
 InnerStrokeColor=255;;255;;255;;255
 
 [PlankDockTheme]
@@ -7351,19 +7431,20 @@ GlowPulseTime=2000
 """
 # (dock item, Name, Icon, StartupWMClass, command, installed path). {profile}
 # and {home} are this display's Chromium profile and the desktop user's home.
-# Same order as the owner's dock, including the pinned window switcher. A
-# launcher is shown only when its program is installed. LibreOffice stays
-# installed and in the menu.
+# Same order as the owner's dock: app grid first, then the pinned switcher.
+# A launcher is shown only when its program is installed. LibreOffice stays
+# in the grid, not pinned.
 BOT_DOCK_APPS = (
-    ("browser", "Chromium", "chromium", "chromium ({profile})", ["/usr/bin/maclaw-browser"], "/usr/bin/maclaw-browser"),
-    ("terminal", "终端", "org.xfce.terminal", "Xfce4-terminal", ["xfce4-terminal"], "xfce4-terminal"),
-    ("files", "文件管理器", "org.xfce.thunar", "Thunar", ["thunar"], "thunar"),
-    ("home", "主目录", "user-home", "Thunar", ["thunar", "{home}"], "thunar"),
-    ("windows", "窗口", "preferences-system-windows", "maclaw-windows", ["/desktop_supervisor.py", "windows"], "/desktop_supervisor.py"),
+    ("applications", "应用", DOCK_ICON["apps"], "maclaw-apps", ["/desktop_supervisor.py", "apps"], "/desktop_supervisor.py"),
+    ("browser", "Chromium", DOCK_ICON["browser"], "chromium ({profile})", ["/usr/bin/maclaw-browser"], "/usr/bin/maclaw-browser"),
+    ("terminal", "终端", DOCK_ICON["terminal"], "Xfce4-terminal", ["xfce4-terminal"], "xfce4-terminal"),
+    ("files", "文件管理器", DOCK_ICON["files"], "Thunar", ["thunar"], "thunar"),
+    ("home", "主目录", DOCK_ICON["home"], "Thunar", ["thunar", "{home}"], "thunar"),
+    ("windows", "窗口", DOCK_ICON["windows"], "maclaw-windows", ["/desktop_supervisor.py", "windows"], "/desktop_supervisor.py"),
 )
 
 
-BOT_DOCK_IDS = {'browser': 'maclaw-bot-browser', 'terminal': 'xfce4-terminal', 'files': 'thunar', 'home': 'maclaw-home', 'windows': 'maclaw-windows'}
+BOT_DOCK_IDS = {'applications': 'maclaw-apps', 'browser': 'maclaw-bot-browser', 'terminal': 'xfce4-terminal', 'files': 'thunar', 'home': 'maclaw-home', 'windows': 'maclaw-windows'}
 
 
 def bot_app_env_script(display):
@@ -7406,6 +7487,10 @@ def write_bot_dock(key, display, cfg):
         if not (os.path.exists(needs) or shutil.which(needs)):
             continue
         cmd = " ".join(shlex.quote(part.format(profile=profile, home=home)) for part in [str(run)] + argv)
+        if item == "applications":
+            icon = apps_dock_icon()
+        elif item in DOCK_ICON and not ensure_dock_icons()[0]:
+            icon = {"browser": "chromium", "terminal": "org.xfce.terminal", "files": "org.xfce.thunar", "home": "user-home", "windows": "preferences-system-windows"}.get(item, icon)
         desktop = "\n".join([
             "[Desktop Entry]", "Type=Application", "Name=%s" % name, "Icon=%s" % icon,
             "Exec=%s" % cmd, "StartupWMClass=%s" % wmclass.format(profile=profile), "Terminal=false", "",
@@ -7473,9 +7558,10 @@ def ensure_bot_panel(key, display, pids=None, log=None):
 
     The owner's Plank is started by XFCE autostart. A bot has no session, so
     this starts Plank once on a private bus. A later watch only checks that
-    the recorded dock is still alive: it does not rewrite the dock, restart
-    it, or kill it. A leftover xfce4-panel is quit. Never starts the full
-    taskbar and never touches Chromium. MACLAW_BOT_PANEL=0 skips the dock.
+    the recorded dock is still alive. It restarts that dock once when the
+    pinned app grid is missing from its keyfile, and does not keep restarting
+    it. A leftover xfce4-panel is quit. Never starts the full taskbar and
+    never touches Chromium. MACLAW_BOT_PANEL=0 skips the dock.
     """
     if os.environ.get("MACLAW_BOT_PANEL", "1").strip() == "0":
         return
@@ -7491,18 +7577,55 @@ def ensure_bot_panel(key, display, pids=None, log=None):
     if display == DISPLAY_MIN:
         # The session dock is not this process. Leave it alone, including
         # when it has not appeared yet: the next watch must not start a second one.
+        # A binary user db ignores the text rewrite, so pin the grid once
+        # through the session bus when that bus is already up.
+        try:
+            pin_session_dock_items(display)
+        except Exception as exc:  # a missing dconf must not stop the watch
+            print("dock items: %s" % exc, file=sys.stderr)
+        try:
+            _wrote, changed = ensure_dock_icons()
+            if changed:
+                reload_dock_icons(display)
+        except Exception as exc:  # an old icon must not stop the watch
+            print("dock icons: %s" % exc, file=sys.stderr)
         return
     panel = pids.get("panel")
+    restart_now = False
     if pid_alive(panel):
         argv = proc_argv(panel) or [""]
         if os.path.basename(argv[0]) == BOT_DOCK_NAME:
-            return
-        # A panel recorded by an older supervisor. Quit it, then start the dock
-        # below. A dock that is already the recorded process is never killed.
-        kill_pid(pids.pop("panel"))
-        kill_pid(pids.pop("panelbus", None))
+            # An already running bot dock keeps its keyfile. Rewrite and
+            # restart it once when the app grid is missing, then fall through.
+            cfg = ROOT / key / "panel-config"
+            keyfile = cfg / "glib-2.0" / "settings" / "keyfile"
+            try:
+                stale = "applications.dockitem" not in keyfile.read_text(encoding="utf-8")
+            except OSError:
+                stale = True
+            if not stale:
+                try:
+                    _wrote, changed = ensure_dock_icons()
+                    if changed:
+                        reload_dock_icons(display)
+                except Exception as exc:
+                    print("dock icons: %s" % exc, file=sys.stderr)
+                return
+            try:
+                if not write_bot_dock(key, display, cfg):
+                    return
+            except OSError:
+                return
+            kill_pid(pids.pop("panel", None))
+            kill_pid(pids.pop("panelbus", None))
+            restart_now = True
+        else:
+            # A panel recorded by an older supervisor. Quit it, then start the dock
+            # below. A dock that is already the recorded process is never killed.
+            kill_pid(pids.pop("panel", None))
+            kill_pid(pids.pop("panelbus", None))
     now = time.time()
-    if now - _bot_panel_tried.get(key, 0) < BOT_PANEL_RETRY_SECONDS:
+    if not restart_now and now - _bot_panel_tried.get(key, 0) < BOT_PANEL_RETRY_SECONDS:
         return
     _bot_panel_tried[key] = now
     if shutil.which("plank") is None or shutil.which("dbus-daemon") is None:
@@ -9263,6 +9386,771 @@ def dock_window_apply(wid, action):
     else:
         ctl_run(["xdotool", "windowmap", number])
         ctl_run(["xdotool", "windowactivate", "--sync", number])
+
+
+APP_MENU_DIRS = (
+    "/home/desktop/.local/share/applications",
+    "/usr/local/share/applications",
+    "/usr/share/applications",
+)
+APP_MENU_SKIP_IDS = frozenset((
+    "maclaw-apps.desktop",
+    "maclaw-windows.desktop",
+    "maclaw-noop-protocol.desktop",
+    "xfce4-appfinder.desktop",
+))
+APP_MENU_SKIP_CATEGORIES = frozenset((
+    "Settings", "DesktopSettings", "X-XFCE-SettingsDialog", "X-XFCE-Settings",
+    "X-GNOME-Settings-Panel", "Screensaver",
+))
+
+
+def _png_chunk(tag, data):
+    body = tag + data
+    return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+
+def _in_round_rect(x, y, x0, y0, width, height, radius):
+    if x < x0 or y < y0 or x >= x0 + width or y >= y0 + height:
+        return False
+    if x >= x0 + radius and x < x0 + width - radius:
+        return True
+    if y >= y0 + radius and y < y0 + height - radius:
+        return True
+    if x < x0 + radius and y < y0 + radius:
+        cx, cy = x0 + radius, y0 + radius
+    elif x >= x0 + width - radius and y < y0 + radius:
+        cx, cy = x0 + width - radius - 1, y0 + radius
+    elif x < x0 + radius and y >= y0 + height - radius:
+        cx, cy = x0 + radius, y0 + height - radius - 1
+    else:
+        cx, cy = x0 + width - radius - 1, y0 + height - radius - 1
+    dx, dy = x - cx, y - cy
+    return dx * dx + dy * dy <= radius * radius
+
+
+def _blank(size):
+    return [[(0, 0, 0, 0) for _x in range(size)] for _y in range(size)]
+
+
+def _blank_rect(width, height):
+    return [[(0, 0, 0, 0) for _x in range(width)] for _y in range(height)]
+
+
+def _fill(canvas, color, pred):
+    size = len(canvas)
+    for y in range(size):
+        row = canvas[y]
+        for x in range(size):
+            if pred(x, y):
+                row[x] = color
+    return canvas
+
+
+def _fill_rect(canvas, color, pred):
+    for y, row in enumerate(canvas):
+        for x in range(len(row)):
+            if pred(x, y):
+                row[x] = color
+    return canvas
+
+
+def _disc(cx, cy, radius):
+    limit = radius * radius
+    return lambda x, y: (x - cx) * (x - cx) + (y - cy) * (y - cy) <= limit
+
+
+def _encode_png_rect(canvas):
+    raw = bytearray()
+    for row in canvas:
+        raw.append(0)
+        for red, green, blue, alpha in row:
+            raw.extend((red, green, blue, alpha))
+    compressed = zlib.compress(bytes(raw), 9)
+    height = len(canvas)
+    width = len(canvas[0]) if height else 0
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", header) + _png_chunk(b"IDAT", compressed) + _png_chunk(b"IEND", b"")
+
+
+def _encode_png(canvas):
+    return _encode_png_rect(canvas)
+
+
+def apps_grid_png(size=64):
+    """Four colored rounded squares. The dock and start-menu grid."""
+    canvas = _blank(size)
+    tiles = (
+        (8, 8, (66, 133, 244)),
+        (34, 8, (234, 67, 53)),
+        (8, 34, (251, 188, 5)),
+        (34, 34, (52, 168, 83)),
+    )
+    for x0, y0, color in tiles:
+        _fill(canvas, color + (255,), lambda x, y, x0=x0, y0=y0: _in_round_rect(x, y, x0, y0, 22, 22, 6))
+    return _encode_png(canvas)
+
+
+def browser_icon_png(size=64):
+    """Flat Chrome-like mark: three color wedges around a white center."""
+    canvas = _blank(size)
+    cx = cy = (size - 1) / 2.0
+    outer, inner = 28.0, 11.0
+    wedges = ((-90, 30, (66, 133, 244)), (30, 150, (52, 168, 83)), (150, 270, (234, 67, 53)))
+
+    def wedge(x, y, start, end):
+        dx, dy = x - cx, y - cy
+        dist = math.hypot(dx, dy)
+        if dist > outer or dist < inner:
+            return False
+        angle = (math.degrees(math.atan2(dy, dx)) + 360.0) % 360.0
+        return start <= angle < end
+
+    for start, end, color in wedges:
+        _fill(canvas, color + (255,), lambda x, y, start=start, end=end: wedge(x, y, start, end))
+    _fill(canvas, (255, 255, 255, 255), _disc(cx, cy, 10))
+    _fill(canvas, (66, 133, 244, 255), _disc(cx, cy, 6))
+    return _encode_png(canvas)
+
+
+def terminal_icon_png(size=64):
+    """Dark rounded square with a light >_ prompt."""
+    canvas = _blank(size)
+    _fill(canvas, (36, 39, 46, 255), lambda x, y: _in_round_rect(x, y, 6, 6, 52, 52, 14))
+    prompt = (
+        "0011100000000000",
+        "0001110000000000",
+        "0000111000001110",
+        "0000011100011100",
+        "0000001110111000",
+        "0000000111110000",
+        "0000001110111000",
+        "0000011100011100",
+        "0000111000001110",
+        "0001110000000000",
+        "0011100000000000",
+    )
+    ink = (232, 236, 241, 255)
+    for row, bits in enumerate(prompt):
+        for col, bit in enumerate(bits):
+            if bit == "1":
+                x0, y0 = 16 + col * 2, 21 + row * 2
+                _fill(canvas, ink, lambda x, y, x0=x0, y0=y0: x0 <= x < x0 + 2 and y0 <= y < y0 + 2)
+    return _encode_png(canvas)
+
+
+def folder_icon_png(size=64, body=(252, 188, 63), tab=(232, 160, 36)):
+    """Flat yellow folder. No orange shortcut arrow."""
+    canvas = _blank(size)
+    _fill(canvas, tab + (255,), lambda x, y: _in_round_rect(x, y, 10, 14, 22, 12, 4))
+    _fill(canvas, body + (255,), lambda x, y: _in_round_rect(x, y, 8, 22, 48, 30, 8))
+    return _encode_png(canvas)
+
+
+def home_icon_png(size=64):
+    """Light gray rounded tile with a small house."""
+    canvas = _blank(size)
+    _fill(canvas, (236, 239, 244, 255), lambda x, y: _in_round_rect(x, y, 6, 6, 52, 52, 16))
+    ink = (120, 128, 140, 255)
+    _fill(canvas, ink, lambda x, y: 18 <= y <= 30 and abs(x - 31.5) <= (y - 16))
+    _fill(canvas, (236, 239, 244, 255), lambda x, y: 22 <= y <= 30 and abs(x - 31.5) <= (y - 20))
+    _fill(canvas, ink, lambda x, y: _in_round_rect(x, y, 24, 30, 16, 16, 2))
+    _fill(canvas, (236, 239, 244, 255), lambda x, y: 36 <= x <= 42 and 36 <= y <= 46)
+    return _encode_png(canvas)
+
+
+def windows_icon_png(size=64):
+    """Three flat colored triangles, not a stack of window frames."""
+    canvas = _blank(size)
+    triangles = (
+        ((66, 133, 244), 8, 34, 28, 14, 28, 34),
+        ((251, 188, 5), 32, 18, 54, 40, 32, 40),
+        ((234, 67, 53), 22, 40, 50, 40, 36, 56),
+    )
+    for color, x1, y1, x2, y2, x3, y3 in triangles:
+        _fill(canvas, color + (255,), lambda x, y, x1=x1, y1=y1, x2=x2, y2=y2, x3=x3, y3=y3: _in_triangle(x, y, x1, y1, x2, y2, x3, y3))
+    return _encode_png(canvas)
+
+
+def _in_triangle(x, y, x1, y1, x2, y2, x3, y3):
+    def side(ax, ay, bx, by):
+        return (x - bx) * (ay - by) - (ax - bx) * (y - by)
+
+    d1, d2, d3 = side(x1, y1, x2, y2), side(x2, y2, x3, y3), side(x3, y3, x1, y1)
+    has_neg = d1 < 0 or d2 < 0 or d3 < 0
+    has_pos = d1 > 0 or d2 > 0 or d3 > 0
+    return not (has_neg and has_pos)
+
+
+DOCK_ICON_PNG = {
+    "apps": apps_grid_png,
+    "browser": browser_icon_png,
+    "terminal": terminal_icon_png,
+    "files": folder_icon_png,
+    "home": home_icon_png,
+    "windows": windows_icon_png,
+}
+
+
+def dock_icon_png(name):
+    painter = DOCK_ICON_PNG.get(name)
+    return painter() if painter else b""
+
+
+def ensure_dock_icons(root=Path("/")):
+    """Write the flat dock set where GTK and Plank look, without an icon cache.
+
+    Returns True when every icon is in place. The second value is True only
+    when a file changed, so a running dock can be told to reread once.
+    """
+    root = Path(root)
+    wrote = False
+    changed = False
+    for name, path in DOCK_ICON.items():
+        target = root / path.lstrip("/")
+        blob = dock_icon_png(name)
+        if not blob:
+            continue
+        try:
+            if target.is_file() and target.read_bytes() == blob:
+                wrote = True
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            temporary = target.with_name("." + target.name + ".tmp")
+            temporary.write_bytes(blob)
+            os.chmod(str(temporary), 0o644)
+            os.replace(str(temporary), str(target))
+            wrote = True
+            changed = True
+        except OSError:
+            wrote = wrote or target.is_file()
+    return wrote, changed
+
+
+def ensure_apps_grid_icon(root=Path("/")):
+    """Write the grid icon where GTK and Plank look, without an icon cache."""
+    wrote, _changed = ensure_dock_icons(root)
+    return wrote and (Path(root) / APPS_ICON.lstrip("/")).is_file()
+
+
+def apps_dock_icon():
+    if ensure_apps_grid_icon():
+        return APPS_ICON
+    return "view-app-grid-symbolic"
+
+
+def pin_session_dock_items(display):
+    """Pin the app grid on a running session dock, once.
+
+    Plank ignores a text rewrite once the user db is binary. The session
+    bus write is what an already open desktop picks up. No bus, no write.
+    """
+    if display in _dock_items_pinned or shutil.which("dconf") is None:
+        return False
+    bus = Path("/tmp/.maclaw-dbus-%d" % display)
+    if not bus.exists():
+        return False
+    env = desktop_env(display)
+    env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=%s" % bus
+    try:
+        current = subprocess.check_output(
+            ["dconf", "read", "/net/launchpad/plank/docks/dock1/dock-items"],
+            env=env, stderr=subprocess.DEVNULL, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
+        current = b""
+    text = current.decode("utf-8", "replace").strip()
+    cleaned = clean_dock_list(text or "[]")
+    if text == cleaned and "applications.dockitem" in cleaned:
+        _dock_items_pinned.add(display)
+        return True
+    try:
+        code = subprocess.call(
+            ["dconf", "write", "/net/launchpad/plank/docks/dock1/dock-items", cleaned],
+            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if code == 0:
+        _dock_items_pinned.add(display)
+        return True
+    return False
+
+
+def desktop_entry_fields(text):
+    fields = {}
+    section = ""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            if section != "Desktop Entry" and fields:
+                break
+            continue
+        if section != "Desktop Entry" or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        fields.setdefault(key.strip(), value.strip())
+    return fields
+
+
+def desktop_flag(fields, key):
+    return str(fields.get(key, "")).strip().lower() in ("true", "1")
+
+
+def desktop_tokens(value):
+    return {part for part in re.split(r"[;,\s]+", value or "") if part}
+
+
+def desktop_exec_argv(exec_line):
+    """Exec without freedesktop field codes. Empty when it cannot be split."""
+    text = re.sub(r"(?<!%)%[fFuUdDnNickvm]", "", exec_line or "").replace("%%", "%").strip()
+    if not text:
+        return []
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return []
+
+
+def resolve_app_icon(name, roots=None):
+    name = str(name or "").strip()
+    if not name or name.startswith("-"):
+        return ""
+    if os.path.isabs(name) and os.path.isfile(name):
+        return name
+    bases = [str(path) for path in (roots or ())] or ["/usr/share/icons", "/usr/share/pixmaps"]
+    _root, ext = os.path.splitext(name)
+    names = [name]
+    if ext.lower() not in (".png", ".svg", ".xpm"):
+        names = [name + suffix for suffix in (".png", ".svg", ".xpm")]
+    themes = ("Papirus", "Papirus-Light", "Adwaita", "hicolor", "gnome")
+    sizes = ("48x48", "64x64", "32x32", "24x24", "128x128", "scalable")
+    folders = ("apps", "places", "actions", "devices", "categories", "mimetypes", "status")
+    for base in bases:
+        for theme in themes:
+            for size in sizes:
+                for folder in folders:
+                    for cand in names:
+                        path = os.path.join(base, theme, size, folder, cand)
+                        if os.path.isfile(path):
+                            return path
+        for cand in names:
+            path = os.path.join(base, cand)
+            if os.path.isfile(path):
+                return path
+    return ""
+
+
+def app_menu_rows(dirs=None, icon_fallback=""):
+    """Installed applications a person can start from the dock grid.
+
+    Settings, background services, NoDisplay and Hidden entries stay out.
+    The row is (name, icon path, desktop id, exec line).
+    """
+    rows = []
+    seen = set()
+    for folder in [Path(path) for path in (dirs or APP_MENU_DIRS)]:
+        if not folder.is_dir():
+            continue
+        for path in sorted(folder.glob("*.desktop")):
+            if path.name in seen or path.name in APP_MENU_SKIP_IDS:
+                continue
+            try:
+                fields = desktop_entry_fields(path.read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                continue
+            if fields.get("Type", "") != "Application":
+                continue
+            if desktop_flag(fields, "NoDisplay") or desktop_flag(fields, "Hidden"):
+                continue
+            if desktop_tokens(fields.get("Categories", "")) & APP_MENU_SKIP_CATEGORIES:
+                continue
+            only = desktop_tokens(fields.get("OnlyShowIn", ""))
+            if only and not only & {"XFCE", "X-XFCE", "GNOME", "GTK"}:
+                continue
+            if "XFCE" in desktop_tokens(fields.get("NotShowIn", "")):
+                continue
+            exec_line = fields.get("Exec", "").strip()
+            if not exec_line:
+                continue
+            try_exec = fields.get("TryExec", "").strip().split()
+            if try_exec and shutil.which(try_exec[0]) is None and not os.path.exists(try_exec[0]):
+                continue
+            name = fields.get("Name[zh_CN]") or fields.get("Name[zh_CN.UTF-8]") or fields.get("Name") or path.stem
+            icon = resolve_app_icon(fields.get("Icon", "")) or icon_fallback
+            seen.add(path.name)
+            rows.append((name, icon, path.name, exec_line))
+    if any(item[2] == "maclaw-browser.desktop" for item in rows):
+        rows = [item for item in rows if item[2] != "chromium.desktop"]
+    rows.sort(key=lambda item: item[0].casefold())
+    return rows[:200]
+
+
+APP_GRID_COLS = 5
+APP_GRID_CELL = 128
+APP_GRID_ICON = 64
+APP_GRID_PAGE = 20
+APP_GRID_WIDTH = APP_GRID_COLS * APP_GRID_CELL
+APP_GRID_HEIGHT = 4 * APP_GRID_CELL
+
+
+def app_grid_query(text):
+    """Search box text. Empty when the person did not type."""
+    return " ".join(str(text or "").split()).casefold()
+
+
+def app_grid_filter(rows, query):
+    """Name or desktop id contains the query. Empty query keeps the page order."""
+    needle = app_grid_query(query)
+    if not needle:
+        return list(rows)
+    return [item for item in rows if needle in item[0].casefold() or needle in item[2].casefold()]
+
+
+def app_grid_page(rows, query="", page=0, columns=APP_GRID_COLS, page_size=APP_GRID_PAGE):
+    """One page of the icon grid. The id is the desktop file, not the label."""
+    matched = app_grid_filter(rows, query)
+    page = max(0, int(page or 0))
+    start = page * page_size
+    shown = matched[start:start + page_size]
+    return {
+        "query": app_grid_query(query),
+        "page": page,
+        "pages": max(1, (len(matched) + page_size - 1) // page_size) if matched else 1,
+        "total": len(matched),
+        "columns": columns,
+        "cells": [(item[0], item[1], item[2]) for item in shown],
+    }
+
+
+def _grid_font():
+    """A CJK bitmap font already in the image. None means a letter tile."""
+    for path in (
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJKsc-Regular.otf",
+    ):
+        if os.path.isfile(path):
+            return path
+    return ""
+
+
+def _blit(canvas, src, x0, y0):
+    height, width = len(canvas), len(canvas[0])
+    for y, row in enumerate(src):
+        if y0 + y < 0 or y0 + y >= height:
+            continue
+        dest = canvas[y0 + y]
+        for x, pixel in enumerate(row):
+            if x0 + x < 0 or x0 + x >= width or pixel[3] == 0:
+                continue
+            dest[x0 + x] = pixel
+    return canvas
+
+
+def _paeth(a, b, c):
+    estimate = a + b - c
+    da, db, dc = abs(estimate - a), abs(estimate - b), abs(estimate - c)
+    if da <= db and da <= dc:
+        return a
+    if db <= dc:
+        return b
+    return c
+
+
+def _read_png(data):
+    """RGBA rows from an 8-bit PNG. None for anything the grid cannot paint."""
+    if not data or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    offset = 8
+    width = height = bit_depth = color_type = 0
+    body = b""
+    while offset + 8 <= len(data):
+        length = struct.unpack(">I", data[offset:offset + 4])[0]
+        tag = data[offset + 4:offset + 8]
+        chunk = data[offset + 8:offset + 8 + length]
+        offset += 12 + length
+        if tag == b"IHDR":
+            width, height, bit_depth, color_type = struct.unpack(">IIBB", chunk[:10])
+            if bit_depth != 8 or color_type not in (2, 6) or width < 1 or height < 1 or width > 512 or height > 512:
+                return None
+        elif tag == b"IDAT":
+            body += chunk
+        elif tag == b"IEND":
+            break
+    try:
+        raw = zlib.decompress(body)
+    except zlib.error:
+        return None
+    channels = 4 if color_type == 6 else 3
+    stride = width * channels
+    rows = []
+    prev = bytearray(stride)
+    cursor = 0
+    for _y in range(height):
+        if cursor + 1 + stride > len(raw):
+            return None
+        kind = raw[cursor]
+        scan = bytearray(raw[cursor + 1:cursor + 1 + stride])
+        cursor += 1 + stride
+        for i, value in enumerate(scan):
+            left = scan[i - channels] if i >= channels else 0
+            up = prev[i]
+            up_left = prev[i - channels] if i >= channels else 0
+            if kind == 1:
+                value = (value + left) & 255
+            elif kind == 2:
+                value = (value + up) & 255
+            elif kind == 3:
+                value = (value + ((left + up) // 2)) & 255
+            elif kind == 4:
+                value = (value + _paeth(left, up, up_left)) & 255
+            elif kind != 0:
+                return None
+            scan[i] = value
+        prev = scan
+        row = []
+        for x in range(width):
+            pixel = scan[x * channels:(x + 1) * channels]
+            if channels == 3:
+                row.append((pixel[0], pixel[1], pixel[2], 255))
+            else:
+                row.append((pixel[0], pixel[1], pixel[2], pixel[3]))
+        rows.append(row)
+    return rows
+
+
+def _fit_png(rows, size):
+    """Nearest-neighbor fit. The dock icons are already 64, so this is cheap."""
+    if not rows or size < 1:
+        return None
+    height, width = len(rows), len(rows[0])
+    fitted = []
+    for y in range(size):
+        src_y = min(height - 1, y * height // size)
+        row = rows[src_y]
+        fitted.append(tuple(row[min(width - 1, x * width // size)] for x in range(size)))
+    return fitted
+
+
+def _load_png(path, size):
+    """Read a PNG down to size. SVG and anything else become a letter tile."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    rows = _read_png(data)
+    if not rows:
+        return None
+    return _fit_png(rows, size)
+
+
+def _letter_tile(name, size=APP_GRID_ICON):
+    canvas = _blank(size)
+    _fill(canvas, (66, 133, 244, 255), lambda x, y: _in_round_rect(x, y, 4, 4, size - 8, size - 8, 14))
+    letter = (name or "?").strip()[:1].upper() or "?"
+    return canvas, letter
+
+
+def app_grid_png(view, font_path=""):
+    """Rounded translucent card: large icons, names under them, search on top.
+
+    Pillow is optional. Without it the card is still a PNG of tiles so the
+    zenity button layer has something to sit on. No taskbar, no desktop icons.
+    """
+    width, height = APP_GRID_WIDTH, APP_GRID_HEIGHT + 72
+    canvas = _blank_rect(width, height)
+    _fill_rect(canvas, (244, 247, 252, 214), lambda x, y: _in_round_rect(x, y, 0, 0, width, height, 22))
+    cells = view.get("cells") or []
+    columns = int(view.get("columns") or APP_GRID_COLS)
+    for index, cell in enumerate(cells):
+        name, icon, _desktop_id = cell
+        col, row = index % columns, index // columns
+        x0 = col * APP_GRID_CELL + (APP_GRID_CELL - APP_GRID_ICON) // 2
+        y0 = 64 + row * APP_GRID_CELL + 8
+        tile = _load_png(icon, APP_GRID_ICON) if icon else None
+        if tile:
+            _blit(canvas, tile, x0, y0)
+        else:
+            letter, _mark = _letter_tile(name)
+            _blit(canvas, letter, x0, y0)
+    return _encode_png_rect(canvas), font_path
+
+
+def app_grid_choice(returncode, stdout, stderr, cells):
+    """Map a zenity extra-button exit to a desktop id, a page step, or search.
+
+    Bookworm zenity 3.44 writes the extra-button label to stderr and exits 1,
+    the same code as Cancel. A known label launches; empty stderr closes.
+    The form's OK is search. The number in the label picks the cell, so two
+    applications with the same name still differ.
+    """
+    # zenity --extra-button exits 0 and prints that label on stdout. The form
+    # OK also exits 0, but its stdout is the search entry, not a button label.
+    # Cancel is 1. A search that merely looks like a name must not launch.
+    if returncode == 0:
+        label = (stdout or "").strip().splitlines()[-1].strip() if (stdout or "").strip() else ""
+        if label in ("上一页",):
+            return ("page", -1)
+        if label in ("下一页",):
+            return ("page", 1)
+        for index, cell in enumerate(cells or []):
+            if label == app_grid_button_label(index, cell[0]):
+                return ("launch", cell[2])
+        return ("search", app_grid_query((stdout or "").split("|", 1)[0]))
+    if returncode != 1:
+        return ("close", "")
+    label = ""
+    for line in reversed((stderr or "").splitlines()):
+        line = line.strip()
+        if line and not line.startswith("("):
+            label = line
+            break
+    if label in ("上一页",):
+        return ("page", -1)
+    if label in ("下一页",):
+        return ("page", 1)
+    number = label.split(" ", 1)[0] if label else ""
+    if number.isdigit():
+        index = int(number) - 1
+        if 0 <= index < len(cells or []):
+            return ("launch", cells[index][2])
+    return ("close", "")
+
+
+def app_grid_button_label(index, name):
+    """Visible name with a stable number, so a search string is not a button.
+
+    Zenity treats a newline in an extra-button label as a second button.
+    Keep one line and cap the width so a long Name cannot break the dialog.
+    """
+    name = " ".join(str(name or "").split()) or "应用"
+    if len(name) > 18:
+        name = name[:17] + "…"
+    return "%d %s" % (int(index) + 1, name)
+
+
+def app_grid_buttons(view):
+    """Name buttons under the painted icon card, plus a search entry.
+
+    Bookworm zenity 3.44 cannot draw an icon grid. The PNG is the rounded
+    translucent card; these buttons are the names under the icons. Search
+    stays an entry so typing does not bring back the old --list widget.
+    """
+    cells = view.get("cells") or []
+    query = view.get("query") or ""
+    text = "输入文字搜索，点名称启动"
+    if query:
+        text = "搜索“%s”，%d 个应用" % (query, int(view.get("total") or 0))
+    argv = ["zenity", "--forms", "--title=应用",
+            "--width=%d" % APP_GRID_WIDTH, "--height=%d" % (APP_GRID_HEIGHT + 120),
+            "--text=%s" % text,
+            "--add-entry=搜索",
+            "--separator=|", "--ok-label=搜索", "--cancel-label=关闭"]
+    for index, cell in enumerate(cells):
+        argv.append("--extra-button=%s" % app_grid_button_label(index, cell[0]))
+    if int(view.get("page") or 0) > 0:
+        argv.append("--extra-button=上一页")
+    if int(view.get("page") or 0) + 1 < int(view.get("pages") or 1):
+        argv.append("--extra-button=下一页")
+    return argv
+
+
+def app_menu_command(rows):
+    """Icon-grid launcher. Kept so callers that only need a command still work.
+
+    The live window is app_grid_buttons over app_grid_png. This command is
+    the search entry plus one button per listed application, not a --list.
+    """
+    view = app_grid_page(rows)
+    return app_grid_buttons(view)
+
+
+def launch_desktop_app(desktop_id, exec_line):
+    """Start one listed application. gtk-launch handles field codes."""
+    if not desktop_id or "/" in desktop_id or not desktop_id.endswith(".desktop"):
+        return False
+    env = os.environ.copy()
+    env.pop("NO_AT_BRIDGE", None)
+    if shutil.which("gtk-launch"):
+        argv = ["gtk-launch", desktop_id]
+    else:
+        argv = desktop_exec_argv(exec_line)
+    if not argv or not argv[0]:
+        return False
+    try:
+        subprocess.Popen(argv, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return True
+
+
+def app_grid_show(rows, query="", page=0):
+    """Paint the card, then ask zenity which name or search was chosen.
+
+    Returns (action, value). action is launch, search, page, or close.
+    """
+    view = app_grid_page(rows, query, page)
+    png, _font = app_grid_png(view)
+    path = Path("/tmp/maclaw-app-grid-%d.png" % os.getpid())
+    try:
+        path.write_bytes(png)
+    except OSError:
+        path = None
+    argv = app_grid_buttons(view)
+    if path is not None:
+        argv[1:1] = ["--window-icon", str(path)]
+    env = os.environ.copy()
+    env["NO_AT_BRIDGE"] = "1"
+    try:
+        picked = subprocess.run(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        return ("close", "")
+    finally:
+        if path is not None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+    stdout = picked.stdout.decode("utf-8", "replace")
+    stderr = picked.stderr.decode("utf-8", "replace")
+    return app_grid_choice(picked.returncode, stdout, stderr, view.get("cells") or [])
+
+
+def dock_app_grid():
+    """Leftmost dock item: rounded icon grid of installed applications.
+
+    Typing in the search entry filters the same list. Clicking a name
+    starts that application. Does not start xfce4-panel or xfdesktop,
+    and does not put icons on the wallpaper.
+    """
+    os.environ.setdefault("DISPLAY", ":20")
+    ensure_dock_icons()
+    fallback = APPS_ICON if os.path.isfile(APPS_ICON) else ""
+    rows = app_menu_rows(icon_fallback=fallback)
+    if shutil.which("zenity") is None:
+        print("zenity is not installed", file=sys.stderr)
+        return 1
+    query, page = "", 0
+    for _turn in range(12):
+        action, value = app_grid_show(rows, query, page)
+        if action == "search":
+            query, page = value, 0
+            continue
+        if action == "page":
+            page = max(0, page + int(value))
+            continue
+        if action != "launch":
+            return 0
+        match = next((item for item in rows if item[2] == value), None)
+        if match is None:
+            return 0
+        launch_desktop_app(match[2], match[3])
+        return 0
+    return 0
 
 
 def dock_window_switcher():

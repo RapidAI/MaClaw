@@ -210,9 +210,9 @@ print("google.com" in (home / ".local/share/applications/maclaw-home.desktop").r
 (root / "etc/xdg/picom.conf").write_text("corner-radius = 0;\n")
 sup.install_browser_integration(root)
 written = (root / "etc/xdg/picom.conf").read_text()
-print("corner-radius = 12;" in written, "window_type = 'popup_menu'" in written, "_NET_WM_STATE_MAXIMIZED_VERT" in written)
+print("corner-radius = 16;" in written, "window_type = 'popup_menu'" in written, "_NET_WM_STATE_MAXIMIZED_VERT" in written)
 `)
-	want := "Name=主目录\nTrue\nTrue\ndock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'windows.dockitem', 'my-app.dockitem']\nlock-items=true\nTrue True True True True\nFalse\nTrue True True"
+	want := "Name=主目录\nTrue\nTrue\ndock-items=['applications.dockitem', 'maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'windows.dockitem', 'my-app.dockitem']\nlock-items=true\nTrue True True True True\nFalse\nTrue True True"
 	if out != want {
 		t.Fatalf("got %q", out)
 	}
@@ -220,7 +220,7 @@ print("corner-radius = 12;" in written, "window_type = 'popup_menu'" in written,
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"corner-radius = 12;", "window_type = 'dock'", "_NET_WM_STATE_FULLSCREEN"} {
+	for _, want := range []string{"corner-radius = 16;", "window_type = 'dock'", "_NET_WM_STATE_FULLSCREEN"} {
 		if !strings.Contains(string(picom), want) {
 			t.Errorf("picom.conf lacks %q", want)
 		}
@@ -249,7 +249,7 @@ sup.ensure_bot_panel("a" * 16, sup.DISPLAY_MIN)
 sup.ensure_bot_panel("a" * 16, sup.DISPLAY_MIN)
 print(killed)
 print(any("xfce4-panel" in " ".join(item) for item in spawned))
-print("TopRoundness=10" in sup.BOT_DOCK_THEME, "FillStartColor=255;;255;;255;;175" in sup.BOT_DOCK_THEME)
+print("TopRoundness=18" in sup.BOT_DOCK_THEME, "FillStartColor=255;;255;;255;;150" in sup.BOT_DOCK_THEME)
 print([item[0] for item in sup.BOT_DOCK_APPS])
 `)
 	if !strings.Contains(out, "[('panel', 20), ('panel', 20)]") || strings.Contains(out, "4242") {
@@ -258,8 +258,60 @@ print([item[0] for item in sup.BOT_DOCK_APPS])
 	if !strings.Contains(out, "False") || !strings.Contains(out, "True True") {
 		t.Fatalf("dock shape: %q", out)
 	}
-	if !strings.Contains(out, "['browser', 'terminal', 'files', 'home', 'windows']") {
+	if !strings.Contains(out, "['applications', 'browser', 'terminal', 'files', 'home', 'windows']") {
 		t.Fatalf("dock order: %q", out)
+	}
+}
+
+func TestAppGridListsUsableAppsAndSkipsSettings(t *testing.T) {
+	out := runSupervisorPython(t, `
+apps = tmp / "applications"
+apps.mkdir()
+def write(name, body):
+    (apps / name).write_text(body)
+write("xfce4-terminal.desktop", "[Desktop Entry]\nType=Application\nName=终端\nIcon=org.xfce.terminal\nExec=xfce4-terminal\nCategories=System;TerminalEmulator;\n")
+write("libreoffice-writer.desktop", "[Desktop Entry]\nType=Application\nName=Writer\nExec=libreoffice --writer %U\nCategories=Office;\n")
+write("mousepad.desktop", "[Desktop Entry]\nType=Application\nName=Mousepad\nExec=mousepad %F\nCategories=Utility;TextEditor;\n")
+write("ristretto.desktop", "[Desktop Entry]\nType=Application\nName=Ristretto\nExec=ristretto %F\nCategories=Graphics;Viewer;\n")
+write("chromium.desktop", "[Desktop Entry]\nType=Application\nName=Chromium\nExec=chromium %U\nCategories=Network;WebBrowser;\n")
+write("maclaw-browser.desktop", "[Desktop Entry]\nType=Application\nName=浏览器\nExec=/usr/bin/maclaw-browser\nCategories=Network;WebBrowser;\n")
+write("xfce4-appearance-settings.desktop", "[Desktop Entry]\nType=Application\nName=外观\nExec=xfce4-appearance-settings\nCategories=XFCE;Settings;DesktopSettings;\n")
+write("hidden.desktop", "[Desktop Entry]\nType=Application\nName=Hidden\nExec=true\nNoDisplay=true\n")
+write("gone.desktop", "[Desktop Entry]\nType=Application\nName=Gone\nExec=true\nHidden=true\n")
+write("kdeonly.desktop", "[Desktop Entry]\nType=Application\nName=KDE\nExec=true\nOnlyShowIn=KDE;\n")
+write("service.desktop", "[Desktop Entry]\nType=Application\nName=服务\nDBusActivatable=true\n")
+write("missing.desktop", "[Desktop Entry]\nType=Application\nName=缺失\nExec=/usr/bin/missing-tool\nTryExec=/usr/bin/missing-tool\n")
+rows = sup.app_menu_rows([apps])
+names = [item[0] for item in rows]
+ids = [item[2] for item in rows]
+print("终端" in names, "Writer" in names, "Mousepad" in names, "Ristretto" in names, "浏览器" in names)
+print("Chromium" in names, "外观" in names, "Hidden" in names, "Gone" in names, "KDE" in names, "服务" in names, "缺失" in names)
+print(sup.CLEAN_DOCK_ITEMS[0], sup.BOT_DOCK_APPS[0][0])
+menu = sup.app_menu_command(rows)
+print("xfce4-panel" in " ".join(menu), "xfdesktop" in " ".join(menu), "--list" in menu)
+view = sup.app_grid_page(rows, "writer")
+print(view["total"] == 1, view["cells"][0][2] == "libreoffice-writer.desktop")
+png, _font = sup.app_grid_png(sup.app_grid_page(rows))
+print(png[:8] == bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), png[25] == 6)
+print(sup.app_grid_choice(0, "1 Writer", "", view["cells"]) == ("launch", "libreoffice-writer.desktop"))
+print(sup.app_grid_choice(0, "终端", "", []) == ("search", "终端"))
+print(sup.app_grid_choice(1, "", "", []) == ("close", ""))
+print(sup.app_grid_page(rows, "", 1)["page"] == 1)
+print("\n" not in sup.app_grid_button_label(0, "a\nb"), len(sup.app_grid_button_label(0, "x" * 40)) <= 22)
+print(sup.desktop_exec_argv("libreoffice --writer %U"))
+print(all(sup.dock_icon_png(name)[:8] == bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) for name in ("apps", "browser", "terminal", "files", "home", "windows")))
+print("maclaw-terminal.png" in sup.TERMINAL_LAUNCHER, "maclaw-files.png" in sup.FILES_LAUNCHER, "maclaw-home.png" in sup.HOME_LAUNCHER, "maclaw-windows.png" in sup.WINDOWS_LAUNCHER)
+root = tmp / "rootfs"
+(root / "home/desktop/.config/plank/dock1/launchers").mkdir(parents=True)
+sup.install_clean_dock(root)
+launcher = (root / "home/desktop/.local/share/applications/maclaw-apps.desktop").read_text()
+print("desktop_supervisor.py apps" in launcher, "NoDisplay=true" in launcher, "xfce4-panel" not in launcher)
+print(all((root / path.lstrip("/")).is_file() for path in sup.DOCK_ICON.values()))
+print((root / "home/desktop/.config/plank/dock1/launchers/applications.dockitem").is_file())
+`)
+	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue"
+	if out != want {
+		t.Fatalf("app grid: %q", out)
 	}
 }
 
@@ -268,13 +320,13 @@ func TestMaximizedWindowStopsAboveDock(t *testing.T) {
 root = tmp / "rootfs"
 xml = root / "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
 xml.parent.mkdir(parents=True)
-xml.write_text('<channel name="xfwm4" version="1.0">\n  <property name="general" type="empty">\n    <property name="button_layout" type="string" value="O|HMC"/>\n  </property>\n</channel>\n')
+xml.write_text('<channel name="xfwm4" version="1.0">\n  <property name="general" type="empty">\n    <property name="button_layout" type="string" value="|HMC"/>\n  </property>\n</channel>\n')
 sup.install_dock_margin(root)
 text = xml.read_text()
 sup.install_dock_margin(root)
 print(sup.DOCK_RESERVE_PX)
 print(text.count("margin_bottom"), xml.read_text().count("margin_bottom"))
-print('value="%d"' % sup.DOCK_RESERVE_PX in text, "O|HMC" in text)
+print('value="%d"' % sup.DOCK_RESERVE_PX in text, "|HMC" in text)
 print(sup.dock_work_area([0, 0, 1280, 720], [1280, 720]))
 print(sup.dock_work_area([0, 0, 1280, 720 - sup.DOCK_RESERVE_PX], [1280, 720]))
 print("hide-mode='none'" in sup.BOT_DOCK_SETTINGS)
@@ -351,8 +403,12 @@ func TestDefaultWallpaperIsLightGrayBlueDiagonal(t *testing.T) {
 				t.Fatalf("default wallpaper must stay empty: %s", path)
 			}
 		case "image/Dockerfile.v2":
-			if !strings.Contains(string(body), "gradient:'#eef2f7-#c5ced9'") || !strings.Contains(string(body), "-rotate 45") || strings.Contains(string(body), "radial-gradient") {
+			text := string(body)
+			if !strings.Contains(text, "(x+y)/den") || !strings.Contains(text, "gray-gradient.png") || strings.Contains(text, "-rotate 45") || strings.Contains(text, "radial-gradient") {
 				t.Fatalf("image default wallpaper is not the diagonal gray-blue: %s", path)
+			}
+			if !strings.Contains(text, "197,206,217") || strings.Contains(text, "-crop 1920x1200") {
+				t.Fatalf("image wallpaper still rotates or crops a white corner: %s", path)
 			}
 		case "image/theme/maclaw-theme-variant.sh":
 			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/gray-gradient.png;") {
