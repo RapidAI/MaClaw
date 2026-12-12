@@ -429,12 +429,21 @@ func (m *Model) ResetDimension(dimension string) error {
 }
 
 // Save persists dimensions and evidence rows in one transaction.
+//
+// 落盘前先结算一次过期（§19.73）：过期是**运行期**的事实 —— 一条维度过了
+// TTL 就要当场归零置信度、写上过期标记，不用等下次重启。以前只在载入时
+// 结算（`NewModelForOwner`），于是开着机器跑上几个月，画像里那条早就过了
+// TTL 的结论还带着原来的置信度，上云那份文档也把它当成一条新鲜的结论。
+//
+// 结算放在**写**这条路上，不放在读的路上：诊断、预览、导出必须用只读那把
+// 尺子（§19.61）—— 读的时候改状态等于「读的时候写」。
 func (m *Model) Save() error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.store == nil || m.store.db == nil {
 		return fmt.Errorf("user model store is closed")
 	}
+	m.expireStaleLocked(time.Now())
 	return saveUserProfile(m.store.db, m.profile)
 }
 
@@ -577,7 +586,12 @@ func (d *Dimension) IsExpired(now time.Time, ttl time.Duration) bool {
 func (m *Model) ExpireStale(now time.Time) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.expireStaleLocked(now)
+}
 
+// expireStaleLocked 是 ExpireStale 的锁内版本 —— 落盘那条路上已经拿着写锁，
+// 不能再调 ExpireStale（RWMutex 不可重入，调一次就是自己等自己）。
+func (m *Model) expireStaleLocked(now time.Time) int {
 	expired := 0
 	for _, name := range DimensionNames {
 		dim := m.getDimension(name)
