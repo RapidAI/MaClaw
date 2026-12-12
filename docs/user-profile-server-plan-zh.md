@@ -7186,3 +7186,93 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 
 ---
 
+## §19.102 轮七十四的部署记录（8.6.0.12922）
+
+### 一、这一轮部署了什么
+
+| | |
+| --- | --- |
+| 版本 | **8.6.0.12922**（`build_number` 12921 → 12922） |
+| 画像代码 | `corelib/user/taboo_object.go`（新，尺子搬进采集层）+ `corelib/user/evidence.go` + `corelib/user/correction.go` + `guiapp/bubao_profile_recall.go` |
+| 画像测试 | `corelib/user/taboo_object_test.go`（新）+ `guiapp/profile_taboo_object_test.go`（新） |
+| 文档 | `docs/user-profile-server-plan-zh.md`（§19.101 + §19.62 落点表同步） |
+| 提交 | `f2a2ad04`「fix(profile): 雷区对象取对跨度 —— 那件事可能在触发词**前面**」（**只含 7 个画像文件**，推前 `git diff origin/main..HEAD --name-only` 逐条核过） |
+
+### 二、怎么部署的
+
+部署来源是**主工作树**（它带别人会话的 WIP，只有它能编出能跑的二进制）。做法与轮七十三
+一样：
+
+1. 把「主工作树 HEAD → 本轮提交」在**全部画像路径**上的差量做成一份合并补丁
+   （`.tmp/r74-deploy.patch`，**47 个文件 / 15 个新增**）—— 路径清单**不按本轮改了什么挑**，
+   是一份完整的画像路径集；
+2. `git apply --check` 通过后在主工作树 `git apply`；
+3. 递增 `build_number` 与 `guiapp/frontend/src/version.ts`，跑前端 prebuild + build，
+   生成版本资源，`go build -tags wails3,desktop,production` 出 `dist/MaClaw_amd64.new.exe`；
+4. `verify-frontend-welcome` + `windowsresgen --verify` 过；
+5. **回退段包在 `finally` 里**：`git checkout --` 把画像路径还原到部署前状态（`build_number`
+   与 `version.ts` 的递增保留在树里，按惯例不提交）；
+6. 换装 + 五份副本 + 起客户端。
+
+### 三、指纹
+
+**本轮新增的符号全部 True**（尺子搬到了 `corelib/user`，符号名也跟着换了）：
+
+| 符号 | 结果 | 符号 | 结果 |
+| --- | --- | --- | --- |
+| `TabooObjectKeyword` | ✅ True | `TabooObjectContent` | ✅ True |
+| `tabooObjectStripPrefix` | ✅ True | `tabooObjectTrimPrefix` | ✅ True |
+| `tabooObjectStripTrailer` | ✅ True | `tabooObjectStripSuffix` | ✅ True |
+| `tabooObjectEndsWithLatinWord` | ✅ True | `tabooObjectWordRune` | ✅ True |
+| `extractTabooObject` | ✅ True | `extractTabooHeadObject` | ✅ True |
+| `tabooHeadObject` | ✅ True | `8.6.0.12922` | ✅ True |
+
+**轮七十三那三个符号现在是 False —— 这不是回归**：
+
+| 旧符号 | 现在 | 为什么 |
+| --- | --- | --- |
+| `bubaoProfileStripTabooSuffix` | ❌ False | 搬走了，现在是 `tabooObjectStripSuffix`（✅ True） |
+| `bubaoProfileEndsWithLatinWord` | ❌ False | 搬走了，现在是 `tabooObjectEndsWithLatinWord`（✅ True） |
+| `bubaoProfileTabooStripRounds` | ❌ False | 搬走了，现在是 `tabooObjectStripRounds`；它本来就是 `const`，`-s -w` 剥掉符号表后查不到（§19.100 第五节已记过） |
+
+同样查不到名字的还有 `TabooObjectPoliteness` / `TabooObjectPointers` / `TabooObjectVerbs` /
+`TabooObjectSuffixes` / `TabooObjectTrailers` —— 它们是**包级 var（切片字面量）**，被 `-s`
+去掉了符号，这类只能回源码看（与 §19.100 里 `bubaoProfileTabooSuffixes` /
+`negationMarkers` 同一回事）。
+
+### 四、换装与验证
+
+| 项 | 结果 |
+| --- | --- |
+| 五份副本 | `dist/MaClaw_amd64.exe`、`dist/MaClaw.exe`、`build/bin/MaClaw.exe`、`guiapp/gui.exe`、`guiapp/frontend/gui.exe` 全 **8.6.0.12922** |
+| 前端产物 | 二进制里是本轮的 `assets/index-CFZMSdyi.js`（轮七十三那版是 `index-CBNXFOgh.js`） |
+| 客户端 | PID 53116，版本 8.6.0.12922 |
+| 画像库 | **零变化**：部署前停掉客户端取基线，部署后再取 —— `user_model.db`、`user_model.db-shm`、`user_model.db-wal`、四个 `user_model.owner-*.db` 与那份 batch-queue json，**8 个文件的 SHA256 逐字节一致**（shadow 模式下画像不参与，也不落盘） |
+| 收尾 | 补丁带进来的 **15 个新文件逐个 `rm`**（走回收站，可恢复）；主工作树的画像路径回到部署前状态，只留 `build_number` / `version.ts` 的递增 |
+
+### 五、全包回归这一轮是多少条 FAIL
+
+§19.100 第六节已经定性：那个数字在**包级 `ok` 旁边**出现，判据只能是数 `-v` 里的
+`--- FAIL:` 行。本轮（`706.487s`）：
+
+| 项 | 结果 |
+| --- | --- |
+| `--- PASS:` 行 | 6964 |
+| `--- FAIL:` 行 | **80**（80 条都互不相同） |
+| 其中**画像相关**的 | **0 条** |
+| 包级摘要 | `ok  github.com/RapidAI/CodeClaw/corelib/... guiapp  706.487s` |
+
+80 条与轮七十三那 77~80 条是**同一批** Windows 环境型 flake（配置库 `TempDir RemoveAll`
+句柄竞态、Windows 路径分隔符、要联网的探针），全部落在配置写入、项目检索、技能执行、
+静默更新、OCR 这些地方 —— **本轮改动没有新增任何一条**。
+
+### 六、这一轮仍然没有解决的
+
+- §19.101 第十节那四条（指件指示词不剥是**有意**的、「每次」不算一次性吐槽、IM 动作、
+  真机批次）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推** ——
+  本次部署的前端 prebuild 末步（绑定漂移守门）报的还是那个 `GetDesktopBotConversation`，
+  与本轮画像改动无关；
+- 换装脚本那 1 秒等待没修（这轮又没撞上）。
+
+---
