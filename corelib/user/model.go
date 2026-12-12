@@ -140,10 +140,13 @@ func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
 	// 放在过期结算**之后**：落盘那份要连结算一起落（§19.73）—— 落一份
 	// 没结算过的东西，等于把过期又写回磁盘。
 	if ProfileModeCollects() {
-		// **拆在前、补在后**：拆分出来的新取值也要有时刻（§19.76）。
+		// **拆在前、归一在中、补在后**：拆分出来的新取值也要有时刻（§19.76）。
 		split := migrateLegacySplitValues(&model.profile)
+		// 存量归一（§19.77）：同一把尺子（§19.44 的 normalizeProfileValue），
+		// 存量与新写入必须落成同一份画像。
+		normalized := migrateLegacyNormalization(&model.profile)
 		stamped := stampLegacyValueTimes(&model.profile, time.Now())
-		if split || stamped {
+		if split || normalized || stamped {
 			_ = model.Save()
 		}
 	}
@@ -522,9 +525,10 @@ func (m *Model) FormatForPrompt() string {
 			// 过期：置信度归零、值保留，但不再进提示词。
 			continue
 		}
-		// 取值级时效（§19.76）：过期的取值不再进提示词 ——
-		// 值保留、仍可查（§15.3 的「过期不等于删除」）。
-		fresh := dim.FreshValues(now, DimensionTTL(name))
+		// 取值级时效与条数上限（§19.76、§19.77）：过期的取值不再进提示词，
+		// 超量的只留最近提到的那些 —— 值保留、仍可查（§15.3 的「过期不等于
+		// 删除」）。两件事同一把尺子（§19.65）。
+		fresh := dim.PromptValues(now, DimensionTTL(name))
 		if len(fresh) == 0 {
 			continue
 		}
@@ -562,8 +566,9 @@ func (m *Model) FormatHumanLayer() string {
 			if dim == nil || dim.IsExpired(now, DimensionTTL(member)) {
 				continue
 			}
-			// 取值级时效（§19.76）：过期的取值不再进这一段。
-			fresh := dim.FreshValues(now, DimensionTTL(member))
+			// 取值级时效与条数上限（§19.76、§19.77）：与提示词那一面同一把
+			// 尺子（§19.65）。
+			fresh := dim.PromptValues(now, DimensionTTL(member))
 			if len(fresh) == 0 {
 				continue
 			}
@@ -679,6 +684,68 @@ func (d *Dimension) FreshValues(now time.Time, ttl time.Duration) []string {
 		}
 	}
 	return fresh
+}
+
+// maxPromptValues 是一条维度最多进提示词与推荐几条取值（§19.77）。
+//
+// 会话额度是每维 5 个**单次会话**的取值（§19.3）；跨会话看的是长期 ——
+// 10 条装得下一个人真正常用的语言/工具/领域，又不至于把上下文撑爆。
+//
+// **用户明说的不设上限**：user_confirmed（用户亲口确认过）与雷区（TTL=0，
+// 用户亲口说的「别做 X」）少一条都可能出事 —— 助手会开始做被砍掉的那件事。
+const maxPromptValues = 10
+
+// PromptValues 返回这一维现在该进提示词与推荐的取值。
+//
+// **同一把尺子**（§19.65），两件事一起做：
+//
+//   - 按**取值级**时效滤掉过期的（§19.76）：每条取值按自己的时刻算；
+//   - 按条数上限取最近提到的那些（§19.77）。
+//
+// 限的是**进模型上下文**的条数，库里那些一条都不删（过期不等于删除，
+// §15.3）：诊断面与工具查看仍看得到全部，上云那份文档也带全部。
+//
+// **没有取值级时刻表 → 不截断**：判断不了哪条最近，截断就是瞎砍。
+func (d *Dimension) PromptValues(now time.Time, ttl time.Duration) []string {
+	if d == nil {
+		return nil
+	}
+	fresh := d.FreshValues(now, ttl)
+	if len(fresh) <= maxPromptValues {
+		return fresh
+	}
+	if d.UserConfirmed || ttl <= 0 || len(d.ValueUpdatedAt) == 0 {
+		// 用户明说的（确认过的、雷区）一条都不能少；没有取值级时刻表的
+		// 判不出哪条最近，砍就是瞎砍。
+		return fresh
+	}
+	// 按取值级时刻倒序：最近提到的排前面。时刻相同按取值名排 —— 要稳定。
+	type stampedValue struct {
+		value string
+		at    time.Time
+	}
+	entries := make([]stampedValue, 0, len(fresh))
+	for _, value := range fresh {
+		entries = append(entries, stampedValue{value: value, at: d.valueTimestamp(value)})
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		if !entries[i].at.Equal(entries[j].at) {
+			return entries[i].at.After(entries[j].at)
+		}
+		return entries[i].value < entries[j].value
+	})
+	kept := make(map[string]bool, maxPromptValues)
+	for i := 0; i < len(entries) && i < maxPromptValues; i++ {
+		kept[entries[i].value] = true
+	}
+	// 输出仍是原来的顺序：上限只管条数，不改呈现。
+	out := make([]string, 0, len(kept))
+	for _, value := range fresh {
+		if kept[value] {
+			out = append(out, value)
+		}
+	}
+	return out
 }
 
 // copyValueUpdatedAt 复制取值级时刻表（不共享同一张 map）。

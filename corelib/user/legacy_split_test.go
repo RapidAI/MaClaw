@@ -161,24 +161,24 @@ func TestLegacySplitKeepsConfidenceAndTimestamp(t *testing.T) {
 }
 
 // TestLegacySplitLeavesSingleValueDimensionsAlone：单值维度一条就是一条
-// （§19.72），这一轮不碰它。
+// （§19.72），**拆分**迁移不碰它。
+//
+// 这一条以前是端到端的（载入一份老画像，看那一维还在不在）—— §19.77 加了
+// 存量归一之后，单值维度**会**被归一迁移改写（「高级」→「senior」），端到端
+// 就分不清是拆分还是归一动的手了。改成单元级：直接调拆分迁移，断言它一个
+// 字都不改单值维度。端到端那层由 legacy_normalize_test.go 盯着。
 func TestLegacySplitLeavesSingleValueDimensionsAlone(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "user_model.json")
-	writeLegacyDimension(t, path, DimensionTechnicalLevel, Dimension{
+	profile := Profile{}
+	profile.TechnicalLevel = Dimension{
 		Value:      "高级",
 		Confidence: 0.8,
 		UpdatedAt:  time.Now(),
-	})
-
-	m, err := NewModel(path)
-	if err != nil {
-		t.Fatalf("NewModel: %v", err)
 	}
-	defer m.Close()
-
-	dim, _ := m.DimensionSnapshot(DimensionTechnicalLevel)
-	if dim.Value != "高级" {
-		t.Fatalf("value = %q, want %q —— 单值维度不该被这一轮迁移改写", dim.Value, "高级")
+	if migrateLegacySplitValues(&profile) {
+		t.Fatalf("split migration reported a change on a profile with no blob")
+	}
+	if profile.TechnicalLevel.Value != "高级" {
+		t.Fatalf("value = %q, want %q —— 拆分迁移不碰单值维度", profile.TechnicalLevel.Value, "高级")
 	}
 }
 

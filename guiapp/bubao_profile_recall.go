@@ -173,15 +173,17 @@ func bubaoProfileDimensionValues(profile user.Profile, name string) []string {
 	if !ok {
 		return nil
 	}
-	if ttl := user.DimensionTTL(name); ttl > 0 && dim.IsExpired(time.Now(), ttl) {
+	ttl := user.DimensionTTL(name)
+	if ttl > 0 && dim.IsExpired(time.Now(), ttl) {
 		return nil
 	}
-	values := dim.Values
-	if len(values) == 0 {
-		if value := strings.TrimSpace(dim.Value); value != "" {
-			values = []string{value}
-		}
-	}
+	// **同一把尺子**（§19.65）：取值级时效与条数上限都在这一把里 ——
+	// 推荐面与提示词面必须一致：过了期的取值不该推今天的活（§15.3），
+	// 一堆取值也不该把推荐撑爆（§19.77）。
+	//
+	// 这一处以前只按**维度级**过期过滤：同一条维里某一条取值过期了，它照样
+	// 跟着进推荐 —— 用户半年前才说过的偏好，还在推今天的活。
+	values := dim.PromptValues(time.Now(), ttl)
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if value = strings.TrimSpace(value); value != "" {
