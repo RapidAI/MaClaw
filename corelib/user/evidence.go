@@ -325,7 +325,8 @@ func hitNegatedAt(msg string, pos int) bool {
 			return true
 		}
 	}
-	return false
+	// 紧挨着的那个「不」也是否定 —— 与纠正路共用一把尺子（§19.65）。
+	return negatedByTrailingBu(head)
 }
 
 // keywordHitPositions 给出关键词在消息里的所有命中位置（字节偏移）。
@@ -470,6 +471,15 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 证据也带上对象：光有「别再」这个触发词，画像里看不出用户说了
 			// 什么，§17.1 的逐条核对在这一维上做不了。
 			object := extractSignalObject(clause, keyword)
+			// 一两个字的雷区不写 —— 与纠正路同一把尺子（纠正路早就认这条：
+			//「一两个字多半是口气话」）。
+			//
+			// 雷区是**硬过滤**：匹配面是「候选文案里含这个词」，而「问」「做」
+			// 这种字几乎出现在每一条候选里 —— 写进去等于把整张推荐表清空。
+			// 用户说「以后别问了」时真正该记住的不是「问」这个字。
+			if len([]rune(object)) < 2 {
+				break
+			}
 			if c.tryUpdate(DimensionTaboos, object, Evidence{
 				Observation: fmt.Sprintf("中文关键词命中: %s（观察到：%s）", keyword, object),
 				Timestamp:   time.Now(),

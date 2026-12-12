@@ -162,6 +162,32 @@ var negationMarkers = []string{
 	"别", "勿", "甭",
 }
 
+// negatedByTrailingBu 说命中之前**紧挨着**的那个「不」否定了这次命中。
+//
+// 固定短语表只覆盖了否定里最常见的一类（不要 / 不用 / 不再 / …）。中文里更
+// 常见的一类是**动词前的「不」**：「不写」「不做」「不搞」「不改用」—— 它们
+// 不在表里，于是用户明说的「以后不写 Python」被记成「偏好语言 = Python」：
+// 画像与用户明说的话矛盾（§17.1 点名的第三类离谱项），而且那一维 180 天
+// 过期，写进去当天还改不动。
+//
+// 判据：命中之前紧挨着的那个「不」（中间最多隔一个字）：
+//
+//   - 「以后都不写测试」→ 命中之前是「不写」→ 否定 ✓
+//   - 「以后用 Go 写」→ 命中之前没有「不」→ 不否定 ✓
+//   - 「不仅要用 PDF」→ 「不」离命中点隔了两个字 → 不否定 ✓（「不仅」是肯定）
+//
+// 宁可漏、不可错（§10.3）：认错一次就在画像里留一条**相反**的结论。
+func negatedByTrailingBu(head string) bool {
+	runes := []rune(strings.TrimSpace(head))
+	if len(runes) == 0 {
+		return false
+	}
+	if runes[len(runes)-1] == '不' {
+		return true
+	}
+	return len(runes) >= 2 && runes[len(runes)-2] == '不'
+}
+
 // correctionStanceHolds 说匹配点所在的那一小句算不算「往后的立场」。
 //
 // 两种情况不算：
@@ -184,6 +210,10 @@ func correctionStanceHolds(msg string, start int) bool {
 		if strings.Contains(head, marker) {
 			return false
 		}
+	}
+	// 紧挨着的那个「不」也是否定 —— 与关键词路共用一把尺子（§19.65）。
+	if negatedByTrailingBu(head) {
+		return false
 	}
 	return true
 }
