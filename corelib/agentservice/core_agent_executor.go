@@ -2433,6 +2433,7 @@ func (c *coreAgentCallbacks) coreToolSpecs() []coreToolSpec {
 		specFromCoreTool("send_file", "", c.imFileHandler != nil, imFileReason),
 		specFromCoreTool("send_to_im", "", c.imFileHandler != nil, imFileReason),
 		specFromCoreTool("knowledge_search", knowledge.KnowledgeSearchToolDescription, knowledgeOK, knowledgeReason),
+		specFromCoreTool(agent.ACPAgentToolName, acpAgentToolDescription(), c.acpAgentEnabled(), c.acpAgentDisabledReason()),
 		{
 			Name:           "knowledge_image_search",
 			Description:    "Search only imported knowledge-base images by OCR text, visual description, filename, and surrounding document context. Use when the user asks to find, show, view, select, or compare stored images. Results include safe display markers; when the user asks to see an image, copy its exact marker unchanged onto its own line in the final answer.",

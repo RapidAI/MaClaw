@@ -380,6 +380,11 @@ func (a *App) understandDesktopBotTask(content, phase, lang string, earlier []st
 	roster := parseDesktopBotRoster(catalog)
 	userPrompt := desktopBotUnderstandUser(text, phase, lang, earlier, persona, userPref)
 	systemPrompt := desktopBotUnderstandSystem
+	// The external ACP agent is only mentioned when this desktop really has
+	// one configured, so the card never asks for a capability that is absent.
+	if hint := desktopBotACPAgentHint(a); hint != "" {
+		systemPrompt += hint
+	}
 	if rosterPrimary(roster) {
 		if mb := a.multiBot(); mb != nil {
 			mb.ensureWatch()

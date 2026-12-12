@@ -503,6 +503,27 @@ type AppConfig struct {
 	// AcpHostMirrorUI: when true (default), Mode B token/progress also emits
 	// AI assistant Wails events so the GUI chat surface can mirror activity.
 	AcpHostMirrorUI *bool `json:"acp_host_mirror_ui,omitempty"`
+	// ACP client: MaClaw calls an external Agent Client Protocol agent as a
+	// client. Nil AcpClientEnabled means off — the operator opts in by
+	// pointing the GUI at an external ACP implementation.
+	AcpClientEnabled *bool `json:"acp_client_enabled,omitempty"`
+	// AcpAgentCommand is the executable of the external ACP agent (stdio
+	// transport). Empty means no agent is configured.
+	AcpAgentCommand string `json:"acp_agent_command,omitempty"`
+	// AcpAgentArgs are extra arguments for the agent command.
+	AcpAgentArgs string `json:"acp_agent_args,omitempty"`
+	// AcpAgentTransport selects "stdio" (default, spawn the agent) or "tcp"
+	// (dial an already running ACP host).
+	AcpAgentTransport string `json:"acp_agent_transport,omitempty"`
+	// AcpAgentHost / AcpAgentPort address the ACP host for the tcp transport.
+	AcpAgentHost string `json:"acp_agent_host,omitempty"`
+	AcpAgentPort int    `json:"acp_agent_port,omitempty"`
+	// AcpAgentToken authenticates the tcp transport (MaClaw Mode B token).
+	AcpAgentToken string `json:"acp_agent_token,omitempty"`
+	// AcpAgentAutoApprove answers the agent's permission requests with
+	// allow_once. Workspace-scoped file access is already bounded by the
+	// workspace root.
+	AcpAgentAutoApprove *bool `json:"acp_agent_auto_approve,omitempty"`
 	// MCP host: this GUI is an inbound MCP server so other tools can create
 	// and read tasks. Nil or false means off. The listener starts only after
 	// the user turns it on. Port 0 tries 18790, then an ephemeral port.
@@ -2503,6 +2524,60 @@ func (c *AppConfig) IsAcpHostMirrorUI() bool {
 // SetAcpHostMirrorUI sets the AcpHostMirrorUI pointer field.
 func (c *AppConfig) SetAcpHostMirrorUI(v bool) {
 	c.AcpHostMirrorUI = &v
+}
+
+// IsAcpClientEnabled reports whether MaClaw may call an external ACP agent.
+// Default is off: calling an external agent is an explicit operator choice.
+func (c *AppConfig) IsAcpClientEnabled() bool {
+	if c == nil || c.AcpClientEnabled == nil {
+		return false
+	}
+	return *c.AcpClientEnabled
+}
+
+// SetAcpClientEnabled sets the AcpClientEnabled pointer field.
+func (c *AppConfig) SetAcpClientEnabled(v bool) {
+	c.AcpClientEnabled = &v
+}
+
+// AcpAgentTransportKind returns the configured ACP transport: "stdio" or
+// "tcp". Empty defaults to "stdio".
+func (c *AppConfig) AcpAgentTransportKind() string {
+	if c == nil {
+		return "stdio"
+	}
+	switch strings.ToLower(strings.TrimSpace(c.AcpAgentTransport)) {
+	case "tcp":
+		return "tcp"
+	default:
+		return "stdio"
+	}
+}
+
+// IsAcpAgentAutoApprove reports whether agent permission requests are
+// answered with allow_once.
+func (c *AppConfig) IsAcpAgentAutoApprove() bool {
+	if c == nil || c.AcpAgentAutoApprove == nil {
+		return true
+	}
+	return *c.AcpAgentAutoApprove
+}
+
+// SetAcpAgentAutoApprove sets the AcpAgentAutoApprove pointer field.
+func (c *AppConfig) SetAcpAgentAutoApprove(v bool) {
+	c.AcpAgentAutoApprove = &v
+}
+
+// AcpAgentConfigured reports whether an external ACP agent is reachable by
+// configuration.
+func (c *AppConfig) AcpAgentConfigured() bool {
+	if c == nil {
+		return false
+	}
+	if c.AcpAgentTransportKind() == "tcp" {
+		return c.AcpAgentPort > 0
+	}
+	return strings.TrimSpace(c.AcpAgentCommand) != ""
 }
 
 // PreferredAcpHostPort returns the configured preferred port (0 = ephemeral).

@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/audioconv"
 	"github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/database"
@@ -246,6 +247,18 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 			return h.toolManageSkill(ctx, args, onProgress)
 		})
 	markSemanticControlPlane(registry, "manage_skill")
+
+	// --- External ACP agent delegation ---
+	// The schema comes from core so the desktop assistant, MBot and the cloud
+	// host expose the same acp_agent surface. This host binds the runner to
+	// the desktop ACP configuration (设置 → 编程工具 → ACP).
+	acpAgentSchema, acpAgentRequired := overlayCoreToolSchema(agent.ACPAgentToolName, nil)
+	regCtxP(agent.ACPAgentToolName, agent.ACPAgentToolDescription(),
+		ToolCategoryBuiltin, []string{"acp", "agent", "delegate", "external"},
+		acpAgentSchema, acpAgentRequired,
+		func(ctx context.Context, args map[string]interface{}, onProgress tool.ProgressCallback) string {
+			return h.toolACPAgent(ctx, args, onProgress)
+		})
 
 	// Legacy backward-compat aliases (handler only, no definition generation)
 	reg("list_skills", "", ToolCategoryBuiltin, nil, nil, nil,

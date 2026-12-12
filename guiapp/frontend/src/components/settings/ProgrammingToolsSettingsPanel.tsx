@@ -24,6 +24,14 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
     const port = Number(cfgVal(config, 'acp_host_port', 0)) || 0;
     const qualityGate = cfgVal<boolean>(config, 'coding_quality_gate_enabled', false);
     const advisor = cfgVal<boolean>(config, 'coding_advisor_enabled', false);
+    const acpClientEnabled = cfgVal<boolean>(config, 'acp_client_enabled', false);
+    const acpTransport = (cfgVal(config, 'acp_agent_transport', 'stdio') as string) || 'stdio';
+    const acpCommand = (cfgVal(config, 'acp_agent_command', '') as string) || '';
+    const acpArgs = (cfgVal(config, 'acp_agent_args', '') as string) || '';
+    const acpHost = (cfgVal(config, 'acp_agent_host', '127.0.0.1') as string) || '127.0.0.1';
+    const acpPort = Number(cfgVal(config, 'acp_agent_port', 0)) || 0;
+    const acpToken = (cfgVal(config, 'acp_agent_token', '') as string) || '';
+    const acpAutoApprove = cfgVal<boolean>(config, 'acp_agent_auto_approve', true);
 
     const refresh = () => {
         void GetACPHostStatus().then((next) => { setStatus(next || null); setStatusError(''); })
@@ -78,6 +86,58 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
                     <button type="button" className="btn-secondary" onClick={() => void restart()}>{t(lang, 'Restart ACP', '重启 ACP')}</button>
                 </div>
                 {statusError && <div className="settings-error">{statusError}</div>}
+            </section>
+            <section className="prog-tools__card">
+                <div className="prog-tools__section-title">{t(lang, 'External ACP agent', '外部 ACP Agent')}</div>
+                <div className="prog-tools__field">
+                    <div>
+                        <label htmlFor="acp-client-enabled"><strong>{t(lang, 'Call an external ACP agent', '调用外部 ACP Agent')}</strong></label>
+                        <div className="settings-help-text">{t(lang, 'Let MaClaw delegate a coding task to an external Agent Client Protocol agent (Gemini CLI, claude-code-acp, another MaClaw ACP endpoint, ...). The external agent works in the current project directory and the files it writes land on disk.', '允许 MaClaw 把编程任务委派给外部 Agent Client Protocol Agent（Gemini CLI、claude-code-acp、另一个 MaClaw 的 ACP 端点……）。外部 Agent 在当前项目目录里干活，写出的文件直接落在磁盘上。')}</div>
+                    </div>
+                    <input id="acp-client-enabled" type="checkbox" checked={acpClientEnabled} onChange={(e) => patch({ acp_client_enabled: e.target.checked })} />
+                </div>
+                <div className="prog-tools__field">
+                    <label className="prog-tools__field-label" htmlFor="acp-transport">{t(lang, 'Transport', '连接方式')}</label>
+                    <select id="acp-transport" className="form-input" value={acpTransport} onChange={(e) => patch({ acp_agent_transport: e.target.value })}>
+                        <option value="stdio">{t(lang, 'Local process (stdio)', '本地进程（stdio）')}</option>
+                        <option value="tcp">{t(lang, 'Running ACP host (TCP)', '已运行的 ACP 端点（TCP）')}</option>
+                    </select>
+                </div>
+                {acpTransport === 'tcp' ? (
+                    <>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-host">{t(lang, 'Host', '主机')}</label>
+                            <input id="acp-host" className="form-input" value={acpHost} onChange={(e) => patch({ acp_agent_host: e.target.value })} />
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-port">{t(lang, 'Port', '端口')}</label>
+                            <input id="acp-port" className="form-input" type="number" min="0" max="65535" value={acpPort} onChange={(e) => patch({ acp_agent_port: Math.max(0, Math.min(65535, Number(e.target.value) || 0)) })} />
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-token">{t(lang, 'Token (optional)', 'Token（可选）')}</label>
+                            <input id="acp-token" className="form-input" value={acpToken} onChange={(e) => patch({ acp_agent_token: e.target.value })} />
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-command">{t(lang, 'Agent command', 'Agent 命令')}</label>
+                            <input id="acp-command" className="form-input" placeholder="gemini --experimental-acp" value={acpCommand} onChange={(e) => patch({ acp_agent_command: e.target.value })} />
+                            <div className="settings-help-text">{t(lang, 'The executable of the external ACP agent. It speaks NDJSON JSON-RPC on stdin/stdout.', '外部 ACP Agent 的可执行文件。它通过 stdin/stdout 收发 NDJSON JSON-RPC。')}</div>
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-args">{t(lang, 'Extra arguments', '附加参数')}</label>
+                            <input id="acp-args" className="form-input" value={acpArgs} onChange={(e) => patch({ acp_agent_args: e.target.value })} />
+                        </div>
+                    </>
+                )}
+                <div className="prog-tools__field">
+                    <div>
+                        <label htmlFor="acp-auto-approve"><strong>{t(lang, 'Auto-approve agent permission requests', '自动通过 Agent 权限请求')}</strong></label>
+                        <div className="settings-help-text">{t(lang, 'When on, the external agent may act inside the project directory without asking. Paths outside the project directory are always refused.', '开启后，外部 Agent 可以在项目目录内直接动手而不必逐次确认。项目目录之外的路径始终拒绝。')}</div>
+                    </div>
+                    <input id="acp-auto-approve" type="checkbox" checked={acpAutoApprove} onChange={(e) => patch({ acp_agent_auto_approve: e.target.checked })} />
+                </div>
             </section>
             <section>
                 <div className="prog-tools__section-title">{t(lang, 'Coding knowledge base', '编程知识库')}</div>

@@ -9815,6 +9815,69 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 			}
 			cfg.SetAcpHostMirrorUI(v)
 			// no restart required
+		case "acp_client_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetAcpClientEnabled(v)
+			// no restart required
+		case "acp_agent_command":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentCommand = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_args":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentArgs = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_transport":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			transport := strings.ToLower(strings.TrimSpace(v))
+			if transport != "" && transport != "stdio" && transport != "tcp" {
+				return corelib.AppConfig{}, fmt.Errorf("acp_agent_transport must be stdio or tcp")
+			}
+			cfg.AcpAgentTransport = transport
+			// no restart required
+		case "acp_agent_host":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentHost = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_port":
+			v, err := intField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if v < 0 || v > 65535 {
+				return corelib.AppConfig{}, fmt.Errorf("acp_agent_port must be between 0 and 65535")
+			}
+			cfg.AcpAgentPort = v
+			// no restart required
+		case "acp_agent_token":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentToken = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_auto_approve":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetAcpAgentAutoApprove(v)
+			// no restart required
 		case "mcp_host_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

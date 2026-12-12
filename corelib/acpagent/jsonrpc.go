@@ -46,6 +46,11 @@ func newRPCError(code int, message string) *RPCError {
 	return &RPCError{Code: code, Message: message}
 }
 
+// NewRPCError builds a JSON-RPC error for callers outside this package.
+func NewRPCError(code int, message string) *RPCError {
+	return newRPCError(code, message)
+}
+
 func encodeLine(v any) ([]byte, error) {
 	data, err := json.Marshal(v)
 	if err != nil {

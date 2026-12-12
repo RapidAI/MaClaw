@@ -714,6 +714,17 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 	// database is intentionally registered here (rather than independently in
 	// GUI/TUI) so every host exposes the same schema and risk surface. Hosts
 	// inject the concrete handler through ExtraHandlers["database"].
+	// acp_agent delegates one task to an external Agent Client Protocol
+	// agent. The schema lives here so every host exposes the same surface;
+	// hosts inject the concrete runner through ExtraHandlersCtx["acp_agent"].
+	r.Register(ToolEntry{
+		Name:        ACPAgentToolName,
+		Description: ACPAgentToolDescription(),
+		Properties:  ACPAgentToolProperties(),
+		Required:    ACPAgentToolRequired(),
+		Handler:     extraHandler(deps, ACPAgentToolName, ACPAgentNotConfiguredMessage),
+		HandlerCtx:  extraHandlerCtx(deps, ACPAgentToolName, ACPAgentNotConfiguredMessage),
+	})
 	r.Register(ToolEntry{
 		Name:        "database",
 		Description: database.ToolDescription(),
