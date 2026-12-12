@@ -3755,3 +3755,10 @@ export function ProfileTaskSuggestions():Promise<{ suggestions: Array<{ id?: str
 
 // MANUAL SYNC: mirrors guiapp/app_profile_feedback.go ProfileFeedbackRequest.
 export function RecordProfileFeedback(arg1:{ owner_id?: string; signal: string; dimension?: string; value?: string; class?: string }):Promise<void>;
+
+// MANUAL SYNC (stub): the pause-run lineage references this binding but the
+// Go side does not bind it yet.
+export function PauseDesktopBotRun(arg1:string,arg2:string,arg3?:string,arg4?:number):Promise<void>;
+
+// MANUAL SYNC (stub): see PauseDesktopBotRun above.
+export function ArmDesktopBotAdmitPause(arg1:string,arg2?:string):Promise<void>;

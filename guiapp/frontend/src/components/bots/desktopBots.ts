@@ -898,7 +898,7 @@ export function desktopBotAccountId(config: { remote_user_id?: unknown; remote_e
 // desktopTaskStep decides the next step from the request and this reply.
 // A screenshot that is already attached finished a look. An arrangement that
 // still names later work keeps the confirm control. A login handoff does not.
-export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved' | 'askUser' | 'askResolved' | 'workOrder' | 'confirm'>): DesktopTaskStep {
+export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved' | 'askUser' | 'askResolved' | 'askWithdrawn' | 'workOrder' | 'confirm'>): DesktopTaskStep {
     if (messageHoldsTheComputer(reply)) return 'assist';
     const ask = reply.askUser;
     if (ask && !reply.askResolved && !reply.askWithdrawn && (ask.question || ask.secretName || (ask.options && ask.options.length > 0))) return 'ask';
@@ -1692,11 +1692,69 @@ export function noteDesktopBotTranscriptRefreshed(userId: string, botId: string)
     noteTranscriptWrite(userId, botId);
 }
 
+// orderDesktopTranscript puts each reply with the user turn it answers and
+// greys an ask the person has already moved past: server times order a fully
+// stamped transcript, a reply that answers an earlier ask is re-anchored next
+// to that ask's turn (a late report never jumps ahead of a newer question),
+// and an ask with a later user turn on the record is withdrawn.
+export function orderDesktopTranscript(messages: DesktopBotMessage[]): DesktopBotMessage[] {
+    const timed = messages.every(item => (item.serverAt || 0) > 0);
+    const ordered = timed
+        ? messages.map((item, index) => ({ item, index })).sort((a, b) => (a.item.serverAt || 0) - (b.item.serverAt || 0) || a.index - b.index).map(row => row.item)
+        : messages.slice();
+    const askAt = new Map<string, number>();
+    ordered.forEach((item, index) => {
+        if (item.role === 'assistant' && item.runId && item.askUser && !askAt.has(item.runId)) askAt.set(item.runId, index);
+    });
+    const answerAt = new Map<string, number>();
+    askAt.forEach((at, runId) => {
+        for (let j = at + 1; j < ordered.length; j++) {
+            if (ordered[j].role === 'user') { answerAt.set(runId, j); break; }
+        }
+    });
+    ordered.forEach((item, index) => {
+        if (item.role === 'user' && item.runId && !answerAt.has(item.runId)) answerAt.set(item.runId, index);
+    });
+    const moved = new Set<number>();
+    const extra = new Map<number, DesktopBotMessage[]>();
+    ordered.forEach((item, index) => {
+        if (item.role !== 'assistant' || !item.runId || item.askUser) return;
+        const at = answerAt.get(item.runId);
+        if (at == null || index <= at + 1) return;
+        let laterUser = false;
+        for (let j = at + 1; j < index; j++) {
+            if (ordered[j].role === 'user') laterUser = true;
+        }
+        if (!laterUser) return;
+        moved.add(index);
+        const list = extra.get(at) || [];
+        list.push(item);
+        extra.set(at, list);
+    });
+    const placed: DesktopBotMessage[] = [];
+    ordered.forEach((item, index) => {
+        if (moved.has(index)) return;
+        placed.push(item);
+        const more = extra.get(index);
+        if (more) placed.push(...more);
+    });
+    let newestUser = -1;
+    placed.forEach((item, index) => { if (item.role === 'user') newestUser = index; });
+    return placed.map((item, index) => {
+        if (item.role === 'assistant' && item.askUser && !item.askResolved && !item.askWithdrawn && newestUser > index) {
+            return { ...item, askResolved: true, askWithdrawn: true };
+        }
+        return item;
+    });
+}
+
 export function saveBotMessages(userId: string, botId: string, messages: DesktopBotMessage[]) {
     const key = desktopUserKey(userId);
     const memoryKey = transcriptMemoryKey(key, botId);
     failedTranscriptMemory.set(memoryKey, messages);
-    const kept = messages.slice(-80).map(withoutImageBytes);
+    // 落盘前排序：迟到的回话按服务器时间坐回它回答的那一轮旁边，混着无时间
+    // 戳的行时保持原顺序（orderDesktopTranscript 的 timed 门负责这件事）。
+    const kept = orderDesktopTranscript(messages).slice(-80).map(withoutImageBytes);
     let persisted = false;
     const store = storage();
     if (store) {
@@ -1779,7 +1837,7 @@ function withConversation<T extends { conversation?: string; conversationAt?: nu
     return { conversation: session, conversationAt: Number(patch.conversationAt || previous.conversationAt || 0) || now };
 }
 
-export function settlePendingBotReply(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; runId?: string; conversation?: string; conversationAt?: number }): string {
+export function settlePendingBotReply(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; interaction?: import('./chatInteractionCard').ChatInteraction; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; runId?: string; conversation?: string; conversationAt?: number; serverAt?: number }): string {
     const current = messagesForBot(userId, botId);
     const index = pendingBotIndex(current, patch.requestId || '');
     if (index < 0) return '';
@@ -2038,7 +2096,7 @@ export function takeDesktopBotCrossRun(userId: string, botId: string): DesktopBo
 // The same request id is written once, so the open page and the store can
 // both hear the event. A scheduled report passes no phase, so it does not
 // take the confirm control. A destructive delegate passes phase plan.
-export function appendDesktopBotReport(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; phase?: BotPhase; workOrder?: string; confirm?: DesktopBotConfirm; crossNoteId?: string; noticeBots?: DesktopBotNoticeBot[]; chat?: boolean; feed?: BotFeedMeta; runId?: string; conversation?: string; conversationAt?: number }) {
+export function appendDesktopBotReport(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; interaction?: import('./chatInteractionCard').ChatInteraction; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; phase?: BotPhase; workOrder?: string; confirm?: DesktopBotConfirm; crossNoteId?: string; noticeBots?: DesktopBotNoticeBot[]; chat?: boolean; feed?: BotFeedMeta; runId?: string; conversation?: string; conversationAt?: number; serverAt?: number }) {
     const requestId = (patch.requestId || '').trim();
     const runId = (patch.runId || '').trim();
     const current = messagesForBot(userId, botId);

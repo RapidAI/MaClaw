@@ -57,12 +57,6 @@ export function saidPictureSource(name: string, file: SaidFileBytes | null | und
 
 export type SaidImage = { mime: string; data: string };
 
-function saidFileIsImage(file: { name?: string; mime?: string }): boolean {
-    const mime = String(file.mime || '').toLowerCase();
-    if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg') return true;
-    return /\.(png|jpe?g)$/i.test(file.name || '');
-}
-
 // SaidImageInline paints a png or jpeg from a said note. The bytes are
 // fetched the same way a staged screenshot is: not left as a file chip.
 function SaidImageInline({ noteId, name, mime, loadImage }: { noteId: string; name: string; mime?: string; loadImage?: (noteId: string, name: string) => Promise<SaidImage | null> }) {

@@ -41,6 +41,7 @@ export {
     runWasInterrupted,
 } from './desktopBotResultStore';
 import { desktopPictureURL, directPictureGaveUp } from './directDesktop';
+import type { ChatInteractionDecision, ChatDesktopOpen } from './chatInteractionCard';
 import { HubConnectionBadge } from './HubConnectionBadge';
 import { normalizeSidebarHubCredits } from '../../utils/sidebarHubCredits';
 import { openLLMProviderManagement, openSettingsTab } from '../../utils/settingsNavigation';
@@ -56,6 +57,7 @@ import {
     GetDesktopBotQuota,
     GetDesktopEnvComputers,
     CancelDesktopBotRun,
+    PauseDesktopBotRun,
     CancelDesktopBotCommitment,
     CancelDesktopBotQueueItem,
     PauseDesktopBotCommitment,
@@ -133,6 +135,8 @@ import {
     MarkDesktopBotOutboxFailed,
     ShowItemInFolder,
     SetDesktopBotControl,
+    SubmitDesktopBotInteraction,
+    OpenDesktopBotInteraction,
     GetDesktopEnvStatus,
     DesktopBotIOSSimulatorFrameFor,
     DesktopBotIOSSimulatorInput,
@@ -213,7 +217,6 @@ import {
     stripConfirmedOrderLead,
     BOT_RETURN_TASK,
     saveBotMessages,
-    orderDesktopTranscript,
     applySupplementOutcomes,
     type BotPhase,
     type DesktopBot,
@@ -1765,6 +1768,9 @@ function copy(lang: string) {
             secretCancel: 'Cancel',
             retryConnect: 'Retry connection',
             desktopDown: 'The desktop picture did not connect. Retry the connection — the task is not sent again.',
+            deliveryUnconfirmed: 'Not confirmed as delivered. The task has not run yet.',
+            deliveryFailedLabel: 'Delivery failed. The task did not run.',
+            deliveryRetry: 'Retry delivery',
             fillMiss: 'That password field cannot be filled from here. Open this MBot’s computer and type it yourself.',
             secretStoreFailed: 'The password was not saved on this computer.',
             ops: 'Actions',
@@ -2157,6 +2163,9 @@ ${command}`,
             secretCancel: '取消',
             retryConnect: '重試連接',
             desktopDown: '桌面畫面連不上。可以重試連接，不用重發任務。',
+            deliveryUnconfirmed: '尚未確認送達，任務還沒有執行。',
+            deliveryFailedLabel: '傳送失敗，任務沒有執行。',
+            deliveryRetry: '重試傳送',
             fillMiss: '這個密碼框在當前頁面填不了。請打開這個 MBot 的電腦自己輸入。',
             secretStoreFailed: '密碼沒有保存到本機。',
             ops: '操作',
@@ -2181,7 +2190,7 @@ ${command}`,
             takeoverBusyHint: '這個 MBot 正在操作桌面。接管會先停下它。',
             botDrivingNote: 'MBot 正在操作桌面，需要的話可以先停止它。',
             stopBot: '停止',
-            stopWork: '停下',
+            stopWork: '暫停',
             takeoverActive: '你已接管桌面。完成後退出鍵盤控制；若要 MBot 繼續任務，請按「交還給 MBot」。',
             controlHeldElsewhere: '另一台裝置正在操作這塊螢幕，這裡只能看。',
             myDesktop: '我的桌面',
@@ -2552,6 +2561,9 @@ ${command}`,
         secretCancel: '取消',
         retryConnect: '重试连接',
         desktopDown: '桌面画面连不上。可以重试连接，不用重发任务。',
+        deliveryUnconfirmed: '尚未确认送达，任务还没有执行。',
+        deliveryFailedLabel: '传送失败，任务没有执行。',
+        deliveryRetry: '重试传送',
         fillMiss: '这个密码框在当前页面填不了。请打开这个 MBot 的电脑自己输入。',
         secretStoreFailed: '密码没有保存到本机。',
         ops: '操作',
@@ -2576,7 +2588,7 @@ ${command}`,
         takeoverBusyHint: '这个 MBot 正在操作桌面。接管会先停下它。',
         botDrivingNote: 'MBot 正在操作桌面，需要的话可以先停止它。',
         stopBot: '停止',
-        stopWork: '停下',
+        stopWork: '暂停',
             takeoverActive: '你已接管桌面。完成后退出键盘控制；若要 MBot 继续任务，请点“交还给 MBot”。',
             controlHeldElsewhere: '另一台设备正在操作这块屏幕，这里只能看。',
         myDesktop: '我的桌面',
@@ -4433,44 +4445,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         ).finally(finish);
     };
     useEffect(() => {
-        if (!selectedId) return;
-        let cancel = false;
-        void Promise.resolve(GetDesktopBotConversation(selectedId)).then(raw => {
-            if (cancel || !raw) return;
-            const snap = raw as {
-                messages?: Array<{ id?: string; role?: string; text?: string; at?: string; kind?: string; run_id?: string }>;
-                asks?: Array<{ run_id?: string; question?: string; options?: string[]; withdrawn?: boolean }>;
-            };
-            const rows = snap.messages || [];
-            if (rows.length === 0) return;
-            const asks = snap.asks || [];
-            const askAttached = new Set<string>();
-            const next = rows.map(row => {
-                const at = Date.parse(String(row.at || ''));
-                const runID = String(row.run_id || '');
-                const ask = row.role === 'assistant' && runID && !askAttached.has(runID)
-                    ? asks.find(item => item.run_id === runID)
-                    : undefined;
-                if (ask && runID) askAttached.add(runID);
-                const options = Array.isArray(ask?.options) ? ask.options.filter(Boolean) : [];
-                return {
-                    id: String(row.id || ''),
-                    role: (row.role === 'assistant' ? 'assistant' : 'user') as 'assistant' | 'user',
-                    content: String(row.text || ''),
-                    chat: true,
-                    runId: String(row.run_id || '') || undefined,
-                    serverAt: Number.isFinite(at) ? at : undefined,
-                    askUser: ask && options.length > 0 ? { question: ask.question, options } : undefined,
-                    askWithdrawn: ask?.withdrawn === true,
-                    askResolved: ask?.withdrawn === true,
-                };
-            }).filter(row => row.id && row.content);
-            if (next.length === 0) return;
-            setMessagesByBot(prev => ({ ...prev, [selectedId]: orderDesktopTranscript(next) }));
-        }).catch(() => undefined);
-        return () => { cancel = true; };
-    }, [selectedId]);
-    useEffect(() => {
         if (!selected) return;
         releaseSettledAckCommands(ackCommandsRef.current, selected.id, messages);
     }, [selected, messages]);
@@ -4856,7 +4830,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     // A handoff keeps the keyboard when this bot is not using it.
     const botAskedForDesktop = (botId: string) => {
         if (!botId) return false;
-        if (handoffByBot[botId]?.reason) return true;
+        if (handoffNotice?.botId === botId) return true;
         const view = liveDesktop[botId];
         if (view?.userControl || view?.attentionReason) return true;
         return transcriptForBot(userId, botId).some(item => messageHoldsTheComputer(item));
@@ -5652,6 +5626,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             return { ...prev, reason: rawReason, url: url || prev.url };
         });
     };
+    // forgetHandoff drops this bot's handoff attention. The page keeps one
+    // notice (not a per-bot map), so forgetting is clearing that bot's row.
+    const forgetHandoff = (botId: string) => {
+        setHandoffNotice(prev => prev?.botId === botId ? null : prev);
+    };
     // A URL by itself never opens the stage. Force-open is the rising edge of
     // one handoff. While that handoff is latched, a collapsed panel ignores
     // the same keyboard report and does not write the live flags back.
@@ -6405,7 +6384,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setDesktopPanels({});
         setSectionByBot({});
         setLiveDesktop({});
-        setHandoffByBot({});
         setTakeoverByBot({});
         setTakeoverHoldByBot({});
         setDesktopBusyByBot({});
@@ -6452,25 +6430,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             const merged = mergeListed(list);
             botsRef.current = merged;
             setBots(merged);
-            const known = new Set(merged.map(bot => bot.id));
-            setHandoffByBot(prev => {
-                let changed = false;
-                const next = { ...prev };
-                for (const id of Object.keys(next)) {
-                    if (!known.has(id)) {
-                        delete next[id];
-                        changed = true;
-                    }
-                }
-                return changed ? next : prev;
-            });
-            for (const bot of merged) {
-                const askedAt = Date.now();
-                void GetDesktopBotScreen(bot.id).then(view => {
-                    if (gen !== loadGen.current) return;
-                    applyServerHandoff(bot.id, view, askedAt);
-                }).catch(() => undefined);
-            }
             if (pendingCrossNotes.current.length > 0) landCrossRef.current(pendingCrossNotes.current);
             // The live queue is this session's authority. Storage is only the
             // reload copy, so a list that arrives after the user already queued
@@ -11124,24 +11083,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 >{lang.startsWith('zh') ? '改为新的事' : 'New message'}</button>
                             </div>
                         ) : null}
-                        {(() => {
-                            const plan = discussByBot[selected.id];
-                            if (!plan || (plan.state !== 'discuss' && plan.state !== 'planned')) return null;
-                            if (!plan.goal && plan.constraints.length === 0 && plan.success.length === 0 && plan.open.length === 0) return null;
-                            return (
-                                <div className="desktop-bot-plan" data-testid="desktop-bot-plan" data-bot-id={selected.id} data-state={plan.state}>
-                                    <p data-testid="desktop-bot-plan-goal">{selected.title}{plan.goal ? `：${plan.goal}` : ''}</p>
-                                    {plan.open.length > 0 ? <p data-testid="desktop-bot-plan-open">{plan.open.join('；')}</p> : null}
-                                    {plan.goal ? (
-                                        <button
-                                            type="button"
-                                            data-testid="desktop-bot-plan-start"
-                                            onClick={() => { void StartDesktopBotPlan(selected.id, plan.session || selected.id); }}
-                                        >按这个计划开始</button>
-                                    ) : null}
-                                </div>
-                            );
-                        })()}
                         <DesktopBotComposer
                             userId={userId}
                             botId={selected.id}
@@ -12014,7 +11955,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     heading={text.settingsTitle}
                     lang={lang}
                     botId={selected?.id || ''}
-                    instanceId={selected?.instanceId || ''}
                     tabs={<BotSettingsTabs active="tools" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setToolsOpen(false)}
                 />

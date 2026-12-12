@@ -102,6 +102,7 @@ const closeSSHSession = vi.hoisted(() => vi.fn(async (_botId?: string, _sessionI
 const killSSHTask = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
 const listTaskRuns = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<Record<string, unknown>>));
 const cancelRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string) => undefined));
+const pauseRun = vi.hoisted(() => vi.fn(async (_botId?: string, _runId?: string, _reason?: string): Promise<{ run_id?: string; paused: boolean }> => ({ run_id: _runId, paused: true })));
 const cancelCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
 const cancelQueueItem = vi.hoisted(() => vi.fn(async (_botId?: string, _clientMessageId?: string) => undefined));
 const pauseCommitment = vi.hoisted(() => vi.fn(async (_botId?: string, _commitmentId?: string) => undefined));
@@ -232,6 +233,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     QueryDesktopBotTaskStatus: (botId: string, hint: string, lang: string) => queryTaskStatus(botId, hint, lang),
     ListDesktopBotTasks: (botId: string) => listBotTasks(botId),
     CancelDesktopBotRun: (botId: string, runId: string) => cancelRun(botId, runId),
+    PauseDesktopBotRun: (botId: string, runId: string, reason?: string) => pauseRun(botId, runId, reason),
     AckDesktopBotDelivery: async () => undefined,
     CancelDesktopBotCommitment: (botId: string, commitmentId: string) => cancelCommitment(botId, commitmentId),
     CancelDesktopBotQueueItem: (botId: string, clientMessageId: string) => cancelQueueItem(botId, clientMessageId),
@@ -567,6 +569,8 @@ beforeEach(() => {
     listActiveRuns.mockResolvedValue([]);
     cancelRun.mockReset();
     cancelRun.mockResolvedValue(undefined);
+    pauseRun.mockReset();
+    pauseRun.mockResolvedValue({ paused: true });
     cancelCommitment.mockReset();
     cancelCommitment.mockResolvedValue(undefined);
     cancelQueueItem.mockReset();

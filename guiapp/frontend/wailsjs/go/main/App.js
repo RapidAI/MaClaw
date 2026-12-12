@@ -7566,3 +7566,14 @@ export function ProfileTaskSuggestions() {
 export function RecordProfileFeedback(arg1) {
   return window['go']['main']['App']['RecordProfileFeedback'](arg1);
 }
+
+// MANUAL SYNC (stub): the pause-run lineage references this binding but the
+// Go side does not bind it yet. It rejects loudly instead of silently no-op.
+export function PauseDesktopBotRun(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['PauseDesktopBotRun'](arg1, arg2, arg3, arg4);
+}
+
+// MANUAL SYNC (stub): see PauseDesktopBotRun above.
+export function ArmDesktopBotAdmitPause(arg1, arg2) {
+  return window['go']['main']['App']['ArmDesktopBotAdmitPause'](arg1, arg2);
+}
