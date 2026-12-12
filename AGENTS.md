@@ -2077,7 +2077,15 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `state.ShadowLastError`（doctor 的 `shadow_last_error` 一眼可见）。
 - **off 模式一条对照记录都不写**：§18.6 说 off 是「画像完全不参与」—— 写了就
   等于「画像还在跑」，doctor 的计数也会跟着涨（`guiapp/bubao_profile.go`
-  `bubaoProfileCandidatePool`）。
+  `bubaoProfileSuggest` 里那段 shadow 记账，off 档压根不进）。
+- **shadow 的对照记录不许挂在「有没有模型」这道门后面**（2026-12-13，§19.79）：
+  「本该改哪一条建议」那条记录原来写在 `bubaoProfileCandidatePool` 里，而那条路的
+  前一站是「布宝的模型配置能不能解析出来」—— **没配模型时直接回退规则兜底，候选池
+  不计算，记录也就没有**。于是**没配 LLM 的机器上，这条对照记录永远出不来**（那台
+  机器恰恰最需要看：画像结论全是关键词推断，LLM 抽取那条路根本没通）。
+  召回本来就不调模型（§11.4「召回是便宜的一步」），「画像改了什么」的记账与有没有
+  模型无关。**现在记账放在 `bubaoProfileSuggest` 里、在 LLM 那道门之前**（只在 shadow
+  档记，off 档不记）—— 钉子 `guiapp/profile_shadow_suggestion_llm_test.go`。
 - **雷区折成关键词再匹配**：存的是对象（「给我搞竞品分析」），拿它去卡卡片标题
   （「做一份可汇报的竞品分析」）时两边对不上 —— **「雷区是硬过滤」会落空**。
   匹配用折过的关键词（`bubaoProfileTabooKeyword`），**画像里存的仍是原话**
