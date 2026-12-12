@@ -18,7 +18,7 @@ func TestProfileCheckMessageShowsProfileExistsAndHubReachability(t *testing.T) {
 	t.Cleanup(func() { user.ResetSyncState() })
 
 	user.UpdateSyncState(func(state *user.SyncState) {
-		state.ProfileExists = true
+		state.SetProfileLocal(user.DesktopOwnerID, true)
 		state.HubReachable = false
 		// 运行期状态**本进程看见过**（GUI 那一档）：这时「Hub 通不通」说的是
 		// 真话。另一个进程（CLI）里没有运行期状态，那一档是「未观察」。

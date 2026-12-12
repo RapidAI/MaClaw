@@ -2331,9 +2331,10 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   **维度数、过期数、画像是否存在这三个字段以前没人写** —— doctor 里永远是
   0 / false。「画像是看不见的子系统」（§18.2）：owner 隔离、跨端合并、每日总闸
   三处出问题时运维看不见任何东西。欢迎页层 2（「画像在 Hub 上却读不到时用本机
-  项目」）也因为 `ProfileExists` 永远是 false 而**从来没跑过**。现在现算现写：
-  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把
-  `ProfileExists` 置真（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）。
+  项目」）也因为「画像存在」永远是 false 而**从来没跑过**。现在现算现写：
+  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把**那个 owner**
+  的「Hub 那半」记为有（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）——
+  「画像存在」是**按 owner** 记的（`SyncState.ProfileOwners`，§19.93）。
 - **核对面在另一个进程里也要看得见本机画像**（§19.43 步骤 1 指定的核对面就是
   `maclaw-cli doctor --pretty`）：`corelib/user` 的运行期状态（`SyncState`）是
   **进程内**的，只有 GUI 进程写过它 —— CLI 读到的是零值，于是 doctor 把
@@ -2697,14 +2698,16 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - **诊断状态是路径绑定的**（§18.2）：换数据目录后，上一个目录的画像实况（维度数、
   画像是否存在、上次同步时刻）全部作废 —— 不重置的话，doctor 报的是旧目录的
   画像，欢迎页层 2 也按旧状态判断。`resetPathBoundStateForDataDirChange` 现在
-  跟着画像模型一起 `user.ResetSyncState()`。（`ProfileExists` 只增不减**不是**
-  缺陷：它是「或」语义 —— Hub 上有或本机有，都算画像存在。）
-- **本机额度要读所有 owner 桶**（§15.2 / §18.2）：本机兜底计数按 owner 分桶
-  （`modelCallBudgetKey` 把 owner 拼进键），而 doctor 只有一个画像诊断项，读的
-  是 `Used("")` —— 空 owner 归一成 `desktop-user`。别的助手身份在本机用掉的额度
-  在诊断里**永远是 0**：额度明明用掉了，运维看不见。
+  跟着画像模型一起 `user.ResetSyncState()`。（「画像存在」是「或」语义 —— Hub 上有
+  或本机有，都算画像存在；它现在是**按 owner** 记的 `ProfileOwners`，两半各自
+  可复位 —— §19.93。）
+- **本机额度要读所有账号桶**（§15.2 / §18.2）：本机兜底计数按**账号**分桶
+  （`modelCallBudgetKey` 把账号拼进键 —— 账号级，owner 不进键；没有账号就落机器级
+  桶），而 doctor 只有一个画像诊断项。别的账号在这台机器上用掉的额度在诊断里
+  **永远是 0**：额度明明用掉了，运维看不见。
   `ModelCallBudget.UsedTodayTotal` 读今日总额，doctor 另给一个
-  `local_model_calls_today` 字段。
+  `local_model_calls_today` 字段；Hub 那份与本机兜底那份**相加**才是真实用量
+  （§19.91）。
 - 测试（这一轮的钉子）：`corelib/user/feedback_single_value_test.go`（单值维度上
   方向变了要换值、置信度要降；同方向只加强、值不变；跳过不改值）、
   `guiapp/profile_kill_switch_test.go`（off 模式下工具不许写画像；on 模式下照常

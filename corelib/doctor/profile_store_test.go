@@ -71,7 +71,7 @@ func TestProfileCheckKeepsTheRuntimeFactsWhenObserved(t *testing.T) {
 
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.RuntimeObserved = true
-		state.ProfileExists = true
+		state.SetProfileLocal(user.DesktopOwnerID, true)
 		state.HubReachable = true
 		state.Dimensions = 2
 		state.DimensionNames = []string{user.DimensionTaboos, user.DimensionPreferredLanguages}
