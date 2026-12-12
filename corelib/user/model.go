@@ -27,6 +27,15 @@ type Dimension struct {
 	// ExpiredAt 非空表示这条自动推断的结论已过期：置信度归零、值保留
 	// 但不进提示词。语义照记忆层的 entryExpiredAt（§15.3）。
 	ExpiredAt *time.Time `json:"expired_at,omitempty"`
+	// ValueUpdatedAt 是每条取值**最后一次被提到**的时刻（取值级时效，§19.76）。
+	//
+	// **为什么需要它**：多值维度的维度级时间戳被**任何**一次写入刷新
+	// （新值并进来就整维刷新），于是三年前说的那条取值跟着维度一起「保鲜」——
+	// 维度级 TTL 治不了多值维度里的僵尸结论，而 §15.3 想治的正是那个。
+	// 每条取值带自己的时刻，过期就按它自己的算。
+	//
+	// 老画像没有这张表：回落到维度级 UpdatedAt（迁移会补上，见 §19.76）。
+	ValueUpdatedAt map[string]time.Time `json:"value_updated_at,omitempty"`
 	// ClearedAt 非空表示用户**明确删掉**过这一维度：值与证据都清了，
 	// 但删除这件事要跟着画像走 —— 另一台机器上那条偏好也得跟着没。
 	//
@@ -130,8 +139,13 @@ func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
 	//
 	// 放在过期结算**之后**：落盘那份要连结算一起落（§19.73）—— 落一份
 	// 没结算过的东西，等于把过期又写回磁盘。
-	if ProfileModeCollects() && migrateLegacySplitValues(&model.profile) {
-		_ = model.Save()
+	if ProfileModeCollects() {
+		// **拆在前、补在后**：拆分出来的新取值也要有时刻（§19.76）。
+		split := migrateLegacySplitValues(&model.profile)
+		stamped := stampLegacyValueTimes(&model.profile, time.Now())
+		if split || stamped {
+			_ = model.Save()
+		}
 	}
 	return model, nil
 }
@@ -174,6 +188,7 @@ func (m *Model) GetProfile() Profile {
 	for _, dim := range p.dimensions() {
 		dim.Evidence = copyEvidence(dim.Evidence)
 		dim.Values = copyStrings(dim.Values)
+		dim.ValueUpdatedAt = copyValueUpdatedAt(dim.ValueUpdatedAt)
 		dim.ExpiredAt = copyTimePointer(dim.ExpiredAt)
 		dim.ClearedAt = copyTimePointer(dim.ClearedAt)
 	}
@@ -278,7 +293,12 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		// **两条**取值。整串塞进去的话，画像里会有一条叫「Go, Python」的
 		// 取值 —— 之后再写「Python」就成两条（同一件事记了两遍），互斥档位
 		// 也会被整串当成一档（§19.64）。
+		// 取值级时刻（§19.76）：每一条并进来的取值都算「刚刚被提到」。
+		// 维度级时间戳被**任何**一次写入刷新，于是老取值跟着保鲜 ——
+		// 取值级时刻治的就是那个。
+		now := time.Now()
 		for _, part := range splitProfileValue(name, newValue) {
+			dim.noteValueUpdated(part, now)
 			if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
 				// 互斥取值：换掉那一档，置信度下降。
 				//
@@ -305,7 +325,10 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		}
 		dim.Values = existing
 		dim.Value = primaryValue(dim.Values)
-		dim.UpdatedAt = time.Now()
+		// 换档被摘掉的那几条（互斥）：它们的时刻条目一并摘掉 ——
+		// 这张表只增不减的话，它比画像本身还长。
+		dim.pruneValueUpdatedAt(dim.Values)
+		dim.UpdatedAt = now
 		dim.ExpiredAt = nil
 		// 这一维又有取值了 → 之前那次删除不再成立（ClearedAt 撤掉）。
 		dim.ClearedAt = nil
@@ -393,9 +416,16 @@ func (m *Model) CorrectDimensionWithEvidence(dimension string, value string, evi
 		dim.Value = value
 		dim.Values = nil
 	}
+	// 取值级时刻（§19.76）：这一维的取值整体换成了新的，每一条都算
+	// 「刚刚被提到」。
+	now := time.Now()
+	for _, part := range dim.Values {
+		dim.noteValueUpdated(part, now)
+	}
+	dim.pruneValueUpdatedAt(dim.Values)
 	dim.Confidence = 1.0
 	dim.UserConfirmed = true
-	dim.UpdatedAt = time.Now()
+	dim.UpdatedAt = now
 	dim.ExpiredAt = nil
 	// 用户又给了这一维的值 → 删除标记撤掉（这一维现在有东西了）。
 	dim.ClearedAt = nil
@@ -492,10 +522,13 @@ func (m *Model) FormatForPrompt() string {
 			// 过期：置信度归零、值保留，但不再进提示词。
 			continue
 		}
-		text := dim.DisplayValue()
-		if text == "" {
+		// 取值级时效（§19.76）：过期的取值不再进提示词 ——
+		// 值保留、仍可查（§15.3 的「过期不等于删除」）。
+		fresh := dim.FreshValues(now, DimensionTTL(name))
+		if len(fresh) == 0 {
 			continue
 		}
+		text := strings.Join(fresh, "、")
 		hasContent = true
 		confirmed := ""
 		if dim.UserConfirmed {
@@ -529,11 +562,12 @@ func (m *Model) FormatHumanLayer() string {
 			if dim == nil || dim.IsExpired(now, DimensionTTL(member)) {
 				continue
 			}
-			text := dim.DisplayValue()
-			if text == "" {
+			// 取值级时效（§19.76）：过期的取值不再进这一段。
+			fresh := dim.FreshValues(now, DimensionTTL(member))
+			if len(fresh) == 0 {
 				continue
 			}
-			values = append(values, text)
+			values = append(values, strings.Join(fresh, "、"))
 		}
 		if len(values) == 0 {
 			continue
@@ -573,6 +607,90 @@ func (d *Dimension) DisplayValue() string {
 		return strings.Join(d.Values, "、")
 	}
 	return strings.TrimSpace(d.Value)
+}
+
+// valueTimestamp 说这一条取值最后一次被提到是什么时候。
+//
+// **老画像没有取值级时刻**：回落到维度级 UpdatedAt —— 与今天的行为一致
+// （维度什么时候变的，这条取值就算什么时候的）。
+func (d *Dimension) valueTimestamp(value string) time.Time {
+	if d == nil {
+		return time.Time{}
+	}
+	if at, ok := d.ValueUpdatedAt[value]; ok && !at.IsZero() {
+		return at
+	}
+	return d.UpdatedAt
+}
+
+// noteValueUpdated 记下这一条取值刚刚被提到。
+func (d *Dimension) noteValueUpdated(value string, at time.Time) {
+	if d == nil || value == "" || at.IsZero() {
+		return
+	}
+	if d.ValueUpdatedAt == nil {
+		d.ValueUpdatedAt = make(map[string]time.Time)
+	}
+	d.ValueUpdatedAt[value] = at
+}
+
+// pruneValueUpdatedAt 把不在取值集合里的那些时刻条目摘掉。
+//
+// 换档（互斥）会把一档的取值整个摘掉 —— 它们的时刻条目留着，这张表就只增不减。
+func (d *Dimension) pruneValueUpdatedAt(values []string) {
+	if d == nil || len(d.ValueUpdatedAt) == 0 {
+		return
+	}
+	keep := make(map[string]bool, len(values))
+	for _, value := range values {
+		keep[value] = true
+	}
+	for value := range d.ValueUpdatedAt {
+		if !keep[value] {
+			delete(d.ValueUpdatedAt, value)
+		}
+	}
+}
+
+// FreshValues 返回这一维现在还成立的取值（过期的那些不算）。
+//
+// **过期不等于删除**（§15.3）：过期的取值留在库里、仍可查，只是不再进提示词
+// —— 维度级过期是这么做的，取值级也一样。
+//
+// 用户确认过的维度永不过期（D18）；TTL=0 的维度（雷区）也一样。
+func (d *Dimension) FreshValues(now time.Time, ttl time.Duration) []string {
+	if d == nil {
+		return nil
+	}
+	values := dimensionValueSet(*d)
+	if len(values) == 0 {
+		return nil
+	}
+	if d.UserConfirmed || ttl <= 0 || len(d.ValueUpdatedAt) == 0 {
+		// **没有取值级时刻表 → 这一维按维度级时效走**：单值维度与老画像
+		// 都是这一条（单值维度的时效文档里写得很清楚，§15.3）。
+		return values
+	}
+	fresh := make([]string, 0, len(values))
+	for _, value := range values {
+		at := d.valueTimestamp(value)
+		if at.IsZero() || now.Sub(at) <= ttl {
+			fresh = append(fresh, value)
+		}
+	}
+	return fresh
+}
+
+// copyValueUpdatedAt 复制取值级时刻表（不共享同一张 map）。
+func copyValueUpdatedAt(src map[string]time.Time) map[string]time.Time {
+	if len(src) == 0 {
+		return nil
+	}
+	dst := make(map[string]time.Time, len(src))
+	for value, at := range src {
+		dst[value] = at
+	}
+	return dst
 }
 
 // IsExpired says whether an automatically inferred dimension has gone stale.
@@ -640,6 +758,7 @@ func ProfileDimension(profile Profile, name string) (Dimension, bool) {
 	out := *target
 	out.Evidence = copyEvidence(target.Evidence)
 	out.Values = copyStrings(target.Values)
+	out.ValueUpdatedAt = copyValueUpdatedAt(target.ValueUpdatedAt)
 	out.ExpiredAt = copyTimePointer(target.ExpiredAt)
 	out.ClearedAt = copyTimePointer(target.ClearedAt)
 	return out, true
@@ -704,6 +823,7 @@ func (m *Model) DimensionSnapshot(dimension string) (Dimension, bool) {
 	out := *dim
 	out.Evidence = copyEvidence(dim.Evidence)
 	out.Values = copyStrings(dim.Values)
+	out.ValueUpdatedAt = copyValueUpdatedAt(dim.ValueUpdatedAt)
 	out.ExpiredAt = copyTimePointer(dim.ExpiredAt)
 	out.ClearedAt = copyTimePointer(dim.ClearedAt)
 	return out, true
@@ -730,6 +850,8 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	// 「Go」是同一个东西。不归一的话，合并会把它当成一个新取值并进来
 	// （画像里于是有两条）；单值维度还会被当成值冲突，置信度直接砍半。
 	incoming = normalizeDimensionValues(name, incoming)
+	// 对方那份的时刻表**自己一份**：这一轮要往里合，别把调用方的那张表改了。
+	incoming.ValueUpdatedAt = copyValueUpdatedAt(incoming.ValueUpdatedAt)
 	*dim = normalizeDimensionValues(name, *dim)
 	// 拆分（§19.72）：对方推来的可能还是整串 —— 老客户端推的，或云端存着
 	// 升级前的那份。合并也是一条写入口，同一把尺子（§19.65）：一条取值就是
@@ -737,6 +859,18 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	// 「与采集、纠正、合并同一把尺子」—— 见 §19.75）。
 	splitDimensionValues(&incoming, name)
 	splitDimensionValues(dim, name)
+	// 取值级时刻（§19.76）：两边的时刻按**较晚**的那条取 —— 哪台机器
+	// 最近提到过这条取值，以它为准。
+	//
+	// **放在拆分之后**：对方推来的可能还是整串，那条整串的时刻要先**分**
+	// 给拆出来的每一条（splitDimensionValues），再参与合并。顺序反了的话，
+	// 拆出来的那两条拿不到时刻，prune 又把整串那个键摘掉 —— 最后一条时刻
+	// 都没剩，那两条取值回落成维度级时刻。
+	for value, at := range incoming.ValueUpdatedAt {
+		if current, ok := dim.ValueUpdatedAt[value]; !ok || at.After(current) {
+			dim.noteValueUpdated(value, at)
+		}
+	}
 
 	// 哪一边赢（§4.5）：置信度高的赢，相同则 UpdatedAt 新的赢。
 	//
@@ -893,6 +1027,7 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 		}
 		dim.Values = sortValues(values)
 		dim.Value = primaryValue(dim.Values)
+		dim.pruneValueUpdatedAt(dim.Values)
 		if incoming.Confidence > dim.Confidence {
 			dim.Confidence = incoming.Confidence
 		}
@@ -1059,5 +1194,29 @@ func splitDimensionValues(dim *Dimension, dimension string) bool {
 	}
 	dim.Values = sortValues(split)
 	dim.Value = primaryValue(dim.Values)
+	// 取值级时刻（§19.76）：整串被拆开时，那条整串的时刻**分给拆出来的
+	// 每一条** —— 它们是同一次提及。整串那个键顺手删掉（它已经不在取值
+	// 集合里了，留着就是一张只增不减的表）。
+	//
+	// 不分的话：拆出来的那两条没有自己的时刻，回落维度级 UpdatedAt ——
+	// 于是「三年前说的那条」在拆分那一刻又变成了「刚刚说的」。
+	if len(dim.ValueUpdatedAt) > 0 {
+		for _, original := range existing {
+			parts := splitProfileValue(dimension, original)
+			if len(parts) <= 1 {
+				continue
+			}
+			at, ok := dim.ValueUpdatedAt[original]
+			if !ok {
+				continue
+			}
+			delete(dim.ValueUpdatedAt, original)
+			for _, part := range parts {
+				if _, exists := dim.ValueUpdatedAt[part]; !exists {
+					dim.ValueUpdatedAt[part] = at
+				}
+			}
+		}
+	}
 	return true
 }

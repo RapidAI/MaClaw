@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS user_profile_dimensions (
     name TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT '',
     value_set TEXT NOT NULL DEFAULT '',
+    value_times TEXT NOT NULL DEFAULT '',
     confidence REAL NOT NULL DEFAULT 0,
     user_confirmed INTEGER NOT NULL DEFAULT 0,
     updated_at_unix_nano INTEGER NOT NULL DEFAULT 0,
@@ -131,6 +132,8 @@ func ensureUserProfileColumnsWith(db *sql.DB, alter func(*sql.DB, string) error)
 		column string
 	}{
 		{"value_set", "value_set TEXT NOT NULL DEFAULT ''"},
+		// 取值级时刻表（§19.76）：每条取值最后一次被提到的时刻。
+		{"value_times", "value_times TEXT NOT NULL DEFAULT ''"},
 		{"updated_at_unix_nano", "updated_at_unix_nano INTEGER NOT NULL DEFAULT 0"},
 		{"expired_at_unix_nano", "expired_at_unix_nano INTEGER NOT NULL DEFAULT 0"},
 		// 删除标记：用户删过这一维的记录（§4.5 的删除也要跨端）。
@@ -233,7 +236,7 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 	// 的话，老库上读画像会在 prepare 阶段就报 no such column —— 而诊断面
 	// 把那个错误当成「没有画像」，一份明明在的画像被报成没有（§19.68）。
 	selected := []string{"name", "value", "confidence", "user_confirmed"}
-	for _, optional := range []string{"value_set", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
+	for _, optional := range []string{"value_set", "value_times", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
 		if columns[optional] {
 			selected = append(selected, optional)
 		}
@@ -247,6 +250,7 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 		var dimension Dimension
 		var confirmed int
 		var valueSet string
+		var valueTimes string
 		var updatedAt int64
 		var expiredAt int64
 		var clearedAt int64
@@ -256,6 +260,8 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 			switch optional {
 			case "value_set":
 				targets = append(targets, &valueSet)
+			case "value_times":
+				targets = append(targets, &valueTimes)
 			case "updated_at_unix_nano":
 				targets = append(targets, &updatedAt)
 			case "expired_at_unix_nano":
@@ -270,6 +276,7 @@ func loadUserProfile(db *sql.DB) (Profile, error) {
 		}
 		dimension.UserConfirmed = confirmed != 0
 		dimension.Values = decodeDimensionValues(valueSet)
+		dimension.ValueUpdatedAt = decodeValueUpdatedAt(valueTimes)
 		if updatedAt != 0 {
 			dimension.UpdatedAt = time.Unix(0, updatedAt)
 		}
@@ -357,12 +364,12 @@ func writeUserProfile(tx *sql.Tx, profile Profile) error {
 		if dimension.ClearedAt != nil {
 			clearedAt = dimension.ClearedAt.UnixNano()
 		}
-		if _, err := tx.Exec(`INSERT INTO user_profile_dimensions(name, value, value_set, confidence, user_confirmed, updated_at_unix_nano, expired_at_unix_nano, cleared_at_unix_nano)
-			VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,
-			value_set=excluded.value_set, confidence=excluded.confidence, user_confirmed=excluded.user_confirmed,
+		if _, err := tx.Exec(`INSERT INTO user_profile_dimensions(name, value, value_set, value_times, confidence, user_confirmed, updated_at_unix_nano, expired_at_unix_nano, cleared_at_unix_nano)
+			VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value,
+			value_set=excluded.value_set, value_times=excluded.value_times, confidence=excluded.confidence, user_confirmed=excluded.user_confirmed,
 			updated_at_unix_nano=excluded.updated_at_unix_nano, expired_at_unix_nano=excluded.expired_at_unix_nano,
 			cleared_at_unix_nano=excluded.cleared_at_unix_nano`,
-			name, dimension.Value, encodeDimensionValues(dimension.Values), dimension.Confidence, confirmed, updatedAt, expiredAt, clearedAt); err != nil {
+			name, dimension.Value, encodeDimensionValues(dimension.Values), encodeValueUpdatedAt(dimension.ValueUpdatedAt), dimension.Confidence, confirmed, updatedAt, expiredAt, clearedAt); err != nil {
 			return err
 		}
 		for position, evidence := range dimension.Evidence {
@@ -421,6 +428,56 @@ func encodeDimensionValues(values []string) string {
 		return ""
 	}
 	return string(encoded)
+}
+
+// encodeValueUpdatedAt 把取值级时刻表落成一份紧凑的 JSON（UnixNano）。
+//
+// 键是取值本身 —— 一张表就能说清「每条取值最后一次被提到是什么时候」。
+func encodeValueUpdatedAt(times map[string]time.Time) string {
+	if len(times) == 0 {
+		return ""
+	}
+	encoded := make(map[string]int64, len(times))
+	for value, at := range times {
+		if at.IsZero() {
+			continue
+		}
+		encoded[value] = at.UnixNano()
+	}
+	if len(encoded) == 0 {
+		return ""
+	}
+	raw, err := json.Marshal(encoded)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// decodeValueUpdatedAt 读回取值级时刻表。
+//
+// 老库里没有这一列（读出来是空串）→ 返回 nil → 那一维按**维度级**
+// 时效走，与升级前完全一致（§19.76）。
+func decodeValueUpdatedAt(raw string) map[string]time.Time {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var encoded map[string]int64
+	if err := json.Unmarshal([]byte(raw), &encoded); err != nil {
+		return nil
+	}
+	out := make(map[string]time.Time, len(encoded))
+	for value, nanos := range encoded {
+		if nanos == 0 {
+			continue
+		}
+		out[value] = time.Unix(0, nanos)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // decodeDimensionValues reads the multi-value set back.

@@ -1,5 +1,7 @@
 package user
 
+import "time"
+
 // 存量整串取值的迁移（§19.75）。
 //
 // §19.72 起新写入的取值按拆分尺子落成「一条取值就是一条」：一句
@@ -23,6 +25,50 @@ package user
 //
 // **不动时间戳与置信度**：迁移不是新证据。刷新 UpdatedAt 等于给存量的
 // 老取值续命 —— 那正是「僵尸结论」的做法（§15.3）。
+
+// stampLegacyValueTimes 给存量画像里没有取值级时刻的那些取值补上时刻。
+//
+// 补的是**维度级 UpdatedAt** —— 维度什么时候变的，这条取值就算什么时候的
+// （与升级前一致）。补上之后它按**自己**的 TTL 走：维度再被写一次，也不
+// 会把它续命（§19.76）。
+//
+// **只补多值维度**：单值维度的时效文档里写的是**维度级**（§15.3），给它补
+// 取值级时刻会把「维度被写一次就整维保鲜」那个口径改掉 —— 那是另一件事。
+func stampLegacyValueTimes(profile *Profile, now time.Time) bool {
+	if profile == nil {
+		return false
+	}
+	changed := false
+	for _, name := range DimensionNames {
+		meta, ok := DimensionMeta(name)
+		if !ok || !meta.Multi {
+			continue
+		}
+		dim := profileDimension(profile, name)
+		if dim == nil {
+			continue
+		}
+		values := dimensionValueSet(*dim)
+		if len(values) == 0 {
+			continue
+		}
+		at := dim.UpdatedAt
+		if at.IsZero() {
+			// 维度连更新时间都没有 → 那条取值有多老**不知道**。
+			// 不知道就当它是刚有的：宁可多留一阵子，也不要悄悄丢掉用户
+			// 的偏好。
+			at = now
+		}
+		for _, value := range values {
+			if _, ok := dim.ValueUpdatedAt[value]; ok {
+				continue
+			}
+			dim.noteValueUpdated(value, at)
+			changed = true
+		}
+	}
+	return changed
+}
 
 // migrateLegacySplitValues 把存量画像里多值维度的整串取值拆开。
 //

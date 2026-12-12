@@ -107,7 +107,11 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			existing := dimensionValueSet(*dim)
 			// 一条取值就是一条（§19.72）：回流这条路的取值也按同一把尺子拆开
 			// —— 与采集、纠正、合并同一套判据（§19.65 定的「同一维度一个判据」）。
+			// 取值级时刻（§19.76）：回流确认了这条取值还成立 —— 它的
+			// 时刻跟维度级时间戳一起刷新。
+			now := time.Now()
 			for _, part := range splitProfileValue(canonical, value) {
+				dim.noteValueUpdated(part, now)
 				if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
 					// 互斥的那一档撞上了：换结论 + 降置信度（§19.65）。
 					//
@@ -130,6 +134,7 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			}
 			dim.Values = existing
 			dim.Value = primaryValue(dim.Values)
+			dim.pruneValueUpdatedAt(dim.Values)
 		} else {
 			// 单值维度：值只有一个，新旧不同就是**矛盾**，不是「补充」。
 			//
