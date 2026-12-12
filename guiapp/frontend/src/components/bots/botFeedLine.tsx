@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { BotMessageBody, botMessageIsStructured } from './botMessageBody';
 
-// botFeedLine: bot-to-bot traffic (Hub feed items) as one short, muted line
+// botFeedLine: bot-to-bot traffic (Hub feed items) as one compact, quiet card
 // for the person: who → who, what kind, a short summary. Run ids and raw
 // prompts stay behind a click; files show as chips; help/errors stand out.
+// Icons are 16px stroke glyphs (语言对齐 bot-settings-tabs__icon), not emoji:
+// the collaboration stream reads as calm chrome, not sticker noise.
 
 export type BotFeedKind = '交代任务' | '开始执行' | '交来文件' | '完成' | '求助' | '出错' | '进展' | '消息';
 
@@ -47,9 +49,69 @@ const REVIEW_OK = /审核\s*\/?\s*review\s+(accepted|通过)|review\s+accepted/i
 const REVIEW_BACK = /审核\s*\/?\s*review\s+(returned|退回)|return_result|review\s+returned/i;
 const INTERNAL_BRIEF = /任务\s*\/?\s*task\s*:|结果\s*\/?\s*result\s*:|action\s*=\s*(accept_result|return_result|delegate)/i;
 
-const KIND_ICON: Record<BotFeedKind, string> = {
-    交代任务: '📋', 开始执行: '▶', 交来文件: '📎', 完成: '✓', 求助: '✋', 出错: '⚠', 进展: '…', 消息: '💬',
+// 16px 线性图标（viewBox/描边参数与 bot-settings-tabs__icon 同一套语言），
+// 颜色由 CSS 的 --feed-accent 按状态给：完成=绿、求助=琥珀、出错=红、
+// 交代/文件=主题蓝，其余中性。emoji 不再上屏。
+const KIND_GLYPH: Record<BotFeedKind, ReactNode> = {
+    交代任务: (<>
+        <path d="M5.5 3.5H4.1a1.1 1.1 0 0 0-1.1 1.1v8.3a1.1 1.1 0 0 0 1.1 1.1h7.8a1.1 1.1 0 0 0 1.1-1.1V4.6a1.1 1.1 0 0 0-1.1-1.1h-1.4" />
+        <rect x="5.5" y="2" width="5" height="3" rx="0.9" />
+        <path d="M6.3 8.6h3.4M6.3 11h2.2" />
+    </>),
+    开始执行: <path d="M5.75 3.5l6.75 4.5-6.75 4.5z" />,
+    交来文件: <path d="M14.3 7.4l-6.1 6.1a4 4 0 0 1-5.7-5.7l6.1-6.1a2.7 2.7 0 0 1 3.8 3.8l-6.1 6.1a1.3 1.3 0 0 1-1.9-1.9l5.7-5.6" />,
+    完成: <path d="M3.2 8.7l3.2 3.1 6.4-7" />,
+    求助: (<>
+        <circle cx="8" cy="8" r="5.9" />
+        <path d="M6.3 6.1a1.75 1.75 0 1 1 2.6 1.5c-.6.35-.9.7-.9 1.4" />
+        <path d="M8 11.2v.2" />
+    </>),
+    出错: (<>
+        <path d="M6.9 3.1a1.27 1.27 0 0 1 2.2 0l5 9a1.25 1.25 0 0 1-1.1 1.9H3a1.25 1.25 0 0 1-1.1-1.9z" />
+        <path d="M8 6.4v3.1" />
+        <path d="M8 11.4v.2" />
+    </>),
+    进展: (<>
+        <circle cx="3.6" cy="8" r="1.05" fill="currentColor" stroke="none" />
+        <circle cx="8" cy="8" r="1.05" fill="currentColor" stroke="none" />
+        <circle cx="12.4" cy="8" r="1.05" fill="currentColor" stroke="none" />
+    </>),
+    消息: <path d="M3 4.7A1.7 1.7 0 0 1 4.7 3h6.6A1.7 1.7 0 0 1 13 4.7v4.1a1.7 1.7 0 0 1-1.7 1.7H8.6L5.5 12.9v-2.4h-.8A1.7 1.7 0 0 1 3 8.8z" />,
 };
+
+function FeedIcon({ kind }: { kind: BotFeedKind }) {
+    return (
+        <svg className="desktop-bot-feed__icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">{KIND_GLYPH[kind]}</svg>
+    );
+}
+
+// 组头徽标：两支对向箭头，读作 bot↔bot 的往来。
+function FeedExchangeBadge() {
+    return (
+        <span className="desktop-bot-feed__badge" aria-hidden="true">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M2.5 5.2h9.2M9.2 2.5l2.7 2.7-2.7 2.7" />
+                <path d="M13.5 10.8H4.3M6.8 8.1l-2.7 2.7 2.7 2.7" />
+            </svg>
+        </span>
+    );
+}
+
+function FeedChevron() {
+    return (
+        <svg className="desktop-bot-feed__chevron" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M6 3.5 11 8l-5 4.5" />
+        </svg>
+    );
+}
+
+function FeedPaperclip() {
+    return (
+        <svg className="desktop-bot-feed__file-icon" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M14.3 7.4l-6.1 6.1a4 4 0 0 1-5.7-5.7l6.1-6.1a2.7 2.7 0 0 1 3.8 3.8l-6.1 6.1a1.3 1.3 0 0 1-1.9-1.9l5.7-5.6" />
+        </svg>
+    );
+}
 
 const RUN_ID = /[（(]\s*run_[^）)]*[）)]/g;
 
@@ -256,7 +318,7 @@ function BotFeedFile({ line, name, onOpenFile }: { line: BotFeedLineData; name: 
     const [busy, setBusy] = useState(false);
     if (!onOpenFile || !botFeedFileOpenable(line, name)) {
         return (
-            <span className="desktop-bot-feed__file is-disabled" data-testid="desktop-bot-feed-file" aria-disabled="true" title={`${name}：${BOT_FEED_FILE_MISSING}`}>📄 {name}</span>
+            <span className="desktop-bot-feed__file is-disabled" data-testid="desktop-bot-feed-file" aria-disabled="true" title={`${name}：${BOT_FEED_FILE_MISSING}`}><FeedPaperclip /> <span className="desktop-bot-feed__file-name">{name}</span></span>
         );
     }
     const open = async (event: { preventDefault: () => void; stopPropagation: () => void }) => {
@@ -281,7 +343,7 @@ function BotFeedFile({ line, name, onOpenFile }: { line: BotFeedLineData; name: 
             title={error || `下载 ${name}`}
             disabled={busy}
             onClick={open}
-        >📄 {name}{error ? <span className="desktop-bot-feed__file-error" role="alert">{error}</span> : null}</button>
+        ><FeedPaperclip /> <span className="desktop-bot-feed__file-name">{name}</span>{error ? <span className="desktop-bot-feed__file-error" role="alert">{error}</span> : null}</button>
     );
 }
 
@@ -289,8 +351,8 @@ export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpe
     return (
         <details className={'desktop-bot-feed' + (line.alert ? ' is-alert' : '')} data-testid="desktop-bot-feed" data-kind={line.kind}>
             <summary className="desktop-bot-feed__row" onClick={event => event.stopPropagation()}>
-                <span className="desktop-bot-feed__icon" aria-hidden="true">{KIND_ICON[line.kind]}</span>
-                <span className="desktop-bot-feed__dir">{line.from} → {line.to}</span>
+                <FeedIcon kind={line.kind} />
+                <span className="desktop-bot-feed__dir">{line.from} <span className="desktop-bot-feed__dir-arrow" aria-hidden="true">→</span> {line.to}</span>
                 <span className="desktop-bot-feed__kind">{line.kind}</span>
                 <span className="desktop-bot-feed__summary" data-testid="desktop-bot-feed-summary">{line.summary}</span>
                 {line.files.map(name => <BotFeedFile key={name} line={line} name={name} onOpenFile={onOpenFile} />)}
@@ -300,25 +362,35 @@ export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpe
     );
 }
 
-// BotFeedGroup is the single collapsed row for one conversation segment of
-// bot-to-bot traffic. The newest brief stays visible in the summary; opening
-// the row reveals the individual briefs and their file download chips.
+// BotFeedGroup is the single collapsed card for one conversation segment of
+// bot-to-bot traffic. The header carries the badge row (icon, label, state
+// pill, file count, disclosure chevron); the newest brief sits on its own
+// line under it. Opening the card reveals the individual briefs and their
+// file download chips as plain rows (no nested cards).
 export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     if (!lines.length) return null;
     const newest = lines[lines.length - 1];
     const alert = lines.some(line => line.alert);
+    // 状态词和卡片穿同一件衣服：这一段里还有没被回应的求助/出错时，卡片是
+    // 琥珀/红的，状态词就得说那件事 —— 琥珀的「完成」既像要人管又像做完了。
+    const latestAlert = [...lines].reverse().find(line => line.alert);
+    const pillKind = latestAlert?.kind ?? newest.kind;
     const files = lines.reduce((n, line) => n + line.files.length, 0);
     // The sender-side persisted line starts with "发给 X（…）："; the group
     // row already shows from → to, so the visible newest state is the brief.
     const brief = newest.summary.replace(/^发给\s+.+?（.+?）：/, '');
     return (
-        <details className={'desktop-bot-feed desktop-bot-feed-group' + (alert ? ' is-alert' : '')} data-testid="desktop-bot-feed-group" data-kind={newest.kind}>
+        <details className={'desktop-bot-feed desktop-bot-feed-group' + (alert ? ' is-alert' : '')} data-testid="desktop-bot-feed-group" data-kind={newest.kind} data-alert={latestAlert?.kind}>
             <summary className="desktop-bot-feed__row desktop-bot-feed-group__row">
-                <span className="desktop-bot-feed__icon" aria-hidden="true">🤝</span>
-                <span className="desktop-bot-feed-group__label" data-testid="desktop-bot-feed-group-label">协作动态（{lines.length} 条）</span>
-                <span className="desktop-bot-feed__kind">{newest.kind}</span>
-                <span className="desktop-bot-feed__summary" data-testid="desktop-bot-feed-group-summary">{newest.from} → {newest.to} · {brief}</span>
-                {files ? <span className="desktop-bot-feed-group__files" data-testid="desktop-bot-feed-group-files">📄 {files}</span> : null}
+                <span className="desktop-bot-feed-group__meta">
+                    <FeedExchangeBadge />
+                    <span className="desktop-bot-feed-group__label" data-testid="desktop-bot-feed-group-label">协作动态（{lines.length} 条）</span>
+                    <span className="desktop-bot-feed__kind">{pillKind}</span>
+                    <span className="desktop-bot-feed-group__spring" aria-hidden="true" />
+                    {files ? <span className="desktop-bot-feed-group__files" data-testid="desktop-bot-feed-group-files"><FeedPaperclip />{files}</span> : null}
+                    <FeedChevron />
+                </span>
+                <span className="desktop-bot-feed__summary desktop-bot-feed-group__summary" data-testid="desktop-bot-feed-group-summary">{newest.from} <span className="desktop-bot-feed__dir-arrow" aria-hidden="true">→</span> {newest.to} · {brief}</span>
             </summary>
             <div className="desktop-bot-feed-group__items" data-testid="desktop-bot-feed-group-items">
                 {lines.map((line, index) => <BotFeedLine key={`${line.from}-${line.to}-${index}`} line={line} onOpenFile={onOpenFile} />)}

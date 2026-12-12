@@ -5210,92 +5210,200 @@ html[data-bot-busy-motion='always'] .desktop-bot-panel__avatar.is-busy .bot-avat
     height: 100%;
 }
 
-/* Bot-to-bot traffic: one compact muted line, full text on click. */
+/* ── 协作动态（bot↔bot 往来卡片）──────────────────────────────────────
+   一张安静的卡片：1px 全边框 + 淡主题色底 + 12px 圆角，和聊天气泡同一套
+   词汇（不用左竖条、不用 emoji）。组头两行：徽标行（交换图标 + 标签 +
+   状态词 + 文件数 + 展开箭头）在上，最新一条摘要独占一行在下。状态色只
+   落在图标和状态词上（--feed-accent：完成=绿、求助=琥珀、出错=红、
+   交代/文件=主题蓝），卡片底色保持中性；颜色全部走 --theme-* 令牌，
+   深浅主题自动适配。展开的原文缩进对齐摘要，放进一个更浅的底槽。 */
 .desktop-bot-feed {
+    --feed-accent: var(--theme-text-secondary, #46586f);
     align-self: stretch;
     margin: 2px 0;
     font-size: 12px;
-    color: var(--text-muted, #6b7280);
-    border-left: 2px solid rgba(107, 114, 128, 0.35);
-    padding: 1px 8px;
-    background: transparent;
+    color: var(--theme-text-secondary, #46586f);
+}
+.desktop-bot-feed[data-kind='完成'] { --feed-accent: var(--theme-success, #11813a); }
+.desktop-bot-feed[data-kind='求助'] { --feed-accent: var(--theme-warning, #aa5d05); }
+.desktop-bot-feed[data-kind='出错'] { --feed-accent: var(--theme-danger, #dc1f25); }
+.desktop-bot-feed[data-kind='交代任务'],
+.desktop-bot-feed[data-kind='交来文件'] { --feed-accent: var(--theme-primary, #2e75cb); }
+/* 求助/出错压过 data-kind 的颜色（组卡的 data-kind 是最新一条，可能不是
+   告警那条）：组里有一件在求助，整张卡就得读作琥珀。data-alert 是最近一
+   条告警的状态词（状态词 pill 也说它）；最近一条告警是出错时整张卡转红。 */
+.desktop-bot-feed.is-alert { --feed-accent: var(--theme-warning, #aa5d05); }
+.desktop-bot-feed.is-alert[data-kind='出错'],
+.desktop-bot-feed.is-alert[data-alert='出错'] { --feed-accent: var(--theme-danger, #dc1f25); }
+/* 卡片壳只落在会话流里的顶层行；组内明细行是素行（不嵌套卡片）。 */
+.desktop-bot-chat__entry--feed > .desktop-bot-feed {
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 13%, var(--theme-border, #d5e0ef));
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 3%, var(--theme-surface, #fff));
+    box-shadow: 0 1px 2px rgba(30, 58, 95, 0.04);
+    padding: 3px 6px;
+}
+.desktop-bot-chat__entry--feed > .desktop-bot-feed.is-alert {
+    border-color: color-mix(in srgb, var(--feed-accent) 30%, var(--theme-border, #d5e0ef));
+    background: color-mix(in srgb, var(--feed-accent) 5%, var(--theme-surface, #fff));
 }
 .desktop-bot-feed__row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
+    padding: 4px 8px;
+    border-radius: 8px;
     cursor: pointer;
     list-style: none;
     white-space: nowrap;
     overflow: hidden;
+    transition: background 120ms ease;
 }
 .desktop-bot-feed__row::-webkit-details-marker { display: none; }
-.desktop-bot-feed__dir { flex: none; opacity: 0.85; }
+.desktop-bot-feed__row:hover { background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 5%, transparent); }
+.desktop-bot-feed__row:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 50%, transparent);
+    outline-offset: -2px;
+}
+.desktop-bot-feed__icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--feed-accent);
+}
+.desktop-bot-feed__dir { flex: none; font-weight: 500; color: var(--theme-text-primary, #24364e); }
+.desktop-bot-feed__dir-arrow { font-weight: 400; color: var(--theme-text-muted, #5b6b80); }
 .desktop-bot-feed__kind {
     flex: none;
-    padding: 0 6px;
-    border-radius: 8px;
-    background: rgba(107, 114, 128, 0.12);
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+    color: var(--feed-accent);
+    background: color-mix(in srgb, var(--feed-accent) 9%, transparent);
 }
-.desktop-bot-feed__summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.desktop-bot-feed__file {
-    flex: none;
-    max-width: 180px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding: 0 6px;
-    border: 1px solid rgba(107, 114, 128, 0.3);
-    border-radius: 8px;
-}
-button.desktop-bot-feed__file {
-    font: inherit;
-    color: inherit;
-    background: transparent;
-    cursor: pointer;
-}
-.desktop-bot-feed__file.is-openable:hover { border-color: rgba(37, 99, 235, 0.6); color: #1d4ed8; }
-.desktop-bot-feed__file.is-disabled { opacity: 0.55; cursor: not-allowed; border-style: dashed; }
-.desktop-bot-feed__file.is-error { border-color: #f59e0b; color: #b45309; max-width: none; }
-.desktop-bot-feed__file-error { margin-left: 4px; }
+.desktop-bot-feed__summary { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--theme-text-muted, #5b6b80); }
+.desktop-bot-feed__summary:empty { display: none; }
 .desktop-bot-feed__full {
-    margin: 4px 0 2px;
+    margin: 2px 10px 4px 29px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 6%, transparent);
     white-space: pre-wrap;
     word-break: break-word;
     font-size: 12px;
+    line-height: 1.6;
+    color: var(--theme-text-secondary, #46586f);
 }
-.desktop-bot-feed.is-alert {
-    color: #b45309;
-    border-left-color: #f59e0b;
-    background: rgba(245, 158, 11, 0.08);
-    font-weight: 600;
+.desktop-bot-feed.is-alert .desktop-bot-feed__dir { font-weight: 600; }
+.desktop-bot-feed.is-alert .desktop-bot-feed__summary { color: var(--theme-text-secondary, #46586f); }
+.desktop-bot-feed__file {
+    /* 文件 chip 是动作不是状态：永远主题蓝（可点的语言），出错时转琥珀。
+       不吃行状态的 --feed-accent —— 绿色「完成」行上的下载 chip 该是蓝的。 */
+    --feed-accent: var(--theme-primary, #2e75cb);
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 180px;
+    padding: 1.5px 8px;
+    border: 1px solid color-mix(in srgb, var(--feed-accent) 26%, transparent);
+    border-radius: 999px;
+    color: var(--feed-accent);
+    background: transparent;
+    font: inherit;
 }
-.desktop-bot-feed.is-alert[data-kind='出错'] {
-    color: #b91c1c;
-    border-left-color: #ef4444;
-    background: rgba(239, 68, 68, 0.08);
+.desktop-bot-feed__file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-bot-feed__file-icon { flex: none; width: 11px; height: 11px; }
+button.desktop-bot-feed__file { cursor: pointer; }
+.desktop-bot-feed__file.is-openable:hover {
+    border-color: var(--feed-accent);
+    background: color-mix(in srgb, var(--feed-accent) 8%, transparent);
 }
+.desktop-bot-feed__file.is-disabled { opacity: 0.55; cursor: not-allowed; border-style: dashed; }
+.desktop-bot-feed__file.is-error { --feed-accent: var(--theme-warning, #aa5d05); max-width: none; }
+.desktop-bot-feed__file-error { flex: none; margin-left: 4px; }
 
-.desktop-bot-feed-group {
-    border-left-color: rgba(59, 130, 246, 0.35);
-    background: rgba(59, 130, 246, 0.045);
+/* 组卡：徽标行 + 摘要行两段式头部，展开后是素行明细。 */
+.desktop-bot-feed-group__row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
 }
+.desktop-bot-feed-group__meta {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+.desktop-bot-feed__badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 7px;
+    color: var(--feed-accent);
+    background: color-mix(in srgb, var(--feed-accent) 10%, transparent);
+}
+.desktop-bot-feed__badge svg { width: 12px; height: 12px; }
 .desktop-bot-feed-group__label {
     flex: none;
     font-weight: 600;
-    color: var(--text-normal, #374151);
+    color: var(--theme-text-primary, #24364e);
+}
+.desktop-bot-feed-group__spring { flex: 1 1 auto; min-width: 0; }
+.desktop-bot-feed__chevron {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--theme-text-muted, #5b6b80);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.desktop-bot-feed[open] > .desktop-bot-feed__row .desktop-bot-feed__chevron { transform: rotate(90deg); }
+/* 摘要行的缩进对齐徽标行里的标签文字：卡片内边距 6 + 行内边距 8 + 徽标 20 +
+   间距 7 = 41，行内容自身从 14 起，这里补 27px。 */
+.desktop-bot-feed-group__summary {
+    display: block;
+    margin: 1px 0 3px 27px;
+    white-space: nowrap;
 }
 .desktop-bot-feed-group__files {
     flex: none;
-    opacity: 0.82;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1.5px 7px;
+    border: 1px solid color-mix(in srgb, var(--feed-accent) 28%, transparent);
+    border-radius: 999px;
+    font-weight: 500;
+    color: var(--feed-accent);
 }
+.desktop-bot-feed-group__files svg { width: 10px; height: 10px; }
 .desktop-bot-feed-group__items {
-    margin: 3px 0 2px 18px;
-    border-top: 1px solid rgba(107, 114, 128, 0.14);
-    padding-top: 2px;
+    margin: 0;
+    border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+    padding: 2px 2px 0;
 }
 .desktop-bot-feed-group__items .desktop-bot-feed {
-    margin-left: 0;
-    padding-left: 6px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+.desktop-bot-feed-group__items .desktop-bot-feed + .desktop-bot-feed {
+    border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+}
+.desktop-bot-feed-group__items .desktop-bot-feed__row { padding: 4px 6px; border-radius: 6px; }
+.desktop-bot-feed-group__items .desktop-bot-feed__full { margin: 2px 8px 4px 27px; }
+@media (prefers-reduced-motion: reduce) {
+    .desktop-bot-feed__row { transition: none; }
+    .desktop-bot-feed__chevron { transition: none; }
 }
 
 /* ── Bot 设置弹窗（模型 / 网络）────────────────────────────────────────
