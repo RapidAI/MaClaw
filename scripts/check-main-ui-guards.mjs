@@ -29,6 +29,38 @@ const requireOrder = (rel, before, after, label) => {
   const afterIndex = text.indexOf(after);
   if (beforeIndex === -1 || afterIndex === -1 || beforeIndex > afterIndex) failures.push(`${rel} has wrong order for ${label}`);
 };
+// requireDeferredClosureIncludes checks that one deferred closure body holds
+// every marker, in the given order. A literal closure shape drifts with
+// formatting and local-variable names; what the guard protects is that the
+// cleanup runs inside a closure and reads the run id there, so the check
+// looks inside the closure body instead of matching one exact string.
+const requireDeferredClosureIncludes = (rel, markers, label = Object.values(markers).join(' then ')) => {
+  if (!exists(rel)) {
+    failures.push(`missing required file: ${rel} (cannot check ${label})`);
+    return;
+  }
+  const text = read(rel);
+  const windows = [];
+  const re = /defer func\(\)\s*\{/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const rest = text.slice(m.index + 1);
+    const next = rest.indexOf('defer func(');
+    const end = next >= 0 ? m.index + 1 + next : Math.min(text.length, m.index + 1500);
+    windows.push(text.slice(m.index, end));
+    if (end > m.index) re.lastIndex = end;
+  }
+  const hit = windows.some((w) => {
+    let cursor = 0;
+    for (const marker of Object.values(markers)) {
+      const at = w.indexOf(marker, cursor);
+      if (at < 0) return false;
+      cursor = at + marker.length;
+    }
+    return true;
+  });
+  if (!hit) failures.push(`${rel} has no deferred closure containing ${label}`);
+};
 const walkFiles = (dir, out = []) => {
   for (const entry of fs.readdirSync(path.join(repoRoot, dir), { withFileTypes: true })) {
     const rel = path.join(dir, entry.name).replace(/\\/g, '/');
@@ -1431,7 +1463,7 @@ requireIncludes('corelib/agentservice/types.go', 'RunID string `json:"-"`', 'Exe
 // stays listed as a live supplement target. The Go test covers the semantics;
 // this pins the call site, because the test cannot see it.
 requireExcludes('guiapp/desktop_bot_hub.go', 'defer unregisterActiveDesktopRun(', 'desktop bot run registry cleanup must defer through a closure so it reads the final run id');
-requireIncludes('guiapp/desktop_bot_hub.go', 'defer func() {\n\t\tunregisterActiveDesktopRun(', 'desktop bot run registry cleanup reads run.RunID at return time');
+requireDeferredClosureIncludes('guiapp/desktop_bot_hub.go', { read: 'run.RunID', call: 'unregisterActiveDesktopRun(' }, 'desktop bot run registry cleanup reads run.RunID at return time');
 // The no-reading reason is declared once, in desktopBots, and imported by the
 // workspace. It was declared in both, and widening one (to add 'unrouted')
 // silently left the other behind: every parked turn stopped type-checking.
