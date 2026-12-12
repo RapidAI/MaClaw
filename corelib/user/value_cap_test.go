@@ -161,3 +161,39 @@ func TestTheCapKeepsTheOriginalOrder(t *testing.T) {
 		previous = index
 	}
 }
+
+// TestTheHumanLayerKeepsAtMostTheRecentValues：人层面与提示词面**同一把尺子**
+// （§19.65）—— 条数上限（§19.77）在人层面也要生效。
+//
+// 人层渲染进两处（主提示词的人层段、MBot 的 `user preferences:` 段），人层段有
+// 字数预算 —— 上限不在人层面生效的话，一维二十条取值就把那一段撑爆了，
+// 用户的画像把别的内容挤出去。
+//
+// 以前那五条钉子**只打提示词面**（`FormatForPrompt`）：人层面哪天改回直接读
+// `dim.Values`，没有一条用例会红。
+func TestTheHumanLayerKeepsAtMostTheRecentValues(t *testing.T) {
+	m := newTestModel(t)
+	values, times := capTestValues()
+	if err := m.SetDimension(DimensionPreferredLanguages, Dimension{
+		Value:          values[0],
+		Values:         values,
+		Confidence:     0.8,
+		UpdatedAt:      time.Now(),
+		ValueUpdatedAt: times,
+	}); err != nil {
+		t.Fatalf("SetDimension: %v", err)
+	}
+
+	layer := m.FormatHumanLayer()
+	dropped := len(values) - maxPromptValues
+	for _, value := range values[:dropped] {
+		if strings.Contains(layer, value) {
+			t.Fatalf("human layer = %q, want no %s —— 人层与提示词面同一把尺子，最久没被提到的那几条不该进上下文", layer, value)
+		}
+	}
+	for _, value := range values[dropped:] {
+		if !strings.Contains(layer, value) {
+			t.Fatalf("human layer = %q, want %s —— 最近提到的那些都要进人层", layer, value)
+		}
+	}
+}

@@ -5497,3 +5497,35 @@ M8 自己那份在 guiapp 侧：
 ### 六、这一轮顺手撞见的另一件事
 
 查这张表时发现 **origin/main 上 `guiapp` 整包编译不过**（两处）→ 根因与修法见 **§19.80**。
+
+## §19.81 复查轮六十三：「三面同一把尺子」的条数上限，只有提示词面有钉子
+
+§19.65 要求三个渲染面用**同一把尺子**（取值级时效 §19.76 + 条数上限 §19.77）。轮六十把
+`PromptValues` 铺到了三面（提示词 `FormatForPrompt`、人层 `FormatHumanLayer`、推荐
+`bubaoProfileDimensionValues`），轮六十二的落点复核也确认三面确实都走它（§19.79 第四节第 4 条）。
+
+**但钉子只覆盖了一面。**
+
+| 渲染面 | 条数上限的钉子 | 取值级时效的钉子 |
+| --- | --- | --- |
+| 提示词（`FormatForPrompt`） | ✅ 5 条（`corelib/user/value_cap_test.go`） | ✅ |
+| 人层（`FormatHumanLayer`） | ❌ **没有** | ❌ 没有 |
+| 推荐（`bubaoProfileDimensionValues`） | ❌ **没有** | ✅（`guiapp/profile_recall_value_time_test.go`） |
+
+后果：人层或推荐哪一面哪天改回 `FreshValues`（不截断）或直接读 `dim.Values`，**没有一条用例会
+红** —— 用户连着说二十种语言，提示词只进十条、推荐却推二十条；人层段有字数预算，被撑爆就是
+「用户的画像把别的内容挤出去」。
+
+按「一处守卫必须对应一条会红的用例」，这一轮补两条：
+
+| 钉子 | 咬住什么 | A/B 掏空 |
+| --- | --- | --- |
+| `corelib/user/value_cap_test.go` `TestTheHumanLayerKeepsAtMostTheRecentValues` | 人层面也只留上限那么多条，且是最近提到的那些 | 人层面退回 `FreshValues` → **红** ✅ |
+| `guiapp/profile_recall_value_cap_test.go` `TestProfileRecallKeepsAtMostTheRecentValues` | 推荐面也只留上限那么多条，且是最近提到的那些 | 推荐面退回 `FreshValues` → **红** ✅ |
+
+**一处要写清楚的口径**：推荐面那条钉子把上限写成**字面量 10**（`profileRecallValueCap`），
+而不是引用 `corelib/user` 的 `maxPromptValues`（那是包内私有）。这是**故意的**：上限变了这条
+用例会红 —— 改上限是要重新想一遍的决定，不该悄悄生效。真要改，两处一起改。**绝对值本身**由
+`corelib/user` 那侧的钉子钉着（那五条用的是包内常量）。
+
+这一轮**只加钉子，不改产品代码** —— 三个面本来就都用 `PromptValues`（§19.79 核过）。
