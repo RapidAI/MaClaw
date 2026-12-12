@@ -515,7 +515,16 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 // The exception stays an explicit execute: the person pressed the
 // control that starts the work, and those words are the order the
 // moment the decision is missing.
-func intakeFallbackDecision(content, reason, persona, phase string) BotIntake {
+//
+// pending is the open commitment that is waiting for this person's
+// answer, when there is one. A reply to a question the bot asked belongs
+// to that question: on 2026-12-12 the bot on hub3 asked how to reach a
+// Mac mini (A: give me the IP, B: open MaClaw on the mini, ...), the
+// person answered in their own words, and the card stayed on 「等待回复」
+// forever while a SECOND task was opened for those words. The fallback
+// could not see the waiting card, so the answer never reached the work
+// it belonged to.
+func intakeFallbackDecision(content, reason, persona, phase string, pending *Commitment) BotIntake {
 	if st, ok := desktopbot.DetectSmallTalk(content); ok {
 		return smallTalkIntake(nil, nil, st, content, persona)
 	}
@@ -525,6 +534,26 @@ func intakeFallbackDecision(content, reason, persona, phase string) BotIntake {
 	// asked about. The same table Hub's fallback reads decides this.
 	if _, ok := desktopbot.DetectStatusQuestion(content); ok {
 		return statusQuestionIntake(content)
+	}
+	// A reply to the question that is open belongs to that question. It
+	// settles the wait, so the work continues instead of waiting for an
+	// answer that already arrived, and it never opens a task of its own.
+	//
+	// The check is local and exact, so it costs nothing and cannot time
+	// out — the same contract the other tables here keep.
+	if pending != nil {
+		if _, ok := desktopbot.DetectPendingAnswer(content, pending.OpenQuestion); ok {
+			return BotIntake{
+				Kind:         "continue",
+				CommitmentID: pending.ID,
+				Instruction:  "",
+				Ack:          desktopbot.PendingAnswerReply(),
+				Told:         desktopbot.PendingAnswerReply(),
+				Pace:         "direct",
+				Phase:        "execute",
+				Reason:       "answer to an open question",
+			}
+		}
 	}
 	// A bare confirmation is an answer to something the bot asked, or a
 	// request to go on. It names no work of its own, so it never opens a
@@ -552,6 +581,34 @@ func intakeFallbackDecision(content, reason, persona, phase string) BotIntake {
 	}
 	line := desktopbot.UndecidedChatReply()
 	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
+}
+
+// pendingAnswerCommitment is the open commitment that is waiting for this
+// person's answer.
+//
+// It is the one whose wait is on the person: a question the bot asked and
+// nobody answered yet. A timer wait, an external wait and a resource wait
+// are not answers — those keep their own wakeup, and a reply to them is an
+// ordinary message.
+//
+// When several are waiting, the newest one is the question the person is
+// answering: the bot asked the most recent question last, and the person
+// reads the chat in order.
+func pendingAnswerCommitment(commitments []Commitment) *Commitment {
+	var found *Commitment
+	for i := range commitments {
+		c := commitments[i]
+		if c.Status != CommitmentStatusWaiting {
+			continue
+		}
+		if c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview {
+			continue
+		}
+		if found == nil || c.UpdatedAt.After(found.UpdatedAt) {
+			found = &commitments[i]
+		}
+	}
+	return found
 }
 
 // IntakeBotMessage decides what a message does. A classifier that misses
@@ -628,7 +685,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		if draft != "" {
 			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, "no classifier"), nil
 		}
-		return intakeFallbackDecision(content, "no classifier", in.Persona, in.Phase), nil
+		return intakeFallbackDecision(content, "no classifier", in.Persona, in.Phase, pendingAnswerCommitment(commitments)), nil
 	}
 	user := intakeUserPromptClean(content, in, running, commitments)
 	if draft != "" {
@@ -681,11 +738,11 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 			// answering it as a new task would hand the person a work
 			// order for their own hello. The model is not asked again
 			// here — two passes already used the whole wait.
-			return intakeFallbackDecision(content, miss, in.Persona, in.Phase), nil
+			return intakeFallbackDecision(content, miss, in.Persona, in.Phase, pendingAnswerCommitment(commitments)), nil
 		}
 		parsed, decided = parseBotIntake(late)
 		if !decided {
-			return intakeFallbackDecision(content, "unreadable", in.Persona, in.Phase), nil
+			return intakeFallbackDecision(content, "unreadable", in.Persona, in.Phase, pendingAnswerCommitment(commitments)), nil
 		}
 		// A late answer never opens a spec. The rules that decide what may
 		// be defaulted are the most intricate part of the contract and they
