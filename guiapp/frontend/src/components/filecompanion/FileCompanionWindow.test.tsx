@@ -193,6 +193,8 @@ vi.mock("../../../wailsjs/go/main/App", () => ({
     SyncFileCompanionShareChat: (...args: Parameters<typeof syncShareChat>) => syncShareChat(...args),
     FetchFileCompanionShareMarks: (...args: Parameters<typeof fetchShareMarks>) => fetchShareMarks(...args),
     FetchFileCompanionShareChat: (...args: Parameters<typeof fetchShareChat>) => fetchShareChat(...args),
+    FetchFileCompanionShareTalk: vi.fn(async () => ({ talk_revision: 0, oldest_seq: 1, reset: false, messages: [] })),
+    PostFileCompanionShareTalk: vi.fn(async () => ({ talk_revision: 1, oldest_seq: 1, reset: false, messages: [] })),
     AddFileCompanionShareNote: (...args: Parameters<typeof addShareNote>) => addShareNote(...args),
     ReviewFileCompanionShareNote: (...args: Parameters<typeof reviewShareNote>) => reviewShareNote(...args),
     CreateFileCompanionGroup: (...args: Parameters<typeof createGroup>) => createGroup(...args),
@@ -2013,7 +2015,7 @@ describe("FileCompanionWindow", () => {
         const close = screen.getByTestId("file-companion-close");
         const bar = screen.getByTestId("file-companion-titlebar");
         expect(close.textContent).toBe("隐藏");
-        expect(close.querySelector("svg.file-companion-tool-icon")?.getAttribute("data-icon")).toBe("hide");
+        expect(close.querySelector("svg.file-companion-tool-icon")?.getAttribute("data-icon")).toBe("close");
         expect(close.querySelector("svg.file-companion-tool-icon")?.getAttribute("aria-hidden")).toBe("true");
         expect(close.getAttribute("title")).toBe("隐藏窗口，已打开的文件会保留");
         expect(close.parentElement).toBe(bar);
@@ -2048,7 +2050,7 @@ describe("FileCompanionWindow", () => {
         expect(button.textContent).toBe("全屏");
         expect(button.getAttribute("title")).toBe("全屏阅读");
         expect(button.getAttribute("aria-pressed")).toBe("false");
-        expect(button.querySelector("svg.file-companion-tool-icon")?.getAttribute("data-icon")).toBe("fullscreen");
+        expect(button.querySelector("svg.file-companion-tool-icon")?.getAttribute("data-icon")).toBe("maximize");
         expect(button.querySelector("svg.file-companion-tool-icon")?.getAttribute("aria-hidden")).toBe("true");
         fireEvent.click(button);
         await waitFor(() => expect(windowFullscreen).toHaveBeenCalledTimes(1));
@@ -2073,6 +2075,28 @@ describe("FileCompanionWindow", () => {
         expect(screen.getByTestId("file-companion-fullscreen").textContent).toBe("全屏");
         // The restore helper writes the saved size again after the OS settles.
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
+    });
+
+    it("toggles the reading frame on a title-bar double-click, not on controls", async () => {
+        // Windows caption behavior: double-clicking a drag part of the bar
+        // maximizes/restores; double-clicking a control (a tab) must not.
+        // The wait on the button label is required: the toggle refuses to run
+        // while another is in flight, so a dblclick fired before the first
+        // toggle settles would be a silent no-op.
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false, content: "alpha" }));
+        installRuntime();
+        renderWindow();
+        await screen.findByTestId("file-companion-tab-a.md");
+        fireEvent.doubleClick(screen.getByTestId("file-companion-titlebar-gap"));
+        await waitFor(() => expect(screen.getByTestId("file-companion-fullscreen").textContent).toBe("恢复原始大小"));
+        fireEvent.doubleClick(screen.getByTestId("file-companion-tab-a.md"));
+        expect(windowFullscreen).toHaveBeenCalledTimes(1);
+        // While maximized, the same double-click restores.
+        fireEvent.doubleClick(screen.getByTestId("file-companion-titlebar"));
+        await waitFor(() => expect(screen.getByTestId("file-companion-fullscreen").textContent).toBe("全屏"));
+        expect(windowFullscreen).toHaveBeenCalledTimes(1);
+        expect(windowUnfullscreen).toHaveBeenCalledTimes(1);
     });
 
     it("lists local and cloud documents and can share or import one", async () => {
@@ -10353,6 +10377,42 @@ describe("companion titlebar keeps its controls out of the window drag region", 
         const source = css();
         expect(source).toMatch(/\.file-companion-library-anchor\s*\{[^}]*gap:\s*8px/);
         expect(declaresNoDrag(source, ".file-companion-library-anchor")).toBe(true);
+    });
+});
+
+// jsdom paints no chrome, so the Windows caption-button skin is pinned the
+// same source-assertion way as the drag opt-outs above: 最大化/恢复 and 隐藏
+// must read as window controls (borderless, flush with the window edge,
+// adjacent strips, gray hover, red close wash), never fall back to the
+// document-tool look.
+describe("companion title bar draws Windows caption controls", () => {
+    const css = () => readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../App.css"), "utf8");
+
+    it("draws the window pair as Windows caption buttons, not document tools", () => {
+        const source = css();
+        // The drag-region opt-out block names the same selectors earlier in the
+        // file, so every match is considered and the chrome is the one that
+        // lays the strip out.
+        const bodies = [...source.matchAll(/\.file-companion-titlebar \.file-companion-tool--fullscreen[^\n{]*,\s*\.file-companion-titlebar \.file-companion-tool--close\s*\{([^}]*)\}/g)].map((m) => m[1]);
+        const layout = bodies.find((body) => body.includes("align-self: stretch"));
+        expect(layout, "the Windows caption-button layout rule is missing").toBeTruthy();
+        expect(layout).toContain("border: none;");
+        expect(layout).toContain("border-radius: 0;");
+        // Flush with the top/right window edges: the strip cancels the bar's
+        // inline padding through the shared var.
+        expect(layout).toContain("--file-companion-titlebar-pad");
+        // The caption strips are adjacent (native Windows): close cancels the
+        // bar row's 8px flex gap toward maximize; maximize keeps its own gap
+        // separating the group from the tools.
+        expect(source).toMatch(/\.file-companion-titlebar \.file-companion-tool--close\s*\{[^}]*margin-left:\s*-8px/);
+        // The hover language is the caption one: the Windows red close wash
+        // with a white glyph, not the primary-tinted tool hover.
+        expect(source).toMatch(/\.file-companion-titlebar \.file-companion-tool--close:hover:not\(:disabled\)\s*\{[^}]*#e81123/);
+        expect(source).toMatch(/\.file-companion-titlebar \.file-companion-tool--close:hover:not\(:disabled\)\s*\{[^}]*color:\s*#ffffff/);
+        // No resting tint while maximized — the glyph swap carries the state.
+        // Only the resting arm is neutralized: the gray hover/active washes
+        // must still apply while maximized, like the native caption buttons.
+        expect(source).toMatch(/\.file-companion-titlebar \.file-companion-tool--fullscreen\[aria-pressed="true"\]\s*\{[^}]*background:\s*transparent/);
     });
 });
 

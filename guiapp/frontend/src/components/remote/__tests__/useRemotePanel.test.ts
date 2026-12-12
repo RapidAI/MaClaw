@@ -18,6 +18,7 @@ const getRemoteToolReadinessMock = vi.fn();
 const getRemoteToolLaunchProbeMock = vi.fn();
 const getRemotePTYProbeMock = vi.fn();
 const runRemoteToolSmokeMock = vi.fn();
+const startBrowserSessionMock = vi.fn();
 const activateRemoteMock = vi.fn();
 const probeRemoteHubMock = vi.fn();
 const verifyRemoteActivationMock = vi.fn();
@@ -50,6 +51,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     PatchConfigFields: (...args: unknown[]) => patchConfigFieldsMock(...args),
     ReconnectRemoteHub: (...args: unknown[]) => reconnectRemoteHubMock(...args),
     RunRemoteToolSmoke: (...args: unknown[]) => runRemoteToolSmokeMock(...args),
+    StartBrowserSession: (...args: unknown[]) => startBrowserSessionMock(...args),
     SaveConfig: (...args: unknown[]) => saveConfigMock(...args),
     SendRemoteSessionInput: (...args: unknown[]) => sendRemoteSessionInputMock(...args),
     InterruptRemoteSession: (...args: unknown[]) => interruptRemoteSessionMock(...args),
@@ -116,6 +118,7 @@ describe('useRemotePanel provider sync', () => {
         getRemoteToolLaunchProbeMock.mockResolvedValue({});
         getRemotePTYProbeMock.mockResolvedValue({});
         runRemoteToolSmokeMock.mockResolvedValue({});
+        startBrowserSessionMock.mockResolvedValue({ id: 'browser-1', tool: 'browser' });
         activateRemoteMock.mockResolvedValue(undefined);
         probeRemoteHubMock.mockResolvedValue({ invitation_code_required: false });
         verifyRemoteActivationMock.mockResolvedValue(true);
@@ -130,7 +133,8 @@ describe('useRemotePanel provider sync', () => {
         killRemoteSessionMock.mockResolvedValue(undefined);
     });
 
-    it('uses tool current_model for quick start instead of stale remote provider state', async () => {
+    it('does not launch an external programming tool from quick start', async () => {
+        const showToastMessage = vi.fn();
         const { result } = renderHook(() => useRemotePanel({
             config: buildConfig(),
             setConfig: vi.fn(),
@@ -141,7 +145,7 @@ describe('useRemotePanel provider sync', () => {
             translate: (key: string) => key,
             formatText: (key: string, values?: Record<string, string>) => values ? `${key}:${JSON.stringify(values)}` : key,
             localizeText: (en: string) => en,
-            showToastMessage: vi.fn(),
+            showToastMessage,
             onDemandInstallingTool: '',
             setOnDemandInstallingTool: vi.fn(),
         }));
@@ -155,8 +159,112 @@ describe('useRemotePanel provider sync', () => {
             await result.current.quickStartRemoteSession('claude');
         });
 
+        expect(startRemoteSessionMock).not.toHaveBeenCalled();
+        expect(showToastMessage).toHaveBeenCalledWith(
+            'External programming tools are disabled. Use the built-in AI assistant.',
+            4000,
+        );
+        expect(startBrowserSessionMock).not.toHaveBeenCalled();
+    });
+
+    it('starts the built-in browser agent instead of an external programming tool', async () => {
+        const showToastMessage = vi.fn();
+        listRemoteToolMetadataMock.mockResolvedValue([
+            { name: 'browser', display_name: 'Browser Agent', visible: true, installed: true, can_start: true },
+            { name: 'claude', display_name: 'Claude Code', visible: true, can_start: false },
+        ]);
+        const { result } = renderHook(() => useRemotePanel({
+            config: buildConfig({ active_tool: 'browser' }),
+            setConfig: vi.fn(),
+            setToolStatuses: vi.fn(),
+            getSelectedProjectForRemote: () => '/workspace',
+            selectedProjectForLaunch: 'p1',
+            navTab: 'settings',
+            translate: (key: string) => key,
+            formatText: (key: string, values?: Record<string, string>) => values ? `${key}:${JSON.stringify(values)}` : key,
+            localizeText: (en: string) => en,
+            showToastMessage,
+            onDemandInstallingTool: '',
+            setOnDemandInstallingTool: vi.fn(),
+        }));
+
         await waitFor(() => {
-            expect(startRemoteSessionMock).toHaveBeenCalledWith('claude', '/workspace', false, '王', 'desktop');
+            expect(result.current.selectedRemoteTool).toBe('browser');
+            expect(result.current.selectedRemoteToolCanStart).toBe(true);
+        });
+
+        await act(async () => {
+            await result.current.startRemoteSession();
+        });
+
+        expect(startBrowserSessionMock).toHaveBeenCalledWith({ reuse_existing: true });
+        expect(startRemoteSessionMock).not.toHaveBeenCalled();
+        expect(showToastMessage).toHaveBeenCalledWith("remoteStartBrowser", 3000);
+        expect(showToastMessage).not.toHaveBeenCalledWith(
+            'External programming tools are disabled. Use the built-in AI assistant.',
+            4000,
+        );
+    });
+
+    it('does not run a smoke launch for a tool that cannot start', async () => {
+        const showToastMessage = vi.fn();
+        listRemoteToolMetadataMock.mockResolvedValue([
+            { name: 'claude', display_name: 'Claude Code', visible: true, can_start: false },
+        ]);
+        const { result } = renderHook(() => useRemotePanel({
+            config: buildConfig(),
+            setConfig: vi.fn(),
+            setToolStatuses: vi.fn(),
+            getSelectedProjectForRemote: () => '/workspace',
+            selectedProjectForLaunch: 'p1',
+            navTab: 'settings',
+            translate: (key: string) => key,
+            formatText: (key: string, values?: Record<string, string>) => values ? `${key}:${JSON.stringify(values)}` : key,
+            localizeText: (en: string) => en,
+            showToastMessage,
+            onDemandInstallingTool: '',
+            setOnDemandInstallingTool: vi.fn(),
+        }));
+
+        await waitFor(() => {
+            expect(result.current.selectedRemoteToolCanStart).toBe(false);
+        });
+
+        await act(async () => {
+            await result.current.runRemoteSmoke();
+        });
+
+        expect(runRemoteToolSmokeMock).not.toHaveBeenCalled();
+        expect(showToastMessage).toHaveBeenCalledWith(
+            'External programming tools are disabled. Use the built-in AI assistant.',
+            4000,
+        );
+    });
+
+    it('shows the disabled reason in the interface language', async () => {
+        const reason = 'external programming tools are disabled; use the built-in AI assistant';
+        listRemoteToolMetadataMock.mockResolvedValue([
+            { name: 'claude', display_name: 'Claude', visible: true, can_start: false, unavailable_reason: reason, readiness_hint: reason },
+        ]);
+        const { result } = renderHook(() => useRemotePanel({
+            config: buildConfig(),
+            setConfig: vi.fn(),
+            setToolStatuses: vi.fn(),
+            getSelectedProjectForRemote: () => '/workspace',
+            selectedProjectForLaunch: 'p1',
+            navTab: 'settings',
+            translate: (key: string) => key,
+            formatText: (key: string, values?: Record<string, string>) => values ? `${key}:${JSON.stringify(values)}` : key,
+            localizeText: (_en: string, zhHans: string) => zhHans,
+            showToastMessage: vi.fn(),
+            onDemandInstallingTool: '',
+            setOnDemandInstallingTool: vi.fn(),
+        }));
+
+        await waitFor(() => {
+            expect(result.current.selectedRemoteToolCanStart).toBe(false);
+            expect(result.current.selectedRemoteToolUnavailableReason).toBe('外部编程工具已停用，请使用内置 AI 助手。');
+            expect(result.current.getRemoteToolConfigHint('claude')).toBe('外部编程工具已停用，请使用内置 AI 助手。');
         });
     });
 

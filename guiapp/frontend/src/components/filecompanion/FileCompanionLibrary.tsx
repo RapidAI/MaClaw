@@ -162,6 +162,10 @@ export type CompanionShareBinding = {
     // chatRevision is the host transcript sequence. An open share fetches
     // that blob when it moves, instead of the project zip.
     chatRevision: number;
+    visibility?: string;
+    target?: string;
+    groupId?: string;
+    hubOrigin?: string;
 };
 
 export type CompanionShareUpdate = {
@@ -1082,6 +1086,10 @@ export function companionShareNotes(raw: unknown): CompanionShareBinding[] {
             marksRevision: numberOf(row, "marksRevision", "MarksRevision"),
             documentRevision: numberOf(row, "revision", "Revision"),
             chatRevision: numberOf(row, "chatRevision", "ChatRevision"),
+            visibility: textOf(row, "visibility", "Visibility"),
+            target: textOf(row, "target", "Target"),
+            groupId: textOf(row, "groupId", "GroupID") || textOf(row, "group_id", "GroupId"),
+            hubOrigin: textOf(row, "hubOrigin", "HubOrigin"),
         });
     }
     return out;

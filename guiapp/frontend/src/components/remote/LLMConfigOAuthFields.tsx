@@ -3,7 +3,7 @@ import { ImportCodexAuth } from '../../../wailsjs/go/main/App';
 import { ClipboardSetText } from '../../../wailsjs/runtime';
 import { colors } from './styles';
 import { labelStyle, type LLMProvider } from './LLMConfigPanelShared';
-import { isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
+import { isCursorProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
 
 type Translate = (en: string, zhHans: string, zhHant?: string) => string;
 
@@ -23,6 +23,7 @@ function oauthSignInLabel(name: string, t: Translate): string {
     if (name === 'xAI-Grok') return t('Sign in with xAI', '\u4f7f\u7528 xAI \u8d26\u53f7\u767b\u5f55');
     if (name === 'Devin') return t('Sign in with Devin', '\u4f7f\u7528 Devin \u8d26\u53f7\u767b\u5f55');
     if (isWorkBuddyProvider(name)) return t('Sign in with WorkBuddy', '\u4f7f\u7528 WorkBuddy \u8d26\u53f7\u767b\u5f55');
+    if (isCursorProvider(name)) return t('Sign in with Cursor', '\u4f7f\u7528 Cursor \u8d26\u53f7\u767b\u5f55');
     if (isKimiCodeProvider(name)) return t('Sign in with Kimi Code', '\u4f7f\u7528 Kimi Code \u8d26\u53f7\u767b\u5f55');
     if (isMiniMaxCodeProvider(name)) return t('Sign in with MiniMax Code', '\u4f7f\u7528 MiniMax Code \u8d26\u53f7\u767b\u5f55');
     if (isQoderProvider(name)) return t('Sign in with Qoder', '\u4f7f\u7528 Qoder \u8d26\u53f7\u767b\u5f55');

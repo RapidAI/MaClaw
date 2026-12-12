@@ -112,6 +112,21 @@ export function DesktopBotProcessNote({ id, text, lang = 'zh-Hans' }: { id: stri
     );
 }
 
+/** Working-row variant: a quiet count chip, not the note text. The latest
+    note already shows in the status line beside it (desktop_status_line.go
+    appends desktopLatestProcess), so a text summary there duplicated that
+    line and, unstyled, wrapped into a paragraph that squeezed the status
+    line out of the row (2026-12-12). The full log stays behind the click. */
+export function DesktopBotProcessChip({ id, text, count, lang = 'zh-Hans' }: { id: string; text: string; count: number; lang?: string }) {
+    const label = lang.startsWith('zh') ? `过程 (${count})` : `Process (${count})`;
+    return (
+        <details className="desktop-bot-chat__process-chip" data-message-kind="process" data-testid={`desktop-bot-process-${id}`}>
+            <summary>{label}</summary>
+            <pre className="desktop-bot-chat__process-chip-body">{text}</pre>
+        </details>
+    );
+}
+
 function SaidPicture({ noteId, name, loadFile, onOpenShot, openLabel, onReady, onFail }: {
     noteId: string;
     name: string;

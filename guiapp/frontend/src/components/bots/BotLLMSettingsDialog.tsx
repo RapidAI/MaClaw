@@ -2,7 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as Reac
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useModalFocusTrap } from '../../hooks/useModalFocusTrap';
 import { buildSidebarModelOptions, replaceCachedModelsWithLiveCatalog } from '../../utils/sidebarModelOptions';
+import { hubCapabilityModelOptions, orderCapabilityModels } from '../../utils/capabilityModelLabel';
 import { isQoderProvider, providerNameForModelFetch } from '../remote/providerLogos';
+import { formatProviderTestErrorOrFallback } from '../remote/LLMConfigPanelShared';
 import { panelText } from '../../i18n/mnPanel';
 import { FetchProviderModels } from '../../../wailsjs/go/main/App';
 
@@ -38,6 +40,8 @@ export type BotLLMRolesSetting = {
     background?: BotLLMRoleSetting;
     computer_use?: BotLLMRoleSetting;
     grounder?: BotLLMRoleSetting;
+    /** The model that decides what a message means. Unset follows the foreground model. */
+    decision?: BotLLMRoleSetting;
 };
 
 export type BotLLMRoleSubmit = {
@@ -66,6 +70,7 @@ export type BotLLMSettingsSubmit = {
         background: BotLLMRoleSubmit;
         computer_use: BotLLMRoleSubmit;
         grounder: BotLLMRoleSubmit;
+        decision: BotLLMRoleSubmit;
     };
     /** Four stages for a locally installed desktop. Independent of mode. */
     localRoles?: {
@@ -73,6 +78,7 @@ export type BotLLMSettingsSubmit = {
         background: BotLLMRoleSubmit;
         computer_use: BotLLMRoleSubmit;
         grounder: BotLLMRoleSubmit;
+        decision: BotLLMRoleSubmit;
     };
 };
 
@@ -89,12 +95,15 @@ export type BotLLMSettingsDialogLabels = {
     modelEmpty: string;
     noProviders: string;
     roleSaveHint: string;
+    test: string;
+    testing: string;
+    testOk: string;
     save: string;
     cancel: string;
     close: string;
 };
 
-type RoleKey = 'foreground' | 'background' | 'computer_use' | 'grounder';
+type RoleKey = 'foreground' | 'background' | 'computer_use' | 'grounder' | 'decision';
 
 type RoleDraft = {
     providerName: string;
@@ -129,7 +138,7 @@ type BotLLMSettingsDialogProps = {
     initialLocalRoles?: BotLLMRolesSetting | null;
 };
 
-const ROLE_KEYS: RoleKey[] = ['foreground', 'background', 'computer_use', 'grounder'];
+const ROLE_KEYS: RoleKey[] = ['foreground', 'background', 'computer_use', 'grounder', 'decision'];
 
 function willFetchModels(provider: BotLLMProviderOption | undefined): provider is BotLLMProviderOption {
     if (provider == null || provider.isHubService || provider.url.trim() === '') return false;
@@ -142,6 +151,13 @@ function modelChoices(provider: BotLLMProviderOption | undefined, current: strin
         cachedModels: provider?.models ?? [],
         fetchedModels: fetched,
     };
+    if (provider?.isHubService) {
+        // The official service publishes capability bands (auto, low, mid,
+        // high) and does not answer a catalog request here, so the bands are
+        // synthesized. The decision row needs them: the question every
+        // message asks cannot wait for the slowest band to answer.
+        return orderCapabilityModels([input.configuredModel, ...hubCapabilityModelOptions([])]);
+    }
     return isQoderProvider(provider?.name)
         ? replaceCachedModelsWithLiveCatalog(input)
         : buildSidebarModelOptions(input);
@@ -152,6 +168,21 @@ function seedModel(provider: BotLLMProviderOption | undefined, current: string):
     if (current && options.includes(current)) return current;
     return options[0] ?? '';
 }
+
+/**
+ * Probe one role selection without saving. The backend resolves the provider
+ * by name from this computer's config (refreshing a managed OAuth login if
+ * needed), sends the tiny chat completion, and does not persist anything. The
+ * binding loads on demand so stubs of the Wails App module do not have to
+ * export a method they never call (same shape as the share-dialog probe).
+ */
+async function probeBotRoleModel(providerName: string, model: string): Promise<string> {
+    const { ProbeMaclawLLMProviderModel } = await import('../../../wailsjs/go/main/App');
+    const result = await ProbeMaclawLLMProviderModel(providerName, model);
+    return String((result as { message?: string } | null)?.message ?? '').trim();
+}
+
+type RoleTestState = { state: 'idle' | 'testing' | 'success' | 'error'; message: string };
 
 /**
  * One choice for every bot on this account.
@@ -254,6 +285,7 @@ export function BotLLMSettingsDialog({
             background: rolePayload(drafts.background, options, false),
             computer_use: rolePayload(drafts.computer_use, options, false),
             grounder: rolePayload(drafts.grounder, options, true),
+            decision: rolePayload(drafts.decision, options, false),
         };
         const foreground = roles.foreground;
         onSubmit({
@@ -287,6 +319,11 @@ export function BotLLMSettingsDialog({
         ['foreground', t('Foreground', '前台交互', '前台互動'), t('Planning and chat', '规划与对话', '規劃與對話')],
         ['background', t('Background', '后台执行', '後台執行'), t('Worker loops', '后台任务循环', '後台任務循環')],
         ['computer_use', t('Computer use', '电脑操作', '電腦操作'), t('Screenshots and clicks', '截图与点击', '截圖與點擊')],
+        ['decision', t('Decision model', '判定模型', '判定模型'), t(
+            'Decides what each message means: a new task, a supplement, the answer to a question, or chat. Left as it is, it follows the foreground model.',
+            '判断每条消息是新任务、补充、对提问的回答还是聊天。保持默认即跟随前台交互模型。',
+            '判斷每條訊息是新任務、補充、對提問的回答還是聊天。保持預設即跟隨前台互動模型。',
+        )],
         ['grounder', t('Grounding model', '定位模型', '定位模型'), t(
             'Optional. Finds the click point when Computer Use names a target in words (e.g. UI-TARS, Qwen-VL). If unset or it fails, the Computer Use model clicks by itself.',
             '可选。电脑操作用文字描述点击目标时，由它给出坐标（如 UI-TARS、Qwen-VL）。不设置或定位失败时，由电脑操作模型自己点击。',
@@ -469,6 +506,39 @@ function RoleRow({
     const modelId = useId();
     const provider = options.find(item => item.name === draft.providerName) ?? options[0];
     const showFields = roleKey !== 'grounder' || !draft.unused;
+    const [test, setTest] = useState<RoleTestState>({ state: 'idle', message: '' });
+    const testSeq = useRef(0);
+    // A concrete provider row (not the Hub/MaClaw official pseudo-entry) is
+    // what the backend can resolve by name; official rows have no URL to hit.
+    const testable = !!provider && !provider.isHubService && provider.name.trim() !== '';
+    const testModel = draft.model.trim() || provider?.model.trim() || '';
+
+    // Switching provider or model invalidates a shown result: the sentence
+    // describes a different combination. The seq bump also aborts a test
+    // that is still in flight for the previous combo.
+    useEffect(() => {
+        testSeq.current += 1;
+        setTest({ state: 'idle', message: '' });
+    }, [provider?.name, testModel]);
+
+    const runTest = () => {
+        if (!testable || saving || test.state === 'testing') return;
+        const providerName = provider?.name.trim() ?? '';
+        if (providerName === '' || testModel === '') return;
+        const current = ++testSeq.current;
+        setTest({ state: 'testing', message: '' });
+        probeBotRoleModel(providerName, testModel)
+            .then(reply => {
+                if (current !== testSeq.current) return;
+                setTest({ state: 'success', message: reply });
+            })
+            .catch(error => {
+                if (current !== testSeq.current) return;
+                const raw = error instanceof Error ? error.message : String(error);
+                setTest({ state: 'error', message: formatProviderTestErrorOrFallback(raw, t) });
+            });
+    };
+
     return (
         <div className="bot-role-assignments__row is-customized" data-testid={`${testIdPrefix}-${roleKey}`}>
             <div className="bot-role-assignments__head">
@@ -520,6 +590,29 @@ function RoleRow({
                         testId={`${testIdPrefix}-${roleKey}-model`}
                         onChange={onModel}
                     />
+                </div>
+            ) : null}
+            {showFields && testable ? (
+                <div className="bot-role-assignments__test">
+                    <button
+                        type="button"
+                        className="bot-role-assignments__test-btn"
+                        disabled={saving || test.state === 'testing' || testModel === ''}
+                        aria-busy={test.state === 'testing' || undefined}
+                        data-testid={`${testIdPrefix}-${roleKey}-test`}
+                        onClick={event => { event.stopPropagation(); runTest(); }}
+                    >
+                        {test.state === 'testing' ? labels.testing : labels.test}
+                    </button>
+                    {test.state !== 'idle' ? (
+                        <p
+                            className="bot-llm-dialog__test-result"
+                            data-state={test.state}
+                            data-testid={`${testIdPrefix}-${roleKey}-test-result`}
+                        >
+                            {test.state === 'testing' ? labels.testing : test.state === 'success' ? labels.testOk : test.message}
+                        </p>
+                    ) : null}
                 </div>
             ) : null}
         </div>
@@ -658,10 +751,11 @@ function collectProviderOptions(providers: BotLLMProviderOption[], roles: BotLLM
         addSaved(roles.background);
         addSaved(roles.computer_use);
         addSaved(roles.grounder);
+        addSaved(roles.decision);
     } else if (legacyName.trim() !== '' && !names.has(legacyName.trim())) {
         addSaved({ name: legacyName, model: legacyModel });
     }
-    const wantsOfficial = !!roles && [roles.foreground, roles.background, roles.computer_use, roles.grounder].some(role => role?.official);
+    const wantsOfficial = !!roles && [roles.foreground, roles.background, roles.computer_use, roles.grounder, roles.decision].some(role => role?.official);
     if (wantsOfficial && !usable.some(item => item.isHubService)) {
         extras.unshift({
             name: 'Hub',
@@ -710,6 +804,7 @@ function localRolePayload(drafts: Record<RoleKey, RoleDraft>, options: BotLLMPro
         background: rolePayload(drafts.background, options, false),
         computer_use: rolePayload(drafts.computer_use, options, false),
         grounder: rolePayload(drafts.grounder, options, false),
+        decision: rolePayload(drafts.decision, options, false),
     };
 }
 
@@ -720,6 +815,7 @@ function initialLocalDrafts(options: BotLLMProviderOption[], roles: BotLLMRolesS
         background: draftFor(roles?.background?.official || roles?.background?.name ? roles.background : official, options, false),
         computer_use: draftFor(roles?.computer_use?.official || roles?.computer_use?.name ? roles.computer_use : official, options, false),
         grounder: draftFor(roles?.grounder?.official || roles?.grounder?.name ? roles.grounder : official, options, false),
+        decision: roles?.decision ? draftFor(roles.decision, options, false) : inheritDraft(options),
     };
 }
 
@@ -730,7 +826,19 @@ function initialDrafts(options: BotLLMProviderOption[], mode: 'default' | 'custo
         background: draftFor(roles?.background ?? legacy, options, false),
         computer_use: draftFor(roles?.computer_use ?? legacy, options, false),
         grounder: draftFor(roles?.grounder, options, true),
+        // The decision follows the foreground model until the owner picks
+        // one: it is asked on every message and must not need a model of
+        // its own to work.
+        decision: roles?.decision ? draftFor(roles.decision, options, false) : inheritDraft(options),
     };
+}
+
+// inheritDraft is the default of a role that follows the service, and so
+// the foreground model. It keeps a provider so the row renders a model,
+// and inherit so the save pins nothing.
+function inheritDraft(options: BotLLMProviderOption[]): RoleDraft {
+    const first = options[0];
+    return { providerName: first?.name ?? '', model: seedModel(first, first?.model ?? ''), unused: false, inherit: true };
 }
 
 function draftFor(role: BotLLMRoleSetting | undefined, options: BotLLMProviderOption[], grounder: boolean): RoleDraft {

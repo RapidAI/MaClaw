@@ -319,6 +319,10 @@ export function CancelMiniMaxCodeOAuth() {
 }
 
 
+export function CancelCursorOAuth() {
+  return window['go']['main']['App']['CancelCursorOAuth']();
+}
+
 export function CancelQoderOAuth() {
   return window['go']['main']['App']['CancelQoderOAuth']();
 }
@@ -1584,6 +1588,14 @@ export function FetchFileCompanionShareMarks(arg1) {
 
 export function FetchFileCompanionShareChat(arg1) {
   return window['go']['main']['App']['FetchFileCompanionShareChat'](arg1);
+}
+
+export function FetchFileCompanionShareTalk(arg1, arg2) {
+  return window['go']['main']['App']['FetchFileCompanionShareTalk'](arg1, arg2);
+}
+
+export function PostFileCompanionShareTalk(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['PostFileCompanionShareTalk'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function FetchFileCompanionShareFigure(arg1, arg2) {
@@ -6386,6 +6398,10 @@ export function StartMiniMaxCodeOAuth(arg1) {
 }
 
 
+export function StartCursorOAuth() {
+  return window['go']['main']['App']['StartCursorOAuth']();
+}
+
 export function StartQoderOAuth(arg1) {
   return window['go']['main']['App']['StartQoderOAuth'](arg1);
 }
@@ -6912,6 +6928,10 @@ export function WaitMiniMaxCodeOAuth() {
   return window['go']['main']['App']['WaitMiniMaxCodeOAuth']();
 }
 
+
+export function WaitCursorOAuth() {
+  return window['go']['main']['App']['WaitCursorOAuth']();
+}
 
 export function WaitQoderOAuth() {
   return window['go']['main']['App']['WaitQoderOAuth']();

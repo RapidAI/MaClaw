@@ -3885,9 +3885,17 @@
 .capc-sub-count { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
 .capc-subs-popover { position: absolute; z-index: 6; right: 0; left: auto; bottom: calc(100% - 6px); width: min(360px, 100%); box-sizing: border-box; padding-bottom: 6px; pointer-events: none; visibility: hidden; }
 .capc-subs.capc-open .capc-subs-popover { pointer-events: auto; visibility: visible; }
-.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+/* overflow-x hidden: overflow-y auto computes overflow-x to auto, and the
+   rotated .capc-chevron glyphs (base -90deg) leak their rotated bounding box
+   a few px past the 8px expand button — that phantom range was a permanent
+   horizontal scrollbar. Rows still ellipsize through the title chain. */
+.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; overflow-x: hidden; }
 .capc-sub-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 2px; border-radius: 6px; }
 .capc-sub-row:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+/* The +N overflow marker is a button when it opens the catalog (a plain div
+   in the expand-toggle fallback); strip the UA button chrome so it reads as
+   the same quiet row. */
+button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .capc-sub-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 30%, transparent); }
 .capc-sub-dot.is-active { background: var(--theme-success, #2f7a58); animation: capc-pulse 1.2s ease-in-out infinite; }
 .capc-sub-dot.is-bad { background: var(--theme-danger, #c43838); }
@@ -3903,12 +3911,12 @@
 .capc-subs-catalog[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
 /* Row title + catalog footer open the subagent output / catalog preview tabs
    (CodingSubAgentPreviewViews via the nav bus). Same affordance language as
-   the expand chevron: quiet until hover. */
-.capc-sub-open, .capc-subs-catalog-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.capc-sub-open { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.capc-sub-open:hover, .capc-subs-catalog-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
-.capc-sub-open:focus-visible, .capc-subs-catalog-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
-.capc-subs-catalog-open { flex: 0 0 auto; padding: 2px 6px; color: var(--theme-text-muted, #5b6b80); }
+   the expand chevron: quiet until hover. The footer itself is the catalog
+   affordance — the old separate chevron-only button read as dead chrome and
+   the labeled row only flipped an invisible expand state. */
+.capc-sub-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.capc-sub-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+.capc-sub-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
 
 /* CodingSubAgentPreviewViews — the preview-pane documents behind the
    subagent output / catalog tabs. Self-contained poll; pane theme colors. */
@@ -3959,6 +3967,13 @@
    wrapper collapses so the strip costs nothing while no children exist. */
 .capc-subs-standalone { position: relative; display: flex; justify-content: center; max-width: min(560px, 100%); margin: 0 auto 6px; }
 .capc-subs-standalone:empty { display: none; }
+/* The wrapper is a flex item whose auto cross-axis margins cancel the
+   stretch, so it shrink-wraps to the chip (~110px). As the popover's
+   positioned containing block it would shrink `width: min(360px, 100%)`
+   to that sliver — wrapped title, clipped rows, horizontal scrollbar.
+   Anchor the popover to the chip's center with a viewport-capped width
+   instead; the checklist mount (wide .capc-checklist host) keeps its rule. */
+.capc-subs-standalone .capc-subs-popover { right: auto; left: 50%; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); }
 .capc-file-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .capc-file-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 0; }
 .capc-file-row[data-preview-path] { cursor: pointer; margin: 0 -4px; padding-left: 4px; padding-right: 4px; border-radius: 6px; }

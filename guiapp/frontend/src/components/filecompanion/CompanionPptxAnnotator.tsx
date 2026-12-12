@@ -7,6 +7,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { companionSay, getCompanionUiLang } from "../../i18n/mnCompanion";
+import { useTalkQuoteOffer } from "./FileCompanionTalk";
 import { subscribeCompanionReaderState } from "./companionReaderState";
 import {
     loadPdfMarks,
@@ -136,6 +137,7 @@ function PptxMenu({
     onToggleDraw,
     drawActive,
     onClose,
+    page,
 }: {
     lang: string;
     state: PptxMenuState;
@@ -154,6 +156,7 @@ function PptxMenu({
     onToggleDraw: () => void;
     drawActive: boolean;
     onClose: () => void;
+    page: number;
 }) {
     const say = (zh: string) => say2(lang, zh);
     const rootRef = useRef<HTMLDivElement>(null);
@@ -200,6 +203,7 @@ function PptxMenu({
     }, [onClose, editorOpen]);
 
     const pressHandledRef = useRef<EventTarget | null>(null);
+    const sendTalk = useTalkQuoteOffer();
     const activate = (action: () => void) => ({
         onMouseDown: (event: React.MouseEvent) => {
             if (event.button !== 0) return;
@@ -413,6 +417,12 @@ function PptxMenu({
                                 <span className="companion-pdf-menu-item-label">{say("批注")}</span>
                             </button>
                         )}
+                        {sendTalk && noteText.trim() ? (
+                            <button type="button" role="menuitem" data-testid="pptx-menu-talk" className="companion-pdf-menu-item" {...activate(() => { sendTalk(noteText, page); onClose(); })}>
+                                <PptxMenuGlyph kind="note" />
+                                <span className="companion-pdf-menu-item-label">{say("发到交流")}</span>
+                            </button>
+                        ) : null}
                     </div>
                     <div className="companion-pdf-menu-group">
                         {bookmarkEditor === "add" ? (
@@ -1007,6 +1017,7 @@ export function CompanionPptxAnnotator({
                     onToggleDraw={toggleDrawMode}
                     drawActive={drawMode}
                     onClose={() => setMenu(null)}
+                    page={page}
                 />
             ) : null}
         </div>

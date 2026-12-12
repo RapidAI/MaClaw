@@ -114,6 +114,8 @@ export function RemoteDiagnosticsPanel(props: Props) {
             />
             <RemoteToolDiagnosticsCard
                 selectedRemoteTool={selectedRemoteTool}
+                selectedRemoteToolCanStart={selectedRemoteToolCanStart}
+                selectedRemoteToolUnavailableReason={selectedRemoteToolUnavailableReason}
                 remoteToolReadiness={remoteToolReadiness}
                 remotePTYProbe={remotePTYProbe}
                 remoteToolLaunchProbe={remoteToolLaunchProbe}

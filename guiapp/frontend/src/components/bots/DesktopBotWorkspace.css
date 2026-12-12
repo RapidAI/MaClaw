@@ -1893,6 +1893,54 @@
     100% { background-position: 0% 0; }
 }
 
+/* Working-row process chip: a quiet count word that opens the run's note
+   log. It used to be a bare <details> whose first-line summary (96 runes)
+   rendered at default body size and wrapped into a paragraph, squeezing the
+   status line out of the row. The summary is the count — the latest note
+   already shows in the status line beside it. */
+.desktop-bot-chat__process-chip {
+    flex: 0 1 auto;
+    /* min-width 0 lets the open log wrap to the row width; overflow hidden
+       keeps the nowrap summary from bleeding into the gap when the row is
+       squeezed past the status line's give. */
+    min-width: 0;
+    overflow: hidden;
+    color: var(--theme-text-secondary, #546479);
+    font-size: 14px;
+    line-height: 22px;
+}
+
+.desktop-bot-chat__process-chip summary {
+    list-style: none;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Both marker syntaxes: the standard ::marker and WebKit's fallback. */
+.desktop-bot-chat__process-chip summary::marker { content: none; }
+.desktop-bot-chat__process-chip summary::-webkit-details-marker { display: none; }
+
+.desktop-bot-chat__process-chip summary:hover,
+.desktop-bot-chat__process-chip[open] summary {
+    color: var(--theme-text-primary, #1f2933);
+}
+
+.desktop-bot-chat__process-chip-body {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    max-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--border-color, rgba(127, 127, 127, 0.35));
+    border-radius: 8px;
+    background: var(--surface-muted, rgba(127, 127, 127, 0.06));
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .desktop-bot-chat__processing-mark::before,
     .desktop-bot-chat__processing-mark::after {
@@ -5420,7 +5468,9 @@ button.desktop-bot-feed__file { cursor: pointer; }
    可点整张卡片的单选项，选中态用主题色描边和淡底标出来；子字段缩进到单选项
    文字下，看得出从属关系。 */
 .modal-content.custom-dialog.bot-llm-dialog {
-    width: min(560px, calc(100vw - 40px));
+    /* 屏幕高度有限而设置项纵向堆得很长：加宽换高度。模型页的角色卡在
+       1080px 下排两列，其余页签的长列表也少折行。窄窗口仍按视口收缩。 */
+    width: min(1080px, calc(100vw - 40px));
     /* 弹窗容器自己会接住打开时的焦点（tabIndex={-1}），全局 :focus-visible
        会给它描一整圈蓝边。键盘焦点该落在里面的控件上，容器不画环。 */
     outline: none;
@@ -5429,20 +5479,20 @@ button.desktop-bot-feed__file { cursor: pointer; }
 /* 桌面页签（内网桌面）要放节点卡片、行内确认表单和部署网格，比其他页签
    宽一档。修饰类只加在 BotDesktopNodesDialog 根元素上，别的页签不变。 */
 .modal-content.custom-dialog.bot-llm-dialog--nodes {
-    width: min(680px, calc(100vw - 40px));
+    width: min(1180px, calc(100vw - 40px));
 }
 
 /* MCP 与技能页签是左右布局：左侧垂直页签轨道 + 右侧列表面板，长描述
    要有地方展开。与 --nodes 同一档宽度，修饰类只加在
    BotCapabilitySettingsDialog 根元素上。 */
 .modal-content.custom-dialog.bot-llm-dialog--cap {
-    width: min(720px, calc(100vw - 40px));
+    width: min(1180px, calc(100vw - 40px));
 }
 
 /* 知识库页签是左右双栏（.bot-kb__layout：左导入 / 右库列表），与 --cap
    同档宽度。修饰类只加在 BotKnowledgeSettingsDialog 根元素上。 */
 .modal-content.custom-dialog.bot-llm-dialog--kb {
-    width: min(720px, calc(100vw - 40px));
+    width: min(1180px, calc(100vw - 40px));
 }
 
 /* 标题栏和标签条合成一块头部：一条分隔线落在标签下面，正文从干净的区域开始。
@@ -5459,7 +5509,7 @@ button.desktop-bot-feed__file { cursor: pointer; }
 
 /* 标签页做成滑块：两枚按钮浮在浅槽上，选中的一枚抬成表面色。
    槽收缩到内容宽，不横贯整个弹窗 —— 它是一组开关，不是一条分隔带。
-   七个页签在 560px 弹窗里放不下：放不下的页签整枚折到第二行。之前
+   七个页签在旧 560px 弹窗里放不下：放不下的页签整枚折到第二行。之前
    用「横向滚动 + 藏滚动条」兜底，结果末尾的「语音」被无声裁掉，要
    点进更宽的「MCP 与技能」弹窗才出现——藏起的页签必须始终可见。
    折行的是页签本身，页签文字仍不折行（折行的中文标签是之前的破相）。 */
@@ -5534,8 +5584,8 @@ button.desktop-bot-feed__file { cursor: pointer; }
 .bot-llm-dialog .custom-dialog__body {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 16px 18px 18px;
+    gap: 8px;
+    padding: 12px 16px 14px;
 }
 
 .bot-llm-dialog__local {
@@ -5568,7 +5618,7 @@ button.desktop-bot-feed__file { cursor: pointer; }
 }
 
 .bot-llm-dialog__option {
-    padding: 12px 14px;
+    padding: 10px 12px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);
     border-radius: 10px;
     background: var(--theme-surface, #fff);
@@ -6133,28 +6183,32 @@ button.desktop-bot-feed__file { cursor: pointer; }
    说明过长时省略，完整内容放在 title 里，避免再出现折行把标签挤没。 */
 .bot-llm-dialog__roles {
     margin-top: 6px;
-    padding-top: 14px;
+    padding-top: 12px;
     border-top: 1px solid var(--theme-border-subtle, #dde9fa);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-/* 自定义展开的角色行已经在选项卡片里，不再画第二道分隔。 */
-.bot-llm-dialog__roles.is-inline {
-    margin-top: 10px;
-    padding-top: 0;
-    border-top: none;
-}
-
-.bot-role-assignments {
     display: flex;
     flex-direction: column;
     gap: 8px;
 }
 
+/* 自定义展开的角色行已经在选项卡片里，不再画第二道分隔。 */
+.bot-llm-dialog__roles.is-inline {
+    margin-top: 8px;
+    padding-top: 0;
+    border-top: none;
+}
+
+/* 四个角色卡排两列：弹窗加宽后单列会把高度撑出屏幕，两列各放两张卡
+   （前台/后台一行，电脑操作/定位一行），整段高度大约减半。卡内容宽
+   不足时（窄窗口）auto-fit 自动塌回单列，说明与下拉不会挤坏。 */
+.bot-role-assignments {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+    gap: 8px;
+}
+
 .bot-role-assignments__row {
-    padding: 10px 14px;
+    min-width: 0;
+    padding: 8px 12px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);
     border-radius: 10px;
     background: var(--theme-surface, #fff);
@@ -6233,9 +6287,9 @@ button.desktop-bot-feed__file { cursor: pointer; }
 .bot-role-assignments__fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-    gap: 10px;
-    margin-top: 10px;
-    padding-top: 10px;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
     border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle, #dde9fa) 80%, transparent);
 }
 
@@ -6246,6 +6300,62 @@ button.desktop-bot-feed__file { cursor: pointer; }
     font-weight: 600;
     letter-spacing: 0.01em;
     color: var(--theme-text-secondary, #475467);
+}
+
+/* 模型连通性测试：按钮沿用次级按钮观感，结果行与搜索引擎测试同一套
+   语义色（测试中灰 / 成功绿 / 失败红）。探测由后端按 provider 名解析，
+   OAuth 登录会在探测前自动续期。 */
+.bot-role-assignments__test {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 8px;
+}
+
+.bot-role-assignments__test-btn {
+    flex: 0 0 auto;
+    padding: 4px 12px;
+    border: 1px solid var(--theme-border, #d5e0ef);
+    border-radius: 8px;
+    background: var(--theme-surface, #fff);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    color: var(--theme-text-secondary, #475467);
+    cursor: pointer;
+    transition: border-color var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
+}
+
+.bot-role-assignments__test-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 38%, var(--theme-border, #d5e0ef));
+    color: var(--theme-primary, #2e75cb);
+}
+
+.bot-role-assignments__test-btn:disabled {
+    cursor: default;
+    opacity: 0.72;
+}
+
+.bot-llm-dialog__test-result {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.bot-llm-dialog__test-result[data-state="testing"] {
+    color: var(--theme-text-muted, #667085);
+}
+
+.bot-llm-dialog__test-result[data-state="success"] {
+    color: var(--theme-success, #12b76a);
+}
+
+.bot-llm-dialog__test-result[data-state="error"] {
+    color: var(--theme-danger, #d92d20);
 }
 
 .bot-role-assignments__state {

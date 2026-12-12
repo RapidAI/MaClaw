@@ -264,9 +264,9 @@ import { BotRailIcon } from '../layout/SidebarNavIcons';
 import { useSafeBackdropDismiss } from '../../hooks/useSafeBackdropDismiss';
 import { useBotCollab } from './collab/useBotCollab';
 import { BotCollabStatus } from './collab/BotCollabStatus';
-import { BotSaidInline, DesktopBotProcessNote, saidFileIsImage } from './collab/BotSaidInline';
+import { BotSaidInline, DesktopBotProcessChip, saidFileIsImage } from './collab/BotSaidInline';
 import { BotRoomsDialog } from './collab/BotRoomsDialog';
-import { applyBotStatusLine, applyRunScopedText, placeChatSays, saidForChat, shownDesktopBotActivity } from './collab/botCollab';
+import { applyBotProcessLines, applyBotStatusLine, applyRunScopedText, desktopBotProcessLinesOf, placeChatSays, saidForChat, shownDesktopBotActivity, type BotProcessBucket } from './collab/botCollab';
 import { useSaidUnread } from './collab/useSaidUnread';
 import { useOptionalToast } from '../Toast';
 import { noteDesktopBotRooms } from './desktopBotHeaderBridge';
@@ -910,11 +910,22 @@ function rolesFromBotLLM(choice: { roles?: unknown; Roles?: unknown } | null | u
     const raw = choice?.roles ?? choice?.Roles;
     if (!raw || typeof raw !== 'object') return null;
     const roles = raw as Record<string, unknown>;
+    // The decision role is optional: unset means "follow the foreground
+    // model". The backend always sends the field, so an unset decision
+    // arrives as an empty role — and roleSettingFrom never returns
+    // undefined. Reading it as "configured" would show an empty row
+    // instead of "follow the foreground model", and saving would pin a
+    // decision model the owner never chose.
+    const decisionRaw = roles.decision ?? roles.Decision;
+    const decision = roleSettingFrom(decisionRaw);
+    const decisionConfigured = decisionRaw !== undefined && decisionRaw !== null
+        && (decision.official || decision.inherit || decision.name !== '' || decision.model !== '');
     return {
         foreground: roleSettingFrom(roles.foreground ?? roles.Foreground),
         background: roleSettingFrom(roles.background ?? roles.Background),
         computer_use: roleSettingFrom(roles.computer_use ?? roles.ComputerUse),
         grounder: roleSettingFrom(roles.grounder ?? roles.Grounder),
+        ...(decisionConfigured ? { decision } : {}),
     };
 }
 
@@ -2050,6 +2061,9 @@ ${command}`,
             llmModelEmpty: 'This provider has no models to pick from yet.',
             llmNoProviders: 'No provider on this computer has a key yet. Add one under Settings → Providers first.',
             llmRoleSaveHint: 'Some roles are still only on this computer. Save once to apply them to your MBots.',
+            llmTest: 'Test',
+            llmTesting: 'Testing…',
+            llmTestOk: 'Works — the model replied.',
             llmCustomMark: (detail: string) => detail ? `Using your own model: ${detail}` : 'Using your own model',
         };
         return (normalizeLang(lang) === 'mn' ? localizeBotCopy(lang, english) : english) as typeof english;
@@ -2441,6 +2455,9 @@ ${command}`,
             llmModelEmpty: '這個服務商暫時沒有可選模型。',
             llmNoProviders: '這台電腦還沒有填好 key 的服務商。先到設定 → 服務商新增一個。',
             llmRoleSaveHint: '有些角色還只在這台電腦上。儲存一次後才會交給 MBot。',
+            llmTest: '測試',
+            llmTesting: '測試中…',
+            llmTestOk: '可用，模型已回覆。',
             llmCustomMark: (detail: string) => detail ? `正在使用自訂模型：${detail}` : '正在使用自訂模型',
         };
     }
@@ -2830,6 +2847,9 @@ ${command}`,
         llmModelEmpty: '这个服务商暂时没有可选模型。',
         llmNoProviders: '这台电脑还没有填好 key 的服务商。先到设置 → 服务商添加一个。',
         llmRoleSaveHint: '有些角色还只在这台电脑上。保存一次后才会交给 MBot。',
+        llmTest: '测试',
+        llmTesting: '测试中…',
+        llmTestOk: '可用，模型已回复。',
         llmCustomMark: (detail: string) => detail ? `正在使用自定义模型：${detail}` : '正在使用自定义模型',
     };
 }
@@ -3982,7 +4002,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     // background job, next watcher check). Shown in the status row, never
     // as a chat message (Daniel 11-11 21:10).
     const [statusByBot, setStatusByBot] = useState<Record<string, { text: string; runId: string; closed?: Record<string, true> }>>({});
-    const [processByBot, setProcessByBot] = useState<Record<string, string[]>>({});
+    const [processByBot, setProcessByBot] = useState<Record<string, Record<string, BotProcessBucket>>>({});
     // A thread the person is following up in, or {main:true} for a clearly
     // new message. Empty means the last recent thread (or main) decides.
     const [continueForceByBot, setContinueForceByBot] = useState<Record<string, { session?: string; main?: boolean }>>({});
@@ -4498,6 +4518,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setActivityByBot(drop);
         setStatusByBot(drop);
         setUnderstandingByBot(drop);
+        // Process notes belong to the run that reported them. The row is
+        // gone while the bot idles, but the state would survive until the
+        // next run's first process event — the next turn's chip would then
+        // open on the previous run's log (2026-12-12).
+        setProcessByBot(drop);
     }, [messagesByBot]);
     // Local flags only. A fresh run lookup can hang, and this check decides
     // whether the next line is worth a stop classification.
@@ -6284,9 +6309,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 return;
             }
             const botId = String(data?.bot_id || '').trim();
+            const runId = String(data?.run_id || '').trim();
             const lines = Array.isArray(data?.process) ? data.process.map(item => String(item || '').trim()).filter(Boolean) : [];
             if (!botId || !lines.length) return;
-            setProcessByBot(prev => ({ ...prev, [botId]: lines.slice(-40) }));
+            setProcessByBot(prev => applyBotProcessLines(prev, botId, runId, lines));
         };
         const offProcess = EventsOn('desktop-bot-process', processHandler);
         return () => {
@@ -10272,6 +10298,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 : (statusPhase && agentOperating ? text.botControl : text.watching);
 
     const secretForSelected = secretPrompt && selected && secretPrompt.botId === selected.id ? secretPrompt : null;
+    // One union of every live run's process notes: the chip reads this, so a
+    // second run's poll cannot flicker the log of the run that reported first.
+    const processLinesForSelected = selected ? desktopBotProcessLinesOf(processByBot[selected.id]) : [];
 
     const persistListWidth = (width: number) => {
         preferredListWidthRef.current = width;
@@ -11066,8 +11095,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 {statusByBot[selected.id]?.text ? (
                                     <span className="desktop-bot-chat__processing-status" data-testid="desktop-bot-status-line" title={statusByBot[selected.id].text}>{statusByBot[selected.id].text}</span>
                                 ) : null}
-                                {processByBot[selected.id]?.length ? (
-                                    <DesktopBotProcessNote id={`status-${selected.id}`} text={processByBot[selected.id].join('\n')} lang={lang} />
+                                {processLinesForSelected.length ? (
+                                    <DesktopBotProcessChip id={`status-${selected.id}`} text={processLinesForSelected.join('\n')} count={processLinesForSelected.length} lang={lang} />
                                 ) : null}
                             </p>
                         ) : null}
@@ -11870,6 +11899,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         modelEmpty: text.llmModelEmpty,
                         noProviders: text.llmNoProviders,
                         roleSaveHint: text.llmRoleSaveHint,
+                        test: text.llmTest,
+                        testing: text.llmTesting,
+                        testOk: text.llmTestOk,
                         save: text.save,
                         cancel: text.cancel,
                         close: text.close,

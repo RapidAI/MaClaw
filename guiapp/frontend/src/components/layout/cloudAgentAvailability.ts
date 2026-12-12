@@ -22,6 +22,10 @@ let noted = false;
 /** 只有最新一次 fetch 可以写值；轮询停止时自增以作废在途请求。 */
 let fetchGeneration = 0;
 let stopPolling: (() => void) | null = null;
+/** 任务栏的列表轮询还在。它已经会把开关汇进来，这里就不再打同一接口。 */
+let listOwners = 0;
+/** 任务栏效果重跑会先释放再认领。延迟一拍，避免中间多打一次。 */
+let ownerEpoch = 0;
 
 function listBinding(): (() => Promise<unknown>) | null {
     const list = (window as unknown as { go?: { main?: { App?: { ListCloudAgents?: () => Promise<unknown> } } } })
@@ -42,6 +46,47 @@ function fetchOnce() {
     });
 }
 
+function shouldPollHere(): boolean {
+    return listeners.size > 0 && listOwners === 0;
+}
+
+function ensurePoll() {
+    if (!shouldPollHere() || stopPolling) return;
+    fetchOnce();
+    const stopTimer = startVisibleInterval(fetchOnce, POLL_MS);
+    const offRefresh = onCloudAgentListRefresh(fetchOnce);
+    stopPolling = () => {
+        stopPolling = null;
+        offRefresh();
+        stopTimer();
+        fetchGeneration += 1;
+    };
+}
+
+function stopPollIfUnneeded() {
+    if (shouldPollHere()) return;
+    stopPolling?.();
+}
+
+// 任务栏开始自己的 30s 列表之后调用。设置页的开关继续听汇入的结果。
+export function retainCloudAgentListOwner(): () => void {
+    listOwners += 1;
+    ownerEpoch += 1;
+    stopPollIfUnneeded();
+    let released = false;
+    return () => {
+        if (released) return;
+        released = true;
+        listOwners = Math.max(0, listOwners - 1);
+        if (listOwners > 0) return;
+        const seen = ownerEpoch;
+        queueMicrotask(() => {
+            if (ownerEpoch !== seen || listOwners > 0) return;
+            ensurePoll();
+        });
+    };
+}
+
 /** Hub 的回答（任务栏的轮询或本模块的轮询）。相同值不重复通知。 */
 export function noteCloudAgentsEnabled(next: boolean) {
     if (noted && enabled === next) return;
@@ -56,22 +101,10 @@ export function currentCloudAgentsEnabled(): boolean {
 
 export function subscribeCloudAgentsEnabled(listener: EnabledListener): () => void {
     listeners.add(listener);
-    if (listeners.size === 1 && !stopPolling) {
-        fetchOnce();
-        const stopTimer = startVisibleInterval(fetchOnce, POLL_MS);
-        const offRefresh = onCloudAgentListRefresh(fetchOnce);
-        stopPolling = () => {
-            stopPolling = null;
-            offRefresh();
-            stopTimer();
-        };
-    }
+    ensurePoll();
     return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) {
-            fetchGeneration += 1;
-            stopPolling?.();
-        }
+        stopPollIfUnneeded();
     };
 }
 
@@ -87,6 +120,9 @@ export function useCloudAgentsEnabled(): boolean {
 /** Test isolation. Production starts closed until Hub answers. */
 export function resetCloudAgentsEnabledForTests() {
     fetchGeneration += 1;
+    ownerEpoch += 1;
+    listOwners = 0;
+    stopPolling?.();
     if (noted) {
         noted = false;
         enabled = false;

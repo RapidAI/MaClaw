@@ -4176,6 +4176,41 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(screen.queryByTestId('desktop-bot-processing')).toBeNull());
     });
 
+    it('does not carry process notes into the next run', async () => {
+        let runSeq = 0;
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '共用桌面', instance_id: 'inst_1' }]);
+        sendTask.mockImplementation(async (botId: string) => ({
+            request_id: `desktop-bot-process-${++runSeq}`,
+            deferred: true,
+            session_key: `alice:${botId}`,
+        }));
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 1'));
+        fireEvent.change(await screen.findByTestId('desktop-bot-command'), { target: { value: '做第一件' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-send'));
+        expect(await screen.findByTestId('desktop-bot-processing')).toBeTruthy();
+        act(() => { responseListeners.byEvent['desktop-bot-process']?.({ bot_id: 'bot_1', run_id: 'run_p1', process: ['笔记一', '笔记二'] }); });
+        expect(screen.getByTestId('desktop-bot-process-status-bot_1').textContent).toContain('过程 (2)');
+        // The turn settles through the store, like a timer pull does.
+        handleDesktopBotResult({
+            request_id: 'desktop-bot-process-1',
+            session_key: 'alice:bot_1',
+            text: '第一件做完了',
+            send_to_user: '第一件做完了',
+        });
+        act(() => { window.dispatchEvent(new CustomEvent('maclaw-bot-synced', { detail: { userId: 'alice', botId: 'bot_1' } })); });
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-processing')).toBeNull());
+        // The next run opens with no chip: the previous run's log is gone.
+        fireEvent.change(await screen.findByTestId('desktop-bot-command'), { target: { value: '做第二件' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-send'));
+        expect(await screen.findByTestId('desktop-bot-processing')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-process-status-bot_1')).toBeNull();
+        // A fresh process event for the new run replaces, not appends.
+        act(() => { responseListeners.byEvent['desktop-bot-process']?.({ bot_id: 'bot_1', run_id: 'run_p2', process: ['新一件的笔记'] }); });
+        expect(screen.getByTestId('desktop-bot-process-status-bot_1').textContent).toContain('过程 (1)');
+        expect(screen.getByTestId('desktop-bot-process-status-bot_1').textContent).not.toContain('笔记一');
+    });
+
     it('splits a reply into beats and corrects an attachment that never arrived', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '共用桌面', instance_id: 'inst_1' }]);
         sendTask.mockImplementation(async (botId: string) => ({
@@ -6690,6 +6725,10 @@ describe('DesktopBotWorkspace', () => {
                 background: qwen,
                 computer_use: qwen,
                 grounder: { unused: true },
+                // The decision role follows the foreground model until the
+                // owner picks one, so an untouched decision row saves as
+                // "inherit" rather than pinning a model.
+                decision: { inherit: true },
             },
         }));
         await waitFor(() => expect(screen.queryByTestId('bot-llm-dialog')).toBeNull());
@@ -6819,7 +6858,10 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(await screen.findByTestId('desktop-bot-llm'));
         const dialog = await screen.findByTestId('bot-llm-dialog');
         const model = within(dialog).getByTestId('bot-role-foreground-model') as HTMLSelectElement;
-        await waitFor(() => expect(Array.from(model.options).map(o => o.value)).toEqual(['hub-alias-1']));
+        // The official service publishes capability bands instead of a
+        // model catalog, so the bands are synthesized for the picker. The
+        // saved alias stays in the list.
+        await waitFor(() => expect(Array.from(model.options).map(o => o.value)).toEqual(['auto', 'official-low', 'official-mid', 'official-high', 'hub-alias-1']));
         expect(fetchProviderModels).not.toHaveBeenCalled();
     });
 

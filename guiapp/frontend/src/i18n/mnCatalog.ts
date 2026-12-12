@@ -436,6 +436,7 @@ export const mnCatalog: Record<string, string> = {
     remoteActivate: "Алсын бүртгэл",
     remoteStarting: "Эхэлж байна...",
     remoteStartTool: "Алсыг эхлүүлэх",
+    remoteStartBrowser: "Хөтөч агент эхлүүлэх",
     remoteStopTool: "Алсыг зогсоох",
     remoteUnavailable: "Боломжгүй: {reason}",
     remoteInstallingTool: "{tool} суулгаж байна...",

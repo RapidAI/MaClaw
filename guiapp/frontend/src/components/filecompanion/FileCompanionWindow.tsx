@@ -60,6 +60,7 @@ import {
     FetchFileCompanionShareMarks,
     FetchFileCompanionShareChat,
 } from "../../../wailsjs/go/main/App";
+import { FileCompanionTalkPane, dropTalkForTokens, forgetTalkPath, noteTalkBroadcast, registerTalkOffer, revealTalkQuote, selectedTalkRoom, setTalkMode, setTalkQuote, talkMode, talkRooms, talkUnread, useTalkStore, type TalkPart } from "./FileCompanionTalk";
 import { EventsOn, WindowFullscreen, WindowGetPosition, WindowGetSize, WindowHide, WindowSetPosition, WindowSetSize, WindowUnfullscreen } from "../../../wailsjs/runtime";
 import { createWindowMaximizeRestoreSession } from "../../utils/windowRestoreGeometry";
 import { useToast } from "../Toast";
@@ -87,7 +88,7 @@ import { CompanionFileCard, type CompanionFile } from "./CompanionFileCard";
 import { NoteResultCard } from "./NoteResultCard";
 import { FILE_COMPANION_OPEN_HINT, companionVideoNotePhrase, looksLikeArxivReference, looksLikeCompanionShare, looksLikeDirectFileURL, noteStampAtLineStart, type NoteStampLine } from "./companionNoteSeek";
 import { companionDiskPreviewRevision, companionPreviewEpochOnReopen } from "./companionPreviewEpoch";
-import { windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
+import { isWindowDragArmTarget, windowDragHandleProps, windowNoDragRegionProps } from "../../utils/windowDrag";
 import { AssistantTitleBarNotifications } from "../ai/AssistantTitleBarNotifications";
 import { BugReportButton } from "../ai/BugReportButton";
 import { CompanionAppearanceProvider, useCompanionAppearance } from "./useCompanionAppearance";
@@ -763,7 +764,7 @@ function sameSelectionAnchor(content: string, selection: string, selectionStart:
 
 // 22px is the title-bar size: it leaves 4px of air inside the 30px icon-only
 // squares. Compact rows such as the 打开 menu pass their own smaller size.
-function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" | "cloud" | "sync" | "hide" | "markdown" | "latex" | "pdf" | "check" | "open" | "fullscreen" | "restore" | "project" | "library" | "convert" | "note" | "stop" | "share" | "groups"; size?: number }) {
+function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" | "cloud" | "sync" | "close" | "markdown" | "latex" | "pdf" | "check" | "open" | "maximize" | "restore" | "project" | "library" | "convert" | "note" | "stop" | "share" | "groups"; size?: number }) {
     const common = {
         fill: "none",
         stroke: "currentColor",
@@ -889,27 +890,20 @@ function CompanionActionIcon({ name, size = 22 }: { name: "paper" | "knowledge" 
                     <path {...common} d="m12.5 18.2 1.9 1.9 1.9-1.9" />
                 </>
             )}
-            {name === "hide" && (
+            {name === "close" && (
                 <>
-                    <path {...common} d="M3.2 12s3.4-5 8.8-5 8.8 5 8.8 5-3.4 5-8.8 5-8.8-5-8.8-5Z" />
-                    <circle {...common} cx="12" cy="12" r="2.1" />
-                    <path {...common} d="M5.2 18.8 18.8 5.2" />
+                    <path {...common} d="M5.2 5.2 18.8 18.8" />
+                    <path {...common} d="M18.8 5.2 5.2 18.8" />
                 </>
             )}
-            {name === "fullscreen" && (
-                <>
-                    <path {...common} d="M9 4.5H4.5V9" />
-                    <path {...common} d="M15 4.5h4.5V9" />
-                    <path {...common} d="M9 19.5H4.5V15" />
-                    <path {...common} d="M15 19.5h4.5V15" />
-                </>
-            )}
+            {/* The window controls draw the Windows caption glyphs (maximize
+               square, stacked restore squares, close X) so the two title-bar
+               buttons read as the standard window chrome. */}
+            {name === "maximize" && <rect {...common} x="4.6" y="4.6" width="14.8" height="14.8" rx="1.3" />}
             {name === "restore" && (
                 <>
-                    <path {...common} d="M9 4.5v4.5H4.5" />
-                    <path {...common} d="M15 4.5v4.5h4.5" />
-                    <path {...common} d="M9 19.5v-4.5H4.5" />
-                    <path {...common} d="M15 19.5v-4.5h4.5" />
+                    <rect {...common} x="3.4" y="6.8" width="13" height="13" rx="1.2" />
+                    <path {...common} d="M7.6 6.8V4.5a1.1 1.1 0 0 1 1.1-1.1h10.7a1.1 1.1 0 0 1 1.1 1.1v10.7a1.1 1.1 0 0 1-1.1 1.1h-2.3" />
                 </>
             )}
         </svg>
@@ -1895,7 +1889,7 @@ function sameShareNotes(left: CompanionShareNote[], right: CompanionShareNote[])
     return true;
 }
 
-type SharePart = { token: string; mine: boolean; revision: number; notes: CompanionShareNote[] };
+type SharePart = { token: string; mine: boolean; revision: number; notes: CompanionShareNote[]; visibility?: string; target?: string; groupId?: string; hubOrigin?: string };
 type ShareBind = { mine: boolean; notes: CompanionShareNote[]; parts: SharePart[] };
 type PendingShareNote = { path: string; text: string; requestId?: string; held?: boolean };
 const pendingShareNoteCap = 20;
@@ -1917,7 +1911,7 @@ function shareBindFromParts(parts: SharePart[]): ShareBind {
     return { mine, notes, parts };
 }
 
-function sharePartsFromRows(prev: ShareBind | undefined, rows: { token: string; mine: boolean; revision: number; notes: CompanionShareNote[] }[]): SharePart[] {
+function sharePartsFromRows(prev: ShareBind | undefined, rows: { token: string; mine: boolean; revision: number; notes: CompanionShareNote[]; visibility?: string; target?: string; groupId?: string; hubOrigin?: string }[]): SharePart[] {
     const parts: SharePart[] = [];
     const seen = new Set<string>();
     for (const row of rows) {
@@ -1929,11 +1923,19 @@ function sharePartsFromRows(prev: ShareBind | undefined, rows: { token: string; 
             continue;
         }
         const revision = old ? Math.max(old.revision, row.revision) : row.revision;
-        if (old && old.mine === row.mine && old.revision === revision && sameShareNotes(old.notes, row.notes)) {
+        const audience = {
+            visibility: row.visibility ?? "",
+            target: row.target ?? "",
+            groupId: row.groupId ?? "",
+            hubOrigin: row.hubOrigin ?? "",
+        };
+        if (old && old.mine === row.mine && old.revision === revision && sameShareNotes(old.notes, row.notes)
+            && (old.visibility ?? "") === audience.visibility && (old.target ?? "") === audience.target
+            && (old.groupId ?? "") === audience.groupId && (old.hubOrigin ?? "") === audience.hubOrigin) {
             parts.push(old);
             continue;
         }
-        parts.push({ token: row.token, mine: row.mine, revision, notes: row.notes });
+        parts.push({ token: row.token, mine: row.mine, revision, notes: row.notes, ...audience });
     }
     return parts;
 }
@@ -2133,6 +2135,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const appearance = useCompanionAppearance();
     const [tabs, setTabs] = useState<CompanionTab[]>([]);
     const [active, setActive] = useState("");
+    useTalkStore();
     // Highlights the reader painted on the agent's answers, keyed by the
     // document they belong to. The store mirror keeps them across restarts;
     // keying the state by path means a tab switch never paints the previous
@@ -2305,6 +2308,12 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     // for that file, so the reply already on the way cannot land on top of it.
     const chatEpochRef = useRef(new Map<string, number>());
     const shareByPathRef = useRef(new Map<string, ShareBind>());
+    const releaseTalk = (path: string) => {
+        const key = companionSharePathKey(path);
+        const parts = shareByPathRef.current.get(key)?.parts ?? [];
+        dropTalkForTokens(parts.map((part) => part.token));
+        forgetTalkPath(path);
+    };
     // The shares this person created, by path. The title bar offers 修改
     // instead of 分享 for a document that already has one: publishing again
     // would leave two links to the same paper.
@@ -2755,6 +2764,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             showToast(companionWithdrawnNotice(pending.length, pending.map((key) => book.get(key)?.host ?? "")), "info", 6000);
         }
         const gone = new Set(keys);
+        for (const tab of closing) releaseTalk(tab.path);
         const rest = before.filter((tab) => !gone.has(companionSharePathKey(tab.path)));
         const closingAt = before.findIndex((tab) => companionSharePathKey(tab.path) === companionSharePathKey(activeRef.current));
         setTabs((current) => current.filter((tab) => !gone.has(companionSharePathKey(tab.path))));
@@ -3289,6 +3299,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             applyLibraryListRef.current(listed);
         };
         const offLibrary = EventsOn("file-companion:library", onLibrary);
+        const offTalk = EventsOn("file-companion:talk", (payload: unknown) => {
+            if (stopped) return;
+            const rows = Array.isArray(payload) ? payload : [];
+            noteTalkBroadcast(rows as { token?: string; hub_origin?: string; revision?: number }[]);
+        });
         refresh();
         schedule();
         window.addEventListener("focus", refresh);
@@ -3296,6 +3311,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             stopped = true;
             window.clearTimeout(timer);
             offLibrary?.();
+            offTalk?.();
             window.removeEventListener("focus", refresh);
         };
     }, []);
@@ -4391,12 +4407,26 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             return next;
         });
     };
+    const talkParts: TalkPart[] = talkRooms(activeTab
+        ? (shareByPathRef.current.get(annotationKey)?.parts ?? []).map((part) => ({
+            token: part.token,
+            mine: part.mine,
+            visibility: part.visibility,
+            target: part.target,
+            groupId: part.groupId,
+            hubOrigin: part.hubOrigin,
+        }))
+        : []);
+    const talkReady = talkParts.length > 0;
+    const talkToken = activeTab ? selectedTalkRoom(activeTab.path, talkParts) : "";
     const annotationsOpen = Boolean(
         activeTab && (
             (activeTab.notes && activeTab.notes.length > 0) ||
-            (activeTab.shareToken && !activeTab.shareMine)
+            (activeTab.shareToken && !activeTab.shareMine) ||
+            (talkParts.length > 0 && talkReady)
         ),
     );
+    const annotationMode = activeTab && talkMode(activeTab.path) === "talk" && talkReady ? "talk" : "discussion";
     const rememberAnnotationScroll = (scrollTop: number) => {
         const body = annotationBodyRef.current;
         // Hiding the list clamps the offset and emits scroll. So does swapping
@@ -4413,6 +4443,17 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         }
         appliedAnnotationKeyRef.current = annotationKey;
     }, [annotationKey, annotationsCollapsed, annotationsOpen]);
+    useEffect(() => {
+        if (!active || !talkReady || !talkToken) {
+            if (active) registerTalkOffer(active, null);
+            return undefined;
+        }
+        registerTalkOffer(active, (quote, page) => {
+            setTalkQuote(active, { quote, page });
+            setTalkMode(active, "talk");
+        });
+        return () => registerTalkOffer(active, null);
+    }, [active, talkReady, talkToken]);
     // The share this document already has, if this person created it.
     const sharedRow = active ? mineSharesByPath.get(companionSharePathKey(active)) ?? null : null;
     const hostSeat = active ? hostSharesByPath.get(companionSharePathKey(active)) ?? null : null;
@@ -6458,7 +6499,15 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     {paperNoticeText}
                 </div>
             ) : null}
-            <div className={openMenu || chatExportDestOpen ? "file-companion-titlebar file-companion-titlebar--menu-open" : "file-companion-titlebar"} data-testid="file-companion-titlebar" {...windowDragHandleProps(true, { display: "flex", gap: 8, padding: 8, alignItems: "center", flexWrap: "nowrap" })}>
+            <div className={openMenu || chatExportDestOpen ? "file-companion-titlebar file-companion-titlebar--menu-open" : "file-companion-titlebar"} data-testid="file-companion-titlebar" {...windowDragHandleProps(true, { display: "flex", gap: 8, padding: "var(--file-companion-titlebar-pad, 8px)", alignItems: "center", flexWrap: "nowrap" })} onDoubleClick={(event) => {
+                // Windows caption behavior: a double-click on a drag part of
+                // the bar (brand, gap) toggles maximize/restore — the reading
+                // frame here. Controls (tabs, tools, the caption pair) opt out
+                // through the same check that excludes them from dragging.
+                if (!isWindowDragArmTarget(event.target)) return;
+                event.preventDefault();
+                void toggleReadingFrame();
+            }}>
                 {chatExportDestOpen ? (
                     <div
                         className="file-companion-open-scrim"
@@ -6556,6 +6605,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                     void CancelFileCompanionTurn(closing).catch(() => undefined);
                                 }
                                 forgetIntro(closing);
+                                releaseTalk(closing);
                                 const currentTabs = tabsRef.current;
                                 const index = currentTabs.findIndex((item) => item.path === closing);
                                 const rest = currentTabs.filter((item) => item.path !== closing);
@@ -6957,9 +7007,9 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     </div>
                 ) : null}
                 <BugReportButton lang={uiLang} />
-                <button type="button" className="file-companion-tool file-companion-tool--icon file-companion-tool--fullscreen" data-testid="file-companion-fullscreen" aria-pressed={readingFull} aria-label={readingFull ? cs("恢复原始大小") : cs("全屏")} title={readingFull ? cs("恢复进入全屏前的窗口大小") : cs("全屏阅读")} onClick={() => { void toggleReadingFrame(); }}><CompanionActionIcon name={readingFull ? "restore" : "fullscreen"} /><span className="file-companion-sr">{readingFull ? cs("恢复原始大小") : cs("全屏")}</span></button>
+                <button type="button" className="file-companion-tool file-companion-tool--icon file-companion-tool--fullscreen" data-testid="file-companion-fullscreen" aria-pressed={readingFull} aria-label={readingFull ? cs("恢复原始大小") : cs("全屏")} title={readingFull ? cs("恢复进入全屏前的窗口大小") : cs("全屏阅读")} onClick={() => { void toggleReadingFrame(); }}><CompanionActionIcon size={16} name={readingFull ? "restore" : "maximize"} /><span className="file-companion-sr">{readingFull ? cs("恢复原始大小") : cs("全屏")}</span></button>
                 {/* runtime WindowHide. App.WindowHide also shows the tray pet. */}
-                <button type="button" className="file-companion-tool file-companion-tool--icon file-companion-tool--close" data-testid="file-companion-close" aria-label={cs("隐藏")} title={cs("隐藏窗口，已打开的文件会保留")} onClick={() => { windowHiddenRef.current = true; windowRevealRef.current = false; WindowHide(); }}><CompanionActionIcon name="hide" /><span className="file-companion-sr">{cs("隐藏")}</span></button>
+                <button type="button" className="file-companion-tool file-companion-tool--icon file-companion-tool--close" data-testid="file-companion-close" aria-label={cs("隐藏")} title={cs("隐藏窗口，已打开的文件会保留")} onClick={() => { windowHiddenRef.current = true; windowRevealRef.current = false; WindowHide(); }}><CompanionActionIcon size={16} name="close" /><span className="file-companion-sr">{cs("隐藏")}</span></button>
             </div>
             {dropMessage ? <div data-testid="file-companion-drop-error" style={{ padding: "8px 12px", color: "var(--theme-danger, #9a3412)" }}>{dropMessage}</div> : null}
             {/* The reading view stays mounted under the management screens. A
@@ -7179,6 +7229,14 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             <div className="file-companion-annotations" data-testid="file-companion-annotations" data-collapsed={annotationsCollapsed ? "true" : "false"}>
                                 <div className="file-companion-annotations-head" onClick={toggleAnnotationsCollapsed}>
                                     <p className="file-companion-annotations-kicker" data-testid="file-companion-annotations-kicker">{discussionKicker.title}</p>
+                                    {talkReady ? (
+                                        <span className="file-companion-talk-switch" data-testid="file-companion-talk-switch" onClick={(event) => event.stopPropagation()}>
+                                            <button type="button" aria-pressed={annotationMode === "discussion"} onClick={() => activeTab && setTalkMode(activeTab.path, "discussion")}>{cs("讨论")}</button>
+                                            <button type="button" aria-pressed={annotationMode === "talk"} data-testid="file-companion-talk-open" onClick={() => activeTab && setTalkMode(activeTab.path, "talk")}>
+                                                {cs("交流")}{talkParts.some((part) => talkUnread(part.token)) ? <span className="file-companion-talk-unread" aria-label={cs("有新交流")} /> : null}
+                                            </button>
+                                        </span>
+                                    ) : null}
                                     {discussionKicker.pendingLabel ? (
                                         <span className="file-companion-badge" data-tone={discussionCounts.pending > 0 ? "pending" : undefined} data-testid="file-companion-annotations-pending">{discussionKicker.pendingLabel}</span>
                                     ) : null}
@@ -7198,6 +7256,20 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                         <CompanionAnnotationsFoldIcon collapsed={annotationsCollapsed} />
                                     </button>
                                 </div>
+                                {annotationMode === "talk" && !annotationsCollapsed && activeTab && talkToken ? (
+                                    <FileCompanionTalkPane
+                                        path={activeTab.path}
+                                        token={talkToken}
+                                        parts={talkParts}
+                                        onJump={(quote, page) => {
+                                            const preview = document.querySelector("[data-testid='file-companion-preview']");
+                                            if (preview && revealTalkQuote(preview, quote, page)) return;
+                                            const editor = document.querySelector("[data-testid='file-companion-editor']");
+                                            if (editor) revealTalkQuote(editor, quote);
+                                        }}
+                                    />
+                                ) : null}
+                                {annotationMode === "discussion" ? (
                                 <div id="file-companion-annotations-body" className="file-companion-annotations-body" data-testid="file-companion-annotations-body" hidden={annotationsCollapsed} ref={annotationBodyRef} onScroll={(event) => rememberAnnotationScroll(event.currentTarget.scrollTop)}>
                                 {activeTab.notes && activeTab.notes.length > 0 ? activeTab.notes.map((note) => {
                                     const answered = discussionCounts.answered.has(companionNoteKey(note.id));
@@ -7279,6 +7351,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                     <p className="file-companion-annotations-empty">{cs("你的发言会进入讨论，同步给能看到这份分享的人。")}</p>
                                 )}
                                 </div>
+                                ) : null}
                             </div>
                         ) : null}
                         <FileCompanionComposer
@@ -7329,6 +7402,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             void CancelFileCompanionTurn(tab.path).catch(() => undefined);
                         }
                         forgetIntro(tab.path);
+                        releaseTalk(tab.path);
                         const rest = currentTabs.filter((item) => companionSharePathKey(item.path) !== key);
                         setTabs((current) => current.filter((item) => companionSharePathKey(item.path) !== key));
                         setActive((current) => {

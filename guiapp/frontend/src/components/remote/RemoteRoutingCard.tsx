@@ -92,7 +92,7 @@ export function RemoteRoutingCard(props: Props) {
                     <div style={remoteLabelStyle}>{translate("remoteTool")}</div>
                     <select className="form-input" value={selectedRemoteTool} onChange={(e) => setSelectedRemoteTool(e.target.value as RemoteToolName)} disabled={!!remoteBusy}>
                         {visibleRemoteTools.map((tool) => (
-                            <option key={tool.name} value={tool.name} disabled={tool.can_start === false}>
+                            <option key={tool.name} value={tool.name}>
                                 {tool.display_name}{tool.installed === false ? ` (${translate("remoteNotInstalled")})` : ""}
                             </option>
                         ))}
@@ -116,10 +116,12 @@ export function RemoteRoutingCard(props: Props) {
                         {remoteBusy === "start-session"
                             ? translate("remoteStarting")
                             : (selectedRemoteToolCanStart
-                                ? formatText("remoteStartTool", { tool: getRemoteToolLabel(selectedRemoteTool) })
-                                : formatText("remoteUnavailable", { reason: selectedRemoteToolUnavailableReason }))}
+                                ? (selectedRemoteTool === "browser"
+                                    ? translate("remoteStartBrowser")
+                                    : formatText("remoteStartTool", { tool: getRemoteToolLabel(selectedRemoteTool) }))
+                                : translate("remoteUnavailableShort"))}
                     </button>
-                    {!selectedRemoteToolInfo?.installed && (
+                    {!selectedRemoteToolInfo?.installed && selectedRemoteToolCanStart && (
                         <button className="btn-secondary" disabled={!!remoteBusy || onDemandInstallingTool === selectedRemoteTool} onClick={installSelectedRemoteTool}>
                             {remoteBusy === "install-remote-tool"
                                 ? formatText("remoteInstallingTool", { tool: getRemoteToolLabel(selectedRemoteTool) })

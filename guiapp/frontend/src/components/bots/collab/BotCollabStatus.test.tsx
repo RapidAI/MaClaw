@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { BotCollabStatus } from './BotCollabStatus';
-import { BotSaidInline, DesktopBotProcessNote, saidFileIsImage, saidPictureSource } from './BotSaidInline';
+import { BotSaidInline, DesktopBotProcessChip, DesktopBotProcessNote, saidFileIsImage, saidPictureSource } from './BotSaidInline';
 
 const bots = [{ id: 'm', title: '主管', primary: true }, { id: 'a', title: '小A' }];
 
@@ -55,6 +55,30 @@ describe('DesktopBotProcessNote', () => {
         expect(screen.getByTestId('bot-said-job1').querySelector('.desktop-bot-chat__bubble')).toBeNull();
         render(<DesktopBotProcessNote id="alone" text={log} />);
         expect(screen.getByTestId('desktop-bot-process-alone').querySelector('.desktop-bot-chat__bubble')).toBeNull();
+    });
+});
+
+describe('DesktopBotProcessChip', () => {
+    const log = '素材重画了\n车辙和弹坑加上了\n实机尺寸看过';
+    it('summarizes as a count, never the note text, and stays collapsed', () => {
+        render(<DesktopBotProcessChip id="status-b2" text={log} count={3} />);
+        const chip = screen.getByTestId('desktop-bot-process-status-b2');
+        expect(chip.tagName).toBe('DETAILS');
+        expect(chip.hasAttribute('open')).toBe(false);
+        expect(chip.querySelector('summary')?.textContent).toBe('过程 (3)');
+        // The note text stays behind the click — the summary must not leak it.
+        expect(chip.querySelector('summary')?.textContent).not.toContain('素材');
+        expect(screen.getByTestId('desktop-bot-process-status-b2').querySelector('.desktop-bot-chat__bubble')).toBeNull();
+    });
+    it('expands to the full log on click', () => {
+        render(<DesktopBotProcessChip id="status-b3" text={log} count={3} />);
+        fireEvent.click(screen.getByText('过程 (3)'));
+        expect(screen.getByTestId('desktop-bot-process-status-b3').hasAttribute('open')).toBe(true);
+        expect(screen.getByTestId('desktop-bot-process-status-b3').textContent).toContain('车辙和弹坑加上了');
+    });
+    it('names the chip in English for en runs', () => {
+        render(<DesktopBotProcessChip id="status-b4" text={log} count={2} lang="en" />);
+        expect(screen.getByText('Process (2)')).toBeTruthy();
     });
 });
 

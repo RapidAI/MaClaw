@@ -1,10 +1,10 @@
 /**
  * Compares two sidebar payloads by content.
  *
- * The sidebar numbers live in the App root, so a poll that returns the same
- * content under a fresh object identity re-renders every panel, list and
- * sidebar underneath it. Comparing the content lets the setter keep the
- * previous reference and skip that render.
+ * The sidebar numbers live in sidebarUsageStore. A poll that returns the same
+ * content under a fresh object identity would still notify every subscriber.
+ * Comparing the content lets the setter keep the previous reference and skip
+ * that notification.
  *
  * The comparison is deliberately conservative. When it cannot prove the two
  * payloads are equal it reports a difference, which costs one extra render —

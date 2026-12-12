@@ -4,6 +4,7 @@ import {
     currentCloudAgentsEnabled,
     noteCloudAgentsEnabled,
     resetCloudAgentsEnabledForTests,
+    retainCloudAgentListOwner,
     subscribeCloudAgentsEnabled,
     useCloudAgentsEnabled,
 } from '../cloudAgentAvailability';
@@ -95,6 +96,29 @@ describe('cloudAgentAvailability', () => {
             await Promise.resolve();
         });
         expect(currentCloudAgentsEnabled()).toBe(false);
+    });
+
+    it('does not poll while the task list is already pulling the same catalog', async () => {
+        const list = vi.fn(async () => ({ instances: [], enabled: true }));
+        setBinding({ ListCloudAgents: list as unknown as Binding['ListCloudAgents'] });
+        const release = retainCloudAgentListOwner();
+        const unsubscribe = subscribeCloudAgentsEnabled(() => {});
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(list).not.toHaveBeenCalled();
+        requestCloudAgentListRefresh();
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(list).not.toHaveBeenCalled();
+
+        release();
+        await act(async () => {
+            await Promise.resolve();
+        });
+        expect(list).toHaveBeenCalledTimes(1);
+        unsubscribe();
     });
 
     it('drives React state through useCloudAgentsEnabled', async () => {

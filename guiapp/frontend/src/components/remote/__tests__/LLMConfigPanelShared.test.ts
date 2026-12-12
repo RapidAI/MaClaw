@@ -128,6 +128,10 @@ describe('Maclaw provider quick-fill catalog', () => {
         expect(PROVIDER_LOGOS['Mistral AI']).toBeTruthy();
     });
 
+    it('gives Cursor an icon on the provider chip', () => {
+        expect(PROVIDER_LOGOS['Cursor']).toBeTruthy();
+    });
+
     it('replaces a stale model catalog when quick-fill changes provider', () => {
         const xingchen = KNOWN_OPENAI_ENDPOINTS.find(provider => provider.name === '星辰大模型');
         const deepseek = KNOWN_OPENAI_ENDPOINTS.find(provider => provider.name === 'DeepSeek');

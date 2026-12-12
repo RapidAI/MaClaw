@@ -5,6 +5,7 @@ import { isLansengerChannelEnabled, SidebarSystemStatus } from '../SidebarSystem
 import { publishSharedUnreadCount } from '../../ai/useNotifications';
 import { CreateMobileAuthDesktopQRSession, LoadConfigForUI, PatchConfigFields } from '../../../../wailsjs/go/main/App';
 import type { SidebarHubCredits } from '../../../types/appShell';
+import { EMPTY_SIDEBAR_USAGE, resetSidebarUsageForTests, setSidebarCredits, setSidebarUsage } from '../../../utils/sidebarUsageStore';
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
     CreateMobileAuthDesktopQRSession: vi.fn().mockResolvedValue({ status: 'ok', session_id: 'qr-1', expires_at: '2030-01-01T00:00:00Z', qr_payload: 'maclaw://mobile-auth/test' }),
@@ -1787,5 +1788,40 @@ describe('SidebarSystemStatus devices popover', () => {
             expect(document.querySelector('[data-testid="workbench-status-devices-popover"]')?.getAttribute('data-open')).toBe('false');
         });
         expect(document.activeElement).toBe(icon);
+    });
+
+    it('shows the store numbers when the props are omitted, and keeps an explicit prop', () => {
+        resetSidebarUsageForTests();
+        setSidebarUsage({ ...EMPTY_SIDEBAR_USAGE, provider: 'Store Provider', total: 42 });
+        setSidebarCredits({ ...baseCredits, remaining: 120, available: 120 });
+        const { unmount } = render(
+            <SidebarSystemStatus
+                lang="zh-Hans"
+                maclawLLMOnline={false}
+                remoteActivationStatus={{ activated: false }}
+                qqBotStatus=""
+                telegramStatus=""
+                weixinStatus=""
+                lansengerStatus=""
+                formatSidebarTokens={(value) => String(value)}
+                formatSidebarHubExpiry={() => '05/06/26'}
+                formatSidebarHubTotalCredits={(value) => String(value?.total ?? 0)}
+                formatSidebarHubUsedCredits={(value) => String(value?.used ?? 0)}
+                formatSidebarCredit={(value) => String(value)}
+                unlimitedHubCreditText="无限"
+                noHubAuthorizationText="无"
+                openHubCreditsPage={vi.fn()}
+                openServiceRedeemPage={vi.fn()}
+                openLLMSettingsPage={vi.fn()}
+                openIMSettingsPage={vi.fn()}
+                openHubCardStorePage={vi.fn()}
+            />,
+        );
+        expect(screen.getByText('Store Provider')).toBeTruthy();
+        unmount();
+        renderStatus(baseCredits);
+        expect(screen.getByText('MaClaw官方')).toBeTruthy();
+        expect(screen.queryByText('Store Provider')).toBeNull();
+        resetSidebarUsageForTests();
     });
 });
