@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -371,5 +372,44 @@ func TestDesktopBotDeliveryDropsContinuationTask(t *testing.T) {
 	}
 	if len(payloads) != 1 || !strings.Contains(payloads[0], `"task":"发小红书"`) {
 		t.Fatalf("plain payload = %s", payloads)
+	}
+}
+
+func TestDeliveryPullSuccessDoesNotOpenAPendingBotLog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MACLAW_BOT_LOG_DIR", dir)
+	app := &App{}
+	app.logDesktopBotCall("pending", http.MethodGet, "/api/v1/bots/pending", "hub.example", 200, time.Millisecond, nil)
+	if _, err := os.Stat(filepath.Join(dir, "pending.log")); !os.IsNotExist(err) {
+		t.Fatalf("a successful pull wrote pending.log: %v", err)
+	}
+	app.logDesktopBotCall("pending", http.MethodGet, "/api/v1/bots/pending", "hub.example", 0, time.Millisecond, errors.New("dial failed"))
+	if _, err := os.Stat(filepath.Join(dir, "pending.log")); err != nil {
+		t.Fatal("a failed pull must still be recorded")
+	}
+}
+
+func TestMailboxPollSuccessDoesNotOpenABotLog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MACLAW_BOT_LOG_DIR", dir)
+	app := &App{}
+	app.logDesktopBotCall("main", http.MethodPost, "/api/v1/bots/main/inbox", "hub.example", 200, time.Millisecond, nil)
+	if _, err := os.Stat(filepath.Join(dir, "main.log")); !os.IsNotExist(err) {
+		t.Fatalf("a successful mailbox poll wrote main.log: %v", err)
+	}
+	app.logDesktopBotCall("main", http.MethodPost, "/api/v1/bots/main/inbox/", "hub.example", 200, time.Millisecond, nil)
+	if _, err := os.Stat(filepath.Join(dir, "main.log")); !os.IsNotExist(err) {
+		t.Fatalf("a trailing-slash mailbox poll wrote main.log: %v", err)
+	}
+	app.logDesktopBotCall("main", http.MethodGet, "/api/v1/bots/main/inbox/n1/files/shot.png", "hub.example", 200, time.Millisecond, nil)
+	if _, err := os.Stat(filepath.Join(dir, "main.log")); err != nil {
+		t.Fatal("a mail file fetch must still be recorded")
+	}
+
+	failed := t.TempDir()
+	t.Setenv("MACLAW_BOT_LOG_DIR", failed)
+	app.logDesktopBotCall("main", http.MethodPost, "/api/v1/bots/main/inbox", "hub.example", 0, time.Millisecond, errors.New("dial failed"))
+	if _, err := os.Stat(filepath.Join(failed, "main.log")); err != nil {
+		t.Fatal("a failed mailbox poll must still be recorded")
 	}
 }

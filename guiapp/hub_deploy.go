@@ -209,14 +209,7 @@ func settleHubDeployJobs(records []HubDeployRecord) ([]HubDeployRecord, bool) {
 
 func (a *App) listLocalHubDeployJobs() []LocalDesktopJob {
 	hubDeployMu.Lock()
-	records, err := a.loadHubDeploys()
-	repaired := false
-	if err == nil {
-		records, repaired = settleHubDeployJobs(records)
-		if repaired {
-			err = a.saveHubDeploys(records)
-		}
-	}
+	jobs, repaired, err := a.hubDeployJobsLocked()
 	hubDeployMu.Unlock()
 	if err != nil {
 		return nil
@@ -224,11 +217,43 @@ func (a *App) listLocalHubDeployJobs() []LocalDesktopJob {
 	if repaired {
 		a.emitEvent(hubDeployEvent, "")
 	}
+	return jobs
+}
+
+func (a *App) hubDeployJobsLocked() ([]LocalDesktopJob, bool, error) {
+	path := a.hubDeployPath()
+	info, missing, statErr := statForJobCache(path)
+	if statErr == nil {
+		if jobs, ok := hubDeployJobCache.reuse(path, info, missing, hubDeployJobLive); ok {
+			return jobs, false, nil
+		}
+	}
+	records, err := a.loadHubDeploys()
+	if err != nil {
+		hubDeployJobCache.clear()
+		return nil, false, err
+	}
+	var repaired bool
+	records, repaired = settleHubDeployJobs(records)
+	if repaired {
+		if err := a.saveHubDeploys(records); err != nil {
+			hubDeployJobCache.clear()
+			return nil, false, err
+		}
+	}
+	jobs, busy := hubDeployJobsFrom(records)
+	hubDeployJobCache.remember(path, jobs, busy)
+	return cloneLocalDesktopJobs(jobs), repaired, nil
+}
+
+func hubDeployJobsFrom(records []HubDeployRecord) ([]LocalDesktopJob, []string) {
 	out := make([]LocalDesktopJob, 0)
+	var busy []string
 	for _, rec := range records {
 		if !hubDeployBusy(rec.Status) {
 			continue
 		}
+		busy = append(busy, rec.ID)
 		started := rec.JobStartedAt
 		if started == "" {
 			started = rec.UpdatedAt
@@ -240,7 +265,7 @@ func (a *App) listLocalHubDeployJobs() []LocalDesktopJob {
 			StartedAt: started,
 		})
 	}
-	return out
+	return out, busy
 }
 
 // DeployHub sends the assistant agent to install a Hub from source and lets

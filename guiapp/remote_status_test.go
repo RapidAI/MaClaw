@@ -166,8 +166,8 @@ func TestDesktopRemoteSessionUsesProjectWorkflowPolicy(t *testing.T) {
 	startDocOnlyCodingWorkflowForProject(t, app, projectPath)
 
 	_, err := app.StartRemoteSession("codex", projectPath, false, "", RemoteLaunchSourceDesktop)
-	if err == nil || !strings.Contains(err.Error(), "remote_session_start") {
-		t.Fatalf("desktop project remote session should be blocked by project workflow policy, err=%v", err)
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+		t.Fatalf("desktop project remote session should be disabled, err=%v", err)
 	}
 }
 
@@ -299,7 +299,7 @@ func TestDesktopRemoteProjectLaunchUsesProjectWorkflowPolicy(t *testing.T) {
 	startDocOnlyCodingWorkflowForProject(t, app, projectPath)
 
 	_, err := app.StartRemoteSessionForProject(RemoteStartSessionRequest{Tool: "codex", ProjectPath: projectPath, LaunchSource: RemoteLaunchSourceDesktop})
-	if err == nil || !strings.Contains(err.Error(), "remote_session_start") {
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
 		t.Fatalf("desktop project remote launch should be blocked by project workflow policy, err=%v", err)
 	}
 }
@@ -314,7 +314,7 @@ func TestDesktopRemoteHandoffUsesProjectWorkflowPolicy(t *testing.T) {
 	startDocOnlyCodingWorkflowForProject(t, app, projectPath)
 
 	_, err := app.StartRemoteHandoffSession("codex", projectPath, false, "", RemoteLaunchSourceHandoff)
-	if err == nil || !strings.Contains(err.Error(), "remote_session_start") {
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
 		t.Fatalf("desktop project handoff should be blocked by project workflow policy, err=%v", err)
 	}
 }
@@ -326,7 +326,7 @@ func TestDesktopRemoteSmokeUsesProjectWorkflowPolicy(t *testing.T) {
 	startDocOnlyCodingWorkflowForProject(t, app, projectPath)
 
 	_, err := app.RunRemoteToolSmoke("codex", projectPath, false)
-	if err == nil || !strings.Contains(err.Error(), "remote_session_start") {
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
 		t.Fatalf("desktop remote smoke should be blocked by project workflow policy, err=%v", err)
 	}
 }
@@ -472,8 +472,11 @@ func TestListRemoteToolMetadataReturnsKnownTools(t *testing.T) {
 	if tools[0].Name != "claude" {
 		t.Fatalf("first tool = %q, want claude", tools[0].Name)
 	}
-	if !tools[0].Installed || !tools[0].CanStart {
-		t.Fatalf("claude metadata = %#v, want installed and can_start", tools[0])
+	if !tools[0].Installed || tools[0].CanStart {
+		t.Fatalf("claude metadata = %#v, want installed and not startable", tools[0])
+	}
+	if !strings.Contains(tools[0].UnavailableReason, "external programming tools are disabled") {
+		t.Fatalf("claude reason = %q", tools[0].UnavailableReason)
 	}
 	foundKilo := false
 	foundInstallableUninstalled := false
@@ -489,11 +492,11 @@ func TestListRemoteToolMetadataReturnsKnownTools(t *testing.T) {
 		}
 		if tool.Name == "codex" && !tool.Installed {
 			foundInstallableUninstalled = true
-			if !tool.CanStart {
-				t.Fatal("expected visible uninstalled codex to remain startable for on-demand install")
+			if tool.CanStart {
+				t.Fatal("expected uninstalled codex to stay non-startable")
 			}
-			if tool.UnavailableReason == "" {
-				t.Fatal("expected uninstalled codex to keep unavailable reason for install hint")
+			if !strings.Contains(tool.UnavailableReason, "external programming tools are disabled") {
+				t.Fatalf("codex reason = %q", tool.UnavailableReason)
 			}
 		}
 	}
@@ -561,14 +564,11 @@ func TestGetRemotePTYProbeDelegatesToDiagnosticCheck(t *testing.T) {
 	}()
 
 	got := app.GetRemotePTYProbe()
-	if !got.Supported {
-		t.Fatalf("Supported = false, want true")
+	if !got.Supported || !got.Ready {
+		t.Fatalf("probe = %+v, want capability supported and ready", got)
 	}
-	if got.Ready {
-		t.Fatalf("Ready = true, want false")
-	}
-	if got.Message != "interactive failed" {
-		t.Fatalf("Message = %q, want %q", got.Message, "interactive failed")
+	if got.Message != "supported" {
+		t.Fatalf("Message = %q, want capability message", got.Message)
 	}
 }
 
@@ -941,21 +941,11 @@ func TestStartRemoteSessionSupportsCodex(t *testing.T) {
 	}
 
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(99)}, nil
-	}
 
-	session, err := app.StartRemoteSession("codex", projectDir, false, "", RemoteLaunchSourceDesktop)
-	if err != nil {
-		t.Fatalf("StartRemoteSession(codex) error = %v", err)
+	_, err = app.StartRemoteSession("codex", projectDir, false, "", RemoteLaunchSourceDesktop)
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+		t.Fatalf("StartRemoteSession error = %v, want external tools disabled", err)
 	}
-	if session.Tool != "codex" {
-		t.Fatalf("session.Tool = %q, want %q", session.Tool, "codex")
-	}
-	if session.ModelID != "gpt-5.2-codex" {
-		t.Fatalf("session.ModelID = %q, want %q", session.ModelID, "gpt-5.2-codex")
-	}
-	assertRemoteHubClientInitializedForTest(t, app, "desktop remote start")
 }
 
 func TestStartRemoteHandoffSessionInitializesAIAssistantWhenCreatingHubClient(t *testing.T) {
@@ -1016,18 +1006,11 @@ func TestStartRemoteHandoffSessionInitializesAIAssistantWhenCreatingHubClient(t 
 	}
 
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(103)}, nil
-	}
 
-	session, err := app.StartRemoteHandoffSession("codex", projectDir, false, "", RemoteLaunchSourceHandoff)
-	if err != nil {
-		t.Fatalf("StartRemoteHandoffSession(codex) error = %v", err)
+	_, err = app.StartRemoteHandoffSession("codex", projectDir, false, "", RemoteLaunchSourceHandoff)
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+		t.Fatalf("StartRemoteHandoffSession error = %v, want external tools disabled", err)
 	}
-	if session.Tool != "codex" {
-		t.Fatalf("session.Tool = %q, want %q", session.Tool, "codex")
-	}
-	assertRemoteHubClientInitializedForTest(t, app, "handoff start")
 }
 
 func TestBuildRemoteLaunchSpecSupportsOpencode(t *testing.T) {
@@ -1102,19 +1085,10 @@ func TestStartRemoteSessionSupportsOpencode(t *testing.T) {
 	}
 
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(100)}, nil
-	}
 
-	session, err := app.StartRemoteSession("opencode", projectDir, false, "", RemoteLaunchSourceDesktop)
-	if err != nil {
-		t.Fatalf("StartRemoteSession(opencode) error = %v", err)
-	}
-	if session.Tool != "opencode" {
-		t.Fatalf("session.Tool = %q, want %q", session.Tool, "opencode")
-	}
-	if session.ModelID != "opencode-1.0" {
-		t.Fatalf("session.ModelID = %q, want %q", session.ModelID, "opencode-1.0")
+	_, err = app.StartRemoteSession("opencode", projectDir, false, "", RemoteLaunchSourceDesktop)
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+		t.Fatalf("StartRemoteSession error = %v, want external tools disabled", err)
 	}
 }
 
@@ -1190,19 +1164,10 @@ func TestStartRemoteSessionSupportsIFlow(t *testing.T) {
 	}
 
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(101)}, nil
-	}
 
-	session, err := app.StartRemoteSession("iflow", projectDir, false, "", RemoteLaunchSourceDesktop)
-	if err != nil {
-		t.Fatalf("StartRemoteSession(iflow) error = %v", err)
-	}
-	if session.Tool != "iflow" {
-		t.Fatalf("session.Tool = %q, want %q", session.Tool, "iflow")
-	}
-	if session.ModelID != "gpt-4o" {
-		t.Fatalf("session.ModelID = %q, want %q", session.ModelID, "gpt-4o")
+	_, err = app.StartRemoteSession("iflow", projectDir, false, "", RemoteLaunchSourceDesktop)
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+		t.Fatalf("StartRemoteSession error = %v, want external tools disabled", err)
 	}
 }
 
@@ -1278,16 +1243,10 @@ func TestStartRemoteSessionSupportsKilo(t *testing.T) {
 	}
 
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(102)}, nil
-	}
 
-	session, err := app.StartRemoteSession("kilo", projectDir, false, "", RemoteLaunchSourceDesktop)
-	if err != nil {
-		t.Fatalf("StartRemoteSession(kilo) error = %v", err)
-	}
-	if session.Tool != "kilo" {
-		t.Fatalf("session.Tool = %q, want %q", session.Tool, "kilo")
+	_, err = app.StartRemoteSession("kilo", projectDir, false, "", RemoteLaunchSourceDesktop)
+	if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+		t.Fatalf("StartRemoteSession error = %v, want external tools disabled", err)
 	}
 }
 
@@ -1425,14 +1384,13 @@ func TestBuildRemoteLaunchSpecReturnsErrorWhenConfigSelectorMissing(t *testing.T
 	const toolName = "broken-launch-spec"
 	original, existed := remoteToolCatalog[toolName]
 	remoteToolCatalog[toolName] = RemoteToolMetadata{
-		Name:            toolName,
-		DisplayName:     "Broken Launch Tool",
-		BinaryName:      toolName,
-		DefaultTitle:    "Broken Launch Tool Session",
-		SupportsRemote:  true,
-		SupportsProxy:   true,
-		ConfigSelector:  nil,
-		ProviderFactory: nil,
+		Name:           toolName,
+		DisplayName:    "Broken Launch Tool",
+		BinaryName:     toolName,
+		DefaultTitle:   "Broken Launch Tool Session",
+		SupportsRemote: true,
+		SupportsProxy:  true,
+		ConfigSelector: nil,
 	}
 	defer func() {
 		if existed {

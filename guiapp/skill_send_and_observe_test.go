@@ -1461,14 +1461,7 @@ func TestSkillExecutorExecute_ImplicitSessionReuse(t *testing.T) {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
 
-	provider := &fakeProviderAdapter{cmd: CommandSpec{Command: "claude.exe"}}
 	mgr := NewRemoteSessionManager(app)
-	mgr.providerFactory = func(tool string) (ProviderAdapter, error) {
-		return provider, nil
-	}
-	mgr.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(504)}, nil
-	}
 	app.remoteSessions = mgr
 	app.sessionStarter = NewCodingSessionStarter(app)
 	exec := NewSkillExecutor(app, nil, mgr)

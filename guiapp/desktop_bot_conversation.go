@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -217,7 +218,7 @@ type desktopConvAssignment struct {
 func (a *App) postDesktopConv(owner string, entries []DesktopBotConversationWrite) error {
 	body := map[string]any{"client_id": desktopBotClientID(), "entries": entries}
 	var saved struct {
-		Head     int64                    `json:"head"`
+		Head     int64                   `json:"head"`
 		Assigned []desktopConvAssignment `json:"assigned"`
 	}
 	status, err := a.desktopBotExchange(context.Background(), http.MethodPost, "/api/v1/bots/conversation", body, &saved, 15*time.Second, nil)
@@ -328,21 +329,12 @@ func (a *App) runDesktopConvSync(ctx context.Context) {
 			return
 		}
 		next, err := a.desktopConvSyncOnce(ctx, desktopConvWaitSeconds)
-		if err == nil {
+		if err == nil && next > 0 {
 			wait = desktopConvRetryMin
-			if next > 0 {
-				continue
-			}
+			continue
 		}
-		pause := wait
-		if err == errDesktopConvMissing {
-			pause = desktopConvMissingWait
-		} else if err != nil {
-			wait *= 2
-			if wait > desktopConvRetryMax {
-				wait = desktopConvRetryMax
-			}
-		}
+		var pause time.Duration
+		pause, wait = desktopConvPause(err, wait)
 		timer := time.NewTimer(pause)
 		select {
 		case <-ctx.Done():
@@ -355,7 +347,49 @@ func (a *App) runDesktopConvSync(ctx context.Context) {
 	}
 }
 
-var errDesktopConvMissing = fmt.Errorf("hub has no conversation journal")
+var errDesktopConvMissing = errors.New("hub has no conversation journal")
+
+// errDesktopConvUnconfigured means this process has no hub address, so the
+// journal cannot be read. The notes stay on Hub until a later poll.
+var errDesktopConvUnconfigured = errors.New("hub conversation is not configured")
+
+// desktopConvCredentials is the test seam for a machine with no hub address.
+// Production leaves it nil and reads the saved address.
+var desktopConvCredentials func(a *App) error
+
+func (a *App) desktopConvCredentialErr() error {
+	if desktopConvCredentials != nil {
+		return desktopConvCredentials(a)
+	}
+	// A test that replaces the exchange is the hub for that test.
+	if desktopBotExchangeOverride != nil {
+		return nil
+	}
+	_, _, err := a.getHubCredentials()
+	return err
+}
+
+// desktopConvPause is how long to wait before the next journal read, and the
+// network backoff to keep. A missing address waits out the existing cap and
+// does not call Hub. A hub that is merely down still doubles from the last
+// network wait.
+func desktopConvPause(err error, wait time.Duration) (time.Duration, time.Duration) {
+	if err == nil {
+		return desktopConvRetryMin, desktopConvRetryMin
+	}
+	if errors.Is(err, errDesktopConvUnconfigured) {
+		return desktopConvRetryMax, wait
+	}
+	if errors.Is(err, errDesktopConvMissing) {
+		return desktopConvMissingWait, wait
+	}
+	pause := wait
+	wait *= 2
+	if wait > desktopConvRetryMax {
+		wait = desktopConvRetryMax
+	}
+	return pause, wait
+}
 
 // desktopConvSyncOnce reads one page and hands it out. It returns how many
 // entries it read, so a full page is followed at once.
@@ -375,6 +409,9 @@ func (a *App) desktopConvSyncOnce(ctx context.Context, waitSeconds int) (int, er
 	s.mu.Unlock()
 	if account == "" || account == "local" {
 		return 0, fmt.Errorf("not signed in")
+	}
+	if credErr := a.desktopConvCredentialErr(); desktopBotSchedulesUseLocal(credErr) {
+		return 0, errDesktopConvUnconfigured
 	}
 	path := "/api/v1/bots/conversation?after=" + strconv.FormatInt(cursor, 10) + "&wait=" + strconv.Itoa(waitSeconds)
 	var page desktopBotConversationPage

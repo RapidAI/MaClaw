@@ -333,21 +333,89 @@ type LocalDesktopJob struct {
 	StartedAt string `json:"started_at"`
 }
 
+// localJobSnapshot is the last projection of one deploy file. The task
+// monitor asks every 2s. An unchanged file with no dead in-process job is
+// served from here. A job that has ended, or a file that has changed, is
+// read and settled again.
+type localJobSnapshot struct {
+	valid   bool
+	missing bool
+	path    string
+	modTime time.Time
+	size    int64
+	jobs    []LocalDesktopJob
+	busyIDs []string
+}
+
+var (
+	desktopNodeJobCache localJobSnapshot
+	hubDeployJobCache   localJobSnapshot
+	botNodeJobCache     localJobSnapshot
+)
+
+func statForJobCache(path string) (os.FileInfo, bool, error) {
+	info, err := os.Stat(path)
+	if err == nil {
+		return info, false, nil
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, true, nil
+	}
+	return nil, false, err
+}
+
+func cloneLocalDesktopJobs(in []LocalDesktopJob) []LocalDesktopJob {
+	out := make([]LocalDesktopJob, len(in))
+	copy(out, in)
+	return out
+}
+
+func (s *localJobSnapshot) clear() {
+	*s = localJobSnapshot{}
+}
+
+func (s *localJobSnapshot) reuse(path string, info os.FileInfo, missing bool, live func(string) bool) ([]LocalDesktopJob, bool) {
+	if !s.valid || s.path != path || s.missing != missing {
+		return nil, false
+	}
+	if !missing && (info == nil || info.Size() != s.size || !info.ModTime().Equal(s.modTime)) {
+		return nil, false
+	}
+	for _, id := range s.busyIDs {
+		if !live(id) {
+			return nil, false
+		}
+	}
+	return cloneLocalDesktopJobs(s.jobs), true
+}
+
+func (s *localJobSnapshot) remember(path string, jobs []LocalDesktopJob, busyIDs []string) {
+	info, missing, err := statForJobCache(path)
+	if err != nil {
+		s.clear()
+		return
+	}
+	s.valid = true
+	s.missing = missing
+	s.path = path
+	s.jobs = cloneLocalDesktopJobs(jobs)
+	s.busyIDs = append([]string(nil), busyIDs...)
+	if missing {
+		s.size = 0
+		s.modTime = time.Time{}
+		return
+	}
+	s.size = info.Size()
+	s.modTime = info.ModTime()
+}
+
 // ListLocalDesktopJobs is the task monitor's view of desktop installs and
 // updates. It reads the local records only and does not call Hub. A busy
 // record with no job in this process is the leftover of a crash, so it is
 // closed here and drops off the list.
 func (a *App) ListLocalDesktopJobs() ([]LocalDesktopJob, error) {
 	desktopNodesMu.Lock()
-	records, err := a.loadDesktopNodeRecords()
-	if err != nil {
-		desktopNodesMu.Unlock()
-		return nil, err
-	}
-	records, repaired := settleDesktopNodeJobs(records)
-	if repaired {
-		err = a.saveDesktopNodeRecords(records)
-	}
+	jobs, repaired, err := a.desktopNodeJobsLocked()
 	desktopNodesMu.Unlock()
 	if err != nil {
 		return nil, err
@@ -355,11 +423,48 @@ func (a *App) ListLocalDesktopJobs() ([]LocalDesktopJob, error) {
 	if repaired {
 		a.emitEvent(desktopNodesEvent, "")
 	}
+	if jobs == nil {
+		jobs = []LocalDesktopJob{}
+	}
+	jobs = append(jobs, a.listLocalHubDeployJobs()...)
+	jobs = append(jobs, a.listLocalBotNodeJobs()...)
+	return jobs, nil
+}
+
+func (a *App) desktopNodeJobsLocked() ([]LocalDesktopJob, bool, error) {
+	path := a.desktopNodesPath()
+	info, missing, statErr := statForJobCache(path)
+	if statErr == nil {
+		if jobs, ok := desktopNodeJobCache.reuse(path, info, missing, desktopNodeJobLive); ok {
+			return jobs, false, nil
+		}
+	}
+	records, err := a.loadDesktopNodeRecords()
+	if err != nil {
+		desktopNodeJobCache.clear()
+		return nil, false, err
+	}
+	var repaired bool
+	records, repaired = settleDesktopNodeJobs(records)
+	if repaired {
+		if err := a.saveDesktopNodeRecords(records); err != nil {
+			desktopNodeJobCache.clear()
+			return nil, false, err
+		}
+	}
+	jobs, busy := desktopNodeJobsFrom(records)
+	desktopNodeJobCache.remember(path, jobs, busy)
+	return cloneLocalDesktopJobs(jobs), repaired, nil
+}
+
+func desktopNodeJobsFrom(records []DesktopNodeRecord) ([]LocalDesktopJob, []string) {
 	out := make([]LocalDesktopJob, 0)
+	var busy []string
 	for _, rec := range records {
 		if !desktopNodeBusyStatus(rec.Status) {
 			continue
 		}
+		busy = append(busy, rec.ID)
 		started := rec.JobStartedAt
 		if started == "" {
 			started = rec.UpdatedAt
@@ -371,9 +476,7 @@ func (a *App) ListLocalDesktopJobs() ([]LocalDesktopJob, error) {
 			StartedAt: started,
 		})
 	}
-	out = append(out, a.listLocalHubDeployJobs()...)
-	out = append(out, a.listLocalBotNodeJobs()...)
-	return out, nil
+	return out, busy
 }
 
 func localDesktopJobTitle(rec DesktopNodeRecord) string {

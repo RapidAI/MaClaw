@@ -12,6 +12,16 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/botregistry"
 )
 
+type unconfiguredMBHub struct {
+	fakeMBHub
+	probes int
+}
+
+func (h *unconfiguredMBHub) missing() error {
+	h.probes++
+	return fmt.Errorf("Hub URL not configured")
+}
+
 type fakeMBHub struct {
 	mu      sync.Mutex
 	bots    []desktopBotRosterEntry
@@ -288,5 +298,20 @@ func TestRegisterMultiBotTools(t *testing.T) {
 		if _, ok := reg.Get(name); !ok {
 			t.Fatalf("%s not registered", name)
 		}
+	}
+}
+
+func TestTeamInboxSkipsHubWhenItIsNotConfigured(t *testing.T) {
+	hub := &unconfiguredMBHub{}
+	mb := &multiBot{hub: hub}
+	if !mb.hubCredentialsMissing() {
+		t.Fatal("expected the watch to treat a missing hub as absent")
+	}
+	if hub.probes != 1 {
+		t.Fatalf("probes = %d", hub.probes)
+	}
+	plain := &multiBot{hub: &fakeMBHub{}}
+	if plain.hubCredentialsMissing() {
+		t.Fatal("a hub without a credential probe keeps the existing poll")
 	}
 }

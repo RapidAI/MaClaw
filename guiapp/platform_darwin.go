@@ -317,8 +317,8 @@ func (a *App) CheckEnvironment(force bool) {
 // InstallToolOnDemand installs a specific tool when user clicks on it
 // Returns error if installation fails
 func (a *App) InstallToolOnDemand(toolName string) error {
-	return fmt.Errorf("external programming tools are disabled")
-
+	_ = toolName
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) updatePathForNode() {
@@ -463,82 +463,7 @@ func startSystemOpenWindows(string) error {
 }
 
 func (a *App) platformLaunch(binaryName string, yoloMode bool, adminMode bool, pythonEnv string, projectDir string, env map[string]string, modelId string) error {
-	tm := NewToolManager(a)
-	status := tm.GetToolStatus(binaryName)
-	if !status.Installed {
-		// Tool not found, attempt automatic repair/installation
-		a.log(fmt.Sprintf("Tool %s not found. Attempting automatic installation...", binaryName))
-
-		// Emit event to show installation progress dialog
-		a.emitEvent("tool-repair-start", binaryName)
-
-		// Check if npm is available first
-		npmPath := tm.getNpmPath()
-		if npmPath == "" {
-			a.emitEvent("tool-repair-failed", binaryName, a.tr("npm not found. Please run environment check first."))
-			a.ShowMessage(a.tr("Installation Error"), a.tr("npm not found. Please run environment check first."))
-			return fmt.Errorf("npm not found. Please run environment check first")
-		}
-
-		// Attempt to install the tool
-		err := tm.InstallTool(binaryName)
-		if err != nil {
-			a.emitEvent("tool-repair-failed", binaryName, err.Error())
-			a.ShowMessage(a.tr("Installation Error"), a.tr("Failed to install %s: %v", binaryName, err))
-			return fmt.Errorf("failed to install %s: %w", binaryName, err)
-		}
-
-		// Re-check tool status after installation
-		status = tm.GetToolStatus(binaryName)
-		if !status.Installed {
-			a.emitEvent("tool-repair-failed", binaryName, a.tr("Installation completed but tool not found"))
-			a.ShowMessage(a.tr("Installation Error"), a.tr("Installation completed but %s still not found. Please try running environment check.", binaryName))
-			return fmt.Errorf("installation completed but %s still not found", binaryName)
-		}
-
-		a.emitEvent("tool-repair-success", binaryName, status.Version)
-		a.log(fmt.Sprintf("Tool %s installed successfully. Version: %s", binaryName, status.Version))
-	}
-
-	cmdArgs := []string{}
-	if binaryName == "codebuddy" && modelId != "" {
-		cmdArgs = append(cmdArgs, "--model", modelId)
-	}
-
-	if yoloMode {
-		switch binaryName {
-		case "claude":
-			cmdArgs = append(cmdArgs, "--dangerously-skip-permissions")
-		case "codex":
-			cmdArgs = append(cmdArgs, codexYoloModeFlag)
-		case "codebuddy":
-			cmdArgs = append(cmdArgs, "-y")
-		case "iflow":
-			cmdArgs = append(cmdArgs, "-y")
-		}
-	}
-
-	scriptPath := filepath.Join(a.GetTempDir(), fmt.Sprintf("maclaw_launch_%d.sh", time.Now().UnixNano()))
-	scriptContent := "#!/bin/bash\n"
-	scriptContent += fmt.Sprintf("cd \"%s\"\n", projectDir)
-	for k, v := range env {
-		scriptContent += fmt.Sprintf("export %s=\"%s\"\n", k, v)
-	}
-
-	localBin := filepath.Join(privateToolsDirForApp(a), "bin")
-	scriptContent += fmt.Sprintf("export PATH=\"%s:$PATH\"\n", localBin)
-
-	scriptContent += fmt.Sprintf("\"%s\" %s\n", status.Path, strings.Join(cmdArgs, " "))
-
-	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0755); err != nil {
-		return fmt.Errorf("failed to create launch script: %w", err)
-	}
-
-	cmd := exec.Command("open", "-a", "Terminal", scriptPath)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start Terminal: %w", err)
-	}
-	return nil
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) syncToSystemEnv(config corelib.AppConfig) {

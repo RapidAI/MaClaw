@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 type RemoteLaunchProject struct {
@@ -64,138 +63,7 @@ func (a *App) ListRemoteLaunchProjects() ([]RemoteLaunchProject, error) {
 }
 
 func (a *App) StartRemoteSessionForProject(req RemoteStartSessionRequest) (RemoteSessionView, error) {
-	// Keep the normalized source consistent throughout validation, policy
-	// checks, and session creation. An omitted source retains the established
-	// desktop default instead of being checked as desktop then launched mobile.
-	launchSource := normalizeRemoteLaunchSource(req.LaunchSource)
-	req.LaunchSource = launchSource
-
-	tool := normalizeRemoteToolName(req.Tool)
-	if !remoteToolSupported(tool) {
-		return RemoteSessionView{}, fmt.Errorf("tool %q does not support remote mode", tool)
-	}
-	// Reject agent-originated external CLI launches before reading config,
-	// applying workflow policy, or initializing remote infrastructure.
-	if err := rejectAIExternalCodingSessionLaunch(LaunchSpec{Tool: tool, LaunchSource: launchSource}); err != nil {
-		return RemoteSessionView{}, err
-	}
-
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	if !cfg.RemoteEnabled && launchSource == RemoteLaunchSourceDesktop {
-		return RemoteSessionView{}, fmt.Errorf("remote mode is disabled")
-	}
-
-	project, err := resolveRemoteProject(cfg, req.ProjectID, req.ProjectPath)
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	if err := a.ensureWorkflowAllowsRemoteToolCallForOwner(remoteLaunchPolicyOwnerIDForProject(launchSource, project.Path), remoteSessionStartPolicyToolName, map[string]interface{}{"tool": req.Tool, "project_id": req.ProjectID, "project_path": project.Path, "provider": req.Provider, "launch_source": string(launchSource)}); err != nil {
-		return RemoteSessionView{}, err
-	}
-
-	if err := a.ensureRemoteLaunchToolInstalled(tool, launchSource); err != nil {
-		return RemoteSessionView{}, err
-	}
-	if a.remoteSessions == nil {
-		a.ensureRemoteInfra()
-	}
-
-	hubClient := a.ensureHubClient()
-	if cfg.RemoteHubURL != "" && cfg.RemoteMachineID != "" && cfg.RemoteMachineToken != "" && !hubClient.IsConnected() {
-		if err := hubClient.Connect(); err != nil {
-			a.log("remote hub connect before launch failed: " + err.Error())
-		}
-	}
-
-	useProxy := project.UseProxy
-	if req.UseProxy != nil {
-		useProxy = *req.UseProxy
-	}
-	yoloMode := project.YoloMode
-	if req.YoloMode != nil {
-		yoloMode = *req.YoloMode
-	}
-	adminMode := project.AdminMode
-	if req.AdminMode != nil {
-		adminMode = *req.AdminMode
-	}
-	pythonEnv := ""
-	if project.PythonProject {
-		pythonEnv = strings.TrimSpace(project.PythonEnv)
-	}
-	if strings.TrimSpace(req.PythonEnv) != "" {
-		pythonEnv = strings.TrimSpace(req.PythonEnv)
-	}
-
-	spec, err := a.buildRemoteLaunchSpec(tool, cfg, yoloMode, adminMode, pythonEnv, project.Path, useProxy, req.Provider, persistNativeToolConfig)
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	spec.LaunchSource = launchSource
-	// Pass through resume session ID for --resume support.
-	if req.ResumeSessionID != "" {
-		spec.ResumeSessionID = req.ResumeSessionID
-	}
-	spec.InjectResumePrompt = req.InjectResumePrompt
-
-	session, err := a.remoteSessions.CreateUserSession(spec)
-	if err != nil && session == nil {
-		return RemoteSessionView{}, err
-	}
-
-	// Mode change detection: if there's an existing active session for the
-	// same project with a different fingerprint, log a warning and attach
-	// a mode_change event so the user knows the parameters changed.
-	if session != nil {
-		newFP := session.LaunchFP
-		for _, existing := range a.remoteSessions.List() {
-			if existing.ID == session.ID {
-				continue
-			}
-			// Match by any path: original project path OR resolved workspace path.
-			sameProject := existing.ProjectPath == session.ProjectPath ||
-				(existing.WorkspacePath != "" && existing.WorkspacePath == session.WorkspacePath) ||
-				(existing.WorkspaceRoot != "" && existing.WorkspaceRoot == session.WorkspaceRoot)
-			if !sameProject {
-				continue
-			}
-			if !isActiveRemoteSessionStatus(existing.Status) {
-				continue
-			}
-			existing.mu.RLock()
-			oldFP := existing.LaunchFP
-			existing.mu.RUnlock()
-			if oldFP != "" && oldFP != newFP {
-				a.log(fmt.Sprintf("[mode-change] project=%s old_session=%s new_session=%s old_fp=%s new_fp=%s",
-					session.ProjectPath, existing.ID, session.ID, oldFP, newFP))
-				evt := ImportantEvent{
-					EventID:   fmt.Sprintf("evt_%d_mode_change", time.Now().UnixNano()),
-					SessionID: session.ID,
-					Type:      "mode_change",
-					Severity:  "warning",
-					Title:     "Session parameters changed",
-					Summary:   fmt.Sprintf("New session uses different parameters than active session %s", existing.ID),
-					CreatedAt: time.Now().Unix(),
-				}
-				session.mu.Lock()
-				session.Events = append(session.Events, evt)
-				session.mu.Unlock()
-				if a.remoteSessions.hubClient != nil {
-					_ = a.remoteSessions.hubClient.SendImportantEvent(evt)
-				}
-			}
-			break
-		}
-	}
-
-	a.emitRemoteStateChanged()
-	if session == nil {
-		return RemoteSessionView{}, err
-	}
-	return toRemoteSessionView(session), err
+	return RemoteSessionView{}, errExternalProgrammingToolsDisabled()
 }
 
 func remoteLaunchPolicyOwnerID(source RemoteLaunchSource) string {

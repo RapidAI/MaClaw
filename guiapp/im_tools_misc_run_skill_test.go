@@ -670,14 +670,7 @@ func TestToolGetSkillRun_ReportsSessionFallbackFromUnknownExplicitSessionID(t *t
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
 
-	provider := &fakeProviderAdapter{cmd: CommandSpec{Command: "claude.exe"}}
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.providerFactory = func(tool string) (ProviderAdapter, error) {
-		return provider, nil
-	}
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(305)}, nil
-	}
 	app.skillExecutor = NewSkillExecutor(app, nil, app.remoteSessions)
 	app.skillRunner = NewSkillRunner(app.skillExecutor)
 	app.sessionStarter = NewCodingSessionStarter(app)

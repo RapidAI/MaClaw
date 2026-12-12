@@ -308,6 +308,7 @@ type DesktopBotWatch struct {
 	UserControl     bool   `json:"user_control"`
 	InputGranted    bool   `json:"input_granted"`
 	AttentionReason string `json:"attention_reason,omitempty"`
+	AttentionID     string `json:"attention_id,omitempty"`
 	ScanReason      string `json:"scan_reason,omitempty"`
 	ScanDirection   string `json:"scan_direction,omitempty"`
 	DesktopMode     string `json:"desktop_mode,omitempty"`
@@ -1167,6 +1168,9 @@ type DesktopBotLLMRoles struct {
 	Background  DesktopBotLLMRole `json:"background"`
 	ComputerUse DesktopBotLLMRole `json:"computer_use"`
 	Grounder    DesktopBotLLMRole `json:"grounder"`
+	// Decision is the model that decides what a message means. Unset
+	// means the decision follows the foreground role.
+	Decision DesktopBotLLMRole `json:"decision"`
 }
 
 // DesktopBotLLMInput is one save of that setting. Mode "default" returns
@@ -1174,28 +1178,40 @@ type DesktopBotLLMRoles struct {
 // "custom" without Roles is the older single-provider body. A blank Key keeps
 // the key already stored for that role's provider when the name is unchanged.
 type DesktopBotLLMInput struct {
-	Mode       string                   `json:"mode"`
-	Name       string                   `json:"name,omitempty"`
-	URL        string                   `json:"url,omitempty"`
-	Key        string                   `json:"key,omitempty"`
-	Model      string                   `json:"model,omitempty"`
-	Protocol   string                   `json:"protocol,omitempty"`
-	WireAPI    string                   `json:"wire_api,omitempty"`
-	Roles      *DesktopBotLLMRolesInput `json:"roles,omitempty"`
-	LocalRoles *DesktopBotLLMRolesInput `json:"local_roles,omitempty"`
-}
-
-// DesktopBotLLMRoleInput is one role in a custom save.
-type DesktopBotLLMRoleInput struct {
-	Unused   bool   `json:"unused,omitempty"`
-	Official bool   `json:"official,omitempty"`
-	Inherit  bool   `json:"inherit,omitempty"`
+	Mode     string `json:"mode"`
 	Name     string `json:"name,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Key      string `json:"key,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Protocol string `json:"protocol,omitempty"`
 	WireAPI  string `json:"wire_api,omitempty"`
+	// OAuth grant fields for the legacy single-provider body, hydrated the
+	// same way as the role fields.
+	AuthType       string                   `json:"auth_type,omitempty"`
+	RefreshToken   string                   `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64                    `json:"token_expires_at,omitempty"`
+	Roles          *DesktopBotLLMRolesInput `json:"roles,omitempty"`
+	LocalRoles     *DesktopBotLLMRolesInput `json:"local_roles,omitempty"`
+}
+
+// DesktopBotLLMRoleInput is one role in a custom save.
+// AuthType carries "oauth" for managed logins; RefreshToken and TokenExpiresAt
+// ride only for those rows so the remote bot can refresh the grant itself near
+// expiry instead of failing at token rotation. The desktop fills them from its
+// credential store before the save goes out; the frontend never sees them.
+type DesktopBotLLMRoleInput struct {
+	Unused         bool   `json:"unused,omitempty"`
+	Official       bool   `json:"official,omitempty"`
+	Inherit        bool   `json:"inherit,omitempty"`
+	Name           string `json:"name,omitempty"`
+	URL            string `json:"url,omitempty"`
+	Key            string `json:"key,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Protocol       string `json:"protocol,omitempty"`
+	WireAPI        string `json:"wire_api,omitempty"`
+	AuthType       string `json:"auth_type,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 }
 
 // DesktopBotLLMRolesInput is the four roles sent with a custom save.
@@ -1204,6 +1220,8 @@ type DesktopBotLLMRolesInput struct {
 	Background  DesktopBotLLMRoleInput `json:"background"`
 	ComputerUse DesktopBotLLMRoleInput `json:"computer_use"`
 	Grounder    DesktopBotLLMRoleInput `json:"grounder"`
+	// Decision is the model that decides what a message means.
+	Decision DesktopBotLLMRoleInput `json:"decision"`
 }
 
 // DesktopBotCredits is the system-free allowance configured for this owner's
@@ -1290,6 +1308,7 @@ func (a *App) finishUserBotLLMSave(view DesktopBotLLM) {
 }
 
 func (a *App) putDesktopBotLLM(in DesktopBotLLMInput) (DesktopBotLLM, error) {
+	in = a.hydrateDesktopBotLLMOAuth(in)
 	var out DesktopBotLLM
 	if err := a.desktopBotCall(context.Background(), http.MethodPut, "/api/v1/bots/llm", in, &out, 30*time.Second); err != nil {
 		return DesktopBotLLM{}, err
@@ -1304,6 +1323,81 @@ func (a *App) putDesktopBotLLM(in DesktopBotLLMInput) (DesktopBotLLM, error) {
 		out.Choice = out.Mode
 	}
 	return out, nil
+}
+
+// hydrateDesktopBotLLMOAuth fills the OAuth grant fields of a custom save from
+// this computer's provider rows and credential store, so the remote bot can
+// refresh the grant itself near expiry instead of failing at token rotation.
+// Only managed-login rows (AuthType oauth) are touched; a rotated access token
+// also replaces the role's key so this save propagates it. The frontend never
+// carries the refresh token: the store is authoritative here.
+func (a *App) hydrateDesktopBotLLMOAuth(in DesktopBotLLMInput) DesktopBotLLMInput {
+	apply := func(role *DesktopBotLLMRoleInput) {
+		if role == nil || role.Official || role.Unused || role.Inherit || strings.TrimSpace(role.Name) == "" {
+			return
+		}
+		provider, ok := a.oauthProviderForBotRole(role.Name)
+		if !ok {
+			return
+		}
+		role.AuthType = "oauth"
+		if strings.TrimSpace(provider.Key) != "" {
+			role.Key = provider.Key
+		}
+		role.RefreshToken = strings.TrimSpace(provider.RefreshToken)
+		role.TokenExpiresAt = provider.TokenExpiresAt
+	}
+	if in.Roles != nil {
+		apply(&in.Roles.Foreground)
+		apply(&in.Roles.Background)
+		apply(&in.Roles.ComputerUse)
+		apply(&in.Roles.Grounder)
+		// The decision role is a role like the others: it names a provider
+		// and needs that provider's current grant, or the Hub sees a
+		// cross-role mismatch and refuses the save.
+		apply(&in.Roles.Decision)
+	} else if strings.TrimSpace(in.Name) != "" {
+		// The legacy single-provider body mirrors the foreground role.
+		role := DesktopBotLLMRoleInput{
+			Name:     in.Name,
+			URL:      in.URL,
+			Key:      in.Key,
+			Model:    in.Model,
+			Protocol: in.Protocol,
+			WireAPI:  in.WireAPI,
+		}
+		apply(&role)
+		if role.AuthType != "" {
+			in.AuthType = role.AuthType
+			in.Key = role.Key
+			in.RefreshToken = role.RefreshToken
+			in.TokenExpiresAt = role.TokenExpiresAt
+		}
+	}
+	if in.LocalRoles != nil {
+		apply(&in.LocalRoles.Foreground)
+		apply(&in.LocalRoles.Background)
+		apply(&in.LocalRoles.ComputerUse)
+		apply(&in.LocalRoles.Grounder)
+		apply(&in.LocalRoles.Decision)
+	}
+	return in
+}
+
+// oauthProviderForBotRole resolves one role's provider row on this computer
+// and materializes its current grant from the credential store. Only an OAuth
+// managed login returns ok; plain API-key rows stay untouched.
+func (a *App) oauthProviderForBotRole(name string) (corelib.MaclawLLMProvider, bool) {
+	for _, provider := range a.GetMaclawLLMProviders().Providers {
+		if !corelib.MaclawLLMProviderNameEqual(provider.Name, name) {
+			continue
+		}
+		if !normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() {
+			return corelib.MaclawLLMProvider{}, false
+		}
+		return a.applyStoredOAuthCredential(provider), true
+	}
+	return corelib.MaclawLLMProvider{}, false
 }
 
 // DesktopProxyMode is the network route of this user's cloud desktop:
@@ -2890,7 +2984,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	if err != nil {
 		return desktopBotRelayResult{}, err
 	}
-	a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID))
+	a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID), nil)
 	// The server clock already stored this timer. Copying it into the local
 	// scheduled-task list is what showed weather_report under 计划任务 and
 	// kept counting runs on this computer. A cancel still clears a copy
@@ -4842,10 +4936,14 @@ func (a *App) logDesktopBotCall(botID, method, path, hub string, status int, dur
 	if strings.Contains(path, "/runs/") {
 		return
 	}
-	quiet := strings.HasSuffix(path, "/desktop")
-	if err == nil && quiet {
+	// Delivery pull and the team mailbox are timers, not a bot. A successful
+	// read was opening a log named "pending", or appending to "main" every
+	// 10s. Failures stay visible. A mail-file fetch does not end in /inbox,
+	// so that download is still recorded.
+	if err == nil && (strings.HasSuffix(path, "/desktop") || desktopBotPendingList(path) || desktopBotMailboxPoll(path)) {
 		return
 	}
+	quiet := strings.HasSuffix(path, "/desktop")
 	fields := []string{
 		"method", method,
 		"path", path,
@@ -4858,6 +4956,16 @@ func (a *App) logDesktopBotCall(botID, method, path, hub string, status int, dur
 		return
 	}
 	botlog.Write(botID, "gui.hub", err, fields...)
+}
+
+func desktopBotPendingList(path string) bool {
+	path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+	return strings.HasSuffix(path, "/pending")
+}
+
+func desktopBotMailboxPoll(path string) bool {
+	path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+	return strings.HasSuffix(path, "/inbox")
 }
 
 func botIDFromHubPath(path string) string {

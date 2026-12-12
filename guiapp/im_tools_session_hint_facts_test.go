@@ -12,7 +12,7 @@ func TestCollectSessionOutputHintFacts(t *testing.T) {
 		StallState:        StallStateSuspected,
 		CompletionLevel:   CompletionIncomplete,
 		AutoContinueCount: 3,
-		Exec:              &CodexSDKExecutionHandle{},
+		Exec:              newFakeExecutionHandle(1),
 		ResumeContext:     resumeContext,
 	}
 	rawLines := []string{"working", "API retry scheduled"}
@@ -33,8 +33,8 @@ func TestCollectSessionOutputHintFacts(t *testing.T) {
 	if facts.AutoContinueCount != 3 {
 		t.Fatalf("AutoContinueCount = %d, want 3", facts.AutoContinueCount)
 	}
-	if !facts.StructuredSession {
-		t.Fatal("StructuredSession = false, want true for Codex execution mode")
+	if facts.StructuredSession {
+		t.Fatal("StructuredSession = true, want false")
 	}
 	if facts.ExitCode == nil || *facts.ExitCode != 1 {
 		t.Fatalf("ExitCode = %#v, want 1", facts.ExitCode)

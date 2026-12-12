@@ -423,6 +423,98 @@ func TestDesktopEnvCtlStatusCountsTheHoldersAndWatchers(t *testing.T) {
 	}
 }
 
+func TestDesktopEnvCtlStatusIgnoresTheOtherComputer(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	desktopEnvCtlHold(t, svc)
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatalf("simulator hold %v granted %v", err, granted)
+	}
+	svc.rememberFrameTicket("ticket-host", frameTicket{BotID: "bot-1", Until: time.Now().Add(time.Minute)})
+	svc.rememberFrameTicket("ticket-sim", frameTicket{BotID: "bot-sim", Target: iosSimTargetKind, Until: time.Now().Add(time.Minute)})
+
+	out := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlStatus},
+	})
+	if holders, _ := out["holders"].(float64); holders != 1 {
+		t.Fatalf("holders = %v", out["holders"])
+	}
+	if viewers, _ := out["viewers"].(float64); viewers != 1 {
+		t.Fatalf("viewers = %v", out["viewers"])
+	}
+}
+
+func TestDesktopEnvCtlStatusAnswersTheSimulatorHolder(t *testing.T) {
+	svc := desktopEnvCtlTestService(t)
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	svc.rememberFrameTicket("ticket-sim", frameTicket{BotID: "bot-sim", Target: iosSimTargetKind, Until: time.Now().Add(time.Minute)})
+	svc.rememberFrameTicket("ticket-host", frameTicket{BotID: "bot-host", Until: time.Now().Add(time.Minute)})
+	sim := &desktopEnvDevice{kind: iosSimTargetKind}
+
+	out := desktopEnvCtlPostOn(t, svc, sim, map[string]any{
+		"user_id": "alice::desk::bot-sim",
+		"request": map[string]any{"op": desktop.CtlStatus},
+	})
+	if ok, _ := out["ok"].(bool); !ok {
+		t.Fatalf("simulator status: %+v", out)
+	}
+	if holders, _ := out["holders"].(float64); holders != 1 {
+		t.Fatalf("holders = %v", out["holders"])
+	}
+	if viewers, _ := out["viewers"].(float64); viewers != 1 {
+		t.Fatalf("viewers = %v", out["viewers"])
+	}
+
+	screen := desktopEnvCtlPostOn(t, svc, sim, map[string]any{
+		"user_id": "alice::desk::bot-sim",
+		"request": map[string]any{"op": desktop.CtlScreen},
+	})
+	reason, _ := screen["error"].(string)
+	if ok, _ := screen["ok"].(bool); ok || !strings.Contains(reason, "does not report a screen") {
+		t.Fatalf("simulator screen: %+v", screen)
+	}
+
+	desktopEnvCtlHold(t, svc)
+	hostAsk := desktopEnvCtlPostOn(t, svc, sim, map[string]any{
+		"user_id": desktopEnvCtlHeld,
+		"request": map[string]any{"op": desktop.CtlStatus},
+	})
+	if reason, _ := hostAsk["error"].(string); !strings.Contains(reason, "not held") {
+		t.Fatalf("console bot was answered about the simulator: %+v", hostAsk)
+	}
+	missed := desktopEnvCtlPost(t, svc, map[string]any{
+		"user_id": "alice::desk::bot-sim",
+		"request": map[string]any{"op": desktop.CtlStatus},
+	})
+	if reason, _ := missed["error"].(string); !strings.Contains(reason, "not held") {
+		t.Fatalf("simulator bot was answered about the host screen: %+v", missed)
+	}
+}
+
+func desktopEnvCtlPostOn(t *testing.T, svc *desktopEnvService, dev *desktopEnvDevice, body map[string]any) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/ctl", strings.NewReader(string(raw)))
+	if dev != nil {
+		req = req.WithContext(context.WithValue(req.Context(), desktopEnvDeviceKey{}, dev))
+	}
+	rec := httptest.NewRecorder()
+	svc.handleCtl(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ctl status %d body %s", rec.Code, rec.Body.String())
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func TestDesktopEnvScreenshotCarriesTheGeometryHeaders(t *testing.T) {
 	svc := desktopEnvCtlTestService(t)
 	desktopEnvCtlHold(t, svc)

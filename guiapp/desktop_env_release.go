@@ -30,5 +30,6 @@ func desktopEnvGap(policy desktopenv.PlatformPolicy, seated bool, mode string, r
 	case attachModeLaunched:
 		return "the interactive session is still starting"
 	}
-	return "no interactive session is attached"
+	// Nobody has asked for the screen. That is idle, not a missing session.
+	return ""
 }

@@ -98,6 +98,18 @@ type passthroughRegistryFile struct {
 type PassthroughRegistry struct {
 	path string
 	mu   sync.Mutex
+	// cache is the last file whose size and modification time still match.
+	// The sidebar asks for this list every few seconds; an unchanged file
+	// stays on the stat. Callers receive a copy, so a delete can reuse its
+	// own slice without wiping the cached one.
+	cache passthroughRegistryCache
+}
+
+type passthroughRegistryCache struct {
+	valid   bool
+	modTime time.Time
+	size    int64
+	file    passthroughRegistryFile
 }
 
 var (
@@ -129,13 +141,33 @@ func (r *PassthroughRegistry) Path() string {
 func (r *PassthroughRegistry) List() ([]PassthroughCommand, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	f, err := r.loadLocked()
-	if err != nil {
+	if err := r.refreshCacheLocked(); err != nil {
 		return nil, err
 	}
-	out := append([]PassthroughCommand(nil), f.Commands...)
+	var commands []PassthroughCommand
+	if r.cache.valid {
+		commands = r.cache.file.Commands
+	}
+	out := clonePassthroughCommands(commands)
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
+}
+
+// Count is the sidebar badge. It reuses the file cache and does not clone
+// command bodies. A missing file counts as zero, matching List.
+func (r *PassthroughRegistry) Count() (int, error) {
+	if r == nil {
+		return 0, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.refreshCacheLocked(); err != nil {
+		return 0, err
+	}
+	if !r.cache.valid {
+		return 0, nil
+	}
+	return len(r.cache.file.Commands), nil
 }
 
 func (r *PassthroughRegistry) Get(name string) (PassthroughCommand, bool, error) {
@@ -454,19 +486,45 @@ func (r *PassthroughRegistry) recordControlAuditArgs(kind, commandName, source s
 }
 
 func (r *PassthroughRegistry) loadLocked() (passthroughRegistryFile, error) {
+	if err := r.refreshCacheLocked(); err != nil {
+		return passthroughRegistryFile{}, err
+	}
+	if !r.cache.valid {
+		return passthroughRegistryFile{Version: 1}, nil
+	}
+	return clonePassthroughRegistryFile(r.cache.file), nil
+}
+
+// refreshCacheLocked re-reads the registry when its size or modification
+// time changed. An unchanged file stays parsed. A missing file clears the
+// cache so the next read is an empty registry, not the previous contents.
+func (r *PassthroughRegistry) refreshCacheLocked() error {
+	info, statErr := os.Stat(r.path)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			r.cache.valid = false
+			return nil
+		}
+		return statErr
+	}
+	if r.cache.valid && r.cache.size == info.Size() && r.cache.modTime.Equal(info.ModTime()) {
+		return nil
+	}
 	data, err := os.ReadFile(r.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return passthroughRegistryFile{Version: 1}, nil
+			r.cache.valid = false
+			return nil
 		}
-		return passthroughRegistryFile{}, err
+		return err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return passthroughRegistryFile{Version: 1}, nil
+		r.rememberPassthroughFile(info, passthroughRegistryFile{Version: 1})
+		return nil
 	}
 	var f passthroughRegistryFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return passthroughRegistryFile{}, err
+		return err
 	}
 	if f.Version == 0 {
 		f.Version = 1
@@ -477,7 +535,56 @@ func (r *PassthroughRegistry) loadLocked() (passthroughRegistryFile, error) {
 	for i := range f.Audit {
 		f.Audit[i].Status = normalizePassthroughRunStatus(f.Audit[i].Status)
 	}
-	return f, nil
+	again, statErr := os.Stat(r.path)
+	if statErr != nil || again.Size() != info.Size() || !again.ModTime().Equal(info.ModTime()) {
+		// The bytes just read may not match the file anymore. Leave the
+		// previous cache alone and let the caller retry, instead of treating
+		// the registry as empty and saving over it.
+		return fmt.Errorf("passthrough registry changed while reading")
+	}
+	r.rememberPassthroughFile(again, f)
+	return nil
+}
+
+func (r *PassthroughRegistry) rememberPassthroughFile(info os.FileInfo, f passthroughRegistryFile) {
+	r.cache = passthroughRegistryCache{
+		valid:   true,
+		modTime: info.ModTime(),
+		size:    info.Size(),
+		file:    clonePassthroughRegistryFile(f),
+	}
+}
+
+func clonePassthroughRegistryFile(f passthroughRegistryFile) passthroughRegistryFile {
+	out := f
+	out.Commands = clonePassthroughCommands(f.Commands)
+	if f.Audit != nil {
+		out.Audit = make([]PassthroughAuditEntry, len(f.Audit))
+		for i, entry := range f.Audit {
+			if entry.Args != nil {
+				entry.Args = append([]string(nil), entry.Args...)
+			}
+			out.Audit[i] = entry
+		}
+	}
+	return out
+}
+
+func clonePassthroughCommands(commands []PassthroughCommand) []PassthroughCommand {
+	if commands == nil {
+		return nil
+	}
+	out := make([]PassthroughCommand, len(commands))
+	for i, cmd := range commands {
+		if cmd.TemplateArgs != nil {
+			cmd.TemplateArgs = append([]string(nil), cmd.TemplateArgs...)
+		}
+		if cmd.Params != nil {
+			cmd.Params = append([]PassthroughParam(nil), cmd.Params...)
+		}
+		out[i] = cmd
+	}
+	return out
 }
 
 func (r *PassthroughRegistry) saveLocked(f passthroughRegistryFile) error {
@@ -495,7 +602,15 @@ func (r *PassthroughRegistry) saveLocked(f passthroughRegistryFile) error {
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, r.path)
+	if err := os.Rename(tmp, r.path); err != nil {
+		return err
+	}
+	if info, err := os.Stat(r.path); err == nil {
+		r.rememberPassthroughFile(info, f)
+	} else {
+		r.cache.valid = false
+	}
+	return nil
 }
 
 func randomPassthroughSuffix() string {

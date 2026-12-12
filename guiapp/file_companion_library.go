@@ -115,6 +115,9 @@ type fileCompanionShareChange struct {
 	NotesRevision int    `json:"notes_revision"`
 	MarksRevision int    `json:"marks_revision"`
 	ChatRevision  int    `json:"chat_revision"`
+	// TalkRevision is the member-chat counter. It is not a reason to download
+	// the share list, and it is not written onto the library row.
+	TalkRevision int `json:"talk_revision"`
 	// Pointers distinguish a Hub that sends the identity of the share from an
 	// older feed that only has the counters. Absent means "do not compare".
 	Visibility  *string `json:"visibility"`
@@ -1086,6 +1089,11 @@ func (a *App) startFileCompanionLibrarySync() bool {
 		// moves chat_revision. That counter is in this same small response,
 		// so the open chat can fetch the transcript without the share list.
 		quiet, notice, look := a.fileCompanionShareRefreshQuiet(hub, viewer, loginErr == nil)
+		// Talk rides the changes body the quiet path already fetched. Noting
+		// it here, before either return, keeps a matching sequence from
+		// downloading the share list and keeps a signed-out round (no rows)
+		// from looking like revision 0.
+		a.noteFileCompanionShareTalk(look)
 		if !quiet && look.HasShares {
 			moved, structural := a.applyFileCompanionShareLiveCounters(look)
 			st := &fileCompanionShareRefreshCheck

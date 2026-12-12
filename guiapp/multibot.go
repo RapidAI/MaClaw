@@ -236,6 +236,7 @@ func (mb *multiBot) ensureWatch() {
 	mb.mu.Unlock()
 	go func() {
 		var lastFull time.Time
+		pause := multiBotWatchActive
 		for {
 			// Reports from teammates arrive as Hub notes and are polled every
 			// tick; the roster/run refresh runs at the active pace only while
@@ -250,8 +251,16 @@ func (mb *multiBot) ensureWatch() {
 			select {
 			case <-stop:
 				return
-			case <-time.After(multiBotWatchActive):
+			case <-time.After(pause):
 			}
+			// No hub address means every poll fails the same way. The notes
+			// stay on Hub until a later poll, so waiting out the idle gap
+			// does not drop them. A configured hub keeps the 10s tick.
+			if mb.hubCredentialsMissing() {
+				pause = multiBotWatchIdle
+				continue
+			}
+			pause = multiBotWatchActive
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			if time.Since(lastFull) >= full {
 				lastFull = time.Now()
@@ -263,6 +272,20 @@ func (mb *multiBot) ensureWatch() {
 			cancel()
 		}
 	}()
+}
+
+// hubCredentialsMissing reports that this process has no Hub address or
+// token, so the background mailbox poll cannot succeed. Hubs that do not
+// expose the probe keep the existing poll.
+func (mb *multiBot) hubCredentialsMissing() bool {
+	if mb == nil || mb.hub == nil {
+		return false
+	}
+	probe, ok := mb.hub.(interface{ missing() error })
+	if !ok {
+		return false
+	}
+	return desktopBotSchedulesUseLocal(probe.missing())
 }
 
 func (mb *multiBot) close() {
@@ -332,6 +355,14 @@ func (mb *multiBot) recordDeliveryArtifacts(botID, runID string, files []Desktop
 
 // appMultiBotHub adapts the existing desktop-bot Hub calls.
 type appMultiBotHub struct{ a *App }
+
+func (h appMultiBotHub) missing() error {
+	if h.a == nil {
+		return fmt.Errorf("Hub URL not configured")
+	}
+	_, _, err := h.a.getHubCredentials()
+	return err
+}
 
 func (h appMultiBotHub) roster(ctx context.Context) ([]desktopBotRosterEntry, error) {
 	r, err := h.a.loadDesktopBotRoster()

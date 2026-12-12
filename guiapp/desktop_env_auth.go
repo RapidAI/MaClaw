@@ -52,15 +52,26 @@ type desktopEnvAuthRequest struct {
 	CreatedAt time.Time
 	// State is pending, granted or denied.
 	State string
-	// done carries the person's answer to the waiting bot. It is buffered,
-	// so the answer never blocks the person.
-	done chan bool
+	// delivered is set once a bot has been told the answer. Until then a
+	// retry reads the same request, including one the person answered
+	// after the previous wait had already returned.
+	delivered bool
+	// done is closed when the person answers. Closing wakes every waiter;
+	// the answer itself lives in State.
+	done chan struct{}
 }
 
 // beginAuthRequest registers the authorization a bot asked for. The same
 // bot asking the same thing again joins the request that is already open
 // instead of stacking a second prompt in front of the person.
 func (s *desktopEnvService) beginAuthRequest(botID, title, reason, device string) *desktopEnvAuthRequest {
+	return s.openAuthRequest("", botID, title, reason, device)
+}
+
+// openAuthRequest joins an authorization the bot already has, or registers
+// a new one. id is the request the bot was told to keep. A request the
+// person already answered stays joinable until a bot has read that answer.
+func (s *desktopEnvService) openAuthRequest(id, botID, title, reason, device string) *desktopEnvAuthRequest {
 	if s == nil {
 		return nil
 	}
@@ -69,8 +80,11 @@ func (s *desktopEnvService) beginAuthRequest(botID, title, reason, device string
 	if s.authRequests == nil {
 		s.authRequests = map[string]*desktopEnvAuthRequest{}
 	}
+	if req := s.authRequests[strings.TrimSpace(id)]; req != nil && !req.delivered && (req.BotID == "" || botID == "" || req.BotID == botID) {
+		return req
+	}
 	for _, req := range s.authRequests {
-		if req.State == desktopEnvAuthPending && req.BotID == botID && req.Reason == reason && req.Device == device {
+		if req.BotID == botID && req.Reason == reason && req.Device == device && !req.delivered {
 			return req
 		}
 	}
@@ -83,14 +97,16 @@ func (s *desktopEnvService) beginAuthRequest(botID, title, reason, device string
 		Device:    device,
 		CreatedAt: time.Now(),
 		State:     desktopEnvAuthPending,
-		done:      make(chan bool, 1),
+		done:      make(chan struct{}),
 	}
 	s.authRequests[req.ID] = req
 	return req
 }
 
 // pruneAuthRequestsLocked drops answered requests nobody will read again,
-// and the oldest answered ones when too many are kept.
+// and the oldest request when too many are kept. Answered requests go
+// first. A request nobody answers is still dropped once the limit is
+// reached, oldest first, so a stuck prompt cannot block every later one.
 func (s *desktopEnvService) pruneAuthRequestsLocked() {
 	if s == nil || s.authRequests == nil {
 		return
@@ -104,25 +120,32 @@ func (s *desktopEnvService) pruneAuthRequestsLocked() {
 			delete(s.authRequests, id)
 		}
 	}
-	if len(s.authRequests) < desktopEnvAuthLimit {
-		return
-	}
-	answered := make([]*desktopEnvAuthRequest, 0, len(s.authRequests))
-	for _, req := range s.authRequests {
-		if req.State != desktopEnvAuthPending {
-			answered = append(answered, req)
+	for len(s.authRequests) >= desktopEnvAuthLimit {
+		oldest := s.oldestAuthRequestLocked(true)
+		if oldest == nil {
+			oldest = s.oldestAuthRequestLocked(false)
 		}
-	}
-	for len(s.authRequests) >= desktopEnvAuthLimit && len(answered) > 0 {
-		oldest := answered[0]
-		for _, req := range answered[1:] {
-			if req.CreatedAt.Before(oldest.CreatedAt) {
-				oldest = req
-			}
+		if oldest == nil {
+			return
 		}
 		delete(s.authRequests, oldest.ID)
-		answered = answered[1:]
 	}
+}
+
+// oldestAuthRequestLocked is the oldest request. answered selects requests
+// the person has already decided.
+func (s *desktopEnvService) oldestAuthRequestLocked(answered bool) *desktopEnvAuthRequest {
+	var oldest *desktopEnvAuthRequest
+	for _, req := range s.authRequests {
+		decided := req.State != desktopEnvAuthPending
+		if decided != answered {
+			continue
+		}
+		if oldest == nil || req.CreatedAt.Before(oldest.CreatedAt) {
+			oldest = req
+		}
+	}
+	return oldest
 }
 
 // resolveAuthRequest answers an open authorization request. The person
@@ -151,15 +174,28 @@ func (s *desktopEnvService) resolveAuthRequest(id string, granted bool) error {
 		req.State = desktopEnvAuthDenied
 	}
 	s.authMu.Unlock()
-	// The waiter is never blocked by the answer.
-	req.done <- granted
+	// Close wakes every waiter. The answer is already in State.
+	close(req.done)
 	return nil
+}
+
+// markAuthDelivered records that a bot has read this answer. The next ask
+// with the same reason opens a new request.
+func (s *desktopEnvService) markAuthDelivered(id string) {
+	if s == nil {
+		return
+	}
+	s.authMu.Lock()
+	if req := s.authRequests[strings.TrimSpace(id)]; req != nil {
+		req.delivered = true
+	}
+	s.authMu.Unlock()
 }
 
 // waitAuthRequest waits for the person's answer. It reports whether the
 // person answered at all: a request nobody answered stays open.
 func (s *desktopEnvService) waitAuthRequest(req *desktopEnvAuthRequest, timeout time.Duration) (granted bool, answered bool) {
-	if req == nil {
+	if req == nil || req.done == nil {
 		return false, false
 	}
 	if timeout <= 0 {
@@ -168,11 +204,26 @@ func (s *desktopEnvService) waitAuthRequest(req *desktopEnvAuthRequest, timeout 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case answer := <-req.done:
-		return answer, true
+	case <-req.done:
+		return s.authAnswer(req)
 	case <-timer.C:
+		// A click that lands as the timer fires is still this bot's answer.
+		return s.authAnswer(req)
+	}
+}
+
+// authAnswer reads the person's decision. Pending means nobody has answered.
+func (s *desktopEnvService) authAnswer(req *desktopEnvAuthRequest) (granted bool, answered bool) {
+	if s == nil || req == nil {
 		return false, false
 	}
+	s.authMu.Lock()
+	state := req.State
+	s.authMu.Unlock()
+	if state == desktopEnvAuthPending {
+		return false, false
+	}
+	return state == desktopEnvAuthGranted, true
 }
 
 // pendingAuthRequest is the authorization request still waiting for the

@@ -106,6 +106,24 @@ func TestDropLocalDesktopBotScheduleRowsKeepsOrdinaryTasksAndPausedPatrols(t *te
 	}
 }
 
+func TestVisibleLocalPlanTaskMatchesTheSidebarBadge(t *testing.T) {
+	if visibleLocalPlanTask(nil) {
+		t.Fatal("nil task counted")
+	}
+	if visibleLocalPlanTask(&scheduler.ScheduledTask{DesktopBotID: "bot", Status: "active"}) {
+		t.Fatal("bot timer counted")
+	}
+	if visibleLocalPlanTask(&scheduler.ScheduledTask{Status: " Expired "}) {
+		t.Fatal("expired row counted")
+	}
+	if !visibleLocalPlanTask(&scheduler.ScheduledTask{Status: "paused"}) {
+		t.Fatal("paused plan dropped")
+	}
+	if !visibleLocalPlanTask(&scheduler.ScheduledTask{Status: ""}) {
+		t.Fatal("unset status dropped")
+	}
+}
+
 func TestListDesktopBotSchedulesShowsOnlyThisBot(t *testing.T) {
 	shareAccessRemoteUserOverride = "local"
 	t.Cleanup(func() { shareAccessRemoteUserOverride = "" })

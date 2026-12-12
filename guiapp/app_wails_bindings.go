@@ -2116,6 +2116,17 @@ func (a *App) ListScheduledTasks() []scheduler.ScheduledTask {
 	return localPlanTasks(a.scheduledTaskManager.List())
 }
 
+// CountVisibleScheduledTasks is the sidebar badge: local plan rows that are
+// not expired. It does not copy prompts or delivery. Desktop bot timers stay
+// out, matching ListScheduledTasks.
+func (a *App) CountVisibleScheduledTasks() int {
+	a.ensureScheduledTaskManager()
+	if a.scheduledTaskManager == nil {
+		return 0
+	}
+	return a.scheduledTaskManager.CountMatching(visibleLocalPlanTask)
+}
+
 // ListScheduledTaskRunStates returns the IDs of tasks with a live execution
 // lease (in-flight run or external hold) — exactly the IDs TriggerNow
 // rejects with "is already running". The UI disables the run button for them.
@@ -2136,6 +2147,13 @@ func localPlanTasks(tasks []scheduler.ScheduledTask) []scheduler.ScheduledTask {
 		out = append(out, task)
 	}
 	return out
+}
+
+func visibleLocalPlanTask(task *scheduler.ScheduledTask) bool {
+	if task == nil || strings.TrimSpace(task.DesktopBotID) != "" {
+		return false
+	}
+	return !strings.EqualFold(strings.TrimSpace(task.Status), "expired")
 }
 
 // CreateScheduledTask creates a new scheduled task (Wails binding).

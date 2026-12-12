@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"runtime"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -115,29 +116,49 @@ func (s *desktopEnvService) disable(ctx context.Context) error {
 		}
 	}
 	var firstErr error
+	kept := map[string]*desktopEnvDevice{}
 	for _, dev := range devs {
 		s.mu.Lock()
 		creds := dev.state.Creds
 		addr := dev.addr()
 		s.mu.Unlock()
 		if creds.NodeID == "" || creds.HubURL == "" {
+			s.stopDeviceListen(dev)
 			continue
 		}
 		if err := s.unregister(ctx, creds.HubURL, creds.NodeID, creds.NodeSecret); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
-			// The computer stays registered: keep its tunnel up so the
-			// operator can try again.
+			// This computer is still on the hub. A computer that did
+			// unregister is not: keeping its credentials would bring a
+			// deleted node back the next time this process starts.
 			runner := newEdgelinkRunner(creds, map[string]string{edgelink.TargetDesktopd: addr})
 			s.mu.Lock()
 			dev.link = runner
 			s.mu.Unlock()
 			runner.start(context.Background())
+			kept[dev.kind] = dev
+			continue
 		}
+		s.stopDeviceListen(dev)
 	}
 	if firstErr != nil {
+		s.mu.Lock()
+		s.devices = kept
+		s.prefs.Enabled = len(kept) > 0
+		if len(kept) > 0 {
+			s.status = desktopenv.StatusOnline
+		} else {
+			s.status = desktopenv.StatusOffline
+			s.ln = nil
+		}
+		s.syncServiceListenerLocked()
+		s.mu.Unlock()
 		s.setError(firstErr)
+		if err := s.writeState(); err != nil {
+			return err
+		}
 		return firstErr
 	}
 	for _, dev := range devs {
@@ -147,6 +168,9 @@ func (s *desktopEnvService) disable(ctx context.Context) error {
 	s.prefs.Enabled = false
 	s.status = desktopenv.StatusOffline
 	s.errText = ""
+	if len(s.retired) > 0 {
+		s.errText = errDesktopEnvPreviousRegistration.Error()
+	}
 	s.devices = map[string]*desktopEnvDevice{}
 	s.ln = nil
 	s.claim = desktopEnvClaimState{}
@@ -215,7 +239,7 @@ func (s *desktopEnvService) enrollDevice(ctx context.Context, hub, account, code
 		return errors.New("enrollment response is missing a secret")
 	}
 	out.HubURL = hub
-	return s.saveEnrolledDevice(ctx, hub, account, kind, name, simulator, key, out)
+	return s.saveEnrolledDevice(ctx, hub, account, kind, name, simulator, key, out, true)
 }
 
 // enrollDeviceDirect registers one computer of the account this GUI is
@@ -279,25 +303,29 @@ func (s *desktopEnvService) enrollDeviceDirect(ctx context.Context, hub, account
 	if registered == "" {
 		registered = account
 	}
-	return s.saveEnrolledDevice(ctx, hub, registered, kind, name, simulator, key, out.Credentials)
+	return s.saveEnrolledDevice(ctx, hub, registered, kind, name, simulator, key, out.Credentials, false)
 }
 
 // saveEnrolledDevice remembers one registered computer and brings it back.
 // One computer is one node: a second registration of the same computer
 // replaces the old node instead of leaving it behind.
-func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account, kind, name, simulator, key string, creds edgelink.Credentials) error {
+func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account, kind, name, simulator, key string, creds edgelink.Credentials, spendCode bool) error {
 	dev := s.device(kind)
-	s.mu.Lock()
-	previous := dev.state.Creds
-	s.mu.Unlock()
-	if previous.NodeID != "" && strings.EqualFold(previous.HubURL, hub) {
-		// One computer is one node. A second enrollment of the same
-		// computer replaces the old node instead of leaving it behind.
-		if err := s.unregister(ctx, previous.HubURL, previous.NodeID, previous.NodeSecret); err != nil {
-			return err
-		}
+	hubKind := ""
+	if spendCode {
+		hubKind = s.hubDeviceKind(kind)
 	}
 	s.mu.Lock()
+	previous := dev.state.Creds
+	// The hub has already spent the code and returned this secret. Drop
+	// that code before the snapshot is written, so a restart cannot send
+	// it again. A direct registration did not spend a claim code.
+	// Store the secret before dropping the previous node: a failed
+	// unregister used to throw the new secret away, and the next try
+	// sent the spent code.
+	if spendCode {
+		delete(s.claim.Codes, hubKind)
+	}
 	dev.state = desktopEnvDeviceState{
 		Device:    kind,
 		Name:      name,
@@ -310,13 +338,128 @@ func (s *desktopEnvService) saveEnrolledDevice(ctx context.Context, hub, account
 	s.status = desktopenv.StatusOnline
 	s.errText = ""
 	if account != "" {
-		s.claim = desktopEnvClaimState{Account: account}
+		// Codes still to spend belong to an enroll that has not finished.
+		// Replacing the claim here drops them when a later computer fails.
+		// A code that was just spent stays pending until this snapshot is
+		// on disk: a failed write has to be retried without asking the hub
+		// for another one.
+		if len(s.claim.Codes) > 0 || (spendCode && s.claim.Pending) {
+			s.claim.Account = account
+		} else {
+			s.claim = desktopEnvClaimState{Account: account}
+		}
 	}
 	s.mu.Unlock()
 	if err := s.writeState(); err != nil {
 		return err
 	}
+	if previous.NodeID != "" && previous.NodeID != creds.NodeID && strings.EqualFold(firstNonEmpty(previous.HubURL, hub), hub) {
+		// One computer is one node. The new node is already stored, so a
+		// failure here leaves the old node on the hub instead of dropping
+		// the computer that just registered. The old node is remembered
+		// and removed when the hub accepts the delete.
+		oldHub := firstNonEmpty(previous.HubURL, hub)
+		if err := s.unregister(ctx, oldHub, previous.NodeID, previous.NodeSecret); err != nil {
+			s.rememberRetired(desktopEnvRetiredNode{Hub: oldHub, NodeID: previous.NodeID, Secret: previous.NodeSecret})
+		}
+	}
 	return s.reconnectDevice(ctx, dev)
+}
+
+// errDesktopEnvPreviousRegistration is the tools-page sentence for a node
+// the hub still lists after this computer registered a replacement.
+var errDesktopEnvPreviousRegistration = errors.New("the previous registration of this computer is still on the hub")
+
+// desktopEnvRetiredNode is a hub registration this computer no longer uses.
+type desktopEnvRetiredNode struct {
+	Hub    string `json:"hub"`
+	NodeID string `json:"node_id"`
+	Secret string `json:"secret,omitempty"`
+}
+
+// rememberRetired keeps a node the hub did not delete, and says so on the
+// tools page. A later try removes it.
+func (s *desktopEnvService) rememberRetired(node desktopEnvRetiredNode) {
+	if s == nil {
+		return
+	}
+	node.Hub = strings.TrimRight(strings.TrimSpace(node.Hub), "/")
+	node.NodeID = strings.TrimSpace(node.NodeID)
+	if node.Hub == "" || node.NodeID == "" {
+		return
+	}
+	s.mu.Lock()
+	for _, item := range s.retired {
+		if item.NodeID == node.NodeID && strings.EqualFold(item.Hub, node.Hub) {
+			s.retiredTry = time.Now()
+			s.mu.Unlock()
+			s.setError(errDesktopEnvPreviousRegistration)
+			return
+		}
+	}
+	s.retired = append(s.retired, node)
+	s.retiredTry = time.Now()
+	s.mu.Unlock()
+	s.setError(errDesktopEnvPreviousRegistration)
+	_ = s.writeState()
+}
+
+// retryRetiredNodes deletes the nodes the hub still has. A node the hub
+// has already forgotten is done. The tools-page sentence stays while any
+// remain.
+func (s *desktopEnvService) retryRetiredNodes(ctx context.Context) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	pending := append([]desktopEnvRetiredNode(nil), s.retired...)
+	s.mu.Unlock()
+	if len(pending) == 0 {
+		return
+	}
+	removed := map[string]bool{}
+	for _, node := range pending {
+		if err := s.unregister(ctx, node.Hub, node.NodeID, node.Secret); err != nil {
+			continue
+		}
+		removed[node.NodeID+"\x00"+strings.ToLower(node.Hub)] = true
+	}
+	if len(removed) == 0 {
+		return
+	}
+	s.mu.Lock()
+	kept := make([]desktopEnvRetiredNode, 0, len(s.retired))
+	for _, node := range s.retired {
+		if removed[node.NodeID+"\x00"+strings.ToLower(strings.TrimRight(node.Hub, "/"))] {
+			continue
+		}
+		kept = append(kept, node)
+	}
+	s.retired = kept
+	if len(s.retired) == 0 && s.errText == errDesktopEnvPreviousRegistration.Error() {
+		s.errText = ""
+	}
+	s.mu.Unlock()
+	_ = s.writeState()
+}
+
+// kickRetiredRetry tries again, at most once a minute, while a retired
+// node is still on the hub. The tools page polls often; the hub does not
+// need a delete on every poll.
+func (s *desktopEnvService) kickRetiredRetry() {
+	if s == nil || testing.Testing() {
+		return
+	}
+	s.mu.Lock()
+	due := len(s.retired) > 0 && time.Since(s.retiredTry) >= time.Minute
+	if due {
+		s.retiredTry = time.Now()
+	}
+	s.mu.Unlock()
+	if !due {
+		return
+	}
+	go s.retryRetiredNodes(context.Background())
 }
 
 // reconnectDevice brings one computer back: its own local port and its own
@@ -369,7 +512,7 @@ func (s *desktopEnvService) enabledForHubLocked(hub string) bool {
 		if dev.state.Creds.NodeSecret == "" {
 			continue
 		}
-		if strings.EqualFold(dev.state.Creds.HubURL, hub) {
+		if edgelink.SameHubURL(dev.state.Creds.HubURL, hub) {
 			return true
 		}
 	}
@@ -377,13 +520,14 @@ func (s *desktopEnvService) enabledForHubLocked(hub string) bool {
 }
 
 // sameHub reports whether this is the hub the GUI itself is registered
-// with. Only that hub can issue a registration code.
+// with. Only that hub can issue a registration code. The default port
+// written on one side is still that hub.
 func (s *desktopEnvService) sameHub(hub string) bool {
 	def := s.defaultHub()
-	if def == "" || hub == "" {
+	if def == "" || strings.TrimSpace(hub) == "" {
 		return false
 	}
-	return strings.EqualFold(strings.TrimRight(def, "/"), strings.TrimRight(hub, "/"))
+	return edgelink.SameHubURL(def, hub)
 }
 
 // defaultDevices are the computers this process already registered. A fresh
@@ -548,7 +692,7 @@ func (s *desktopEnvService) handleSession(w http.ResponseWriter, r *http.Request
 	s.mu.Unlock()
 	novnc := ""
 	if granted && addr != "" {
-		ticket := s.mintFrameTicket(dev)
+		ticket := s.mintFrameTicket(dev, botID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html"
 	}
 	writeDesktopJSON(w, map[string]any{
@@ -590,7 +734,7 @@ func (s *desktopEnvService) handleView(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	novnc := ""
 	if held && addr != "" {
-		ticket := s.mintFrameTicket(dev)
+		ticket := s.mintFrameTicket(dev, holder.BotID)
 		novnc = "http://127.0.0.1:" + portOf(addr) + "/v1/desktops/frame/" + ticket + "/view.html?view_only=1"
 	}
 	writeDesktopJSON(w, map[string]any{
@@ -644,6 +788,7 @@ func (s *desktopEnvService) handleScreenshot(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", shot.MIME)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(shot.Data)
+	s.slideFrameTicket(r)
 }
 
 func (s *desktopEnvService) handleFrame(w http.ResponseWriter, r *http.Request) {
@@ -749,7 +894,7 @@ func (s *desktopEnvService) handleStop(w http.ResponseWriter, r *http.Request) {
 	if botID != "" {
 		_, released = s.releaseBot(botID)
 	} else {
-		holds := s.releaseAll()
+		holds := s.releaseDevice(s.deviceOf(r))
 		released = len(holds) > 0
 	}
 	writeDesktopJSON(w, map[string]any{
@@ -825,10 +970,6 @@ func (s *desktopEnvService) handleBotPrune(w http.ResponseWriter, r *http.Reques
 // bot forever: the request stays open, and the answer comes when they
 // answer it.
 func (s *desktopEnvService) handleAuthRequired(w http.ResponseWriter, r *http.Request, request map[string]any) {
-	botID := desktopEnvAuthText(request, "bot_id")
-	if botID == "" {
-		botID = s.authBotID()
-	}
 	title := desktopEnvAuthText(request, "title")
 	reason := desktopEnvAuthText(request, "reason")
 	if reason == "" {
@@ -838,12 +979,19 @@ func (s *desktopEnvService) handleAuthRequired(w http.ResponseWriter, r *http.Re
 	if dev := s.deviceOf(r); dev != nil {
 		device = dev.kind
 	}
-	req := s.beginAuthRequest(botID, title, reason, device)
+	botID := desktopEnvAuthText(request, "bot_id")
+	if botID == "" {
+		botID = s.authBotID(device)
+	}
+	req := s.openAuthRequest(desktopEnvAuthText(request, "request_id"), botID, title, reason, device)
 	if req == nil {
 		writeDesktopJSON(w, map[string]any{"ok": false, "error": "the desktop environment is unavailable"})
 		return
 	}
 	granted, answered := s.waitAuthRequest(req, desktopEnvAuthWait)
+	if answered {
+		s.markAuthDelivered(req.ID)
+	}
 	if !answered {
 		// The person is not here yet. The request stays open, so the bot
 		// may ask again and get the same request id back.
@@ -875,17 +1023,31 @@ func (s *desktopEnvService) handleAuthRequired(w http.ResponseWriter, r *http.Re
 }
 
 // authBotID is the bot that holds this computer now. A control request
-// that names no bot belongs to the bot that is on the screen.
-func (s *desktopEnvService) authBotID() string {
+// that names no bot belongs to the bot on that computer. HolderOf walks
+// the hold map in random order, so a simulator hold must not be named as
+// the bot of the host screen.
+func (s *desktopEnvService) authBotID(device string) string {
 	if s == nil || s.lock == nil {
 		return ""
 	}
-	holder, held := s.lock.Holder(s.account(), "", "")
-	if !held {
-		holder, _ = s.lock.HolderOf()
+	if device == iosSimTargetKind {
+		for _, hold := range s.lock.Holds() {
+			if hold.User == iosSimSessionUser && hold.BotID != "" {
+				return hold.BotID
+			}
+		}
+		return ""
 	}
-	return holder.BotID
+	if holder, held := s.hostConsoleHolder(); held {
+		return holder.BotID
+	}
+	return ""
 }
+
+// frameTicketTTL is how long a viewer address stays valid after the last
+// picture or keystroke. An open page keeps asking, so the address lasts
+// as long as the screen is held. An address nobody uses dies on its own.
+const frameTicketTTL = 2 * time.Minute
 
 type frameTicket struct {
 	Until  time.Time
@@ -898,7 +1060,7 @@ type frameTicket struct {
 }
 
 // mintFrameTicket is a viewer ticket for one computer.
-func (s *desktopEnvService) mintFrameTicket(dev *desktopEnvDevice) string {
+func (s *desktopEnvService) mintFrameTicket(dev *desktopEnvDevice, botID string) string {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return ""
@@ -908,7 +1070,7 @@ func (s *desktopEnvService) mintFrameTicket(dev *desktopEnvDevice) string {
 	if dev != nil {
 		kind = dev.kind
 	}
-	s.rememberFrameTicket(ticket, frameTicket{Device: kind})
+	s.rememberFrameTicket(ticket, frameTicket{Device: kind, BotID: strings.TrimSpace(botID)})
 	return ticket
 }
 
@@ -928,14 +1090,15 @@ func (s *desktopEnvService) rememberFrameTicket(ticket string, item frameTicket)
 		}
 	}
 	if item.Until.IsZero() {
-		item.Until = now.Add(2 * time.Minute)
+		item.Until = now.Add(frameTicketTTL)
 	}
 	if item.BotID == "" && item.Target == "" {
-		holder, held := s.lock.Holder(s.account(), "", "")
-		if !held {
-			holder, _ = s.lock.HolderOf()
+		// HolderOf returns whichever hold the map yields first. With a
+		// console bot and a simulator bot that stamps the viewer ticket
+		// on the wrong computer.
+		if holder, held := s.hostConsoleHolder(); held {
+			item.BotID = holder.BotID
 		}
-		item.BotID = holder.BotID
 	}
 	s.tickets[ticket] = item
 }
@@ -967,8 +1130,23 @@ func (s *desktopEnvService) frameTicketHolds(r *http.Request) bool {
 	if item.Target == iosSimTargetKind {
 		return s.simHeldBot(item.BotID, item.UDID)
 	}
-	holder, held := s.lock.HolderOf()
-	return held && holder.BotID == item.BotID
+	hold, held := s.lock.BotHold(item.BotID)
+	return held && hold.User != iosSimSessionUser
+}
+
+// hostConsoleHolder is a bot driving this machine's own screen. A
+// simulator hold is not that screen.
+func (s *desktopEnvService) hostConsoleHolder() (desktopenv.Hold, bool) {
+	if s == nil || s.lock == nil {
+		return desktopenv.Hold{}, false
+	}
+	for _, hold := range s.lock.Holds() {
+		if hold.BotID == "" || hold.User == iosSimSessionUser {
+			continue
+		}
+		return hold, true
+	}
+	return desktopenv.Hold{}, false
 }
 
 func (s *desktopEnvService) frameTicketOK(r *http.Request) bool {
@@ -981,6 +1159,27 @@ func (s *desktopEnvService) frameTicketOK(r *http.Request) bool {
 	defer s.mu.Unlock()
 	item, ok := s.tickets[ticket]
 	return ok && time.Now().Before(item.Until)
+}
+
+// slideFrameTicket keeps an address that just showed the picture or took
+// a keystroke. A refused request does not: once the bot has let go, polling
+// the old address must not keep it alive.
+func (s *desktopEnvService) slideFrameTicket(r *http.Request) {
+	if s == nil || r == nil || r.URL == nil {
+		return
+	}
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) < 4 || parts[2] != "frame" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	item, ok := s.tickets[parts[3]]
+	if !ok || !time.Now().Before(item.Until) {
+		return
+	}
+	item.Until = time.Now().Add(frameTicketTTL)
+	s.tickets[parts[3]] = item
 }
 
 // handleFrameTicket serves a viewer ticket. A ticket never travels to
@@ -1003,11 +1202,77 @@ func (s *desktopEnvService) handleFrameTicket(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
+	if strings.HasSuffix(r.URL.Path, "/input") {
+		if !ok {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		s.writeHostTicketInput(w, r, item)
+		return
+	}
 	if desktopEnvViewerPage(r.URL.Path) {
 		writeDesktopEnvViewer(w, desktopEnvHostViewerHTML())
 		return
 	}
 	s.handleScreenshot(w, r)
+}
+
+// writeHostTicketInput applies a click from the viewer page. The ticket
+// belongs to the bot that holds this screen; once that bot lets go, the
+// page can still show the last picture but it cannot keep typing.
+func (s *desktopEnvService) writeHostTicketInput(w http.ResponseWriter, r *http.Request, item frameTicket) {
+	hold, held := desktopenv.Hold{}, false
+	if s != nil && s.lock != nil {
+		hold, held = s.lock.BotHold(item.BotID)
+	}
+	if !held || hold.User == iosSimSessionUser {
+		http.Error(w, "interactive session is not held by this bot", http.StatusConflict)
+		return
+	}
+	var in struct {
+		Action  string  `json:"action"`
+		Text    string  `json:"text"`
+		Key     string  `json:"key"`
+		X       int     `json:"x"`
+		Y       int     `json:"y"`
+		DY      int     `json:"dy"`
+		Scale   float64 `json:"scale"`
+		OriginX int     `json:"origin_x"`
+		OriginY int     `json:"origin_y"`
+	}
+	if r == nil || json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in) != nil {
+		http.Error(w, "invalid input", http.StatusBadRequest)
+		return
+	}
+	var args []string
+	switch in.Action {
+	case "type":
+		if in.Text == "" {
+			http.Error(w, "invalid input", http.StatusBadRequest)
+			return
+		}
+		// One argument, so a space in the text stays a space.
+		args = []string{"type", in.Text}
+	case "key":
+		keys := desktopEnvViewerKeys(in.Key)
+		if len(keys) == 0 {
+			http.Error(w, "invalid input", http.StatusBadRequest)
+			return
+		}
+		args = append([]string{"key"}, keys...)
+	default:
+		x, y := desktopEnvViewerPoint(in.X, in.Y, in.Scale, in.OriginX, in.OriginY)
+		args = []string{in.Action, fmt.Sprintf("%d", x), fmt.Sprintf("%d", y)}
+		if in.Action == "scroll" {
+			args = append(args, fmt.Sprintf("%d", desktopEnvViewerDelta(in.DY, in.Scale)))
+		}
+	}
+	if err := applyDesktopInput(s.input, args); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	s.slideFrameTicket(r)
+	writeDesktopJSON(w, map[string]string{"output": "ok"})
 }
 
 func (s *desktopEnvService) tunnelAuth(r *http.Request) bool {
@@ -1058,7 +1323,47 @@ func (s *desktopEnvService) releaseBot(botID string) (desktopenv.Hold, bool) {
 	if s == nil || s.lock == nil {
 		return desktopenv.Hold{}, false
 	}
-	return s.lock.Release(strings.TrimSpace(botID))
+	hold, ok := s.lock.Release(strings.TrimSpace(botID))
+	if !ok {
+		return hold, false
+	}
+	s.forgetSessionIfFree(hold)
+	return hold, true
+}
+
+// releaseDevice drops the bots on one computer. The other computer in
+// this process keeps its hold. A stop does not hand the seat to the next
+// waiter.
+func (s *desktopEnvService) releaseDevice(dev *desktopEnvDevice) []desktopenv.Hold {
+	if s == nil || s.lock == nil {
+		return nil
+	}
+	if dev == nil {
+		return s.releaseAll()
+	}
+	sim := dev.kind == iosSimTargetKind
+	holds := s.lock.ReleaseWhere(func(user string) bool {
+		return (user == iosSimSessionUser) == sim
+	})
+	if !sim {
+		for _, hold := range holds {
+			s.forgetSessionIfFree(hold)
+		}
+	}
+	return holds
+}
+
+// forgetSessionIfFree drops the book entry for a seat nobody holds anymore.
+// The book is what the next prepare reads; leaving it set queues every
+// later bot behind a console that is already free.
+func (s *desktopEnvService) forgetSessionIfFree(hold desktopenv.Hold) {
+	if s == nil || s.sessions == nil || hold.Session == "" || hold.User == iosSimSessionUser {
+		return
+	}
+	if _, still := s.lock.Holder(hold.Account, hold.User, hold.Session); still {
+		return
+	}
+	s.sessions.release(hold.Session)
 }
 
 func (s *desktopEnvService) releaseAll() []desktopenv.Hold {

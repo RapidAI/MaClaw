@@ -87,7 +87,7 @@ func (r *SessionContextResolver) ResolveProject() (projectPath string, reason st
 // 1. 用户配置的默认工具 (AppConfig.DefaultTool)
 // 2. 品牌默认工具 (BrandConfig.DefaultTool)
 // 3. 项目语言/框架启发式推荐
-// 检查工具目录的安装和健康状态进行推荐。
+// 外部编程工具（Claude、Codex 等）不再推荐，即使本机装了也不选。
 // 无法推荐时返回空字符串。
 func (r *SessionContextResolver) ResolveTool(projectPath, taskDescription string) (toolName string, reason string) {
 	toolManager := NewToolManager(r.app)
@@ -146,20 +146,13 @@ func (r *SessionContextResolver) ResolveTool(projectPath, taskDescription string
 		}
 	}
 
-	// Check if the recommended tool is installed and healthy
 	for _, c := range candidates {
+		if isExternalCodingCLITool(c.tool) {
+			continue
+		}
 		status := toolManager.GetToolStatus(c.tool)
 		if status.Installed && strings.TrimSpace(status.Path) != "" {
 			return c.tool, c.reason
-		}
-	}
-
-	// Fallback: try any installed tool from the catalog
-	fallbackOrder := []string{"claude", "codex", "opencode", "codebuddy", "iflow", "kilo"}
-	for _, name := range fallbackOrder {
-		status := toolManager.GetToolStatus(name)
-		if status.Installed && strings.TrimSpace(status.Path) != "" {
-			return name, "已安装的可用工具"
 		}
 	}
 
@@ -169,6 +162,9 @@ func (r *SessionContextResolver) ResolveTool(projectPath, taskDescription string
 // isToolAvailable checks whether a tool exists in the catalog (including extra tools)
 // and is installed and healthy.
 func (r *SessionContextResolver) isToolAvailable(toolName string, toolManager *ToolManager) bool {
+	if isExternalCodingCLITool(toolName) {
+		return false
+	}
 	// Check if tool exists in catalog (includes extra tools via brand.Current().ExtraTools)
 	if _, ok := lookupRemoteToolMetadata(toolName); !ok {
 		return false

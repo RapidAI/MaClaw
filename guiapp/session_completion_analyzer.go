@@ -30,8 +30,7 @@ func NewCompletionAnalyzer(config CompletionAnalyzerConfig) *CompletionAnalyzer 
 //
 // Logic:
 //  1. Empty lines → CompletionUncertain
-//  2. Non-nil sdkResult (SDK finished without error) → bias toward CompletionCompleted
-//  3. Scan last N lines for completion / incompletion signals
+//  2. Scan last N lines for completion / incompletion signals
 //  4. completionCount > incompletionCount → CompletionCompleted
 //  5. incompletionCount > 0 → CompletionIncomplete
 //  6. Otherwise → CompletionUncertain
@@ -39,7 +38,7 @@ func NewCompletionAnalyzer(config CompletionAnalyzerConfig) *CompletionAnalyzer 
 // Note: early-exit detection (session exited with very few output lines) is
 // handled by runExitLoop, not here, because Analyze is also called on
 // structured sessions may produce short outputs between turns.
-func (a *CompletionAnalyzer) Analyze(lines []string, tool string, sdkResult *SDKResultPayload) CompletionLevel {
+func (a *CompletionAnalyzer) Analyze(lines []string, tool string) CompletionLevel {
 	if len(lines) == 0 {
 		return CompletionUncertain
 	}
@@ -53,11 +52,6 @@ func (a *CompletionAnalyzer) Analyze(lines []string, tool string, sdkResult *SDK
 
 	completionCount := 0
 	incompletionCount := 0
-
-	// If sdkResult is present (non-nil), the SDK completed without error.
-	if sdkResult != nil {
-		completionCount++
-	}
 
 	for _, line := range tail {
 		switch classifySessionCompletionSignal(line) {

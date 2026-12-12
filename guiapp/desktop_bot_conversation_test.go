@@ -3,6 +3,8 @@ package guiapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -126,9 +128,11 @@ func setupConvTest(t *testing.T, account string) (*fakeConvHub, *convEvents) {
 	var busy []string
 	desktopBotBusySink = func(botID string, on bool) { busy = append(busy, botID+":"+strconv.FormatBool(on)) }
 	desktopConv = &desktopConvSyncer{kick: make(chan struct{}, 1), remote: map[string]*desktopConvRemoteRun{}, lastAct: map[string]string{}}
+	desktopConvCredentials = nil
 	t.Cleanup(func() {
 		shareAccessRemoteUserOverride = prevUser
 		desktopBotExchangeOverride = nil
+		desktopConvCredentials = nil
 		desktopConvTestPublish = false
 		desktopConvGo = func(f func()) { go f() }
 		desktopConvEmitSink = nil
@@ -345,5 +349,44 @@ func TestDesktopConvPatchOnOwnMessageArrives(t *testing.T) {
 	events.mu.Unlock()
 	if mine["own"] != true || mine["data"] != nil {
 		t.Fatalf("own line replayed as a bubble: %#v", mine)
+	}
+}
+
+func TestDesktopConvSyncSkipsHubWhenItIsNotConfigured(t *testing.T) {
+	prevUser := shareAccessRemoteUserOverride
+	prevExchange := desktopBotExchangeOverride
+	prevCreds := desktopConvCredentials
+	shareAccessRemoteUserOverride = "alice"
+	called := 0
+	desktopBotExchangeOverride = func(context.Context, string, string, any, any, time.Duration, map[string]string) (int, error) {
+		called++
+		return 0, nil
+	}
+	desktopConvCredentials = func(*App) error {
+		return fmt.Errorf("Hub URL not configured")
+	}
+	desktopConv = &desktopConvSyncer{kick: make(chan struct{}, 1), remote: map[string]*desktopConvRemoteRun{}, lastAct: map[string]string{}}
+	t.Cleanup(func() {
+		shareAccessRemoteUserOverride = prevUser
+		desktopBotExchangeOverride = prevExchange
+		desktopConvCredentials = prevCreds
+		desktopConv = &desktopConvSyncer{kick: make(chan struct{}, 1), remote: map[string]*desktopConvRemoteRun{}, lastAct: map[string]string{}}
+	})
+
+	_, err := (&App{}).desktopConvSyncOnce(context.Background(), 0)
+	if !errors.Is(err, errDesktopConvUnconfigured) {
+		t.Fatalf("err = %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("exchange calls = %d", called)
+	}
+	pause, next := desktopConvPause(err, desktopConvRetryMin)
+	if pause != desktopConvRetryMax || next != desktopConvRetryMin {
+		t.Fatalf("pause=%s next=%s", pause, next)
+	}
+	// A hub that is down still backs off from the last network wait.
+	pause, next = desktopConvPause(fmt.Errorf("dial tcp: connection refused"), 3*time.Second)
+	if pause != 3*time.Second || next != 6*time.Second {
+		t.Fatalf("down hub pause=%s next=%s", pause, next)
 	}
 }

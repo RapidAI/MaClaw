@@ -593,11 +593,140 @@ func TestResolveMaclawLLMRoleAssistantSwitchWinsOverCachedBotRole(t *testing.T) 
 	}
 }
 
-func TestResolveMaclawLLMRoleOfficialAutoKeepsCachedBotRole(t *testing.T) {
+func TestResolveMaclawLLMRoleOfficialAutoOwnsOverCachedBotRole(t *testing.T) {
+	providers := []corelib.MaclawLLMProvider{
+		{ID: "hub", Name: "MaClaw官方", IsHubService: true, URL: "https://hub.example/v1", Key: "viewer", Model: "auto", Protocol: "openai"},
+		{ID: "qwen", Name: "Qwen", URL: "https://dashscope.example/v1", Key: "sk-qwen", Model: "qwen-max", Protocol: "openai"},
+	}
+	bot := DesktopBotLLM{
+		Mode: "custom", Choice: "custom", Stored: true,
+		Roles: &DesktopBotLLMRoles{
+			Foreground:  DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+			Background:  DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+			ComputerUse: DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+		},
+	}
 	app := newRoleTestApp(t, corelib.AppConfig{
 		RemoteUserID:             "alice",
 		MaclawLLMCurrentProvider: "MaClaw官方",
-		HubRoleModels:            corelib.MaclawLLMHubRoleModels{Foreground: "auto", Background: "auto"},
+		HubRoleModels:            corelib.MaclawLLMHubRoleModels{Foreground: "auto", Background: "auto", ComputerUse: "auto"},
+		MaclawLLMProviders:       providers,
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "hub", Model: "auto"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	})
+	app.rememberDesktopBotLLM("alice", bot)
+	for _, role := range []string{maclawLLMRoleForeground, maclawLLMRoleBackground, maclawLLMRoleComputerUse} {
+		got, err := app.ResolveMaclawLLMRole(role)
+		if err != nil || got.Model != "auto" || got.ProviderName != "MaClaw官方" || got.URL != "https://hub.example/v1" || !got.SupportsVision {
+			t.Fatalf("%s = %+v err=%v", role, got, err)
+		}
+	}
+	state, err := app.GetMaclawLLMProfilePanelState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Foreground.Model != "auto" || state.Foreground.ProviderName != "MaClaw官方" {
+		t.Fatalf("status foreground = %+v", state.Foreground)
+	}
+
+	// The Hub band is the model. The cached bot is not the service.
+	banded := newRoleTestApp(t, corelib.AppConfig{
+		RemoteUserID:             "alice",
+		MaclawLLMCurrentProvider: "MaClaw官方",
+		HubRoleModels: corelib.MaclawLLMHubRoleModels{
+			Foreground: "official-high", Background: "worker-model", ComputerUse: "official-low",
+		},
+		MaclawLLMProviders: providers,
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "hub", Model: "auto"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	})
+	banded.rememberDesktopBotLLM("alice", bot)
+	fg, err := banded.ResolveMaclawLLMRole(maclawLLMRoleForeground)
+	if err != nil || fg.Model != "official-high" || fg.ProviderName != "MaClaw官方" || fg.URL != "https://hub.example/v1" {
+		t.Fatalf("foreground band = %+v err=%v", fg, err)
+	}
+	bg, err := banded.ResolveMaclawLLMRole(maclawLLMRoleBackground)
+	if err != nil || bg.Model != "worker-model" || bg.ProviderName != "MaClaw官方" {
+		t.Fatalf("background band = %+v err=%v", bg, err)
+	}
+	cu, err := banded.ResolveMaclawLLMRole(maclawLLMRoleComputerUse)
+	if err != nil || cu.Model != "official-low" || cu.ProviderName != "MaClaw官方" {
+		t.Fatalf("computer_use band = %+v err=%v", cu, err)
+	}
+}
+
+func TestResolveMaclawLLMRoleOfficialSameBandOwnsOverCachedBotRole(t *testing.T) {
+	app := newRoleTestApp(t, corelib.AppConfig{
+		RemoteUserID:             "alice",
+		MaclawLLMCurrentProvider: "MaClaw官方",
+		HubRoleModels:            corelib.MaclawLLMHubRoleModels{Foreground: "official-high"},
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "hub", Name: "MaClaw官方", IsHubService: true, URL: "https://hub.example/v1", Key: "viewer", Model: "auto", Protocol: "openai"},
+			{ID: "qwen", Name: "Qwen", URL: "https://dashscope.example/v1", Key: "sk-qwen", Model: "qwen-max", Protocol: "openai"},
+		},
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "hub", Model: "high"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	})
+	app.rememberDesktopBotLLM("alice", DesktopBotLLM{
+		Mode: "custom", Choice: "custom", Stored: true,
+		Roles: &DesktopBotLLMRoles{
+			Foreground: DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+		},
+	})
+	fg, err := app.ResolveMaclawLLMRole(maclawLLMRoleForeground)
+	if err != nil || fg.Model != "official-high" || fg.ProviderName != "MaClaw官方" || fg.URL != "https://hub.example/v1" {
+		t.Fatalf("foreground = %+v err=%v", fg, err)
+	}
+}
+
+func TestResolveMaclawLLMRoleThirdPartyAutoKeepsItsOwnModelOverHubSnapshot(t *testing.T) {
+	app := newRoleTestApp(t, corelib.AppConfig{
+		RemoteUserID:             "alice",
+		MaclawLLMCurrentProvider: "Proxy",
+		HubRoleModels: corelib.MaclawLLMHubRoleModels{
+			Foreground: "official-high", Background: "worker-model", ComputerUse: "official-low",
+		},
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{
+			{ID: "hub", Name: "MaClaw官方", IsHubService: true, URL: "https://hub.example/v1", Key: "viewer", Model: "auto", Protocol: "openai"},
+			{ID: "proxy", Name: "Proxy", URL: "https://proxy.example/api/llm/v1", Key: "key", Model: "auto", Protocol: "openai", ConnectionTestPassed: true, VisionModels: []string{"other-model"}},
+			{ID: "qwen", Name: "Qwen", URL: "https://dashscope.example/v1", Key: "sk-qwen", Model: "qwen-max", Protocol: "openai"},
+		},
+		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
+			Version:   maclawLLMProfilesVersion,
+			Assistant: corelib.MaclawLLMProfile{ProviderID: "proxy", Model: "auto"},
+			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+		},
+	})
+	app.rememberDesktopBotLLM("alice", DesktopBotLLM{
+		Mode: "custom", Choice: "custom", Stored: true,
+		Roles: &DesktopBotLLMRoles{
+			Foreground:  DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+			Background:  DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+			ComputerUse: DesktopBotLLMRole{Name: "Qwen", Model: "qwen-turbo"},
+		},
+	})
+	for _, role := range []string{maclawLLMRoleForeground, maclawLLMRoleBackground, maclawLLMRoleComputerUse} {
+		got, err := app.ResolveMaclawLLMRole(role)
+		if err != nil || got.ProviderID != "proxy" || got.Model != "auto" || got.URL != "https://proxy.example/api/llm/v1" || got.SupportsVision {
+			t.Fatalf("%s = %+v err=%v", role, got, err)
+		}
+	}
+}
+
+func TestResolveMaclawLLMRoleOfficialAutoCanonicalizesAShortSnapshot(t *testing.T) {
+	app := newRoleTestApp(t, corelib.AppConfig{
+		RemoteUserID:             "alice",
+		MaclawLLMCurrentProvider: "MaClaw官方",
+		HubRoleModels:            corelib.MaclawLLMHubRoleModels{Foreground: "high"},
 		MaclawLLMProviders: []corelib.MaclawLLMProvider{
 			{ID: "hub", Name: "MaClaw官方", IsHubService: true, URL: "https://hub.example/v1", Key: "viewer", Model: "auto", Protocol: "openai"},
 			{ID: "qwen", Name: "Qwen", URL: "https://dashscope.example/v1", Key: "sk-qwen", Model: "qwen-max", Protocol: "openai"},
@@ -615,15 +744,8 @@ func TestResolveMaclawLLMRoleOfficialAutoKeepsCachedBotRole(t *testing.T) {
 		},
 	})
 	fg, err := app.ResolveMaclawLLMRole(maclawLLMRoleForeground)
-	if err != nil || fg.Model != "qwen-turbo" || fg.ProviderName != "Qwen" {
+	if err != nil || fg.Model != "official-high" || fg.ProviderName != "MaClaw官方" || fg.URL != "https://hub.example/v1" {
 		t.Fatalf("foreground = %+v err=%v", fg, err)
-	}
-	state, err := app.GetMaclawLLMProfilePanelState()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Foreground.Model != "qwen-turbo" || state.Foreground.ProviderName != "Qwen" {
-		t.Fatalf("status foreground = %+v", state.Foreground)
 	}
 }
 
@@ -636,9 +758,10 @@ func TestResolveMaclawLLMRoleBotChoiceUsesLoadedProviders(t *testing.T) {
 			{ID: "hub", Name: "MaClaw官方", IsHubService: true, URL: "https://hub.example/v1", Key: "viewer", Model: "auto", Protocol: "openai"},
 		},
 		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
-			Version:   maclawLLMProfilesVersion,
-			Assistant: corelib.MaclawLLMProfile{ProviderID: "hub", Model: "auto"},
-			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+			Version: maclawLLMProfilesVersion,
+			// No assistant model: this test resolves the bot role. A saved
+			// MaClaw 官方 · auto owns the call and never reaches that role.
+			Coding: corelib.MaclawLLMProfile{InheritAssistant: true},
 		},
 	})
 	app.rememberDesktopBotLLM("alice", DesktopBotLLM{
@@ -671,9 +794,10 @@ func TestResolveMaclawLLMRoleBotChoiceStaysOnCallerSnapshot(t *testing.T) {
 			{ID: "zp", Name: "智谱编程", URL: "https://open.bigmodel.cn/api/anthropic", Key: "zp-key", Model: "glm-5.3-flash", Protocol: "anthropic"},
 		},
 		MaclawLLMProfiles: &corelib.MaclawLLMProfiles{
-			Version:   maclawLLMProfilesVersion,
-			Assistant: corelib.MaclawLLMProfile{ProviderID: "hub", Model: "auto"},
-			Coding:    corelib.MaclawLLMProfile{InheritAssistant: true},
+			Version: maclawLLMProfilesVersion,
+			// No assistant model: the caller snapshot is a bot role. Official
+			// auto would own the provider and this comparison would not run.
+			Coding: corelib.MaclawLLMProfile{InheritAssistant: true},
 		},
 	})
 	app.rememberDesktopBotLLM("alice", DesktopBotLLM{

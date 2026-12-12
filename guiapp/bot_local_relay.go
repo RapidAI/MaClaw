@@ -56,8 +56,20 @@ type localRelayPending struct {
 
 var localRelayState localRelayRuntime
 
-// localRelaySettingsMu guards the settings file.
+// localRelaySettingsMu guards the settings file and its parsed cache.
 var localRelaySettingsMu sync.Mutex
+
+// localRelaySettingsCache is the last policy whose path, size, and
+// modification time still match. The relay loop reads this every tick.
+// Callers receive a copy, so an approval can append without growing the cache.
+var localRelaySettingsCache struct {
+	valid   bool
+	missing bool
+	path    string
+	modTime time.Time
+	size    int64
+	value   localrelay.Settings
+}
 
 func localRelaySettingsPath() string {
 	return filepath.Join(maclawpath.DataDir(), "bot_local_access.json")
@@ -76,16 +88,71 @@ func loadLocalRelaySettings() localrelay.Settings {
 }
 
 func loadLocalRelaySettingsLocked() localrelay.Settings {
-	raw, err := os.ReadFile(localRelaySettingsPath())
+	p := localRelaySettingsPath()
+	info, statErr := os.Stat(p)
+	if statErr != nil {
+		if os.IsNotExist(statErr) {
+			if localRelaySettingsCache.valid && localRelaySettingsCache.missing && localRelaySettingsCache.path == p {
+				return cloneLocalRelaySettings(localRelaySettingsCache.value)
+			}
+			s := localrelay.DefaultSettings(localRelayHome()).Normalize()
+			localRelaySettingsCache.valid = true
+			localRelaySettingsCache.missing = true
+			localRelaySettingsCache.path = p
+			localRelaySettingsCache.modTime = time.Time{}
+			localRelaySettingsCache.size = 0
+			localRelaySettingsCache.value = cloneLocalRelaySettings(s)
+			return cloneLocalRelaySettings(s)
+		}
+		return localrelay.DefaultSettings(localRelayHome()).Normalize()
+	}
+	if localRelaySettingsCache.valid && !localRelaySettingsCache.missing && localRelaySettingsCache.path == p &&
+		localRelaySettingsCache.size == info.Size() && localRelaySettingsCache.modTime.Equal(info.ModTime()) {
+		return cloneLocalRelaySettings(localRelaySettingsCache.value)
+	}
+	raw, err := os.ReadFile(p)
 	if err != nil {
+		localRelaySettingsCache.valid = false
 		return localrelay.DefaultSettings(localRelayHome()).Normalize()
 	}
 	var s localrelay.Settings
 	if json.Unmarshal(raw, &s) != nil {
 		// A damaged file falls back to the safe default, never to "all on".
-		return localrelay.DefaultSettings(localRelayHome()).Normalize()
+		s = localrelay.DefaultSettings(localRelayHome()).Normalize()
+	} else {
+		s = s.Normalize()
 	}
-	return s.Normalize()
+	if again, againErr := os.Stat(p); againErr == nil && again.Size() == info.Size() && again.ModTime().Equal(info.ModTime()) {
+		localRelaySettingsCache.valid = true
+		localRelaySettingsCache.missing = false
+		localRelaySettingsCache.path = p
+		localRelaySettingsCache.modTime = again.ModTime()
+		localRelaySettingsCache.size = again.Size()
+		localRelaySettingsCache.value = cloneLocalRelaySettings(s)
+	} else {
+		localRelaySettingsCache.valid = false
+	}
+	return cloneLocalRelaySettings(s)
+}
+
+func cloneLocalRelaySettings(s localrelay.Settings) localrelay.Settings {
+	out := s
+	if s.Roots != nil {
+		out.Roots = append([]localrelay.Root(nil), s.Roots...)
+	}
+	if s.NetAllow != nil {
+		out.NetAllow = append([]string(nil), s.NetAllow...)
+	}
+	if s.Approved != nil {
+		out.Approved = append([]string(nil), s.Approved...)
+	}
+	if s.Callers != nil {
+		out.Callers = make(map[string]localrelay.CallerAccess, len(s.Callers))
+		for key, access := range s.Callers {
+			out.Callers[key] = access
+		}
+	}
+	return out
 }
 
 func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
@@ -111,7 +178,20 @@ func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, p)
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	if info, err := os.Stat(p); err == nil {
+		localRelaySettingsCache.valid = true
+		localRelaySettingsCache.missing = false
+		localRelaySettingsCache.path = p
+		localRelaySettingsCache.modTime = info.ModTime()
+		localRelaySettingsCache.size = info.Size()
+		localRelaySettingsCache.value = cloneLocalRelaySettings(s)
+	} else {
+		localRelaySettingsCache.valid = false
+	}
+	return nil
 }
 
 // applyLegacyPermission folds the legacy permission field into the MBot
@@ -225,8 +305,9 @@ func setLocalRelayLink(a *App, connected bool, errText string) {
 }
 
 type localRelayDialError struct {
-	status int
-	err    error
+	status       int
+	err          error
+	unconfigured bool
 }
 
 func (e *localRelayDialError) Error() string {
@@ -274,24 +355,34 @@ func (a *App) localRelayLoop(ctx context.Context, agent *localrelay.Agent) {
 		if ctx.Err() != nil {
 			return
 		}
-		var de *localRelayDialError
-		wait := 2 * time.Second
-		switch {
-		case errors.As(err, &de) && (de.status == http.StatusNotFound || de.status == http.StatusMethodNotAllowed):
-			// An older Hub without the relay: look again later.
-			wait = 10 * time.Minute
-		case errors.As(err, &de) && (de.status == http.StatusUnauthorized || de.status == http.StatusForbidden):
-			wait = 2 * time.Minute
-		default:
-			if time.Since(started) > time.Minute {
-				failures = 0
-			}
-			failures++
-			wait = time.Duration(1<<min(failures, 5)) * time.Second
-		}
+		var wait time.Duration
+		wait, failures = localRelayRetryWait(err, failures, started)
 		if sleepRelay(ctx, wait) != nil {
 			return
 		}
+	}
+}
+
+// localRelayRetryWait is the pause before the next dial, and the failure
+// count to keep. A missing Hub address sits at the same 32s cap a run of
+// dial failures already reaches, and the count starts over so a later
+// outage still begins at 2s. An older Hub and an auth refusal keep their
+// own pauses.
+func localRelayRetryWait(err error, failures int, started time.Time) (time.Duration, int) {
+	var de *localRelayDialError
+	switch {
+	case errors.As(err, &de) && de.unconfigured:
+		return 32 * time.Second, 0
+	case errors.As(err, &de) && (de.status == http.StatusNotFound || de.status == http.StatusMethodNotAllowed):
+		return 10 * time.Minute, failures
+	case errors.As(err, &de) && (de.status == http.StatusUnauthorized || de.status == http.StatusForbidden):
+		return 2 * time.Minute, failures
+	default:
+		if time.Since(started) > time.Minute {
+			failures = 0
+		}
+		failures++
+		return time.Duration(1<<min(failures, 5)) * time.Second, failures
 	}
 }
 
@@ -329,7 +420,7 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 func (a *App) localRelayOnce(ctx context.Context, agent *localrelay.Agent) error {
 	hubURL, token, err := a.getHubCredentials()
 	if err != nil {
-		return &localRelayDialError{err: err}
+		return &localRelayDialError{err: err, unconfigured: desktopBotSchedulesUseLocal(err)}
 	}
 	wsURL := hubURL
 	switch {

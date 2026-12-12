@@ -87,8 +87,7 @@ func (a *App) syncCloudMiniMaxToken() {
 	if a == nil {
 		return
 	}
-	data := a.GetMaclawLLMProviders()
-	logins := findMiniMaxCodeLogins(data.Providers)
+	logins := findMiniMaxCodeLogins(a.localMaclawLLMProviders())
 	if len(logins) == 0 {
 		noteCloudMiniMaxSyncIssue("")
 		return
@@ -121,7 +120,7 @@ func (a *App) syncCloudMiniMaxToken() {
 		return
 	}
 
-	data = a.GetMaclawLLMProviders()
+	data := a.GetMaclawLLMProviders()
 	logins = findMiniMaxCodeLogins(data.Providers)
 	live := map[string]struct{}{}
 	pushedAny := false

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -60,6 +61,32 @@ func TestDesktopEnvDisableClearsCredentialsAndReleases(t *testing.T) {
 	}
 	if !sawDelete {
 		t.Fatal("disable did not unregister")
+	}
+}
+
+func TestDesktopEnvStatusNamesTheAccountByEmailOrPhone(t *testing.T) {
+	cases := []struct {
+		name   string
+		email  string
+		mobile string
+		want   string
+	}{
+		{name: "email", email: "alice@example.com", mobile: "13800138000", want: "alice@example.com"},
+		{name: "phone", mobile: "13800138000", want: "13800138000"},
+		{name: "phone keeps the mobile when the stored form has a country code", mobile: "86 138-0013-8000", want: "13800138000"},
+		{name: "internal id stays hidden"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+				RemoteUserID: "u_1796907026447172867_23",
+				RemoteEmail:  tc.email,
+				RemoteMobile: tc.mobile,
+			}}
+			if got := app.desktopEnv().snapshot().Account; got != tc.want {
+				t.Fatalf("account %q", got)
+			}
+		})
 	}
 }
 
@@ -289,4 +316,62 @@ func desktopCall(t *testing.T, addr, method, path string, body any) (int, []byte
 		t.Fatal(err)
 	}
 	return resp.StatusCode, payload
+}
+
+func TestWriteStateKeepsTheLastSnapshot(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{}}
+	svc := app.desktopEnv()
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		svc.mu.Lock()
+		svc.prefs.Enabled = false
+		svc.devices = map[string]*desktopEnvDevice{}
+		svc.mu.Unlock()
+		if err := svc.writeState(); err != nil {
+			t.Error(err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		svc.mu.Lock()
+		svc.prefs.Enabled = true
+		dev := svc.deviceLocked(desktopEnvDeviceMacOS)
+		dev.state.Creds.NodeID = "node-a"
+		dev.state.Creds.NodeSecret = "secret-a"
+		svc.mu.Unlock()
+		if err := svc.writeState(); err != nil {
+			t.Error(err)
+		}
+	}()
+	wg.Wait()
+	raw, err := os.ReadFile(svc.statePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored struct {
+		Prefs   desktopEnvPrefs                  `json:"prefs"`
+		Devices map[string]desktopEnvDeviceState `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		t.Fatal(err)
+	}
+	svc.mu.Lock()
+	enabled := svc.prefs.Enabled
+	node := ""
+	if dev := svc.devices[desktopEnvDeviceMacOS]; dev != nil {
+		node = dev.state.Creds.NodeID
+	}
+	svc.mu.Unlock()
+	if stored.Prefs.Enabled != enabled {
+		t.Fatalf("file enabled %v, memory %v", stored.Prefs.Enabled, enabled)
+	}
+	got := ""
+	if dev, ok := stored.Devices[desktopEnvDeviceMacOS]; ok {
+		got = dev.Creds.NodeID
+	}
+	if got != node {
+		t.Fatalf("file node %q, memory %q", got, node)
+	}
 }

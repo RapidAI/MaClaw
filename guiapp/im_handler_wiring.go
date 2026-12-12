@@ -944,7 +944,7 @@ func newIMMessageHandler(app *App, manager *RemoteSessionManager, conversationMe
 		taskClient:        taskClient,
 		databaseManager:   databaseManager,
 		agentActivity:     NewAgentActivityStore(),
-		unifiedClassifier: app.unifiedClassifier,
+		unifiedClassifier: app.sharedClassifier(),
 		steeringStore:     app.steeringStore,
 	}
 	databaseManager.SetTunnelDialer(remote.SSHTunnelDialer(func() *remote.SSHSessionManager {

@@ -2,9 +2,11 @@ package guiapp
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -72,6 +74,33 @@ func desktopEnvAuthWaitForRequest(t *testing.T, svc *desktopEnvService) DesktopE
 			t.Fatalf("no authorization request reached the panel: %+v", snap)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDesktopEnvAuthNamesTheConsoleBotWhenASimulatorIsHeld(t *testing.T) {
+	app, svc := desktopEnvAuthService(t)
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatalf("simulator hold %v granted %v", err, granted)
+	}
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-console"); err != nil || !granted {
+		t.Fatalf("console hold %v granted %v", err, granted)
+	}
+	done := desktopEnvAuthCtl(svc, map[string]any{
+		"op":     desktop.CtlAuthRequired,
+		"title":  "Install the driver",
+		"reason": "the installer needs an administrator password",
+	})
+	snap := desktopEnvAuthWaitForRequest(t, svc)
+	req := svc.authRequestByID(snap.AuthRequestID)
+	if req == nil || req.BotID != "bot-console" {
+		t.Fatalf("authorization was attributed to %+v", req)
+	}
+	if _, err := app.ResolveDesktopEnvAuth(snap.AuthRequestID, true); err != nil {
+		t.Fatal(err)
+	}
+	answer := desktopEnvAuthAnswer(t, <-done)
+	if authorized, _ := answer["authorized"].(bool); !authorized {
+		t.Fatalf("answer %+v", answer)
 	}
 }
 
@@ -151,6 +180,94 @@ func TestDesktopEnvAuthWithoutThePersonStaysOpen(t *testing.T) {
 	snap := svc.snapshot()
 	if !snap.AuthRequired || snap.AuthRequestID != out["request_id"] {
 		t.Fatalf("the open request is gone: %+v", snap)
+	}
+}
+
+func TestDesktopEnvAuthAnswerAfterTheWaitReachesTheBot(t *testing.T) {
+	_, svc := desktopEnvAuthService(t)
+	desktopEnvAuthWait = 40 * time.Millisecond
+	body := map[string]any{
+		"op":     desktop.CtlAuthRequired,
+		"bot_id": "bot-1",
+		"reason": "the installer needs an administrator password",
+	}
+	first := desktopEnvAuthAnswer(t, <-desktopEnvAuthCtl(svc, body))
+	if pending, _ := first["pending"].(bool); !pending {
+		t.Fatalf("the wait should stay open: %+v", first)
+	}
+	id, _ := first["request_id"].(string)
+	if err := svc.resolveAuthRequest(id, true); err != nil {
+		t.Fatal(err)
+	}
+	second := desktopEnvAuthAnswer(t, <-desktopEnvAuthCtl(svc, body))
+	if granted, _ := second["authorized"].(bool); !granted {
+		t.Fatalf("the click after the wait was dropped: %+v", second)
+	}
+	if got, _ := second["request_id"].(string); got != id {
+		t.Fatalf("request id = %q, want %q", got, id)
+	}
+}
+
+func TestDesktopEnvAuthAnswerWakesEveryWaiter(t *testing.T) {
+	_, svc := desktopEnvAuthService(t)
+	req := svc.beginAuthRequest("bot-1", "Install", "needs a password", "")
+	if req == nil {
+		t.Fatal("no authorization request was registered")
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	missed := make(chan struct{}, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			granted, answered := svc.waitAuthRequest(req, time.Second)
+			if !granted || !answered {
+				missed <- struct{}{}
+			}
+		}()
+	}
+	close(start)
+	time.Sleep(30 * time.Millisecond)
+	if err := svc.resolveAuthRequest(req.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	if len(missed) != 0 {
+		t.Fatal("one waiter did not receive the answer")
+	}
+}
+
+func TestDesktopEnvAuthPruneDropsTheOldestPendingRequest(t *testing.T) {
+	_, svc := desktopEnvAuthService(t)
+	first := svc.beginAuthRequest("bot-1", "Install", "reason-0", "")
+	for i := 1; i < desktopEnvAuthLimit; i++ {
+		svc.beginAuthRequest("bot-1", "Install", fmt.Sprintf("reason-%d", i), "")
+	}
+	first.CreatedAt = time.Now().Add(-time.Hour)
+	fresh := svc.beginAuthRequest("bot-1", "Install", "fresh", "")
+	if svc.authRequestByID(first.ID) != nil {
+		t.Fatal("the oldest unanswered request was kept past the limit")
+	}
+	if fresh == nil || svc.authRequestByID(fresh.ID) == nil {
+		t.Fatal("the new request was not kept")
+	}
+}
+
+func TestDesktopEnvAuthRequestIDDoesNotCrossBots(t *testing.T) {
+	_, svc := desktopEnvAuthService(t)
+	first := svc.beginAuthRequest("bot-1", "Install", "needs a password", "")
+	if first == nil {
+		t.Fatal("no authorization request was registered")
+	}
+	other := svc.openAuthRequest(first.ID, "bot-2", "Install", "needs a password", "")
+	if other == nil || other.ID == first.ID {
+		t.Fatal("another bot joined the open request")
+	}
+	same := svc.openAuthRequest(first.ID, "bot-1", "Install", "something else", "")
+	if same == nil || same.ID != first.ID {
+		t.Fatal("the bot that asked could not rejoin its request")
 	}
 }
 

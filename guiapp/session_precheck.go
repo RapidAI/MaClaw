@@ -102,6 +102,9 @@ done:
 // First checks exec.LookPath, then falls back to the tool catalog ReadinessHint.
 func (p *SessionPrecheck) checkTool(toolName string) (bool, string) {
 	normalized := normalizeRemoteToolName(toolName)
+	if isExternalCodingCLITool(normalized) {
+		return false, errExternalProgrammingToolsDisabled().Error()
+	}
 
 	// Try exec.LookPath for the binary name from the catalog
 	meta, ok := lookupRemoteToolMetadata(normalized)

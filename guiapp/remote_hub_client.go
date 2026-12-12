@@ -553,10 +553,10 @@ func (c *RemoteHubClient) applyConfig(cfg corelib.AppConfig) error {
 	c.legacyMachineIDs = legacyHardwareMachineIDs(cfg)
 
 	if c.hubURL == "" {
-		return fmt.Errorf("remote hub url is empty")
+		return errRemoteHubURLEmpty
 	}
 	if c.machineID == "" || c.machineToken == "" {
-		return fmt.Errorf("remote machine identity is incomplete")
+		return errRemoteMachineIdentityIncomplete
 	}
 	return nil
 }
@@ -1136,9 +1136,9 @@ func (c *RemoteHubClient) SendSessionCreated(s *RemoteSession) error {
 		return nil
 	}
 
-	execMode := "sdk"
-	if _, isSDK := s.Exec.(*SDKExecutionHandle); isSDK {
-		execMode = "sdk"
+	execMode := ""
+	if s.Tool == "ai-assistant" {
+		execMode = "assistant"
 	}
 
 	msg := HubEnvelope{
@@ -4383,6 +4383,7 @@ func (c *RemoteHubClient) reconnectLoop() {
 		// Sleep with early-exit check: break the backoff into 500ms chunks so
 		// we can respond quickly when allowReconnect is set to false (e.g.,
 		// user clicks "Clear" / ClearRemoteActivation).
+		backoff, maxBackoff = hubReconnectPace(err, backoff, maxBackoff)
 		wait := hubReconnectJitter(backoff)
 		c.nextRetryAt.Store(time.Now().Add(wait).UnixMilli())
 		c.app.emitHubConnectionState()

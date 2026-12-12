@@ -362,16 +362,23 @@ type App struct {
 	toolDefGenerator  *ToolDefinitionGenerator
 	toolRouter        *ToolRouter
 
-	unifiedClassifier        *intent.UnifiedIntentClassifier // UIC: shared three-layer intent classifier
-	classifierOnce           sync.Once                       // guards single creation of unifiedClassifier + gateIntentClassifier
-	embeddingActivated       atomic.Bool                     // ensures activateEmbedderAsync runs at most once
-	intentEmbeddingActive    atomic.Bool                     // ensures UIC-only embedding activation runs at most once
-	frontendDOMReady         atomic.Bool                     // set when Wails OnDomReady fires (may be about:blank)
-	frontendHTMLReady        atomic.Bool                     // set when index.html boot-ping arrives
-	frontendReactReady       atomic.Bool                     // set when main.tsx boot-ping arrives
-	hubVersionToastPending   atomic.Value                    // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
-	frontendEnvCheckDone     atomic.Bool                     // set when env-check-done has been emitted
-	frontendEnvCheckPromoted atomic.Bool                     // set when compact splash has been dismissed from Go
+	unifiedClassifier *intent.UnifiedIntentClassifier // UIC: shared three-layer intent classifier
+	classifierOnce    sync.Once                       // guards single creation of unifiedClassifier + gateIntentClassifier
+	// classifierMu guards the **publication** of unifiedClassifier (§19.67).
+	//
+	// classifierOnce 只保证「只创建一次」，**不保证「读者看得见」** —— 不调 Do
+	// 的读者与写的人之间没有 happens-before，race detector 会报出数据竞争
+	// （写方：initEarlyClassifier；读方：newIMMessageHandler 构造 IM 处理器时
+	// 抄的那一份）。这把锁给并发读者一条安全的读路，语义不变。
+	classifierMu             sync.Mutex
+	embeddingActivated       atomic.Bool  // ensures activateEmbedderAsync runs at most once
+	intentEmbeddingActive    atomic.Bool  // ensures UIC-only embedding activation runs at most once
+	frontendDOMReady         atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
+	frontendHTMLReady        atomic.Bool  // set when index.html boot-ping arrives
+	frontendReactReady       atomic.Bool  // set when main.tsx boot-ping arrives
+	hubVersionToastPending   atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
+	frontendEnvCheckDone     atomic.Bool  // set when env-check-done has been emitted
+	frontendEnvCheckPromoted atomic.Bool  // set when compact splash has been dismissed from Go
 	// splashPaintsDuringStartup is set for the normal click launch, where the
 	// WebView is created on the UI thread while startup runs. Callers that
 	// show the window only after startup returns leave it false: nothing can
@@ -431,6 +438,8 @@ type App struct {
 	minimaxOwnedGen         uint64                      // oauth generation owned by the MiniMax Code login above
 	qoderLogin              *qoderLoginFlow             // in-progress Qoder device login
 	qoderOwnedGen           uint64                      // oauth generation owned by the Qoder login above
+	cursorLogin             *cursorLoginFlow            // in-progress Cursor deep-link login
+	cursorOwnedGen          uint64                      // oauth generation owned by the Cursor login above
 	traeLogin               *traeLoginFlow              // in-progress Trae device login
 	traeOwnedGen            uint64                      // oauth generation owned by the Trae login above
 	lobsterLogin            *lobsterLoginFlow           // in-progress LobsterAI browser login
@@ -3337,6 +3346,10 @@ func (a *App) startup(ctx context.Context) {
 		// MiniMax Code refresh stays on this desktop. The loop pushes only
 		// the access token; the single-use refresh token never leaves.
 		a.startCloudMiniMaxTokenSync()
+		// MBot model OAuth grants: the remote bot refreshes its own copy near
+		// expiry. This loop only re-saves the bot model settings when a grant
+		// here actually rotated, so the new refresh token reaches the srv.
+		a.startDesktopBotOAuthTokenSync()
 		a.refreshPowerOptimizationStateFromConfig(config)
 		a.refreshWorkstationMode(config)
 		a.maybeStartSystemCleanup()
@@ -4583,6 +4596,11 @@ func (a *App) buildRemoteLaunchEnvForTool(
 	useProxy bool,
 	writeNativeConfig bool,
 ) (map[string]string, error) {
+	// External coding CLIs are not launched, so a launch spec must not rewrite
+	// their native config files (~/.claude, ~/.codex, and the rest).
+	if writeNativeConfig && isExternalCodingCLITool(toolName) {
+		writeNativeConfig = false
+	}
 	toolKind := normalizeRemoteToolNameKind(toolName)
 	switch toolKind {
 	case remoteToolNameClaude:
@@ -6313,7 +6331,7 @@ func getBaseUrl(selectedModel *corelib.ModelConfig) string {
 	return baseUrl
 }
 func (a *App) LaunchTool(toolName string, yoloMode bool, adminMode bool, pythonProject bool, pythonEnv string, projectDir string, useProxy bool) error {
-	return fmt.Errorf("external programming tools are disabled; use the built-in AI assistant")
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) launchToolRemoteSession(
@@ -6324,30 +6342,7 @@ func (a *App) launchToolRemoteSession(
 	useProxy bool,
 	launchToolKind remoteToolNameKind,
 ) error {
-	if launchToolKind.IsClaude() {
-		log.Printf("[claude-launch] requested source=desktop-ui mode=remote remote_enabled=%v project=%q yolo=%v admin=%v",
-			config.RemoteEnabled, projectDir, yoloMode, adminMode)
-	}
-	spec, err := a.buildRemoteLaunchSpec(toolName, config, yoloMode, adminMode, pythonEnv, projectDir, useProxy, "", persistNativeToolConfig)
-	if err != nil {
-		a.log("build remote launch spec failed: " + err.Error())
-		return err
-	}
-
-	if a.remoteSessions == nil {
-		a.createAndWireHubClient()
-	}
-
-	session, err := a.remoteSessions.CreateUserSession(spec)
-	if err != nil {
-		a.log("create remote session failed: " + err.Error())
-		return err
-	}
-	if launchToolKind.IsClaude() && session != nil {
-		log.Printf("[claude-launch] dispatched mode=remote session=%s pid=%d source=%s project=%q",
-			session.ID, session.PID, session.LaunchSource, session.ProjectPath)
-	}
-	return nil
+	return errExternalProgrammingToolsDisabled()
 }
 func (a *App) log(message string) {
 	if a.IsInitMode {
@@ -13027,40 +13022,7 @@ func compareVersions(v1, v2 string) int {
 	return 0
 }
 func (a *App) getInstalledClaudeVersion(claudePath string) (string, error) {
-	// Check if the path exists
-	if _, err := os.Stat(claudePath); err != nil {
-		// If explicit path fails, try finding it in PATH if it's just "claude"
-		if claudePath == "claude" {
-			path, err := exec.LookPath("claude")
-			if err != nil {
-				return "", err
-			}
-			claudePath = path
-		} else {
-			return "", err
-		}
-	}
-	var cmd *exec.Cmd
-	cmd = createVersionCmd(claudePath)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	// Output format example: claude-code/0.2.29 darwin-arm64 node-v22.12.0
-	output := strings.TrimSpace(string(out))
-	parts := strings.Split(output, " ")
-	if len(parts) > 0 {
-		// "claude-code/0.2.29"
-		verParts := strings.Split(parts[0], "/")
-		if len(verParts) == 2 {
-			return verParts[1], nil
-		}
-		// If output is just the version (unlikely but possible)
-		if len(parts) == 1 && strings.Contains(parts[0], ".") {
-			return parts[0], nil
-		}
-	}
-	return "", fmt.Errorf("unexpected output format: %s", output)
+	return "", errExternalProgrammingToolsDisabled()
 }
 func (a *App) getLatestNpmVersion(npmPath string, packageName string) (string, error) {
 	var cmd *exec.Cmd
@@ -13534,7 +13496,6 @@ func (a *App) clearBugReportDiagnostics() {
 func rebindDiagnosticLogSinksLocked(logDir string) {
 	opened := openLogSinksLocked(logDir, false)
 	programLogger.initAt(logDir)
-	reopenSDKDiagLogAt(logDir)
 	if opened {
 		log.Printf("[bug-report] diagnostics cleared; log sinks reopened")
 		return

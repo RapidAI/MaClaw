@@ -164,6 +164,62 @@ func TestDesktopEnvDisableUnregistersEveryComputer(t *testing.T) {
 	}
 }
 
+func TestDesktopEnvDisableDropsTheComputerThatDidUnregister(t *testing.T) {
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/self-desktop-env/") {
+			if strings.HasSuffix(r.URL.Path, "node-macos") {
+				http.Error(w, "still registered", http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer hub.Close()
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+		RemoteHubURL: hub.URL, RemoteUserID: "alice",
+	}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.prefs.Enabled = true
+	svc.mu.Unlock()
+	desktopEnvTestDevice(t, svc, desktopEnvDeviceMacOS, "desk-token", edgelink.Credentials{
+		NodeID: "node-macos", NodeSecret: "secret-macos", HubURL: hub.URL,
+	})
+	desktopEnvTestDevice(t, svc, iosSimTargetKind, "sim-token", edgelink.Credentials{
+		NodeID: "node-sim", NodeSecret: "secret-sim", HubURL: hub.URL,
+	})
+	t.Cleanup(func() {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		for _, dev := range svc.devices {
+			if dev != nil && dev.link != nil {
+				dev.link.stop()
+			}
+		}
+	})
+	err := svc.disable(context.Background())
+	if err == nil {
+		t.Fatal("disable reported success while one computer stayed on the hub")
+	}
+	snap := svc.snapshot()
+	if !snap.Enabled || len(snap.Devices) != 1 || snap.Devices[0].NodeID != "node-macos" {
+		t.Fatalf("the computer that failed to unregister was not the one kept: %+v", snap.Devices)
+	}
+	raw, readErr := os.ReadFile(svc.statePath())
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if strings.Contains(string(raw), "secret-sim") || strings.Contains(string(raw), "node-sim") {
+		t.Fatalf("the unregistered computer was written back: %s", raw)
+	}
+	if !strings.Contains(string(raw), "node-macos") {
+		t.Fatalf("the computer still on the hub was dropped: %s", raw)
+	}
+}
+
 func TestDesktopEnvDeviceNameTellsTheComputersApart(t *testing.T) {
 	if got := desktopEnvTrimName(strings.Repeat("x", 120)); len([]rune(got)) != desktopEnvNameLimit {
 		t.Fatalf("the name limit is not kept: %d", len([]rune(got)))

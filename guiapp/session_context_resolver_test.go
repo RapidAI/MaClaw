@@ -2,6 +2,8 @@ package guiapp
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -9,6 +11,30 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/reposcanner"
 )
+
+func TestResolveToolDoesNotRecommendAnInstalledExternalCLI(t *testing.T) {
+	home := t.TempDir()
+	app := &App{testHomeDir: home}
+	tools := filepath.Join(app.GetDataDir(), "tools")
+	if err := os.MkdirAll(tools, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tools, "claude.exe"), []byte("not a real binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(home, "proj")
+	if err := os.MkdirAll(project, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, "go.mod"), []byte("module example.com/proj\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool, reason := NewSessionContextResolver(app).ResolveTool(project, "")
+	if tool != "" {
+		t.Fatalf("ResolveTool() = %q (%s), want no external programming tool", tool, reason)
+	}
+}
 
 func TestResolveRepoOverviewCacheIncludesBudgetAndStaysBounded(t *testing.T) {
 	var calls atomic.Int32

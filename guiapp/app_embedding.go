@@ -56,7 +56,11 @@ func (a *App) initEarlyClassifier() {
 			// latency for a correct classification and a stable surface.
 			FusionTreeDeadline: 30 * time.Second,
 		})
+		// 发布（§19.67）：写这一份要与并发读者同步 —— classifierOnce 只保证
+		// 「只创建一次」，不保证「读者看得见」。
+		a.classifierMu.Lock()
 		a.unifiedClassifier = uic
+		a.classifierMu.Unlock()
 
 		// Wire to all consumers so they see the classifier immediately.
 		if a.toolRouter != nil {
@@ -73,6 +77,20 @@ func (a *App) initEarlyClassifier() {
 
 		log.Println("[classifier] early init complete: UIC L3 wired, L2 pending async embedding")
 	})
+}
+
+// sharedClassifier 读 App 共享的那份 UIC（并发安全）。
+//
+// **这把锁是必需的**（§19.67）：classifierOnce 只保证「只创建一次」，**不保证
+// 「读者看得见」** —— 不调 Do 的读者与写者之间没有 happens-before，race detector
+// 会报出数据竞争（写方是 initEarlyClassifier，读方是 newIMMessageHandler 构造
+// IM 处理器时抄的那一份）。
+//
+// 语义不变：拿到的还是「当前这一份」，UIC 还没建起来时是 nil。
+func (a *App) sharedClassifier() *intent.UnifiedIntentClassifier {
+	a.classifierMu.Lock()
+	defer a.classifierMu.Unlock()
+	return a.unifiedClassifier
 }
 
 // installLateTreeForegroundGate holds the background tree retry until the
@@ -414,8 +432,8 @@ func (a *App) detachLocalEmbedder() {
 		a.codingKnowledgeStore.Inner().UseEmbedder(noop)
 	}
 	codingKnowledgeStoreMu.Unlock()
-	if a.unifiedClassifier != nil {
-		a.unifiedClassifier.SetEmbedder(noop)
+	if classifier := a.sharedClassifier(); classifier != nil {
+		classifier.SetEmbedder(noop)
 	}
 	if a.remoteSessions != nil && a.remoteSessions.hubClient != nil {
 		if handler := a.remoteSessions.hubClient.currentIMHandler(); handler != nil && handler.toolBuilder != nil {

@@ -244,14 +244,7 @@ func settleBotNodeJobs(records []BotNodeRecord) ([]BotNodeRecord, bool) {
 
 func (a *App) listLocalBotNodeJobs() []LocalDesktopJob {
 	botNodeMu.Lock()
-	records, err := a.loadBotNodes()
-	repaired := false
-	if err == nil {
-		records, repaired = settleBotNodeJobs(records)
-		if repaired {
-			err = a.saveBotNodes(records)
-		}
-	}
+	jobs, repaired, err := a.botNodeJobsLocked()
 	botNodeMu.Unlock()
 	if err != nil {
 		return nil
@@ -259,11 +252,43 @@ func (a *App) listLocalBotNodeJobs() []LocalDesktopJob {
 	if repaired {
 		a.emitEvent(botNodeEvent, "")
 	}
+	return jobs
+}
+
+func (a *App) botNodeJobsLocked() ([]LocalDesktopJob, bool, error) {
+	path := a.botNodePath()
+	info, missing, statErr := statForJobCache(path)
+	if statErr == nil {
+		if jobs, ok := botNodeJobCache.reuse(path, info, missing, botNodeJobLive); ok {
+			return jobs, false, nil
+		}
+	}
+	records, err := a.loadBotNodes()
+	if err != nil {
+		botNodeJobCache.clear()
+		return nil, false, err
+	}
+	var repaired bool
+	records, repaired = settleBotNodeJobs(records)
+	if repaired {
+		if err := a.saveBotNodes(records); err != nil {
+			botNodeJobCache.clear()
+			return nil, false, err
+		}
+	}
+	jobs, busy := botNodeJobsFrom(records)
+	botNodeJobCache.remember(path, jobs, busy)
+	return cloneLocalDesktopJobs(jobs), repaired, nil
+}
+
+func botNodeJobsFrom(records []BotNodeRecord) ([]LocalDesktopJob, []string) {
 	out := make([]LocalDesktopJob, 0)
+	var busy []string
 	for _, rec := range records {
 		if !botNodeBusy(rec.Status) {
 			continue
 		}
+		busy = append(busy, rec.ID)
 		started := rec.JobStartedAt
 		if started == "" {
 			started = rec.UpdatedAt
@@ -275,7 +300,7 @@ func (a *App) listLocalBotNodeJobs() []LocalDesktopJob {
 			StartedAt: started,
 		})
 	}
-	return out
+	return out, busy
 }
 
 // DeployBotNode installs desktopd (and optionally MaClawSrv) and registers

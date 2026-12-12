@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -193,6 +194,50 @@ func TestLocalDesktopJobsStayOnTheMonitorUntilFinished(t *testing.T) {
 	}
 	if len(jobs) != 0 {
 		t.Fatalf("finished job stayed listed: %+v", jobs)
+	}
+}
+
+func TestLocalDesktopJobListReusesTheFileUntilTheJobEnds(t *testing.T) {
+	a := &App{testHomeDir: t.TempDir()}
+	if !claimDesktopNodeJob("dn_live") {
+		t.Fatal("could not claim the live install")
+	}
+	defer releaseDesktopNodeJob("dn_live")
+	if _, err := a.insertDesktopNode(DesktopNodeRecord{
+		ID: "dn_live", Name: "lab", Mode: "ssh", Host: "10.0.0.8", User: "zn",
+		Status: desktopNodeStatusDeploying,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.ListLocalDesktopJobs()
+	if err != nil || len(first) != 1 || first[0].ID != "dn_live" {
+		t.Fatalf("first list = %+v err=%v", first, err)
+	}
+	first[0].Title = "mutated"
+	second, err := a.ListLocalDesktopJobs()
+	if err != nil || len(second) != 1 || second[0].Title == "mutated" || !strings.Contains(second[0].Title, "10.0.0.8") {
+		t.Fatalf("cached list = %+v err=%v", second, err)
+	}
+	releaseDesktopNodeJob("dn_live")
+	third, err := a.ListLocalDesktopJobs()
+	if err != nil || len(third) != 0 {
+		t.Fatalf("ended job stayed listed: %+v err=%v", third, err)
+	}
+	rec, err := a.findDesktopNode("dn_live")
+	if err != nil || rec.Status != desktopNodeStatusFailed {
+		t.Fatalf("ended record = %+v err=%v", rec, err)
+	}
+	body := []byte(`{"nodes":[{"id":"dn_ext","name":"ext","mode":"ssh","host":"10.1.1.1","user":"a","status":"deploying"}]}`)
+	if err := os.WriteFile(a.desktopNodesPath(), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fourth, err := a.ListLocalDesktopJobs()
+	if err != nil || len(fourth) != 0 {
+		t.Fatalf("external busy row stayed listed: %+v err=%v", fourth, err)
+	}
+	ext, err := a.findDesktopNode("dn_ext")
+	if err != nil || ext.Status != desktopNodeStatusFailed {
+		t.Fatalf("external record = %+v err=%v", ext, err)
 	}
 }
 

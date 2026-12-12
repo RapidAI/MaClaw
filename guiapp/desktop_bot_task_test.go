@@ -1097,7 +1097,11 @@ func TestDesktopBotAdmissionPoll(t *testing.T) {
 		desktopBotExchangeOverride = func(_ context.Context, method, _ string, _ any, dest any, _ time.Duration, _ map[string]string) (int, error) {
 			calls++
 			if method == http.MethodPost {
-				fillDesktopBotDest(t, dest, map[string]any{"run_id": "run_slow", "status": "running"})
+				// 202 + accepted + run_id is the contract for "a run to wait
+				// on": the admission is keyed and the turn continues in the
+				// poll loop. Without accepted the reply reads as a
+				// synchronous one and nothing is ever polled.
+				fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "run_id": "run_slow", "status": "running"})
 				return http.StatusAccepted, nil
 			}
 			if calls == 2 {
@@ -1265,7 +1269,7 @@ func TestDesktopBotAdmissionPoll(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		desktopBotExchangeOverride = func(_ context.Context, method, _ string, _ any, dest any, _ time.Duration, _ map[string]string) (int, error) {
 			if method == http.MethodPost {
-				fillDesktopBotDest(t, dest, map[string]any{"run_id": "run_cancel", "status": "running"})
+				fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "run_id": "run_cancel", "status": "running"})
 				return http.StatusAccepted, nil
 			}
 			cancel()
@@ -1298,7 +1302,7 @@ func TestDesktopBotAdmissionPoll(t *testing.T) {
 				fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "status": "running"})
 				return http.StatusAccepted, nil
 			}
-			fillDesktopBotDest(t, dest, map[string]any{"run_id": "run_ctx", "status": "running"})
+			fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "run_id": "run_ctx", "status": "running"})
 			return http.StatusAccepted, nil
 		}
 		t.Cleanup(func() { desktopBotExchangeOverride = nil })

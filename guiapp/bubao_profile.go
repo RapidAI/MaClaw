@@ -1387,6 +1387,20 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 	// 截断截不出短句来 —— 换一句短的才是「变短」。模型不可用、额度用尽、
 	// 模型没写出接地建议时走的就是这条路（§18.3 的降级）。
 	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy)
+	// shadow：把「本该改哪一条建议」记进对照日志 —— **在「有没有模型」这道
+	// 门之前**。
+	//
+	// 召回不调模型（§11.4「召回是便宜的一步」），而这条记录要回答的正是
+	// 「画像把哪一条改了」—— 与有没有模型无关。
+	//
+	// 以前这道记录挂在候选池那条路上，而那条路的前一站是「布宝的模型配置
+	// 能不能解析出来」：没配模型时直接回退规则兜底，候选池不计算，记录也
+	// 就没有 —— **没配 LLM 的机器上这条对照记录永远出不来**（切 on 判据 1
+	// 的三种 kind 少了一种，§19.79）。
+	if user.ResolveProfileMode() == user.ProfileModeShadow {
+		facts := a.bubaoProfileHumanFacts()
+		a.bubaoProfileRecordShadowSuggestion(bubaoProfileRecallCandidates(profile, facts))
+	}
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
 		return bubaoProfileGreeting(profile), rules, "rules", 0
@@ -1436,14 +1450,12 @@ func (a *App) bubaoProfileCandidatePool(ctx context.Context, cfg corelib.MaclawL
 	// 开库这件事本身就是「画像在参与」。
 	mode := user.ResolveProfileMode()
 	if mode != user.ProfileModeOn {
-		if mode == user.ProfileModeShadow {
-			// shadow：把「本该改哪一条」记进对照日志。
-			facts := a.bubaoProfileHumanFacts()
-			pool := bubaoProfileRecallCandidates(profile, facts)
-			a.bubaoProfileRecordShadowSuggestion(pool)
-		}
-		// off：一条对照记录都不写 —— 写了就等于「画像还在跑」，跟开关的
-		// 意思相反。
+		// off 与 shadow 下画像**不进推荐** —— 今天的建议一条不变（§18.1）。
+		//
+		// shadow 的对照记录**不在这里记**，记在调用方（`bubaoProfileSuggest`）：
+		// 那一站才是「有没有模型」的门 —— 模型没配时这条路根本走不到这里，
+		// 记账就永远记不上（§19.79）。off 一条都不写 —— 写了就等于「画像
+		// 还在跑」，跟开关的意思相反。
 		return nil, nil, 0
 	}
 	facts := a.bubaoProfileHumanFacts()
