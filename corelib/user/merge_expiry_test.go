@@ -121,8 +121,10 @@ func TestMergeDimensionDropsExpiredValuesWhenRemoteIsFresh(t *testing.T) {
 		t.Fatalf("MergeDimension: %v", err)
 	}
 	dim, _ := m.DimensionSnapshot(DimensionToolPreferences)
-	if len(dim.Values) != 1 || dim.Values[0] != "vim" {
-		t.Fatalf("values = %v, want [vim]: 过期那一侧的取值跟着复活了", dim.Values)
+	// 归一（§19.44）：「vim」落库是规范拼法「Vim」——过期那一侧的
+	// 「VS Code」同样不会跟着回来。
+	if len(dim.Values) != 1 || dim.Values[0] != "Vim" {
+		t.Fatalf("values = %v, want [Vim]: 过期那一侧的取值跟着复活了", dim.Values)
 	}
 	if dim.IsExpired(time.Now(), DimensionTTL(DimensionToolPreferences)) {
 		t.Error("合并后仍然是过期的")

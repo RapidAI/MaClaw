@@ -706,6 +706,13 @@ func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 	if canonical == "" {
 		return false
 	}
+	// 归一（§19.44）：冷却与额度比的都是**存进去的那个值**。不归一的话，
+	// LLM 路说「golang」而画像里存着「Go」，这一条会被当成新值：额度多算
+	// 一份，单值维度还会被冷却挡掉（说的话进不了画像）。
+	value = normalizeProfileValue(canonical, value)
+	if value == "" {
+		return false
+	}
 	if c.sessionValueCount(canonical) >= c.sessionLimit(canonical) {
 		// Rate limited: this dimension already took enough **distinct values**
 		// this session（重复说同一个值不算额度 —— §19.69）。

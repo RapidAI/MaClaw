@@ -244,6 +244,9 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 	if newValue == "" {
 		return fmt.Errorf("dimension %s: empty value", dimension)
 	}
+	// 归一（§19.44）：这一维的取值按维度种类归一后再进来 —— LLM 批量路回
+	// 「golang」与关键词路的「Go」是同一个东西，不归一画像里就有两条。
+	newValue = normalizeProfileValue(name, newValue)
 	meta, _ := DimensionMeta(name)
 
 	if dim.UserConfirmed {
@@ -343,10 +346,13 @@ func (m *Model) CorrectDimension(dimension string, value string) error {
 	if value == "" {
 		return fmt.Errorf("dimension %s: empty value", dimension)
 	}
+	// 归一（§19.44）：用户明说「以后用 python」与画像里存着的「Python」是
+	// 同一个值 —— 用户亲口说的那句话也要走同一把尺子。
+	value = normalizeProfileValue(name, value)
 	meta, _ := DimensionMeta(name)
 
 	if meta.Multi {
-		dim.Values = splitUserValues(value)
+		dim.Values = splitUserValues(name, value)
 		dim.Value = primaryValue(dim.Values)
 	} else {
 		dim.Value = value
@@ -665,6 +671,12 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	}
 	meta, _ := DimensionMeta(name)
 
+	// 归一（§19.44）：两边按同一把尺子算 —— 对方推来的「golang」与本机的
+	// 「Go」是同一个东西。不归一的话，合并会把它当成一个新取值并进来
+	// （画像里于是有两条）；单值维度还会被当成值冲突，置信度直接砍半。
+	incoming = normalizeDimensionValues(name, incoming)
+	*dim = normalizeDimensionValues(name, *dim)
+
 	// 哪一边赢（§4.5）：置信度高的赢，相同则 UpdatedAt 新的赢。
 	//
 	// 这一条要在改任何值之前算出来 —— 值冲突时只有赢的那一份留下。以前是
@@ -898,7 +910,7 @@ func primaryValue(values []string) string {
 //
 // 只按明确的分隔符切（「、」「，」「,」「;」「；」「/」），不按「和」切 ——
 // 「Go 和 Rust 团队」切错了比不切更糟。
-func splitUserValues(value string) []string {
+func splitUserValues(dimension string, value string) []string {
 	parts := strings.FieldsFunc(value, func(r rune) bool {
 		switch r {
 		case '、', '，', ',', ';', '；', '/', '\n':
@@ -908,14 +920,18 @@ func splitUserValues(value string) []string {
 	})
 	values := make([]string, 0, len(parts))
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
+		part = normalizeProfileValue(dimension, strings.TrimSpace(part))
 		if part == "" {
 			continue
 		}
 		values = mergeValues(values, part)
 	}
 	if len(values) == 0 {
-		return []string{strings.TrimSpace(value)}
+		fallback := strings.TrimSpace(value)
+		if normalized := normalizeProfileValue(dimension, fallback); normalized != "" {
+			fallback = normalized
+		}
+		return []string{fallback}
 	}
 	return sortValues(values)
 }

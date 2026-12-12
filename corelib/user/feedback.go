@@ -66,6 +66,9 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 	if value == "" {
 		return fmt.Errorf("feedback signal %s needs a value", signal)
 	}
+	// 归一（§19.44）：回流这条路的取值也按维度种类归一 —— 回流与采集写的是
+	// 同一个维度，两条路写出来的取值必须是同一个拼法。
+	value = normalizeProfileValue(canonical, value)
 	evidence := Evidence{
 		Observation: fmt.Sprintf("feedback %s: %s", signal, value),
 		Timestamp:   time.Now(),

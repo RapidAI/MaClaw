@@ -4389,3 +4389,101 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 - 写文档这段时间 origin/main 前进到 `39cf6bb0`（别人那批 ACP 特性，**没碰画像那些文件**）：rebase 之后又把上面两组复跑了一遍，仍全绿 —— **全包回归没在新基线上重跑**，这一点据实记下；
 - gofmt / 编码 / 净删除门禁通过；
 - **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的 `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、`emitDesktopBotIntake` 参数对不上）。错在**他们的文件**上，本轮没碰、也不该由本轮碰（与 §19.67 同一道理：不属画像这一轮的范围）。
+
+## §19.70 取值归一：一把尺子管五扇门
+
+### 查了什么
+
+§19.69「本轮没做的」里记的第一条：**取值归一只做了两条路**。关键词路
+（`evidence.go` 的 `normalizeLangName` / `normalizeToolName`）与纠正识别路
+（`correction.go`）归一，**LLM 批量抽取那条路与工具落库那条路不归一** ——
+批量抽回「偏好语言: golang」原样存成 "golang"，而关键词路存的是 "Go"，
+画像里于是有两条。
+
+同一条列表里的「技术水平的取值在两条采集路里是两种语言」一起处理了：关键词路给
+"senior"，LLM 路按提示原样给「资深」。
+
+### 判据：一把尺子，不是五处各写一遍
+
+§19.69 那句「要动变更层」是准的 —— 归一放在**变更层**，所有写入口共用：
+
+- 维度表加 `kind` 字段（`corelib/user/dimensions.go`）：`preferred_languages` 是
+  语言、`tool_preferences` 是工具、`technical_level` 是水平档位，其余维度是
+  自由文本（不归一）；
+- 唯一入口 `corelib/user/normalize.go` 的
+  `normalizeProfileValue(dimension, value)`：语言走 `normalizeLangName`、工具走
+  `normalizeToolName`、水平走新的 `canonicalExpertiseTier`，自由文本原样返回；
+- **五扇门都走它**：`UpdateDimension`（采集）、`CorrectDimension`（纠正与工具
+  落库）、`MergeDimension`（跨端合并）、`RecordFeedback`（回流）、
+  `Collector.tryUpdate`（采集端的冷却与额度）。
+
+### 三处为什么这么定
+
+1. **档位规范名用英文（beginner / intermediate / senior）**：两条关键词路
+   （`classifyExpertiseLevel` 与 `classifyChineseExpertiseLevel`）给的就是这三个
+   名字，文档里的例子也是（「senior」后说「expert」同档、加强，§12.2）。水平这一维
+   是单值维度，同档的两种拼法只会让结论在两种写法之间跳。
+2. **不按互斥分组泛化到别的维度**：协作节奏那一维同一档的多个说法要**两条都留**
+   （「上午」与「早上」都是，§19.64）。所以归一只落在「这一维的取值就是档位」的
+   那一维上 —— 维度表里的 `kind` 就是这条界线。
+3. **采集端也要归一，而且要归在冷却与额度之前**：冷却比的是「画像里已经有的那个
+   值」。不归一的话，LLM 路说「golang」而画像里存着「Go」，这一条会被当成新值 ——
+   会话额度多算一份，单值维度还会被冷却直接挡掉（用户说的话进不了画像）。
+
+### 顺带修好的两处
+
+- 跨端合并：对方推来的「golang」与本机的「Go」本来会被当成两个取值并进来（画像里
+  于是有两条），单值维度还会被当成值冲突、置信度砍半。现在两边按同一把尺子算。
+- 同一件事说两次（一次 "Go"、一次 "golang"）不再并成两条取值。
+
+### 钉子
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `corelib/user/normalize_test.go` `TestApplyBatchResultsNormalizesLanguageAlias` | LLM 批量路的语言取值归一 |
+| 同文件 `TestApplyBatchResultsNormalizesLevelTier` | LLM 批量路的水平档位归一（中英统一） |
+| 同文件 `TestUpdateDimensionAliasDoesNotDuplicateValues` | 同一件事不并成两条取值 |
+| 同文件 `TestCorrectDimensionNormalizesToolAlias` | 工具落库路的工具名归一 |
+| 同文件 `TestRecordFeedbackNormalizesValue` | 回流路的取值归一 |
+| 同文件 `TestMergeDimensionNormalizesBothSides` | 跨端合并两边按同一把尺子算 |
+| 同文件 `TestCollectorTryUpdateNormalizesBeforeCooldown` | 冷却与额度看到的是存进去的那个值 |
+| 同文件 `TestFreeTextDimensionKeepsItsValue` | 自由文本维度不归一 |
+| 同文件 `TestCollaborationRhythmKeepsBothSpellings` | 协作节奏同档两条都留，且这一维不归一 |
+
+### A/B 掏空五轮
+
+| 轮次 | 掏空什么 | 变红的用例 |
+| --- | --- | --- |
+| 一 | 整个归一关掉 | 9 条（7 条新钉子 + 2 条改了期望的既有测试）；两条「不该归一」的保持绿 |
+| 二 | 档位映射关掉 | 2 条（水平那两条） |
+| 三 | 自由文本误接到档位归一 | 1 条（自由文本那条） |
+| 四 | 合并那侧的归一关掉 | 2 条（合并那两条） |
+| 五 | 拆掉工具分支 + 把协作节奏误标成「要归一」 | 4 条（工具那条 + 协作节奏那条 + 两条跟着工具值走的既有测试） |
+
+### 改了两条既有测试（据实记下）
+
+`corelib/user/model_test.go` 的 `TestSaveAndLoad` 与 `corelib/user/merge_expiry_test.go`
+的 `TestMergeDimensionDropsExpiredValuesWhenRemoteIsFresh` 原来钉的是**未归一的旧拼法**
+（"vim"）。按 §「工具名归一：`Vim` / `vim` / `VS Code` / `vscode` 存成同一个值」，
+落库就该是规范拼法 "Vim"，所以改的是期望值 —— 两处测试各自要测的东西
+（保存不重写旧 JSON 文件 / 过期那一侧的取值不复活）一个字没动。
+
+### 本轮没做的
+
+§19.69 里剩下三条照旧记着：`ExpireStale` 只在载入时跑；多值维度没有维度级条数上限
+（文档缺口）；`ApplyCorrection` 收下 evidence 却不用（非雷区维度留下的是自己合成的
+「User explicitly set to: X」）。
+
+### 验收结果
+
+- `corelib/user` + `corelib/doctor` 全包全绿；
+- 画像子集（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）
+  首次跑有两条红，**都是 Windows 上 TempDir 清理的文件占用**（`TempDir RemoveAll
+  cleanup: The directory is not empty`），断言本身没红；单独复跑这两条全绿 —— 与本轮
+  改动无关（AGENTS.md 记过的既有 flake）；
+- guiapp 全包回归（`go test ./guiapp/ -short -timeout 40m`）全绿 —— `ok  github.com/RapidAI/CodeClaw/guiapp  770.075s`；
+- gofmt / 编码门禁通过；
+- **推上去的那棵树本身编不过**：`origin/main` 带着别人未完成的
+  `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、
+  `emitDesktopBotIntake` 参数对不上）。错在**他们的文件**上，本轮没碰、也不该由本轮
+  碰（与 §19.67 同一道理：不属画像这一轮的范围）。

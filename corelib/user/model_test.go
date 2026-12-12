@@ -217,6 +217,7 @@ func TestSaveAndLoad(t *testing.T) {
 
 	m, _ := NewModel(fp)
 	ev := Evidence{Observation: "uses vim", Timestamp: time.Now(), Source: "pattern"}
+	// 工具名按维度种类归一（§19.44）：「vim」落库是规范拼法「Vim」。
 	m.UpdateDimension("tool_preferences", "vim", ev)
 	m.CorrectDimension("communication_style", "verbose")
 
@@ -231,7 +232,7 @@ func TestSaveAndLoad(t *testing.T) {
 	if err := m.store.db.QueryRow(`SELECT value FROM user_profile_dimensions WHERE name='tool_preferences'`).Scan(&toolPreference); err != nil {
 		t.Fatal(err)
 	}
-	if toolPreference != "vim" {
+	if toolPreference != "Vim" {
 		t.Fatalf("tool preference column = %q", toolPreference)
 	}
 	var observation string
@@ -256,7 +257,7 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 
 	p := m2.GetProfile()
-	if p.ToolPreferences.Value != "vim" {
+	if p.ToolPreferences.Value != "Vim" {
 		t.Errorf("expected 'vim', got %q", p.ToolPreferences.Value)
 	}
 	if len(p.ToolPreferences.Evidence) != 1 || p.ToolPreferences.Evidence[0].Observation != "uses vim" {

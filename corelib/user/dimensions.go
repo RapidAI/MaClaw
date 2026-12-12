@@ -97,6 +97,11 @@ type dimensionMeta struct {
 	TTL time.Duration
 	// Volatile 表示这个维度易变，不走冷却。
 	Volatile bool
+	// kind 决定这一维的取值怎么归一（§19.44）。
+	//
+	// 自由文本维度不归一（沟通方式、办事偏好、领域专长……）—— 那些取值是
+	// 用户自己的话，没有别名表可对。
+	kind valueKind
 	// ExclusiveGroups 是互斥取值分组：同一组里的取值是同一档（互相加强），
 	// 不同组里的取值互斥（换结论、置信度下降）。
 	ExclusiveGroups [][]string
@@ -128,6 +133,9 @@ var dimensionMetas = map[string]dimensionMeta{
 	DimensionTechnicalLevel: {
 		Label: "Technical Level",
 		TTL:   365 * 24 * time.Hour,
+		// 这一维的取值就是**档位**：中英两套说法（资深 / senior）指的是
+		// 同一档，归一到同一个名字（§19.44）。
+		kind: valueKindExpertiseLevel,
 		ExclusiveGroups: [][]string{
 			{"入门", "新手", "初学", "初级", "beginner", "junior", "novice"},
 			{"中级", "intermediate"},
@@ -138,11 +146,16 @@ var dimensionMetas = map[string]dimensionMeta{
 		Label: "Preferred Languages",
 		Multi: true,
 		TTL:   365 * 24 * time.Hour,
+		// 语言有别名（golang / JavaScript / c++）：不归一就是「同一个人
+		// 两种语言」（§19.44）。
+		kind: valueKindLanguage,
 	},
 	DimensionToolPreferences: {
 		Label: "Tool Preferences",
 		Multi: true,
 		TTL:   365 * 24 * time.Hour,
+		// 工具同理：vscode / VS Code / visual studio code 是同一个编辑器。
+		kind: valueKindTool,
 	},
 	DimensionCurrentGoals: {
 		Label:    "Current Goals",
