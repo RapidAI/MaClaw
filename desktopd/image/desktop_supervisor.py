@@ -16,6 +16,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import hmac
+import inspect
 import io
 import json
 import math
@@ -9403,6 +9404,23 @@ APP_MENU_SKIP_CATEGORIES = frozenset((
     "Settings", "DesktopSettings", "X-XFCE-SettingsDialog", "X-XFCE-Settings",
     "X-GNOME-Settings-Panel", "Screensaver",
 ))
+# Session pieces that ship a .desktop file but are not something a person
+# starts from the grid. Match the executable and the desktop id, not a
+# substring, so an application named Picture Composer stays listed.
+APP_MENU_BACKGROUND = frozenset((
+    "picom", "compton", "plank", "x11vnc", "x0vncserver", "vino-server",
+    "xfce4-panel", "xfce4-session", "xfsettingsd", "xfwm4", "xfdesktop",
+    "xfce4-power-manager", "xfce4-notifyd", "xfce4-clipman",
+    "nm-applet", "polkit-gnome-authentication-agent-1",
+    "fcitx", "fcitx5", "ibus-daemon",
+    "at-spi-bus-launcher", "at-spi2-registryd",
+    "light-locker", "xscreensaver", "xfce4-screensaver",
+    "pulseaudio", "pipewire", "wireplumber",
+    "gnome-keyring-daemon", "blueman-applet", "blueman-tray",
+    "system-config-printer-applet", "update-notifier",
+    "xdg-desktop-portal", "xdg-desktop-portal-gtk",
+    "tumblerd",
+))
 
 
 def _png_chunk(tag, data):
@@ -9704,6 +9722,26 @@ def desktop_tokens(value):
     return {part for part in re.split(r"[;,\s]+", value or "") if part}
 
 
+def app_menu_background(desktop_id, names, exec_line):
+    """True for compositors, docks, and remote-desktop daemons.
+
+    picom, Plank, and X11VNC Server show up as ordinary applications. They
+    are how the session starts, not entries a person launches from the grid.
+    """
+    argv = desktop_exec_argv(exec_line)
+    binary = os.path.basename(argv[0]).casefold() if argv else ""
+    if binary.endswith(".py") and len(argv) > 1:
+        binary = os.path.basename(argv[1]).casefold()
+    stem = os.path.splitext(os.path.basename(str(desktop_id or "")))[0].casefold()
+    if binary in APP_MENU_BACKGROUND or stem in APP_MENU_BACKGROUND:
+        return True
+    for name in names or ():
+        label = " ".join(str(name or "").split()).casefold()
+        if label in APP_MENU_BACKGROUND or label == "x11vnc server":
+            return True
+    return False
+
+
 def desktop_exec_argv(exec_line):
     """Exec without freedesktop field codes. Empty when it cannot be split."""
     text = re.sub(r"(?<!%)%[fFuUdDnNickvm]", "", exec_line or "").replace("%%", "%").strip()
@@ -9775,6 +9813,12 @@ def app_menu_rows(dirs=None, icon_fallback=""):
                 continue
             exec_line = fields.get("Exec", "").strip()
             if not exec_line:
+                continue
+            if app_menu_background(path.name, (
+                fields.get("Name", ""),
+                fields.get("Name[zh_CN]", ""),
+                fields.get("Name[zh_CN.UTF-8]", ""),
+            ), exec_line):
                 continue
             try_exec = fields.get("TryExec", "").strip().split()
             if try_exec and shutil.which(try_exec[0]) is None and not os.path.exists(try_exec[0]):
@@ -10025,6 +10069,60 @@ def app_grid_choice(returncode, stdout, stderr, cells):
     return ("close", "")
 
 
+def app_grid_label(name, line_units=22):
+    """At most two lines. A shared prefix must not hide the distinguishing tail.
+
+    LibreOffice Writer, Calc, Impress, Draw, and Math stay different names.
+    A short name stays on one line. A name that fits two lines breaks at a
+    space when that keeps both lines; a longer name keeps its tail.
+    """
+    text = " ".join(str(name or "应用").split()) or "应用"
+    line_units = max(8, int(line_units or 22))
+
+    def units(value):
+        return sum(2 if ord(ch) > 127 else 1 for ch in value)
+
+    def take(value, budget):
+        used, end = 0, 0
+        for index, ch in enumerate(value):
+            width = 2 if ord(ch) > 127 else 1
+            if used + width > budget:
+                break
+            used += width
+            end = index + 1
+        return value[:end]
+
+    if units(text) <= line_units:
+        return text
+    if units(text) <= line_units * 2:
+        split_at = None
+        # The last word is what separates Writer from Calc. Prefer a break
+        # that puts that word alone on the second line when it fits.
+        last_space = text.rfind(" ")
+        if last_space >= 4 and units(text[:last_space]) <= line_units and units(text[last_space + 1:]) <= line_units:
+            split_at = last_space
+        if split_at is None:
+            for index, ch in enumerate(text):
+                if ch != " " or index < 4:
+                    continue
+                if units(text[:index]) <= line_units and units(text[index + 1:]) <= line_units:
+                    split_at = index
+        if split_at:
+            return text[:split_at] + "\n" + text[split_at + 1:]
+        head = take(text, line_units)
+        return head + "\n" + text[len(head):]
+    head = take(text, line_units)
+    tail_budget = line_units - 1
+    used, start = 0, len(text)
+    for index in range(len(text) - 1, -1, -1):
+        width = 2 if ord(text[index]) > 127 else 1
+        if used + width > tail_budget:
+            break
+        used += width
+        start = index
+    return head + "\n…" + text[start:]
+
+
 def app_grid_button_label(index, name):
     """Visible name with a stable number, so a search string is not a button.
 
@@ -10056,21 +10154,45 @@ def app_grid_screen_size():
 
 
 def app_grid_layout(total, screen_width, screen_height):
-    """Centered card that stays inside the screen and never wider than 1280."""
+    """Centered frameless card sized to the icon grid, not the screen.
+
+    Five applications are one row. Extra applications add rows, up to four,
+    then page. The card stays inside the screen and does not grow to 1280
+    just because the desktop is wide.
+    """
     screen_width = max(320, int(screen_width))
     screen_height = max(240, int(screen_height))
-    width = min(1280, screen_width - 40, max(320, screen_width - 80))
-    height = min(760, screen_height - 40, max(280, screen_height - 120))
-    columns = max(3, min(APP_GRID_COLS, (width - 48) // APP_GRID_CELL))
-    rows = max(2, min(4, (height - 132) // APP_GRID_CELL))
+    total = max(0, int(total or 0))
+    cell_w, cell_h = 156, 128
+    fit_cols = max(1, min(APP_GRID_COLS, (screen_width - 48) // (cell_w + 12)))
+    fit_rows = max(1, min(4, (screen_height - 160) // (cell_h + 8)))
+    if total <= 0:
+        columns, rows = min(3, fit_cols), 1
+    else:
+        columns = min(fit_cols, total)
+        rows = min(fit_rows, max(1, (total + columns - 1) // columns))
+        if rows > 1 and columns < fit_cols:
+            columns = fit_cols
+            rows = min(fit_rows, max(1, (total + columns - 1) // columns))
+    while rows > 1 and rows * (cell_h + 8) + 108 > screen_height - 48:
+        rows -= 1
+    width = columns * (cell_w + 12) + 36
+    height = rows * (cell_h + 8) + 108
+    width = min(width, max(200, screen_width - 24))
+    height = min(height, max(160, screen_height - 48))
+    width = max(min(280, screen_width - 24), width)
     return {
         "width": width,
         "height": height,
         "columns": columns,
         "rows": rows,
         "page_size": columns * rows,
-        "x": max(0, (int(screen_width) - width) // 2),
-        "y": max(0, (int(screen_height) - height) // 2),
+        "x": max(0, (screen_width - width) // 2),
+        "y": max(0, (screen_height - height) // 2),
+        "cell_w": cell_w,
+        "cell_h": cell_h,
+        "screen_w": screen_width,
+        "screen_h": screen_height,
     }
 
 
@@ -10146,8 +10268,12 @@ def app_grid_icon_png(path, size=APP_GRID_ICON):
 
 
 def app_grid_menu_script():
-    """Tkinter window: search as you type, click an icon or its name to launch."""
-    return r'''
+    """Tkinter window: search as you type, click an icon or its name to launch.
+
+    The label helper is the same function the tests call, copied into the
+    child so a Name is folded the same way on both sides.
+    """
+    return inspect.getsource(app_grid_label) + r'''
 import os, sys
 rows, layout, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
@@ -10179,32 +10305,18 @@ def load_layout(path):
 items = load_rows(rows)
 box = load_layout(layout)
 root = tk.Tk()
-root.title("应用")
 root.configure(bg="#f4f7fc")
+# No title bar. A normal "应用" window is not a start-menu card. picom
+# clips this overrideredirect window to the same 16px radius as other windows.
+root.overrideredirect(True)
 root.geometry("%dx%d+%d+%d" % (box["width"], box["height"], box["x"], box["y"]))
 root.resizable(False, False)
-root.attributes("-topmost", True)
 try:
-    root.attributes("-alpha", 0.94)
+    root.attributes("-topmost", True)
 except tk.TclError:
     pass
 try:
-    root.tk.call("tk::unsupported::MacWindowStyle", "style", root._w, "help", "noActivates")
-except tk.TclError:
-    pass
-# Rounded translucent card. picom clips the window; the shape keeps the
-# corners round when compositing is off.
-try:
-    radius = 22
-    w, h = box["width"], box["height"]
-    root.tk.call("tk", "scaling")
-    shape = tk.Canvas(root, width=w, height=h, highlightthickness=0, bg="#f4f7fc")
-    shape.place(x=0, y=0)
-    shape.create_rectangle(radius, 0, w - radius, h, fill="#f4f7fc", outline="")
-    shape.create_rectangle(0, radius, w, h - radius, fill="#f4f7fc", outline="")
-    for x0, y0 in ((0, 0), (w - radius * 2, 0), (0, h - radius * 2), (w - radius * 2, h - radius * 2)):
-        shape.create_oval(x0, y0, x0 + radius * 2, y0 + radius * 2, fill="#f4f7fc", outline="")
-    shape.lower()
+    root.attributes("-alpha", 0.96)
 except tk.TclError:
     pass
 result = {"action": "close", "value": ""}
@@ -10214,6 +10326,10 @@ query = tk.StringVar()
 def finish(action, value=""):
     result["action"] = action
     result["value"] = value
+    try:
+        root.grab_release()
+    except tk.TclError:
+        pass
     root.quit()
 
 def matched():
@@ -10224,13 +10340,31 @@ def matched():
 
 page = {"n": 0}
 
+def card_for(count_n):
+    columns = max(1, box.get("columns", 5))
+    max_rows = max(1, box.get("rows", 4))
+    # Keep the columns chosen when the menu opened. Shrinking to one column
+    # after a search makes the card narrower than the icon and clips the name.
+    cols = columns
+    rows_n = min(max_rows, max(1, (count_n + cols - 1) // cols)) if count_n else 1
+    while rows_n > 1 and rows_n * (box.get("cell_h", 128) + 8) + 108 > box.get("screen_h", box["height"]) - 48:
+        rows_n -= 1
+    cell_w = box.get("cell_w", 156)
+    cell_h = box.get("cell_h", 128)
+    screen_w = box.get("screen_w", box["width"])
+    screen_h = box.get("screen_h", box["height"])
+    width = min(max(200, screen_w - 24), max(min(280, screen_w - 24), cols * (cell_w + 12) + 36))
+    height = min(max(160, screen_h - 48), rows_n * (cell_h + 8) + 108)
+    return cols, rows_n, width, height, max(0, (screen_w - width) // 2), max(0, (screen_h - height) // 2)
+
 def paint():
     for child in body.winfo_children():
         child.destroy()
     images.clear()
     shown = matched()
-    columns = max(1, box.get("columns", 5))
-    rows_n = max(1, box.get("rows", 4))
+    columns, rows_n, width, height, origin_x, origin_y = card_for(len(shown))
+    root.geometry("%dx%d+%d+%d" % (width, height, origin_x, origin_y))
+    box["width"], box["height"] = width, height
     page_size = columns * rows_n
     pages = max(1, (len(shown) + page_size - 1) // page_size) if shown else 1
     page["n"] = min(page["n"], pages - 1)
@@ -10240,7 +10374,7 @@ def paint():
     for index, item in enumerate(cells):
         name, icon, desktop_id = item
         col, row_i = index % columns, index // columns
-        cell = tk.Frame(body, bg="#f4f7fc", width=box.get("cell", 128), height=box.get("cell", 128))
+        cell = tk.Frame(body, bg="#f4f7fc", width=box.get("cell_w", 156), height=box.get("cell_h", 128))
         cell.grid(row=row_i, column=col, padx=6, pady=4)
         cell.grid_propagate(False)
         photo = None
@@ -10255,13 +10389,14 @@ def paint():
         else:
             letter = (name.strip()[:1] or "?").upper()
             icon_label = tk.Label(cell, text=letter, bg="#4285f4", fg="white", width=4, height=2, font=("Noto Sans CJK SC", 16, "bold"))
-        icon_label.pack(pady=(8, 2))
-        short = name if len(name) <= 12 else name[:11] + "…"
-        name_label = tk.Label(cell, text=short, bg="#f4f7fc", fg="#1f2933", font=("Noto Sans CJK SC", 10))
+        icon_label.pack(pady=(6, 2))
+        name_label = tk.Label(cell, text=app_grid_label(name), bg="#f4f7fc", fg="#1f2933", font=("Noto Sans CJK SC", 9), justify="center")
         name_label.pack()
         def launch(_event=None, desktop_id=desktop_id):
             finish("launch", desktop_id)
+            return "break"
         for widget in (cell, icon_label, name_label):
+            launchers.add(widget)
             widget.bind("<Button-1>", launch)
     prev.configure(state=("normal" if page["n"] > 0 else "disabled"))
     nxt.configure(state=("normal" if page["n"] + 1 < pages else "disabled"))
@@ -10291,12 +10426,41 @@ nxt = tk.Button(foot, text="下一页", command=lambda: step(1), relief="flat", 
 nxt.pack(side="left", padx=8)
 tk.Button(foot, text="关闭", command=lambda: finish("close"), relief="flat", bg="#e7edf5").pack(side="right")
 query.trace_add("write", on_type)
-root.bind("<Escape>", lambda _event: finish("close"))
+root.bind_all("<Escape>", lambda _event: finish("close"))
 root.protocol("WM_DELETE_WINDOW", lambda: finish("close"))
-# A click on the empty card closes. Clicks on an icon or its name launch,
-# and must not also be treated as clicking outside the menu.
-root.bind("<Button-1>", lambda event: finish("close") if event.widget in (root, body, foot, bar) else None)
+# A click on the empty card, or outside the frameless card, closes.
+# A click on an icon or its name launches and must not also close.
+launchers = set()
+
+def on_click(event):
+    widget = event.widget
+    if widget in launchers:
+        return
+    if widget in (root, body, foot, bar):
+        finish("close")
+        return
+    left, top = root.winfo_rootx(), root.winfo_rooty()
+    if event.x_root < left or event.y_root < top or event.x_root >= left + box["width"] or event.y_root >= top + box["height"]:
+        finish("close")
+root.bind_all("<Button-1>", on_click)
 paint()
+# overrideredirect drops the title bar and also drops keyboard focus.
+# Map first, then a global grab, so Escape and the search box still work.
+root.withdraw()
+root.update_idletasks()
+root.deiconify()
+root.geometry("%dx%d+%d+%d" % (box["width"], box["height"], box["x"], box["y"]))
+try:
+    root.lift()
+    root.focus_force()
+    entry.focus_set()
+    root.grab_set_global()
+except tk.TclError:
+    try:
+        root.grab_set()
+    except tk.TclError:
+        pass
+    entry.focus_set()
 if os.environ.get("MACLAW_APP_GRID_SELFTEST") == "1":
     root.after(30, lambda: finish(os.environ.get("MACLAW_APP_GRID_ACTION", "close"), os.environ.get("MACLAW_APP_GRID_VALUE", "")))
 root.mainloop()
@@ -10326,8 +10490,8 @@ def app_grid_rows_text(rows):
 
 def app_grid_layout_text(layout):
     return "\n".join("%s=%d" % (key, int(layout[key])) for key in (
-        "width", "height", "columns", "rows", "x", "y",
-    )) + "\ncell=%d\n" % APP_GRID_CELL
+        "width", "height", "columns", "rows", "x", "y", "cell_w", "cell_h", "screen_w", "screen_h",
+    )) + "\n"
 
 
 def app_grid_show(rows, query="", page=0):

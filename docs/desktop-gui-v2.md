@@ -61,7 +61,7 @@ curl -sI -H "Authorization: Bearer $T" \
 | 能力 | 说明 |
 | --- | --- |
 | 桌面 | Debian 12 + XFCE(xfwm4、Thunar、xfce4-terminal、Mousepad、LibreOffice Writer),`startxfce4` 启动;没有 XFCE 的旧镜像自动回退 fluxbox |
-| 外观 | 默认主题 `soft25`:浅灰蓝斜向渐变壁纸、浅色 Arc GTK/xfwm4 主题、Papirus 图标、Noto Sans CJK SC;无顶部面板、无桌面图标;底部居中圆角半透明 Plank dock 最左边是彩色应用网格,然后钉扁平浏览器、深色 >_ 终端、黄色文件夹、灰色主目录和彩色三角「窗口」项(网格列出已安装应用,带图标和名称,可搜索,不收设置项和 NoDisplay;Writer、Mousepad 在网格里,不占任务栏;运行中的程序带指示点、点自己的图标切换;「窗口」项列出已打开窗口并可切换、最小化、关闭,不是完整任务栏;hide-mode none 加 xfwm4 `margin_bottom=56`,最大化停在 dock 上方);picom(xrender、窗口圆角 16px、最大化/全屏保持直角、阴影+短淡入淡出、无 GPU)。见下文「桌面主题」 |
+| 外观 | 默认主题 `soft25`:浅灰蓝斜向渐变壁纸、浅色 Arc GTK/xfwm4 主题、Papirus 图标、Noto Sans CJK SC;无顶部面板、无桌面图标;底部居中圆角半透明 Plank dock 最左边是彩色应用网格,然后钉扁平浏览器、深色 >_ 终端、黄色文件夹、灰色主目录和彩色三角「窗口」项(网格列出已安装应用,名称最多两行并保留能区分的后缀,无标题栏,卡片尺寸随网格而不铺满屏幕,可搜索,不收设置项、NoDisplay 和 picom/Plank/X11VNC 这类后台组件;Writer、Mousepad 在网格里,不占任务栏;运行中的程序带指示点、点自己的图标切换;「窗口」项列出已打开窗口并可切换、最小化、关闭,不是完整任务栏;hide-mode none 加 xfwm4 `margin_bottom=56`,最大化停在 dock 上方);picom(xrender、窗口圆角 16px、最大化/全屏保持直角、阴影+短淡入淡出、无 GPU)。见下文「桌面主题」 |
 | 浏览器 | Chromium,CDP 端口经 token gate 暴露;登录态写在每用户 profile 卷里 |
 | 共用浏览器 | 面板/底部 dock 的“网络浏览器”、应用菜单、`xdg-open`/`exo-open`、`x-www-browser` 都进入**同一个**受监管 Chromium(同 profile、同登录态、带 CDP):有窗口就恢复并激活(含最小化窗口),带链接就作为新标签打开;浏览器被关掉/崩溃时只重启浏览器(恢复 CDP 与登录态),不会再起第二套桌面。实现见 `desktop_supervisor.py browser` 与 `/usr/bin/maclaw-browser`、`/etc/chromium.d/zz-maclaw-shared-browser` |
 | 中文输入 | fcitx5 + 拼音,默认输入法列表 `keyboard-us` + `pinyin`,**Ctrl+Space** 切换;`GTK_IM_MODULE/QT_IM_MODULE/XMODIFIERS=fcitx`,`LANG=zh_CN.UTF-8` |

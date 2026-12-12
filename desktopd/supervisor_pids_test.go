@@ -281,6 +281,11 @@ write("gone.desktop", "[Desktop Entry]\nType=Application\nName=Gone\nExec=true\n
 write("kdeonly.desktop", "[Desktop Entry]\nType=Application\nName=KDE\nExec=true\nOnlyShowIn=KDE;\n")
 write("service.desktop", "[Desktop Entry]\nType=Application\nName=服务\nDBusActivatable=true\n")
 write("missing.desktop", "[Desktop Entry]\nType=Application\nName=缺失\nExec=/usr/bin/missing-tool\nTryExec=/usr/bin/missing-tool\n")
+write("picom.desktop", "[Desktop Entry]\nType=Application\nName=picom\nExec=picom\nCategories=Utility;\n")
+write("plank.desktop", "[Desktop Entry]\nType=Application\nName=Plank\nExec=plank\nCategories=Utility;\n")
+write("x11vnc.desktop", "[Desktop Entry]\nType=Application\nName=X11VNC Server\nExec=x11vnc -forever\nCategories=Network;RemoteAccess;\n")
+write("picture.desktop", "[Desktop Entry]\nType=Application\nName=Picture Composer\nExec=picture-composer %F\nCategories=Graphics;\n")
+write("picom-bin.desktop", "[Desktop Entry]\nType=Application\nName=Compositor\nExec=/usr/bin/picom --experimental-backends\nCategories=Utility;\n")
 rows = sup.app_menu_rows([apps])
 names = [item[0] for item in rows]
 ids = [item[2] for item in rows]
@@ -325,8 +330,18 @@ launcher = (root / "home/desktop/.local/share/applications/maclaw-apps.desktop")
 print("desktop_supervisor.py apps" in launcher, "NoDisplay=true" in launcher, "xfce4-panel" not in launcher)
 print(all((root / path.lstrip("/")).is_file() for path in sup.DOCK_ICON.values()))
 print((root / "home/desktop/.config/plank/dock1/launchers/applications.dockitem").is_file())
+office = [sup.app_grid_label(name) for name in ("LibreOffice Writer", "LibreOffice Calc", "LibreOffice Impress", "LibreOffice Draw", "LibreOffice Math")]
+print(len(set(office)) == 5, all(name.split()[-1] in label and label.count("\n") <= 1 for name, label in zip(("LibreOffice Writer", "LibreOffice Calc", "LibreOffice Impress", "LibreOffice Draw", "LibreOffice Math"), office)), sup.app_grid_label("Writer") == "Writer", sup.app_grid_label("LibreOffice Writer Extra").split("\n")[-1] == "Extra")
+longs = [sup.app_grid_label("LibreOfficeSharedPrefixName" + tail) for tail in ("Writer", "Calc")]
+print(longs[0] != longs[1], "Writer" in longs[0], "Calc" in longs[1], longs[0].count("\n") <= 1)
+card = sup.app_grid_layout(5, 1440, 900)
+print(card["width"] < 900, card["height"] < 420, card["columns"] == 5, card["rows"] == 1, card["width"] + card["x"] <= 1440, card["height"] + card["y"] <= 900)
+short = sup.app_grid_layout(40, 800, 480)
+print(short["height"] + short["y"] <= 480, short["width"] + short["x"] <= 800, short["rows"] < 4)
+print("overrideredirect(True)" in script, "root.title" not in script, "name[:11]" not in script, "Escape" in script, "Keep the columns" in script)
+print("picom" not in names, "Plank" not in names, "X11VNC Server" not in names, "Picture Composer" in names, "Compositor" not in names)
 `)
-	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue"
+	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True"
 	if out != want {
 		t.Fatalf("app grid: %q", out)
 	}
