@@ -103,14 +103,16 @@ func resolveServiceBotRole(cfg corelib.AppConfig, role string) (corelib.MaclawLL
 		// decision path down: the decision follows the foreground role,
 		// which is where it ran before the role existed.
 		if role == LLMRoleDecision {
-			return resolveServiceBotRole(cfg, LLMRoleForeground)
+			return ResolveLLMRole(cfg, LLMRoleForeground)
 		}
 	}
 	if role == LLMRoleDecision {
-		// An unset decision follows the foreground role. The decision is
-		// asked on every message, so it cannot be left on the flat
-		// current provider while the conversation runs elsewhere.
-		return resolveServiceBotRole(cfg, LLMRoleForeground)
+		// An unset decision follows the foreground role, and the foreground
+		// role is resolved the way every other caller resolves it: the
+		// owner's own pin first, the service after it. The decision is
+		// asked on every message, so it cannot be left on the flat current
+		// provider while the conversation runs elsewhere.
+		return ResolveLLMRole(cfg, LLMRoleForeground)
 	}
 	if role == LLMRoleGrounder && mode != corelib.MaclawHubBotRoleInherit {
 		return corelib.MaclawLLMConfig{}, ErrGrounderUnused

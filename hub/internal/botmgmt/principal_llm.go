@@ -80,6 +80,10 @@ type PrincipalLLMRolesInput struct {
 	Background  PrincipalLLMRoleInput `json:"background"`
 	ComputerUse PrincipalLLMRoleInput `json:"computer_use"`
 	Grounder    PrincipalLLMRoleInput `json:"grounder"`
+	// Decision is the model that decides what a message means. It inherits
+	// by default: an owner who did not choose one keeps the foreground
+	// model, which is what every bot ran on before this role existed.
+	Decision PrincipalLLMRoleInput `json:"decision"`
 }
 
 // PrincipalLLMView is what the settings UI reads back. The key stays in the
@@ -134,6 +138,9 @@ type PrincipalLLMRolesView struct {
 	Background  PrincipalLLMRoleView `json:"background"`
 	ComputerUse PrincipalLLMRoleView `json:"computer_use"`
 	Grounder    PrincipalLLMRoleView `json:"grounder"`
+	// Decision is the model that decides what a message means. Inherit
+	// means the decision follows the foreground role.
+	Decision PrincipalLLMRoleView `json:"decision"`
 }
 
 // ownerLLMOverrideOf returns the override stored for an owner, or nil when
