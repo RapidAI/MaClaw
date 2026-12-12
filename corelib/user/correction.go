@@ -123,6 +123,12 @@ func DetectCorrections(msg string) []Correction {
 		if standingScopePattern.MatchString(clause) {
 			standing = true
 		}
+		// 「以后不用再禁 Python 了」是**解除**，不是又一条禁令（§19.109）：
+		// 这一小句说的是「那条不算数了」，不是「别用 Python」。
+		if clauseIsUnban(clause) {
+			continue
+		}
+
 		if oneOffScopePattern.MatchString(clause) {
 			// 「这次别用 PDF」是一次性吐槽，不能当雷区（§17.1）。
 			continue
@@ -167,6 +173,107 @@ func DetectCorrections(msg string) []Correction {
 		}
 	}
 	return out
+}
+
+// unbanRules 是**明说解禁**的那几条。
+//
+// 它们同时是「这一小句不是新的禁令」的判据：「以后不用再禁 Python 了」
+// 说的是「那条不算数了」，不是「别用 Python」—— 两边都当成禁令的话，画像
+// 里会多一条「再禁 Python」这种用户没说过的话（§19.109）。
+var unbanRules = []*regexp.Regexp{
+	// 「以后不用再禁 Python 了」
+	regexp.MustCompile(`(?:从今以后|以后|今后)?\s*(?:不用|不要|别|不再|甭)\s*(?:再)?\s*禁\s*(.+)`),
+	// 「解禁 Python」
+	regexp.MustCompile(`解禁\s*(.+)`),
+	// 「取消 Python 的禁令」
+	regexp.MustCompile(`取消\s*(.+?)\s*的?\s*(?:禁令|禁忌|限制|规矩)`),
+	// 「Python 那条禁令不算了」
+	regexp.MustCompile(`(.+?)\s*的?\s*(?:禁令|禁忌)\s*(?:不算|取消|作废|解除|不用了)`),
+}
+
+// clauseIsUnban 说这一小句是**解除**，不是一条新的禁令。
+func clauseIsUnban(clause string) bool {
+	for _, pattern := range unbanRules {
+		if pattern.MatchString(clause) {
+			return true
+		}
+	}
+	return false
+}
+
+// liftRules 是「解除」的认法表。
+//
+// 只收**明说解除**的句子：用户得说「那条不算数了」或者「可以用了」——
+// 关键词推断出来的偏好（「这个项目用 Python 写的」）不是解除，猜错一次就是
+// 撤掉一条用户明说的禁令（§19.109）。
+var liftRules = []*regexp.Regexp{
+	// 「以后可以用 Python 了」
+	regexp.MustCompile(`(?:从今以后|以后|今后)?\s*(?:就)?(?:可以|能)\s*(?:再)?(?:用|使用)?\s*(.+)`),
+	// 「Python 可以用了」—— 那件事在标记**前面**。
+	regexp.MustCompile(`(.+?)\s*(?:可以|能)(?:再)?(?:用|使用)?\s*了\s*$`),
+	// 「以后不用再禁 Python 了」
+	regexp.MustCompile(`(?:从今以后|以后|今后)?\s*(?:不用|不要|别|不再|甭)\s*(?:再)?\s*禁\s*(.+)`),
+	// 「解禁 Python」
+	regexp.MustCompile(`解禁\s*(.+)`),
+	// 「取消 Python 的禁令」
+	regexp.MustCompile(`取消\s*(.+?)\s*的?\s*(?:禁令|禁忌|限制|规矩)`),
+	// 「Python 那条禁令不算了」
+	regexp.MustCompile(`(.+?)\s*的?\s*(?:禁令|禁忌)\s*(?:不算|取消|作废|解除|不用了)`),
+	// 英文：「you can use Python again」「stop banning Python」
+	regexp.MustCompile(`(?i)(?:you|we|i)\s+can\s+(?:use\s+)?(.+?)\s+again\b`),
+	regexp.MustCompile(`(?i)(?:stop|drop|lift|remove)\s+(?:the\s+)?(?:ban|bans|banning|prohibition|prohibiting)\s+(?:on\s+|against\s+)?(.+)`),
+}
+
+// DetectLifts 找出一条消息里明确的「解除」。
+//
+// 返回的是**候选**：那件事是不是画像里真有一条雷区，模型层才认得（要对着
+// 画像里的取值比 —— §19.109）。
+//
+// 一次性吐槽不算解除（「这次先别用 PDF 了」说的是这一回，§17.1）。
+func DetectLifts(msg string) []string {
+	msg = strings.TrimSpace(msg)
+	if msg == "" {
+		return nil
+	}
+	var out []string
+	for _, clause := range splitCorrectionClauses(msg) {
+		clause = strings.TrimSpace(clause)
+		if clause == "" {
+			continue
+		}
+		// 一次性的吐槽不是立场（§17.1），更不是解除。
+		if oneOffScopePattern.MatchString(clause) {
+			continue
+		}
+		for _, pattern := range liftRules {
+			loc := pattern.FindStringSubmatchIndex(clause)
+			if loc == nil || loc[2] < 0 {
+				continue
+			}
+			object := cleanCorrectionObject(clause[loc[2]:loc[3]])
+			if object == "" {
+				continue
+			}
+			// 折词那把尺子（与雷区取值同一把，§19.65）：「提醒我」折成
+			//「提醒」—— 解除说的与当初禁的是同一件事，才算解除。
+			content := TabooObjectContent(object)
+			if content == "" {
+				continue
+			}
+			out = append(out, content)
+			break
+		}
+	}
+	return out
+}
+
+// liftEvidence 是解除留下的那一条证据。
+func liftEvidence(value string) Evidence {
+	return Evidence{
+		Observation: fmt.Sprintf("用户解除雷区: %s", value),
+		Timestamp:   time.Now(),
+		Source:      "correction",
+	}
 }
 
 // negationMarkers 是「不要 X」这类否定标记。
@@ -441,6 +548,13 @@ func (m *Model) ApplyCorrection(dimension string, value string, evidence Evidenc
 	if canonical == DimensionTaboos {
 		return m.UpdateDimension(canonical, value, evidence)
 	}
+	// **同一条取值的正向纠正撤掉那条雷区**（§19.109）：画像同时说「禁用
+	// Python」与「偏好 Python」是自相矛盾（§17.1 的第三类离谱项），而雷区
+	// 是永不过期的硬过滤 —— 那条禁令挂着，用户等于没法用那个语言。
+	//
+	// 只认**同一个取值**：「以后都用 Go 了」不解除 Python 的禁令 —— 那是
+	// 另一件事，不是改口。
+	m.liftTabooForCorrection(canonical, value, liftEvidence(value))
 	return m.CorrectDimensionWithEvidence(canonical, value, evidence)
 }
 

@@ -901,7 +901,7 @@ owner id 的归一只有一个口径（`corelib/user/model.go` `NormalizeOwnerID
 
 ### 12.2 缺陷二：单值维度装不下多值偏好
 
-**事实**：`ProfileDimension.Value` 是**单个 string**，而 `UpdateDimension` 的矛盾分支是 `dim.Value = newValue`（`corelib/user/model.go:122`）—— **新值直接覆盖旧值**。
+**事实**：`ProfileDimension.Value` 是**单个 string**，而 `UpdateDimension` 的矛盾分支是 `dim.Value = newValue`（`corelib/user/model.go:139`）—— **新值直接覆盖旧值**。
 
 **这与本方案直接冲突**：
 
@@ -3024,7 +3024,8 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | 「每次」不算一次性吐槽 | **✓ 已做**（2026-12-13，§19.103）：立场词表认「每次」（立场成立，那句话不再被整句跳过）+ 折词那把尺子把它从对象两头剥掉（折出「测试」不是「每次都写测试」这种死关键词）—— 两处共用**一份**词表（§19.65） | —— |
 | 雷区对象里的「我」与客套话没剥（折出「我需求」「邮件给我」这种死关键词） | **✓ 已做**（2026-12-13，§19.105）：末尾的客套话（「给我」）与说话人自己（「我」「我们」）剥掉，动作词后面紧跟的受事代词也剥掉（问我需求 → 需求）；剥成半截词（「提醒」→「醒」）就不剥 | —— |
 | 雷区的**两条写入口**落成两条（同一句禁令存两遍） | **✓ 已做**（2026-12-13，§19.107）：关键词路与纠正路改用**同一把**尺子取对象（`cleanObjectText`）—— 同一句「以后别用 Python 了」不再落成「用 Python」与「Python」两条 | —— |
-| 用户**没法解除**一条雷区 | **没做**（2026-12-13，§19.107 第六节）：§19.69 的口径是「雷区说过就不该过期 —— 要解除得由用户显式纠正或直接删掉」，但代码里**既没有删通路**，显式纠正也**只加不减**（`ApplyCorrection` 不动雷区）：用户说「以后用 Python 了」，那条永不过期的硬过滤还挂着，而画像同时又记着「偏好语言 = Python」（§17.1 的第三类离谱项） | 要先定「什么算解除」：用户改口说「以后用 Python 了」算不算？「Python 和 Go 都用」**不算**（那不是解除，是并用）。这条要单独一轮 |
+| 用户**没法解除**一条雷区 | **已做**（2026-12-13，§19.109）：判据定案 —— 只认**用户明说**的解除（显式解除句 + **同一条取值的正向纠正**），只撤**同一个取值**；实现是**逐值墓碑**（`Dimension.ValueClearedAt`）+ 合并按墓碑对账 —— 撤掉的那一条跨端不复活 | 「以后用 Python 了」**算**解除（画像不能同时说「禁用 Python」与「偏好 Python」，§17.1 的第三类离谱项）；「Python 和 Go 都用」**不算**（并用不是解除）；关键词推断**不**算；一次性的许可以**不**算。**直接删掉**那条（用工具删某一条）还没做 —— 见下一行 |
+| 用工具删掉**某一条**雷区（§19.69 的「直接删掉」） | **没做**（2026-12-13，§19.109）：`manage_user_model` 的 `reset` 是**整条维度**删除，「把雷区里 PDF 那条删掉」现在只能整条清 | 下一轮补一个逐值删除的动词 |
 | 词表没覆盖「用中文回答」这种说法 | **没做**（2026-12-13，§19.107 第八节）：沟通方式的词表只收了「中文回我」—— 用户说「以后一律用中文回答」时**什么都不记**（立场词「一律」是认得的，「以后一律用 Rust 写服务」就认得；缺的是这个说法本身） | 词表是「说法」的集合，不是「意思」的集合 —— 补词是安全的（多认一种说法，不会认错），但要一条钉子钉住新说法 |
 | 长期否定（「以后不写 X」）没落成雷区 | **没做**（2026-12-12，§19.95 第五节）：「以后不写 Python」这类句子照旧**不落** —— 它原先会被记成**正面偏好**「偏好语言 = Python」，那是 §17.1 的第三类离谱项，§19.95 已经堵上；现在它什么都不记 | 通用否定（「不 + 动词」）只用来**挡掉正面偏好**，不加进雷区标记表 —— 猜错一次就是一条永不过期的**硬过滤**（§10.3 的「宁可漏、不可错」）。那正是上一行那条缺口的另一半：批量路要能落雷区，得先让模型回传出处 |
 
@@ -3888,22 +3889,22 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D1 | 人层上云、机层留本机 | `guiapp/app_profile_sync.go:732` 只把 10 条**存储**维度写进云端文档；机层候选（`guiapp/bubao_profile_recall.go`）只在本机 | ✓ |
 | D2 | Hub 一份文档 + `if_match_revision` | 客户端 `guiapp/app_profile_sync.go:457` 推 `if_match_revision`；服务端 `hub/internal/httpapi/profile_handler.go` 判 409 | ✓ |
 | D3 | 维度表 | `corelib/user/dimensions.go:55`（10 条存储维度）/ `:79`（8 条人层维度） | ✓（8 vs 10 的口径见 §19.1） |
-| D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:905` `MergeDimension` | ✓ |
+| D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:1126` `MergeDimension` | ✓ |
 | D5 | M8 素材口径与守门不动 | 四道守门原样：空壳过滤 `guiapp/bubao_profile.go:216`、机器词泄漏 `:1099`、依据接地 `:953` + 点名守门 `bubaoProfileSuggestionGrounded` `:927` | ✓ 一条没松 |
 | D6 | F1 分层贯通 | `guiapp/profile_kill_switch.go:24` 人层只改措辞与取舍 | ✓ |
 | D7 | 账号 + scope 两级目录 | `hub/internal/httpapi/profile_tenant_scope.go:33` `profileAccountKey`（键里带租户）+ scope 键 | ✓ |
-| D8 | `Value` 保留 + `Values []string` + 取值级时刻 `ValueUpdatedAt` + 删除标记 `ClearedAt` | `corelib/user/model.go:19`（`ValueUpdatedAt` `:38`、`ClearedAt` `:46`） | ✓（轮五十八/五十九后结构变过） |
+| D8 | `Value` 保留 + `Values []string` + 取值级时刻 `ValueUpdatedAt` + 删除标记 `ClearedAt` | `corelib/user/model.go:19`（`ValueUpdatedAt` `:38`、`ClearedAt` `:46`、**逐值墓碑 `ValueClearedAt` `:58`**） | ✓（轮五十八/五十九后结构变过） |
 | D9 | 不合并 | 存储 10 条、人层 8 条各自独立（`dimensions.go:55` / `:79`） | ✓ |
 | D10 | 必须落盘 | `corelib/user/model_sqlite.go:35` SQLite 存储（不是内存存储） | ✓ |
 | D11 | 渲染进**已有**两个偏好通道 | `guiapp/profile_kill_switch.go:24`（布宝/偏好通道）+ `:127`（提示词段）+ `guiapp/desktop_bot_understand.go:741`（MBot 的 `user preferences:` 段）。人层的裁剪点收在**一处** `profileHumanLayerCut`（`:69`）—— 记录与注入同一把尺子（§19.83）。**轻量轮次上「这一轮没进」也照实记**（`:160` 选 kind、`:181` 记录，接线在 `guiapp/im_system_prompt.go:67`，kind 本身在 `corelib/user/mode.go:65`）—— §19.86 | ✓ 没另开通道 |
-| D12 | 事件驱动 + 稳定维度 1 天冷却 | `corelib/user/evidence.go:777` `cooldownBlocks`；**两条采集路都走**它（关键词那条与 LLM 批量那条都经 `tryUpdate`）。**但雷区那一维两条路不一样**：LLM 批量路不写雷区（§19.87） | ✓ |
+| D12 | 事件驱动 + 稳定维度 1 天冷却 | `corelib/user/evidence.go:791` `cooldownBlocks`；**两条采集路都走**它（关键词那条与 LLM 批量那条都经 `tryUpdate`）。**但雷区那一维两条路不一样**：LLM 批量路不写雷区（§19.87） | ✓ |
 | D13 | 易变 = 当前主线、协作节奏 | `corelib/user/dimensions.go:164` / `:175` `Volatile: true`（就这两条） | ✓ |
 | D14 | 回流信号 5 类 | `corelib/user/feedback.go:57` `RecordFeedback` | ✓ |
 | D15 | 跳过不定雷区（只 +0.1） | 同上 | ✓ |
 | D16 | 只影响排序与取舍，不放松守门 | `guiapp/bubao_profile.go:1511` `bubaoProfileHumanGuards`（类型在 `guiapp/bubao_profile_decision.go:683`；只有 on 模式下才有值） | ✓ |
 | D17 | 每账号每日 ≤ 9 次，四点共享，计数存 Hub | 客户端上限 `corelib/user/budget.go:12` = 9；闸门 `guiapp/app_profile_budget.go:40`；本机兜底那份按**账号**分桶 `corelib/user/budget.go:49`（键 `:116`）+ 账号身份 `guiapp/app_profile_budget.go:103`；Hub 上限 `hub/internal/httpapi/profile_handler.go:29` = 9，串行锁 `:518` | ✓ 两端同一个数、同一把尺子（账号级，§19.91） |
 | D18 | TTL 分档 30/14/180/365 天 | `corelib/user/dimensions.go:114` 起 `dimensionMetas`（表体到 `:190`） | ✓ |
-| D19 | 过期语义照记忆层 | `corelib/user/model.go:784` `ExpireStale`（置信度归零、值保留，`:803-805`）；**结算在写那条路也做**：`Save()` `:492` → `expireStaleLocked` `:792` | ✓（轮五十七起；载入时那次结算仍在 `:131`） |
+| D19 | 过期语义照记忆层 | `corelib/user/model.go:1004` `ExpireStale`（置信度归零、值保留，`:1023-1025`）；**结算在写那条路也做**：`Save()` `:712` → `expireStaleLocked` `:1012` | ✓（轮五十七起；载入时那次结算仍在 `:143`） |
 | D20 | 召回 → 排序 → 生成 → 守门 | `bubao_profile_recall.go` → `bubao_profile_rerank.go:50` → `bubao_profile.go` → `bubao_profile_decision.go:892` | ✓ |
 | D21 | 复用 `corelib/tool` 的 listwise 接口 | `guiapp/bubao_profile_rerank.go:50` `Rerank`（入参是 `corelib/tool.CandidateSummary`） | ✓ |
 | D22 | 有界加分不替换 | **M8 那条路**：band `2.0`（`guiapp/bubao_profile_rerank.go:32`）+ 加分实现 `guiapp/bubao_profile_rerank.go:239` `bubaoProfileBlendCandidates`（调用点 `guiapp/bubao_profile.go:1462`）。`corelib/memory/rerank.go:44` `blendRelevanceRerank` 是**照着做的出处**，画像链路不调它 | ✓（归一方式见 §19.42） |
@@ -3914,11 +3915,11 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D27 | 层序：画像 → 本机项目 → 固定表 | `guiapp/app_profile_suggestions.go:126`（profile）/ `:143`（project）/ 其余归固定表 | ✓ |
 | D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
 | D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
-| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:168` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
+| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:168` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:929`） | ✓ |
 | D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:377`（注入点）/ `:741`（写出点） | ✓ |
 | D32 | 四阶段分期 | §17（实现顺序） | ✓ |
 | D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
-| D34 | doctor 新增画像诊断项 | `corelib/doctor/profile.go:31` `ProfileCheckAt`；诊断走**只读**连接（`corelib/user/facts.go:68` → `corelib/user/model_sqlite.go:132` `mode=ro`），GUI 进程内 `RuntimeObserved` 为真时根本不碰存储 | ✓ |
+| D34 | doctor 新增画像诊断项 | `corelib/doctor/profile.go:31` `ProfileCheckAt`；诊断走**只读**连接（`corelib/user/facts.go:68` → `corelib/user/model_sqlite.go:133` `mode=ro`），GUI 进程内 `RuntimeObserved` 为真时根本不碰存储 | ✓ |
 | D35 | 触顶只降级质量 | 文案退规则兜底 `guiapp/bubao_profile.go:1702`；排序跳过 `guiapp/bubao_profile_rerank.go:219` | ✓ |
 | D36 | 新增 `ProfileTaskSuggestions()` | `guiapp/app_profile_suggestions.go:103` | ✓ |
 | D37 | 画像接口慢或失败不挡界面 | `AssistantWelcomeView.tsx:482-493`：后台 await + try/catch，固定表先出 | ✓ |
@@ -3929,13 +3930,13 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | --- | --- | --- |
 | 建议生成触顶 → 退规则兜底，卡的来源标 `rules` | `guiapp/bubao_profile.go:1392/1410/1414`；钉子 `guiapp/profile_brief_why_test.go` | ✓ |
 | 排序触顶 → 跳过排序，按召回顺序走 | `guiapp/bubao_profile_rerank.go:219` | ✓ |
-| 抽取触顶 → 本轮不抽、下轮再抽，画像停更但不清空 | `corelib/user/evidence.go:616` `restoreBatchQueue`；钉子 `guiapp/profile_model_budget_test.go` | ✓ |
-| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:740` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
+| 抽取触顶 → 本轮不抽、下轮再抽，画像停更但不清空 | `corelib/user/evidence.go:630` `restoreBatchQueue`；钉子 `guiapp/profile_model_budget_test.go` | ✓ |
+| 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:740` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:52`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
-| 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:94` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:473` `extractTabooObject`、`corelib/user/correction.go:155`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
+| 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:94` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:487` `extractTabooObject`、`corelib/user/correction.go:161`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
 | 雷区对象里的「我」与客套话要剥掉（§19.105） | `corelib/user/taboo_object.go:256` `tabooObjectStripTrailing`（末尾的客套话与说话人自己）/ `:279` `tabooObjectStripPatient`（动作词后面紧跟的受事代词）/ `:245` `tabooObjectTooShort`（剥成半截词就不剥）/ `:221` `tabooObjectPronounWords` | ✓ 折出来的词要真的能挡住那件事（§11.5） —— 轮七十六 §19.105 |
-| 雷区的两条写入口要用**同一把**尺子取对象（§19.107） | `corelib/user/taboo_object.go:308` `cleanObjectText`（剥掉标记吃剩的「用」+ 句末标点）—— 关键词路 `corelib/user/evidence.go:473` `extractTabooObject` 与纠正路 `corelib/user/correction.go:309` `cleanCorrectionObject` 都调它 | ✓ 同一句禁令只落一条 —— 轮七十七 §19.107 |
+| 雷区的两条写入口要用**同一把**尺子取对象（§19.107） | `corelib/user/taboo_object.go:308` `cleanObjectText`（剥掉标记吃剩的「用」+ 句末标点）—— 关键词路 `corelib/user/evidence.go:487` `extractTabooObject` 与纠正路 `corelib/user/correction.go:416` `cleanCorrectionObject` 都调它 | ✓ 同一句禁令只落一条 —— 轮七十七 §19.107 |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
 
 **这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
@@ -4017,7 +4018,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | --- | --- |
 | §18.6 六条验收 | off / shadow / on 三态、doctor 八个字段、预算触顶退规则兜底、前端固定表先渲染 —— 全部成立（前端那条是「固定表先渲染、画像在后台 effect 里取」，`AssistantWelcomeView.tsx:482-493`） |
 | 10 条存储维度是不是都有消费方 | 全有：沟通方式→提示词+Why 变短、办事偏好→措辞+类别打分、交付偏好→卡上习惯行、当前主线→类别打分、协作节奏→排期句钟点、领域/水平/语言/工具→召回打分、雷区→硬过滤 |
-| 过期维度还在不在提示词里 | `ExpireStale` 在模型加载时已接线（`corelib/user/model.go:122`），`FormatForPrompt` 每维再判一次 `IsExpired` |
+| 过期维度还在不在提示词里 | `ExpireStale` 在模型加载时已接线（`corelib/user/model.go:143`），`FormatForPrompt` 每维再判一次 `IsExpired` |
 | Wails 绑定与前端类型 | Go 结构体 / TS 类型 / `App.d.ts` 三方字段逐字对齐 |
 | Hub 端每日额度翻篇 | `budget.json` 带 `day`，跨零点自动清零（`hub/internal/httpapi/profile_handler.go:547`） |
 | 两个偏好通道的字数预算 | 与文档一字不差：布宝侧记忆偏好降到 400 再按 600 配平，MBot 侧按 300 配平 |
@@ -4273,7 +4274,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 
 取值不是编的：采集端把 `vscode` / `vs code` / `visual studio code` 归一成 **「VS Code」**（`corelib/user/evidence.go` 的 `canonicalToolNames`），语言表里就是 Go / Java / Python / Rust 这一串。
 
-**为什么是错的**：采集端（`corelib/user/evidence.go:264` 的 `isWordBoundaryChar`）只认 ASCII 字母/数字/下划线 —— 汉字算**边界**。仓库里第三处实现（`guiapp/workflow_v2_integration.go:547`）也明确写着「CJK char is always a boundary」。**三处里只有这一处不是**，而且不一致的方向正好是最坏的方向：
+**为什么是错的**：采集端（`corelib/user/evidence.go:270` 的 `isWordBoundaryChar`）只认 ASCII 字母/数字/下划线 —— 汉字算**边界**。仓库里第三处实现（`guiapp/workflow_v2_integration.go:547`）也明确写着「CJK char is always a boundary」。**三处里只有这一处不是**，而且不一致的方向正好是最坏的方向：
 
 - 人层拿画像里的工具偏好去找项目（`bubaoProfileProjectsMatching`）→ 一个都找不到，画像采了白采；
 - 雷区是**硬过滤**（§11.5：用户说过不要再碰的东西不是「排在最后」，而是不出现）→ 中文语境下的雷区**漏放**。
@@ -4292,7 +4293,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 
 - 读写路径开库会补列（`ensureUserProfileColumns`）；
 - **只读诊断不补列**（诊断不改库，§19.61）；
-- `loadUserProfile` 的 SELECT 却**照着新表结构写死**（`corelib/user/model_sqlite.go:225`）。
+- `loadUserProfile` 的 SELECT 却**照着新表结构写死**（`corelib/user/model_sqlite.go:228`）。
 
 于是老库上诊断面在 prepare 阶段就报 `no such column: value_set` → `LocalProfileFacts` 把那个错误当成「没有画像」→ doctor 报「画像存在=否；dimensions=0」。**同一份磁盘上的画像，读写路径报 N 维、只读路径报「没有」** —— 而 §19.43 步骤 1 指定的核对面（`maclaw-cli doctor`）正是那条只读路径。触发窗口：用户从首版那套升上来、GUI 还没用新代码打开过这个库之前。
 
@@ -5467,32 +5468,32 @@ M8 自己那份在 guiapp 侧：
 | --- | --- | --- |
 | D1 | 「10 条人层存储维度」→「10 条**存储**维度」（人层口径是 8 条，见 D3/D9） | §19.1 |
 | D5 | 点名守门补上落点 `bubaoProfileSuggestionGrounded`（`guiapp/bubao_profile.go:927`） | 本轮补 |
-| D8 | `Dimension` 现在不止 `Value`/`Values`：还有取值级时刻 `ValueUpdatedAt`（`corelib/user/model.go:38`）与删除标记 `ClearedAt`（`:46`） | 轮五十九 / 轮五十八 |
+| D8 | `Dimension` 现在不止 `Value`/`Values`：还有取值级时刻 `ValueUpdatedAt`（`corelib/user/model.go:38`）与删除标记 `ClearedAt`（`:46`）与**逐值墓碑 `ValueClearedAt`**（`:58`） | 轮五十九 / 轮五十八 |
 | D19 | 「过期是运行期的事实」：结算**写那条路也做** —— `Save()`（`:492`）调 `expireStaleLocked`（`:792`）；载入时那次结算仍在（`:131`）。落点写两处 | 轮五十七 |
-| D30 / D31 | 「任一维度有内容即启用」要加一句：**过期取值不算内容** —— 三个渲染面共用一把尺子 `Dimension.PromptValues`（`corelib/user/model.go:709`，上限 `maxPromptValues = 10` 在 `:696`） | 轮五十九 / 轮六十 |
-| D34 | 诊断面现在走**真只读连接**：`corelib/doctor/profile.go:42` → `corelib/user/facts.go:68/81` → `corelib/user/model_sqlite.go:111` + `:132` `mode=ro`。另外 GUI 进程内 `RuntimeObserved` 为真时 doctor **根本不碰存储** | 轮六十一 |
+| D30 / D31 | 「任一维度有内容即启用」要加一句：**过期取值不算内容** —— 三个渲染面共用一把尺子 `Dimension.PromptValues`（`corelib/user/model.go:929`，上限 `maxPromptValues = 10` 在 `:696`） | 轮五十九 / 轮六十 |
+| D34 | 诊断面现在走**真只读连接**：`corelib/doctor/profile.go:42` → `corelib/user/facts.go:68/81` → `corelib/user/model_sqlite.go:112` + `:132` `mode=ro`。另外 GUI 进程内 `RuntimeObserved` 为真时 doctor **根本不碰存储** | 轮六十一 |
 
 ### 四、纯行号漂移的（改的是行号，语义一条没变）
 
 | 编号 | 原来 | 现在 |
 | --- | --- | --- |
-| D4 | `corelib/user/model.go:653` | `corelib/user/model.go:905` `MergeDimension` |
+| D4 | `corelib/user/model.go:653` | `corelib/user/model.go:1126` `MergeDimension` |
 | D10 | `corelib/user/model_sqlite.go:34` | `:35` |
 | D11 / D31 | `guiapp/desktop_bot_understand.go:736` | `:741`（`:375` 的注释未动） |
-| D12 | `corelib/user/evidence.go:730` | `:767` `cooldownBlocks` |
+| D12 | `corelib/user/evidence.go:730` | `:791` `cooldownBlocks` |
 | D13 | `corelib/user/dimensions.go:151` / `:162` | `:164` / `:175` |
 | D16 | `guiapp/bubao_profile.go:1500` | `:1511`（类型在 `guiapp/bubao_profile_decision.go:683`） |
 | D18 | `corelib/user/dimensions.go:112-140` | `:114` 起（表体到 `:190`） |
 | D30 | `guiapp/bubao_profile_recall.go:254` | `:322` `empty()` |
 | D35 | `guiapp/bubao_profile.go:1691`；`bubao_profile_rerank.go:218` | `:1702`；`:219` |
 | 周边「排序触顶」 | `guiapp/bubao_profile_rerank.go:218` | `:219` |
-| 周边「隐私红线」 | `guiapp/app_profile_sync.go:740` `StripLocalPaths` | `:740` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
-| 周边「抽取触顶」 | `corelib/user/evidence.go` `restoreBatchQueue` | `:606`（`:578`/`:587` 两处回灌） |
+| 周边「隐私红线」 | `guiapp/app_profile_sync.go:740` `StripLocalPaths` | `:740` 是**调用点**，定义在 `corelib/user/privacy.go:52` |
+| 周边「抽取触顶」 | `corelib/user/evidence.go` `restoreBatchQueue` | `:630`（`:602`/`:611` 两处回灌） |
 | 周边「钉子都真存在」 | 「31 个」 | 「**134 个**真实测试名，缺 0 个」 |
 
 ### 五、顺带查清的七件事（轮五十六~六十一的改动是否还成立）
 
-1. **一条取值就是一条（轮五十六）— 成立**：`splitProfileValue`（`corelib/user/model.go:1214`）只对
+1. **一条取值就是一条（轮五十六）— 成立**：`splitProfileValue`（`corelib/user/model.go:1455`）只对
    多值维度拆；`splitUserValues`（`:1180`）分隔符是 `、 ， , ; ； \n`，**没有 `/`**；跨端合并与
    存量迁移都经 `splitDimensionValues`（`:1234`）。
 2. **过期是运行期的事实（轮五十七）— 成立，但「挪到写那条路」不彻底**：载入时那次结算（`:131`）
@@ -5549,17 +5550,17 @@ M8 自己那份在 guiapp 侧：
 ## §19.82 复查轮六十四：「上云那份要带全部取值」没有钉子
 
 §19.77 定的是「条数上限只作用在渲染面」：库里一条都不删，进上下文（提示词 / 人层 / 推荐）时
-最多十条。轮六十把这条实现落在 `Dimension.PromptValues`（`corelib/user/model.go:709`，上限常量
+最多十条。轮六十把这条实现落在 `Dimension.PromptValues`（`corelib/user/model.go:929`，上限常量
 `maxPromptValues = 10` 在 `:696`），三个渲染面都走它（提示词 `:531`、人层 `:571`、推荐
 `guiapp/bubao_profile_recall.go:300`）。
 
 **但渲染面之外还有一条路，这条路上「带全部」没人守。**
 
 上云那份文档是 `guiapp/app_profile_sync.go:729` `profileSyncDocument`：逐维取
-`user.ProfileDimension`（`corelib/user/model.go:820`）→ `user.StripLocalPaths(dim)`（`:737`，
+`user.ProfileDimension`（`corelib/user/model.go:1040`）→ `user.StripLocalPaths(dim)`（`:737`，
 剔本机路径）→ `dimensions[name] = cleaned`（`:744`）。这一条路**不经过 `PromptValues`**，
 取的就是库里那一份全量。合并那头 `applyProfileDocumentDiff`（`:773`）→
-`user.MergeDimension`（`corelib/user/model.go:905`）也不套上限 —— 多值维度那里走的是**并集**。
+`user.MergeDimension`（`corelib/user/model.go:1126`）也不套上限 —— 多值维度那里走的是**并集**。
 
 后果：哪天有人觉得「文档也该按上限裁一刀」（云端那份十几条看着乱，或者纯粹为了省流量），
 改了 `profileSyncDocument` —— **没有一条用例会红**。而云端那份少一条就等于**画像少一条**：
@@ -5587,7 +5588,7 @@ M8 自己那份在 guiapp 侧：
 
 | 路 | 有没有套上限 | 钉子 |
 | --- | --- | --- |
-| 提示词（`FormatForPrompt`） | ✅ 套（`corelib/user/model.go:531`） | `corelib/user/value_cap_test.go` 5 条 |
+| 提示词（`FormatForPrompt`） | ✅ 套（`corelib/user/model.go:751`） | `corelib/user/value_cap_test.go` 5 条 |
 | 人层（`FormatHumanLayer`） | ✅ 套（`:571`） | `corelib/user/value_cap_test.go:174`（轮六十三） |
 | 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:300`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
 | **上云那份**（`profileSyncDocument`） | ❌ **不套**（应该不套） | `guiapp/profile_sync_value_cap_test.go`（**本轮**） |
@@ -5756,7 +5757,7 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 
 | 项 | 结论 |
 | --- | --- |
-| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:300` |
+| `Dimension.PromptValues`（`corelib/user/model.go:929`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:300` |
 | 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:729` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
 | 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
 | 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
@@ -5862,9 +5863,9 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
 
 | 写雷区的路 | 一次性守卫 | 落点 |
 | --- | --- | --- |
-| 关键词表（中文信号表的雷区那条） | ✓ 按小句判 | `corelib/user/evidence.go:460` |
-| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:126` / `:235` |
-| **LLM 批量抽取** | **✗ 没有** | `corelib/user/evidence.go:812` `applyBatchResults` |
+| 关键词表（中文信号表的雷区那条） | ✓ 按小句判 | `corelib/user/evidence.go:468` |
+| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:132` / `:245` |
+| **LLM 批量抽取** | **✗ 没有** | `corelib/user/evidence.go:836` `applyBatchResults` |
 
 第三条路为什么判不了：批量抽取的产物是一行 `dimension:value`，**认不出它出自哪
 一句** —— 立场（「以后」/「这次」）在原文里，不在产物里。守卫要判的正是立场。
@@ -5880,7 +5881,7 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
 ### 三、什么情况下真的会走到那条路
 
 批量队列不是所有消息都进 —— 只有带**模糊信号**的消息才入队
-（`corelib/user/evidence.go:540`：中文「我喜欢 / 我偏好 / 我不喜欢 / 我希望 …」，
+（`corelib/user/evidence.go:1011`：中文「我喜欢 / 我偏好 / 我不喜欢 / 我希望 …」，
 英文 `i prefer / i usually / …`）。所以：
 
 | 消息 | 进批量队列？ | 会不会出事 |
@@ -5891,7 +5892,7 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
 
 ### 四、修法：雷区由那两条确定性路写
 
-`applyBatchResults` 里直接挡掉雷区那一维（`corelib/user/evidence.go:831`）。
+`applyBatchResults` 里直接挡掉雷区那一维（`corelib/user/evidence.go:855`）。
 
 **为什么不是「给批量路补一个守卫」**：守卫要判立场，立场在原文里，而批量产物
 **不带出处**。要补就得改协议（让模型回传句子序号），那是一条更大的改动，且模型
@@ -6713,7 +6714,7 @@ because it is being used by another process.
 | §19.79 正文 | `bubao_profile_recall.go:187` | `:301` |
 | §19.82 正文 | `bubao_profile_recall.go:186` | `:300` |
 | §19.85 那张表 | `bubao_profile_recall.go:186` | `:300` |
-| §19.87 那张表 | `corelib/user/correction.go:179` | `:191` |
+| §19.87 那张表 | `corelib/user/correction.go:286` | `:191` |
 | §19.68 正文 | `bubaoProfileWordRune`（现在在 `:564`） | `:609` —— **指错**：那个行号是 `bubaoProfileTextHasValue` |
 | §19.68 正文 | 四处匹配的 `bubao_profile_recall.go:412`、`:424` | `:550`、`:554` —— **指错**：那两个行号早已不是匹配点 |
 
@@ -7053,8 +7054,8 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 | 角色 | 落点 |
 | --- | --- |
 | 尺子本体 | `corelib/user/taboo_object.go:94` `TabooObjectKeyword`（折词）/ `:126` `TabooObjectContent`（这段里还有没有「那件事本身」） |
-| 采集面（关键词路） | `corelib/user/evidence.go:473` `extractTabooObject` |
-| 采集面（纠正路） | `corelib/user/correction.go:155` |
+| 采集面（关键词路） | `corelib/user/evidence.go:487` `extractTabooObject` |
+| 采集面（纠正路） | `corelib/user/correction.go:161` |
 | 消费面 | `guiapp/bubao_profile_recall.go:112` —— 只剩**薄封装**，尺子本体不在 guiapp 了 |
 | 「词内字符」那把尺子 | `corelib/user/taboo_object.go:421` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
 | 雷区对象里的代词与客套话 | `corelib/user/taboo_object.go:221` `tabooObjectPronounWords`（谁） / `:256` `tabooObjectStripTrailing`（末尾） / `:279` `tabooObjectStripPatient`（动作词后面的受事） / `:245` `tabooObjectTooShort`（剥成半截就不剥） / `:232` `tabooObjectBreaksWord`（别把「自我」拆了） |
@@ -7395,8 +7396,8 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 | §19.44 第六节「「每次」不算一次性吐槽」 | 「**没做**」 | 「**✓ 已做**（2026-12-13，§19.103）」 |
 | §19.44 第六节「雷区对象取错跨度」 | 「**没做**」 | 「**✓ 已做**（2026-12-13，§19.101）」—— 轮七十四做完，这一轮补记 |
 | §19.62 落点表「雷区折词只有一把尺子」那行 | `taboo_object.go:93` / `correction.go:148` | `:94` / `:155` |
-| §19.87 那张表里的 `corelib/user/correction.go:119` / `:191` | `:119` / `:191` | `:126` / `:235` |
-| §19.101 那张表里的 `corelib/user/correction.go:148` | `:148` | `:155` |
+| §19.87 那张表里的 `corelib/user/correction.go:119` / `:191` | `:119` / `:191` | `:132` / `:245` |
+| §19.101 那张表里的 `corelib/user/correction.go:148` | `:148` | `:161` |
 | §19.101 那张表里的 `corelib/user/taboo_object.go:262` | `:262` | `:301` |
 
 ### 九、这一轮仍然没有解决的
@@ -7714,8 +7715,8 @@ flake），**本轮改动没有新增任何一条**。
 
 | 调用点 | 原来 | 现在 |
 | --- | --- | --- |
-| 关键词路 `corelib/user/evidence.go:473` `extractTabooObject` | 原始对象（「用 Python」） | `cleanObjectText` → 「Python」 |
-| 纠正路 `corelib/user/correction.go:309` `cleanCorrectionObject` | 自己剥「用」 | 调 `cleanObjectText` |
+| 关键词路 `corelib/user/evidence.go:487` `extractTabooObject` | 原始对象（「用 Python」） | `cleanObjectText` → 「Python」 |
+| 纠正路 `corelib/user/correction.go:416` `cleanCorrectionObject` | 自己剥「用」 | 调 `cleanObjectText` |
 
 **匹配面一个字都没变**：折词那把尺子本来就把「用」当动作词剥掉（「用 Python」→
 「Python」），落库换成「Python」之后折出来还是「Python」 ✓ —— 变的只是画像里那条
@@ -7852,5 +7853,153 @@ flake），**本轮改动没有新增任何一条**。
   部署的前端 prebuild 末步（绑定漂移守门）报的也还是那个 `GetDesktopBotConversation`，
   与本轮画像改动无关；
 - 换装脚本那 1 秒等待没修（这轮又没撞上）。
+
+---
+
+## §19.109 复查轮七十八：用户改口能解除一条雷区 —— 判据定案 + 逐值墓碑 + 跨端合并
+
+### 一、症结：雷区是**永不过期**的硬过滤，而用户**改口撤不掉**
+
+§19.69 的口径是「雷区说过就不该过期 —— **要解除得由用户显式纠正或直接删掉**」。可代码里
+**既没有删通路**，显式纠正也**只加不减**（`ApplyCorrection` 对雷区走 `UpdateDimension` ——
+那是「加一条」）：
+
+| 顺序 | 画像 |
+| --- | --- |
+| 以后别用 Python 了 | `taboos=[Python]`、`langs=[]` |
+| 以后用 Python 了 | `taboos=[Python]`（**还在**）、`langs=[Python]` |
+
+画像**同时**说「禁用 Python」与「偏好 Python」（§17.1 点名的第三类离谱项），而那条禁令是
+**永不过期**的硬过滤（TTL=0，§11.5）—— 用户等于没法用那个语言。§19.44 第六节把这条记成
+「**用户没法解除一条雷区**」，并说「判据要先定，猜错一次就是撤错一条用户明说的禁令」。
+
+这一轮**定案并做掉**。
+
+### 二、判据：什么算「解除」（这一轮定案）
+
+| 用户说的 | 算不算解除 | 为什么 |
+| --- | --- | --- |
+| 「以后可以用 Python 了」 | ✅ 算 | **明说解除**：那条禁令不再成立 |
+| 「以后不用再禁 Python 了」「解禁 Python」「取消 Python 的禁令」「Python 那条禁令不算了」 | ✅ 算 | 同上（`unbanRules`） |
+| 「以后用 Python 了」 | ✅ 算 | **同一条取值的正向纠正** —— 画像不能同时说「禁用 Python」与「偏好 Python」 |
+| 「以后都用 Go 了」 | ❌ 不算 | 那是**另一件事**，不是对 Python 的改口 |
+| 「Python 和 Go 都用」 | ❌ 不算 | 并用不是解除（§19.44 第六节早就这么定） |
+| 「这个项目用 Python 写的」 | ❌ 不算 | 关键词推断不是改口 —— 猜错一次就是撤掉一条用户明说的禁令 |
+| 「这次可以用 PDF 了」 | ❌ 不算 | 一次性的许可是这一回（§17.1 的立场口径） |
+| 「以后别用 Python 了」 | ❌ 不算 | 那是**又一条禁令**（而且要能盖掉墓碑） |
+
+三条硬约束：
+
+1. **只认用户明说的**（纠正路 / 显式解除句）：关键词推断出来的偏好永远不解除任何东西。
+2. **解除范围限同一个取值**（按**匹配键**算）：「以后可以用 Python 了」撤掉的是「Python」
+   那条，「生成 PDF」那条不动 —— 撤错一条用户明说的禁令，代价太大。匹配键 = 消费端
+   （`guiapp/bubao_profile_recall.go`）折出来卡候选的**那个词**（§19.65 的同一把尺子）。
+3. **正向纠正只认「东西类」的维度**（语言 / 工具 / 交付形态）：沟通方式与办事偏好说的是
+   **怎么干**（「先跑通」「别啰嗦」），那些短语撞上一条雷区多半是巧合。
+
+### 三、实现：逐值墓碑（`ValueClearedAt`）
+
+**为什么必须有墓碑**：多值维度跨端合并取**并集**（§12.2）—— 没有墓碑的话，用户在 A 上
+撤掉的雷区会被 B 推回来时复活，解除等于没做。
+
+| 层 | 落点 | 做什么 |
+| --- | --- | --- |
+| 模型层 | `corelib/user/model.go:58` `Dimension.ValueClearedAt` | **逐值**的删除墓碑（键 = 匹配键 → 时刻）。维度级的 `ClearedAt` 说的是「整条维度删了」，表达不了「只撤掉这一条」 |
+| 模型层 | `:506` `valueMatchKey` / `:521` `clearValueTombstones` / `:544` `ApplyTabooLift` / `:557` `liftTabooValuesLocked` / `:597` `liftableByCorrectionDimensions` / `:611` `liftTabooForCorrection` | 解除的那把尺子：匹配键、撤值、留墓碑、正向纠正的解除、维度白名单 |
+| 模型层 | `:638` `reconcileValueTombstones` / `:693` `valueMentionTime` / `:1165`（合并里的对账） | 跨端按墓碑对账 |
+| 存储层 | `corelib/user/model_sqlite.go` 新列 `value_cleared_times` | 紧凑 JSON（键 → UnixNano）；老库自动补列；读回来没有这一列 → nil |
+| 纠正路 | `corelib/user/correction.go` `liftRules` / `DetectLifts` / `liftEvidence` / `unbanRules` / `clauseIsUnban` | 认「解除」，并把「解禁」那一句从**新禁令**里摘出去 |
+| 采集端 | `corelib/user/evidence.go` `Analyze` | 解除与解禁都落下去（落了就触发落盘与上云） |
+| 隐私 | `corelib/user/privacy.go` `StripLocalPaths` | 上云那份的**墓碑键**也要过路径筛（§4.6） |
+
+**墓碑对账的两条规矩**（§12.2 的并集合并上做的）：
+
+- **谁更晚谁赢**：本机墓碑拦下对方推来的同一条取值 —— 除非对方那条**更晚**（那说明用户在
+  那边又提起了它）；对方墓碑撤掉本机还留着的那条（用户在别处撤了，这台机器也得跟着撤）。
+- **只看取值级时刻**（`valueMentionTime`）：维度级时间戳被**任何**一次写入刷新 ——
+  对方推来一份刚改过的画像，那条取值看起来就像「刚刚才被提到」，墓碑拦不住它，用户撤掉的
+  雷区当场复活。取值级时刻没有 → 当作「很久以前」：那时墓碑说了算（宁可漏掉一次复活，
+  也不把用户明说撤掉的禁令又挂回去）。
+
+**取值回来了墓碑就撤掉**（`clearValueTombstones`）：用户**又**说了一遍那条禁令 →
+它回来了，「它被撤掉了」这件事不再成立 —— 墓碑留着的话这一条会被自己的墓碑挡住。
+
+### 四、钉子与 A/B
+
+`corelib/user/taboo_lift_test.go`（15 条）：
+
+- `TestTheUserCanLiftATabooBySayingItIsAllowedAgain` —— 明说「可以用了」→ 撤掉；
+- `TestTheUnbanWordingLiftsTheTabooWithoutAddingAnother` —— 「不用再禁」是解除，
+  **不是**又一条禁令（画像里不许多出「再禁 Python」这种用户没说过的话）；
+- `TestTheUnbanWordingIsNotAKeywordPathBan` —— **关键词路**也不能把它当成新的禁令
+  （触发词「以后不要」在那句话里）；
+- `TestTheLiftOnlyRemovesTheSameValue` —— 只撤同一个取值；
+- `TestTheLiftTakesTheSameWordTheFilterUses` —— 解除按**折词后的那个词**（「生成 PDF」
+  那条被「以后可以用 PDF 了」撤掉）；
+- `TestTheKeywordPathCannotLiftATaboo` —— 关键词推断不解除；
+- `TestAPositiveCorrectionLiftsTheSameTaboo` —— 同一条取值的正向纠正算改口；
+- `TestAPositiveCorrectionDoesNotLiftAnotherTaboo` —— 另一条取值的正向纠正不算；
+- `TestAWorkPatternCorrectionDoesNotLiftATaboo` —— 办事偏好那条纠正不撤雷区；
+- `TestTheLiftedTabooIsNotResurrectedByAMerge` —— 合并不能把撤掉的禁令带回来；
+- `TestTheRemoteLiftRemovesTheLocalValue` —— 对方撤掉的，这台机器也跟着撤；
+- `TestReMentioningTheTabooAfterTheLiftBringsItBack` —— 又禁一遍 → 它回来、墓碑撤掉；
+- `TestTheLiftedTabooStaysLiftedOnDisk` —— 撤掉的那一条**落盘**（重启后还是撤掉的）；
+- `TestAOneOffPermissionIsNotALift` —— 一次性的许可以不是解除；
+- `TestLiftingAnUnknownTabooDoesNothing` —— 解除一条没有的雷区 → 什么都不做
+  （不凭空造一条，也不留下对不上的证据）。
+
+`guiapp/profile_taboo_lift_test.go`（4 条）：
+
+- `TestTheProfileTabooIsLiftedAfterTheUserChangesTheirMind` —— 端到端：撤掉之后那条
+  候选**不再**被挡；
+- `TestTheProfilePushCarriesTheValueTombstone` —— 上云那份带墓碑；
+- `TestTheMergedDocumentKeepsTheLiftedTabooLifted` —— 合并云端那份时墓碑要跟着画像走；
+- `TestTheProfilePushKeepsTheTombstoneKeysPathFree` —— 上云那份不许带本机路径（墓碑的
+  键是路径时也一样）。
+
+A/B **十四向**（每个方向都红、基线全绿）：
+
+| 撤掉哪一处 | 会红的钉子 |
+| --- | --- |
+| M1 `ApplyTabooLift` 不撤 | 解除那 11 条 + guiapp 3 条 |
+| M2 `ApplyCorrection` 不调 `liftTabooForCorrection` | `TestAPositiveCorrectionLiftsTheSameTaboo` |
+| M3 白名单放开（办事偏好也撤） | `TestAWorkPatternCorrectionDoesNotLiftATaboo` |
+| M4 墓碑拦不住对方推来的取值 | `TestTheLiftedTabooIsNotResurrectedByAMerge` + `TestTheMergedDocumentKeepsTheLiftedTabooLifted` |
+| M5 墓碑撤不掉本机还留着的取值 | `TestTheRemoteLiftRemovesTheLocalValue` |
+| M6 取值回来了不清墓碑 | `TestReMentioningTheTabooAfterTheLiftBringsItBack` |
+| M7a 纠正路不认「解禁」 | `TestTheUnbanWordingLiftsTheTabooWithoutAddingAnother` + `TestTheUnbanWordingIsNotAKeywordPathBan` |
+| M7b 关键词路不认「解禁」 | `TestTheUnbanWordingIsNotAKeywordPathBan` |
+| M8 墓碑不落盘 | `TestTheLiftedTabooStaysLiftedOnDisk` |
+| M10 墓碑的键不折词 | `TestTheLiftTakesTheSameWordTheFilterUses` |
+| M11 墓碑对账用维度级时刻兜底 | `TestTheLiftedTabooIsNotResurrectedByAMerge` |
+| M12 墓碑的键不过路径筛 | `TestTheProfilePushKeepsTheTombstoneKeysPathFree` |
+| M13 一次性的许可以成解除 | `TestAOneOffPermissionIsNotALift` |
+| M14 没匹配上也留证据 | `TestLiftingAnUnknownTabooDoesNothing` |
+
+**没有多余的守卫**：这一轮写的时候留了两处「空值就返回」的守卫，掏空后用例不红 —— 那是
+**多余**的（匹配键为空时本来就匹配不上任何取值），**撤掉**了。
+
+### 五、顺带改正的几处行内表述（行号漂移，语义一条没变）
+
+本轮改了几个文件，行号跟着漂。§19.62 落点表与 `check1967.py`（**128** 条断言）已
+同步；正文里指向改动文件的引用也一并改到新落点：
+
+| 原来 | 现在 | 说明 |
+| --- | --- | --- |
+| `corelib/user/model.go:905` `MergeDimension` | `:1126` | 行号漂移 |
+| `corelib/user/model.go:784` `ExpireStale` | `:1004` | 行号漂移 |
+| `corelib/user/model.go:709` `PromptValues` | `:929` | 行号漂移 |
+| `corelib/user/model.go:122`（矛盾分支 `dim.Value = newValue`） | `:139` | 行号漂移（另有一处指 `ExpireStale` 载入那次结算的，从 `:122` 改成 `:143`） |
+| `corelib/user/evidence.go:473` `extractTabooObject` | `:487` | 行号漂移 |
+| `corelib/user/evidence.go:777` `cooldownBlocks` | `:791` | 行号漂移 |
+| `corelib/user/evidence.go:264` `isWordBoundaryChar` | `:270` | 行号漂移 |
+| `corelib/user/correction.go:309` `cleanCorrectionObject` | `:416` | 行号漂移 |
+| `corelib/user/correction.go:126` / `:235` | `:132` / `:245` | 行号漂移 |
+| `corelib/user/privacy.go:51` `StripLocalPaths` | `:52` | 行号漂移 |
+| `corelib/user/model_sqlite.go:132` `mode=ro` | `:133` | 行号漂移 |
+
+§19.62 的 **D8** 行补上了**逐值墓碑** `ValueClearedAt`（`corelib/user/model.go:58`）——
+D8 原本写的是「`Value` 保留 + `Values []string` + 取值级时刻 + 删除标记」，
+现在维度上多了一张**逐值**墓碑表。
 
 ---

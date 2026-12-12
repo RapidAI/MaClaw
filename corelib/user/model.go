@@ -44,6 +44,18 @@ type Dimension struct {
 	// 在 B 上拉回来时原封不动（合并只处理文档里有的维度）。带着这个标记
 	// 才分得开：空值 + 删除时刻 = 删过（§4.5）。
 	ClearedAt *time.Time `json:"cleared_at,omitempty"`
+
+	// ValueClearedAt 是**逐值**的删除墓碑：用户撤掉某一条取值时的时刻。
+	//
+	// 为什么需要它：ClearedAt 说的是「整条维度删了」，而「撤掉这一条」是
+	// 另一件事 —— 雷区是一条一条加的，用户撤掉其中一条时整条维度还在。
+	// 多值维度跨端合并取**并集**（§12.2），没有墓碑的话撤掉的那条会被
+	// 另一台机器推回来时复活（§19.109）。
+	//
+	// 键是**匹配键**（valueMatchKey）：雷区按折词后的关键词算 —— 消费端
+	// 就是拿那个关键词卡候选文案的，墓碑必须按同一把尺子算，撤掉了还照样
+	// 被挡等于没撤。
+	ValueClearedAt map[string]time.Time `json:"value_cleared_at,omitempty"`
 }
 
 // Evidence records an observation that informed a dimension.
@@ -194,6 +206,7 @@ func (m *Model) GetProfile() Profile {
 		dim.ValueUpdatedAt = copyValueUpdatedAt(dim.ValueUpdatedAt)
 		dim.ExpiredAt = copyTimePointer(dim.ExpiredAt)
 		dim.ClearedAt = copyTimePointer(dim.ClearedAt)
+		dim.ValueClearedAt = copyValueUpdatedAt(dim.ValueClearedAt)
 	}
 	return p
 }
@@ -327,6 +340,9 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 			hadValues = true
 		}
 		dim.Values = existing
+		// 取值回来了 → 那些取值的墓碑撤掉（§19.109）：「它被撤掉了」这件
+		// 事不再成立，否则这一条会被自己的墓碑挡住。
+		clearValueTombstones(name, dim, dim.Values)
 		dim.Value = primaryValue(dim.Values)
 		// 换档被摘掉的那几条（互斥）：它们的时刻条目一并摘掉 ——
 		// 这张表只增不减的话，它比画像本身还长。
@@ -419,6 +435,10 @@ func (m *Model) CorrectDimensionWithEvidence(dimension string, value string, evi
 		dim.Value = value
 		dim.Values = nil
 	}
+	// 取值换成了新的 → 它们的墓碑撤掉（§19.109）。
+	clearValueTombstones(name, dim, dim.Values)
+	clearValueTombstones(name, dim, []string{dim.Value})
+
 	// 取值级时刻（§19.76）：这一维的取值整体换成了新的，每一条都算
 	// 「刚刚被提到」。
 	now := time.Now()
@@ -468,10 +488,210 @@ func (m *Model) ResetDimension(dimension string) error {
 	dim.Evidence = nil
 	dim.UserConfirmed = false
 	dim.UpdatedAt = time.Time{}
+	// 整条维度删了 → 逐值墓碑也一并清掉（维度级删除标记已经说清这件事）。
+	dim.ValueClearedAt = nil
 	dim.ExpiredAt = nil
 	clearedAt := time.Now()
 	dim.ClearedAt = &clearedAt
 	return nil
+}
+
+// valueMatchKey 说一条取值在「同一件事」的判据下是哪个键。
+//
+// 雷区按**折词后的关键词**算：消费端（guiapp/bubao_profile_recall.go）就是拿
+// 那个关键词去卡候选文案的 —— 墓碑必须按同一把尺子算，撤掉了却还照样被挡，
+// 用户等于没撤（§19.109）。
+//
+// 其余维度按取值本身算（自由文本，没有别名表）。
+func valueMatchKey(dimension string, value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return ""
+	}
+	if dimension == DimensionTaboos {
+		return TabooObjectKeyword(value)
+	}
+	return value
+}
+
+// clearValueTombstones 撤掉这些取值的墓碑。
+//
+// 取值回来了，「它被撤掉了」这件事就不再成立 —— 墓碑留着的话，这一条会被
+// 自己的墓碑挡住（合并时按墓碑对账，§19.109）。
+func clearValueTombstones(dimension string, dim *Dimension, values []string) {
+	if dim == nil || len(dim.ValueClearedAt) == 0 {
+		return
+	}
+	for _, value := range values {
+		key := valueMatchKey(dimension, value)
+		if key == "" {
+			continue
+		}
+		delete(dim.ValueClearedAt, key)
+	}
+	if len(dim.ValueClearedAt) == 0 {
+		dim.ValueClearedAt = nil
+	}
+}
+
+// ApplyTabooLift 撤掉一条雷区（用户明说「那条不算数了」）。
+//
+// 返回值：撤掉了没有 —— 画像里本来就没有那一条时是 false。
+//
+// 判据（§19.109）：只认**用户明说**的解除，而且只撤**同一个取值**
+// （按匹配键算）：「以后可以用 Python 了」撤掉的是「Python」那条，
+// 「Python 写测试」那条不动 —— 撤错一条用户明说的禁令，代价太大。
+func (m *Model) ApplyTabooLift(value string, evidence Evidence) bool {
+	key := valueMatchKey(DimensionTaboos, value)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.liftTabooValuesLocked(func(_ string, itemKey string) bool {
+		return itemKey == key
+	}, evidence)
+}
+
+// liftTabooValuesLocked 撤掉匹配的那些雷区取值，并给撤掉的那些留墓碑。
+//
+// 墓碑按**匹配键**记（§19.109）：一条键可能对应好几条取值（画像里既有
+// 「PDF」又有「生成 PDF」），它们折出来是同一个词，消费端卡的是同一个词。
+func (m *Model) liftTabooValuesLocked(matches func(value string, key string) bool, evidence Evidence) bool {
+	dim := m.getDimension(DimensionTaboos)
+	if dim == nil {
+		return false
+	}
+	values := dimensionValueSet(*dim)
+	kept := make([]string, 0, len(values))
+	clearedKeys := map[string]bool{}
+	for _, item := range values {
+		key := valueMatchKey(DimensionTaboos, item)
+		if !matches(item, key) {
+			kept = append(kept, item)
+			continue
+		}
+		clearedKeys[key] = true
+	}
+	if len(clearedKeys) == 0 {
+		return false
+	}
+	now := time.Now()
+	dim.Values = sortValues(kept)
+	dim.Value = primaryValue(dim.Values)
+	dim.pruneValueUpdatedAt(dim.Values)
+	if dim.ValueClearedAt == nil {
+		dim.ValueClearedAt = make(map[string]time.Time)
+	}
+	for key := range clearedKeys {
+		dim.ValueClearedAt[key] = now
+	}
+	dim.UpdatedAt = now
+	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
+	return true
+}
+
+// liftableByCorrectionDimensions 是「正向纠正能撤掉雷区」的维度白名单。
+//
+// 只收**东西类**的维度（语言、工具、交付形态）：用户点名一个东西说「以后
+// 用它」，说的是「这个东西我不禁了」。沟通方式与办事偏好说的是**怎么干**
+// （「先跑通」「别啰嗦」），那些短语撞上一条雷区多半是巧合 —— 撤错一条用户
+// 明说的禁令，代价太大（§19.109）。
+var liftableByCorrectionDimensions = map[string]bool{
+	DimensionPreferredLanguages:  true,
+	DimensionToolPreferences:     true,
+	DimensionDeliveryPreferences: true,
+}
+
+// liftTabooForCorrection 撤掉与这条纠正**同一个取值**的那条雷区。
+//
+// 画像同时说「禁用 Python」与「偏好 Python」是自相矛盾（§17.1 的第三类
+// 离谱项），而雷区是永不过期的硬过滤 —— 那条禁令挂着，用户等于没法用那个
+// 语言（§19.109）。
+//
+// 只认**同一个取值**：「以后都用 Go 了」不解除 Python 的禁令 —— 那是另一
+// 件事，不是改口。
+func (m *Model) liftTabooForCorrection(dimension string, value string, evidence Evidence) bool {
+	if !liftableByCorrectionDimensions[dimension] {
+		return false
+	}
+	value = normalizeProfileValue(dimension, value)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.liftTabooValuesLocked(func(_ string, key string) bool {
+		if key == value {
+			return true
+		}
+		// 别名也算同一个东西：「golang」与「Go」是同一条（§19.44 的归一
+		// 尺子）—— 雷区那边存的是用户原话，这边认的是归一后的名字。
+		return normalizeProfileValue(dimension, key) == value
+	}, evidence)
+}
+
+// reconcileValueTombstones 把两边的逐值墓碑对账一遍（§19.109）。
+//
+// 逐值删除要跟着画像走 —— 少了这一步，用户在 A 上撤掉的雷区会被 B 推回来
+// 时复活（多值维度合并取并集，§12.2）：
+//
+//   - 本机墓碑拦下对方推来的同一条取值 —— 除非对方那条**更晚**（那说明
+//     用户在那边又提起了它，那条该回来）；
+//   - 对方墓碑撤掉本机还留着的那条 —— 用户在别处撤了，这台机器也得跟着撤。
+//
+// 返回：本机留下的取值、对方留下的取值、合成后的墓碑表。
+func reconcileValueTombstones(dimension string, local Dimension, incoming Dimension) ([]string, []string, map[string]time.Time) {
+	tombstones := copyValueUpdatedAt(local.ValueClearedAt)
+	if len(incoming.ValueClearedAt) > 0 && tombstones == nil {
+		tombstones = make(map[string]time.Time, len(incoming.ValueClearedAt))
+	}
+	for key, at := range incoming.ValueClearedAt {
+		if current, ok := tombstones[key]; !ok || at.After(current) {
+			tombstones[key] = at
+		}
+	}
+	localValues := dimensionValueSet(local)
+	incomingValues := dimensionValueSet(incoming)
+	//
+	keptIncoming := make([]string, 0, len(incomingValues))
+	for _, value := range incomingValues {
+		key := valueMatchKey(dimension, value)
+		at, blocked := tombstones[key]
+		if !blocked {
+			keptIncoming = append(keptIncoming, value)
+			continue
+		}
+		if valueMentionTime(incoming, value).After(at) {
+			// 对方那条**更晚**：用户在那边又提起了它 —— 那条回来，墓碑撤掉。
+			delete(tombstones, key)
+			keptIncoming = append(keptIncoming, value)
+		}
+	}
+	//
+	keptLocal := make([]string, 0, len(localValues))
+	for _, value := range localValues {
+		key := valueMatchKey(dimension, value)
+		at, cleared := tombstones[key]
+		if !cleared {
+			keptLocal = append(keptLocal, value)
+			continue
+		}
+		if valueMentionTime(local, value).After(at) {
+			// 本机这条更晚：用户在这边又提起了它 —— 本机留着，墓碑撤掉。
+			delete(tombstones, key)
+			keptLocal = append(keptLocal, value)
+			continue
+		}
+		// 墓碑更晚（或这条没有取值级时刻）→ 本机这条跟着撤。
+	}
+	return keptLocal, keptIncoming, tombstones
+}
+
+// valueMentionTime 说这一条取值最后一次被提到的时刻。
+//
+// **只看取值级时刻表**，不用维度级时间戳兜底：维度级时间戳被**任何**一次
+// 写入刷新，对方推来一份刚改过的画像，那条取值看起来就像「刚刚才被提到」
+// —— 墓碑拦不住它，用户撤掉的雷区当场复活（§19.109）。
+//
+// 没有取值级时刻 → 零值（当作很久以前）：那时墓碑说了算 —— 宁可漏掉一次
+// 复活，也不把用户明说撤掉的禁令又挂回去。
+func valueMentionTime(dim Dimension, value string) time.Time {
+	return dim.ValueUpdatedAt[value]
 }
 
 // Save persists dimensions and evidence rows in one transaction.
@@ -893,6 +1113,7 @@ func (m *Model) DimensionSnapshot(dimension string) (Dimension, bool) {
 	out.ValueUpdatedAt = copyValueUpdatedAt(dim.ValueUpdatedAt)
 	out.ExpiredAt = copyTimePointer(dim.ExpiredAt)
 	out.ClearedAt = copyTimePointer(dim.ClearedAt)
+	out.ValueClearedAt = copyValueUpdatedAt(dim.ValueClearedAt)
 	return out, true
 }
 
@@ -936,6 +1157,26 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	for value, at := range incoming.ValueUpdatedAt {
 		if current, ok := dim.ValueUpdatedAt[value]; !ok || at.After(current) {
 			dim.noteValueUpdated(value, at)
+		}
+	}
+
+	// 逐值墓碑先对账（§19.109）：撤掉的那一条要跟着画像走 —— 少了这一步，
+	// 用户在 A 上撤掉的雷区会被 B 推回来时复活（多值维度取并集，§12.2）。
+	localValues, incomingValues, tombstones := reconcileValueTombstones(name, *dim, incoming)
+	dim.ValueClearedAt = tombstones
+	incoming.ValueClearedAt = tombstones
+	if meta.Multi {
+		dim.Values = sortValues(localValues)
+		dim.Value = primaryValue(dim.Values)
+		incoming.Values = sortValues(incomingValues)
+		incoming.Value = primaryValue(incoming.Values)
+	} else {
+		// 单值维度：墓碑拦下对方那条 → 对方那条不算数。
+		if len(localValues) == 0 {
+			dim.Value = ""
+		}
+		if len(incomingValues) == 0 {
+			incoming.Value = ""
 		}
 	}
 

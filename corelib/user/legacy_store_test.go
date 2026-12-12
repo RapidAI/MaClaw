@@ -121,7 +121,7 @@ func TestNewModelForOwnerUpgradesALegacyStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"value_set", "value_times", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
+	for _, want := range []string{"value_set", "value_times", "value_cleared_times", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
 		if !columns[want] {
 			t.Fatalf("列没补上：%s", want)
 		}
@@ -162,14 +162,16 @@ func TestEnsureUserProfileColumnsToleratesAConcurrentAdd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("并发补列把整个存储搞挂了：%v", err)
 	}
-	if calls != 5 {
+	if calls != 6 {
+		// 六列：value_set / value_times / value_cleared_times / updated_at /
+		// expired_at / cleared_at（§19.109 多加了逐值墓碑那一列）。
 		t.Fatalf("补列次数不对：%d", calls)
 	}
 	columns, err := userProfileDimensionColumns(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"value_set", "value_times", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
+	for _, want := range []string{"value_set", "value_times", "value_cleared_times", "updated_at_unix_nano", "expired_at_unix_nano", "cleared_at_unix_nano"} {
 		if !columns[want] {
 			t.Fatalf("列没补上：%s", want)
 		}

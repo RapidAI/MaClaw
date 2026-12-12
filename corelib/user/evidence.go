@@ -394,6 +394,14 @@ func (c *Collector) Analyze(userMessage string) bool {
 		}
 	}
 
+	// 解除：用户明说「那条不算数了」—— 撤掉的是他自己刚说的那条禁令
+	//（§19.109）。认不出来的取值不撤：撤错一条用户明说的禁令，代价太大。
+	for _, lift := range DetectLifts(msg) {
+		if c.model.ApplyTabooLift(lift, liftEvidence(lift)) {
+			changed = true
+		}
+	}
+
 	// Chinese keywords first — 中文用户说的偏好，英文正则一个都认不出来。
 	hitSoft := false
 	// hitDimensions 记这一条消息已经命中过的维度：同一条消息里同一个信号
@@ -458,6 +466,12 @@ func (c *Collector) Analyze(userMessage string) bool {
 	// 雷区单独走一遍：一次性吐槽不是雷区（§17.1），而且判定要**按小句**看 ——
 	// 「这次做完了，下次别再生成 PDF」里的「这次」管不着后半句。
 	for _, clause := range splitCorrectionClauses(msg) {
+		// 「以后不用再禁 X 了」是**解除**，不是新的禁令（§19.109）：
+		// 这一小句说的是「那条不算数了」，不是「别用 X」。
+		if clauseIsUnban(clause) {
+			continue
+		}
+
 		if oneOffScopePattern.MatchString(clause) {
 			continue
 		}

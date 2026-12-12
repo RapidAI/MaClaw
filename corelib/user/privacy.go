@@ -3,6 +3,7 @@ package user
 import (
 	"regexp"
 	"strings"
+	"time"
 )
 
 // 本机路径的形态（§2.3 / §4.6 的人层不含本机路径）。
@@ -70,6 +71,20 @@ func StripLocalPaths(dim Dimension) (Dimension, bool) {
 	} else if ContainsLocalPath(dim.Value) {
 		cleaned.Value = ""
 	}
+	// 逐值墓碑表也要过一遍路径筛（§19.109）：墓碑的键是折词后的关键词，
+	// 而雷区取值里可能有本机路径（「别再改 D:/work/x」）—— 墓碑带着路径
+	// 上云，等于把目录结构交给了服务端（§4.6）。
+	if len(dim.ValueClearedAt) > 0 {
+		kept := make(map[string]time.Time, len(dim.ValueClearedAt))
+		for key, at := range dim.ValueClearedAt {
+			if ContainsLocalPath(key) {
+				continue
+			}
+			kept[key] = at
+		}
+		cleaned.ValueClearedAt = kept
+	}
+
 	if cleaned.DisplayValue() == "" && len(cleaned.Evidence) == 0 {
 		return cleaned, false
 	}
