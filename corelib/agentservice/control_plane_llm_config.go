@@ -56,10 +56,11 @@ func (s *Service) ControlPlaneLLMConfig(p Principal) (corelib.MaclawLLMConfig, e
 //
 // So the decision may run on its own model. It is resolved in this order:
 //
-//  1. the Decision role Hub wrote for this bot (an administrator pin),
-//  2. the owner's model_routes["intent"] (their own explicit route),
-//  3. the owner's auxiliary_llm (their own explicit cheap model),
-//  4. the foreground role — exactly what every bot did before.
+//  1. the owner's own decision pin (their bot settings, custom mode),
+//  2. the Decision role Hub wrote for this bot (an administrator pin),
+//  3. the owner's model_routes["intent"] (their own explicit route),
+//  4. the owner's auxiliary_llm (their own explicit cheap model),
+//  5. the foreground role — exactly what every bot did before.
 //
 // A user who configured none of those keeps the model they pinned for
 // their bot, and a bot whose Decision pin cannot be resolved keeps the
