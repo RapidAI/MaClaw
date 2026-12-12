@@ -233,4 +233,24 @@ describe('collaboration feed grouping', () => {
         const view = render(<BotFeedGroup lines={[asked, { ...failed, kind: '出错', alert: true }]} />);
         expect(view.getByTestId('desktop-bot-feed-group').getAttribute('data-alert')).toBe('出错');
     });
+    it('a one-report segment expands to the full text and chips without repeating the row', () => {
+        // 组头已经说了方向、状态词和摘要；单条组展开再铺一行就是把同一句话
+        // 说三遍。展开只补附件 chip 和原文。
+        const out = desktopBotReportFeedText(
+            { from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码', files: [{ name: '验证码截图.png', sha256: 'sha1' }] },
+            bots,
+        );
+        const meta = { ...out.feed, noteId: 'note_single', stored: ['验证码截图.png'] };
+        const only = botFeedLineOf(out.received, 'Bot 1', { feed: meta })!;
+        const view = render(<BotFeedGroup lines={[only]} onOpenFile={async () => {}} />);
+        const details = view.getByTestId('desktop-bot-feed-group') as HTMLDetailsElement;
+        expect(view.queryByTestId('desktop-bot-feed')).toBeNull();
+        fireEvent.click(details.querySelector('summary')!);
+        expect(details.open).toBe(true);
+        expect(view.queryByTestId('desktop-bot-feed')).toBeNull();
+        expect(view.getByTestId('desktop-bot-feed-full').textContent).toContain('登录要验证码');
+        const chip = view.getByTestId('desktop-bot-feed-file');
+        expect(chip.tagName).toBe('BUTTON');
+        expect(view.queryByTestId('desktop-bot-feed-summary')).toBeNull();
+    });
 });

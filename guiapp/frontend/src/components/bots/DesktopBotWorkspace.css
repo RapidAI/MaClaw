@@ -5401,6 +5401,15 @@ button.desktop-bot-feed__file { cursor: pointer; }
 }
 .desktop-bot-feed-group__items .desktop-bot-feed__row { padding: 4px 6px; border-radius: 6px; }
 .desktop-bot-feed-group__items .desktop-bot-feed__full { margin: 2px 8px 4px 27px; }
+/* 单条组：不铺明细行（组头已说过方向、状态词和摘要），展开只补附件 chip
+   和原文，缩进对齐组头标签文字（items 内容 x=8，对齐 41 → 33px）。 */
+.desktop-bot-feed-group__single-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 6px 0 33px;
+}
+.desktop-bot-feed-group__single .desktop-bot-feed__full { margin: 2px 8px 4px 33px; }
 @media (prefers-reduced-motion: reduce) {
     .desktop-bot-feed__row { transition: none; }
     .desktop-bot-feed__chevron { transition: none; }

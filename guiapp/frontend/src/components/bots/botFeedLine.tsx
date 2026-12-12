@@ -366,7 +366,9 @@ export function BotFeedLine({ line, onOpenFile }: { line: BotFeedLineData; onOpe
 // bot-to-bot traffic. The header carries the badge row (icon, label, state
 // pill, file count, disclosure chevron); the newest brief sits on its own
 // line under it. Opening the card reveals the individual briefs and their
-// file download chips as plain rows (no nested cards).
+// file download chips as plain rows (no nested cards). A one-report segment
+// does not repeat the row: the header already says direction, state and the
+// summary, so expanding only adds the file chips and the raw full text.
 export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
     if (!lines.length) return null;
     const newest = lines[lines.length - 1];
@@ -379,6 +381,7 @@ export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; 
     // The sender-side persisted line starts with "发给 X（…）："; the group
     // row already shows from → to, so the visible newest state is the brief.
     const brief = newest.summary.replace(/^发给\s+.+?（.+?）：/, '');
+    const single = lines.length === 1 ? lines[0] : null;
     return (
         <details className={'desktop-bot-feed desktop-bot-feed-group' + (alert ? ' is-alert' : '')} data-testid="desktop-bot-feed-group" data-kind={newest.kind} data-alert={latestAlert?.kind}>
             <summary className="desktop-bot-feed__row desktop-bot-feed-group__row">
@@ -392,9 +395,20 @@ export function BotFeedGroup({ lines, onOpenFile }: { lines: BotFeedLineData[]; 
                 </span>
                 <span className="desktop-bot-feed__summary desktop-bot-feed-group__summary" data-testid="desktop-bot-feed-group-summary">{newest.from} <span className="desktop-bot-feed__dir-arrow" aria-hidden="true">→</span> {newest.to} · {brief}</span>
             </summary>
-            <div className="desktop-bot-feed-group__items" data-testid="desktop-bot-feed-group-items">
-                {lines.map((line, index) => <BotFeedLine key={`${line.from}-${line.to}-${index}`} line={line} onOpenFile={onOpenFile} />)}
-            </div>
+            {single ? (
+                <div className="desktop-bot-feed-group__items desktop-bot-feed-group__single" data-testid="desktop-bot-feed-group-items">
+                    {single.files.length ? (
+                        <div className="desktop-bot-feed-group__single-files">
+                            {single.files.map(name => <BotFeedFile key={name} line={single} name={name} onOpenFile={onOpenFile} />)}
+                        </div>
+                    ) : null}
+                    <div className="desktop-bot-feed__full" data-testid="desktop-bot-feed-full">{botMessageIsStructured(single.full) ? <BotMessageBody text={single.full} /> : single.full}</div>
+                </div>
+            ) : (
+                <div className="desktop-bot-feed-group__items" data-testid="desktop-bot-feed-group-items">
+                    {lines.map((line, index) => <BotFeedLine key={`${line.from}-${line.to}-${index}`} line={line} onOpenFile={onOpenFile} />)}
+                </div>
+            )}
         </details>
     );
 }

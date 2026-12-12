@@ -7162,9 +7162,11 @@ describe('DesktopBotWorkspace', () => {
         const group = await screen.findByTestId('desktop-bot-feed-group');
         expect(group).toBeTruthy();
         expect(screen.getByTestId('desktop-bot-feed-group-summary').textContent).toContain('试玩一下');
-        // One row for the delegation: the order line carries the task, so
-        // the fixed "在服务器上执行" line must not come on top of it.
-        expect(screen.getAllByTestId('desktop-bot-feed').length).toBe(1);
+        // One account of the delegation: the order line carries the task, so
+        // the fixed "在服务器上执行" line must not come on top of it. A
+        // one-report segment draws no inner row at all — the card head already
+        // says direction, state and the summary; a row would repeat it.
+        expect(screen.queryAllByTestId('desktop-bot-feed').length).toBe(0);
         expect(screen.queryByText(/在服务器上执行/)).toBeNull();
         expect(screen.queryByText(/关掉 MaClaw 也会继续/)).toBeNull();
         expect(sendTask).not.toHaveBeenCalled();
