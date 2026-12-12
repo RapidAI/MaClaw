@@ -110,10 +110,12 @@ func paintMastheadCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spe
 	coverFill(pdf, style.Colors.Accent, 0, bandH, layout.pageW, 3)
 	coverText(pdf, x, 52, w, 20, spec.Brand, 10.5, style.Colors.OnDark, false, "")
 	coverText(pdf, x, 108, w, 120, coverTitle(spec), 27, style.Colors.OnDark, true, "")
-	coverFill(pdf, style.Colors.Accent, x, bandH-52, 64, 3)
+	pdfPill(pdf, style.Colors.Accent, x, bandH-52, 64, 3)
 	coverText(pdf, x, bandH-40, w, 26, spec.Subtitle, 11.5, style.Colors.OnDark, false, "")
 	// A quiet dot grid fills the band's quiet right side; a pale triangle and
-	// a gold diamond lean against it for depth.
+	// a gold diamond lean against it for depth. One wide arc sweeps across
+	// the band so the cover carries a curve of its own.
+	pdfArc(pdf, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.62), layout.pageW-110, 110, 110, -95, 30, 1.1)
 	pdfDotGrid(pdf, layout.pageW-124, 64, 2.2, 9, 6, 3, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.55))
 	pdfTri(pdf, layout.pageW-96, 150, 60, 42, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.82))
 	pdfDia(pdf, layout.pageW-56, 210, 14, 14, style.Colors.Gold)
@@ -132,7 +134,9 @@ func paintRailCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec Sp
 	w := layout.pageW - x - layout.marginX
 	coverFill(pdf, style.Colors.Navy, 0, 0, colW, layout.pageH)
 	coverFill(pdf, style.Colors.Accent, colW, 0, 3, layout.pageH)
-	coverFill(pdf, style.Colors.Gold, 24, 56, 26, 26)
+	pdfDot(pdf, style.Colors.Gold, 37, 69, 13)
+	// A wide arc turns the rail column into a lit panel.
+	pdfArc(pdf, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.86), 40, 300, 88, 190, 350, 0.9)
 	coverText(pdf, 24, 96, colW-48, 60, spec.Brand, 10.5, style.Colors.OnDark, false, "")
 	coverText(pdf, 24, layout.pageH-96, colW-48, 18, coverMetaDate(spec), 9.5, style.Colors.OnDark, false, "")
 	pdfDotGrid(pdf, 38, layout.pageH-150, 3.2, 10, 1, 3, blendHex(style.Colors.Gold, style.Colors.Navy, 0.35))
@@ -175,7 +179,10 @@ func paintFrameCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec S
 	pdfStar(pdf, cx, 92, 7, style.Colors.Accent)
 	coverText(pdf, cx-180, 108, 360, 20, spec.Brand, 10.5, style.Colors.Meta, false, "center")
 	coverText(pdf, cx-210, 316, 420, 110, coverTitle(spec), 24, style.Colors.Accent, true, "center")
-	coverFill(pdf, style.Colors.Gold, cx-36, 448, 72, 2.5)
+	pdfPill(pdf, style.Colors.Gold, cx-36, 448, 72, 2.5)
+	// A faint arc inside the frame keeps the dossier from reading as four
+	// straight rules.
+	pdfArc(pdf, coverPanelTint(style.Colors.Navy, 0.2), cx, 250, 196, 198, 342, 0.7)
 	coverText(pdf, cx-210, 466, 420, 48, spec.Subtitle, 11.5, style.Colors.Gold, false, "center")
 	coverText(pdf, cx-210, 534, 420, 24, coverProjectName(spec), 12, style.Colors.Ink, true, "center")
 	coverText(pdf, cx-210, layout.pageH-118, 420, 18, coverMetaDate(spec), 9.5, style.Colors.Meta, false, "center")
@@ -187,14 +194,14 @@ func paintBandCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec Sp
 	w := layout.contentW
 	coverFill(pdf, style.Colors.Navy, 0, 0, layout.pageW, bandH)
 	coverText(pdf, x, 104, w, 110, coverTitle(spec), 26, style.Colors.OnDark, true, "")
-	coverFill(pdf, style.Colors.Gold, x, bandH-58, 84, 6)
+	pdfPill(pdf, style.Colors.Gold, x, bandH-58, 84, 6)
 	coverText(pdf, x, bandH-42, w, 24, spec.Subtitle, 11.5, style.Colors.OnDark, false, "")
 	coverText(pdf, x, 54, w, 18, spec.Brand, 10, style.Colors.OnDark, false, "")
 	// A marching chevron and a pale diamond give the band's right end motion.
 	pdfChev(pdf, layout.pageW-72, bandH-44, 14, 10, style.Colors.Gold)
 	pdfDia(pdf, layout.pageW-46, bandH-38, 12, 12, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.5))
 	coverText(pdf, x, bandH+52, w, 24, coverProjectName(spec), 12.5, style.Colors.Ink, true, "")
-	coverFill(pdf, coverPanelTint(style.Colors.Meta, 0.25), x, bandH+86, w, 0.8)
+	pdfPill(pdf, coverPanelTint(style.Colors.Meta, 0.25), x, bandH+86, w, 0.8)
 	coverMetaLine(pdf, x, bandH+98, w/2-8, "日期 / DATE", coverMetaDate(spec), style.Colors.Meta, style.Colors.Meta, "")
 	pdfTickRow(pdf, x+w/2+8, bandH+106, 16, 2.4, 5, 4, 1, style.Colors.Gold, "FFFFFF")
 	if strings.TrimSpace(spec.FooterHint) != "" {
@@ -203,20 +210,22 @@ func paintBandCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec Sp
 	coverFill(pdf, style.Colors.Accent, 0, layout.pageH-10, layout.pageW, 10)
 	// Three light dots ride the bottom strip.
 	for i := 0; i < 3; i++ {
-		coverFill(pdf, style.Colors.OnDark, layout.pageW/2-18+float64(i)*14, layout.pageH-7.5, 3.4, 3.4)
+		pdfDot(pdf, style.Colors.OnDark, layout.pageW/2-16.3+float64(i)*14, layout.pageH-5.8, 1.7)
 	}
+	// A soft arc rises out of the band's right end.
+	pdfArc(pdf, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.64), layout.pageW-70, 70, 92, -80, 40, 0.9)
 }
 
 func paintLedgerCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec Spec) {
 	x := layout.marginX
 	w := layout.contentW
 	coverText(pdf, x, 56, w, 18, spec.Brand, 10, style.Colors.Meta, false, "")
-	coverFill(pdf, style.Colors.Navy, x, 96, w, 6)
+	pdfPill(pdf, style.Colors.Navy, x, 96, w, 6)
 	// A notched triangle dips under the heavy rule like a ledger index tab.
 	pdfTriDown(pdf, x, 102, 12, 8, style.Colors.Accent)
 	pdfDia(pdf, x+w-8, 99, 12, 12, style.Colors.Gold)
 	coverText(pdf, x, 128, w, 120, coverTitle(spec), 25, style.Colors.Navy, true, "")
-	coverFill(pdf, style.Colors.Gold, x, 262, 72, 3)
+	pdfPill(pdf, style.Colors.Gold, x, 262, 72, 3)
 	coverText(pdf, x, 280, w, 48, spec.Subtitle, 11.5, style.Colors.Meta, false, "")
 	coverMetaLine(pdf, x, 340, w/2-8, "项目 / PROJECT", coverProjectName(spec), style.Colors.Meta, style.Colors.Ink, "")
 	pdfTickRow(pdf, x+w/2+8, 352, 16, 2.4, 5, 4, 1, style.Colors.Gold, "FFFFFF")
@@ -225,9 +234,9 @@ func paintLedgerCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec 
 	gridTop := layout.pageH - 282
 	for i := 0; i < 4; i++ {
 		y := gridTop + float64(i)*26
-		coverFill(pdf, coverPanelTint(style.Colors.Navy, 0.16), x, y, w, 0.7)
+		pdfPill(pdf, coverPanelTint(style.Colors.Navy, 0.16), x, y, w, 0.7)
 	}
-	coverFill(pdf, style.Colors.Accent, x, gridTop, 120, 2)
+	pdfPill(pdf, style.Colors.Accent, x, gridTop, 120, 2)
 	coverText(pdf, x, layout.pageH-92, w/2, 18, coverMetaDate(spec), 9.5, style.Colors.Meta, false, "")
 	if strings.TrimSpace(spec.FooterHint) != "" {
 		// Right half only: a wrapped hint must not reach the date on the left.
@@ -241,13 +250,15 @@ func paintSidebarCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec
 	w := layout.pageW - x - layout.marginX
 	coverFill(pdf, style.Colors.Navy, 0, 0, colW, layout.pageH)
 	coverFill(pdf, style.Colors.Accent, colW, 0, 4, layout.pageH)
-	coverFill(pdf, style.Colors.Gold, 18, 56, 28, 28)
+	pdfDot(pdf, style.Colors.Gold, 32, 70, 14)
+	// A quiet arc lifts the column off the page edge.
+	pdfArc(pdf, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.86), 32, 300, 24, 190, 350, 0.8)
 	pdfDotGrid(pdf, 27, 104, 3.2, 10, 1, 3, blendHex(style.Colors.Gold, style.Colors.Navy, 0.35))
 	// A light triangle points up from the column's foot toward the title.
 	pdfTri(pdf, 22, layout.pageH-64, 20, 14, blendHex(style.Colors.Gold, style.Colors.Navy, 0.3))
 	coverText(pdf, x, 168, w, 20, spec.Brand, 10.5, style.Colors.Meta, false, "")
 	coverText(pdf, x, 196, w, 140, coverTitle(spec), 25, style.Colors.Ink, true, "")
-	coverFill(pdf, style.Colors.Accent, x, 372, 64, 3)
+	pdfPill(pdf, style.Colors.Accent, x, 372, 64, 3)
 	coverText(pdf, x, 392, w, 60, spec.Subtitle, 11.5, style.Colors.Meta, false, "")
 	coverMetaLine(pdf, x, 488, w/2-8, "项目 / PROJECT", coverProjectName(spec), style.Colors.Meta, style.Colors.Navy, "")
 	coverText(pdf, x, layout.pageH-96, w/2, 18, coverMetaDate(spec), 9.5, style.Colors.Meta, false, "")
@@ -325,13 +336,15 @@ func paintBlockPanel(pdf *gopdf.GoPdf, style Style, kind decoratedBlockKind, x, 
 	padX = panelPadX
 	switch kind {
 	case panelCode:
-		coverFill(pdf, coverPanelTint(style.Colors.Ink, 0.055), x, y, w, h)
-		coverFill(pdf, coverPanelTint(style.Colors.Ink, 0.16), x, y, barW, h)
-		coverFill(pdf, coverPanelTint(style.Colors.Ink, 0.30), x+barW, y, w-barW, 0.7)
+		// The panel rounds and its marker bar becomes a capsule: a tinted
+		// block with a hard left edge reads as a pasted rectangle.
+		pdfRoundRect(pdf, coverPanelTint(style.Colors.Ink, 0.055), x, y, w, h, 4)
+		pdfPill(pdf, coverPanelTint(style.Colors.Ink, 0.16), x, y, barW, h)
+		pdfPill(pdf, coverPanelTint(style.Colors.Ink, 0.30), x+barW, y, w-barW, 0.7)
 	case panelQuote:
-		coverFill(pdf, coverPanelTint(style.Colors.Quote, 0.06), x, y, w, h)
-		coverFill(pdf, style.Colors.Quote, x, y, barW, h)
-		coverFill(pdf, coverPanelTint(style.Colors.Quote, 0.35), x+barW, y, w-barW, 0.7)
+		pdfRoundRect(pdf, coverPanelTint(style.Colors.Quote, 0.06), x, y, w, h, 4)
+		pdfPill(pdf, style.Colors.Quote, x, y, barW, h)
+		pdfPill(pdf, coverPanelTint(style.Colors.Quote, 0.35), x+barW, y, w-barW, 0.7)
 	}
 	return padX
 }
@@ -346,7 +359,7 @@ func paintBlockPanel(pdf *gopdf.GoPdf, style Style, kind decoratedBlockKind, x, 
 func pdfDotGrid(pdf *gopdf.GoPdf, x, y, d, gap float64, cols, rows int, color string) {
 	for r := 0; r < rows; r++ {
 		for c := 0; c < cols; c++ {
-			coverFill(pdf, color, x+float64(c)*gap, y+float64(r)*gap, d, d)
+			pdfDot(pdf, color, x+float64(c)*gap+d/2, y+float64(r)*gap+d/2, d/2)
 		}
 	}
 }
@@ -359,7 +372,7 @@ func pdfTickRow(pdf *gopdf.GoPdf, x, y, w, h, gap float64, n, n0 int, color, bg 
 		if i >= n0 {
 			c = blendHex(color, bg, 0.6)
 		}
-		coverFill(pdf, c, x+float64(i)*(w+gap), y, w, h)
+		pdfPill(pdf, c, x+float64(i)*(w+gap), y, w, h)
 	}
 }
 
@@ -386,8 +399,8 @@ func coverMetaLine(pdf *gopdf.GoPdf, x, y, w float64, label, value, labelColor, 
 // splitRulePDF is the heading rule: a long hairline with a short heavy
 // segment overlapping its left end.
 func splitRulePDF(pdf *gopdf.GoPdf, x, y, w float64, heavy, quiet string) {
-	coverFill(pdf, quiet, x, y, w, 0.7)
-	coverFill(pdf, heavy, x, y-0.8, 46, 2)
+	pdfPill(pdf, quiet, x, y, w, 0.7)
+	pdfPill(pdf, heavy, x, y-0.8, 46, 2)
 }
 
 // --- Polygon marks ----------------------------------------------------------
@@ -470,7 +483,7 @@ func pdfStar(pdf *gopdf.GoPdf, cx, cy, r float64, hex string) {
 func paintBaselineCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec Spec) {
 	x := layout.marginX
 	w := layout.contentW
-	coverFill(pdf, style.Colors.Navy, x, 60, 10, 10)
+	pdfDot(pdf, style.Colors.Navy, x+5, 65, 5)
 	coverText(pdf, x+20, 58, w-20, 18, spec.Brand, 10, style.Colors.Meta, false, "")
 	// A ghost diamond balances the square.
 	pdfDia(pdf, layout.pageW-layout.marginX-30, 66, 16, 16, coverPanelTint(style.Colors.Accent, 0.5))
@@ -480,9 +493,9 @@ func paintBaselineCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spe
 	// The baseline grid: quiet full-width rules marching down the lower page.
 	gridTop := layout.pageH - 252
 	for i := 0; i < 5; i++ {
-		coverFill(pdf, coverPanelTint(style.Colors.Rule, 0.3), x, gridTop+float64(i)*30, w, 0.6)
+		pdfPill(pdf, coverPanelTint(style.Colors.Rule, 0.3), x, gridTop+float64(i)*30, w, 0.6)
 	}
-	coverFill(pdf, style.Colors.Navy, x, gridTop, 90, 2)
+	pdfPill(pdf, style.Colors.Navy, x, gridTop, 90, 2)
 	coverMetaLine(pdf, x, gridTop+158, w/2-8, "项目 / PROJECT", coverProjectName(spec), style.Colors.Meta, style.Colors.Ink, "")
 	coverText(pdf, x+w/2+8, gridTop+173, w/2-8, 20, coverMetaDate(spec), 10.5, style.Colors.Meta, false, "")
 	if strings.TrimSpace(spec.FooterHint) != "" {
@@ -507,7 +520,7 @@ func paintRibbonCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec 
 	coverText(pdf, x, 60, w, 18, spec.Brand, 10.5, style.Colors.Meta, false, "")
 	pdfTickRow(pdf, x, 88, 18, 2.6, 6, 4, 2, style.Colors.Accent, "FFFFFF")
 	coverText(pdf, x, bandY+28, w-96, 74, coverTitle(spec), 25, style.Colors.OnDark, true, "")
-	coverFill(pdf, style.Colors.Gold, x, bandY+bandH-22, 60, 2.4)
+	pdfPill(pdf, style.Colors.Gold, x, bandY+bandH-22, 60, 2.4)
 	coverText(pdf, x, bandY+bandH+56, w, 56, spec.Subtitle, 12, style.Colors.Meta, false, "")
 	coverMetaLine(pdf, x, bandY+bandH+128, w/2-8, "项目 / PROJECT", coverProjectName(spec), style.Colors.Meta, style.Colors.Ink, "")
 	coverText(pdf, x+w/2+8, bandY+bandH+143, w/2-8, 20, coverMetaDate(spec), 10.5, style.Colors.Meta, false, "")
@@ -527,7 +540,7 @@ func paintApexCover(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style, spec Sp
 	x := layout.marginX
 	w := layout.contentW
 	coverFill(pdf, style.Colors.Accent, 0, 0, layout.pageW, 4)
-	coverFill(pdf, style.Colors.Gold, 0, 4, 72, 2)
+	pdfPill(pdf, style.Colors.Gold, 0, 4, 72, 2)
 	// The summit stack: three peaks, back pale to front navy.
 	pdfTri(pdf, layout.pageW-210, 60, 130, 88, coverPanelTint(style.Colors.Navy, 0.14))
 	pdfTri(pdf, layout.pageW-140, 60, 108, 74, coverPanelTint(style.Colors.Navy, 0.35))

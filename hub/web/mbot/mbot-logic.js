@@ -67,6 +67,8 @@
     var reason = data.attentionReason || data.attention_reason || "";
     return {
       id: entry.id,
+      botId: entry.bot_id || entry.botId || "",
+      at: entry.at || "",
       kind: "message",
       role: data.role === "user" || data.role === "assistant" ? data.role : "",
       text: data.content || data.text || "",
@@ -400,6 +402,178 @@
 
   // unavailable is its own sentence and has no wake button.
   // display_stopped stays with asleep: the design does not give it a fourth line.
+  // ---------- 时钟 ----------
+
+  function mbotPad2(n) { return (n < 10 ? "0" : "") + n; }
+
+  // RFC3339Nano 带的纳秒 Date 读不出来，先截到毫秒。
+  function mbotNormalizeAt(at) {
+    var s = String(at || "").trim();
+    if (!s) return "";
+    return s.replace(/(\.\d{3})\d+/, "$1");
+  }
+
+  // 会话与群消息的时刻。今天只写时分，往日带上日期。
+  root.mbotClock = function (at, nowMs) {
+    var s = mbotNormalizeAt(at);
+    if (!s) return "";
+    var when = new Date(s);
+    if (isNaN(when.getTime())) return "";
+    var now = new Date(typeof nowMs === "number" ? nowMs : Date.now());
+    var hm = mbotPad2(when.getHours()) + ":" + mbotPad2(when.getMinutes());
+    if (when.getFullYear() === now.getFullYear() && when.getMonth() === now.getMonth() && when.getDate() === now.getDate()) return hm;
+    if (when.getFullYear() === now.getFullYear()) return (when.getMonth() + 1) + "月" + when.getDate() + "日 " + hm;
+    return when.getFullYear() + "年" + (when.getMonth() + 1) + "月" + when.getDate() + "日 " + hm;
+  };
+
+  // ---------- 群聊说话人 ----------
+
+  // 群消息的署名。human 是本人，其余是机器人的 id。
+  root.mbotSpeakerName = function (from, bots) {
+    var id = String(from || "").trim();
+    if (!id) return "";
+    if (id === "human") return "我";
+    var list = bots || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) return list[i].name || list[i].id;
+    }
+    return "";
+  };
+
+  // 群消息的种类。process 是机器人之间的进展播报，不是给人的回话，
+  // 收起来，别让它把群聊刷满。
+  root.mbotNoteKind = function (note) {
+    var kind = String((note && (note.message_kind || note.messageKind)) || "").trim();
+    if (kind === "process" || kind === "needs_user" || kind === "outcome") return kind;
+    return "";
+  };
+
+  // ---------- 手机画面上的点击 ----------
+
+  // 截图按设备分辨率抓来，页面上可能缩得更小；点下去要换算回设备坐标，
+  // 否则点到的是别的位置。
+  root.mbotDevicePoint = function (x, y, shownWidth, shownHeight, naturalWidth, naturalHeight) {
+    var sw = Number(shownWidth) || 0, sh = Number(shownHeight) || 0;
+    var nw = Number(naturalWidth) || 0, nh = Number(naturalHeight) || 0;
+    if (!sw || !sh || !nw || !nh) return null;
+    return {
+      x: Math.max(0, Math.round((Number(x) || 0) * nw / sw)),
+      y: Math.max(0, Math.round((Number(y) || 0) * nh / sh))
+    };
+  };
+
+  // ---------- 看得懂的设置页 ----------
+
+  // 接口里的字段名翻成人话。认不出来的就原样留着。
+  root.mbotFieldLabel = function (key) {
+    var labels = {
+      id: "标识", name: "名称", title: "标题", description: "说明",
+      enabled: "启用", disabled: "停用", status: "状态", state: "状态",
+      mode: "模式", model: "模型", provider: "提供方", route: "出网方式",
+      type: "类型", kind: "种类", balance: "余额", credits: "额度",
+      used: "已用", remaining: "剩余", quota: "配额", limit: "上限",
+      created_at: "创建时间", updated_at: "更新时间", last_seen: "最近在线",
+      desktop_type: "设备类型", desktop_mode: "桌面模式", node_id: "节点",
+      computer_node_id: "电脑节点", orientation: "方向", primary: "主机器人",
+      members: "成员", member_count: "成员数", attention: "关注",
+      phone_number: "手机号", email: "邮箱", plan: "套餐", cron: "定时规则",
+      schedule: "定时规则", max_mb: "上限", min_mb: "下限",
+      hard_max: "硬上限", setting_max: "可设上限", keyword: "关键词",
+      engine: "引擎", url: "地址", api_key: "密钥", model_name: "模型名"
+    };
+    var name = String(key || "");
+    if (labels[name]) return labels[name];
+    return name.replace(/_/g, " ");
+  };
+
+  // 一个值怎么讲给人听。
+  root.mbotHumanValue = function (value, skipLabel) {
+    if (value === null || value === undefined) return "—";
+    if (typeof value === "boolean") return value ? "是" : "否";
+    if (typeof value === "number") return String(value);
+    if (typeof value === "string") return value ? value : "—";
+    if (Array.isArray(value)) return value.length ? "共 " + value.length + " 项" : "（空）";
+    var keys = Object.keys(value);
+    if (!keys.length) return "—";
+    var parts = [];
+    for (var i = 0; i < keys.length && i < 8; i++) {
+      var key = keys[i];
+      if (skipLabel && (key === "name" || key === "title" || key === "id" || key === "label")) continue;
+      var item = value[key];
+      if (item && typeof item === "object") continue;
+      parts.push(root.mbotFieldLabel(key) + " " + root.mbotHumanValue(item));
+    }
+    return parts.length ? parts.join("，") : keys.length + " 项";
+  };
+
+  // 列表项自己的名字。
+  root.mbotRowLabel = function (item) {
+    if (!item || typeof item !== "object") return "";
+    return item.name || item.title || item.label || item.id || "";
+  };
+
+  // 设置页的数据 -> 一行行「名字 — 值」。数组里的每一项自己一行。
+  root.mbotHumanRows = function (data) {
+    var rows = [];
+    var list = null;
+    if (data && typeof data === "object" && !Array.isArray(data)) {
+      if (Array.isArray(data.items)) list = data.items;
+      else if (Array.isArray(data.bots)) list = data.bots;
+      else if (Array.isArray(data.nodes)) list = data.nodes;
+      else if (Array.isArray(data.schedules)) list = data.schedules;
+    }
+    if (list) {
+      for (var i = 0; i < list.length && i < 100; i++) {
+        var item = list[i];
+        if (item && typeof item === "object") {
+          rows.push({ name: root.mbotRowLabel(item) || "第 " + (i + 1) + " 项", value: root.mbotHumanValue(item, true) });
+        } else {
+          rows.push({ name: "第 " + (i + 1) + " 项", value: root.mbotHumanValue(item) });
+        }
+      }
+      if (!list.length) rows.push({ name: "暂无内容", value: "—" });
+      return rows;
+    }
+    if (data && typeof data === "object") {
+      var keys = Object.keys(data);
+      for (var k = 0; k < keys.length; k++) {
+        rows.push({ name: root.mbotFieldLabel(keys[k]), value: root.mbotHumanValue(data[keys[k]]) });
+      }
+      if (!keys.length) rows.push({ name: "暂无内容", value: "—" });
+      return rows;
+    }
+    rows.push({ name: "内容", value: root.mbotHumanValue(data) });
+    return rows;
+  };
+
+  // ---------- 失败时说的话 ----------
+
+  // 发不出去时怎么讲。状态码先问人话，再回落到一句通用的话。
+  root.mbotSendFailureCopy = function (status) {
+    if (status === 401 || status === 403) return "没有权限发这条消息";
+    if (status === 409) return "这个机器人正在忙上一条，等一下再发";
+    if (status === 429) return "发得太快了，等一会儿再试";
+    if (status >= 500) return "服务器暂时没有响应";
+    if (status >= 400) return "这条消息没有发出去";
+    return "网络不通，这条消息没有发出去";
+  };
+
+  // 网络设置的失败码是人话，不是枚举名。
+  root.mbotNetworkCopy = function (status, code) {
+    if (code === "DESKTOP_NETWORK_SHARED_DESKTOP") return "这台电脑是共享桌面，不能单独改出网方式。";
+    if (code === "DESKTOP_PROXY_MODE_LOCKED") return "代理模式被管理员锁定了，这里改不了。";
+    if (status === 200) return "已保存。";
+    if (status >= 500) return "服务器暂时没有响应，稍后再试。";
+    return "没有保存成功，请检查出网方式。";
+  };
+
+  // 页面不在眼前时才算没在看。focused 传 false 表示窗口失焦。
+  root.mbotAway = function (hidden, focused) {
+    if (hidden) return true;
+    if (focused === false) return true;
+    return false;
+  };
+
   root.mbotDesktopEmptyKind = function (desktopState) {
     if (desktopState === "unavailable") return "unavailable";
     if (desktopState === "asleep" || desktopState === "display_stopped") return "asleep";

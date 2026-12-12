@@ -99,11 +99,16 @@ type OwnerProfileFacts struct {
 	Expired int
 	// DimensionNames 是有值的那些维度的规范名。
 	DimensionNames []string
+	// ReadError 是这一份读不动的原因（空 = 读到了）。
+	//
+	// **「读不动」不是「没有」**（§19.69）：库坏了 / 被独占锁 / 目录读不了，
+	// 报成「0 维度」就等于说「这个身份没有画像」—— 方向完全相反。
+	ReadError string
 }
 
 // LocalOwnerProfiles 列出本机**除桌面主档案之外**还有哪些助手身份的画像。
 //
-// 核对面以前只报桌面那一份（§19.77）：这台机器上有 5 份画像，核对面只说
+// 核对面以前只报桌面那一份（§19.113）：这台机器上有 5 份画像，核对面只说
 // 「dimensions=4」—— 另外 4 份（任务级身份就是其中一类）没人看得见。
 // 看得见才谈得上核对（§17.1 的核对是按条对值的）。
 //
@@ -123,13 +128,13 @@ func LocalOwnerProfiles(filePath string) ([]OwnerProfileFacts, error) {
 		if err != nil {
 			// 读不动的那一份照样列出来（只是没内容）—— 报成「没有」是撒谎
 			// （§19.69 的那条规矩）。
-			out = append(out, OwnerProfileFacts{StoreName: filepath.Base(path)})
+			out = append(out, OwnerProfileFacts{StoreName: filepath.Base(path), ReadError: err.Error()})
 			continue
 		}
 		profile, err := loadUserProfile(store.db)
 		_ = store.db.Close()
 		if err != nil {
-			out = append(out, OwnerProfileFacts{StoreName: filepath.Base(path)})
+			out = append(out, OwnerProfileFacts{StoreName: filepath.Base(path), ReadError: err.Error()})
 			continue
 		}
 		facts := ProfileFactsOf(profile)

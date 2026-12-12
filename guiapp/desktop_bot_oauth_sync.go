@@ -78,6 +78,20 @@ func (a *App) syncDesktopBotOAuthTokens() {
 	if a == nil {
 		return
 	}
+	// Local gate first: a computer without an OAuth managed login has nothing
+	// that can rotate, so the hub is not asked on this tick at all.
+	providers := a.GetMaclawLLMProviders().Providers
+	managed := false
+	for _, provider := range providers {
+		if normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() && strings.TrimSpace(provider.RefreshToken) != "" {
+			managed = true
+			break
+		}
+	}
+	if !managed {
+		noteDesktopBotOAuthIssue("")
+		return
+	}
 	view, err := a.GetDesktopBotLLM()
 	if err != nil {
 		// Signed out or hub offline: nothing to compare against this tick.
@@ -99,14 +113,14 @@ func (a *App) syncDesktopBotOAuthTokens() {
 		noteDesktopBotOAuthIssue("")
 		return
 	}
-	// One config read per tick: the grant signature of every OAuth provider a
-	// custom role names decides whether a push is due.
+	// The grant signature of every OAuth provider a custom role names decides
+	// whether a push is due.
 	type grant struct {
 		name string
 		sig  string
 	}
 	grants := []grant{}
-	for _, provider := range a.GetMaclawLLMProviders().Providers {
+	for _, provider := range providers {
 		referenced := false
 		for name := range roleNames {
 			if corelib.MaclawLLMProviderNameEqual(name, provider.Name) {
@@ -133,7 +147,7 @@ func (a *App) syncDesktopBotOAuthTokens() {
 			break
 		}
 	}
-	if !dirty || len(grants) == 0 {
+	if !dirty {
 		noteDesktopBotOAuthIssue("")
 		return
 	}

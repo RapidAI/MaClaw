@@ -152,8 +152,8 @@ type MaclawLLMProfilePanelState struct {
 	ComputerUse          MaclawLLMRoleSummary             `json:"computer_use"`
 	Grounder             MaclawLLMRoleSummary             `json:"grounder"`
 	// Decision is the model that decides what a message means.
-	Decision             MaclawLLMRoleSummary             `json:"decision"`
-	Revision             string                           `json:"revision"`
+	Decision MaclawLLMRoleSummary `json:"decision"`
+	Revision string               `json:"revision"`
 }
 
 // MaclawLLMProfileProbeResult is the non-sensitive result of testing a
@@ -4473,7 +4473,14 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				}
 				updated := oauth.ApplyTokenResult(p, result)
 				data.Providers[i] = updated
-				return a.SaveMaclawLLMProviders(data.Providers, data.Current)
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				// Legacy path (no credential store): the rotated grant still
+				// has to reach the MBot model settings; the delivery loop
+				// dedupes by signature.
+				a.kickDesktopBotOAuthSync()
+				return nil
 			}
 			cfg := oauth.DefaultConfig()
 			saveFn := func(up corelib.MaclawLLMProvider) error {
@@ -4493,6 +4500,7 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				return err
 			}
 			data.Providers[i] = updated
+			a.kickDesktopBotOAuthSync()
 			break
 		}
 	}

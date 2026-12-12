@@ -15,7 +15,9 @@ var mbotHarness = {
   roomList: null,
   said: null,
   roomMessage: null,
-  sendCodeBody: null
+  sendCodeBody: null,
+  nextMessageStatus: 0,
+  nextConversationStatus: 0
 };
 
 function PromiseSync(executor) {
@@ -91,6 +93,8 @@ function mbotMakeEl(tag) {
     alt: "",
     width: 0,
     height: 0,
+    naturalWidth: 0,
+    naturalHeight: 0,
     scrollTop: 0,
     scrollHeight: 0,
     parentNode: null,
@@ -176,6 +180,9 @@ function mbotMakeEl(tag) {
   el.getContext = function () {
     return { drawImage: function () { mbotHarness.paintCount += 1; } };
   };
+  el.getBoundingClientRect = function () {
+    return { left: 0, top: 0, width: el.width || 0, height: el.height || 0 };
+  };
   return el;
 }
 
@@ -251,6 +258,11 @@ function mbotAnswer(rec) {
     return { status: 200, data: { rooms: false } };
   }
   if (url.indexOf("/conversation") >= 0) {
+    if (mbotHarness.nextConversationStatus) {
+      var scriptedConvStatus = mbotHarness.nextConversationStatus;
+      mbotHarness.nextConversationStatus = 0;
+      return { status: scriptedConvStatus, data: { code: "MACHINE_UNAUTHORIZED" } };
+    }
     if (mbotHarness.nextConversation) {
       var scripted = mbotHarness.nextConversation;
       mbotHarness.nextConversation = null;
@@ -315,6 +327,13 @@ function mbotAnswer(rec) {
       status: 200,
       data: { ok: true, kind: "email", tenant_id: (rec.body && rec.body.tenant_id) || "tenant_default" }
     };
+  }
+  if (method === "POST" && url.indexOf("/api/v1/bots/") === 0 && url.indexOf("/messages") >= 0 && url.indexOf("/bot-rooms/") < 0) {
+    if (mbotHarness.nextMessageStatus) {
+      var scriptedMessageStatus = mbotHarness.nextMessageStatus;
+      mbotHarness.nextMessageStatus = 0;
+      return { status: scriptedMessageStatus, data: { code: "BOT_BUSY" } };
+    }
   }
   if (url.indexOf("/api/mbot/auth/") >= 0 && mbotHarness.authBody) return mbotHarness.authBody;
   return { status: 200, data: {} };
@@ -1093,4 +1112,118 @@ if (mbotBotGets() !== botsBeforeLateVerify) throw new Error("stale verify entere
 if (document.getElementById("screen-code").classList.contains("hidden")) throw new Error("stale verify left the current code step");
 mbotHarness.defer = null;
 
+// ---------- The group name is edited in the head, not in the composer ----------
+mbotHarness.roomList = [{ id: "r-new", name: "新组" }];
+mbotHarness.said = [];
+mbotClick(document.getElementById("open-rooms"));
+mbotClick(mbotFind(document.getElementById("room-list"), function (el) { return el.tagName === "button" && el.textContent === "新组"; }, "新组"));
+var roomField = document.getElementById("room-name");
+if (roomField.classList.contains("hidden")) throw new Error("the group name field stayed hidden");
+if (roomField.value !== "新组") throw new Error("the group name field is empty: " + roomField.value);
+roomField.value = "改过的组";
+var roomKeys = roomField._listeners.keydown || [];
+for (var rk = 0; rk < roomKeys.length; rk++) roomKeys[rk]({ key: "Enter", preventDefault: function () {} });
+var renames = mbotHarness.calls.filter(function (call) {
+  return call.method === "PUT" && call.url === "/api/v1/bot-rooms/r-new";
+});
+if (renames.length !== 1) throw new Error("group rename " + JSON.stringify(renames));
+if (!renames[0].body || renames[0].body.name !== "改过的组") throw new Error("rename body " + JSON.stringify(renames[0].body));
+
+// ---------- The speaker is named, the bots' progress chatter is folded ----------
+mbotHarness.said = [
+  { id: "p1", from: "human", text: "我说的", created_at: "2026-12-13T06:00:00Z" },
+  { id: "p2", from: "linux-1", text: "机器人说的", created_at: "2026-12-13T06:01:00Z" },
+  { id: "p3", from: "phone-1", message_kind: "process", text: "内部进展", created_at: "2026-12-13T06:02:00Z" }
+];
+var namedRoom = mbotFind(document.getElementById("room-list"), function (el) { return el.tagName === "button" && el.textContent === "新组"; }, "新组");
+mbotClick(namedRoom);
+var groupText = document.getElementById("room-thread").textContent;
+if (groupText.indexOf("我说的") < 0 || groupText.indexOf("机器人说的") < 0) throw new Error("group text " + groupText);
+if (groupText.indexOf("Linux机") < 0) throw new Error("the speaker is not named " + groupText);
+if (groupText.indexOf("内部进展") < 0) throw new Error("the process note was dropped " + groupText);
+var processBubble = mbotFind(document.getElementById("room-thread"), function (el) { return el.classList && el.classList.contains("is-process"); }, "process note");
+if (!processBubble) throw new Error("the process note is not folded");
+var processToggle = mbotFind(processBubble, function (el) { return el.tagName === "button" && el.textContent === "过程消息"; }, "process toggle");
+mbotClick(processToggle);
+if (processBubble.textContent.indexOf("收起过程") < 0) throw new Error("the process note did not open");
+mbotKey("Escape");
+mbotKey("Escape");
+
+// ---------- The settings pages read as lines, not as a JSON dump ----------
+mbotClick(document.getElementById("open-settings"));
+mbotClick(mbotFind(document.getElementById("settings-nav"), function (el) { return el.tagName === "button" && el.textContent === "机器人"; }, "机器人"));
+var botCard = mbotFind(document.getElementById("settings-body"), function (el) { return el.classList && el.classList.contains("bot-card"); }, "bot card");
+if (!botCard) throw new Error("the robot page has no card");
+var cardName = mbotFind(botCard, function (el) { return el.tagName === "input" && el.className === "bot-card-name"; }, "name field");
+if (cardName.value !== "Linux机") throw new Error("the robot name is wrong " + cardName.value);
+cardName.value = "改个名";
+var cardSave = mbotFind(botCard, function (el) { return el.tagName === "button" && el.textContent === "保存"; }, "save");
+mbotClick(cardSave);
+var botPatches = mbotHarness.calls.filter(function (call) { return call.method === "PATCH" && call.url === "/api/v1/bots/linux-1"; });
+if (botPatches.length !== 1) throw new Error("robot rename " + JSON.stringify(botPatches));
+if (!botPatches[0].body || botPatches[0].body.name !== "改个名") throw new Error("rename body " + JSON.stringify(botPatches[0].body));
+mbotClick(mbotFind(document.getElementById("settings-nav"), function (el) { return el.tagName === "button" && el.textContent === "模型"; }, "模型"));
+if (document.getElementById("settings-body").textContent.indexOf("技术详情") < 0) throw new Error("the technical detail is missing");
+mbotClick(document.getElementById("settings-close"));
+
+// ---------- A tap on a scaled picture lands on the right spot of the device ----------
+mbotClick(mbotFind(document.getElementById("bot-rows"), function (el) { return el.tagName === "button" && el.textContent === "手机"; }, "手机"));
+var phoneImage = mbotFind(document.getElementById("computer-stage"), function (el) { return el.tagName === "img"; }, "phone frame");
+if (!phoneImage) throw new Error("the phone frame was not painted");
+phoneImage.naturalWidth = 1080;
+phoneImage.naturalHeight = 2400;
+phoneImage.width = 270;
+phoneImage.height = 600;
+var tapStage = document.getElementById("computer-stage");
+if (typeof tapStage.onpointerdown !== "function") throw new Error("the phone has no tap handler");
+tapStage.onpointerdown({ target: phoneImage, offsetX: 27, offsetY: 60 });
+var phoneTaps = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/phone-1/desktop/input";
+});
+if (phoneTaps.length !== 1) throw new Error("tap count " + phoneTaps.length);
+if (!phoneTaps[0].body || phoneTaps[0].body.x !== 108 || phoneTaps[0].body.y !== 240) {
+  throw new Error("tap point " + JSON.stringify(phoneTaps[0].body));
+}
+
+// ---------- A message that arrives while the page is not in front is unread ----------
+mbotClick(mbotFind(document.getElementById("bot-rows"), function (el) { return el.tagName === "button" && el.textContent === "Linux机"; }, "Linux机"));
+document.hasFocus = function () { return false; };
+mbotHarness.nextConversation = { entries: [{ id: "unread-1", kind: "message", data: { role: "assistant", content: "你不在时来的" } }], next: 30 };
+var unreadTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+if (!unreadTimers.length) throw new Error("the conversation poll is not running");
+unreadTimers[unreadTimers.length - 1].fn();
+var linuxRow = mbotFind(document.getElementById("bot-rows"), function (el) { return el.dataset && el.dataset.botId === "linux-1"; }, "linux row");
+if (!linuxRow.classList.contains("is-unread")) throw new Error("the unread mark is missing");
+document.hasFocus = function () { return true; };
+
+// ---------- A message that did not arrive says so, and can be sent again ----------
+var sendsBeforeFailure = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/messages";
+}).length;
+mbotHarness.nextMessageStatus = 503;
+document.getElementById("composer-text").value = "发不出去的那条";
+mbotSubmit(document.getElementById("composer"));
+var failedBubble = mbotFind(document.getElementById("thread"), function (el) {
+  return el.classList && el.classList.contains("failed") && el.textContent.indexOf("发不出去的那条") >= 0;
+}, "failed bubble");
+if (!failedBubble) throw new Error("the failed message is not marked");
+if (failedBubble.textContent.indexOf("服务器") < 0) throw new Error("the failure is not explained " + failedBubble.textContent);
+var retryButton = mbotFind(failedBubble, function (el) { return el.tagName === "button" && el.textContent === "重试"; }, "retry");
+if (!retryButton) throw new Error("the failed message has no retry");
+mbotClick(retryButton);
+if (failedBubble.classList.contains("failed")) throw new Error("the retry did not clear the failure");
+var chatRetries = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/messages";
+});
+if (chatRetries.length !== sendsBeforeFailure + 2) throw new Error("the retry did not send again " + chatRetries.length);
+
+// ---------- A session that expired goes back to the login card ----------
+mbotHarness.nextConversationStatus = 401;
+var expiredTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+if (!expiredTimers.length) throw new Error("the conversation poll stopped before the expiry");
+expiredTimers[expiredTimers.length - 1].fn();
+if (document.getElementById("screen-contact").classList.contains("hidden")) throw new Error("the expired session did not go back to the login card");
+if (document.getElementById("login-error").textContent.indexOf("过期") < 0) {
+  throw new Error("the expired session is not explained " + document.getElementById("login-error").textContent);
+}
 console.log("COMPUTER_APP socket=" + pictureSocket.url + " binaryType=" + pictureSocket.binaryType + " decoded=key drawImage=" + mbotHarness.paintCount + " live=" + canvas.dataset.live + " frameFirst={} frameNext=" + JSON.stringify(phoneFrames[1].body) + " delay=30000 wake=" + wakeCalls[0].url + " body=" + JSON.stringify(wakeCalls[0].body) + " asleep=这台电脑现在没开着");

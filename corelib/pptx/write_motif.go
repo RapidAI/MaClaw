@@ -203,9 +203,11 @@ func paintReportCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 	// reads as a lit strip rather than a flat cutout.
 	gradRect(slide, 0, 0, emuIn(0.22), deckSlideHeight, theme.accent, theme.navy2, 90)
 	rect(slide, 0, 0, emuIn(0.22), emuIn(0.22), theme.navy2)
-	// Ghost geometry behind the title field: one pale ring and its quarter
-	// diamond — quiet depth that stays under the type.
+	// Ghost geometry behind the title field: one pale ring, a wide arc
+	// entering from the right edge, and the quarter diamond — quiet depth
+	// that stays under the type.
 	ring(slide, emuIn(11.55), emuIn(0.62), emuIn(1.15), blend(theme.accent, theme.paper, 0.82))
+	arcSweep(slide, emuIn(8.9), emuIn(-0.95), emuIn(5.2), emuIn(5.2), 165, 262, blend(theme.accent, theme.paper, 0.88), 2)
 	shapeBadge(slide, emuIn(12.18), emuIn(0.86), emuIn(0.2), ppt.AutoShapeDiamond, blend(theme.gold, theme.paper, 0.35))
 	titleY := 0.72
 	if kicker != "" {
@@ -216,7 +218,7 @@ func paintReportCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 	deckText(slide, emuIn(0.7), emuIn(subY), emuIn(11.6), emuIn(0.55), subtitle, 16, false, textOn(theme.slate, theme.paper, theme), ppt.HorizontalLeft)
 	// A soft light band lifts the evidence cards off the paper.
 	gradRect(slide, 0, emuIn(3.55), deckSlideWidth, emuIn(3.45), blend(theme.card, theme.paper, 0.55), theme.paper, 90)
-	// Three evidence cards are the report motif: rounded field, color chip,
+	// Three evidence cards are the report motif: rounded field, color dot,
 	// quiet ghost rules.
 	stripes := []ppt.Color{theme.accent, theme.navy2, theme.gold}
 	for i, stripe := range stripes {
@@ -224,19 +226,19 @@ func paintReportCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 		y := 3.85
 		bg := modernCard(slide, theme, emuIn(x), emuIn(y), emuIn(3.85), emuIn(2.85), stripe, false)
 		cardChip(slide, emuIn(x+0.28), emuIn(y+0.3), stripe)
-		rect(slide, emuIn(x+0.28), emuIn(y+0.72), emuIn(1.7), emuIn(0.07), blend(stripe, bg, 0.35))
-		rect(slide, emuIn(x+0.28), emuIn(y+1.3), emuIn(2.8), emuIn(0.045), blend(theme.slate, bg, 0.25))
-		rect(slide, emuIn(x+0.28), emuIn(y+1.6), emuIn(2.2), emuIn(0.045), blend(theme.slate, bg, 0.18))
+		pill(slide, emuIn(x+0.28), emuIn(y+0.72), emuIn(1.7), emuIn(0.07), blend(stripe, bg, 0.35))
+		pill(slide, emuIn(x+0.28), emuIn(y+1.3), emuIn(2.8), emuIn(0.03), blend(theme.slate, bg, 0.25))
+		pill(slide, emuIn(x+0.28), emuIn(y+1.6), emuIn(2.2), emuIn(0.03), blend(theme.slate, bg, 0.18))
 	}
 	dotGrid(slide, emuIn(0.72), emuIn(6.82), emuIn(0.05), emuIn(0.17), emuIn(0.14), 5, 2, blend(theme.slate, theme.paper, 0.72))
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
-
 func paintSplitCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	const split = 6.15
-	gradRect(slide, 0, 0, emuIn(split), deckSlideHeight, theme.navy, theme.navy2, 55)
-	rect(slide, emuIn(split), 0, deckSlideWidth-emuIn(split), deckSlideHeight, theme.paper)
-	gradRect(slide, emuIn(split), 0, emuIn(0.14), deckSlideHeight, theme.accent, blend(theme.accent, theme.navy, 0.4), 90)
+	// The dark field is a panel whose right edge sweeps in a curve: the
+	// split reads as a fold in the page rather than a cut down the middle.
+	gradSoftShape(slide, emuIn(-1.35), 0, emuIn(split+1.35), deckSlideHeight, ppt.AutoShapeRoundedRect, 1.15, theme.navy, theme.navy2, 55)
+	curveSeamRight(slide, emuIn(-1.35), 0, emuIn(split+1.35), deckSlideHeight, 1.15, theme.accent, 7)
 	// Faint momentum marks descend the dark field.
 	chevRow(slide, emuIn(0.42), emuIn(6.55), emuIn(0.5), emuIn(0.2), emuIn(0.14), 3, theme.accent, theme.navy)
 	ring(slide, emuIn(5.15), emuIn(5.7), emuIn(0.85), blend(theme.white, theme.navy, 0.78))
@@ -246,35 +248,35 @@ func paintSplitCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker 
 	placeCoverTitle(slide, 0.42, 1.15, 5.3, 2.8, title, 48, textOn(theme.white, theme.navy, theme), ppt.HorizontalLeft)
 	// Three unequal rules stand in for the magazine's feature teasers.
 	for i, w := range []float64{2.4, 1.35, 1.9} {
-		rect(slide, emuIn(0.42), emuIn(5.15+float64(i)*0.42), emuIn(w), emuIn(0.045), theme.accent)
+		pill(slide, emuIn(0.42), emuIn(5.15+float64(i)*0.42), emuIn(w), emuIn(0.045), theme.accent)
 	}
 	// Right side is the collage crop: a charcoal plate with one accent block.
-	rect(slide, emuIn(6.7), emuIn(0.42), emuIn(6.15), emuIn(3.55), theme.navy2)
-	rect(slide, emuIn(10.15), emuIn(2.55), emuIn(2.7), emuIn(2.35), theme.accent)
+	softRect(slide, emuIn(6.7), emuIn(0.42), emuIn(6.15), emuIn(3.55), theme.navy2, softRadiusPanel)
+	softRect(slide, emuIn(10.15), emuIn(2.55), emuIn(2.7), emuIn(2.35), theme.accent, softRadiusPanel)
 	deckText(slide, emuIn(6.7), emuIn(5.15), emuIn(6.1), emuIn(1.35), subtitle, 18, false, textOn(theme.ink, theme.paper, theme), ppt.HorizontalLeft)
 	dashedLine(slide, emuIn(6.7), emuIn(5.72), emuIn(10.0), blend(theme.accent, theme.paper, 0.35), 1, ppt.BorderDot, false)
 	deckText(slide, emuIn(6.7), emuIn(6.85), emuIn(4), emuIn(0.3), pageMark(page, total), 12, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalLeft)
 }
-
 func paintInkCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	rect(slide, emuIn(12.05), 0, deckSlideWidth-emuIn(12.05), deckSlideHeight, theme.navy)
-	rect(slide, emuIn(12.28), emuIn(0.55), emuIn(0.55), emuIn(0.55), theme.accent)
+	oval(slide, emuIn(12.28), emuIn(0.55), emuIn(0.55), emuIn(0.55), theme.accent)
 	if kicker != "" {
 		deckText(slide, emuIn(0.7), emuIn(0.38), emuIn(6), emuIn(0.26), kicker, 12, true, textOn(theme.navy, theme.paper, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(7.2), emuIn(0.38), emuIn(4.4), emuIn(0.26), pageMark(page, total), 12, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalRight)
-	rect(slide, emuIn(0.7), emuIn(0.78), emuIn(10.9), emuIn(0.012), theme.ink)
+	softRule(slide, emuIn(0.7), emuIn(0.78), emuIn(10.9), theme.ink)
 	placeCoverTitle(slide, 0.7, 1.15, 10.8, 3.15, title, 54, theme.ink, ppt.HorizontalLeft)
-	rect(slide, emuIn(0.7), emuIn(5.15), emuIn(1.6), emuIn(0.045), theme.accent)
+	pill(slide, emuIn(0.7), emuIn(5.15), emuIn(1.6), emuIn(0.045), theme.accent)
 	deckText(slide, emuIn(0.7), emuIn(5.4), emuIn(10.8), emuIn(1.15), subtitle, 18, false, textOn(theme.slate, theme.paper, theme), ppt.HorizontalLeft)
+	// One slow arc crosses the empty field: the only gesture on the page.
+	arcSweep(slide, emuIn(6.4), emuIn(3.2), emuIn(8.4), emuIn(8.4), 25, 155, blend(theme.ink, theme.paper, 0.9), 2)
 	dotGrid(slide, emuIn(10.4), emuIn(5.6), emuIn(0.045), emuIn(0.16), emuIn(0.13), 4, 2, blend(theme.ink, theme.paper, 0.72))
 }
-
 func paintDashboardCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	rect(slide, 0, 0, deckSlideWidth, emuIn(1.42), theme.white)
-	rect(slide, emuIn(0.42), emuIn(0.48), emuIn(0.16), emuIn(0.16), theme.accent)
+	oval(slide, emuIn(0.42), emuIn(0.48), emuIn(0.16), emuIn(0.16), theme.accent)
 	titleY := 0.42
 	if kicker != "" {
 		deckText(slide, emuIn(0.72), emuIn(0.18), emuIn(8), emuIn(0.22), kicker, 12, true, textOn(theme.accent, theme.white, theme), ppt.HorizontalLeft)
@@ -286,24 +288,23 @@ func paintDashboardCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kic
 	for i, cap := range caps {
 		x := 0.42 + float64(i)*3.22
 		bg := modernCard(slide, theme, emuIn(x), emuIn(1.64), emuIn(3.06), emuIn(1.72), cap, true)
-		rect(slide, emuIn(x+0.22), emuIn(2.15), emuIn(bars[i]), emuIn(0.28), cap)
+		pill(slide, emuIn(x+0.22), emuIn(2.15), emuIn(bars[i]), emuIn(0.28), cap)
 		for s := 0; s < 5; s++ {
 			h := 0.16 + float64((s*3+i)%4)*0.08
-			rect(slide, emuIn(x+0.22+float64(s)*0.42), emuIn(2.95-h), emuIn(0.28), emuIn(h), blend(cap, bg, 0.25))
+			pill(slide, emuIn(x+0.22+float64(s)*0.42), emuIn(2.95-h), emuIn(0.28), emuIn(h), blend(cap, bg, 0.25))
 		}
 	}
-	rect(slide, emuIn(0.42), emuIn(3.58), emuIn(8.15), emuIn(3.45), theme.card)
+	softRect(slide, emuIn(0.42), emuIn(3.58), emuIn(8.15), emuIn(3.45), theme.card, softRadiusPanel)
 	heights := []float64{0.7, 1.15, 0.85, 1.9, 1.25, 2.15, 1.05}
 	colors := []ppt.Color{theme.accent, theme.navy, theme.gold, theme.accent, theme.navy2, theme.navy, theme.gold}
 	for i, h := range heights {
-		rect(slide, emuIn(0.75+float64(i)*1.05), emuIn(6.45-h), emuIn(0.62), emuIn(h), colors[i])
+		pill(slide, emuIn(0.75+float64(i)*1.05), emuIn(6.45-h), emuIn(0.62), emuIn(h), colors[i])
 	}
-	rect(slide, emuIn(8.75), emuIn(3.58), emuIn(4.15), emuIn(3.45), theme.card)
-	rect(slide, emuIn(8.75), emuIn(3.58), emuIn(0.1), emuIn(3.45), theme.accent)
+	softRect(slide, emuIn(8.75), emuIn(3.58), emuIn(4.15), emuIn(3.45), theme.card, softRadiusPanel)
+	pill(slide, emuIn(8.99), emuIn(3.82), emuIn(0.08), emuIn(2.97), theme.accent)
 	deckText(slide, emuIn(9.1), emuIn(3.9), emuIn(3.55), emuIn(2.7), subtitle, 16, false, textOn(theme.slate, theme.card, theme), ppt.HorizontalLeft)
 	dotGrid(slide, emuIn(11.85), emuIn(6.62), emuIn(0.045), emuIn(0.16), emuIn(0.13), 4, 2, blend(theme.slate, theme.paper, 0.7))
 }
-
 func paintPosterCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	// Flat scene band: sky, sun, hills, and simple buildings. Outlines stay one weight.
@@ -330,11 +331,10 @@ func paintPosterCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 		y := 5.15
 		rect(slide, emuIn(x), emuIn(y), emuIn(3.95), emuIn(1.85), theme.card)
 		strokeFrame(slide, emuIn(x), emuIn(y), emuIn(3.95), emuIn(1.85), emuIn(0.028), theme.ink)
-		rect(slide, emuIn(x+0.22), emuIn(y+0.28), emuIn(0.42), emuIn(0.42), chip)
-		strokeFrame(slide, emuIn(x+0.22), emuIn(y+0.28), emuIn(0.42), emuIn(0.42), emuIn(0.02), theme.ink)
+		oval(slide, emuIn(x+0.22), emuIn(y+0.28), emuIn(0.42), emuIn(0.42), chip)
+		ringWide(slide, emuIn(x+0.22), emuIn(y+0.28), emuIn(0.42), emuIn(0.42), theme.ink)
 	}
 }
-
 func paintSketchCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	cornerMarks(slide, theme.ink)
@@ -352,16 +352,15 @@ func paintSketchCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 		rect(slide, emuIn(x), emuIn(y), emuIn(3.35), emuIn(2.85), theme.card)
 		strokeFrame(slide, emuIn(x), emuIn(y), emuIn(3.35), emuIn(2.85), emuIn(0.02), theme.ink)
 		oval(slide, emuIn(x+0.28), emuIn(y+0.28), emuIn(0.38), emuIn(0.38), fill)
-		rect(slide, emuIn(x+0.85), emuIn(y+0.38), emuIn(1.8), emuIn(0.06), theme.ink)
-		rect(slide, emuIn(x+0.28), emuIn(y+1.15), emuIn(2.6), emuIn(0.045), blend(theme.ink, theme.paper, 0.35))
-		rect(slide, emuIn(x+0.28), emuIn(y+1.55), emuIn(2.1), emuIn(0.045), blend(theme.ink, theme.paper, 0.25))
+		pill(slide, emuIn(x+0.85), emuIn(y+0.38), emuIn(1.8), emuIn(0.06), theme.ink)
+		pill(slide, emuIn(x+0.28), emuIn(y+1.15), emuIn(2.6), emuIn(0.03), blend(theme.ink, theme.paper, 0.35))
+		pill(slide, emuIn(x+0.28), emuIn(y+1.55), emuIn(2.1), emuIn(0.03), blend(theme.ink, theme.paper, 0.25))
 		if i < 2 {
-			rect(slide, emuIn(x+3.35), emuIn(y+1.3), emuIn(0.8), emuIn(0.045), theme.ink)
+			pill(slide, emuIn(x+3.35), emuIn(y+1.3), emuIn(0.8), emuIn(0.045), theme.ink)
 		}
 	}
 	shapeBadge(slide, emuIn(12.4), emuIn(6.8), emuIn(0.2), ppt.AutoShapePlus, theme.ink)
 }
-
 func paintBoardCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	titleY := 0.48
@@ -370,22 +369,22 @@ func paintBoardCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker 
 		titleY = 0.52
 	}
 	_, subY := placeCoverTitle(slide, 0.55, titleY, 12, 0.9, title, 36, theme.ink, ppt.HorizontalLeft)
-	rect(slide, emuIn(0.55), emuIn(subY), emuIn(2.4), emuIn(0.09), theme.accent)
+	pill(slide, emuIn(0.55), emuIn(subY), emuIn(2.4), emuIn(0.09), theme.accent)
 	deckText(slide, emuIn(0.55), emuIn(subY+0.2), emuIn(12.2), emuIn(0.4), subtitle, 15, false, textOn(theme.slate, theme.paper, theme), ppt.HorizontalLeft)
 	dashedLine(slide, emuIn(0.55), emuIn(subY+0.78), emuIn(3.0), theme.navy2, 1, ppt.BorderDot, false)
 	strokes := []ppt.Color{theme.accent, theme.navy2, theme.gold}
 	for i, stroke := range strokes {
 		x := 0.55 + float64(i)*4.15
-		strokeFrame(slide, emuIn(x), emuIn(2.55), emuIn(3.85), emuIn(4.15), emuIn(0.045), stroke)
+		softRect(slide, emuIn(x), emuIn(2.55), emuIn(3.85), emuIn(4.15), theme.card, softRadiusCard*0.72)
+		softFrame(slide, emuIn(x), emuIn(2.55), emuIn(3.85), emuIn(4.15), emuIn(0.045), stroke, softRadiusCard*0.72)
 		if i < 2 {
-			rect(slide, emuIn(x+3.85), emuIn(4.45), emuIn(0.3), emuIn(0.08), theme.ink)
+			pill(slide, emuIn(x+3.85), emuIn(4.45), emuIn(0.3), emuIn(0.08), theme.ink)
 		}
 	}
 }
-
 func paintCraftCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
-	roundRect(slide, emuIn(0.5), emuIn(0.38), emuIn(8.6), emuIn(1.85), theme.accent)
+	softRect(slide, emuIn(0.5), emuIn(0.38), emuIn(8.6), emuIn(1.85), theme.accent, softRadiusPanel)
 	titleY := 0.78
 	if kicker != "" {
 		deckText(slide, emuIn(0.85), emuIn(0.48), emuIn(7.8), emuIn(0.24), kicker, 13, true, textOn(theme.ink, theme.accent, theme), ppt.HorizontalLeft)
@@ -397,13 +396,12 @@ func paintCraftCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker 
 	for i, fill := range notes {
 		x := 0.55 + float64(i)*4.2
 		y := 2.6 + offsets[i]
-		roundRect(slide, emuIn(x), emuIn(y), emuIn(3.9), emuIn(3.15), fill)
-		rect(slide, emuIn(x+1.45), emuIn(y-0.08), emuIn(0.95), emuIn(0.28), blend(theme.gold, theme.white, 0.15))
+		softRect(slide, emuIn(x), emuIn(y), emuIn(3.9), emuIn(3.15), fill, softRadiusCard)
+		pill(slide, emuIn(x+1.45), emuIn(y-0.08), emuIn(0.95), emuIn(0.28), blend(theme.gold, theme.white, 0.15))
 	}
 	deckText(slide, emuIn(0.7), emuIn(6.35), emuIn(12), emuIn(0.7), subtitle, 16, false, textOn(theme.ink, theme.paper, theme), ppt.HorizontalLeft)
 	dotGrid(slide, emuIn(11.65), emuIn(6.4), emuIn(0.05), emuIn(0.17), emuIn(0.14), 4, 2, blend(theme.mute, theme.paper, 0.65))
 }
-
 func paintDefenseCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	gradRect(slide, 0, 0, deckSlideWidth, emuIn(1.85), theme.navy, theme.navy2, 15)
@@ -415,8 +413,8 @@ func paintDefenseCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicke
 	}
 	dotGrid(slide, emuIn(11.65), emuIn(0.62), emuIn(0.05), emuIn(0.17), emuIn(0.14), 3, 2, blend(theme.white, theme.navy, 0.55))
 	deckText(slide, emuIn(0.55), emuIn(0.5), emuIn(12.2), emuIn(1.1), title, coverTitlePointSize(title, 36, 12.2, 1.1), true, textOn(theme.white, theme.navy, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(0.55), emuIn(2.05), emuIn(2.2), emuIn(0.06), theme.accent)
-	rect(slide, emuIn(2.9), emuIn(2.05), emuIn(9.8), emuIn(0.02), theme.navy)
+	pill(slide, emuIn(0.55), emuIn(2.05), emuIn(2.2), emuIn(0.06), theme.accent)
+	pill(slide, emuIn(2.9), emuIn(2.05), emuIn(9.8), emuIn(0.02), theme.navy)
 	deckText(slide, emuIn(0.55), emuIn(2.28), emuIn(12.2), emuIn(0.55), subtitle, 16, false, textOn(theme.ink, theme.paper, theme), ppt.HorizontalLeft)
 	for i := 0; i < 3; i++ {
 		x := 0.55 + float64(i)*4.2
@@ -425,16 +423,17 @@ func paintDefenseCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicke
 			cap = theme.accent
 		}
 		bg := modernCard(slide, theme, emuIn(x), emuIn(3.15), emuIn(3.95), emuIn(3.7), cap, true)
-		rect(slide, emuIn(x), emuIn(3.15), emuIn(3.95), emuIn(0.035), cap)
 		cardChip(slide, emuIn(x+0.28), emuIn(3.4), cap)
-		rect(slide, emuIn(x+0.28), emuIn(3.85), emuIn(2.2), emuIn(0.055), blend(cap, bg, 0.4))
-		rect(slide, emuIn(x+0.28), emuIn(4.35), emuIn(3.2), emuIn(0.04), blend(theme.slate, bg, 0.2))
-		rect(slide, emuIn(x+0.28), emuIn(4.7), emuIn(2.6), emuIn(0.04), blend(theme.slate, bg, 0.15))
+		pill(slide, emuIn(x+0.28), emuIn(3.85), emuIn(2.2), emuIn(0.055), blend(cap, bg, 0.4))
+		pill(slide, emuIn(x+0.28), emuIn(4.35), emuIn(3.2), emuIn(0.03), blend(theme.slate, bg, 0.2))
+		pill(slide, emuIn(x+0.28), emuIn(4.7), emuIn(2.6), emuIn(0.03), blend(theme.slate, bg, 0.15))
 	}
 }
-
 func paintConsultingMotifCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
+	// A single slow arc crosses the empty field, faint enough to stay a
+	// texture rather than a shape.
+	arcSweep(slide, emuIn(7.0), emuIn(-1.4), emuIn(7.6), emuIn(7.6), 130, 235, blend(theme.slate, theme.paper, 0.88), 2)
 	if kicker != "" {
 		deckText(slide, emuIn(0.6), emuIn(0.38), emuIn(6), emuIn(0.26), kicker, 12, true, textOn(theme.accent, theme.paper, theme), ppt.HorizontalLeft)
 	}
@@ -449,18 +448,19 @@ func paintConsultingMotifCover(slide *ppt.Slide, theme deckTheme, title, subtitl
 			strokeFrame(slide, emuIn(ox+float64(col)*cell), emuIn(oy+float64(row)*cell), emuIn(cell), emuIn(cell), emuIn(0.015), hair)
 		}
 	}
-	rect(slide, emuIn(ox+cell+0.85), emuIn(oy+0.85), emuIn(0.7), emuIn(0.7), theme.accent)
+	softRect(slide, emuIn(ox+cell+0.85), emuIn(oy+0.85), emuIn(0.7), emuIn(0.7), theme.accent, 0.12)
 	rect(slide, emuIn(ox), emuIn(oy+cell-0.008), emuIn(cell*2), emuIn(0.016), theme.ink)
 	rect(slide, emuIn(ox+cell-0.008), emuIn(oy), emuIn(0.016), emuIn(cell*2), theme.ink)
 	shapeBadge(slide, emuIn(ox+cell-0.07), emuIn(oy+cell-0.07), emuIn(0.14), ppt.AutoShapeDiamond, theme.accent)
-	rect(slide, emuIn(0.6), emuIn(6.55), deckSlideWidth-emuIn(1.2), emuIn(0.012), hair)
+	softRule(slide, emuIn(0.6), emuIn(6.55), deckSlideWidth-emuIn(1.2), hair)
 }
-
 func paintOfficialCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	const panel = 7.35
 	paintSolidBackground(slide, theme.paper)
-	gradRect(slide, 0, 0, emuIn(panel), deckSlideHeight, theme.accent, theme.navy, 90)
-	rect(slide, emuIn(panel), 0, emuIn(0.06), deckSlideHeight, theme.gold)
+	// The red field ends in a curve rather than a straight cut, and the gold
+	// seam follows it.
+	gradSoftShape(slide, emuIn(-1.2), 0, emuIn(panel+1.2), deckSlideHeight, ppt.AutoShapeRoundedRect, 1.0, theme.accent, theme.navy, 90)
+	curveSeamRight(slide, emuIn(-1.2), 0, emuIn(panel+1.2), deckSlideHeight, 1.0, theme.gold, 3)
 	strokeFrame(slide, emuIn(0.38), emuIn(0.38), emuIn(panel-0.76), deckSlideHeight-emuIn(0.76), emuIn(0.02), theme.gold)
 	strokeFrame(slide, emuIn(0.52), emuIn(0.52), emuIn(panel-1.04), deckSlideHeight-emuIn(1.04), emuIn(0.012), theme.gold)
 	shapeBadge(slide, emuIn(panel-1.5), emuIn(0.85), emuIn(0.3), ppt.AutoShapeStar5, blend(theme.gold, theme.accent, 0.18))
@@ -473,7 +473,6 @@ func paintOfficialCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 	deckText(slide, emuIn(panel+0.4), emuIn(2.15), emuIn(5.3), emuIn(2.2), subtitle, 18, false, textOn(theme.ink, theme.paper, theme), ppt.HorizontalLeft)
 	deckText(slide, emuIn(panel+0.4), emuIn(6.7), emuIn(4), emuIn(0.3), pageMark(page, total), 12, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalLeft)
 }
-
 func paintLessonCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	paintSolidBackground(slide, theme.paper)
 	gradRect(slide, 0, 0, deckSlideWidth, emuIn(2.35), theme.navy, theme.navy2, 20)
@@ -491,19 +490,18 @@ func paintLessonCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 		x := 0.55 + float64(i)*4.2
 		bg := modernCard(slide, theme, emuIn(x), emuIn(3.55), emuIn(3.95), emuIn(3.15), step, true)
 		oval(slide, emuIn(x+0.28), emuIn(3.85), emuIn(0.62), emuIn(0.62), step)
-		rect(slide, emuIn(x+1.15), emuIn(4.05), emuIn(2.2), emuIn(0.075), blend(step, bg, 0.25))
-		rect(slide, emuIn(x+0.28), emuIn(4.85), emuIn(3.3), emuIn(0.045), blend(theme.slate, bg, 0.2))
-		rect(slide, emuIn(x+0.28), emuIn(5.25), emuIn(2.7), emuIn(0.045), blend(theme.slate, bg, 0.15))
+		pill(slide, emuIn(x+1.15), emuIn(4.05), emuIn(2.2), emuIn(0.075), blend(step, bg, 0.25))
+		pill(slide, emuIn(x+0.28), emuIn(4.85), emuIn(3.3), emuIn(0.03), blend(theme.slate, bg, 0.2))
+		pill(slide, emuIn(x+0.28), emuIn(5.25), emuIn(2.7), emuIn(0.03), blend(theme.slate, bg, 0.15))
 	}
 	tickRow(slide, emuIn(0.55), emuIn(6.95), emuIn(0.2), emuIn(0.045), emuIn(0.08), 4, 1, theme.accent, theme.paper)
 }
-
 func paintSplitChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer string, page, total int) contentBox {
 	rect(slide, 0, 0, emuIn(0.12), deckSlideHeight, theme.accent)
 	rect(slide, emuIn(0.12), 0, emuIn(0.04), deckSlideHeight, theme.navy)
 	rect(slide, deckSlideWidth-emuIn(1.35), 0, emuIn(0.95), emuIn(0.12), theme.navy)
 	rect(slide, deckSlideWidth-emuIn(0.40), 0, emuIn(0.40), emuIn(0.12), theme.accent)
-	rect(slide, emuIn(0.5), emuIn(6.96), deckSlideWidth-emuIn(0.92), emuIn(0.015), theme.ink)
+	softRule(slide, emuIn(0.5), emuIn(6.96), deckSlideWidth-emuIn(0.92), theme.ink)
 	return paintContentTitle(slide, theme, kicker, title, footer, page, total, 0.5, theme.accent, false)
 }
 
@@ -513,12 +511,12 @@ func paintInkChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer str
 	if kicker != "" {
 		deckText(slide, emuIn(0.7), emuIn(0.22), emuIn(8), emuIn(0.24), kicker, 11, true, textOn(theme.navy, theme.paper, theme), ppt.HorizontalLeft)
 	}
-	rect(slide, emuIn(0.7), emuIn(0.52), deckSlideWidth-emuIn(1.4), emuIn(0.01), theme.ink)
-	rect(slide, emuIn(0.7), emuIn(0.50), emuIn(0.65), emuIn(0.03), theme.accent)
+	softRule(slide, emuIn(0.7), emuIn(0.52), deckSlideWidth-emuIn(1.4), theme.ink)
+	softAccent(slide, emuIn(0.7), emuIn(0.50), emuIn(0.65), theme.accent)
 	if title != "" {
 		deckText(slide, emuIn(0.7), emuIn(0.66), emuIn(12), emuIn(0.5), title, 28, true, theme.ink, ppt.HorizontalLeft)
 	}
-	rect(slide, emuIn(0.7), emuIn(6.95), deckSlideWidth-emuIn(1.4), emuIn(0.01), theme.ink)
+	softRule(slide, emuIn(0.7), emuIn(6.95), deckSlideWidth-emuIn(1.4), theme.ink)
 	if footer != "" {
 		deckText(slide, emuIn(0.7), emuIn(7.08), emuIn(9), emuIn(0.28), footer, 11, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalLeft)
 	}
@@ -533,15 +531,15 @@ func paintDashboardChrome(slide *ppt.Slide, theme deckTheme, kicker, title, foot
 	rect(slide, 0, 0, deckSlideWidth, emuIn(0.10), theme.navy)
 	rect(slide, 0, 0, emuIn(3.2), emuIn(0.10), theme.accent)
 	rect(slide, emuIn(3.2), 0, emuIn(1.1), emuIn(0.10), theme.gold)
-	rect(slide, emuIn(0.22), emuIn(0.46), emuIn(0.14), emuIn(0.14), theme.accent)
-	rect(slide, emuIn(0.22), emuIn(0.66), emuIn(0.14), emuIn(0.06), theme.gold)
+	oval(slide, emuIn(0.22), emuIn(0.46), emuIn(0.14), emuIn(0.14), theme.accent)
+	pill(slide, emuIn(0.22), emuIn(0.68), emuIn(0.14), emuIn(0.05), theme.gold)
 	if label, below := paintKickerBadge(slide, theme, kicker, left, 0.36, 11, 8); label != "" {
 		titleY, titleSize = below, 26
 	}
 	if title != "" {
 		deckText(slide, emuIn(left), emuIn(titleY), emuIn(11.5), emuIn(titleBoxH), title, titleSize, true, textOn(theme.navy, theme.paper, theme), ppt.HorizontalLeft)
 	}
-	rect(slide, emuIn(left), emuIn(titleY+titleBoxH+0.08), deckSlideWidth-emuIn(left+0.45), emuIn(0.015), blend(theme.slate, theme.paper, 0.75))
+	softRule(slide, emuIn(left), emuIn(titleY+titleBoxH+0.08), deckSlideWidth-emuIn(left+0.45), blend(theme.slate, theme.paper, 0.75))
 	if footer != "" {
 		deckText(slide, emuIn(left), emuIn(7.08), emuIn(9), emuIn(0.28), footer, 11, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalLeft)
 	}
@@ -567,9 +565,9 @@ func paintSketchChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer 
 	if kicker != "" {
 		ruleY = 1.12
 	}
-	rect(slide, emuIn(0.7), emuIn(ruleY), emuIn(1.8), emuIn(0.07), theme.accent)
-	rect(slide, emuIn(2.58), emuIn(ruleY+0.02), emuIn(0.65), emuIn(0.03), theme.gold)
-	rect(slide, emuIn(0.7), emuIn(ruleY+0.07), emuIn(3.6), emuIn(0.015), theme.ink)
+	pill(slide, emuIn(0.7), emuIn(ruleY), emuIn(1.8), emuIn(0.07), theme.accent)
+	pill(slide, emuIn(2.58), emuIn(ruleY+0.02), emuIn(0.65), emuIn(0.03), theme.gold)
+	softRule(slide, emuIn(0.7), emuIn(ruleY+0.07), emuIn(3.6), theme.ink)
 	return box
 }
 
@@ -577,7 +575,7 @@ func paintBoardChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer s
 	strokeFrame(slide, emuIn(0.18), emuIn(0.14), deckSlideWidth-emuIn(0.36), deckSlideHeight-emuIn(0.28), emuIn(0.02), blend(theme.slate, theme.paper, 0.65))
 	markers := []ppt.Color{theme.accent, theme.navy2, theme.gold}
 	for i, m := range markers {
-		rect(slide, deckSlideWidth-emuIn(1.45-float64(i)*0.36), emuIn(0.14), emuIn(0.28), emuIn(0.08), m)
+		pill(slide, deckSlideWidth-emuIn(1.45-float64(i)*0.36), emuIn(0.14), emuIn(0.28), emuIn(0.08), m)
 	}
 	box := paintContentTitle(slide, theme, kicker, title, footer, page, total, 0.6, theme.accent, false)
 	// Sit the marker underline just under the title box paintContentTitle uses.
@@ -585,8 +583,8 @@ func paintBoardChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer s
 	if kicker != "" {
 		ruleY = 1.12
 	}
-	rect(slide, emuIn(0.6), emuIn(ruleY), emuIn(2.6), emuIn(0.06), theme.accent)
-	rect(slide, emuIn(3.3), emuIn(ruleY), emuIn(0.8), emuIn(0.06), theme.gold)
+	pill(slide, emuIn(0.6), emuIn(ruleY), emuIn(2.6), emuIn(0.06), theme.accent)
+	pill(slide, emuIn(3.3), emuIn(ruleY), emuIn(0.8), emuIn(0.06), theme.gold)
 	return box
 }
 
@@ -612,9 +610,9 @@ func paintDefenseChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer
 	if kicker != "" {
 		ruleY = 1.12
 	}
-	rect(slide, emuIn(0.55), emuIn(ruleY), emuIn(1.7), emuIn(0.035), theme.navy)
-	rect(slide, emuIn(2.35), emuIn(ruleY), emuIn(0.4), emuIn(0.035), theme.accent)
-	rect(slide, emuIn(0.55), emuIn(6.96), deckSlideWidth-emuIn(0.97), emuIn(0.014), blend(theme.navy, theme.paper, 0.72))
+	pill(slide, emuIn(0.55), emuIn(ruleY), emuIn(1.7), emuIn(0.035), theme.navy)
+	pill(slide, emuIn(2.35), emuIn(ruleY), emuIn(0.4), emuIn(0.035), theme.accent)
+	softRule(slide, emuIn(0.55), emuIn(6.96), deckSlideWidth-emuIn(0.97), blend(theme.navy, theme.paper, 0.72))
 	return box
 }
 
@@ -628,8 +626,8 @@ func paintConsultingChrome(slide *ppt.Slide, theme deckTheme, kicker, title, foo
 	if title != "" {
 		deckText(slide, emuIn(left), emuIn(titleY), emuIn(12), emuIn(0.5), title, 28, true, theme.ink, ppt.HorizontalLeft)
 	}
-	rect(slide, emuIn(left), emuIn(titleY+0.58), deckSlideWidth-emuIn(left+0.5), emuIn(0.012), blend(theme.slate, theme.paper, 0.55))
-	rect(slide, emuIn(left), emuIn(6.95), deckSlideWidth-emuIn(left+0.5), emuIn(0.012), blend(theme.slate, theme.paper, 0.55))
+	softRule(slide, emuIn(left), emuIn(titleY+0.58), deckSlideWidth-emuIn(left+0.5), blend(theme.slate, theme.paper, 0.55))
+	softRule(slide, emuIn(left), emuIn(6.95), deckSlideWidth-emuIn(left+0.5), blend(theme.slate, theme.paper, 0.55))
 	if footer != "" {
 		deckText(slide, emuIn(left), emuIn(7.08), emuIn(9), emuIn(0.28), footer, 11, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalLeft)
 	}
@@ -646,9 +644,9 @@ func paintOfficialChrome(slide *ppt.Slide, theme deckTheme, kicker, title, foote
 	if kicker != "" {
 		ruleY = 1.12
 	}
-	rect(slide, emuIn(0.62), emuIn(ruleY), emuIn(2.1), emuIn(0.04), theme.accent)
-	rect(slide, emuIn(2.82), emuIn(ruleY+0.012), emuIn(9.9), emuIn(0.015), theme.gold)
-	rect(slide, emuIn(0.62), emuIn(6.96), deckSlideWidth-emuIn(1.04), emuIn(0.018), theme.gold)
+	pill(slide, emuIn(0.62), emuIn(ruleY), emuIn(2.1), emuIn(0.04), theme.accent)
+	softRule(slide, emuIn(2.82), emuIn(ruleY+0.012), emuIn(9.9), theme.gold)
+	softRule(slide, emuIn(0.62), emuIn(6.96), deckSlideWidth-emuIn(1.04), theme.gold)
 	return box
 }
 
@@ -662,9 +660,9 @@ func paintLessonChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer 
 	if kicker != "" {
 		ruleY = 1.12
 	}
-	rect(slide, emuIn(0.62), emuIn(ruleY), emuIn(1.6), emuIn(0.045), theme.accent)
-	rect(slide, emuIn(2.32), emuIn(ruleY+0.015), emuIn(0.55), emuIn(0.03), theme.gold)
-	rect(slide, emuIn(0.62), emuIn(6.96), deckSlideWidth-emuIn(1.04), emuIn(0.015), blend(theme.navy, theme.paper, 0.72))
+	pill(slide, emuIn(0.62), emuIn(ruleY), emuIn(1.6), emuIn(0.045), theme.accent)
+	pill(slide, emuIn(2.32), emuIn(ruleY+0.015), emuIn(0.55), emuIn(0.03), theme.gold)
+	softRule(slide, emuIn(0.62), emuIn(6.96), deckSlideWidth-emuIn(1.04), blend(theme.navy, theme.paper, 0.72))
 	return box
 }
 
@@ -672,11 +670,11 @@ func paintReportSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 	paintSolidBackground(slide, theme.paper)
 	rect(slide, 0, 0, emuIn(0.28), deckSlideHeight, theme.accent)
 	rect(slide, 0, 0, emuIn(0.28), emuIn(0.55), theme.navy2)
-	rect(slide, emuIn(0.65), emuIn(1.65), emuIn(11.9), emuIn(4.1), theme.card)
-	rect(slide, emuIn(0.65), emuIn(1.65), emuIn(11.9), emuIn(0.10), theme.accent)
+	softRect(slide, emuIn(0.65), emuIn(1.65), emuIn(11.9), emuIn(4.1), theme.card, softRadiusPanel)
+	pill(slide, emuIn(1.05), emuIn(1.95), emuIn(1.8), emuIn(0.06), theme.accent)
 	stripes := []ppt.Color{theme.accent, theme.navy2, theme.gold}
 	for i, c := range stripes {
-		rect(slide, emuIn(11.95), emuIn(2.15+float64(i)*1.05), emuIn(0.22), emuIn(0.75), c)
+		pill(slide, emuIn(11.95), emuIn(2.15+float64(i)*1.05), emuIn(0.22), emuIn(0.75), c)
 	}
 	if sectionNo > 0 && kicker == "" {
 		kicker = fmt.Sprintf("%02d", sectionNo)
@@ -685,8 +683,8 @@ func paintReportSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 		deckText(slide, emuIn(1.05), emuIn(2.10), emuIn(10.5), emuIn(0.32), kicker, 14, true, textOn(theme.accent, theme.card, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(1.05), emuIn(2.55), emuIn(10.5), emuIn(1.55), title, coverTitlePointSize(title, 40, 10.5, 1.55), true, textOn(theme.navy, theme.card, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(1.05), emuIn(4.25), emuIn(1.8), emuIn(0.045), theme.accent)
-	rect(slide, emuIn(2.95), emuIn(4.25), emuIn(0.65), emuIn(0.045), theme.gold)
+	pill(slide, emuIn(1.05), emuIn(4.25), emuIn(1.8), emuIn(0.045), theme.accent)
+	pill(slide, emuIn(2.95), emuIn(4.25), emuIn(0.65), emuIn(0.045), theme.gold)
 	deckText(slide, emuIn(1.05), emuIn(4.48), emuIn(10.5), emuIn(0.85), subtitle, 18, false, textOn(theme.slate, theme.card, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
@@ -700,7 +698,7 @@ func paintOfficialSection(slide *ppt.Slide, theme deckTheme, title, subtitle, ki
 		deckText(slide, emuIn(0.95), emuIn(2.05), emuIn(10.8), emuIn(0.32), kicker, 14, true, textOn(theme.gold, theme.accent, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(0.95), emuIn(2.50), emuIn(11.0), emuIn(1.55), title, coverTitlePointSize(title, 40, 11.0, 1.55), true, textOn(theme.white, theme.accent, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(0.95), emuIn(4.25), emuIn(2.2), emuIn(0.045), theme.gold)
+	pill(slide, emuIn(0.95), emuIn(4.25), emuIn(2.2), emuIn(0.045), theme.gold)
 	deckText(slide, emuIn(0.95), emuIn(4.48), emuIn(10.8), emuIn(0.85), subtitle, 18, false, textOn(theme.white, theme.accent, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.gold, theme.accent, theme))
 }
@@ -714,7 +712,7 @@ func paintLessonSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 		deckText(slide, emuIn(0.75), emuIn(2.05), emuIn(10.4), emuIn(0.32), kicker, 14, true, textOn(theme.gold, theme.navy, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(0.75), emuIn(2.50), emuIn(10.8), emuIn(1.55), title, coverTitlePointSize(title, 40, 10.8, 1.55), true, textOn(theme.white, theme.navy, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(0.75), emuIn(4.25), emuIn(1.8), emuIn(0.05), theme.accent)
+	pill(slide, emuIn(0.75), emuIn(4.25), emuIn(1.8), emuIn(0.05), theme.accent)
 	deckText(slide, emuIn(0.75), emuIn(4.48), emuIn(10.8), emuIn(0.85), subtitle, 18, false, textOn(theme.white, theme.navy, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.white, theme.navy, theme))
 }
@@ -722,14 +720,14 @@ func paintLessonSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 func paintInkSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total, sectionNo int) {
 	paintSolidBackground(slide, theme.paper)
 	rect(slide, emuIn(12.05), 0, deckSlideWidth-emuIn(12.05), deckSlideHeight, theme.navy)
-	rect(slide, emuIn(12.28), emuIn(0.55), emuIn(0.55), emuIn(0.55), theme.accent)
-	rect(slide, emuIn(0.7), emuIn(0.78), emuIn(10.9), emuIn(0.012), theme.ink)
-	rect(slide, emuIn(0.7), emuIn(6.55), emuIn(10.9), emuIn(0.012), theme.ink)
+	oval(slide, emuIn(12.28), emuIn(0.55), emuIn(0.55), emuIn(0.55), theme.accent)
+	softRule(slide, emuIn(0.7), emuIn(0.78), emuIn(10.9), theme.ink)
+	softRule(slide, emuIn(0.7), emuIn(6.55), emuIn(10.9), theme.ink)
 	if kicker != "" {
 		deckText(slide, emuIn(0.75), emuIn(1.95), emuIn(10.5), emuIn(0.3), kicker, 14, true, textOn(theme.accent, theme.paper, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(0.75), emuIn(2.40), emuIn(10.6), emuIn(1.65), title, coverTitlePointSize(title, 44, 10.6, 1.65), true, theme.ink, ppt.HorizontalLeft)
-	rect(slide, emuIn(0.75), emuIn(4.30), emuIn(1.6), emuIn(0.045), theme.accent)
+	pill(slide, emuIn(0.75), emuIn(4.30), emuIn(1.6), emuIn(0.045), theme.accent)
 	deckText(slide, emuIn(0.75), emuIn(4.52), emuIn(10.5), emuIn(0.85), subtitle, 18, false, textOn(theme.slate, theme.paper, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
@@ -737,20 +735,20 @@ func paintInkSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker 
 func paintDashboardSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total, sectionNo int) {
 	paintSolidBackground(slide, theme.paper)
 	rect(slide, 0, 0, deckSlideWidth, emuIn(0.95), theme.white)
-	rect(slide, emuIn(0.42), emuIn(0.38), emuIn(0.18), emuIn(0.18), theme.accent)
-	rect(slide, emuIn(0.65), emuIn(1.55), emuIn(12.0), emuIn(4.45), theme.card)
-	rect(slide, emuIn(0.65), emuIn(1.55), emuIn(0.12), emuIn(4.45), theme.accent)
-	rect(slide, emuIn(0.65), emuIn(1.55), emuIn(12.0), emuIn(0.08), theme.navy)
+	oval(slide, emuIn(0.42), emuIn(0.38), emuIn(0.18), emuIn(0.18), theme.accent)
+	softRect(slide, emuIn(0.65), emuIn(1.55), emuIn(12.0), emuIn(4.45), theme.card, softRadiusPanel)
+	pill(slide, emuIn(0.90), emuIn(1.85), emuIn(0.10), emuIn(3.85), theme.accent)
+	pill(slide, emuIn(1.15), emuIn(1.85), emuIn(1.6), emuIn(0.06), theme.navy)
 	heights := []float64{0.85, 1.35, 1.05, 1.85, 1.45}
 	bars := []ppt.Color{theme.accent, theme.gold, theme.navy2, theme.navy, theme.accent}
 	for i, h := range heights {
-		rect(slide, emuIn(9.85+float64(i)*0.48), emuIn(5.45-h), emuIn(0.32), emuIn(h), blend(bars[i], theme.card, 0.25))
+		pill(slide, emuIn(9.85+float64(i)*0.48), emuIn(5.45-h), emuIn(0.32), emuIn(h), blend(bars[i], theme.card, 0.25))
 	}
 	if kicker != "" {
 		deckText(slide, emuIn(1.10), emuIn(2.05), emuIn(8.4), emuIn(0.3), kicker, 14, true, textOn(theme.accent, theme.card, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(1.10), emuIn(2.48), emuIn(8.4), emuIn(1.55), title, coverTitlePointSize(title, 38, 8.4, 1.55), true, textOn(theme.navy, theme.card, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(1.10), emuIn(4.22), emuIn(1.6), emuIn(0.045), theme.gold)
+	pill(slide, emuIn(1.10), emuIn(4.22), emuIn(1.6), emuIn(0.045), theme.gold)
 	deckText(slide, emuIn(1.10), emuIn(4.45), emuIn(8.4), emuIn(0.85), subtitle, 18, false, textOn(theme.slate, theme.card, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
@@ -788,8 +786,8 @@ func paintSketchSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 		deckText(slide, emuIn(1.25), emuIn(2.10), emuIn(9.8), emuIn(0.3), kicker, 14, true, textOn(theme.ink, theme.card, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(1.25), emuIn(2.52), emuIn(9.8), emuIn(1.55), title, coverTitlePointSize(title, 38, 9.8, 1.55), true, theme.ink, ppt.HorizontalLeft)
-	rect(slide, emuIn(1.25), emuIn(4.22), emuIn(2.2), emuIn(0.08), theme.accent)
-	rect(slide, emuIn(1.25), emuIn(4.30), emuIn(3.2), emuIn(0.018), theme.ink)
+	pill(slide, emuIn(1.25), emuIn(4.22), emuIn(2.2), emuIn(0.08), theme.accent)
+	softRule(slide, emuIn(1.25), emuIn(4.30), emuIn(3.2), theme.ink)
 	deckText(slide, emuIn(1.25), emuIn(4.48), emuIn(9.8), emuIn(0.85), subtitle, 18, false, textOn(theme.slate, theme.card, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
@@ -797,15 +795,15 @@ func paintSketchSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kick
 func paintBoardSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total, sectionNo int) {
 	paintSolidBackground(slide, theme.paper)
 	strokeFrame(slide, emuIn(0.24), emuIn(0.20), deckSlideWidth-emuIn(0.48), deckSlideHeight-emuIn(0.40), emuIn(0.024), blend(theme.slate, theme.paper, 0.6))
-	roundRect(slide, emuIn(0.85), emuIn(1.55), emuIn(11.6), emuIn(4.35), theme.card)
-	strokeFrame(slide, emuIn(0.85), emuIn(1.55), emuIn(11.6), emuIn(4.35), emuIn(0.045), theme.accent)
-	rect(slide, emuIn(5.85), emuIn(1.47), emuIn(1.6), emuIn(0.22), theme.gold)
+	softRect(slide, emuIn(0.85), emuIn(1.55), emuIn(11.6), emuIn(4.35), theme.card, softRadiusPanel)
+	softFrame(slide, emuIn(0.85), emuIn(1.55), emuIn(11.6), emuIn(4.35), emuIn(0.045), theme.accent, softRadiusPanel)
+	pill(slide, emuIn(5.85), emuIn(1.47), emuIn(1.6), emuIn(0.22), theme.gold)
 	if kicker != "" {
 		deckText(slide, emuIn(1.25), emuIn(2.10), emuIn(10.6), emuIn(0.3), kicker, 14, true, textOn(theme.navy2, theme.card, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(1.25), emuIn(2.52), emuIn(10.6), emuIn(1.55), title, coverTitlePointSize(title, 38, 10.6, 1.55), true, theme.ink, ppt.HorizontalLeft)
-	rect(slide, emuIn(1.25), emuIn(4.22), emuIn(2.6), emuIn(0.07), theme.accent)
-	rect(slide, emuIn(3.95), emuIn(4.22), emuIn(0.9), emuIn(0.07), theme.navy2)
+	pill(slide, emuIn(1.25), emuIn(4.22), emuIn(2.6), emuIn(0.07), theme.accent)
+	pill(slide, emuIn(3.95), emuIn(4.22), emuIn(0.9), emuIn(0.07), theme.navy2)
 	deckText(slide, emuIn(1.25), emuIn(4.48), emuIn(10.6), emuIn(0.85), subtitle, 18, false, textOn(theme.slate, theme.card, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
@@ -813,14 +811,14 @@ func paintBoardSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicke
 func paintCraftSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total, sectionNo int) {
 	paintSolidBackground(slide, theme.paper)
 	roundRect(slide, emuIn(0.85), emuIn(1.55), emuIn(11.6), emuIn(4.35), theme.card)
-	roundRect(slide, emuIn(1.15), emuIn(1.85), emuIn(11.0), emuIn(0.18), theme.accent)
-	rect(slide, emuIn(5.95), emuIn(1.45), emuIn(1.4), emuIn(0.26), blend(theme.gold, theme.white, 0.15))
+	pill(slide, emuIn(1.15), emuIn(1.85), emuIn(11.0), emuIn(0.18), theme.accent)
+	pill(slide, emuIn(5.95), emuIn(1.45), emuIn(1.4), emuIn(0.26), blend(theme.gold, theme.white, 0.15))
 	oval(slide, emuIn(11.25), emuIn(4.75), emuIn(0.65), emuIn(0.65), theme.gold)
 	if kicker != "" {
 		deckText(slide, emuIn(1.25), emuIn(2.20), emuIn(10.4), emuIn(0.3), kicker, 14, true, textOn(theme.navy2, theme.card, theme), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(1.25), emuIn(2.60), emuIn(10.4), emuIn(1.55), title, coverTitlePointSize(title, 38, 10.4, 1.55), true, textOn(theme.navy, theme.card, theme), ppt.HorizontalLeft)
-	roundRect(slide, emuIn(1.25), emuIn(4.28), emuIn(1.9), emuIn(0.08), theme.accent)
+	pill(slide, emuIn(1.25), emuIn(4.28), emuIn(1.9), emuIn(0.08), theme.accent)
 	deckText(slide, emuIn(1.25), emuIn(4.50), emuIn(10.0), emuIn(0.85), subtitle, 18, false, textOn(theme.slate, theme.card, theme), ppt.HorizontalLeft)
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
@@ -846,7 +844,7 @@ func paintFieldSection(slide *ppt.Slide, field, titleColor, rule ppt.Color, titl
 		deckText(slide, emuIn(0.75), emuIn(2.15), emuIn(11.5), emuIn(0.3), kicker, 14, true, textOn(rule, field, deckTheme{white: titleColor, ink: titleColor, navy: titleColor, onDark: titleColor}), ppt.HorizontalLeft)
 	}
 	deckText(slide, emuIn(0.75), emuIn(2.55), emuIn(11.6), emuIn(1.5), title, coverTitlePointSize(title, 40, 11.6, 1.5), true, textOn(titleColor, field, deckTheme{white: titleColor, ink: titleColor, navy: field, onDark: titleColor}), ppt.HorizontalLeft)
-	rect(slide, emuIn(0.75), emuIn(4.25), emuIn(1.6), emuIn(0.035), rule)
+	pill(slide, emuIn(0.75), emuIn(4.25), emuIn(1.6), emuIn(0.035), rule)
 	deckText(slide, emuIn(0.75), emuIn(4.45), emuIn(11), emuIn(0.8), subtitle, 18, false, textOn(titleColor, field, deckTheme{white: titleColor, ink: titleColor, navy: field, onDark: titleColor}), ppt.HorizontalLeft)
 	// A small field of marks keeps the dark divider from reading as a flat wall.
 	dotGrid(slide, emuIn(10.9), emuIn(1.6), emuIn(0.05), emuIn(0.18), emuIn(0.15), 5, 2, blend(titleColor, field, 0.62))
@@ -854,9 +852,9 @@ func paintFieldSection(slide *ppt.Slide, field, titleColor, rule ppt.Color, titl
 }
 
 func paintSplitSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
-	rect(slide, 0, 0, emuIn(7.4), deckSlideHeight, theme.navy)
-	rect(slide, emuIn(7.4), 0, deckSlideWidth-emuIn(7.4), deckSlideHeight, theme.paper)
-	rect(slide, emuIn(7.4), 0, emuIn(0.1), deckSlideHeight, theme.accent)
+	paintSolidBackground(slide, theme.paper)
+	gradSoftShape(slide, emuIn(-1.1), 0, emuIn(8.5), deckSlideHeight, ppt.AutoShapeRoundedRect, 1.05, theme.navy, theme.navy, 90)
+	curveSeamRight(slide, emuIn(-1.1), 0, emuIn(8.5), deckSlideHeight, 1.05, theme.accent, 6)
 	if kicker != "" {
 		deckText(slide, emuIn(0.55), emuIn(2.2), emuIn(6.4), emuIn(0.3), kicker, 14, true, textOn(theme.gold, theme.navy, theme), ppt.HorizontalLeft)
 	}
@@ -950,8 +948,8 @@ func buildOutlineCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts 
 		rect(slide, x, y, cardW, cardH, theme.card)
 		strokeFrame(slide, x, y, cardW, cardH, emuIn(0.022), theme.ink)
 		chip := chips[i%len(chips)]
-		rect(slide, x+cardW-emuIn(0.46), y+emuIn(0.14), emuIn(0.28), emuIn(0.28), chip)
-		strokeFrame(slide, x+cardW-emuIn(0.46), y+emuIn(0.14), emuIn(0.28), emuIn(0.28), emuIn(0.016), theme.ink)
+		oval(slide, x+cardW-emuIn(0.46), y+emuIn(0.14), emuIn(0.28), emuIn(0.28), chip)
+		ringWide(slide, x+cardW-emuIn(0.46), y+emuIn(0.14), emuIn(0.28), emuIn(0.28), theme.ink)
 		paintCardText(slide, theme, theme.card, x, y, cardW, cardH, i, text, rows)
 	}
 }
@@ -967,7 +965,7 @@ func buildSketchCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts [
 		oval(slide, x+emuIn(0.58), y+emuIn(0.16), emuIn(0.24), emuIn(0.24), fills[i%len(fills)])
 		rect(slide, x+emuIn(0.90), y+emuIn(0.27), emuIn(1.1), emuIn(0.025), theme.ink)
 		if i%cols < cols-1 && i+1 < len(texts) && gap > emuIn(0.04) {
-			rect(slide, x+cardW, y+cardH/2-emuIn(0.015), gap, emuIn(0.03), theme.ink)
+			pill(slide, x+cardW, y+cardH/2-emuIn(0.015), gap, emuIn(0.03), theme.ink)
 		}
 		paintCardText(slide, theme, bg, x, y, cardW, cardH, i, text, rows)
 	}
@@ -980,9 +978,9 @@ func buildBoardCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts []
 		x, y := cardOrigin(box, cols, cardW, cardH, gap, y0, i)
 		fill := noteFill(theme, i)
 		stroke := strokes[i%len(strokes)]
-		rect(slide, x, y, cardW, cardH, fill)
-		strokeFrame(slide, x, y, cardW, cardH, emuIn(0.035), stroke)
-		rect(slide, x+emuIn(0.58), y+emuIn(0.26), emuIn(0.95), emuIn(0.045), stroke)
+		softRect(slide, x, y, cardW, cardH, fill, softRadiusCard*0.72)
+		softFrame(slide, x, y, cardW, cardH, emuIn(0.035), stroke, softRadiusCard*0.72)
+		pill(slide, x+emuIn(0.58), y+emuIn(0.26), emuIn(0.95), emuIn(0.045), stroke)
 		if i%cols < cols-1 && i+1 < len(texts) && gap > emuIn(0.04) {
 			rect(slide, x+cardW, y+cardH/2-emuIn(0.02), gap, emuIn(0.04), theme.ink)
 		}
@@ -996,7 +994,7 @@ func buildNoteCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts []s
 		x, y := cardOrigin(box, cols, cardW, cardH, gap, y0, i)
 		fill := noteFill(theme, i)
 		roundRect(slide, x, y, cardW, cardH, fill)
-		rect(slide, x+cardW/2-emuIn(0.42), y-emuIn(0.05), emuIn(0.84), emuIn(0.16), blend(theme.gold, theme.white, 0.2))
+		pill(slide, x+cardW/2-emuIn(0.42), y-emuIn(0.05), emuIn(0.84), emuIn(0.16), blend(theme.gold, theme.white, 0.2))
 		paintCardText(slide, theme, fill, x, y, cardW, cardH, i, text, rows)
 	}
 }
@@ -1008,8 +1006,10 @@ func buildRailCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts []s
 		x, y := cardOrigin(box, cols, cardW, cardH, gap, y0, i)
 		rail := rails[i%len(rails)]
 		bg := modernCard(slide, theme, x, y, cardW, cardH, rail, false)
-		rect(slide, x, y, emuIn(0.10), cardH, rail)
-		paintCardText(slide, theme, bg, x+emuIn(0.10), y, cardW-emuIn(0.14), cardH, i, text, rows)
+		// The rail floats inside the card as a capsule: a bar flush with the
+		// edge would overhang the card's rounded corner.
+		pill(slide, x+emuIn(0.17), y+emuIn(0.24), emuIn(0.085), cardH-emuIn(0.48), rail)
+		paintCardText(slide, theme, bg, x+emuIn(0.34), y, cardW-emuIn(0.38), cardH, i, text, rows)
 	}
 }
 
@@ -1026,8 +1026,8 @@ func buildDashboardCards(slide *ppt.Slide, theme deckTheme, box contentBox, text
 		if cardH >= emuIn(1.5) {
 			barW := cardW - emuIn(0.36)
 			barY := y + cardH - emuIn(0.14)
-			rect(slide, x+emuIn(0.18), barY, barW, emuIn(0.045), blend(cap, bg, 0.80))
-			rect(slide, x+emuIn(0.18), barY, int64(float64(barW)*ratios[i%len(ratios)]), emuIn(0.045), cap)
+			pill(slide, x+emuIn(0.18), barY, barW, emuIn(0.045), blend(cap, bg, 0.80))
+			pill(slide, x+emuIn(0.18), barY, int64(float64(barW)*ratios[i%len(ratios)]), emuIn(0.045), cap)
 			textH = cardH - emuIn(0.12)
 		}
 		paintCardText(slide, theme, bg, x, y, cardW, textH, i, text, rows)
@@ -1043,7 +1043,9 @@ func buildDefenseCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts 
 			cap = theme.accent
 		}
 		bg := modernCard(slide, theme, x, y, cardW, cardH, cap, true)
-		rect(slide, x, y, cardW, emuIn(0.03), cap)
+		// A cap running along the card's top edge would overhang the rounded
+		// corners, so the accent becomes a chip inside the card.
+		cardChip(slide, x+cardW-emuIn(0.34), y+emuIn(0.16), cap)
 		paintCardText(slide, theme, bg, x, y, cardW, cardH, i, text, rows)
 	}
 }
@@ -1052,10 +1054,13 @@ func buildOfficialCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts
 	cols, rows, cardW, cardH, y0, gap := cardGrid(box, len(texts))
 	for i, text := range texts {
 		x, y := cardOrigin(box, cols, cardW, cardH, gap, y0, i)
-		rect(slide, x, y, cardW, cardH, theme.card)
-		strokeFrame(slide, x, y, cardW, cardH, emuIn(0.015), blend(theme.gold, theme.card, 0.35))
-		rect(slide, x, y, cardW, emuIn(0.07), theme.accent)
-		rect(slide, x, y+emuIn(0.07), cardW, emuIn(0.025), theme.gold)
+		softRect(slide, x, y, cardW, cardH, theme.card, softRadiusCard)
+		softFrame(slide, x, y, cardW, cardH, emuIn(0.015), blend(theme.gold, theme.card, 0.35), softRadiusCard)
+		// The red band and gold hairline that ran along the card's top edge
+		// would overhang its rounded corners. A red seal bar and a gold dot
+		// inside the card keep the same hierarchy without the hard cut.
+		pill(slide, x+cardW-emuIn(1.30), y+emuIn(0.20), emuIn(0.78), emuIn(0.055), theme.accent)
+		cardChip(slide, x+cardW-emuIn(0.34), y+emuIn(0.16), theme.gold)
 		paintCardText(slide, theme, theme.card, x, y, cardW, cardH, i, text, rows)
 	}
 }
@@ -1068,7 +1073,7 @@ func buildLessonCards(slide *ppt.Slide, theme deckTheme, box contentBox, texts [
 		step := steps[i%len(steps)]
 		bg := modernCard(slide, theme, x, y, cardW, cardH, step, true)
 		oval(slide, x+emuIn(0.58), y+emuIn(0.16), emuIn(0.24), emuIn(0.24), step)
-		rect(slide, x+emuIn(0.90), y+emuIn(0.26), emuIn(1.1), emuIn(0.045), step)
+		pill(slide, x+emuIn(0.90), y+emuIn(0.26), emuIn(1.1), emuIn(0.045), step)
 		paintCardText(slide, theme, bg, x, y, cardW, cardH, i, text, rows)
 	}
 }
@@ -1173,15 +1178,21 @@ func paintBulletRowChrome(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, i
 	stepColor := motifStepColor(theme, i, 6)
 	switch theme.motif {
 	case motifInk, motifConsulting:
-		rect(slide, x, y+h-emuIn(0.014), w, emuIn(0.014), openPointRule(theme))
-		rect(slide, x, y+emuIn(0.12), emuIn(0.045), h-emuIn(0.24), stepColor)
+		// Open points live on the paper: a hairline under the row and a
+		// short accent mark, both with softened ends.
+		softRule(slide, x, y+h-emuIn(0.014), w, openPointRule(theme))
+		pill(slide, x, y+emuIn(0.12), emuIn(0.045), h-emuIn(0.24), stepColor)
 		return theme.paper, emuIn(0.18)
 	case motifSketch:
+		// The hand-drawn motif keeps its square frame on purpose: the
+		// graphite marks are the point of this style.
 		rect(slide, x, y, w, h, theme.card)
 		strokeFrame(slide, x, y, w, h, emuIn(0.015), theme.ink)
 		rect(slide, x, y, emuIn(0.08), h, stepColor)
 		return theme.card, emuIn(0.22)
 	case motifPoster:
+		// The retro poster is flat by design: its hard cut-out edges are
+		// the identity, so only its chips soften.
 		rect(slide, x+emuIn(0.04), y+emuIn(0.04), w, h, blend(theme.ink, theme.paper, 0.65))
 		rect(slide, x, y, w, h, theme.card)
 		strokeFrame(slide, x, y, w, h, emuIn(0.02), theme.ink)
@@ -1189,34 +1200,33 @@ func paintBulletRowChrome(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, i
 		return theme.card, emuIn(0.26)
 	case motifBoard:
 		fill := noteFill(theme, i)
-		rect(slide, x, y, w, h, fill)
-		strokeFrame(slide, x, y, w, h, emuIn(0.028), stepColor)
+		softRect(slide, x, y, w, h, fill, softRadiusCard*0.72)
+		softFrame(slide, x, y, w, h, emuIn(0.028), stepColor, softRadiusCard*0.72)
 		return fill, emuIn(0.22)
 	case motifCraft:
 		fill := noteFill(theme, i)
 		roundRect(slide, x, y, w, h, fill)
-		rect(slide, x+emuIn(0.12), y+emuIn(0.12), emuIn(0.06), h-emuIn(0.24), theme.gold)
+		pill(slide, x+emuIn(0.12), y+emuIn(0.12), emuIn(0.06), h-emuIn(0.24), theme.gold)
 		return fill, emuIn(0.28)
 	case motifSplit:
 		bg = cardSurfaceColor(theme)
-		rect(slide, x, y, w, h, bg)
-		rect(slide, x, y, emuIn(0.10), h, stepColor)
-		return bg, emuIn(0.24)
+		softRect(slide, x, y, w, h, bg, softRadiusCard)
+		softFrame(slide, x, y, w, h, emuIn(0.008), blend(theme.slate, bg, 0.82), softRadiusCard)
+		pill(slide, x+emuIn(0.20), y+emuIn(0.18), emuIn(0.075), h-emuIn(0.36), stepColor)
+		return bg, emuIn(0.34)
 	case motifOfficial:
-		rect(slide, x, y, w, h, theme.card)
-		strokeFrame(slide, x, y, w, h, emuIn(0.012), blend(theme.gold, theme.card, 0.35))
-		rect(slide, x, y, emuIn(0.08), h, theme.accent)
-		rect(slide, x+emuIn(0.08), y, emuIn(0.025), h, theme.gold)
-		return theme.card, emuIn(0.24)
+		softRect(slide, x, y, w, h, theme.card, softRadiusCard)
+		softFrame(slide, x, y, w, h, emuIn(0.012), blend(theme.gold, theme.card, 0.35), softRadiusCard)
+		pill(slide, x+emuIn(0.20), y+emuIn(0.18), emuIn(0.07), h-emuIn(0.36), theme.accent)
+		return theme.card, emuIn(0.34)
 	default:
 		bg = cardSurfaceColor(theme)
 		roundRect(slide, x, y, w, h, bg)
-		strokeFrame(slide, x, y, w, h, emuIn(0.008), blend(theme.slate, bg, 0.82))
-		rect(slide, x, y, emuIn(0.06), h, stepColor)
-		return bg, emuIn(0.22)
+		softFrame(slide, x, y, w, h, emuIn(0.008), blend(theme.slate, bg, 0.82), softRadiusCard)
+		pill(slide, x+emuIn(0.20), y+emuIn(0.18), emuIn(0.075), h-emuIn(0.36), stepColor)
+		return bg, emuIn(0.34)
 	}
 }
-
 func paintQuoteFrame(slide *ppt.Slide, theme deckTheme, box contentBox, markY, frameH int64) (bg ppt.Color, padX int64) {
 	frameY := markY - emuIn(0.12)
 	if frameY < box.y {
@@ -1227,8 +1237,8 @@ func paintQuoteFrame(slide *ppt.Slide, theme deckTheme, box contentBox, markY, f
 	}
 	switch theme.motif {
 	case motifConsulting, motifInk:
-		rect(slide, box.x, frameY, emuIn(1.8), emuIn(0.025), theme.accent)
-		rect(slide, box.x, frameY+frameH, box.w, emuIn(0.012), openPointRule(theme))
+		softAccent(slide, box.x, frameY, emuIn(1.8), theme.accent)
+		softRule(slide, box.x, frameY+frameH, box.w, openPointRule(theme))
 		return theme.paper, 0
 	case motifPoster:
 		rect(slide, box.x+emuIn(0.05), frameY+emuIn(0.05), box.w, frameH, blend(theme.ink, theme.paper, 0.65))
@@ -1237,26 +1247,25 @@ func paintQuoteFrame(slide *ppt.Slide, theme deckTheme, box contentBox, markY, f
 		rect(slide, box.x, frameY, emuIn(0.16), frameH, theme.accent)
 		return theme.card, emuIn(0.32)
 	case motifBoard:
-		rect(slide, box.x, frameY, box.w, frameH, theme.card)
-		strokeFrame(slide, box.x, frameY, box.w, frameH, emuIn(0.035), theme.accent)
+		softRect(slide, box.x, frameY, box.w, frameH, theme.card, softRadiusCard*0.72)
+		softFrame(slide, box.x, frameY, box.w, frameH, emuIn(0.035), theme.accent, softRadiusCard*0.72)
 		return theme.card, emuIn(0.28)
 	case motifCraft:
 		roundRect(slide, box.x, frameY, box.w, frameH, theme.card)
-		rect(slide, box.x+box.w/2-emuIn(0.55), frameY-emuIn(0.06), emuIn(1.1), emuIn(0.18), blend(theme.gold, theme.white, 0.2))
+		pill(slide, box.x+box.w/2-emuIn(0.55), frameY-emuIn(0.06), emuIn(1.1), emuIn(0.18), blend(theme.gold, theme.white, 0.2))
 		return theme.card, emuIn(0.28)
 	case motifOfficial:
-		rect(slide, box.x, frameY, box.w, frameH, theme.card)
-		strokeFrame(slide, box.x, frameY, box.w, frameH, emuIn(0.018), theme.gold)
-		rect(slide, box.x, frameY, emuIn(0.10), frameH, theme.accent)
-		return theme.card, emuIn(0.28)
+		softRect(slide, box.x, frameY, box.w, frameH, theme.card, softRadiusCard)
+		softFrame(slide, box.x, frameY, box.w, frameH, emuIn(0.018), theme.gold, softRadiusCard)
+		pill(slide, box.x+emuIn(0.22), frameY+emuIn(0.18), emuIn(0.07), frameH-emuIn(0.36), theme.accent)
+		return theme.card, emuIn(0.36)
 	default:
 		bg = modernCard(slide, theme, box.x, frameY, box.w, frameH, theme.accent, true)
-		rect(slide, box.x, frameY, emuIn(0.08), frameH, theme.accent)
+		pill(slide, box.x+emuIn(0.22), frameY+emuIn(0.18), emuIn(0.08), frameH-emuIn(0.36), theme.accent)
 		fadeRule(slide, box.x+box.w-emuIn(1.5), frameY+emuIn(0.14), emuIn(1.2), 3, blend(theme.accent, bg, 0.4), bg)
-		return bg, emuIn(0.28)
+		return bg, emuIn(0.38)
 	}
 }
-
 func paintAgendaRow(slide *ppt.Slide, theme deckTheme, x, y, w, rowH, numY, chipH int64, i, total int) (rowBg, chipColor ppt.Color) {
 	chipColor = motifStepColor(theme, i, total)
 	switch theme.motif {
@@ -1265,49 +1274,48 @@ func paintAgendaRow(slide *ppt.Slide, theme deckTheme, x, y, w, rowH, numY, chip
 		rect(slide, x+emuIn(0.04), y+emuIn(0.04), w, rowH, blend(theme.ink, theme.paper, 0.65))
 		rect(slide, x, y, w, rowH, rowBg)
 		strokeFrame(slide, x, y, w, rowH, emuIn(0.02), theme.ink)
-		rect(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, chipColor)
-		strokeFrame(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, emuIn(0.016), theme.ink)
+		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, chipColor)
 		return rowBg, chipColor
 	case motifBoard:
 		rowBg = noteFill(theme, i)
-		rect(slide, x, y, w, rowH, rowBg)
-		strokeFrame(slide, x, y, w, rowH, emuIn(0.028), chipColor)
-		rect(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, chipColor)
+		softRect(slide, x, y, w, rowH, rowBg, softRadiusCard*0.72)
+		softFrame(slide, x, y, w, rowH, emuIn(0.028), chipColor, softRadiusCard*0.72)
+		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, chipColor)
 		return rowBg, chipColor
 	case motifCraft:
 		rowBg = noteFill(theme, i)
 		roundRect(slide, x, y, w, rowH, rowBg)
-		roundRect(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
+		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
 		return rowBg, theme.accent
 	case motifLesson:
 		rowBg = theme.card
-		rect(slide, x, y, w, rowH, rowBg)
-		strokeFrame(slide, x, y, w, rowH, emuIn(0.012), blend(theme.navy, rowBg, 0.80))
+		softRect(slide, x, y, w, rowH, rowBg, softRadiusCard)
+		softFrame(slide, x, y, w, rowH, emuIn(0.012), blend(theme.navy, rowBg, 0.80), softRadiusCard)
 		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
 		return rowBg, theme.accent
 	case motifOfficial:
 		rowBg = theme.card
-		rect(slide, x, y, w, rowH, rowBg)
-		strokeFrame(slide, x, y, w, rowH, emuIn(0.014), blend(theme.gold, rowBg, 0.35))
-		rect(slide, x, y, emuIn(0.07), rowH, theme.gold)
-		rect(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
+		softRect(slide, x, y, w, rowH, rowBg, softRadiusCard)
+		softFrame(slide, x, y, w, rowH, emuIn(0.014), blend(theme.gold, rowBg, 0.35), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.17), emuIn(0.78), emuIn(0.055), theme.accent)
+		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
 		return rowBg, theme.accent
 	case motifSplit:
 		rowBg = cardSurfaceColor(theme)
-		rect(slide, x, y, w, rowH, rowBg)
-		rect(slide, x, y, emuIn(0.08), rowH, theme.navy)
-		rect(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
+		softRect(slide, x, y, w, rowH, rowBg, softRadiusCard)
+		softFrame(slide, x, y, w, rowH, emuIn(0.008), blend(theme.slate, rowBg, 0.82), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.17), emuIn(0.78), emuIn(0.055), theme.navy)
+		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
 		return rowBg, theme.accent
 	default:
 		rowBg = cardSurfaceColor(theme)
 		roundRect(slide, x, y, w, rowH, rowBg)
-		strokeFrame(slide, x, y, w, rowH, emuIn(0.008), blend(theme.slate, rowBg, 0.82))
-		rect(slide, x, y, emuIn(0.06), rowH, chipColor)
-		rect(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
+		softFrame(slide, x, y, w, rowH, emuIn(0.008), blend(theme.slate, rowBg, 0.82), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.17), emuIn(0.78), emuIn(0.055), chipColor)
+		roundRectPill(slide, x+emuIn(0.16), numY, emuIn(0.72), chipH, theme.accent)
 		return rowBg, theme.accent
 	}
 }
-
 func paintKPICardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, i, total int) (bg, accent ppt.Color) {
 	accent = motifStepColor(theme, i, total)
 	switch theme.motif {
@@ -1326,93 +1334,90 @@ func paintKPICardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, i, t
 		return bg, accent
 	case motifBoard:
 		bg = noteFill(theme, i)
-		rect(slide, x, y, w, h, bg)
-		strokeFrame(slide, x, y, w, h, emuIn(0.032), accent)
+		softRect(slide, x, y, w, h, bg, softRadiusCard*0.72)
+		softFrame(slide, x, y, w, h, emuIn(0.032), accent, softRadiusCard*0.72)
 		return bg, accent
 	case motifCraft:
 		bg = noteFill(theme, i)
 		roundRect(slide, x, y, w, h, bg)
-		rect(slide, x+w/2-emuIn(0.38), y-emuIn(0.05), emuIn(0.76), emuIn(0.15), blend(theme.gold, theme.white, 0.2))
+		pill(slide, x+w/2-emuIn(0.38), y-emuIn(0.05), emuIn(0.76), emuIn(0.15), blend(theme.gold, theme.white, 0.2))
 		return bg, accent
 	case motifInk, motifConsulting:
 		bg = cardSurfaceColor(theme)
-		rect(slide, x, y, w, h, bg)
-		rect(slide, x, y, w, emuIn(0.035), accent)
-		rect(slide, x, y+h-emuIn(0.015), w, emuIn(0.015), openPointRule(theme))
+		softRule(slide, x, y, w, accent)
+		softRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme))
 		return bg, accent
 	case motifSplit:
 		bg = cardSurfaceColor(theme)
-		rect(slide, x, y, w, h, bg)
-		rect(slide, x, y, emuIn(0.10), h, accent)
+		softRect(slide, x, y, w, h, bg, softRadiusCard)
+		softFrame(slide, x, y, w, h, emuIn(0.008), blend(theme.slate, bg, 0.82), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.20), emuIn(0.78), emuIn(0.055), accent)
 		return bg, accent
 	case motifOfficial:
 		bg = theme.card
-		rect(slide, x, y, w, h, bg)
-		strokeFrame(slide, x, y, w, h, emuIn(0.015), blend(theme.gold, bg, 0.35))
-		rect(slide, x, y, w, emuIn(0.07), theme.accent)
-		rect(slide, x, y+emuIn(0.07), w, emuIn(0.025), theme.gold)
+		softRect(slide, x, y, w, h, bg, softRadiusCard)
+		softFrame(slide, x, y, w, h, emuIn(0.015), blend(theme.gold, bg, 0.35), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.20), emuIn(0.78), emuIn(0.055), theme.accent)
+		cardChip(slide, x+w-emuIn(0.34), y+emuIn(0.16), theme.gold)
 		return bg, theme.accent
 	case motifDashboard:
 		bg = theme.card
-		rect(slide, x, y, w, h, bg)
-		strokeFrame(slide, x, y, w, h, emuIn(0.012), blend(theme.slate, theme.paper, 0.75))
-		rect(slide, x, y, w, emuIn(0.08), accent)
+		softRect(slide, x, y, w, h, bg, softRadiusCard)
+		softFrame(slide, x, y, w, h, emuIn(0.012), blend(theme.slate, theme.paper, 0.75), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.20), emuIn(0.78), emuIn(0.055), accent)
 		if h >= emuIn(1.5) {
 			barW := w - emuIn(0.44)
 			barY := y + h - emuIn(0.20)
-			rect(slide, x+emuIn(0.22), barY, barW, emuIn(0.055), blend(accent, bg, 0.80))
-			rect(slide, x+emuIn(0.22), barY, barW*int64(60+(i*13)%32)/100, emuIn(0.055), accent)
+			pill(slide, x+emuIn(0.22), barY, barW, emuIn(0.055), blend(accent, bg, 0.80))
+			pill(slide, x+emuIn(0.22), barY, barW*int64(60+(i*13)%32)/100, emuIn(0.055), accent)
 		}
 		return bg, accent
 	default:
 		bg = modernCard(slide, theme, x, y, w, h, accent, true)
-		rect(slide, x, y, w, emuIn(0.03), accent)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.20), emuIn(0.78), emuIn(0.055), accent)
 		return bg, accent
 	}
 }
-
 func paintTimelineNode(slide *ppt.Slide, theme deckTheme, x, y, d int64, color ppt.Color, i int) {
 	badgeW := emuIn(0.68)
 	badgeX := x - (badgeW-d)/2
 	switch theme.motif {
 	case motifPoster:
-		rect(slide, badgeX, y, badgeW, d, color)
-		strokeFrame(slide, badgeX, y, badgeW, d, emuIn(0.02), theme.ink)
+		roundRectPill(slide, badgeX, y, badgeW, d, color)
+		ringWide(slide, badgeX, y, badgeW, d, theme.ink)
 	case motifBoard:
-		rect(slide, badgeX, y, badgeW, d, theme.card)
-		strokeFrame(slide, badgeX, y, badgeW, d, emuIn(0.028), color)
+		roundRectPill(slide, badgeX, y, badgeW, d, theme.card)
+		ringWide(slide, badgeX, y, badgeW, d, color)
 		color = theme.card
 	case motifConsulting, motifInk:
-		rect(slide, badgeX, y, badgeW, d, theme.paper)
-		strokeFrame(slide, badgeX, y, badgeW, d, emuIn(0.015), openPointRule(theme))
+		roundRectPill(slide, badgeX, y, badgeW, d, theme.paper)
+		ringWide(slide, badgeX, y, badgeW, d, openPointRule(theme))
 		deckText(slide, badgeX, y+(d-emuIn(0.28))/2, badgeW, emuIn(0.28), fmt.Sprintf("%02d", i+1), 12, true, readableAccent(theme, theme.paper), ppt.HorizontalCenter)
 		return
 	case motifOfficial, motifReport, motifSplit:
-		rect(slide, badgeX, y, badgeW, d, color)
+		roundRectPill(slide, badgeX, y, badgeW, d, color)
 	default:
 		roundRectPill(slide, badgeX, y, badgeW, d, color)
 	}
 	numColor := bestContrast(color, theme.navy, theme.ink, theme.white)
 	deckText(slide, badgeX, y+(d-emuIn(0.28))/2, badgeW, emuIn(0.28), fmt.Sprintf("%02d", i+1), 12, true, numColor, ppt.HorizontalCenter)
 }
-
 func paintTimelineCardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, stepColor ppt.Color, i int) ppt.Color {
 	switch theme.motif {
 	case motifConsulting, motifInk:
-		rect(slide, x, y, w, emuIn(0.025), stepColor)
-		rect(slide, x, y+h-emuIn(0.015), w, emuIn(0.015), openPointRule(theme))
+		softRule(slide, x, y, w, stepColor)
+		softRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme))
 		return theme.paper
 	case motifDashboard:
-		rect(slide, x, y, w, h, theme.card)
-		strokeFrame(slide, x, y, w, h, emuIn(0.012), blend(theme.slate, theme.paper, 0.75))
-		rect(slide, x, y, w, emuIn(0.075), stepColor)
+		softRect(slide, x, y, w, h, theme.card, softRadiusCard)
+		softFrame(slide, x, y, w, h, emuIn(0.012), blend(theme.slate, theme.paper, 0.75), softRadiusCard)
+		pill(slide, x+w-emuIn(1.02), y+emuIn(0.20), emuIn(0.78), emuIn(0.055), stepColor)
 		return theme.card
 	default:
 		bg, _ := paintKPICardFrame(slide, theme, x, y, w, h, i, 6)
 		return bg
 	}
 }
-
 func paintComparisonCardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, sideColor ppt.Color, col, i int) ppt.Color {
 	switch theme.motif {
 	case motifPoster:
@@ -1428,25 +1433,24 @@ func paintComparisonCardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int6
 		return theme.card
 	case motifBoard:
 		fill := noteFill(theme, col)
-		rect(slide, x, y, w, h, fill)
-		strokeFrame(slide, x, y, w, h, emuIn(0.032), sideColor)
+		softRect(slide, x, y, w, h, fill, softRadiusCard*0.72)
+		softFrame(slide, x, y, w, h, emuIn(0.032), sideColor, softRadiusCard*0.72)
 		return fill
 	case motifCraft:
 		fill := noteFill(theme, col)
 		roundRect(slide, x, y, w, h, fill)
-		rect(slide, x, y, w, emuIn(0.08), sideColor)
+		pill(slide, x+emuIn(0.20), y+emuIn(0.18), emuIn(0.075), h-emuIn(0.36), sideColor)
 		return fill
 	case motifInk, motifConsulting:
-		rect(slide, x, y, w, emuIn(0.03), sideColor)
-		rect(slide, x, y+h-emuIn(0.015), w, emuIn(0.015), openPointRule(theme))
+		softRule(slide, x, y, w, sideColor)
+		softRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme))
 		return theme.paper
 	default:
 		bg := modernCard(slide, theme, x, y, w, h, sideColor, true)
-		rect(slide, x, y, emuIn(0.08), h, sideColor)
+		pill(slide, x+emuIn(0.22), y+emuIn(0.20), emuIn(0.08), h-emuIn(0.40), sideColor)
 		return bg
 	}
 }
-
 func noteFill(theme deckTheme, i int) ppt.Color {
 	switch i % 3 {
 	case 1:
@@ -1487,40 +1491,41 @@ func modernCard(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, accent ppt.
 	shadow.Color = ppt.NewColor("1A2233")
 	shadow.Alpha = 9
 	sh.SetShadow(shadow)
-	strokeFrame(slide, x, y, w, h, emuIn(0.008), blend(theme.slate, bg, 0.8))
+	softFrame(slide, x, y, w, h, emuIn(0.008), blend(theme.slate, bg, 0.8), softRadiusCard)
 	return bg
 }
 
 // cardChip is the small rounded square some card families carry instead of a
 // full-width color cap: a quiet color point that survives at any card size.
 func cardChip(slide *ppt.Slide, x, y int64, color ppt.Color) {
-	roundRect(slide, x, y, emuIn(0.16), emuIn(0.16), color)
+	oval(slide, x, y, emuIn(0.16), emuIn(0.16), color)
 }
 
 func paintFinanceCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	const panel = 5.1
 	paintSolidBackground(slide, theme.paper)
-	gradRect(slide, 0, 0, emuIn(panel), deckSlideHeight, theme.navy, theme.navy2, 90)
-	rect(slide, emuIn(panel), 0, emuIn(0.035), deckSlideHeight, theme.gold)
+	// The navy title field ends in a curve, and the gold seam follows it.
+	gradSoftShape(slide, emuIn(-1.1), 0, emuIn(panel+1.1), deckSlideHeight, ppt.AutoShapeRoundedRect, 0.95, theme.navy, theme.navy2, 90)
+	curveSeamRight(slide, emuIn(-1.1), 0, emuIn(panel+1.1), deckSlideHeight, 0.95, theme.gold, 3)
 	ringWide(slide, emuIn(3.35), emuIn(5.55), emuIn(2.3), emuIn(2.3), blend(theme.white, theme.navy, 0.8))
 	shapeBadge(slide, emuIn(4.3), emuIn(6.35), emuIn(0.22), ppt.AutoShapeDiamond, theme.gold)
 	if kicker != "" {
 		deckText(slide, emuIn(0.55), emuIn(0.85), emuIn(panel-1.0), emuIn(0.3), kicker, 13, true, textOn(theme.gold, theme.navy, theme), ppt.HorizontalLeft)
 	}
 	placeCoverTitle(slide, 0.55, 1.35, panel-1.0, 2.6, title, 40, textOn(theme.white, theme.navy, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(0.55), emuIn(4.25), emuIn(1.5), emuIn(0.045), theme.gold)
+	pill(slide, emuIn(0.55), emuIn(4.25), emuIn(1.5), emuIn(0.045), theme.gold)
 	deckText(slide, emuIn(0.55), emuIn(4.5), emuIn(panel-1.0), emuIn(1.6), subtitle, 15, false, textOn(theme.onDarkMute, theme.navy, theme), ppt.HorizontalLeft)
 	tickRow(slide, emuIn(0.55), emuIn(5.9), emuIn(0.2), emuIn(0.05), emuIn(0.07), 4, 1, theme.gold, theme.navy)
 	// The data wall: a quiet field of bars that reads as reported numbers
 	// without inventing any.
 	wallX, wallY, wallW, wallH := panel+0.65, 1.35, 6.9, 4.6
-	rect(slide, emuIn(wallX), emuIn(wallY), emuIn(wallW), emuIn(wallH), theme.card)
-	strokeFrame(slide, emuIn(wallX), emuIn(wallY), emuIn(wallW), emuIn(wallH), emuIn(0.008), blend(theme.slate, theme.card, 0.8))
+	softRect(slide, emuIn(wallX), emuIn(wallY), emuIn(wallW), emuIn(wallH), theme.card, softRadiusPanel)
+	softFrame(slide, emuIn(wallX), emuIn(wallY), emuIn(wallW), emuIn(wallH), emuIn(0.008), blend(theme.slate, theme.card, 0.8), softRadiusPanel)
 	heights := []float64{1.5, 2.2, 1.8, 2.9, 2.4, 3.3, 2.7, 3.6}
 	baseY := wallY + wallH - 0.45
 	for i := 0; i < 4; i++ {
 		y := baseY - 0.9 - float64(i)*0.75
-		rect(slide, emuIn(wallX+0.5), emuIn(y), emuIn(wallW-1.0), emuIn(0.012), blend(theme.slate, theme.card, 0.85))
+		pill(slide, emuIn(wallX+0.5), emuIn(y), emuIn(wallW-1.0), emuIn(0.012), blend(theme.slate, theme.card, 0.85))
 	}
 	for i, h := range heights {
 		x := wallX + 0.5 + float64(i)*0.8
@@ -1528,11 +1533,10 @@ func paintFinanceCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicke
 		if i%3 == 2 {
 			color = theme.gold
 		}
-		rect(slide, emuIn(x), emuIn(baseY-h), emuIn(0.42), emuIn(h), color)
+		pill(slide, emuIn(x), emuIn(baseY-h), emuIn(0.42), emuIn(h), color)
 	}
 	deckText(slide, emuIn(wallX), emuIn(6.45), emuIn(4), emuIn(0.3), pageMark(page, total), 12, false, textOn(theme.mute, theme.paper, theme), ppt.HorizontalLeft)
 }
-
 func paintFinanceChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer string, page, total int) contentBox {
 	const left = 0.55
 	gradRect(slide, 0, 0, emuIn(0.07), deckSlideHeight, theme.navy, theme.navy2, 90)
@@ -1543,9 +1547,9 @@ func paintFinanceChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer
 	if kicker != "" {
 		ruleY = 1.18
 	}
-	rect(slide, emuIn(left), emuIn(ruleY), emuIn(1.1), emuIn(0.03), theme.gold)
-	rect(slide, emuIn(left+1.2), emuIn(ruleY+0.008), emuIn(0.35), emuIn(0.015), blend(theme.navy, theme.paper, 0.4))
-	rect(slide, emuIn(left), emuIn(6.98), deckSlideWidth-emuIn(left+0.45), emuIn(0.012), blend(theme.slate, theme.paper, 0.8))
+	pill(slide, emuIn(left), emuIn(ruleY), emuIn(1.1), emuIn(0.03), theme.gold)
+	pill(slide, emuIn(left+1.2), emuIn(ruleY+0.008), emuIn(0.35), emuIn(0.015), blend(theme.navy, theme.paper, 0.4))
+	softRule(slide, emuIn(left), emuIn(6.98), deckSlideWidth-emuIn(left+0.45), blend(theme.slate, theme.paper, 0.8))
 	return box
 }
 
@@ -1590,6 +1594,9 @@ func paintAuroraCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 	paintAuroraGlow(slide, theme, 10.6, 1.4, 6.4, 0.16, theme.accent)
 	paintAuroraGlow(slide, theme, 11.4, 1.1, 3.4, 0.34, theme.accent)
 	paintAuroraGlow(slide, theme, 1.2, 6.6, 4.6, 0.20, theme.gold)
+	// One quiet orbit arc over the star field: the curve the dark cover
+	// needs so the glows do not read as blur.
+	arcSweep(slide, emuIn(9.3), emuIn(0.3), emuIn(3.6), emuIn(3.6), 180, 360, blend(theme.accent, theme.navy, 0.68), 2)
 	// A sparse star field sells the deep-sky field.
 	starPts := [][2]float64{{9.4, 0.7}, {10.9, 2.9}, {12.5, 1.9}, {8.6, 4.4}, {11.9, 4.9}}
 	for i, pt := range starPts {
@@ -1601,13 +1608,12 @@ func paintAuroraCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker
 		deckText(slide, emuIn(0.75), emuIn(0.55), emuIn(6), emuIn(0.3), kicker, 13, true, textOn(theme.accent, theme.navy, theme), ppt.HorizontalLeft)
 	}
 	placeCoverTitle(slide, 0.75, 1.35, 10.6, 2.9, title, 50, textOn(theme.onDark, theme.navy, theme), ppt.HorizontalLeft)
-	rect(slide, emuIn(0.75), emuIn(4.6), emuIn(1.7), emuIn(0.05), theme.accent)
+	pill(slide, emuIn(0.75), emuIn(4.6), emuIn(1.7), emuIn(0.05), theme.accent)
 	deckText(slide, emuIn(0.75), emuIn(4.85), emuIn(10.6), emuIn(1.2), subtitle, 16, false, textOn(theme.onDarkMute, theme.navy, theme), ppt.HorizontalLeft)
 	dashedLine(slide, emuIn(0.75), emuIn(6.35), emuIn(2.9), blend(theme.accent, theme.navy, 0.45), 1, ppt.BorderDot, false)
 	deckText(slide, emuIn(0.75), emuIn(6.85), emuIn(4), emuIn(0.3), pageMark(page, total), 12, false, textOn(theme.onDarkMute, theme.navy, theme), ppt.HorizontalLeft)
 	oval(slide, emuIn(11.9), emuIn(6.1), emuIn(0.16), emuIn(0.16), theme.accent)
 }
-
 func paintAuroraChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer string, page, total int) contentBox {
 	const left = 0.6
 	// A three-stop top strip carries the aurora identity onto light pages.
@@ -1620,9 +1626,9 @@ func paintAuroraChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer 
 	if kicker != "" {
 		ruleY = 1.18
 	}
-	rect(slide, emuIn(left), emuIn(ruleY), emuIn(1.3), emuIn(0.035), theme.accent)
-	rect(slide, emuIn(left+1.4), emuIn(ruleY+0.005), emuIn(0.4), emuIn(0.025), theme.gold)
-	rect(slide, emuIn(left), emuIn(6.98), deckSlideWidth-emuIn(left+0.45), emuIn(0.012), blend(theme.slate, theme.paper, 0.8))
+	pill(slide, emuIn(left), emuIn(ruleY), emuIn(1.3), emuIn(0.035), theme.accent)
+	pill(slide, emuIn(left+1.4), emuIn(ruleY+0.005), emuIn(0.4), emuIn(0.025), theme.gold)
+	softRule(slide, emuIn(left), emuIn(6.98), deckSlideWidth-emuIn(left+0.45), blend(theme.slate, theme.paper, 0.8))
 	return box
 }
 
@@ -1683,7 +1689,7 @@ func tickRow(slide *ppt.Slide, x, y, w, h, gap int64, n, n0 int, color, bg ppt.C
 		if i >= n0 {
 			c = blend(color, bg, 0.6)
 		}
-		rect(slide, x+int64(i)*(w+gap), y, w, h, c)
+		pill(slide, x+int64(i)*(w+gap), y, w, h, c)
 	}
 }
 
@@ -1693,8 +1699,8 @@ func splitRule(slide *ppt.Slide, x, y, w int64, accent, quiet ppt.Color) {
 	if slide == nil || w <= 0 {
 		return
 	}
-	rect(slide, x, y, w, emuIn(0.012), quiet)
-	rect(slide, x, y-emuIn(0.018), emuIn(0.55), emuIn(0.03), accent)
+	softRule(slide, x, y, w, quiet)
+	softAccent(slide, x, y-emuIn(0.018), emuIn(0.55), accent)
 }
 
 // fadeRule draws a line as n segments, each paler than the last.
@@ -1704,7 +1710,7 @@ func fadeRule(slide *ppt.Slide, x, y, w int64, n int, color, bg ppt.Color) {
 	}
 	segW := w / int64(n)
 	for i := 0; i < n; i++ {
-		rect(slide, x+int64(i)*segW, y, segW-emuIn(0.03), emuIn(0.03), blend(color, bg, float64(i)/float64(n)))
+		pill(slide, x+int64(i)*segW, y, segW-emuIn(0.03), emuIn(0.03), blend(color, bg, float64(i)/float64(n)))
 	}
 }
 
@@ -1862,8 +1868,10 @@ func chevRow(slide *ppt.Slide, x, y, w, h, gap int64, n int, color, bg ppt.Color
 func paintEdgeCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total int) {
 	const panel = 4.0
 	paintSolidBackground(slide, theme.paper)
-	gradRect(slide, 0, 0, emuIn(panel), deckSlideHeight, theme.navy, theme.navy2, 115)
-	rect(slide, emuIn(panel), 0, emuIn(0.05), deckSlideHeight, theme.accent)
+	// The deep rail ends in a curve, so the column reads as a lit panel
+	// folded into the page instead of a pasted rectangle.
+	gradSoftShape(slide, emuIn(-1.0), 0, emuIn(panel+1.0), deckSlideHeight, ppt.AutoShapeRoundedRect, 0.85, theme.navy, theme.navy2, 115)
+	curveSeamRight(slide, emuIn(-1.0), 0, emuIn(panel+1.0), deckSlideHeight, 0.85, theme.accent, 3)
 	// Ghost rings and a star break the column's flatness.
 	ring(slide, emuIn(0.62), emuIn(4.9), emuIn(2.6), blend(theme.white, theme.navy, 0.86))
 	ring(slide, emuIn(1.15), emuIn(5.45), emuIn(1.5), blend(theme.accent, theme.navy, 0.55))
@@ -1877,7 +1885,6 @@ func paintEdgeCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker s
 	dotGrid(slide, emuIn(panel+0.6), emuIn(6.6), emuIn(0.05), emuIn(0.18), emuIn(0.15), 6, 2, blend(theme.slate, theme.paper, 0.72))
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
-
 func paintEdgeSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total, sectionNo int) {
 	gradBg(slide, theme.navy, theme.navy2, 115)
 	rect(slide, 0, 0, emuIn(0.18), deckSlideHeight, theme.accent)
@@ -1902,7 +1909,7 @@ func paintEdgeChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer st
 	rect(slide, 0, emuIn(0.5), emuIn(0.5), emuIn(0.06), theme.gold)
 	ring(slide, deckSlideWidth-emuIn(0.98), emuIn(0.36), emuIn(0.44), blend(theme.accent, theme.paper, 0.55))
 	shapeBadge(slide, deckSlideWidth-emuIn(1.08), emuIn(0.86), emuIn(0.12), ppt.AutoShapeStar4, theme.gold)
-	rect(slide, emuIn(0.95), emuIn(6.96), deckSlideWidth-emuIn(1.35), emuIn(0.01), blend(theme.slate, theme.paper, 0.78))
+	softRule(slide, emuIn(0.95), emuIn(6.96), deckSlideWidth-emuIn(1.35), blend(theme.slate, theme.paper, 0.78))
 	return paintContentTitle(slide, theme, kicker, title, footer, page, total, 0.95, theme.accent, true)
 }
 
@@ -1992,6 +1999,8 @@ func paintOrbitCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker 
 	ring(slide, emuIn(11.95), emuIn(3.95), emuIn(0.7), theme.gold)
 	oval(slide, emuIn(10.55), emuIn(2.75), emuIn(0.42), emuIn(0.42), theme.accent)
 	oval(slide, emuIn(9.28), emuIn(4.1), emuIn(0.2), emuIn(0.2), theme.navy2)
+	// A wide orbit sweeps across the empty lower-right corner.
+	arcSweep(slide, emuIn(9.6), emuIn(4.4), emuIn(5.0), emuIn(5.0), 0, 180, blend(theme.accent, theme.paper, 0.86), 2)
 	titleY := 0.85
 	if kicker != "" {
 		deckText(slide, emuIn(0.8), emuIn(0.6), emuIn(8.4), emuIn(0.28), kicker, 13, true, textOn(theme.navy2, theme.paper, theme), ppt.HorizontalLeft)
@@ -2003,7 +2012,6 @@ func paintOrbitCover(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker 
 	dotGrid(slide, emuIn(0.82), emuIn(6.55), emuIn(0.05), emuIn(0.18), emuIn(0.15), 6, 2, blend(theme.slate, theme.paper, 0.72))
 	paintPageMark(slide, page, total, textOn(theme.mute, theme.paper, theme))
 }
-
 func paintOrbitSection(slide *ppt.Slide, theme deckTheme, title, subtitle, kicker string, page, total, sectionNo int) {
 	gradBg(slide, theme.navy, theme.navy2, 115)
 	ring(slide, emuIn(9.3), emuIn(3.9), emuIn(3.6), blend(theme.white, theme.navy, 0.85))
@@ -2025,7 +2033,7 @@ func paintOrbitChrome(slide *ppt.Slide, theme deckTheme, kicker, title, footer s
 	ring(slide, deckSlideWidth-emuIn(1.05), emuIn(0.34), emuIn(0.52), blend(theme.accent, theme.paper, 0.45))
 	ring(slide, deckSlideWidth-emuIn(0.62), emuIn(0.5), emuIn(0.26), blend(theme.navy2, theme.paper, 0.4))
 	oval(slide, deckSlideWidth-emuIn(1.32), emuIn(0.78), emuIn(0.1), emuIn(0.1), theme.gold)
-	rect(slide, emuIn(0.55), emuIn(6.96), deckSlideWidth-emuIn(1.0), emuIn(0.01), blend(theme.slate, theme.paper, 0.78))
+	softRule(slide, emuIn(0.55), emuIn(6.96), deckSlideWidth-emuIn(1.0), blend(theme.slate, theme.paper, 0.78))
 	return paintContentTitle(slide, theme, kicker, title, footer, page, total, 0.55, theme.accent, true)
 }
 

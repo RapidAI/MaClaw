@@ -63,9 +63,16 @@ func ProfileCheckAt(baseDir string) Check {
 	ownerProfiles, ownerErr := user.LocalOwnerProfiles(profileStorePath(baseDir))
 	ownerWithValues := 0
 	ownerDimensions := 0
+	ownerUnreadable := 0
 	ownerStoreNames := make([]string, 0, len(ownerProfiles))
 	for _, profile := range ownerProfiles {
 		ownerStoreNames = append(ownerStoreNames, profile.StoreName)
+		if profile.ReadError != "" {
+			// 读不动的那几份**不算「没有值」**（§19.69）：分开报，别混进
+			// 「0 个有值」里 —— 那是两种相反的诊断方向。
+			ownerUnreadable++
+			continue
+		}
 		if profile.Dimensions > 0 {
 			ownerWithValues++
 		}
@@ -106,6 +113,7 @@ func ProfileCheckAt(baseDir string) Check {
 		"other_profiles_with_values":    ownerWithValues,
 		"other_profile_dimension_total": ownerDimensions,
 		"other_profile_stores":          ownerStoreNames,
+		"other_profiles_unreadable":     ownerUnreadable,
 		"other_profiles_read_error":     ownerErrText,
 		// 运行期状态本进程有没有看见：CLI 与 GUI 的差别就在这里。
 		"runtime_observed": state.RuntimeObserved,
@@ -158,6 +166,10 @@ func ProfileCheckAt(baseDir string) Check {
 	// 本机另外那几份画像：只报文件名不报路径（owner id 里有本机路径，§4.6）。
 	if len(ownerProfiles) > 0 {
 		msg += fmt.Sprintf("; 另有 %d 个助手身份的画像（%d 个有值，共 %d 条维度）不在本核对面", len(ownerProfiles), ownerWithValues, ownerDimensions)
+		if ownerUnreadable > 0 {
+			// 「读不动」与「没有值」是相反的方向，单独说（§19.69）。
+			msg += fmt.Sprintf("，其中 %d 个读不动", ownerUnreadable)
+		}
 	}
 	if state.RuntimeObserved {
 		msg += fmt.Sprintf("; Hub 通不通=%s", profileYesNo(state.HubReachable))

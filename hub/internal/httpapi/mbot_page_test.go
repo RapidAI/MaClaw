@@ -240,6 +240,26 @@ if (loginNote.indexOf("登录") < 0 || loginNote.indexOf("login_wall") >= 0) thr
 const nestedNote = w.mbotWatchAttention({ watch: { attention_reason: "payment_confirm" } });
 if (nestedNote.indexOf("支付") < 0 || nestedNote.indexOf("payment_confirm") >= 0) throw new Error("nested attention " + nestedNote);
 if (w.mbotWatchAttention({ attention_reason: "not_a_code" }) !== "" || w.mbotWatchAttention(null) !== "") throw new Error("raw attention");
+const clock = w.mbotClock("2026-12-13T06:52:00Z", Date.UTC(2026, 11, 13, 7, 0));
+if (!/^[0-9]{2}:[0-9]{2}$/.test(clock)) throw new Error("clock " + clock);
+if (w.mbotClock("2026-12-13T06:52:00.123456789Z", Date.UTC(2026, 11, 13, 7, 0)) === "") throw new Error("nanosecond clock");
+if (w.mbotClock("", 0) !== "" || w.mbotClock("not-a-time", 0) !== "") throw new Error("clock guard");
+if (w.mbotSpeakerName("human", [{ id: "b1", name: "阿凡提" }]) !== "我") throw new Error("human speaker");
+if (w.mbotSpeakerName("b1", [{ id: "b1", name: "阿凡提" }]) !== "阿凡提") throw new Error("bot speaker");
+if (w.mbotSpeakerName("nope", []) !== "") throw new Error("unknown speaker");
+if (w.mbotNoteKind({ message_kind: "process" }) !== "process") throw new Error("process kind");
+if (w.mbotNoteKind({ message_kind: "other" }) !== "") throw new Error("unknown kind");
+const point = w.mbotDevicePoint(27, 60, 270, 600, 1080, 2400);
+if (!point || point.x !== 108 || point.y !== 240) throw new Error("device point " + JSON.stringify(point));
+if (w.mbotDevicePoint(1, 1, 0, 0, 1080, 2400) !== null) throw new Error("device point without a box");
+const humanRows = w.mbotHumanRows({ items: [{ id: "b1", name: "阿凡提", enabled: true }] });
+if (humanRows.length !== 1 || humanRows[0].name !== "阿凡提" || humanRows[0].value.indexOf("是") < 0) throw new Error("rows " + JSON.stringify(humanRows));
+if (w.mbotHumanValue(true) !== "是" || w.mbotHumanValue(false) !== "否") throw new Error("human value");
+if (w.mbotFieldLabel("desktop_type") !== "设备类型") throw new Error("field label");
+if (w.mbotSendFailureCopy(503).indexOf("服务器") < 0) throw new Error("send failure copy");
+if (w.mbotNetworkCopy(400, "DESKTOP_PROXY_MODE_LOCKED").indexOf("锁定") < 0) throw new Error("network copy");
+if (!w.mbotAway(false, false) || w.mbotAway(false, true)) throw new Error("away");
+if (w.mbotAway(true, true) !== true) throw new Error("hidden away");
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
   "var headerBytes = new TextEncoder().encode(header);",
@@ -296,6 +316,12 @@ console.log("PASS");
 		"mbotDesktopEmptyKind",
 		"mbotDesktopUnavailableCopy",
 		"mbotFramePollIntervalMs",
+		"mbotDevicePoint",
+		"mbotHumanRows",
+		"send-error",
+		"is-process",
+		"room-name",
+		"login-resend",
 	} {
 		if !strings.Contains(page, need) {
 			t.Fatalf("computer pane does not call %s", need)

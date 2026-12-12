@@ -1,6 +1,8 @@
 package agentservice
 
 import (
+	"context"
+	"log"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -31,16 +33,31 @@ func (s *Service) ControlPlaneLLMConfig(p Principal) (corelib.MaclawLLMConfig, e
 	if err != nil {
 		return corelib.MaclawLLMConfig{}, err
 	}
-	resolved, roleErr := ResolveLLMRole(cfg.AppConfig, LLMRoleForeground)
+	turnCfg := s.withFreshOAuthTokens(p, cfg.AppConfig)
+	resolved, roleErr := ResolveLLMRole(turnCfg, LLMRoleForeground)
 	if roleErr == nil {
 		return PinHubBotLLMServiceGroup(resolved), nil
 	}
-	fallback, fallbackErr := ResolveLLMConfig(effectiveLLMFlatConfig(cfg.AppConfig))
+	fallback, fallbackErr := ResolveLLMConfig(effectiveLLMFlatConfig(turnCfg))
 	if fallbackErr != nil {
 		return corelib.MaclawLLMConfig{}, roleErr
 	}
 	return PinHubBotLLMServiceGroup(fallback), nil
 }
+
+// withFreshOAuthTokens gives a control-plane resolution whose OAuth grant is
+// at or past the refresh margin a fresh token before the request. The decision
+// classifier runs on every single message, so an expired grant here would turn
+// every message into a local-fallback decision until the desktop re-pushes.
+// Best-effort: a failed refresh logs and keeps the current token.
+func (s *Service) withFreshOAuthTokens(p Principal, cfg corelib.AppConfig) corelib.AppConfig {
+	updated, err := s.RefreshTurnOAuthTokens(context.Background(), p, cfg)
+	if err != nil {
+		log.Printf("[llm-oauth] control-plane oauth refresh for %s/%s did not persist: %v", p.TenantID, p.UserID, err)
+	}
+	return updated
+}
+
 // DecisionLLMConfig resolves the model that decides what a message MEANS.
 //
 // The decision is its own question — is this a new task, a supplement, the
@@ -74,16 +91,17 @@ func (s *Service) DecisionLLMConfig(p Principal) (corelib.MaclawLLMConfig, error
 	if err != nil {
 		return corelib.MaclawLLMConfig{}, err
 	}
+	turnCfg := s.withFreshOAuthTokens(p, cfg.AppConfig)
 	// The owner's own pin (the model they chose for the decision in their
 	// bot settings) wins when they run in custom mode; in default mode the
 	// owner follows the service.
-	if strings.EqualFold(strings.TrimSpace(cfg.AppConfig.MaclawGoLLMMode), corelib.MaclawGoLLMModeCustom) {
-		if pinned, ok, err := resolveProfileRolePin(cfg.AppConfig, LLMRoleDecision); ok && err == nil {
+	if strings.EqualFold(strings.TrimSpace(turnCfg.MaclawGoLLMMode), corelib.MaclawGoLLMModeCustom) {
+		if pinned, ok, err := resolveProfileRolePin(turnCfg, LLMRoleDecision); ok && err == nil {
 			return PinHubBotLLMServiceGroup(pinned), nil
 		}
 	}
 	// The service (Hub bot management) pinned a model for the decision.
-	if decision, ok := decisionLLMFromRolePin(cfg.AppConfig); ok {
+	if decision, ok := decisionLLMFromRolePin(turnCfg); ok {
 		return decision, nil
 	}
 	if decision, ok := decisionLLMFromRoutes(cfg.AppConfig); ok {
@@ -204,4 +222,3 @@ func decisionLLMFromAuxiliary(cfg corelib.AppConfig) (corelib.MaclawLLMConfig, b
 	}
 	return corelib.ApplyGlobalThinkingLevel(built, cfg.MaclawLLMThinkingMode), true
 }
-

@@ -9107,3 +9107,35 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   `guiapp/frontend/src/components/settings/__tests__/UserDataSettingsPanel.test.tsx`、
   `__tests__/SettingsTabsRail.test.tsx`（页签落在「数据与记忆」组里、紧挨
   「记忆管理」）。
+
+## 模板软几何：圆角 / 胶囊 / 弧线 (corelib/pptx + corelib/docgen)
+
+PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是生成感最强的形状语言。
+现在两套模板共用一套「软几何」词汇：卡片圆角、分割线出胶囊、装饰用弧线。
+**母版个性保留** —— 手绘技术（石墨直角框）、复古扁平（色块剪影）、峰橙动感
+（斜切飘带）、党政红与案卷（金线双框）、瑞士网格（细线克制）仍按原样画硬边，
+因为那些硬边就是它们各自的性格。
+
+- **PPT 原语在 `corelib/pptx/write_soft.go`**：`softRect` / `softFrame`（圆角与圆角描边，
+  半径用英寸给绝对值，不随形状大小缩放）、`pill` / `softRule` / `softAccent`（胶囊、
+  细线、短色条）、`arcStroke` / `arcCorner` / `arcSweep`（OOXML `arc` 预设，
+  角度走 adj1/adj2，60000 分之一度，屏幕坐标顺时针）、`gradSoftShape`（带圆角的渐变面板）、
+  `curveSeamRight`（跟随圆角面板右缘的接缝线）。
+  旧 `roundRect` 已改为走 `softRadiusCard` 绝对半径 —— 之前写死 `adj=8000`，
+  宽卡片和窄条的圆角差别巨大。
+- **PPT 的硬边禁令**：`rect` 只留给「本来就是直边」的母版元素（页面边缘的导轨、
+  斜切飘带、石墨框）。**画在圆角卡片上的色条会从圆角处溢出**，所以卡片顶部的色带
+  一律改成卡片内的短胶囊或圆点（`cardChip` 现在是圆点）。
+  `modernCard` 的描边从 `strokeFrame` 换成 `softFrame`，否则直角描边会戳出圆角卡片。
+- **PDF 原语在 `corelib/docgen/style_soft.go`**：`pdfRoundRect` / `pdfPill` / `pdfRoundFrame` /
+  `pdfArc` / `pdfDot`。PDF 侧用 `Polygon` 采样圆角路径（上下左右原点，与
+  `coverFill` 同一套坐标系），所以圆角是真正的弧，不是折线近似。
+  `splitRulePDF` / `pdfTickRow` / `pdfDotGrid` 全部改胶囊与圆点；
+  代码块与引用块的底板（`paintBlockPanel`）改圆角。
+- **弧线的两个渲染器都要过**：PPT 预览走 GoPPT 自己的光栅器，`arc` 预设它支持并按
+  adj 画弧（见 `renderArcBorder`），所以 GUI 内预览与 PowerPoint 一致；
+  PDF 侧用 `Polyline` 描圆弧。
+- **验证**：改完必须渲染出来看，不要只编译。PPT 用 `pptx.RenderPreview` 导 PNG，
+  PDF 用 `pdftoppm -png` 导图（本机 TeX Live 自带）后再读图核对。
+  形状与颜色改动不进文字断言，测试只断言文本与结构。
+

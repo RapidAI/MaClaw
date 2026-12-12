@@ -72,3 +72,30 @@ func TestProfileCheckReportsTheOtherOwnerProfiles(t *testing.T) {
 		t.Fatalf("the desktop profile is no longer reported: %q", check.Message)
 	}
 }
+
+// 读不动的那一份**不算「没有值」**（§19.69）：损坏的库要单独报出来，
+// 别混进「0 个有值」里 —— 那是两种相反的诊断方向。
+func TestProfileCheckReportsUnreadableOwnerStores(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 一个不是 SQLite 的库文件：只读打开会失败。
+	broken := filepath.Join(dataDir, "user_model.owner-broken.db")
+	if err := os.WriteFile(broken, []byte("this is not a sqlite database"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	check := ProfileCheckAt(base)
+	if !strings.Contains(check.Message, "1 个读不动") {
+		t.Fatalf("the check does not report the unreadable store: %q", check.Message)
+	}
+	// 读不动的那一份**不算**「有值」。
+	if strings.Contains(check.Message, "1 个有值") {
+		t.Fatalf("an unreadable store must not count as a profile with values: %q", check.Message)
+	}
+}

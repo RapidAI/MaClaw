@@ -355,25 +355,32 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   letter-spacing: .02em;
 }
 .bot-row.is-selected::after { color: var(--primary); }
-.unread {
+/* The unread mark is a dot, not a word. The desktop client reads it the
+   same way: one lamp means one thing — this robot has something you have
+   not seen yet. */
+.unread-dot {
   flex: none;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 1;
-  color: var(--primary);
-  background: var(--primary-soft);
-  border-radius: 999px;
-  padding: 4px 8px;
-  white-space: nowrap;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
 }
-.bot-row.is-selected .unread { background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.bot-row.is-unread .unread-dot {
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+.bot-row.is-selected.is-unread .unread-dot {
+  background: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--panel) 70%, transparent);
+}
 .list-foot { border-top: 1px solid var(--line); padding: 10px; flex: none; }
 .list-foot .tool-btn { width: 100%; justify-content: center; }
 
 /* ---------- Chat ---------- */
 
 .thread {
-  padding: 18px max(18px, calc((100% - 676px) / 2)) 22px;
+  padding: 18px max(18px, calc((100% - 676px) / 2)) calc(22px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -476,7 +483,7 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   display: flex;
   align-items: flex-end;
   gap: 10px;
-  padding: 12px 14px 14px;
+  padding: 12px 14px calc(14px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--line);
   flex: none;
   background: color-mix(in srgb, var(--panel-soft) 55%, var(--panel));
@@ -793,6 +800,234 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   width: min(320px, 88vw);
   z-index: 30;
   box-shadow: var(--shadow-lg);
+}
+
+
+/* ---------- Search in the robot list ---------- */
+
+.list-search { padding: 0 10px 8px; flex: none; }
+.list-search input {
+  width: 100%;
+  height: 34px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  padding: 0 10px;
+  font-size: 13px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.list-search input:hover { border-color: var(--faint); }
+.list-search input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+}
+.list-search input::-webkit-search-cancel-button { cursor: pointer; }
+
+/* ---------- Bubble furniture ---------- */
+
+/* The line above the text: who is speaking and when. */
+.bubble-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--faint);
+}
+.bubble-who { font-weight: 700; color: var(--muted); }
+.bubble-time { font-variant-numeric: tabular-nums; }
+.bubble.mine .bubble-meta { justify-content: flex-end; color: rgba(255, 255, 255, 0.78); }
+.bubble.mine .bubble-who { color: #fff; }
+.bubble.failed .bubble-meta { color: color-mix(in srgb, var(--danger) 70%, transparent); }
+.bubble-body { overflow-wrap: break-word; }
+
+/* A message that is on its way out is dimmed until the hub answers. */
+.bubble.sending { opacity: .72; }
+.bubble.sending .bubble-time::after { content: " · 发送中"; }
+.send-error {
+  margin-top: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--danger);
+}
+.bubble > button.retry {
+  background: transparent;
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 34%, transparent);
+  box-shadow: none;
+}
+.bubble > button.retry:hover { background: var(--danger-soft); }
+
+/* The bots' progress chatter is folded away: it is not a reply to the
+   person, and it used to fill the whole group chat. */
+.bubble.is-process {
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+  padding: 6px 12px 7px;
+}
+.bubble.is-process .bubble-meta { margin-bottom: 0; }
+.bubble > button.note-toggle {
+  margin-top: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px dashed var(--line-strong);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.bubble > button.note-toggle:hover { color: var(--ink); border-color: var(--faint); background: var(--panel-soft); }
+
+/* ---------- Settings that read like a page ---------- */
+
+.kv {
+  margin: 0 0 14px;
+  display: grid;
+  grid-template-columns: minmax(96px, 168px) minmax(0, 1fr);
+  gap: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.kv dt {
+  padding: 9px 12px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--panel-soft);
+  border-bottom: 1px solid var(--line);
+}
+.kv dd {
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 13.5px;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: break-word;
+}
+.kv dt:nth-last-of-type(1),
+.kv dd:nth-last-of-type(1) { border-bottom: 0; }
+.tech { margin-top: 4px; }
+.tech > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 6px 0;
+}
+.tech > summary:hover { color: var(--primary); }
+.tech > pre { margin-top: 6px; }
+
+/* One robot on the settings page. */
+.bot-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  margin-bottom: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow-soft);
+  display: grid;
+  gap: 8px;
+}
+.bot-card-name,
+.bot-card-desc {
+  width: 100%;
+  height: 38px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  border-radius: var(--radius-sm);
+  padding: 0 10px;
+  font-size: 14px;
+}
+.bot-card-name { font-weight: 700; }
+.bot-card-desc { color: var(--muted); }
+.bot-card-name:focus,
+.bot-card-desc:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+  background: var(--panel);
+}
+.bot-card-meta { margin: 0; font-size: 12.5px; color: var(--faint); }
+.bot-card-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.bot-card-actions button {
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--muted);
+}
+.bot-card-actions button:hover { color: var(--ink); background: var(--panel-soft); }
+.bot-card-actions button.primary {
+  background: linear-gradient(135deg, var(--primary), var(--primary-strong));
+  color: var(--on-primary);
+  border-color: transparent;
+}
+.bot-card-actions button.danger { color: var(--danger); }
+.bot-card-actions button.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+/* The group name lives in the head of the group chat, not in the composer. */
+.room-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  padding: 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.room-name-input:hover { border-color: var(--line-strong); }
+.room-name-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--ring);
+  background: var(--panel-soft);
+}
+
+/* ---------- Small things ---------- */
+
+/* A link that looks like a link, not like a button. */
+.link-btn {
+  margin-top: 8px;
+  padding: 0;
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.link-btn:hover { color: var(--primary-strong); }
+.tool-btn.is-disabled,
+.tool-btn:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+.tool-btn.is-disabled:hover,
+.tool-btn:disabled:hover {
+  color: var(--ink);
+  border-color: var(--line);
+  background: var(--panel);
+}
+.tool-btn.is-disabled:hover svg,
+.tool-btn:disabled:hover svg { color: var(--muted); }
+
+/* A touch screen wants a finger-sized target. */
+@media (pointer: coarse) {
+  .icon-btn { width: 44px; height: 44px; }
+  .icon-btn svg { width: 20px; height: 20px; }
+  .tool-btn { padding: 9px 14px; }
+  .ask button { padding: 10px 18px; }
+  .bubble > button { padding: 10px 18px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

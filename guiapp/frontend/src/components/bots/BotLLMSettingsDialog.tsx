@@ -620,6 +620,7 @@ function RoleRow({
                     {test.state !== 'idle' ? (
                         <p
                             className="bot-llm-dialog__test-result"
+                            role="status"
                             data-state={test.state}
                             data-testid={`${testIdPrefix}-${roleKey}-test-result`}
                         >

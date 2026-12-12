@@ -8798,6 +8798,26 @@ message 行里那句「另有 N 个助手身份的画像」没有。**修法不�
 **修前红、修后绿**：`go test ./corelib/doctor/ -count=1` —— 合并后先红（「the check does
 not mention the other owner profiles」），补上之后全绿（0.956s）。
 
+### 三之二、扩面里补了一条口径：「读不动」不算「没有值」
+
+把扩面重新落上去之后，逐条核了一遍它的读法，发现一处**会骗人**的地方：那几份
+读不动的库（库坏了 / 被独占锁 / 目录读不了）原本和「空画像」一样只报 0 条维度 ——
+于是核对面会说「另有 1 个助手身份的画像（**0 个有值**）」，读起来像「那个身份没有
+画像」，而真相是「那份读不动，要修存储」（§18.2 的反馈回路方向正好相反，§19.69 的
+那条规矩）。
+
+**改法**：`corelib/user/facts.go` 的 `OwnerProfileFacts` 多一个 `ReadError`；
+`corelib/doctor/profile.go` 把「读不动」的那几份**单独数**，不进「有值」那一栏，
+message 行补一句「其中 N 个读不动」，detail 多一个 `other_profiles_unreadable`。
+
+**钉子**（`corelib/doctor/profile_owner_test.go`
+`TestProfileCheckReportsUnreadableOwnerStores`）：往 data 目录里写一个**不是 SQLite**
+的 `user_model.owner-broken.db`，然后看核对面。
+
+- **修前红**：「the check does not report the unreadable store: … 另有 1 个助手身份的
+  画像（0 个有值，共 0 条维度）不在本核对面 …」；
+- **修后绿**：报出「其中 1 个读不动」，且**不算**进「有值」那一栏。
+
 ### 四、台账编号重排
 
 上游这 62 个提交把自己的台账写到了 §19.111，而本地那几段占着 §19.75~§19.81 ——

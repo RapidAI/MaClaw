@@ -153,3 +153,51 @@ func TestRefreshTurnOAuthTokensPersistsGrant(t *testing.T) {
 		t.Fatalf("persisted auth_type = %q", stored.AuthType)
 	}
 }
+
+// TestControlPlaneLLMConfigRefreshesExpiringGrant pins the hook on the
+// decision path: the classifier runs on every message, so an expired OAuth
+// grant would turn every decision into the local fallback until the desktop
+// re-pushed.
+func TestControlPlaneLLMConfigRefreshesExpiringGrant(t *testing.T) {
+	defer func() { refreshProviderTokenForTurn = oauth.RefreshProviderTokenForTurn }()
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, &captureExecutor{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	cfg := corelib.AppConfig{
+		MaclawLLMProviders:       []corelib.MaclawLLMProvider{expiringOAuthRow("xAI-Grok", time.Now().Unix()+60)},
+		MaclawLLMCurrentProvider: "xAI-Grok",
+	}
+	if _, err := svc.UpdateUserConfig(ctx, p, cfg); err != nil {
+		t.Fatalf("UpdateUserConfig: %v", err)
+	}
+
+	refreshProviderTokenForTurn = func(_ context.Context, provider corelib.MaclawLLMProvider) (corelib.MaclawLLMProvider, bool, error) {
+		provider.Key = "fresh-access"
+		provider.RefreshToken = "fresh-refresh"
+		provider.TokenExpiresAt = time.Now().Unix() + 3600
+		return provider, true, nil
+	}
+	resolved, err := svc.ControlPlaneLLMConfig(p)
+	if err != nil {
+		t.Fatalf("ControlPlaneLLMConfig: %v", err)
+	}
+	if resolved.Key != "fresh-access" {
+		t.Fatalf("control-plane config key = %q, want the refreshed token", resolved.Key)
+	}
+}

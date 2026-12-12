@@ -17,7 +17,6 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 	navy := mustRGB(style.Colors.Navy)
 	accent := mustRGB(style.Colors.Accent)
 	gold := mustRGB(style.Colors.Gold)
-	rule := mustRGB(style.Colors.Rule)
 	switch style.Motif {
 	case MotifRail:
 		pdf.SetFillColor(accent[0], accent[1], accent[2])
@@ -46,13 +45,11 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfChev(pdf, layout.pageW-52, 1.6, 9, 4.8, cssHex(style.Colors.Gold))
 		pdfDia(pdf, layout.pageW-36, 4, 8, 8, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.45))
 	case MotifLedger:
-		pdf.SetFillColor(navy[0], navy[1], navy[2])
-		pdf.RectFromUpperLeftWithStyle(layout.marginX, 18, layout.contentW, 3.4, "F")
-		// Three shrinking gold squares taper the rule's right end.
+		pdfPill(pdf, cssHex(style.Colors.Navy), layout.marginX, 18, layout.contentW, 3.4)
+		// Three shrinking gold dots taper the rule's right end.
 		for i := 0; i < 3; i++ {
 			d := 3.4 - float64(i)*0.9
-			pdf.SetFillColor(gold[0], gold[1], gold[2])
-			pdf.RectFromUpperLeftWithStyle(layout.marginX+layout.contentW-8-float64(i)*7, 18+(3.4-d)/2, d, d, "F")
+			pdfDot(pdf, cssHex(style.Colors.Gold), layout.marginX+layout.contentW-8-float64(i)*7+d/2, 18+3.4/2, d/2)
 		}
 		// A notched triangle dips below the rule's left like a ledger marker.
 		pdfTriDown(pdf, layout.marginX, 21.4, 9, 6, cssHex(style.Colors.Accent))
@@ -65,8 +62,7 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfRing(pdf, 7, 26, 4, cssHex(style.Colors.Gold), 0.9)
 		for i := 0; i < 3; i++ {
 			d := 3.2 - float64(i)*0.8
-			pdf.SetFillColor(gold[0], gold[1], gold[2])
-			pdf.RectFromUpperLeftWithStyle(7-d/2, layout.pageH-64-float64(i)*14, d, d, "F")
+			pdfDot(pdf, cssHex(style.Colors.Gold), 7, layout.pageH-64-float64(i)*14+d/2, d/2)
 		}
 	case MotifPlate:
 		pdf.SetFillColor(navy[0], navy[1], navy[2])
@@ -77,24 +73,22 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		// Four onDark dots taper toward the plate's right end.
 		for i := 0; i < 4; i++ {
 			d := 2.6 - float64(i)*0.5
-			pdf.SetFillColor(gold[0], gold[1], gold[2])
-			pdf.RectFromUpperLeftWithStyle(layout.marginX+layout.contentW-20-float64(i)*8, 19-d/2, d, d, "F")
+			pdfDot(pdf, cssHex(style.Colors.Gold), layout.marginX+layout.contentW-20-float64(i)*8+d/2, 19, d/2)
 		}
 		// A small chevron inside the plate's left edge leads the title in.
 		pdfChev(pdf, layout.marginX+6, 15, 8, 8, cssHex(style.Colors.OnDark))
 	case MotifBaseline:
 		// Swiss grid: one hairline baseline, a square marker at its left, and
 		// a faint ruled column on the right edge of the page.
-		pdf.SetFillColor(navy[0], navy[1], navy[2])
-		pdf.RectFromUpperLeftWithStyle(layout.marginX, 16, 7, 7, "F")
-		pdf.SetFillColor(rule[0], rule[1], rule[2])
-		pdf.RectFromUpperLeftWithStyle(layout.marginX, 26, layout.contentW, 0.9, "F")
-		pdf.SetFillColor(accent[0], accent[1], accent[2])
-		pdf.RectFromUpperLeftWithStyle(layout.marginX, 26, 34, 0.9, "F")
-		faint := mustRGB(blendHex(style.Colors.Rule, "FFFFFF", 0.55))
+		// Swiss grid: one hairline baseline, a round marker at its left, and
+		// a faint ruled column on the right edge of the page. The rules end
+		// in a cap instead of a cut.
+		pdfDot(pdf, cssHex(style.Colors.Navy), layout.marginX+3.5, 19.5, 3.5)
+		pdfPill(pdf, cssHex(style.Colors.Rule), layout.marginX, 26, layout.contentW, 0.9)
+		pdfPill(pdf, cssHex(style.Colors.Accent), layout.marginX, 26, 34, 0.9)
+		faint := blendHex(style.Colors.Rule, "FFFFFF", 0.55)
 		for i := 0; i < 3; i++ {
-			pdf.SetFillColor(faint[0], faint[1], faint[2])
-			pdf.RectFromUpperLeftWithStyle(layout.marginX, layout.pageH-52+float64(i)*9, layout.contentW, 0.5, "F")
+			pdfPill(pdf, faint, layout.marginX, layout.pageH-52+float64(i)*9, layout.contentW, 0.5)
 		}
 	case MotifRibbon:
 		// A hanging ribbon: full-width navy band with a folded parallelogram
@@ -113,8 +107,7 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfTri(pdf, layout.pageW-58, 0, 58, 28, cssHex(style.Colors.Navy))
 		pdf.SetFillColor(accent[0], accent[1], accent[2])
 		pdf.RectFromUpperLeftWithStyle(0, 0, layout.pageW, 3, "F")
-		pdf.SetFillColor(gold[0], gold[1], gold[2])
-		pdf.RectFromUpperLeftWithStyle(0, 3, 56, 1.6, "F")
+		pdfPill(pdf, cssHex(style.Colors.Gold), 0, 3, 56, 1.6)
 	default:
 		pdf.SetFillColor(navy[0], navy[1], navy[2])
 		pdf.RectFromUpperLeftWithStyle(0, 0, layout.pageW, 14, "F")
@@ -122,8 +115,7 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdf.RectFromUpperLeftWithStyle(0, 14, layout.pageW, 3, "F")
 		// A gold hairline under the accent turns the strip into a double rule,
 		// and a small triangle+diamond pair caps the bar's right end.
-		pdf.SetFillColor(gold[0], gold[1], gold[2])
-		pdf.RectFromUpperLeftWithStyle(0, 18.6, layout.pageW, 0.6, "F")
+		pdfPill(pdf, cssHex(style.Colors.Gold), 0, 18.6, layout.pageW, 0.6)
 		pdfTri(pdf, layout.pageW-34, 4.4, 10, 7, cssHex(style.Colors.OnDark))
 		pdfDia(pdf, layout.pageW-46, 8, 8, 8, cssHex(style.Colors.Gold))
 	}

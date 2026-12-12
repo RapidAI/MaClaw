@@ -1027,20 +1027,12 @@ func rect(slide *ppt.Slide, x, y, w, h int64, fill ppt.Color) {
 	sh.SetHeight(h)
 }
 
+// roundRect fills a rounded card with the catalog's standard corner
+// radius. The radius is absolute rather than a share of the short side, so
+// a wide card and a tall one round by the same amount and the deck keeps
+// one optical corner size.
 func roundRect(slide *ppt.Slide, x, y, w, h int64, fill ppt.Color) *ppt.AutoShape {
-	if slide == nil || w <= 0 || h <= 0 {
-		return nil
-	}
-	sh := slide.CreateAutoShape()
-	sh.SetAutoShapeType(ppt.AutoShapeRoundedRect)
-	sh.SetAdjustValue("adj", 8000)
-	sh.SetSolidFill(fill)
-	sh.SetBorder(ppt.NewBorder())
-	sh.SetOffsetX(x)
-	sh.SetOffsetY(y)
-	sh.SetWidth(w)
-	sh.SetHeight(h)
-	return sh
+	return softRect(slide, x, y, w, h, fill, softRadiusCard)
 }
 
 func paintSolidBackground(slide *ppt.Slide, fill ppt.Color) {
@@ -1581,17 +1573,10 @@ func buildAgenda(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box conte
 	}
 }
 
+// roundRectPill fills a badge whose ends are fully rounded — the number
+// chip and timeline node of the soft vocabulary.
 func roundRectPill(slide *ppt.Slide, x, y, w, h int64, fill ppt.Color) *ppt.AutoShape {
-	sh := slide.CreateAutoShape()
-	sh.SetAutoShapeType(ppt.AutoShapeRoundedRect)
-	sh.SetAdjustValue("adj", 20000)
-	sh.SetSolidFill(fill)
-	sh.SetBorder(ppt.NewBorder())
-	sh.SetOffsetX(x)
-	sh.SetOffsetY(y)
-	sh.SetWidth(w)
-	sh.SetHeight(h)
-	return sh
+	return pill(slide, x, y, w, h, fill)
 }
 
 func buildKPI(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box contentBox) {
@@ -1744,10 +1729,17 @@ func buildComparison(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box c
 	if stack < box.h {
 		y0 = box.y + (box.h-stack)/2
 	}
-	// Central divider line between the two comparison columns, carrying a
-	// diamond badge at its middle.
+	// Central divider between the two comparison columns, carrying a
+	// diamond badge at its middle. It is a column of dots rather than a
+	// solid rule: the two halves stay apart without a hard cut down the page.
 	midX := box.x + colW + colGap/2
-	rect(slide, midX-emuIn(0.01), y0, emuIn(0.02), stack, blend(theme.accent, theme.paper, 0.55))
+	divColor := blend(theme.accent, theme.paper, 0.55)
+	divGap := emuIn(0.24)
+	divRows := int(stack / divGap)
+	if divRows < 1 {
+		divRows = 1
+	}
+	dotGrid(slide, midX-emuIn(0.04), y0, emuIn(0.08), 0, divGap, 1, divRows, divColor)
 	shapeBadge(slide, midX-emuIn(0.12), y0+stack/2-emuIn(0.12), emuIn(0.24), ppt.AutoShapeDiamond, theme.accent)
 	for i, text := range texts {
 		col := i % 2

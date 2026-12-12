@@ -10,6 +10,7 @@
     lastContact: "",
     contact: "",
     kind: "email",
+    userID: "",
     bots: [],
     selected: "",
     after: 0,
@@ -26,7 +27,18 @@
     pictureSocket: null,
     watchBot: "",
     watchEpoch: 0,
-    watchSeq: 0
+    watchSeq: 0,
+    // The DOM lives between polls. A bubble and a bot row are updated in
+    // place, so a 400ms poll never rebuilds the page under the operator's
+    // fingers: text stays selectable, the caret stays put, no bubble
+    // replays its entrance animation.
+    bubbles: {},
+    botRows: {},
+    botOrder: "",
+    filter: "",
+    expired: false,
+    loginBusy: false,
+    lastFocus: null
   };
 
   function $(id) { return document.getElementById(id); }
@@ -44,17 +56,73 @@
       body: JSON.stringify(body || {}),
       signal: options.signal
     }).then(function (res) {
+      if (res.status === 401 && !options.auth) sessionExpired();
       return res.json().then(function (data) { return { status: res.status, data: data }; });
     });
+  }
+  // A read that answers with {status, data}. A 401 means the session is
+  // gone: the page goes back to the login card instead of polling a dead
+  // session forever.
+  function dataJSON(path, body, method, options) {
+    options = options || {};
+    var request = { method: method || "GET", headers: {} };
+    if (body !== undefined && body !== null) {
+      request.headers["Content-Type"] = "application/json";
+      request.body = JSON.stringify(body);
+    }
+    if (options.signal) request.signal = options.signal;
+    return api(path, request).then(function (res) {
+      if (res.status === 401) {
+        sessionExpired();
+        throw new Error("session expired");
+      }
+      return res.json().then(function (payload) { return { status: res.status, data: payload }; });
+    });
+  }
+  // The session is gone. Everything that polls stops, the picture socket is
+  // dropped and the person is told why they are back at the login card.
+  function sessionExpired() {
+    if (state.expired) return;
+    state.expired = true;
+    window.clearTimeout(conversationTimer);
+    window.clearTimeout(state.frameTimer);
+    window.clearTimeout(state.roomTimer);
+    window.clearTimeout(state.featureTimer);
+    if (state.conversationAbort) {
+      state.conversationAbort.abort();
+      state.conversationAbort = null;
+    }
+    abandonPicture();
+    showLogin("contact");
+    loginError({ message: "登录已过期，请重新登录" });
+  }
+  function pageFocused() {
+    if (typeof document.hasFocus === "function") return document.hasFocus();
+    return true;
+  }
+  function focusFirst(host, selectors) {
+    if (!host || typeof host.querySelector !== "function") return;
+    var list = selectors || ["button, input, textarea"];
+    for (var i = 0; i < list.length; i++) {
+      var el = host.querySelector(list[i]);
+      if (el && typeof el.focus === "function") { el.focus(); return; }
+    }
+  }
+  function restoreFocus() {
+    var last = state.lastFocus;
+    state.lastFocus = null;
+    if (last && typeof last.focus === "function") last.focus();
   }
 
   function showLogin(step) {
     state.step = step;
+    state.loginBusy = false;
     document.documentElement.dataset.step = step;
     $("screen-contact").classList.toggle("hidden", step !== "contact");
     $("screen-code").classList.toggle("hidden", step !== "code");
     $("login-back").classList.toggle("hidden", step === "contact");
     $("login-error").textContent = "";
+    $("login-next").disabled = false;
   }
 
   // ?tenant_id= from shared links — card_store and get-credits use the same
@@ -94,6 +162,8 @@
   var loginGen = 0;
   function bindLogin(gen, advance) {
     return function (res) {
+      state.loginBusy = false;
+      $("login-next").disabled = false;
       if (gen !== loginGen) return;
       if (res.status >= 400 || !res.data || !res.data.ok) { loginError(res.data); return; }
       advance(res.data);
@@ -101,6 +171,8 @@
   }
   function bindLoginFail(gen) {
     return function () {
+      state.loginBusy = false;
+      $("login-next").disabled = false;
       if (gen !== loginGen) return;
       loginError({ message: "网络不通" });
     };
@@ -120,7 +192,9 @@
     // job (local scans, then the HubCenter route plane).
     if (state.tenantExplicit && state.tenantId) payload.tenant_id = state.tenantId;
     var sendGen = ++loginGen;
-    json(path, payload).then(function (res) {
+    json(path, payload, "POST", { auth: true }).then(function (res) {
+      state.loginBusy = false;
+      $("login-next").disabled = false;
       if (sendGen !== loginGen) return;
       if (res.status >= 400 || !res.data || !res.data.ok) {
         loginError(res.data);
@@ -137,6 +211,7 @@
 
   $("login-card").addEventListener("submit", function (event) {
     event.preventDefault();
+    if (state.loginBusy) return;
     if (state.step === "contact") {
       var contact = $("mbot-contact").value.trim();
       // The form is novalidate (the browser bubble fights the custom error
@@ -154,6 +229,8 @@
       state.contact = contact;
       state.kind = contact.indexOf("@") >= 0 ? "email" : "phone";
       $("login-error").textContent = "";
+      state.loginBusy = true;
+      $("login-next").disabled = true;
       mbotSendCode(contact);
       return;
     }
@@ -164,11 +241,22 @@
     if (state.kind === "email") verifyBody.email = state.contact;
     else verifyBody.phone_number = state.contact;
     var verifyGen = ++loginGen;
-    json(verifyPath, verifyBody).then(bindLogin(verifyGen, enterApp)).catch(bindLoginFail(verifyGen));
+    state.loginBusy = true;
+    $("login-next").disabled = true;
+    json(verifyPath, verifyBody, "POST", { auth: true }).then(bindLogin(verifyGen, enterApp)).catch(bindLoginFail(verifyGen));
   });
   $("login-back").addEventListener("click", function () {
     loginGen++;
     showLogin("contact");
+  });
+  // The code expires. Asking for a new one used to mean walking all the way
+  // back to the first step and typing the address again.
+  $("login-resend").addEventListener("click", function () {
+    if (state.loginBusy) return;
+    if (!state.contact) { loginError({ code: "CONTACT_REQUIRED" }); return; }
+    state.loginBusy = true;
+    $("login-next").disabled = true;
+    mbotSendCode(state.contact);
   });
 
   function applyLayout() {
@@ -187,110 +275,235 @@
     // The hamburger reappears in every layout whenever the list is folded;
     // the old phone-only gate left a folded list unrecoverable on wide screens.
     $("list-open").classList.toggle("hidden", state.listOpen);
+    updateComputerButton();
   }
 
   function selectedBot() {
     for (var i = 0; i < state.bots.length; i++) if (state.bots[i].id === state.selected) return state.bots[i];
     return null;
   }
+  // A bot without a desktop has nothing to show in the computer pane. The
+  // button says so instead of answering with a dead end.
+  function botHasComputer(bot) {
+    if (!bot) return false;
+    if (bot.desktop_mode === "none") return false;
+    if (bot.desktop_type === "none") return false;
+    return true;
+  }
+  function updateComputerButton() {
+    var bot = selectedBot();
+    var ready = botHasComputer(bot);
+    var button = $("computer-toggle");
+    button.disabled = !ready;
+    button.classList.toggle("is-disabled", !ready);
+    button.title = ready ? "电脑" : "这个机器人没有单独的电脑画面";
+  }
 
   // Row visuals hang off attributes (avatar initial, device tag) so the
   // button's textContent stays exactly the bot name.
   function mbotTypeLabel(bot) {
     var kind = String((bot && bot.desktop_type) || "");
-    if (kind === "android_phone") return "手机";
-    if (kind === "android_tablet") return "平板";
-    if (kind === "ios_simulator") return "iOS 模拟器";
-    if (kind === "macos") return "Mac";
-    if (kind === "windows") return "Windows";
-    if (kind === "linux" || kind === "") return "电脑";
-    return "";
+    var label = "";
+    if (kind === "android_phone") label = "手机";
+    else if (kind === "android_tablet") label = "平板";
+    else if (kind === "ios_simulator") label = "iOS 模拟器";
+    else if (kind === "macos") label = "Mac";
+    else if (kind === "windows") label = "Windows";
+    else if (kind === "linux" || kind === "") label = "电脑";
+    else return "";
+    // The name already says it. "手机 手机" on the same row helps nobody.
+    var name = String((bot && bot.name) || "");
+    if (name && name.indexOf(label) >= 0) return "";
+    return label;
+  }
+
+  function botMatchesFilter(bot) {
+    var query = String(state.filter || "").trim().toLowerCase();
+    if (!query) return true;
+    var name = String((bot && bot.name) || (bot && bot.id) || "").toLowerCase();
+    return name.indexOf(query) >= 0;
+  }
+
+  function createBotRow(bot) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "bot-row";
+    button.dataset.botId = bot.id;
+    var nameEl = document.createElement("span");
+    nameEl.className = "bot-name";
+    button.appendChild(nameEl);
+    var dot = document.createElement("span");
+    dot.className = "unread-dot";
+    dot.setAttribute("aria-hidden", "true");
+    button.appendChild(dot);
+    button.addEventListener("click", function () { selectBot(bot.id); });
+    return { el: button, name: nameEl, dot: dot };
+  }
+
+  function updateBotRow(rec, bot) {
+    var name = bot.name || bot.id;
+    var unread = !!state.seen[bot.id];
+    // The generated avatar and device tag would otherwise join the
+    // accessible name; the label keeps it the name.
+    rec.el.setAttribute("aria-label", unread ? name + "（未读）" : name);
+    rec.el.dataset.initial = (Array.from(String(name))[0] || "").toUpperCase();
+    rec.el.dataset.type = mbotTypeLabel(bot);
+    if (rec.name.textContent !== name) rec.name.textContent = name;
+    rec.el.classList.toggle("is-selected", bot.id === state.selected);
+    rec.el.classList.toggle("is-unread", unread);
+    rec.el.classList.toggle("hidden", !botMatchesFilter(bot));
   }
 
   function renderBots() {
     var host = $("bot-rows");
-    host.textContent = "";
     var sorted = mbotSortBots(state.bots, document.documentElement.lang);
-    sorted.forEach(function (bot) {
-      var name = bot.name || bot.id;
-      var button = document.createElement("button");
-      button.type = "button";
-      button.className = "bot-row" + (bot.id === state.selected ? " is-selected" : "");
-      button.dataset.initial = (Array.from(String(name))[0] || "").toUpperCase();
-      button.dataset.type = mbotTypeLabel(bot);
-      // The generated avatar and device tag would otherwise join the
-      // accessible name ("L Linux机 电脑"); the label keeps it the name.
-      button.setAttribute("aria-label", name);
-      var nameEl = document.createElement("span");
-      nameEl.textContent = name;
-      button.appendChild(nameEl);
-      if (state.seen[bot.id]) {
-        var mark = document.createElement("small");
-        mark.className = "unread";
-        mark.textContent = "未读";
-        button.appendChild(mark);
+    var wanted = [];
+    for (var i = 0; i < sorted.length; i++) {
+      var bot = sorted[i];
+      var rec = state.botRows[bot.id];
+      if (!rec) {
+        rec = createBotRow(bot);
+        state.botRows[bot.id] = rec;
       }
-      button.addEventListener("click", function () {
-        state.selected = bot.id;
-        state.seen[bot.id] = false;
-        state.after = 0;
-        if (mbotLayoutMode(window.innerWidth) === "phone") state.listOpen = false;
-        $("chat-title").textContent = bot.name || bot.id;
-        $("thread").textContent = "";
-        refreshRooms();
-        startFeatureCadence();
-        renderBots();
-        applyLayout();
-        openComputer();
-        pollConversation();
-      });
-      host.appendChild(button);
-    });
+      updateBotRow(rec, bot);
+      wanted.push(rec);
+    }
+    // A bot that is gone takes its row with it.
+    for (var id in state.botRows) {
+      if (!Object.prototype.hasOwnProperty.call(state.botRows, id)) continue;
+      if (wanted.indexOf(state.botRows[id]) >= 0) continue;
+      var stale = state.botRows[id].el;
+      if (stale.parentNode && stale.parentNode.removeChild) stale.parentNode.removeChild(stale);
+      delete state.botRows[id];
+    }
+    // The order follows the sort. Moving a node keeps the node itself, so a
+    // row is never redrawn while the pointer is on it.
+    var order = wanted.map(function (rec) { return rec.el.dataset.botId; }).join(",");
+    if (state.botOrder !== order) {
+      state.botOrder = order;
+      for (var j = 0; j < wanted.length; j++) host.appendChild(wanted[j].el);
+    }
   }
 
-  function renderRows(entries) {
-    var rows = mbotVisibleRows(entries);
-    var thread = $("thread");
-    var added = false;
-    rows.forEach(function (row) {
-      var bubble = document.createElement("div");
-      bubble.className = "bubble" + (row.role === "user" ? " mine" : "") + (row.failed ? " failed" : "");
-      if (row.id) bubble.dataset.id = String(row.id);
-      var body = document.createElement("div");
-      body.textContent = row.text || "";
-      bubble.appendChild(body);
-      if (row.attachmentNote) {
-        var note = document.createElement("div");
+  $("bot-search").addEventListener("input", function () {
+    state.filter = $("bot-search").value || "";
+    renderBots();
+  });
+
+  function selectBot(id) {
+    var bot = null;
+    for (var i = 0; i < state.bots.length; i++) if (state.bots[i].id === id) bot = state.bots[i];
+    state.selected = id;
+    state.seen[id] = false;
+    state.after = 0;
+    resetThread();
+    if (mbotLayoutMode(window.innerWidth) === "phone") state.listOpen = false;
+    $("chat-title").textContent = bot ? (bot.name || bot.id) : "";
+    refreshRooms();
+    startFeatureCadence();
+    renderBots();
+    applyLayout();
+    openComputer();
+    pollConversation();
+  }
+
+  // The signature of what a bubble shows. While it does not change the
+  // bubble is left alone: the poll must not touch text the person is
+  // selecting.
+  function bubbleSignature(row) {
+    return [
+      row.role || "",
+      row.failed ? "1" : "0",
+      row.text || "",
+      row.attachmentNote || "",
+      row.attention || "",
+      row.takeover ? "1" : "0",
+      (row.askOptions || []).join("\u0001")
+    ].join("\u0002");
+  }
+
+  function dropPart(rec, name) {
+    var part = rec.parts[name];
+    if (!part) return;
+    if (part.parentNode && part.parentNode.removeChild) part.parentNode.removeChild(part);
+    delete rec.parts[name];
+  }
+
+  function createBubble(row) {
+    var bubble = document.createElement("div");
+    bubble.className = "bubble";
+    if (row.id) bubble.dataset.id = String(row.id);
+    var meta = document.createElement("div");
+    meta.className = "bubble-meta";
+    var who = document.createElement("span");
+    who.className = "bubble-who";
+    var when = document.createElement("span");
+    when.className = "bubble-time";
+    meta.appendChild(who);
+    meta.appendChild(when);
+    bubble.appendChild(meta);
+    var body = document.createElement("div");
+    body.className = "bubble-body";
+    bubble.appendChild(body);
+    var rec = { el: bubble, meta: meta, who: who, when: when, body: body, parts: {}, sig: "" };
+    updateBubble(rec, row);
+    return rec;
+  }
+
+  function updateBubble(rec, row) {
+    var sig = bubbleSignature(row);
+    if (rec.sig === sig) return;
+    rec.sig = sig;
+    var mine = row.role === "user";
+    rec.el.className = "bubble" + (mine ? " mine" : "") + (row.failed ? " failed" : "");
+    rec.who.textContent = mine ? "我" : "";
+    rec.when.textContent = mbotClock(row.at);
+    if (rec.body.textContent !== (row.text || "")) rec.body.textContent = row.text || "";
+    if (row.attachmentNote) {
+      var note = rec.parts.attachment;
+      if (!note) {
+        note = document.createElement("div");
         note.className = "attachment-note";
-        note.textContent = row.attachmentNote;
-        bubble.appendChild(note);
+        rec.el.appendChild(note);
+        rec.parts.attachment = note;
       }
-      if (row.attention) {
-        var why = document.createElement("div");
+      if (note.textContent !== row.attachmentNote) note.textContent = row.attachmentNote;
+    } else {
+      dropPart(rec, "attachment");
+    }
+    if (row.attention) {
+      var why = rec.parts.attention;
+      if (!why) {
+        why = document.createElement("div");
         why.className = "attention";
-        why.textContent = row.attention;
-        bubble.appendChild(why);
+        rec.el.appendChild(why);
+        rec.parts.attention = why;
       }
-      if (row.askOptions) {
-        var ask = document.createElement("div");
+      if (why.textContent !== row.attention) why.textContent = row.attention;
+    } else {
+      dropPart(rec, "attention");
+    }
+    if (row.askOptions && row.askOptions.length) {
+      var ask = rec.parts.ask;
+      if (!ask) {
+        ask = document.createElement("div");
         ask.className = "ask";
-        row.askOptions.forEach(function (option) {
-          var choice = document.createElement("button");
-          choice.type = "button";
-          choice.textContent = String(option);
-          choice.addEventListener("click", function () {
-            if (!state.selected || !row.id) return;
-            sendText(String(option));
-            var patch = mbotResolveAsk(state.selected, row.id, "mbot");
-            api(patch.url, { method: patch.method, headers: patch.headers, body: JSON.stringify(patch.body) });
-            if (ask.parentNode && ask.parentNode.removeChild) ask.parentNode.removeChild(ask);
-          });
-          ask.appendChild(choice);
-        });
-        bubble.appendChild(ask);
+        rec.el.appendChild(ask);
+        rec.parts.ask = ask;
+      } else if (ask.parentNode !== rec.el) {
+        rec.el.appendChild(ask);
       }
-      if (row.takeover) {
-        var take = document.createElement("button");
+      ask.textContent = "";
+      for (var i = 0; i < row.askOptions.length; i++) {
+        ask.appendChild(askChoice(row, row.askOptions[i], ask));
+      }
+    } else {
+      dropPart(rec, "ask");
+    }
+    if (row.takeover) {
+      var take = rec.parts.takeover;
+      if (!take) {
+        take = document.createElement("button");
         take.type = "button";
         take.textContent = "接管";
         take.addEventListener("click", function () {
@@ -298,34 +511,129 @@
           applyLayout();
           openComputer();
         });
-        bubble.appendChild(take);
+        rec.el.appendChild(take);
+        rec.parts.takeover = take;
       }
-      var existing = null;
-      if (row.id) {
-        var kids = thread.children || [];
-        for (var i = 0; i < kids.length; i++) {
-          if (kids[i].dataset && kids[i].dataset.id === String(row.id)) { existing = kids[i]; break; }
-        }
-      }
-      if (existing && existing.replaceWith) {
-        existing.replaceWith(bubble);
-      } else {
-        thread.appendChild(bubble);
-        added = true;
-      }
+    } else {
+      dropPart(rec, "takeover");
+    }
+  }
+
+  function askChoice(row, option, ask) {
+    var choice = document.createElement("button");
+    choice.type = "button";
+    choice.textContent = String(option);
+    choice.addEventListener("click", function () {
+      if (!state.selected || !row.id) return;
+      sendText(String(option));
+      var patch = mbotResolveAsk(state.selected, row.id, "mbot");
+      api(patch.url, { method: patch.method, headers: patch.headers, body: JSON.stringify(patch.body) });
+      if (ask.parentNode && ask.parentNode.removeChild) ask.parentNode.removeChild(ask);
     });
+    return choice;
+  }
+
+  function resetThread() {
+    $("thread").textContent = "";
+    state.bubbles = {};
+  }
+
+  function renderRows(entries) {
+    var rows = mbotVisibleRows(entries);
+    var thread = $("thread");
+    var added = false;
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      var key = (row.botId || "") + "|" + (row.id || "");
+      var rec = state.bubbles[key];
+      if (!rec) {
+        rec = createBubble(row);
+        state.bubbles[key] = rec;
+        thread.appendChild(rec.el);
+        added = true;
+      } else {
+        updateBubble(rec, row);
+      }
+    }
     if (added) thread.scrollTop = thread.scrollHeight;
   }
 
   var chatSendSeq = 0;
   function sendText(text) {
     if (!state.selected || !text) return;
-    var mine = document.createElement("div");
-    mine.className = "bubble mine";
-    mine.textContent = text;
-    $("thread").appendChild(mine);
-    var req = mbotSendMessage(state.selected, text, "mbot-" + (++chatSendSeq));
-    api(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body) });
+    var botId = state.selected;
+    var bubble = document.createElement("div");
+    bubble.className = "bubble mine sending";
+    var meta = document.createElement("div");
+    meta.className = "bubble-meta";
+    var who = document.createElement("span");
+    who.className = "bubble-who";
+    who.textContent = "我";
+    var when = document.createElement("span");
+    when.className = "bubble-time";
+    when.textContent = mbotClock(new Date().toISOString());
+    meta.appendChild(who);
+    meta.appendChild(when);
+    bubble.appendChild(meta);
+    var body = document.createElement("div");
+    body.className = "bubble-body";
+    body.textContent = text;
+    bubble.appendChild(body);
+    bubble.mbotSend = { text: text, botId: botId, note: null, retry: null };
+    $("thread").appendChild(bubble);
+    $("thread").scrollTop = $("thread").scrollHeight;
+    deliverText(bubble, botId, text);
+  }
+
+  // The bubble says what happened to the message. A message that did not
+  // arrive used to stay on screen as if it had, and the person had no way
+  // to send it again.
+  function deliverText(bubble, botId, text) {
+    var req = mbotSendMessage(botId, text, "mbot-" + (++chatSendSeq));
+    api(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body) })
+      .then(function (res) {
+        if (res.status === 401) { sessionExpired(); return; }
+        if (res.ok) markSent(bubble);
+        else markFailed(bubble, res.status);
+      })
+      .catch(function () { markFailed(bubble, 0); });
+  }
+
+  function markSent(bubble) {
+    bubble.classList.remove("sending");
+    bubble.classList.remove("failed");
+    var send = bubble.mbotSend;
+    if (!send) return;
+    if (send.note && send.note.parentNode && send.note.parentNode.removeChild) send.note.parentNode.removeChild(send.note);
+    if (send.retry && send.retry.parentNode && send.retry.parentNode.removeChild) send.retry.parentNode.removeChild(send.retry);
+    send.note = null;
+    send.retry = null;
+  }
+
+  function markFailed(bubble, status) {
+    bubble.classList.remove("sending");
+    bubble.classList.add("failed");
+    var send = bubble.mbotSend;
+    if (!send) return;
+    var copy = mbotSendFailureCopy(status);
+    if (!send.note) {
+      send.note = document.createElement("div");
+      send.note.className = "send-error";
+      bubble.appendChild(send.note);
+    }
+    if (send.note.textContent !== copy) send.note.textContent = copy;
+    if (!send.retry) {
+      send.retry = document.createElement("button");
+      send.retry.type = "button";
+      send.retry.className = "retry";
+      send.retry.textContent = "重试";
+      send.retry.addEventListener("click", function () {
+        bubble.classList.remove("failed");
+        bubble.classList.add("sending");
+        deliverText(bubble, send.botId, send.text);
+      });
+      bubble.appendChild(send.retry);
+    }
   }
 
   $("composer").addEventListener("submit", function (event) {
@@ -365,17 +673,20 @@
     var poll = mbotConversationPoll(botId, state.after);
     var controller = new AbortController();
     state.conversationAbort = controller;
-    api(poll.url, { signal: controller.signal }).then(function (res) { return res.json(); }).then(function (page) {
+    dataJSON(poll.url, null, "GET", { signal: controller.signal }).then(function (res) {
       if (gen !== conversationGen || state.selected !== botId) return;
+      var page = res.data || {};
       var entries = (page && page.entries) || [];
-      if (page && page.reset) $("thread").textContent = "";
+      if (page && page.reset) resetThread();
       if (page && typeof page.next === "number") state.after = page.next;
       var visible = mbotVisibleRows(entries);
-      if (document.hidden && visible.length) state.seen[botId] = true;
+      // A message that arrives while the page is not in front of the person
+      // is an unread one, not a silent one.
+      if (visible.length && mbotAway(document.hidden, pageFocused())) state.seen[botId] = true;
       renderRows(entries);
       renderBots();
     }).catch(function () {}).then(function () {
-      if (gen !== conversationGen) return;
+      if (gen !== conversationGen || state.expired) return;
       conversationTimer = window.setTimeout(pollConversation, 400);
     });
   }
@@ -503,6 +814,30 @@
     img.src = dataURL;
   }
 
+  // Where on the device did the person click? The screenshot is taken at the
+  // device resolution and shown scaled down, so the click has to be mapped
+  // back before it is sent.
+  function tapPoint(event, img) {
+    var rect = null;
+    if (img && typeof img.getBoundingClientRect === "function") rect = img.getBoundingClientRect();
+    var x = 0, y = 0;
+    if (rect && rect.width && rect.height) {
+      var cx = typeof event.clientX === "number" ? event.clientX : (event.offsetX || 0);
+      var cy = typeof event.clientY === "number" ? event.clientY : (event.offsetY || 0);
+      x = cx - (rect.left || 0);
+      y = cy - (rect.top || 0);
+    } else {
+      x = event.offsetX || 0;
+      y = event.offsetY || 0;
+    }
+    var naturalW = img ? (img.naturalWidth || 0) : 0;
+    var naturalH = img ? (img.naturalHeight || 0) : 0;
+    var shownW = rect ? (rect.width || 0) : 0;
+    var shownH = rect ? (rect.height || 0) : 0;
+    var scaled = mbotDevicePoint(x, y, shownW, shownH, naturalW, naturalH);
+    return scaled || { x: Math.round(x), y: Math.round(y) };
+  }
+
   function attachH264(canvas, socket) {
     var ctx = canvas.getContext("2d");
     var decoder = null;
@@ -607,7 +942,9 @@
         showStageNote("正在读取这台设备的画面");
         stage.onpointerdown = function (event) {
           if (event.target && event.target.closest && event.target.closest("button")) return;
-          var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: event.offsetX, y: event.offsetY });
+          var img = stage.querySelector("img.frame");
+          var point = tapPoint(event, img);
+          var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: point.x, y: point.y });
           if (!body) return;
           json(body.url, body.body);
         };
@@ -783,7 +1120,7 @@
         return;
       }
       var roomName = name.value.trim() || "群聊";
-      json("/api/v1/bot-rooms", { name: roomName, members: ids }).then(function (res) {
+      dataJSON("/api/v1/bot-rooms", { name: roomName, members: ids }, "POST").then(function (res) {
         if (!res || res.status >= 400) {
           notice.textContent = "保存失败";
           return;
@@ -793,6 +1130,7 @@
         if (room && room.id) {
           state.roomId = room.id;
           state.roomName = room.name || roomName;
+          syncRoomHead();
         }
         loadRooms();
         if (state.roomId) pollRoom();
@@ -839,6 +1177,7 @@
         state.roomName = room.name || "";
         $("room-thread").textContent = "";
         showRoomThreadEmpty($("room-thread"));
+        syncRoomHead();
         pollRoom();
       });
       var del = document.createElement("button");
@@ -852,6 +1191,45 @@
       host.appendChild(row);
     });
   }
+
+  // The head of the group chat says which group is open, and the name can
+  // be changed there. It used to sit in the composer, where every message
+  // sent also renamed the group by accident.
+  function syncRoomHead() {
+    var title = $("rooms-title");
+    var field = $("room-name");
+    if (!state.roomId) {
+      title.textContent = "群聊";
+      title.classList.remove("hidden");
+      field.classList.add("hidden");
+      field.value = "";
+      return;
+    }
+    title.classList.add("hidden");
+    field.classList.remove("hidden");
+    field.value = state.roomName || "";
+  }
+
+  function commitRoomName() {
+    var field = $("room-name");
+    var name = String(field.value || "").trim();
+    if (!state.roomId) { field.value = ""; return; }
+    if (!name || name === state.roomName) { field.value = state.roomName || ""; return; }
+    var body = mbotRoomPutBody({ name: state.roomName }, { name: name });
+    if (!body.name) { field.value = state.roomName || ""; return; }
+    dataJSON("/api/v1/bot-rooms/" + encodeURIComponent(state.roomId), body, "PUT").then(function (res) {
+      if (!res || res.status >= 400) { field.value = state.roomName || ""; return; }
+      state.roomName = body.name;
+      loadRooms();
+    }).catch(function () { field.value = state.roomName || ""; });
+  }
+
+  $("room-name").addEventListener("keydown", function (event) {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    commitRoomName();
+  });
+  $("room-name").addEventListener("blur", function () { commitRoomName(); });
 
   function armDelete(id) {
     if (deleteArmedId === id) {
@@ -875,7 +1253,7 @@
   }
 
   function confirmDelete(id) {
-    json("/api/v1/bot-rooms/" + encodeURIComponent(id), {}, "DELETE").then(function (res) {
+    dataJSON("/api/v1/bot-rooms/" + encodeURIComponent(id), {}, "DELETE").then(function (res) {
       if (!res || res.status >= 400) {
         if (state.roomsOpen) renderRooms(roomList);
         return;
@@ -891,6 +1269,7 @@
         state.roomName = "";
         window.clearTimeout(state.roomTimer);
         $("room-thread").textContent = "";
+        syncRoomHead();
       }
       if (state.roomsOpen) renderRooms(roomList);
     }).catch(function () {
@@ -899,8 +1278,8 @@
   }
 
   function loadRooms() {
-    api("/api/v1/bot-rooms").then(function (res) { return res.json(); }).then(function (data) {
-      renderRooms((data && (data.rooms || data.items)) || []);
+    dataJSON("/api/v1/bot-rooms").then(function (res) {
+      renderRooms((res.data && (res.data.rooms || res.data.items)) || []);
     }).catch(function () { renderRooms([]); });
   }
 
@@ -934,28 +1313,63 @@
     note.textContent = mbotRoomThreadEmptyCopy();
     host.appendChild(note);
   }
+  // One group message. The speaker is named, the moment is on it, and the
+  // bots' progress chatter is folded away instead of filling the group.
+  function roomBubble(item) {
+    item = item || {};
+    var kind = mbotNoteKind(item);
+    var mine = String(item.from || "") === "human";
+    var bubble = document.createElement("div");
+    bubble.className = "bubble" + (mine ? " mine" : "") + (kind === "process" ? " is-process" : "");
+    if (item.id) bubble.dataset.id = item.id;
+    var meta = document.createElement("div");
+    meta.className = "bubble-meta";
+    var who = document.createElement("span");
+    who.className = "bubble-who";
+    who.textContent = mbotSpeakerName(item.from, state.bots);
+    var when = document.createElement("span");
+    when.className = "bubble-time";
+    when.textContent = mbotClock(item.created_at || item.createdAt);
+    meta.appendChild(who);
+    meta.appendChild(when);
+    bubble.appendChild(meta);
+    var body = document.createElement("div");
+    body.className = "bubble-body";
+    body.textContent = (item.text || item.content) || "";
+    if (kind === "process") {
+      body.classList.add("hidden");
+      var toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "note-toggle";
+      toggle.textContent = "过程消息";
+      toggle.addEventListener("click", function () {
+        body.classList.toggle("hidden");
+        toggle.textContent = body.classList.contains("hidden") ? "过程消息" : "收起过程";
+      });
+      bubble.appendChild(toggle);
+    }
+    bubble.appendChild(body);
+    return bubble;
+  }
   function pollRoom() {
     window.clearTimeout(state.roomTimer);
     if (!state.roomId || !state.roomsOpen || !mbotShouldPoll(hiddenFor())) return;
     var gen = roomGen;
     var roomId = state.roomId;
     var request = mbotSaidRequest(roomId);
-    api(request.url).then(function (res) { return res.json(); }).then(function (data) {
+    dataJSON(request.url).then(function (res) {
       if (gen !== roomGen || state.roomId !== roomId || !state.roomsOpen) return;
       var host = $("room-thread");
-      var items = (data && (data.items || data.messages)) || [];
+      var items = (res.data && (res.data.items || res.data.messages)) || [];
       clearRoomThreadEmpty(host);
       var follow = mbotRoomNearBottom(host);
       var added = false;
-      items.forEach(function (item) {
-        if (item && item.id && roomAlreadyShown(host, item.id)) return;
-        var bubble = document.createElement("div");
-        bubble.className = "bubble";
-        if (item && item.id) bubble.dataset.id = item.id;
-        bubble.textContent = (item && (item.text || item.content)) || "";
-        host.appendChild(bubble);
+      for (var i = 0; i < items.length; i++) {
+        var item = items[i];
+        if (item && item.id && roomAlreadyShown(host, item.id)) continue;
+        host.appendChild(roomBubble(item));
         added = true;
-      });
+      }
       if (follow && added) host.scrollTop = host.scrollHeight;
       if (!added) showRoomThreadEmpty(host);
     }).catch(function () {});
@@ -964,14 +1378,14 @@
 
   $("room-composer").addEventListener("submit", function (event) {
     event.preventDefault();
-    var name = $("room-name").value.trim();
     var text = $("room-text").value.trim();
     if (!state.roomId) {
-      json("/api/v1/bot-rooms", { name: name || "群聊", members: state.selected ? [state.selected] : [] }).then(function (res) {
+      dataJSON("/api/v1/bot-rooms", { name: "群聊", members: state.selected ? [state.selected] : [] }, "POST").then(function (res) {
         var room = res.data && (res.data.room || res.data);
         if (room && room.id) {
           state.roomId = room.id;
-          state.roomName = room.name || name;
+          state.roomName = room.name || "";
+          syncRoomHead();
           loadRooms();
           // The text typed before the room existed goes with the room:
           // creating a room must not swallow what the operator wrote. Enter
@@ -981,17 +1395,13 @@
       });
       return;
     }
-    var body = mbotRoomPutBody({ name: state.roomName }, { name: name || state.roomName });
-    if (body.name) {
-      json("/api/v1/bot-rooms/" + encodeURIComponent(state.roomId), body, "PUT").then(function () { state.roomName = body.name; });
-    }
     if (!text) return;
     sendRoomMessage(state.roomId, text);
   });
 
   function sendRoomMessage(roomId, text) {
     var sendGen = roomGen;
-    json("/api/v1/bot-rooms/" + encodeURIComponent(roomId) + "/messages", { text: text }).then(function (res) {
+    dataJSON("/api/v1/bot-rooms/" + encodeURIComponent(roomId) + "/messages", { text: text }, "POST").then(function (res) {
       if (sendGen !== roomGen || state.roomId !== roomId || !state.roomsOpen) return;
       if (!res || res.status >= 400) return;
       var message = res.data && res.data.message;
@@ -1002,11 +1412,7 @@
       if (!shown) return;
       clearRoomThreadEmpty(host);
       var follow = mbotRoomNearBottom(host);
-      var bubble = document.createElement("div");
-      bubble.className = "bubble";
-      if (message.id) bubble.dataset.id = message.id;
-      bubble.textContent = shown;
-      host.appendChild(bubble);
+      host.appendChild(roomBubble(message));
       if (follow) host.scrollTop = host.scrollHeight;
       if ($("room-text").value.trim() === text) $("room-text").value = "";
     });
@@ -1027,6 +1433,9 @@
       return;
     }
     state.hiddenAt = 0;
+    // The page is in front again: what arrived meanwhile has been seen.
+    if (state.selected) state.seen[state.selected] = false;
+    renderBots();
     pollConversation();
     pollRoom();
     var bot = selectedBot();
@@ -1043,6 +1452,7 @@
           state.roomId = "";
           state.roomName = "";
           $("room-thread").textContent = "";
+          syncRoomHead();
           pollRoom();
         }
         renderRooms(roomList);
@@ -1053,6 +1463,7 @@
         state.roomId = "";
         state.roomName = "";
         $("room-thread").textContent = "";
+        syncRoomHead();
         pollRoom();
         return;
       }
@@ -1070,6 +1481,7 @@
   $("list-open").addEventListener("click", function () { state.listOpen = true; applyLayout(); });
   $("computer-close").addEventListener("click", function () { state.computerOpen = false; stopPicture(); applyLayout(); });
   $("computer-toggle").addEventListener("click", function () {
+    if (!botHasComputer(selectedBot())) return;
     state.computerOpen = !state.computerOpen;
     applyLayout();
     if (state.computerOpen) openComputer();
@@ -1077,7 +1489,9 @@
   });
   $("open-rooms").addEventListener("click", function () {
     state.roomsOpen = true;
+    state.lastFocus = $("open-rooms");
     $("rooms").classList.remove("hidden");
+    focusFirst($("rooms"), ["#room-text", "button"]);
     loadRooms();
   });
   function closeRooms() {
@@ -1086,10 +1500,138 @@
     state.roomsOpen = false;
     window.clearTimeout(state.roomTimer);
     $("rooms").classList.add("hidden");
+    restoreFocus();
   }
   $("rooms-close").addEventListener("click", closeRooms);
 
   var settingsGen = 0;
+  // A setting page reads as a list of lines, not as a JSON dump. The raw
+  // answer is still there, folded away, for whoever has to debug it.
+  function renderSettingValue(host, data) {
+    host.textContent = "";
+    var rows = mbotHumanRows(data);
+    var list = document.createElement("dl");
+    list.className = "kv";
+    for (var i = 0; i < rows.length; i++) {
+      var term = document.createElement("dt");
+      term.textContent = rows[i].name;
+      var value = document.createElement("dd");
+      value.textContent = rows[i].value;
+      list.appendChild(term);
+      list.appendChild(value);
+    }
+    host.appendChild(list);
+    var details = document.createElement("details");
+    details.className = "tech";
+    var summary = document.createElement("summary");
+    summary.textContent = "技术详情";
+    details.appendChild(summary);
+    var pre = document.createElement("pre");
+    try { pre.textContent = JSON.stringify(data, null, 2); } catch (err) { pre.textContent = String(data); }
+    details.appendChild(pre);
+    host.appendChild(details);
+  }
+
+  // The robot page is a list of the person's robots: name it, note it, make
+  // it the main one, take it away.
+  function renderBotCards(host, gen) {
+    dataJSON("/api/v1/bots").then(function (res) {
+      if (gen !== settingsGen) return;
+      var bots = (res.data && (res.data.items || res.data.bots)) || [];
+      host.textContent = "";
+      if (!bots.length) {
+        var empty = document.createElement("p");
+        empty.textContent = "还没有机器人。";
+        host.appendChild(empty);
+        return;
+      }
+      for (var i = 0; i < bots.length; i++) host.appendChild(botCard(bots[i], gen));
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      host.textContent = "读不到这一页";
+    });
+  }
+
+  function botCard(bot, gen) {
+    var card = document.createElement("div");
+    card.className = "bot-card";
+    var name = document.createElement("input");
+    name.type = "text";
+    name.className = "bot-card-name";
+    name.maxLength = 40;
+    name.value = bot.name || bot.id || "";
+    var desc = document.createElement("input");
+    desc.type = "text";
+    desc.className = "bot-card-desc";
+    desc.placeholder = "备注（可选）";
+    desc.value = bot.description || "";
+    var meta = document.createElement("p");
+    meta.className = "bot-card-meta";
+    var tags = [];
+    if (bot.primary) tags.push("主机器人");
+    var kind = mbotTypeLabel(bot);
+    if (kind) tags.push(kind);
+    if (bot.id) tags.push(bot.id);
+    meta.textContent = tags.join(" · ");
+    var actions = document.createElement("div");
+    actions.className = "bot-card-actions";
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = "保存";
+    save.addEventListener("click", function () {
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id), { name: name.value.trim(), description: desc.value.trim() }, "PATCH").then(function (res) {
+        if (gen !== settingsGen) return;
+        if (!res || res.status >= 400) { save.textContent = "没有保存成功"; return; }
+        save.textContent = "已保存";
+        loadBots();
+      }).catch(function () { save.textContent = "没有保存成功"; });
+    });
+    actions.appendChild(save);
+    if (!bot.primary) {
+      var primary = document.createElement("button");
+      primary.type = "button";
+      primary.textContent = "设为主机器人";
+      primary.addEventListener("click", function () {
+        dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/primary", {}, "POST").then(function (res) {
+          if (gen !== settingsGen) return;
+          if (!res || res.status >= 400) { primary.textContent = "没有设置成功"; return; }
+          primary.textContent = "已设为主机器人";
+          loadBots();
+        }).catch(function () { primary.textContent = "没有设置成功"; });
+      });
+      actions.appendChild(primary);
+    }
+    var del = document.createElement("button");
+    del.type = "button";
+    del.className = "danger";
+    del.textContent = "删除";
+    var armed = false;
+    del.addEventListener("click", function () {
+      if (!armed) {
+        armed = true;
+        del.textContent = "确认删除";
+        window.setTimeout(function () {
+          armed = false;
+          del.textContent = "删除";
+        }, 3000);
+        return;
+      }
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id), {}, "DELETE").then(function (res) {
+        if (gen !== settingsGen) return;
+        if (!res || res.status >= 400) { del.textContent = "没有删除成功"; return; }
+        loadBots();
+        renderBotCards($("settings-body"), gen);
+      }).catch(function () { del.textContent = "没有删除成功"; });
+    });
+    actions.appendChild(del);
+    card.appendChild(name);
+    card.appendChild(desc);
+    card.appendChild(meta);
+    card.appendChild(actions);
+    return card;
+  }
+
   function renderSettings(page) {
     var gen = ++settingsGen;
     var pages = mbotSettingsPages();
@@ -1120,22 +1662,38 @@
       body.appendChild(out);
       return;
     }
+    if (current === "bots") {
+      renderBotCards(body, gen);
+      return;
+    }
     if (current === "credits") {
-      api("/api/v1/bots/credits").then(function (res) { return res.json(); }).then(function (data) {
+      dataJSON("/api/v1/bots/credits").then(function (res) {
         if (gen !== settingsGen) return;
-        body.textContent = JSON.stringify(data);
+        renderSettingValue(body, res.data);
+      }).catch(function () {
+        if (gen !== settingsGen) return;
+        body.textContent = "读不到这一页";
       });
       return;
     }
     if (current === "computer") {
-      api("/api/v1/bots/desktop-node").then(function (res) { return res.json(); }).then(function (data) {
+      dataJSON("/api/v1/bots/desktop-node").then(function (res) {
         if (gen !== settingsGen) return;
-        var rows = mbotSelectableComputers(data.items || data.nodes || data || []);
-        rows.forEach(function (row) {
+        var rows = mbotSelectableComputers(res.data.items || res.data.nodes || res.data || []);
+        if (!rows.length) {
+          var none = document.createElement("p");
+          none.textContent = "还没有可以选的电脑。";
+          body.appendChild(none);
+          return;
+        }
+        for (var i = 0; i < rows.length; i++) {
           var line = document.createElement("div");
-          line.textContent = row.name || row.id || row.server_id || "";
+          line.textContent = rows[i].name || rows[i].id || rows[i].server_id || "";
           body.appendChild(line);
-        });
+        }
+      }).catch(function () {
+        if (gen !== settingsGen) return;
+        body.textContent = "读不到这一页";
       });
       return;
     }
@@ -1153,23 +1711,23 @@
       save.textContent = "保存";
       var result = document.createElement("p");
       save.addEventListener("click", function () {
-        json("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network", { route: route.value.trim() }, "PUT").then(function (res) {
+        dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network", { route: route.value.trim() }, "PUT").then(function (res) {
           if (gen !== settingsGen) return;
           var code = (res.data && res.data.code) || mbotNetworkFailure(res.status);
-          result.textContent = res.status + (code ? " " + code : "");
+          result.textContent = mbotNetworkCopy(res.status, code);
+          result.classList.toggle("is-error", res.status >= 400);
         });
       });
       body.appendChild(route);
       body.appendChild(save);
       body.appendChild(result);
-      api("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network").then(function (res) { return res.json(); }).then(function (data) {
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/network").then(function (res) {
         if (gen !== settingsGen) return;
-        if (data && data.route) route.value = data.route;
+        if (res.data && res.data.route) route.value = res.data.route;
       }).catch(function () {});
       return;
     }
     var loads = {
-      bots: "/api/v1/bots",
       model: "/api/v1/bots/llm",
       capability: "/api/v1/bots/capabilities",
       permission: "/api/v1/bots/control-mode",
@@ -1178,31 +1736,40 @@
       schedule: state.selected ? "/api/v1/bots/" + encodeURIComponent(state.selected) + "/schedules" : ""
     };
     if (!loads[current]) { body.textContent = title; return; }
-    api(loads[current]).then(function (res) { return res.json(); }).then(function (data) {
+    dataJSON(loads[current]).then(function (res) {
       if (gen !== settingsGen) return;
-      var pre = document.createElement("pre");
-      pre.textContent = JSON.stringify(data, null, 2);
-      body.appendChild(pre);
+      renderSettingValue(body, res.data);
     }).catch(function () {
       if (gen !== settingsGen) return;
       body.textContent = "读不到这一页";
     });
   }
 
+  function loadBots() {
+    dataJSON("/api/v1/bots").then(function (res) {
+      state.bots = (res.data && (res.data.items || res.data.bots)) || [];
+      renderBots();
+      updateComputerButton();
+    }).catch(function () {});
+  }
+
   $("open-settings").addEventListener("click", function () {
+    state.lastFocus = $("open-settings");
     $("settings").classList.remove("hidden");
     renderSettings("account");
+    focusFirst($("settings"), [".settings-item", "button"]);
   });
-  $("settings-close").addEventListener("click", function () { $("settings").classList.add("hidden"); });
+  $("settings-close").addEventListener("click", function () {
+    $("settings").classList.add("hidden");
+    restoreFocus();
+  });
 
   function enterApp() {
+    state.expired = false;
     $("login").classList.add("hidden");
     $("app").classList.remove("hidden");
     applyLayout();
-    api("/api/v1/bots").then(function (res) { return res.json(); }).then(function (data) {
-      state.bots = (data && (data.items || data.bots)) || [];
-      renderBots();
-    });
+    loadBots();
   }
 
   window.addEventListener("resize", applyLayout);
@@ -1215,6 +1782,7 @@
   }
   $("room-text").placeholder = mbotRoomComposerPlaceholder();
   bindEnterToSend($("room-text"), $("room-composer"));
+  syncRoomHead();
   // Normalize the login stage explicitly: the static classes carry the first
   // paint, and the session answer may be held for a while.
   showLogin("contact");
@@ -1223,6 +1791,11 @@
     if (sessionGen !== loginGen) return;
     if (res.status === 401) { showLogin("contact"); return; }
     if (!res.ok) { showLogin("contact"); return; }
+    if (res.json) {
+      res.json().then(function (data) {
+        if (data && data.user_id) state.userID = data.user_id;
+      }).catch(function () {});
+    }
     enterApp();
   }).catch(function () {
     if (sessionGen !== loginGen) return;
