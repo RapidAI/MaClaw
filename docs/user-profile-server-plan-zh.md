@@ -8003,3 +8003,78 @@ D8 原本写的是「`Value` 保留 + `Values []string` + 取值级时刻 + 删�
 现在维度上多了一张**逐值**墓碑表。
 
 ---
+
+---
+
+## §19.110 轮七十八的部署记录（8.6.0.12926）
+
+### 一、这一轮部署了什么
+
+| | |
+| --- | --- |
+| 版本 | **8.6.0.12926**（`build_number` 12925 → 12926） |
+| 画像代码 | `corelib/user/model.go`（`Dimension.ValueClearedAt` 逐值墓碑 + `ApplyTabooLift` + 合并对账）、`corelib/user/correction.go`（`liftRules` / `DetectLifts` / `unbanRules` / `clauseIsUnban`）、`corelib/user/evidence.go`（采集端落解除）、`corelib/user/model_sqlite.go`（新列 `value_cleared_times`）、`corelib/user/privacy.go`（墓碑键过路径筛） |
+| 画像测试 | `corelib/user/taboo_lift_test.go`（新，15 条）+ `guiapp/profile_taboo_lift_test.go`（新，4 条） |
+| 文档 | `docs/user-profile-server-plan-zh.md`（§19.109 + §19.44 第六节同步 + §19.62 落点表同步） |
+| 提交 | `3ea7c878`「fix(profile): 用户改口能解除一条雷区 —— 判据定案 + 逐值墓碑 + 跨端合并」（**只含 9 个画像文件**，推前 `git diff origin/main..HEAD --name-only` 逐条核过） |
+
+### 二、指纹
+
+**本轮新增的符号 True**：
+
+| 符号 | 结果 | 符号 | 结果 |
+| --- | --- | --- | --- |
+| `ApplyTabooLift` | ✅ True | `valueMatchKey` | ✅ True |
+| `clearValueTombstones` | ✅ True | `liftTabooValuesLocked` | ✅ True |
+| `liftTabooForCorrection` | ✅ True | `reconcileValueTombstones` | ✅ True |
+| `valueMentionTime` | ✅ True | `DetectLifts` | ✅ True |
+| `liftEvidence` | ✅ True | `clauseIsUnban` | ✅ True |
+| `ValueClearedAt` | ✅ True | `value_cleared_at` | ✅ True |
+| `value_cleared_times` | ✅ True | `8.6.0.12926` | ✅ True |
+
+`liftRules` / `unbanRules` / `liftableByCorrectionDimensions` 三个是**变量**（不是函数），链接器不进二进制 ——
+既有的 `chineseSignalRules` / `correctionRules` 同样查不到，属常规行为。**正则本身**直接查二进制
+的字面量确认在位且反斜杠没被吃掉（下面这行就是从二进制里读出来的）：
+
+```
+…(?:可以|能)(?:再)?(?:用|使用)?\s*(.+)
+```
+
+### 三、换装与验证
+
+| 项 | 结果 |
+| --- | --- |
+| 五份副本 | `dist/MaClaw_amd64.exe`、`dist/MaClaw.exe`、`build/bin/MaClaw.exe`、`guiapp/gui.exe`、`guiapp/frontend/gui.exe` 全 **8.6.0.12926** |
+| 客户端 | 换装后起的是 **8.6.0.12926**（PID 29572；复核再起一次 PID 58500，版本一致） |
+| 画像库 | **数据零变化**：部署前停掉客户端取基线，部署后再取 —— `user_model.db`、`user_model.db-wal`、四个 `user_model.owner-*.db` 与那份 batch-queue json，**7 个文件 SHA256 逐字节一致**；只有 `user_model.db-shm` 变了 —— 那是 SQLite 的 WAL 读取索引（**派生文件**，带读者标记，不是画像数据）。另用只读连接核对：两个有数据的库里 `user_profile_dimensions` 各 **10 行**，内容与部署前一致 |
+| 收尾 | 补丁带进来的 **19 个新文件逐个 `rm`**（走回收站，可恢复）；主工作树的画像路径回到部署前状态，只留 `build_number` / `version.ts` 的递增 |
+
+### 四、全包回归这一轮是多少条 FAIL
+
+| 项 | 结果 |
+| --- | --- |
+| `--- PASS:` 行 | 6970 |
+| `--- FAIL:` 行 | **74**（74 条都互不相同） |
+| 其中**画像相关**的 | **0 条** |
+| 包级摘要 | `ok  github.com/RapidAI/CodeClaw/guiapp  685.605s` |
+
+对照前四轮：r74=80、r75=71、r76=72、r77=72 —— **74 落在 70~80 的同一区间**（§19.102 第五节已定性：
+Windows 环境型 flake），**本轮改动没有新增任何一条**。
+
+**这批 `--- FAIL:` 行不是顶层失败**：包级摘要是 `ok`、退出码 0，且每条 `--- FAIL:` 都没有对应的
+`--- PASS:` —— 它们是包内用例跑**嵌套 `go test`** 时带出来的夹具输出（`coding_subagent_test.go`
+那几处把 `--- FAIL: TestFoo` 当**字符串夹具**用），不是本包顶层用例红。
+
+### 五、这一轮仍然没有解决的
+
+- §19.109 记下的那一条：**「用工具删掉某一条雷区」还没做**（§19.44 第六节下一行）——
+  `manage_user_model` 的 `reset` 是整条维度删除，逐值删除的动词下一轮补；
+- §19.44 第六节里另外两条没做的（词表没覆盖「用中文回答」这种说法 / 长期否定没落成雷区）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推** —— 本次
+  部署的前端 prebuild 末步（绑定漂移守门）报的也还是那个 `GetDesktopBotConversation`，
+  与本轮画像改动无关；
+- §19.43 步骤 7 剩下两条 IM 动作 + 真机验 `prompt_profile_skipped`（要一台配了 IM 的机器）；
+- 真机批次 1~4 与「切 on」（要一台有可用 LLM 端点的机器）；
+- 换装脚本那 1 秒等待没修。
+
+---
