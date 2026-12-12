@@ -123,6 +123,97 @@ func q8pTileAsm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p int) bool {
 }
 
 //go:noescape
+func q8pTileRowsVNNI(out *float32, aq *int8, kStride int, ac *int32, as *float32, nbStride int, qb *byte, sb *float32, nb, rows int)
+
+func q8pTileTailAsm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p, rows int) bool {
+	if q8pISA != q8pISAAVX512 || rows <= 0 || rows >= 4 || act.X2 || w.I8MM || w.Signed {
+		return false
+	}
+	nb := w.NB
+	K := w.K
+	last := m0 + rows - 1
+	_ = act.Q[last*K+K-1]
+	_ = act.S[last*nb+nb-1]
+	_ = act.C[last*nb+nb-1]
+	_ = w.QB[(p+1)*nb*1024-1]
+	_ = w.SB[(p+1)*nb*32-1]
+	q8pTileRowsVNNI(&out[0], &act.Q[m0*K], K, &act.C[m0*nb], &act.S[m0*nb], nb*4, &w.QB[p*nb*1024], &w.SB[p*nb*32], nb, rows)
+	return true
+}
+
+//go:noescape
+func q8pTileRowsTwoVNNI(out1, out2 *float32, aq1 *int8, ac1 *int32, as1 *float32, aq2 *int8, ac2 *int32, as2 *float32, kStride, nbStride int, qb *byte, sb *float32, nb, rows int)
+
+// q8pTileTailTwoAsm writes both activations of a 1- or 2-row group in one
+// weight sweep. False keeps the two separate tile calls.
+func q8pTileTailTwoAsm(dst1, dst2 *[128]float32, a1, a2 *Q8Act, w *Q8Packed, m0, p, rows int) bool {
+	if q8pISA != q8pISAAVX512 || (rows != 1 && rows != 2) || a1.X2 || a2.X2 || w.I8MM || w.Signed {
+		return false
+	}
+	if a2.M != a1.M || a2.K != a1.K || a1.K != w.K {
+		return false
+	}
+	nb := w.NB
+	K := w.K
+	last := m0 + rows - 1
+	_ = a1.Q[last*K+K-1]
+	_ = a1.S[last*nb+nb-1]
+	_ = a1.C[last*nb+nb-1]
+	_ = a2.Q[last*K+K-1]
+	_ = a2.S[last*nb+nb-1]
+	_ = a2.C[last*nb+nb-1]
+	_ = w.QB[(p+1)*nb*1024-1]
+	_ = w.SB[(p+1)*nb*32-1]
+	q8pTileRowsTwoVNNI(&dst1[0], &dst2[0],
+		&a1.Q[m0*K], &a1.C[m0*nb], &a1.S[m0*nb],
+		&a2.Q[m0*K], &a2.C[m0*nb], &a2.S[m0*nb],
+		K, nb*4, &w.QB[p*nb*1024], &w.SB[p*nb*32], nb, rows)
+	return true
+}
+
+//go:noescape
+func q8pAdd32AVX2(dst, src *float32)
+
+func q8pAdd32Asm(dst, src []float32) bool {
+	if !hasAVX2andFMA {
+		return false
+	}
+	q8pAdd32AVX2(&dst[0], &src[0])
+	return true
+}
+
+//go:noescape
+func q8pQuantizeResidualAVX512(q *int8, s *float32, c *int32, a *float32, qIn *int8, sIn *float32, nBlocks int)
+
+//go:noescape
+func q8pQuantizeResidualAVX2(q *int8, s *float32, c *int32, a *float32, qIn *int8, sIn *float32, nBlocks int)
+
+func quantizeQ8ResidualAsm(dst *Q8Act, a []float32, src *Q8Act) bool {
+	if !enableQ8P {
+		return false
+	}
+	nb := dst.M * dst.NB
+	if nb == 0 {
+		return true
+	}
+	_ = a[nb*32-1]
+	_ = src.Q[nb*32-1]
+	_ = src.S[nb-1]
+	_ = dst.Q[nb*32-1]
+	_ = dst.S[nb-1]
+	_ = dst.C[nb-1]
+	switch q8pISA {
+	case q8pISAAVX512:
+		q8pQuantizeResidualAVX512(&dst.Q[0], &dst.S[0], &dst.C[0], &a[0], &src.Q[0], &src.S[0], nb)
+	case q8pISAAVXVNNI, q8pISAAVX2:
+		q8pQuantizeResidualAVX2(&dst.Q[0], &dst.S[0], &dst.C[0], &a[0], &src.Q[0], &src.S[0], nb)
+	default:
+		return false
+	}
+	return true
+}
+
+//go:noescape
 func q8pQuantizeAVX512(q *int8, s *float32, c *int32, a *float32, nBlocks int)
 
 //go:noescape
@@ -162,6 +253,23 @@ func attnWSum128Asm(out, w, v []float32, rows, stride int, scale float32) bool {
 	return true
 }
 
-func attnDots128Asm(out, q, k []float32, n, stride int, scale float32) bool { return false }
+//go:noescape
+func attnDots128AVX512(out *float32, q *float32, k *float32, n, strideBytes int, scale float32)
+
+func attnDots128Asm(out, q, k []float32, n, stride int, scale float32) bool {
+	if n <= 0 {
+		return true
+	}
+	// AVX2's four-pass dot was slower than vek for the short heads this
+	// model actually runs, so only AVX-512 replaces the per-key call.
+	if !hasAVX512 {
+		return false
+	}
+	_ = out[n-1]
+	_ = q[127]
+	_ = k[(n-1)*stride+127]
+	attnDots128AVX512(&out[0], &q[0], &k[0], n, stride*4, scale)
+	return true
+}
 
 func quantizeQ8ActX2Asm(dst *Q8Act, a []float32, M, K int) bool { return false }

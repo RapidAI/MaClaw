@@ -17,6 +17,10 @@ func newQwen3GPU(q *Qwen3Embedder) (*qwen3GPU, error) {
 	return nil, errors.New("metal: not available on this OS")
 }
 
+func newQwen3GPUFloat(q *Qwen3Embedder) (*qwen3GPU, error) {
+	return newQwen3GPU(q)
+}
+
 func (g *qwen3GPU) forward(q *Qwen3Embedder, seqs [][]int, outs [][]float32) error {
 	return errors.New("metal: not available")
 }

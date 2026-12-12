@@ -765,6 +765,11 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			if !two {
 				return nil
 			}
+			// One pass writes the second-term int8. The two-step residual
+			// stays for ISAs without that kernel; both produce the same bytes.
+			if tensor.QuantizeQ8ActResidual(&s.act2, a[:seq*K], act) {
+				return &s.act2
+			}
 			if cap(s.resid) < seq*K {
 				s.resid = make([]float32, seq*K)
 			}
@@ -773,10 +778,14 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			return tensor.QuantizeQ8Act(&s.act2, r, seq, K)
 		}
 		mm := func(out []float32, a2 *tensor.Q8Act, w *tensor.Q8Packed, accum bool) {
-			tensor.MatMulQ8P(out, act, w, accum, maxWorkers)
-			if a2 != nil {
-				tensor.MatMulQ8P(out, a2, w, true, maxWorkers)
+			if a2 == nil {
+				tensor.MatMulQ8P(out, act, w, accum, maxWorkers)
+				return
 			}
+			// Both terms of one 32-column panel before the next panel, so
+			// the residual rereads weights that are still in this core's
+			// cache. The add order matches the two separate calls.
+			tensor.MatMulQ8PTwo(out, act, a2, w, accum, maxWorkers)
 		}
 		tp := qwen3Q8PTwoPass
 		if tensor.Q8PFusedTwoTerm() {
@@ -804,9 +813,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			if a2 == nil {
 				tensor.MatMulQ8PMulti([][]float32{qb, kb, vb}, act, []*tensor.Q8Packed{l.pq, l.pk, l.pv}, maxWorkers)
 			} else {
-				mm(qb, a2, l.pq, false)
-				mm(kb, a2, l.pk, false)
-				mm(vb, a2, l.pv, false)
+				tensor.MatMulQ8PMultiTwo([][]float32{qb, kb, vb}, act, a2, []*tensor.Q8Packed{l.pq, l.pk, l.pv}, maxWorkers)
 			}
 			rows(func(r0, r1 int) {
 				tensor.RMSNormRoPESeq(qb[r0*qDim:], l.qNormW, cosT[r0*half:], sinT[r0*half:], r1-r0, hp.NHeads, hp.HeadDim, eps)
@@ -843,8 +850,7 @@ func (q *Qwen3Embedder) forwardPool(ids []int, pre, capture *qwen3PrefixKV, s *q
 			if a2 == nil {
 				tensor.MatMulQ8PMulti([][]float32{gate, up}, act, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
 			} else {
-				mm(gate, a2, l.pg, false)
-				mm(up, a2, l.pu, false)
+				tensor.MatMulQ8PMultiTwo([][]float32{gate, up}, act, a2, []*tensor.Q8Packed{l.pg, l.pu}, maxWorkers)
 			}
 			rows(func(r0, r1 int) {
 				tensor.SiLUMul(gate[r0*ffDim:r1*ffDim], up[r0*ffDim:r1*ffDim])

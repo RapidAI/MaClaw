@@ -56,19 +56,13 @@ func q8pTileX2Asm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p int) {
 	ao, so := rp*nb*64, rp*nb*4
 	q8pTileX2I8MM(&buf[0], &act.Q[ao], &act.Q2[ao], nb*64, &act.S4[so], nb*16, &w.QB[qb], &w.SB[sb], nb)
 	q8pTileX2I8MM(&buf[64], &act.Q[ao], &act.Q2[ao], nb*64, &act.S4[so], nb*16, &w.QB[qb+512], &w.SB[sb+16], nb)
-	// buf[h*64 + rp*32 + j*4 + l] → out[(2rp + l/2)*32 + 16h + 2j + l%2]
-	for h := 0; h < 2; h++ {
-		for r := 0; r < 2; r++ {
-			src := buf[h*64+r*32 : h*64+r*32+32]
-			o0 := out[(2*r)*32+16*h : (2*r)*32+16*h+16]
-			o1 := out[(2*r+1)*32+16*h : (2*r+1)*32+16*h+16]
-			for j := 0; j < 8; j++ {
-				o0[2*j], o0[2*j+1] = src[j*4], src[j*4+1]
-				o1[2*j], o1[2*j+1] = src[j*4+2], src[j*4+3]
-			}
-		}
-	}
+	// SMMLA leaves [r0c0,r0c1,r1c0,r1c1] groups. q8pStoreX2 turns that into
+	// out[row*32 + col] without a Go loop per tile.
+	q8pStoreX2(&out[0], &buf[0])
 }
+
+//go:noescape
+func q8pStoreX2(out, buf *float32)
 
 func quantizeQ8ActX2Asm(dst *Q8Act, a []float32, M, K int) bool {
 	if !quantNEON {
@@ -138,6 +132,18 @@ var quantNEON = os.Getenv("MACLAW_Q8P_QUANT_NEON") != "0"
 // quantizeQ8ActAsm: NEON quantizer, bit-identical q/s to quantizeQ8ActGo
 // (FCVTNS = round-half-even of the same float32 product). The C term (u8
 // offset correction) is unused by the signed SDOT layout and left zero.
+func quantizeQ8ResidualAsm(dst *Q8Act, a []float32, src *Q8Act) bool { return false }
+
+func q8pAdd32Asm(dst, src []float32) bool { return false }
+
+func q8pTileTailAsm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p, rows int) bool {
+	return false
+}
+
+func q8pTileTailTwoAsm(dst1, dst2 *[128]float32, a1, a2 *Q8Act, w *Q8Packed, m0, p, rows int) bool {
+	return false
+}
+
 func quantizeQ8ActAsm(dst *Q8Act, a []float32, M, K int) bool {
 	if !quantNEON || !q8pPackSigned || M*K == 0 {
 		return false

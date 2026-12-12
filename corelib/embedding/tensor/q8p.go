@@ -211,9 +211,15 @@ func q8pTileGo(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p int) {
 	}
 }
 
-func q8pTile(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p int) {
+func q8pTile(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p, rows int) {
 	if w.I8MM != act.X2 {
 		panic("q8p: activation/weight layout mismatch (X2 vs I8MM)")
+	}
+	// A short suffix is rarely a multiple of 4. The 4-row kernel still
+	// dots the padded rows; the tail kernel does only the live ones and
+	// matches those lanes bit for bit. Full groups stay on the 4-row kernel.
+	if rows < 4 && q8pTileTailAsm(out, act, w, m0, p, rows) {
+		return
 	}
 	if q8pTileAsm(out, act, w, m0, p) {
 		return
@@ -224,7 +230,21 @@ func q8pTile(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p int) {
 // MatMulQ8P computes out[m*N+n] (=, or += when accum) Σ_k act[m,k]·W[n,k]
 // for the act.M real rows. maxWorkers==1 runs serially on the caller.
 func MatMulQ8P(out []float32, act *Q8Act, w *Q8Packed, accum bool, maxWorkers int) {
-	q8pMatMul(out, act, w, nil, accum, false, maxWorkers)
+	q8pMatMul(out, act, nil, w, nil, accum, false, maxWorkers)
+}
+
+// MatMulQ8PTwo writes the same floats as MatMulQ8P(out, a1, accum) followed
+// by MatMulQ8P(out, a2, accum=true). Each 32-column panel is finished for
+// both activations before the next panel, so the second term rereads that
+// panel while it is still in this core's cache. Per element the order is
+// still the first term, then the add of the second — the same association
+// as the two calls.
+func MatMulQ8PTwo(out []float32, a1, a2 *Q8Act, w *Q8Packed, accum bool, maxWorkers int) {
+	if a2 == nil {
+		q8pMatMul(out, a1, nil, w, nil, accum, false, maxWorkers)
+		return
+	}
+	q8pMatMul(out, a1, a2, w, nil, accum, false, maxWorkers)
 }
 
 // q8pMatMul is MatMulQ8P with the bias / ReLU epilogue folded into the
@@ -232,29 +252,57 @@ func MatMulQ8P(out []float32, act *Q8Act, w *Q8Packed, accum bool, maxWorkers in
 // SenseVoice projection (QKV, out, both FFN GEMMs, ~70 layers). The float
 // association matches that pass: (stored + bias), then ReLU, and accum is
 // (dst + gemm) + bias. bias == nil and relu == false is the plain store.
-func q8pMatMul(out []float32, act *Q8Act, w *Q8Packed, bias []float32, accum, relu bool, maxWorkers int) {
+//
+// act2, when set, is a second activation added after the first term of the
+// same panel (plain add: no second bias, no second ReLU). That is the
+// two-pass Qwen schedule. A shape mismatch falls back to two full calls.
+func q8pMatMul(out []float32, act, act2 *Q8Act, w *Q8Packed, bias []float32, accum, relu bool, maxWorkers int) {
+	if act2 != nil && (act2.M != act.M || act2.K != act.K || act.K != w.K) {
+		q8pMatMul(out, act, nil, w, bias, accum, relu, maxWorkers)
+		q8pMatMul(out, act2, nil, w, nil, true, false, maxWorkers)
+		return
+	}
 	N := w.N
 	pairs := N / 32
 	M := act.M
 	run := func(ps, pe int) {
-		var tile [128]float32
+		var tile, tile2 [128]float32
 		for p := ps; p < pe; p++ {
 			var bcol []float32
 			if bias != nil {
 				bcol = bias[p*32 : p*32+32 : p*32+32]
 			}
+			base := p * 32
+			// All rows of this panel, then the second term, before the next
+			// panel. One K sweep of both terms was faster on a single Q
+			// matrix and slower on gate/up, so the two sweeps stay.
+			// A 1- or 2-row tail is the exception: both terms share that sweep.
+			fusedTail := false
 			for m0 := 0; m0 < M; m0 += 4 {
-				q8pTile(&tile, act, w, m0, p)
 				rows := M - m0
 				if rows > 4 {
 					rows = 4
 				}
-				base := p * 32
-				for m := 0; m < rows; m++ {
-					row := (m0 + m) * N
-					dst := out[row+base : row+base+32 : row+base+32]
-					src := tile[m*32 : m*32+32 : m*32+32]
-					q8pWrite32(dst, src, bcol, accum, relu)
+				if act2 != nil && (rows == 1 || rows == 2) && q8pTileTailTwoAsm(&tile, &tile2, act, act2, w, m0, p, rows) {
+					q8pWriteTile(out, &tile, m0, rows, N, base, bcol, accum, relu)
+					q8pWriteTile(out, &tile2, m0, rows, N, base, nil, true, false)
+					fusedTail = true
+					continue
+				}
+				q8pTile(&tile, act, w, m0, p, rows)
+				q8pWriteTile(out, &tile, m0, rows, N, base, bcol, accum, relu)
+			}
+			if act2 != nil {
+				for m0 := 0; m0 < M; m0 += 4 {
+					rows := M - m0
+					if rows > 4 {
+						rows = 4
+					}
+					if fusedTail && rows < 4 {
+						continue
+					}
+					q8pTile(&tile, act2, w, m0, p, rows)
+					q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
 				}
 			}
 		}
@@ -276,16 +324,9 @@ func q8pWrite32(dst, src, bias []float32, accum, relu bool) {
 	switch {
 	case bias == nil && !relu:
 		if accum {
-			for i := 0; i < 32; i += 8 {
-				dst[i] += src[i]
-				dst[i+1] += src[i+1]
-				dst[i+2] += src[i+2]
-				dst[i+3] += src[i+3]
-				dst[i+4] += src[i+4]
-				dst[i+5] += src[i+5]
-				dst[i+6] += src[i+6]
-				dst[i+7] += src[i+7]
-			}
+			// One bounds check, then a fixed 32-wide add. The slice form
+			// compiled to a scalar ADDSS plus a check per element.
+			q8pAdd32(dst, src)
 			return
 		}
 		copy(dst, src)
@@ -323,6 +364,27 @@ func q8pWrite32(dst, src, bias []float32, accum, relu bool) {
 	}
 }
 
+// q8pAdd32 is dst[i] += src[i] for 32 floats. Callers pass a full tile row.
+// The fallback stays an indexed slice loop: a [32]float32 cast is not
+// guaranteed 32-byte aligned, and an aligned vector load would fault.
+func q8pAdd32(dst, src []float32) {
+	_ = dst[31]
+	_ = src[31]
+	if q8pAdd32Asm(dst, src) {
+		return
+	}
+	for i := 0; i < 32; i += 8 {
+		dst[i] += src[i]
+		dst[i+1] += src[i+1]
+		dst[i+2] += src[i+2]
+		dst[i+3] += src[i+3]
+		dst[i+4] += src[i+4]
+		dst[i+5] += src[i+5]
+		dst[i+6] += src[i+6]
+		dst[i+7] += src[i+7]
+	}
+}
+
 // q8pActPool reuses the quantized activation buffer across encoder layers.
 var q8pActPool = sync.Pool{New: func() any { return &Q8Act{} }}
 
@@ -346,8 +408,44 @@ func MatMulQ8PBias(out, a []float32, w *Q8Packed, bias []float32, M, N, K int, r
 	QuantizeQ8Act(act, a, M, K)
 	// Bias and ReLU fold into the tile store. A follow-up sweep re-read the
 	// whole projection after the GEMM had already left those rows.
-	q8pMatMul(out, act, w, bias, accum, relu, 0)
+	q8pMatMul(out, act, nil, w, bias, accum, relu, 0)
 	q8pActPool.Put(act)
+	return true
+}
+
+// QuantizeQ8ActResidual quantizes a − dequant(src) straight into dst.
+// The bytes match Q8ActResidual into a buffer and then QuantizeQ8Act.
+// False means this build has no fused kernel; the caller keeps those two steps.
+func QuantizeQ8ActResidual(dst *Q8Act, a []float32, src *Q8Act) bool {
+	if dst == nil || src == nil || src.X2 || src.M <= 0 || src.K <= 0 || src.K%32 != 0 {
+		return false
+	}
+	M, K := src.M, src.K
+	nb := K / 32
+	if len(a) < M*K || len(src.Q) < M*K || len(src.S) < M*nb {
+		return false
+	}
+	mp := (M + 3) &^ 3
+	dst.M, dst.Mpad, dst.K, dst.NB = M, mp, K, nb
+	if cap(dst.Q) < mp*K {
+		dst.Q = make([]int8, mp*K)
+	}
+	dst.Q = dst.Q[:mp*K]
+	if cap(dst.S) < mp*nb {
+		dst.S = make([]float32, mp*nb)
+		dst.C = make([]int32, mp*nb)
+	}
+	dst.S = dst.S[:mp*nb]
+	dst.C = dst.C[:mp*nb]
+	dst.X2 = false
+	if !quantizeQ8ResidualAsm(dst, a, src) {
+		return false
+	}
+	if mp > M {
+		clear(dst.Q[M*K:])
+		clear(dst.S[M*nb:])
+		clear(dst.C[M*nb:])
+	}
 	return true
 }
 
@@ -403,14 +501,43 @@ func AttnDots128(out, q, k []float32, n, stride int, scale float32) {
 	}
 }
 
+// q8pWriteTile stores one 4×32 tile into rows m0..m0+rows of out.
+func q8pWriteTile(out []float32, tile *[128]float32, m0, rows, N, col int, bias []float32, accum, relu bool) {
+	for m := 0; m < rows; m++ {
+		row := (m0 + m) * N
+		dst := out[row+col : row+col+32 : row+col+32]
+		src := tile[m*32 : m*32+32 : m*32+32]
+		q8pWrite32(dst, src, bias, accum, relu)
+	}
+}
+
 // MatMulQ8PMulti runs several MatMulQ8P products that share one activation
 // (Q/K/V, gate/up) as a single parallel dispatch over all their column
 // pairs: one fork/join instead of len(ws). accum is false for all outputs.
 func MatMulQ8PMulti(outs [][]float32, act *Q8Act, ws []*Q8Packed, maxWorkers int) {
+	matMulQ8PMulti(outs, act, nil, ws, maxWorkers)
+}
+
+// MatMulQ8PMultiTwo is MatMulQ8PMulti with a second activation added into
+// every output. Each panel is finished for both terms before the next, and
+// the floats match MatMulQ8PTwo on each matrix.
+func MatMulQ8PMultiTwo(outs [][]float32, a1, a2 *Q8Act, ws []*Q8Packed, maxWorkers int) {
+	if a2 == nil {
+		matMulQ8PMulti(outs, a1, nil, ws, maxWorkers)
+		return
+	}
+	matMulQ8PMulti(outs, a1, a2, ws, maxWorkers)
+}
+
+func matMulQ8PMulti(outs [][]float32, act, act2 *Q8Act, ws []*Q8Packed, maxWorkers int) {
 	var starts [9]int
-	if len(ws) > 8 || len(ws) != len(outs) {
+	if len(ws) > 8 || len(ws) != len(outs) || (act2 != nil && (act2.M != act.M || act2.K != act.K)) {
 		for i := range ws {
-			MatMulQ8P(outs[i], act, ws[i], false, maxWorkers)
+			if act2 != nil {
+				MatMulQ8PTwo(outs[i], act, act2, ws[i], false, maxWorkers)
+			} else {
+				MatMulQ8P(outs[i], act, ws[i], false, maxWorkers)
+			}
 		}
 		return
 	}
@@ -424,7 +551,7 @@ func MatMulQ8PMulti(outs [][]float32, act *Q8Act, ws []*Q8Packed, maxWorkers int
 	starts[len(ws)] = total
 	M := act.M
 	run := func(ps, pe int) {
-		var tile [128]float32
+		var tile, tile2 [128]float32
 		for gp := ps; gp < pe; gp++ {
 			i := 0
 			for gp >= starts[i+1] {
@@ -432,11 +559,27 @@ func MatMulQ8PMulti(outs [][]float32, act *Q8Act, ws []*Q8Packed, maxWorkers int
 			}
 			w, out, p := ws[i], outs[i], gp-starts[i]
 			N := w.N
+			base := p * 32
+			fusedTail := false
 			for m0 := 0; m0 < M; m0 += 4 {
-				q8pTile(&tile, act, w, m0, p)
 				rows := min(M-m0, 4)
-				for m := 0; m < rows; m++ {
-					copy(out[(m0+m)*N+p*32:(m0+m)*N+p*32+32], tile[m*32:m*32+32])
+				if act2 != nil && (rows == 1 || rows == 2) && q8pTileTailTwoAsm(&tile, &tile2, act, act2, w, m0, p, rows) {
+					q8pWriteTile(out, &tile, m0, rows, N, base, nil, false, false)
+					q8pWriteTile(out, &tile2, m0, rows, N, base, nil, true, false)
+					fusedTail = true
+					continue
+				}
+				q8pTile(&tile, act, w, m0, p, rows)
+				q8pWriteTile(out, &tile, m0, rows, N, base, nil, false, false)
+			}
+			if act2 != nil {
+				for m0 := 0; m0 < M; m0 += 4 {
+					rows := min(M-m0, 4)
+					if fusedTail && rows < 4 {
+						continue
+					}
+					q8pTile(&tile, act2, w, m0, p, rows)
+					q8pWriteTile(out, &tile, m0, rows, N, base, nil, true, false)
 				}
 			}
 		}
@@ -457,7 +600,7 @@ func MatMulQ8PMulti(outs [][]float32, act *Q8Act, ws []*Q8Packed, maxWorkers int
 func Q8PSelfTestTile(w *Q8Packed, act *Q8Act, m0, p int) float64 {
 	var g, s [128]float32
 	q8pTileGo(&g, act, w, m0, p)
-	q8pTile(&s, act, w, m0, p)
+	q8pTile(&s, act, w, m0, p, 4)
 	var maxRel float64
 	for i := range g {
 		d := math.Abs(float64(g[i] - s[i]))
