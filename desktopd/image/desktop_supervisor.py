@@ -9925,26 +9925,27 @@ def app_menu_panel_box(count, screen_width, screen_height, anchor_x, anchor_y, w
     count = max(1, int(count or 1))
     width = min(int(width or 280), max(220, screen_width - 24))
     row_h = 36
-    height = min(count * row_h + 64, max(160, int(anchor_y) - 16))
+    height = min(count * row_h + 84, max(180, int(anchor_y) - 16))
     x = min(max(8, int(anchor_x)), max(8, screen_width - width - 8))
     y = max(8, int(anchor_y) - height - 8)
     return {"x": x, "y": y, "width": width, "height": height, "row_h": row_h}
 
 
-def app_menu_child_box(parent, count, screen_width, screen_height, width=320):
-    """Submenu beside its parent row. Flip left when the right edge would leave the screen."""
+def app_menu_child_box(parent, count, screen_width, screen_height, width=320, dock_reserve=DOCK_RESERVE_PX):
+    """Submenu beside its parent row. Flip left, and stop above the dock."""
     screen_width = max(320, int(screen_width or 1440))
     screen_height = max(240, int(screen_height or 900))
     count = max(1, int(count or 1))
     width = min(int(width or 320), max(220, screen_width - 24))
     row_h = parent.get("row_h", 36)
-    height = min(count * row_h + 16, max(120, screen_height - 24))
+    bottom = max(24, screen_height - max(0, int(dock_reserve or 0)))
+    height = min(count * row_h + 36, max(140, bottom - 16))
     right = int(parent["x"]) + int(parent["width"]) + 6
     if right + width > screen_width - 8:
         right = max(8, int(parent["x"]) - width - 6)
     y = int(parent.get("row_y", parent["y"]))
-    if y + height > screen_height - 8:
-        y = max(8, screen_height - height - 8)
+    if y + height > bottom - 8:
+        y = max(8, bottom - height - 8)
     return {"x": right, "y": y, "width": width, "height": height, "row_h": row_h}
 
 
@@ -10717,15 +10718,18 @@ for name, icon, desktop_id, category in items:
         groups.append((category, []))
     groups[-1][1].append((name, icon, desktop_id))
 
-BG = "#f4f7fc"
-ROW = "#f4f7fc"
-HOVER = "#e4ebf6"
-INK = "#1c2430"
-MUTED = "#5d6b80"
-LINE = "#d5deea"
+# macOS-like frosted card. X11 Tk cannot punch a transparent hole, so the
+# window itself is the translucent card and picom clips the large radius.
+FROST = "#f4f6fa"
+INK = "#1d1d1f"
+MUTED = "#6e6e73"
+ACCENT = "#0a84ff"
+SEARCH_BG = "#e7e9ee"
+RADIUS = 16
+INSET = 6
 
-root = tk.Tk()
-root.configure(bg=BG)
+root = tk.Tk(className="MaclawMenu")
+root.configure(bg=FROST)
 root.overrideredirect(True)
 root.resizable(False, False)
 try:
@@ -10733,13 +10737,13 @@ try:
 except tk.TclError:
     pass
 try:
-    root.attributes("-alpha", 0.96)
+    root.attributes("-alpha", 0.94)
 except tk.TclError:
     pass
 result = {"action": "close", "value": ""}
 images = []
 query = tk.StringVar()
-child = {"win": None}
+child = {"win": None, "category": "", "row": None}
 inside = {"n": 0}
 
 def finish(action, value=""):
@@ -10750,6 +10754,112 @@ def finish(action, value=""):
     except tk.TclError:
         pass
     root.quit()
+
+def rounded(canvas, x1, y1, x2, y2, radius, fill, tag=""):
+    radius = max(0, min(int(radius), int((x2 - x1) / 2), int((y2 - y1) / 2)))
+    points = [
+        x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
+        x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
+        x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, fill=fill, outline=fill, tags=tag or ())
+
+def paint_card(canvas):
+    canvas.delete("card")
+    w, h = max(0, canvas.winfo_width()), max(0, canvas.winfo_height())
+    if w < 8 or h < 8:
+        return
+    rounded(canvas, 1, 1, w - 2, h - 2, RADIUS, "#ffffff", "card")
+    rounded(canvas, 2, 2, w - 3, h - 3, RADIUS - 1, FROST, "card")
+    canvas.tag_lower("card")
+
+def round_shell(parent):
+    # Frost canvas, not a color-key hole. picom clips the window radius.
+    canvas = tk.Canvas(parent, bg=FROST, highlightthickness=0, borderwidth=0)
+    canvas.pack(fill="both", expand=True)
+    panel = tk.Frame(canvas, bg=FROST)
+    window_id = canvas.create_window(8, 8, window=panel, anchor="nw")
+    def fit(event):
+        paint_card(canvas)
+        canvas.itemconfigure(window_id, width=max(20, event.width - 16), height=max(20, event.height - 16))
+    canvas.bind("<Configure>", fit)
+    return panel
+
+def round_pill(parent):
+    holder = tk.Frame(parent, bg=FROST, height=34)
+    holder.pack(fill="x", padx=8, pady=(8, 0))
+    holder.pack_propagate(False)
+    canvas = tk.Canvas(holder, bg=FROST, highlightthickness=0, borderwidth=0, height=34)
+    canvas.pack(fill="both", expand=True)
+    field = tk.Frame(canvas, bg=SEARCH_BG)
+    window_id = canvas.create_window(14, 4, window=field, anchor="nw", height=26)
+    def fit(event):
+        canvas.delete("pill")
+        rounded(canvas, 1, 2, event.width - 2, 32, 15, SEARCH_BG)
+        canvas.itemconfigure(window_id, width=max(20, event.width - 28))
+        canvas.tag_lower("pill")
+    canvas.bind("<Configure>", fit)
+    field.canvas = canvas
+    return field
+
+def hover(row, on):
+    mark = row.mark
+    if on:
+        mark.itemconfigure(row.chip, fill=ACCENT, outline=ACCENT)
+        for widget in row.parts:
+            try:
+                widget.configure(bg=ACCENT, fg="#ffffff")
+            except tk.TclError:
+                pass
+    else:
+        mark.itemconfigure(row.chip, fill=FROST, outline=FROST)
+        colors = {"label": INK, "arrow": MUTED, "glyph": FROST}
+        for widget in row.parts:
+            try:
+                widget.configure(bg=FROST, fg=colors.get(getattr(widget, "role", ""), INK))
+            except tk.TclError:
+                pass
+
+def menu_row(parent, text, photo, arrow=False):
+    row = tk.Frame(parent, bg=FROST, height=box["row_h"])
+    row.pack(fill="x", pady=1)
+    row.pack_propagate(False)
+    mark = tk.Canvas(row, bg=FROST, highlightthickness=0, borderwidth=0)
+    mark.place(x=INSET, y=2, relwidth=1, width=-INSET * 2, height=box["row_h"] - 4)
+    chip = rounded(mark, 0, 0, 180, box["row_h"] - 4, 8, FROST)
+    def resize(event, mark=mark, chip=chip):
+        mark.coords(chip, 8, 0, max(16, event.width - 8), 0, event.width, 0, event.width, 8,
+                    event.width, max(8, event.height - 8), event.width, event.height,
+                    max(16, event.width - 8), event.height, 8, event.height, 0, event.height, 0, max(8, event.height - 8), 0, 8, 0, 0)
+    mark.bind("<Configure>", resize)
+    parts = []
+    if photo is not None:
+        glyph = tk.Label(row, image=photo, bg=FROST)
+        glyph.role = "glyph"
+        glyph.place(x=14, rely=0.5, anchor="w")
+        parts.append(glyph)
+    label = tk.Label(row, text=text, bg=FROST, fg=INK, anchor="w", font=("Noto Sans CJK SC", 11))
+    label.role = "label"
+    label.place(x=44 if photo is not None else 16, rely=0.5, anchor="w")
+    parts.append(label)
+    if arrow:
+        caret = tk.Label(row, text="›", bg=FROST, fg=MUTED, font=("Noto Sans CJK SC", 14))
+        caret.role = "arrow"
+        caret.place(relx=1, x=-16, rely=0.5, anchor="e")
+        parts.append(caret)
+    for widget in parts:
+        widget.lift()
+    row.mark, row.chip, row.parts = mark, chip, parts
+    return row, parts
+
+def bind_menu(row, parts, enter, leave, click):
+    # The highlight canvas sits under the text. Bind it too, or the gap
+    # beside a short name never opens the submenu.
+    for widget in (row, row.mark) + tuple(parts):
+        widget.bind("<Enter>", enter)
+        widget.bind("<Leave>", leave)
+        if click is not None:
+            widget.bind("<Button-1>", click)
 
 def photo_for(path):
     if not path or not os.path.isfile(path):
@@ -10763,22 +10873,25 @@ def photo_for(path):
 
 def place_child(win, row_y, count_n):
     # Sit beside the parent row, aligned to that row, not covering it.
-    # A short category list must not push the child down over the dock.
+    # Stop above the dock instead of using the full screen height.
     width = min(320, max(220, box["screen_w"] - 24))
-    height = min(max(1, count_n) * box["row_h"] + 16, max(120, box["screen_h"] - 24))
+    bottom = max(24, box["screen_h"] - box.get("dock", 56))
+    height = min(max(1, count_n) * box["row_h"] + 36, max(140, bottom - 16))
     x = box["x"] + box["width"] + 6
     if x + width > box["screen_w"] - 8:
         x = max(8, box["x"] - width - 6)
     y = int(row_y)
     if y < 8:
         y = box["y"]
-    if y + height > box["screen_h"] - 8:
-        y = max(8, box["screen_h"] - height - 8)
+    if y + height > bottom - 8:
+        y = max(8, bottom - height - 8)
     win.geometry("%dx%d+%d+%d" % (width, height, x, y))
 
 def close_child():
     win = child["win"]
     child["win"] = None
+    child["category"] = ""
+    child["row"] = None
     if win is not None:
         try:
             win.destroy()
@@ -10789,19 +10902,23 @@ def open_child(category, apps, row_y):
     close_child()
     if not apps:
         return
-    win = tk.Toplevel(root)
+    try:
+        win = tk.Toplevel(root, class_="MaclawMenu")
+    except tk.TclError:
+        win = tk.Toplevel(root)
     child["win"] = win
-    win.configure(bg=BG)
+    win.configure(bg=FROST)
     win.overrideredirect(True)
     try:
         win.attributes("-topmost", True)
-        win.attributes("-alpha", 0.96)
+        win.attributes("-alpha", 0.94)
     except tk.TclError:
         pass
     place_child(win, row_y, len(apps))
-    canvas = tk.Canvas(win, bg=BG, highlightthickness=0, borderwidth=0)
-    canvas.pack(fill="both", expand=True)
-    frame = tk.Frame(canvas, bg=BG)
+    shell = round_shell(win)
+    canvas = tk.Canvas(shell, bg=FROST, highlightthickness=0, borderwidth=0)
+    canvas.pack(fill="both", expand=True, padx=4, pady=6)
+    frame = tk.Frame(canvas, bg=FROST)
     window_id = canvas.create_window((0, 0), window=frame, anchor="nw")
     def fit(_event=None):
         canvas.configure(scrollregion=canvas.bbox("all") or (0, 0, 0, 0))
@@ -10815,37 +10932,10 @@ def open_child(category, apps, row_y):
     canvas.bind("<Button-5>", wheel)
     frame.pack_propagate(True)
     for name, icon, desktop_id in apps:
-        row = tk.Frame(frame, bg=ROW, height=box["row_h"])
-        row.pack(fill="x", pady=1)
-        row.pack_propagate(False)
-        photo = photo_for(icon)
-        if photo is not None:
-            glyph = tk.Label(row, image=photo, bg=ROW)
-            glyph.pack(side="left", padx=(8, 6))
-        label = tk.Label(row, text=name, bg=ROW, fg=INK, anchor="w", font=("Noto Sans CJK SC", 10))
-        label.pack(side="left", fill="x", expand=True)
-        def enter(_event, widgets=(row,)):
-            for widget in row.winfo_children() + [row]:
-                try:
-                    widget.configure(bg=HOVER)
-                except tk.TclError:
-                    pass
-        def leave(_event, widgets=(row,)):
-            for widget in row.winfo_children() + [row]:
-                try:
-                    widget.configure(bg=ROW)
-                except tk.TclError:
-                    pass
+        row, parts = menu_row(frame, name, photo_for(icon))
         def launch(_event, desktop_id=desktop_id):
             finish("launch", desktop_id)
-        for widget in (row, label):
-            widget.bind("<Enter>", enter)
-            widget.bind("<Leave>", leave)
-            widget.bind("<Button-1>", launch)
-        if photo is not None:
-            glyph.bind("<Enter>", enter)
-            glyph.bind("<Leave>", leave)
-            glyph.bind("<Button-1>", launch)
+        bind_menu(row, parts, lambda _event, row=row: hover(row, True), lambda _event, row=row: hover(row, False), launch)
     win.bind("<Enter>", lambda _event: inside.__setitem__("n", inside["n"] + 1))
     win.bind("<Escape>", lambda _event: finish("close"))
 
@@ -10863,64 +10953,55 @@ def paint():
     searching = bool(" ".join(query.get().split()))
     if searching:
         if not found:
-            empty = tk.Label(body, text="没有匹配的应用", bg=BG, fg=MUTED, anchor="w", font=("Noto Sans CJK SC", 10))
+            empty = tk.Label(body, text="没有匹配的应用", bg=FROST, fg=MUTED, anchor="w", font=("Noto Sans CJK SC", 10))
             empty.pack(fill="x", padx=12, pady=8)
             return
         for name, icon, desktop_id, _category in found:
-            row = tk.Frame(body, bg=ROW, height=box["row_h"])
-            row.pack(fill="x", pady=1)
-            row.pack_propagate(False)
-            photo = photo_for(icon)
-            if photo is not None:
-                glyph = tk.Label(row, image=photo, bg=ROW)
-                glyph.pack(side="left", padx=(8, 6))
-            label = tk.Label(row, text=name, bg=ROW, fg=INK, anchor="w", font=("Noto Sans CJK SC", 10))
-            label.pack(side="left", fill="x", expand=True)
+            row, parts = menu_row(body, name, photo_for(icon))
             def launch(_event, desktop_id=desktop_id):
                 finish("launch", desktop_id)
-            targets = [row, label] + ([glyph] if photo is not None else [])
-            for widget in targets:
-                widget.bind("<Button-1>", launch)
+            bind_menu(row, parts, lambda _event, row=row: hover(row, True), lambda _event, row=row: hover(row, False), launch)
         return
     shown = groups
     for category, apps in shown:
-        row = tk.Frame(body, bg=ROW, height=box["row_h"])
-        row.pack(fill="x", pady=1)
-        row.pack_propagate(False)
-        label = tk.Label(row, text=category, bg=ROW, fg=INK, anchor="w", font=("Noto Sans CJK SC", 11))
-        label.pack(side="left", fill="x", expand=True, padx=(12, 4))
-        arrow = tk.Label(row, text="›", bg=ROW, fg=MUTED, font=("Noto Sans CJK SC", 14))
-        arrow.pack(side="right", padx=(0, 10))
+        row, parts = menu_row(body, category, None, arrow=True)
         def enter(_event, category=category, apps=apps, row=row):
-            for widget in row.winfo_children() + [row]:
-                try:
-                    widget.configure(bg=HOVER)
-                except tk.TclError:
-                    pass
-            open_child(category, apps, row.winfo_rooty())
-        def leave(_event, row=row):
-            for widget in row.winfo_children() + [row]:
-                try:
-                    widget.configure(bg=ROW)
-                except tk.TclError:
-                    pass
-        def click(_event, category=category, apps=apps, row=row):
-            if " ".join(query.get().split()) and len(apps) == 1:
-                finish("launch", apps[0][2])
+            prev = child["row"]
+            if prev is not None and prev is not row:
+                hover(prev, False)
+            hover(row, True)
+            if child["category"] == category and child["win"] is not None:
                 return
             open_child(category, apps, row.winfo_rooty())
-        for widget in (row, label, arrow):
-            widget.bind("<Enter>", enter)
-            widget.bind("<Leave>", leave)
-            widget.bind("<Button-1>", click)
+            child["category"] = category
+            child["row"] = row
+        def leave(event, row=row, category=category):
+            x, y = event.x_root, event.y_root
+            if row.winfo_rootx() <= x <= row.winfo_rootx() + row.winfo_width() and row.winfo_rooty() <= y <= row.winfo_rooty() + row.winfo_height():
+                return
+            if child["category"] == category:
+                return
+            hover(row, False)
+        def click(_event, category=category, apps=apps, row=row):
+            enter(_event, category, apps, row)
+        bind_menu(row, parts, enter, leave, click)
 
-search = tk.Entry(root, textvariable=query, relief="flat", bg="#ffffff", fg=INK,
-                   insertbackground=INK, font=("Noto Sans CJK SC", 11))
-search.pack(fill="x", padx=12, pady=(12, 6), ipady=4)
+shell = round_shell(root)
+pill = round_pill(shell)
+search = tk.Entry(pill, textvariable=query, relief="flat", bg=SEARCH_BG, fg=INK,
+                   insertbackground=INK, font=("Noto Sans CJK SC", 11), highlightthickness=0, borderwidth=0)
+search.pack(fill="x", padx=14, ipady=3)
+hint = tk.Label(pill, text="搜索", bg=SEARCH_BG, fg=MUTED, font=("Noto Sans CJK SC", 11))
+hint.place(x=16, y=5)
+def sync_hint(*_args):
+    hint.place_forget() if query.get() else hint.place(x=16, y=5)
+query.trace_add("write", sync_hint)
+hint.bind("<Button-1>", lambda _event: search.focus_set())
+pill.canvas.bind("<Button-1>", lambda _event: search.focus_set())
 search.bind("<KeyRelease>", lambda _event: paint())
 search.bind("<Escape>", lambda _event: finish("close"))
-body = tk.Frame(root, bg=BG)
-body.pack(fill="both", expand=True, padx=6, pady=(0, 8))
+body = tk.Frame(shell, bg=FROST)
+body.pack(fill="both", expand=True, padx=4, pady=(8, 6))
 root.geometry("%dx%d+%d+%d" % (box["width"], box["height"], box["x"], box["y"]))
 paint()
 root.bind("<Escape>", lambda _event: finish("close"))
@@ -10971,8 +11052,10 @@ def start_menu_rows_text(rows):
 
 
 def start_menu_layout_text(layout):
+    layout = dict(layout)
+    layout.setdefault("dock", DOCK_RESERVE_PX)
     return "\n".join("%s=%d" % (key, int(layout[key])) for key in (
-        "x", "y", "width", "height", "row_h", "screen_w", "screen_h",
+        "x", "y", "width", "height", "row_h", "screen_w", "screen_h", "dock",
     )) + "\n"
 
 

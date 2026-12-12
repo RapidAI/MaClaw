@@ -351,17 +351,19 @@ anchor = sup.app_menu_anchor(1440, 900)
 panel = sup.app_menu_panel_box(6, 1440, 900, anchor[0], anchor[1])
 child = sup.app_menu_child_box(dict(panel, row_y=panel["y"] + 36), 5, 1440, 900)
 print(panel["width"] < 400, panel["height"] < 400, panel["y"] + panel["height"] <= anchor[1], panel["x"] >= 0)
-print(child["x"] >= panel["x"] + panel["width"], child["x"] + child["width"] <= 1440, child["y"] + child["height"] <= 900)
+print(child["x"] >= panel["x"] + panel["width"], child["x"] + child["width"] <= 1440, child["y"] + child["height"] <= 900 - sup.DOCK_RESERVE_PX)
 edge = sup.app_menu_child_box({"x": 1200, "y": 700, "width": 280, "height": 200, "row_y": 760, "row_h": 36}, 8, 1440, 900)
-print(edge["x"] + edge["width"] <= 1440, edge["x"] < 1200, edge["y"] + edge["height"] <= 900)
+print(edge["x"] + edge["width"] <= 1440, edge["x"] < 1200, edge["y"] + edge["height"] <= 900 - sup.DOCK_RESERVE_PX)
+low = sup.app_menu_child_box({"x": 80, "y": 760, "width": 280, "height": 200, "row_y": 820, "row_h": 36}, 12, 1440, 900)
+print(low["y"] + low["height"] <= 900 - sup.DOCK_RESERVE_PX)
 script = sup.start_menu_script()
-print("overrideredirect(True)" in script, "Toplevel" in script, "Escape" in script, "name[:11]" not in script, "photo_for" in script, "outside" in script, "not covering" in script, "yview_scroll" in script, "searching" in script, "grab_set_global" not in script)
+print("overrideredirect(True)" in script, "Toplevel" in script, "Escape" in script, "name[:11]" not in script, "photo_for" in script, "outside" in script, "not covering" in script, "yview_scroll" in script, "searching" in script, "grab_set_global" not in script, "rounded" in script, "搜索" in script, "0a84ff" in script, "transparentcolor" not in script, "MaclawMenu" in script, "bind_menu" in script, 'child["category"]' in script, "pill.canvas" in script)
 print("app_grid_show" not in script, "zenity" not in script, "grid(" not in script)
 print(sup.app_menu_command(rows)[-1] == "apps", sup.dock_app_grid.__name__ == "dock_app_grid")
 print("start_menu_show" in sup.dock_start_menu.__code__.co_names, "app_grid_show" not in sup.dock_start_menu.__code__.co_names)
 print("app_grid_show" not in sup.dock_app_grid.__code__.co_names)
 `)
-	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True\nTrue True True True True\nTrue True\nTrue True\nTrue True\nTrue True True True\nTrue True True\nTrue True True\nTrue True True True True True True True True True\nTrue True True\nTrue True\nTrue True\nTrue"
+	want := "True True True True True\nFalse False False False False False False\napplications.dockitem applications\nFalse False False\nTrue True\nTrue True\nTrue\nTrue\nTrue\nTrue\nTrue True\nTrue\nTrue True True True\nTrue True True True True\nTrue True\nTrue\nTrue\nTrue\nTrue True True True True\nTrue\n['libreoffice', '--writer']\nTrue\nTrue True True True\nTrue True True\nTrue\nTrue\nTrue True True True\nTrue True True True\nTrue True True True True True\nTrue True True\nTrue True True True True\nTrue True True True True\nTrue True True True True\nTrue True\nTrue True\nTrue True\nTrue True True True\nTrue True True\nTrue True True\nTrue\nTrue True True True True True True True True True True True True True True True True True\nTrue True True\nTrue True\nTrue True\nTrue"
 	if out != want {
 		t.Fatalf("app grid: %q", out)
 	}
