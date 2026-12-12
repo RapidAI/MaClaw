@@ -293,6 +293,28 @@ func tabooObjectStripPatient(phrase string) string {
 	return phrase
 }
 
+// cleanObjectText 收拾干净「标记之后的那句话」。
+//
+// 收拾两件事：
+//
+//   - 剥掉开头的「用」——「别**用** Python」里那个「用」是标记吃剩的动词，
+//     不是那件事的一部分；
+//   - 去掉句末标点 ——「别用 Python.」里的句点也不是那件事的一部分。
+//
+// **两条写入口必须用同一把尺子**（§19.65）：关键词路（`evidence.go`）与纠正路
+// （`correction.go`）取的是同一句话里的同一个对象 —— 两边各收拾一次，同一句
+// 「以后别用 Python 了」就落成「用 Python」与「Python」两条：画像里同一条禁令
+// 存了两遍（额度 §19.3），两路记下的也不是同一个结论。
+func cleanObjectText(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "用")); rest != trimmed {
+		trimmed = rest
+	}
+	// 句末的标点不是对象的一部分（英文尤其明显：「Never use Python.」）。
+	trimmed = strings.TrimRight(trimmed, ".!?,;：:")
+	return strings.TrimSpace(trimmed)
+}
+
 // tabooObjectStripScope 剥掉对象开头或结尾的一个立场词。
 //
 // 立场词夹在触发词与那件事中间时（中文「不要每次都写测试」、英文
@@ -432,6 +454,9 @@ var tabooHeadTailWords = []string{"就", "也", "啊", "呀", "呢", "吧", "了
 // 的那件事。
 func extractTabooObject(clause string, keyword string) string {
 	tail := extractSignalObject(clause, keyword)
+	// 与纠正路同一把尺子（§19.65）：同一句话里的同一个对象，两边不能收拾出
+	// 两个字符串（「用 Python」与「Python」）—— 画像里那就会多一条重复的雷区。
+	tail = cleanObjectText(tail)
 	// 触发词**后面**什么都没说时，extractSignalObject 兜底返回的就是触发词
 	// 本身（「以后别再」→「别再」）。那是**标记**不是那件事 —— 记下来是一条
 	// 用户没说过的话（「别再」当雷区），还挡不住任何候选。

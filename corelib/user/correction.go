@@ -312,9 +312,7 @@ func cleanCorrectionObject(object string) string {
 		object = object[:cut]
 	}
 	object = strings.TrimSpace(object)
-	if trimmed := strings.TrimSpace(strings.TrimPrefix(object, "用")); trimmed != object {
-		object = trimmed
-	}
+	object = cleanObjectText(object)
 	for _, suffix := range []string{"了", "吧", "哦", "啊"} {
 		object = strings.TrimSuffix(object, suffix)
 	}

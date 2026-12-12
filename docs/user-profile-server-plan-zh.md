@@ -3023,6 +3023,9 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | 指件指示词（「这个 / 那个」）不剥 | **没做**（2026-12-12，§19.97 第七节）：「以后别再改这个项目了」折出来是「这个项目」—— 剥成「项目」会清空整张推荐表 | 宁可漏、不可错（§10.3）；剥的是**指类**指示词（「那种 / 这种 / 这类」，§19.97 第三节） |
 | 「每次」不算一次性吐槽 | **✓ 已做**（2026-12-13，§19.103）：立场词表认「每次」（立场成立，那句话不再被整句跳过）+ 折词那把尺子把它从对象两头剥掉（折出「测试」不是「每次都写测试」这种死关键词）—— 两处共用**一份**词表（§19.65） | —— |
 | 雷区对象里的「我」与客套话没剥（折出「我需求」「邮件给我」这种死关键词） | **✓ 已做**（2026-12-13，§19.105）：末尾的客套话（「给我」）与说话人自己（「我」「我们」）剥掉，动作词后面紧跟的受事代词也剥掉（问我需求 → 需求）；剥成半截词（「提醒」→「醒」）就不剥 | —— |
+| 雷区的**两条写入口**落成两条（同一句禁令存两遍） | **✓ 已做**（2026-12-13，§19.107）：关键词路与纠正路改用**同一把**尺子取对象（`cleanObjectText`）—— 同一句「以后别用 Python 了」不再落成「用 Python」与「Python」两条 | —— |
+| 用户**没法解除**一条雷区 | **没做**（2026-12-13，§19.107 第六节）：§19.69 的口径是「雷区说过就不该过期 —— 要解除得由用户显式纠正或直接删掉」，但代码里**既没有删通路**，显式纠正也**只加不减**（`ApplyCorrection` 不动雷区）：用户说「以后用 Python 了」，那条永不过期的硬过滤还挂着，而画像同时又记着「偏好语言 = Python」（§17.1 的第三类离谱项） | 要先定「什么算解除」：用户改口说「以后用 Python 了」算不算？「Python 和 Go 都用」**不算**（那不是解除，是并用）。这条要单独一轮 |
+| 词表没覆盖「用中文回答」这种说法 | **没做**（2026-12-13，§19.107 第八节）：沟通方式的词表只收了「中文回我」—— 用户说「以后一律用中文回答」时**什么都不记**（立场词「一律」是认得的，「以后一律用 Rust 写服务」就认得；缺的是这个说法本身） | 词表是「说法」的集合，不是「意思」的集合 —— 补词是安全的（多认一种说法，不会认错），但要一条钉子钉住新说法 |
 | 长期否定（「以后不写 X」）没落成雷区 | **没做**（2026-12-12，§19.95 第五节）：「以后不写 Python」这类句子照旧**不落** —— 它原先会被记成**正面偏好**「偏好语言 = Python」，那是 §17.1 的第三类离谱项，§19.95 已经堵上；现在它什么都不记 | 通用否定（「不 + 动词」）只用来**挡掉正面偏好**，不加进雷区标记表 —— 猜错一次就是一条永不过期的**硬过滤**（§10.3 的「宁可漏、不可错」）。那正是上一行那条缺口的另一半：批量路要能落雷区，得先让模型回传出处 |
 
 ---
@@ -3932,6 +3935,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
 | 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:94` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:473` `extractTabooObject`、`corelib/user/correction.go:155`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
 | 雷区对象里的「我」与客套话要剥掉（§19.105） | `corelib/user/taboo_object.go:256` `tabooObjectStripTrailing`（末尾的客套话与说话人自己）/ `:279` `tabooObjectStripPatient`（动作词后面紧跟的受事代词）/ `:245` `tabooObjectTooShort`（剥成半截词就不剥）/ `:221` `tabooObjectPronounWords` | ✓ 折出来的词要真的能挡住那件事（§11.5） —— 轮七十六 §19.105 |
+| 雷区的两条写入口要用**同一把**尺子取对象（§19.107） | `corelib/user/taboo_object.go:308` `cleanObjectText`（剥掉标记吃剩的「用」+ 句末标点）—— 关键词路 `corelib/user/evidence.go:473` `extractTabooObject` 与纠正路 `corelib/user/correction.go:309` `cleanCorrectionObject` 都调它 | ✓ 同一句禁令只落一条 —— 轮七十七 §19.107 |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
 
 **这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
@@ -7052,7 +7056,7 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 | 采集面（关键词路） | `corelib/user/evidence.go:473` `extractTabooObject` |
 | 采集面（纠正路） | `corelib/user/correction.go:155` |
 | 消费面 | `guiapp/bubao_profile_recall.go:112` —— 只剩**薄封装**，尺子本体不在 guiapp 了 |
-| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:399` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
+| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:421` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
 | 雷区对象里的代词与客套话 | `corelib/user/taboo_object.go:221` `tabooObjectPronounWords`（谁） / `:256` `tabooObjectStripTrailing`（末尾） / `:279` `tabooObjectStripPatient`（动作词后面的受事） / `:245` `tabooObjectTooShort`（剥成半截就不剥） / `:232` `tabooObjectBreaksWord`（别把「自我」拆了） |
 
 为什么必须共用一把：采集端说「这里没有内容词」而消费端折出来还有（或反过来），画像里
@@ -7663,5 +7667,134 @@ flake），**本轮改动没有新增任何一条**。
   部署的前端 prebuild 末步（绑定漂移守门）报的也还是那个 `GetDesktopBotConversation`，
   与本轮画像改动无关；
 - 换装脚本那 1 秒等待没修（这轮又没撞上）。
+
+---
+---
+## §19.107 轮七十七：雷区的**两条写入口** —— 同一句禁令落成两条
+
+这一轮接着查**采集端**：把真实句子喂进采集器，看**两条写入口**（关键词路
+`evidence.go` 与纠正路 `correction.go`）各记下了什么。查出**一处真缺陷**与
+**一处更大的缺口**。
+
+### 一、探针查出的事实
+
+| 用户说的 | 纠正路记下 | 关键词路记下 | 画像里落下 |
+| --- | --- | --- | --- |
+| 以后别用 Python 了 | taboos=Python | 「用 Python」 | **两条**：[Python, 用 Python] |
+| 以后不要用 Python 了，改用 Go | taboos=Python | 「用 Python」 | **两条** |
+| 以后都用 Go，不用 Python | taboos=Python | （没命中） | 一条 ✓ |
+| 以后别再写测试了，改用 Go 写 | taboos=写测试 | 「写测试」 | 一条 ✓（本来就一致） |
+
+**后果不只是多一条**：
+
+- 额度按取值个数算（§19.3）—— 同一条禁令占两份；
+- 画像里用户看到两条几乎一样的雷区；
+- **两路记下的不是同一个结论**（§19.65：同一维度只有一把尺子）；
+- 雷区是**永不过期**的硬过滤（TTL=0，§11.5），多一条就是多一道永远撤不掉的过滤。
+
+### 二、根因：两边各收拾一次
+
+两条路取的是**同一句话里的同一个对象**，但收拾的动作不一样：
+
+| | 纠正路 | 关键词路 |
+| --- | --- | --- |
+| 取对象 | 正则捕获「用 Python 了」 | 触发词「以后别」之后的「用 Python 了」 |
+| 收拾 | `cleanCorrectionObject`：截到标点 → **剥掉开头的「用」** → 去句尾语气词 → 去句末标点 | `extractSignalObject`：截到标点 → 去句尾语气词 → 截到 24 字 —— **不剥「用」** |
+
+差的就是那一个「用」：**它是标记吃剩的动词**（「别**用** Python」），不是那件事的
+一部分。纠正路剥了，关键词路没剥。
+
+句末标点也一样：纠正路去掉「.!?;:：」，关键词路不去 —— 「以后别用 Python.」落成
+「用 Python.」与「Python」两条。
+
+### 三、修法：共用同一把尺子
+
+`corelib/user/taboo_object.go:308` 新增 `cleanObjectText`：**剥掉开头的「用」+ 去掉
+句末标点**。两条写入口都调它 ——
+
+| 调用点 | 原来 | 现在 |
+| --- | --- | --- |
+| 关键词路 `corelib/user/evidence.go:473` `extractTabooObject` | 原始对象（「用 Python」） | `cleanObjectText` → 「Python」 |
+| 纠正路 `corelib/user/correction.go:309` `cleanCorrectionObject` | 自己剥「用」 | 调 `cleanObjectText` |
+
+**匹配面一个字都没变**：折词那把尺子本来就把「用」当动作词剥掉（「用 Python」→
+「Python」），落库换成「Python」之后折出来还是「Python」 ✓ —— 变的只是画像里那条
+重复的取值。
+
+### 四、顺带记下一处更大的缺口：用户**没法解除**一条雷区
+
+探针还查出一件事：**用户改口撤不掉雷区**。
+
+| 顺序 | 画像 |
+| --- | --- |
+| 以后别用 Python 了 | taboos=[Python, 用 Python] |
+| 以后用 Python 了 | taboos=**还在**，langs=[Python] |
+
+§19.69 的口径是「雷区说过就不该过期 —— **要解除得由用户显式纠正或直接删掉**」，但
+代码里**既没有删通路**（guiapp 里没有任何删除画像取值的接口），显式纠正也**只加不减**
+（`ApplyCorrection` 不动雷区）。结果是画像**同时**说「禁用 Python」和「偏好 Python」
+（§17.1 的第三类离谱项），而那条禁令是永不过期的硬过滤。
+
+这一轮**不动它** —— 要先定「什么算解除」：用户改口说「以后用 Python 了」算不算？
+「Python 和 Go 都用」**不算**（那不是解除，是并用）。判据定不下来就写代码，猜错一次
+就是**撤错一条用户明说的禁令**。记进 §19.44 第六节，下一轮单独做。
+
+### 五、钉子与 A/B
+
+`corelib/user/taboo_writepath_test.go`（3 条）：
+
+- `TestTheTwoWritePathsStoreTheSameBan` —— 同一句话，两条写入口必须落成**同一条**；
+- `TestTheTrailingPunctuationIsNotPartOfTheBan` —— 句末标点不是那件事的一部分；
+- `TestThePositiveCorrectionStillResolvesTheLanguage` —— **护栏**：共用那把尺子不能把
+  **正向**的纠正弄坏（「以后用 Go 写服务」还得认得出偏好语言 Go）。
+
+`guiapp/profile_taboo_writepath_test.go`（2 条）：
+
+- `TestProfileTabooFromBothWritePathsIsOneEntry` —— 采集端落库后，雷区只有一条；
+- `TestProfileTabooStillBlocksThePythonCandidate` —— **端到端**：那条候选得被挡下来。
+
+A/B 四向（每个方向都红、基线全绿）：
+
+| 撤掉哪一处 | 会红的钉子 |
+| --- | --- |
+| M1 关键词路不调共用尺子 | `TestTheTwoWritePathsStoreTheSameBan` + `TestTheTrailingPunctuationIsNotPartOfTheBan` |
+| M2 共用尺子不剥开头的「用」 | 同上两条 |
+| M3 共用尺子不去句末标点 | `TestTheTrailingPunctuationIsNotPartOfTheBan` |
+| M4 纠正路不调共用尺子 | `TestTheTwoWritePathsStoreTheSameBan` + `TestTheTrailingPunctuationIsNotPartOfTheBan` |
+
+**没有多余守卫**：新函数里那道空值检查 A/B 掏空它用例不红 → 撤掉。
+
+### 六、验收结果
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 4.645s / 0.223s |
+| `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 18.995s |
+| `guiapp` 全包（`-short`；判据按 §19.100 —— 数 `-v` 里的 `--- FAIL:` 行，不看包级 `ok`） | ⚠️ 658.815s / **6972 PASS / 72 条 FAIL**，**画像相关 0 条** —— 与轮七十三~七十六同一批 Windows 环境型 flake（§19.102 第五节），本轮改动**没有新增任何一条** |
+| A/B 四向 | ✅ 每个方向都红、基线全绿 |
+| §19.62 落点表断言 | ✅ 103 条（原 102 条 + 本轮新增 1 条）mismatched 0 |
+| gofmt | ✅ |
+
+### 七、这一轮对文档既有表述的更正（出处）
+
+| 哪一处 | 原来 | 现在 |
+| --- | --- | --- |
+| §19.101 那张「角色」表里的 `corelib/user/taboo_object.go:399` | `:399` | `:421` |
+| §19.44 第六节「雷区的两条写入口落成两条」 | （**没有这一行**） | **补一行**，状态「✓ 已做（2026-12-13，§19.107）」 |
+| §19.44 第六节「用户没法解除一条雷区」 | （**没有这一行**） | **补一行**，状态「**没做**」—— 判据要先定 |
+
+### 八、这一轮仍然没有解决的
+
+- **用户没法解除一条雷区**（第四节，§19.44 第六节已记）—— 判据（「什么算解除」）要先定；
+- 「以后一律用中文回答」什么都不记 —— **不是立场词的问题**（「以后一律用 Rust 写服务」是
+  认得的），是沟通方式的词表只收了「中文回我」这一种说法（§19.44 第六节已记）；
+- 「以后一律用 Rust 写服务」会被纠正路记成**两条** correction（同一个维度、同一个值）——
+  落库去重了，画像里只是一条；
+- 指件指示词（「这个 / 那个」）不剥 —— **有意**（§19.97 第七节）；
+- 长期否定与 LLM 批量路提的雷区不落 —— 要等协议能回传出处（§19.87 的另一半）；
+- §19.43 步骤 7 剩下两条 IM 动作 + 真机验 `prompt_profile_skipped`（要一台配了 IM 的机器）；
+- 真机批次 1~4 与「切 on」（要一台有可用 LLM 端点的机器）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推**；
+- 换装脚本那 1 秒等待没修。
 
 ---
