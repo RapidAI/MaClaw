@@ -3019,6 +3019,9 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | 取值级时效（每条取值按自己的时刻过期） | **✓ 已做**（2026-12-12，§19.76）：每条取值带自己的时刻，过期按自己的算；存量只补多值维度 | —— |
 | 存量多值维度里存着的整串取值 | **✓ 已做**（2026-12-12，§19.75）：迁移按 §19.72 那把尺子拆开，落在写那条路上，只读诊断不碰，off 档不做 | —— |
 | LLM 批量路提的雷区**不落** —— 协议没改 | **没做**（2026-12-12，§19.87 的一半）：这一轮只把「不落」这条守住 —— 模型仍然会提雷区（提示词的维度表里还有它），只是不落 | 要让它提得准，得让模型**回传出处**（改批量抽取的协议），且模型的配合度不可控。雷区是硬过滤 + 永不过期，先按「只认确定性来源」守着 |
+| 雷区对象取错跨度（对象在触发词**之前**） | **没做**（2026-12-12，§19.97 第七节）：「以后那种报告就别再给我弄了」记成「给我弄」—— 触发词后面没有内容时取不到那件事 | 修它要猜「那一句到底禁的是哪件事」，猜错一次就是一条**永不过期的硬过滤**（§10.3 的「宁可漏、不可错」） |
+| 指件指示词（「这个 / 那个」）不剥 | **没做**（2026-12-12，§19.97 第七节）：「以后别再改这个项目了」折出来是「这个项目」—— 剥成「项目」会清空整张推荐表 | 宁可漏、不可错（§10.3）；剥的是**指类**指示词（「那种 / 这种 / 这类」，§19.97 第三节） |
+| 「每次」不算一次性吐槽 | **没做**（2026-12-12，§19.97 第七节）：「不要每次都写测试」现在什么都不记 —— 「每次都」= 总是，是长期立场；顺带那条的对象「每次都写测试」本身也是死关键词 | 立场表（`standingScopePattern`）与一次性表（`oneOffScopePattern`）都还没认「每次」 |
 | 长期否定（「以后不写 X」）没落成雷区 | **没做**（2026-12-12，§19.95 第五节）：「以后不写 Python」这类句子照旧**不落** —— 它原先会被记成**正面偏好**「偏好语言 = Python」，那是 §17.1 的第三类离谱项，§19.95 已经堵上；现在它什么都不记 | 通用否定（「不 + 动词」）只用来**挡掉正面偏好**，不加进雷区标记表 —— 猜错一次就是一条永不过期的**硬过滤**（§10.3 的「宁可漏、不可错」）。那正是上一行那条缺口的另一半：批量路要能落雷区，得先让模型回传出处 |
 
 ---
@@ -3907,7 +3910,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D27 | 层序：画像 → 本机项目 → 固定表 | `guiapp/app_profile_suggestions.go:126`（profile）/ `:143`（project）/ 其余归固定表 | ✓ |
 | D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
 | D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
-| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:208` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
+| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:251` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
 | D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:377`（注入点）/ `:741`（写出点） | ✓ |
 | D32 | 四阶段分期 | §17（实现顺序） | ✓ |
 | D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
@@ -4253,7 +4256,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 
 #### 缺陷一：汉字被当成「词内字符」—— 画像取值在中文语境下永远匹配不上
 
-`guiapp/bubao_profile_recall.go` 的 `bubaoProfileWordRune`（现在在 `:564`）用 `unicode.IsLetter(r) || unicode.IsNumber(r)` 判「这个词内字符」—— **汉字也是 letter**。于是：
+`guiapp/bubao_profile_recall.go` 的 `bubaoProfileWordRune`（现在在 `:609`）用 `unicode.IsLetter(r) || unicode.IsNumber(r)` 判「这个词内字符」—— **汉字也是 letter**。于是：
 
 | 场景 | 期望 | 实际 |
 | --- | --- | --- |
@@ -4274,7 +4277,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 
 **这一轮改了 M8 雷区的实际行为**：ASCII 取值（`PDF`、`Java`、`Go`）在中文语境下现在会被拦下，以前不会。守门本身（`bubaoProfileStockPhrases` / `bubaoProfileLeaksInternals` / 点名守门 / 依据接地）一个字都没动。
 
-四处「画像取值 → 项目名/标签」的匹配（`bubao_profile_recall.go:412`、`:424`，`app_profile_suggestions.go:349`、`:420`）**全走同一对函数**，所以是一处判据、一处修法。
+四处「画像取值 → 项目名/标签」的匹配（`bubao_profile_recall.go:550`、`:554`，`app_profile_suggestions.go:349`、`:420`）**全走同一对函数**，所以是一处判据、一处修法。
 
 #### 缺陷二：只读诊断在老库上把「有画像」报成「没有」
 
@@ -5473,7 +5476,7 @@ M8 自己那份在 guiapp 侧：
 | D13 | `corelib/user/dimensions.go:151` / `:162` | `:164` / `:175` |
 | D16 | `guiapp/bubao_profile.go:1500` | `:1511`（类型在 `guiapp/bubao_profile_decision.go:683`） |
 | D18 | `corelib/user/dimensions.go:112-140` | `:114` 起（表体到 `:190`） |
-| D30 | `guiapp/bubao_profile_recall.go:206` | `:208` `empty()` |
+| D30 | `guiapp/bubao_profile_recall.go:249` | `:208` `empty()` |
 | D35 | `guiapp/bubao_profile.go:1691`；`bubao_profile_rerank.go:218` | `:1702`；`:219` |
 | 周边「排序触顶」 | `guiapp/bubao_profile_rerank.go:218` | `:219` |
 | 周边「隐私红线」 | `guiapp/app_profile_sync.go:740` `StripLocalPaths` | `:740` 是**调用点**，定义在 `corelib/user/privacy.go:51` |
@@ -5491,7 +5494,7 @@ M8 自己那份在 guiapp 侧：
    `CorrectDimensionWithEvidence`（`:426`）、`RecordFeedback`（`corelib/user/feedback.go:116`）、
    `MergeDimension`（`:936`）。
 4. **条数上限 + 存量归一（轮六十）— 成立，三面同一把尺子**：`PromptValues` 在提示词面（`:531`）、
-   人层面（`:571`）、推荐面（`guiapp/bubao_profile_recall.go:187`）三处**全部**调用。
+   人层面（`:571`）、推荐面（`guiapp/bubao_profile_recall.go:230`）三处**全部**调用。
 5. **只读（轮六十一）— 成立，doctor 走的就是这条路**：`ProfileCheckAt` → `LocalProfileFacts` →
    `openUserModelStoreReadOnly` → `readOnlyDSN`（`mode=ro`），全链路没有读写连接。
 6. **纠正的证据由调用方给（轮五十五）— 成立**：`CorrectDimensionWithEvidence`（`:397`），只有调用方
@@ -5541,7 +5544,7 @@ M8 自己那份在 guiapp 侧：
 §19.77 定的是「条数上限只作用在渲染面」：库里一条都不删，进上下文（提示词 / 人层 / 推荐）时
 最多十条。轮六十把这条实现落在 `Dimension.PromptValues`（`corelib/user/model.go:709`，上限常量
 `maxPromptValues = 10` 在 `:696`），三个渲染面都走它（提示词 `:531`、人层 `:571`、推荐
-`guiapp/bubao_profile_recall.go:186`）。
+`guiapp/bubao_profile_recall.go:229`）。
 
 **但渲染面之外还有一条路，这条路上「带全部」没人守。**
 
@@ -5579,7 +5582,7 @@ M8 自己那份在 guiapp 侧：
 | --- | --- | --- |
 | 提示词（`FormatForPrompt`） | ✅ 套（`corelib/user/model.go:531`） | `corelib/user/value_cap_test.go` 5 条 |
 | 人层（`FormatHumanLayer`） | ✅ 套（`:571`） | `corelib/user/value_cap_test.go:174`（轮六十三） |
-| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:186`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
+| 推荐（`bubaoProfileDimensionValues`） | ✅ 套（`guiapp/bubao_profile_recall.go:229`） | `guiapp/profile_recall_value_cap_test.go:29`（轮六十三） |
 | **上云那份**（`profileSyncDocument`） | ❌ **不套**（应该不套） | `guiapp/profile_sync_value_cap_test.go`（**本轮**） |
 
 ### 二、回归
@@ -5746,7 +5749,7 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 
 | 项 | 结论 |
 | --- | --- |
-| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:186` |
+| `Dimension.PromptValues`（`corelib/user/model.go:709`）三面同尺 | 仍成立：提示词 `:531`、人层 `:571`、推荐 `guiapp/bubao_profile_recall.go:229` |
 | 上云那份带**全部**取值 | 仍成立：`guiapp/app_profile_sync.go:729` `profileSyncDocument` **不经过** `PromptValues`（§19.82 的钉子钉着） |
 | 两条通道的 shadow 记录**各记各的** | 仍成立：额度 600 / 300 两条路各传各的（§19.83） |
 | 文档引用的钉子 | 141 个真实测试名，缺 0 个 |
@@ -5853,7 +5856,7 @@ payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录�
 | 写雷区的路 | 一次性守卫 | 落点 |
 | --- | --- | --- |
 | 关键词表（中文信号表的雷区那条） | ✓ 按小句判 | `corelib/user/evidence.go:460` |
-| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:119` / `:179` |
+| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:119` / `:191` |
 | **LLM 批量抽取** | **✗ 没有** | `corelib/user/evidence.go:812` `applyBatchResults` |
 
 第三条路为什么判不了：批量抽取的产物是一行 `dimension:value`，**认不出它出自哪
@@ -6618,3 +6621,107 @@ because it is being used by another process.
   本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
 - §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
+## §19.97 轮七十二：复查消费面 —— 「禁止」被读成正面偏好 + 雷区关键词剥不干净
+
+这一轮换了个复查方法：**不从文档往下推，而是拿真实句子喂进采集器，再看真实消费面**
+（探针跑完即删，不进仓库）。查出两处**真缺陷**。
+
+### 一、查出两处真缺陷
+
+| # | 缺陷 | 证据 | 修法 |
+| --- | --- | --- | --- |
+| 1 | **「禁止」这类硬否定被读成正面偏好** | 用户明说「禁止用 Python 写」，画像里落下的是**偏好语言 = Python** —— 画像与用户明说的话**同时**说两件相反的事（§17.1 的第三类离谱项），而且偏好语言 180 天过期，写进去当天还改不动。同一句话还落了雷区「用 Python 写」，于是画像自己跟自己打架 | `corelib/user/correction.go` 的 `negationMarkers` 补「禁止 / 不许 / 不准」 |
+| 2 | **雷区折出来的关键词匹配不到任何候选** | 「以后别再给我弄那种周报了」→ 画像里是「给我弄那种周报」（原话，§19.10 的口径）→ 折成「那种周报」。候选写的是「做一份周报」「周报工具」，**没有一条含「那种周报」** → 用户明说的长期禁令一条候选都挡不住（§11.5：雷区是硬过滤，不是排在后面）。同族的第二个坑在尾部：「禁止用 Python 写」折成「Python 写」，候选写的是「用 Python 重构登录模块」「Python 服务」，照样一条都匹配不上 | `guiapp/bubao_profile_recall.go`：折词剥到不再变 + 剥指类指示词 + 剥尾部动作词 |
+
+### 二、缺陷一的根因是「同一件事两把尺子」
+
+「禁止 / 不许 / 不准」这三个字，系统**别处早就当禁止认**了：
+
+- 雷区触发词表 `corelib/user/evidence.go` 的 `tabooKeywords()` 收着「禁止」「不许」；
+- 绝对立场表 `corelib/user/correction.go` 的 `absoluteScopePattern` 也收着这两个字。
+
+唯独**否定那一维**没跟上（`negationMarkers`）—— 同一件事两把尺子（§19.65）。所以
+「禁止用 Python 写」在**雷区那路**被正确认成禁止，在**偏好那路**却被当成了肯定。
+
+只补这三个字：它们不会出现在任何正面词里。「不得」不补（「不得不写测试」是**肯定**），
+「不可」不补（「不可逆」「不可限量」是别的意思）—— 宁可漏、不可错（§10.3）。
+
+### 三、缺陷二的修法：折词要折到「那件事本身」
+
+折词的口径一直是「去掉开头的客套话与动作词，剩下的才是那个词」（§19.10）。这一轮补齐三处：
+
+1. **指类指示词**（「那种 / 这种 / 这类 / 此类」）剥掉 —— 指的是**那一类**，剥掉剩下的
+   就是那件事本身；
+2. **尾部动作词**（「写 / 做 / 搞 / 弄 / 发 / …」）剥掉 —— 「用 Python 写」里的「写」
+   不是那件事的一部分；
+3. **剥的轮数从固定 2 轮改成「剥到不再变」**（上限 6 轮）—— 功能词能叠三层
+   （「给我弄那种周报」），固定两轮剥不完，剥不完就又留下一个死关键词。
+
+**指件指示词**（「这个 / 那个 / 这些 / 那些」）**不剥**：那指的是某一件，剥掉剩下的
+常常是个泛称 ——「这个项目」→「项目」会把整张推荐表清空。宁可漏、不可错（§10.3）。
+
+画像里存的仍是用户自己的话（「给我弄那种周报」）—— 折词只影响匹配，这条口径没动。
+
+### 四、钉子与 A/B
+
+`corelib/user/profile_negation_test.go`（+2 条）：
+
+- `TestAProhibitionIsNotAPositivePreference`：「禁止用 Python 写」「不许用 Docker」
+  「不准发 PDF 给我」都不许落成正面偏好；
+- `TestAProhibitionStillLandsInTheTaboo`：否定挡住了正面偏好，**雷区那条不能跟着丢**。
+
+`guiapp/profile_taboo_keyword_test.go`（新文件，2 条）：
+
+- `TestProfileTabooKeywordReachesTheBannedThing`：折出来的关键词是「那件事本身」；
+- `TestProfileTabooDropsTheCandidatesAboutTheBannedThing`：端到端硬过滤 —— 候选
+  「做一份周报 / 周报工具」「用 Python 重构登录模块 / Python 服务」都得被挡下。
+
+**A/B 三个方向各红一次**（逐个撤掉守卫，确认对应钉子红、且只红那一条）：
+
+| 撤掉什么 | 哪条钉子红 |
+| --- | --- |
+| `negationMarkers` 的三个硬禁止 | `TestAProhibitionIsNotAPositivePreference` |
+| 指类指示词 | 折词那条 + 端到端那条的**周报**两例 |
+| 尾部动作词 | 折词那条 + 端到端那条的 **Python** 两例 |
+
+撤掉后恢复，三条钉子全绿。
+
+### 五、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 4.120s / 0.246s |
+| `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 21.159s |
+| `guiapp` 全包（`-short`） | ✅ **731.365s**（`go test ./guiapp/ -short -count=1 -timeout 40m`） |
+
+### 六、顺带改正的既有行（行号漂移 + 两处指错）
+
+本轮改了 `guiapp/bubao_profile_recall.go` 与 `corelib/user/correction.go`，这两个文件里
+被文档引用的行号都往后漂了（+43 / +12），已就地改正：
+
+| 位置 | 原来 | 改成 |
+| --- | --- | --- |
+| §19.62 落点表（D30 行） | `bubao_profile_recall.go:208` | `:251` |
+| §19.79 那张表（D30 行） | `bubao_profile_recall.go:206` / `:208` | `:249` / `:251` |
+| §19.79 正文 | `bubao_profile_recall.go:187` | `:230` |
+| §19.82 正文 | `bubao_profile_recall.go:186` | `:229` |
+| §19.85 那张表 | `bubao_profile_recall.go:186` | `:229` |
+| §19.87 那张表 | `corelib/user/correction.go:179` | `:191` |
+| §19.68 正文 | `bubaoProfileWordRune`（现在在 `:564`） | `:609` —— **指错**：那个行号是 `bubaoProfileTextHasValue` |
+| §19.68 正文 | 四处匹配的 `bubao_profile_recall.go:412`、`:424` | `:550`、`:554` —— **指错**：那两个行号早已不是匹配点 |
+
+（`check1967.py` 那 82 条落点断言同步改了 —— 改完 mismatched 归零。）
+
+### 七、这一轮仍然没有解决的（已记进 §19.44 第六节）
+
+- **雷区对象取错跨度**：「以后那种报告就别再给我弄了」记成「给我弄」—— 对象在触发词
+  **之前**时取不到。修它要猜「那一句到底禁的是哪件事」，猜错一次就是一条永不过期的
+  硬过滤（§10.3），所以这一轮没做；
+- **指件指示词不剥**：「以后别再改这个项目了」折出来是「这个项目」—— 剥成「项目」会
+  清空整张推荐表，宁可漏；
+- **「每次」不算一次性吐槽**：「不要每次都写测试」现在什么都不记 —— 「每次都」= 总是，
+  是长期立场，不是「就这一次」；顺带那条的对象「每次都写测试」本身也是个死关键词；
+- 「以后不写 X」这类长期禁令**仍记不进画像**（§19.95 第五节那条还在）。
+
+---
+
