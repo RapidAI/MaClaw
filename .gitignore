@@ -469,6 +469,8 @@ tools/cursorverify/*.exe
 tools/cursorprobe/*.exe
 tools/cursorprobe/*.exe~
 tools/cursorprobe/build/
+# windowsresgen 本地构建产物（5.8MB，二进制不该进仓库）
+tools/windowsresgen/*.exe
 
 # Recurring build-binary/artifact variants (keep out of releases)
 /maclawsrv-linux*
