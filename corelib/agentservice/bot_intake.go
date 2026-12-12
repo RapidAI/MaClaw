@@ -783,6 +783,15 @@ func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake 
 		draft = clipSpec(foldSpecSupplement(draft, content))
 		desktopbot.NoteSpec(tenant, user, bot, draft)
 	}
+	// The model never read this sentence, but a delegation is read
+	// locally: the person handed the open point back to the assistant,
+	// so there is nothing left to ask and the work starts. Asking the
+	// same question again is what kept the card open for hours (hub3,
+	// 2026-12-12: 「你自己根据实际情况生成样本」 never got read, and the
+	// bot asked 「标注数据从哪来」 until the person gave up).
+	if draft != "" && specDelegationSettles(draft, content) {
+		return specRun(draft, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+	}
 	return holdOpenSpec(draft, reason)
 }
 
@@ -1123,7 +1132,46 @@ func specContentDelegates(content string) bool {
 			at += len(mark) + next
 		}
 	}
+	// The commonest delegation names the action and not the choice:
+	// 「你自己根据实际情况生成样本」. The fixed list above can only name
+	// the choices a person spells out, and a missed delegation is the
+	// loop this rule exists to end — the bot asks the same open point
+	// again while the person waits (hub3, 2026-12-12). A possessive
+	// 「你自己的」 is not a delegation: it names the person's own thing,
+	// not a choice handed over.
+	for _, mark := range []string{"你们自己", "你自己"} {
+		for at := strings.Index(flat, mark); at >= 0; {
+			if !specDelegationNegated(flat, at) && !specSelfPossessive(flat, at+len(mark)) {
+				return true
+			}
+			next := strings.Index(flat[at+len(mark):], mark)
+			if next < 0 {
+				break
+			}
+			at += len(mark) + next
+		}
+	}
 	return false
+}
+
+// specSelfPossessive reports that the word after 你自己 names a thing of the
+// person's own: 你自己的账号, 你们自己的机器. That is a reference, not a
+// choice handed over, so it must not settle an open point.
+func specSelfPossessive(flat string, at int) bool {
+	return strings.HasPrefix(flat[at:], "的")
+}
+
+// specDelegationSettles reports that the open point on a card is settled by a
+// delegation: in this sentence, or in what the person already wrote on the
+// card. The supplement holds the person's own words, and a delegation there
+// is as good as one now — the person handed the choice over, so the card
+// runs instead of asking again.
+func specDelegationSettles(card, content string) bool {
+	if specContentDelegates(content) {
+		return true
+	}
+	_, extra := specField(card, "这次补充：", "这次补充:")
+	return specContentDelegates(extra)
 }
 
 // specContentConfirms reports that the person told the assistant to go
@@ -1687,7 +1735,14 @@ func SpecDraftForRefine(tenant, user, bot, fallback string) (uint64, string) {
 // is what runs. A stored card that is already written wins over this turn.
 func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotIntake {
 	if !out.Spec {
-		return out
+		// The classifier named no spec. A delegation still settles the
+		// card: the person handed the open point back to the assistant,
+		// so the card runs instead of being asked about again.
+		card := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot))
+		if card == "" || specGapOpen(card) == "" || !specDelegationSettles(card, content) {
+			return out
+		}
+		return specRun(card, content, out)
 	}
 	card := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot))
 	if !specCardIsWritten(card) {
@@ -1733,7 +1788,7 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
 	closes := gap != "" && specRunMayCloseGap(card, content, out.Instruction) && instructionGap == ""
-	if !closes && gap != "" && specContentDelegates(content) {
+	if !closes && gap != "" && specDelegationSettles(card, content) {
 		closes = true
 	}
 	if gap != "" && !closes {
