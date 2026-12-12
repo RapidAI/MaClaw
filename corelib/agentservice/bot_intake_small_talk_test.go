@@ -86,10 +86,12 @@ func TestIntakeAnswersAGreetingWhenTheModelIsDown(t *testing.T) {
 	}
 }
 
-// The decision never arrived. A greeting is still answered in words, and
-// a message that may be an order stays a discussion: nothing decided, so
-// nothing starts. Only an explicit execute is the person saying "do this".
-func TestIntakeFallbackDecisionKeepsAGreetingOutOfTheTaskPath(t *testing.T) {
+// The decision never arrived. The message is settled locally: a
+// greeting is still answered in words, a bare confirmation is still an
+// answer to something the bot asked, and a request that names work is
+// started rather than dropped. Only a message that names no work stays a
+// discussion.
+func TestIntakeFallbackDecisionSettlesTheMessageLocally(t *testing.T) {
 	chat := intakeFallbackDecision("你不好", "timeout", "", "")
 	if chat.Kind != "reply" {
 		t.Fatalf("the fallback turned a greeting into a task: %+v", chat)
@@ -100,9 +102,22 @@ func TestIntakeFallbackDecisionKeepsAGreetingOutOfTheTaskPath(t *testing.T) {
 	if strings.TrimSpace(chat.Ack) == "" {
 		t.Fatalf("the fallback answered with nothing: %+v", chat)
 	}
-	work := intakeFallbackDecision("打开报表", "timeout", "", "")
-	if work.Kind != "reply" || work.Instruction != "" {
-		t.Fatalf("the fallback started a task it could not name: %+v", work)
+	// A bare confirmation names no work: it never opens a task, not even
+	// with the phase that starts one.
+	for _, phase := range []string{"", "execute"} {
+		bare := intakeFallbackDecision("确认", "timeout", "", phase)
+		if bare.Kind != "reply" || bare.Instruction != "" {
+			t.Fatalf("the fallback turned a bare confirmation into a task: %+v", bare)
+		}
+	}
+	// A request that names work is started, not dropped. On hub3 the
+	// decision timed out twice for a person who asked for a Flutter game
+	// with 3D, and the request was thrown away.
+	for _, content := range []string{"打开报表", "需要flutter+3d的native 游戏"} {
+		work := intakeFallbackDecision(content, "timeout", "", "")
+		if work.Kind != "new" || work.Instruction != content {
+			t.Fatalf("the fallback dropped a work order: %+v", work)
+		}
 	}
 	order := intakeFallbackDecision("打开报表", "timeout", "", "execute")
 	if order.Kind != "new" || order.Instruction != "打开报表" {

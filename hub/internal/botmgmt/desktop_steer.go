@@ -562,17 +562,38 @@ func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, re
 	if askRun != "" && briefHas(running, askRun) {
 		return desktopIntake{Kind: "continue", RunID: askRun, Instruction: "", Pace: "direct", Phase: "execute", Reason: desktopIntakeReasonAnswer}
 	}
+	// A bare confirmation names no work of its own: it is an answer to
+	// something the bot asked, or a request to go on. It never opens a
+	// task, not even with the phase that starts one — 「确认」 must not
+	// become a job called 「确认」 (hub3, 2026-12-12, six times over).
+	if _, ok := desktopbot.DetectBareConfirmation(content); ok {
+		line := desktopbot.BareConfirmationReply(content)
+		if line == "" {
+			line = desktopbot.UndecidedChatReply()
+		}
+		return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
+	}
 	// The person pressed the control that starts the work. Those words
 	// are the order, and the missing decision must not swallow it.
 	if strings.EqualFold(strings.TrimSpace(in.Phase), "execute") {
 		return desktopIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
 	}
+	// A work order is not thrown away. The decision never arrived, but the
+	// words still name work, and a request that names work is work: on
+	// 2026-12-12 a person on hub3 asked for a Flutter game with 3D, the
+	// decision timed out twice, and the request was dropped instead of
+	// started.
+	//
+	// The table that decides this is the same one srv's fallback reads, so
+	// the two cannot drift apart: a greeting, a question about running work
+	// and a bare confirmation were settled above, and a marker alone is
+	// not an order.
+	if _, ok := desktopbot.DetectWorkOrder(content); ok {
+		return desktopIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
+	}
 	// Nothing said this is work, so nothing is started. The person is told
 	// that plainly instead of being handed a receipt for a task.
-	line := desktopbot.BareConfirmationReply(content)
-	if line == "" {
-		line = desktopbot.UndecidedChatReply()
-	}
+	line := desktopbot.UndecidedChatReply()
 	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
 }
 

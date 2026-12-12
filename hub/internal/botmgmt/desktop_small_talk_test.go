@@ -71,16 +71,32 @@ func TestHubEmptyReplyIsAnsweredAndStartsNoRun(t *testing.T) {
 	}
 }
 
-// The fallback decision starts no work it cannot name. A greeting is
-// still a greeting, and a message whose decision never arrived stays a
-// discussion: only an explicit execute is the person saying "do this".
+// The fallback decision starts the work a request names and nothing else.
+// A greeting is still a greeting, a bare confirmation is still an answer
+// to something the bot asked, and a message that names no work stays a
+// discussion. A request that names work is started: on 2026-12-12 a
+// person on hub3 asked for a Flutter game with 3D, the decision timed out
+// twice, and the request was dropped instead of started.
 func TestDesktopFallbackIntakeStartsOnlyWhatWasAsked(t *testing.T) {
-	for _, content := range []string{"发个小红书", "查一下北京天气", "继续"} {
+	for _, content := range []string{"发个小红书", "查一下北京天气", "需要flutter+3d的native 游戏"} {
+		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
+		if got.Kind != "new" {
+			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a new task", content, got)
+		}
+		if got.Instruction != content {
+			t.Fatalf("desktopFallbackIntake(%q) instruction = %q", content, got.Instruction)
+		}
+	}
+	for _, content := range []string{"继续", "今天真累啊"} {
 		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
 		if got.Kind != "discuss" {
 			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a discussion", content, got)
 		}
-		got = desktopFallbackIntake(desktopSteerRequest{Content: content, Phase: "execute"}, nil, "timeout")
+	}
+	// The person pressed the control that starts the work: those words
+	// are the order.
+	for _, content := range []string{"发个小红书", "查一下北京天气", "打开报表"} {
+		got := desktopFallbackIntake(desktopSteerRequest{Content: content, Phase: "execute"}, nil, "timeout")
 		if got.Kind != "new" {
 			t.Fatalf("desktopFallbackIntake(%q) with execute = %+v, want a new task", content, got)
 		}

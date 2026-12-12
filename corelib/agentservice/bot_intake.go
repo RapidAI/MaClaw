@@ -14,7 +14,9 @@ import (
 
 // Intake decides what one new message does. The GUI only forwards the
 // words and shows the result. On a timeout or a bad answer the message is
-// a new task: nothing is folded into a run the model did not name.
+// settled locally: the exact tables answer a greeting, a question about
+// running work and a bare confirmation, and a request that names work
+// starts it rather than being dropped.
 
 // BotIntakeRun is one task this bot is already doing.
 type BotIntakeRun struct {
@@ -491,21 +493,28 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 
 // intakeFallbackDecision is the decision when the model never answered.
 //
-// A greeting is still a greeting, and a question about running work is
-// still a question: answering either as a new task would hand the person
-// a work order for their own words.
+// The message is settled locally instead. Three of the four kinds are
+// exact and local, so they cost nothing and cannot time out: a greeting
+// is still a greeting, a question about running work is still a
+// question, and a bare confirmation is still an answer to something the
+// bot asked. None of them starts a task.
 //
-// What is left is the case the model exists for: a message that may be an
-// order. The decision never arrived, so the words are not known to be one.
-// Starting them anyway is the one outcome nobody can take back — it takes
-// the keyboard, and it names a task the person never asked for. On
-// 2026-12-12 that is what happened on hub3 for every message: the
-// classifier timed out twice (8s + 5s), and every line that came back as
-// a task was a person's own words.
+// What is left is a message that may be an order. The decision never
+// arrived, so the words are not known to be one — and the two ways of
+// being wrong are not the same. Starting a chat as a task takes the
+// keyboard and names a job the person never asked for, and the person
+// cannot take it back. Dropping a task as a chat loses the request
+// outright: on 2026-12-12 that is what happened on hub3, where the
+// decision timed out twice (8s + 5s) for a person who asked for a
+// Flutter game with 3D, and the fallback answered 「这句我还没判断出是
+// 要做事还是聊天」 and threw the request away.
 //
-// So a message whose decision is missing stays a chat. The exception is an
-// explicit execute: the person pressed the control that starts the work,
-// and those words are the order the moment the decision is missing.
+// So the fallback decides, and the table that decides is narrow: the
+// request has to be named. A greeting, a status question and a bare
+// confirmation are settled above, and a marker alone is not an order.
+// The exception stays an explicit execute: the person pressed the
+// control that starts the work, and those words are the order the
+// moment the decision is missing.
 func intakeFallbackDecision(content, reason, persona, phase string) BotIntake {
 	if st, ok := desktopbot.DetectSmallTalk(content); ok {
 		return smallTalkIntake(nil, nil, st, content, persona)
@@ -517,10 +526,28 @@ func intakeFallbackDecision(content, reason, persona, phase string) BotIntake {
 	if _, ok := desktopbot.DetectStatusQuestion(content); ok {
 		return statusQuestionIntake(content)
 	}
+	// A bare confirmation is an answer to something the bot asked, or a
+	// request to go on. It names no work of its own, so it never opens a
+	// task — 「确认」 must not become a job called 「确认」 (hub3,
+	// 2026-12-12, six times over).
+	if _, ok := desktopbot.DetectBareConfirmation(content); ok {
+		line := desktopbot.BareConfirmationReply(content)
+		if line == "" {
+			line = desktopbot.UndecidedChatReply()
+		}
+		return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
+	}
 	if strings.EqualFold(strings.TrimSpace(phase), "execute") {
 		// The person pressed the control that starts the work. Those
 		// words are the order, and the missing decision must not swallow
 		// it.
+		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
+	}
+	// A work order is not thrown away. The decision never arrived, but the
+	// words still name work: the person asked for something that does not
+	// exist yet. The same narrow table Hub's fallback reads decides this,
+	// so the two cannot drift apart.
+	if _, ok := desktopbot.DetectWorkOrder(content); ok {
 		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
 	}
 	line := desktopbot.UndecidedChatReply()
@@ -528,8 +555,9 @@ func intakeFallbackDecision(content, reason, persona, phase string) BotIntake {
 }
 
 // IntakeBotMessage decides what a message does. A classifier that misses
-// twice, times out twice, or answers something unusable yields a new task
-// whose instruction is the person's own words.
+// twice, times out twice, or answers something unusable leaves the message
+// to the local fallback, which starts the work a request names and keeps
+// everything else a chat.
 func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID string, in BotIntakeInput, classify BotIntakeClassifier) (BotIntake, error) {
 	bot := strings.TrimSpace(in.BotID)
 	content := strings.TrimSpace(in.Content)

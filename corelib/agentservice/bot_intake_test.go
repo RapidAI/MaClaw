@@ -250,9 +250,9 @@ func TestIntakeTimeoutAndGarbageStayAChat(t *testing.T) {
 	BotIntakeFallbackBudget = 80 * time.Millisecond
 	defer func() { BotIntakeBudget, BotIntakeFallbackBudget = prev, prevLate }()
 	start := time.Now()
-	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表"}, func(ctx context.Context, system, _ string) (string, error) {
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "今天真累啊"}, func(ctx context.Context, system, _ string) (string, error) {
 		if system == botIntakeFallbackSystem {
-			// The late pass misses too, so the words start their own task.
+			// The late pass misses too, so the words are settled locally.
 			<-ctx.Done()
 			return "", ctx.Err()
 		}
@@ -266,12 +266,28 @@ func TestIntakeTimeoutAndGarbageStayAChat(t *testing.T) {
 		t.Fatalf("timeout = %+v %v after %v", got, err, time.Since(start))
 	}
 	for _, raw := range []string{`nope`, `{"kind":"stop"}`, `{"run":1}`} {
-		got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表"}, func(context.Context, string, string) (string, error) {
+		got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "今天真累啊"}, func(context.Context, string, string) (string, error) {
 			return raw, nil
 		})
 		if err != nil || got.Kind == "new" || got.Instruction != "" {
 			t.Fatalf("%s -> %+v %v", raw, got, err)
 		}
+	}
+	// A request that names work is started, not dropped. The decision
+	// timed out for four of every five messages on hub3, and the person
+	// who asked for a Flutter game with 3D got a canned line instead of
+	// the work.
+	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "需要flutter+3d的native 游戏"}, func(ctx context.Context, system, _ string) (string, error) {
+		if system == botIntakeFallbackSystem {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		return "", ctx.Err()
+	})
+	if err != nil || got.Kind != "new" || got.Instruction != "需要flutter+3d的native 游戏" || got.Reason != "timeout" {
+		t.Fatalf("a work order was dropped: %+v %v", got, err)
 	}
 	// The person pressed the control that starts the work. Those words are
 	// the order, and the missing decision must not swallow it.
