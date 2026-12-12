@@ -38,6 +38,8 @@ export type BotLLMRolesSetting = {
     background?: BotLLMRoleSetting;
     computer_use?: BotLLMRoleSetting;
     grounder?: BotLLMRoleSetting;
+    /** The model that decides what a message means. Unset follows the foreground model. */
+    decision?: BotLLMRoleSetting;
 };
 
 export type BotLLMRoleSubmit = {
@@ -66,6 +68,7 @@ export type BotLLMSettingsSubmit = {
         background: BotLLMRoleSubmit;
         computer_use: BotLLMRoleSubmit;
         grounder: BotLLMRoleSubmit;
+        decision: BotLLMRoleSubmit;
     };
     /** Four stages for a locally installed desktop. Independent of mode. */
     localRoles?: {
@@ -73,6 +76,7 @@ export type BotLLMSettingsSubmit = {
         background: BotLLMRoleSubmit;
         computer_use: BotLLMRoleSubmit;
         grounder: BotLLMRoleSubmit;
+        decision: BotLLMRoleSubmit;
     };
 };
 
@@ -94,7 +98,7 @@ export type BotLLMSettingsDialogLabels = {
     close: string;
 };
 
-type RoleKey = 'foreground' | 'background' | 'computer_use' | 'grounder';
+type RoleKey = 'foreground' | 'background' | 'computer_use' | 'grounder' | 'decision';
 
 type RoleDraft = {
     providerName: string;
@@ -129,7 +133,7 @@ type BotLLMSettingsDialogProps = {
     initialLocalRoles?: BotLLMRolesSetting | null;
 };
 
-const ROLE_KEYS: RoleKey[] = ['foreground', 'background', 'computer_use', 'grounder'];
+const ROLE_KEYS: RoleKey[] = ['foreground', 'background', 'computer_use', 'grounder', 'decision'];
 
 function willFetchModels(provider: BotLLMProviderOption | undefined): provider is BotLLMProviderOption {
     if (provider == null || provider.isHubService || provider.url.trim() === '') return false;
@@ -254,6 +258,7 @@ export function BotLLMSettingsDialog({
             background: rolePayload(drafts.background, options, false),
             computer_use: rolePayload(drafts.computer_use, options, false),
             grounder: rolePayload(drafts.grounder, options, true),
+            decision: rolePayload(drafts.decision, options, false),
         };
         const foreground = roles.foreground;
         onSubmit({
@@ -287,6 +292,11 @@ export function BotLLMSettingsDialog({
         ['foreground', t('Foreground', '前台交互', '前台互動'), t('Planning and chat', '规划与对话', '規劃與對話')],
         ['background', t('Background', '后台执行', '後台執行'), t('Worker loops', '后台任务循环', '後台任務循環')],
         ['computer_use', t('Computer use', '电脑操作', '電腦操作'), t('Screenshots and clicks', '截图与点击', '截圖與點擊')],
+        ['decision', t('Decision model', '判定模型', '判定模型'), t(
+            'Decides what each message means: a new task, a supplement, the answer to a question, or chat. Left as it is, it follows the foreground model.',
+            '判断每条消息是新任务、补充、对提问的回答还是聊天。保持默认即跟随前台交互模型。',
+            '判斷每條訊息是新任務、補充、對提問的回答還是聊天。保持預設即跟隨前台互動模型。',
+        )],
         ['grounder', t('Grounding model', '定位模型', '定位模型'), t(
             'Optional. Finds the click point when Computer Use names a target in words (e.g. UI-TARS, Qwen-VL). If unset or it fails, the Computer Use model clicks by itself.',
             '可选。电脑操作用文字描述点击目标时，由它给出坐标（如 UI-TARS、Qwen-VL）。不设置或定位失败时，由电脑操作模型自己点击。',
@@ -658,10 +668,11 @@ function collectProviderOptions(providers: BotLLMProviderOption[], roles: BotLLM
         addSaved(roles.background);
         addSaved(roles.computer_use);
         addSaved(roles.grounder);
+        addSaved(roles.decision);
     } else if (legacyName.trim() !== '' && !names.has(legacyName.trim())) {
         addSaved({ name: legacyName, model: legacyModel });
     }
-    const wantsOfficial = !!roles && [roles.foreground, roles.background, roles.computer_use, roles.grounder].some(role => role?.official);
+    const wantsOfficial = !!roles && [roles.foreground, roles.background, roles.computer_use, roles.grounder, roles.decision].some(role => role?.official);
     if (wantsOfficial && !usable.some(item => item.isHubService)) {
         extras.unshift({
             name: 'Hub',
@@ -710,6 +721,7 @@ function localRolePayload(drafts: Record<RoleKey, RoleDraft>, options: BotLLMPro
         background: rolePayload(drafts.background, options, false),
         computer_use: rolePayload(drafts.computer_use, options, false),
         grounder: rolePayload(drafts.grounder, options, false),
+        decision: rolePayload(drafts.decision, options, false),
     };
 }
 
@@ -720,6 +732,7 @@ function initialLocalDrafts(options: BotLLMProviderOption[], roles: BotLLMRolesS
         background: draftFor(roles?.background?.official || roles?.background?.name ? roles.background : official, options, false),
         computer_use: draftFor(roles?.computer_use?.official || roles?.computer_use?.name ? roles.computer_use : official, options, false),
         grounder: draftFor(roles?.grounder?.official || roles?.grounder?.name ? roles.grounder : official, options, false),
+        decision: roles?.decision ? draftFor(roles.decision, options, false) : inheritDraft(options),
     };
 }
 
@@ -730,7 +743,19 @@ function initialDrafts(options: BotLLMProviderOption[], mode: 'default' | 'custo
         background: draftFor(roles?.background ?? legacy, options, false),
         computer_use: draftFor(roles?.computer_use ?? legacy, options, false),
         grounder: draftFor(roles?.grounder, options, true),
+        // The decision follows the foreground model until the owner picks
+        // one: it is asked on every message and must not need a model of
+        // its own to work.
+        decision: roles?.decision ? draftFor(roles.decision, options, false) : inheritDraft(options),
     };
+}
+
+// inheritDraft is the default of a role that follows the service, and so
+// the foreground model. It keeps a provider so the row renders a model,
+// and inherit so the save pins nothing.
+function inheritDraft(options: BotLLMProviderOption[]): RoleDraft {
+    const first = options[0];
+    return { providerName: first?.name ?? '', model: seedModel(first, first?.model ?? ''), unused: false, inherit: true };
 }
 
 function draftFor(role: BotLLMRoleSetting | undefined, options: BotLLMProviderOption[], grounder: boolean): RoleDraft {

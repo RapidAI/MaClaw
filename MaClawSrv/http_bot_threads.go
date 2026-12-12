@@ -120,7 +120,11 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 		if agentservice.IsBotSmallTalkPrompt(system) {
 			pass = "chat"
 		}
-		cfg, err := s.svc.ControlPlaneLLMConfig(p)
+		// The decision may run on its own model (the Decision role, the
+		// owner's intent route or their auxiliary model). It is a fixed
+		// question asked on every message, and it cannot wait for a slow
+		// conversation model.
+		cfg, err := s.svc.DecisionLLMConfig(p)
 		if err != nil {
 			log.Printf("[bot-intake] classify user=%s pass=%s config_err=%v dur_ms=%d", p.UserID, pass, err, time.Since(started).Milliseconds())
 			return "", err
@@ -149,10 +153,10 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 			// The ack the person reads depends on this call. A timeout or a
 			// provider error both surface in the chat as the same canned
 			// receipt, so the cause has to live here.
-			log.Printf("[bot-intake] classify user=%s pass=%s err=%v dur_ms=%d", p.UserID, pass, err, time.Since(started).Milliseconds())
+			log.Printf("[bot-intake] classify user=%s pass=%s model=%s err=%v dur_ms=%d", p.UserID, pass, cfg.Model, err, time.Since(started).Milliseconds())
 			return "", err
 		}
-		log.Printf("[bot-intake] classify user=%s pass=%s ok dur_ms=%d out_len=%d", p.UserID, pass, time.Since(started).Milliseconds(), len(resp.Content))
+		log.Printf("[bot-intake] classify user=%s pass=%s model=%s ok dur_ms=%d out_len=%d", p.UserID, pass, cfg.Model, time.Since(started).Milliseconds(), len(resp.Content))
 		return resp.Content, nil
 	}
 }
@@ -185,15 +189,16 @@ func (s *HTTPServer) specRefineClassifier(p agentservice.Principal) agentservice
 	}
 }
 
-// botRouteClassifier asks the owner's bot model (the bot run path's config,
-// with the lightweight hints and thinking off, as the intent classifier
-// does) within the routing budget.
+// botRouteClassifier asks the decision model (the same one the intake
+// classifier uses: the Decision role, the owner's intent route or their
+// auxiliary model, and the foreground role when none of those is set),
+// with the lightweight hints and thinking off, within the routing budget.
 func (s *HTTPServer) botRouteClassifier(p agentservice.Principal) agentservice.BotRouteClassifier {
 	if botRouteClassifierOverride != nil {
 		return botRouteClassifierOverride
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
-		cfg, err := s.svc.ControlPlaneLLMConfig(p)
+		cfg, err := s.svc.DecisionLLMConfig(p)
 		if err != nil {
 			return "", err
 		}

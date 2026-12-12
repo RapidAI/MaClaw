@@ -1071,6 +1071,14 @@ type MaclawHubBotRoles struct {
 	Background  MaclawHubBotRole `json:"background,omitempty"`
 	ComputerUse MaclawHubBotRole `json:"computer_use,omitempty"`
 	Grounder    MaclawHubBotRole `json:"grounder,omitempty"`
+	// Decision is the model that decides what a message MEANS: a new
+	// task, a supplement, the answer to the question the bot asked, or a
+	// chat line. It is a role of its own because that question is asked
+	// on every single message and it has to come back fast: the
+	// foreground role is chosen for the conversation, not for a
+	// classifier. An unset Decision follows the foreground role, which
+	// is what every bot did before this role existed.
+	Decision MaclawHubBotRole `json:"decision,omitempty"`
 }
 
 // MaclawLLMProfiles is the persisted model assignment.
@@ -1132,6 +1140,12 @@ type MaclawLLMProfiles struct {
 	// used only when pinned (inherit_hub false plus a model). Unset keeps the
 	// single-model behaviour.
 	Grounder MaclawLLMRoleAssignment `json:"grounder,omitempty"`
+	// Decision is the owner's own model for the question every message
+	// asks: what does this message mean. It is separate from Foreground
+	// so a small fast model can decide while the conversation stays on
+	// the model the owner picked for talking. Unset means the service
+	// decides, which is what every bot did before this row existed.
+	Decision MaclawLLMRoleAssignment `json:"decision,omitempty"`
 }
 
 // MaclawLLMHorizonProfiles holds optional per-role model overrides for the

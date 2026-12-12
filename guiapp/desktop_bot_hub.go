@@ -1171,6 +1171,9 @@ type DesktopBotLLMRoles struct {
 	Background  DesktopBotLLMRole `json:"background"`
 	ComputerUse DesktopBotLLMRole `json:"computer_use"`
 	Grounder    DesktopBotLLMRole `json:"grounder"`
+	// Decision is the model that decides what a message means. Unset
+	// means the decision follows the foreground role.
+	Decision DesktopBotLLMRole `json:"decision"`
 }
 
 // DesktopBotLLMInput is one save of that setting. Mode "default" returns
@@ -1208,6 +1211,8 @@ type DesktopBotLLMRolesInput struct {
 	Background  DesktopBotLLMRoleInput `json:"background"`
 	ComputerUse DesktopBotLLMRoleInput `json:"computer_use"`
 	Grounder    DesktopBotLLMRoleInput `json:"grounder"`
+	// Decision is the model that decides what a message means.
+	Decision DesktopBotLLMRoleInput `json:"decision"`
 }
 
 // DesktopBotCredits is the system-free allowance configured for this owner's

@@ -150,6 +150,8 @@ type MaclawLLMProfilePanelState struct {
 	Background  MaclawLLMRoleSummary             `json:"background"`
 	ComputerUse MaclawLLMRoleSummary             `json:"computer_use"`
 	Grounder    MaclawLLMRoleSummary             `json:"grounder"`
+	// Decision is the model that decides what a message means.
+	Decision MaclawLLMRoleSummary `json:"decision"`
 	Revision    string                           `json:"revision"`
 }
 
@@ -2429,6 +2431,7 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 		{"background", profiles.Background},
 		{"computer use", profiles.ComputerUse},
 		{"grounder", profiles.Grounder},
+		{"decision", profiles.Decision},
 	} {
 		if err := validateMaclawLLMRoleAssignment(role.name, role.assignment, providers); err != nil {
 			return err
@@ -2550,6 +2553,7 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 		{"background", profiles.Background, previous.Background.ProviderID},
 		{"computer use", profiles.ComputerUse, previous.ComputerUse.ProviderID},
 		{"grounder", profiles.Grounder, previous.Grounder.ProviderID},
+		{"decision", profiles.Decision, previous.Decision.ProviderID},
 	} {
 		if role.assignment.InheritsHub() || strings.TrimSpace(role.assignment.ProviderID) == "" {
 			continue
