@@ -53,6 +53,19 @@ print(saved["boot"], saved["x11vnc"])
 	if len(lines) != 3 || lines[0] != want || lines[1] != "True" || lines[2] != "b5000 15" {
 		t.Fatalf("adopted pids:\n%s\nwant first line %s", out, want)
 	}
+	menu := runSupervisorPython(t, `
+rows = [("0x0000002a", "终端", False), ("0x0000002b", "Plank", False)]
+print("xfce4-panel" in " ".join(sup.dock_window_menu(sup.dock_window_rows([
+    {"id": "0x0000002a", "title": "终端", "class": "Xfce4-terminal", "minimized": False},
+    {"id": "0x0000002b", "title": "dock", "class": "Plank", "minimized": False},
+    {"id": "0x0000002c", "title": "picker", "class": "maclaw-windows", "minimized": False},
+]))))
+print(sup.dock_window_action("关闭"), sup.dock_window_action("最小化"), sup.dock_window_action(""))
+print("margin_bottom" in open("image/theme/xfwm4.xml", encoding="utf-8").read())
+`)
+	if menu != "False\nclose minimize activate\nTrue" {
+		t.Fatalf("window switcher: %q", menu)
+	}
 }
 
 func TestSupervisorIgnoresPidsFromBeforeTheContainerRestarted(t *testing.T) {
@@ -186,9 +199,12 @@ home = root / "home/desktop"
 (root / "etc/dconf/db/local.d/10-maclaw-plank").write_text("[net/launchpad/plank/docks/dock1]\ndock-items=['old.dockitem']\n")
 sup.install_clean_dock(root)
 print((home / ".local/share/applications/maclaw-home.desktop").read_text().splitlines()[2])
+print("windows" in (home / ".local/share/applications/maclaw-windows.desktop").read_text() and "xfce4-panel" not in (home / ".local/share/applications/maclaw-windows.desktop").read_text())
 print((launchers_gone := not (home / ".config/plank/dock1/launchers/libreoffice-writer.dockitem").exists()))
 print((home / ".config/dconf/user").read_text().strip())
 print((root / "etc/dconf/db/local.d/10-maclaw-plank").read_text().strip().splitlines()[-1])
+system = (root / "etc/dconf/db/local.d/10-maclaw-plank").read_text()
+print("theme='MaClaw-Light'" in system, "alignment='center'" in system, "position='bottom'" in system, "hide-mode='none'" in system, "lock-items=true" in system)
 print("google.com" in (home / ".local/share/applications/maclaw-home.desktop").read_text())
 (root / "etc/xdg").mkdir(parents=True)
 (root / "etc/xdg/picom.conf").write_text("corner-radius = 0;\n")
@@ -196,7 +212,7 @@ sup.install_browser_integration(root)
 written = (root / "etc/xdg/picom.conf").read_text()
 print("corner-radius = 12;" in written, "window_type = 'popup_menu'" in written, "_NET_WM_STATE_MAXIMIZED_VERT" in written)
 `)
-	want := "Name=主目录\nTrue\ndock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'my-app.dockitem']\ndock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem']\nFalse\nTrue True True"
+	want := "Name=主目录\nTrue\nTrue\ndock-items=['maclaw-browser.dockitem', 'xfce4-terminal.dockitem', 'thunar.dockitem', 'home.dockitem', 'windows.dockitem', 'my-app.dockitem']\nlock-items=true\nTrue True True True True\nFalse\nTrue True True"
 	if out != want {
 		t.Fatalf("got %q", out)
 	}
@@ -207,6 +223,148 @@ print("corner-radius = 12;" in written, "window_type = 'popup_menu'" in written,
 	for _, want := range []string{"corner-radius = 12;", "window_type = 'dock'", "_NET_WM_STATE_FULLSCREEN"} {
 		if !strings.Contains(string(picom), want) {
 			t.Errorf("picom.conf lacks %q", want)
+		}
+	}
+}
+
+
+func TestWatchKeepsTheCenteredDockAndDoesNotInstallATaskbar(t *testing.T) {
+	out := runSupervisorPython(t, `
+import os
+os.environ["MACLAW_DESKTOP_KEY"] = "a" * 16
+killed, spawned = [], []
+sup.kill_pid = lambda pid: killed.append(pid)
+sup.spawn = lambda argv, env, log: spawned.append(argv) or type("P", (), {"pid": 4242})()
+sup.pid_alive = lambda pid: pid == 11
+sup.proc_argv = lambda pid: ["xfce4-panel"] if pid == 11 else ["plank"]
+sup.quit_display_panels = lambda display: killed.append(("panel", display))
+sup.current_pids = lambda key, display: {"panel": 11, "panelbus": 12}
+sup.write_pids = lambda key, pids: None
+sup.set_bot_wallpaper = lambda display, log: None
+sup.desktop_env = lambda display: {"DISPLAY": ":%d" % display}
+(tmp / "X20").write_text("x")
+real_exists = sup.Path.exists
+sup.Path.exists = lambda self: True if self.name == "X20" else real_exists(self)
+sup.ensure_bot_panel("a" * 16, sup.DISPLAY_MIN)
+sup.ensure_bot_panel("a" * 16, sup.DISPLAY_MIN)
+print(killed)
+print(any("xfce4-panel" in " ".join(item) for item in spawned))
+print("TopRoundness=10" in sup.BOT_DOCK_THEME, "FillStartColor=255;;255;;255;;175" in sup.BOT_DOCK_THEME)
+print([item[0] for item in sup.BOT_DOCK_APPS])
+`)
+	if !strings.Contains(out, "[('panel', 20), ('panel', 20)]") || strings.Contains(out, "4242") {
+		t.Fatalf("owner watch touched a dock or started a panel: %q", out)
+	}
+	if !strings.Contains(out, "False") || !strings.Contains(out, "True True") {
+		t.Fatalf("dock shape: %q", out)
+	}
+	if !strings.Contains(out, "['browser', 'terminal', 'files', 'home', 'windows']") {
+		t.Fatalf("dock order: %q", out)
+	}
+}
+
+func TestMaximizedWindowStopsAboveDock(t *testing.T) {
+	out := runSupervisorPython(t, `
+root = tmp / "rootfs"
+xml = root / "etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+xml.parent.mkdir(parents=True)
+xml.write_text('<channel name="xfwm4" version="1.0">\n  <property name="general" type="empty">\n    <property name="button_layout" type="string" value="O|HMC"/>\n  </property>\n</channel>\n')
+sup.install_dock_margin(root)
+text = xml.read_text()
+sup.install_dock_margin(root)
+print(sup.DOCK_RESERVE_PX)
+print(text.count("margin_bottom"), xml.read_text().count("margin_bottom"))
+print('value="%d"' % sup.DOCK_RESERVE_PX in text, "O|HMC" in text)
+print(sup.dock_work_area([0, 0, 1280, 720], [1280, 720]))
+print(sup.dock_work_area([0, 0, 1280, 720 - sup.DOCK_RESERVE_PX], [1280, 720]))
+print("hide-mode='none'" in sup.BOT_DOCK_SETTINGS)
+`)
+	want := "56\n1 1\nTrue True\n[0, 0, 1280, 664]\n[0, 0, 1280, 664]\nTrue"
+	if out != want {
+		t.Fatalf("got %q", out)
+	}
+	for _, path := range []string{"image/theme/xfwm4.xml", "image/theme/maclaw-theme.sh"} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "56") || !strings.Contains(string(body), "margin_bottom") {
+			t.Fatalf("%s does not reserve the dock", path)
+		}
+	}
+	variant, err := os.ReadFile("image/theme/maclaw-theme-variant.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(variant), "margin_bottom") || !strings.Contains(string(variant), "-s 56") {
+		t.Fatalf("theme switch drops the dock reserve")
+	}
+	src, err := os.ReadFile("image/desktop_supervisor.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range []string{
+		`["xdotool", "windowactivate", "--sync", str(wid)]`,
+		`["xdotool", "windowminimize", str(wid)]`,
+		`["wmctrl", "-i", "-c", hexid]`,
+		`action + ",maximized_vert,maximized_horz"`,
+		`info["class"].lower() in ("xfdesktop", "xfce4-panel", "wrapper-2.0", "plank")`,
+		`"windows.dockitem"`,
+		`"最小化": "minimize"`,
+		`["wmctrl", "-i", "-c", wid]`,
+	} {
+		if !strings.Contains(string(src), needle) {
+			t.Fatalf("window control path missing: %s", needle)
+		}
+	}
+	menu := runSupervisorPython(t, `
+rows = sup.dock_window_rows([
+    {"id": "0x0000002a", "title": "终端", "class": "Xfce4-terminal", "minimized": False},
+    {"id": "0x0000002b", "title": "dock", "class": "Plank", "minimized": False},
+    {"id": "0x0000002c", "title": "picker", "class": "maclaw-windows", "minimized": False},
+    {"id": "0x0000002d", "title": "zenity", "class": "Zenity", "minimized": False},
+])
+print("xfce4-panel" in " ".join(sup.dock_window_menu(rows)), [item[0] for item in rows])
+print("--extra-button" in " ".join(sup.dock_window_menu(rows)))
+print(sup.dock_window_action("关闭"), sup.dock_window_action("最小化"), sup.dock_window_action(""))
+print(sup.dock_window_choice(0, ""), sup.dock_window_choice(1, "最小化\n"), sup.dock_window_choice(1, "", "关闭\n"), sup.dock_window_choice(1, ""))
+`)
+	if menu != "False ['0x0000002a']\nFalse\nclose minimize activate\nactivate minimize close" {
+		t.Fatalf("window switcher: %q", menu)
+	}
+}
+
+
+func TestDefaultWallpaperIsLightGrayBlueDiagonal(t *testing.T) {
+	for _, path := range []string{"image/theme/gen_wallpapers.py", "image/Dockerfile.v2", "image/theme/maclaw-theme-variant.sh", "image/theme/xfce4-session.xml"} {
+		body, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch path {
+		case "image/theme/gen_wallpapers.py":
+			text := string(body)
+			if !strings.Contains(text, "gray-gradient.png") || !strings.Contains(text, "(xx + yy)") || strings.Contains(text, "radial") {
+				t.Fatalf("default wallpaper generator is not a diagonal gray-blue: %s", path)
+			}
+			if strings.Contains(text, "def gray()") && strings.Contains(strings.Split(text, "def gray()")[1], "LOGO") {
+				t.Fatalf("default wallpaper must stay empty: %s", path)
+			}
+		case "image/Dockerfile.v2":
+			if !strings.Contains(string(body), "gradient:'#eef2f7-#c5ced9'") || !strings.Contains(string(body), "-rotate 45") || strings.Contains(string(body), "radial-gradient") {
+				t.Fatalf("image default wallpaper is not the diagonal gray-blue: %s", path)
+			}
+		case "image/theme/maclaw-theme-variant.sh":
+			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/gray-gradient.png;") {
+				t.Fatalf("default theme does not use the gray-blue wallpaper: %s", path)
+			}
+		case "image/theme/xfce4-session.xml":
+			if strings.Contains(string(body), "xfdesktop") && !strings.Contains(string(body), "no xfdesktop") {
+				t.Fatalf("desktop session would show icons: %s", path)
+			}
+			if strings.Contains(string(body), "<value type=\"string\" value=\"xfdesktop\"/>") {
+				t.Fatalf("desktop session starts xfdesktop: %s", path)
+			}
 		}
 	}
 }

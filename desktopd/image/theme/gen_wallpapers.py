@@ -67,9 +67,11 @@ def colorful():
         dither(soft).filter(ImageFilter.GaussianBlur(3)).save(OUT / ("maclaw-soft-%d.jpg" % level), quality=92, optimize=True)
 
 def gray():
-    t = np.sqrt(((xx - W / 2) / W) ** 2 + ((yy - H / 2) / H) ** 2)[..., None] / 0.71
-    img = np.array([241, 243, 245], np.float32) * (1 - t) + np.array([191, 196, 203], np.float32) * t
-    dither(img).save(OUT / "maclaw-gray.png", optimize=True)
+    # Default wallpaper: light gray-blue, brighter at the top-left and deeper
+    # toward the bottom-right. No logo and no blobs, so the desktop stays empty.
+    t = ((xx + yy) / float(W + H))[..., None]
+    img = np.array([238, 242, 247], np.float32) * (1 - t) + np.array([197, 206, 217], np.float32) * t
+    dither(img).save(OUT / "gray-gradient.png", optimize=True)
 
-dark(); colorful()
+dark(); colorful(); gray()
 print("ok")
