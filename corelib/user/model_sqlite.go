@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,7 +98,17 @@ CREATE TABLE IF NOT EXISTS user_profile_meta (
 // 用户的 data 目录里凭空造一份出来。
 func openUserModelStoreReadOnly(jsonPath string) (*userModelStore, error) {
 	dbPath := userModelDBPath(jsonPath)
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
+	// **真只读连接**（§19.78）：mode=ro 让 SQLite 不拿写权限 —— 连接关闭
+	// 时不会做 WAL checkpoint，主库的 mtime 一个字节都不变。
+	//
+	// 以前这里只是「不建表、不补列、不导旧档案」，连接本身仍是**读写**：
+	// 诊断看一眼 → 连接关闭 → SQLite 把 WAL 里的东西合并进主库 → 主库的
+	// mtime 变了。§19.43 步骤 7 明写「诊断只读：不改库（mtime 不变）」，
+	// 真机一跑才发现那条不成立（轮六十一的 off 档验收）。
+	//
+	// PRAGMA query_only(1) **挡不住**这个：它拦的是写事务，checkpoint
+	// 不是写事务 —— 实测它与读写连接一样会把 WAL checkpoint 掉。
+	db, err := sql.Open("sqlite", readOnlyDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open user model database: %w", err)
 	}
@@ -108,6 +119,23 @@ func openUserModelStoreReadOnly(jsonPath string) (*userModelStore, error) {
 		return nil, fmt.Errorf("open user model database: %w", err)
 	}
 	return &userModelStore{db: db, path: dbPath}, nil
+}
+
+// readOnlyDSN 造一个真只读的 SQLite DSN。
+//
+// file: URI + mode=ro：SQLite 不拿写权限，连接关闭时不做 WAL
+// checkpoint —— 诊断看一眼不会把用户的存储改掉（§19.43 步骤 7、
+// §19.78）。
+//
+// 路径转义只动 path 部分（空格、#、? 这些字符会被 URL 吃掉），斜杠
+// 保持原样 —— Windows 上 file:C:/Users/... SQLite 认得。
+func readOnlyDSN(dbPath string) string {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		abs = dbPath
+	}
+	escaped := (&url.URL{Path: filepath.ToSlash(abs)}).EscapedPath()
+	return "file:" + escaped + "?_pragma=busy_timeout(5000)&mode=ro"
 }
 
 // ensureUserProfileColumns adds the columns newer builds need to older stores.
