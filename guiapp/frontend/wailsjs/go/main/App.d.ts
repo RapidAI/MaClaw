@@ -3762,3 +3762,9 @@ export function PauseDesktopBotRun(arg1:string,arg2:string,arg3?:string,arg4?:nu
 
 // MANUAL SYNC (stub): see PauseDesktopBotRun above.
 export function ArmDesktopBotAdmitPause(arg1:string,arg2?:string):Promise<void>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileSnapshot.
+export function UserProfileSnapshot():Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ClearUserProfile.
+export function ClearUserProfile():Promise<main.UserProfileSnapshot>;

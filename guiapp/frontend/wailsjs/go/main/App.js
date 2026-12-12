@@ -7587,3 +7587,13 @@ export function SubmitDesktopBotInteraction(arg1, arg2, arg3, arg4) {
 export function OpenDesktopBotInteraction(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['OpenDesktopBotInteraction'](arg1, arg2, arg3, arg4, arg5);
 }
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileSnapshot.
+export function UserProfileSnapshot() {
+  return window['go']['main']['App']['UserProfileSnapshot']();
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ClearUserProfile.
+export function ClearUserProfile() {
+  return window['go']['main']['App']['ClearUserProfile']();
+}

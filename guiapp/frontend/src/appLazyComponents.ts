@@ -11,6 +11,7 @@ export const DiarizationConfigPanel = lazy(() => import('./components/remote/Dia
 export const OCRConfigPanel = lazy(() => import('./components/remote/OCRConfigPanel').then((module) => ({ default: module.OCRConfigPanel })));
 export const TTSConfigPanel = lazy(() => import('./components/remote/TTSConfigPanel').then((module) => ({ default: module.TTSConfigPanel })));
 export const MemoryManagementPanel = lazy(() => import('./components/remote/MemoryManagementPanel').then((module) => ({ default: module.MemoryManagementPanel })));
+export const UserDataSettingsPanel = lazy(() => import('./components/settings/UserDataSettingsPanel').then((module) => ({ default: module.UserDataSettingsPanel })));
 export const BotCatalogPanel = lazy(() => import('./components/remote/BotCatalogPanel').then((module) => ({ default: module.BotCatalogPanel })));
 export const AgentGroupPanel = lazy(() => import('./components/remote/AgentGroupPanel').then((module) => ({ default: module.AgentGroupPanel })));
 export const SharedPagesPanel = lazy(() => import('./components/remote/SharedPagesPanel').then((module) => ({ default: module.SharedPagesPanel })));
