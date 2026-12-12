@@ -1161,17 +1161,57 @@ func specSelfPossessive(flat string, at int) bool {
 	return strings.HasPrefix(flat[at:], "的")
 }
 
-// specDelegationSettles reports that the open point on a card is settled by a
-// delegation: in this sentence, or in what the person already wrote on the
-// card. The supplement holds the person's own words, and a delegation there
-// is as good as one now — the person handed the choice over, so the card
-// runs instead of asking again.
+// specDelegationSettles reports that the open point on a card is settled by
+// a delegation: in this sentence, or in what the person already wrote on the
+// card.
+//
+// A delegation in this sentence settles it at once: the person handed the
+// choice back, so there is nothing left to ask.
+//
+// A delegation the person already wrote on the card settles it when this
+// sentence says go — a grant or a bare confirmation. The card then runs the
+// work that delegation settled, and the delegation stays on the order, so
+// the run reads how the person left it to the assistant. A sentence that
+// holds the work back is the newest word and wins: a person who writes
+// 「等等先别开始」 must not have the work started under them.
 func specDelegationSettles(card, content string) bool {
+	if specHoldsBack(content) {
+		return false
+	}
 	if specContentDelegates(content) {
 		return true
 	}
 	_, extra := specField(card, "这次补充：", "这次补充:")
-	return specContentDelegates(extra)
+	if !specContentDelegates(extra) {
+		return false
+	}
+	return specContentConfirms(content) || specContentIsBareConfirmation(content)
+}
+
+// specHoldBackMarks are the words that hold the work back instead of
+// releasing it.
+var specHoldBackMarks = []string{
+	"等等", "等一下", "稍等", "先等等", "先等", "先别", "先不",
+	"别开始", "不要开始", "暂不", "暂时不", "别急", "先停", "停一下", "暂停",
+}
+
+// specHoldsBack reports that the person told the assistant to wait. Nothing
+// starts under a person who said to hold.
+func specHoldsBack(content string) bool {
+	flat := strings.Join(strings.Fields(strings.ToLower(content)), "")
+	for _, hold := range specHoldBackMarks {
+		if strings.Contains(flat, hold) {
+			return true
+		}
+	}
+	return false
+}
+
+// specContentIsBareConfirmation reports that the sentence is a plain
+// confirmation — 继续, 确认, 好的 — with no work of its own.
+func specContentIsBareConfirmation(content string) bool {
+	_, ok := desktopbot.DetectBareConfirmation(content)
+	return ok
 }
 
 // specContentConfirms reports that the person told the assistant to go

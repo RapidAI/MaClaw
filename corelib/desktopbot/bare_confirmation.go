@@ -59,8 +59,12 @@ var bareConfirmationPhrases = map[string]string{
 	// a request to go on
 	"继续":        BareConfirmationContinue,
 	"继续吧":       BareConfirmationContinue,
+	"继续呀":       BareConfirmationContinue,
+	"继续啊":       BareConfirmationContinue,
 	"接着":        BareConfirmationContinue,
 	"接着吧":       BareConfirmationContinue,
+	"接着呀":       BareConfirmationContinue,
+	"接着啊":       BareConfirmationContinue,
 	"接着干":       BareConfirmationContinue,
 	"continue":  BareConfirmationContinue,
 	"goon":      BareConfirmationContinue,
