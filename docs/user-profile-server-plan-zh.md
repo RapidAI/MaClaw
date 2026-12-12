@@ -4487,3 +4487,81 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
   `guiapp/desktop_bot_hub.go`（`DesktopBotWatch.AttentionID` 字段不存在、
   `emitDesktopBotIntake` 参数对不上）。错在**他们的文件**上，本轮没碰、也不该由本轮
   碰（与 §19.67 同一道理：不属画像这一轮的范围）。
+
+## §19.71 纠正这条路留下的证据必须是调用方给的（原话 + 信号来源）
+
+§19.70 末尾记下的第三条（「`ApplyCorrection` 收下 evidence 却不用」）这一轮做了。
+形态不是结论错，是**出处错**：结论（用户说的那一维、那一值）是对的，落进画像的
+证据是错的 —— 出处被换掉了。
+
+| 项 | 现象 | 落点 |
+| --- | --- | --- |
+| 纠正这条路把调用方给的证据扔了 | `ApplyCorrection(dimension, value, evidence)` 收了 evidence，非雷区维度那条分支却不往下传，改走 `CorrectDimension` —— 变更层自己合成一句 `User explicitly set to: X`、Source 恒为 `user`。于是三条来源完全不同的纠正（采集端那句「以后用 Go，别用 Python」、回流里的直接纠正、用户用工具纠正）在画像里留下**一模一样**的证据：既没有用户原话，也看不出这条结论是采集来的、回流来的，还是用户自己用工具点的 | `corelib/user/model.go`：新增 `CorrectDimensionWithEvidence(dimension, value, evidence)`，`CorrectDimension` 委派给它（老调用方零证据 → 仍然合成那一句）；`corelib/user/correction.go`：`ApplyCorrection` 的非雷区分支改走带证据版 |
+
+### 判据：证据是调用方给的，变更层不合成
+
+三条纠正路各自的出处本来就有，而且各不相同：
+
+| 路 | 落点 | 证据长什么样 |
+| --- | --- | --- |
+| 采集端识别出纠正 | `corelib/user/evidence.go:391` → `correctionEvidence(value)` | Observation「用户明确纠正: X」、Source `correction` |
+| 回流里的直接纠正 | `corelib/user/feedback.go:85` | Observation「feedback direct_correction: X」、Source `feedback` |
+| 用户用工具纠正 | `guiapp/im_tools_user_model.go:160` | Observation「用户明确纠正: X」、Source `user` |
+
+这三路在画像里要分得清：采集来的纠正（用户话里那句「以后别用 Python」）、回流来的
+纠正（上一轮被模型判错、用户点「不是这个」）、工具纠正（用户在对话里明确让改），
+处理方式不一样（雷区还是普通维度、要不要触发推送、要不要覆盖结论）。**证据是唯一
+能把它们分开的地方** —— 结论一样、来源不同。
+
+所以判据是：**变更层不得合成一句把调用方的原话顶掉**。
+
+- 给了证据就用给的（Observation 与 Source 都照抄）；
+- 没给证据的老调用方**仍然合成**「User explicitly set to: X」：一条没有出处的结论，
+  比一条出处不对的结论更难查 —— 合成的那句至少说了「这条是用户明确设的」；
+- 时间戳零值补 `time.Now()`：证据不能有出处没时间。
+
+雷区那条路**不动**：它本来就走 `UpdateDimension(canonical, value, evidence)`，证据
+一直是通的（`UpdateDimension` 各个分支都把传进来的 evidence 追加进 `dim.Evidence`）。
+
+### 钉子
+
+| 用例 | 咬住什么 |
+| --- | --- |
+| `corelib/user/correction_evidence_test.go` `TestApplyCorrectionKeepsTheCallersEvidence` | 纠正这条路留下的是调用方给的原话与来源，不是合成的那句 |
+| 同文件 `TestRecordFeedbackDirectCorrectionKeepsTheFeedbackSource` | 回流来的纠正，证据来源是 `feedback`（回流来的与采集来的要分得清） |
+| 同文件 `TestCollectorCorrectionKeepsTheUserWords` | 采集端那句「以后用 Go，别用 Python」的用户原话进画像 |
+| 同文件 `TestCorrectDimensionWithoutEvidenceStillRecordsOne` | 没给证据的老调用方仍留一条有出处、有时间的证据 |
+
+### A/B 掏空三轮
+
+| 轮次 | 掏空什么 | 变红的用例 |
+| --- | --- | --- |
+| 一 | `ApplyCorrection` 的非雷区分支改回不传证据 | 3 条（调用方证据 / feedback 来源 / 采集端原话）；「无证据也留一条」那条保持绿 |
+| 二 | 拆掉「没给证据时合成那一句」的兜底 | 1 条（无证据那条） |
+| 三 | 拆掉时间戳兜底 | 1 条（调用方证据那条 —— 它传进来的证据没有时间戳） |
+
+第三轮第一次跑出 2 条红：上一轮拆掉的合成兜底没有复原，两个洞同时开着。复原后
+单洞重跑是 1 条红 —— 「一次只拆一个」也得算进验收。
+
+### 本轮没做的
+
+§19.70 剩的两条照旧记着：`ExpireStale` 只在载入时跑；多值维度没有维度级条数上限
+（文档缺口）。
+
+另外记一条边界：证据序列是**追加**的，而结论可以被后来的纠正换掉 —— 「当前结论
+是哪一句」要看取值，不能只看证据列表的最后一条（最后一条可能是自动推断补的证据，
+不是定结论的那句）。
+
+### 验收结果
+
+- `corelib/user` + `corelib/doctor` 全包全绿；
+- 画像子集（`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'`）
+  首次跑红了一次，复跑全绿 —— **红的那次没抓到用例名**（输出被截断在最后 20 行），
+  单独复跑全绿；按 AGENTS.md 记过的既有 flake 处理（Windows 上 TempDir 清理的
+  文件占用），但**据实说明：这条没做到「单独复跑那一条」**，只是整组复跑；
+- guiapp 全包回归（`go test ./guiapp/ -short -timeout 40m`）全绿 ——
+  `ok  github.com/RapidAI/CodeClaw/guiapp  689.792s`；
+- gofmt / 编码门禁通过；
+- 推上去的那棵树本身编不过（`origin/main` 带着别人未完成的
+  `guiapp/desktop_bot_hub.go`）—— 错在**他们的文件**上，本轮没碰、也不该由本轮碰
+  （与 §19.67 同一道理：不属画像这一轮的范围）。

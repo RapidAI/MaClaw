@@ -383,7 +383,7 @@ func (m *Model) ApplyCorrection(dimension string, value string, evidence Evidenc
 	if canonical == DimensionTaboos {
 		return m.UpdateDimension(canonical, value, evidence)
 	}
-	return m.CorrectDimension(canonical, value)
+	return m.CorrectDimensionWithEvidence(canonical, value, evidence)
 }
 
 // correctionEvidence is the evidence one correction leaves behind.

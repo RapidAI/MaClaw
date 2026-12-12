@@ -334,6 +334,20 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 // 多值维度按用户给的这一条为结论（不再与旧值并集）—— 用户说「以后用 Python」
 // 就是「以后用 Python」，不是「Python 加上原来那些」。
 func (m *Model) CorrectDimension(dimension string, value string) error {
+	return m.CorrectDimensionWithEvidence(dimension, value, Evidence{})
+}
+
+// CorrectDimensionWithEvidence 是 CorrectDimension 的带证据版本。
+//
+// 证据是**调用方给的**（用户原话 + 信号来源）：纠正这条路（采集端的纠正、
+// 回流里的直接纠正、工具纠正）留下的应该是「用户明确纠正: 把登录做完」这样
+// 的原话，而不是变更层自己合成的 "User explicitly set to: X" —— 后者把用户
+// 原话与信号来源（correction / feedback / user）全顶掉了，画像里就看不出这条
+// 结论是从哪来的（§19.71）。
+//
+// 没给证据时（老调用方）仍然记合成的那句：一条没有出处的结论比一条出处不对
+// 的结论更难查。
+func (m *Model) CorrectDimensionWithEvidence(dimension string, value string, evidence Evidence) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -364,11 +378,17 @@ func (m *Model) CorrectDimension(dimension string, value string) error {
 	dim.ExpiredAt = nil
 	// 用户又给了这一维的值 → 删除标记撤掉（这一维现在有东西了）。
 	dim.ClearedAt = nil
-	dim.Evidence = trimEvidence(append(dim.Evidence, Evidence{
-		Observation: fmt.Sprintf("User explicitly set to: %s", value),
-		Timestamp:   time.Now(),
-		Source:      "user",
-	}))
+	if strings.TrimSpace(evidence.Observation) == "" {
+		evidence = Evidence{
+			Observation: fmt.Sprintf("User explicitly set to: %s", value),
+			Timestamp:   time.Now(),
+			Source:      "user",
+		}
+	}
+	if evidence.Timestamp.IsZero() {
+		evidence.Timestamp = time.Now()
+	}
+	dim.Evidence = trimEvidence(append(dim.Evidence, evidence))
 	return nil
 }
 
