@@ -186,6 +186,8 @@ With several running tasks and a message that only says to keep going, use the e
 
 A message that answers a question you asked is never new. "确认", "好的", "可以", "同意", "就用这个" after your own question are that person's answer to it: they continue the work that asked (continue with that run, or supplement with that commitment), and they never open a task of their own. The same words with no question of yours in sight are reply.
 
+A line marked waiting_for under "open commitments" is the question you asked and are still waiting for. Read it before you decide. When the person's words answer that question, they continue that commitment and never open a task of their own, however short or plain those words are. The earlier messages may only show the question in part, so the waiting_for line is the question in full. A message that asks for work of its own is that work, not an answer.
+
 kind:
 - supplement: the message adds a constraint, detail, or material to a running task or another open commitment and does not change that commitment's goal.
 - change: the message redirects a running task or another open commitment, so work already under way must take a new direction.
@@ -757,6 +759,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
 	out = enforceIntakeAsk(content, out)
 	out = bareConfirmationKeepsTheWordsOutOfTheTaskPath(content, out, draft == "" && len(commitments) == 0)
+	out = pendingAnswerKeepsTheAnswerWithItsQuestion(content, out, commitments)
 	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
 		// A supplement must never be acknowledged merely because a live run might
 		// hear it once. If the durable requirement write failed, settle as a retryable
@@ -794,6 +797,49 @@ func bareConfirmationKeepsTheWordsOutOfTheTaskPath(content string, out BotIntake
 	// The persona is kept: a person who says 「好的」 does not withdraw
 	// who the bot is, and dropping it here would change the next turn.
 	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Persona: out.Persona, Reason: "bare confirmation"}
+}
+
+// pendingAnswerKeepsTheAnswerWithItsQuestion turns a decision that opened a
+// task out of a reply to an open question back into that reply.
+//
+// The decision model is right most of the time and wrong sometimes. It was
+// wrong here because it could not see the question: without it the context
+// says only "waiting for your answer", so the answer has to be guessed from
+// the earlier messages (2026-12-13: the bot asked 「你到 Windows 前跟我说
+// 一声，我再开隧道」, the person answered 「已经在电脑 前面了」, and the
+// answer was filed as a new task while the duty it belonged to waited for
+// an answer that had already arrived).
+//
+// The local table decides this, and it is only allowed to speak when the
+// question is on the record: without the question it cannot tell an answer
+// from a new short order, and a swallowed request is worse than a wrong one.
+// A message that names work of its own is left alone for the same reason —
+// the person can order something else while a question is open.
+func pendingAnswerKeepsTheAnswerWithItsQuestion(content string, out BotIntake, commitments []Commitment) BotIntake {
+	if out.Kind != "new" {
+		return out
+	}
+	pending := pendingAnswerCommitment(commitments)
+	if pending == nil || strings.TrimSpace(pending.OpenQuestion) == "" {
+		return out
+	}
+	if _, ok := desktopbot.DetectPendingAnswer(content, pending.OpenQuestion); !ok {
+		return out
+	}
+	if _, ok := desktopbot.DetectWorkOrder(content); ok {
+		return out
+	}
+	line := desktopbot.PendingAnswerReply()
+	return BotIntake{
+		Kind:         "continue",
+		CommitmentID: pending.ID,
+		Instruction:  "",
+		Ack:          line,
+		Told:         line,
+		Pace:         "direct",
+		Phase:        "execute",
+		Reason:       "answer to an open question",
+	}
 }
 
 // persistIntakeCommitmentRequirement makes an accepted supplement durable at

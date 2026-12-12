@@ -255,6 +255,10 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 		log.Printf("[commitment] finish execution commitment=%s run=%s failed: %v", lease.CommitmentID, run.ID, finishErr)
 		return
 	}
+	// The question the person has to answer belongs on the duty that is
+	// waiting for it. Without it the decision model sees only "waiting
+	// for your answer" and cannot tell a reply from a new job.
+	s.syncCommitmentOpenQuestion(db, lease, run)
 	if scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"]); scheduleTaskID != "" && run.Status == RunStatusSucceeded {
 		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
 			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
@@ -276,6 +280,86 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if open, err := db.HasOpenWakeup(context.Background(), lease.CommitmentID, "open_recovery"); err == nil && open {
 		go s.processDueCommitmentWakeups(db)
 	}
+}
+
+// syncCommitmentOpenQuestion records the question a parked duty is waiting
+// on, and clears it when the wait is over.
+//
+// The question is what the person has to answer, so the decision model can
+// see it. Without it, "waiting for your answer" is all the classifier gets,
+// and a reply to that question looks like a new job (2026-12-13: the bot
+// asked 「你到 Windows 前跟我说一声，我再开隧道」, the person answered
+// 「已经在电脑 前面了」, and a second task was opened for those words while
+// the first one waited for an answer that had already arrived).
+//
+// The wait ends in two ways: the duty leaves the waiting state, or it asks
+// a new question. Both write, so the question on the row is always the one
+// that is actually open.
+func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease, run *Run) {
+	if db == nil || run == nil || strings.TrimSpace(lease.CommitmentID) == "" {
+		return
+	}
+	ctx := context.Background()
+	c, err := db.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return
+	}
+	question := ""
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput {
+		// A run that parked without naming the question keeps the one on
+		// the record: it is still the question this duty is waiting on,
+		// and a question nobody can name helps nobody.
+		question = s.askQuestionOfRun(run)
+		if question == "" {
+			return
+		}
+	}
+	if strings.TrimSpace(c.OpenQuestion) == question {
+		return
+	}
+	if err := db.SetCommitmentOpenQuestion(ctx, lease.CommitmentID, lease.ExecutionEpoch, question); err != nil {
+		log.Printf("[commitment] open question commitment=%s failed: %v", lease.CommitmentID, err)
+	}
+}
+
+// askQuestionOfRun reads the question this run put to the person.
+//
+// The explicit ask is the question. When the run ended on a report instead
+// of an ask, the sentence the person read is the closest thing to one, and
+// it is only used when the run was waiting for an answer: a report is not a
+// question, and putting one in the record would send the decision model
+// after a question nobody asked.
+func (s *Service) askQuestionOfRun(run *Run) string {
+	if run == nil || s.store == nil {
+		return ""
+	}
+	outcome := strings.TrimSpace(run.Metadata[TaskOutcomeKey])
+	if msg, err := s.store.GetMessage(run.SessionID, run.AssistantMessageID); err == nil && msg.Metadata != nil {
+		if q := strings.TrimSpace(msg.Metadata[metaAskUserQuestion]); q != "" {
+			return q
+		}
+		asked := outcome == TaskOutcomeAwaitingUser || strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "ask"
+		if asked {
+			if q := strings.TrimSpace(msg.Metadata["send_to_user"]); q != "" {
+				return q
+			}
+		}
+	}
+	// The ask_user tool keeps its question on the session, so a run that
+	// asked through the tool still leaves the question on the record.
+	if sess, err := s.store.GetSession(run.TenantID, run.UserID, run.InstanceID, run.SessionID); err == nil {
+		if sess.PendingAsk != nil {
+			if q := strings.TrimSpace(sess.PendingAsk.Question); q != "" {
+				return q
+			}
+		}
+		if sess.Metadata != nil {
+			if q := strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]); q != "" {
+				return q
+			}
+		}
+	}
+	return ""
 }
 
 // saveCommitmentTerminalCheckpoint preserves the recovery boundary at which a
@@ -524,6 +608,21 @@ func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID 
 		if len(out) >= 8 {
 			break
 		}
+		// A duty that parked before the question was recorded carries
+		// none, and the decision model is blind to a question nobody
+		// wrote down: it sees "waiting for your answer" and cannot tell
+		// the answer from a new job. The ask is in the chat, so it is
+		// recovered once, and the card that is waiting can be answered
+		// instead of starting a second one.
+		if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput && strings.TrimSpace(c.OpenQuestion) == "" {
+			if question := s.commitmentOpenQuestionFromChat(ctx, c); question != "" {
+				if err := db.SetCommitmentOpenQuestion(ctx, c.ID, c.ExecutionEpoch, question); err != nil {
+					log.Printf("[commitment] backfill open question commitment=%s failed: %v", c.ID, err)
+				} else {
+					c.OpenQuestion = question
+				}
+			}
+		}
 		out = append(out, c)
 		runID := strings.TrimSpace(c.ActiveRunID)
 		if runID == "" {
@@ -536,6 +635,48 @@ func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID 
 		}
 	}
 	return out, runs
+}
+
+// commitmentOpenQuestionFromChat recovers the question a parked duty is
+// waiting on from the chat it came from.
+//
+// The question is written when the duty parks. A duty that parked before
+// that write existed carries none, and the decision model is blind to a
+// question nobody recorded.
+//
+// The newest thing the bot said to the person is what the person is
+// answering, so that is the question: the explicit ask when the bot asked
+// one, and otherwise the sentence it sent them.
+func (s *Service) commitmentOpenQuestionFromChat(ctx context.Context, c Commitment) string {
+	if s == nil || s.store == nil || strings.TrimSpace(c.SessionID) == "" {
+		return ""
+	}
+	msgs, err := s.store.ListMessages(c.SessionID)
+	if err != nil {
+		return ""
+	}
+	fallback := ""
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		if msg.Role != MessageRoleAssistant || msg.Metadata == nil {
+			continue
+		}
+		if q := strings.TrimSpace(msg.Metadata[metaAskUserQuestion]); q != "" {
+			return q
+		}
+		sent := strings.TrimSpace(msg.Metadata["send_to_user"])
+		if sent == "" {
+			continue
+		}
+		if strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "ask" {
+			return sent
+		}
+		// The newest sentence the bot sent is the fallback: the duty
+		// parked on it, and it is what the person's words answer.
+		fallback = sent
+		break
+	}
+	return fallback
 }
 
 // shadowAttachCommitmentForContinuationRun attaches an internal follow-up run
