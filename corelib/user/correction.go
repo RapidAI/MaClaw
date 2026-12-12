@@ -124,11 +124,11 @@ func DetectCorrections(msg string) []Correction {
 			if !rule.taboo {
 				continue
 			}
-			match := rule.pattern.FindStringSubmatch(clause)
-			if len(match) < 2 {
+			loc := rule.pattern.FindStringSubmatchIndex(clause)
+			if loc == nil || loc[2] < 0 {
 				continue
 			}
-			object := cleanCorrectionObject(match[1])
+			object := cleanCorrectionObject(clause[loc[2]:loc[3]])
 			if object == "" {
 				continue
 			}
@@ -140,6 +140,17 @@ func DetectCorrections(msg string) []Correction {
 			if dimension, value := resolveCorrectionValue(object, true); dimension != "" {
 				out = append(out, Correction{Dimension: dimension, Value: value})
 				continue
+			}
+			// 雷区对象：标记**前面**才是那件事时（「以后那种报告就别再给我弄
+			// 了」），标记后面只剩「给我弄」这种碎片 —— 改取前面那件事，取
+			// 不到就不写：碎片既挡不住任何候选，画像里还多一条用户没说过的话。
+			// 与关键词路同一把尺子（§19.65）。
+			if TabooObjectContent(object) == "" {
+				head := tabooHeadObject(clause[:loc[0]])
+				if head == "" {
+					continue
+				}
+				object = head
 			}
 			if len([]rune(object)) < 2 {
 				// 一两个字多半是口气话（「不要急」），不写。

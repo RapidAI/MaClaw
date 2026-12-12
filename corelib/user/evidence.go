@@ -470,7 +470,7 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
 			// 证据也带上对象：光有「别再」这个触发词，画像里看不出用户说了
 			// 什么，§17.1 的逐条核对在这一维上做不了。
-			object := extractSignalObject(clause, keyword)
+			object := extractTabooObject(clause, keyword)
 			// 一两个字的雷区不写 —— 与纠正路同一把尺子（纠正路早就认这条：
 			//「一两个字多半是口气话」）。
 			//

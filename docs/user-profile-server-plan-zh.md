@@ -3910,7 +3910,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D27 | 层序：画像 → 本机项目 → 固定表 | `guiapp/app_profile_suggestions.go:126`（profile）/ `:143`（project）/ 其余归固定表 | ✓ |
 | D28 | 仍用现有 8 类 | `guiapp/frontend/src/components/ai/welcomeReferenceTasks.ts:46` | ✓ |
 | D29 | 不改 UI，只换数据源 | `AssistantWelcomeView.tsx:486` 后台取数，固定表常量原样 | ✓ |
-| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:322` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
+| D30 | 任一维度有内容即启用 | `guiapp/bubao_profile_recall.go:168` `empty()`（协作节奏不算，与门槛自洽）。**过期取值不算内容** —— 三个渲染面共用 `Dimension.PromptValues`（`corelib/user/model.go:709`） | ✓ |
 | D31 | MBot 走 `user preferences:` 段 | `guiapp/desktop_bot_understand.go:377`（注入点）/ `:741`（写出点） | ✓ |
 | D32 | 四阶段分期 | §17（实现顺序） | ✓ |
 | D33 | 总开关 `off|shadow|on`，默认 shadow | `corelib/user/mode.go:27` `ResolveProfileMode` / `:40` `ProfileModeCollects` | ✓ |
@@ -3929,6 +3929,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | 隐私红线：上云那份剔路径 | `guiapp/app_profile_sync.go:740` 调 `StripLocalPaths`（定义在 `corelib/user/privacy.go:51`）—— 守在**推送载荷**那一层，所以关键词路与 LLM 路抽出来的值都剔（与哪条路抽的无关） | ✓ |
 | Hub 侧额度锁的读-改-写要串行 | `hub/internal/httpapi/profile_handler.go:518` `profileBudgetMu`；钉子 `hub/internal/httpapi/profile_budget_race_test.go` | ✓ |
 | 文档里声称的钉子都真存在 | 文档引用的 **141 个**真实测试名（去掉占位符 `TestXxx` 与 `-run` 前缀）全部在仓库里找得到 —— 轮六十二逐个 grep 过，**轮六十五又核了一遍**，缺 0 个（轮六十三~六十五新增 7 条） | ✓ |
+| 雷区折词只有一把尺子（§19.65） | 尺子搬进**采集层**：`corelib/user/taboo_object.go:93` `TabooObjectKeyword`（消费面 `guiapp/bubao_profile_recall.go:112` 只剩薄封装）；采集面自己用同一把尺子取对象（`corelib/user/evidence.go:473` `extractTabooObject`、`corelib/user/correction.go:148`） | ✓ 两边同一份实现 —— 轮七十四 §19.101 |
 | 画像代码里没有未接上的桩 | `guiapp/*profile*.go` 与 `corelib/user/**` 里没有 TODO / 未实现 / 空函数体 | ✓ |
 
 **这一轮的结论**：37 条决策**没有一条与实现不一致**，D24 是文档标注的可选项（按 §19.44 一，
@@ -4256,7 +4257,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 
 #### 缺陷一：汉字被当成「词内字符」—— 画像取值在中文语境下永远匹配不上
 
-`guiapp/bubao_profile_recall.go` 的 `bubaoProfileWordRune`（现在在 `:609`）用 `unicode.IsLetter(r) || unicode.IsNumber(r)` 判「这个词内字符」—— **汉字也是 letter**。于是：
+`guiapp/bubao_profile_recall.go` 的 `bubaoProfileWordRune`（现在在 `:526`）用 `unicode.IsLetter(r) || unicode.IsNumber(r)` 判「这个词内字符」—— **汉字也是 letter**。于是：
 
 | 场景 | 期望 | 实际 |
 | --- | --- | --- |
@@ -4277,7 +4278,7 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 
 **这一轮改了 M8 雷区的实际行为**：ASCII 取值（`PDF`、`Java`、`Go`）在中文语境下现在会被拦下，以前不会。守门本身（`bubaoProfileStockPhrases` / `bubaoProfileLeaksInternals` / 点名守门 / 依据接地）一个字都没动。
 
-四处「画像取值 → 项目名/标签」的匹配（`bubao_profile_recall.go:550`、`:554`，`app_profile_suggestions.go:349`、`:420`）**全走同一对函数**，所以是一处判据、一处修法。
+四处「画像取值 → 项目名/标签」的匹配（`bubao_profile_recall.go:467`、`:471`，`app_profile_suggestions.go:349`、`:420`）**全走同一对函数**，所以是一处判据、一处修法。
 
 #### 缺陷二：只读诊断在老库上把「有画像」报成「没有」
 
@@ -7003,6 +7004,185 @@ BINDING DRIFT: 1 method(s) are missing a generated or native binding:
 - **§19.97 那一轮的回归表**里 `guiapp` 全包那行 → 补一句「判据的更正见 §19.100」。
 - 更早各轮（§19.9x 之前）那些「全绿」记述，依据都是同一类包级 `ok` 行，**本轮没有逐条
   重查**；据实记下这一点。
+
+---
+
+## §19.101 复查轮七十四：雷区对象取错跨度 —— 那件事可能在触发词**前面**
+
+§19.44 第六节那条「还差什么」里挂着一条：**雷区对象取错跨度**（「以后那种报告就别再给我
+弄了」记不进用户真正禁的那件事）。这一轮就查它。
+
+### 一、查法
+
+不读代码找茬，**把真实句子喂进采集器，再看消费面**（探针跑完即删）：
+
+1. 采集端（`corelib/user`）把这句话记成了什么；
+2. 折词（`user.TabooObjectKeyword`）把那条取值折成什么；
+3. 折出来的那个词，在候选文案里**出不出现**。
+
+第三步才是判据 —— §11.5：雷区是**硬过滤**，用户明说的长期禁令一条候选都挡不住，
+就等于没记。
+
+### 二、查出来的五处
+
+| 用户说的 | 以前记下的 | 以前折出来 | 后果 |
+| --- | --- | --- | --- |
+| 以后那种报告就别再给我弄了 | 「给我弄」 | 「给我弄」 | 折出来的词在候选文案里**永远不会出现** → 这条长期禁令**彻底失效** |
+| 以后那种报告就别再发了 | 「发」 | —— | 两字守卫把它丢掉 → **什么都不记** |
+| 以后写代码就别再给我弄了 | 「给我弄」 | 「给我弄」 | 碎片：既挡不住任何候选，又白占会话额度（§19.3） |
+| 以后别再发了那种报告 | 「发了那种报告」 | 「了那种报告」 | 动词后的助词残留 → 匹配不到 |
+| 以后别再给我弄个周报了 | 「给我弄个周报」 | 「个周报」 | 量词残留 → 匹配不到 |
+
+共同的形状是**取错了跨度**：触发词（「别再」）后面那一截**不总是**那件事本身。有时那件事在
+触发词**前面**（「以后那种报告就别再给我弄了」），有时那件事只是被客套话、动词、助词、
+量词包着（「发了那种报告」「弄个周报」）。
+
+### 三、修法（四件事）
+
+#### 3.1 那把尺子搬到采集层，两边共用一把（§19.65）
+
+折词那把尺子原来长在 `guiapp/bubao_profile_recall.go`（消费面），这一轮搬进
+`corelib/user/taboo_object.go`（采集层）：
+
+| 角色 | 落点 |
+| --- | --- |
+| 尺子本体 | `corelib/user/taboo_object.go:94` `TabooObjectKeyword`（折词）/ `:124` `TabooObjectContent`（这段里还有没有「那件事本身」） |
+| 采集面（关键词路） | `corelib/user/evidence.go:473` `extractTabooObject` |
+| 采集面（纠正路） | `corelib/user/correction.go:148` |
+| 消费面 | `guiapp/bubao_profile_recall.go:112` —— 只剩**薄封装**，尺子本体不在 guiapp 了 |
+| 「词内字符」那把尺子 | `corelib/user/taboo_object.go:262` `tabooObjectWordRune` → 直接调采集端已有的 `isWordBoundaryChar`（`corelib/user/evidence.go:271`），不另写一份 |
+
+为什么必须共用一把：采集端说「这里没有内容词」而消费端折出来还有（或反过来），画像里
+就会多出一条**用户其实没禁过**的永不过期硬过滤（§10.3：宁可漏、不可错）。两条路各折
+一套，就是 §19.65 那条「同一维度只有一把尺子」被破掉。
+
+#### 3.2 对象在触发词**前面**时，取「指类名词短语」
+
+触发词后面没有那件事时，改看触发词**前面**那一段 —— 但**只认指类名词短语**（那种 /
+这种 / 这类 / 此类 开头）：用户**指着**某一类东西说「别再弄了」，那才是被禁的那件事。
+
+前面是话题而不是对象时**不取**：「以后写代码就别再给我弄了」里前面那段没有指示词 → 宁可
+漏，不写（§10.3）。两头都取不到时**什么都不写** —— 碎片既挡不住任何候选，又在画像里
+多一条用户没说过的话。
+
+#### 3.3 同一个包里那把「词内字符」的尺子也共用
+
+折词要判「后面还剩不剩一个拉丁词」（「Python 写」→「Python」），那把尺子叫
+`tabooObjectWordRune` —— 它和采集端已有的 `isWordBoundaryChar` **是同一个规则**
+（只认 ASCII 的字母、数字与下划线）。搬进 `corelib/user` 之后两者成了**同一个包里**的
+两份写法，于是直接改成调那把现成的：`tabooObjectWordRune` 现在就是
+`!isWordBoundaryChar(byte(r))`（非 ASCII 一律算边界）。一个包里两处写同一个规则，迟早
+会漂 —— 这正是 §19.65 那条「同一维度只有一把尺子」在**包内**的形状。
+
+#### 3.4 动词后面的助词与量词跟着剥
+
+「发了那种报告」里的「了」是那个动作词的助词，「弄个竞品分析」里的「个」是计数的量词
+—— 都不是那件事的一部分。跟着动作词一起剥（**只在刚剥掉动作词之后剥**：这些字也可能是
+词的头，「个人总结」里的「个」、「了解需求」里的「了」）。数词 + 量词（「一份周报」里的
+「一份」）也一起剥。
+
+### 四、A/B 掏空时又查出来的两处
+
+这一轮的 A/B **第一次跑的时候基线是红的** —— 不是脚本恢复不干净，是钉子本身与代码不符。
+查下去查出两处：
+
+| # | 现象 | 修法 |
+| --- | --- | --- |
+| 1 | **触发词本身被当成了对象**：「以后别再」→ 落库「别再」（`extractSignalObject` 在后面没内容时兜底返回触发词本身）。那是**标记**不是那件事 —— 记下来是一条用户没说过的话 | `extractTabooObject` 认得「后面那段就是触发词」这一种，视为「没有对象」，转去前面找，找不到就不写 |
+| 2 | **对象带尾随空格**：「以后别再生成 PDF 了」→ `extractSignalObject` 先 trim 空格、后剥尾部「了」，于是留下「生成 PDF 」（带一个空格）。落库那条本来就被 `tryUpdate` trim 过，用户看到的画像里没有那个空格 —— 差的是**函数自己的契约** | `extractTabooObject` 返回前 trim 一次，契约与落库一致，钉子也能用「精确相等」来钉 |
+
+**记一条口径**：A/B 脚本末尾那行 `baseline ... red:` **不是装饰**。它第一次是红的这件事
+本身查出了两个真缺陷 —— 如果当时把基线红当成「脚本没恢复干净」糊弄过去，这两处就还在。
+
+### 五、A/B 掏空（七个方向）
+
+| 掏空哪一处 | 哪条钉子变红 |
+| --- | --- |
+| M1 关键词路不再往前找 | `TestTheKeywordPathTakesTheThingBeforeTheMarker` |
+| M2 关键词路退回记碎片 | `TestTheTabooObjectIsTheThingBeforeTheMarker` + `TestATabooFragmentIsNotStored` + `TestTheKeywordPathTakesTheThingBeforeTheMarker` |
+| M3 前面那段不认指示词 | `TestTheKeywordPathRefusesASingleRuneTaboo` + `TestATabooFragmentIsNotStored` + `TestTheTabooHeadNeedsAPointerToBeTaken` + `TestTheMarkerItselfIsNotTheObject` |
+| M4 折词不剥动词后的助词与量词 | `TestProfileTabooKeywordDropsTheVerbTrailer` |
+| M5 纠正路不往前找 | `TestTheCorrectionPathAlsoTakesTheThingBeforeTheMarker` |
+| M6 触发词本身被当成对象 | `TestTheMarkerItselfIsNotTheObject` |
+| M7 对象不 trim | `TestTheKeywordPathTakesTheThingBeforeTheMarker` |
+
+还原后基线全绿（`corelib/user` 0 条红、`guiapp` 0 条红）。**每一处守卫都有一条会红的钉子**，
+没有多余守卫。
+
+### 六、这一轮钉上的（8 条）
+
+`corelib/user/taboo_object_test.go`（6 条）：
+
+- `TestTheTabooObjectIsTheThingBeforeTheMarker` —— 禁的那件事在触发词**前面**时，取的是它；
+- `TestATabooFragmentIsNotStored` —— 两头都取不到时**不写**碎片；
+- `TestTheTabooHeadNeedsAPointerToBeTaken` —— 前面那段没有指类指示词就**不取**；
+- `TestTheMarkerItselfIsNotTheObject` —— 触发词本身不是那件事；
+- `TestTheCorrectionPathAlsoTakesTheThingBeforeTheMarker` —— **纠正路**（雷区的另一条写入口）也取前面那件事；
+- `TestTheKeywordPathTakesTheThingBeforeTheMarker` —— **关键词路自己**取对象（盯函数才咬得住这一路）。
+
+`guiapp/profile_taboo_object_test.go`（2 条）：
+
+- `TestProfileTabooKeywordDropsTheVerbTrailer` —— 折词时动词后面的助词与量词要剥掉；
+- `TestProfileTabooFromTheHeadStillBlocksTheCandidate` —— **从前面取到的那件事**，折出来的词在
+  匹配面**真的挡得住**候选（这条钉的是「端到端」，不是钉某个函数）。
+
+### 七、修完之后的实际行为（探针复核，跑完即删）
+
+| 用户说的 | 落库 | 折出来 |
+| --- | --- | --- |
+| 以后那种报告就别再给我弄了 | 「那种报告」 | 「报告」 |
+| 以后那种报告就别再发了 | 「那种报告」 | 「报告」 |
+| 以后别再发了那种报告 | 「发了那种报告」 | 「报告」 |
+| 以后别再给我弄个周报了 | 「给我弄个周报」 | 「周报」 |
+| 以后别再给我弄一份周报了 | 「给我弄一份周报」 | 「周报」 |
+| 以后别再给我弄那种周报了 | 「给我弄那种周报」 | 「周报」 |
+| 以后别再生成 PDF 了 | 「生成 PDF」 | 「PDF」 |
+| 以后别再发说明书了 | 「发说明书」 | 「说明书」 |
+| 以后写代码就别再给我弄了 | **（不记）** | —— |
+| 以后周报就别再发了 | **（不记）** | —— |
+| 以后别再 | **（不记）** | —— |
+
+后三行是**刻意不记**：那三句里用户没指出禁的是哪件事（没有指类指示词），记一条猜出来的
+硬过滤，比不记更糟（§10.3）。
+
+### 八、验收结果
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 3.971s / 0.223s |
+| `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 19.093s |
+| `guiapp` 全包（`-short`；判据按 §19.100 —— 数 `-v` 里的 `--- FAIL:` 行，不看包级 `ok`） | ⚠️ 706.487s / **6964 PASS / 80 条 FAIL**，**画像相关 0 条** —— 与轮七十三那 70~80 条 Windows 环境型 flake 同一批（TempDir 清理句柄竞态、路径分隔符、联网探针），本轮改动**没有新增任何一条** |
+| A/B 七向 | ✅ 每个方向都红、基线全绿 |
+| §19.62 落点表断言 | ✅ 93 条（原 82 条 + 本轮新增 11 条）mismatched 0 |
+| gofmt | ✅ |
+
+### 九、这一轮对文档既有表述的更正（出处）
+
+代码搬了家，行号跟着漂。改正的是**行内**表述，出处记在这里：
+
+| 哪一处 | 原来 | 现在 | 为什么 |
+| --- | --- | --- | --- |
+| §19.62 落点表 D30 行 | `guiapp/bubao_profile_recall.go:322` | `:168` | 折词那把尺子搬走后该文件短了约 150 行 |
+| §19.62 周边约定表 | —— | 补一行「雷区折词只有一把尺子」 | 尺子有了**新落点**（`corelib/user/taboo_object.go`） |
+| §19.68 正文 | `bubaoProfileWordRune`（现在在 `:609`） | `:526` | 同上 |
+| §19.68 正文 | 四处匹配 `bubao_profile_recall.go:550`、`:554` | `:467`、`:471` | 同上（那两个行号在 §19.86 已被记为「指错」，这一轮指准了） |
+
+历史章节（§19.79 / §19.82 / §19.85 / §19.99 / §19.100）里的行号**原样保留** —— 那是当时
+的记录，不改写。
+
+另外记一条给指纹用的事实：轮七十三那张指纹表里的 `bubaoProfileStripTabooPrefix` /
+`bubaoProfileTrimTabooPrefix` / `bubaoProfileEndsWithLatinWord` 三个符号**这一轮搬走了**
+（现在是 `corelib/user` 里的 `tabooObjectStripPrefix` / `tabooObjectTrimPrefix` /
+`tabooObjectEndsWithLatinWord`），`bubaoProfileTabooStripRounds` / `bubaoProfileTabooSuffixes`
+等常量也搬了。查指纹时按**新名字**查，旧名字查不到**不是回归**。
+
+### 十、这一轮仍然没有解决的
+
+- 指件指示词（「这个项目」）不剥 —— 这是**有意**的：剥成「项目」会把整张推荐表清空（§10.3）；
+- 「每次」不算一次性吐槽（「不要每次都写测试」现在什么都不记）；
+- §19.43 步骤 7 剩下两条 IM 动作 + 真机验 `prompt_profile_skipped`（要一台配了 IM 的机器）；
+- 真机批次 1~4 与「切 on」（要一台有可用 LLM 端点的机器）；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推**。
 
 ---
 
