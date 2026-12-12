@@ -6202,6 +6202,19 @@ button.desktop-bot-feed__file { cursor: pointer; }
     color: var(--theme-text-muted, #667085);
 }
 
+/* The row says what it actually runs: a role that follows the foreground
+   model must not look like a pinned one. */
+.bot-role-assignments__inherit {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f2f4f7);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.6;
+    color: var(--theme-text-muted, #667085);
+}
+
 .bot-role-assignments__follow {
     display: inline-flex;
     flex-shrink: 0;

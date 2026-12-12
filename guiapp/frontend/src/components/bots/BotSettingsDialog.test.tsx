@@ -277,6 +277,34 @@ describe('Bot model settings dialog', () => {
         expect(saveProfiles).not.toHaveBeenCalled();
     });
 
+    // The decision row follows the foreground model until the owner picks one.
+    // Picking a model has to end that inheritance, or the choice was thrown
+    // away on save and the row still claimed to be pinned (review 2026-12-13).
+    it('keeps a model the owner picked for the decision row', () => {
+        const { onSubmit } = renderDialog({
+            initialMode: 'custom',
+            initialName: 'DeepSeek',
+            initialModel: 'deepseek-flash',
+            initialRoles: {
+                foreground: { name: 'DeepSeek', model: 'deepseek-flash' },
+                background: { name: 'DeepSeek', model: 'deepseek-flash' },
+                computer_use: { name: 'DeepSeek', model: 'deepseek-flash' },
+                grounder: { unused: true },
+            },
+        });
+        // The row says what it runs while it still follows the foreground.
+        expect(screen.getByTestId('bot-role-decision-inherit')).toBeTruthy();
+        fireEvent.change(screen.getByTestId('bot-role-decision-model'), { target: { value: 'deepseek-chat' } });
+        expect(screen.queryByTestId('bot-role-decision-inherit')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-llm-save'));
+        expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+            mode: 'custom',
+            roles: expect.objectContaining({
+                decision: expect.objectContaining({ name: 'DeepSeek', model: 'deepseek-chat' }),
+            }),
+        }));
+    });
+
     it('groups the role rows under the custom card', () => {
         renderDialog({ initialMode: 'custom', initialName: 'DeepSeek', initialModel: 'deepseek-chat' });
         const customCard = screen.getByTestId('bot-llm-mode-custom').closest('.bot-llm-dialog__option') as HTMLElement;

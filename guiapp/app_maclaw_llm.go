@@ -2612,6 +2612,7 @@ func remapLegacyProfileProviderIDs(profiles *corelib.MaclawLLMProfiles, before, 
 	}
 	for _, role := range []*corelib.MaclawLLMRoleAssignment{
 		&profiles.Foreground, &profiles.Background, &profiles.ComputerUse, &profiles.Grounder,
+		&profiles.Decision,
 	} {
 		if mapped := durableByLegacyID[strings.TrimSpace(role.ProviderID)]; mapped != "" {
 			role.ProviderID = mapped
@@ -2960,6 +2961,10 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 	state.Background = a.maclawLLMRoleSummary(maclawLLMRoleBackground, profiles.Background, cfg, loaded.Providers, loaded.Current)
 	state.ComputerUse = a.maclawLLMRoleSummary(maclawLLMRoleComputerUse, profiles.ComputerUse, cfg, loaded.Providers, loaded.Current)
 	state.Grounder = a.maclawLLMGrounderSummary(cfg, *profiles, loaded.Providers, loaded.Current)
+	// The decision row is read back like every other role. Leaving it
+	// empty made the settings panel show no decision model even when the
+	// owner had pinned one (review 2026-12-13).
+	state.Decision = a.maclawLLMRoleSummary(maclawLLMRoleDecision, profiles.Decision, cfg, loaded.Providers, loaded.Current)
 	return state, nil
 }
 
@@ -3110,6 +3115,7 @@ func rewriteQoderAssignedModels(providers []corelib.MaclawLLMProvider, profiles 
 	rewriteRole(&profiles.Background)
 	rewriteRole(&profiles.ComputerUse)
 	rewriteRole(&profiles.Grounder)
+	rewriteRole(&profiles.Decision)
 }
 
 func mergeProviderModelCatalog(provider *corelib.MaclawLLMProvider, extra ...string) {
