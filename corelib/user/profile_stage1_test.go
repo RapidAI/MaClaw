@@ -356,22 +356,29 @@ func TestMergeDimensionKeepsTheNewerConclusion(t *testing.T) {
 
 // --- 模型调用总闸（D17） ---
 
-func TestModelCallBudgetIsPerOwnerPerDay(t *testing.T) {
+// 总闸是**账号级**的：一天 9 次，这个账号在这台机器上的所有助手身份共享
+// 同一份（D17）。
+//
+// 以前这个键里拼的是助手身份（owner）：同一台机器上 N 个助手身份就有 N 份
+// 额度 ——「每账号每日不超过 9 次」在真实调用次数上不成立（§19.91）。Hub 那边
+// `POST /api/profile/budget` 只收「几次」、不收助手身份，是同一个口径。
+func TestModelCallBudgetIsPerAccountPerDay(t *testing.T) {
 	budget := NewModelCallBudget()
 	now := time.Now()
 
 	for i := 0; i < ModelCallDailyLimit; i++ {
-		if !budget.Allow("owner-a", now) {
+		if !budget.AllowAccount("account-a", now) {
 			t.Fatalf("budget refused call %d", i+1)
 		}
 	}
-	if budget.Allow("owner-a", now) {
+	if budget.AllowAccount("account-a", now) {
 		t.Fatal("budget allowed a call past the daily limit")
 	}
-	if !budget.Allow("owner-b", now) {
-		t.Fatal("budget is shared across owners")
+	// 另一个账号有自己的额度：账号之间不共用（D17 说的是「每账号」）。
+	if !budget.AllowAccount("account-b", now) {
+		t.Fatal("one account's allowance leaked into another account")
 	}
-	if used := budget.Used("owner-a", now); used != ModelCallDailyLimit {
+	if used := budget.UsedAccount("account-a", now); used != ModelCallDailyLimit {
 		t.Fatalf("used = %d, want %d", used, ModelCallDailyLimit)
 	}
 }

@@ -685,11 +685,17 @@ func (a *App) publishProfilePendingPush() {
 // ClaimProfileModelCall takes one call from the shared daily model call
 // budget (D17). The Hub holds the counter so two machines share one
 // allowance; when the Hub is unreachable the local counter takes over.
-func (a *App) ClaimProfileModelCall(ownerID string) (granted bool, reachedHub bool) {
+//
+// 额度是**账号级**的：请求里只带「几次」，不带动手身份 —— Hub 那边按登录
+// 身份（租户 + email）计。这个方法以前收一个 owner 参数却从来没用过，那是
+// 「额度按 owner 分桶」的错觉的源头（§19.91）。
+//
+// request 里的 Hub 身份优先（按请求指定时用），空着就取本机配置里那份。
+func (a *App) ClaimProfileModelCall(request ProfileSyncRequest) (granted bool, reachedHub bool) {
 	if a == nil {
 		return false, false
 	}
-	req := a.fillProfileSyncIdentity(ProfileSyncRequest{})
+	req := a.fillProfileSyncIdentity(request)
 	hubURL, token, err := a.resolveProfileSyncHub(req)
 	if err != nil {
 		return false, false
