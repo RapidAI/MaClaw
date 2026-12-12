@@ -71,12 +71,18 @@ func TestHubEmptyReplyIsAnsweredAndStartsNoRun(t *testing.T) {
 	}
 }
 
-// The fallback decision keeps work as work.
-func TestDesktopFallbackIntakeKeepsWorkAsATask(t *testing.T) {
+// The fallback decision starts no work it cannot name. A greeting is
+// still a greeting, and a message whose decision never arrived stays a
+// discussion: only an explicit execute is the person saying "do this".
+func TestDesktopFallbackIntakeStartsOnlyWhatWasAsked(t *testing.T) {
 	for _, content := range []string{"发个小红书", "查一下北京天气", "继续"} {
-		got := desktopFallbackIntake(content, "timeout")
+		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
+		if got.Kind != "discuss" {
+			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a discussion", content, got)
+		}
+		got = desktopFallbackIntake(desktopSteerRequest{Content: content, Phase: "execute"}, nil, "timeout")
 		if got.Kind != "new" {
-			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a new task", content, got)
+			t.Fatalf("desktopFallbackIntake(%q) with execute = %+v, want a new task", content, got)
 		}
 		if got.Instruction != content {
 			t.Fatalf("desktopFallbackIntake(%q) instruction = %q", content, got.Instruction)

@@ -72,6 +72,16 @@ func WithDesktopSecret(ctx context.Context, name, value string) context.Context 
 }
 
 // WithDesktopAskRun marks this post as the answer to one plan-phase ask.
+// desktopAskRunOf is the run id of the plan-phase question this post
+// answers, when the client named one.
+func desktopAskRunOf(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	run, _ := ctx.Value(desktopAskRunKey{}).(string)
+	return strings.TrimSpace(run)
+}
+
 func WithDesktopAskRun(ctx context.Context, run string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -951,6 +961,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			InstanceID: instanceID, Content: content, Phase: phase,
 			ClientMessageID: clientMessageID, ContinueSession: continueSession,
 			Action: action, Admit: admit, NoDesktop: noDesktop, NodeID: botNode,
+			AskRun:   desktopAskRunOf(ctx),
 			TokenRec: &fresh, Token: &token, HaveToken: haveToken,
 		})
 		if steerErr != nil {

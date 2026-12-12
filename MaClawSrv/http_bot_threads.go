@@ -74,7 +74,8 @@ func (s *HTTPServer) handleRouteBotMessage(w http.ResponseWriter, r *http.Reques
 
 // POST /api/v1/instances/{instanceId}/bot-intake: what a message does
 // (new task, supplement, stop, pause, continue, reply, ask, schedule,
-// status). Hub applies the result. On timeout the body is a new task.
+// status). Hub applies the result. A decision that never arrived leaves
+// the message a chat: it starts no task.
 func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
 	var in agentservice.BotIntakeInput
 	if !decodeJSON(w, r, &in) {

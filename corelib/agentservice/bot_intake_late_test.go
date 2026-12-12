@@ -68,9 +68,11 @@ func TestIntakeLatePassDecidesAfterTheFirstMisses(t *testing.T) {
 	}
 }
 
-// When the late pass misses too, the words start their own task, as they
-// did before. The fallback is a second chance, not a different rule.
-func TestIntakeLatePassMissKeepsTheWordsAsTheirOwnTask(t *testing.T) {
+// When the late pass misses too, the words start no task. The fallback is
+// a second chance, not a different rule: when both chances are gone, the
+// decision was never made, and a message that was never understood must
+// not become a job with the person's own words as the order.
+func TestIntakeLatePassMissKeepsTheWordsOutOfTheTaskPath(t *testing.T) {
 	desktopbot.ResetSpecMemory()
 	t.Cleanup(desktopbot.ResetSpecMemory)
 	prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
@@ -92,8 +94,11 @@ func TestIntakeLatePassMissKeepsTheWordsAsTheirOwnTask(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("the message was decided in %d passes", calls.Load())
 	}
-	if got.Kind != "new" || got.Instruction != "继续" {
-		t.Fatalf("the words did not start their own task: %+v", got)
+	if got.Kind == "new" {
+		t.Fatalf("the words started their own task: %+v", got)
+	}
+	if got.Instruction != "" {
+		t.Fatalf("the words kept an order: %q", got.Instruction)
 	}
 	if got.Reason != "classifier unavailable" {
 		t.Fatalf("the miss is not named: %q", got.Reason)

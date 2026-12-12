@@ -1008,7 +1008,7 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 			return nil
 		}
 		kind = "new"
-	case "reply", "ask", "status", "schedule":
+	case "reply", "ask", "status", "schedule", "discuss":
 		// An ask naming the same commitment is the same situation as a
 		// reply: the person wrote while the commitment was waiting for
 		// them, and the live path records those words against it. The

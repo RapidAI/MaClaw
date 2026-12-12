@@ -43,6 +43,11 @@ const (
 	desktopPausedAck  = "当前没有正在进行的任务，这条已经暂停。"
 )
 
+// desktopIntakeReasonAnswer marks the decision for a message that answers
+// a question one run asked. The srv sends it, and it is what tells Hub
+// that the named run is the one the answer belongs to.
+const desktopIntakeReasonAnswer = "answer to a question"
+
 // DesktopSchedule is a timer MaClawSrv decided and armed on its own clock
 // during bot-intake. Hub returns it so the GUI can show the ack. Hub does
 // not keep a second clock, and the GUI must not start the turn.
@@ -87,11 +92,14 @@ type desktopSteerRequest struct {
 	Action          string
 	Admit           bool
 	NoDesktop       bool
-	NodeID          string
-	Rec             *record
-	TokenRec        *record
-	Token           *string
-	HaveToken       bool
+	// AskRun is the run id of the plan-phase question this message
+	// answers, when the client named one.
+	AskRun    string
+	NodeID    string
+	Rec       *record
+	TokenRec  *record
+	Token     *string
+	HaveToken bool
 }
 
 // steerDesktopMessage applies the server decision. handled means the caller
@@ -128,7 +136,13 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		decision.RunID = ""
 	}
-	if decision.RunID != "" && decision.CommitmentID == "" && !briefHas(running, decision.RunID) {
+	// The run this message answers may not be in the live list: the ask
+	// and the answer travel as two posts, and the ask's run can already
+	// be settled while its question is still open. The answer belongs to
+	// that run, so it is not downgraded to a new task here. Any other
+	// kind still is: a continue that names a run nobody is running has
+	// nothing to continue.
+	if decision.RunID != "" && decision.CommitmentID == "" && !briefHas(running, decision.RunID) && decision.Reason != desktopIntakeReasonAnswer {
 		switch decision.Kind {
 		case "stop", "pause":
 			// The named work is already gone. A stop that finds nothing to
@@ -312,6 +326,18 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
 		} else if decision.RunID != "" {
+			// The message answers a question this run asked. It is
+			// delivered to that run, so the work continues with the
+			// person's answer instead of waiting for them. A bare
+			// "继续" with nothing to say is only a resume.
+			if strings.TrimSpace(content) != "" {
+				if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, content); err == nil {
+					base.Settled = true
+					base.Reply.Text = decision.Ack
+					base.RunID = decision.RunID
+					return content, base, true, nil
+				}
+			}
 			_, _ = s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID)
 			base.Settled = true
 			base.Reply.Text = decision.Ack
@@ -352,14 +378,38 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.RunID = ""
 			return content, base, true, nil
 		}
+		// A question the bot could not put into words is still a question:
+		// it asks for nothing to be started. Falling through here would
+		// run the person's own words as an order.
+		base.Settled = true
+		base.Reply.Text = desktopbot.AskFallbackReply()
+		base.RunID = ""
+		return content, base, true, nil
+	case "discuss":
+		// The decision never arrived, so the message stays a discussion:
+		// no run, and the person is told that nothing was started.
+		base.Settled = true
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+		if strings.TrimSpace(base.Reply.Text) == "" {
+			base.Reply.Text = desktopbot.UndecidedChatReply()
+		}
+		base.RunID = ""
+		base.Instruction = ""
+		return content, base, true, nil
 	case "status":
 		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), "")
-		if err == nil && strings.TrimSpace(text) != "" {
-			base.Settled = true
-			base.Reply.Text = text
-			base.RunID = ""
-			return content, base, true, nil
+		if err != nil || strings.TrimSpace(text) == "" {
+			// The status could not be read. A question about running work
+			// still asks for no new work, so it is answered with the
+			// plain truth and settles here. Falling through would run the
+			// person's own question as an order and start a second job
+			// beside the one they asked about.
+			text = desktopbot.StatusQuestionReply()
 		}
+		base.Settled = true
+		base.Reply.Text = text
+		base.RunID = ""
+		return content, base, true, nil
 	case "schedule":
 		if decision.Schedule != nil {
 			base.Settled = true
@@ -465,19 +515,58 @@ func (s *Service) desktopLiveRunBriefs(tenantID, userID, botID string) []desktop
 // A greeting is still a greeting. Handing the person a work order for their
 // own hello is the one thing this must not do: on 2026-12-11 the bot on
 // hub3 answered "你不好" with "收到「你不好」，这就开始做。" and opened a
-// desktop run for it, because the decision had timed out twice. Everything
-// else keeps the old shape — the person's own words start their own task.
-func desktopFallbackIntake(content, reason string) desktopIntake {
+// desktop run for it, because the decision had timed out twice.
+//
+// A question about running work is still a question, for the same reason.
+//
+// What is left is the message that may be an order. The decision never
+// arrived, so the words are not known to be one, and starting them would
+// open a task the person never asked for and take the keyboard for it. So
+// the message stays a discussion. Two exceptions keep the useful cases
+// working:
+//
+//   - an answer to a question the bot asked belongs to the run that asked,
+//     and that run id came with the message. It is checked here, without a
+//     model, because a live run is the one fact that can still be read.
+//   - an explicit execute is the person pressing the control that starts
+//     the work. Those words are the order the moment the decision is gone.
+func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, reason string) desktopIntake {
+	content := strings.TrimSpace(in.Content)
 	if st, ok := desktopbot.DetectSmallTalk(content); ok {
 		reply := desktopbot.SmallTalkReply(st.Category)
 		return desktopIntake{Kind: "reply", Ack: reply, Told: reply, Pace: "reply", Phase: "execute", Reason: "small talk"}
 	}
-	return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(content), Pace: "direct", Phase: "execute", Reason: reason}
+	// A question about work that is already running is not a work order.
+	// The decision never arrived, so the person would otherwise get their
+	// own question back as an order and a second job would start. The same
+	// table srv reads decides this, so the two cannot drift apart.
+	if _, ok := desktopbot.DetectStatusQuestion(content); ok {
+		return desktopIntake{Kind: "status", Instruction: content, Pace: "status", Phase: "execute", Reason: "status question"}
+	}
+	// The answer to a question the bot asked belongs to the run that
+	// asked. The run id travels with the message, so this route survives
+	// a missing decision.
+	askRun := strings.TrimSpace(in.AskRun)
+	if askRun != "" && briefHas(running, askRun) {
+		return desktopIntake{Kind: "continue", RunID: askRun, Instruction: "", Pace: "direct", Phase: "execute", Reason: desktopIntakeReasonAnswer}
+	}
+	// The person pressed the control that starts the work. Those words
+	// are the order, and the missing decision must not swallow it.
+	if strings.EqualFold(strings.TrimSpace(in.Phase), "execute") {
+		return desktopIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
+	}
+	// Nothing said this is work, so nothing is started. The person is told
+	// that plainly instead of being handed a receipt for a task.
+	line := desktopbot.UndecidedChatReply()
+	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
 }
 
 func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest, running []desktopRunBrief) (desktopIntake, error) {
 	if s == nil || strings.TrimSpace(in.InstanceID) == "" {
-		return desktopFallbackIntake(in.Content, "fallback"), nil
+		// There is no server to ask and no server to deliver to. The
+		// words go out as they did before, so the failure surfaces
+		// where it belongs instead of becoming a quiet chat line.
+		return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no instance"}, nil
 	}
 	rec := in.TokenRec
 	token := in.Token
@@ -485,9 +574,11 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		fresh, tk, err := s.tokenForBot(ctx, in.TenantID, in.UserID, in.BotID)
 		if err != nil {
 			if nodeLinkOffline(err) {
-				return desktopFallbackIntake(in.Content, "fallback"), err
+				return desktopFallbackIntake(in, running, "fallback"), err
 			}
-			return desktopFallbackIntake(in.Content, "no token"), nil
+			// No token means the server could not be asked at all. The
+			// words go out as they did before, so the failure surfaces.
+			return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no token"}, nil
 		}
 		rec = &fresh
 		token = &tk
@@ -502,6 +593,12 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		"bot_id":  in.BotID,
 		"content": in.Content,
 		"phase":   in.Phase,
+	}
+	// The ask this message answers, when the client named one. The srv
+	// decision needs it: a reply to a question is a word, not a work
+	// order, and running it as its own task starts a second job.
+	if askRun := strings.TrimSpace(in.AskRun); askRun != "" {
+		body["ask_run"] = askRun
 	}
 	if in.NoDesktop {
 		body["no_desktop"] = true
@@ -522,7 +619,7 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	err := s.authAsOwner(rctx, in.TenantID, in.UserID, rec, token, http.MethodPost, path, body, &out)
 	if err != nil || strings.TrimSpace(out.Kind) == "" {
 		if nodeLinkOffline(err) {
-			return desktopFallbackIntake(in.Content, "fallback"), err
+			return desktopFallbackIntake(in, running, "fallback"), err
 		}
 		reason := "fallback"
 		if rctx.Err() != nil {
@@ -532,12 +629,22 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		// why the decision never arrived — timeout, transport error, or an
 		// empty answer — is what separates a slow model from a dead one;
 		// without this line both look like the canned ack in the chat.
+		timedOut := rctx.Err() != nil
 		traceBot(in.BotID, "intake_fell_back", err,
 			"reason", reason,
-			"timeout", traceYes(rctx.Err() != nil),
+			"timeout", traceYes(timedOut),
 			"dur_ms", traceMS(time.Since(step)),
 		)
-		return desktopFallbackIntake(in.Content, reason), nil
+		if !timedOut {
+			// The server answered with an error, or the transport broke.
+			// The words still have to reach it: the error has to surface,
+			// and a server that cannot answer the question at all (one
+			// older than the decision, or one that is broken) decides
+			// for itself what they mean. Only a server that was too
+			// slow to decide keeps the words as a discussion.
+			return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no decision"}, nil
+		}
+		return desktopFallbackIntake(in, running, reason), nil
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))
 	out.RunID = strings.TrimSpace(out.RunID)
@@ -547,6 +654,7 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	}
 	traceBot(in.BotID, "intake_decided", nil,
 		"kind", out.Kind,
+		"run_id", out.RunID,
 		"ack", traceYes(strings.TrimSpace(out.Ack) != ""),
 		"dur_ms", traceMS(time.Since(step)),
 	)

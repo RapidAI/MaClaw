@@ -87,9 +87,10 @@ func TestIntakeAnswersAGreetingWhenTheModelIsDown(t *testing.T) {
 }
 
 // The decision never arrived. A greeting is still answered in words, and
-// everything else keeps the old shape: the words start their own task.
+// a message that may be an order stays a discussion: nothing decided, so
+// nothing starts. Only an explicit execute is the person saying "do this".
 func TestIntakeFallbackDecisionKeepsAGreetingOutOfTheTaskPath(t *testing.T) {
-	chat := intakeFallbackDecision("你不好", "timeout", "")
+	chat := intakeFallbackDecision("你不好", "timeout", "", "")
 	if chat.Kind != "reply" {
 		t.Fatalf("the fallback turned a greeting into a task: %+v", chat)
 	}
@@ -99,9 +100,13 @@ func TestIntakeFallbackDecisionKeepsAGreetingOutOfTheTaskPath(t *testing.T) {
 	if strings.TrimSpace(chat.Ack) == "" {
 		t.Fatalf("the fallback answered with nothing: %+v", chat)
 	}
-	work := intakeFallbackDecision("打开报表", "timeout", "")
-	if work.Kind != "new" || work.Instruction != "打开报表" {
-		t.Fatalf("the fallback dropped real work: %+v", work)
+	work := intakeFallbackDecision("打开报表", "timeout", "", "")
+	if work.Kind != "reply" || work.Instruction != "" {
+		t.Fatalf("the fallback started a task it could not name: %+v", work)
+	}
+	order := intakeFallbackDecision("打开报表", "timeout", "", "execute")
+	if order.Kind != "new" || order.Instruction != "打开报表" {
+		t.Fatalf("the fallback dropped an explicit order: %+v", order)
 	}
 }
 

@@ -153,18 +153,30 @@ func TestIntakeStopPauseContinueNeedALiveRun(t *testing.T) {
 			t.Fatalf("%s with one run = %+v %v", kind, got, err)
 		}
 	}
+	// Several jobs run and the words name none of them. A stop finds
+	// nothing to stop, so it is answered as such: it must not start a
+	// task named 「停一下」.
 	two := []BotIntakeRun{{RunID: "run_a", Task: "甲"}, {RunID: "run_b", Task: "乙"}}
 	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "停一下", Running: two}, func(context.Context, string, string) (string, error) {
 		return `{"kind":"stop","run":0,"instruction":"","ack":"停。","pace":"direct"}`, nil
 	})
-	if err != nil || got.Kind != "new" || got.Instruction != "停一下" {
-		t.Fatalf("ambiguous stop fell through as %+v %v", got, err)
+	if err != nil || got.Kind != "stop" || got.RunID != "" || got.Instruction != "" {
+		t.Fatalf("an ambiguous stop started a task: %+v %v", got, err)
 	}
+	// A bare 「继续」 with nothing running asks for no work: it is a chat
+	// line, not a job named 「继续」. A line that carries an order keeps
+	// its order.
 	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "继续"}, func(context.Context, string, string) (string, error) {
 		return `{"kind":"continue","run":1,"instruction":"","ack":"接着做。","pace":"direct"}`, nil
 	})
-	if err != nil || got.Kind != "new" {
-		t.Fatalf("continue with nothing running = %+v %v", got, err)
+	if err != nil || got.Kind == "new" {
+		t.Fatalf("continue with nothing running started a task: %+v %v", got, err)
+	}
+	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "继续做导出订单"}, func(context.Context, string, string) (string, error) {
+		return `{"kind":"continue","run":1,"instruction":"","ack":"接着做。","pace":"direct"}`, nil
+	})
+	if err != nil || got.Kind != "new" || got.Instruction != "继续做导出订单" {
+		t.Fatalf("a line with an order in it lost its order: %+v %v", got, err)
 	}
 }
 
@@ -218,7 +230,18 @@ func TestIntakeKeepsADecisionThatNamesNoRun(t *testing.T) {
 	}
 }
 
-func TestIntakeTimeoutAndGarbageBecomeANewTask(t *testing.T) {
+// A decision that never arrives does not turn the person's words into a
+// task.
+//
+// On hub3 (2026-12-12) the classifier missed twice for every message (8s
+// + 5s), and every message came back as a task with the person's own
+// words as the order: a question about the running work started a second
+// job, and 「确认」 became a task named 「确认」.
+//
+// Nothing decided, so nothing starts. The exception is an explicit
+// execute: the person pressed the control that starts the work, and those
+// words are the order the moment the decision is gone.
+func TestIntakeTimeoutAndGarbageStayAChat(t *testing.T) {
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
 	prev := BotIntakeBudget
@@ -239,16 +262,30 @@ func TestIntakeTimeoutAndGarbageBecomeANewTask(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		return `{"kind":"stop","run":1,"ack":"停","pace":"direct"}`, nil
 	})
-	if err != nil || got.Kind != "new" || got.Reason != "timeout" || got.Instruction != "打开报表" || got.Ack != "" || time.Since(start) > time.Second {
+	if err != nil || got.Kind != "reply" || got.Reason != "timeout" || got.Instruction != "" || strings.TrimSpace(got.Ack) == "" || time.Since(start) > time.Second {
 		t.Fatalf("timeout = %+v %v after %v", got, err, time.Since(start))
 	}
 	for _, raw := range []string{`nope`, `{"kind":"stop"}`, `{"run":1}`} {
 		got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表"}, func(context.Context, string, string) (string, error) {
 			return raw, nil
 		})
-		if err != nil || got.Kind != "new" || got.Instruction != "打开报表" {
+		if err != nil || got.Kind == "new" || got.Instruction != "" {
 			t.Fatalf("%s -> %+v %v", raw, got, err)
 		}
+	}
+	// The person pressed the control that starts the work. Those words are
+	// the order, and the missing decision must not swallow it.
+	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表", Phase: "execute"}, func(ctx context.Context, system, _ string) (string, error) {
+		if system == botIntakeFallbackSystem {
+			<-ctx.Done()
+			return "", ctx.Err()
+		}
+		<-ctx.Done()
+		time.Sleep(50 * time.Millisecond)
+		return "", ctx.Err()
+	})
+	if err != nil || got.Kind != "new" || got.Instruction != "打开报表" {
+		t.Fatalf("an explicit execute did not keep its order: %+v %v", got, err)
 	}
 	if _, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "telegram:1", Content: "hi"}, nil); err != ErrBotThreadsBadBot {
 		t.Fatalf("bad bot err = %v", err)
