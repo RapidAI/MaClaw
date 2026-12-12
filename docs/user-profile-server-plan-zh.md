@@ -6361,3 +6361,58 @@ origin/main 上就红）—— prebuild 的最后一步照旧跳过那一步，�
   本地（`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推。
 - 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点。
 - §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
+
+## §19.94 轮七十部署：8.6.0.12918（「画像存在」按 owner 记）
+
+### 一、这次装进去的是什么
+
+- 源：`origin/main` = `bac539d3`（轮七十的「画像存在」按 owner 记 + §19.93）；
+- 目标：**主工作树**（沿用 §19.88 的做法 —— 主工作树自洽，origin/main 自己编不过）；
+- 版本：`build_number` 12918、`guiapp/frontend/src/version.ts` 8.6.0.12918；
+- 五份副本（dist/MaClaw_amd64.exe、dist/MaClaw.exe、build/bin/MaClaw.exe、guiapp/gui.exe、
+  guiapp/frontend/gui.exe）全部 8.6.0.12918；
+- 客户端已重启（PID 5680，20:47:48 起；旧的 PID 9040 由换装脚本停掉，备份留在
+  `dist/MaClaw_amd64.exe.bak_20261212_204746`）。
+
+### 二、部署路上没有新断点，但踩到了**脚本自己的一个坑**
+
+**上游那处照旧**：prebuild 的最后一步（`go run scripts/check_wails_bindings.go`）仍报
+`GetDesktopBotConversation` 绑定漂移 —— origin/main 上就红（§19.90 记过），这一轮
+照旧跳过那一步，其余检查全过。
+
+**新踩到的坑：回退那步整条没执行**。部署脚本最后用 `git checkout -- $FILES` 把主工作树
+还原回去，而 `$FILES` 里**混进了补丁带来的新增文件**（`guiapp/profile_presence_test.go`）。
+git 先校验全部 pathspec，遇到一个「不在 git 里」的路径就报
+`error: pathspec ... did not match any file(s) known to git` 并**一个文件都不还原** ——
+于是补丁留在主工作树里没撤掉。
+
+- 上一轮没踩到，是因为那一轮的 `$FILES` 里没有新增文件；
+- 修法：**`$FILES` 只放已跟踪的文件**；补丁带来的新增文件单独删（走 mavis-trash，
+  可恢复）。本轮已照这个修法手工收尾：31 个跟踪文件 `git checkout --` 还原，
+  12 个新增文件逐个 `rm`（一次一个目标，多目标会被安全钩子拒绝）。
+
+**另一处没动的**：prebuild 会重新生成 `guiapp/frontend/wailsjs/go/main/App.js` 与
+`App.d.ts`，`assemble-app-css.mjs` 会重新生成 `guiapp/frontend/src/App.css` 与
+`app-css-baseline.snapshot`。这些是**主工作树自身 WIP 的派生物**（别人的 Go 方法、
+别人的样式），还原它们会毁掉别人的在途工作 —— 所以留着不动。
+
+### 三、验收
+
+| 项 | 结果 |
+| --- | --- |
+| 前端构建 | ✅ `tsc` + `vite build`（23.90s，产物 `assets/index-B7-vAWY8.js`）；prebuild 除最后一步绑定漂移外全过 |
+| Go 构建 | ✅ `go build -tags wails3,desktop,production`；欢迎页校验与资源图标校验都过 |
+| 指纹 | ✅ 全 True（旧的那批 + 本轮新增：`ProfilePresence` / `ProfileOwners` / `ProfileExistsFor` / `SetProfileLocal` / `SetProfileHub` / `8.6.0.12918`） |
+| 嵌入前端 | ✅ 二进制里是**本次构建**的资源（`assets/index-B7-vAWY8.js`），旧的那份（`index-Bd891qKn.js`）不在 |
+| 五份副本 | ✅ 全部 8.6.0.12918 |
+| 真机复验 | ✅ doctor 前后画像库**零变化**（`user_model.db` 与各 owner 库逐字节未动）；诊断报得出「画像存在=是 / dimensions=4 / expired=0 / 画像生效=否（shadow）/ 对照记录累计 4 条（preference_overlay×2、prompt_profile×2）」，`profile_exists=true` |
+
+### 四、这一轮仍然没有解决的
+
+- **origin/main 的 guiapp 整包还是编不过**，前端构建的门禁也还是红的 —— 三处修法都在本地
+  （`3b87bca4` / `fa224074` / `23092367`），等用户定夺要不要推；
+- **Hub 那半只看「拉回来时看到的那一眼」**：Hub 上那份被别人删了、本机没再拉过，诊断里还
+  当真（§19.93 第七节那条同步延迟）；
+- 本机兜底那份额度是**进程内**的（§19.91 第六节那条）；
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
+- §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
