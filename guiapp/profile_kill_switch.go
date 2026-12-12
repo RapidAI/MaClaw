@@ -3,6 +3,7 @@ package guiapp
 import (
 	"strings"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
@@ -123,7 +124,7 @@ func mergeProfileHumanLayer(base string, human string, maxRunes int) string {
 //   - on     —— 注入画像；
 //   - shadow —— 不注入，但把「本该注入什么」记进 shadow 日志，切 on 前逐条核对；
 //   - off    —— 画像完全不参与（**连画像存储都不开**）。
-func (h *IMMessageHandler) userProfilePromptSection(ownerID string) func() string {
+func (h *IMMessageHandler) userProfilePromptSection(ownerID string, light bool) func() string {
 	if h == nil {
 		return nil
 	}
@@ -151,11 +152,50 @@ func (h *IMMessageHandler) userProfilePromptSection(ownerID string) func() strin
 	}
 	// shadow：不注入，只把「本该注入什么」记进对照日志。
 	if payload := model.FormatForPrompt(); payload != "" {
+		kind := user.ShadowKindPromptProfile
+		// 轻量轮次上，画像段超过阈值就**整段不注入**
+		// （`corelib/agent` 的 `ProfileSectionMaxBytesOnLightTurn`）。记成
+		// 「本轮不注入」那一条 —— 别让核对面以为它每一轮都进了提示词
+		// （§19.86）。
+		if light && len(strings.TrimSpace(payload)) >= agent.ProfileSectionMaxBytesOnLightTurn {
+			kind = user.ShadowKindPromptProfileSkipped
+		}
 		user.RecordShadow(user.ShadowEvent{
-			Kind:    user.ShadowKindPromptProfile,
+			Kind:    kind,
 			OwnerID: ownerID,
 			Payload: payload,
 		})
 	}
 	return nil
+}
+
+// recordProfileSkippedForLightTurn 记一条「这一轮不注入画像段」。
+//
+// 轻量轮次走的是**另一条**提示词构造路（`buildLightIMSystemPrompt`），
+// **整条不带画像段** —— 对照面于是**没有这一轮的任何记录**。而 §19.43 步骤 2
+// 明写「期望每轮都有一条 `prompt_profile`」：没有记录，运维会把「这一轮是
+// 轻量轮次」误当成「画像是空的」（§19.86）。
+//
+// 只在 shadow 档记：off 档连画像存储都不许碰（§19.63），on 档是真的注入
+// （对照日志是 shadow 档的东西）。
+func (h *IMMessageHandler) recordProfileSkippedForLightTurn(ownerID string) {
+	if h == nil || h.app == nil {
+		return
+	}
+	if user.ResolveProfileMode() != user.ProfileModeShadow {
+		return
+	}
+	model := h.getUserModel(ownerID)
+	if model == nil {
+		return
+	}
+	payload := model.FormatForPrompt()
+	if payload == "" {
+		return
+	}
+	user.RecordShadow(user.ShadowEvent{
+		Kind:    user.ShadowKindPromptProfileSkipped,
+		OwnerID: ownerID,
+		Payload: payload,
+	})
 }

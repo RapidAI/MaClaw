@@ -66,7 +66,7 @@
 | 用户显式修正 → 置信度 1.0 + `UserConfirmed` | `CorrectDimension` `model.go:333` |
 | 证据上限 50 条/维度 | `maxEvidencePerDimension` `model.go:188` |
 | 存本机 SQLite（`<data>/user_model.db`，从 json 路径推导） | `model_sqlite.go:17` `userModelDBPath`；`app.go:5083` `userModelPath` |
-| 注入系统提示词 | `guiapp/im_system_prompt.go:512` → `deps.UserProfileSection`；`corelib/agent/prompt_bundle_types.go:255` |
+| 注入系统提示词 | `guiapp/im_system_prompt.go:518` → `deps.UserProfileSection`；`corelib/agent/prompt_bundle_types.go:264` |
 | 暴露 `manage_user_model` 工具（view/correct/reset） | `guiapp/tool_registry_builtin.go:805`；`im_tools_user_model.go` |
 
 **它是最接近「员工对领导的了解」的模型，但证据采集基本是空的。** 见 §1.5。
@@ -248,7 +248,7 @@ type ProfileDimension struct {
 
 | 消费点 | 现状 | 改后 |
 | --- | --- | --- |
-| 系统提示词注入 | `deps.UserProfileSection`（`im_system_prompt.go:512`） | 注入**人层**画像；机层不进提示词 |
+| 系统提示词注入 | `deps.UserProfileSection`（`im_system_prompt.go:518`） | 注入**人层**画像；机层不进提示词 |
 | `manage_user_model` 工具 | view/correct/reset 6 维度 | 8 维度；correct 写 `user_confirmed` |
 | 手机端 | 无 | 可读人层画像摘要（只读） |
 | M8 开机画像 | 只读项目索引 | **不改**；可用人层画像给建议加语气（可选，后续单独确认） |
@@ -459,7 +459,7 @@ revision 对不对得上，再决定写不写。这两步之间不串起来的�
 | 生命周期 | 一天一张卡，键含日期（`bubaoProfileKey` `:864`） | 长期累积，同一条证据会一直更新 |
 | 存哪 | `<data>/bubao_profile_briefing.json` | `<data>/user_model.db` |
 | 回答的问题 | **这台机器上有什么活** | **这个人怎么沟通、怎么干活** |
-| 消费方式 | 摆一张卡给用户点 | 注入系统提示词（`im_system_prompt.go:512`） |
+| 消费方式 | 摆一张卡给用户点 | 注入系统提示词（`im_system_prompt.go:518`） |
 | 能不能跨端 | 不能（项目路径、产出物是本机的） | 能（人层天然无路径） |
 
 **同一句话也不该同时出现在两处。** M8 的开场白和建议已经写死了「你反复在做同一类活」这类话；人层画像的「办事偏好」也会说同一件事。用户看到两处说法不一致时，会以为系统乱了。
@@ -2862,7 +2862,7 @@ doctor/开关语义，以及刚落地的那些修复。查出来两处真问题�
 | --- | --- | --- |
 | 「以后都用 Go 写」 | **语言偏好**（`preferred_languages` = Go） | **纠正**（带立场词「以后」）→ 立刻生效，标 `user_confirmed` |
 | 「先给结论，别写大段」 | 沟通方式（`communication_style`） | **关键词表**（当场落地，不排队、不调模型） |
-| 「**这次**别用 PDF」 | **不该**进雷区 —— 一次性吐槽（§17.1 的三类离谱项之一） | 抽取，但立场不成立 ⇒ 不进雷区 |
+| 「**这次**别用 PDF」 | **不该**进雷区 —— 一次性吐槽（§17.1 的三类离谱项之一） | 关键词路与纠正路判立场（都不成立 ⇒ 不进雷区）；**LLM 批量路不写雷区**（§19.87） |
 | 「以后别再搞竞品分析」 | **该**进雷区（带立场词「以后」） | 纠正（雷区**不标** `user_confirmed` —— 见下面那条说明） |
 
 然后跑 `maclaw-cli doctor --pretty`，找 `user.profile` 那一行：
@@ -2887,7 +2887,7 @@ GUI：设置 → 系统诊断 → 「用户画像 shadow 对照记录」一节�
 - **`累计`那一行是跨进程都读得到的**（从落盘那份现算，`maclaw-cli doctor` 里也有）；
   `本次进程 N 条` 只有 GUI 进程里才有（那是这个进程写的条数，重启从零再数）——
   命令行看不到它**是正常的**，别把一片空白当成「shadow 一次都没跑过」。
-- 期望每轮都有一条 `prompt_profile`；布宝与 MBot 两条通道各记各的
+- 期望每轮都有一条 `prompt_profile`（**轻量轮次例外**：那一轮整条提示词不带画像段，记的是 `prompt_profile_skipped` —— §19.86）；布宝与 MBot 两条通道各记各的
   （`preference_overlay` / `desktop_bot_preferences`）；布宝建议记 `suggestion`；
   欢迎页记 `task_suggestions`。
 - **逐条读**：注入的那段人话对不对？有没有把项目名当偏好？有没有把一次性吐槽当雷区？
@@ -3005,7 +3005,7 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | §10.9「人层「当前主线」与项目紧急度冲突时，主线优先」与 §19.42 的召回分表冲突 | 正文这条验收提到「项目紧急度」——**设计里没有这个概念**（全仓只有这一处提到）；而 §19.42 那把尺子明写「人层命中当前主线 3.0」与「机层赢家 3.0」**同分**，D25 又定「赢的那一类由排序后第一条候选所在的那一类定」 | 实现取**后者**：M8 那张卡上主线只换文案不换优先级；欢迎页层 1 的类别顺序以主线为准。§10.9 那条验收已按这个口径改写（§19.54） |
 | §15.2「四处调用点都要领额度」在实现里是「**三处**」 | §15.2 的第四点「人层重算（稳定维度）」在实现里**没有独立的模型调用点**：稳定维度（沟通方式、领域、工具）走关键词表与纠正**即时落地**（§19.43 步骤 1 明写「当场落地，不排队、不调模型」），LLM 批量抽取那一处就是「证据抽取」那一点；记忆层那个 L5 合并器（`corelib/memory/profile_consolidator.go`，7 天一次）是**另一个子系统**（TiMem 的人格档案，不是人层画像），它不领人层画像的额度 | 三处都领了额度 —— 建议生成、listwise 排序（轮三十二修的）与证据抽取（**轮四十六补上的钉子**，见 §19.59）。D17 的「四点共享」在实现里是「**三点共享**」 |
 | 人层超预算时**裁在半句上**（§19.83 第四条） | 裁剪按 rune 硬裁 → 注入的那一段可能以「工具偏好：too01、too02、to」这种**半截取值**结尾。**「整句取舍」还是「硬裁半句」文档没定** —— 整句取舍可能把**雷区**整条丢掉（雷区在人层顺序里排第 7），硬裁半句会让模型把半截词当成一条偏好 | §10.2 只说「人层拿一半预算」，没说超了怎么办。**这一轮不擅自定**；对照面已改成照实记（§19.83） |
-| **轻量轮次**上整段可能不注入（§19.83 第四条） | 画像段 ≥ 800 **字节**时，light 轮次上**整段不注入**（`corelib/agent/prompt_bundle_types.go:257`，`len()` 数的是字节）。对照面记的是「本该注入」的那一段，轻量轮次上它可能被整段丢掉 | 这一条在 `corelib/agent`（提示词 bundle），不在画像这一层；改它影响所有子系统，**只记不改** |
+| **轻量轮次**上整段可能不注入（§19.83 第四条） | **✓ 已修（§19.86）**：阈值**没动**（还是 800 字节），但「这一轮整段没进」现在在对照面**看得见** —— light 轮次记 `prompt_profile_skipped`（不是 `prompt_profile`） | 阈值仍是 `corelib/agent` 的 `ProfileSectionMaxBytesOnLightTurn`（800 字节，`prompt_bundle_types.go:80`）。本轮**没改阈值**，只把「这一轮没进」照实记出来 |
 
 
 
@@ -3017,6 +3017,7 @@ shadow 时队列还在），**查出一处真缺陷并已修**：诊断的「只
 | 单值维度的存量归一（「高级」→「senior」） | **✓ 已做**（2026-12-12，§19.77）：按 §19.44 那把尺子归一 —— **范围比这一行原来写的大**：多值维度的存量同样从没被归一过（语言的别名「golang」与「Go」是两条记录），一并归一；归一后两条并成一条，时刻表跟着取值改名一起走 | —— |
 | 取值级时效（每条取值按自己的时刻过期） | **✓ 已做**（2026-12-12，§19.76）：每条取值带自己的时刻，过期按自己的算；存量只补多值维度 | —— |
 | 存量多值维度里存着的整串取值 | **✓ 已做**（2026-12-12，§19.75）：迁移按 §19.72 那把尺子拆开，落在写那条路上，只读诊断不碰，off 档不做 | —— |
+| LLM 批量路提的雷区**不落** —— 协议没改 | **没做**（2026-12-12，§19.87 的一半）：这一轮只把「不落」这条守住 —— 模型仍然会提雷区（提示词的维度表里还有它），只是不落 | 要让它提得准，得让模型**回传出处**（改批量抽取的协议），且模型的配合度不可控。雷区是硬过滤 + 永不过期，先按「只认确定性来源」守着 |
 
 ---
 
@@ -3509,7 +3510,7 @@ flaky（`AGENTS.md` 已记），不是新问题。
 
 | 项 | 为什么没动 |
 | --- | --- |
-| 主提示词的画像段在 light 回合被丢弃的条件是 `len(section) < 800`（量的是**字节**） | 实测 10 条维度全满 = 645 字节，安全；取值再长才会踩到。改它要动主提示词那一层 |
+| 主提示词的画像段在 light 回合被丢弃的条件是 `len(section) < 800`（量的是**字节**） | **阈值没动**（还是 `ProfileSectionMaxBytesOnLightTurn = 800`，`corelib/agent/prompt_bundle_types.go:80`）；但**丢弃这件事现在在对照面看得见了** —— light 轮次记 `prompt_profile_skipped`（§19.86） |
 | doctor 的 `dimensions` 只统计桌面主助手那份 | 额度那一项已经按 owner 修过；维度数这一项要改 doctor 的读法（读全部 owner 的桶），是另一件事 |
 | `bubaoProfileHumanFacts.empty()` 不算「协作节奏」 | 与 D30 的门槛自洽：协作节奏是措辞那一层，不指路 |
 | `bubaoProfileFactsDigest()` 只哈希取值、不含置信度 | 与「跳过只 +0.1、不改结论」自洽 |
@@ -3735,7 +3736,7 @@ LLM 批量抽取那一处就是「证据抽取」那一点；记忆层那个 L5 
 | 欢迎页推荐 | `app_profile_suggestions.go:115`（`ProfileModeInjects`） |
 | 布宝候选池 / 摘要 / 语气 / 守门 | `bubao_profile.go:1432 / 1469 / 1490 / 1502` |
 | 人层卡 | `bubao_profile_human_card.go:193` |
-| 提示词注入 / 偏好通道 / MBot | `profile_kill_switch.go:25 / 103` |
+| 提示词注入 / 偏好通道 / MBot | `profile_kill_switch.go:31 / 142` |
 | 采集入口 | `im_evidence_hook.go:61`（`ProfileModeCollects`） |
 | 工具 `manage_user_model` | `im_tools_user_model.go:54` |
 | 回流入口 | `app_profile_feedback.go:42` |
@@ -3880,13 +3881,13 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 | D3 | 维度表 | `corelib/user/dimensions.go:55`（10 条存储维度）/ `:79`（8 条人层维度） | ✓（8 vs 10 的口径见 §19.1） |
 | D4 | 按维度合并、互斥降置信度、非互斥取并集 | `corelib/user/model.go:905` `MergeDimension` | ✓ |
 | D5 | M8 素材口径与守门不动 | 四道守门原样：空壳过滤 `guiapp/bubao_profile.go:216`、机器词泄漏 `:1099`、依据接地 `:953` + 点名守门 `bubaoProfileSuggestionGrounded` `:927` | ✓ 一条没松 |
-| D6 | F1 分层贯通 | `guiapp/profile_kill_switch.go:23` 人层只改措辞与取舍 | ✓ |
+| D6 | F1 分层贯通 | `guiapp/profile_kill_switch.go:24` 人层只改措辞与取舍 | ✓ |
 | D7 | 账号 + scope 两级目录 | `hub/internal/httpapi/profile_tenant_scope.go:33` `profileAccountKey`（键里带租户）+ scope 键 | ✓ |
 | D8 | `Value` 保留 + `Values []string` + 取值级时刻 `ValueUpdatedAt` + 删除标记 `ClearedAt` | `corelib/user/model.go:19`（`ValueUpdatedAt` `:38`、`ClearedAt` `:46`） | ✓（轮五十八/五十九后结构变过） |
 | D9 | 不合并 | 存储 10 条、人层 8 条各自独立（`dimensions.go:55` / `:79`） | ✓ |
 | D10 | 必须落盘 | `corelib/user/model_sqlite.go:35` SQLite 存储（不是内存存储） | ✓ |
-| D11 | 渲染进**已有**两个偏好通道 | `guiapp/profile_kill_switch.go:23`（布宝/偏好通道）+ `:126`（提示词段）+ `guiapp/desktop_bot_understand.go:741`（MBot 的 `user preferences:` 段）。人层的裁剪点收在**一处** `profileHumanLayerCut`（`:68`）—— 记录与注入同一把尺子（§19.83） | ✓ 没另开通道 |
-| D12 | 事件驱动 + 稳定维度 1 天冷却 | `corelib/user/evidence.go:767` `cooldownBlocks`；**两条采集路都走**它（关键词那条与 LLM 批量那条都经 `tryUpdate`） | ✓ |
+| D11 | 渲染进**已有**两个偏好通道 | `guiapp/profile_kill_switch.go:24`（布宝/偏好通道）+ `:127`（提示词段）+ `guiapp/desktop_bot_understand.go:741`（MBot 的 `user preferences:` 段）。人层的裁剪点收在**一处** `profileHumanLayerCut`（`:69`）—— 记录与注入同一把尺子（§19.83）。**轻量轮次上「这一轮没进」也照实记**（`:160` 选 kind、`:181` 记录，接线在 `guiapp/im_system_prompt.go:67`，kind 本身在 `corelib/user/mode.go:65`）—— §19.86 | ✓ 没另开通道 |
+| D12 | 事件驱动 + 稳定维度 1 天冷却 | `corelib/user/evidence.go:767` `cooldownBlocks`；**两条采集路都走**它（关键词那条与 LLM 批量那条都经 `tryUpdate`）。**但雷区那一维两条路不一样**：LLM 批量路不写雷区（§19.87） | ✓ |
 | D13 | 易变 = 当前主线、协作节奏 | `corelib/user/dimensions.go:164` / `:175` `Volatile: true`（就这两条） | ✓ |
 | D14 | 回流信号 5 类 | `corelib/user/feedback.go:57` `RecordFeedback` | ✓ |
 | D15 | 跳过不定雷区（只 +0.1） | 同上 | ✓ |
@@ -3948,7 +3949,7 @@ GUI 的 doctor 从 `app_doctor.go:271` 调 `syncProfileState` 拿画像实况（
 
 | 漏闸的路 | 现象 | 落点 |
 | --- | --- | --- |
-| 提示词注入路 | `userProfilePromptSection` 先 `h.getUserModel(ownerID)` 再判开关 —— 取模型会打开画像的 SQLite 存储（建表、补列、导旧档案）。而这条路是**每轮组系统提示词都要走一遍**的：off 模式下用户只要说一句话，`user_model.db` 就凭空出现在用户的数据目录里 | `guiapp/profile_kill_switch.go:110` 开关**先**判，off 直接返回（连模型都不取） |
+| 提示词注入路 | `userProfilePromptSection` 先 `h.getUserModel(ownerID)` 再判开关 —— 取模型会打开画像的 SQLite 存储（建表、补列、导旧档案）。而这条路是**每轮组系统提示词都要走一遍**的：off 模式下用户只要说一句话，`user_model.db` 就凭空出现在用户的数据目录里 | `guiapp/profile_kill_switch.go:143` 开关**先**判，off 直接返回（连模型都不取） |
 | 推荐候选池路 | `bubaoProfileCandidatePool` 先 `a.bubaoProfileHumanFacts()` 再判开关 —— 读画像同样会开库。而这条路是**开机建 M8 卡**时走的：off 模式下只要启动一次程序，画像库就被建出来 | `guiapp/bubao_profile.go:1437` 开关**先**判；只有 shadow 分支才去读画像（它得记「本该改哪一条」） |
 
 **为什么两条路都漏了**：它们的**语义**闸（画像不注入 / 画像不进推荐）都成立，所以从
@@ -5613,7 +5614,7 @@ A/B 两轮：文档构造套上上限 → **红**（「云端那份带了 10 条
 
 | 改哪 | 怎么改 |
 | --- | --- |
-| `profileHumanLayerCut`（新，`guiapp/profile_kill_switch.go:68`） | 裁剪只有这一个地方做；记录与注入都用它 |
+| `profileHumanLayerCut`（新，`guiapp/profile_kill_switch.go:69`） | 裁剪只有这一个地方做；记录与注入都用它 |
 | `profileHumanLayerFor`（`:23`） | 收下那条通道的额度 `maxRunes`，**记录与返回都用裁过的那一版** |
 | `mergeProfileHumanLayer`（`:93`） | 改用同一把尺子（裁两次是幂等的） |
 | 布宝通道（`guiapp/memory_prompt_overlay.go:28`） | 传自己的额度 **600** |
@@ -5645,13 +5646,14 @@ A/B 两轮：文档构造套上上限 → **红**（「云端那份带了 10 条
 | 项 | 差异 | 依据 |
 | --- | --- | --- |
 | 人层超预算时**裁在半句上** | 裁剪按 rune 硬裁 → 注入的那一段可能以「工具偏好：too01、too02、to」这种**半截取值**结尾。**「整句取舍」还是「硬裁半句」文档没定**：整句取舍可能把**雷区**整条丢掉（雷区在人层顺序里排第 7，`corelib/user/dimensions.go:79`；MBot 那条通道给人层 150 字，雷区排在第 7 位），硬裁半句会让模型把半截词当成一条偏好 | §10.2 只说「人层拿一半预算」，没说超了怎么办。**这一轮不擅自定** —— 对照面现在照实记（裁过的那一版），切 on 前的逐条核对能看见那半截 |
-| **轻量轮次**上整段可能不注入 | 画像段进的是 `retrieved` 上下文，`corelib/agent/prompt_bundle_types.go:257` 那句是 `if !light || len(section) < 800` —— light 轮次上，这一段 **≥ 800 字节**就**整段不注入**。`len()` 数的是**字节**，中文画像约 260 字就到顶。对照面记的是「本该注入」的那一段，轻量轮次上它可能被整段丢掉 | 这一条在 `corelib/agent`（提示词 bundle），不在画像这一层；改它影响所有子系统。**这一轮只记不改** |
+| **轻量轮次**上整段可能不注入 | 画像段进的是 `retrieved` 上下文，`corelib/agent/prompt_bundle_types.go:266` 那句是 `if !light || len(section) < ProfileSectionMaxBytesOnLightTurn` —— light 轮次上，这一段 **≥ 800 字节**就**整段不注入**。`len()` 数的是**字节**，中文画像约 260 字就到顶 | **✓ 已修（§19.86）**：阈值**没动**（还是 800 字节），但「这一轮整段没进」现在在对照面**看得见** —— light 轮次记 `prompt_profile_skipped` 而不是 `prompt_profile`。另有一条**运行时轻量轮次**（整条提示词走另一条路，本来就完全不带画像段）也补了同款记录 |
 
 ### 五、这一轮改的是画像**自己**那一层
 
 修法全部落在 `guiapp/`：裁剪点收一处 + 两个通道各传自己的额度。`corelib/agent`
-那一侧（轻量轮次那条）**没动** —— 它不在画像这一层，改它影响所有子系统，
-按「一轮一件事」的口径只记进 §19.44 第五节。
+那一侧（轻量轮次那条）**当时没动** —— 它不在画像这一层，改它影响所有子系统，
+按「一轮一件事」的口径只记进 §19.44 第五节。**轮六十七把那条记上了**：阈值仍然
+没动，但「这一轮整段没进」现在在对照面看得见（§19.86）。
 
 ### 六、回归
 
@@ -5753,3 +5755,171 @@ D11（渲染进**已有**两个偏好通道）原来只写了三条落点。轮�
 是查不出来的。这一轮改成**逐条断言「该行必须含某个符号」**：
 `文件` + `行号` + `期望内容` 三样都过了才算数。
 上面那三处漂移，就是这个查法当场报出来的。
+
+## §19.86 复查轮六十七：轻量轮次那一轮，对照面**没有记录**
+
+§19.43 步骤 2 是切 on 的**核对面**，那里写死了一句：
+
+> 期望每轮都有一条 `prompt_profile`
+
+这一轮查的就是这条契约。**它今天不成立** —— 有两种轮次，对照面要么**一条都没有**，
+要么**记错了**。
+
+### 一、查出来的两件事
+
+| # | 事实 | 落点 |
+| --- | --- | --- |
+| 1 | **运行时轻量轮次**整条提示词走**另一条构造路**（`buildLightIMSystemPrompt`），**那条路里根本没有画像段** —— 对照面**没有这一轮的任何记录** | `guiapp/im_system_prompt.go:67` 的 light 分支 → `buildLightIMSystemPrompt`（`:188`） |
+| 2 | **bundle 级轻量轮次**：画像段 ≥ 800 **字节**就**整段不注入**，而对照面记的仍是 `prompt_profile` —— 看起来像「这一轮进了」，其实**没进** | `corelib/agent/prompt_bundle_types.go:266` |
+
+两条都发生在**画像这一层之外**（一条在 IM 的提示词分叉，一条在 `corelib/agent` 的
+bundle），所以画像自己那一层**看不出来**。
+
+### 二、为什么两个方向都会看错
+
+| 看到的样子 | 运维会怎么读 | 实际是 |
+| --- | --- | --- |
+| 这一轮**没有任何**对照记录 | 「画像是空的」「这一轮没画像」 | 这一轮是**轻量轮次**，整条提示词不带画像段 |
+| 记着 `prompt_profile` | 「画像每一轮都进了提示词」 | 这一轮画像段 **≥ 800 字节**，被**整段丢掉**了 |
+
+第二个方向更坏：**记录是假的** —— 核对面照着它核对，核的是一段**根本不会进对话**的话
+（和 §19.83 查出的那次是同一类病，只是发生在另一个维度上）。
+
+### 三、修法：让「这一轮没进」在对照面看得见
+
+| 改哪 | 怎么改 |
+| --- | --- |
+| `corelib/user/mode.go` | 新增 kind `ShadowKindPromptProfileSkipped = "prompt_profile_skipped"`（`:65`） |
+| `corelib/agent/prompt_bundle_types.go` | 把 `800` 这个字面量提成导出常量 `ProfileSectionMaxBytesOnLightTurn`（`:80`）—— **两边各写一份，迟早漂** |
+| `guiapp/profile_kill_switch.go` | `userProfilePromptSection` 多收一个 `light`；shadow 分支按 `light && len ≥ 阈值` 选 kind（`:160`）；另加 `recordProfileSkippedForLightTurn`（`:181`） |
+| `guiapp/im_system_prompt.go` | light 分支（`:67`）补一条记录；提示词段那处把 `promptProfile.IsLight()` 传下去（`:518`） |
+
+**阈值一个字节没动** —— 轻量轮次上画像段超阈值整段不注入，这个口径**没改**（改它影响
+所有子系统）。这一轮只做一件事：**让对照面照实说这一轮没进**。
+
+两侧用的是**同一把尺子**：`guiapp` 那侧算的是 `len(strings.TrimSpace(payload))`，
+`corelib/agent` 那侧算的是 `len(strings.TrimSpace(deps.UserProfileSection()))` —— 同一个
+payload、同一把尺子、同一处字面量（§19.83 立的规矩：记录与注入同一把尺子）。
+
+### 四、钉子（4 条）
+
+| 钉子 | 钉住什么 |
+| --- | --- |
+| `TestTheShadowRecordSaysWhenALightTurnWouldNotInjectTheProfile` | light 轮次上画像段超阈值 → 记 `prompt_profile_skipped`；完整轮次 → 记 `prompt_profile` |
+| `TestALightTurnStillRecordsThatTheProfileWouldNotBeInjected` | 运行时轻量轮次那条记录**带上画像内容**（运维要看得见画像长什么样） |
+| `TestTheLightTurnRecordDoesNotOpenTheStoreWhenTheProfileIsOff` | off 档连画像存储都不许碰（§19.63）—— 这一轮多出来的记录也不能把它开出来 |
+| `TestALightTurnWiredThroughTheRealPromptPathRecordsThatTheProfileIsNotInjected` | **真实接线**：真的走一遍 `buildIMEntrySystemPrompt` 的 light 分支，对照面必须多出一条 |
+
+### 五、A/B（两个方向各红一次）
+
+| 掏空什么 | 谁红 |
+| --- | --- |
+| `light && len ≥ 阈值` 那个判断 | 第一条红：「轻量轮次上画像段超阈值，记录的 kind = "prompt_profile"，want "prompt_profile_skipped"」 |
+| `im_system_prompt.go` 里那条记录调用 | 接线那条红：「轻量轮次后对照记录数 0 → 0」 |
+
+### 六、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `go test ./guiapp/ -run 'TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel' -count=1 -timeout 20m` | ✅ 绿（29.506s） |
+| `go test ./corelib/user/ ./corelib/doctor/ -count=1` | ✅ 绿（4.015s / 0.242s） |
+| `go test ./guiapp/ -short -count=1 -timeout 40m`（全包，约 14k 用例） | ✅ 绿（**805.123s**） |
+| `go build ./corelib/... ./guiapp/ ./tui/ ./maclaw-cli/` | ✅ EXIT=0 |
+
+### 七、这一轮没有解决的
+
+- **阈值本身**没动：轻量轮次上画像段 ≥ 800 字节就整段不注入，这个口径**没改**。
+  要改就是改 `corelib/agent` 的行为，影响所有子系统 —— 按「一轮一件事」的口径，
+  这一轮只把**记录**修对。
+- **「轻量轮次」这个词**在代码里指两件不同的事（执行层 light / bundle light）。
+  这一轮各管各的（一条走 `:67`，一条走 `:518`），但**文档里仍然只有一句
+  「轻量轮次」** —— 下一轮要么在文档里把两个词分开，要么在代码里把两个概念分开。
+- **§19.44 第五节与 §19.83 第四条那两行「轻量轮次」的口径差异改成「✓ 已修」**，
+  改的是「记录」这一侧；阈值那侧仍在上面第一条里记着「没动」。
+
+## §19.87 复查轮六十七（续）：LLM 批量抽取那条路，也能把一次性的吐槽变成雷区
+
+§17.1 早就写死了「一次性吐槽不是雷区」，既有钉子
+`TestOneOffComplaintNeverBecomesATaboo` 的注释也写着「**在任何一条路上**都不该变成
+雷区」。这一轮查的就是「任何一条路」—— **有一条路当时没有守卫**。
+
+（这一条是子代理横扫报出来的，本轮**回代码核对**过：结论成立，下面每一条都对着
+当前代码核过。）
+
+### 一、查出来的：写雷区有三条路，两条有守卫
+
+| 写雷区的路 | 一次性守卫 | 落点 |
+| --- | --- | --- |
+| 关键词表（中文信号表的雷区那条） | ✓ 按小句判 | `corelib/user/evidence.go:460` |
+| 纠正（带立场词「以后 / 再也不」） | ✓ 按小句判 | `corelib/user/correction.go:119` / `:179` |
+| **LLM 批量抽取** | **✗ 没有** | `corelib/user/evidence.go:812` `applyBatchResults` |
+
+第三条路为什么判不了：批量抽取的产物是一行 `dimension:value`，**认不出它出自哪
+一句** —— 立场（「以后」/「这次」）在原文里，不在产物里。守卫要判的正是立场。
+
+### 二、后果有多重
+
+| 项 | 事实 |
+| --- | --- |
+| 雷区**永不过期** | `corelib/user/dimensions.go`：雷区 TTL=0（D18） |
+| 雷区是**硬过滤** | 不是排在后面，是**整类候选不发**（§11.8 / §14.1） |
+| 一次性的吐槽会变成**永久**雷区 | 「这次别用 PDF」→ 雷区 = PDF → 那一类候选**永远**不发 |
+
+### 三、什么情况下真的会走到那条路
+
+批量队列不是所有消息都进 —— 只有带**模糊信号**的消息才入队
+（`corelib/user/evidence.go:540`：中文「我喜欢 / 我偏好 / 我不喜欢 / 我希望 …」，
+英文 `i prefer / i usually / …`）。所以：
+
+| 消息 | 进批量队列？ | 会不会出事 |
+| --- | --- | --- |
+| 「这次别用 PDF」 | **不进**（没有模糊信号） | 不会 |
+| 「我不喜欢 PDF，这次别用 PDF」 | 进（命中「我不喜欢」） | **会** —— 模型很可能把它提成雷区 |
+| 「以后都别再生成 PDF」 | 进（命中「以后都」） | 会 —— 但这一条**本来就该是雷区**；模型再提一次会多出一条**同义**的雷区（纠正路写「生成 PDF」，模型写「PDF」），雷区过滤按单条比对 |
+
+### 四、修法：雷区由那两条确定性路写
+
+`applyBatchResults` 里直接挡掉雷区那一维（`corelib/user/evidence.go:831`）。
+
+**为什么不是「给批量路补一个守卫」**：守卫要判立场，立场在原文里，而批量产物
+**不带出处**。要补就得改协议（让模型回传句子序号），那是一条更大的改动，且模型
+的配合度不可控。**雷区是硬过滤 + 永不过期** —— 这样的东西只配得上确定性的来源。
+
+这与文档的口径一致（§16 口径表第 3 条）：「雷区只收『别再 / 不要再 / 以后别 /
+禁止』这类明确信号」—— 明确信号就是那两条路。
+
+**丢掉的能力**：模型能从**没有明确信号**的句子里提雷区（例如「我不想再看到那种
+报告了」）。按文档口径，那本来也不该是雷区。既有钉子一条没松（长期雷区照旧进
+画像，`TestStandingTabooStillReachesTheProfile`）。
+
+### 五、钉子（3 条）
+
+| 钉子 | 钉住什么 |
+| --- | --- |
+| `TestTheBatchExtractionPathNeverWritesATaboo` | 模型提了雷区，也不落 |
+| `TestTheBatchExtractionPathStillWritesTheOtherDimensions` | **只挡雷区那一维**，其余维度照落 |
+| `TestAOneOffComplaintStaysOutOfTheTabooEvenWhenTheBatchSaysSo` | 端到端：一次性的吐槽进了队列，模型提成雷区，也不落 |
+
+### 六、A/B
+
+| 掏空什么 | 谁红 |
+| --- | --- |
+| `applyBatchResults` 里那三行守卫 | 三条全红（第一批：「批量抽取落下了 1 条雷区 —— 这条路判不了立场」） |
+
+### 七、回归
+
+| 范围 | 结果 |
+| --- | --- |
+| `go test ./corelib/user/ ./corelib/doctor/ -count=1` | ✅ 绿（4.551s / 0.251s） |
+| `go test ./guiapp/ -run 'TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel' -count=1 -timeout 20m` | ✅ 绿（**21.005s**） |
+| `go test ./guiapp/ -short -count=1 -timeout 40m`（全包，约 14k 用例） | ✅ 绿（**805.123s**） |
+| `go build ./corelib/... ./guiapp/ ./tui/ ./maclaw-cli/` | ✅ EXIT=0 |
+
+### 八、这一轮没有解决的
+
+- **协议没改**：模型仍然会提雷区（提示词的维度表里还有雷区），只是**不落**。要让它
+  提得准，得让模型回传出处 —— 那是另一件事（见上面第四节）。
+- **同义雷区那条**：实测两条确定性路对同一句话写出的是**同一个**取值（「以后别再
+  生成 PDF」→ 画像里一条雷区「生成 PDF」、两条证据），**不重复**。会多出一条的
+  是模型那一条（它可能写成「PDF」，是另一个取值）—— 这一轮靠「模型不写雷区」把
+  那个重复源头掐掉了。

@@ -75,7 +75,7 @@ func TestProfileCrossDeviceRoundTripReachesThePrompt(t *testing.T) {
 
 	// **B 的提示词里真的带着它** —— 这一步才是「另一台机器用上了这份画像」。
 	handlerB := &IMMessageHandler{app: appB}
-	section := handlerB.userProfilePromptSection(user.DesktopOwnerID)
+	section := handlerB.userProfilePromptSection(user.DesktopOwnerID, false)
 	if section == nil {
 		t.Fatal("device B did not build a profile prompt section")
 	}

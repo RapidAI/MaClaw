@@ -61,13 +61,13 @@ func TestUserProfilePromptSectionRespectsKillSwitch(t *testing.T) {
 
 	// off：画像完全不参与。
 	t.Setenv(user.ProfileModeEnvVar, "off")
-	if section := h.userProfilePromptSection("desktop-user"); section != nil {
+	if section := h.userProfilePromptSection("desktop-user", false); section != nil {
 		t.Fatal("off mode must not inject the profile")
 	}
 
 	// shadow：不注入，但记下「本该注入什么」。
 	t.Setenv(user.ProfileModeEnvVar, "shadow")
-	if section := h.userProfilePromptSection("desktop-user"); section != nil {
+	if section := h.userProfilePromptSection("desktop-user", false); section != nil {
 		t.Fatal("shadow mode must not inject the profile")
 	}
 	event, ok := user.LastShadowEvent(user.ShadowKindPromptProfile)
@@ -80,7 +80,7 @@ func TestUserProfilePromptSectionRespectsKillSwitch(t *testing.T) {
 
 	// on：注入。
 	t.Setenv(user.ProfileModeEnvVar, "on")
-	section := h.userProfilePromptSection("desktop-user")
+	section := h.userProfilePromptSection("desktop-user", false)
 	if section == nil {
 		t.Fatal("on mode must inject the profile")
 	}

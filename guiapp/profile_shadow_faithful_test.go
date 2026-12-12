@@ -154,7 +154,7 @@ func TestThePromptShadowRecordIsWhatWouldBeInjected(t *testing.T) {
 	h := &IMMessageHandler{app: app}
 
 	t.Setenv(user.ProfileModeEnvVar, "shadow")
-	if section := h.userProfilePromptSection(user.DesktopOwnerID); section != nil {
+	if section := h.userProfilePromptSection(user.DesktopOwnerID, false); section != nil {
 		t.Fatal("shadow mode must not inject the profile")
 	}
 	recorded, ok := user.LastShadowEvent(user.ShadowKindPromptProfile)
@@ -163,7 +163,7 @@ func TestThePromptShadowRecordIsWhatWouldBeInjected(t *testing.T) {
 	}
 
 	t.Setenv(user.ProfileModeEnvVar, "on")
-	section := h.userProfilePromptSection(user.DesktopOwnerID)
+	section := h.userProfilePromptSection(user.DesktopOwnerID, false)
 	if section == nil {
 		t.Fatal("on mode must inject the profile")
 	}

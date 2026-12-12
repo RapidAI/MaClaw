@@ -111,7 +111,7 @@ func TestProfilePullWithoutScopeMergesIntoTheDesktopProfile(t *testing.T) {
 	deviceB := newProfileTestApp(t)
 	defer deviceB.saveAndCloseUserModel("test")
 	handler := &IMMessageHandler{app: deviceB}
-	if section := handler.userProfilePromptSection(user.DesktopOwnerID); section == nil {
+	if section := handler.userProfilePromptSection(user.DesktopOwnerID, false); section == nil {
 		t.Fatal("profile prompt section missing")
 	}
 	if status, err := deviceB.ProfileSyncPull(ProfileSyncRequest{
@@ -122,7 +122,7 @@ func TestProfilePullWithoutScopeMergesIntoTheDesktopProfile(t *testing.T) {
 	}
 
 	// 提示词读的就是这一份：里面必须有那条偏好。
-	section := handler.userProfilePromptSection(user.DesktopOwnerID)
+	section := handler.userProfilePromptSection(user.DesktopOwnerID, false)
 	if section == nil {
 		t.Fatal("profile prompt section missing")
 	}
