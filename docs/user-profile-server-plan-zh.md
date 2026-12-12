@@ -6692,7 +6692,7 @@ because it is being used by another process.
 | --- | --- |
 | `corelib/user` + `corelib/doctor` | ✅ 4.120s / 0.246s |
 | `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 21.159s |
-| `guiapp` 全包（`-short`） | ✅ **731.365s**（`go test ./guiapp/ -short -count=1 -timeout 40m`） |
+| `guiapp` 全包（`-short`） | ✅ **731.365s**（`go test ./guiapp/ -short -count=1 -timeout 40m`）—— **判据的更正见 §19.100**（包级 `ok` 在本机不能当「全绿」判据） |
 
 ### 六、顺带改正的既有行（行号漂移 + 两处指错）
 
@@ -6840,7 +6840,7 @@ because it is being used by another process.
 | --- | --- |
 | `corelib/user` + `corelib/doctor` | ✅ 4.445s / 0.229s |
 | `guiapp` 画像子集 | ✅ 46.439s |
-| `guiapp` 全包（`-short`） | ✅ 见 §19.100 |
+| `guiapp` 全包（`-short`） | ⚠️ 见 §19.100（包级 `ok` 在本机不能当「全绿」判据；那批环境型 flake 的定性也记在那里） |
 
 ### 六、落点表的行号又漂了一次
 
@@ -6859,6 +6859,150 @@ mismatched 归零。
   排除，但项目名里只写「竞品分析」的那个挡不住）；
 - 「每次」不算一次性吐槽（「不要每次都写测试」现在什么都不记）；
 - 「以后不写 X」这类长期禁令**仍记不进画像**（§19.95 第五节那条还在）。
+
+---
+
+## §19.100 轮七十三的部署记录（8.6.0.12921）
+
+这一轮推的是 `a5be093b`（rebase 后的新 SHA），部署的是 **8.6.0.12921**。
+
+### 一、推的范围（推前核对过）
+
+`git diff origin/main..HEAD --name-only` 只有三件，全是画像文件：
+
+| 文件 | 改动 |
+| --- | --- |
+| `docs/user-profile-server-plan-zh.md` | +102 / −11（§19.99） |
+| `guiapp/bubao_profile_recall.go` | +96 / −30（折词那把尺子分三类） |
+| `guiapp/profile_taboo_keyword_test.go` | +46（两条钉子） |
+
+**三处上游断点的修法没有跟着推**：`3b87bca4`（复原两次 merge 丢掉的 hunk，origin/main 的
+guiapp 整包编译不过）、`fa224074`（门禁认闭包里的标记，不再匹配写死的空白）、
+`23092367`（去掉没有原生方法的孤立绑定导出）。它们不是画像文件，按「推送只含本轮画像
+相关文件」的规矩留在本地 —— 推完之后用 cherry-pick 接回新 tip，三笔都在
+（`5a49e45b` / `dff7eb8c` / `8ee038b5`）。
+
+（这一轮又验了一次：**origin/main 的 guiapp 整包没有这三笔修法是编不过的** —— 基线对照
+worktree 直接 `FAIL github.com/RapidAI/CodeClaw/guiapp [build failed]`，把三笔 cherry-pick
+进去才跑得起来。）
+
+### 二、部署怎么做的
+
+- **来源**：主工作树。老规矩 —— 把「主树 HEAD → 本轮画像 tip」在画像路径上的**全部差量**
+  打 成一份合并补丁（`.tmp/r73-deploy.patch`，44 个文件、其中 12 个是新增），
+  `apply --check` 过了才 apply，构建完在 `finally` 里回退（`git checkout --` 覆盖
+  补丁动过的已跟踪文件）。
+- **版本**：`build_number` 12920 → **12921**，`guiapp/frontend/src/version.ts` 同步
+  `8.6.0.12921`；Windows 版本资源用 winres v0.3.1 结构（`fixed` / `info`，
+  LCID `0409`，`.tmp/versioninfo.r73.json`），仓库脚本一个字没改。
+- **构建**：`npm run prebuild`（忽略退出码）+ `npm run build --ignore-scripts` →
+  `go build -tags wails3,desktop,production -ldflags "-s -w -H windowsgui -X main.version=8.6.0.12921"`。
+
+### 三、prebuild 的红灯还是上游那处
+
+`go run scripts/check_wails_bindings.go` 仍报 `GetDesktopBotConversation`：
+
+```
+BINDING DRIFT: 1 method(s) are missing a generated or native binding:
+  GetDesktopBotConversation  (exported by App.js but missing from native *App methods)
+```
+
+与 §19.98 记的是同一处。主工作树的 `App.js` 被别的会话重新生成过，孤儿导出又回来了；
+三笔修法里的 `23092367` 正是治它的，但还没推 main，所以这处红灯在 origin/main 上会
+一直亮到那三笔推上去。
+
+### 四、指纹
+
+轮七十三新加的三条都在：
+
+| 符号 | 结果 | 说明 |
+| --- | --- | --- |
+| `bubaoProfileStripTabooPrefix` | ✅ | 折词：动作词最多剥一个 |
+| `bubaoProfileTrimTabooPrefix` | ✅ | 折词：两字动作词整段剥 |
+| `bubaoProfileEndsWithLatinWord` | ✅ | 折词：尾部动作词只在后面还剩拉丁词时才剥 |
+
+旧批全 ✅（`profileHumanLayerCut` / `readOnlyDSN` / `mode=ro` / `PromptValues` /
+`ValueUpdatedAt` / `FreshValues` / `stampLegacyValueTimes` / `splitDimensionValues` /
+`value_times` / `migrateLegacyNormalization` / `prompt_profile_skipped` /
+`recordProfileSkippedForLightTurn` / `AllowAccount` / `UsedAccount` /
+`profileBudgetAccountKey` / `profileBudgetAccountID` / `modelCallBudgetKey` /
+`ProfilePresence` / `ProfileOwners` / `ProfileExistsFor` / `SetProfileLocal` /
+`SetProfileHub` / `bubaoProfileStripTabooSuffix` / `8.6.0.12921`）。
+
+**一处更正**：`bubaoProfileTabooStripRounds` 在指纹表里是 ❌，但这不是本轮回归 ——
+它是 `const`（`guiapp/bubao_profile_recall.go:267`），链接时 `-s -w` 去掉了符号表，
+常量不留名字。**上一版二进制（8.6.0.12920 的备份）同样查不到这个符号**，常量值 6 在
+调用点内联。§19.98 那句「指纹全 True」在这一个符号上说得不准，以本节为准。
+同样查不到名字的还有 `negationMarkers` / `bubaoProfileTabooSuffixes` /
+`bubaoProfileTabooPoliteness` / `bubaoProfileTabooPointers` / `bubaoProfileTabooVerbs` ——
+它们是包级 var，被 `-s` 去掉了符号；这类只能回源码看。
+
+### 五、换装与验证
+
+| 项 | 结果 |
+| --- | --- |
+| 五份副本 | `dist/MaClaw_amd64.exe`、`dist/MaClaw.exe`、`build/bin/MaClaw.exe`、`guiapp/gui.exe`、`guiapp/frontend/gui.exe` 全 **8.6.0.12921** |
+| 前端产物 | 二进制里是本轮的 `assets/index-CBNXFOgh.js`，上一版的 `index-CdUrUGgV.js` 不在 |
+| 客户端 | PID 39708，版本 8.6.0.12921 |
+| 画像库 | **零变化**：`user_model.db` 与四个 `user_model.owner-*.db` 的大小、修改时刻、SHA256 全部与启动前一致（shadow 模式下画像不参与，也不落盘） |
+| 收尾 | 补丁带进来的 12 个新文件逐个 `rm`（走回收站，可恢复）；主工作树的画像路径回到部署前状态，只留 `build_number` / `version.ts` 的递增 |
+
+### 六、全包回归那 70~80 条 FAIL 是怎么来的
+
+§19.99 那行「`guiapp` 全包（`-short`）✅ 见 §19.100」指的就是 737.297s 那一轮。
+那一轮的日志文件里**有 80 条 `--- FAIL:`**，与末尾的包级 `ok` 自相矛盾。这一轮花了几轮
+把它查清：
+
+1. 这一轮的日志（`.tmp/guiapp-full-73b.txt`：停掉客户端、独占一个日志文件、显式取
+   `go test` 自己的退出码）里有 **77 条 `--- FAIL:`**，而包级摘要写的是
+   `ok  github.com/RapidAI/CodeClaw/guiapp  735.630s`。上一轮那份日志里是 80 条。
+   两份日志都出现「有 FAIL 行、包级却说 ok」。
+
+2. 这批 FAIL **一条画像的都没有**：全在配置、项目检索、编码子代理、文件伴侣、桌面机器人
+   这些地方。失败形态以 `testing.go:1464: TempDir RemoveAll cleanup`（Windows 上句柄
+   没释放）为主，另有 Windows 路径分隔符（`want D:/…` vs `got D:\…`）与要联网的探针。
+
+3. **它们在轮七十三之前就红**：同一台机器、同一批用例，在**轮七十三的上一个提交**
+   （`1841e2a1` + 三笔上游修法）上复跑 ——
+   `TestProjectTabOfExpertTaskUsesTheTaskSession` 在两个提交上都红（确定性失败，Windows
+   路径分隔符）；另两条是**时红时不绿**：`go test -count=3` 在轮七十三的提交上跑出
+   PASS=2 / FAIL=1，在基线上跑出 PASS=3 / FAIL=0 —— 同一个提交、同一条用例连跑三次都能
+   红一次，这是 Windows 上的清理竞态，**不是画像改动**（轮七十三只动了
+   `guiapp/bubao_profile_recall.go` 的折词规则与一条新测试文件）。
+
+4. **所以「全包 ✅ 包级 ok」这个判据在这台机器上不成立**。确切机制这一轮没有钉死，但能
+   确定的是：同一份日志里 `=== RUN` 与结果行对不上（218 条顶层 `=== RUN` 找不到对应的
+   结果行，980 条子测试同样如此），而包级摘要与 `--- FAIL:` 行同时出现 —— 日志里混进了
+   另一个进程的输出（最可能是套件内另起的那个测试进程写进了同一个 stdout）。
+   **以后判「全绿」只能数 `-v` 里的 `--- FAIL:` 行，并拿基线提交对照**；包级 `ok`
+   只能当参考。（另：PowerShell 里 `go test … | Out-File` 的**管道退出码不是 go test 的
+   退出码**，`$LASTEXITCODE` 才是；后台任务报的「exit 0」同样不能当全绿看。）
+
+5. 画像这一轮真正该看的三个套件都是绿的：
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/user` + `corelib/doctor` | ✅ 4.445s / 0.229s |
+| `guiapp` 画像子集（`TestProfile\|TestBubao\|TestWelcome\|TestMemoryPrompt\|TestManageUserModel`） | ✅ 46.439s |
+| 轮七十三新增的两条钉子 | ✅（A/B 四个方向各红一次，见 §19.99） |
+
+
+### 七、这一轮仍然没有解决的
+
+- 雷区对象取错跨度、指件指示词不剥、量词不剥、「每次」不算一次性吐槽 —— §19.99 第七节
+  那四条原样还在；
+- 「以后不写 X」这类长期禁令**仍记不进画像**；
+- origin/main 上那三处上游断点（编译不过 / 门禁字面量 / 孤立绑定导出）**仍未推**；
+- §19.43 步骤 7 剩下两条 IM 动作 + 真机验 `prompt_profile_skipped`（要一台配了 IM 的机器）；
+- 真机批次 1~4 与「切 on」（要一台有可用 LLM 端点的机器）。
+
+### 八、这一轮对文档既有表述的更正（出处）
+
+- **§19.99 第五节**的 `guiapp` 全包那行（原写「✅ 见 §19.100」）→ 改成「⚠️ 见 §19.100」：
+  包级 `ok` 在本机不能当「全绿」判据（见本节第六节第 4 条）。
+- **§19.97 那一轮的回归表**里 `guiapp` 全包那行 → 补一句「判据的更正见 §19.100」。
+- 更早各轮（§19.9x 之前）那些「全绿」记述，依据都是同一类包级 `ok` 行，**本轮没有逐条
+  重查**；据实记下这一点。
 
 ---
 
