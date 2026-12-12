@@ -109,13 +109,36 @@ func bubaoProfileHumanFactsFromModel(model *user.Model) bubaoProfileHumanFacts {
 var bubaoProfileTabooPrefixes = []string{
 	"给我搞", "给我来", "帮我", "给我", "替我", "我要",
 	"搞", "做", "写", "生成", "出", "改", "加", "提", "整", "弄", "用", "说", "问", "发", "建",
+	// 指类指示词：「那种周报」「这种文档」—— 指的是**那一类**，不是某一件。
+	// 剥掉它，剩下的就是那件事本身；留着它，这个词在候选文案里**永远不会
+	// 出现**（候选写的是「做一份周报」「周报工具」），用户明说的长期禁令
+	// 一条候选都挡不住（§11.5：雷区是硬过滤，不是排在后面）。
+	//
+	// 指件指示词（「这个 / 那个 / 这些 / 那些」）**不剥**：那指的是某一件，
+	// 剥掉剩下的常常是个泛称 ——「这个项目」→「项目」会把整张推荐表清空。
+	// 宁可漏、不可错（§10.3）。
+	"那种", "这种", "这类", "此类",
+}
+
+// bubaoProfileTabooSuffixes 是雷区对象**结尾**常见的动作词。
+//
+// 「禁止用 Python 写」记成「用 Python 写」，折出来是「Python 写」—— 候选
+// 文案写的是「用 Python 重构登录模块」「Python 服务」，「Python 写」一条都
+// 匹配不上：用户的禁令照样落空。尾部那个动作词不是那件事的一部分，剥掉它。
+var bubaoProfileTabooSuffixes = []string{
+	"生成", "写", "做", "搞", "弄", "发", "出", "建", "提", "整", "加", "改", "用", "说", "问",
 }
 
 // bubaoProfileTabooKeyword 把一句雷区折成能当关键词用的那个词。
 //
 // 存的是对象（「给我搞竞品分析」），拿它去卡卡片标题（「做一份可汇报的
 // 竞品分析」）时两边对不上 —— 用户要挡的是「竞品分析」这件事，不是「给我搞」
-// 这个动作。去掉开头的客套话与动作词，剩下的才是那个词。
+// 这个动作。去掉开头的客套话与动作词、结尾的动作词与指类指示词，剩下的
+// 才是那个词。
+//
+// 折出来的词得**真的能挡住**那件事：「那种周报」这种词在候选文案里**永远
+// 不会出现**（候选写的是「做一份周报」「周报工具」），留着它，用户明说的
+// 长期禁令一条候选都挡不住（§11.5：雷区是硬过滤，不是排在后面）。
 //
 // **只影响匹配**：画像里存的还是原话（用户看到的是自己说的话）。
 func bubaoProfileTabooKeyword(phrase string) string {
@@ -123,8 +146,12 @@ func bubaoProfileTabooKeyword(phrase string) string {
 	if keyword == "" {
 		return ""
 	}
-	for round := 0; round < 2; round++ {
+	// 剥到不再变为止：功能词能叠三层（「给我弄那种周报」），固定两轮剥不完 ——
+	// 剥不完就留下「那种周报」这种在候选文案里永远不会出现的词，用户的长期
+	// 禁令一条候选都挡不住。
+	for round := 0; round < bubaoProfileTabooStripRounds; round++ {
 		trimmed := bubaoProfileStripTabooPrefix(keyword)
+		trimmed = bubaoProfileStripTabooSuffix(trimmed)
 		if trimmed == keyword {
 			break
 		}
@@ -151,6 +178,27 @@ func bubaoProfileStripTabooPrefix(phrase string) string {
 	}
 	return phrase
 }
+
+// bubaoProfileStripTabooSuffix 去掉对象结尾的一个动作词。
+func bubaoProfileStripTabooSuffix(phrase string) string {
+	for _, suffix := range bubaoProfileTabooSuffixes {
+		if !strings.HasSuffix(phrase, suffix) {
+			continue
+		}
+		trimmed := strings.TrimSpace(strings.TrimSuffix(phrase, suffix))
+		if trimmed == "" {
+			continue
+		}
+		return trimmed
+	}
+	return phrase
+}
+
+// bubaoProfileTabooStripRounds 是折词最多剥几轮。
+//
+// 六轮够把叠起来的功能词剥干净（「给我弄那种周报」要三层），又不会没完没
+// 了 —— 每一轮要么剥掉一点，要么直接收工。
+const bubaoProfileTabooStripRounds = 6
 
 // bubaoProfileTabooKeywords 把一整组雷区折成关键词。
 func bubaoProfileTabooKeywords(taboos []string) []string {

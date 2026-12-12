@@ -110,3 +110,47 @@ func TestTheKeywordPathRefusesASingleRuneTaboo(t *testing.T) {
 		}
 	}
 }
+
+// 「禁止」这类**硬否定**，画像不许把它读成**正面偏好**。
+//
+// 用户明说「禁止用 Python 写」：画像里落下的却是「偏好语言 = Python」——
+// 画像与用户明说的话**同时**说两件相反的事（§17.1 的第三类离谱项），而且
+// 偏好语言 180 天过期，写进去当天还改不动。
+//
+// 根因是「禁止 / 不许 / 不准」这三个字**别处早就当禁止认**了（雷区触发词表
+// `evidence.go` 的 tabooKeywords、绝对立场表 `absoluteScopePattern`），唯独
+// 否定这一维没跟上 —— 同一件事两把尺子（§19.65）。
+func TestAProhibitionIsNotAPositivePreference(t *testing.T) {
+	cases := []struct {
+		msg       string
+		dimension string
+	}{
+		{"禁止用 Python 写", DimensionPreferredLanguages},
+		{"不许用 Docker", DimensionToolPreferences},
+		{"不准发 PDF 给我", DimensionDeliveryPreferences},
+	}
+	for _, tc := range cases {
+		m, c := newNegationTestCollector(t)
+		c.Analyze(tc.msg)
+		dim, ok := ProfileDimension(m.GetProfile(), tc.dimension)
+		if !ok {
+			continue
+		}
+		if got := strings.TrimSpace(dim.DisplayValue()); got != "" {
+			t.Fatalf("%q: 禁用的东西被记成了偏好：%s = %q", tc.msg, tc.dimension, got)
+		}
+	}
+}
+
+// 否定挡住了正面偏好，**雷区那条不能跟着一起丢** —— 用户明说的「不要再 X」
+// 就是雷区（§17.1 的一类离谱项是反过来：把吐槽当雷区）。
+func TestAProhibitionStillLandsInTheTaboo(t *testing.T) {
+	for _, msg := range []string{"禁止用 Python 写", "不许用 Docker"} {
+		m, c := newNegationTestCollector(t)
+		c.Analyze(msg)
+		profile := m.GetProfile()
+		if got := strings.TrimSpace(profile.Taboos.DisplayValue()); got == "" {
+			t.Fatalf("%q: 明说的禁止没进雷区", msg)
+		}
+	}
+}
