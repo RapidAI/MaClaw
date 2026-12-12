@@ -308,6 +308,10 @@ type DesktopBotWatch struct {
 	UserControl     bool   `json:"user_control"`
 	InputGranted    bool   `json:"input_granted"`
 	AttentionReason string `json:"attention_reason,omitempty"`
+	// AttentionID names the pending attention request the holder has to
+	// answer. The watch endpoint already returns it; the struct just lost
+	// the field in a merge, so the literal below stopped compiling.
+	AttentionID     string `json:"attention_id,omitempty"`
 	ScanReason      string `json:"scan_reason,omitempty"`
 	ScanDirection   string `json:"scan_direction,omitempty"`
 	DesktopMode     string `json:"desktop_mode,omitempty"`
@@ -2890,7 +2894,7 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	if err != nil {
 		return desktopBotRelayResult{}, err
 	}
-	a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID))
+	a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID), out.Discuss)
 	// The server clock already stored this timer. Copying it into the local
 	// scheduled-task list is what showed weather_report under 计划任务 and
 	// kept counting runs on this computer. A cancel still clears a copy
