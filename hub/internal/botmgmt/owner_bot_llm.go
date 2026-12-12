@@ -22,6 +22,12 @@ type ownerBotLLM struct {
 	Background  *ownerLLMOverride `json:"background,omitempty"`
 	ComputerUse *ownerLLMOverride `json:"computer_use,omitempty"`
 	Grounder    *ownerLLMOverride `json:"grounder,omitempty"`
+	// Decision is the model that decides what a message MEANS. It is a
+	// role of its own because that question is asked on every message and
+	// has to come back fast. Unset means the decision follows the
+	// foreground model, which is what every bot did before this role
+	// existed.
+	Decision *ownerLLMOverride `json:"decision,omitempty"`
 	// Local is the four-stage model a locally installed desktop runs.
 	// Switching Mode does not clear it: default and custom are the cloud choice.
 	Local *localStageLLM `json:"local,omitempty"`
@@ -576,6 +582,7 @@ func customRoleProfiles(existing any, choice ownerBotLLM) map[string]any {
 	setRolePin(profiles, "background", choice.Background)
 	setRolePin(profiles, "computer_use", choice.ComputerUse)
 	setRolePin(profiles, "grounder", choice.Grounder)
+	setRolePin(profiles, "decision", choice.Decision)
 	return profiles
 }
 
@@ -630,6 +637,7 @@ func clearRoleProfiles(app map[string]any) {
 	delete(next, "background")
 	delete(next, "computer_use")
 	delete(next, "grounder")
+	delete(next, "decision")
 	if len(next) == 0 {
 		delete(app, "maclaw_llm_profiles")
 		return

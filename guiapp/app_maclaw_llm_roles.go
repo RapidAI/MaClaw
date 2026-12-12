@@ -11,6 +11,9 @@ const (
 	maclawLLMRoleForeground  = "foreground"
 	maclawLLMRoleBackground  = "background"
 	maclawLLMRoleComputerUse = "computer_use"
+	// maclawLLMRoleDecision is the model that decides what a message
+	// means: a new task, a supplement, an answer, or a chat line.
+	maclawLLMRoleDecision = "decision"
 )
 
 // MaclawLLMRoleSummary is the effective loop role shown in model settings.

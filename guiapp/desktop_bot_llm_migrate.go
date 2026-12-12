@@ -121,6 +121,7 @@ func planLocalBotRoleMigration(cfg corelib.AppConfig, server DesktopBotLLM, kept
 		Background:  DesktopBotLLMRoleInput{Inherit: true},
 		ComputerUse: DesktopBotLLMRoleInput{Inherit: true},
 		Grounder:    DesktopBotLLMRoleInput{Unused: true},
+		Decision:    DesktopBotLLMRoleInput{Inherit: true},
 	}
 	var clear, pending, reasons []string
 	consider := func(name string, assignment corelib.MaclawLLMRoleAssignment, grounder bool) {
@@ -143,6 +144,8 @@ func planLocalBotRoleMigration(cfg corelib.AppConfig, server DesktopBotLLM, kept
 			roles.ComputerUse = input
 		case maclawLLMRoleGrounder:
 			roles.Grounder = input
+		case maclawLLMRoleDecision:
+			roles.Decision = input
 		}
 		clear = append(clear, name)
 		_ = grounder
@@ -152,6 +155,7 @@ func planLocalBotRoleMigration(cfg corelib.AppConfig, server DesktopBotLLM, kept
 		consider(maclawLLMRoleBackground, profiles.Background, false)
 		consider(maclawLLMRoleComputerUse, profiles.ComputerUse, false)
 		consider(maclawLLMRoleGrounder, profiles.Grounder, true)
+		consider(maclawLLMRoleDecision, profiles.Decision, false)
 	}
 	if len(clear) == 0 {
 		return localBotRoleMigration{Pending: pending, Reasons: reasons}
@@ -211,6 +215,9 @@ func pinnedRoleNames(profiles *corelib.MaclawLLMProfiles) []string {
 	}
 	if roleAssignmentPinned(profiles.Grounder) {
 		names = append(names, maclawLLMRoleGrounder)
+	}
+	if roleAssignmentPinned(profiles.Decision) {
+		names = append(names, maclawLLMRoleDecision)
 	}
 	return names
 }

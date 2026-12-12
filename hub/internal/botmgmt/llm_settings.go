@@ -111,6 +111,12 @@ type LLMRoles struct {
 	Background  LLMRoleAssignment `json:"background,omitempty"`
 	ComputerUse LLMRoleAssignment `json:"computer_use,omitempty"`
 	Grounder    LLMRoleAssignment `json:"grounder,omitempty"`
+	// Decision is the model that decides what a message MEANS. It is a
+	// role of its own because that question is asked on every message
+	// and has to come back fast: the foreground role is chosen for the
+	// conversation, not for a classifier. Unset means the decision
+	// follows the foreground role.
+	Decision LLMRoleAssignment `json:"decision,omitempty"`
 }
 
 // LLMSettingsView is the admin LLM card. DefaultServiceGroup is the MaClaw
@@ -371,6 +377,7 @@ func llmRolesView(roles LLMRoles) LLMRoles {
 		Background:  llmRoleView(roles.Background, false),
 		ComputerUse: llmRoleView(roles.ComputerUse, false),
 		Grounder:    llmRoleView(roles.Grounder, true),
+		Decision:    llmRoleView(roles.Decision, false),
 	}
 }
 
@@ -405,7 +412,8 @@ func llmRolesAreDefault(roles LLMRoles) bool {
 	return llmRoleIsDefault(roles.Foreground, false, true) &&
 		llmRoleIsDefault(roles.Background, false, false) &&
 		llmRoleIsDefault(roles.ComputerUse, false, false) &&
-		llmRoleIsDefault(roles.Grounder, true, false)
+		llmRoleIsDefault(roles.Grounder, true, false) &&
+		llmRoleIsDefault(roles.Decision, false, false)
 }
 
 // foreground marks the role that defines the default route: a pin on the
@@ -430,7 +438,8 @@ func llmRolesStamp(roles LLMRoles) string {
 	return "fg:" + roles.Foreground.Mode + ":" + roles.Foreground.Provider + ":" + roles.Foreground.Model +
 		"\nbg:" + roles.Background.Mode + ":" + roles.Background.Provider + ":" + roles.Background.Model +
 		"\ncu:" + roles.ComputerUse.Mode + ":" + roles.ComputerUse.Provider + ":" + roles.ComputerUse.Model +
-		"\ngr:" + roles.Grounder.Mode + ":" + roles.Grounder.Provider + ":" + roles.Grounder.Model + "\n"
+		"\ngr:" + roles.Grounder.Mode + ":" + roles.Grounder.Provider + ":" + roles.Grounder.Model +
+		"\ndc:" + roles.Decision.Mode + ":" + roles.Decision.Provider + ":" + roles.Decision.Model + "\n"
 }
 
 func normalizeLLMRoles(prev LLMRoles, in *LLMRoles, providers []llmProvider) (LLMRoles, error) {
@@ -454,7 +463,11 @@ func normalizeLLMRoles(prev LLMRoles, in *LLMRoles, providers []llmProvider) (LL
 	if err != nil {
 		return LLMRoles{}, err
 	}
-	return LLMRoles{Foreground: fg, Background: bg, ComputerUse: cu, Grounder: gr}, nil
+	dc, err := normalizeLLMRole(src.Decision, providers, false)
+	if err != nil {
+		return LLMRoles{}, err
+	}
+	return LLMRoles{Foreground: fg, Background: bg, ComputerUse: cu, Grounder: gr, Decision: dc}, nil
 }
 
 func normalizeLLMRole(in LLMRoleAssignment, providers []llmProvider, grounder bool) (LLMRoleAssignment, error) {
@@ -510,6 +523,7 @@ func hubBotRolesAppConfig(settings llmSettings) map[string]any {
 		"background":   hubBotRoleAppConfig(settings, roles.Background),
 		"computer_use": hubBotRoleAppConfig(settings, roles.ComputerUse),
 		"grounder":     hubBotRoleAppConfig(settings, roles.Grounder),
+		"decision":     hubBotRoleAppConfig(settings, roles.Decision),
 	}
 }
 
