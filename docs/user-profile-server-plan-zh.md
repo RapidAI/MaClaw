@@ -5663,3 +5663,43 @@ A/B 两轮：文档构造套上上限 → **红**（「云端那份带了 10 条
 | `gofmt -l` / 编码门禁 / U+FFFD 扫描 | ✅ 全过（文档保持 LF） |
 
 `go vet ./guiapp/` 仍报 `coding_toolchain_paths_test.go` 那批 `sync.Once` copycheck —— AGENTS.md 记着的既有告警，与本轮无关。
+
+## §19.84 复查轮六十五（补记）：部署补丁要带**全部**画像产品路径，不是本轮改的那几个
+
+这一轮第一次部署（**8.6.0.12913**）出过一个**真事故**：补丁只带了本轮改的三个
+guiapp 文件（`profile_kill_switch.go` / `memory_prompt_overlay.go` /
+`desktop_bot_understand.go`），**没带 `corelib/user/`** —— 而主工作树的 HEAD
+（`5842acd2`）的 `corelib/user/model.go` 最后一次改动停在 `6f424d13`（轮五十七
+「过期在运行期就结算」），`legacy_split.go` / `legacy_normalize.go` 更是从来没
+进过它的 HEAD。于是：
+
+- 部署出去的二进制**缺了四轮的产品改动**：存量拆分（轮五十八）、取值级时效
+  （§19.76）、条数上限 + 存量归一（§19.77）、诊断真只读（§19.78）；
+- **指纹检查当场报了出来**：`readOnlyDSN=False`、`mode=ro=False`、
+  `PromptValues=False`、`ValueUpdatedAt=False`、`FreshValues=False`、
+  `stampLegacyValueTimes=False`、`splitDimensionValues=False`、`value_times=False`、
+  `migrateLegacyNormalization=False` —— **只有**本轮新加的 `profileHumanLayerCut=True`。
+
+（`maxPromptValues` 是常量，被编译期内联，指纹查不到是正常的 —— 别把它当缺功能。）
+
+重做时把补丁的路径列表补全成「**全部**画像产品路径」，重部署为 **8.6.0.12914**，
+指纹全部为 True。
+
+### 一、教训（写下来免得下次再犯）
+
+| # | 教训 |
+| --- | --- |
+| 1 | **部署补丁的路径列表不能按本轮改了什么来挑** —— 主工作树的 HEAD 落后 origin/main，落后多少轮就漏多少轮。要么带全（`corelib/user/` + 画像相关的 guiapp 文件），要么先把主工作树的 HEAD 推到 origin/main |
+| 2 | **指纹检查是有效的** —— 那一轮它当场把「缺了四轮改动」报了出来。指纹表要跟着轮次更新（本轮新增 `profileHumanLayerCut`；`maxPromptValues` 是常量，查不到是正常的） |
+| 3 | 补丁里的**新增文件**不会跟着 `git checkout --` 回来（那只还原已跟踪的文件）—— 要**逐个 `rm`**（走 mavis-trash）才干净 |
+| 4 | `build_number` 之外的 **`guiapp/frontend/src/version.ts` 也要跟着改**：GUI 的 About 页与更新检查读的是它（`guiapp/frontend/src/App.tsx` 从 `./version` 取 `appVersion` / `buildNumber`），只改 `build_number` 的话 GUI 报的还是旧版本号 —— **前面几轮的部署都漏了这一步**（12904 → 12912 期间，GUI 一直报 8.6.0.12904） |
+| 5 | 部署脚本的**回退段要包在 `finally` 里** —— 构建失败时补丁不能留在主工作树上（那是别人的工作区） |
+
+### 二、这一轮的部署
+
+| 项 | 值 |
+| --- | --- |
+| 版本 | **8.6.0.12914**（12913 是出事的那个，已被换掉） |
+| 部署来源 | 主工作树 + 画像产品路径的合并补丁（构建后反向回退） |
+| 指纹 | `profileHumanLayerCut` / `readOnlyDSN` / `mode=ro` / `PromptValues` / `ValueUpdatedAt` / `FreshValues` / `stampLegacyValueTimes` / `splitDimensionValues` / `value_times` / `migrateLegacyNormalization` **全部 True** |
+| 真机复验 | 客户端运行中跑 doctor：**画像库所有文件零变化**（主库 mtime、wal、shm 全没动）；诊断仍报得出「画像存在=是」「dimensions=4」「画像生效=否」（shadow 档） |
