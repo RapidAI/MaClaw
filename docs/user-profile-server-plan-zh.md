@@ -6040,3 +6040,69 @@ vitest 把 `katex/dist/katex.min.css` 解析成 `/@fs/` 路径而加载失败
   doctor 又把所有 owner 桶求和当账号级 —— 同一账号一天可超 9 次，诊断数与闸门自相矛盾。
   下一轮。
 - `ProfileExists` 是**全局布尔**（任一 owner 拉回就置真且永不复位）—— 下一轮。
+
+## §19.90 轮六十八部署：8.6.0.12916（含欢迎页两把尺子）＋ 部署路上的两处上游断点
+
+### 一、这次装进去的是什么
+
+- 源：`origin/main` = `9a008978`（轮六七的 Go 改动 + 轮六十八的前端改动）；
+- 目标：**主工作树**（沿用 §19.88 的做法 —— 主工作树自洽，origin/main 自己编不过）；
+- 版本：`build_number` 12916、`guiapp/frontend/src/version.ts` 8.6.0.12916；
+- 五份副本（dist/MaClaw_amd64.exe、dist/MaClaw.exe、build/bin/MaClaw.exe、guiapp/gui.exe、
+  guiapp/frontend/gui.exe）全部 8.6.0.12916；
+- 客户端已重启（PID 59796，19:44:38 起）。
+
+### 二、部署路上撞到的两处「干净树根本构建不了前端」
+
+两处都**不是画像改动碰的**，在 `origin/main` 上就红：
+
+#### 1. 门禁脚本的字面量过时（`scripts/check-main-ui-guards.mjs`）
+
+- 旧写法：`requireIncludes(..., 'defer func() {\n\t\tunregisterActiveDesktopRun(', ...)` —— **写死了空白**；
+- 代码实际形状：`defer func() { runID := strings.TrimSpace(run.RunID); unregisterActiveDesktopRun(...) }` —— **语义正确**
+  （确实在返回时读 run.RunID），只是闭包体里多了一行局部变量；
+- 判据（沿用「门禁与代码漂移先判哪边对」）：**该修门禁**，不该把代码改回旧形状；
+- 改法：新增 `requireDeferredClosureIncludes` —— 在 `defer func() {` 的闭包体内按顺序找标记
+  （`run.RunID` → `unregisterActiveDesktopRun(`），不再匹配一段写死的空白；
+  裸 `defer unregisterActiveDesktopRun(` 的禁令（requireExcludes）原样保留；
+- 验证：干净树（origin/main + 编译修法）上 `node scripts/check-main-ui-guards.mjs` → 通过。
+
+#### 2. 孤立的绑定导出（`guiapp/frontend/wailsjs/go/main/App.js`）
+
+- `App.js` 导出 `GetDesktopBotConversation`，但 `guiapp` 里**没有**任何 `*App` 方法叫这个名字，
+  `App.d.ts` 也没声明它；
+- `scripts/check_wails_bindings.go` 因此报 `BINDING DRIFT`，而它是 `npm run build` 的 prebuild
+  **最后一步** → 干净树的前端构建整体红；
+- 前端源码里没有任何地方调用它（只有 `DesktopBotWorkspace.test.tsx` 的 mock 提过这个名字）；
+- 改法：删掉这段孤立导出（等价于「重新生成绑定」之后的结果）；
+- 验证：干净树上 `go run scripts/check_wails_bindings.go` → `OK: 18 dynamic frontend references and 1897 generated App.js bindings have native App methods.`
+
+**这两处修法已经单独提交在本地**（`fa224074` 门禁、`23092367` 绑定），**没有推** ——
+按「推送只含画像相关文件」的规矩，等用户定夺。
+
+### 三、还有一处部署脚本自己的坑：补丁里的新增文件不会跟着回退
+
+- 上一轮（§19.88）部署的 `finally` 段只做了 `git checkout -- $FILES` —— 它回退**被跟踪**的文件，
+  但**回退不了补丁里新增的文件**；
+- 于是上一轮新增的 9 个 `corelib/user/*.go`（`legacy_split.go`、`legacy_normalize.go`、`value_cap_test.go` …）
+  以**未跟踪文件**的形式留在主工作树里；
+- 这一轮 `git apply --check` 直接报 `already exists in working directory` → 逐个 `rm` 掉之后补丁才干净应用；
+- **教训**：每轮部署前先把上一轮补丁新增的文件清掉；更稳的做法是部署脚本改用 `git apply --reverse`（连新增文件一起删）。
+
+### 四、验收
+
+| 项 | 结果 |
+| --- | --- |
+| 前端构建 | ✅ `tsc` + `vite build`；prebuild 除最后一步绑定漂移外全过（CSS 纪律 / UI 约定 / 编码 / 主界面门禁 / hook 顺序） |
+| Go 构建 | ✅ `go build -tags wails3,desktop,production` |
+| 指纹 | ✅ 全 True（`profileHumanLayerCut` / `readOnlyDSN` / `mode=ro` / `PromptValues` / `ValueUpdatedAt` / `FreshValues` / `stampLegacyValueTimes` / `splitDimensionValues` / `value_times` / `migrateLegacyNormalization` / `prompt_profile_skipped` / `recordProfileSkippedForLightTurn` / `8.6.0.12916`） |
+| 嵌入前端 | ✅ 二进制里是**本次构建**的资源（`assets/index-DWe7Kror.js`、`assets/App-tP9fqFW_.js`），不含旧版本串 |
+| 五份副本 | ✅ 全部 8.6.0.12916 |
+| 真机复验 | ✅ doctor 前后画像库**零变化**（`user_model.db` 与两个 owner 库逐字节未动）；诊断报得出「画像存在=是 / dimensions=4 / expired=0 / 画像生效=否（shadow）/ 对照记录累计 4 条（preference_overlay×2、prompt_profile×2）」 |
+
+### 五、这一轮仍然没有解决的
+
+- **origin/main 的 guiapp 整包还是编不过** —— 修法在本地 `3b87bca4`（两次 merge 丢的 hunk），等用户定夺要不要推；
+- 上面那两处**构建修法**也等用户定夺（它们不是画像文件）；
+- 真机批次 1~4 与「切 on」仍卡在这台机器上没有可用的 LLM 端点；
+- §19.43 步骤 7 剩下两条 IM 动作仍需要一台配了 IM 的机器。
