@@ -381,7 +381,13 @@ func (m *Model) ApplyCorrection(dimension string, value string, evidence Evidenc
 		return fmt.Errorf("dimension %s: empty value", canonical)
 	}
 	if canonical == DimensionTaboos {
-		return m.UpdateDimension(canonical, value, evidence)
+		// 雷区是**多值**维度，一条一条加 —— 用户说「别再搞竞品分析」不该
+		// 抹掉之前说过的另一条（§2.4 规矩二的例外）。
+		//
+		// 这一条走的是**用户亲口说的那条路**，不受维度级取值上限管
+		//（§19.75）：上限挡的是自动推断加进来的新取值 —— 用户自己说的
+		// 禁忌要是被上限挡掉，那条「不要再」当场就丢了。
+		return m.updateDimension(canonical, value, evidence, true)
 	}
 	return m.CorrectDimensionWithEvidence(canonical, value, evidence)
 }

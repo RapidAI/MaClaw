@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -84,6 +86,61 @@ func LocalProfileFacts(filePath string, ownerID string) (ProfileFacts, bool, err
 		return ProfileFacts{}, false, err
 	}
 	return ProfileFactsOf(profile), true, nil
+}
+
+// OwnerProfileFacts 是某个助手身份的本机画像实况。
+type OwnerProfileFacts struct {
+	// StoreName 是存储文件名（不含目录）：owner id 里有本机路径，
+	// 诊断面不报路径，只报文件名（§4.6：人层不含本机路径）。
+	StoreName string
+	// Dimensions 是这个身份有值的维度条数。
+	Dimensions int
+	// Expired 是其中已过期的条数。
+	Expired int
+	// DimensionNames 是有值的那些维度的规范名。
+	DimensionNames []string
+}
+
+// LocalOwnerProfiles 列出本机**除桌面主档案之外**还有哪些助手身份的画像。
+//
+// 核对面以前只报桌面那一份（§19.77）：这台机器上有 5 份画像，核对面只说
+// 「dimensions=4」—— 另外 4 份（任务级身份就是其中一类）没人看得见。
+// 看得见才谈得上核对（§17.1 的核对是按条对值的）。
+//
+// **只读**：每个库都是只读打开的 —— 诊断不改用户的存储（§19.61）。
+func LocalOwnerProfiles(filePath string) ([]OwnerProfileFacts, error) {
+	storePath := userModelDBPath(filePath)
+	dir := filepath.Dir(storePath)
+	base := strings.TrimSuffix(filepath.Base(storePath), filepath.Ext(storePath))
+	matches, err := filepath.Glob(filepath.Join(dir, base+".owner-*.db"))
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(matches)
+	out := make([]OwnerProfileFacts, 0, len(matches))
+	for _, path := range matches {
+		store, err := openUserModelStoreReadOnlyDB(path)
+		if err != nil {
+			// 读不动的那一份照样列出来（只是没内容）—— 报成「没有」是撒谎
+			// （§19.69 的那条规矩）。
+			out = append(out, OwnerProfileFacts{StoreName: filepath.Base(path)})
+			continue
+		}
+		profile, err := loadUserProfile(store.db)
+		_ = store.db.Close()
+		if err != nil {
+			out = append(out, OwnerProfileFacts{StoreName: filepath.Base(path)})
+			continue
+		}
+		facts := ProfileFactsOf(profile)
+		out = append(out, OwnerProfileFacts{
+			StoreName:      filepath.Base(path),
+			Dimensions:     facts.Dimensions,
+			Expired:        facts.Expired,
+			DimensionNames: facts.DimensionNames,
+		})
+	}
+	return out, nil
 }
 
 // localStorePath 是某个 owner 的存储文件路径。

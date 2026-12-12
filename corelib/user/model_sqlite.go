@@ -95,7 +95,16 @@ CREATE TABLE IF NOT EXISTS user_profile_meta (
 // 建表、补列、导旧档案全都跳过 —— 存储不在就当「没有画像」，而不是在
 // 用户的 data 目录里凭空造一份出来。
 func openUserModelStoreReadOnly(jsonPath string) (*userModelStore, error) {
-	dbPath := userModelDBPath(jsonPath)
+	return openUserModelStoreReadOnlyDB(userModelDBPath(jsonPath))
+}
+
+// openUserModelStoreReadOnlyDB 直接接 **db 路径** 的只读打开。
+//
+// openUserModelStoreReadOnly 接的是 json 路径（自己推 db 路径）；枚举别的
+// owner 的库时手上只有 db 文件名 —— 而把 ".db" 去掉再交给它会被
+// filepath.Ext 当成 ".owner-xxx" 扩展名，推出一个 "<x>.owner-xxx.db" 的
+// 路径，读的永远是另一份文件（一份永远是空的）。
+func openUserModelStoreReadOnlyDB(dbPath string) (*userModelStore, error) {
 	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("open user model database: %w", err)

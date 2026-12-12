@@ -2960,6 +2960,23 @@ flush 路没查开关（off 模式下照样打模型、照样写画像、照样�
 
 这一节是「还差什么」的**唯一**清单：每一项写清楚是什么、为什么、卡在谁那里。
 
+**补记（2026-12-13）**：台账各轮「本轮没做的」里记着的**代码欠账，现在一条不剩**
+—— 逐条对完：
+
+| 记着的欠账 | 现在 |
+| --- | --- |
+| `ExpireStale` 只在载入时跑 | ✓ 已修（运行期结算落进 `Save()`，`model.go` `expireStaleLocked`） |
+| `ApplyCorrection` 收下 evidence 却不用 | ✓ 已修（证据取调用方给的原话，`model.go` `CorrectDimensionWithEvidence`） |
+| 多值维度没有维度级条数上限 | ✓ 已补（§19.75，12 条） |
+| 维度级条数上限要有数字 | ✓ 已定（12，§19.75） |
+| 老画像里已经存着的整串取值不会被追溯拆开 | ✓ 已补（§19.75，载入即拆并落盘） |
+| §19.67 那处竞争 | 当前树上**已不复现**（前提被上游改掉）—— 这一轮做的是结构性免疫（§19.76） |
+
+另外记着的两条**不是欠账**：证据序列是追加的（「当前结论是哪一句」要看取值，不能只看
+证据列表最后一条）、协作节奏只放一档（这一维本来就只放一档）。
+
+**shadow 对照记录在本机核过了两条通道**（§19.77）。下面是**代码之外**还差的东西。
+
 **一、文档标注为可选、因此没有做的**
 
 | 项 | 状态 | 依据 |
@@ -2988,7 +3005,8 @@ flush 路没查开关（off 模式下照样打模型、照样写画像、照样�
 | 前端全量 vitest | **✓ 全绿**（11374 用例 / 666 个文件，180.7s，轮四十五独占跑的） | `npx.cmd vitest --run`，**必须在 `guiapp/frontend/` 下跑**（好几个套件按 `process.cwd()` 找 `src/...`，cwd 错了就是一堆假失败）。**别和别的重活并发跑** —— 轮四十五与 MaClawSrv 并发时有一条 `waitFor` 超时的**假失败**，单独复跑那条是绿的（§19.58） |
 | MaClawSrv 全包 | **✓ 全绿**（453.7s，轮四十五） | `go test ./MaClawSrv/ -short -count=1 -timeout 25m`。与画像**无依赖**（不 import `corelib/user`、`corelib/doctor`），这一条是确认「画像的改动没碰到它」 |
 | 真实 Hub 端到端 | **进程也起过了**（见 §19.55、§19.56、§19.57） | 假 Hub 侧已走真 HTTP（`httptest.NewServer`，`guiapp/profile_sync_conflict_test.go`）：推 → 409 → 拉回来合并 → 再推一整串都验过。**真 Hub 的认证/租户/目录权限**跑过了（§19.55）；**§19.43 步骤 3 的四条数据面验收也都在真 Hub 上跑过了**（§19.56）：推 → 云端落盘 → 另一台机器拉回来；跨租户同 email 互不可见；冲突链合并后云端两条都在；同一维度 `user_confirmed` 胜出；删除跟着画像跨端走；假 token 被拒 + 每日额度封顶。**连真 Hub 进程本身也起过了**（§19.57）：真配置 → 真 `app.Bootstrap` → **真路由表** → 真 socket → 真身份服务铸造 token → 真落盘布局。**还没跑**的是**部署**（容器 / 进程守护 / 反向代理）与真正的第二台机器 —— 那两件要两台机器 |
-| **off 档（回滚开关）** | **一次没跑** | §19.43 前六步全程在 shadow 下跑 —— **off 档没进清单**，于是「off 模式下画像一个字都不写」这条一直没人验（轮四十七因此发现批量抽取的 flush 路没查开关，见 §19.60；诊断面建库，见 §19.61）。§19.43 现在补了**步骤 7 · 回滚档**：off 模式下聊天不写画像、`/new` 与 `/exit` 不建库不抽队列不烧额度、**打开系统诊断也不建库不改库**、切回 shadow 之前排队的话还在。**轮四十九又查出两处建库**（提示词路与推荐路都是「先取画像、再判开关」，见 §19.63）。**这条要在真机上跑一遍**（本地用例已钉住：`guiapp/profile_kill_switch_flush_test.go`、`guiapp/profile_doctor_readonly_test.go`、`guiapp/profile_kill_switch_store_test.go`） |
+| **shadow 对照记录逐条核对** | **✓ 两条通道核过了**（2026-12-13，§19.77）：本机 16 条（`prompt_profile`×8 + `preference_overlay`×8）逐条读过，三类离谱项**一条都没出现**。**但另三种 kind 一条都没有**（布宝建议 / 欢迎页推荐 / MBot —— 那三个入口在本机没被触发过），判据 1 还没做完 |
+| **off 档（回滚开关）** | **读那一半跑了**（2026-12-13，§19.78）：干净数据目录里以 `MACLAW_PROFILE=off` 与 `shadow` 各跑一次 `maclaw-cli doctor --pretty`，**两态都 0 个文件**（连存储都没开），`画像生效=否` 如实报出。**写那一半仍一次没跑** | §19.43 前六步全程在 shadow 下跑 —— **off 档没进清单**，于是「off 模式下画像一个字都不写」这条一直没人验（轮四十七因此发现批量抽取的 flush 路没查开关，见 §19.60；诊断面建库，见 §19.61）。§19.43 现在补了**步骤 7 · 回滚档**：off 模式下聊天不写画像、`/new` 与 `/exit` 不建库不抽队列不烧额度、**打开系统诊断也不建库不改库**、切回 shadow 之前排队的话还在。**轮四十九又查出两处建库**（提示词路与推荐路都是「先取画像、再判开关」，见 §19.63）。**这条要在真机上跑一遍**（本地用例已钉住：`guiapp/profile_kill_switch_flush_test.go`、`guiapp/profile_doctor_readonly_test.go`、`guiapp/profile_kill_switch_store_test.go`） |
 | 上线批次 1~4 | 一次没跑 | 默认 shadow 从没切 on。批次 1 的可执行清单见 §19.43。**轮三十九把步骤 1 的核对面修通了**（`maclaw-cli doctor` 现在看得见本机画像，见 §19.51），**轮四十把步骤 2 的核面对齐了**（同一命令现在读得到对照记录的累计条数，见 §19.52；GUI 侧那三样在 boot ping 迟到时也照起，见 §19.53）—— 但批次本身仍然一次没跑：步骤 3 的**数据面**（推/拉、合并、删除）已经在**真 Hub 进程**上验过（§19.55、§19.56、§19.57），剩下的只是**两台物理机器**；步骤 6 要第二个租户里的同 email 账号 |
 
 **五、正文与实现不一致、但不动代码的（口径差异，写清楚免得下次当成 bug 查）**
@@ -4227,6 +4245,12 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 **钉子留到下一轮**：并发竞争在**不开** `-race` 的测试里是绿的，只能靠 race detector 抓
 —— 钉子得是「`-race` 下那两条用例不红」，不是普通用例。
 
+**补记（2026-12-13，§19.76）**：按钉子去跑，**这处竞争当前树上已经不复现** ——
+掏空修复后整轮仍绿。原因是写方已被上游挪进同步启动路径（`app.go:3431`
+`a.initEarlyClassifier()`，注释写着 "Create shared intent classifiers
+synchronously"），写与读落在同一个 goroutine，有 happens-before。§19.67 记的
+「由 ensureMemoryStore 那个后台 goroutine 调起」这个前提已经不存在了。
+
 ### 19.68 复查轮五十二：汉字被当成「词内字符」 + 只读诊断在老库上撒谎
 
 本轮三处真缺陷。其中两处是「同一件事两处判据不一致」那种形状 —— 判据写反了**不会让任何既有测试变红**，只能靠对着代码读出来。第三处来自一次独立审查（存储层横扫），结论逐条回代码核对过。
@@ -4758,3 +4782,504 @@ Previous read at 0x00c0297766e0 by goroutine 6167:
 | 切 on | 上一条跑完 |
 | Hub 部署（容器 / 进程守护 / 反代）与第二台机器 | 需要第二台机器与部署环境 |
 | D22 细则 | ✓ 已定（见上） |
+
+
+## §19.77 真机核对：shadow 对照记录逐条过了一遍（本机第一次）
+
+§19.44 记着「shadow 对照记录**没逐条人眼读过**」—— 这一轮读完了。本机
+`maclaw-cli doctor --pretty` 的 `user.profile` 一行、落盘那份
+`~/.maclaw/data/profile_shadow.jsonl`、以及画像库里的证据表，都读了一遍。
+
+### 核对面（本机实况）
+
+| 项 | 值 |
+| --- | --- |
+| 模式 | `shadow`（画像生效=否 —— 默认值正确） |
+| 画像存在 | 是；dimensions=4 expired=0 |
+| 有值的维度 | `work_patterns` / `preferred_languages` / `tool_preferences` / `current_goals` |
+| shadow 对照记录 | 累计 **16 条**（跨重启，落盘 `~/.maclaw/data/profile_shadow.jsonl`），2026-12-12 06:13 → 14:23 |
+| 记录的 kind | `prompt_profile`×8 + `preference_overlay`×8 —— **另外三种 kind 一条都没有** |
+
+### 判据一（§19.43 步骤 6 的第 1 条）：三类离谱项 —— 一条都没出现
+
+| 离谱项 | 核对结果 |
+| --- | --- |
+| 一次性吐槽被当成雷区 | **没有**。`taboos` 维度是空的（value=''、set=''、confidence=0）—— 那 16 条里根本没有雷区 |
+| 项目名被当成偏好 | **没有**。四个取值没有一条是项目名：`work_patterns`「反复做的同类活适合交出去」与 `current_goals`「自己手动发起的小活儿」都是**归纳出来的类目**，语言/工具那几条是语言名与工具名 |
+| 画像与用户明说的话矛盾 | **无从发生**：画像里**没有一条 `user_confirmed`** —— 四条维度全是 `pattern` 来源（正则/关键词命中）的自动推断，没有用户亲口说的结论可比对 |
+
+### 三条记录之外的两件事（如实记）
+
+1. **LLM 抽取那条路一次都没产出**。证据表里 12 条全是 `source=pattern`（`Mentioned
+   programming language: Go` / `中文关键词命中: Python` …），**一条 `llm`、一条
+   `user` 都没有** —— 与 §19.74 记的「LLM 端点仍是占位域名」对得上：现在画像里的
+   东西**全是关键词表的快速信号**。
+2. **对照记录只覆盖了两条通道**。shadow 一共五种 kind（`prompt_profile` /
+   `preference_overlay` / `desktop_bot_preferences` / `suggestion` /
+   `task_suggestions`），本机只有前两种 —— **布宝开机建议、欢迎页推荐、MBot 那三条
+   通道一次都没产生过对照记录**。
+
+   **那三条不是「没实现」，是「本机没触发」** —— 五种 kind 在生产代码里都接线了：
+   `prompt_profile`（`guiapp/profile_kill_switch.go:124`）、
+   `preference_overlay`（`guiapp/memory_prompt_overlay.go:28`）、
+   `desktop_bot_preferences`（`guiapp/desktop_bot_understand.go:377`）、
+   `suggestion`（`guiapp/bubao_profile.go:1654`）、
+   `task_suggestions`（`guiapp/app_profile_suggestions.go:476`）。
+   本机那三个入口（开机卡、欢迎页、MBot 对话）没被走到，所以一份记录都没有。
+
+### 这一轮能下的结论
+
+- **§19.43 步骤 6 的判据 1：在已产生的 16 条上通过**（三类离谱项都没出现）；
+- 但**判据 1 本身还没做完** —— 缺三种 kind 的对照记录（布宝建议 / 欢迎页推荐 / MBot）；
+- 判据 2（「这次别用 PDF」不进雷区）要在这台机器的聊天里说一句 —— 本机没做过；
+- 判据 3（四条跨端验收）要第二台机器 + Hub 部署 —— 本机做不了。
+
+**切 on 的判据因此还没齐** —— 不是代码的问题，是这台机器上画像还只有关键词推断、
+没有一条用户确认的结论，也没有 LLM 抽取的产出。
+
+
+### 核对到第二份画像时发现的另一件事（桌面那份之外）
+
+「逐条核对」这件事，本机还有**另一份画像没被核过** —— 它不在 shadow 对照记录里
+（本机 16 条全是 `owner_id=desktop-user`），也不在 doctor 的核对面里。
+
+顺着查下去的结果：
+
+| 项 | 事实 |
+| --- | --- |
+| 那份画像的 owner | `desktop-user:C:\\Users\\ma139\\.maclaw\\data\\tasks\\北京天气-生成pdf-1797075959550942100` —— **任务级身份**（owner id = 任务的工作目录） |
+| 它记的东西 | `delivery_preferences = PDF`，证据一条：`中文关键词命中: PDF`（2026-12-12 19:46:36） |
+| 原话 | **「北京天气，生成pdf」**（在 `user_model.owner-99cfced2f831134a.json.batch-queue.json` 里） |
+| 结论 | **这条是对的** —— 用户确实要了 PDF，画像记成交付偏好没问题。**不是**第三类离谱项 |
+
+查的过程也把关键词路那条规则的边界坐实了：否定标记表是
+「不要 / 不用 / 不再 / 不喜欢 / 不想要 / 不想 / 不需要 / 没必要 / 暂不要 / 先不要 /
+暂时不 / 先不 / 别 / 勿 / 甭」，**显式否定挡得住**（「这次别用 PDF」进不了交付偏好）；
+但「要 PDF」与「PDF 太丑了」在关键词路里**长得一样** —— 只有 LLM 抽取那条路能分，
+而本机 LLM 端点是占位域名（证据表里一条 `llm` 都没有）。**这条能落成「偏好」，
+纯属用户那句话本来就是要 PDF。**
+
+### 但带出一个台账没讨论过的后果
+
+**任务级身份各留一份画像，结论永远回不到主档案。**
+
+| 事实 | 数据 |
+| --- | --- |
+| 本机任务目录数 | 156 |
+| 任务级画像文件数（`user_model.owner-*.db`） | 13（合计 256.3 KB） |
+| 残留的抽取队列文件 | 1 |
+
+用户「要 PDF」这件事**被关在那个任务自己的画像里**（§12.1 的隔离是设计要的），
+于是助手**跨任务用不上这条经验**；这些画像也**不在任何核对面里** —— shadow 对照
+记录按 owner 落，但任务级身份不产生记录（那三条通道只走桌面身份）。
+
+**这一轮没有动它** —— 那是设计决定，不是代码缺口。可选的三条路（供拍板）：
+
+1. **维持现状**：任务级画像就是当轮的临时痕迹，不指望跨任务用。**那就该有回收** ——
+   现在 13 个文件躺在 data 目录里，没有清理。
+2. **任务结束后汇总进主档案**：跨任务的经验能留下来，但与「按助手身份隔离」的设计
+   有张力（§12.1 隔离的是「A 的偏好不能进 B 的档案」，而任务级身份是同一个人的
+   另一个身份）。
+3. **只把核对面扩开**：doctor 列出「本机有画像但没有对照记录的 owner」，让任务级
+   画像也进人工核对的范围（改动最小，但只是看得见，不解决用不上）。
+
+**这一轮做了第 3 条**（纯诊断、零行为变化；另两条要拍板，没动）：
+
+| 落点 | 改动 |
+| --- | --- |
+| `corelib/user/facts.go` | 新增 `LocalOwnerProfiles()`：枚举本机除桌面主档案之外的 `user_model.owner-*.db`，**只读**打开（§19.61），报出每个身份的维度数与维度名 |
+| `corelib/user/model_sqlite.go` | `openUserModelStoreReadOnly` 拆出一层「直接接 db 路径」的 `openUserModelStoreReadOnlyDB` —— 枚举时手上只有 db 文件名，把 ".db" 去掉再走原来那条路会被 `filepath.Ext` 当成 ".owner-xxx" 扩展名，推出一个**永远是空的**路径 |
+| `corelib/doctor/profile.go` | 诊断项多两个字段：`other_profiles` / `other_profiles_with_values` / `other_profile_dimension_total` / `other_profile_stores`（**只报文件名，不报路径** —— owner id 里有本机路径，§4.6）；message 行加一句「另有 N 个助手身份的画像（M 个有值，共 K 条维度）不在本核对面」 |
+
+**真机效果**（`maclaw-cli doctor --pretty`）：
+
+```
+profile mode=shadow; 画像生效=否; 画像存在=是; …; dimensions=4 expired=0;
+维度=work_patterns,preferred_languages,tool_preferences,current_goals;
+另有 4 个助手身份的画像（1 个有值，共 1 条维度）不在本核对面;
+shadow 对照记录 累计 16 条（…）
+```
+
+那 4 份里 1 份有值 —— 就是 §19.77 查出来的那份「北京天气，生成pdf」。**以前这件事只有
+翻文件系统才看得见**（本轮就是这么查出来的）；现在核对面自己说。
+
+### 怎么读这些记录（这台机器上的路径）
+
+- 核对面：`maclaw-cli doctor --pretty` 的 `user.profile` 一行（跨进程读得到「累计 N 条」）；
+- 逐条：System Doctor 的「用户画像 shadow 对照记录」一节，或直接读
+  `~/.maclaw/data/profile_shadow.jsonl`（每行一条：`kind` / `at` / `payload`）；
+- 画像与证据：`~/.maclaw/data/user_model.db` 的 `user_profile_dimensions` 与
+  `user_profile_evidence` 两张表（**只读打开**，别用能写的模式）。
+
+
+## §19.76 §19.67 那处竞争：前提已被上游改掉，这一轮做的是结构性免疫
+
+§19.67 记了一处数据竞争，并留了钉子：「钉子得是「`-race` 下那两条用例不红」」。
+这一轮按钉子去跑，发现的是另一件事：**它现在不复现了** —— 掏空修复后整轮仍是绿的。
+
+### 查了什么
+
+| 项 | 结果 |
+| --- | --- |
+| 掏空修复（读点退回裸读）后跑「画像 + 布宝」子集 `-race` | **绿**（344.379s）—— 没有 DATA RACE |
+| 单跑触发用例 `TestBubaoStopTaskStopsWatching` `-race` | 绿（26.922s） |
+| 装上修复后同一子集 `-race` | 绿（277.290s） |
+
+### 为什么不再复现
+
+**写方已经被挪进同步启动路径**：
+
+```
+// guiapp/app.go startup()
+// Create shared intent classifiers synchronously. ...
+a.initEarlyClassifier()          // app.go:3431
+...
+go a.ensureMemoryStore()         // 背景那条路不再负责建 UIC
+```
+
+§19.67 记的是「由 `ensureMemoryStore` 那个后台 goroutine 调起」；现在 UIC 在**启动
+goroutine 上同步建**，而读方 `newIMMessageHandler`（`prepareHubClientSync` →
+`ensureIMHandler`）在同一条启动序列里更早（`app.go:3312`）—— **同一个 goroutine，
+程序序**，读与写之间有 happens-before，race detector 报不出来。
+
+**也就是说：台账 §19.67 记的前提，已经被上游自己改掉了。**
+
+### 但窗口没有完全关死
+
+`ensureIMHandler()` 的调用点很多，且大多落在**后台 goroutine** 上：
+`guiapp/app_project_search.go`（工具调用路径，十几处）、ACP 那几条
+（`acp_host.go` / `acp_remote_coding.go` / `acp_ai_assistant_backend.go`）、
+Hub 重连。只要有一次落在「Hub 就绪（3312）」与「classifier 初始化（3431）」之间，
+那次裸读与启动 goroutine 上的写就是并发的 —— 窗口窄，但不是零。
+
+### 改法：发布锁 + 访问器（语义不变）
+
+| 文件 | 改动 |
+| --- | --- |
+| `guiapp/app.go` | App 结构体加 `classifierMu sync.Mutex`（与已有的 `sync.Once` / `atomic.Bool` 同类） |
+| `guiapp/app_embedding.go` | 写入与读取都走 `sharedClassifier()`；新增该访问器 |
+| `guiapp/im_handler_wiring.go` | IM 处理器构造改为 `app.sharedClassifier()` |
+| `guiapp/hardware_agent_runtime.go` | 硬件运行时读点改走访问器 |
+
+**语义不变**：读者拿到的还是「当前这一份」，UIC 没建起来时仍是 nil —— 没有引入
+「等它建好」这种新的阻塞语义。
+
+### 这一轮的性质（如实记）
+
+**不是「修了一条活着的 bug」，是「把一条靠时序维持的约定变成结构性保证」。**
+A/B 掏空后仍然绿，说明当前树上没有活跃复现 —— 台账 §19.67 的前提已被上游改掉。
+
+改动的价值在于：以后再有人把 classifier 的创建挪回后台 goroutine，或者新增一条
+「Hub 就绪后、classifier 初始化前」的请求路径，这处不会重新变成竞争。
+
+### 钉子
+
+- `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel' -race -count=1`
+  —— 必须不红（本轮 277.290s 绿；掏空版 344.379s 也绿，如实记）。
+- `go test ./corelib/user/ -race -count=1` —— 画像那几条路仍然干净（19.715s 绿）。
+
+### 验收结果
+
+- `-race` 子集全绿（277.290s）；
+- `corelib/user` 的 `-race` 全绿（19.715s）；
+- `gofmt -l` 无输出，`go build ./guiapp/` 通过；
+- guiapp 全包回归：见本节末尾的补记。
+
+### 本轮没做的
+
+- **没有给这处竞争补一条「专门的回归用例」** —— 现在没有活跃复现，写不出「修前红、
+  修后绿」的用例。硬写一条只能钉住「访问器存在且并发安全读」这种形状断言，不是
+  真正的回归钉子（§19.70 起记着的那条规矩：钉子得是「-race 下那两条用例不红」）。
+- **没动 UIC 内部的并发**：`SetEmbedder` / `SetLLMFunc` 那几个方法归
+  `corelib/intent` 管，不在本轮范围。
+
+
+## §19.75 两处欠着的补上：维度级取值上限 + 老画像整串取值的回溯拆分
+
+§19.44 收口清单里剩下的两条**代码**缺口，这一轮补掉：
+
+1. **多值维度没有维度级条数上限**（§19.70 起一直记着）；
+2. **老画像里已经存着的整串取值不会被追溯拆开**（§19.72 记的那条）。
+
+### 查了什么
+
+| 缺口 | 落点 | 补法 |
+| --- | --- | --- |
+| 维度级上限 | `corelib/user/value_cap.go` | 每个维度最多 12 条取值（`maxValuesPerDimension`），三条自动写入的路都受它管 |
+| 老画像整串取值 | `corelib/user/value_repair.go` | 载入即拆，拆完落盘 |
+
+### 判据一：上限只挡自动推断，且满了不挤掉旧的
+
+会话额度（每会话 5 条，`maxValuesPerSession`）挡的是「一轮里写太多」；这一条挡的是
+「攒着攒着攒成一堆」—— 一条 LLM 输出拆出 20 个取值也照收，画像里于是有 20 条语言
+偏好，其中没有一条是用户真说过的。
+
+| 规则 | 为什么 |
+| --- | --- |
+| **只挡自动推断** | 用户亲口说的（`ApplyCorrection` 对雷区是「一条一条加」）永不被上限挡住 —— 用户说「别再搞竞品分析」是要记下来的，不是一句该被上限挡掉的话（`updateDimension(..., bypassCap=true)`） |
+| **满了不挤掉旧的** | 新值进不来就不进。挤掉旧值是在替用户做决定（哪条偏好「不重要」），而画像只能证明「用户说过这些话」—— 宁可少记，不可错记 |
+| **不占地方的不挡** | 取值已经在集合里（加强）、顶掉一个互斥档（换结论，两条变一条）都不占地方 |
+
+受管的三条路：采集（`UpdateDimension`）、回流（`RecordFeedback`）、跨端合并
+（`MergeDimension`）。用户那条路（`CorrectDimension` / `ApplyCorrection`）不受管。
+
+**证据的时机跟着改了**：被上限挡掉的那条**不留证据** —— 记一条「模型说用户偏好
+Zig」而画像里没有 Zig，逐条核对时看着像画像坏了（§17.1 的核对是按条对值的）。
+于是 `RecordFeedback` 的证据从「取锁就记」改成「值落进去才记」。
+
+### 判据二：跨端合并按「谁赢谁先占位置」
+
+§4.5 的口径（置信度高的赢，相同则 UpdatedAt 新的赢）在合并里已经算好（`localWins`）。
+上限满了以后**先保住赢的那一份** —— 输的那一份多出来的那些不进。
+
+### 判据三：老画像整串取值的回溯拆分在载入时做
+
+§19.72 只改了新写入的那些，老画像里那条「Go, Python」还在。拆的判据与拆分那条尺子
+（`splitProfileValue`）**同一把** —— 不另写一套（§19.65：同一维度一个判据）。
+
+只拆多值维度：单值维度那一条就是用户自己的话，拆开只取一半会把意思改窄（§19.72）。
+
+拆完落盘（`NewModelForOwner` 里 `repairCompositeValues()` + `Save()`）：不然每次
+载入都要修一遍。修不动不拦启动 —— 修不了的那条下次载入再修，这个修复是幂等的。
+
+### 钉子
+
+- `corelib/user/value_cap_test.go`
+  - `TestDimensionCapRefusesNewAutomaticValues` —— 第 13 条自动推断出来的取值不进来；
+    旧的 12 条一条不少；置信度不动；证据不多一条。
+  - `TestUserCorrectionIsNotBlockedByTheCap` —— 用户亲口说的雷区不受上限管。
+  - `TestFeedbackDoesNotExceedTheCap` —— 回流那条路同一把尺子。
+  - `TestMergeRespectsTheDimensionCap` —— 跨端合并满了先保赢的那一份。
+- `corelib/user/value_repair_test.go`
+  - `TestLegacyCompositeValueIsSplitOnLoad` —— 「Go, Python」载入时拆成两条并落盘
+    （再开一次还是两条）。
+  - `TestSingleValueDimensionIsNotSplit` —— 单值维度不拆。
+  - `TestLegacyRepairRespectsTheCap` —— 拆开之后也守上限。
+
+### 本轮没做的
+
+- **向量召回**（D24）照旧没做 —— 文档标注的可选项，与本轮无关（§19.44 第一节）。
+- **上限的数字（12）本轮自定**：§19.73 记着「维度级条数上限要有数字 —— 那是文档缺口，
+  得等拍板」。本轮按「会话额度 5 条 × 两个半会话」取 12 —— 一条 LLM 输出拆出 20 个
+  取值要挡得住，而「用户偏好哪些语言/工具」的真实分布远小于 12。改的是一行常量
+  （`corelib/user/value_cap.go` 的 `maxValuesPerDimension`）。
+- **上限只管条数，不管取值本身**：一条取值长什么样（多长、是不是一整句话）不在这一轮
+  的范围里。
+
+### 验收结果
+
+- `go test ./corelib/user/ -count=1` 全绿；**`-race` 也全绿**（19.715s）；
+- `go test ./corelib/doctor/ -count=1` 全绿；
+- `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel' -count=1 -short`
+  全绿（33.667s；后来带上分类器那几条定向用例复跑一次，242.575s，仍全绿）；
+- 同一子集 `-race` 全绿（277.290s）；
+- `go test ./hub/internal/httpapi/ -run Profile -count=1` 全绿（Hub 侧不受本轮影响 ——
+  确认画像的改动没碰到它）；
+- `go vet ./corelib/user/` 通过，`gofmt -l corelib/user/` 无输出。
+
+**guiapp 全包回归：未取得绿**（不是红，也不是绿）。这台机器上同时还有别的测试套件在跑
+（`httpapi.test` / `MaClawSrv.test` / `memory.test`，都不是本会话起的），本轮那次
+全包跑**卡在等待上** —— 8 秒采样里 CPU 增量 0、内存不变（`guiapp.test` 05:58 启动，
+14.4s CPU 就再没动过），到 `-timeout 40m` 会把卡住位置的 goroutine 栈打出来。
+**不把它记成「通过」**：下一次在独占机器上重跑全包再补记。
+
+---
+
+## §19.78 复查轮七十九：三条「查过、不是缺口」+ 任务级画像现状的修正
+
+这一轮**没有新的代码缺口可补**。查了三处看起来像缺口的地方，结论都是「不是」；
+把任务级画像的现状重新量化了一遍（比上轮记的小得多）；guiapp 全包回归在这台共享
+机器上拿不到绿，改成分块跑。
+
+### 一、Hub 服务端不剔本机路径 —— 那是文档自己定的，不是漏
+
+§4.6 的红线「人层不含本机路径」，执行点是**客户端**（`corelib/user/privacy.go`
+`StripLocalPaths` + `guiapp/app_profile_sync.go` `profileCloudScope`）。服务端
+（`hub/internal/httpapi/`）**整包没有一处**调 `ContainsLocalPath` /
+`StripLocalPaths` —— 客户端剔干净了，服务端原样存。
+
+这不是漏，是 §19.22 明写的设计：
+
+> **红线的执行点在客户端，不在服务端**：服务端按正则猜「哪个值是路径」会误伤
+> （人话里的斜杠、URL），而客户端知道自己发的是什么。
+
+理由站得住：服务端判不准「哪个值是路径」，硬判就会误伤人话（`代码/文档`、
+`http://x`）。**本轮不改** —— 改了要么在服务端引入误伤，要么把同一条红线劈成两套
+判据（那比现在更糟）。
+
+### 二、五种 shadow kind 全部按模式设了闸 —— 切 on 不会污染对照日志
+
+shadow 对照记录是「本该发生但没发生」的旁路记录（§18.1）。切到 `on` 之后它还写
+不写，决定了那份记录还能不能当切 on 的证据用。逐处核了五个 kind 的写入点：
+
+| kind | 写入点 | 闸 |
+| --- | --- | --- |
+| `prompt_profile` | `guiapp/profile_kill_switch.go` `userProfilePromptSection` | 只在 `shadow` 分支写；`on` 直接返回注入内容，`off` 直接返回 nil |
+| `preference_overlay` | 同文件 `profileHumanLayerFor` | 同上（`on` 返回内容、`off` 返回空） |
+| `desktop_bot_preferences` | 同上（MBot 走同一个函数，只是 kind 不同） | 同上 |
+| `suggestion` | `guiapp/bubao_profile.go` `bubaoProfileCandidatePool` | `mode != on` 才进分支，且**只有 `shadow` 才记**；`off` 一条不写（代码注释明写「写了就等于画像还在跑」） |
+| `task_suggestions` | `guiapp/app_profile_suggestions.go` `ProfileTaskSuggestions` | 同样是 `shadow` 才记 |
+
+结论：**切 `on` 之后对照记录自然停写**（`on` 分支直接注入，不再走记录那条路），
+`off` 一条都不写。这条不用改 —— 切 on 之后那份记录仍然是切 on **之前**攒的证据，
+不会混进「on 之后本该发生但没发生」的假记录。
+
+### 三、`classifierMu` 没有重入死锁（逐处核过）
+
+§19.76 加的那把锁是 §19.67 的结构性免疫。这一轮全包回归卡在等待，**怕的是死锁** ——
+逐处核过，不是：
+
+- 写方 `initEarlyClassifier`（`guiapp/app_embedding.go`）只在**赋值那一行**持锁，
+  锁内不调任何会回头取锁的函数；
+- 读方 `sharedClassifier`（同文件）`Lock`/`Unlock` 之后**返回指针**，调用方拿到的
+  是已经解锁的状态；
+- `detachLocalEmbedder`（同文件）先 `sharedClassifier()` 取指针、**再**
+  `SetEmbedder`，两步不嵌套；
+- `guiapp/hardware_agent_runtime.go` 同理：判空用返回值，不持锁调别的东西。
+
+`sync.Mutex` 不可重入，但这里**没有一条路径在持锁时回头取锁**。卡住与本轮改动无关。
+
+### 四、任务级画像的现状比上轮记的**小得多**，机制也清楚了
+
+上轮（§19.77）记的是「13 份任务级画像库」。这一轮重新扫：`~/.maclaw/data` 下**递归**
+只有 **4 份** `user_model.owner-*.db` + 1 份残留队列文件（合计约 128 KB）。用 owner
+哈希反查 156 个任务目录：
+
+| 结论 | 数量 |
+| --- | --- |
+| 任务级画像库总数 | 4 |
+| 对应**还活着**的任务目录 | 3 |
+| 对应的任务目录**已经没了**（孤儿） | 1 |
+| 孤儿里有值的 | **0**（0 维度 0 证据 —— 空壳） |
+
+机制清楚了：**任务级画像库是「被打开就创建」的副产物**。`App.userModelForOwner`
+按 owner id 哈希拼出文件名并**以读写方式打开**（`corelib/user/model.go`
+`ownerModelPathForOwner`）—— 一个任务只要被打开过，哪怕一句话都没落进画像，磁盘
+上就留下一份 SQLite。任务删了，**画像侧不会回收**：
+
+- `corelib/user` 整包**零** `os.Remove` / `os.RemoveAll`；
+- `guiapp` 里也没有任何一处按 owner 删画像库（只有 `saveAndCloseUserModel` 关它）。
+
+所以孤儿会**随任务churn 累积**。至于上轮那 13 份里消失的 9 份：代码里没有这条回收
+路径，它们是被别的路子带走的（数据目录迁移/重置那条 `os.RemoveAll` 路径，或任务
+清理）；**不是画像侧的回收**。这一条按「不知道就写不知道」记着，不编原因。
+
+**这修正了待拍板那件事的紧迫度**：现在只有 1 份空壳孤儿（32 KB），不是 13 份。
+「回收」这件事因此**不急**，但机制是真的（打开即创建 + 无人回收）；「任务结束后
+汇总进主档案」仍然是那个有设计张力的问题（与 §12.1「按助手身份隔离」相抵）。
+
+### 五、off 档（回滚开关）在真机上的第一步：诊断面在干净目录里两态都不建库
+
+§19.44 记着「off 档一次没跑」。那条清单（§19.43 步骤 7）有四项，其中
+「**打开系统诊断也不建库不改库**」这一项**不需要 GUI** —— `maclaw-cli doctor` 就是
+那条诊断面。于是真机跑了一遍：用当前树重新构建 `maclaw-cli`，在**干净的数据目录**
+（`USERPROFILE` 指到一个空目录）里分别以 `MACLAW_PROFILE=off` 与 `shadow` 跑
+`doctor --pretty`：
+
+| 模式 | doctor 报出来的 | 干净目录里建出来的文件 |
+| --- | --- | --- |
+| `off` | `profile mode=off; 画像生效=否; 画像存在=否` | **0**（数据目录是空的） |
+| `shadow` | `profile mode=shadow; 画像生效=否; 画像存在=否` | **0** |
+
+结论：§19.61 那条「诊断面只读、不建库不改库」在**真机二进制 + 真实数据目录布局**上
+成立 —— off 档下诊断也不会偷偷把存储开出来。顺带确认 §19.45 补的 `enabled` 字段
+在真机上如实报出来：shadow 下「采集照常但不注入」这件事在输出里看得见。
+
+（doctor 这次退出码非 0：它顺手探本机服务 `127.0.0.1:18777` 而干净目录下没有服务
+在跑 —— 与画像无关；`user.profile` 那一段照常输出了。）
+
+**这一项只覆盖步骤 7 的读那一半。** 剩下三项（「聊天不写画像」「`/new` 与 `/exit`
+不建库不抽队列不烧额度」「切回 shadow 之前排队的话还在」）都要真 GUI，而这台机器的
+Computer Use 插件没开（`shadow_not_enabled`），本会话点不了。
+
+### 本轮没做的
+
+- **没改 Hub 的服务端路径判定**：§19.22 的口径是「红线执行点在客户端」，本轮只核实
+  这条口径仍然成立，没有反过来加一道服务端正则（会误伤人话）。
+- **没动五种 shadow kind 的设闸**：核过，`on` 停写、`off` 不写，不需要改。
+- **没实现任务级画像的回收**：现状已量化（1 份空壳孤儿、机制清楚），**要不要做由用户
+  拍板**；本轮只做诊断面那条已经落地的部分（§19.77）。
+- **没做向量召回**（D24）：照旧是文档标注的可选项（§19.44 第一节）。
+- **没驱动 GUI**：这台机器的 Computer Use 插件没开（`shadow_not_enabled` —— 后台桌面
+  没启用），本会话**点不了** MaClaw 的界面。判据 1 的三种 kind（布宝建议 / 欢迎页
+  推荐 / MBot）与判据 2（聊天里说那四句）因此**仍然只能由人在 GUI 上点出来**。
+
+---
+
+## §19.79 复查轮八十：shadow 的「本该改哪一条建议」挂在「有没有模型」这道门后面
+
+这一轮查的是**那三种一条都没出现过的 shadow kind**。先问「为什么一条都没有」，查到一条
+**真缺口**并补掉了。
+
+### 一、先排掉两个「假原因」
+
+| 查什么 | 结论 |
+| --- | --- |
+| 是不是 app 卡在启动闪屏，后台那三样（shadow 落盘钩子、开机画像卡、watcher）压根没起？ | **不是**。app 04:59 启动，`html-ready` 2.678s / `react-ready` 2.781s / `startup` 完成 6.156s（`maclaw.log` 的 `[perf] summary`），资源请求全 200；进程只有一个（**没有重启循环**）—— `startProfileRuntime` 那条路是通的 |
+| 是不是「候选池空的，所以没东西可记」？ | **不是**。卡在更前面一步（见下） |
+
+### 二、真缺口：这道记录挂在「布宝的模型配置能不能解析出来」这道门后面
+
+`suggestion` 这条对照记录写在 `bubaoProfileCandidatePool` 里（`guiapp/bubao_profile.go`）。
+而这条路的**前一站**是调用方 `bubaoProfileSuggest` 里的这道门：
+
+```go
+cfg, ok := a.bubaoReplyLLMConfig("")
+if !ok {
+    return bubaoProfileGreeting(profile), rules, "rules", 0   // ← 候选池根本没算
+}
+pool, order, rankingCalls := a.bubaoProfileCandidatePool(ctx, cfg, profile)
+```
+
+**没配模型时直接回退规则兜底，候选池不计算，记录也就没有。**
+
+这台机器就是「没配模型」的那台：`config.db` 里 `maclaw_llm_url` 与 `maclaw_llm_model`
+**都是空串**，`maclaw_llm_profiles` / `maclaw_llm_providers` 这两个键**不存在** ——
+`bubaoReplyLLMConfig` 里的 `resolveMaclawLLMProviderByID` 找不到 provider 行，`ok=false`。
+
+**为什么这是真缺口而不是设计**：这条记录要回答的是「**画像把哪一条建议改了**」，而召回
+本来就不调模型（§11.4「召回是便宜的一步」）。把「画像改了什么」的记账挂在「有没有模型」
+这道门后面，等于说**没配模型的机器上永远看不到画像对建议的影响** —— 而那台机器恰恰
+最需要看（画像结论全是关键词推断，LLM 抽取那条路根本没通）。
+
+**改法**（`guiapp/bubao_profile.go`）：
+
+| 落点 | 改动 |
+| --- | --- |
+| `bubaoProfileSuggest` | 记账挪到这里，**在 LLM 那道门之前**（只在 shadow 档记） |
+| `bubaoProfileCandidatePool` | 删掉原来那段记账 —— 免得两条路径各记一次（`bubaoProfileSuggest` 是它唯一的生产调用方，所以只剩一处） |
+
+**off 档不受影响**：新代码块判的是 `mode == shadow`，off 下根本不执行；
+`bubaoProfileHumanTone` / `bubaoProfileHumanGuards` 本来就判 `ProfileModeInjects()`
+（shadow/off 都给空），不碰画像存储 —— off 档「不建库」的规矩没被破坏。
+
+**钉子**（`guiapp/profile_shadow_suggestion_llm_test.go`
+`TestProfileShadowSuggestionIsRecordedWithoutAnyLLM`）：
+
+- **修前红**：「shadow mode recorded nothing about the suggestion the profile would change」；
+- 修后绿：shadow 档 + 没配模型 + 画像命中一个项目 → `suggestion` 对照记录里带着那个人层
+  命中的取值（`报表工具`）；
+- `go test ./guiapp/ -run 'TestProfileShadow' -count=1 -short` 全绿（1.886s）；
+- 画像子集全绿：`go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel' -count=1 -short`
+  → ok（44.329s）。
+
+**这条修完的后果**：`suggestion` 这种 kind **不再需要人在 GUI 上点** —— 开机画像卡那条路
+是 app 启动时自己走的，只要画像里有一条取值命中了某个项目，下次启动就会记上一条。
+（**但要重新构建并重启 app 才吃得到**：现在跑着的那个是 04:58 构建的旧二进制。）
+
+### 三、另外两种 kind：一条要打开欢迎页，一条要在 MBot 说句话
+
+| kind | 入口 | 缺什么 |
+| --- | --- | --- |
+| `task_suggestions` | `guiapp/app_profile_suggestions.go` `ProfileTaskSuggestions` | 一进来就记，**不依赖模型** —— 但要**前端打开欢迎页**才会调它 |
+| `desktop_bot_preferences` | `guiapp/profile_kill_switch.go` `profileHumanLayerFor`（MBot 通道） | 要**在 MBot 里说一句话** |
+
+所以判据 1 的三条里：**一条是代码缺口（已补，一条都不用点）**，两条要人在 GUI 上点。
+
+### 本轮没做的
+
+- **没重启 app**：现在跑着的那个是 04:58 构建的二进制（早于这次修复），重启它会打断
+  用户手头的会话 —— 由用户决定什么时候重启。
+- **没驱动 GUI**：Computer Use 插件没开（`shadow_not_enabled`），本会话点不了界面。
+- **没动 Hub / corelib**：这一轮的改动只在 `guiapp/bubao_profile.go` 与一条新用例。
+

@@ -63,6 +63,21 @@ func ProfileCheckAt(baseDir string) Check {
 		// 桌面桶，别的 owner 用掉的额度看不见。
 		used = localUsed
 	}
+	// 本机除桌面主档案之外还有几份画像（§19.77）：核对面以前只报桌面那
+	// 一份 —— 任务级身份各留一份（owner id = 任务的工作目录），运维看不见。
+	// **看得见才谈得上核对**（§17.1 的核对是按条对值的）。
+	otherOwners, otherErr := user.LocalOwnerProfiles(profileStorePath(baseDir))
+	otherWithValues := 0
+	otherDimensionTotal := 0
+	otherStoreNames := make([]string, 0, len(otherOwners))
+	for _, owner := range otherOwners {
+		otherStoreNames = append(otherStoreNames, owner.StoreName)
+		if owner.Dimensions > 0 {
+			otherWithValues++
+		}
+		otherDimensionTotal += owner.Dimensions
+	}
+
 	detail := map[string]any{
 		"mode": mode,
 		// 「生效」与「模式」是两件事（§18.2 的字段表里两项都有）：shadow 下
@@ -111,6 +126,15 @@ func ProfileCheckAt(baseDir string) Check {
 		"shadow_records_last_at":  shadowFacts.LastAt,
 		"shadow_records_path":     shadowFacts.Path,
 		"shadow_records_scope":    "file",
+		// 本机除桌面主档案之外的那几份画像：只有文件名（owner id 里有本机
+		// 路径，诊断面不报路径 —— §4.6「人层不含本机路径」）。
+		"other_profiles":                len(otherOwners),
+		"other_profiles_with_values":    otherWithValues,
+		"other_profile_dimension_total": otherDimensionTotal,
+		"other_profile_stores":          otherStoreNames,
+	}
+	if otherErr != nil {
+		detail["other_profiles_error"] = otherErr.Error()
 	}
 	if state.LastRevision != "" {
 		detail["revision"] = state.LastRevision
@@ -141,6 +165,12 @@ func ProfileCheckAt(baseDir string) Check {
 			// 8 条的口径，跟这里的存储维度不是一回事，两边混着写会看错）。
 			msg += "; 维度=" + strings.Join(state.DimensionNames, ",")
 		}
+	}
+	if len(otherOwners) > 0 {
+		// 这一行是 §19.77 那次核对的产物：核对面只报桌面那一份时，
+		// 「本机有 5 份画像、核对面说 dimensions=4」这件事没人看得见 ——
+		// 另外那几份（任务级身份就是其中一类）也就永远没人核对。
+		msg += fmt.Sprintf("; 另有 %d 个助手身份的画像（%d 个有值，共 %d 条维度）不在本核对面", len(otherOwners), otherWithValues, otherDimensionTotal)
 	}
 	if used > 0 {
 		msg += fmt.Sprintf("; model_calls_today=%d", used)

@@ -120,6 +120,14 @@ func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
 	model := &Model{profile: profile, filePath: storePath, ownerID: ownerID, store: store}
 	// 载入即结算过期：过期维度置信度归零、值保留但不再进提示词。
 	model.ExpireStale(time.Now())
+	// 载入即修老画像里**整串塞进去的取值**（§19.75）：「偏好语言: Go,
+	// Python」那条被拆成两条并落盘，下次载入就是分开的那几条。
+	//
+	// 修不动也不拦启动：拆不了的那条下次载入再修 —— 这个修复是幂等的，
+	// 而画像照常用比启动失败重要得多。
+	if model.repairCompositeValues() > 0 {
+		_ = model.Save()
+	}
 	return model, nil
 }
 
@@ -232,6 +240,15 @@ func copyEvidence(src []Evidence) []Evidence {
 // 用户亲口确认过的维度（UserConfirmed）永不被自动推断覆盖 ——
 // 自动推断只补一条证据，不动结论（§2.4 第 2 条）。
 func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evidence) error {
+	return m.updateDimension(dimension, newValue, evidence, false)
+}
+
+// updateDimension 是 UpdateDimension 的内层版本。
+//
+// bypassCap 为 true 时**不设维度级取值上限**（§19.75）：用户亲口说的那条路
+// （ApplyCorrection 对雷区是「一条一条加」）永不被上限挡住 —— 用户说「别再搞
+// 竞品分析」是要记下来的，不是一句该被上限挡掉的话。
+func (m *Model) updateDimension(dimension string, newValue string, evidence Evidence, bypassCap bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -265,6 +282,7 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		// **两条**取值。整串塞进去的话，画像里会有一条叫「Go, Python」的
 		// 取值 —— 之后再写「Python」就成两条（同一件事记了两遍），互斥档位
 		// 也会被整串当成一档（§19.64）。
+		landed := false
 		for _, part := range splitProfileValue(name, newValue) {
 			if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
 				// 互斥取值：换掉那一档，置信度下降。
@@ -275,20 +293,39 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 				tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
 				existing = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), part))
 				dim.Confidence = dim.Confidence * 0.5
+				landed = true
+				continue
+			}
+			// 维度级上限（§19.75）：自动推断加进来的新取值，维度满了就不进。
+			//
+			// 不挤掉旧的 —— 挤掉旧的是在替用户做决定（哪条偏好「不重要」），
+			// 而画像只能证明「用户说过这些话」。宁可少记，不可错记。
+			//
+			// 用户亲口说的那条路不受这个上限管（bypassCap，纠正那条路）。
+			if !bypassCap && dimensionCapBlocks(existing, part, meta) {
+				continue
+			}
+			// 补充：并入取值集合，证据变多，置信度往上走一点。
+			existing = sortValues(mergeValues(existing, part))
+			if !hadValues {
+				// 第一条取值：与单值维度同口径，从 0.5 起步。
+				dim.Confidence = 0.5
 			} else {
-				// 补充：并入取值集合，证据变多，置信度往上走一点。
-				existing = sortValues(mergeValues(existing, part))
-				if !hadValues {
-					// 第一条取值：与单值维度同口径，从 0.5 起步。
-					dim.Confidence = 0.5
-				} else {
-					dim.Confidence = dim.Confidence + (1.0-dim.Confidence)*0.1
-					if dim.Confidence > 1.0 {
-						dim.Confidence = 1.0
-					}
+				dim.Confidence = dim.Confidence + (1.0-dim.Confidence)*0.1
+				if dim.Confidence > 1.0 {
+					dim.Confidence = 1.0
 				}
 			}
 			hadValues = true
+			landed = true
+		}
+		if !landed {
+			// 一条都没进来（取值被上限挡掉了）：这一维没有任何变化 ——
+			// 置信度、时间戳、删除标记、过期标记都不动，证据也不记。
+			//
+			// 证据不记是有意的：记一条「模型说用户偏好 Rust」而画像里没有
+			// Rust，逐条核对时看着像画像坏了（§17.1 的核对是按条对值的）。
+			return nil
 		}
 		dim.Values = existing
 		dim.Value = primaryValue(dim.Values)
@@ -856,22 +893,27 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 
 	if meta.Multi {
 		// 两边都按「有效取值」算：老画像那条只有 Value，按 Values 走会被抹空。
-		values := dimensionValueSet(*dim)
+		//
+		// 合并顺序按「谁赢」摆（§4.5）：赢的那一份先占位置 —— 维度满了先保住
+		// 赢的那一份（§19.75 的上限）。置信度高的赢，相同则 UpdatedAt 新的赢
+		//（localWins 上面已经算好）。
+		winner, loser := dimensionValueSet(*dim), dimensionValueSet(incoming)
+		if !localWins {
+			winner, loser = dimensionValueSet(incoming), dimensionValueSet(*dim)
+		}
+		values := append([]string(nil), winner...)
 		conflicted := false
-		for _, value := range dimensionValueSet(incoming) {
-			if index, conflict := exclusiveConflict(values, value, meta.ExclusiveGroups); conflict {
-				// 互斥的那一档也按「赢的那一份」来（§4.5）：对方拉回来的那份
-				// 不一定更新。
+		for _, value := range loser {
+			if _, conflict := exclusiveConflict(values, value, meta.ExclusiveGroups); conflict {
+				// 互斥的那一档也按「赢的那一份」来（§4.5）：输的那一条不进来，
+				// 赢的那一档整档留下（§19.64：那一档可能不止一个取值）。
 				conflicted = true
-				if !localWins {
-					// 整档一起换（§19.64）：那一档可能不止一个取值。
-					tier := exclusiveGroupIndex(values[index], meta.ExclusiveGroups)
-					values = append(dropExclusiveTier(values, tier, meta.ExclusiveGroups), value)
-				}
 				continue
 			}
 			values = mergeValues(values, value)
 		}
+		// 维度级上限（§19.75）：赢的那一份先占位置，满了就不再多收。
+		values = capDimensionValues(values)
 		dim.Values = sortValues(values)
 		dim.Value = primaryValue(dim.Values)
 		if incoming.Confidence > dim.Confidence {
