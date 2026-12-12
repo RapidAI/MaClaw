@@ -790,7 +790,13 @@ func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake 
 	// 2026-12-12: 「你自己根据实际情况生成样本」 never got read, and the
 	// bot asked 「标注数据从哪来」 until the person gave up).
 	if draft != "" && specDelegationSettles(draft, content) {
-		return specRun(draft, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+		out := specRun(draft, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+		// The card is settled and the run carries it. This path leaves
+		// IntakeBotMessage before syncOpenSpec runs, so the card is
+		// cleared here: a card left open settles again on the next
+		// message and starts a second run of the same work.
+		desktopbot.ClearSpec(tenant, user, bot)
+		return out
 	}
 	return holdOpenSpec(draft, reason)
 }
