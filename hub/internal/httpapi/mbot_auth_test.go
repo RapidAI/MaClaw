@@ -509,3 +509,55 @@ func TestMbotAdminLoginStillSucceeds(t *testing.T) {
 	}
 	t.Logf("admin login status=%d access_token present mbot_session unset", rec.Code)
 }
+
+// The mbot login code must outlive a slow SMTP hop: the ack names a ten-minute
+// window, the stored entry carries it, and the bind page's shared five-minute
+// default is untouched.
+func TestMbotLoginCodeLivesTenMinutes(t *testing.T) {
+	identity, st, _ := newMbotAuthFixture(t)
+	const email = "slow-mail@example.com"
+	mbotCreateUser(t, st, "user-slow", store.DefaultTenantID, email)
+	mailer := &mbotCaptureMail{}
+	rec := mbotPost(MbotEmailSendCodeHandler(identity, mailer), `{"email":"`+email+`"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("send status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var ack map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &ack); err != nil {
+		t.Fatalf("ack body=%s", rec.Body.String())
+	}
+	if expires, _ := ack["expires_min"].(float64); int(expires) != 10 {
+		t.Fatalf("ack expires_min=%v want 10", ack["expires_min"])
+	}
+	code := mbotCode(t, mailer.body)
+	entry := snapshotVerifyCode(store.DefaultTenantID, mbotVerifyCodePrefix+email)
+	if entry == nil {
+		t.Fatal("login code not stored")
+	}
+	remaining := time.Until(entry.ExpiresAt)
+	if remaining < 9*time.Minute || remaining > 10*time.Minute+time.Second {
+		t.Fatalf("login code lives %s, want ~10m", remaining)
+	}
+	if got := mbotCode(t, mailer.body); got != code {
+		t.Fatalf("mail body code mismatch %s vs %s", got, code)
+	}
+	if !strings.Contains(mailer.body, "10 分钟内有效") {
+		t.Fatalf("mail body does not name the window: %q", mailer.body)
+	}
+	deleteVerifyCode(store.DefaultTenantID, mbotVerifyCodePrefix+email)
+	// The shared default keeps its five-minute window for the bind page.
+	const other = "bind-default@example.com"
+	if !storeVerifyCode(store.DefaultTenantID, other, "123456") {
+		t.Fatal("bind default store refused")
+	}
+	bindEntry := snapshotVerifyCode(store.DefaultTenantID, other)
+	if bindEntry == nil {
+		t.Fatal("bind default code not stored")
+	}
+	bindRemaining := time.Until(bindEntry.ExpiresAt)
+	if bindRemaining < 4*time.Minute || bindRemaining > 5*time.Minute+time.Second {
+		t.Fatalf("bind default lives %s, want ~5m", bindRemaining)
+	}
+	deleteVerifyCode(store.DefaultTenantID, other)
+	t.Logf("login code ~10m (actual %s), bind default ~5m (actual %s), ack expires_min=10", remaining, bindRemaining)
+}

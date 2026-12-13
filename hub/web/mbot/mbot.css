@@ -422,8 +422,99 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   background: var(--primary);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--panel) 70%, transparent);
 }
-.list-foot { border-top: 1px solid var(--line); padding: 10px; flex: none; }
-.list-foot .tool-btn { width: 100%; justify-content: center; }
+.list-foot { border-top: 1px solid var(--line); padding: 10px; flex: none; display: flex; gap: 8px; }
+.list-foot .tool-btn { flex: 1; justify-content: center; }
+
+/* ---------- 添加机器人 overlay ---------- */
+
+.bot-create {
+  background: var(--panel);
+  margin: auto;
+  width: min(420px, 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  animation: overlay-in .16s ease-out;
+  padding: 16px 18px 18px;
+}
+.bot-create .pane-head { padding: 0 0 12px; }
+.bot-create form label {
+  display: block;
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 10px 0 4px;
+}
+.bot-create form input,
+.bot-create form select {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  border-radius: var(--radius-md);
+  height: 40px;
+  padding: 0 12px;
+  font-size: 14px;
+  color: var(--ink);
+}
+.bot-create-note { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.bot-create form .row { margin-top: 14px; justify-content: flex-end; }
+
+/* ---------- 机器人徽章外观：形状圆角与外观选择器 ---------- */
+/* 形状与图形界面同一套名字；网页用圆角近似，权威渲染在 GUI 的 BotAvatar。 */
+.chat-avatar[data-shape="square"],
+.computer-avatar[data-shape="square"],
+.bot-row[data-shape="square"]::before { border-radius: 18%; }
+.chat-avatar[data-shape="pill"],
+.computer-avatar[data-shape="pill"],
+.bot-row[data-shape="pill"]::before { border-radius: 999px; }
+.chat-avatar[data-shape="leaf"],
+.computer-avatar[data-shape="leaf"],
+.bot-row[data-shape="leaf"]::before { border-radius: 8% 58% 8% 58%; }
+.chat-avatar[data-shape="blob"],
+.computer-avatar[data-shape="blob"],
+.bot-row[data-shape="blob"]::before { border-radius: 62% 38% 55% 45% / 45% 55% 40% 60%; }
+.chat-avatar[data-shape="cloud"],
+.computer-avatar[data-shape="cloud"],
+.bot-row[data-shape="cloud"]::before { border-radius: 54% 54% 42% 42% / 62% 62% 40% 40%; }
+.bot-look-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 2px 0 10px;
+}
+.bot-look-label {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.bot-color-dot {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  padding: 0;
+}
+.bot-color-dot.is-picked {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 2px var(--panel);
+}
+.bot-shape-select {
+  flex: none;
+  width: auto;
+  min-width: 104px;
+  height: 32px;
+  margin-bottom: 0;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  color: var(--ink);
+}
+#bot-create-look { margin-top: 10px; }
+/* 创建浮层的表单规则把 select 拉满宽；外观行要的是紧凑的下拉。 */
+#bot-create-look .bot-shape-select { width: auto; min-width: 104px; }
 
 /* ---------- Chat ---------- */
 
@@ -924,6 +1015,40 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
 }
 .computer-stage canvas:focus { outline: 1px solid rgba(122, 162, 255, 0.6); }
+/* 本地电脑的 gated 页面直出：iframe 铺满画面区，跟 canvas 一个观感。 */
+.computer-stage .computer-frame {
+  position: absolute;
+  inset: 14px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #000;
+  box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+}
+.computer-stage .computer-frame iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #000;
+  display: block;
+}
+/* 画面连不上时的出口按钮行。主按钮用全局 .primary 的样式。 */
+.computer-failure-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.computer-failure-actions button:not(.primary) {
+  height: 36px;
+  border: 1px solid var(--screen-line);
+  border-radius: var(--radius-md);
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--screen-ink);
+}
+.computer-failure-actions button:not(.primary):hover { background: rgba(148, 163, 184, 0.24); }
 .computer-status {
   position: absolute;
   top: 10px;
@@ -986,16 +1111,41 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   font-weight: 600;
 }
 .computer-bar .tool-btn { flex: none; }
-/* 放大：整块面板盖住工作区，画面吃满剩下的空间。 */
-#computer[data-fullscreen="1"] {
+/* 放大：居中的浮动窗口，不是全屏铺满。暗纱垫在底下分层，点纱或按 Esc 收回。 */
+/* right/bottom 显式归位：overlay/phone 布局的抽屉规则给过 inset 0 0 0 auto，
+   不归位就得靠过度约束解析来抵消。 */
+#computer[data-expanded="1"] {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  right: auto;
+  bottom: auto;
+  transform: translate(-50%, -50%);
+  width: min(980px, 94vw);
+  height: min(680px, 88vh);
+  z-index: calc(var(--z-overlay) + 1);
+  border-left: 0;
+  border: 1px solid var(--screen-line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+#computer[data-expanded="1"] .computer-stage { padding: 18px; }
+#computer[data-expanded="1"] .computer-panels { max-height: none; }
+.computer-scrim {
   position: fixed;
   inset: 0;
   z-index: var(--z-overlay);
-  width: auto;
-  border-left: 0;
+  background: rgba(10, 15, 22, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
-#computer[data-fullscreen="1"] .computer-stage { padding: 24px; }
-#computer[data-fullscreen="1"] .computer-panels { max-height: none; }
+/* 浮窗入场跟设置浮层同一套语言：轻微上移淡入。 */
+#computer[data-expanded="1"] { animation: computer-pop .18s ease-out; }
+@keyframes computer-pop {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 10px)); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
+}
 #computer-stage:empty::before {
   content: "选择机器人后，这里会显示它的电脑画面";
   color: var(--screen-muted);
@@ -1333,6 +1483,141 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 }
 .tech > summary:hover { color: var(--primary); }
 .tech > pre { margin-top: 6px; }
+
+/* ---------- 设置表单：分段切换、字段、结果行、引擎/能力行 ---------- */
+
+.settings-seg {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin: 2px 0 12px;
+}
+.settings-seg-btn {
+  border: 1px solid var(--line-strong);
+  background: var(--panel-soft);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.settings-seg-btn:hover { color: var(--ink); }
+.settings-seg-btn.is-active {
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  border-color: color-mix(in srgb, var(--primary) 30%, transparent);
+}
+.settings-field-label {
+  display: block;
+  font-size: 12.5px;
+  color: var(--muted);
+  margin: 8px 0 4px;
+}
+.settings-field-label input,
+.settings-field-label select,
+.settings-field-label textarea { margin-top: 4px; }
+.settings-save-result {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--ok);
+  min-height: 1.2em;
+  display: inline-block;
+}
+.settings-save-result.is-error { color: var(--danger); }
+.settings-roles {
+  margin: 0 0 10px;
+  display: grid;
+  grid-template-columns: minmax(88px, max-content) 1fr;
+  gap: 6px 14px;
+  align-items: baseline;
+}
+.settings-roles dt {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.settings-roles dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink);
+  overflow-wrap: break-word;
+}
+.settings-role-note { color: var(--soft); font-size: 11.5px; }
+.settings-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink);
+  margin: 2px 0 8px;
+}
+.settings-inline-check input { width: auto; margin: 0; }
+.settings-inline-link { font-size: 13px; }
+/* 额度类报错下的两个去处：换模型 / 兑换。安静的一行，不抢正文。 */
+.quota-hint {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel-soft);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.quota-hint button,
+.quota-hint a {
+  flex: none;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  background: var(--panel);
+  color: var(--primary-strong);
+  text-decoration: none;
+}
+.quota-hint button:hover,
+.quota-hint a:hover { border-color: color-mix(in srgb, var(--primary) 38%, var(--line-strong)); }
+.search-engine-list { display: grid; margin: 4px 0 8px; }
+.search-engine-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13.5px;
+}
+.search-engine-row:last-child { border-bottom: 0; }
+.search-engine-row input[type="checkbox"] { width: auto; margin: 0; }
+.search-engine-row input[type="password"] { flex: 1 1 170px; min-width: 0; height: 32px; padding: 0 10px; font-size: 13px; }
+.search-engine-row button { flex: none; height: 28px; padding: 0 10px; font-size: 12.5px; }
+.search-engine-name {
+  min-width: 120px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 500;
+}
+.capability-row {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+.capability-row .settings-row { margin-top: 6px; }
+.capability-detail {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: break-word;
+  word-break: break-all;
+}
 
 /* One robot on the settings page. */
 .bot-card {

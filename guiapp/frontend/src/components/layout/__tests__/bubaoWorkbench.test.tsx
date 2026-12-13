@@ -14,7 +14,7 @@ import { maximizedInlineStyle } from '../../ai/aiAssistantPanelTheme';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
-import { appendBubaoBriefingMessage, appendBubaoChatMessage, getBubaoChatMessages, resetBubaoChatForTests, setBubaoChatPersistBridgeForTests, BUBAO_CHAT_HOT_MESSAGES, type BubaoChatPersistedState } from '../bubaoChat';
+import { appendBubaoBriefingMessage, appendBubaoChatMessage, bubaoChatHydrationSettledForTests, getBubaoChatMessages, resetBubaoChatForTests, setBubaoChatPersistBridgeForTests, BUBAO_CHAT_HOT_MESSAGES, type BubaoChatPersistedState } from '../bubaoChat';
 import { normalizeBubaoProfileBriefing, type BubaoProfileBriefing } from '../bubaoProfile';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
@@ -2097,10 +2097,10 @@ describe('布宝工作台', () => {
         expect(speakBubaoMessageMock).not.toHaveBeenCalled();
     });
 
-    it('刚打开程序：水合回来的历史不朗读，本轮新到的才播', async () => {
-        // 存档比挂载后到（LoadBubaoChatState 是异步的）：盖子先挂上，播报
-        // 指针初始化时 store 还是空的 —— 历史行靠 fromArchive 标记挡住，
-        // 否则刚打开程序就把上次的对话从头念一遍。
+    it('刚打开程序：上一场的对话不装回，本轮新到的才播', async () => {
+        // 存档比挂载后到（LoadBubaoChatState 是异步的）：启动清屏只取去重
+        // 键和序号，上一次的对话不装回界面 —— 工作台开场只等本轮的画像卡，
+        // 上一场的话既不上屏也不进播报。
         let release: (state: BubaoChatPersistedState) => void = () => {};
         setBubaoChatPersistBridgeForTests({
             load: () => new Promise<BubaoChatPersistedState>((resolve) => { release = resolve; }),
@@ -2119,9 +2119,10 @@ describe('布宝工作台', () => {
             cleared: false,
             lastSeq: 2,
         });
-        await vi.waitFor(() => expect(replyText()).toContain('上次的回答，不要再念一遍'));
-        await settleTurn();
-        expect(speakBubaoMessageMock).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 上一场的对话不上屏：用户行与布宝回复一个都没有。
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
         // 本轮新到的照常播。
         sendDraft('帮我查一下北京天气');
         await settleTurn();
@@ -3444,7 +3445,8 @@ describe('布宝工作台', () => {
         expect(screen.queryByTestId('bubao-user')).toBeNull();
         expect(screen.queryByTestId('bubao-reply')).toBeNull();
         expect(screen.queryByTestId('bubao-history-banner')).toBeNull();
-        // 欢迎语跟着清掉：清屏之后聊天区是空的，重启才会再欢迎一次。
+        // 欢迎语跟着清掉：清屏之后聊天区是空的，再启动也不欢迎（存档里
+        // 有东西，开场只等本轮的画像卡）。
         expect(screen.queryByText('有要安排的，直接跟我说。')).toBeNull();
         // 任务板不受影响：行还在，状态没被清屏动过。
         const row = await taskByGoal('安排周报');
@@ -4220,10 +4222,9 @@ describe('布宝工作台', () => {
             expect(await pressArrow('ArrowUp')).toHaveValue('');
         });
 
-        it('重启回来的用户行（聊天存档）也能召回，会话级附件不跟着回来', async () => {
-            // 这一行是**重启后从存档里回来的**：水合把它装回活窗口，↑ 才召得回来。
-            // （早先的写法是在挂载前往 store 里塞一行 —— 那条会被随后落地的存档
-            // 整个换掉，测的其实是产品里不存在的时序。）
+        it('启动清屏之后，上一场的用户行不再召回', async () => {
+            // 启动清屏（bubaoChat.ts）不把存档装回界面：上一场的请求不在
+            // 活窗口里，↑ 也就召不回它 —— 召回源与屏幕上看到的是同一份。
             loadBubaoChatStateMock.mockResolvedValue({
                 messages: [{ role: 'user', text: '上一场对话里的请求', id: 1 }],
                 archived: [],
@@ -4233,11 +4234,10 @@ describe('布宝工作台', () => {
             });
             renderDesk();
             await openWorkbench();
-            // 等水合落定：那一行已经回到活窗口里了。
-            await waitFor(() => expect(screen.getAllByTestId('bubao-user').length).toBeGreaterThan(0));
-            expect(await pressArrow('ArrowUp')).toHaveValue('上一场对话里的请求');
-            // 附件是会话级的：存档里没有它，召回也不该凭空多出附件。
-            expect(screen.queryByTestId('bubao-attachment')).toBeNull();
+            await waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+            // 界面上没有上一场的气泡，↑ 也是空的。
+            expect(screen.queryByTestId('bubao-user')).toBeNull();
+            expect(await pressArrow('ArrowUp')).toHaveValue('');
         });
     });
 
@@ -4466,6 +4466,43 @@ describe('布宝开机给的那张画像卡', () => {
         expect(options[0].textContent).toContain('把「天气看板」的部署说明补齐');
         // 依据不能少：那是这张卡和一句套话的区别。
         expect(options[0].textContent).toContain('产出还没写清');
+    });
+
+    it('刚打开程序：上一场的对话不装回，屏幕上只剩本轮的画像卡', async () => {
+        // 启动清屏（bubaoChat.ts）：存档里的上一场对话不装回界面。本轮的
+        // 卡由事件送来 —— 用户在界面上看到的只有它，一条旧气泡都没有。
+        loadBubaoChatStateMock.mockResolvedValue({
+            messages: [
+                { role: 'user', text: '上一场的问题', id: 1 },
+                { role: 'assistant', text: '上一场的回答', id: 2 },
+            ],
+            archived: [{ role: 'assistant', text: '更早的一句', id: 3 }],
+            spokenKeys: [],
+            cleared: false,
+            lastSeq: 3,
+        });
+        const captured: Record<string, (...args: unknown[]) => void> = {};
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            const [name, cb] = args;
+            if (typeof name === 'string' && typeof cb === 'function') {
+                captured[name] = cb as (...args: unknown[]) => void;
+            }
+            return vi.fn();
+        });
+        renderDesk();
+        await openWorkbench();
+        await waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 旧对话不上屏：用户行、布宝回复、历史横条一个都没有。
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+        expect(screen.queryByTestId('bubao-history-banner')).toBeNull();
+        // 本轮的卡由事件送来，是聊天区唯一的内容。
+        act(() => {
+            captured[EVENT_BUBAO_PROFILE_BRIEFING]?.({ ...profileBriefing() });
+        });
+        expect(screen.getByTestId('bubao-profile-card')).toBeTruthy();
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
     });
 
     it('点一条建议，布宝就把它当交待开出任务，活儿落在那个项目里', async () => {

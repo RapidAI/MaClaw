@@ -107,6 +107,13 @@ type Model struct {
 	// of the running task" are the same sentence, and that "how far
 	// along is it" only makes sense while something is running.
 	gate [][]float32 // [nActions][2]
+	// The text encoder: a two layer MLP over the standardised
+	// utterance, added to the linear probe as a residual. Optional -
+	// a head without one is a plain linear probe.
+	enc1W [][]float32 // [encHidden][dim]
+	enc1B []float32
+	enc2W [][]float32 // [nActions][encHidden]
+	enc2B []float32
 
 	nActions int
 	nState   int
@@ -138,6 +145,10 @@ type headFile struct {
 		Gate     [][]float64 `json:"gate"`
 		Mean     []float64   `json:"mean"`
 		InvScale []float64   `json:"invscale"`
+		Enc1W    [][]float64 `json:"enc1_w"`
+		Enc1B    []float64   `json:"enc1_b"`
+		Enc2W    [][]float64 `json:"enc2_w"`
+		Enc2B    []float64   `json:"enc2_b"`
 	} `json:"weight"`
 }
 
@@ -244,6 +255,44 @@ func LoadModel(path string) (*Model, error) {
 			m.mlp2B = float32(f.Weight.MLP2B[0])
 		}
 	}
+	// The text encoder is optional: a head without one still runs, it
+	// is just a linear probe.
+	if len(f.Weight.Enc1W) > 0 && len(f.Weight.Enc2W) > 0 {
+		h := len(f.Weight.Enc1W)
+		if len(f.Weight.Enc2W[0]) != h {
+			return nil, fmt.Errorf("decision: encoder width mismatch: hidden %d, out %d", h, len(f.Weight.Enc2W[0]))
+		}
+		m.enc1W = make([][]float32, h)
+		m.enc1B = make([]float32, h)
+		for i, row := range f.Weight.Enc1W {
+			if len(row) != f.Dim {
+				return nil, fmt.Errorf("decision: encoder row %d has %d dims, want %d", i, len(row), f.Dim)
+			}
+			v := make([]float32, len(row))
+			for j, x := range row {
+				v[j] = float32(x)
+			}
+			m.enc1W[i] = v
+			if i < len(f.Weight.Enc1B) {
+				m.enc1B[i] = float32(f.Weight.Enc1B[i])
+			}
+		}
+		m.enc2W = make([][]float32, len(f.Weight.Enc2W))
+		m.enc2B = make([]float32, len(f.Weight.Enc2W))
+		for i, row := range f.Weight.Enc2W {
+			if len(row) != h {
+				return nil, fmt.Errorf("decision: encoder out row %d has %d inputs, want %d", i, len(row), h)
+			}
+			v := make([]float32, len(row))
+			for j, x := range row {
+				v[j] = float32(x)
+			}
+			m.enc2W[i] = v
+			if i < len(f.Weight.Enc2B) {
+				m.enc2B[i] = float32(f.Weight.Enc2B[i])
+			}
+		}
+	}
 	return m, nil
 }
 
@@ -271,11 +320,16 @@ func (m *Model) Decide(u []float32, state State, taskVecs []TaskVector, prevVec 
 	if len(slots) == 0 {
 		return Verdict{}, errors.New("decision: no candidate slots")
 	}
+	// The standardised utterance and the encoder's opinion on it are
+	// computed ONCE per message: neither depends on which slot is being
+	// scored, and the encoder is the expensive part.
+	us := m.standardize(u)
+	enc := m.encoderScores(us)
 	probs := make([]float64, len(slots))
 	maxLogit := math.Inf(-1)
 	logits := make([]float64, len(slots))
 	for i, sl := range slots {
-		lg := m.score(u, sl, state, taskVecs, prevVec)
+		lg := m.score(u, us, enc, sl, state, taskVecs, prevVec)
 		if math.IsNaN(lg) || math.IsInf(lg, 0) {
 			return Verdict{}, errors.New("decision: non-finite logit")
 		}
@@ -359,19 +413,27 @@ func (m *Model) hasAction(a string) bool {
 // it continue the previous turn. Without it the "new" slot is blind and can
 // never lose to the supplement slot when the sentence is an addition to the
 // task that is already running.
-func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, prevVec []float32) float64 {
+func (m *Model) score(u []float32, us []float64, enc []float64, sl Slot, state State, taskVecs []TaskVector, prevVec []float32) float64 {
 	ai := m.actionIndex(sl.Action)
 	if ai < 0 {
 		return math.Inf(-1)
 	}
 	w := m.actions[ai]
 	f0 := 0.0
-	for i := range u {
-		us := float64(u[i])
-		if m.mean != nil {
-			us = (us - float64(m.mean[i])) * float64(m.invScale[i])
+	if us != nil {
+		for i := range us {
+			f0 += us[i] * float64(w[i])
 		}
-		f0 += us * float64(w[i])
+	} else {
+		for i := range u {
+			f0 += float64(u[i]) * float64(w[i])
+		}
+	}
+	// The encoder is a residual on the probe: it can move the action
+	// scores, but it cannot turn a wrong slot into the right one on
+	// its own - the state still decides that.
+	if enc != nil && ai < len(enc) {
+		f0 += enc[ai]
 	}
 	// The state vector of the correction MLP: six cosines, the action
 	// probe's own (bounded) opinion, and a one-hot of the action the slot
@@ -500,6 +562,56 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 		}
 	}
 	return f0 + corr + float64(m.bias[ai]) + gateTerm
+}
+
+// standardize applies the training-time per-dimension standardisation.
+//
+// It returns nil for a head without a standardiser, and the scoring path
+// then uses the raw vector.
+func (m *Model) standardize(u []float32) []float64 {
+	if m.mean == nil || len(m.mean) != len(u) {
+		return nil
+	}
+	out := make([]float64, len(u))
+	for i := range u {
+		out[i] = (float64(u[i]) - float64(m.mean[i])) * float64(m.invScale[i])
+	}
+	return out
+}
+
+// encoderScores is the encoder's per-action opinion on the utterance.
+//
+//	h = relu(W1 u + b1)
+//	e = W2 h + b2
+//
+// e[a] is added to the probe's score for action a. The utterance is read
+// once per message, not once per slot: the slot does not change what the
+// words say.
+func (m *Model) encoderScores(us []float64) []float64 {
+	if len(m.enc1W) == 0 || len(m.enc2W) == 0 || us == nil {
+		return nil
+	}
+	h := make([]float64, len(m.enc1W))
+	for i := range m.enc1W {
+		s := float64(m.enc1B[i])
+		row := m.enc1W[i]
+		for j := 0; j < len(row) && j < len(us); j++ {
+			s += us[j] * float64(row[j])
+		}
+		if s < 0 {
+			s = 0
+		}
+		h[i] = s
+	}
+	out := make([]float64, len(m.enc2W))
+	for i, row := range m.enc2W {
+		s := 0.0
+		for j := 0; j < len(row) && j < len(h); j++ {
+			s += h[j] * float64(row[j])
+		}
+		out[i] = s + float64(m.enc2B[i])
+	}
+	return out
 }
 
 func (m *Model) actionIndex(a string) int {

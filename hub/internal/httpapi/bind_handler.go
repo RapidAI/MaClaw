@@ -86,6 +86,14 @@ func verifyCodeKey(tenantID, email string) string {
 
 // storeVerifyCode stores a code and returns false if cooldown hasn't elapsed.
 func storeVerifyCode(tenantID, email, code string) bool {
+	return storeVerifyCodeWithTTL(tenantID, email, code, verifyCodeTTL)
+}
+
+// storeVerifyCodeWithTTL stores a code with an explicit validity window and
+// returns false if cooldown hasn't elapsed. The bind page keeps the shared
+// five-minute default; the mbot login asks for a longer window so a slowly
+// delivered mail still leaves time to read and type the code.
+func storeVerifyCodeWithTTL(tenantID, email, code string, ttl time.Duration) bool {
 	verifyMu.Lock()
 	defer verifyMu.Unlock()
 	cleanupExpiredLocked()
@@ -98,7 +106,7 @@ func storeVerifyCode(tenantID, email, code string) bool {
 	now := time.Now()
 	verifyCodes[key] = &verifyEntry{
 		Code:      code,
-		ExpiresAt: now.Add(verifyCodeTTL),
+		ExpiresAt: now.Add(ttl),
 		SentAt:    now,
 	}
 	return true

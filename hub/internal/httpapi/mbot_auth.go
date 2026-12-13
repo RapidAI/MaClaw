@@ -22,6 +22,10 @@ const (
 	mbotVerifyCodePrefix  = "mbot:"
 	mbotEmailSubject      = "登录验证码"
 	mbotSessionCookiePath = "/"
+	// mbotLoginCodeTTL is the mbot email login code window. The shared bind
+	// default is five minutes; login mail can crawl through a slow SMTP hop,
+	// so the code must outlive the delivery, not the other way around.
+	mbotLoginCodeTTL = 10 * time.Minute
 )
 
 // mbotMailSender is the slice of the hub mailer this login uses. *mail.Service
@@ -75,11 +79,11 @@ func MbotEmailSendCodeHandler(identity *auth.IdentityService, mailer mbotMailSen
 		}
 		key := mbotVerifyCodePrefix + email
 		previous := snapshotVerifyCode(tenantID, key)
-		if !storeVerifyCode(tenantID, key, code) {
+		if !storeVerifyCodeWithTTL(tenantID, key, code, mbotLoginCodeTTL) {
 			writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Please wait before requesting a new code")
 			return
 		}
-		body := fmt.Sprintf("您的登录验证码是: %s\r\n\r\n验证码 %d 分钟内有效。如非本人操作，请忽略此消息。", code, int(verifyCodeTTL.Minutes()))
+		body := fmt.Sprintf("您的登录验证码是: %s\r\n\r\n验证码 %d 分钟内有效。如非本人操作，请忽略此消息。", code, int(mbotLoginCodeTTL.Minutes()))
 		if err := mailer.Send(r.Context(), []string{email}, mbotEmailSubject, body); err != nil {
 			if !rollbackVerifyCode(tenantID, key, code, previous) {
 				log.Printf("[mbot-email] send_code_rollback_skipped email=%s", registrationEmailLogIdentity(email))
@@ -92,7 +96,7 @@ func MbotEmailSendCodeHandler(identity *auth.IdentityService, mailer mbotMailSen
 			"ok":                      true,
 			"kind":                    "email",
 			"tenant_id":               tenantID,
-			"expires_min":             int(verifyCodeTTL.Minutes()),
+			"expires_min":             int(mbotLoginCodeTTL.Minutes()),
 			"code_length":             6,
 			"resend_cooldown_seconds": int(verifyCooldown.Seconds()),
 		})

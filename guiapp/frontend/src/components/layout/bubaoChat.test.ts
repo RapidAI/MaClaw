@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     appendBubaoChatMessage,
     bubaoChatHotCut,
+    bubaoChatHydrationSettledForTests,
     bubaoChatSignature,
     clearBubaoChat,
     getBubaoArchivedCount,
@@ -140,7 +141,7 @@ describe('bubaoChat 存档', () => {
         expect(bubaoChatSignature(getBubaoChatMessages())).not.toBe(waiting);
     });
 
-    it('水合把上一次的对话装回来，序号接着走', async () => {
+    it('启动清屏：存档不装回界面，序号接着走', async () => {
         setBubaoChatPersistBridgeForTests({
             load: async () => ({
                 messages: [{ role: 'user', text: '上次的问题', id: 7 }],
@@ -152,12 +153,58 @@ describe('bubaoChat 存档', () => {
             save: async () => {},
         });
         hydrateBubaoChatFromBackend();
-        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(1));
-        expect(getBubaoChatMessages()[0]?.text).toBe('上次的问题');
-        expect(getBubaoChatMessages()[0]?.id).toBe(7);
-        expect(getBubaoArchivedMessages()[0]?.text).toBe('更早的一句');
-        // 序号接着走：新消息的 id 不能与旧气泡撞号。
+        await vi.waitFor(() => expect(getBubaoChatCleared()).toBe(true));
+        // 上一次的对话不装回：工作台开场只等本轮的画像卡。
+        expect(getBubaoChatMessages()).toEqual([]);
+        expect(getBubaoArchivedCount()).toBe(0);
+        // 去重键照旧从存档读回来：补发的富汇报不把说过的那件事复活。
+        expect(upsertBubaoChatReport(
+            { reason: 'completed', projectPath: 'C:/t/x', key: 'run1|completed' },
+            '说过了。',
+        )).toBe(-1);
+        // 序号接着走：新消息的 id 不回头。
         expect(appendBubaoChatMessage('user', '新的')).toBe(8);
+    });
+
+    it('启动清屏不写库：旧存档要留着给后端读画像卡的用过状态', async () => {
+        const saved: BubaoChatPersistedState[] = [];
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [{ role: 'user', text: '上次的问题', id: 1 }],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 1,
+            }),
+            save: async (state) => { saved.push(state); },
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(getBubaoChatCleared()).toBe(true));
+        await new Promise((resolve) => setTimeout(resolve, 700));
+        // 启动清屏本身不落盘：loadBubaoChatBriefingSpentState 还要从这份
+        // 存档里读画像卡「已接下/跳过」，本轮的卡生成时读它。
+        expect(saved).toEqual([]);
+        // 本轮真有新内容了才整表写回：旧对话一起被换掉，是启动清屏的应有之义。
+        appendBubaoChatMessage('user', '本轮的话');
+        await vi.waitFor(() => expect(saved.length).toBe(1));
+        expect(saved[0]?.messages.map((row) => row.text)).toEqual(['本轮的话']);
+    });
+
+    it('新装机（空存档）开场欢迎气泡照旧：读到的 cleared 不动', async () => {
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({
+                messages: [],
+                archived: [],
+                spokenKeys: [],
+                cleared: false,
+                lastSeq: 0,
+            }),
+            save: async () => {},
+        });
+        hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 没有历史就谈不上清历史：欢迎气泡是首次开场白，不是历史。
+        expect(getBubaoChatCleared()).toBe(false);
     });
 
     it('水合期间落进来的消息不丢，id 也不变', async () => {
@@ -173,33 +220,6 @@ describe('bubaoChat 存档', () => {
         // id 没变：拿着它找这条气泡的改写还得找得到。
         expect(updateBubaoChatMessage(id, '改写后的')).toBe(true);
         expect(getBubaoChatMessages().find((row) => row.id === id)?.text).toBe('改写后的');
-    });
-
-    it('水合期消息与存档撞号时，存档行让路重编号', async () => {
-        let release: (state: BubaoChatPersistedState) => void = () => {};
-        setBubaoChatPersistBridgeForTests({
-            load: () => new Promise<BubaoChatPersistedState>((resolve) => { release = resolve; }),
-            save: async () => {},
-        });
-        hydrateBubaoChatFromBackend();
-        const id = appendBubaoChatMessage('user', '本轮新消息');
-        release({
-            messages: [
-                { role: 'user', text: '存档第一句', id },
-                { role: 'assistant', text: '存档第二句', id: 2 },
-            ],
-            archived: [{ role: 'user', text: '存档更早', id: 2 }],
-            spokenKeys: [],
-            cleared: false,
-            lastSeq: 2,
-        });
-        await vi.waitFor(() => expect(getBubaoChatMessages().some((row) => row.text === '本轮新消息')).toBe(true));
-        // 撞号的存档行换了号，水合期那条保住原 id：拿着旧 id 找气泡找的
-        // 是本轮这条，不是存档里同号的旧气泡。
-        expect(updateBubaoChatMessage(id, '本轮的改写')).toBe(true);
-        expect(getBubaoChatMessages().find((row) => row.id === id)?.text).toBe('本轮的改写');
-        const ids = [...getBubaoChatMessages(), ...getBubaoArchivedMessages()].map((row) => row.id);
-        expect(new Set(ids).size).toBe(ids.length);
     });
 
     it('水合期间清了屏，旧状态不复活', async () => {
@@ -228,19 +248,22 @@ describe('bubaoChat 存档', () => {
             save: async (state) => { saved.push(state); },
         });
         hydrateBubaoChatFromBackend();
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 启动清屏不写库。本轮真有内容才写：写回的是本轮的样子。
+        appendBubaoChatMessage('user', '本轮的一句');
         await vi.waitFor(() => expect(saved.length).toBe(1));
         const payload = saved[0];
-        expect(payload.messages[0]?.text).toBe('旧的一句');
+        expect(payload.messages.map((row) => row.text)).toEqual(['本轮的一句']);
+        // 去重键和序号从存档接着走：说过的键还在名册上，新行不撞旧号。
         expect(payload.spokenKeys).toEqual(['k1']);
-        expect(payload.lastSeq).toBe(3);
+        expect(payload.lastSeq).toBe(4);
         // 后端按 camelCase 收这几个键：写成 snake_case 会被静默丢掉，
         // 说过的汇报键与序号一起丢。
         expect(Object.keys(payload)).toContain('spokenKeys');
         expect(Object.keys(payload)).toContain('lastSeq');
     });
 
-    it('水合回来的行带 fromArchive，本轮新追加的不带，落盘时剥掉', async () => {
-        const saved: BubaoChatPersistedState[] = [];
+    it('启动清屏后没有「水合回来的历史」：每一行都是本轮的', async () => {
         setBubaoChatPersistBridgeForTests({
             load: async () => ({
                 messages: [
@@ -252,19 +275,16 @@ describe('bubaoChat 存档', () => {
                 cleared: false,
                 lastSeq: 2,
             }),
-            save: async (state) => { saved.push(state); },
+            save: async () => {},
         });
         hydrateBubaoChatFromBackend();
-        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(2));
-        // 水合回来的都是历史：本轮不朗读（工作台的播报按这个标记跳过）。
-        expect(getBubaoChatMessages().every((row) => row.fromArchive)).toBe(true);
-        expect(getBubaoArchivedMessages().every((row) => row.fromArchive)).toBe(true);
-        // 本轮新到的不是历史，照常播报。
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 存档不装回：活窗口与归档都是空的，开场只等本轮的画像卡。
+        expect(getBubaoChatMessages()).toEqual([]);
+        expect(getBubaoArchivedMessages()).toEqual([]);
+        // 本轮新到的是新到的，不是「历史回放」—— 语音照常播。
         appendBubaoChatMessage('assistant', '本轮新到的回答');
-        expect(getBubaoChatMessages().at(-1)?.fromArchive).toBeUndefined();
-        // 落盘剥掉标记：存档里不带它，下次装载重新打。
-        await vi.waitFor(() => expect(saved.length).toBeGreaterThan(0));
-        expect(JSON.stringify(saved.at(-1))).not.toContain('fromArchive');
+        expect(getBubaoChatMessages()).toHaveLength(1);
     });
 
     it('内容没变就不重复写盘', async () => {
@@ -274,13 +294,14 @@ describe('bubaoChat 存档', () => {
             save: async (state) => { saved.push(state); },
         });
         hydrateBubaoChatFromBackend();
-        await vi.waitFor(() => expect(saved.length).toBe(1));
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 启动清屏不写库，第一条真内容才有第一笔落盘。
         const id = appendBubaoChatMessage('user', '同一句');
-        await vi.waitFor(() => expect(saved.length).toBe(2));
+        await vi.waitFor(() => expect(saved.length).toBe(1));
         // 空文案的改写不改状态：不该为同一份内容再写一次。
         updateBubaoChatMessage(id, '');
         await new Promise((resolve) => setTimeout(resolve, 700));
-        expect(saved.length).toBe(2);
+        expect(saved.length).toBe(1);
     });
 
     it('绑定缺失时不炸：读不到存档就按空白开始', () => {
@@ -291,8 +312,8 @@ describe('bubaoChat 存档', () => {
     });
 
     it('存档里的汇报气泡也进名册：清屏加重复投递不复活', async () => {
-        // 键名册滚空了，但存档里还有带键的气泡：名册要靠气泡补齐，
-        // 否则清屏之后同键的重复投递会把同一件事复活。
+        // 启动清屏不装回存档行，但存档行上的汇报键要进名册：
+        // 否则清屏之后同键的补发会把同一件事复活。
         setBubaoChatPersistBridgeForTests({
             load: async () => ({
                 messages: [{
@@ -309,7 +330,8 @@ describe('bubaoChat 存档', () => {
             save: async () => {},
         });
         hydrateBubaoChatFromBackend();
-        await vi.waitFor(() => expect(getBubaoChatMessages().length).toBe(1));
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        expect(getBubaoChatMessages()).toEqual([]);
         clearBubaoChat();
         expect(upsertBubaoChatReport(
             { reason: 'completed', projectPath: 'C:/t/snake', key: 'run1|completed', name: '贪吃蛇' },

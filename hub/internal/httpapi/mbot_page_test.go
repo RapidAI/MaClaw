@@ -172,6 +172,8 @@ for (const raw of ["http://127.0.0.1/vnc.html", "https://desktopd.box/vnc.html",
   if (w.mbotHandoffSocket(raw, "https://hub.example/mbot")) throw new Error("accepted " + raw);
   if (w.mbotHandoffSocket(raw, "https://hub.example/mbot", true)) throw new Error("accepted with input " + raw);
 }
+// 设置表单、画面韧性、额度提示的断言在 mbot_app_harness.js（-e 脚本有
+// Windows 命令行长度上限，放不下）。
 const phone = w.mbotPointerInput("android_phone", "bot", { action: "tap", x: 1, y: 2 });
 if (!phone || phone.method !== "POST" || phone.url.indexOf("/desktop/input") < 0) throw new Error("phone");
 if (w.mbotPointerInput("linux", "bot", { action: "tap" })) throw new Error("linux click");
@@ -485,6 +487,22 @@ console.log("PASS");
 		"is-process",
 		"room-name",
 		"login-resend",
+		// 本轮新增能力的书面标记：添加/外观、设置表单、浮窗、额度提示。
+		"add-bot",
+		"bot-create",
+		"botLookPicker",
+		"bot-look-row",
+		"renderModelSettings",
+		"renderSearchSettings",
+		"renderControlModeSettings",
+		"renderIMSettings",
+		"renderCapabilitySettings",
+		"mbotQuotaHint",
+		"quota-hint",
+		"computer-scrim",
+		"dataset.expanded",
+		"showHandoffFrame",
+		"onH264Death",
 		"mbotOverviewRequest",
 		"mbotEditEntry",
 		"mbotRetractEntry",

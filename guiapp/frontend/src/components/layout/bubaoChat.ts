@@ -11,10 +11,14 @@
 // 清屏（clearBubaoChat）只清对话与归档；任务板（stewardTasks）是另一个
 // store，清屏不碰它。
 //
-// 持久化：整份状态落进后端 SQLite（bubao_chat_state.db，App 的
-// LoadBubaoChatState / SaveBubaoChatState）。localStorage 不接 —— WebView
-// 的 profile 可能被清掉，存那儿等于没存。模块级变量管「盖子重开还在」，
-// 这里管「程序重启还在」：宿主挂载时水合一次，之后每次变更防抖落盘。
+// 持久化（bubao_chat_state.db，App 的 LoadBubaoChatState / SaveBubaoChatState）：
+// 宿主挂载时读一次档，但只取汇报去重键和序号 —— 上一次的对话**不装回界面**
+// （启动即清屏，工作台开场只等本轮的画像卡）。DB 照旧落盘，原因在后端：
+// loadBubaoChatBriefingSpentState 从它的 briefing_json 列读画像卡
+// 「已接下/跳过」的状态。所以启动清屏不写库 —— 旧存档是后端读卡状态的
+// 来源，等本轮真的有新内容（本轮的卡自带后端合并过的用过状态）才整表
+// 写回，旧对话随之让位。localStorage 不接 —— WebView 的 profile 可能被
+// 清掉，存那儿等于没存。模块级变量管「盖子重开还在」。
 // 水合开始后到落定前落进来的消息（事件比装载快的那一小段）在水合完成时
 // 按原顺序补回来，谁都不丢。
 
@@ -78,10 +82,6 @@ export interface BubaoChatMessage {
      * 一句套话（「我数一下板面上有几件在跑」）—— 用户看到的是几个波动
      * 的小点，答案到了再把那句话换上去。 */
     thinking?: boolean;
-    /** 本次运行里从存档水合回来的历史：不是新到的，语音不播 —— 刚打开
-     * 程序时盖子先挂载、存档后到，播报指针吃不到它们，得靠这个标记挡。
-     * 落盘时剥掉：存档里不带它，下次装载重新打。 */
-    fromArchive?: boolean;
     /** 这条消息属于哪一件活。空 = 不属于任何一件（全局的话）。
      *
      * 聊天曾经是一条全局流，板面却已经按任务分组 —— 任务分得清、
@@ -108,8 +108,13 @@ const spokenReportKeys: string[] = [];
 const spokenReportKeySet = new Set<string>();
 /** 键的记忆有上限：留太多也没用，早期的汇报就当没说过。 */
 const SPOKEN_REPORT_KEYS_CAP = 200;
-/** 清屏置位：连静态欢迎气泡一起清掉，置位后欢迎语不再回来（重启才复位）。 */
-let cleared = false;
+/** 清屏置位：连静态欢迎气泡一起清掉，置位后欢迎语不再回来（本轮内）。
+ * 模块初始就是置位：水合落定之前不知道这是不是新装机，先按「用过程序」
+ * 开场（空聊天、无欢迎）—— 否则老用户的欢迎语会先画一帧、再被水合收掉
+ * （水合在宿主的 effect 里，首帧之后才落定）。新装机由水合翻回来
+ * （存档是空的，欢迎气泡是它的首次开场白）；用过程序的每次启动都保持
+ * 置位 —— 开场只等本轮的画像卡（见 hydrateBubaoChatFromBackend）。 */
+let cleared = true;
 let seq = 0;
 const listeners = new Set<Listener>();
 
@@ -168,9 +173,15 @@ let lastPersistedFingerprint = "";
 
 /** 从后端存档水合一次。模块级幂等：宿主每次挂载都调，只有第一次生效。
  *
+ * 这是启动清屏的那一刻：读档只取汇报去重键和序号，上一次的对话不装回
+ * 界面 —— 工作台开场只等本轮的画像卡。存档里有内容（用过程序）的开场
+ * 连欢迎气泡也不摆；空存档（新装机）按读到的 cleared 走，欢迎气泡照旧。
+ * 启动清屏不写库：旧存档是后端读画像卡「已接下/跳过」的来源
+ * （loadBubaoChatBriefingSpentState），等本轮真的有新内容才整表写回。
+ *
  * 装载是异步的，这期间事件可能已经把消息推进了内存 —— 它们被记下来，
  * 装载落定后按原 id 按原顺序补回（id 不能变：拿着它找这条气泡的改写
- * 必须还找得到）。汇报走同去重键合并：同一件事在存档里已有气泡就并进去，
+ * 必须还找得到）。汇报走同去重键合并：同一件事在内存里已有气泡就并进去，
  * 不开新的。装载失败（数据库被锁、预览页）不是错误：内存照旧，这正是它
  * 之前一直的行为。 */
 export function hydrateBubaoChatFromBackend(): void {
@@ -198,57 +209,38 @@ export function hydrateBubaoChatFromBackend(): void {
                 spokenReportKeys.length = 0;
                 spokenReportKeySet.clear();
                 for (const key of spoken) rememberSpokenReportKey(key);
-                // 存档里的汇报气泡本身也进名册：键名册滚出 200 条之后，
-                // 早期汇报的键不在名册里 —— 清屏加重复投递还能靠气泡
-                // 本身把同一件事复活。名册从气泡补齐，这道保险才完整。
+                // 存档行里的汇报键也进名册：键名册滚出 200 条之后，早期汇报
+                // 的键只在存档行上 —— 补发的富汇报不该把它原样复活。顺路
+                // 记下最大 id 和「存档里有没有东西」。
+                let hadRows = false;
                 for (const row of [...(state.messages || []), ...(state.archived || [])]) {
+                    hadRows = true;
+                    if ((row.id || 0) > seq) seq = row.id || 0;
                     const key = (row.report?.key || "").trim();
                     if (key) rememberSpokenReportKey(key);
                 }
-                seq = Math.max(seq, state.lastSeq || 0);
-                for (const row of state.messages || []) seq = Math.max(seq, row.id || 0);
-                for (const row of state.archived || []) seq = Math.max(seq, row.id || 0);
-                if (clearedDuringHydration) {
-                    // 清屏先于装载落定：清屏就是清屏，旧状态不许复活。
-                    messages = [];
-                    archived = [];
-                    cleared = true;
-                } else {
-                    // 水合回来的都是历史：本轮不朗读，只播新到的（工作台的
-                    // 播报指针在挂载时初始化，吃不到后到的存档行）。
-                    messages = (state.messages || []).map((row) => ({ ...row, fromArchive: true }));
-                    archived = (state.archived || []).map((row) => ({ ...row, fromArchive: true }));
-                    cleared = !!state.cleared;
-                    // 与水合期消息撞号的存档行重编号：本轮的新会话 seq 从 1
-                    // 起数，存档的 id 也是从 1 起数的 —— 不重编号就会出现
-                    // 两条同 id 的气泡（React key 撞车，改写也会打错行）。
-                    // 调用方手里握着的是水合期那条的 id，所以让存档行让路。
-                    if (arrived.length > 0) {
-                        const arrivedIds = new Set(arrived.map((row) => row.id));
-                        if (messages.some((row) => arrivedIds.has(row.id)) || archived.some((row) => arrivedIds.has(row.id))) {
-                            const renumber = (row: BubaoChatMessage): BubaoChatMessage => {
-                                if (!arrivedIds.has(row.id)) return row;
-                                seq += 1;
-                                return { ...row, id: seq };
-                            };
-                            messages = messages.map(renumber);
-                            archived = archived.map(renumber);
-                        }
-                    }
-                    // 一天只留一张画像卡：存档里同一天的那几张（早上那张、
-                    // 后来重做的那张）合成一张，画面取最新的。
-                    const collapsed = collapseBubaoBriefingCardsByDay(messages, archived);
-                    messages = collapsed.hot;
-                    archived = collapsed.archived;
-                }
+                if ((state.lastSeq || 0) > seq) seq = state.lastSeq || 0;
+                // 启动即清屏：上一次的对话不装回界面，本轮的画像卡到了才
+                // 有第一条气泡。用过程序（存档里有东西）连欢迎气泡也不摆；
+                // 新装机（存档是空的）按读到的 cleared 走，欢迎气泡照旧
+                // —— 那是它的首次开场白，不是历史。
+                messages = [];
+                archived = [];
+                cleared = (hadRows || (state.lastSeq || 0) > 0) ? true : !!state.cleared;
             }
             if (clearedDuringHydration) {
+                // 清屏先于装载落定：清屏就是清屏，水合期的消息也不补回。
                 arrived.length = 0;
+                cleared = true;
             }
             for (const row of arrived) {
                 restoreBubaoChatRow(row);
             }
-            if (state || arrived.length > 0) persistBubaoChatSoon();
+            // 启动清屏本身不写库：旧存档还是后端读画像卡「已接下/跳过」的
+            // 来源（loadBubaoChatBriefingSpentState，卡在本轮生成时读它）。
+            // 落盘只由本轮自己的内容触发 —— arrived 行的补回走的
+            // append/update 路径各自已经挂了防抖落盘；写回时旧存档一起被
+            // 换掉，是启动清屏的应有之义。
             notify();
         });
 }
@@ -277,17 +269,15 @@ async function persistBubaoChatNow(): Promise<void> {
 }
 
 /** 当前内存状态的落盘快照。composing 剥掉：那是「改写在途」的临时状态，
- * 重启后没有改写在进行，宿主那句当定稿。fromArchive 也剥掉：它是「这次
- * 运行里算不算历史」的临时标记，存档里不带它，下次装载重新打。
+ * 重启后没有改写在进行，宿主那句当定稿。
  *
- * 等结果的那一条（thinking）整个不落盘：它还没有话可说，落下来只是一条
- * 空气泡 —— 重启后它在存档里，界面上却什么都不显示（白占一个位置）。 */
+ * 等结果的那一条（thinking）整个不落盘：它还没有话可说，落下来也只是一条
+ * 谁都不显示的空气泡（白占一个位置）。 */
 function snapshotBubaoChat(): BubaoChatPersistedState {
     const strip = (row: BubaoChatMessage): BubaoChatMessage => {
-        if (!row.composing && !row.fromArchive) return row;
+        if (!row.composing) return row;
         const rest = { ...row };
-        if (row.composing) delete rest.composing;
-        if (row.fromArchive) delete rest.fromArchive;
+        delete rest.composing;
         return rest;
     };
     // 在等结果的那一条还没成话：存档里不留它。
@@ -394,9 +384,10 @@ export function getBubaoArchivedCount(): number {
 
 /** 输入区历史召回（↑/↓）的数据源：活窗口加归档里的用户原话行（旧→新）。
  *
- * 与聊天存档同源 —— 重启后仍在，清屏即清空，不另设一套历史。空文本行
- * （纯附件发送）不进行走列表；连续相同的文本只留一行，省一个 ↑ 行程。
- * 封顶取最新的 PROMPT_HISTORY_LIMIT 条，与 agent 输入区同一上限。
+ * 与聊天同源 —— 本轮内仍在，清屏即清空，重启不带回（启动清屏），不另设
+ * 一套历史。空文本行（纯附件发送）不进行走列表；连续相同的文本只留一行，
+ * 省一个 ↑ 行程。封顶取最新的 PROMPT_HISTORY_LIMIT 条，与 agent 输入区
+ * 同一上限。
  *
  * 结果缓存到下一次 notify：useSyncExternalStore 的 getSnapshot 必须在
  * 两次通知之间返回同一个引用，这里每次重算新数组都会让 React 无限重渲染。 */
@@ -513,15 +504,15 @@ function bubaoBriefingPathsEqual(left?: string[], right?: string[]): boolean {
 
 /** 同一张卡的两份样子对在一起：用过的那一份说了算。
  *
- * 「已经接下 / 先不用了」是用户做过的决定，存档是它的记录。水合期落进来的
- * 那张卡可能还没记上（事件先到、装载后到），存档里那份记得 —— 两边对一
- * 次，卡既不会重复摆，也不会把用过的状态丢掉。
+ * 「已经接下 / 先不用了」是用户做过的决定，水合期落进来的那张卡可能还没
+ * 记上（事件先到、装载后到），先摆着的那份记得 —— 两边对一次，卡既不会
+ * 重复摆，也不会把用过的状态丢掉。
  *
  * 目录名单取并集，自写用过一次就留着：后到的那张卡没带这些字段，不能把
  * 已经记下的抹掉。跳过只在同一张卡的两份之间对。
  *
  * 返回合好的那一份；两边本来就一样时返回 null（没有可写的变化）。
- * 不就地改 target：那张卡是存档里共享的一份，就地改会把别处一起改了。
+ * 不就地改 target：那张卡是 store 里共享的一份，就地改会把别处一起改了。
  */
 function mergeBubaoBriefingSpent(
     target?: BubaoProfileBriefing | null,
@@ -592,8 +583,8 @@ function bubaoBriefingWithSpent(
  * 这张卡是不是更新的那一张。
  *
  * 同一天里可能有两张卡：项目变了 → 画面变了 → 重做了一张。谁新谁说了算 ——
- * 文案版本高的更新；版本一样时，后做的那张更新（生成时间晚）。存档里那堆
- * 同一天的老卡就靠它压住，别让旧的那张盖过新的。
+ * 文案版本高的更新；版本一样时，后做的那张更新（生成时间晚）。重复推来的
+ * 那几张同一天的老卡就靠它压住，别让旧的那张盖过新的。
  */
 function bubaoBriefingIsNewer(incoming: BubaoProfileBriefing, existing: BubaoProfileBriefing): boolean {
     const rankDiff = bubaoProfileTextVersionRank(incoming) - bubaoProfileTextVersionRank(existing);
@@ -604,94 +595,22 @@ function bubaoBriefingIsNewer(incoming: BubaoProfileBriefing, existing: BubaoPro
     return false;
 }
 
-/**
- * 一天只留一张画像卡。
- *
- * 存档里可能躺着同一天的几张卡：早上那张、项目变了之后重做的那张。全摆
- * 出来，聊天里就堆着一堆画像卡。留一张 —— 画面取最新的那张，用户做过的
- * 决定并进去；位置留在活窗口里（用户看得见的那一段）。
- */
-function collapseBubaoBriefingCardsByDay(
-    hot: BubaoChatMessage[],
-    archived: BubaoChatMessage[],
-): { hot: BubaoChatMessage[]; archived: BubaoChatMessage[] } {
-    interface DayEntry {
-        hot?: BubaoChatMessage;
-        archived?: BubaoChatMessage;
-        newest?: BubaoProfileBriefing;
-        spent: (BubaoProfileBriefing | null | undefined)[];
-    }
-    const days = new Map<string, DayEntry>();
-    const scan = (list: BubaoChatMessage[], isHot: boolean) => {
-        for (const row of list) {
-            const briefing = row.briefing;
-            if (!briefing) continue;
-            const day = bubaoProfileBriefingDay(briefing);
-            if (!day) continue;
-            const entry = days.get(day) || { spent: [] };
-            days.set(day, entry);
-            if (isHot) {
-                if (!entry.hot) entry.hot = row;
-            } else if (!entry.archived) {
-                entry.archived = row;
-            }
-            entry.spent.push(briefing);
-            if (!entry.newest || bubaoBriefingIsNewer(briefing, entry.newest)) {
-                entry.newest = briefing;
-            }
-        }
-    };
-    scan(hot, true);
-    scan(archived, false);
-    if (days.size === 0) return { hot, archived };
-
-    const contentFor = (day: string): BubaoProfileBriefing | null => {
-        const entry = days.get(day);
-        if (!entry || !entry.newest) return null;
-        return bubaoBriefingWithSpent(entry.newest, ...entry.spent);
-    };
-    const dropped = (row: BubaoChatMessage): boolean => {
-        const briefing = row.briefing;
-        if (!briefing) return false;
-        const day = bubaoProfileBriefingDay(briefing);
-        if (!day) return false;
-        const entry = days.get(day);
-        if (!entry) return false;
-        // 活窗口里那张留下，其余（活窗口里的旧卡、归档里的那张）丢掉。
-        if (entry.hot) return row !== entry.hot;
-        return row !== entry.archived;
-    };
-    const rewritten = (row: BubaoChatMessage): BubaoChatMessage => {
-        const briefing = row.briefing;
-        if (!briefing) return row;
-        const day = bubaoProfileBriefingDay(briefing);
-        if (!day) return row;
-        const content = contentFor(day);
-        if (!content) return row;
-        return { ...row, text: content.greeting || row.text, briefing: content };
-    };
-    return {
-        hot: hot.filter((row) => !dropped(row)).map(rewritten),
-        archived: archived.filter((row) => !dropped(row)).map(rewritten),
-    };
-}
-
 /** 把水合期间落进来的那条消息放回原位：同去重键的气泡就地合并，
  * 没有就按原 id 补一条新的。 */
 function restoreBubaoChatRow(row: BubaoChatMessage): void {
     const rowBriefing = row.briefing;
     const briefingKey = (rowBriefing?.key || "").trim();
     if (briefingKey && rowBriefing) {
-        // 存档里已经有同一张卡了：水合期再补一条就是同一张卡摆两次。
+        // 先到的那条里已经有同一张卡了：再补一条就是同一张卡摆两次。
         const live = messages.find((item) => item.briefing?.key === briefingKey);
         if (live) {
-            // 存档里这份是更新的说法：活窗口里那张换成它。
+            // 这条是更新的说法：先摆着的那张换成它。
             if (bubaoProfileTextVersionRank(rowBriefing) > bubaoProfileTextVersionRank(live.briefing)) {
                 const next = bubaoBriefingWithSpent(rowBriefing, live.briefing);
                 updateBubaoChatMessage(live.id, next.greeting || "", { briefing: next });
                 return;
             }
-            // 但水合期这条可能是用户刚点的：用户做过的决定算数。
+            // 但这条可能是用户刚点的：用户做过的决定算数。
             const merged = mergeBubaoBriefingSpent(live.briefing, rowBriefing);
             if (merged) {
                 updateBubaoChatMessage(live.id, "", { briefing: merged });
@@ -711,7 +630,7 @@ function restoreBubaoChatRow(row: BubaoChatMessage): void {
             }
             return;
         }
-        // 同一天的另一张卡（存档里是早上那张，后来画面变了）：并进已经摆着
+        // 同一天的另一张卡（项目变了 → 画面变了 → 重做了一张）：并进已经摆着
         // 的那张，不摆第二张 —— 一天只留一张画像卡。
         const day = bubaoProfileBriefingDay(rowBriefing);
         if (day) {
@@ -991,6 +910,12 @@ export function clearBubaoChat(): void {
     if (hydrating) clearedDuringHydration = true;
     persistBubaoChatSoon();
     notify();
+}
+
+/** 测试专用：启动水合落定了没有。空存档的启动清屏什么都不改，测试
+ * 等不到别的信号，只能等这个。 */
+export function bubaoChatHydrationSettledForTests(): boolean {
+    return hydrated && !hydrating;
 }
 
 export function resetBubaoChatForTests(): void {

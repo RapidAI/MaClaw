@@ -12,6 +12,11 @@
     kind: "email",
     userID: "",
     bots: [],
+    // GET /api/v1/bots rides desktop_quota {limit, used} alongside the list;
+    // the create dialog quotes it so a full quota reads as a quota, not a bug.
+    desktopQuota: null,
+    // 添加机器人浮层的外观选择器（颜色点 + 形状下拉）。
+    createLook: null,
     selected: "",
     after: 0,
     seen: {},
@@ -34,6 +39,10 @@
     watchBot: "",
     watchEpoch: 0,
     watchSeq: 0,
+    // h264 播放器的重试计数（每机器人各一份）与重连定时器。画面出来过
+    // 就清零（attachH264 第一帧出图时清）。
+    pictureRetries: {},
+    pictureRetryTimer: 0,
     // 右侧面板：当前 tab，和每个机器人各管各的面板数据。
     computerTab: "computer",
     controlByBot: {},
@@ -62,7 +71,12 @@
     offline: false,
     shortcutsOpen: false,
     loginBusy: false,
-    lastFocus: null
+    lastFocus: null,
+    // The send-code ack tells the person how long the code lives and how
+    // soon they may ask again. Both ride back from email and phone logins.
+    expiresMin: 0,
+    resendCooldownSecs: 0,
+    resendTimer: 0
   };
 
   function $(id) { return document.getElementById(id); }
@@ -164,6 +178,42 @@
     $("login-back").classList.toggle("hidden", step === "contact");
     $("login-error").textContent = "";
     $("login-next").disabled = false;
+    if (state.resendTimer) {
+      window.clearInterval(state.resendTimer);
+      state.resendTimer = 0;
+    }
+    $("login-resend").disabled = false;
+    $("login-resend").textContent = "重新发送验证码";
+    // The lead line follows the step: the code screen names the contact the
+    // code was sent to and how long it stays valid, so the person does not
+    // have to guess why a later entry suddenly refuses.
+    $("login-lead").textContent = step === "code" && state.contact
+      ? "验证码已发送到 " + state.contact + (state.expiresMin > 0 ? "，" + state.expiresMin + " 分钟内有效。" : "。")
+      : "输入邮箱或手机号登录。";
+  }
+
+  // The server refuses a resend inside the cooldown window (RATE_LIMITED).
+  // Count it down on the button itself so the refusal never has to be read.
+  function armResendCooldown() {
+    if (state.resendTimer) {
+      window.clearInterval(state.resendTimer);
+      state.resendTimer = 0;
+    }
+    if (!(state.resendCooldownSecs > 0)) return;
+    var button = $("login-resend");
+    button.disabled = true;
+    button.textContent = state.resendCooldownSecs + " 秒后可重新发送";
+    state.resendTimer = window.setInterval(function () {
+      state.resendCooldownSecs -= 1;
+      if (state.resendCooldownSecs > 0) {
+        button.textContent = state.resendCooldownSecs + " 秒后可重新发送";
+        return;
+      }
+      window.clearInterval(state.resendTimer);
+      state.resendTimer = 0;
+      button.disabled = false;
+      button.textContent = "重新发送验证码";
+    }, 1000);
   }
 
   // ?tenant_id= from shared links — card_store and get-credits use the same
@@ -258,7 +308,12 @@
         state.tenantId = res.data.tenant_id;
         state.tenantExplicit = false;
       }
+      // The ack also carries the validity window and the resend cooldown, so
+      // the code screen can show both instead of leaving the person to guess.
+      state.expiresMin = typeof res.data.expires_min === "number" ? res.data.expires_min : 0;
+      state.resendCooldownSecs = typeof res.data.resend_cooldown_seconds === "number" ? res.data.resend_cooldown_seconds : 0;
       showLogin("code");
+      armResendCooldown();
     }).catch(bindLoginFail(sendGen));
   }
 
@@ -419,6 +474,19 @@
     if (rec.type !== type) {
       rec.type = type;
       rec.el.dataset.type = type;
+    }
+    // 徽章外观：颜色盖过第 n 行的固定色，形状改圆角。空值回到默认。
+    var color = typeof bot.color === "string" ? bot.color : "";
+    if (rec.color !== color) {
+      rec.color = color;
+      if (color) rec.el.style.setProperty("--av", color);
+      else rec.el.style.removeProperty("--av");
+    }
+    var shape = typeof bot.shape === "string" ? bot.shape : "";
+    if (rec.shape !== shape) {
+      rec.shape = shape;
+      if (shape) rec.el.dataset.shape = shape;
+      else delete rec.el.dataset.shape;
     }
     if (rec.name.textContent !== name) rec.name.textContent = name;
     if (rec.text !== preview) {
@@ -604,6 +672,37 @@
       if (why.textContent !== row.attention) why.textContent = row.attention;
     } else {
       dropPart(rec, "attention");
+    }
+    // 额度类报错不止是坏消息：给两条立刻能走的路 —— 换自己的模型（不再
+    // 走官方额度门）或去兑换中心。纯正文报错没有去处，用户只能干瞪眼。
+    if (!mine && mbotQuotaHint(row.text)) {
+      var quota = rec.parts.quota;
+      if (!quota) {
+        quota = document.createElement("div");
+        quota.className = "quota-hint";
+        var quotaLabel = document.createElement("span");
+        quotaLabel.textContent = "官方额度不足。可以：";
+        quota.appendChild(quotaLabel);
+        var fixModel = document.createElement("button");
+        fixModel.type = "button";
+        fixModel.textContent = "换用自己的模型";
+        fixModel.addEventListener("click", function () {
+          state.lastFocus = null;
+          $("settings").classList.remove("hidden");
+          renderSettings("model");
+        });
+        var fixCredits = document.createElement("a");
+        fixCredits.href = "/get-credits/";
+        fixCredits.target = "_blank";
+        fixCredits.rel = "noopener";
+        fixCredits.textContent = "兑换额度";
+        quota.appendChild(fixModel);
+        quota.appendChild(fixCredits);
+        rec.card.appendChild(quota);
+        rec.parts.quota = quota;
+      }
+    } else {
+      dropPart(rec, "quota");
     }
     if (row.askOptions && row.askOptions.length) {
       var ask = rec.parts.ask;
@@ -1449,6 +1548,9 @@
     window.clearTimeout(state.frameTimer);
     if (state.pictureSocket) {
       state.pictureSocket.onmessage = null;
+      // 主动拆流不是故障：压掉 onclose，别让它走进重连计数。
+      state.pictureSocket.onclose = null;
+      state.pictureSocket.onerror = null;
       try { state.pictureSocket.close(); } catch (err) {}
       state.pictureSocket = null;
     }
@@ -1501,6 +1603,8 @@
       pictureAbort.abort();
       pictureAbort = null;
     }
+    window.clearTimeout(state.pictureRetryTimer);
+    state.pictureRetryTimer = 0;
     closePicture();
     clearComputerNotes();
   }
@@ -1593,7 +1697,10 @@
   // h264 播放器：二进制是视频帧，文本是控制消息（hello/lease/display_state）。
   // 取得控制权的时候，指针和键盘走同一条 socket 的 JSON 输入事件，跟图形
   // 界面的播放器是同一份协议；没有租约（lease 不是 you）时一个输入都不发。
-  function attachH264(canvas, socket, botId) {
+  // onDead 报告播放不了的原因（closed=连接断开，silent=一直没数据，stale=
+  // 画面停更，unsupported=浏览器不解码），由调用方重连 —— 以前这里静默
+  // 黑屏，接管重建的那条 socket 一失败画面就再也回不来。
+  function attachH264(canvas, socket, botId, onDead) {
     var ctx = canvas.getContext("2d");
     var decoder = null;
     var needKey = true;
@@ -1606,6 +1713,29 @@
     var flushQueued = false;
     var held = {};
     var wheelAcc = [0, 0];
+    var dead = false;
+    var gotData = false;
+    var lastPaintAt = 0;
+    var painted = false;
+    var silentTimer = 0;
+    var staleTimer = 0;
+    function stopWatchdogs() {
+      window.clearTimeout(silentTimer);
+      window.clearInterval(staleTimer);
+      silentTimer = 0;
+      staleTimer = 0;
+    }
+    function fail(kind) {
+      if (dead) return;
+      dead = true;
+      stopWatchdogs();
+      if (socket.readyState !== 3) {
+        socket.onclose = null;
+        socket.onerror = null;
+        try { socket.close(); } catch (err) {}
+      }
+      if (typeof onDead === "function") onDead(kind);
+    }
     function resetDecoder() {
       try { if (decoder && decoder.state !== "closed") decoder.close(); } catch (err) {}
       decoder = null;
@@ -1643,7 +1773,10 @@
       try { split = mbotH264VideoMessage(buf); } catch (err) { return; }
       var h = split.h || {};
       var data = split.data;
-      if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") return;
+      if (typeof VideoDecoder === "undefined" || typeof EncodedVideoChunk === "undefined") {
+        fail("unsupported");
+        return;
+      }
       if (!decoder || decoder.state === "closed") {
         if (!h.key) return;
         decoder = new VideoDecoder({
@@ -1653,6 +1786,18 @@
               if (canvas.height !== frame.displayHeight) canvas.height = frame.displayHeight;
               ctx.drawImage(frame, 0, 0);
               canvas.dataset.live = "1";
+              lastPaintAt = Date.now();
+              if (!painted) {
+                painted = true;
+                // 第一帧出图才算连上：重试计数在这里清零，之后的断流
+                // 才是新一轮故障。
+                state.pictureRetries[botId] = 0;
+                window.clearInterval(staleTimer);
+                staleTimer = window.setInterval(function () {
+                  if (dead || !lastPaintAt) return;
+                  if (Date.now() - lastPaintAt > mbotH264StaleFrameMs()) fail("stale");
+                }, 3000);
+              }
             } finally {
               window.setTimeout(function () { frame.close(); }, 30);
             }
@@ -1712,12 +1857,21 @@
     }
     socket.binaryType = "arraybuffer";
     socket.onmessage = function (event) {
+      gotData = true;
       if (event.data instanceof ArrayBuffer) { onVideo(event.data); return; }
       if (typeof event.data !== "string") return;
       var message;
       try { message = JSON.parse(event.data); } catch (err) { return; }
       if (message && typeof message === "object") onControl(message);
     };
+    // 握手失败/被上游拒绝时浏览器只给 onerror+onclose，不告诉状态码。
+    // 断了就报给调用方，由它换新 token 重连 —— 状态行不再永远「正在观看」。
+    socket.onclose = function () { fail("closed"); };
+    socket.onerror = function () {};
+    // 10 秒一条消息都没有：上游多半没给流（403/502/503 都走不到这里）。
+    silentTimer = window.setTimeout(function () {
+      if (!gotData) fail("silent");
+    }, mbotH264SilentStartMs());
     canvas.tabIndex = 0;
     canvas.addEventListener("pointerdown", function (event) {
       if (!inputOn) return;
@@ -1773,7 +1927,13 @@
       delete held[code];
       queue({ t: "key", code: code, down: false });
     });
-    return resetDecoder;
+    // 返回的清理函数把看门狗一并拆掉，并压住 onDead：closePicture 是
+    // 调用方主动拆流（换机器人、接管重建），不是故障。
+    return function cleanup() {
+      dead = true;
+      stopWatchdogs();
+      resetDecoder();
+    };
   }
 
   function openComputer() {
@@ -1849,6 +2009,12 @@
       }
       var socketURL = mbotHandoffSocket(view.novnc_url, window.location.href, holding);
       if (!socketURL) {
+        // 非 vnc 页（如本地电脑的 frame-ticket view.html）没有 /h264 可连：
+        // 用 iframe 直出 gated 页本身，不再把 WS 打在截图接口上。
+        if (mbotHandoffPageKind(view.novnc_url, window.location.href) === "page") {
+          showHandoffFrame(view);
+          return;
+        }
         setStageStatusCopy("");
         showComputerNote("computer-lock", "");
         showComputerNote("computer-attention", mbotWatchAttention(view));
@@ -1863,12 +2029,95 @@
       stage.appendChild(canvas);
       var socket = new WebSocket(socketURL);
       state.pictureSocket = socket;
-      state.h264Close = attachH264(canvas, socket, bot.id);
+      state.h264Close = attachH264(canvas, socket, bot.id, function (kind) {
+        onH264Death(bot, view, socket, kind);
+      });
     }).catch(function () {
       if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
       setStageStatusCopy("");
       showStageNote(mbotNoComputerCopy());
     });
+  }
+
+  // 播放器报了死亡。只有「死掉的那条还是当前这条」才处理 —— 接管重建、
+  // 换机器人时旧 socket 的死亡不算数。先有限次自动重连（重走 openComputer
+  // 重新 hold，换新签的 gate token），超限给手动出口。
+  function onH264Death(bot, view, socket, kind) {
+    if (state.pictureSocket !== socket) return;
+    if (!state.computerOpen || state.selected !== bot.id) return;
+    closePicture();
+    var count = (state.pictureRetries[bot.id] || 0) + 1;
+    state.pictureRetries[bot.id] = count;
+    if (kind === "unsupported") {
+      // 浏览器不解码，重连多少次都一样：直接给出口。
+      showPictureFailure(bot, view, kind);
+      return;
+    }
+    if (count > mbotH264MaxRetries()) {
+      showPictureFailure(bot, view, kind);
+      return;
+    }
+    setStageStatusCopy("画面连接断开，正在重连…");
+    window.clearTimeout(state.pictureRetryTimer);
+    state.pictureRetryTimer = window.setTimeout(function () {
+      state.pictureRetryTimer = 0;
+      if (!state.computerOpen || state.selected !== bot.id) return;
+      openComputer();
+    }, mbotH264RetryDelayMs(count));
+  }
+
+  // 连不上（或连上了不出画面）的出口：手动重连，或直接打开网页画面。
+  function showPictureFailure(bot, view, kind) {
+    var stage = $("computer-stage");
+    stage.textContent = "";
+    stage.dataset.wake = "";
+    var box = document.createElement("div");
+    box.className = "computer-empty";
+    var note = document.createElement("p");
+    note.textContent = kind === "unsupported"
+      ? "此浏览器不支持视频解码（WebCodecs）。换新版 Chrome / Edge，或用网页画面打开。"
+      : "画面连不上：重试了几次都没有成功。";
+    var actions = document.createElement("div");
+    actions.className = "computer-failure-actions";
+    var again = document.createElement("button");
+    again.type = "button";
+    again.className = "primary";
+    again.textContent = "重新连接";
+    again.addEventListener("click", function () {
+      state.pictureRetries[bot.id] = 0;
+      openComputer();
+    });
+    actions.appendChild(again);
+    if (view && view.novnc_url) {
+      var open = document.createElement("button");
+      open.type = "button";
+      open.textContent = "用网页画面打开";
+      open.addEventListener("click", function () {
+        window.open(view.novnc_url, "_blank", "noopener");
+      });
+      actions.appendChild(open);
+    }
+    box.appendChild(note);
+    box.appendChild(actions);
+    stage.appendChild(box);
+    setStageStatusCopy("");
+  }
+
+  // 本地电脑等 frame-ticket 页面：没有 /h264，画面就是这张 gated 网页。
+  // 输入不在这里做（hub 的输入接口只覆盖手机/平板），先说清楚。
+  function showHandoffFrame(view) {
+    var stage = $("computer-stage");
+    stage.textContent = "";
+    stage.dataset.wake = "";
+    var wrap = document.createElement("div");
+    wrap.className = "computer-frame";
+    var frame = document.createElement("iframe");
+    frame.src = view.novnc_url;
+    frame.title = "电脑画面";
+    wrap.appendChild(frame);
+    stage.appendChild(wrap);
+    setStageStatusCopy(mbotStageStatus(view, ""));
+    showComputerNote("computer-lock", "这台电脑的画面走网页直出；输入要在装了 MaClaw 的那台电脑上操作。");
   }
 
   function pollFrame(botId) {
@@ -1909,6 +2158,7 @@
     avatar.dataset.initial = initial;
     if (bot && bot.color) avatar.style.background = bot.color;
     else avatar.style.background = "";
+    avatar.dataset.shape = bot && bot.shape ? bot.shape : "";
     renderComputerDesc();
   }
 
@@ -2035,7 +2285,8 @@
 
   function toggleComputerExpand() {
     state.expanded = !state.expanded;
-    $("computer").dataset.fullscreen = state.expanded ? "1" : "";
+    $("computer").dataset.expanded = state.expanded ? "1" : "";
+    $("computer-scrim").classList.toggle("hidden", !state.expanded);
     $("computer-expand").classList.toggle("is-active", state.expanded);
     if (!state.expanded) return;
     var canvas = $("computer-stage").querySelector("canvas");
@@ -2184,6 +2435,7 @@
     var avatar = $("chat-avatar");
     avatar.dataset.initial = (Array.from(String(name))[0] || "").toUpperCase();
     avatar.style.background = bot && bot.color ? bot.color : "";
+    avatar.dataset.shape = bot && bot.shape ? bot.shape : "";
     $("composer-text").placeholder = name ? "有什么想交给 " + name + "？" : "发一条消息";
     renderChatStatus();
   }
@@ -3183,6 +3435,10 @@
   });
   $("computer-handback").addEventListener("click", handBackToBot);
   $("computer-expand").addEventListener("click", toggleComputerExpand);
+  // 点浮窗外的暗纱 = 收回放大窗口，和 Esc 一个待遇。
+  $("computer-scrim").addEventListener("click", function () {
+    if (state.expanded) toggleComputerExpand();
+  });
   // 「正在做」那一行的圆点：把它手上的第一件活按住。这是人主动按的
   // 暂停，原因写 pause，跟接管的 takeover 区分开。
   $("chat-pause").addEventListener("click", function () {
@@ -3213,8 +3469,9 @@
   var settingsGen = 0;
   // A setting page reads as a list of lines, not as a JSON dump. The raw
   // answer is still there, folded away, for whoever has to debug it.
+  // 不清 host：调用方（renderSettings 的兜底路径）在发请求前已经清过；
+  // 余额页在它前面还有说明文字，清了会把说明抹掉。
   function renderSettingValue(host, data) {
-    host.textContent = "";
     var rows = mbotHumanRows(data);
     var list = document.createElement("dl");
     list.className = "kv";
@@ -3227,6 +3484,11 @@
       list.appendChild(value);
     }
     host.appendChild(list);
+    host.appendChild(renderSettingTech(data));
+  }
+
+  // The folded raw JSON that every settings page keeps at the bottom.
+  function renderSettingTech(data) {
     var details = document.createElement("details");
     details.className = "tech";
     var summary = document.createElement("summary");
@@ -3235,7 +3497,7 @@
     var pre = document.createElement("pre");
     try { pre.textContent = JSON.stringify(data, null, 2); } catch (err) { pre.textContent = String(data); }
     details.appendChild(pre);
-    host.appendChild(details);
+    return details;
   }
 
   // The robot page is a list of the person's robots: name it, note it, make
@@ -3245,6 +3507,18 @@
       if (gen !== settingsGen) return;
       var bots = (res.data && (res.data.items || res.data.bots)) || [];
       host.textContent = "";
+      var addCard = document.createElement("div");
+      addCard.className = "settings-card is-form";
+      var addNote = document.createElement("p");
+      addNote.textContent = "新建一个 MBot，或把一台已登记的电脑指给它。";
+      var addBtn = document.createElement("button");
+      addBtn.type = "button";
+      addBtn.className = "primary";
+      addBtn.textContent = "添加机器人";
+      addBtn.addEventListener("click", openBotCreateFromSettings);
+      addCard.appendChild(addNote);
+      addCard.appendChild(addBtn);
+      host.appendChild(addCard);
       if (!bots.length) {
         var empty = document.createElement("p");
         empty.textContent = "还没有机器人。";
@@ -3256,6 +3530,62 @@
       if (gen !== settingsGen) return;
       host.textContent = "读不到这一页";
     });
+  }
+
+  // 外观选择器：颜色盘 + 形状下拉，与图形界面同一套值（botAppearance.ts
+  // 的十色盘和六种形状）。颜色点一下选中、再点一下取消；形状留空 = 默认。
+  function botLookPicker(initialColor, initialShape) {
+    var picked = { color: initialColor || "", shape: initialShape || "" };
+    var row = document.createElement("div");
+    row.className = "bot-look-row";
+    var label = document.createElement("span");
+    label.className = "bot-look-label";
+    label.textContent = "外观";
+    row.appendChild(label);
+    var dots = [];
+    var palette = mbotBotColors();
+    for (var i = 0; i < palette.length; i++) {
+      (function (color) {
+        var dot = document.createElement("button");
+        dot.type = "button";
+        dot.className = "bot-color-dot";
+        dot.style.background = color;
+        dot.title = color;
+        dot.dataset.color = color;
+        dot.setAttribute("aria-label", "颜色 " + color);
+        dot.addEventListener("click", function () {
+          picked.color = picked.color.toLowerCase() === color.toLowerCase() ? "" : color;
+          for (var d = 0; d < dots.length; d++) {
+            dots[d].classList.toggle("is-picked", dots[d].dataset.color.toLowerCase() === picked.color.toLowerCase() && !!picked.color);
+          }
+        });
+        if (picked.color.toLowerCase() === color.toLowerCase()) dot.classList.add("is-picked");
+        dots.push(dot);
+        row.appendChild(dot);
+      })(palette[i]);
+    }
+    var shapeSel = document.createElement("select");
+    shapeSel.className = "bot-shape-select";
+    var none = document.createElement("option");
+    none.value = "";
+    none.textContent = "默认形状";
+    shapeSel.appendChild(none);
+    var shapes = mbotBotShapes();
+    for (var s = 0; s < shapes.length; s++) {
+      var option = document.createElement("option");
+      option.value = shapes[s].id;
+      option.textContent = shapes[s].label;
+      shapeSel.appendChild(option);
+    }
+    shapeSel.value = picked.shape;
+    if (shapeSel.value !== picked.shape) shapeSel.value = "";
+    shapeSel.addEventListener("change", function () { picked.shape = shapeSel.value; });
+    row.appendChild(shapeSel);
+    return {
+      el: row,
+      color: function () { return picked.color; },
+      shape: function () { return picked.shape; }
+    };
   }
 
   function botCard(bot, gen) {
@@ -3285,8 +3615,14 @@
     save.type = "button";
     save.className = "primary";
     save.textContent = "保存";
+    var look = botLookPicker(bot.color, bot.shape);
     save.addEventListener("click", function () {
-      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id), { name: name.value.trim(), description: desc.value.trim() }, "PATCH").then(function (res) {
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id), {
+        name: name.value.trim(),
+        description: desc.value.trim(),
+        color: look.color(),
+        shape: look.shape()
+      }, "PATCH").then(function (res) {
         if (gen !== settingsGen) return;
         if (!res || res.status >= 400) { save.textContent = "没有保存成功"; return; }
         save.textContent = "已保存";
@@ -3334,6 +3670,7 @@
     card.appendChild(name);
     card.appendChild(desc);
     card.appendChild(meta);
+    card.appendChild(look.el);
     card.appendChild(actions);
     return card;
   }
@@ -3915,6 +4252,990 @@
     loadSources();
   }
 
+  // ---------- 设置：可编辑的表单页 ----------
+  // 这些页原来只把接口的 JSON 折成键值对。现在每页一套表单，走同一条
+  // 接口；「技术详情」的折叠 JSON 保留，给排查的人用。
+
+  function mbotSettingsIntro(text) {
+    var note = document.createElement("p");
+    note.textContent = text;
+    return note;
+  }
+
+  function mbotSettingsFail(text) {
+    var note = document.createElement("p");
+    note.className = "login-error";
+    note.textContent = text;
+    return note;
+  }
+
+  function mbotSettingsSeg(options, activeId, onPick) {
+    var bar = document.createElement("div");
+    bar.className = "settings-seg";
+    for (var i = 0; i < options.length; i++) {
+      (function (option) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "settings-seg-btn" + (option.id === activeId ? " is-active" : "");
+        button.textContent = option.label;
+        button.addEventListener("click", function () {
+          var buttons = bar.querySelectorAll(".settings-seg-btn");
+          for (var j = 0; j < buttons.length; j++) buttons[j].classList.remove("is-active");
+          button.classList.add("is-active");
+          onPick(option.id);
+        });
+        bar.appendChild(button);
+      })(options[i]);
+    }
+    return bar;
+  }
+
+  function mbotSettingsField(labelText, input) {
+    var label = document.createElement("label");
+    label.className = "settings-field-label";
+    label.textContent = labelText;
+    label.appendChild(document.createElement("br"));
+    label.appendChild(input);
+    return label;
+  }
+
+  // ── 模型 ──
+
+  function renderModelSettings(body, gen) {
+    body.appendChild(mbotSettingsIntro("模型设置作用于你的全部机器人：默认用服务配置的模型；选自定义后，机器人直连你自己的模型服务，不再消耗官方额度。"));
+    dataJSON("/api/v1/bots/llm").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) {
+        body.appendChild(mbotSettingsFail(mbotErrMessage(res, "读不到模型设置")));
+        return;
+      }
+      var view = res.data || {};
+      var choice = view.choice || view.mode || "default";
+      var card = document.createElement("div");
+      card.className = "settings-card is-form";
+      var seg = mbotSettingsSeg([
+        { id: "default", label: "默认" },
+        { id: "custom", label: "自定义" }
+      ], choice, function (picked) {
+        choice = picked;
+        draw();
+      });
+      card.appendChild(seg);
+      var form = document.createElement("div");
+      card.appendChild(form);
+      var result = document.createElement("p");
+      result.className = "settings-save-result";
+      card.appendChild(result);
+      body.appendChild(card);
+      body.appendChild(renderSettingTech(view));
+
+      function markResult(text, bad) {
+        result.textContent = text;
+        result.classList.toggle("is-error", bad === true);
+      }
+
+      function draw() {
+        if (choice === "custom") drawCustom();
+        else drawDefault();
+      }
+
+      function drawDefault() {
+        form.textContent = "";
+        var note = document.createElement("p");
+        note.textContent = "机器人用服务当前配置的模型。下面是此刻每个角色实际解析到的模型（不显示密钥）。";
+        form.appendChild(note);
+        var rows = mbotLLMRoleRows(view.effective);
+        var list = document.createElement("dl");
+        list.className = "settings-roles";
+        for (var i = 0; i < rows.length; i++) {
+          var row = rows[i];
+          var dt = document.createElement("dt");
+          dt.textContent = row.label;
+          var dd = document.createElement("dd");
+          var parts = [];
+          if (row.official) parts.push("官方服务");
+          if (row.provider) parts.push(row.provider);
+          parts.push(row.model || "未指定");
+          dd.textContent = parts.join(" · ");
+          var tip = document.createElement("span");
+          tip.className = "settings-role-note";
+          tip.textContent = row.note;
+          dd.appendChild(document.createElement("br"));
+          dd.appendChild(tip);
+          list.appendChild(dt);
+          list.appendChild(dd);
+        }
+        form.appendChild(list);
+        var back = document.createElement("button");
+        back.type = "button";
+        back.textContent = "改用我自己的模型";
+        back.addEventListener("click", function () {
+          choice = "custom";
+          var buttons = seg.querySelectorAll(".settings-seg-btn");
+          for (var j = 0; j < buttons.length; j++) buttons[j].classList.remove("is-active");
+          seg.querySelector(".settings-seg-btn:last-child").classList.add("is-active");
+          draw();
+        });
+        form.appendChild(back);
+      }
+
+      function drawCustom() {
+        form.textContent = "";
+        var name = document.createElement("input");
+        name.type = "text";
+        name.placeholder = "提供方名称，例如 我的模型";
+        name.value = view.name || "";
+        var url = document.createElement("input");
+        url.type = "text";
+        url.placeholder = "https://api.example.com/v1";
+        url.value = view.url || "";
+        var key = document.createElement("input");
+        key.type = "password";
+        key.placeholder = view.key_set ? "已设置，留空保持不变" : "API Key";
+        key.autocomplete = "new-password";
+        var model = document.createElement("input");
+        model.type = "text";
+        model.placeholder = "模型名，例如 gpt-4o-mini";
+        model.value = view.model || "";
+        var protocol = document.createElement("select");
+        ["openai", "anthropic"].forEach(function (value) {
+          var option = document.createElement("option");
+          option.value = value;
+          option.textContent = value;
+          protocol.appendChild(option);
+        });
+        var currentProtocol = "openai";
+        if (view.roles && view.roles.foreground && view.roles.foreground.protocol) currentProtocol = view.roles.foreground.protocol;
+        protocol.value = currentProtocol;
+        var wire = document.createElement("select");
+        [["", "chat（默认）"], ["chat", "chat"], ["responses", "responses"], ["responses-ws", "responses-ws"]].forEach(function (pair) {
+          var option = document.createElement("option");
+          option.value = pair[0];
+          option.textContent = pair[1];
+          wire.appendChild(option);
+        });
+        if (view.roles && view.roles.foreground && view.roles.foreground.wire_api) wire.value = view.roles.foreground.wire_api;
+        form.appendChild(mbotSettingsField("提供方名称", name));
+        form.appendChild(mbotSettingsField("服务地址", url));
+        form.appendChild(mbotSettingsField("API 密钥", key));
+        form.appendChild(mbotSettingsField("模型名", model));
+        var kindRow = document.createElement("div");
+        kindRow.className = "settings-row";
+        kindRow.appendChild(mbotSettingsField("协议", protocol));
+        kindRow.appendChild(mbotSettingsField("调用方式", wire));
+        form.appendChild(kindRow);
+        var actions = document.createElement("div");
+        actions.className = "settings-row";
+        var save = document.createElement("button");
+        save.type = "button";
+        save.className = "primary";
+        save.textContent = "保存";
+        save.addEventListener("click", function () {
+          var input = {
+            name: name.value,
+            url: url.value,
+            key: key.value,
+            model: model.value,
+            protocol: protocol.value,
+            wire_api: wire.value
+          };
+          var prev = {
+            custom: (view.choice || view.mode) === "custom",
+            sameName: (view.name || "") === input.name.trim(),
+            keySet: !!view.key_set
+          };
+          var missing = mbotLLMCustomReady(input, prev);
+          if (missing) { markResult(missing, true); return; }
+          save.disabled = true;
+          dataJSON("/api/v1/bots/llm", mbotLLMSaveBody(input), "PUT").then(function (res) {
+            if (gen !== settingsGen) return;
+            save.disabled = false;
+            if (res.status >= 400) { markResult(mbotErrMessage(res, "没有保存成功"), true); return; }
+            var next = res.data || {};
+            view = next;
+            key.value = "";
+            key.placeholder = next.key_set ? "已设置，留空保持不变" : "API Key";
+            markResult(next.warning ? "已保存，但推送给机器人时出了问题：" + next.warning : "已保存。机器人下一次对话开始用这个模型。");
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            save.disabled = false;
+            markResult("网络不通，请再试一次", true);
+          });
+        });
+        var back = document.createElement("button");
+        back.type = "button";
+        back.textContent = "恢复默认";
+        back.addEventListener("click", function () {
+          back.disabled = true;
+          dataJSON("/api/v1/bots/llm", { mode: "default" }, "PUT").then(function (res) {
+            if (gen !== settingsGen) return;
+            back.disabled = false;
+            if (res.status >= 400) { markResult(mbotErrMessage(res, "没有保存成功"), true); return; }
+            view = res.data || {};
+            choice = "default";
+            var buttons = seg.querySelectorAll(".settings-seg-btn");
+            for (var j = 0; j < buttons.length; j++) buttons[j].classList.remove("is-active");
+            seg.querySelector(".settings-seg-btn:first-child").classList.add("is-active");
+            draw();
+            markResult("已恢复默认。");
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            back.disabled = false;
+            markResult("网络不通，请再试一次", true);
+          });
+        });
+        actions.appendChild(save);
+        actions.appendChild(back);
+        form.appendChild(actions);
+      }
+
+      draw();
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.appendChild(mbotSettingsFail("读不到模型设置"));
+    });
+  }
+
+  // ── 搜索引擎 ──
+
+  function renderSearchSettings(body, gen) {
+    body.appendChild(mbotSettingsIntro("机器人联网查资料时按这里的顺序取结果。打勾的引擎才会用；要密钥的引擎先填密钥再打开。"));
+    dataJSON("/api/v1/bots/search-engines").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) {
+        body.appendChild(mbotSettingsFail(mbotErrMessage(res, "读不到搜索引擎设置")));
+        return;
+      }
+      var view = res.data || {};
+      var rows = (view.engines || []).map(function (engine) {
+        return {
+          id: engine.id,
+          name: engine.name || engine.id,
+          transport: engine.transport || "",
+          baseURL: "",
+          enabled: engine.enabled === true,
+          priority: typeof engine.priority === "number" ? engine.priority : 0,
+          needsKey: engine.needs_api_key === true,
+          hasKey: engine.has_api_key === true,
+          apiKey: "",
+          clearKey: false
+        };
+      });
+      rows.sort(function (a, b) { return (a.priority || 0) - (b.priority || 0); });
+      var card = document.createElement("div");
+      card.className = "settings-card is-form";
+      var presetSel = document.createElement("select");
+      [["mainland", "国内优先"], ["international", "国际优先"], ["custom", "自定义"]].forEach(function (pair) {
+        var option = document.createElement("option");
+        option.value = pair[0];
+        option.textContent = pair[1];
+        presetSel.appendChild(option);
+      });
+      presetSel.value = view.preset || "mainland";
+      var modeSel = document.createElement("select");
+      [["priority", "按顺序"], ["smart", "智能"], ["aggregate", "聚合"]].forEach(function (pair) {
+        var option = document.createElement("option");
+        option.value = pair[0];
+        option.textContent = pair[1];
+        modeSel.appendChild(option);
+      });
+      modeSel.value = view.mode || "priority";
+      var strategyRow = document.createElement("div");
+      strategyRow.className = "settings-row";
+      strategyRow.appendChild(mbotSettingsField("预设", presetSel));
+      strategyRow.appendChild(mbotSettingsField("取结果方式", modeSel));
+      card.appendChild(strategyRow);
+      var list = document.createElement("div");
+      list.className = "search-engine-list";
+      card.appendChild(list);
+      var actions = document.createElement("div");
+      actions.className = "settings-row";
+      var save = document.createElement("button");
+      save.type = "button";
+      save.className = "primary";
+      save.textContent = "保存";
+      var result = document.createElement("span");
+      result.className = "settings-save-result";
+      actions.appendChild(save);
+      actions.appendChild(result);
+      card.appendChild(actions);
+      body.appendChild(card);
+      body.appendChild(renderSettingTech(view));
+
+      function markResult(text, bad) {
+        result.textContent = text;
+        result.classList.toggle("is-error", bad === true);
+      }
+
+      function drawRows() {
+        list.textContent = "";
+        for (var i = 0; i < rows.length; i++) drawRow(rows[i], i);
+      }
+
+      function drawRow(row, index) {
+        var line = document.createElement("div");
+        line.className = "search-engine-row";
+        var check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = row.enabled;
+        check.addEventListener("change", function () { row.enabled = check.checked; });
+        var title = document.createElement("span");
+        title.className = "search-engine-name";
+        title.textContent = row.name;
+        if (row.transport && row.transport !== "api") {
+          var chip = document.createElement("span");
+          chip.className = "settings-status";
+          chip.textContent = row.transport;
+          title.appendChild(document.createTextNode(" "));
+          title.appendChild(chip);
+        }
+        var keyInput = null;
+        if (row.needsKey) {
+          keyInput = document.createElement("input");
+          keyInput.type = "password";
+          keyInput.autocomplete = "new-password";
+          keyInput.value = row.apiKey || "";
+          keyInput.placeholder = row.hasKey ? "已设置，留空保持不变" : "API Key";
+          keyInput.disabled = row.clearKey;
+          // 输入的密钥记在行数据里：上移/下移重画行时不丢。
+          keyInput.addEventListener("input", function () {
+            row.apiKey = keyInput.value;
+            if (keyInput.value) { row.clearKey = false; row.hasKey = true; keyInput.disabled = false; }
+          });
+        }
+        var moveUp = document.createElement("button");
+        moveUp.type = "button";
+        moveUp.textContent = "↑";
+        moveUp.title = "上移";
+        moveUp.addEventListener("click", function () {
+          if (index <= 0) return;
+          var swap = rows[index - 1];
+          rows[index - 1] = rows[index];
+          rows[index] = swap;
+          drawRows();
+        });
+        var moveDown = document.createElement("button");
+        moveDown.type = "button";
+        moveDown.textContent = "↓";
+        moveDown.title = "下移";
+        moveDown.addEventListener("click", function () {
+          if (index >= rows.length - 1) return;
+          var swap = rows[index + 1];
+          rows[index + 1] = rows[index];
+          rows[index] = swap;
+          drawRows();
+        });
+        line.appendChild(check);
+        line.appendChild(title);
+        if (keyInput) line.appendChild(keyInput);
+        if (row.hasKey && row.needsKey) {
+          var clear = document.createElement("button");
+          clear.type = "button";
+          clear.textContent = row.clearKey ? "撤销清除" : "清除密钥";
+          clear.addEventListener("click", function () {
+            row.clearKey = !row.clearKey;
+            if (keyInput) {
+              keyInput.disabled = row.clearKey;
+              if (row.clearKey) keyInput.value = "";
+            }
+            clear.textContent = row.clearKey ? "撤销清除" : "清除密钥";
+          });
+          line.appendChild(clear);
+        }
+        line.appendChild(moveUp);
+        line.appendChild(moveDown);
+        var test = document.createElement("button");
+        test.type = "button";
+        test.textContent = "测试";
+        test.addEventListener("click", function () {
+          test.disabled = true;
+          test.textContent = "测试中";
+          dataJSON("/api/v1/bots/search-engines/test", {
+            engine_id: row.id,
+            api_key: keyInput ? keyInput.value.trim() : "",
+            query: "MaClaw"
+          }, "POST").then(function (res) {
+            if (gen !== settingsGen) return;
+            test.disabled = false;
+            test.textContent = "测试";
+            var out = res.data || {};
+            var verdict = out.ok === true ? "能取到结果" : "没有取到结果" + (out.reason ? "：" + out.reason : "");
+            if (res.status >= 400) verdict = mbotErrMessage(res, "测试没有跑成");
+            var old = line.querySelector(".search-test-note");
+            if (old) old.remove();
+            var note = document.createElement("span");
+            note.className = "search-test-note settings-save-result" + (out.ok === true && res.status < 400 ? "" : " is-error");
+            note.textContent = verdict;
+            line.appendChild(note);
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            test.disabled = false;
+            test.textContent = "测试";
+          });
+        });
+        line.appendChild(test);
+        list.appendChild(line);
+      }
+
+      drawRows();
+      save.addEventListener("click", function () {
+        for (var i = 0; i < rows.length; i++) rows[i].priority = i + 1;
+        save.disabled = true;
+        dataJSON("/api/v1/bots/search-engines", mbotSearchSaveBody(presetSel.value, modeSel.value, rows), "PUT").then(function (res) {
+          if (gen !== settingsGen) return;
+          save.disabled = false;
+          if (res.status >= 400) { markResult(mbotErrMessage(res, "没有保存成功"), true); return; }
+          for (var i = 0; i < rows.length; i++) {
+            if (rows[i].apiKey) { rows[i].hasKey = true; rows[i].apiKey = ""; }
+            if (rows[i].clearKey) rows[i].clearKey = false;
+          }
+          drawRows();
+          markResult("已保存。");
+        }).catch(function () {
+          if (gen !== settingsGen) return;
+          save.disabled = false;
+          markResult("网络不通，请再试一次", true);
+        });
+      });
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.appendChild(mbotSettingsFail("读不到搜索引擎设置"));
+    });
+  }
+
+  // ── 权限（完全控制 / 每次询问） ──
+
+  function renderControlModeSettings(body, gen) {
+    body.appendChild(mbotSettingsIntro("完全控制：机器人执行任务时不再逐条向你确认。每次询问：动手前先问一句。作用于你的全部机器人。"));
+    dataJSON("/api/v1/bots/control-mode").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) {
+        body.appendChild(mbotSettingsFail(mbotErrMessage(res, "读不到权限设置")));
+        return;
+      }
+      var current = (res.data && res.data.control_mode) === "full" ? "full" : "ask";
+      var card = document.createElement("div");
+      card.className = "settings-card is-form";
+      var result = document.createElement("p");
+      result.className = "settings-save-result";
+      var seg = mbotSettingsSeg([
+        { id: "full", label: "完全控制" },
+        { id: "ask", label: "每次询问" }
+      ], current, function (picked) {
+        dataJSON("/api/v1/bots/control-mode", { control_mode: picked }, "PUT").then(function (put) {
+          if (gen !== settingsGen) return;
+          if (put.status >= 400) {
+            result.textContent = mbotErrMessage(put, "没有保存成功");
+            result.classList.add("is-error");
+            return;
+          }
+          result.textContent = "已保存。";
+          result.classList.remove("is-error");
+        }).catch(function () {
+          if (gen !== settingsGen) return;
+          result.textContent = "网络不通，请再试一次";
+          result.classList.add("is-error");
+        });
+      });
+      card.appendChild(seg);
+      card.appendChild(result);
+      body.appendChild(card);
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.appendChild(mbotSettingsFail("读不到权限设置"));
+    });
+  }
+
+  // ── IM（云端账号的消息通道绑定） ──
+
+  function renderIMSettings(body, gen) {
+    body.appendChild(mbotSettingsIntro("给云端 MBot 绑定消息通道：绑定后任务汇报和提醒会送到对应的聊天软件里。密钥只写不读，留空沿用已保存的值。"));
+    dataJSON("/api/v1/bots/im-settings").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) {
+        body.appendChild(mbotSettingsFail(mbotErrMessage(res, "读不到 IM 设置")));
+        return;
+      }
+      var view = res.data || {};
+      var config = view.config || {};
+      var configured = view.configured || {};
+      var status = view.status || {};
+      if (view.warning) body.appendChild(mbotSettingsFail("读取状态时出了问题：" + view.warning));
+      var channels = [
+        { id: "telegram", label: "Telegram", enabled: "telegram_bot_enabled", secret: "telegram_bot_token", secretLabel: "Bot Token", fields: [["telegram_owner_chat_id", "Owner Chat ID"]] },
+        { id: "qqbot", label: "QQ", enabled: "qqbot_enabled", secret: "qqbot_app_secret", secretLabel: "App Secret", fields: [["qqbot_app_id", "App ID"], ["qqbot_owner_openid", "Owner OpenID"]] },
+        { id: "lansenger", label: "Lansenger", enabled: "lansenger_enabled", secret: "lansenger_app_secret", secretLabel: "App Secret", fields: [["lansenger_app_id", "App ID"], ["lansenger_gateway_url", "Gateway URL"]] },
+        { id: "weixin", label: "微信", enabled: "weixin_enabled", secret: "weixin_token", secretLabel: "Token", fields: [["weixin_base_url", "Base URL"], ["weixin_account_id", "Account ID"]] },
+        { id: "slack", label: "Slack", enabled: "slack_enabled", secret: "slack_bot_token", secretLabel: "Bot Token", fields: [["slack_team_id", "Team ID"]] }
+      ];
+      for (var i = 0; i < channels.length; i++) body.appendChild(imChannelCard(channels[i], gen));
+      body.appendChild(renderSettingTech(view));
+
+      function imChannelCard(channel, gen) {
+        var card = document.createElement("div");
+        card.className = "settings-card is-form";
+        var head = document.createElement("div");
+        head.className = "settings-card-title";
+        head.textContent = channel.label;
+        var chip = document.createElement("span");
+        chip.className = "settings-status" + (configured[channel.id] ? " is-ok" : "");
+        chip.textContent = configured[channel.id] ? "已配置" : "未配置";
+        head.appendChild(chip);
+        var statusText = status[channel.id];
+        if (statusText !== undefined && statusText !== null) {
+          var runChip = document.createElement("span");
+          runChip.className = "settings-status";
+          runChip.textContent = String(mbotHumanValue(statusText)).slice(0, 60);
+          head.appendChild(runChip);
+        }
+        card.appendChild(head);
+        var entries = [];
+        var enabledCheck = document.createElement("input");
+        enabledCheck.type = "checkbox";
+        enabledCheck.checked = config[channel.enabled] === true;
+        var enabledLabel = document.createElement("label");
+        enabledLabel.className = "settings-inline-check";
+        enabledLabel.appendChild(enabledCheck);
+        enabledLabel.appendChild(document.createTextNode("启用"));
+        card.appendChild(enabledLabel);
+        entries.push({ key: channel.enabled, checkbox: enabledCheck });
+        var secretInput = null;
+        if (channel.secret) {
+          secretInput = document.createElement("input");
+          secretInput.type = "password";
+          secretInput.autocomplete = "new-password";
+          secretInput.placeholder = configured[channel.id] ? "已设置，留空保持不变" : channel.secretLabel;
+          card.appendChild(mbotSettingsField(channel.secretLabel + "（只写不读）", secretInput));
+          entries.push({ key: channel.secret, input: secretInput });
+        }
+        for (var f = 0; f < channel.fields.length; f++) {
+          var fieldKey = channel.fields[f][0];
+          var fieldLabel = channel.fields[f][1];
+          var input = document.createElement("input");
+          input.type = "text";
+          var existing = config[fieldKey];
+          input.value = existing === undefined || existing === null ? "" : String(existing);
+          card.appendChild(mbotSettingsField(fieldLabel, input));
+          entries.push({ key: fieldKey, input: input });
+        }
+        var save = document.createElement("button");
+        save.type = "button";
+        save.className = "primary";
+        save.textContent = "保存";
+        var result = document.createElement("span");
+        result.className = "settings-save-result";
+        save.addEventListener("click", function () {
+          var pairs = [];
+          for (var e = 0; e < entries.length; e++) {
+            var entry = entries[e];
+            if (entry.checkbox) pairs.push({ key: entry.key, value: entry.checkbox.checked });
+            else if (entry.input) pairs.push({ key: entry.key, value: entry.input.value });
+          }
+          save.disabled = true;
+          dataJSON("/api/v1/bots/im-settings", mbotIMPatchBody(pairs), "PUT").then(function (res) {
+            if (gen !== settingsGen) return;
+            save.disabled = false;
+            if (res.status >= 400) {
+              result.textContent = mbotErrMessage(res, "没有保存成功");
+              result.classList.add("is-error");
+              return;
+            }
+            renderSettings("im");
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            save.disabled = false;
+            result.textContent = "网络不通，请再试一次";
+            result.classList.add("is-error");
+          });
+        });
+        var actions = document.createElement("div");
+        actions.className = "settings-row";
+        actions.appendChild(save);
+        actions.appendChild(result);
+        card.appendChild(actions);
+        return card;
+      }
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.appendChild(mbotSettingsFail("读不到 IM 设置"));
+    });
+  }
+
+  // ── 能力（MCP 与技能） ──
+
+  function renderCapabilitySettings(body, gen) {
+    body.appendChild(mbotSettingsIntro("MCP 服务与技能是机器人的工具箱。停用一个工具，机器人就不再调用它；改动对全部机器人生效。"));
+    dataJSON("/api/v1/bots/capabilities").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) {
+        body.appendChild(mbotSettingsFail(mbotErrMessage(res, "读不到能力设置")));
+        return;
+      }
+      var view = res.data || {};
+      if (view.warning) body.appendChild(mbotSettingsFail(view.warning));
+      var mcpCard = document.createElement("div");
+      mcpCard.className = "settings-card is-form";
+      var mcpTitle = document.createElement("div");
+      mcpTitle.className = "settings-card-title";
+      mcpTitle.textContent = "MCP 服务";
+      mcpCard.appendChild(mcpTitle);
+      var servers = view.mcp || [];
+      if (!servers.length) {
+        var none = document.createElement("p");
+        none.textContent = "还没有配置 MCP 服务。";
+        mcpCard.appendChild(none);
+      }
+      for (var i = 0; i < servers.length; i++) mcpCard.appendChild(mcpRow(servers[i], gen));
+      body.appendChild(mcpCard);
+      body.appendChild(mcpAddCard(gen));
+      var skillCard = document.createElement("div");
+      skillCard.className = "settings-card is-form";
+      var skillTitle = document.createElement("div");
+      skillTitle.className = "settings-card-title";
+      skillTitle.textContent = "技能";
+      skillCard.appendChild(skillTitle);
+      var skills = view.skills || [];
+      if (!skills.length) {
+        var noSkill = document.createElement("p");
+        noSkill.textContent = "还没有自定义技能。";
+        skillCard.appendChild(noSkill);
+      }
+      for (var s = 0; s < skills.length; s++) skillCard.appendChild(skillRow(skills[s], gen));
+      body.appendChild(skillCard);
+      body.appendChild(skillAddCard(gen));
+      if (view.builtin_disabled) {
+        body.appendChild(mbotSettingsIntro("内置工具当前停用了部分（builtin_disabled）。"));
+      }
+      loadUploadLimit(body, gen);
+
+      function mcpRow(server, gen) {
+        var line = document.createElement("div");
+        line.className = "capability-row";
+        var head = document.createElement("div");
+        head.className = "settings-card-title";
+        head.textContent = server.name || server.id;
+        var chip = document.createElement("span");
+        chip.className = "settings-status" + (server.disabled ? " is-danger" : " is-ok");
+        chip.textContent = server.disabled ? "已停用" : "启用中";
+        head.appendChild(chip);
+        if (server.builtin) {
+          var builtin = document.createElement("span");
+          builtin.className = "settings-status";
+          builtin.textContent = "内置";
+          head.appendChild(builtin);
+        }
+        if (server.secret_set) {
+          var secretChip = document.createElement("span");
+          secretChip.className = "settings-status";
+          secretChip.textContent = "已设密钥";
+          head.appendChild(secretChip);
+        }
+        line.appendChild(head);
+        var detail = document.createElement("p");
+        detail.className = "capability-detail";
+        detail.textContent = server.transport + (server.url ? " · " + server.url : "") + (server.command ? " · " + server.command + " " + (server.args || []).join(" ") : "");
+        line.appendChild(detail);
+        var actions = document.createElement("div");
+        actions.className = "settings-row";
+        var toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.textContent = server.disabled ? "启用" : "停用";
+        toggle.addEventListener("click", function () {
+          toggle.disabled = true;
+          dataJSON("/api/v1/bots/capabilities", mbotCapabilityToggleBody(server.id, !server.disabled), "PUT").then(function (res) {
+            if (gen !== settingsGen) return;
+            if (res.status >= 400) {
+              toggle.disabled = false;
+              return;
+            }
+            renderSettings("capability");
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            toggle.disabled = false;
+          });
+        });
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "danger";
+        del.textContent = "删除";
+        del.addEventListener("click", function () {
+          if (!window.confirm("删除 MCP 服务「" + (server.name || server.id) + "」？")) return;
+          del.disabled = true;
+          dataJSON("/api/v1/bots/capabilities", mbotCapabilityRemoveBody("mcp", server.id), "PUT").then(function (res) {
+            if (gen !== settingsGen) return;
+            if (res.status >= 400) {
+              del.disabled = false;
+              return;
+            }
+            renderSettings("capability");
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            del.disabled = false;
+          });
+        });
+        actions.appendChild(toggle);
+        actions.appendChild(del);
+        line.appendChild(actions);
+        return line;
+      }
+
+      function skillRow(skill, gen) {
+        var line = document.createElement("div");
+        line.className = "capability-row";
+        var head = document.createElement("div");
+        head.className = "settings-card-title";
+        head.textContent = skill.name;
+        line.appendChild(head);
+        if (skill.description) {
+          var detail = document.createElement("p");
+          detail.className = "capability-detail";
+          detail.textContent = skill.description;
+          line.appendChild(detail);
+        }
+        var actions = document.createElement("div");
+        actions.className = "settings-row";
+        var del = document.createElement("button");
+        del.type = "button";
+        del.className = "danger";
+        del.textContent = "删除";
+        del.addEventListener("click", function () {
+          if (!window.confirm("删除技能「" + skill.name + "」？")) return;
+          del.disabled = true;
+          dataJSON("/api/v1/bots/capabilities", mbotCapabilityRemoveBody("skill", skill.name), "PUT").then(function (res) {
+            if (gen !== settingsGen) return;
+            if (res.status >= 400) {
+              del.disabled = false;
+              return;
+            }
+            renderSettings("capability");
+          }).catch(function () {
+            if (gen !== settingsGen) return;
+            del.disabled = false;
+          });
+        });
+        actions.appendChild(del);
+        line.appendChild(actions);
+        return line;
+      }
+    }).catch(function () {
+      if (gen !== settingsGen) return;
+      body.appendChild(mbotSettingsFail("读不到能力设置"));
+    });
+  }
+
+  function mcpAddCard(gen) {
+    var card = document.createElement("div");
+    card.className = "settings-card is-form";
+    var title = document.createElement("div");
+    title.className = "settings-card-title";
+    title.textContent = "添加 MCP 服务";
+    card.appendChild(title);
+    var name = document.createElement("input");
+    name.type = "text";
+    name.placeholder = "名称";
+    var transport = document.createElement("select");
+    [["http", "HTTP（远程服务）"], ["stdio", "命令行（本机进程）"]].forEach(function (pair) {
+      var option = document.createElement("option");
+      option.value = pair[0];
+      option.textContent = pair[1];
+      transport.appendChild(option);
+    });
+    var url = document.createElement("input");
+    url.type = "text";
+    url.placeholder = "https://mcp.example.com/mcp";
+    var command = document.createElement("input");
+    command.type = "text";
+    command.placeholder = "例如 npx";
+    var args = document.createElement("input");
+    args.type = "text";
+    args.placeholder = "参数，用空格分隔";
+    var secret = document.createElement("input");
+    secret.type = "password";
+    secret.autocomplete = "new-password";
+    secret.placeholder = "密钥（可选）";
+    card.appendChild(mbotSettingsField("名称", name));
+    card.appendChild(mbotSettingsField("类型", transport));
+    card.appendChild(mbotSettingsField("服务地址", url));
+    card.appendChild(mbotSettingsField("命令", command));
+    card.appendChild(mbotSettingsField("参数", args));
+    card.appendChild(mbotSettingsField("密钥", secret));
+    function urlMode() { return transport.value !== "stdio"; }
+    function refreshMode() {
+      url.parentElement.style.display = urlMode() ? "" : "none";
+      command.parentElement.style.display = urlMode() ? "none" : "";
+      args.parentElement.style.display = urlMode() ? "none" : "";
+    }
+    transport.addEventListener("change", refreshMode);
+    refreshMode();
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = "添加";
+    var result = document.createElement("span");
+    result.className = "settings-save-result";
+    save.addEventListener("click", function () {
+      result.textContent = "";
+      result.classList.remove("is-error");
+      var server = {
+        id: name.value,
+        name: name.value,
+        transport: transport.value,
+        url: url.value,
+        command: command.value,
+        args: args.value,
+        secret: secret.value
+      };
+      if (!server.id.trim()) { result.textContent = "名称必填"; result.classList.add("is-error"); return; }
+      if (urlMode() && !/^https?:\/\//i.test(server.url.trim())) {
+        result.textContent = "服务地址要以 http(s):// 开头";
+        result.classList.add("is-error");
+        return;
+      }
+      if (!urlMode() && !server.command.trim()) {
+        result.textContent = "命令必填";
+        result.classList.add("is-error");
+        return;
+      }
+      save.disabled = true;
+      dataJSON("/api/v1/bots/capabilities", mbotCapabilityUpsertBody(server), "PUT").then(function (res) {
+        if (gen !== settingsGen) return;
+        if (res.status >= 400) {
+          save.disabled = false;
+          result.textContent = mbotErrMessage(res, "没有添加成功");
+          result.classList.add("is-error");
+          return;
+        }
+        renderSettings("capability");
+      }).catch(function () {
+        if (gen !== settingsGen) return;
+        save.disabled = false;
+        result.textContent = "网络不通，请再试一次";
+        result.classList.add("is-error");
+      });
+    });
+    var actions = document.createElement("div");
+    actions.className = "settings-row";
+    actions.appendChild(save);
+    actions.appendChild(result);
+    card.appendChild(actions);
+    return card;
+  }
+
+  function skillAddCard(gen) {
+    var card = document.createElement("div");
+    card.className = "settings-card is-form";
+    var title = document.createElement("div");
+    title.className = "settings-card-title";
+    title.textContent = "添加技能";
+    card.appendChild(title);
+    var name = document.createElement("input");
+    name.type = "text";
+    name.placeholder = "技能名";
+    var text = document.createElement("textarea");
+    text.placeholder = "给机器人的做法说明（正文）";
+    card.appendChild(mbotSettingsField("技能名", name));
+    card.appendChild(mbotSettingsField("正文", text));
+    var save = document.createElement("button");
+    save.type = "button";
+    save.className = "primary";
+    save.textContent = "添加";
+    var result = document.createElement("span");
+    result.className = "settings-save-result";
+    save.addEventListener("click", function () {
+      result.textContent = "";
+      result.classList.remove("is-error");
+      var skillName = name.value.trim();
+      var body = text.value.trim();
+      if (!skillName) { result.textContent = "技能名必填"; result.classList.add("is-error"); return; }
+      if (!body) { result.textContent = "正文必填"; result.classList.add("is-error"); return; }
+      save.disabled = true;
+      dataJSON("/api/v1/bots/capabilities", { upsert_skills: [{ name: skillName, body: body }] }, "PUT").then(function (res) {
+        if (gen !== settingsGen) return;
+        if (res.status >= 400) {
+          save.disabled = false;
+          result.textContent = mbotErrMessage(res, "没有添加成功");
+          result.classList.add("is-error");
+          return;
+        }
+        renderSettings("capability");
+      }).catch(function () {
+        if (gen !== settingsGen) return;
+        save.disabled = false;
+        result.textContent = "网络不通，请再试一次";
+        result.classList.add("is-error");
+      });
+    });
+    var actions = document.createElement("div");
+    actions.className = "settings-row";
+    actions.appendChild(save);
+    actions.appendChild(result);
+    card.appendChild(actions);
+    return card;
+  }
+
+  function loadUploadLimit(body, gen) {
+    dataJSON("/api/v1/bots/upload-limit").then(function (res) {
+      if (gen !== settingsGen) return;
+      if (res.status >= 400) return;
+      var view = res.data || {};
+      var card = document.createElement("div");
+      card.className = "settings-card is-form";
+      var title = document.createElement("div");
+      title.className = "settings-card-title";
+      title.textContent = "资料上传上限";
+      card.appendChild(title);
+      var input = document.createElement("input");
+      input.type = "number";
+      input.min = "1";
+      var hard = typeof view.hard_max_mb === "number" ? view.hard_max_mb : 0;
+      if (hard > 0) input.max = String(hard);
+      input.value = typeof view.setting_max_mb === "number" && view.setting_max_mb > 0 ? view.setting_max_mb : (view.max_mb || "");
+      var note = document.createElement("p");
+      note.className = "capability-detail";
+      note.textContent = hard > 0 ? "最大不超过 " + hard + " MB。" : "";
+      card.appendChild(mbotSettingsField("单文件上限（MB）", input));
+      if (hard > 0) card.appendChild(note);
+      var save = document.createElement("button");
+      save.type = "button";
+      save.className = "primary";
+      save.textContent = "保存";
+      var result = document.createElement("span");
+      result.className = "settings-save-result";
+      save.addEventListener("click", function () {
+        var value = parseInt(input.value, 10);
+        if (!(value > 0) || (hard > 0 && value > hard)) {
+          result.textContent = hard > 0 ? "要填 1 到 " + hard + " 之间的数字" : "要填一个大于 0 的数字";
+          result.classList.add("is-error");
+          return;
+        }
+        result.textContent = "";
+        result.classList.remove("is-error");
+        save.disabled = true;
+        dataJSON("/api/v1/bots/upload-limit", { max_mb: value }, "PUT").then(function (put) {
+          if (gen !== settingsGen) return;
+          save.disabled = false;
+          if (put.status >= 400) {
+            result.textContent = mbotErrMessage(put, "没有保存成功");
+            result.classList.add("is-error");
+            return;
+          }
+          result.textContent = "已保存。";
+        }).catch(function () {
+          if (gen !== settingsGen) return;
+          save.disabled = false;
+          result.textContent = "网络不通，请再试一次";
+          result.classList.add("is-error");
+        });
+      });
+      var actions = document.createElement("div");
+      actions.className = "settings-row";
+      actions.appendChild(save);
+      actions.appendChild(result);
+      card.appendChild(actions);
+      body.appendChild(card);
+    }).catch(function () {});
+  }
+
   function renderSettings(page) {
     var gen = ++settingsGen;
     var pages = mbotSettingsPages();
@@ -3966,12 +5287,26 @@
       return;
     }
     if (current === "credits") {
+      // 机器人对话消耗的是「MaClaw 官方」额度；/api/v1/bots/credits 报的是
+      // system-free 那一笔，不是官方钱包。两件事要说清，别让人对着 0 发懵。
+      var creditsNote = document.createElement("p");
+      creditsNote.textContent = "这里显示的是机器人免费额度（system-free），不是对话用的「MaClaw 官方」额度。官方额度用尽时，兑换额度、每日签到，或在「模型」页换用自己的模型服务。";
+      body.appendChild(creditsNote);
+      var creditsLinks = document.createElement("p");
+      var redeemLink = document.createElement("a");
+      redeemLink.href = "/get-credits/";
+      redeemLink.target = "_blank";
+      redeemLink.rel = "noopener";
+      redeemLink.textContent = "打开兑换中心";
+      redeemLink.className = "settings-inline-link";
+      creditsLinks.appendChild(redeemLink);
+      body.appendChild(creditsLinks);
       dataJSON("/api/v1/bots/credits").then(function (res) {
         if (gen !== settingsGen) return;
         renderSettingValue(body, res.data);
       }).catch(function () {
         if (gen !== settingsGen) return;
-        body.textContent = "读不到这一页";
+        body.appendChild(document.createTextNode("读不到这一页"));
       });
       return;
     }
@@ -4146,12 +5481,12 @@
       }).catch(function () {});
       return;
     }
+    if (current === "model") { renderModelSettings(body, gen); return; }
+    if (current === "search") { renderSearchSettings(body, gen); return; }
+    if (current === "permission") { renderControlModeSettings(body, gen); return; }
+    if (current === "im") { renderIMSettings(body, gen); return; }
+    if (current === "capability") { renderCapabilitySettings(body, gen); return; }
     var loads = {
-      model: "/api/v1/bots/llm",
-      capability: "/api/v1/bots/capabilities",
-      permission: "/api/v1/bots/control-mode",
-      search: "/api/v1/bots/search-engines",
-      im: "/api/v1/bots/im-settings",
       schedule: state.selected ? "/api/v1/bots/" + encodeURIComponent(state.selected) + "/schedules" : ""
     };
     if (!loads[current]) { body.textContent = title; return; }
@@ -4167,10 +5502,121 @@
   function loadBots() {
     dataJSON("/api/v1/bots").then(function (res) {
       state.bots = (res.data && (res.data.items || res.data.bots)) || [];
+      state.desktopQuota = (res.data && res.data.desktop_quota) || null;
       renderBots();
       updateComputerButton();
     }).catch(function () {});
   }
+
+  // ───────── 添加机器人 ─────────
+  // POST /api/v1/bots 与图形界面同一条路：名称必填，备注可选，运行位置
+  // 默认云端，选了节点就带 node_id。建完刷新列表并把新机器人选中。
+
+  function openBotCreate() {
+    var overlay = $("bot-create");
+    overlay.classList.remove("hidden");
+    $("bot-create-error").textContent = "";
+    $("bot-create-name").value = "";
+    $("bot-create-desc").value = "";
+    // 外观默认给一个没被占用的颜色和图形界面建 bot 的默认形状。
+    var look = botLookPicker(mbotSuggestBotColor(state.bots), "circle");
+    $("bot-create-look").textContent = "";
+    $("bot-create-look").appendChild(look.el);
+    state.createLook = look;
+    updateBotCreateQuota();
+    loadBotCreateComputers();
+    focusFirst(overlay, ["input", "select", "button"]);
+  }
+
+  function closeBotCreate() {
+    $("bot-create").classList.add("hidden");
+    restoreFocus();
+  }
+
+  function updateBotCreateQuota() {
+    var note = $("bot-create-quota");
+    note.classList.add("hidden");
+    note.textContent = "";
+    var quota = state.desktopQuota || {};
+    var limit = typeof quota.limit === "number" ? quota.limit : 0;
+    var used = typeof quota.used === "number" ? quota.used : 0;
+    if (limit > 0) {
+      note.textContent = "云端电脑额度：已用 " + used + " / " + limit + "。";
+      note.classList.remove("hidden");
+    }
+  }
+
+  function loadBotCreateComputers() {
+    var select = $("bot-create-node");
+    select.textContent = "";
+    var cloud = document.createElement("option");
+    cloud.value = "";
+    cloud.textContent = "云端";
+    select.appendChild(cloud);
+    dataJSON("/api/v1/bots/desktop-node").then(function (res) {
+      var rows = mbotSelectableComputers((res.data && (res.data.items || res.data.nodes)) || res.data || []);
+      for (var i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        if (!row || !row.id) continue;
+        var option = document.createElement("option");
+        option.value = row.id;
+        option.textContent = row.name || row.server_id || row.id;
+        select.appendChild(option);
+      }
+    }).catch(function () {});
+  }
+
+  function openBotCreateFromSettings() {
+    $("settings").classList.add("hidden");
+    state.lastFocus = null;
+    openBotCreate();
+  }
+
+  $("add-bot").addEventListener("click", function () {
+    state.lastFocus = $("add-bot");
+    openBotCreate();
+  });
+  $("bot-create-close").addEventListener("click", closeBotCreate);
+  $("bot-create-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var error = $("bot-create-error");
+    var name = $("bot-create-name").value.trim();
+    if (!name) { error.textContent = "先给机器人起个名字。"; return; }
+    var look = state.createLook || { color: function () { return ""; }, shape: function () { return ""; } };
+    var body = {
+      name: name,
+      description: $("bot-create-desc").value.trim(),
+      desktop: true,
+      color: look.color(),
+      shape: look.shape()
+    };
+    var nodeId = $("bot-create-node").value;
+    if (nodeId) body.node_id = nodeId;
+    var submit = $("bot-create-submit");
+    submit.disabled = true;
+    error.textContent = "";
+    dataJSON("/api/v1/bots", body, "POST").then(function (res) {
+      if (res.status >= 400) {
+        submit.disabled = false;
+        error.textContent = mbotErrMessage(res, "没有创建成功");
+        return;
+      }
+      var created = res.data || {};
+      closeBotCreate();
+      dataJSON("/api/v1/bots").then(function (list) {
+        state.bots = (list.data && (list.data.items || list.data.bots)) || [];
+        state.desktopQuota = (list.data && list.data.desktop_quota) || null;
+        renderBots();
+        updateComputerButton();
+        if (created.id) selectBot(created.id);
+      }).catch(function () {
+        loadBots();
+      });
+    }).catch(function () {
+      submit.disabled = false;
+      error.textContent = "网络不通，请再试一次";
+    });
+  });
 
   $("open-settings").addEventListener("click", function () {
     state.lastFocus = $("open-settings");
@@ -4185,6 +5631,10 @@
 
   function enterApp() {
     state.expired = false;
+    if (state.resendTimer) {
+      window.clearInterval(state.resendTimer);
+      state.resendTimer = 0;
+    }
     $("login").classList.add("hidden");
     $("app").classList.remove("hidden");
     applyLayout();

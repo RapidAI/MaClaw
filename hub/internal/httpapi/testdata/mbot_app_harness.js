@@ -4,6 +4,7 @@
 var mbotHarness = {
   calls: [],
   timers: [],
+  intervals: [],
   timerSeq: 0,
   sockets: [],
   decoders: [],
@@ -80,7 +81,22 @@ function mbotMatch(el, sel) {
   if (sel === "img.frame") return el.tagName === "img" && String(el.className || "").split(/\s+/).indexOf("frame") >= 0;
   var idm = /^\[data-id="([^"]*)"\]$/.exec(sel);
   if (idm) return !!(el.dataset && el.dataset.id === idm[1]);
+  // 类选择器：设置表单的分段按钮等按 class 找。
+  var clsm = /^\.[A-Za-z][\w-]*$/.exec(sel);
+  if (clsm) return String(el.className || "").split(/\s+/).indexOf(clsm[1]) >= 0;
   return false;
+}
+function mbotQueryAll(el, sel) {
+  var out = [];
+  (function walk(node) {
+    var kids = (node && node.children) || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (mbotMatch(kids[i], sel)) out.push(kids[i]);
+      var nested = mbotQueryAll(kids[i], sel);
+      for (var j = 0; j < nested.length; j++) out.push(nested[j]);
+    }
+  })(el);
+  return out;
 }
 function mbotQuery(el, sel) {
   var kids = (el && el.children) || [];
@@ -97,7 +113,12 @@ function mbotMakeEl(tag) {
     children: [],
     dataset: {},
     className: "",
-    style: {},
+    // 真浏览器的 CSSStyleDeclaration 有 set/removeProperty；徽章颜色
+    // --av 走这两条。普通赋值（background 等）仍是普通属性。
+    style: {
+      setProperty: function (name, value) { this[name] = value; },
+      removeProperty: function (name) { delete this[name]; }
+    },
     value: "",
     disabled: false,
     id: "",
@@ -113,6 +134,12 @@ function mbotMakeEl(tag) {
     _listeners: {},
     _text: ""
   };
+  // 真浏览器的元素有 querySelector(All)；设置表单等按 class 找节点。
+  el.querySelector = function (sel) {
+    var found = mbotQueryAll(el, sel);
+    return found.length ? found[0] : null;
+  };
+  el.querySelectorAll = function (sel) { return mbotQueryAll(el, sel); };
   el.setSelectionRange = function (start, end) {
     el.selectionStart = start;
     el.selectionEnd = end;
@@ -120,12 +147,13 @@ function mbotMakeEl(tag) {
   Object.defineProperty(el, "textContent", {
     configurable: true,
     get: function () {
-      if (el.children.length) {
-        var parts = [];
-        for (var i = 0; i < el.children.length; i++) parts.push(el.children[i].textContent);
-        return parts.join("");
-      }
-      return el._text;
+      // 真 DOM 的 textContent = 自身文本节点 + 子节点文本。此前只看子节点，
+      // 「先写文案再 append 子节点」的元素（设置表单的 label、卡片标题）
+      // 文案会凭空消失。
+      var parts = [];
+      if (el._text) parts.push(el._text);
+      for (var i = 0; i < el.children.length; i++) parts.push(el.children[i].textContent);
+      return parts.join("");
     },
     set: function (value) {
       el._text = value == null ? "" : String(value);
@@ -153,14 +181,20 @@ function mbotMakeEl(tag) {
   };
   el.appendChild = function (child) {
     child.parentNode = el;
+    child.parentElement = el;
     el.children.push(child);
     return child;
+  };
+  el.remove = function () {
+    if (el.parentNode) el.parentNode.removeChild(el);
+    if (el.parentElement) el.parentElement = null;
   };
   el.insertBefore = function (child, before) {
     var at = el.children.indexOf(before);
     if (at < 0) at = el.children.length;
     el.children.splice(at, 0, child);
     child.parentNode = el;
+    child.parentElement = el;
     return child;
   };
   el.removeChild = function (child) {
@@ -264,11 +298,25 @@ this.setTimeout = function (fn, ms) {
 this.clearTimeout = function (id) {
   mbotHarness.timers = mbotHarness.timers.filter(function (timer) { return timer.id !== id; });
 };
+// 间隔计时器另存一份（h264 的看门狗、登录重发的冷却），不混进 timeouts
+// 的断言集合里。
+this.setInterval = function (fn, ms) {
+  var id = ++mbotHarness.timerSeq;
+  mbotHarness.intervals.push({ id: id, fn: fn, ms: ms });
+  return id;
+};
+this.clearInterval = function (id) {
+  mbotHarness.intervals = mbotHarness.intervals.filter(function (timer) { return timer.id !== id; });
+};
 
 function mbotAnswer(rec) {
   var url = rec.url;
   var method = rec.method;
   if (url === "/api/mbot/session") return mbotHarness.sessionBody || { status: 200, data: { ok: true, kind: "session" } };
+  // 设置页的 GET 桩：设置浮层真实渲染时按 URL 取响应。
+  if (method === "GET" && mbotHarness.settingsBodies && Object.prototype.hasOwnProperty.call(mbotHarness.settingsBodies, url)) {
+    return mbotHarness.settingsBodies[url];
+  }
   if (url === "/api/v1/bots" && method === "GET") {
     return {
       status: 200,
@@ -1935,16 +1983,22 @@ if (detailPanel.textContent.indexOf("电脑") < 0 || detailPanel.textContent.ind
   throw new Error("the detail rows " + detailPanel.textContent);
 }
 
-// ---------- 放大 covers the workspace and Esc gives it back ----------
+// ---------- 放大开一个居中浮窗（暗纱垫底），Esc 或点纱收回 ----------
 var computerTab = mbotFind(document.getElementById("computer-tabs"), function (el) {
   return el.tagName === "button" && el.dataset.tab === "computer";
 }, "computer tab");
 mbotClick(computerTab);
 if (mbotHarness.sockets.length < 3) throw new Error("returning to the computer did not reconnect");
 mbotClick(document.getElementById("computer-expand"));
-if (document.getElementById("computer").dataset.fullscreen !== "1") throw new Error("expand did not cover the workspace");
+if (document.getElementById("computer").dataset.expanded !== "1") throw new Error("expand did not open the floating window");
+if (document.getElementById("computer-scrim").classList.contains("hidden")) throw new Error("expand did not show the scrim");
 mbotKey("Escape");
-if (document.getElementById("computer").dataset.fullscreen === "1") throw new Error("escape did not restore");
+if (document.getElementById("computer").dataset.expanded === "1") throw new Error("escape did not restore");
+if (!document.getElementById("computer-scrim").classList.contains("hidden")) throw new Error("escape did not hide the scrim");
+mbotClick(document.getElementById("computer-expand"));
+// 点暗纱也是收回。
+mbotClick(document.getElementById("computer-scrim"));
+if (document.getElementById("computer").dataset.expanded === "1") throw new Error("scrim click did not restore");
 mbotClick(document.getElementById("computer-watch"));
 var watchDrops = mbotHarness.calls.filter(function (call) {
   return call.method === "POST" && call.url === "/api/v1/bots/linux-1/desktop/control" && call.body && call.body.hold === false;
@@ -2125,3 +2179,246 @@ if (document.getElementById("thread").textContent.indexOf("我去查北京天气
   throw new Error("async 202 ack missing from mbot thread");
 }
 console.log("COMPUTER_APP socket=" + pictureSocket.url + " binaryType=" + pictureSocket.binaryType + " decoded=key drawImage=" + mbotHarness.paintCount + " live=" + canvas.dataset.live + " frameFirst={} frameNext=" + JSON.stringify(phoneFrames[1].body) + " delay=30000 wake=" + wakeCalls[0].url + " body=" + JSON.stringify(wakeCalls[0].body) + " asleep=这台电脑现在没开着");
+
+// ───────── 设置表单与画面韧性的纯函数断言（-e 脚本放不下，这里跑） ─────────
+
+// frame-ticket 的 view.html（本地电脑画面页）没有 /h264 可改：盲改最后
+// 一段会把 WS 打在截图接口上。这类页面交给 iframe 分支（pageKind=page），
+// socket 必须拒绝；其余页名照旧改写（兼容部署差异，失败有看门狗兜底）。
+if (mbotHandoffSocket("/api/v1/desktop-handoff/tok/view.html?view_only=1", "https://hub.example/mbot")) throw new Error("view.html got an h264 socket");
+if (mbotHandoffPageKind("/api/v1/desktop-handoff/tok/view.html?view_only=1", "https://hub.example/mbot") !== "page") throw new Error("view.html kind");
+if (mbotHandoffPageKind("/api/v1/desktop-handoff/tok/vnc.html", "https://hub.example/mbot") !== "vnc") throw new Error("vnc kind");
+if (mbotHandoffPageKind("/api/v1/desktop-handoff/tok/other.html", "https://hub.example/mbot") !== "") throw new Error("unknown kind");
+// 看门狗与重试节奏：数值集中，接管重建失败不再静默。
+if (mbotH264SilentStartMs() !== 10000 || mbotH264StaleFrameMs() !== 15000) throw new Error("watchdog");
+if (mbotH264MaxRetries() !== 3) throw new Error("max retries");
+if ([0, 2000, 5000, 8000, 8000].join(",") !== [1, 2, 3, 4, 9].map(mbotH264RetryDelayMs).join(",")) throw new Error("retry delays");
+// 模型保存体与校验：与服务端 normalizeCustomProvider 的清洗一致。
+const harnessLLM = mbotLLMSaveBody({ name: " 我的模型 ", url: "https://api.example.com/v1/", key: " sk-x ", model: " glm-4 ", protocol: "", wire_api: "" });
+if (harnessLLM.mode !== "custom" || harnessLLM.name !== "我的模型" || harnessLLM.url !== "https://api.example.com/v1" || harnessLLM.key !== "sk-x" || harnessLLM.model !== "glm-4" || harnessLLM.protocol !== "openai") throw new Error("llm body " + JSON.stringify(harnessLLM));
+if ("wire_api" in harnessLLM) throw new Error("empty wire_api kept");
+if (!mbotLLMCustomReady({ name: "", url: "https://x", model: "m", key: "k" }, null)) throw new Error("missing name");
+if (!mbotLLMCustomReady({ name: "n", url: "api.example.com", model: "m", key: "k" }, null)) throw new Error("bad url");
+if (!mbotLLMCustomReady({ name: "n", url: "https://x", model: "", key: "k" }, null)) throw new Error("missing model");
+if (!mbotLLMCustomReady({ name: "n", url: "https://x", model: "m", key: "" }, null)) throw new Error("missing key");
+if (mbotLLMCustomReady({ name: "n", url: "https://x", model: "m", key: "" }, { custom: true, sameName: true, keySet: true })) throw new Error("same-name blank key refused");
+const harnessRoles = mbotLLMRoleRows({ foreground: { model: "glm-4" }, grounder: { unused: true } });
+if (harnessRoles.length !== 5 || harnessRoles[0].label !== "前台交互" || !harnessRoles[0].set || harnessRoles[3].label !== "判定模型") throw new Error("role rows " + JSON.stringify(harnessRoles));
+if (harnessRoles[4].set) throw new Error("empty grounder marked set");
+// 搜索引擎保存体：整表替换，空 key 留空沿用，clear 列表随行。
+const harnessSearch = mbotSearchSaveBody("mainland", "smart", [
+  { id: "bing_cn", enabled: true, apiKey: "", transport: "api" },
+  { id: "brave", enabled: true, apiKey: " sk-b ", clearKey: true }
+]);
+if (harnessSearch.preset !== "mainland" || harnessSearch.mode !== "smart") throw new Error("search strategy");
+if (harnessSearch.engines.length !== 2 || harnessSearch.engines[0].id !== "bing_cn" || harnessSearch.engines[0].api_key !== "" || harnessSearch.engines[1].api_key !== "sk-b" || harnessSearch.engines[1].priority !== 2) throw new Error("search engines " + JSON.stringify(harnessSearch.engines));
+if (harnessSearch.clear_api_key_engine_ids.join(",") !== "brave") throw new Error("search clear");
+// IM patch：空密钥不进 patch（服务端口径：空 = 沿用），布尔照传。
+const harnessIMPatch = mbotIMPatchBody([
+  { key: "telegram_bot_enabled", value: true },
+  { key: "telegram_bot_token", value: "  " },
+  { key: "telegram_owner_chat_id", value: " 123 " }
+]);
+if (harnessIMPatch.patch.telegram_bot_enabled !== true || harnessIMPatch.patch.telegram_owner_chat_id !== "123") throw new Error("im patch " + JSON.stringify(harnessIMPatch));
+if ("telegram_bot_token" in harnessIMPatch.patch) throw new Error("blank secret in patch");
+// 能力：toggle / 删除 / 新增（http 给 url，stdio 拆参数，密钥可选）。
+if (JSON.stringify(mbotCapabilityToggleBody("m1", true)) !== JSON.stringify({ set_disabled: { m1: true } })) throw new Error("toggle");
+if (JSON.stringify(mbotCapabilityRemoveBody("skill", "s1")) !== JSON.stringify({ remove_skills: ["s1"] })) throw new Error("remove skill");
+if (JSON.stringify(mbotCapabilityRemoveBody("mcp", "m1")) !== JSON.stringify({ remove_mcp: ["m1"] })) throw new Error("remove mcp");
+const harnessHttpUpsert = mbotCapabilityUpsertBody({ id: " n1 ", name: " n1 ", transport: "http", url: "https://mcp.example.com", secret: " sk " });
+if (harnessHttpUpsert.upsert_mcp[0].transport !== "http" || harnessHttpUpsert.upsert_mcp[0].url !== "https://mcp.example.com" || harnessHttpUpsert.upsert_mcp[0].auth_secret !== "sk" || harnessHttpUpsert.upsert_mcp[0].command) throw new Error("http upsert " + JSON.stringify(harnessHttpUpsert));
+const harnessStdioUpsert = mbotCapabilityUpsertBody({ id: "n2", name: "n2", transport: "stdio", command: " npx ", args: " -y  @playwright/mcp " });
+if (harnessStdioUpsert.upsert_mcp[0].transport !== "stdio" || harnessStdioUpsert.upsert_mcp[0].command !== "npx" || harnessStdioUpsert.upsert_mcp[0].args.join("|") !== "-y|@playwright/mcp" || harnessStdioUpsert.upsert_mcp[0].url) throw new Error("stdio upsert " + JSON.stringify(harnessStdioUpsert));
+// 额度类文案认得出来，别把别的报错也挂上「怎么办」。
+for (const harnessQuota of ["MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。", "模型服务 支付或额度问题：Insufficient Balance", "当前账号额度不足"]) {
+  if (mbotQuotaHint(harnessQuota) !== "quota") throw new Error("quota miss " + harnessQuota);
+}
+if (mbotQuotaHint("这条没做成：工具坏了。你说一声我再试一次。")) throw new Error("quota false positive");
+console.log("SETTINGS_FORMS ok");
+
+// ───────── 徽章外观：与图形界面同一套色盘与形状 ─────────
+if (mbotBotColors().length !== 10 || mbotBotColors()[0] !== "#16a34a") throw new Error("palette " + mbotBotColors().join(","));
+if (mbotBotShapes().length !== 6 || mbotBotShapes()[0].id !== "circle" || mbotBotShapes()[0].label !== "圆形") throw new Error("shapes");
+if (mbotBotShapeLabel("leaf") !== "叶子" || mbotBotShapeLabel("nope") !== "") throw new Error("shape label");
+if (mbotSuggestBotColor([{ color: "#16A34A" }, { color: "#2563eb" }]) !== "#7c3aed") throw new Error("suggest skips used");
+if (mbotSuggestBotColor([]) !== "#16a34a") throw new Error("suggest empty");
+if (mbotSuggestBotColor(mbotBotColors().map(function (c) { return { color: c }; })) !== "#16a34a") throw new Error("suggest exhausted");
+console.log("BOT_LOOK ok");
+
+// ───────── 设置页真实渲染：把表单 DOM 构建路径跑一遍 ─────────
+// 这些页的构建代码（表单、行、按钮）以前没有任何执行路径；这里真的
+// 渲染并操作一遍，抓 undefined 引用、拼接错误和事件里的逻辑断点。
+
+mbotHarness.settingsBodies = {
+  "/api/v1/bots/llm": {
+    status: 200,
+    data: {
+      mode: "default", choice: "default", stored: false, key_set: false,
+      effective: {
+        foreground: { model: "glm-4.6", name: "hub-llm", official: true },
+        background: { model: "glm-4.6" },
+        computer_use: {},
+        grounder: { unused: true },
+        decision: { inherit: true }
+      }
+    }
+  },
+  "/api/v1/bots/search-engines": {
+    status: 200,
+    data: {
+      preset: "mainland", mode: "priority",
+      engines: [
+        { id: "bing_cn", name: "必应", enabled: true, priority: 1, transport: "api", needs_api_key: false, has_api_key: false },
+        { id: "brave", name: "Brave", enabled: false, priority: 2, transport: "api", needs_api_key: true, has_api_key: true }
+      ],
+      default_engine_ids: ["bing_cn"]
+    }
+  },
+  "/api/v1/bots/control-mode": { status: 200, data: { control_mode: "ask" } },
+  "/api/v1/bots/im-settings": {
+    status: 200,
+    data: { config: { im_progress_nudge_enabled: true }, configured: { telegram: true }, status: { telegram: { running: true } }, warning: "" }
+  },
+  "/api/v1/bots/capabilities": {
+    status: 200,
+    data: {
+      mcp: [{ id: "mcp-1", name: "Playwright", transport: "http", url: "https://mcp.example.com/mcp", disabled: false, builtin: false, secret_set: true }],
+      skills: [{ name: "周报写法", description: "周报的固定结构" }],
+      builtin_disabled: false, warning: ""
+    }
+  },
+  "/api/v1/bots/upload-limit": { status: 200, data: { max_mb: 25, min_mb: 1, setting_max_mb: 25, hard_max_mb: 100 } },
+  "/api/v1/bots/desktop-node": { status: 200, data: { nodes: [{ id: "node-1", name: "我的电脑", server_id: "srv-1" }] } }
+};
+
+function mbotSettingsNav(label) {
+  var nav = document.getElementById("settings-nav");
+  mbotClick(mbotFind(nav, function (el) { return el.tagName === "button" && el.textContent === label; }, label));
+  return document.getElementById("settings-body");
+}
+function mbotButtonIn(host, text, label) {
+  return mbotFind(host, function (el) { return el.tagName === "button" && el.textContent === text; }, label || text);
+}
+function mbotCalls(method, url) {
+  return mbotHarness.calls.filter(function (call) { return call.method === method && call.url === url; });
+}
+
+mbotClick(document.getElementById("open-settings"));
+var settingsBody = document.getElementById("settings-body");
+if (settingsBody.textContent.indexOf("退出") < 0) throw new Error("account page did not render");
+
+// 机器人页：添加卡片 + 每张机器卡带外观选择器。
+var botsBody = mbotSettingsNav("机器人");
+if (botsBody.textContent.indexOf("添加机器人") < 0) throw new Error("bots add card missing");
+(function (found) { if (!found) throw new Error("bot look picker missing"); })(
+  mbotFind(botsBody, function (el) { return String(el.className || "").indexOf("bot-look-row") >= 0; }, "look row")
+);
+if (botsBody.textContent.indexOf("外观") < 0) throw new Error("look label missing");
+
+// 模型页：默认模式摆出角色行；切自定义出表单；空表单保存被校验拦下；
+// 填齐再保存，PUT 带清洗后的体，成功后提示。
+var modelBody = mbotSettingsNav("模型");
+if (modelBody.textContent.indexOf("前台交互") < 0) throw new Error("default role rows missing");
+if (modelBody.textContent.indexOf("定位模型") < 0) throw new Error("grounder row missing");
+mbotClick(mbotButtonIn(modelBody, "自定义", "custom seg"));
+if (modelBody.textContent.indexOf("提供方名称") < 0) throw new Error("custom llm form missing");
+var llmSave = mbotButtonIn(modelBody, "保存", "llm save");
+mbotClick(llmSave);
+if (modelBody.textContent.indexOf("提供方名称必填") < 0) throw new Error("llm validation did not run");
+var llmFields = [];
+(function walkInputs(el) {
+  var kids = el.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    if (kids[i].tagName === "input") llmFields.push(kids[i]);
+    walkInputs(kids[i]);
+  }
+})(modelBody);
+if (llmFields.length < 4) throw new Error("llm fields " + llmFields.length);
+llmFields[0].value = " 我的模型 ";
+llmFields[1].value = "https://api.example.com/v1/";
+llmFields[2].value = " sk-x ";
+llmFields[3].value = " glm-4 ";
+mbotClick(llmSave);
+var llmPuts = mbotCalls("PUT", "/api/v1/bots/llm");
+if (!llmPuts.length || llmPuts[llmPuts.length - 1].body.name !== "我的模型" || llmPuts[llmPuts.length - 1].body.url !== "https://api.example.com/v1" || llmPuts[llmPuts.length - 1].body.key !== "sk-x") {
+  throw new Error("llm save body " + JSON.stringify(llmPuts.length && llmPuts[llmPuts.length - 1].body));
+}
+if (modelBody.textContent.indexOf("已保存") < 0) throw new Error("llm save result missing");
+
+// 搜索引擎页：引擎行渲染；保存把整表 PUT 出去（含未改动的行）。
+var searchBody = mbotSettingsNav("搜索引擎");
+if (searchBody.textContent.indexOf("必应") < 0 || searchBody.textContent.indexOf("Brave") < 0) throw new Error("engine rows missing");
+mbotClick(mbotButtonIn(searchBody, "保存", "search save"));
+var searchPuts = mbotCalls("PUT", "/api/v1/bots/search-engines");
+if (!searchPuts.length || !searchPuts[searchPuts.length - 1].body.engines || searchPuts[searchPuts.length - 1].body.engines.length !== 2) {
+  throw new Error("search save body " + JSON.stringify(searchPuts.length && searchPuts[searchPuts.length - 1].body));
+}
+
+// 权限页：切段即保存。
+var permBody = mbotSettingsNav("权限");
+mbotClick(mbotButtonIn(permBody, "完全控制", "full seg"));
+var permPuts = mbotCalls("PUT", "/api/v1/bots/control-mode");
+if (!permPuts.length || permPuts[permPuts.length - 1].body.control_mode !== "full") {
+  throw new Error("control mode put " + JSON.stringify(permPuts.length && permPuts[permPuts.length - 1].body));
+}
+
+// IM 页：五个通道卡；Telegram 卡的启用开关保存进 patch。
+var imBody = mbotSettingsNav("IM");
+var imCards = 0;
+(function countCards(el) {
+  var kids = el.children || [];
+  for (var i = 0; i < kids.length; i++) {
+    if (String(kids[i].className || "").split(/\s+/).indexOf("settings-card") >= 0) imCards += 1;
+    countCards(kids[i]);
+  }
+})(imBody);
+if (imCards !== 5) throw new Error("im channel cards " + imCards);
+var imSave = mbotButtonIn(imBody, "保存", "im save");
+mbotClick(imSave);
+var imPuts = mbotCalls("PUT", "/api/v1/bots/im-settings");
+if (!imPuts.length || typeof imPuts[imPuts.length - 1].body.patch.telegram_bot_enabled !== "boolean") {
+  throw new Error("im patch " + JSON.stringify(imPuts.length && imPuts[imPuts.length - 1].body));
+}
+
+// 能力页：MCP 行 + 技能行 + 上传上限；停用按钮发 set_disabled。
+var capBody = mbotSettingsNav("能力与上传");
+if (capBody.textContent.indexOf("Playwright") < 0 || capBody.textContent.indexOf("周报写法") < 0) throw new Error("capability rows missing");
+if (capBody.textContent.indexOf("资料上传上限") < 0) throw new Error("upload limit card missing");
+mbotClick(mbotButtonIn(capBody, "停用", "mcp toggle"));
+var capPuts = mbotCalls("PUT", "/api/v1/bots/capabilities");
+if (!capPuts.length || capPuts[capPuts.length - 1].body.set_disabled["mcp-1"] !== true) {
+  throw new Error("capability toggle " + JSON.stringify(capPuts.length && capPuts[capPuts.length - 1].body));
+}
+
+// 余额页：讲清官方额度和 system-free 是两笔。
+var creditsBody2 = mbotSettingsNav("余额");
+if (creditsBody2.textContent.indexOf("官方") < 0) throw new Error("credits note missing");
+
+// 电脑页：desktop-node 列表渲染。
+var computerSettingsBody = mbotSettingsNav("电脑");
+if (computerSettingsBody.textContent.indexOf("我的电脑") < 0) throw new Error("desktop node list missing");
+
+// 从机器人页的添加卡片进创建浮层：填名字提交，POST 出去后浮层关闭。
+mbotSettingsNav("机器人");
+mbotClick(mbotButtonIn(document.getElementById("settings-body"), "添加机器人", "bots add card button"));
+var createForm = document.getElementById("bot-create-form");
+if (document.getElementById("bot-create").className.indexOf("hidden") >= 0) throw new Error("create overlay did not open");
+if (document.getElementById("bot-create-node").children.length !== 2) throw new Error("create node options " + document.getElementById("bot-create-node").children.length);
+(function (found) { if (!found) throw new Error("create look picker missing"); })(
+  mbotFind(document.getElementById("bot-create-look"), function (el) { return String(el.className || "").indexOf("bot-look-row") >= 0; }, "create look row")
+);
+document.getElementById("bot-create-name").value = "新机器人";
+(function (listeners) {
+  if (!listeners || !listeners.length) throw new Error("create form submit missing");
+  listeners[0]({ preventDefault: function () {} });
+})(createForm._listeners && createForm._listeners.submit);
+var createPosts = mbotCalls("POST", "/api/v1/bots");
+if (!createPosts.length || createPosts[createPosts.length - 1].body.name !== "新机器人" || createPosts[createPosts.length - 1].body.desktop !== true) {
+  throw new Error("create post " + JSON.stringify(createPosts.length && createPosts[createPosts.length - 1].body));
+}
+if (document.getElementById("bot-create").className.indexOf("hidden") < 0) throw new Error("create overlay did not close");
+
+// 关掉设置浮层，把页面放回干净状态。
+mbotClick(document.getElementById("settings-close"));
+if (document.getElementById("settings").className.indexOf("hidden") < 0) throw new Error("settings did not close");
+console.log("SETTINGS_PAGES ok");

@@ -898,9 +898,8 @@ export function BubaoWorkbench({
     // 不能把它们当成「新到的」再播一遍。挂载时先把已存在的最大序号吃进
     // 播报指针；这一步必须排在下面「汇报转气泡」的 effect 之前 —— 挂载
     // 那一轮 drain 出来的汇报是真正的新消息，初始化不能把它们吃掉。
-    // 它只兜盖子重开那一路：程序刚启动时存档比挂载后到，指针初始化时
-    // 还是空的 —— 那一路靠水合行自带的 fromArchive 标记挡（见下面的
-    // 播报 effect）。
+    // 程序刚启动那一路（存档比挂载后到）不用挡：启动清屏不装回旧对话，
+    // 水合落定后出现的气泡都是本轮新到的（见下面的播报 effect）。
     const spokenIdsRef = useRef<Set<number>>(new Set());
     // 模型的话迟到时，语音最多等这么久就先说宿主那句。
     const voiceDeadlinesRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
@@ -939,8 +938,7 @@ export function BubaoWorkbench({
     // the host sentence would leave the voice out of sync with the text. The
     // spoken set walks message ids, so 清屏 resets the array without rewinding
     // it, and a bubble that landed while the switch was off stays silent.
-    // 水合回来的历史（fromArchive）不播：程序刚打开时盖子先挂载、存档后到，
-    // 上面的指针初始化吃不到它们 —— 靠标记跳过，才守得住「只念新到的」。
+    // 启动清屏之后存档不装回：本轮出现的每一条都是新到的，照常播。
     useEffect(() => {
         // 语音走全量，不走线程：布宝的声音是布宝的声音，不是某条线的。
         // 分道只管眼睛看到哪几条 —— 别的线上刚来的那一句，用户照样听得见。
@@ -948,7 +946,6 @@ export function BubaoWorkbench({
             if (bubble.composing) continue;
             // 等结果的那一条还没有话可说：念出来是空的，也不该占掉播报指针。
             if (bubble.thinking) continue;
-            if (bubble.fromArchive) continue;
             if (spokenIdsRef.current.has(bubble.id)) continue;
             spokenIdsRef.current.add(bubble.id);
             if (!voiceOnRef.current) continue;

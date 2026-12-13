@@ -5,7 +5,7 @@
 # The tag is the sweep tag under artifacts/ on the DGX Spark (the sweep
 # writes head_<tag>.json, report_<tag>.json and parity_<tag>.json).
 
-param([string]$Tag = "base")
+param([string]$Tag = "base", [string]$DgxHost = "192.168.1.201")
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
@@ -13,8 +13,14 @@ $art = Join-Path $PSScriptRoot "artifacts"
 $putty = Join-Path $root "tools\putty"
 $plink = Join-Path $putty "PLINK.EXE"
 $pscp = Join-Path $putty "PSCP.EXE"
-$hostKey = "ssh-ed25519 255 SHA256:NiRPe375RNf/FAuB87kcqGO/eEa2vDyJHJoFZ/0iM/g"
-$dgx = "znsoft@192.168.1.201"
+# The two dgx sparks have different host keys.
+$hostKeys = @{
+    "192.168.1.201" = "ssh-ed25519 255 SHA256:NiRPe375RNf/FAuB87kcqGO/eEa2vDyJHJoFZ/0iM/g"
+    "192.168.1.202" = "ssh-ed25519 255 SHA256:Z6EAfb/G3QB8BeEBXVExWgNGaUDeToRt+y/icdxhpXs"
+}
+if (-not $hostKeys.ContainsKey($DgxHost)) { throw "unknown dgx spark: $DgxHost" }
+$hostKey = $hostKeys[$DgxHost]
+$dgx = "znsoft@$DgxHost"
 $dgxRoot = "/home/znsoft/id_data/experiments/intent_decision"
 
 if (-not $env:MACLAW_DGX_PASSWORD) { throw "set MACLAW_DGX_PASSWORD first" }

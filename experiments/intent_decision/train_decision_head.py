@@ -168,7 +168,13 @@ CF_WEIGHT = 1.0
 
 def candidate_slice(state):
     """The dynamic candidate list for one state, in a stable order."""
-    cands = [("chat", ""), ("new", ""), ("status", "")]
+    cands = [("chat", ""), ("new", "")]
+    # "How far along is it" is only a question when something is running.
+    # With no task running there is no status to report, so the candidate
+    # is not on the table - the slice is rebuilt from the state, and the
+    # state says there is nothing to ask about.
+    if state:
+        cands.append(("status", ""))
     for t in state:
         for a in PER_TASK_ACTIONS:
             cands.append((a, t))
@@ -177,12 +183,47 @@ def candidate_slice(state):
 
 
 class Head(nn.Module):
-    def __init__(self, dim, hidden, mean=None, invscale=None):
+    def __init__(self, dim, hidden, mean=None, invscale=None, enc_hidden=0):
         super().__init__()
         self.dim = dim
         self.actions = nn.Parameter(torch.randn(len(ACTIONS), dim) * 0.02)
         self.mlp = nn.Sequential(nn.Linear(NSTATE, hidden), nn.ReLU(), nn.Linear(hidden, 1))
         self.bias = nn.Parameter(torch.zeros(len(ACTIONS)))
+        # The TEXT encoder: a two layer MLP over the standardised
+        # utterance, added to the linear probe as a residual.
+        #
+        # The probe is ONE linear map from 1024 dimensions to seven
+        # actions, and it has to carry every distinction the words
+        # make - including the ones the corpus says are one word apart
+        # ("port is 22" against "change the port to 22"). A single
+        # linear map cannot carve that boundary out of a space where
+        # the two sentences are neighbours. The encoder gives the head
+        # a non-linear read of the same vector, and the probe stays as
+        # the residual baseline, so the encoder can only add to it.
+        self.enc_hidden = int(enc_hidden)
+        if self.enc_hidden > 0:
+            self.enc1 = nn.Linear(dim, self.enc_hidden)
+            self.enc2 = nn.Linear(self.enc_hidden, len(ACTIONS))
+            # The encoder starts as a small residual: the head begins
+            # where the linear probe was and learns away from it.
+            nn.init.normal_(self.enc2.weight, std=0.01)
+            nn.init.zeros_(self.enc2.bias)
+        # Which blocks are LIVE. A block that is switched off has to
+        # contribute exactly nothing - not its random initialisation.
+        self.use_corr = True
+        self.use_gate = True
+        self.use_enc = self.enc_hidden > 0
+        # The state gate: one offset per action and per running-state.
+        #
+        # The corpus says things the cosines cannot express: a fresh order
+        # and a continuation of the running task are the SAME sentence, and
+        # the only thing that separates them is whether something is
+        # running. "How far along is it" only makes sense while a task
+        # runs; "this belongs to the task that is already running" only
+        # makes sense while one runs. A table of per-action offsets over
+        # the running-state says exactly that, in a form the gradient can
+        # find.
+        self.gate = nn.Parameter(torch.zeros(len(ACTIONS), 2))
         self.register_buffer("mean", torch.zeros(dim))
         self.register_buffer("invscale", torch.ones(dim))
         if mean is not None:
@@ -199,6 +240,15 @@ class Head(nn.Module):
         Pe = P.unsqueeze(1)                      # [B,1,D]
         has = (V.abs().sum(-1) > 0).to(U.dtype)  # [B,K]
         f0 = (Use * Wa).sum(-1)                  # [B,K]
+        # The encoder reads the utterance ONCE, not once per slot: the
+        # utterance does not depend on which action is being scored.
+        if self.use_enc and self.enc_hidden > 0:
+            h = F.relu(self.enc1(Us))            # [B,H]
+            e = self.enc2(h)                     # [B,7]
+            # gather, not e[:, A]: a two dimensional index after a slice
+            # keeps the sliced dimension, so e[:, A] would be [B,B,K]
+            # instead of [B,K].
+            f0 = f0 + e.gather(1, A)             # [B,K]
         raw1 = (Ue * V).sum(-1)                  # cos(u, task), unmasked
         f1 = raw1 * has
         f2 = (Use * Vs * Wa).sum(-1) * has
@@ -235,8 +285,12 @@ class Head(nn.Module):
         # supplement of THIS task".
         oh = F.one_hot(A, num_classes=len(ACTIONS)).to(state.dtype)   # [B,K,7]
         state = torch.cat([state, f0b, glob, oh], dim=-1)     # [B,K,18]
-        corr = self.mlp(state).squeeze(-1)       # [B,K]
-        s = f0 + corr + self.bias[A]
+        corr = self.mlp(state).squeeze(-1) if self.use_corr else torch.zeros_like(f0)
+        # the gate is a property of the row, so every slot of the row
+        # reads the same column
+        gate_col = (n_slots > 0).to(torch.long).unsqueeze(1).expand(-1, A.shape[1])
+        gate = self.gate[A, gate_col] if self.use_gate else torch.zeros_like(f0)
+        s = f0 + corr + self.bias[A] + gate
         return s * M + (M - 1.0) * 1e4
 
 
@@ -317,24 +371,25 @@ def build_dataset():
             is_primary = bool(tid) and ins["state"] == [tid]
         else:
             is_primary = (not ins["state"]) and target == action
+        # A counterfactual row is a fresh order stated while something is
+        # running. The real ones carry the same invention as the teacher's:
+        # both say "the words look like an order, so it is an order, even
+        # with a task running". They are the only thing that keeps the
+        # state gate from turning into "a task is running, so everything
+        # is a continuation" - and they are also the only thing that can
+        # take the gate away again.
+        is_cf = bool(ins.get("source") == "real" and not is_primary) or bool(
+            ins.get("source") == "synthetic" and action == "new" and ins.get("state"))
         out.append({
             "utt": ins["utt"],
             "idx": ins["idx"],
+            "text": ins.get("text", ""),
             "u": u,
             "state": list(ins.get("state", [])),
             "cands": cands,
             "ids": ids,
             "target": ids.index(target),
-            # The counterfactual rows are the ones that put a running task
-            # next to a fresh order and still say "new". They are the only
-            # thing that keeps the state gate from turning into "a task is
-            # running, so everything is a continuation", and they are also
-            # the only thing that can take the gate away again. How hard
-            # they push is a knob: the corpus says the person continued,
-            # and the counterfactuals are the model's own guess at the
-            # case the corpus does not cover.
-            "weight": float(ins.get("weight", 1.0)) * (
-                CF_WEIGHT if (ins.get("source") == "real" and not is_primary) else 1.0),
+            "weight": float(ins.get("weight", 1.0)) * (CF_WEIGHT if is_cf else 1.0),
             "ambiguous": bool(ins.get("ambiguous")),
             "source": ins.get("source", "real"),
             "action": action,
@@ -567,20 +622,50 @@ def per_class(pred, gold, classes):
     return out
 
 
-def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=None):
+def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=None,
+         gate_lr=None, corr_lr=None, enc_lr=None):
     """One training phase over a fixed set of rows.
 
     probe_only trains the action probe and the bias alone - the shape of
     the fixed linear head. The correction has nothing to learn without a
     state, so it stays at its initialisation.
+
+    The state parts get their own learning rates. The probe's logits are
+    an order of magnitude larger than the correction it has to cancel, and
+    the fine-tune stage is short (a few thousand steps), so a single
+    shared rate leaves the correction and the gate stuck near zero - the
+    model then never learns what the state means, only what the words
+    mean.
     """
     if len(idx) == 0 or epochs <= 0:
         return model
-    if probe_only:
-        params = [model.actions, model.bias]
-    else:
-        params = list(model.parameters())
-    opt = torch.optim.Adam(params, lr=lr, weight_decay=l2)
+    corr_lr = 0.0 if corr_lr is None else float(corr_lr)
+    gate_lr = 0.0 if gate_lr is None else float(gate_lr)
+    enc_lr = 0.0 if enc_lr is None else float(enc_lr)
+    # Which blocks are LIVE. A block that is switched off contributes
+    # EXACTLY nothing.
+    #
+    # This is what made the round-2 numbers unreadable: a parameter
+    # group that is not in the optimizer is not "frozen", it is
+    # UNTRAINED - and an untrained correction MLP still sits in the
+    # forward pass, adding its random initialisation to every score.
+    # The round-2 winner ran with corr-lr 0, so the state correction
+    # was noise and every state gain came from the candidate slice
+    # alone. Now a frozen block is switched off, and a trained block is
+    # always inside an optimizer.
+    model.use_corr = (not probe_only) and corr_lr > 0
+    model.use_gate = (not probe_only) and gate_lr > 0
+    model.use_enc = (model.enc_hidden > 0) and enc_lr > 0
+    enc_params = []
+    if model.enc_hidden > 0:
+        enc_params = list(model.enc1.parameters()) + list(model.enc2.parameters())
+    groups = [{"params": [model.actions, model.bias], "lr": lr}]
+    if enc_params:
+        groups.append({"params": enc_params, "lr": enc_lr})
+    if not probe_only:
+        groups.append({"params": list(model.mlp.parameters()), "lr": corr_lr})
+        groups.append({"params": [model.gate], "lr": gate_lr})
+    opt = torch.optim.Adam(groups, lr=lr, weight_decay=l2)
     g = torch.Generator(device="cpu").manual_seed(seed)
     for ep in range(epochs):
         model.train()
@@ -615,7 +700,9 @@ def train_stages(model, pk, items, cfg, seed, stage_epoch, stage_lr, probe_only=
         # and the head under-predicts "new" - which is the commonest thing
         # people say. The class weights undo the mix, not the content.
         cw = class_weights(pk, idx)
-    return fit(model, pk, idx, stage_epoch, stage_lr, cfg["l2"], seed, cw, probe_only)
+    return fit(model, pk, idx, stage_epoch, stage_lr, cfg["l2"], seed, cw, probe_only,
+               gate_lr=cfg.get("gate_lr"), corr_lr=cfg.get("corr_lr"),
+               enc_lr=cfg.get("enc_lr"))
 
 
 def train_real(model, pk, items, cfg, seed):
@@ -663,10 +750,16 @@ def train_real(model, pk, items, cfg, seed):
         if i in real_set:
             wmul[i] = cfg["real_weight"]
     return fit(model, pk, mix, cfg["finetune_epochs"], cfg["finetune_lr"], cfg["l2"], seed + 7,
-               None, False, wmul)
+               None, False, wmul, gate_lr=cfg.get("gate_lr"), corr_lr=cfg.get("corr_lr"),
+               enc_lr=cfg.get("enc_lr"))
 
 
 def main():
+    # The dataset directory can be pointed somewhere else. The vectors of
+    # this machine and the vectors of a dgx spark are not bit for bit the
+    # same, so the head that ships is trained on the production vectors
+    # and kept apart from the screening runs that use the dgx ones.
+    global DATA
     ap = argparse.ArgumentParser()
     ap.add_argument("--pretrain-epochs", type=int, default=60)
     ap.add_argument("--state-epochs", type=int, default=40)
@@ -684,16 +777,31 @@ def main():
     ap.add_argument("--ported-in-state", type=int, default=0,
                     help="train the state stages on the ported corpus too "
                          "(its tasks are random, so it teaches the probe, not the state)")
+    ap.add_argument("--gate-lr", type=float, default=0.01,
+                    help="learning rate of the state gate")
+    ap.add_argument("--corr-lr", type=float, default=0.003,
+                    help="learning rate of the state correction")
+    ap.add_argument("--enc-hidden", type=int, default=0,
+                    help="width of the text MLP encoder (0 = linear probe only)")
+    ap.add_argument("--enc-lr", type=float, default=0.0,
+                    help="learning rate of the text encoder (0 = the encoder is off)")
     ap.add_argument("--balance", type=int, default=1,
                     help="class-balance the teacher corpus in the state stages")
     ap.add_argument("--cf-weight", type=float, default=1.0,
                     help="how much the counterfactual real rows weigh "
                          "(a fresh order while a task is running)")
+    ap.add_argument("--data", default=DATA,
+                    help="the dataset directory (default: the data "
+                         "directory of this checkout)")
     ap.add_argument("--device", default="auto")
+    ap.add_argument("--no-control", action="store_true",
+                    help="skip the fixed-classifier control (the screening "
+                         "runs do not need it; the report does, once)")
     ap.add_argument("--out", default=os.path.join(OUT, "decision_head.json"))
     ap.add_argument("--report", default=os.path.join(OUT, "train_report.json"))
     ap.add_argument("--parity", default=os.path.join(OUT, "parity.json"))
     args = ap.parse_args()
+    DATA = args.data
     torch.manual_seed(args.seed)
     os.makedirs(OUT, exist_ok=True)
     global CF_WEIGHT
@@ -727,6 +835,11 @@ def main():
         "ported_in_state": args.ported_in_state,
         "balance": args.balance,
         "cf_weight": args.cf_weight,
+        "gate_lr": args.gate_lr,
+        "corr_lr": args.corr_lr,
+        "enc_hidden": args.enc_hidden,
+        "enc_lr": args.enc_lr,
+        "no_control": bool(args.no_control),
     }
     folds = args.folds
     oof = {}
@@ -736,27 +849,35 @@ def main():
         stage_items = tr + (fixed_rows if cfg["ported_in_state"] else [])
         # ---- the dynamic model -----------------------------------------
         pk = Packed(stage_items, tvec).to(device)
-        model = Head(pk.dim, cfg["hidden"], mean.to(device), invscale.to(device)).to(device)
+        model = Head(pk.dim, cfg["hidden"], mean.to(device), invscale.to(device),
+                     enc_hidden=cfg["enc_hidden"]).to(device)
         stage1(model, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
         train_stages(model, pk, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"])
         train_real(model, pk, stage_items, cfg, cfg["seed"] + f)
         # ---- the fixed classifier: same rows, same stages, no state -----
-        pk_f = Packed(stage_items, tvec, fixed=True).to(device)
-        fixed = Head(pk_f.dim, cfg["hidden"], mean.to(device), invscale.to(device)).to(device)
-        stage1(fixed, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
-        train_stages(fixed, pk_f, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"],
-                     probe_only=True)
-        train_real(fixed, pk_f, stage_items, cfg, cfg["seed"] + f)
+        # It is the control the report needs, and it costs as much as
+        # the dynamic model. The screening runs skip it and the winner
+        # is re-run with it.
+        fixed = None
+        pk_f = None
+        if not cfg["no_control"]:
+            pk_f = Packed(stage_items, tvec, fixed=True).to(device)
+            fixed = Head(pk_f.dim, cfg["hidden"], mean.to(device), invscale.to(device),
+                         enc_hidden=cfg["enc_hidden"]).to(device)
+            stage1(fixed, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
+            train_stages(fixed, pk_f, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"],
+                         probe_only=True)
+            train_real(fixed, pk_f, stage_items, cfg, cfg["seed"] + f)
         # the validation rows are packed on their own: the training pack
         # holds the other folds, so an index into one is not an index into
         # the other.
         pk_va = Packed(va, tvec).to(device)
-        pk_fva = Packed(va, tvec, fixed=True).to(device)
+        pk_fva = Packed(va, tvec, fixed=True).to(device) if fixed is not None else None
         idx = torch.tensor([i for i, d in enumerate(va) if d.get("is_primary") and d["source"] == "real"],
                            dtype=torch.long, device=device)
         lgs = logits_on(model, pk_va, idx)
         abl = ablated_logits(model, pk_va, idx)
-        fxs = fixed_logits(fixed, pk_fva, idx)
+        fxs = fixed_logits(fixed, pk_fva, idx) if fixed is not None else [torch.zeros(1)] * len(idx)
         for d, lg, ab, fx in zip([va[i] for i in idx.tolist()], lgs, abl, fxs):
             oof[d["utt"]] = (lg.cpu(), ab.cpu(), fx.cpu(), d)
         print("fold", f, "trained on", len(tr), "scored", len(idx), file=sys.stderr)
@@ -779,6 +900,11 @@ def main():
     pooled_abl = sum(1 for a, b in zip(p_abl, p_act_gold) if a == b) / max(1, len(p_labels))
     p_fix = [common(ACTIONS[int(torch.softmax(fx / temp, dim=0).argmax())]) for _, _, fx, _ in oof.values()]
     pooled_fix = sum(1 for a, b in zip(p_fix, p_act_gold) if a == b) / max(1, len(p_labels))
+    if cfg["no_control"]:
+        # the control was not trained in this run: say so instead of
+        # reporting a number that means nothing
+        pooled_fix = None
+        p_fix = []
     lin_ok = 0
     lin_n = 0
     for i, d in enumerate(p_items):
@@ -793,7 +919,7 @@ def main():
     classes = ["new", "chat", "supplement", "change", "control"]
     detail = {
         "dynamic": per_class(p_act_pred, p_act_gold, classes),
-        "fixed": per_class(p_fix, p_act_gold, classes),
+        "fixed": per_class(p_fix, p_act_gold, classes) if p_fix else {},
         "ablated": per_class(p_abl, p_act_gold, classes),
         "linear": per_class([LINEAR_PRED.get(str(d["idx"]), "") for d in p_items], p_act_gold, classes),
     }
@@ -860,8 +986,8 @@ def main():
         "error_clear": len(errors) - n_amb,
         "slot_acc": round(pooled_slot, 4),
         "act_acc": round(pooled_act, 4),
-        "fixed_acc": round(pooled_fix, 4),
-        "state_gain": round(pooled_act - pooled_fix, 4),
+        "fixed_acc": round(pooled_fix, 4) if pooled_fix is not None else None,
+        "state_gain": round(pooled_act - pooled_fix, 4) if pooled_fix is not None else None,
         "ablated_acc": round(pooled_abl, 4),
         "linear_acc": round(pooled_linear, 4),
         "ece": round(ece(p_probs, p_labels), 4),
@@ -881,10 +1007,43 @@ def main():
     # ---- the shipped head: trained on everything ------------------------
     stage_items = data + (fixed_rows if cfg["ported_in_state"] else [])
     pk_all = Packed(stage_items, tvec).to(device)
-    final = Head(pk_all.dim, cfg["hidden"], mean.to(device), invscale.to(device)).to(device)
+    final = Head(pk_all.dim, cfg["hidden"], mean.to(device), invscale.to(device),
+                  enc_hidden=cfg["enc_hidden"]).to(device)
     stage1(final, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"])
     train_stages(final, pk_all, stage_items, cfg, cfg["seed"], cfg["state_epochs"], cfg["state_lr"])
     train_real(final, pk_all, stage_items, cfg, cfg["seed"])
+    # The exported weights have to describe the model the RUNTIME sees.
+    # A block that was switched off is exported as zeros, not as the
+    # random initialisation it was left with: an untrained correction
+    # MLP that still sits in the score is noise the runtime would
+    # happily add to every decision.
+    weights = {
+        "actions": final.actions.detach().cpu().numpy().tolist(),
+        "bias": final.bias.detach().cpu().numpy().tolist(),
+        "mean": mean.numpy().tolist(),
+        "invscale": invscale.numpy().tolist(),
+    }
+    if final.use_corr:
+        weights["mlp0_w"] = final.mlp[0].weight.detach().cpu().numpy().tolist()
+        weights["mlp0_b"] = final.mlp[0].bias.detach().cpu().numpy().tolist()
+        # Linear(hidden, 1) keeps its weight as [1, hidden]; the Go
+        # runtime reads the hidden layer as a flat vector.
+        weights["mlp2_w"] = final.mlp[2].weight.detach().cpu().numpy().flatten().tolist()
+        weights["mlp2_b"] = final.mlp[2].bias.detach().cpu().numpy().tolist()
+    else:
+        weights["mlp0_w"] = [[0.0] * NSTATE for _ in range(cfg["hidden"])]
+        weights["mlp0_b"] = [0.0] * cfg["hidden"]
+        weights["mlp2_w"] = [0.0] * cfg["hidden"]
+        weights["mlp2_b"] = [0.0]
+    if final.use_gate:
+        weights["gate"] = final.gate.detach().cpu().numpy().tolist()
+    else:
+        weights["gate"] = [[0.0, 0.0] for _ in ACTIONS]
+    if final.use_enc and final.enc_hidden > 0:
+        weights["enc1_w"] = final.enc1.weight.detach().cpu().numpy().tolist()
+        weights["enc1_b"] = final.enc1.bias.detach().cpu().numpy().tolist()
+        weights["enc2_w"] = final.enc2.weight.detach().cpu().numpy().tolist()
+        weights["enc2_b"] = final.enc2.bias.detach().cpu().numpy().tolist()
     head = {
         "version": 1,
         "kind": "intent-decision-pointer",
@@ -901,18 +1060,12 @@ def main():
         "utterance_role": "classification",
         "task_role": "none",
         "prev_role": "none",
-        "weight": {
-            "actions": final.actions.detach().cpu().numpy().tolist(),
-            "mlp0_w": final.mlp[0].weight.detach().cpu().numpy().tolist(),
-            "mlp0_b": final.mlp[0].bias.detach().cpu().numpy().tolist(),
-            # Linear(hidden, 1) keeps its weight as [1, hidden]; the Go
-            # runtime reads the hidden layer as a flat vector.
-            "mlp2_w": final.mlp[2].weight.detach().cpu().numpy().flatten().tolist(),
-            "mlp2_b": final.mlp[2].bias.detach().cpu().numpy().tolist(),
-            "bias": final.bias.detach().cpu().numpy().tolist(),
-            "mean": mean.numpy().tolist(),
-            "invscale": invscale.numpy().tolist(),
-        },
+        "enc_hidden": final.enc_hidden,
+        # The parameter count is the point of this round: the text path
+        # grew from one linear map to a two layer encoder.
+        "params": int(sum(x.numel() for x in final.parameters())),
+        "params_probe": int(final.actions.numel() + final.bias.numel()),
+        "weight": weights,
         "cv": summary,
     }
     with io.open(args.out, "w", encoding="utf-8") as f:
@@ -970,7 +1123,8 @@ def stage1(model, fixed_rows, tvec, cfg, mean, invscale, device, seed):
     pk = Packed(fixed_rows, tvec, fixed=True).to(device)
     idx = torch.arange(pk.n, dtype=torch.long, device=device)
     cw = class_weights(pk, idx)
-    return fit(model, pk, idx, cfg["pretrain_epochs"], cfg["lr"], cfg["l2"], seed, cw, probe_only=True)
+    return fit(model, pk, idx, cfg["pretrain_epochs"], cfg["lr"], cfg["l2"], seed, cw, probe_only=True,
+               gate_lr=0.0, corr_lr=0.0, enc_lr=cfg.get("enc_lr"))
 
 
 def fixed_logits(model, pk, idx):

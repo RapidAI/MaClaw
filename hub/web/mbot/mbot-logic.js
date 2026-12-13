@@ -159,7 +159,9 @@
   };
 
   // wantInput 只由调用方决定：仅观看的 socket 一个查询都不带（协议层
-  // 就没有输入），取得控制权的 socket 才带 input=1。
+  // 就没有输入），取得控制权的 socket 才带 input=1。最后一段改写成 h264
+  // 是这条 WS 的约定；唯一不能改的是 frame-ticket 的 view.html（本地电脑
+  // 的画面页，上游没有 /h264，打了必败），它由调用方换 iframe 播放。
   root.mbotHandoffSocket = function (novncUrl, pageHref, wantInput) {
     if (typeof novncUrl !== "string" || !novncUrl) return "";
     if (novncUrl.indexOf("127.0.0.1") >= 0 || novncUrl.indexOf("desktopd.") >= 0 || novncUrl.indexOf(".node.invalid") >= 0) return "";
@@ -174,6 +176,7 @@
     if (resolved.origin !== page.origin) return "";
     if (resolved.pathname.indexOf("/api/v1/desktop-handoff/") !== 0) return "";
     var parts = resolved.pathname.split("/");
+    if (parts[parts.length - 1] === "view.html") return "";
     parts[parts.length - 1] = "h264";
     var proto = page.protocol === "https:" ? "wss:" : "ws:";
     var socket = proto + "//" + page.host + parts.join("/");
@@ -1441,6 +1444,223 @@
     var tag = String(el.tagName || "").toUpperCase();
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
     return el.isContentEditable === true;
+  };
+
+  // ---------- 设置表单的纯计算 ----------
+
+  // 机器人的徽章外观：颜色盘和形状与图形界面同一套（botAppearance.ts）。
+  // 颜色是 #rrggbb；形状是短小写标识，服务端只认这个格式。
+  root.mbotBotColors = function () {
+    return ["#16a34a", "#2563eb", "#7c3aed", "#db2777", "#ea580c", "#ca8a04", "#0891b2", "#dc2626", "#4f46e5", "#475569"];
+  };
+  root.mbotBotShapes = function () {
+    return [
+      { id: "circle", label: "圆形" },
+      { id: "blob", label: "圆团" },
+      { id: "cloud", label: "云朵" },
+      { id: "leaf", label: "叶子" },
+      { id: "square", label: "方块" },
+      { id: "pill", label: "胶囊" }
+    ];
+  };
+  root.mbotBotShapeLabel = function (shape) {
+    var list = root.mbotBotShapes();
+    for (var i = 0; i < list.length; i++) if (list[i].id === shape) return list[i].label;
+    return "";
+  };
+  // 建一个新机器人时的颜色：盘序里第一个没人用的；都被用了就回到盘首。
+  root.mbotSuggestBotColor = function (bots) {
+    var used = {};
+    var list = bots || [];
+    for (var i = 0; i < list.length; i++) {
+      var color = list[i] && typeof list[i].color === "string" ? list[i].color.toLowerCase() : "";
+      if (color) used[color] = true;
+    }
+    var palette = root.mbotBotColors();
+    for (var j = 0; j < palette.length; j++) {
+      if (!used[palette[j]]) return palette[j];
+    }
+    return palette[0];
+  };
+
+  // 自定义模型保存体：与后端 normalizeCustomProvider 的清洗一致 —— 名称/
+  // 地址/模型去空格，地址去掉尾部斜杠，协议缺省 openai，wire_api 空值不传。
+  root.mbotLLMSaveBody = function (input) {
+    var trim = function (v) { return typeof v === "string" ? v.trim() : ""; };
+    var body = {
+      mode: "custom",
+      name: trim(input && input.name),
+      url: trim(input && input.url).replace(/\/+$/, ""),
+      key: trim(input && input.key),
+      model: trim(input && input.model),
+      protocol: trim(input && input.protocol) || "openai",
+      wire_api: trim(input && input.wire_api)
+    };
+    if (!body.wire_api) delete body.wire_api;
+    return body;
+  };
+
+  // 自定义模型表单还缺什么。prev 是当前已保存的选择：
+  // 名称没变且已存过密钥时，密钥允许留空（服务端沿用旧值）。
+  root.mbotLLMCustomReady = function (input, prev) {
+    var name = typeof (input && input.name) === "string" ? input.name.trim() : "";
+    var url = typeof (input && input.url) === "string" ? input.url.trim() : "";
+    var model = typeof (input && input.model) === "string" ? input.model.trim() : "";
+    var key = typeof (input && input.key) === "string" ? input.key.trim() : "";
+    if (!name) return "提供方名称必填";
+    if (!/^https?:\/\//i.test(url)) return "服务地址要以 http(s):// 开头";
+    if (!model) return "模型名必填";
+    if (!key && !(prev && prev.custom && prev.sameName && prev.keySet)) {
+      return "密钥必填（已保存过同名提供方时可留空沿用）";
+    }
+    return "";
+  };
+
+  // 默认/自定义模式下每个角色读起来的一行。rolesView 缺角色时也要给出
+  // 一行「未指定」，别让表格悄悄少行。
+  root.mbotLLMRoleRows = function (rolesView) {
+    var labels = [
+      ["foreground", "前台交互", "规划与对话"],
+      ["background", "后台执行", "后台任务循环"],
+      ["computer_use", "电脑操作", "截图与点击"],
+      ["decision", "判定模型", "判断消息意图，默认跟随前台"],
+      ["grounder", "定位模型", "可选：给电脑操作报坐标"]
+    ];
+    var out = [];
+    var source = rolesView || {};
+    for (var i = 0; i < labels.length; i++) {
+      var role = source[labels[i][0]] || {};
+      var model = typeof role.model === "string" ? role.model.trim() : "";
+      var name = typeof role.name === "string" ? role.name.trim() : "";
+      out.push({
+        key: labels[i][0],
+        label: labels[i][1],
+        note: labels[i][2],
+        provider: name,
+        model: model,
+        official: role.official === true,
+        unused: role.unused === true,
+        set: !!(model || name)
+      });
+    }
+    return out;
+  };
+
+  // 搜索引擎保存体。rows 是表单里的每一行（含未改动的行，api_key 留空 =
+  // 沿用已存密钥），服务端按整表替换保存。
+  root.mbotSearchSaveBody = function (preset, mode, rows) {
+    var engines = [];
+    var clear = [];
+    var list = rows || [];
+    for (var i = 0; i < list.length; i++) {
+      var row = list[i];
+      if (!row || !row.id) continue;
+      engines.push({
+        id: row.id,
+        enabled: row.enabled === true,
+        priority: typeof row.priority === "number" ? row.priority : i + 1,
+        api_key: typeof row.apiKey === "string" ? row.apiKey.trim() : "",
+        transport: typeof row.transport === "string" ? row.transport : "",
+        base_url: typeof row.baseURL === "string" ? row.baseURL : ""
+      });
+      if (row.clearKey) clear.push(row.id);
+    }
+    return { preset: preset || "", mode: mode || "", engines: engines, clear_api_key_engine_ids: clear };
+  };
+
+  // IM 保存体：只带上表单里出现过的键；密钥留空 = 沿用已存密钥（服务端
+  // 口径），所以空密钥的键不进 patch。
+  root.mbotIMPatchBody = function (entries) {
+    var patch = {};
+    var list = entries || [];
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      if (!entry || !entry.key) continue;
+      var value = entry.value;
+      if (typeof value === "string") {
+        value = value.trim();
+        if (value === "") continue;
+      }
+      patch[entry.key] = value;
+    }
+    return { patch: patch };
+  };
+
+  // 能力设置的保存体：toggle 一台 MCP / 一个技能，删除一台 MCP / 一个技能，
+  // 或者新增一台 MCP（transport http → url；stdio → command+args）。
+  root.mbotCapabilityToggleBody = function (id, disabled) {
+    var body = { set_disabled: {} };
+    body.set_disabled[id] = disabled === true;
+    return body;
+  };
+  root.mbotCapabilityRemoveBody = function (kind, name) {
+    var body = kind === "skill" ? { remove_skills: [] } : { remove_mcp: [] };
+    (kind === "skill" ? body.remove_skills : body.remove_mcp).push(name);
+    return body;
+  };
+  root.mbotCapabilityUpsertBody = function (server) {
+    var entry = {
+      id: typeof (server && server.id) === "string" ? server.id.trim() : "",
+      name: typeof (server && server.name) === "string" ? server.name.trim() : "",
+      transport: typeof (server && server.transport) === "string" ? server.transport.trim() : ""
+    };
+    if (entry.transport === "http" || entry.transport === "sse") {
+      entry.url = typeof (server && server.url) === "string" ? server.url.trim() : "";
+    } else {
+      entry.transport = "stdio";
+      entry.command = typeof (server && server.command) === "string" ? server.command.trim() : "";
+      if (typeof (server && server.args) === "string" && server.args.trim()) {
+        entry.args = server.args.trim().split(/\s+/);
+      }
+    }
+    var secret = typeof (server && server.secret) === "string" ? server.secret.trim() : "";
+    if (secret) entry.auth_secret = secret;
+    return { upsert_mcp: [entry] };
+  };
+
+  // 额度类报错认得出来：气泡下加一行「怎么办」。命中的是 Hub 的拒答文案
+  // 和上游的余额文案，宽松匹配，宁可多提示一次。
+  root.mbotQuotaHint = function (text) {
+    var body = String(text || "");
+    if (!body) return "";
+    var marks = ["兑换额度", "额度已用尽", "需要有效额度", "额度不足", "额度不够", "周期限流", "Insufficient Balance", "insufficient_quota", "Insufficient Quota"];
+    for (var i = 0; i < marks.length; i++) {
+      if (body.indexOf(marks[i]) >= 0) return "quota";
+    }
+    return "";
+  };
+
+  // ---------- 电脑画面 ----------
+
+  // 看门狗与重试的节奏。数值在这里集中，测试里也有得断言。
+  root.mbotH264SilentStartMs = function () { return 10000; };
+  root.mbotH264StaleFrameMs = function () { return 15000; };
+  root.mbotH264MaxRetries = function () { return 3; };
+  // 第 1 次立刻重连（多半是瞬时断开），之后逐次拉长。
+  root.mbotH264RetryDelayMs = function (attempt) {
+    var n = typeof attempt === "number" ? Math.floor(attempt) : 1;
+    if (n <= 1) return 0;
+    if (n === 2) return 2000;
+    if (n === 3) return 5000;
+    return 8000;
+  };
+
+  // handoff 页面名决定播放方式：vnc.html 才有 /h264 这条 WS；本地电脑的
+  // frame-ticket 页（view.html）没有这条 WS，盲改最后一段会把 WS 打在
+  // 截图接口上，握手必败。守卫与 mbotHandoffSocket 相同：直连内网地址和
+  // 跨源地址都不算。其余未认识的页名一律空，走原来的兜底。
+  root.mbotHandoffPageKind = function (novncUrl, pageHref) {
+    if (typeof novncUrl !== "string" || !novncUrl) return "";
+    if (novncUrl.indexOf("127.0.0.1") >= 0 || novncUrl.indexOf("desktopd.") >= 0 || novncUrl.indexOf(".node.invalid") >= 0) return "";
+    var resolved;
+    try { resolved = new URL(novncUrl, pageHref); } catch (e) { return ""; }
+    if (pageHref && resolved.origin !== new URL(pageHref).origin) return "";
+    if (resolved.pathname.indexOf("/api/v1/desktop-handoff/") !== 0) return "";
+    var parts = resolved.pathname.split("/");
+    var page = parts[parts.length - 1];
+    if (page === "vnc.html") return "vnc";
+    if (page === "view.html") return "page";
+    return "";
   };
 
 })(typeof window !== "undefined" ? window : this);

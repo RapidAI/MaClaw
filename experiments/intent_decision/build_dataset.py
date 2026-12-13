@@ -428,6 +428,13 @@ def stage_instances():
             prev_of[uid] = uids[j - 1] if j > 0 else ""
     prev_texts = {}
 
+    # The twin of a task does not depend on the row, only on the
+    # task. With 23k rows and 655 tasks, recomputing it per row means
+    # 16 million cosines over 1024 dimensions - half an hour of pure
+    # python. The answer is the same for every row of a task, so it is
+    # computed once.
+    twin_cache = {}
+
     def synth_twins(bound, k=1):
         """The closest tasks to the bound one that are NOT near-duplicates.
 
@@ -435,8 +442,11 @@ def stage_instances():
         random task is too easy. The twin has to be topically close enough
         for the pointer to be a real decision.
         """
+        if bound in twin_cache:
+            return twin_cache[bound]
         bv = tvec.get(bound)
         if bv is None:
+            twin_cache[bound] = []
             return []
         scored = []
         for tid in synth_tasks:
@@ -450,7 +460,9 @@ def stage_instances():
                 continue
             scored.append((c, tid))
         scored.sort(reverse=True)
-        return [t for _, t in scored[:k]]
+        out = [t for _, t in scored[:k]]
+        twin_cache[bound] = out
+        return out
     for uid, action, task_text, bound in synth_rows:
         text = utts.get(uid, "")
         pairs = []

@@ -40,6 +40,7 @@
       <div class="list-search"><input id="bot-search" type="search" placeholder="搜索机器人" aria-label="搜索机器人"></div>
       <div id="bot-rows" class="bot-list"></div>
       <div class="list-foot">
+        <button type="button" id="add-bot" data-testid="add-bot" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>添加机器人</button>
         <button type="button" id="open-settings" data-testid="desktop-bot-llm" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.6M12 18.9v2.6M2.5 12h2.6M18.9 12h2.6M5.2 5.2l1.9 1.9M16.9 16.9l1.9 1.9M18.8 5.2l-1.9 1.9M7.1 16.9l-1.9 1.9"/></svg>设置</button>
       </div>
     </aside>
@@ -130,6 +131,31 @@
       </form>
     </div>
   </div>
+
+  <div id="bot-create" class="overlay hidden">
+    <div class="bot-create">
+      <div class="pane-head">
+        <strong>添加机器人</strong>
+        <button type="button" id="bot-create-close" class="icon-btn" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <form id="bot-create-form" novalidate>
+        <label for="bot-create-name">名称</label>
+        <input id="bot-create-name" type="text" maxlength="40" placeholder="这台机器人的名字" autocomplete="off">
+        <label for="bot-create-desc">备注（可选）</label>
+        <input id="bot-create-desc" type="text" maxlength="120" placeholder="它负责什么" autocomplete="off">
+        <label for="bot-create-node">运行位置</label>
+        <select id="bot-create-node"></select>
+        <div id="bot-create-look"></div>
+        <p id="bot-create-quota" class="bot-create-note hidden"></p>
+        <p id="bot-create-error" class="login-error" role="alert"></p>
+        <div class="row">
+          <button type="submit" id="bot-create-submit" class="primary">创建</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="computer-scrim" class="computer-scrim hidden" aria-hidden="true"></div>
 
   <div id="shortcuts" class="overlay hidden">
     <div class="shortcut-card">
