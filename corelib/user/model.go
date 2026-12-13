@@ -139,6 +139,12 @@ func NewModelForOwner(filePath string, ownerID string) (*Model, error) {
 		return nil, err
 	}
 	model := &Model{profile: profile, filePath: storePath, ownerID: ownerID, store: store}
+	// 登记主人（§19.120）：任务级画像退休时要认出这份存储属于谁。
+	//
+	// **失败不拦启动**：登记只是「退休时认得出主人」用的索引，缺了它
+	// 这份画像照样能用（只是认不出来，不会被回收）。这个包整包不记日志，
+	// 登记写不进去会体现在随后的读写上。
+	_ = ensureOwnerMeta(model.store.db, ownerID)
 	// 载入即结算过期：过期维度置信度归零、值保留但不再进提示词。
 	model.ExpireStale(time.Now())
 	// 迁移（§19.75）：存量画像里多值维度存着的整串取值，按新写入那把尺子

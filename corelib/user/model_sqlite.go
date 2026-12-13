@@ -148,6 +148,38 @@ func readOnlyDSN(dbPath string) string {
 	return "file:" + escaped + "?_pragma=busy_timeout(5000)&mode=ro"
 }
 
+// ensureOwnerMeta 记下这个存储属于谁。
+//
+// 任务级画像的「退休」（汇总 + 回收，§19.120）要认出「这份存储是哪个
+// 身份的」—— 文件名里只有哈希（owner id 哈希过，路径拼不出来），认不出
+// 主人就只能靠存储自己说。
+//
+// **登记缺失的老存储认不出来**：那时宁可不回收，也不误删别人的档案
+// （OwnerIDOfStore 返回空）。
+func ensureOwnerMeta(db *sql.DB, ownerID string) error {
+	ownerID = strings.TrimSpace(ownerID)
+	if ownerID == "" {
+		return nil
+	}
+	var existing string
+	err := db.QueryRow(`SELECT value FROM user_profile_meta WHERE key='owner_id'`).Scan(&existing)
+	switch {
+	case err == nil:
+		if existing == ownerID {
+			return nil
+		}
+		// 认到另一个主人：这份存储不该有两个主人。不覆盖，也不让它
+		// 悄悄改掉 —— 返回错误，让调用方记下来。
+		return fmt.Errorf("user model store owner mismatch: stored=%q want=%q", existing, ownerID)
+	case !errors.Is(err, sql.ErrNoRows):
+		return fmt.Errorf("read user model owner: %w", err)
+	}
+	if _, err := db.Exec(`INSERT OR REPLACE INTO user_profile_meta(key, value) VALUES('owner_id', ?)`, ownerID); err != nil {
+		return fmt.Errorf("record user model owner: %w", err)
+	}
+	return nil
+}
+
 // ensureUserProfileColumns adds the columns newer builds need to older stores.
 //
 // 老库只有 value / confidence / user_confirmed；多值、更新时间、过期时刻都是后加的。

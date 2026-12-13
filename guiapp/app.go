@@ -3513,6 +3513,11 @@ func (a *App) startProfileRuntime() {
 		return
 	}
 	startProfileRuntimeSteps(a)
+	// 任务级画像的回收（§19.120）：任务删了、进程崩了，画像可能还躺着 ——
+	// 启动时扫一遍，任务目录已经不在的那些汇总进主档案然后删掉。
+	//
+	// **只跑一次**：两处启动路径都会调这里。
+	retireTaskUserModelOnce.Do(func() { a.sweepRetiredTaskUserModels() })
 }
 
 func (a *App) finishDomReady(ctx context.Context) {

@@ -1,0 +1,220 @@
+package guiapp
+
+// 任务级画像的退休：结论汇总进桌面主档案 + 本体回收（§19.120）。
+//
+// 两条是配对的：
+//
+//   - **只汇总不回收**：任务级画像一份份躺在数据目录里 —— 画像库是「被
+//     打开就创建」的副产物（§19.114），而画像侧零回收，孤儿随任务 churn
+//     累积；
+//   - **只回收不汇总**：任务里学到的经验随文件一起没了 —— 任务级身份的
+//     结论**回不到主档案**（§19.113），助手跨任务用不上这条经验。
+//
+// 合并用 §4.5 那把尺子（与跨端合并同一套）：用户亲口说的胜出、多值维度
+// 取并集、互斥取值取新的并降置信度、删过的那条跟着走。
+//
+// **口径差**：§12.1 写的是「A 的偏好不能进 B 的档案」。这里汇总的是**同一个
+// 人的另一个身份**（任务级身份 = owner id 是任务的工作目录），不是别人的
+// 档案 —— 「不跨人」那条没有被动。台账记在 §19.120。
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/user"
+)
+
+// retireTaskUserModelOnce 让启动时的扫描只跑一次。
+//
+// 扫描是「启动就做一次」的维护动作，不是每次调用都做一遍的（两处启动
+// 路径都会调 startProfileRuntime）。
+var retireTaskUserModelOnce sync.Once
+
+// retireTaskUserModel 退休一个助手身份（任务级）的画像。
+//
+// 做三件事：结论汇总进桌面主档案、还没被抽取的话搬进主档案的队列、
+// 然后把那份存储删掉。
+//
+// **off 档不做**：off 是「画像一个字都不写」的回滚开关（§18.1），退休是
+// 写（汇总 + 删文件），off 下连存储都不该开（§19.61）。
+func (a *App) retireTaskUserModel(ownerID string) error {
+	if a == nil {
+		return nil
+	}
+	if !user.ProfileModeCollects() {
+		return nil
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	if ownerID == user.DesktopOwnerID {
+		// 桌面主档案不是「别人的」画像 —— 它就是汇总的目标。
+		return nil
+	}
+	storePath := user.OwnerStorePath(a.userModelPath(), ownerID)
+	if storePath == "" {
+		return nil
+	}
+	// 1. 读那份画像（**只读**打开 —— 退休不该顺手把一份没用的存储创建出来）。
+	profile, ok, err := user.LoadProfileForOwner(a.userModelPath(), ownerID)
+	if err != nil {
+		return fmt.Errorf("read retired owner profile: %w", err)
+	}
+	// 2. 汇总：并进桌面主档案。
+	if ok {
+		base := a.userModelForOwner(user.DesktopOwnerID)
+		if base != nil {
+			if _, err := base.MergeProfileInto(profile); err != nil {
+				return fmt.Errorf("merge retired owner profile: %w", err)
+			}
+			if err := base.Save(); err != nil {
+				return fmt.Errorf("save desktop profile after merge: %w", err)
+			}
+		}
+	}
+	// 3. 队列搬家：用户说过但还没被抽取的话，搬进桌面主档案的队列 ——
+	//    直接删掉就是「把用户说过的话弄丢」（§18.3）。
+	if err := mergeRetiredBatchQueue(storePath+profileBatchQueueSuffix, a.userModelPath()+profileBatchQueueSuffix); err != nil {
+		log.Printf("[profile] retire batch queue move failed owner=%q: %v", ownerID, err)
+	}
+	// 4. 内存里那份先关掉：文件开着的话在 Windows 上删不掉（而且关之前
+	//    的保存会把刚删掉的东西写回来）。
+	a.closeUserModel(ownerID)
+	// 5. 回收本体。
+	if err := user.DeleteOwnerStore(storePath); err != nil {
+		return fmt.Errorf("delete retired owner store: %w", err)
+	}
+	return nil
+}
+
+// sweepRetiredTaskUserModels 回收「任务已经没了、画像还在」的那些存储。
+//
+// 判据是**任务目录已经不在了**，不是「这个身份看起来像任务」：
+//
+//   - 任务还在 → 画像留着（同一个工作目录的任务是同一个身份）；
+//   - 认不出主人（老存储没登记过）→ 不动（宁可留着也不误删）。
+//
+// 这条补的是 §19.114 记的那个机制：画像库「被打开就创建」、而画像侧零
+// 回收 —— 于是任务删了、进程崩了，画像都躺着。
+func (a *App) sweepRetiredTaskUserModels() {
+	if a == nil || !user.ProfileModeCollects() {
+		return
+	}
+	paths, err := user.OwnerStorePaths(a.userModelPath())
+	if err != nil {
+		log.Printf("[profile] list owner stores failed: %v", err)
+		return
+	}
+	for _, path := range paths {
+		ownerID, err := user.OwnerIDOfStore(path)
+		if err != nil {
+			log.Printf("[profile] read owner id failed store=%q: %v", path, err)
+			continue
+		}
+		if ownerID == "" {
+			continue
+		}
+		taskPath := taskPathOfOwnerID(ownerID)
+		if taskPath == "" {
+			continue
+		}
+		if _, err := os.Stat(taskPath); err == nil {
+			continue
+		}
+		if err := a.retireTaskUserModel(ownerID); err != nil {
+			log.Printf("[profile] retire orphan store failed owner=%q: %v", ownerID, err)
+		}
+	}
+}
+
+// taskPathOfOwnerID 取任务级身份里的那个任务目录；不是任务级身份就返回空。
+//
+// 任务级身份 = `desktop-user:<任务的工作目录>`（projectSessionOwnerID）。
+// 专家身份（`desktop-user:expert:<id>`）、ACP 身份（`desktop-user:acp:…`）
+// 与后台轮次身份（`…:task:<id>`）**不是**任务目录 —— 它们的画像跟着身份
+// 活着，不该被任务目录的生死带走。
+func taskPathOfOwnerID(ownerID string) string {
+	ownerID = strings.TrimSpace(ownerID)
+	rest, ok := strings.CutPrefix(ownerID, user.DesktopOwnerID+":")
+	if !ok || rest == "" {
+		return ""
+	}
+	for _, prefix := range []string{"expert:", "acp:", "task:"} {
+		if strings.HasPrefix(rest, prefix) {
+			return ""
+		}
+	}
+	if strings.Contains(rest, ":task:") {
+		// 后台轮次身份（<目录>:task:<id>）—— 不是任务目录本身。
+		return ""
+	}
+	return rest
+}
+
+// mergeRetiredBatchQueue 把一个身份的「还没被抽取的话」搬进另一个身份的队列。
+//
+// 任务没了不代表那些话该没 —— 直接删掉就是「把用户说过的话弄丢」
+// （§18.3）。搬进桌面主档案的队列，下一轮抽取就会把它们变成主档案里的
+// 结论 —— 这正是「汇总进主档案」的后半段。
+func mergeRetiredBatchQueue(src string, dst string) error {
+	if src == "" || dst == "" {
+		return nil
+	}
+	profileBatchQueueMu.Lock()
+	defer profileBatchQueueMu.Unlock()
+	observations := readProfileBatchQueue(src)
+	if len(observations) == 0 {
+		// 队列是空的 → 源文件可以删（里面没有用户的话）。
+		if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	existing := readProfileBatchQueue(dst)
+	combined := make([]user.BatchObservation, 0, len(existing)+len(observations))
+	combined = append(combined, existing...)
+	combined = append(combined, observations...)
+	doc := profileBatchQueueDoc{
+		OwnerID:      user.DesktopOwnerID,
+		Observations: combined,
+		SavedAt:      time.Now(),
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(dst, data, 0o644); err != nil {
+		return err
+	}
+	// 源文件已经搬空了 → 删掉（否则它会一直躺着，下一轮又搬一次）。
+	if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// closeUserModel 关闭并忘掉内存里那份画像。
+//
+// 回收文件前必须先关：文件开着的话在 Windows 上删不掉。
+func (a *App) closeUserModel(ownerID string) {
+	if a == nil {
+		return
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	a.userModelsMu.Lock()
+	model := a.userModels[ownerID]
+	delete(a.userModels, ownerID)
+	a.userModelsMu.Unlock()
+	if model == nil {
+		return
+	}
+	if err := model.Save(); err != nil {
+		log.Printf("[profile] retire model save failed owner=%q: %v", ownerID, err)
+	}
+	if err := model.Close(); err != nil {
+		log.Printf("[profile] retire model close failed owner=%q: %v", ownerID, err)
+	}
+}

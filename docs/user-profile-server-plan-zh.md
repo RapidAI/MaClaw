@@ -8856,8 +8856,75 @@ error），几分钟后自己好了。所以分块跑批期间**任何一次 bui
 
 ### 本轮没做的
 
-- **没实现任务级画像的「回收」与「任务结束后汇总进主档案」**：仍等拍板（现状见 §19.114）。
+- **任务级画像的「回收」与「汇总进主档案」**：这一轮之前仍等拍板 —— **已在 §19.120 落成**（用户拍板：两条都做）。
 - **没重启 app**：现在跑着的还是 04:58 构建的二进制（早于 §19.115 那次修复）。
 - **没驱动 GUI**：Computer Use 插件没开（`shadow_not_enabled`），判据 1/2 仍要人在界面上点。
+
+---
+
+## §19.120 复查轮八十四：任务级画像退休 —— 汇总进主档案 + 本体回收
+
+§19.114 里那两条待拍板的事，用户拍板了：**回收与汇总都做**。这一轮把两条落成代码。
+
+### 一、两条是配对的，缺一条就出问题
+
+| 只做一条 | 后果 |
+| --- | --- |
+| 只汇总不回收 | 任务级画像一份份躺在数据目录里 —— 画像库是「被打开就创建」的副产物（§19.114），而画像侧零回收，孤儿随任务 churn 累积 |
+| 只回收不汇总 | 任务里学到的经验随文件一起没了 —— 任务级身份的结论**回不到主档案**（§19.113），助手跨任务用不上「要 PDF」这条经验 |
+
+### 二、口径差：§12.1 的「按助手身份隔离」
+
+§12.1 写的是「A 的偏好不能进 B 的档案」。这里汇总的是**同一个人的另一个身份**
+（任务级身份 = owner id 是任务的工作目录），不是别人的档案 —— 「不跨人」那条没有
+被动。真正被改掉的是「任务级身份**永不**回主档案」这条隐含约定（§19.113 记着它
+是「设计决定，不是代码缺口」）。**这一条是用户拍板的**，台账记着，免得下次当成 bug 查。
+
+合并口径用 §4.5 那把尺子（与跨端合并同一套）：用户亲口说的胜出、多值维度取并集、
+互斥取值取新的并降置信度、删过的那条跟着走。
+
+### 三、落点
+
+| 落点 | 改动 |
+| --- | --- |
+| `corelib/user/retire.go`（新） | `OwnerStorePath` / `OwnerStorePaths` / `OwnerIDOfStore` / `LoadProfileForOwner` / `MergeProfileInto` / `DeleteOwnerStore` |
+| `corelib/user/model_sqlite.go` | `ensureOwnerMeta`：存储把自己的主人记在 `user_profile_meta` 里 —— 文件名里只有哈希（owner id 哈希过，路径拼不出来），认不出主人 |
+| `corelib/user/model.go` | `NewModelForOwner` 登记主人（**失败不拦启动**：这份画像照样能用，只是退休时认不出主人） |
+| `guiapp/profile_task_retire.go`（新） | `retireTaskUserModel`（汇总 + 队列搬家 + 回收）/ `sweepRetiredTaskUserModels`（启动时扫孤儿）/ `taskPathOfOwnerID` / `mergeRetiredBatchQueue` / `closeUserModel` |
+| `guiapp/app_project_search.go` | `DeleteTask`：任务目录真的不在了 → 退休那个身份的画像（**退休失败不把删除变成失败** —— 任务已经删掉了，孤儿留给启动时的扫描再收） |
+| `guiapp/app.go` | `startProfileRuntime`：启动时扫一遍孤儿（只跑一次，两处启动路径都会调这里） |
+
+### 四、判据（每条都有钉子）
+
+| 判据 | 实现 | 钉子 |
+| --- | --- | --- |
+| 结论进主档案 | `MergeProfileInto` + 主档案 `Save()` | `guiapp/profile_task_retire_test.go` `TestRetireTaskUserModelMergesIntoTheDesktopProfileAndRecyclesTheStore` |
+| 用户亲口说的不被覆盖 | §4.5 的合并口径 | `corelib/user/retire_test.go` `TestMergeProfileIntoDoesNotOverrideTheUserConfirmedConclusion` |
+| 还没被抽取的话不丢 | 队列**搬进**主档案的队列（不是删掉，§18.3） | `guiapp/profile_task_retire_test.go` `TestRetireTaskUserModelMovesTheQueuedObservations` |
+| 任务还在 → 画像留着 | 判据是「任务目录还在不在」，不是「看起来像任务」 | `TestSweepRetiredTaskUserModelsKeepsALiveTaskStore` / `TestSweepRetiredTaskUserModelsKeepsTheExpertStores` |
+| 认不出主人 → 不动 | 老存储没登记主人 → 不回收（宁可留着也不误删） | `corelib/user/retire_test.go` `TestOwnerIDOfStoreIsEmptyForAnUnregisteredStore` |
+| off 档不退休 | `ProfileModeCollects()`（退休是写：汇总 + 删文件） | `TestRetireTaskUserModelDoesNothingWhenTheProfileIsOff` |
+
+### 五、修前红 / 修后绿
+
+- **修前红**（临时把退休这条路短路成空实现）：3 条红 ——
+  `TestRetireTaskUserModelMergesIntoTheDesktopProfileAndRecyclesTheStore`、
+  `TestRetireTaskUserModelMovesTheQueuedObservations`、
+  `TestSweepRetiredTaskUserModelsRecyclesTheOrphanStore`；
+- **修后绿**：`go test ./guiapp/ -run 'TestRetireTaskUserModel|TestSweepRetiredTaskUserModels' -count=1`
+  → ok（4.611s）；
+- `go test ./corelib/user/ -run 'TestMergeProfileInto|TestOwnerStorePaths|TestOwnerIDOfStore|TestDeleteOwnerStore' -count=1`
+  → ok（4.056s）；
+- `go test ./corelib/user/ ./corelib/doctor/ -count=1` → 全绿（76.333s / 3.514s）；
+- `gofmt -l` 无输出，`go build ./guiapp/ ./corelib/user/` 通过。
+
+### 六、这一轮没做的
+
+- **存量那 1 份空壳孤儿**（§19.114 记的）**没登记过主人** → 认不出来就不动（它 0 维度 0 证据，
+  删不删都不影响结论）。往后新建的存储都带主人登记，孤儿不会再攒。
+- **专家身份 / ACP 身份 / 后台轮次身份的画像不参与回收**：它们不是任务目录，跟着身份活着。
+- **汇总只发生在「任务没了」这一刻**，不是「任务结束」—— 任务结束但用户还要接着用这个工作
+  目录时，画像留着是对的（同一个工作目录的任务是同一个身份）。
+- **向量召回**（D24）照旧没做（文档标注的可选项，§19.44 第一节）。
 
 ---

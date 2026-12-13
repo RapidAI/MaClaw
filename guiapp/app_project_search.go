@@ -7806,6 +7806,18 @@ func (a *App) DeleteTask(projectPath string) error {
 			}
 		}
 	}
+	// 任务没了 → 它的画像退休：结论汇总进桌面主档案，本体回收（§19.120）。
+	//
+	// **只在任务目录真的不在了才做**：目录还在（用户项目、复制出来的任务）
+	// 的话，同一个工作目录的任务是同一个身份，画像留着。
+	//
+	// **退休失败不把删除变成失败**：任务已经删掉了，画像退休失败只记日志
+	// —— 启动时的扫描会把它再收一次（孤儿还在那儿）。
+	if _, statErr := os.Stat(projectPath); statErr != nil {
+		if err := a.retireTaskUserModel(ownerID); err != nil {
+			log.Printf("[project_search] retire task user model failed owner=%q: %v", ownerID, err)
+		}
+	}
 	// The shared sandbox is not inside this task directory. Once no record and
 	// no other task still use the managed folder that contains it, remove it.
 	if sharedExecDir != "" && !pathWithinDir(projectPath, sharedExecDir) {
