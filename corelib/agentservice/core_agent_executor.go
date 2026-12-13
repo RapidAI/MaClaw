@@ -2118,11 +2118,14 @@ func (c *coreAgentCallbacks) promptMemorySnapshot() string {
 		}
 		return c.memory.StaticMemorySectionForPrompt(memory.RecallHintAndGuidePromptOptions(true, memory.BuildTUIProactiveMemoryPrompt()))
 	}
+	if pinned, ok := agent.ConversationPinnedMemory(c.promptPrefixMeta()); ok {
+		return pinned
+	}
 	owner := c.memoryOwner()
 	book := memory.DesktopBook(owner)
 	book.SeedFromStore(c.memory, owner)
 	book.SyncFromStore(c.memory, owner)
-	return book.Excerpt()
+	return book.Render()
 }
 
 // memoryOwner is where this turn's long-term memory lives.

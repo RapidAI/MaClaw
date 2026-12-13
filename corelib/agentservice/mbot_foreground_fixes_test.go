@@ -488,3 +488,107 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 		t.Fatalf("supplement after run ended = %+v, want kind=new with instruction preserved", suppEnded)
 	}
 }
+
+func TestPromptMemorySnapshotRefreshesForNewConversationWhileKeepingActiveConversationFrozen(t *testing.T) {
+	agent.ResetPromptPrefixPins()
+	t.Cleanup(agent.ResetPromptPrefixPins)
+	memory.ResetDesktopBooks()
+	t.Cleanup(memory.ResetDesktopBooks)
+
+	memStore, err := memory.NewStore(filepath.Join(t.TempDir(), "mem.json"))
+	if err != nil {
+		t.Fatalf("memory.NewStore: %v", err)
+	}
+	defer memStore.Stop()
+
+	const botID = "bot_fresh_mem"
+	if err := memStore.Save(memory.Entry{
+		ID:       "m_initial",
+		Content:  "initial preference alpha",
+		Category: memory.CategoryPreference,
+		OwnerID:  botID,
+	}); err != nil {
+		t.Fatalf("Save initial: %v", err)
+	}
+
+	makeCB := func(sessionID string) *coreAgentCallbacks {
+		return &coreAgentCallbacks{
+			memory: memStore,
+			botID:  botID,
+			instance: Instance{
+				ID:       "inst_mem",
+				Metadata: map[string]string{"bot_id": botID},
+			},
+			session: Session{
+				ID: sessionID,
+			},
+		}
+	}
+
+	// Session 1 Turn 1 pins the initial memory snapshot.
+	cb1 := makeCB("sess_1")
+	snap1Turn1 := cb1.promptMemorySnapshot()
+	if !strings.Contains(snap1Turn1, "initial preference alpha") {
+		t.Fatalf("session 1 turn 1 missing initial memory:\n%s", snap1Turn1)
+	}
+	dec1 := agent.PrepareConversationPrefix(cb1.promptPrefixMeta(), agent.PromptPrefixInput{
+		Segments: agent.PromptPrefixSegments{
+			Tools:          "[]",
+			System:         "sys",
+			MemorySnapshot: snap1Turn1,
+			FirstMessage:   "user: hi",
+		},
+		ProvideTools:  true,
+		ProvideSystem: true,
+		ProvideMemory: true,
+		ProvideFirst:  true,
+	})
+	if dec1.Send.MemorySnapshot != snap1Turn1 {
+		t.Fatalf("session 1 turn 1 pin mismatch")
+	}
+
+	// Simulate an external Web UI memory addition and edit while Session 1 is active.
+	if err := memStore.Save(memory.Entry{
+		ID:       "m_added",
+		Content:  "brand new preference beta",
+		Category: memory.CategoryPreference,
+		OwnerID:  botID,
+	}); err != nil {
+		t.Fatalf("Save added: %v", err)
+	}
+	if err := memStore.Update("m_initial", "edited preference alpha-v2", memory.CategoryPreference, nil); err != nil {
+		t.Fatalf("Update initial: %v", err)
+	}
+
+	// Session 1 Turn 2 must keep its frozen KV prefix (zero unexpected changes).
+	snap1Turn2 := cb1.promptMemorySnapshot()
+	if snap1Turn2 != snap1Turn1 {
+		t.Fatalf("session 1 turn 2 mutated frozen snapshot:\ngot:  %s\nwant: %s", snap1Turn2, snap1Turn1)
+	}
+	agent.PrepareConversationPrefix(cb1.promptPrefixMeta(), agent.PromptPrefixInput{
+		Segments: agent.PromptPrefixSegments{
+			Tools:          "[]",
+			System:         "sys",
+			MemorySnapshot: snap1Turn2,
+			FirstMessage:   "user: hi",
+		},
+		ProvideTools:  true,
+		ProvideSystem: true,
+		ProvideMemory: true,
+		ProvideFirst:  true,
+	})
+	if got := agent.PromptPrefixUnexpectedTotal(agent.PromptSegmentMemorySnapshot, "", ""); got != 0 {
+		t.Fatalf("unexpected memory_snapshot changes for active session = %d, want 0", got)
+	}
+
+	// Session 2 Turn 1 (brand new conversation on the SAME bot!) must immediately
+	// see the newly added and edited memory without restarting the process.
+	cb2 := makeCB("sess_2")
+	snap2Turn1 := cb2.promptMemorySnapshot()
+	if !strings.Contains(snap2Turn1, "brand new preference beta") {
+		t.Fatalf("session 2 turn 1 missed newly added memory:\n%s", snap2Turn1)
+	}
+	if !strings.Contains(snap2Turn1, "edited preference alpha-v2") {
+		t.Fatalf("session 2 turn 1 missed externally edited memory:\n%s", snap2Turn1)
+	}
+}

@@ -364,6 +364,37 @@ func DropConversationPrefix(botID, conversationID string) {
 	promptPrefixPins.drop(strings.TrimSpace(botID) + "\x00" + strings.TrimSpace(conversationID))
 }
 
+// ConversationPinnedMemory returns the conversation's already-pinned memory
+// snapshot when the conversation is active and neither summarizing nor
+// switching DesktopMode. A brand-new conversation (or one refreshing on mode
+// change / summary) returns ("", false) so callers can render fresh memory
+// from the hot LayerBook without disturbing any other concurrent
+// conversation's frozen KV prefix.
+func ConversationPinnedMemory(meta PromptPrefixMeta) (string, bool) {
+	if meta.Summarize {
+		return "", false
+	}
+	convID := strings.TrimSpace(meta.ConversationID)
+	if convID == "" {
+		return "", false
+	}
+	key := strings.TrimSpace(meta.BotID) + "\x00" + convID
+	pin, ok := promptPrefixPins.lookup(key, time.Now())
+	if !ok || pin == nil {
+		return "", false
+	}
+	pin.mu.Lock()
+	defer pin.mu.Unlock()
+	if !pin.MemoryPinned {
+		return "", false
+	}
+	mode := strings.TrimSpace(meta.DesktopMode)
+	if mode != "" && pin.DesktopMode != "" && pin.DesktopMode != mode {
+		return "", false
+	}
+	return pin.MemorySnapshot, true
+}
+
 // ResetPromptPrefixPins clears every pin and counter. Tests use it so cases
 // do not share a conversation.
 func ResetPromptPrefixPins() {

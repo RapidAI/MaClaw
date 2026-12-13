@@ -2240,7 +2240,7 @@
   // 任务状态章的色调：跑着的用主色，完成的用绿色，失败才用红。
   // 其余（已暂停、已取消）保持安静的默认灰。
   function taskStatusTone(st) {
-    if (st === "running" || st === "queued" || st === "pending" || st === "waiting") return " is-run";
+    if (st === "running" || st === "queued" || st === "pending" || st === "waiting" || st === "waiting_for_user") return " is-run";
     if (st === "succeeded" || st === "completed" || st === "done" || st === "finished") return " is-ok";
     if (st === "failed" || st === "error") return " is-danger";
     return "";
@@ -2276,13 +2276,20 @@
             title.appendChild(chip);
           }
           row.appendChild(title);
-          var active = st === "running" || st === "queued" || st === "paused" || st === "waiting";
+          var detail = item.where_we_are || item.error || "";
+          if (detail) {
+            var note = document.createElement("p");
+            note.className = "settings-note";
+            note.textContent = detail;
+            row.appendChild(note);
+          }
+          var active = st === "running" || st === "queued" || st === "paused" || st === "waiting" || st === "waiting_for_user";
           if (item.run_id && active) {
             var actions = document.createElement("div");
             actions.className = "settings-card-actions";
             var verbs = [];
             if (st === "running" || st === "queued") verbs.push({ label: "暂停", path: "/runs/" + encodeURIComponent(item.run_id) + "/pause" });
-            if (st === "paused" || st === "waiting") verbs.push({ label: "继续", path: "/runs/" + encodeURIComponent(item.run_id) + "/resume" });
+            if (st === "paused" || st === "waiting" || st === "waiting_for_user") verbs.push({ label: "继续", path: "/runs/" + encodeURIComponent(item.run_id) + "/resume" });
             verbs.push({ label: "取消", path: "/runs/" + encodeURIComponent(item.run_id) + "/cancel", confirm: "确认取消这项正在进行的任务吗？", danger: true });
             verbs.forEach(function (act) {
               var btn = document.createElement("button");
@@ -2317,6 +2324,7 @@
                 if (r.status < 400) supp.value = "";
               }).catch(function () { if (gen === settingsGen) { sendSupp.disabled = false; status.textContent = "补充失败"; } });
             });
+            supp.addEventListener("keydown", function (e) { if (e && e.key === "Enter") sendSupp.click(); });
             actions.appendChild(supp);
             actions.appendChild(sendSupp);
             row.appendChild(actions);

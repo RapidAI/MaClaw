@@ -751,6 +751,7 @@
       queued: "排队中",
       pending: "等待中",
       waiting: "等待中",
+      waiting_for_user: "等待处理",
       paused: "已暂停",
       succeeded: "已完成",
       completed: "已完成",
