@@ -59,6 +59,11 @@ func (a *App) retireTaskUserModel(ownerID string) error {
 	if storePath == "" {
 		return nil
 	}
+	// 0. 内存里那份**先落盘**：任务里刚采到、还没保存的证据不能丢 ——
+	//    下面读的是**磁盘上**那份（只读打开），不先存就少了一段。
+	//    顺序反了的话，「刚说的一句话」正好卡在这个缝里（采集完、任务删了、
+	//    还没 Save），它就跟着存储一起被回收掉。
+	a.flushUserModel(ownerID)
 	// 1. 读那份画像（**只读**打开 —— 退休不该顺手把一份没用的存储创建出来）。
 	profile, ok, err := user.LoadProfileForOwner(a.userModelPath(), ownerID)
 	if err != nil {
@@ -296,5 +301,25 @@ func (a *App) closeUserModel(ownerID string) {
 	}
 	if err := model.Close(); err != nil {
 		log.Printf("[profile] retire model close failed owner=%q: %v", ownerID, err)
+	}
+}
+
+// flushUserModel 把内存里那份画像落盘（**不关**）。
+//
+// 退休前要用：读出来的那份是**磁盘上**的，内存里刚采到还没存的东西不在
+// 里面 —— 不先落盘，合并进主档案的就少了一段。
+func (a *App) flushUserModel(ownerID string) {
+	if a == nil {
+		return
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	a.userModelsMu.Lock()
+	model := a.userModels[ownerID]
+	a.userModelsMu.Unlock()
+	if model == nil {
+		return
+	}
+	if err := model.Save(); err != nil {
+		log.Printf("[profile] flush model save failed owner=%q: %v", ownerID, err)
 	}
 }

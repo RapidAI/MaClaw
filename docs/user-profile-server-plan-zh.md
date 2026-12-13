@@ -8847,7 +8847,7 @@ message 行补一句「其中 N 个读不动」，detail 多一个 `other_profil
 - 画像子集 `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel'
   -count=1 -short` 全绿（214.169s）；
 - guiapp 全包：按 8 块跑（§19.114 的方案），**这一轮的跑批在合并之后重启**，结果见
-  §19.119 —— **没出结果前不记「通过」**。
+  §19.121 —— **没出结果前不记「通过」**。
 
 **这一轮机器上另一件事**：共享机器上**另一个会话在同一棵工作树上同时在改代码** ——
 跑批期间 `corelib/docgen/style_paint.go` 出现过一次「写到一半」的编译错（syntax
@@ -8989,5 +8989,71 @@ error），几分钟后自己好了。所以分块跑批期间**任何一次 bui
 - `go test ./guiapp/ -run 'TestDeleteTask' -count=1 -short` → 全绿（9.833s，退休钩子没把删除弄坏）；
 - `go test ./guiapp/ -run 'TestRetireTaskUserModel|TestSweepRetiredTaskUserModels' -count=1` → 全绿（6.532s）；
 - `gofmt -l` 无输出，`go vet ./corelib/user/ ./corelib/doctor/` 通过。
+
+---
+
+## §19.122 复查轮八十五：退休这条路的两个真缺口 —— 顺序反了 + 通配符太宽
+
+§19.120 那批「任务级画像退休」的实现，复审之后查出**两个真缺口**：一个是顺序反了
+（结论会跟着存储一起被回收），一个是通配符太宽（差点把用户说过的话当垃圾清掉）。
+这一轮把两个都补上。
+
+### 一、真缺口一：还没落盘的那条结论会跟着存储一起被回收
+
+原来的顺序是「**只读读磁盘那份 → 合并进主档案 → 关内存那份（关之前才 Save）**」。
+读的是**磁盘上**那份（只读打开：退休不该顺手把一份没用的存储创建出来，§19.120），
+而任务里刚采到、还没 Save 的结论**只在内存里**。于是正好留了一个缝：
+
+> 采集完 → 任务删了 → 还没 Save
+
+这条结论**既不在磁盘那份里（读不到），也来不及被 Save（先被合并、后被删）** ——
+它跟着那份存储一起被回收掉了。用户刚说过的话，任务一删就没了：这正是 §18.3
+（「用户说过的话不许丢」）要挡的事。
+
+改法：**合并之前先把内存那份落盘**（`guiapp/profile_task_retire.go` 新增
+`flushUserModel` → `model.Save()`，**不关**模型）。落盘之后读出来的那份才是完整的，
+合并进主档案的也就完整了。
+
+钉子：`guiapp/profile_task_retire_test.go` `TestRetireTaskUserModelCarriesTheUnsavedConclusions`
+（故意不 Save，退休后主档案里必须出现那条）：
+
+- **修前红**：`--- FAIL: TestRetireTaskUserModelCarriesTheUnsavedConclusions`；
+- **修后绿**：ok（5.715s）。
+
+### 二、真缺口二：通配符太宽 —— 批量队列文件被当成了存储
+
+`OwnerStorePaths` 原来用 `user_model.owner-*` 这个通配符找助手身份的存储。但**批量
+队列文件**也叫 `user_model.owner-<hash>.json.batch-queue.json` —— 通配符把它一起
+捞进来了。
+
+现在没出事，靠的是**两处巧合**：① 队列文件**读不出主人**（它没有 `user_profile_meta`
+登记）→ 认不出主人就不汇总也不删；② 队列文件**不是空的** → 不被当垃圾清掉。
+**两处巧合都不是契约** —— `DeleteOwnerStore` 会**删掉传进来的路径**，一旦哪天队列
+文件被当成空存储清掉，就是「把用户说过的话弄丢」（§18.3）。
+
+改法：按**形状**认存储 —— `<基座>.owner-[0-9a-f]{16}\.(json|db)$`
+（`corelib/user/retire.go` 的 `ownerStoreNamePattern`）。哈希是 **16 位十六进制**
+（sha256 前 8 字节 = 16 个十六进制字符）：**第一版按 8 位写，枚举结果直接是空** ——
+是用例当场把这个错逼出来的，不是读代码看出来的。
+
+钉子：`corelib/user/retire_test.go` `TestOwnerStorePathsIgnoresTheQueueFiles`
+（建一份真存储 + 一份队列文件，枚举结果必须只有存储那份）。
+
+### 三、这一轮的验收（如实记）
+
+- `go test ./corelib/user/ -run 'TestOwnerStorePaths|TestOwnerIDOfStore|TestMergeProfileInto|TestDeleteOwnerStore' -count=1` → ok（2.651s）；
+- `go test ./guiapp/ -run 'TestRetireTaskUserModel|TestSweepRetiredTaskUserModels' -count=1` → ok（7.986s）；
+- `go test ./corelib/user/ ./corelib/doctor/ -count=1` → 全绿（38.330s / 2.011s）；
+- `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel|TestRetireTask|TestSweepRetired|TestUserModel' -count=1 -short` → 全绿（69.753s）；
+- `gofmt -l` 无输出，`go vet ./corelib/user/ ./corelib/doctor/` 通过。
+
+### 四、这一轮没做的
+
+- **没再动退休判据**：「任务目录真的不在了」这个判据原样保留（§19.120）。
+- **没重跑 guiapp 全包回归**：分块结果在 §19.121（那块树在跑批期间一直在变，
+  拿不到「全包绿」这个结论）；这一轮影响面窄（两处顺序 / 过滤），用上面的定向
+  用例兜住。
+- **GUI 判据 1/2 仍要人在界面上点**：后台桌面没开（`shadow_not_enabled`），
+  `task_suggestions` / `desktop_bot_preferences` 两种 kind 的验收要人来做。
 
 ---

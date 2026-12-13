@@ -156,3 +156,37 @@ func TestOwnerIDOfStoreIsEmptyForAnUnregisteredStore(t *testing.T) {
 		t.Fatalf("没登记主人的存储不该认出主人: %q", got)
 	}
 }
+
+// 批量队列文件**不是**存储 —— 通配符不能把它捞进来（当成存储去删，就是
+// 「把用户说过的话弄丢」，§18.3）。
+func TestOwnerStorePathsIgnoresTheQueueFiles(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "user_model.json")
+	ownerID := "desktop-user:D:/tasks/t1"
+	model, err := NewModelForOwner(base, ownerID)
+	if err != nil {
+		t.Fatalf("NewModelForOwner: %v", err)
+	}
+	if err := model.Save(); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if err := model.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	queuePath := OwnerStorePath(base, ownerID) + ".batch-queue.json"
+	if err := os.WriteFile(queuePath, []byte(`{"observations":[]}`), 0o644); err != nil {
+		t.Fatalf("write queue: %v", err)
+	}
+
+	paths, err := OwnerStorePaths(base)
+	if err != nil {
+		t.Fatalf("OwnerStorePaths: %v", err)
+	}
+	for _, path := range paths {
+		if path == queuePath {
+			t.Fatalf("队列文件被当成了存储: %s", path)
+		}
+	}
+	if len(paths) != 1 {
+		t.Fatalf("应该只有一份助手身份存储: %v", paths)
+	}
+}
