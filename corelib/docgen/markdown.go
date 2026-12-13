@@ -1169,7 +1169,13 @@ func markdownTableToHTML(lines []string, start int, style Style, colorful bool) 
 		// light band, centers it, and bolds it, and the inline color keeps the
 		// style navy on top. A <td><b> header would lose the fill.
 		if style.ID != "" {
-			sb.WriteString(fmt.Sprintf(`<th style="color:%s">%s</th>`, cssHex(style.Colors.Navy), tableCellHTML(header, colorful)))
+			// A <th> cell makes GoPDF2 draw a hard box around the header
+			// row and lay a grey band under it: the table reads as a grid
+			// pasted onto the page. A styled table drops the frame
+			// instead — the header is a bold navy line, and the rows
+			// below it keep the open field the rest of the template
+			// uses. The tag stays <td> so no cell draws a border.
+			sb.WriteString(fmt.Sprintf(`<td style="color:%s;font-weight:bold;text-align:center">%s</td>`, cssHex(style.Colors.Navy), tableCellHTML(header, colorful)))
 			continue
 		}
 		sb.WriteString(fmt.Sprintf(`<th>%s</th>`, tableCellHTML(header, colorful)))

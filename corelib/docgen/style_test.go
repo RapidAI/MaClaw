@@ -72,8 +72,10 @@ func TestStyledDocumentUsesStrongColors(t *testing.T) {
 	if !strings.Contains(html, cssHex(style.Colors.Navy)) || !strings.Contains(html, cssHex(style.Colors.Accent)) || !strings.Contains(html, styleMarkGlyph) {
 		t.Fatalf("gazette chrome missing: %s", html)
 	}
-	if !strings.Contains(html, `<th style="color:`+cssHex(style.Colors.Navy)) {
-		t.Fatalf("table header lost the styled th: %s", html)
+	// The styled header is a bold navy cell, not a <th>: a <th> makes
+	// GoPDF2 draw a hard box around the header row.
+	if !strings.Contains(html, `<td style="color:`+cssHex(style.Colors.Navy)+`;font-weight:bold;text-align:center">`) {
+		t.Fatalf("table header lost the styled cell: %s", html)
 	}
 	if !strings.Contains(html, cssHex(style.Colors.Ink)) || !strings.Contains(html, ruleGlyph()) {
 		t.Fatalf("body ink or rule glyph missing: %s", html)

@@ -1281,7 +1281,9 @@ func paintBulletRowChrome(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, i
 	case motifInk, motifConsulting:
 		// Open points live on the paper: a hairline under the row and a
 		// short accent mark, both with softened ends.
-		softRule(slide, x, y+h-emuIn(0.014), w, openPointRule(theme))
+		// The row rule bows like the page's own footer rule: a dead-straight
+		// hairline across the column reads as a table boundary.
+		softCurveRule(slide, x, y+h-emuIn(0.014), w, openPointRule(theme), 0.09, 1)
 		pill(slide, x, y+emuIn(0.12), emuIn(0.045), h-emuIn(0.24), stepColor)
 		return theme.paper, emuIn(0.18)
 	case motifSketch:
@@ -1342,7 +1344,7 @@ func paintQuoteFrame(slide *ppt.Slide, theme deckTheme, box contentBox, markY, f
 	switch theme.motif {
 	case motifConsulting, motifInk:
 		softAccent(slide, box.x, frameY, emuIn(1.8), theme.accent)
-		softRule(slide, box.x, frameY+frameH, box.w, openPointRule(theme))
+		softCurveRule(slide, box.x, frameY+frameH, box.w, openPointRule(theme), 0.09, 1)
 		return theme.paper, 0
 	case motifPoster:
 		rect(slide, box.x+emuIn(0.05), frameY+emuIn(0.05), box.w, frameH, blend(theme.ink, theme.paper, 0.65))
@@ -1446,8 +1448,9 @@ func paintKPICardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, i, t
 		return bg, accent
 	case motifInk, motifConsulting:
 		bg = cardSurfaceColor(theme)
-		softRule(slide, x, y, w, accent)
-		softRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme))
+		// Both rules bow: the open field wants drawn lines, not ruled ones.
+		softCurveRule(slide, x, y, w, accent, 0.07, 1)
+		softCurveRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme), 0.07, 1)
 		return bg, accent
 	case motifSplit:
 		bg = cardSurfaceColor(theme)
@@ -1507,8 +1510,8 @@ func paintTimelineNode(slide *ppt.Slide, theme deckTheme, x, y, d int64, color p
 func paintTimelineCardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int64, stepColor ppt.Color, i int) ppt.Color {
 	switch theme.motif {
 	case motifConsulting, motifInk:
-		softRule(slide, x, y, w, stepColor)
-		softRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme))
+		softCurveRule(slide, x, y, w, stepColor, 0.07, 1)
+		softCurveRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme), 0.07, 1)
 		return theme.paper
 	case motifDashboard:
 		softRect(slide, x, y, w, h, theme.card, softRadiusCard)
@@ -1545,8 +1548,8 @@ func paintComparisonCardFrame(slide *ppt.Slide, theme deckTheme, x, y, w, h int6
 		pill(slide, x+emuIn(0.20), y+emuIn(0.18), emuIn(0.075), h-emuIn(0.36), sideColor)
 		return fill
 	case motifInk, motifConsulting:
-		softRule(slide, x, y, w, sideColor)
-		softRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme))
+		softCurveRule(slide, x, y, w, sideColor, 0.07, 1)
+		softCurveRule(slide, x, y+h-emuIn(0.015), w, openPointRule(theme), 0.07, 1)
 		return theme.paper
 	default:
 		bg := modernCard(slide, theme, x, y, w, h, sideColor, true)

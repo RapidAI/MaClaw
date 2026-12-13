@@ -211,6 +211,33 @@ func pdfCurveRule(pdf *gopdf.GoPdf, hex string, x, y, w, depth, widthPt float64)
 	pdf.Polyline(pts)
 }
 
+// pdfBandCurve fills a band whose free (lower) edge is a shallow arc.
+//
+// A band that sits on a page edge cannot round its corners — the corners
+// meet the page edge, and rounding one bites a white notch out of the page
+// corner. The free end of a band is its edge, not its corners, and an edge
+// can curve without touching the page. This is the shape that replaces a
+// dead-straight horizontal cut across the top of a page.
+func pdfBandCurve(pdf *gopdf.GoPdf, hex string, x, y, w, h, depth float64) {
+	if pdf == nil || w <= 0 || h <= 0 {
+		return
+	}
+	if depth <= 0 {
+		coverFill(pdf, hex, x, y, w, h)
+		return
+	}
+	const steps = 32
+	pts := make([]gopdf.Point, 0, steps+3)
+	pts = append(pts, gopdf.Point{X: x, Y: y}, gopdf.Point{X: x + w, Y: y})
+	// The free edge runs from the right corner back to the left one and
+	// rises by depth in the middle.
+	for i := 0; i <= steps; i++ {
+		t := float64(i) / float64(steps)
+		pts = append(pts, gopdf.Point{X: x + w - t*w, Y: y + h - depth*math.Sin(math.Pi*t)})
+	}
+	pdfPoly(pdf, pts, hex)
+}
+
 // pdfRibbon fills a curved band between two radii: the soft replacement for
 // a hard diagonal band or a straight-edged flag.
 func pdfRibbon(pdf *gopdf.GoPdf, hex string, cx, cy, rIn, rOut, startDeg, endDeg float64) {

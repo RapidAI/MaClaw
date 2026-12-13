@@ -40,9 +40,10 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfDia(pdf, 22, 20, 7, 7, cssHex(style.Colors.Gold))
 		pdfTriDown(pdf, layout.pageW-26, layout.pageH-23, 8, 6, cssHex(style.Colors.Accent))
 	case MotifBand:
-		// The header band rounds its free (lower) edge and bleeds off the top
-		// of the page, so only the visible end of the bar is curved.
-		pdfRoundRect(pdf, cssHex(style.Colors.Navy), -8, -4, layout.pageW+16, 12, 4)
+		// The header band's corners sit on the page edge, so they stay cut.
+		// Its free (lower) edge carries the curve instead: a band that ends
+		// in a dead-straight horizontal cut reads as a pasted strip.
+		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -8, -4, layout.pageW+16, 12, 4)
 		pdfTickRow(pdf, layout.marginX, 14, 22, 5, 4, 3, 1,
 			cssHex(style.Colors.Accent), cssHex(style.Colors.Navy))
 		pdfChev(pdf, layout.pageW-52, 1.6, 9, 4.8, cssHex(style.Colors.Gold))
@@ -105,7 +106,9 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		// under its right end and a bowed gold under-edge. The old fold was a
 		// skewed parallelogram, and that hard diagonal was the sharpest edge
 		// in the chrome.
-		pdfRoundRect(pdf, cssHex(style.Colors.Navy), -12, -8, layout.pageW+24, 30, 8)
+		// The ribbon's free edge bows instead of running straight across
+		// the page.
+		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -12, -8, layout.pageW+24, 30, 7)
 		pdfRibbon(pdf, blendHex(style.Colors.Accent, style.Colors.Navy, 0.3), layout.pageW-6, 6, 16, 30, -30, 80)
 		pdfCurveRule(pdf, cssHex(style.Colors.Gold), 0, 22.8, layout.pageW, 2, 1.6)
 		pdfChev(pdf, layout.pageW-30, 6.5, 10, 9, cssHex(style.Colors.OnDark))
@@ -115,13 +118,16 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfTri(pdf, layout.pageW-150, 0, 74, 34, blendHex(style.Colors.Navy, "FFFFFF", 0.82))
 		pdfTri(pdf, layout.pageW-96, 0, 62, 30, blendHex(style.Colors.Navy, "FFFFFF", 0.68))
 		pdfTri(pdf, layout.pageW-58, 0, 58, 28, cssHex(style.Colors.Navy))
-		// The accent edge rounds its free end and bleeds off the top edge.
-		pdfRoundRect(pdf, cssHex(style.Colors.Accent), -4, -1.5, layout.pageW+8, 4.5, 1.5)
+		// The accent edge bleeds off the top edge and its free (lower)
+		// edge bows: a straight cut across the page reads as a pasted strip.
+		pdfBandCurve(pdf, cssHex(style.Colors.Accent), -4, -1.5, layout.pageW+8, 4.5, 1.2)
 		pdfPill(pdf, cssHex(style.Colors.Gold), 0, 3, 56, 1.6)
 	default:
 		// The masthead rounds into a lozenge, and the accent rides inside it:
 		// a full-width bar under a rounded block spills over its corners.
-		pdfRoundRect(pdf, cssHex(style.Colors.Navy), -8, -5, layout.pageW+16, 19, 5)
+		// The masthead's free edge bows; its corners stay cut because they
+		// sit on the page edge.
+		pdfBandCurve(pdf, cssHex(style.Colors.Navy), -8, -5, layout.pageW+16, 19, 5)
 		pdfPill(pdf, cssHex(style.Colors.Accent), 12, 8.4, 72, 2.6)
 		// The accent trails off into a run of dots: a bar that stops dead
 		// reads as a cut, and the masthead is the first thing on the page.

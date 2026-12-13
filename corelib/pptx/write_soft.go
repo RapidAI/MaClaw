@@ -192,6 +192,32 @@ func curveSeamRight(slide *ppt.Slide, x, y, w, h int64, radiusIn float64, color 
 	bar := int64(widthPt) * 12700
 	rect(slide, x+w-bar/2, y+r, bar, h-2*r, color)
 }
+// softTrackDots draws the connector between timeline steps as a run of
+// dots that follows a shallow bow. A dead-straight rule between two nodes
+// reads as a ruler edge, and a solid bar is the hardest joint on the page;
+// the dot run is the link vocabulary this catalog already uses between
+// cards (softLinkDots), and the bow keeps the track off the baseline it
+// starts on.
+func softTrackDots(slide *ppt.Slide, x, y, w int64, color, bg ppt.Color, depthIn float64) {
+	if slide == nil || w <= 0 {
+		return
+	}
+	depth := float64(emuIn(depthIn))
+	step := float64(emuIn(0.30))
+	count := int(float64(w)/step) + 1
+	if count < 3 {
+		count = 3
+	}
+	d := float64(emuIn(0.052))
+	for i := 0; i < count; i++ {
+		t := float64(i) / float64(count-1)
+		px := float64(x) + t*float64(w)
+		py := float64(y) + depth*(1-math.Cos(math.Pi*t))
+		col := blend(color, bg, 0.28+0.42*t)
+		oval(slide, int64(px-d/2), int64(py-d/2), int64(d), int64(d), col)
+	}
+}
+
 // softCurveRule draws a divider that bows instead of running straight.
 // A straight rule reads as a table boundary; a bowed one reads as a drawn
 // line. Both ends stay on y and the middle dips by depthIn.

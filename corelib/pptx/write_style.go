@@ -1683,7 +1683,11 @@ func buildTimeline(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box con
 				theme.motif == motifSketch || theme.motif == motifCraft {
 				dashedLine(slide, trackX, rowY+nodeD/2, trackX+trackW, blend(theme.ink, theme.paper, 0.3), 1, ppt.BorderDot, false)
 			} else {
-				fadeRule(slide, trackX, rowY+nodeD/2-emuIn(0.02), trackW, 4, blend(theme.accent, theme.paper, 0.45), theme.paper)
+				// The track is a run of dots that sags a little in the
+				// middle: a dead-straight rule between two nodes reads as
+				// a ruler edge, and the dot run is the link vocabulary
+				// this catalog already uses between cards.
+				softTrackDots(slide, trackX, rowY+nodeD/2-emuIn(0.02), trackW, theme.accent, theme.paper, 0.11)
 				// The track ends in a round node, matching the timeline
 				// badges: a chevron arrowhead broke the round vocabulary.
 				oval(slide, trackX+trackW+emuIn(0.1), rowY+nodeD/2-emuIn(0.1), emuIn(0.2), emuIn(0.2), blend(theme.accent, theme.paper, 0.15))
