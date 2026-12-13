@@ -1,0 +1,55 @@
+{"text": "证书放 /etc/nginx/ssl 里", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "邮箱填 admin@我的域名.com", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "域名是 shop.demo-site.cn", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "服务器是 CentOS 7", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "顺便把 http 跳转 https 也加上", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "再帮我生成一个自签的测试证书", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "把配置存成 ssl.conf", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "密码就是： P@ssw0rd123", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "需要支持 www 和主域名两个", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "服务器在内网，80端口开着", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "我说的是 Let's Encrypt 不是 ZeroSSL", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "别用 certbot 插件，手动签", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "证书文件名改成 fullchain.pem", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "域名改成 demo-site.cn 带 www", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "用 80 端口验证，别用 dns", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "不要通配符，单域名就行", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "把强制跳转改成 301", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "换成 my-site.com 这个域名", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "配置文件用 conf.d 分开写", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "接着弄", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "没问题，继续", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "好，把剩下的做完", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "再来一次", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "继续配置", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "机房那边给我留了两个机位\" (info)", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "内存条型号我拍给你看\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "密码就是： server2024\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "服务器现在放在公司机房\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "帮我列一个采购清单\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "把对比结果做成表格\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "顺便算一下电费\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "再对比一下戴尔的机型\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "预算含税\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "能开五年质保的最好\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "我说的是二手也可以", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "不要按塔式的算，用机架式", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "预算改成两万五吧", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "品牌只要联想和华三", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "新机按三年保修算", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "内存不用 ECC 了", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "用第二套方案代替第一套", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "把表格里的税去掉", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "换成两台小机器对比", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "就按这个来", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "再做一遍表格", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "把剩下的三款也补上", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "行，就这么定", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "再深入比一下价格", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "继续，别停", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "随便哪款都行", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "现在到哪一步了", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "清单出完了吗", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "对比做了几款了", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "报价算到哪了", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "进展怎么样", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}

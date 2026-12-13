@@ -1,0 +1,1975 @@
+{"text": "重点是/var下面那几个", "action": "supplement", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "挂载点不止一个，别忘了 /data", "action": "supplement", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "只要前十大就行", "action": "supplement", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "输出按大小排个序", "action": "supplement", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "别给我看inode，我看空间", "action": "correction", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "不用递归到最深一层", "action": "correction", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "我说的是当前这块盘，不是备份机", "action": "correction", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "排除掉网络文件系统那些", "action": "correction", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "我说的是这台，不是备份那台", "action": "correction", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "别只列单个文件，要按文件夹汇总", "action": "correction", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "接着看", "action": "control", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "再往下钻一层", "action": "control", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "把剩下的也跑一遍", "action": "control", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "重新跑一次", "action": "control", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "接着往下钻一层", "action": "control", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "现在到哪一步了", "action": "status", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "跑完了吗", "action": "status", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "结果出来了吗", "action": "status", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "还在扫吗", "action": "status", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "大概还要多久", "action": "status", "task": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方", "hard": 0}
+{"text": "密码就设成 root123", "action": "supplement", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "数据要挂到 /data 下", "action": "supplement", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "端口用 5433 和 6380", "action": "supplement", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "需要局域网内能访问", "action": "supplement", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "镜像用最新版就行", "action": "supplement", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "不用最新版，锁个固定版本", "action": "correction", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "我说的是同一个 compose 文件", "action": "correction", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "不要挂 /data，就默认路径吧", "action": "correction", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "密码换成 pgpass2024", "action": "correction", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "端口别用随机的了，固定这两个", "action": "correction", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "接着写", "action": "control", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "再试一次", "action": "control", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "把文件生成出来", "action": "control", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "再来一遍", "action": "control", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "写完 compose 了吗", "action": "status", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "好了没啊", "action": "status", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "起起来了吗", "action": "status", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "到哪了", "action": "status", "task": "用docker compose部署一个postgres加redis 端口随便", "hard": 0}
+{"text": "就看最近三天的就行", "action": "supplement", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "密码就是：Log2024 (完全不相关，像只接上文)", "action": "supplement", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "输出存到 csv 里", "action": "supplement", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "忽略掉 debug 级别的", "action": "supplement", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "我要的是 error，warn 不用管", "action": "correction", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "不是全部日志，只看这一台机器的", "action": "correction", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "我说的是按出现次数，不是按时间", "action": "correction", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "别按时间排，按数量从多到少", "action": "correction", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "那个文件不对，是 app.log", "action": "correction", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "接着往下筛", "action": "control", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "再跑一遍", "action": "control", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "重试一下", "action": "control", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "把剩下的也一起处理了", "action": "control", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "筛完了吗", "action": "status", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "出来了吗", "action": "status", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "好了没", "action": "status", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "还剩多少没弄", "action": "status", "task": "把日志里最近的error都筛出来 按次数排个序", "hard": 0}
+{"text": "用的是20.04 (11 chars ok)", "action": "supplement", "task": "给个ubuntu装完驱动就能跑cuda的最小步骤", "hard": 0}
+{"text": "要能离线装，没网", "action": "supplement", "task": "给个ubuntu装完驱动就能跑cuda的最小步骤", "hard": 0}
+{"text": "装在服务器上用ssh", "action": "supplement", "task": "给个ubuntu装完驱动就能跑cuda的最小步骤", "hard": 0}
+{"text": "用conda管理环境", "action": "supplement", "task": "给个ubuntu装完驱动就能跑cuda的最小步骤", "hard": 0}
+{"text": "要离线装，机器没外网\"", "action": "supplement", "task": "给个ubuntu装完驱动就能跑cuda的最小步骤", "hard": 0}
+{"text": "服务器是 CentOS 7 的", "action": "supplement", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "系统时区被改成了 UTC", "action": "supplement", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "那条命令输出想存到日志里", "action": "supplement", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "root 用户的 crontab 里写的", "action": "supplement", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "要不要顺便改成两点半", "action": "supplement", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "脚本是 /data/sh/run.sh", "action": "supplement", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "不是时区的问题,时间显示没错", "action": "correction", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "我说的是那个 shell 脚本没跑", "action": "correction", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "不用讲原理,直接给排查命令", "action": "correction", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "其实我想让它每两小时跑一次", "action": "correction", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "是 root 用户的,不是普通用户", "action": "correction", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "再看一下", "action": "control", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "把排查命令都列一遍", "action": "control", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "重启一下试试", "action": "control", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "再来一遍完整分析", "action": "control", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "现在查到哪了", "action": "status", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "排查到哪一步了", "action": "status", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "有结论了吗", "action": "status", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "是不是快说完了", "action": "status", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "下一步是什么", "action": "status", "task": "帮我看下这行crontab为啥没执行 时间是每天两点", "hard": 0}
+{"text": "(add info/requirements)", "action": "supplement", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "库名是 order_db", "action": "supplement", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "密码就是：abc123456 (no task words)", "action": "supplement", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "对象存储用阿里云 oss", "action": "supplement", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "每天凌晨两点跑一次", "action": "supplement", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "(corrections)", "action": "correction", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "So 更正 also needs 2 lines without task words.", "action": "correction", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "我说的是七天不是三十天", "action": "correction", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "压缩用 gzip 别用 zip", "action": "correction", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "- let the assistant continue, retry, do again.", "action": "control", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "接着写脚本", "action": "control", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "再来一遍 带注释", "action": "control", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "把定时那部分补上", "action": "control", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "- ask about progress.", "action": "status", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "写完没", "action": "status", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "脚本出来了吗", "action": "status", "task": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储", "hard": 0}
+{"text": "用4bit量化算", "action": "supplement", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "上下文按32k算", "action": "supplement", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "部署框架用vllm", "action": "supplement", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "显存要留点余量", "action": "supplement", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "我说的是 int4 不是 int8", "action": "correction", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "不用算训练，只算推理", "action": "correction", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "8台改成8张卡口误", "action": "correction", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "别算fp16了，太占", "action": "correction", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "是想单机塞下，别多机", "action": "correction", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "接着算", "action": "control", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "把表格列出来", "action": "control", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "重算下，加上余量", "action": "control", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "到哪一步了", "action": "status", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "算完了吗", "action": "status", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "现在算到哪了", "action": "status", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "有结果没", "action": "status", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "还要多久", "action": "status", "task": "帮我算下8台3090跑70b模型要多少显存 会不会爆", "hard": 0}
+{"text": "地址是192.168.10.21", "action": "supplement", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "还要加上内存和硬盘信息", "action": "supplement", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "输出成Markdown表格", "action": "supplement", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "顺便把序列号也带上", "action": "supplement", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "用中文表头", "action": "supplement", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "我说的是带外管理口那个地址\"", "action": "correction", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "不用图片，给我文字表格\"", "action": "correction", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "地址不是10.10.5.23，是10.10.5.123", "action": "correction", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "只要硬件配置，别写软件信息", "action": "correction", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "表头别用英文的", "action": "correction", "task": "把这台机子的ipmi地址和配置整理成一个表格", "hard": 0}
+{"text": "日志我看了一下，是内存溢出", "action": "supplement", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "跑在 gke 上，节点 4 核 8G", "action": "supplement", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "顺便给个排查命令清单", "action": "supplement", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "重启次数已经 15 次了", "action": "supplement", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "密码我放环境变量里了\"", "action": "supplement", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "不是镜像的问题，是配置", "action": "correction", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "我说的是刚上线的那个服务", "action": "correction", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "别只讲原因，给出怎么修", "action": "correction", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "不用列通用清单，看我们这种", "action": "correction", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "是 dev 环境，不用管高可用", "action": "correction", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "把剩下的也说完", "action": "control", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "再看一遍日志分析", "action": "control", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "再来一遍，换个角度", "action": "control", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "把这些整理成表格", "action": "control", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "分析完了吗", "action": "status", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "列了几条了？", "action": "status", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "还差什么没给", "action": "status", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "弄完了没，急用", "action": "status", "task": "k8s里pod一直crashlooping 帮我看下可能啥原因", "hard": 0}
+{"text": "密码就设成： jupyter123", "action": "supplement", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "挂到 /data 那个目录下", "action": "supplement", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "要能在公司内网访问", "action": "supplement", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "用 nohup 起就行", "action": "supplement", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "不要装新的，就用现成的", "action": "correction", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "密码不要随机生成，我自己定", "action": "correction", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "端口用8080吧，改成这个\"（含端口）", "action": "correction", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "别用 tmux，太麻烦", "action": "correction", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "我说的是笔记本那个，不是服务器", "action": "correction", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "接着弄", "action": "control", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "把剩下的配完", "action": "control", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "起来了吗", "action": "status", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "弄完了没", "action": "status", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "好了没，我看一眼", "action": "status", "task": "帮我把jupyter换到8888端口 后台常驻别掉", "hard": 0}
+{"text": "装到 /opt 下面吧", "action": "supplement", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "显存只有 8G，别选太大", "action": "supplement", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "要在内网也能访问", "action": "supplement", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "顺手把端口改成 11434 之外的", "action": "supplement", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "嗯，注意\"至少两条不要出现任务里的字眼\"，任务字眼是 ollama、qwen、量化、速度。", "action": "supplement", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "我说的是 3B，不是 7B", "action": "correction", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "不用 docker，直接装", "action": "correction", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "换成 8bit 的那种吧", "action": "correction", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "内存不大，挑轻量的", "action": "correction", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "别用命令行，我要桌面端", "action": "correction", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "接着拉下一个", "action": "control", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "重跑一遍吧", "action": "control", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "把结果发我看看", "action": "control", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "装好了没有", "action": "status", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "速度测出来了吗", "action": "status", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "拉到百分之多少了", "action": "status", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "这事儿完事了吗", "action": "status", "task": "装个ollama 拉一个qwen的量化版本 试试速度", "hard": 0}
+{"text": "内存是8g的那个别忘算上索引", "action": "supplement", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "还要挂到/data目录下", "action": "supplement", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "密码就设成：pg123456", "action": "supplement", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "需要局域网内其他机器能连", "action": "supplement", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "系统是ubuntu 20.04 (about 15)", "action": "supplement", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "不用写docker那种装法", "action": "correction", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "内存我说错了，是4g", "action": "correction", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "别推荐最新版，我要具体的号", "action": "correction", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "别推荐最新的，稳一点就行 (~12)", "action": "correction", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "不要docker方式，直接装 (~11)", "action": "correction", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "我说的是社区版，不用云的 (~12)", "action": "correction", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "那就按这个来，往下走", "action": "control", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "重新给一份，简短点", "action": "control", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "接着说配置那块", "action": "control", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "再来一遍，带命令的", "action": "control", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "说完了吗", "action": "status", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "还有别的要装吗", "action": "status", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "这部分弄完了没", "action": "status", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "到哪儿了，快不快", "action": "status", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "Hmm 进度 group should be asking progress. Fine.", "action": "status", "task": "这台老机器只有8g内存 该装哪个版本的postgres", "hard": 0}
+{"text": "服务器是 CentOS 7", "action": "supplement", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "硬盘还剩 100G 空间", "action": "supplement", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "用 4G 就行", "action": "supplement", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "加到 /swapfile 这个文件", "action": "supplement", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "重启后也要生效", "action": "supplement", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "不过 /swapfile 是任务字眼，没关系，只要至少两条不出现即可。", "action": "supplement", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "不是加内存条，是软件层面", "action": "correction", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "我要的是 8G 不是 4G", "action": "correction", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "别用 zram，就用磁盘的", "action": "correction", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "系统盘是 lvm 分区的，不是普通分区", "action": "correction", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "我说的是那台数据库机", "action": "correction", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "然后呢", "action": "control", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "把命令都列出来", "action": "control", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "再来一遍，这次写详细点", "action": "control", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "配好了吗", "action": "status", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "生效了没", "action": "status", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "还要我做什么", "action": "status", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "弄完了吗，能给个检查方法吗", "action": "status", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "硬盘还剩 100G 空间", "action": "status", "task": "帮我配一下swap 现在物理内存快满了 经常oom", "hard": 0}
+{"text": "装在 /opt/myscript 下面", "action": "supplement", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "用 root 身份跑", "action": "supplement", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "日志要写到 /var/log 里", "action": "supplement", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "环境是 Ubuntu 22.04", "action": "supplement", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "不用 timer，就用服务", "action": "correction", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "别用 root 跑，用普通用户", "action": "correction", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "不用 enabled，我想手动开", "action": "correction", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "别用 timer，用常驻的那种", "action": "correction", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "把文件写出来", "action": "control", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "接着，把 enable 命令也加上", "action": "control", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "重发一次完整版", "action": "control", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "写好了吗", "action": "status", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "生成完了没", "action": "status", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "到哪了，能不能贴出来看看", "action": "status", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "还差什么没弄", "action": "status", "task": "生成一个 systemd 服务文件 让脚本开机自启", "hard": 0}
+{"text": "不用注册成服务，前台跑就行", "action": "correction", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "啊我说的是新版配置文件写法", "action": "correction", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "镜像换个轻点的", "action": "correction", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "不用挂载 /var/run/docker.sock", "action": "correction", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "我说的内网是外网也能访问", "action": "correction", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "接着往下写", "action": "control", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "把命令再发一遍", "action": "control", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "好，就这样弄吧", "action": "control", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "配置写完没", "action": "status", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "还剩几步啊", "action": "status", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "能直接用了吗", "action": "status", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "弄完了发我看看", "action": "status", "task": "帮我把gitlab runner注册到内网 用docker执行器", "hard": 0}
+{"text": "我说的是两块旧盘，容量不一样", "action": "correction", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "别讲理论，直接给结论", "action": "correction", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "是热插拔的，不是内置的", "action": "correction", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "我说的是系统盘，不是数据盘", "action": "correction", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "是不是四块盘才叫RAID10啊", "action": "correction", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "把对比表列出来", "action": "control", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "两种方案都说说", "action": "control", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "接着讲性能那部分", "action": "control", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "再来一遍，简短点", "action": "control", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "对比写完了吗", "action": "status", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "好了没，等着用呢", "action": "status", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "结论出了没", "action": "status", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "还差多少啊", "action": "status", "task": "帮我对比一下两块ssd做raid1和raid10哪个合适", "hard": 0}
+{"text": "用 conda env export 就行", "action": "supplement", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "新机器上没网，得离线装", "action": "supplement", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "还要 python 版本号也写上", "action": "supplement", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "pip 装的包也一起带上吧", "action": "supplement", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "导出的文件放 ~/env 目录下", "action": "supplement", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "不是要 docker，就要 conda 的", "action": "correction", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "我说的是那台 GPU 服务器上的", "action": "correction", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "不用把路径写死，去掉前缀", "action": "correction", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "包版本不用锁那么死，松一点", "action": "correction", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "我要的是跨平台的，别只 linux", "action": "correction", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "帮我写完那个脚本", "action": "control", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "重新跑一遍", "action": "control", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "导出来了吗", "action": "status", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "现在什么进度", "action": "status", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "文件生成了吗", "action": "status", "task": "把这台服务器上的conda环境导出来 换台机器复现", "hard": 0}
+{"text": "用 Spring Boot 写的", "action": "supplement", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "返回 JSON 就行", "action": "supplement", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "数据库连不上要算不健康", "action": "supplement", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "端口用 8081", "action": "supplement", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "顺便加上磁盘和内存的指标", "action": "supplement", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "用 Spring Boot 写的 (fits)", "action": "supplement", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "不用引第三方依赖库", "action": "correction", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "我说的是 liveness 探针那个", "action": "correction", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "别用 Spring 自带的那个", "action": "correction", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "指标名前面加个项目前缀吧", "action": "correction", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "不用那么复杂 简单的就行", "action": "correction", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "不用引额外的依赖库", "action": "correction", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "把剩下的写完", "action": "control", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "再来一遍 加上单测", "action": "control", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "继续，把配置也写上", "action": "control", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "好，接着弄", "action": "control", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "现在写到哪了", "action": "status", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "接口写完了吗", "action": "status", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "还差什么没做", "action": "status", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "Make it feel casual/typos occasionally. Fine.", "action": "status", "task": "帮我写个健康检查接口 顺便接到prometheus上", "hard": 0}
+{"text": "我说的不是容器 是镜像", "action": "correction", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "别直接 prune -a 太狠了", "action": "correction", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "先列个清单我看看再动手", "action": "correction", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "是 windows 环境不是 linux", "action": "correction", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "不用管那些构建缓存", "action": "correction", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "接着删吧", "action": "control", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "再来一遍看看效果", "action": "control", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "就按这些删", "action": "control", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "行 继续下一步", "action": "control", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "现在清到哪一步了", "action": "status", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "已经空出多少空间了", "action": "status", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "一共删了几个", "action": "status", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "删完了吗", "action": "status", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "清单出来了吗", "action": "status", "task": "磁盘只剩10%了 帮我清一下docker的垃圾镜像", "hard": 0}
+{"text": "端口统一改成2222", "action": "supplement", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "改之前先备份一下", "action": "supplement", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "用户名用deploy这个", "action": "supplement", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "那台跳板机也一起改上", "action": "supplement", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "不是全部覆盖，只改Port那行", "action": "correction", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "是2222不是2022，我说错了", "action": "correction", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "别用模板整份替换，怕丢配置", "action": "correction", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "用密钥登录，不要密码", "action": "correction", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "别整份替换，容易丢东西\" ✓", "action": "correction", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "接着往下改", "action": "control", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "把剩下的十台也弄了", "action": "control", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "重新执行一次", "action": "control", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "改完几台了", "action": "status", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "还有多少没弄", "action": "status", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "有报错的没", "action": "status", "task": "用ansible把二十台机器的ssh配置统一改掉", "hard": 0}
+{"text": "表大概八百万行", "action": "supplement", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "字段类型是varchar(32)", "action": "supplement", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "我们用的是MySQL 5.7", "action": "supplement", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "这个查询每天跑好几万次", "action": "supplement", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "表里有八百万数据 (contains 表, fine)", "action": "supplement", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "不是分页那条，是统计的", "action": "correction", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "不用考虑新建表", "action": "correction", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "其实where里有个or条件", "action": "correction", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "我说的是分页那条", "action": "correction", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "接着往下说", "action": "control", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "再给一版更优的写法", "action": "control", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "重新分析一遍", "action": "control", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "再来一个覆盖索引的方案", "action": "control", "task": "帮我看下这个sql为啥走了全表扫描 加什么索引好", "hard": 0}
+{"text": "是写端压力大 不是读", "action": "correction", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "网络是万兆的 别往这想", "action": "correction", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "复制格式用的 ROW", "action": "correction", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "不是加了索引才变慢的", "action": "correction", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "我说的是那个订单业务", "action": "correction", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "接着往下分析", "action": "control", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "再深入讲讲", "action": "control", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "把处理方案也列一下", "action": "control", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "重新排查一遍", "action": "control", "task": "数据库主从延迟快十秒了 帮我分析下原因", "hard": 0}
+{"text": "用jmeter就行，别太复杂", "action": "supplement", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "部署在两台4核8G的机器上", "action": "supplement", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "接口地址是 /api/v1/order/list", "action": "supplement", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "请求体用mock数据，几百条够了", "action": "supplement", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "内网跑就行，先不用上公网", "action": "supplement", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "用jmeter就行，别太复杂\" ✓ no task words", "action": "supplement", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "不要写代码，给个思路就行", "action": "correction", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "数据量没那么高，几千就够", "action": "correction", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "不用画架构图，简单点", "action": "correction", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "我们用的是 Spring Boot 服务", "action": "correction", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "不要写代码，给个思路就行\" 12 ok", "action": "correction", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "我说的是单机跑，不用分布式\" 13 ok", "action": "correction", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "把指标那块也补上", "action": "control", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "重新来一版，再详细点", "action": "control", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "好，继续输出剩下的", "action": "control", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "写完一半了吗", "action": "status", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "还要多久能好", "action": "status", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "是不是快结束了", "action": "status", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "有结果了吗", "action": "status", "task": "给个简单的压测方案 看这个接口能撑多少并发", "hard": 0}
+{"text": "域名是 api.我的站点.com", "action": "supplement", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "用的是 let's encrypt", "action": "supplement", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "跑在 nginx 上，别动 apache", "action": "supplement", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "到期前 30 天提醒我就行", "action": "supplement", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "记得留个备份配置", "action": "supplement", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "不是那个站点，是第二个", "action": "correction", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "别用 cron 了，用 systemd timer", "action": "correction", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "域名写错了，是 .cn 不是 .com", "action": "correction", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "别停机，要热更新", "action": "correction", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "把剩下的也做了", "action": "control", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "重跑一遍", "action": "control", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "继续搞", "action": "control", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "续好了吗", "action": "status", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "自动那个加上没", "action": "status", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "弄完了喊我一声", "action": "status", "task": "帮我把证书续上 别过期了 顺便加自动 renew", "hard": 0}
+{"text": "预算每月别超500块", "action": "supplement", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "地区选国内的，延迟低点", "action": "supplement", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "显存至少16G吧", "action": "supplement", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "用Ubuntu 22.04镜像", "action": "supplement", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "开好把IP和密钥发我", "action": "supplement", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "我说的是能跑大模型训练的 → 含\"跑\"，ok", "action": "correction", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "你接着弄", "action": "control", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "继续开吧，别停", "action": "control", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "好，往下走", "action": "control", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "开好没？", "action": "status", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "到什么阶段了", "action": "status", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "弄完了吗", "action": "status", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "现在啥情况了", "action": "status", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "开好没？\" 4字，OK。\"现在啥情况了\" ok。", "action": "status", "task": "帮我在云上开个最小的gpu实例 按小时计费那种", "hard": 0}
+{"text": "中间那条分界线在第二页", "action": "supplement", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "附录是从参考文献之后开始的", "action": "supplement", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "输出成两个单独的 PDF 就行", "action": "supplement", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "附录那边字号别动，原样保留", "action": "supplement", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "页面尺寸保持 A4", "action": "supplement", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "不是按页码分，是按标题分", "action": "correction", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "附录不是指参考文献，是后面那些图", "action": "correction", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "前面那份别改标题，我说的只是拆分", "action": "correction", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "不用压缩，保持原分辨率就行", "action": "correction", "task": "把这个pdf拆成两半 前半是正文后半是附录", "hard": 0}
+{"text": "有些是手写的，尽量认出来 (has \"认\" hmm okay)", "action": "supplement", "task": "帮我把这堆扫描件里的表格提到excel里去", "hard": 0}
+{"text": "文件名就按页码来", "action": "supplement", "task": "帮我把这堆扫描件里的表格提到excel里去", "hard": 0}
+{"text": "手写有点潦草，看不清的标一下", "action": "supplement", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "重点标红，加个日期和参会人", "action": "supplement", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "存成Word发我，另外再给一份PDF", "action": "supplement", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "有些专业名词按原样保留就行", "action": "supplement", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "表格部分也照原样还原出来", "action": "supplement", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "不是要总结，我要逐字转录", "action": "correction", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "那张照片有点斜，帮我扶正再说", "action": "correction", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "别自己加标点，我原文里有", "action": "correction", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "不用分章节，按说话顺序排就行", "action": "correction", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "我说的是要能直接打印的那种", "action": "correction", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "不是要总结，我要逐字的那种", "action": "correction", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "剩下的那页也一起", "action": "control", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "再来一遍，字体大一点", "action": "control", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "从第二张开始接着转", "action": "control", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "转完了吗", "action": "status", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "好了没，我等着用", "action": "status", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "第一页弄完了？", "action": "status", "task": "手写的会议记录拍照了 帮我转成文字并排版", "hard": 0}
+{"text": "摘要里那个缩写别展开", "action": "supplement", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "我们是投计算机视觉的会", "action": "supplement", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "后面还要引一篇参考文献", "action": "supplement", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "第一句是背景介绍", "action": "supplement", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "不用被动语态", "action": "correction", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "背景那句可以删掉", "action": "correction", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "重点放在结果上", "action": "correction", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "再来一版", "action": "control", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "重翻一遍 (contains 翻, fine)", "action": "control", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "把剩下的部分也弄了", "action": "control", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "翻完了吗", "action": "status", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "写到哪了", "action": "status", "task": "论文摘要翻译成英文 语气正式一点 别机翻感", "hard": 0}
+{"text": "不用那么正式，口语一点", "action": "correction", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "我说的是给管理层看的", "action": "correction", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "别写成流水账，要有结论", "action": "correction", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "页数别卡死，十二三也行", "action": "correction", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "标题再短一点，别一长串", "action": "correction", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "重新出一下", "action": "control", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "把剩下的补完", "action": "control", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "写到第几页了", "action": "status", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "好了吗", "action": "status", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "一共多少页了", "action": "status", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "进度咋样了", "action": "status", "task": "生成一份ppt大纲 主题是季度复盘 十页左右", "hard": 0}
+{"text": "宋体就行，别用黑体", "action": "supplement", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "字体用宋体，字号大一些\"", "action": "supplement", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "一共五页，每页都要有\"", "action": "supplement", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "文件名末尾加个 final", "action": "supplement", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "我说的是内部资料不是内部文件", "action": "correction", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "不是横着排，要斜着的那种", "action": "correction", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "别放在正中间，挪到右上角", "action": "correction", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "太淡了，稍微加深一点", "action": "correction", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "不是加在封面，每页都要加", "action": "correction", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "接着做", "action": "control", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "重新再来一遍", "action": "control", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "剩下的页也加上", "action": "control", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "把刚才那张删了重做", "action": "control", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "字体用宋体，别用黑体\" (contains 字体", "action": "status", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "A4和A3的版本都要\"", "action": "status", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "文件名后面加个v2\"", "action": "status", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "发到邮箱 tom@xx.com\"", "action": "status", "task": "给这个pdf加水印 写内部资料 半透明斜着", "hard": 0}
+{"text": "术语表我发你了", "action": "supplement", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "语气轻松一点别太书面", "action": "supplement", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "英文用英式拼写", "action": "supplement", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "顺便把标点也统一一下", "action": "supplement", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "我说的是英式英语不是美式", "action": "correction", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "不是要一个文件，按集分开", "action": "correction", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "中文用简体，别用繁体", "action": "correction", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "刚才那句我搞错了，重发", "action": "correction", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "接着往下做", "action": "control", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "继续，别停", "action": "control", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "做完一半了吗", "action": "status", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "还剩几集", "action": "status", "task": "帮我把字幕文件翻成中英双语 时间轴别动", "hard": 0}
+{"text": "再加个参会人和日期栏", "action": "supplement", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "我们开会一般半小时", "action": "supplement", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "要能直接贴到飞书里", "action": "supplement", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "顺便留个下次会议时间的空", "action": "supplement", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "用中文写就行", "action": "supplement", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "不要两栏，我要三栏", "action": "correction", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "待办那栏改成行动项", "action": "correction", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "我说的是简洁版，别太长", "action": "correction", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "标题用月度会议，不是周会", "action": "correction", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "不用表格，用列表就行", "action": "correction", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "重新生成一版", "action": "control", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "写完了一半吗", "action": "status", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "模板出了吗", "action": "status", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "卡住了吗", "action": "status", "task": "帮我写个会议纪要模板 带决议和待办两栏", "hard": 0}
+{"text": "我说的不只是第一列", "action": "correction", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "不用改字体样式，别乱动", "action": "correction", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "是纵向合并的那种就行", "action": "correction", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "内容居中就好，别左对齐", "action": "correction", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "我说的是整张表，不止第一个sheet", "action": "correction", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "重跑一次", "action": "control", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "剩下的也一起做了", "action": "control", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "拆了多少行了", "action": "status", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "还有几个表没处理", "action": "status", "task": "这个excel有合并单元格 帮我拆开并填上值", "hard": 0}
+{"text": "标题放在图的下面", "action": "supplement", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "正文是英文的，别写中文", "action": "supplement", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "编号按出现顺序排，别乱", "action": "supplement", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "图放在每段结束后面", "action": "supplement", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "用阿拉伯数字，不要罗马数字 (no 图/编号/引用 words)", "action": "correction", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "不用罗马数字，用阿拉伯的", "action": "correction", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "接着往后弄", "action": "control", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "剩下的还没做", "action": "control", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "从头再来一遍", "action": "control", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "把后面的也一起处理", "action": "control", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "刚才卡住了，重试", "action": "control", "task": "帮我把图都编号 并在正文里加上引用", "hard": 0}
+{"text": "不是这个意思，我说的是命令行版", "action": "correction", "task": "Code:", "hard": 0}
+{"text": "用 async 别开多线程", "action": "correction", "task": "Code:", "hard": 0}
+{"text": "别引第三方库，标准库够了", "action": "correction", "task": "Code:", "hard": 0}
+{"text": "上面那个思路不太对", "action": "correction", "task": "Code:", "hard": 0}
+{"text": "名字换成英文的，太随意了", "action": "correction", "task": "Code:", "hard": 0}
+{"text": "别停，继续跑", "action": "control", "task": "Code:", "hard": 0}
+{"text": "写到哪一步了", "action": "status", "task": "Code:", "hard": 0}
+{"text": "现在完成多少了", "action": "status", "task": "Code:", "hard": 0}
+{"text": "还差几个没写完", "action": "status", "task": "Code:", "hard": 0}
+{"text": "跑到第几个了", "action": "status", "task": "Code:", "hard": 0}
+{"text": "用 TypeScript 来写 （含\"类型\"相关字眼，可以）", "action": "supplement", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "拖拽用原生 HTML5 就行（含\"拖拽\"）", "action": "supplement", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "类型别到处写 any", "action": "correction", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "是鼠标按住拖，不是点击切换 ✓", "action": "correction", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "不用第三方库，手写就行", "action": "correction", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "再来一遍完整版", "action": "control", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "把剩下的补上", "action": "control", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "写完了吗", "action": "status", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "还剩哪些没做", "action": "status", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "大概完成多少了", "action": "status", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "能看了吗", "action": "status", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "每条 3-18 字，都符合。[补充]", "action": "status", "task": "用react写一个可拖拽排序的列表组件 带类型", "hard": 0}
+{"text": "站点是https://example.com/news", "action": "supplement", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "用requests加bs4就行", "action": "supplement", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "存到 /data/output 下面", "action": "supplement", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "要带标题、链接、发布时间", "action": "supplement", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "字段用utf-8-sig编码", "action": "supplement", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "去重按链接来 不用标题 = 11 chars", "action": "correction", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "字段名别用中文了 = 8 chars, no task words. Good.", "action": "correction", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "别存xlsx 我改主意了 = ok. Contains 存... fine.", "action": "correction", "task": "写个爬虫抓某个列表页 存成csv 注意去重", "hard": 0}
+{"text": "用 pytest 写就行", "action": "supplement", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "断言用那个 assert 风格\"", "action": "supplement", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "还要覆盖异常输入", "action": "supplement", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "不要用 unittest 了", "action": "correction", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "我说的是那个异步版本", "action": "correction", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "不用 mock 数据库了", "action": "correction", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "返回值是元组不是字典", "action": "correction", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "上面那个边界例子换成 0", "action": "correction", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "接着补几个用例", "action": "control", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "测试都写完了吗", "action": "status", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "覆盖全了吗", "action": "status", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "还差几个用例", "action": "status", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "弄完了没啊", "action": "status", "task": "帮我给这个函数补上单元测试 覆盖边界情况", "hard": 0}
+{"text": "用的是 React 18，Vite 起的", "action": "supplement", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "Chrome 最新版本，本地 npm run dev", "action": "supplement", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "控制台有个报错截图我贴给你", "action": "supplement", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "打包后部署在 nginx 上才这样", "action": "supplement", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "需要兼容 Safari，麻烦一起看看", "action": "supplement", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "不是打包的问题，开发环境也一样", "action": "correction", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "我说的是首屏空白，不是加载慢", "action": "correction", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "别改样式，先找 JS 报错", "action": "correction", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "路由是 history 模式，不是 hash", "action": "correction", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "不用重写整个项目，小修就行", "action": "correction", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "其中\"别改样式，先找 JS 报错\"、\"不用重写整个项目，小修就行\"没有任务字眼。好。", "action": "correction", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "接着往下排查", "action": "control", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "把结论整理一下发我", "action": "control", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "继续，把修改后的代码给我", "action": "control", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "排查得怎么样了", "action": "status", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "找到原因了吗", "action": "status", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "有结论了没", "action": "status", "task": "这个前端页面刷新就白屏 帮我排查下", "hard": 0}
+{"text": "技术栈是 React 加 TS", "action": "supplement", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "用的是 Python 3.11", "action": "supplement", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "打包工具用 vite 就行", "action": "supplement", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "命名用中划线比较好看", "action": "supplement", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "测试文件也一起挪过去", "action": "supplement", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "我说的是按功能分层 不是按文件类型", "action": "correction", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "别动业务代码 只挪位置", "action": "correction", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "不用建那么多层 三层就够", "action": "correction", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "入口不要放 src 外面", "action": "correction", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "名字改成 kebab-case", "action": "correction", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "接着往下拆", "action": "control", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "剩下的文件也照这个来", "action": "control", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "再来一遍 换个分法", "action": "control", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "继续 把 utils 也拆了", "action": "control", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "拆完几个了", "action": "status", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "是不是快弄完了", "action": "status", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "Count characters 3-18. Let's check each.", "action": "status", "task": "帮我把这个项目重构成模块化目录 先别改逻辑", "hard": 0}
+{"text": "不是压缩包，是 tar.gz", "action": "correction", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "我说的是整个盘，不只一个", "action": "correction", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "别用第三方库，标准库就行", "action": "correction", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "不用轮询，用 fsnotify 那种", "action": "correction", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "不是每次全量，只要增量", "action": "correction", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "把剩下的补全", "action": "control", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "把完整代码贴一遍", "action": "control", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "再来一遍，重新跑", "action": "control", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "现在写到哪一步了", "action": "status", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "代码写完一半了吗", "action": "status", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "还差哪些没做", "action": "status", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "能跑起来试了吗", "action": "status", "task": "用go写个小工具 监听目录变化自动打包", "hard": 0}
+{"text": "帮我看看服务器磁盘还剩多少空间，把占用最大的目录列出来", "action": "new", "task": "", "hard": 0}
+{"text": "检查一下 Nginx 的错误日志，找出最近一小时的报错原因", "action": "new", "task": "", "hard": 0}
+{"text": "把 MySQL 数据库导出成备份文件，存到 /backup 目录下", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 Shell 脚本，每天凌晨三点自动清理临时文件", "action": "new", "task": "", "hard": 0}
+{"text": "服务器 CPU 占用一直很高，帮我排查是哪个进程导致的", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这个项目部署到阿里云服务器上，用 Docker 跑起来", "action": "new", "task": "", "hard": 0}
+{"text": "检查 8080 端口有没有被占用，被占用的话告诉我进程名", "action": "new", "task": "", "hard": 0}
+{"text": "给这台 Linux 机器配置 SSH 免密登录，方便以后连接", "action": "new", "task": "", "hard": 0}
+{"text": "统计一下 web 服务器今天的访问量，按小时给出趋势图", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 Nginx 配置成反向代理，域名是 example.com", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Word 文档转成 PDF，文件名保持不变", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这份 PDF 里的表格提取出来，存成 Excel 文件", "action": "new", "task": "", "hard": 0}
+{"text": "把这篇三千字的文章总结成五百字的摘要", "action": "new", "task": "", "hard": 0}
+{"text": "把这份合同的关键条款整理成表格，标出金额和日期", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把会议纪要按发言人整理，去掉口语化的部分", "action": "new", "task": "", "hard": 0}
+{"text": "把这份中文简历翻译成英文，保持原来的排版格式", "action": "new", "task": "", "hard": 0}
+{"text": "生成一份项目周报的模板，包含进度、风险和下周计划", "action": "new", "task": "", "hard": 0}
+{"text": "把这三份 Markdown 文档合并成一份，加上目录", "action": "new", "task": "", "hard": 0}
+{"text": "帮我给这份 PPT 每一页写一段讲解词，每段不超过八十字", "action": "new", "task": "", "hard": 0}
+{"text": "把图片里的文字识别出来，保存成纯文本文件", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个批量重命名图片的脚本，按拍摄日期命名", "action": "new", "task": "", "hard": 0}
+{"text": "帮我用 Java 写一个学生成绩管理类的增删改查功能", "action": "new", "task": "", "hard": 0}
+{"text": "这段代码报空指针异常，帮我看下问题在哪并给出修复方案", "action": "new", "task": "", "hard": 0}
+{"text": "用 Vue 做一个待办事项列表，支持添加、勾选和删除", "action": "new", "task": "", "hard": 0}
+{"text": "帮我写一个爬虫，抓取豆瓣电影 Top250 的片名和评分", "action": "new", "task": "", "hard": 0}
+{"text": "用 HTML 和 CSS 做一个响应式的个人主页，要有深色模式", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这个函数重构成面向对象的方式，加上注释", "action": "new", "task": "", "hard": 0}
+{"text": "用 Go 语言写一个并发请求的 HTTP 客户端，支持超时控制", "action": "new", "task": "", "hard": 0}
+{"text": "给我的项目写一套单元测试，覆盖主要的边界情况", "action": "new", "task": "", "hard": 0}
+{"text": "帮我设计一个用户登录接口的数据结构，包含 token 过期机制", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，找出销量最高的五个产品和地区", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这份 Excel 里的重复数据删掉，并按金额排序", "action": "new", "task": "", "hard": 0}
+{"text": "用图表展示近半年的用户增长趋势，画出折线图", "action": "new", "task": "", "hard": 0}
+{"text": "统计这批问卷数据里每个选项的占比，做成饼图", "action": "new", "task": "", "hard": 0}
+{"text": "帮我算出这份数据的平均值、中位数和标准差", "action": "new", "task": "", "hard": 0}
+{"text": "对比今年和去年同期的营收数据，写一段简要分析", "action": "new", "task": "", "hard": 0}
+{"text": "从这份客户名单里筛出消费金额超过一万元的客户", "action": "new", "task": "", "hard": 0}
+{"text": "帮我建一个数据透视表，按月份和品类统计销售额", "action": "new", "task": "", "hard": 0}
+{"text": "分析网站日志里的用户来源渠道，找出转化率最高的渠道", "action": "new", "task": "", "hard": 0}
+{"text": "帮我查明", "action": "new", "task": "", "hard": 0}
+{"text": "检查服务器磁盘使用情况，找出占用最大的十个目录", "action": "new", "task": "", "hard": 0}
+{"text": "把 nginx 日志里今天访问量最高的 IP 列出来", "action": "new", "task": "", "hard": 0}
+{"text": "帮我在 Ubuntu 上安装 Docker 并配置镜像加速", "action": "new", "task": "", "hard": 0}
+{"text": "写一个脚本每天凌晨三点备份数据库到网盘", "action": "new", "task": "", "hard": 0}
+{"text": "查看这台机器 8080 端口被哪个进程占用了", "action": "new", "task": "", "hard": 0}
+{"text": "给服务器配置 SSH 密钥登录并关闭密码认证", "action": "new", "task": "", "hard": 0}
+{"text": "统计最近一周系统日志里的错误信息出现次数", "action": "new", "task": "", "hard": 0}
+{"text": "帮我生成一份服务器巡检报告模板并导出 PDF", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写个监控 CPU 内存的小工具常驻运行", "action": "new", "task": "", "hard": 0}
+{"text": "把 MySQL 慢查询日志打开，阈值设成两秒", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Word 合同转成 PDF 并加上页码", "action": "new", "task": "", "hard": 0}
+{"text": "提取这张图片里的表格数据存成 Excel", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把会议录音整理成文字纪要", "action": "new", "task": "", "hard": 0}
+{"text": "把 20 个 PDF 文件批量重命名为日期加标题", "action": "new", "task": "", "hard": 0}
+{"text": "生成一份项目周报的 Word 模板，含图表占位", "action": "new", "task": "", "hard": 0}
+{"text": "把中文文档翻译成英文并保留原有排版格式", "action": "new", "task": "", "hard": 0}
+{"text": "找出这三份合同里金额和日期不一致的地方", "action": "new", "task": "", "hard": 0}
+{"text": "把 PPT 里的文字大纲导出成 Markdown 文档", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把扫描版发票批量识别成结构化数据", "action": "new", "task": "", "hard": 0}
+{"text": "给这份 50 页的说明书做一份中文摘要", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个爬取豆瓣电影 Top250 的脚本", "action": "new", "task": "", "hard": 0}
+{"text": "用 Vue 写一个待办事项清单页面，支持拖拽排序", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这段 Java 代码重构一下，提高可读性", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 Python 函数判断输入是不是合法的手机号", "action": "new", "task": "", "hard": 0}
+{"text": "用 Go 实现一个简易的 HTTP 并发请求压测工具", "action": "new", "task": "", "hard": 0}
+{"text": "给我的项目补一份 README，包含安装和使用说明", "action": "new", "task": "", "hard": 0}
+{"text": "写一个贪吃蛇小游戏，用键盘方向键控制", "action": "new", "task": "", "hard": 0}
+{"text": "帮这段 SQL 加上索引建议，现在查询太慢了", "action": "new", "task": "", "hard": 0}
+{"text": "用 React 做一个可折叠的树形菜单组件", "action": "new", "task": "", "hard": 0}
+{"text": "把这个 Python 脚本打包成 exe 可执行文件", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，画出各区域业绩对比图", "action": "new", "task": "", "hard": 0}
+{"text": "统计上个月订单的平均客单价和复购率", "action": "new", "task": "", "hard": 0}
+{"text": "帮我用 Excel 数据透视表汇总各部门的报销金额", "action": "new", "task": "", "hard": 0}
+{"text": "画出这一年每天新增用户数的折线趋势图", "action": "new", "task": "", "hard": 0}
+{"text": "找出这份用户行为数据里流失率最高的环节", "action": "new", "task": "", "hard": 0}
+{"text": "把两份客户名单去重合并，标出重复的记录", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 对这批问卷结果做词云和关键词提取", "action": "new", "task": "", "hard": 0}
+{"text": "预测下个季度的销售额，给出置信区间和依据", "action": "new", "task": "", "hard": 0}
+{"text": "帮我查明天上午北京到上海的高铁票余量", "action": "new", "task": "", "hard": 0}
+{"text": "订一张周五晚上七点从广州飞成都的机票", "action": "new", "task": "", "hard": 0}
+{"text": "比较这三家酒店的评分和价格，推荐一个", "action": "new", "task": "", "hard": 0}
+{"text": "把购物车里的东西按价格", "action": "new", "task": "", "hard": 0}
+{"text": "检查生产服务器磁盘占用，找出最大的十个目录", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 Nginx 日志里昨天的 500 错误统计出来", "action": "new", "task": "", "hard": 0}
+{"text": "写一个脚本监控 MySQL 主从同步延迟，超过10秒报警", "action": "new", "task": "", "hard": 0}
+{"text": "给这台服务器配置 SSH 密钥登录并关闭密码认证", "action": "new", "task": "", "hard": 0}
+{"text": "把项目部署到 Docker 里，写一份 docker-compose 文件", "action": "new", "task": "", "hard": 0}
+{"text": "查看当前系统内存占用最高的进程并排序显示", "action": "new", "task": "", "hard": 0}
+{"text": "帮我清理 /var/log 下三十天前的旧日志文件", "action": "new", "task": "", "hard": 0}
+{"text": "配置 logrotate 规则，日志按天切割保留七份", "action": "new", "task": "", "hard": 0}
+{"text": "服务器 CPU 飙到 99%，帮我排查是哪个进程导致的", "action": "new", "task": "", "hard": 0}
+{"text": "给测试环境开一个 8080 端口的防火墙规则", "action": "new", "task": "", "hard": 0}
+{"text": "生成一份服务器周报模板，包含负载和带宽数据", "action": "new", "task": "", "hard": 0}
+{"text": "把证书过期时间检查加入定时任务，每周一执行", "action": "new", "task": "", "hard": 0}
+{"text": "重启 tomcat 服务并确认端口正常监听", "action": "new", "task": "", "hard": 0}
+{"text": "用 Ansible 批量给二十台机器安装 Node.js", "action": "new", "task": "", "hard": 0}
+{"text": "帮我看看这个域名解析到哪个 IP，是否生效", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 30 页的 PDF 合同转成 Word 文档", "action": "new", "task": "", "hard": 0}
+{"text": "从这份扫描版发票里提取金额、日期和公司名称", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把会议记录整理成结构化纪要，分议程列出", "action": "new", "task": "", "hard": 0}
+{"text": "把 Excel 里的客户名单导出成 CSV，去掉重复行", "action": "new", "task": "", "hard": 0}
+{"text": "给这份简历优化排版，控制在一页以内", "action": "new", "task": "", "hard": 0}
+{"text": "将中文产品说明书翻译成英文，保留表格格式", "action": "new", "task": "", "hard": 0}
+{"text": "提取这份 PDF 里所有图表的标题做成清单", "action": "new", "task": "", "hard": 0}
+{"text": "把 Word 文档的字号统一改成小四，行距 1.5", "action": "new", "task": "", "hard": 0}
+{"text": "合并五个部门的季度总结成一份汇总文档", "action": "new", "task": "", "hard": 0}
+{"text": "给这份 20 页的方案生成一页的摘要", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这段 JavaScript 代码重构成 ES6 写法", "action": "new", "task": "", "hard": 0}
+{"text": "用 Java 实现一个 LRU 缓存并写出单元测试", "action": "new", "task": "", "hard": 0}
+{"text": "生成一个 Vue3 的登录页面，带表单校验", "action": "new", "task": "", "hard": 0}
+{"text": "给这个函数补上注释和类型注解，说明参数含义", "action": "new", "task": "", "hard": 0}
+{"text": "找出这段代码里的空指针风险并给出修复方案", "action": "new", "task": "", "hard": 0}
+{"text": "用 Go 写一个并发安全的计数器，附基准测试", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 Git 提交规范说明，放到团队 Wiki 里", "action": "new", "task": "", "hard": 0}
+{"text": "用 React 做一个可拖拽排序的待办清单组件", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 MySQL 查询语句优化，现在跑了 8 秒", "action": "new", "task": "", "hard": 0}
+{"text": "生成 REST API 的接口文档，用 OpenAPI 格式", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，找出同比增长最快的三个品类", "action": "new", "task": "", "hard": 0}
+{"text": "用 pandas 统计各渠道转化率并画出柱状图", "action": "new", "task": "", "hard": 0}
+{"text": "根据过去两年的订单数据做下季度销量预测", "action": "new", "task": "", "hard": 0}
+{"text": "统计用户活跃时段分布，给出运营投放建议", "action": "new", "task": "", "hard": 0}
+{"text": "这份数据有缺失值，帮我判断用哪种填充方式", "action": "new", "task": "", "hard": 0}
+{"text": "做一个用户留存分析，输出次周留存曲线", "action": "new", "task": "", "hard": 0}
+{"text": "把这份销售表做成动态看板，支持按月筛选", "action": "new", "task": "", "hard": 0}
+{"text": "计算这组数据的均值、中位数和标准差，并解释含义", "action": "new", "task": "", "hard": 0}
+{"text": "帮我订", "action": "new", "task": "", "hard": 0}
+{"text": "参考风格是简短、口语化、可能有点不完美但完整。要写出 60 条不同场景的任务。", "action": "new", "task": "", "hard": 0}
+{"text": "检查一下生产服务器磁盘占用，超过80%的分区列出来。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 nginx 的错误日志按小时统计请求量。", "action": "new", "task": "", "hard": 0}
+{"text": "重启 uat 环境的 tomcat 服务并确认端口正常监听。", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 shell 脚本，每天凌晨备份数据库到 /backup 目录。", "action": "new", "task": "", "hard": 0}
+{"text": "查看 192.168.1.20 这台机器最近一小时的 CPU 负载。", "action": "new", "task": "", "hard": 0}
+{"text": "给所有 Linux 服务器批量安装 htop 和 tree 工具。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我排查 MySQL 慢查询，找出执行超过 5 秒的语句。", "action": "new", "task": "", "hard": 0}
+{"text": "生成一份服务器巡检报告，包含内存、磁盘、网络三项。", "action": "new", "task": "", "hard": 0}
+{"text": "把 docker 容器里过期的镜像清理掉，释放空间。", "action": "new", "task": "", "hard": 0}
+{"text": "检查一下 SSL 证书还有多少天过期，提前提醒我。", "action": "new", "task": "", "hard": 0}
+{"text": "配置 crontab，每周一早上八点同步一次日志文件。", "action": "new", "task": "", "hard": 0}
+{"text": "统计一下最近三天服务器 500 错误出现的次数和原因。", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Word 合同转成 PDF，文件名用今天的日期。", "action": "new", "task": "", "hard": 0}
+{"text": "提取 PDF 里的表格内容，导出成 Excel 文件。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我写一份产品需求文档的目录框架，十个章节。", "action": "new", "task": "", "hard": 0}
+{"text": "把会议纪要整理成待办清单，标出负责人和截止时间。", "action": "new", "task": "", "hard": 0}
+{"text": "将 20 张扫描件图片批量重命名并按日期归档。", "action": "new", "task": "", "hard": 0}
+{"text": "把英文技术文档翻译成中文，保留原有的排版格式。", "action": "new", "task": "", "hard": 0}
+{"text": "生成一页 A4 的简历模板，教育经历和工作经历分开。", "action": "new", "task": "", "hard": 0}
+{"text": "把这份报价单的价格都改成含税价，税率六个点。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这份 PPT 的备注稿念一遍，整理成演讲稿。", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个爬虫，抓取豆瓣电影 Top100 的标题。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我修复这段代码的空指针报错，并说明修改原因。", "action": "new", "task": "", "hard": 0}
+{"text": "用 Java 实现一个学生成绩管理类的增删改查方法。", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 React 登录页面，包含表单校验和错误提示。", "action": "new", "task": "", "hard": 0}
+{"text": "给这个函数写单元测试，覆盖正常和异常两种情况。", "action": "new", "task": "", "hard": 0}
+{"text": "用 Go 语言写一个并发爬取网页标题的小程序。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我优化这条 SQL 语句，加上索引并解释执行计划。", "action": "new", "task": "", "hard": 0}
+{"text": "用 Vue 做一个待办事项列表，支持拖拽排序。", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 Python 脚本，批量把图片压缩到 500KB 以内。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这段代码从 Python 2 迁移到 Python 3。", "action": "new", "task": "", "hard": 0}
+{"text": "用 HTML 和 CSS 做一个响应式的商品价格卡片。", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，找出销售额最高的前五个城市。", "action": "new", "task": "", "hard": 0}
+{"text": "统计近半年用户注册量的月度变化，并画出趋势图。", "action": "new", "task": "", "hard": 0}
+{"text": "帮我对这份问卷结果做交叉分析，看性别和年龄的差异。", "action": "new", "task": "", "hard": 0}
+{"text": "用图表展示各部门的预算占比，配一段简短结论。", "action": "new", "task": "", "hard": 0}
+{"text": "计算这批订单的平均客单价和退货率，给出结论建议。", "action": "new", "task": "", "hard": 0}
+{"text": "把这份原始数据去重、补全缺失值，再导出干净版本。", "action": "new", "task": "", "hard": 0}
+{"text": "分析用户留存数据，找出流失率最高的是哪个环节", "action": "new", "task": "", "hard": 0}
+{"text": "让我写 60 条，覆盖各类场景，均衡分布。", "action": "new", "task": "", "hard": 0}
+{"text": "文档处理：约 10 条", "action": "new", "task": "", "hard": 0}
+{"text": "代码开发：约 12 条", "action": "new", "task": "", "hard": 0}
+{"text": "数据分析：约 8 条", "action": "new", "task": "", "hard": 0}
+{"text": "出行购物：约 9 条", "action": "new", "task": "", "hard": 0}
+{"text": "写作：约 9 条", "action": "new", "task": "", "hard": 0}
+{"text": "日程：约 8 条", "action": "new", "task": "", "hard": 0}
+{"text": "检查服务器磁盘占用，找出占用空间最大的十个目录", "action": "new", "task": "", "hard": 0}
+{"text": "帮我写一个 nginx 配置文件，实现两个域名的反向代理", "action": "new", "task": "", "hard": 0}
+{"text": "统计今天 Web 服务器日志里访问量最高的十个 IP 地址", "action": "new", "task": "", "hard": 0}
+{"text": "把数据库备份脚本加入 crontab，每天凌晨三点自动执行", "action": "new", "task": "", "hard": 0}
+{"text": "服务器 CPU 占用突然到 95%，帮我排查是哪个进程导致的", "action": "new", "task": "", "hard": 0}
+{"text": "生成一份 Linux 服务器日常巡检报告模板，包含内存和网络项", "action": "new", "task": "", "hard": 0}
+{"text": "给 test 环境的 MySQL 加一个只读账号，权限限制到指定库", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把本地项目的 docker 镜像打包推送到公司私有仓库", "action": "new", "task": "", "hard": 0}
+{"text": "写个 shell 脚本，删除七十天前的日志文件并保留压缩备份", "action": "new", "task": "", "hard": 0}
+{"text": "检查这台机器的 SSH 配置，关闭密码登录改用密钥认证", "action": "new", "task": "", "hard": 0}
+{"text": "用 python 写一个端口监控工具，端口不通就发邮件告警", "action": "new", "task": "", "hard": 0}
+{"text": "服务器迁移方案，需要包含数据同步和回滚两个部分", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Word 会议记录整理成 Markdown 格式，保留标题层级", "action": "new", "task": "", "hard": 0}
+{"text": "将 PDF 发票里的金额、日期和开票方提取出来存成表格", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 200 张图片批量重命名成 2024-001 这种格式", "action": "new", "task": "", "hard": 0}
+{"text": "把 Excel 里的员工名单转成 30 张工牌标签，用 Word 排版", "action": "new", "task": "", "hard": 0}
+{"text": "这份英文合同翻译成中文，专业术语保留英文原文对照", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把简历压缩到一页以内，保留项目和技能两个板块", "action": "new", "task": "", "hard": 0}
+{"text": "提取这份 PPT 每页的标题，生成一份大纲形式的目录", "action": "new", "task": "", "hard": 0}
+{"text": "把三个 PDF 文件合并成一个，并按章节自动添加书签", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这份技术文档导出成 HTML，加上侧边栏导航目录", "action": "new", "task": "", "hard": 0}
+{"text": "整理这批截图，按项目分类放到不同的文件夹里并生成索引", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个九九乘法表的打印程序，支持自定义行数", "action": "new", "task": "", "hard": 0}
+{"text": "帮我用 Vue3 写一个待办清单组件，支持增删和完成标记", "action": "new", "task": "", "hard": 0}
+{"text": "检查这段 Java 代码的空指针风险，并给出修改后的版本", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 爬取豆瓣新书榜前十名的书名和评分，存为 CSV", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 React 登录表单，包含手机号验证和图形验证码", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这个单文件脚本拆分成模块，加上类型注解和文档", "action": "new", "task": "", "hard": 0}
+{"text": "用 Go 语言写一个简易的并发爬虫，限制最大并发数为二十", "action": "new", "task": "", "hard": 0}
+{"text": "给这个函数补充单元测试，覆盖边界值和异常输入两种情况", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把项目里的 Python 2 代码升级到 Python 3 语法", "action": "new", "task": "", "hard": 0}
+{"text": "用 SQLite 做一个本地记账小程序，支持按月份统计收支", "action": "new", "task": "", "hard": 0}
+{"text": "帮我写一个正则表达式，匹配国内手机号和固话号码", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，找出销量最高的三个产品品类", "action": "new", "task": "", "hard": 0}
+{"text": "用这份数据", "action": "new", "task": "", "hard": 0}
+{"text": "检查服务器磁盘空间使用情况，超过80%的分区列出来", "action": "new", "task": "", "hard": 0}
+{"text": "帮我看下 nginx 错误日志里最近的报错原因", "action": "new", "task": "", "hard": 0}
+{"text": "把 MySQL 数据库备份脚本设置成每天凌晨三点执行", "action": "new", "task": "", "hard": 0}
+{"text": "统计一下这台机器上占用内存最高的五个进程", "action": "new", "task": "", "hard": 0}
+{"text": "给测试环境的 Docker 容器重新部署一遍镜像", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 Tomcat 的日志级别改成 debug 并重启服务", "action": "new", "task": "", "hard": 0}
+{"text": "监控 CPU 温度，超过 85 度就发告警邮件给我", "action": "new", "task": "", "hard": 0}
+{"text": "检查 SSH 端口是不是还被默认 22 开着", "action": "new", "task": "", "hard": 0}
+{"text": "清理 /var/log 下超过 30 天的旧日志文件", "action": "new", "task": "", "hard": 0}
+{"text": "写一份服务器巡检报告模板，每周自动发给我", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Word 转成 PDF 并保持原有页码", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这堆发票图片里的金额提取成 Excel", "action": "new", "task": "", "hard": 0}
+{"text": "把会议录音整理成文字稿并标注发言人", "action": "new", "task": "", "hard": 0}
+{"text": "提取 PDF 里的表格并保存为 CSV 文件", "action": "new", "task": "", "hard": 0}
+{"text": "给这份 200 页的合同生成一份摘要", "action": "new", "task": "", "hard": 0}
+{"text": "把产品说明书翻译成英文，保留专业术语", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把简历模板批量填好五个人的信息", "action": "new", "task": "", "hard": 0}
+{"text": "把 Markdown 笔记导出成带目录的 HTML", "action": "new", "task": "", "hard": 0}
+{"text": "检查这份论文里的参考文献格式是否统一", "action": "new", "task": "", "hard": 0}
+{"text": "把这些截图里的文字识别出来存成 txt", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个批量重命名文件的脚本", "action": "new", "task": "", "hard": 0}
+{"text": "帮我用 Java 写一个学生成绩管理的控制台程序", "action": "new", "task": "", "hard": 0}
+{"text": "检查这段代码有没有空指针风险并给出修改建议", "action": "new", "task": "", "hard": 0}
+{"text": "用 Vue 做一个待办事项列表页面，支持拖拽排序", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这个 Python 项目补全单元测试", "action": "new", "task": "", "hard": 0}
+{"text": "写一个爬虫抓取豆瓣电影 Top250 的标题和评分", "action": "new", "task": "", "hard": 0}
+{"text": "用 Go 写一个并发下载图片的小工具", "action": "new", "task": "", "hard": 0}
+{"text": "给我的 Git 仓库写一份规范的 commit message 模板", "action": "new", "task": "", "hard": 0}
+{"text": "把这个函数改成异步的，避免阻塞主线程", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，找出销量下滑的三个原因", "action": "new", "task": "", "hard": 0}
+{"text": "统计近半年用户留存率并画出折线图", "action": "new", "task": "", "hard": 0}
+{"text": "帮我做一张各区域营收对比的柱状图", "action": "new", "task": "", "hard": 0}
+{"text": "用 SQL 查询出消费金额最高的前 20 位客户", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份问卷数据，做交叉分析并给结论", "action": "new", "task": "", "hard": 0}
+{"text": "帮我算出这批订单的平均配送时长和中位数", "action": "new", "task": "", "hard": 0}
+{"text": "预测下个月的产品销量，给出预测依据", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Excel 里的重复数据清理掉并去重统计", "action": "new", "task": "", "hard": 0}
+{"text": "帮我查下周三北京到上海的高铁票，靠窗优先", "action": "new", "task": "", "hard": 0}
+{"text": "订一间下周五入住、离国贸步行十分钟的酒店", "action": "new", "task": "", "hard": 0}
+{"text": "比较这三款笔记本的性价比，给我一个建议", "action": "new", "task": "", "hard": 0}
+{"text": "查一下明天深圳的天气，需不需要带伞", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把购物车里满 300 减 50 的商品算一下总价", "action": "new", "task": "", "hard": 0}
+{"text": "规划一个三天两晚的成都行程，含吃饭和交通", "action": "new", "task": "", "hard": 0}
+{"text": "查一下从公司到机场打车大概", "action": "new", "task": "", "hard": 0}
+{"text": "检查服务器磁盘占用情况，找出占用最大的前10个文件", "action": "new", "task": "", "hard": 0}
+{"text": "把 Nginx 日志里今天状态码 500 的请求都列出来", "action": "new", "task": "", "hard": 0}
+{"text": "给 test 环境的 MySQL 做一次全量备份，压缩后传到对象存储", "action": "new", "task": "", "hard": 0}
+{"text": "查一下 8080 端口被哪个进程占用，然后结束它", "action": "new", "task": "", "hard": 0}
+{"text": "帮我写一个 shell 脚本，每分钟采集一次 CPU 和内存写入 CSV", "action": "new", "task": "", "hard": 0}
+{"text": "服务器时间不对，把系统时区改成 Asia/Shanghai 并同步网络时间", "action": "new", "task": "", "hard": 0}
+{"text": "统计 Docker 容器最近一小时的 CPU 使用率，超过 80% 的发告警", "action": "new", "task": "", "hard": 0}
+{"text": "给生产环境的数据库连接池最大连接数改成 200", "action": "new", "task": "", "hard": 0}
+{"text": "检查 SSL 证书还有多少天过期，快过期的提醒我续期", "action": "new", "task": "", "hard": 0}
+{"text": "把这份 Word 报告转成 PDF，文件名按当天日期命名", "action": "new", "task": "", "hard": 0}
+{"text": "提取这张发票图片里的金额、税号和开票日期，整理成表格", "action": "new", "task": "", "hard": 0}
+{"text": "把这个 Excel 里的 200 条客户名单按省份拆成单独文件", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把会议录音转成文字，并整理出待办事项列表", "action": "new", "task": "", "hard": 0}
+{"text": "生成一份项目周报的 Word 模板，包含进度、风险、下周计划", "action": "new", "task": "", "hard": 0}
+{"text": "把这三个 Markdown 笔记合并成一份 PDF 手册，加上目录", "action": "new", "task": "", "hard": 0}
+{"text": "把论文摘要翻译成英文，保持专业术语准确", "action": "new", "task": "", "hard": 0}
+{"text": "把这批 50 张图片批量重命名成\"项目名-序号\"的格式", "action": "new", "task": "", "hard": 0}
+{"text": "从这份 30 页的产品说明里提炼出五个核心卖点", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个爬虫，抓取豆瓣电影 Top100 的片名和评分", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这段 JavaScript 代码重构一下，去掉重复逻辑", "action": "new", "task": "", "hard": 0}
+{"text": "用 Vue 做一个待办事项列表，支持增删改和标记完成", "action": "new", "task": "", "hard": 0}
+{"text": "写一个单元测试，覆盖用户登录接口的三种异常情况", "action": "new", "task": "", "hard": 0}
+{"text": "用 Java 写一个快速排序，并对比它与冒泡排序的性能", "action": "new", "task": "", "hard": 0}
+{"text": "帮这段 Python 代码找出内存泄漏的原因并给出优化方案", "action": "new", "task": "", "hard": 0}
+{"text": "用 React 做一个可拖拽的看板组件，支持三列任务分类", "action": "new", "task": "", "hard": 0}
+{"text": "给这个开源项目提一个 issue 描述，说明发现的空指针 bug", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 Python 脚本，把指定文件夹下的图片批量加水印", "action": "new", "task": "", "hard": 0}
+{"text": "分析这份销售数据，找出销售额环比下降最多的三个区域", "action": "new", "task": "", "hard": 0}
+{"text": "用 matplotlib 画出近半年用户增长曲线，并标注异常点", "action": "new", "task": "", "hard": 0}
+{"text": "统计这批用户评论的情感倾向，输出正负面的比例饼图", "action": "new", "task": "", "hard": 0}
+{"text": "对比这两个季度的留存率数据，做成一张对比柱状图", "action": "new", "task": "", "hard": 0}
+{"text": "从这份订单表里筛出复购两次以上的客户，做成列表", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这份 CSV 里的缺失值用中位数填充，并说明处理方式", "action": "new", "task": "", "hard": 0}
+{"text": "分析网站访问日志，统计各页面的平均停留时长", "action": "new", "task": "", "hard": 0}
+{"text": "用 SQL 写一个查询，统计每个部门本月的人均加班时长", "action": "new", "task": "", "hard": 0}
+{"text": "预测下个月的产品销量，给出置信区间和依据", "action": "new", "task": "", "hard": 0}
+{"text": "把这份问卷数据做交叉分析，看年龄和满意度的关系", "action": "new", "task": "", "hard": 0}
+{"text": "出行购物（约", "action": "new", "task": "", "hard": 0}
+{"text": "检查服务器磁盘使用率，超过80%的分区列出来 (约22字)", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把 Nginx 服务重启一次并确认端口正常监听", "action": "new", "task": "", "hard": 0}
+{"text": "写一个每天凌晨三点备份数据库的定时任务脚本", "action": "new", "task": "", "hard": 0}
+{"text": "统计这台机器上占用内存最高的前五个进程", "action": "new", "task": "", "hard": 0}
+{"text": "为项目生成一份 Docker Compose 部署文件", "action": "new", "task": "", "hard": 0}
+{"text": "查看最近一小时服务器错误日志里的异常信息", "action": "new", "task": "", "hard": 0}
+{"text": "给服务器防火墙开放 8080 端口并保存配置", "action": "new", "task": "", "hard": 0}
+{"text": "检查 example.com 的 SSL 证书还有多少天过期", "action": "new", "task": "", "hard": 0}
+{"text": "把 Spring Boot 项目打包成 jar 并上传到服务器", "action": "new", "task": "", "hard": 0}
+{"text": "分析 MySQL 慢查询日志，给出三条优化建议", "action": "new", "task": "", "hard": 0}
+{"text": "配置 Linux 日志轮转，按周切割并保留半年", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把两台服务器配置成 SSH 免密登录", "action": "new", "task": "", "hard": 0}
+{"text": "把这份会议录音转成文字并提取要点", "action": "new", "task": "", "hard": 0}
+{"text": "把 PDF 合同转成 Word，保留原有格式", "action": "new", "task": "", "hard": 0}
+{"text": "提取图片中表格的内容，导出成 Excel", "action": "new", "task": "", "hard": 0}
+{"text": "给这份三十页的报告写一段两百字摘要", "action": "new", "task": "", "hard": 0}
+{"text": "批量重命名文件夹里的照片为拍摄日期格式", "action": "new", "task": "", "hard": 0}
+{"text": "把 Markdown 笔记导出成 PDF 文件", "action": "new", "task": "", "hard": 0}
+{"text": "从五十张发票里提取金额和开票日期做成表格", "action": "new", "task": "", "hard": 0}
+{"text": "把中文产品说明翻译成英文并保持术语一致", "action": "new", "task": "", "hard": 0}
+{"text": "根据这份季度报告生成十页 PPT 大纲", "action": "new", "task": "", "hard": 0}
+{"text": "用 C++ 写一个学生成绩管理的小程序", "action": "new", "task": "", "hard": 0}
+{"text": "写一个 Python 脚本抓取豆瓣电影 Top100", "action": "new", "task": "", "hard": 0}
+{"text": "给我的登录函数补一组完整的单元测试", "action": "new", "task": "", "hard": 0}
+{"text": "用 Vue 做一个待办事项清单页面", "action": "new", "task": "", "hard": 0}
+{"text": "写一个快速排序的递归实现并注释思路", "action": "new", "task": "", "hard": 0}
+{"text": "帮我把这段 JavaScript 代码重构得更易读", "action": "new", "task": "", "hard": 0}
+{"text": "设计一个图书管理系统的数据库表结构", "action": "new", "task": "", "hard": 0}
+{"text": "用 Python 写一个命令行版的价格换算器", "action": "new", "task": "", "hard": 0}
+{"text": "生成一个符合规范的 REST", "action": "new", "task": "", "hard": 0}
+{"text": "你好啊", "action": "chat", "task": "", "hard": 0}
+{"text": "你会聊天气吗", "action": "chat", "task": "", "hard": 0}
+{"text": "今天心情不好", "action": "chat", "task": "", "hard": 0}
+{"text": "给我讲个笑话", "action": "chat", "task": "", "hard": 0}
+{"text": "你叫什么名字", "action": "chat", "task": "", "hard": 0}
+{"text": "你是机器人吗", "action": "chat", "task": "", "hard": 0}
+{"text": "无聊死了", "action": "chat", "task": "", "hard": 0}
+{"text": "推荐个电影呗", "action": "chat", "task": "", "hard": 0}
+{"text": "中午吃什么好", "action": "chat", "task": "", "hard": 0}
+{"text": "失眠了怎么办", "action": "chat", "task": "", "hard": 0}
+{"text": "你会写诗吗", "action": "chat", "task": "", "hard": 0}
+{"text": "我有点困", "action": "chat", "task": "", "hard": 0}
+{"text": "天气真热啊", "action": "chat", "task": "", "hard": 0}
+{"text": "你吃饭了吗", "action": "chat", "task": "", "hard": 0}
+{"text": "说点开心的事", "action": "chat", "task": "", "hard": 0}
+{"text": "你是谁做的", "action": "chat", "task": "", "hard": 0}
+{"text": "累了一天了", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我起个名", "action": "chat", "task": "", "hard": 0}
+{"text": "哈哈你好可爱", "action": "chat", "task": "", "hard": 0}
+{"text": "你会讲方言吗", "action": "chat", "task": "", "hard": 0}
+{"text": "今天周五啦", "action": "chat", "task": "", "hard": 0}
+{"text": "想找人聊聊天", "action": "chat", "task": "", "hard": 0}
+{"text": "你多大年纪", "action": "chat", "task": "", "hard": 0}
+{"text": "早点睡吧", "action": "chat", "task": "", "hard": 0}
+{"text": "我刚下班", "action": "chat", "task": "", "hard": 0}
+{"text": "推荐首歌", "action": "chat", "task": "", "hard": 0}
+{"text": "你会讲故事吗", "action": "chat", "task": "", "hard": 0}
+{"text": "测试一下", "action": "chat", "task": "", "hard": 0}
+{"text": "在忙吗", "action": "chat", "task": "", "hard": 0}
+{"text": "有点焦虑", "action": "chat", "task": "", "hard": 0}
+{"text": "怎么睡不着", "action": "chat", "task": "", "hard": 0}
+{"text": "说个冷笑话", "action": "chat", "task": "", "hard": 0}
+{"text": "你会画画吗", "action": "chat", "task": "", "hard": 0}
+{"text": "今天下雨了", "action": "chat", "task": "", "hard": 0}
+{"text": "你懂星座吗", "action": "chat", "task": "", "hard": 0}
+{"text": "想出去玩了", "action": "chat", "task": "", "hard": 0}
+{"text": "晚安啦", "action": "chat", "task": "", "hard": 0}
+{"text": "你累不累", "action": "chat", "task": "", "hard": 0}
+{"text": "随便聊聊", "action": "chat", "task": "", "hard": 0}
+{"text": "你会说四川话吗", "action": "chat", "task": "", "hard": 0}
+{"text": "Need to check character counts ≤14. All fine.", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我起个名字", "action": "chat", "task": "", "hard": 0}
+{"text": "随便聊聊吧", "action": "chat", "task": "", "hard": 0}
+{"text": "有没有好听的书", "action": "chat", "task": "", "hard": 0}
+{"text": "I'll output 40 lines, no numbers.你好啊", "action": "chat", "task": "", "hard": 0}
+{"text": "你是谁呀", "action": "chat", "task": "", "hard": 0}
+{"text": "推荐一首歌嘛", "action": "chat", "task": "", "hard": 0}
+{"text": "有没有好看的书", "action": "chat", "task": "", "hard": 0}
+{"text": "你好呀", "action": "chat", "task": "", "hard": 0}
+{"text": "你是谁啊", "action": "chat", "task": "", "hard": 0}
+{"text": "你会干什么", "action": "chat", "task": "", "hard": 0}
+{"text": "今天天气怎么样", "action": "chat", "task": "", "hard": 0}
+{"text": "几点了", "action": "chat", "task": "", "hard": 0}
+{"text": "我叫小明", "action": "chat", "task": "", "hard": 0}
+{"text": "无聊陪我聊聊天", "action": "chat", "task": "", "hard": 0}
+{"text": "讲个笑话听听", "action": "chat", "task": "", "hard": 0}
+{"text": "你会讲广东话吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你是真人吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你是不是机器人", "action": "chat", "task": "", "hard": 0}
+{"text": "累死了", "action": "chat", "task": "", "hard": 0}
+{"text": "刚下班", "action": "chat", "task": "", "hard": 0}
+{"text": "猫和狗哪个好", "action": "chat", "task": "", "hard": 0}
+{"text": "一句话形容春天", "action": "chat", "task": "", "hard": 0}
+{"text": "你觉得我怎么样", "action": "chat", "task": "", "hard": 0}
+{"text": "我今年二十岁", "action": "chat", "task": "", "hard": 0}
+{"text": "明天放假吗", "action": "chat", "task": "", "hard": 0}
+{"text": "下雨了要不要带伞", "action": "chat", "task": "", "hard": 0}
+{"text": "怎么写一封辞职信", "action": "chat", "task": "", "hard": 0}
+{"text": "你有名字吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你多大了", "action": "chat", "task": "", "hard": 0}
+{"text": "会写诗吗", "action": "chat", "task": "", "hard": 0}
+{"text": "来句励志的话", "action": "chat", "task": "", "hard": 0}
+{"text": "我有点难过", "action": "chat", "task": "", "hard": 0}
+{"text": "想学做饭", "action": "chat", "task": "", "hard": 0}
+{"text": "减肥怎么坚持", "action": "chat", "task": "", "hard": 0}
+{"text": "你说人会死吗", "action": "chat", "task": "", "hard": 0}
+{"text": "宇宙有多大", "action": "chat", "task": "", "hard": 0}
+{"text": "打雷是什么声音", "action": "chat", "task": "", "hard": 0}
+{"text": "给我唱首歌", "action": "chat", "task": "", "hard": 0}
+{"text": "我在地铁上", "action": "chat", "task": "", "hard": 0}
+{"text": "手机快没电了", "action": "chat", "task": "", "hard": 0}
+{"text": "你叫啥名字", "action": "chat", "task": "", "hard": 0}
+{"text": "你会聊些什么", "action": "chat", "task": "", "hard": 0}
+{"text": "陪我聊聊天呗", "action": "chat", "task": "", "hard": 0}
+{"text": "好无聊啊", "action": "chat", "task": "", "hard": 0}
+{"text": "刚下班好累", "action": "chat", "task": "", "hard": 0}
+{"text": "今天不想上班", "action": "chat", "task": "", "hard": 0}
+{"text": "中午吃啥好", "action": "chat", "task": "", "hard": 0}
+{"text": "晚上吃什么呢", "action": "chat", "task": "", "hard": 0}
+{"text": "推荐个电影吧", "action": "chat", "task": "", "hard": 0}
+{"text": "有好看的剧吗", "action": "chat", "task": "", "hard": 0}
+{"text": "来两句鼓励的话", "action": "chat", "task": "", "hard": 0}
+{"text": "失眠了睡不着", "action": "chat", "task": "", "hard": 0}
+{"text": "怎么快速入睡", "action": "chat", "task": "", "hard": 0}
+{"text": "减肥坚持不下去", "action": "chat", "task": "", "hard": 0}
+{"text": "想学做饭难吗", "action": "chat", "task": "", "hard": 0}
+{"text": "猫好还是狗好", "action": "chat", "task": "", "hard": 0}
+{"text": "我今年刚二十", "action": "chat", "task": "", "hard": 0}
+{"text": "你在哪座城市", "action": "chat", "task": "", "hard": 0}
+{"text": "明天会下雨吗", "action": "chat", "task": "", "hard": 0}
+{"text": "为什么会有", "action": "chat", "task": "", "hard": 0}
+{"text": "你叫啥", "action": "chat", "task": "", "hard": 0}
+{"text": "几点啦", "action": "chat", "task": "", "hard": 0}
+{"text": "今天天气咋样", "action": "chat", "task": "", "hard": 0}
+{"text": "你会聊天吗", "action": "chat", "task": "", "hard": 0}
+{"text": "无聊陪我聊会儿", "action": "chat", "task": "", "hard": 0}
+{"text": "我心情不好", "action": "chat", "task": "", "hard": 0}
+{"text": "安慰我一下", "action": "chat", "task": "", "hard": 0}
+{"text": "夸夸我", "action": "chat", "task": "", "hard": 0}
+{"text": "AI要吃饭吗", "action": "chat", "task": "", "hard": 0}
+{"text": "哈哈哈哈哈", "action": "chat", "task": "", "hard": 0}
+{"text": "真的假的", "action": "chat", "task": "", "hard": 0}
+{"text": "在干嘛呢", "action": "chat", "task": "", "hard": 0}
+{"text": "你觉得累吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你有感情吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你会做梦吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你几岁了", "action": "chat", "task": "", "hard": 0}
+{"text": "写首关于春天的诗", "action": "chat", "task": "", "hard": 0}
+{"text": "我想去云南玩", "action": "chat", "task": "", "hard": 0}
+{"text": "推荐个电影", "action": "chat", "task": "", "hard": 0}
+{"text": "今晚吃什么好", "action": "chat", "task": "", "hard": 0}
+{"text": "早安呀", "action": "chat", "task": "", "hard": 0}
+{"text": "谢谢你啦", "action": "chat", "task": "", "hard": 0}
+{"text": "你真聪明", "action": "chat", "task": "", "hard": 0}
+{"text": "你也会出错吗", "action": "chat", "task": "", "hard": 0}
+{"text": "我笨死了", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我出出主意", "action": "chat", "task": "", "hard": 0}
+{"text": "你能听懂方言吗", "action": "chat", "task": "", "hard": 0}
+{"text": "四川话你会说吗", "action": "chat", "task": "", "hard": 0}
+{"text": "bye", "action": "chat", "task": "", "hard": 0}
+{"text": "下次再聊", "action": "chat", "task": "", "hard": 0}
+{"text": "现在几点了", "action": "chat", "task": "", "hard": 0}
+{"text": "今天下雨了吗", "action": "chat", "task": "", "hard": 0}
+{"text": "陪我聊会儿天", "action": "chat", "task": "", "hard": 0}
+{"text": "我今天有点烦", "action": "chat", "task": "", "hard": 0}
+{"text": "安慰我一下嘛", "action": "chat", "task": "", "hard": 0}
+{"text": "夸夸我呗", "action": "chat", "task": "", "hard": 0}
+{"text": "你吃饭了没", "action": "chat", "task": "", "hard": 0}
+{"text": "你要不要睡觉", "action": "chat", "task": "", "hard": 0}
+{"text": "哈哈哈哈哈哈", "action": "chat", "task": "", "hard": 0}
+{"text": "真的假的啊", "action": "chat", "task": "", "hard": 0}
+{"text": "你在干嘛呢", "action": "chat", "task": "", "hard": 0}
+{"text": "你觉得无聊吗", "action": "chat", "task": "", "hard": 0}
+{"text": "写一首关于雨的诗", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我想个名字", "action": "chat", "task": "", "hard": 0}
+{"text": "我想去看海", "action": "chat", "task": "", "hard": 0}
+{"text": "推荐部电影吧", "action": "chat", "task": "", "hard": 0}
+{"text": "晚上吃什么好", "action": "chat", "task": "", "hard": 0}
+{"text": "睡不着怎么办", "action": "chat", "task": "", "hard": 0}
+{"text": "早点睡吧你", "action": "chat", "task": "", "hard": 0}
+{"text": "谢谢你哦", "action": "chat", "task": "", "hard": 0}
+{"text": "你还挺聪明的", "action": "chat", "task": "", "hard": 0}
+{"text": "你也会答错吗", "action": "chat", "task": "", "hard": 0}
+{"text": "我有点笨怎么办", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我拿个主意", "action": "chat", "task": "", "hard": 0}
+{"text": "你听得懂方言吗", "action": "chat", "task": "", "hard": 0}
+{"text": "I'll output 40 lines without numbers.在吗", "action": "chat", "task": "", "hard": 0}
+{"text": "我好无聊啊", "action": "chat", "task": "", "hard": 0}
+{"text": "哈哈你好搞笑", "action": "chat", "task": "", "hard": 0}
+{"text": "累死了不想动", "action": "chat", "task": "", "hard": 0}
+{"text": "你几点了那边", "action": "chat", "task": "", "hard": 0}
+{"text": "我今年二十五", "action": "chat", "task": "", "hard": 0}
+{"text": "你是哪国人", "action": "chat", "task": "", "hard": 0}
+{"text": "中文说得好标准", "action": "chat", "task": "", "hard": 0}
+{"text": "你会说方言吗", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我起个名字吧", "action": "chat", "task": "", "hard": 0}
+{"text": "随机说个数字", "action": "chat", "task": "", "hard": 0}
+{"text": "天空为什么是蓝的", "action": "chat", "task": "", "hard": 0}
+{"text": "猫和狗哪个可爱", "action": "chat", "task": "", "hard": 0}
+{"text": "明天会不会下雨", "action": "chat", "task": "", "hard": 0}
+{"text": "你谈恋爱了吗", "action": "chat", "task": "", "hard": 0}
+{"text": "孤单的时候找谁", "action": "chat", "task": "", "hard": 0}
+{"text": "一句话鼓励我下", "action": "chat", "task": "", "hard": 0}
+{"text": "我今天很开心", "action": "chat", "task": "", "hard": 0}
+{"text": "头疼想睡觉", "action": "chat", "task": "", "hard": 0}
+{"text": "你说人活着为啥", "action": "chat", "task": "", "hard": 0}
+{"text": "星座准不准啊", "action": "chat", "task": "", "hard": 0}
+{"text": "随便聊点啥吧", "action": "chat", "task": "", "hard": 0}
+{"text": "我懒得打字了", "action": "chat", "task": "", "hard": 0}
+{"text": "早啊今天周一", "action": "chat", "task": "", "hard": 0}
+{"text": "你是谁做的呀", "action": "chat", "task": "", "hard": 0}
+{"text": "说个绕口令", "action": "chat", "task": "", "hard": 0}
+{"text": "晚安做个好梦", "action": "chat", "task": "", "hard": 0}
+{"text": "你会讲冷笑话吗", "action": "chat", "task": "", "hard": 0}
+{"text": "无聊到长蘑菇了", "action": "chat", "task": "", "hard": 0}
+{"text": "帮我选一个吧", "action": "chat", "task": "", "hard": 0}
+{"text": "谁开发的你呀", "action": "chat", "task": "", "hard": 0}
+{"text": "今天心情不太好", "action": "chat", "task": "", "hard": 0}
+{"text": "晚上吃啥好", "action": "chat", "task": "", "hard": 0}
+{"text": "冷笑话会吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你那边几点了", "action": "chat", "task": "", "hard": 0}
+{"text": "中文说得真好", "action": "chat", "task": "", "hard": 0}
+{"text": "会说方言吗", "action": "chat", "task": "", "hard": 0}
+{"text": "在吗？", "action": "chat", "task": "", "hard": 0}
+{"text": "你会讲笑话吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你今年多大", "action": "chat", "task": "", "hard": 0}
+{"text": "吃饭了吗", "action": "chat", "task": "", "hard": 0}
+{"text": "早上好", "action": "chat", "task": "", "hard": 0}
+{"text": "你会唱歌吗", "action": "chat", "task": "", "hard": 0}
+{"text": "讲个故事听听", "action": "chat", "task": "", "hard": 0}
+{"text": "你困不困啊", "action": "chat", "task": "", "hard": 0}
+{"text": "我失恋了", "action": "chat", "task": "", "hard": 0}
+{"text": "考试好难啊", "action": "chat", "task": "", "hard": 0}
+{"text": "夸我一句", "action": "chat", "task": "", "hard": 0}
+{"text": "说句鼓励我的话", "action": "chat", "task": "", "hard": 0}
+{"text": "你觉得人生有意义吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你相信爱情吗", "action": "chat", "task": "", "hard": 0}
+{"text": "1+1等于几", "action": "chat", "task": "", "hard": 0}
+{"text": "明天星期几", "action": "chat", "task": "", "hard": 0}
+{"text": "有没有想我", "action": "chat", "task": "", "hard": 0}
+{"text": "你是哪里人", "action": "chat", "task": "", "hard": 0}
+{"text": "我能叫你哥哥吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你睡觉吗", "action": "chat", "task": "", "hard": 0}
+{"text": "好烦啊", "action": "chat", "task": "", "hard": 0}
+{"text": "你觉得我漂亮吗", "action": "chat", "task": "", "hard": 0}
+{"text": "拜拜啦", "action": "chat", "task": "", "hard": 0}
+{"text": "你是机器人吧", "action": "chat", "task": "", "hard": 0}
+{"text": "今天几号啊", "action": "chat", "task": "", "hard": 0}
+{"text": "我失眠了", "action": "chat", "task": "", "hard": 0}
+{"text": "早上好呀", "action": "chat", "task": "", "hard": 0}
+{"text": "不想上班", "action": "chat", "task": "", "hard": 0}
+{"text": "说句 encouraging...", "action": "chat", "task": "", "hard": 0}
+{"text": "今天几号了", "action": "chat", "task": "", "hard": 0}
+{"text": "天气怎么样", "action": "chat", "task": "", "hard": 0}
+{"text": "会讲笑话吗", "action": "chat", "task": "", "hard": 0}
+{"text": "陪我聊聊天吧", "action": "chat", "task": "", "hard": 0}
+{"text": "我睡不着", "action": "chat", "task": "", "hard": 0}
+{"text": "中午吃啥呢", "action": "chat", "task": "", "hard": 0}
+{"text": "今天好累啊", "action": "chat", "task": "", "hard": 0}
+{"text": "不想上班怎么办", "action": "chat", "task": "", "hard": 0}
+{"text": "说点鼓励我的话", "action": "chat", "task": "", "hard": 0}
+{"text": "我失恋了好难过", "action": "chat", "task": "", "hard": 0}
+{"text": "你觉得爱情靠谱吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你多大啦", "action": "chat", "task": "", "hard": 0}
+{"text": "吃饭了没", "action": "chat", "task": "", "hard": 0}
+{"text": "有想我吗", "action": "chat", "task": "", "hard": 0}
+{"text": "你是哪里人呀", "action": "chat", "task": "", "hard": 0}
+{"text": "我能给你起个名吗", "action": "chat", "task": "", "hard": 0}
+{"text": "系统是 CentOS 7.6", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "内网环境，没有外网", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "pip 版本是 9.0.3", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "已经装了 python3", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "装到 /usr/local/bin 下", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "需要能开机自启", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "用的是 root 账号", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "机器内存只有 2G", "action": "supplement", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "不是网络问题，别只查网络", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "不要装最新版，用1.24的", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "我说的是老版那个 python 的", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "别用 pip 装了，直接下二进制", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "不用管 docker 本身的问题", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "报错不是那个，我重新贴", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "版本改成 v2 的写法", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "不是网络问题，别光查网络", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "不要装最新版，用 1.24 的", "action": "correction", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "好，试试", "action": "control", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "就按这个装", "action": "control", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "麻烦给出完整命令", "action": "control", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "可以，帮我写脚本", "action": "control", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "命令都给完了吗", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "装好了没", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "还有几步能弄完", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "系统是 CentOS 7.6 最小化安装", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "内网环境，连不上外网", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "pip 版本是 9.0.3", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "已经装了 python3", "action": "status", "task": "centos7装docker-compose失败", "hard": 0}
+{"text": "我说的是开服务端，不是客户端", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "密码别用默认的，改成 Root123", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "端口改成 2222，不要用 22", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "不用开 root 登录，普通用户就行", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "别直接关掉防火墙，加放行规则", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "你那个命令是旧版的，我是 22.04", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "密钥登录先不管，密码能连就行", "action": "correction", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "好，继续", "action": "control", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "行，就这样办", "action": "control", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "没问题，重启吧", "action": "control", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "再来一遍确认下", "action": "control", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "检查一下端口通不通", "action": "control", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "包装好了吗", "action": "status", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "服务起来了吗", "action": "status", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "还需要我做什么吗", "action": "status", "task": "给ubuntu开一下ssh远程登录", "hard": 0}
+{"text": "数据库是mysql的", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "密码就是：Root@2024", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "存到 /data/bak 下面", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "每天凌晨两点跑", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "服务器上装了 crontab", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "保留最近30天就行", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "数据库名字是 shop_prod", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "压缩一下省点空间", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "用root账号连的", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "备份完发个邮件通知我", "action": "supplement", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "不是postgres，是mysql", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "密码放脚本里不安全，抽出来", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "别用root连，我建了个专用账号", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "改成凌晨三点，两点太挤了", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "保留7天就够了，30天太多", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "不用发邮件，写日志就行", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "压缩用gzip，别用zip", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "时间格式改成 yyyy-mm-dd", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "我说的是增量备份，不是全量", "action": "correction", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "就这样吧", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "好，帮我写完", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "再加个恢复脚本", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "顺便给个说明文档", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "再来一遍，检查下语法", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "跑一下试试", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "行，就这样输出吧", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "把它挂到定时任务里", "action": "control", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "脚本写完了吗", "action": "status", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "数据库是mysql的", "action": "status", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "密码就是：Root@2024", "action": "status", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "存到 /data/bak 目录下", "action": "status", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "每天凌晨两点跑", "action": "status", "task": "帮我写个shell脚本每天备份数据库", "hard": 0}
+{"text": "服务器是ubuntu20.04", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "有四张卡，都要看", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "是通过ssh连的", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "想放脚本里定时跑", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "还要看显存和温度", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "容器里跑的，没有root", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "我们是深度学习团队用的", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "要能每秒刷新一次", "action": "supplement", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "不要那种一行刷屏的", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "我说的是训练时的显存", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "太啰嗦了，简短点", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "不用带图形界面的", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "我要的是命令行里的", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "别说nvidia-smi以外的花活", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "换成中文界面说明", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "只看当前这一个进程 —", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "别给python的库，要命令行", "action": "correction", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "就这个吧", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "再来一个", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "把常用的都列一下", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "好，就这样", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "再补充几个", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "嗯，行", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "试试第二个", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "Need to include confirmation句: \"可以\", \"好，就这样\".", "action": "control", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "列完了吗", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "还有几条没写", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "是不是快好了", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "服务器是ubuntu20.04", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "是通过ssh连上去的", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "一共四张卡都要看", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "跑在容器里，没root权限", "action": "status", "task": "查看gpu占用情况的命令是啥", "hard": 0}
+{"text": "不是自签，用正式的", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "我说的是二级域名", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "别动原来的配置", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "域名写错了，是 dev-foo", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "端口改成 8443", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "不用通配符那种", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "用 nginx，我们没装 apache", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "别把密钥提交到仓库里", "action": "correction", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "好，就按这个来", "action": "control", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "行，生成吧", "action": "control", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "做到哪了", "action": "status", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "还差什么", "action": "status", "task": "给开发环境加个https证书", "hard": 0}
+{"text": "新名字叫 web-node-01", "action": "supplement", "task": "修改主机名和hostname映射", "hard": 0}
+{"text": "要能 ping 通自己", "action": "supplement", "task": "修改主机名和hostname映射", "hard": 0}
+{"text": "内网 IP 是 192.168.1.20", "action": "supplement", "task": "修改主机名和hostname映射", "hard": 0}
+{"text": "顺便把旧的映射删掉", "action": "supplement", "task": "修改主机名和hostname映射", "hard": 0}
+{"text": "域名用 example.lan 就行", "action": "supplement", "task": "修改主机名和hostname映射", "hard": 0}
+{"text": "域名用 example.com 吧", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "需要在内网也能访问", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "顺便加个 www 的记录", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "用内网 DNS 就行", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "解析到 10.0.0.5 这台", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "用 dev.开头就行", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "服务器 IP 是 192.168.1.20", "action": "supplement", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "我说的是内网能访问就行", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "不要通配符，只要一条", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "IP 改成 192.168.1.30", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "不用 CNAME，直接 A 记录", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "域名前面加个 api", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "刚才那条记录删掉", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "我想说的是子域名不是根域", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "我说的是内网访问就够", "action": "correction", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "好的，就这么定", "action": "control", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "再来一版带图的", "action": "control", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "确认，保存吧", "action": "control", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "行，按这个来", "action": "control", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "麻烦再生成一份", "action": "control", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "配了几条了", "action": "status", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "Each 3-20 chars. Good.", "action": "status", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "用 dev 开头就行", "action": "status", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "服务器 IP 是 192.168.1.20", "action": "status", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "需要在内网也能访问", "action": "status", "task": "给测试环境配个域名解析", "hard": 0}
+{"text": "不要docker那一套", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "我说的是静态页面打包", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "别按windows来，我们是linux", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "端口改成8080", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "不用讲太深的底层原理", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "内存不是1G，是2G", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "别推荐买新机器了，就用现在这台", "action": "correction", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "接着说内存那部分", "action": "control", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "嗯，就这样", "action": "control", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "好，把命令列全", "action": "control", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "再来一份精简版", "action": "control", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "配置那部分说完没", "action": "status", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "后面还有内容吗", "action": "status", "task": "部署vue项目到服务器要什么配置", "hard": 0}
+{"text": "不是这个，我说的是那个", "action": "correction", "task": "Final list:", "hard": 0}
+{"text": "不要带图标", "action": "correction", "task": "Final list:", "hard": 0}
+{"text": "改成横向排列", "action": "correction", "task": "Final list:", "hard": 0}
+{"text": "第三个换成 B 方案", "action": "correction", "task": "Final list:", "hard": 0}
+{"text": "清单里把重复的去掉", "action": "correction", "task": "Final list:", "hard": 0}
+{"text": "行，就这样", "action": "control", "task": "Final list:", "hard": 0}
+{"text": "好，发吧", "action": "control", "task": "Final list:", "hard": 0}
+{"text": "别删这么狠，留三个月", "action": "correction", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "不用压缩，直接删就行", "action": "correction", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "我说的是应用那批不是系统的", "action": "correction", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "不要动数据库的", "action": "correction", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "改成按大小排一下", "action": "correction", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "刚才删得太多，慢点来", "action": "correction", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "开始吧", "action": "control", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "行，就这么弄", "action": "control", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "接着看下一台", "action": "control", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "再做一遍深度扫描", "action": "control", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "删吧，没问题", "action": "control", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "已经删了多少了", "action": "status", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "腾出多少空间了", "action": "status", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "跑得怎么样了", "action": "status", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "还剩几台没看", "action": "status", "task": "服务器磁盘满了帮我清理下日志 (14)", "hard": 0}
+{"text": "是台Ubuntu服务器 (contains 服务器, not task words)", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "密码是 root123", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "用内网访问就行", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "每天上午十点前后最频繁", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "交换机是华为的", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "顺便把报告存成 md", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "生成 pdf 版", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "这台在机房B区", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "日志放在 /var/log 下", "action": "supplement", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "不是网络问题，是网卡驱动", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "我说的不是那台笔记本 ✓", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "不用重启，先只查日志 ✓", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "别用 ping，用 iperf 测 ✓", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "只想先看一天的日志", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "不要卸载任何东西", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "不是网线的问题", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "我说的是机房那台，不是笔记本", "action": "correction", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "就按你说的查", "action": "control", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "再深挖一层", "action": "control", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "好的，继续分析", "action": "control", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "麻烦再跑一次", "action": "control", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "日志看完了吗", "action": "status", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "Rule 4: avoid \"继续做上面的\" vague. Fine.", "action": "status", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "密码就是：root@2024", "action": "status", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "需要在内网访问", "action": "status", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "系统是 Ubuntu 22.04", "action": "status", "task": "这台机器最近老是掉线帮我看看 (14)", "hard": 0}
+{"text": "我这边是 Mac 系统", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "服务不能停太久", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "需要管理员权限", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "最好一行命令搞定", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "顺便帮我写个脚本", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "要在内网服务器上操作", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "别用图形界面的工具", "action": "supplement", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "不是 Linux，是 Windows", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "我说的是后台那个服务\"", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "改一下，我用的不是 8080\"", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "不用 lsof，直接 netstat", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "别只给命令，解释一下", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "端口换成 8081\"", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "我说的是 Windows 环境\"", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "不要 kill -9，温柔点\"", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "别给三条命令，给一条就行\" ✓", "action": "correction", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "就这样", "action": "control", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "接着说 Mac 的情况\"", "action": "control", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "把脚本写完", "action": "control", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "行，就这个", "action": "control", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "我是 Windows 11\"  (9 chars-ish)", "action": "status", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "服务是同事起的，不知道密码\"", "action": "status", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "需要管理员权限", "action": "status", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "最好一行命令就搞定", "action": "status", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "另外还要顺手看看 3000\"", "action": "status", "task": "8080端口被占了怎么杀进程", "hard": 0}
+{"text": "不是都有问题，就一台", "action": "correction", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "我说的是那台控制平面的", "action": "correction", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "别讲原理了，直接给命令", "action": "correction", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "先别管网络，从磁盘查起", "action": "correction", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "别写通用套路，太泛了", "action": "correction", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "镜像拉取那条去掉吧", "action": "correction", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "可以，接着说", "action": "control", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "嗯，再详细点", "action": "control", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "把这些命令按顺序排一下", "action": "control", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "换成二进制部署的场景讲", "action": "control", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "再来一遍精简版", "action": "control", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "列了几条了", "action": "status", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "命令都给全了吗", "action": "status", "task": "k8s节点一直notready咋排查", "hard": 0}
+{"text": "别用自签的，要正规 CA", "action": "correction", "task": "证书快到期了帮我续签一下 (12)", "hard": 0}
+{"text": "我说的是 www 那个站点", "action": "correction", "task": "证书快到期了帮我续签一下 (12)", "hard": 0}
+{"text": "不要重启服务，热加载就行", "action": "correction", "task": "证书快到期了帮我续签一下 (12)", "hard": 0}
+{"text": "有效期给 90 天就够了", "action": "correction", "task": "证书快到期了帮我续签一下 (12)", "hard": 0}
+{"text": "路径不对，是 /etc/nginx", "action": "correction", "task": "证书快到期了帮我续签一下 (12)", "hard": 0}
+{"text": "域名写错了，是 abcd.com", "action": "correction", "task": "证书快到期了帮我续签一下 (12)", "hard": 0}
+{"text": "名字用 dev-node-01 吧", "action": "correction", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "别动 loopback 那一行", "action": "correction", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "主机名不要用大写字母", "action": "correction", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "我说的短名，不是完整域名", "action": "correction", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "分隔用空格就行，别用制表符", "action": "correction", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "就这样，保存吧", "action": "control", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "继续改", "action": "control", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "顺手重启下服务", "action": "control", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "现在改到哪了", "action": "status", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "hosts 动过了吗", "action": "status", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "改完了吗，给我看下结果", "action": "status", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "一共动了哪几个文件", "action": "status", "task": "改一下主机名和hosts映射", "hard": 0}
+{"text": "系统是 Ubuntu 22.04", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "只有我一个人连", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "还跑了个 git 服务在上面", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "有些同事用手机连", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "内存 2G 挺小的", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "想顺便装个 fail2ban", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "端口范围限定在 1024 以上", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "备份脚本每天凌晨跑", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "有IPv6", "action": "supplement", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "不用改端口，先说别的办法", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "我说的是公网那台，不是内网的", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "别推荐那么多个，给一个就行", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "不想装额外的软件", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "换成非22端口这个先算了", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "配置别动太多，我怕连不上", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "密钥登录本来就有，这个我知道", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "不用换端口，先说别的办法", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "我说的是公网那台，不是内网那台", "action": "correction", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "就按这个改", "action": "control", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "行，就这么办", "action": "control", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "再给个回滚方案", "action": "control", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "帮我写份改端口的步骤", "action": "control", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "顺便给个命令", "action": "control", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "Hmm 继续 group: 包含确认句. ok.", "action": "control", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "改完了吗", "action": "status", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "上面这步做完没", "action": "status", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "还剩几条建议没给", "action": "status", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "就我一个人连上去", "action": "status", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "上面还跑了个 git 服务", "action": "status", "task": "服务器老被扫要不要换ssh端口", "hard": 0}
+{"text": "不要用 nohup 那种", "action": "correction", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "我说的是 Spring Boot 的项目", "action": "correction", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "端口改成 9090", "action": "correction", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "换成 systemd 来管", "action": "correction", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "日志别输出到当前目录", "action": "correction", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "服务器是 Ubuntu 不是 CentOS", "action": "correction", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "就这样，按这个来", "action": "control", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "两种方式都给我", "action": "control", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "写成脚本吧", "action": "control", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "再详细一点", "action": "control", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "好，就用这个", "action": "control", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "把命令再列一遍", "action": "control", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "还有别的方式没给", "action": "status", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "命令出来了吗", "action": "status", "task": "jar包怎么放后台一直运行", "hard": 0}
+{"text": "我说的是后端那个服务", "action": "correction", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "别打 latest 了", "action": "correction", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "tag 写错了，改成 v2.1", "action": "correction", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "不用多平台的，只出 amd64", "action": "correction", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "端口是 8081 不是 8080", "action": "correction", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "仓库地址别带端口号", "action": "correction", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "继续推", "action": "control", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "再打一遍", "action": "control", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "两个服务都做一下", "action": "control", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "构建好了没", "action": "status", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "推完了吗", "action": "status", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "镜像出来了吗", "action": "status", "task": "项目打成镜像推到私有仓库", "hard": 0}
+{"text": "我说的是客户端这边断的", "action": "correction", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "不用讲三次握手那些原理", "action": "correction", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "别给通用排查清单，太笼统", "action": "correction", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "先给最可能的三个原因就行", "action": "correction", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "不想改代码，只想调配置", "action": "correction", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "不是超时，是被直接重置的", "action": "correction", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "按这个思路往下说", "action": "control", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "好的，就照这个来", "action": "control", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "再来一遍，说细一点", "action": "control", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "帮我把排查步骤列出来", "action": "control", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "现在排查到哪一步了", "action": "status", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "原因说完了吗", "action": "status", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "还差哪些没提到", "action": "status", "task": "报错connection reset怎么解决", "hard": 0}
+{"text": "系统是 centos7 (fine)", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "内网机器，没外网", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "用的是 ubuntu20.04", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "我们都是 root 直接连", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "有些机器装了 docker", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "网络有点慢，别超时", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "需要能重复跑 (hmm \"重复跑\" relates but no task words)", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "老板要一份对比表格 (maybe too much?) fine", "action": "supplement", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "我说的是物理机，不是虚拟机", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "不想写 YAML 配置文件", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "重点是升级系统，不是新装", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "别只讲优点，缺点也要说", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "机器数量是两百台左右", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "版本换成 2.15 的", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "不是问稳定性，是问效率", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "我说的是物理机不是虚机", "action": "correction", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "接着说", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "再展开讲讲", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "行，就这个方案", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "再来一版对比表", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "好，按这个来", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "再补几个常见坑", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "麻烦把清单列全", "action": "control", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "现在讲到哪了", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "做到第几条了", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "表格出来了吗", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "还有几条没写完", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "是不是快写完了", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "密码就是：Abc@123456\" - fine.", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "最后给我一份对比表格\" - 10 chars fine.", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "Good.[补充]", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "机器大概五十台，都是 CentOS7", "action": "status", "task": "ansible批量装环境靠谱吗", "hard": 0}
+{"text": "内网是万兆的", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "停机窗口只有周日凌晨两点到四点", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "业务能接受短暂报错重试", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "备份在 NAS 上，每天一份", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "应用服务器和库不同机房，延迟 2ms", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "用的是阿里云的机器", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "顺便把连接池配置也说一下", "action": "supplement", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "不是全量停机，说的是双写方案", "action": "correction", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "别按 Oracle 算，我们是 PG", "action": "correction", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "时间别按 GB 估，按表行数算", "action": "correction", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "不用考虑归档日志重放那段", "action": "correction", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "我说的是主库，从库不用停", "action": "correction", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "窗口改成两小时就行，三小时太长", "action": "correction", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "就按这个来", "action": "control", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "再算一遍 500G 的情况", "action": "control", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "两种方案都列一下", "action": "control", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "好，接着说", "action": "control", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "方案列完了吗", "action": "status", "task": "数据库迁到新机器要停多久", "hard": 0}
+{"text": "items", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "叫 test 就行\" (no task words) ✓", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "指向 10.0.0.5 那台\" ✓", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "内网也要能打开\" ✓", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "TTL 设 300 秒\" ✓", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "晚上十点前弄好\" ✓", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "解析用阿里云的\"", "action": "supplement", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "我说的是内网用的\" hmm contains nothing from task. ok.", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "不要泛解析\" contains 解析. Could use \"别用通配的\" instead.", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "前缀改成 dev", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "记录类型是 CNAME\"", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "不用 A 记录，改 CNAME", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "IP 换成 192.168.1.20", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "别动线上那条", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "TTL 太长，改短点", "action": "correction", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "就这样，提交吧", "action": "control", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "再检查一遍", "action": "control", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "把剩下的也加上", "action": "control", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "行，发我看看", "action": "control", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "叫 test 就行", "action": "status", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "指向 10.0.0.5 那台", "action": "status", "task": "给测试环境配个二级域名解析", "hard": 0}
+{"text": "不用加页码", "action": "correction", "task": "帮我把这份pdf转成word", "hard": 0}
+{"text": "字体换成微软雅黑", "action": "correction", "task": "帮我把这份pdf转成word", "hard": 0}
+{"text": "不是修改后的那版", "action": "correction", "task": "帮我把这份pdf转成word", "hard": 0}
+{"text": "标题别用黑体", "action": "correction", "task": "帮我把这份pdf转成word", "hard": 0}
+{"text": "文件名去掉日期", "action": "correction", "task": "帮我把这份pdf转成word", "hard": 0}
+{"text": "题目记错了，是路径规划", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "不用这么多，八页就行", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "蓝色太深，换成浅蓝", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "我说的是本科不是硕士", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "去掉那个动画效果", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "署名改成张明", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "第二部分的图换柱状图", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "标题不要用英文", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "结论那页先删掉", "action": "correction", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "就这样，往下做", "action": "control", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "好的，出吧", "action": "control", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "嗯，就这么定", "action": "control", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "剩下的麻烦补上", "action": "control", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "现在做到哪一步了", "action": "status", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "一共几页了", "action": "status", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "到哪一页了", "action": "status", "task": "做个毕业答辩的ppt", "hard": 0}
+{"text": "不是这种字体，换宋体", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "行距太挤了，放宽一点", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "标题不要左对齐", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "页码别用罗马数字", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "我说的是本科那版模板", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "摘要放前面，不要放后面", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "文献编号改成方括号", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "章节名别用花体字", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "左边页边距留宽一些", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "目录不要自动生成", "action": "correction", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "接着排", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "再出一版", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "剩下的章节一起弄完", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "导出 pdf 看看", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "嗯，重排一次", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "就这样定稿", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "再检查一遍标点", "action": "control", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "排版完成一半了吗", "action": "status", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "封面弄好了没", "action": "status", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "目录出来了吗", "action": "status", "task": "论文格式按学校模板排一下", "hard": 0}
+{"text": "— 加新信息", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "audience 是投资人 → 用中文：\"听众是投资人", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "总共讲十五分钟", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "配色要蓝色系", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "第3页的数据是最新的", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "标题用黑体", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "要中英双语", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "听众是投资人（7字）", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "总共只讲十五分钟（8字）", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "配色走蓝色系（6字）", "action": "supplement", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "— 否定或改掉助手已做的", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "不用英文的", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "十页太挤了\" —— 含\"十页\"，可以有一条含", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "动画全部去掉", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "标题改回原来那个", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "别用那么多图", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "我把封面换掉了\" —— 这更像补充。更正应是纠正助手：\"第三页的图表不对", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "字体再大一点", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "动画效果全去掉（7字）", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "字太多看着累（6字）", "action": "correction", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "生成文件", "action": "control", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "好，发我", "action": "control", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "就这样发我", "action": "control", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "做完了吗", "action": "status", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "还剩几页没弄", "action": "status", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "进度怎么样", "action": "status", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "写出来。", "action": "status", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "还剩几页没改", "action": "status", "task": "PPT太多了帮我精简到十页", "hard": 0}
+{"text": "我的方向是计算机视觉", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "导师要求正文8000字左右", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "学校用的模板是宋体小四", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "时间是2024年3月开始", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "我们组三个人一起做", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "参考文献要有20篇以上", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "需要英文摘要", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "题目暂定基于深度学习的…（这个有任务字眼没关系，一半以上不出现就行）", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "数一下：8条，其中出现\"开题/课题/报告\"字眼的：题目暂定…算一条。其余都算没有。好。", "action": "supplement", "task": "帮我写个开题报告", "hard": 0}
+{"text": "不要写成博士那种深度", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "研究意义那段太啰嗦了", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "换成医学方向的例子", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "技术路线改成流程图那种", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "不用第一人称，用\"本文", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "综述部分只留近五年的", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "章节别分那么细，五章就行", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "重新写一下国内外现状（这个是继续？更像更正）", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "要有一半以上不出现任务字眼。上面大部分都没出现\"开题报告\"。好。", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "别写得太博士那种深度", "action": "correction", "task": "帮我写个开题报告", "hard": 0}
+{"text": "就这样，往下写", "action": "control", "task": "帮我写个开题报告", "hard": 0}
+{"text": "嗯，把参考文献也补上", "action": "control", "task": "帮我写个开题报告", "hard": 0}
+{"text": "麻烦再生成一次", "action": "control", "task": "帮我写个开题报告", "hard": 0}
+{"text": "好的，按这个改", "action": "control", "task": "帮我写个开题报告", "hard": 0}
+{"text": "做到第几步了", "action": "status", "task": "帮我写个开题报告", "hard": 0}
+{"text": "完成一半了吗", "action": "status", "task": "帮我写个开题报告", "hard": 0}
+{"text": "每条3-20字，检查长度。\"学校用的模板是宋体小四\" 11字，OK。", "action": "status", "task": "帮我写个开题报告", "hard": 0}
+{"text": "我的方向是计算机视觉", "action": "status", "task": "帮我写个开题报告", "hard": 0}
+{"text": "导师要求正文八千字左右", "action": "status", "task": "帮我写个开题报告", "hard": 0}
+{"text": "输出成中文就行", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "还要标出期刊年份", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "作者顺序按原文来", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "我这边是word看不了\" hmm", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "术语保留英文原词", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "重点看方法和结论", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "用Markdown写", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "文件名加上日期", "action": "supplement", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "不要按篇分开列 (contains task-ish)", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "我说的是这三篇，不是那三篇", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "表格换成横向的", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "结论那列太笼统了", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "不用中英文对照", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "年份写成数字就行", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "方法部分再细一点", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "去掉参考文献那一列", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "标题改成中文的", "action": "correction", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "输出吧", "action": "control", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "好的，导出", "action": "control", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "行，就这么定", "action": "control", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "直接生成吧", "action": "control", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "三篇都看完了吗", "action": "status", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "还差多久能好", "action": "status", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "到哪篇了", "action": "status", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "Check \"每条 3 到 20 个字\"", "action": "status", "task": "三篇文献总结成一个表格", "hard": 0}
+{"text": "一共十页左右就行", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "我们做的是电商业务", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "风格要简洁点，别太花", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "数字用去年同期的对比", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "封面写上产品二部", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "需要中英双语", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "导出成 pdf 也行", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "数据我回头补，先用占位", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "用深蓝配白那种配色", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "客户案例放三条", "action": "supplement", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "不要动画，太吵了", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "我说的是华东区的数据", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "标题改成\"增长回顾", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "别用那些图表模板", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "配色换成暖色系", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "不要放那么多字", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "时间范围改成上半年", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "第三页重排一下", "action": "correction", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "就这么定", "action": "control", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "再润色一遍", "action": "control", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "麻烦发我一份", "action": "control", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "再出一版看看", "action": "control", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "嗯可以", "action": "control", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "接着做吧", "action": "control", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "还剩几页", "action": "status", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "大概多久能好", "action": "status", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "Make it look casual, lowercase-ish. Fine.", "action": "status", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "Good. Format output with headers.[补充]", "action": "status", "task": "生成一个季度汇报的演示文稿", "hard": 0}
+{"text": "模板是蓝色的那套 (no task words)", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "原文件在桌面上", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "比例是16比9的", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "导出时命名带上日期", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "有些页是横向的排版", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "备份一份原始版本", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "用无衬线的字体 —", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "文件名保持原样", "action": "supplement", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "不要动文字部分 (good, no task word)", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "换成横版的那种 (hmm)", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "压缩太狠了，重新换 (task-ish)", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "别用那些低清的了", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "我说的是图表不是照片", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "封面那张不用换", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "字体太大了，调小一号", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "不要用渐变风格的", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "刚才那版颜色偏黄，重调", "action": "correction", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "都做一遍", "action": "control", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "再来一次", "action": "control", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "全部替换吧", "action": "control", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "行，按你说的办", "action": "control", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "都换成大图", "action": "control", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "弄完多少页了", "action": "status", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "还剩几页没换", "action": "status", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "大概多久能弄完", "action": "status", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "是不是卡住了", "action": "status", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "Check character counts (3-20 chars each)", "action": "status", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "Make them sound natural.[补充]", "action": "status", "task": "帮我把ppt里的图片都换成高清图", "hard": 0}
+{"text": "(say 7-8 items)", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "会议是上周三下午开的 (no task words) ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "参会的一共有八个人 (no task words) ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "标题写成一月份例会 (no task words) ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "落款日期填2月3日 (no task words) ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "待办事项要写清负责人 (contains 待办事项... fine)", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "保密级别标成内部公开 ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "存到 /data/meeting 目录下 ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "会议是上周三下午开的 (10 chars) ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "参会一共八个人 (7) ✓", "action": "supplement", "task": "会议纪要整理成word", "hard": 0}
+{"text": "(6-7 items)", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "我说的是三月那次，不是二月 (contains 那次)", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "不用表格，用分条列就行", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "别写成一页纸的摘要，太短了", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "张勇写的是产品经理，不是技术 (correction about role)", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "改成\"决议\"不要叫\"结论", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "不用按人分段，按议题来", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "时间写成上午9点，我记错了", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "我说的是三月那次不是二月的", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "不用表格，分条列就好 (10) ✓", "action": "correction", "task": "会议纪要整理成word", "hard": 0}
+{"text": "(5-6 items)", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "就这样发吧", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "麻烦再顺一遍", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "嗯，导出吧", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "重新来一遍", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "行，就这版", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "好的，保存", "action": "control", "task": "会议纪要整理成word", "hard": 0}
+{"text": "(3-4 items)", "action": "status", "task": "会议纪要整理成word", "hard": 0}
+{"text": "写到第几部分了", "action": "status", "task": "会议纪要整理成word", "hard": 0}
+{"text": "— 6-8 items", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "期刊要有卷期和页码", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "作者超过三个就写 et al.", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "中文文献用中文，英文保持原文", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "网络文献要加访问日期", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "输出到一个 .txt 里", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "学位类型标成 [D]", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "会议论文标 [C]", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "顺便按第一作者姓氏排序", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "期刊要有卷期和页码\"", "action": "supplement", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "— 5-6 items", "action": "correction", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "不要用 APA，那个不对", "action": "correction", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "作者名不要缩写成首字母", "action": "correction", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "我说的是顺序编码制，不是著者-出版年", "action": "correction", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "年份别放括号里", "action": "correction", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "标点改成英文半角", "action": "correction", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "— includes confirmation sentences", "action": "control", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "接着改", "action": "control", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "剩下的也照这个来", "action": "control", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "再来一遍全文", "action": "control", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "全部弄完", "action": "control", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "好的，就这样", "action": "control", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "— a few", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "还有多少条没处理", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "作者超过三个就写 et al.", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "中文的用中文，英文照原文", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "网页的加个访问日期", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "输出到一个 txt 里", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "学位论文标 [D]", "action": "status", "task": "论文参考文献格式统一成gbt7714", "hard": 0}
+{"text": "（要有加新信息，一半以上不带任务字眼）", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "期刊要求用第三人称（不带摘要字眼）", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "这是医学论文的（可能算带？\"论文\"不是摘要的字眼，OK）", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "我们是投中文核心的（OK）", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "需要突出研究结论（\"研究结论\"没带摘要，OK）", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "参考文献不用管", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "保留原文里的数字和单位", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "关键词也一起给我改改 —— 这个带\"改\"但没带摘要字眼，OK", "action": "supplement", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "不用这么文言", "action": "correction", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "太啰嗦了，精简点", "action": "correction", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "别加我没写过的内容", "action": "correction", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "第三人称改成第一人称", "action": "correction", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "不用小标题分段", "action": "correction", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "术语按原文来，别自己换", "action": "correction", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "就这样，再来一版", "action": "control", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "换个更简洁的版本", "action": "control", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "嗯，可以，发吧", "action": "control", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "再来几个备选句式", "action": "control", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "直接给最终稿", "action": "control", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "写完了一半没", "action": "status", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "弄完了发我", "action": "status", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "投的期刊要求第三人称 —— 无", "action": "status", "task": "帮我润色下这段摘要", "hard": 0}
+{"text": "投稿的是 Elsevier 旗下的刊", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "我们是医学方向的研究", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "参考文献格式用 APA\"", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "另外还要一份中文翻译\"", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "标注出改动的原因", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "用美式拼写", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "第一段是背景介绍\"", "action": "supplement", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "不要改动我的专业术语", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "我说的是时态问题，不是拼写", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "别改成英式拼写", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "改成美式英语", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "不用列这么多条，挑主要的", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "不要加中文解释", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "我说的是第二段那句", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "不要重写整段，只改错的", "action": "correction", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "改成修订模式", "action": "control", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "麻烦把修改稿也发我", "action": "control", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "检查完了吗", "action": "status", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "改到哪了", "action": "status", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "还有多少没看", "action": "status", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "投的是 Elsevier 旗下期刊", "action": "status", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "医学方向的稿子", "action": "status", "task": "论文英文摘要语法检查一下", "hard": 0}
+{"text": "我是计算机专业的，方向是图像识别", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "导师姓王，下周三答辩", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "时间控制在8分钟", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "学校要求封面带校徽", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "题目基于深度学习的医学影像分割", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "需要中英文混排的图表", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "已经做了20篇文献综述", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "学院模板是蓝色的", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "汇报人是 Graduate，写\"张三\"就行 —— 太长？可以短一点。", "action": "supplement", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "不要这种极简风，太素了", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "字体换成思源黑体", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "第三页删掉，太多了", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "我说的是本科生的开题，不是硕士", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "配色改成深灰加橙", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "别用动画，学校电脑卡", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "章节顺序调一下，先研究背景", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "副标题不要写\"汇报\"两个字", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "图太花了，换成线框图", "action": "correction", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "后面几页也做了", "action": "control", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "把演讲备注也加上", "action": "control", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "再来一版更简洁的", "action": "control", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "剩下的章节补完", "action": "control", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "现在做到第几页了", "action": "status", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "一共多少页啊", "action": "status", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "我保持简洁输出。[补充]", "action": "status", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "我是计算机专业的，做图像识别方向", "action": "status", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "题目是基于深度学习的医学影像分割", "action": "status", "task": "做个开题答辩的ppt模板", "hard": 0}
+{"text": "我说的是美式拼写", "action": "correction", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "不用加中文对照", "action": "correction", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "第三页那句太生硬了", "action": "correction", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "术语前后要统一", "action": "correction", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "别自己发挥，贴近原文", "action": "correction", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "标题别用宋体", "action": "correction", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "没问题，就这样", "action": "control", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "还剩几页没处理", "action": "status", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "做到第几页了", "action": "status", "task": "帮我把ppt翻译成英文版", "hard": 0}
+{"text": "封面不要，直接正文", "action": "correction", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "我说的是物理那边的数据", "action": "correction", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "结论写三点就行", "action": "correction", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "别用表格，改成叙述", "action": "correction", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "小标题字体再大一号", "action": "correction", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "重排一版", "action": "control", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "麻烦再润色一遍", "action": "control", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "好的，接着弄", "action": "control", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "还差哪些部分", "action": "status", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "大概多久能弄好", "action": "status", "task": "生成一份实验报告文档", "hard": 0}
+{"text": "导师姓王，方向是金属材料 (12 chars)", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "我是2020级硕士", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "语气真诚一点，别太套路", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "帮我也谢谢父母", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "三百字左右就行", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "我是本科毕业设计", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "实验室在四楼东边", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "三年挺短的，但过得很快", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "还要感谢男朋友陪我", "action": "supplement", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "不用提我的名字", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "别用\"感谢\"开头", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "太官方了，改口语点", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "我说的是本科，不是硕士", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "不用提实验室名字", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "把\"导师\"改成\"王老师\"? that's a correction.", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "别用那些套话", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "换成三段，不要一段", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "太官方了，口语一点", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "别用套话开头", "action": "correction", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "再来一版更短的", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "挺好，就这个", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "再写一版给博士的", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "复制出来了，谢谢", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "嗯，可以", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "直接发全文", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "就这版", "action": "control", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "一共几版了", "action": "status", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "导师姓王，做金属材料的 (12字)", "action": "status", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "我是2020级的硕士 (11) ✓", "action": "status", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "语气真诚一点，别太套路 (11) ✓", "action": "status", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "也帮我谢谢我爸妈 (8) ✓", "action": "status", "task": "论文致谢帮我写一段", "hard": 0}
+{"text": "主题是短视频对青少年的影响 (has 主题 - not task words; fine)", "action": "supplement", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "面向本科答辩用", "action": "supplement", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "社科类，要偏实证", "action": "supplement", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "主题是关于县城中学的", "action": "supplement", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "本科生的，别太深", "action": "supplement", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "导师姓王，喜欢定量", "action": "supplement", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "不要理论框架那章", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "我说的是定性研究", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "第三章换成案例分析", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "太细了，粗一点就行", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "别用\"绪论\"这个词", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "副标题不要那么长", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "用中文写，别夹英文", "action": "correction", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "嗯，继续", "action": "control", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "写完几章了", "action": "status", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "现在弄到哪了", "action": "status", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "还剩多少没写", "action": "status", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "Check char lengths 3-20 chars. Fine.", "action": "status", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "主题定在县城中学的留守儿童", "action": "status", "task": "帮我列个论文大纲 五章", "hard": 0}
+{"text": "证书放 /etc/nginx/ssl 里", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "邮箱填 admin@我的域名.com", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "域名是 shop.demo-site.cn", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "顺便把 http 跳转 https 也加上", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "再帮我生成一个自签的测试证书", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "把配置存成 ssl.conf", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "密码就是： P@ssw0rd123", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "需要支持 www 和主域名两个", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "服务器在内网，80端口开着", "action": "supplement", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "我说的是 Let's Encrypt 不是 ZeroSSL", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "别用 certbot 插件，手动签", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "证书文件名改成 fullchain.pem", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "域名改成 demo-site.cn 带 www", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "用 80 端口验证，别用 dns", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "不要通配符，单域名就行", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "把强制跳转改成 301", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "换成 my-site.com 这个域名", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "配置文件用 conf.d 分开写", "action": "correction", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "没问题，继续", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "好，把剩下的做完", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "继续配置", "action": "control", "task": "申请一个免费ssl证书-并配置到nginx", "hard": 0}
+{"text": "机房那边给我留了两个机位\" (info)", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "内存条型号我拍给你看\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "密码就是： server2024\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "服务器现在放在公司机房\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "帮我列一个采购清单\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "把对比结果做成表格\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "顺便算一下电费\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "再对比一下戴尔的机型\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "预算含税\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "能开五年质保的最好\"", "action": "supplement", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "我说的是二手也可以", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "不要按塔式的算，用机架式", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "预算改成两万五吧", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "品牌只要联想和华三", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "新机按三年保修算", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "内存不用 ECC 了", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "用第二套方案代替第一套", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "把表格里的税去掉", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "换成两台小机器对比", "action": "correction", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "再做一遍表格", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "把剩下的三款也补上", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "再深入比一下价格", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "随便哪款都行", "action": "control", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "清单出完了吗", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "对比做了几款了", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "报价算到哪了", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}
+{"text": "进展怎么样", "action": "status", "task": "老服务器加内存还是换新的-预算2万", "hard": 0}

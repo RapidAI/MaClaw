@@ -1,0 +1,197 @@
+device: cuda
+instances: 2396 tasks: 117 ported: 2157 real: 417 synthetic: 1979
+fold 0 trained on 1912 scored 29
+fold 1 trained on 1904 scored 30
+fold 2 trained on 1945 scored 22
+fold 3 trained on 1924 scored 26
+fold 4 trained on 1899 scored 32
+temperature: 3.748 logit gaps: {"p50": 9.631, "p90": 17.511, "max": 21.821, "min": 0.0}
+wrote artifacts/head_bases21.json tau 0.4
+{
+  "n": 139,
+  "slot_acc": 0.7986,
+  "act_acc": 0.7986,
+  "fixed_acc": 0.7554,
+  "state_gain": 0.0432,
+  "ablated_acc": 0.7554,
+  "linear_acc": 0.7698,
+  "ece": 0.0705,
+  "temperature": 3.748,
+  "abstain_curve": {
+    "0.4": {
+      "acc": 0.832,
+      "coverage": 0.942
+    },
+    "0.5": {
+      "acc": 0.851,
+      "coverage": 0.871
+    },
+    "0.55": {
+      "acc": 0.886,
+      "coverage": 0.82
+    },
+    "0.6": {
+      "acc": 0.897,
+      "coverage": 0.77
+    },
+    "0.65": {
+      "acc": 0.904,
+      "coverage": 0.748
+    },
+    "0.7": {
+      "acc": 0.929,
+      "coverage": 0.712
+    },
+    "0.75": {
+      "acc": 0.967,
+      "coverage": 0.655
+    },
+    "0.8": {
+      "acc": 0.966,
+      "coverage": 0.626
+    }
+  },
+  "per_class": {
+    "dynamic": {
+      "new": {
+        "p": 0.842,
+        "r": 0.976,
+        "f1": 0.904,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.333,
+        "r": 1.0,
+        "f1": 0.5,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.733,
+        "r": 0.458,
+        "f1": 0.564,
+        "n": 24
+      },
+      "change": {
+        "p": 0.875,
+        "r": 0.438,
+        "f1": 0.583,
+        "n": 16
+      },
+      "control": {
+        "p": 0.733,
+        "r": 0.733,
+        "f1": 0.733,
+        "n": 15
+      }
+    },
+    "fixed": {
+      "new": {
+        "p": 0.854,
+        "r": 0.854,
+        "f1": 0.854,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.25,
+        "r": 1.0,
+        "f1": 0.4,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.524,
+        "r": 0.458,
+        "f1": 0.489,
+        "n": 24
+      },
+      "change": {
+        "p": 0.692,
+        "r": 0.562,
+        "f1": 0.621,
+        "n": 16
+      },
+      "control": {
+        "p": 0.867,
+        "r": 0.867,
+        "f1": 0.867,
+        "n": 15
+      }
+    },
+    "ablated": {
+      "new": {
+        "p": 0.821,
+        "r": 0.951,
+        "f1": 0.881,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.333,
+        "r": 1.0,
+        "f1": 0.5,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.643,
+        "r": 0.375,
+        "f1": 0.474,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.312,
+        "f1": 0.417,
+        "n": 16
+      },
+      "control": {
+        "p": 0.688,
+        "r": 0.733,
+        "f1": 0.71,
+        "n": 15
+      }
+    },
+    "linear": {
+      "new": {
+        "p": 0.846,
+        "r": 0.805,
+        "f1": 0.825,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.765,
+        "r": 0.542,
+        "f1": 0.634,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.938,
+        "f1": 0.75,
+        "n": 16
+      },
+      "control": {
+        "p": 1.0,
+        "r": 0.733,
+        "f1": 0.846,
+        "n": 15
+      }
+    }
+  },
+  "config": {
+    "lr": 0.003,
+    "state_lr": 0.001,
+    "finetune_lr": 0.0006,
+    "l2": 0.0001,
+    "hidden": 32,
+    "seed": 21,
+    "pretrain_epochs": 60,
+    "state_epochs": 40,
+    "finetune_epochs": 60,
+    "synth_mix": 1.0,
+    "ported_in_state": 1
+  }
+}

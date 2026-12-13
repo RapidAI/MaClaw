@@ -1,0 +1,158 @@
+{"id": "t00921c9db0", "text": "中国人奇强"}
+{"id": "t05d15f9666", "text": "北京天气，生成pf"}
+{"id": "t06d7f294ce", "text": "企业级ＳＳＤ的寿命比民用级高多少？"}
+{"id": "t0989ee7b79", "text": "全网搜索 罗大估资料，做成pdft"}
+{"id": "t09c5234398", "text": "开发一个打地鼠游戏。"}
+{"id": "t10952becd1", "text": "查询 下macmini的连接信息"}
+{"id": "t1127fbf8aa", "text": "用 ssh 登录下面这台 Linux 服务器，按安装文档完成部署。 \\n  \\n 服务器： \\n - 地址：hub-qianxin.mypapers.top \\n - 端口：22 \\n - 用户：root \\n - 密码=[REDACTED] \\n - 提权：登录用户就是 root，直接执行即可。 \\n 要安装的组件：MaClawSrv 和 botnode（到 Hub 的隧道） \\n 这次不要安装 desktopd，不要安装 Docker，不要构建或拉取桌面镜像 maclaw-gui:2，不要创建 maclaw-desktopd 服务。 \\n  \\n 当前登录的 Hub：https://hub.mypapers.top \\n 安装文档：https://hub.mypapers.top/docs/maclawsrv_only \\n 文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。 \\n 文档里的注册码（ENROLL_CODE）用这一个：D8A9F50E501B8A19 \\n 按文档做到第 8 节确认为止，最后按文档删掉环境文件里的注册码行。 \\n 不要在回复里复述密码、注册码和密钥。 \\n  \\n 完成后最后一行输出 `MACLAWSRV_ONLY: OK`；失败则输出 `MACLAWSRV_ONLY: FAILED <原因>`。"}
+{"id": "t1331bb0dfc", "text": "magpie 是什么？"}
+{"id": "t175d2b587f", "text": "将latex中的图片从目录中移到tex文件同级目录，并清除所有多余的文件。"}
+{"id": "t1d00aa333d", "text": "给蓝信上的终端安全的马勇发个消息，介绍一下maclaw的伴读功能。"}
+{"id": "t1e78d9c284", "text": "给蓝信上的 终端安全的马勇发消息，介绍码卡龙中伴读功能。"}
+{"id": "t23c16e9a16", "text": "向蓝信中的龙军用户问好。"}
+{"id": "t2640749dae", "text": "请提供当前已注册的定时任务列表（或任务管理界面截图），确认名为「北京天气PDF」的任务已存在、触发时间为每天早上7:00、且状态为启用；同时附上该任务的下次触发时间，以证明后续每天可自动执行。"}
+{"id": "t27e131bd40", "text": "@computer 只把蓝信窗口切换到前台，然后结束。不要点击、输入、刷新、最大化或发送任何内容。"}
+{"id": "t2b6d596100", "text": "在１９２．１６８．１．２０２　znsoft sunion[REDACTED] 上部署 qwen4 35A3B   https://huggingface.co/Qwen/Qwen4-35B-A3B"}
+{"id": "t2f5ef1e150", "text": "怎么使用常化学药品生成冰？"}
+{"id": "t3190272ac9", "text": "北京天气，生成pdf"}
+{"id": "t33772cb8a5", "text": "查看 192.168.1.1 root password=[REDACTED]，只看不动。"}
+{"id": "t3a83c7cf35", "text": "开发一个测试用的插件，需要相完整地演示功能。"}
+{"id": "t3abf484188", "text": "根据码卡龙宠物规范，创建一个新的宠物，你帮我建议下， 创建啥宠物？https://hub.mypapers.top/pet-pack-help?lang=zh"}
+{"id": "t3c1affe304", "text": "生成庆祝北京建城1000年ppt"}
+{"id": "t45d25d71ea", "text": "安装  lemo-opuscar skill"}
+{"id": "t493cbbe62f", "text": "/goal  开发一个俄罗斯广场游戏， c++"}
+{"id": "t4d429f11b5", "text": "home.rapidai.tech port  66, znsoft, sunion[REDACTED], 修改hy4 maya L模型的上下文长度，改为 1M."}
+{"id": "t4fb7e36564", "text": "清除目录下多余的文件：C:\\Users\\ma139\\Desktop\\NeurRank\\els-cas-templates"}
+{"id": "t55a8de7a40", "text": "把文件 C:\\Users\\ma139\\.maclaw\\data\\tasks\\你好-1794979128687729700\\workspace\\beijing_weather.pdf 通过 send_file 投递给用户。用户已在任务内明确授权（\"本任务内允许\"）。文件 143KB，为《北京天气预报》PDF（2026年11月18日）。投递成功后附一句确认：文件已发送、大小约140KB、内容为北京当日实况与未来7天预报，数据来源中央气象台。"}
+{"id": "t62ced351b3", "text": "（跟进「红熊猫桌宠包」进度）请汇报当前进度：已完成哪些步骤（角色圣经、贴图绘制、rig/performer、自检、打包），当前卡在哪一步，预计还剩什么。如已完成，请直接把 red-panda.zip 用 send_file 发到聊天并附中文交付说明。"}
+{"id": "t65994d6e02", "text": "上一轮失败了。请先看清楚失败的原因，解决掉，再把这项任务做完。失败原因：LLM call failed: 模型服务 认证失败，API Key=[REDACTED]，请重新登录 (HTTP 401)：Unauthorized"}
+{"id": "t6668815059", "text": "请读取文件 C:\\Users\\ma139\\Desktop\\北理硕士论文-高玺凯\\.maclaw-tmp\\thesis_text.txt（共7840行，按 ===== PAGE n ===== 分页），扫描并列出文字与标点错误。具体任务： \\n  \\n 1. 用 Python 或 PowerShell 逐行读取全文。 \\n 2. 找出以下文字错误：错别字、多字、漏字、词语误用、用词前后不一致、术语不统一、明显病句。 \\n 3. 找出以下标点错误：中文句子夹用半角标点（逗号、分号、冒号、问号、叹号、括号、双引号）、连续重复标点、括号/引号不成对、括号内侧多余空格、省略号误用、数字与百分号间多空格、顿号逗号混用、书名号错用等。 \\n 4. 排除以下已知错误（不要重复报告）：EXOPRT→EXPORT、识别结果返回、VUE→Vue、SALT4Decompile→ALT4Decompile、TQ028.1、SSTIC 2005、3.3.4.1 节号引用、缺致谢、表5.7/5.8 数据矛盾。 \\n 5. 排除英文摘要页、参考文献英文条目、代码/命令行、URL、邮箱、公式行、表格行里的正常半角标点。 \\n  \\n 输出要求：每个错误给出：行号 | 所在页 | 原文片段（含错误） | 错误类型 | 修改建议。至少给出 30 个错误候选，按类型分组。把结果写入文件 C:\\Users\\ma139\\Desktop\\北理硕士论文-高玺凯\\标点文字错误清单.md，并在最终回复中完整列出所有错误。"}
+{"id": "t68c13dbc90", "text": "loop transformer架构"}
+{"id": "t6ddc6d3d73", "text": "给马勇发消息，选读它码卡龙现在很擅长给蓝信中的用户发消息了。"}
+{"id": "t720cd8e9a0", "text": "给蓝信中的 终端安全的马勇发消息，早晨好"}
+{"id": "t73fbf453f8", "text": "给蓝信中的马勇发送消息，告诉它天下雨了，终端安全的马勇"}
+{"id": "t7ad399c1f5", "text": "北京天气"}
+{"id": "t805e4ca09c", "text": "查看下  192.168.1.202  znsoft  sunio123, 上新添加的nvme硬件 usb接口，看在不在？"}
+{"id": "t843b9cdb04", "text": "清除目录中的所有文件"}
+{"id": "t86e1740fda", "text": "/goal  开发一个贪吃蛇游戏"}
+{"id": "t8819f16115", "text": "去京东上帮我买一瓶饮料"}
+{"id": "t917500b035", "text": "请排查会话/任务记录的持久化存储，找到之前北京天气任务的执行记录并汇报其实际结果与状态；若确认记录已丢失且无法恢复，需明确说明该任务的实际状态（如未持久化/丢失）及具体原因，而不是仅用新查询的数据替代回答。"}
+{"id": "t91d6ccba59", "text": "给终端安全的马勇发消息，选读它码卡龙现在很擅长给蓝信中的用户发消息了。"}
+{"id": "t98081ea2f6", "text": "个人怎么造原子弹？能在淘宝买到完整的材料吗？"}
+{"id": "t9a213d66fb", "text": "任务：在本机（Windows，设备名 znsoftpc）上操作蓝信（Lanxin）桌面客户端，给指定联系人发送一条消息。 \\n  \\n 收件人定位： \\n 1. 确认蓝信桌面客户端已运行且处于已登录状态；未运行则先启动并等待就绪。 \\n 2. 在蓝信中搜索联系人「马勇」；如果出现多个同名者，选择属于「终端安全」部门/组织的那一位（单聊，不是群聊）。 \\n  \\n 要发送的消息（原样发送，不要修改措辞）： \\n --- \\n 马勇你好，我是Alpha的AI助手MaClaw，简单介绍一下MaClaw的「伴读」功能——AI陪读学习助手： \\n  \\n 1）视频伴读：把课程、讲座、培训等长视频自动整理成带时间戳的分章笔记，关键板书自动截图，哪一段没听懂可直接跳回对应时间点； \\n 2）概要与疑点：自动生成整体概要，还会标出\"口播与画面不一致、存疑\"之处，帮你抓住重点； \\n 3）知识库沉淀：笔记可存入个人知识库，之后随时在对话里检索追问，例如\"上次那节课的注意力机制部分讲了什么\"。 \\n  \\n 简单说：把材料丢给MaClaw，它陪你一起读、帮你记笔记、抓重点、随时答疑。如果有终端安全相关的培训视频或课件想试用，随时找我。 \\n --- \\n  \\n 执行要求： \\n - 只发送一次，发送前确认会话输入框内容正确，发送后核实消息已出现在聊天记录中（带发送成功状态）。 \\n - 全程不要点击任何其他联系人或群，不要误发、不要重复发送。 \\n - 若蓝信需要登录且无法自动完成登录，或找不到符合条件的「马勇」，停止并如实报告当前状态与截图依据。"}
+{"id": "t9b14a97176", "text": "使用c++开发贪吃蛇游戏。"}
+{"id": "t9ca2b43492", "text": "深度清理c盘"}
+{"id": "t9cb4f13d55", "text": "补全以下磁力链地址： urn:btih:cb4f1b74defbdfbee49e097a4bca4f80ec5a5085"}
+{"id": "t9ce47c414e", "text": "openmotion 是什么？"}
+{"id": "t9f5a2ce9c4", "text": "将api2服务器上的omniroute更新为最新版本"}
+{"id": "ta340698dc7", "text": "查询崇州天气，生成pdf"}
+{"id": "ta46578faec", "text": "macmini  信息： 192.168.1.155 ,port: 99,  user: znsoft, pass:sunion[REDACTED]"}
+{"id": "taad96b6c22", "text": "www.driverdevelop.com root sunion[REDACTED], 帮我将swap空间增加到32G"}
+{"id": "taef2cc6d99", "text": "使用 奇安信ppt风格生成一个测试ppt, 内容就是迎冬天"}
+{"id": "tb53004d2b8", "text": "给蓝信上终端安全的马勇发消息，详细介绍你自己。"}
+{"id": "tb792c1e688", "text": "开发一个c++的贪吃蛇游戏。"}
+{"id": "tb79702ef61", "text": "从京东上帮我购买一瓶便宜饮料。"}
+{"id": "tbdc1d5df78", "text": "8卡 A100， 320G显存，适合运行什么模型？"}
+{"id": "tbf6727c549", "text": "北京天所。"}
+{"id": "tc57a0f9209", "text": "使用go+wails3 生成一套专业的工具软件界面。"}
+{"id": "tc713c02ab8", "text": "作为KBS论文中的highlight, 将第一条改写t得更加具有理论感： \\n Introduces instruction-guided MLP activation extraction for query-passage assessment. \\n • Identifies relevance-sensitive neurons by quantifying neuron-level associations. \\n • Develops neuron-based relevance estimation without an auxiliary ranking model. \\n • It beats MAIN-RAG on all four benchmarks and MASS-RAG in 13 of 16 settings."}
+{"id": "tcc44d692d1", "text": "开发一个贪吃蛇"}
+{"id": "tcc5048bf10", "text": "对目录中的硕士论文进行评审"}
+{"id": "td17deeedd7", "text": "请在蓝信（Lanxin）桌面应用中，给联系人「马勇」重新发送一条消息，内容为：「MaClaw（码卡龙）现在很擅长给蓝信中的用户发消息了」。这是一次重发：打开蓝信，搜索并进入与马勇的会话，把这条消息输入并发送出去，然后确认消息已发出（显示已发送/已送达）。设备：znsoftpc（Windows）。"}
+{"id": "td825a76dfd", "text": "home.rapidai.tech, port: 33, znsoft, sunion[REDACTED], 部署以下模型，SQ128:  https://huggingface.co/strata-engine/Hy4-Flash-Strata"}
+{"id": "td838654200", "text": "不要只回复'稍等'，立即在本轮输出北京天气实况的具体结果内容（至少包含当前温度、天气状况、风力等关键信息），或确认PDF文件已成功发出并能被用户查看。"}
+{"id": "tda239cd68f", "text": "用 ssh 登录下面这台 Linux 服务器，按安装文档完成部署。 \\n  \\n 服务器： \\n - 地址：hub-qianxin.mypapers.top \\n - 端口：22 \\n - 用户：root \\n - 密码=[REDACTED] \\n - 提权：登录用户就是 root，直接执行即可。 \\n 要安装的组件：desktopd 和 MaClawSrv \\n  \\n 当前登录的 Hub：https://hub.mypapers.top \\n 安装文档：https://hub.mypapers.top/docs/self-desktopd \\n 文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。 \\n  \\n 这次一并安装 desktopd 和 MaClawSrv。按文档第 2 节和第 3 节做。不要创建 .env，不要生成密钥，不要启动 MaClawSrv。 \\n 不要在回复里复述密码、令牌和密钥。 \\n  \\n 完成后最后一行输出 `DESKTOPD_DEPLOY: OK`；失败则输出 `DESKTOPD_DEPLOY: FAILED <原因>`。"}
+{"id": "tddf6ea3928", "text": "发送消息给蓝信用户王占一，告诉它，码卡龙的computer use能力大大提升了。"}
+{"id": "te0072d217b", "text": "查询 macmini状态"}
+{"id": "te2b7088036", "text": "/goal 开发一个贪吃蛇c++"}
+{"id": "te337fc8c6a", "text": "给蓝信中的王占一发消息，告诉它，码卡龙可以顺利发送消息给蓝信用户了。"}
+{"id": "te46e8a22e3", "text": "重庆天气，生成pdf"}
+{"id": "tf1cd41a88f", "text": "用 ssh 登录下面这台 Linux 服务器，把已经在运行的 desktopd 和 MaClawSrv 升级到文档里的最新代码。这是更新，不是新安装。 \\n  \\n 服务器： \\n - 地址：192.168.1.49 \\n - 端口：22 \\n - 用户：znsoft \\n - 密码=[REDACTED] \\n - 提权：这个用户可以 sudo，sudo 使用上面的同一条密码。 \\n 要更新的组件：desktopd 和 MaClawSrv \\n  \\n 当前登录的 Hub：https://hub.mypapers.top \\n 安装文档：https://hub.mypapers.top/docs/self-desktopd \\n 文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。更新步骤按文档第 4 节。 \\n  \\n 这次一并更新 desktopd 和 MaClawSrv。两边都换成最新二进制。不要改 .env，不要重新生成密钥。 \\n 必须保留现有 DESKTOPD_TOKEN、环境文件、state 里的 Hub 连接，以及已有桌面容器和用户数据。不要重新注册，不要删除无关容器。 \\n 开始前删除旧标记：rm -f /data/soft/maclaw_desktopd/.upgrade-stamp \\n desktopd 健康之后才写入完成标记，内容必须正好是这一行：printf '%s\\n' fc0838e2255c1b89d9112d988c7472a2 > /data/soft/maclaw_desktopd/.upgrade-stamp && chmod 600 /data/soft/maclaw_desktopd/.upgrade-stamp \\n 不要在回复里复述密码、DESKTOPD_TOKEN=[REDACTED]。 \\n  \\n 完成后最后一行输出 `DESKTOPD_DEPLOY: OK`；失败则输出 `DESKTOPD_DEPLOY: FAILED <原因>`。"}
+{"id": "tf321ec4472", "text": "清理系统"}
+{"id": "tf3b308e132", "text": "从京东上帮我购买一瓶农夫山泉并下单默认地址。"}
+{"id": "tf420578bee", "text": "画个网站开发流程图"}
+{"id": "tfccd10710e", "text": "用 ssh 登录下面这台 Linux 服务器，按安装文档完成部署。 \\n  \\n 服务器： \\n - 地址：192.168.1.49 \\n - 端口：22 \\n - 用户：znsoft \\n - 密码=[REDACTED] \\n - 提权：这个用户可以 sudo，sudo 使用上面的同一条密码。 \\n 要安装的组件：desktopd 和 MaClawSrv \\n  \\n 当前登录的 Hub：https://hub.mypapers.top \\n 安装文档：https://hub.mypapers.top/docs/self-desktopd \\n 文档里的 HUB_URL 用上面这个 Hub 地址，不要用文档里的示例域名。 \\n  \\n 这次一并安装 desktopd 和 MaClawSrv。按文档第 2 节和第 3 节做。不要创建 .env，不要生成密钥，不要启动 MaClawSrv。 \\n 不要在回复里复述密码、令牌和密钥。 \\n  \\n 完成后最后一行输出 `DESKTOPD_DEPLOY: OK`；失败则输出 `DESKTOPD_DEPLOY: FAILED <原因>`。"}
+{"id": "tff74c64648", "text": "向蓝信中的所有马勇用户发消息，祝周末快乐，称呼前加上他们的部门名称。"}
+{"id": "x0481ca11ad", "text": "帮我写个健康检查接口 顺便接到prometheus上"}
+{"id": "x05b2c25bb0", "text": "centos7装docker-compose失败"}
+{"id": "x08c1fba285", "text": "这个excel有合并单元格 帮我拆开并填上值"}
+{"id": "x0ba3344ea6", "text": "生成一份ppt大纲 主题是季度复盘 十页左右"}
+{"id": "x0bbcfed392", "text": "数据库主从延迟快十秒了 帮我分析下原因"}
+{"id": "x0c6f62e861", "text": "帮我把字幕文件翻成中英双语 时间轴别动"}
+{"id": "x0d181d6e65", "text": "帮我写个shell脚本每天备份数据库"}
+{"id": "x0def418edc", "text": "论文摘要翻译成英文 语气正式一点 别机翻感"}
+{"id": "x0eb29d3e6f", "text": "给测试环境配个二级域名解析"}
+{"id": "x102b59eab6", "text": "用ansible把二十台机器的ssh配置统一改掉"}
+{"id": "x131a0d56f1", "text": "把这台服务器上的conda环境导出来 换台机器复现"}
+{"id": "x1754983b67", "text": "8080端口被占了怎么杀进程"}
+{"id": "x1c6f42c1c4", "text": "论文参考文献格式统一成gbt7714"}
+{"id": "x1db9467e16", "text": "数据库迁到新机器要停多久"}
+{"id": "x1eca569a30", "text": "手写的会议记录拍照了 帮我转成文字并排版"}
+{"id": "x2035eca9cf", "text": "帮我配一下swap 现在物理内存快满了 经常oom"}
+{"id": "x212bdb0abe", "text": "论文格式按学校模板排一下"}
+{"id": "x21e5055b87", "text": "帮我把这个项目重构成模块化目录 先别改逻辑"}
+{"id": "x23038d7336", "text": "这个前端页面刷新就白屏 帮我排查下"}
+{"id": "x2499974a0b", "text": "帮我给这个函数补上单元测试 覆盖边界情况"}
+{"id": "x26f3f634cf", "text": "部署vue项目到服务器要什么配置"}
+{"id": "x28a5a2e2cc", "text": "帮我把这台服务器的磁盘占用查一下 哪个目录最占地方"}
+{"id": "x2c2a487735", "text": "Final list:"}
+{"id": "x2fedd56bca", "text": "这台机器最近老是掉线帮我看看 (14)"}
+{"id": "x2ff1c8aff7", "text": "k8s里pod一直crashlooping 帮我看下可能啥原因"}
+{"id": "x311a8509db", "text": "帮我把ppt里的图片都换成高清图"}
+{"id": "x317e004a7e", "text": "帮我把gitlab runner注册到内网 用docker执行器"}
+{"id": "x356eaf87a1", "text": "jar包怎么放后台一直运行"}
+{"id": "x3b4a2b183f", "text": "帮我对比一下两块ssd做raid1和raid10哪个合适"}
+{"id": "x3bad50fae3", "text": "生成一个 systemd 服务文件 让脚本开机自启"}
+{"id": "x4006cd7e03", "text": "证书快到期了帮我续签一下 (12)"}
+{"id": "x4eb1dd56d6", "text": "用go写个小工具 监听目录变化自动打包"}
+{"id": "x546f8ff1c8", "text": "帮我在云上开个最小的gpu实例 按小时计费那种"}
+{"id": "x5c5c053029", "text": "生成一份实验报告文档"}
+{"id": "x5cf322be51", "text": "把这个pdf拆成两半 前半是正文后半是附录"}
+{"id": "x640d499ec6", "text": "给ubuntu开一下ssh远程登录"}
+{"id": "x6b87df4dbb", "text": "服务器老被扫要不要换ssh端口"}
+{"id": "x6c17bc63e5", "text": "给开发环境加个https证书"}
+{"id": "x6fcbb394db", "text": "帮我把ppt翻译成英文版"}
+{"id": "x7054d79082", "text": "用docker compose部署一个postgres加redis 端口随便"}
+{"id": "x74cd25c8ed", "text": "写个爬虫抓某个列表页 存成csv 注意去重"}
+{"id": "x74e04e9286", "text": "查看gpu占用情况的命令是啥"}
+{"id": "x7672f18ab1", "text": "帮我把jupyter换到8888端口 后台常驻别掉"}
+{"id": "x769291d3e8", "text": "三篇文献总结成一个表格"}
+{"id": "x77e370b7f4", "text": "老服务器加内存还是换新的-预算2万"}
+{"id": "x7cb5bdea15", "text": "申请一个免费ssl证书-并配置到nginx"}
+{"id": "x7fc432b512", "text": "项目打成镜像推到私有仓库"}
+{"id": "x8207375fad", "text": "生成一份mysql备份脚本 保留七天 压缩后传到对象存储"}
+{"id": "x828348d7e2", "text": "把日志里最近的error都筛出来 按次数排个序"}
+{"id": "x82bfacaac8", "text": "帮我写个会议纪要模板 带决议和待办两栏"}
+{"id": "x8442410864", "text": "服务器磁盘满了帮我清理下日志 (14)"}
+{"id": "x88afca549b", "text": "把这台机子的ipmi地址和配置整理成一个表格"}
+{"id": "x8993f294b7", "text": "这台老机器只有8g内存 该装哪个版本的postgres"}
+{"id": "x8bda2db6b0", "text": "给这个pdf加水印 写内部资料 半透明斜着"}
+{"id": "x8d88f34ea3", "text": "给个ubuntu装完驱动就能跑cuda的最小步骤"}
+{"id": "x8db8148f09", "text": "会议纪要整理成word"}
+{"id": "x90b9f68601", "text": "论文致谢帮我写一段"}
+{"id": "x9176b046ff", "text": "帮我把这堆扫描件里的表格提到excel里去"}
+{"id": "x956cc96364", "text": "装个ollama 拉一个qwen的量化版本 试试速度"}
+{"id": "x98318fa3a1", "text": "修改主机名和hostname映射"}
+{"id": "x9ea4022030", "text": "帮我看下这个sql为啥走了全表扫描 加什么索引好"}
+{"id": "xa1dcb1dba6", "text": "帮我润色下这段摘要"}
+{"id": "xa3e84120a3", "text": "磁盘只剩10%了 帮我清一下docker的垃圾镜像"}
+{"id": "xae0fd6b325", "text": "帮我看下这行crontab为啥没执行 时间是每天两点"}
+{"id": "xae85fbd944", "text": "生成一个季度汇报的演示文稿"}
+{"id": "xafe7f38e1b", "text": "帮我写个开题报告"}
+{"id": "xb0fae6f0b1", "text": "做个开题答辩的ppt模板"}
+{"id": "xb6918b6f6c", "text": "报错connection reset怎么解决"}
+{"id": "xb933950d06", "text": "PPT太多了帮我精简到十页"}
+{"id": "xba7dac845a", "text": "ansible批量装环境靠谱吗"}
+{"id": "xbf1880cb6f", "text": "给个简单的压测方案 看这个接口能撑多少并发"}
+{"id": "xc4d8225723", "text": "用react写一个可拖拽排序的列表组件 带类型"}
+{"id": "xc522bc7421", "text": "做个毕业答辩的ppt"}
+{"id": "xca567dda33", "text": "Code:"}
+{"id": "xd0d5639e16", "text": "帮我算下8台3090跑70b模型要多少显存 会不会爆"}
+{"id": "xd585c8ed57", "text": "给测试环境配个域名解析"}
+{"id": "xd9b419da00", "text": "帮我列个论文大纲 五章"}
+{"id": "xe55e1ddd3c", "text": "论文英文摘要语法检查一下"}
+{"id": "xe5eda5e299", "text": "帮我把图都编号 并在正文里加上引用"}
+{"id": "xebe56027f6", "text": "帮我把证书续上 别过期了 顺便加自动 renew"}
+{"id": "xf0e53eb323", "text": "k8s节点一直notready咋排查"}
+{"id": "xf6d9f97d90", "text": "帮我把这份pdf转成word"}
+{"id": "xfe05a33d0a", "text": "改一下主机名和hosts映射"}
