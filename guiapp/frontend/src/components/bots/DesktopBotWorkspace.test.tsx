@@ -4798,6 +4798,153 @@ describe('DesktopBotWorkspace', () => {
     // running, choosing their own words starts that order beside it.
 
 
+    // A task that waits on the person used to say only 「等待回复」: the
+    // question and the choices lived in the chat, so a person who missed them
+    // had nowhere to answer and the task hung. The task list carries the
+    // question now, with the same buttons the chat offered.
+    it('lists the pending confirmation under the task that waits for it', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_ask', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: 'Mac mini 现在够不到。你方便怎么给？',
+                    options: ['A: 告诉我 mini 的 IP', 'B: 我去把 mini 唤醒'],
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByText('Mac mini 现在够不到。你方便怎么给？')).toBeTruthy();
+        const option = within(row).getByTestId('desktop-bot-task-option-cmt_ask-1');
+        expect(option.textContent).toContain('B: 我去把 mini 唤醒');
+
+        fireEvent.click(option);
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_ask', 'B: 我去把 mini 唤醒'));
+    });
+
+    // The chat card and the task row are two doors to the same question.
+    // Answering in the task list takes the card's buttons away too, or the
+    // person sees a question that was already answered and can send a second
+    // answer.
+    it('takes the chat card away once the task list answered the question', async () => {
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_1: [{
+                    id: 'm-ask-mini',
+                    role: 'assistant',
+                    content: 'Mac mini 现在够不到。你方便怎么给？',
+                    pending: false,
+                    runId: 'run-mini',
+                    askUser: {
+                        question: 'Mac mini 现在够不到。你方便怎么给？',
+                        options: ['A: 告诉我 mini 的 IP', 'B: 我去把 mini 唤醒'],
+                        inputType: 'choice',
+                    },
+                }],
+            },
+        }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_ask', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: 'Mac mini 现在够不到。你方便怎么给？',
+                    options: ['A: 告诉我 mini 的 IP', 'B: 我去把 mini 唤醒'],
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        const chat = await screen.findByTestId('desktop-bot-chat');
+        expect(within(chat).getByRole('button', { name: 'A: 告诉我 mini 的 IP' })).toBeTruthy();
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        fireEvent.click(await screen.findByTestId('desktop-bot-task-option-cmt_ask-0'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_ask', 'A: 告诉我 mini 的 IP'));
+        await waitFor(() => expect(within(chat).queryByRole('button', { name: 'A: 告诉我 mini 的 IP' })).toBeNull());
+    });
+
+    // A duty that waits on a job is not waiting on the person: it offers no
+    // buttons, so nobody answers a question nobody was asked.
+    it('offers no confirmation for a task that waits on something else', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '等待下载完成',
+                commitment_id: 'cmt_external', commitment_status: 'waiting', commitment_wait_reason: 'external_job',
+                started_at: '2026-10-22T07:11:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        await screen.findByTestId('desktop-bot-task-row');
+        expect(screen.queryByTestId('desktop-bot-task-confirm-cmt_external')).toBeNull();
+    });
+
+    // A duty parked on the person is answerable from the task list even when
+    // the bot asked in plain words and offered no choices: the one text button
+    // takes the answer in the person's own words. A waiting task with no way
+    // to answer it at all is the dead end this change removes.
+    it('keeps a waiting task answerable when the bot offered no choices', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_prose', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByTestId('desktop-bot-task-answer-cmt_prose')).toBeTruthy();
+        // No choices, so no choice list: there is nothing to choose from.
+        expect(screen.queryByTestId('desktop-bot-task-confirm-cmt_prose')).toBeNull();
+    });
+
+    // A question that takes more than one answer is answered by the set the
+    // person picked, not by the first button they press.
+    it('collects several choices before answering a multi-choice question', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_multi', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: '这次要跑哪几个？',
+                    input_type: 'multi_choice',
+                    options: ['继续用 InferX', '换成本地路径', '先观察'],
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        fireEvent.click(await screen.findByTestId('desktop-bot-task-option-cmt_multi-0'));
+        fireEvent.click(screen.getByTestId('desktop-bot-task-option-cmt_multi-2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-task-send-cmt_multi'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_multi', '继续用 InferX；先观察'));
+    });
+
     it('keeps an early result on the job that is still waiting for its id', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         let counter = 0;

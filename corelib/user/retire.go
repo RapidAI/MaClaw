@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -49,8 +50,15 @@ func OwnerStorePaths(filePath string) ([]string, error) {
 	sort.Strings(matches)
 	out := make([]string, 0, len(matches))
 	seen := map[string]bool{}
+	pattern := ownerStoreNamePattern(base)
 	for _, match := range matches {
 		name := filepath.Base(match)
+		// **只认存储文件**：批量队列文件（`….owner-<hash>.json.batch-queue.json`）
+		// 也会被 `user_model.owner-*` 这个通配符捞进来 —— 它不是存储，
+		// 当成存储去删就是「把用户说过的话弄丢」（§18.3）。
+		if !pattern.MatchString(name) {
+			continue
+		}
 		// 同一个存储有两个文件（.json 与 .db）—— 只留一份 json 路径。
 		trimmed := strings.TrimSuffix(strings.TrimSuffix(name, ".db"), ".json")
 		jsonPath := filepath.Join(dir, trimmed+".json")
@@ -61,6 +69,16 @@ func OwnerStorePaths(filePath string) ([]string, error) {
 		out = append(out, jsonPath)
 	}
 	return out, nil
+}
+
+// ownerStoreNamePattern 说哪些文件名算「助手身份的存储」。
+//
+// 形状是硬约定：`<基座>.owner-<owner id 哈希的 16 位十六进制>.json|.db`
+// （sha256 前 8 字节 = 16 个十六进制字符）。
+// **不能只靠通配符** —— `user_model.owner-*` 会把批量队列文件
+// （`user_model.owner-<hash>.json.batch-queue.json`）一起捞进来。
+func ownerStoreNamePattern(base string) *regexp.Regexp {
+	return regexp.MustCompile("^" + regexp.QuoteMeta(base) + `\.owner-[0-9a-f]{16}\.(json|db)$`)
 }
 
 // OwnerIDOfStore 读一个存储里记着的 owner id。

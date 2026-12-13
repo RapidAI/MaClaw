@@ -48,6 +48,19 @@ type ActiveDesktopRun struct {
 	CommitmentBlocker         string     `json:"commitment_blocker,omitempty"`
 	CommitmentNextWakeAt      *time.Time `json:"commitment_next_wake_at,omitempty"`
 	CommitmentWakeReason      string     `json:"commitment_wake_reason,omitempty"`
+	// CommitmentPendingAsk is the question the duty is parked on, with the
+	// choices the bot offered. It is the person's way back into the task:
+	// without it a waiting duty only says 「等待回复」 and the answer has to
+	// be found in the chat.
+	CommitmentPendingAsk *ActiveDesktopPendingAsk `json:"commitment_pending_ask,omitempty"`
+}
+
+// ActiveDesktopPendingAsk is one question a duty waits on, with the options
+// the bot offered for it.
+type ActiveDesktopPendingAsk struct {
+	Question  string   `json:"question,omitempty"`
+	InputType string   `json:"input_type,omitempty"`
+	Options   []string `json:"options,omitempty"`
 }
 
 type srvRunRow struct {
@@ -58,28 +71,38 @@ type srvRunRow struct {
 	Metadata       map[string]string `json:"metadata"`
 }
 
+// srvPendingAsk is the question a duty is parked on, as MaClawSrv
+// projects it. The choices travel with it: the task list shows the same
+// buttons the chat offered.
+type srvPendingAsk struct {
+	Question  string   `json:"question,omitempty"`
+	InputType string   `json:"input_type,omitempty"`
+	Options   []string `json:"options,omitempty"`
+}
+
 // srvCommitmentRow is the subset of MaClawSrv's commitment projection the
 // task list needs. It stays a projection: Hub may display it, but commitment
 // commands and state transitions remain MaClawSrv's control-plane authority.
 type srvCommitmentRow struct {
-	ID                string    `json:"id"`
-	BotID             string    `json:"bot_id"`
-	Title             string    `json:"title"`
-	Status            string    `json:"status"`
-	WaitReason        string    `json:"wait_reason"`
-	ExecutionHealth   string    `json:"execution_health"`
-	Priority          int       `json:"priority"`
-	ProgressSummary   string    `json:"progress_summary"`
-	NextAction        string    `json:"next_action"`
-	OpenQuestion      string    `json:"open_question"`
-	Blocker           string    `json:"blocker"`
-	ActiveRunID       string    `json:"active_run_id"`
-	ExecutionEpoch    int       `json:"execution_epoch"`
-	CheckpointVersion int       `json:"checkpoint_version"`
-	NextWakeAt        time.Time `json:"next_wake_at"`
-	WakeReason        string    `json:"wake_reason"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                string         `json:"id"`
+	BotID             string         `json:"bot_id"`
+	Title             string         `json:"title"`
+	Status            string         `json:"status"`
+	WaitReason        string         `json:"wait_reason"`
+	ExecutionHealth   string         `json:"execution_health"`
+	Priority          int            `json:"priority"`
+	ProgressSummary   string         `json:"progress_summary"`
+	NextAction        string         `json:"next_action"`
+	OpenQuestion      string         `json:"open_question"`
+	PendingAsk        *srvPendingAsk `json:"pending_ask,omitempty"`
+	Blocker           string         `json:"blocker"`
+	ActiveRunID       string         `json:"active_run_id"`
+	ExecutionEpoch    int            `json:"execution_epoch"`
+	CheckpointVersion int            `json:"checkpoint_version"`
+	NextWakeAt        time.Time      `json:"next_wake_at"`
+	WakeReason        string         `json:"wake_reason"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
 // ActiveDesktopRuns lists the bot's ongoing runs: Hub-followed desktop runs,
@@ -376,6 +399,23 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	switch row.CommitmentWaitReason {
 	case "user_input", "manual_review":
 		row.WaitingForUser = true
+	}
+	// The question the duty is parked on travels with it, so the task list can
+	// offer the answer next to the task instead of only naming the wait. A duty
+	// that waits on something else (a timer, an external job) never gets one.
+	if row.WaitingForUser && c.PendingAsk != nil {
+		ask := &ActiveDesktopPendingAsk{
+			Question:  strings.TrimSpace(c.PendingAsk.Question),
+			InputType: strings.TrimSpace(c.PendingAsk.InputType),
+		}
+		for _, option := range c.PendingAsk.Options {
+			if trimmed := strings.TrimSpace(option); trimmed != "" {
+				ask.Options = append(ask.Options, trimmed)
+			}
+		}
+		if ask.Question != "" || len(ask.Options) > 0 {
+			row.CommitmentPendingAsk = ask
+		}
 	}
 	if row.StartedAt == nil && !c.CreatedAt.IsZero() {
 		t := c.CreatedAt

@@ -110,6 +110,40 @@ func TestRetireTaskUserModelMovesTheQueuedObservations(t *testing.T) {
 	}
 }
 
+// **还没落盘的那条也得进主档案**：任务里刚采到、还没 Save 的结论正好卡在
+// 「读磁盘那份」与「保存内存那份」之间 —— 顺序反了它就跟着存储一起被回收掉。
+func TestRetireTaskUserModelCarriesTheUnsavedConclusions(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+
+	taskOwner := "desktop-user:" + filepath.Join(t.TempDir(), "task-unsaved")
+	taskModel := app.userModelForOwner(taskOwner)
+	if taskModel == nil {
+		t.Fatal("任务级画像没建出来")
+	}
+	// **故意不 Save**：这一条只在内存里。
+	if err := taskModel.UpdateDimension(user.DimensionDeliveryPreferences, "PDF", user.Evidence{
+		Observation: "中文关键词命中: PDF",
+		Timestamp:   time.Now(),
+		Source:      "pattern",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.retireTaskUserModel(taskOwner); err != nil {
+		t.Fatal(err)
+	}
+
+	desktop := app.userModelForOwner(user.DesktopOwnerID)
+	if desktop == nil {
+		t.Fatal("桌面主档案没建出来")
+	}
+	desktopProfile := desktop.GetProfile()
+	if got := desktopProfile.DeliveryPreferences.DisplayValue(); got != "PDF" {
+		t.Fatalf("还没落盘的那条没被汇总进主档案: %q", got)
+	}
+}
+
 // off 档不退休：off 是「画像一个字都不写」的回滚开关。
 func TestRetireTaskUserModelDoesNothingWhenTheProfileIsOff(t *testing.T) {
 	app := newProfileTestApp(t)

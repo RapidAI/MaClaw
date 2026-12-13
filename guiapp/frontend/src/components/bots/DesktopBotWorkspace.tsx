@@ -1334,6 +1334,14 @@ type DesktopBotActiveRunRow = {
     commitment_blocker?: string;
     commitment_next_wake_at?: string;
     commitment_wake_reason?: string;
+    // The question this task is parked on, with the choices the bot offered.
+    // The task list shows them under the task so a person who missed the
+    // question in the chat can still answer it here.
+    commitment_pending_ask?: {
+        question?: string;
+        input_type?: string;
+        options?: string[];
+    };
 };
 
 // A step is a label, not a sentence. The Hub fills `step` with the run's
@@ -1375,6 +1383,13 @@ export function handoffStepOf(rows: DesktopBotActiveRunRow[] | undefined): strin
         if (label) return label;
     }
     return '';
+}
+
+// The question a task waits on, compared the way a person reads it:
+// trimmed, with the runs of spaces collapsed. The server and the chat card
+// write the same sentence, but one of them may have wrapped it differently.
+function taskAskKey(text: string): string {
+    return String(text || '').trim().replace(/\s+/g, ' ');
 }
 
 // The step line names the work the bot is on. A duty that waits on the
@@ -1911,6 +1926,9 @@ ${command}`,
             taskResume: 'Resume',
             taskAnswer: 'Answer',
             taskAnswerTitle: 'Answer the MBot',
+            taskConfirmTitle: 'Answer this task',
+            taskConfirmSend: 'Confirm',
+            taskOtherAnswer: 'Other reply',
             taskPriority: 'Priority',
             taskPriorityTitle: 'Set priority',
             taskPriorityHint: (current: number) => `Current priority: ${current}. Enter -100 to 100; larger means sooner.`,
@@ -2305,6 +2323,9 @@ ${command}`,
             taskResume: '繼續',
             taskAnswer: '回覆',
             taskAnswerTitle: '回覆 MBot',
+            taskConfirmTitle: '回覆這項任務',
+            taskConfirmSend: '確認',
+            taskOtherAnswer: '其他回覆',
             taskPriority: '優先級',
             taskPriorityTitle: '設定優先級',
             taskPriorityHint: (current: number) => `目前優先級：${current}。輸入 -100 到 100，數字越大越優先。`,
@@ -2706,6 +2727,9 @@ ${command}`,
         taskResume: '继续',
         taskAnswer: '回复',
         taskAnswerTitle: '回复 MBot',
+        taskConfirmTitle: '回复这项任务',
+        taskConfirmSend: '确认',
+        taskOtherAnswer: '其他回复',
         taskPriority: '优先级',
         taskPriorityTitle: '设置优先级',
         taskPriorityHint: (current: number) => `当前优先级：${current}。输入 -100 到 100，数字越大越优先。`,
@@ -4028,6 +4052,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const [hubReachableByBot, setHubReachableByBot] = useState<Record<string, boolean>>({});
     const [taskNotice, setTaskNotice] = useState('');
     const [taskBusy, setTaskBusy] = useState<Record<string, boolean>>({});
+    // The choices a person picked for a task that takes more than one answer.
+    const [taskMultiPicks, setTaskMultiPicks] = useState<Record<string, string[]>>({});
     const taskLoadGen = useRef(0);
     const sshLoadGen = useRef(0);
     const stopInFlightRef = useRef<Set<string>>(new Set());
@@ -7252,7 +7278,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         }
     };
 
-    const runCommitmentCommand = async (botId: string, row: DesktopBotActiveRunRow, action: () => Promise<void>, notice: string) => {
+    const runCommitmentCommand = async (botId: string, row: DesktopBotActiveRunRow, action: () => Promise<void>, notice: string, onSuccess?: () => void) => {
         if (!row.commitment_id) return;
         const key = activeRowKey(botId, row);
         if (taskBusy[key]) return;
@@ -7260,6 +7286,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         try {
             await action();
             if (userIdRef.current === userId) setTaskNotice(notice);
+            onSuccess?.();
         } catch (error) {
             if (userIdRef.current === userId) setTaskNotice(friendlyFailure(failureMessage(error), lang) || text.unavailable);
         } finally {
@@ -7280,14 +7307,23 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         await runCommitmentCommand(botId, row, () => ResumeDesktopBotCommitment(botId, row.commitment_id || ''), text.taskResumed);
     };
 
-    const answerCommitment = async (botId: string, row: DesktopBotActiveRunRow) => {
+    // Answering a task that waits on the person. The choice list in the
+    // panel answers with the words of the chosen option; the prompt answers
+    // in the person's own words. Both go to the same commitment, so the task
+    // continues whichever way the answer was given.
+    const answerCommitment = async (botId: string, row: DesktopBotActiveRunRow, preset = '') => {
         if (!row.commitment_id) return;
-        const answer = await showPrompt(row.commitment_open_question || row.task || '', text.taskAnswerTitle, {
-            confirmText: text.send,
-            cancelText: text.cancel,
-        });
-        if (answer === null || !answer.trim() || userIdRef.current !== userId) return;
-        await runCommitmentCommand(botId, row, () => AnswerDesktopBotCommitment(botId, row.commitment_id || '', answer.trim()), text.taskAnswered);
+        let answer = preset.trim();
+        if (!answer) {
+            const typed = await showPrompt(row.commitment_open_question || row.commitment_pending_ask?.question || row.task || '', text.taskAnswerTitle, {
+                confirmText: text.send,
+                cancelText: text.cancel,
+            });
+            if (typed === null) return;
+            answer = typed.trim();
+        }
+        if (!answer || userIdRef.current !== userId) return;
+        await runCommitmentCommand(botId, row, () => AnswerDesktopBotCommitment(botId, row.commitment_id || '', answer), text.taskAnswered, () => markTaskAskResolved(botId, row, answer));
     };
 
     const reprioritizeCommitment = async (botId: string, row: DesktopBotActiveRunRow) => {
@@ -9882,6 +9918,32 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         commit(botId, stored.map(item => item.id === messageId ? { ...item, askResolved: true } : item));
     };
 
+    // The chat card and the task row are two doors to the same question.
+    // Answering in the task list takes the card's buttons away too, or the
+    // person still sees a question that was answered and can send a second
+    // answer.
+    //
+    // The card is recognised by the question it carries or by the answer that
+    // was just given: the duty's question and the card's question are the
+    // same sentence, but a duty that recorded the sentence it sent instead of
+    // the ask still matches on the answer.
+    const markTaskAskResolved = (botId: string, row: DesktopBotActiveRunRow, answer = '') => {
+        const question = taskAskKey(row.commitment_pending_ask?.question || row.commitment_open_question || '');
+        const said = taskAskKey(answer);
+        if (!question && !said) return;
+        const stored = transcriptForBot(userId, botId);
+        let changed = false;
+        const next = stored.map(item => {
+            if (item.role !== 'assistant' || item.askResolved || !item.askUser) return item;
+            const sameQuestion = !!question && taskAskKey(item.askUser.question || '') === question;
+            const sameAnswer = !!said && (item.askUser.options || []).some(option => taskAskKey(option) === said);
+            if (!sameQuestion && !sameAnswer) return item;
+            changed = true;
+            return { ...item, askResolved: true };
+        });
+        if (changed) commit(botId, next);
+    };
+
     // The person's answer to a held delegate. The decision is stamped on
     // the row only after Hub accepts it: marking earlier would let the
     // auto-continue scan fire its claim before the approve lands, lose the
@@ -11265,11 +11327,28 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const title = taskExcerpt(row.task) || text.taskUntitled;
                                         const step = taskExcerpt(taskStepText(row), 120);
                                         const question = taskExcerpt(row.commitment_open_question || '', 160);
+                                        const pendingAsk = row.commitment_pending_ask;
+                                        const pendingOptions = (pendingAsk?.options || []).map(option => String(option || '').trim()).filter(option => option !== '');
+                                        // A question that takes more than one answer is answered by
+                                        // the set the person picked, not by the first button they
+                                        // press: the server reads the choices joined together.
+                                        const multiAsk = (pendingAsk?.input_type || '').trim().toLowerCase() === 'multi_choice';
+                                        const multiPicks = multiAsk ? (taskMultiPicks[row.commitment_id || ''] || []) : [];
+                                        // The commitment's own question wins; the pending ask fills in
+                                        // when it has none. Two lines saying the same thing is
+                                        // noise, not help.
+                                        const pendingQuestion = question ? '' : taskExcerpt(pendingAsk?.question || '', 240);
                                         const blocker = taskExcerpt(row.commitment_blocker || '', 160);
                                         const priority = row.commitment_priority || 0;
                                         const waitReason = row.commitment_wait_reason || '';
                                         const userPaused = row.paused === true || waitReason === 'user_pause';
-                                        const needsAnswer = !!row.commitment_id && !!question && (waitReason === 'user_input' || waitReason === 'manual_review');
+                                        const waitsOnPerson = waitReason === 'user_input' || waitReason === 'manual_review';
+                                        // A task that waits on the person is answerable here, not only
+                                        // in the chat: a missed question used to leave the task hanging
+                                        // with no way to answer it at all. With choices the row lists them;
+                                        // without, the one text button asks for the answer in the person's
+                                        // own words.
+                                        const needsAnswer = !!row.commitment_id && waitsOnPerson;
                                         const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review'));
                                         const canPause = !!row.commitment_id && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);
                                         const canResume = !!row.commitment_id && userPaused;
@@ -11317,6 +11396,55 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                     </div>
                                                     {step ? <p className="desktop-bot-schedule__action">{step}</p> : null}
                                                     {question ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-question">{question}</p> : null}
+                                                    {pendingAsk ? (
+                                                        <div className="desktop-bot-task__confirm" data-testid={`desktop-bot-task-confirm-${row.commitment_id}`}>
+                                                            {pendingQuestion ? <p className="desktop-bot-task__confirm-question">{pendingQuestion}</p> : null}
+                                                            {pendingOptions.length > 0 ? (
+                                                                <div className="desktop-bot-task__confirm-options" role="group" aria-label={text.taskConfirmTitle}>
+                                                                    {pendingOptions.map((option, index) => (
+                                                                        <button
+                                                                            key={`${option}:${index}`}
+                                                                            type="button"
+                                                                            className={'desktop-bot-task__confirm-option' + (multiPicks.includes(option) ? ' is-selected' : '')}
+                                                                            data-testid={`desktop-bot-task-option-${row.commitment_id}-${index}`}
+                                                                            disabled={!!taskBusy[key]}
+                                                                            onClick={() => {
+                                                                                if (!multiAsk) { void answerCommitment(selected.id, row, option); return; }
+                                                                                setTaskMultiPicks(prev => {
+                                                                                    const current = prev[row.commitment_id || ''] || [];
+                                                                                    const next = current.includes(option) ? current.filter(item => item !== option) : [...current, option];
+                                                                                    return { ...prev, [row.commitment_id || '']: next };
+                                                                                });
+                                                                            }}
+                                                                        >
+                                                                            <span className="desktop-bot-task__confirm-key" aria-hidden="true">{multiAsk ? (multiPicks.includes(option) ? '☑' : '☐') : String.fromCharCode(65 + (index % 26))}</span>
+                                                                            <span>{option}</span>
+                                                                        </button>
+                                                                    ))}
+                                                                    {multiAsk ? (
+                                                                        <button
+                                                                            type="button"
+                                                                            className="desktop-bot-task__confirm-option desktop-bot-task__confirm-option--send"
+                                                                            data-testid={`desktop-bot-task-send-${row.commitment_id}`}
+                                                                            disabled={!!taskBusy[key] || multiPicks.length === 0}
+                                                                            onClick={() => { void answerCommitment(selected.id, row, multiPicks.join('；')); }}
+                                                                        >
+                                                                            <span>{text.taskConfirmSend}</span>
+                                                                        </button>
+                                                                    ) : null}
+                                                                    <button
+                                                                        type="button"
+                                                                        className="desktop-bot-task__confirm-option desktop-bot-task__confirm-option--other"
+                                                                        data-testid={`desktop-bot-task-other-${row.commitment_id}`}
+                                                                        disabled={!!taskBusy[key]}
+                                                                        onClick={() => { void answerCommitment(selected.id, row); }}
+                                                                    >
+                                                                        <span>{text.taskOtherAnswer}</span>
+                                                                    </button>
+                                                                </div>
+                                                            ) : null}
+                                                        </div>
+                                                    ) : null}
                                                     {blocker ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-blocker">{blocker}</p> : null}
                                                     {row.stale ? <p className="desktop-bot-schedule__action">{text.taskStaleHint}</p> : null}
                                                 </div>

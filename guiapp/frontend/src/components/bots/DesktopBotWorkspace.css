@@ -3847,6 +3847,98 @@
     opacity: 0.5;
 }
 
+/* The pending confirmation lives under the task it belongs to: the question
+   the bot asked and the choices it offered. A person who missed the question
+   in the chat answers it here, and the block is gone once the answer is in. */
+.desktop-bot-task__confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 22%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 6%, transparent);
+}
+
+.desktop-bot-task__confirm-question {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--theme-text-primary, #101828);
+}
+
+.desktop-bot-task__confirm-options {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.desktop-bot-task__confirm-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 26%, transparent);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #101828);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+
+.desktop-bot-task__confirm-option:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 12%, transparent);
+}
+
+.desktop-bot-task__confirm-option:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.desktop-bot-task__confirm-option:focus-visible {
+    outline: 2px solid var(--mc-accent, #2f6fbc);
+    outline-offset: 1px;
+}
+
+.desktop-bot-task__confirm-key {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.desktop-bot-task__confirm-option--other {
+    justify-content: center;
+    color: var(--mc-accent, #2f6fbc);
+    font-weight: 600;
+}
+
+/* A question that takes more than one answer: the picked choices stay
+   marked until the person confirms the set. */
+.desktop-bot-task__confirm-option.is-selected {
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 45%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, transparent);
+}
+
+.desktop-bot-task__confirm-option--send {
+    justify-content: center;
+    color: var(--mc-accent, #2f6fbc);
+    font-weight: 600;
+}
+
 .desktop-bot-task .desktop-bot-schedule__when {
     display: flex;
     flex-wrap: wrap;
