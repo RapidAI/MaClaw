@@ -9301,11 +9301,22 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   所以每一块渐变面板在预览里都是四个硬直角，而 Office 画的是圆角；现在渐变走
   `fillRoundedRectGradient`，圆角判据与实体填充同一套。
   aicoder 因此把 `go.mod` 钉在
-  `github.com/Vantagics/GoPPT v0.0.0-20261213020117-35702c90b894`（r176）。
+  `github.com/Vantagics/GoPPT v0.0.0-20261213022229-80ad6ae645a4`（r177）。
   **降级依赖会让所有弓形分隔线重新变成阶梯**，所以 `softCurveRule` / `softArchRule`
   直接用 `arcStroke` 画下半 / 上半椭圆（两端落在基线上、中间起伏），不再退回圆点串。
   上游只改了 `arc` 预设的描边：闭合轮廓（云标注气泡、圆环、块弧）与自定义几何仍是
   逐段描边。
+  上游 r177 修了圆角矩形的抗锯齿：roundRect 的圆角此前是二值判定，弧线在光栅上
+  是整像素台阶，一块 0.22in 半径的卡片在 1600px 预览里角上只有阶梯、没有过渡像素；
+  现在角像素按到角圆的有符号距离算覆盖率（`roundRectCornerCoverage` /
+  `roundedRectCoverage`），渐变面板按同一套判据裁剪。草稿渲染仍按「覆盖率 < 0.5 视为空」
+  收口，保持 Draft 无抗锯齿的契约。实测同一块卡片：草稿角上 0 个过渡像素，
+  全质量 39 个，轮廓从 2px 台阶变成 1px 台阶。
+  **模板选择器缩略图不再走草稿渲染**：`corelib/pptx/write_style.go` 的
+  `renderStylePreviewPNG` 去掉了 `Draft: true`（480px 单页很便宜，而缩略图是用户在
+  选择器里看到模板的唯一一面）；因此 `guiapp/ppt_styles.go` 的
+  `pptStylePreviewRevision` 必须从 `"13"` 提到 `"14"`，否则磁盘上旧的草稿缩略图
+  会被继续复用，用户看到的还是锯齿圆角。**渲染品质变了就要 bump 这个 revision。**
 - **PPT 与 PDF 的弓形不是同一条曲线**：矢高一样，形状不一样 —— PPT 侧是 OOXML
   `arc` 预设能给的椭圆弧（PowerPoint 自己渲染成真弧），PDF 侧 `pdfCurveRule` 走
   正弦折线（折线在短规则上更平滑，椭圆弧在两端是垂直切线、采样会看出折角）。

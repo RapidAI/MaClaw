@@ -52,7 +52,11 @@ func (a *App) pptStylePath() string {
 	return filepath.Join(a.GetDataDir(), "ppt_styles.json")
 }
 
-const pptStylePreviewRevision = "13"
+// The revision invalidates cached thumbnails whenever the renderer
+// changes what a thumbnail looks like. 14 renders in full quality: a draft
+// render snaps rounded corners to whole pixels, and the picker is the only
+// place a user judges a style.
+const pptStylePreviewRevision = "14"
 
 func (a *App) pptStylePreviewPath(id, lang string) string {
 	return filepath.Join(a.GetDataDir(), "ppt_style_previews", id+"-"+pptx.NormalizeStyleLang(lang)+"-"+pptStylePreviewRevision+".png")

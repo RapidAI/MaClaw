@@ -760,11 +760,15 @@ func renderStylePreviewPNG(styleID, lang string) ([]byte, error) {
 	if err := WriteFile(path, outline); err != nil {
 		return nil, err
 	}
+	// The thumbnail is the only look a user gets at a style in the picker,
+	// so it is rendered with anti-aliasing: a draft render snaps the
+	// rounded corners to whole pixels and the cards read as jagged.
+	// One 480px slide is cheap enough to render in full quality, and the
+	// result is cached on disk by the caller.
 	result, err := RenderPreview(path, PreviewOptions{
 		OutputDir: filepath.Join(dir, "img"),
 		Width:     480,
 		MaxSlides: 1,
-		Draft:     true,
 	})
 	if err != nil {
 		return nil, err
