@@ -523,4 +523,16 @@ func TestLayerBookMultiBotStoreIsolationAndExpiredNoteAndSemanticRecall(t *testi
 	if !strings.Contains(found, "阿尔法机器人专属") {
 		t.Fatalf("LayerBook.Search did not fall back to store BM25/semantic recall: %q", found)
 	}
+
+	// External update (e.g. Web UI PUT /api/v1/bots/{id}/memory?memoryID=...)
+	// must live-update the existing LayerBook entry on SyncFromStore.
+	storeID := bookStoreEntryID(ownerA, resA.ID)
+	if err := store.UpdateManualMemory(storeID, "阿尔法机器人改成喝手冲拿铁", CategoryUserFact, nil); err != nil {
+		t.Fatalf("UpdateManualMemory: %v", err)
+	}
+	restartedA.SyncFromStore(store, ownerA)
+	updatedProfile := strings.Join(restartedA.ProfileTexts(), "\n")
+	if !strings.Contains(updatedProfile, "改成喝手冲拿铁") || strings.Contains(updatedProfile, "喜欢喝美式咖啡") {
+		t.Fatalf("SyncFromStore did not propagate external edit: %q", updatedProfile)
+	}
 }

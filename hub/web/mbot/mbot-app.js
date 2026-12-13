@@ -2372,11 +2372,13 @@
             del.textContent = "删除";
             del.addEventListener("click", function () {
               if (!mbotConfirm("确认删除定时任务「" + (sc.name || sc.id) + "」吗？")) return;
+              del.disabled = true;
               dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/schedules/" + encodeURIComponent(sc.id), {}, "DELETE").then(function (r) {
                 if (gen !== settingsGen) return;
+                del.disabled = false;
                 status.textContent = r.status < 400 ? "已删除定时任务" : mbotErrMessage(r, "删除失败");
                 reload();
-              }).catch(function () { if (gen === settingsGen) status.textContent = "删除失败"; });
+              }).catch(function () { if (gen === settingsGen) { del.disabled = false; status.textContent = "删除失败"; } });
             });
             row.appendChild(del);
           }
@@ -2404,10 +2406,12 @@
     saveStyle.textContent = "保存人设";
     var styleStatus = document.createElement("p");
     saveStyle.addEventListener("click", function () {
+      saveStyle.disabled = true;
       dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/style", { soul: soulInput.value, memory: memStyleInput.value }, "PUT").then(function (r) {
         if (gen !== settingsGen) return;
+        saveStyle.disabled = false;
         styleStatus.textContent = r.status < 400 ? "已保存人设" : mbotErrMessage(r, "保存失败");
-      }).catch(function () { if (gen === settingsGen) styleStatus.textContent = "保存失败"; });
+      }).catch(function () { if (gen === settingsGen) { saveStyle.disabled = false; styleStatus.textContent = "保存失败"; } });
     });
     styleCard.appendChild(styleTitle);
     styleCard.appendChild(soulInput);
@@ -2499,11 +2503,13 @@
             del.textContent = "删除";
             del.addEventListener("click", function () {
               if (!mbotConfirm("确认删除这条记忆吗？")) return;
+              del.disabled = true;
               dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/memory?memoryID=" + encodeURIComponent(entry.id), {}, "DELETE").then(function (r) {
                 if (gen !== settingsGen) return;
+                del.disabled = false;
                 memStatus.textContent = r.status < 400 ? "已删除记忆" : mbotErrMessage(r, "删除失败");
                 loadMemories();
-              }).catch(function () { if (gen === settingsGen) memStatus.textContent = "删除失败"; });
+              }).catch(function () { if (gen === settingsGen) { del.disabled = false; memStatus.textContent = "删除失败"; } });
             });
             row.appendChild(edit);
             row.appendChild(del);
@@ -2513,15 +2519,19 @@
       }).catch(function () { if (gen === settingsGen) memList.textContent = "读不到记忆列表"; });
     }
     searchBtn.addEventListener("click", loadMemories);
+    searchInput.addEventListener("keydown", function (e) { if (e && e.key === "Enter") loadMemories(); });
     addBtn.addEventListener("click", function () {
       var text = addInput.value.trim();
       if (!text) return;
+      addBtn.disabled = true;
       dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/memory", { content: text, category: catSelect.value || "preference" }, "POST").then(function (r) {
         if (gen !== settingsGen) return;
+        addBtn.disabled = false;
         memStatus.textContent = r.status < 400 ? "已添加记忆" : mbotErrMessage(r, "添加失败");
         if (r.status < 400) { addInput.value = ""; loadMemories(); }
-      }).catch(function () { if (gen === settingsGen) memStatus.textContent = "添加失败"; });
+      }).catch(function () { if (gen === settingsGen) { addBtn.disabled = false; memStatus.textContent = "添加失败"; } });
     });
+    addInput.addEventListener("keydown", function (e) { if (e && e.key === "Enter") addBtn.click(); });
     // 搜索一行、新增一行：动词跟着各自的输入框，不再竖着堆成一列。
     var searchRow = document.createElement("div");
     searchRow.className = "settings-row";
@@ -2591,9 +2601,9 @@
           var row = document.createElement("div");
           row.className = "settings-card";
           var label = document.createElement("div");
+          label.className = "settings-card-title";
           var disabled = src.status === "disabled";
           label.textContent = (src.title || src.name || src.id || "知识") + (disabled ? "（已停用）" : "");
-          row.appendChild(label);
           if (src.id) {
             var rename = document.createElement("button");
             rename.type = "button";
@@ -2631,12 +2641,14 @@
             toggle.textContent = disabled ? "启用" : "停用";
             toggle.addEventListener("click", function () {
               var verb = disabled ? "/enable" : "/disable";
+              toggle.disabled = true;
               dataJSON("/api/v1/knowledge/cloud/sources/" + encodeURIComponent(src.id) + verb, {}, "POST").then(function (r) {
                 if (gen !== settingsGen) return;
+                toggle.disabled = false;
                 status.textContent = r.status < 400 ? ("已" + toggle.textContent) : mbotErrMessage(r, "操作失败");
                 loadSources();
                 loadStats();
-              }).catch(function () { if (gen === settingsGen) status.textContent = "操作失败"; });
+              }).catch(function () { if (gen === settingsGen) { toggle.disabled = false; status.textContent = "操作失败"; } });
             });
             var del = document.createElement("button");
             del.type = "button";
@@ -2644,16 +2656,24 @@
             del.textContent = "删除";
             del.addEventListener("click", function () {
               if (!mbotConfirm("确认删除知识条目「" + (src.title || src.name || src.id) + "」吗？")) return;
+              del.disabled = true;
               dataJSON("/api/v1/knowledge/cloud/sources/" + encodeURIComponent(src.id), {}, "DELETE").then(function (r) {
                 if (gen !== settingsGen) return;
+                del.disabled = false;
                 status.textContent = r.status < 400 ? "已删除知识条目" : mbotErrMessage(r, "删除失败");
                 loadSources();
                 loadStats();
-              }).catch(function () { if (gen === settingsGen) status.textContent = "删除失败"; });
+              }).catch(function () { if (gen === settingsGen) { del.disabled = false; status.textContent = "删除失败"; } });
             });
-            row.appendChild(rename);
-            row.appendChild(toggle);
-            row.appendChild(del);
+            var actions = document.createElement("div");
+            actions.className = "settings-card-actions";
+            actions.appendChild(rename);
+            actions.appendChild(toggle);
+            actions.appendChild(del);
+            row.appendChild(label);
+            row.appendChild(actions);
+          } else {
+            row.appendChild(label);
           }
           list.appendChild(row);
         });
@@ -2663,8 +2683,10 @@
       var q = searchInput.value.trim();
       if (!q) return;
       searchOut.textContent = "";
+      searchBtn.disabled = true;
       dataJSON("/api/v1/knowledge/cloud/search", { query: q, limit: 8 }, "POST").then(function (res) {
         if (gen !== settingsGen) return;
+        searchBtn.disabled = false;
         var hits = (res.data && (res.data.results || res.data.items)) || [];
         if (!hits.length) { searchOut.textContent = "没有检索到匹配内容。"; return; }
         hits.forEach(function (h) {
@@ -2672,8 +2694,9 @@
           row.textContent = (h.title || h.source_title || "") + "：" + (h.content || h.snippet || h.text || "");
           searchOut.appendChild(row);
         });
-      }).catch(function () { if (gen === settingsGen) searchOut.textContent = "检索失败"; });
+      }).catch(function () { if (gen === settingsGen) { searchBtn.disabled = false; searchOut.textContent = "检索失败"; } });
     });
+    searchInput.addEventListener("keydown", function (e) { if (e && e.key === "Enter") searchBtn.click(); });
     addBtn.addEventListener("click", function () {
       var content = textInput.value.trim();
       if (!content) return;
@@ -2693,9 +2716,10 @@
       dataForm("/api/v1/knowledge/cloud/import/file", fd).then(function (r) {
         if (gen !== settingsGen) return;
         fileUploadBtn.disabled = false;
+        fileInput.value = "";
         status.textContent = r.status < 400 ? "已提交文件导入" : mbotErrMessage(r, "上传失败");
-        if (r.status < 400) { fileInput.value = ""; loadSources(); loadStats(); }
-      }).catch(function () { if (gen === settingsGen) { fileUploadBtn.disabled = false; status.textContent = "上传失败"; } });
+        if (r.status < 400) { loadSources(); loadStats(); }
+      }).catch(function () { if (gen === settingsGen) { fileUploadBtn.disabled = false; fileInput.value = ""; status.textContent = "上传失败"; } });
     });
     fileInput.addEventListener("change", function () {
       if (fileInput.files && fileInput.files.length) fileUploadBtn.click();
@@ -2708,9 +2732,10 @@
       dataForm("/api/v1/knowledge/cloud/import/image", fd).then(function (r) {
         if (gen !== settingsGen) return;
         imgUploadBtn.disabled = false;
+        imgInput.value = "";
         status.textContent = r.status < 400 ? "已上传图片到知识库" : mbotErrMessage(r, "上传失败");
-        if (r.status < 400) { imgInput.value = ""; loadSources(); loadStats(); }
-      }).catch(function () { if (gen === settingsGen) { imgUploadBtn.disabled = false; status.textContent = "上传失败"; } });
+        if (r.status < 400) { loadSources(); loadStats(); }
+      }).catch(function () { if (gen === settingsGen) { imgUploadBtn.disabled = false; imgInput.value = ""; status.textContent = "上传失败"; } });
     });
     imgInput.addEventListener("change", function () {
       if (imgInput.files && imgInput.files.length) imgUploadBtn.click();

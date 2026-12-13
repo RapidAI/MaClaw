@@ -375,9 +375,10 @@ func (b *LayerBook) Write(req WriteRequest) WriteResult {
 			b.storeSynced[res.ID] = struct{}{}
 		}
 	}
+	now := b.now()
 	b.mu.Unlock()
 	if res.Error == "" && !isHelper && store != nil && syncedContent != "" {
-		persistBookWriteToStore(store, storeOwner, layer, res.ID, syncedContent)
+		persistBookWriteToStore(store, storeOwner, layer, res.ID, syncedContent, now)
 	}
 	return res
 }
@@ -464,9 +465,7 @@ func (b *LayerBook) Search(query, layer string) string {
 			if e.Status == StatusSuperseded || e.Status == StatusDormant {
 				continue
 			}
-			if rel := desktopFileTagRel(e.Tags); rel != "" && layer != "" && layer != LayerFile {
-				continue
-			}
+			rel := desktopFileTagRel(e.Tags)
 			at := e.UpdatedAt
 			if at.IsZero() {
 				at = e.CreatedAt
@@ -476,7 +475,9 @@ func (b *LayerBook) Search(query, layer string) string {
 				continue
 			}
 			entryLayer := LayerOf(e.Category)
-			if isNote {
+			if rel != "" {
+				entryLayer = LayerFile
+			} else if isNote {
 				entryLayer = LayerNote
 			}
 			if layer != "" && layer != entryLayer {
@@ -493,6 +494,12 @@ func (b *LayerBook) Search(query, layer string) string {
 				path = "log/recalled.md"
 			case LayerNote:
 				path = "memory/notes.md"
+			case LayerFile:
+				if rel != "" {
+					path = rel
+				} else {
+					path = "memory/files.md"
+				}
 			}
 			hits = append(hits, fmt.Sprintf("%s:0: [%s] %s", path, bookLocalIDFromStoreID(storeOwner, e.ID), text))
 			if len(hits) >= 6 {
@@ -743,13 +750,19 @@ func desktopFileTagRel(tags []string) string {
 	return ""
 }
 
-func hasLineIDOrHash(lines []memLine, id, hash string) bool {
-	for _, line := range lines {
-		if (id != "" && line.ID == id) || (hash != "" && line.Hash == hash) {
-			return true
+func upsertLineFromStore(lines *[]memLine, id, text, hash string, at time.Time) {
+	for i := range *lines {
+		if id != "" && (*lines)[i].ID == id {
+			(*lines)[i].Text = text
+			(*lines)[i].Hash = hash
+			(*lines)[i].At = at
+			return
+		}
+		if hash != "" && (*lines)[i].Hash == hash {
+			return
 		}
 	}
-	return false
+	*lines = append(*lines, memLine{ID: id, Text: text, Hash: hash, At: at})
 }
 
 func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
@@ -787,18 +800,14 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 				continue
 			}
 			id := b.keepID(localID, "n")
-			if !hasLineIDOrHash(b.notes, id, hash) {
-				b.notes = append(b.notes, memLine{ID: id, Text: text, Hash: hash, At: at})
-			}
+			upsertLineFromStore(&b.notes, id, text, hash, at)
 			b.storeSynced[id] = struct{}{}
 			continue
 		}
 		switch LayerOf(e.Category) {
 		case LayerProfile:
 			id := b.keepID(localID, "p")
-			if !hasLineIDOrHash(b.profile, id, hash) {
-				b.profile = append(b.profile, memLine{ID: id, Text: text, Hash: hash, At: at})
-			}
+			upsertLineFromStore(&b.profile, id, text, hash, at)
 			b.storeSynced[id] = struct{}{}
 		case LayerLog:
 			if utf8.RuneCountInString(text) > 200 {
@@ -809,9 +818,7 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 				continue
 			}
 			id := b.keepID(localID, "l")
-			if !hasLineIDOrHash(b.logs, id, hash) {
-				b.logs = append(b.logs, memLine{ID: id, Text: text, Hash: hash, At: at})
-			}
+			upsertLineFromStore(&b.logs, id, text, hash, at)
 			b.storeSynced[id] = struct{}{}
 		default:
 			if b.files == nil {
@@ -850,16 +857,18 @@ func storeEntryOwnedBy(s *Store, owner, id string) bool {
 	return false
 }
 
-func persistBookWriteToStore(s *Store, owner, layer, id, content string) {
+func persistBookWriteToStore(s *Store, owner, layer, id, content string, at time.Time) {
 	if s == nil || strings.TrimSpace(content) == "" {
 		return
 	}
 	owner = strings.TrimSpace(owner)
 	entry := Entry{
-		ID:      bookStoreEntryID(owner, id),
-		Content: content,
-		OwnerID: owner,
-		Status:  StatusActive,
+		ID:        bookStoreEntryID(owner, id),
+		Content:   content,
+		OwnerID:   owner,
+		Status:    StatusActive,
+		CreatedAt: at,
+		UpdatedAt: at,
 	}
 	switch layer {
 	case LayerProfile:

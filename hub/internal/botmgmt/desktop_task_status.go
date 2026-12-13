@@ -1252,11 +1252,13 @@ func desktopTaskBody(task string) string {
 	if strings.HasPrefix(task, desktopConfirmedOrderLead) {
 		task = strings.TrimSpace(strings.TrimPrefix(task, desktopConfirmedOrderLead))
 	}
-	if strings.HasPrefix(task, "此前对话：") {
+	if strings.HasPrefix(task, "此前对话：") || strings.HasPrefix(task, "此前对话:") {
 		norm := strings.ReplaceAll(task, "\r\n", "\n")
-		if idx := strings.LastIndex(norm, "\n这次："); idx >= 0 {
-			if cur := strings.TrimSpace(norm[idx+len("\n这次："):]); cur != "" {
-				return cur
+		for _, marker := range []string{"\n这次：", "\n这次:"} {
+			if idx := strings.LastIndex(norm, marker); idx >= 0 {
+				if cur := strings.TrimSpace(norm[idx+len(marker):]); cur != "" {
+					return cur
+				}
 			}
 		}
 	}
