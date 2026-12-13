@@ -162,6 +162,9 @@ def load_linear_predictions():
 
 LINEAR_PRED = load_linear_predictions()
 
+# Set from the command line before the dataset is built.
+CF_WEIGHT = 1.0
+
 
 def candidate_slice(state):
     """The dynamic candidate list for one state, in a stable order."""
@@ -316,7 +319,16 @@ def build_dataset():
             "cands": cands,
             "ids": ids,
             "target": ids.index(target),
-            "weight": float(ins.get("weight", 1.0)),
+            # The counterfactual rows are the ones that put a running task
+            # next to a fresh order and still say "new". They are the only
+            # thing that keeps the state gate from turning into "a task is
+            # running, so everything is a continuation", and they are also
+            # the only thing that can take the gate away again. How hard
+            # they push is a knob: the corpus says the person continued,
+            # and the counterfactuals are the model's own guess at the
+            # case the corpus does not cover.
+            "weight": float(ins.get("weight", 1.0)) * (
+                CF_WEIGHT if (ins.get("source") == "real" and not is_primary) else 1.0),
             "ambiguous": bool(ins.get("ambiguous")),
             "source": ins.get("source", "real"),
             "action": action,
@@ -641,6 +653,9 @@ def main():
     ap.add_argument("--ported-in-state", type=int, default=0,
                     help="train the state stages on the ported corpus too "
                          "(its tasks are random, so it teaches the probe, not the state)")
+    ap.add_argument("--cf-weight", type=float, default=1.0,
+                    help="how much the counterfactual real rows weigh "
+                         "(a fresh order while a task is running)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--out", default=os.path.join(OUT, "decision_head.json"))
     ap.add_argument("--report", default=os.path.join(OUT, "train_report.json"))
@@ -648,6 +663,8 @@ def main():
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     os.makedirs(OUT, exist_ok=True)
+    global CF_WEIGHT
+    CF_WEIGHT = args.cf_weight
 
     device = args.device
     if device == "auto":
