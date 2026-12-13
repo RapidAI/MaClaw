@@ -101,6 +101,13 @@ jobs:
             test -x /usr/bin/maclaw-browser && grep -q "desktop_supervisor.py browser" /usr/bin/maclaw-browser
             grep -q "exec /usr/bin/maclaw-browser" /etc/chromium.d/zz-maclaw-shared-browser
             grep -qx "WebBrowser=chromium" /etc/xdg/xfce4/helpers.rc
+            test -f /usr/share/themes/MaClaw-Frost/xfwm4/themerc
+            grep -qx "active_text_color=#1d1d1f" /usr/share/themes/MaClaw-Frost/xfwm4/themerc
+            grep -q "value=\"MaClaw-Frost\"" /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml
+            command -v atril >/dev/null && command -v galculator >/dev/null && command -v zip >/dev/null && command -v 7z >/dev/null
+            grep -qx "application/pdf=atril.desktop" /etc/xdg/mimeapps.list
+            grep -qx "application/pdf=atril.desktop" /etc/skel/.config/mimeapps.list
+            grep -qx "application/pdf=atril.desktop" /home/desktop/.config/mimeapps.list
             test -f /usr/share/backgrounds/maclaw/gray-gradient.png
             python3 /usr/lib/maclaw/write_gray_gradient.py /tmp/maclaw-gray-check.png
             python3 -c "import pathlib,sys; a,b=[pathlib.Path(p).read_bytes() for p in sys.argv[1:]]; sys.exit(0 if a==b and len(a)>1000 else 1)" /tmp/maclaw-gray-check.png /usr/share/backgrounds/maclaw/gray-gradient.png

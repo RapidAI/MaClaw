@@ -494,8 +494,11 @@ func TestDefaultWallpaperIsLightGrayBlueDiagonal(t *testing.T) {
 				t.Fatalf("image wallpaper still rotates, crops, or embeds a multiline python string: %s", path)
 			}
 		case "image/theme/maclaw-theme-variant.sh":
-			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/gray-gradient.png;") {
+			if !strings.Contains(string(body), "soft25) gtk=Arc; wm=MaClaw-Frost; icons=Papirus; wall=$W/gray-gradient.png;") {
 				t.Fatalf("default theme does not use the gray-blue wallpaper: %s", path)
+			}
+			if !strings.Contains(string(body), "wm=Arc-Dark") {
+				t.Fatalf("dark variant lost Arc-Dark: %s", path)
 			}
 		case "image/theme/xfce4-session.xml":
 			if strings.Contains(string(body), "xfdesktop") && !strings.Contains(string(body), "no xfdesktop") {
