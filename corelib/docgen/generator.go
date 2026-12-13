@@ -588,7 +588,6 @@ func addFooter(pdf *gopdf.GoPdf, layout pdfPageLayout, spec Spec) {
 		footerParts = append(footerParts, strings.TrimSpace(spec.FooterHint))
 	}
 	footerStyle := styleForSpec(spec)
-	rule := mustRGB(footerStyle.Colors.Rule)
 	meta := mustRGB(footerStyle.Colors.Meta)
 	// The page number sits just above the rule's right end, on its own line:
 	// a cell sharing the footer text's baseline scrambles text extraction of
@@ -600,15 +599,13 @@ func addFooter(pdf *gopdf.GoPdf, layout pdfPageLayout, spec Spec) {
 		_ = pdf.CellWithOption(&gopdf.Rect{W: 64, H: 10},
 			fmt.Sprintf("第 %d 页", pageNo), gopdf.CellOption{Align: gopdf.Right})
 	}
-	pdf.SetLineWidth(0.8)
-	pdf.SetStrokeColor(rule[0], rule[1], rule[2])
-	pdf.Line(layout.marginX, layout.footerY, layout.marginX+layout.contentW, layout.footerY)
+	// The footer rule bows instead of running flat: it is the one line
+	// every page carries, and a straight hairline across the page reads
+	// as a table boundary rather than a footer.
+	pdfCurveRule(pdf, footerStyle.Colors.Rule, layout.marginX, layout.footerY, layout.contentW, 3, 0.8)
 	// A heavier accent segment rides the rule's left end; the page number
 	// balances it on the right.
-	accent := mustRGB(footerStyle.Colors.Accent)
-	pdf.SetStrokeColor(accent[0], accent[1], accent[2])
-	pdf.SetLineWidth(2)
-	pdf.Line(layout.marginX, layout.footerY, layout.marginX+40, layout.footerY)
+	pdfPill(pdf, footerStyle.Colors.Accent, layout.marginX, layout.footerY-0.9, 40, 1.8)
 	if len(footerParts) == 0 {
 		return
 	}

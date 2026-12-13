@@ -20,7 +20,6 @@ import (
 // OOXML roundRect adjustment, which is relative to the shape's short side.
 
 const (
-	softRadiusChip  = 0.10 // chips, dots, small badges
 	softRadiusCard  = 0.22 // cards and content panels
 	softRadiusPanel = 0.34 // large blocks and cover panels
 )
@@ -123,12 +122,6 @@ func softAccent(slide *ppt.Slide, x, y, w int64, color ppt.Color) {
 	pill(slide, x, y, w, emuIn(0.045), color)
 }
 
-// softBar draws a value bar — a chart column or a progress track — with
-// rounded ends.
-func softBar(slide *ppt.Slide, x, y, w, h int64, color ppt.Color) {
-	pill(slide, x, y, w, h, color)
-}
-
 // arcStroke draws a stroked arc: the OOXML "arc" preset, whose start and end
 // angle ride on the shape's adjustments. Angles are degrees clockwise from
 // 3 o'clock in screen space (y grows downward): 0 right, 90 down, 180 left,
@@ -147,31 +140,6 @@ func arcStroke(slide *ppt.Slide, x, y, w, h int64, startDeg, endDeg float64, col
 	sh.SetOffsetY(y)
 	sh.SetWidth(w)
 	sh.SetHeight(h)
-}
-
-// arcCorner draws the quarter arc that hugs one corner of a box. It is the
-// cheapest way to give a cover a curve: a line that enters and leaves the
-// page, never a closed shape the eye has to decode.
-func arcCorner(slide *ppt.Slide, x, y, w, h int64, corner string, color ppt.Color, widthPt int) {
-	var start, end float64
-	switch corner {
-	case "top-left":
-		start, end = 180, 270
-	case "top-right":
-		start, end = 270, 360
-	case "bottom-left":
-		start, end = 90, 180
-	default:
-		start, end = 0, 90
-	}
-	arcStroke(slide, x, y, w, h, start, end, color, widthPt)
-}
-
-// arcSweep draws a wide arc that crosses a page, the long curve that carries
-// a cover's tension. The caller positions the box so the visible part of the
-// sweep lands where it wants it.
-func arcSweep(slide *ppt.Slide, x, y, w, h int64, startDeg, endDeg float64, color ppt.Color, widthPt int) {
-	arcStroke(slide, x, y, w, h, startDeg, endDeg, color, widthPt)
 }
 
 // gradSoftShape is gradShape with an explicit corner radius, so a gradient
@@ -224,3 +192,109 @@ func curveSeamRight(slide *ppt.Slide, x, y, w, h int64, radiusIn float64, color 
 	bar := int64(widthPt) * 12700
 	rect(slide, x+w-bar/2, y+r, bar, h-2*r, color)
 }
+// softCurveRule draws a divider that bows instead of running straight.
+// A straight rule reads as a table boundary; a bowed one reads as a drawn
+// line. Both ends stay on y and the middle dips by depthIn.
+//
+// The bow is the lower half of an ellipse: the arc's box is the rule's
+// width and twice the sagitta, and the stroke runs from the right end
+// (0°) to the left end (180°), so the ends sit on the baseline and the
+// middle dips below it. The sagitta matches the PDF side's pdfCurveRule,
+// so both renderers bow the same amount.
+//
+// widthPt is the weight of the rule it stands in for.
+func softCurveRule(slide *ppt.Slide, x, y, w int64, color ppt.Color, depthIn float64, widthPt int) {
+	if slide == nil || w <= 0 {
+		return
+	}
+	depth := emuIn(depthIn)
+	if depth <= 0 {
+		softRule(slide, x, y, w, color)
+		return
+	}
+	arcStroke(slide, x, y-depth, w, 2*depth, 0, 180, color, widthPt)
+}
+
+// softArchRule mirrors softCurveRule: the rule arches above its baseline.
+// It is the upper half of the same ellipse — 180° to 360° — so its ends
+// stay on the baseline and its middle rises by depthIn.
+func softArchRule(slide *ppt.Slide, x, y, w int64, color ppt.Color, depthIn float64, widthPt int) {
+	if slide == nil || w <= 0 {
+		return
+	}
+	depth := emuIn(depthIn)
+	if depth <= 0 {
+		softRule(slide, x, y, w, color)
+		return
+	}
+	// 359.9999° is the last angle OOXML carries: the adjustment is capped at
+	// 21599999, one sixty-thousandth of a degree short of a full turn.
+	arcStroke(slide, x, y-depth, w, 2*depth, 180, 359.9999, color, widthPt)
+}
+
+// softRibbon strokes a wide arc: a curved band of constant thickness. It is
+// the soft replacement for a hard diagonal flag or a hard-edged band, and it
+// keeps the motion of the cut without the ninety-degree corner.
+func softRibbon(slide *ppt.Slide, cx, cy, r int64, startDeg, endDeg float64, widthPt int, color ppt.Color) {
+	if slide == nil || r <= 0 {
+		return
+	}
+	arcStroke(slide, cx-r, cy-r, 2*r, 2*r, startDeg, endDeg, color, widthPt)
+}
+
+// softWedge fills a pie wedge: the soft accent that replaces a hard
+// triangle or a straight-edged flag.
+func softWedge(slide *ppt.Slide, x, y, w, h int64, startDeg, endDeg float64, fill ppt.Color) {
+	if slide == nil || w <= 0 || h <= 0 {
+		return
+	}
+	sh := slide.CreateAutoShape()
+	sh.SetAutoShapeType(ppt.AutoShapePie)
+	sh.SetAdjustValue("adj1", int(math.Round(startDeg*60000)))
+	sh.SetAdjustValue("adj2", int(math.Round(endDeg*60000)))
+	sh.SetSolidFill(fill)
+	sh.SetBorder(ppt.NewBorder())
+	sh.SetOffsetX(x)
+	sh.SetOffsetY(y)
+	sh.SetWidth(w)
+	sh.SetHeight(h)
+}
+
+// softDotRow draws a row of dots: the soft alternative to a tick row or a
+// short rule, and the punctuation that keeps a divider from ending flat.
+func softDotRow(slide *ppt.Slide, x, y, d, gap int64, n int, color ppt.Color) {
+	if slide == nil || d <= 0 || n <= 0 {
+		return
+	}
+	for i := 0; i < n; i++ {
+		oval(slide, x+int64(i)*(d+gap), y, d, d, color)
+	}
+}
+
+// softLinkDots draws the run of dots that links two cards across the gap
+// between them.
+//
+// The run is measured against the gap rather than laid out on its own: a
+// connector that runs into the next card is worse than no connector, and
+// the gap is the only space the link is allowed to use.
+func softLinkDots(slide *ppt.Slide, x, y, w int64, color ppt.Color) {
+	if slide == nil || w <= 0 {
+		return
+	}
+	d := emuIn(0.05)
+	gapIn := emuIn(0.025)
+	pitch := d + gapIn
+	n := int(w / pitch)
+	if n > 3 {
+		n = 3
+	}
+	if n < 1 {
+		return
+	}
+	total := int64(n)*d + int64(n-1)*gapIn
+	start := x + (w-total)/2
+	for i := 0; i < n; i++ {
+		oval(slide, start+int64(i)*pitch, y-d/2, d, d, color)
+	}
+}
+

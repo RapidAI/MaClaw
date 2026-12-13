@@ -14,11 +14,14 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 	if pdf == nil || style.ID == "" {
 		return
 	}
-	navy := mustRGB(style.Colors.Navy)
-	accent := mustRGB(style.Colors.Accent)
 	gold := mustRGB(style.Colors.Gold)
 	switch style.Motif {
 	case MotifRail:
+		// The rail runs the full height and bleeds off the page edge, so its
+		// corners stay cut: rounding them would bite a white notch out of
+		// the page corner. The column is the motif's structure, not a shape
+		// to round.
+		accent := mustRGB(style.Colors.Accent)
 		pdf.SetFillColor(accent[0], accent[1], accent[2])
 		pdf.RectFromUpperLeftWithStyle(0, 0, 8, layout.pageH, "F")
 		// Three ticks at the top-right answer the color column; a small
@@ -27,33 +30,40 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 			cssHex(style.Colors.Accent), "FFFFFF")
 		pdfChev(pdf, 1.6, layout.pageH-30, 4.8, 6, cssHex(style.Colors.Gold))
 	case MotifFrame:
-		pdf.SetStrokeColor(gold[0], gold[1], gold[2])
-		pdf.SetLineWidth(1.15)
-		pdf.RectFromUpperLeftWithStyle(16, 14, layout.pageW-32, layout.pageH-28, "D")
-		pdf.SetStrokeColor(navy[0], navy[1], navy[2])
-		pdf.SetLineWidth(0.45)
-		pdf.RectFromUpperLeftWithStyle(20, 18, layout.pageW-40, layout.pageH-36, "D")
+		// The page border rounds its corners: a square-cornered hairline box
+		// is the hardest edge in the chrome.
+		pdfRoundFrame(pdf, cssHex(style.Colors.Gold), 16, 14, layout.pageW-32, layout.pageH-28, 6, 1.15)
+		pdfRoundFrame(pdf, cssHex(style.Colors.Navy), 20, 18, layout.pageW-40, layout.pageH-36, 3, 0.45)
 		// A diamond seals the top-left corner; a small triangle nods from the
-		// bottom-right — jewelry on the frame's miters.
-		pdfDia(pdf, 16, 14, 7, 7, cssHex(style.Colors.Gold))
-		pdfTriDown(pdf, layout.pageW-24, layout.pageH-19, 8, 6, cssHex(style.Colors.Accent))
+		// bottom-right — jewelry on the frame's miters. Both sit on the arc
+		// centres of the rounded corners, so they stay on the border.
+		pdfDia(pdf, 22, 20, 7, 7, cssHex(style.Colors.Gold))
+		pdfTriDown(pdf, layout.pageW-26, layout.pageH-23, 8, 6, cssHex(style.Colors.Accent))
 	case MotifBand:
-		pdf.SetFillColor(navy[0], navy[1], navy[2])
-		pdf.RectFromUpperLeftWithStyle(0, 0, layout.pageW, 8, "F")
+		// The header band rounds its free (lower) edge and bleeds off the top
+		// of the page, so only the visible end of the bar is curved.
+		pdfRoundRect(pdf, cssHex(style.Colors.Navy), -8, -4, layout.pageW+16, 12, 4)
 		pdfTickRow(pdf, layout.marginX, 14, 22, 5, 4, 3, 1,
 			cssHex(style.Colors.Accent), cssHex(style.Colors.Navy))
 		pdfChev(pdf, layout.pageW-52, 1.6, 9, 4.8, cssHex(style.Colors.Gold))
 		pdfDia(pdf, layout.pageW-36, 4, 8, 8, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.45))
 	case MotifLedger:
-		pdfPill(pdf, cssHex(style.Colors.Navy), layout.marginX, 18, layout.contentW, 3.4)
+		// The head rule bows gently: a flat rule across the page reads as a
+		// table border.
+		pdfCurveRule(pdf, cssHex(style.Colors.Navy), layout.marginX, 19.7, layout.contentW, 2.5, 3.4)
 		// Three shrinking gold dots taper the rule's right end.
 		for i := 0; i < 3; i++ {
 			d := 3.4 - float64(i)*0.9
 			pdfDot(pdf, cssHex(style.Colors.Gold), layout.marginX+layout.contentW-8-float64(i)*7+d/2, 18+3.4/2, d/2)
 		}
-		// A notched triangle dips below the rule's left like a ledger marker.
-		pdfTriDown(pdf, layout.marginX, 21.4, 9, 6, cssHex(style.Colors.Accent))
+		// A bead dips below the rule's left like a ledger marker: the notch
+		// used to be a hard triangle.
+		pdfDot(pdf, cssHex(style.Colors.Accent), layout.marginX+4.5, 24, 3)
 	case MotifSidebar:
+		// The column bleeds off three page edges, so its corners stay cut
+		// and the stripe keeps reading as a margin rather than a sticker.
+		navy := mustRGB(style.Colors.Navy)
+		accent := mustRGB(style.Colors.Accent)
 		pdf.SetFillColor(navy[0], navy[1], navy[2])
 		pdf.RectFromUpperLeftWithStyle(0, 0, 14, layout.pageH, "F")
 		pdf.SetFillColor(accent[0], accent[1], accent[2])
@@ -65,10 +75,10 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 			pdfDot(pdf, cssHex(style.Colors.Gold), 7, layout.pageH-64-float64(i)*14+d/2, d/2)
 		}
 	case MotifPlate:
-		pdf.SetFillColor(navy[0], navy[1], navy[2])
-		pdf.RectFromUpperLeftWithStyle(layout.marginX, 10, layout.contentW, 18, "F")
-		pdf.SetFillColor(accent[0], accent[1], accent[2])
-		pdf.RectFromUpperLeftWithStyle(layout.marginX, 28, layout.contentW, 2, "F")
+		// The nameplate rounds its corners, and the accent rides inside it: a
+		// full-width bar under a rounded block spills over its corners.
+		pdfRoundRect(pdf, cssHex(style.Colors.Navy), layout.marginX, 10, layout.contentW, 18, 7)
+		pdfPill(pdf, cssHex(style.Colors.Accent), layout.marginX+18, 24, 64, 2.4)
 		paintCornerTicks(pdf, layout, gold)
 		// Four onDark dots taper toward the plate's right end.
 		for i := 0; i < 4; i++ {
@@ -78,26 +88,26 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		// A small chevron inside the plate's left edge leads the title in.
 		pdfChev(pdf, layout.marginX+6, 15, 8, 8, cssHex(style.Colors.OnDark))
 	case MotifBaseline:
-		// Swiss grid: one hairline baseline, a square marker at its left, and
-		// a faint ruled column on the right edge of the page.
 		// Swiss grid: one hairline baseline, a round marker at its left, and
 		// a faint ruled column on the right edge of the page. The rules end
 		// in a cap instead of a cut.
 		pdfDot(pdf, cssHex(style.Colors.Navy), layout.marginX+3.5, 19.5, 3.5)
-		pdfPill(pdf, cssHex(style.Colors.Rule), layout.marginX, 26, layout.contentW, 0.9)
+		// The header rule bows: a flat hairline across the page reads as a
+		// table border.
+		pdfCurveRule(pdf, cssHex(style.Colors.Rule), layout.marginX, 26.45, layout.contentW, 2, 0.9)
 		pdfPill(pdf, cssHex(style.Colors.Accent), layout.marginX, 26, 34, 0.9)
 		faint := blendHex(style.Colors.Rule, "FFFFFF", 0.55)
 		for i := 0; i < 3; i++ {
-			pdfPill(pdf, faint, layout.marginX, layout.pageH-52+float64(i)*9, layout.contentW, 0.5)
+			pdfCurveRule(pdf, faint, layout.marginX, layout.pageH-52+float64(i)*9, layout.contentW, 1.5, 0.5)
 		}
 	case MotifRibbon:
-		// A hanging ribbon: full-width navy band with a folded parallelogram
-		// tab tucking under its right end and a gold under-edge.
-		pdf.SetFillColor(navy[0], navy[1], navy[2])
-		pdf.RectFromUpperLeftWithStyle(0, 0, layout.pageW, 22, "F")
-		pdfPara(pdf, layout.pageW-64, 0, 26, 30, 9, blendHex(style.Colors.Accent, style.Colors.Navy, 0.3))
-		pdf.SetFillColor(gold[0], gold[1], gold[2])
-		pdf.RectFromUpperLeftWithStyle(0, 22, layout.pageW, 1.6, "F")
+		// A hanging ribbon: a rounded navy band with a curved tail tucking
+		// under its right end and a bowed gold under-edge. The old fold was a
+		// skewed parallelogram, and that hard diagonal was the sharpest edge
+		// in the chrome.
+		pdfRoundRect(pdf, cssHex(style.Colors.Navy), -12, -8, layout.pageW+24, 30, 8)
+		pdfRibbon(pdf, blendHex(style.Colors.Accent, style.Colors.Navy, 0.3), layout.pageW-6, 6, 16, 30, -30, 80)
+		pdfCurveRule(pdf, cssHex(style.Colors.Gold), 0, 22.8, layout.pageW, 2, 1.6)
 		pdfChev(pdf, layout.pageW-30, 6.5, 10, 9, cssHex(style.Colors.OnDark))
 	case MotifApex:
 		// Angular apex marks: a pale summit pair behind the header, an accent
@@ -105,17 +115,20 @@ func paintPageChrome(pdf *gopdf.GoPdf, layout pdfPageLayout, style Style) {
 		pdfTri(pdf, layout.pageW-150, 0, 74, 34, blendHex(style.Colors.Navy, "FFFFFF", 0.82))
 		pdfTri(pdf, layout.pageW-96, 0, 62, 30, blendHex(style.Colors.Navy, "FFFFFF", 0.68))
 		pdfTri(pdf, layout.pageW-58, 0, 58, 28, cssHex(style.Colors.Navy))
-		pdf.SetFillColor(accent[0], accent[1], accent[2])
-		pdf.RectFromUpperLeftWithStyle(0, 0, layout.pageW, 3, "F")
+		// The accent edge rounds its free end and bleeds off the top edge.
+		pdfRoundRect(pdf, cssHex(style.Colors.Accent), -4, -1.5, layout.pageW+8, 4.5, 1.5)
 		pdfPill(pdf, cssHex(style.Colors.Gold), 0, 3, 56, 1.6)
 	default:
-		pdf.SetFillColor(navy[0], navy[1], navy[2])
-		pdf.RectFromUpperLeftWithStyle(0, 0, layout.pageW, 14, "F")
-		pdf.SetFillColor(accent[0], accent[1], accent[2])
-		pdf.RectFromUpperLeftWithStyle(0, 14, layout.pageW, 3, "F")
-		// A gold hairline under the accent turns the strip into a double rule,
-		// and a small triangle+diamond pair caps the bar's right end.
-		pdfPill(pdf, cssHex(style.Colors.Gold), 0, 18.6, layout.pageW, 0.6)
+		// The masthead rounds into a lozenge, and the accent rides inside it:
+		// a full-width bar under a rounded block spills over its corners.
+		pdfRoundRect(pdf, cssHex(style.Colors.Navy), -8, -5, layout.pageW+16, 19, 5)
+		pdfPill(pdf, cssHex(style.Colors.Accent), 12, 8.4, 72, 2.6)
+		// The accent trails off into a run of dots: a bar that stops dead
+		// reads as a cut, and the masthead is the first thing on the page.
+		pdfDotRow(pdf, blendHex(style.Colors.OnDark, style.Colors.Navy, 0.45), 92, 9.1, 2.6, 5.2, 7)
+		// A gold hairline under the masthead bows into a double rule, and a
+		// small triangle+diamond pair caps the bar's right end.
+		pdfCurveRule(pdf, cssHex(style.Colors.Gold), 0, 18.6, layout.pageW, 3, 0.6)
 		pdfTri(pdf, layout.pageW-34, 4.4, 10, 7, cssHex(style.Colors.OnDark))
 		pdfDia(pdf, layout.pageW-46, 8, 8, 8, cssHex(style.Colors.Gold))
 	}
@@ -229,12 +242,15 @@ func styledRuleHTML(style Style) string {
 	return fmt.Sprintf(`<p style="font-size:6pt; color:%s">%s</p>`, cssHex(style.Colors.Rule), strings.Repeat(ruleGlyph(), 68))
 }
 
-// styleMarkGlyph is a fullwidth bar from the CJK font. Block-element bars such
-// as U+258D are missing from Noto Sans CJK and would print as .notdef.
-const styleMarkGlyph = "\uFF5C"
+// styleMarkGlyph is the round mark the styles put in front of a heading and
+// a quote. It used to be a fullwidth bar (U+FF5C), but that bar was the
+// hardest 90-degree mark left on the page; the dot sits in the same GB2312
+// symbol block, so the embedded subset still carries it. Block-element bars
+// such as U+258D are missing from Noto Sans CJK and would print as .notdef.
+const styleMarkGlyph = "\u25CF"
 
 // headingMark is the glyph or number prefix a motif puts before a heading.
-// index is the 1-based H2 counter. The masthead keeps its fullwidth bar and
+// index is the 1-based H2 counter. The masthead keeps its round mark and
 // adds the section number; band, sidebar, and plate lead with the number.
 // Frame, rail, and ledger stay plain so their frames and rules carry the
 // structure alone.
@@ -250,7 +266,9 @@ func headingMark(style Style, prefix string, index int) string {
 	case MotifBand, MotifSidebar, MotifPlate:
 		return fmt.Sprintf(`<span style="color:%s">%02d </span><span style="color:%s">/ </span>`, accent, index, gold)
 	case MotifBaseline:
-		return fmt.Sprintf(`<span style="color:%s">%02d </span><span style="color:%s">■ </span>`, gold, index, accent)
+		// The baseline marker is a dot, matching the round marker the chrome
+		// and the cover already draw for this motif.
+		return fmt.Sprintf(`<span style="color:%s">%02d </span><span style="color:%s">%s </span>`, gold, index, accent, styleMarkGlyph)
 	case MotifRibbon:
 		return fmt.Sprintf(`<span style="color:%s">%02d </span><span style="color:%s">◆ </span>`, accent, index, gold)
 	case MotifApex:

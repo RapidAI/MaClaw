@@ -9246,10 +9246,11 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
 
 - **PPT 原语在 `corelib/pptx/write_soft.go`**：`softRect` / `softFrame`（圆角与圆角描边，
   半径用英寸给绝对值，不随形状大小缩放）、`pill` / `softRule` / `softAccent`（胶囊、
-  细线、短色条）、`arcStroke` / `arcSweep`（OOXML `arc` 预设，角度走 adj1/adj2，
+  细线、短色条）、`arcStroke`（OOXML `arc` 预设，角度走 adj1/adj2，
   60000 分之一度，屏幕坐标顺时针）、`softCurveRule` / `softArchRule`（弓形与拱形分隔线，
   两端落在基线上、中间起伏）、`softRibbon`（等宽弧形色带，用来替掉硬斜切色块）、
-  `softWedge`（`pie` 预设的扇形）、`softDotRow`（圆点串）、`gradSoftShape`（带圆角的
+  `softWedge`（`pie` 预设的扇形）、`softDotRow`（圆点串）、`softLinkDots`（按卡片
+  间隙量出来的连接点串）、`gradSoftShape`（带圆角的
   渐变面板）、`curveSeamRight`（跟随圆角面板右缘的接缝线）。
   旧 `roundRect` 已改为走 `softRadiusCard` 绝对半径 —— 之前写死 `adj=8000`，
   宽卡片和窄条的圆角差别巨大。
@@ -9259,7 +9260,8 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `modernCard` 的描边从 `strokeFrame` 换成 `softFrame`，否则直角描边会戳出圆角卡片。
 - **PDF 原语在 `corelib/docgen/style_soft.go`**：`pdfRoundRect` / `pdfPill` / `pdfArc` /
   `pdfDot` / `pdfCurveRule`（弓形分隔线）/ `pdfRibbon`（弧形色带）/ `pdfBlob`（有机团块）/
-  `pdfDotRow`；描边版的圆角框 `pdfRoundFrame` 放在 `style_cover.go`（`style_soft.go`
+  `pdfDotRow`；`pdfRoundRectEdge` 只圆上边或只圆下边的一对角（贴页边的那一侧保持
+  直角）；描边版的圆角框 `pdfRoundFrame` 放在 `style_cover.go`（`style_soft.go`
   只提供填充版）。PDF 侧用 `Polygon` 采样圆角路径（左上原点，与
   `coverFill` 同一套坐标系），所以圆角是真正的弧，不是折线近似。
   `splitRulePDF` / `pdfTickRow` / `pdfDotGrid` 全部改胶囊与圆点；
@@ -9270,6 +9272,18 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
 - **出血元素不许圆角**：贴着页面边缘的通栏色带与立柱（rail / sidebar / masthead / band /
   ribbon / apex / plate）如果直接圆角，会在页面角上啃出白缺口。要么保持直角，
   要么让形状向页面外溢出（bleed）把圆角推到页面之外，只圆自由端。
+  **PPT 侧**：`softRect(-0.12in, …, 宽 + 0.24in, …)` 这种左右各溢出一点的做法，
+  课程页通栏色带与 split chrome 的两个页角标记都这样处理。
+  **PDF 侧更严**：`pdfRoundRect` 四角全圆，没有「只圆自由端」的选项，所以贴边形状
+  必须靠 bleed 把多余的圆角整个推出页面（横向溢出或纵向溢出，二选一）；
+  通栏条改用 `pdfRoundRectEdge`，只圆自由端那一对角，贴页边的一侧保持直角。
+- **渐变面板现在真的按圆角渲染，贴边的必须出血**：r176 之前 `gradSoftShape` 的圆角
+  是假的 —— 渐变按外接矩形填，预览里每一块渐变面板都是四个硬直角（PowerPoint 画的
+  是圆角），预览比 PowerPoint 更「直」。r176 之后圆角是真的了，凡是贴着页边的
+  渐变面板就必须在页角啃出白缺口：要么让形状向页面外溢出（半径多大就溢出多少，
+  `x + r ≤ 0` 才算把圆角推出页面），要么把页边那一侧改成直角。
+- **连接点串按间隙量，不按固定点数**：`softLinkDots` 从两卡之间的实际 gap 反推点数与
+  间距；`softDotRow` 写死点数的做法在窄间隙下会溢出到下一张卡上。
 - **弧线的两个渲染器都要过**：PPT 预览走 GoPPT 自己的光栅器，`arc` 预设它支持并按
   adj 画弧（见 `renderArcBorder`），所以 GUI 内预览与 PowerPoint 一致；
   PDF 侧用 `Polyline` 描圆弧。终点角度收在 359.9°（OOXML 把终点钉在整圈之前）。
@@ -9281,8 +9295,13 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   实测墨迹相对解析圆弧的偏离由 1.11px 降到 0.005px；r174 再把宽描边从「逐段画带」
   改成「整条路径偏移成一条带」（`offsetPolyline`），弧线离开基线处不再收成一根
   发丝（模板那条 3pt 浅弧的最细一列由 1.00px 回到 4.82px，描边宽 7px）。
+  上游 r175 再给按列求解补了垂直路径回退（x 跨度不足 0.5px 时退回逐段 Wu），
+  否则一条竖线会被求解器塌成一个点。
+  上游 r176 修了渐变圆角矩形：roundRect 的渐变填充此前是按外接矩形填的，
+  所以每一块渐变面板在预览里都是四个硬直角，而 Office 画的是圆角；现在渐变走
+  `fillRoundedRectGradient`，圆角判据与实体填充同一套。
   aicoder 因此把 `go.mod` 钉在
-  `github.com/Vantagics/GoPPT v0.0.0-20261213013016-033127096d02`。
+  `github.com/Vantagics/GoPPT v0.0.0-20261213020117-35702c90b894`（r176）。
   **降级依赖会让所有弓形分隔线重新变成阶梯**，所以 `softCurveRule` / `softArchRule`
   直接用 `arcStroke` 画下半 / 上半椭圆（两端落在基线上、中间起伏），不再退回圆点串。
   上游只改了 `arc` 预设的描边：闭合轮廓（云标注气泡、圆环、块弧）与自定义几何仍是

@@ -1512,15 +1512,15 @@ func buildOpenPoints(slide *ppt.Slide, theme deckTheme, box contentBox, texts []
 	for i, text := range texts {
 		y := box.y + int64(i)*(rowH+gap)
 		if theme.motif == motifInk {
-			rect(slide, box.x, y+emuIn(0.06), emuIn(0.045), rowH-emuIn(0.18), theme.accent)
+			pill(slide, box.x, y+emuIn(0.06), emuIn(0.045), rowH-emuIn(0.18), theme.accent)
 			deckText(slide, box.x+emuIn(0.14), y, emuIn(0.65), numH, fmt.Sprintf("%02d", i+1), 16, true, readableAccent(theme, theme.paper), ppt.HorizontalLeft)
 		} else {
 			deckText(slide, box.x, y, emuIn(0.7), numH, fmt.Sprintf("%02d", i+1), 16, true, readableAccent(theme, theme.paper), ppt.HorizontalLeft)
 			if rowH > emuIn(0.24) {
-				rect(slide, box.x+emuIn(0.72), y+emuIn(0.06), emuIn(0.012), rowH-emuIn(0.18), openPointRule(theme))
+				pill(slide, box.x+emuIn(0.72), y+emuIn(0.06), emuIn(0.03), rowH-emuIn(0.18), openPointRule(theme))
 			}
 			if i == n-1 {
-				rect(slide, box.x+box.w-emuIn(0.18), y+emuIn(0.08), emuIn(0.14), emuIn(0.14), theme.accent)
+				oval(slide, box.x+box.w-emuIn(0.18), y+emuIn(0.08), emuIn(0.14), emuIn(0.14), theme.accent)
 			}
 		}
 		head, body := splitCardLine(text)
@@ -1532,9 +1532,12 @@ func buildOpenPoints(slide *ppt.Slide, theme deckTheme, box contentBox, texts []
 			deckText(slide, box.x+emuIn(0.88), y, box.w-emuIn(1.1), remain(y, y, rowH, emuIn(0.08)), text, 18, false, textOn(theme.ink, theme.paper, theme), ppt.HorizontalLeft)
 		}
 		if rowH > emuIn(0.04) {
-			rect(slide, box.x, y+rowH-emuIn(0.015), box.w, emuIn(0.015), openPointRule(theme))
+			// The row divider bows instead of running flat: a rule that
+			// curves reads as drawn, and it lands on the baseline softly
+			// instead of cutting the row off with a hard edge.
+			softCurveRule(slide, box.x, y+rowH, box.w, openPointRule(theme), 0.09, 1)
 			if theme.motif == motifInk {
-				rect(slide, box.x, y+rowH-emuIn(0.025), emuIn(0.85), emuIn(0.025), theme.accent)
+				pill(slide, box.x, y+rowH-emuIn(0.045), emuIn(0.85), emuIn(0.03), theme.accent)
 			}
 		}
 	}
@@ -1677,7 +1680,9 @@ func buildTimeline(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box con
 				dashedLine(slide, trackX, rowY+nodeD/2, trackX+trackW, blend(theme.ink, theme.paper, 0.3), 1, ppt.BorderDot, false)
 			} else {
 				fadeRule(slide, trackX, rowY+nodeD/2-emuIn(0.02), trackW, 4, blend(theme.accent, theme.paper, 0.45), theme.paper)
-				shapeBadge(slide, trackX+trackW+emuIn(0.1), rowY+nodeD/2-emuIn(0.1), emuIn(0.2), ppt.AutoShapeChevron, blend(theme.accent, theme.paper, 0.15))
+				// The track ends in a round node, matching the timeline
+				// badges: a chevron arrowhead broke the round vocabulary.
+				oval(slide, trackX+trackW+emuIn(0.1), rowY+nodeD/2-emuIn(0.1), emuIn(0.2), emuIn(0.2), blend(theme.accent, theme.paper, 0.15))
 			}
 		}
 	}
@@ -1740,7 +1745,10 @@ func buildComparison(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box c
 		divRows = 1
 	}
 	dotGrid(slide, midX-emuIn(0.04), y0, emuIn(0.08), 0, divGap, 1, divRows, divColor)
-	shapeBadge(slide, midX-emuIn(0.12), y0+stack/2-emuIn(0.12), emuIn(0.24), ppt.AutoShapeDiamond, theme.accent)
+	// A round badge marks the midpoint: the diamond read as a hard spike
+	// against the dotted column it sits in.
+	oval(slide, midX-emuIn(0.12), y0+stack/2-emuIn(0.12), emuIn(0.24), emuIn(0.24), theme.accent)
+	ring(slide, midX-emuIn(0.21), y0+stack/2-emuIn(0.21), emuIn(0.42), blend(theme.accent, theme.paper, 0.5))
 	for i, text := range texts {
 		col := i % 2
 		row := i / 2
