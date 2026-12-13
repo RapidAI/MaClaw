@@ -6,6 +6,7 @@ package guiapp
 // 不汇总，任务里学到的经验随文件一起没了（§19.113）。
 
 import (
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -229,5 +230,77 @@ func TestSweepRetiredTaskUserModelsKeepsTheExpertStores(t *testing.T) {
 
 	if _, err := os.Stat(dbPath); err != nil {
 		t.Fatalf("专家身份画像被扫掉了: %v", err)
+	}
+}
+
+// clearOwnerRegistration 把存储里的「主人登记」抹掉 —— 模拟本轮之前建的
+// 老存储（没有登记，认不出主人）。
+func clearOwnerRegistration(t *testing.T, dbPath string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM user_profile_meta WHERE key='owner_id'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 老存储里**空的那份**可以当垃圾清掉：0 维度 0 证据，汇总不了任何东西，
+// 删了也不丢东西（活着的任务下次打开会自己重建一份）。
+func TestSweepRetiredTaskUserModelsRemovesTheLegacyEmptyShell(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+
+	legacyOwner := "desktop-user:" + filepath.Join(t.TempDir(), "task-legacy")
+	model := app.userModelForOwner(legacyOwner)
+	if model == nil {
+		t.Fatal("画像没建出来")
+	}
+	if err := model.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := taskStoreDBPath(app, legacyOwner)
+	clearOwnerRegistration(t, dbPath)
+	// 那个身份已经不在内存里了（模拟它没被打开着）。
+	app.closeUserModel(legacyOwner)
+
+	app.sweepRetiredTaskUserModels()
+
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("空的没登记存储没被清掉: %s", dbPath)
+	}
+}
+
+// **认不出主人就不动**：老存储里**有**结论的那份不能删 —— 认不出主人就
+// 汇总不了，删掉等于把那些结论扔了（宁可留着）。
+func TestSweepRetiredTaskUserModelsKeepsTheLegacyStoreWithValues(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+
+	legacyOwner := "desktop-user:" + filepath.Join(t.TempDir(), "task-legacy-values")
+	model := app.userModelForOwner(legacyOwner)
+	if model == nil {
+		t.Fatal("画像没建出来")
+	}
+	if err := model.UpdateDimension(user.DimensionDeliveryPreferences, "PDF", user.Evidence{
+		Observation: "中文关键词命中: PDF",
+		Timestamp:   time.Now(),
+		Source:      "pattern",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.Save(); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := taskStoreDBPath(app, legacyOwner)
+	clearOwnerRegistration(t, dbPath)
+	app.closeUserModel(legacyOwner)
+
+	app.sweepRetiredTaskUserModels()
+
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("有结论的老存储被删了: %v", err)
 	}
 }

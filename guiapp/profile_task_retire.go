@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -108,13 +109,31 @@ func (a *App) sweepRetiredTaskUserModels() {
 		log.Printf("[profile] list owner stores failed: %v", err)
 		return
 	}
+	live := a.liveTaskOwnerStorePaths()
+	loaded := a.loadedUserModelPaths()
 	for _, path := range paths {
+		if live[path] {
+			// 任务还在 → 画像留着（同一个工作目录的任务是同一个身份）。
+			continue
+		}
 		ownerID, err := user.OwnerIDOfStore(path)
 		if err != nil {
 			log.Printf("[profile] read owner id failed store=%q: %v", path, err)
 			continue
 		}
 		if ownerID == "" {
+			// 内存里开着的那份不碰：删了它下次保存又写回来。
+			if loaded[path] {
+				continue
+			}
+			// **老存储没登记主人**（本轮之前建的）：认不出主人就不敢汇总，
+			// 但**空的那份可以当垃圾清掉** —— 里面 0 维度 0 证据，汇总不了
+			// 任何东西，删了也不丢东西（活着的任务下次打开会自己重建一份）。
+			if a.ownerStoreIsEmpty(path) {
+				if err := user.DeleteOwnerStore(path); err != nil {
+					log.Printf("[profile] delete empty legacy store failed store=%q: %v", path, err)
+				}
+			}
 			continue
 		}
 		taskPath := taskPathOfOwnerID(ownerID)
@@ -128,6 +147,67 @@ func (a *App) sweepRetiredTaskUserModels() {
 			log.Printf("[profile] retire orphan store failed owner=%q: %v", ownerID, err)
 		}
 	}
+}
+
+// liveTaskOwnerStorePaths 是「任务还活着」的那些身份对应的存储路径。
+//
+// 用**存储路径**比而不是 owner id 比：路径是同一把尺子算出来的（owner id
+// 哈希过，路径拼不出来），比对的就是「这个身份还在不在」。
+func (a *App) liveTaskOwnerStorePaths() map[string]bool {
+	out := map[string]bool{}
+	if a == nil {
+		return out
+	}
+	tasksRoot := filepath.Join(a.GetDataDir(), "tasks")
+	entries, err := os.ReadDir(tasksRoot)
+	if err != nil {
+		return out
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(tasksRoot, entry.Name())
+		out[user.OwnerStorePath(a.userModelPath(), "desktop-user:"+dir)] = true
+	}
+	return out
+}
+
+// loadedUserModelPaths 是内存里开着的那几份画像对应的存储路径。
+func (a *App) loadedUserModelPaths() map[string]bool {
+	out := map[string]bool{}
+	if a == nil {
+		return out
+	}
+	a.userModelsMu.Lock()
+	defer a.userModelsMu.Unlock()
+	for _, model := range a.userModels {
+		if model == nil {
+			continue
+		}
+		if path := model.FilePath(); path != "" {
+			out[path] = true
+		}
+	}
+	return out
+}
+
+// ownerStoreIsEmpty 说这份存储里有没有任何结论。
+//
+// 读不动算「不空」—— 读不动的那一份可能装满了东西，删不得。
+func (a *App) ownerStoreIsEmpty(storePath string) bool {
+	// 空 owner id = 「就用这个路径」—— 这里传的是**别人的**存储路径，
+	// 不是桌面主档案的基座文件。
+	profile, ok, err := user.LoadProfileForOwner(storePath, "")
+	if err != nil || !ok {
+		return false
+	}
+	for _, name := range user.DimensionNames {
+		if dim, ok := user.ProfileDimension(profile, name); ok && strings.TrimSpace(dim.DisplayValue()) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // taskPathOfOwnerID 取任务级身份里的那个任务目录；不是任务级身份就返回空。
