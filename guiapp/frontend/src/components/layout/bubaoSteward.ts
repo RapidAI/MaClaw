@@ -181,7 +181,7 @@ export interface StewardPlan {
  * 一次跨任务调度。
  *
  * survey 是**宿主**读到的事实（每件活的状态、最后一段输出、报错、结束原因、
- * 用户当初的要求）；findings / newTasks / adjustments 是**模型**据��事实给出
+ * 用户当初的要求）；findings / newTasks / adjustments 是**模型**根据事实给出
  * 的判断，而模型说的每一件都要过宿主的白名单：没调查过的活它碰不到，没见
  * 过的项目它开不进去。
  */

@@ -304,7 +304,7 @@ const NO_TASKS: BubaoCatalogTask[] = [];
  * 跨任务调度这一轮的结果。
  *
  * none = 不是调度回合（气泡还给宿主）；answered = 调度了，但没什么要派的
- * （只调查不安排）；gate = 有要派���活，摆一道确认门等用户点头。
+ * （只调查不安排）；gate = 有要派的活，摆一道确认门等用户点头。
  */
 type BubaoDispatchOutcome =
     | { kind: "none" }
