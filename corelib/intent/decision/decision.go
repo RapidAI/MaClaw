@@ -101,6 +101,12 @@ type Model struct {
 	mlp2W    []float32 // [hidden]
 	mlp2B    float32
 	bias     []float32 // [nActions]
+	// gate is the state gate: one offset per action and per
+	// running-state (no task running / something running). It carries
+	// what the cosines cannot: that "a fresh order" and "a continuation
+	// of the running task" are the same sentence, and that "how far
+	// along is it" only makes sense while something is running.
+	gate [][]float32 // [nActions][2]
 
 	nActions int
 	nState   int
@@ -129,6 +135,7 @@ type headFile struct {
 		MLP2W    []float64   `json:"mlp2_w"`
 		MLP2B    []float64   `json:"mlp2_b"`
 		Bias     []float64   `json:"bias"`
+		Gate     [][]float64 `json:"gate"`
 		Mean     []float64   `json:"mean"`
 		InvScale []float64   `json:"invscale"`
 	} `json:"weight"`
@@ -198,6 +205,17 @@ func LoadModel(path string) (*Model, error) {
 	for i, x := range f.Weight.Bias {
 		if i < len(m.bias) {
 			m.bias[i] = float32(x)
+		}
+	}
+	// The state gate is optional: a head without one still runs.
+	if len(f.Weight.Gate) > 0 {
+		m.gate = make([][]float32, len(f.Weight.Gate))
+		for i, row := range f.Weight.Gate {
+			v := make([]float32, len(row))
+			for j, x := range row {
+				v[j] = float32(x)
+			}
+			m.gate[i] = v
 		}
 	}
 	if len(f.Weight.MLP0W) > 0 {
@@ -326,8 +344,15 @@ func (m *Model) hasAction(a string) bool {
 //
 // f0 is the action probe over the standardised utterance - the same shape
 // as the fixed linear head, which is what keeps the action decision honest.
-// The remaining features are cosines on the raw vectors and only exist for
-// a slot that names a task: they are what the state contributes.
+// The task-scoped features are cosines on the raw vectors and only exist
+// for a slot that names a task: they are what the state contributes to the
+// choice BETWEEN the running tasks.
+//
+// The global block is what the task-free slots get to see: is something
+// running at all, how well does the utterance match the running task, does
+// it continue the previous turn. Without it the "new" slot is blind and can
+// never lose to the supplement slot when the sentence is an addition to the
+// task that is already running.
 func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, prevVec []float32) float64 {
 	ai := m.actionIndex(sl.Action)
 	if ai < 0 {
@@ -348,8 +373,8 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 	// a score - "the utterance matches the running task" has to raise
 	// supplement and not raise new. The bounded probe value lets the
 	// correction know how sure the probe was before it overrules it.
-	f := make([]float64, 0, 7+len(m.Actions))
-	f = append(f, 0, 0, 0, 0, 0, 0, 0)
+	f := make([]float64, 0, 11+len(m.Actions))
+	f = append(f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	if sl.TaskID != "" {
 		for _, tv := range taskVecs {
 			if tv.Task.ID != sl.TaskID {
@@ -390,6 +415,46 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 		}
 	}
 	f[6] = math.Tanh(f0 / 10.0)
+	// The global block: the same numbers for every slot of the row. They
+	// say what is running, not which slot is being scored - that is what
+	// lets the task-free slots ("new", "chat", "status") take the running
+	// task into account at all.
+	nTasks := 0
+	maxCos := 0.0
+	for _, t := range state.Tasks {
+		for _, tv := range taskVecs {
+			if tv.Task.ID != t.ID || len(tv.Vec) != len(u) {
+				continue
+			}
+			c := 0.0
+			for i := range u {
+				c += float64(u[i]) * float64(tv.Vec[i])
+			}
+			nTasks++
+			if c > maxCos {
+				maxCos = c
+			}
+			break
+		}
+	}
+	hasTask := 0.0
+	if nTasks > 0 {
+		hasTask = 1.0
+	}
+	nNorm := float64(nTasks) / 4.0
+	if nNorm > 1.0 {
+		nNorm = 1.0
+	}
+	cosPrev := 0.0
+	if prevVec != nil && len(prevVec) == len(u) {
+		for i := range u {
+			cosPrev += float64(u[i]) * float64(prevVec[i])
+		}
+	}
+	f[7] = hasTask
+	f[8] = maxCos
+	f[9] = cosPrev
+	f[10] = nNorm
 	for i := range m.Actions {
 		if i == ai {
 			f = append(f, 1)
@@ -415,7 +480,20 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 		}
 		corr += float64(m.mlp2B)
 	}
-	return f0 + corr + float64(m.bias[ai])
+	// The state gate: the offset this action carries while a task is
+	// running (or while none is). It is added after the correction, so
+	// the correction's own opinion of the probe is not disturbed.
+	gateTerm := 0.0
+	if len(m.gate) > ai {
+		col := 0
+		if hasTask > 0 {
+			col = 1
+		}
+		if len(m.gate[ai]) > col {
+			gateTerm = float64(m.gate[ai][col])
+		}
+	}
+	return f0 + corr + float64(m.bias[ai]) + gateTerm
 }
 
 func (m *Model) actionIndex(a string) int {
