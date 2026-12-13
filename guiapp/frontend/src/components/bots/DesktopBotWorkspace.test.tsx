@@ -4766,6 +4766,9 @@ describe('DesktopBotWorkspace', () => {
         // Its next action names the wait, not a piece of work: it must
         // not stand in as the step.
         expect(screen.queryByText('waiting for the machine to come back')).toBeNull();
+        // It can be held like any other waiting duty: the person may know
+        // the machine is off for a while and want to stop the checks.
+        expect(screen.getByTestId('desktop-bot-task-pause-cmt_machine')).toBeTruthy();
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_run'));
         await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_run'));

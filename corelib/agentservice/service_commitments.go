@@ -354,10 +354,11 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
 		return
 	}
-	question := strings.TrimSpace(c.OpenQuestion)
-	if question == "" {
-		question = "这一步卡在一台还没连上的机器上。我会自己复查，机器回来就接着做。"
-	}
+	// The card names what the duty waits for NOW: the machine. The run's
+	// own ask stays in the chat the person read, and a card that still says
+	// 「tell me when it is awake」 next to 「waiting for the machine」 asks
+	// the person for something the duty does by itself.
+	question := "这一步在等那台机器（你那边的机器现在够不到）。我会自己复查，机器回来就接着做。"
 	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)
 	if err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {
 		log.Printf("[commitment] machine wait commitment=%s failed: %v", c.ID, err)
@@ -367,7 +368,14 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 	target := strings.TrimSpace(run.Metadata[CommitmentMachineTargetKey])
 	attempt, planned, err := s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)
 	if err != nil {
+		// The duty cannot check itself. A machine wait without a check is
+		// a duty nobody wakes: the waiting reminder only covers the waits
+		// that wait for a person, so this one would lie on the task list
+		// for good. The person is asked instead.
 		log.Printf("[commitment] machine wait schedule commitment=%s failed: %v", c.ID, err)
+		if err := s.FallbackCommitmentToPerson(ctx, c.ID, ""); err != nil {
+			log.Printf("[commitment] machine wait fallback commitment=%s failed: %v", c.ID, err)
+		}
 		return
 	}
 	if !planned {
@@ -410,6 +418,12 @@ func (s *Service) ScheduleMachineCheck(ctx context.Context, commitmentID, blocke
 	c, err := db.GetCommitment(ctx, commitmentID)
 	if err != nil {
 		return attempt, false, err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		// The check belongs to the machine wait and to nothing else: a
+		// wakeup on any other duty would wake a duty that is not waiting
+		// for a machine, and the handler would find nothing to do.
+		return attempt, false, nil
 	}
 	payload, _ := json.Marshal(map[string]string{
 		"blocker":     strings.TrimSpace(blocker),

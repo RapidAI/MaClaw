@@ -87,6 +87,17 @@ func TestPublicAddressTimeoutStaysATimeout(t *testing.T) {
 	}
 }
 
+// One probe can touch several addresses: the gateway and the machine
+// behind it. The check that comes later has to dial the one that did not
+// answer, not the first one in the text.
+func TestDesktopMachineConditionNamesTheAddressThatFailed(t *testing.T) {
+	out := "ping 192.168.1.1 gateway ok\nssh: connect to host 192.168.1.155 port 22: Connection timed out"
+	_, target := desktopMachineConditionForStep("bash", out, nil)
+	if target != "192.168.1.155:22" {
+		t.Fatalf("target = %q, want the address the failure named", target)
+	}
+}
+
 // The blocker the person reads has to say that the duty checks itself: the
 // old line made them believe they had to type something.
 func TestPersonMachineBlockerSaysTheDutyChecksItself(t *testing.T) {

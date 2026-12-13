@@ -11371,7 +11371,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         // without, the one text button asks for the answer in the person's
                                         // own words.
                                         const needsAnswer = !!row.commitment_id && waitsOnPerson;
-                                        const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review'));
+                                        // A duty that waits for a machine can be held like any other waiting duty:
+// the person may know the machine is off for a while and want to stop the
+// checks without ending the work.
+const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review' || waitReason === 'recheck'));
                                         const canPause = !!row.commitment_id && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);
                                         const canResume = !!row.commitment_id && userPaused;
                                         const rowFlags = { queued, userPaused, needsAnswer };

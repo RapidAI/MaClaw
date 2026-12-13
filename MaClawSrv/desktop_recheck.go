@@ -42,6 +42,10 @@ var desktopPrivateTargetRe = regexp.MustCompile(`(?:^|[^0-9])((?:10\.[0-9]{1,3}\
 // port 22". The word boundary keeps "report 22" from being read as a port.
 var desktopTargetPortRe = regexp.MustCompile(`\bport[ =:]+([0-9]{1,5})`)
 
+// desktopMachineTimeoutWords are the words that say the probe ran out of
+// time or could not get there.
+var desktopMachineTimeoutWords = []string{"timeout", "timed out", "unreachable", "no route", "not reachable", "超时", "不可达"}
+
 // desktopMachineConditionForStep names the machine condition a failed step
 // ran into, and the machine it was about.
 //
@@ -56,18 +60,11 @@ func desktopMachineConditionForStep(action, out string, err error) (string, stri
 	if err != nil {
 		text = text + "\n" + err.Error()
 	}
-	low := strings.ToLower(text)
-	hit := false
-	for _, word := range []string{"timeout", "timed out", "unreachable", "no route", "not reachable", "超时", "不可达"} {
-		if strings.Contains(low, word) {
-			hit = true
-			break
-		}
-	}
-	if !hit {
+	focus := desktopMachineTimeoutFocus(text)
+	if focus < 0 {
 		return "", ""
 	}
-	host, port := desktopMachineConditionTarget(text)
+	host, port := desktopMachineConditionTarget(text, focus)
 	if host == "" {
 		return "", ""
 	}
@@ -78,18 +75,49 @@ func desktopMachineConditionForStep(action, out string, err error) (string, stri
 	return desktopMachineConditionClass, target
 }
 
-// desktopMachineConditionTarget reads the private address a step was about.
-func desktopMachineConditionTarget(text string) (string, int) {
-	loc := desktopPrivateTargetRe.FindStringSubmatch(text)
-	if len(loc) < 2 || loc[1] == "" {
+// desktopMachineTimeoutFocus is where the failure is described in the text.
+func desktopMachineTimeoutFocus(text string) int {
+	low := strings.ToLower(text)
+	for _, word := range desktopMachineTimeoutWords {
+		if at := strings.Index(low, word); at >= 0 {
+			return at
+		}
+	}
+	return -1
+}
+
+// desktopMachineConditionTarget reads the private address the failure was
+// about.
+//
+// The address that matters is the one the failure names, not the first one in
+// the text: one probe can touch several addresses (the gateway and the
+// machine behind it), and the check that comes later has to dial the machine
+// that did not answer.
+func desktopMachineConditionTarget(text string, focus int) (string, int) {
+	matches := desktopPrivateTargetRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
 		return "", 0
 	}
-	host := loc[1]
+	best := matches[0]
+	bestDist := -1
+	for _, m := range matches {
+		dist := focus - m[0]
+		if dist < 0 {
+			dist = -dist
+		}
+		if bestDist < 0 || dist < bestDist {
+			best, bestDist = m, dist
+		}
+	}
+	if len(best) < 6 || best[2] < 0 {
+		return "", 0
+	}
+	host := text[best[2]:best[3]]
 	port := 0
-	if len(loc) > 2 && loc[2] != "" {
-		port, _ = strconv.Atoi(loc[2])
-	} else if at := strings.Index(text, host); at >= 0 {
-		tail := text[at+len(host):]
+	if best[4] >= 0 && best[5] >= 0 {
+		port, _ = strconv.Atoi(text[best[4]:best[5]])
+	} else {
+		tail := text[best[3]:]
 		if len(tail) > 120 {
 			tail = tail[:120]
 		}
@@ -164,6 +192,14 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,
 	return nil
 }
 
+// desktopRecheckProbeBudget is how long one machine check may take.
+//
+// It is shorter than the wakeup handler's own budget on purpose: the probe
+// has to come back with a verdict (the machine is there, or it is not) so
+// the handler can plan the next check or ask the person. A probe that is cut
+// off half-way leaves the duty waiting for an answer it never got.
+const desktopRecheckProbeBudget = 30 * time.Second
+
 // desktopRecheckPayload is what a machine-condition check needs to know.
 type desktopRecheckPayload struct {
 	Blocker    string `json:"blocker"`
@@ -190,7 +226,12 @@ func desktopMachineConditionCleared(ctx context.Context, c agentservice.Commitme
 		InstanceID: strings.TrimSpace(payload.InstanceID),
 		SessionID:  c.SessionID,
 	}
-	rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	// The probe has to answer INSIDE the wakeup handler's budget (45s): a
+	// probe that is cut off mid-dial returns no verdict at all, and the
+	// duty then waits another whole cycle for an answer it could have
+	// had. Thirty seconds is enough for a dial on the person's own
+	// network and leaves the handler time to write the next check.
+	rctx, cancel := context.WithTimeout(ctx, desktopRecheckProbeBudget)
 	defer cancel()
 	host, port := desktopTargetHostPort(payload.Target)
 	if host == "" {

@@ -47,8 +47,8 @@ func TestMachineConditionParksTheDutyOnItsOwnCheck(t *testing.T) {
 	if got.NextAction != "waiting for the machine to come back" {
 		t.Fatalf("next action = %q", got.NextAction)
 	}
-	if strings.TrimSpace(got.OpenQuestion) == "" {
-		t.Fatal("the card must still say what it is waiting for")
+	if !strings.Contains(got.OpenQuestion, "我会自己复查") {
+		t.Fatalf("open question = %q, want the card to say the duty checks itself", got.OpenQuestion)
 	}
 	var checks int
 	if err := store.db.QueryRow("SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=?", c.ID, CommitmentBlockerRecheckReason).Scan(&checks); err != nil {
@@ -262,6 +262,62 @@ func TestPersonWaitIsNotTurnedIntoAMachineWait(t *testing.T) {
 	}
 	if got.WaitReason != CommitmentWaitUserInput {
 		t.Fatalf("wait reason = %q, want the person wait to stay", got.WaitReason)
+	}
+}
+
+// A duty that cannot check itself must not lie on the task list for good:
+// a machine wait with no check is a duty nobody wakes, because the waiting
+// reminder only covers the waits that wait for a person. The person is asked
+// instead.
+func TestMachineWaitAsksThePersonWhenTheCheckCannotBeScheduled(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+
+	// The count of checks cannot be read, so scheduling the check fails.
+	if _, err := store.db.Exec("DROP TABLE commitment_events"); err != nil {
+		t.Fatalf("drop the events table: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_broken", CommitmentID: c.ID, RunID: "run_broken", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{
+		ID:         "run_broken",
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		SessionID:  sess.ID,
+		Status:     RunStatusPaused,
+		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine"},
+	}
+	svc.parkMachineConditionCommitment(store, lease, run)
+
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.WaitReason != CommitmentWaitUserInput {
+		t.Fatalf("wait reason = %q, want the person asked: a machine wait with no check wakes nobody", got.WaitReason)
+	}
+}
+
+// The check belongs to the machine wait and to nothing else: a wakeup on any
+// other duty would wake a duty that is not waiting for a machine.
+func TestMachineCheckIsOnlyScheduledForAMachineWait(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+
+	// The fixture parks the commitment on the person, not on a machine.
+	if _, planned, err := svc.ScheduleMachineCheck(ctx, c.ID, "person_machine", inst.ID, "192.168.1.155:22"); err != nil {
+		t.Fatalf("ScheduleMachineCheck: %v", err)
+	} else if planned {
+		t.Fatal("a duty that waits for a person must not get a machine check")
+	}
+	var checks int
+	if err := store.db.QueryRow("SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=?", c.ID, CommitmentBlockerRecheckReason).Scan(&checks); err != nil {
+		t.Fatalf("count wakeups: %v", err)
+	}
+	if checks != 0 {
+		t.Fatalf("planned checks = %d, want 0", checks)
 	}
 }
 
