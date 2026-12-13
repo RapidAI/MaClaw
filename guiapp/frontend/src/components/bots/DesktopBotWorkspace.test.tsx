@@ -4945,6 +4945,59 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_multi', '继续用 InferX；先观察'));
     });
 
+    // The ticks of an answered question must not stay on the duty: the same
+    // option texts would be pre-selected the next time it asks, and the
+    // answer would go out as the old one without the person touching it.
+    it('clears the picked choices once the multi-choice answer is sent', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_multi', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: '这次要跑哪几个？',
+                    input_type: 'multi_choice',
+                    options: ['继续用 InferX', '换成本地路径', '先观察'],
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        fireEvent.click(await screen.findByTestId('desktop-bot-task-option-cmt_multi-0'));
+        expect((screen.getByTestId('desktop-bot-task-option-cmt_multi-0') as HTMLButtonElement).className).toContain('is-selected');
+        fireEvent.click(screen.getByTestId('desktop-bot-task-send-cmt_multi'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_multi', '继续用 InferX'));
+        await waitFor(() => expect((screen.getByTestId('desktop-bot-task-option-cmt_multi-0') as HTMLButtonElement).className).not.toContain('is-selected'));
+    });
+
+    // A question without choices still needs a door in the task row itself:
+    // the question is written out there, so the answer belongs next to it.
+    it('offers the free-text answer next to a question that has no choices', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_plain', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: { question: '现在发布，还是先存草稿？' },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const confirm = await screen.findByTestId('desktop-bot-task-confirm-cmt_plain');
+        expect(within(confirm).getByText('现在发布，还是先存草稿？')).toBeTruthy();
+        expect(within(confirm).getByTestId('desktop-bot-task-other-cmt_plain')).toBeTruthy();
+        // No choices to pick, so there is no choice list.
+        expect(screen.queryByTestId('desktop-bot-task-option-cmt_plain-0')).toBeNull();
+    });
+
     it('keeps an early result on the job that is still waiting for its id', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         let counter = 0;

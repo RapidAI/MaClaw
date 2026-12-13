@@ -7323,7 +7323,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             answer = typed.trim();
         }
         if (!answer || userIdRef.current !== userId) return;
-        await runCommitmentCommand(botId, row, () => AnswerDesktopBotCommitment(botId, row.commitment_id || '', answer), text.taskAnswered, () => markTaskAskResolved(botId, row, answer));
+        await runCommitmentCommand(botId, row, () => AnswerDesktopBotCommitment(botId, row.commitment_id || '', answer), text.taskAnswered, () => {
+            markTaskAskResolved(botId, row, answer);
+            clearTaskMultiPicks(row.commitment_id || '');
+        });
     };
 
     const reprioritizeCommitment = async (botId: string, row: DesktopBotActiveRunRow) => {
@@ -9944,6 +9947,20 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         if (changed) commit(botId, next);
     };
 
+    // A duty that asks again starts with no ticks. The picks of the previous
+    // question live under the duty's id, and the same option texts would
+    // otherwise still be ticked, so the next answer would go out as the old
+    // one without the person touching anything.
+    const clearTaskMultiPicks = (commitmentID: string) => {
+        if (!commitmentID) return;
+        setTaskMultiPicks(prev => {
+            if (!prev[commitmentID]) return prev;
+            const next = { ...prev };
+            delete next[commitmentID];
+            return next;
+        });
+    };
+
     // The person's answer to a held delegate. The decision is stamped on
     // the row only after Hub accepts it: marking earlier would let the
     // auto-continue scan fire its claim before the approve lands, lose the
@@ -11356,6 +11373,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const tone = commitmentTaskTone(row, rowFlags);
                                         const glyph = commitmentTaskGlyph(row, rowFlags);
                                         const stopLabel = queued || row.stale ? text.taskCancel : text.taskStop;
+                                        // The free-text door to the same question. With choices it is
+                                        // "another reply"; without them it is the only way to answer,
+                                        // so it is named plainly instead of hiding behind the row's
+                                        // own answer button.
+                                        const freeAnswerButton = (
+                                            <button
+                                                type="button"
+                                                className="desktop-bot-task__confirm-option desktop-bot-task__confirm-option--other"
+                                                data-testid={`desktop-bot-task-other-${row.commitment_id}`}
+                                                disabled={!!taskBusy[key]}
+                                                onClick={() => { void answerCommitment(selected.id, row); }}
+                                            >
+                                                <span>{pendingOptions.length > 0 ? text.taskOtherAnswer : text.taskAnswer}</span>
+                                            </button>
+                                        );
                                         const metaBits = [
                                             priority !== 0 ? text.taskPriorityShown(priority) : '',
                                             started ? `${text.taskStarted} ${started}` : '',
@@ -11421,7 +11453,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                                             <span>{option}</span>
                                                                         </button>
                                                                     ))}
-                                                                    {multiAsk ? (
+                                                                    {multiAsk && pendingOptions.length > 0 ? (
                                                                         <button
                                                                             type="button"
                                                                             className="desktop-bot-task__confirm-option desktop-bot-task__confirm-option--send"
@@ -11432,17 +11464,13 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                                             <span>{text.taskConfirmSend}</span>
                                                                         </button>
                                                                     ) : null}
-                                                                    <button
-                                                                        type="button"
-                                                                        className="desktop-bot-task__confirm-option desktop-bot-task__confirm-option--other"
-                                                                        data-testid={`desktop-bot-task-other-${row.commitment_id}`}
-                                                                        disabled={!!taskBusy[key]}
-                                                                        onClick={() => { void answerCommitment(selected.id, row); }}
-                                                                    >
-                                                                        <span>{text.taskOtherAnswer}</span>
-                                                                    </button>
+                                                                    {freeAnswerButton}
                                                                 </div>
-                                                            ) : null}
+                                                            ) : (
+                                                                <div className="desktop-bot-task__confirm-options" role="group" aria-label={text.taskConfirmTitle}>
+                                                                    {freeAnswerButton}
+                                                                </div>
+                                                            )}
                                                         </div>
                                                     ) : null}
                                                     {blocker ? <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-blocker">{blocker}</p> : null}
