@@ -168,13 +168,7 @@ CF_WEIGHT = 1.0
 
 def candidate_slice(state):
     """The dynamic candidate list for one state, in a stable order."""
-    cands = [("chat", ""), ("new", "")]
-    # "How far along is it" is only a question when something is running.
-    # With no task running there is no status to report, so the candidate
-    # is not on the table - the slice is rebuilt from the state, and the
-    # state says there is nothing to ask about.
-    if state:
-        cands.append(("status", ""))
+    cands = [("chat", ""), ("new", ""), ("status", "")]
     for t in state:
         for a in PER_TASK_ACTIONS:
             cands.append((a, t))
@@ -189,17 +183,6 @@ class Head(nn.Module):
         self.actions = nn.Parameter(torch.randn(len(ACTIONS), dim) * 0.02)
         self.mlp = nn.Sequential(nn.Linear(NSTATE, hidden), nn.ReLU(), nn.Linear(hidden, 1))
         self.bias = nn.Parameter(torch.zeros(len(ACTIONS)))
-        # The state gate: one offset per action and per running-state.
-        #
-        # The corpus says things the cosines cannot express: a fresh order
-        # and a continuation of the running task are the SAME sentence, and
-        # the only thing that separates them is whether something is
-        # running. "How far along is it" only makes sense while a task
-        # runs; "this belongs to the task that is already running" only
-        # makes sense while one runs. A table of per-action offsets over
-        # the running-state says exactly that, in a form the gradient can
-        # find.
-        self.gate = nn.Parameter(torch.zeros(len(ACTIONS), 2))
         self.register_buffer("mean", torch.zeros(dim))
         self.register_buffer("invscale", torch.ones(dim))
         if mean is not None:
@@ -253,11 +236,7 @@ class Head(nn.Module):
         oh = F.one_hot(A, num_classes=len(ACTIONS)).to(state.dtype)   # [B,K,7]
         state = torch.cat([state, f0b, glob, oh], dim=-1)     # [B,K,18]
         corr = self.mlp(state).squeeze(-1)       # [B,K]
-        # the gate is a property of the row, so every slot of the row
-        # reads the same column
-        gate_col = (n_slots > 0).to(torch.long).unsqueeze(1).expand(-1, A.shape[1])
-        gate = self.gate[A, gate_col]               # [B,K]
-        s = f0 + corr + self.bias[A] + gate
+        s = f0 + corr + self.bias[A]
         return s * M + (M - 1.0) * 1e4
 
 
@@ -338,25 +317,24 @@ def build_dataset():
             is_primary = bool(tid) and ins["state"] == [tid]
         else:
             is_primary = (not ins["state"]) and target == action
-        # A counterfactual row is a fresh order stated while something is
-        # running. The real ones carry the same invention as the teacher's:
-        # both say "the words look like an order, so it is an order, even
-        # with a task running". They are the only thing that keeps the
-        # state gate from turning into "a task is running, so everything
-        # is a continuation" - and they are also the only thing that can
-        # take the gate away again.
-        is_cf = bool(ins.get("source") == "real" and not is_primary) or bool(
-            ins.get("source") == "synthetic" and action == "new" and ins.get("state"))
         out.append({
             "utt": ins["utt"],
             "idx": ins["idx"],
-            "text": ins.get("text", ""),
             "u": u,
             "state": list(ins.get("state", [])),
             "cands": cands,
             "ids": ids,
             "target": ids.index(target),
-            "weight": float(ins.get("weight", 1.0)) * (CF_WEIGHT if is_cf else 1.0),
+            # The counterfactual rows are the ones that put a running task
+            # next to a fresh order and still say "new". They are the only
+            # thing that keeps the state gate from turning into "a task is
+            # running, so everything is a continuation", and they are also
+            # the only thing that can take the gate away again. How hard
+            # they push is a knob: the corpus says the person continued,
+            # and the counterfactuals are the model's own guess at the
+            # case the corpus does not cover.
+            "weight": float(ins.get("weight", 1.0)) * (
+                CF_WEIGHT if (ins.get("source") == "real" and not is_primary) else 1.0),
             "ambiguous": bool(ins.get("ambiguous")),
             "source": ins.get("source", "real"),
             "action": action,
@@ -589,37 +567,20 @@ def per_class(pred, gold, classes):
     return out
 
 
-def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=None,
-         gate_lr=None, corr_lr=None):
+def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=None):
     """One training phase over a fixed set of rows.
 
     probe_only trains the action probe and the bias alone - the shape of
     the fixed linear head. The correction has nothing to learn without a
     state, so it stays at its initialisation.
-
-    The state parts get their own learning rates. The probe's logits are
-    an order of magnitude larger than the correction it has to cancel, and
-    the fine-tune stage is short (a few thousand steps), so a single
-    shared rate leaves the correction and the gate stuck near zero - the
-    model then never learns what the state means, only what the words
-    mean.
     """
     if len(idx) == 0 or epochs <= 0:
         return model
     if probe_only:
-        opt = torch.optim.Adam([model.actions, model.bias], lr=lr, weight_decay=l2)
+        params = [model.actions, model.bias]
     else:
-        gate_ids = {id(model.gate)}
-        corr_ids = {id(p) for p in model.mlp.parameters()}
-        groups = []
-        probe = [p for p in model.parameters() if id(p) not in gate_ids and id(p) not in corr_ids]
-        groups.append({"params": probe, "lr": lr})
-        if corr_lr and corr_lr > 0:
-            corr = [p for p in model.parameters() if id(p) in corr_ids]
-            groups.append({"params": corr, "lr": corr_lr})
-        if gate_lr and gate_lr > 0:
-            groups.append({"params": [model.gate], "lr": gate_lr})
-        opt = torch.optim.Adam(groups, lr=lr, weight_decay=l2)
+        params = list(model.parameters())
+    opt = torch.optim.Adam(params, lr=lr, weight_decay=l2)
     g = torch.Generator(device="cpu").manual_seed(seed)
     for ep in range(epochs):
         model.train()
@@ -654,8 +615,7 @@ def train_stages(model, pk, items, cfg, seed, stage_epoch, stage_lr, probe_only=
         # and the head under-predicts "new" - which is the commonest thing
         # people say. The class weights undo the mix, not the content.
         cw = class_weights(pk, idx)
-    return fit(model, pk, idx, stage_epoch, stage_lr, cfg["l2"], seed, cw, probe_only,
-               gate_lr=cfg.get("gate_lr"), corr_lr=cfg.get("corr_lr"))
+    return fit(model, pk, idx, stage_epoch, stage_lr, cfg["l2"], seed, cw, probe_only)
 
 
 def train_real(model, pk, items, cfg, seed):
@@ -703,7 +663,7 @@ def train_real(model, pk, items, cfg, seed):
         if i in real_set:
             wmul[i] = cfg["real_weight"]
     return fit(model, pk, mix, cfg["finetune_epochs"], cfg["finetune_lr"], cfg["l2"], seed + 7,
-               None, False, wmul, gate_lr=cfg.get("gate_lr"), corr_lr=cfg.get("corr_lr"))
+               None, False, wmul)
 
 
 def main():
@@ -724,10 +684,6 @@ def main():
     ap.add_argument("--ported-in-state", type=int, default=0,
                     help="train the state stages on the ported corpus too "
                          "(its tasks are random, so it teaches the probe, not the state)")
-    ap.add_argument("--gate-lr", type=float, default=0.01,
-                    help="learning rate of the state gate")
-    ap.add_argument("--corr-lr", type=float, default=0.003,
-                    help="learning rate of the state correction")
     ap.add_argument("--balance", type=int, default=1,
                     help="class-balance the teacher corpus in the state stages")
     ap.add_argument("--cf-weight", type=float, default=1.0,
@@ -771,8 +727,6 @@ def main():
         "ported_in_state": args.ported_in_state,
         "balance": args.balance,
         "cf_weight": args.cf_weight,
-        "gate_lr": args.gate_lr,
-        "corr_lr": args.corr_lr,
     }
     folds = args.folds
     oof = {}
@@ -956,7 +910,6 @@ def main():
             "mlp2_w": final.mlp[2].weight.detach().cpu().numpy().flatten().tolist(),
             "mlp2_b": final.mlp[2].bias.detach().cpu().numpy().tolist(),
             "bias": final.bias.detach().cpu().numpy().tolist(),
-            "gate": final.gate.detach().cpu().numpy().tolist(),
             "mean": mean.numpy().tolist(),
             "invscale": invscale.numpy().tolist(),
         },
