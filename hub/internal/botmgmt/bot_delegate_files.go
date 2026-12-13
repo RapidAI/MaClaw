@@ -173,52 +173,63 @@ func delegateFilesBrief(body string, files []preparedDelegateFile, artifacts []s
 
 const wakeFilesCopiedMarker = "（信箱附件已经由 Hub 复制到你自己的桌面"
 
-// scheduleReportMailFiles copies a report's Hub-stored attachments onto the
-// target bot's materials folder in the background. Used when a live GUI owns
-// the mailbox wake (no xwake-), so a later person turn or Hub wake still
-// finds local paths. Idempotent with enrichWakeWithMailFiles.
-//
-// Must not take s.mu: callers (PostBotReportFromInstance) often hold the
-// service lock, and a Lock here deadlocks before their defer Unlock runs.
-func (s *Service) scheduleReportMailFiles(tenantID, userID string, note BotCrossNote) {
+// deliverReportMailFiles copies a report's Hub-stored attachments onto the
+// target bot's materials folder and rewrites Artifacts to those ~/素材 paths.
+// Returns the local paths (empty on miss). Callers must not hold s.mu. Runs
+// before kickDispatch so a wake/inbox that follows already sees local paths.
+func (s *Service) deliverReportMailFiles(tenantID, userID string, note BotCrossNote) []string {
 	if s == nil || len(note.Files) == 0 {
-		return
+		return nil
 	}
 	target := strings.TrimSpace(note.Target)
 	if target == "" {
-		return
+		return nil
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		rec, err := s.loadForUser(ctx, tenantID, userID)
-		if err != nil {
-			return
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return nil
+	}
+	var bot Bot
+	for _, b := range botsOwnedBy(rec.Bots, userID) {
+		if b.ID == target {
+			bot = b
+			break
 		}
-		var bot Bot
-		for _, b := range botsOwnedBy(rec.Bots, userID) {
-			if b.ID == target {
-				bot = b
-				break
-			}
+	}
+	if bot.ID == "" || botNone(bot) {
+		return nil
+	}
+	files, err := s.prepareDelegateFiles(ctx, tenantID, userID, bot, note)
+	if err != nil {
+		traceBot(target, "report_files", err, "note", note.ID)
+		return nil
+	}
+	s.rememberReportLocalArtifacts(tenantID, userID, note.ID, files)
+	arts := make([]string, 0, len(files))
+	for _, f := range files {
+		if p := strings.TrimSpace(f.Path); p != "" {
+			arts = append(arts, p)
 		}
-		if bot.ID == "" || botNone(bot) {
-			return
-		}
-		files, err := s.prepareDelegateFiles(ctx, tenantID, userID, bot, note)
-		if err != nil {
-			traceBot(target, "report_files", err, "note", note.ID)
-			return
-		}
-		// Point Artifacts at the receiver-local copies so an inbox read
-		// (GUI-owned wake, no wakeFilesBrief) names paths the bot can open.
-		s.rememberReportLocalArtifacts(tenantID, userID, note.ID, files)
-	}()
+	}
+	return arts
 }
 
-// rememberReportLocalArtifacts rewrites a report note's Artifacts to the
-// ~/素材 paths prepareDelegateFiles just wrote. Best-effort; a missed save
-// still leaves the bytes on the desktop.
+// scheduleReportMailFiles is the fire-and-forget form for paths that still
+// hold s.mu (PostBotCrossTalk). Prefer deliverReportMailFiles when unlocked.
+func (s *Service) scheduleReportMailFiles(tenantID, userID string, note BotCrossNote) {
+	if s == nil || len(note.Files) == 0 || strings.TrimSpace(note.Target) == "" {
+		return
+	}
+	go func() { _ = s.deliverReportMailFiles(tenantID, userID, note) }()
+}
+
+// rememberReportLocalArtifacts rewrites a note's Artifacts to the ~/素材
+// paths prepareDelegateFiles just wrote (reports and delegates). For
+// delegates it also rewrites Order/Text so a busy retry / GUI claim can
+// reuse the local paths without losing the sender-path substitution.
+// Best-effort; a missed save still leaves the bytes on the desktop.
 func (s *Service) rememberReportLocalArtifacts(tenantID, userID, noteID string, files []preparedDelegateFile) {
 	if s == nil || strings.TrimSpace(noteID) == "" || len(files) == 0 {
 		return
@@ -244,6 +255,16 @@ func (s *Service) rememberReportLocalArtifacts(tenantID, userID, noteID string, 
 	if n == nil || n.Owner != userID {
 		return
 	}
+	if n.Kind == "delegate" {
+		orig := append([]string(nil), n.Artifacts...)
+		body := strings.TrimSpace(firstNonEmptyString(n.Order, n.Text))
+		rewritten := delegateFilesBrief(body, files, orig)
+		if strings.TrimSpace(n.Order) != "" {
+			n.Order = rewritten
+		} else {
+			n.Text = rewritten
+		}
+	}
 	n.Artifacts = arts
 	_ = s.save(ctx, tenantID, rec)
 }
@@ -261,20 +282,54 @@ func (s *Service) enrichWakeWithMailFiles(ctx context.Context, tenantID, userID 
 		return
 	}
 	var prepared []preparedDelegateFile
-	var arts []string
 	for _, n := range notes {
+		// deliverReportMailFiles already rewrote Artifacts to ~/素材 — reuse
+		// them instead of uploading the same bytes again.
+		if local := noteLocalMaterialFiles(n); len(local) > 0 {
+			prepared = append(prepared, local...)
+			continue
+		}
 		files, err := s.prepareDelegateFiles(ctx, tenantID, userID, bot, n)
 		if err != nil {
 			traceBot(job.botID, "wake_files", err, "note", n.ID)
 			continue
 		}
 		prepared = append(prepared, files...)
-		arts = append(arts, n.Artifacts...)
+		s.rememberReportLocalArtifacts(tenantID, userID, n.ID, files)
 	}
 	if len(prepared) == 0 {
 		return
 	}
-	job.content = wakeFilesBrief(job.content, prepared, arts)
+	job.content = wakeFilesBrief(job.content, prepared, nil)
+}
+
+// noteLocalMaterialFiles reports that Artifacts already name receiver-local
+// materials paths for every attachment (post-deliverReportMailFiles).
+func noteLocalMaterialFiles(n BotCrossNote) []preparedDelegateFile {
+	if len(n.Files) == 0 || len(n.Artifacts) != len(n.Files) {
+		return nil
+	}
+	out := make([]preparedDelegateFile, 0, len(n.Files))
+	for i, a := range n.Artifacts {
+		a = strings.TrimSpace(a)
+		if !mailArtifactIsLocalMaterial(a) {
+			return nil
+		}
+		out = append(out, preparedDelegateFile{Name: n.Files[i].Name, Path: a, Size: int64(n.Files[i].Size)})
+	}
+	return out
+}
+
+func mailArtifactIsLocalMaterial(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	if strings.Contains(path, "素材") {
+		return true
+	}
+	lower := strings.ToLower(path)
+	return strings.Contains(lower, "/materials/") || strings.Contains(lower, "\\materials\\")
 }
 
 // wakeNotesWithFiles returns the waking bot and the subset of its wake notes

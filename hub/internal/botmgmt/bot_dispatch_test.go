@@ -173,16 +173,18 @@ func TestReportFilesCopyEvenWhenDispatchWakeIsSkipped(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, func() bool { return len(desk.uploads) == 1 })
+	if len(desk.uploads) != 1 {
+		t.Fatalf("uploads = %#v", desk.uploads)
+	}
 	up := desk.uploads[0]
 	if up.user != "alice" || !strings.HasPrefix(up.path, desktop.MaterialsRoot+"/") || string(up.body) != "png-gui" {
 		t.Fatalf("upload = %#v", up)
 	}
 	local := desktop.MaterialDisplayPath(up.path)
-	waitFor(t, func() bool {
-		box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, true)
-		return err == nil && len(box) == 1 && len(box[0].Artifacts) == 1 && box[0].Artifacts[0] == local
-	})
+	box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, true)
+	if err != nil || len(box) != 1 || len(box[0].Artifacts) != 1 || box[0].Artifacts[0] != local {
+		t.Fatalf("artifacts not rewritten to local path: %#v err=%v want %s", box, err, local)
+	}
 }
 
 // A worker report's PreferStore attachments must land on the waking router's
@@ -221,12 +223,12 @@ func TestHubCopiesWakeReportFilesOntoRouterDesktop(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool { return len(f.list()) == 1 })
-	// scheduleReportMailFiles and wake enrich both copy the same material
-	// path; either landing is enough as long as the wake names it.
-	if len(desk.uploads) < 1 {
+	// deliverReportMailFiles runs before kickDispatch; wake enrich reuses
+	// the ~/素材 Artifacts and must not upload again.
+	if len(desk.uploads) != 1 {
 		t.Fatalf("uploads = %#v", desk.uploads)
 	}
-	up := desk.uploads[len(desk.uploads)-1]
+	up := desk.uploads[0]
 	if up.user != "alice" || !strings.HasPrefix(up.path, desktop.MaterialsRoot+"/") || string(up.body) != "png-bytes" {
 		t.Fatalf("upload = %#v", up)
 	}

@@ -376,12 +376,19 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 	}
 	if job.kind == "delegate" && len(job.note.Files) > 0 {
 		// Own deadline: large PreferStore attachments must not eat admit time.
-		fctx, fcancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		var files []preparedDelegateFile
-		files, err = s.prepareDelegateFiles(fctx, tenantID, userID, job.targetBot, job.note)
-		fcancel()
-		if err == nil {
-			job.content = delegateFilesBrief(job.content, files, job.note.Artifacts)
+		// A busy retry undoes StartedAt and picks the same note again — reuse
+		// ~/素材 Artifacts from a prior prepare instead of re-uploading.
+		if local := noteLocalMaterialFiles(job.note); len(local) > 0 {
+			job.content = delegateFilesBrief(job.content, local, job.note.Artifacts)
+		} else {
+			fctx, fcancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			var files []preparedDelegateFile
+			files, err = s.prepareDelegateFiles(fctx, tenantID, userID, job.targetBot, job.note)
+			fcancel()
+			if err == nil {
+				job.content = delegateFilesBrief(job.content, files, job.note.Artifacts)
+				s.rememberReportLocalArtifacts(tenantID, userID, job.note.ID, files)
+			}
 		}
 	}
 	if err == nil && job.kind == "wake" {

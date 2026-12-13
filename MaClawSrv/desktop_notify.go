@@ -137,7 +137,9 @@ func desktopNotifyMain(ctx context.Context, request agentruntime.TurnRequest, ar
 	body["key"] = desktopMessageKey(runKey, kind, fmt.Sprint(body["target"]), text, fmt.Sprint(body["reply_to"]), strings.Join(artifacts, ","))
 	wait := 10 * time.Second
 	if _, ok := body["files"]; ok {
-		wait = 60 * time.Second
+		// Hub may copy PreferStore attachments onto the receiver desktop
+		// before answering (deliverReportMailFiles, up to ~2 min).
+		wait = 3 * time.Minute
 	}
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
@@ -489,7 +491,9 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 	}
 	wait := 10 * time.Second
 	if _, ok := body["files"]; ok {
-		wait = 60 * time.Second
+		// Hub copies delegate attachments onto the receiver before admit;
+		// PreferStore uploads plus desktop put can exceed a minute.
+		wait = 3 * time.Minute
 	}
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
