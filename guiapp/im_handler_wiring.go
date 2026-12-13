@@ -175,7 +175,8 @@ type IMMessageHandler struct {
 	semanticTrustedClock func(userID string) (string, error)
 	// semanticTrustedConfig is a host-owned test/runtime hook for managed
 	// agent-self config. It never switches provider/url/key/model.
-	semanticTrustedConfig func(userID string, maxIterations int, hasMax bool, thinkingMode string, hasThinking bool) (string, error)
+	semanticTrustedConfig      func(userID string, maxIterations int, hasMax bool, thinkingMode string, hasThinking bool) (string, error)
+	semanticTrustedUserProfile func(userID, action, dimension, value string) (string, error)
 	// semanticTrustedMemory is a host-owned test/runtime hook for managed
 	// agent memory. It never reads action/surgery/themes soup.
 	semanticTrustedMemory func(userID, content, query, id string) (string, error)

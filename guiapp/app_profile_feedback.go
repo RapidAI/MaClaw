@@ -69,6 +69,7 @@ func (a *App) RecordProfileFeedback(req ProfileFeedbackRequest) error {
 	if err := model.Save(); err != nil {
 		return err
 	}
+	a.syncProfileState(ownerID)
 	// 画像变了就推一份到 Hub（去抖、软失败）。
 	a.ScheduleProfileSync(ownerID)
 	return nil

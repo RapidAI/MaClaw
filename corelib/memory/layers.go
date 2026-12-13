@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // Desktop four-layer memory. The hot copy is this book. The same bytes are
@@ -36,6 +38,7 @@ const (
 	CosineReplaceAt   = 0.85
 
 	ProfileFullError   = "画像已有 100 条 / 4000 字。指出要合并的 id，或先 memory_forget。"
+	ProfileOffError    = "用户画像已关闭（MACLAW_PROFILE_MODE=off），未写入画像。"
 	ForgetMissingError = "没有这条。先 memory_search 核对原文再忘记。"
 	HelperProfileError = "帮手不写画像。"
 	HelperPrivateError = "不读别的帮手。"
@@ -69,6 +72,70 @@ func DesktopBook(owner string) *LayerBook {
 	b := NewLayerBook(owner)
 	actual, _ := desktopBooks.LoadOrStore(owner, b)
 	return actual.(*LayerBook)
+}
+
+// ClearDesktopBookProfile clears the profile layer (and memory/profile.md)
+// of a live DesktopBook if one is currently loaded for owner. It does not
+// create a new book when none exists.
+func ClearDesktopBookProfile(owner string) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		owner = "desktop-user"
+	}
+	if v, ok := desktopBooks.Load(owner); ok {
+		v.(*LayerBook).ClearProfile()
+	}
+}
+
+// ClearProfile removes all profile lines (active and replaced) from this book,
+// removes memory/profile.md if rooted, and deletes backed CategoryProfile
+// entries when a durable Store is attached.
+func (b *LayerBook) ClearProfile() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	var idsToDelete []string
+	store := b.store
+	storeOwner := b.storeOwner
+	if store != nil {
+		for _, line := range b.profile {
+			idsToDelete = append(idsToDelete, bookStoreEntryID(storeOwner, line.ID))
+		}
+		for _, line := range b.replaced {
+			idsToDelete = append(idsToDelete, bookStoreEntryID(storeOwner, line.ID))
+		}
+	}
+	b.profile = nil
+	b.replaced = nil
+	if b.helperID == "" {
+		b.files["memory/profile.md"] = ""
+		if strings.TrimSpace(b.root) != "" {
+			path := filepath.Join(b.root, filepath.FromSlash("memory/profile.md"))
+			_ = os.Remove(path)
+		}
+	}
+	b.excerpt = WrapDesktopMemory(b.bodyLocked(b.now()))
+	helpers := make([]*LayerBook, 0, len(b.helpers))
+	for _, h := range b.helpers {
+		helpers = append(helpers, h)
+	}
+	b.mu.Unlock()
+	for _, h := range helpers {
+		h.mu.Lock()
+		h.profile = nil
+		h.replaced = nil
+		if h.excerptReady {
+			h.excerpt = WrapDesktopMemory(h.bodyLocked(h.now()))
+		}
+		h.mu.Unlock()
+	}
+	if store != nil {
+		if len(idsToDelete) > 0 {
+			_ = store.UpdateEntriesAndDeleteIDs(nil, idsToDelete)
+		}
+		_, _ = store.ClearProfileEntries(storeOwner)
+	}
 }
 
 // ResetDesktopBooks drops every hot copy. Tests use it. A restart does the same.
@@ -223,6 +290,9 @@ func (b *LayerBook) Excerpt() string {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if user.ResolveProfileMode() == user.ProfileModeOff {
+		return WrapDesktopMemory(b.bodyLocked(b.now()))
+	}
 	if !b.excerptReady {
 		b.excerpt = WrapDesktopMemory(b.bodyLocked(b.now()))
 		b.excerptReady = true
@@ -231,6 +301,11 @@ func (b *LayerBook) Excerpt() string {
 }
 
 func (b *LayerBook) helperExcerpt() string {
+	if user.ResolveProfileMode() == user.ProfileModeOff {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return WrapDesktopMemory(b.bodyLocked(b.now()))
+	}
 	b.mu.Lock()
 	if b.excerptReady {
 		out := b.excerpt
@@ -288,7 +363,7 @@ func (b *LayerBook) helperRefreshExcerpt() string {
 
 // ProfileTexts are the current profile lines, in order.
 func (b *LayerBook) ProfileTexts() []string {
-	if b == nil {
+	if b == nil || user.ResolveProfileMode() == user.ProfileModeOff {
 		return nil
 	}
 	if b.helperID != "" && b.parent != nil {
@@ -350,6 +425,9 @@ func (b *LayerBook) Write(req WriteRequest) WriteResult {
 	}
 	if b.helperID != "" && strings.TrimSpace(req.Layer) == LayerProfile {
 		return WriteResult{Error: HelperProfileError}
+	}
+	if strings.TrimSpace(req.Layer) == LayerProfile && user.ResolveProfileMode() == user.ProfileModeOff {
+		return WriteResult{Error: ProfileOffError}
 	}
 	b.mu.Lock()
 	res := b.writeLocked(req)
@@ -481,6 +559,9 @@ func (b *LayerBook) Search(query, layer string) string {
 				entryLayer = LayerNote
 			}
 			if layer != "" && layer != entryLayer {
+				continue
+			}
+			if entryLayer == LayerProfile && user.ResolveProfileMode() == user.ProfileModeOff {
 				continue
 			}
 			text := normalizeMemoryText(stripMemorySecrets(e.Content))
@@ -988,6 +1069,9 @@ func (b *LayerBook) writeLocked(req WriteRequest) WriteResult {
 	}
 	switch req.Layer {
 	case LayerProfile:
+		if user.ResolveProfileMode() == user.ProfileModeOff {
+			return WriteResult{Error: ProfileOffError}
+		}
 		return b.writeLinesLocked(&b.profile, "p", text, now, req, true)
 	case LayerLog:
 		return b.writeLinesLocked(&b.logs, "l", text, now, req, false)
@@ -1114,11 +1198,13 @@ func (b *LayerBook) searchLocked(query, layer string, now time.Time, shared []me
 		profile = shared
 	}
 	base := b.homeBase()
-	for i, line := range profile {
-		add(base+"memory/profile.md", i+1, line.ID+" "+line.Text)
-	}
-	for i, line := range b.replaced {
-		add(base+"memory/profile.md", len(profile)+2+i, line.ID+" "+line.Text)
+	if user.ResolveProfileMode() != user.ProfileModeOff {
+		for i, line := range profile {
+			add(base+"memory/profile.md", i+1, line.ID+" "+line.Text)
+		}
+		for i, line := range b.replaced {
+			add(base+"memory/profile.md", len(profile)+2+i, line.ID+" "+line.Text)
+		}
 	}
 	for i, line := range b.logs {
 		add(base+"log/"+line.At.Format("2006-01")+".md", i+1, line.Text)
@@ -1143,8 +1229,10 @@ func (b *LayerBook) searchLocked(query, layer string, now time.Time, shared []me
 func (b *LayerBook) bodyLocked(now time.Time) string {
 	var buf strings.Builder
 	buf.WriteString("画像\n")
-	for _, line := range b.profile {
-		fmt.Fprintf(&buf, "- %s %s\n", line.ID, line.Text)
+	if user.ResolveProfileMode() != user.ProfileModeOff {
+		for _, line := range b.profile {
+			fmt.Fprintf(&buf, "- %s %s\n", line.ID, line.Text)
+		}
 	}
 	buf.WriteString("\n日志\n")
 	for _, line := range rankLogs(b.logs, b.profile, now) {

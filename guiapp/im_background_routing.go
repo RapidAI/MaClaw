@@ -146,7 +146,9 @@ func (h *IMMessageHandler) handleBackgroundIMRoute(msg IMUserMessage, providedLo
 	}
 
 	result := h.runAgentLoop(loopCtx, msg.UserID, systemPrompt, history, msg.Text, msg.Attachments, onProgress, nil, nil, nil, msg.MinIterations, msg.Platform)
-	h.runEvidenceCollection(msg.UserID, promptMessage)
+	if !imHostAuthoredTurnPlatform(msg.Platform) {
+		h.runEvidenceCollection(msg.UserID, msg.Text)
+	}
 
 	if result != nil && result.Error != "" {
 		loopCtx.SetLoopState(LoopStateFailed)

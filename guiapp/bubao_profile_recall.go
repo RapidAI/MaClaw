@@ -112,29 +112,6 @@ func bubaoProfileTabooKeyword(phrase string) string {
 	return user.TabooObjectKeyword(phrase)
 }
 
-// bubaoProfileEndsWithLatinWord 说这个取值是不是以一个拉丁词结尾。
-//
-// 「Python 写」剥掉尾部动作词后剩下「Python」—— 拉丁词，剥；「报告撰写」
-// 剥掉之后剩下「报告撰」—— 最后一个字是中文，不剥。
-func bubaoProfileEndsWithLatinWord(value string) bool {
-	runes := []rune(strings.TrimSpace(value))
-	for i := len(runes) - 1; i >= 0; i-- {
-		if bubaoProfileWordRune(runes[i]) {
-			return true
-		}
-		if !unicode.IsSpace(runes[i]) {
-			return false
-		}
-	}
-	return false
-}
-
-// bubaoProfileTabooStripRounds 是折词最多剥几轮。
-//
-// 六轮够把叠起来的功能词剥干净（「给我弄那种周报」要三层），又不会没完没
-// 了 —— 每一轮要么剥掉一点，要么直接收工。
-const bubaoProfileTabooStripRounds = 6
-
 // bubaoProfileTabooKeywords 把一整组雷区折成关键词。
 func bubaoProfileTabooKeywords(taboos []string) []string {
 	out := make([]string, 0, len(taboos))

@@ -7627,3 +7627,13 @@ export function UserProfileSnapshot() {
 export function ClearUserProfile() {
   return window['go']['main']['App']['ClearUserProfile']();
 }
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ResetUserProfileDimension.
+export function ResetUserProfileDimension(arg1) {
+  return window['go']['main']['App']['ResetUserProfileDimension'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go RemoveUserProfileValue.
+export function RemoveUserProfileValue(arg1, arg2) {
+  return window['go']['main']['App']['RemoveUserProfileValue'](arg1, arg2);
+}

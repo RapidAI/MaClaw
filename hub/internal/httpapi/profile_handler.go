@@ -96,7 +96,8 @@ type profileSyncUploadRequest struct {
 
 // ProfileBudgetRequest asks for N model calls from the shared daily budget.
 type ProfileBudgetRequest struct {
-	Calls int `json:"calls"`
+	Calls int    `json:"calls"`
+	Day   string `json:"day,omitempty"`
 }
 
 // ProfileBudgetView reports the shared daily model call budget.
@@ -116,10 +117,11 @@ func ProfileStatusHandler(identity *auth.IdentityService, baseDir string) http.H
 			return
 		}
 		scope := profileScopeFromRequest(r)
+		day := resolveProfileBudgetDay(r.URL.Query().Get("day"))
 		profileSyncFileMu.Lock()
 		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
 		profileSyncFileMu.Unlock()
-		writeJSON(w, http.StatusOK, profileSyncViewFromMeta(meta, path != "", principal, scope, baseDir))
+		writeJSON(w, http.StatusOK, profileSyncViewFromMetaForDay(meta, path != "", principal, scope, baseDir, day))
 	}
 }
 
@@ -177,13 +179,22 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
 			return
 		}
-		if ifMatch != "" && ifMatch != profileSyncCreateOnlyRevision && existing != nil && existingPath != "" &&
-			strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
-			// 拿的是过期的 revision → 409，同上。
-			writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
-				"cloud profile was updated on another device",
-				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
-			return
+		if ifMatch != "" && ifMatch != profileSyncCreateOnlyRevision {
+			if existing == nil || existingPath == "" {
+				// 服务端那份已经不在（比如被删掉）而客户端仍带着旧 revision → 409，
+				// 不能静默当成新建复活已删文档。
+				writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
+					"cloud profile was deleted or replaced",
+					map[string]any{"status": profileSyncViewFromMeta(nil, false, principal, scope, baseDir)})
+				return
+			}
+			if strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
+				// 拿的是过期的 revision → 409，同上。
+				writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
+					"cloud profile was updated on another device",
+					map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
+				return
+			}
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339)
@@ -284,7 +295,8 @@ func ClaimProfileModelCallHandler(identity *auth.IdentityService, baseDir string
 		if calls > profileModelCallDailyLimit {
 			calls = profileModelCallDailyLimit
 		}
-		view, err := claimProfileModelCalls(baseDir, principal, calls)
+		day := resolveProfileBudgetDay(req.Day)
+		view, err := claimProfileModelCallsForDay(baseDir, principal, calls, day)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "PROFILE_BUDGET_FAILED", err.Error())
 			return
@@ -317,8 +329,12 @@ func validateProfileSyncPayload(raw []byte) error {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return fmt.Errorf("payload is not a JSON object")
 	}
-	if _, ok := obj["dimensions"]; !ok {
+	dims, ok := obj["dimensions"]
+	if !ok {
 		return fmt.Errorf("payload must include dimensions")
+	}
+	if _, ok := dims.(map[string]any); !ok {
+		return fmt.Errorf("payload dimensions must be a JSON object")
 	}
 	return nil
 }
@@ -372,6 +388,10 @@ func profileSyncRevisionOf(raw []byte) string {
 }
 
 func profileSyncViewFromMeta(meta *profileSyncMeta, hasDocument bool, principal *auth.ViewerPrincipal, scope string, baseDir string) ProfileSyncView {
+	return profileSyncViewFromMetaForDay(meta, hasDocument, principal, scope, baseDir, profileBudgetDay())
+}
+
+func profileSyncViewFromMetaForDay(meta *profileSyncMeta, hasDocument bool, principal *auth.ViewerPrincipal, scope string, baseDir string, day string) ProfileSyncView {
 	view := ProfileSyncView{
 		Scope:          scope,
 		LimitBytes:     profileSyncMaxBytes,
@@ -383,7 +403,7 @@ func profileSyncViewFromMeta(meta *profileSyncMeta, hasDocument bool, principal 
 		view.OwnerUserEmail = principal.Email
 		view.TenantID = principal.TenantID
 	}
-	view.ModelCallsToday = profileModelCallsUsed(baseDir, principal)
+	view.ModelCallsToday = profileModelCallsUsedForDay(baseDir, principal, day)
 	if meta == nil || !hasDocument {
 		return view
 	}
@@ -404,6 +424,9 @@ func profileScopeFromRequest(r *http.Request) string {
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 	if scope == "" {
 		return profileDefaultScope
+	}
+	if len(scope) > 256 {
+		scope = scope[:256]
 	}
 	return scope
 }
@@ -532,6 +555,13 @@ func profileBudgetPath(baseDir string, principal *auth.ViewerPrincipal) string {
 }
 
 func loadProfileBudget(baseDir string, principal *auth.ViewerPrincipal) profileBudgetFile {
+	return loadProfileBudgetForDay(baseDir, principal, profileBudgetDay())
+}
+
+func loadProfileBudgetForDay(baseDir string, principal *auth.ViewerPrincipal, day string) profileBudgetFile {
+	if day == "" {
+		day = profileBudgetDay()
+	}
 	path := profileBudgetPath(baseDir, principal)
 	if path == "" {
 		return profileBudgetFile{}
@@ -544,8 +574,8 @@ func loadProfileBudget(baseDir string, principal *auth.ViewerPrincipal) profileB
 	if err := json.Unmarshal(data, &budget); err != nil {
 		return profileBudgetFile{}
 	}
-	if budget.Day != profileBudgetDay() {
-		return profileBudgetFile{Day: profileBudgetDay()}
+	if budget.Day != day {
+		return profileBudgetFile{Day: day}
 	}
 	return budget
 }
@@ -554,17 +584,51 @@ func profileBudgetDay() string {
 	return time.Now().UTC().Format("2006-01-02")
 }
 
+// resolveProfileBudgetDay validates an optional client-supplied local calendar
+// day (YYYY-MM-DD). To align daily resets with the user's local midnight while
+// preventing arbitrary past/future date spoofing, values within ±1 calendar day
+// of Hub's current UTC date are accepted; anything else falls back to Hub UTC.
+func resolveProfileBudgetDay(requested string) string {
+	requested = strings.TrimSpace(requested)
+	utcToday := time.Now().UTC()
+	fallback := utcToday.Format("2006-01-02")
+	if requested == "" {
+		return fallback
+	}
+	parsed, err := time.Parse("2006-01-02", requested)
+	if err != nil {
+		return fallback
+	}
+	utcMidnight := time.Date(utcToday.Year(), utcToday.Month(), utcToday.Day(), 0, 0, 0, 0, time.UTC)
+	diff := parsed.Sub(utcMidnight)
+	if diff < -24*time.Hour || diff > 24*time.Hour {
+		return fallback
+	}
+	return requested
+}
+
 // profileModelCallsUsed returns how many model calls the account used today.
 func profileModelCallsUsed(baseDir string, principal *auth.ViewerPrincipal) int {
+	return profileModelCallsUsedForDay(baseDir, principal, profileBudgetDay())
+}
+
+func profileModelCallsUsedForDay(baseDir string, principal *auth.ViewerPrincipal, day string) int {
 	// 读也要跟写串起来：Windows 上「原子写」是先删后改名（`writeWelcomeSyncFileAtomic`
 	// 的回退路径），读的人正好撞上那个窗口会看到文件不在 → 计数读成 0。
 	profileBudgetMu.Lock()
 	defer profileBudgetMu.Unlock()
-	return loadProfileBudget(baseDir, principal).Calls
+	return loadProfileBudgetForDay(baseDir, principal, day).Calls
 }
 
 // claimProfileModelCalls takes N calls from the shared daily budget.
 func claimProfileModelCalls(baseDir string, principal *auth.ViewerPrincipal, calls int) (ProfileBudgetView, error) {
+	return claimProfileModelCallsForDay(baseDir, principal, calls, profileBudgetDay())
+}
+
+func claimProfileModelCallsForDay(baseDir string, principal *auth.ViewerPrincipal, calls int, day string) (ProfileBudgetView, error) {
+	if day == "" {
+		day = profileBudgetDay()
+	}
 	path := profileBudgetPath(baseDir, principal)
 	if path == "" {
 		return ProfileBudgetView{}, fmt.Errorf("profile budget path is unavailable")
@@ -576,9 +640,9 @@ func claimProfileModelCalls(baseDir string, principal *auth.ViewerPrincipal, cal
 	// 都读到同一个旧计数，发出去的额度比记下来的多。
 	profileBudgetMu.Lock()
 	defer profileBudgetMu.Unlock()
-	budget := loadProfileBudget(baseDir, principal)
+	budget := loadProfileBudgetForDay(baseDir, principal, day)
 	if budget.Day == "" {
-		budget.Day = profileBudgetDay()
+		budget.Day = day
 	}
 	granted := 0
 	if budget.Calls < profileModelCallDailyLimit {

@@ -21,6 +21,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/experience/lifecycle"
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 	"github.com/RapidAI/CodeClaw/corelib/rerank"
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // Store provides persistent long-term memory storage.
@@ -1055,6 +1056,37 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("memory_store: delete entry: %w", err)
 	}
 	return nil
+}
+
+// ClearProfileEntries removes all CategoryProfile entries owned by ownerID
+// (plus shared empty-owner entries when ownerID is empty or desktop-user).
+func (s *Store) ClearProfileEntries(ownerID string) (int, error) {
+	if s == nil {
+		return 0, nil
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	includeEmpty := ownerID == "" || user.NormalizeOwnerID(ownerID) == user.DesktopOwnerID
+
+	s.mu.RLock()
+	var ids []string
+	for _, e := range s.entries {
+		if e.Category != CategoryProfile {
+			continue
+		}
+		eOwner := strings.TrimSpace(e.OwnerID)
+		if eOwner == ownerID || (includeEmpty && eOwner == "") {
+			ids = append(ids, e.ID)
+		}
+	}
+	s.mu.RUnlock()
+
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := s.UpdateEntriesAndDeleteIDs(nil, ids); err != nil {
+		return 0, fmt.Errorf("memory_store: clear profile entries: %w", err)
+	}
+	return len(ids), nil
 }
 
 // ProjectIndex returns the project index for search and listing.
@@ -2820,6 +2852,9 @@ func recallDynamicEntryAllowedWithExclusions(e Entry, category Category, project
 	if !e.IsActive() || !recallProjectEntryAllowed(e, projectLower) {
 		return false
 	}
+	if e.Category == CategoryProfile && user.ResolveProfileMode() == user.ProfileModeOff {
+		return false
+	}
 	if !recallBoundaryAllowed(e, projectLower, filterOwner) {
 		return false
 	}
@@ -2866,6 +2901,9 @@ func filterRecallDynamicCandidatesWithExclusions(candidates []recallScored, cate
 // all non-ScopeProject entries through.
 func recallDynamicEntryAllowedStrict(e Entry, category Category, projectLower, filterOwner string) bool {
 	if !e.IsActive() {
+		return false
+	}
+	if e.Category == CategoryProfile && user.ResolveProfileMode() == user.ProfileModeOff {
 		return false
 	}
 	// Multi-tenant owner filtering (same as non-strict).

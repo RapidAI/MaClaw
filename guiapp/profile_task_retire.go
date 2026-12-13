@@ -30,11 +30,29 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
-// retireTaskUserModelOnce 让启动时的扫描只跑一次。
-//
-// 扫描是「启动就做一次」的维护动作，不是每次调用都做一遍的（两处启动
-// 路径都会调 startProfileRuntime）。
-var retireTaskUserModelOnce sync.Once
+// retireTaskUserModelSweepMu/Done 让启动时的扫描在同一个数据目录里只跑一次，
+// 切数据目录后可复位重扫。
+var (
+	retireTaskUserModelSweepMu   sync.Mutex
+	retireTaskUserModelSweepDone bool
+)
+
+func runRetireTaskUserModelSweepOnce(fn func()) {
+	retireTaskUserModelSweepMu.Lock()
+	if retireTaskUserModelSweepDone {
+		retireTaskUserModelSweepMu.Unlock()
+		return
+	}
+	retireTaskUserModelSweepDone = true
+	retireTaskUserModelSweepMu.Unlock()
+	fn()
+}
+
+func resetRetireTaskUserModelSweep() {
+	retireTaskUserModelSweepMu.Lock()
+	retireTaskUserModelSweepDone = false
+	retireTaskUserModelSweepMu.Unlock()
+}
 
 // retireTaskUserModel 退休一个助手身份（任务级）的画像。
 //
@@ -70,21 +88,32 @@ func (a *App) retireTaskUserModel(ownerID string) error {
 		return fmt.Errorf("read retired owner profile: %w", err)
 	}
 	// 2. 汇总：并进桌面主档案。
+	mergedDesktop := false
 	if ok {
 		base := a.userModelForOwner(user.DesktopOwnerID)
 		if base != nil {
-			if _, err := base.MergeProfileInto(profile); err != nil {
+			n, err := base.MergeProfileInto(profile)
+			if err != nil {
 				return fmt.Errorf("merge retired owner profile: %w", err)
 			}
 			if err := base.Save(); err != nil {
 				return fmt.Errorf("save desktop profile after merge: %w", err)
 			}
+			mergedDesktop = n > 0
 		}
 	}
-	// 3. 队列搬家：用户说过但还没被抽取的话，搬进桌面主档案的队列 ——
-	//    直接删掉就是「把用户说过的话弄丢」（§18.3）。
-	if err := mergeRetiredBatchQueue(storePath+profileBatchQueueSuffix, a.userModelPath()+profileBatchQueueSuffix); err != nil {
+	// 3. 队列搬家：用户说过但还没被抽取的话，搬进桌面主档案的队列（同时同步进
+	//    已驻留内存的 desktop-user collector，避免下一次主对话落盘把它盖掉）。
+	movedObs, err := mergeRetiredBatchQueue(storePath+profileBatchQueueSuffix, a.userModelPath()+profileBatchQueueSuffix)
+	if err != nil {
 		log.Printf("[profile] retire batch queue move failed owner=%q: %v", ownerID, err)
+	} else if len(movedObs) > 0 {
+		a.evidenceCollectorsMu.Lock()
+		desktopCollector := a.evidenceCollectors[user.DesktopOwnerID]
+		a.evidenceCollectorsMu.Unlock()
+		if desktopCollector != nil {
+			desktopCollector.RestoreBatchQueue(movedObs)
+		}
 	}
 	// 4. 内存里那份先关掉：文件开着的话在 Windows 上删不掉（而且关之前
 	//    的保存会把刚删掉的东西写回来）。
@@ -92,6 +121,10 @@ func (a *App) retireTaskUserModel(ownerID string) error {
 	// 5. 回收本体。
 	if err := user.DeleteOwnerStore(storePath); err != nil {
 		return fmt.Errorf("delete retired owner store: %w", err)
+	}
+	if mergedDesktop {
+		a.syncProfileState(user.DesktopOwnerID)
+		a.ScheduleProfileSync(user.DesktopOwnerID)
 	}
 	return nil
 }
@@ -236,17 +269,19 @@ func taskPathOfOwnerID(ownerID string) string {
 		// 后台轮次身份（<目录>:task:<id>）—— 不是任务目录本身。
 		return ""
 	}
+	// 显式校验绝对路径：非路径形态的身份（如未来的辅助会话身份）绝不能因
+	// os.Stat 失败被误判成「已删除的任务目录」。
+	if !filepath.IsAbs(rest) {
+		return ""
+	}
 	return rest
 }
 
-// mergeRetiredBatchQueue 把一个身份的「还没被抽取的话」搬进另一个身份的队列。
-//
-// 任务没了不代表那些话该没 —— 直接删掉就是「把用户说过的话弄丢」
-// （§18.3）。搬进桌面主档案的队列，下一轮抽取就会把它们变成主档案里的
-// 结论 —— 这正是「汇总进主档案」的后半段。
-func mergeRetiredBatchQueue(src string, dst string) error {
+// mergeRetiredBatchQueue 把一个身份的「还没被抽取的话」搬进另一个身份的队列，
+// 并返回本次搬出的观察切片，供调用方同步回填已驻留内存的 collector。
+func mergeRetiredBatchQueue(src string, dst string) ([]user.BatchObservation, error) {
 	if src == "" || dst == "" {
-		return nil
+		return nil, nil
 	}
 	profileBatchQueueMu.Lock()
 	defer profileBatchQueueMu.Unlock()
@@ -254,14 +289,18 @@ func mergeRetiredBatchQueue(src string, dst string) error {
 	if len(observations) == 0 {
 		// 队列是空的 → 源文件可以删（里面没有用户的话）。
 		if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
-			return err
+			return nil, err
 		}
-		return nil
+		return nil, nil
 	}
 	existing := readProfileBatchQueue(dst)
 	combined := make([]user.BatchObservation, 0, len(existing)+len(observations))
 	combined = append(combined, existing...)
 	combined = append(combined, observations...)
+	const maxRetiredCombinedQueue = 50
+	if len(combined) > maxRetiredCombinedQueue {
+		combined = combined[len(combined)-maxRetiredCombinedQueue:]
+	}
 	doc := profileBatchQueueDoc{
 		OwnerID:      user.DesktopOwnerID,
 		Observations: combined,
@@ -269,19 +308,29 @@ func mergeRetiredBatchQueue(src string, dst string) error {
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := os.WriteFile(dst, data, 0o644); err != nil {
-		return err
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return nil, err
+	}
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return nil, err
 	}
 	// 源文件已经搬空了 → 删掉（否则它会一直躺着，下一轮又搬一次）。
 	if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
-		return err
+		return observations, err
 	}
-	return nil
+	return observations, nil
 }
 
-// closeUserModel 关闭并忘掉内存里那份画像。
+// closeUserModel 关闭并忘掉内存里那份画像（同时清理已缓存的 collector，
+// 防止其继续持有指向已关闭模型的指针）。
 //
 // 回收文件前必须先关：文件开着的话在 Windows 上删不掉。
 func (a *App) closeUserModel(ownerID string) {
@@ -289,6 +338,9 @@ func (a *App) closeUserModel(ownerID string) {
 		return
 	}
 	ownerID = user.NormalizeOwnerID(ownerID)
+	a.evidenceCollectorsMu.Lock()
+	delete(a.evidenceCollectors, ownerID)
+	a.evidenceCollectorsMu.Unlock()
 	a.userModelsMu.Lock()
 	model := a.userModels[ownerID]
 	delete(a.userModels, ownerID)

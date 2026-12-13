@@ -3745,6 +3745,22 @@ func (h *IMMessageHandler) semanticPlanForTurnWithContextAndClassificationAndAtt
 		Provides:               []tool.CapabilityProvision{{Capability: tool.CapabilityConfigManageSelf, Quality: 2}},
 		Effects:                []tool.EffectClass{tool.EffectSensitive}, Ready: true, ChannelScopes: semanticChannelScopes(channel),
 	})
+	defsByName[semanticTrustedUserProfileAdapter] = semanticTrustedUserProfileDefinition()
+	semanticSchemas[semanticTrustedUserProfileAdapter] = semanticTrustedUserProfileInvocationSchema()
+	userProfileAuthorization, err := tool.NewParameterAuthorization(semanticSchemas[semanticTrustedUserProfileAdapter])
+	if err != nil {
+		return nil, true, fmt.Errorf("authorize trusted user profile invocation schema: %w", err)
+	}
+	providers = append(providers, tool.ProviderSpec{
+		AdapterName: semanticTrustedUserProfileAdapter,
+		Binding: tool.ProviderBinding{
+			Kind: "builtin", ProviderID: "im", ImplementationID: semanticTrustedUserProfileImplementation,
+			SchemaDigest: tool.SchemaDigest([]byte(semanticTrustedUserProfileImplementation)),
+		},
+		ParameterAuthorization: userProfileAuthorization,
+		Provides:               []tool.CapabilityProvision{{Capability: tool.CapabilityProfileManageUser, Quality: 2}},
+		Effects:                []tool.EffectClass{tool.EffectSensitive}, Ready: true, ChannelScopes: semanticChannelScopes(channel),
+	})
 	defsByName[semanticTrustedMemoryAdapter] = semanticTrustedMemoryDefinition()
 	semanticSchemas[semanticTrustedMemoryAdapter] = semanticTrustedMemoryInvocationSchema()
 	memoryAuthorization, err := tool.NewParameterAuthorization(semanticSchemas[semanticTrustedMemoryAdapter])
@@ -4678,6 +4694,7 @@ func semanticHostContextConstraints(host semanticHostContext) []tool.RoutingCons
 			{"group:deny-knowledge.ingest.local", tool.CapabilityKnowledgeIngestLocal},
 			{"group:deny-knowledge.admin.maintenance", tool.CapabilityKnowledgeAdminMaintenance},
 			{"group:deny-config.manage.self", tool.CapabilityConfigManageSelf},
+			{"group:deny-profile.manage.user", tool.CapabilityProfileManageUser},
 			{"group:deny-memory.manage.agent", tool.CapabilityMemoryManageAgent},
 			{"group:deny-task.track.local", tool.CapabilityTaskTrackLocal},
 			{"group:deny-goal.manage.longrunning", tool.CapabilityGoalManageLongRunning},
@@ -4884,6 +4901,7 @@ func semanticUnpublishedManagedProvider(registered RegisteredTool, channel, dest
 		semanticUnpublishedLegacyWebSearchProvider,
 		semanticUnpublishedLegacyClockProvider,
 		semanticUnpublishedLegacyConfigProvider,
+		semanticUnpublishedLegacyUserProfileProvider,
 		semanticUnpublishedLegacyMemoryProvider,
 		semanticUnpublishedLegacyTaskProvider,
 		semanticUnpublishedLegacyGoalProvider,
@@ -5806,6 +5824,7 @@ var semanticPetitionableCapabilities = map[string]tool.CapabilityID{
 	"manage_schedule":                    tool.CapabilityScheduleAdministerLocal,
 	"schedule_dispatch":                  tool.CapabilityScheduleDispatchChannel,
 	"manage_config":                      tool.CapabilityConfigManageSelf,
+	"manage_user_model":                  tool.CapabilityProfileManageUser,
 	"mis_data":                           tool.CapabilityBusinessDataMIS,
 	"database":                           tool.CapabilityBusinessDataDatabase,
 	"database_query":                     tool.CapabilityBusinessDataRead,

@@ -220,7 +220,7 @@ var liftRules = []*regexp.Regexp{
 	// 「Python 那条禁令不算了」
 	regexp.MustCompile(`(.+?)\s*的?\s*(?:禁令|禁忌)\s*(?:不算|取消|作废|解除|不用了)`),
 	// 英文：「you can use Python again」「stop banning Python」
-	regexp.MustCompile(`(?i)(?:you|we|i)\s+can\s+(?:use\s+)?(.+?)\s+again\b`),
+	regexp.MustCompile(`(?i)(?:you|we|i)\s+can\s+(?:use\s+)?(.+?)\s+again\b`),
 	regexp.MustCompile(`(?i)(?:stop|drop|lift|remove)\s+(?:the\s+)?(?:ban|bans|banning|prohibition|prohibiting)\s+(?:on\s+|against\s+)?(.+)`),
 }
 
@@ -325,6 +325,24 @@ func negatedByTrailingBu(head string) bool {
 	return len(runes) >= 2 && runes[len(runes)-2] == '不'
 }
 
+// englishNegationPattern 认英文句子里的否定（如 "I don't use Python"、
+// "never use Docker"、"I am not a senior developer"）。
+//
+// "not only" 是肯定（与中文「不仅」同一把尺子），先剥掉再判。
+var (
+	englishNotOnlyPattern  = regexp.MustCompile(`(?i)\bnot\s+only\b`)
+	englishNegationPattern = regexp.MustCompile(`(?i)\b(?:don'?t|do\s+not|doesn'?t|does\s+not|didn'?t|did\s+not|won'?t|will\s+not|can'?t|cannot|never|no\s+longer|stop\s+using|avoid|not)\b`)
+)
+
+func negatedByEnglish(head string) bool {
+	trimmed := strings.TrimSpace(head)
+	if trimmed == "" {
+		return false
+	}
+	cleaned := englishNotOnlyPattern.ReplaceAllString(trimmed, " ")
+	return englishNegationPattern.MatchString(cleaned)
+}
+
 // correctionStanceHolds 说匹配点所在的那一小句算不算「往后的立场」。
 //
 // 两种情况不算：
@@ -348,20 +366,17 @@ func correctionStanceHolds(msg string, start int) bool {
 			return false
 		}
 	}
-	// 紧挨着的那个「不」也是否定 —— 与关键词路共用一把尺子（§19.65）。
-	if negatedByTrailingBu(head) {
+	// 紧挨着的那个「不」与英文否定同样算否定 —— 与关键词路共用一把尺子（§19.65）。
+	if negatedByTrailingBu(head) || negatedByEnglish(head) {
 		return false
 	}
 	return true
 }
 
-// clauseAt 取 msg 里 pos 所在的那一小句。
-//
-// 小句边界用 splitCorrectionClauses 那一套字符 —— 立场、否定、一次性都是
-// 按小句判的，边界口径必须一致。
-func clauseAt(msg string, pos int) string {
+// clauseSpanAt 返回 msg 里 pos 所在的那一小句及其起止字节偏移。
+func clauseSpanAt(msg string, pos int) (string, int, int) {
 	if pos < 0 || pos > len(msg) {
-		return ""
+		return "", -1, -1
 	}
 	best := 0
 	for _, clause := range splitCorrectionClauses(msg) {
@@ -372,24 +387,29 @@ func clauseAt(msg string, pos int) string {
 		start := best + idx
 		end := start + len(clause)
 		if pos >= start && pos <= end {
-			return clause
+			return clause, start, end
 		}
 		best = end
 	}
-	return ""
+	return "", -1, -1
+}
+
+// clauseAt 取 msg 里 pos 所在的那一小句。
+//
+// 小句边界用 splitCorrectionClauses 那一套字符 —— 立场、否定、一次性都是
+// 按小句判的，边界口径必须一致。
+func clauseAt(msg string, pos int) string {
+	clause, _, _ := clauseSpanAt(msg, pos)
+	return clause
 }
 
 // clauseHeadAt 取 msg 里 pos 所在小句中、pos 之前的那一段。
 func clauseHeadAt(msg string, pos int) string {
-	clause := clauseAt(msg, pos)
-	if clause == "" {
+	clause, start, _ := clauseSpanAt(msg, pos)
+	if clause == "" || start < 0 {
 		return ""
 	}
-	idx := strings.Index(msg, clause)
-	if idx < 0 {
-		return ""
-	}
-	head := pos - idx
+	head := pos - start
 	if head < 0 || head > len(clause) {
 		return ""
 	}

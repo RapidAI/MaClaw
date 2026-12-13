@@ -26,6 +26,10 @@ type ProfileTaskSuggestion struct {
 	ID string `json:"id"`
 	// Kind 是卡片的来路：project（本机项目，画像驱动）。
 	Kind string `json:"kind"`
+	// Class 是建议类别（schedule / finish / closeout / visible-result /
+	// recent-visible），点击卡片回流 suggestion_accepted 时传回后端映射为
+	// 规范的办事方式短语，避免把具体项目标题直接写进 work_patterns。
+	Class string `json:"class,omitempty"`
 	// Category 是它属于哪一类（8 类之一；D28：不新增类别）。
 	Category string `json:"category"`
 	// Title 一句话说清要做什么；Detail 一句话说清为什么是现在。
@@ -379,7 +383,9 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 		if bubaoProfileTaskProjectBlocked(project, taboos) {
 			continue
 		}
-		out = append(out, bubaoProfileTaskCard(profile, project, category, "", tone))
+		card := bubaoProfileTaskCard(profile, project, category, "", tone)
+		card.Source = "project"
+		out = append(out, card)
 		if len(out) >= 3 {
 			break
 		}
@@ -400,6 +406,7 @@ func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject,
 	return ProfileTaskSuggestion{
 		ID:          "project-" + bubaoProfileProjectKey(project),
 		Kind:        "project",
+		Class:       class,
 		Category:    category,
 		Title:       suggestion.Title,
 		Detail:      detail,
@@ -468,6 +475,12 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 	}
 	for _, card := range bubaoProfileTaskCards(profile, values, order[0], facts.Taboos, facts.tone()) {
 		parts = append(parts, card.Title)
+	}
+	if excluded := bubaoProfileExcludedCategories(facts.Taboos); len(excluded) > 0 {
+		parts = append(parts, fmt.Sprintf("排除分类：%s", strings.Join(excluded, "、")))
+	}
+	if len(facts.Taboos) > 0 {
+		parts = append(parts, fmt.Sprintf("雷区过滤：%s", strings.Join(facts.Taboos, "、")))
 	}
 	if len(parts) == 0 {
 		return

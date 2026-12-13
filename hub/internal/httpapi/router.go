@@ -1830,6 +1830,7 @@ func NewRouter(
 			mux.HandleFunc("POST /api/internal/cloud-agents/heartbeat", cloudSvc.ServeHeartbeat)
 			mux.HandleFunc("POST /api/internal/cloud-agents/stream", cloudAgentStream(rc, cloudSvc))
 			mux.HandleFunc("POST /api/internal/cloud-agents/llm/chat", cloudAgentLLMChat(hubDB, cloudSvc, identity, system, securitySvc, llmPromptCache))
+			mux.HandleFunc("GET /api/internal/cloud-agents/profile", cloudAgentProfile(hubDB, cloudSvc, profileSyncPackageDir))
 		}
 
 		// Admin routes (requireAdmin)

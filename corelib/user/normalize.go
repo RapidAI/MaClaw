@@ -1,6 +1,9 @@
 package user
 
-import "strings"
+import (
+	"strings"
+	"time"
+)
 
 // 取值种类（valueKind）决定一条取值归一成什么。
 //
@@ -70,10 +73,43 @@ func normalizeProfileValues(dimension string, values []string) []string {
 // normalizeDimensionValues 把一个维度快照里的取值按维度种类归一。
 //
 // 跨端合并要用：两边按同一把尺子算，「golang」与「Go」才是同一个东西。
+// 同时同步重键 ValueUpdatedAt 并去重 Values，免得归一后时刻表对不上键。
 func normalizeDimensionValues(dimension string, dim Dimension) Dimension {
 	dim.Value = normalizeProfileValue(dimension, dim.Value)
 	if len(dim.Values) > 0 {
-		dim.Values = normalizeProfileValues(dimension, dim.Values)
+		normalized := normalizeProfileValues(dimension, dim.Values)
+		dedup := make([]string, 0, len(normalized))
+		for _, v := range normalized {
+			dedup = mergeValues(dedup, v)
+		}
+		dim.Values = sortValues(dedup)
+		dim.Value = primaryValue(dim.Values)
+	}
+	if len(dim.ValueUpdatedAt) > 0 {
+		rekeyed := make(map[string]time.Time, len(dim.ValueUpdatedAt))
+		for raw, at := range dim.ValueUpdatedAt {
+			key := normalizeProfileValue(dimension, raw)
+			if key == "" {
+				continue
+			}
+			if prev, ok := rekeyed[key]; !ok || at.After(prev) {
+				rekeyed[key] = at
+			}
+		}
+		dim.ValueUpdatedAt = rekeyed
+	}
+	if len(dim.ValueClearedAt) > 0 {
+		rekeyed := make(map[string]time.Time, len(dim.ValueClearedAt))
+		for raw, at := range dim.ValueClearedAt {
+			key := normalizeProfileValue(dimension, raw)
+			if key == "" {
+				continue
+			}
+			if prev, ok := rekeyed[key]; !ok || at.After(prev) {
+				rekeyed[key] = at
+			}
+		}
+		dim.ValueClearedAt = rekeyed
 	}
 	return dim
 }

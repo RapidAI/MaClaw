@@ -9,10 +9,12 @@ package guiapp
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/memory"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
@@ -26,6 +28,8 @@ type UserProfileDimensionView struct {
 	Value string `json:"value"`
 	// Values 是多值维度的取值集合（单值维度为空数组）。
 	Values []string `json:"values"`
+	// MultiValue 表示该维度是否支持多值（前端用于渲染单条可删除标签，如雷区）。
+	MultiValue bool `json:"multi_value"`
 	// Confidence 是置信度 [0,1]。
 	Confidence float64 `json:"confidence"`
 	// UserConfirmed 表示这条是用户亲口说的（永不被自动推断覆盖、不过期）。
@@ -104,6 +108,7 @@ func (a *App) UserProfileSnapshot() (UserProfileSnapshot, error) {
 			Label:         user.DimensionLabel(name),
 			Value:         dim.DisplayValue(),
 			Values:        dim.Values,
+			MultiValue:    user.IsMultiDimension(name),
 			Confidence:    dim.Confidence,
 			UserConfirmed: dim.UserConfirmed,
 			Expired:       dim.IsExpired(now, user.DimensionTTL(name)),
@@ -170,7 +175,8 @@ func (a *App) ClearUserProfile() (UserProfileSnapshot, error) {
 			if _, ok, err := user.LocalProfileSnapshot(a.userModelPath(), ownerID); err != nil {
 				return UserProfileSnapshot{}, err
 			} else if !ok {
-				// 本机没有画像：没什么可清的，也不造一份出来。
+				// 本机没有 corelib/user 画像，但仍联动清理可能残留的 memory 画像。
+				a.clearMemoryProfileData(ownerID)
 				return a.UserProfileSnapshot()
 			}
 		}
@@ -192,6 +198,12 @@ func (a *App) ClearUserProfile() (UserProfileSnapshot, error) {
 	if err := model.Save(); err != nil {
 		return UserProfileSnapshot{}, fmt.Errorf("save cleared profile: %w", err)
 	}
+	// 批量抽取队列一并清掉（内存 + 磁盘）：否则清空之前积攒的对话会在下一次
+	// 满 10 轮或 /new 时被批量抽取重新写回，已清空的画像会复活。
+	a.clearProfileBatchQueue(ownerID, model)
+	// 与 corelib/memory 里的画像联动清理（CategoryProfile + memory/profile.md）：
+	// 两套画像保持同一清除口径，避免清空后旧记忆画像继续残留在上下文中。
+	a.clearMemoryProfileData(ownerID)
 	// 诊断面要立刻看得见「画像空了」：维度数与过期数是运行期状态，清空是
 	// 画像状态的一部分，两边得对上（§18.2）。
 	//
@@ -200,17 +212,146 @@ func (a *App) ClearUserProfile() (UserProfileSnapshot, error) {
 	// 这里不动它。
 	a.syncProfileState(ownerID)
 
+	// 云端那份单独推一趟（后台，不挡 UI）：推去抖是 2 分钟，用户刚点完
+	// 「清除」时云端那份还留着，用户会以为没删干净。
+	//
+	// 先触发（同步置 PendingPush=true）再采快照：这样返回的快照立刻反映
+	// 「同步中」，而不是滞后的旧状态。
+	a.pushClearedProfileToHub(ownerID, mode)
+
 	snapshot, err := a.UserProfileSnapshot()
 	if err != nil {
 		return UserProfileSnapshot{}, err
 	}
-	// 云端那份单独推一趟（后台，不挡 UI）：推去抖是 2 分钟，用户刚点完
-	// 「清除」时云端那份还留着，用户会以为没删干净。
-	//
-	// 推不推得成都不算失败 —— 本机已经删干净了，云端那份只是还没跟上。
-	// 结果写进运行期的同步状态（§18.2），设置页下一次读快照就能看见。
-	a.pushClearedProfileToHub(ownerID, mode)
 	return snapshot, nil
+}
+
+// ResetUserProfileDimension 清空单个画像维度并同步到云端，返回最新实况。
+func (a *App) ResetUserProfileDimension(dimension string) (UserProfileSnapshot, error) {
+	if a == nil {
+		return UserProfileSnapshot{}, fmt.Errorf("app unavailable")
+	}
+	canonical := user.CanonicalDimensionName(dimension)
+	if canonical == "" {
+		return UserProfileSnapshot{}, fmt.Errorf("unknown profile dimension: %s", strings.TrimSpace(dimension))
+	}
+	ownerID := desktopUserID
+	mode := user.ResolveProfileMode()
+	model, err := a.openExistingOrWritableUserModelForMutation(ownerID, mode)
+	if err != nil {
+		return UserProfileSnapshot{}, err
+	}
+	if model == nil {
+		return a.UserProfileSnapshot()
+	}
+	if err := model.ResetDimension(canonical); err != nil {
+		return UserProfileSnapshot{}, fmt.Errorf("reset profile dimension %s: %w", canonical, err)
+	}
+	if err := model.Save(); err != nil {
+		return UserProfileSnapshot{}, fmt.Errorf("save profile: %w", err)
+	}
+	a.syncProfileState(ownerID)
+	a.pushClearedProfileToHub(ownerID, mode)
+	return a.UserProfileSnapshot()
+}
+
+// RemoveUserProfileValue 从多值画像维度（如雷区/工具偏好/专长）中删除单条取值，
+// 写下值级删除墓碑并同步到云端，返回最新实况。
+func (a *App) RemoveUserProfileValue(dimension string, value string) (UserProfileSnapshot, error) {
+	if a == nil {
+		return UserProfileSnapshot{}, fmt.Errorf("app unavailable")
+	}
+	canonical := user.CanonicalDimensionName(dimension)
+	if canonical == "" {
+		return UserProfileSnapshot{}, fmt.Errorf("unknown profile dimension: %s", strings.TrimSpace(dimension))
+	}
+	val := strings.TrimSpace(value)
+	if val == "" {
+		return UserProfileSnapshot{}, fmt.Errorf("value is required")
+	}
+	ownerID := desktopUserID
+	mode := user.ResolveProfileMode()
+	model, err := a.openExistingOrWritableUserModelForMutation(ownerID, mode)
+	if err != nil {
+		return UserProfileSnapshot{}, err
+	}
+	if model == nil {
+		return a.UserProfileSnapshot()
+	}
+	ev := user.Evidence{
+		Observation: "settings removed: " + val,
+		Timestamp:   time.Now(),
+		Source:      "settings",
+	}
+	res, err := model.RemoveDimensionValue(canonical, val, ev)
+	if err != nil {
+		return UserProfileSnapshot{}, fmt.Errorf("remove profile value from %s: %w", canonical, err)
+	}
+	if len(res.Removed) > 0 {
+		if err := model.Save(); err != nil {
+			return UserProfileSnapshot{}, fmt.Errorf("save profile: %w", err)
+		}
+		a.syncProfileState(ownerID)
+		a.pushClearedProfileToHub(ownerID, mode)
+	}
+	return a.UserProfileSnapshot()
+}
+
+func (a *App) openExistingOrWritableUserModelForMutation(ownerID string, _ string) (*user.Model, error) {
+	if model := a.loadedUserModelForOwner(ownerID); model != nil {
+		return model, nil
+	}
+	// 删除/重置单维或单条取值时，本机若本来就没有画像存储，不凭空新建空库。
+	if _, ok, err := user.LocalProfileSnapshot(a.userModelPath(), ownerID); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, nil
+	}
+	opened, err := user.NewModelForOwner(a.userModelPath(), ownerID)
+	if err != nil {
+		return nil, fmt.Errorf("open user profile store: %w", err)
+	}
+	a.setUserModel(ownerID, opened)
+	return opened, nil
+}
+
+// clearProfileBatchQueue 清空某个 owner 内存与磁盘上的待抽取队列。
+func (a *App) clearProfileBatchQueue(ownerID string, model *user.Model) {
+	if a == nil {
+		return
+	}
+	normalized := user.NormalizeOwnerID(ownerID)
+	a.evidenceCollectorsMu.Lock()
+	collector := a.evidenceCollectors[normalized]
+	a.evidenceCollectorsMu.Unlock()
+	if collector != nil {
+		collector.ClearBatchQueue()
+	}
+	path := profileBatchQueuePathForModel(model)
+	if path == "" {
+		path = user.OwnerStorePath(a.userModelPath(), normalized) + profileBatchQueueSuffix
+	}
+	profileBatchQueueMu.Lock()
+	_ = os.Remove(path)
+	profileBatchQueueMu.Unlock()
+}
+
+// clearMemoryProfileData 联动清理 corelib/memory 中的 CategoryProfile 条目与
+// memory/profile.md 热副本，确保与 corelib/user 画像清除口径一致。
+func (a *App) clearMemoryProfileData(ownerID string) {
+	if a == nil {
+		return
+	}
+	memory.ClearDesktopBookProfile(ownerID)
+	a.memoryStoreMu.Lock()
+	ms := a.memoryStore
+	a.memoryStoreMu.Unlock()
+	if ms != nil {
+		_, _ = ms.ClearProfileEntries(ownerID)
+	}
+	if dir := strings.TrimSpace(a.GetDataDir()); dir != "" {
+		_ = os.Remove(filepath.Join(dir, "memory", "profile.md"))
+	}
 }
 
 // pushClearedProfileToHub 在后台把「删过」推上云端。

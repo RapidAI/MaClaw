@@ -67,12 +67,15 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 		return
 	}
 
-	// Increment turn counter for this user.
-	counterVal, _ := evidenceTurnCounters.LoadOrStore(userID, &atomic.Int64{})
+	// Increment turn counter for this user (normalized owner key).
+	ownerID := user.NormalizeOwnerID(userID)
+	counterVal, _ := evidenceTurnCounters.LoadOrStore(ownerID, &atomic.Int64{})
 	counter := counterVal.(*atomic.Int64)
 	turns := counter.Add(1)
 
 	// Launch async analysis — must not block the agent loop response.
+	// Flush batch every 10 turns sequentially in the SAME goroutine after
+	// Analyze + saveProfileBatchQueue so turn 10 is included and never races.
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -95,21 +98,13 @@ func (h *IMMessageHandler) runEvidenceCollection(userID, userMessage string) {
 		// 批量抽取是画像的主力采集路径（§2.5），这一批没抽出来就一直排着，
 		// 直到抽出来为止。
 		saveProfileBatchQueue(h.app, userID, collector)
-	}()
 
-	// Flush batch every 10 turns.
-	if turns%10 == 0 {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					fmt.Printf("[evidence_hook] panic in FlushBatch: %v\n", r)
-				}
-			}()
+		if turns%10 == 0 {
 			if _, err := h.flushEvidenceBatch(userID, h.profileEvidenceSummarizer(userID)); err != nil {
 				fmt.Printf("[evidence_hook] flush batch failed: %v\n", err)
 			}
-		}()
-	}
+		}
+	}()
 }
 
 // flushEvidenceBatch 把批量队列抽一遍：抽到的东西要留住，也要上云。
@@ -163,7 +158,9 @@ func saveProfileModel(app *App, ownerID string) {
 	}
 	if err := model.Save(); err != nil {
 		log.Printf("[profile] save failed owner=%q: %v", ownerID, err)
+		return
 	}
+	app.syncProfileState(ownerID)
 }
 
 // flushEvidenceOnSessionEnd flushes the evidence batch queue and resets the

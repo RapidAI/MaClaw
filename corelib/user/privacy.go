@@ -19,10 +19,13 @@ var localPathPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(^|[^a-z0-9])[a-z]:[\\/][^\s"'<>|]*`),
 	// UNC 路径：\\server\share\x
 	regexp.MustCompile(`\\\\[^\\/:\s"'<>|]+\\[^\s"'<>|]*`),
-	// 绝对 POSIX 路径：/home/me/x。至少两段，免得把「代码/文档」当成路径。
+	// 绝对 POSIX 路径：/home/me/x。至少两段，免得把「代码/文档」当成路径；
+	// 中文紧贴在前面也要认得出（「别再改/home/me/secret」），同时排除
+	// "http://a/b" 与普通英文词中斜杠。
+	regexp.MustCompile(`(^|[\s"'(\[]|[^\x00-\x7f])(?:/[a-zA-Z0-9._-]+){2,}`),
 	regexp.MustCompile(`(^|[\s"'(\[])(?:/[^\s"'<>/]+){2,}`),
-	// 家目录相对路径：~/projects/x
-	regexp.MustCompile(`(^|[\s"'(\[])~/[^\s"'<>|]*`),
+	// 家目录相对路径：~/projects/x（允许中文紧贴，如「放到~/Desktop/x」）
+	regexp.MustCompile(`(^|[\s"'(\[]|[^\x00-\x7f])~/[^\s"'<>|]*`),
 }
 
 // ContainsLocalPath says whether the text carries a local path.
@@ -71,6 +74,22 @@ func StripLocalPaths(dim Dimension) (Dimension, bool) {
 	} else if ContainsLocalPath(dim.Value) {
 		cleaned.Value = ""
 	}
+	// 取值级时刻表也要过一遍路径筛：键是原始取值，带本机路径的键同样
+	// 不能跟着上云（§4.6）。
+	if len(dim.ValueUpdatedAt) > 0 {
+		kept := make(map[string]time.Time, len(dim.ValueUpdatedAt))
+		for key, at := range dim.ValueUpdatedAt {
+			if ContainsLocalPath(key) {
+				continue
+			}
+			kept[key] = at
+		}
+		if len(kept) > 0 {
+			cleaned.ValueUpdatedAt = kept
+		} else {
+			cleaned.ValueUpdatedAt = nil
+		}
+	}
 	// 逐值墓碑表也要过一遍路径筛（§19.109）：墓碑的键是折词后的关键词，
 	// 而雷区取值里可能有本机路径（「别再改 D:/work/x」）—— 墓碑带着路径
 	// 上云，等于把目录结构交给了服务端（§4.6）。
@@ -82,10 +101,14 @@ func StripLocalPaths(dim Dimension) (Dimension, bool) {
 			}
 			kept[key] = at
 		}
-		cleaned.ValueClearedAt = kept
+		if len(kept) > 0 {
+			cleaned.ValueClearedAt = kept
+		} else {
+			cleaned.ValueClearedAt = nil
+		}
 	}
 
-	if cleaned.DisplayValue() == "" && len(cleaned.Evidence) == 0 {
+	if cleaned.DisplayValue() == "" && len(cleaned.Evidence) == 0 && len(cleaned.ValueClearedAt) == 0 {
 		return cleaned, false
 	}
 	return cleaned, true

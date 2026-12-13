@@ -3517,7 +3517,7 @@ func (a *App) startProfileRuntime() {
 	// 启动时扫一遍，任务目录已经不在的那些汇总进主档案然后删掉。
 	//
 	// **只跑一次**：两处启动路径都会调这里。
-	retireTaskUserModelOnce.Do(func() { a.sweepRetiredTaskUserModels() })
+	runRetireTaskUserModelSweepOnce(func() { a.sweepRetiredTaskUserModels() })
 }
 
 func (a *App) finishDomReady(ctx context.Context) {
@@ -7427,13 +7427,22 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 		codingKnowledgeStoreMu.Unlock()
 	}
 	a.saveAndCloseUserModel("data_dir_change")
-	// 诊断状态是**路径绑定**的：换数据目录后，上一个目录的画像实况
-	// （维度数、画像是否存在、上次同步时刻）全部作废 —— 留着的话，
-	// doctor 报的是旧目录的画像，欢迎页层 2 也按旧状态判断（§18.2）。
+	// 诊断状态与路径绑定的画像运行态一并复位：换数据目录后，旧目录的画像实况、
+	// 去抖推送定时器、lastPull 冷却、布宝卡缓存、轮次计数与退休扫描闩全部作废。
+	a.resetProfileSyncStateForDataDirChange()
 	user.ResetSyncState()
+	user.DefaultModelCallBudget.Reset()
 	a.evidenceCollectorsMu.Lock()
 	a.evidenceCollectors = nil
 	a.evidenceCollectorsMu.Unlock()
+	evidenceTurnCounters.Range(func(k, _ any) bool {
+		evidenceTurnCounters.Delete(k)
+		return true
+	})
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = nil
+	bubaoProfileState.Unlock()
+	resetRetireTaskUserModelSweep()
 	a.templateManager = nil
 	if a.projectTabSessionPersist != nil {
 		_ = a.projectTabSessionPersist.Close()

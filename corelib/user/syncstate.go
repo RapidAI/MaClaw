@@ -156,11 +156,15 @@ func (s *SyncState) setProfilePresence(ownerID string, mutate func(*ProfilePrese
 	s.ProfileOwners = next
 }
 
-// ProfileCallDay returns the UTC day key the daily model call budget uses.
+// ProfileCallDay returns the calendar day key (YYYY-MM-DD) the daily model call
+// budget uses.
 //
-// 账号级计数存在 Hub 上，Hub 用的也是这个口径（Hub 的 `profileBudgetDay`）。
+// 口径按调用方传入时间的自然日（本机运行传 `time.Now()` 即用户所在时区自然日；
+// 测试传指定时区 `time.Date` 时亦保持确定性）。与 Hub 同步时客户端一并传给
+// `POST /api/profile/budget` 和 `GET /api/profile/status?day=...`，Hub 在 ±1 天
+// 校验窗内采信，两端对齐自然日零点重置。
 func ProfileCallDay(now time.Time) string {
-	return now.UTC().Format("2006-01-02")
+	return now.Format("2006-01-02")
 }
 
 // ModelCallsTodayCount 返回这个账号**今天**用掉了几份额度。

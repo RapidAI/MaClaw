@@ -104,6 +104,7 @@ var semanticToolsSearchInventory = []semanticToolsSearchEntry{
 	{"session_search", "Search session history and audit records.", "session.search"},
 	{"manage_template", "Manage session templates.", "template.manage"},
 	{"manage_config", "Read or update assistant configuration.", "config.manage"},
+	{"manage_user_model", "View, correct, reset, or remove items from the user profile.", tool.CapabilityProfileManageUser},
 	{"send_to_im", "Deliver a file to a specified IM target.", "artifact.deliver.specified_target"},
 	{"send_im_text", "Send a text message to a specified IM target.", tool.CapabilityMessageSendIM},
 	{"list_sessions", "List sessions.", "session.list"},

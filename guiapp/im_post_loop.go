@@ -92,7 +92,9 @@ func (h *IMMessageHandler) schedulePostLoopSideEffects(msg IMUserMessage, loopCt
 			}
 			log.Printf("[post-loop] done user=%s duration=%s workflow=%v", msg.UserID, time.Since(startedAt).Round(time.Millisecond), workflowAgentLoop)
 		}()
-		h.runEvidenceCollection(msg.UserID, msg.Text)
+		if !imHostAuthoredTurnPlatform(msg.Platform) {
+			h.runEvidenceCollection(msg.UserID, msg.Text)
+		}
 		// V2 capture already done synchronously above; skip in goroutine to avoid double-recording.
 		if !skipWorkflowDocCapture && !(workflowAgentLoop && h.isWorkflowV2Active(ownerID)) {
 			h.captureWorkflowDocAfterAgentLoop(msg, loopCtx, &respSnapshot, workflowAgentLoop)

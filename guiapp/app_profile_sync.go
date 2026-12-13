@@ -349,6 +349,8 @@ func (a *App) recordProfileSyncResult(direction string, ownerID string, status P
 			// 记成「有/没有」而不是「有就置真」：Hub 上那份删掉了，这一半要能复位
 			// （以前永不复位）。拉失败时不改 —— 那时候是**不知道**，不是「没有」。
 			state.SetProfileHub(ownerID, status.HasDocument)
+		} else if direction == "push" && err == nil && status.Error == "" && status.LoggedIn {
+			state.SetProfileHub(ownerID, true)
 		}
 		if direction == "push" {
 			state.LastPushAt = time.Now()
@@ -366,7 +368,7 @@ func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, er
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
-	path := "/api/profile/status?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
+	path := "/api/profile/status?scope=" + url.QueryEscape(profileCloudScope(req.Scope)) + "&day=" + url.QueryEscape(user.ProfileCallDay(time.Now()))
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodGet, path, nil)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -703,16 +705,18 @@ func (a *App) ClaimProfileModelCall(request ProfileSyncRequest) (granted bool, r
 	if err != nil {
 		return false, false
 	}
-	payload, _ := json.Marshal(map[string]any{"calls": 1})
+	day := user.ProfileCallDay(time.Now())
+	payload, _ := json.Marshal(map[string]any{"calls": 1, "day": day})
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPost, "/api/profile/budget", payload)
 	if err != nil || statusCode < 200 || statusCode >= 300 {
 		return false, false
 	}
 	var budget struct {
-		Used      int `json:"used"`
-		Limit     int `json:"limit"`
-		Granted   int `json:"granted"`
-		Remaining int `json:"remaining"`
+		Day       string `json:"day"`
+		Used      int    `json:"used"`
+		Limit     int    `json:"limit"`
+		Granted   int    `json:"granted"`
+		Remaining int    `json:"remaining"`
 	}
 	if err := json.Unmarshal(body, &budget); err != nil {
 		return false, false
@@ -720,7 +724,7 @@ func (a *App) ClaimProfileModelCall(request ProfileSyncRequest) (granted bool, r
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.HubReachable = true
 		state.ModelCallsToday = budget.Used
-		state.ModelCallsDay = user.ProfileCallDay(time.Now())
+		state.ModelCallsDay = day
 	})
 	return budget.Granted > 0, true
 }
@@ -746,7 +750,7 @@ func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
 			//
 			// 带删除标记的维度值与证据本来就是空的（ResetDimension 清了），
 			// StripLocalPaths 判 keep=false；这里按删除标记兜住。
-			if dim.ClearedAt == nil {
+			if dim.ClearedAt == nil && len(cleaned.ValueClearedAt) == 0 {
 				continue
 			}
 		}
@@ -787,11 +791,13 @@ func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 		return false, err
 	}
 	diverged := false
+	seenRemote := make(map[string]bool, len(doc.Dimensions))
 	for name, incoming := range doc.Dimensions {
 		canonical := user.CanonicalDimensionName(name)
 		if canonical == "" {
 			continue
 		}
+		seenRemote[canonical] = true
 		if err := model.MergeDimension(canonical, incoming); err != nil {
 			continue
 		}
@@ -803,6 +809,25 @@ func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 			diverged = true
 		}
 	}
+	// 远端文档里根本没有、但本机有内容（或删除/墓碑标记）的维度同样算差着，
+	// 合并后需要回推上云。
+	if !diverged {
+		profile := model.GetProfile()
+		for _, name := range user.DimensionNames {
+			if seenRemote[name] {
+				continue
+			}
+			dim, ok := user.ProfileDimension(profile, name)
+			if !ok {
+				continue
+			}
+			cleaned, keep := user.StripLocalPaths(dim)
+			if keep || dim.ClearedAt != nil || len(cleaned.ValueClearedAt) > 0 {
+				diverged = true
+				break
+			}
+		}
+	}
 	if err := model.Save(); err != nil {
 		return false, err
 	}
@@ -811,6 +836,20 @@ func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 
 // dimensionDiverged 说合并之后本机这一维与云端那份还差着。
 func dimensionDiverged(local user.Dimension, remote user.Dimension) bool {
+	if local.UserConfirmed != remote.UserConfirmed {
+		return true
+	}
+	if (local.ClearedAt != nil) != (remote.ClearedAt != nil) {
+		return true
+	}
+	if len(local.ValueClearedAt) != len(remote.ValueClearedAt) {
+		return true
+	}
+	for k := range local.ValueClearedAt {
+		if _, ok := remote.ValueClearedAt[k]; !ok {
+			return true
+		}
+	}
 	localValues := profileDimensionValueSet(local)
 	remoteValues := profileDimensionValueSet(remote)
 	if len(localValues) != len(remoteValues) {
@@ -822,6 +861,23 @@ func dimensionDiverged(local user.Dimension, remote user.Dimension) bool {
 		}
 	}
 	return false
+}
+
+// resetProfileSyncStateForDataDirChange stops pending debounce timers and drops
+// path-bound per-owner sync state (lastPull / revision) when DataDir changes.
+func (a *App) resetProfileSyncStateForDataDirChange() {
+	if a == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	for _, st := range a.profileSyncOwners {
+		if st != nil && st.trailing != nil {
+			st.trailing.Stop()
+			st.trailing = nil
+		}
+	}
+	a.profileSyncOwners = nil
+	a.profileSyncMu.Unlock()
 }
 
 // profileDimensionValueSet 把一维的取值摊平成一个集合（去重、排序）。

@@ -70,8 +70,14 @@ const (
 	CapabilityKnowledgeIngestLocal      CapabilityID = "knowledge.ingest.local"
 	CapabilityKnowledgeAdminMaintenance CapabilityID = "knowledge.admin.maintenance"
 	CapabilityConfigManageSelf          CapabilityID = "config.manage.self"
-	CapabilitySecurityAuditRead         CapabilityID = "security.audit.read"
-	CapabilityTemplateManageSession     CapabilityID = "template.manage.session"
+	// CapabilityProfileManageUser manages the dialectic user profile
+	// (view, correct, reset, remove) for the current principal. Split from
+	// CapabilityConfigManageSelf so managed turns can inspect or correct
+	// user profile dimensions through a closed host adapter without
+	// exposing agent-config/provider fields.
+	CapabilityProfileManageUser     CapabilityID = "profile.manage.user"
+	CapabilitySecurityAuditRead     CapabilityID = "security.audit.read"
+	CapabilityTemplateManageSession CapabilityID = "template.manage.session"
 	// SQL data-source access and MIS form transactions are separate outcomes.
 	// Read is shared by both query projections; Database owns SQL profiles,
 	// connections and writes; MIS owns business-form operations.
@@ -327,6 +333,11 @@ func BuiltinCapabilityOntology() []CapabilityDescriptor {
 		{
 			ID: CapabilityConfigManageSelf, Version: "v1", Owner: builtinCapabilityOntologyOwner,
 			Summary: "Change the agent's own configuration, provider, or runtime limits.",
+			Effects: []EffectClass{EffectSensitive},
+		},
+		{
+			ID: CapabilityProfileManageUser, Version: "v1", Owner: builtinCapabilityOntologyOwner,
+			Summary: "View, correct, reset, or remove dimensions in the current user's profile.",
 			Effects: []EffectClass{EffectSensitive},
 		},
 		{

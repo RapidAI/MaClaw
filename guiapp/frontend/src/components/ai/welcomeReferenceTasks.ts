@@ -96,6 +96,7 @@ export const REFERENCE_TASK_SUGGESTIONS: Record<ReferenceTaskCategory, readonly 
 export type ProfileTaskSuggestionCard = {
     id?: string;
     kind?: string;
+    class?: string;
     category?: string;
     title?: string;
     detail?: string;

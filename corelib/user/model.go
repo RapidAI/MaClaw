@@ -3,6 +3,7 @@ package user
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -506,7 +507,8 @@ func (m *Model) resetDimensionLocked(name string) {
 	dim.Evidence = nil
 	dim.UserConfirmed = false
 	dim.UpdatedAt = time.Time{}
-	// 整条维度删了 → 逐值墓碑也一并清掉（维度级删除标记已经说清这件事）。
+	// 整条维度删了 → 取值级时刻表与逐值墓碑一并清掉，免得旧取值残留或上云。
+	dim.ValueUpdatedAt = nil
 	dim.ValueClearedAt = nil
 	dim.ExpiredAt = nil
 	clearedAt := time.Now()
@@ -755,14 +757,24 @@ func (m *Model) RemoveDimensionValue(dimension string, value string, evidence Ev
 //
 // 返回：本机留下的取值、对方留下的取值、合成后的墓碑表。
 func reconcileValueTombstones(dimension string, local Dimension, incoming Dimension) ([]string, []string, map[string]time.Time) {
-	tombstones := copyValueUpdatedAt(local.ValueClearedAt)
-	if len(incoming.ValueClearedAt) > 0 && tombstones == nil {
-		tombstones = make(map[string]time.Time, len(incoming.ValueClearedAt))
-	}
-	for key, at := range incoming.ValueClearedAt {
+	var tombstones map[string]time.Time
+	mergeTombstone := func(raw string, at time.Time) {
+		key := valueMatchKey(dimension, raw)
+		if key == "" {
+			return
+		}
+		if tombstones == nil {
+			tombstones = make(map[string]time.Time)
+		}
 		if current, ok := tombstones[key]; !ok || at.After(current) {
 			tombstones[key] = at
 		}
+	}
+	for key, at := range local.ValueClearedAt {
+		mergeTombstone(key, at)
+	}
+	for key, at := range incoming.ValueClearedAt {
+		mergeTombstone(key, at)
 	}
 	localValues := dimensionValueSet(local)
 	incomingValues := dimensionValueSet(incoming)
@@ -848,16 +860,23 @@ func (m *Model) Close() error {
 // Only non-empty, non-expired dimensions are included.
 func (m *Model) FormatForPrompt() string {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	profile := m.profile
+	m.mu.RUnlock()
+	return FormatProfileForPrompt(profile)
+}
 
+// FormatProfileForPrompt formats a Profile snapshot for system prompt
+// injection. Only non-empty, non-expired dimensions (and fresh values within
+// per-dimension caps) are included.
+func FormatProfileForPrompt(profile Profile) string {
 	var sb strings.Builder
 	sb.WriteString("## User Profile\n\n")
 
 	hasContent := false
 	now := time.Now()
 	for _, name := range DimensionNames {
-		dim := m.getDimension(name)
-		if dim == nil {
+		dim, ok := ProfileDimension(profile, name)
+		if !ok {
 			continue
 		}
 		if dim.IsExpired(now, DimensionTTL(name)) {
@@ -886,6 +905,51 @@ func (m *Model) FormatForPrompt() string {
 	}
 
 	return sb.String()
+}
+
+// ParseProfileSyncDocument decodes a Hub cloud profile document JSON
+// (`{"dimensions": {...}}`) into a Profile struct for read-only consumers such
+// as MaClawSrv cloud agents.
+func ParseProfileSyncDocument(raw []byte) (Profile, error) {
+	var doc struct {
+		Dimensions map[string]Dimension `json:"dimensions"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return Profile{}, err
+	}
+	var p Profile
+	for name, dim := range doc.Dimensions {
+		canonical := CanonicalDimensionName(name)
+		if canonical == "" {
+			continue
+		}
+		if dim.ClearedAt != nil && strings.TrimSpace(dim.DisplayValue()) == "" {
+			continue
+		}
+		switch canonical {
+		case DimensionCommunicationStyle:
+			p.CommunicationStyle = dim
+		case DimensionWorkPatterns:
+			p.WorkPatterns = dim
+		case DimensionDeliveryPreferences:
+			p.DeliveryPreferences = dim
+		case DimensionDomainExpertise:
+			p.DomainExpertise = dim
+		case DimensionTechnicalLevel:
+			p.TechnicalLevel = dim
+		case DimensionPreferredLanguages:
+			p.PreferredLanguages = dim
+		case DimensionToolPreferences:
+			p.ToolPreferences = dim
+		case DimensionCurrentGoals:
+			p.CurrentGoals = dim
+		case DimensionTaboos:
+			p.Taboos = dim
+		case DimensionCollaborationRhythm:
+			p.CollaborationRhythm = dim
+		}
+	}
+	return p, nil
 }
 
 // FormatHumanLayer renders the 8 human-layer dimensions as short Chinese clauses.
@@ -1165,6 +1229,7 @@ func ProfileDimension(profile Profile, name string) (Dimension, bool) {
 	out.Evidence = copyEvidence(target.Evidence)
 	out.Values = copyStrings(target.Values)
 	out.ValueUpdatedAt = copyValueUpdatedAt(target.ValueUpdatedAt)
+	out.ValueClearedAt = copyValueUpdatedAt(target.ValueClearedAt)
 	out.ExpiredAt = copyTimePointer(target.ExpiredAt)
 	out.ClearedAt = copyTimePointer(target.ClearedAt)
 	return out, true
@@ -1266,21 +1331,11 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 	// 「与采集、纠正、合并同一把尺子」—— 见 §19.75）。
 	splitDimensionValues(&incoming, name)
 	splitDimensionValues(dim, name)
-	// 取值级时刻（§19.76）：两边的时刻按**较晚**的那条取 —— 哪台机器
-	// 最近提到过这条取值，以它为准。
-	//
-	// **放在拆分之后**：对方推来的可能还是整串，那条整串的时刻要先**分**
-	// 给拆出来的每一条（splitDimensionValues），再参与合并。顺序反了的话，
-	// 拆出来的那两条拿不到时刻，prune 又把整串那个键摘掉 —— 最后一条时刻
-	// 都没剩，那两条取值回落成维度级时刻。
-	for value, at := range incoming.ValueUpdatedAt {
-		if current, ok := dim.ValueUpdatedAt[value]; !ok || at.After(current) {
-			dim.noteValueUpdated(value, at)
-		}
-	}
 
 	// 逐值墓碑先对账（§19.109）：撤掉的那一条要跟着画像走 —— 少了这一步，
 	// 用户在 A 上撤掉的雷区会被 B 推回来时复活（多值维度取并集，§12.2）。
+	// 注意：此时不提前把 incoming.ValueUpdatedAt 混进 dim，避免提前返回分支
+	// 被污染，也保证对账时双方各自按自己的取值时刻比较。
 	localValues, incomingValues, tombstones := reconcileValueTombstones(name, *dim, incoming)
 	dim.ValueClearedAt = tombstones
 	incoming.ValueClearedAt = tombstones
@@ -1354,6 +1409,8 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 				dim.Evidence = nil
 				dim.UserConfirmed = false
 				dim.UpdatedAt = clearedAt
+				dim.ValueUpdatedAt = nil
+				dim.ValueClearedAt = nil
 				dim.ExpiredAt = nil
 				dim.ClearedAt = &clearedAt
 				return nil
@@ -1394,6 +1451,8 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 			dim.Value = incoming.Value
 			dim.Values = copyStrings(incoming.Values)
 			dim.UpdatedAt = incoming.UpdatedAt
+			dim.ValueUpdatedAt = copyValueUpdatedAt(incoming.ValueUpdatedAt)
+			dim.pruneValueUpdatedAt(dim.Values)
 		}
 		return nil
 	}
@@ -1454,6 +1513,11 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 		}
 		dim.Values = sortValues(values)
 		dim.Value = primaryValue(dim.Values)
+		for value, at := range incoming.ValueUpdatedAt {
+			if current, ok := dim.ValueUpdatedAt[value]; !ok || at.After(current) {
+				dim.noteValueUpdated(value, at)
+			}
+		}
 		dim.pruneValueUpdatedAt(dim.Values)
 		if incoming.Confidence > dim.Confidence {
 			dim.Confidence = incoming.Confidence

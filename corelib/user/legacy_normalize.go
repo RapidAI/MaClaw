@@ -63,7 +63,7 @@ func migrateLegacyNormalization(profile *Profile) bool {
 //     「三年前说的那条」在改名那一刻又变成「刚说的」）。
 func normalizeLegacyMultiValues(dim *Dimension, name string) bool {
 	values := dimensionValueSet(*dim)
-	if len(values) == 0 {
+	if len(values) == 0 && len(dim.ValueClearedAt) == 0 {
 		return false
 	}
 	changed := false
@@ -94,6 +94,20 @@ func normalizeLegacyMultiValues(dim *Dimension, name string) bool {
 		seen[normalized] = true
 		kept = append(kept, normalized)
 	}
+	cleared := make(map[string]time.Time, len(dim.ValueClearedAt))
+	for raw, at := range dim.ValueClearedAt {
+		key := normalizeProfileValue(name, raw)
+		if key == "" {
+			changed = true
+			continue
+		}
+		if key != raw {
+			changed = true
+		}
+		if prev, exists := cleared[key]; !exists || at.After(prev) {
+			cleared[key] = at
+		}
+	}
 	if !changed {
 		return false
 	}
@@ -101,6 +115,9 @@ func normalizeLegacyMultiValues(dim *Dimension, name string) bool {
 	dim.Value = primaryValue(dim.Values)
 	if len(dim.ValueUpdatedAt) > 0 {
 		dim.ValueUpdatedAt = times
+	}
+	if len(dim.ValueClearedAt) > 0 {
+		dim.ValueClearedAt = cleared
 	}
 	return true
 }

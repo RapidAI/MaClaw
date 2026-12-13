@@ -37,4 +37,11 @@ describe("welcome view profile wiring", () => {
         // backend only says which keyword it hit.
         expect(view).toContain("REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory]");
     });
+
+    it("reports suggestion_accepted feedback when clicking a profile suggestion card", () => {
+        expect(view).toContain("RecordProfileFeedback");
+        expect(view).toContain('signal: "suggestion_accepted"');
+        expect(view).toContain('dimension: "work_patterns"');
+        expect(view).toContain("class: feedbackClass || undefined");
+    });
 });

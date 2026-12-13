@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ShadowLogFileName 是对照记录的文件名（数据目录里）。
@@ -88,10 +89,10 @@ func ShadowLogFactsOf(path string) ShadowLogFacts {
 		if at == "" {
 			continue
 		}
-		if facts.FirstAt == "" || at < facts.FirstAt {
+		if facts.FirstAt == "" || shadowAtBefore(at, facts.FirstAt) {
 			facts.FirstAt = at
 		}
-		if facts.LastAt == "" || at > facts.LastAt {
+		if facts.LastAt == "" || shadowAtBefore(facts.LastAt, at) {
 			facts.LastAt = at
 		}
 	}
@@ -165,10 +166,15 @@ func CollapseShadowRecords(records []ShadowRecord) []ShadowRecord {
 	byKey := make(map[string]*entry, len(records))
 	keys := make([]string, 0, len(records))
 	for _, record := range records {
-		key := record.Kind + "\x00" + record.Payload
+		key := record.Kind + "\x00" + record.OwnerID + "\x00" + record.Payload
 		if existing, ok := byKey[key]; ok {
 			existing.count++
-			existing.record.At = record.At
+			if existing.first == "" || (record.At != "" && shadowAtBefore(record.At, existing.first)) {
+				existing.first = record.At
+			}
+			if existing.record.At == "" || (record.At != "" && shadowAtBefore(existing.record.At, record.At)) {
+				existing.record.At = record.At
+			}
 			continue
 		}
 		byKey[key] = &entry{record: record, count: 1, first: record.At}
@@ -181,8 +187,19 @@ func CollapseShadowRecords(records []ShadowRecord) []ShadowRecord {
 		item.record.FirstAt = item.first
 		out = append(out, item.record)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
+	sort.SliceStable(out, func(i, j int) bool { return shadowAtBefore(out[i].At, out[j].At) })
 	return out
+}
+
+// shadowAtBefore 按真实时刻比较两条 RFC3339 时间戳，避免不同时区偏移的字符串
+// 按字典序排反；解析失败时退回字符串比较。
+func shadowAtBefore(left string, right string) bool {
+	lt, lerr := time.Parse(time.RFC3339Nano, strings.TrimSpace(left))
+	rt, rerr := time.Parse(time.RFC3339Nano, strings.TrimSpace(right))
+	if lerr == nil && rerr == nil {
+		return lt.Before(rt)
+	}
+	return left < right
 }
 
 // readShadowLogRecords 把文件里的记录逐行读出来（**不收并**）。

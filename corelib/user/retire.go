@@ -146,7 +146,7 @@ func (m *Model) MergeProfileInto(incoming Profile) (int, error) {
 	merged := 0
 	for _, name := range DimensionNames {
 		dim := profileDimension(&incoming, name)
-		if dim == nil || strings.TrimSpace(dim.DisplayValue()) == "" {
+		if dim == nil || (strings.TrimSpace(dim.DisplayValue()) == "" && len(dim.ValueClearedAt) == 0) {
 			continue
 		}
 		if err := m.MergeDimension(name, *dim); err != nil {

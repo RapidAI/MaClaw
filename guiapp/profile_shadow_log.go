@@ -117,12 +117,14 @@ func appendProfileShadowLog(path string, event user.ShadowEvent) {
 		profileShadowLogFailed("close", closeErr)
 		return
 	}
-	trimProfileShadowLog(path)
+	trimErr := trimProfileShadowLog(path)
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.ShadowEvents++
 		state.ShadowLastAt = at
 		state.ShadowLastKind = event.Kind
-		state.ShadowLastError = ""
+		if trimErr == nil {
+			state.ShadowLastError = ""
+		}
 	})
 }
 
@@ -139,14 +141,17 @@ func profileShadowLogFailed(stage string, err error) {
 
 // trimProfileShadowLog keeps the file bounded: past the cap, the older half
 // goes away and the newer half stays.
-func trimProfileShadowLog(path string) {
+func trimProfileShadowLog(path string) error {
 	info, err := os.Stat(path)
 	if err != nil || info.Size() <= int64(profileShadowLogMaxBytes) {
-		return
+		return nil
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || len(raw) == 0 {
-		return
+		if err != nil {
+			profileShadowLogFailed("trim", err)
+		}
+		return err
 	}
 	keep := raw[len(raw)/2:]
 	// 半截行不是一条记录：从下一行开始。
@@ -163,13 +168,14 @@ func trimProfileShadowLog(path string) {
 	if err := os.WriteFile(tmp, keep, 0o600); err != nil {
 		profileShadowLogFailed("trim", err)
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		profileShadowLogFailed("trim", err)
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
+	return nil
 }
 
 // ProfileShadowLog 返回最近的对照记录（最新的在后）。
@@ -198,5 +204,7 @@ func (a *App) ProfileShadowLog(limit int) ([]ProfileShadowRecord, error) {
 // 读法在 corelib/user（user.ReadShadowLog）：doctor 要读同一份文件，
 // 写与读共用一份实现。
 func readProfileShadowLog(path string, limit int) ([]ProfileShadowRecord, error) {
+	profileShadowLogMu.Lock()
+	defer profileShadowLogMu.Unlock()
 	return user.ReadShadowLog(path, limit)
 }

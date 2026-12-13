@@ -17,6 +17,7 @@ package guiapp
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -51,14 +52,26 @@ var profileClaimModelCallFn = func(a *App) (granted bool, reachedHub bool) {
 	return a.ClaimProfileModelCall(ProfileSyncRequest{})
 }
 
+func (a *App) ensureProfileBudgetPersistence() {
+	if a == nil {
+		return
+	}
+	dataDir := strings.TrimSpace(a.GetDataDir())
+	if dataDir == "" {
+		return
+	}
+	user.DefaultModelCallBudget.SetBackingFile(filepath.Join(dataDir, user.ModelCallBudgetFilename))
+}
+
 // profileModelCallAllowed 领一次额度：先问 Hub（跨端共享一份），Hub 不通时
-// 退回本机计数。
+// 退回本机计数（已绑定数据目录持久化，重启不丢失当天离线计数）。
 //
 // Hub 是权威：它回了「没额度」，本机就不再自己放行（客户端没有第二道防线）。
 func (a *App) profileModelCallAllowed(ownerID string) bool {
 	if a == nil {
 		return user.DefaultModelCallBudget.AllowAccount("", time.Now())
 	}
+	a.ensureProfileBudgetPersistence()
 	account := a.profileBudgetAccountID()
 	now := time.Now()
 	// 本机兜底那份：Hub 不通时用的那些调用（Hub 答了就不走本机这份）。

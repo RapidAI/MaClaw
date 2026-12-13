@@ -825,11 +825,16 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 		func(args map[string]interface{}) string { return h.toolManageUserModel(args) })
 	// These entries stay annotated for unmanaged/legacy turns. The managed
 	// catalog unpublished this soup in favor of semantic_administer_trusted_config.
-	for _, name := range []string{"manage_config", "switch_llm_provider", "set_max_iterations", "manage_user_model"} {
+	for _, name := range []string{"manage_config", "switch_llm_provider", "set_max_iterations"} {
 		annotateSemanticTool(registry, name, []tool.CapabilityProvision{{
 			Capability: tool.CapabilityConfigManageSelf, Quality: 1,
 		}}, []tool.EffectClass{tool.EffectSensitive})
 	}
+	// manage_user_model stays annotated for unmanaged/legacy turns. The managed
+	// catalog unpublishes it in favor of semantic_manage_user_profile.
+	annotateSemanticTool(registry, "manage_user_model", []tool.CapabilityProvision{{
+		Capability: tool.CapabilityProfileManageUser, Quality: 1,
+	}}, []tool.EffectClass{tool.EffectSensitive})
 
 	// --- Web search & fetch tools ---
 	// web_search stays annotated for unmanaged/legacy turns. The managed

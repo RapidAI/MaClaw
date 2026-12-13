@@ -227,7 +227,7 @@ func (p *UserDataPurger) PurgeAll(ctx context.Context, user *store.User) (*Purge
 	}
 	// Files use the canonical owner email/user ID paths, so clean them before
 	// removing the identity record that lets callers resolve those paths.
-	p.deleteUserFiles(tenantID, userID, cleanupEmails, logErr)
+	p.deleteUserFilesWithRoutes(tenantID, userID, cleanupEmails, routeIdentities, logErr)
 
 	// User identities are the final dependent records before the account. They
 	// must be removed after all alias-aware cleanup has completed.
@@ -668,8 +668,29 @@ func (p *UserDataPurger) deleteKnowledgeShares(ctx context.Context, tenantID, us
 }
 
 func (p *UserDataPurger) deleteUserFiles(tenantID, userID string, emails []string, logErr func(string, error)) {
-	if userID == "" && len(emails) == 0 {
+	p.deleteUserFilesWithRoutes(tenantID, userID, emails, nil, logErr)
+}
+
+func (p *UserDataPurger) deleteUserFilesWithRoutes(tenantID, userID string, emails []string, routeIdentities []string, logErr func(string, error)) {
+	if userID == "" && len(emails) == 0 && len(routeIdentities) == 0 {
 		return
+	}
+	purgedProfileKeys := map[string]struct{}{}
+	purgeProfile := func(principal *auth.ViewerPrincipal) {
+		if p.ProfileSyncDir == "" || principal == nil {
+			return
+		}
+		key := profileAccountKey(principal)
+		if key == "" {
+			return
+		}
+		if _, seen := purgedProfileKeys[key]; seen {
+			return
+		}
+		purgedProfileKeys[key] = struct{}{}
+		// 删号即清：画像是私有用户数据（§4.5 / D7）。
+		// 只删本租户那一份 —— 同一 email 的另一个租户不受影响（§4.6）。
+		logErr("profile_sync_files", removeProfileUserDirs(p.ProfileSyncDir, principal))
 	}
 	for _, email := range emails {
 		principal := &auth.ViewerPrincipal{TenantID: tenantID, UserID: userID, Email: email}
@@ -679,11 +700,15 @@ func (p *UserDataPurger) deleteUserFiles(tenantID, userID string, emails []strin
 		if p.WelcomeSyncDir != "" {
 			logErr("welcome_sync_files", os.RemoveAll(welcomeSyncUserDir(p.WelcomeSyncDir, principal)))
 		}
-		if p.ProfileSyncDir != "" {
-			// 删号即清：画像是私有用户数据（§4.5 / D7）。
-			// 只删本租户那一份 —— 同一 email 的另一个租户不受影响（§4.6）。
-			logErr("profile_sync_files", removeProfileUserDirs(p.ProfileSyncDir, principal))
-		}
+		purgeProfile(principal)
+	}
+	// 纯手机号账号的 emails 为空，但 profileAccountKey 会落到 phone:... 或 userID：
+	// 逐一清理，确保删号即清不漏网。
+	for _, identity := range routeIdentities {
+		purgeProfile(&auth.ViewerPrincipal{TenantID: tenantID, UserID: userID, Email: identity})
+	}
+	if userID != "" {
+		purgeProfile(&auth.ViewerPrincipal{TenantID: tenantID, UserID: userID})
 	}
 	if p.VirtualRepositorySyncDir != "" && userID != "" {
 		sum := sha256.Sum256([]byte(strings.TrimSpace(tenantID) + "\x00" + strings.TrimSpace(userID)))

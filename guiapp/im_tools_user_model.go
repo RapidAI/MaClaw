@@ -98,11 +98,14 @@ func (h *IMMessageHandler) userModelView(model *user.Model) string {
 			continue
 		}
 		hasContent = true
-		confirmed := ""
+		tags := ""
 		if dim.UserConfirmed {
-			confirmed = " [用户确认]"
+			tags += " [用户确认]"
 		}
-		b.WriteString(fmt.Sprintf("- %s: %s (置信度: %.2f)%s\n", label, value, dim.Confidence, confirmed))
+		if dim.IsExpired(time.Now(), user.DimensionTTL(name)) {
+			tags += " [已过期]"
+		}
+		b.WriteString(fmt.Sprintf("- %s: %s (置信度: %.2f)%s\n", label, value, dim.Confidence, tags))
 		// Show last 3 evidence entries
 		start := 0
 		if len(dim.Evidence) > 3 {
@@ -133,6 +136,7 @@ func (h *IMMessageHandler) scheduleProfileSyncForModel(model *user.Model) {
 	if ownerID == "" {
 		ownerID = h.profileOwnerID()
 	}
+	h.app.syncProfileState(ownerID)
 	h.app.ScheduleProfileSync(ownerID)
 }
 

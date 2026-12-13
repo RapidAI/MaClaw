@@ -1,4 +1,9 @@
-import { ClearUserProfile, UserProfileSnapshot } from '../../../wailsjs/go/main/App';
+import {
+    ClearUserProfile,
+    RemoveUserProfileValue,
+    ResetUserProfileDimension,
+    UserProfileSnapshot,
+} from '../../../wailsjs/go/main/App';
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react';
 import { corelib } from '../../../wailsjs/go/models';
 import { localizeText } from '../../i18n';
@@ -11,6 +16,7 @@ type ProfileDimension = {
     label?: string;
     value?: string;
     values?: string[];
+    multi_value?: boolean;
     confidence?: number;
     user_confirmed?: boolean;
     expired?: boolean;
@@ -103,6 +109,7 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
     const [snapshot, setSnapshot] = useState<ProfileSnapshot | null>(null);
     const [loading, setLoading] = useState(false);
     const [clearing, setClearing] = useState(false);
+    const [mutatingKey, setMutatingKey] = useState<string | null>(null);
 
     const loadSnapshot = useCallback(async () => {
         setLoading(true);
@@ -120,9 +127,18 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
         void loadSnapshot();
     }, [loadSnapshot]);
 
+    // 后台云端推送未完成时定期刷新快照，待进入 synced / error 后自动停止。
+    useEffect(() => {
+        if (snapshot?.hub_status !== 'pending') return;
+        const timer = window.setTimeout(() => {
+            void loadSnapshot();
+        }, 1500);
+        return () => window.clearTimeout(timer);
+    }, [snapshot?.hub_status, loadSnapshot]);
+
     const clearProfile = async () => {
         if (clearing) return;
-        if (snapshot && !snapshot.exists) {
+        if (snapshot && !snapshot.exists && !snapshot.read_error) {
             // 本机根本没有画像：没什么可清的，也不该因为点了一次「清除」
             // 就造一份出来（后端那条路也是这么写的）。
             showToastMessage(textForLang(
@@ -160,6 +176,50 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
             showToastMessage(err?.message || String(err));
         } finally {
             setClearing(false);
+        }
+    };
+
+    const resetDimension = async (dim: ProfileDimension) => {
+        const name = (dim.name || '').trim();
+        if (!name || clearing || mutatingKey) return;
+        const key = `dim:${name}`;
+        setMutatingKey(key);
+        try {
+            const next = await ResetUserProfileDimension(name);
+            setSnapshot((next || null) as ProfileSnapshot | null);
+            const label = dim.label || name;
+            showToastMessage(textForLang(
+                lang,
+                `Cleared "${label}".`,
+                `\u5df2\u5220\u9664\u300c${label}\u300d\u3002`,
+                `\u5df2\u522a\u9664\u300c${label}\u300d\u3002`,
+            ));
+        } catch (err: any) {
+            showToastMessage(err?.message || String(err));
+        } finally {
+            setMutatingKey(null);
+        }
+    };
+
+    const removeDimensionValue = async (dim: ProfileDimension, value: string) => {
+        const name = (dim.name || '').trim();
+        const val = value.trim();
+        if (!name || !val || clearing || mutatingKey) return;
+        const key = `val:${name}:${val}`;
+        setMutatingKey(key);
+        try {
+            const next = await RemoveUserProfileValue(name, val);
+            setSnapshot((next || null) as ProfileSnapshot | null);
+            showToastMessage(textForLang(
+                lang,
+                `Removed "${val}".`,
+                `\u5df2\u79fb\u9664\u300c${val}\u300d\u3002`,
+                `\u5df2\u79fb\u9664\u300c${val}\u300d\u3002`,
+            ));
+        } catch (err: any) {
+            showToastMessage(err?.message || String(err));
+        } finally {
+            setMutatingKey(null);
         }
     };
 
@@ -223,8 +283,8 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
                             <dd>{expired}</dd>
                         </div>
                         <div>
-                            <dt>{textForLang(lang, 'Stored locally', '\u672c\u673a\u5b58\u50a8', '\u672c\u6a5f\u5b58\u50a8')}</dt>
-                            <dd>{snapshot?.store_path ? '\u2713' : '\u2014'}</dd>
+                            <dt>{textForLang(lang, 'Stored locally', '\u672c\u673a\u5b58\u50a8', '\u672c\u6a5f\u5b58\u5132')}</dt>
+                            <dd>{snapshot?.exists ? '\u2713' : '\u2014'}</dd>
                         </div>
                         <div>
                             <dt>{textForLang(lang, 'Cloud sync', '\u4e91\u7aef\u540c\u6b65', '\u96f2\u7aef\u540c\u6b65')}</dt>
@@ -278,11 +338,49 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
                                             {textForLang(lang, 'Cleared', '\u5df2\u5220\u9664', '\u5df2\u522a\u9664')}
                                         </span>
                                     ) : null}
+                                    {dim.has_value && dim.name ? (
+                                        <button
+                                            type="button"
+                                            className="user-data-profile-section__dim-clear"
+                                            data-testid={`user-profile-reset-${dim.name}`}
+                                            disabled={clearing || loading || mutatingKey !== null}
+                                            onClick={() => void resetDimension(dim)}
+                                        >
+                                            {textForLang(lang, 'Delete', '\u5220\u9664', '\u522a\u9664')}
+                                        </button>
+                                    ) : null}
                                 </div>
                                 <div className="user-data-profile-section__value">
-                                    {dim.has_value
-                                        ? (dim.values && dim.values.length > 0 ? dim.values.join('\u3001') : dim.value)
-                                        : textForLang(lang, 'Not learned yet', '\u8fd8\u6ca1\u5b66\u5230', '\u9084\u6c92\u5b78\u5230')}
+                                    {dim.has_value ? (
+                                        (dim.multi_value || dim.name === 'taboos' || (dim.values && dim.values.length > 1)) && dim.values && dim.values.length > 0 ? (
+                                            <div className="user-data-profile-section__chips">
+                                                {dim.values.map((val, idx) => (
+                                                    <span key={`${dim.name}-${val}-${idx}`} className="user-data-profile-section__chip">
+                                                        <span>{val}</span>
+                                                        <button
+                                                            type="button"
+                                                            className="user-data-profile-section__chip-remove"
+                                                            data-testid={`user-profile-remove-${dim.name}-${idx}`}
+                                                            aria-label={textForLang(
+                                                                lang,
+                                                                `Remove ${val}`,
+                                                                `\u5220\u9664 ${val}`,
+                                                                `\u522a\u9664 ${val}`,
+                                                            )}
+                                                            disabled={clearing || loading || mutatingKey !== null}
+                                                            onClick={() => void removeDimensionValue(dim, val)}
+                                                        >
+                                                            {'\u00d7'}
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        ) : (
+                                            dim.values && dim.values.length > 0 ? dim.values.join('\u3001') : dim.value
+                                        )
+                                    ) : (
+                                        textForLang(lang, 'Not learned yet', '\u8fd8\u6ca1\u5b66\u5230', '\u9084\u6c92\u5b78\u5230')
+                                    )}
                                 </div>
                                 {dim.has_value ? (
                                     <div className="user-data-profile-section__meta">
@@ -322,7 +420,7 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
                     <button
                         type="button"
                         className="user-data-profile-section__clear"
-                        disabled={clearing || loading || (snapshot !== null && snapshot.exists === false)}
+                        disabled={clearing || loading || (snapshot !== null && snapshot.exists === false && !snapshot.read_error)}
                         onClick={() => void clearProfile()}
                     >
                         {clearing

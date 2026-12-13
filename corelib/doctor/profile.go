@@ -85,7 +85,13 @@ func ProfileCheckAt(baseDir string) Check {
 
 	// 本机今日总额：额度按**账号**分桶（modelCallBudgetKey），只读一个账号桶
 	// 的话，别的账号在这台机器上用掉的额度在诊断里永远是 0。
-	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(time.Now())
+	// 若本进程是独立 CLI doctor（未持有 GUI 运行期内存计数），也读取落盘的
+	// profile_model_budget.json，避免离线额度计数在进程重启后不可见。
+	now := time.Now()
+	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(now)
+	if persisted := user.ReadPersistedModelCallBudget(filepath.Join(baseDir, user.ModelCallBudgetFilename), now); persisted > localUsed {
+		localUsed = persisted
+	}
 	// 跨零点要清：昨天用满 9 次，今天诊断里不能还显示 9 次（§18.2 的反馈
 	// 回路说的是**今天**）。计数带日子，日期对不上就是 0。
 	// Hub 那份与本机兜底那份是**同一份额度的两半，不重叠**：Hub 答了的调用
@@ -246,8 +252,11 @@ func ProfileCheckAt(baseDir string) Check {
 	if state.ProfileReadError != "" {
 		msg += "; 画像存储读不动=" + state.ProfileReadError
 	}
+	if ownerErrText != "" {
+		msg += "; 助手画像扫描失败=" + ownerErrText
+	}
 	status := StatusInfo
-	if state.LastError != "" || state.ShadowLastError != "" || state.ProfileReadError != "" {
+	if state.LastError != "" || state.ShadowLastError != "" || state.ProfileReadError != "" || ownerUnreadable > 0 || ownerErrText != "" {
 		status = StatusWarn
 	}
 	return Check{

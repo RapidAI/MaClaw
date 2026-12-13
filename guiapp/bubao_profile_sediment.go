@@ -143,10 +143,13 @@ func (a *App) bubaoProfileSedimentHumanLayer(profile BubaoUserProfile) int {
 		// 过期的那一维要重新点亮：过期是「值还在、置信度归零、不进提示词」
 		// （§15.3），值并没有被删掉 —— 只看「值在不在」的话，这一维就永远
 		// 过期下去，机器算出来的结论再也点不亮它。
-		expired := dim.IsExpired(time.Now(), user.DimensionTTL(item.dimension))
+		now := time.Now()
+		ttl := user.DimensionTTL(item.dimension)
+		expired := dim.IsExpired(now, ttl)
 		if !expired {
-			if bubaoProfileSedimentHasValue(dim, item.value) {
-				// 幂等：同一个取值已经在维度里就不重写。
+			if bubaoProfileSedimentHasFreshValue(dim, item.value, now, ttl) {
+				// 幂等：同一个取值还在新鲜期就不重写；若仅该单项按取值级 TTL
+				// 过期了，允许重新点亮它。
 				continue
 			}
 			if !user.IsMultiDimension(item.dimension) && dim.DisplayValue() != "" {
@@ -173,21 +176,22 @@ func (a *App) bubaoProfileSedimentHumanLayer(profile BubaoUserProfile) int {
 		log.Printf("[bubao] profile sediment save: %v", err)
 		return written
 	}
+	a.syncProfileState(desktopUserID)
 	// 沉淀出来的结论是人层的东西，换台机器该继续用 —— 上云。
 	a.ScheduleProfileSync(desktopUserID)
 	return written
 }
 
-// bubaoProfileSedimentHasValue 说这一维里是不是已经有这个取值了。
-func bubaoProfileSedimentHasValue(dim user.Dimension, value string) bool {
+// bubaoProfileSedimentHasFreshValue 说这一维里是不是已经有这条**未过期**的取值了。
+func bubaoProfileSedimentHasFreshValue(dim user.Dimension, value string, now time.Time, ttl time.Duration) bool {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return false
 	}
-	for _, item := range dim.Values {
+	for _, item := range dim.FreshValues(now, ttl) {
 		if strings.TrimSpace(item) == value {
 			return true
 		}
 	}
-	return strings.TrimSpace(dim.Value) == value
+	return false
 }

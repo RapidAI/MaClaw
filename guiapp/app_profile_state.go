@@ -26,19 +26,18 @@ func (a *App) syncProfileState(ownerID string) {
 	if a == nil {
 		return
 	}
+	isDesktop := user.NormalizeOwnerID(ownerID) == user.DesktopOwnerID
 	facts, ok, readErr := a.profileFactsForState(ownerID)
 	if !ok {
-		// 本机没有画像，**或者读不动**（§19.69）：这两种要分开说 ——
-		// 说成同一句的话，运维看到「没有画像」会去找「为什么没采到」，
-		// 而真相是「存储读不动，要修存储」。
-		// 运行期状态这个进程是看得见的 —— doctor 据此区分「没有」与
-		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
 		user.UpdateSyncState(func(state *user.SyncState) {
 			state.RuntimeObserved = true
-			state.ProfileReadError = ""
-			if readErr != nil {
-				state.ProfileReadError = readErr.Error()
-			} else {
+			if isDesktop {
+				state.ProfileReadError = ""
+				if readErr != nil {
+					state.ProfileReadError = readErr.Error()
+				}
+			}
+			if readErr == nil {
 				// 本机没有这个 owner 的画像 → 本机那半复位。以前那一个全局位只会
 				// 越置越真：删掉的画像在诊断里还「存在」（§19.93）。
 				state.SetProfileLocal(ownerID, false)
@@ -47,15 +46,17 @@ func (a *App) syncProfileState(ownerID string) {
 		return
 	}
 	user.UpdateSyncState(func(state *user.SyncState) {
-		state.Dimensions = facts.Dimensions
-		state.Expired = facts.Expired
-		state.DimensionNames = facts.DimensionNames
+		if isDesktop {
+			state.Dimensions = facts.Dimensions
+			state.Expired = facts.Expired
+			state.DimensionNames = facts.DimensionNames
+			// 读到了：把上一轮的「读不动」清掉，别留着一个过期的错。
+			state.ProfileReadError = ""
+		}
 		// 本机那半：**按 owner 记**（画像按 owner 隔离，§12.1）。以前是一个
 		// 全局位：项目里那个身份本机有画像，桌面主助手那份明明是空的也被说成
 		// 「画像存在」（§19.93）。
 		state.SetProfileLocal(ownerID, facts.Dimensions > 0)
-		// 读到了：把上一轮的「读不动」清掉，别留着一个过期的错。
-		state.ProfileReadError = ""
 		// 这个进程确实看见了运行期状态 —— doctor 据此区分「没有」与
 		// 「本进程没看见」（§19.43 步骤 1 的核对面是另一个进程）。
 		state.RuntimeObserved = true

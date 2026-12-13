@@ -3783,3 +3783,9 @@ export function UserProfileSnapshot():Promise<main.UserProfileSnapshot>;
 
 // MANUAL SYNC: mirrors guiapp/app_user_data.go ClearUserProfile.
 export function ClearUserProfile():Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ResetUserProfileDimension.
+export function ResetUserProfileDimension(arg1:string):Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go RemoveUserProfileValue.
+export function RemoveUserProfileValue(arg1:string, arg2:string):Promise<main.UserProfileSnapshot>;

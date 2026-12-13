@@ -135,6 +135,7 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			dim.Values = existing
 			dim.Value = primaryValue(dim.Values)
 			dim.pruneValueUpdatedAt(dim.Values)
+			clearValueTombstones(canonical, dim, dim.Values)
 		} else {
 			// 单值维度：值只有一个，新旧不同就是**矛盾**，不是「补充」。
 			//

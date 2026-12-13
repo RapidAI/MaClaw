@@ -164,6 +164,7 @@ func IMSemanticIntentCapabilityNeedRules() map[intent.IntentLabel][]IntentCapabi
 		},
 		intent.LabelConfigManage: {
 			{Capability: coretool.CapabilityConfigManageSelf, Required: true},
+			{Capability: coretool.CapabilityProfileManageUser, Required: false},
 		},
 		intent.LabelMemoryManage: {
 			{Capability: coretool.CapabilityMemoryManageAgent, Required: true},

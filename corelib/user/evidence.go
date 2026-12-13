@@ -325,8 +325,8 @@ func hitNegatedAt(msg string, pos int) bool {
 			return true
 		}
 	}
-	// 紧挨着的那个「不」也是否定 —— 与纠正路共用一把尺子（§19.65）。
-	return negatedByTrailingBu(head)
+	// 紧挨着的那个「不」与英文否定同样算否定 —— 与纠正路共用一把尺子（§19.65）。
+	return negatedByTrailingBu(head) || negatedByEnglish(head)
 }
 
 // keywordHitPositions 给出关键词在消息里的所有命中位置（字节偏移）。
@@ -543,7 +543,11 @@ func (c *Collector) Analyze(userMessage string) bool {
 		if hitDimensions[DimensionTechnicalLevel] {
 			break
 		}
-		if match := pat.FindString(msg); match != "" {
+		if loc := pat.FindStringIndex(msg); loc != nil {
+			if hitNegatedAt(msg, loc[0]) {
+				continue
+			}
+			match := msg[loc[0]:loc[1]]
 			level := classifyExpertiseLevel(match)
 			if level != "" {
 				if c.tryUpdate(DimensionTechnicalLevel, level, Evidence{
@@ -737,7 +741,7 @@ func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 	if value == "" {
 		return false
 	}
-	if c.sessionValueCount(canonical) >= c.sessionLimit(canonical) {
+	if !c.sessionHasValue(canonical, value) && c.sessionValueCount(canonical) >= c.sessionLimit(canonical) {
 		// Rate limited: this dimension already took enough **distinct values**
 		// this session（重复说同一个值不算额度 —— §19.69）。
 		return false
@@ -766,6 +770,23 @@ func (c *Collector) noteSessionValue(dimension string, value string) {
 		c.sessionValues[dimension] = seen
 	}
 	seen[strings.ToLower(value)] = true
+}
+
+// sessionHasValue 说这个值本会话是不是已经写过（重复说同一个值不算额度）。
+func (c *Collector) sessionHasValue(dimension string, value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return false
+	}
+	return c.sessionValues[dimension][value]
+}
+
+// ClearBatchQueue 清空内存里积攒的待抽取队列（「清除画像」时一起清掉，
+// 免得清空后下一轮批量抽取把旧话又写回来）。
+func (c *Collector) ClearBatchQueue() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.batchQueue = nil
 }
 
 // sessionValueCount 说这个维度本会话写过几个**不同的取值**。
@@ -900,8 +921,10 @@ func parseBatchUpdate(line string) (string, string, bool) {
 func normalizeLangName(match string) string {
 	lower := strings.ToLower(strings.TrimSpace(match))
 	switch {
-	case lower == "golang" || strings.HasPrefix(lower, "go "):
+	case lower == "go" || lower == "golang" || strings.HasPrefix(lower, "go "):
 		return "Go"
+	case lower == "sql":
+		return "SQL"
 	case lower == "javascript":
 		return "JavaScript"
 	case lower == "typescript":

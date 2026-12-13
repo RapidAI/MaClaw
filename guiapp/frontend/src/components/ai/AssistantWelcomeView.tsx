@@ -81,6 +81,7 @@ import { WelcomeTemplatesImportPreviewPanel } from "./WelcomeTemplatesImportPrev
 import {
 	UpdateLocalStartMenuTemplates,
     ProfileTaskSuggestions,
+    RecordProfileFeedback,
     WelcomeSyncDelete,
     WelcomeSyncPull,
     WelcomeSyncPush,
@@ -544,6 +545,7 @@ export function AssistantWelcomeView({
      * the profile layer on screen.
      */
     const profileCardCategories = useMemo<ReferenceTaskCategory[]>(() => {
+        if (!isZh) return [];
         const known = new Set<string>(REFERENCE_TASK_CATEGORIES.map((category) => category.id));
         const out: ReferenceTaskCategory[] = [];
         for (const card of profileTaskSuggestions?.suggestions || []) {
@@ -553,7 +555,7 @@ export function AssistantWelcomeView({
             out.push(category as ReferenceTaskCategory);
         }
         return out;
-    }, [profileTaskSuggestions]);
+    }, [profileTaskSuggestions, isZh]);
 
     useEffect(() => {
         const next = welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned, profileCardCategories);
@@ -1900,7 +1902,21 @@ export function AssistantWelcomeView({
                             key={card.id || card.prompt}
                             type="button"
                             data-testid={`welcome-profile-suggestion-${card.id || ""}`}
-                            onClick={() => onPromptSelect(card.prompt || "", { title: card.title || "", tabId: `profile-${card.category || referenceTaskCategory}` })}
+                            onClick={() => {
+                                onPromptSelect(card.prompt || "", { title: card.title || "", tabId: `profile-${card.category || referenceTaskCategory}` });
+                                if (typeof RecordProfileFeedback === "function") {
+                                    const feedbackClass = (card.class || "").trim();
+                                    const feedbackValue = (card.title || "").trim();
+                                    if (feedbackClass || feedbackValue) {
+                                        void RecordProfileFeedback({
+                                            signal: "suggestion_accepted",
+                                            dimension: "work_patterns",
+                                            class: feedbackClass || undefined,
+                                            value: feedbackClass ? undefined : feedbackValue,
+                                        }).catch(() => {});
+                                    }
+                                }
+                            }}
                             className="mc-reference-suggestion-card"
                         >
                             <span className="mc-reference-suggestion-card__icon"><WelcomePromptIcon name="target" color={t.btnColor || "#2f80ed"} /></span>

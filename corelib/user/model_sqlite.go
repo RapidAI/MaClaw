@@ -37,7 +37,7 @@ func openUserModelStore(jsonPath string, allowLegacyImport bool) (*userModelStor
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create user model directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
+	db, err := sql.Open("sqlite", readWriteDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("open user model database: %w", err)
 	}
@@ -129,6 +129,17 @@ func openUserModelStoreReadOnlyDB(dbPath string) (*userModelStore, error) {
 		return nil, fmt.Errorf("open user model database: %w", err)
 	}
 	return &userModelStore{db: db, path: dbPath}, nil
+}
+
+// readWriteDSN 造一个带路径转义的读写 SQLite DSN（与 readOnlyDSN 同一把尺子，
+// 防止用户名或自定义 DataDir 含 # / ? / % 时参数被截断）。
+func readWriteDSN(dbPath string) string {
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		abs = dbPath
+	}
+	escaped := (&url.URL{Path: filepath.ToSlash(abs)}).EscapedPath()
+	return "file:" + escaped + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 }
 
 // readOnlyDSN 造一个真只读的 SQLite DSN。

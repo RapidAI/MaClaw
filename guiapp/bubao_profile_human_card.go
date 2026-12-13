@@ -144,13 +144,14 @@ func bubaoProfileHumanShapeHabit(facts bubaoProfileHumanFacts, habits []string) 
 // 那是「该干什么」，机层那句倾向说的就是这件事 —— 换掉它等于把倾向行拆了
 // （守门层的依据母题从倾向行来）。
 func bubaoProfileHumanWorkHabit(facts bubaoProfileHumanFacts, habits []string) []string {
+	out := habits
 	for _, line := range bubaoProfileHumanWorkLines {
 		if !bubaoProfileHumanValuePresent(facts.WorkPatterns, line.value) {
 			continue
 		}
-		return bubaoProfileReplaceHabit(habits, line.text, []string{line.prefix})
+		out = bubaoProfileReplaceHabit(out, line.text, []string{line.prefix})
 	}
-	return habits
+	return out
 }
 
 // bubaoProfileReplaceHabit 把机层那一条顶成人层那句。

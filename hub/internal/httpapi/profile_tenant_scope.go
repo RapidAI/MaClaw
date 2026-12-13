@@ -165,6 +165,12 @@ func removeProfileUserDirs(baseDir string, principal *auth.ViewerPrincipal) erro
 	if principal == nil {
 		return nil
 	}
+	// 与读写接口保持同一锁序（profileSyncFileMu → profileBudgetMu），防止删号期间
+	// 并发推送或扣额度把刚删的目录又写回来。
+	profileSyncFileMu.Lock()
+	defer profileSyncFileMu.Unlock()
+	profileBudgetMu.Lock()
+	defer profileBudgetMu.Unlock()
 	var firstErr error
 	if dir := profileUserDir(baseDir, principal); dir != "" {
 		if err := os.RemoveAll(dir); err != nil {

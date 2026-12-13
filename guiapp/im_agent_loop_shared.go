@@ -9456,6 +9456,9 @@ func (c *sharedAgentLoopCallbacks) executeBoundSemanticAdapterCanonical(selectio
 	if selection.Provider.Kind == "builtin" && selection.AdapterName == semanticTrustedConfigAdapter {
 		return c.executeTrustedConfig(selection, canonicalArgs)
 	}
+	if selection.Provider.Kind == "builtin" && selection.AdapterName == semanticTrustedUserProfileAdapter {
+		return c.executeTrustedUserProfile(selection, canonicalArgs)
+	}
 	if selection.Provider.Kind == "builtin" && selection.AdapterName == semanticTrustedMemoryAdapter {
 		return c.executeTrustedMemory(selection, canonicalArgs)
 	}
@@ -10152,6 +10155,32 @@ func (c *sharedAgentLoopCallbacks) executeTrustedConfig(_ tool.PlannedSelection,
 		return "[system rejected] " + err.Error()
 	}
 	out, err := semanticTrustedConfigResultProjection(text)
+	if err != nil {
+		return "[system rejected] " + err.Error()
+	}
+	return out
+}
+
+func (c *sharedAgentLoopCallbacks) executeTrustedUserProfile(_ tool.PlannedSelection, canonicalArgs tool.CanonicalRequest) string {
+	if reason := c.rejectGroupLocalAdmin(); reason != "" {
+		return reason
+	}
+	if c == nil || c.handler == nil {
+		return "[system rejected] semantic tool surface is unavailable"
+	}
+	var args map[string]interface{}
+	if err := json.Unmarshal(canonicalArgs.CanonicalJSON, &args); err != nil {
+		return "[system rejected] canonical_user_profile_arguments_invalid"
+	}
+	action, dimension, value, err := semanticTrustedUserProfileArgsAllowed(args)
+	if err != nil {
+		return semanticUnexecutedRejection(err)
+	}
+	text, err := c.handler.administerTrustedUserProfile(c.semanticPrincipalID(), action, dimension, value)
+	if err != nil {
+		return "[system rejected] " + err.Error()
+	}
+	out, err := semanticTrustedUserProfileResultProjection(text)
 	if err != nil {
 		return "[system rejected] " + err.Error()
 	}
