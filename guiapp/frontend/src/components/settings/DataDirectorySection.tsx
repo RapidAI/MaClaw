@@ -58,9 +58,20 @@ export const DataDirectorySection = ({ config, setConfig, lang, showToastMessage
 
     return (
         <section className="system-settings-card data-directory-section">
-            <h4>
-                {textForLang(lang, 'Data Directory', '数据目录', '資料目錄')}
-            </h4>
+            <header className="user-data-card-head">
+                <div className="user-data-card-head__copy">
+                    <h4>
+                        {textForLang(lang, 'Data Directory', '数据目录', '資料目錄')}
+                    </h4>
+                    <p>
+                        {textForLang(lang,
+                            'Set a custom directory for all MaClaw data (memories, logs, skills and more).',
+                            '为 MaClaw 的所有数据（记忆、日志、技能等）设置一个自定义目录。',
+                            '為 MaClaw 的所有資料（記憶、日誌、技能等）設定一個自訂目錄。'
+                        )}
+                    </p>
+                </div>
+            </header>
             <div className="data-directory-section__row">
                 <input
                     className="form-input"
@@ -85,11 +96,11 @@ export const DataDirectorySection = ({ config, setConfig, lang, showToastMessage
                     {dataDirSaving ? '...' : textForLang(lang, 'Save', '保存', '儲存')}
                 </button>
             </div>
-            <p>
+            <p className="data-directory-section__hint">
                 {textForLang(lang,
-                    'Set a custom directory for all maclaw data (memories, logs, skills, etc.). config.json always stays at ~/.maclaw. Changes take effect after restart.',
-                    '设置自定义数据目录（记忆、日志、技能等）。config.json 始终保留在 ~/.maclaw 下。修改后重启生效，数据将自动迁移。',
-                    '設定自訂資料目錄（記憶、日誌、技能等）。config.json 始終保留在 ~/.maclaw 下。修改後重啟生效，資料將自動遷移。'
+                    'config.json always stays in ~/.maclaw. Changes apply after a restart; existing data is migrated automatically.',
+                    'config.json 始终保留在 ~/.maclaw 下。修改后重启生效，已有数据将自动迁移。',
+                    'config.json 始終保留在 ~/.maclaw 下。修改後重啟生效，已有資料將自動遷移。'
                 )}
             </p>
         </section>

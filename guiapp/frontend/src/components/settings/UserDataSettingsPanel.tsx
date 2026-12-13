@@ -77,6 +77,20 @@ const profileModeHint = (lang: string, mode: string) => {
     );
 };
 
+/** 云端同步状态在统计格里已经说了一句话；只有 error 才需要把原因展开讲。 */
+const cloudSyncCellLabel = (lang: string, status?: string) => {
+    if (status === 'synced') {
+        return textForLang(lang, 'Synced', '\u5df2\u540c\u6b65', '\u5df2\u540c\u6b65');
+    }
+    if (status === 'pending') {
+        return textForLang(lang, 'Syncing', '\u540c\u6b65\u4e2d', '\u540c\u6b65\u4e2d');
+    }
+    if (status === 'error') {
+        return textForLang(lang, 'Failed', '\u672a\u5b8c\u6210', '\u672a\u5b8c\u6210');
+    }
+    return '\u2014';
+};
+
 const formatStamp = (value: string) => {
     if (!value) return '';
     const parsed = new Date(value);
@@ -153,82 +167,94 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
     const filled = snapshot?.filled ?? 0;
     const expired = snapshot?.expired ?? 0;
     const mode = snapshot?.mode || 'shadow';
-    const hubStatusNote = useMemo(() => {
-        const status = snapshot?.hub_status;
-        if (!status) return '';
-        if (status === 'synced') {
-            return textForLang(lang, 'Synced to your cloud profile.', '\u5df2\u540c\u6b65\u5230\u4e91\u7aef\u753b\u50cf\u3002', '\u5df2\u540c\u6b65\u5230\u96f2\u7aef\u756b\u50cf\u3002');
-        }
-        if (status === 'pending') {
-            return textForLang(lang, 'Syncing to your cloud profile…', '\u6b63\u5728\u540c\u6b65\u5230\u4e91\u7aef\u753b\u50cf\u2026', '\u6b63\u5728\u540c\u6b65\u5230\u96f2\u7aef\u756b\u50cf\u2026');
-        }
-        if (status === 'error') {
-            const reason = snapshot?.hub_error || '';
-            return textForLang(
-                lang,
-                `Cloud sync did not finish: ${reason}`,
-                `\u4e91\u7aef\u540c\u6b65\u672a\u5b8c\u6210\uff1a${reason}`,
-                `\u96f2\u7aef\u540c\u6b65\u672a\u5b8c\u6210\uff1a${reason}`,
-            );
-        }
-        return '';
+    // error 之外的状态在「云端同步」统计格里已经说了；这里只展开 error 的原因。
+    const hubErrorNote = useMemo(() => {
+        if (snapshot?.hub_status !== 'error') return '';
+        const reason = snapshot?.hub_error || '';
+        return textForLang(
+            lang,
+            `Cloud sync did not finish: ${reason}`,
+            `\u4e91\u7aef\u540c\u6b65\u672a\u5b8c\u6210\uff1a${reason}`,
+            `\u96f2\u7aef\u540c\u6b65\u672a\u5b8c\u6210\uff1a${reason}`,
+        );
     }, [lang, snapshot?.hub_status, snapshot?.hub_error]);
 
     return (
         <div className="settings-panel user-data-settings-panel">
             <section className="system-settings-card user-data-profile-section">
-                <div className="system-cleanup-section__header">
-                    <div>
+                <header className="user-data-card-head">
+                    <div className="user-data-card-head__copy">
                         <h4>{textForLang(lang, 'User Profile', '\u7528\u6237\u753b\u50cf', '\u4f7f\u7528\u8005\u756b\u50cf')}</h4>
                         <p>
                             {textForLang(
                                 lang,
                                 'What MaClaw has learned about how you work: communication style, working habits, delivery preferences, expertise, tools, current goals, taboos and collaboration rhythm. It is private to your account.',
                                 '\u8fd9\u662f MaClaw \u5b66\u4f1a\u7684\u300c\u4f60\u600e\u4e48\u5e72\u6d3b\u300d\uff1a\u6c9f\u901a\u65b9\u5f0f\u3001\u529e\u4e8b\u4e60\u60ef\u3001\u4ea4\u4ed8\u504f\u597d\u3001\u9886\u57df\u4e0e\u4e13\u957f\u3001\u5de5\u5177\u504f\u597d\u3001\u5f53\u524d\u4e3b\u7ebf\u3001\u96f7\u533a\u4e0e\u534f\u4f5c\u8282\u594f\u3002\u5b83\u5c5e\u4e8e\u4f60\u7684\u79c1\u6709\u6570\u636e\u3002',
-                                '\u9019\u662f MaClaw \u5b78\u6703\u7684\u300c\u4f60\u600e\u500b\u5e72\u6d3b\u300d\uff1a\u6c9f\u901a\u65b9\u5f0f\u3001\u8fa6\u4e8b\u7fd2\u60ef\u3001\u4ea4\u4ed8\u504f\u597d\u3001\u9818\u57df\u8207\u5c08\u9577\u3001\u5de5\u5177\u504f\u597d\u3001\u7576\u524d\u4e3b\u7dda\u3001\u96f7\u5340\u8207\u5354\u4f5c\u7bc0\u594f\u3002\u5b83\u5c6c\u65bc\u4f60\u7684\u79c1\u6709\u8cc7\u6599\u3002',
+                                '\u9019\u662f MaClaw \u5b78\u6703\u7684\u300c\u4f60\u600e\u500b\u5e72\u6d3b\u300d\uff1a\u6c9f\u901a\u65b9\u5f0f\u3001\u8fa6\u4e8b\u7fd2\u60ef\u3001\u4ea4\u4ed8\u504f\u597d\u3001\u9818\u57df\u8207\u5c08\u9577\u3001\u5de5\u5177\u504f\u597d\u3001\u7576\u524d\u4e3b\u7dda\u3001\u96f7\u5340\u8207\u5354\u4f5c\u7bc0\u594f\u3002\u5b83\u5c5c\u65bc\u4f60\u7684\u79c1\u6709\u8cc7\u6599\u3002',
                             )}
                         </p>
                     </div>
-                    <button type="button" className="btn-secondary" disabled={loading || clearing} onClick={() => void loadSnapshot()}>
+                    <button
+                        type="button"
+                        className="btn-secondary user-data-card-head__refresh"
+                        disabled={loading || clearing}
+                        onClick={() => void loadSnapshot()}
+                    >
                         {textForLang(lang, 'Refresh', '\u5237\u65b0', '\u91cd\u65b0\u6574\u7406')}
                     </button>
-                </div>
+                </header>
 
-                <div className="user-data-profile-section__mode">
-                    <span className={`user-data-profile-section__badge user-data-profile-section__badge--${mode}`}>
-                        {profileModeLabel(lang, mode)}
-                    </span>
-                    <span className="user-data-profile-section__mode-hint">{profileModeHint(lang, mode)}</span>
-                </div>
+                <div className="user-data-profile-section__status">
+                    <div className="user-data-profile-section__mode">
+                        <span className={`user-data-profile-section__badge user-data-profile-section__badge--${mode}`}>
+                            <i className="user-data-profile-section__badge-dot" aria-hidden="true" />
+                            {profileModeLabel(lang, mode)}
+                        </span>
+                        <span className="user-data-profile-section__mode-hint">{profileModeHint(lang, mode)}</span>
+                    </div>
 
-                <div className="user-data-profile-section__stats">
-                    <div>
-                        <strong>{filled}</strong>
-                        <span>{textForLang(lang, 'Dimensions learned', '\u5df2\u91c7\u96c6\u7ef4\u5ea6', '\u5df2\u91c7\u96c6\u7dad\u5ea6')}</span>
-                    </div>
-                    <div>
-                        <strong>{expired}</strong>
-                        <span>{textForLang(lang, 'Outdated', '\u5df2\u8fc7\u671f', '\u5df2\u904e\u671f')}</span>
-                    </div>
-                    <div>
-                        <strong>{snapshot?.store_path ? '\u2713' : '-'}</strong>
-                        <span>{textForLang(lang, 'Stored locally', '\u672c\u673a\u5b58\u50a8', '\u672c\u6a5f\u5b58\u50a8')}</span>
-                    </div>
-                </div>
+                    <dl className="user-data-profile-section__stats">
+                        <div>
+                            <dt>{textForLang(lang, 'Dimensions learned', '\u5df2\u91c7\u96c6\u7ef4\u5ea6', '\u5df2\u91c7\u96c6\u7dad\u5ea6')}</dt>
+                            <dd>{filled}</dd>
+                        </div>
+                        <div>
+                            <dt>{textForLang(lang, 'Outdated', '\u5df2\u8fc7\u671f', '\u5df2\u904e\u671f')}</dt>
+                            <dd>{expired}</dd>
+                        </div>
+                        <div>
+                            <dt>{textForLang(lang, 'Stored locally', '\u672c\u673a\u5b58\u50a8', '\u672c\u6a5f\u5b58\u50a8')}</dt>
+                            <dd>{snapshot?.store_path ? '\u2713' : '\u2014'}</dd>
+                        </div>
+                        <div>
+                            <dt>{textForLang(lang, 'Cloud sync', '\u4e91\u7aef\u540c\u6b65', '\u96f2\u7aef\u540c\u6b65')}</dt>
+                            <dd data-sync={snapshot?.hub_status === 'error' ? 'error' : undefined}>
+                                {cloudSyncCellLabel(lang, snapshot?.hub_status)}
+                            </dd>
+                        </div>
+                    </dl>
 
-                {snapshot?.store_path ? (
-                    <p className="user-data-profile-section__path">{snapshot.store_path}</p>
-                ) : null}
+                    {snapshot?.store_path ? (
+                        <div className="user-data-profile-section__path">
+                            <span className="user-data-profile-section__path-label">
+                                {textForLang(lang, 'Storage location', '\u5b58\u50a8\u4f4d\u7f6e', '\u5132\u5b58\u4f4d\u7f6e')}
+                            </span>
+                            <code>{snapshot.store_path}</code>
+                        </div>
+                    ) : null}
+                </div>
 
                 {snapshot?.read_error ? (
-                    <p className="user-data-profile-section__error">
+                    // div 而不是 p：设置页有一层 `.settings-panel p` 的次要色强制
+                    // （!important），p 会把危险色的正文洗成灰色。
+                    <div className="user-data-profile-section__error">
                         {textForLang(
                             lang,
                             `The profile store could not be read: ${snapshot.read_error}`,
                             `\u753b\u50cf\u5b58\u50a8\u8bfb\u4e0d\u52a8\uff1a${snapshot.read_error}`,
                             `\u756b\u50cf\u5b58\u50a8\u8b80\u4e0d\u52d5\uff1a${snapshot.read_error}`,
                         )}
-                    </p>
+                    </div>
                 ) : null}
 
                 {dimensions.length > 0 ? (
@@ -288,12 +314,17 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
                     </p>
                 )}
 
-                {hubStatusNote ? (
-                    <p className="user-data-profile-section__note">{hubStatusNote}</p>
+                {hubErrorNote ? (
+                    <p className="user-data-profile-section__note">{hubErrorNote}</p>
                 ) : null}
 
                 <div className="user-data-profile-section__actions">
-                    <button type="button" className="btn-primary" disabled={clearing || loading} onClick={() => void clearProfile()}>
+                    <button
+                        type="button"
+                        className="user-data-profile-section__clear"
+                        disabled={clearing || loading || (snapshot !== null && snapshot.exists === false)}
+                        onClick={() => void clearProfile()}
+                    >
                         {clearing
                             ? textForLang(lang, 'Clearing…', '\u6e05\u9664\u4e2d\u2026', '\u6e05\u9664\u4e2d\u2026')
                             : textForLang(lang, 'Clear Profile', '\u6e05\u9664\u753b\u50cf', '\u6e05\u9664\u756b\u50cf')}
@@ -312,21 +343,47 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
             <DataDirectorySection config={config} setConfig={setConfig} lang={lang} showToastMessage={showToastMessage} />
 
             <section className="system-settings-card user-data-related-section">
-                <h4>{textForLang(lang, 'Related Data', '\u76f8\u5173\u6570\u636e', '\u76f8\u95dc\u8cc7\u6599')}</h4>
-                <p>
-                    {textForLang(
-                        lang,
-                        'Other stores that hold data about you.',
-                        '\u5176\u4ed6\u5b58\u7740\u5173\u4e8e\u4f60\u7684\u6570\u636e\u7684\u5b58\u50a8\u3002',
-                        '\u5176\u4ed6\u5b58\u8457\u95dc\u65bc\u4f60\u7684\u8cc7\u6599\u7684\u5b58\u50a8\u3002',
-                    )}
-                </p>
+                <header className="user-data-card-head">
+                    <div className="user-data-card-head__copy">
+                        <h4>{textForLang(lang, 'Related Data', '\u76f8\u5173\u6570\u636e', '\u76f8\u95dc\u8cc7\u6599')}</h4>
+                        <p>
+                            {textForLang(
+                                lang,
+                                'Other stores that hold data about you.',
+                                '\u5176\u4ed6\u5b58\u7740\u5173\u4e8e\u4f60\u7684\u6570\u636e\u7684\u5b58\u50a8\u3002',
+                                '\u5176\u4ed6\u5b58\u8457\u95dc\u65bc\u4f60\u7684\u8cc7\u6599\u7684\u5b58\u50a8\u3002',
+                            )}
+                        </p>
+                    </div>
+                </header>
                 <div className="user-data-related-section__links">
-                    <button type="button" className="btn-secondary" onClick={() => openSettingsTab('memory')}>
-                        {textForLang(lang, 'Memory', '\u8bb0\u5fc6\u7ba1\u7406', '\u8a18\u61b6\u7ba1\u7406')}
+                    <button type="button" className="user-data-related-section__link" onClick={() => openSettingsTab('memory')}>
+                        <span className="user-data-related-section__link-copy">
+                            <strong>{textForLang(lang, 'Memory', '\u8bb0\u5fc6\u7ba1\u7406', '\u8a18\u61b6\u7ba1\u7406')}</strong>
+                            <small>
+                                {textForLang(
+                                    lang,
+                                    'Facts, preferences and agreements MaClaw remembers — view and edit them.',
+                                    'MaClaw \u8bb0\u4f4f\u7684\u4e8b\u5b9e\u3001\u504f\u597d\u4e0e\u7ea6\u5b9a\uff0c\u53ef\u67e5\u770b\u4e0e\u7f16\u8f91\u3002',
+                                    'MaClaw \u8a18\u4f4f\u7684\u4e8b\u5be6\u3001\u504f\u597d\u8207\u7d04\u5b9a\uff0c\u53ef\u67e5\u770b\u8207\u7de8\u8f2f\u3002',
+                                )}
+                            </small>
+                        </span>
+                        <span className="user-data-related-section__link-arrow" aria-hidden="true">{'\u203a'}</span>
                     </button>
-                    <button type="button" className="btn-secondary" onClick={() => openSettingsTab('knowledge')}>
-                        {textForLang(lang, 'Knowledge', '\u77e5\u8bc6\u5e93', '\u77e5\u8b58\u5eab')}
+                    <button type="button" className="user-data-related-section__link" onClick={() => openSettingsTab('knowledge')}>
+                        <span className="user-data-related-section__link-copy">
+                            <strong>{textForLang(lang, 'Knowledge', '\u77e5\u8bc6\u5e93', '\u77e5\u8b58\u5eab')}</strong>
+                            <small>
+                                {textForLang(
+                                    lang,
+                                    'Imported knowledge documents and the retrieval store.',
+                                    '\u5bfc\u5165\u7684\u77e5\u8bc6\u6587\u6863\u4e0e\u68c0\u7d22\u5e93\u3002',
+                                    '\u532f\u5165\u7684\u77e5\u8b58\u6587\u4ef6\u8207\u6aa2\u7d22\u5eab\u3002',
+                                )}
+                            </small>
+                        </span>
+                        <span className="user-data-related-section__link-arrow" aria-hidden="true">{'\u203a'}</span>
                     </button>
                 </div>
             </section>

@@ -183,10 +183,10 @@ describe("UserDataSettingsPanel", () => {
 
     renderPanel();
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Clear Profile" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Clear Profile" }));
-
-    await waitFor(() => expect(showToastMessage).toHaveBeenCalled());
+    // 本机没有画像：清除按钮直接禁用，不给一次「无效的清除」。
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Clear Profile" }) as HTMLButtonElement).disabled).toBe(true),
+    );
     expect(ClearUserProfile).not.toHaveBeenCalled();
   });
 
@@ -203,8 +203,9 @@ describe("UserDataSettingsPanel", () => {
 
     renderPanel();
 
-    await waitFor(() => expect(screen.getByRole("button", { name: "Memory" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+    // 相关数据行现在带着一句描述（可访问名 = 名称 + 描述 + 箭头），用子串匹配。
+    await waitFor(() => expect(screen.getByRole("button", { name: /Memory/ })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Memory/ }));
     expect(openSettingsTab).toHaveBeenCalledWith("memory");
   });
 });
