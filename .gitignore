@@ -529,3 +529,13 @@ docs/go-toolchain-local.md
 
 # Experiment build outputs
 /experiments/intent_decision/bin/
+
+# Experiment data / generated artifacts & eval reports (local-only, not for the repo)
+/experiments/intent_decision/data/
+/experiments/intent_decision/artifacts/
+/experiments/intent_decision/remote/
+/experiments/intent_decision/__pycache__/
+/experiments/*/data/
+/experiments/*/artifacts/
+/experiments/*/__pycache__/
+/reports/
