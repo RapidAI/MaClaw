@@ -117,6 +117,28 @@ function segmentMatches(segment: string, needle: string): boolean {
     return !wordish(before) && !wordish(after);
 }
 
+/**
+ * 这一段目录名在话里出现过吗？
+ *
+ * 跟 segmentMatches 是同一把尺子，只是反过来找：那边问「目录里有没有这个词」，
+ * 这边问「话里有没有这个目录名」。词边界一样：「workprj」里没有「work」。
+ * 同一件事不许有两套认法 —— 范围那条路和调度那条路共用它。
+ */
+export function textHasSegment(text: string, segment: string): boolean {
+    const hay = (text || '').toLowerCase();
+    const needle = (segment || '').trim().toLowerCase();
+    if (!hay || !needle) return false;
+    const wordish = (ch: string): boolean => !!ch && /[a-z0-9]/i.test(ch);
+    let at = hay.indexOf(needle);
+    while (at >= 0) {
+        const before = at > 0 ? hay.charAt(at - 1) : '';
+        const after = at + needle.length < hay.length ? hay.charAt(at + needle.length) : '';
+        if (!wordish(before) && !wordish(after)) return true;
+        at = hay.indexOf(needle, at + 1);
+    }
+    return false;
+}
+
 /** 这一行对不对得上那个范围词。 */
 function rowMatchesWord(row: BubaoScopeRow, needle: string, mode: 'path' | 'name'): boolean {
     if (mode === 'path') {

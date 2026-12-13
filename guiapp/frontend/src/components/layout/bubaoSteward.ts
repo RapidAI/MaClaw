@@ -4,6 +4,12 @@
 
 import { localizeText } from "../../i18n";
 import { hubOfficialModelAliases } from "../../utils/capabilityModelLabel";
+import type {
+    BubaoDispatchAdjustment,
+    BubaoDispatchFinding,
+    BubaoDispatchNewTask,
+    BubaoSurveyRow,
+} from "./bubaoDispatch";
 
 export type StewardKind =
     | 'delete'
@@ -22,6 +28,10 @@ export type StewardKind =
     | 'status_query'
     | 'status_census'
     | 'status_list'
+    // 跨任务调度：先调查家里已有的那几件，据此判断该新开什么、该改哪几件。
+    // 这一类**不由词表认**：说的是不是这类活，由模型读用户的话和板面来判
+    // （后端 BubaoDispatchTrigger），宿主只认事实。
+    | 'dispatch'
     | 'create_task';
 
 export type StewardEffect =
@@ -162,6 +172,27 @@ export interface StewardPlan {
      * working directory. The profile card sets it: the suggestion names a
      * project, so the work belongs in that project. */
     workingDir?: string;
+    /** 一次跨任务调度的调查与安排。认出来了才有它：认不出来这一轮照旧走
+     * 原来的路（新活、问进度、拆解……）。 */
+    dispatch?: StewardDispatchPlan;
+}
+
+/**
+ * 一次跨任务调度。
+ *
+ * survey 是**宿主**读到的事实（每件活的状态、最后一段输出、报错、结束原因、
+ * 用户当初的要求）；findings / newTasks / adjustments 是**模型**据��事实给出
+ * 的判断，而模型说的每一件都要过宿主的白名单：没调查过的活它碰不到，没见
+ * 过的项目它开不进去。
+ */
+export interface StewardDispatchPlan {
+    survey: BubaoSurveyRow[];
+    findings: BubaoDispatchFinding[];
+    newTasks: BubaoDispatchNewTask[];
+    adjustments: BubaoDispatchAdjustment[];
+    /** Where the decision came from: model, or survey-only when the judgment
+     * could not be read. */
+    source?: string;
 }
 
 /** The host's fact sheet for one reply. The reply model may reword these
@@ -988,6 +1019,168 @@ export function stewardBreakdownStartedReply(assignment: string, count: number, 
         `"${whole}" is now ${count} tasks. Each one reports on its own.`,
         `「${whole}」现在是 ${count} 个任务，每个各自汇报。`,
         `「${whole}」現在是 ${count} 個任務，每個各自匯報。`,
+    );
+}
+
+/**
+ * 调度那一轮：**宿主**的一句话 —— 调查到了什么，据此要做什么。
+ *
+ * 它点的是具体的事：调查了哪几件、要开什么、要改哪一件。空壳（「我看了下
+ * 任务」）读起来就是模板，用户一眼就认得出来。
+ *
+ * 只调查不安排也是答案：没有要开的活也没有要改的活，就把实情说清楚。
+ */
+export function stewardDispatchReply(plan: StewardDispatchPlan, lang?: string): string {
+    const count = plan.survey.length;
+    const findings = plan.findings.map((finding) => (finding.note || "").trim()).filter((note) => !!note);
+    const newNames = plan.newTasks.map((task) => (task.name || "").trim()).filter((name) => !!name);
+    const adjustNames = plan.adjustments.map((adjustment) => (adjustment.task || "").trim()).filter((name) => !!name);
+    if (!newNames.length && !adjustNames.length) {
+        // 判断不出来，或者确实没有要安排的：把实情说清楚，别装懂。
+        const detail = findings.length ? findings.join("；") : stewardDispatchSurveySummary(plan, lang);
+        if (!detail) {
+            return localizeText(
+                lang,
+                "I looked at the board but there was nothing to arrange.",
+                "我看过板面了，眼下没有要安排的事。",
+                "我看過板面了，眼下沒有要安排的事。",
+            );
+        }
+        return localizeText(
+            lang,
+            `I looked at ${count} pieces of work: ${detail}. Nothing to open or change for now — tell me the direction and I will act on it.`,
+            `我把这 ${count} 件查了一遍：${detail}。眼下没有要新开的活，也没有要改的 —— 你给个方向，我照着办。`,
+            `我把这 ${count} 件查了一遍：${detail}。眼下沒有要新開的活，也沒有要改的 —— 你給個方向，我照著辦。`,
+        );
+    }
+    const parts: string[] = [];
+    if (newNames.length) {
+        parts.push(localizeText(
+            lang,
+            `open ${newNames.length} new (${newNames.join(", ")})`,
+            `新开 ${newNames.length} 件（${newNames.join("、")}）`,
+            `新開 ${newNames.length} 件（${newNames.join("、")}）`,
+        ));
+    }
+    if (adjustNames.length) {
+        parts.push(localizeText(
+            lang,
+            `change ${adjustNames.length} (${adjustNames.join(", ")})`,
+            `调整 ${adjustNames.length} 件（${adjustNames.join("、")}）`,
+            `調整 ${adjustNames.length} 件（${adjustNames.join("、")}）`,
+        ));
+    }
+    const detail = findings.length ? findings.join("；") : stewardDispatchSurveySummary(plan, lang);
+    return localizeText(
+        lang,
+        `I looked at ${count} pieces of work: ${detail}. On that basis: ${parts.join(" and ")}.`,
+        `我把这 ${count} 件查了一遍：${detail}。据此：${parts.join("、")}。`,
+        `我把这 ${count} 件查了一遍：${detail}。據此：${parts.join("、")}。`,
+    );
+}
+
+/** 调查到的那几件，一句一句说出来：名字和它现在的状态。 */
+export function stewardDispatchSurveySummary(plan: StewardDispatchPlan, lang?: string): string {
+    const lines = plan.survey
+        .map((row) => {
+            const name = (row.label || row.name || "").trim();
+            if (!name) return "";
+            const status = stewardDispatchStatusWord(row.status, lang);
+            return status ? `${name}（${status}）` : name;
+        })
+        .filter((line) => !!line);
+    return lines.join("、");
+}
+
+/** 状态词：布宝的词就是嘴上说的词。 */
+function stewardDispatchStatusWord(status: string, lang?: string): string {
+    switch ((status || "").trim()) {
+        case "running":
+            return localizeText(lang, "running", "进行中", "進行中");
+        case "waiting":
+            return localizeText(lang, "waiting", "待确认", "待確認");
+        case "paused":
+            return localizeText(lang, "paused", "已暂停", "已暫停");
+        case "completed":
+            return localizeText(lang, "done", "已完成", "已完成");
+        case "failed":
+            return localizeText(lang, "failed", "需要处理", "需要處理");
+        case "cancelled":
+            return localizeText(lang, "cancelled", "已取消", "已取消");
+        default:
+            return "";
+    }
+}
+
+/** 确认门问的那一句：用户得看见自己点头的是什么。 */
+export function stewardDispatchQuestion(plan: StewardDispatchPlan, lang?: string): string {
+    const newNames = plan.newTasks.map((task) => (task.name || "").trim()).filter((name) => !!name);
+    const adjustNames = plan.adjustments.map((adjustment) => (adjustment.task || "").trim()).filter((name) => !!name);
+    const parts: string[] = [];
+    if (newNames.length) {
+        parts.push(localizeText(
+            lang,
+            `open ${newNames.length} new (${newNames.join(", ")})`,
+            `新开 ${newNames.length} 件（${newNames.join("、")}）`,
+            `新開 ${newNames.length} 件（${newNames.join("、")}）`,
+        ));
+    }
+    if (adjustNames.length) {
+        parts.push(localizeText(
+            lang,
+            `change ${adjustNames.length} (${adjustNames.join(", ")})`,
+            `调整 ${adjustNames.length} 件（${adjustNames.join("、")}）`,
+            `調整 ${adjustNames.length} 件（${adjustNames.join("、")}）`,
+        ));
+    }
+    return localizeText(
+        lang,
+        `Go ahead with this: ${parts.join(" and ")}?`,
+        `照这个安排办吗：${parts.join("、")}？`,
+        `照這個安排辦嗎：${parts.join("、")}？`,
+    );
+}
+
+/** 派完活之后布宝说的那一句。 */
+export function stewardDispatchStartedReply(
+    opened: number,
+    adjusted: number,
+    lang?: string,
+    failed: readonly string[] = [],
+): string {
+    const base = localizeText(
+        lang,
+        `On their way: ${opened} new task(s), ${adjusted} existing one(s) adjusted. Each reports on its own.`,
+        `安排下去了：新开 ${opened} 件，调整 ${adjusted} 件，各自带自己的汇报。`,
+        `安排下去了：新開 ${opened} 件，調整 ${adjusted} 件，各自带自己的匯報。`,
+    );
+    const names = failed.map((name) => (name || "").trim()).filter((name) => !!name);
+    if (!names.length) return base;
+    // 没送进去的那几件必须明说：用户点的是头，这件事却没送进去。
+    return localizeText(
+        lang,
+        `${base} Not delivered: ${names.join(", ")}.`,
+        `${base} 没送进去的：${names.join("、")}。`,
+        `${base} 沒送進去的：${names.join("、")}。`,
+    );
+}
+
+/**
+ * 调度新开的那一件的提示：带着操作者当初那句话。
+ *
+ * 拆解出来的每一件都带着整句交待（stewardPiecePrompt），这里也一样 ——
+ * 只把模型写的那一句交给新活，它就不知道用户到底要什么。
+ */
+export function stewardDispatchTaskPrompt(goal: string, request: string, lang?: string): string {
+    const whole = (request || "").trim();
+    const part = (goal || "").trim();
+    if (!whole) return part;
+    if (!part) return whole;
+    return localizeText(
+        lang,
+        `The operator's words: ${whole}\n\nYour part of it: ${part}`,
+        `操作者的话：${whole}\n\n你负责的这一件：${part}`,
+        `操作者的話：${whole}\n\n你負責的這一件：${part}`,
     );
 }
 
@@ -3406,6 +3599,17 @@ function classify(text: string, rows: readonly StewardTask[]): StewardKind {
     return 'create_task';
 }
 
+/**
+ * 一件活自己的模式：它要做的事是写代码还是聊天。
+ *
+ * 调度新开的那一件要按**它自己的**话算 —— 调度句（「看看这两个项目有什么要
+ * 调整的」）本身不写代码，按它算会把「抽一个公共模块」这种活开成聊天活儿：
+ * 那种活没有编码工具链，本身就干不了。
+ */
+export function stewardModeForGoal(goal: string): 'coding_dev' | 'chat' {
+    return modeFor('create_task', goal || '');
+}
+
 function modeFor(kind: StewardKind, text: string): 'coding_dev' | 'chat' {
     if (kind === 'deploy') return 'coding_dev';
     if (domainVerb(text) && (kind === 'create_task' || kind === 'spend')) return 'coding_dev';
@@ -3631,7 +3835,10 @@ export function stewardReplyIsComposable(plan: StewardPlan): boolean {
     return !plan.needsConfirm
         && plan.kind !== 'status_query'
         && plan.kind !== 'status_census'
-        && plan.kind !== 'status_list';
+        && plan.kind !== 'status_list'
+        // A dispatch answer carries facts: what the survey found and what is
+        // about to happen. A rewording can only lose them.
+        && plan.kind !== 'dispatch';
 }
 
 export function stewardFirstReply(
@@ -3864,6 +4071,7 @@ export function planStewardTurn(
     if (kind === 'secret') goal = localizeText(lang, 'update the API key', '更新密钥', '更新密鑰');
     // A census is a question, not a handout: it has no goal to work towards.
     // A task list is the same kind of turn: the list IS the answer.
+    // A dispatch turn keeps the operator's words: the judgment reads them.
     else if (kind === 'status_census' || kind === 'status_list') goal = '';
     else if (attachmentOnly) goal = localizeText(lang, 'process the attached files', '处理附上的文件', '處理附上的檔案');
     else if (!trimmed) goal = '';
@@ -3896,14 +4104,14 @@ export function planStewardTurn(
             : kind === 'delete'
                 ? (deleteVictim?.name || deleteVictim?.goal || '')
                 : '';
-    const name = kind === 'status_census' || kind === 'status_list' ? '' : taskNameFromGoal(goal, lang);
+    const name = kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' ? '' : taskNameFromGoal(goal, lang);
     // A status turn's reply is the board's own answer, built below; the
     // create receipt would only be built to be thrown away.
     // A census turn counts the board and a list turn reads the task list:
     // both answers are read back, not written here. While they are on their
     // way the screen shows a working indicator, not a placeholder sentence —
     // "I will count what is on the board" is filler the user never asked for.
-    let reply = kind === 'status_census' || kind === 'status_list'
+    let reply = kind === 'status_census' || kind === 'status_list' || kind === 'dispatch'
         ? ''
         : kind === 'status_query' ? '' : stewardFirstReply(attachmentOnly ? 'create_task' : kind, trimmed, files, lang, {
         hour: clock.hour,
@@ -3955,7 +4163,7 @@ export function planStewardTurn(
         facts: {
             intent: kind,
             task_name: name,
-            goal: needsConfirm || kind === 'status_census' || kind === 'status_list' ? '' : trimmed,
+            goal: needsConfirm || kind === 'status_census' || kind === 'status_list' || kind === 'dispatch' ? '' : trimmed,
             files: files.map((file) => file.name),
             schedule,
             resume: resumeLines,
@@ -4486,6 +4694,12 @@ export function commitStewardPlan(
     // A task list is the same: the list is the answer, and a row named
     // after the question is the junk this kind exists to stop.
     if (plan.kind === 'status_query' || plan.kind === 'status_census' || plan.kind === 'status_list') {
+        return { effects: [], task: null };
+    }
+    // A dispatch turn hands out nothing here: it opens several tasks and
+    // adjusts several others, and the workbench applies them one by one so
+    // each one reports on its own.
+    if (plan.kind === 'dispatch') {
         return { effects: [], task: null };
     }
     const effect = effectFor(plan.kind);

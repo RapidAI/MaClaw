@@ -47,6 +47,8 @@ const {
     bubaoInspectFilesMock,
     bubaoCreateRoutedTaskMock,
     bubaoBreakdownMock,
+    bubaoDispatchTriggerMock,
+    bubaoDispatchPlanMock,
     bubaoConnectorsMock,
     bubaoProfileBriefingMock,
     bubaoRunMBotTaskMock,
@@ -98,6 +100,8 @@ const {
     bubaoInspectFilesMock: vi.fn(),
     bubaoCreateRoutedTaskMock: vi.fn(),
     bubaoBreakdownMock: vi.fn(),
+    bubaoDispatchTriggerMock: vi.fn(),
+    bubaoDispatchPlanMock: vi.fn(),
     bubaoConnectorsMock: vi.fn(),
     bubaoProfileBriefingMock: vi.fn(),
     bubaoRunMBotTaskMock: vi.fn(),
@@ -214,6 +218,8 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
     BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
     BubaoBreakdown: (...args: unknown[]) => bubaoBreakdownMock(...args),
+    BubaoDispatchTrigger: (...args: unknown[]) => bubaoDispatchTriggerMock(...args),
+    BubaoDispatchPlan: (...args: unknown[]) => bubaoDispatchPlanMock(...args),
     BubaoConnectors: (...args: unknown[]) => bubaoConnectorsMock(...args),
     BubaoProfileBriefing: (...args: unknown[]) => bubaoProfileBriefingMock(...args),
     BubaoRunMBotTask: (...args: unknown[]) => bubaoRunMBotTaskMock(...args),
@@ -508,6 +514,11 @@ describe('布宝工作台', () => {
         bubaoCreateRoutedTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
         // 拆解：默认拆不出来（只有一件活的时候）。
         bubaoBreakdownMock.mockReset();
+        // 跨任务调度：默认不是调度回合 —— 只有话里指着家里已有的那几件才会问。
+        bubaoDispatchTriggerMock.mockReset();
+        bubaoDispatchTriggerMock.mockResolvedValue({ arrange: false });
+        bubaoDispatchPlanMock.mockReset();
+        bubaoDispatchPlanMock.mockResolvedValue({ survey: [], findings: [], new_tasks: [], adjustments: [] });
         // 连接器清单：这台机器默认什么都没装 —— 工作台会直说没装。
         bubaoConnectorsMock.mockReset();
         bubaoConnectorsMock.mockResolvedValue([]);
@@ -4252,6 +4263,97 @@ describe('布宝工作台', () => {
             sendDraft('写一份周报');
             await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalled());
             expect(replyText()).not.toContain('京东 MCP');
+        });
+
+        // 跨任务调度：这一轮冲着家里已有的那几件来的 —— 先调查再判断，
+        // 据此的安排摆给操作者看，点头了才派活。
+        it('跨任务调度：调查完给出方案，点头了才派活', async () => {
+            bubaoDispatchTriggerMock.mockResolvedValue({ arrange: true, focus: ['Q4 规划'] });
+            bubaoDispatchPlanMock.mockResolvedValue({
+                survey: [{ project_path: 'D:/work/tasks/q4', name: 'Q4 规划', project: 'Q4', status: 'running' }],
+                findings: [{ scope: '', note: '两个项目卡在同一个接口上' }],
+                new_tasks: [{ name: '抽出公共接口', goal: '抽一个公共模块', project: 'Q4' }],
+                adjustments: [],
+                source: 'model',
+            });
+            renderDesk({
+                // has_output: false 的行侧边栏看不见 —— 布宝调度也看不见。
+                catalog: [{ name: 'Q4 规划', project_path: 'D:/work/tasks/q4', status: 'running', has_output: true }],
+            });
+            await openWorkbench();
+            sendDraft('看看Q4规划还有什么要安排的');
+            // 先问过模型这是不是调度回合 —— 问的是模型，不是词表。
+            await waitFor(() => expect(bubaoDispatchTriggerMock).toHaveBeenCalled());
+            // 确认门摆出来：调查说了什么、要开什么。
+            const gate = await screen.findByTestId('bubao-dispatch-plan');
+            expect(gate.textContent || '').toContain('两个项目卡在同一个接口上');
+            expect(gate.textContent || '').toContain('抽出公共接口');
+            // 还没点头就不派活 —— 派活要人过。
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalled());
+            const call = bubaoCreateTaskMock.mock.calls[0] as unknown[];
+            expect(String(call[0])).toContain('抽出公共接口');
+        });
+
+        // 范围那条路认得出来的回合归它：模型不用被问「这是不是调度回合」。
+        it('范围优先：范围认得出来的回合不进调度', async () => {
+            renderDesk({
+                catalog: [
+                    { name: '任务一', project_path: 'D:/work/projects/QmStampRegV26/one', status: 'running', has_output: true },
+                    { name: '任务二', project_path: 'D:/work/projects/QmStampRegV26/two', status: 'running', has_output: true },
+                ],
+            });
+            // 家里现读的那一份：范围那条路要读得到家里才认得出范围。
+            listTasksMock.mockResolvedValue([
+                { name: '任务一', project_path: 'D:/work/projects/QmStampRegV26/one', status: 'running', has_output: true },
+                { name: '任务二', project_path: 'D:/work/projects/QmStampRegV26/two', status: 'running', has_output: true },
+            ]);
+            await openWorkbench();
+            sendDraft('把QmStampRegV26项目的各个任务都优化一遍');
+            // 范围自己认出了那几件 —— 确认门摆的是拆开的那几件。
+            await screen.findByTestId('bubao-breakdown-pieces');
+            expect(bubaoDispatchTriggerMock).not.toHaveBeenCalled();
+        });
+
+        // 管理类问句各有各的路：调度不抢，问数就答数。
+        it('管理类问句不进调度', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('现在有几个任务在跑');
+            await waitFor(() => expect(listTasksMock).toHaveBeenCalled());
+            expect(bubaoDispatchTriggerMock).not.toHaveBeenCalled();
+        });
+
+        // 插需求可能被拒（那一轮已经收口）：那一件没送进去，必须明说。
+        it('插需求被拒要明说：那一件没送进去', async () => {
+            bubaoDispatchTriggerMock.mockResolvedValue({ arrange: true, focus: ['Q4 规划'] });
+            bubaoDispatchPlanMock.mockResolvedValue({
+                survey: [{ project_path: 'D:/work/tasks/q4', name: 'Q4 规划', label: 'Q4 规划', project: 'Q4', status: 'running' }],
+                findings: [],
+                new_tasks: [],
+                adjustments: [{ task: 'Q4 规划', command: '改成调用公共接口', project_path: 'D:/work/tasks/q4', status: 'running' }],
+                source: 'model',
+            });
+            // 插需求被拒：不报错，只回一句「这一轮收不到新的调整了」。
+            bubaoSteerTaskMock.mockResolvedValue({
+                project_path: 'D:/work/tasks/q4',
+                accepted: false,
+                running: false,
+                reason: '这一轮已经收不到新的调整了',
+            });
+            renderDesk({
+                catalog: [{ name: 'Q4 规划', project_path: 'D:/work/tasks/q4', status: 'running', has_output: true }],
+            });
+            await openWorkbench();
+            sendDraft('看看Q4规划还有什么要安排的');
+            const gate = await screen.findByTestId('bubao-dispatch-plan');
+            expect(gate.textContent || '').toContain('Q4 规划');
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoSteerTaskMock).toHaveBeenCalled());
+            // 活儿一件没动，就不能说「已调整」。
+            await waitFor(() => expect(replyText()).toContain('没送进去'));
+            expect(replyText()).toContain('Q4 规划');
         });
     });
 });

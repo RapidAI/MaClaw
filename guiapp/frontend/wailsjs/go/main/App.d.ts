@@ -3040,6 +3040,12 @@ export function BubaoBreakdown(arg1:{ user_text?: string; goal?: string; name?: 
 // MANUAL SYNC: mirrors guiapp/bubao_board_intent.go BubaoAnalyzeBoardIntent.
 export function BubaoAnalyzeBoardIntent(arg1:{ text?: string; lang?: string; rows?: Array<string> }):Promise<{ facet?: string; topic?: string; negated?: boolean; matched?: Array<string>; used?: boolean; reason?: string }>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchTrigger.
+export function BubaoDispatchTrigger(arg1:{ text?: string; lang?: string; rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }> }):Promise<{ arrange: boolean; focus?: Array<string>; reason?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchPlan.
+export function BubaoDispatchPlan(arg1:{ text?: string; lang?: string; rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>; focus?: Array<string> }):Promise<{ survey?: Array<{ project_path?: string; name?: string; label?: string; project?: string; status?: string; location?: string; working_dir?: string; mode?: string; round?: number; started_at?: string; finished_at?: string; output?: string; error?: string; end_reason?: string; end_detail?: string; goal?: string; read_error?: string }>; findings?: Array<{ scope?: string; note?: string }>; new_tasks?: Array<{ name?: string; goal?: string; project?: string; why?: string }>; adjustments?: Array<{ task?: string; command?: string; why?: string; project_path?: string; status?: string }>; source?: string; reason?: string }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; grant_id?: string; cloud_agent_id?: string; attachments?: Array<string>; provider?: string; model?: string }):Promise<Record<string, any>>;
 

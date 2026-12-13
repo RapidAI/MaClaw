@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
-import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
 import {
@@ -90,6 +90,11 @@ import {
     stewardBreakdownReply,
     stewardConnectorHint,
     stewardBreakdownStartedReply,
+    stewardDispatchQuestion,
+    stewardDispatchReply,
+    stewardDispatchStartedReply,
+    stewardDispatchTaskPrompt,
+    stewardModeForGoal,
     stewardPiecePrompt,
     statusListTopic,
     stewardListAsk,
@@ -117,9 +122,11 @@ import {
     type StewardPendingItem,
     type StewardPlan,
     type StewardRoute,
+    type StewardDispatchPlan,
     type StewardTask,
 } from "./bubaoSteward";
-import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecordsFromBackend } from "./bubaoTaskCensus";
+import { bubaoCensusCount, bubaoCensusMatches, bubaoCensusTopic, bubaoListMatches, bubaoListTopic, bubaoPickRows, bubaoTaskEntriesFromBackend, bubaoTaskRecords, bubaoTaskRecordsFromBackend, type BubaoTaskRecord } from "./bubaoTaskCensus";
+import { bubaoDispatchCandidates, bubaoDispatchPointsAtExistingWork, type BubaoDispatchRow, type BubaoSurveyRow } from "./bubaoDispatch";
 import { bubaoScope, stewardScopeAsksEach, stewardScopePieceGoal, stewardScopePieceName, type BubaoScopeRow } from "./bubaoScope";
 import { BubaoBoardPanel } from "./BubaoBoardPanel";
 import { bubaoCloudAgentInstanceId } from "./bubaoBoard";
@@ -293,6 +300,17 @@ interface Props {
 /** A stable empty catalog: a fresh [] on every render would break the board's memo. */
 const NO_TASKS: BubaoCatalogTask[] = [];
 
+/**
+ * 跨任务调度这一轮的结果。
+ *
+ * none = 不是调度回合（气泡还给宿主）；answered = 调度了，但没什么要派的
+ * （只调查不安排）；gate = 有要派���活，摆一道确认门等用户点头。
+ */
+type BubaoDispatchOutcome =
+    | { kind: "none" }
+    | { kind: "answered" }
+    | { kind: "gate"; plan: StewardPlan };
+
 /** 聊天区下面还有什么：几条新消息，或者一条变长了的老消息。
  *
  * 两者不能混成一句话：「下面还有 3 条新消息」和「下面有更新的内容」说的是
@@ -383,6 +401,9 @@ export function BubaoWorkbench({
     const turnSeqRef = useRef(0);
     const workingRef = useRef(false);
     const busyRef = useRef(false);
+    /** 一轮里读一次任务清单：范围那条路和调度那条路都要看家里，读两遍是
+     * 同一份清单付两次钱，而且两次快照未必是同一份。 */
+    const taskListRef = useRef<Promise<BubaoTaskRecord[]> | null>(null);
 
     // —— 聊天 | 任务栏分隔线：拖动调宽（双击恢复默认） ——
     // 宽度只在用户拖过之后才内联成 --bubao-board-width；没拖过时把手（以及
@@ -1476,6 +1497,326 @@ export function BubaoWorkbench({
     }
 
     /**
+     * 调度要看的那些件：板面自己交待出去的 + 任务清单里现读的那一份。
+     *
+     * 同一件事在两边都有时按路径去重，只算一件 —— 但两边的本事要合起来：
+     * 板面知道这件活现在的状态，清单知道它跑在哪个目录（项目名从那儿来）。
+     * 只留一边就丢一半事实：只剩板面就认不出项目，只剩清单就不知道它还活着。
+     */
+    function dispatchRows(): BubaoDispatchRow[] {
+        const rows: BubaoDispatchRow[] = [];
+        const byPath = new Map<string, BubaoDispatchRow>();
+        const push = (
+            name: string,
+            projectPath: string,
+            status?: string,
+            recency?: number,
+            workingDir?: string,
+        ) => {
+            const path = (projectPath || "").trim();
+            if (!path) return;
+            const key = path.toLowerCase();
+            const existing = byPath.get(key);
+            if (existing) {
+                // 同一件事：缺的那一半从另一边补上，别把知道的事扔了。
+                if (!existing.name && name) existing.name = name.trim();
+                if (!existing.status && status) existing.status = status;
+                if (!existing.workingDir && workingDir) existing.workingDir = workingDir.trim();
+                return;
+            }
+            const row: BubaoDispatchRow = {
+                name: (name || "").trim(),
+                projectPath: path,
+                workingDir: (workingDir || "").trim() || undefined,
+                status,
+                recency,
+            };
+            byPath.set(key, row);
+            rows.push(row);
+        };
+        // 板面自己交待出去的那几件：它们知道自己现在的状态。
+        for (const task of getStewardTasks()) {
+            push(task.name || task.goal || "", task.projectPath || "", task.status, task.recency);
+        }
+        // 任务清单里现读的那一份：板面之外还有别的活，还带着它跑在哪个目录。
+        for (const record of bubaoTaskRecords(catalog, livePaths ?? LIVE_PATHS_EMPTY)) {
+            push(record.name, record.projectPath, record.status, record.recency, record.workingDir);
+        }
+        return rows;
+    }
+
+    /** 现读一次任务清单，这一轮里只读一次。 */
+    function readTaskList(): Promise<BubaoTaskRecord[]> {
+        if (!taskListRef.current) {
+            const pending: Promise<BubaoTaskRecord[]> = bubaoTaskRecordsFromBackend(livePaths, catalog).catch((error) => {
+                // 读失败不缓存：别把一次失败记成一整轮的空清单。
+                if (taskListRef.current === pending) taskListRef.current = null;
+                throw error;
+            });
+            taskListRef.current = pending;
+        }
+        return taskListRef.current;
+    }
+
+    /**
+     * 家里有哪些活：清单里现读的那一份 + 板面自己交待出去的那几件。
+     *
+     * 范围那条路和调度这条路读的是**同一份** —— 两边认的不是同一批活，就会
+     * 出现「调度抢走了范围那一轮」：范围只靠板面行成立时（布宝刚开的活，
+     * 清单还没跟上），调度这边认不出来就把活接走了，范围那条路永远跑不到。
+     *
+     * 一轮里只读一次清单（readTaskList）。
+     */
+    async function householdRows(): Promise<BubaoScopeRow[]> {
+        const rows: BubaoScopeRow[] = [];
+        try {
+            const records = await readTaskList();
+            for (const record of records) {
+                rows.push({ name: record.name, projectPath: record.projectPath });
+            }
+        } catch {
+            // 读不到家里就照旧：那一路自己会读一次。
+            return [];
+        }
+        // 板面自己交待出去的那几件也在家里：清单还没记上的那几件。
+        for (const row of getStewardTasks()) {
+            rows.push({ name: row.name || row.goal || "", projectPath: row.projectPath || "" });
+        }
+        return rows;
+    }
+
+    /** 范围那条路和调度这条路认的是同一批活。 */
+    async function dispatchScopeRows(rows: BubaoDispatchRow[]): Promise<BubaoScopeRow[]> {
+        const household = await householdRows();
+        if (household.length) return household;
+        return rows.map((row) => ({ name: row.name, projectPath: row.projectPath }));
+    }
+
+    /**
+     * 不花钱的那道门：这句话指着家里已有的那几件吗？
+     *
+     * 指着才继续问模型。门是同步的 —— 宿主那句照旧先落屏，不因为多问一句
+     * 就晚一步。
+     *
+     * 只有「要开新活」那一种回合才轮到调度：问数、问状态、删除、暂停、
+     * 发命令、改配置……各有各的路和各自的门。调度去抢就是替别的门放宽了
+     * —— 只许收窄不许放宽。
+     */
+    function dispatchGateRows(text: string, kind: StewardKind): BubaoDispatchRow[] {
+        if (kind !== "create_task") return [];
+        const goal = (text || "").trim();
+        if (!goal) return [];
+        const rows = dispatchRows();
+        if (!rows.length) return [];
+        if (!bubaoDispatchPointsAtExistingWork(goal, rows)) return [];
+        return rows;
+    }
+
+    /**
+     * 跨任务调度这一轮：触发 → 调查 → 判断 → 确认门。
+     *
+     * 认出来了就把答复落在那条气泡上，有要派的活再摆一道确认门 —— 派活要
+     * 用户点头。不是调度回合（none）就把气泡原样还给调用方。
+     */
+    async function resolveDispatchTurn(
+        replyId: number,
+        plan: StewardPlan,
+        text: string,
+        rows: BubaoDispatchRow[],
+    ): Promise<BubaoDispatchOutcome> {
+        const goal = (plan.goal || text || "").trim();
+        if (!goal) return { kind: "none" };
+        // 「把家里那几件各自重做一遍」是范围那条路的事：它认得出来就不抢。
+        // 家里现读一次 —— 范围那条路和这一条读的是同一份清单。
+        if (stewardScopeAsksEach(goal)) {
+            const scopeRows = await dispatchScopeRows(rows);
+            if (bubaoScope(goal, scopeRows)) return { kind: "none" };
+        }
+        const { candidates } = bubaoDispatchCandidates(goal, rows);
+        if (!candidates.length) return { kind: "none" };
+        let focus: string[] = [];
+        try {
+            const trigger = await BubaoDispatchTrigger({ text: goal, lang: lang || "", rows: candidates });
+            if (!trigger?.arrange) return { kind: "none" };
+            focus = trigger.focus || [];
+        } catch {
+            // 问不到模型就不是调度回合：走原来那条路。
+            return { kind: "none" };
+        }
+        let outcome = null;
+        try {
+            outcome = await BubaoDispatchPlan({
+                text: goal,
+                lang: lang || "",
+                rows: candidates,
+                focus,
+            });
+        } catch {
+            outcome = null;
+        }
+        // 绑定那一层把字段都标成可选：这里收口一次，缺的就当没有，
+        // 不让 undefined 混进布宝的话里。
+        const dispatch: StewardDispatchPlan = {
+            survey: (outcome?.survey || []).map((row) => ({
+                project_path: String(row?.project_path || ""),
+                name: String(row?.name || ""),
+                label: String(row?.label || ""),
+                project: String(row?.project || ""),
+                status: String(row?.status || ""),
+                location: String(row?.location || ""),
+                working_dir: String(row?.working_dir || ""),
+                mode: String(row?.mode || ""),
+                round: Number(row?.round || 0),
+                started_at: String(row?.started_at || ""),
+                finished_at: String(row?.finished_at || ""),
+                output: String(row?.output || ""),
+                error: String(row?.error || ""),
+                end_reason: String(row?.end_reason || ""),
+                end_detail: String(row?.end_detail || ""),
+                goal: String(row?.goal || ""),
+                read_error: String(row?.read_error || ""),
+            })),
+            findings: (outcome?.findings || [])
+                .map((finding) => ({ scope: String(finding?.scope || ""), note: String(finding?.note || "") }))
+                .filter((finding) => !!finding.note),
+            newTasks: (outcome?.new_tasks || [])
+                .map((task) => ({
+                    name: String(task?.name || ""),
+                    goal: String(task?.goal || ""),
+                    project: String(task?.project || ""),
+                    why: String(task?.why || ""),
+                }))
+                .filter((task) => !!task.name && !!task.goal),
+            adjustments: (outcome?.adjustments || [])
+                .map((adjustment) => ({
+                    task: String(adjustment?.task || ""),
+                    command: String(adjustment?.command || ""),
+                    why: String(adjustment?.why || ""),
+                    project_path: String(adjustment?.project_path || ""),
+                    status: String(adjustment?.status || ""),
+                }))
+                .filter((adjustment) => !!adjustment.task && !!adjustment.command),
+            source: outcome?.source,
+        };
+        const reply = stewardDispatchReply(dispatch, lang);
+        updateBubaoChatMessage(replyId, reply, { composing: false, thinking: false });
+        if (!dispatch.newTasks.length && !dispatch.adjustments.length) {
+            // 只调查不安排也是答案：没有要派的活，不必过确认门。
+            return { kind: "answered" };
+        }
+        return {
+            kind: "gate",
+            plan: {
+                ...plan,
+                kind: "dispatch",
+                needsConfirm: true,
+                reply,
+                confirmQuestion: stewardDispatchQuestion(dispatch, lang),
+                dispatch,
+                subtasks: undefined,
+            },
+        };
+    }
+
+
+    /**
+     * 新活落在哪个目录：调查里同一项目的那一件跑在哪，它就跑在哪。
+     *
+     * 云端/远端跑的那几件**不带路** —— 它们的目录不是本机目录，拿来当新活的
+     * 工作目录，活就开到了一个本机上并不存在的地方。没有目录就在当前目录开。
+     */
+    function dispatchWorkingDir(project: string, survey: BubaoSurveyRow[]): string {
+        const wanted = (project || "").trim().toLowerCase();
+        if (!wanted) return "";
+        for (const row of survey) {
+            if ((row.project || "").trim().toLowerCase() !== wanted) continue;
+            const location = (row.location || "").trim().toLowerCase();
+            if (location && location !== "local") continue;
+            return (row.working_dir || "").trim();
+        }
+        return "";
+    }
+
+    /**
+     * 派活：新开的每一件各自建任务、各自被盯着、各自汇报；要调整的旧活
+     * 各自收一条命令 —— 还在跑的那件走「插需求」，不打断当前这一轮。
+     */
+    async function applyDispatchPlan(plan: StewardPlan, dispatch: StewardDispatchPlan, files: StewardFile[]) {
+        const attachments = files
+            .map((file) => (file.path || "").trim())
+            .filter((path) => path !== "");
+        let opened = 0;
+        // 送不进去的那些要明说：用户点的是头，这件事却没送进去 —— 只报一个
+        // 成功数，插不进去的那几件就凭空消失了。
+        const failed: string[] = [];
+        for (const task of dispatch.newTasks) {
+            const piecePlan: StewardPlan = {
+                ...plan,
+                kind: "create_task",
+                name: task.name,
+                goal: task.goal,
+                // 模式按**它自己的**话算：调度句本身不写代码，按它算会把
+                // 「抽一个公共模块」这种活开成聊天活儿（那种活干不了）。
+                mode: stewardModeForGoal(task.goal),
+                needsConfirm: false,
+                subtasks: undefined,
+                dispatch: undefined,
+                workingDir: dispatchWorkingDir(task.project, dispatch.survey),
+            };
+            const { task: row } = commitStewardPlan(piecePlan, { confirmed: true, files });
+            if (!row) {
+                failed.push(task.name);
+                continue;
+            }
+            try {
+                // 新活带着用户当初那句话：只给模型写的那一句，新活就不知道
+                // 用户到底要什么（拆解出来的每一件也一样带着整句交待）。
+                const prompt = stewardDispatchTaskPrompt(task.goal, plan.goal, lang);
+                const view = await createTaskForPlan(piecePlan, task.name, prompt, attachments);
+                const path = String(view?.project_path || "");
+                if (path) {
+                    attachStewardProjectPath(row.id, path);
+                    tagUserBubble(path);
+                }
+                opened += 1;
+            } catch {
+                // 这一件没建起来：它自己的行说「需要处理」，别的照跑。
+                applyStewardTaskStatus(row.id, "需要处理");
+                failed.push(task.name);
+            }
+        }
+        let adjusted = 0;
+        for (const adjustment of dispatch.adjustments) {
+            const path = (adjustment.project_path || "").trim();
+            if (!path) {
+                failed.push(adjustment.task);
+                continue;
+            }
+            try {
+                if (adjustment.status === "running") {
+                    // 还在跑的那件：插进当前这一轮，不打断它。
+                    //
+                    // 插进去也可能**没插进去**：那一轮已经收口时插需求不报错，
+                    // 只回一句「这一轮收不到新的调整了」（bubao_steer.go）。
+                    // 不看这个返回值，那一件就会**报成已调整** —— 活儿一件没动。
+                    const outcome = await BubaoSteerTask(path, adjustment.command);
+                    if (!outcome?.accepted) {
+                        failed.push(adjustment.task);
+                        continue;
+                    }
+                } else {
+                    await BubaoSendTaskCommand(path, adjustment.command);
+                }
+                adjusted += 1;
+            } catch {
+                // 插不进去的那一件必须明说。
+                failed.push(adjustment.task);
+            }
+        }
+        appendBubaoChatMessage("assistant", stewardDispatchStartedReply(opened, adjusted, lang, failed));
+    }
+
+    /**
      * 「把项目的各个任务都…」：说的是家里**已经存在**的那几件，不是一件新活。
      *
      * 先读一次家里（任务清单 + 板面），认得出来的那几件就是这次的范围 —— 每件
@@ -1489,15 +1830,8 @@ export function BubaoWorkbench({
         // 不是「家里那几件」就别读家里 —— 读一次任务清单不便宜，每一轮建任务都
         // 付这笔钱不值当。
         if (!goal || !stewardScopeAsksEach(goal)) return null;
-        let rows: BubaoScopeRow[] = [];
-        try {
-            const records = await bubaoTaskRecordsFromBackend(livePaths, catalog);
-            rows = records.map((record) => ({ name: record.name, projectPath: record.projectPath }));
-            // 板面自己交待出去的那几件也在家里：清单还没记上的那几件。
-            for (const row of getStewardTasks()) {
-                rows.push({ name: row.name || row.goal || '', projectPath: row.projectPath || '' });
-            }
-        } catch {
+        const rows = await householdRows();
+        if (!rows.length) {
             // 读不到家里就照旧：还是一件新活，不瞎猜一批。
             return null;
         }
@@ -1594,6 +1928,11 @@ export function BubaoWorkbench({
     }
 
     async function finish(plan: StewardPlan, files: StewardFile[]) {
+        // 跨任务调度：新开的每一件各自建任务、要调整的旧活各自收一条命令。
+        if (plan.kind === "dispatch" && plan.dispatch) {
+            await applyDispatchPlan(plan, plan.dispatch, files);
+            return;
+        }
         // 拆出来的每一件各自建一个任务。确认之后 finish 再进来时，
         // plan.subtasks 已经在里面了 —— 拆解只发生一次。
         if (plan.subtasks && plan.subtasks.length >= 2) {
@@ -2341,10 +2680,17 @@ export function BubaoWorkbench({
         opts?.onStart?.();
         busyRef.current = true;
         const turn = ++turnSeqRef.current;
+        // 一轮一份清单：这一轮里再读就是同一份，不必付第二次钱。
+        taskListRef.current = null;
         const resumeTargets = resumeUtterance(text)
             ? unfinishedResumeTargets(getStewardTasks(), catalog, resumeLimit(text), livePaths ?? LIVE_PATHS_EMPTY)
             : [];
         const plan = planStewardTurn(text, files, resumeTargets, lang, opts?.kind);
+        // 跨任务调度：不花钱的那道门（宿主）先过一遍 —— 这句话指着家里已有的
+        // 那几件吗？指着才去问模型那是不是调度回合（问的是模型，不是词表）。
+        // 这道门是同步的：宿主那句照旧先落屏，不因为多问一句就晚一步。
+        // 只有「要开新活」那一种回合才轮到调度（dispatchGateRows 自己认）。
+        const dispatchGate = opts?.kind ? [] : dispatchGateRows(text, plan.kind);
         if (opts?.workingDir) plan.workingDir = opts.workingDir;
         if (opts?.local) {
             // 建议已经点名了项目：活儿就跑在那个项目里，不再问一遍
@@ -2404,10 +2750,24 @@ export function BubaoWorkbench({
         // 几件在跑」）。答案到了，那条气泡才变成答复。
         const waitingTurn = statusTurn || censusTurn || listTurn;
         const thinkingReply = waitingTurn && !plan.reply.trim();
-        const replyId = appendBubaoChatMessage("assistant", plan.reply, undefined, {
-            composing: initialComposing,
-            thinking: thinkingReply,
+        // 门过了的那一轮：宿主手里没有话可说 —— 它要先调查再判断，屏幕上先放
+        // 一个动态指示，别落一句套话（「我看看这几件」）。不是调度回合就把宿主
+        // 那句补回去。
+        const dispatchCandidate = dispatchGate.length > 0;
+        const replyId = appendBubaoChatMessage("assistant", dispatchCandidate ? "" : plan.reply, undefined, {
+            composing: dispatchCandidate ? true : initialComposing,
+            thinking: dispatchCandidate ? true : thinkingReply,
         });
+        // 跨任务调度：调查 → 判断 → 确认门。认出来了这一轮自己走完。
+        let dispatchOutcome: BubaoDispatchOutcome = { kind: "none" };
+        if (dispatchCandidate) {
+            dispatchOutcome = await resolveDispatchTurn(replyId, plan, text, dispatchGate);
+            if (dispatchOutcome.kind === "none") {
+                // 不是调度回合：把宿主那句放回去，「在工作中」的指示也回到它
+                // 本来的样子（原来在等结果，现在不等了）。
+                updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
+            }
+        }
         if (composableNow) {
             armVoiceDeadline(replyId, plan.reply);
             void composeReply(replyId, plan, text);
@@ -2427,6 +2787,19 @@ export function BubaoWorkbench({
         void SetBubaoPetWorking(true);
         workingRef.current = true;
         setWorking(true);
+        // 跨任务调度：方案摆在确认门上 —— 派活要用户点头。
+        if (dispatchOutcome.kind === "gate") {
+            pendingRef.current = dispatchOutcome.plan;
+            pendingFilesRef.current = files;
+            setPending(dispatchOutcome.plan);
+            setEffects([]);
+            return;
+        }
+        if (dispatchOutcome.kind === "answered") {
+            // 只调查不安排：答复已经落在那条气泡上了。
+            markIdle();
+            return;
+        }
         if (!routeEligible) {
             if (plan.needsConfirm) {
                 pendingRef.current = plan;
@@ -3420,6 +3793,42 @@ export function BubaoWorkbench({
                                     </li>
                                 ))}
                             </ul>
+                        )}
+                        {pending.dispatch && (
+                            <div className="bubao-confirm__dispatch" data-testid="bubao-dispatch-plan">
+                                {pending.dispatch.findings.length > 0 && (
+                                    <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-findings">
+                                        {pending.dispatch.findings.map((finding, index) => (
+                                            <li key={`${finding.scope || "整体"}-${index}`} data-testid="bubao-dispatch-finding">
+                                                {finding.scope ? `${finding.scope}：` : ""}{finding.note}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                                {pending.dispatch.newTasks.length > 0 && (
+                                    <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-new-tasks">
+                                        {pending.dispatch.newTasks.map((task) => (
+                                            <li key={task.name} data-testid="bubao-dispatch-new-task">
+                                                <span className="bubao-confirm__piece-name">{task.name}</span>
+                                                <span className="bubao-confirm__piece-goal">
+                                                    {task.goal}
+                                                    {task.project ? ` · ${task.project}` : ""}
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                                {pending.dispatch.adjustments.length > 0 && (
+                                    <ul className="bubao-confirm__pieces" data-testid="bubao-dispatch-adjustments">
+                                        {pending.dispatch.adjustments.map((adjustment) => (
+                                            <li key={`${adjustment.task}-${adjustment.command}`} data-testid="bubao-dispatch-adjustment">
+                                                <span className="bubao-confirm__piece-name">{adjustment.task}</span>
+                                                <span className="bubao-confirm__piece-goal">{adjustment.command}</span>
+                                            </li>
+                                        ))}
+                                    </ul>
+                                )}
+                            </div>
                         )}
                         <div className="bubao-confirm__actions">
                             <button type="button" ref={cancelBtnRef} data-testid="bubao-cancel" onClick={cancel}>

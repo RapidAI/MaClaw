@@ -443,6 +443,8 @@ export interface BubaoTaskRecord {
     projectPath: string;
     /** 最后一次动静，epoch 毫秒；读不到就是 0。 */
     recency: number;
+    /** 这件活实际跑在哪个目录 —— 它所属的项目就是那个目录的名字。 */
+    workingDir: string;
     /** 清单这一行的标签：认得出远端任务（删法不一样）。 */
     tags: string[];
 }
@@ -510,6 +512,7 @@ export function bubaoTaskRecords(
                 status: bubaoCatalogStatus(row, livePaths || []),
                 projectPath,
                 recency: Date.parse(row.last_activity || '') || 0,
+                workingDir: String(row.working_dir || '').trim(),
                 tags: Array.isArray(row.tags) ? row.tags.map((tag) => String(tag || '')) : [],
             };
         })

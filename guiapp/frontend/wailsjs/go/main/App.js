@@ -6066,6 +6066,16 @@ export function BubaoAnalyzeBoardIntent(arg1) {
   return window['go']['main']['App']['BubaoAnalyzeBoardIntent'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchTrigger.
+export function BubaoDispatchTrigger(arg1) {
+  return window['go']['main']['App']['BubaoDispatchTrigger'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchPlan.
+export function BubaoDispatchPlan(arg1) {
+  return window['go']['main']['App']['BubaoDispatchPlan'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1) {
   return window['go']['main']['App']['BubaoCreateRoutedTask'](arg1);
