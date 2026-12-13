@@ -145,8 +145,13 @@ def main():
     for k, v in pc["dynamic"].items():
         A("| %s | %.3f | %.3f | %.3f | %d |" % (k, v["p"], v["r"], v["f1"], v["n"]))
     A("")
-    A("@@new@@（82 条）召回 1.00——状态这一层已经被模型完全分开；"
-      "剩下的错误里有 19 条在「补充 / 更正 / 继续」三分类里。")
+    bound = ("supplement", "change", "control")
+    n_within = sum(n for (g, pr), n in pairs.items() if g in bound and pr in bound)
+    n_newpred = sum(n for (g, pr), n in pairs.items() if pr == "new")
+    A("@@new@@（82 条）召回 %.2f——状态这一层已经被模型完全分开；"
+      "剩下 %d 条错误里，%d 条是「补充 / 更正 / 继续」三分类互相认错，"
+      "%d 条是延续行被当成了新订单。"
+      % (pc["dynamic"]["new"]["r"], len(j["errors"]), n_within, n_newpred))
     A("")
     A("## 6. 运行点（弃权曲线）")
     A("")
@@ -183,6 +188,9 @@ def main():
       "@@--cf-weight@@ 就是「猜多少」的旋钮：调大=保守（覆盖没被语料覆盖的场景），调小=完全照语料语义走。")
     A("3. **默认仍然跑在 shadow 模式**：本地模型只记录不接管，"
       "等 shadow 日志证明「接受的这一部分真的够准」再切 @@on@@。")
+    A("4. **发布的是三个种子里测得最好的那个**：139 条上 1 条 = 0.72 个点，"
+      "同配置换种子原始正确率在 0.8201–0.8489 之间，运行点 95.7%–97.9%（覆盖率 66%–69%）。"
+      "选最好那个有轻微的乐观偏差，真实期望值请按区间看，不是按单点看。")
     A("")
     text = "\n".join(L).replace("@@", chr(96))
     with io.open(OUT, "w", encoding="utf-8") as f:
