@@ -3571,6 +3571,41 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
 - SFTP copies have their own one-shot link-loss retry
   (`callWithSessionClient`); SFTP status errors are never link loss.
 
+- Remote programming tasks gate their FIRST command on a ready
+  connection (`guiapp/remote_coding_ready.go`). The desktop wizard already
+  waited for this (the frontend re-reads `GetCodingWorkbenchStatus` and only
+  sends once the task is `armed && !needs_reconnect`); the MCP interface
+  used to dispatch the first turn as soon as `PrepareRemoteCodingEnvironment`
+  returned, so a host that was still completing its handshake turned that
+  turn into "SSH 会话还没有连上" and the task died before it started.
+  - `remoteCodingReadyState` = the pending remote template (armed) AND the
+    SSH session alive AND `TransportLive` (a positive keepalive inside
+    `sshProbeWait`). The session status alone is optimistic: a managed
+    session outlives its connection and still reports "running".
+  - `remoteCodingCommandReady` proves the host RUNS a command, on a
+    dedicated exec channel (`ExecCommandChannel`), never on the shared login
+    PTY: the terminal echo of a PTY probe would look like an answer, and an
+    exec channel cannot steal the agent's scrollback.
+  - `ensureRemoteCodingReady` waits (<=30s) and, when the caller still holds
+    the credentials, rebuilds the session through
+    `PrepareRemoteCodingEnvironment` (<=2 attempts). Without credentials a
+    dead session fails fast instead of burning the whole budget.
+  - MCP `create_task` (with a prompt) and `send_command` run the gate before
+    dispatching. A not-ready connection returns `failed` with the reason and
+    KEEPS the task record, so the caller can fix the credentials and retry
+    with the same `client_request_id`. Never dispatch a doomed turn.
+  - ACP `maclaw/prepare_remote_coding` runs the same gate with the password
+    it already holds.
+  - The gate never stands in front of a LOCAL command: `/stop`, `/cancel`,
+    `/clear`, `/new`, `/quit`, `/help`, `/sessions`, `/memory` and the
+    passthrough executors (`/run`, `/exec`, `/runctl`) are answered by this
+    computer. A remote task whose SSH session died still has to be stoppable
+    (`mcpCommandNeedsRemoteConnection` is that rule).
+  - The shared IM path still refuses a remote workbench without a live
+    session ("SSH 会话还没有连上，请在远程连接面板重新连接后再继续"). That is
+    the reconnect case, which is a different thing from "not ready yet".
+  - Tests: `guiapp/remote_coding_ready_test.go`.
+
 ## Model memory lifecycle
 
 - Heavy models live behind `corelib/modelmanager`: first `Acquire` loads,
