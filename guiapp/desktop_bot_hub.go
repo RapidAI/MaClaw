@@ -2012,8 +2012,12 @@ func forgetAdmitCancelSent(keys ...string) {
 // nameAdmittedDesktopRun records the run id and, when this request was
 // already stopped, cancels that run before the page waits on it.
 func (a *App) nameAdmittedDesktopRun(botID, requestID, runID string) error {
-	a.setActiveDesktopRunID(botID, requestID, runID)
+	// Mark the outbox admitted before re-keying the active-run entry.
+	// setActiveDesktopRunID drops the requestID placeholder; if MarkAdmitted
+	// ran after that, a concurrent Relaunch could briefly see "not in flight"
+	// and "still queued" and start a second finish on the same turn.
 	a.desktopBotOutboxMarkAdmitted(botID, requestID)
+	a.setActiveDesktopRunID(botID, requestID, runID)
 	if !takeAdmitCancel(botID, requestID) {
 		return nil
 	}

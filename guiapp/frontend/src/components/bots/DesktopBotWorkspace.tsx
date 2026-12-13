@@ -7027,13 +7027,26 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         return { ...item, delivery, deliveryRetryable: retryable, deliveryFailed: failedText, pending: false, failed: true };
                     }
                     // Pre-fix sync settles left the durable row queued under
-                    // an already-answered bubble. Heal that row so the banner
-                    // clears and 「重试传送」 does not re-ask Hub the same
-                    // status question.
-                    const settledAnswer = !item.pending && !item.failed && !!(item.content || '').trim();
+                    // an already-answered bubble. Heal on the first pass:
+                    // outbox status is already 'queued' here, so do not also
+                    // require delivery==='sent' — on mount the bubble often
+                    // still has no delivery field, and waiting for a second
+                    // emit would leave the durable row queued forever.
+                    // !pending excludes in-flight turns; skip ack / placeholder
+                    // / host-filler so a stale-pending clear that wrote the
+                    // takeover hint is not treated as Hub answering.
+                    const content = String(item.content || '').trim();
+                    const words = copy(langRef.current);
+                    const hostFiller = content === String(words.userControl || '').trim()
+                        || content === DESKTOP_BOT_TURN_GONE_TEXT;
+                    const settledAnswer = !item.pending
+                        && !item.failed
+                        && !item.ack
+                        && !!content
+                        && !hostFiller
+                        && !desktopBotIsPlaceholderAck(content, langRef.current);
                     if (status === 'queued' && settledAnswer) {
                         void DesktopBotSetOutboxStatus(rid, 'admitted', '').catch(() => {});
-                        if (item.delivery === 'admitted') return item;
                         changed = true;
                         return { ...item, delivery: 'admitted' as DesktopBotDelivery, deliveryRetryable: false, deliveryFailed: '' };
                     }
@@ -11153,14 +11166,18 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                             ) : null}
                                         </div>
                                     ) : null}
-                                    {/* Only while the bubble is still waiting. A settled
-                                        answer under delivery='sent' is the pre-fix sync
-                                        outbox gap — do not keep 「尚未确认送达」 on top of
-                                        a real reply (and do not offer a re-send of it). */}
-                                    {message.role === 'assistant' && message.delivery === 'sent' && !message.failed && !!message.pending ? (
+                                    {/* delivery='sent' means Hub has not admitted the turn.
+                                        - Still pending: in flight — show the note, but never
+                                          「重试传送」 (that would start a second finishDesktopBotTask
+                                          on the same request id).
+                                        - Settled with a real answer: heal clears this (above).
+                                        - Settled empty/filler: stuck — offer an explicit retry. */}
+                                    {message.role === 'assistant' && message.delivery === 'sent' && !message.failed ? (
                                         <div className="desktop-bot-chat__delivery desktop-bot-chat__delivery--pending" data-testid="desktop-bot-delivery-unconfirmed">
                                             <span className="desktop-bot-chat__delivery-text">{text.deliveryUnconfirmed}</span>
-                                            <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-delivery-retry" onClick={() => { void retryDelivery(selected.id, message.id); }}>{text.deliveryRetry}</button>
+                                            {!message.pending ? (
+                                                <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-delivery-retry" onClick={() => { void retryDelivery(selected.id, message.id); }}>{text.deliveryRetry}</button>
+                                            ) : null}
                                         </div>
                                     ) : null}
                                     {message.noReading ? (

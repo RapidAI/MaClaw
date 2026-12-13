@@ -129,3 +129,112 @@ func TestDesktopBotOutboxQueuedFailureStillRetryable(t *testing.T) {
 		t.Fatalf("transport failure should be retryable: %+v", items)
 	}
 }
+
+// An admitted row is terminal: neither a stray seed nor a page "queued"
+// write may reopen it, or 「重试传送」 would replay work that already ran.
+func TestDesktopBotOutboxAdmittedIsNotReopened(t *testing.T) {
+	resetDesktopBotOutboxForTest(t)
+	app := &App{}
+	app.desktopBotOutboxSeed("bot_1", "alice", "req-term", "open the site", "execute")
+	app.desktopBotOutboxMarkAdmitted("bot_1", "req-term")
+
+	app.desktopBotOutboxSeed("bot_1", "alice", "req-term", "open the site again", "plan")
+	if err := app.DesktopBotSetOutboxStatus("req-term", "queued", ""); err != nil {
+		t.Fatalf("DesktopBotSetOutboxStatus(queued): %v", err)
+	}
+
+	status, _, ok := desktopBotOutboxProbe("req-term")
+	if !ok || status != "admitted" {
+		t.Fatalf("admitted row was reopened: status=%q ok=%v", status, ok)
+	}
+	items := app.ListDesktopBotOutbox()
+	if len(items) != 1 || items[0].Phase != "execute" || items[0].Text != "open the site" {
+		t.Fatalf("admitted row was rewritten: %+v", items)
+	}
+}
+
+// A retry while finishDesktopBotTask is still running for the same request
+// id must be refused — two concurrent relays race the outbox even when Hub
+// would treat the client_message_id as idempotent.
+func TestDesktopBotOutboxRelaunchRefusesInFlight(t *testing.T) {
+	resetDesktopBotOutboxForTest(t)
+	app := &App{}
+	app.desktopBotOutboxSeed("bot_1", "alice", "req-live", "open the site", "execute")
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	desktopBotRelayOverride = func(context.Context, string, string, string) (desktopBotRelayResult, error) {
+		close(started)
+		<-release
+		return desktopBotRelayResult{SendToUser: "done"}, nil
+	}
+	t.Cleanup(func() {
+		desktopBotRelayOverride = nil
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+
+	go app.finishDesktopBotTask("req-live", "alice:bot_1", "bot_1", "open the site", "execute")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not start")
+	}
+	if err := app.RelaunchDesktopBotOutbox("req-live"); err == nil {
+		t.Fatal("relaunch during in-flight turn should be refused")
+	}
+	close(release)
+}
+
+// After Hub names the run the active entry is re-keyed under runID. In-flight
+// detection must still see the RequestID for that waiting finish.
+func TestDesktopBotOutboxInFlightSeesRekeyedRun(t *testing.T) {
+	resetDesktopBotOutboxForTest(t)
+	app := &App{}
+	_ = app.registerActiveDesktopRun("bot_1", "req-named", "alice:bot_1", "open", "execute")
+	app.setActiveDesktopRunID("bot_1", "req-named", "run_42")
+	t.Cleanup(func() { unregisterActiveDesktopRun("bot_1", "req-named", "run_42") })
+
+	if !desktopBotOutboxTurnInFlight("bot_1", "req-named") {
+		t.Fatal("re-keyed active run should still count as in flight for its request id")
+	}
+}
+
+// Aged admitted rows are dropped on init and the pruned map is written back,
+// so a quiet session does not keep reloading every historical turn.
+func TestDesktopBotOutboxInitPrunesAgedAdmitted(t *testing.T) {
+	resetDesktopBotOutboxForTest(t)
+	app := &App{}
+	app.desktopBotOutboxSeed("bot_1", "alice", "req-old", "old turn", "chat")
+	app.desktopBotOutboxMarkAdmitted("bot_1", "req-old")
+	app.desktopBotOutboxSeed("bot_1", "alice", "req-live", "live turn", "chat")
+	app.desktopBotOutboxMarkAdmitted("bot_1", "req-live")
+
+	desktopBotOutboxMu.Lock()
+	if it := desktopBotOutboxItems[desktopBotOutboxKey("req-old")]; it != nil {
+		aged := time.Now().Add(-desktopBotOutboxAdmittedKeep - time.Hour).UnixMilli()
+		it.Dispatched = aged
+		it.UpdatedAt = aged
+	}
+	app.desktopBotOutboxSave()
+	desktopBotOutboxMu.Unlock()
+
+	desktopBotOutboxForget()
+	app.desktopBotOutboxInit()
+
+	if _, _, ok := desktopBotOutboxProbe("req-old"); ok {
+		t.Fatal("aged admitted row survived init")
+	}
+	if status, _, ok := desktopBotOutboxProbe("req-live"); !ok || status != "admitted" {
+		t.Fatalf("fresh admitted row lost: status=%q ok=%v", status, ok)
+	}
+	// Re-init from disk must not resurrect the pruned row.
+	desktopBotOutboxForget()
+	app.desktopBotOutboxInit()
+	if _, _, ok := desktopBotOutboxProbe("req-old"); ok {
+		t.Fatal("pruned admitted row came back from disk")
+	}
+}

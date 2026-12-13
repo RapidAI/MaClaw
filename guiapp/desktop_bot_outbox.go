@@ -103,6 +103,7 @@ func (a *App) desktopBotOutboxInit() {
 	keepAfter := now - desktopBotOutboxAdmittedKeep.Milliseconds()
 	desktopBotOutboxMu.Lock()
 	defer desktopBotOutboxMu.Unlock()
+	kept := 0
 	for i := range items {
 		it := items[i]
 		if strings.TrimSpace(it.Key) == "" || strings.TrimSpace(it.BotID) == "" {
@@ -125,6 +126,12 @@ func (a *App) desktopBotOutboxInit() {
 		}
 		copied := it
 		desktopBotOutboxItems[it.Key] = &copied
+		kept++
+	}
+	// Persist the pruned map so a quiet session does not keep re-reading
+	// every historical admitted row from disk on the next launch.
+	if kept < len(items) {
+		a.desktopBotOutboxSave()
 	}
 }
 
@@ -184,6 +191,13 @@ func (a *App) desktopBotOutboxSeed(botID, userID, requestID, text, phase string)
 	phase = strings.TrimSpace(phase)
 	desktopBotOutboxMu.Lock()
 	it := desktopBotOutboxItems[key]
+	if it != nil && it.Status == "admitted" {
+		// Admitted is terminal. A stray re-seed with the same request id
+		// must not reopen the row as queued or the page would again offer
+		// 「重试传送」 for work that already ran.
+		desktopBotOutboxMu.Unlock()
+		return
+	}
 	if it == nil {
 		it = &DesktopBotOutboxItem{Key: key, ID: requestID, BotID: botID, UserID: strings.TrimSpace(userID), Text: text, Phase: phase, CreatedAt: now}
 		desktopBotOutboxItems[key] = it
@@ -305,6 +319,34 @@ func (a *App) MarkDesktopBotOutboxFailed(requestID, failure string) error {
 	return nil
 }
 
+// desktopBotOutboxTurnInFlight reports whether finishDesktopBotTask is
+// already running for this request id. A concurrent Relaunch must refuse —
+// two relays on the same client_message_id race local outbox state even
+// when Hub is idempotent.
+//
+// After Hub names the run, setActiveDesktopRunID re-keys the entry under
+// runID and deletes the requestID placeholder. Match RequestID on every
+// live entry so a Relaunch cannot treat a named-but-still-waiting turn as
+// idle (defense in depth next to MarkAdmitted-before-rekey).
+func desktopBotOutboxTurnInFlight(botID, requestID string) bool {
+	botID = strings.TrimSpace(botID)
+	requestID = strings.TrimSpace(requestID)
+	if botID == "" || requestID == "" {
+		return false
+	}
+	activeDesktopRunsMu.Lock()
+	defer activeDesktopRunsMu.Unlock()
+	if _, ok := activeDesktopRuns[desktopRunKey(botID, requestID)]; ok {
+		return true
+	}
+	for _, run := range activeDesktopRuns {
+		if run != nil && run.BotID == botID && strings.TrimSpace(run.RequestID) == requestID {
+			return true
+		}
+	}
+	return false
+}
+
 // RelaunchDesktopBotOutbox retries one queued or retryable-failed entry. The
 // send is user-initiated only: nothing replays an unadmitted turn on its own,
 // because the original may still be in flight or partially applied.
@@ -314,31 +356,51 @@ func (a *App) RelaunchDesktopBotOutbox(requestID string) error {
 	if key == "" {
 		return fmt.Errorf("request id is required")
 	}
+	// Read under the outbox lock, then release before touching activeRuns
+	// (finish's nameAdmitted takes activeRuns → outbox; reverse order deadlocks).
 	desktopBotOutboxMu.Lock()
 	it := desktopBotOutboxItems[key]
-	var text, botID, phase string
+	var text, botID, phase, status string
+	var retryable bool
 	if it != nil {
-		if it.Status == "admitted" {
-			desktopBotOutboxMu.Unlock()
-			return fmt.Errorf("turn already admitted")
-		}
-		if it.Status == "failed" && !it.Retryable {
-			desktopBotOutboxMu.Unlock()
-			return fmt.Errorf("turn is not retryable: %s", it.Failed)
-		}
 		text, botID, phase = it.Text, it.BotID, strings.TrimSpace(it.Phase)
-		it.Status = "queued"
-		it.Failed = ""
-		it.UpdatedAt = time.Now().UnixMilli()
-		a.desktopBotOutboxSave()
+		status, retryable = it.Status, it.Retryable
 	}
 	desktopBotOutboxMu.Unlock()
 	if botID == "" || text == "" {
 		return fmt.Errorf("nothing to retry")
 	}
+	if status == "admitted" {
+		return fmt.Errorf("turn already admitted")
+	}
+	if status == "failed" && !retryable {
+		return fmt.Errorf("turn is not retryable")
+	}
 	if phase == "" {
 		phase = "chat"
 	}
+	if desktopBotOutboxTurnInFlight(botID, requestID) {
+		return fmt.Errorf("turn is still in flight")
+	}
+	desktopBotOutboxMu.Lock()
+	it = desktopBotOutboxItems[key]
+	if it == nil || it.BotID != botID {
+		desktopBotOutboxMu.Unlock()
+		return fmt.Errorf("nothing to retry")
+	}
+	if it.Status == "admitted" {
+		desktopBotOutboxMu.Unlock()
+		return fmt.Errorf("turn already admitted")
+	}
+	if it.Status == "failed" && !it.Retryable {
+		desktopBotOutboxMu.Unlock()
+		return fmt.Errorf("turn is not retryable: %s", it.Failed)
+	}
+	it.Status = "queued"
+	it.Failed = ""
+	it.UpdatedAt = time.Now().UnixMilli()
+	a.desktopBotOutboxSave()
+	desktopBotOutboxMu.Unlock()
 	a.emitDesktopBotOutbox()
 	// Re-run the same send path; the request id stays stable so a duplicate
 	// admit binds to the same bubble instead of creating a second line. The
@@ -388,6 +450,12 @@ func (a *App) DesktopBotSetOutboxStatus(requestID, status, failure string) error
 	case "queued":
 		desktopBotOutboxMu.Lock()
 		if it := desktopBotOutboxItems[desktopBotOutboxKey(requestID)]; it != nil {
+			if it.Status == "admitted" {
+				// Same terminal rule as MarkFailed: the page must not
+				// reopen an admitted turn as still-in-transit.
+				desktopBotOutboxMu.Unlock()
+				return nil
+			}
 			it.Status = "queued"
 			it.UpdatedAt = time.Now().UnixMilli()
 			a.desktopBotOutboxSave()
