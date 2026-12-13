@@ -158,7 +158,9 @@
     };
   };
 
-  root.mbotHandoffSocket = function (novncUrl, pageHref) {
+  // wantInput 只由调用方决定：仅观看的 socket 一个查询都不带（协议层
+  // 就没有输入），取得控制权的 socket 才带 input=1。
+  root.mbotHandoffSocket = function (novncUrl, pageHref, wantInput) {
     if (typeof novncUrl !== "string" || !novncUrl) return "";
     if (novncUrl.indexOf("127.0.0.1") >= 0 || novncUrl.indexOf("desktopd.") >= 0 || novncUrl.indexOf(".node.invalid") >= 0) return "";
     var page;
@@ -174,11 +176,82 @@
     var parts = resolved.pathname.split("/");
     parts[parts.length - 1] = "h264";
     var proto = page.protocol === "https:" ? "wss:" : "ws:";
-    return proto + "//" + page.host + parts.join("/");
+    var socket = proto + "//" + page.host + parts.join("/");
+    return wantInput ? socket + "?input=1" : socket;
   };
 
   root.mbotPictureSocket = function (view, pageHref) {
     return root.mbotHandoffSocket(view && view.novnc_url, pageHref);
+  };
+
+  // 取得/释放这台电脑的键盘。hold:true 是取得控制权；false 是放手，
+  // 回到仅观看。同一台电脑同时只有一个人能持有。
+  root.mbotDesktopControl = function (botId, hold) {
+    return {
+      method: "POST",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/desktop/control",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: { hold: hold !== false }
+    };
+  };
+
+  // 交还给 MBot：桌面交回，Hub 自己发续作消息让任务继续。回话
+  // 走对话轮询，这里只管 POST。
+  root.mbotDesktopHandback = function (botId) {
+    return {
+      method: "POST",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/desktop/handback",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: {}
+    };
+  };
+
+  // 一次运行的三种操作：暂停 / 继续 / 取消。暂停默认带接管原因（图形
+  // 界面同款）；聊天区「正在做」那一行的暂停按钮另给一个 pause 原因。
+  root.mbotRunAction = function (botId, runID, action, reason) {
+    var kind = action === "resume" || action === "cancel" ? action : "pause";
+    var body = {};
+    if (kind === "pause") {
+      body.reason = reason === "pause" ? "pause" : "takeover";
+      body.timeout_sec = 0;
+    }
+    return {
+      method: "POST",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/runs/" + encodeURIComponent(runID || "") + "/" + kind,
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: body
+    };
+  };
+
+  // 删掉一个定时任务。
+  root.mbotScheduleDelete = function (botId, taskID) {
+    return {
+      method: "DELETE",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/schedules/" + encodeURIComponent(taskID || ""),
+      credentials: "same-origin"
+    };
+  };
+
+  // 电脑面板的只读读取：schedules（定时任务）、runs（在跑的任务）。
+  root.mbotPanelRead = function (botId, what) {
+    var tail = what === "schedules" ? "/schedules" : "/runs/active";
+    return {
+      method: "GET",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + tail,
+      credentials: "same-origin"
+    };
+  };
+
+  // 一次运行的产出物：kind 是 "files" 或 "images"。
+  root.mbotRunMedia = function (botId, runID, kind) {
+    return {
+      method: "GET",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/runs/" + encodeURIComponent(runID || "") + "/" + (kind === "images" ? "images" : "files"),
+      credentials: "same-origin"
+    };
   };
 
   root.mbotPointerInput = function (desktopType, botId, point) {
@@ -763,6 +836,301 @@
       cancelled: "已取消"
     };
     return known[key] || key;
+  };
+
+  // ---------- 电脑画面上的键鼠（h264 输入通道） ----------
+
+  // 画面的指针坐标按视频尺寸归一化到 0..1，黑边（object-fit:contain 的
+  // letterbox）不算在内。服务端再乘回设备像素。
+  root.mbotSurfacePoint = function (rect, videoW, videoH, clientX, clientY) {
+    var w = Number(videoW) || 0, h = Number(videoH) || 0;
+    if (!rect || w <= 0 || h <= 0) return { x: 0, y: 0 };
+    var shownW = Number(rect.width) || 0, shownH = Number(rect.height) || 0;
+    if (!shownW || !shownH) return { x: 0, y: 0 };
+    var s = Math.min(shownW / w, shownH / h) || 1;
+    var ox = (shownW - w * s) / 2;
+    var oy = (shownH - h * s) / 2;
+    var x = (Number(clientX) || 0) - (Number(rect.left) || 0) - ox;
+    var y = (Number(clientY) || 0) - (Number(rect.top) || 0) - oy;
+    return {
+      x: Math.min(1, Math.max(0, x / (w * s))),
+      y: Math.min(1, Math.max(0, y / (h * s)))
+    };
+  };
+
+  // 浏览器 button 序号 -> 通道的鼠标键序号（1 左 2 中 3 右，8/9 是侧键）。
+  root.mbotH264Button = function (button) {
+    var known = { 0: 1, 1: 2, 2: 3, 3: 8, 4: 9 };
+    return known[Number(button)] || 0;
+  };
+
+  // 键盘事件的 code 原样上送；Mac 的 Meta 当作 Control 用。
+  root.mbotH264KeyCode = function (code, isMac) {
+    var key = String(code || "");
+    if (isMac && key === "MetaLeft") return "ControlLeft";
+    if (isMac && key === "MetaRight") return "ControlRight";
+    return key;
+  };
+
+  // 待发队列：连续 move 只留最后一个，凑一批随微任务发出去。
+  root.mbotH264Queue = function (pending, event) {
+    var list = (pending || []).slice();
+    if (event && event.t === "move" && list.length && list[list.length - 1].t === "move") {
+      list[list.length - 1] = event;
+      return list;
+    }
+    list.push(event);
+    return list;
+  };
+
+  // ---------- 电脑面板的内容 ----------
+
+  // 电脑 tab 顶部那一行字。有租约就讲租约，没有就讲正在观看。
+  root.mbotStageStatus = function (view, lease) {
+    if (lease === "you") return "你在控制";
+    if (lease === "bot") return "Bot 正在操作";
+    if (lease === "human") return "其他人在控制";
+    return "正在观看桌面";
+  };
+
+  // 一次运行的步骤文案，跟图形界面的任务行同一套口径。
+  root.mbotRunStepText = function (run) {
+    run = run || {};
+    if (run.waiting_for_user) return "等你回复";
+    if (run.paused) return "已暂停";
+    var parts = [];
+    if (run.step) parts.push(String(run.step));
+    if (run.next_step) parts.push("接着：" + run.next_step);
+    return parts.join("，");
+  };
+
+  // 一次运行的状态色：成功绿、失败红、等待黄、其余蓝。
+  root.mbotRunTone = function (status) {
+    var key = String(status || "").trim().toLowerCase();
+    if (key === "succeeded" || key === "completed" || key === "done" || key === "finished") return "ok";
+    if (key === "failed" || key === "error" || key === "canceled" || key === "cancelled") return "bad";
+    if (key === "waiting" || key === "waiting_for_user" || key === "pending" || key === "paused" || key === "queued") return "hold";
+    return "run";
+  };
+
+  // 详情 tab 的行。bot 是机器人记录，view 是最近一次电脑画面应答。
+  root.mbotDetailRows = function (bot, view) {
+    bot = bot || {};
+    view = view || {};
+    var rows = [];
+    var state = root.mbotDesktopEmptyKind(view.desktop_state) ? "没开着" : "开着";
+    if (view.desktop_state) rows.push({ name: "状态", value: state });
+    rows.push({ name: "设备类型", value: root.mbotDeviceTypeLabel(bot) || "—" });
+    var mode = String(bot.desktop_mode || "shared");
+    if (mode === "isolated") mode = "独立桌面";
+    else if (mode === "none") mode = "没有桌面";
+    else mode = "共享桌面";
+    rows.push({ name: "桌面模式", value: mode });
+    var place = String(bot.computer_node_id || bot.node_id || "").trim();
+    rows.push({ name: "电脑位置", value: place ? place : "云端电脑" });
+    if (bot.created_at) rows.push({ name: "创建时间", value: root.mbotClock(bot.created_at) });
+    if (bot.description) rows.push({ name: "说明", value: bot.description });
+    return rows;
+  };
+
+  // 设备类型的叫法，电脑面板的详情行和机器人列表共用。
+  root.mbotDeviceTypeLabel = function (bot) {
+    var kind = String((bot && bot.desktop_type) || "");
+    if (kind === "android_phone") return "手机";
+    if (kind === "android_tablet") return "平板";
+    if (kind === "ios_simulator") return "iOS 模拟器";
+    if (kind === "macos") return "Mac";
+    if (kind === "windows") return "Windows";
+    if (kind === "linux" || kind === "") return "电脑";
+    return "";
+  };
+
+  // ---------- 聊天区的渲染 ----------
+
+  // 助手的回复里「---」独占一行是分段的口令：一段一个气泡，最多四段。
+  // 代码围栏里的 --- 不算数，空段丢掉。
+  root.mbotBotBeats = function (text) {
+    var beats = [];
+    var current = [];
+    var fenceMarker = "";
+    var lines = String(text || "").split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var markerMatch = /^(?:`{3,}|~{3,})/.exec(line.replace(/^\s+/, ""));
+      var marker = markerMatch ? markerMatch[0] : "";
+      if (!fenceMarker && marker) fenceMarker = marker;
+      else if (fenceMarker && marker && marker[0] === fenceMarker[0] && marker.length >= fenceMarker.length && line.replace(/^\s+/, "").slice(marker.length).trim() === "") fenceMarker = "";
+      if (!fenceMarker && line.trim() === "---") {
+        beats.push(current.join("\n").trim());
+        current = [];
+        continue;
+      }
+      current.push(line);
+    }
+    beats.push(current.join("\n").trim());
+    var kept = [];
+    for (var j = 0; j < beats.length; j++) if (beats[j]) kept.push(beats[j]);
+    if (kept.length <= 1) return [text];
+    if (kept.length > 4) return kept.slice(0, 3).concat([kept.slice(3).join("\n\n")]);
+    return kept;
+  };
+
+  // 结构化的回复交给 markdown 渲染：列表、标题、代码围栏、链接、粗体、
+  // 删除线、行内码、分隔线、表格。其余原样 pre-wrap。
+  root.mbotMessageStructured = function (text) {
+    var s = String(text || "");
+    if (!s) return false;
+    return /(^|\n)\s*(?:[-*]|\d+\.)\s+\S/.test(s)
+      || /(^|\n)\s*#{1,6}[ \t]+\S/.test(s)
+      || s.indexOf("```") >= 0
+      || /(^|\n)\s*~{3,}/.test(s)
+      || /\*\*[^*\n]+\*\*/.test(s)
+      || /~~[^~\n]+~~/.test(s)
+      || /`[^`\n]+`/.test(s)
+      || /\[[^\]\n]+\]\([^)\n]+\)/.test(s)
+      || /https?:\/\/\S+/.test(s)
+      || /(^|\n)\s*([-*_])\1{2,}\s*(\n|$)/.test(s)
+      || /(^|\n)\s*\|[^\n]*\n[^\n]*\|/.test(s);
+  };
+
+  // 块级解析：标题、代码围栏、分隔线、列表、表格、段落。
+  // 够 Bot 回话用的那几样，不做引用嵌套和完整行内语法。缩进的子列表
+  // 拍平成同级项（图形界面支持嵌套，网页版先不做——回话里很少见）。
+  root.mbotMarkdownBlocks = function (text) {
+    var blocks = [];
+    var para = [];
+    var list = null;
+    var fence = null;
+    var fenceLang = "";
+    var fenceLines = null;
+    var table = null;
+    function flushPara() {
+      if (para.length) { blocks.push({ kind: "p", text: para.join("\n") }); para = []; }
+    }
+    function flushList() {
+      if (list) { blocks.push(list); list = null; }
+    }
+    function flushTable() {
+      if (table) { blocks.push(table); table = null; }
+    }
+    function flushAll() { flushPara(); flushList(); flushTable(); }
+    var lines = String(text || "").split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var t = line.trim();
+      var fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(t);
+      if (fence) {
+        if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length && !fenceMatch[2].trim()) {
+          blocks.push({ kind: "pre", text: fenceLines.join("\n"), lang: fenceLang });
+          fence = null;
+          fenceLines = null;
+        } else {
+          fenceLines.push(line);
+        }
+        continue;
+      }
+      if (fenceMatch) {
+        flushAll();
+        fence = fenceMatch[1];
+        fenceLang = fenceMatch[2].trim();
+        fenceLines = [];
+        continue;
+      }
+      if (!t) { flushAll(); continue; }
+      var heading = /^(#{1,6})\s+(.+)$/.exec(t);
+      if (heading) {
+        flushAll();
+        blocks.push({ kind: "h", level: heading[1].length, text: heading[2].replace(/\s+#+\s*$/, "").trim() });
+        continue;
+      }
+      if (/^([-*_])\1{2,}$/.test(t)) { flushAll(); blocks.push({ kind: "rule" }); continue; }
+      var item = /^([-*]|\d+\.)\s+(.+)$/.exec(t);
+      if (item) {
+        flushPara();
+        flushTable();
+        var ordered = /^\d+\.$/.test(item[1]);
+        if (!list || list.ordered !== ordered) {
+          flushList();
+          list = { kind: "list", ordered: ordered, items: [] };
+        }
+        list.items.push({ text: item[2] });
+        continue;
+      }
+      if (t.indexOf("|") >= 0) {
+        var bare = t.replace(/^\|/, "").replace(/\|$/, "");
+        var cells = bare.split("|").map(function (c) { return c.trim(); });
+        var separator = cells.length >= 2 && cells.every(function (c) { return /^:?-{3,}:?$/.test(c); });
+        if (cells.length >= 2) {
+          if (separator) continue;
+          flushPara();
+          flushList();
+          if (!table) table = { kind: "table", rows: [] };
+          table.rows.push(cells);
+          continue;
+        }
+      }
+      para.push(line);
+    }
+    if (fence) blocks.push({ kind: "pre", text: fenceLines.join("\n"), lang: fenceLang });
+    flushAll();
+    return blocks;
+  };
+
+  // 行内片段：`code`、**粗体**、[文字](链接) 和裸链接。其余原样文本。
+  root.mbotInlineSegs = function (text) {
+    var rest = String(text || "");
+    if (!rest) return [];
+    var out = [];
+    var last = 0;
+    var re = /(`([^`\n]+)`)|(\*\*([^*\n]+)\*\*)|(\[([^\]\n]{1,80})\]\((https?:\/\/[^\s)]+)\))|(https?:\/\/[^\s<>()\[\]{}"'`\u3000-\u303f\uff01-\uff0f\uff1a-\uff20]+)/g;
+    var m;
+    while ((m = re.exec(rest)) !== null) {
+      if (m.index > last) out.push({ t: "text", s: rest.slice(last, m.index) });
+      if (m[1]) out.push({ t: "code", s: m[2] });
+      else if (m[3]) out.push({ t: "b", s: m[4] });
+      else if (m[5]) out.push({ t: "a", s: m[6], href: m[7] });
+      else out.push({ t: "a", s: m[8], href: m[8] });
+      last = m.index + m[0].length;
+    }
+    if (last < rest.length) out.push({ t: "text", s: rest.slice(last) });
+    return out.length ? out : [{ t: "text", s: rest }];
+  };
+
+  // 输入历史：最新在前；重复的提到最前；最多 50 条。
+  root.mbotHistoryPush = function (list, text) {
+    var t = String(text || "").trim();
+    var out = (list || []).slice();
+    if (!t) return out;
+    var at = out.indexOf(t);
+    if (at >= 0) out.splice(at, 1);
+    out.unshift(t);
+    return out.slice(0, 50);
+  };
+
+  // ↑ 取更旧的一条（下标 +1），↓ 回更新的一条；没有就停在原地。
+  // 返回 -1 表示回到输入框本身。
+  root.mbotHistoryStep = function (list, index, dir) {
+    var n = (list || []).length;
+    if (!n) return -1;
+    var at = typeof index === "number" && index >= 0 ? index : -1;
+    var next = at + (dir < 0 ? 1 : -1);
+    if (next >= n) return at;
+    return next;
+  };
+
+  // 头像下的状态行：在跑的活里有人等回复就是等，有活就是正在做，否则空闲。
+  root.mbotChatStatus = function (runs) {
+    var list = runs || [];
+    var live = [];
+    for (var i = 0; i < list.length; i++) {
+      var run = list[i];
+      if (run && run.run_id && !run.stale && (run.status === "running" || run.status === "queued")) live.push(run);
+    }
+    for (var j = 0; j < live.length; j++) {
+      if (live[j].waiting_for_user) return { tone: "waiting", text: "等你回复" };
+    }
+    if (live.length) return { tone: "working", text: "正在做" };
+    return { tone: "idle", text: "空闲" };
   };
 
   // ---------- 快捷键 ----------

@@ -46,22 +46,60 @@
     <section class="chat">
       <div class="chat-head">
         <button type="button" id="list-open" class="icon-btn hidden" title="机器人列表" aria-label="打开机器人列表"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+        <span id="chat-avatar" class="chat-avatar" aria-hidden="true"></span>
         <strong id="chat-title">选择一个机器人</strong>
+        <span id="chat-status" class="chat-status" data-tone="idle"><i aria-hidden="true"></i><span id="chat-status-text">空闲</span></span>
         <button type="button" id="open-rooms" class="tool-btn hidden"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8.2" r="3.2"/><path d="M3.4 19.2c.7-3.2 3-5.2 5.6-5.2s4.9 2 5.6 5.2"/><circle cx="17.2" cy="9.4" r="2.5"/><path d="M15.8 14.6c2.4.4 4.2 2.2 4.8 4.6"/></svg>群聊</button>
         <button type="button" id="computer-toggle" class="tool-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg>电脑</button>
       </div>
       <p id="chat-offline" class="chat-offline hidden" role="status">连接中断，正在重连…</p>
       <div id="thread" class="thread" role="log" aria-live="polite" aria-label="对话"></div>
+      <p id="chat-processing" class="chat-processing hidden" role="status">
+        <button type="button" id="chat-pause" class="chat-processing-mark" aria-label="暂停它正在做的活" title="暂停"></button>
+        <span id="chat-processing-label" class="chat-processing-label"></span>
+        <span id="chat-processing-status" class="chat-processing-status hidden"></span>
+      </p>
       <form id="composer" class="composer">
         <textarea id="composer-text" placeholder="发一条消息"></textarea>
         <button type="submit" class="primary"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.5 2.5L11 13M21.5 2.5l-6.8 19-3.4-8.3-8.3-3.4 18.5-7.3z"/></svg>发送</button>
       </form>
+      <p id="composer-hint" class="composer-hint">Enter 发送，Shift+Enter 换行，↑↓ 翻看历史。</p>
     </section>
     <aside id="computer" class="computer">
-      <div class="pane-head"><strong>电脑</strong><button type="button" id="computer-close" class="icon-btn" title="收起电脑画面" aria-label="收起电脑画面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 17l5-5-5-5M6 17l5-5-5-5"/></svg></button></div>
-      <div id="computer-stage" class="computer-stage"></div>
-      <p id="computer-lock" class="computer-note hidden"></p>
-      <p id="computer-attention" class="computer-note hidden"></p>
+      <div class="pane-head computer-head">
+        <span id="computer-avatar" class="computer-avatar" aria-hidden="true"></span>
+        <strong id="computer-bot-name">电脑</strong>
+        <button type="button" id="computer-close" class="icon-btn" title="收起电脑画面" aria-label="收起电脑画面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 17l5-5-5-5M6 17l5-5-5-5"/></svg></button>
+      </div>
+      <p id="computer-desc" class="computer-desc hidden"></p>
+      <nav id="computer-tabs" class="computer-tabs" role="tablist" aria-label="机器人面板">
+        <button type="button" class="computer-tab" data-tab="details">详情</button>
+        <button type="button" class="computer-tab" data-tab="schedules">定时任务</button>
+        <button type="button" class="computer-tab" data-tab="tasks">任务</button>
+        <button type="button" class="computer-tab" data-tab="artifacts">产出物</button>
+        <button type="button" class="computer-tab is-active" data-tab="computer">电脑</button>
+      </nav>
+      <div class="computer-panels">
+        <section id="panel-details" class="computer-panel hidden" role="tabpanel" aria-label="详情"></section>
+        <section id="panel-schedules" class="computer-panel hidden" role="tabpanel" aria-label="定时任务"></section>
+        <section id="panel-tasks" class="computer-panel hidden" role="tabpanel" aria-label="任务"></section>
+        <section id="panel-artifacts" class="computer-panel hidden" role="tabpanel" aria-label="产出物"></section>
+        <section id="panel-computer" class="computer-panel" role="tabpanel" aria-label="电脑">
+          <div class="computer-stage-wrap">
+            <div id="computer-stage" class="computer-stage"></div>
+            <p id="computer-status" class="computer-status hidden"></p>
+            <button type="button" id="computer-expand" class="computer-expand hidden" title="放大" aria-label="放大"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3H4.5A1.5 1.5 0 0 0 3 4.5V9M15 3h4.5A1.5 1.5 0 0 1 21 4.5V9M9 21H4.5A1.5 1.5 0 0 1 3 19.5V15M21 15v4.5a1.5 1.5 0 0 1-1.5 1.5H15"/></svg></button>
+          </div>
+          <p id="computer-caption" class="computer-caption hidden"></p>
+          <div class="computer-bar">
+            <button type="button" id="computer-watch" class="seg-btn" aria-pressed="true">仅观看</button>
+            <button type="button" id="computer-take" class="seg-btn" aria-pressed="false">取得控制权</button>
+            <button type="button" id="computer-handback" class="tool-btn hidden">交还给 MBot</button>
+          </div>
+          <p id="computer-lock" class="computer-note hidden"></p>
+          <p id="computer-attention" class="computer-note hidden"></p>
+        </section>
+      </div>
     </aside>
   </div>
 
