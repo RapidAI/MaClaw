@@ -34,6 +34,22 @@
     watchBot: "",
     watchEpoch: 0,
     watchSeq: 0,
+    // 右侧面板：当前 tab，和每个机器人各管各的面板数据。
+    computerTab: "computer",
+    controlByBot: {},
+    leaseByBot: {},
+    viewByBot: {},
+    runsByBot: {},
+    schedulesByBot: {},
+    mediaByRun: {},
+    runsTimer: 0,
+    runsAbort: null,
+    runsFailures: 0,
+    inputSeq: 0,
+    expanded: false,
+    history: [],
+    historyIndex: -1,
+    controlTimer: 0,
     // The DOM lives between polls. A bubble and a bot row are updated in
     // place, so a 400ms poll never rebuilds the page under the operator's
     // fingers: text stays selectable, the caret stays put, no bubble
@@ -97,6 +113,8 @@
     window.clearTimeout(state.roomTimer);
     window.clearTimeout(state.featureTimer);
     window.clearTimeout(overviewTimer);
+    window.clearTimeout(state.runsTimer);
+    stopControlHeartbeat();
     if (state.overviewAbort) {
       state.overviewAbort.abort();
       state.overviewAbort = null;
@@ -104,6 +122,10 @@
     if (state.conversationAbort) {
       state.conversationAbort.abort();
       state.conversationAbort = null;
+    }
+    if (state.runsAbort) {
+      state.runsAbort.abort();
+      state.runsAbort = null;
     }
     // Give the desktop watch back before the page goes back to the login
     // card, and take the workbench off the screen with it.
@@ -299,6 +321,7 @@
       var shutComputer = state.computerOpen;
       state.computerOpen = false;
       if (shutComputer) stopPicture();
+      if (state.expanded) toggleComputerExpand();
     }
     state.layout = mode;
     shell.dataset.list = state.listOpen ? "open" : "closed";
@@ -333,18 +356,10 @@
   // Row visuals hang off attributes (avatar initial, device tag) so the
   // button's textContent stays exactly the bot name.
   function mbotTypeLabel(bot) {
-    var kind = String((bot && bot.desktop_type) || "");
-    var label = "";
-    if (kind === "android_phone") label = "手机";
-    else if (kind === "android_tablet") label = "平板";
-    else if (kind === "ios_simulator") label = "iOS 模拟器";
-    else if (kind === "macos") label = "Mac";
-    else if (kind === "windows") label = "Windows";
-    else if (kind === "linux" || kind === "") label = "电脑";
-    else return "";
-    // The name already says it. "手机 手机" on the same row helps nobody.
+    // 名字已经说了设备类型就不再重复一遍。
+    var label = mbotDeviceTypeLabel(bot);
     var name = String((bot && bot.name) || "");
-    if (name && name.indexOf(label) >= 0) return "";
+    if (name && label && name.indexOf(label) >= 0) return "";
     return label;
   }
 
@@ -463,18 +478,25 @@
     var bot = null;
     for (var i = 0; i < state.bots.length; i++) if (state.bots[i].id === id) bot = state.bots[i];
     state.selected = id;
+    // 换机器人就放下旧画面的输入租约标记：新画面连上后租约由服务端重判。
+    // 旧机器人的 hold 不再续期，20 秒内自然过期。
+    delete state.leaseByBot[id];
+    stopControlHeartbeat();
     // 打开一个机器人，就是把它最后一句看过了。
     markBotSeen(id);
     state.after = 0;
     resetThread();
     if (mbotLayoutMode(window.innerWidth) === "phone") state.listOpen = false;
-    $("chat-title").textContent = bot ? (bot.name || bot.id) : "";
+    renderChatHead();
+    renderComputerHead();
     refreshRooms();
     startFeatureCadence();
     renderBots();
     applyLayout();
-    openComputer();
+    if (state.computerTab === "computer") openComputer();
+    else refreshComputerTab();
     pollConversation();
+    pollRuns();
   }
 
   // The signature of what a bubble shows. While it does not change the
@@ -500,10 +522,16 @@
     delete rec.parts[name];
   }
 
+  // 气泡跟图形界面同构：一条消息一个 entry，本人的消息靠右、机器人的
+  // 靠左；卡片里是正文，撤回、提问、接管这些零件跟在正文后面。助手的
+  // 回复里「---」分出的前几段各自一张小卡，最后一段留在正文里。
   function createBubble(row) {
-    var bubble = document.createElement("div");
-    bubble.className = "bubble";
-    if (row.id) bubble.dataset.id = String(row.id);
+    var entry = document.createElement("div");
+    entry.className = "entry";
+    if (row.id) entry.dataset.id = String(row.id);
+    var card = document.createElement("div");
+    card.className = "bubble-card";
+    entry.appendChild(card);
     var meta = document.createElement("div");
     meta.className = "bubble-meta";
     var who = document.createElement("span");
@@ -512,13 +540,20 @@
     when.className = "bubble-time";
     meta.appendChild(who);
     meta.appendChild(when);
-    bubble.appendChild(meta);
+    card.appendChild(meta);
     var body = document.createElement("div");
     body.className = "bubble-body";
-    bubble.appendChild(body);
-    var rec = { el: bubble, meta: meta, who: who, when: when, body: body, parts: {}, sig: "" };
+    card.appendChild(body);
+    var rec = { el: entry, card: card, meta: meta, who: who, when: when, body: body, parts: {}, beatNodes: [], rendered: "", sig: "" };
     updateBubble(rec, row);
     return rec;
+  }
+
+  function dropBeats(rec) {
+    while (rec.beatNodes.length) {
+      var node = rec.beatNodes.pop();
+      if (node.parentNode && node.parentNode.removeChild) node.parentNode.removeChild(node);
+    }
   }
 
   function updateBubble(rec, row) {
@@ -527,21 +562,28 @@
     rec.sig = sig;
     rec.row = row;
     var mine = row.role === "user";
-    rec.el.className = "bubble" + (mine ? " mine" : "") + (row.failed ? " failed" : "") + (row.retracted ? " is-retracted" : "");
-    rec.who.textContent = mine ? "我" : "";
-    rec.when.textContent = mbotClock(row.at);
-    // 撤掉的消息不再显示正文，但日志里那条还在，别的客户端也看得见。
-    if (row.retracted) {
-      if (rec.body.textContent !== mbotRetractedCopy()) rec.body.textContent = mbotRetractedCopy();
-    } else if (rec.body.textContent !== (row.text || "")) {
-      rec.body.textContent = row.text || "";
+    rec.el.className = "entry" + (mine ? " entry--user mine" : " entry--assistant") + (row.failed ? " failed" : "") + (row.retracted ? " is-retracted" : "");
+    rec.card.className = "bubble-card" + (row.failed ? " is-failed" : "");
+    // 本人的消息把「我 · 时刻」写在卡片里；机器人的时刻收进 title，
+    // 卡面上跟图形界面一样只留正文。
+    if (mine) {
+      rec.meta.classList.remove("hidden");
+      rec.who.textContent = "我";
+      rec.when.textContent = mbotClock(row.at);
+      rec.card.title = "";
+    } else {
+      rec.meta.classList.add("hidden");
+      rec.who.textContent = "";
+      rec.when.textContent = "";
+      rec.card.title = mbotClock(row.at) || "";
     }
+    renderBubbleBody(rec, row);
     if (row.attachmentNote) {
       var note = rec.parts.attachment;
       if (!note) {
         note = document.createElement("div");
         note.className = "attachment-note";
-        rec.el.appendChild(note);
+        rec.card.appendChild(note);
         rec.parts.attachment = note;
       }
       if (note.textContent !== row.attachmentNote) note.textContent = row.attachmentNote;
@@ -553,7 +595,7 @@
       if (!why) {
         why = document.createElement("div");
         why.className = "attention";
-        rec.el.appendChild(why);
+        rec.card.appendChild(why);
         rec.parts.attention = why;
       }
       if (why.textContent !== row.attention) why.textContent = row.attention;
@@ -565,10 +607,10 @@
       if (!ask) {
         ask = document.createElement("div");
         ask.className = "ask";
-        rec.el.appendChild(ask);
+        rec.card.appendChild(ask);
         rec.parts.ask = ask;
-      } else if (ask.parentNode !== rec.el) {
-        rec.el.appendChild(ask);
+      } else if (ask.parentNode !== rec.card) {
+        rec.card.appendChild(ask);
       }
       ask.textContent = "";
       for (var i = 0; i < row.askOptions.length; i++) {
@@ -588,13 +630,127 @@
           applyLayout();
           openComputer();
         });
-        rec.el.appendChild(take);
+        rec.card.appendChild(take);
         rec.parts.takeover = take;
       }
     } else {
       dropPart(rec, "takeover");
     }
     renderMessageTools(rec, row);
+  }
+
+  // 正文：撤回/失败/本人的话原样 pre-wrap；助手的话先按「---」分段，
+  // 结构化的段落再按 markdown 摆。
+  function renderBubbleBody(rec, row) {
+    var text = row.retracted ? mbotRetractedCopy() : (row.text || "");
+    var key = row.role + "|" + (row.failed ? "f" : "") + "|" + text;
+    if (rec.rendered === key) return;
+    rec.rendered = key;
+    dropBeats(rec);
+    rec.body.textContent = "";
+    if (row.retracted || row.failed || row.role !== "assistant") {
+      rec.body.classList.add("is-plain");
+      rec.body.textContent = text;
+      return;
+    }
+    // 带提问的消息不分段：选项卡片跟着完整回复走（图形界面同款）。
+    var beats = (row.askOptions && row.askOptions.length) ? [text] : mbotBotBeats(text);
+    for (var i = 0; i < beats.length - 1; i++) {
+      var beatCard = document.createElement("div");
+      beatCard.className = "bubble-card beat";
+      renderMarkdownInto(beatCard, beats[i]);
+      rec.el.insertBefore(beatCard, rec.card);
+      rec.beatNodes.push(beatCard);
+    }
+    renderMarkdownInto(rec.body, beats[beats.length - 1]);
+  }
+
+  function renderSegs(host, text) {
+    var segs = mbotInlineSegs(text);
+    for (var i = 0; i < segs.length; i++) {
+      var seg = segs[i];
+      if (seg.t === "text") {
+        host.appendChild(document.createTextNode(seg.s));
+        continue;
+      }
+      if (seg.t === "b") {
+        var strong = document.createElement("strong");
+        strong.textContent = seg.s;
+        host.appendChild(strong);
+        continue;
+      }
+      if (seg.t === "code") {
+        var code = document.createElement("code");
+        code.className = "md-code";
+        code.textContent = seg.s;
+        host.appendChild(code);
+        continue;
+      }
+      var link = document.createElement("a");
+      link.className = "md-link";
+      link.textContent = seg.s;
+      link.href = seg.href;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      host.appendChild(link);
+    }
+  }
+
+  function renderMarkdownInto(host, text) {
+    if (!mbotMessageStructured(text)) {
+      host.classList.add("is-plain");
+      host.textContent = text;
+      return;
+    }
+    host.classList.remove("is-plain");
+    var blocks = mbotMarkdownBlocks(text);
+    for (var i = 0; i < blocks.length; i++) {
+      var block = blocks[i];
+      if (block.kind === "p") {
+        var p = document.createElement("p");
+        p.className = "md-p";
+        renderSegs(p, block.text);
+        host.appendChild(p);
+      } else if (block.kind === "h") {
+        var h = document.createElement("p");
+        h.className = "md-h md-h" + Math.min(block.level, 6);
+        renderSegs(h, block.text);
+        host.appendChild(h);
+      } else if (block.kind === "pre") {
+        var pre = document.createElement("pre");
+        pre.className = "md-pre";
+        var code = document.createElement("code");
+        code.textContent = block.text;
+        pre.appendChild(code);
+        host.appendChild(pre);
+      } else if (block.kind === "rule") {
+        var hr = document.createElement("hr");
+        hr.className = "md-rule";
+        host.appendChild(hr);
+      } else if (block.kind === "list") {
+        var listEl = document.createElement(block.ordered ? "ol" : "ul");
+        listEl.className = "md-list";
+        for (var li = 0; li < block.items.length; li++) {
+          var item = document.createElement("li");
+          renderSegs(item, block.items[li].text);
+          listEl.appendChild(item);
+        }
+        host.appendChild(listEl);
+      } else if (block.kind === "table") {
+        var table = document.createElement("table");
+        table.className = "md-table";
+        for (var r = 0; r < block.rows.length; r++) {
+          var tr = document.createElement("tr");
+          for (var c = 0; c < block.rows[r].length; c++) {
+            var cell = document.createElement(r === 0 ? "th" : "td");
+            renderSegs(cell, block.rows[r][c]);
+            tr.appendChild(cell);
+          }
+          table.appendChild(tr);
+        }
+        host.appendChild(table);
+      }
+    }
   }
 
   // 消息下面那排操作：编辑、撤回。机器人的话不给，撤掉的也不给。
@@ -905,13 +1061,55 @@
     var text = $("composer-text").value.trim();
     $("composer-text").value = "";
     resetComposerHeight($("composer-text"));
+    // 发出去的话进历史：↑ 就能取回来再改一遍。
+    if (text) {
+      state.history = mbotHistoryPush(state.history, text);
+      state.historyIndex = -1;
+    }
     sendText(text);
   });
 
   // Enter sends, Shift+Enter breaks a line; the composing guard keeps IME
-  // candidate confirmation from firing the send.
+  // candidate confirmation from firing the send. ↑↓ 翻自己发过的话，
+  // Esc 退出翻看。
+  function mbotCaretAtStart(el) {
+    return (el.selectionStart || 0) === 0 && (el.selectionEnd || 0) === 0;
+  }
+  function mbotCaretAtEnd(el) {
+    var len = (el.value || "").length;
+    return (el.selectionStart || 0) === len && (el.selectionEnd || 0) === len;
+  }
+  function mbotCaretToEnd(el) {
+    var len = (el.value || "").length;
+    if (typeof el.setSelectionRange === "function") el.setSelectionRange(len, len);
+  }
   function bindEnterToSend(textarea, form) {
     textarea.addEventListener("keydown", function (event) {
+      if (event.key === "ArrowUp" && mbotCaretAtStart(textarea)) {
+        var up = mbotHistoryStep(state.history, state.historyIndex, -1);
+        if (up < 0 || up === state.historyIndex) return;
+        state.historyIndex = up;
+        textarea.value = state.history[up] || "";
+        mbotCaretToEnd(textarea);
+        resetComposerHeight(textarea);
+        event.preventDefault();
+        return;
+      }
+      if (event.key === "ArrowDown" && state.historyIndex >= 0 && mbotCaretAtEnd(textarea)) {
+        var down = mbotHistoryStep(state.history, state.historyIndex, 1);
+        state.historyIndex = down;
+        textarea.value = down < 0 ? "" : (state.history[down] || "");
+        mbotCaretToEnd(textarea);
+        resetComposerHeight(textarea);
+        event.preventDefault();
+        return;
+      }
+      // 翻历史时 Esc 只退出翻看：清掉标记回到输入框，别把面板一起收走。
+      if (event.key === "Escape" && state.historyIndex >= 0) {
+        state.historyIndex = -1;
+        event.mbotHandled = true;
+        return;
+      }
       if (event.key !== "Enter" || event.shiftKey) return;
       if (event.isComposing || event.keyCode === 229) return;
       // 点名列表吃掉了这次回车，就不要再把消息发出去。
@@ -1211,14 +1409,53 @@
     return scaled || { x: Math.round(x), y: Math.round(y) };
   }
 
-  function attachH264(canvas, socket) {
+  // h264 播放器：二进制是视频帧，文本是控制消息（hello/lease/display_state）。
+  // 取得控制权的时候，指针和键盘走同一条 socket 的 JSON 输入事件，跟图形
+  // 界面的播放器是同一份协议；没有租约（lease 不是 you）时一个输入都不发。
+  function attachH264(canvas, socket, botId) {
     var ctx = canvas.getContext("2d");
     var decoder = null;
     var needKey = true;
+    var isMac = /Mac|iPhone|iPad/.test((typeof navigator !== "undefined" && navigator.platform) || "");
+    var wantsInput = !!state.controlByBot[botId];
+    var inputOn = false;
+    var lease = "";
+    var seq = 1;
+    var pending = [];
+    var flushQueued = false;
+    var held = {};
+    var wheelAcc = [0, 0];
     function resetDecoder() {
       try { if (decoder && decoder.state !== "closed") decoder.close(); } catch (err) {}
       decoder = null;
       needKey = true;
+    }
+    function send(type, extra) {
+      if (socket.readyState !== 1) return;
+      var body = extra || {};
+      body.type = type;
+      if (type === "input") {
+        body.seq = seq;
+        seq += 1;
+      }
+      try { socket.send(JSON.stringify(body)); } catch (err) {}
+    }
+    function queue(event) {
+      if (!inputOn) return;
+      pending = mbotH264Queue(pending, event);
+      if (flushQueued) return;
+      flushQueued = true;
+      window.setTimeout(function () {
+        flushQueued = false;
+        if (!pending.length) return;
+        var batch = pending;
+        pending = [];
+        send("input", { events: batch });
+      }, 0);
+    }
+    function point(event) {
+      var rect = canvas.getBoundingClientRect();
+      return mbotSurfacePoint(rect, canvas.width, canvas.height, event.clientX, event.clientY);
     }
     function onVideo(buf) {
       var split;
@@ -1261,15 +1498,106 @@
         }));
       } catch (err) { resetDecoder(); }
     }
+    function onControl(message) {
+      if (message.type === "hello" || message.type === "lease") {
+        var was = lease;
+        if (message.type === "lease") lease = message.holder || "";
+        inputOn = wantsInput && !!message.input;
+        if (message.type === "hello") {
+          // 开流先要一帧关键帧，画面出来得快。
+          send("request_keyframe");
+          if (message.display_state && message.display_state !== "running") showStreamStopped();
+        }
+        if (was === "you" && lease !== "you") releaseHeld();
+      } else if (message.type === "display_state") {
+        if (message.state && message.state !== "running") showStreamStopped();
+      } else if (message.type === "input_error" && message.code === "sequence_gap" && typeof message.expected === "number") {
+        seq = message.expected;
+      }
+      setLeaseBadge(botId, lease);
+    }
+    function releaseHeld() {
+      var any = false;
+      for (var code in held) {
+        if (Object.prototype.hasOwnProperty.call(held, code)) any = true;
+      }
+      held = {};
+      wheelAcc = [0, 0];
+      if (any) queue({ t: "release" });
+    }
+    function showStreamStopped() {
+      // 画面停了不等于任务停了：状态行说清楚，socket 由重连逻辑处理。
+      setStageStatusCopy("桌面画面未运行（可能正在休眠）");
+    }
     socket.binaryType = "arraybuffer";
     socket.onmessage = function (event) {
-      if (event.data instanceof ArrayBuffer) onVideo(event.data);
+      if (event.data instanceof ArrayBuffer) { onVideo(event.data); return; }
+      if (typeof event.data !== "string") return;
+      var message;
+      try { message = JSON.parse(event.data); } catch (err) { return; }
+      if (message && typeof message === "object") onControl(message);
     };
+    canvas.tabIndex = 0;
+    canvas.addEventListener("pointerdown", function (event) {
+      if (!inputOn) return;
+      var button = mbotH264Button(event.button);
+      if (button) {
+        var at = point(event);
+        queue({ t: "down", b: button, x: at.x, y: at.y });
+      }
+      if (event.preventDefault) event.preventDefault();
+    });
+    canvas.addEventListener("pointermove", function (event) {
+      if (!inputOn) return;
+      var at = point(event);
+      queue({ t: "move", x: at.x, y: at.y });
+    });
+    canvas.addEventListener("pointerup", function (event) {
+      if (!inputOn) return;
+      var button = mbotH264Button(event.button);
+      if (button) {
+        var at = point(event);
+        queue({ t: "up", b: button, x: at.x, y: at.y });
+      }
+      if (event.preventDefault) event.preventDefault();
+    });
+    canvas.addEventListener("wheel", function (event) {
+      if (!inputOn) return;
+      if (event.preventDefault) event.preventDefault();
+      // 触控板一格滚不出 100 像素：跟图形界面一样把增量攒到满格再发。
+      var k = event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 400 : 1;
+      wheelAcc[0] += (event.deltaX || 0) * k;
+      wheelAcc[1] += (event.deltaY || 0) * k;
+      var dx = Math.trunc(wheelAcc[0] / 100);
+      var dy = Math.trunc(wheelAcc[1] / 100);
+      if (!dx && !dy) return;
+      wheelAcc[0] -= dx * 100;
+      wheelAcc[1] -= dy * 100;
+      var at = point(event);
+      queue({ t: "wheel", dx: dx, dy: dy, x: at.x, y: at.y });
+    });
+    canvas.addEventListener("keydown", function (event) {
+      if (!inputOn) return;
+      var code = mbotH264KeyCode(event.code, isMac);
+      if (!code) return;
+      if (event.preventDefault) event.preventDefault();
+      held[code] = true;
+      queue({ t: "key", code: code, down: true });
+    });
+    canvas.addEventListener("keyup", function (event) {
+      if (!inputOn) return;
+      var code = mbotH264KeyCode(event.code, isMac);
+      if (!code) return;
+      if (event.preventDefault) event.preventDefault();
+      delete held[code];
+      queue({ t: "key", code: code, down: false });
+    });
     return resetDecoder;
   }
 
   function openComputer() {
     var bot = selectedBot();
+    updateComputerBar();
     var keeping = !!(bot && state.computerOpen && state.watchBot === bot.id && state.watchEpoch > 0 && bot.desktop_mode !== "none" && bot.desktop_type !== "none");
     var epoch = keeping ? state.watchEpoch : 0;
     if (!keeping) releaseWatch();
@@ -1280,10 +1608,14 @@
     stage.dataset.wake = "";
     stage.onpointerdown = null;
     if (!bot || bot.desktop_mode === "none" || bot.desktop_type === "none") {
+      setStageStatusCopy("");
+      setLeaseBadge(bot ? bot.id : "", "");
+      setComputerCaption("");
       showStageNote(mbotNoComputerCopy());
       return;
     }
     if (!state.computerOpen) return;
+    setComputerCaption(bot);
     if (state.frameBot !== bot.id) {
       state.frameToken = "";
       state.frameBot = bot.id;
@@ -1297,24 +1629,34 @@
     json(hold.url, hold.body, "POST", { signal: controller.signal }).then(function (res) {
       if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
       if (!res || res.status >= 400) {
+        setStageStatusCopy("");
         showStageNote(mbotNoComputerCopy());
         return;
       }
       var view = res.data || {};
+      state.viewByBot[bot.id] = view;
+      updateComputerBar();
       var kind = mbotDesktopEmptyKind(view.desktop_state);
       if (kind) {
+        setStageStatusCopy("");
+        setLeaseBadge(bot.id, "");
         showComputerNote("computer-lock", "");
         showComputerNote("computer-attention", mbotWatchAttention(view));
         showAsleep(bot.id, kind);
+        updateComputerBar();
         return;
       }
+      var holding = !!state.controlByBot[bot.id];
+      setLeaseBadge(bot.id, "");
       var pointer = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap" });
       if (pointer) {
         showComputerNote("computer-lock", "");
         showComputerNote("computer-attention", mbotWatchAttention(view));
+        setStageStatusCopy(mbotStageStatus(view, ""));
         showStageNote("正在读取这台设备的画面");
         stage.onpointerdown = function (event) {
           if (event.target && event.target.closest && event.target.closest("button")) return;
+          if (!state.controlByBot[bot.id]) return;
           var img = stage.querySelector("img.frame");
           var point = tapPoint(event, img);
           var body = mbotPointerInput(bot.desktop_type, bot.id, { action: "tap", x: point.x, y: point.y });
@@ -1324,23 +1666,26 @@
         pollFrame(bot.id);
         return;
       }
-      var socketURL = mbotPictureSocket(view, window.location.href);
+      var socketURL = mbotHandoffSocket(view.novnc_url, window.location.href, holding);
       if (!socketURL) {
+        setStageStatusCopy("");
         showComputerNote("computer-lock", "");
         showComputerNote("computer-attention", mbotWatchAttention(view));
         showAsleep(bot.id, "asleep");
         return;
       }
       stage.textContent = "";
-      showComputerNote("computer-lock", mbotReadOnlyCopy());
+      showComputerNote("computer-lock", holding ? "" : mbotReadOnlyCopy());
       showComputerNote("computer-attention", mbotWatchAttention(view));
+      setStageStatusCopy(mbotStageStatus(view, ""));
       var canvas = document.createElement("canvas");
       stage.appendChild(canvas);
       var socket = new WebSocket(socketURL);
       state.pictureSocket = socket;
-      state.h264Close = attachH264(canvas, socket);
+      state.h264Close = attachH264(canvas, socket, bot.id);
     }).catch(function () {
       if (gen !== pictureGen || !state.computerOpen || state.selected !== bot.id) return;
+      setStageStatusCopy("");
       showStageNote(mbotNoComputerCopy());
     });
   }
@@ -1368,6 +1713,550 @@
       if (gen !== pictureGen) return;
       pollFrame(botId);
     }, mbotFramePollIntervalMs());
+  }
+
+  // ---------- 右侧面板：头部、页签、电脑控制 ----------
+
+  // 头部：头像、名字。说明那行放在页签下面，跟图形界面的面板一样。
+  function renderComputerHead() {
+    var bot = selectedBot();
+    var avatar = $("computer-avatar");
+    var name = $("computer-bot-name");
+    var who = bot ? (bot.name || bot.id) : "";
+    name.textContent = who || "电脑";
+    var initial = (Array.from(String(who || ""))[0] || "").toUpperCase();
+    avatar.dataset.initial = initial;
+    if (bot && bot.color) avatar.style.background = bot.color;
+    else avatar.style.background = "";
+    renderComputerDesc();
+  }
+
+  function renderComputerDesc() {
+    var bot = selectedBot();
+    var host = $("computer-desc");
+    if (!host) return;
+    var copy = bot && bot.description ? bot.description : "";
+    if (host.textContent !== copy) host.textContent = copy;
+    host.classList.toggle("hidden", !copy);
+  }
+
+  function setComputerCaption(bot) {
+    var note = $("computer-caption");
+    var copy = bot && (bot.name || bot.id) ? (bot.name || bot.id) + " 的屏幕" : "";
+    if (note.textContent !== copy) note.textContent = copy;
+    note.classList.toggle("hidden", !copy);
+  }
+
+  function setStageStatusCopy(copy) {
+    var note = $("computer-status");
+    if (!note) return;
+    if (note.textContent !== copy) note.textContent = copy;
+    note.classList.toggle("hidden", !copy);
+  }
+
+  // 租约徽标：同一条 socket 的 lease 消息说谁在控制。空租约回到观看那句。
+  function setLeaseBadge(botId, lease) {
+    if (lease) state.leaseByBot[botId] = lease;
+    else delete state.leaseByBot[botId];
+    if (!botId || botId !== state.selected || state.computerTab !== "computer") return;
+    var view = state.viewByBot[botId] || {};
+    setStageStatusCopy(mbotStageStatus(view, lease));
+  }
+
+  // 底部控制条：仅观看 / 取得控制权，加一个在等人的交还按钮。
+  function updateComputerBar() {
+    var bot = selectedBot();
+    var watch = $("computer-watch");
+    var take = $("computer-take");
+    var handback = $("computer-handback");
+    var holding = !!(bot && state.controlByBot[bot.id]);
+    watch.classList.toggle("is-active", !holding);
+    watch.setAttribute("aria-pressed", holding ? "false" : "true");
+    take.classList.toggle("is-active", holding);
+    take.setAttribute("aria-pressed", holding ? "true" : "false");
+    take.textContent = holding ? "退出键盘控制" : "取得控制权";
+    var attention = bot && state.viewByBot[bot.id] && mbotWatchAttention(state.viewByBot[bot.id]);
+    handback.classList.toggle("hidden", !(bot && (holding || attention)));
+    $("computer-expand").classList.toggle("hidden", !(bot && botHasComputer(bot)));
+  }
+
+  // 持有键盘要续期：Hub 的 hold 只保 20 秒，图形界面每 8 秒重新认领
+  // 一次，这里也是。放手（标志清掉）就不再续。
+  function armControlHeartbeat(botId) {
+    window.clearTimeout(state.controlTimer);
+    state.controlTimer = window.setTimeout(function () {
+      if (!state.controlByBot[botId]) return;
+      var control = mbotDesktopControl(botId, true);
+      json(control.url, control.body, control.method).then(function () {
+        if (state.controlByBot[botId]) armControlHeartbeat(botId);
+      }, function () {
+        if (state.controlByBot[botId]) armControlHeartbeat(botId);
+      });
+    }, 8000);
+  }
+
+  function stopControlHeartbeat() {
+    window.clearTimeout(state.controlTimer);
+    state.controlTimer = 0;
+  }
+
+  function takeComputer() {
+    var bot = selectedBot();
+    if (!bot || !botHasComputer(bot)) return;
+    var botId = bot.id;
+    // 机器人在开电脑干活的时候，接管先把它手上的活按住（跟图形界面一样
+    // 用 takeover 原因暂停），交还时 Hub 自己发续作消息让它接着跑。
+    var runs = state.runsByBot[botId] || [];
+    for (var i = 0; i < runs.length; i++) {
+      if (runs[i] && runs[i].run_id && !runs[i].paused) {
+        var pause = mbotRunAction(botId, runs[i].run_id, "pause");
+        json(pause.url, pause.body, pause.method).then(function () {}, function () {});
+      }
+    }
+    var control = mbotDesktopControl(botId, true);
+    json(control.url, control.body, control.method).then(function (res) {
+      if (state.selected !== botId) return;
+      if (!res || res.status >= 400) return;
+      state.controlByBot[botId] = true;
+      armControlHeartbeat(botId);
+      updateComputerBar();
+      if (state.computerTab === "computer") openComputer();
+    }).catch(function () {});
+  }
+
+  function releaseComputerControl() {
+    var bot = selectedBot();
+    if (!bot) return;
+    var botId = bot.id;
+    var control = mbotDesktopControl(botId, false);
+    json(control.url, control.body, control.method).then(function () {}, function () {});
+    delete state.controlByBot[botId];
+    delete state.leaseByBot[botId];
+    stopControlHeartbeat();
+    updateComputerBar();
+    if (state.computerTab === "computer") openComputer();
+  }
+
+  function handBackToBot() {
+    var bot = selectedBot();
+    if (!bot) return;
+    var botId = bot.id;
+    var handback = mbotDesktopHandback(botId);
+    json(handback.url, handback.body, handback.method).then(function () {
+      if (state.selected !== botId) return;
+      delete state.controlByBot[botId];
+      delete state.leaseByBot[botId];
+      stopControlHeartbeat();
+      updateComputerBar();
+      if (state.computerTab === "computer") openComputer();
+    }).catch(function () {});
+  }
+
+  function toggleComputerExpand() {
+    state.expanded = !state.expanded;
+    $("computer").dataset.fullscreen = state.expanded ? "1" : "";
+    $("computer-expand").classList.toggle("is-active", state.expanded);
+    if (!state.expanded) return;
+    var canvas = $("computer-stage").querySelector("canvas");
+    if (canvas) canvas.focus();
+  }
+
+  function setComputerTab(tab) {
+    if (state.computerTab === tab) return;
+    var wasComputer = state.computerTab === "computer";
+    state.computerTab = tab;
+    var tabs = $("computer-tabs").children || [];
+    for (var i = 0; i < tabs.length; i++) {
+      tabs[i].classList.toggle("is-active", tabs[i].dataset.tab === tab);
+    }
+    var panels = {
+      details: "panel-details",
+      schedules: "panel-schedules",
+      tasks: "panel-tasks",
+      artifacts: "panel-artifacts",
+      computer: "panel-computer"
+    };
+    for (var name in panels) {
+      if (!Object.prototype.hasOwnProperty.call(panels, name)) continue;
+      $(panels[name]).classList.toggle("hidden", name !== tab);
+    }
+    if (wasComputer) stopPicture();
+    refreshComputerTab();
+  }
+
+  // 面板切到哪一页，就刷新哪一页的数据。电脑页的画面由 openComputer 管。
+  function refreshComputerTab() {
+    var bot = selectedBot();
+    if (state.computerTab === "computer") {
+      openComputer();
+      return;
+    }
+    if (!state.computerOpen || !bot) return;
+    if (state.computerTab === "details") renderDetailPanel();
+    else if (state.computerTab === "tasks") { renderTasksPanel(); pollRuns(); }
+    else if (state.computerTab === "schedules") loadSchedules();
+    else if (state.computerTab === "artifacts") loadArtifacts();
+  }
+
+  function renderDetailPanel() {
+    var bot = selectedBot();
+    var host = $("panel-details");
+    if (!bot) { host.textContent = ""; return; }
+    var view = state.viewByBot[bot.id] || {};
+    host.textContent = "";
+    var rows = mbotDetailRows(bot, view);
+    var sheet = document.createElement("dl");
+    sheet.className = "computer-sheet";
+    for (var i = 0; i < rows.length; i++) {
+      var dt = document.createElement("dt");
+      dt.textContent = rows[i].name;
+      var dd = document.createElement("dd");
+      dd.textContent = rows[i].value;
+      sheet.appendChild(dt);
+      sheet.appendChild(dd);
+    }
+    host.appendChild(sheet);
+  }
+
+  // ---------- 任务面板 ----------
+
+  // 在跑的任务常驻轮询：聊天头部的状态行和「正在做」那一行都吃这份数据，
+  // 任务页签也用它。五秒一拍，页面不在眼前时只挂节奏不打扰。
+  function pollRuns() {
+    window.clearTimeout(state.runsTimer);
+    var bot = selectedBot();
+    if (!bot || state.expired) return;
+    if (!mbotShouldPoll(hiddenFor())) {
+      state.runsTimer = window.setTimeout(pollRuns, 6000);
+      return;
+    }
+    if (state.runsAbort) { state.runsAbort.abort(); state.runsAbort = null; }
+    var controller = new AbortController();
+    state.runsAbort = controller;
+    var botId = bot.id;
+    var read = mbotPanelRead(botId, "runs");
+    api(read.url, { method: read.method, signal: controller.signal }).then(function (res) {
+      if (state.selected !== botId || state.expired) return null;
+      if (!res.ok) return null;
+      return res.json().then(function (data) {
+        if (state.selected !== botId || state.expired) return null;
+        state.runsByBot[botId] = (data && data.items) || [];
+        state.runsFailures = 0;
+        renderChatStatus();
+        if (state.computerTab === "tasks" && state.computerOpen) renderTasksPanel();
+        return null;
+      });
+    }).catch(function () {
+      if (state.selected !== botId) return;
+      state.runsFailures++;
+    }).then(function () {
+      if (state.selected !== botId || state.expired) return;
+      state.runsTimer = window.setTimeout(pollRuns, 6000);
+    });
+  }
+
+  // 在跑（排队也算）还没失联的那几件。
+  function liveRunsOf(runs) {
+    var out = [];
+    var list = runs || [];
+    for (var i = 0; i < list.length; i++) {
+      var run = list[i];
+      if (run && run.run_id && !run.stale && (run.status === "running" || run.status === "queued")) out.push(run);
+    }
+    return out;
+  }
+
+  // 头像下的状态：等回复 / 正在做 / 空闲。
+  function renderChatStatus() {
+    var bot = selectedBot();
+    var runs = bot ? (state.runsByBot[bot.id] || []) : [];
+    var status = mbotChatStatus(runs);
+    var el = $("chat-status");
+    el.dataset.tone = status.tone;
+    el.classList.toggle("is-working", status.tone !== "idle");
+    $("chat-status-text").textContent = status.text;
+    renderChatProcessing(bot, runs);
+  }
+
+  // 「正在做」那一行：钉在输入框上方，滚聊天不会看不见。圆点是暂停。
+  function renderChatProcessing(bot, runs) {
+    var row = $("chat-processing");
+    var live = liveRunsOf(runs);
+    if (!bot || !live.length) {
+      row.classList.add("hidden");
+      return;
+    }
+    row.classList.remove("hidden");
+    var label = "正在做：" + mbotClip(live[0].task || live[0].run_id || "", 32);
+    if (live.length > 1) label += " · " + live.length + " 件同时在做";
+    $("chat-processing-label").textContent = label;
+    var step = mbotRunStepText(live[0]);
+    var st = $("chat-processing-status");
+    st.textContent = step;
+    st.classList.toggle("hidden", !step);
+  }
+
+  function renderChatHead() {
+    var bot = selectedBot();
+    var name = bot ? (bot.name || bot.id) : "";
+    $("chat-title").textContent = name;
+    var avatar = $("chat-avatar");
+    avatar.dataset.initial = (Array.from(String(name))[0] || "").toUpperCase();
+    avatar.style.background = bot && bot.color ? bot.color : "";
+    $("composer-text").placeholder = name ? "有什么想交给 " + name + "？" : "发一条消息";
+    renderChatStatus();
+  }
+
+  function renderTasksPanel() {
+    var bot = selectedBot();
+    var host = $("panel-tasks");
+    if (!bot) { host.textContent = ""; return; }
+    var runs = state.runsByBot[bot.id] || [];
+    host.textContent = "";
+    if (!runs.length) {
+      var empty = document.createElement("p");
+      empty.className = "computer-empty";
+      empty.textContent = "这个机器人现在没有在做的任务。";
+      host.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < runs.length; i++) {
+      host.appendChild(computerRunRow(bot, runs[i]));
+    }
+    updateComputerBar();
+  }
+
+  function computerRunRow(bot, run) {
+    var row = document.createElement("div");
+    row.className = "computer-run";
+    row.dataset.runId = run.run_id || "";
+    var tone = mbotRunTone(run.status);
+    var mark = document.createElement("span");
+    mark.className = "run-tone " + tone;
+    mark.textContent = "●";
+    row.appendChild(mark);
+    var main = document.createElement("div");
+    main.className = "run-main";
+    var title = document.createElement("strong");
+    title.textContent = mbotClip(run.task || run.run_id || "", 60);
+    main.appendChild(title);
+    var step = mbotRunStepText(run);
+    if (step) {
+      var line = document.createElement("p");
+      line.textContent = step;
+      main.appendChild(line);
+    }
+    if (run.commitment_pending_ask && run.commitment_pending_ask.options && run.commitment_pending_ask.options.length) {
+      var ask = document.createElement("div");
+      ask.className = "run-ask";
+      var question = document.createElement("p");
+      question.textContent = run.commitment_pending_ask.question || "在等你的答复：";
+      ask.appendChild(question);
+      var options = run.commitment_pending_ask.options;
+      for (var oi = 0; oi < options.length && oi < 4; oi++) {
+        (function (option) {
+          var pick = document.createElement("button");
+          pick.type = "button";
+          pick.className = "tool-btn";
+          pick.textContent = option;
+          pick.addEventListener("click", function () { sendText(option); });
+          ask.appendChild(pick);
+        })(options[oi]);
+      }
+      main.appendChild(ask);
+    }
+    row.appendChild(main);
+    var actions = document.createElement("div");
+    actions.className = "run-actions";
+    var pause = mbotRunAction(bot.id, run.run_id, run.paused ? "resume" : "pause");
+    var toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "tool-btn";
+    toggle.textContent = run.paused ? "继续" : "暂停";
+    toggle.addEventListener("click", function () {
+      json(pause.url, pause.body, pause.method).then(function () { pollRuns(); }, function () {});
+    });
+    actions.appendChild(toggle);
+    var stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "tool-btn";
+    stop.textContent = "停止";
+    stop.addEventListener("click", function () {
+      var cancel = mbotRunAction(bot.id, run.run_id, "cancel");
+      json(cancel.url, cancel.body, cancel.method).then(function () { pollRuns(); }, function () {});
+    });
+    actions.appendChild(stop);
+    row.appendChild(actions);
+    return row;
+  }
+
+  // ---------- 定时任务面板 ----------
+
+  function loadSchedules() {
+    var bot = selectedBot();
+    if (!bot || state.computerTab !== "schedules" || !state.computerOpen) return;
+    var read = mbotPanelRead(bot.id, "schedules");
+    api(read.url, { method: read.method }).then(function (res) {
+      if (state.selected !== bot.id || state.computerTab !== "schedules") return;
+      if (!res.ok) return;
+      return res.json().then(function (data) {
+        state.schedulesByBot[bot.id] = (data && data.items) || [];
+        renderSchedulesPanel();
+      });
+    }).catch(function () {});
+  }
+
+  function renderSchedulesPanel() {
+    var bot = selectedBot();
+    var host = $("panel-schedules");
+    if (!bot) { host.textContent = ""; return; }
+    var schedules = state.schedulesByBot[bot.id] || [];
+    host.textContent = "";
+    if (!schedules.length) {
+      var empty = document.createElement("p");
+      empty.className = "computer-empty";
+      empty.textContent = "这个机器人还没有定时任务。";
+      host.appendChild(empty);
+      return;
+    }
+    for (var i = 0; i < schedules.length; i++) {
+      var schedule = schedules[i];
+      var row = document.createElement("div");
+      row.className = "computer-schedule";
+      row.dataset.taskId = schedule.id || "";
+      var title = document.createElement("strong");
+      title.textContent = schedule.name || schedule.id || "";
+      row.appendChild(title);
+      var line = document.createElement("p");
+      line.textContent = formatScheduleTiming(schedule);
+      row.appendChild(line);
+      var next = schedule.next_run_at ? mbotClock(schedule.next_run_at) : "";
+      if (next) {
+        var soon = document.createElement("p");
+        soon.className = "schedule-next";
+        soon.textContent = "下次 " + next;
+        row.appendChild(soon);
+      }
+      if (schedule.id) {
+        var actions = document.createElement("div");
+        actions.className = "run-actions";
+        var drop = document.createElement("button");
+        drop.type = "button";
+        drop.className = "tool-btn";
+        drop.textContent = "删除";
+        drop.addEventListener("click", function () {
+          var taskID = row.dataset.taskId;
+          if (!mbotConfirm("删除这个定时任务？")) return;
+          var del = mbotScheduleDelete(bot.id, taskID);
+          json(del.url, del.body, del.method).then(function () { loadSchedules(); }, function () {});
+        });
+        actions.appendChild(drop);
+        row.appendChild(actions);
+      }
+      host.appendChild(row);
+    }
+  }
+
+  // ---------- 产出物面板 ----------
+
+  // 任务里跑出来的文件和图片。一次最多看 8 件任务的产出，先到的先显示。
+  // 两条读取各自计数，齐了再画：混用原生 Promise 会把渲染推迟到微任务，
+  // 测试域里拿不到。
+  function loadArtifacts() {
+    var bot = selectedBot();
+    if (!bot || state.computerTab !== "artifacts" || !state.computerOpen) return;
+    var botId = bot.id;
+    var runs = state.runsByBot[botId] || [];
+    var ids = [];
+    for (var i = 0; i < runs.length && ids.length < 8; i++) {
+      if (runs[i] && runs[i].run_id && ids.indexOf(runs[i].run_id) < 0) ids.push(runs[i].run_id);
+    }
+    if (!ids.length) { renderArtifactsPanel(); return; }
+    var waiting = ids.length;
+    for (var j = 0; j < ids.length; j++) {
+      (function (runID) {
+        if (state.mediaByRun[runID]) { settle(); return; }
+        var arrived = 0;
+        var files = null;
+        var images = null;
+        function record() {
+          arrived++;
+          if (arrived < 2) return;
+          if (state.selected !== botId) return;
+          if ((files && files.length) || (images && images.length)) {
+            state.mediaByRun[runID] = { files: files || [], images: images || [] };
+          }
+          settle();
+        }
+        api(mbotRunMedia(botId, runID, "files").url, { method: "GET" }).then(function (res) {
+          if (!res.ok) { record(); return; }
+          res.json().then(function (data) {
+            files = (data && data.items) || [];
+            record();
+          }, function () { record(); });
+        }).catch(function () { record(); });
+        api(mbotRunMedia(botId, runID, "images").url, { method: "GET" }).then(function (res) {
+          if (!res.ok) { record(); return; }
+          res.json().then(function (data) {
+            images = (data && data.items) || [];
+            record();
+          }, function () { record(); });
+        }).catch(function () { record(); });
+      })(ids[j]);
+    }
+    function settle() {
+      waiting--;
+      if (waiting <= 0 && state.computerTab === "artifacts") renderArtifactsPanel();
+    }
+  }
+
+  function renderArtifactsPanel() {
+    var bot = selectedBot();
+    var host = $("panel-artifacts");
+    if (!bot) { host.textContent = ""; return; }
+    var runs = state.runsByBot[bot.id] || [];
+    host.textContent = "";
+    var shown = 0;
+    for (var i = 0; i < runs.length && shown < 8; i++) {
+      var run = runs[i];
+      var media = run && run.run_id ? state.mediaByRun[run.run_id] : null;
+      if (!media) continue;
+      if (!media.files.length && !media.images.length) continue;
+      shown++;
+      var group = document.createElement("div");
+      group.className = "computer-artifacts";
+      group.dataset.runId = run.run_id || "";
+      var title = document.createElement("p");
+      title.className = "artifacts-title";
+      title.textContent = mbotClip(run.task || run.run_id, 40);
+      group.appendChild(title);
+      for (var im = 0; im < media.images.length; im++) {
+        var image = media.images[im];
+        if (!image || !image.data) continue;
+        var thumb = document.createElement("img");
+        thumb.className = "artifact-thumb";
+        thumb.alt = image.name || "";
+        thumb.src = "data:" + (image.mime || "image/png") + ";base64," + image.data;
+        group.appendChild(thumb);
+      }
+      for (var fi = 0; fi < media.files.length; fi++) {
+        var file = media.files[fi];
+        if (!file || !file.data) continue;
+        var link = document.createElement("a");
+        link.className = "artifact-file";
+        link.textContent = file.name || "文件";
+        link.href = "data:" + (file.mime || "application/octet-stream") + ";base64," + file.data;
+        link.setAttribute("download", file.name || "file");
+        group.appendChild(link);
+      }
+      host.appendChild(group);
+    }
+    if (!shown) {
+      var empty = document.createElement("p");
+      empty.className = "computer-empty";
+      empty.textContent = "还没有产出物。任务做完会出现在这里。";
+      host.appendChild(empty);
+    }
   }
 
   function refreshRooms() {
@@ -2037,6 +2926,8 @@
     // 先关最上面那层：点名列表、快捷键说明，再轮到浮层。
     if (mentionState.open) { closeMentions(); return; }
     if (state.shortcutsOpen) { closeShortcuts(); return; }
+    // 放大先于整个面板收起：Esc 先退出全屏，再收电脑画面。
+    if (state.expanded) { toggleComputerExpand(); return; }
     var target = mbotEscapeTarget({ roomsOpen: state.roomsOpen, computerOpen: state.computerOpen, listOpen: state.listOpen });
     if (target === "rooms") {
       if (roomEditing) {
@@ -2070,6 +2961,8 @@
   document.addEventListener("keydown", function (event) {
     var action = mbotShortcut(event, mbotTypingTarget(event));
     if (!action) return;
+    // 输入框已经消化掉的按键（点名回车、退出翻历史的 Esc）不再全局处理。
+    if (event.mbotHandled) return;
     if (action === "escape") { onEscape(); return; }
     if (action === "search") { event.preventDefault(); focusBotSearch(); return; }
     if (action === "help") { event.preventDefault(); toggleShortcuts(); return; }
@@ -2087,8 +2980,37 @@
     if (!botHasComputer(selectedBot())) return;
     state.computerOpen = !state.computerOpen;
     applyLayout();
-    if (state.computerOpen) openComputer();
-    else stopPicture();
+    if (state.computerOpen) {
+      if (state.computerTab === "computer") openComputer();
+      else refreshComputerTab();
+    } else stopPicture();
+  });
+  // 电脑面板的页签：切走就放下画面（观察权也一起放下），切回来再取。
+  var tabButtons = $("computer-tabs").children || [];
+  for (var tabIndex = 0; tabIndex < tabButtons.length; tabIndex++) {
+    (function (tab) {
+      tab.addEventListener("click", function () {
+        if (!tab.dataset.tab) return;
+        setComputerTab(tab.dataset.tab);
+      });
+    })(tabButtons[tabIndex]);
+  }
+  $("computer-watch").addEventListener("click", releaseComputerControl);
+  $("computer-take").addEventListener("click", function () {
+    if (state.controlByBot[state.selected]) releaseComputerControl();
+    else takeComputer();
+  });
+  $("computer-handback").addEventListener("click", handBackToBot);
+  $("computer-expand").addEventListener("click", toggleComputerExpand);
+  // 「正在做」那一行的圆点：把它手上的第一件活按住。这是人主动按的
+  // 暂停，原因写 pause，跟接管的 takeover 区分开。
+  $("chat-pause").addEventListener("click", function () {
+    var bot = selectedBot();
+    if (!bot) return;
+    var live = liveRunsOf(state.runsByBot[bot.id] || []);
+    if (!live.length) return;
+    var pause = mbotRunAction(bot.id, live[0].run_id, "pause", "pause");
+    json(pause.url, pause.body, pause.method).then(function () { pollRuns(); }, function () {});
   });
   $("open-rooms").addEventListener("click", function () {
     state.roomsOpen = true;

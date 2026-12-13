@@ -165,8 +165,12 @@ if (!send.headers || send.headers.Prefer !== "respond-async") throw new Error("s
 const socket = w.mbotPictureSocket({ novnc_url: "/api/v1/desktop-handoff/tok/vnc.html?autoconnect=1", direct_url: "http://evil.example/vnc.html" }, "https://hub.example/mbot");
 if (socket !== "wss://hub.example/api/v1/desktop-handoff/tok/h264") throw new Error("socket " + socket);
 if (socket.indexOf("?") >= 0 || socket.indexOf("input") >= 0) throw new Error("query " + socket);
+const inputSocket = w.mbotHandoffSocket("/api/v1/desktop-handoff/tok/vnc.html", "https://hub.example/mbot", true);
+if (inputSocket !== "wss://hub.example/api/v1/desktop-handoff/tok/h264?input=1") throw new Error("input socket " + inputSocket);
+if (w.mbotHandoffSocket("/api/v1/desktop-handoff/tok/vnc.html", "https://hub.example/mbot", false).indexOf("?") >= 0) throw new Error("watch socket gained a query");
 for (const raw of ["http://127.0.0.1/vnc.html", "https://desktopd.box/vnc.html", "https://x.node.invalid/vnc.html", "https://other.example/api/v1/desktop-handoff/tok/vnc.html"]) {
   if (w.mbotHandoffSocket(raw, "https://hub.example/mbot")) throw new Error("accepted " + raw);
+  if (w.mbotHandoffSocket(raw, "https://hub.example/mbot", true)) throw new Error("accepted with input " + raw);
 }
 const phone = w.mbotPointerInput("android_phone", "bot", { action: "tap", x: 1, y: 2 });
 if (!phone || phone.method !== "POST" || phone.url.indexOf("/desktop/input") < 0) throw new Error("phone");
@@ -299,6 +303,72 @@ if (w.mbotTaskStatusCopy("succeeded") !== "已完成" || w.mbotTaskStatusCopy("c
 if (w.mbotTaskStatusCopy("paused") !== "已暂停" || w.mbotTaskStatusCopy("failed") !== "失败") throw new Error("status copy");
 if (w.mbotTaskStatusCopy("") !== "" || w.mbotTaskStatusCopy("mystery_state") !== "mystery_state") throw new Error("status copy fallback");
 if (w.mbotShortcuts().length < 4) throw new Error("shortcut list");
+const control = w.mbotDesktopControl("bot 1", true);
+if (control.method !== "POST" || control.url !== "/api/v1/bots/bot%201/desktop/control" || JSON.stringify(control.body) !== '{"hold":true}') throw new Error("control " + JSON.stringify(control));
+if (JSON.stringify(w.mbotDesktopControl("bot 1", false).body) !== '{"hold":false}') throw new Error("control release");
+const handback = w.mbotDesktopHandback("bot 1");
+if (handback.method !== "POST" || handback.url !== "/api/v1/bots/bot%201/desktop/handback" || JSON.stringify(handback.body) !== "{}") throw new Error("handback " + JSON.stringify(handback));
+const runPause = w.mbotRunAction("bot 1", "run 7", "pause");
+if (runPause.method !== "POST" || runPause.url !== "/api/v1/bots/bot%201/runs/run%207/pause" || JSON.stringify(runPause.body) !== '{"reason":"takeover","timeout_sec":0}') throw new Error("run pause " + JSON.stringify(runPause));
+if (w.mbotRunAction("bot 1", "run 7", "resume").url.indexOf("/resume") < 0) throw new Error("run resume");
+if (w.mbotRunAction("bot 1", "run 7", "cancel").url.indexOf("/cancel") < 0) throw new Error("run cancel");
+const scheduleDrop = w.mbotScheduleDelete("bot 1", "cron 1");
+if (scheduleDrop.method !== "DELETE" || scheduleDrop.url !== "/api/v1/bots/bot%201/schedules/cron%201") throw new Error("schedule delete " + JSON.stringify(scheduleDrop));
+if (w.mbotPanelRead("bot 1", "schedules").url !== "/api/v1/bots/bot%201/schedules") throw new Error("panel schedules");
+if (w.mbotPanelRead("bot 1", "runs").url !== "/api/v1/bots/bot%201/runs/active") throw new Error("panel runs");
+if (w.mbotRunMedia("bot 1", "run 7", "files").url !== "/api/v1/bots/bot%201/runs/run%207/files") throw new Error("run files");
+if (w.mbotRunMedia("bot 1", "run 7", "images").url !== "/api/v1/bots/bot%201/runs/run%207/images") throw new Error("run images");
+const surf = w.mbotSurfacePoint({ left: 0, top: 0, width: 300, height: 200 }, 320, 180, 150, 100);
+if (Math.abs(surf.x - 0.5) > 0.001 || Math.abs(surf.y - 0.5) > 0.001) throw new Error("surface point " + JSON.stringify(surf));
+const edge = w.mbotSurfacePoint({ left: 0, top: 0, width: 300, height: 200 }, 320, 180, -50, 500);
+if (edge.x !== 0 || edge.y !== 1) throw new Error("surface clamp " + JSON.stringify(edge));
+if (w.mbotH264Button(0) !== 1 || w.mbotH264Button(2) !== 3 || w.mbotH264Button(5) !== 0) throw new Error("h264 button");
+if (w.mbotH264KeyCode("MetaLeft", true) !== "ControlLeft" || w.mbotH264KeyCode("KeyA", true) !== "KeyA" || w.mbotH264KeyCode("KeyA", false) !== "KeyA") throw new Error("h264 key code");
+let q = w.mbotH264Queue([], { t: "move", x: 0.1, y: 0.1 });
+q = w.mbotH264Queue(q, { t: "move", x: 0.2, y: 0.2 });
+if (q.length !== 1 || q[0].x !== 0.2) throw new Error("move coalesce " + JSON.stringify(q));
+q = w.mbotH264Queue(q, { t: "down", b: 1 });
+if (q.length !== 2) throw new Error("down kept " + JSON.stringify(q));
+if (w.mbotStageStatus({}, "") !== "正在观看桌面" || w.mbotStageStatus({}, "you") !== "你在控制" || w.mbotStageStatus({}, "bot") !== "Bot 正在操作" || w.mbotStageStatus({}, "human") !== "其他人在控制") throw new Error("stage status");
+if (w.mbotRunStepText({ waiting_for_user: true }) !== "等你回复" || w.mbotRunStepText({ paused: true }) !== "已暂停") throw new Error("run step hold");
+if (w.mbotRunStepText({ step: "读邮箱", next_step: "写摘要" }) !== "读邮箱，接着：写摘要" || w.mbotRunStepText({}) !== "") throw new Error("run step text");
+if (w.mbotRunTone("succeeded") !== "ok" || w.mbotRunTone("failed") !== "bad" || w.mbotRunTone("waiting") !== "hold" || w.mbotRunTone("running") !== "run") throw new Error("run tone");
+const detailRows = w.mbotDetailRows({ desktop_type: "android_phone", desktop_mode: "isolated", computer_node_id: "node-9", created_at: "2026-12-13T06:52:00Z", description: "远程电脑上的助理" }, { desktop_state: "running" });
+const detailText = detailRows.map(function (row) { return row.name + "=" + row.value; }).join("|");
+if (detailText.indexOf("状态=开着") < 0 || detailText.indexOf("设备类型=手机") < 0 || detailText.indexOf("桌面模式=独立桌面") < 0 || detailText.indexOf("电脑位置=node-9") < 0 || detailText.indexOf("说明=远程电脑上的助理") < 0) throw new Error("detail rows " + detailText);
+if (w.mbotDeviceTypeLabel({ desktop_type: "linux" }) !== "电脑" || w.mbotDeviceTypeLabel({}) !== "电脑") throw new Error("device label");
+const beats = w.mbotBotBeats("第一段\n---\n第二段\n~~~\n---\n~~~\n---\n第三段");
+if (beats.length !== 3 || beats[0] !== "第一段" || beats[1] !== "第二段\n~~~\n---\n~~~" || beats[2] !== "第三段") throw new Error("beats " + JSON.stringify(beats));
+if (JSON.stringify(w.mbotBotBeats("只有一段")) !== '["只有一段"]') throw new Error("single beat");
+const capped = w.mbotBotBeats("一\n---\n二\n---\n三\n---\n四\n---\n五");
+if (capped.length !== 4 || capped[3] !== "四\n\n五") throw new Error("beat cap " + JSON.stringify(capped));
+if (w.mbotMessageStructured("普通的一句话") !== false) throw new Error("plain is structured");
+if (w.mbotMessageStructured("1. 第一件\n2. 第二件") !== true || w.mbotMessageStructured("## 标题") !== true || w.mbotMessageStructured("看 " + String.fromCharCode(96) + "code" + String.fromCharCode(96) + " 一下") !== true || w.mbotMessageStructured("**加粗**的话") !== true || w.mbotMessageStructured("~~~\n原样\n~~~") !== true) throw new Error("structured miss");
+const blocks = w.mbotMarkdownBlocks("## 标题\n先说一句。\n\n1. 一件\n2. 二件\n\n---\n\n| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |\n\n~~~\n原样\n~~~\n");
+const kinds = blocks.map(function (b) { return b.kind; }).join(",");
+if (kinds !== "h,p,list,rule,table,pre") throw new Error("blocks " + kinds + " " + JSON.stringify(blocks));
+if (blocks[0].text !== "标题" || blocks[2].items.length !== 2 || blocks[4].rows.length !== 2 || blocks[5].text !== "原样") throw new Error("block contents " + JSON.stringify(blocks));
+const codeTick = String.fromCharCode(96);
+const segs = w.mbotInlineSegs("看 **这个** 和 " + codeTick + "那段" + codeTick + "，[点我](https://a.b/c) 或 https://x.yz/p 直接去。");
+const segTypes = segs.map(function (s) { return s.t; }).join(",");
+if (segTypes !== "text,b,text,code,text,a,text,a,text") throw new Error("segs " + segTypes + " " + JSON.stringify(segs));
+if (segs[1].s !== "这个" || segs[3].s !== "那段" || segs[5].s !== "点我" || segs[5].href !== "https://a.b/c" || segs[7].href !== "https://x.yz/p") throw new Error("seg contents " + JSON.stringify(segs));
+if (w.mbotInlineSegs("").length !== 0) throw new Error("empty segs");
+let hist = w.mbotHistoryPush([], "第一条");
+hist = w.mbotHistoryPush(hist, "第二条");
+hist = w.mbotHistoryPush(hist, "第一条");
+if (hist[0] !== "第一条" || hist.length !== 2) throw new Error("history push " + JSON.stringify(hist));
+if (w.mbotHistoryStep(hist, -1, -1) !== 0) throw new Error("history first up");
+if (w.mbotHistoryStep(hist, 0, -1) !== 1) throw new Error("history older");
+if (w.mbotHistoryStep(hist, 1, -1) !== 1) throw new Error("history oldest stays");
+if (w.mbotHistoryStep(hist, 1, 1) !== 0) throw new Error("history newer");
+if (w.mbotHistoryStep(hist, 0, 1) !== -1) throw new Error("history back to box");
+if (w.mbotHistoryStep([], -1, -1) !== -1) throw new Error("empty history");
+if (w.mbotChatStatus([]).tone !== "idle" || w.mbotChatStatus([]).text !== "空闲") throw new Error("idle status");
+if (w.mbotChatStatus([{ run_id: "r", status: "running" }]).tone !== "working") throw new Error("working status");
+if (w.mbotChatStatus([{ run_id: "r", status: "running", waiting_for_user: true }]).tone !== "waiting") throw new Error("waiting status");
+if (w.mbotChatStatus([{ run_id: "r", status: "running", stale: true }]).tone !== "idle") throw new Error("stale is idle");
+if (w.mbotRunAction("b", "r", "pause", "pause").body.reason !== "pause") throw new Error("pause reason override");
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
   "var headerBytes = new TextEncoder().encode(header);",
@@ -370,6 +440,51 @@ console.log("PASS");
 		"msg-actions",
 		"room-mentions",
 		"shortcuts",
+		"computer-tabs",
+		"panel-details",
+		"panel-schedules",
+		"panel-tasks",
+		"panel-artifacts",
+		"computer-watch",
+		"computer-take",
+		"computer-handback",
+		"computer-expand",
+		"computer-status",
+		"computer-caption",
+		"mbotDesktopControl",
+		"mbotDesktopHandback",
+		"mbotRunAction",
+		"mbotScheduleDelete",
+		"mbotPanelRead",
+		"mbotRunMedia",
+		"mbotSurfacePoint",
+		"mbotH264Queue",
+		"mbotH264Button",
+		"mbotH264KeyCode",
+		"mbotStageStatus",
+		"mbotRunStepText",
+		"mbotRunTone",
+		"mbotDetailRows",
+		"mbotDeviceTypeLabel",
+		"mbotBotBeats",
+		"mbotMessageStructured",
+		"mbotMarkdownBlocks",
+		"mbotInlineSegs",
+		"mbotHistoryPush",
+		"mbotHistoryStep",
+		"mbotChatStatus",
+		"renderChatHead",
+		"renderChatStatus",
+		"renderChatProcessing",
+		"renderBubbleBody",
+		"renderMarkdownInto",
+		"chat-avatar",
+		"chat-status",
+		"chat-processing",
+		"chat-pause",
+		"bubble-card",
+		"md-pre",
+		"md-list",
 	} {
 		if !strings.Contains(page, need) {
 			t.Fatalf("computer pane does not call %s", need)

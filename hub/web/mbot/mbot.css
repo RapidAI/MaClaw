@@ -504,7 +504,7 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 }
 .ask button:hover { background: var(--primary-soft); }
 .ask button:active { background: color-mix(in srgb, var(--primary) 22%, transparent); }
-.bubble > button {
+.bubble > button, .bubble-card > button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -516,8 +516,206 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   font-weight: 600;
   font-size: 13px;
 }
-.bubble > button:hover { background: var(--primary-fill-hover); }
-.bubble > button:active { background: var(--primary-fill-active); }
+.bubble > button:hover, .bubble-card > button:hover { background: var(--primary-fill-hover); }
+.bubble > button:active, .bubble-card > button:active { background: var(--primary-fill-active); }
+
+/* ---------- Chat thread（与图形界面的聊天区同构） ---------- */
+
+/* 一条消息一个 entry：本人的靠右、机器人的靠左，卡片是圆角白卡。
+   撤回、提问、接管这些零件跟在正文后面；「---」分段的前几段各自一张卡。 */
+.entry {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  max-width: min(720px, 92%);
+  min-width: 0;
+  animation: bubble-in .18s ease-out;
+}
+.entry--user.mine { align-self: flex-end; max-width: min(520px, 78%); }
+.entry--assistant { align-self: flex-start; }
+.bubble-card {
+  padding: 10px 14px;
+  border-radius: 6px 16px 16px 16px;
+  border: 1px solid var(--line);
+  background: var(--panel-soft);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+  overflow-wrap: break-word;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.entry--user.mine .bubble-card {
+  border-radius: 16px 6px 16px 16px;
+  background: color-mix(in srgb, var(--primary) 15%, var(--panel));
+  border-color: color-mix(in srgb, var(--primary) 38%, var(--line));
+}
+.entry.failed .bubble-card {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--danger);
+}
+.entry.sending { opacity: .72; }
+.entry.sending .bubble-time::after { content: " · 发送中"; }
+.entry--assistant .bubble-meta { display: none; }
+.entry--user .bubble-meta { justify-content: flex-end; margin-bottom: 4px; }
+.bubble-card.is-plain, .bubble-body.is-plain { white-space: pre-wrap; }
+.bubble-card > .attachment-note { margin-top: 8px; }
+.bubble-card > .attention { margin-top: 10px; }
+.bubble-card > .ask { margin-top: 10px; }
+.bubble-card > button { margin-top: 10px; }
+.entry .send-error { margin-top: 2px; }
+.entry .msg-actions, .entry .msg-menu, .entry .msg-edit { margin-top: 0; }
+/* 段落里模型写的换行要保留：跟图形界面的正文块一样 pre-wrap。 */
+.bubble-body .md-p { margin: 0; white-space: pre-wrap; }
+.bubble-body .md-p + .md-p, .bubble-body .md-h + .md-p, .bubble-body .md-p + .md-h { margin-top: 8px; }
+.bubble-body .md-h { font-weight: 700; font-size: 14px; margin: 2px 0 6px; }
+.bubble-body .md-h1, .bubble-body .md-h2 { font-size: 15px; }
+.bubble-body .md-list { margin: 4px 0; padding-left: 22px; display: grid; gap: 4px; }
+.bubble-body .md-pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-x: auto;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.bubble-body .md-pre code { font-family: inherit; white-space: pre-wrap; }
+.bubble-body .md-rule { border: 0; border-top: 1px solid var(--line-strong); margin: 10px 0; }
+.bubble-body .md-table { border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.bubble-body .md-table th, .bubble-body .md-table td {
+  border: 1px solid var(--line-strong);
+  padding: 4px 10px;
+  text-align: left;
+}
+.bubble-body .md-code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--bg-deep);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.bubble-body .md-link { color: var(--primary-strong); text-decoration: underline; overflow-wrap: anywhere; }
+
+/* 头部的机器人徽章：头像 + 名字 + 一颗会呼吸的状态点。 */
+.chat-avatar {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--primary) 14%, var(--panel));
+  color: var(--primary-strong);
+  font-size: 13px;
+  font-weight: 700;
+}
+.chat-avatar::before { content: attr(data-initial); }
+#chat-status {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--soft);
+  font-size: 12px;
+}
+#chat-status i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex: none;
+}
+#chat-status[data-tone="working"], #chat-status[data-tone="waiting"] { color: var(--warn); }
+#chat-status[data-tone="working"] i, #chat-status[data-tone="waiting"] i {
+  background: var(--warn);
+}
+#chat-status[data-tone="working"] i {
+  animation: chat-status-pulse 1.8s ease-out infinite;
+}
+@keyframes chat-status-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warn) 42%, transparent); }
+  100% { box-shadow: 0 0 0 7px transparent; }
+}
+
+/* 「正在做」那一行：钉在输入框上方，滚聊天不会看不见。圆点是暂停。 */
+.chat-processing {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 14px;
+  padding: 6px 0;
+  min-height: 34px;
+  color: var(--muted);
+  font-size: 13.5px;
+  min-width: 0;
+}
+.chat-processing-mark {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: var(--primary-fill);
+  cursor: pointer;
+}
+.chat-processing-mark::before, .chat-processing-mark::after {
+  content: "";
+  flex: none;
+  width: 3px;
+  height: 10px;
+  border-radius: 999px;
+  background: #fff;
+  transform-origin: center;
+  animation: chat-processing-bars .85s ease-in-out infinite;
+}
+.chat-processing-mark::after { animation-delay: .18s; }
+@keyframes chat-processing-bars {
+  0%, 100% { transform: scaleY(.72); }
+  50% { transform: scaleY(1); }
+}
+.chat-processing-label {
+  white-space: nowrap;
+  width: max-content;
+  max-width: 100%;
+  min-width: 0;
+  background-image: linear-gradient(90deg, currentColor 0%, currentColor 38%, color-mix(in srgb, currentColor 40%, var(--panel)) 50%, currentColor 62%, currentColor 100%);
+  background-size: 220% 100%;
+  background-repeat: repeat-x;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: chat-processing-shimmer 1.8s linear infinite;
+}
+@keyframes chat-processing-shimmer {
+  0% { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+.chat-processing-status {
+  color: var(--soft);
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.composer-hint {
+  flex: none;
+  margin: 0;
+  padding: 0 14px 10px;
+  text-align: center;
+  color: var(--faint);
+  font-size: 11.5px;
+}
 
 /* ---------- Composer ---------- */
 
@@ -556,10 +754,139 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 
 /* ---------- Computer pane (screen-viewing canvas stays dark) ---------- */
 
-.computer-stage {
-  flex: 1;
+/* 右侧面板跟图形界面同构：头部（头像+名字+说明）、页签、面板体。
+   画面那块保持深色，其余页签是安静的深色面板。 */
+.computer-head { gap: 10px; }
+.computer-avatar {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
   display: grid;
   place-items: center;
+  background: rgba(148, 163, 184, 0.22);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+}
+.computer-avatar::before { content: attr(data-initial); }
+.computer-avatar:empty::before { content: ""; }
+.computer-head strong { flex: 1; color: var(--screen-ink); font-size: 14px; }
+.computer-desc {
+  margin: 0;
+  padding: 8px 14px 0;
+  color: var(--screen-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.computer-tabs {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  padding: 8px 10px 0;
+  border-bottom: 1px solid var(--screen-line);
+  overflow-x: auto;
+}
+.computer-tab {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: var(--screen-muted);
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.computer-tab:hover { color: var(--screen-ink); background: rgba(148, 163, 184, 0.12); }
+.computer-tab.is-active {
+  color: #fff;
+  background: rgba(148, 163, 184, 0.16);
+  font-weight: 600;
+}
+.computer-panels {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.computer-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.computer-panel.hidden { display: none; }
+#panel-details, #panel-schedules, #panel-tasks, #panel-artifacts {
+  overflow: auto;
+  padding: 12px 14px 16px;
+  gap: 10px;
+}
+.computer-sheet {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 8px 10px;
+  align-content: start;
+}
+.computer-sheet dt { color: var(--screen-muted); font-size: 12.5px; }
+.computer-sheet dd {
+  margin: 0;
+  color: var(--screen-ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.computer-run, .computer-schedule, .computer-artifacts {
+  border: 1px solid var(--screen-line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  color: var(--screen-ink);
+}
+.computer-run + .computer-run, .computer-schedule + .computer-schedule,
+.computer-artifacts + .computer-artifacts { margin-top: 8px; }
+.computer-run .run-tone { font-size: 11px; line-height: 20px; color: var(--screen-muted); }
+.computer-run .run-tone.run { color: #7aa2ff; }
+.computer-run .run-tone.ok { color: #4ade80; }
+.computer-run .run-tone.bad { color: #f87171; }
+.computer-run .run-tone.hold { color: #fbbf24; }
+.computer-run .run-main { flex: 1; min-width: 0; }
+.computer-run .run-main strong {
+  display: block;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.computer-run .run-main p {
+  margin: 4px 0 0;
+  color: var(--screen-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.run-ask { margin-top: 8px; display: grid; gap: 6px; justify-items: start; }
+.run-ask p { margin: 0; color: var(--screen-muted); font-size: 12.5px; }
+.computer-schedule { flex-direction: column; align-items: stretch; gap: 4px; }
+.computer-schedule strong { font-size: 13px; }
+.computer-schedule p { margin: 0; color: var(--screen-muted); font-size: 12.5px; }
+.computer-schedule .schedule-next { color: var(--screen-ink); }
+.run-actions { display: flex; gap: 6px; flex: none; }
+.computer-stage-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.computer-stage {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   padding: 14px;
   min-height: 0;
   color: var(--screen-muted);
@@ -571,6 +898,79 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   border-radius: var(--radius-sm);
   box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
 }
+.computer-stage canvas:focus { outline: 1px solid rgba(122, 162, 255, 0.6); }
+.computer-status {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  margin: 0;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.72);
+  color: var(--screen-ink);
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 2;
+}
+.computer-expand {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--screen-line);
+  border-radius: 8px;
+  background: rgba(10, 14, 22, 0.72);
+  color: var(--screen-ink);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  z-index: 2;
+}
+.computer-expand:hover, .computer-expand.is-active { background: rgba(148, 163, 184, 0.24); color: #fff; }
+.computer-expand svg { width: 16px; height: 16px; }
+.computer-caption {
+  margin: 0;
+  padding: 6px 16px 2px;
+  text-align: center;
+  color: var(--screen-muted);
+  font-size: 12.5px;
+}
+.computer-bar {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 12px 12px;
+}
+.computer-bar .seg-btn {
+  flex: 1;
+  height: 34px;
+  border: 1px solid var(--screen-line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--screen-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.computer-bar .seg-btn:hover { color: var(--screen-ink); background: rgba(148, 163, 184, 0.12); }
+.computer-bar .seg-btn.is-active {
+  background: rgba(122, 162, 255, 0.18);
+  border-color: rgba(122, 162, 255, 0.55);
+  color: #fff;
+  font-weight: 600;
+}
+.computer-bar .tool-btn { flex: none; }
+/* 放大：整块面板盖住工作区，画面吃满剩下的空间。 */
+#computer[data-fullscreen="1"] {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  width: auto;
+  border-left: 0;
+}
+#computer[data-fullscreen="1"] .computer-stage { padding: 24px; }
+#computer[data-fullscreen="1"] .computer-panels { max-height: none; }
 #computer-stage:empty::before {
   content: "选择机器人后，这里会显示它的电脑画面";
   color: var(--screen-muted);
