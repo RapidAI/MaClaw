@@ -658,7 +658,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	running := liveIntakeRuns(in.Running)
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
 	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
-	in.Persona = mergeIntakePersonaWithBotStyle(in.Persona, inst.Metadata)
+	in.Persona = mergeIntakePersonaWithBotStyle(in.Persona, inst.Metadata, s.botSavedPreferences(ctx, p, bot)...)
 	// This message answers a question the bot asked. The reply is a word
 	// ("确认", "继续", "就用这个"), not a work order, so it belongs to the
 	// run that asked and never starts a task of its own.
@@ -3108,25 +3108,59 @@ func clipPersona(s string) string {
 	return oneLineRunes(s, 500)
 }
 
-func mergeIntakePersonaWithBotStyle(persona string, meta map[string]string) string {
-	base := strings.TrimSpace(persona)
-	if len(meta) == 0 {
-		return base
+// botSavedPreferences reads the bot's own persisted preference memories (saved
+// via SaveBotPreference / /api/v1/memory) so small talk and Intake follow
+// in-conversation tone/persona changes on subsequent turns too.
+func (s *Service) botSavedPreferences(ctx context.Context, p Principal, botID string) []string {
+	if s == nil || strings.TrimSpace(botID) == "" {
+		return nil
 	}
+	res, err := s.ListUserMemories(ctx, p, UserMemoryListInput{
+		Category: "preference",
+		BotID:    botID,
+		Limit:    6,
+	})
+	if err != nil || res == nil || len(res.Items) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(res.Items))
+	for _, item := range res.Items {
+		if text := oneLineRunes(strings.TrimSpace(item.Content), 160); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+func mergeIntakePersonaWithBotStyle(persona string, meta map[string]string, savedPrefs ...string) string {
+	base := strings.TrimSpace(persona)
 	var parts []string
+	add := func(raw string, maxRunes int) {
+		line := oneLineRunes(strings.TrimSpace(raw), maxRunes)
+		if line == "" {
+			return
+		}
+		for _, existing := range parts {
+			if strings.Contains(existing, line) {
+				return
+			}
+		}
+		parts = append(parts, line)
+	}
 	if base != "" {
 		parts = append(parts, base)
 	}
-	if soul := oneLineRunes(strings.TrimSpace(meta["hub_bot_style_soul"]), 240); soul != "" && !strings.Contains(base, soul) {
-		parts = append(parts, soul)
+	if len(meta) > 0 {
+		add(meta["hub_bot_style_soul"], 240)
+		add(meta["hub_bot_style_memory"], 240)
 	}
-	if mem := oneLineRunes(strings.TrimSpace(meta["hub_bot_style_memory"]), 240); mem != "" && !strings.Contains(base, mem) {
-		parts = append(parts, mem)
+	for _, pref := range savedPrefs {
+		add(pref, 160)
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return oneLineRunes(strings.Join(parts, "；"), 500)
+	return oneLineRunes(strings.Join(parts, "；"), 600)
 }
 
 func atoi(s string) (int, bool) {

@@ -442,12 +442,64 @@ func (b *LayerBook) Search(query, layer string) string {
 	if b.parent != nil {
 		shared = b.parent.copyProfile()
 	}
+	layer = strings.TrimSpace(layer)
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.sweepLocked()
 	now := b.now()
-	hits := b.searchLocked(query, strings.TrimSpace(layer), now, shared)
+	hits := b.searchLocked(query, layer, now, shared)
 	b.writeFilesLocked()
+	store, storeOwner := b.store, b.storeOwner
+	isHelper := b.helperID != "" || b.parent != nil
+	b.mu.Unlock()
+	// When literal substring search finds nothing (e.g. semantic/synonym queries
+	// such as "平时喝什么咖啡" matching "喜欢喝美式"), fall back to the backing
+	// store's BM25 + semantic/alias recall scoped strictly to this owner.
+	if len(hits) == 0 && !isHelper && store != nil && layer != LayerFile {
+		recalled := store.RecallDynamicForTool(query, "", "", storeOwner)
+		seenText := map[string]bool{}
+		for _, e := range recalled {
+			if storeOwner != "" && e.OwnerID != "" && e.OwnerID != storeOwner {
+				continue
+			}
+			if e.Status == StatusSuperseded || e.Status == StatusDormant {
+				continue
+			}
+			if rel := desktopFileTagRel(e.Tags); rel != "" && layer != "" && layer != LayerFile {
+				continue
+			}
+			at := e.UpdatedAt
+			if at.IsZero() {
+				at = e.CreatedAt
+			}
+			isNote := hasDesktopLayerTag(e.Tags, desktopNoteStoreTag)
+			if isNote && !at.IsZero() && NoteForgotten(at, now) {
+				continue
+			}
+			entryLayer := LayerOf(e.Category)
+			if isNote {
+				entryLayer = LayerNote
+			}
+			if layer != "" && layer != entryLayer {
+				continue
+			}
+			text := normalizeMemoryText(stripMemorySecrets(e.Content))
+			if text == "" || seenText[text] {
+				continue
+			}
+			seenText[text] = true
+			path := "memory/profile.md"
+			switch entryLayer {
+			case LayerLog:
+				path = "log/recalled.md"
+			case LayerNote:
+				path = "memory/notes.md"
+			}
+			hits = append(hits, fmt.Sprintf("%s:0: [%s] %s", path, bookLocalIDFromStoreID(storeOwner, e.ID), text))
+			if len(hits) >= 6 {
+				break
+			}
+		}
+	}
 	if len(hits) == 0 {
 		return WrapDesktopMemory("（无）")
 	}
@@ -602,6 +654,9 @@ func (b *LayerBook) SyncFromStore(s *Store, owner string) {
 		}
 		if id := strings.TrimSpace(e.ID); id != "" {
 			liveIDs[id] = struct{}{}
+			if local := bookLocalIDFromStoreID(owner, id); local != "" && local != id {
+				liveIDs[local] = struct{}{}
+			}
 		}
 	}
 	// Drop lines that were synced from the store and later deleted externally.
@@ -628,7 +683,46 @@ func (b *LayerBook) SyncFromStore(s *Store, owner string) {
 const (
 	desktopNoteStoreTag       = "desktop_note"
 	desktopFileStoreTagPrefix = "desktop_file:"
+	desktopBookIDPrefix       = "book:"
 )
+
+func bookOwnerTag(owner string) string {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(owner))
+	return hex.EncodeToString(sum[:4])
+}
+
+// bookStoreEntryID namespaces a LayerBook's short local ID (e.g. "p-01") with
+// the owner's hash so two bots sharing the same *memory.Store never collide on
+// Save or Delete.
+func bookStoreEntryID(owner, localID string) string {
+	localID = strings.TrimSpace(localID)
+	if localID == "" {
+		return ""
+	}
+	tag := bookOwnerTag(owner)
+	if tag == "" || strings.HasPrefix(localID, desktopBookIDPrefix) {
+		return localID
+	}
+	return desktopBookIDPrefix + tag + ":" + localID
+}
+
+// bookLocalIDFromStoreID reverses bookStoreEntryID when restoring an entry
+// belonging to owner back into LayerBook. External store IDs pass through.
+func bookLocalIDFromStoreID(owner, storeID string) string {
+	storeID = strings.TrimSpace(storeID)
+	tag := bookOwnerTag(owner)
+	if tag != "" {
+		prefix := desktopBookIDPrefix + tag + ":"
+		if strings.HasPrefix(storeID, prefix) {
+			return strings.TrimPrefix(storeID, prefix)
+		}
+	}
+	return storeID
+}
 
 func hasDesktopLayerTag(tags []string, want string) bool {
 	for _, t := range tags {
@@ -659,6 +753,7 @@ func hasLineIDOrHash(lines []memLine, id, hash string) bool {
 }
 
 func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
+	now := b.now()
 	for _, e := range src {
 		if e.Status == StatusSuperseded || e.Status == StatusDormant {
 			continue
@@ -666,13 +761,14 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 		if owner != "" && e.OwnerID != "" && e.OwnerID != owner {
 			continue
 		}
+		localID := bookLocalIDFromStoreID(owner, e.ID)
 		if rel := desktopFileTagRel(e.Tags); rel != "" {
 			if b.files == nil {
 				b.files = map[string]string{}
 			}
 			b.files[rel] = stripMemorySecrets(e.Content)
-			if e.ID != "" {
-				b.storeSynced[e.ID] = struct{}{}
+			if localID != "" {
+				b.storeSynced[localID] = struct{}{}
 			}
 			continue
 		}
@@ -686,7 +782,11 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 			at = e.CreatedAt
 		}
 		if hasDesktopLayerTag(e.Tags, desktopNoteStoreTag) {
-			id := b.keepID(e.ID, "n")
+			// Do not resurrect expired temporary notes that sweepLocked already decayed.
+			if !at.IsZero() && NoteForgotten(at, now) {
+				continue
+			}
+			id := b.keepID(localID, "n")
 			if !hasLineIDOrHash(b.notes, id, hash) {
 				b.notes = append(b.notes, memLine{ID: id, Text: text, Hash: hash, At: at})
 			}
@@ -695,7 +795,7 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 		}
 		switch LayerOf(e.Category) {
 		case LayerProfile:
-			id := b.keepID(e.ID, "p")
+			id := b.keepID(localID, "p")
 			if !hasLineIDOrHash(b.profile, id, hash) {
 				b.profile = append(b.profile, memLine{ID: id, Text: text, Hash: hash, At: at})
 			}
@@ -705,10 +805,10 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 				if b.files == nil {
 					b.files = map[string]string{}
 				}
-				b.files["memory/artifact-"+b.keepID(e.ID, "f")+".txt"] = text
+				b.files["memory/artifact-"+b.keepID(localID, "f")+".txt"] = text
 				continue
 			}
-			id := b.keepID(e.ID, "l")
+			id := b.keepID(localID, "l")
 			if !hasLineIDOrHash(b.logs, id, hash) {
 				b.logs = append(b.logs, memLine{ID: id, Text: text, Hash: hash, At: at})
 			}
@@ -717,7 +817,7 @@ func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
 			if b.files == nil {
 				b.files = map[string]string{}
 			}
-			b.files["memory/file-"+b.keepID(e.ID, "f")+".txt"] = text
+			b.files["memory/file-"+b.keepID(localID, "f")+".txt"] = text
 		}
 	}
 }
@@ -731,14 +831,34 @@ func findLineTextByID(lines []memLine, id string) string {
 	return ""
 }
 
+func storeEntryOwnedBy(s *Store, owner, id string) bool {
+	if s == nil || id == "" {
+		return false
+	}
+	owner = strings.TrimSpace(owner)
+	s.RLock()
+	defer s.RUnlock()
+	for _, e := range s.entries {
+		if e.ID != id {
+			continue
+		}
+		if owner == "" || e.OwnerID == "" || e.OwnerID == owner {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
 func persistBookWriteToStore(s *Store, owner, layer, id, content string) {
 	if s == nil || strings.TrimSpace(content) == "" {
 		return
 	}
+	owner = strings.TrimSpace(owner)
 	entry := Entry{
-		ID:      id,
+		ID:      bookStoreEntryID(owner, id),
 		Content: content,
-		OwnerID: strings.TrimSpace(owner),
+		OwnerID: owner,
 		Status:  StatusActive,
 	}
 	switch layer {
@@ -771,10 +891,10 @@ func persistBookWriteToStore(s *Store, owner, layer, id, content string) {
 	default:
 		return
 	}
-	if entry.ID != "" {
+	if entry.ID != "" && storeEntryOwnedBy(s, owner, entry.ID) {
 		_ = s.Delete(entry.ID)
 	}
-	_ = s.Save(entry)
+	_ = s.SaveLayerBookEntry(entry)
 	_ = s.Flush()
 }
 
@@ -785,8 +905,18 @@ func persistBookForgetToStore(s *Store, owner, id, text string) {
 	owner = strings.TrimSpace(owner)
 	deleted := false
 	if id != "" {
-		if err := s.Delete(id); err == nil {
-			deleted = true
+		// Try the owner-namespaced book ID first, then the raw ID (for entries
+		// originally created via /api/v1/memory), always verifying OwnerID so
+		// one bot can never delete another bot's entry in a shared Store.
+		for _, cand := range []string{bookStoreEntryID(owner, id), id} {
+			if cand == "" {
+				continue
+			}
+			if storeEntryOwnedBy(s, owner, cand) {
+				if err := s.Delete(cand); err == nil {
+					deleted = true
+				}
+			}
 		}
 	}
 	if !deleted && text != "" {

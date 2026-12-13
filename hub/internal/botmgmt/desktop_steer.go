@@ -815,11 +815,12 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 			"dur_ms", traceMS(time.Since(step)),
 		)
 		var statusErr *upstream.StatusError
-		legacyPreIntake := !timedOut && errors.As(err, &statusErr) && statusErr.Status == http.StatusNotFound
-		if legacyPreIntake {
-			// A server older than /bot-intake returns 404. Still protect
-			// clear greetings and status questions from opening bogus tasks,
-			// while forwarding real commands to the older server.
+		if !timedOut && errors.As(err, &statusErr) {
+			// A legacy server (404) or transient 5xx on /bot-intake still
+			// protects clear greetings, status questions, and pending answers
+			// from opening bogus tasks, while forwarding other inputs to the
+			// direct message path so genuine upstream outages (e.g. 502 down)
+			// surface instead of being swallowed as undecided chat.
 			if st, ok := desktopbot.DetectSmallTalk(in.Content); ok {
 				reply := desktopbot.SmallTalkReply(st.Category)
 				return desktopIntake{Kind: "reply", Ack: reply, Told: reply, Pace: "reply", Phase: "execute", Reason: "small talk"}, nil
@@ -827,11 +828,25 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 			if _, ok := desktopbot.DetectStatusQuestion(in.Content); ok {
 				return desktopIntake{Kind: "status", Instruction: strings.TrimSpace(in.Content), Pace: "status", Phase: "execute", Reason: "status question"}, nil
 			}
+			if pending := s.pendingDesktopAnswer(ctx, in); pending != nil {
+				if _, ok := desktopbot.DetectPendingAnswer(strings.TrimSpace(in.Content), pending.OpenQuestion); ok {
+					line := desktopbot.PendingAnswerReply()
+					return desktopIntake{
+						Kind:         "continue",
+						CommitmentID: pending.ID,
+						Ack:          line,
+						Told:         line,
+						Pace:         "direct",
+						Phase:        "execute",
+						Reason:       "answer to an open question",
+					}, nil
+				}
+			}
 			return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no decision"}, nil
 		}
-		// Whether intake timed out, returned 5xx, or produced an empty kind,
-		// settle locally with pending-answer awareness so greetings, status
-		// questions, and open-question answers never open bogus tasks.
+		// Timeout or transport error: settle locally with pending-answer
+		// awareness so greetings, status questions, and open-question answers
+		// never open bogus tasks.
 		return desktopFallbackIntakeWithPending(in, running, reason, s.pendingDesktopAnswer(ctx, in)), nil
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))

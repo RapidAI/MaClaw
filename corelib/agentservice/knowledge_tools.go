@@ -215,9 +215,57 @@ func (c *coreAgentCallbacks) executeKnowledgeListSourceLabels(args map[string]in
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 1000, 5000)
-	labels, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
-	return knowledgeToolJSONResult(map[string]interface{}{"count": len(labels), "labels": labels}, err)
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) <= 1 {
+		opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 1000, 5000)
+		labels, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
+		return knowledgeToolJSONResult(map[string]interface{}{"count": len(labels), "labels": labels}, err)
+	}
+	byLabel := map[string]*knowledge.SourceLabelSummary{}
+	seenSource := map[string]map[string]bool{}
+	var order []string
+	for _, sc := range scopes {
+		opts := knowledgetool.BuildListSourcesOptions(args, sc.TenantID, sc.OwnerID, 1000, 5000)
+		batch, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
+		if err != nil {
+			return knowledgeToolJSONResult(nil, err)
+		}
+		for _, item := range batch {
+			agg, ok := byLabel[item.Label]
+			if !ok {
+				cp := item
+				cp.SourceIDs = append([]string(nil), item.SourceIDs...)
+				cp.SourceNames = append([]string(nil), item.SourceNames...)
+				byLabel[item.Label] = &cp
+				seenSource[item.Label] = map[string]bool{}
+				for _, sid := range item.SourceIDs {
+					seenSource[item.Label][sid] = true
+				}
+				order = append(order, item.Label)
+				continue
+			}
+			if len(item.SourceIDs) == 0 {
+				agg.Count += item.Count
+				continue
+			}
+			for i, sid := range item.SourceIDs {
+				if seenSource[item.Label][sid] {
+					continue
+				}
+				seenSource[item.Label][sid] = true
+				agg.SourceIDs = append(agg.SourceIDs, sid)
+				if i < len(item.SourceNames) {
+					agg.SourceNames = append(agg.SourceNames, item.SourceNames[i])
+				}
+				agg.Count++
+			}
+		}
+	}
+	merged := make([]knowledge.SourceLabelSummary, 0, len(order))
+	for _, lbl := range order {
+		merged = append(merged, *byLabel[lbl])
+	}
+	return knowledgeToolJSONResult(map[string]interface{}{"count": len(merged), "labels": merged}, nil)
 }
 
 func (c *coreAgentCallbacks) executeKnowledgeUpdateSourceLabels(args map[string]interface{}) string {
@@ -258,8 +306,39 @@ func (c *coreAgentCallbacks) executeKnowledgeUpdateSourceLabels(args map[string]
 	if len(req.AddLabels) == 0 && len(req.RemoveLabels) == 0 && len(req.ReplaceLabels) == 0 && strings.TrimSpace(req.RenameFrom) == "" && !req.ClearLabels {
 		return "Error: provide add_labels, remove_labels, replace_labels, rename_from/rename_to, or clear_labels"
 	}
-	result, err := c.knowledgeStore.UpdateSourceLabels(c.parentContext(), req)
-	return knowledgeToolJSONResult(map[string]interface{}{"result": result}, err)
+	scopes := c.knowledgePrincipalScopes()
+	if len(req.SourceIDs) > 0 || len(scopes) <= 1 {
+		result, err := c.knowledgeStore.UpdateSourceLabels(c.parentContext(), req)
+		return knowledgeToolJSONResult(map[string]interface{}{"result": result}, err)
+	}
+	// Filter-based bulk label update across all scopes owned by this user.
+	var combined knowledge.SourceLabelUpdateResult
+	seenID := map[string]bool{}
+	for _, sc := range scopes {
+		scReq := req
+		scReq.Filter = knowledgetool.BuildListSourcesOptions(args, sc.TenantID, sc.OwnerID, limit, 5000)
+		res, err := c.knowledgeStore.UpdateSourceLabels(c.parentContext(), scReq)
+		if err != nil {
+			return knowledgeToolJSONResult(nil, err)
+		}
+		combined.DryRun = res.DryRun
+		if combined.Mode == "" {
+			combined.Mode = res.Mode
+		}
+		combined.Requested += res.Requested
+		combined.Updated += res.Updated
+		combined.Failed += res.Failed
+		for _, sid := range res.SourceIDs {
+			if !seenID[sid] {
+				seenID[sid] = true
+				combined.SourceIDs = append(combined.SourceIDs, sid)
+			}
+		}
+		combined.Sources = append(combined.Sources, res.Sources...)
+		combined.LabelChanges = append(combined.LabelChanges, res.LabelChanges...)
+		combined.Failures = append(combined.Failures, res.Failures...)
+	}
+	return knowledgeToolJSONResult(map[string]interface{}{"result": combined}, nil)
 }
 
 // knowledgeHasSourceFilterArgs reports whether args carry any source filter
@@ -432,14 +511,18 @@ func (c *coreAgentCallbacks) executeKnowledgeListImportBatches(args map[string]i
 	if err != nil {
 		return knowledgeToolJSONResult(nil, err)
 	}
-	// Only expose the caller's own import batches (multi-tenant safety).
-	tenantID := strings.TrimSpace(c.principal.TenantID)
-	ownerID := strings.TrimSpace(c.principal.UserID)
-	if tenantID != "" || ownerID != "" {
+	// Only expose import batches belonging to any of the caller's own scopes.
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) > 0 {
 		own := batches[:0]
 		for _, batch := range batches {
-			if strings.TrimSpace(batch.TenantID) == tenantID && strings.TrimSpace(batch.OwnerID) == ownerID {
-				own = append(own, batch)
+			bt := strings.TrimSpace(batch.TenantID)
+			bo := strings.TrimSpace(batch.OwnerID)
+			for _, sc := range scopes {
+				if bt == sc.TenantID && bo == sc.OwnerID {
+					own = append(own, batch)
+					break
+				}
 			}
 		}
 		batches = own

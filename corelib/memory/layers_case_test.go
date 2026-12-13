@@ -461,3 +461,66 @@ func TestSwapBotMemoryToolsUnifiesForNoneDesktopBots(t *testing.T) {
 		}
 	}
 }
+
+func TestLayerBookMultiBotStoreIsolationAndExpiredNoteAndSemanticRecall(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "shared.json")
+	store, err := NewStore(storePath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Stop()
+
+	baseNow := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	const ownerA = "u1::bot:bot-alpha"
+	const ownerB = "u1::bot:bot-beta"
+
+	bookA := NewLayerBook(ownerA)
+	bookA.SetNow(func() time.Time { return baseNow })
+	bookA.SeedFromStore(store, ownerA)
+
+	bookB := NewLayerBook(ownerB)
+	bookB.SetNow(func() time.Time { return baseNow })
+	bookB.SeedFromStore(store, ownerB)
+
+	// Both bots generate local ID "p-01" in their own LayerBook, backed by the
+	// SAME *memory.Store.
+	resA := bookA.Write(WriteRequest{Layer: LayerProfile, Content: "阿尔法机器人专属：用户喜欢喝美式咖啡", Source: "user"})
+	resB := bookB.Write(WriteRequest{Layer: LayerProfile, Content: "贝塔机器人专属：用户住在成都", Source: "user"})
+	if resA.Error != "" || resB.Error != "" {
+		t.Fatalf("write failed: A=%+v B=%+v", resA, resB)
+	}
+	if resA.ID != "p-01" || resB.ID != "p-01" {
+		t.Fatalf("expected both local IDs to be p-01, got A=%q B=%q", resA.ID, resB.ID)
+	}
+
+	// bot-beta forgetting its p-01 must NOT delete bot-alpha's p-01 in Store.
+	if errMsg := bookB.Forget(LayerProfile, resB.ID, ""); errMsg != "" {
+		t.Fatalf("bookB.Forget: %q", errMsg)
+	}
+
+	// Write a temporary note for bot-alpha, then advance clock past 6h decay.
+	noteRes := bookA.Write(WriteRequest{Layer: LayerNote, Content: "临时的过期草稿", Source: "user"})
+	if noteRes.Error != "" {
+		t.Fatalf("write note: %+v", noteRes)
+	}
+
+	later := baseNow.Add(NoteForgetAfter + time.Hour)
+	restartedA := NewLayerBook(ownerA)
+	restartedA.SetNow(func() time.Time { return later })
+	restartedA.SeedFromStore(store, ownerA)
+	restartedA.SyncFromStore(store, ownerA)
+
+	if got := strings.Join(restartedA.ProfileTexts(), "\n"); !strings.Contains(got, "阿尔法机器人专属") {
+		t.Fatalf("bot-alpha profile lost after bot-beta forgot p-01: %q", got)
+	}
+	if strings.Contains(restartedA.Render(), "临时的过期草稿") {
+		t.Fatalf("expired note resurrected on SyncFromStore: %q", restartedA.Render())
+	}
+
+	// Semantic/BM25 fallback in Search: query with non-contiguous terms that
+	// literal substring search misses ("美式 咖啡" vs "喜欢喝美式咖啡").
+	found := restartedA.Search("咖啡 阿尔法", LayerProfile)
+	if !strings.Contains(found, "阿尔法机器人专属") {
+		t.Fatalf("LayerBook.Search did not fall back to store BM25/semantic recall: %q", found)
+	}
+}

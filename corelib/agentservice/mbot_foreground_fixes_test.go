@@ -220,6 +220,41 @@ func TestBotContainerAndKnowledgeToolClassification(t *testing.T) {
 type pagedFakeKnowledgeStore struct {
 	noOpKnowledgeStore
 	sources []knowledge.Source
+	batches []knowledge.ImportBatch
+}
+
+func (f *pagedFakeKnowledgeStore) ListSourceLabels(_ context.Context, opts knowledge.ListSourcesOptions) ([]knowledge.SourceLabelSummary, error) {
+	counts := map[string]*knowledge.SourceLabelSummary{}
+	for _, src := range f.sources {
+		if opts.TenantID != "" && src.TenantID != opts.TenantID {
+			continue
+		}
+		if opts.OwnerID != "" && src.OwnerID != opts.OwnerID {
+			continue
+		}
+		for _, lbl := range src.Labels {
+			agg, ok := counts[lbl]
+			if !ok {
+				agg = &knowledge.SourceLabelSummary{Label: lbl}
+				counts[lbl] = agg
+			}
+			agg.Count++
+			agg.SourceIDs = append(agg.SourceIDs, src.ID)
+			agg.SourceNames = append(agg.SourceNames, src.Title)
+		}
+	}
+	out := make([]knowledge.SourceLabelSummary, 0, len(counts))
+	for _, v := range counts {
+		out = append(out, *v)
+	}
+	return out, nil
+}
+
+func (f *pagedFakeKnowledgeStore) ListImportBatches(_ context.Context, limit int) ([]knowledge.ImportBatch, error) {
+	if limit > 0 && limit < len(f.batches) {
+		return f.batches[:limit], nil
+	}
+	return f.batches, nil
 }
 
 func (f *pagedFakeKnowledgeStore) ListSources(_ context.Context, opts knowledge.ListSourcesOptions) ([]knowledge.Source, error) {
@@ -275,9 +310,17 @@ func TestKnowledgeToolsBridgeHubPrincipalAndPaginateStatsPast500(t *testing.T) {
 		Title:    "Hub 上传的产品白皮书",
 		Kind:     "document",
 		Status:   "active",
+		Labels:   []string{"hub-release"},
 	})
 
-	fake := &pagedFakeKnowledgeStore{sources: sources}
+	fake := &pagedFakeKnowledgeStore{
+		sources: sources,
+		batches: []knowledge.ImportBatch{
+			{ID: "batch_srv", TenantID: "srv_t1", OwnerID: "srv_u1"},
+			{ID: "batch_hub", TenantID: "hub_t9", OwnerID: "hub_u9"},
+			{ID: "batch_other", TenantID: "other_t", OwnerID: "other_u"},
+		},
+	}
 	cb := &coreAgentCallbacks{
 		ctx:            context.Background(),
 		principal:      Principal{TenantID: "srv_t1", UserID: "srv_u1"},
@@ -302,6 +345,17 @@ func TestKnowledgeToolsBridgeHubPrincipalAndPaginateStatsPast500(t *testing.T) {
 	}
 	if parsed.Stats.Sources != 551 {
 		t.Fatalf("sources = %d, want 551 (550 srv + 1 hub); raw=%s", parsed.Stats.Sources, rawStats)
+	}
+
+	// ListSourceLabels and ListImportBatches must also include the linked Hub scope
+	// while still excluding unrelated users' batches.
+	rawLabels := cb.executeKnowledgeListSourceLabels(map[string]interface{}{})
+	if !strings.Contains(rawLabels, "hub-release") {
+		t.Fatalf("executeKnowledgeListSourceLabels missed Hub label: %s", rawLabels)
+	}
+	rawBatches := cb.executeKnowledgeListImportBatches(map[string]interface{}{"limit": 20})
+	if !strings.Contains(rawBatches, "batch_srv") || !strings.Contains(rawBatches, "batch_hub") || strings.Contains(rawBatches, "batch_other") {
+		t.Fatalf("executeKnowledgeListImportBatches scope mismatch: %s", rawBatches)
 	}
 }
 
@@ -361,6 +415,16 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 		t.Fatalf("park timer commitment: %v", err)
 	}
 
+	// Save a bot-scoped preference memory (as SaveBotPreference does) so small talk
+	// picks it up on subsequent turns alongside bot style metadata.
+	if _, err := svc.SaveUserMemory(ctx, p, UserMemorySaveInput{
+		Content:  "每次打招呼都带一点幽默感",
+		Category: "preference",
+		BotID:    "bot_st",
+	}); err != nil {
+		t.Fatalf("SaveUserMemory preference: %v", err)
+	}
+
 	var gotSystem, gotUser string
 	got, err := svc.IntakeBotMessage(ctx, p, inst.ID, BotIntakeInput{
 		BotID:   "bot_st",
@@ -382,6 +446,9 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 	}
 	if !strings.Contains(gotUser, "像老朋友一样说话") {
 		t.Fatalf("small-talk prompt missing bot style persona:\n%s", gotUser)
+	}
+	if !strings.Contains(gotUser, "每次打招呼都带一点幽默感") {
+		t.Fatalf("small-talk prompt missing saved preference memory:\n%s", gotUser)
 	}
 	if !strings.Contains(gotUser, "昨天聊到去杭州玩") {
 		t.Fatalf("small-talk prompt missing earlier conversation context:\n%s", gotUser)
