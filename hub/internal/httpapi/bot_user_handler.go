@@ -837,7 +837,10 @@ func PostBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.
 	}
 }
 
-// PutBotMemoryHandler PUT /api/v1/bots/{id}/memory/{memoryID}
+// PutBotMemoryHandler PUT /api/v1/bots/{id}/memory?memoryID=<id>
+//
+// The entry id comes from the query string: a path segment would cross the
+// desktop-node routes and Go's ServeMux refuses to register both.
 func PutBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := botMachine(w, r, identity)
@@ -845,6 +848,11 @@ func PutBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.H
 			if ok {
 				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
 			}
+			return
+		}
+		memoryID := strings.TrimSpace(r.URL.Query().Get("memoryID"))
+		if memoryID == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "memoryID is required")
 			return
 		}
 		var in struct {
@@ -855,7 +863,7 @@ func PutBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.H
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid memory payload")
 			return
 		}
-		out, err := svc.UpdateBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("memoryID")), in.Content, in.Category)
+		out, err := svc.UpdateBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), memoryID, in.Content, in.Category)
 		if err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
@@ -864,7 +872,10 @@ func PutBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.H
 	}
 }
 
-// DeleteBotMemoryHandler DELETE /api/v1/bots/{id}/memory/{memoryID}
+// DeleteBotMemoryHandler DELETE /api/v1/bots/{id}/memory?memoryID=<id>
+//
+// The entry id comes from the query string: a path segment would cross the
+// desktop-node routes and Go's ServeMux refuses to register both.
 func DeleteBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := botMachine(w, r, identity)
@@ -874,7 +885,12 @@ func DeleteBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) htt
 			}
 			return
 		}
-		if err := svc.DeleteBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("memoryID"))); err != nil {
+		memoryID := strings.TrimSpace(r.URL.Query().Get("memoryID"))
+		if memoryID == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "memoryID is required")
+			return
+		}
+		if err := svc.DeleteBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), memoryID); err != nil {
 			writeBotUserError(w, r, principal, err, "")
 			return
 		}

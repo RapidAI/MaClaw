@@ -719,8 +719,15 @@ func NewRouter(
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/preference", DeleteBotPreferenceHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/memory", GetBotMemoryHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/memory", PostBotMemoryHandler(botSvc, identity))
-	mux.HandleFunc("PUT /api/v1/bots/{id}/memory/{memoryID}", PutBotMemoryHandler(botSvc, identity))
-	mux.HandleFunc("DELETE /api/v1/bots/{id}/memory/{memoryID}", DeleteBotMemoryHandler(botSvc, identity))
+	// The memory entry id travels in the query string, not the path: a
+	// "/api/v1/bots/{id}/memory/{memoryID}" pattern crosses the
+	// "/api/v1/bots/desktop-node/{server_id}/active" one (wildcards in
+	// opposite directions), and Go's ServeMux refuses to register such a
+	// pair — it panics before the hub ever listens. The desktop-node
+	// routes must keep their URLs (deployed GUI builds call them), so the
+	// memory API stays on the collection path.
+	mux.HandleFunc("PUT /api/v1/bots/{id}/memory", PutBotMemoryHandler(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}/memory", DeleteBotMemoryHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}", GetBotRunHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/images", GetBotRunImagesHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/files", GetBotRunFilesHandler(botSvc, identity))
