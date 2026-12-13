@@ -9179,7 +9179,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             // "I'm on it" bubble claiming a task started when nothing ran.
             // Only fall back to local WriteDesktopBotAck once Hub confirms a
             // deferred task admission and sent no authoritative intake ack.
-            const postAdmittedFallbackAck = (stored: BotMessage[]) => {
+            const postAdmittedFallbackAck = (stored: DesktopBotMessage[]) => {
                 const anchorIdx = stored.findIndex(item => item.id === assistantMessage.id);
                 if (anchorIdx > 0 && stored[anchorIdx - 1]?.ack === true) {
                     ackSaid = true;
