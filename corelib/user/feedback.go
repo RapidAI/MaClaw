@@ -111,7 +111,6 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			// 时刻跟维度级时间戳一起刷新。
 			now := time.Now()
 			for _, part := range splitProfileValue(canonical, value) {
-				dim.noteValueUpdated(part, now)
 				if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
 					// 互斥的那一档撞上了：换结论 + 降置信度（§19.65）。
 					//
@@ -125,10 +124,12 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 					// 两档作息。
 					tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
 					existing = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), part))
+					dim.noteValueUpdated(part, now)
 					dim.Confidence = dim.Confidence * 0.5
 				} else {
 					// 补充：并入取值集合，置信度往上走一点。
 					existing = sortValues(mergeValues(existing, part))
+					dim.noteValueUpdated(matchingStoredValue(existing, part), now)
 					dim.Confidence = dim.Confidence + FeedbackConfidenceGain
 				}
 			}

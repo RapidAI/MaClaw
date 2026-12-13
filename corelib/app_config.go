@@ -698,6 +698,10 @@ type AppConfig struct {
 	// still unmute by clicking the clip. The static pre-React splash reads the
 	// localStorage mirror (bootIntroSoundSetting.ts), not this field.
 	BootIntroSoundEnabled *bool `json:"boot_intro_sound_enabled,omitempty"`
+	// UserProfileMode persists the user's choice for the profile system mode:
+	// "on", "shadow", or "off" (empty defaults to "shadow"). An explicit
+	// MACLAW_PROFILE environment variable takes precedence.
+	UserProfileMode string `json:"user_profile_mode,omitempty"`
 	// PreviewAutoOpen pops the assistant preview pane when a task creates or
 	// modifies a file. Nil means on. An explicit false keeps automatic diff
 	// preview closed; the user can still open it manually and those files

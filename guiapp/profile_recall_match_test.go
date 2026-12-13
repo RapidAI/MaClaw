@@ -85,3 +85,24 @@ func TestProfileTabooDropsALatinValueNextToChinese(t *testing.T) {
 		t.Fatalf("雷区没拦住中文语境里的 Java 候选：%+v", kept)
 	}
 }
+
+func TestProfileValueMatchesMixedChineseLatinWordBoundaryAndSymbols(t *testing.T) {
+	cases := []struct {
+		text  string
+		value string
+		want  bool
+		why   string
+	}{
+		{"Django 后端服务", "Go 后端", false, "中英混排取值左侧仍是拉丁词边界，Go 后端不该命中 Django 后端"},
+		{"用Go 后端写服务", "Go 后端", true, "中文紧挨拉丁词边界应命中"},
+		{"用 Google 写文档", "用 Go", false, "中英混排取值右侧仍是拉丁词边界，用 Go 不该命中 用 Google"},
+		{"用 Go 写后端", "用 Go", true, "右侧为空格边界应命中"},
+		{"C++20 引擎重构", "C++", true, "符号结尾的 C++ 应能命中 C++20"},
+		{"重构登录 C#", "C#", true, "符号结尾的 C# 应正常命中"},
+	}
+	for _, c := range cases {
+		if got := bubaoProfileTextHasValue(c.text, c.value); got != c.want {
+			t.Errorf("bubaoProfileTextHasValue(%q, %q) = %v, want %v（%s）", c.text, c.value, got, c.want, c.why)
+		}
+	}
+}

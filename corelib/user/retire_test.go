@@ -190,3 +190,46 @@ func TestOwnerStorePathsIgnoresTheQueueFiles(t *testing.T) {
 		t.Fatalf("应该只有一份助手身份存储: %v", paths)
 	}
 }
+
+func TestMergeProfileIntoPropagatesWholeDimensionClear(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	older := now.Add(-time.Hour)
+	base := filepath.Join(t.TempDir(), "user_model.json")
+
+	desktop, err := NewModelForOwner(base, DesktopOwnerID)
+	if err != nil {
+		t.Fatalf("NewModelForOwner(desktop): %v", err)
+	}
+	defer desktop.Close()
+	if err := desktop.SetDimension(DimensionDeliveryPreferences, Dimension{
+		Values:         []string{"PDF"},
+		Value:          "PDF",
+		Confidence:     0.8,
+		UpdatedAt:      older,
+		ValueUpdatedAt: map[string]time.Time{"PDF": older},
+	}); err != nil {
+		t.Fatalf("SetDimension: %v", err)
+	}
+
+	clearedAt := now
+	taskProfile := Profile{
+		DeliveryPreferences: Dimension{
+			UpdatedAt: now,
+			ClearedAt: &clearedAt,
+		},
+	}
+	merged, err := desktop.MergeProfileInto(taskProfile)
+	if err != nil {
+		t.Fatalf("MergeProfileInto: %v", err)
+	}
+	if merged == 0 {
+		t.Fatal("expected whole-dimension clear to be merged")
+	}
+	p := desktop.GetProfile()
+	if got := p.DeliveryPreferences.DisplayValue(); got != "" {
+		t.Fatalf("expected desktop dimension cleared by newer task reset, got %q", got)
+	}
+	if p.DeliveryPreferences.ClearedAt == nil {
+		t.Fatal("expected ClearedAt preserved after merging whole-dimension clear")
+	}
+}

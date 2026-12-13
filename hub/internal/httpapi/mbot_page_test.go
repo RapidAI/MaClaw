@@ -265,6 +265,45 @@ if (w.mbotFieldLabel("desktop_type") !== "设备类型") throw new Error("field 
 if (w.mbotFieldLabel("communication_style") !== "沟通方式") throw new Error("profile label");
 if (w.mbotFieldLabel("taboos") !== "雷区与禁忌") throw new Error("taboo label");
 if (w.mbotFieldLabel("current_goals") !== "当前主线与目标") throw new Error("goals label");
+const chips = w.mbotSuggestionChipsFromProfile({
+  dimensions: {
+    current_goals: { values: ["推进画像", "整理周报", "部署服务", "多余的"] },
+    taboos: { values: ["竞品"] },
+    domain_expertise: { values: ["竞品分析", "Go"] }
+  }
+}, ["今天天气怎么样", "帮我写周报"]);
+if (chips.join("|") !== "推进画像|整理周报|部署服务") throw new Error("profile chips " + chips.join("|"));
+const tabooFallback = w.mbotSuggestionChipsFromProfile({
+  dimensions: { taboos: { value: "周报" } }
+}, ["今天天气怎么样", "帮我写周报", "查一下任务进度"]);
+if (tabooFallback.join("|") !== "今天天气怎么样|查一下任务进度") throw new Error("taboo fallback " + tabooFallback.join("|"));
+if (w.mbotProfileTabooKeyword("给我搞竞品分析") !== "竞品分析") throw new Error("taboo keyword fold");
+const foldedBlock = w.mbotSuggestionChipsFromProfile({
+  dimensions: {
+    current_goals: { values: ["竞品分析报告", "推进画像"] },
+    taboos: { values: ["给我搞竞品分析"] }
+  }
+}, ["今天天气怎么样"]);
+if (foldedBlock.join("|") !== "推进画像") throw new Error("folded taboo block " + foldedBlock.join("|"));
+const clearedChips = w.mbotSuggestionChipsFromProfile({
+  dimensions: {
+    current_goals: {
+      values: ["已删目标", "推进画像"],
+      value_cleared_at: { "已删目标": "2026-12-13T12:00:00Z" }
+    },
+    taboos: {
+      values: ["竞品"],
+      cleared_at: "2026-12-13T12:00:00Z",
+      updated_at: "2026-12-13T11:00:00Z"
+    }
+  }
+}, ["今天天气怎么样"]);
+if (clearedChips.join("|") !== "推进画像") throw new Error("cleared chips " + clearedChips.join("|"));
+if (w.mbotProfileDimLiveValues({ value: "旧", cleared_at: "2026-12-13T12:00:00Z", updated_at: "2026-12-13T11:00:00Z" }).length !== 0) throw new Error("cleared dim live");
+if (w.mbotProfileDimIsCleared({ cleared_at: "2026-12-13T10:00:00.123456789Z", updated_at: "2026-12-13T12:00:00.987654321Z" })) throw new Error("nano reconfirm");
+if (w.mbotProfileDimLiveValues({ values: ["已删"], value: "已删、不该露馅", value_cleared_at: { "已删": "2026-12-13T12:00:00Z" } }).length !== 0) throw new Error("stale value fallback");
+if (w.mbotProfileDimLiveValues({ values: ["给我搞竞品分析"], value_cleared_at: { "竞品分析": "2026-12-13T12:00:00Z" } }, "taboos").length !== 0) throw new Error("taboo keyword tombstone");
+if (w.mbotProfileDimLiveValues({ values: ["Python"], value_cleared_at: { "Python": "2026-12-13T10:00:00Z" }, value_updated_at: { "Python": "2026-12-13T12:00:00Z" } }, "taboos").join("|") !== "Python") throw new Error("taboo resurrect");
 if (w.mbotSendFailureCopy(503).indexOf("服务器") < 0) throw new Error("send failure copy");
 if (w.mbotNetworkCopy(400, "DESKTOP_PROXY_MODE_LOCKED").indexOf("锁定") < 0) throw new Error("network copy");
 if (!w.mbotAway(false, false) || w.mbotAway(false, true)) throw new Error("away");
@@ -434,6 +473,14 @@ console.log("PASS");
 		"mbotHumanRows",
 		"settings-profile",
 		"/api/profile",
+		"thread-suggestions",
+		"mbotSuggestionChipsFromProfile",
+		"invalidateProfileChips",
+		"profileChipSoftFail",
+		"profileChipSoftFailCooldownMs",
+		"appendProfileClearButton",
+		"云端有画像文档，但还没有可读的维度",
+		"mbotProfileDimLiveValues",
 		"send-error",
 		"is-process",
 		"room-name",

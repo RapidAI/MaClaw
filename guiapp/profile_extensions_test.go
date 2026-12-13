@@ -1,8 +1,11 @@
 package guiapp
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -181,5 +184,200 @@ func TestProfileTaskCardCarriesCanonicalClassForFeedback(t *testing.T) {
 	}
 	if pattern := bubaoProfileClassWorkPattern(card.Class); pattern == "" {
 		t.Fatalf("card.Class %q did not map to a canonical work-pattern phrase", card.Class)
+	}
+}
+
+func TestRecordProfilePushOutcomeDoesNotStampLastPushAtOnError(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	recordProfilePushOutcome(ProfileSyncStatus{LoggedIn: false, Error: "hub offline"}, nil)
+	state := user.CurrentSyncState()
+	if state.LastError != "hub offline" {
+		t.Fatalf("LastError = %q, want hub offline", state.LastError)
+	}
+	if !state.LastPushAt.IsZero() {
+		t.Fatalf("failed push falsely stamped LastPushAt=%v", state.LastPushAt)
+	}
+	if status, _ := userProfileHubStatus(); status != "error" {
+		t.Fatalf("userProfileHubStatus = %q, want error", status)
+	}
+
+	recordProfilePushOutcome(ProfileSyncStatus{LoggedIn: true, Revision: "rev-1"}, nil)
+	state = user.CurrentSyncState()
+	if state.LastError != "" || state.LastPushAt.IsZero() || state.LastRevision != "rev-1" {
+		t.Fatalf("successful push state unexpected: %+v", state)
+	}
+}
+
+func TestRecordProfileSyncResultDoesNotStampSyncTimesOnFailure(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+	app := &App{}
+
+	app.recordProfileSyncResult("push", desktopUserID, ProfileSyncStatus{LoggedIn: false, Error: "offline"}, nil)
+	app.recordProfileSyncResult("pull", desktopUserID, ProfileSyncStatus{LoggedIn: true}, errors.New("timeout"))
+	state := user.CurrentSyncState()
+	if !state.LastPushAt.IsZero() || !state.LastPullAt.IsZero() || !state.LastSyncAt.IsZero() {
+		t.Fatalf("failed sync falsely stamped times: push=%v pull=%v sync=%v", state.LastPushAt, state.LastPullAt, state.LastSyncAt)
+	}
+
+	app.recordProfileSyncResult("pull", desktopUserID, ProfileSyncStatus{LoggedIn: true, HasDocument: true}, nil)
+	state = user.CurrentSyncState()
+	if state.LastPullAt.IsZero() || state.LastSyncAt.IsZero() || !state.LastPushAt.IsZero() {
+		t.Fatalf("successful pull state unexpected: push=%v pull=%v sync=%v", state.LastPushAt, state.LastPullAt, state.LastSyncAt)
+	}
+
+	app.recordProfileSyncResult("push", desktopUserID, ProfileSyncStatus{LoggedIn: true, Revision: "rev-2"}, nil)
+	state = user.CurrentSyncState()
+	if state.LastPushAt.IsZero() || state.LastSyncAt.IsZero() || state.LastRevision != "rev-2" {
+		t.Fatalf("successful push state unexpected: %+v", state)
+	}
+}
+
+func TestSemanticUserProfileProjectionAllowsHyphenatedWordsAndBlocksRealKeys(t *testing.T) {
+	legit := "用户画像:\n- 工具偏好: Flask-SQLAlchemy、disk-io\n- 办事偏好: task-driven、ask-first"
+	out, err := semanticTrustedUserProfileResultProjection(legit)
+	if err != nil || out != legit {
+		t.Fatalf("legitimate profile text falsely rejected: out=%q err=%v", out, err)
+	}
+
+	for _, leaked := range []string{
+		"用户画像:\n- 工具偏好: sk-proj-1234567890abcdef123456",
+		"api_key=secret",
+		"llm_url=https://example.com",
+	} {
+		if _, err := semanticTrustedUserProfileResultProjection(leaked); err == nil || !strings.Contains(err.Error(), "secret_leaked") {
+			t.Fatalf("expected secret leak rejection for %q, got err=%v", leaked, err)
+		}
+	}
+}
+
+func TestProfileTaskSuggestionsSkipsExcludedCategoryAndUsesVisibleFallback(t *testing.T) {
+	profile := BubaoUserProfile{
+		Projects: []BubaoProfileProject{
+			{Name: "市场拓展", Path: "/work/market"},
+			{Name: "GoTool", Path: "/work/gotool"},
+		},
+	}
+	excluded := []string{"business"}
+	categories := []string{"business", "ops", "research"}
+	fallback := bubaoProfileFirstVisibleCategory(categories, excluded)
+	if fallback != "ops" {
+		t.Fatalf("fallback = %q, want ops", fallback)
+	}
+
+	// "市场" maps to excluded "business" (must be skipped); "GoTool" falls back to visible "ops".
+	cards := bubaoProfileTaskCards(profile, []string{"市场", "GoTool"}, fallback, excluded, []string{"竞品分析"}, bubaoProfileHumanTone{})
+	if len(cards) != 1 {
+		t.Fatalf("expected 1 visible card (skipping excluded business), got %+v", cards)
+	}
+	if cards[0].ProjectName != "GoTool" || cards[0].Category != "ops" {
+		t.Fatalf("unexpected card: %+v", cards[0])
+	}
+}
+
+func TestFlushEvidenceOnSessionEndDeletesNormalizedTurnCounter(t *testing.T) {
+	t.Setenv(user.ProfileModeEnvVar, user.ProfileModeOff)
+	normalized := user.NormalizeOwnerID("")
+	c := &atomic.Int64{}
+	c.Store(7)
+	evidenceTurnCounters.Store(normalized, c)
+	t.Cleanup(func() { evidenceTurnCounters.Delete(normalized) })
+
+	h := &IMMessageHandler{}
+	h.flushEvidenceOnSessionEnd("")
+	if _, stillPresent := evidenceTurnCounters.Load(normalized); stillPresent {
+		t.Fatalf("expected normalized turn counter %q to be deleted on session end", normalized)
+	}
+}
+
+func TestBubaoProfileSedimentRespectsUserClearedDimensionAndValueTombstone(t *testing.T) {
+	t.Setenv(user.ProfileModeEnvVar, user.ProfileModeOn)
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+	defer stopProfileTestMemoryStore(app)
+
+	now := time.Now().UTC()
+	staleProfile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "报表工具", Path: "d:/work/报表工具", Kind: "coding_dev", Artifacts: []string{"a.pdf"}, HasOutput: true, LastActivity: now.Add(-10 * time.Minute).Format(time.RFC3339)},
+		{Name: "论文初稿", Path: "d:/work/论文初稿", Kind: "coding_dev", Artifacts: []string{"b.md"}, HasOutput: true, LastActivity: now.Add(-5 * time.Minute).Format(time.RFC3339)},
+	})
+	if written := app.bubaoProfileSedimentHumanLayer(staleProfile); written == 0 {
+		t.Fatal("initial sedimentation should write delivery_preferences")
+	}
+
+	// User explicitly removes "产出清一色是文档" in Settings (value tombstone) and resets work_patterns.
+	if _, err := app.RemoveUserProfileValue(user.DimensionDeliveryPreferences, "产出清一色是文档"); err != nil {
+		t.Fatalf("RemoveUserProfileValue: %v", err)
+	}
+	if _, err := app.ResetUserProfileDimension(user.DimensionWorkPatterns); err != nil {
+		t.Fatalf("ResetUserProfileDimension: %v", err)
+	}
+
+	// Re-running sedimentation on the same (older) projects must NOT resurrect the deleted value/dimension.
+	if written := app.bubaoProfileSedimentHumanLayer(staleProfile); written != 0 {
+		t.Fatalf("stale sedimentation resurrected cleared preferences: written=%d", written)
+	}
+	p := app.userModelForOwner(desktopUserID).GetProfile()
+	if got := p.DeliveryPreferences.DisplayValue(); got != "" {
+		t.Fatalf("removed delivery preference resurrected: %q", got)
+	}
+
+	// Genuinely NEWER project activity after the clear MAY sediment again.
+	newerProfile := bubaoProfileBuild([]BubaoProfileProject{
+		{Name: "新报表", Path: "d:/work/新报表", Kind: "coding_dev", Artifacts: []string{"c.pdf"}, HasOutput: true, LastActivity: now.Add(10 * time.Minute).Format(time.RFC3339)},
+		{Name: "新论文", Path: "d:/work/新论文", Kind: "coding_dev", Artifacts: []string{"d.md"}, HasOutput: true, LastActivity: now.Add(12 * time.Minute).Format(time.RFC3339)},
+	})
+	if written := app.bubaoProfileSedimentHumanLayer(newerProfile); written == 0 {
+		t.Fatal("newer project activity after clear should be allowed to sediment")
+	}
+	p2 := app.userModelForOwner(desktopUserID).GetProfile()
+	if !strings.Contains(p2.DeliveryPreferences.DisplayValue(), "产出清一色是文档") {
+		t.Fatalf("expected newer activity to re-sediment delivery preference, got %q", p2.DeliveryPreferences.DisplayValue())
+	}
+}
+
+func TestRetireTaskUserModelStopsTrailingSyncTimerAndClearsTurnCounter(t *testing.T) {
+	t.Setenv(user.ProfileModeEnvVar, user.ProfileModeOn)
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+	defer stopProfileTestMemoryStore(app)
+
+	taskOwner := "desktop-user:" + filepath.Join(t.TempDir(), "task-retire-sync")
+	taskModel := app.userModelForOwner(taskOwner)
+	if taskModel == nil {
+		t.Fatal("task model missing")
+	}
+	if err := taskModel.UpdateDimension(user.DimensionDeliveryPreferences, "Markdown", user.Evidence{
+		Observation: "test", Timestamp: time.Now(), Source: "pattern",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Arm a pending trailing sync state & turn counter for the task owner.
+	app.ScheduleProfileSync(taskOwner)
+	cnt := &atomic.Int64{}
+	cnt.Store(4)
+	evidenceTurnCounters.Store(user.NormalizeOwnerID(taskOwner), cnt)
+	t.Cleanup(func() { evidenceTurnCounters.Delete(user.NormalizeOwnerID(taskOwner)) })
+
+	if err := app.retireTaskUserModel(taskOwner); err != nil {
+		t.Fatalf("retireTaskUserModel: %v", err)
+	}
+
+	app.profileSyncMu.Lock()
+	_, stillTracked := app.profileSyncOwners[user.NormalizeOwnerID(taskOwner)]
+	app.profileSyncMu.Unlock()
+	if stillTracked {
+		t.Fatalf("retired task owner %q still present in profileSyncOwners", taskOwner)
+	}
+	if _, stillCounted := evidenceTurnCounters.Load(user.NormalizeOwnerID(taskOwner)); stillCounted {
+		t.Fatalf("retired task owner %q still present in evidenceTurnCounters", taskOwner)
 	}
 }

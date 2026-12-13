@@ -134,19 +134,29 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 		// 条目级别的提升（§14.6 的第一条候选来源）：画像命中的那些固定表
 		// 条目，在它自己那一类里排到前面。
 		result.Highlights = bubaoProfileCategoryHighlights(bubaoProfileTaskCategoryValues(facts))
-		result.Suggestions = bubaoProfileTaskCards(profile, bubaoProfileTaskMatchValues(facts), result.Categories[0], facts.Taboos, facts.tone())
-		if len(result.Suggestions) > 0 {
+		fallbackCategory := bubaoProfileFirstVisibleCategory(result.Categories, result.Excluded)
+		matchValues := bubaoProfileTaskMatchValues(facts)
+		result.Suggestions = bubaoProfileTaskCards(profile, matchValues, fallbackCategory, result.Excluded, facts.Taboos, facts.tone())
+		// 若画像已有明确的项目/领域/主线/工具匹配词（matchValues 非空），则
+		// 保持在层 1（已给出按画像排好的类别与高亮），不再跌落到层 2 把毫不
+		// 相干的本机项目硬塞进当前第一类（例如把游戏项目塞进「科研申报」）。
+		// 仅当 matchValues 为空（例如画像只有协作节奏等非匹配维）时才允许
+		// 借层 2 展示本机活跃项目。
+		if len(result.Suggestions) > 0 || len(matchValues) > 0 {
 			return result, nil
 		}
 	}
 	// 层 2 · 本机项目驱动：画像在 Hub 上却读不到（同步状态说那边有，本地是空的）。
 	if user.CurrentSyncState().ProfileExistsFor(desktopUserID) && len(projects) > 0 {
 		// 雷区照旧是硬过滤：画像读得到雷区时，命中雷区的项目一样不出卡片。
-		cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, result.Categories[0], facts.Taboos, facts.tone())
-		if len(cards) > 0 {
-			result.Source = "project"
-			result.Suggestions = cards
-			return result, nil
+		fallbackCategory := bubaoProfileFirstVisibleCategory(result.Categories, result.Excluded)
+		if fallbackCategory != "" {
+			cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, fallbackCategory, facts.Taboos, facts.tone())
+			if len(cards) > 0 {
+				result.Source = "project"
+				result.Suggestions = cards
+				return result, nil
+			}
 		}
 	}
 	return result, nil
@@ -343,13 +353,36 @@ func bubaoProfileExcludedCategories(taboos []string) []string {
 	return out
 }
 
+// bubaoProfileFirstVisibleCategory 返回第一个未被雷区排除的分类；若全部被排除则为空。
+func bubaoProfileFirstVisibleCategory(categories []string, excluded []string) string {
+	excludedSet := make(map[string]bool, len(excluded))
+	for _, id := range excluded {
+		excludedSet[id] = true
+	}
+	for _, id := range categories {
+		if !excludedSet[id] {
+			return id
+		}
+	}
+	return ""
+}
+
 // bubaoProfileTaskCards 是画像命中的项目卡片。
 //
 // 顺序即画像的证据强度：当前主线在最前，其次是领域与工具。
-func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category string, taboos []string, tone bubaoProfileHumanTone) []ProfileTaskSuggestion {
+// 命中已排除分类（excluded）的卡片整类不发（§14.4），也不会把卡片落到前端已隐藏的分类页签里。
+func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, fallbackCategory string, excluded []string, taboos []string, tone bubaoProfileHumanTone) []ProfileTaskSuggestion {
+	excludedSet := make(map[string]bool, len(excluded))
+	for _, id := range excluded {
+		excludedSet[id] = true
+	}
 	var out []ProfileTaskSuggestion
 	seen := map[string]bool{}
 	for _, value := range values {
+		targetCategory := bubaoProfileCategoryForValue(value, fallbackCategory)
+		if targetCategory == "" || excludedSet[targetCategory] {
+			continue
+		}
 		for _, project := range bubaoProfileProjectsMatching(profile, value) {
 			key := bubaoProfileProjectKey(project)
 			if seen[key] {
@@ -359,7 +392,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category s
 			if bubaoProfileTaskProjectBlocked(project, taboos) {
 				continue
 			}
-			out = append(out, bubaoProfileTaskCard(profile, project, bubaoProfileCategoryForValue(value, category), value, tone))
+			out = append(out, bubaoProfileTaskCard(profile, project, targetCategory, value, tone))
 			if len(out) >= 3 {
 				return out
 			}
@@ -473,10 +506,12 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 			parts = append(parts, fmt.Sprintf("%s 类命中「%s」，固定条目排前面", category, strings.Join(keys, "、")))
 		}
 	}
-	for _, card := range bubaoProfileTaskCards(profile, values, order[0], facts.Taboos, facts.tone()) {
+	excluded := bubaoProfileExcludedCategories(facts.Taboos)
+	fallbackCategory := bubaoProfileFirstVisibleCategory(order, excluded)
+	for _, card := range bubaoProfileTaskCards(profile, values, fallbackCategory, excluded, facts.Taboos, facts.tone()) {
 		parts = append(parts, card.Title)
 	}
-	if excluded := bubaoProfileExcludedCategories(facts.Taboos); len(excluded) > 0 {
+	if len(excluded) > 0 {
 		parts = append(parts, fmt.Sprintf("排除分类：%s", strings.Join(excluded, "、")))
 	}
 	if len(facts.Taboos) > 0 {

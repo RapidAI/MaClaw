@@ -805,7 +805,7 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 		base += "\n\n" + h.childReview
 	}
 	if profileSection := fetchHubUserProfilePrompt(h.turn, h.rt, h.inst); profileSection != "" {
-		base += "\n\n" + profileSection
+		base += "\n\n用户画像：" + profileSection
 	}
 	return base
 }

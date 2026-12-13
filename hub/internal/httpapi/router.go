@@ -181,6 +181,7 @@ func NewRouter(
 	knowledgeCloudPackageDir := filepath.Join(runtimeDataDir, "knowledge-cloud")
 	welcomeSyncPackageDir := filepath.Join(runtimeDataDir, "welcome-sync")
 	profileSyncPackageDir := filepath.Join(runtimeDataDir, "profile-sync")
+	setProfileSyncDirForPrompt(profileSyncPackageDir)
 	virtualRepositorySyncDir := filepath.Join(runtimeDataDir, "virtual-repository-sync")
 	StartKnowledgeSyncCleanup(knowledgeSyncPackageDir)
 

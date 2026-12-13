@@ -1241,6 +1241,26 @@
     color: var(--theme-warning);
 }
 
+.user-data-profile-section__mode-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.user-data-profile-section__mode-btn {
+    min-height: 24px;
+    padding: 2px 10px;
+    font-size: 0.72rem;
+    border-radius: 999px;
+}
+
+.user-data-profile-section__mode-btn.is-active {
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    font-weight: 600;
+}
+
 .user-data-profile-section__mode-hint {
     color: var(--theme-text-secondary);
     font-size: 0.74rem;

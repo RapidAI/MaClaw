@@ -64,7 +64,7 @@ func clearCloudProfileCache() {
 
 // fetchHubUserProfilePrompt fetches the cloud agent owner's synced user
 // profile from Hub and renders it as a system-prompt section when profile
-// injection is enabled (`MACLAW_PROFILE_MODE=on`). Failures and missing
+// injection is enabled (`MACLAW_PROFILE=on`). Failures and missing
 // profiles soft-degrade to an empty string so cloud turns are never blocked.
 func fetchHubUserProfilePrompt(ctx context.Context, rt *Runtime, inst *instance) string {
 	if !user.ProfileModeInjects() {
@@ -123,7 +123,9 @@ func fetchHubUserProfilePrompt(ctx context.Context, rt *Runtime, inst *instance)
 	if err != nil {
 		return ""
 	}
-	prompt := strings.TrimSpace(user.FormatProfileForPrompt(profile))
+	// Same Chinese human-layer clauses as Hub mobile/web injection so cloud
+	// turns and phone turns share one voice for the person.
+	prompt := strings.TrimSpace(user.FormatHumanLayerFromProfile(profile))
 	putCloudProfileCache(cacheKey, cloudProfileCacheEntry{prompt: prompt, expiresAt: time.Now().Add(cloudProfileCacheTTL)})
 	return prompt
 }

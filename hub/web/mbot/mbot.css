@@ -443,6 +443,31 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   text-align: center;
   max-width: 300px;
 }
+.thread-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 max(18px, calc((100% - 676px) / 2)) 10px;
+  justify-content: center;
+}
+.thread-suggestions.hidden { display: none; }
+.thread-chip {
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 7px 12px;
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+  max-width: min(100%, 320px);
+  text-align: left;
+}
+.thread-chip:hover {
+  background: var(--panel-soft);
+  border-color: var(--faint);
+}
 .bubble {
   max-width: 640px;
   padding: 9px 14px 10px;

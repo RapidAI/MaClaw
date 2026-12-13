@@ -7637,3 +7637,8 @@ export function ResetUserProfileDimension(arg1) {
 export function RemoveUserProfileValue(arg1, arg2) {
   return window['go']['main']['App']['RemoveUserProfileValue'](arg1, arg2);
 }
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go SetUserProfileMode.
+export function SetUserProfileMode(arg1) {
+  return window['go']['main']['App']['SetUserProfileMode'](arg1);
+}

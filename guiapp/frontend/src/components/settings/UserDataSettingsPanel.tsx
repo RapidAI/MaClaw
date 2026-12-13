@@ -2,9 +2,11 @@ import {
     ClearUserProfile,
     RemoveUserProfileValue,
     ResetUserProfileDimension,
+    SetUserProfileMode,
     UserProfileSnapshot,
 } from '../../../wailsjs/go/main/App';
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { EventsOn } from '../../../wailsjs/runtime';
 import { corelib } from '../../../wailsjs/go/models';
 import { localizeText } from '../../i18n';
 import { openSettingsTab } from '../../utils/settingsNavigation';
@@ -28,6 +30,7 @@ type ProfileDimension = {
 type ProfileSnapshot = {
     owner_id?: string;
     mode?: string;
+    mode_from_env?: boolean;
     store_path?: string;
     exists?: boolean;
     dimensions?: ProfileDimension[];
@@ -47,7 +50,39 @@ type UserDataSettingsPanelProps = {
 
 const textForLang = localizeText;
 
-/** 画像总开关的三种状态（§18.1）。前端只做展示，模式由后端解析。 */
+const DIMENSION_LABELS: Record<string, [string, string, string]> = {
+    communication_style: ['Communication Style', '\u6c9f\u901a\u65b9\u5f0f', '\u6e9d\u901a\u65b9\u5f0f'],
+    work_patterns: ['Work Patterns', '\u529e\u4e8b\u504f\u597d', '\u8fa6\u4e8b\u504f\u597d'],
+    delivery_preferences: ['Delivery Preferences', '\u4ea4\u4ed8\u504f\u597d', '\u4ea4\u4ed8\u504f\u597d'],
+    domain_expertise: ['Domain Expertise', '\u9886\u57df\u4e0e\u4e13\u957f', '\u9818\u57df\u8207\u5c08\u9577'],
+    technical_level: ['Technical Level', '\u6280\u672f\u6c34\u5e73', '\u6280\u8853\u6c34\u5e73'],
+    preferred_languages: ['Preferred Languages', '\u504f\u597d\u8bed\u8a00', '\u504f\u597d\u8a9e\u8a00'],
+    tool_preferences: ['Tool Preferences', '\u5de5\u5177\u504f\u597d', '\u5de5\u5177\u504f\u597d'],
+    current_goals: ['Current Goals', '\u5f53\u524d\u4e3b\u7ebf\u4e0e\u76ee\u6807', '\u7576\u524d\u4e3b\u7dda\u8207\u76ee\u6a19'],
+    taboos: ['Taboos', '\u96f7\u533a\u4e0e\u7981\u5fcc', '\u96f7\u5340\u8207\u7981\u5fcc'],
+    collaboration_rhythm: ['Collaboration Rhythm', '\u534f\u4f5c\u8282\u594f', '\u5354\u4f5c\u7bc0\u594f'],
+};
+
+const dimensionDisplayLabel = (lang: string, dim: ProfileDimension) => {
+    const key = (dim.name || '').trim().toLowerCase();
+    const entry = DIMENSION_LABELS[key];
+    if (entry) {
+        return textForLang(lang, entry[0], entry[1], entry[2]);
+    }
+    return dim.label || dim.name || '';
+};
+
+const profileModeButtonLabel = (lang: string, mode: 'on' | 'shadow' | 'off') => {
+    if (mode === 'on') {
+        return textForLang(lang, 'On', '\u5f00\u542f', '\u958b\u555f');
+    }
+    if (mode === 'off') {
+        return textForLang(lang, 'Off', '\u5173\u95ed', '\u95dc\u9589');
+    }
+    return textForLang(lang, 'Shadow', '\u4ec5\u91c7\u96c6', '\u50c5\u91c7\u96c6');
+};
+
+/** 画像总开关的三种状态（§18.1）。 */
 const profileModeLabel = (lang: string, mode: string) => {
     if (mode === 'on') {
         return textForLang(lang, 'Enabled', '\u5df2\u542f\u7528', '\u5df2\u555f\u7528');
@@ -123,8 +158,29 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
         }
     }, [showToastMessage]);
 
+    const busyRef = useRef(false);
+    busyRef.current = clearing || mutatingKey !== null;
+
     useEffect(() => {
         void loadSnapshot();
+    }, [loadSnapshot]);
+
+    useEffect(() => {
+        let off: (() => void) | undefined;
+        try {
+            if (typeof EventsOn === 'function') {
+                off = EventsOn('user-profile-updated', () => {
+                    if (!busyRef.current) {
+                        void loadSnapshot();
+                    }
+                });
+            }
+        } catch {
+            // Non-Wails test/preview environments stay on initial + manual reload.
+        }
+        return () => {
+            if (typeof off === 'function') off();
+        };
     }, [loadSnapshot]);
 
     // 后台云端推送未完成时定期刷新快照，待进入 synced / error 后自动停止。
@@ -223,6 +279,26 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
         }
     };
 
+    const changeProfileMode = async (nextMode: 'on' | 'shadow' | 'off') => {
+        if (clearing || loading || mutatingKey || snapshot?.mode_from_env || nextMode === mode) return;
+        setMutatingKey(`mode:${nextMode}`);
+        try {
+            const next = await SetUserProfileMode(nextMode);
+            setSnapshot((next || null) as ProfileSnapshot | null);
+            setConfig((prev) => (prev ? new corelib.AppConfig({ ...prev, user_profile_mode: nextMode }) : prev));
+            showToastMessage(textForLang(
+                lang,
+                `Profile mode switched to ${profileModeLabel(lang, nextMode)}.`,
+                `\u753b\u50cf\u6a21\u5f0f\u5df2\u5207\u6362\u4e3a\uff1a${profileModeLabel(lang, nextMode)}\u3002`,
+                `\u756b\u50cf\u6a21\u5f0f\u5df2\u5207\u63db\u70ba\uff1a${profileModeLabel(lang, nextMode)}\u3002`,
+            ));
+        } catch (err: any) {
+            showToastMessage(err?.message || String(err));
+        } finally {
+            setMutatingKey(null);
+        }
+    };
+
     const dimensions = snapshot?.dimensions || [];
     const filled = snapshot?.filled ?? 0;
     const expired = snapshot?.expired ?? 0;
@@ -270,7 +346,31 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
                             <i className="user-data-profile-section__badge-dot" aria-hidden="true" />
                             {profileModeLabel(lang, mode)}
                         </span>
-                        <span className="user-data-profile-section__mode-hint">{profileModeHint(lang, mode)}</span>
+                        <div className="user-data-profile-section__mode-switcher" role="group" aria-label={textForLang(lang, 'Profile mode', '\u753b\u50cf\u6a21\u5f0f', '\u756b\u50cf\u6a21\u5f0f')}>
+                            {(['on', 'shadow', 'off'] as const).map((option) => (
+                                <button
+                                    key={option}
+                                    type="button"
+                                    className={`btn-secondary user-data-profile-section__mode-btn${mode === option ? ' is-active' : ''}`}
+                                    data-testid={`user-profile-mode-${option}`}
+                                    aria-pressed={mode === option}
+                                    disabled={clearing || loading || mutatingKey !== null || Boolean(snapshot?.mode_from_env)}
+                                    onClick={() => void changeProfileMode(option)}
+                                >
+                                    {profileModeButtonLabel(lang, option)}
+                                </button>
+                            ))}
+                        </div>
+                        <span className="user-data-profile-section__mode-hint">
+                            {snapshot?.mode_from_env
+                                ? textForLang(
+                                    lang,
+                                    `${profileModeHint(lang, mode)} (Locked by MACLAW_PROFILE environment variable.)`,
+                                    `${profileModeHint(lang, mode)}\uff08\u5f53\u524d\u7531\u73af\u5883\u53d8\u91cf MACLAW_PROFILE \u5f3a\u5236\u6307\u5b9a\uff09`,
+                                    `${profileModeHint(lang, mode)}\uff08\u76ee\u524d\u7531\u74b0\u5883\u8b8a\u6578 MACLAW_PROFILE \u5f37\u5236\u6307\u5b9a\uff09`,
+                                )
+                                : profileModeHint(lang, mode)}
+                        </span>
                     </div>
 
                     <dl className="user-data-profile-section__stats">
@@ -322,7 +422,7 @@ export const UserDataSettingsPanel = ({ lang, setConfig, config, showToastMessag
                         {dimensions.map((dim) => (
                             <li key={dim.name} className={`user-data-profile-section__item${dim.has_value ? '' : ' user-data-profile-section__item--empty'}`}>
                                 <div className="user-data-profile-section__item-head">
-                                    <span className="user-data-profile-section__label">{dim.label || dim.name}</span>
+                                    <span className="user-data-profile-section__label">{dimensionDisplayLabel(lang, dim)}</span>
                                     {dim.user_confirmed ? (
                                         <span className="user-data-profile-section__tag user-data-profile-section__tag--confirmed">
                                             {textForLang(lang, 'Confirmed by you', '\u4f60\u786e\u8ba4\u8fc7', '\u4f60\u78ba\u8a8d\u904e')}

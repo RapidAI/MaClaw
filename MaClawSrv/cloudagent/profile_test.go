@@ -56,8 +56,11 @@ func TestCloudAgentFetchesHubUserProfileAndInjectsIntoSystemPrompt(t *testing.T)
 		turn: context.Background(),
 	}
 	prompt := host.BuildSystemPrompt("帮我整理进度", false)
-	if !strings.Contains(prompt, "## User Profile") || !strings.Contains(prompt, "先给结论") || !strings.Contains(prompt, "不要输出 PDF") {
+	if !strings.Contains(prompt, "用户画像：") || !strings.Contains(prompt, "沟通方式") || !strings.Contains(prompt, "先给结论") || !strings.Contains(prompt, "雷区") || !strings.Contains(prompt, "不要输出 PDF") {
 		t.Fatalf("BuildSystemPrompt did not include Hub user profile: %q", prompt)
+	}
+	if strings.Contains(prompt, "## User Profile") || strings.Contains(prompt, "Communication Style") {
+		t.Fatalf("cloud profile should use Chinese human-layer, got: %q", prompt)
 	}
 	if hits.Load() != 1 {
 		t.Fatalf("expected 1 Hub profile fetch, got %d", hits.Load())

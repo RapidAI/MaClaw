@@ -102,8 +102,15 @@ func (a *App) retireTaskUserModel(ownerID string) error {
 			mergedDesktop = n > 0
 		}
 	}
-	// 3. 队列搬家：用户说过但还没被抽取的话，搬进桌面主档案的队列（同时同步进
-	//    已驻留内存的 desktop-user collector，避免下一次主对话落盘把它盖掉）。
+	// 3. 队列搬家：先把内存 collector 里尚未落盘的待抽观察写盘，再把用户说过但
+	//    还没被抽取的话搬进桌面主档案的队列（同时同步进已驻留内存的 desktop-user
+	//    collector，避免下一次主对话落盘把它盖掉）。
+	a.evidenceCollectorsMu.Lock()
+	taskCollector := a.evidenceCollectors[ownerID]
+	a.evidenceCollectorsMu.Unlock()
+	if taskCollector != nil {
+		saveProfileBatchQueue(a, ownerID, taskCollector)
+	}
 	movedObs, err := mergeRetiredBatchQueue(storePath+profileBatchQueueSuffix, a.userModelPath()+profileBatchQueueSuffix)
 	if err != nil {
 		log.Printf("[profile] retire batch queue move failed owner=%q: %v", ownerID, err)
@@ -115,10 +122,13 @@ func (a *App) retireTaskUserModel(ownerID string) error {
 			desktopCollector.RestoreBatchQueue(movedObs)
 		}
 	}
-	// 4. 内存里那份先关掉：文件开着的话在 Windows 上删不掉（而且关之前
+	// 4. 停止并移除该退休身份的同步防抖定时器与轮次计数，防止 2 分钟后尾随定时器
+	//    触发 ProfileSyncPush → userModelForOwner 把已删除的任务库重新建回磁盘。
+	a.dropRetiredOwnerSyncState(ownerID)
+	// 5. 内存里那份先关掉：文件开着的话在 Windows 上删不掉（而且关之前
 	//    的保存会把刚删掉的东西写回来）。
 	a.closeUserModel(ownerID)
-	// 5. 回收本体。
+	// 6. 回收本体。
 	if err := user.DeleteOwnerStore(storePath); err != nil {
 		return fmt.Errorf("delete retired owner store: %w", err)
 	}
@@ -327,6 +337,29 @@ func mergeRetiredBatchQueue(src string, dst string) ([]user.BatchObservation, er
 		return observations, err
 	}
 	return observations, nil
+}
+
+// dropRetiredOwnerSyncState 停止并清理已退休任务身份的同步防抖状态与轮次计数，
+// 防止尾随定时器在删除存储后反向触发 ProfileSyncPush 重新建库。
+func (a *App) dropRetiredOwnerSyncState(ownerID string) {
+	if a == nil {
+		return
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	evidenceTurnCounters.Delete(ownerID)
+	a.profileSyncMu.Lock()
+	if st, ok := a.profileSyncOwners[ownerID]; ok {
+		if st != nil {
+			if st.trailing != nil {
+				st.trailing.Stop()
+				st.trailing = nil
+			}
+			st.dirty = false
+		}
+		delete(a.profileSyncOwners, ownerID)
+	}
+	a.profileSyncMu.Unlock()
+	a.publishProfilePendingPush()
 }
 
 // closeUserModel 关闭并忘掉内存里那份画像（同时清理已缓存的 collector，

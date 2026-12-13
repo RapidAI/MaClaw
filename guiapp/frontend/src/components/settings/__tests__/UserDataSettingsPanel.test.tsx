@@ -7,6 +7,7 @@ const UserProfileSnapshot = vi.fn(async (): Promise<Record<string, unknown>> => 
 const ClearUserProfile = vi.fn(async (): Promise<Record<string, unknown>> => ({}));
 const ResetUserProfileDimension = vi.fn(async (_dim: string): Promise<Record<string, unknown>> => ({}));
 const RemoveUserProfileValue = vi.fn(async (_dim: string, _val: string): Promise<Record<string, unknown>> => ({}));
+const SetUserProfileMode = vi.fn(async (_mode: string): Promise<Record<string, unknown>> => ({}));
 const showConfirm = vi.fn(async (..._args: unknown[]) => true);
 const openSettingsTab = vi.fn();
 
@@ -15,6 +16,7 @@ vi.mock("../../../../wailsjs/go/main/App", () => ({
   ClearUserProfile: () => ClearUserProfile(),
   ResetUserProfileDimension: (dim: string) => ResetUserProfileDimension(dim),
   RemoveUserProfileValue: (dim: string, val: string) => RemoveUserProfileValue(dim, val),
+  SetUserProfileMode: (mode: string) => SetUserProfileMode(mode),
   SelectDataDir: vi.fn(async () => ""),
   SetDataDir: vi.fn(async () => ""),
 }));
@@ -391,5 +393,71 @@ describe("UserDataSettingsPanel", () => {
     fireEvent.click(screen.getByTestId("user-profile-reset-communication_style"));
     await waitFor(() => expect(ResetUserProfileDimension).toHaveBeenCalledWith("communication_style"));
     await waitFor(() => expect(screen.getByText("Cleared")).toBeTruthy());
+  });
+
+  it("switches profile mode via SetUserProfileMode and localizes dimension labels in zh-Hans", async () => {
+    UserProfileSnapshot.mockResolvedValueOnce({
+      owner_id: "desktop-user",
+      mode: "shadow",
+      mode_from_env: false,
+      store_path: "/tmp/.maclaw/user_model.db",
+      exists: true,
+      filled: 1,
+      expired: 0,
+      dimensions: [
+        {
+          name: "communication_style",
+          label: "Communication Style",
+          value: "简短",
+          values: ["简短"],
+          confidence: 0.8,
+          user_confirmed: true,
+          expired: false,
+          has_value: true,
+          cleared: false,
+        },
+      ],
+    });
+    SetUserProfileMode.mockResolvedValueOnce({
+      owner_id: "desktop-user",
+      mode: "on",
+      mode_from_env: false,
+      store_path: "/tmp/.maclaw/user_model.db",
+      exists: true,
+      filled: 1,
+      expired: 0,
+      dimensions: [
+        {
+          name: "communication_style",
+          label: "Communication Style",
+          value: "简短",
+          values: ["简短"],
+          confidence: 0.8,
+          user_confirmed: true,
+          expired: false,
+          has_value: true,
+          cleared: false,
+        },
+      ],
+    });
+
+    const setConfig = vi.fn();
+    render(
+      <UserDataSettingsPanel
+        lang="zh-Hans"
+        config={{ user_profile_mode: "shadow" } as any}
+        setConfig={setConfig}
+        showToastMessage={showToastMessage}
+      />
+    );
+
+    await waitFor(() => expect(screen.getByText("沟通方式")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("user-profile-mode-on"));
+    await waitFor(() => expect(SetUserProfileMode).toHaveBeenCalledWith("on"));
+    await waitFor(() => expect(screen.getByText("已启用")).toBeTruthy());
+    expect(setConfig).toHaveBeenCalledTimes(1);
+    const updater = setConfig.mock.calls[0][0];
+    const nextCfg = updater({ user_profile_mode: "shadow" });
+    expect(nextCfg.user_profile_mode).toBe("on");
   });
 });

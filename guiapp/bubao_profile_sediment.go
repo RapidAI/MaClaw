@@ -130,6 +130,7 @@ func (a *App) bubaoProfileSedimentHumanLayer(profile BubaoUserProfile) int {
 	if model == nil {
 		return 0
 	}
+	latestActivity := bubaoProfileLatestActivity(profile.Projects)
 	written := 0
 	for _, item := range values {
 		dim, ok := user.ProfileDimension(model.GetProfile(), item.dimension)
@@ -138,6 +139,11 @@ func (a *App) bubaoProfileSedimentHumanLayer(profile BubaoUserProfile) int {
 		}
 		if dim.UserConfirmed {
 			// 用户明说的话压过一切（§2.4 规矩二）：整条跳过，连证据都不补。
+			continue
+		}
+		if dim.SupersededByClear(item.dimension, item.value, latestActivity) {
+			// 用户明确清空了这一维或删掉了这条取值，且之后没有更新的项目活动：
+			// 机器推断不得把刚删掉的偏好重新复活。
 			continue
 		}
 		// 过期的那一维要重新点亮：过期是「值还在、置信度归零、不进提示词」
@@ -179,6 +185,10 @@ func (a *App) bubaoProfileSedimentHumanLayer(profile BubaoUserProfile) int {
 	a.syncProfileState(desktopUserID)
 	// 沉淀出来的结论是人层的东西，换台机器该继续用 —— 上云。
 	a.ScheduleProfileSync(desktopUserID)
+	// 仅通知前端（欢迎页/设置页）画像已更新，不反向重触发布宝简报自身，避免重入循环。
+	a.emitEvent(EventUserProfileUpdated, map[string]any{
+		"mode": user.ResolveProfileMode(),
+	})
 	return written
 }
 
@@ -194,4 +204,15 @@ func bubaoProfileSedimentHasFreshValue(dim user.Dimension, value string, now tim
 		}
 	}
 	return false
+}
+
+// bubaoProfileLatestActivity 返回这批项目里最晚的一次活动时刻（无合法时刻则返回零值）。
+func bubaoProfileLatestActivity(projects []BubaoProfileProject) time.Time {
+	var latest time.Time
+	for _, project := range projects {
+		if at, ok := bubaoProfileActivityTime(project.LastActivity); ok && at.After(latest) {
+			latest = at
+		}
+	}
+	return latest
 }

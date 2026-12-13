@@ -1,11 +1,40 @@
 package guiapp
 
 import (
+	"path/filepath"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
+
+// profileOwnerForHumanLayer maps desktop task-scoped session identities
+// ("desktop-user:<absProjectPath>" and background turns
+// "desktop-user:<absProjectPath>:task:<id>") back to user.DesktopOwnerID.
+//
+// 人层画像归属于「人」（desktop-user）而非单个任务目录：
+//   - 任务页签读提示词与偏好层时必须能看到桌面主档案（沟通风格、雷区、工具/语言等），
+//     不能对着空库从零开始；
+//   - 任务页签里采集到的偏好与显式纠正必须立刻落入桌面主档案，让布宝、欢迎页、
+//     MBot、设置页与其他任务都能立即生效；
+//   - 外部 IM 用户（feishu:...、telegram:...）及专家/ACP 身份保持各自隔离。
+func profileOwnerForHumanLayer(ownerID string) string {
+	ownerID = user.NormalizeOwnerID(ownerID)
+	if ownerID == user.DesktopOwnerID {
+		return ownerID
+	}
+	if taskPathOfOwnerID(ownerID) != "" {
+		return user.DesktopOwnerID
+	}
+	if rest, ok := strings.CutPrefix(ownerID, user.DesktopOwnerID+":"); ok {
+		if idx := strings.Index(rest, ":task:"); idx > 0 {
+			if filepath.IsAbs(rest[:idx]) {
+				return user.DesktopOwnerID
+			}
+		}
+	}
+	return ownerID
+}
 
 // profileHumanLayerFor returns the human-layer clauses for one owner.
 //
@@ -25,6 +54,7 @@ func (a *App) profileHumanLayerFor(ownerID string, kind string, maxRunes int) st
 	if a == nil {
 		return ""
 	}
+	ownerID = profileOwnerForHumanLayer(ownerID)
 	if kind == "" {
 		kind = user.ShadowKindPreferenceOverlay
 	}
@@ -143,6 +173,7 @@ func (h *IMMessageHandler) userProfilePromptSection(ownerID string, light bool) 
 	if mode == user.ProfileModeOff {
 		return nil
 	}
+	ownerID = profileOwnerForHumanLayer(ownerID)
 	model := h.getUserModel(ownerID)
 	if model == nil {
 		return nil
@@ -185,6 +216,7 @@ func (h *IMMessageHandler) recordProfileSkippedForLightTurn(ownerID string) {
 	if user.ResolveProfileMode() != user.ProfileModeShadow {
 		return
 	}
+	ownerID = profileOwnerForHumanLayer(ownerID)
 	model := h.getUserModel(ownerID)
 	if model == nil {
 		return

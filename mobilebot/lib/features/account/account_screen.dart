@@ -12,6 +12,7 @@ import '../bots/bot_models.dart';
 import '../bots/bots_controller.dart';
 import '../auth/qr_login_screen.dart';
 import 'about_sheet.dart';
+import 'profile_sheet.dart';
 import 'update_dialog.dart';
 import 'voice_settings_sheet.dart';
 
@@ -88,6 +89,17 @@ class AccountScreen extends ConsumerWidget {
                   subtitle: Text(context.S.acCurrentModelHint),
                   trailing: const Icon(Icons.chevron_right, size: 20),
                   onTap: () => context.push('/llm-settings'),
+                ),
+                const Divider(indent: 68),
+                ListTile(
+                  leading: _SettingsIcon(
+                    icon: Icons.person_outline,
+                    color: theme.colorScheme.tertiary,
+                  ),
+                  title: const Text('用户画像'),
+                  subtitle: const Text('桌面同步的偏好与雷区'),
+                  trailing: const Icon(Icons.chevron_right, size: 20),
+                  onTap: () => showProfileSheet(context),
                 ),
                 if (supportsVoiceInput || supportsVoiceOutput) ...[
                   const Divider(indent: 68),

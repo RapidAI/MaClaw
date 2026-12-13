@@ -190,12 +190,15 @@ type BubaoProfileBriefing struct {
 var bubaoProfileState struct {
 	sync.Mutex
 	briefing *BubaoProfileBriefing
+	started  bool
+	running  bool
+	recheck  bool
 }
 
-// bubaoProfileBriefingOnce keeps the card to one per process: the main
-// window and the file companion both run the startup path, and the card is
-// made once (one model call, one file, one event).
-var bubaoProfileBriefingOnce sync.Once
+// EventUserProfileUpdated notifies frontend surfaces (such as the Welcome page)
+// that the desktop user profile or its mode changed and cached suggestions
+// should be reloaded.
+const EventUserProfileUpdated = "user-profile-updated"
 
 // bubaoProfileBriefingFile is what lands in the data directory.
 type bubaoProfileBriefingFile struct {
@@ -1809,11 +1812,16 @@ func (a *App) saveBubaoProfileBriefingFile(file *bubaoProfileBriefingFile) error
 // answer every time they open the workbench.
 func (a *App) BubaoProfileBriefing() (BubaoProfileBriefing, error) {
 	bubaoProfileState.Lock()
-	defer bubaoProfileState.Unlock()
-	if bubaoProfileState.briefing == nil {
+	briefing := bubaoProfileState.briefing
+	needStart := briefing == nil && !bubaoProfileState.started && !bubaoProfileState.running
+	bubaoProfileState.Unlock()
+	if briefing == nil {
+		if needStart && a != nil && a.ctx != nil {
+			a.refreshBubaoProfileBriefingAsync()
+		}
 		return BubaoProfileBriefing{}, nil
 	}
-	return *bubaoProfileState.briefing, nil
+	return *briefing, nil
 }
 
 // startBubaoProfileBriefing makes the card at startup and posts it.
@@ -1828,36 +1836,139 @@ func (a *App) startBubaoProfileBriefing() {
 	}
 	// finishDomReady 会为文件伴随窗口再跑一遍（file_companion_process.go）：
 	// 没有这道门就会起两个 goroutine 做同一张卡 —— 两次模型调用、两份
-	// 落盘、事件还发两遍。
-	bubaoProfileBriefingOnce.Do(func() {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("[bubao] profile briefing panicked: %v", r)
-				}
-			}()
-			time.Sleep(bubaoProfileStartDelay)
-			briefing, err := a.bubaoProfileBriefingNow()
-			if err != nil {
-				log.Printf("[bubao] profile briefing: %v", err)
-				return
+	// 落盘、事件还发两遍。使用可复位的 started 状态而非 sync.Once，以便切换
+	// 数据目录或画像更新后能正常重新生成卡片。
+	bubaoProfileState.Lock()
+	if bubaoProfileState.started {
+		bubaoProfileState.Unlock()
+		return
+	}
+	bubaoProfileState.started = true
+	bubaoProfileState.running = true
+	bubaoProfileState.Unlock()
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[bubao] profile briefing panicked: %v", r)
 			}
-			if briefing == nil {
-				// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
-				time.Sleep(bubaoProfileRetryDelay)
-				retry, retryErr := a.bubaoProfileBriefingNow()
-				if retryErr != nil {
-					log.Printf("[bubao] profile briefing retry: %v", retryErr)
-					return
-				}
-				briefing = retry
-			}
-			if briefing == nil || len(briefing.Suggestions) == 0 {
-				return
-			}
-			a.emitEvent(EventBubaoProfileBriefing, briefing)
+			a.finishBubaoProfileBriefingRun()
 		}()
+		time.Sleep(bubaoProfileStartDelay)
+		briefing, err := a.bubaoProfileBriefingNow()
+		if err != nil {
+			log.Printf("[bubao] profile briefing: %v", err)
+			return
+		}
+		if briefing == nil {
+			// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
+			time.Sleep(bubaoProfileRetryDelay)
+			retry, retryErr := a.bubaoProfileBriefingNow()
+			if retryErr != nil {
+				log.Printf("[bubao] profile briefing retry: %v", retryErr)
+				return
+			}
+			briefing = retry
+		}
+		if briefing == nil || len(briefing.Suggestions) == 0 {
+			return
+		}
+		a.emitEvent(EventBubaoProfileBriefing, briefing)
+	}()
+}
+
+// resetBubaoProfileBriefingState resets cached briefing state on data-dir
+// switches so the new data directory can build its own startup briefing card.
+// Must not directly reference bubaoProfileBriefingNow (which references
+// package-level bubaoProfileProjectsSource) because this runs from LoadConfig's
+// data-dir reset path and would create a Go package init cycle.
+func (a *App) resetBubaoProfileBriefingState() {
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = nil
+	bubaoProfileState.started = false
+	bubaoProfileState.recheck = false
+	bubaoProfileState.Unlock()
+}
+
+// refreshBubaoProfileBriefingAsync re-evaluates the briefing card in the
+// background when the user profile changes (Hub pull, mode toggle, settings
+// edit, feedback, or data-dir switch). Coalesces overlapping triggers so at
+// most one refresh runs at a time, and bubaoProfileDecideRefresh ensures a
+// zero-LLM-call cache hit whenever the digest and day have not changed.
+func (a *App) refreshBubaoProfileBriefingAsync() {
+	if a == nil {
+		return
+	}
+	if a.ctx == nil {
+		// Invalidate any cached briefing even when the runtime context is not
+		// yet bound (early startup / headless tests) so the next read rebuilds.
+		a.resetBubaoProfileBriefingState()
+		return
+	}
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = nil
+	if bubaoProfileState.running {
+		bubaoProfileState.recheck = true
+		bubaoProfileState.Unlock()
+		return
+	}
+	bubaoProfileState.started = true
+	bubaoProfileState.running = true
+	bubaoProfileState.recheck = false
+	bubaoProfileState.Unlock()
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[bubao] profile briefing refresh panicked: %v", r)
+			}
+			a.finishBubaoProfileBriefingRun()
+		}()
+		briefing, err := a.bubaoProfileBriefingNow()
+		if err != nil {
+			log.Printf("[bubao] profile briefing refresh: %v", err)
+			return
+		}
+		if briefing == nil || len(briefing.Suggestions) == 0 {
+			return
+		}
+		a.emitEvent(EventBubaoProfileBriefing, briefing)
+	}()
+}
+
+func (a *App) finishBubaoProfileBriefingRun() {
+	bubaoProfileState.Lock()
+	recheck := bubaoProfileState.recheck
+	bubaoProfileState.running = false
+	bubaoProfileState.recheck = false
+	bubaoProfileState.Unlock()
+	if recheck && a != nil && a.ctx != nil {
+		a.refreshBubaoProfileBriefingAsync()
+	}
+}
+
+// bubaoProfileRefreshFn is wired in init() to avoid a Go package-variable
+// initialization cycle between bubaoProfileProjectsSource and LoadConfig/Sync.
+var bubaoProfileRefreshFn func(*App)
+
+func init() {
+	bubaoProfileRefreshFn = func(a *App) {
+		a.refreshBubaoProfileBriefingAsync()
+	}
+}
+
+// notifyProfileConsumersChanged tells downstream UI surfaces and Bubao's
+// cached briefing card that the desktop profile or its mode has changed.
+func (a *App) notifyProfileConsumersChanged() {
+	if a == nil {
+		return
+	}
+	a.emitEvent(EventUserProfileUpdated, map[string]any{
+		"mode": user.ResolveProfileMode(),
 	})
+	if bubaoProfileRefreshFn != nil {
+		bubaoProfileRefreshFn(a)
+	}
 }
 
 // bubaoProfileBriefingNow reads the profile and makes the card.

@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
@@ -477,41 +476,35 @@ func bubaoProfileProjectHasValue(project BubaoProfileProject, value string) bool
 
 // bubaoProfileTextHasValue 说文本里有没有这条取值。
 //
-// 带拉丁字母的取值按**词边界**匹配：「Go」不该命中「Google」。
+// 首尾为 ASCII 词字符的取值按**词边界**匹配（纯拉丁如「Go」、中英混排如
+// 「Go 后端」「用 Go」均生效，避免命中「Google」「Django 后端」；而「C++」
+// 末尾是符号，仍可命中「C++20」）。
 func bubaoProfileTextHasValue(text string, value string) bool {
 	text = strings.TrimSpace(text)
 	value = strings.TrimSpace(value)
 	if text == "" || value == "" {
 		return false
 	}
-	if !bubaoProfileASCIIWord(value) {
-		return strings.Contains(strings.ToLower(text), strings.ToLower(value))
+	target := []rune(strings.ToLower(value))
+	needLeft := bubaoProfileWordRune(target[0])
+	needRight := bubaoProfileWordRune(target[len(target)-1])
+	if !needLeft && !needRight {
+		return strings.Contains(strings.ToLower(text), string(target))
 	}
 	runes := []rune(strings.ToLower(text))
-	target := []rune(strings.ToLower(value))
 	for i := 0; i+len(target) <= len(runes); i++ {
 		if string(runes[i:i+len(target)]) != string(target) {
 			continue
 		}
-		if i > 0 && bubaoProfileWordRune(runes[i-1]) {
+		if needLeft && i > 0 && bubaoProfileWordRune(runes[i-1]) {
 			continue
 		}
-		if i+len(target) < len(runes) && bubaoProfileWordRune(runes[i+len(target)]) {
+		if needRight && i+len(target) < len(runes) && bubaoProfileWordRune(runes[i+len(target)]) {
 			continue
 		}
 		return true
 	}
 	return false
-}
-
-// bubaoProfileASCIIWord 说这个取值是不是纯拉丁词。
-func bubaoProfileASCIIWord(value string) bool {
-	for _, r := range value {
-		if r > unicode.MaxASCII {
-			return false
-		}
-	}
-	return true
 }
 
 // bubaoProfileWordRune 说这个字符是不是词内字符。

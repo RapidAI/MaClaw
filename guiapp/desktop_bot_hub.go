@@ -2564,6 +2564,15 @@ func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase str
 	resp.RunID = deliveryID
 	resp.Conversation = strings.TrimSpace(result.Session)
 	resp.RoutedVia, resp.RoutedTitle = result.RoutedVia, result.RoutedTitle
+	if err == nil {
+		// Sync settles (status / reply / discuss / stop) never get a Hub
+		// RunID, so nameAdmittedDesktopRun never fires. Mark the outbox
+		// admitted here; otherwise the page keeps 「尚未确认送达，任务还
+		// 没有执行。」 forever on every short turn Hub answered inline.
+		// Async turns already marked admitted when the run was named —
+		// this call is idempotent for them.
+		a.desktopBotOutboxMarkAdmitted(botID, requestID)
+	}
 	emitted := a.emitAIAssistantResponse(requestID, resp)
 	if err == nil && emitted && deliveryID != "" {
 		noteDesktopRunShown(botID, deliveryID)

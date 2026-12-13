@@ -1,11 +1,12 @@
 // Package guiapp implements the persistent desktop-bot outbox.
 //
 // A desktop-bot turn moves through three states: local (composed, not yet
-// sent), synced (sent, waiting for Hub to admit), and admitted (Hub named its
-// run id). Only an admitted turn is real: a send that was never acknowledged
-// must not look like it executed. This file keeps every send that has not yet
-// been admitted in a durable file so the page can show it as still-to-deliver
-// across a restart, and so the user can retry it explicitly.
+// sent), synced (sent, waiting for Hub to admit), and admitted (Hub named a
+// run, or finishDesktopBotTask settled a sync answer without a run id). Only
+// an admitted turn is real: a send that was never acknowledged must not look
+// like it executed. This file keeps every send that has not yet been admitted
+// in a durable file so the page can show it as still-to-deliver across a
+// restart, and so the user can retry it explicitly.
 package guiapp
 
 import (
@@ -19,22 +20,28 @@ import (
 	"time"
 )
 
+// desktopBotOutboxAdmittedKeep is how long an admitted row stays on disk for
+// reconcile. Past that it is pruned: the bubble already shows admitted, and
+// an unbounded file of every historical turn is not useful.
+const desktopBotOutboxAdmittedKeep = 7 * 24 * time.Hour
+
 // DesktopBotOutboxItem is one unsent/unadmitted turn. It persists until Hub
 // admits it (state=admitted) or the user retries (status moves back to the
 // send path). A non-empty Failed means the delivery hit a hard error and is
 // surfaced as retryable rather than silently dropped.
 type DesktopBotOutboxItem struct {
 	Key        string `json:"key"`
-	ID         string `json:"id"`          // messageId used by the chat bubble
+	ID         string `json:"id"`            // messageId used by the chat bubble
 	BotID      string `json:"bot_id"`
 	UserID     string `json:"user_id"`
 	Text       string `json:"text"`
-	Status     string `json:"status"`      // queued | admitted | failed
-	Failed     string `json:"failed"`      // last delivery error, empty while queued
-	Retryable  bool   `json:"retryable"`   // failure is a transport/timeout, retry is safe
-	CreatedAt  int64  `json:"created_at"`  // unix ms
+	Phase      string `json:"phase"`         // original send phase; relaunch must keep it
+	Status     string `json:"status"`        // queued | admitted | failed
+	Failed     string `json:"failed"`        // last delivery error, empty while queued
+	Retryable  bool   `json:"retryable"`     // failure is a transport/timeout, retry is safe
+	CreatedAt  int64  `json:"created_at"`    // unix ms
 	Dispatched int64  `json:"dispatched_at"` // unix ms, 0 until Hub admitted
-	UpdatedAt  int64  `json:"updated_at"`  // unix ms
+	UpdatedAt  int64  `json:"updated_at"`    // unix ms
 }
 
 // desktopBotOutboxKey builds the per-message durable key from the turn's
@@ -92,6 +99,8 @@ func (a *App) desktopBotOutboxInit() {
 		log_desktop_bot_outbox("decode failed", err)
 		return
 	}
+	now := time.Now().UnixMilli()
+	keepAfter := now - desktopBotOutboxAdmittedKeep.Milliseconds()
 	desktopBotOutboxMu.Lock()
 	defer desktopBotOutboxMu.Unlock()
 	for i := range items {
@@ -101,6 +110,18 @@ func (a *App) desktopBotOutboxInit() {
 		}
 		if it.Status != "admitted" && it.Status != "failed" {
 			it.Status = "queued"
+		}
+		// Drop aged admitted rows: they only existed so a restart could
+		// re-paint delivery='admitted'. Past the keep window the bubble
+		// already owns that state in the transcript.
+		if it.Status == "admitted" {
+			stamp := it.Dispatched
+			if stamp == 0 {
+				stamp = it.UpdatedAt
+			}
+			if stamp > 0 && stamp < keepAfter {
+				continue
+			}
 		}
 		copied := it
 		desktopBotOutboxItems[it.Key] = &copied
@@ -150,31 +171,40 @@ func (a *App) desktopBotOutboxPersist() {
 }
 
 // desktopBotOutboxSeed records a send that is about to go out. It is keyed by
-// the request id so a later admit finds the same row.
-func (a *App) desktopBotOutboxSeed(botID, userID, requestID, text string) {
+// the request id so a later admit finds the same row. phase is stored so a
+// later RelaunchDesktopBotOutbox sends the same phase the person originally
+// chose (plan/execute/chat), not a hard-coded "chat".
+func (a *App) desktopBotOutboxSeed(botID, userID, requestID, text, phase string) {
 	botID = strings.TrimSpace(botID)
 	key := desktopBotOutboxKey(requestID)
 	if botID == "" || key == "" {
 		return
 	}
 	now := time.Now().UnixMilli()
+	phase = strings.TrimSpace(phase)
 	desktopBotOutboxMu.Lock()
 	it := desktopBotOutboxItems[key]
 	if it == nil {
-		it = &DesktopBotOutboxItem{Key: key, ID: requestID, BotID: botID, UserID: strings.TrimSpace(userID), Text: text, CreatedAt: now}
+		it = &DesktopBotOutboxItem{Key: key, ID: requestID, BotID: botID, UserID: strings.TrimSpace(userID), Text: text, Phase: phase, CreatedAt: now}
 		desktopBotOutboxItems[key] = it
 	}
 	it.Status = "queued"
 	it.Failed = ""
 	it.Retryable = false
+	it.Text = text
+	if phase != "" {
+		it.Phase = phase
+	}
 	it.UpdatedAt = now
 	a.desktopBotOutboxSave()
 	desktopBotOutboxMu.Unlock()
 	a.emitDesktopBotOutbox()
 }
 
-// desktopBotOutboxMarkAdmitted flips a queued item to admitted once Hub names
-// the run. This is the only path that makes a delivery real.
+// desktopBotOutboxMarkAdmitted flips a queued item to admitted once the turn
+// is real: either Hub named a run (async) or finishDesktopBotTask settled a
+// sync answer without a run id (status / reply / discuss / stop). This is
+// the only path that makes a delivery real.
 func (a *App) desktopBotOutboxMarkAdmitted(botID, requestID string) {
 	key := desktopBotOutboxKey(requestID)
 	if key == "" {
@@ -286,7 +316,7 @@ func (a *App) RelaunchDesktopBotOutbox(requestID string) error {
 	}
 	desktopBotOutboxMu.Lock()
 	it := desktopBotOutboxItems[key]
-	var text, botID string
+	var text, botID, phase string
 	if it != nil {
 		if it.Status == "admitted" {
 			desktopBotOutboxMu.Unlock()
@@ -296,7 +326,7 @@ func (a *App) RelaunchDesktopBotOutbox(requestID string) error {
 			desktopBotOutboxMu.Unlock()
 			return fmt.Errorf("turn is not retryable: %s", it.Failed)
 		}
-		text, botID = it.Text, it.BotID
+		text, botID, phase = it.Text, it.BotID, strings.TrimSpace(it.Phase)
 		it.Status = "queued"
 		it.Failed = ""
 		it.UpdatedAt = time.Now().UnixMilli()
@@ -305,6 +335,9 @@ func (a *App) RelaunchDesktopBotOutbox(requestID string) error {
 	desktopBotOutboxMu.Unlock()
 	if botID == "" || text == "" {
 		return fmt.Errorf("nothing to retry")
+	}
+	if phase == "" {
+		phase = "chat"
 	}
 	a.emitDesktopBotOutbox()
 	// Re-run the same send path; the request id stays stable so a duplicate
@@ -315,7 +348,7 @@ func (a *App) RelaunchDesktopBotOutbox(requestID string) error {
 		sessionKey = desktopBotLocalSessionKey(userID, botID)
 	}
 	go func() {
-		a.finishDesktopBotTask(requestID, sessionKey, botID, text, "chat")
+		a.finishDesktopBotTask(requestID, sessionKey, botID, text, phase)
 	}()
 	return nil
 }
@@ -341,7 +374,9 @@ func isDesktopBotRetryableErr(err error) bool {
 
 // DesktopBotSetOutboxStatus lets the page flag a bubble's delivery state when
 // it knows more than the durable store does (for example a deferred response
-// it just received). It never writes admitted itself: only the admit path does.
+// it just received, or a heal of a pre-fix sync settle that left the row
+// queued under an already-answered bubble). Admitted is allowed only as that
+// heal: the normal admit path is still desktopBotOutboxMarkAdmitted.
 func (a *App) DesktopBotSetOutboxStatus(requestID, status, failure string) error {
 	requestID = strings.TrimSpace(requestID)
 	status = strings.TrimSpace(status)
@@ -359,6 +394,17 @@ func (a *App) DesktopBotSetOutboxStatus(requestID, status, failure string) error
 		}
 		desktopBotOutboxMu.Unlock()
 		a.emitDesktopBotOutbox()
+		return nil
+	case "admitted":
+		// Heal path: the page already shows a settled answer for this request
+		// id, so the durable row must stop offering 「尚未确认送达」/retry.
+		botID := ""
+		desktopBotOutboxMu.Lock()
+		if it := desktopBotOutboxItems[desktopBotOutboxKey(requestID)]; it != nil {
+			botID = it.BotID
+		}
+		desktopBotOutboxMu.Unlock()
+		a.desktopBotOutboxMarkAdmitted(botID, requestID)
 		return nil
 	case "failed":
 		a.desktopBotOutboxMarkFailed(requestID, failure, isDesktopBotRetryableErr(fmt.Errorf("%s", failure)))

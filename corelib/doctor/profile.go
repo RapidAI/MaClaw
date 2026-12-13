@@ -89,7 +89,7 @@ func ProfileCheckAt(baseDir string) Check {
 	// profile_model_budget.json，避免离线额度计数在进程重启后不可见。
 	now := time.Now()
 	localUsed := user.DefaultModelCallBudget.UsedTodayTotal(now)
-	if persisted := user.ReadPersistedModelCallBudget(filepath.Join(baseDir, user.ModelCallBudgetFilename), now); persisted > localUsed {
+	if persisted := user.ReadPersistedModelCallBudget(profileModelBudgetPath(baseDir), now); persisted > localUsed {
 		localUsed = persisted
 	}
 	// 跨零点要清：昨天用满 9 次，今天诊断里不能还显示 9 次（§18.2 的反馈
@@ -290,6 +290,15 @@ func profileShadowLogPath(baseDir string) string {
 		return ""
 	}
 	return filepath.Join(dir, user.ShadowLogFileName)
+}
+
+// profileModelBudgetPath 是离线额度兜底计数的落盘位置（`<base>/data/profile_model_budget.json`）。
+func profileModelBudgetPath(baseDir string) string {
+	dir := profileDataDir(baseDir)
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, user.ModelCallBudgetFilename)
 }
 
 // profileDataDir 是本机的数据目录（`<base>/data`）。

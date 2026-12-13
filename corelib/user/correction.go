@@ -111,7 +111,7 @@ func DetectCorrections(msg string) []Correction {
 		if dimension == "" {
 			continue
 		}
-		out = append(out, Correction{Dimension: dimension, Value: value})
+		out = appendUniqueCorrection(out, Correction{Dimension: dimension, Value: value})
 	}
 	// 否定句：立场与「就这一次」都要**按小句**看（§17.1）。
 	standing := false
@@ -151,7 +151,7 @@ func DetectCorrections(msg string) []Correction {
 			// 否定句：对象认得出是哪条偏好就写那条（「别问我」→ 办事偏好），
 			// 认不出就是雷区。
 			if dimension, value := resolveCorrectionValue(object, true); dimension != "" {
-				out = append(out, Correction{Dimension: dimension, Value: value})
+				out = appendUniqueCorrection(out, Correction{Dimension: dimension, Value: value})
 				continue
 			}
 			// 雷区对象：标记**前面**才是那件事时（「以后那种报告就别再给我弄
@@ -169,10 +169,19 @@ func DetectCorrections(msg string) []Correction {
 				// 一两个字多半是口气话（「不要急」），不写。
 				continue
 			}
-			out = append(out, Correction{Dimension: DimensionTaboos, Value: object})
+			out = appendUniqueCorrection(out, Correction{Dimension: DimensionTaboos, Value: object})
 		}
 	}
 	return out
+}
+
+func appendUniqueCorrection(out []Correction, item Correction) []Correction {
+	for _, existing := range out {
+		if existing.Dimension == item.Dimension && strings.EqualFold(existing.Value, item.Value) {
+			return out
+		}
+	}
+	return append(out, item)
 }
 
 // unbanRules 是**明说解禁**的那几条。
@@ -435,7 +444,7 @@ func splitCorrectionClauses(msg string) []string {
 // 被标记吃剩的「用」，去掉句尾的语气词。
 func cleanCorrectionObject(object string) string {
 	object = strings.TrimSpace(object)
-	if cut := strings.IndexAny(object, "，,。；;\n"); cut >= 0 {
+	if cut := strings.IndexAny(object, "，,。；;！!？?\n"); cut >= 0 {
 		object = object[:cut]
 	}
 	object = strings.TrimSpace(object)
@@ -482,13 +491,17 @@ func resolveCorrectionValue(object string, suffixOnly bool) (string, string) {
 			case DimensionToolPreferences:
 				candidate = normalizeToolName(keyword)
 			}
-			// 比较用**归一后**的候选值：「以后用 python」要能认成「Python」
-			// （§19.3：工具名与语言名归一，`vim` 与 `Vim` 是同一个值）。拿原始
-			// keyword 比，大小写一差就整条丢掉 —— 用户明说的话没有粘性。
-			if !correctionValueMatches(object, candidate, suffixOnly) {
+			// 原始别名（vscode / IDEA / Golang / Visual Studio Code）与归一值
+			// （VS Code / IntelliJ / Go）都要能命中，最终写入归一值（§19.3）。
+			matched := ""
+			if correctionValueMatches(object, keyword, suffixOnly) {
+				matched = keyword
+			} else if candidate != keyword && correctionValueMatches(object, candidate, suffixOnly) {
+				matched = candidate
+			} else {
 				continue
 			}
-			length := len([]rune(candidate))
+			length := len([]rune(matched))
 			if length > bestLength {
 				bestDimension, bestValue, bestLength = rule.dimension, candidate, length
 			}
@@ -499,7 +512,9 @@ func resolveCorrectionValue(object string, suffixOnly bool) (string, string) {
 
 // correctionValueMatches 说对象跟这个关键词说的是一件事。
 //
-// 肯定句：关键词是对象的头（「Go 写服务」←「Go」）。
+// 肯定句：关键词是对象的头（「Go 写服务」←「Go」）；带拉丁字母的关键词
+// 须落在词边界上，避免「Google Docs」误锁定 Go、「WordPress」误锁定 Word、
+// 「pipeline」误锁定 pip。
 // 否定句：对象是关键词的尾（「问我」←「别问我」）—— 但不能整个相等：
 // 「不要 PDF」里的「PDF」是**不**要，不是要。
 func correctionValueMatches(object string, keyword string, suffixOnly bool) bool {
@@ -530,7 +545,17 @@ func correctionValueMatches(object string, keyword string, suffixOnly bool) bool
 	// 大小写不敏感：「以后用 python」要能认成「Python」（§19.3：工具名与
 	// 语言名归一，`vim` 与 `Vim` 是同一个值）。大小写一差就整条丢掉 ——
 	// 用户明说的话粘不粘得住，取决于他打不打大写。
-	return strings.HasPrefix(strings.ToLower(object), strings.ToLower(keyword))
+	lowerObject := strings.ToLower(object)
+	lowerKeyword := strings.ToLower(keyword)
+	if !strings.HasPrefix(lowerObject, lowerKeyword) {
+		return false
+	}
+	if hasASCIILetter(lowerKeyword) &&
+		!isWordBoundaryChar(lowerKeyword[len(lowerKeyword)-1]) &&
+		len(lowerObject) > len(lowerKeyword) {
+		return isWordBoundaryChar(lowerObject[len(lowerKeyword)])
+	}
+	return true
 }
 
 // negationPrefixedKeyword 说这个关键词本身带否定词。

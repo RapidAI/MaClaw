@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -20,8 +21,38 @@ const (
 // ProfileModeEnvVar 是总开关的环境变量名。
 const ProfileModeEnvVar = "MACLAW_PROFILE"
 
+var configuredProfileMode atomic.Value // stores string: "", "off", "shadow", "on"
+
+// SetConfiguredProfileMode installs the user-configured profile mode loaded
+// from AppConfig. An explicit MACLAW_PROFILE environment variable still takes
+// precedence as an operator override / kill-switch.
+func SetConfiguredProfileMode(mode string) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case ProfileModeOff:
+		configuredProfileMode.Store(ProfileModeOff)
+	case ProfileModeShadow:
+		configuredProfileMode.Store(ProfileModeShadow)
+	case ProfileModeOn:
+		configuredProfileMode.Store(ProfileModeOn)
+	default:
+		configuredProfileMode.Store("")
+	}
+}
+
+// ProfileModeFromEnv reports whether MACLAW_PROFILE is explicitly set to a
+// recognized mode in the process environment.
+func ProfileModeFromEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(ProfileModeEnvVar))) {
+	case ProfileModeOff, ProfileModeShadow, ProfileModeOn:
+		return true
+	default:
+		return false
+	}
+}
+
 // ResolveProfileMode 解析当前模式。
 //
+// 优先级：环境变量 MACLAW_PROFILE > AppConfig 持久化配置 > 默认 shadow。
 // 默认 shadow：画像抽取是 LLM 推断，推断错了没人能一眼看出来。
 // shadow 跑一段时间能拿到「它会注入什么」的对照记录，确认没问题再切 on（D33）。
 func ResolveProfileMode() string {
@@ -30,9 +61,16 @@ func ResolveProfileMode() string {
 		return ProfileModeOff
 	case ProfileModeOn:
 		return ProfileModeOn
-	default:
+	case ProfileModeShadow:
 		return ProfileModeShadow
 	}
+	if v, ok := configuredProfileMode.Load().(string); ok {
+		switch v {
+		case ProfileModeOff, ProfileModeOn, ProfileModeShadow:
+			return v
+		}
+	}
+	return ProfileModeShadow
 }
 
 // ProfileModeCollects 说画像要不要照常采集与存储。

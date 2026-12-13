@@ -562,6 +562,265 @@
 
   // ---------- 看得懂的设置页 ----------
 
+  // Dimension display must honor cleared_at / value_cleared_at the same way
+  // ParseProfileSyncDocument does for Hub inject — otherwise settings/chips
+  // keep showing preferences the person already cleared.
+  //
+  // Go encoding/json emits RFC3339Nano (up to 9 fractional digits). Trim to
+  // milliseconds before Date.parse so a re-confirmed dim is not mistaken for
+  // still-cleared when the stamp cannot be parsed.
+  root.mbotProfileParseTime = function (raw) {
+    var s = String(raw || "").trim();
+    if (!s) return NaN;
+    s = s.replace(/(\.\d{3})\d+/, "$1");
+    return Date.parse(s);
+  };
+
+  root.mbotProfileDimIsCleared = function (dim) {
+    if (!dim || typeof dim !== "object") return true;
+    if (!dim.cleared_at) return false;
+    if (!dim.updated_at) return true;
+    var cleared = root.mbotProfileParseTime(dim.cleared_at);
+    if (isNaN(cleared)) return false; // bad tombstone stamp → fail open (show)
+    var updated = root.mbotProfileParseTime(dim.updated_at);
+    if (isNaN(updated)) return true;
+    return !(updated > cleared);
+  };
+
+  // value_updated_at mention time (exact / case-insensitive). Zero → NaN so a
+  // bare dim.updated_at cannot resurrect every tombstoned value.
+  root.mbotProfileValueMentionTime = function (dim, text) {
+    var table = dim && dim.value_updated_at;
+    if (!table || typeof table !== "object") return NaN;
+    if (table[text] != null) return root.mbotProfileParseTime(table[text]);
+    var lower = String(text || "").trim().toLowerCase();
+    for (var key in table) {
+      if (!Object.prototype.hasOwnProperty.call(table, key)) continue;
+      if (String(key || "").trim().toLowerCase() === lower) {
+        return root.mbotProfileParseTime(table[key]);
+      }
+    }
+    return NaN;
+  };
+
+  // Tombstone keys are valueMatchKey results: raw text for most dims, but
+  // taboo keys are folded keywords (TabooObjectKeyword) — exact phrase match
+  // alone would keep showing / filtering with a lifted taboo.
+  root.mbotProfileDimValueTombstoned = function (dim, text, dimName) {
+    var tombs = dim && dim.value_cleared_at;
+    if (!tombs || typeof tombs !== "object") return false;
+    var lower = String(text || "").trim().toLowerCase();
+    if (!lower) return false;
+    var mentioned = root.mbotProfileValueMentionTime(dim, text);
+    var isTaboo = dimName === "taboos";
+    for (var key in tombs) {
+      if (!Object.prototype.hasOwnProperty.call(tombs, key)) continue;
+      var k = String(key || "").trim().toLowerCase();
+      if (!k) continue;
+      var hit = k === lower;
+      if (!hit && isTaboo && k.length >= 2 && lower.indexOf(k) >= 0) hit = true;
+      if (!hit) continue;
+      var tombAt = root.mbotProfileParseTime(tombs[key]);
+      if (!isNaN(mentioned) && !isNaN(tombAt) && mentioned > tombAt) continue;
+      return true;
+    }
+    return false;
+  };
+
+  root.mbotProfileDimLiveValues = function (dim, dimName) {
+    if (root.mbotProfileDimIsCleared(dim)) return [];
+    var out = [];
+    // When values[] is present, it is the authority (ParseProfileSyncDocument
+    // rebuilds value from kept entries). Do not fall back to a stale `value`
+    // after every listed entry was tombstoned.
+    var hasValuesList = Array.isArray(dim.values) && dim.values.length > 0;
+    if (hasValuesList) {
+      for (var i = 0; i < dim.values.length; i++) {
+        var text = String(dim.values[i] || "").trim();
+        if (!text || root.mbotProfileDimValueTombstoned(dim, text, dimName)) continue;
+        if (out.indexOf(text) < 0) out.push(text);
+      }
+      return out;
+    }
+    var single = String(dim.value || "").trim();
+    if (single && !root.mbotProfileDimValueTombstoned(dim, single, dimName)) out.push(single);
+    return out;
+  };
+
+  // Fold a taboo phrase to the keyword chips should match against — same
+  // intent as corelib/user.TabooObjectKeyword (desktop Blocked list). Without
+  // this, "给我搞竞品分析" never contains-matches chip text "竞品分析报告".
+  root.mbotProfileTabooKeyword = function (phrase) {
+    var politeness = ["帮我", "给我", "替我", "我要"];
+    var pointers = ["那种", "这种", "这类", "此类"];
+    var verbs = [
+      "生成", "整理", "改用", "建立", "发布", "产出", "编写", "输出", "完成", "处理",
+      "执行", "操作", "准备", "解决", "增加", "改进", "发送", "提交", "撰写", "汇报",
+      "搞", "做", "写", "出", "改", "加", "提", "整", "弄", "用", "说", "问", "发", "建"
+    ];
+    var suffixes = ["生成", "写", "做", "搞", "弄", "发", "出", "建", "提", "整", "加", "改", "用", "说", "问"];
+    var trailers = ["了", "过", "着", "个", "份", "次", "篇", "套", "点", "些", "本", "张", "条", "台", "件", "项", "种", "批", "轮", "遍"];
+    var scopes = ["从今以后", "今后以后", "以后", "今后", "永远", "再也", "真的", "千万", "绝对", "务必", "每次都", "每次", "every time"];
+    var pronouns = ["我们", "我"];
+    var original = String(phrase || "").trim();
+    if (!original) return "";
+    function runeLen(s) { return Array.from(s).length; }
+    function trimPrefix(s, p) {
+      if (s.indexOf(p) !== 0) return null;
+      var next = s.slice(p.length).replace(/^\s+/, "");
+      return next ? next : null;
+    }
+    function trimSuffix(s, p) {
+      if (s.length < p.length || s.slice(-p.length) !== p) return null;
+      var next = s.slice(0, -p.length).replace(/\s+$/, "");
+      return next ? next : null;
+    }
+    function stripTrailer(s) {
+      var runes = Array.from(s);
+      var nums = "一二两三四五六七八九十几半";
+      if (runes.length >= 3 && nums.indexOf(runes[0]) >= 0) {
+        for (var t = 0; t < trailers.length; t++) {
+          if (trailers[t].length === 1 && runes[1] === trailers[t]) {
+            return runes.slice(2).join("").replace(/^\s+/, "");
+          }
+        }
+      }
+      for (var i = 0; i < trailers.length; i++) {
+        var next = trimPrefix(s, trailers[i]);
+        if (next) return next;
+      }
+      return s;
+    }
+    function stripPatient(s) {
+      for (var i = 0; i < pronouns.length; i++) {
+        if (s.indexOf(pronouns[i]) !== 0) continue;
+        for (var j = 0; j < politeness.length; j++) {
+          if (s.indexOf(politeness[j]) === 0) return s;
+        }
+        var next = s.slice(pronouns[i].length).replace(/^\s+/, "");
+        if (next.indexOf("的") === 0) next = next.slice(1).replace(/^\s+/, "");
+        return next;
+      }
+      return s;
+    }
+    function endsLatin(s) {
+      var runes = Array.from(s.replace(/\s+$/, ""));
+      for (var i = runes.length - 1; i >= 0; i--) {
+        var c = runes[i];
+        if (/[A-Za-z0-9_]/.test(c)) return true;
+        if (!/\s/.test(c)) return false;
+      }
+      return false;
+    }
+    function stripTrailing(s) {
+      var i, next;
+      for (i = 0; i < politeness.length; i++) {
+        next = trimSuffix(s, politeness[i]);
+        if (next) return next;
+      }
+      for (i = 0; i < pronouns.length; i++) {
+        next = trimSuffix(s, pronouns[i]);
+        if (next && !/(自|己)$/.test(next)) return next;
+      }
+      return s;
+    }
+    function stripScope(s) {
+      var i, next;
+      for (i = 0; i < scopes.length; i++) {
+        next = trimPrefix(s, scopes[i]);
+        if (next) return next;
+      }
+      for (i = 0; i < scopes.length; i++) {
+        next = trimSuffix(s, scopes[i]);
+        if (next) return next;
+      }
+      return s;
+    }
+    function stripPrefix(s, verbsUsed) {
+      var scoped = stripScope(s);
+      if (scoped !== s) return { text: scoped, verbs: 0 };
+      var i, next;
+      for (i = 0; i < politeness.length; i++) {
+        next = trimPrefix(s, politeness[i]);
+        if (next) return { text: next, verbs: 0 };
+      }
+      for (i = 0; i < pointers.length; i++) {
+        next = trimPrefix(s, pointers[i]);
+        if (next) return { text: next, verbs: 0 };
+      }
+      if (verbsUsed > 0) return { text: s, verbs: 0 };
+      for (i = 0; i < verbs.length; i++) {
+        next = trimPrefix(s, verbs[i]);
+        if (!next) continue;
+        next = stripPatient(stripTrailer(next));
+        if (runeLen(next) < 2) continue;
+        return { text: next, verbs: 1 };
+      }
+      return { text: s, verbs: 0 };
+    }
+    function stripSuffix(s) {
+      for (var i = 0; i < suffixes.length; i++) {
+        if (s.length < suffixes[i].length || s.slice(-suffixes[i].length) !== suffixes[i]) continue;
+        var head = s.slice(0, s.length - suffixes[i].length).replace(/\s+$/, "");
+        if (!endsLatin(head)) continue;
+        var next = trimSuffix(s, suffixes[i]);
+        if (next) return next;
+      }
+      return s;
+    }
+    var keyword = original;
+    var verbsUsed = 0;
+    for (var round = 0; round < 6; round++) {
+      var trimmed = stripTrailing(keyword);
+      var pref = stripPrefix(trimmed, verbsUsed);
+      verbsUsed += pref.verbs;
+      trimmed = stripSuffix(pref.text);
+      if (trimmed === keyword) break;
+      keyword = trimmed;
+    }
+    if (runeLen(keyword) < 2) return original;
+    return keyword;
+  };
+
+  // 空态建议 chips：跟 MobileBot suggestionChipsFromProfile 同一把尺子
+  // （current_goals → domain_expertise，雷区挡住的不要出）。
+  root.mbotSuggestionChipsFromProfile = function (doc, fallback) {
+    var base = Array.isArray(fallback) ? fallback.slice() : [];
+    var dims = doc && doc.dimensions;
+    if (!dims || typeof dims !== "object") return base;
+    var taboos = [];
+    var tabooLive = root.mbotProfileDimLiveValues(dims.taboos, "taboos");
+    for (var i = 0; i < tabooLive.length; i++) {
+      // Fold to keyword before contains-match (desktop Blocked list parity).
+      var kw = root.mbotProfileTabooKeyword(tabooLive[i]);
+      var t = String(kw || tabooLive[i] || "").trim().toLowerCase();
+      if (t) taboos.push(t);
+    }
+    function blocked(text) {
+      var lower = String(text || "").toLowerCase();
+      for (var j = 0; j < taboos.length; j++) {
+        if (taboos[j] && lower.indexOf(taboos[j]) >= 0) return true;
+      }
+      return false;
+    }
+    var out = [];
+    function take(key) {
+      if (out.length >= 3) return;
+      var live = root.mbotProfileDimLiveValues(dims[key], key);
+      for (var k = 0; k < live.length && out.length < 3; k++) {
+        var text = live[k];
+        if (!text || blocked(text) || out.indexOf(text) >= 0) continue;
+        out.push(text);
+      }
+    }
+    take("current_goals");
+    take("domain_expertise");
+    if (!out.length) {
+      return base.filter(function (item) { return !blocked(item); });
+    }
+    return out.slice(0, 3);
+  };
+
   // 接口里的字段名翻成人话。认不出来的就原样留着。
   root.mbotFieldLabel = function (key) {
     var labels = {

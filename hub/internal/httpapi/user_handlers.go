@@ -84,6 +84,31 @@ func authenticateViewerRequest(r *http.Request, identity *auth.IdentityService) 
 	return principal, nil
 }
 
+// authenticateViewerOrMbotSession accepts a Bearer viewer token or the Web MBot
+// HttpOnly cookie session. Profile sync is shared across desktop, MobileBot
+// (Bearer) and Web MBot (cookie); without the cookie fallback Web MBot gets 401
+// on /api/profile while /api/v1/bots already works.
+func authenticateViewerOrMbotSession(r *http.Request, identity *auth.IdentityService) (*auth.ViewerPrincipal, error) {
+	if identity == nil {
+		return nil, auth.ErrInvalidUserCredentials
+	}
+	if principal, err := authenticateViewerRequest(r, identity); err == nil && principal != nil {
+		return principal, nil
+	}
+	cookie, err := r.Cookie(mbotSessionCookie)
+	if err != nil || cookie == nil || strings.TrimSpace(cookie.Value) == "" {
+		return nil, auth.ErrInvalidUserCredentials
+	}
+	principal, err := identity.AuthenticateViewer(r.Context(), strings.TrimSpace(cookie.Value))
+	if err != nil || principal == nil {
+		return nil, auth.ErrInvalidUserCredentials
+	}
+	if mobileKnowledgeOwnerIsPurged(principal.TenantID, principal.UserID) {
+		return nil, auth.ErrInvalidUserCredentials
+	}
+	return principal, nil
+}
+
 func ListMachinesHandler(identity *auth.IdentityService, devices *device.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		principal, err := authenticateViewerRequest(r, identity)

@@ -108,6 +108,11 @@ func StripLocalPaths(dim Dimension) (Dimension, bool) {
 		}
 	}
 
+	if cleaned.DisplayValue() == "" {
+		cleaned.UserConfirmed = false
+		cleaned.Confidence = 0
+		cleaned.ValueUpdatedAt = nil
+	}
 	if cleaned.DisplayValue() == "" && len(cleaned.Evidence) == 0 && len(cleaned.ValueClearedAt) == 0 {
 		return cleaned, false
 	}

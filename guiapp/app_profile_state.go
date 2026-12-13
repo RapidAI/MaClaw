@@ -38,6 +38,11 @@ func (a *App) syncProfileState(ownerID string) {
 				}
 			}
 			if readErr == nil {
+				if isDesktop {
+					state.Dimensions = 0
+					state.Expired = 0
+					state.DimensionNames = nil
+				}
 				// 本机没有这个 owner 的画像 → 本机那半复位。以前那一个全局位只会
 				// 越置越真：删掉的画像在诊断里还「存在」（§19.93）。
 				state.SetProfileLocal(ownerID, false)

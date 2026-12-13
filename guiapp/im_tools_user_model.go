@@ -28,10 +28,10 @@ func (h *IMMessageHandler) profileOwnerID() string {
 		return ""
 	}
 	if ownerID := h.currentRuntimeOrLegacyPolicyOwnerID(); ownerID != "" {
-		return ownerID
+		return profileOwnerForHumanLayer(ownerID)
 	}
 	if ownerID := h.legacyLastUserID(); ownerID != "" {
-		return ownerID
+		return profileOwnerForHumanLayer(ownerID)
 	}
 	return desktopUserID
 }
@@ -53,7 +53,10 @@ func (h *IMMessageHandler) toolManageUserModel(args map[string]interface{}) stri
 	// 不例外。以前这里照常写盘，而推送被开关挡掉：本地改了、云端没有，
 	// 回执还说「已设置」—— 用户以为改成了，其实只有本机改了。
 	if !user.ProfileModeCollects() {
-		return "用户画像当前处于关闭状态（MACLAW_PROFILE=off），本操作未生效"
+		if user.ProfileModeFromEnv() {
+			return "用户画像当前处于关闭状态（MACLAW_PROFILE=off），本操作未生效"
+		}
+		return "用户画像当前处于关闭状态（可在「设置 → 用户数据」中开启），本操作未生效"
 	}
 
 	model := h.getUserModel(h.profileOwnerID())
@@ -138,6 +141,9 @@ func (h *IMMessageHandler) scheduleProfileSyncForModel(model *user.Model) {
 	}
 	h.app.syncProfileState(ownerID)
 	h.app.ScheduleProfileSync(ownerID)
+	if user.NormalizeOwnerID(ownerID) == user.DesktopOwnerID {
+		h.app.notifyProfileConsumersChanged()
+	}
 }
 
 // userModelCorrect sets a dimension to a user-confirmed value.

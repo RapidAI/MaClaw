@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/memory"
@@ -50,6 +51,8 @@ type UserProfileSnapshot struct {
 	OwnerID string `json:"owner_id"`
 	// Mode 是画像总开关：off / shadow / on（§18.1）。
 	Mode string `json:"mode"`
+	// ModeFromEnv 表示当前模式由环境变量 MACLAW_PROFILE 强制指定。
+	ModeFromEnv bool `json:"mode_from_env,omitempty"`
 	// StorePath 是画像存储文件在本机的位置。
 	StorePath string `json:"store_path"`
 	// Exists 表示本机确实有一份画像存储。
@@ -84,10 +87,11 @@ func (a *App) UserProfileSnapshot() (UserProfileSnapshot, error) {
 	}
 	ownerID := desktopUserID
 	snapshot := UserProfileSnapshot{
-		OwnerID:    ownerID,
-		Mode:       user.ResolveProfileMode(),
-		StorePath:  userProfileStorePath(a.userModelPath()),
-		Dimensions: []UserProfileDimensionView{},
+		OwnerID:     ownerID,
+		Mode:        user.ResolveProfileMode(),
+		ModeFromEnv: user.ProfileModeFromEnv(),
+		StorePath:   userProfileStorePath(a.userModelPath()),
+		Dimensions:  []UserProfileDimensionView{},
 	}
 	profile, ok, readErr := a.userProfileForRead(ownerID)
 	if readErr != nil {
@@ -149,6 +153,45 @@ func userProfileHubStatus() (string, string) {
 	default:
 		return "", ""
 	}
+}
+
+// SetUserProfileMode 持久化切换用户画像运行模式（on / shadow / off）。
+// 若环境变量 MACLAW_PROFILE 已显式设置，则返回错误（运维硬开关优先级更高）。
+func (a *App) SetUserProfileMode(mode string) (UserProfileSnapshot, error) {
+	if a == nil {
+		return UserProfileSnapshot{}, fmt.Errorf("app unavailable")
+	}
+	if user.ProfileModeFromEnv() {
+		return UserProfileSnapshot{}, fmt.Errorf("MACLAW_PROFILE environment variable overrides this setting")
+	}
+	normalized := strings.ToLower(strings.TrimSpace(mode))
+	switch normalized {
+	case user.ProfileModeOn, user.ProfileModeShadow, user.ProfileModeOff:
+	default:
+		return UserProfileSnapshot{}, fmt.Errorf("invalid profile mode: %s", strings.TrimSpace(mode))
+	}
+	if _, err := a.PatchConfigFields(map[string]interface{}{"user_profile_mode": normalized}); err != nil {
+		return UserProfileSnapshot{}, fmt.Errorf("save config: %w", err)
+	}
+	user.SetConfiguredProfileMode(normalized)
+	a.syncProfileState(desktopUserID)
+	if normalized != user.ProfileModeOff {
+		a.PullProfileInBackground(desktopUserID)
+		// off 期间积压在磁盘上的批量观察要在切回采集模式后立刻抽一遍，
+		// 不能等用户再聊满 10 轮才触发（§18.1：切回后照旧能被抽出来）。
+		go func() {
+			defer func() {
+				if r := recover(); r != nil {
+					fmt.Printf("[profile] mode-switch flush panicked: %v\n", r)
+				}
+			}()
+			if _, err := a.flushEvidenceBatch(desktopUserID, a.profileEvidenceSummarizer(desktopUserID)); err != nil {
+				fmt.Printf("[profile] mode-switch flush failed: %v\n", err)
+			}
+		}()
+	}
+	a.notifyProfileConsumersChanged()
+	return a.UserProfileSnapshot()
 }
 
 // ClearUserProfile 清空当前用户的画像，并返回清空后的实况。
@@ -218,6 +261,7 @@ func (a *App) ClearUserProfile() (UserProfileSnapshot, error) {
 	// 先触发（同步置 PendingPush=true）再采快照：这样返回的快照立刻反映
 	// 「同步中」，而不是滞后的旧状态。
 	a.pushClearedProfileToHub(ownerID, mode)
+	a.notifyProfileConsumersChanged()
 
 	snapshot, err := a.UserProfileSnapshot()
 	if err != nil {
@@ -252,6 +296,7 @@ func (a *App) ResetUserProfileDimension(dimension string) (UserProfileSnapshot, 
 	}
 	a.syncProfileState(ownerID)
 	a.pushClearedProfileToHub(ownerID, mode)
+	a.notifyProfileConsumersChanged()
 	return a.UserProfileSnapshot()
 }
 
@@ -293,6 +338,7 @@ func (a *App) RemoveUserProfileValue(dimension string, value string) (UserProfil
 		}
 		a.syncProfileState(ownerID)
 		a.pushClearedProfileToHub(ownerID, mode)
+		a.notifyProfileConsumersChanged()
 	}
 	return a.UserProfileSnapshot()
 }
@@ -355,6 +401,10 @@ func (a *App) clearMemoryProfileData(ownerID string) {
 }
 
 // pushClearedProfileToHub 在后台把「删过」推上云端。
+//
+// 同时纳入 profileSyncOwners 脏标记与失败尾随重投：若清除时 Hub 临时
+// 不可达，PendingPush 保持为真并在防抖窗口后自动重试，避免清除操作静默
+// 丢失在本地。
 func (a *App) pushClearedProfileToHub(ownerID string, mode string) {
 	if a == nil {
 		return
@@ -364,25 +414,72 @@ func (a *App) pushClearedProfileToHub(ownerID string, mode string) {
 		// 云端那份留着不动。
 		return
 	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	var pushGen uint64
+	alreadyPending := false
+	if ownerState := a.profileSyncStateFor(ownerID); ownerState != nil {
+		a.profileSyncMu.Lock()
+		ownerState.dirty = true
+		ownerState.generation++
+		pushGen = ownerState.generation
+		if ownerState.trailing != nil {
+			ownerState.trailing.Stop()
+			ownerState.trailing = nil
+		}
+		if ownerState.pending {
+			alreadyPending = true
+		} else {
+			ownerState.pending = true
+		}
+		a.profileSyncMu.Unlock()
+	}
 	// 先记下「有改动还没上云」：推是后台做的，用户在这几秒里点开设置，
 	// 看到的应该是「同步中」，不是「已同步」。
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.PendingPush = true
 	})
+	if alreadyPending {
+		// 同一 owner 已有在途推送：它的 defer 会看到 dirty=true 并自动补推，
+		// 避免两个并发 PUT 在云端互撞 409。
+		return
+	}
 	go func() {
 		status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
 		recordProfilePushOutcome(status, err)
+		succeeded := err == nil && status.Error == "" && status.LoggedIn
+		armRetry := false
+		pushAgain := false
+		if ownerState := a.profileSyncStateFor(ownerID); ownerState != nil {
+			a.profileSyncMu.Lock()
+			ownerState.pending = false
+			if succeeded {
+				ownerState.autoRetries = 0
+				if ownerState.generation == pushGen {
+					ownerState.dirty = false
+				} else if ownerState.dirty {
+					pushAgain = true
+				}
+			} else {
+				ownerState.dirty = true
+				ownerState.autoRetries++
+				armRetry = ownerState.autoRetries <= profileSyncMaxAutoRetries
+			}
+			a.profileSyncMu.Unlock()
+		}
 		a.publishProfilePendingPush()
+		if pushAgain {
+			a.scheduleProfilePush(ownerID)
+			return
+		}
+		if armRetry && (!testing.Testing() || profileSyncNetworkInTests) {
+			a.armProfileTrailingPush(ownerID)
+		}
 	}()
 }
 
 // recordProfilePushOutcome 把这一次推送的结果写进运行期的同步状态（§18.2）：
 // 推成了记时刻，失败了记原因 —— 设置页下一次读快照就能看见「云端那份删掉了
-// 没有」。
-//
-// 这里直接写 user.SyncState，不走 App 那条共享的路：那条路的参数正在改
-// （ownerID 被加进了签名），而这一条路要的就是这几个字段。画像清除这条路
-// 等它稳定下来是等不到的。
+// 没有」。失败时不覆盖 LastPushAt，避免设置页误判为「已同步」。
 func recordProfilePushOutcome(status ProfileSyncStatus, err error) {
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.HubReachable = err == nil && status.LoggedIn
@@ -397,8 +494,11 @@ func recordProfilePushOutcome(status ProfileSyncStatus, err error) {
 		if status.Revision != "" {
 			state.LastRevision = status.Revision
 		}
-		state.LastPushAt = time.Now()
-		state.LastSyncAt = time.Now()
+		if err == nil && status.Error == "" && status.LoggedIn {
+			now := time.Now()
+			state.LastPushAt = now
+			state.LastSyncAt = now
+		}
 	})
 }
 

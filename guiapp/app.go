@@ -257,10 +257,15 @@ type App struct {
 	processHooks        desktopProcessHooks
 	// mainWindowHidden suppresses startup recovery from revealing the main
 	// window during a companion-only launch.
-	mainWindowHidden    atomic.Bool
-	mainWindowHTMLReady atomic.Bool
-	mainWindowPending   atomic.Bool
-	domReadyFinished    atomic.Bool
+	mainWindowHidden atomic.Bool
+	// companionHidMainWindow records that the companion took over the screen
+	// from a visible main window: hiding the companion gives the workbench
+	// back. It stays false for a companion-only launch, whose main window is
+	// pending rather than displaced.
+	companionHidMainWindow atomic.Bool
+	mainWindowHTMLReady    atomic.Bool
+	mainWindowPending      atomic.Bool
+	domReadyFinished       atomic.Bool
 	// secondInstanceQueue holds launch handoffs that arrive before
 	// ServiceStartup finishes. The single-instance listener starts inside
 	// application.New — before the main window exists and before a.ctx is set —
@@ -4965,7 +4970,21 @@ func (a *App) MaximiseAndSaveGeometry() bool {
 }
 
 func (a *App) WindowHide() {
+	a.hideMainWindow()
+	if fa := a.ensureFloatingAssistant(); fa != nil {
+		fa.ShowFloatingButton()
+	}
+}
+
+// hideMainWindow hides the main workbench and keeps the taskbar/tray state in
+// step. The file companion uses it to swap itself in for the workbench without
+// surfacing the desktop pet, which belongs to the title-bar hide flow.
+func (a *App) hideMainWindow() {
 	a.mainWindowHidden.Store(true)
+	if a.processHooks.hideMainWindow != nil {
+		a.processHooks.hideMainWindow()
+		return
+	}
 	runtime.WindowHide(a.ctx)
 	// The taskbar button goes away with the window. The in-progress count
 	// usually does not change while the window is hidden, so the overlay
@@ -4974,9 +4993,6 @@ func (a *App) WindowHide() {
 	noteTaskbarBadgeWindowHidden()
 	if UpdateTrayVisibility != nil {
 		UpdateTrayVisibility(false)
-	}
-	if fa := a.ensureFloatingAssistant(); fa != nil {
-		fa.ShowFloatingButton()
 	}
 }
 func (a *App) SetFullscreen(fullscreen bool) {
@@ -7439,9 +7455,7 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 		evidenceTurnCounters.Delete(k)
 		return true
 	})
-	bubaoProfileState.Lock()
-	bubaoProfileState.briefing = nil
-	bubaoProfileState.Unlock()
+	a.resetBubaoProfileBriefingState()
 	resetRetireTaskUserModelSweep()
 	a.templateManager = nil
 	if a.projectTabSessionPersist != nil {
@@ -10453,6 +10467,18 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BootIntroSoundEnabled = &v
+		case "user_profile_mode":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			normalized := strings.ToLower(strings.TrimSpace(v))
+			switch normalized {
+			case "", user.ProfileModeOn, user.ProfileModeShadow, user.ProfileModeOff:
+				cfg.UserProfileMode = normalized
+			default:
+				return corelib.AppConfig{}, fmt.Errorf("invalid user_profile_mode: %s", v)
+			}
 		case "env_check_interval":
 			v, err := intField(key, value)
 			if err != nil {

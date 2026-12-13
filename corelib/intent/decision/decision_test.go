@@ -27,7 +27,7 @@ func testHeadScale(t *testing.T, tau, scale float64) string {
 		"per_task_actions": []string{"supplement", "change", "control"},
 		"abstain":          "undecided",
 		"dim":              dim,
-		"feature":          13,
+		"feature":          14,
 		"hidden":           2,
 		"temperature":      1.0,
 		"tau":              tau,
@@ -44,7 +44,7 @@ func testHeadScale(t *testing.T, tau, scale float64) string {
 				{0, 0, 0, 0},
 				{0, 0, 0, 0},
 			},
-			"mlp0_w": [][]float64{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+			"mlp0_w": [][]float64{{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
 			"mlp0_b": []float64{0, 0},
 			"mlp2_w": []float64{0, 0},
 			"mlp2_b": []float64{0},
@@ -223,7 +223,8 @@ func TestShippedHeadMatchesTheTrainer(t *testing.T) {
 	if headPath == "" {
 		t.Fatal("the parity fixture names no head")
 	}
-	m, err := LoadModel(headPath)
+	// the head the fixture was dumped from sits next to the fixture
+	m, err := LoadModel(filepath.Join("testdata", headPath))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +283,7 @@ func TestDecideLetsTheStateAndTheActionOverrideTheProbe(t *testing.T) {
 		"per_task_actions": []string{"supplement", "change", "control"},
 		"abstain":          "undecided",
 		"dim":              dim,
-		"feature":          13,
+		"feature":          14,
 		"hidden":           1,
 		"temperature":      1.0,
 		"tau":              0,
@@ -301,8 +302,8 @@ func TestDecideLetsTheStateAndTheActionOverrideTheProbe(t *testing.T) {
 				{0, 0, 0, 0},
 			},
 			// the correction reads f1 (slot 0) and the "change" one-hot
-			// (slot 6 + the index of change = 10)
-			"mlp0_w": [][]float64{{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0}},
+			// (slot 7 + the index of change = 11)
+			"mlp0_w": [][]float64{{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0}},
 			"mlp0_b": []float64{0},
 			"mlp2_w": []float64{6},
 			"mlp2_b": []float64{0},

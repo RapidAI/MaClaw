@@ -210,6 +210,23 @@
 - Main-window shutdown retires the companion automatically because both windows
   share one process. The retired `maclaw-lock-file-companion` lock is still cleaned
   up on upgrade so a stale file cannot block an old launch.
+- Opening the companion from the workbench (the 伴读 icon → `ShowFileCompanion`)
+  hands the screen to it: `hideMainWindowForFileCompanion` hides the main window
+  and arms `companionHidMainWindow`; dismissing the companion calls
+  `revealMainWindowAfterFileCompanion` once and gives the workbench back. The × is
+  a runtime hide, not a close (`HideOnClose`), so the restore listens to
+  `WindowClosing` (Alt+F4/native close) and to `WindowHide` — the latter is
+  skipped on macOS: it derives `WindowHide` from occlusion state, and a companion
+  merely covered by another app must not pop the workbench over it. The one-shot
+  flag makes the paired signals (close request, then hide) idempotent. A
+  companion-only launch never arms it (`mainWindowHidden` is already set), so
+  dismissing that companion keeps the main window pending. Any explicit
+  `revealMainWindow` (tray, pet, second instance) disarms the takeover: a visible
+  workbench is no longer a displaced one, so a later companion dismissal cannot
+  override that show/hide choice. `revealMainWindow`
+  carries the `UpdateTrayVisibility(true)` counterpart to `hideMainWindow`'s
+  false — without it `IsMainWindowVisible` stays false after a restore and later
+  notifications degrade to tray balloons.
 - The companion window is the SAME bundle as the main window; only the shell
   decides which one renders. `fileCompanionBootMiddleware` injects
   `window.__MACLAW_FILE_COMPANION__=true` into the companion window's

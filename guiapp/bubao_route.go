@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -391,6 +392,9 @@ func (a *App) BubaoAnalyzeIntent(req BubaoIntentRequest) BubaoIntentResult {
 	text := strings.TrimSpace(req.Text)
 	if text == "" && len(req.Files) == 0 {
 		return result
+	}
+	if text != "" && !testing.Testing() {
+		a.collectDesktopProfileEvidenceAsync(text)
 	}
 	digests := a.BubaoInspectFiles(BubaoInspectRequest{Files: req.Files})
 	digestText := bubaoRouteDigestText(digests)

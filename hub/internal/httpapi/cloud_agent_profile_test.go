@@ -140,4 +140,8 @@ func TestResolveProfileBudgetDayWindow(t *testing.T) {
 	if used := profileModelCallsUsedForDay(baseDir, principal, tomorrowStr); used != 2 {
 		t.Fatalf("profileModelCallsUsedForDay = %d, want 2", used)
 	}
+	viewForTomorrow := profileSyncViewFromMetaForDay(nil, false, principal, "desktop-user", baseDir, tomorrowStr)
+	if viewForTomorrow.ModelCallsToday != 2 {
+		t.Fatalf("profileSyncViewFromMetaForDay(tomorrow) ModelCallsToday = %d, want 2", viewForTomorrow.ModelCallsToday)
+	}
 }

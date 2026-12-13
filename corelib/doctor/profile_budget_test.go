@@ -3,6 +3,7 @@ package doctor
 // 本机兜底那份额度在诊断里看得见；Hub 那份与本机兜底那份是**同一份额度的两半**。
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -51,9 +52,39 @@ func TestProfileCheckAddsTheHubCountAndTheLocalFallback(t *testing.T) {
 		}
 	}
 
-	check := ProfileCheck()
+	check := ProfileCheckAt(t.TempDir())
 	used, ok := check.Detail["model_calls_today"].(int)
 	if !ok || used != 5 {
 		t.Fatalf("model_calls_today = %v, want 5 —— Hub 那 3 次与本机兜底那 2 次都要算进去", check.Detail["model_calls_today"])
+	}
+}
+
+// 独立 CLI doctor 进程未持有 GUI 内存计数时，必须从 <base>/data/profile_model_budget.json
+// 读出本机当日离线额度（与 GUI 落盘路径一致）。
+func TestProfileCheckReadsPersistedOfflineBudgetFromDataDir(t *testing.T) {
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+	user.DefaultModelCallBudget.Reset()
+	t.Cleanup(func() { user.DefaultModelCallBudget.Reset() })
+
+	base := t.TempDir()
+	budgetFile := filepath.Join(base, "data", user.ModelCallBudgetFilename)
+	writer := user.NewModelCallBudget()
+	writer.SetBackingFile(budgetFile)
+	now := time.Now()
+	for i := 0; i < 3; i++ {
+		if !writer.AllowAccount("email:cli@example.com", now) {
+			t.Fatalf("writer refused call %d", i+1)
+		}
+	}
+
+	check := ProfileCheckAt(base)
+	local, ok := check.Detail["local_model_calls_today"].(int)
+	if !ok || local != 3 {
+		t.Fatalf("local_model_calls_today = %v, want 3 (from %s)", check.Detail["local_model_calls_today"], budgetFile)
+	}
+	used, ok := check.Detail["model_calls_today"].(int)
+	if !ok || used != 3 {
+		t.Fatalf("model_calls_today = %v, want 3", check.Detail["model_calls_today"])
 	}
 }

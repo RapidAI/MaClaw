@@ -132,6 +132,7 @@ import {
     SendDesktopBotTaskTo,
     RelaunchDesktopBotOutbox,
     DesktopBotOutboxSnapshot,
+    DesktopBotSetOutboxStatus,
     MarkDesktopBotOutboxFailed,
     ShowItemInFolder,
     SetDesktopBotControl,
@@ -7025,6 +7026,17 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         changed = true;
                         return { ...item, delivery, deliveryRetryable: retryable, deliveryFailed: failedText, pending: false, failed: true };
                     }
+                    // Pre-fix sync settles left the durable row queued under
+                    // an already-answered bubble. Heal that row so the banner
+                    // clears and 「重试传送」 does not re-ask Hub the same
+                    // status question.
+                    const settledAnswer = !item.pending && !item.failed && !!(item.content || '').trim();
+                    if (status === 'queued' && settledAnswer) {
+                        void DesktopBotSetOutboxStatus(rid, 'admitted', '').catch(() => {});
+                        if (item.delivery === 'admitted') return item;
+                        changed = true;
+                        return { ...item, delivery: 'admitted' as DesktopBotDelivery, deliveryRetryable: false, deliveryFailed: '' };
+                    }
                     // queued / sent: still in transit, not done.
                     if (item.delivery === delivery && item.deliveryRetryable === retryable) return item;
                     changed = true;
@@ -11141,7 +11153,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                             ) : null}
                                         </div>
                                     ) : null}
-                                    {message.role === 'assistant' && message.delivery === 'sent' && !message.failed ? (
+                                    {/* Only while the bubble is still waiting. A settled
+                                        answer under delivery='sent' is the pre-fix sync
+                                        outbox gap — do not keep 「尚未确认送达」 on top of
+                                        a real reply (and do not offer a re-send of it). */}
+                                    {message.role === 'assistant' && message.delivery === 'sent' && !message.failed && !!message.pending ? (
                                         <div className="desktop-bot-chat__delivery desktop-bot-chat__delivery--pending" data-testid="desktop-bot-delivery-unconfirmed">
                                             <span className="desktop-bot-chat__delivery-text">{text.deliveryUnconfirmed}</span>
                                             <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-delivery-retry" onClick={() => { void retryDelivery(selected.id, message.id); }}>{text.deliveryRetry}</button>

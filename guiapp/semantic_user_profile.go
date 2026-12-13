@@ -2,11 +2,14 @@ package guiapp
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/tool"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
+
+var semanticUserProfileSecretKeyPattern = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])sk-[a-z0-9_-]{16,}`)
 
 const (
 	semanticTrustedUserProfileAdapter        = "semantic_manage_user_profile"
@@ -145,8 +148,11 @@ func semanticTrustedUserProfileResultProjection(text string) (string, error) {
 	if strings.Contains(text, "[voice_base64") || strings.Contains(text, "[file_base64") {
 		return "", fmt.Errorf("trusted_user_profile_delivery_token")
 	}
+	if semanticUserProfileSecretKeyPattern.MatchString(text) {
+		return "", fmt.Errorf("trusted_user_profile_secret_leaked")
+	}
 	lower := strings.ToLower(text)
-	for _, leaked := range []string{"sk-", "api_key", "llm_key", "llm_url"} {
+	for _, leaked := range []string{"api_key", "llm_key", "llm_url"} {
 		if strings.Contains(lower, leaked) {
 			return "", fmt.Errorf("trusted_user_profile_secret_leaked")
 		}

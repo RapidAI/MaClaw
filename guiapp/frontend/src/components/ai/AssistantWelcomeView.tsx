@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
+import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_OPEN_CREATE_CODING_TASK, type OpenCreateCodingTaskDetail } from "../../constants/events";
 import { resolvePrimaryFilledColors, type Theme } from "./aiAssistantPanelTheme";
 import type { ChatMessage } from "./useAIAssistant";
@@ -482,15 +483,29 @@ export function AssistantWelcomeView({
 
     useEffect(() => {
         let cancelled = false;
-        void (async () => {
+        const loadSuggestions = async () => {
             try {
                 const payload = await ProfileTaskSuggestions();
                 if (!cancelled && payload) setProfileTaskSuggestions(payload);
             } catch {
                 // Third layer stays: the fixed table is always there.
             }
-        })();
-        return () => { cancelled = true; };
+        };
+        void loadSuggestions();
+        let off: (() => void) | undefined;
+        try {
+            if (typeof EventsOn === "function") {
+                off = EventsOn("user-profile-updated", () => {
+                    void loadSuggestions();
+                });
+            }
+        } catch {
+            // Tests / environments without Wails runtime keep the initial fetch.
+        }
+        return () => {
+            cancelled = true;
+            if (typeof off === "function") off();
+        };
     }, []);
 
     /** Category order: the profile order first, the rest after it. Categories
@@ -1754,13 +1769,28 @@ export function AssistantWelcomeView({
                     {st(lang, "Quick tasks", "快捷任务")}
                 </h3>
                 <div className="awv-quick-tasks">
-                    {REFERENCE_QUICK_TASKS.map((task) => (
+                    {REFERENCE_QUICK_TASKS
+                        .filter((task) => !welcomeSuggestionBlocked({
+                            title: task.label,
+                            detail: task.labelEn,
+                            prompt: `${task.prompt} ${task.promptEn}`,
+                        }, referenceBlockedKeywords))
+                        .map((task) => (
                         <button
                             key={task.id}
                             type="button"
                             data-testid={`welcome-reference-quick-task-${task.id}`}
                             aria-label={st(lang, task.labelEn, task.label)}
-                            onClick={() => onPromptSelect(isZh ? task.prompt : task.promptEn, { title: st(lang, task.labelEn, task.label), tabId: "reference" })}
+                            onClick={() => {
+                                onPromptSelect(isZh ? task.prompt : task.promptEn, { title: st(lang, task.labelEn, task.label), tabId: "reference" });
+                                if (typeof RecordProfileFeedback === "function") {
+                                    void RecordProfileFeedback({
+                                        signal: "suggestion_accepted",
+                                        dimension: "current_goals",
+                                        value: task.label,
+                                    }).catch(() => {});
+                                }
+                            }}
                             style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 44, flex: "1 1 160px", padding: "9px 14px", borderRadius: 12, border: `1px solid ${t.fieldBorder}`, background: t.fieldBg, color: t.text, cursor: "pointer", fontSize: 13, fontWeight: 500, lineHeight: 1.3, fontFamily: "system-ui, -apple-system, sans-serif", textAlign: "left" }}
                         >
                             <WelcomePromptIcon name={task.icon} color={t.textMuted} />
@@ -1907,12 +1937,17 @@ export function AssistantWelcomeView({
                                 if (typeof RecordProfileFeedback === "function") {
                                     const feedbackClass = (card.class || "").trim();
                                     const feedbackValue = (card.title || "").trim();
-                                    if (feedbackClass || feedbackValue) {
+                                    if (feedbackClass) {
                                         void RecordProfileFeedback({
                                             signal: "suggestion_accepted",
                                             dimension: "work_patterns",
-                                            class: feedbackClass || undefined,
-                                            value: feedbackClass ? undefined : feedbackValue,
+                                            class: feedbackClass,
+                                        }).catch(() => {});
+                                    } else if (feedbackValue) {
+                                        void RecordProfileFeedback({
+                                            signal: "suggestion_accepted",
+                                            dimension: "current_goals",
+                                            value: feedbackValue,
                                         }).catch(() => {});
                                     }
                                 }
@@ -1931,7 +1966,16 @@ export function AssistantWelcomeView({
                             key={suggestion.id}
                             type="button"
                             data-testid={`welcome-reference-suggestion-${suggestion.id}`}
-                            onClick={() => onPromptSelect(isZh ? suggestion.prompt : suggestion.promptEn, { title: st(lang, suggestion.titleEn, suggestion.title), tabId: `reference-${referenceTaskCategory}` })}
+                            onClick={() => {
+                                onPromptSelect(isZh ? suggestion.prompt : suggestion.promptEn, { title: st(lang, suggestion.titleEn, suggestion.title), tabId: `reference-${referenceTaskCategory}` });
+                                if (typeof RecordProfileFeedback === "function") {
+                                    void RecordProfileFeedback({
+                                        signal: "suggestion_accepted",
+                                        dimension: "current_goals",
+                                        value: suggestion.title,
+                                    }).catch(() => {});
+                                }
+                            }}
                             className="mc-reference-suggestion-card"
                         >
                             <span className="mc-reference-suggestion-card__icon"><WelcomePromptIcon name={suggestion.icon} color={t.btnColor || "#2f80ed"} /></span>

@@ -2548,6 +2548,7 @@ export namespace corelib {
 	    chat_bubbles_enabled?: boolean;
 	    preview_auto_open?: boolean;
 	    boot_intro_sound_enabled?: boolean;
+	    user_profile_mode?: string;
 	    ssh_hosts?: SSHHostEntry[];
 	    knowledge_skill_token_budget: number;
 	    knowledge_vision_llm?: KnowledgeVisionLLMConfig;
@@ -2875,6 +2876,7 @@ export namespace corelib {
 	        this.chat_bubbles_enabled = source["chat_bubbles_enabled"];
 	        this.preview_auto_open = source["preview_auto_open"];
 	        this.boot_intro_sound_enabled = source["boot_intro_sound_enabled"];
+	        this.user_profile_mode = source["user_profile_mode"];
 	        this.ssh_hosts = this.convertValues(source["ssh_hosts"], SSHHostEntry);
 	        this.knowledge_skill_token_budget = source["knowledge_skill_token_budget"];
 	        this.knowledge_vision_llm = this.convertValues(source["knowledge_vision_llm"], KnowledgeVisionLLMConfig);
@@ -22285,6 +22287,7 @@ export namespace tool {
 	    label: string;
 	    value: string;
 	    values: Array<string>;
+	    multi_value: boolean;
 	    confidence: number;
 	    user_confirmed: boolean;
 	    expired: boolean;
@@ -22302,6 +22305,7 @@ export namespace tool {
 	        this.label = source["label"];
 	        this.value = source["value"];
 	        this.values = source["values"];
+	        this.multi_value = source["multi_value"];
 	        this.confidence = source["confidence"];
 	        this.user_confirmed = source["user_confirmed"];
 	        this.expired = source["expired"];
@@ -22314,6 +22318,7 @@ export namespace tool {
 	export class UserProfileSnapshot {
 	    owner_id: string;
 	    mode: string;
+	    mode_from_env?: boolean;
 	    store_path: string;
 	    exists: boolean;
 	    dimensions: Array<UserProfileDimensionView>;
@@ -22331,6 +22336,7 @@ export namespace tool {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.owner_id = source["owner_id"];
 	        this.mode = source["mode"];
+	        this.mode_from_env = source["mode_from_env"];
 	        this.store_path = source["store_path"];
 	        this.exists = source["exists"];
 	        this.dimensions = this.convertValues(source["dimensions"], UserProfileDimensionView);

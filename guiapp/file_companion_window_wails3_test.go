@@ -54,6 +54,76 @@ func TestFileCompanionDropBeforeUIReadyQueuesPaths(t *testing.T) {
 	}
 }
 
+func TestShowFileCompanionDisplacesTheWorkbench(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	var companionShown, mainHidden, mainShown int
+	app.processHooks.showWindow = func() { companionShown++ }
+	app.processHooks.hideMainWindow = func() { mainHidden++ }
+	app.processHooks.showMainWindow = func() { mainShown++ }
+
+	if err := app.ShowFileCompanion(); err != nil {
+		t.Fatal(err)
+	}
+	if companionShown != 1 {
+		t.Fatalf("companion shown = %d, want 1", companionShown)
+	}
+	if mainHidden != 1 || !app.mainWindowHidden.Load() {
+		t.Fatalf("main hidden calls = %d hidden = %v, want 1/true", mainHidden, app.mainWindowHidden.Load())
+	}
+
+	app.revealMainWindowAfterFileCompanion()
+	if mainShown != 1 || app.mainWindowHidden.Load() {
+		t.Fatalf("main shown = %d hidden = %v, want 1/false", mainShown, app.mainWindowHidden.Load())
+	}
+	// A close request and the hide it causes both report; only the first one
+	// may bring the workbench back.
+	app.revealMainWindowAfterFileCompanion()
+	if mainShown != 1 {
+		t.Fatalf("a repeated hide signal toggled the workbench again: shown=%d", mainShown)
+	}
+}
+
+func TestCompanionOnlyLaunchDoesNotTakeTheWorkbenchDown(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	// Launched as `MaClaw open-file …`: the main window is pending, not
+	// visible, and must not be promoted by the companion being dismissed.
+	app.mainWindowHidden.Store(true)
+	app.processHooks.showWindow = func() {}
+	var mainHidden, mainShown int
+	app.processHooks.hideMainWindow = func() { mainHidden++ }
+	app.processHooks.showMainWindow = func() { mainShown++ }
+
+	if err := app.ShowFileCompanion(); err != nil {
+		t.Fatal(err)
+	}
+	if mainHidden != 0 {
+		t.Fatalf("companion-only launch hid an already hidden main window: %d", mainHidden)
+	}
+	app.revealMainWindowAfterFileCompanion()
+	if mainShown != 0 {
+		t.Fatalf("companion-only launch promoted the pending workbench: %d", mainShown)
+	}
+}
+
+func TestDirectCompanionRevealLeavesTheWorkbenchAlone(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	var mainHidden int
+	app.processHooks.showWindow = func() {}
+	app.processHooks.hideMainWindow = func() { mainHidden++ }
+
+	// open-file / tray / notification paths reveal the window without going
+	// through ShowFileCompanion. They open the companion beside the workbench;
+	// only the 伴读 icon entry point takes the screen over.
+	app.revealFileCompanionWindow()
+
+	if mainHidden != 0 {
+		t.Fatalf("a direct companion reveal hid the workbench: %d", mainHidden)
+	}
+	if app.companionHidMainWindow.Load() {
+		t.Fatal("a direct companion reveal armed the workbench takeover")
+	}
+}
+
 func TestServiceStartupDarwinLatchDefersWithoutCompanionBackend(t *testing.T) {
 	app := &App{}
 	app.mainWindowHidden.Store(true)

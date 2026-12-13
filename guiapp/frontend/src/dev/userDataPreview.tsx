@@ -87,6 +87,7 @@ const wailsShim = new Proxy(
     {
         UserProfileSnapshot: async () => snapshots[variant] ?? richSnapshot,
         ClearUserProfile: async () => snapshots[variant] ?? richSnapshot,
+        SetUserProfileMode: async (mode: string) => ({ ...(snapshots[variant] as Record<string, unknown> ?? richSnapshot), mode }),
         SelectDataDir: async () => '',
         SetDataDir: async () => '',
     },

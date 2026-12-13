@@ -224,3 +224,41 @@ func TestCollectorAnalyzeAppliesCorrectionImmediately(t *testing.T) {
 		t.Fatalf("taboos = %v, want [Python]", profile.Taboos.Values)
 	}
 }
+
+func TestDetectCorrectionsRespectsLatinWordBoundaryAndAliases(t *testing.T) {
+	// 带拉丁字母的关键词须落在词边界上：Google Docs / WordPress / pipeline / GitLab / RustDesk
+	// 不能误匹配成 Go / Word / pip / Git / Rust 并被永久锁定为 user_confirmed。
+	for _, msg := range []string{
+		"以后用 Google Docs 写文档",
+		"以后用 WordPress 建站",
+		"以后用 pipeline 跑部署",
+		"以后用 GitLab 托管代码",
+		"以后用 RustDesk 远控",
+	} {
+		if got := DetectCorrections(msg); len(got) != 0 {
+			t.Errorf("DetectCorrections(%q) = %+v, want empty", msg, got)
+		}
+	}
+
+	// 词表里的别名（vscode / Visual Studio Code / IDEA / golang）以及紧接中文或标点
+	// 的词边界都应正确命中并落成归一值。
+	cases := []struct {
+		msg       string
+		dimension string
+		value     string
+	}{
+		{msg: "以后用 vscode 写代码", dimension: DimensionToolPreferences, value: "VS Code"},
+		{msg: "以后用 Visual Studio Code", dimension: DimensionToolPreferences, value: "VS Code"},
+		{msg: "以后用 IDEA 写服务", dimension: DimensionToolPreferences, value: "IntelliJ"},
+		{msg: "以后用 golang 写后端", dimension: DimensionPreferredLanguages, value: "Go"},
+		{msg: "以后用 Go写服务", dimension: DimensionPreferredLanguages, value: "Go"},
+		{msg: "以后用 C++20 写引擎", dimension: DimensionPreferredLanguages, value: "C++"},
+		{msg: "以后改用 Go！", dimension: DimensionPreferredLanguages, value: "Go"},
+	}
+	for _, tc := range cases {
+		got := DetectCorrections(tc.msg)
+		if len(got) != 1 || got[0].Dimension != tc.dimension || got[0].Value != tc.value {
+			t.Errorf("DetectCorrections(%q) = %+v, want [{%s %s}]", tc.msg, got, tc.dimension, tc.value)
+		}
+	}
+}

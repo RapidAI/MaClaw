@@ -38,7 +38,7 @@ const (
 	CosineReplaceAt   = 0.85
 
 	ProfileFullError   = "画像已有 100 条 / 4000 字。指出要合并的 id，或先 memory_forget。"
-	ProfileOffError    = "用户画像已关闭（MACLAW_PROFILE_MODE=off），未写入画像。"
+	ProfileOffError    = "用户画像已关闭（MACLAW_PROFILE=off），未写入画像。"
 	ForgetMissingError = "没有这条。先 memory_search 核对原文再忘记。"
 	HelperProfileError = "帮手不写画像。"
 	HelperPrivateError = "不读别的帮手。"

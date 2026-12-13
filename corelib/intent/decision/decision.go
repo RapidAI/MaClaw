@@ -342,12 +342,14 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 		}
 		f0 += us * float64(w[i])
 	}
-	// The state vector of the correction MLP: six cosines and a one-hot
-	// of the action the slot is for. The one-hot is what makes the
-	// correction a decision and not a score - "the utterance matches the
-	// running task" has to raise supplement and not raise new.
-	f := make([]float64, 0, 6+len(m.Actions))
-	f = append(f, 0, 0, 0, 0, 0, 0)
+	// The state vector of the correction MLP: six cosines, the action
+	// probe's own (bounded) opinion, and a one-hot of the action the slot
+	// is for. The one-hot is what makes the correction a decision and not
+	// a score - "the utterance matches the running task" has to raise
+	// supplement and not raise new. The bounded probe value lets the
+	// correction know how sure the probe was before it overrules it.
+	f := make([]float64, 0, 7+len(m.Actions))
+	f = append(f, 0, 0, 0, 0, 0, 0, 0)
 	if sl.TaskID != "" {
 		for _, tv := range taskVecs {
 			if tv.Task.ID != sl.TaskID {
@@ -387,6 +389,7 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 			break
 		}
 	}
+	f[6] = math.Tanh(f0 / 10.0)
 	for i := range m.Actions {
 		if i == ai {
 			f = append(f, 1)

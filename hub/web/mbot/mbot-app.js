@@ -130,6 +130,9 @@
     // Give the desktop watch back before the page goes back to the login
     // card, and take the workbench off the screen with it.
     stopPicture();
+    // Drop the previous account's profile chips so a re-login cannot flash
+    // the last person's goals as suggestions.
+    invalidateProfileChips();
     $("app").classList.add("hidden");
     showLogin("contact");
     loginError({ message: "登录已过期，请重新登录" });
@@ -931,6 +934,112 @@
   function resetThread() {
     $("thread").textContent = "";
     state.bubbles = {};
+    renderThreadSuggestions();
+  }
+
+  // 空态建议：读一次云端画像（current_goals / 领域），点一下就当发出去。
+  var profileChipCache = null;
+  var profileChipFallback = ["帮我整理今天的待办", "查一下任务进度", "总结最近的工作"];
+  var profileChipLoading = false;
+  // Soft-fail latch: a transport/5xx miss paints fallback but must not
+  // re-hit /api/profile on every conversation poll. Cleared by invalidate
+  // or after profileChipSoftFailCooldownMs so a brief Hub blip can recover.
+  var profileChipSoftFail = false;
+  var profileChipSoftFailAt = 0;
+  var profileChipSoftFailCooldownMs = 30000;
+  // 清空/失效时加一代，挡掉还在飞的旧请求把已删画像又写回缓存。
+  var profileChipGen = 0;
+
+  function invalidateProfileChips() {
+    profileChipGen += 1;
+    profileChipCache = null;
+    profileChipLoading = false;
+    profileChipSoftFail = false;
+    profileChipSoftFailAt = 0;
+  }
+
+  function ensureProfileChips() {
+    if (profileChipCache || profileChipLoading) return;
+    if (profileChipSoftFail) {
+      if ((Date.now() - profileChipSoftFailAt) < profileChipSoftFailCooldownMs) return;
+      profileChipSoftFail = false;
+    }
+    profileChipLoading = true;
+    var gen = profileChipGen;
+    api("/api/profile/status?scope=desktop-user").then(function (res) {
+      if (gen !== profileChipGen) return null;
+      if (res.status === 401) {
+        sessionExpired();
+        throw new Error("session expired");
+      }
+      if (res.status >= 400) {
+        // Transient Hub fault: paint fallback now; soft-fail with cooldown.
+        throw new Error("profile status " + res.status);
+      }
+      return res.json().then(function (status) {
+        if (gen !== profileChipGen) return null;
+        if (!status || !status.has_document) return { __empty: true };
+        return api("/api/profile?scope=desktop-user").then(function (docRes) {
+          if (gen !== profileChipGen) return null;
+          if (docRes.status === 401) {
+            sessionExpired();
+            throw new Error("session expired");
+          }
+          if (docRes.status === 404) return { __empty: true };
+          if (docRes.status >= 400) throw new Error("profile get " + docRes.status);
+          return docRes.json();
+        });
+      });
+    }).then(function (doc) {
+      if (gen !== profileChipGen) return;
+      profileChipLoading = false;
+      profileChipSoftFail = false;
+      profileChipSoftFailAt = 0;
+      if (!doc || doc.__empty) {
+        profileChipCache = mbotSuggestionChipsFromProfile({}, profileChipFallback);
+      } else {
+        profileChipCache = mbotSuggestionChipsFromProfile(doc, profileChipFallback);
+      }
+      renderThreadSuggestions();
+    }).catch(function () {
+      if (gen !== profileChipGen) return;
+      // Do not pin fallback into profileChipCache on transport errors —
+      // cooldown / invalidate / enterApp can retry. Soft-paint fallback only.
+      profileChipLoading = false;
+      profileChipSoftFail = true;
+      profileChipSoftFailAt = Date.now();
+      renderThreadSuggestions();
+    });
+  }
+
+  function renderThreadSuggestions() {
+    var host = $("thread-suggestions");
+    if (!host) return;
+    var hasBubble = $("thread") && $("thread").querySelector(".entry, .bubble");
+    if (hasBubble || !state.selected) {
+      host.classList.add("hidden");
+      host.textContent = "";
+      return;
+    }
+    ensureProfileChips();
+    var chips = profileChipCache || profileChipFallback;
+    host.classList.remove("hidden");
+    host.textContent = "";
+    for (var i = 0; i < chips.length; i++) {
+      (function (text) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "thread-chip";
+        btn.textContent = text;
+        btn.addEventListener("click", function () {
+          // 与输入框发送同一条路：进历史，发出去后空态 chips 收起。
+          state.history = mbotHistoryPush(state.history, text);
+          state.historyIndex = -1;
+          sendText(text);
+        });
+        host.appendChild(btn);
+      })(chips[i]);
+    }
   }
 
   function renderRows(entries) {
@@ -957,6 +1066,7 @@
       if (rec.send && rec.send.pending) markSent(rec);
     }
     if (added && follow) thread.scrollTop = thread.scrollHeight;
+    renderThreadSuggestions();
   }
 
   // Unique per-page session prefix keeps client_message_id and conversation
@@ -976,6 +1086,7 @@
     state.bubbles[botId + "|" + clientID] = rec;
     $("thread").appendChild(rec.el);
     $("thread").scrollTop = $("thread").scrollHeight;
+    renderThreadSuggestions();
     deliverText(rec, botId, text, clientID);
   }
 
@@ -3868,6 +3979,11 @@
       // Cookie session can read /api/profile (same mbot_session as /api/v1/bots).
       dataJSON("/api/profile/status?scope=desktop-user").then(function (statusRes) {
         if (gen !== settingsGen) return;
+        // dataJSON soft-returns 4xx/5xx bodies — do not treat a Hub fault
+        // as "no profile synced yet".
+        if (statusRes.status >= 400) {
+          throw new Error("profile status " + statusRes.status);
+        }
         var status = statusRes.data || {};
         if (!status.has_document) {
           body.textContent = "还没有从桌面同步过来的用户画像。";
@@ -3883,17 +3999,37 @@
             body.textContent = "还没有从桌面同步过来的用户画像。";
             return null;
           }
+          if (res.status >= 400) {
+            throw new Error("profile get " + res.status);
+          }
           return res.json();
         }).then(function (doc) {
           if (gen !== settingsGen || !doc) return;
           var dims = doc.dimensions || {};
-          var keys = Object.keys(dims);
+          var order = [
+            "communication_style", "work_patterns", "delivery_preferences",
+            "domain_expertise", "technical_level", "preferred_languages",
+            "tool_preferences", "current_goals", "taboos", "collaboration_rhythm"
+          ];
+          var keys = Object.keys(dims).sort(function (a, b) {
+            var ia = order.indexOf(a);
+            var ib = order.indexOf(b);
+            if (ia < 0) ia = order.length;
+            if (ib < 0) ib = order.length;
+            if (ia !== ib) return ia - ib;
+            return a < b ? -1 : a > b ? 1 : 0;
+          });
           var list = document.createElement("dl");
           list.className = "settings-profile";
           keys.forEach(function (name) {
             var dim = dims[name] || {};
-            var value = dim.value || (dim.values && dim.values.join("、")) || "";
-            if (!String(value).trim()) return;
+            // Live values only (skip cleared_at / value_cleared_at) — same
+            // tombstone rules as Hub inject / Mobile profileRowsFromDoc.
+            var live = typeof mbotProfileDimLiveValues === "function"
+              ? mbotProfileDimLiveValues(dim, name)
+              : [];
+            var value = live.join("、");
+            if (!value) return;
             var dt = document.createElement("dt");
             dt.textContent = mbotFieldLabel(name);
             var dd = document.createElement("dd");
@@ -3908,14 +4044,50 @@
             list.appendChild(dt);
             list.appendChild(dd);
           });
+          function appendProfileClearButton() {
+            // Document exists (even with no readable dims) — allow DELETE so
+            // an empty shell cannot stick around after desktop cleared values.
+            var clear = document.createElement("button");
+            clear.type = "button";
+            clear.className = "danger";
+            clear.textContent = "清空云端画像";
+            clear.addEventListener("click", function () {
+              if (!window.confirm("清空后各端助手将不再参考这份偏好，确定？")) return;
+              clear.disabled = true;
+              api("/api/profile?scope=desktop-user", { method: "DELETE" }).then(function (res) {
+                if (gen !== settingsGen) return;
+                if (res.status === 401) {
+                  sessionExpired();
+                  return;
+                }
+                if (res.status >= 400) {
+                  clear.disabled = false;
+                  clear.textContent = "清空失败，再试一次";
+                  return;
+                }
+                invalidateProfileChips();
+                body.textContent = "云端画像已清空。";
+                renderThreadSuggestions();
+              }).catch(function () {
+                if (gen !== settingsGen) return;
+                clear.disabled = false;
+                clear.textContent = "清空失败，再试一次";
+              });
+            });
+            body.appendChild(clear);
+          }
           if (!list.children.length) {
-            body.textContent = "云端有画像文档，但还没有可读的维度。";
+            var emptyNote = document.createElement("p");
+            emptyNote.textContent = "云端有画像文档，但还没有可读的维度。";
+            body.appendChild(emptyNote);
+            appendProfileClearButton();
             return;
           }
           var hint = document.createElement("p");
           hint.textContent = "这份画像由桌面端同步到 Hub，助手对话会参考其中的偏好与雷区。";
           body.appendChild(hint);
           body.appendChild(list);
+          appendProfileClearButton();
         });
       }).catch(function () {
         if (gen !== settingsGen) return;
@@ -4016,6 +4188,9 @@
     $("login").classList.add("hidden");
     $("app").classList.remove("hidden");
     applyLayout();
+    // Fresh session → fresh chips (also covers account switch without reload).
+    invalidateProfileChips();
+    ensureProfileChips();
     loadBots();
     pollOverview();
   }

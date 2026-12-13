@@ -279,7 +279,7 @@ func (a *App) pushProfileToHub(ownerID string) {
 		}
 	}()
 	status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
-	pushed = err == nil && status.Error == ""
+	pushed = err == nil && status.Error == "" && status.LoggedIn
 	a.recordProfileSyncResult("push", ownerID, status, err)
 }
 
@@ -341,7 +341,8 @@ func (a *App) recordProfileSyncResult(direction string, ownerID string, status P
 			state.ModelCallsToday = 0
 			state.ModelCallsDay = today
 		}
-		if direction == "pull" && err == nil && status.Error == "" && status.LoggedIn {
+		succeeded := err == nil && status.Error == "" && status.LoggedIn
+		if direction == "pull" && succeeded {
 			// Hub 那半：**按 owner 记**（画像按 owner 隔离，§12.1）。以前是一个
 			// 全局位：任一 owner 拉回来一份就把全局置真，桌面主助手那份明明是空的
 			// 也被说成「画像存在」（§19.93）。
@@ -349,15 +350,20 @@ func (a *App) recordProfileSyncResult(direction string, ownerID string, status P
 			// 记成「有/没有」而不是「有就置真」：Hub 上那份删掉了，这一半要能复位
 			// （以前永不复位）。拉失败时不改 —— 那时候是**不知道**，不是「没有」。
 			state.SetProfileHub(ownerID, status.HasDocument)
-		} else if direction == "push" && err == nil && status.Error == "" && status.LoggedIn {
+		} else if direction == "push" && succeeded {
 			state.SetProfileHub(ownerID, true)
 		}
-		if direction == "push" {
-			state.LastPushAt = time.Now()
-		} else {
-			state.LastPullAt = time.Now()
+		// 仅在真正同步成功时刷新时刻：推送/拉取失败时不覆盖 LastPushAt / LastPullAt /
+		// LastSyncAt，避免 doctor 或设置页把失败误报为「刚刚同步成功」。
+		if succeeded {
+			now := time.Now()
+			if direction == "push" {
+				state.LastPushAt = now
+			} else {
+				state.LastPullAt = now
+			}
+			state.LastSyncAt = now
 		}
-		state.LastSyncAt = time.Now()
 	})
 }
 
@@ -461,7 +467,7 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	if err != nil {
 		return ProfileSyncStatus{}, err
 	}
-	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
+	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope)) + "&day=" + url.QueryEscape(user.ProfileCallDay(time.Now()))
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPut, path, payload)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -537,7 +543,10 @@ func (a *App) profileSyncPull(req ProfileSyncRequest, pushBack bool) (ProfileSyn
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: strings.TrimSpace(string(body))}, nil
 	}
 	if statusCode == http.StatusNotFound {
-		// No cloud document yet — nothing to merge.
+		// Cloud document does not exist (never created or deleted remotely).
+		// Clear any cached revision so the next push sends an empty
+		// if_match_revision instead of looping forever on 409 Conflict.
+		a.clearProfileSyncRevision(ownerID)
 		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL}, nil
 	}
 	if statusCode < 200 || statusCode >= 300 {
@@ -570,6 +579,9 @@ func (a *App) profileSyncPull(req ProfileSyncRequest, pushBack bool) (ProfileSyn
 		// 到的 revision；服务端那边「内容相同就不算冲突」会吃掉无谓的写入
 		// （§4.3）。
 		a.pushProfileBackAfterPull(ownerID)
+	}
+	if ownerID == user.DesktopOwnerID {
+		a.notifyProfileConsumersChanged()
 	}
 	return status, nil
 }
@@ -609,7 +621,17 @@ func (a *App) resolveProfileSyncConflict(
 	attempts int,
 ) (ProfileSyncStatus, error) {
 	// 云端当前 revision：冲突响应里就带着（Hub 的 409 带着当前状态）。
-	a.setProfileSyncRevision(ownerID, profileSyncConflictRevision(conflictBody))
+	// 若云端文档已被删除（has_document=false / revision=""），必须把本地缓存的
+	// 旧 revision 清空，否则重试推送仍带着旧 revision 会陷入永久 409。
+	if rev, hasDoc, parsed := profileSyncConflictStatus(conflictBody); parsed {
+		if rev != "" {
+			a.setProfileSyncRevision(ownerID, rev)
+		} else if !hasDoc {
+			a.clearProfileSyncRevision(ownerID)
+		}
+	} else if rev := profileSyncConflictRevision(conflictBody); rev != "" {
+		a.setProfileSyncRevision(ownerID, rev)
+	}
 	// 先拉回来合并（按维度合并，user_confirmed 胜出）。
 	//
 	// 拉不回来就别再推了：没有合并过就重推，还是带着过期的 revision，
@@ -645,6 +667,19 @@ func profileSyncConflictRevision(body []byte) string {
 	return strings.TrimSpace(payload.Status.Revision)
 }
 
+func profileSyncConflictStatus(body []byte) (revision string, hasDocument bool, parsed bool) {
+	var payload struct {
+		Status struct {
+			HasDocument bool   `json:"has_document"`
+			Revision    string `json:"revision"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", false, false
+	}
+	return strings.TrimSpace(payload.Status.Revision), payload.Status.HasDocument, true
+}
+
 // setProfileSyncRevision 记下云端当前的 revision。
 func (a *App) setProfileSyncRevision(ownerID string, revision string) {
 	revision = strings.TrimSpace(revision)
@@ -657,6 +692,19 @@ func (a *App) setProfileSyncRevision(ownerID string, revision string) {
 	}
 	a.profileSyncMu.Lock()
 	state.revision = revision
+	a.profileSyncMu.Unlock()
+}
+
+// clearProfileSyncRevision 清空已缓存的云端 revision（例如云端文档被删除后）。
+func (a *App) clearProfileSyncRevision(ownerID string) {
+	if a == nil {
+		return
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	a.profileSyncMu.Lock()
+	if state := a.profileSyncOwners[ownerID]; state != nil {
+		state.revision = ""
+	}
 	a.profileSyncMu.Unlock()
 }
 

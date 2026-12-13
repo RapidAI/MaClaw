@@ -321,7 +321,6 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 		// 取值级时刻治的就是那个。
 		now := time.Now()
 		for _, part := range splitProfileValue(name, newValue) {
-			dim.noteValueUpdated(part, now)
 			if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
 				// 互斥取值：换掉那一档，置信度下降。
 				//
@@ -330,10 +329,12 @@ func (m *Model) UpdateDimension(dimension string, newValue string, evidence Evid
 				// 仍然打架 —— 画像里就还是有两档作息。
 				tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
 				existing = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), part))
+				dim.noteValueUpdated(part, now)
 				dim.Confidence = dim.Confidence * 0.5
 			} else {
 				// 补充：并入取值集合，证据变多，置信度往上走一点。
 				existing = sortValues(mergeValues(existing, part))
+				dim.noteValueUpdated(matchingStoredValue(existing, part), now)
 				if !hadValues {
 					// 第一条取值：与单值维度同口径，从 0.5 起步。
 					dim.Confidence = 0.5
@@ -605,6 +606,11 @@ func (m *Model) removeValuesLocked(dimension string, matches func(value string, 
 	dim.Values = sortValues(kept)
 	dim.Value = primaryValue(dim.Values)
 	dim.pruneValueUpdatedAt(dim.Values)
+	if len(dim.Values) == 0 {
+		// 删光最后一条取值时解除确认锁与残留置信度，避免空维度永久挡住后续学习。
+		dim.UserConfirmed = false
+		dim.Confidence = 0
+	}
 	if dim.ValueClearedAt == nil {
 		dim.ValueClearedAt = make(map[string]time.Time)
 	}
@@ -909,7 +915,8 @@ func FormatProfileForPrompt(profile Profile) string {
 
 // ParseProfileSyncDocument decodes a Hub cloud profile document JSON
 // (`{"dimensions": {...}}`) into a Profile struct for read-only consumers such
-// as MaClawSrv cloud agents.
+// as MaClawSrv cloud agents. Legacy aliases are normalized and cleared
+// dimensions / per-value tombstones are honored before returning.
 func ParseProfileSyncDocument(raw []byte) (Profile, error) {
 	var doc struct {
 		Dimensions map[string]Dimension `json:"dimensions"`
@@ -923,7 +930,22 @@ func ParseProfileSyncDocument(raw []byte) (Profile, error) {
 		if canonical == "" {
 			continue
 		}
-		if dim.ClearedAt != nil && strings.TrimSpace(dim.DisplayValue()) == "" {
+		dim = normalizeDimensionValues(canonical, dim)
+		if dim.ClearedAt != nil && (dim.UpdatedAt.IsZero() || !dim.UpdatedAt.After(*dim.ClearedAt)) {
+			continue
+		}
+		if len(dim.ValueClearedAt) > 0 {
+			kept, _, _ := reconcileValueTombstones(canonical, dim, Dimension{ValueClearedAt: dim.ValueClearedAt})
+			dim.Values = kept
+			if len(kept) == 0 {
+				dim.Value = ""
+			} else if !IsMultiDimension(canonical) {
+				dim.Value = kept[0]
+			} else {
+				dim.Value = strings.Join(kept, "、")
+			}
+		}
+		if strings.TrimSpace(dim.DisplayValue()) == "" {
 			continue
 		}
 		switch canonical {
@@ -958,19 +980,24 @@ func ParseProfileSyncDocument(raw []byte) (Profile, error) {
 // 「沟通方式：说话简短，先给结论」。过期维度不进这一段。
 func (m *Model) FormatHumanLayer() string {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	profile := m.profile
+	m.mu.RUnlock()
+	return FormatHumanLayerFromProfile(profile)
+}
 
+// FormatHumanLayerFromProfile renders a Profile snapshot as short Chinese
+// human-layer clauses (same shape as Model.FormatHumanLayer). Used by Hub
+// mobile/web injection where only the synced document is available.
+func FormatHumanLayerFromProfile(profile Profile) string {
 	now := time.Now()
 	parts := make([]string, 0, len(LayerDimensions))
 	for _, layer := range LayerDimensions {
 		values := make([]string, 0, len(layer.Members))
 		for _, member := range layer.Members {
-			dim := m.getDimension(member)
-			if dim == nil || dim.IsExpired(now, DimensionTTL(member)) {
+			dim, ok := ProfileDimension(profile, member)
+			if !ok || dim.IsExpired(now, DimensionTTL(member)) {
 				continue
 			}
-			// 取值级时效与条数上限（§19.76、§19.77）：与提示词那一面同一把
-			// 尺子（§19.65）。
 			fresh := dim.PromptValues(now, DimensionTTL(member))
 			if len(fresh) == 0 {
 				continue
@@ -1017,6 +1044,32 @@ func (d *Dimension) DisplayValue() string {
 	return strings.TrimSpace(d.Value)
 }
 
+// SupersededByClear reports whether a candidate observation recorded at
+// observedAt is superseded by a user-initiated dimension clear (ClearedAt) or
+// value removal tombstone (ValueClearedAt). A zero observedAt is treated as
+// not newer than any recorded clear.
+func (d Dimension) SupersededByClear(dimension, value string, observedAt time.Time) bool {
+	canonical := CanonicalDimensionName(dimension)
+	if canonical == "" {
+		return false
+	}
+	if d.ClearedAt != nil && (observedAt.IsZero() || !observedAt.After(*d.ClearedAt)) {
+		return true
+	}
+	if len(d.ValueClearedAt) > 0 {
+		normVal := normalizeProfileValue(canonical, value)
+		key := valueMatchKey(canonical, normVal)
+		for tombKey, tombAt := range d.ValueClearedAt {
+			if strings.EqualFold(tombKey, key) || strings.EqualFold(tombKey, normVal) || valueMatchKey(canonical, tombKey) == key {
+				if observedAt.IsZero() || !observedAt.After(tombAt) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // valueTimestamp 说这一条取值最后一次被提到是什么时候。
 //
 // **老画像没有取值级时刻**：回落到维度级 UpdatedAt —— 与今天的行为一致
@@ -1029,6 +1082,18 @@ func (d *Dimension) valueTimestamp(value string) time.Time {
 		return at
 	}
 	return d.UpdatedAt
+}
+
+// matchingStoredValue returns the exact stored spelling in values that matches
+// target case-insensitively, so per-value timestamps stay aligned with Values
+// after EqualFold deduplication.
+func matchingStoredValue(values []string, target string) string {
+	for _, item := range values {
+		if strings.EqualFold(item, target) {
+			return item
+		}
+	}
+	return target
 }
 
 // noteValueUpdated 记下这一条取值刚刚被提到。
@@ -1353,6 +1418,14 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 			incoming.Value = ""
 		}
 	}
+	if dim.DisplayValue() == "" {
+		dim.UserConfirmed = false
+		dim.Confidence = 0
+	}
+	if incoming.DisplayValue() == "" {
+		incoming.UserConfirmed = false
+		incoming.Confidence = 0
+	}
 
 	// 哪一边赢（§4.5）：置信度高的赢，相同则 UpdatedAt 新的赢。
 	//
@@ -1495,7 +1568,17 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 
 	if meta.Multi {
 		// 两边都按「有效取值」算：老画像那条只有 Value，按 Values 走会被抹空。
-		values := dimensionValueSet(*dim)
+		localValues := dimensionValueSet(*dim)
+		// 合并后 dim.UpdatedAt 可能被对方推进；先给本机尚未单独计时的取值补上
+		// 原维度时刻，避免陈旧本机取值跟着对方新时刻一起续命。
+		if !dim.UpdatedAt.IsZero() {
+			for _, value := range localValues {
+				if _, ok := dim.ValueUpdatedAt[value]; !ok {
+					dim.noteValueUpdated(value, dim.UpdatedAt)
+				}
+			}
+		}
+		values := append([]string(nil), localValues...)
 		conflicted := false
 		for _, value := range dimensionValueSet(incoming) {
 			if index, conflict := exclusiveConflict(values, value, meta.ExclusiveGroups); conflict {
@@ -1513,9 +1596,14 @@ func (m *Model) MergeDimension(dimension string, incoming Dimension) error {
 		}
 		dim.Values = sortValues(values)
 		dim.Value = primaryValue(dim.Values)
-		for value, at := range incoming.ValueUpdatedAt {
-			if current, ok := dim.ValueUpdatedAt[value]; !ok || at.After(current) {
-				dim.noteValueUpdated(value, at)
+		for _, value := range dimensionValueSet(incoming) {
+			at := incoming.valueTimestamp(value)
+			if at.IsZero() {
+				continue
+			}
+			key := matchingStoredValue(dim.Values, value)
+			if current, ok := dim.ValueUpdatedAt[key]; !ok || at.After(current) {
+				dim.noteValueUpdated(key, at)
 			}
 		}
 		dim.pruneValueUpdatedAt(dim.Values)

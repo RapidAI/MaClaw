@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // pendingObservation represents an ambiguous signal queued for batch LLM analysis.
@@ -412,6 +413,7 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 雷区单独走：一次性吐槽不算雷区，要按小句判（§17.1）。
 			continue
 		}
+		multi := IsMultiDimension(rule.dimension)
 		for _, keyword := range rule.keywords {
 			if !keywordMatches(msg, keyword) {
 				continue
@@ -422,6 +424,11 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 有没有否定标记 ——「我不要 PDF，用 Excel」里 PDF 被否定，
 			// Excel 没有。
 			if keywordHitIsNegated(msg, keyword) {
+				continue
+			}
+			// 上下文门控：过滤一次性任务素材/客套问候（如「早上好」「帮我解析这个 PDF」
+			// 「明天下午开会」「想把按钮改蓝」），避免把单轮内容误记为长期画像。
+			if !keywordHasProfileContext(msg, rule.dimension, keyword) {
 				continue
 			}
 			hitDimensions[rule.dimension] = true
@@ -459,7 +466,9 @@ func (c *Collector) Analyze(userMessage string) bool {
 			}) {
 				changed = true
 			}
-			break
+			if !multi {
+				break
+			}
 		}
 	}
 
@@ -616,8 +625,16 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) (int, err
 		return 0, fmt.Errorf("batch LLM analysis failed: %w", err)
 	}
 
-	// Parse and apply results
-	applied := c.applyBatchResults(result)
+	// Parse and apply results, passing the newest observation timestamp in
+	// this batch so utterances spoken *before* a user-initiated Reset/Remove
+	// cannot resurrect the deleted dimension or value on a delayed flush.
+	var batchNewestAt time.Time
+	for _, obs := range pending {
+		if obs.Timestamp.After(batchNewestAt) {
+			batchNewestAt = obs.Timestamp
+		}
+	}
+	applied := c.applyBatchResultsAt(result, batchNewestAt)
 	// 落盘不在这里：corelib/user 不知道数据目录在哪，持久化归 guiapp 层
 	// （与 shadow 对照记录同一条规矩）。
 	return applied, nil
@@ -855,6 +872,10 @@ func dimensionContainsValue(dim Dimension, value string) bool {
 // applyBatchResults applies the extracted dimensions and reports how many
 // actually landed in the profile.
 func (c *Collector) applyBatchResults(result string) int {
+	return c.applyBatchResultsAt(result, time.Time{})
+}
+
+func (c *Collector) applyBatchResultsAt(result string, batchNewestAt time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -884,6 +905,9 @@ func (c *Collector) applyBatchResults(result string) int {
 		// 每条带自己的证据：证据写的是**这一条**取值，画像里逐条对得上
 		// （§17.1 的逐条核对）。
 		for _, part := range splitProfileValue(dimension, value) {
+			if c.supersededByUserClear(dimension, part, batchNewestAt) {
+				continue
+			}
 			if c.tryUpdate(dimension, part, Evidence{
 				Observation: fmt.Sprintf("Batch LLM analysis: %s", part),
 				Timestamp:   time.Now(),
@@ -896,10 +920,30 @@ func (c *Collector) applyBatchResults(result string) int {
 	return applied
 }
 
+// supersededByUserClear reports whether a batch-extracted candidate was spoken
+// at or before the user explicitly cleared that dimension or removed that
+// value, preventing stale queued turns from resurrecting deleted preferences.
+func (c *Collector) supersededByUserClear(dimension, value string, batchNewestAt time.Time) bool {
+	if c == nil || c.model == nil || batchNewestAt.IsZero() {
+		return false
+	}
+	canonical := CanonicalDimensionName(dimension)
+	if canonical == "" {
+		return false
+	}
+	dim, ok := c.model.DimensionSnapshot(canonical)
+	if !ok {
+		return false
+	}
+	return dim.SupersededByClear(canonical, value, batchNewestAt)
+}
+
 // parseBatchUpdate parses one "dimension: value" line from the LLM output.
 //
-// 模型回的多半是中文标签（「沟通方式: 简短」）—— CanonicalDimensionName 认中文，
-// 认不出来的整条丢掉，不猜。
+// 模型回的多半是中文标签（「沟通方式: 简短」），也经常带 Markdown 列表前缀、
+// 加粗或括号里的英文别名（如 `- 沟通方式 (communication_style): 简短`、
+// `**偏好语言**: Go`）。这里先做轻量清洗再查 CanonicalDimensionName，
+// 避免模型照着提示词格式输出时整行被静默丢弃；认不出来的仍整条丢掉，不猜。
 func parseBatchUpdate(line string) (string, string, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -909,12 +953,227 @@ func parseBatchUpdate(line string) (string, string, bool) {
 	if separator <= 0 {
 		return "", "", false
 	}
-	dimension := CanonicalDimensionName(line[:separator])
-	value := strings.TrimSpace(line[separator+1:])
+	_, sepLen := utf8.DecodeRuneInString(line[separator:])
+	if sepLen <= 0 {
+		sepLen = 1
+	}
+	rawDim := cleanBatchDimensionToken(line[:separator])
+	dimension := CanonicalDimensionName(rawDim)
+	if dimension == "" {
+		// 兼容 `沟通方式 (communication_style)` / `沟通方式（communication_style）`
+		if idx := strings.IndexAny(rawDim, "(（"); idx > 0 {
+			dimension = CanonicalDimensionName(strings.TrimSpace(rawDim[:idx]))
+			if dimension == "" {
+				inner := strings.TrimRight(strings.TrimSpace(rawDim[idx+1:]), ")）")
+				dimension = CanonicalDimensionName(inner)
+			}
+		}
+	}
+	value := strings.TrimSpace(line[separator+sepLen:])
+	value = strings.Trim(value, "*`")
+	value = strings.TrimSpace(value)
 	if dimension == "" || value == "" {
 		return "", "", false
 	}
 	return dimension, value, true
+}
+
+func cleanBatchDimensionToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	// Strip leading markdown bullets ("- ", "* ", "• ", "· ") or numbered list ("1. ", "2) ", "1、").
+	for {
+		trimmed := strings.TrimLeft(s, " \t")
+		switch {
+		case strings.HasPrefix(trimmed, "- "),
+			strings.HasPrefix(trimmed, "* "),
+			strings.HasPrefix(trimmed, "• "),
+			strings.HasPrefix(trimmed, "· "):
+			s = strings.TrimSpace(trimmed[strings.Index(trimmed, " ")+1:])
+			continue
+		case strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "*"):
+			if len(trimmed) > 1 && trimmed[1] != '*' {
+				s = strings.TrimSpace(trimmed[1:])
+				continue
+			}
+		}
+		// Numbered list prefix: digits followed by '.', ')', '、'
+		i := 0
+		for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(trimmed) {
+			rest := trimmed[i:]
+			if strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, ")") {
+				s = strings.TrimSpace(rest[1:])
+				continue
+			}
+			if strings.HasPrefix(rest, "、") {
+				s = strings.TrimSpace(strings.TrimPrefix(rest, "、"))
+				continue
+			}
+		}
+		break
+	}
+	s = strings.Trim(s, "*_`\"'「」【】")
+	return strings.TrimSpace(s)
+}
+
+// keywordHasProfileContext filters out casual greetings, one-off file reads,
+// and ephemeral time references that share a substring with chineseSignalRules
+// but do not express a durable user preference.
+func keywordHasProfileContext(msg string, dimension string, keyword string) bool {
+	switch dimension {
+	case DimensionCollaborationRhythm:
+		return collaborationRhythmHasContext(msg, keyword)
+	case DimensionDeliveryPreferences:
+		return deliveryPreferenceHasContext(msg, keyword)
+	case DimensionCurrentGoals:
+		return currentGoalHasContext(msg, keyword)
+	default:
+		return true
+	}
+}
+
+var (
+	rhythmGreetingPhrases = []string{"早上好", "上午好", "下午好", "晚上好", "早安", "午安", "晚安"}
+	rhythmHabitCues       = []string{
+		"我一般", "我通常", "我习惯", "我平时", "每天", "一般都在", "通常在", "习惯在",
+		"只在", "尽量", "以后", "每次", "平时", "通常", "习惯", "作息", "活跃",
+		"在线", "有空", "休息", "工作", "上班", "下班", "忙", "发给我", "提醒我",
+		"别在", "不要在", "不看", "回我", "回复", "联系", "同步", "汇报", "沟通",
+	}
+	deliveryBareFormats = map[string]bool{
+		"PDF": true, "Excel": true, "Word": true, "PPT": true, "幻灯片": true, "Markdown": true,
+	}
+	deliveryOutputCues = []string{
+		"生成", "导出", "输出", "做成", "整理成", "转成", "换成", "改成",
+		"保存为", "存成", "另存为", "给我", "发我", "交付", "格式", "排版",
+		"偏好", "喜欢", "习惯", "以后用", "以后都用", "要用", "还要", "要一份",
+	}
+	deliveryInputMarkers = []string{
+		"解析", "读取", "读一下", "读这个", "打开", "分析", "总结", "翻译",
+		"提取", "看看这个", "看下这个", "查看这个", "检查这个", "帮我看",
+	}
+	currentGoalHorizonCues = []string{
+		"项目", "系统", "平台", "模块", "架构", "版本", "方案", "服务", "引擎",
+		"迁移", "重构", "上线", "落地", "优化", "升级", "打通", "跑通", "做完", "完成",
+		"推进", "迭代", "发布", "开发", "研究", "学习", "论文", "报告",
+	}
+)
+
+func collaborationRhythmHasContext(msg string, keyword string) bool {
+	// 客套问候（如「早上好」「晚上好，帮我写个脚本」）绝不是协作节奏偏好。
+	for _, g := range rhythmGreetingPhrases {
+		if strings.Contains(msg, g) && strings.Contains(g, keyword) {
+			return false
+		}
+	}
+	switch keyword {
+	case "回慢点", "不着急":
+		return true
+	case "尽快", "马上回":
+		for _, cue := range []string{"以后", "每次", "平时", "习惯", "希望", "一般", "通常", "响应", "回复"} {
+			if strings.Contains(msg, cue) {
+				return true
+			}
+		}
+		return false
+	default:
+		// 时间段词（上午/早上/下午/晚上/周末/工作日/下班后）需要习惯/协作上下文，
+		// 避免把「明天下午的航班」「今天上午开会」写入协作节奏。
+		for _, cue := range rhythmHabitCues {
+			if strings.Contains(msg, cue) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func deliveryPreferenceHasContext(msg string, keyword string) bool {
+	if !deliveryBareFormats[keyword] {
+		return true
+	}
+	// Find the clause containing the keyword so multi-clause sentences like
+	// "我不要 PDF，用 Excel" or "把这个 PDF 转成 Markdown" judge each format
+	// by its own role in the clause.
+	lowerKey := strings.ToLower(keyword)
+	for _, clause := range splitCorrectionClauses(msg) {
+		lowerClause := strings.ToLower(clause)
+		pos := strings.Index(lowerClause, lowerKey)
+		if pos < 0 {
+			continue
+		}
+		before := clause[:pos]
+		after := clause[pos+len(keyword):]
+		// If the format is the source object of a conversion ("把这个 PDF 转成文本"),
+		// it's input material rather than a preferred output format.
+		if strings.Contains(after, "转成") || strings.Contains(after, "换成") || strings.Contains(after, "提取") {
+			continue
+		}
+		// Check if preceded by an input-reading verb without an output verb.
+		hasInputVerb := false
+		for _, in := range deliveryInputMarkers {
+			if strings.Contains(before, in) {
+				hasInputVerb = true
+				break
+			}
+		}
+		hasOutputCue := false
+		for _, out := range deliveryOutputCues {
+			if strings.Contains(before, out) || strings.Contains(after, out) {
+				hasOutputCue = true
+				break
+			}
+		}
+		// Allow direct "用 <format>" ("我不要 PDF，用 Excel" / "用 Markdown")
+		// without matching "你用这个 PDF 查一下资料" where "用" takes a demonstrative file.
+		trimmedBefore := strings.TrimSpace(before)
+		if !hasOutputCue && strings.HasSuffix(trimmedBefore, "用") {
+			hasOutputCue = true
+		}
+		if hasOutputCue && !hasInputVerb {
+			return true
+		}
+		if hasOutputCue && hasInputVerb {
+			// E.g. "帮我分析完生成 PDF" -> output verb appears closer to keyword than input verb.
+			lastOut := -1
+			for _, out := range deliveryOutputCues {
+				if idx := strings.LastIndex(before, out); idx > lastOut {
+					lastOut = idx
+				}
+			}
+			if strings.HasSuffix(trimmedBefore, "用") {
+				if idx := strings.LastIndex(before, "用"); idx > lastOut {
+					lastOut = idx
+				}
+			}
+			lastIn := -1
+			for _, in := range deliveryInputMarkers {
+				if idx := strings.LastIndex(before, in); idx > lastIn {
+					lastIn = idx
+				}
+			}
+			if lastOut > lastIn {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func currentGoalHasContext(msg string, keyword string) bool {
+	if keyword != "想把" && keyword != "要把" {
+		return true
+	}
+	// 「想把」「要把」在日常单轮小修里高频出现（如「想把按钮颜色改蓝」），
+	// 仅在带有明确阶段性/项目级语境时写入「当前主线与目标」。
+	for _, cue := range currentGoalHorizonCues {
+		if strings.Contains(msg, cue) {
+			return true
+		}
+	}
+	return false
 }
 
 // normalizeLangName normalizes a language name match to a canonical form.
