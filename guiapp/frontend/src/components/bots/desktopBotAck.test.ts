@@ -178,6 +178,14 @@ describe('one ack bubble per command', () => {
         expect(acks[1].ackFor).toBe('u-m-2');
         expect(acks[1].id).not.toBe(acks[0].id);
     });
+    it('marks client-side local acks and clears localAck when the server intake replaces them', () => {
+        const base = turn('m-local', 'desktop-bot-local');
+        const local = landFirstAck(base, ['u-m-local', 'm-local', 'desktop-bot-local'], '我去帮你查一下。', 'zh-Hans', () => 'ack-local', undefined, true);
+        expect(local.find(item => item.ack)?.localAck).toBe(true);
+        const server = landFirstAck(local, ['u-m-local', 'm-local', 'desktop-bot-local'], model, 'zh-Hans', () => 'ack-srv');
+        expect(server.find(item => item.ack)?.localAck).toBeUndefined();
+        expect(server.find(item => item.ack)?.content).toBe(model);
+    });
 });
 
 describe('desktopBotIsPlaceholderAck', () => {

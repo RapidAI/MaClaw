@@ -881,3 +881,66 @@ func TestListDesktopTasksReflectsRunPausesAndOpenCommitmentState(t *testing.T) {
 		t.Fatalf("open commitment over finished turn-1 run reported %+v, want waiting with open_question", got)
 	}
 }
+
+func TestListDesktopTasksPreservesPausedAndWaitingOverInProgressCommitment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_paused","status":"running","metadata":{"bot_id":"bot_7","bot_task":"Paused Job"}},{"id":"run_wait","status":"running","waiting_for_user":true,"metadata":{"bot_id":"bot_7","bot_task":"Waiting Job"}}]}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commitments"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"cmt_1","bot_id":"bot_7","instance_id":"inst_7","title":"Paused Job","status":"in_progress","active_run_id":"run_paused"},{"id":"cmt_2","bot_id":"bot_7","instance_id":"inst_7","title":"Waiting Job","status":"in_progress","active_run_id":"run_wait"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_7", Name: "Bot 7", OwnerUserID: "alice", InstanceID: "inst_7", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	now := time.Now()
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_7", "run_paused"): {
+			runID: "run_paused", botID: "bot_7", task: "Paused Job", status: "running", started: now,
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_7", "run_wait"): {
+			runID: "run_wait", botID: "bot_7", task: "Waiting Job", status: "running", started: now,
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_7", "run_paused"), RunPauseState{RunID: "run_paused", Paused: true})
+
+	items, err := svc.listDesktopTasks(context.Background(), "tenant-a", "alice", "bot_7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRun := map[string]DesktopTaskStatus{}
+	for _, item := range items {
+		byRun[item.RunID] = item
+	}
+	if got := byRun["run_paused"].Status; got != "paused" {
+		t.Fatalf("in_progress commitment clobbered paused run status to %q", got)
+	}
+	if got := byRun["run_wait"].Status; got != "waiting" {
+		t.Fatalf("in_progress commitment clobbered waiting_for_user run status to %q", got)
+	}
+}

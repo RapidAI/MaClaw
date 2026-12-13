@@ -47,13 +47,14 @@ const srvIntakeLocalHeadName = "decision_head.json"
 
 // srvLocalIntakeDecider runs the local decision head.
 type srvLocalIntakeDecider struct {
-	mu       sync.Mutex
-	head     *decision.Model
-	headErr  error
-	headRead bool
-	cache    *decision.VectorCache
-	logMu    sync.Mutex
-	logFile  *os.File
+	mu          sync.Mutex
+	head        *decision.Model
+	headErr     error
+	headRead    bool
+	headRetryAt time.Time
+	cache       *decision.VectorCache
+	logMu       sync.Mutex
+	logFile     *os.File
 }
 
 func newSrvLocalIntakeDecider() *srvLocalIntakeDecider {
@@ -71,11 +72,13 @@ func srvIntakeLocalMode() string {
 	return srvIntakeLocalShadow
 }
 
-// loadHead loads the decision head once.
+// loadHead loads the decision head once it is present on disk, retrying at
+// most once per minute while missing so a lazily installed head takes effect
+// without restarting MaClawSrv.
 func (d *srvLocalIntakeDecider) loadHead() *decision.Model {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.headRead {
+	if d.headRead && (d.head != nil || time.Now().Before(d.headRetryAt)) {
 		return d.head
 	}
 	d.headRead = true
@@ -85,8 +88,10 @@ func (d *srvLocalIntakeDecider) loadHead() *decision.Model {
 	if err != nil {
 		d.headErr = err
 		d.head = nil
+		d.headRetryAt = time.Now().Add(time.Minute)
 		return nil
 	}
+	d.headErr = nil
 	d.head = m
 	return m
 }

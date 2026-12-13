@@ -832,48 +832,71 @@ func (s *Service) recordCommitmentSpecPresented(ctx context.Context, meta map[st
 // router can attach follow-ups to the responsibility the user can see rather
 // than treating every message as a new job. The run map is only a hint: the
 // commitment id remains the durable identity.
-func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID string) ([]Commitment, map[string]string) {
+//
+// instanceID is the bot's MaClawSrv instance. Shadow writes that lacked a
+// hub bot_id stamped BotID=instanceID (see shadowCreateCommitmentForRun);
+// those rows must still surface under the hub bot that owns the instance.
+func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID, instanceID string) ([]Commitment, map[string]string) {
 	out := []Commitment{}
 	runs := map[string]string{}
 	db, ok := s.store.(*SQLiteStore)
 	if !ok || db == nil || strings.TrimSpace(botID) == "" {
 		return out, runs
 	}
-	items, err := db.ListOpenCommitments(ctx, p.TenantID, p.UserID, botID)
-	if err != nil {
-		return out, runs
+	seen := map[string]struct{}{}
+	owners := []string{strings.TrimSpace(botID)}
+	if inst := strings.TrimSpace(instanceID); inst != "" && inst != owners[0] {
+		owners = append(owners, inst)
 	}
-	for _, c := range items {
-		if len(out) >= 8 {
-			break
+	for _, owner := range owners {
+		items, err := db.ListOpenCommitments(ctx, p.TenantID, p.UserID, owner)
+		if err != nil {
+			return out, runs
 		}
-		// A duty that parked before the question was recorded carries
-		// none, and the decision model is blind to a question nobody
-		// wrote down: it sees "waiting for your answer" and cannot tell
-		// the answer from a new job. The ask is in the chat, so it is
-		// recovered once, and the card that is waiting can be answered
-		// instead of starting a second one.
-		if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput && strings.TrimSpace(c.OpenQuestion) == "" {
-			if question := s.commitmentOpenQuestionFromChat(ctx, c); question != "" {
-				if err := db.SetCommitmentOpenQuestion(ctx, c.ID, c.ExecutionEpoch, question); err != nil {
-					log.Printf("[commitment] backfill open question commitment=%s failed: %v", c.ID, err)
-				} else {
-					c.OpenQuestion = question
+		for _, c := range items {
+			if _, dup := seen[c.ID]; dup {
+				continue
+			}
+			if len(out) >= 8 {
+				return out, runs
+			}
+			seen[c.ID] = struct{}{}
+			// A duty that parked before the question was recorded carries
+			// none, and the decision model is blind to a question nobody
+			// wrote down: it sees "waiting for your answer" and cannot tell
+			// the answer from a new job. The ask is in the chat, so it is
+			// recovered once, and the card that is waiting can be answered
+			// instead of starting a second one.
+			if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput && strings.TrimSpace(c.OpenQuestion) == "" {
+				if question := s.commitmentOpenQuestionFromChat(ctx, c); question != "" {
+					if err := db.SetCommitmentOpenQuestion(ctx, c.ID, c.ExecutionEpoch, question); err != nil {
+						log.Printf("[commitment] backfill open question commitment=%s failed: %v", c.ID, err)
+					} else {
+						c.OpenQuestion = question
+					}
 				}
 			}
-		}
-		out = append(out, c)
-		runID := strings.TrimSpace(c.ActiveRunID)
-		if runID == "" {
-			if latest, err := db.LatestRunForCommitment(ctx, c.ID); err == nil {
-				runID = latest
+			out = append(out, c)
+			runID := strings.TrimSpace(c.ActiveRunID)
+			if runID == "" {
+				if latest, err := db.LatestRunForCommitment(ctx, c.ID); err == nil {
+					runID = latest
+				}
 			}
-		}
-		if runID != "" {
-			runs[c.ID] = runID
+			if runID != "" {
+				runs[c.ID] = runID
+			}
 		}
 	}
 	return out, runs
+}
+
+// intakeCommitmentOwnedByBot reports whether a commitment row belongs to this
+// hub bot. Shadow rows may carry the instance id as BotID when the admit
+// metadata lacked bot_id.
+func intakeCommitmentOwnedByBot(commitmentBotID, botID, instanceID string) bool {
+	owner := strings.TrimSpace(commitmentBotID)
+	return owner != "" && (owner == strings.TrimSpace(botID) || owner == strings.TrimSpace(instanceID))
 }
 
 // commitmentOpenQuestionFromChat recovers the question a parked duty is

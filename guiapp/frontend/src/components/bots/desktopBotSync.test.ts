@@ -502,4 +502,40 @@ describe('sync through the stored transcript', () => {
         ] });
         expect(messagesForBot('alice', 'bot_1').map(m => m.content)).toEqual(['new']);
     });
+
+    it('omits localAck from syncProjection and never lets an ack bubble swallow the final reply', () => {
+        const projected = syncProjection({
+            id: 'm-local-ack',
+            role: 'assistant',
+            content: '我去查北京天气。',
+            ack: true,
+            ackFor: 'mbot-1',
+            localAck: true,
+        });
+        expect(projected).not.toBeNull();
+        expect(projected && 'localAck' in projected).toBe(false);
+
+        // Even if an older Web client published an async :ack carrying
+        // requestId: clientID, syncing the final assistant result for the same
+        // requestId must still insert the result instead of treating the ack as
+        // a twin and swallowing it.
+        const merged = mergeSyncEntries(
+            [
+                { id: 'mbot-1', role: 'user', content: '查北京天气', requestId: 'mbot-1', syncSeq: 1, orderSeq: 1 },
+                { id: 'mbot-1:ack', role: 'assistant', content: '我去查北京天气。', ack: true, requestId: 'mbot-1', syncSeq: 2, orderSeq: 2 },
+            ],
+            [
+                {
+                    bot_id: 'bot_1',
+                    id: 'm-final-1',
+                    seq: 3,
+                    created_seq: 3,
+                    origin: 'B',
+                    data: { role: 'assistant', content: '北京今天晴，20°C。', requestId: 'mbot-1', runId: 'run_99' },
+                },
+            ],
+        );
+        expect(merged.changed).toBe(true);
+        expect(merged.messages.map(m => m.content)).toEqual(['查北京天气', '我去查北京天气。', '北京今天晴，20°C。']);
+    });
 });

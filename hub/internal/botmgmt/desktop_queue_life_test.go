@@ -571,3 +571,337 @@ func TestRestartDuringQueuedAdmissionRestoresStartingIntent(t *testing.T) {
 		t.Fatalf("after restart during admission view = %+v", view)
 	}
 }
+
+func TestQueuedControlItemsNeverSpawnNewTaskWhenRunAlreadyEnded(t *testing.T) {
+	fake := &turnKeySrv{}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.queueDrainOff = true
+
+	for _, tc := range []struct {
+		id      string
+		kind    string
+		content string
+	}{
+		{"q-stop", "stop", "停止"},
+		{"q-pause", "pause", "暂停"},
+		{"q-cont", "continue", "继续"},
+	} {
+		if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+			ClientMessageID: tc.id,
+			Content:         tc.content,
+			Phase:           "execute",
+			Kind:            tc.kind,
+			RunID:           "run_gone",
+		}); err != nil {
+			t.Fatalf("enqueue %s: %v", tc.kind, err)
+		}
+	}
+
+	svc.drainDesktopQueue("tenant-a", "alice", "bot_alice")
+	fake.mu.Lock()
+	posted := len(fake.messages)
+	fake.mu.Unlock()
+	if posted != 0 {
+		t.Fatalf("queued stop/pause/bare-continue on finished run posted %d bogus new task(s)", posted)
+	}
+	for _, id := range []string{"q-stop", "q-pause", "q-cont"} {
+		if view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", id); view.State != "done" && view.State != "missing" {
+			t.Fatalf("queued control %s view = %+v, want done or drained", id, view)
+		}
+		if view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", id); view.State == "done" && view.RunID != "" {
+			t.Fatalf("queued control %s done view still exposes RunID %q (GUI would wait on a foreign run)", id, view.RunID)
+		}
+	}
+}
+
+// A queued supplement targeting a live-but-unadmitted run (timer / Hub restart)
+// must reach SupplementDesktopRun instead of spawning a parallel new task.
+func TestQueuedSupplementReachesUnadmittedLiveRun(t *testing.T) {
+	var supplemented []string
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs/run_timer"):
+			_, _ = w.Write([]byte(`{"id":"run_timer","status":"running","metadata":{"bot_id":"bot_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_timer/supplement"):
+			body, _ := io.ReadAll(r.Body)
+			supplemented = append(supplemented, string(body))
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			posts++
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"async":true,"run":{"id":"run_dup"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.queueDrainOff = true
+	// Intentionally no desktopAdmits entry for run_timer.
+
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-supp-timer",
+		Content:         "只要前五条",
+		Phase:           "execute",
+		Kind:            "supplement",
+		RunID:           "run_timer",
+		Instruction:     "只要前五条",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.drainDesktopQueue("tenant-a", "alice", "bot_alice")
+	if posts != 0 {
+		t.Fatalf("queued supplement spawned %d new task post(s) beside the live unadmitted run", posts)
+	}
+	if len(supplemented) != 1 || !strings.Contains(supplemented[0], "只要前五条") {
+		t.Fatalf("supplemented = %v, want the instruction delivered to run_timer", supplemented)
+	}
+	view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", "q-supp-timer")
+	if view.State != "done" && view.State != "missing" {
+		t.Fatalf("view = %+v, want settled done/missing", view)
+	}
+}
+
+// A queued continue that carries extra instruction must retry when Supplement
+// fails transiently, instead of settling "done" and dropping the words.
+func TestQueuedContinueExtraTransientSupplementRetries(t *testing.T) {
+	suppCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commitments/cmt_live"):
+			_, _ = w.Write([]byte(`{"id":"cmt_live","bot_id":"bot_alice","status":"in_progress","active_run_id":"run_live"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_live/supplement"):
+			suppCalls++
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.queueDrainOff = true
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_live"): {
+			runID: "run_live", botID: "bot_alice", task: "long", status: "running", started: time.Now(),
+		},
+	}
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-cont-extra",
+		Content:         "focus on page 2",
+		Phase:           "execute",
+		Kind:            "continue",
+		RunID:           "run_live",
+		CommitmentID:    "cmt_live",
+		Instruction:     "focus on page 2",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.drainDesktopQueue("tenant-a", "alice", "bot_alice")
+	if suppCalls < 1 {
+		t.Fatal("expected SupplementDesktopRun to be attempted")
+	}
+	view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", "q-cont-extra")
+	if view.State == "done" {
+		t.Fatalf("view = %+v, must not settle done while extra instruction was lost", view)
+	}
+	if view.State != "queued" && view.State != "held" {
+		t.Fatalf("view = %+v, want re-queued for retry", view)
+	}
+}
+
+// A transient supplement failure on a queued item must retry, not open a
+// parallel new task beside the still-admitted run.
+func TestQueuedSupplementTransientFailureRetriesInsteadOfNewTask(t *testing.T) {
+	var posts int
+	suppCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_live/supplement"):
+			suppCalls++
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			posts++
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"async":true,"run":{"id":"run_dup"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.queueDrainOff = true
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_live"): {
+			runID: "run_live", botID: "bot_alice", task: "long", status: "running", started: time.Now(),
+		},
+	}
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-supp-retry",
+		Content:         "只要前五条",
+		Phase:           "execute",
+		Kind:            "supplement",
+		RunID:           "run_live",
+		Instruction:     "只要前五条",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc.drainDesktopQueue("tenant-a", "alice", "bot_alice")
+	if posts != 0 {
+		t.Fatalf("transient supplement failure posted %d new task(s)", posts)
+	}
+	if suppCalls < 1 {
+		t.Fatal("expected SupplementDesktopRun to be attempted")
+	}
+	view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", "q-supp-retry")
+	if view.State != "queued" && view.State != "held" {
+		t.Fatalf("view = %+v, want re-queued for retry", view)
+	}
+}
+
+// A folded held message that settles as supplement/done must not advertise the
+// continuation's RunID: the GUI poll treats a done+run_id as "wait on that
+// run", which would hang this turn on someone else's live work.
+func TestDesktopQueueDoneClearsLeftoverRunID(t *testing.T) {
+	svc := NewService(nil)
+	key := desktopQueueKey("tenant-a", "alice", "bot_alice")
+	svc.desktopQueues = map[string][]*desktopQueueItem{
+		key: {{
+			ClientMessageID: "q-fold-done",
+			Content:         "下一件",
+			Kind:            "supplement",
+			RunID:           "run_continuation",
+			State:           "done",
+			EnqueuedAt:      time.Now(),
+		}},
+	}
+	view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", "q-fold-done")
+	if view.State != "done" {
+		t.Fatalf("view = %+v, want done", view)
+	}
+	if view.RunID != "" {
+		t.Fatalf("done view still carries RunID %q", view.RunID)
+	}
+}
+
+func TestQueuedSecretsSurviveReparkWhenKeyboardHeld(t *testing.T) {
+	// A non-held queued "new" can be dispatched while the person still has
+	// the keyboard. Admit returns Queued+Held; dispatch must re-park the
+	// same item (not mark running) and keep secrets for the real start.
+	fake := &intakeSrv{intake: `{"kind":"new","instruction":"用密钥登录","ack":"好。","pace":"direct"}`}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.queueDrainOff = true
+	if err := svc.HoldDesktop(context.Background(), "tenant-a", "alice", "inst_alice"); err != nil {
+		t.Fatal(err)
+	}
+	if !svc.personHasBotKeyboard("tenant-a", "alice", "bot_alice") {
+		t.Fatal("expected keyboard held after HoldDesktop")
+	}
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-secret-held",
+		Content:         "用密钥登录",
+		Phase:           "execute",
+		Kind:            "new",
+		Instruction:     "用密钥登录",
+		Secrets:         map[string]string{"SSH_PASSWORD": "p@ss"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := desktopQueueKey("tenant-a", "alice", "bot_alice")
+	svc.mu.Lock()
+	items := append([]*desktopQueueItem(nil), svc.desktopQueues[key]...)
+	svc.mu.Unlock()
+	if len(items) != 1 {
+		t.Fatalf("queued=%d", len(items))
+	}
+	if err := svc.dispatchQueuedItem("tenant-a", "alice", "bot_alice", items[0]); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	svc.mu.Lock()
+	item := items[0]
+	state, held, secret := item.State, item.Held, item.Secrets["SSH_PASSWORD"]
+	svc.mu.Unlock()
+	if state != "held" || !held {
+		t.Fatalf("repark state=%q held=%v, want held", state, held)
+	}
+	if secret != "p@ss" {
+		t.Fatalf("secrets wiped on repark: %q", secret)
+	}
+	if view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", "q-secret-held"); view.State == "running" {
+		t.Fatalf("poll saw running while still held: %+v", view)
+	}
+	fake.mu.Lock()
+	posts := len(fake.posts)
+	fake.mu.Unlock()
+	if posts != 0 {
+		t.Fatalf("posted while reparked behind the keyboard: %d", posts)
+	}
+}
+
+func TestQueuedSecretsSurviveTransientAdmissionFailureForRetry(t *testing.T) {
+	var failFirst = true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/instances/inst_alice"):
+			_, _ = w.Write([]byte(`{"id":"inst_alice","status":"running"}`))
+		case r.Method == http.MethodPatch && strings.HasSuffix(r.URL.Path, "/instances/inst_alice"):
+			_, _ = w.Write([]byte(`{"id":"inst_alice","status":"running"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			if failFirst {
+				failFirst = false
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"busy"}`))
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"async":true,"run":{"id":"run_secret_ok"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.queueDrainOff = true
+
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-secret-retry",
+		Content:         "use api key",
+		Phase:           "execute",
+		Kind:            "new",
+		Instruction:     "use api key",
+		Secrets:         map[string]string{"API_TOKEN": "s3cr3t"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// First drain fails with 503 and re-queues item; secrets must stay intact.
+	svc.drainDesktopQueue("tenant-a", "alice", "bot_alice")
+	svc.mu.Lock()
+	q := svc.desktopQueues[desktopQueueKey("tenant-a", "alice", "bot_alice")]
+	var kept string
+	if len(q) == 1 && q[0] != nil {
+		kept = q[0].Secrets["API_TOKEN"]
+	}
+	svc.mu.Unlock()
+	if kept != "s3cr3t" {
+		t.Fatalf("item.Secrets wiped before admission succeeded: got %q, want s3cr3t", kept)
+	}
+	// Second drain succeeds and wipes item.Secrets afterwards.
+	svc.drainDesktopQueue("tenant-a", "alice", "bot_alice")
+	if view := svc.DesktopQueueStatus("tenant-a", "alice", "bot_alice", "q-secret-retry"); view.State != "running" || view.RunID != "run_secret_ok" {
+		t.Fatalf("after retry view = %+v, want running run_secret_ok", view)
+	}
+}

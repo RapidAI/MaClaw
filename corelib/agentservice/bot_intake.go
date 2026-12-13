@@ -443,10 +443,19 @@ func parseChatReply(raw string) string {
 	trimmed := stripJSONFence(raw)
 	if start, end := strings.Index(trimmed, "{"), strings.LastIndex(trimmed, "}"); start >= 0 && end > start {
 		var v struct {
-			Reply string `json:"reply"`
+			Reply   string `json:"reply"`
+			Told    string `json:"told"`
+			Ack     string `json:"ack"`
+			Text    string `json:"text"`
+			Content string `json:"content"`
 		}
 		if json.Unmarshal([]byte(trimmed[start:end+1]), &v) == nil {
-			return clipMultilineRunes(v.Reply, 1200)
+			for _, cand := range []string{v.Reply, v.Told, v.Ack, v.Text, v.Content} {
+				if s := clipMultilineRunes(cand, 1200); s != "" {
+					return s
+				}
+			}
+			return ""
 		}
 		// If the model attempted to return a JSON object that could not be
 		// decoded, do not surface raw JSON syntax as conversational text.
@@ -878,7 +887,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		return fallback, nil
 	}
 	running := s.mergeLiveStoreRuns(p, instanceID, bot, liveIntakeRuns(in.Running))
-	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
+	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot, instanceID)
 	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
 	in.Persona = mergeIntakePersonaWithBotStyle(in.Persona, inst.Metadata, s.botSavedPreferences(ctx, p, bot)...)
 	// This message answers a question the bot asked. The reply is a word
@@ -935,7 +944,8 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		// changes - and a sure local answer saves the remote call.
 		raw, err := s.classifyIntake(cctx, intakeCall{
 			p: p, in: in, content: content, running: running,
-			skipLocal: draft != "" || len(commitments) > 0,
+			skipLocal: draft != "" || len(commitments) > 0 || len(in.Timers) > 0 ||
+				strings.TrimSpace(in.AskRun) != "" || strings.EqualFold(strings.TrimSpace(in.Phase), "plan"),
 			system:    botIntakeSystemFor(noDesktop), user: user, remote: classify,
 		})
 		done <- answer{raw, err}
@@ -987,9 +997,9 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		parsed.Spec = false
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
-	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)
-	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
-	out = enforceIntakeAsk(content, out)
+	out := normalizeBotIntakeForLang(parsed, content, in.Lang, running, commitments, commitmentRuns)
+	out = preferOpenSpecCardForLang(p.TenantID, p.UserID, bot, content, in.Lang, out)
+	out = enforceIntakeAskForLang(content, in.Lang, out)
 	// When the classifier routed casual chat as kind="reply" without writing
 	// a response body (e.g. compact fallback pass), generate a natural
 	// tool-free conversational reply in the user's language.
@@ -1006,7 +1016,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		out.Ack = fallbackAsk
 		out.Told = fallbackAsk
 	}
-	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
+	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, instanceID, content, out); err != nil {
 		// A supplement must never be acknowledged merely because a live run might
 		// hear it once. If the durable requirement write failed, settle as a retryable
 		// reply instead of letting Hub execute the sentence as a new task.
@@ -1021,7 +1031,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 // the routing boundary, before Hub tries to steer whatever run happens to be
 // live. The live run queue is only delivery; the commitment spec is the fact
 // recovery uses after a restart.
-func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Principal, bot, content string, out BotIntake) error {
+func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Principal, bot, instanceID, content string, out BotIntake) error {
 	if s == nil || (out.Kind != "supplement" && out.Kind != "change") || strings.TrimSpace(out.CommitmentID) == "" || strings.TrimSpace(content) == "" {
 		return nil
 	}
@@ -1033,7 +1043,7 @@ func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Prin
 	if err != nil {
 		return err
 	}
-	if c.TenantID != p.TenantID || c.UserID != p.UserID || c.BotID != bot {
+	if c.TenantID != p.TenantID || c.UserID != p.UserID || !intakeCommitmentOwnedByBot(c.BotID, bot, instanceID) {
 		return fmt.Errorf("commitment scope mismatch")
 	}
 	requirementText := strings.TrimSpace(out.Instruction)
@@ -1057,6 +1067,24 @@ func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Prin
 // previous generation can no longer land.
 func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotIntake {
 	draft = strings.TrimSpace(draft)
+	// An unwritten raw draft comes from keepUndecidedOrderForLang, which asked
+	// the user to say 「开工」 / "go ahead" to start the held words. When the
+	// classifier is still unreachable or slow on the confirmation turn, honor
+	// that explicit go-ahead instead of asking them to repeat themselves.
+	if draft != "" && !specCardIsWritten(draft) && !specHoldsBack(content) && (specContentConfirms(content) || specContentIsBareConfirmation(content)) {
+		ack := specStartFallbackForLang(lang, content)
+		desktopbot.ClearSpec(tenant, user, bot)
+		return BotIntake{
+			Kind:        "new",
+			Instruction: clipSpec(draft),
+			Ack:         ack,
+			Told:        ack,
+			Pace:        "direct",
+			Phase:       "execute",
+			Spec:        true,
+			Reason:      reason,
+		}
+	}
 	// The model never read this sentence, but the local reading still
 	// settles an open point the person has answered: the form of the
 	// result is the run's own choice, and naming it ends the wait. On
@@ -1065,7 +1093,7 @@ func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotI
 	if draft != "" && specDeliveryFormSettles(draft, content) {
 		stripped := specStripDeliveryFormGaps(draft)
 		if specGapOpen(stripped) == "" {
-			out := specRun(stripped, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+			out := specRunForLang(stripped, content, lang, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
 			desktopbot.ClearSpec(tenant, user, bot)
 			return out
 		}
@@ -1084,7 +1112,7 @@ func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotI
 	// 2026-12-12: 「你自己根据实际情况生成样本」 never got read, and the
 	// bot asked 「标注数据从哪来」 until the person gave up).
 	if draft != "" && specDelegationSettles(draft, content) {
-		out := specRun(draft, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+		out := specRunForLang(draft, content, lang, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
 		// The card is settled and the run carries it. This path leaves
 		// IntakeBotMessage before syncOpenSpec runs, so the card is
 		// cleared here: a card left open settles again on the next
@@ -2085,7 +2113,25 @@ func SpecDraftForRefine(tenant, user, bot, fallback string) (uint64, string) {
 // 还缺 stays a question, including the card this turn just wrote. The same
 // fact carried by an order that no longer has 还缺 settles it, and that card
 // is what runs. A stored card that is already written wins over this turn.
+func specStartFallbackForLang(lang, content string) string {
+	if intakePrefersChinese(lang, content) {
+		return "我按这个做。"
+	}
+	return "Got it, I'll proceed with that."
+}
+
+func specPendingDetailFallbackForLang(lang, content string) string {
+	if intakePrefersChinese(lang, content) {
+		return "还差一处要你定。"
+	}
+	return "One detail still needs your confirmation."
+}
+
 func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotIntake {
+	return preferOpenSpecCardForLang(tenant, user, bot, content, "", out)
+}
+
+func preferOpenSpecCardForLang(tenant, user, bot, content, lang string, out BotIntake) BotIntake {
 	if !out.Spec {
 		// Control, steering, status, schedule, and pure-chat turns are never
 		// specifying turns; an open spec card must not hijack them into
@@ -2105,7 +2151,7 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 			return out
 		}
 		if specDelegationSettles(card, content) {
-			return specRun(card, content, out)
+			return specRunForLang(card, content, lang, out)
 		}
 		if !specDeliveryFormSettles(card, content) {
 			return out
@@ -2120,7 +2166,7 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 		// card stays open on that part and asks for it.
 		stripped := specStripDeliveryFormGaps(card)
 		if specGapOpen(stripped) == "" {
-			return specRun(stripped, content, out)
+			return specRunForLang(stripped, content, lang, out)
 		}
 		return specAsk(stripped, content, out, true)
 	}
@@ -2131,29 +2177,27 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 	if !specCardIsWritten(card) {
 		sentence := specVisibleSentence(out.Ack, out.Told, out.Instruction, out.Phase == "execute")
 		if sentence == "" {
-			if intakePrefersChinese("", content) {
-				if out.Phase == "execute" {
-					sentence = "我按这个做。"
-				} else {
-					sentence = "还差一处要你定。"
-				}
-			} else if out.Phase == "execute" {
-				sentence = "Got it, I'll proceed with that."
+			if out.Phase == "execute" {
+				sentence = specStartFallbackForLang(lang, content)
 			} else {
-				sentence = "One detail still needs your confirmation."
+				sentence = specPendingDetailFallbackForLang(lang, content)
 			}
 		}
 		out.Ack = sentence
 		out.Told = sentence
 		return out
 	}
-	return applyOpenSpec(card, content, out)
+	return applyOpenSpecForLang(card, content, lang, out)
 }
 
 // applyOpenSpec turns one message and the open card into either the question
 // still open or the run order. The phase the model named does not grow a
 // second decision.
 func applyOpenSpec(card, content string, out BotIntake) BotIntake {
+	return applyOpenSpecForLang(card, content, "", out)
+}
+
+func applyOpenSpecForLang(card, content, lang string, out BotIntake) BotIntake {
 	card = specStripRuntimeDefaultGaps(card)
 	out.Instruction = specStripRuntimeDefaultGaps(out.Instruction)
 	// A permission-shaped open point is not a missing fact: the person
@@ -2191,7 +2235,7 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 	if gap == "" && instructionGap != "" {
 		return specAsk(replaceSpecGap(card, instructionGap), content, out, true)
 	}
-	return specRun(card, content, out)
+	return specRunForLang(card, content, lang, out)
 }
 
 func specAsk(card, content string, out BotIntake, forceGap bool) BotIntake {
@@ -2209,6 +2253,10 @@ func specAsk(card, content string, out BotIntake, forceGap bool) BotIntake {
 }
 
 func specRun(card, content string, out BotIntake) BotIntake {
+	return specRunForLang(card, content, "", out)
+}
+
+func specRunForLang(card, content, lang string, out BotIntake) BotIntake {
 	// The open point comes off first. The answer is often only a piece of
 	// that line; folding first would treat it as already written, and the
 	// strip would drop it from the order.
@@ -2229,7 +2277,7 @@ func specRun(card, content string, out BotIntake) BotIntake {
 		if told != "" && !strings.ContainsAny(told, "?？") {
 			ack = told
 		} else {
-			ack = "我按这个做。"
+			ack = specStartFallbackForLang(lang, content)
 		}
 	}
 	out.Ack = ack
@@ -2382,14 +2430,14 @@ func intakeQuestionWithoutRuntimeDefaults(text string) string {
 // intakeAskStartSentence turns an invalid or unnecessary ask back into the
 // first sentence of work. A non-question statement the model already wrote
 // is usually the right start line; a question is not.
-func intakeAskStartSentence(ack, told string) string {
+func intakeAskStartSentenceForLang(ack, told, lang, content string) string {
 	for _, candidate := range []string{ack, told} {
 		candidate = intakeVisibleClean(candidate)
 		if candidate != "" && !intakeAskActionable(candidate) && !specSentenceIsCard(candidate) {
 			return candidate
 		}
 	}
-	return "我按这个做。"
+	return specStartFallbackForLang(lang, content)
 }
 
 // enforceIntakeAsk makes kind=ask mean what it says. A non-question ask is a
@@ -2408,6 +2456,10 @@ func intakeAskStartSentence(ack, told string) string {
 // draft is not that exception: the run observes those, so it never holds the
 // work, not even with a spec open.
 func enforceIntakeAsk(content string, out BotIntake) BotIntake {
+	return enforceIntakeAskForLang(content, "", out)
+}
+
+func enforceIntakeAskForLang(content, lang string, out BotIntake) BotIntake {
 	if out.Kind != "ask" {
 		return out
 	}
@@ -2434,9 +2486,9 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 			if instruction == "" {
 				instruction = strings.TrimSpace(content)
 			}
-			ack := intakeAskStartSentence(out.Ack, out.Told)
+			ack := intakeAskStartSentenceForLang(out.Ack, out.Told, lang, content)
 			if ack == "" || strings.ContainsAny(ack, "?？") {
-				ack = "我按这个做。"
+				ack = specStartFallbackForLang(lang, content)
 			}
 			return BotIntake{
 				Kind:        "new",
@@ -2478,7 +2530,7 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 	if instruction == "" {
 		instruction = strings.TrimSpace(content)
 	}
-	ack := intakeAskStartSentence(out.Ack, out.Told)
+	ack := intakeAskStartSentenceForLang(out.Ack, out.Told, lang, content)
 	return BotIntake{
 		Kind:        "new",
 		Instruction: instruction,
@@ -3215,6 +3267,10 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 }
 
 func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, commitments []Commitment, commitmentRuns map[string]string) BotIntake {
+	return normalizeBotIntakeForLang(in, content, "", running, commitments, commitmentRuns)
+}
+
+func normalizeBotIntakeForLang(in BotIntake, content, lang string, running []BotIntakeRun, commitments []Commitment, commitmentRuns map[string]string) BotIntake {
 	kind := canonicalIntakeKind(in.Kind, in.Pace)
 	if spec, ok := normalizeSpecIntake(in, kind, content); ok {
 		return spec
@@ -3359,7 +3415,7 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 			out.Ack = oneLineRunes(out.Told, 200)
 		}
 		if kind == "ask" && strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
-			out.Ack = askFallbackForLang("", content)
+			out.Ack = askFallbackForLang(lang, content)
 			out.Told = out.Ack
 		}
 		out.Instruction = ""
@@ -3556,10 +3612,14 @@ func validIntakeSchedule(s *BotIntakeSchedule) (*BotIntakeSchedule, bool) {
 		}
 		return out, true
 	}
-	if s.Hour == nil || s.Minute == nil {
+	if s.Hour == nil {
 		return nil, false
 	}
-	h, m := *s.Hour, *s.Minute
+	h := *s.Hour
+	m := 0
+	if s.Minute != nil {
+		m = *s.Minute
+	}
 	if h < 0 || h > 23 || m < 0 || m > 59 {
 		return nil, false
 	}

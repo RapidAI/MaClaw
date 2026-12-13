@@ -59,7 +59,7 @@ export interface DesktopBotSyncEntry {
 type Write = { bot_id: string; id: string; kind?: string; patch?: boolean; data: Record<string, unknown> };
 
 const LOCAL_ONLY: Array<keyof DesktopBotMessage> = [
-    'id', 'pending', 'dispatched', 'queued', 'images', 'files', 'shotPaths', 'localPaths',
+    'id', 'pending', 'dispatched', 'queued', 'localAck', 'images', 'files', 'shotPaths', 'localPaths',
     'crossNoteId', 'noReading', 'syncSeq', 'syncOrigin', 'orderSeq',
 ];
 // Hub keeps one entry under 32 KB; a long reply is cut, not refused.
@@ -275,10 +275,17 @@ export function mergeSyncEntries(stored: DesktopBotMessage[], entries: DesktopBo
         }
         const runId = typeof data.runId === 'string' ? data.runId.trim() : '';
         const requestId = typeof data.requestId === 'string' ? data.requestId.trim() : '';
+        const incomingAck = data.ack === true;
         // One server line is a new bubble id on every GUI (feed, schedule,
         // cross-note). Match the run or the request id so the slower clock
-        // does not insert a second copy in front.
-        const twin = list.findIndex(item => (runId && (item.runId === runId || item.requestId === `desktop-bot-deliver-${runId}`)) || (requestId && item.requestId === requestId));
+        // does not insert a second copy in front, but never let an ack bubble
+        // swallow the later final result (or cross-match user vs assistant).
+        const twin = list.findIndex(item =>
+            item.role === data.role &&
+            Boolean(item.ack) === incomingAck &&
+            ((runId && (item.runId === runId || item.requestId === `desktop-bot-deliver-${runId}`)) ||
+                (requestId && item.requestId === requestId))
+        );
         if (twin >= 0) {
             const next = withEarlierSeq(withFlags(list[twin], data), entry.created_seq || entry.seq || 0);
             if (next !== list[twin]) {

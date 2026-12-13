@@ -303,7 +303,8 @@
       { id: "search", label: "搜索引擎" },
       { id: "im", label: "IM" },
       { id: "computer", label: "电脑" },
-      { id: "credits", label: "余额" }
+      { id: "credits", label: "余额" },
+      { id: "profile", label: "用户画像" }
     ];
   };
 
@@ -576,7 +577,18 @@
       phone_number: "手机号", email: "邮箱", plan: "套餐", cron: "定时规则",
       schedule: "定时规则", max_mb: "上限", min_mb: "下限",
       hard_max: "硬上限", setting_max: "可设上限", keyword: "关键词",
-      engine: "引擎", url: "地址", api_key: "密钥", model_name: "模型名"
+      engine: "引擎", url: "地址", api_key: "密钥", model_name: "模型名",
+      // 用户画像存储维度（与 corelib/user DimensionNames / 中文别名对齐）
+      communication_style: "沟通方式",
+      work_patterns: "办事偏好",
+      delivery_preferences: "交付偏好",
+      domain_expertise: "领域与专长",
+      technical_level: "技术水平",
+      preferred_languages: "偏好语言",
+      tool_preferences: "工具偏好",
+      current_goals: "当前主线与目标",
+      taboos: "雷区与禁忌",
+      collaboration_rhythm: "协作节奏"
     };
     var name = String(key || "");
     if (labels[name]) return labels[name];

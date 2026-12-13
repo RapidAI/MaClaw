@@ -380,6 +380,46 @@ func TestDesktopFileRefClaimAttributesAStoreDelivery(t *testing.T) {
 	}
 }
 
+func TestDesktopUnattributedFileClaimsCloseMatchingFileItems(t *testing.T) {
+	runID := "run-file-unattr-multi"
+	desktopFileClaimMu.Lock()
+	delete(desktopFileClaimsByRun, runID)
+	desktopFileClaimMu.Unlock()
+	desktopNoteFileRefClaim(runID, "", "bf_shot_a000000000000001", "a.png")
+	desktopNoteFileRefClaim(runID, "", "bf_shot_b000000000000002", "b.png")
+	items := []agent.DesktopDeliverable{
+		{ID: "file-a", Kind: desktopContractFile, Text: "截图 A"},
+		{ID: "file-b", Kind: desktopContractFile, Text: "截图 B"},
+		{ID: "text-1", Kind: desktopContractText, Text: "说明"},
+	}
+	msg := &agentservice.Message{Content: "两张截图都交了，画面里角色站得住。"}
+	outcome, why := desktopAttributedVerdict(runID, msg, items)
+	if outcome != agentservice.TaskOutcomeDone || why != "outputs delivered" {
+		t.Fatalf("outcome=%q why=%q", outcome, why)
+	}
+}
+
+// Stamping the same item_id on every file of a multi-file notify leaves one
+// open file item and blocks the N→N unattributed fallback — the false
+// partial / 求助 path after PreferStore started attaching several shots.
+func TestDesktopSameItemIDOnMultipleFilesDoesNotCloseAll(t *testing.T) {
+	runID := "run-file-same-itemid"
+	desktopFileClaimMu.Lock()
+	delete(desktopFileClaimsByRun, runID)
+	desktopFileClaimMu.Unlock()
+	desktopNoteFileRefClaim(runID, "file-a", "bf_shot_a000000000000011", "a.png")
+	desktopNoteFileRefClaim(runID, "file-a", "bf_shot_b000000000000012", "b.png")
+	items := []agent.DesktopDeliverable{
+		{ID: "file-a", Kind: desktopContractFile, Text: "截图 A"},
+		{ID: "file-b", Kind: desktopContractFile, Text: "截图 B"},
+		{ID: "text-1", Kind: desktopContractText, Text: "说明"},
+	}
+	msg := &agentservice.Message{Content: "两张截图都交了，画面里角色站得住。"}
+	if outcome, why := desktopAttributedVerdict(runID, msg, items); outcome == agentservice.TaskOutcomeDone {
+		t.Fatalf("same item_id on two files must not close both: outcome=%q why=%q", outcome, why)
+	}
+}
+
 func TestDesktopFileRefClaimNamesAnOtherwiseEmptyReceipt(t *testing.T) {
 	runID := "run-file-ref-receipt-name"
 	desktopFileClaimMu.Lock()

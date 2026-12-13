@@ -936,9 +936,9 @@ export function foldPlanConfirmation(messages: DesktopBotMessage[], settledIndex
     if (previous.role === 'assistant' && previous.ack && content) {
         const prevText = (previous.content || '').trim();
         // Drop a duplicate ack bubble when the turn settled with the exact same
-        // sentence (or when a non-run settled reply superseded a premature
-        // neutral placeholder / clipped first-line ack).
-        if (prevText && (prevText === content || (!settled.runId && (desktopBotIsPlaceholderAck(prevText) || content.startsWith(prevText))))) {
+        // sentence, or when a non-run settled reply superseded a premature
+        // local/placeholder/clipped first-line ack.
+        if (prevText && (prevText === content || (!settled.runId && (previous.localAck === true || desktopBotIsPlaceholderAck(prevText) || content.startsWith(prevText))))) {
             return [...messages.slice(0, settledIndex - 1), ...messages.slice(settledIndex)];
         }
     }
@@ -1024,6 +1024,11 @@ export interface DesktopBotMessage {
     // Instant "colleague accepted the task" reply. It never carries a handoff
     // or a result, so result lookups skip it.
     ack?: boolean;
+    // Set when the ack bubble was synthesized locally (WriteDesktopBotAck)
+    // before Hub's /bot-intake settled. If Hub settles inline with no run
+    // (chat, status, ask, schedule, stop/pause), foldPlanConfirmation drops
+    // this speculative local guess so only the authoritative reply remains.
+    localAck?: boolean;
     // The command this first reply belongs to (the request id, or the pending
     // bubble id when the request id is not on the transcript yet). One command
     // has one ack bubble: a later line replaces it, it is never appended again.

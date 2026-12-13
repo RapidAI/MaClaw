@@ -157,6 +157,55 @@ func desktopOutcomeStatusLine(outcome string, hant, en bool) string {
 	return w.zh
 }
 
+// desktopSrvOutcomeLeads are the not-done lines MaClawSrv prepends in
+// desktopOutcomeNotice. Hub's status line uses different wording for the
+// same outcomes; both must be recognised so neither side stacks a second
+// lead in front of one that is already there.
+var desktopSrvOutcomeLeads = []string{
+	"这件还没完全做成，只完成了一部分。",
+	"这件没做成，我已经停下，没有再重复尝试。",
+	"这件还没提交，内容没有发出去。",
+	"提交后没能确认结果，我没有重复提交，请以页面上的实际状态为准。",
+	desktopUnverifiedSentence,
+	"后台任务还在跑，我会定时查看进度并告诉你。",
+}
+
+// desktopOutcomeAlreadyLed reports that sentence already opens with (or
+// contains) Hub's status line or MaClawSrv's not-done lead for this outcome.
+func desktopOutcomeAlreadyLed(outcome, sentence string) bool {
+	sentence = strings.TrimSpace(sentence)
+	if sentence == "" {
+		return false
+	}
+	if line := desktopOutcomeStatusLine(outcome, false, false); line != "" && strings.Contains(sentence, line) {
+		return true
+	}
+	for _, lead := range desktopSrvOutcomeLeads {
+		if lead != "" && strings.Contains(sentence, lead) {
+			return true
+		}
+	}
+	return desktopbot.IsFailureLeadSentence(sentence)
+}
+
+// desktopOutcomePrefix puts Hub's not-done status line in front of text when
+// the text does not already carry one. Used by reportDelegateRunEnd so a
+// settle that already prepended the line is not stacked again.
+func desktopOutcomePrefix(outcome, text string) string {
+	text = strings.TrimSpace(text)
+	line := desktopOutcomeStatusLine(outcome, false, false)
+	if line == "" {
+		return text
+	}
+	if text == "" {
+		return line
+	}
+	if desktopOutcomeAlreadyLed(outcome, text) {
+		return text
+	}
+	return line + " " + text
+}
+
 // desktopOutcomeSentence puts the not-done line in front of the sentence the
 // run spoke (send_to_user), so every client that shows only that sentence —
 // older GUIs included — says the task is not finished. The run's own prose
@@ -177,7 +226,7 @@ func desktopOutcomeSentence(outcome, sentence string, meta map[string]string) st
 		return desktopbot.StripCommandText(sentence)
 	}
 	line := desktopOutcomeStatusLine(outcome, false, false)
-	if line == "" || sentence == "" || strings.Contains(sentence, line) {
+	if line == "" || sentence == "" || desktopOutcomeAlreadyLed(outcome, sentence) {
 		return sentence
 	}
 	// A run the bot continues by itself (outcome_next=improve, a follow-up
@@ -196,8 +245,5 @@ func desktopOutcomeSentence(outcome, sentence string, meta map[string]string) st
 	// (desktopbot.IsFailureLeadSentence) and MaClawSrv writes its lead from
 	// the same list: the Hub used to keep its own phrase list here, and
 	// every new blocker wording had to be copied into it by hand.
-	if desktopbot.IsFailureLeadSentence(sentence) {
-		return sentence
-	}
 	return line + "\n" + sentence
 }

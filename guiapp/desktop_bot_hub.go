@@ -2809,8 +2809,14 @@ func (a *App) pollDesktopBotQueue(ctx context.Context, botID, clientMessageID st
 				}
 			case "gave_up":
 				return "", strings.TrimSpace(view.Outcome), nil
-			case "done", "missing":
+			case "done":
+				// Hub's queue-item "done" never carries a RunID (settled
+				// control/chat/fold). A RunID here is only from the admit
+				// ledger after a queued admit already finished — fetch that
+				// result once via waitDesktopBotRun, do not keep polling.
 				return strings.TrimSpace(view.RunID), "", nil
+			case "missing":
+				return "", "", nil
 			}
 		}
 		timer := time.NewTimer(time.Second)
@@ -3039,6 +3045,8 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		}
 		out.RunID = runID
 		out.Text = ""
+		out.SendToUser = ""
+		out.Accepted = true
 		status = http.StatusAccepted
 	}
 	// 202 with a run and no sentence is a run to wait on. accepted=false, or a

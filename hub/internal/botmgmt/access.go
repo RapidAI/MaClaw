@@ -1074,6 +1074,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			if strings.TrimSpace(queuedAck) == "" {
 				queuedAck = desktopQueuedAck(desktopAckContent(content, continues))
 			}
+			// Queue replay already holds the durable row as "starting". Do
+			// not enqueue a second copy (or wipe secrets on the first via
+			// dispatch's finishQueued("running") path) — tell the drain to
+			// re-park the same item.
+			if desktopReplay(ctx) {
+				return BotAdmission{Accepted: true, Queued: true, Ack: queuedAck, Kind: "new", ClientMessageID: clientMessageID}, nil
+			}
 			pos, qerr := s.enqueueDesktopMessage(tenantID, userID, botID, desktopQueueItem{
 				ClientMessageID: clientMessageID,
 				Content:         content,

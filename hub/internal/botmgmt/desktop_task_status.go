@@ -894,7 +894,7 @@ func (s *Service) listDesktopTasks(ctx context.Context, tenantID, userID, botID 
 					continue
 				}
 				if cmid != "" {
-					if idx, ok := reserveIdxByCMID[cmid]; ok {
+					if idx, ok := reserveIdxByCMID[cmid]; ok && items[idx].RunID == "" {
 						items[idx].RunID = id
 						items[idx].Status = runStatus
 						if items[idx].Task == "" {
@@ -966,7 +966,13 @@ func (s *Service) listDesktopTasks(ctx context.Context, tenantID, userID, botID 
 				if runID != "" && seenRuns[runID] {
 					for i := range items {
 						if items[i].RunID == runID {
-							items[i].Status = st
+							// Preserve a more specific live run state ("paused" or
+							// "waiting") when the commitment projection only says
+							// "running"; always upgrade terminal or generic "running"
+							// states to the commitment's live status.
+							if st != "running" || (items[i].Status != "paused" && items[i].Status != "waiting") {
+								items[i].Status = st
+							}
 							if items[i].Task == "" {
 								items[i].Task = strings.TrimSpace(c.Title)
 							}

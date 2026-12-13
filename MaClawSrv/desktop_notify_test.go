@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 func useTempMultibotState(t *testing.T) string {
@@ -333,6 +335,198 @@ func TestDesktopDelegateSendsALargeFileAsAStoreReference(t *testing.T) {
 	files, _ := got["files"].([]map[string]any)
 	if len(files) != 1 || files[0]["ref"] != "bf_01234567890123456789012" || files[0]["data"] != nil {
 		t.Fatalf("large delegate file = %#v", got["files"])
+	}
+}
+
+// Screenshots sit between desktopd's file_bytes ceiling (~512 KiB) and the
+// 8 MB notify cap. They must go through the bot file store, not fail with
+// "file is too large" and drop the attachment.
+func TestDesktopNotifyFilesStoresPastFileBytesMax(t *testing.T) {
+	oldRead := desktopNotifyReadFile
+	oldSize := desktopNotifyFileSize
+	oldStore := desktopNotifyStoreFile
+	mid := int64(desktop.FileBytesMax) + 50_000
+	desktopNotifyFileSize = func(context.Context, agentruntime.Scope, string) (int64, error) {
+		return mid, nil
+	}
+	desktopNotifyReadFile = func(context.Context, agentruntime.Scope, string) (string, string, []byte, error) {
+		t.Fatal("a file past FileBytesMax must not be read inline")
+		return "", "", nil, nil
+	}
+	desktopNotifyStoreFile = func(_ context.Context, _ agentruntime.Scope, _, name, mime string) (map[string]any, error) {
+		return map[string]any{"name": name, "mime": mime, "ref": "bf_midsize012345678901234", "size": mid}, nil
+	}
+	defer func() {
+		desktopNotifyReadFile = oldRead
+		desktopNotifyFileSize = oldSize
+		desktopNotifyStoreFile = oldStore
+	}()
+	files, skipped := desktopNotifyFiles(context.Background(), agentruntime.Scope{}, []string{"/home/desktop/Desktop/canvas-live.png"})
+	if len(skipped) != 0 || len(files) != 1 || files[0]["ref"] != "bf_midsize012345678901234" {
+		t.Fatalf("files=%#v skipped=%v", files, skipped)
+	}
+}
+
+func TestDesktopNotifyFilesFallsBackToStoreWhenFileBytesRejects(t *testing.T) {
+	oldRead := desktopNotifyReadFile
+	oldSize := desktopNotifyFileSize
+	oldStore := desktopNotifyStoreFile
+	desktopNotifyFileSize = func(context.Context, agentruntime.Scope, string) (int64, error) {
+		return 0, fmt.Errorf("stat unavailable")
+	}
+	desktopNotifyReadFile = func(context.Context, agentruntime.Scope, string) (string, string, []byte, error) {
+		return "", "", nil, fmt.Errorf("docker service rejected the desktop request (HTTP 400): invalid desktop request: file is too large")
+	}
+	desktopNotifyStoreFile = func(context.Context, agentruntime.Scope, string, string, string) (map[string]any, error) {
+		return map[string]any{"name": "canvas-live.png", "mime": "image/png", "ref": "bf_toolarge01234567890123", "size": int64(700_000)}, nil
+	}
+	defer func() {
+		desktopNotifyReadFile = oldRead
+		desktopNotifyFileSize = oldSize
+		desktopNotifyStoreFile = oldStore
+	}()
+	files, skipped := desktopNotifyFiles(context.Background(), agentruntime.Scope{}, []string{"/home/desktop/Desktop/canvas-live.png"})
+	if len(skipped) != 0 || len(files) != 1 || files[0]["ref"] != "bf_toolarge01234567890123" {
+		t.Fatalf("files=%#v skipped=%v", files, skipped)
+	}
+}
+
+func TestDesktopNotifyMainRecordsFileClaimsForAttachedRefs(t *testing.T) {
+	useTempMultibotState(t)
+	runID := "run_notify_claim"
+	delete(desktopFileClaimsByRun, runID)
+	t.Cleanup(func() { delete(desktopFileClaimsByRun, runID) })
+	desktopRemoteNotify = func(_ context.Context, body map[string]any) (map[string]any, error) {
+		return map[string]any{"id": "note_claim"}, nil
+	}
+	oldSize := desktopNotifyFileSize
+	oldStore := desktopNotifyStoreFile
+	desktopNotifyFileSize = func(context.Context, agentruntime.Scope, string) (int64, error) {
+		return int64(desktop.FileBytesMax) + 1, nil
+	}
+	desktopNotifyStoreFile = func(context.Context, agentruntime.Scope, string, string, string) (map[string]any, error) {
+		return map[string]any{"name": "report.png", "mime": "image/png", "ref": "bf_claim00000000000000001", "size": int64(desktop.FileBytesMax) + 1}, nil
+	}
+	defer func() {
+		desktopRemoteNotify = nil
+		desktopNotifyFileSize = oldSize
+		desktopNotifyStoreFile = oldStore
+	}()
+	inst := agentservice.Instance{ID: "inst_pub", Metadata: map[string]string{"hub_user_id": "alice", "hub_tenant_id": "tenant-a"}}
+	req := agentruntime.TurnRequest{Scope: agentruntime.Scope{RunID: runID}, Input: agentservice.ExecuteRequest{Instance: inst}}
+	if _, err := desktopNotifyMain(context.Background(), req, map[string]any{
+		"action": "notify_main", "kind": "done", "state": "completed", "message": "截图好了",
+		"paths": []any{"/home/desktop/Desktop/report.png"}, "item_id": "file-shot",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claims := desktopFileClaims(runID)
+	if len(claims) != 1 || claims[0].Ref != "bf_claim00000000000000001" || claims[0].Name != "report.png" || claims[0].ItemID != "file-shot" {
+		t.Fatalf("claims = %#v", claims)
+	}
+}
+
+func TestDesktopNotifyMainRecordsClaimsOnDuplicate(t *testing.T) {
+	useTempMultibotState(t)
+	runID := "run_notify_dup_claim"
+	delete(desktopFileClaimsByRun, runID)
+	t.Cleanup(func() { delete(desktopFileClaimsByRun, runID) })
+	desktopRemoteNotify = func(_ context.Context, body map[string]any) (map[string]any, error) {
+		// Hub keeps the first note's ref; this retry prepared a fresh orphan.
+		return map[string]any{
+			"id": "note_dup", "duplicate": true,
+			"files": []any{map[string]any{"name": "shot.png", "ref": "bf_first000000000000000001"}},
+		}, nil
+	}
+	oldSize := desktopNotifyFileSize
+	oldStore := desktopNotifyStoreFile
+	desktopNotifyFileSize = func(context.Context, agentruntime.Scope, string) (int64, error) {
+		return int64(desktop.FileBytesMax) + 1, nil
+	}
+	desktopNotifyStoreFile = func(context.Context, agentruntime.Scope, string, string, string) (map[string]any, error) {
+		return map[string]any{"name": "shot.png", "mime": "image/png", "ref": "bf_orphan00000000000000001", "size": int64(desktop.FileBytesMax) + 1}, nil
+	}
+	defer func() {
+		desktopRemoteNotify = nil
+		desktopNotifyFileSize = oldSize
+		desktopNotifyStoreFile = oldStore
+	}()
+	inst := agentservice.Instance{ID: "inst_pub", Metadata: map[string]string{"hub_user_id": "alice", "hub_tenant_id": "tenant-a"}}
+	req := agentruntime.TurnRequest{Scope: agentruntime.Scope{RunID: runID}, Input: agentservice.ExecuteRequest{Instance: inst}}
+	out, err := desktopNotifyMain(context.Background(), req, map[string]any{
+		"action": "notify_main", "kind": "done", "message": "截图好了",
+		"paths": []any{"/home/desktop/Desktop/shot.png"},
+	})
+	if err != nil || !strings.Contains(out, "Already sent") {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	claims := desktopFileClaims(runID)
+	if len(claims) != 1 || claims[0].Ref != "bf_first000000000000000001" {
+		t.Fatalf("duplicate must claim Hub's note ref, not the orphan: %#v", claims)
+	}
+}
+
+func TestDesktopNotifyNoteFileClaimsDropsItemIDWhenMultipleFiles(t *testing.T) {
+	runID := "run_notify_multi_item"
+	delete(desktopFileClaimsByRun, runID)
+	t.Cleanup(func() { delete(desktopFileClaimsByRun, runID) })
+	desktopNotifyNoteFileClaims(runID, []map[string]any{
+		{"name": "a.png", "ref": "bf_a0000000000000000000001"},
+		{"name": "b.png", "ref": "bf_b0000000000000000000002"},
+	}, "file-only-one")
+	claims := desktopFileClaims(runID)
+	if len(claims) != 2 {
+		t.Fatalf("claims=%#v", claims)
+	}
+	for _, c := range claims {
+		if c.ItemID != "" {
+			t.Fatalf("multi-file notify must not stamp one item_id on every claim: %#v", claims)
+		}
+	}
+}
+
+func TestDesktopInboxTextPrefersHubAttachedNames(t *testing.T) {
+	useTempMultibotState(t)
+	desktopRemoteInbox = func(_ context.Context, body map[string]any) ([]map[string]any, error) {
+		if body["ack"] != nil {
+			return nil, nil
+		}
+		return []map[string]any{{
+			"id": "note_shot", "from": "bot_pub", "kind": "report", "topic": "done", "text": "截图好了",
+			"artifacts": []any{"/home/desktop/Desktop/report.png"},
+			"files":     []any{map[string]any{"name": "report.png", "ref": "bf_shot0000000000000000001"}},
+		}}, nil
+	}
+	defer func() { desktopRemoteInbox = nil }()
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{"hub_user_id": "alice"}}
+	req := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Instance: inst}}
+	text := desktopInboxText(context.Background(), req)
+	if !strings.Contains(text, "attached=[report.png]") || !strings.Contains(text, "on Hub") || !strings.Contains(text, "~/素材") {
+		t.Fatalf("text = %q", text)
+	}
+	if strings.Contains(text, "files=[/home/desktop") {
+		t.Fatalf("sender path must not be preferred when Hub files are present: %q", text)
+	}
+}
+
+func TestDesktopInboxTextNamesLocalMaterialPaths(t *testing.T) {
+	useTempMultibotState(t)
+	desktopRemoteInbox = func(_ context.Context, body map[string]any) ([]map[string]any, error) {
+		if body["ack"] != nil {
+			return nil, nil
+		}
+		return []map[string]any{{
+			"id": "note_local", "from": "bot_pub", "kind": "report", "topic": "done", "text": "截图好了",
+			"artifacts": []any{"~/素材/主/report-note_local-1.png"},
+			"files":     []any{map[string]any{"name": "report.png", "ref": "bf_local00000000000000001"}},
+		}}, nil
+	}
+	defer func() { desktopRemoteInbox = nil }()
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{"hub_user_id": "alice"}}
+	req := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Instance: inst}}
+	text := desktopInboxText(context.Background(), req)
+	if !strings.Contains(text, "attached=[report.png]") || !strings.Contains(text, "local=[~/素材/主/report-note_local-1.png]") {
+		t.Fatalf("text = %q", text)
 	}
 }
 

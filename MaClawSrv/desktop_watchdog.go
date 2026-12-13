@@ -1502,7 +1502,11 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 		usedPost[ident] = id
 		satisfied[id] = true
 	}
-	if fileItems == 1 && !satisfied[onlyFile] {
+	// Unattributed file evidence (empty item_id) still closes file items when
+	// the counts match: one file → the only file item; N distinct files → N
+	// still-open file items in order. Workers deliver via notify_main without
+	// always knowing the checklist id (hub3 2026-12-13).
+	{
 		type fileEvidence struct {
 			id  string
 			key string
@@ -1519,7 +1523,7 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 		for _, claim := range desktopFileClaims(runID) {
 			evidence = append(evidence, fileEvidence{id: strings.TrimSpace(claim.ItemID), key: desktopFileClaimKey(claim.Fingerprint, claim.Ref)})
 		}
-		unique := evidence[:0]
+		unique := make([]fileEvidence, 0, len(evidence))
 		seen := map[string]bool{}
 		for _, item := range evidence {
 			if item.key == "" || seen[item.key] {
@@ -1528,9 +1532,29 @@ func desktopAttributedVerdict(runID string, msg *agentservice.Message, items []a
 			seen[item.key] = true
 			unique = append(unique, item)
 		}
-		if len(unique) == 1 && unique[0].id == "" {
+		if fileItems == 1 && !satisfied[onlyFile] && len(unique) == 1 && unique[0].id == "" {
 			usedFile[unique[0].key] = onlyFile
 			satisfied[onlyFile] = true
+		} else if fileItems > 1 {
+			var open []string
+			for _, item := range items {
+				if item.Kind == desktopContractFile && !satisfied[item.ID] {
+					open = append(open, item.ID)
+				}
+			}
+			var free []fileEvidence
+			for _, ev := range unique {
+				if ev.id != "" || usedFile[ev.key] != "" {
+					continue
+				}
+				free = append(free, ev)
+			}
+			if len(free) > 0 && len(free) == len(open) {
+				for i, ev := range free {
+					usedFile[ev.key] = open[i]
+					satisfied[open[i]] = true
+				}
+			}
 		}
 	}
 	if postItems == 1 && !satisfied[onlyPost] {

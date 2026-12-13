@@ -142,3 +142,75 @@ func TestNoLocalDeciderLeavesTheRemoteModelInCharge(t *testing.T) {
 		t.Fatal("the remote model was skipped without a local decider")
 	}
 }
+
+func TestLocalDeciderIsSkippedWhenTimersAreArmed(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	dec := &fakeLocalDecider{ok: true, answer: `{"kind":"stop","run_id":"","pace":"direct","phase":"execute"}`}
+	svc.SetLocalIntakeDecider(dec)
+
+	remoteCalled := false
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
+		BotID:   "bot_timer_local",
+		Content: "取消每天早上的天气提醒",
+		Timers:  []BotIntakeTimer{{Name: "天气提醒", Action: "查天气", Hour: 9, Minute: 0}},
+	}, func(context.Context, string, string) (string, error) {
+		remoteCalled = true
+		return `{"kind":"schedule","ack":"好，我把每天早上的天气提醒取消了。","pace":"schedule","schedule":{"mode":"cancel","name":"天气提醒"}}`, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if !remoteCalled {
+		t.Fatal("local decider hijacked a timer management turn")
+	}
+	if dec.seen != "" {
+		t.Fatalf("local decider should be skipped when timers are armed, saw %q", dec.seen)
+	}
+	if got.Kind != "schedule" || got.Schedule == nil || got.Schedule.Name != "天气提醒" {
+		t.Fatalf("unexpected timer schedule result: %+v", got)
+	}
+}
+
+func TestLocalDeciderIsSkippedWhenAskRunOrPlanPhaseSet(t *testing.T) {
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+
+	// 1. in.AskRun != "" (answering an ask_user prompt on a live run)
+	decAsk := &fakeLocalDecider{ok: true, answer: `{"kind":"reply","pace":"reply","phase":"execute"}`}
+	svc.SetLocalIntakeDecider(decAsk)
+	remoteAsk := false
+	gotAsk, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
+		BotID:   "bot_ask_local",
+		Content: "用 PDF",
+		AskRun:  "run_asking",
+	}, func(context.Context, string, string) (string, error) {
+		remoteAsk = true
+		return `{"kind":"continue","run":0,"instruction":"用 PDF","ack":"好，按 PDF 继续。","pace":"direct","phase":"execute"}`, nil
+	})
+	if err != nil {
+		t.Fatalf("intake ask_run: %v", err)
+	}
+	if !remoteAsk || decAsk.seen != "" {
+		t.Fatalf("local decider must be skipped when AskRun is set: remote=%v seen=%q got=%+v", remoteAsk, decAsk.seen, gotAsk)
+	}
+
+	// 2. in.Phase == "plan"
+	decPlan := &fakeLocalDecider{ok: true, answer: `{"kind":"new","instruction":"清理日志","pace":"direct","phase":"execute"}`}
+	svc.SetLocalIntakeDecider(decPlan)
+	remotePlan := false
+	gotPlan, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
+		BotID:   "bot_plan_local",
+		Content: "清理日志",
+		Phase:   "plan",
+	}, func(context.Context, string, string) (string, error) {
+		remotePlan = true
+		return `{"kind":"ask","instruction":"清理哪些日志？","ack":"要清理哪个目录的日志？","pace":"ask","phase":"plan"}`, nil
+	})
+	if err != nil {
+		t.Fatalf("intake plan: %v", err)
+	}
+	if !remotePlan || decPlan.seen != "" || gotPlan.Phase != "plan" {
+		t.Fatalf("local decider must be skipped when Phase=plan: remote=%v seen=%q got=%+v", remotePlan, decPlan.seen, gotPlan)
+	}
+}

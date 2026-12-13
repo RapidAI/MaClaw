@@ -293,6 +293,7 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			if err := s.save(ctx, tenantID, rec); err != nil {
 				return BotCrossNote{}, err
 			}
+			s.scheduleReportMailFiles(tenantID, userID, note)
 			return note, nil
 		}
 		if target == "" || target == fromBotID || !botOwned(rec.Bots, userID, target) {
@@ -378,6 +379,7 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			return BotCrossNote{}, err
 		}
 		s.kickDispatch(tenantID, userID)
+		s.scheduleReportMailFiles(tenantID, userID, note)
 		return note, nil
 	default:
 		return BotCrossNote{}, ErrInvalidInput
@@ -577,6 +579,10 @@ func (s *Service) PostBotReportFromInstance(ctx context.Context, tenantID, userI
 		return BotCrossNote{}, err
 	}
 	s.kickDispatch(tenantID, userID)
+	// Land attachments on the target desktop even when Hub leaves the wake
+	// to a live GUI (guiReading skips xwake-). Wake enrich is then a no-op
+	// overwrite of the same ~/素材 paths.
+	s.scheduleReportMailFiles(tenantID, userID, note)
 	return note, nil
 }
 
@@ -1086,6 +1092,15 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 		// drop the open question, so the person is never asked.
 		return
 	}
+	if runFiledTerminalReport(rec.CrossNotes, userID, botID, delegate, runID) {
+		// The worker already filed a terminal report (completed / failed /
+		// blocked) via notify_main. Posting another run-end note double-wakes
+		// the router and, when the watchdog later flips outcome to partial —
+		// or settle fails after a completed report — turns a finished task
+		// into a false 求助 / 失败 (hub3 2026-12-13). The worker's report is
+		// the collaboration channel of record.
+		return
+	}
 	topic, text := "done", strings.TrimSpace(reply.Text)
 	if runErr == nil && status != "failed" && status != "error" && desktopTaskOutcome(reply.TaskOutcome) == "" {
 		reply.TaskOutcome = "unverified"
@@ -1096,9 +1111,11 @@ func (s *Service) reportDelegateRunEnd(tenantID, userID, botID, runID, status st
 		text = "失败 / failed: " + firstNonEmptyString(text, fmt.Sprint(runErr))
 	case desktopOutcomeNotDone(reply.TaskOutcome):
 		// The run finished but its task did not (measured by MaClawSrv): a
-		// confident reply is not a "done".
+		// confident reply is not a "done". Do not stack the status line when
+		// settle already put it (or MaClawSrv's not-done lead) on the text —
+		// hub3 showed "只做完了一部分… 只做完了一部分…\n这件还没完全做成…".
 		topic = "blocked"
-		text = firstNonEmptyString(desktopOutcomeStatusLine(reply.TaskOutcome, false, false)+" "+text, "需要人处理 / needs the person")
+		text = firstNonEmptyString(desktopOutcomePrefix(reply.TaskOutcome, text), "需要人处理 / needs the person")
 	case reply.Handoff || strings.TrimSpace(reply.AttentionReason) != "" || strings.TrimSpace(reply.AskUserQuestion) != "":
 		topic = "blocked"
 		text = firstNonEmptyString(strings.TrimSpace(reply.AskUserQuestion), strings.TrimSpace(reply.AttentionReason), text, "需要人处理 / needs the person")
@@ -1141,6 +1158,25 @@ func runFiledOpenState(notes []BotCrossNote, userID, botID, delegateID, runID st
 			continue
 		}
 		if n.State == "waiting_human" || n.State == "needs_login" || n.Topic == "question" {
+			return true
+		}
+	}
+	return false
+}
+
+// runFiledTerminalReport reports whether this run already filed a terminal
+// report for the delegate (completed / failed / blocked). Hub must not post
+// a second run-end note on top of it.
+func runFiledTerminalReport(notes []BotCrossNote, userID, botID, delegateID, runID string) bool {
+	for _, n := range notes {
+		if n.Owner != userID || n.From != botID || n.Kind != "report" || n.RunID != runID {
+			continue
+		}
+		if n.ReplyTo != delegateID && n.ParentID != delegateID {
+			continue
+		}
+		switch assignmentReportState(n) {
+		case "completed", "failed", "blocked":
 			return true
 		}
 	}

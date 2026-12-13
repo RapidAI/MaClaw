@@ -179,7 +179,9 @@ const modes = [1181, 1180, 721, 720, 390].map(w.mbotLayoutMode);
 if (modes.join(",") !== "wide,overlay,overlay,phone,phone") throw new Error(modes.join(","));
 const ids = w.mbotSettingsPages().map(function (page) { return page.id; });
 for (const banned of ["desktop-env", "local-mcp", "redeem"]) if (ids.indexOf(banned) >= 0) throw new Error(banned);
+if (ids.indexOf("profile") < 0) throw new Error("missing profile settings page");
 if (w.mbotSettingsPages().some(function (page) { return page.label.indexOf("群聊") >= 0; })) throw new Error("rooms setting");
+if (!w.mbotSettingsPages().some(function (page) { return page.id === "profile" && page.label === "用户画像"; })) throw new Error("profile label");
 if (w.mbotSelectableComputers([{ id: "a", no_desktop: true }, { id: "b" }]).length !== 1) throw new Error("computers");
 if (w.mbotNetworkFailure(400) !== "DESKTOP_NETWORK_SHARED_DESKTOP") throw new Error("shared");
 if (w.mbotNetworkFailure(403) !== "DESKTOP_PROXY_MODE_LOCKED") throw new Error("locked");
@@ -260,6 +262,9 @@ const humanRows = w.mbotHumanRows({ items: [{ id: "b1", name: "阿凡提", enabl
 if (humanRows.length !== 1 || humanRows[0].name !== "阿凡提" || humanRows[0].value.indexOf("是") < 0) throw new Error("rows " + JSON.stringify(humanRows));
 if (w.mbotHumanValue(true) !== "是" || w.mbotHumanValue(false) !== "否") throw new Error("human value");
 if (w.mbotFieldLabel("desktop_type") !== "设备类型") throw new Error("field label");
+if (w.mbotFieldLabel("communication_style") !== "沟通方式") throw new Error("profile label");
+if (w.mbotFieldLabel("taboos") !== "雷区与禁忌") throw new Error("taboo label");
+if (w.mbotFieldLabel("current_goals") !== "当前主线与目标") throw new Error("goals label");
 if (w.mbotSendFailureCopy(503).indexOf("服务器") < 0) throw new Error("send failure copy");
 if (w.mbotNetworkCopy(400, "DESKTOP_PROXY_MODE_LOCKED").indexOf("锁定") < 0) throw new Error("network copy");
 if (!w.mbotAway(false, false) || w.mbotAway(false, true)) throw new Error("away");
@@ -427,6 +432,8 @@ console.log("PASS");
 		"mbotFramePollIntervalMs",
 		"mbotDevicePoint",
 		"mbotHumanRows",
+		"settings-profile",
+		"/api/profile",
 		"send-error",
 		"is-process",
 		"room-name",

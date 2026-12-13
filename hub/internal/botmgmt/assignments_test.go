@@ -221,3 +221,25 @@ func TestOwningDelegatePrefersAnswerToCausation(t *testing.T) {
 		t.Fatalf("owningDelegate = %#v, want %s", got, delegate.ID)
 	}
 }
+
+func TestAssignmentArtifactRefsPreferBotFileStore(t *testing.T) {
+	notes := []BotCrossNote{
+		{ID: "d1", Owner: "alice", Kind: "delegate", From: "bot_a", Target: "bot_b", Text: "测", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "r1", Owner: "alice", Kind: "report", From: "bot_b", Target: "bot_a", ReplyTo: "d1", State: "completed", Text: "好了",
+			Files: []BotMailFile{
+				{Name: "shot.png", SHA: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Ref: "bf_shot0000000000000000001"},
+				{Name: "orders.csv", SHA: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+			}},
+	}
+	list := assignmentsOf(notes, "alice")
+	if len(list) != 1 {
+		t.Fatalf("assignments = %#v", list)
+	}
+	refs := list[0].ArtifactRefs
+	if len(refs) != 2 || refs[0] != "ref:bf_shot0000000000000000001/shot.png" {
+		t.Fatalf("refs = %#v", refs)
+	}
+	if refs[1] != "file:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/orders.csv" {
+		t.Fatalf("sha ref = %#v", refs)
+	}
+}

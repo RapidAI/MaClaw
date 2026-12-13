@@ -158,6 +158,13 @@ func desktopNotifyMain(ctx context.Context, request agentruntime.TurnRequest, ar
 		desktopNotifyGiveBack(runKey)
 		return desktopNotifyDeliverHere(ctx, fileScope, artifacts)
 	}
+	// A worker's only allowed delivery channel is notify_main (deliver goes
+	// through say and hits WORKER_SAY). Record the same file claims deliver
+	// would have, so the output-contract watchdog counts the attachment.
+	// Prefer Hub's stored note files when present: a duplicate retry may have
+	// re-uploaded orphan bf_ refs locally, but the note still points at the
+	// first successful refs.
+	desktopNotifyNoteFileClaims(request.Scope.RunID, desktopNotifyClaimFiles(out, files), desktopArg(args, "item_id"))
 	if dup, _ := out["duplicate"].(bool); dup {
 		return "Already sent the same message; do not send it again. Continue the task.", nil
 	}
@@ -286,8 +293,20 @@ func desktopInboxText(ctx context.Context, request agentruntime.TurnRequest) str
 		}
 		restShown++
 		fmt.Fprintf(&restSB, "[id=%s from=%v kind=%v] %v", ids[i], it["from"], firstNonEmptyAny(it["topic"], it["kind"]), it["text"])
-		if arts, ok := it["artifacts"].([]any); ok && len(arts) > 0 {
-			fmt.Fprintf(&restSB, " files=%v", arts)
+		if names := desktopInboxAttachedNames(it); len(names) > 0 {
+			if local := desktopInboxLocalArtifactPaths(it); len(local) > 0 {
+				// Hub already rewrote Artifacts to ~/素材 after copying.
+				fmt.Fprintf(&restSB, " attached=%v local=%v", names, local)
+			} else {
+				// Bytes on Hub; a wake may still be copying onto ~/素材.
+				fmt.Fprintf(&restSB, " attached=%v (on Hub; local copies land under ~/素材 when Hub has copied them — do not open another bot's desktop paths)", names)
+			}
+		} else if arts, ok := it["artifacts"].([]any); ok && len(arts) > 0 {
+			if local := desktopInboxLocalArtifactPaths(it); len(local) > 0 {
+				fmt.Fprintf(&restSB, " files=%v", local)
+			} else {
+				fmt.Fprintf(&restSB, " files=%v (names only; paths are the sender's desktop)", arts)
+			}
 		}
 		restSB.WriteString("; ")
 	}
@@ -549,6 +568,24 @@ var desktopNotifyStoreFile = func(ctx context.Context, scope agentruntime.Scope,
 	return map[string]any{"name": name, "mime": mime, "ref": ref, "size": size}, nil
 }
 
+// desktopNotifyPreferStore reports that this desktop file should go through
+// Hub's bot file store (bf_…) instead of an inline base64 body. desktopd
+// refuses file_bytes past desktop.FileBytesMax (~512 KiB); the 8 MB notify
+// cap is a separate Hub-message ceiling. Anything between those two used to
+// fail with "file is too large" and drop the attachment (hub3 2026-12-13:
+// every Iron Dawn screenshot ~600–800 KB was silently lost, the worker
+// cropped a JPEG, and a second notify burned the hourly report budget).
+func desktopNotifyPreferStore(size int64) bool {
+	return size > int64(desktop.FileBytesMax)
+}
+
+func desktopNotifyTryStore(ctx context.Context, scope agentruntime.Scope, resolved, name string) (map[string]any, error) {
+	if name == "" {
+		name = path.Base(resolved)
+	}
+	return desktopNotifyStoreFile(ctx, scope, resolved, name, desktopDeliverMIME(name))
+}
+
 func desktopNotifyFiles(ctx context.Context, scope agentruntime.Scope, paths []string) ([]map[string]any, []string) {
 	out := []map[string]any{}
 	var skipped []string
@@ -558,9 +595,8 @@ func desktopNotifyFiles(ctx context.Context, scope agentruntime.Scope, paths []s
 		}
 		resolved, resolveErr := desktop.ContainerPath(p)
 		if resolveErr == nil {
-			if size, statErr := desktopNotifyFileSize(ctx, scope, resolved); statErr == nil && size > desktopNotifyFileMaxSize {
-				name := path.Base(resolved)
-				entry, storeErr := desktopNotifyStoreFile(ctx, scope, resolved, name, desktopDeliverMIME(name))
+			if size, statErr := desktopNotifyFileSize(ctx, scope, resolved); statErr == nil && desktopNotifyPreferStore(size) {
+				entry, storeErr := desktopNotifyTryStore(ctx, scope, resolved, path.Base(resolved))
 				if storeErr == nil {
 					out = append(out, entry)
 					continue
@@ -576,17 +612,15 @@ func desktopNotifyFiles(ctx context.Context, scope agentruntime.Scope, paths []s
 		if err == nil && len(raw) == 0 {
 			err = fmt.Errorf("file is empty")
 		}
-		if err == nil && len(raw) > desktopNotifyFileMaxSize {
-			if resolveErr == nil {
-				var entry map[string]any
-				entry, err = desktopNotifyStoreFile(ctx, scope, resolved, path.Base(resolved), desktopDeliverMIME(path.Base(resolved)))
-				if err == nil {
-					out = append(out, entry)
-					continue
-				}
-			} else {
-				err = fmt.Errorf("file is larger than 8 MB")
+		// file_bytes rejected the read (past ~512 KiB) or the bytes themselves
+		// exceed the inline notify budget: stream into the bot file store.
+		if resolveErr == nil && (desktopNotifyFileTooLarge(err) || (err == nil && desktopNotifyPreferStore(int64(len(raw))))) {
+			entry, storeErr := desktopNotifyTryStore(ctx, scope, resolved, firstNonEmptyString(name, path.Base(resolved)))
+			if storeErr == nil {
+				out = append(out, entry)
+				continue
 			}
+			err = storeErr
 		}
 		if err != nil {
 			log.Printf("[notify_main] %s not attached: %v", p, err)
@@ -596,4 +630,121 @@ func desktopNotifyFiles(ctx context.Context, scope agentruntime.Scope, paths []s
 		out = append(out, map[string]any{"name": name, "mime": mime, "data": base64.StdEncoding.EncodeToString(raw)})
 	}
 	return out, skipped
+}
+
+func desktopNotifyFileTooLarge(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "file is too large")
+}
+
+// desktopNotifyClaimFiles prefers Hub's note file list (refs that actually
+// sit on the stored report) over the files prepared for this attempt. A
+// duplicate retry re-stores the desktop path under a fresh bf_ id; claiming
+// that orphan would disagree with the note the router already sees.
+func desktopNotifyClaimFiles(out map[string]any, prepared []map[string]any) []map[string]any {
+	if out == nil {
+		return prepared
+	}
+	raw, ok := out["files"].([]any)
+	if !ok || len(raw) == 0 {
+		return prepared
+	}
+	files := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		m, _ := item.(map[string]any)
+		if m == nil {
+			return prepared
+		}
+		ref := strings.TrimSpace(fmt.Sprint(m["ref"]))
+		if ref == "" || ref == "<nil>" {
+			// Inline mail files have no body in the Hub response; keep the
+			// prepared base64 so the fingerprint claim still lands.
+			return prepared
+		}
+		name := strings.TrimSpace(fmt.Sprint(m["name"]))
+		if name == "<nil>" {
+			name = ""
+		}
+		files = append(files, map[string]any{"name": name, "ref": ref})
+	}
+	return files
+}
+
+// desktopNotifyNoteFileClaims records each successfully attached notify_main
+// file as a delivery claim for this run. Workers cannot use action=deliver
+// (WORKER_SAY), so without this the watchdog sees files=0 and flips a
+// completed report to partial — which then becomes a false 求助 in the feed.
+// itemID is optional and only applied when exactly one file is attached: the
+// same id stamped on N files would satisfy one checklist item and leave the
+// rest attributed (blocking the unattributed N→N fallback).
+func desktopNotifyNoteFileClaims(runID string, files []map[string]any, itemID string) {
+	runID = strings.TrimSpace(runID)
+	itemID = strings.TrimSpace(itemID)
+	if runID == "" || len(files) == 0 {
+		return
+	}
+	if len(files) != 1 {
+		itemID = ""
+	}
+	for _, f := range files {
+		name, _ := f["name"].(string)
+		if ref, _ := f["ref"].(string); strings.TrimSpace(ref) != "" {
+			desktopNoteFileRefClaim(runID, itemID, strings.TrimSpace(ref), name)
+			continue
+		}
+		data, _ := f["data"].(string)
+		if strings.TrimSpace(data) == "" {
+			continue
+		}
+		raw, err := base64.StdEncoding.DecodeString(data)
+		if err != nil || len(raw) == 0 {
+			continue
+		}
+		desktopNoteFileClaim(runID, itemID, raw, name)
+	}
+}
+
+// desktopInboxAttachedNames lists Hub-stored attachment names on one mailbox
+// item. JSON from Hub may decode files as []any of maps.
+func desktopInboxAttachedNames(it map[string]any) []string {
+	if it == nil {
+		return nil
+	}
+	raw, ok := it["files"].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	var names []string
+	for _, item := range raw {
+		switch f := item.(type) {
+		case map[string]any:
+			if name := strings.TrimSpace(fmt.Sprint(f["name"])); name != "" && name != "<nil>" {
+				names = append(names, name)
+			}
+		}
+	}
+	return names
+}
+
+// desktopInboxLocalArtifactPaths returns Artifacts that already name
+// receiver-local materials paths (Hub rewrote them after copying).
+func desktopInboxLocalArtifactPaths(it map[string]any) []string {
+	if it == nil {
+		return nil
+	}
+	raw, ok := it["artifacts"].([]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	var out []string
+	for _, item := range raw {
+		p := strings.TrimSpace(fmt.Sprint(item))
+		if p == "" || p == "<nil>" {
+			continue
+		}
+		// ~/素材/… or /home/desktop/素材/… — both are receiver-local.
+		if strings.Contains(p, "素材") || strings.Contains(strings.ToLower(p), "/materials/") {
+			out = append(out, p)
+		}
+	}
+	return out
 }

@@ -6800,12 +6800,17 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             if (!pending || pending.settled) {
                 if (!requestId.startsWith('desktop-bot-')) return;
                 handleDesktopBotResult(data);
-                if (sessionKey.lastIndexOf(':') > 0) noteCreditsSpent(requestId);
+                const colon = sessionKey.lastIndexOf(':');
+                if (colon > 0) {
+                    markUnderstanding(sessionKey.slice(colon + 1), false);
+                    noteCreditsSpent(requestId);
+                }
             } else {
                 pending.settled = true;
                 noteCreditsSpent(requestId || pendingKey);
                 pendingRef.current.delete(pendingKey);
                 const botId = pending.botId;
+                markUnderstanding(botId, false);
                 const result = responseText(data);
                 const ask = askFrom(data);
                 const attached = attachedFiles(data, result.failed);
@@ -6936,7 +6941,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             if (!botId) return;
             // A real sentence is the reply. The parked fallback is only for a
             // queue/hold that arrived with nothing to say.
-            if ((data.queued === true || data.held === true) && (!ack || desktopBotIsPlaceholderAck(ack, lang))) noteQueuedRef.current(botId);
+            if ((data.queued === true || data.held === true) && (!ack || desktopBotIsPlaceholderAck(ack, lang))) {
+                markUnderstanding(botId, false);
+                noteQueuedRef.current(botId);
+            }
             if (!ack || desktopBotIsPlaceholderAck(ack, lang)) return;
             const stored = transcriptForBot(userId, botId);
             const keys = bindAckCommand(ackCommandsRef.current, botId, firstAckCommandKeys(stored, requestId));
@@ -8980,7 +8988,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             const bubbleId = anchorId || assistantMessage.id;
             const bubble = stored.find(item => item.id === bubbleId);
             const keys = bindAckCommand(ackCommandsRef.current, botId, [userMessage.id, bubble?.requestId, bubbleId, ticket]);
-            const next = landFirstAck(stored, keys, line, lang, messageID, chips);
+            const next = landFirstAck(stored, keys, line, lang, messageID, chips, true);
             if (!desktopBotIsPlaceholderAck(line, lang)) {
                 ackSaid = true;
                 endUnderstanding();

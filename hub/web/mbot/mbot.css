@@ -1141,6 +1141,45 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
    file inputs stay in the DOM but out of sight. */
 .settings-body input[type="file"] { display: none; }
 
+/* User profile (settings → 用户画像): quiet definition list, Chinese labels. */
+.settings-profile {
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--panel-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  display: grid;
+  grid-template-columns: minmax(7em, max-content) 1fr;
+  gap: 10px 16px;
+  align-items: baseline;
+}
+.settings-profile dt {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.settings-profile dd {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.settings-profile-confirmed {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--primary-strong);
+  background: var(--primary-soft);
+  vertical-align: 0.05em;
+}
+
 /* A row that puts fields and their verbs on one line. */
 .settings-row {
   display: flex;

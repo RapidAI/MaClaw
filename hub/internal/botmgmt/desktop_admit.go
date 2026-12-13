@@ -1252,6 +1252,7 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		runStatus := state.status
 		session := state.session
 		state.mu.Unlock()
+		s.runPauses.Delete(runPauseKey(job.TenantID, job.UserID, job.BotID, job.RunID))
 		if keepErr := s.keepDesktopRunMedia(job.TenantID, job.UserID, job.BotID, job.RunID, reply.Images, reply.Files); keepErr != nil {
 			log.Printf("[desktop-run-media] keep run=%s: %v", job.RunID, keepErr)
 		}
@@ -1268,7 +1269,17 @@ func (s *Service) watchAdmittedDesktopRun(job admittedDesktopFollow, state *desk
 		// and any message this bot was holding for a free slot.
 		s.kickDispatch(job.TenantID, job.UserID)
 		s.drainDesktopQueue(job.TenantID, job.UserID, job.BotID)
-		s.sayUnfetchedResultLater(job.TenantID, job.UserID, job.BotID, job.RunID, reply)
+		// A delegated worker run reports to its router (notify_main /
+		// reportDelegateRunEnd). Saying its result into this bot's human
+		// chat either hits WORKER_SAY or leaks the worker's internal
+		// outcome to the person (hub3 2026-12-13). Cover the normal
+		// xdel- key and the readmit path (empty ClientMessageID) that
+		// still belongs to a delegate note.
+		if strings.HasPrefix(strings.TrimSpace(job.ClientMessageID), "xdel-") || s.desktopRunBelongsToDelegate(job.TenantID, job.UserID, job.BotID, job.RunID) {
+			_ = s.AckDesktopTask(context.Background(), job.TenantID, job.UserID, job.BotID, job.RunID)
+		} else {
+			s.sayUnfetchedResultLater(job.TenantID, job.UserID, job.BotID, job.RunID, reply)
+		}
 		traceBot(job.BotID, "post_end", settleErr,
 			"instance", job.InstanceID,
 			"run", job.RunID,
@@ -1498,23 +1509,37 @@ func (s *Service) SupplementDesktopRun(ctx context.Context, tenantID, userID, bo
 	if instanceID == "" {
 		return SupplementResult{}, ErrNotFound
 	}
-	// The run is only forwarded to when this service admitted it for this bot,
-	// so a caller cannot aim input at a run belonging to another principal.
+	// Prefer the local admit ledger, but also allow live runs MaClawSrv is
+	// driving for this bot (such as timer/schedule runs or runs that survived
+	// a Hub restart) once verified under the owner's principal and bot_id.
 	s.mu.Lock()
 	_, admitted := s.desktopAdmits[desktopAdmitKey(tenantID, userID, botID, runID)]
 	s.mu.Unlock()
-	if !admitted {
-		return SupplementResult{}, ErrNotFound
-	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	fresh, token, err := s.ownerTokenOn(ctx, tenantID, userID, rec.Bots[index].NodeID)
 	if err != nil {
 		return SupplementResult{}, err
 	}
+	if !admitted {
+		var view desktopRunView
+		runPath := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs/" + url.PathEscape(runID)
+		if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodGet, runPath, nil, &view); err != nil {
+			return SupplementResult{}, ErrNotFound
+		}
+		if owner := strings.TrimSpace(view.Metadata["bot_id"]); owner != "" && owner != botID {
+			return SupplementResult{}, ErrNotFound
+		}
+		if desktopRunTerminal(view.Status) {
+			return SupplementResult{}, ErrNotFound
+		}
+	}
 	var out SupplementResult
 	path := "/api/v1/instances/" + url.PathEscape(instanceID) + "/runs/" + url.PathEscape(runID) + "/supplement"
 	if err := s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"content": content}, &out); err != nil {
+		if !admitted {
+			return SupplementResult{}, ErrNotFound
+		}
 		return SupplementResult{}, err
 	}
 	return out, nil
@@ -1648,6 +1673,7 @@ func (s *Service) CancelDesktopRunWithReason(ctx context.Context, tenantID, user
 		// while it is still running, and the result would never reach
 		// anybody.
 		s.noteDesktopRunReason(tenantID, userID, botID, runID, reason)
+		s.runPauses.Delete(runPauseKey(tenantID, userID, botID, runID))
 	}
 	return err
 }

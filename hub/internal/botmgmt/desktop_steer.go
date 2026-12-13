@@ -244,15 +244,17 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				base.Settled = true
 				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
 				return content, base, true, nil
+			} else if !errors.Is(err, ErrNotFound) {
+				// A transport/5xx miss must not open a parallel new task
+				// beside the run that may still be live. Retry the turn.
+				return content, base, true, err
 			}
-			if decision.CommitmentID != "" {
-				// The requirement was already appended durably at intake. A race with
-				// the live run ending must not turn the user's supplement into a new task.
-				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
-				return content, base, true, nil
-			}
-		} else if decision.CommitmentID != "" {
+		}
+		if decision.CommitmentID != "" {
+			// When the live run ended (or there was no live run) and the
+			// commitment is waiting on user input, record the answer so
+			// MaClawSrv schedules its question_answered wakeup instead of
+			// leaving the card parked on waiting forever.
 			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
 			if err != nil {
 				return content, base, true, err
@@ -262,19 +264,30 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
 				return content, base, true, nil
 			}
-			if !answered {
-				// Intake already appended the supplement to the commitment spec. A
-				// timer/external wait has no live run queue to receive the same words.
-				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
-				return content, base, true, nil
-			}
+			// Intake already appended the supplement to the commitment spec. A
+			// timer/external wait or finished live run must not turn this
+			// supplement into a duplicate new task.
+			base.Settled = true
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
+			return content, base, true, nil
 		}
 	case "stop":
 		if decision.CommitmentID != "" {
+			// Capture the active run before cancel clears it on MaClawSrv:
+			// Hub's local pause marker and stop reason live under that run id,
+			// and CancelDesktopCommitment alone never touches them (unlike
+			// CancelDesktopRunWithReason). Leaving the pause makes the task
+			// list say "paused" while the work is already stopped.
+			runID := strings.TrimSpace(decision.RunID)
+			if runID == "" {
+				if proj, perr := s.desktopCommitmentProjection(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); perr == nil {
+					runID = strings.TrimSpace(proj.ActiveRunID)
+				}
+			}
 			if err := s.CancelDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
 				return content, base, true, err
 			}
+			s.clearStoppedDesktopRun(in.TenantID, in.UserID, in.BotID, runID)
 			s.releaseStoppedDesktop(ctx, in)
 			base.Settled = true
 			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopStoppedReply(content))
@@ -350,8 +363,54 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				return content, base, true, nil
 			}
 			if projection.Status == "waiting" && projection.WaitReason == "user_pause" {
+				if extra := strings.TrimSpace(decision.Instruction); extra != "" && decision.RunID != "" {
+					if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, extra); err != nil && !errors.Is(err, ErrNotFound) {
+						// Keep the extra instruction: a 502 must not settle as
+						// "continued" while the words never reached the run.
+						return content, base, true, err
+					}
+				}
 				if err := s.ResumeDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
 					return content, base, true, err
+				}
+				if decision.RunID != "" {
+					s.runPauses.Delete(runPauseKey(in.TenantID, in.UserID, in.BotID, decision.RunID))
+				}
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
+				return content, base, true, nil
+			}
+			// If the commitment itself is still in_progress (not waiting) while
+			// its active run was paused at the run gate or asked a question,
+			// resume or deliver the answer to that live run before settling.
+			if projection.Status != "waiting" && decision.RunID != "" {
+				extra := strings.TrimSpace(decision.Instruction)
+				answersRun := decision.Reason == desktopIntakeReasonAnswer ||
+					(strings.TrimSpace(in.AskRun) != "" && strings.TrimSpace(in.AskRun) == decision.RunID)
+				if answersRun || extra != "" {
+					msg := firstNonEmptyString(extra, content)
+					if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg); err == nil {
+						if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
+							if _, rerr := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); rerr != nil {
+								base.Settled = true
+								base.Reply.Text = desktopResumeFailedReply(content)
+								return content, base, true, nil
+							}
+						}
+						base.Settled = true
+						base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
+						base.RunID = decision.RunID
+						return content, base, true, nil
+					} else if !errors.Is(err, ErrNotFound) {
+						return content, base, true, err
+					}
+				}
+				if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
+					if _, err := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); err != nil {
+						base.Settled = true
+						base.Reply.Text = desktopResumeFailedReply(content)
+						return content, base, true, nil
+					}
 				}
 			}
 			// A timer/external/resource wait is already continuing under its durable
@@ -364,18 +423,30 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// When the message answers a question this run asked (indicated
 			// structurally by AskRun or Reason), or carries concrete
 			// continuation detail, deliver it to the run via
-			// SupplementDesktopRun; a bare resume with no extra instruction
-			// resumes the paused run directly.
+			// SupplementDesktopRun; if the run is also paused, resume it too
+			// so the extra instruction actually executes.
 			extra := strings.TrimSpace(decision.Instruction)
 			answersRun := decision.Reason == desktopIntakeReasonAnswer ||
 				(strings.TrimSpace(in.AskRun) != "" && strings.TrimSpace(in.AskRun) == decision.RunID)
 			if answersRun || extra != "" {
 				msg := firstNonEmptyString(extra, content)
 				if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg); err == nil {
+					if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
+						if _, rerr := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); rerr != nil {
+							base.Settled = true
+							base.Reply.Text = desktopResumeFailedReply(content)
+							return content, base, true, nil
+						}
+					}
 					base.Settled = true
 					base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
 					base.RunID = decision.RunID
 					return content, base, true, nil
+				} else if !errors.Is(err, ErrNotFound) {
+					// An answer / extra instruction that never reached the run
+					// must not settle as "continued" — the person would think
+					// the words landed while the run never heard them.
+					return content, base, true, err
 				}
 			}
 			if _, err := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); err != nil {
@@ -535,7 +606,7 @@ func (s *Service) pendingDesktopAnswer(ctx context.Context, in desktopSteerReque
 		if wait != "user_input" && wait != "manual_review" {
 			continue
 		}
-		if c.BotID != in.BotID {
+		if !commitmentOwnedByBot(c, in.BotID, in.InstanceID) {
 			continue
 		}
 		candidate := &desktopPendingAnswer{ID: strings.TrimSpace(c.ID), OpenQuestion: strings.TrimSpace(c.OpenQuestion)}
@@ -574,6 +645,19 @@ func supplementOff() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SUPPLEMENT")), "off")
 }
 
+// clearStoppedDesktopRun drops Hub-local stop state for a run that ended
+// through a commitment cancel (which does not go through
+// CancelDesktopRunWithReason). Without this, a prior PauseDesktopRun leaves
+// runPauses set and the task list keeps saying "paused" after the stop.
+func (s *Service) clearStoppedDesktopRun(tenantID, userID, botID, runID string) {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
+		return
+	}
+	s.noteDesktopRunReason(tenantID, userID, botID, runID, DesktopRunStopReason)
+	s.runPauses.Delete(runPauseKey(tenantID, userID, botID, runID))
+}
+
 // releaseStoppedDesktop gives the display back to the person after they
 // stopped the work on it.
 //
@@ -581,6 +665,10 @@ func supplementOff() bool {
 // supervisor then resumes the bot on that display: the task the person just
 // stopped would be picked up again, and the chat would say the bot is going
 // on while nobody asked for it. Ending the takeover takes that path away.
+//
+// DesktopUser may be empty (queued stop has no steer request): the bot's own
+// desktop user is resolved from the record so queue and live stop share one
+// cleanup path.
 func (s *Service) releaseStoppedDesktop(ctx context.Context, in desktopSteerRequest) {
 	if s == nil {
 		return
@@ -589,12 +677,16 @@ func (s *Service) releaseStoppedDesktop(ctx context.Context, in desktopSteerRequ
 	if botID == "" {
 		return
 	}
+	desktopUser := strings.TrimSpace(in.DesktopUser)
 	if bot, ok := s.findOwnedBot(ctx, in.TenantID, strings.TrimSpace(in.UserID), botID); ok {
-		if err := s.endDesktopTakeover(ctx, in.TenantID, in.DesktopUser, bot); err != nil {
+		if desktopUser == "" {
+			desktopUser = desktopUserForBot(in.UserID, bot)
+		}
+		if err := s.endDesktopTakeover(ctx, in.TenantID, desktopUser, bot); err != nil {
 			log.Printf("[bot-desktop] stop: end takeover for %s: %v", botID, err)
 		}
 	}
-	s.releaseDesktopKeyboard(in.TenantID, in.DesktopUser, botID)
+	s.releaseDesktopKeyboard(in.TenantID, desktopUser, botID)
 }
 
 func briefHas(running []desktopRunBrief, runID string) bool {

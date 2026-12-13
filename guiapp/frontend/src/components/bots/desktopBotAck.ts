@@ -262,6 +262,7 @@ export interface FirstAckMessage {
     role: string;
     content: string;
     ack?: boolean;
+    localAck?: boolean;
     understood?: boolean;
     pending?: boolean;
     requestId?: string;
@@ -388,6 +389,7 @@ export function landFirstAck<T extends FirstAckMessage>(
     lang: string,
     newId: () => string,
     options?: string[],
+    localAck?: boolean,
 ): T[] {
     const keys = uniqueKeys(commandKeys);
     const text = String(line || '').trim();
@@ -423,13 +425,15 @@ export function landFirstAck<T extends FirstAckMessage>(
     if (ackAt >= 0) {
         const current = messages[ackAt];
         const currentPlaceholder = desktopBotIsPlaceholderAck(String(current.content || ''), lang);
-        if (!currentPlaceholder || incomingPlaceholder) return messages;
+        const canReplace = currentPlaceholder || (current.localAck === true && localAck !== true);
+        if (!canReplace || incomingPlaceholder) return messages;
         const next = messages.slice();
         next[ackAt] = {
             ...current,
             content: text,
             ack: true,
-            understood: currentPlaceholder ? !incomingPlaceholder : current.understood === true,
+            localAck: localAck === true ? true : undefined,
+            understood: (currentPlaceholder || current.localAck === true) ? !incomingPlaceholder : current.understood === true,
             ackFor: current.ackFor || ackFor,
             ...(options && options.length ? { options } : {}),
         };
@@ -440,6 +444,7 @@ export function landFirstAck<T extends FirstAckMessage>(
         role: 'assistant',
         content: text,
         ack: true,
+        ...(localAck === true ? { localAck: true } : {}),
         understood: !incomingPlaceholder,
         ackFor,
         ...(options && options.length ? { options } : {}),

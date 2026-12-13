@@ -318,5 +318,71 @@ func TestParseBotIntakeToleratesStringifiedAndNullScheduleFields(t *testing.T) {
 	}
 }
 
+func TestRetireOpenSpecSettlesUndecidedHoldOnConfirmationAndPreservesLang(t *testing.T) {
+	svc, p, _ := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	bot := "b_undecided_go"
+	desktopbot.ClearSpec(p.TenantID, p.UserID, bot)
+	t.Cleanup(func() { desktopbot.ClearSpec(p.TenantID, p.UserID, bot) })
+
+	// 1. Chinese raw undecided hold settled by "开工"
+	undecidedZH := intakeFallbackDecisionForLang("整理一份产品发布清单", "zh", "timeout", "", "", nil)
+	hold := svc.keepUndecidedOrderForLang(p, bot, "整理一份产品发布清单", "zh", "timeout", undecidedZH)
+	if hold.Kind != "ask" || !hold.Spec {
+		t.Fatalf("hold = %+v, want ask+spec", hold)
+	}
+	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
+	if draft != "整理一份产品发布清单" {
+		t.Fatalf("stored draft = %q", draft)
+	}
+	// Hold-back should NOT start the task.
+	if stayed := retireOpenSpec(p.TenantID, p.UserID, bot, draft, "等等先别开始", "zh", "timeout"); stayed.Kind != "ask" {
+		t.Fatalf("retireOpenSpec started on hold-back message: %+v", stayed)
+	}
+	// "开工" must clear the raw undecided hold and start the task.
+	started := retireOpenSpec(p.TenantID, p.UserID, bot, draft, "开工", "zh", "timeout")
+	if started.Kind != "new" || started.Instruction != "整理一份产品发布清单" || !started.Spec {
+		t.Fatalf("retireOpenSpec(开工) = %+v, want kind=new with held draft", started)
+	}
+	if still := desktopbot.SpecOf(p.TenantID, p.UserID, bot); still != "" {
+		t.Fatalf("open spec was not cleared after confirmation: %q", still)
+	}
+
+	// 2. English raw undecided hold settled by "go ahead" keeps English ack
+	undecidedEN := intakeFallbackDecisionForLang("Draft release checklist for 你好 module", "en", "timeout", "", "", nil)
+	_ = svc.keepUndecidedOrderForLang(p, bot, "Draft release checklist for 你好 module", "en", "timeout", undecidedEN)
+	draftEN := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
+	startedEN := retireOpenSpec(p.TenantID, p.UserID, bot, draftEN, "go ahead", "en", "timeout")
+	if startedEN.Kind != "new" || startedEN.Instruction != "Draft release checklist for 你好 module" {
+		t.Fatalf("retireOpenSpec(go ahead) = %+v", startedEN)
+	}
+	if strings.Contains(startedEN.Ack, "我按这个做") || strings.Contains(startedEN.Ack, "开工") {
+		t.Fatalf("English undecided hold confirmation leaked Chinese ack: %q", startedEN.Ack)
+	}
+
+	// 3. Explicit in.Lang="en" overrides Chinese characters in content for fallbacks.
+	norm := normalizeBotIntakeForLang(BotIntake{Kind: "new", Ack: ""}, "translate 你好 to English", "en", nil, nil, nil)
+	if strings.Contains(norm.Ack, "我按这个做") {
+		t.Fatalf("normalizeBotIntakeForLang(en) leaked Chinese fallback: %q", norm.Ack)
+	}
+	enforced := enforceIntakeAskForLang("translate 你好", "en", BotIntake{Kind: "ask", Instruction: "translate 你好", Ack: "", Told: ""})
+	if enforced.Kind != "new" || strings.Contains(enforced.Ack, "我按这个做") {
+		t.Fatalf("enforceIntakeAskForLang(en) leaked Chinese fallback: %+v", enforced)
+	}
+}
+
+func TestValidIntakeScheduleDefaultsNilMinuteToZeroWhenHourGiven(t *testing.T) {
+	hour := 9
+	sched, ok := validIntakeSchedule(&BotIntakeSchedule{Name: "weather", Mode: "create", Hour: &hour, Minute: nil})
+	if !ok || sched == nil || sched.Hour == nil || *sched.Hour != 9 || sched.Minute == nil || *sched.Minute != 0 {
+		t.Fatalf("validIntakeSchedule(hour=9, minute=nil) = ok=%v sched=%+v, want 09:00", ok, sched)
+	}
+	// Minute without hour is still invalid.
+	min := 30
+	if _, ok := validIntakeSchedule(&BotIntakeSchedule{Name: "weather", Mode: "create", Hour: nil, Minute: &min}); ok {
+		t.Fatal("validIntakeSchedule must reject minute without hour")
+	}
+}
+
 
 

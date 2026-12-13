@@ -164,6 +164,12 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 		client := &http.Client{Timeout: agentservice.BotIntakeBudget + agentservice.BotIntakeFallbackBudget + time.Second}
 		var lastErr error
 		for i, candidate := range chain {
+			if ctx.Err() != nil {
+				if lastErr == nil {
+					lastErr = ctx.Err()
+				}
+				break
+			}
 			remaining := budget - time.Since(started)
 			if remaining <= 0 {
 				break
@@ -206,13 +212,17 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 			}
 			attemptStart := time.Now()
 			resp, err := agent.DoSimpleLLMRequestContextWithOptions(ctx, cfg, messages, client, share, opts)
+			emptyWithSchema := err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "")
 			// Some OpenAI-compatible relays reject json_schema with HTTP 400 or
-			// HTTP 422; retry once without ResponseFormat within this
-			// candidate's remaining share.
-			if err != nil && opts.ResponseFormat != nil && ctx.Err() == nil && isResponseFormatRejection(err) {
+			// HTTP 422 (or return HTTP 200 with empty content); retry once
+			// without ResponseFormat within this candidate's remaining share.
+			if opts.ResponseFormat != nil && ctx.Err() == nil && (emptyWithSchema || (err != nil && isResponseFormatRejection(err))) {
 				if left := share - time.Since(attemptStart); left > 500*time.Millisecond {
 					resp, err = agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, left)
 				}
+			}
+			if err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
+				err = errors.New("empty model response")
 			}
 			if err == nil {
 				log.Printf("[bot-intake] classify user=%s pass=%s model=%s ok dur_ms=%d out_len=%d", p.UserID, pass, cfg.Model, time.Since(started).Milliseconds(), len(resp.Content))
@@ -311,6 +321,12 @@ func (s *HTTPServer) specRefineClassifier(p agentservice.Principal) agentservice
 		client := &http.Client{Timeout: agentservice.SpecRefineBudget + time.Second}
 		var lastErr error
 		for i, candidate := range chain {
+			if ctx.Err() != nil {
+				if lastErr == nil {
+					lastErr = ctx.Err()
+				}
+				break
+			}
 			remaining := budget - time.Since(started)
 			if remaining <= 0 {
 				break
@@ -330,6 +346,9 @@ func (s *HTTPServer) specRefineClassifier(p agentservice.Principal) agentservice
 				}
 			}
 			resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, share)
+			if err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
+				err = errors.New("empty model response")
+			}
 			if err == nil {
 				return resp.Content, nil
 			}
@@ -369,6 +388,12 @@ func (s *HTTPServer) botRouteClassifier(p agentservice.Principal) agentservice.B
 		client := &http.Client{Timeout: agentservice.BotRouteBudget + time.Second}
 		var lastErr error
 		for i, candidate := range chain {
+			if ctx.Err() != nil {
+				if lastErr == nil {
+					lastErr = ctx.Err()
+				}
+				break
+			}
 			remaining := budget - time.Since(started)
 			if remaining <= 0 {
 				break
@@ -388,6 +413,9 @@ func (s *HTTPServer) botRouteClassifier(p agentservice.Principal) agentservice.B
 				}
 			}
 			resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, share)
+			if err == nil && (resp == nil || strings.TrimSpace(resp.Content) == "") {
+				err = errors.New("empty model response")
+			}
 			if err == nil {
 				return resp.Content, nil
 			}

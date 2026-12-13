@@ -157,3 +157,70 @@ func TestIntakeFailsSafeWhenClassifierMissesWithOpenQuestion(t *testing.T) {
 		t.Fatalf("expected fail-safe ask/spec, got %+v", out)
 	}
 }
+
+// Shadow commitments stamped with the instance id (no hub bot_id at create
+// time) must still surface under the hub bot that owns that instance, and a
+// supplement against them must persist without a false scope mismatch.
+func TestIntakeSeesShadowCommitmentsStampedWithInstanceID(t *testing.T) {
+	ctx := context.Background()
+	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	svc, err := NewService(Config{DataRoot: t.TempDir(), TokenSecret: "01234567890123456789012345678901", TokenTTL: time.Hour}, store, &captureExecutor{})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+	tenant, err := svc.CreateTenant(ctx, CreateTenantInput{Name: "Tenant"})
+	if err != nil {
+		t.Fatalf("CreateTenant: %v", err)
+	}
+	user, err := svc.CreateUser(ctx, CreateUserInput{TenantID: tenant.ID, Name: "User"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	p := Principal{TenantID: tenant.ID, UserID: user.ID}
+	if _, err := svc.UpdateUserConfig(ctx, p, corelib.AppConfig{MaclawLLMUrl: "https://llm.example/v1", MaclawLLMKey: "test-key", MaclawLLMModel: "test-model"}); err != nil {
+		t.Fatalf("UpdateUserConfig: %v", err)
+	}
+	inst, err := svc.CreateInstance(ctx, p, CreateInstanceInput{Name: "Instance"})
+	if err != nil {
+		t.Fatalf("CreateInstance: %v", err)
+	}
+	sess, err := svc.CreateSession(ctx, p, inst.ID, CreateSessionInput{Title: "s"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	const hubBot = "bot_shadow_owner"
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-shadow-instance",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID, // shadowCreateCommitmentForRun fallback
+		SessionID: sess.ID,
+		Title:     "整理报告",
+		Request:   "整理一份报告",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create commitment ok=%v err=%v", ok, err)
+	}
+	if _, err := store.BeginExecution(ctx, c.ID, "run_shadow", "maclawsrv", "test", time.Hour); err != nil {
+		t.Fatalf("BeginExecution: %v", err)
+	}
+	open, runs := svc.intakeOpenCommitments(ctx, p, hubBot, inst.ID)
+	if len(open) != 1 || open[0].ID != c.ID {
+		t.Fatalf("intakeOpenCommitments = %+v runs=%v, want the instance-stamped commitment", open, runs)
+	}
+	if err := svc.persistIntakeCommitmentRequirement(ctx, p, hubBot, inst.ID, "只要前五条", BotIntake{
+		Kind:         "supplement",
+		CommitmentID: c.ID,
+		Instruction:  "只要前五条",
+	}); err != nil {
+		t.Fatalf("persistIntakeCommitmentRequirement rejected shadow ownership: %v", err)
+	}
+	exists, err := store.CommitmentRequirementExists(ctx, c.ID, commitmentRequirementIDForContent("只要前五条"))
+	if err != nil || !exists {
+		t.Fatalf("requirement not durable: exists=%v err=%v", exists, err)
+	}
+}

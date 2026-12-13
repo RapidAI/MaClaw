@@ -1018,8 +1018,16 @@
       : String(data.send_to_user || data.text || data.ack || "").trim();
     if (!text) return;
     var entryID = clientID + (isAsync ? ":ack" : ":reply");
-    var rowData = { role: "assistant", content: text, requestId: clientID };
-    if (isAsync) rowData.ack = true;
+    // Async acks carry ackFor (not requestId), matching Desktop GUI's journal
+    // contract so a client syncing the ack never confuses it with the later
+    // final result bubble that carries requestId: clientID.
+    var rowData = { role: "assistant", content: text };
+    if (isAsync) {
+      rowData.ack = true;
+      rowData.ackFor = clientID;
+    } else {
+      rowData.requestId = clientID;
+    }
     if (state.selected === botId) {
       var key = botId + "|" + entryID;
       var thread = $("thread");
@@ -3853,6 +3861,65 @@
       }).catch(function () {
         if (gen !== settingsGen) return;
         body.textContent = "读不到这一页";
+      });
+      return;
+    }
+    if (current === "profile") {
+      // Cookie session can read /api/profile (same mbot_session as /api/v1/bots).
+      dataJSON("/api/profile/status?scope=desktop-user").then(function (statusRes) {
+        if (gen !== settingsGen) return;
+        var status = statusRes.data || {};
+        if (!status.has_document) {
+          body.textContent = "还没有从桌面同步过来的用户画像。";
+          return;
+        }
+        return api("/api/profile?scope=desktop-user").then(function (res) {
+          if (gen !== settingsGen) return;
+          if (res.status === 401) {
+            sessionExpired();
+            throw new Error("session expired");
+          }
+          if (res.status === 404) {
+            body.textContent = "还没有从桌面同步过来的用户画像。";
+            return null;
+          }
+          return res.json();
+        }).then(function (doc) {
+          if (gen !== settingsGen || !doc) return;
+          var dims = doc.dimensions || {};
+          var keys = Object.keys(dims);
+          var list = document.createElement("dl");
+          list.className = "settings-profile";
+          keys.forEach(function (name) {
+            var dim = dims[name] || {};
+            var value = dim.value || (dim.values && dim.values.join("、")) || "";
+            if (!String(value).trim()) return;
+            var dt = document.createElement("dt");
+            dt.textContent = mbotFieldLabel(name);
+            var dd = document.createElement("dd");
+            dd.textContent = value;
+            if (dim.user_confirmed) {
+              var mark = document.createElement("span");
+              mark.className = "settings-profile-confirmed";
+              mark.textContent = "已确认";
+              dd.appendChild(document.createTextNode(" "));
+              dd.appendChild(mark);
+            }
+            list.appendChild(dt);
+            list.appendChild(dd);
+          });
+          if (!list.children.length) {
+            body.textContent = "云端有画像文档，但还没有可读的维度。";
+            return;
+          }
+          var hint = document.createElement("p");
+          hint.textContent = "这份画像由桌面端同步到 Hub，助手对话会参考其中的偏好与雷区。";
+          body.appendChild(hint);
+          body.appendChild(list);
+        });
+      }).catch(function () {
+        if (gen !== settingsGen) return;
+        body.textContent = "读不到用户画像（需要已登录的网页会话）。";
       });
       return;
     }

@@ -263,7 +263,7 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 				fields["hour"] = *decision.Schedule.Hour
 				fields["minute"] = *decision.Schedule.Minute
 			}
-		} else if decision.Schedule.Hour != nil && decision.Schedule.Minute != nil {
+		} else if decision.Schedule.Hour != nil {
 			fields["interval_minutes"] = 0
 			fields["hour"] = hour
 			fields["minute"] = minute

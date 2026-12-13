@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"testing"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -376,6 +377,9 @@ func (a *App) understandDesktopBotTask(content, phase, lang string, earlier []st
 	// 同一份画像，布宝与 MBot 对用户的理解才一致。
 	if human := a.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot, 300); human != "" {
 		userPref = mergeProfileHumanLayer(userPref, human, 300)
+	}
+	if !testing.Testing() {
+		a.collectDesktopProfileEvidenceAsync(text)
 	}
 	roster := parseDesktopBotRoster(catalog)
 	userPrompt := desktopBotUnderstandUser(text, phase, lang, earlier, persona, userPref)

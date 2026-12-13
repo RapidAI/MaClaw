@@ -375,11 +375,25 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		job.content = delegateSharedDesktopCleanup(job.content)
 	}
 	if job.kind == "delegate" && len(job.note.Files) > 0 {
+		// Own deadline: large PreferStore attachments must not eat admit time.
+		fctx, fcancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		var files []preparedDelegateFile
-		files, err = s.prepareDelegateFiles(ctx, tenantID, userID, job.targetBot, job.note)
+		files, err = s.prepareDelegateFiles(fctx, tenantID, userID, job.targetBot, job.note)
+		fcancel()
 		if err == nil {
 			job.content = delegateFilesBrief(job.content, files, job.note.Artifacts)
 		}
+	}
+	if err == nil && job.kind == "wake" {
+		// Report attachments used to stay on Hub only: PreferStore finally
+		// lands the bytes, but the waking router still saw sender desktop
+		// paths in its mailbox and could not open them (hub3 2026-12-13).
+		// Copy best-effort onto this bot's materials folder and name the
+		// local paths in the wake content; a copy miss must not skip the wake.
+		// Own deadline: a multi-megabyte copy must not eat the admit budget.
+		ectx, ecancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		s.enrichWakeWithMailFiles(ectx, tenantID, userID, &job)
+		ecancel()
 	}
 	if err == nil {
 		adm, err = admit(ctx, tenantID, userID, job.botID, job.content, "execute", job.key)
@@ -394,6 +408,7 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 			Phase:           "execute",
 			Kind:            "new",
 			Instruction:     job.content,
+			NoteIDs:         append([]string(nil), job.noteIDs...),
 		})
 		s.undoDispatchMark(tenantID, userID, job)
 		return false, true

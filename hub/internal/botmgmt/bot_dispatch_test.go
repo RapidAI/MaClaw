@@ -151,6 +151,95 @@ func TestHubCopiesDelegateFilesIntoTargetAndroidDesktop(t *testing.T) {
 	}
 }
 
+// Even when Hub leaves the wake to a live GUI (no xwake-), report files must
+// still land on the target desktop so a later turn can open them.
+func TestReportFilesCopyEvenWhenDispatchWakeIsSkipped(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z", NodeID: "node-main"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z"},
+	})
+	desk := &delegateDesktop{}
+	svc.BotDispatch = false // no wake; only the background report-file copy
+	svc.Desktop = desk
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	shot, err := svc.StoreBotMailFile("tenant-a", "report.png", "image/png", []byte("png-gui"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "done", State: "completed", Text: "截图好了", Target: "bot_main",
+		Artifacts: []string{"/home/desktop/Desktop/report.png"}, Files: []BotMailFile{shot},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(desk.uploads) == 1 })
+	up := desk.uploads[0]
+	if up.user != "alice" || !strings.HasPrefix(up.path, desktop.MaterialsRoot+"/") || string(up.body) != "png-gui" {
+		t.Fatalf("upload = %#v", up)
+	}
+	local := desktop.MaterialDisplayPath(up.path)
+	waitFor(t, func() bool {
+		box, err := svc.BotMailbox(ctx, "tenant-a", "alice", "main", nil, true)
+		return err == nil && len(box) == 1 && len(box[0].Artifacts) == 1 && box[0].Artifacts[0] == local
+	})
+}
+
+// A worker report's PreferStore attachments must land on the waking router's
+// desktop — otherwise the router only sees sender paths it cannot open.
+func TestHubCopiesWakeReportFilesOntoRouterDesktop(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z", NodeID: "node-main"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z"},
+	})
+	f := &fakeAdmits{}
+	desk := &delegateDesktop{}
+	svc.BotDispatch = true
+	svc.dispatchAdmit = f.admit
+	svc.Desktop = desk
+	svc.MailFileDir = t.TempDir()
+	svc.BotFiles = &botfiles.Store{Dir: t.TempDir()}
+	ctx := context.Background()
+	d, err := svc.PostBotCrossTalk(ctx, "tenant-a", "alice", "bot_main", BotCrossNote{Kind: "delegate", Target: "bot_pub", Text: "测游戏", Order: "测一局"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, claimed, err := svc.ClaimBotCrossStart(ctx, "tenant-a", "alice", "bot_pub", d.ID); err != nil || !claimed {
+		t.Fatalf("claim %v %v", claimed, err)
+	}
+	if _, err := svc.NoteBotCrossRun(ctx, "tenant-a", "alice", "bot_pub", d.ID, "run_wake_files"); err != nil {
+		t.Fatal(err)
+	}
+	shot, err := svc.StoreBotMailFile("tenant-a", "report.png", "image/png", []byte("png-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "done", State: "completed", Text: "截图好了", RunID: "run_wake_files", ReplyTo: d.ID,
+		Artifacts: []string{"/home/desktop/Desktop/report.png"}, Files: []BotMailFile{shot},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return len(f.list()) == 1 })
+	// scheduleReportMailFiles and wake enrich both copy the same material
+	// path; either landing is enough as long as the wake names it.
+	if len(desk.uploads) < 1 {
+		t.Fatalf("uploads = %#v", desk.uploads)
+	}
+	up := desk.uploads[len(desk.uploads)-1]
+	if up.user != "alice" || !strings.HasPrefix(up.path, desktop.MaterialsRoot+"/") || string(up.body) != "png-bytes" {
+		t.Fatalf("upload = %#v", up)
+	}
+	admit := f.list()[0]
+	local := desktop.MaterialDisplayPath(up.path)
+	if !strings.Contains(admit, local) || !strings.Contains(admit, wakeFilesCopiedMarker) {
+		t.Fatalf("wake content missing local copy: %s", admit)
+	}
+	if !strings.HasPrefix(admit, "bot_main|") {
+		t.Fatalf("wake must target the router: %s", admit)
+	}
+}
+
 func TestGUIClaimCopiesDelegateFilesBeforeManualStart(t *testing.T) {
 	svc := primaryFixture(t, []Bot{
 		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},

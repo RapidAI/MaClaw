@@ -197,3 +197,23 @@ func TestIntakeKeepsWorkOnTheDecisionPath(t *testing.T) {
 		t.Fatalf("work message = %+v", got)
 	}
 }
+
+func TestParseChatReplyAcceptsAlternateJSONKeys(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`{"reply":"你好，有什么可以帮你的？"}`, "你好，有什么可以帮你的？"},
+		{`{"told":"こんにちは、お手伝いしましょうか？"}`, "こんにちは、お手伝いしましょうか？"},
+		{`{"ack":"Hi there!"}`, "Hi there!"},
+		{`{"text":"Bonjour !"}`, "Bonjour !"},
+		{`{"content":"Hola!"}`, "Hola!"},
+		{`{"reply":""}`, ""},
+		{`{"broken":`, ""},
+	}
+	for _, tc := range cases {
+		if got := parseChatReply(tc.raw); got != tc.want {
+			t.Fatalf("parseChatReply(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
