@@ -526,3 +526,6 @@ docs/go-toolchain-local.md
 # 是重命名前的旧副本（managed_components + 三份 build 缓存，3836 个文件），
 # 每一份有效源码在 iot-agentos/ 里都已有对应，不得再入库。
 /esp32s3-maclaw-client/
+
+# Experiment build outputs
+/experiments/intent_decision/bin/
