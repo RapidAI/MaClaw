@@ -27,6 +27,11 @@ const (
 	CommitmentWaitWorkerOffline = "worker_offline"
 	CommitmentWaitResource      = "resource"
 	CommitmentWaitManualReview  = "manual_review"
+	// CommitmentWaitRecheck is the wait of a duty that is parked on a
+	// machine condition: the machine may come back on its own, so the duty
+	// checks itself and continues, instead of waiting for the person's
+	// words.
+	CommitmentWaitRecheck = "recheck"
 
 	// commitmentNextActionAwaitingExecution is the line a duty carries before
 	// its first projection. It names no wait, so it must not survive on a row
@@ -939,6 +944,29 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 	return tx.Commit()
 }
 
+// SetCommitmentWait moves a parked duty to another wait.
+//
+// The wait reason names who the duty is waiting for. A duty parked on a
+// machine waits for the machine, and a machine can be checked without the
+// person; a duty parked on a person waits for their words. The two must not
+// be confused: a duty that waits for a machine but is filed as a person
+// wait can only be woken by a human message (2026-12-13: the Mac mini
+// training sat on 「waiting for your answer」 while the machine it needed
+// came back on its own and nobody looked).
+func (s *SQLiteStore) SetCommitmentWait(ctx context.Context, commitmentID string, epoch int, wait, nextAction, question string) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question=?,updated_at=? WHERE id=? AND execution_epoch=?`,
+			CommitmentStatusWaiting, wait, nextAction, strings.TrimSpace(question), time.Now().UTC().Unix(), commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleCommitmentEpoch
+		}
+		return nil
+	})
+}
+
 // SetCommitmentOpenQuestion records the question a commitment is waiting on.
 //
 // The question is the one thing the decision model cannot invent. Without it
@@ -1009,6 +1037,8 @@ func commitmentNextActionForProjection(status, wait string) string {
 		switch strings.TrimSpace(wait) {
 		case CommitmentWaitUserInput:
 			return "waiting for your answer"
+		case CommitmentWaitRecheck:
+			return "waiting for the machine to come back"
 		case CommitmentWaitManualReview:
 			return "waiting for manual review"
 		case CommitmentWaitUserPause:

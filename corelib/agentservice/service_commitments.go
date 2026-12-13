@@ -259,6 +259,7 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	// waiting for it. Without it the decision model sees only "waiting
 	// for your answer" and cannot tell a reply from a new job.
 	s.syncCommitmentOpenQuestion(db, lease, run)
+	s.parkMachineConditionCommitment(db, lease, run)
 	if scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"]); scheduleTaskID != "" && run.Status == RunStatusSucceeded {
 		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
 			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
@@ -280,6 +281,126 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if open, err := db.HasOpenWakeup(context.Background(), lease.CommitmentID, "open_recovery"); err == nil && open {
 		go s.processDueCommitmentWakeups(db)
 	}
+}
+
+// CommitmentBlockerRecheckReason is the wakeup that re-checks a machine
+// condition and continues the duty when the machine is back.
+const CommitmentBlockerRecheckReason = "blocker_recheck"
+
+// commitmentMachineRecheckDelay is how long the first check of a machine
+// condition waits. The machine comes back on its own schedule, so the first
+// check is soon and the later ones spread out.
+const commitmentMachineRecheckDelay = 2 * time.Minute
+
+// commitmentMachineBlockers are the blocker classes that name a machine
+// condition: the thing that has to come back may come back on its own.
+//
+// A person cannot wake a machine that is asleep by typing, and a duty parked
+// on such a blocker used to wait for their words (2026-12-13: the Mac mini
+// training sat on 「waiting for your answer」 for hours while the machine it
+// needed came back on its own). These classes park the duty on a wait the
+// duty can check itself.
+var commitmentMachineBlockers = map[string]bool{
+	"person_machine_unreachable": true,
+	"desktop_unavailable":        true,
+}
+
+// parkMachineConditionCommitment moves a duty that is waiting on a machine
+// onto the wait it can check itself, and plans the first check.
+//
+// The check is the whole point: the machine may come back without the person
+// doing anything, and a duty that waits for words never notices that.
+func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLease, run *Run) {
+	if db == nil || run == nil {
+		return
+	}
+	blocker := strings.TrimSpace(run.Metadata["outcome_blocker"])
+	if blocker == "" || !commitmentMachineBlockers[blocker] {
+		return
+	}
+	ctx := context.Background()
+	c, err := db.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+		return
+	}
+	question := strings.TrimSpace(c.OpenQuestion)
+	if question == "" {
+		question = "这一步卡在一台还没连上的机器上。我会自己复查，机器回来就接着做。"
+	}
+	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)
+	if err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {
+		log.Printf("[commitment] machine wait commitment=%s failed: %v", c.ID, err)
+		return
+	}
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	payload, _ := json.Marshal(map[string]string{
+		"blocker":     blocker,
+		"attempt":     "1",
+		"instance_id": instanceID,
+		"tenant_id":   c.TenantID,
+		"user_id":     c.UserID,
+		"session_id":  c.SessionID,
+	})
+	fireKey := c.ID + ":blocker-recheck:1"
+	if s.EnsureCommitmentWakeup(ctx, c.ID, fireKey, CommitmentBlockerRecheckReason, string(payload), time.Now().UTC().Add(commitmentMachineRecheckDelay)) {
+		log.Printf("[commitment] machine wait planned commitment=%s blocker=%s", c.ID, blocker)
+	}
+	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_started", "maclawsrv", `{"blocker":`+quoteJSON(blocker)+`}`)
+}
+
+// ResumeCommitmentAfterConditionCleared continues a duty whose machine
+// condition cleared.
+//
+// This is the other half of the machine wait: the duty checked, the machine
+// is back, and the work continues without the person typing anything. The
+// note is what the duty's own turn reads, so it says what happened.
+func (s *Service) ResumeCommitmentAfterConditionCleared(ctx context.Context, commitmentID, note string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return fmt.Errorf("commitment store is unavailable")
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return nil
+	}
+	return s.resumeCommitmentWithNote(ctx, db, c, note, "condition_cleared", "recheck")
+}
+
+// FallbackCommitmentToPerson parks a machine wait as a person wait.
+//
+// A machine wait that never ends is a duty nobody is watching: after enough
+// checks the person is asked, and the duty waits for their words.
+func (s *Service) FallbackCommitmentToPerson(ctx context.Context, commitmentID, question string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return fmt.Errorf("commitment store is unavailable")
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return nil
+	}
+	question = strings.TrimSpace(question)
+	if question == "" {
+		question = "我一直没能连上那台机器。你确认一下它开着、和你这台电脑在同一个网段，我就接着做。"
+	}
+	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitUserInput)
+	if err := db.SetCommitmentWait(ctx, c.ID, c.ExecutionEpoch, CommitmentWaitUserInput, nextAction, question); err != nil {
+		return err
+	}
+	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_gave_up", "maclawsrv", `{"question":`+quoteJSON(question)+`}`)
+	if updated, err := db.GetCommitment(ctx, c.ID); err == nil {
+		s.ensureWaitingCommitmentReminder(ctx, db, updated, 2*time.Minute)
+	}
+	return nil
 }
 
 // syncCommitmentOpenQuestion records the question a parked duty is waiting
@@ -1784,9 +1905,6 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 }
 
 func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
-	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed || c.WaitReason == CommitmentWaitUserPause {
-		return nil
-	}
 	var payload struct {
 		Answer    string `json:"answer"`
 		MessageID string `json:"message_id"`
@@ -1796,38 +1914,58 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 	if answer == "" {
 		answer = restartNoticeContinue
 	}
+	messageID := strings.TrimSpace(payload.MessageID)
+	if messageID == "" {
+		messageID = wakeup.ID
+	}
+	return s.resumeCommitmentWithNote(ctx, db, c, answer, "answer", messageID)
+}
+
+// resumeCommitmentWithNote posts the turn that continues a parked duty.
+//
+// One place does it for every reason a duty can continue: the person
+// answered, or the machine the duty was waiting for came back. The origin
+// says which one it was, so the duty's own turn reads the right thing.
+func (s *Service) resumeCommitmentWithNote(ctx context.Context, db *SQLiteStore, c Commitment, note, origin, messageID string) error {
+	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed || c.WaitReason == CommitmentWaitUserPause {
+		return nil
+	}
+	note = strings.TrimSpace(note)
+	if note == "" {
+		note = restartNoticeContinue
+	}
 	instanceID, err := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	if err != nil || strings.TrimSpace(instanceID) == "" {
 		if errors.Is(err, ErrSessionNotFound) {
 			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行会话或机器人已经删除，无法继续任务")
 		}
-		return fmt.Errorf("answer recovery commitment %s: instance for session %s unavailable: %w", c.ID, c.SessionID, err)
+		return fmt.Errorf("%s recovery commitment %s: instance for session %s unavailable: %w", origin, c.ID, c.SessionID, err)
 	}
-	messageID := strings.TrimSpace(payload.MessageID)
+	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
-		messageID = wakeup.ID
+		messageID = c.ID
 	}
-	recoveryMessageID := "commitment-answer:" + c.ID + ":" + messageID
+	recoveryMessageID := "commitment-" + origin + ":" + c.ID + ":" + messageID
 	meta := map[string]string{
 		"commitment_id":     c.ID,
 		"commitment_answer": "1",
 		"client_message_id": recoveryMessageID,
 		"bot_id":            c.BotID,
-		"bot_origin":        "answer",
+		"bot_origin":        origin,
 		"task_request":      clipTaskRequest(c.CurrentSpec),
 	}
 	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
 		meta["commitment_current_spec"] = spec
 	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
-	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: answer, ClientMessageID: recoveryMessageID, Metadata: meta}, wakeup.ID)
+	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: note, ClientMessageID: recoveryMessageID, Metadata: meta}, messageID)
 	if err != nil {
 		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrSessionNotFound) {
 			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行机器人或会话已经删除，无法继续任务")
 		}
 		return err
 	}
-	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"question_answered"}`)
+	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":`+quoteJSON(origin)+`}`)
 	return nil
 }
 

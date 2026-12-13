@@ -373,6 +373,10 @@ func desktopAttentionValue(reason string) string {
 		// The bot's computer service is down: there is no screen for the
 		// person to take over, so this is a sentence, not a takeover.
 		return "这台 Bot 的电脑连不上桌面服务，这一步得你来处理。"
+	case desktopMachineConditionClass:
+		// A machine that is not there yet: the duty checks it itself, so
+		// this is a sentence and not a takeover.
+		return "你那边的机器现在够不到，这一步我会自己复查，机器回来了接着做。"
 	}
 	// A free text reason becomes the host's own reading of what the person
 	// has to do.

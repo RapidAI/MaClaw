@@ -191,6 +191,11 @@ func desktopFailClassRecord(scope agentruntime.Scope, action string, args map[st
 		return ""
 	}
 	class := desktopErrorClass(out, err)
+	if class == "" {
+		// A step that could not reach a private address names a machine
+		// condition, not a fault of the method.
+		class = desktopMachineConditionForStep(action, out)
+	}
 	if class != "" {
 		desktopNoteRunBlocker(scope.RunID, class)
 	}
@@ -258,6 +263,8 @@ func desktopFailClassAdvice(class string) string {
 		return "Switch interface: take a screenshot to see the real state and use a different action, or call request_takeover."
 	case "bad_args":
 		return "Switch interface: the arguments were rejected before anything ran, so sending this action again with reshaped arguments fails the same way. Do not send this action again with reshaped arguments. Use a different action instead (a single click or key step, a screenshot, or bash), or call request_takeover."
+	case desktopMachineConditionClass:
+		return "The machine you need is on the person's own network and this cloud desktop cannot open it directly. Reach it through the relay (local_computer action=find_host, then action=tunnel_open and use the returned 127.0.0.1 port), and if the relay says their computer is offline, park this step instead of reporting that the other machine is off."
 	}
 	return "Use a different method or call request_takeover."
 }

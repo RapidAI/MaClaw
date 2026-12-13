@@ -150,6 +150,8 @@ func desktopBlockerKind(class string) (kind string, self bool) {
 		return "permission", false
 	case "desktop_unavailable":
 		return "computer", false
+	case desktopMachineConditionClass:
+		return "person_machine", false
 	case "infra_timeout", "timeout", "element_not_found", "script_error", "not_applied", "cross_origin_block", "rich_text_dom_write":
 		return "resource", true
 	default:
@@ -173,6 +175,8 @@ func desktopBlockerWords(kind string) string {
 		return "需要你确认"
 	case "computer":
 		return "这台 Bot 的电脑不可用"
+	case "person_machine":
+		return "你那边的机器现在够不到"
 	case "resource":
 		return "这一步的条件还不具备"
 	default:
@@ -199,6 +203,8 @@ func desktopUnblockFor(kind string, self bool, ask string) string {
 		return "你指定要用的账号"
 	case "computer":
 		return "把这个 MBot 换到有桌面服务的节点，或改用云端电脑"
+	case "person_machine":
+		return "让你那台电脑上的 MaClaw 保持连着（内网机器走中继），我会自己复查，机器回来就接着做"
 	case "resource":
 		if self {
 			return "我换一种做法再试"

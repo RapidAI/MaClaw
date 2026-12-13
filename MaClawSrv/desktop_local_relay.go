@@ -373,7 +373,15 @@ func localRelayCall(ctx context.Context, scope agentruntime.Scope, op string, ex
 		if msg == "" {
 			msg = "the person's computer refused the request"
 		}
-		return reply, &localrelay.Err{Code: reply.Code, Message: msg}
+		err := &localrelay.Err{Code: reply.Code, Message: msg}
+		// The person's own computer is the one that is not there. The duty
+		// waits for that machine, not for the person's words, so the
+		// condition is named and the duty can check it itself.
+		if code := localrelay.CodeOf(err); code == localrelay.CodeOffline || code == localrelay.CodeTimeout ||
+			strings.Contains(msg, "nobody answered the question on the computer") {
+			desktopNoteRunBlocker(scope.RunID, desktopMachineConditionClass)
+		}
+		return reply, err
 	}
 	return reply, nil
 }
