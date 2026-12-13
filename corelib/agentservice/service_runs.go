@@ -365,11 +365,7 @@ func (s *Service) enrichSessions(items []Session) ([]Session, error) {
 func (s *Service) enrichSession(sess Session) (Session, error) {
 	sess.WaitingForUser = sess.Metadata != nil && sess.Metadata[sessionMetaPendingAskUser] == "true"
 	if sess.WaitingForUser {
-		sess.PendingAsk = &SessionPendingAsk{
-			Question:  strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]),
-			InputType: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType]),
-			Options:   parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions]),
-		}
+		sess.PendingAsk = pendingAskOfSession(sess)
 	}
 	messages, err := s.store.ListMessages(sess.ID)
 	if err != nil {

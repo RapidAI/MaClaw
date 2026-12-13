@@ -2565,34 +2565,40 @@ func (s *Service) AnswerCommitmentQuestion(ctx context.Context, p Principal, com
 }
 
 type CommitmentProjection struct {
-	ID                          string    `json:"id"`
-	TenantID                    string    `json:"tenant_id"`
-	UserID                      string    `json:"user_id"`
-	BotID                       string    `json:"bot_id"`
-	SessionID                   string    `json:"session_id"`
-	Title                       string    `json:"title"`
-	Status                      string    `json:"status"`
-	WaitReason                  string    `json:"wait_reason"`
-	ExecutionHealth             string    `json:"execution_health"`
-	CloseReason                 string    `json:"close_reason"`
-	Priority                    int       `json:"priority"`
-	ProgressSummary             string    `json:"progress_summary"`
-	NextAction                  string    `json:"next_action"`
-	OpenQuestion                string    `json:"open_question"`
-	Blocker                     string    `json:"blocker"`
-	ActiveRunID                 string    `json:"active_run_id"`
-	ExecutionEpoch              int       `json:"execution_epoch"`
-	CheckpointVersion           int       `json:"checkpoint_version"`
-	UnverifiedReason            string    `json:"unverified_reason"`
-	NextWakeAt                  time.Time `json:"next_wake_at,omitempty"`
-	WakeReason                  string    `json:"wake_reason,omitempty"`
-	VerificationEvidenceClass   string    `json:"verification_evidence_class,omitempty"`
-	VerificationAcceptanceScope string    `json:"verification_acceptance_scope,omitempty"`
-	VerificationFacts           []string  `json:"verification_facts,omitempty"`
-	CreatedAt                   time.Time `json:"created_at"`
-	UpdatedAt                   time.Time `json:"updated_at"`
-	CompletedAt                 time.Time `json:"completed_at,omitempty"`
-	ClosedAt                    time.Time `json:"closed_at,omitempty"`
+	ID              string `json:"id"`
+	TenantID        string `json:"tenant_id"`
+	UserID          string `json:"user_id"`
+	BotID           string `json:"bot_id"`
+	SessionID       string `json:"session_id"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	WaitReason      string `json:"wait_reason"`
+	ExecutionHealth string `json:"execution_health"`
+	CloseReason     string `json:"close_reason"`
+	Priority        int    `json:"priority"`
+	ProgressSummary string `json:"progress_summary"`
+	NextAction      string `json:"next_action"`
+	OpenQuestion    string `json:"open_question"`
+	Blocker         string `json:"blocker"`
+	// PendingAsk is the question this duty is parked on, with the choices the
+	// bot offered. A duty that waits for the person used to say only
+	// 「等待回复」: the question lived in the chat, so a person who missed it
+	// had nowhere to answer and the duty hung. The session keeps the question
+	// and its options, so the task list can carry them.
+	PendingAsk                  *SessionPendingAsk `json:"pending_ask,omitempty"`
+	ActiveRunID                 string             `json:"active_run_id"`
+	ExecutionEpoch              int                `json:"execution_epoch"`
+	CheckpointVersion           int                `json:"checkpoint_version"`
+	UnverifiedReason            string             `json:"unverified_reason"`
+	NextWakeAt                  time.Time          `json:"next_wake_at,omitempty"`
+	WakeReason                  string             `json:"wake_reason,omitempty"`
+	VerificationEvidenceClass   string             `json:"verification_evidence_class,omitempty"`
+	VerificationAcceptanceScope string             `json:"verification_acceptance_scope,omitempty"`
+	VerificationFacts           []string           `json:"verification_facts,omitempty"`
+	CreatedAt                   time.Time          `json:"created_at"`
+	UpdatedAt                   time.Time          `json:"updated_at"`
+	CompletedAt                 time.Time          `json:"completed_at,omitempty"`
+	ClosedAt                    time.Time          `json:"closed_at,omitempty"`
 }
 
 func commitmentProjection(c Commitment) CommitmentProjection {
@@ -2684,9 +2690,89 @@ func (s *Service) ListCommitmentProjectionsForPrincipal(ctx context.Context, p P
 	}
 	out := make([]CommitmentProjection, 0, len(items))
 	for _, c := range items {
-		out = append(out, commitmentProjection(c))
+		projection := commitmentProjection(c)
+		attachCommitmentPendingAsk(ctx, db, &projection)
+		out = append(out, projection)
 	}
 	return out, nil
+}
+
+// attachCommitmentPendingAsk puts the question a duty is parked on onto its
+// projection, with the choices the bot offered.
+//
+// Only a duty that waits on the person gets one: a timer wait, an external
+// wait and a resource wait are not questions.
+//
+// The duty's own open question is what it waits for. The session keeps the
+// choices that go with it, and they are attached only when they belong to
+// that question: a session parked on an older question must not lend its
+// buttons to a different one.
+//
+// A session that cannot be read leaves the projection with the question and
+// no choices. The task list then offers the answer in the person's own
+// words instead of buttons that answer the wrong question.
+func attachCommitmentPendingAsk(ctx context.Context, db *SQLiteStore, out *CommitmentProjection) {
+	if db == nil || out == nil {
+		return
+	}
+	if out.Status != CommitmentStatusWaiting {
+		return
+	}
+	if out.WaitReason != CommitmentWaitUserInput && out.WaitReason != CommitmentWaitManualReview {
+		return
+	}
+	sessionAsk := pendingAskOfCommitmentSession(ctx, db, out)
+	question := strings.TrimSpace(out.OpenQuestion)
+	if question == "" && sessionAsk != nil {
+		question = sessionAsk.Question
+	}
+	if question == "" {
+		return
+	}
+	ask := &SessionPendingAsk{Question: question}
+	if pendingAskAnswersQuestion(sessionAsk, question) {
+		ask.InputType = sessionAsk.InputType
+		ask.Options = sessionAsk.Options
+	}
+	out.PendingAsk = ask
+}
+
+// pendingAskOfCommitmentSession reads the pending question of the session the
+// duty ran in. A session that cannot be read, or one that is not waiting,
+// has no pending ask.
+func pendingAskOfCommitmentSession(ctx context.Context, db *SQLiteStore, out *CommitmentProjection) *SessionPendingAsk {
+	sessionID := strings.TrimSpace(out.SessionID)
+	if sessionID == "" {
+		return nil
+	}
+	instanceID, err := db.InstanceIDForSession(ctx, out.TenantID, out.UserID, sessionID)
+	if err != nil || strings.TrimSpace(instanceID) == "" {
+		return nil
+	}
+	sess, err := db.GetSession(out.TenantID, out.UserID, instanceID, sessionID)
+	if err != nil {
+		return nil
+	}
+	return pendingAskOfSession(sess)
+}
+
+// pendingAskAnswersQuestion reports whether the choices belong to the
+// question the duty is waiting on. A session that names no question of its
+// own goes with the duty's; otherwise the two have to be the same sentence.
+func pendingAskAnswersQuestion(ask *SessionPendingAsk, question string) bool {
+	if ask == nil {
+		return false
+	}
+	if strings.TrimSpace(ask.Question) == "" {
+		return true
+	}
+	return commitmentAskKey(ask.Question) == commitmentAskKey(question)
+}
+
+// commitmentAskKey compares two questions the way a person reads them:
+// trimmed, with the runs of spaces collapsed.
+func commitmentAskKey(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func (s *Service) GetCommitmentProjection(ctx context.Context, p Principal, commitmentID string) (CommitmentProjection, error) {

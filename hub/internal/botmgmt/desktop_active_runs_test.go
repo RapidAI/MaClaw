@@ -292,6 +292,74 @@ func TestActiveDesktopRunsMergesCommitmentProjection(t *testing.T) {
 	}
 }
 
+// The task list has to carry the question a duty is parked on, with the
+// choices the bot offered. Without them the row says only 「等待回复」 and
+// the person has to find the question in the chat to answer it.
+func TestActiveDesktopRunsCarriesThePendingAsk(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_, _ = w.Write([]byte(`{"items":[
+				{"id":"cmt_ask","bot_id":"bot_4","title":"训练意图分类头","status":"waiting","wait_reason":"user_input","execution_health":"healthy","next_action":"waiting for your answer","pending_ask":{"question":"Mac mini 现在够不到。你方便怎么给？","input_type":"choice","options":["A: 告诉我 mini 的 IP","B: 我去把 mini 唤醒"]},"created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"},
+				{"id":"cmt_external","bot_id":"bot_4","title":"等待下载完成","status":"waiting","wait_reason":"external_job","execution_health":"healthy","next_action":"waiting for the external job","pending_ask":{"question":"不是给你的问题","options":["A"]},"created_at":"2026-11-14T13:30:00Z","updated_at":"2026-11-14T13:41:00Z"}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byCommitment := map[string]ActiveDesktopRun{}
+	for _, item := range items {
+		byCommitment[item.CommitmentID] = item
+	}
+	ask := byCommitment["cmt_ask"]
+	if ask.CommitmentPendingAsk == nil {
+		t.Fatalf("the waiting duty carries no question: %#v", ask)
+	}
+	if ask.CommitmentPendingAsk.Question != "Mac mini 现在够不到。你方便怎么给？" {
+		t.Fatalf("question = %q", ask.CommitmentPendingAsk.Question)
+	}
+	if len(ask.CommitmentPendingAsk.Options) != 2 || ask.CommitmentPendingAsk.Options[1] != "B: 我去把 mini 唤醒" {
+		t.Fatalf("options = %#v", ask.CommitmentPendingAsk.Options)
+	}
+	// A duty that waits on a job is not waiting on the person: it gets no
+	// question, even when the session still carries one.
+	external := byCommitment["cmt_external"]
+	if external.CommitmentPendingAsk != nil {
+		t.Fatalf("a duty that waits on a job carries a question: %#v", external.CommitmentPendingAsk)
+	}
+}
+
 func TestCancelDesktopCommitmentValidatesBotAndForwards(t *testing.T) {
 	posts := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

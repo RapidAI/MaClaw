@@ -459,6 +459,18 @@ type DesktopBotActiveRun struct {
 	CommitmentNextAction      string `json:"commitment_next_action,omitempty"`
 	CommitmentOpenQuestion    string `json:"commitment_open_question,omitempty"`
 	CommitmentBlocker         string `json:"commitment_blocker,omitempty"`
+	// CommitmentPendingAsk is the question the task waits on, with the choices
+	// the bot offered. The task list shows them next to the task, so a person
+	// who missed the question in the chat can still answer it.
+	CommitmentPendingAsk *DesktopBotPendingAsk `json:"commitment_pending_ask,omitempty"`
+}
+
+// DesktopBotPendingAsk is one question a task waits on, with the options the
+// bot offered for it.
+type DesktopBotPendingAsk struct {
+	Question  string   `json:"question,omitempty"`
+	InputType string   `json:"input_type,omitempty"`
+	Options   []string `json:"options,omitempty"`
 }
 
 // ListDesktopBotActiveRuns reads this bot's ongoing runs from Hub.
