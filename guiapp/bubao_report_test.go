@@ -114,6 +114,76 @@ func TestBubaoReportAttachmentsCountsBeyondTheCap(t *testing.T) {
 	}
 }
 
+// 主产物排第一：任务先写每页的配图，最后才把成品组装出来；照对话顺序
+// 列，成品落在最后。同一档保持对话顺序 —— 配图仍按写出的先后排。后缀
+// 大小写不参与判断（.PPTX 与 .pptx 同样算成品）。
+func TestBubaoReportAttachmentsListsTheMainDeliverableFirst(t *testing.T) {
+	items := []ProjectConversationHistoryItem{
+		{Role: "assistant", LocalFilePaths: []string{"D:/out/slide_001.png", "D:/out/slide_002.png"}},
+		{Role: "assistant", LocalFilePaths: []string{"D:\\out\\北京建成1000年.PPTX"}},
+	}
+	got, total := bubaoReportAttachments(items, false)
+	if total != 3 {
+		t.Fatalf("total = %d, want 3", total)
+	}
+	if got[0]["name"] != "北京建成1000年.PPTX" {
+		t.Fatalf("first name = %v, want the assembled PPT first", got[0]["name"])
+	}
+	if got[1]["name"] != "slide_001.png" || got[2]["name"] != "slide_002.png" {
+		t.Fatalf("intermediates = %v, %v, want them after the main file in written order", got[1]["name"], got[2]["name"])
+	}
+}
+
+// .md 常常是工作笔记而不是成品：它不算主产物。海报任务真正交出来的那
+// 张图仍在最前，笔记跟在后面；成件只有 md 的清单保持原顺序。
+func TestBubaoReportAttachmentsDoesNotRankMarkdownAboveTheDeliverable(t *testing.T) {
+	items := []ProjectConversationHistoryItem{
+		{Role: "assistant", LocalFilePaths: []string{"D:/out/poster.png", "D:/out/说明.md"}},
+	}
+	got, _ := bubaoReportAttachments(items, false)
+	if got[0]["name"] != "poster.png" {
+		t.Fatalf("first name = %v, want the delivered image first", got[0]["name"])
+	}
+	if got[1]["name"] != "说明.md" {
+		t.Fatalf("second name = %v, want the note after it", got[1]["name"])
+	}
+}
+
+// 没有成品时顺序不许动：过程文件仍按对话顺序列，排序只是把成品提前，
+// 不能把没有成品的清单重排一遍。
+func TestBubaoReportAttachmentsKeepsTheOrderWithoutAMainDeliverable(t *testing.T) {
+	items := []ProjectConversationHistoryItem{
+		{Role: "assistant", LocalFilePaths: []string{"D:/out/log.txt", "D:/out/render.png", "D:/out/data.json"}},
+	}
+	got, _ := bubaoReportAttachments(items, false)
+	for i, want := range []string{"log.txt", "render.png", "data.json"} {
+		if got[i]["name"] != want {
+			t.Fatalf("position %d = %v, want %v", i, got[i]["name"], want)
+		}
+	}
+}
+
+// 成品列得晚也得在榜上：14 个产物里成品最后写出，上限照搬对话顺序的
+// 话成品整个被截掉，卡片上就只剩配图了。
+func TestBubaoReportAttachmentsCapKeepsTheMainDeliverable(t *testing.T) {
+	var files []string
+	for i := 0; i < bubaoReportMaxAttachments+2; i++ {
+		files = append(files, fmt.Sprintf("D:/out/slide_%03d.png", i))
+	}
+	files = append(files, "D:/out/北京建成1000年.pptx")
+	items := []ProjectConversationHistoryItem{{Role: "assistant", LocalFilePaths: files}}
+	got, total := bubaoReportAttachments(items, false)
+	if total != bubaoReportMaxAttachments+3 {
+		t.Fatalf("total = %d, want %d", total, bubaoReportMaxAttachments+3)
+	}
+	if len(got) != bubaoReportMaxAttachments {
+		t.Fatalf("listed = %d, want the cap %d", len(got), bubaoReportMaxAttachments)
+	}
+	if got[0]["name"] != "北京建成1000年.pptx" {
+		t.Fatalf("first name = %v, want the assembled PPT inside the cap", got[0]["name"])
+	}
+}
+
 // The enriched report must land on the bubble the status already opened:
 // same task, same run, same reason. A different run id there would say the
 // same thing twice.

@@ -37976,6 +37976,16 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
    the head row; keep its spacing here. */
 .mc-task-artifacts > .mc-task-artifacts__label { margin-bottom: 10px; }
 .mc-task-artifacts__row { display: flex; flex-wrap: wrap; gap: 12px; }
+/* 布宝汇报卡的产物一行排多个：气泡窄，340px 的下限一行只装得下一张，
+   14 个产物就是 14 层楼。网格按轨道宽自动排列（窄容器退回单列，min()
+   守住窄容器不横向溢出）；auto-fit 把空轨道收掉，单个产物仍占满一行。
+   卡片随轨道伸缩，min-width 让位给轨道。工作台结果卡（按钮多达五个）
+   不跟这一条，仍走上面的 flex。主产物排第一由后端排序负责。 */
+.bubao-report-artifacts .mc-task-artifacts__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+}
+.bubao-report-artifacts .mc-task-artifact-item { min-width: 0; }
 .mc-task-artifact-item {
   position: relative; display: flex; flex-direction: column; align-items: stretch;
   min-width: min(340px, 100%); max-width: 100%;

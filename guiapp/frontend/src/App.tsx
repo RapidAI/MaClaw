@@ -1297,8 +1297,8 @@ function App() {
         || favoriteEmployeeIds.length > 0;
     const veAuthorized = veNavigationAvailable;
     const veSettingsAuthorized = digitalEmployeeAuthorizationUsable;
-    // Bot Catalog / Agent Groups / Shared Pages are desktop-bot features; the
-    // rail grant poll (useSidebarHubAccess) publishes this flag.
+    // Desktop-bot grant from the rail poll (useSidebarHubAccess); gates the
+    // taskbar bot-task badge and bot-task polling.
     const botAccessEnabled = useBotAccessEnabled();
     // 云端 Agent settings tab follows the Hub tenant switch. The shared store
     // polls on its own, so the tab stays correct even while the task pane is
@@ -1308,10 +1308,9 @@ function App() {
     const settingsTabVisibility = useMemo<SettingsTabVisibility>(
         () => ({
             hideVirtualEmployee: !veNavigationAvailable,
-            hideDesktopBotTabs: !botAccessEnabled,
             hideCloudAgent: !cloudAgentsEnabled,
         }),
-        [veNavigationAvailable, botAccessEnabled, cloudAgentsEnabled],
+        [veNavigationAvailable, cloudAgentsEnabled],
     );
     // Sync setState only — startTransition deferred paint and caused intermittent blank settings.
     const selectSettingsTab = useCallback((tab: SettingsTabId) => {
@@ -6693,7 +6692,6 @@ ${instruction}`;
                             qqBotQRError={qqBotQRError}
                             setQQBotQRError={setQQBotQRError}
                             veNavigationAvailable={veNavigationAvailable}
-                            desktopBotTabsAvailable={botAccessEnabled}
                             cloudAgentAvailable={cloudAgentsEnabled}
                             veSettingsAuthorized={veSettingsAuthorized}
                             virtualEmployeeLayoutClassName={virtualEmployeeLayoutClassName}

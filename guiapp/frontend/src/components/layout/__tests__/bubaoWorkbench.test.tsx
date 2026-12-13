@@ -3118,6 +3118,38 @@ describe('布宝工作台', () => {
             expect(screen.getByTestId('bubao-report-artifacts-more').textContent).toContain('4');
         });
 
+        // 产物一行排多个靠 CSS 网格（.bubao-report-artifacts 钩子，窄容器退回
+        // 单列）；主产物排第一由后端排好 —— 卡片照载荷顺序渲染，不能再排一遍。
+        it('产物卡片带上网格钩子，并按后端给的顺序渲染', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({
+                    attachments: [
+                        { name: '北京建成1000年.pptx', path: 'D:/out/北京建成1000年.pptx' },
+                        { name: 'slide_001.png', path: 'D:/out/slide_001.png' },
+                        { name: 'slide_002.png', path: 'D:/out/slide_002.png' },
+                    ],
+                }));
+            });
+            const card = await screen.findByTestId('bubao-report');
+            const artifacts = within(card).getByTestId('bubao-report-artifacts');
+            expect(artifacts.className).toContain('bubao-report-artifacts');
+            const names = within(artifacts)
+                .getAllByTestId('bubao-report-artifact')
+                .map((item) => item.querySelector('.mc-task-artifact__name')?.textContent);
+            expect(names).toEqual(['北京建成1000年.pptx', 'slide_001.png', 'slide_002.png']);
+            // 网格只挂在布宝卡的钩子上：auto-fit 把空轨道收掉（单个产物仍占
+            // 满一行），min() 守住窄容器不横向溢出；全局的产物行仍是 flex，
+            // 工作台结果卡（每张最多五个按钮）不并排。
+            const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+            expect(css).toMatch(/\.bubao-report-artifacts \.mc-task-artifacts__row\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(230px,\s*100%\),\s*1fr\)\)/);
+            expect(css).toMatch(/\.bubao-report-artifacts \.mc-task-artifact-item\s*\{[^}]*min-width:\s*0/);
+            expect(css).toMatch(/\.mc-task-artifacts__row \{ display: flex; flex-wrap: wrap; gap: 12px; \}/);
+        });
+
         // 总数是跟着富汇报一起到的：并进原来那条时不能把它弄丢。
         it('补发的富汇报带过来的产出物总数并进原来那条', async () => {
             renderDesk();

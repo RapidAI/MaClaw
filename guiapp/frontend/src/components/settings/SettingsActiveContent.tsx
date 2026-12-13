@@ -22,9 +22,6 @@ import {
     LLMCacheSettingsPanel,
     LLMConfigPanel,
     MemoryManagementPanel,
-    BotCatalogPanel,
-    AgentGroupPanel,
-    SharedPagesPanel,
     MigrationSettingsPanel,
     MISDataSettingsPanel,
     OCRConfigPanel,
@@ -137,7 +134,6 @@ export type SettingsActiveContentProps = {
     qqBotQRError: string;
     setQQBotQRError: Dispatch<SetStateAction<string>>;
     veNavigationAvailable: boolean;
-    desktopBotTabsAvailable: boolean;
     /** Hub 云端 Agent 开关；关着时 cloudAgent 页签重定向到 general。 */
     cloudAgentAvailable: boolean;
     veSettingsAuthorized: boolean;
@@ -259,7 +255,6 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
         qqBotQRError,
         setQQBotQRError,
         veNavigationAvailable,
-        desktopBotTabsAvailable,
         cloudAgentAvailable,
         veSettingsAuthorized,
         virtualEmployeeLayoutClassName,
@@ -301,7 +296,6 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
     // Resolve before switch so invalid / currently-hidden tabs never paint an empty body.
     const activeTab = resolveSettingsTabId(settingsTab, {
         hideVirtualEmployee: !veNavigationAvailable,
-        hideDesktopBotTabs: !desktopBotTabsAvailable,
         hideCloudAgent: !cloudAgentAvailable,
     });
 
@@ -491,21 +485,6 @@ export function SettingsActiveContent(props: SettingsActiveContentProps) {
                     setConfig={setConfig}
                     showToastMessage={showToastMessage}
                 />
-            ));
-            break;
-        case 'botCatalog':
-            body = wrapPanel('settings-content settings-panel', (
-                <BotCatalogPanel lang={lang} />
-            ));
-            break;
-        case 'agentGroup':
-            body = wrapPanel('settings-content settings-panel', (
-                <AgentGroupPanel lang={lang} />
-            ));
-            break;
-        case 'sharedPages':
-            body = wrapPanel('settings-content settings-panel', (
-                <SharedPagesPanel lang={lang} />
             ));
             break;
         case 'knowledge':
