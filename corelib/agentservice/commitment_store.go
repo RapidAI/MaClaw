@@ -939,6 +939,30 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 	return tx.Commit()
 }
 
+// SetCommitmentOpenQuestion records the question a commitment is waiting on.
+//
+// The question is the one thing the decision model cannot invent. Without it
+// the classifier reads only "waiting for your answer" and has to guess what
+// the answer is for, so a reply to that question looks like a new job
+// (2026-12-13: the person answered 「已经在电脑 前面了」 and got a task
+// named after their own answer while the duty they answered waited).
+//
+// The write is epoch-fenced like every other projection write: a stale
+// executor must not put its question on a duty another attempt took over.
+func (s *SQLiteStore) SetCommitmentOpenQuestion(ctx context.Context, commitmentID string, epoch int, question string) error {
+	question = strings.TrimSpace(question)
+	return withSQLiteBusyRetry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET open_question=? WHERE id=? AND execution_epoch=?`, question, commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleCommitmentEpoch
+		}
+		return nil
+	})
+}
+
 func commitmentProjectionForRunOutcome(outcome, taskOutcome string) (status, wait, health, closeReason string) {
 	switch strings.TrimSpace(outcome) {
 	case string(RunStatusSucceeded):
