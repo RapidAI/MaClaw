@@ -777,6 +777,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	out = preferIndependentWeatherOrder(content, running, out)
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
 	out = enforceIntakeAsk(content, out)
+	out = deliveryFormStartsTheOrder(p.TenantID, p.UserID, bot, content, out, commitments)
 	out = bareConfirmationKeepsTheWordsOutOfTheTaskPath(content, out, draft == "" && len(commitments) == 0)
 	out = pendingAnswerKeepsTheAnswerWithItsQuestion(content, out, commitments)
 	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
@@ -2262,6 +2263,114 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 		Phase:       "execute",
 		Spec:        out.Spec,
 	}
+}
+
+// deliveryFormStartsTheOrder turns a fresh order that was held by a
+// question about the form of the result into the task it should have been.
+//
+// The form is the run's own choice: the bot delivers a file when the
+// order names a document and puts the numbers in the chat otherwise, so
+// asking which one to use stops an order for nothing.
+//
+// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was decided
+// kind=ask with 「交付形式（PDF 或对话正文）？」. An ask creates no run and
+// no commitment, so there was nothing to continue: the bot said 「我先整理
+// 年度收盘和涨跌幅」 and nothing ran, three times over.
+//
+// An open spec keeps its question. There the person is already settling
+// the work with the bot, and the card's own open point is the contract
+// (bot_intake_test.go: TestNewGapOnAClosedSpecStaysAQuestion). A fact
+// only this person knows keeps its question too: the recipient of a
+// contract is not the bot's to guess.
+func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake, commitments []Commitment) BotIntake {
+	if out.Kind != "ask" || out.Spec {
+		return out
+	}
+	// A card that is waiting for this person owns these words.
+	if out.CommitmentID != "" || pendingAnswerCommitment(commitments) != nil {
+		return out
+	}
+	// An open spec card is the other flow that can settle a question.
+	if desktopbot.SpecOf(tenant, user, bot) != "" {
+		return out
+	}
+	question := intakeAskVisibleText(out.Ack, out.Told)
+	if question == "" || !intakeQuestionIsDeliveryForm(question) {
+		return out
+	}
+	// The words have to name work. A greeting or a status question never
+	// reaches here.
+	if _, ok := desktopbot.DetectWorkOrder(content); !ok {
+		return out
+	}
+	instruction := strings.TrimSpace(out.Instruction)
+	if instruction == "" {
+		instruction = strings.TrimSpace(content)
+	}
+	ack := intakeAskStartSentence(out.Ack, out.Told)
+	return BotIntake{
+		Kind:        "new",
+		Instruction: instruction,
+		Ack:         ack,
+		Told:        ack,
+		Pace:        "direct",
+		Persona:     out.Persona,
+		Reason:      "the form of the result is the run's own choice",
+		Phase:       "execute",
+	}
+}
+
+// intakeQuestionIsDeliveryForm reports that this question asks about the
+// form the result takes and about nothing else.
+//
+// Every part of it has to be about the form. A question that also asks
+// for a fact only this person knows is a real wait.
+func intakeQuestionIsDeliveryForm(question string) bool {
+	parts := splitIntakeAskParts(question)
+	if len(parts) == 0 {
+		return false
+	}
+	for _, part := range parts {
+		if !intakePartIsDeliveryForm(part) {
+			return false
+		}
+	}
+	return true
+}
+
+// intakePartIsDeliveryForm reports that this part of a question is about
+// the form the result takes.
+func intakePartIsDeliveryForm(part string) bool {
+	p := strings.ToLower(specTrimWords(part))
+	if p == "" {
+		return false
+	}
+	for _, phrase := range []string{"交付形式", "文件形式", "输出形式", "交付格式", "输出格式", "文件类型", "交付方式", "结果形式"} {
+		if strings.Contains(p, phrase) {
+			return true
+		}
+	}
+	compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(p)
+	formWord := strings.Contains(p, "格式") || strings.Contains(p, "形式")
+	token := false
+	for _, t := range []string{"pdf", "word", "excel", "docx", "pptx", "ppt", "csv", "markdown", "正文", "表格", "文档", "文稿"} {
+		if strings.Contains(compact, t) {
+			token = true
+			break
+		}
+	}
+	if !formWord && !token {
+		return false
+	}
+	// The question has to be a choice or a permission about that form:
+	// 「做成 PDF 可以吗？」 and 「PDF 还是正文？」 are both about the form,
+	// while 「把 PDF 里的表格核对一遍」 is the work itself.
+	for _, c := range []string{"还是", "或者", "或", "哪个", "哪种", "什么", "可以吗", "行吗", "好不好", "要不要", "呢"} {
+		if strings.Contains(p, c) {
+			return true
+		}
+	}
+	return false
 }
 
 func specGapQuestion(gap string) string {
