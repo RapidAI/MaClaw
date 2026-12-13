@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -99,5 +100,78 @@ func TestSpecKeepsTheDeliveryFormAsItsOpenPoint(t *testing.T) {
 	}
 	if !intakeAskActionable(got.Ack) {
 		t.Fatalf("the person got a statement instead of a question: %q", got.Ack)
+	}
+}
+
+// The live card on hub3 (2026-12-13) held the order open on its delivery
+// form and the person's own answer never closed it: the judge wrote the
+// same open point back, so the card stayed a question and no run was made.
+// The form is the run's own choice, so naming it has to start the work.
+func TestDeliveryFormGapStartsWhenThePersonNamesTheForm(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：\n做近20年英伟达（NVIDIA）股票分析。\n约束：\n\n完成标准：\n\n还缺：\n交付形式（PDF 或对话正文）。"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	answer := fmt.Sprintf(`{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":%q,"ack":"交付形式（PDF 或对话正文）？","pace":"ask"}`, card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "pdf"}, func(context.Context, string, string) (string, error) {
+		return answer, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "new" || got.Phase != "execute" {
+		t.Fatalf("the delivery form held the work: %+v", got)
+	}
+	if strings.Contains(got.Instruction, "还缺") {
+		t.Fatalf("the open point stayed on the order: %q", got.Instruction)
+	}
+	if !strings.Contains(got.Instruction, "英伟达") {
+		t.Fatalf("the order was lost: %q", got.Instruction)
+	}
+	if desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p") != "" {
+		t.Fatal("the settled card stayed open")
+	}
+}
+
+// A person who holds the work back still holds it, form named or not.
+func TestDeliveryFormGapKeepsWaitingWhenThePersonHoldsBack(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：做近20年英伟达股票分析\n完成标准：年度收盘与涨跌幅成表\n还缺：交付形式（PDF 或对话正文）"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	answer := fmt.Sprintf(`{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":%q,"ack":"交付形式（PDF 或对话正文）？","pace":"ask"}`, card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "先等一下，PDF 就行"}, func(context.Context, string, string) (string, error) {
+		return answer, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "ask" || got.Phase != "plan" {
+		t.Fatalf("the work started under a person who held it back: %+v", got)
+	}
+}
+
+// A fact only this person knows stays a real wait. Naming the form in the
+// same breath does not settle it.
+func TestRecipientGapStillWaitsWhenTheFormIsNamed(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：把这批合同发给对方\n完成标准：对方收到 PDF\n还缺：发给谁"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	answer := fmt.Sprintf(`{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":%q,"ack":"发给谁？","pace":"ask"}`, card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "PDF 发给老王"}, func(context.Context, string, string) (string, error) {
+		return answer, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "ask" || got.Phase != "plan" {
+		t.Fatalf("a person-only fact was turned into a task: %+v", got)
 	}
 }

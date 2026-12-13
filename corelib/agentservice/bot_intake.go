@@ -1954,6 +1954,26 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 		card = specStripPermissionGaps(card)
 		out.Instruction = specStripPermissionGaps(out.Instruction)
 	}
+	// The form of the result is the run's own choice: the bot delivers a
+	// file when the order names a document and puts the numbers in the
+	// chat otherwise. A card that waits for that form waits for nothing,
+	// and the person answering it does not unblock the card — the judge
+	// writes the same open point back, so the gap never closes and the
+	// work never starts.
+	//
+	// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was
+	// answered 「pdf」 and the card kept 「交付形式（PDF 或对话正文）」 open
+	// for hours, so the order was lost with nothing to continue: no run,
+	// no commitment, no wakeup.
+	//
+	// The person naming the form settles it. A person who holds the work
+	// back still holds it.
+	if !specHoldsBack(content) && specContentNamesDeliveryForm(content) {
+		if open := specGapOpen(card); open != "" && intakeQuestionIsDeliveryForm(open) {
+			card = stripSpecGap(card)
+			out.Instruction = stripSpecGap(out.Instruction)
+		}
+	}
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
 	closes := gap != "" && specRunMayCloseGap(card, content, out.Instruction) && instructionGap == ""
@@ -2318,6 +2338,23 @@ func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake
 		Reason:      "the form of the result is the run's own choice",
 		Phase:       "execute",
 	}
+}
+
+// specContentNamesDeliveryForm reports that the person named the form the
+// result takes — a pdf, a table, the text in the chat. The form is the
+// run's own choice, so a card that waits for it is waiting for nothing.
+func specContentNamesDeliveryForm(content string) bool {
+	flat := strings.ToLower(strings.Join(strings.Fields(content), ""))
+	if flat == "" {
+		return false
+	}
+	compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(flat)
+	for _, token := range []string{"pdf", "word", "excel", "docx", "pptx", "ppt", "csv", "markdown", "正文", "表格", "文档", "文稿"} {
+		if strings.Contains(compact, token) {
+			return true
+		}
+	}
+	return false
 }
 
 // intakeQuestionIsDeliveryForm reports that this question asks about the
