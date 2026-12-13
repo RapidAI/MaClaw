@@ -210,6 +210,76 @@ func TestDeliveryFormAnswerStartsTheWorkWhenTheClassifierIsDown(t *testing.T) {
 	}
 }
 
+// "keyword" is not a Word document. A word that merely contains a form
+// token must not settle a delivery-form open point.
+func TestKeywordIsNotADeliveryForm(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：给每个关键词写说明\n完成标准：说明成文\n还缺：交付形式（PDF 或对话正文）"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	answer := fmt.Sprintf(`{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":%q,"ack":"交付形式（PDF 或对话正文）？","pace":"ask"}`, card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "给每个 keyword 加个说明"}, func(context.Context, string, string) (string, error) {
+		return answer, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "ask" || got.Phase != "plan" {
+		t.Fatalf("a word that contains a token settled the form: %+v", got)
+	}
+}
+
+// An open point can name the form and a fact only this person knows. The
+// form is answered, the fact still waits, and the bot asks for the fact
+// instead of the form again.
+func TestMixedGapKeepsThePersonOnlyPart(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：做近20年英伟达股票分析\n完成标准：年度收盘与涨跌幅成表\n还缺：交付形式（PDF 或对话正文）；用途"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	answer := fmt.Sprintf(`{"kind":"ask","run":0,"spec":true,"phase":"plan","instruction":%q,"ack":"用途？","pace":"ask"}`, card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "pdf"}, func(context.Context, string, string) (string, error) {
+		return answer, nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "ask" || got.Phase != "plan" {
+		t.Fatalf("the mixed open point did not keep the person-only part: %+v", got)
+	}
+	stored := desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p")
+	if strings.Contains(stored, "交付形式") {
+		t.Fatalf("the settled form stayed open: %q", stored)
+	}
+	if !strings.Contains(stored, "用途") {
+		t.Fatalf("the person-only part was dropped: %q", stored)
+	}
+}
+
+// The judge can ask a question of its own while the card waits on the
+// form. The form is answered; the judge's own question still waits.
+func TestAnotherQuestionStillWaitsWhenTheFormIsNamed(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：把这批合同发给对方\n完成标准：对方收到 PDF\n还缺：交付形式（PDF 或对话正文）"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "pdf"}, func(context.Context, string, string) (string, error) {
+		return "{\"kind\":\"ask\",\"run\":0,\"ack\":\"发给谁？\",\"pace\":\"ask\"}", nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "ask" {
+		t.Fatalf("a question only this person knows was turned into a task: %+v", got)
+	}
+}
+
 // A fact only this person knows stays a real wait. Naming the form in the
 // same breath does not settle it.
 func TestRecipientGapStillWaitsWhenTheFormIsNamed(t *testing.T) {

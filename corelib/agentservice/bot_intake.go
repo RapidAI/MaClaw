@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -908,9 +909,15 @@ func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake 
 	// hub3 (2026-12-13) the classifier timed out and the card kept
 	// 「交付形式（PDF 或对话正文）」 open, so the order never ran.
 	if draft != "" && specDeliveryFormSettles(draft, content) {
-		out := specRun(draft, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
-		desktopbot.ClearSpec(tenant, user, bot)
-		return out
+		stripped := specStripDeliveryFormGaps(draft)
+		if specGapOpen(stripped) == "" {
+			out := specRun(stripped, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+			desktopbot.ClearSpec(tenant, user, bot)
+			return out
+		}
+		// Only the form was answered. The rest of the open point keeps
+		// the card open.
+		draft = stripped
 	}
 	if draft != "" {
 		draft = clipSpec(foldSpecSupplement(draft, content))
@@ -1924,10 +1931,25 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 		if card == "" || specGapOpen(card) == "" {
 			return out
 		}
-		if !specDelegationSettles(card, content) && !specDeliveryFormSettles(card, content) {
+		if specDelegationSettles(card, content) {
+			return specRun(card, content, out)
+		}
+		if !specDeliveryFormSettles(card, content) {
 			return out
 		}
-		return specRun(card, content, out)
+		// The judge asked something else — a fact only this person
+		// knows. That question still waits; the form was answered, not
+		// that one.
+		if question := intakeAskVisibleText(out.Ack, out.Told); question != "" && !intakeQuestionIsDeliveryForm(question) {
+			return out
+		}
+		// The form is settled; the rest of the open point is not. The
+		// card stays open on that part and asks for it.
+		stripped := specStripDeliveryFormGaps(card)
+		if specGapOpen(stripped) == "" {
+			return specRun(stripped, content, out)
+		}
+		return specAsk(stripped, content, out, true)
 	}
 	card := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot))
 	if !specCardIsWritten(card) {
@@ -1970,11 +1992,12 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 		card = specStripPermissionGaps(card)
 		out.Instruction = specStripPermissionGaps(out.Instruction)
 	}
-	// The person named the form of the result, so the open point on
-	// the card is answered and the card runs instead of asking again.
+	// The person named the form of the result, so that part of the
+	// open point is answered. The rest of the open point stays: a fact
+	// only this person knows is still a real wait.
 	if specDeliveryFormSettles(card, content) {
-		card = stripSpecGap(card)
-		out.Instruction = stripSpecGap(out.Instruction)
+		card = specStripDeliveryFormGaps(card)
+		out.Instruction = specStripDeliveryFormGaps(out.Instruction)
 	}
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
@@ -2361,28 +2384,81 @@ func specDeliveryFormSettles(card, content string) bool {
 	if specHoldsBack(content) {
 		return false
 	}
-	if !specContentNamesDeliveryForm(content) {
+	if !specNamesDeliveryForm(content) {
 		return false
 	}
 	gap := specGapOpen(card)
-	return gap != "" && intakeQuestionIsDeliveryForm(gap)
-}
-
-// specContentNamesDeliveryForm reports that the person named the form the
-// result takes — a pdf, a table, the text in the chat. The form is the
-// run's own choice, so a card that waits for it is waiting for nothing.
-func specContentNamesDeliveryForm(content string) bool {
-	flat := strings.ToLower(strings.Join(strings.Fields(content), ""))
-	if flat == "" {
+	if gap == "" {
 		return false
 	}
-	compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(flat)
-	for _, token := range []string{"pdf", "word", "excel", "docx", "pptx", "ppt", "csv", "markdown", "正文", "表格", "文档", "文稿"} {
-		if strings.Contains(compact, token) {
+	form, _ := specDeliveryFormGapParts(gap)
+	return len(form) > 0
+}
+
+// specDeliveryFormTokens are the Chinese words that name the form the
+// result takes: a document, a table, the text in the chat.
+var specDeliveryFormTokens = []string{"正文", "表格", "文档", "文稿"}
+
+// specDeliveryFormLatin matches a Latin form token standing on its own.
+// "keyword" is not a Word document, and a word that merely contains a
+// token must not settle a delivery-form open point.
+var specDeliveryFormLatin = regexp.MustCompile(`(?i)(^|[^0-9a-z])(pdf|word|excel|docx|pptx|ppt|csv|markdown)([^0-9a-z]|$)`)
+
+// specNamesDeliveryForm reports that this text names the form the result
+// takes — a pdf, a table, the text in the chat. The form is the run's own
+// choice, so a card that waits for it is waiting for nothing.
+func specNamesDeliveryForm(text string) bool {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if text == "" {
+		return false
+	}
+	if specDeliveryFormLatin.MatchString(text) {
+		return true
+	}
+	for _, token := range specDeliveryFormTokens {
+		if strings.Contains(text, token) {
 			return true
 		}
 	}
 	return false
+}
+
+// specDeliveryFormGapParts splits an open point into the parts that only
+// ask about the form of the result and the parts that ask for something
+// else. The form is the run's own choice, so those parts do not hold the
+// work; the rest still do.
+func specDeliveryFormGapParts(gap string) (form []string, rest []string) {
+	for _, part := range splitSpecGapParts(gap) {
+		part = specTrimWords(part)
+		if part == "" {
+			continue
+		}
+		if intakePartIsDeliveryForm(part) {
+			form = append(form, part)
+			continue
+		}
+		rest = append(rest, part)
+	}
+	return form, rest
+}
+
+// specStripDeliveryFormGaps removes the delivery-form parts from a card's
+// open point and leaves the rest: a fact only this person knows is still a
+// real wait, and stripping it would run the work with that fact missing.
+func specStripDeliveryFormGaps(card string) string {
+	_, gap := specField(card, "还缺：", "还缺:")
+	gap = specTrimWords(gap)
+	if gap == "" || specGapIsClosed(gap) {
+		return card
+	}
+	form, rest := specDeliveryFormGapParts(gap)
+	if len(form) == 0 {
+		return card
+	}
+	if len(rest) == 0 {
+		return stripSpecGap(card)
+	}
+	return replaceSpecGap(card, strings.Join(rest, "；"))
 }
 
 // intakeQuestionIsDeliveryForm reports that this question asks about the
@@ -2415,16 +2491,8 @@ func intakePartIsDeliveryForm(part string) bool {
 			return true
 		}
 	}
-	compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(p)
 	formWord := strings.Contains(p, "格式") || strings.Contains(p, "形式")
-	token := false
-	for _, t := range []string{"pdf", "word", "excel", "docx", "pptx", "ppt", "csv", "markdown", "正文", "表格", "文档", "文稿"} {
-		if strings.Contains(compact, t) {
-			token = true
-			break
-		}
-	}
-	if !formWord && !token {
+	if !formWord && !specNamesDeliveryForm(p) {
 		return false
 	}
 	// The question has to be a choice or a permission about that form:
