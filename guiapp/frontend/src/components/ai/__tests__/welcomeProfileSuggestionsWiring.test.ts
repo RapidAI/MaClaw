@@ -42,6 +42,9 @@ describe("welcome view profile wiring", () => {
         expect(view).toContain("RecordProfileFeedback");
         expect(view).toContain('signal: "suggestion_accepted"');
         expect(view).toContain('dimension: "work_patterns"');
-        expect(view).toContain("class: feedbackClass || undefined");
+        // The class branch is trim-guarded; an empty class falls back to the
+        // title's current_goals report, so the payload carries the raw value.
+        expect(view).toContain("class: feedbackClass,");
+        expect(view).toContain("value: feedbackValue,");
     });
 });
