@@ -902,6 +902,16 @@ func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Prin
 // previous generation can no longer land.
 func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake {
 	draft = strings.TrimSpace(draft)
+	// The model never read this sentence, but the local reading still
+	// settles an open point the person has answered: the form of the
+	// result is the run's own choice, and naming it ends the wait. On
+	// hub3 (2026-12-13) the classifier timed out and the card kept
+	// 「交付形式（PDF 或对话正文）」 open, so the order never ran.
+	if draft != "" && specDeliveryFormSettles(draft, content) {
+		out := specRun(draft, content, BotIntake{Kind: "new", Phase: "execute", Pace: "direct", Reason: reason})
+		desktopbot.ClearSpec(tenant, user, bot)
+		return out
+	}
 	if draft != "" {
 		draft = clipSpec(foldSpecSupplement(draft, content))
 		desktopbot.NoteSpec(tenant, user, bot, draft)
@@ -1906,9 +1916,15 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 	if !out.Spec {
 		// The classifier named no spec. A delegation still settles the
 		// card: the person handed the open point back to the assistant,
-		// so the card runs instead of being asked about again.
+		// so the card runs instead of being asked about again. So does
+		// the form of the result once the person names it: the card
+		// waited for that form, and an answer that names it is an
+		// answer.
 		card := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot))
-		if card == "" || specGapOpen(card) == "" || !specDelegationSettles(card, content) {
+		if card == "" || specGapOpen(card) == "" {
+			return out
+		}
+		if !specDelegationSettles(card, content) && !specDeliveryFormSettles(card, content) {
 			return out
 		}
 		return specRun(card, content, out)
@@ -1954,25 +1970,11 @@ func applyOpenSpec(card, content string, out BotIntake) BotIntake {
 		card = specStripPermissionGaps(card)
 		out.Instruction = specStripPermissionGaps(out.Instruction)
 	}
-	// The form of the result is the run's own choice: the bot delivers a
-	// file when the order names a document and puts the numbers in the
-	// chat otherwise. A card that waits for that form waits for nothing,
-	// and the person answering it does not unblock the card — the judge
-	// writes the same open point back, so the gap never closes and the
-	// work never starts.
-	//
-	// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was
-	// answered 「pdf」 and the card kept 「交付形式（PDF 或对话正文）」 open
-	// for hours, so the order was lost with nothing to continue: no run,
-	// no commitment, no wakeup.
-	//
-	// The person naming the form settles it. A person who holds the work
-	// back still holds it.
-	if !specHoldsBack(content) && specContentNamesDeliveryForm(content) {
-		if open := specGapOpen(card); open != "" && intakeQuestionIsDeliveryForm(open) {
-			card = stripSpecGap(card)
-			out.Instruction = stripSpecGap(out.Instruction)
-		}
+	// The person named the form of the result, so the open point on
+	// the card is answered and the card runs instead of asking again.
+	if specDeliveryFormSettles(card, content) {
+		card = stripSpecGap(card)
+		out.Instruction = stripSpecGap(out.Instruction)
 	}
 	gap := specGapOpen(card)
 	instructionGap := specGapOpen(out.Instruction)
@@ -2338,6 +2340,32 @@ func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake
 		Reason:      "the form of the result is the run's own choice",
 		Phase:       "execute",
 	}
+}
+
+// specDeliveryFormSettles reports that the open point on a card is the
+// form of the result and the person has named that form.
+//
+// The form is the run's own choice: the bot delivers a file when the order
+// names a document and puts the numbers in the chat otherwise. A card that
+// waits for it waits for nothing, and the person's answer does not unblock
+// it — the judge writes the same open point back, so the gap never closes
+// and the work never starts.
+//
+// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was answered
+// 「pdf」 and the card kept 「交付形式（PDF 或对话正文）」 open for hours, so
+// the order was lost with nothing to continue: no run, no commitment, no
+// wakeup.
+//
+// A person who holds the work back still holds it.
+func specDeliveryFormSettles(card, content string) bool {
+	if specHoldsBack(content) {
+		return false
+	}
+	if !specContentNamesDeliveryForm(content) {
+		return false
+	}
+	gap := specGapOpen(card)
+	return gap != "" && intakeQuestionIsDeliveryForm(gap)
 }
 
 // specContentNamesDeliveryForm reports that the person named the form the

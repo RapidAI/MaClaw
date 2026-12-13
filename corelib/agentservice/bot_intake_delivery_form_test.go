@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -152,6 +153,60 @@ func TestDeliveryFormGapKeepsWaitingWhenThePersonHoldsBack(t *testing.T) {
 	}
 	if got.Kind != "ask" || got.Phase != "plan" {
 		t.Fatalf("the work started under a person who held it back: %+v", got)
+	}
+}
+
+// The judge can ask the delivery-form question without naming a card at
+// all. The card is open and its open point is that same question, so the
+// answer settles the card and the work runs.
+func TestDeliveryFormQuestionStartsTheWorkWhileACardIsOpen(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：做近20年英伟达股票分析\n完成标准：年度收盘与涨跌幅成表\n还缺：交付形式（PDF 或对话正文）"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "pdf"}, func(context.Context, string, string) (string, error) {
+		return "{\"kind\":\"ask\",\"run\":0,\"ack\":\"交付形式（PDF 或对话正文）？\",\"pace\":\"ask\"}", nil
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "new" || got.Phase != "execute" {
+		t.Fatalf("the delivery-form question held the work: %+v", got)
+	}
+	if strings.Contains(got.Instruction, "还缺") {
+		t.Fatalf("the open point stayed on the order: %q", got.Instruction)
+	}
+	if desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p") != "" {
+		t.Fatal("the settled card stayed open")
+	}
+}
+
+// The decision can be missing altogether: the provider times out and the
+// classifier never reads the sentence. The local reading still settles an
+// open point the person answered, so the order is not lost.
+func TestDeliveryFormAnswerStartsTheWorkWhenTheClassifierIsDown(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
+	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
+	defer svc.Close()
+	card := "目标：做近20年英伟达股票分析\n完成标准：年度收盘与涨跌幅成表\n还缺：交付形式（PDF 或对话正文）"
+	desktopbot.NoteSpec(p.TenantID, p.UserID, "bot_p", card)
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "pdf"}, func(context.Context, string, string) (string, error) {
+		return "", errors.New("provider unavailable")
+	})
+	if err != nil {
+		t.Fatalf("intake: %v", err)
+	}
+	if got.Kind != "new" || got.Phase != "execute" {
+		t.Fatalf("a missing decision dropped the order: %+v", got)
+	}
+	if !strings.Contains(got.Instruction, "英伟达") {
+		t.Fatalf("the order was lost: %q", got.Instruction)
+	}
+	if desktopbot.SpecOf(p.TenantID, p.UserID, "bot_p") != "" {
+		t.Fatal("the settled card stayed open")
 	}
 }
 
