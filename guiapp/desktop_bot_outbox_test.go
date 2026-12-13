@@ -54,11 +54,15 @@ func TestDesktopBotOutboxSyncSettleMarksAdmitted(t *testing.T) {
 	app := &App{}
 	app.desktopBotOutboxSeed("bot_1", "alice", "desktop-bot-status", "bot3还在继续吗", "chat")
 
+	desktopBotResultSink = func(*IMAgentResponse) {}
 	desktopBotRelayOverride = func(context.Context, string, string, string) (desktopBotRelayResult, error) {
 		// Empty DeliveryID / no named run — the sync status path.
 		return desktopBotRelayResult{SendToUser: "Bot 3 还在跑。"}, nil
 	}
-	t.Cleanup(func() { desktopBotRelayOverride = nil })
+	t.Cleanup(func() {
+		desktopBotRelayOverride = nil
+		desktopBotResultSink = nil
+	})
 
 	app.finishDesktopBotTask("desktop-bot-status", "alice:bot_1", "bot_1", "bot3还在继续吗", "chat")
 
@@ -81,6 +85,42 @@ func TestDesktopBotOutboxPageHealMarksAdmitted(t *testing.T) {
 	status, _, ok := desktopBotOutboxProbe("req-heal")
 	if !ok || status != "admitted" {
 		t.Fatalf("page heal left outbox unadmitted: status=%q ok=%v", status, ok)
+	}
+}
+
+// A page heal must not clear a real transport failure.
+func TestDesktopBotOutboxPageHealSkipsFailed(t *testing.T) {
+	resetDesktopBotOutboxForTest(t)
+	app := &App{}
+	app.desktopBotOutboxSeed("bot_1", "alice", "req-fail", "open", "execute")
+	app.desktopBotOutboxMarkFailed("req-fail", "connection reset", true)
+	if err := app.DesktopBotSetOutboxStatus("req-fail", "admitted", ""); err != nil {
+		t.Fatalf("DesktopBotSetOutboxStatus(admitted): %v", err)
+	}
+	status, failed, ok := desktopBotOutboxProbe("req-fail")
+	if !ok || status != "failed" || failed == "" {
+		t.Fatalf("heal cleared a failed row: status=%q failed=%q ok=%v", status, failed, ok)
+	}
+}
+
+// An empty sync settle is deleted as invisible on the page — admitting it
+// would hide the banner and refuse retry with no bubble left.
+func TestDesktopBotOutboxEmptySyncSettleStaysQueued(t *testing.T) {
+	resetDesktopBotOutboxForTest(t)
+	app := &App{}
+	app.desktopBotOutboxSeed("bot_1", "alice", "desktop-bot-empty", "?", "chat")
+	desktopBotResultSink = func(*IMAgentResponse) {}
+	desktopBotRelayOverride = func(context.Context, string, string, string) (desktopBotRelayResult, error) {
+		return desktopBotRelayResult{}, nil
+	}
+	t.Cleanup(func() {
+		desktopBotRelayOverride = nil
+		desktopBotResultSink = nil
+	})
+	app.finishDesktopBotTask("desktop-bot-empty", "alice:bot_1", "bot_1", "?", "chat")
+	status, _, ok := desktopBotOutboxProbe("desktop-bot-empty")
+	if !ok || status != "queued" {
+		t.Fatalf("empty sync settle should stay queued: status=%q ok=%v", status, ok)
 	}
 }
 

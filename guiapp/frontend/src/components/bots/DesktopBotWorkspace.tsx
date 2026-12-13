@@ -7014,9 +7014,19 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     const retryable = row.retryable === true;
                     const failedText = String(row.failed || '');
                     if (delivery === 'admitted') {
-                        if (item.delivery === 'admitted' && !item.pending) return item;
+                        // Clear a delivery-level failure painted by a racey
+                        // retry click ("already admitted" / "still in flight")
+                        // without wiping a later Hub result that set failed.
+                        const clearDeliveryFail = item.delivery === 'failed' || !!item.deliveryFailed;
+                        if (item.delivery === 'admitted' && !item.pending && !clearDeliveryFail) return item;
                         changed = true;
-                        return { ...item, delivery, deliveryRetryable: false, deliveryFailed: '' };
+                        return {
+                            ...item,
+                            delivery,
+                            deliveryRetryable: false,
+                            deliveryFailed: '',
+                            ...(clearDeliveryFail ? { failed: false } : {}),
+                        };
                     }
                     if (delivery === 'failed') {
                         // Surface an unconfirmed/failed send. A still-pending
@@ -10095,6 +10105,11 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             await RelaunchDesktopBotOutbox(requestId);
         } catch (error) {
             const raw = error instanceof Error ? error.message : String(error || '');
+            // Heal / in-flight races: the turn already ran or is still running.
+            // Do not paint a hard delivery failure or lock the outbox.
+            if (/already admitted|still in flight/i.test(raw)) {
+                return;
+            }
             const current = messagesForBot(userId, botId);
             commit(botId, current.map(item => item.id === messageId ? { ...item, delivery: 'failed' as DesktopBotDelivery, deliveryFailed: raw || 'retry failed', deliveryRetryable: false, failed: true } : item));
             void MarkDesktopBotOutboxFailed(requestId, raw || 'retry failed').catch(() => {});
@@ -11167,17 +11182,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         </div>
                                     ) : null}
                                     {/* delivery='sent' means Hub has not admitted the turn.
-                                        - Still pending: in flight — show the note, but never
-                                          「重试传送」 (that would start a second finishDesktopBotTask
-                                          on the same request id).
-                                        - Settled with a real answer: heal clears this (above).
-                                        - Settled empty/filler: stuck — offer an explicit retry. */}
+                                        Offer 「重试传送」 even while pending: a window-close
+                                        abandon stays pending forever and would otherwise have
+                                        no button. Relaunch refuses a live finish in this
+                                        process; after a restart every abandoned row is idle. */}
                                     {message.role === 'assistant' && message.delivery === 'sent' && !message.failed ? (
                                         <div className="desktop-bot-chat__delivery desktop-bot-chat__delivery--pending" data-testid="desktop-bot-delivery-unconfirmed">
                                             <span className="desktop-bot-chat__delivery-text">{text.deliveryUnconfirmed}</span>
-                                            {!message.pending ? (
-                                                <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-delivery-retry" onClick={() => { void retryDelivery(selected.id, message.id); }}>{text.deliveryRetry}</button>
-                                            ) : null}
+                                            <button type="button" className="desktop-bot-chat__action" data-testid="desktop-bot-delivery-retry" onClick={() => { void retryDelivery(selected.id, message.id); }}>{text.deliveryRetry}</button>
                                         </div>
                                     ) : null}
                                     {message.noReading ? (

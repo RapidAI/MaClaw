@@ -256,11 +256,6 @@ const desktopBotBusyMessage = "这台云桌面还有一件在做。"
 // Tests set a few milliseconds. The default is one second.
 var desktopBotBusyPoll = time.Second
 
-// errDesktopOccurrenceSkipped is a scheduled occurrence whose wait ran out
-// while the desktop stayed busy. It is not the busy sentence, and it is not
-// reported as a failure.
-var errDesktopOccurrenceSkipped = errors.New("desktop occurrence skipped")
-
 // DesktopBotAccess is the gate for the left-hand bot entry.
 type DesktopBotAccess struct {
 	Enabled bool   `json:"enabled"`
@@ -2438,6 +2433,40 @@ func (a *App) reportDesktopSupplementState(botID, sessionKey, runID string) {
 	})
 }
 
+// desktopBotSyncSettleShouldAdmit reports whether a sync settle (no Hub
+// RunID) carried a real delivery the page should treat as admitted. An
+// empty or filler body is deleted as invisible — admitting it would leave
+// the person with no bubble and no retry.
+func desktopBotSyncSettleShouldAdmit(resp *IMAgentResponse, result desktopBotRelayResult) bool {
+	if resp == nil {
+		return false
+	}
+	if strings.TrimSpace(result.DeliveryID) != "" {
+		return true
+	}
+	if strings.TrimSpace(resp.Error) != "" {
+		// A RunError that reached the bubble: the turn ran; "尚未确认送达，
+		// 任务还没有执行" would be the wrong sentence.
+		return true
+	}
+	if desktopPersonStillAsked(resp.AskUserQuestion, resp.AskUserSecretName, resp.AskUserOptionsJSON) {
+		return true
+	}
+	if resp.DesktopUserControl || strings.TrimSpace(resp.DesktopAttentionReason) != "" {
+		return true
+	}
+	if len(resp.DesktopFiles) > 0 || len(resp.DesktopShotPaths) > 0 || len(resp.LocalFilePaths) > 0 || len(resp.DesktopAttachmentIDs) > 0 {
+		return true
+	}
+	if spoken := strings.TrimSpace(resp.SendToUser); spoken != "" {
+		return true
+	}
+	if prose := strings.TrimSpace(resp.Text); prose != "" && !desktopbot.Filler(prose) {
+		return true
+	}
+	return false
+}
+
 func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase string) {
 	run := a.registerActiveDesktopRun(botID, requestID, sessionKey, text, phase)
 	a.publishDesktopRunDriving(botID)
@@ -2568,18 +2597,25 @@ func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase str
 	resp.RunID = deliveryID
 	resp.Conversation = strings.TrimSpace(result.Session)
 	resp.RoutedVia, resp.RoutedTitle = result.RoutedVia, result.RoutedTitle
-	if err == nil {
-		// Sync settles (status / reply / discuss / stop) never get a Hub
-		// RunID, so nameAdmittedDesktopRun never fires. Mark the outbox
-		// admitted here; otherwise the page keeps 「尚未确认送达，任务还
-		// 没有执行。」 forever on every short turn Hub answered inline.
-		// Async turns already marked admitted when the run was named —
-		// this call is idempotent for them.
-		a.desktopBotOutboxMarkAdmitted(botID, requestID)
-	}
 	emitted := a.emitAIAssistantResponse(requestID, resp)
 	if err == nil && emitted && deliveryID != "" {
 		noteDesktopRunShown(botID, deliveryID)
+	}
+	if err == nil {
+		// Async turns already marked admitted in nameAdmittedDesktopRun.
+		// Sync settles (no named run) only mark after the reply was handed
+		// to the page AND the settle is something the person can see —
+		// admitting an empty/filler body first would hide the banner and
+		// refuse retry while the bubble is deleted as invisible.
+		if strings.TrimSpace(run.RunID) != "" {
+			a.desktopBotOutboxMarkAdmitted(botID, requestID) // idempotent
+		} else if desktopBotSyncSettleShouldAdmit(resp, result) {
+			// EventsEmit handed the reply to the page, or the test sink
+			// stood in for that handoff (App.ctx is nil under go test).
+			if emitted || desktopBotResultSink != nil {
+				a.desktopBotOutboxMarkAdmitted(botID, requestID)
+			}
+		}
 	}
 	// The run is terminal now, so the server has already reaped its supplements
 	// and their states are final. A turn that ended to ask a question is not:
@@ -2667,14 +2703,15 @@ func (a *App) relayDesktopBotWhenFree(ctx context.Context, botID, text, phase, r
 // live runs than when it was refused (one of them ended), or none. Hub has
 // already refused, so a list that does not show the work yet still waits one
 // poll: sending again in the same instant spins. A task-list error is not
-// "free". The context ending during the wait is a skipped occurrence, not
-// the busy sentence.
+// "free". The context ending during the wait must surface as ctx.Err()
+// (Canceled / DeadlineExceeded): wrapping it used to mark a window-close as
+// a permanent non-retryable failure instead of the surface-left queued path.
 func (a *App) waitUntilDesktopFree(ctx context.Context, botID string) error {
 	sawPause := false
 	refusedAt := -1
 	for {
 		if err := ctx.Err(); err != nil {
-			return errDesktopOccurrenceSkipped
+			return err
 		}
 		live, unknown := a.desktopLiveRuns(ctx, botID)
 		if !unknown && refusedAt < 0 {
@@ -2696,7 +2733,7 @@ func (a *App) waitUntilDesktopFree(ctx context.Context, botID string) error {
 				default:
 				}
 			}
-			return errDesktopOccurrenceSkipped
+			return ctx.Err()
 		case <-timer.C:
 		}
 	}

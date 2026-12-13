@@ -464,13 +464,24 @@ func (a *App) DesktopBotSetOutboxStatus(requestID, status, failure string) error
 		a.emitDesktopBotOutbox()
 		return nil
 	case "admitted":
-		// Heal path: the page already shows a settled answer for this request
-		// id, so the durable row must stop offering 「尚未确认送达」/retry.
+		// Heal path: only upgrade a queued row. A real transport failure must
+		// not be cleared by a stray page heal.
 		botID := ""
 		desktopBotOutboxMu.Lock()
-		if it := desktopBotOutboxItems[desktopBotOutboxKey(requestID)]; it != nil {
-			botID = it.BotID
+		it := desktopBotOutboxItems[desktopBotOutboxKey(requestID)]
+		if it == nil {
+			desktopBotOutboxMu.Unlock()
+			return nil
 		}
+		if it.Status == "failed" {
+			desktopBotOutboxMu.Unlock()
+			return nil
+		}
+		if it.Status == "admitted" {
+			desktopBotOutboxMu.Unlock()
+			return nil
+		}
+		botID = it.BotID
 		desktopBotOutboxMu.Unlock()
 		a.desktopBotOutboxMarkAdmitted(botID, requestID)
 		return nil

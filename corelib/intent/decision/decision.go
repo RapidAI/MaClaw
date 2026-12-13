@@ -326,8 +326,15 @@ func (m *Model) hasAction(a string) bool {
 //
 // f0 is the action probe over the standardised utterance - the same shape
 // as the fixed linear head, which is what keeps the action decision honest.
-// The remaining features are cosines on the raw vectors and only exist for
-// a slot that names a task: they are what the state contributes.
+// The task-scoped features are cosines on the raw vectors and only exist
+// for a slot that names a task: they are what the state contributes to the
+// choice BETWEEN the running tasks.
+//
+// The global block is what the task-free slots get to see: is something
+// running at all, how well does the utterance match the running task, does
+// it continue the previous turn. Without it the "new" slot is blind and can
+// never lose to the supplement slot when the sentence is an addition to the
+// task that is already running.
 func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, prevVec []float32) float64 {
 	ai := m.actionIndex(sl.Action)
 	if ai < 0 {
@@ -348,8 +355,8 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 	// a score - "the utterance matches the running task" has to raise
 	// supplement and not raise new. The bounded probe value lets the
 	// correction know how sure the probe was before it overrules it.
-	f := make([]float64, 0, 7+len(m.Actions))
-	f = append(f, 0, 0, 0, 0, 0, 0, 0)
+	f := make([]float64, 0, 11+len(m.Actions))
+	f = append(f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	if sl.TaskID != "" {
 		for _, tv := range taskVecs {
 			if tv.Task.ID != sl.TaskID {
@@ -390,6 +397,46 @@ func (m *Model) score(u []float32, sl Slot, state State, taskVecs []TaskVector, 
 		}
 	}
 	f[6] = math.Tanh(f0 / 10.0)
+	// The global block: the same numbers for every slot of the row. They
+	// say what is running, not which slot is being scored - that is what
+	// lets the task-free slots ("new", "chat", "status") take the running
+	// task into account at all.
+	nTasks := 0
+	maxCos := 0.0
+	for _, t := range state.Tasks {
+		for _, tv := range taskVecs {
+			if tv.Task.ID != t.ID || len(tv.Vec) != len(u) {
+				continue
+			}
+			c := 0.0
+			for i := range u {
+				c += float64(u[i]) * float64(tv.Vec[i])
+			}
+			nTasks++
+			if c > maxCos {
+				maxCos = c
+			}
+			break
+		}
+	}
+	hasTask := 0.0
+	if nTasks > 0 {
+		hasTask = 1.0
+	}
+	nNorm := float64(nTasks) / 4.0
+	if nNorm > 1.0 {
+		nNorm = 1.0
+	}
+	cosPrev := 0.0
+	if prevVec != nil && len(prevVec) == len(u) {
+		for i := range u {
+			cosPrev += float64(u[i]) * float64(prevVec[i])
+		}
+	}
+	f[7] = hasTask
+	f[8] = maxCos
+	f[9] = cosPrev
+	f[10] = nNorm
 	for i := range m.Actions {
 		if i == ai {
 			f = append(f, 1)
