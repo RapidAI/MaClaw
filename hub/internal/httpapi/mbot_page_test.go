@@ -294,6 +294,10 @@ if (w.mbotShortcut({ key: "ArrowUp", altKey: true }, false) !== "prev") throw ne
 if (w.mbotShortcut({ key: "Escape" }, false) !== "escape") throw new Error("shortcut escape");
 if (w.mbotTypingTarget({ target: { tagName: "TEXTAREA" } }) !== true) throw new Error("typing target");
 if (w.mbotTypingTarget({ target: { tagName: "DIV" } }) !== false) throw new Error("typing target");
+if (w.mbotTaskStatusCopy("running") !== "进行中" || w.mbotTaskStatusCopy("Running") !== "进行中") throw new Error("status copy");
+if (w.mbotTaskStatusCopy("succeeded") !== "已完成" || w.mbotTaskStatusCopy("canceled") !== "已取消") throw new Error("status copy");
+if (w.mbotTaskStatusCopy("paused") !== "已暂停" || w.mbotTaskStatusCopy("failed") !== "失败") throw new Error("status copy");
+if (w.mbotTaskStatusCopy("") !== "" || w.mbotTaskStatusCopy("mystery_state") !== "mystery_state") throw new Error("status copy fallback");
 if (w.mbotShortcuts().length < 4) throw new Error("shortcut list");
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',

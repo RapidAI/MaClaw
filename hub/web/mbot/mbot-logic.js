@@ -741,6 +741,29 @@
     return out;
   };
 
+  // 任务行的状态词。后端给的是英文枚举，界面上要讲人话；
+  // 认不出的原样透出，不装懂。空枚举返回空串，调用方就不画那枚章。
+  root.mbotTaskStatusCopy = function (st) {
+    var key = String(st || "").trim().toLowerCase();
+    if (!key) return "";
+    var known = {
+      running: "进行中",
+      queued: "排队中",
+      pending: "等待中",
+      waiting: "等待中",
+      paused: "已暂停",
+      succeeded: "已完成",
+      completed: "已完成",
+      done: "已完成",
+      finished: "已完成",
+      failed: "失败",
+      error: "失败",
+      canceled: "已取消",
+      cancelled: "已取消"
+    };
+    return known[key] || key;
+  };
+
   // ---------- 快捷键 ----------
 
   root.mbotShortcuts = function () {

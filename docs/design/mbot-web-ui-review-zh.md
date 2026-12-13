@@ -185,3 +185,90 @@
 - 无头 Chrome 渲染：1440 宽（列表两行 + 预览 + 未读圆点 + 消息菜单）、群聊点名
   浮层、快捷键面板、512 宽手机布局；两种宽度下 `scrollWidth == innerWidth`，
   没有横向溢出。
+
+## 七、第四轮：界面翻新（布局 / 风格 / 易用）（2026-12-13）
+
+功能与交互都不动（harness 锁着的契约原样保留），只翻新视觉与补齐管理页的样式欠账。
+
+### 7.1 视觉语言
+
+- **去装饰**（对照 PRODUCT.md 的克制口径）：实色主色按钮取代渐变+彩色光晕
+  （`.primary` / 本人气泡 / 接管按钮统一走 `--primary-fill` 族，暗色下压到
+  `#3569d6` 保证白字 ≥4.5:1）；气泡去边框去阴影（bot=面板底、本人=实色主色、
+  尾角 4px）；机器人行选中态去掉 3px 侧条，改整行 `--primary-soft` 底 + 头像
+  描边；登录页径向渐变光斑与蓝绿渐变角标改为安静纯色；行与按钮一律
+  hairline，阴影只留给浮层/抽屉/登录卡。
+- **头像**：6 组彩虹渐变（紫/粉/橙都在内，违反产品反参考）换成品牌冷色系的
+  tinted 头像 —— `color-mix(av 14%, panel)` 底 + `color-mix(av 72%, ink)` 字，
+  4 个色相循环（蓝/青绿/青/石板灰），明暗两版自动成立；群聊头像同口径
+  （accent 色）。
+- **字色分层**：`--muted`（次级正文，加深到 #55637a 保 AA）、`--soft`（说明与
+  占位符，#5f6f85，占位符原来用 `--faint` 只有 2.8:1）、`--faint` 只剩装饰性
+  用途（设备标签、禁用态）。空态文案全部从 faint 提到 soft。
+- 浮层开合加了 160ms 的淡入位移（`overlay-in`），reduced-motion 全局兜底不变。
+
+### 7.2 管理页（任务 / 定时 / 记忆 / 知识库）补样式
+
+这四页是最近加的，CSS 里根本没有它们的钩子，动作按钮全部渲染成裸文字：
+
+- `.settings-card` 落地：hairline 卡片、双列网格（标题左、动作右），`.is-form`
+  变回块状堆叠（人设卡、检索卡、新增卡）。
+- `#settings-body button` 给默认次级按钮样式 —— 搜索/检索/暂停/继续/补充/
+  停用/启用/上传第一次看起来像按钮；`.primary` / `.danger` 覆盖填充色。
+- `#settings-body textarea` / `select` 补齐输入控件样式（原来只有 input 有）；
+  `.settings-row` 让「输入框 + 动词」站到一行；`.settings-rows` 让记忆/检索
+  结果成行，动作按钮右对齐。
+- 任务状态从 `[running]` 英文枚举换成中文状态章（`settings-status`，进行中/
+  排队中/已暂停/等待中/已完成/失败/已取消，色调由 `taskStatusTone` 挑：跑着
+  用主色、完成用绿、失败才用红）；新纯函数 `mbotTaskStatusCopy`（mbot-logic.js），
+  认不出的原样透出。
+- 破坏性动词（删除 / 取消运行）补 `danger` class，红色只给真危险。
+- 知识库上传流程理顺：原来必须先点裸的文件选择器再点「上传文件」（空选时按钮
+  静默无效）；现在按钮代开选择器（`fileInput.click()`），`change` 触发上传，
+  裸文件输入框用 CSS 藏掉。页面重排：检索一张卡、新增一张卡、上传一行动词。
+- 知识库条目卡的动作按钮收进 `.settings-card-actions`（否则网格自动排版会把
+  三个按钮摊成两行）；行内重命名框走 `.settings-row`。
+
+### 7.3 这轮踩到的坑
+
+- **`.bubble.is-process` 的 `border-style: dashed` 不能单独留**：翻新后气泡去
+  了基础边框，`border-style` 一个属性会把宽度回退到 medium、颜色回退到
+  currentColor，过程消息渲染出一条粗黑虚线框（亮色截图里一眼可见）。改成
+  显式 `border: 1px dashed var(--line-strong)`。
+- **预览环境里没法走过登录**：`TestMbotPreviewServer` 的 fixture 不建用户，
+  发码是 404。视觉核对走「真实类名拼示例 DOM」的注入路线（机器人行、六种
+  气泡形态、管理页卡片），样式是真实的，数据是摆拍的。另外直接改
+  `data-list` 会被应用的 `applyLayout` 改回去 —— 开抽屉要走 `#list-open`
+  的真实按钮（`state.listOpen` 才是状态源，属性只是投影；这正好印证了
+  「浮层的开关看状态标志」那条约定）。
+
+### 7.4 验证
+
+- `go test ./hub/internal/httpapi -run "TestMbot" -count=1` 全绿（含 Node vm
+  跑真实 mbot-app.js 的 harness；新加 `mbotTaskStatusCopy` 的断言：常见枚举
+  翻译、大小写归一、未知枚举原样透出、空枚举返回空）。
+- 无头浏览器截图（`TestMbotPreviewServer` + DOM 注入）：登录卡（明/暗）、
+  1440 工作台（明/暗，六种气泡形态）、任务/记忆（暗）、知识库（亮）、群聊
+  点名浮层（暗）、快捷键卡（亮）、512 手机布局 + 列表抽屉；1440 与 512 下
+  `scrollWidth == innerWidth` 均成立。
+- mbot.css 里无品牌名（0 处 "MaClaw"），全树禁词复查无命中。
+
+## 八、第四轮自审（review / fix / optimize）
+
+翻新落屏后把 CSS/JS 又过了一遍：数值算了一遍对比度、查了选择器特异性、
+把 JS 生成的类名逐一对照样式表，另外修掉 6 处：
+
+| # | 问题 | 处置 |
+|---|---|---|
+| R1 | **亮色 warn/danger 差一点到 AA**：`--warn` 落在自己的 tint 底上只有 4.40:1，`--danger` 落在失败气泡（tint 压在 panel-soft 上）只有 4.43:1 | `--warn` 加深到 `#8a5c08`（5.1:1）、`--danger` 到 `#b83b34`（≥4.75:1）；注释写明这两个色是**对着 tint 合成底**量的，不是对着白底 |
+| R2 | **特异性打架（旧账）**：`.settings-body > div` / `.settings-body input` 这类 (0,1,1) 的通用规则一直压过 `.settings-card` / `.bot-card-name` (0,1,0) —— 管理卡片拿不到 12px 内边距、机器人卡输入框多出 10px 下边距（旧版 `.settings-body div` 连后代都命中，病根更早） | 通用规则全部改写为 `.settings-body :where(...)`，类型选择器零权重；命名类按文件顺序自然取胜，`.settings-row` 的 `!important` 也顺势拿掉 |
+| R3 | **暗色下本人气泡里的编辑框白底白字**：`.bubble.mine .msg-edit-text` 写死白底却用 `var(--ink)` 当文字色，暗色下 ink 是浅色 | 底色写死白的场合文字也写死：文字 `#1b2531`、占位符 `#5f6f85`、保存按钮字 `#1d4ed8` |
+| R4 | **白底保存按钮 hover 会变蓝底蓝字**：`.bubble.mine .msg-edit .primary:hover` 在改版时被挤掉，落回通用 `.primary:hover` | 补回 hover/active 保持白底的规则 |
+| R5 | **记忆条目的行内编辑输入框没有 flex 约束**：通用规则给它 `width:100%`，和右侧两个按钮挤一行会溢出 | `.settings-rows input { flex: 1 1 160px; min-width: 0; margin-bottom: 0 }` |
+| R6 | 小项：`--shadow-md` 成了死 token（两处定义一起删）；搜索框占位符没有跟着 `--soft`（补上）；index.html 的 `theme-color` 还是旧底色（改成 `#f3f5f8` / `#0e1218`） | 全部修正 |
+
+复查方法：新旧样式表的选择器集合做了机械 diff（确认没有误删钩子，删掉的
+每一条都有着落）；JS 生成的类名全量枚举对照样式表；对比度用脚本按 WCAG
+公式逐对计算（28 对，含头像 tint 合成底）；`TestMbotShippedLogic` +
+`TestMbotStaticTreeServesLoginAndScript` 回归，管理卡片内边距、失败气泡、
+暗色编辑框各补了一张实拍截图。
