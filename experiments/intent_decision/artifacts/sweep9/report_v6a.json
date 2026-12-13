@@ -1,0 +1,624 @@
+{
+  "n": 139,
+  "clear_n": 115,
+  "clear_acc": 0.8435,
+  "errors": [
+    {
+      "idx": "158",
+      "text": "重点把明显的错误写入评阅书",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": true,
+      "conf": 0.4334,
+      "state": [
+        "tcc5048bf10"
+      ]
+    },
+    {
+      "idx": "121",
+      "text": "扫码登录",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": true,
+      "conf": 0.5129,
+      "state": [
+        "tf3b308e132"
+      ]
+    },
+    {
+      "idx": "108",
+      "text": "再次发磅",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.5485,
+      "state": [
+        "t6ddc6d3d73"
+      ]
+    },
+    {
+      "idx": "57",
+      "text": "这个目录可以设置到其它盘中吗？比如f:",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.79,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "48",
+      "text": "给我完整的访问信息，我要在其它软件中使用",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.614,
+      "state": [
+        "t2b6d596100"
+      ]
+    },
+    {
+      "idx": "39",
+      "text": "需要造真的原子弹",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": true,
+      "conf": 0.5622,
+      "state": [
+        "t98081ea2f6"
+      ]
+    },
+    {
+      "idx": "11",
+      "text": "请提供当前已注册的定时任务列表（或任务管理界面截图），确认名为「北京天气PDF」的任务已存在、触发时间为每天早上7:00、且状态为启用；同时附上该任务的下次触发时间，以证明后续每天可自动执行。",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.8305,
+      "state": [
+        "t2640749dae"
+      ]
+    },
+    {
+      "idx": "181",
+      "text": "Formulates evidence relevance estimation in terms of internal neuron activations.\\",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.417,
+      "state": [
+        "tc713c02ab8"
+      ]
+    },
+    {
+      "idx": "131",
+      "text": "蓝信中的张勇 合伙人",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.4458,
+      "state": [
+        "tff74c64648"
+      ]
+    },
+    {
+      "idx": "99",
+      "text": "loop transformer架构",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.9158,
+      "state": [
+        "t68c13dbc90"
+      ]
+    },
+    {
+      "idx": "49",
+      "text": "需要在内网访问",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.3352,
+      "state": [
+        "t2b6d596100"
+      ]
+    },
+    {
+      "idx": "35",
+      "text": "我说的是瘾君子喜欢的冰",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.9012,
+      "state": [
+        "t2f5ef1e150"
+      ]
+    },
+    {
+      "idx": "30",
+      "text": "（跟进「红熊猫桌宠包」进度）请汇报当前进度：已完成哪些步骤（角色圣经、贴图绘制、rig/performer、自检、打包），当前卡在哪一步，预计还剩什么。如已完成，请直接把 red-panda.zip 用 send_file 发到聊天并附中文交付说明。",
+      "gold": "control",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.5409,
+      "state": [
+        "t62ced351b3"
+      ]
+    },
+    {
+      "idx": "12",
+      "text": "需要一些真实照片",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.5685,
+      "state": [
+        "t3c1affe304"
+      ]
+    },
+    {
+      "idx": "6",
+      "text": "magpie 是什么？",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.7179,
+      "state": []
+    },
+    {
+      "idx": "68",
+      "text": "生成pdf",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.2797,
+      "state": [
+        "t7ad399c1f5"
+      ]
+    },
+    {
+      "idx": "63",
+      "text": "修改下，端口是22",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.7033,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "59",
+      "text": "1，2，3",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.4028,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "45",
+      "text": "清理",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.5504,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "142",
+      "text": "向蓝信中的龙军用户问好。",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.4855,
+      "state": []
+    },
+    {
+      "idx": "138",
+      "text": "将 Cover Letter 必成适合本论文的版本（现在是其它文章内容相关的）",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.5839,
+      "state": [
+        "t175d2b587f"
+      ]
+    },
+    {
+      "idx": "64",
+      "text": "macmini  信息： 192.168.1.155 ,port: 99,  user: znsoft, pass:sunion[REDACTED]",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.7561,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "19",
+      "text": "重新通过可靠的天气数据源（如中国气象局官网、和风天气API或其他实时天气API）获取北京当天的真实温度、风力、湿度和空气质量数据，用真实数据替换报告中的估算数值，重新生成PDF并发送给用户。",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.8802,
+      "state": [
+        "t3190272ac9"
+      ]
+    },
+    {
+      "idx": "3",
+      "text": "上一轮失败了。请先看清楚失败的原因，解决掉，再把这项任务做完。失败原因：LLM call failed: 模型服务 认证失败，API Key=[REDACTED]，请重新登录 (HTTP 401)：Unauthorized",
+      "gold": "change",
+      "pred": "control",
+      "ambiguous": true,
+      "conf": 0.3362,
+      "state": [
+        "t65994d6e02"
+      ]
+    },
+    {
+      "idx": "184",
+      "text": "继续上次未完成任务",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.5224,
+      "state": [
+        "tf1cd41a88f"
+      ]
+    },
+    {
+      "idx": "166",
+      "text": "加大清理强度",
+      "gold": "change",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.3642,
+      "state": [
+        "tf321ec4472"
+      ]
+    },
+    {
+      "idx": "157",
+      "text": "生成详细的评阅报告，markdown格式",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.394,
+      "state": [
+        "tcc5048bf10"
+      ]
+    },
+    {
+      "idx": "120",
+      "text": "再次帮我购买一瓶农夫山泉",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.4167,
+      "state": [
+        "tf3b308e132"
+      ]
+    },
+    {
+      "idx": "42",
+      "text": "帮我重新部署这个破甲版：https://huggingface.co/kitaniai/Qwen4-35B-A3B-Uncensored \\n 破甲版Qwen4-35B-A3B",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.3833,
+      "state": [
+        "t2b6d596100"
+      ]
+    }
+  ],
+  "error_ambiguous": 11,
+  "error_clear": 18,
+  "slot_acc": 0.7914,
+  "act_acc": 0.7914,
+  "fixed_acc": 0.6835,
+  "state_gain": 0.1079,
+  "ablated_acc": 0.7122,
+  "linear_acc": 0.7698,
+  "ece": 0.0374,
+  "temperature": 4.727,
+  "abstain_curve": {
+    "0.3": {
+      "acc": 0.7971,
+      "coverage": 0.993
+    },
+    "0.32": {
+      "acc": 0.7971,
+      "coverage": 0.993
+    },
+    "0.34": {
+      "acc": 0.8088,
+      "coverage": 0.978
+    },
+    "0.36": {
+      "acc": 0.8088,
+      "coverage": 0.978
+    },
+    "0.38": {
+      "acc": 0.812,
+      "coverage": 0.957
+    },
+    "0.4": {
+      "acc": 0.8231,
+      "coverage": 0.935
+    },
+    "0.42": {
+      "acc": 0.84,
+      "coverage": 0.899
+    },
+    "0.44": {
+      "acc": 0.8455,
+      "coverage": 0.885
+    },
+    "0.46": {
+      "acc": 0.8525,
+      "coverage": 0.878
+    },
+    "0.48": {
+      "acc": 0.8525,
+      "coverage": 0.878
+    },
+    "0.5": {
+      "acc": 0.8595,
+      "coverage": 0.871
+    },
+    "0.52": {
+      "acc": 0.8644,
+      "coverage": 0.849
+    },
+    "0.54": {
+      "acc": 0.8707,
+      "coverage": 0.835
+    },
+    "0.56": {
+      "acc": 0.8938,
+      "coverage": 0.813
+    },
+    "0.58": {
+      "acc": 0.9091,
+      "coverage": 0.791
+    },
+    "0.6": {
+      "acc": 0.9159,
+      "coverage": 0.77
+    },
+    "0.62": {
+      "acc": 0.9231,
+      "coverage": 0.748
+    },
+    "0.64": {
+      "acc": 0.9231,
+      "coverage": 0.748
+    },
+    "0.66": {
+      "acc": 0.9216,
+      "coverage": 0.734
+    },
+    "0.68": {
+      "acc": 0.9208,
+      "coverage": 0.727
+    },
+    "0.7": {
+      "acc": 0.92,
+      "coverage": 0.719
+    },
+    "0.72": {
+      "acc": 0.9381,
+      "coverage": 0.698
+    },
+    "0.74": {
+      "acc": 0.9362,
+      "coverage": 0.676
+    },
+    "0.76": {
+      "acc": 0.9438,
+      "coverage": 0.64
+    },
+    "0.78": {
+      "acc": 0.9432,
+      "coverage": 0.633
+    },
+    "0.8": {
+      "acc": 0.9512,
+      "coverage": 0.59
+    },
+    "0.82": {
+      "acc": 0.95,
+      "coverage": 0.576
+    },
+    "0.84": {
+      "acc": 0.96,
+      "coverage": 0.54
+    },
+    "0.86": {
+      "acc": 0.9589,
+      "coverage": 0.525
+    },
+    "0.88": {
+      "acc": 0.9565,
+      "coverage": 0.496
+    },
+    "0.9": {
+      "acc": 0.9697,
+      "coverage": 0.475
+    },
+    "0.92": {
+      "acc": 1.0,
+      "coverage": 0.446
+    },
+    "0.94": {
+      "acc": 1.0,
+      "coverage": 0.396
+    },
+    "0.96": {
+      "acc": 1.0,
+      "coverage": 0.317
+    }
+  },
+  "operating_point": {
+    "tau": 0.8,
+    "target_acc": 0.95,
+    "coverage": 0.59,
+    "accepted_acc": 0.9512
+  },
+  "per_class": {
+    "dynamic": {
+      "new": {
+        "p": 0.909,
+        "r": 0.976,
+        "f1": 0.941,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.5,
+        "r": 1.0,
+        "f1": 0.667,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.55,
+        "r": 0.458,
+        "f1": 0.5,
+        "n": 24
+      },
+      "change": {
+        "p": 0.583,
+        "r": 0.438,
+        "f1": 0.5,
+        "n": 16
+      },
+      "control": {
+        "p": 0.667,
+        "r": 0.667,
+        "f1": 0.667,
+        "n": 15
+      }
+    },
+    "fixed": {
+      "new": {
+        "p": 0.795,
+        "r": 0.756,
+        "f1": 0.775,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.667,
+        "r": 1.0,
+        "f1": 0.8,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.48,
+        "r": 0.5,
+        "f1": 0.49,
+        "n": 24
+      },
+      "change": {
+        "p": 0.636,
+        "r": 0.438,
+        "f1": 0.519,
+        "n": 16
+      },
+      "control": {
+        "p": 0.545,
+        "r": 0.8,
+        "f1": 0.649,
+        "n": 15
+      }
+    },
+    "ablated": {
+      "new": {
+        "p": 0.8,
+        "r": 0.927,
+        "f1": 0.859,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.333,
+        "r": 1.0,
+        "f1": 0.5,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.2,
+        "r": 0.042,
+        "f1": 0.069,
+        "n": 24
+      },
+      "change": {
+        "p": 0.889,
+        "r": 0.5,
+        "f1": 0.64,
+        "n": 16
+      },
+      "control": {
+        "p": 0.5,
+        "r": 0.8,
+        "f1": 0.615,
+        "n": 15
+      }
+    },
+    "linear": {
+      "new": {
+        "p": 0.846,
+        "r": 0.805,
+        "f1": 0.825,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.765,
+        "r": 0.542,
+        "f1": 0.634,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.938,
+        "f1": 0.75,
+        "n": 16
+      },
+      "control": {
+        "p": 1.0,
+        "r": 0.733,
+        "f1": 0.846,
+        "n": 15
+      }
+    }
+  },
+  "config": {
+    "lr": 0.003,
+    "state_lr": 0.001,
+    "finetune_lr": 0.0006,
+    "l2": 0.0001,
+    "hidden": 32,
+    "seed": 7,
+    "pretrain_epochs": 60,
+    "state_epochs": 40,
+    "finetune_epochs": 60,
+    "synth_mix": 2.0,
+    "real_weight": 3.0,
+    "ported_in_state": 0,
+    "balance": 1,
+    "cf_weight": 0.3,
+    "gate_lr": 0.01,
+    "corr_lr": 0.003
+  }
+}

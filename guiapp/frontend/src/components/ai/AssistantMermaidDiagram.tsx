@@ -5,6 +5,7 @@ import { Z } from "../ui/zIndex";
 import { type Theme } from "./aiAssistantPanelTheme";
 import { chatCodeWellStyle, codeFenceInnerStyle, codeFenceScrollUnderLangStyle } from "./assistantCodeFence";
 import { copyTextToClipboard } from "./AssistantReplyCopyButton";
+import { quoteFlowchartEdgeLabels } from "./mermaidFlowEdgeLabels";
 import { typesetMermaidLabelMath } from "./mermaidLabelMath";
 import {
     getMermaidTheme,
@@ -514,11 +515,13 @@ export function canonicalMermaidDiagramKeyword(alias: string): string {
     return MERMAID_DIAGRAM_TYPE_KEYWORDS[alias.toLowerCase()] ?? alias;
 }
 
-/** Repair harmless casing errors commonly emitted by language models. */
+/** Repair harmless casing errors commonly emitted by language models,
+ *  then quote flowchart edge labels the lexer would split on `--`.
+ *  Pipe labels (`-->|…|`) are a different state and stay as written. */
 export function sanitizeMermaidCode(raw: string): string {
     const diagramType = /^(\s*)(Graph|Flowchart|SequenceDiagram|StateDiagram|StateDiagram-v2|ClassDiagram|ErDiagram|Gantt|Pie|Gitgraph|Journey|Mindmap|Timeline|Quadrantchart|Sankey-beta|Xychart-beta)\b/i;
     const keyword = /^(\s*)(Subgraph|ClassDef|Style|Click|Note|Loop|Alt|Else|Opt|Par|Critical|Break|Rect|Activate|Deactivate|Direction)\b/i;
-    return raw.split("\n").map((line) => {
+    const cased = raw.split("\n").map((line) => {
         const diagramMatch = line.match(diagramType);
         if (diagramMatch) return `${diagramMatch[1]}${canonicalMermaidDiagramKeyword(diagramMatch[2])}${line.slice(diagramMatch[0].length)}`;
         if (/^(\s*)End\s*$/.test(line)) return line.replace(/End/i, "end");
@@ -527,6 +530,7 @@ export function sanitizeMermaidCode(raw: string): string {
         const normalized = keywordMatch[2].toLowerCase() === "classdef" ? "classDef" : keywordMatch[2].toLowerCase();
         return `${keywordMatch[1]}${normalized}${line.slice(keywordMatch[0].length)}`;
     }).join("\n");
+    return quoteFlowchartEdgeLabels(cased);
 }
 
 /**

@@ -1,0 +1,40 @@
+{"id": "probe-smalltalk-000", "text": "刚泡了杯茶", "label": "smalltalk", "lang": "zh"}
+{"id": "probe-smalltalk-001", "text": "这周过得真快", "label": "smalltalk", "lang": "zh"}
+{"id": "probe-smalltalk-002", "text": "你说话挺像同事", "label": "smalltalk", "lang": "zh"}
+{"id": "probe-smalltalk-003", "text": "先不谈正事", "label": "smalltalk", "lang": "zh"}
+{"id": "probe-smalltalk-004", "text": "外面在下雨", "label": "smalltalk", "lang": "zh"}
+{"id": "probe-smalltalk-005", "text": "我去接个电话", "label": "smalltalk", "lang": "zh"}
+{"id": "probe-smalltalk-006", "text": "just got back from lunch", "label": "smalltalk", "lang": "en"}
+{"id": "probe-smalltalk-007", "text": "that made me laugh", "label": "smalltalk", "lang": "en"}
+{"id": "probe-task-000", "text": "把本周工单按优先级排一下", "label": "task", "lang": "zh"}
+{"id": "probe-task-001", "text": "给发布说明写三段", "label": "task", "lang": "zh"}
+{"id": "probe-task-002", "text": "查这台机器的内存占用", "label": "task", "lang": "zh"}
+{"id": "probe-task-003", "text": "把截图里的按钮文案抄出来", "label": "task", "lang": "zh"}
+{"id": "probe-task-004", "text": "做一张五类意图的对照表", "label": "task", "lang": "zh"}
+{"id": "probe-task-005", "text": "把仓库里过期的依赖列出来", "label": "task", "lang": "zh"}
+{"id": "probe-task-006", "text": "Draft the release notes", "label": "task", "lang": "en"}
+{"id": "probe-task-007", "text": "List the open invoices", "label": "task", "lang": "en"}
+{"id": "probe-supplement-000", "text": "用表格，不要段落", "label": "supplement", "lang": "zh"}
+{"id": "probe-supplement-001", "text": "只要中文", "label": "supplement", "lang": "zh"}
+{"id": "probe-supplement-002", "text": "附件用桌面上的合同", "label": "supplement", "lang": "zh"}
+{"id": "probe-supplement-003", "text": "抄送李四", "label": "supplement", "lang": "zh"}
+{"id": "probe-supplement-004", "text": "结论放最前面", "label": "supplement", "lang": "zh"}
+{"id": "probe-supplement-005", "text": "每类至少二十条", "label": "supplement", "lang": "zh"}
+{"id": "probe-supplement-006", "text": "Keep the figures under 1600 px", "label": "supplement", "lang": "en"}
+{"id": "probe-supplement-007", "text": "Send it to the staging box", "label": "supplement", "lang": "en"}
+{"id": "probe-correction-000", "text": "收件人改成李四", "label": "correction", "lang": "zh"}
+{"id": "probe-correction-001", "text": "日期写成下周三", "label": "correction", "lang": "zh"}
+{"id": "probe-correction-002", "text": "单位用 MB，不是 GB", "label": "correction", "lang": "zh"}
+{"id": "probe-correction-003", "text": "机器名写错了，是 mini-2", "label": "correction", "lang": "zh"}
+{"id": "probe-correction-004", "text": "不要柱状图，改折线", "label": "correction", "lang": "zh"}
+{"id": "probe-correction-005", "text": "门槛写成 0.9", "label": "correction", "lang": "zh"}
+{"id": "probe-correction-006", "text": "The host name is mini-2", "label": "correction", "lang": "en"}
+{"id": "probe-correction-007", "text": "Use megabytes, not gigabytes", "label": "correction", "lang": "en"}
+{"id": "probe-control-000", "text": "先别发", "label": "control", "lang": "zh"}
+{"id": "probe-control-001", "text": "跑到这一步就停", "label": "control", "lang": "zh"}
+{"id": "probe-control-002", "text": "等我回来再往下", "label": "control", "lang": "zh"}
+{"id": "probe-control-003", "text": "把正在跑的那个停了", "label": "control", "lang": "zh"}
+{"id": "probe-control-004", "text": "进度发一条过来", "label": "control", "lang": "zh"}
+{"id": "probe-control-005", "text": "先别开第二个", "label": "control", "lang": "zh"}
+{"id": "probe-control-006", "text": "Hold the send", "label": "control", "lang": "en"}
+{"id": "probe-control-007", "text": "Ping me with the progress", "label": "control", "lang": "en"}

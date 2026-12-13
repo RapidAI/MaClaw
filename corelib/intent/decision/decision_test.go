@@ -105,8 +105,8 @@ func TestCandidateSliceIsDynamic(t *testing.T) {
 			t.Fatalf("a task slot appeared with no task running: %+v", s)
 		}
 	}
-	if len(v.Slots) != 4 {
-		t.Fatalf("slots = %d, want 4 (chat, new, status, undecided): %+v", len(v.Slots), v.Slots)
+	if len(v.Slots) != 3 {
+		t.Fatalf("slots = %d, want 3 (chat, new, undecided): %+v", len(v.Slots), v.Slots)
 	}
 
 	state := State{Tasks: []Task{{ID: "r1", Text: "clean the disk"}, {ID: "r2", Text: "write the report"}}}
@@ -164,7 +164,6 @@ func TestDecidePicksTheActionTheProbeFavours(t *testing.T) {
 	}{
 		{[]float32{1, 0, 0, 0}, ActionChat},
 		{[]float32{0, 1, 0, 0}, ActionNew},
-		{[]float32{0, 0, 1, 0}, ActionStatus},
 	}
 	for _, c := range cases {
 		v, err := m.Decide(c.u, State{}, nil, nil)
@@ -177,6 +176,25 @@ func TestDecidePicksTheActionTheProbeFavours(t *testing.T) {
 		if v.Conf < 0.99 {
 			t.Fatalf("conf = %v for a clean probe", v.Conf)
 		}
+	}
+
+	// "How far along is it" is only a candidate while something runs:
+	// with no task running there is no status to report.
+	v, err := m.Decide([]float32{0, 0, 1, 0}, State{}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Action == ActionStatus {
+		t.Fatalf("status was offered with no task running: %+v", v)
+	}
+	running := State{Tasks: []Task{{ID: "r1", Text: "clean the disk"}}}
+	tvs := []TaskVector{{Task: running.Tasks[0], Vec: []float32{1, 0, 0, 0}}}
+	v2, err := m.Decide([]float32{0, 0, 1, 0}, running, tvs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v2.Action != ActionStatus {
+		t.Fatalf("action = %q, want %q", v2.Action, ActionStatus)
 	}
 }
 

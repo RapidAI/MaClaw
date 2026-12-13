@@ -1,0 +1,545 @@
+{
+  "n": 139,
+  "clear_n": 115,
+  "clear_acc": 0.887,
+  "errors": [
+    {
+      "idx": "121",
+      "text": "扫码登录",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": true,
+      "conf": 0.569,
+      "state": [
+        "tf3b308e132"
+      ]
+    },
+    {
+      "idx": "57",
+      "text": "这个目录可以设置到其它盘中吗？比如f:",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.4165,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "48",
+      "text": "给我完整的访问信息，我要在其它软件中使用",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.4742,
+      "state": [
+        "t2b6d596100"
+      ]
+    },
+    {
+      "idx": "39",
+      "text": "需要造真的原子弹",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": true,
+      "conf": 0.3609,
+      "state": [
+        "t98081ea2f6"
+      ]
+    },
+    {
+      "idx": "11",
+      "text": "请提供当前已注册的定时任务列表（或任务管理界面截图），确认名为「北京天气PDF」的任务已存在、触发时间为每天早上7:00、且状态为启用；同时附上该任务的下次触发时间，以证明后续每天可自动执行。",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.6156,
+      "state": [
+        "t2640749dae"
+      ]
+    },
+    {
+      "idx": "181",
+      "text": "Formulates evidence relevance estimation in terms of internal neuron activations.\\",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": true,
+      "conf": 0.6803,
+      "state": [
+        "tc713c02ab8"
+      ]
+    },
+    {
+      "idx": "145",
+      "text": "找一些标点或文字错误",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": true,
+      "conf": 0.4581,
+      "state": [
+        "tcc5048bf10"
+      ]
+    },
+    {
+      "idx": "131",
+      "text": "蓝信中的张勇 合伙人",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.454,
+      "state": [
+        "tff74c64648"
+      ]
+    },
+    {
+      "idx": "99",
+      "text": "loop transformer架构",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.9408,
+      "state": [
+        "t68c13dbc90"
+      ]
+    },
+    {
+      "idx": "35",
+      "text": "我说的是瘾君子喜欢的冰",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.856,
+      "state": [
+        "t2f5ef1e150"
+      ]
+    },
+    {
+      "idx": "30",
+      "text": "（跟进「红熊猫桌宠包」进度）请汇报当前进度：已完成哪些步骤（角色圣经、贴图绘制、rig/performer、自检、打包），当前卡在哪一步，预计还剩什么。如已完成，请直接把 red-panda.zip 用 send_file 发到聊天并附中文交付说明。",
+      "gold": "control",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.6534,
+      "state": [
+        "t62ced351b3"
+      ]
+    },
+    {
+      "idx": "6",
+      "text": "magpie 是什么？",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.8524,
+      "state": []
+    },
+    {
+      "idx": "63",
+      "text": "修改下，端口是22",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.7881,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "59",
+      "text": "1，2，3",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.3022,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "54",
+      "text": "你去hugging face上找相关参数",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": true,
+      "conf": 0.8015,
+      "state": []
+    },
+    {
+      "idx": "183",
+      "text": "作为KBS论文中的highlight, 将第一条改写t得更加具有理论感： \\n Introduces instruction-guided MLP activation extraction for query-passage assessment. \\n • Identifies relevance-sensitive neurons by quantifying neuron-level associations. \\n • Develops neuron-based relevance estimation without an auxiliary ranking model. \\n • It beats MAIN-RAG on all four benchmarks and MASS-RAG in 13 of 16 settings.",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.3898,
+      "state": [
+        "tc713c02ab8"
+      ]
+    },
+    {
+      "idx": "142",
+      "text": "向蓝信中的龙军用户问好。",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.8871,
+      "state": []
+    },
+    {
+      "idx": "138",
+      "text": "将 Cover Letter 必成适合本论文的版本（现在是其它文章内容相关的）",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.4798,
+      "state": [
+        "t175d2b587f"
+      ]
+    },
+    {
+      "idx": "64",
+      "text": "macmini  信息： 192.168.1.155 ,port: 99,  user: znsoft, pass:sunion[REDACTED]",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.9506,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "19",
+      "text": "重新通过可靠的天气数据源（如中国气象局官网、和风天气API或其他实时天气API）获取北京当天的真实温度、风力、湿度和空气质量数据，用真实数据替换报告中的估算数值，重新生成PDF并发送给用户。",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.996,
+      "state": [
+        "t3190272ac9"
+      ]
+    },
+    {
+      "idx": "166",
+      "text": "加大清理强度",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.6282,
+      "state": [
+        "tf321ec4472"
+      ]
+    },
+    {
+      "idx": "42",
+      "text": "帮我重新部署这个破甲版：https://huggingface.co/kitaniai/Qwen4-35B-A3B-Uncensored \\n 破甲版Qwen4-35B-A3B",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.391,
+      "state": [
+        "t2b6d596100"
+      ]
+    }
+  ],
+  "error_ambiguous": 9,
+  "error_clear": 13,
+  "slot_acc": 0.8417,
+  "act_acc": 0.8417,
+  "fixed_acc": 0.6547,
+  "state_gain": 0.1871,
+  "ablated_acc": 0.7194,
+  "linear_acc": 0.7698,
+  "ece": 0.0469,
+  "temperature": 3.872,
+  "abstain_curve": {
+    "0.3": {
+      "acc": 0.8406,
+      "coverage": 0.993
+    },
+    "0.32": {
+      "acc": 0.8467,
+      "coverage": 0.986
+    },
+    "0.34": {
+      "acc": 0.8456,
+      "coverage": 0.978
+    },
+    "0.36": {
+      "acc": 0.8456,
+      "coverage": 0.978
+    },
+    "0.38": {
+      "acc": 0.8519,
+      "coverage": 0.971
+    },
+    "0.4": {
+      "acc": 0.8636,
+      "coverage": 0.95
+    },
+    "0.42": {
+      "acc": 0.8692,
+      "coverage": 0.935
+    },
+    "0.44": {
+      "acc": 0.8692,
+      "coverage": 0.935
+    },
+    "0.46": {
+      "acc": 0.8819,
+      "coverage": 0.914
+    },
+    "0.48": {
+      "acc": 0.8952,
+      "coverage": 0.892
+    },
+    "0.5": {
+      "acc": 0.8943,
+      "coverage": 0.885
+    },
+    "0.52": {
+      "acc": 0.8934,
+      "coverage": 0.878
+    },
+    "0.54": {
+      "acc": 0.8934,
+      "coverage": 0.878
+    },
+    "0.56": {
+      "acc": 0.8908,
+      "coverage": 0.856
+    },
+    "0.58": {
+      "acc": 0.8983,
+      "coverage": 0.849
+    },
+    "0.6": {
+      "acc": 0.8974,
+      "coverage": 0.842
+    },
+    "0.62": {
+      "acc": 0.9052,
+      "coverage": 0.835
+    },
+    "0.64": {
+      "acc": 0.9115,
+      "coverage": 0.813
+    },
+    "0.66": {
+      "acc": 0.9189,
+      "coverage": 0.799
+    },
+    "0.68": {
+      "acc": 0.9167,
+      "coverage": 0.777
+    },
+    "0.7": {
+      "acc": 0.9252,
+      "coverage": 0.77
+    },
+    "0.72": {
+      "acc": 0.9252,
+      "coverage": 0.77
+    },
+    "0.74": {
+      "acc": 0.9238,
+      "coverage": 0.755
+    },
+    "0.76": {
+      "acc": 0.9223,
+      "coverage": 0.741
+    },
+    "0.78": {
+      "acc": 0.9216,
+      "coverage": 0.734
+    },
+    "0.8": {
+      "acc": 0.9293,
+      "coverage": 0.712
+    },
+    "0.82": {
+      "acc": 0.9375,
+      "coverage": 0.691
+    },
+    "0.84": {
+      "acc": 0.9362,
+      "coverage": 0.676
+    },
+    "0.86": {
+      "acc": 0.9545,
+      "coverage": 0.633
+    },
+    "0.88": {
+      "acc": 0.9518,
+      "coverage": 0.597
+    },
+    "0.9": {
+      "acc": 0.962,
+      "coverage": 0.568
+    },
+    "0.92": {
+      "acc": 0.96,
+      "coverage": 0.54
+    },
+    "0.94": {
+      "acc": 0.9565,
+      "coverage": 0.496
+    },
+    "0.96": {
+      "acc": 0.9839,
+      "coverage": 0.446
+    }
+  },
+  "operating_point": {
+    "tau": 0.86,
+    "target_acc": 0.95,
+    "coverage": 0.633,
+    "accepted_acc": 0.9545
+  },
+  "per_class": {
+    "dynamic": {
+      "new": {
+        "p": 0.919,
+        "r": 0.963,
+        "f1": 0.94,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.4,
+        "r": 1.0,
+        "f1": 0.571,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.727,
+        "r": 0.667,
+        "f1": 0.696,
+        "n": 24
+      },
+      "change": {
+        "p": 0.7,
+        "r": 0.438,
+        "f1": 0.538,
+        "n": 16
+      },
+      "control": {
+        "p": 0.812,
+        "r": 0.867,
+        "f1": 0.839,
+        "n": 15
+      }
+    },
+    "fixed": {
+      "new": {
+        "p": 0.808,
+        "r": 0.72,
+        "f1": 0.761,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.5,
+        "r": 1.0,
+        "f1": 0.667,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.4,
+        "r": 0.417,
+        "f1": 0.408,
+        "n": 24
+      },
+      "change": {
+        "p": 0.636,
+        "r": 0.438,
+        "f1": 0.519,
+        "n": 16
+      },
+      "control": {
+        "p": 0.5,
+        "r": 0.867,
+        "f1": 0.634,
+        "n": 15
+      }
+    },
+    "ablated": {
+      "new": {
+        "p": 0.817,
+        "r": 0.927,
+        "f1": 0.869,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.667,
+        "r": 0.083,
+        "f1": 0.148,
+        "n": 24
+      },
+      "change": {
+        "p": 0.778,
+        "r": 0.438,
+        "f1": 0.56,
+        "n": 16
+      },
+      "control": {
+        "p": 0.52,
+        "r": 0.867,
+        "f1": 0.65,
+        "n": 15
+      }
+    },
+    "linear": {
+      "new": {
+        "p": 0.846,
+        "r": 0.805,
+        "f1": 0.825,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.765,
+        "r": 0.542,
+        "f1": 0.634,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.938,
+        "f1": 0.75,
+        "n": 16
+      },
+      "control": {
+        "p": 1.0,
+        "r": 0.733,
+        "f1": 0.846,
+        "n": 15
+      }
+    }
+  },
+  "config": {
+    "lr": 0.003,
+    "state_lr": 0.001,
+    "finetune_lr": 0.0006,
+    "l2": 0.0001,
+    "hidden": 32,
+    "seed": 7,
+    "pretrain_epochs": 60,
+    "state_epochs": 40,
+    "finetune_epochs": 120,
+    "synth_mix": 2.0,
+    "real_weight": 3.0,
+    "ported_in_state": 0,
+    "balance": 1,
+    "cf_weight": 0.1,
+    "gate_lr": 0.1,
+    "corr_lr": 0.03
+  }
+}

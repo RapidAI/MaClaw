@@ -312,10 +312,16 @@ func (m *Model) Decide(u []float32, state State, taskVecs []TaskVector, prevVec 
 // slots builds the dynamic candidate slice for a state.
 func (m *Model) slots(tasks []Task) []Slot {
 	out := make([]Slot, 0, 3+len(m.PerTaskActions)*len(tasks)+1)
-	for _, a := range []string{ActionChat, ActionNew, ActionStatus} {
+	for _, a := range []string{ActionChat, ActionNew} {
 		if m.hasAction(a) {
 			out = append(out, Slot{ID: a, Action: a})
 		}
+	}
+	// "How far along is it" only makes sense while something is running.
+	// With no task running there is no status to report, so the candidate
+	// is not on the table.
+	if len(tasks) > 0 && m.hasAction(ActionStatus) {
+		out = append(out, Slot{ID: ActionStatus, Action: ActionStatus})
 	}
 	for _, t := range tasks {
 		for _, a := range m.PerTaskActions {

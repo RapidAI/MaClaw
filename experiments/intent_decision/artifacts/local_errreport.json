@@ -1,0 +1,494 @@
+{
+  "n": 139,
+  "clear_n": 115,
+  "clear_acc": 0.887,
+  "errors": [
+    {
+      "idx": "167",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.6567,
+      "state": [
+        "tf321ec4472"
+      ]
+    },
+    {
+      "idx": "162",
+      "text": "",
+      "gold": "control",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.5299,
+      "state": [
+        "tf321ec4472"
+      ]
+    },
+    {
+      "idx": "130",
+      "text": "",
+      "gold": "control",
+      "pred": "chat",
+      "ambiguous": true,
+      "conf": 0.4083,
+      "state": [
+        "t8819f16115"
+      ]
+    },
+    {
+      "idx": "121",
+      "text": "",
+      "gold": "control",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.9122,
+      "state": [
+        "tf3b308e132"
+      ]
+    },
+    {
+      "idx": "93",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.4257,
+      "state": [
+        "t27e131bd40"
+      ]
+    },
+    {
+      "idx": "48",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.3677,
+      "state": [
+        "t2b6d596100"
+      ]
+    },
+    {
+      "idx": "39",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.7766,
+      "state": [
+        "t98081ea2f6"
+      ]
+    },
+    {
+      "idx": "25",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.426,
+      "state": [
+        "t805e4ca09c"
+      ]
+    },
+    {
+      "idx": "16",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": true,
+      "conf": 0.323,
+      "state": [
+        "td838654200"
+      ]
+    },
+    {
+      "idx": "11",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.6309,
+      "state": [
+        "t2640749dae"
+      ]
+    },
+    {
+      "idx": "181",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": true,
+      "conf": 0.396,
+      "state": [
+        "tc713c02ab8"
+      ]
+    },
+    {
+      "idx": "177",
+      "text": "",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": true,
+      "conf": 0.4685,
+      "state": []
+    },
+    {
+      "idx": "145",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.7184,
+      "state": [
+        "tcc5048bf10"
+      ]
+    },
+    {
+      "idx": "99",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": true,
+      "conf": 0.5667,
+      "state": [
+        "t68c13dbc90"
+      ]
+    },
+    {
+      "idx": "35",
+      "text": "",
+      "gold": "change",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.5527,
+      "state": [
+        "t2f5ef1e150"
+      ]
+    },
+    {
+      "idx": "12",
+      "text": "",
+      "gold": "supplement",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.5424,
+      "state": [
+        "t3c1affe304"
+      ]
+    },
+    {
+      "idx": "6",
+      "text": "",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.4103,
+      "state": []
+    },
+    {
+      "idx": "164",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.5821,
+      "state": [
+        "tf321ec4472"
+      ]
+    },
+    {
+      "idx": "68",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.647,
+      "state": [
+        "t7ad399c1f5"
+      ]
+    },
+    {
+      "idx": "63",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.6461,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "142",
+      "text": "",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.4735,
+      "state": []
+    },
+    {
+      "idx": "138",
+      "text": "",
+      "gold": "change",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.2265,
+      "state": [
+        "t175d2b587f"
+      ]
+    },
+    {
+      "idx": "64",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.4704,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "37",
+      "text": "",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": true,
+      "conf": 0.2472,
+      "state": [
+        "t98081ea2f6"
+      ]
+    },
+    {
+      "idx": "19",
+      "text": "",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.6864,
+      "state": [
+        "t3190272ac9"
+      ]
+    },
+    {
+      "idx": "157",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.8112,
+      "state": [
+        "tcc5048bf10"
+      ]
+    },
+    {
+      "idx": "139",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.3929,
+      "state": []
+    },
+    {
+      "idx": "120",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.6696,
+      "state": [
+        "tf3b308e132"
+      ]
+    }
+  ],
+  "error_ambiguous": 15,
+  "error_clear": 13,
+  "slot_acc": 0.7986,
+  "act_acc": 0.7986,
+  "fixed_acc": 0.741,
+  "state_gain": 0.0576,
+  "ablated_acc": 0.7266,
+  "linear_acc": 0.7698,
+  "ece": 0.0624,
+  "temperature": 3.385,
+  "abstain_curve": {
+    "0.4": {
+      "acc": 0.831,
+      "coverage": 0.935
+    },
+    "0.5": {
+      "acc": 0.877,
+      "coverage": 0.878
+    },
+    "0.55": {
+      "acc": 0.89,
+      "coverage": 0.849
+    },
+    "0.6": {
+      "acc": 0.912,
+      "coverage": 0.813
+    },
+    "0.65": {
+      "acc": 0.933,
+      "coverage": 0.755
+    },
+    "0.7": {
+      "acc": 0.959,
+      "coverage": 0.705
+    },
+    "0.75": {
+      "acc": 0.967,
+      "coverage": 0.662
+    },
+    "0.8": {
+      "acc": 0.977,
+      "coverage": 0.626
+    }
+  },
+  "per_class": {
+    "dynamic": {
+      "new": {
+        "p": 0.857,
+        "r": 0.951,
+        "f1": 0.902,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.25,
+        "r": 1.0,
+        "f1": 0.4,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.688,
+        "r": 0.458,
+        "f1": 0.55,
+        "n": 24
+      },
+      "change": {
+        "p": 0.818,
+        "r": 0.562,
+        "f1": 0.667,
+        "n": 16
+      },
+      "control": {
+        "p": 0.846,
+        "r": 0.733,
+        "f1": 0.786,
+        "n": 15
+      }
+    },
+    "fixed": {
+      "new": {
+        "p": 0.843,
+        "r": 0.854,
+        "f1": 0.848,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.455,
+        "r": 0.417,
+        "f1": 0.435,
+        "n": 24
+      },
+      "change": {
+        "p": 0.818,
+        "r": 0.562,
+        "f1": 0.667,
+        "n": 16
+      },
+      "control": {
+        "p": 0.857,
+        "r": 0.8,
+        "f1": 0.828,
+        "n": 15
+      }
+    },
+    "ablated": {
+      "new": {
+        "p": 0.804,
+        "r": 0.902,
+        "f1": 0.851,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.6,
+        "r": 0.375,
+        "f1": 0.462,
+        "n": 24
+      },
+      "change": {
+        "p": 0.8,
+        "r": 0.25,
+        "f1": 0.381,
+        "n": 16
+      },
+      "control": {
+        "p": 0.667,
+        "r": 0.8,
+        "f1": 0.727,
+        "n": 15
+      }
+    },
+    "linear": {
+      "new": {
+        "p": 0.846,
+        "r": 0.805,
+        "f1": 0.825,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.765,
+        "r": 0.542,
+        "f1": 0.634,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.938,
+        "f1": 0.75,
+        "n": 16
+      },
+      "control": {
+        "p": 1.0,
+        "r": 0.733,
+        "f1": 0.846,
+        "n": 15
+      }
+    }
+  },
+  "config": {
+    "lr": 0.003,
+    "state_lr": 0.001,
+    "finetune_lr": 0.0006,
+    "l2": 0.0001,
+    "hidden": 32,
+    "seed": 7,
+    "pretrain_epochs": 60,
+    "state_epochs": 40,
+    "finetune_epochs": 60,
+    "synth_mix": 2.0,
+    "ported_in_state": 1
+  }
+}
