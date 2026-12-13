@@ -3424,7 +3424,10 @@
 
 .desktop-bot-panel__tabs {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    /* The tab count moves (a bot without a computer has no 电脑 tab), so the
+       columns follow the buttons instead of a fixed count. */
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 2px;
     padding: 3px;
     border-radius: 10px;
@@ -3461,6 +3464,7 @@
 .desktop-bot-panel__details,
 .desktop-bot-panel__schedules,
 .desktop-bot-panel__artifacts,
+.desktop-bot-panel__relay,
 .desktop-bot-panel__computer {
     display: flex;
     flex-direction: column;
@@ -3480,7 +3484,8 @@
 
 .desktop-bot-panel__details,
 .desktop-bot-panel__schedules,
-.desktop-bot-panel__artifacts {
+.desktop-bot-panel__artifacts,
+.desktop-bot-panel__relay {
     gap: 12px;
     padding-top: 4px;
 }
@@ -3548,6 +3553,36 @@
     color: var(--theme-text-secondary, #667085);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+}
+
+/* 中继文件是四列：名称 / 方向 / 大小 / 时间。列宽跟着这一张表走，
+   产出物表的三列不受影响。 */
+.desktop-bot-relay th:nth-child(2),
+.desktop-bot-relay td:nth-child(2) {
+    width: 20%;
+}
+
+.desktop-bot-relay th:nth-child(3),
+.desktop-bot-relay td:nth-child(3) {
+    width: 22%;
+}
+
+.desktop-bot-relay th:nth-child(4),
+.desktop-bot-relay td:nth-child(4) {
+    width: 26%;
+}
+
+.desktop-bot-relay__hint {
+    margin: 0 2px;
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.desktop-bot-relay__note {
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.4;
 }
 
 .bot-file-artifact__error {
@@ -7333,7 +7368,6 @@ button.desktop-bot-feed__file { cursor: pointer; }
 .bot-local-dialog__field > span { flex: 0 0 auto; white-space: nowrap; }
 .bot-local-dialog__field input[type="number"] { width: 90px; }
 .bot-local-dialog__field--block { flex-direction: column; align-items: stretch; }
-.desktop-bot-local-transfers { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; }
 .bot-local-prompt-backdrop { z-index: 10050; }
 .bot-local-prompt { max-width: 460px; }
 .bot-local-prompt__action { font-weight: 600; word-break: break-all; }

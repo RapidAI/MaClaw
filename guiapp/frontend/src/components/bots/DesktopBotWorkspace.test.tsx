@@ -20,6 +20,8 @@ const understandTask = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
 const classifyWorkStop = vi.hoisted(() => vi.fn<(...args: any[]) => any>());
 const armSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _name?: string, _rest?: unknown): Promise<string> => 'task-1'));
 const listSchedules = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<{ id: string; name: string; action: string; interval_minutes: number; hour: number; minute: number; day_of_week: number; next_run_at?: string; status?: string }>));
+// 中继文件：详情面板「中继文件」tab 读的是本机保存的中继记录。
+const listRelayFiles = vi.hoisted(() => vi.fn(async (_botId?: string) => [] as Array<Record<string, unknown>>));
 const deleteSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
 const pauseSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
 const resumeSchedule = vi.hoisted(() => vi.fn(async (_botId?: string, _taskId?: string) => undefined));
@@ -168,6 +170,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     ClassifyDesktopWorkStop: (text: string, lang: string) => classifyWorkStop(text, lang),
     ArmDesktopBotSchedule: (...args: unknown[]) => armSchedule(...(args as [])) || 'task-1',
     ListDesktopBotSchedules: (botId: string) => listSchedules(botId),
+    ListDesktopBotRelayFiles: (botId: string) => listRelayFiles(botId),
     ListDesktopBotActiveRuns: (botId: string) => listTaskRuns(botId),
     ListDesktopBotSSHState: (botId: string) => listSSHState(botId),
     CloseDesktopBotSSHSession: (botId: string, sessionId: string) => closeSSHSession(botId, sessionId),
@@ -517,6 +520,8 @@ beforeEach(() => {
     armSchedule.mockResolvedValue('task-1');
     listSchedules.mockReset();
     listSchedules.mockResolvedValue([]);
+    listRelayFiles.mockReset();
+    listRelayFiles.mockResolvedValue([]);
     listTaskRuns.mockReset();
     listTaskRuns.mockResolvedValue([]);
     deleteSchedule.mockReset();
@@ -4146,6 +4151,28 @@ describe('DesktopBotWorkspace', () => {
         expect(table.textContent).toContain('北京天气.pdf');
         fireEvent.click(screen.getByTestId('desktop-bot-artifact-row'));
         expect(openFile).toHaveBeenCalledWith(docPath);
+    });
+
+    it('lists the relay files on the relay tab and opens one', async () => {
+        const relayPath = 'C:\\Users\\alice\\MaClaw\\bot_1\\snapshot_dbs.py';
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 1', description: '共用桌面', instance_id: 'inst_1' }]);
+        listRelayFiles.mockResolvedValue([
+            { id: 'r1', bot_id: 'bot_1', direction: 'to_local', name: 'snapshot_dbs.py', local_path: relayPath, size: 821, done: 821, state: 'done', at: '2026-12-13T04:00:00Z' },
+            { id: 'r2', bot_id: 'bot_1', direction: 'to_cloud', name: 'win_snapshot.ps1', local_path: 'C:\\Users\\alice\\MaClaw\\bot_1\\win_snapshot.ps1', size: 969, done: 969, state: 'done', at: '2026-12-13T03:00:00Z' },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 1'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        const tab = await screen.findByTestId('desktop-bot-tab-relay');
+        expect(tab.textContent).toBe('中继文件');
+        fireEvent.click(tab);
+        const table = await screen.findByTestId('desktop-bot-relay-table');
+        expect(table.textContent).toContain('名称');
+        expect(table.textContent).toContain('snapshot_dbs.py');
+        expect(table.textContent).toContain('存到本机');
+        expect(table.textContent).toContain('传到云端');
+        fireEvent.click(screen.getByText('snapshot_dbs.py'));
+        expect(openFile).toHaveBeenCalledWith(relayPath);
     });
 
     it('clears the busy row whichever path delivers the final reply', async () => {
@@ -8004,8 +8031,10 @@ describe('DesktopBotWorkspace', () => {
         expect(panel.querySelector('.desktop-bot-panel__avatar')?.getAttribute('data-shape')).toBeTruthy();
         expect(panel.querySelector('.desktop-bot-panel__avatar')?.className).toContain('desktop-bot-panel__avatar');
         expect(panel.textContent).toContain('远程电脑上的7x24小时数字助理。');
-        expect(screen.getAllByRole('tab')).toHaveLength(5);
+        // 详情 / 定时任务 / 任务 / 产出物 / 中继文件 / 电脑
+        expect(screen.getAllByRole('tab')).toHaveLength(6);
         expect(screen.getByRole('tab', { name: '产出物' })).toBeTruthy();
+        expect(screen.getByRole('tab', { name: '中继文件' })).toBeTruthy();
         expect(screen.getByRole('tab', { name: '任务' })).toBeTruthy();
         expect(screen.getByRole('tab', { name: '定时任务' })).toBeTruthy();
         expect(screen.queryByRole('tab', { name: '资料库' })).toBeNull();

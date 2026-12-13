@@ -4598,6 +4598,33 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
 `DesktopRunStopReason`（用户要求停止这轮任务）、实例删除带出来的
 「机器人实例已删除，这轮任务随之结束」。
 
+## 中继文件在详情面板的「中继文件」tab (guiapp)
+
+- 聊天区那圈「存到本机」条目（`snapshot_dbs.py` 之类）是**本地中继落到本机的
+  文件**，不是聊天交付物。它由 `corelib/localrelay` 的 `write()` /
+  `downloadFetch()` / `lan_copy` 产生，经 `guiapp/bot_local_relay.go` 的
+  `Notify` 回调落成记录。
+- 记录写在数据目录的 `bot_relay_files.json`（`maclawpath.DataDir()`），
+  **跨重启还在**：列表读的是这个文件，不是聊天记录，所以关掉应用再打开，
+  那个脚本仍在列表里。绑定 `ListDesktopBotRelayFiles(botID)`（新增绑定后必须
+  同步 `wailsjs/go/main/App.js` 与 `App.d.ts`，并跑
+  `go run scripts/check_wails_bindings.go`）。
+- **只在开始和结束时写盘**：中继每 400ms 报一次进度
+  （`corelib/localrelay` 的 `progressReader`），进度 tick 只改内存不落盘，
+  否则一个传输会把文件重写几百次。
+- **中继文件 ≠ 产出物**：聊天附件走 `fetchQuiet`（`SaveDelivered`），不产生
+  中继记录，两个列表天然不重叠。产出物是「bot 交给人的东西」，中继文件是
+  「中继搬过什么」的记录；文件被本人删掉时标 `missing`，不假装能打开。
+- 前端：`guiapp/frontend/src/components/bots/DesktopBotRelayFiles.tsx` 渲染
+  表格（名称/方向/大小/时间）。输入框下方原来的 chip
+  （`DesktopBotLocalTransfers.tsx`，已删）不再显示——那正是用户嫌吵的地方。
+  面板 tab 数量会变（有电脑 6 个、没有电脑 5 个），所以
+  `.desktop-bot-panel__tabs` 用 `grid-auto-flow: column`，不要写死列数。
+- 记录上限：每个 bot 保留 100 条（`botRelayFilesKeep`），超出的丢最旧的。
+- 测试：`guiapp/bot_relay_files_test.go`、
+  `DesktopBotWorkspace.test.tsx`「lists the relay files on the relay tab and
+  opens one」。
+
 ## Knowledge cloud sync (guiapp → hub → MaClawSrv library)
 
 - The pusher (`guiapp/knowledge_cloud_sync.go`) copies this computer's

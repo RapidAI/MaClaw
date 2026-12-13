@@ -267,6 +267,9 @@ func (a *App) startLocalRelay() {
 		return
 	}
 	localRelayState.started = true
+	// A transfer that was still running when the app stopped is over: nobody
+	// is moving those bytes any more.
+	closeStaleBotRelayTransfers()
 	ctx, cancel := context.WithCancel(context.Background())
 	localRelayState.cancel = cancel
 	localRelayState.agent = &localrelay.Agent{
@@ -274,7 +277,12 @@ func (a *App) startLocalRelay() {
 		Load:     loadLocalRelaySettings,
 		Remember: rememberLocalRelayApproval,
 		Ask:      a.askLocalRelay,
-		Notify:   func(ev localrelay.TransferEvent) { a.emitEvent(localRelayTransferEvent, ev) },
+		Notify: func(ev localrelay.TransferEvent) {
+			// The log is written before the event leaves: the panel reads the
+			// log when it hears about a transfer, so the record has to be there.
+			recordBotRelayTransfer(ev)
+			a.emitEvent(localRelayTransferEvent, ev)
+		},
 		// Cloud files reach this computer from Hub's file store over HTTP.
 		Fetch:       a.botFileFetcher(),
 		RefreshLink: a.botFileRefresh,

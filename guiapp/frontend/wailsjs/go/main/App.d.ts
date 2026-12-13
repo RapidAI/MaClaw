@@ -2785,6 +2785,8 @@ export function ArmDesktopBotSchedule(arg1:string,arg2:string,arg3:string,arg4:s
 
 export function ListDesktopBotSchedules(arg1:string):Promise<Array<{id:string,name:string,action:string,interval_minutes:number,hour:number,minute:number,day_of_week:number,next_run_at?:string,status?:string}>>;
 
+export function ListDesktopBotRelayFiles(arg1:string):Promise<Array<{id:string,bot_id:string,bot_name?:string,run_id?:string,direction:string,name?:string,local_path?:string,remote?:string,size:number,done:number,state:string,error?:string,at?:string,missing?:boolean}>>;
+
 export function ListDesktopBotTasks(arg1:string):Promise<Array<{run_id:string,bot_id:string,status:string,task:string}>>;
 
 export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,client_message_id?:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string,commitment_pending_ask?:{question?:string,input_type?:string,options?:string[]}}>>;

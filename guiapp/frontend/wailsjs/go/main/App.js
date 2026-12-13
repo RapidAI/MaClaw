@@ -5535,6 +5535,10 @@ export function ListDesktopBotSchedules(arg1) {
   return window['go']['main']['App']['ListDesktopBotSchedules'](arg1);
 }
 
+export function ListDesktopBotRelayFiles(arg1) {
+  return window['go']['main']['App']['ListDesktopBotRelayFiles'](arg1);
+}
+
 export function ListDesktopBotTasks(arg1) {
   return window['go']['main']['App']['ListDesktopBotTasks'](arg1);
 }

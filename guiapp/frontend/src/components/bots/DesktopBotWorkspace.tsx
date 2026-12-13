@@ -248,7 +248,7 @@ import { BotStyleDialog } from './BotStyleDialog';
 import { BotLocalAccessSettingsDialog } from './BotLocalAccessSettingsDialog';
 import { BotCapabilitySettingsDialog } from './BotCapabilitySettingsDialog';
 import { consumeBotCapabilityReturn } from '../../utils/botCapabilityNavigation';
-import { DesktopBotLocalTransfers } from './DesktopBotLocalTransfers';
+import { DesktopBotRelayFiles } from './DesktopBotRelayFiles';
 import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotMotionSettingsDialog } from './BotMotionSettingsDialog';
@@ -1918,6 +1918,11 @@ ${command}`,
             artifactName: 'Name',
             artifactSize: 'Size',
             artifactTime: 'Time',
+            relayFiles: 'Relay files',
+            relayFilesEmpty: 'No relay files yet.',
+            relayFilesHint: 'Files the local relay moved between the cloud bot and this computer.',
+            relayDirection: 'Direction',
+            relayMissing: 'The file is no longer on this computer.',
             tasksEmpty: 'No ongoing tasks.',
             taskRunning: 'Running',
             taskQueued: 'Queued',
@@ -2315,6 +2320,11 @@ ${command}`,
             artifactName: '名稱',
             artifactSize: '大小',
             artifactTime: '時間',
+            relayFiles: '中繼檔案',
+            relayFilesEmpty: '還沒有中繼檔案。',
+            relayFilesHint: '本地中繼在雲端 bot 與這台電腦之間搬運過的檔案。',
+            relayDirection: '方向',
+            relayMissing: '檔案已不在本機。',
             tasksEmpty: '目前沒有進行中的任務。',
             taskRunning: '進行中',
             taskQueued: '排隊中',
@@ -2719,6 +2729,11 @@ ${command}`,
         artifactName: '名称',
         artifactSize: '大小',
         artifactTime: '时间',
+        relayFiles: '中继文件',
+        relayFilesEmpty: '还没有中继文件。',
+        relayFilesHint: '本地中继在云端 bot 与这台电脑之间搬运过的文件。',
+        relayDirection: '方向',
+        relayMissing: '文件已不在本机。',
         tasksEmpty: '目前没有进行中的任务。',
         taskRunning: '进行中',
         taskQueued: '排队中',
@@ -3320,7 +3335,7 @@ export function setDesktopBotParallelRuns(n: number) {
 // so the stage stops flashing away, 'user' by the identity chip / 接管, and
 // 'off' by 收起 — an auto event never reopens a panel the person collapsed.
 type DesktopPanelState = 'auto' | 'user' | 'off' | undefined;
-type PanelSection = 'details' | 'computer' | 'schedules' | 'tasks' | 'artifacts';
+type PanelSection = 'details' | 'computer' | 'schedules' | 'tasks' | 'artifacts' | 'relay';
 
 function requestOwnsStoredMessage(userId: string, sessionKey: string, requestId: string): boolean {
     if (!requestId) return false;
@@ -4780,7 +4795,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const ownerDesktopMissing = screenPickNow === 'mine' && !!selected && screensForMode[selected.id]?.mode === 'isolated' && !holdBotId && bots.length > 0 && bots.every(bot => !!screenByBot[bot.id]) && mineScreenURL(bots, screensForMode) === '';
     const storedSection = selected ? sectionByBot[selected.id] : undefined;
     const selectedNoComputer = desktopModeOf(selected?.desktopMode) === 'none';
-    let panelSection: PanelSection = storedSection === 'details' || storedSection === 'schedules' || storedSection === 'tasks' || storedSection === 'artifacts' ? storedSection : 'computer';
+    let panelSection: PanelSection = storedSection === 'details' || storedSection === 'schedules' || storedSection === 'tasks' || storedSection === 'artifacts' || storedSection === 'relay' ? storedSection : 'computer';
     if (selectedNoComputer && panelSection === 'computer') panelSection = 'details';
     const retryForSelected = !!selected && retryByBot[selected.id] === true;
     // A phone or tablet bot shows its own device: the 电脑 tab reads 手机/平板
@@ -11242,7 +11257,6 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             onVoiceText={spoken => { void send(spoken); }}
                         />
                         <p className="desktop-bot-chat__hint">{secretForSelected ? text.secretHint : text.composerHint}</p>
-                        <DesktopBotLocalTransfers botId={selected.id} lang={lang} />
                     </>
                 ) : (
                     <p className="desktop-bot-chat__pick" data-testid="desktop-bot-pick">{text.pick}</p>
@@ -11263,6 +11277,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                         <button type="button" role="tab" id="desktop-bot-tab-schedules" aria-selected={panelSection === 'schedules'} aria-controls="desktop-bot-schedules" data-testid="desktop-bot-tab-schedules" onClick={() => setSectionByBot(prev => prev[selected.id] === 'schedules' ? prev : { ...prev, [selected.id]: 'schedules' })}>{text.schedules}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-tasks" aria-selected={panelSection === 'tasks'} aria-controls="desktop-bot-tasks" data-testid="desktop-bot-tab-tasks" onClick={() => setSectionByBot(prev => prev[selected.id] === 'tasks' ? prev : { ...prev, [selected.id]: 'tasks' })}>{text.tasks}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-artifacts" aria-selected={panelSection === 'artifacts'} aria-controls="desktop-bot-artifacts" data-testid="desktop-bot-tab-artifacts" onClick={() => setSectionByBot(prev => prev[selected.id] === 'artifacts' ? prev : { ...prev, [selected.id]: 'artifacts' })}>{text.artifacts}</button>
+                        <button type="button" role="tab" id="desktop-bot-tab-relay" aria-selected={panelSection === 'relay'} aria-controls="desktop-bot-relay" data-testid="desktop-bot-tab-relay" onClick={() => setSectionByBot(prev => prev[selected.id] === 'relay' ? prev : { ...prev, [selected.id]: 'relay' })}>{text.relayFiles}</button>
                         {selectedNoComputer ? null : <button type="button" role="tab" id="desktop-bot-tab-computer" aria-selected={panelSection === 'computer'} aria-controls="desktop-bot-computer" data-testid="desktop-bot-tab-computer" onClick={() => showComputer(selected.id)}>{deviceTabLabel}</button>}
                     </div>
                     {panelSection === 'details' ? (
@@ -11623,6 +11638,20 @@ const controlPausable = row.commitment_status === 'open' || (row.commitment_stat
                                 onOpen={openArtifactRow}
                             />
                         </div>
+                    ) : panelSection === 'relay' ? (
+                        <DesktopBotRelayFiles
+                            botId={selected.id}
+                            lang={lang}
+                            labels={{
+                                name: text.artifactName,
+                                direction: text.relayDirection,
+                                size: text.artifactSize,
+                                time: text.artifactTime,
+                                empty: text.relayFilesEmpty,
+                                hint: text.relayFilesHint,
+                                missing: text.relayMissing,
+                            }}
+                        />
                     ) : (
                         <div className="desktop-bot-panel__computer" id="desktop-bot-computer" data-testid="desktop-bot-computer" role="tabpanel" aria-labelledby="desktop-bot-tab-computer">
                             {/* A phone or tablet only ever shows its own device frame; the pick chips would be dead controls. */}
