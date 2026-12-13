@@ -1490,4 +1490,41 @@ mbotKey("ArrowDown", { altKey: true });
 var selectedAfter = mbotSelectedRow().dataset.botId;
 if (selectedAfter === selectedBefore) throw new Error("the shortcut did not switch the robot " + selectedAfter);
 
+
+// Enter picks the name: the message must not be sent instead.
+mentionField.value = "@";
+mentionInputs[0]({ target: mentionField });
+var roomPostsBefore = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url.indexOf("/bot-rooms/") >= 0 && call.url.indexOf("/messages") >= 0;
+}).length;
+var mentionKeys = mentionField._listeners.keydown || [];
+if (!mentionKeys.length) throw new Error("the room composer has no key handler");
+// 浏览器把同一个事件对象交给每一个监听器：点名表要靠它把「回车」标记成
+// 已经被处理，后面的「回车发送」才不会把消息发出去。
+var enterEvent = { key: "Enter", preventDefault: function () {}, stopImmediatePropagation: function () {} };
+for (var mk = 0; mk < mentionKeys.length; mk++) mentionKeys[mk](enterEvent);
+if (mentionField.value !== "@Linux机 ") throw new Error("enter did not pick the name: " + mentionField.value);
+var roomPostsAfter = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url.indexOf("/bot-rooms/") >= 0 && call.url.indexOf("/messages") >= 0;
+}).length;
+if (roomPostsAfter !== roomPostsBefore) throw new Error("enter sent the message instead of picking the name");
+
+// A message that is not in the shared journal yet can still be taken back:
+// the patch finds nothing, so the whole line goes back with the mark.
+document.getElementById("composer-text").value = "刚说的那条";
+mbotSubmit(document.getElementById("composer"));
+var freshBubble = mbotFind(document.getElementById("thread"), function (el) {
+  return el.classList && el.classList.contains("mine") && el.textContent.indexOf("刚说的那条") >= 0;
+}, "fresh bubble");
+mbotClick(mbotFind(freshBubble, function (el) { return el.tagName === "button" && el.textContent === "⋯"; }, "fresh actions"));
+var freshMenu = mbotFind(freshBubble, function (el) { return el.classList && el.classList.contains("msg-menu"); }, "fresh menu");
+mbotHarness.nextConversationSave = { status: 200, data: { head: 80 } };
+mbotClick(mbotFind(freshMenu, function (el) { return el.tagName === "button" && el.textContent === "撤回"; }, "fresh retract"));
+var fullRetracts = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/conversation" &&
+    call.body && call.body.entries && call.body.entries[0] && call.body.entries[0].patch !== true &&
+    call.body.entries[0].data && call.body.entries[0].data.retracted === true;
+});
+if (fullRetracts.length !== 1) throw new Error("the fallback write is missing " + fullRetracts.length);
+if (freshBubble.textContent.indexOf("（已撤回）") < 0) throw new Error("the fresh message is not marked as taken back " + freshBubble.textContent);
 console.log("COMPUTER_APP socket=" + pictureSocket.url + " binaryType=" + pictureSocket.binaryType + " decoded=key drawImage=" + mbotHarness.paintCount + " live=" + canvas.dataset.live + " frameFirst={} frameNext=" + JSON.stringify(phoneFrames[1].body) + " delay=30000 wake=" + wakeCalls[0].url + " body=" + JSON.stringify(wakeCalls[0].body) + " asleep=这台电脑现在没开着");

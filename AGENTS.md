@@ -9195,35 +9195,181 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
   `guiapp/frontend/src/components/settings/__tests__/UserDataSettingsPanel.test.tsx`、
   `__tests__/SettingsTabsRail.test.tsx`（页签落在「数据与记忆」组里、紧挨
   「记忆管理」）。
+## MBot 网页端：聚合视图、未读水位、编辑撤回与快捷键 (hub/web/mbot + hub/internal/botmgmt)
 
-## 模板软几何：圆角 / 胶囊 / 弧线 (corelib/pptx + corelib/docgen)
+(2026-12-13 第三轮。把前两轮刻意留的四件事做完：跨机器人未读 + 列表预览、
+群聊 @ 补全、消息编辑撤回、更多快捷键。)
+
+- **列表要一眼看出「谁刚说了什么」**：新增 `GET /api/v1/bots/overview`，
+  一次回答「每个机器人最后一句 + 它在日志里的展示序号」。前端每个机器人记一个
+  `seenSeq` 水位（这个人已经看过该机器人的哪一句）：聚合回来的序号比水位新 →
+  这条没看，点圆点；正在看的那一路算看过（`markBotSeen`），别人来的才点。
+  **序号用展示序号（`created_seq`），不用 `seq`** —— 改一次消息只涨 `seq`，
+  展示序号不动，未读不该因为一次编辑就重新亮起来。
+- **聚合接口也要会等**：`after=<head>&wait=<秒>`，日志没动就把请求挂住
+  （最多 25s，和会话轮询同一套等待），别让前端空转轮询。客户端游标比日志
+  还新时回 `reset: true`，前端从头再来。
+- **不要让前端拉全量正文来画一行预览**：`ReadConversation` 的 `bot_id` 为空
+  确实能一次拿全，但那是把每个机器人的会话都搬进浏览器。
+- **编辑 = 同一条 id 再写一遍**：正文换掉，展示序号不动，其它客户端看到的是
+  同一条被改过的消息。**撤回 = 同一条盖一个 `retracted: true` 的补丁**
+  （`patch: true`），正文留在日志里，界面显示「（已撤回）」。刚发出还没落进
+  日志的那条，撤回补丁会落空（`assigned` 为空），这时退回整条写回（正文照旧
+  + 撤回标记），保证「刚说的也能撤」。
+- **改记录不等于重发**：编辑与撤回只改共享日志，机器人已经按原来那句做过事了，
+  界面不要承诺它会重答。只有本人发的、已经送出去的消息能改能撤
+  （`mbotCanEdit`）：机器人的话不能改，撤掉的不能改，发不出去的不能改。
+- **@ 补全要和后端的点名规则对齐**：后端 `roomMentions` 按「@名字 或 @id」
+  认成员，前端插入的也是 `@名字 `。点名表吃掉了那次回车，就不要再把消息发
+  出去 —— 「回车发送」要认 `event.mbotHandled`。
+- **快捷键**：Ctrl/⌘+K 聚焦搜索、`/`（不在输入框时）聚焦搜索、Ctrl/⌘+Enter
+  发送、Alt+↑/↓ 换机器人、Ctrl+/ 打开说明、Esc 关浮层（先关点名表，再关
+  说明，再关群聊/电脑/列表）。
+- **浮层的开关看状态标志，不看 class**：替身 DOM 的初始 class 和真实页面
+  不一样（那块元素初始没有 `hidden`），只看 class 会把「还没打开过」当成
+  「正开着」。
+- 端点与前端：`hub/internal/botmgmt/conversation_overview.go`、
+  `hub/internal/httpapi/bot_overview_handler.go`、`hub/web/mbot/`；
+  测试：`hub/internal/httpapi/bot_overview_handler_test.go`、
+  `hub/internal/httpapi/testdata/mbot_app_harness.js`。
+
+## 模板软几何：圆角 / 胶囊 / 弧线 / 曲线语言 (corelib/pptx + corelib/docgen)
 
 PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是生成感最强的形状语言。
-现在两套模板共用一套「软几何」词汇：卡片圆角、分割线出胶囊、装饰用弧线。
-**母版个性保留** —— 手绘技术（石墨直角框）、复古扁平（色块剪影）、峰橙动感
-（斜切飘带）、党政红与案卷（金线双框）、瑞士网格（细线克制）仍按原样画硬边，
-因为那些硬边就是它们各自的性格。
+现在两套模板共用一套「软几何」词汇：卡片圆角、分割线出胶囊、装饰用弧线，
+并且把直线语言换成曲线语言 —— 通栏细线改成浅弓弧线、硬斜切色带改成弧形色带、
+方点改成圆点、竖条一律胶囊。
+
+**母版个性保留，但硬边不再是默认语言** —— 手绘技术（石墨角标）、复古扁平（山块剪影）、
+峰橙动感（斜切飘带）、党政红与案卷（金线双框）、瑞士网格（细线克制）仍各自留着一到
+两个硬边锚点，其余容器、连接线与分隔线一律走圆角与曲线。
 
 - **PPT 原语在 `corelib/pptx/write_soft.go`**：`softRect` / `softFrame`（圆角与圆角描边，
   半径用英寸给绝对值，不随形状大小缩放）、`pill` / `softRule` / `softAccent`（胶囊、
-  细线、短色条）、`arcStroke` / `arcCorner` / `arcSweep`（OOXML `arc` 预设，
-  角度走 adj1/adj2，60000 分之一度，屏幕坐标顺时针）、`gradSoftShape`（带圆角的渐变面板）、
-  `curveSeamRight`（跟随圆角面板右缘的接缝线）。
+  细线、短色条）、`arcStroke` / `arcSweep`（OOXML `arc` 预设，角度走 adj1/adj2，
+  60000 分之一度，屏幕坐标顺时针）、`softCurveRule` / `softArchRule`（弓形与拱形分隔线，
+  两端落在基线上、中间起伏）、`softRibbon`（等宽弧形色带，用来替掉硬斜切色块）、
+  `softWedge`（`pie` 预设的扇形）、`softDotRow`（圆点串）、`gradSoftShape`（带圆角的
+  渐变面板）、`curveSeamRight`（跟随圆角面板右缘的接缝线）。
   旧 `roundRect` 已改为走 `softRadiusCard` 绝对半径 —— 之前写死 `adj=8000`，
   宽卡片和窄条的圆角差别巨大。
 - **PPT 的硬边禁令**：`rect` 只留给「本来就是直边」的母版元素（页面边缘的导轨、
-  斜切飘带、石墨框）。**画在圆角卡片上的色条会从圆角处溢出**，所以卡片顶部的色带
+  石墨框）。**画在圆角卡片上的色条会从圆角处溢出**，所以卡片顶部的色带
   一律改成卡片内的短胶囊或圆点（`cardChip` 现在是圆点）。
   `modernCard` 的描边从 `strokeFrame` 换成 `softFrame`，否则直角描边会戳出圆角卡片。
-- **PDF 原语在 `corelib/docgen/style_soft.go`**：`pdfRoundRect` / `pdfPill` / `pdfRoundFrame` /
-  `pdfArc` / `pdfDot`。PDF 侧用 `Polygon` 采样圆角路径（上下左右原点，与
+- **PDF 原语在 `corelib/docgen/style_soft.go`**：`pdfRoundRect` / `pdfPill` / `pdfArc` /
+  `pdfDot` / `pdfCurveRule`（弓形分隔线）/ `pdfRibbon`（弧形色带）/ `pdfBlob`（有机团块）/
+  `pdfDotRow`；描边版的圆角框 `pdfRoundFrame` 放在 `style_cover.go`（`style_soft.go`
+  只提供填充版）。PDF 侧用 `Polygon` 采样圆角路径（左上原点，与
   `coverFill` 同一套坐标系），所以圆角是真正的弧，不是折线近似。
   `splitRulePDF` / `pdfTickRow` / `pdfDotGrid` 全部改胶囊与圆点；
   代码块与引用块的底板（`paintBlockPanel`）改圆角。
+- **胶囊不许压扁**：PPT 的 `pill` 用 `adj=50000`（相对短边），横竖都自动是胶囊；
+  PDF 的 `pdfPill` 必须显式给半径 —— 半径取短边一半，但**宽高照传**。
+  早期版本在 `h > w` 时把 `h` 压成 `w`，引用块左侧的竖条因此变成一个小方点。
+- **出血元素不许圆角**：贴着页面边缘的通栏色带与立柱（rail / sidebar / masthead / band /
+  ribbon / apex / plate）如果直接圆角，会在页面角上啃出白缺口。要么保持直角，
+  要么让形状向页面外溢出（bleed）把圆角推到页面之外，只圆自由端。
 - **弧线的两个渲染器都要过**：PPT 预览走 GoPPT 自己的光栅器，`arc` 预设它支持并按
   adj 画弧（见 `renderArcBorder`），所以 GUI 内预览与 PowerPoint 一致；
-  PDF 侧用 `Polyline` 描圆弧。
+  PDF 侧用 `Polyline` 描圆弧。终点角度收在 359.9°（OOXML 把终点钉在整圈之前）。
+  GoPPT 光栅器只支持 ellipse / roundRect / arc / pie / chevron 等预设 ——
+  `donut` / `blockArc` / `cloud` 预览画不出来，别用。
+- **弧线描边是上游修好的，别把依赖降回去**：GoPPT 的 `arc` 预设此前按段描边，每段端点
+  先 int() 截断再逐段画，一段 1.27px 的长浅弧在预览里走成阶梯，关节还会被合成两次
+  而发珠；上游 r173 改成整条路径按列求解（`drawWuPath` / `strokePolylineAA`），
+  实测墨迹相对解析圆弧的偏离由 1.11px 降到 0.005px；r174 再把宽描边从「逐段画带」
+  改成「整条路径偏移成一条带」（`offsetPolyline`），弧线离开基线处不再收成一根
+  发丝（模板那条 3pt 浅弧的最细一列由 1.00px 回到 4.82px，描边宽 7px）。
+  aicoder 因此把 `go.mod` 钉在
+  `github.com/Vantagics/GoPPT v0.0.0-20261213013016-033127096d02`。
+  **降级依赖会让所有弓形分隔线重新变成阶梯**，所以 `softCurveRule` / `softArchRule`
+  直接用 `arcStroke` 画下半 / 上半椭圆（两端落在基线上、中间起伏），不再退回圆点串。
+  上游只改了 `arc` 预设的描边：闭合轮廓（云标注气泡、圆环、块弧）与自定义几何仍是
+  逐段描边。
+- **PPT 与 PDF 的弓形不是同一条曲线**：矢高一样，形状不一样 —— PPT 侧是 OOXML
+  `arc` 预设能给的椭圆弧（PowerPoint 自己渲染成真弧），PDF 侧 `pdfCurveRule` 走
+  正弦折线（折线在短规则上更平滑，椭圆弧在两端是垂直切线、采样会看出折角）。
+  导出同一份内容到两种格式时，肩部会差不到 1pt，属已知差异。
 - **验证**：改完必须渲染出来看，不要只编译。PPT 用 `pptx.RenderPreview` 导 PNG，
-  PDF 用 `pdftoppm -png` 导图（本机 TeX Live 自带）后再读图核对。
+  PDF 用 `pdftoppm -png` 导图（本机 TeX Live 自带）后再读图核对；
+  通栏元素要放大看页面角有没有白缺口。
   形状与颜色改动不进文字断言，测试只断言文本与结构。
 
+## MBot 网页端（hub/web/mbot）：轮询不重建 DOM、失败有人话、改名有落点 (2026-12-13)
+
+评审与整改记录见 `docs/design/mbot-web-ui-review-zh.md`（18 项问题，本批全修）。
+这一批真正要记住的是下面这几条约定，它们以后改这个页面时会被再次踩到：
+
+- **轮询不许重建 DOM**。会话每 400ms 回来一次，早先的实现用 `replaceWith` 换掉
+  每个气泡、整块重建机器人列表 —— 结果是文字没法选中（每 400ms 被换掉）、入场动画
+  重放、焦点和滚动位置闪。现在气泡带一份签名（`bubbleSignature`），签名不变就
+  **不碰 DOM**；机器人行只改类名和文字，顺序变了才搬节点（搬的是同一个节点）。
+  再改这个页面时，别用「清空重画」来做更新。
+- **原始 JSON 不直接给人看**。设置页原来把接口原样 `JSON.stringify` 甩出来，
+  现在一律拆成「名称 — 值」（`mbotHumanRows` / `mbotHumanValue` / `mbotFieldLabel`），
+  原始数据折进「技术详情」给人查。字段名认得的翻成人话，认不得的保持原样。
+- **失败要有人话**。状态码和枚举码在界面上翻译成一句话（`mbotSendFailureCopy` /
+  `mbotNetworkCopy`），不能把 `DESKTOP_PROXY_MODE_LOCKED` 这种写给机器的串漏出去。
+- **改名要有明确的落点**。群名在群聊头部改（`#room-name`，回车/失焦即 PUT），
+  不再放在发送框里 —— 以前发一条消息就顺手改了群名。机器人名在设置页的卡片里改。
+- **401 是终态**。`dataJSON` 统一识别 401：停掉全部轮询与画面连接、回登录页、
+  说清楚「登录已过期」。页面不能对着一个死掉的会话一直空转。
+- **点击要按设备的坐标系**。手机画面那张截图是按设备分辨率抓的，页面上却缩得更小，
+  直接用 `offsetX/offsetY` 会点到别的位置；`mbotDevicePoint` 负责换算
+  （取不到显示尺寸时回落到原坐标）。
+- **未读是一颗灯**。失焦（不只是标签页隐藏）就算没在看，回来了自动清除；标记画成
+  圆点而不是文字标签 —— 与桌面端「一颗灯只讲一件事」的约定一致。
+- **可切换显示的字段不要用 HTML `hidden` 属性**：UA 的 `[hidden]{display:none}`
+  赢过作者样式，把 class 去掉也显示不出来（本批就踩了一次：群名输入框永远隐身）。
+  一律用 `.hidden` class 切换。
+- **网页端也是日志客户端**。桌面端把本人消息写进共享日志
+  （`guiapp/desktop_bot_conversation.go`），网页端现在也写：条目 id 用回合的
+  `client_message_id`，`client_id` 用 `mbot`。气泡以这个 id 登记
+  （`state.bubbles[botId|id]`），日志回声落在**同一条**气泡上，不会变成两条。
+  重试复用同一个 id —— Hub 认得出是同一回合，不会新开一个。网页端不写日志时，
+  同一账号的桌面端根本看不到网页端发的消息。
+- **轮询失败要退避，并告诉人**。400ms 是正常节奏；Hub 不应答时指数退避
+  （400→800→1600→…→5000ms），会话区顶部挂「连接中断，正在重连…」，
+  恢复后回到正常节奏并撤掉提示。别对着一个死掉的 Hub 每 400ms 敲一次。
+- **每 400ms 都在跑的东西要便宜**：`Intl.Collator` 按语言缓存（构造很贵）；
+  机器人行的 `aria-label` / `data-*` 只在值变了时写（每次写都是一次样式重算）。
+- **新消息只在读者本来就在底部时才把视图拽到底**（`mbotNearBottom`）。读者往上翻
+  历史时被打断，比少一次自动滚动难受得多 —— 群聊线程本来就这么做，主线程原先没有。
+- **窗口失焦不等于标签页隐藏**：切到别的程序时 `visibilitychange` 不触发，未读标记
+  会一直挂着。监听 `window focus`：回到窗口时清未读并刷新机器人列表。
+- **请求挂住不能把按钮永久禁用**：登录请求加 20 秒看门狗，超时放开按钮并说明
+  「网络不通，请再试一次」。
+- 测试：`hub/internal/httpapi/mbot_page_test.go` 的 `TestMbotShippedLogic` 在 Node vm
+  里跑真实的 `mbot-app.js`（harness 在 `testdata/mbot_app_harness.js`），
+  新行为的断言加在那里和那个 harness 里；改前端先跑
+  `go test ./hub/internal/httpapi -run "TestMbot" -count=1`。
+  harness 里要驱动 window 事件时，`windowListeners` 记着（`this.addEventListener`
+  不是空函数了）。
+
+
+## 布宝工作台启动清史 (guiapp)
+
+- 工作台每次启动都是**新会话**：宿主挂载走 `hydrateBubaoChatForLaunch`
+  （`bubaoChat.ts`），存档（`bubao_chat_state.db`）只出借**汇报去重名册
+  （spokenKeys）与序号（lastSeq）**，旧对话、旧画像卡、旧汇报气泡一律不装
+  回来，随后空状态照常防抖落盘 —— 存档彻底翻篇，不可找回。「查看历史消息」
+  归档因此只在单次会话内积累。
+- 旧入口 `hydrateBubaoChatFromBackend`（打 `fromArchive` 标记、撞号重编号、
+  同天画像卡合并）保留给测试与纯读路径，生产唯一调用方是
+  `BubaoWorkbenchHost` 的挂载 effect，且清空发生在画像卡补拉
+  （`BubaoProfileBriefing()`）之前 —— 卡必然落进清空后的 transcript。
+- **水合期到达的行（arrived）是本轮消息，不是历史**：清史分支里它们照常
+  `restoreBubaoChatRow` 补回；`clearedDuringHydration`（用户在水合窗口里手动
+  清屏）仍压过启动档 —— 用户意图优先。
+- `cleared` 在启动档里保持复位：静态欢迎气泡照常可以显示，画像卡到达后
+  自然让位（欢迎气泡只在零消息时渲染）。手动清屏按钮语义不变。
+- 画像卡生成节奏**不变**（每天首次启动重算、同天复用，`bubaoProfileDecideRefresh`
+  + 当日模型闸门）——「新的推荐」由清史后的新会话呈现，不加模型开销。
+- 板面「任务记录」照常显示真实任务清单（进行中的活必须可见）；板面行本身
+  是内存态，启动即空。
+- 测试：`bubaoChat.test.ts` 的「bubaoChat 启动清史」describe（空状态落盘、
+  名册/序号保留、水合期汇报不丢、同键补发不复活、手动清屏仍压过启动档）、
+  `__tests__/bubaoProfileBriefing.test.ts`（旧卡不回来、事件+补拉只落一张、
+  跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
+  上一场的请求不再被 ↑ 召回）。

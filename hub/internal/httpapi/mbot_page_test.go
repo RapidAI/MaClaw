@@ -260,6 +260,45 @@ if (w.mbotSendFailureCopy(503).indexOf("服务器") < 0) throw new Error("send f
 if (w.mbotNetworkCopy(400, "DESKTOP_PROXY_MODE_LOCKED").indexOf("锁定") < 0) throw new Error("network copy");
 if (!w.mbotAway(false, false) || w.mbotAway(false, true)) throw new Error("away");
 if (w.mbotAway(true, true) !== true) throw new Error("hidden away");
+const overviewReq = w.mbotOverviewRequest(7);
+if (overviewReq.url.indexOf("/api/v1/bots/overview") < 0 || overviewReq.url.indexOf("after=7") < 0 || overviewReq.wait > 25) throw new Error("overview " + JSON.stringify(overviewReq));
+if (w.mbotPreviewLine({ role: "user", text: "本人说的" }) !== "我：本人说的") throw new Error("preview line");
+if (w.mbotPreviewLine({ role: "assistant", text: "机器人说的" }) !== "机器人说的") throw new Error("preview line");
+if (w.mbotPreviewLine(null) !== "" || w.mbotPreviewLine({ role: "user" }) !== "") throw new Error("preview line empty");
+if (w.mbotClip("一二三四五", 3) !== "一二三…") throw new Error("clip " + w.mbotClip("一二三四五", 3));
+if (!w.mbotUnread(5, 4) || w.mbotUnread(4, 5) || w.mbotUnread(4, 4)) throw new Error("unread");
+const editWrite = w.mbotEditEntry("bot 1", "m-9", "改过的");
+if (editWrite.method !== "POST" || editWrite.url !== "/api/v1/bots/conversation" || editWrite.body.client_id !== "mbot") throw new Error("edit " + JSON.stringify(editWrite.body));
+if (editWrite.body.entries[0].bot_id !== "bot 1" || editWrite.body.entries[0].id !== "m-9" || editWrite.body.entries[0].patch) throw new Error("edit entry " + JSON.stringify(editWrite.body.entries[0]));
+if (editWrite.body.entries[0].data.content !== "改过的") throw new Error("edit content " + JSON.stringify(editWrite.body.entries[0].data));
+const retractWrite = w.mbotRetractEntry("bot 1", "m-9");
+if (retractWrite.body.entries[0].patch !== true || retractWrite.body.entries[0].data.retracted !== true) throw new Error("retract " + JSON.stringify(retractWrite.body.entries[0]));
+const retractFull = w.mbotRetractEntryFull("bot 1", "m-9", "正文");
+if (retractFull.body.entries[0].patch || retractFull.body.entries[0].data.retracted !== true || retractFull.body.entries[0].data.content !== "正文") throw new Error("retract full " + JSON.stringify(retractFull.body.entries[0]));
+if (w.mbotCanEdit({ role: "user", id: "m-1" }) !== true) throw new Error("can edit");
+if (w.mbotCanEdit({ role: "assistant", id: "m-1" }) || w.mbotCanEdit({ role: "user", id: "" }) || w.mbotCanEdit({ role: "user", id: "m-1", retracted: true }) || w.mbotCanEdit({ role: "user", id: "m-1", failed: true })) throw new Error("can edit guard");
+const mention = w.mbotMentionQuery("你好 @阿", 5);
+if (!mention || mention.query !== "阿" || mention.start !== 3 || mention.end !== 5) throw new Error("mention " + JSON.stringify(mention));
+if (w.mbotMentionQuery("你好 ", 3) !== null) throw new Error("mention without @");
+const insert = w.mbotMentionInsert("你好 @阿", 3, 5, "阿凡提");
+if (insert.text !== "你好 @阿凡提 " || insert.caret !== 8) throw new Error("insert " + JSON.stringify(insert));
+const candidates = w.mbotMentionCandidates("手", [{ id: "b1", name: "手机" }, { id: "b2", name: "Linux机" }]);
+if (candidates.length !== 1 || candidates[0].name !== "手机" || candidates[0].id !== "b1") throw new Error("candidates " + JSON.stringify(candidates));
+if (w.mbotShortcut({ key: "k", ctrlKey: true }, false) !== "search") throw new Error("shortcut search");
+if (w.mbotShortcut({ key: "/" }, false) !== "search") throw new Error("shortcut slash");
+if (w.mbotShortcut({ key: "/" }, true) !== "") throw new Error("shortcut slash while typing");
+if (w.mbotShortcut({ key: "/", ctrlKey: true }, true) !== "help") throw new Error("shortcut help");
+if (w.mbotShortcut({ key: "Enter", ctrlKey: true }, true) !== "send") throw new Error("shortcut send");
+if (w.mbotShortcut({ key: "ArrowDown", altKey: true }, false) !== "next") throw new Error("shortcut next");
+if (w.mbotShortcut({ key: "ArrowUp", altKey: true }, false) !== "prev") throw new Error("shortcut prev");
+if (w.mbotShortcut({ key: "Escape" }, false) !== "escape") throw new Error("shortcut escape");
+if (w.mbotTypingTarget({ target: { tagName: "TEXTAREA" } }) !== true) throw new Error("typing target");
+if (w.mbotTypingTarget({ target: { tagName: "DIV" } }) !== false) throw new Error("typing target");
+if (w.mbotTaskStatusCopy("running") !== "进行中" || w.mbotTaskStatusCopy("Running") !== "进行中") throw new Error("status copy");
+if (w.mbotTaskStatusCopy("succeeded") !== "已完成" || w.mbotTaskStatusCopy("canceled") !== "已取消") throw new Error("status copy");
+if (w.mbotTaskStatusCopy("paused") !== "已暂停" || w.mbotTaskStatusCopy("failed") !== "失败") throw new Error("status copy");
+if (w.mbotTaskStatusCopy("") !== "" || w.mbotTaskStatusCopy("mystery_state") !== "mystery_state") throw new Error("status copy fallback");
+if (w.mbotShortcuts().length < 4) throw new Error("shortcut list");
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
   "var headerBytes = new TextEncoder().encode(header);",
@@ -322,6 +361,15 @@ console.log("PASS");
 		"is-process",
 		"room-name",
 		"login-resend",
+		"mbotOverviewRequest",
+		"mbotEditEntry",
+		"mbotRetractEntry",
+		"mbotMentionQuery",
+		"mbotShortcut",
+		"bot-preview",
+		"msg-actions",
+		"room-mentions",
+		"shortcuts",
 	} {
 		if !strings.Contains(page, need) {
 			t.Fatalf("computer pane does not call %s", need)

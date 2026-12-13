@@ -20,6 +20,7 @@
     // 聚合接口的游标：日志头。人已经看过的序号另记一份。
     overviewHead: 0,
     seenSeq: {},
+    overviewAbort: null,
     rooms: { bot: false, rooms: false, knownTrue: false, failedClosed: false },
     roomId: "",
     roomName: "",
@@ -96,6 +97,10 @@
     window.clearTimeout(state.roomTimer);
     window.clearTimeout(state.featureTimer);
     window.clearTimeout(overviewTimer);
+    if (state.overviewAbort) {
+      state.overviewAbort.abort();
+      state.overviewAbort = null;
+    }
     if (state.conversationAbort) {
       state.conversationAbort.abort();
       state.conversationAbort = null;
@@ -626,6 +631,10 @@
         var field = document.createElement("textarea");
         field.className = "msg-edit-text";
         field.setAttribute("aria-label", "修改这条消息");
+        var hint = document.createElement("p");
+        hint.className = "msg-edit-hint";
+        // 说清楚这条改动的边界：改的是记录，机器人已经按原来那句做过事了。
+        hint.textContent = "改的是这条记录，机器人已经按原来那句做过事了，不会重发。";
         var note = document.createElement("p");
         note.className = "msg-edit-note";
         var save = document.createElement("button");
@@ -641,10 +650,14 @@
           rec.editing = false;
           renderMessageTools(rec, rec.row);
         });
+        var actions = document.createElement("div");
+        actions.className = "msg-edit-actions";
+        actions.appendChild(save);
+        actions.appendChild(cancel);
         editor.appendChild(field);
+        editor.appendChild(hint);
         editor.appendChild(note);
-        editor.appendChild(save);
-        editor.appendChild(cancel);
+        editor.appendChild(actions);
         rec.parts.editor = editor;
         rec.parts.editField = field;
         rec.parts.editNote = note;
@@ -907,7 +920,9 @@
         form.requestSubmit();
         return;
       }
-      form.dispatchEvent(new Event("submit", { cancelable: true }));
+      if (typeof form.dispatchEvent === "function" && typeof Event === "function") {
+        form.dispatchEvent(new Event("submit", { cancelable: true }));
+      }
     });
   }
   bindEnterToSend($("composer-text"), $("composer"));
@@ -1006,9 +1021,17 @@
   function pollOverview() {
     window.clearTimeout(overviewTimer);
     var gen = ++overviewGen;
+    // 上一次那个长轮询要掐掉：重新登录或会话过期之后，不能留一个悬空的
+    // 25 秒请求在 hub 上挂着。
+    if (state.overviewAbort) {
+      state.overviewAbort.abort();
+      state.overviewAbort = null;
+    }
     if (!mbotShouldPoll(hiddenFor())) return;
     var request = mbotOverviewRequest(state.overviewHead);
-    dataJSON(request.url, null, "GET").then(function (res) {
+    var controller = new AbortController();
+    state.overviewAbort = controller;
+    dataJSON(request.url, null, "GET", { signal: controller.signal }).then(function (res) {
       if (gen !== overviewGen || state.expired) return;
       overviewFailures = 0;
       var page = res.data || {};
@@ -1944,6 +1967,8 @@
   // Ctrl+Enter：把当前这个输入框里的东西发出去。
   function sendFromShortcut() {
     if (state.roomsOpen) {
+      // 空的不发：否则一次误按就会凭空建一个空群。
+      if (!$("room-text").value.trim()) return;
       submitRoomMessage();
       return;
     }

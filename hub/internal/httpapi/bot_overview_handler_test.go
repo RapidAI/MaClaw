@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 )
@@ -101,6 +103,33 @@ func TestBotOverviewRouteListsTheLastLineOfEveryRobot(t *testing.T) {
 	items, _ = out["items"].([]any)
 	if len(items) != 2 {
 		t.Fatalf("stale cursor items %v", out)
+	}
+}
+
+// The list does not spin: with a cursor the hub already knows about, the
+// request waits for a new message instead of coming back empty right away.
+func TestBotOverviewRouteWaitsForANewMessage(t *testing.T) {
+	mux := mbotOverviewRouter(t, mbotOverviewSettings(), convAuth{"tok-alice": "alice"})
+	code, out := mbotOverviewCall(t, mux, http.MethodPost, "/api/v1/bots/conversation", "tok-alice", map[string]any{
+		"client_id": "client-A",
+		"entries":   []map[string]any{{"bot_id": "bot_a", "id": "m-1", "kind": "message", "data": map[string]any{"role": "user", "content": "在的"}}},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("write %d %v", code, out)
+	}
+	head, _ := out["head"].(float64)
+	start := time.Now()
+	code, out = mbotOverviewCall(t, mux, http.MethodGet, "/api/v1/bots/overview?after="+strconv.FormatInt(int64(head), 10)+"&wait=1", "tok-alice", nil)
+	waited := time.Since(start)
+	if code != http.StatusOK {
+		t.Fatalf("overview %d %v", code, out)
+	}
+	if waited < 900*time.Millisecond {
+		t.Fatalf("the request did not wait for a new message (%v)", waited)
+	}
+	items, _ := out["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("the held request lost the list %v", out)
 	}
 }
 

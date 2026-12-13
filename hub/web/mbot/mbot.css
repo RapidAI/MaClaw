@@ -1141,6 +1141,7 @@ button.msg-more:hover { background: var(--primary-soft); color: var(--primary); 
 .msg-menu-item.danger { color: var(--danger); }
 .msg-menu-item.danger:hover { background: var(--danger-soft); }
 .msg-edit { display: grid; gap: 8px; margin-top: 8px; }
+.msg-edit-actions { display: flex; gap: 8px; }
 .msg-edit-text {
   width: 100%;
   min-height: 64px;
@@ -1156,6 +1157,17 @@ button.msg-more:hover { background: var(--primary-soft); color: var(--primary); 
 .msg-edit-note { margin: 0; min-height: 1em; font-size: 12px; color: var(--danger); }
 .msg-edit .ghost { padding: 8px 14px; }
 .msg-edit .primary { padding: 8px 16px; justify-self: start; }
+/* 编辑框常常长在本人那条蓝色气泡里，字和按钮要换成亮色才看得清。 */
+.bubble.mine .msg-edit-hint { color: rgba(255, 255, 255, 0.85); }
+.bubble.mine .msg-edit-note { color: #ffd8d5; }
+.bubble.mine .msg-edit .ghost { color: #fff; border-color: rgba(255, 255, 255, 0.55); }
+.bubble.mine .msg-edit .ghost:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.bubble.mine .msg-edit .primary {
+  background: #fff;
+  color: var(--primary-strong);
+  box-shadow: none;
+}
+.bubble.mine .msg-edit .primary:hover { filter: none; background: #fff; }
 
 /* 撤掉的消息：这一行还在，字不在了。 */
 .bubble.is-retracted .bubble-body { color: var(--faint); font-style: italic; }

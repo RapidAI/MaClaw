@@ -167,7 +167,9 @@ func (s *Service) ReadBotOverview(ctx context.Context, tenantID, userID string, 
 		items := s.convOverviewItems(&rec, userID, lg)
 		wake := lg.wake
 		h.mu.Unlock()
-		if reset || after == 0 || head > after || wait <= 0 || !time.Now().Before(deadline) {
+		// 日志动过了就立刻回；没动就挂住，等有人写新消息。
+		// （第一次来时 after=0：日志是空的也一样等，反正没什么可显示。）
+		if reset || head > after || wait <= 0 || !time.Now().Before(deadline) {
 			return BotOverview{Items: items, Head: head, Reset: reset}, nil
 		}
 		left := time.Until(deadline)
