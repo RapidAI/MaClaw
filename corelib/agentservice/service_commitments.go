@@ -287,23 +287,51 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 // condition and continues the duty when the machine is back.
 const CommitmentBlockerRecheckReason = "blocker_recheck"
 
-// commitmentMachineRecheckDelay is how long the first check of a machine
-// condition waits. The machine comes back on its own schedule, so the first
-// check is soon and the later ones spread out.
-const commitmentMachineRecheckDelay = 2 * time.Minute
-
-// commitmentMachineBlockers are the blocker classes that name a machine
+// commitmentMachineBlockers are the blocker KINDS that name a machine
 // condition: the thing that has to come back may come back on its own.
 //
 // A person cannot wake a machine that is asleep by typing, and a duty parked
 // on such a blocker used to wait for their words (2026-12-13: the Mac mini
 // training sat on 「waiting for your answer」 for hours while the machine it
-// needed came back on its own). These classes park the duty on a wait the
-// duty can check itself.
+// needed came back on its own). These kinds park the duty on a wait the duty
+// can check itself.
+//
+// The keys are KINDS, not failure classes. What a finished run carries in
+// outcome_blocker is the kind the person reads: desktopBlockerKind maps the
+// class person_machine_unreachable to the kind person_machine. A map keyed
+// by class therefore matched nothing in production, so the machine wait
+// never actually happened (2026-12-13).
+//
+// person_machine is the only kind here. It is the one whose condition can be
+// checked on the route the work would take — the person's own computer. The
+// bot's own desktop being unavailable (kind computer) needs an admin action
+// (move the bot to a node with a desktop service) that no self-check can
+// deliver, so it stays a person wait.
 var commitmentMachineBlockers = map[string]bool{
-	"person_machine_unreachable": true,
-	"desktop_unavailable":        true,
+	"person_machine": true,
 }
+
+// CommitmentMachineTargetKey is the run metadata key that names the machine
+// a duty could not reach.
+//
+// The check asks the person's own computer about exactly that address, so a
+// duty is only woken when the machine is really back instead of when the
+// route happens to be up.
+const CommitmentMachineTargetKey = "outcome_machine_target"
+
+// CommitmentMachineWaitMaxAttempts is how many times a duty checks a machine
+// condition before it asks the person.
+//
+// The count is durable and never restarts: a duty that woke up, found the
+// machine still away and went back to sleep must not begin the countdown
+// again, or it checks itself every couple of minutes for as long as the
+// machine is off (2026-12-13: the same report pasted into the chat over and
+// over).
+const CommitmentMachineWaitMaxAttempts = 4
+
+// commitmentEventMachineCheck is the event that records one scheduled
+// self-check of a machine condition. Its count is the countdown.
+const commitmentEventMachineCheck = "machine_check_scheduled"
 
 // parkMachineConditionCommitment moves a duty that is waiting on a machine
 // onto the wait it can check itself, and plans the first check.
@@ -336,19 +364,95 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 		return
 	}
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	target := strings.TrimSpace(run.Metadata[CommitmentMachineTargetKey])
+	attempt, planned, err := s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)
+	if err != nil {
+		log.Printf("[commitment] machine wait schedule commitment=%s failed: %v", c.ID, err)
+		return
+	}
+	if !planned {
+		// The duty already used up its checks: the person is asked
+		// instead of the duty checking itself for good.
+		if err := s.FallbackCommitmentToPerson(ctx, c.ID, ""); err != nil {
+			log.Printf("[commitment] machine wait fallback commitment=%s failed: %v", c.ID, err)
+		}
+		return
+	}
+	log.Printf("[commitment] machine wait planned commitment=%s blocker=%s attempt=%d", c.ID, blocker, attempt)
+	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_started", "maclawsrv", `{"blocker":`+quoteJSON(blocker)+`}`)
+}
+
+// ScheduleMachineCheck plans the next self-check of a machine condition.
+//
+// The duty checks itself: the machine it needs may come back on its own, and
+// nobody has to say anything. The check travels the person's own computer,
+// because a cloud machine can never see a private address — a check from
+// the cloud would say the opposite of the truth.
+//
+// The count of checks already made is durable and never restarts, so the
+// countdown toward asking the person survives the duty waking up, failing
+// again and parking once more.
+func (s *Service) ScheduleMachineCheck(ctx context.Context, commitmentID, blocker, instanceID, target string) (int, bool, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return 0, false, fmt.Errorf("commitment store is unavailable")
+	}
+	commitmentID = strings.TrimSpace(commitmentID)
+	prior, err := db.CountCommitmentEvents(ctx, commitmentID, commitmentEventMachineCheck)
+	if err != nil {
+		return 0, false, err
+	}
+	attempt := prior + 1
+	if attempt > CommitmentMachineWaitMaxAttempts {
+		// The duty used up its checks: the caller asks the person.
+		return attempt, false, nil
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return attempt, false, err
+	}
 	payload, _ := json.Marshal(map[string]string{
-		"blocker":     blocker,
-		"attempt":     "1",
-		"instance_id": instanceID,
+		"blocker":     strings.TrimSpace(blocker),
+		"attempt":     strconv.Itoa(attempt),
+		"instance_id": strings.TrimSpace(instanceID),
 		"tenant_id":   c.TenantID,
 		"user_id":     c.UserID,
 		"session_id":  c.SessionID,
+		"target":      strings.TrimSpace(target),
 	})
-	fireKey := c.ID + ":blocker-recheck:1"
-	if s.EnsureCommitmentWakeup(ctx, c.ID, fireKey, CommitmentBlockerRecheckReason, string(payload), time.Now().UTC().Add(commitmentMachineRecheckDelay)) {
-		log.Printf("[commitment] machine wait planned commitment=%s blocker=%s", c.ID, blocker)
+	fireKey := commitmentID + ":blocker-recheck:" + strconv.Itoa(attempt)
+	delay := commitmentMachineFirstCheckDelay
+	if prior > 0 {
+		delay = commitmentMachineRecheckDelay(attempt)
 	}
-	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_started", "maclawsrv", `{"blocker":`+quoteJSON(blocker)+`}`)
+	if _, created, err := db.EnsureWakeup(ctx, commitmentID, fireKey, CommitmentBlockerRecheckReason, string(payload), time.Now().UTC().Add(delay)); err != nil {
+		return attempt, false, err
+	} else if !created {
+		// The check is already planned under this fire key: it is
+		// planned, but it is not a new check to count.
+		return attempt, true, nil
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, commitmentEventMachineCheck, "maclawsrv", `{"attempt":`+strconv.Itoa(attempt)+`,"blocker":`+quoteJSON(blocker)+`}`)
+	return attempt, true, nil
+}
+
+// commitmentMachineFirstCheckDelay is how long the first check waits. The
+// machine may well have come back while the duty was failing, so the first
+// check is soon.
+const commitmentMachineFirstCheckDelay = 2 * time.Minute
+
+// commitmentMachineRecheckDelay spaces the later checks out: the machine may
+// come back in a minute or in an hour, and checking every minute for an
+// hour spends the duty's budget on waiting.
+func commitmentMachineRecheckDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 2:
+		return 3 * time.Minute
+	case attempt == 3:
+		return 8 * time.Minute
+	default:
+		return 20 * time.Minute
+	}
 }
 
 // ResumeCommitmentAfterConditionCleared continues a duty whose machine

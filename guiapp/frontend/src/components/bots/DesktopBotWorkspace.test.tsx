@@ -4738,6 +4738,11 @@ describe('DesktopBotWorkspace', () => {
                 commitment_next_action: '等待定时唤醒后继续', commitment_next_wake_at: '2026-11-15T01:00:00Z', commitment_wake_reason: 'schedule_timer',
                 started_at: '2026-11-14T13:32:00Z',
             },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '在 Mac mini 上训练',
+                commitment_id: 'cmt_machine', commitment_status: 'waiting', commitment_wait_reason: 'recheck',
+                commitment_next_action: 'waiting for the machine to come back', started_at: '2026-11-14T13:40:00Z',
+            },
         ]);
         renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
         fireEvent.click(await screen.findByText('Bot 2'));
@@ -4745,7 +4750,7 @@ describe('DesktopBotWorkspace', () => {
         fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
 
         const taskRows = await screen.findAllByTestId('desktop-bot-task-row');
-        expect(taskRows).toHaveLength(6);
+        expect(taskRows).toHaveLength(7);
         expect(within(taskRows[0]).getByText('进行中').className).toContain('is-live');
         expect(within(taskRows[0]).getByText(/优先级 10 · 开始 10-22 15:05/)).toBeTruthy();
         expect(within(taskRows[0]).getByText('继续整理正文')).toBeTruthy();
@@ -4756,6 +4761,12 @@ describe('DesktopBotWorkspace', () => {
         expect(within(taskRows[3]).getByText('已暂停').className).toContain('is-muted');
         expect(within(taskRows[5]).getByText('等待定时唤醒').className).toContain('is-waiting');
         expect(within(taskRows[5]).getByText(/开始 11-14 21:32 · 下次唤醒 11-15 09:00/)).toBeTruthy();
+        // A duty that waits for a machine says so: it is not waiting for
+        // the person, and it is not a plain unknown wait.
+        expect(within(taskRows[6]).getByText('等机器回来').className).toContain('is-waiting');
+        // Its next action names the wait, not a piece of work: it must
+        // not stand in as the step.
+        expect(screen.queryByText('waiting for the machine to come back')).toBeNull();
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-pause-cmt_run'));
         await waitFor(() => expect(pauseCommitment).toHaveBeenCalledWith('bot_1', 'cmt_run'));

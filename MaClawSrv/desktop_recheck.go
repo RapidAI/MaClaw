@@ -23,54 +23,95 @@ import (
 // itself; it does not wait for the person to type.
 const desktopMachineConditionClass = "person_machine_unreachable"
 
-// desktopPrivateAddressRe finds an address on the person's own network.
-var desktopPrivateAddressRe = regexp.MustCompile(`(?:^|[^0-9])(?:10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3})(?:[^0-9]|$)`)
-
-// desktopMachineConditionForStep names the machine condition a failed step
-// ran into, or "".
+// desktopPrivateTargetRe finds an address on the person's own network and,
+// when the text carries one, its port.
 //
-// A cloud desktop is a public machine: it can never open 192.168.x.x or
-// 10.x on the person's own network by itself. A step that times out on a
-// private address therefore says the probe took the wrong route, not that
-// the machine at the other end is off — the private network is only
-// reachable through the relay in the person's own computer.
+// A cloud desktop is a public machine: it can never open 192.168.x.x or 10.x
+// on the person's own network by itself. A step that times out on a private
+// address therefore says the probe took the wrong route, not that the
+// machine at the other end is off — the private network is only reachable
+// through the relay in the person's own computer.
 //
 // (2026-12-13: the Mac mini training probed 192.168.1.155 straight from the
 // cloud, read the timeout as "the machine did not answer", and parked the
 // task on the person's words while the relay tunnel to that same machine sat
 // open on their Windows box.)
-func desktopMachineConditionForStep(action, out string) string {
+var desktopPrivateTargetRe = regexp.MustCompile(`(?:^|[^0-9])((?:10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}))(?::([0-9]{1,5}))?(?:[^0-9]|$)`)
+
+// desktopTargetPortRe names the port in words: "connect to host 192.168.1.155
+// port 22". The word boundary keeps "report 22" from being read as a port.
+var desktopTargetPortRe = regexp.MustCompile(`\bport[ =:]+([0-9]{1,5})`)
+
+// desktopMachineConditionForStep names the machine condition a failed step
+// ran into, and the machine it was about.
+//
+// The address matters as much as the condition: the check that comes later
+// asks the person's own computer whether that exact machine is back, so the
+// duty is only woken when the machine really answers.
+func desktopMachineConditionForStep(action, out string, err error) (string, string) {
 	if strings.TrimSpace(action) != "bash" {
-		return ""
+		return "", ""
 	}
-	if !desktopPrivateAddressRe.MatchString(out) {
-		return ""
+	text := out
+	if err != nil {
+		text = text + "\n" + err.Error()
 	}
-	low := strings.ToLower(out)
+	low := strings.ToLower(text)
+	hit := false
 	for _, word := range []string{"timeout", "timed out", "unreachable", "no route", "not reachable", "超时", "不可达"} {
 		if strings.Contains(low, word) {
-			return desktopMachineConditionClass
+			hit = true
+			break
 		}
 	}
-	return ""
+	if !hit {
+		return "", ""
+	}
+	host, port := desktopMachineConditionTarget(text)
+	if host == "" {
+		return "", ""
+	}
+	target := host
+	if port > 0 {
+		target = host + ":" + strconv.Itoa(port)
+	}
+	return desktopMachineConditionClass, target
 }
 
-// desktopRecheckMaxAttempts is how many times a duty re-checks a machine
-// condition before it asks the person.
-//
-// The machine may well come back on its own and each check is cheap. But a
-// duty that checks forever is a duty nobody is watching, so after a few
-// tries the person is asked and the duty waits for their words.
-const desktopRecheckMaxAttempts = 4
+// desktopMachineConditionTarget reads the private address a step was about.
+func desktopMachineConditionTarget(text string) (string, int) {
+	loc := desktopPrivateTargetRe.FindStringSubmatch(text)
+	if len(loc) < 2 || loc[1] == "" {
+		return "", 0
+	}
+	host := loc[1]
+	port := 0
+	if len(loc) > 2 && loc[2] != "" {
+		port, _ = strconv.Atoi(loc[2])
+	} else if at := strings.Index(text, host); at >= 0 {
+		tail := text[at+len(host):]
+		if len(tail) > 120 {
+			tail = tail[:120]
+		}
+		if m := desktopTargetPortRe.FindStringSubmatch(tail); m != nil {
+			port, _ = strconv.Atoi(m[1])
+		}
+	}
+	return host, port
+}
 
-// desktopRecheckPayload is what a machine-condition check needs to know.
-type desktopRecheckPayload struct {
-	Blocker    string `json:"blocker"`
-	Attempt    string `json:"attempt"`
-	InstanceID string `json:"instance_id"`
-	TenantID   string `json:"tenant_id"`
-	UserID     string `json:"user_id"`
-	SessionID  string `json:"session_id"`
+// desktopTargetHostPort reads the address the duty recorded.
+func desktopTargetHostPort(target string) (string, int) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", 0
+	}
+	if at := strings.LastIndex(target, ":"); at > 0 {
+		if port, err := strconv.Atoi(target[at+1:]); err == nil {
+			return target[:at], port
+		}
+	}
+	return target, 0
 }
 
 // installDesktopBlockerRecheckClock handles the machine-condition wakeup.
@@ -105,47 +146,43 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,
 	}
 	var payload desktopRecheckPayload
 	_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
-	attempt := 1
-	if n, err := strconv.Atoi(strings.TrimSpace(payload.Attempt)); err == nil && n > 0 {
-		attempt = n
-	}
 	cleared, detail := desktopMachineConditionCleared(ctx, c, payload)
 	if cleared {
-		log.Printf("[desktop-recheck] machine is back commitment=%s blocker=%s attempt=%d", c.ID, payload.Blocker, attempt)
+		log.Printf("[desktop-recheck] machine is back commitment=%s blocker=%s", c.ID, payload.Blocker)
 		return svc.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "刚才那台机器现在能连上了，接着做。")
 	}
-	if attempt >= desktopRecheckMaxAttempts {
-		log.Printf("[desktop-recheck] giving up commitment=%s blocker=%s attempts=%d detail=%s", c.ID, payload.Blocker, attempt, detail)
+	attempt, planned, err := svc.ScheduleMachineCheck(ctx, c.ID, payload.Blocker, payload.InstanceID, payload.Target)
+	if err != nil {
+		log.Printf("[desktop-recheck] schedule commitment=%s failed: %v", c.ID, err)
+		return err
+	}
+	if !planned {
+		log.Printf("[desktop-recheck] giving up commitment=%s blocker=%s detail=%s", c.ID, payload.Blocker, detail)
 		return svc.FallbackCommitmentToPerson(ctx, c.ID, "我一直没能连上那台机器（"+detail+"）。你确认一下它开着、和你这台电脑在同一个网段，我就接着做。")
 	}
-	next := attempt + 1
-	payload.Attempt = strconv.Itoa(next)
-	body, _ := json.Marshal(payload)
-	fireKey := c.ID + ":blocker-recheck:" + strconv.Itoa(next)
-	svc.EnsureCommitmentWakeup(ctx, c.ID, fireKey, agentservice.CommitmentBlockerRecheckReason, string(body), time.Now().UTC().Add(desktopRecheckDelay(attempt)))
+	log.Printf("[desktop-recheck] still waiting commitment=%s blocker=%s attempt=%d detail=%s", c.ID, payload.Blocker, attempt, detail)
 	return nil
 }
 
-// desktopRecheckDelay spaces the checks out: the machine may come back in a
-// minute or in an hour, and checking every minute for an hour spends the
-// duty's budget on waiting.
-func desktopRecheckDelay(attempt int) time.Duration {
-	switch {
-	case attempt <= 1:
-		return 3 * time.Minute
-	case attempt == 2:
-		return 8 * time.Minute
-	default:
-		return 20 * time.Minute
-	}
+// desktopRecheckPayload is what a machine-condition check needs to know.
+type desktopRecheckPayload struct {
+	Blocker    string `json:"blocker"`
+	Attempt    string `json:"attempt"`
+	InstanceID string `json:"instance_id"`
+	TenantID   string `json:"tenant_id"`
+	UserID     string `json:"user_id"`
+	SessionID  string `json:"session_id"`
+	Target     string `json:"target"`
 }
 
-// desktopMachineConditionCleared asks the person's own computer whether the
-// machine the duty needs is there.
+// desktopMachineConditionCleared asks whether the machine the duty needs is
+// really back.
 //
-// The relay is the only route that can see the person's network, so the
-// check asks it. A computer that answers is a machine that may be back; the
-// duty continues and finds out for itself.
+// The check travels the person's own computers, because a cloud machine can
+// never see a private address. When the duty recorded the address it was
+// about, the question is exact: can one of those computers dial that
+// address? Only a real dial answers it. Without an address the weaker
+// question is asked — is the person's computer there at all.
 func desktopMachineConditionCleared(ctx context.Context, c agentservice.Commitment, payload desktopRecheckPayload) (bool, string) {
 	scope := agentruntime.Scope{
 		TenantID:   c.TenantID,
@@ -153,13 +190,36 @@ func desktopMachineConditionCleared(ctx context.Context, c agentservice.Commitme
 		InstanceID: strings.TrimSpace(payload.InstanceID),
 		SessionID:  c.SessionID,
 	}
-	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	if _, err := localRelayCall(rctx, scope, "status", nil); err != nil {
+	host, port := desktopTargetHostPort(payload.Target)
+	if host == "" {
+		if _, err := localRelayCall(rctx, scope, "status", nil); err != nil {
+			if localrelay.CodeOf(err) == localrelay.CodeOffline {
+				return false, "你的电脑现在还没连上"
+			}
+			return false, strings.TrimSpace(err.Error())
+		}
+		return true, ""
+	}
+	if port <= 0 {
+		port = 22
+	}
+	// The person may have several computers on different networks, so
+	// every one of them is asked: the machine is back when one of them
+	// can reach it. A computer that cannot reach it does not hold the
+	// duty back when another one can.
+	report, err := localRelayFindHost(rctx, scope, map[string]any{"host": host, "port": port})
+	if err != nil {
 		if localrelay.CodeOf(err) == localrelay.CodeOffline {
 			return false, "你的电脑现在还没连上"
 		}
 		return false, strings.TrimSpace(err.Error())
 	}
-	return true, ""
+	for _, line := range strings.Split(report, "\n") {
+		if strings.Contains(line, "CAN REACH") {
+			return true, ""
+		}
+	}
+	return false, "那台机器现在还连不上"
 }
