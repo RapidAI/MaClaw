@@ -2,7 +2,9 @@ package agentservice
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,8 +14,8 @@ import (
 
 // A duty that is blocked on a machine condition must wait for the machine,
 // not for the person's words: a machine can come back on its own, and a
-// person cannot wake it by typing (2026-12-13: the Mac mini training sat on
-// 「waiting for your answer」 while the machine it needed came back).
+// person cannot wake it by typing (2026-12-13: the Mac mini training sat
+// on 「waiting for your answer」 while the machine it needed came back).
 func TestMachineConditionParksTheDutyOnItsOwnCheck(t *testing.T) {
 	ctx := context.Background()
 	store, svc, p, inst, sess := newMachineWaitFixture(t)
@@ -27,7 +29,11 @@ func TestMachineConditionParksTheDutyOnItsOwnCheck(t *testing.T) {
 		InstanceID: inst.ID,
 		SessionID:  sess.ID,
 		Status:     RunStatusPaused,
-		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine_unreachable"},
+		Metadata: map[string]string{
+			TaskOutcomeKey:             TaskOutcomeBlocked,
+			"outcome_blocker":          "person_machine",
+			CommitmentMachineTargetKey: "192.168.1.155:22",
+		},
 	}
 	svc.parkMachineConditionCommitment(store, lease, run)
 
@@ -51,6 +57,122 @@ func TestMachineConditionParksTheDutyOnItsOwnCheck(t *testing.T) {
 	if checks != 1 {
 		t.Fatalf("planned checks = %d, want 1: the duty checks itself", checks)
 	}
+	// The check has to know which machine to ask about: without the
+	// address it can only ask whether the person's computer is there.
+	var payload string
+	if err := store.db.QueryRow("SELECT payload_json FROM wakeups WHERE commitment_id=? AND reason=?", c.ID, CommitmentBlockerRecheckReason).Scan(&payload); err != nil {
+		t.Fatalf("read the wakeup payload: %v", err)
+	}
+	var body map[string]string
+	if err := json.Unmarshal([]byte(payload), &body); err != nil {
+		t.Fatalf("decode the wakeup payload: %v", err)
+	}
+	if body["target"] != "192.168.1.155:22" {
+		t.Fatalf("target = %q, want the machine the duty could not reach", body["target"])
+	}
+	if body["blocker"] != "person_machine" {
+		t.Fatalf("blocker = %q, want the kind the run carried", body["blocker"])
+	}
+}
+
+// What a finished run carries in outcome_blocker is the KIND the person
+// reads, not the failure class the host classified internally. A map keyed
+// by class matched nothing in production, so the machine wait never
+// happened (2026-12-13).
+func TestMachineWaitNeedsTheBlockerKindNotTheClass(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+
+	lease := WorkerLease{LeaseID: "lease_class", CommitmentID: c.ID, RunID: "run_class", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{
+		ID:         "run_class",
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		SessionID:  sess.ID,
+		Status:     RunStatusPaused,
+		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine_unreachable"},
+	}
+	svc.parkMachineConditionCommitment(store, lease, run)
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.WaitReason != CommitmentWaitUserInput {
+		t.Fatalf("wait reason = %q, want the person wait to stay", got.WaitReason)
+	}
+}
+
+// The countdown toward asking the person must not restart: a duty that woke
+// up, found the machine still away and parked again keeps counting, or it
+// checks itself every couple of minutes for as long as the machine is off
+// (2026-12-13: the same report pasted into the chat over and over).
+func TestMachineCheckCountdownSurvivesAnotherPark(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+
+	park := func(runID string) {
+		t.Helper()
+		if _, err := store.db.Exec("UPDATE commitments SET status=?,wait_reason=? WHERE id=?", CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+			t.Fatalf("project the run's wait: %v", err)
+		}
+		lease := WorkerLease{LeaseID: "lease_" + runID, CommitmentID: c.ID, RunID: runID, ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+		run := &Run{
+			ID:         runID,
+			TenantID:   p.TenantID,
+			UserID:     p.UserID,
+			InstanceID: inst.ID,
+			SessionID:  sess.ID,
+			Status:     RunStatusPaused,
+			Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine"},
+		}
+		svc.parkMachineConditionCommitment(store, lease, run)
+	}
+
+	for i := 1; i <= CommitmentMachineWaitMaxAttempts; i++ {
+		park("run_machine_" + strconv.Itoa(i))
+	}
+	attempts := []string{}
+	rows, err := store.db.Query("SELECT payload_json FROM wakeups WHERE commitment_id=? AND reason=? ORDER BY wake_at ASC", c.ID, CommitmentBlockerRecheckReason)
+	if err != nil {
+		t.Fatalf("read the wakeups: %v", err)
+	}
+	for rows.Next() {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
+			t.Fatalf("read a wakeup: %v", err)
+		}
+		var body map[string]string
+		if err := json.Unmarshal([]byte(payload), &body); err != nil {
+			t.Fatalf("decode a wakeup: %v", err)
+		}
+		attempts = append(attempts, body["attempt"])
+	}
+	rows.Close()
+	want := []string{"1", "2", "3", "4"}
+	if strings.Join(attempts, ",") != strings.Join(want, ",") {
+		t.Fatalf("check numbers = %v, want %v: the countdown must not restart", attempts, want)
+	}
+
+	// One park too many: the duty asks the person instead of checking
+	// itself for good.
+	park("run_machine_last")
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.WaitReason != CommitmentWaitUserInput {
+		t.Fatalf("wait reason = %q, want the person asked after the checks ran out", got.WaitReason)
+	}
+	var checks int
+	if err := store.db.QueryRow("SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=?", c.ID, CommitmentBlockerRecheckReason).Scan(&checks); err != nil {
+		t.Fatalf("count wakeups: %v", err)
+	}
+	if checks != CommitmentMachineWaitMaxAttempts {
+		t.Fatalf("planned checks = %d, want %d", checks, CommitmentMachineWaitMaxAttempts)
+	}
 }
 
 // A duty parked on a machine condition that stays away for too long asks the
@@ -68,7 +190,7 @@ func TestMachineWaitFallsBackToThePerson(t *testing.T) {
 		InstanceID: inst.ID,
 		SessionID:  sess.ID,
 		Status:     RunStatusPaused,
-		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine_unreachable"},
+		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine"},
 	}
 	svc.parkMachineConditionCommitment(store, lease, run)
 	if err := svc.FallbackCommitmentToPerson(ctx, c.ID, "你确认一下那台机器开着"); err != nil {
@@ -101,7 +223,7 @@ func TestMachineWaitContinuesWhenTheMachineIsBack(t *testing.T) {
 		InstanceID: inst.ID,
 		SessionID:  sess.ID,
 		Status:     RunStatusPaused,
-		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine_unreachable"},
+		Metadata:   map[string]string{TaskOutcomeKey: TaskOutcomeBlocked, "outcome_blocker": "person_machine"},
 	}
 	svc.parkMachineConditionCommitment(store, lease, run)
 	if err := svc.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "刚才那台机器现在能连上了，接着做。"); err != nil {
@@ -116,8 +238,8 @@ func TestMachineWaitContinuesWhenTheMachineIsBack(t *testing.T) {
 	}
 }
 
-// A duty that waits for a person stays a person wait: the machine classes
-// are the only ones that move.
+// A duty that waits for a person stays a person wait: the machine kinds are
+// the only ones that move.
 func TestPersonWaitIsNotTurnedIntoAMachineWait(t *testing.T) {
 	ctx := context.Background()
 	store, svc, p, inst, sess := newMachineWaitFixture(t)

@@ -2080,6 +2080,20 @@ func (s *SQLiteStore) ListCommitmentEvents(ctx context.Context, commitmentID str
 	return out, rows.Err()
 }
 
+// CountCommitmentEvents counts the events of one type on a duty.
+//
+// The count is durable state: a duty that parked on a machine condition has
+// to remember how many times it already checked, or every cycle starts the
+// countdown again and the duty checks itself forever.
+func (s *SQLiteStore) CountCommitmentEvents(ctx context.Context, commitmentID, typ string) (int, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type=?`, strings.TrimSpace(commitmentID), strings.TrimSpace(typ)).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
 func (s *SQLiteStore) ListCommitmentsForUser(ctx context.Context, tenantID, userID string, limit int) ([]Commitment, error) {
 	if limit <= 0 {
 		limit = 100

@@ -1399,7 +1399,11 @@ function taskAskKey(text: string): string {
 function taskStepText(row: DesktopBotActiveRunRow): string {
     const wait = (row.commitment_wait_reason || '').trim();
     const waitsOnPerson = wait === 'user_input' || wait === 'manual_review';
-    const candidates = waitsOnPerson
+    // A duty that waits for a machine waits for a check it runs itself:
+    // its next action names that wait, not a piece of work, so it is no
+    // more a step than a person's answer is.
+    const waitsWithoutWork = waitsOnPerson || wait === 'recheck';
+    const candidates = waitsWithoutWork
         ? [row.step, row.next_step]
         : [row.step, row.commitment_next_action, row.next_step];
     for (const candidate of candidates) {
@@ -1416,6 +1420,7 @@ function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang
     if (!status) return fallback;
     if (status === 'waiting') {
         if (wait === 'user_input' || wait === 'manual_review') return localizeText(lang, 'Waiting for your answer', '等待回复', '等待回覆');
+        if (wait === 'recheck') return localizeText(lang, 'Waiting for the machine', '等机器回来', '等機器回來');
         if (wait === 'user_pause') return localizeText(lang, 'Paused by you', '已暂停', '已暫停');
         if (wait === 'external_job') return localizeText(lang, 'Waiting for external job', '等待外部任务', '等待外部任務');
         if (wait === 'timer') return localizeText(lang, 'Waiting for timer', '等待定时唤醒', '等待定時喚醒');
@@ -1442,7 +1447,7 @@ function commitmentTaskTone(row: DesktopBotActiveRunRow, opts: { queued: boolean
     const wait = (row.commitment_wait_reason || '').trim();
     if (status === 'waiting') {
         if (wait === 'user_input' || wait === 'manual_review') return 'is-attention';
-        return wait === 'external_job' || wait === 'timer' || wait === 'resource' ? 'is-waiting' : 'is-muted';
+        return wait === 'external_job' || wait === 'timer' || wait === 'resource' || wait === 'recheck' ? 'is-waiting' : 'is-muted';
     }
     if (status === 'verifying') return 'is-working';
     return 'is-live';

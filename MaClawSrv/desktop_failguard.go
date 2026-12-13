@@ -191,10 +191,17 @@ func desktopFailClassRecord(scope agentruntime.Scope, action string, args map[st
 		return ""
 	}
 	class := desktopErrorClass(out, err)
-	if class == "" {
+	machineClass, machineTarget := desktopMachineConditionForStep(action, out, err)
+	if machineClass != "" && (class == "" || class == "timeout" || class == "infra_timeout") {
 		// A step that could not reach a private address names a machine
-		// condition, not a fault of the method.
-		class = desktopMachineConditionForStep(action, out)
+		// condition, not a fault of the method: the probe took a route
+		// that cannot reach the person's network. It outranks the
+		// generic timeout class, or the condition is never named and the
+		// duty keeps waiting for the person (2026-12-13: the probe timed
+		// out on 192.168.1.155 and the duty parked on 「waiting for
+		// your answer」 for hours).
+		class = machineClass
+		desktopNoteRunMachineTarget(scope.RunID, machineTarget)
 	}
 	if class != "" {
 		desktopNoteRunBlocker(scope.RunID, class)

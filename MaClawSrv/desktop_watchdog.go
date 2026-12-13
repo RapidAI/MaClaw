@@ -2128,6 +2128,7 @@ func desktopTaskOutcomeMetadata(runID string, msg agentservice.Message) map[stri
 		out["outcome_status"] = fin.Status
 		out["outcome_results"] = strings.Join(fin.Results, "\n")
 		out["outcome_blocker"] = fin.Blocker
+		out["outcome_machine_target"] = fin.MachineTarget
 		out["outcome_unblock"] = strings.Join(fin.Unblock, "\n")
 		out["outcome_next"] = fin.Next
 		if fin.Plan != "" {
