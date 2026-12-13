@@ -8920,11 +8920,74 @@ error），几分钟后自己好了。所以分块跑批期间**任何一次 bui
 
 ### 六、这一轮没做的
 
-- **存量那 1 份空壳孤儿**（§19.114 记的）**没登记过主人** → 认不出来就不动（它 0 维度 0 证据，
-  删不删都不影响结论）。往后新建的存储都带主人登记，孤儿不会再攒。
+- **存量那 1 份空壳孤儿**（§19.114 记的）**没登记过主人** → 认不出主人就**不敢汇总**，
+  但**空的那份当垃圾清掉**（0 维度 0 证据，汇总不了任何东西，删了也不丢东西；活着的任务
+  下次打开会自己重建一份）。**有结论的老存储不动** —— 认不出主人就汇总不了，删掉等于
+  把那些结论扔了（宁可留着）。钉子：`guiapp/profile_task_retire_test.go`
+  `TestSweepRetiredTaskUserModelsRemovesTheLegacyEmptyShell` /
+  `TestSweepRetiredTaskUserModelsKeepsTheLegacyStoreWithValues`。
 - **专家身份 / ACP 身份 / 后台轮次身份的画像不参与回收**：它们不是任务目录，跟着身份活着。
 - **汇总只发生在「任务没了」这一刻**，不是「任务结束」—— 任务结束但用户还要接着用这个工作
   目录时，画像留着是对的（同一个工作目录的任务是同一个身份）。
 - **向量召回**（D24）照旧没做（文档标注的可选项，§19.44 第一节）。
+
+---
+
+## §19.121 复查轮八十四（续）：guiapp 全包分块回归的结果 —— 合并之后重跑
+
+§19.114 里那套「按用例名前缀分 8 块」的跑法，在**合并之后**重跑了一遍（2026-12-13
+07:01 → 08:10）。**结果是「一块绿、七块不绿」，但画像相关一条没红** —— 红的都在别的
+在途改造上。
+
+### 一、8 块的结果
+
+| 块 | 用例数 | 结果 | 红的 / 卡住的 |
+| --- | --- | --- | --- |
+| AB | 1659 | **FAIL**（450s） | 10 条红 |
+| C | 2174 | **FAIL**（821s） | 7 条红 + 12 分钟预算用尽（卡在 coding 并行 spawn 那条） |
+| DEF | 2396 | **✓ 全绿**（185.647s） | —— |
+| GHIJK | 1963 | **FAIL**（922s） | 0 条红，但 12 分钟预算用尽（卡在 `TestIsAIAssistantReadyRequiresWarmupAndIMHandler`，单条挂了 11m50s） |
+| LMN | 1415 | **FAIL**（634s） | 24 条红 |
+| OPQR | 3041 | **FAIL**（897s） | 36 条红 + 12 分钟预算用尽（卡在 `TestRunAgentLoop_AutoExtendsLongChatBeforeHardLimit`） |
+| S | 2378 | **build failed**（35s） | 编译错：`corelib/memory/candidate_consolidation.go:253:6: other declaration of hasTag` |
+| T-Z | 1588 | **build failed**（21s） | 同一处编译错 |
+
+### 二、红的归属：没有一条在画像子系统
+
+把 8 块日志里的 `--- FAIL` 逐条捞出来按归属分：
+
+| 归属 | 数量 | 例子 |
+| --- | --- | --- |
+| **Windows TempDir 文件锁 flake** | 5 | `TestAppendMemorySectionReusesPrewarmOnFirstTurn`、`TestAppMemoryResetConcurrentWithManagementList`、`TestAutoStartLocalMCPServersDoesNotStartWithoutAutoStartFlag`、`TestConfigManagerRemoteEnabledDoesNotChangeDefaultLaunchMode`、`TestConfigManagerDefaultLaunchModeDoesNotChangeRemoteEnabled`（都是 `TempDir RemoveAll cleanup: … being used by another process` / `directory is not empty`） |
+| **环境耦合（已记在 AGENTS.md）** | 2 | `TestBuildCodingSubAgentSystemPrompt_WithContext`（提示词 11209 runes > 8800 上限：这台机器检出的工具链更长）、`TestCheckYOLOModelKeepsLiveDownloadState`（套件状态污染，单跑绿） |
+| **别的在途改造** | 70 | coding / tool 路由 / cloud agent / MBot / latex / agent loop / IM 打断确认 / Android QR / remote SMS 等 —— 与画像改动没有交集 |
+| **画像子系统** | **0** | —— |
+
+**画像相关的一条都没红**：`--- FAIL: Test(Profile|Bubao|Welcome|MemoryPrompt|ManageUserModel|UserModel)`
+在 8 块日志里**零命中**。画像那一族用例分布在四块里（`TestBubao*` 在 AB、
+`TestMemoryPrompt*`/`TestManageUserModel*` 在 LMN、`TestProfile*` 在 OPQR、
+`TestWelcome*` 在 T-Z），四块里画像那几条都没红。
+
+### 三、三块 build failed / 超时的原因：工作树在跑批期间一直在变
+
+这台机器上**另一个会话在同一棵工作树上同时在改代码**（§19.118 记过）：
+
+- 跑批期间 `corelib/docgen/style_paint.go` 出现过一次「写到一半」的编译错（几分钟后自己好了）；
+- S / T-Z 两块直接 build failed，卡在 `corelib/memory/candidate_consolidation.go:253:6`
+  的 `hasTag` 重复声明 —— 那是并行会话正在改的候选记忆合并那条路；
+- 三块超时卡住的那几条（coding 并行 spawn、AI 助手 warmup、agent loop 长对话）都在
+  并行会话在改的 coding / agent 区域。
+
+**所以这一轮拿不到「全包绿」这个结论** —— 不是画像这批改动红的，是**树在跑批期间
+一直在动**。要拿到这个结论得在**独占机器**上跑（§19.75 那条「不把它记成通过」的意思
+就是这个）。**不把 DEF 那一块绿写成「全包绿」**。
+
+### 四、这一轮的验收（画像这批改动自己的）
+
+- `go test ./corelib/user/ ./corelib/doctor/ -count=1` → 全绿；
+- `go test ./guiapp/ -run 'TestProfile|TestBubao|TestWelcome|TestMemoryPrompt|TestManageUserModel|TestRetireTask|TestSweepRetired|TestUserModel' -count=1 -short` → 全绿（94.928s）；
+- `go test ./guiapp/ -run 'TestDeleteTask' -count=1 -short` → 全绿（9.833s，退休钩子没把删除弄坏）；
+- `go test ./guiapp/ -run 'TestRetireTaskUserModel|TestSweepRetiredTaskUserModels' -count=1` → 全绿（6.532s）；
+- `gofmt -l` 无输出，`go vet ./corelib/user/ ./corelib/doctor/` 通过。
 
 ---
