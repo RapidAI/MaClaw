@@ -185,7 +185,12 @@ def stage_texts():
         lst.sort(key=lambda x: x["ts"])
         for i, r in enumerate(lst):
             if i > 0:
-                prev_by_idx[r["idx"]] = lst[i - 1]["idx"]
+                # The utterance ids carry the "u" prefix (see uid below), so
+                # the previous turn has to be stored the same way. Stored as
+                # the bare index it never matched a text and the previous
+                # turn of the real rows was never embedded - the signal the
+                # runtime has (BotIntakeInput.Earlier) was simply absent.
+                prev_by_idx[r["idx"]] = "u" + lst[i - 1]["idx"]
     # The title of the task a session runs. The session id carries a slug
     # of it, but the slug is a transliteration ("qing-li-xi-tong"), while
     # production carries the order itself in BotIntakeRun.Task. The title
