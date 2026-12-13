@@ -1468,3 +1468,53 @@ func TestFinishDesktopBotTaskDoesNotWaitOnAPausedRun(t *testing.T) {
 		t.Fatalf("relays=%d reply=%#v", relays, got)
 	}
 }
+
+func TestDesktopBotRelaySettledSteeringWithRunIDPopulatesSendToUser(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+	}{
+		{
+			name: "new hub settled status with run_id and omitted send_to_user",
+			payload: map[string]any{
+				"accepted": false,
+				"status":   "settled",
+				"run_id":   "run_live_1",
+				"kind":     "supplement",
+				"text":     "已按你的补充更新正在进行的任务。",
+			},
+		},
+		{
+			name: "legacy hub 200 running status with run_id and accepted=false",
+			payload: map[string]any{
+				"accepted": false,
+				"status":   "running",
+				"run_id":   "run_live_1",
+				"kind":     "pause",
+				"text":     "已暂停。",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{}
+			t.Cleanup(func() {
+				desktopBotExchangeOverride = nil
+			})
+			desktopBotExchangeOverride = func(_ context.Context, method, path string, _ any, dest any, _ time.Duration, _ map[string]string) (int, error) {
+				if method == http.MethodPost && strings.Contains(path, "/messages") {
+					fillDesktopBotDest(t, dest, tc.payload)
+					return http.StatusOK, nil
+				}
+				return http.StatusNotFound, fmt.Errorf("unexpected %s %s", method, path)
+			}
+			got, err := app.relayDesktopBot(context.Background(), "bot_1", "顺便加上湿度", "execute", "req-steer-1")
+			if err != nil {
+				t.Fatalf("relayDesktopBot: %v", err)
+			}
+			want := tc.payload["text"].(string)
+			if got.SendToUser != want {
+				t.Fatalf("SendToUser = %q, want %q (full=%+v)", got.SendToUser, want, got)
+			}
+		})
+	}
+}

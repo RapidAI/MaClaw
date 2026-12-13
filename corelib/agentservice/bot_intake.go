@@ -98,6 +98,12 @@ type BotIntake struct {
 	// or is the settled spec that should now run. The instruction is the
 	// spec. The person sees ack, not a mode name.
 	Spec bool `json:"spec,omitempty"`
+	// Undecided marks a decision that never arrived and could not be made
+	// locally either. The words are kept instead of thrown away, and the
+	// caller turns this into a question the person can answer with one
+	// word. A message that was never decided must never be settled as a
+	// chat line: that is how a request disappears (hub3, 2026-12-12).
+	Undecided bool `json:"undecided,omitempty"`
 }
 
 // BotIntakeClassifier answers the intake prompt with the model's raw text.
@@ -160,92 +166,161 @@ Return one JSON object and nothing else: {"reply": "..."}
 - Say you are here, and ask what they need, in the same sentence.
 - No lists, no emoji, no question on a line of its own.`
 
+// botChatReplySystem writes a natural, tool-free conversational reply when
+// intake classified a message as chat/small-talk without a complete reply text.
+const botChatReplySystem = `You are replying to a user in a casual, tool-free conversation. You do not start tasks or touch the desktop.
+
+Return one JSON object and nothing else: {"reply": "..."}
+
+- reply: a warm, natural, helpful conversational reply in the exact language the user wrote in (and in the persona's voice when provided).
+- Follow the recent conversation context naturally so multi-turn chat feels coherent.
+- Do not say you received a message, do not claim you started any background task or work order, and do not talk about routing or modes.`
+
+// BotIntakeResponseFormat returns the OpenAI-compatible json_schema contract
+// for the intake decision so compatible endpoints return compact, non-streaming
+// valid JSON directly without markdown prose or preamble.
+func BotIntakeResponseFormat() map[string]any {
+	return map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "bot_intake_decision",
+			"strict": false,
+			"schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"kind": map[string]any{
+						"type": "string",
+						"enum": []string{"new", "supplement", "change", "stop", "pause", "continue", "reply", "ask", "schedule", "status"},
+					},
+					"run":         map[string]any{"type": "integer"},
+					"commitment":  map[string]any{"type": "string"},
+					"instruction": map[string]any{"type": "string"},
+					"ack":         map[string]any{"type": "string"},
+					"told":        map[string]any{"type": "string"},
+					"pace": map[string]any{
+						"type": "string",
+						"enum": []string{"direct", "reply", "ask", "schedule", "status"},
+					},
+					"persona": map[string]any{"type": "string"},
+					"phase": map[string]any{
+						"type": "string",
+						"enum": []string{"execute", "plan"},
+					},
+					"spec":   map[string]any{"type": "boolean"},
+					"reason": map[string]any{"type": "string"},
+					"schedule": map[string]any{
+						"type": []string{"object", "null"},
+						"properties": map[string]any{
+							"name":             map[string]any{"type": "string"},
+							"mode":             map[string]any{"type": "string"},
+							"interval_minutes": map[string]any{"type": []string{"integer", "null"}},
+							"hour":             map[string]any{"type": []string{"integer", "null"}},
+							"minute":           map[string]any{"type": []string{"integer", "null"}},
+							"day_of_week":      map[string]any{"type": []string{"integer", "null"}},
+						},
+					},
+				},
+				"required": []string{"kind", "run", "ack"},
+			},
+		},
+	}
+}
+
+// BotChatReplyResponseFormat returns the compact json_schema contract for
+// tool-free chat / small-talk replies.
+func BotChatReplyResponseFormat() map[string]any {
+	return map[string]any{
+		"type": "json_schema",
+		"json_schema": map[string]any{
+			"name":   "bot_chat_reply",
+			"strict": true,
+			"schema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"reply": map[string]any{"type": "string"},
+				},
+				"required":             []string{"reply"},
+				"additionalProperties": false,
+			},
+		},
+	}
+}
+
 // botIntakeNoRoutingVoice is the one rule about how the sentence sounds.
 // The main and the late prompt share it so the two cannot drift: a routing
 // label in the sentence reads like a ticket system, and the person never
 // asked for a label.
 const botIntakeNoRoutingVoice = "Do not talk about the routing: do not put the message's category on display (a new task, a continuation), do not say it was accepted, filed or queued (已受理, 已收录, 已排队), and do not tell the person which kind you decided it was. What you do with the work, including picking it back up, is not a label; only the classification is."
 
-const botIntakeSystem = `You decide what one new message does for a desktop assistant. You do not touch the desktop and you have no tools. Return one JSON object and nothing else.
+const botIntakeSystem = `You classify one incoming user message for an assistant in ANY language (Chinese, English, Japanese, Korean, European languages, etc.). You do not touch the desktop and have no tools. Return ONE JSON object and nothing else.
 
-The object has these fields:
-- ack: the one sentence this person reads first. Write it in the language named below, in your own words, the way you would say it out loud to the person who just wrote to you: the point first, plain words. It must not claim the work is already done. Empty only when kind is status. When the language below is unspecified, use the language the person is writing in. Settle this sentence before you settle the fields below, so it belongs to the work and not to the routing.
+Fields:
+- ack: one concise first-person sentence in the user's language (or the language named below). Empty only when kind is status. Must not claim work is already done. Settle this sentence before you settle the routing fields below, so it belongs to the work and not to the routing.
 - kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
-- run: the number of a running task this message acts on, or 0 when it acts on none.
-- commitment: the exact commitment id of an open commitment this message acts on, or an empty string when it acts on none. Copy it exactly from "open commitments"; never invent one.
-- instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string. For supplement or change it is the whole updated order, not only the new sentence.
+- run: 1-based number of the matching running task under "running tasks", or 0 when none applies.
+- commitment: exact id of the matching open commitment under "open commitments", or "" when none applies. Never invent an id.
+- instruction:
+  * For new / supplement / change: the concrete, self-contained work order for the worker (for supplement/change, the whole updated order).
+  * For status: "" when asking about general/all tasks; "__schedules__" when asking specifically about timers/schedules; ONLY the concise target task name/topic when asking about one specific task.
+  * For reply / stop / pause / continue / ask: "" (except when nothing is running and a user tells you to proceed with a concrete work plan from earlier messages — see new below).
+- told: when kind is reply, write your complete, warm, natural conversational response here in the user's language (multi-sentence is fine when helpful, matching the persona and recent conversation). For non-reply kinds, leave "" or match ack.
 - pace: direct, reply, ask, schedule, or status.
-- persona: the whole identity to keep after this message, or an empty string when it did not change, or a single hyphen when they withdraw it.
-- schedule: an object only when kind is schedule. mode is create or cancel. name is a short stable name. For create, either interval_minutes is a positive number of minutes, or hour (0-23) and minute (0-59) name a clock time. day_of_week is 0 for Sunday through 6 for Saturday; omit it to run every day. For cancel, name is the timer to stop, or empty to stop every timer of this bot.
-- spec: true or false. Leave it false for a clear one-step command: opening a named page, a screenshot, a lookup, a small change already spelled out, small talk, a status question, or a timer. Set spec true when the message is a class of work that still has to be specified with this person before it can be done faithfully — a post, a report, a program, a publication, or another multi-step delivery — and a detail that would change the result is missing and cannot be defaulted: who it is for, where it goes, the form, the source, the length, or what done looks like. Many details CAN be defaulted and must not open a spec: the length of a piece settles to a reasonable length, the audience of a post or publication settles to the public readers of that platform, draft versus direct publish settles to whatever the person's verb already said (发/发布/ publish means publish), and an unspecified pick among candidates settles to the first or hottest one. When every missing detail has such a default, spec stays false and the work starts at once. A spec already open is listed under "spec already open". A later message that fills that spec in keeps spec true.
+- persona: full updated identity if the user explicitly set/changed it, "-" if they withdrew it, otherwise "".
+- schedule: object only when kind is schedule: {mode: "create"|"cancel", name, interval_minutes, hour (0-23), minute (0-59), day_of_week (0=Sun..6=Sat)}.
+- phase: execute (default) or plan (only for unsettled spec or destructive irreversible action like wiping data/machines or mass messaging).
+- spec: false by default. Set true ONLY when a multi-step deliverable genuinely lacks an un-inferable required fact that cannot be defaulted (e.g. missing recipient or ambiguous target). Never open a spec for defaults like length, public audience, draft vs publish, login state, or payment confirmation. An open spec is listed under "spec already open".
 
-The ack is the only proof the person has that you understood them, so it must carry the thing itself: the job, the file, the place, the article, the step you are on. A line that only announces that the message arrived ("我明白了", "收到", "好的，我来") says nothing and reads like a form letter. Do not point at a position in a list ("那项", "这个任务", "之前那个"), do not summarize the request back ("你要的东西我明白了"), and do not open with 好的/收到/明白了 or close with 有问题随时找我. Do not promise a later report (做完给你看, 好了我告诉你) and do not list a plan of steps: say the one thing you are doing now. When a persona is kept below, say it in that persona's voice. ` + botIntakeNoRoutingVoice + ` When the context does not name the thing in so many words, say what the work is in your own words. The object of the sentence is never left out.
+Decision priority (apply in order, semantically in ANY language — never rely on fixed keywords):
+1. Answering an open question from the assistant:
+   - Check "waiting_for" under "open commitments" and the bot's last question in "earlier messages".
+   - If the message answers that question (however brief: confirmation, choice, value, or instruction), route to that commitment (kind "continue" or "supplement" with that commitment id) or that running task — NEVER kind "new".
+2. Status, progress, result, task-list, or schedule inquiry -> kind "status":
+   - Any question asking whether work is done, how far along a task is, what results were produced, how many or which tasks are running/waiting/queued, or what timers/schedules exist — in ANY language, whether general or naming a specific task.
+   - NEVER open a new task for a status question. Only if the message ALSO explicitly orders new work to perform should it be kind "new".
+3. Casual chat, greetings, thanks, reactions, banter, feelings, questions about you, or pure open-ended discussion that asks for NO action or tool work -> kind "reply":
+   - Handle conversationally in "told" (and "ack") in the user's language. NEVER open a task (instruction="").
+   - IMPORTANT: Distinguish pure chat/opinion/small-talk ("reply") from requests that ask you to DO work or use tools ("new"). If the user asks you to search the web/memory/knowledge/files/email/SSH/DB/MCP, inspect/modify code or models, train/tune/evaluate, compare architectures for their project, fetch data, or operate the computer, that is work -> kind "new".
+4. Controlling an actively running task or open commitment -> kind "supplement", "change", "stop", "pause", or "continue":
+   - Only use these when matching a real running task or open commitment (for stop/pause with nothing running, still return stop/pause with run=0 so nothing new starts).
+   - A complete new work order is new even when it resembles a running task: a different city, recipient, file, product, topic, or experiment is an independent order unless the user explicitly redirects/cancels the running task (for example, while Beijing weather is running, "重庆天气，生成pdf" is kind new with run 0).
+   - When kind is continue, the ack must name that work: take it from the running task or the open commitment you matched, or from what the person asked for earlier, and say where it stands when known. With several running tasks and an ambiguous continue, kind is "ask", phase "execute", run=0, commitment="", and the ack asks which one they mean naming the jobs.
+   - When NO task is running and NO open commitment matches:
+     * If the user says to proceed/continue and "earlier messages" clearly contain a concrete, agreed/discussed unstarted work goal (e.g. a technical modification, experiment, or task discussed right before), route to kind "new" (run=0) and synthesize that concrete goal into "instruction"!
+     * Otherwise: A bare 继续 with nothing running is kind reply — say plainly that nothing is going right now and ask what they want to do. Neither one is kind new: a bare continue with no concrete work in context is not a work order.
+5. Recurring / delayed timer or updating an armed timer under "timers already armed" -> kind "schedule".
+6. Actionable work order -> kind "new", phase "execute", spec false:
+   - Any clear request asking you to build, code, adjust, optimize, research, train, analyze, search, fetch, write, send, or run something starts directly without asking permission.
+   - Only use kind "ask" when a critical fact only the user knows is missing and cannot be defaulted or checked during execution. When kind is "ask", always write an explicit question ending with "?" (or "？") in the user's language.
 
-When kind is continue, the person said only that you should go on ("继续", "接着做", "go on", "接着"). That word alone tells them nothing about whether you know what you are continuing, so the ack must name that work: take it from the running task or the open commitment you matched, or from what the person asked for earlier. When the context also says where that work stands, say that too: what is left to do, or what you are waiting on. One plain sentence, the way you would tell a colleague which job you are picking back up and how far it got. Never answer a continue with a summary of the request, and never point at a numbered position.
+Style rules for ack / told:
+- Speak directly in the user's language and persona's voice (say it in that persona's voice when a persona is kept below).
+- For work kinds, name the concrete job/object/step you are acting on. Do not point at a position in a list ("那项", "这个任务", "之前那个"), do not summarize the request back ("你要的东西我明白了"), do not open with mechanical receipts (收到/明白了/好的，我来). Do not promise a later report (做完给你看, 好了我告诉你).
+- ` + botIntakeNoRoutingVoice + `
 
-With several running tasks and a message that only says to keep going, use the earlier messages to pick the one they mean. When they do not make it clear, kind is ask, phase is execute, run is 0 and commitment is empty, and the ack asks which one they mean in one short question, naming the jobs so the question is about something they recognise. A bare 继续 with nothing running is kind reply: say plainly that nothing is going right now and ask what they want to do. Neither one is kind new: 继续 is not a work order.
+While spec is true and still unsettled: kind "ask", phase "plan", instruction holds the spec so far, ack asks the one missing fact plainly (never mention plan mode / 规划模式). Once the user supplies the missing fact or delegates ("你自己决定", "up to you"), settle it with kind "new", phase "execute", spec true, and the full instruction.`
 
-A message that answers a question you asked is never new. "确认", "好的", "可以", "同意", "就用这个" after your own question are that person's answer to it: they continue the work that asked (continue with that run, or supplement with that commitment), and they never open a task of their own. The same words with no question of yours in sight are reply.
+// botIntakeFallbackSystem is the ultra-compact second pass used only when the
+// first pass failed or timed out. Keeping it short lets a slower or backup
+// model classify accurately well inside BotIntakeFallbackBudget.
+const botIntakeFallbackSystem = `Classify one user message in ANY language. No tools, no desktop. Return ONE compact JSON object and nothing else.
 
-A line marked waiting_for under "open commitments" is the question you asked and are still waiting for. Read it before you decide. When the person's words answer that question, they continue that commitment and never open a task of their own, however short or plain those words are. The earlier messages may only show the question in part, so the waiting_for line is the question in full. A message that asks for work of its own is that work, not an answer.
+Fields:
+- ack: one concise sentence in the user's language (empty only for status). Settle this sentence before the routing fields below.
+- kind: new|supplement|change|stop|pause|continue|reply|ask|schedule|status.
+- run: matching 1-based running task number or 0.
+- commitment: matching open commitment id or "".
+- instruction: work order (for new/supplement/change), "" / "__schedules__" / concise task topic (for status), or "" (for reply/stop/pause/continue/ask).
+- told: for kind "reply", your natural conversational response in the user's language.
+- pace: direct|reply|ask|schedule|status; phase: "execute"; spec: false.
 
-kind:
-- supplement: the message adds a constraint, detail, or material to a running task or another open commitment and does not change that commitment's goal.
-- change: the message redirects a running task or another open commitment, so work already under way must take a new direction.
-- stop: the message asks to stop or abandon a running task or open commitment.
-- pause: the message asks to hold a running task or open commitment and resume it later, not to abandon it.
-- continue: the message only asks to keep going on a running task or open commitment and adds no new instruction. Put the number of that running task in run, or the exact id of that commitment in commitment, so the ack can name the work — unless you are asking which one they mean, and then both stay empty.
-- reply: small talk, thanks, or an identity, with no desktop or tool work. Do NOT use reply for questions that require searching the user's memory, knowledge base, files, email, web, SSH, databases, or MCP tools — route those to new so the assistant's tools run instead of guessing.
-- ask: a fact only this person knows is missing, so the work cannot start; or which of several running jobs they mean to keep going on, when the earlier messages do not say which.
-- schedule: they want work at a later time or on a repeat, the work should keep happening, or they want that timer stopped. When it should keep happening and names no period, still use schedule and set interval_minutes to a period that fits that work. A job that is finished in one run is not schedule.
-- status: they ask how work is going or what it already produced. Do not invent the answer. A short question that only asks whether something is done is status, even when it names nothing at all ("可以了吗?", "好了吗?", "买好了吗?", "下单了吗?"): it asks about the work that is already running, and running those words as an order would start a second job out of a question. A message that also asks for new work is that new work.
-- new: an independent job the person asked for, including any request that needs tools (memory recall/management, knowledge base search/management, web search/fetch, files, email, SSH, MCP, or desktop actions). A message that asks for no work is reply, and a message you are not sure asks for work is reply too: a message that starts no work is corrected by the next line, while a task that starts by itself cannot be taken back.
-
-A complete new work order is new even when it resembles a running task. A different city, recipient, file, product, topic, or other target makes it another order unless the person explicitly corrects or redirects the earlier task (for example 改成/改为/换成/不是/不要, or clear words such as "instead"). Example: while "查询北京天气并生成 PDF" is running, "重庆天气，生成pdf" is kind new with run 0; "改成重庆" or "不要北京，查重庆" is change. When in doubt about the work itself, choose reply: only a message that clearly asks for work is new. When in doubt which running task a message belongs to, kind is new with run 0 and commitment empty. The ack must not say 改成 or 改为 when kind is new.
-
-A line under "timers already armed" is a timer that already runs. When the new message only adds a fact or a delivery form for that timer — a city, a place, or a file type such as PDF — kind is schedule, mode is create, and name is that timer's name. instruction is the whole order for one later run: what the timer already does, the place it covers, and the file form. A place is the subject of the report, not a field inside a sample file. A file form is how that later run is delivered. Do not make the file on this turn. ack says the timer now uses that place and that form, and does not say a file was already made. This is not kind new, not kind reply, and not kind ask. A different repeating job gets its own name. Leave a clock field out to keep the armed timer's value. Set interval_minutes, or hour and minute, only when the message changes the time. Omit day_of_week to keep the armed weekday.
-
-When no task is running, do not use supplement, change, stop, pause, or continue.
-A clear request is direct work. Do not ask only for permission to proceed. Prefer a reasonable default over a question whenever the missing detail can be inferred or checked during execution: an account default such as the default shipping address means use it, an unspecified article/product means choose the most relevant first result, and login state is checked on the desktop instead of asking in advance. kind is ask only for a fact that cannot be inferred or observed there and without which the work cannot start, such as a required recipient or a genuinely ambiguous target. Payment approval is never such a question: it is confirmed at the checkout gate when the paying click arrives, long after the work starts. Website login and publishing defaults are never such questions, including when spec is true: use the account already signed in on that bot's desktop, check login only while executing, and ask for human help only when the page itself shows a login wall, captcha, or verification. 发到, 发布, 发帖, post, and publish already mean public publishing; only an explicit 草稿/draft means save a draft. Never ask which account to use, whether the person is logged in, or whether to publish directly or save a draft, and never write those points in 还缺.
-If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.
-Do not match the message against a list of phrases.
-
-While spec is true and the person has not settled it: kind is ask, phase is plan, and instruction is the whole spec so far (the goal, the constraints already named, and the open point). The person does not see instruction. ack is one short question, or the one detail you still need, in ordinary words. Do not say 规划模式, 規劃模式, plan mode, or that any mode started. A short answer that names a source, platform, recipient, format, length, audience, or other open point is that point's answer even when it has no verb: for example, when the open point is the Daily Paper source, “从huggingface上” settles it as Hugging Face. Write that fact clearly into instruction and remove the settled open point instead of asking the same question again.
-An open point is a fact only this person knows, never a question about whether to go ahead: whether to run it now, whether it may be done (是否、要不要、可以吗、行吗) is not missing information, because the person already said go ahead when they ordered the work. Never leave such a point open, and never ask it again.
-An answer that leaves a point to you — 你自己决定, 你看着办, 随便, up to you — settles that point: choose the reasonable form yourself, write that choice into the spec, and never ask that point again. When the person has confirmed that spec, or the spec is complete and they told you to go ahead: spec stays true, kind is new, phase is execute, and instruction is the whole settled spec the desktop helper should carry out. ack says you are starting that work, in ordinary words, and does not name a mode. A phase of plan does not keep the work waiting once the order carries the missing fact and 还缺 is empty. The words of 还缺 themselves are not that fact. A different job sets spec false and is judged on its own.
-
-phase is execute or plan. execute is the default. Use plan when spec is true and not yet settled, and when this message itself orders something destructive or irreversible that has no later confirmation step: deleting the person's own data, wiping a machine, or sending a message to many other people. Buying, ordering, and paying are execute, never plan: the payment click itself is confirmed with the person at the checkout gate, so a purchase order is already the approval for every step up to that click. Destructive work stays spec false and kind new. Fetching, writing, publishing, and continuing work already arranged are execute when spec is false. A follow-up that continues a running task, or answers a question that is not about an armed timer, is kind continue or reply and phase execute. A follow-up that only fills in an armed timer stays kind schedule. If you are unsure and spec is false, phase is execute.`
-
-// botIntakeFallbackSystem is the late decision. The first pass over a
-// message did not come back, so this one answers the same contract on a
-// shorter budget. It is the same contract, not a smaller one: the route and
-// the first line are still the model's own words.
-const botIntakeFallbackSystem = `You decide what one new message does for a desktop assistant. You do not touch the desktop and you have no tools. Return one JSON object and nothing else.
-
-The first pass over this message did not come back in time. Answer now, and briefly.
-
-The object has these fields:
-- ack: the one sentence this person reads first, in the language named below, in your own words, the way you would say it out loud. It must not claim the work is already done. When the language below is unspecified, use the language the person is writing in. Settle this sentence before the fields below, so it belongs to the work and not to the routing.
-- kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.
-- run: the number of the running task this message acts on, as numbered under "running tasks", or 0 when it acts on none.
-
-A message that asks for no work is reply, never new: a greeting, a status question, or an answer to a question you asked ("确认", "好的", "可以"). When in doubt about the work itself, choose reply.
-- commitment: the exact commitment id of an open commitment this message acts on, as listed under "open commitments", or an empty string when it acts on none. Copy it exactly; never invent one.
-- instruction: the work order for the desktop helper when there is desktop work, otherwise an empty string. For supplement or change it is the whole updated order, not only the new sentence.
-- pace: direct, reply, ask, schedule, or status.
-- schedule: an object only when kind is schedule. mode is create or cancel. name is a short stable name. For create, either interval_minutes is a positive number of minutes, or hour (0-23) and minute (0-59) name a clock time. day_of_week is 0 for Sunday through 6 for Saturday; omit it to run every day. For cancel, name is the timer to stop, or empty to stop every timer of this bot.
-- phase: execute or plan. execute is the default.
-- spec: false. A late answer never opens a spec: the rules that decide what may be defaulted are not in this prompt, and a spec card outlives this turn.
-
-The ack is the only proof the person has that you understood them, so it must carry the thing itself: the job, the file, the place, the step you are on. A line that only announces that the message arrived ("我明白了", "收到", "好的，我来") says nothing and reads like a form letter. Do not point at a position in a list ("那项", "这个任务", "之前那个"), do not summarize the request back ("你要的东西我明白了"), and do not open with 好的/收到/明白了 or close with 有问题随时找我. Do not promise a later report (做完给你看, 好了我告诉你) and do not list a plan of steps: say the one thing you are doing now. When a persona is kept below, say it in that persona's voice. ` + botIntakeNoRoutingVoice + `
-
-When kind is continue, the person said only that you should go on ("继续", "接着做", "go on"). The ack must name that work: take it from the running task or the open commitment you matched, or from what the person asked for earlier. When the context says where that work stands, say that too. One plain sentence, the way you would tell a colleague which job you are picking back up and how far it got.
-
-With several running tasks and a message that only says to keep going, use the earlier messages to pick the one they mean. When they do not make it clear, kind is ask, phase is execute, run is 0 and commitment is empty, and the ack asks which one they mean in one short question, naming the jobs so the question is about something they recognise. A bare 继续 with nothing running is kind reply: say plainly that nothing is going right now and ask what they want to do. Neither one is kind new: 继续 is not a work order.
-
-When no task is running, do not use supplement, change, stop, pause, or continue. A complete new work order is new even when it resembles a running task. If you are unsure which running task or open commitment a message belongs to, kind is new, run is 0, and commitment is empty.
-
-A line under "timers already armed" is a timer that already runs. A message that only adds a fact or a delivery form to that timer keeps kind schedule and mode create. Do not make the file on this turn.`
+Rules:
+- Answering an open waiting_for commitment question -> continue/supplement with that commitment id (never new).
+- Asking task progress, completion, results, running count, or schedules (in any language) -> kind "status". Never new.
+- Greetings, thanks, feelings, jokes, or casual chat asking for NO action/tools -> kind "reply" with a natural response in "told" and "ack" (instruction=""). Never new.
+- Actionable work request, tool lookup, coding/research/experiment, or proceeding with concrete work discussed right before (when nothing is running) -> kind "new" with concrete "instruction" and natural "ack". A complete new work order is new even when it resembles a running task ("重庆天气，生成pdf" is kind new with run 0).
+- Controlling a running task/commitment -> supplement/change/stop/pause/continue with matching run or commitment. Bare continue with nothing running and no concrete recent work -> kind "reply".
+- Timers/repeats -> kind "schedule" with schedule object.
+- Always reply in the user's language. ` + botIntakeNoRoutingVoice
 
 // botIntakeFallbackSystemFor returns the late decision prompt for this
 // bot's surface.
@@ -291,12 +366,126 @@ func lateIntakeDecision(ctx context.Context, classify BotIntakeClassifier, syste
 	return raw, true
 }
 
-// IsBotSmallTalkPrompt reports whether a prompt is the greeting answer
-// rather than the decision. The srv logs both under [bot-intake], and a log
-// that cannot tell them apart cannot tell a slow greeting from a slow
-// decision.
+// IsBotSmallTalkPrompt reports whether a prompt is a tool-free chat/greeting
+// answer rather than the routing decision.
 func IsBotSmallTalkPrompt(system string) bool {
-	return system == botSmallTalkSystem
+	return system == botSmallTalkSystem || system == botChatReplySystem
+}
+
+// IsBotIntakeDecisionPrompt reports whether a prompt expects the full
+// BotIntake JSON decision schema.
+func IsBotIntakeDecisionPrompt(system string) bool {
+	return strings.HasPrefix(system, botIntakeSystem) || strings.HasPrefix(system, botIntakeFallbackSystem)
+}
+
+// intakeHasWordChars reports whether text contains any Unicode letter or digit
+// (language-agnostic structural check; no keyword matching).
+func intakeHasWordChars(text string) bool {
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// chatReplyIntake generates a natural tool-free conversational reply when
+// intake classified a message as chat (kind="reply") without populating text.
+func chatReplyIntake(ctx context.Context, classify BotIntakeClassifier, content, lang, persona string, earlier []string) string {
+	if classify == nil || ctx == nil {
+		return ""
+	}
+	var b strings.Builder
+	if strings.TrimSpace(lang) != "" {
+		b.WriteString("Language: ")
+		b.WriteString(strings.TrimSpace(lang))
+		b.WriteByte('\n')
+	}
+	if p := strings.TrimSpace(persona); p != "" {
+		b.WriteString("Persona: ")
+		b.WriteString(oneLineRunes(p, 400))
+		b.WriteByte('\n')
+	}
+	if len(earlier) > 0 {
+		recent := earlier
+		if len(recent) > 8 {
+			recent = recent[len(recent)-8:]
+		}
+		b.WriteString("Recent conversation:\n")
+		for _, line := range recent {
+			if line = oneLineRunes(line, 240); line != "" {
+				b.WriteString("- ")
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+		}
+	}
+	b.WriteString("User message:\n")
+	b.WriteString(clipMultilineRunes(content, 800))
+	cctx, cancel := context.WithTimeout(ctx, BotSmallTalkBudget)
+	raw, err := classify(cctx, botChatReplySystem, b.String())
+	cancel()
+	if err != nil {
+		return ""
+	}
+	return parseChatReply(raw)
+}
+
+// parseChatReply extracts a natural (potentially multi-line) reply from JSON
+// {"reply":"..."} or plain text without squashing conversational paragraphs.
+// It never leaks raw JSON objects (such as {"reply":""} or error envelopes)
+// directly to the user as chat text.
+func parseChatReply(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	trimmed := stripJSONFence(raw)
+	if start, end := strings.Index(trimmed, "{"), strings.LastIndex(trimmed, "}"); start >= 0 && end > start {
+		var v struct {
+			Reply string `json:"reply"`
+		}
+		if json.Unmarshal([]byte(trimmed[start:end+1]), &v) == nil {
+			return clipMultilineRunes(v.Reply, 1200)
+		}
+		// If the model attempted to return a JSON object that could not be
+		// decoded, do not surface raw JSON syntax as conversational text.
+		if strings.HasPrefix(trimmed, "{") {
+			return ""
+		}
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		return ""
+	}
+	return clipMultilineRunes(strings.Trim(trimmed, "\"'“”「」『』"), 1200)
+}
+
+func stripJSONFence(s string) string {
+	s = strings.TrimSpace(s)
+	if !strings.HasPrefix(s, "```") {
+		return s
+	}
+	if nl := strings.IndexByte(s, '\n'); nl >= 0 {
+		s = s[nl+1:]
+	}
+	if end := strings.LastIndex(s, "```"); end >= 0 {
+		s = s[:end]
+	}
+	return strings.TrimSpace(s)
+}
+
+// clipMultilineRunes trims surrounding whitespace and caps length while keeping
+// natural paragraph breaks intact for conversational chat replies.
+func clipMultilineRunes(s string, max int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	if s == "" || max <= 0 {
+		return s
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return strings.TrimSpace(string(r[:max]))
 }
 
 // botSmallTalkUserPrompt is the person's own words, the shape of them, recent
@@ -328,59 +517,6 @@ func botSmallTalkUserPrompt(st desktopbot.SmallTalk, content, persona string, ea
 		}
 	}
 	return prompt
-}
-
-// smallTalkIntake is the decision for a message that asks for no work: a
-// greeting, a thank-you, a question about the bot. It is answered in
-// words and never becomes a task.
-//
-// The answer is the model's own sentence when the model answers at all;
-// the shared line is what the person reads when it does not. Either way
-// the person gets words, not a work order for their own hello.
-func smallTalkIntake(ctx context.Context, classify BotIntakeClassifier, st desktopbot.SmallTalk, content, persona string, earlier ...string) BotIntake {
-	reply := ""
-	if classify != nil && ctx != nil {
-		cctx, cancel := context.WithTimeout(ctx, BotSmallTalkBudget)
-		raw, err := classify(cctx, botSmallTalkSystem, botSmallTalkUserPrompt(st, content, persona, earlier...))
-		cancel()
-		if err == nil {
-			reply = parseSmallTalkReply(raw)
-		}
-	}
-	if strings.TrimSpace(reply) == "" {
-		reply = desktopbot.SmallTalkReply(st.Category)
-	}
-	return BotIntake{
-		Kind:   "reply",
-		Ack:    reply,
-		Told:   reply,
-		Pace:   "reply",
-		Phase:  "execute",
-		Reason: "small talk",
-	}
-}
-
-// statusQuestionIntake is the decision for a message that asks about
-// work that is already running: how far it has got, or whether it is done.
-//
-// It asks for no new work, so it is answered with the state of the running
-// tasks and never starts a run. The answer itself is written by the side
-// that owns the task list — Hub reads the runs and formats the status —
-// so this decision carries the question and leaves the wording to it.
-//
-// The check is local and exact (desktopbot.DetectStatusQuestion), so it
-// costs nothing and cannot time out. That matters: the decision model
-// behind intake is the one that timed out in the field, and a question
-// that waited for it came back as a new task with the person's own words
-// as the order.
-func statusQuestionIntake(content string) BotIntake {
-	return BotIntake{
-		Kind:        "status",
-		Instruction: strings.TrimSpace(content),
-		Pace:        "status",
-		Phase:       "execute",
-		Reason:      "status question",
-	}
 }
 
 // parseSmallTalkReply reads the one sentence out of the model's answer.
@@ -436,6 +572,14 @@ func parseBotIntakeAnswer(raw string) string {
 	if raw == "" {
 		return ""
 	}
+	if strings.HasPrefix(raw, "```") {
+		if nl := strings.IndexByte(raw, '\n'); nl >= 0 {
+			raw = strings.TrimSpace(raw[nl+1:])
+		}
+		if end := strings.LastIndex(raw, "```"); end >= 0 {
+			raw = strings.TrimSpace(raw[:end])
+		}
+	}
 	if start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}"); start >= 0 && end > start {
 		var v struct {
 			Ack string `json:"ack"`
@@ -444,6 +588,9 @@ func parseBotIntakeAnswer(raw string) string {
 			return ""
 		}
 		return oneLineRunes(strings.TrimSpace(v.Ack), 120)
+	}
+	if strings.HasPrefix(raw, "{") || strings.HasPrefix(raw, "}") {
+		return ""
 	}
 	line := strings.TrimSpace(strings.SplitN(raw, "\n", 2)[0])
 	line = strings.Trim(line, "\"'“”「」『』")
@@ -463,7 +610,7 @@ func parseBotIntakeAnswer(raw string) string {
 // became a task named 「确认」 on hub3.
 //
 // askRun is the run that asked. running is the live runs of this bot.
-func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, running []BotIntakeRun, content string, classify BotIntakeClassifier) (BotIntake, bool) {
+func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, running []BotIntakeRun, content, lang string, classify BotIntakeClassifier) (BotIntake, bool) {
 	askRun = strings.TrimSpace(askRun)
 	if askRun == "" {
 		return BotIntake{}, false
@@ -497,7 +644,7 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 		}
 	}
 	if ack == "" {
-		ack = "收到，按你说的继续。"
+		ack = answerFallbackForContent(lang, content)
 	}
 	return BotIntake{
 		Kind:        "continue",
@@ -509,6 +656,84 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 		Phase:       "execute",
 		Reason:      "answer to a question",
 	}, true
+}
+
+func intakeLangIsChinese(lang string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(lang))
+	return trimmed == "" || strings.HasPrefix(trimmed, "zh")
+}
+
+// intakePrefersChinese selects between Chinese and English host fallback
+// templates when the LLM did not produce text. When lang is omitted (for
+// example, Latin-script languages where Hub avoids guessing "en" for the LLM),
+// non-Han scripts default to English instead of Chinese.
+func intakePrefersChinese(lang, content string) bool {
+	if trimmed := strings.ToLower(strings.TrimSpace(lang)); trimmed != "" {
+		return strings.HasPrefix(trimmed, "zh")
+	}
+	var han, kana, otherLetter int
+	for _, r := range content {
+		switch {
+		case (r >= 0x3040 && r <= 0x30ff) || (r >= 0x31f0 && r <= 0x31ff):
+			kana++
+		case r >= 0x4e00 && r <= 0x9fff:
+			han++
+		case unicode.IsLetter(r):
+			otherLetter++
+		}
+	}
+	if kana > 0 {
+		return false
+	}
+	if han > 0 {
+		return true
+	}
+	return otherLetter == 0
+}
+
+func answerFallbackForLang(lang string) string {
+	return answerFallbackForContent(lang, "")
+}
+
+func answerFallbackForContent(lang, content string) string {
+	if intakePrefersChinese(lang, content) {
+		return "收到，按你说的继续。"
+	}
+	return "Got it, continuing with your answer."
+}
+
+func undecidedOrderReplyForLang(lang, content string) string {
+	if intakePrefersChinese(lang, content) {
+		return desktopbot.UndecidedOrderReply()
+	}
+	return `I noted your message without starting a task yet. Say "go ahead" if you'd like me to run it.`
+}
+
+func smallTalkFallbackForLang(lang, content string, reaction bool) string {
+	if intakePrefersChinese(lang, content) {
+		if reaction {
+			return desktopbot.SmallTalkReply(desktopbot.SmallTalkReaction)
+		}
+		return desktopbot.SmallTalkReply("")
+	}
+	if reaction {
+		return "Got it — let me know if you need anything."
+	}
+	return "I'm here — tell me what you'd like to do."
+}
+
+func askFallbackForLang(lang, content string) string {
+	if intakePrefersChinese(lang, content) {
+		return desktopbot.AskFallbackReply()
+	}
+	return "Could you clarify what you'd like me to do?"
+}
+
+func commitmentNotDurableForLang(lang, content string) string {
+	if intakePrefersChinese(lang, content) {
+		return "这条补充没有保存成功，请重试。"
+	}
+	return "Could not save that update — please try again."
 }
 
 // intakeFallbackDecision is the decision when the model never answered.
@@ -544,63 +769,59 @@ func (s *Service) answerIntakeQuestion(ctx context.Context, askRun string, runni
 // forever while a SECOND task was opened for those words. The fallback
 // could not see the waiting card, so the answer never reached the work
 // it belonged to.
-func intakeFallbackDecision(content, reason, persona, phase string, pending *Commitment) BotIntake {
-	if st, ok := desktopbot.DetectSmallTalk(content); ok {
-		return smallTalkIntake(nil, nil, st, content, persona)
+// intakeFallbackDecision is used ONLY when the LLM classifier is completely
+// unavailable or timed out on every pass. It relies strictly on language-
+// agnostic structural facts — never on keyword tables, which fail across
+// languages and misclassify casual chat or paraphrased tasks.
+func intakeFallbackDecision(content, reason, persona string, phase string, pending *Commitment) BotIntake {
+	return intakeFallbackDecisionForLang(content, "", reason, persona, phase, pending)
+}
+
+func intakeFallbackDecisionForLang(content, lang, reason, _ string, _ string, _ *Commitment) BotIntake {
+	if !intakeHasWordChars(content) {
+		line := smallTalkFallbackForLang(lang, content, true)
+		return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: "reaction"}
 	}
-	// A question about work that is already running asks for no new work.
-	// The decision never arrived, so the person's question would otherwise
-	// come back as an order and start a second job beside the one they
-	// asked about. The same table Hub's fallback reads decides this.
-	if _, ok := desktopbot.DetectStatusQuestion(content); ok {
-		return statusQuestionIntake(content)
-	}
-	// A reply to the question that is open belongs to that question. It
-	// settles the wait, so the work continues instead of waiting for an
-	// answer that already arrived, and it never opens a task of its own.
-	//
-	// The check is local and exact, so it costs nothing and cannot time
-	// out — the same contract the other tables here keep.
-	if pending != nil {
-		if _, ok := desktopbot.DetectPendingAnswer(content, pending.OpenQuestion); ok {
-			return BotIntake{
-				Kind:         "continue",
-				CommitmentID: pending.ID,
-				Instruction:  "",
-				Ack:          desktopbot.PendingAnswerReply(),
-				Told:         desktopbot.PendingAnswerReply(),
-				Pace:         "direct",
-				Phase:        "execute",
-				Reason:       "answer to an open question",
-			}
-		}
-	}
-	// A bare confirmation is an answer to something the bot asked, or a
-	// request to go on. It names no work of its own, so it never opens a
-	// task — 「确认」 must not become a job called 「确认」 (hub3,
-	// 2026-12-12, six times over).
-	if _, ok := desktopbot.DetectBareConfirmation(content); ok {
-		line := desktopbot.BareConfirmationReply(content)
-		if line == "" {
-			line = desktopbot.UndecidedChatReply()
-		}
-		return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
-	}
-	if strings.EqualFold(strings.TrimSpace(phase), "execute") {
-		// The person pressed the control that starts the work. Those
-		// words are the order, and the missing decision must not swallow
-		// it.
-		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
-	}
-	// A work order is not thrown away. The decision never arrived, but the
-	// words still name work: the person asked for something that does not
-	// exist yet. The same narrow table Hub's fallback reads decides this,
-	// so the two cannot drift apart.
-	if _, ok := desktopbot.DetectWorkOrder(content); ok {
-		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Reason: reason}
-	}
+	// Fail safe: never start an unverified desktop task when the classifier
+	// could not be reached. Mark Undecided so keepUndecidedOrder can hold the
+	// words safely without launching a bogus task.
 	line := desktopbot.UndecidedChatReply()
-	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
+	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason, Undecided: true}
+}
+
+// keepUndecidedOrder holds the words of a message nobody could classify.
+//
+// The decision model never answered and the local tables cannot tell a work
+// order from a chat line. Dropping the message loses the request outright:
+// on 2026-12-12 a person on hub3 asked for a 3D Flutter game, the decision
+// timed out twice, and the request was thrown away. Starting the words as a
+// task takes the keyboard for something the person may only have meant as
+// chat, and a task that starts by itself cannot be taken back.
+//
+// So the words become this bot's open spec: they are stored, the person gets
+// one short question, and the next message settles the work with the order
+// the person already wrote. Nothing is lost, and nothing starts by itself.
+func (s *Service) keepUndecidedOrder(p Principal, bot, content, reason string, decision BotIntake) BotIntake {
+	return s.keepUndecidedOrderForLang(p, bot, content, "", reason, decision)
+}
+
+func (s *Service) keepUndecidedOrderForLang(p Principal, bot, content, lang, reason string, decision BotIntake) BotIntake {
+	if !decision.Undecided {
+		return decision
+	}
+	desktopbot.NoteSpec(p.TenantID, p.UserID, bot, content)
+	question := undecidedOrderReplyForLang(lang, content)
+	return BotIntake{
+		Kind:        "ask",
+		Instruction: content,
+		Ack:         question,
+		Told:        question,
+		Pace:        "ask",
+		Phase:       "plan",
+		Spec:        true,
+		Reason:      reason,
+		Undecided:   true,
+	}
 }
 
 // pendingAnswerCommitment is the open commitment that is waiting for this
@@ -656,7 +877,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		fallback.Reason = "empty"
 		return fallback, nil
 	}
-	running := liveIntakeRuns(in.Running)
+	running := s.mergeLiveStoreRuns(p, instanceID, bot, liveIntakeRuns(in.Running))
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
 	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
 	in.Persona = mergeIntakePersonaWithBotStyle(in.Persona, inst.Metadata, s.botSavedPreferences(ctx, p, bot)...)
@@ -670,44 +891,32 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	// 「确认」, and that answer became a task named 「确认」 — six times
 	// over, while the work it answered waited for it.
 	if askRun := strings.TrimSpace(in.AskRun); askRun != "" {
-		if ans, ok := s.answerIntakeQuestion(ctx, askRun, running, content, classify); ok {
+		if ans, ok := s.answerIntakeQuestion(ctx, askRun, running, content, in.Lang, classify); ok {
 			return ans, nil
 		}
 	}
-	// A greeting, a thank-you or a question about the bot is not a work
-	// order. It is answered in words, and the check is local and exact,
-	// so it costs nothing and cannot time out.
-	//
-	// The decision prompt below is the one that timed out in the field:
-	// a greeting waited for it, the wait ran out twice, and the message
-	// came back as a new task with the person's own words as the order
-	// — the bot read "你好" as work. Only an open spec or a commitment
-	// explicitly waiting for the user's answer keeps the decision prompt in
-	// charge; background timers and long jobs must not block small talk or
-	// status questions.
-	if draft == "" && pendingAnswerCommitment(commitments) == nil {
-		if st, ok := desktopbot.DetectSmallTalk(content); ok {
-			return smallTalkIntake(ctx, classify, st, content, in.Persona, in.Earlier...), nil
+	// Pure punctuation/emoji with zero letters or digits in any script is
+	// structurally a reaction (no language-specific keywords). All messages
+	// carrying words go straight to the multilingual structured LLM classifier.
+	if !intakeHasWordChars(content) && draft == "" && pendingAnswerCommitment(commitments) == nil {
+		reply := chatReplyIntake(ctx, classify, content, in.Lang, in.Persona, in.Earlier)
+		if strings.TrimSpace(reply) == "" {
+			reply = smallTalkFallbackForLang(in.Lang, content, true)
 		}
-		// A question about work that is already running asks for no new
-		// work. It is answered with the state of the running tasks, and it
-		// never becomes a task of its own.
-		//
-		// The decision prompt below is the one that timed out in the
-		// field: a status question waited for it, the wait ran out twice,
-		// and the message came back as a new task with the person's own
-		// words as the order — the question about their running job
-		// started a second job. The check is local and exact, so it
-		// costs nothing and cannot time out.
-		if _, ok := desktopbot.DetectStatusQuestion(content); ok {
-			return statusQuestionIntake(content), nil
-		}
+		return BotIntake{
+			Kind:   "reply",
+			Ack:    oneLineRunes(reply, 200),
+			Told:   reply,
+			Pace:   "reply",
+			Phase:  "execute",
+			Reason: "reaction",
+		}, nil
 	}
 	if classify == nil {
 		if draft != "" {
-			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, "no classifier"), nil
+			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, in.Lang, "no classifier"), nil
 		}
-		return intakeFallbackDecision(content, "no classifier", in.Persona, in.Phase, pendingAnswerCommitment(commitments)), nil
+		return s.keepUndecidedOrderForLang(p, bot, content, in.Lang, "no classifier", intakeFallbackDecisionForLang(content, in.Lang, "no classifier", in.Persona, in.Phase, pendingAnswerCommitment(commitments))), nil
 	}
 	user := intakeUserPromptClean(content, in, running, commitments)
 	if draft != "" {
@@ -721,7 +930,14 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	done := make(chan answer, 1)
 	go func() {
-		raw, err := classify(cctx, botIntakeSystemFor(noDesktop), user)
+		// The local decision model gets the first word. It answers in the
+		// same contract the remote model answers in, so nothing downstream
+		// changes - and a sure local answer saves the remote call.
+		raw, err := s.classifyIntake(cctx, intakeCall{
+			p: p, in: in, content: content, running: running,
+			skipLocal: draft != "" || len(commitments) > 0,
+			system:    botIntakeSystemFor(noDesktop), user: user, remote: classify,
+		})
 		done <- answer{raw, err}
 	}()
 	var got answer
@@ -748,7 +964,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	if !decided {
 		if draft != "" {
-			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, miss), nil
+			return retireOpenSpec(p.TenantID, p.UserID, bot, draft, content, in.Lang, miss), nil
 		}
 		// The first pass did not decide this message. One shorter pass
 		// does, over the same words and the same context, so the route and
@@ -756,15 +972,12 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		// their own task only when that pass misses too.
 		late, ok := lateIntakeDecision(ctx, classify, botIntakeFallbackSystemFor(noDesktop), user)
 		if !ok {
-			// The decision never arrived. A greeting is still a greeting:
-			// answering it as a new task would hand the person a work
-			// order for their own hello. The model is not asked again
-			// here — two passes already used the whole wait.
-			return intakeFallbackDecision(content, miss, in.Persona, in.Phase, pendingAnswerCommitment(commitments)), nil
+			// The decision never arrived. Fail safe without starting a task.
+			return s.keepUndecidedOrderForLang(p, bot, content, in.Lang, miss, intakeFallbackDecisionForLang(content, in.Lang, miss, in.Persona, in.Phase, pendingAnswerCommitment(commitments))), nil
 		}
 		parsed, decided = parseBotIntake(late)
 		if !decided {
-			return intakeFallbackDecision(content, "unreadable", in.Persona, in.Phase, pendingAnswerCommitment(commitments)), nil
+			return s.keepUndecidedOrderForLang(p, bot, content, in.Lang, "unreadable", intakeFallbackDecisionForLang(content, in.Lang, "unreadable", in.Persona, in.Phase, pendingAnswerCommitment(commitments))), nil
 		}
 		// A late answer never opens a spec. The rules that decide what may
 		// be defaulted are the most intricate part of the contract and they
@@ -775,92 +988,33 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	}
 	parsed = completeIntakeSchedule(parsed, in.Timers)
 	out := normalizeBotIntake(parsed, content, running, commitments, commitmentRuns)
-	out = preferIndependentWeatherOrder(content, running, out)
 	out = preferOpenSpecCard(p.TenantID, p.UserID, bot, content, out)
 	out = enforceIntakeAsk(content, out)
-	out = deliveryFormStartsTheOrder(p.TenantID, p.UserID, bot, content, out, commitments)
-	out = bareConfirmationKeepsTheWordsOutOfTheTaskPath(content, out, draft == "" && len(commitments) == 0)
-	out = pendingAnswerKeepsTheAnswerWithItsQuestion(content, out, commitments)
+	// When the classifier routed casual chat as kind="reply" without writing
+	// a response body (e.g. compact fallback pass), generate a natural
+	// tool-free conversational reply in the user's language.
+	if out.Kind == "reply" && strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
+		reply := chatReplyIntake(ctx, classify, content, in.Lang, in.Persona, in.Earlier)
+		if strings.TrimSpace(reply) == "" {
+			reply = smallTalkFallbackForLang(in.Lang, content, false)
+		}
+		out.Told = reply
+		out.Ack = oneLineRunes(reply, 200)
+	}
+	if out.Kind == "ask" && strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
+		fallbackAsk := askFallbackForLang(in.Lang, content)
+		out.Ack = fallbackAsk
+		out.Told = fallbackAsk
+	}
 	if err := s.persistIntakeCommitmentRequirement(ctx, p, bot, content, out); err != nil {
 		// A supplement must never be acknowledged merely because a live run might
 		// hear it once. If the durable requirement write failed, settle as a retryable
 		// reply instead of letting Hub execute the sentence as a new task.
-		text := "这条补充没有保存成功，请重试。"
-		return BotIntake{Kind: "reply", Instruction: content, Ack: text, Told: text, Pace: "reply", Phase: "execute", Reason: "commitment requirement not durable"}, nil
+		text := commitmentNotDurableForLang(in.Lang, content)
+		return BotIntake{Kind: "reply", Ack: text, Told: text, Pace: "reply", Phase: "execute", Reason: "commitment requirement not durable"}, nil
 	}
 	syncOpenSpec(p.TenantID, p.UserID, bot, content, out)
 	return out, nil
-}
-
-// bareConfirmationKeepsTheWordsOutOfTheTaskPath turns a decision that
-// started a task out of a bare confirmation into a chat line.
-//
-// A word like 「确认」 or 「继续」 names no target: it is an answer to
-// something the bot asked, or a request to go on. Running it as a task
-// gave the person a job named 「确认」 (hub3, 2026-12-12). The answer to a
-// question the bot asked is routed before this (see answerIntakeQuestion),
-// and a line that carries an order is not a bare word, so neither of them
-// is touched here.
-//
-// An open spec or an open commitment is a thread with the person: the
-// word means something there, and that thread reads it.
-func bareConfirmationKeepsTheWordsOutOfTheTaskPath(content string, out BotIntake, noThread bool) BotIntake {
-	if !noThread || out.Kind != "new" {
-		return out
-	}
-	if _, ok := desktopbot.DetectBareConfirmation(content); !ok {
-		return out
-	}
-	line := desktopbot.BareConfirmationReply(content)
-	if line == "" {
-		line = desktopbot.UndecidedChatReply()
-	}
-	// The persona is kept: a person who says 「好的」 does not withdraw
-	// who the bot is, and dropping it here would change the next turn.
-	return BotIntake{Kind: "reply", Instruction: "", Ack: line, Told: line, Pace: "reply", Phase: "execute", Persona: out.Persona, Reason: "bare confirmation"}
-}
-
-// pendingAnswerKeepsTheAnswerWithItsQuestion turns a decision that opened a
-// task out of a reply to an open question back into that reply.
-//
-// The decision model is right most of the time and wrong sometimes. It was
-// wrong here because it could not see the question: without it the context
-// says only "waiting for your answer", so the answer has to be guessed from
-// the earlier messages (2026-12-13: the bot asked 「你到 Windows 前跟我说
-// 一声，我再开隧道」, the person answered 「已经在电脑 前面了」, and the
-// answer was filed as a new task while the duty it belonged to waited for
-// an answer that had already arrived).
-//
-// The local table decides this, and it is only allowed to speak when the
-// question is on the record: without the question it cannot tell an answer
-// from a new short order, and a swallowed request is worse than a wrong one.
-// A message that names work of its own is left alone for the same reason —
-// the person can order something else while a question is open.
-func pendingAnswerKeepsTheAnswerWithItsQuestion(content string, out BotIntake, commitments []Commitment) BotIntake {
-	if out.Kind != "new" {
-		return out
-	}
-	pending := pendingAnswerCommitment(commitments)
-	if pending == nil || strings.TrimSpace(pending.OpenQuestion) == "" {
-		return out
-	}
-	if _, ok := desktopbot.DetectPendingAnswer(content, pending.OpenQuestion); !ok {
-		return out
-	}
-	if _, ok := desktopbot.DetectWorkOrder(content); ok {
-		return out
-	}
-	line := desktopbot.PendingAnswerReply()
-	return BotIntake{
-		Kind:         "continue",
-		CommitmentID: pending.ID,
-		Instruction:  "",
-		Ack:          line,
-		Told:         line,
-		Pace:         "direct",
-		Phase:        "execute",
-		Reason:       "answer to an open question",
-	}
 }
 
 // persistIntakeCommitmentRequirement makes an accepted supplement durable at
@@ -901,7 +1055,7 @@ func (s *Service) persistIntakeCommitmentRequirement(ctx context.Context, p Prin
 // retireOpenSpec keeps the open spec and moves its generation. The sentence
 // that could not be read stays on 这次补充. A background rewrite from the
 // previous generation can no longer land.
-func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake {
+func retireOpenSpec(tenant, user, bot, draft, content, lang, reason string) BotIntake {
 	draft = strings.TrimSpace(draft)
 	// The model never read this sentence, but the local reading still
 	// settles an open point the person has answered: the form of the
@@ -938,13 +1092,16 @@ func retireOpenSpec(tenant, user, bot, draft, content, reason string) BotIntake 
 		desktopbot.ClearSpec(tenant, user, bot)
 		return out
 	}
-	return holdOpenSpec(draft, reason)
+	return holdOpenSpec(draft, content, lang, reason)
 }
 
 // holdOpenSpec keeps an unfinished spec when this message could not be read.
 // Starting a run from the unread sentence would skip the details still open.
-func holdOpenSpec(draft, reason string) BotIntake {
+func holdOpenSpec(draft, content, lang, reason string) BotIntake {
 	ack := "这句没接住，你把要补的那点再说一遍。"
+	if !intakePrefersChinese(lang, content) {
+		ack = "I couldn't process that message right now. Please repeat what you'd like to add."
+	}
 	if gap := specGapOpen(draft); gap != "" {
 		ack = specGapQuestion(gap)
 	}
@@ -961,15 +1118,24 @@ func holdOpenSpec(draft, reason string) BotIntake {
 }
 
 // syncOpenSpec remembers a spec still being discussed, and drops it once the
-// settled spec is sent to run or a different job takes the turn. A short
-// follow-up does not replace a card that already has a goal and a done check.
+// settled spec is sent to run, cancelled, or superseded. A short follow-up
+// does not replace a card that already has a goal and a done check.
 func syncOpenSpec(tenant, user, bot, content string, out BotIntake) {
 	if out.Spec && out.Phase == "plan" && strings.TrimSpace(out.Instruction) != "" {
 		desktopbot.NoteSpec(tenant, user, bot, specTextToKeep(tenant, user, bot, content, out.Instruction))
 		return
 	}
-	if out.Phase == "execute" && (out.Kind == "new" || out.Kind == "schedule") {
+	if out.Kind == "stop" || (out.Phase == "execute" && (out.Kind == "new" || out.Kind == "schedule")) {
 		desktopbot.ClearSpec(tenant, user, bot)
+		return
+	}
+	// A raw undecided hold from an earlier classifier outage (not a written
+	// structured spec card) must not linger across unrelated future turns
+	// once the classifier has recovered and routed this turn with spec=false.
+	if !out.Spec {
+		if existing := strings.TrimSpace(desktopbot.SpecOf(tenant, user, bot)); existing != "" && !specCardIsWritten(existing) {
+			desktopbot.ClearSpec(tenant, user, bot)
+		}
 	}
 }
 
@@ -1921,6 +2087,13 @@ func SpecDraftForRefine(tenant, user, bot, fallback string) (uint64, string) {
 // is what runs. A stored card that is already written wins over this turn.
 func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotIntake {
 	if !out.Spec {
+		// Control, steering, status, schedule, and pure-chat turns are never
+		// specifying turns; an open spec card must not hijack them into
+		// starting a task.
+		switch out.Kind {
+		case "schedule", "status", "stop", "pause", "continue", "supplement", "change", "reply":
+			return out
+		}
 		// The classifier named no spec. A delegation still settles the
 		// card: the person handed the open point back to the assistant,
 		// so the card runs instead of being asked about again. So does
@@ -1958,10 +2131,16 @@ func preferOpenSpecCard(tenant, user, bot, content string, out BotIntake) BotInt
 	if !specCardIsWritten(card) {
 		sentence := specVisibleSentence(out.Ack, out.Told, out.Instruction, out.Phase == "execute")
 		if sentence == "" {
-			if out.Phase == "execute" {
-				sentence = "我按这个做。"
+			if intakePrefersChinese("", content) {
+				if out.Phase == "execute" {
+					sentence = "我按这个做。"
+				} else {
+					sentence = "还差一处要你定。"
+				}
+			} else if out.Phase == "execute" {
+				sentence = "Got it, I'll proceed with that."
 			} else {
-				sentence = "还差一处要你定。"
+				sentence = "One detail still needs your confirmation."
 			}
 		}
 		out.Ack = sentence
@@ -2233,7 +2412,8 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 		return out
 	}
 	question := intakeAskVisibleText(out.Ack, out.Told)
-	if question != "" && !intakeAskIsRuntimeDefault(question) {
+	deliveryOnly := !out.Spec && out.CommitmentID == "" && question != "" && intakeQuestionIsDeliveryForm(question)
+	if question != "" && !intakeAskIsRuntimeDefault(question) && !deliveryOnly {
 		// A question that only asks whether to go ahead is the assistant
 		// asking itself for the permission the person already gave by
 		// ordering the work. It must not hold the work: the bot asked
@@ -2286,7 +2466,9 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 		return out
 	}
 	reason := "ask was not a question"
-	if question != "" {
+	if deliveryOnly {
+		reason = "the form of the result is the run's own choice"
+	} else if question != "" {
 		reason = "runtime default question"
 	}
 	instruction := strings.TrimSpace(out.Instruction)
@@ -2307,61 +2489,6 @@ func enforceIntakeAsk(content string, out BotIntake) BotIntake {
 		Reason:      reason,
 		Phase:       "execute",
 		Spec:        out.Spec,
-	}
-}
-
-// deliveryFormStartsTheOrder turns a fresh order that was held by a
-// question about the form of the result into the task it should have been.
-//
-// The form is the run's own choice: the bot delivers a file when the
-// order names a document and puts the numbers in the chat otherwise, so
-// asking which one to use stops an order for nothing.
-//
-// On hub3 (2026-12-13) the order 「做20年来英伟达股票分析」 was decided
-// kind=ask with 「交付形式（PDF 或对话正文）？」. An ask creates no run and
-// no commitment, so there was nothing to continue: the bot said 「我先整理
-// 年度收盘和涨跌幅」 and nothing ran, three times over.
-//
-// An open spec keeps its question. There the person is already settling
-// the work with the bot, and the card's own open point is the contract
-// (bot_intake_test.go: TestNewGapOnAClosedSpecStaysAQuestion). A fact
-// only this person knows keeps its question too: the recipient of a
-// contract is not the bot's to guess.
-func deliveryFormStartsTheOrder(tenant, user, bot, content string, out BotIntake, commitments []Commitment) BotIntake {
-	if out.Kind != "ask" || out.Spec {
-		return out
-	}
-	// A card that is waiting for this person owns these words.
-	if out.CommitmentID != "" || pendingAnswerCommitment(commitments) != nil {
-		return out
-	}
-	// An open spec card is the other flow that can settle a question.
-	if desktopbot.SpecOf(tenant, user, bot) != "" {
-		return out
-	}
-	question := intakeAskVisibleText(out.Ack, out.Told)
-	if question == "" || !intakeQuestionIsDeliveryForm(question) {
-		return out
-	}
-	// The words have to name work. A greeting or a status question never
-	// reaches here.
-	if _, ok := desktopbot.DetectWorkOrder(content); !ok {
-		return out
-	}
-	instruction := strings.TrimSpace(out.Instruction)
-	if instruction == "" {
-		instruction = strings.TrimSpace(content)
-	}
-	ack := intakeAskStartSentence(out.Ack, out.Told)
-	return BotIntake{
-		Kind:        "new",
-		Instruction: instruction,
-		Ack:         ack,
-		Told:        ack,
-		Pace:        "direct",
-		Persona:     out.Persona,
-		Reason:      "the form of the result is the run's own choice",
-		Phase:       "execute",
 	}
 }
 
@@ -2512,7 +2639,11 @@ func specGapQuestion(gap string) string {
 		return "还差一处要你定。"
 	}
 	if !strings.HasSuffix(gap, "？") && !strings.HasSuffix(gap, "?") {
-		gap += "？"
+		if intakePrefersChinese("", gap) {
+			gap += "？"
+		} else {
+			gap += "?"
+		}
 	}
 	gap = desktopbot.HidePlanMode(gap)
 	if gap == "" {
@@ -2656,60 +2787,6 @@ func specFieldKept(draft, card string, labels ...string) bool {
 	return strings.Contains(specTrimWords(next), old)
 }
 
-// preferIndependentWeatherOrder is the deterministic safety net under the
-// model decision. Weather orders differ only by their city, so the model can
-// mistake a complete second order ("重庆天气，生成pdf") for a redirection of
-// the city task already running. Without explicit correction words, a different
-// city is another order: folding it into the first run both loses the second
-// task row and changes work the person did not ask to redirect.
-func preferIndependentWeatherOrder(content string, running []BotIntakeRun, out BotIntake) BotIntake {
-	if out.Kind != "change" && out.Kind != "supplement" {
-		return out
-	}
-	if out.Spec || strings.TrimSpace(out.RunID) == "" || intakeHasRedirectWords(content) {
-		return out
-	}
-	city := intakeWeatherCity(content)
-	if city == "" {
-		return out
-	}
-	target := ""
-	for _, run := range running {
-		if run.RunID == out.RunID {
-			target = run.Task
-			break
-		}
-	}
-	if target == "" || !strings.Contains(target, "天气") {
-		return out
-	}
-	targetCity := intakeWeatherCity(target)
-	if targetCity == "" || targetCity == city {
-		return out
-	}
-	ack := strings.TrimSpace(out.Ack)
-	if strings.Contains(ack, "改成") || strings.Contains(ack, "改为") || strings.Contains(ack, "换成") {
-		ack = ""
-	}
-	return BotIntake{
-		Kind:        "new",
-		Instruction: content,
-		Ack:         ack,
-		Pace:        "direct",
-		Phase:       "execute",
-		Reason:      "independent weather order",
-	}
-}
-
-func intakeHasRedirectWords(content string) bool {
-	for _, mark := range []string{"改成", "改为", "换成", "不是", "不要", "改查", "instead", "rather than"} {
-		if strings.Contains(strings.ToLower(content), mark) {
-			return true
-		}
-	}
-	return false
-}
-
 // intakeWeatherCity names the place target in a Chinese weather order. It is
 // deliberately structural rather than a city dictionary: county-level places
 // such as 崇州 must work too, and a hardcoded list cannot name them all. Time
@@ -2781,6 +2858,47 @@ func intakeWeatherTimeAt(runes []rune, i int) bool {
 	return unicode.IsDigit(runes[i])
 }
 
+// mergeLiveStoreRuns merges any currently running runs recorded in MaClawSrv's
+// own store for this bot into the caller-supplied running list (0 network
+// calls). This ensures timer/schedule runs and post-Hub-restart runs are
+// always visible to /bot-intake when the user says stop, pause, continue, or
+// supplement.
+func (s *Service) mergeLiveStoreRuns(p Principal, instanceID, botID string, in []BotIntakeRun) []BotIntakeRun {
+	if s == nil || s.store == nil || strings.TrimSpace(instanceID) == "" {
+		return in
+	}
+	runs, err := s.store.ListRuns(p.TenantID, p.UserID, instanceID)
+	if err != nil || len(runs) == 0 {
+		return in
+	}
+	seen := make(map[string]bool, len(in))
+	out := make([]BotIntakeRun, 0, len(in)+2)
+	for _, r := range in {
+		seen[r.RunID] = true
+		out = append(out, r)
+	}
+	botID = strings.TrimSpace(botID)
+	for _, run := range runs {
+		if run.Status != RunStatusRunning {
+			continue
+		}
+		id := strings.TrimSpace(run.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != botID {
+			continue
+		}
+		task := strings.TrimSpace(run.Metadata[botTaskMetaKey])
+		if task == "" {
+			task = id
+		}
+		seen[id] = true
+		out = append(out, BotIntakeRun{RunID: id, Task: task})
+	}
+	return out
+}
+
 func liveIntakeRuns(in []BotIntakeRun) []BotIntakeRun {
 	var out []BotIntakeRun
 	seen := map[string]bool{}
@@ -2802,7 +2920,7 @@ func intakeUserPromptClean(content string, in BotIntakeInput, running []BotIntak
 	var b strings.Builder
 	lang := strings.TrimSpace(in.Lang)
 	if lang == "" {
-		lang = "unspecified"
+		lang = "match user's message language"
 	}
 	phase := strings.TrimSpace(in.Phase)
 	if phase == "" {
@@ -2933,6 +3051,109 @@ func itoa(n int) string {
 	return string(d[i:])
 }
 
+// flexIntakeInt decodes an integer field from JSON whether the model emitted
+// a number (1, 1.0), a numeric string ("1"), or null.
+type flexIntakeInt struct {
+	Value int
+	Set   bool
+}
+
+func (f *flexIntakeInt) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		return nil
+	}
+	var n int
+	if json.Unmarshal(data, &n) == nil {
+		f.Value = n
+		f.Set = true
+		return nil
+	}
+	var fl float64
+	if json.Unmarshal(data, &fl) == nil {
+		f.Value = int(fl)
+		f.Set = true
+		return nil
+	}
+	var str string
+	if json.Unmarshal(data, &str) == nil {
+		str = strings.TrimSpace(str)
+		if v, ok := atoi(str); ok {
+			f.Value = v
+			f.Set = true
+			return nil
+		}
+		if str == "" {
+			return nil
+		}
+	}
+	return nil
+}
+
+// flexIntakeBool decodes a boolean field from JSON whether the model emitted
+// a bool (true/false), a string ("true"/"false"), a number (0/1), or null.
+type flexIntakeBool struct {
+	Value bool
+}
+
+func (f *flexIntakeBool) UnmarshalJSON(data []byte) error {
+	s := strings.TrimSpace(string(data))
+	if s == "" || s == "null" {
+		return nil
+	}
+	var b bool
+	if json.Unmarshal(data, &b) == nil {
+		f.Value = b
+		return nil
+	}
+	var n int
+	if json.Unmarshal(data, &n) == nil {
+		f.Value = n != 0
+		return nil
+	}
+	var str string
+	if json.Unmarshal(data, &str) == nil {
+		f.Value = strings.EqualFold(strings.TrimSpace(str), "true") || strings.TrimSpace(str) == "1"
+		return nil
+	}
+	return nil
+}
+
+type rawIntakeSchedule struct {
+	Name            string        `json:"name"`
+	Mode            string        `json:"mode"`
+	IntervalMinutes flexIntakeInt `json:"interval_minutes"`
+	Hour            flexIntakeInt `json:"hour"`
+	Minute          flexIntakeInt `json:"minute"`
+	DayOfWeek       flexIntakeInt `json:"day_of_week"`
+}
+
+func (r *rawIntakeSchedule) toBotIntakeSchedule() *BotIntakeSchedule {
+	if r == nil {
+		return nil
+	}
+	out := &BotIntakeSchedule{
+		Name: strings.TrimSpace(r.Name),
+		Mode: strings.TrimSpace(r.Mode),
+	}
+	if r.IntervalMinutes.Set {
+		out.IntervalMinutes = r.IntervalMinutes.Value
+	}
+	if r.Hour.Set {
+		h := r.Hour.Value
+		out.Hour = &h
+	}
+	if r.Minute.Set {
+		m := r.Minute.Value
+		out.Minute = &m
+	}
+	if r.DayOfWeek.Set {
+		d := r.DayOfWeek.Value
+		out.DayOfWeek = &d
+	}
+	return out
+}
+
 func parseBotIntake(raw string) (BotIntake, bool) {
 	start, end := strings.Index(raw, "{"), strings.LastIndex(raw, "}")
 	if start < 0 || end <= start {
@@ -2940,17 +3161,17 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 	}
 	var v struct {
 		Kind        string             `json:"kind"`
-		Run         *int               `json:"run"`
+		Run         flexIntakeInt      `json:"run"`
 		Commitment  string             `json:"commitment"`
 		Instruction string             `json:"instruction"`
 		Ack         string             `json:"ack"`
 		Pace        string             `json:"pace"`
 		Told        string             `json:"told"`
 		Persona     string             `json:"persona"`
-		Schedule    *BotIntakeSchedule `json:"schedule"`
+		Schedule    *rawIntakeSchedule `json:"schedule"`
 		Reason      string             `json:"reason"`
 		Phase       string             `json:"phase"`
-		Spec        bool               `json:"spec"`
+		Spec        flexIntakeBool     `json:"spec"`
 	}
 	if json.Unmarshal([]byte(raw[start:end+1]), &v) != nil {
 		return BotIntake{}, false
@@ -2963,24 +3184,30 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 	// gets one from the running list, or it becomes that same new task
 	// (normalizeBotIntake, "no run").
 	run := 0
-	if v.Run != nil {
-		run = *v.Run
+	if v.Run.Set {
+		run = v.Run.Value
 	}
 	if run < 0 {
 		run = 0
 	}
+	kind := strings.ToLower(strings.TrimSpace(v.Kind))
+	told := oneLineRunes(v.Told, 400)
+	if kind == "reply" {
+		// Preserve natural multi-sentence conversational replies for chat turns.
+		told = clipMultilineRunes(v.Told, 1200)
+	}
 	out := BotIntake{
-		Kind:         strings.ToLower(strings.TrimSpace(v.Kind)),
+		Kind:         kind,
 		CommitmentID: strings.TrimSpace(v.Commitment),
 		Instruction:  strings.TrimSpace(v.Instruction),
 		Ack:          oneLineRunes(v.Ack, 200),
 		Pace:         strings.ToLower(strings.TrimSpace(v.Pace)),
-		Told:         oneLineRunes(v.Told, 400),
+		Told:         told,
 		Persona:      strings.TrimSpace(v.Persona),
-		Schedule:     v.Schedule,
+		Schedule:     v.Schedule.toBotIntakeSchedule(),
 		Reason:       oneLineRunes(v.Reason, 120),
 		Phase:        strings.ToLower(strings.TrimSpace(v.Phase)),
-		Spec:         v.Spec,
+		Spec:         v.Spec.Value,
 	}
 	// temporary: the index, rewritten by normalize
 	out.RunID = itoa(run)
@@ -3055,8 +3282,12 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		case "stop", "pause":
 			return BotIntake{Kind: kind, Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to steer"}
 		case "continue":
-			if cat, bare := desktopbot.DetectBareConfirmation(content); bare && cat == desktopbot.BareConfirmationContinue {
-				return BotIntake{Kind: "continue", Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
+			// Structural rule (no keywords): when nothing is running and no
+			// open commitment matches, only promote to "new" if the LLM
+			// synthesized a concrete work order from earlier context. An empty
+			// instruction means there is nothing to continue.
+			if strings.TrimSpace(in.Instruction) == "" {
+				return BotIntake{Kind: "continue", Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Told: in.Told, Reason: "nothing to continue"}
 			}
 		}
 		order := strings.TrimSpace(in.Instruction)
@@ -3066,14 +3297,10 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		return BotIntake{Kind: "new", Instruction: order, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "no run"}
 	}
 	if kind == "continue" && len(running) == 0 && commitmentID == "" {
-		if cat, bare := desktopbot.DetectBareConfirmation(content); bare && cat == desktopbot.BareConfirmationContinue {
-			return BotIntake{Kind: "continue", Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
+		if strings.TrimSpace(in.Instruction) == "" {
+			return BotIntake{Kind: "continue", Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Told: in.Told, Reason: "nothing to continue"}
 		}
-		order := strings.TrimSpace(in.Instruction)
-		if order == "" {
-			order = content
-		}
-		return BotIntake{Kind: "new", Instruction: order, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
+		return BotIntake{Kind: "new", Instruction: strings.TrimSpace(in.Instruction), Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "continue from earlier discussion"}
 	}
 	instruction := strings.TrimSpace(in.Instruction)
 	if instruction == "" && (kind == "new" || kind == "supplement" || kind == "change") {
@@ -3084,6 +3311,12 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 	}
 	if r := []rune(instruction); len(r) > 4000 {
 		instruction = string(r[:4000])
+	}
+	if !needsRun {
+		// Non-steering kinds (new, reply, ask, status, schedule) never target
+		// an existing running run or commitment even if the model included one.
+		runID = ""
+		commitmentID = ""
 	}
 	out := BotIntake{
 		Kind:         kind,
@@ -3122,20 +3355,19 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		if strings.TrimSpace(out.Told) == "" {
 			out.Told = out.Ack
 		}
-		if strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
-			// A chat line with no line in it is still a chat line. The
-			// old shape turned it into a task with the person's own
-			// words, so a broken answer started a job.
-			out.Ack = desktopbot.UndecidedChatReply()
-			if kind == "ask" {
-				out.Ack = desktopbot.AskFallbackReply()
-			}
+		if strings.TrimSpace(out.Ack) == "" && strings.TrimSpace(out.Told) != "" {
+			out.Ack = oneLineRunes(out.Told, 200)
+		}
+		if kind == "ask" && strings.TrimSpace(out.Told) == "" && strings.TrimSpace(out.Ack) == "" {
+			out.Ack = askFallbackForLang("", content)
 			out.Told = out.Ack
 		}
 		out.Instruction = ""
 	}
 	if kind == "status" {
-		out.Instruction = oneLineRunes(instruction, 200)
+		// Preserve "" when the model indicated a general status query; only
+		// carry the model's concise topic filter or "__schedules__" token.
+		out.Instruction = oneLineRunes(strings.TrimSpace(in.Instruction), 200)
 		out.Ack = ""
 	}
 	if kind == "continue" {

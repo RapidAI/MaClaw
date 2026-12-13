@@ -845,6 +845,43 @@ func (s *Service) noteDesktopRunFailure(tenantID, userID, botID, runID, instance
 	s.persistDesktopState(tenantID)
 }
 
+// desktopRunResultWaitStep is how long the wait between two reads of the
+// admit ledger is. The watcher polls the run itself; this only reads what
+// the watcher settled, so the step can be coarse.
+const desktopRunResultWaitStep = 700 * time.Millisecond
+
+// waitAdmittedDesktopReply waits for a run this Hub follows to finish, and
+// returns what it said.
+//
+// The watcher owns the run: it polls MaClawSrv, settles the turn and
+// delivers the answer. This reads the ledger the watcher writes, so a caller
+// that waits here gets the same answer the watcher settled, and a caller that
+// goes away does not stop the work — the run is no longer tied to that
+// request, which is what keeps a lost connection from cancelling a task that
+// is still running.
+func (s *Service) waitAdmittedDesktopReply(ctx context.Context, tenantID, userID, botID, runID string) (Reply, error) {
+	for {
+		reply, done, err := s.DesktopRunResult(ctx, tenantID, userID, botID, runID)
+		if err != nil {
+			return Reply{}, err
+		}
+		if done {
+			// The synchronous caller is receiving the full reply right now.
+			// Acknowledge the delivery so sayUnfetchedResultLater does not
+			// post a duplicate copy 2 minutes later. If the caller disconnects
+			// before done==true, we return ctx.Err() without acking so the
+			// safeguard still delivers the finished result into the chat.
+			_ = s.AckDesktopTask(ctx, tenantID, userID, botID, runID)
+			return reply, nil
+		}
+		select {
+		case <-ctx.Done():
+			return Reply{}, ctx.Err()
+		case <-time.After(desktopRunResultWaitStep):
+		}
+	}
+}
+
 // DesktopRunStopReason is the reason a stop the person asked for leaves
 // behind. Such a stop must stay quiet: the person already knows.
 const DesktopRunStopReason = "用户要求停止这轮任务"

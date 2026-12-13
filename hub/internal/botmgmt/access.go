@@ -919,48 +919,14 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		traceBot(botID, "configured", err, "dur_ms", traceMS(time.Since(pipelineStarted)))
 		return BotAdmission{}, err
 	}
-	// Routing is decided here, not by the client: with no explicit
-	// continue_session, the sticky window and then srv's content routing
-	// over the bot's persisted threads pick the conversation.
+	// Classify and steer BEFORE thread routing: chat replies, status queries,
+	// schedules, and running-task controls never open a thread, so running
+	// intake first avoids a wasted /bot-threads/route LLM round-trip for every
+	// non-task message across all languages without any keyword shortcuts.
 	var route desktopRoute
 	var fresh record
 	var token string
 	haveToken := false
-	if !hubStartedTurn(clientMessageID) && desktopCanonicalContinue(botID, continueSession) == "" {
-		if sticky, replay := s.peekDesktopRouteState(tenantID, userID, botID, clientMessageID); !replay {
-			// Skip the extra LLM thread-routing round-trip when there is no
-			// sticky thread and the message is locally recognizable as small
-			// talk or a status question; intake will settle it directly.
-			_, isSmallTalk := desktopbot.DetectSmallTalk(content)
-			_, isStatusQ := desktopbot.DetectStatusQuestion(content)
-			if sticky == "" && (isSmallTalk || isStatusQ) {
-				route = desktopRoute{Session: botID, Via: "main"}
-			} else {
-				step := time.Now()
-				var routeErr error
-				if f, tk, err := s.ownerTokenOn(ctx, tenantID, userID, botNode); err == nil {
-					fresh, token, haveToken = f, tk, true
-					route, routeErr = s.routeDesktopMessage(ctx, tenantID, userID, &fresh, &token, instanceID, botID, content, sticky, noDesktop)
-				} else {
-					routeErr = err
-				}
-				if admission, offlineErr, parked := s.nodeOfflineAdmission(ctx, admit, tenantID, userID, botID, botNode, clientMessageID, content, phase, continueSession, continues, routeErr); parked || offlineErr != nil {
-					traceBot(botID, "route_done", offlineErr, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
-					if parked {
-						return admission, nil
-					}
-					return BotAdmission{}, offlineErr
-				}
-				if !haveToken && sticky != "" {
-					route = desktopRoute{Session: sticky, Via: "sticky"}
-				}
-				traceBot(botID, "route_done", nil, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
-				if route.Via == "content" && desktopSessionIsThread(botID, route.Session) {
-					continueSession = route.Session
-				}
-			}
-		}
-	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	var intakeAck, intakeKind, intakePhase string
 	intakeCommitmentID := desktopCommitmentIDFrom(ctx)
@@ -975,6 +941,9 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			Rec:      &rec,
 			TokenRec: &fresh, Token: &token, HaveToken: haveToken,
 		})
+		if strings.TrimSpace(token) != "" {
+			haveToken = true
+		}
 		if steerErr != nil {
 			return BotAdmission{}, steerErr
 		}
@@ -982,12 +951,19 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			if steered.ClientMessageID == "" {
 				steered.ClientMessageID = clientMessageID
 			}
+			if steered.Settled && strings.TrimSpace(steered.Reply.SendToUser) == "" {
+				steered.Reply.SendToUser = firstNonEmptyString(steered.Reply.Text, steered.Ack)
+			}
 			if steered.Kind == "reply" {
 				// The reply was written by the srv's own model, and the
 				// srv needs this owner's model config to keep writing it.
 				// The settled path does not prepare the instance, so the
 				// config is ensured here.
-				s.ensureOwnerLLMForChat(ctx, tenantID, fresh, userID, noDesktop, botID)
+				chatRec := rec
+				if haveToken {
+					chatRec = fresh
+				}
+				s.ensureOwnerLLMForChat(ctx, tenantID, chatRec, userID, noDesktop, botID)
 			}
 			return steered, nil
 		}
@@ -996,6 +972,41 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		intakePhase = steered.Phase
 		if strings.TrimSpace(steered.CommitmentID) != "" {
 			intakeCommitmentID = strings.TrimSpace(steered.CommitmentID)
+		}
+	}
+	// Thread routing runs only for messages that actually open or continue a
+	// task run. With no explicit continue_session, the sticky window and then
+	// srv's content routing over the bot's persisted threads pick the session.
+	if !hubStartedTurn(clientMessageID) && desktopCanonicalContinue(botID, continueSession) == "" {
+		if sticky, replay := s.peekDesktopRouteState(tenantID, userID, botID, clientMessageID); !replay {
+			step := time.Now()
+			var routeErr error
+			if !haveToken {
+				if f, tk, err := s.ownerTokenOn(ctx, tenantID, userID, botNode); err == nil {
+					fresh, token, haveToken = f, tk, true
+				} else {
+					routeErr = err
+				}
+			}
+			if haveToken {
+				route, routeErr = s.routeDesktopMessage(ctx, tenantID, userID, &fresh, &token, instanceID, botID, content, sticky, noDesktop)
+			}
+			if nodeLinkOffline(routeErr) {
+				if admission, offlineErr, parked := s.nodeOfflineAdmission(ctx, admit, tenantID, userID, botID, botNode, clientMessageID, content, phase, continueSession, continues, routeErr); parked || offlineErr != nil {
+					traceBot(botID, "route_done", offlineErr, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
+					if parked {
+						return admission, nil
+					}
+					return BotAdmission{}, offlineErr
+				}
+			}
+			if !haveToken && sticky != "" {
+				route = desktopRoute{Session: sticky, Via: "sticky"}
+			}
+			traceBot(botID, "route_done", nil, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
+			if route.Via == "content" && desktopSessionIsThread(botID, route.Session) {
+				continueSession = route.Session
+			}
 		}
 	}
 	ctx = withDesktopCommitmentID(ctx, intakeCommitmentID)
@@ -1314,10 +1325,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		"client_message_id": clientMessageID,
 	}
 	step = time.Now()
-	postCtx := ctx
-	if admit {
-		postCtx = preferAsync(ctx)
-	}
+	// MaClawSrv is always asked for the run id first and the answer later.
+	// A synchronous post kept this turn's empty reserve in the ledger for
+	// the whole run: the task list showed the reserve (「排队中」, no run id)
+	// next to the run MaClawSrv was driving (「进行中」, with a run id) — one
+	// piece of work, two cards — and the run died with the client's
+	// connection instead of living as long as the work does.
+	postCtx := preferAsync(ctx)
 	callErr := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, messageBody, &payload)
 	if callErr == nil {
 		paymentContinuationPosted = true
@@ -1362,7 +1376,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	}
 	// A 202 is the run id, not a finished command and not a timeout.
 	// The desktop stays with that run until the follow-up sees it end.
-	if admit && callErr == nil && payload.Async && strings.TrimSpace(payload.Run.ID) != "" &&
+	if callErr == nil && payload.Async && strings.TrimSpace(payload.Run.ID) != "" &&
 		strings.TrimSpace(payload.Message.Content) == "" && strings.TrimSpace(payload.Error) == "" && !payload.DesktopHandoff {
 		s.followAdmittedDesktopRun(admittedDesktopFollow{
 			TenantID:        tenantID,
@@ -1396,7 +1410,18 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 		if strings.TrimSpace(ack) == "" {
 			ack = desktopStartedAck(desktopAckContent(content, continues))
 		}
-		return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack}, nil
+		if admit {
+			return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack}, nil
+		}
+		// This caller asked for the answer on this call, so it waits for the
+		// run and answers with what it said. The run belongs to the watcher
+		// now, not to this request: a caller that goes away leaves the work
+		// running, and its answer still lands in the chat.
+		reply, waitErr := s.waitAdmittedDesktopReply(ctx, tenantID, userID, botID, payload.Run.ID)
+		if waitErr != nil {
+			return BotAdmission{}, waitErr
+		}
+		return BotAdmission{Accepted: true, RunID: payload.Run.ID, ClientMessageID: clientMessageID, Session: claim.session, RoutedVia: via, RoutedTitle: title, Kind: intakeKind, Ack: ack, Reply: reply}, nil
 	}
 	if !isolated && payload.DesktopHandoff && !opened && strings.TrimSpace(novnc) == "" {
 		// The worker asked this person to look. That open is the handoff,

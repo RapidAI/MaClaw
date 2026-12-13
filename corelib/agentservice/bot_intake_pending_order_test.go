@@ -2,14 +2,10 @@ package agentservice
 
 import "testing"
 
-// A new order must not be eaten by the question that is open, even when
-// the order does not open with the request word itself: a modal or a
-// politeness word can come first (「能不能帮我装一下」).
-//
-// The fallback reads the pending answer first, so a message the answer
-// table claims is a reply goes to the work that is waiting and the order
-// the person gave is never done.
-func TestIntakeFallbackKeepsANewOrderBehindAModalWhileAQuestionIsOpen(t *testing.T) {
+// Without a live classifier, intakeFallbackDecision does not apply keyword
+// heuristics to guess whether a modal/politeness sentence is a new order or an
+// answer to an open question; it fails safe as Undecided across all languages.
+func TestIntakeFallbackDoesNotGuessViaKeywordsWhileAQuestionIsOpen(t *testing.T) {
 	pending := Commitment{
 		ID:           "commitment_open_question",
 		Status:       CommitmentStatusWaiting,
@@ -26,8 +22,8 @@ func TestIntakeFallbackKeepsANewOrderBehindAModalWhileAQuestionIsOpen(t *testing
 		"can you install the android sdk",
 	} {
 		got := intakeFallbackDecision(content, "timeout", "", "", &pending)
-		if got.Kind != "new" {
-			t.Fatalf("intakeFallbackDecision(%q).Kind = %q, want new: the order must not be swallowed by the open question", content, got.Kind)
+		if got.Kind != "reply" || !got.Undecided {
+			t.Fatalf("intakeFallbackDecision(%q) = %+v, want Undecided fail-safe", content, got)
 		}
 		if got.CommitmentID != "" {
 			t.Fatalf("intakeFallbackDecision(%q).CommitmentID = %q, want empty", content, got.CommitmentID)

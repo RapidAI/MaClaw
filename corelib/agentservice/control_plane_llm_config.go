@@ -104,13 +104,79 @@ func (s *Service) DecisionLLMConfig(p Principal) (corelib.MaclawLLMConfig, error
 	if decision, ok := decisionLLMFromRolePin(turnCfg); ok {
 		return decision, nil
 	}
-	if decision, ok := decisionLLMFromRoutes(cfg.AppConfig); ok {
+	if decision, ok := decisionLLMFromRoutes(turnCfg); ok {
 		return decision, nil
 	}
-	if decision, ok := decisionLLMFromAuxiliary(cfg.AppConfig); ok {
+	if decision, ok := decisionLLMFromAuxiliary(turnCfg); ok {
 		return decision, nil
 	}
 	return s.ControlPlaneLLMConfig(p)
+}
+
+// DecisionLLMConfigChain resolves the models that may decide what a message
+// MEANS, in the order they are tried.
+//
+// The decision is asked on every message, so the model that answers it has to
+// answer inside the budget: grok-4.7 needs 6-26s on this prompt while the
+// budget is 8s plus a 5s late pass, and every message then fell through to
+// the local fallback (hub3, 2026-12-12) — a person who asked for a 3D
+// Flutter game watched the request disappear.
+//
+// The first entry is the model that decides today, in DecisionLLMConfig's
+// own order. The ones behind it answer only when the one before could not:
+// the owner's own intent route, then their auxiliary model, then the
+// foreground role. A slow model must not end the decision, and a decision
+// nobody could make must not end the message.
+func (s *Service) DecisionLLMConfigChain(p Principal) ([]corelib.MaclawLLMConfig, error) {
+	if _, err := s.store.GetUser(p.TenantID, p.UserID); err != nil {
+		return nil, err
+	}
+	cfg, err := s.getOrLoadUserConfig(p.TenantID, p.UserID)
+	if err != nil {
+		return nil, err
+	}
+	turnCfg := s.withFreshOAuthTokens(p, cfg.AppConfig)
+	chain := make([]corelib.MaclawLLMConfig, 0, 5)
+	add := func(candidate corelib.MaclawLLMConfig, ok bool) {
+		if !ok || strings.TrimSpace(candidate.URL) == "" {
+			return
+		}
+		for _, existing := range chain {
+			if existing.URL == candidate.URL && existing.Model == candidate.Model && existing.Protocol == candidate.Protocol {
+				return
+			}
+		}
+		chain = append(chain, candidate)
+	}
+	if strings.EqualFold(strings.TrimSpace(turnCfg.MaclawGoLLMMode), corelib.MaclawGoLLMModeCustom) {
+		if pinned, ok, err := resolveProfileRolePin(turnCfg, LLMRoleDecision); ok && err == nil {
+			add(PinHubBotLLMServiceGroup(pinned), true)
+		}
+	}
+	if decision, ok := decisionLLMFromRolePin(turnCfg); ok {
+		add(decision, true)
+	}
+	if decision, ok := decisionLLMFromRoutes(turnCfg); ok {
+		add(decision, true)
+	}
+	if decision, ok := decisionLLMFromAuxiliary(turnCfg); ok {
+		add(decision, true)
+	}
+	if resolved, roleErr := ResolveLLMRole(turnCfg, LLMRoleForeground); roleErr == nil {
+		add(PinHubBotLLMServiceGroup(resolved), true)
+	} else if fallback, fallbackErr := ResolveLLMConfig(effectiveLLMFlatConfig(turnCfg)); fallbackErr == nil {
+		add(PinHubBotLLMServiceGroup(fallback), true)
+	}
+	if len(chain) == 0 {
+		// Nothing in the chain resolved. The foreground role is the last word,
+		// and it carries the error when even that cannot be resolved.
+		foreground, foregroundErr := s.ControlPlaneLLMConfig(p)
+		if foregroundErr != nil {
+			return nil, foregroundErr
+		}
+		add(foreground, true)
+	}
+	return chain, nil
 }
 
 // decisionLLMFromRolePin resolves the Hub Decision role.

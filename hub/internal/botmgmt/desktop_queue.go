@@ -851,7 +851,7 @@ func (s *Service) parkOfflineNodeMessage(ctx context.Context, admit bool, tenant
 // turn the queue will not take — returns ErrNodeOffline so the person sees
 // the same sentence.
 func (s *Service) nodeOfflineAdmission(ctx context.Context, admit bool, tenantID, userID, botID, nodeID, clientMessageID, content, phase, continueSession string, continuation bool, err error) (BotAdmission, error, bool) {
-	if err == nil || strings.TrimSpace(nodeID) == "" || !nodeLinkOffline(err) {
+	if err == nil || strings.TrimSpace(nodeID) == "" || (!nodeLinkOffline(err) && !nodeLinkUnready(err)) {
 		return BotAdmission{}, nil, false
 	}
 	if !desktopReplay(ctx) {

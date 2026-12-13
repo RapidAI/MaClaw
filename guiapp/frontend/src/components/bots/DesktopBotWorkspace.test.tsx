@@ -8423,6 +8423,40 @@ describe('the page forwards words and renders the server decision', () => {
         expect(screen.queryByText('好，我先做着。')).toBeNull();
     });
 
+    it('never fires a premature local WriteDesktopBotAck when Hub settles inline (chat/status)', async () => {
+        writeAck.mockResolvedValue('好，我先做着。');
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-inline-chat', deferred: false, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('Bonjour, comment ça va ?');
+        await waitFor(() => expect(sendTask).toHaveBeenCalled());
+        // Give any accidental microtask/timer a chance to fire — WriteDesktopBotAck must NOT be called.
+        await new Promise(resolve => setTimeout(resolve, 30));
+        expect(writeAck).not.toHaveBeenCalled();
+        expect(screen.queryByText('好，我先做着。')).toBeNull();
+    });
+
+    it('collapses a duplicate intake ack or premature placeholder when a chat/status turn settles', async () => {
+        writeAck.mockResolvedValue('');
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-dedupe', deferred: true, session_key: 'alice:bot_1' });
+        await openDuty();
+        await typeAndSend('你好');
+        await waitFor(() => expect(sendTask).toHaveBeenCalled());
+        // Premature placeholder lands while Hub is still classifying.
+        expect(await screen.findByText('好，我先做着。')).toBeTruthy();
+        // Hub settles inline as casual chat with no run_id: placeholder must fold away.
+        result({ request_id: 'desktop-bot-dedupe', session_key: 'alice:bot_1', text: '在的，有什么事直接说。', send_to_user: '在的，有什么事直接说。' });
+        expect(await screen.findByText('在的，有什么事直接说。')).toBeTruthy();
+        expect(screen.queryByText('好，我先做着。')).toBeNull();
+
+        // Even if both intake and result carry the same settled reply, only one bubble renders.
+        sendTask.mockResolvedValue({ request_id: 'desktop-bot-dedupe-2', deferred: true, session_key: 'alice:bot_1' });
+        await typeAndSend('明天提醒我');
+        await waitFor(() => expect(sendTask).toHaveBeenCalledTimes(2));
+        intake({ bot_id: 'bot_1', request_id: 'desktop-bot-dedupe-2', kind: 'schedule', ack: '明天的提醒记下了。', queued: false, held: false });
+        result({ request_id: 'desktop-bot-dedupe-2', session_key: 'alice:bot_1', text: '明天的提醒记下了。', send_to_user: '明天的提醒记下了。' });
+        expect(await screen.findAllByText('明天的提醒记下了。')).toHaveLength(1);
+    });
+
     it('shows the server route on the line and undoes it as a new matter', async () => {
         sendTask.mockResolvedValue({ request_id: 'desktop-bot-route', deferred: true, session_key: 'alice:bot_1' });
         await openDuty();

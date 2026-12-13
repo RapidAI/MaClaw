@@ -144,7 +144,7 @@ func TestHubIntakeSupplementDoesNotStartARun(t *testing.T) {
 	}
 }
 
-func TestHubIntakeTimeoutAdmitsTheWordsAsANewTask(t *testing.T) {
+func TestHubIntakeTimeoutFailsSafeWithoutStartingATask(t *testing.T) {
 	prev := desktopIntakeBudget
 	desktopIntakeBudget = 40 * time.Millisecond
 	t.Cleanup(func() { desktopIntakeBudget = prev })
@@ -160,18 +160,16 @@ func TestHubIntakeTimeoutAdmitsTheWordsAsANewTask(t *testing.T) {
 	svc := newTurnKeyService(t, srv)
 	start := time.Now()
 	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "打开报表", "execute", "turn-t")
-	if err != nil || adm.RunID == "" || time.Since(start) > time.Second {
-		t.Fatalf("adm=%+v err=%v after %v", adm, err, time.Since(start))
+	if err != nil || !adm.Settled || adm.RunID != "" || time.Since(start) > time.Second {
+		t.Fatalf("expected timeout fail-safe non-task settlement, got adm=%+v err=%v after %v", adm, err, time.Since(start))
 	}
-	// The intake timed out (no ack of its own), so the admit names the
-	// person's own command instead of going silent.
-	if !strings.Contains(adm.Ack, "打开报表") {
-		t.Fatalf("expected the admit ack to name the command, got %q", adm.Ack)
+	if adm.Kind != "discuss" || strings.TrimSpace(adm.Reply.Text) == "" {
+		t.Fatalf("expected discuss fail-safe reply, got adm=%+v", adm)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0], "打开报表") {
-		t.Fatalf("posts=%v", fake.posts)
+	if len(fake.posts) != 0 {
+		t.Fatalf("intake timeout must not launch unverified tasks via keyword or phase fallback, posts=%v", fake.posts)
 	}
 }
 
@@ -585,7 +583,7 @@ func TestHubContinueOnlyWhileARunIsLive(t *testing.T) {
 	// A bare "继续" naming a run that is no longer live must settle honestly
 	// instead of opening a bogus task named "继续".
 	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "继续", "execute", "turn-c")
-	if err != nil || !adm.Settled || adm.RunID != "" || adm.Reply.Text != desktopbot.NothingRunningReply() {
+	if err != nil || !adm.Settled || adm.RunID != "" || adm.Reply.Text != desktopbot.NothingRunningReply() || adm.Reply.SendToUser != desktopbot.NothingRunningReply() {
 		t.Fatalf("bare continue with no run = %+v %v", adm, err)
 	}
 	fake.mu.Lock()
@@ -618,5 +616,33 @@ func TestHubSpecQuestionDoesNotStartARun(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0], "把表格做成周报发给老王") || strings.Contains(fake.posts[0], `"bot_phase":"plan"`) {
 		t.Fatalf("posts=%v", fake.posts)
+	}
+}
+
+func TestSteerPauseFailureSurfacesErrorInsteadOfClaimingPaused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"pause","run_id":"run_live","ack":"Paused.","pace":"direct"}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/runs/run_live/pause"):
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream failed"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_live"): {
+			runID: "run_live", botID: "bot_alice", task: "long job", status: "running", started: time.Now(),
+		},
+	}
+
+	_, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "pause it", "execute", "turn-pause-err")
+	if err == nil {
+		t.Fatal("expected pause failure to surface error instead of claiming task was paused")
 	}
 }

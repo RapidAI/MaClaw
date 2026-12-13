@@ -8999,7 +8999,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             }
             void desktopBotAck({ ...ctx, late: true }, undefined, DESKTOP_BOT_LATE_ACK_BUDGET_MS).then(line => {
                 endUnderstanding();
-                if (userIdRef.current !== ownerId) return;
+                if (pending.settled || userIdRef.current !== ownerId) return;
                 const stored = transcriptForBot(ownerId, botId);
                 const next = putAckLine(stored, line, chips, anchorId);
                 if (next !== stored) commit(botId, next);
@@ -9122,6 +9122,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             const continueFirstLine = (bot: string, anchor: string): boolean => {
                 if (!isBareContinue(content)) return false;
                 if (soleRunning) postLaterAck(bot, anchor, continuingAckCtx(soleRunning.job, soleRunning.step), undefined);
+                else endUnderstanding();
                 return true;
             };
             // The reading already failed (model down or unparseable): the
@@ -9129,25 +9130,51 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             // person's words back. Send them as their own job.
             const readingFailed = !!String(understoodForAck.fallback ?? understoodForAck.Fallback ?? '').trim();
             const deferFirst = foldCandidates.length > 0 && !!content && !readingFailed && !verbatim && sendPhase === 'execute';
-            let foldKind: 'accept' | 'parallel' = 'accept';
-            if (deferFirst) {
-                // The decision runs while the status row shows the wait.
-            }
-            if (earlyAckPosted && !deferFirst) {
-                postLaterAck(botId, assistantMessage.id, {
-                    kind: 'accept',
-                    message: content,
-                    lang,
-                    persona: personaForBot(ownerId, botId),
-                    goal: str(u.goal, u.Goal),
-                    instruction,
-                    unclear: str(u.unclear, u.Unclear),
-                    assumption: str(u.assumption, u.Assumption),
-                    options: options.length >= 2 ? options : undefined,
-                    files: ackFiles.map(item => item.split('/').pop() || item),
-                    fallback: !!str(u.fallback, u.Fallback),
-                }, options.length >= 2 ? options : undefined);
-            }
+            // Single-authority ack: do NOT run local WriteDesktopBotAck before
+            // Hub's /bot-intake decides the route. Otherwise a message Hub
+            // settles as chat (reply), status, ask, or error gets a premature
+            // "I'm on it" bubble claiming a task started when nothing ran.
+            // Only fall back to local WriteDesktopBotAck once Hub confirms a
+            // deferred task admission and sent no authoritative intake ack.
+            const postAdmittedFallbackAck = (stored: BotMessage[]) => {
+                const anchorIdx = stored.findIndex(item => item.id === assistantMessage.id);
+                if (anchorIdx > 0 && stored[anchorIdx - 1]?.ack === true) {
+                    ackSaid = true;
+                    endUnderstanding();
+                    return;
+                }
+                if (earlyAckPosted && !deferFirst) {
+                    postLaterAck(botId, assistantMessage.id, {
+                        kind: 'accept',
+                        message: content,
+                        lang,
+                        persona: personaForBot(ownerId, botId),
+                        goal: str(u.goal, u.Goal),
+                        instruction,
+                        unclear: str(u.unclear, u.Unclear),
+                        assumption: str(u.assumption, u.Assumption),
+                        options: options.length >= 2 ? options : undefined,
+                        files: ackFiles.map(item => item.split('/').pop() || item),
+                        fallback: !!str(u.fallback, u.Fallback),
+                    }, options.length >= 2 ? options : undefined);
+                    return;
+                }
+                if (deferFirst) {
+                    if (sentence && sentence !== content.trim()) {
+                        ackSaid = true;
+                        commit(botId, putAckLine(transcriptForBot(ownerId, botId), sentence, options.length >= 2 ? options : undefined, assistantMessage.id));
+                        endUnderstanding();
+                    } else if (!continueFirstLine(botId, assistantMessage.id)) {
+                        postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, kind: 'accept', running_task: runningTask || undefined, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
+                    }
+                } else if (desktopAckOwedOnDispatch({ sentence, verbatim, phase: sendPhase || phase, earlyAckPosted })) {
+                    if (!continueFirstLine(botId, assistantMessage.id)) {
+                        postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
+                    }
+                } else {
+                    endUnderstanding();
+                }
+            };
             if (sentence && sentence !== content.trim() && !deferFirst) {
                 ackSaid = true;
                 const stored = transcriptForBot(ownerId, botId);
@@ -9186,24 +9213,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     }
                 }
             }
-            if (deferFirst) {
-                // The fold check found no run to join: this is a separate
-                // job, and its first line says so.
-                if (sentence && sentence !== content.trim()) {
-                    ackSaid = true;
-                    commit(botId, putAckLine(transcriptForBot(ownerId, botId), sentence, options.length >= 2 ? options : undefined, assistantMessage.id));
-                    endUnderstanding();
-                } else if (!continueFirstLine(botId, assistantMessage.id)) {
-                    postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, kind: 'accept', running_task: runningTask || undefined, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
-                }
-            } else if (desktopAckOwedOnDispatch({ sentence, verbatim, phase: sendPhase || phase, earlyAckPosted })) {
-                // A new job that had no line yet: one sentence above the wait
-                // bubble (2026-11-03 21:05: a second task mid-run got only
-                // "正在一点点推进" and no reply). The stock line is that
-                // sentence only when the model writes nothing.
-                if (!continueFirstLine(botId, assistantMessage.id)) {
-                    postLaterAck(botId, assistantMessage.id, { ...acceptAckCtx, files: ackFiles.map(item => item.split('/').pop() || item) }, options.length >= 2 ? options : undefined);
-                }
+            if (!ackSaid && !understandingShown) {
+                understandingShown = true;
+                markUnderstanding(botId, true);
             }
             {
                 // From here the order is MaClawSrv's. A restart before this
@@ -9230,6 +9242,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 };
                 const ask = askFrom(inline);
                 if (ownerLeft()) {
+                    endUnderstanding();
                     pending.settled = true;
                     pendingRef.current.delete(ticket);
                     const stored = transcriptForBot(ownerId, botId);
@@ -9254,8 +9267,12 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     clearLiveBotTurn(ownerId, botId, assistantMessage.id);
                     return;
                 }
-                if (pending.settled) return;
+                if (pending.settled) {
+                    endUnderstanding();
+                    return;
+                }
                 if (!deferred && (response?.text || response?.Text || response?.error || response?.Error || response?.send_to_user || response?.SendToUser || askKeepsTurn(ask))) {
+                    endUnderstanding();
                     pending.settled = true;
                     pendingRef.current.delete(ticket);
                     clearLiveBotTurn(userId, botId, assistantMessage.id);
@@ -9298,15 +9315,22 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     const stored = transcriptForBot(userId, botId);
                     const keyed = stored.map(item => item.id === assistantMessage.id ? { ...item, requestId } : item);
                     commit(botId, keyed);
+                    if (deferred) {
+                        postAdmittedFallbackAck(keyed);
+                    } else {
+                        endUnderstanding();
+                    }
                     // This job is admitted. The next one already read can start
                     // beside it. Waiting for this reply would put the chat back
                     // in one-task mode.
                     drainIfIdle(botId);
                     return;
                 }
+                endUnderstanding();
                 // Nothing to follow. The pending bubble ages out on the stale clock.
                 clearLiveBotTurn(userId, botId, assistantMessage.id);
             } catch (error) {
+                endUnderstanding();
                 if (pending.settled) return;
                 pending.settled = true;
                 pendingRef.current.delete(ticket);

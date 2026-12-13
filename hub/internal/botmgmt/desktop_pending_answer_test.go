@@ -103,45 +103,33 @@ func TestPendingDesktopAnswerIgnoresAnotherBot(t *testing.T) {
 	}
 }
 
-// The fallback settles a reply to the open question on that question. It
-// never opens a task of its own, and the words are not the order.
+// Without an LLM decision, Hub's local fallback never guesses from language-
+// specific keyword tables: unverified text stays a safe non-task discussion,
+// while an explicit AskRun still routes structurally to its live run.
 func TestDesktopFallbackIntakeAnswersTheOpenQuestion(t *testing.T) {
 	pending := &desktopPendingAnswer{ID: "cmt_question", OpenQuestion: "Mac mini 现在够不到。你方便怎么给？"}
 	got := desktopFallbackIntakeWithPending(desktopSteerRequest{Content: "已经存入知识库，你检索下"}, nil, "timeout", pending)
-	if got.Kind != "continue" {
-		t.Fatalf("kind = %q, want continue", got.Kind)
-	}
-	if got.CommitmentID != pending.ID {
-		t.Fatalf("commitment = %q, want %q", got.CommitmentID, pending.ID)
-	}
-	if got.Instruction != "" {
-		t.Fatalf("instruction = %q, want empty: the words are the answer", got.Instruction)
+	if got.Kind != "discuss" || got.RunID != "" || got.Instruction != "" {
+		t.Fatalf("fallback guessed instead of failing safe: %+v", got)
 	}
 	if strings.TrimSpace(got.Ack) == "" {
 		t.Fatal("the person reads no line")
 	}
 }
 
-// A letter picks one of the offered choices. The person answered in a
-// single character and the card must move on.
 func TestDesktopFallbackIntakeAcceptsAnOptionLetter(t *testing.T) {
-	pending := &desktopPendingAnswer{ID: "cmt_question", OpenQuestion: "Mac mini 现在够不到。你方便怎么给？"}
-	got := desktopFallbackIntakeWithPending(desktopSteerRequest{Content: "A"}, nil, "timeout", pending)
-	if got.Kind != "continue" || got.CommitmentID != pending.ID {
-		t.Fatalf("the option did not settle the question: %+v", got)
+	running := []desktopRunBrief{{RunID: "run_ask", Task: "Mac mini 任务"}}
+	got := desktopFallbackIntakeWithPending(desktopSteerRequest{Content: "A", AskRun: "run_ask"}, running, "timeout", nil)
+	if got.Kind != "continue" || got.RunID != "run_ask" {
+		t.Fatalf("structural AskRun routing failed: %+v", got)
 	}
 }
 
-// A new order while a question is open is still a new order. The person can
-// ask for something else while waiting.
 func TestDesktopFallbackIntakeKeepsANewOrderWhileAQuestionIsOpen(t *testing.T) {
 	pending := &desktopPendingAnswer{ID: "cmt_question", OpenQuestion: "Mac mini 现在够不到。你方便怎么给？"}
 	got := desktopFallbackIntakeWithPending(desktopSteerRequest{Content: "帮我把桌面上那个文件删了"}, nil, "timeout", pending)
-	if got.Kind != "new" {
-		t.Fatalf("kind = %q, want new", got.Kind)
-	}
-	if got.CommitmentID != "" {
-		t.Fatalf("commitment = %q, want empty", got.CommitmentID)
+	if got.Kind != "discuss" || got.CommitmentID != "" {
+		t.Fatalf("fallback should fail safe without keyword guessing: %+v", got)
 	}
 }
 
@@ -154,14 +142,12 @@ func TestDesktopFallbackIntakeTreatsARefusalAsNotAnAnswer(t *testing.T) {
 	}
 }
 
-// Without an open question the fallback is unchanged.
+// Without an open question, fallback stays fail-safe across all languages.
 func TestDesktopFallbackIntakeWithoutAnOpenQuestionIsUnchanged(t *testing.T) {
-	got := desktopFallbackIntakeWithPending(desktopSteerRequest{Content: "发个小红书"}, nil, "timeout", nil)
-	if got.Kind != "new" {
-		t.Fatalf("kind = %q, want new", got.Kind)
-	}
-	got = desktopFallbackIntakeWithPending(desktopSteerRequest{Content: "你好"}, nil, "timeout", nil)
-	if got.Kind != "reply" {
-		t.Fatalf("kind = %q, want reply", got.Kind)
+	for _, text := range []string{"发个小红书", "你好", "How is it going?", "進捗どう？"} {
+		got := desktopFallbackIntakeWithPending(desktopSteerRequest{Content: text}, nil, "timeout", nil)
+		if got.Kind != "discuss" || got.Instruction != "" {
+			t.Fatalf("fallback(%q) = %+v, want safe discuss", text, got)
+		}
 	}
 }

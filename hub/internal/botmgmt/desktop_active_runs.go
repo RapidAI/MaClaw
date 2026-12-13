@@ -246,12 +246,20 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 				if id == "" {
 					continue
 				}
+				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != botID {
+					continue
+				}
+				cmid := strings.TrimSpace(run.Metadata["client_message_id"])
+				srvTask := desktopTaskBody(strings.TrimSpace(run.Metadata["bot_task"]))
 				if seen[id] {
 					for i := range items {
 						if items[i].RunID == id {
 							items[i].WaitingForUser = run.WaitingForUser
+							if items[i].ClientMessageID == "" && cmid != "" {
+								items[i].ClientMessageID = cmid
+							}
 							if items[i].Task == "" {
-								items[i].Task = strings.TrimSpace(run.Metadata["bot_task"])
+								items[i].Task = srvTask
 							}
 							if items[i].Phase == "" {
 								items[i].Phase = strings.TrimSpace(run.Metadata["bot_phase"])
@@ -262,24 +270,36 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 							}
 						}
 					}
+					items = dropDuplicateQueueRows(items, cmid)
 					continue
 				}
-				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != botID {
+				// Absorb an empty-runID reserve (sync POST or slow async admit)
+				// that represents this same live run so the task tab never
+				// renders a duplicate 「排队中」 row beside the live 「进行中」 row.
+				if absorbDesktopReserve(items, id, cmid, srvTask, run) {
+					seen[id] = true
+					if cmid != "" {
+						admitMessageIDs[cmid] = true
+					}
+					items = dropDuplicateQueueRows(items, cmid)
 					continue
 				}
+				items = dropDuplicateQueueRows(items, cmid)
 				row := ActiveDesktopRun{
-					RunID:          id,
-					BotID:          botID,
-					Source:         "server",
-					Status:         "running",
-					Task:           strings.TrimSpace(run.Metadata["bot_task"]),
-					Phase:          strings.TrimSpace(run.Metadata["bot_phase"]),
-					WaitingForUser: run.WaitingForUser,
+					RunID:           id,
+					BotID:           botID,
+					ClientMessageID: cmid,
+					Source:          "server",
+					Status:          "running",
+					Task:            srvTask,
+					Phase:           strings.TrimSpace(run.Metadata["bot_phase"]),
+					WaitingForUser:  run.WaitingForUser,
 				}
 				if !run.StartedAt.IsZero() {
 					t := run.StartedAt
 					row.StartedAt = &t
 				}
+				seen[id] = true
 				items = append(items, row)
 			}
 		}
@@ -316,6 +336,64 @@ func activeDesktopRunOngoing(status string) bool {
 	default:
 		return false
 	}
+}
+
+// absorbDesktopReserve upgrades an in-flight empty-runID reserve in items when
+// MaClawSrv already reports the live run for that same turn. Matching first by
+// client_message_id (exact) and second by identical task text (fallback for
+// runs whose metadata lacks client_message_id) prevents a synchronous POST or
+// slow async admit from appearing twice: once as 「排队中」 and once as 「进行中」.
+func absorbDesktopReserve(items []ActiveDesktopRun, runID, cmid, srvTask string, run srvRunRow) bool {
+	upgrade := func(i int) bool {
+		items[i].RunID = runID
+		items[i].Status = "running"
+		items[i].WaitingForUser = run.WaitingForUser
+		if items[i].ClientMessageID == "" && cmid != "" {
+			items[i].ClientMessageID = cmid
+		}
+		if items[i].Task == "" {
+			items[i].Task = srvTask
+		}
+		if items[i].Phase == "" {
+			items[i].Phase = strings.TrimSpace(run.Metadata["bot_phase"])
+		}
+		if items[i].StartedAt == nil && !run.StartedAt.IsZero() {
+			t := run.StartedAt
+			items[i].StartedAt = &t
+		}
+		return true
+	}
+	if cmid != "" {
+		for i := range items {
+			if items[i].Source == "desktop" && items[i].RunID == "" && items[i].ClientMessageID == cmid {
+				return upgrade(i)
+			}
+		}
+	}
+	if srvTask != "" {
+		for i := range items {
+			if items[i].Source == "desktop" && items[i].RunID == "" && items[i].Task != "" && items[i].Task == srvTask {
+				return upgrade(i)
+			}
+		}
+	}
+	return false
+}
+
+// dropDuplicateQueueRows removes queued/starting placeholders for a turn that
+// already has a live running row from MaClawSrv.
+func dropDuplicateQueueRows(items []ActiveDesktopRun, cmid string) []ActiveDesktopRun {
+	if cmid == "" {
+		return items
+	}
+	out := items[:0]
+	for _, item := range items {
+		if item.Source == "queue" && item.ClientMessageID == cmid {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func commitmentOwnedByBot(c srvCommitmentRow, botID, instanceID string) bool {

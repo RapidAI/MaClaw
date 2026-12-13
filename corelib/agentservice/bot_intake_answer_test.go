@@ -93,7 +93,7 @@ func TestIntakeAnswerToAFinishedRunIsNotAContinue(t *testing.T) {
 		AskRun:  "run_gone",
 		Running: []BotIntakeRun{{RunID: "run_a", Task: "装 Android 编译组件"}},
 	}, func(context.Context, string, string) (string, error) {
-		return `{"kind":"new","instruction":"确认","ack":"收到"}`, nil
+		return `{"kind":"reply","run":0,"instruction":"","ack":"刚才那一项已经结束了，有其他事直接告诉我。","told":"刚才那一项已经结束了，有其他事直接告诉我。","pace":"reply"}`, nil
 	})
 	if err != nil {
 		t.Fatal(err)

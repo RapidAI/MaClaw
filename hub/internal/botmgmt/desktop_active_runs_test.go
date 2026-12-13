@@ -537,3 +537,347 @@ func TestActiveDesktopRunsKeepsADutyThatIsExecutingWhileItsWaitReasonSaysTimer(t
 		t.Fatalf("a running duty was hidden: %#v", row)
 	}
 }
+
+func TestActiveDesktopRunsAbsorbsEmptyReserveForLiveServerRun(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[
+				{"id":"run_8f306562","status":"running","waiting_for_user":false,"started_at":"2026-12-13T06:54:08Z","metadata":{"bot_id":"bot_4","bot_task":"在 Mac mini 上另起一轮实验","client_message_id":"ops-resume2"}},
+				{"id":"run_legacy","status":"running","waiting_for_user":false,"started_at":"2026-12-13T06:55:00Z","metadata":{"bot_id":"bot_4","bot_task":"旧服务端同步任务"}}
+			]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+	now := time.Now()
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_4", "ops-resume2"): {
+			task:            "在 Mac mini 上另起一轮实验",
+			status:          "running",
+			userID:          "alice",
+			botID:           "bot_4",
+			clientMessageID: "ops-resume2",
+			posting:         1,
+			started:         now,
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_4", "legacy-sync"): {
+			task:            "旧服务端同步任务",
+			status:          "running",
+			userID:          "alice",
+			botID:           "bot_4",
+			clientMessageID: "legacy-sync",
+			posting:         1,
+			started:         now,
+		},
+	}
+
+	items, err := svc.ActiveDesktopRuns(context.Background(), "tenant-a", "alice", "bot_4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected reserves to merge with live runs (2 rows), got %d: %#v", len(items), items)
+	}
+	for _, item := range items {
+		if item.RunID == "" || item.Status != "running" {
+			t.Fatalf("duplicate queued reserve survived merge: %#v", item)
+		}
+	}
+}
+
+func TestDesktopTaskQueryIncludesLiveServerRunsAndOpenCommitments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_srv","status":"running","waiting_for_user":false,"started_at":"2026-12-13T06:54:08Z","metadata":{"bot_id":"bot_4","bot_task":"训练决策头"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_, _ = w.Write([]byte(`{"items":[{"id":"cmt_1","bot_id":"bot_4","title":"训练决策头","status":"in_progress","wait_reason":"none","active_run_id":"run_srv","progress_summary":"正在跑硬测评估","next_action":"汇总F1结果"}]}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/bot-schedules"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"sch_1","name":"Daily Digest","action":"summarize news","interval_minutes":60,"status":"active"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	// Empty hint (as emitted by multilingual LLM status routing) lists live
+	// MaClawSrv runs and commitment progress even when desktopAdmits is empty.
+	reply, items, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_4", "", "zh-Hans")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].RunID != "run_srv" {
+		t.Fatalf("items = %#v", items)
+	}
+	if !strings.Contains(reply, "训练决策头") || !strings.Contains(reply, "正在跑硬测评估") {
+		t.Fatalf("status reply missed live server run or progress: %q", reply)
+	}
+
+	// Language-neutral "__schedules__" token lists active schedules.
+	schedReply, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_4", "__schedules__", "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(schedReply, "Daily Digest") {
+		t.Fatalf("schedule reply = %q", schedReply)
+	}
+}
+
+func TestDesktopTaskQueryEmptySchedulesWaitingAndMultilingualLang(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_timer_bug","status":"running","waiting_for_user":false,"started_at":"2026-12-13T06:54:08Z","metadata":{"bot_id":"bot_5","bot_task":"fix timer memory leak"}}]}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments":
+			_, _ = w.Write([]byte(`{"items":[{"id":"cmt_wait","bot_id":"bot_5","title":"Deploy staging","status":"waiting","wait_reason":"user_input","open_question":"Which SSH host should I deploy to?"}]}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/bot-schedules"):
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_5", Name: "Bot 5", OwnerUserID: "alice", InstanceID: "inst_5", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	// 1. "__schedules__" with 0 active schedules must report empty schedules,
+	// NEVER fall through to "I could not match that task."
+	emptySched, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_5", "__schedules__", "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(emptySched, "no active scheduled tasks") {
+		t.Fatalf("empty __schedules__ reply = %q", emptySched)
+	}
+
+	// 2. Real task containing "timer" must NOT be hijacked into schedules.
+	timerTask, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_5", "timer memory leak", "en")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(timerTask, "fix timer memory leak") {
+		t.Fatalf("task containing 'timer' was hijacked: %q", timerTask)
+	}
+
+	// 3. General query includes BOTH running AND waiting tasks (with open_question).
+	allReply, _, err := svc.DesktopTaskQuery(context.Background(), "tenant-a", "alice", "bot_5", "", "ja")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(allReply, "fix timer memory leak") ||
+		!strings.Contains(allReply, "Deploy staging") ||
+		!strings.Contains(allReply, "Which SSH host should I deploy to?") {
+		t.Fatalf("general status reply missed running/waiting/question: %q", allReply)
+	}
+
+	// 4. Multilingual language detection does not mislabel Japanese Kanji+Kana as Chinese.
+	for text, want := range map[string]string{
+		"定期スケジュールの一覧を見せて": "ja",
+		"진행 상황 알려줘":       "ko",
+		"Какой статус?":   "ru",
+		"现在任务进度怎么样":       "zh-Hans",
+		"What is running": "en",
+	} {
+		if got := detectDesktopMessageLang(text); got != want {
+			t.Fatalf("detectDesktopMessageLang(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+func TestSteerHonorsLiveServerRunNotInLocalAdmits(t *testing.T) {
+	var cancelledRun string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"stop","run_id":"run_timer_srv","ack":"Stopped the scheduled digest.","pace":"direct"}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_timer_srv","status":"running","started_at":"2026-12-13T06:54:08Z","metadata":{"bot_id":"bot_6","bot_task":"Scheduled Digest"}}]}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/runs/run_timer_srv/cancel"):
+			cancelledRun = "run_timer_srv"
+			_, _ = w.Write([]byte(`{"status":"cancelled"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_6", Name: "Bot 6", OwnerUserID: "alice", InstanceID: "inst_6", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	// Hub's desktopAdmits is completely empty (e.g. timer run or post-restart),
+	// yet /bot-intake identifies run_timer_srv from MaClawSrv's store. Hub must
+	// verify it against srvRunningRuns and cancel it instead of stripping RunID.
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_6", "stop the scheduled digest", "execute", "turn-stop-srv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !adm.Settled || adm.Kind != "stop" || cancelledRun != "run_timer_srv" {
+		t.Fatalf("adm=%+v cancelledRun=%q, want stop cancelling run_timer_srv", adm, cancelledRun)
+	}
+}
+
+func TestListDesktopTasksReflectsRunPausesAndOpenCommitmentState(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"run_paused","status":"running","metadata":{"bot_id":"bot_7","bot_task":"Paused Export"}},{"id":"run_wait","status":"running","waiting_for_user":true,"metadata":{"bot_id":"bot_7","bot_task":"Interactive Setup"}}]}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commitments"):
+			_, _ = w.Write([]byte(`{"items":[{"id":"cmt_parked","bot_id":"bot_7","instance_id":"inst_7","title":"Deploy DB","status":"waiting","wait_reason":"user_input","open_question":"Use staging or prod?","active_run_id":"run_turn1_done"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_7", Name: "Bot 7", OwnerUserID: "alice", InstanceID: "inst_7", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	now := time.Now()
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_7", "run_paused"): {
+			runID: "run_paused", botID: "bot_7", task: "Paused Export", status: "running", started: now,
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_7", "run_wait"): {
+			runID: "run_wait", botID: "bot_7", task: "Interactive Setup", status: "running", started: now,
+		},
+		desktopAdmitKey("tenant-a", "alice", "bot_7", "run_turn1_done"): {
+			runID: "run_turn1_done", botID: "bot_7", task: "Deploy DB", status: "succeeded", done: true, started: now, finished: now,
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_7", "run_paused"), RunPauseState{RunID: "run_paused", Paused: true})
+	expired := now.Add(-time.Minute)
+	svc.desktopAdmits[desktopAdmitKey("tenant-a", "alice", "bot_7", "run_pause_expired")] = &desktopAdmitState{
+		runID: "run_pause_expired", botID: "bot_7", task: "Auto Resumed Job", status: "running", started: now,
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_7", "run_pause_expired"), RunPauseState{RunID: "run_pause_expired", Paused: true, ExpiresAt: &expired})
+
+	items, err := svc.listDesktopTasks(context.Background(), "tenant-a", "alice", "bot_7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRun := map[string]DesktopTaskStatus{}
+	for _, item := range items {
+		byRun[item.RunID] = item
+	}
+	if got := byRun["run_paused"].Status; got != "paused" {
+		t.Fatalf("paused run reported status %q, want paused", got)
+	}
+	if got := byRun["run_pause_expired"].Status; got != "running" {
+		t.Fatalf("expired pause reported status %q, want running", got)
+	}
+	if got := byRun["run_wait"].Status; got != "waiting" {
+		t.Fatalf("waiting_for_user run reported status %q, want waiting", got)
+	}
+	if got := byRun["run_turn1_done"]; got.Status != "waiting" || got.WhereWeAre != "Use staging or prod?" {
+		t.Fatalf("open commitment over finished turn-1 run reported %+v, want waiting with open_question", got)
+	}
+}

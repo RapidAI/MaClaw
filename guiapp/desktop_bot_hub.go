@@ -2987,7 +2987,19 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	if err != nil {
 		return desktopBotRelayResult{}, err
 	}
-	a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID), out.Discuss)
+	// Only emit a separate intake ack event when the turn is actually deferred
+	// (an admitted async run, queued, or held for keyboard). When Hub already
+	// settled the turn inline (chat reply, status, ask, schedule, stop, pause,
+	// supplement), finishDesktopBotTask emits the authoritative final reply via
+	// ai-assistant-response immediately — emitting a separate intake ack too
+	// would render two identical bubbles back-to-back.
+	deferredTurn := out.Queued || out.Held ||
+		(status == http.StatusAccepted && out.Accepted && strings.TrimSpace(out.RunID) != "" && strings.TrimSpace(out.Text) == "" && strings.TrimSpace(out.SendToUser) == "")
+	if deferredTurn {
+		a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID), out.Discuss)
+	} else if out.Discuss != nil {
+		a.emitDesktopBotIntake(botID, requestID, out.Kind, "", false, false, strings.TrimSpace(out.RunID), out.Discuss)
+	}
 	// The server clock already stored this timer. Copying it into the local
 	// scheduled-task list is what showed weather_report under 计划任务 and
 	// kept counting runs on this computer. A cancel still clears a copy
@@ -2997,11 +3009,14 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 			botlog.Write(botID, "gui.schedule", armErr)
 		}
 	}
-	// A settled sentence with no run is the reply. Copy it onto send_to_user
-	// so a hub that only filled text is still visible, and so this path does
-	// not fall through into a run wait.
-	if strings.TrimSpace(out.RunID) == "" && strings.TrimSpace(out.SendToUser) == "" {
-		if spoken := firstNonEmpty(out.Text, out.Ack); spoken != "" && !strings.EqualFold(strings.TrimSpace(out.Status), "running") {
+	// A settled reply (whether RunID is empty or names the steered run, such as
+	// supplement/stop/pause/continue) carries the authoritative sentence on
+	// text/ack even if an older Hub omitted send_to_user. Copy it onto
+	// send_to_user so desktopbot.Visible renders the bubble instead of silence.
+	settledWire := strings.EqualFold(strings.TrimSpace(out.Status), "settled") ||
+		(status == http.StatusOK && !out.Queued && !out.Held && (strings.TrimSpace(out.RunID) == "" || !out.Accepted))
+	if strings.TrimSpace(out.SendToUser) == "" && settledWire {
+		if spoken := firstNonEmpty(out.Text, out.Ack); spoken != "" {
 			out.SendToUser = spoken
 			if strings.TrimSpace(out.Text) == "" {
 				out.Text = spoken

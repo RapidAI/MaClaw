@@ -419,6 +419,11 @@ function mbotAnswer(rec) {
     };
   }
   if (method === "POST" && url.indexOf("/api/v1/bots/") === 0 && url.indexOf("/messages") >= 0 && url.indexOf("/bot-rooms/") < 0) {
+    if (mbotHarness.nextMessageResponse) {
+      var scriptedResp = mbotHarness.nextMessageResponse;
+      mbotHarness.nextMessageResponse = null;
+      return scriptedResp;
+    }
     if (mbotHarness.nextMessageStatus) {
       var scriptedMessageStatus = mbotHarness.nextMessageStatus;
       mbotHarness.nextMessageStatus = 0;
@@ -2053,4 +2058,70 @@ if (document.getElementById("app").dataset.computer !== "open") throw new Error(
 // 退出翻看后 ↓ 不再起作用：不在翻看状态里。
 for (var ck5 = 0; ck5 < composerKeys.length; ck5++) composerKeys[ck5](downEvent);
 if (composerText.value !== "要记住的那条") throw new Error("arrow down fired outside browsing " + composerText.value);
+
+// ---------- 就地完结回复（闲聊/状态）与异步回执（202）立即可见并写入共享记录 ----------
+mbotHarness.nextMessageResponse = {
+  status: 200,
+  data: { accepted: true, status: "settled", kind: "reply", text: "你好呀！有什么我可以帮你的？", send_to_user: "你好呀！有什么我可以帮你的？" }
+};
+document.getElementById("composer-text").value = "你好呀";
+mbotSubmit(document.getElementById("composer"));
+if (document.getElementById("thread").textContent.indexOf("你好呀！有什么我可以帮你的？") < 0) {
+  throw new Error("settled chat reply missing from mbot thread");
+}
+var settledConvWrites = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/conversation" &&
+    call.body && call.body.entries && call.body.entries[0] &&
+    call.body.entries[0].data && call.body.entries[0].data.role === "assistant" &&
+    call.body.entries[0].data.content === "你好呀！有什么我可以帮你的？";
+});
+if (settledConvWrites.length !== 1) throw new Error("settled chat reply was not written to conversation journal: " + settledConvWrites.length);
+var settledUserIdx = -1;
+var settledBotIdx = -1;
+for (var ci = 0; ci < mbotHarness.calls.length; ci++) {
+  var c = mbotHarness.calls[ci];
+  if (c.method === "POST" && c.url === "/api/v1/bots/conversation" && c.body && c.body.entries && c.body.entries[0]) {
+    var e = c.body.entries[0];
+    if (e.data && e.data.role === "user" && e.data.content === "你好呀") settledUserIdx = ci;
+    if (e.data && e.data.role === "assistant" && e.data.content === "你好呀！有什么我可以帮你的？") settledBotIdx = ci;
+  }
+}
+if (settledUserIdx < 0 || settledBotIdx < 0 || settledUserIdx >= settledBotIdx) {
+  throw new Error("conversation write order inverted: user=" + settledUserIdx + " bot=" + settledBotIdx);
+}
+if (!/^mbot-[a-z0-9]+-[a-z0-9]+-\d+$/.test(settledConvWrites[0].body.entries[0].data.requestId || "")) {
+  throw new Error("client_message_id missing session nonce: " + settledConvWrites[0].body.entries[0].data.requestId);
+}
+
+// 兼容老版 Hub：HTTP 200 + status:"running" + 空 run_id 仍视为就地完结并展示正文
+mbotHarness.nextMessageResponse = {
+  status: 200,
+  data: { accepted: true, status: "running", run_id: "", kind: "reply", text: "老版兼容回复" }
+};
+document.getElementById("composer-text").value = "测试老版";
+mbotSubmit(document.getElementById("composer"));
+if (document.getElementById("thread").textContent.indexOf("老版兼容回复") < 0) {
+  throw new Error("legacy 200 status=running without run_id reply missing from mbot thread");
+}
+
+// 兼容老版 Hub：HTTP 200 + status:"running" + 非空 run_id 的就地控制/补充回复（无 ack 仅 text）也立即可见
+mbotHarness.nextMessageResponse = {
+  status: 200,
+  data: { accepted: false, status: "running", run_id: "run-live-1", kind: "supplement", text: "已按你的补充更新正在进行的任务。" }
+};
+document.getElementById("composer-text").value = "顺便加上湿度";
+mbotSubmit(document.getElementById("composer"));
+if (document.getElementById("thread").textContent.indexOf("已按你的补充更新正在进行的任务。") < 0) {
+  throw new Error("legacy 200 settled steering reply with run_id missing from mbot thread");
+}
+
+mbotHarness.nextMessageResponse = {
+  status: 202,
+  data: { accepted: true, status: "running", kind: "new", run_id: "run-ack-1", ack: "我去查北京天气并生成 PDF。" }
+};
+document.getElementById("composer-text").value = "北京天气，生成pdf";
+mbotSubmit(document.getElementById("composer"));
+if (document.getElementById("thread").textContent.indexOf("我去查北京天气并生成 PDF。") < 0) {
+  throw new Error("async 202 ack missing from mbot thread");
+}
 console.log("COMPUTER_APP socket=" + pictureSocket.url + " binaryType=" + pictureSocket.binaryType + " decoded=key drawImage=" + mbotHarness.paintCount + " live=" + canvas.dataset.live + " frameFirst={} frameNext=" + JSON.stringify(phoneFrames[1].body) + " delay=30000 wake=" + wakeCalls[0].url + " body=" + JSON.stringify(wakeCalls[0].body) + " asleep=这台电脑现在没开着");

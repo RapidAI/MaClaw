@@ -2,6 +2,7 @@ import type { BotFeedMeta } from './botFeedLine';
 import { normalizeLang } from '../../i18n/langSelect';
 import { visibleActivityPhrase } from './visibleDesktopTurn';
 import { nextBotTitle } from './botAppearance';
+import { desktopBotIsPlaceholderAck } from './desktopBotAck';
 import { LogFrontendDiagnostic } from '../../../wailsjs/go/main/App';
 
 export interface DesktopBot {
@@ -929,10 +930,20 @@ export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage,
 export function foldPlanConfirmation(messages: DesktopBotMessage[], settledIndex: number): DesktopBotMessage[] {
     if (settledIndex <= 0 || settledIndex >= messages.length) return messages;
     const settled = messages[settledIndex];
-    if (settled.role !== 'assistant' || settled.ack || settled.pending || settled.failed || settled.phase !== 'plan') return messages;
+    if (settled.role !== 'assistant' || settled.ack || settled.pending || settled.failed) return messages;
     const content = (settled.content || '').trim();
-    if (!content || !REMAINING_WORK.test(content)) return messages;
     const previous = messages[settledIndex - 1];
+    if (previous.role === 'assistant' && previous.ack && content) {
+        const prevText = (previous.content || '').trim();
+        // Drop a duplicate ack bubble when the turn settled with the exact same
+        // sentence (or when a non-run settled reply superseded a premature
+        // neutral placeholder / clipped first-line ack).
+        if (prevText && (prevText === content || (!settled.runId && (desktopBotIsPlaceholderAck(prevText) || content.startsWith(prevText))))) {
+            return [...messages.slice(0, settledIndex - 1), ...messages.slice(settledIndex)];
+        }
+    }
+    if (settled.phase !== 'plan') return messages;
+    if (!content || !REMAINING_WORK.test(content)) return messages;
     if (previous.role !== 'assistant' || !previous.ack || !previous.understood) return messages;
     if (desktopTaskStep(userRequestBefore(messages, settledIndex), settled) !== 'arrange') return messages;
     return [...messages.slice(0, settledIndex - 1), ...messages.slice(settledIndex)];

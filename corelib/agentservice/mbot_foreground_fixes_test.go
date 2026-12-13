@@ -453,7 +453,7 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 		Earlier: []string{"user: 昨天聊到去杭州玩", "assistant: 杭州西湖这周天气不错"},
 	}, func(_ context.Context, system, user string) (string, error) {
 		gotSystem, gotUser = system, user
-		return `{"reply":"你好呀，昨天说的杭州行程定了吗？"}`, nil
+		return `{"kind":"reply","run":0,"instruction":"","ack":"你好呀，昨天说的杭州行程定了吗？","told":"你好呀，昨天说的杭州行程定了吗？","pace":"reply"}`, nil
 	})
 	if err != nil {
 		t.Fatalf("IntakeBotMessage: %v", err)
@@ -461,20 +461,20 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 	if got.Kind != "reply" {
 		t.Fatalf("greeting with open timer became %+v, want reply", got)
 	}
-	if gotSystem != botSmallTalkSystem {
-		t.Fatalf("greeting with open timer bypassed small-talk fast path")
+	if !IsBotIntakeDecisionPrompt(gotSystem) {
+		t.Fatalf("expected unified LLM decision prompt (zero keyword bypass), got:\n%s", gotSystem)
 	}
 	if !strings.Contains(gotUser, "像老朋友一样说话") {
-		t.Fatalf("small-talk prompt missing bot style persona:\n%s", gotUser)
+		t.Fatalf("intake prompt missing bot style persona:\n%s", gotUser)
 	}
 	if !strings.Contains(gotUser, "每次打招呼都带一点幽默感") {
-		t.Fatalf("small-talk prompt missing saved preference memory:\n%s", gotUser)
+		t.Fatalf("intake prompt missing saved preference memory:\n%s", gotUser)
 	}
 	if !strings.Contains(gotUser, "回复控制在两句话以内") {
-		t.Fatalf("small-talk prompt missing saved instruction memory:\n%s", gotUser)
+		t.Fatalf("intake prompt missing saved instruction memory:\n%s", gotUser)
 	}
 	if !strings.Contains(gotUser, "昨天聊到去杭州玩") {
-		t.Fatalf("small-talk prompt missing earlier conversation context:\n%s", gotUser)
+		t.Fatalf("intake prompt missing earlier conversation context:\n%s", gotUser)
 	}
 
 	// Bare continue with no live run stays kind="continue" (so Hub answers NothingRunningReply),

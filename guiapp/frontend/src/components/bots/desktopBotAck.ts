@@ -394,7 +394,12 @@ export function landFirstAck<T extends FirstAckMessage>(
     if (!text || keys.length === 0) return messages;
     const keySet = new Set(keys);
     const incomingPlaceholder = desktopBotIsPlaceholderAck(text, lang);
-    const anchorAt = messages.findIndex(item => keySet.has(item.id) || (!!item.requestId && keySet.has(item.requestId)));
+    const assistantAnchorAt = messages.findIndex(
+        item => item.role === 'assistant' && !item.ack && (keySet.has(item.id) || (!!item.requestId && keySet.has(item.requestId))),
+    );
+    const anchorAt = assistantAnchorAt >= 0
+        ? assistantAnchorAt
+        : messages.findIndex(item => keySet.has(item.id) || (!!item.requestId && keySet.has(item.requestId)));
     // A queue note is also ack:true. It is not this command's first reply,
     // so it must not swallow the model line. A placeholder counts only when
     // it sits beside this command's anchor.

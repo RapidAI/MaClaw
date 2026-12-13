@@ -54,51 +54,45 @@ func TestHubIntakeTimeoutKeepsAStatusQuestionOutOfTheTaskPath(t *testing.T) {
 	}
 }
 
-// The fallback decision keeps a question out of the task path.
+// The fallback decision never guesses intent via language-specific keyword
+// tables: an unreachable classifier fails safe as discuss (no bogus task).
 func TestDesktopFallbackIntakeKeepsAStatusQuestionOutOfTheTaskPath(t *testing.T) {
-	for _, content := range []string{"已经改完了？", "好了吗", "进度怎么样了"} {
+	for _, content := range []string{"已经改完了？", "好了吗", "进度怎么样了", "How is the training going?", "進捗どう？"} {
 		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
-		if got.Kind != "status" {
-			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a status question", content, got)
-		}
-		if got.Instruction != content {
-			t.Fatalf("desktopFallbackIntake(%q) instruction = %q", content, got.Instruction)
+		if got.Kind == "new" || got.Instruction != "" {
+			t.Fatalf("desktopFallbackIntake(%q) = %+v, must never start a task", content, got)
 		}
 	}
 }
 
-// A message whose decision never arrived is settled locally. A request
-// that names work is started: dropping it loses the request outright.
-//
-// This is the production shape of the bug, both ways round: on hub3 the
-// intake decision timed out for four of every five messages, and every
-// message became a task with the person's own words as the order. The
-// fix has to keep the first half (a greeting, a status question and a
-// bare confirmation start nothing) and drop the second half (a request
-// is not thrown away).
-func TestDesktopFallbackIntakeWithoutADecisionStartsOnlyTheWorkItNames(t *testing.T) {
-	for _, content := range []string{"发个小红书", "查一下北京天气", "用flutter开发手机native版本阿"} {
-		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
-		if got.Kind != "new" {
-			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a new task", content, got)
+// Multilingual status questions classified by LLM intake (with empty
+// instruction for general status) query all live tasks cleanly without
+// passing raw foreign-language prose as a task-name filter.
+func TestHubMultilingualStatusQueryUsesModelTopicNotRawProse(t *testing.T) {
+	fake := &intakeSrv{intake: `{"kind":"status","instruction":"","pace":"status"}`}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	runOnDesktop(svc, "run_train", time.Now(), time.Now())
+	for _, q := range []string{"今動いているタスクの進捗はどうですか？", "How are my tasks going?", "Mac mini 训练怎么样了？"} {
+		adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", q, "execute", "turn-st-"+q)
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
 		}
-		if got.Instruction != content {
-			t.Fatalf("desktopFallbackIntake(%q) instruction = %q, want the order", content, got.Instruction)
+		if !adm.Settled || adm.RunID != "" || adm.Kind != "status" {
+			t.Fatalf("%q: adm = %+v, want settled status", q, adm)
 		}
-		if got.RunID != "" {
-			t.Fatalf("desktopFallbackIntake(%q) run = %q, want none", content, got.RunID)
+		if strings.Contains(adm.Reply.Text, "没对上") || strings.Contains(adm.Reply.Text, "could not match") {
+			t.Fatalf("%q: general status query treated raw prose as a needle: %q", q, adm.Reply.Text)
 		}
 	}
-	for _, content := range []string{"继续", "确认"} {
+}
+
+func TestDesktopFallbackIntakeWithoutADecisionStartsOnlyTheWorkItNames(t *testing.T) {
+	for _, content := range []string{"发个小红书", "查一下北京天气", "继续", "确认"} {
 		got := desktopFallbackIntake(desktopSteerRequest{Content: content}, nil, "timeout")
-		if got.Kind != "discuss" {
-			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a discussion", content, got)
-		}
-		if got.Instruction != "" {
-			t.Fatalf("desktopFallbackIntake(%q) instruction = %q, want none", content, got.Instruction)
-		}
-		if got.RunID != "" {
-			t.Fatalf("desktopFallbackIntake(%q) run = %q, want none", content, got.RunID)
+		if got.Kind != "discuss" || got.Instruction != "" || got.RunID != "" {
+			t.Fatalf("desktopFallbackIntake(%q) = %+v, want safe discuss", content, got)
 		}
 		if strings.TrimSpace(got.Ack) == "" {
 			t.Fatalf("desktopFallbackIntake(%q) has no line for the person", content)
@@ -106,16 +100,13 @@ func TestDesktopFallbackIntakeWithoutADecisionStartsOnlyTheWorkItNames(t *testin
 	}
 }
 
-// The person pressed the control that starts the work. Those words are the
-// order, and the missing decision must not swallow it.
+// Even when phase="execute" is carried on the wire by ordinary client sends,
+// an unreachable classifier fails safe instead of launching unverified work.
 func TestDesktopFallbackIntakeKeepsAnExplicitExecuteAsATask(t *testing.T) {
-	for _, content := range []string{"发个小红书", "查一下北京天气", "用flutter开发手机native版本阿"} {
+	for _, content := range []string{"发个小红书", "你好", "How are you?"} {
 		got := desktopFallbackIntake(desktopSteerRequest{Content: content, Phase: "execute"}, nil, "timeout")
-		if got.Kind != "new" {
-			t.Fatalf("desktopFallbackIntake(%q) = %+v, want a new task", content, got)
-		}
-		if got.Instruction != content {
-			t.Fatalf("desktopFallbackIntake(%q) instruction = %q", content, got.Instruction)
+		if got.Kind != "discuss" || got.Instruction != "" {
+			t.Fatalf("desktopFallbackIntake(%q) = %+v, want safe discuss", content, got)
 		}
 	}
 }

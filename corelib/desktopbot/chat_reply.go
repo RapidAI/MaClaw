@@ -21,6 +21,18 @@ func UndecidedChatReply() string {
 	return "这句我还没判断出是要做事还是聊天，所以没有自己开任务。你再说一句要做什么，我就去做。"
 }
 
+// UndecidedOrderReply is the line a message gets when nobody could
+// classify it and the words were kept instead of dropped.
+//
+// It is the second line of the same contract as UndecidedChatReply: that one
+// says the message was thrown away, this one says the order is still here.
+// The person gets one word to answer with, and the work starts from the words
+// they already wrote. It must not read like a receipt for a task — nothing
+// has started yet.
+func UndecidedOrderReply() string {
+	return "这句我先按活记着，还没开工。你说一句「开工」，我就按这句去做。"
+}
+
 // AskFallbackReply is the line a question gets when the model asked one
 // but wrote no question.
 //

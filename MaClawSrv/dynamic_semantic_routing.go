@@ -386,6 +386,12 @@ func srvIntentLLMConfig(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
 		cfg.ThinkingMode = "disabled"
 		cfg.ReasoningEffort = "none"
 		cfg.MaxOutputTokens = srvIntentMaxOutputTokens
+	} else if effort := strings.ToLower(strings.TrimSpace(cfg.ReasoningEffort)); effort == "" || effort == "high" || effort == "xhigh" || effort == "max" || effort == "medium" {
+		// Always-on thinking models reject thinking.type=disabled, but leaving
+		// reasoning effort at medium/high/default burns the entire intake
+		// budget on internal trace before emitting JSON. Pin the lowest legal
+		// effort on control-plane classification calls.
+		cfg.ReasoningEffort = "low"
 	}
 	return cfg
 }

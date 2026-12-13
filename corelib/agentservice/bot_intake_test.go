@@ -64,7 +64,7 @@ func TestIntakePromptKeepsSimilarCompleteOrdersParallel(t *testing.T) {
 	}
 }
 
-func TestIntakeDifferentWeatherCityStaysANewOrderWhenModelMisfires(t *testing.T) {
+func TestIntakeDifferentWeatherCityPromptAndLLMClassification(t *testing.T) {
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
 	in := BotIntakeInput{
@@ -72,19 +72,17 @@ func TestIntakeDifferentWeatherCityStaysANewOrderWhenModelMisfires(t *testing.T)
 		Content: "重庆天气，生成pdf",
 		Running: []BotIntakeRun{{RunID: "run_beijing", Task: "查询北京天气，生成PDF文件"}},
 	}
-	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(context.Context, string, string) (string, error) {
-		// Regression: the small classifier used to see only the shared "天气 +
-		// PDF" shape and redirect the Beijing order, losing the second task row.
-		return `{"kind":"change","run":1,"instruction":"改成重庆天气，生成PDF文件","ack":"好，改成重庆。","pace":"direct"}`, nil
+	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, in, func(_ context.Context, system, _ string) (string, error) {
+		if !strings.Contains(system, `"重庆天气，生成pdf" is kind new with run 0`) {
+			t.Fatalf("system prompt lost independent-order guidance:\n%s", system)
+		}
+		return `{"kind":"new","run":0,"instruction":"查询重庆天气，生成PDF文件","ack":"我来查重庆天气并生成PDF。","pace":"direct"}`, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Kind != "new" || got.RunID != "" || got.Instruction != "重庆天气，生成pdf" {
+	if got.Kind != "new" || got.RunID != "" || got.Instruction != "查询重庆天气，生成PDF文件" {
 		t.Fatalf("different-city order was folded into the first run: %+v", got)
-	}
-	if strings.Contains(got.Ack, "改成") {
-		t.Fatalf("misleading correction ack survived: %q", got.Ack)
 	}
 }
 
@@ -103,7 +101,7 @@ func TestIntakeWeatherCityExtraction(t *testing.T) {
 	}
 }
 
-func TestIntakeCountyWeatherCityStaysANewOrderWhenModelMisfires(t *testing.T) {
+func TestIntakeCountyWeatherCityStaysNewWhenLLMClassifiesNew(t *testing.T) {
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
 	got, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{
@@ -111,7 +109,7 @@ func TestIntakeCountyWeatherCityStaysANewOrderWhenModelMisfires(t *testing.T) {
 		Content: "崇州天气，生成pdf",
 		Running: []BotIntakeRun{{RunID: "run_chengdu", Task: "查询成都天气，生成PDF文件"}},
 	}, func(context.Context, string, string) (string, error) {
-		return `{"kind":"change","run":1,"instruction":"改成崇州天气，生成PDF文件","ack":"好，改成崇州。","pace":"direct"}`, nil
+		return `{"kind":"new","run":0,"instruction":"查询崇州天气，生成PDF文件","ack":"我来查崇州天气并生成PDF。","pace":"direct"}`, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -173,10 +171,10 @@ func TestIntakeStopPauseContinueNeedALiveRun(t *testing.T) {
 		t.Fatalf("continue with nothing running started a task: %+v %v", got, err)
 	}
 	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "继续做导出订单"}, func(context.Context, string, string) (string, error) {
-		return `{"kind":"continue","run":1,"instruction":"","ack":"接着做。","pace":"direct"}`, nil
+		return `{"kind":"continue","run":1,"instruction":"继续做导出订单","ack":"接着导出订单。","pace":"direct"}`, nil
 	})
 	if err != nil || got.Kind != "new" || got.Instruction != "继续做导出订单" {
-		t.Fatalf("a line with an order in it lost its order: %+v %v", got, err)
+		t.Fatalf("a continue carrying a concrete instruction lost its order: %+v %v", got, err)
 	}
 }
 
@@ -262,56 +260,49 @@ func TestIntakeTimeoutAndGarbageStayAChat(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		return `{"kind":"stop","run":1,"ack":"停","pace":"direct"}`, nil
 	})
-	if err != nil || got.Kind != "reply" || got.Reason != "timeout" || got.Instruction != "" || strings.TrimSpace(got.Ack) == "" || time.Since(start) > time.Second {
+	if err != nil || got.Kind != "ask" || !got.Spec || got.Reason != "timeout" || strings.TrimSpace(got.Ack) == "" || time.Since(start) > time.Second {
 		t.Fatalf("timeout = %+v %v after %v", got, err, time.Since(start))
 	}
 	for _, raw := range []string{`nope`, `{"kind":"stop"}`, `{"run":1}`} {
+		desktopbot.ResetSpecMemory()
 		got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "今天真累啊"}, func(context.Context, string, string) (string, error) {
 			return raw, nil
 		})
-		if err != nil || got.Kind == "new" || got.Instruction != "" {
+		if err != nil || got.Kind == "new" {
 			t.Fatalf("%s -> %+v %v", raw, got, err)
 		}
 	}
-	// A request that names work is started, not dropped. The decision
-	// timed out for four of every five messages on hub3, and the person
-	// who asked for a Flutter game with 3D got a canned line instead of
-	// the work.
-	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "需要flutter+3d的native 游戏"}, func(ctx context.Context, system, _ string) (string, error) {
-		if system == botIntakeFallbackSystem {
+	// When the classifier times out, fail safe without guessing via keyword
+	// tables or blind phase="execute": never launch an unverified task.
+	for _, tc := range []struct {
+		content string
+		phase   string
+	}{
+		{"需要flutter+3d的native 游戏", ""},
+		{"打开报表", "execute"},
+	} {
+		desktopbot.ResetSpecMemory()
+		got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: tc.content, Phase: tc.phase}, func(ctx context.Context, system, _ string) (string, error) {
+			if system == botIntakeFallbackSystem {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
 			<-ctx.Done()
+			time.Sleep(50 * time.Millisecond)
 			return "", ctx.Err()
+		})
+		if err != nil || got.Kind == "new" || got.Kind != "ask" || !got.Spec || got.Reason != "timeout" {
+			t.Fatalf("timeout fail-safe (%q, %q) = %+v %v", tc.content, tc.phase, got, err)
 		}
-		<-ctx.Done()
-		time.Sleep(50 * time.Millisecond)
-		return "", ctx.Err()
-	})
-	if err != nil || got.Kind != "new" || got.Instruction != "需要flutter+3d的native 游戏" || got.Reason != "timeout" {
-		t.Fatalf("a work order was dropped: %+v %v", got, err)
-	}
-	// The person pressed the control that starts the work. Those words are
-	// the order, and the missing decision must not swallow it.
-	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "打开报表", Phase: "execute"}, func(ctx context.Context, system, _ string) (string, error) {
-		if system == botIntakeFallbackSystem {
-			<-ctx.Done()
-			return "", ctx.Err()
-		}
-		<-ctx.Done()
-		time.Sleep(50 * time.Millisecond)
-		return "", ctx.Err()
-	})
-	if err != nil || got.Kind != "new" || got.Instruction != "打开报表" {
-		t.Fatalf("an explicit execute did not keep its order: %+v %v", got, err)
 	}
 	if _, err := svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "telegram:1", Content: "hi"}, nil); err != ErrBotThreadsBadBot {
 		t.Fatalf("bad bot err = %v", err)
 	}
-	if got.Phase != "execute" {
-		t.Fatalf("unreadable phase = %q", got.Phase)
-	}
 }
 
-func TestIntakePhaseComesFromTheModelAndTimeoutStaysExecute(t *testing.T) {
+func TestIntakePhaseComesFromTheModelAndTimeoutStaysSafe(t *testing.T) {
+	desktopbot.ResetSpecMemory()
+	t.Cleanup(desktopbot.ResetSpecMemory)
 	svc, p, inst := setupCaptureAgentService(t, &captureExecutor{})
 	defer svc.Close()
 	// These sentences used to match a keyword list and enter plan. The
@@ -331,9 +322,9 @@ func TestIntakePhaseComesFromTheModelAndTimeoutStaysExecute(t *testing.T) {
 		t.Fatalf("destructive = %+v %v", got, err)
 	}
 	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "确认，开始吧"}, func(context.Context, string, string) (string, error) {
-		return `{"kind":"continue","run":0,"instruction":"","ack":"开始。","pace":"direct","phase":"plan"}`, nil
+		return `{"kind":"continue","run":0,"instruction":"按刚才讨论的方案开始执行","ack":"好，这就按方案开始。","pace":"direct","phase":"plan"}`, nil
 	})
-	if err != nil || got.Kind != "new" || got.Phase != "execute" {
+	if err != nil || got.Kind != "new" || got.Phase != "execute" || got.Instruction != "按刚才讨论的方案开始执行" {
 		t.Fatalf("confirm follow-up = %+v %v", got, err)
 	}
 	prev := BotIntakeBudget
@@ -341,6 +332,7 @@ func TestIntakePhaseComesFromTheModelAndTimeoutStaysExecute(t *testing.T) {
 	BotIntakeBudget = 40 * time.Millisecond
 	BotIntakeFallbackBudget = 40 * time.Millisecond
 	defer func() { BotIntakeBudget, BotIntakeFallbackBudget = prev, prevLate }()
+	desktopbot.ResetSpecMemory()
 	got, err = svc.IntakeBotMessage(context.Background(), p, inst.ID, BotIntakeInput{BotID: "bot_p", Content: "删除 /data 下所有文件"}, func(ctx context.Context, system, _ string) (string, error) {
 		if system == botIntakeFallbackSystem {
 			// The late pass misses too.
@@ -353,9 +345,10 @@ func TestIntakePhaseComesFromTheModelAndTimeoutStaysExecute(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 		return `{"kind":"new","run":0,"phase":"plan","ack":"安排","pace":"direct"}`, nil
 	})
-	if err != nil || got.Reason != "timeout" || got.Phase != "execute" {
-		t.Fatalf("timeout must not fall back to keywords: %+v %v", got, err)
+	if err != nil || got.Reason != "timeout" || got.Kind == "new" || !got.Spec {
+		t.Fatalf("timeout must fail safe without launching a task: %+v %v", got, err)
 	}
+	desktopbot.ResetSpecMemory()
 	// The late pass is a second chance, and its answer decides: a plan
 	// phase named there is the model's own decision, not a timeout
 	// artifact.

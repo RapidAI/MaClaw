@@ -87,6 +87,11 @@ func createServiceOnListener(cfg agentservice.Config, executor agentservice.Exec
 		_ = listener.Close()
 		return nil, fmt.Errorf("create service: %w", err)
 	}
+	// The local intake decision model gets the first word on every message.
+	// It watches by default: the head writes its verdict next to the remote
+	// decision and the remote one still decides, until the shadow log says
+	// the head is worth trusting.
+	svc.SetLocalIntakeDecider(newSrvLocalIntakeDecider())
 	return svc, nil
 }
 

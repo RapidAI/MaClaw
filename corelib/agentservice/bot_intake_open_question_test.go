@@ -33,69 +33,8 @@ func TestIntakePromptNamesTheQuestionThatIsOpen(t *testing.T) {
 	}
 }
 
-// A decision model that is confident and wrong must not open a task for a
-// reply to the question that is open. The local table decides this, and it
-// is only allowed to speak because the question is on the record.
-func TestPendingAnswerKeepsTheAnswerWithItsQuestion(t *testing.T) {
-	commitments := []Commitment{{
-		ID:           "commitment_open_question",
-		Status:       CommitmentStatusWaiting,
-		WaitReason:   CommitmentWaitUserInput,
-		OpenQuestion: "你到 Windows 前跟我说一声，我再开隧道",
-	}}
-	out := BotIntake{Kind: "new", Instruction: "已经在电脑 前面了", Ack: "我先按你准备开始用电脑来处理", Pace: "direct", Phase: "execute"}
-	got := pendingAnswerKeepsTheAnswerWithItsQuestion("已经在电脑 前面了", out, commitments)
-	if got.Kind != "continue" {
-		t.Fatalf("kind = %q, want continue: the reply answers the question that is open", got.Kind)
-	}
-	if got.CommitmentID != "commitment_open_question" {
-		t.Fatalf("commitment = %q, want the open one", got.CommitmentID)
-	}
-	if got.Instruction != "" {
-		t.Fatalf("instruction = %q, want empty: the words are the answer, not a work order", got.Instruction)
-	}
-	if got.Ack == "" || got.Ack == out.Ack {
-		t.Fatalf("ack = %q, want the line of an answer, not the line of a task", got.Ack)
-	}
-}
-
-// A new order stays a new order while a question is open. The person can
-// order something else while waiting, and swallowing that order is worse
-// than the mistake this table is here to stop.
-func TestPendingAnswerKeepsANewOrderWhileAQuestionIsOpen(t *testing.T) {
-	commitments := []Commitment{{
-		ID:           "commitment_open_question",
-		Status:       CommitmentStatusWaiting,
-		WaitReason:   CommitmentWaitUserInput,
-		OpenQuestion: "你到 Windows 前跟我说一声，我再开隧道",
-	}}
-	for _, content := range []string{"帮我把桌面上那个文件删了", "另外帮我查一下天气"} {
-		out := BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute"}
-		got := pendingAnswerKeepsTheAnswerWithItsQuestion(content, out, commitments)
-		if got.Kind != "new" {
-			t.Fatalf("%q: kind = %q, want new: a real request must not be swallowed", content, got.Kind)
-		}
-	}
-}
-
-// Without the question on the record the table has nothing to go by, so the
-// decision model stands. A reply and a new short order look the same
-// without it, and a swallowed request is the worse mistake.
-func TestPendingAnswerNeedsTheQuestionOnRecord(t *testing.T) {
-	commitments := []Commitment{{
-		ID:         "commitment_open_question",
-		Status:     CommitmentStatusWaiting,
-		WaitReason: CommitmentWaitUserInput,
-	}}
-	out := BotIntake{Kind: "new", Instruction: "已经在电脑 前面了", Pace: "direct", Phase: "execute"}
-	got := pendingAnswerKeepsTheAnswerWithItsQuestion("已经在电脑 前面了", out, commitments)
-	if got.Kind != "new" {
-		t.Fatalf("kind = %q, want new: without the question the decision stands", got.Kind)
-	}
-}
-
-// The whole path: the classifier answers "new" for a reply to the open
-// question, and the message still lands on the duty that was waiting.
+// The whole path: the classifier sees waiting_for and routes the reply to
+// the duty that was waiting (zero keyword overrides).
 func TestIntakeKeepsAConfidentNewOnTheOpenQuestion(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
@@ -144,17 +83,23 @@ func TestIntakeKeepsAConfidentNewOnTheOpenQuestion(t *testing.T) {
 		CommitmentStatusWaiting, CommitmentWaitUserInput, "你到 Windows 前跟我说一声，我再开隧道", c.ID); err != nil {
 		t.Fatalf("park the commitment: %v", err)
 	}
-	// A classifier that is confident and wrong: it reads the reply as work.
-	confident := func(context.Context, string, string) (string, error) {
-		return `{"kind":"new","ack":"我先按你准备开始用电脑来处理，具体要做什么你直接说一句就行。","instruction":"已经在电脑 前面了","pace":"direct","phase":"execute"}`, nil
+	// The LLM receives waiting_for in the prompt and routes the user's answer
+	// directly to that waiting commitment across any language.
+	var sawWaitingFor bool
+	classifier := func(_ context.Context, _, user string) (string, error) {
+		sawWaitingFor = strings.Contains(user, "waiting_for: 你到 Windows 前跟我说一声，我再开隧道")
+		return `{"kind":"continue","run":0,"commitment":"` + c.ID + `","ack":"好，我这就接着开隧道。","instruction":"","pace":"direct","phase":"execute"}`, nil
 	}
 	out, err := svc.IntakeBotMessage(ctx, p, inst.ID, BotIntakeInput{
 		BotID:   bot,
 		Content: "已经在电脑 前面了",
 		Phase:   "execute",
-	}, confident)
+	}, classifier)
 	if err != nil {
 		t.Fatalf("IntakeBotMessage: %v", err)
+	}
+	if !sawWaitingFor {
+		t.Fatal("intake prompt did not include waiting_for question for the LLM")
 	}
 	if out.Kind != "continue" {
 		t.Fatalf("kind = %q, want continue: the answer belongs to the duty that asked", out.Kind)
@@ -231,16 +176,21 @@ func TestIntakeRecoversTheQuestionOfACardThatParkedBefore(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveMessage: %v", err)
 	}
-	confident := func(context.Context, string, string) (string, error) {
-		return `{"kind":"new","ack":"我先按你准备开始用电脑来处理。","instruction":"已经在电脑 前面了","pace":"direct","phase":"execute"}`, nil
+	var sawRecoveredQuestion bool
+	classifier := func(_ context.Context, _, user string) (string, error) {
+		sawRecoveredQuestion = strings.Contains(user, "waiting_for: 你到 Windows 前跟我说一声，我再开隧道")
+		return `{"kind":"continue","run":0,"commitment":"` + c.ID + `","ack":"好，我接着开隧道。","instruction":"","pace":"direct","phase":"execute"}`, nil
 	}
 	out, err := svc.IntakeBotMessage(ctx, p, inst.ID, BotIntakeInput{
 		BotID:   bot,
 		Content: "已经在电脑 前面了",
 		Phase:   "execute",
-	}, confident)
+	}, classifier)
 	if err != nil {
 		t.Fatalf("IntakeBotMessage: %v", err)
+	}
+	if !sawRecoveredQuestion {
+		t.Fatal("recovered open question was not passed to the LLM prompt")
 	}
 	got, err := store.GetCommitment(ctx, c.ID)
 	if err != nil {

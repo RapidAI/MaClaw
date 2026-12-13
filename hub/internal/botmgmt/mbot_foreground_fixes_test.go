@@ -130,7 +130,7 @@ func TestDesktopSteerPersistsPersonaAndHandles500FallbackAndSchedules(t *testing
 		t.Fatalf("bot-intake request missing lang field: %s", reqSent)
 	}
 
-	// 2. HTTP 500 on /bot-intake falls back locally (greeting stays reply, not new task).
+	// 2. HTTP 500 on /bot-intake fails safe (does not start a task out of chat).
 	mu.Lock()
 	intakeStatus = http.StatusInternalServerError
 	intakeBody = `{"error":"boom"}`
@@ -139,8 +139,8 @@ func TestDesktopSteerPersistsPersonaAndHandles500FallbackAndSchedules(t *testing
 	if err != nil {
 		t.Fatalf("AdmitDesktopMessage 500 fallback: %v", err)
 	}
-	if greet.Kind != "reply" {
-		t.Fatalf("500 fallback turned greeting into %+v, want kind=reply", greet)
+	if !greet.Settled || greet.RunID != "" || (greet.Kind != "reply" && greet.Kind != "discuss") {
+		t.Fatalf("500 fallback turned greeting into %+v, want non-task reply/discuss", greet)
 	}
 
 	// 3. DesktopTaskQuery returns active schedules when asked about schedules.

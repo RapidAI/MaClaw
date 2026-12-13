@@ -959,6 +959,9 @@
     if (added && follow) thread.scrollTop = thread.scrollHeight;
   }
 
+  // Unique per-page session prefix keeps client_message_id and conversation
+  // journal keys from colliding across page reloads or multiple open tabs.
+  var chatSendSession = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
   var chatSendSeq = 0;
   // The message id is the join key: the bubble on this page, the turn on the
   // hub and the line in the shared journal all carry it, so the journal's
@@ -966,7 +969,7 @@
   function sendText(text, reuseID) {
     if (!state.selected || !text) return;
     var botId = state.selected;
-    var clientID = reuseID || ("mbot-" + (++chatSendSeq));
+    var clientID = reuseID || ("mbot-" + chatSendSession + "-" + (++chatSendSeq));
     var rec = createBubble({ id: clientID, botId: botId, role: "user", text: text, at: new Date().toISOString() });
     rec.el.classList.add("sending");
     rec.send = { text: text, botId: botId, clientID: clientID, pending: true, note: null, retry: null };
@@ -986,12 +989,71 @@
         if (res.status === 401) { sessionExpired(); return; }
         if (res.ok) {
           markSent(rec);
-          publishMyMessage(botId, clientID, text);
+          var userPublished = publishMyMessage(botId, clientID, text);
+          if (res && typeof res.json === "function") {
+            res.json().then(function (data) {
+              landSendReply(botId, clientID, res.status, data, userPublished);
+            }, function () {});
+          }
         } else {
           markFailed(rec, res.status);
         }
       })
       .catch(function () { markFailed(rec, 0); });
+  }
+
+  // Settled non-run replies (chat, status, ask, schedule, stop/pause/supplement)
+  // arrive directly on the POST response because no background run exists to
+  // later post them into the journal. Admitted async runs (202) also carry an
+  // immediate ack sentence. Paint immediately and publish after the user entry
+  // settles so journal seq ordering always keeps user before assistant.
+  function landSendReply(botId, clientID, status, data, userPublished) {
+    if (!data || typeof data !== "object") return;
+    var hasRun = Boolean(data.run_id && String(data.run_id).trim());
+    var hasSettledText = Boolean(String(data.send_to_user || data.text || "").trim());
+    var isAsync = status === 202 || data.queued === true || data.held === true || data.status === "queued" ||
+      (data.status === "running" && hasRun && data.accepted === true && !hasSettledText);
+    var text = isAsync
+      ? String(data.ack || "").trim()
+      : String(data.send_to_user || data.text || data.ack || "").trim();
+    if (!text) return;
+    var entryID = clientID + (isAsync ? ":ack" : ":reply");
+    var rowData = { role: "assistant", content: text, requestId: clientID };
+    if (isAsync) rowData.ack = true;
+    if (state.selected === botId) {
+      var key = botId + "|" + entryID;
+      var thread = $("thread");
+      var follow = mbotNearBottom(thread);
+      if (!state.bubbles[key]) {
+        var bubbleRec = createBubble({ id: entryID, botId: botId, role: "assistant", text: text, ack: isAsync, at: new Date().toISOString() });
+        state.bubbles[key] = bubbleRec;
+        thread.appendChild(bubbleRec.el);
+        if (follow) thread.scrollTop = thread.scrollHeight;
+      }
+    }
+    var writeBot = function () { publishBotMessage(botId, entryID, rowData); };
+    if (userPublished && typeof userPublished.then === "function") {
+      userPublished.then(writeBot, writeBot);
+    } else {
+      writeBot();
+    }
+  }
+
+  function publishBotMessage(botId, entryID, data) {
+    var write = {
+      client_id: "mbot",
+      entries: [{
+        bot_id: botId,
+        id: entryID,
+        kind: "message",
+        data: data
+      }]
+    };
+    api("/api/v1/bots/conversation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(write)
+    }).then(function () {}, function () {});
   }
 
   // The shared journal is where every client of this person reads the
@@ -1007,7 +1069,7 @@
         data: { role: "user", content: text }
       }]
     };
-    api("/api/v1/bots/conversation", {
+    return api("/api/v1/bots/conversation", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(write)

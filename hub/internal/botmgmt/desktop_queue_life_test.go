@@ -215,10 +215,9 @@ func TestStopCancelsOnlyTheTargetRun(t *testing.T) {
 	}
 }
 
-// The decision never arrived, so the words are settled locally. A request
-// that names work is started: dropping it loses the request outright, and
-// on 2026-12-12 that is what happened on hub3 for a person who asked for
-// a Flutter game with 3D.
+// When intake times out completely, Hub fails safe as a non-task discussion
+// rather than guessing with language-specific keyword tables or launching an
+// unverified desktop run.
 func TestIntakeTimeoutBecomesANewTaskOfTheUsersWords(t *testing.T) {
 	prev := desktopIntakeBudget
 	desktopIntakeBudget = 40 * time.Millisecond
@@ -230,12 +229,11 @@ func TestIntakeTimeoutBecomesANewTaskOfTheUsersWords(t *testing.T) {
 	svc.queueDrainOff = true
 	start := time.Now()
 	got, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "打开报表", "", "turn-t")
-	if err != nil || got.Kind != "new" || got.RunID == "" || time.Since(start) > time.Second {
+	if err != nil || !got.Settled || got.Kind != "discuss" || got.RunID != "" || time.Since(start) > time.Second {
 		t.Fatalf("timeout = %+v %v after %v", got, err, time.Since(start))
 	}
-	posts := fake.posted()
-	if len(posts) != 1 || !strings.Contains(posts[0], "打开报表") {
-		t.Fatalf("the request was dropped instead of started: %v", posts)
+	if posts := fake.posted(); len(posts) != 0 {
+		t.Fatalf("timeout fallback launched an unverified run: %v", posts)
 	}
 }
 

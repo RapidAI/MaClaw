@@ -11,6 +11,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // GET /api/v1/instances/{instanceId}/bot-threads?bot_id=…: the owner's
@@ -92,7 +93,10 @@ func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p a
 		return
 	}
 	if schedErr := persistDesktopBotSchedule(p, r.PathValue("instanceId"), in, out); schedErr != nil {
-		msg := "定时任务未能生效：" + schedErr.Error()
+		msg := "Schedule could not be saved: " + schedErr.Error()
+		if scheduleErrorPrefersChinese(in.Lang, in.Content) {
+			msg = "定时任务未能生效：" + schedErr.Error()
+		}
 		out.Kind = "reply"
 		out.Pace = "reply"
 		out.Ack = msg
@@ -100,7 +104,7 @@ func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p a
 		out.Schedule = nil
 		out.Reason = "schedule failed"
 	}
-	if out.Spec && out.Phase == "plan" {
+	if out.Spec && out.Phase == "plan" && !out.Undecided {
 		gen, draft := agentservice.SpecDraftForRefine(p.TenantID, p.UserID, in.BotID, out.Instruction)
 		noDesktop := in.NoDesktop || scheduleTurnHasNoDesktop(r.Context(), s.svc, p, r.PathValue("instanceId"))
 		go agentservice.RefineOpenSpec(context.Background(), p.TenantID, p.UserID, in.BotID, gen, draft, in.Content, in.Earlier, noDesktop, s.specRefineClassifier(p))
@@ -132,14 +136,16 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 		// owner's intent route or their auxiliary model). It is a fixed
 		// question asked on every message, and it cannot wait for a slow
 		// conversation model.
-		cfg, err := s.svc.DecisionLLMConfig(p)
+		//
+		// One slow model must not end the decision. grok-4.7 needs 6-26s on
+		// this prompt while the budget is 8s plus a 5s late pass, so every
+		// message fell through to the local fallback and the request was
+		// thrown away (hub3, 2026-12-12). The candidates are tried in turn
+		// instead: the next model answers when the one before it could not.
+		chain, err := s.svc.DecisionLLMConfigChain(p)
 		if err != nil {
 			log.Printf("[bot-intake] classify user=%s pass=%s config_err=%v dur_ms=%d", p.UserID, pass, err, time.Since(started).Milliseconds())
 			return "", err
-		}
-		cfg = srvIntentLLMConfig(cfg)
-		if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 500 {
-			cfg.MaxOutputTokens = 500
 		}
 		messages := []interface{}{
 			map[string]string{"role": "system", "content": system},
@@ -156,17 +162,128 @@ func (s *HTTPServer) botIntakeClassifier(p agentservice.Principal) agentservice.
 			}
 		}
 		client := &http.Client{Timeout: agentservice.BotIntakeBudget + agentservice.BotIntakeFallbackBudget + time.Second}
-		resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, budget)
-		if err != nil {
+		var lastErr error
+		for i, candidate := range chain {
+			remaining := budget - time.Since(started)
+			if remaining <= 0 {
+				break
+			}
+			cfg := srvIntentLLMConfig(candidate)
+			isChat := pass == "chat"
+			maxTokens := 750
+			if isChat {
+				maxTokens = 350
+			}
+			if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > maxTokens {
+				cfg.MaxOutputTokens = maxTokens
+			}
+			// The first candidate keeps most of the remaining budget; when it
+			// fails fast (e.g. HTTP 429/503), the next candidate receives the
+			// full unused time because remaining is computed from elapsed time.
+			share := remaining
+			if i+1 < len(chain) {
+				share = remaining - decisionFailoverReserve(remaining)
+				if share < 100*time.Millisecond {
+					share = 100 * time.Millisecond
+				}
+				if share > remaining {
+					share = remaining
+				}
+			}
+			var opts agent.SimpleLLMRequestOptions
+			if cfg.Protocol != "anthropic" {
+				if isChat {
+					opts = agent.SimpleLLMRequestOptions{
+						ResponseFormat:         agentservice.BotChatReplyResponseFormat(),
+						PreserveResponseFormat: true,
+					}
+				} else if agentservice.IsBotIntakeDecisionPrompt(system) {
+					opts = agent.SimpleLLMRequestOptions{
+						ResponseFormat:         agentservice.BotIntakeResponseFormat(),
+						PreserveResponseFormat: true,
+					}
+				}
+			}
+			attemptStart := time.Now()
+			resp, err := agent.DoSimpleLLMRequestContextWithOptions(ctx, cfg, messages, client, share, opts)
+			// Some OpenAI-compatible relays reject json_schema with HTTP 400 or
+			// HTTP 422; retry once without ResponseFormat within this
+			// candidate's remaining share.
+			if err != nil && opts.ResponseFormat != nil && ctx.Err() == nil && isResponseFormatRejection(err) {
+				if left := share - time.Since(attemptStart); left > 500*time.Millisecond {
+					resp, err = agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, left)
+				}
+			}
+			if err == nil {
+				log.Printf("[bot-intake] classify user=%s pass=%s model=%s ok dur_ms=%d out_len=%d", p.UserID, pass, cfg.Model, time.Since(started).Milliseconds(), len(resp.Content))
+				return resp.Content, nil
+			}
 			// The ack the person reads depends on this call. A timeout or a
 			// provider error both surface in the chat as the same canned
 			// receipt, so the cause has to live here.
+			lastErr = err
 			log.Printf("[bot-intake] classify user=%s pass=%s model=%s err=%v dur_ms=%d", p.UserID, pass, cfg.Model, err, time.Since(started).Milliseconds())
-			return "", err
 		}
-		log.Printf("[bot-intake] classify user=%s pass=%s model=%s ok dur_ms=%d out_len=%d", p.UserID, pass, cfg.Model, time.Since(started).Milliseconds(), len(resp.Content))
-		return resp.Content, nil
+		if lastErr == nil {
+			lastErr = errors.New("no decision model answered")
+		}
+		return "", lastErr
 	}
+}
+
+// isResponseFormatRejection reports whether an upstream error looks like a
+// relay rejecting json_schema / response_format (commonly HTTP 400 or 422).
+func isResponseFormatRejection(err error) bool {
+	if err == nil {
+		return false
+	}
+	var statusErr *llm.HTTPStatusError
+	if errors.As(err, &statusErr) {
+		return statusErr.StatusCode == http.StatusBadRequest || statusErr.StatusCode == http.StatusUnprocessableEntity
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "http 400") ||
+		strings.Contains(msg, "http 422") ||
+		strings.Contains(msg, "response_format") ||
+		strings.Contains(msg, "json_schema")
+}
+
+// decisionFailoverReserve is the time the next decision model gets when the
+// one before it could not answer.
+//
+// A model that answers the decision in 1.6-2.8s needs this much; a model that
+// needs more has to give way, because the person has already waited for the
+// first one. The reserve is half the budget when the budget is small, so a
+// short late pass still leaves the next candidate something to answer with.
+func decisionFailoverReserve(budget time.Duration) time.Duration {
+	reserve := 3 * time.Second
+	if budget <= 2*reserve {
+		reserve = budget / 2
+	}
+	if reserve < 100*time.Millisecond {
+		reserve = 100 * time.Millisecond
+	}
+	if reserve > budget {
+		reserve = budget
+	}
+	return reserve
+}
+
+func scheduleErrorPrefersChinese(lang, content string) bool {
+	if trimmed := strings.ToLower(strings.TrimSpace(lang)); trimmed != "" {
+		return strings.HasPrefix(trimmed, "zh")
+	}
+	for _, r := range content {
+		if (r >= 0x3040 && r <= 0x30ff) || (r >= 0x31f0 && r <= 0x31ff) {
+			return false
+		}
+	}
+	for _, r := range content {
+		if r >= 0x4e00 && r <= 0x9fff {
+			return true
+		}
+	}
+	return false
 }
 
 // specRefineClassifier is the background spec. It is not the 2s intake call:
@@ -176,24 +293,52 @@ func (s *HTTPServer) specRefineClassifier(p agentservice.Principal) agentservice
 		return botIntakeClassifierOverride
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
-		cfg, err := s.svc.ControlPlaneLLMConfig(p)
+		started := time.Now()
+		chain, err := s.svc.DecisionLLMConfigChain(p)
 		if err != nil {
 			return "", err
-		}
-		cfg = srvIntentLLMConfig(cfg)
-		if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 800 {
-			cfg.MaxOutputTokens = 800
 		}
 		messages := []interface{}{
 			map[string]string{"role": "system", "content": system},
 			map[string]string{"role": "user", "content": user},
 		}
-		client := &http.Client{Timeout: agentservice.SpecRefineBudget + time.Second}
-		resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, agentservice.SpecRefineBudget)
-		if err != nil {
-			return "", err
+		budget := agentservice.SpecRefineBudget
+		if deadline, ok := ctx.Deadline(); ok {
+			if left := time.Until(deadline); left > 0 && left < budget {
+				budget = left
+			}
 		}
-		return resp.Content, nil
+		client := &http.Client{Timeout: agentservice.SpecRefineBudget + time.Second}
+		var lastErr error
+		for i, candidate := range chain {
+			remaining := budget - time.Since(started)
+			if remaining <= 0 {
+				break
+			}
+			cfg := srvIntentLLMConfig(candidate)
+			if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 800 {
+				cfg.MaxOutputTokens = 800
+			}
+			share := remaining
+			if i+1 < len(chain) {
+				share = remaining - decisionFailoverReserve(remaining)
+				if share < 100*time.Millisecond {
+					share = 100 * time.Millisecond
+				}
+				if share > remaining {
+					share = remaining
+				}
+			}
+			resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, share)
+			if err == nil {
+				return resp.Content, nil
+			}
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = errors.New("no spec refine model answered")
+		}
+		return "", lastErr
 	}
 }
 
@@ -206,23 +351,51 @@ func (s *HTTPServer) botRouteClassifier(p agentservice.Principal) agentservice.B
 		return botRouteClassifierOverride
 	}
 	return func(ctx context.Context, system, user string) (string, error) {
-		cfg, err := s.svc.DecisionLLMConfig(p)
+		started := time.Now()
+		chain, err := s.svc.DecisionLLMConfigChain(p)
 		if err != nil {
 			return "", err
-		}
-		cfg = srvIntentLLMConfig(cfg)
-		if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 200 {
-			cfg.MaxOutputTokens = 200
 		}
 		messages := []interface{}{
 			map[string]string{"role": "system", "content": system},
 			map[string]string{"role": "user", "content": user},
 		}
-		client := &http.Client{Timeout: agentservice.BotRouteBudget + time.Second}
-		resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, agentservice.BotRouteBudget)
-		if err != nil {
-			return "", err
+		budget := agentservice.BotRouteBudget
+		if deadline, ok := ctx.Deadline(); ok {
+			if left := time.Until(deadline); left > 0 && left < budget {
+				budget = left
+			}
 		}
-		return resp.Content, nil
+		client := &http.Client{Timeout: agentservice.BotRouteBudget + time.Second}
+		var lastErr error
+		for i, candidate := range chain {
+			remaining := budget - time.Since(started)
+			if remaining <= 0 {
+				break
+			}
+			cfg := srvIntentLLMConfig(candidate)
+			if cfg.MaxOutputTokens == 0 || cfg.MaxOutputTokens > 200 {
+				cfg.MaxOutputTokens = 200
+			}
+			share := remaining
+			if i+1 < len(chain) {
+				share = remaining - decisionFailoverReserve(remaining)
+				if share < 100*time.Millisecond {
+					share = 100 * time.Millisecond
+				}
+				if share > remaining {
+					share = remaining
+				}
+			}
+			resp, err := agent.DoSimpleLLMRequestContext(ctx, cfg, messages, client, share)
+			if err == nil {
+				return resp.Content, nil
+			}
+			lastErr = err
+		}
+		if lastErr == nil {
+			lastErr = errors.New("no route model answered")
+		}
+		return "", lastErr
 	}
 }

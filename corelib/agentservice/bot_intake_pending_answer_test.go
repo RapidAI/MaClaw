@@ -9,75 +9,38 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 )
 
-// The fallback has to see the open commitment that is waiting for this
-// person. On 2026-12-12 the bot on hub3 asked how to reach a Mac mini, the
-// person answered in their own words, and the decision model timed out
-// twice (8s + 5s). The fallback had no idea a question was open, so it
-// read the answer as a work order and opened a SECOND task for it, while
-// the card stayed on 「等待回复 / waiting for your answer」 forever.
-func TestIntakeFallbackAnswersAnOpenQuestionInsteadOfOpeningATask(t *testing.T) {
+// When the LLM classifier times out while an open commitment is waiting, the
+// structural fallback does NOT guess via keyword tables and NEVER launches an
+// unverified new task; it returns an Undecided non-task reply.
+func TestIntakeFallbackFailsSafeWhileAQuestionIsOpen(t *testing.T) {
 	pending := Commitment{
 		ID:           "commitment_open_question",
 		Status:       CommitmentStatusWaiting,
 		WaitReason:   CommitmentWaitUserInput,
 		OpenQuestion: "Mac mini 现在够不到。你方便怎么给？",
 	}
-	got := intakeFallbackDecision("已经存入知识库，你检索下", "timeout", "", "", &pending)
-	if got.Kind != "continue" {
-		t.Fatalf("kind = %q, want continue: the reply answers the question that is open", got.Kind)
-	}
-	if got.CommitmentID != pending.ID {
-		t.Fatalf("commitment = %q, want %q", got.CommitmentID, pending.ID)
-	}
-	if got.Instruction != "" {
-		t.Fatalf("instruction = %q, want empty: the words are the answer, not a work order", got.Instruction)
-	}
-	if got.Ack == "" {
-		t.Fatal("the person reads no line")
+	for _, content := range []string{"已经存入知识库，你检索下", "帮我把桌面上那个文件删了", "算了", "already uploaded"} {
+		got := intakeFallbackDecision(content, "timeout", "", "", &pending)
+		if got.Kind != "reply" || !got.Undecided {
+			t.Fatalf("intakeFallbackDecision(%q) = %+v, want Undecided non-task reply", content, got)
+		}
+		if got.Instruction != "" {
+			t.Fatalf("intakeFallbackDecision(%q) carried instruction %q", content, got.Instruction)
+		}
 	}
 }
 
-// A work order that names a new target is still a work order while a
-// question is open. The person can order something else while waiting.
-func TestIntakeFallbackKeepsANewOrderWhileAQuestionIsOpen(t *testing.T) {
-	pending := Commitment{
-		ID:           "commitment_open_question",
-		Status:       CommitmentStatusWaiting,
-		WaitReason:   CommitmentWaitUserInput,
-		OpenQuestion: "Mac mini 现在够不到。你方便怎么给？",
+// With no open question, worded messages still fail safe as Undecided non-task
+// replies while pure punctuation/emoji settles structurally as a reaction.
+func TestIntakeFallbackWithoutAnOpenQuestionIsStructural(t *testing.T) {
+	if got := intakeFallbackDecision("帮我把桌面上那个文件删了", "timeout", "", "", nil); got.Kind != "reply" || !got.Undecided {
+		t.Fatalf("got = %+v, want Undecided reply", got)
 	}
-	got := intakeFallbackDecision("帮我把桌面上那个文件删了", "timeout", "", "", &pending)
-	if got.Kind != "new" {
-		t.Fatalf("kind = %q, want new: a new order must not be swallowed by the open question", got.Kind)
+	if got := intakeFallbackDecision("你好", "timeout", "", "", nil); got.Kind != "reply" || !got.Undecided {
+		t.Fatalf("got = %+v, want Undecided reply", got)
 	}
-	if got.CommitmentID != "" {
-		t.Fatalf("commitment = %q, want empty", got.CommitmentID)
-	}
-}
-
-// A refusal ends the wait, it does not answer it. Running the work on a
-// refusal would be worse than leaving the card waiting.
-func TestIntakeFallbackTreatsARefusalAsNotAnAnswer(t *testing.T) {
-	pending := Commitment{
-		ID:           "commitment_open_question",
-		Status:       CommitmentStatusWaiting,
-		WaitReason:   CommitmentWaitUserInput,
-		OpenQuestion: "Mac mini 现在够不到。你方便怎么给？",
-	}
-	got := intakeFallbackDecision("算了", "timeout", "", "", &pending)
-	if got.Kind == "continue" {
-		t.Fatalf("kind = %q, want something that is not an answer: the person refused", got.Kind)
-	}
-}
-
-// With no open question the fallback is unchanged: a work order starts the
-// work, a greeting stays a chat line.
-func TestIntakeFallbackWithoutAnOpenQuestionIsUnchanged(t *testing.T) {
-	if got := intakeFallbackDecision("帮我把桌面上那个文件删了", "timeout", "", "", nil); got.Kind != "new" {
-		t.Fatalf("kind = %q, want new", got.Kind)
-	}
-	if got := intakeFallbackDecision("你好", "timeout", "", "", nil); got.Kind != "reply" {
-		t.Fatalf("kind = %q, want reply", got.Kind)
+	if got := intakeFallbackDecision("👍", "timeout", "", "", nil); got.Kind != "reply" || got.Undecided || got.Reason != "reaction" {
+		t.Fatalf("got = %+v, want structural reaction reply", got)
 	}
 }
 
@@ -126,11 +89,9 @@ func TestPendingAnswerCommitmentSkipsCommitmentsThatAreNotWaiting(t *testing.T) 
 	}
 }
 
-// The whole intake path has to land the reply on the open commitment. The
-// classifier is the one that timed out in the field, so the fallback is
-// what decides there. This runs the real service against a real store, so
-// the commitment is read the way it is read in production.
-func TestIntakeAnswersTheOpenQuestionWhenTheClassifierMisses(t *testing.T) {
+// When the classifier misses while a commitment is waiting, IntakeBotMessage
+// fails safe (kind="ask", spec=true) and never starts a duplicate task.
+func TestIntakeFailsSafeWhenClassifierMissesWithOpenQuestion(t *testing.T) {
 	ctx := context.Background()
 	store, err := NewSQLiteStore(filepath.Join(t.TempDir(), "service.db"))
 	if err != nil {
@@ -189,13 +150,10 @@ func TestIntakeAnswersTheOpenQuestionWhenTheClassifierMisses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("IntakeBotMessage: %v", err)
 	}
-	if out.Kind != "continue" {
-		t.Fatalf("kind = %q, want continue", out.Kind)
+	if out.Kind == "new" {
+		t.Fatalf("classifier outage must not open a duplicate task: %+v", out)
 	}
-	if out.CommitmentID != c.ID {
-		t.Fatalf("commitment = %q, want %q", out.CommitmentID, c.ID)
-	}
-	if out.Instruction != "" {
-		t.Fatalf("instruction = %q, want empty", out.Instruction)
+	if out.Kind != "ask" || !out.Spec {
+		t.Fatalf("expected fail-safe ask/spec, got %+v", out)
 	}
 }

@@ -363,10 +363,11 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 	if err != nil {
 		return "", nil, err
 	}
-	if desktopTaskHintAsksSchedules(hint) {
+	if desktopTaskHintIsScheduleToken(hint) {
 		if schedText := s.desktopScheduleStatusLine(ctx, tenantID, userID, botID, lang); schedText != "" {
 			return schedText, items, nil
 		}
+		return desktopScheduleEmptyLine(lang), items, nil
 	}
 	specific := desktopTaskHint(hint) != ""
 	chosen := items
@@ -390,6 +391,11 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 			}
 		}
 		if len(matched) == 0 {
+			if desktopTaskHintAsksSchedules(hint) {
+				if schedText := s.desktopScheduleStatusLine(ctx, tenantID, userID, botID, lang); schedText != "" {
+					return schedText, items, nil
+				}
+			}
 			return formatDesktopTaskStatus(nil, items, lang, false), nil, nil
 		}
 		chosen = preferDesktopTaskMatches(hint, matched)
@@ -406,10 +412,29 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 	return reply, chosen, nil
 }
 
+func desktopTaskHintIsScheduleToken(hint string) bool {
+	lower := strings.ToLower(strings.TrimSpace(hint))
+	return lower == "__schedules__" || lower == "schedules"
+}
+
+func desktopScheduleEmptyLine(lang string) string {
+	hant, en := desktopTaskLang(lang)
+	if en {
+		return "There are no active scheduled tasks right now."
+	}
+	if hant {
+		return "目前沒有生效中的定時任務。"
+	}
+	return "当前没有生效中的定时任务。"
+}
+
 func desktopTaskHintAsksSchedules(hint string) bool {
 	lower := strings.ToLower(strings.TrimSpace(hint))
 	if lower == "" {
 		return false
+	}
+	if desktopTaskHintIsScheduleToken(lower) {
+		return true
 	}
 	for _, kw := range []string{"定时", "排期", "周期任务", "定期任务", "闹钟", "schedule", "timer", "cron"} {
 		if strings.Contains(lower, kw) {
@@ -731,12 +756,19 @@ func (s *Service) listDesktopTasks(ctx context.Context, tenantID, userID, botID 
 		return nil, ErrNotFound
 	}
 	botID = rec.Bots[index].ID
+	instanceID := strings.TrimSpace(rec.Bots[index].InstanceID)
+	nodeID := rec.Bots[index].NodeID
+
 	s.mu.Lock()
 	s.ensureDesktopHydrated(tenantID)
 	prefix := desktopAdmitKey(tenantID, userID, botID, "")
 	now := s.now()
 	s.dropAbandonedDesktopReserves(tenantID, userID, botID, now)
 	items := make([]DesktopTaskStatus, 0)
+	seenRuns := map[string]bool{}
+	admitMessageIDs := map[string]bool{}
+	reserveIdxByCMID := map[string]int{}
+	reserveIdxByTask := map[string]int{}
 	for key, state := range s.desktopAdmits {
 		if state == nil || !strings.HasPrefix(key, prefix) {
 			continue
@@ -746,12 +778,246 @@ func (s *Service) listDesktopTasks(ctx context.Context, tenantID, userID, botID 
 			state.mu.Unlock()
 			continue
 		}
-		items = append(items, statusFromState(state))
+		row := statusFromState(state)
+		cmid := strings.TrimSpace(state.clientMessageID)
 		state.mu.Unlock()
+		if row.RunID != "" && row.Status == "running" && s.desktopRunPaused(tenantID, userID, botID, row.RunID, now) {
+			row.Status = "paused"
+		}
+		idx := len(items)
+		items = append(items, row)
+		if row.RunID != "" {
+			seenRuns[row.RunID] = true
+		} else {
+			if cmid != "" {
+				reserveIdxByCMID[cmid] = idx
+			}
+			if row.Task != "" {
+				reserveIdxByTask[row.Task] = idx
+			}
+		}
+		if cmid != "" {
+			admitMessageIDs[cmid] = true
+		}
+	}
+	// Include queued/held and starting tasks waiting for the desktop so status
+	// questions reflect accepted work that has not yet acquired a run id.
+	queueKey := desktopQueueKey(tenantID, userID, botID)
+	queuedCMIDByIdx := map[int]string{}
+	queuedSeen := map[string]bool{}
+	for _, qitem := range s.desktopQueues[queueKey] {
+		if qitem == nil {
+			continue
+		}
+		st := strings.TrimSpace(qitem.State)
+		if st == "" {
+			st = "queued"
+		}
+		if st != "queued" && st != "held" {
+			continue
+		}
+		cmid := strings.TrimSpace(qitem.ClientMessageID)
+		if cmid != "" {
+			if admitMessageIDs[cmid] {
+				continue
+			}
+			queuedSeen[cmid] = true
+		}
+		qIdx := len(items)
+		items = append(items, DesktopTaskStatus{
+			BotID:   botID,
+			Task:    desktopTaskBody(qitem.Content),
+			Status:  "queued",
+			Started: qitem.EnqueuedAt,
+		})
+		if cmid != "" {
+			queuedCMIDByIdx[qIdx] = cmid
+		}
+	}
+	startPrefix := queueKey + "\x01"
+	for key, sitem := range s.desktopStarting {
+		if sitem == nil || !strings.HasPrefix(key, startPrefix) {
+			continue
+		}
+		cmid := strings.TrimSpace(sitem.ClientMessageID)
+		if (cmid != "" && (admitMessageIDs[cmid] || queuedSeen[cmid])) || (sitem.RunID != "" && seenRuns[sitem.RunID]) {
+			continue
+		}
+		qIdx := len(items)
+		items = append(items, DesktopTaskStatus{
+			BotID:   botID,
+			Task:    desktopTaskBody(sitem.Content),
+			Status:  "queued",
+			Started: sitem.EnqueuedAt,
+		})
+		if cmid != "" {
+			queuedCMIDByIdx[qIdx] = cmid
+		}
 	}
 	s.mu.Unlock()
+
+	// Merge live runs and open commitments from MaClawSrv so status queries
+	// stay accurate for timer runs, sync posts, and post-restart recovery.
+	if instanceID != "" {
+		liveCMIDs := map[string]bool{}
+		if rows, rerr := s.srvRunningRuns(ctx, tenantID, userID, instanceID, nodeID); rerr == nil {
+			for _, run := range rows {
+				id := strings.TrimSpace(run.ID)
+				if id == "" {
+					continue
+				}
+				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != botID {
+					continue
+				}
+				cmid := strings.TrimSpace(run.Metadata["client_message_id"])
+				if cmid != "" {
+					liveCMIDs[cmid] = true
+				}
+				task := desktopTaskBody(strings.TrimSpace(run.Metadata["bot_task"]))
+				runStatus := "running"
+				if s.desktopRunPaused(tenantID, userID, botID, id, now) {
+					runStatus = "paused"
+				} else if run.WaitingForUser {
+					runStatus = "waiting"
+				}
+				if seenRuns[id] {
+					for i := range items {
+						if items[i].RunID == id {
+							if items[i].Task == "" {
+								items[i].Task = task
+							}
+							if items[i].Status == "running" && runStatus != "running" {
+								items[i].Status = runStatus
+							}
+						}
+					}
+					continue
+				}
+				if cmid != "" {
+					if idx, ok := reserveIdxByCMID[cmid]; ok {
+						items[idx].RunID = id
+						items[idx].Status = runStatus
+						if items[idx].Task == "" {
+							items[idx].Task = task
+						}
+						if items[idx].Started.IsZero() && !run.StartedAt.IsZero() {
+							items[idx].Started = run.StartedAt
+						}
+						seenRuns[id] = true
+						continue
+					}
+				}
+				if task != "" {
+					if idx, ok := reserveIdxByTask[task]; ok && items[idx].RunID == "" {
+						items[idx].RunID = id
+						items[idx].Status = runStatus
+						if items[idx].Started.IsZero() && !run.StartedAt.IsZero() {
+							items[idx].Started = run.StartedAt
+						}
+						seenRuns[id] = true
+						continue
+					}
+				}
+				seenRuns[id] = true
+				items = append(items, DesktopTaskStatus{
+					RunID:   id,
+					BotID:   botID,
+					Task:    task,
+					Status:  runStatus,
+					Started: run.StartedAt,
+				})
+			}
+		}
+		// Drop queued placeholders whose turn is already running on MaClawSrv.
+		if len(liveCMIDs) > 0 && len(queuedCMIDByIdx) > 0 {
+			filtered := make([]DesktopTaskStatus, 0, len(items))
+			for idx, item := range items {
+				if cmid, isQueued := queuedCMIDByIdx[idx]; isQueued && liveCMIDs[cmid] {
+					continue
+				}
+				filtered = append(filtered, item)
+			}
+			items = filtered
+		}
+		if commitments, cerr := s.srvOpenCommitments(ctx, tenantID, userID, nodeID); cerr == nil {
+			for _, c := range commitments {
+				if !commitmentBelongsInTaskList(c, botID, instanceID) {
+					continue
+				}
+				st := strings.TrimSpace(c.Status)
+				switch st {
+				case "in_progress", "verifying":
+					st = "running"
+				case "waiting":
+					switch strings.TrimSpace(c.WaitReason) {
+					case "user_pause":
+						st = "paused"
+					case "user_input", "manual_review":
+						st = "waiting"
+					default:
+						// External/resource waits are ongoing work rather than
+						// waiting for a reply from the person.
+						st = "running"
+					}
+				default:
+					st = "running"
+				}
+				runID := strings.TrimSpace(c.ActiveRunID)
+				if runID != "" && seenRuns[runID] {
+					for i := range items {
+						if items[i].RunID == runID {
+							items[i].Status = st
+							if items[i].Task == "" {
+								items[i].Task = strings.TrimSpace(c.Title)
+							}
+							if items[i].WhereWeAre == "" {
+								items[i].WhereWeAre = firstNonEmptyString(strings.TrimSpace(c.OpenQuestion), strings.TrimSpace(c.ProgressSummary))
+							}
+							if items[i].NextStep == "" {
+								items[i].NextStep = strings.TrimSpace(c.NextAction)
+							}
+						}
+					}
+					continue
+				}
+				started := c.CreatedAt
+				if started.IsZero() {
+					started = c.UpdatedAt
+				}
+				items = append(items, DesktopTaskStatus{
+					RunID:      runID,
+					BotID:      botID,
+					Task:       strings.TrimSpace(c.Title),
+					Status:     st,
+					WhereWeAre: firstNonEmptyString(strings.TrimSpace(c.OpenQuestion), strings.TrimSpace(c.ProgressSummary)),
+					NextStep:   strings.TrimSpace(c.NextAction),
+					Started:    started,
+				})
+			}
+		}
+	}
 	sortDesktopTaskStatus(items)
 	return items, nil
+}
+
+func (s *Service) desktopRunPaused(tenantID, userID, botID, runID string, now time.Time) bool {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	key := runPauseKey(tenantID, userID, botID, runID)
+	v, ok := s.runPauses.Load(key)
+	if !ok {
+		return false
+	}
+	st, ok := v.(RunPauseState)
+	if !ok || !st.Paused {
+		return false
+	}
+	if st.ExpiresAt != nil && now.After(*st.ExpiresAt) {
+		s.runPauses.Delete(key)
+		return false
+	}
+	return true
 }
 
 func statusFromState(state *desktopAdmitState) DesktopTaskStatus {
@@ -868,11 +1134,24 @@ func deliveryFromState(state *desktopAdmitState) DesktopTaskDelivery {
 }
 
 func sortDesktopTaskStatus(items []DesktopTaskStatus) {
+	rank := func(st string) int {
+		switch strings.TrimSpace(st) {
+		case "running":
+			return 0
+		case "waiting":
+			return 1
+		case "paused":
+			return 2
+		case "queued":
+			return 3
+		default:
+			return 4
+		}
+	}
 	sort.SliceStable(items, func(i, j int) bool {
-		runningI := items[i].Status == "running"
-		runningJ := items[j].Status == "running"
-		if runningI != runningJ {
-			return runningI
+		ri, rj := rank(items[i].Status), rank(items[j].Status)
+		if ri != rj {
+			return ri < rj
 		}
 		return items[i].Started.After(items[j].Started)
 	})
@@ -1312,8 +1591,13 @@ func desktopTaskStatusLabel(item DesktopTaskStatus, lang string) string {
 }
 
 func desktopTaskLang(lang string) (hant bool, en bool) {
-	hant = strings.Contains(lang, "Hant")
-	en = strings.HasPrefix(strings.ToLower(strings.TrimSpace(lang)), "en")
+	trimmed := strings.TrimSpace(lang)
+	hant = strings.Contains(trimmed, "Hant")
+	lower := strings.ToLower(trimmed)
+	// Use English as the universal fallback for all non-Chinese languages
+	// (en, ja, ko, fr, de, ru, ar, ...) so non-Chinese users never receive
+	// Chinese status templates.
+	en = lower != "" && !strings.HasPrefix(lower, "zh")
 	return hant, en
 }
 
@@ -1356,13 +1640,24 @@ func formatDesktopTaskStatus(chosen, recent []DesktopTaskStatus, lang string, ma
 		return strings.Join(lines, "\n")
 	}
 	running := make([]DesktopTaskStatus, 0, len(chosen))
+	activeOther := make([]DesktopTaskStatus, 0, len(chosen))
 	for _, item := range chosen {
-		if item.Status == "running" {
+		switch item.Status {
+		case "running":
 			running = append(running, item)
+		case "waiting", "paused", "queued":
+			activeOther = append(activeOther, item)
 		}
 	}
-	if len(running) > 0 {
-		return formatDesktopTaskRunning(running, lang)
+	if len(running) > 0 || len(activeOther) > 0 {
+		sections := make([]string, 0, 1+len(activeOther))
+		if len(running) > 0 {
+			sections = append(sections, formatDesktopTaskRunning(running, lang))
+		}
+		for _, item := range activeOther {
+			sections = append(sections, desktopTaskStatusLine(item, lang, true, true))
+		}
+		return strings.Join(sections, "\n\n")
 	}
 	if len(chosen) == 0 {
 		return desktopTaskIdleSentence(lang)
@@ -1412,6 +1707,30 @@ func desktopTaskStatusLine(item DesktopTaskStatus, lang string, withResult, show
 	switch item.Status {
 	case "running":
 		return formatDesktopTaskRunning([]DesktopTaskStatus{item}, lang)
+	case "queued":
+		if en {
+			line = "Queued and waiting to start."
+		} else if hant {
+			line = "排隊等待開始。"
+		} else {
+			line = "排队等待开始。"
+		}
+	case "waiting":
+		if en {
+			line = "Waiting for your reply."
+		} else if hant {
+			line = "正在等你的回覆。"
+		} else {
+			line = "正在等你的回复。"
+		}
+	case "paused":
+		if en {
+			line = "Paused — let me know when you want to resume."
+		} else if hant {
+			line = "已暫停，等你說繼續。"
+		} else {
+			line = "已暂停，等你说继续。"
+		}
 	case "failed", "cancelled":
 		if en {
 			line = "That one did not finish."
@@ -1447,6 +1766,12 @@ func desktopTaskStatusLine(item DesktopTaskStatus, lang string, withResult, show
 		}
 	}
 	if !withResult || item.Status == "running" {
+		return line
+	}
+	if item.Status == "waiting" || item.Status == "paused" || item.Status == "queued" {
+		if extra := desktopTaskProgressLine(item); extra != "" {
+			return line + "\n" + extra
+		}
 		return line
 	}
 	detail := desktopTaskBody(item.Text)
