@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strings"
@@ -362,6 +363,11 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 	if err != nil {
 		return "", nil, err
 	}
+	if desktopTaskHintAsksSchedules(hint) {
+		if schedText := s.desktopScheduleStatusLine(ctx, tenantID, userID, botID, lang); schedText != "" {
+			return schedText, items, nil
+		}
+	}
 	specific := desktopTaskHint(hint) != ""
 	chosen := items
 	if specific {
@@ -391,7 +397,74 @@ func (s *Service) DesktopTaskQuery(ctx context.Context, tenantID, userID, botID,
 	if len(chosen) > desktopTaskListCap {
 		chosen = chosen[:desktopTaskListCap]
 	}
-	return formatDesktopTaskStatus(chosen, nil, lang, true), chosen, nil
+	reply := formatDesktopTaskStatus(chosen, nil, lang, true)
+	if !specific && len(chosen) == 0 {
+		if schedText := s.desktopScheduleStatusLine(ctx, tenantID, userID, botID, lang); schedText != "" {
+			return schedText, chosen, nil
+		}
+	}
+	return reply, chosen, nil
+}
+
+func desktopTaskHintAsksSchedules(hint string) bool {
+	lower := strings.ToLower(strings.TrimSpace(hint))
+	if lower == "" {
+		return false
+	}
+	for _, kw := range []string{"定时", "排期", "周期任务", "定期任务", "闹钟", "schedule", "timer", "cron"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) desktopScheduleStatusLine(ctx context.Context, tenantID, userID, botID, lang string) string {
+	qctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	schedules, err := s.ListBotSchedules(qctx, tenantID, userID, botID)
+	if err != nil || len(schedules) == 0 {
+		return ""
+	}
+	active := make([]BotSchedule, 0, len(schedules))
+	for _, sc := range schedules {
+		if strings.EqualFold(strings.TrimSpace(sc.Status), "active") || strings.TrimSpace(sc.Status) == "" {
+			active = append(active, sc)
+		}
+	}
+	if len(active) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(active))
+	for i, sc := range active {
+		if i >= 5 {
+			break
+		}
+		label := firstNonEmptyString(strings.TrimSpace(sc.Name), clipDesktopRunes(strings.TrimSpace(sc.Action), 40))
+		if label == "" {
+			continue
+		}
+		if sc.IntervalMinutes > 0 {
+			if strings.HasPrefix(strings.ToLower(lang), "en") {
+				parts = append(parts, fmt.Sprintf("%s (every %d min)", label, sc.IntervalMinutes))
+			} else {
+				parts = append(parts, fmt.Sprintf("「%s」（每 %d 分钟）", label, sc.IntervalMinutes))
+			}
+		} else {
+			if strings.HasPrefix(strings.ToLower(lang), "en") {
+				parts = append(parts, fmt.Sprintf("%s (%02d:%02d)", label, sc.Hour, sc.Minute))
+			} else {
+				parts = append(parts, fmt.Sprintf("「%s」（%02d:%02d）", label, sc.Hour, sc.Minute))
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(lang), "en") {
+		return fmt.Sprintf("Active schedules (%d): %s.", len(active), strings.Join(parts, ", "))
+	}
+	return fmt.Sprintf("当前有 %d 个生效中的定时任务：%s。", len(active), strings.Join(parts, "、"))
 }
 
 // PendingDesktopDeliveries lists finished runs this user has not been shown.

@@ -75,11 +75,11 @@ func (s *Service) ListUserMemories(ctx context.Context, p Principal, in UserMemo
 	if _, err := s.store.GetUser(p.TenantID, p.UserID); err != nil {
 		return nil, err
 	}
-	store, err := s.openUserMemoryStore(p)
+	store, release, err := s.userMemoryStoreForRead(p)
 	if err != nil {
 		return nil, err
 	}
-	defer store.Stop()
+	defer release()
 	category, err := normalizeUserMemoryCategory(in.Category, true)
 	if err != nil {
 		return nil, err
@@ -247,6 +247,24 @@ func (s *Service) openUserMemoryStore(p Principal) (*memory.Store, error) {
 // cross-instance sync.
 type sharedUserMemoryStore interface {
 	SharedUserMemoryStore(tenantID, userID string) *memory.Store
+}
+
+// userMemoryStoreForRead returns the shared in-process memory.Store when
+// available so reads immediately observe writes buffered in memory, falling
+// back to opening a short-lived store from disk.
+func (s *Service) userMemoryStoreForRead(p Principal) (*memory.Store, func(), error) {
+	if s != nil {
+		if owner, ok := s.executor.(sharedUserMemoryStore); ok {
+			if store := owner.SharedUserMemoryStore(p.TenantID, p.UserID); store != nil {
+				return store, func() {}, nil
+			}
+		}
+	}
+	store, err := s.openUserMemoryStore(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	return store, store.Stop, nil
 }
 
 // userMemoryStoreForWrite returns the store to record a change into, plus a

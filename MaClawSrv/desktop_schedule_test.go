@@ -1005,3 +1005,20 @@ func desktopScheduleRows(mgr *scheduler.Manager, instanceID, botID string) []sch
 }
 
 func intPtr(n int) *int { return &n }
+
+func TestPersistDesktopBotScheduleReturnsErrorWhenSchedulerUnavailable(t *testing.T) {
+	prev := getSrvSchedulerManager()
+	setSrvSchedulerManager(nil)
+	t.Cleanup(func() { setSrvSchedulerManager(prev) })
+
+	p := agentservice.Principal{TenantID: "tenant-a", UserID: "alice"}
+	in := agentservice.BotIntakeInput{BotID: "bot_1", Content: "每天9点发早报"}
+	decision := agentservice.BotIntake{
+		Kind:        "schedule",
+		Instruction: "每天9点发早报",
+		Schedule:    &agentservice.BotIntakeSchedule{Name: "brief", Mode: "create", IntervalMinutes: 60},
+	}
+	if err := persistDesktopBotSchedule(p, "inst_1", in, decision); err == nil {
+		t.Fatal("expected error when scheduler manager is nil, got nil")
+	}
+}

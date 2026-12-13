@@ -15,6 +15,11 @@
     selected: "",
     after: 0,
     seen: {},
+    // 每个机器人最后一句话（聚合接口给的），列表里那行预览就是它。
+    overview: {},
+    // 聚合接口的游标：日志头。人已经看过的序号另记一份。
+    overviewHead: 0,
+    seenSeq: {},
     rooms: { bot: false, rooms: false, knownTrue: false, failedClosed: false },
     roomId: "",
     roomName: "",
@@ -37,6 +42,8 @@
     botOrder: "",
     filter: "",
     expired: false,
+    offline: false,
+    shortcutsOpen: false,
     loginBusy: false,
     lastFocus: null
   };
@@ -88,11 +95,15 @@
     window.clearTimeout(state.frameTimer);
     window.clearTimeout(state.roomTimer);
     window.clearTimeout(state.featureTimer);
+    window.clearTimeout(overviewTimer);
     if (state.conversationAbort) {
       state.conversationAbort.abort();
       state.conversationAbort = null;
     }
-    abandonPicture();
+    // Give the desktop watch back before the page goes back to the login
+    // card, and take the workbench off the screen with it.
+    stopPicture();
+    $("app").classList.add("hidden");
     showLogin("contact");
     loginError({ message: "登录已过期，请重新登录" });
   }
@@ -160,6 +171,18 @@
   }
 
   var loginGen = 0;
+  var loginWatchdog = 0;
+  // A request that never answers must not leave the button disabled: the
+  // person would be stuck looking at a page that does nothing.
+  function armLoginWatchdog() {
+    window.clearTimeout(loginWatchdog);
+    loginWatchdog = window.setTimeout(function () {
+      if (!state.loginBusy) return;
+      state.loginBusy = false;
+      $("login-next").disabled = false;
+      loginError({ message: "网络不通，请再试一次" });
+    }, 20000);
+  }
   function bindLogin(gen, advance) {
     return function (res) {
       state.loginBusy = false;
@@ -231,6 +254,7 @@
       $("login-error").textContent = "";
       state.loginBusy = true;
       $("login-next").disabled = true;
+      armLoginWatchdog();
       mbotSendCode(contact);
       return;
     }
@@ -243,6 +267,7 @@
     var verifyGen = ++loginGen;
     state.loginBusy = true;
     $("login-next").disabled = true;
+    armLoginWatchdog();
     json(verifyPath, verifyBody, "POST", { auth: true }).then(bindLogin(verifyGen, enterApp)).catch(bindLoginFail(verifyGen));
   });
   $("login-back").addEventListener("click", function () {
@@ -256,6 +281,7 @@
     if (!state.contact) { loginError({ code: "CONTACT_REQUIRED" }); return; }
     state.loginBusy = true;
     $("login-next").disabled = true;
+    armLoginWatchdog();
     mbotSendCode(state.contact);
   });
 
@@ -332,23 +358,51 @@
     var nameEl = document.createElement("span");
     nameEl.className = "bot-name";
     button.appendChild(nameEl);
+    // 名字下面那行是这个机器人最后说的话。
+    var previewEl = document.createElement("span");
+    previewEl.className = "bot-preview hidden";
+    button.appendChild(previewEl);
     var dot = document.createElement("span");
     dot.className = "unread-dot";
     dot.setAttribute("aria-hidden", "true");
     button.appendChild(dot);
     button.addEventListener("click", function () { selectBot(bot.id); });
-    return { el: button, name: nameEl, dot: dot };
+    return { el: button, name: nameEl, preview: previewEl, dot: dot, label: "", initial: "", type: "", text: "" };
   }
 
   function updateBotRow(rec, bot) {
     var name = bot.name || bot.id;
     var unread = !!state.seen[bot.id];
+    // 列表里那行「最后一条消息」：这个机器人最后说的一句话。
+    var item = state.overview[bot.id];
+    var preview = mbotClip(mbotPreviewLine(item), mbotPreviewMax);
     // The generated avatar and device tag would otherwise join the
-    // accessible name; the label keeps it the name.
-    rec.el.setAttribute("aria-label", unread ? name + "（未读）" : name);
-    rec.el.dataset.initial = (Array.from(String(name))[0] || "").toUpperCase();
-    rec.el.dataset.type = mbotTypeLabel(bot);
+    // accessible name; the label keeps it the name, plus what the robot
+    // last said and whether that was read.
+    // Every write below is guarded: this runs on every poll, and an
+    // attribute write is a style recalculation in the browser.
+    var label = unread ? name + "（未读）" : name;
+    if (preview) label += "：" + preview;
+    if (rec.label !== label) {
+      rec.label = label;
+      rec.el.setAttribute("aria-label", label);
+    }
+    var initial = (Array.from(String(name))[0] || "").toUpperCase();
+    if (rec.initial !== initial) {
+      rec.initial = initial;
+      rec.el.dataset.initial = initial;
+    }
+    var type = mbotTypeLabel(bot);
+    if (rec.type !== type) {
+      rec.type = type;
+      rec.el.dataset.type = type;
+    }
     if (rec.name.textContent !== name) rec.name.textContent = name;
+    if (rec.text !== preview) {
+      rec.text = preview;
+      rec.preview.textContent = preview;
+      rec.preview.classList.toggle("hidden", !preview);
+    }
     rec.el.classList.toggle("is-selected", bot.id === state.selected);
     rec.el.classList.toggle("is-unread", unread);
     rec.el.classList.toggle("hidden", !botMatchesFilter(bot));
@@ -390,11 +444,22 @@
     renderBots();
   });
 
+  // 人已经看过这个机器人的哪一句。它最后一句的序号比这个新，
+  // 就是还有没看的。
+  function markBotSeen(botId) {
+    if (!botId) return;
+    state.seen[botId] = false;
+    var item = state.overview[botId];
+    var seq = item ? Number(item.seq || 0) : 0;
+    if (seq > (state.seenSeq[botId] || 0)) state.seenSeq[botId] = seq;
+  }
+
   function selectBot(id) {
     var bot = null;
     for (var i = 0; i < state.bots.length; i++) if (state.bots[i].id === id) bot = state.bots[i];
     state.selected = id;
-    state.seen[id] = false;
+    // 打开一个机器人，就是把它最后一句看过了。
+    markBotSeen(id);
     state.after = 0;
     resetThread();
     if (mbotLayoutMode(window.innerWidth) === "phone") state.listOpen = false;
@@ -418,6 +483,7 @@
       row.attachmentNote || "",
       row.attention || "",
       row.takeover ? "1" : "0",
+      row.retracted ? "1" : "0",
       (row.askOptions || []).join("\u0001")
     ].join("\u0002");
   }
@@ -454,11 +520,17 @@
     var sig = bubbleSignature(row);
     if (rec.sig === sig) return;
     rec.sig = sig;
+    rec.row = row;
     var mine = row.role === "user";
-    rec.el.className = "bubble" + (mine ? " mine" : "") + (row.failed ? " failed" : "");
+    rec.el.className = "bubble" + (mine ? " mine" : "") + (row.failed ? " failed" : "") + (row.retracted ? " is-retracted" : "");
     rec.who.textContent = mine ? "我" : "";
     rec.when.textContent = mbotClock(row.at);
-    if (rec.body.textContent !== (row.text || "")) rec.body.textContent = row.text || "";
+    // 撤掉的消息不再显示正文，但日志里那条还在，别的客户端也看得见。
+    if (row.retracted) {
+      if (rec.body.textContent !== mbotRetractedCopy()) rec.body.textContent = mbotRetractedCopy();
+    } else if (rec.body.textContent !== (row.text || "")) {
+      rec.body.textContent = row.text || "";
+    }
     if (row.attachmentNote) {
       var note = rec.parts.attachment;
       if (!note) {
@@ -517,6 +589,160 @@
     } else {
       dropPart(rec, "takeover");
     }
+    renderMessageTools(rec, row);
+  }
+
+  // 消息下面那排操作：编辑、撤回。机器人的话不给，撤掉的也不给。
+  function renderMessageTools(rec, row) {
+    if (!mbotCanEdit(row) || rec.failed) {
+      dropPart(rec, "actions");
+      rec.menuOpen = false;
+      rec.editing = false;
+      return;
+    }
+    var actions = rec.parts.actions;
+    if (!actions) {
+      actions = document.createElement("div");
+      actions.className = "msg-actions";
+      var more = document.createElement("button");
+      more.type = "button";
+      more.className = "msg-more";
+      more.textContent = "⋯";
+      more.setAttribute("aria-label", "这条消息的操作");
+      more.addEventListener("click", function () {
+        rec.menuOpen = !rec.menuOpen;
+        rec.editing = false;
+        renderMessageTools(rec, rec.row);
+      });
+      actions.appendChild(more);
+      rec.el.appendChild(actions);
+      rec.parts.actions = actions;
+    }
+    if (rec.editing) {
+      dropPart(rec, "menu");
+      if (!rec.parts.editor) {
+        var editor = document.createElement("div");
+        editor.className = "msg-edit";
+        var field = document.createElement("textarea");
+        field.className = "msg-edit-text";
+        field.setAttribute("aria-label", "修改这条消息");
+        var note = document.createElement("p");
+        note.className = "msg-edit-note";
+        var save = document.createElement("button");
+        save.type = "button";
+        save.className = "primary";
+        save.textContent = "保存";
+        var cancel = document.createElement("button");
+        cancel.type = "button";
+        cancel.className = "ghost";
+        cancel.textContent = "取消";
+        save.addEventListener("click", function () { saveMessageEdit(rec); });
+        cancel.addEventListener("click", function () {
+          rec.editing = false;
+          renderMessageTools(rec, rec.row);
+        });
+        editor.appendChild(field);
+        editor.appendChild(note);
+        editor.appendChild(save);
+        editor.appendChild(cancel);
+        rec.parts.editor = editor;
+        rec.parts.editField = field;
+        rec.parts.editNote = note;
+      }
+      if (rec.parts.editor.parentNode !== rec.el) rec.el.appendChild(rec.parts.editor);
+      var box = rec.parts.editField;
+      var original = rec.row && rec.row.text ? rec.row.text : "";
+      if (box && box.value !== original) box.value = original;
+      return;
+    }
+    dropPart(rec, "editor");
+    if (!rec.menuOpen) {
+      dropPart(rec, "menu");
+      return;
+    }
+    if (!rec.parts.menu) {
+      var menu = document.createElement("div");
+      menu.className = "msg-menu";
+      var edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "msg-menu-item";
+      edit.textContent = "编辑";
+      edit.addEventListener("click", function () {
+        rec.editing = true;
+        rec.menuOpen = false;
+        renderMessageTools(rec, rec.row);
+      });
+      var retract = document.createElement("button");
+      retract.type = "button";
+      retract.className = "msg-menu-item danger";
+      retract.textContent = "撤回";
+      retract.addEventListener("click", function () { retractMessage(rec); });
+      menu.appendChild(edit);
+      menu.appendChild(retract);
+      rec.parts.menu = menu;
+    }
+    if (rec.parts.menu.parentNode !== rec.el) rec.el.appendChild(rec.parts.menu);
+  }
+
+  // 改一条已经发出去的消息：同一条 id 再写一遍，正文换掉，位置不动。
+  // 只改记录，不会重发给机器人——机器人已经按原来那句做过事了。
+  function saveMessageEdit(rec) {
+    var row = rec.row;
+    if (!row || !row.id) return;
+    var field = rec.parts.editField;
+    var text = String(field && field.value ? field.value : "").trim();
+    if (!text) {
+      if (rec.parts.editNote) rec.parts.editNote.textContent = "内容不能为空";
+      return;
+    }
+    var request = mbotEditEntry(row.botId, row.id, text);
+    api(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(request.body) })
+      .then(function (res) {
+        if (res.status === 401) { sessionExpired(); return; }
+        if (!res.ok) {
+          if (rec.parts.editNote) rec.parts.editNote.textContent = mbotSendFailureCopy(res.status);
+          return;
+        }
+        rec.editing = false;
+        rec.row.text = text;
+        updateBubble(rec, rec.row);
+      })
+      .catch(function () {
+        if (rec.parts.editNote) rec.parts.editNote.textContent = "没有保存成功";
+      });
+  }
+
+  // 撤回一条消息：正文留着，但从此不再显示。
+  function retractMessage(rec) {
+    var row = rec.row;
+    if (!row || !row.id) return;
+    var request = mbotRetractEntry(row.botId, row.id);
+    api(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(request.body) })
+      .then(function (res) {
+        if (res.status === 401) { sessionExpired(); return; }
+        if (!res.ok) return;
+        return res.json().then(function (data) {
+          var assigned = (data && data.assigned) || [];
+          if (assigned.length) {
+            markRetracted(rec);
+            return;
+          }
+          // 这条还没进共享日志（刚发出去还没落盘）：整条写回去，
+          // 正文照旧，只多一个撤回标记。
+          var full = mbotRetractEntryFull(row.botId, row.id, row.text || "");
+          api(full.url, { method: full.method, headers: full.headers, body: JSON.stringify(full.body) })
+            .then(function () { markRetracted(rec); })
+            .catch(function () {});
+        });
+      })
+      .catch(function () {});
+  }
+
+  function markRetracted(rec) {
+    if (!rec.row) return;
+    rec.row.retracted = true;
+    rec.menuOpen = false;
+    updateBubble(rec, rec.row);
   }
 
   function askChoice(row, option, ask) {
@@ -542,6 +768,9 @@
     var rows = mbotVisibleRows(entries);
     var thread = $("thread");
     var added = false;
+    // The reader scrolled up to read an old message: a new message must
+    // not drag the view back to the bottom.
+    var follow = mbotNearBottom(thread);
     for (var i = 0; i < rows.length; i++) {
       var row = rows[i];
       var key = (row.botId || "") + "|" + (row.id || "");
@@ -554,72 +783,92 @@
       } else {
         updateBubble(rec, row);
       }
+      // Our own message came back from the shared journal: it landed on the
+      // bubble that was already here, and it did arrive.
+      if (rec.send && rec.send.pending) markSent(rec);
     }
-    if (added) thread.scrollTop = thread.scrollHeight;
+    if (added && follow) thread.scrollTop = thread.scrollHeight;
   }
 
   var chatSendSeq = 0;
-  function sendText(text) {
+  // The message id is the join key: the bubble on this page, the turn on the
+  // hub and the line in the shared journal all carry it, so the journal's
+  // copy lands on the bubble that is already here instead of a second one.
+  function sendText(text, reuseID) {
     if (!state.selected || !text) return;
     var botId = state.selected;
-    var bubble = document.createElement("div");
-    bubble.className = "bubble mine sending";
-    var meta = document.createElement("div");
-    meta.className = "bubble-meta";
-    var who = document.createElement("span");
-    who.className = "bubble-who";
-    who.textContent = "我";
-    var when = document.createElement("span");
-    when.className = "bubble-time";
-    when.textContent = mbotClock(new Date().toISOString());
-    meta.appendChild(who);
-    meta.appendChild(when);
-    bubble.appendChild(meta);
-    var body = document.createElement("div");
-    body.className = "bubble-body";
-    body.textContent = text;
-    bubble.appendChild(body);
-    bubble.mbotSend = { text: text, botId: botId, note: null, retry: null };
-    $("thread").appendChild(bubble);
+    var clientID = reuseID || ("mbot-" + (++chatSendSeq));
+    var rec = createBubble({ id: clientID, botId: botId, role: "user", text: text, at: new Date().toISOString() });
+    rec.el.classList.add("sending");
+    rec.send = { text: text, botId: botId, clientID: clientID, pending: true, note: null, retry: null };
+    state.bubbles[botId + "|" + clientID] = rec;
+    $("thread").appendChild(rec.el);
     $("thread").scrollTop = $("thread").scrollHeight;
-    deliverText(bubble, botId, text);
+    deliverText(rec, botId, text, clientID);
   }
 
   // The bubble says what happened to the message. A message that did not
   // arrive used to stay on screen as if it had, and the person had no way
   // to send it again.
-  function deliverText(bubble, botId, text) {
-    var req = mbotSendMessage(botId, text, "mbot-" + (++chatSendSeq));
+  function deliverText(rec, botId, text, clientID) {
+    var req = mbotSendMessage(botId, text, clientID);
     api(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body) })
       .then(function (res) {
         if (res.status === 401) { sessionExpired(); return; }
-        if (res.ok) markSent(bubble);
-        else markFailed(bubble, res.status);
+        if (res.ok) {
+          markSent(rec);
+          publishMyMessage(botId, clientID, text);
+        } else {
+          markFailed(rec, res.status);
+        }
       })
-      .catch(function () { markFailed(bubble, 0); });
+      .catch(function () { markFailed(rec, 0); });
   }
 
-  function markSent(bubble) {
-    bubble.classList.remove("sending");
-    bubble.classList.remove("failed");
-    var send = bubble.mbotSend;
+  // The shared journal is where every client of this person reads the
+  // transcript from. The web client used to keep its own messages to
+  // itself: another client of the same account never saw them.
+  function publishMyMessage(botId, clientID, text) {
+    var write = {
+      client_id: "mbot",
+      entries: [{
+        bot_id: botId,
+        id: clientID,
+        kind: "message",
+        data: { role: "user", content: text }
+      }]
+    };
+    api("/api/v1/bots/conversation", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(write)
+    }).then(function () {}, function () {});
+  }
+
+  function markSent(rec) {
+    rec.el.classList.remove("sending");
+    rec.el.classList.remove("failed");
+    rec.failed = false;
+    var send = rec.send;
     if (!send) return;
+    send.pending = false;
     if (send.note && send.note.parentNode && send.note.parentNode.removeChild) send.note.parentNode.removeChild(send.note);
     if (send.retry && send.retry.parentNode && send.retry.parentNode.removeChild) send.retry.parentNode.removeChild(send.retry);
     send.note = null;
     send.retry = null;
   }
 
-  function markFailed(bubble, status) {
-    bubble.classList.remove("sending");
-    bubble.classList.add("failed");
-    var send = bubble.mbotSend;
+  function markFailed(rec, status) {
+    rec.el.classList.remove("sending");
+    rec.el.classList.add("failed");
+    rec.failed = true;
+    var send = rec.send;
     if (!send) return;
     var copy = mbotSendFailureCopy(status);
     if (!send.note) {
       send.note = document.createElement("div");
       send.note.className = "send-error";
-      bubble.appendChild(send.note);
+      rec.el.appendChild(send.note);
     }
     if (send.note.textContent !== copy) send.note.textContent = copy;
     if (!send.retry) {
@@ -628,11 +877,13 @@
       send.retry.className = "retry";
       send.retry.textContent = "重试";
       send.retry.addEventListener("click", function () {
-        bubble.classList.remove("failed");
-        bubble.classList.add("sending");
-        deliverText(bubble, send.botId, send.text);
+        // The same message id goes out again: the hub treats it as the same
+        // turn instead of starting a second one.
+        rec.el.classList.remove("failed");
+        rec.el.classList.add("sending");
+        deliverText(rec, send.botId, send.text, send.clientID);
       });
-      bubble.appendChild(send.retry);
+      rec.el.appendChild(send.retry);
     }
   }
 
@@ -649,6 +900,8 @@
     textarea.addEventListener("keydown", function (event) {
       if (event.key !== "Enter" || event.shiftKey) return;
       if (event.isComposing || event.keyCode === 229) return;
+      // 点名列表吃掉了这次回车，就不要再把消息发出去。
+      if (event.mbotHandled) return;
       event.preventDefault();
       if (typeof form.requestSubmit === "function") {
         form.requestSubmit();
@@ -661,6 +914,23 @@
 
   var conversationTimer = 0;
   var conversationGen = 0;
+  var conversationFailures = 0;
+  // A dead hub used to be hit every 400ms for as long as the tab was open.
+  // Back off, and tell the reader that the messages are not arriving.
+  function conversationDelay() {
+    if (conversationFailures <= 0) return 400;
+    var delay = 400 * Math.pow(2, conversationFailures);
+    return delay > 5000 ? 5000 : delay;
+  }
+  function showOffline(off) {
+    var note = $("chat-offline");
+    if (!note) return;
+    state.offline = off;
+    // Compare against the element, not against a remembered flag: the page
+    // ships the strip hidden, and the two can disagree after a reset.
+    if (note.classList.contains("hidden") === !off) return;
+    note.classList.toggle("hidden", !off);
+  }
   function pollConversation() {
     window.clearTimeout(conversationTimer);
     var gen = ++conversationGen;
@@ -675,6 +945,8 @@
     state.conversationAbort = controller;
     dataJSON(poll.url, null, "GET", { signal: controller.signal }).then(function (res) {
       if (gen !== conversationGen || state.selected !== botId) return;
+      conversationFailures = 0;
+      showOffline(false);
       var page = res.data || {};
       var entries = (page && page.entries) || [];
       if (page && page.reset) resetThread();
@@ -682,12 +954,77 @@
       var visible = mbotVisibleRows(entries);
       // A message that arrives while the page is not in front of the person
       // is an unread one, not a silent one.
-      if (visible.length && mbotAway(document.hidden, pageFocused())) state.seen[botId] = true;
+      if (visible.length && mbotAway(document.hidden, pageFocused())) {
+        state.seen[botId] = true;
+      } else {
+        // 人在看着这个机器人，看到的就是看过了：记下水位，别的机器人
+        // 拿同一个序号来比，就知道这条还没看。
+        for (var v = 0; v < visible.length; v++) {
+          var seq = Number(visible[v].seq || 0);
+          if (seq > (state.seenSeq[botId] || 0)) state.seenSeq[botId] = seq;
+        }
+      }
       renderRows(entries);
       renderBots();
-    }).catch(function () {}).then(function () {
+    }).catch(function () {
+      conversationFailures++;
+      if (conversationFailures >= 2) showOffline(true);
+    }).then(function () {
       if (gen !== conversationGen || state.expired) return;
-      conversationTimer = window.setTimeout(pollConversation, 400);
+      conversationTimer = window.setTimeout(pollConversation, conversationDelay());
+    });
+  }
+
+  // ---------- 机器人列表的聚合视图 ----------
+
+  var overviewTimer = 0;
+  var overviewGen = 0;
+  var overviewFailures = 0;
+  // 聚合接口自己会等：日志不动的时候请求挂在 hub 上，直到有人写了新消息。
+  // 这里的间隔只是失败之后的退避。
+  function overviewDelay() {
+    if (overviewFailures <= 0) return 2000;
+    var delay = 2000 * Math.pow(2, overviewFailures);
+    return delay > 15000 ? 15000 : delay;
+  }
+  // 聚合结果落到列表上：每个机器人最后一句话，和它到底看没看。
+  function applyOverview(items) {
+    var list = items || [];
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i] || {};
+      var botId = String(item.bot_id || "");
+      if (!botId) continue;
+      var seq = Number(item.seq || 0);
+      state.overview[botId] = { seq: seq, at: item.at || "", role: item.role || "", text: item.text || "" };
+      // 人正看着这个机器人，就算看过了；别的机器人来的就是一条没看的。
+      if (mbotUnread(seq, state.seenSeq[botId])) {
+        if (botId === state.selected && !mbotAway(document.hidden, pageFocused())) state.seenSeq[botId] = seq;
+        else state.seen[botId] = true;
+      }
+    }
+  }
+  function pollOverview() {
+    window.clearTimeout(overviewTimer);
+    var gen = ++overviewGen;
+    if (!mbotShouldPoll(hiddenFor())) return;
+    var request = mbotOverviewRequest(state.overviewHead);
+    dataJSON(request.url, null, "GET").then(function (res) {
+      if (gen !== overviewGen || state.expired) return;
+      overviewFailures = 0;
+      var page = res.data || {};
+      // 日志没了（hub 换了一个）：从头再来。
+      if (page.reset) {
+        state.overview = {};
+        state.overviewHead = 0;
+      }
+      if (typeof page.head === "number") state.overviewHead = page.head;
+      applyOverview(page.items || []);
+      renderBots();
+    }).catch(function () {
+      overviewFailures++;
+    }).then(function () {
+      if (gen !== overviewGen || state.expired) return;
+      overviewTimer = window.setTimeout(pollOverview, overviewDelay());
     });
   }
 
@@ -1376,8 +1713,7 @@
     state.roomTimer = window.setTimeout(pollRoom, 4000);
   }
 
-  $("room-composer").addEventListener("submit", function (event) {
-    event.preventDefault();
+  function submitRoomMessage() {
     var text = $("room-text").value.trim();
     if (!state.roomId) {
       dataJSON("/api/v1/bot-rooms", { name: "群聊", members: state.selected ? [state.selected] : [] }, "POST").then(function (res) {
@@ -1397,6 +1733,132 @@
     }
     if (!text) return;
     sendRoomMessage(state.roomId, text);
+  }
+
+  $("room-composer").addEventListener("submit", function (event) {
+    event.preventDefault();
+    submitRoomMessage();
+  });
+
+  // ---------- 群聊点名补全 ----------
+
+  var mentionState = { open: false, items: [], index: 0, start: 0, end: 0 };
+
+  // 群里可以点名谁。房间没写成员时，用这个人的全部机器人。
+  function roomMembers() {
+    var room = null;
+    for (var i = 0; i < roomList.length; i++) if (roomList[i].id === state.roomId) room = roomList[i];
+    var ids = (room && room.members) || [];
+    var out = [];
+    for (var j = 0; j < ids.length; j++) {
+      var name = "";
+      for (var k = 0; k < state.bots.length; k++) {
+        if (state.bots[k].id === ids[j]) name = state.bots[k].name || ids[j];
+      }
+      out.push({ id: ids[j], name: name || ids[j] });
+    }
+    if (!out.length) {
+      for (var m = 0; m < state.bots.length; m++) {
+        out.push({ id: state.bots[m].id, name: state.bots[m].name || state.bots[m].id });
+      }
+    }
+    return out;
+  }
+
+  function closeMentions() {
+    mentionState.open = false;
+    mentionState.items = [];
+    var host = $("room-mentions");
+    if (!host) return;
+    host.textContent = "";
+    host.classList.add("hidden");
+  }
+
+  // 点名列表：谁的名字对得上，就列出来。
+  function openMentions(query) {
+    var host = $("room-mentions");
+    if (!host) return;
+    var items = mbotMentionCandidates(query, roomMembers());
+    if (!items.length) { closeMentions(); return; }
+    mentionState.open = true;
+    mentionState.items = items;
+    mentionState.index = 0;
+    host.textContent = "";
+    for (var i = 0; i < items.length; i++) {
+      var item = items[i];
+      var button = document.createElement("button");
+      button.type = "button";
+      button.className = "mention-item" + (i === 0 ? " is-active" : "");
+      button.textContent = item.name;
+      button.dataset.mentionId = item.id;
+      button.addEventListener("click", (function (name) {
+        return function () { applyMention(name); };
+      })(item.name));
+      host.appendChild(button);
+    }
+    host.classList.remove("hidden");
+  }
+
+  function moveMention(step) {
+    if (!mentionState.open || !mentionState.items.length) return;
+    var count = mentionState.items.length;
+    mentionState.index = (mentionState.index + step + count) % count;
+    var host = $("room-mentions");
+    var kids = (host && host.children) || [];
+    for (var i = 0; i < kids.length; i++) {
+      if (!kids[i].classList) continue;
+      kids[i].classList.toggle("is-active", i === mentionState.index);
+    }
+  }
+
+  // 把点到的名字填回输入框，光标停在名字后面。
+  function applyMention(name) {
+    var field = $("room-text");
+    if (!field || !name) return;
+    var out = mbotMentionInsert(field.value, mentionState.start, mentionState.end, name);
+    field.value = out.text;
+    if (typeof field.setSelectionRange === "function") field.setSelectionRange(out.caret, out.caret);
+    closeMentions();
+  }
+
+  $("room-text").addEventListener("input", function () {
+    var field = $("room-text");
+    var caret = typeof field.selectionStart === "number" ? field.selectionStart : field.value.length;
+    var hit = mbotMentionQuery(field.value, caret);
+    if (!hit) { closeMentions(); return; }
+    mentionState.start = hit.start;
+    mentionState.end = hit.end;
+    openMentions(hit.query);
+  });
+
+  // 点名列表开着的时候，上下键选名字，回车填进去。
+  // 这个监听器必须先于「回车发送」注册，否则回车会先把消息发出去。
+  $("room-text").addEventListener("keydown", function (event) {
+    if (!mentionState.open) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.mbotHandled = true;
+      moveMention(1);
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.mbotHandled = true;
+      moveMention(-1);
+      return;
+    }
+    if (event.key === "Enter" || event.key === "Tab") {
+      event.preventDefault();
+      event.mbotHandled = true;
+      var current = mentionState.items[mentionState.index];
+      applyMention(current ? current.name : "");
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.mbotHandled = true;
+      closeMentions();
+    }
   });
 
   function sendRoomMessage(roomId, text) {
@@ -1430,19 +1892,105 @@
       window.clearTimeout(conversationTimer);
       window.clearTimeout(state.frameTimer);
       window.clearTimeout(state.roomTimer);
+      window.clearTimeout(overviewTimer);
       return;
     }
     state.hiddenAt = 0;
     // The page is in front again: what arrived meanwhile has been seen.
-    if (state.selected) state.seen[state.selected] = false;
+    if (state.selected) markBotSeen(state.selected);
     renderBots();
     pollConversation();
+    pollOverview();
     pollRoom();
     var bot = selectedBot();
     if (bot && mbotPointerInput(bot.desktop_type, bot.id, {})) pollFrame(bot.id);
   });
 
+  // The window can lose focus without the tab becoming hidden: switching to
+  // another program leaves the page visible, and the unread mark would then
+  // stay on the row forever. Coming back is the moment to clear it — and to
+  // pick up a robot that was created somewhere else.
+  window.addEventListener("focus", function () {
+    if (state.selected) markBotSeen(state.selected);
+    renderBots();
+    loadBots();
+    pollOverview();
+  });
+
+  // ---------- 快捷键 ----------
+
+  // 搜索框：手机布局下要先拉开列表才看得到。
+  function focusBotSearch() {
+    if (state.layout === "phone" && !state.listOpen) {
+      state.listOpen = true;
+      applyLayout();
+    }
+    var field = $("bot-search");
+    if (field && typeof field.focus === "function") field.focus();
+  }
+
+  // Alt+↑/↓：在当前排序里走一步。
+  function stepBot(direction) {
+    var sorted = mbotSortBots(state.bots, document.documentElement.lang);
+    var visible = [];
+    for (var i = 0; i < sorted.length; i++) if (botMatchesFilter(sorted[i])) visible.push(sorted[i]);
+    if (!visible.length) return;
+    var at = -1;
+    for (var j = 0; j < visible.length; j++) if (visible[j].id === state.selected) at = j;
+    var next = at < 0 ? 0 : (at + direction + visible.length) % visible.length;
+    selectBot(visible[next].id);
+  }
+
+  // Ctrl+Enter：把当前这个输入框里的东西发出去。
+  function sendFromShortcut() {
+    if (state.roomsOpen) {
+      submitRoomMessage();
+      return;
+    }
+    var text = $("composer-text").value.trim();
+    if (!text) return;
+    $("composer-text").value = "";
+    sendText(text);
+  }
+
+  // 快捷键说明：一张表，说清楚每个键干什么。
+  // 开关看的是状态，不是 class：页面刚打开时那一块本来就是隐藏的，
+  // 只看 class 会把「还没打开过」当成「正开着」。
+  function toggleShortcuts() {
+    var panel = $("shortcuts");
+    if (!panel) return;
+    if (state.shortcutsOpen) { closeShortcuts(); return; }
+    var list = $("shortcut-list");
+    if (list) {
+      list.textContent = "";
+      var rows = mbotShortcuts();
+      for (var i = 0; i < rows.length; i++) {
+        var term = document.createElement("dt");
+        term.textContent = rows[i].keys;
+        var value = document.createElement("dd");
+        value.textContent = rows[i].action;
+        list.appendChild(term);
+        list.appendChild(value);
+      }
+    }
+    panel.classList.remove("hidden");
+    state.shortcutsOpen = true;
+  }
+
+  function closeShortcuts() {
+    state.shortcutsOpen = false;
+    var panel = $("shortcuts");
+    if (panel) panel.classList.add("hidden");
+  }
+
+  $("shortcuts-close").addEventListener("click", closeShortcuts);
+  $("shortcuts").classList.add("hidden");
+  $("room-mentions").classList.add("hidden");
+
   function onEscape() {
+    // 先关最上面那层：点名列表、快捷键说明，再轮到浮层。
+    if (mentionState.open) { closeMentions(); return; }
+    if (state.shortcutsOpen) { closeShortcuts(); return; }
     var target = mbotEscapeTarget({ roomsOpen: state.roomsOpen, computerOpen: state.computerOpen, listOpen: state.listOpen });
     if (target === "rooms") {
       if (roomEditing) {
@@ -1474,7 +2022,16 @@
     if (target === "list") { state.listOpen = false; applyLayout(); }
   }
   document.addEventListener("keydown", function (event) {
-    if (event.key === "Escape") onEscape();
+    var action = mbotShortcut(event, mbotTypingTarget(event));
+    if (!action) return;
+    if (action === "escape") { onEscape(); return; }
+    if (action === "search") { event.preventDefault(); focusBotSearch(); return; }
+    if (action === "help") { event.preventDefault(); toggleShortcuts(); return; }
+    if (action === "send") { event.preventDefault(); sendFromShortcut(); return; }
+    if (action === "prev" || action === "next") {
+      event.preventDefault();
+      stepBot(action === "prev" ? -1 : 1);
+    }
   });
 
   $("list-close").addEventListener("click", function () { state.listOpen = false; applyLayout(); });
@@ -1632,6 +2189,319 @@
     return card;
   }
 
+  function renderTaskManagement(body, gen) {
+    var bot = selectedBot();
+    if (!bot) { body.textContent = "先在列表里选一个机器人。"; return; }
+    var head = document.createElement("p");
+    head.textContent = "「" + (bot.name || bot.id) + "」的任务管理";
+    body.appendChild(head);
+    var status = document.createElement("p");
+    body.appendChild(status);
+    var list = document.createElement("div");
+    body.appendChild(list);
+    function reload() {
+      list.textContent = "";
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/tasks").then(function (res) {
+        if (gen !== settingsGen) return;
+        var items = (res.data && (res.data.tasks || res.data.items)) || [];
+        if (!items.length) { list.textContent = "当前没有任务记录。"; return; }
+        items.forEach(function (item) {
+          var row = document.createElement("div");
+          row.className = "settings-card";
+          var st = String(item.status || item.state || "").toLowerCase();
+          var title = document.createElement("div");
+          title.textContent = (item.task || item.run_id || "任务") + (st ? (" [" + st + "]") : "");
+          row.appendChild(title);
+          var active = st === "running" || st === "queued" || st === "paused" || st === "waiting";
+          if (item.run_id && active) {
+            var actions = document.createElement("div");
+            var verbs = [];
+            if (st === "running" || st === "queued") verbs.push({ label: "暂停", path: "/runs/" + encodeURIComponent(item.run_id) + "/pause" });
+            if (st === "paused" || st === "waiting") verbs.push({ label: "继续", path: "/runs/" + encodeURIComponent(item.run_id) + "/resume" });
+            verbs.push({ label: "取消", path: "/runs/" + encodeURIComponent(item.run_id) + "/cancel" });
+            verbs.forEach(function (act) {
+              var btn = document.createElement("button");
+              btn.type = "button";
+              btn.textContent = act.label;
+              btn.addEventListener("click", function () {
+                btn.disabled = true;
+                dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + act.path, {}, "POST").then(function (r) {
+                  if (gen !== settingsGen) return;
+                  btn.disabled = false;
+                  status.textContent = r.status < 400 ? ("已执行：" + act.label) : ("操作失败：" + r.status);
+                  reload();
+                }).catch(function () { if (gen === settingsGen) { btn.disabled = false; status.textContent = "操作失败"; } });
+              });
+              actions.appendChild(btn);
+            });
+            var supp = document.createElement("input");
+            supp.placeholder = "补充说明…";
+            var sendSupp = document.createElement("button");
+            sendSupp.type = "button";
+            sendSupp.textContent = "补充";
+            sendSupp.addEventListener("click", function () {
+              var text = supp.value.trim();
+              if (!text) return;
+              sendSupp.disabled = true;
+              dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/runs/" + encodeURIComponent(item.run_id) + "/supplement", { content: text }, "POST").then(function (r) {
+                if (gen !== settingsGen) return;
+                sendSupp.disabled = false;
+                status.textContent = r.status < 400 ? "已发送补充说明" : ("补充失败：" + r.status);
+                if (r.status < 400) supp.value = "";
+              }).catch(function () { if (gen === settingsGen) { sendSupp.disabled = false; status.textContent = "补充失败"; } });
+            });
+            actions.appendChild(supp);
+            actions.appendChild(sendSupp);
+            row.appendChild(actions);
+          }
+          list.appendChild(row);
+        });
+      }).catch(function () {
+        if (gen === settingsGen) list.textContent = "读不到任务列表";
+      });
+    }
+    reload();
+  }
+
+  function renderScheduleManagement(body, gen) {
+    var bot = selectedBot();
+    if (!bot) { body.textContent = "先在列表里选一个机器人。"; return; }
+    var head = document.createElement("p");
+    head.textContent = "「" + (bot.name || bot.id) + "」的定时任务";
+    body.appendChild(head);
+    var status = document.createElement("p");
+    body.appendChild(status);
+    var list = document.createElement("div");
+    body.appendChild(list);
+    function reload() {
+      list.textContent = "";
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/schedules").then(function (res) {
+        if (gen !== settingsGen) return;
+        var items = (res.data && (res.data.schedules || res.data.items)) || (Array.isArray(res.data) ? res.data : []);
+        if (!items.length) { list.textContent = "还没有定时任务。"; return; }
+        items.forEach(function (sc) {
+          var row = document.createElement("div");
+          row.className = "settings-card";
+          var desc = document.createElement("div");
+          desc.textContent = (sc.name || sc.action || sc.id || "定时任务") + (sc.interval_minutes ? (" · 每 " + sc.interval_minutes + " 分钟") : "");
+          row.appendChild(desc);
+          if (sc.id) {
+            var del = document.createElement("button");
+            del.type = "button";
+            del.textContent = "删除";
+            del.addEventListener("click", function () {
+              dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/schedules/" + encodeURIComponent(sc.id), {}, "DELETE").then(function (r) {
+                if (gen !== settingsGen) return;
+                status.textContent = r.status < 400 ? "已删除定时任务" : ("删除失败：" + r.status);
+                reload();
+              }).catch(function () { if (gen === settingsGen) status.textContent = "删除失败"; });
+            });
+            row.appendChild(del);
+          }
+          list.appendChild(row);
+        });
+      }).catch(function () { if (gen === settingsGen) list.textContent = "读不到定时任务"; });
+    }
+    reload();
+  }
+
+  function renderMemoryManagement(body, gen) {
+    var bot = selectedBot();
+    if (!bot) { body.textContent = "先在列表里选一个机器人。"; return; }
+    var styleCard = document.createElement("div");
+    styleCard.className = "settings-card";
+    var styleTitle = document.createElement("p");
+    styleTitle.textContent = "「" + (bot.name || bot.id) + "」的人设与长期背景";
+    var soulInput = document.createElement("textarea");
+    soulInput.placeholder = "人设与语气（SOUL）";
+    var memStyleInput = document.createElement("textarea");
+    memStyleInput.placeholder = "长期背景（MEMORY）";
+    var saveStyle = document.createElement("button");
+    saveStyle.type = "button";
+    saveStyle.className = "primary";
+    saveStyle.textContent = "保存人设";
+    var styleStatus = document.createElement("p");
+    saveStyle.addEventListener("click", function () {
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/style", { soul: soulInput.value, memory: memStyleInput.value }, "PUT").then(function (r) {
+        if (gen !== settingsGen) return;
+        styleStatus.textContent = r.status < 400 ? "已保存人设" : ("保存失败：" + r.status);
+      }).catch(function () { if (gen === settingsGen) styleStatus.textContent = "保存失败"; });
+    });
+    styleCard.appendChild(styleTitle);
+    styleCard.appendChild(soulInput);
+    styleCard.appendChild(memStyleInput);
+    styleCard.appendChild(saveStyle);
+    styleCard.appendChild(styleStatus);
+    body.appendChild(styleCard);
+    dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/style").then(function (res) {
+      if (gen !== settingsGen || !res.data) return;
+      var cur = (res.data.current && typeof res.data.current === "object") ? res.data.current : res.data;
+      if (typeof cur.soul === "string") soulInput.value = cur.soul;
+      else if (typeof res.data.default_soul === "string") soulInput.placeholder = res.data.default_soul;
+      if (typeof cur.memory === "string") memStyleInput.value = cur.memory;
+    }).catch(function () {});
+
+    var memCard = document.createElement("div");
+    memCard.className = "settings-card";
+    var searchInput = document.createElement("input");
+    searchInput.placeholder = "搜索记忆…";
+    var searchBtn = document.createElement("button");
+    searchBtn.type = "button";
+    searchBtn.textContent = "搜索";
+    var addInput = document.createElement("input");
+    addInput.placeholder = "新增一条记忆或偏好…";
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "primary";
+    addBtn.textContent = "添加记忆";
+    var memStatus = document.createElement("p");
+    var memList = document.createElement("div");
+    function loadMemories() {
+      memList.textContent = "";
+      var q = searchInput.value.trim();
+      var path = "/api/v1/bots/" + encodeURIComponent(bot.id) + "/memory" + (q ? ("?q=" + encodeURIComponent(q)) : "");
+      dataJSON(path).then(function (res) {
+        if (gen !== settingsGen) return;
+        var items = (res.data && res.data.items) || [];
+        if (!items.length) { memList.textContent = "还没有记忆条目。"; return; }
+        items.forEach(function (entry) {
+          var row = document.createElement("div");
+          var txt = document.createElement("span");
+          txt.textContent = "[" + (entry.category || "fact") + "] " + (entry.content || "");
+          row.appendChild(txt);
+          if (entry.id && !entry.read_only) {
+            var del = document.createElement("button");
+            del.type = "button";
+            del.textContent = "删除";
+            del.addEventListener("click", function () {
+              dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/memory/" + encodeURIComponent(entry.id), {}, "DELETE").then(function (r) {
+                if (gen !== settingsGen) return;
+                memStatus.textContent = r.status < 400 ? "已删除记忆" : ("删除失败：" + r.status);
+                loadMemories();
+              }).catch(function () { if (gen === settingsGen) memStatus.textContent = "删除失败"; });
+            });
+            row.appendChild(del);
+          }
+          memList.appendChild(row);
+        });
+      }).catch(function () { if (gen === settingsGen) memList.textContent = "读不到记忆列表"; });
+    }
+    searchBtn.addEventListener("click", loadMemories);
+    addBtn.addEventListener("click", function () {
+      var text = addInput.value.trim();
+      if (!text) return;
+      dataJSON("/api/v1/bots/" + encodeURIComponent(bot.id) + "/memory", { content: text, category: "preference" }, "POST").then(function (r) {
+        if (gen !== settingsGen) return;
+        memStatus.textContent = r.status < 400 ? "已添加记忆" : ("添加失败：" + r.status);
+        if (r.status < 400) { addInput.value = ""; loadMemories(); }
+      }).catch(function () { if (gen === settingsGen) memStatus.textContent = "添加失败"; });
+    });
+    memCard.appendChild(searchInput);
+    memCard.appendChild(searchBtn);
+    memCard.appendChild(addInput);
+    memCard.appendChild(addBtn);
+    memCard.appendChild(memStatus);
+    memCard.appendChild(memList);
+    body.appendChild(memCard);
+    loadMemories();
+  }
+
+  function renderKnowledgeManagement(body, gen) {
+    var searchInput = document.createElement("input");
+    searchInput.placeholder = "搜索云端知识库…";
+    var searchBtn = document.createElement("button");
+    searchBtn.type = "button";
+    searchBtn.textContent = "检索";
+    var titleInput = document.createElement("input");
+    titleInput.placeholder = "新增知识标题";
+    var textInput = document.createElement("textarea");
+    textInput.placeholder = "新增知识正文…";
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "primary";
+    addBtn.textContent = "存入知识库";
+    var status = document.createElement("p");
+    var searchOut = document.createElement("div");
+    var list = document.createElement("div");
+    function loadSources() {
+      list.textContent = "";
+      dataJSON("/api/v1/knowledge/cloud/sources").then(function (res) {
+        if (gen !== settingsGen) return;
+        var sources = (res.data && (res.data.sources || res.data.items)) || [];
+        if (!sources.length) { list.textContent = "云端知识库里还没有条目。"; return; }
+        sources.forEach(function (src) {
+          var row = document.createElement("div");
+          row.className = "settings-card";
+          var label = document.createElement("div");
+          var disabled = src.status === "disabled";
+          label.textContent = (src.title || src.name || src.id || "知识") + (disabled ? "（已停用）" : "");
+          row.appendChild(label);
+          if (src.id) {
+            var toggle = document.createElement("button");
+            toggle.type = "button";
+            toggle.textContent = disabled ? "启用" : "停用";
+            toggle.addEventListener("click", function () {
+              var verb = disabled ? "/enable" : "/disable";
+              dataJSON("/api/v1/knowledge/cloud/sources/" + encodeURIComponent(src.id) + verb, {}, "POST").then(function (r) {
+                if (gen !== settingsGen) return;
+                status.textContent = r.status < 400 ? ("已" + toggle.textContent) : ("操作失败：" + r.status);
+                loadSources();
+              }).catch(function () { if (gen === settingsGen) status.textContent = "操作失败"; });
+            });
+            var del = document.createElement("button");
+            del.type = "button";
+            del.textContent = "删除";
+            del.addEventListener("click", function () {
+              dataJSON("/api/v1/knowledge/cloud/sources/" + encodeURIComponent(src.id), {}, "DELETE").then(function (r) {
+                if (gen !== settingsGen) return;
+                status.textContent = r.status < 400 ? "已删除知识条目" : ("删除失败：" + r.status);
+                loadSources();
+              }).catch(function () { if (gen === settingsGen) status.textContent = "删除失败"; });
+            });
+            row.appendChild(toggle);
+            row.appendChild(del);
+          }
+          list.appendChild(row);
+        });
+      }).catch(function () { if (gen === settingsGen) list.textContent = "读不到知识库列表"; });
+    }
+    searchBtn.addEventListener("click", function () {
+      var q = searchInput.value.trim();
+      if (!q) return;
+      searchOut.textContent = "";
+      dataJSON("/api/v1/knowledge/cloud/search", { query: q, limit: 8 }, "POST").then(function (res) {
+        if (gen !== settingsGen) return;
+        var hits = (res.data && (res.data.results || res.data.items)) || [];
+        if (!hits.length) { searchOut.textContent = "没有检索到匹配内容。"; return; }
+        hits.forEach(function (h) {
+          var row = document.createElement("div");
+          row.textContent = (h.title || h.source_title || "") + "：" + (h.content || h.snippet || h.text || "");
+          searchOut.appendChild(row);
+        });
+      }).catch(function () { if (gen === settingsGen) searchOut.textContent = "检索失败"; });
+    });
+    addBtn.addEventListener("click", function () {
+      var content = textInput.value.trim();
+      if (!content) return;
+      addBtn.disabled = true;
+      dataJSON("/api/v1/knowledge/cloud/import/text", { title: titleInput.value.trim(), text: content }, "POST").then(function (r) {
+        if (gen !== settingsGen) return;
+        addBtn.disabled = false;
+        status.textContent = r.status < 400 ? "已存入知识库" : ("存入失败：" + r.status);
+        if (r.status < 400) { titleInput.value = ""; textInput.value = ""; loadSources(); }
+      }).catch(function () { if (gen === settingsGen) { addBtn.disabled = false; status.textContent = "存入失败"; } });
+    });
+    body.appendChild(searchInput);
+    body.appendChild(searchBtn);
+    body.appendChild(searchOut);
+    body.appendChild(titleInput);
+    body.appendChild(textInput);
+    body.appendChild(addBtn);
+    body.appendChild(status);
+    body.appendChild(list);
+    loadSources();
+  }
+
   function renderSettings(page) {
     var gen = ++settingsGen;
     var pages = mbotSettingsPages();
@@ -1664,6 +2534,22 @@
     }
     if (current === "bots") {
       renderBotCards(body, gen);
+      return;
+    }
+    if (current === "tasks") {
+      renderTaskManagement(body, gen);
+      return;
+    }
+    if (current === "memory") {
+      renderMemoryManagement(body, gen);
+      return;
+    }
+    if (current === "knowledge") {
+      renderKnowledgeManagement(body, gen);
+      return;
+    }
+    if (current === "schedule") {
+      renderScheduleManagement(body, gen);
       return;
     }
     if (current === "credits") {
@@ -1770,6 +2656,7 @@
     $("app").classList.remove("hidden");
     applyLayout();
     loadBots();
+    pollOverview();
   }
 
   window.addEventListener("resize", applyLayout);

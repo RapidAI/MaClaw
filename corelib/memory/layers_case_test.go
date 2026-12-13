@@ -349,3 +349,115 @@ func cosineZero() *float64 {
 	z := 0.0
 	return &z
 }
+
+func TestLayerBookPersistsToStoreAndSyncsExternalChanges(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), "mem.json")
+	store, err := NewStore(storePath)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Stop()
+
+	const owner = "user-1::bot:bot-a"
+	book := NewLayerBook(owner)
+	now := time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC)
+	book.SetNow(func() time.Time { return now })
+	book.SeedFromStore(store, owner)
+
+	prof := book.Write(WriteRequest{Layer: LayerProfile, Content: "偏好使用中文简洁汇报", Source: "user"})
+	if prof.Error != "" {
+		t.Fatalf("write profile: %+v", prof)
+	}
+	note := book.Write(WriteRequest{Layer: LayerNote, Content: "当前在排查支付回调超时", Source: "user"})
+	if note.Error != "" {
+		t.Fatalf("write note: %+v", note)
+	}
+	fileRes := book.Write(WriteRequest{Layer: LayerFile, Path: "memory/plan.md", Content: "步骤1：核对超时日志", Source: "user"})
+	if fileRes.Error != "" {
+		t.Fatalf("write file: %+v", fileRes)
+	}
+	// Overwriting the same file path must replace the prior persisted copy, not leave stale v1 ahead of v2.
+	fileRes2 := book.Write(WriteRequest{Layer: LayerFile, Path: "memory/plan.md", Content: "步骤2：已定位超时原因", Source: "user"})
+	if fileRes2.Error != "" {
+		t.Fatalf("overwrite file: %+v", fileRes2)
+	}
+
+	// Pin the excerpt before external changes arrive.
+	frozen := book.Excerpt()
+	if !strings.Contains(frozen, "偏好使用中文简洁汇报") {
+		t.Fatalf("frozen excerpt missing initial profile: %q", frozen)
+	}
+
+	// External writer (e.g. /api/v1/memory or SaveBotPreference) writes directly to Store.
+	if err := store.Save(Entry{
+		Content:  "不要在回复里加表情符号",
+		Category: CategoryUserFact,
+		Tags:     []string{"preference"},
+		OwnerID:  owner,
+	}); err != nil {
+		t.Fatalf("external store.Save: %v", err)
+	}
+	book.SyncFromStore(store, owner)
+
+	// Hot memory observes the external entry, while frozen Excerpt remains stable.
+	if got := strings.Join(book.ProfileTexts(), "\n"); !strings.Contains(got, "不要在回复里加表情符号") {
+		t.Fatalf("SyncFromStore did not ingest external entry: %q", got)
+	}
+	if book.Excerpt() != frozen {
+		t.Fatalf("SyncFromStore mutated already-frozen Excerpt")
+	}
+
+	// Forgetting via LayerBook removes the durable entry from Store as well.
+	if forgot := book.Forget(LayerProfile, prof.ID, ""); forgot != "" {
+		t.Fatalf("forget profile: %q", forgot)
+	}
+
+	// Simulate process restart: a fresh LayerBook seeded from the same Store
+	// restores remaining profile, note, and file, and does not resurrect forgotten profile.
+	restarted := NewLayerBook(owner)
+	restarted.SetNow(func() time.Time { return now.Add(time.Minute) })
+	restarted.SeedFromStore(store, owner)
+
+	restartedProfiles := strings.Join(restarted.ProfileTexts(), "\n")
+	if strings.Contains(restartedProfiles, "偏好使用中文简洁汇报") {
+		t.Fatalf("forgotten profile resurrected after restart: %q", restartedProfiles)
+	}
+	if !strings.Contains(restartedProfiles, "不要在回复里加表情符号") {
+		t.Fatalf("external profile missing after restart: %q", restartedProfiles)
+	}
+	if !strings.Contains(restarted.Render(), "当前在排查支付回调超时") {
+		t.Fatalf("note missing after restart: %q", restarted.Render())
+	}
+	if body := restarted.FileBody("memory/plan.md"); !strings.Contains(body, "已定位超时原因") || strings.Contains(body, "核对超时日志") {
+		t.Fatalf("overwritten file after restart = %q, want latest content only", body)
+	}
+}
+
+func TestSwapBotMemoryToolsUnifiesForNoneDesktopBots(t *testing.T) {
+	noneDesktopTools := []map[string]interface{}{
+		{"type": "function", "function": map[string]interface{}{"name": "memory"}},
+		{"type": "function", "function": map[string]interface{}{"name": "web_search"}},
+	}
+	// SwapDesktopMemoryTools requires the "desktop" tool, so it leaves none-desktop tools unchanged.
+	unchanged := SwapDesktopMemoryTools(noneDesktopTools)
+	if len(unchanged) != 2 {
+		t.Fatalf("SwapDesktopMemoryTools unexpectedly modified non-desktop tools: %d", len(unchanged))
+	}
+	// SwapBotMemoryTools unifies memory tools for all MBots including desktop_mode=none.
+	unified := SwapBotMemoryTools(noneDesktopTools)
+	names := make(map[string]bool)
+	for _, tool := range unified {
+		fn, _ := tool["function"].(map[string]interface{})
+		if n, _ := fn["name"].(string); n != "" {
+			names[n] = true
+		}
+	}
+	if names["memory"] {
+		t.Fatal("SwapBotMemoryTools left legacy memory tool behind")
+	}
+	for _, want := range []string{"memory_write", "memory_forget", "memory_search", "web_search"} {
+		if !names[want] {
+			t.Fatalf("SwapBotMemoryTools missing %q in %v", want, names)
+		}
+	}
+}

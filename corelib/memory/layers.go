@@ -132,6 +132,10 @@ type LayerBook struct {
 	nowFn    func() time.Time
 	seq      int
 
+	store       *Store
+	storeOwner  string
+	storeSynced map[string]struct{}
+
 	profile  []memLine
 	logs     []memLine
 	notes    []memLine
@@ -148,10 +152,11 @@ type LayerBook struct {
 // NewLayerBook builds a book that is not yet in the process map.
 func NewLayerBook(owner string) *LayerBook {
 	return &LayerBook{
-		owner:   strings.TrimSpace(owner),
-		files:   map[string]string{},
-		turns:   map[string]struct{}{},
-		helpers: map[string]*LayerBook{},
+		owner:       strings.TrimSpace(owner),
+		storeSynced: map[string]struct{}{},
+		files:       map[string]string{},
+		turns:       map[string]struct{}{},
+		helpers:     map[string]*LayerBook{},
 	}
 }
 
@@ -347,8 +352,34 @@ func (b *LayerBook) Write(req WriteRequest) WriteResult {
 		return WriteResult{Error: HelperProfileError}
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.writeLocked(req)
+	res := b.writeLocked(req)
+	store, storeOwner := b.store, b.storeOwner
+	isHelper := b.helperID != "" || b.parent != nil
+	var syncedContent string
+	layer := strings.TrimSpace(req.Layer)
+	if res.Error == "" && !isHelper && store != nil {
+		switch layer {
+		case LayerProfile:
+			syncedContent = findLineTextByID(b.profile, res.ID)
+		case LayerLog:
+			syncedContent = findLineTextByID(b.logs, res.ID)
+		case LayerNote:
+			syncedContent = findLineTextByID(b.notes, res.ID)
+		case LayerFile:
+			syncedContent = b.files[res.ID]
+		}
+		if res.ID != "" {
+			if b.storeSynced == nil {
+				b.storeSynced = map[string]struct{}{}
+			}
+			b.storeSynced[res.ID] = struct{}{}
+		}
+	}
+	b.mu.Unlock()
+	if res.Error == "" && !isHelper && store != nil && syncedContent != "" {
+		persistBookWriteToStore(store, storeOwner, layer, res.ID, syncedContent)
+	}
+	return res
 }
 
 // Forget removes one current line by id or by its text.
@@ -361,27 +392,36 @@ func (b *LayerBook) Forget(layer, id, text string) string {
 		return HelperProfileError
 	}
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.sweepLocked()
 	id = strings.TrimSpace(id)
 	text = normalizeMemoryText(stripMemorySecrets(text))
+	var dropped memLine
+	var ok bool
 	switch layer {
 	case LayerProfile:
-		if !b.dropLocked(&b.profile, id, text) {
-			return ForgetMissingError
-		}
+		dropped, ok = b.dropLineLocked(&b.profile, id, text)
 	case LayerLog:
-		if !b.dropLocked(&b.logs, id, text) {
-			return ForgetMissingError
-		}
+		dropped, ok = b.dropLineLocked(&b.logs, id, text)
 	case LayerNote:
-		if !b.dropLocked(&b.notes, id, text) {
-			return ForgetMissingError
-		}
+		dropped, ok = b.dropLineLocked(&b.notes, id, text)
 	default:
+		b.mu.Unlock()
 		return LayerNameError
 	}
+	if !ok {
+		b.mu.Unlock()
+		return ForgetMissingError
+	}
+	if b.storeSynced != nil {
+		delete(b.storeSynced, dropped.ID)
+	}
 	b.writeFilesLocked()
+	store, storeOwner := b.store, b.storeOwner
+	isHelper := b.helperID != "" || b.parent != nil
+	b.mu.Unlock()
+	if !isHelper && store != nil {
+		persistBookForgetToStore(store, storeOwner, dropped.ID, dropped.Text)
+	}
 	return ""
 }
 
@@ -494,11 +534,15 @@ func (b *LayerBook) Call(name string, args map[string]interface{}) string {
 
 // SeedFromStore copies existing entries into the layers once, before the
 // excerpt is frozen. A later save in the old store does not move the pin.
+// Also binds s so subsequent memory_write/memory_forget calls persist durably.
 func (b *LayerBook) SeedFromStore(s *Store, owner string) {
 	if b == nil || s == nil || b.parent != nil {
 		return
 	}
+	owner = strings.TrimSpace(owner)
 	b.mu.Lock()
+	b.store = s
+	b.storeOwner = owner
 	if b.seeded || b.excerptReady {
 		b.mu.Unlock()
 		return
@@ -511,11 +555,44 @@ func (b *LayerBook) SeedFromStore(s *Store, owner string) {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.store = s
+	b.storeOwner = owner
 	if b.seeded || b.excerptReady {
 		return
 	}
 	b.seeded = true
+	if b.storeSynced == nil {
+		b.storeSynced = map[string]struct{}{}
+	}
+	b.absorbStoreEntriesLocked(src, owner)
+	b.writeFilesLocked()
+}
+
+// SyncFromStore binds s and reconciles external additions/deletions from s
+// into the hot copy without mutating an already-frozen prompt excerpt.
+func (b *LayerBook) SyncFromStore(s *Store, owner string) {
+	if b == nil || s == nil || b.parent != nil {
+		return
+	}
 	owner = strings.TrimSpace(owner)
+	s.RLock()
+	src := append([]Entry(nil), s.entries...)
+	s.RUnlock()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.store = s
+	b.storeOwner = owner
+	if b.storeSynced == nil {
+		b.storeSynced = map[string]struct{}{}
+	}
+	if !b.seeded {
+		b.seeded = true
+		b.absorbStoreEntriesLocked(src, owner)
+		b.writeFilesLocked()
+		return
+	}
+	liveIDs := make(map[string]struct{}, len(src))
 	for _, e := range src {
 		if e.Status == StatusSuperseded || e.Status == StatusDormant {
 			continue
@@ -523,28 +600,217 @@ func (b *LayerBook) SeedFromStore(s *Store, owner string) {
 		if owner != "" && e.OwnerID != "" && e.OwnerID != owner {
 			continue
 		}
+		if id := strings.TrimSpace(e.ID); id != "" {
+			liveIDs[id] = struct{}{}
+		}
+	}
+	// Drop lines that were synced from the store and later deleted externally.
+	dropMissing := func(lines *[]memLine) {
+		kept := (*lines)[:0]
+		for _, line := range *lines {
+			if _, tracked := b.storeSynced[line.ID]; tracked {
+				if _, alive := liveIDs[line.ID]; !alive {
+					delete(b.storeSynced, line.ID)
+					continue
+				}
+			}
+			kept = append(kept, line)
+		}
+		*lines = kept
+	}
+	dropMissing(&b.profile)
+	dropMissing(&b.logs)
+	dropMissing(&b.notes)
+	b.absorbStoreEntriesLocked(src, owner)
+	b.writeFilesLocked()
+}
+
+const (
+	desktopNoteStoreTag       = "desktop_note"
+	desktopFileStoreTagPrefix = "desktop_file:"
+)
+
+func hasDesktopLayerTag(tags []string, want string) bool {
+	for _, t := range tags {
+		if strings.TrimSpace(t) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func desktopFileTagRel(tags []string) string {
+	for _, t := range tags {
+		t = strings.TrimSpace(t)
+		if strings.HasPrefix(t, desktopFileStoreTagPrefix) {
+			return strings.TrimPrefix(t, desktopFileStoreTagPrefix)
+		}
+	}
+	return ""
+}
+
+func hasLineIDOrHash(lines []memLine, id, hash string) bool {
+	for _, line := range lines {
+		if (id != "" && line.ID == id) || (hash != "" && line.Hash == hash) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *LayerBook) absorbStoreEntriesLocked(src []Entry, owner string) {
+	for _, e := range src {
+		if e.Status == StatusSuperseded || e.Status == StatusDormant {
+			continue
+		}
+		if owner != "" && e.OwnerID != "" && e.OwnerID != owner {
+			continue
+		}
+		if rel := desktopFileTagRel(e.Tags); rel != "" {
+			if b.files == nil {
+				b.files = map[string]string{}
+			}
+			b.files[rel] = stripMemorySecrets(e.Content)
+			if e.ID != "" {
+				b.storeSynced[e.ID] = struct{}{}
+			}
+			continue
+		}
 		text := normalizeMemoryText(stripMemorySecrets(e.Content))
 		if text == "" {
 			continue
 		}
+		hash := memoryTextHash(text)
 		at := e.UpdatedAt
 		if at.IsZero() {
 			at = e.CreatedAt
 		}
+		if hasDesktopLayerTag(e.Tags, desktopNoteStoreTag) {
+			id := b.keepID(e.ID, "n")
+			if !hasLineIDOrHash(b.notes, id, hash) {
+				b.notes = append(b.notes, memLine{ID: id, Text: text, Hash: hash, At: at})
+			}
+			b.storeSynced[id] = struct{}{}
+			continue
+		}
 		switch LayerOf(e.Category) {
 		case LayerProfile:
-			b.profile = append(b.profile, memLine{ID: b.keepID(e.ID, "p"), Text: text, Hash: memoryTextHash(text), At: at})
+			id := b.keepID(e.ID, "p")
+			if !hasLineIDOrHash(b.profile, id, hash) {
+				b.profile = append(b.profile, memLine{ID: id, Text: text, Hash: hash, At: at})
+			}
+			b.storeSynced[id] = struct{}{}
 		case LayerLog:
 			if utf8.RuneCountInString(text) > 200 {
+				if b.files == nil {
+					b.files = map[string]string{}
+				}
 				b.files["memory/artifact-"+b.keepID(e.ID, "f")+".txt"] = text
 				continue
 			}
-			b.logs = append(b.logs, memLine{ID: b.keepID(e.ID, "l"), Text: text, Hash: memoryTextHash(text), At: at})
+			id := b.keepID(e.ID, "l")
+			if !hasLineIDOrHash(b.logs, id, hash) {
+				b.logs = append(b.logs, memLine{ID: id, Text: text, Hash: hash, At: at})
+			}
+			b.storeSynced[id] = struct{}{}
 		default:
+			if b.files == nil {
+				b.files = map[string]string{}
+			}
 			b.files["memory/file-"+b.keepID(e.ID, "f")+".txt"] = text
 		}
 	}
-	b.writeFilesLocked()
+}
+
+func findLineTextByID(lines []memLine, id string) string {
+	for _, line := range lines {
+		if line.ID == id {
+			return line.Text
+		}
+	}
+	return ""
+}
+
+func persistBookWriteToStore(s *Store, owner, layer, id, content string) {
+	if s == nil || strings.TrimSpace(content) == "" {
+		return
+	}
+	entry := Entry{
+		ID:      id,
+		Content: content,
+		OwnerID: strings.TrimSpace(owner),
+		Status:  StatusActive,
+	}
+	switch layer {
+	case LayerProfile:
+		entry.Category = CategoryUserFact
+	case LayerLog:
+		entry.Category = CategoryTaskArtifact
+	case LayerNote:
+		entry.Category = CategoryUserFact
+		entry.Tags = []string{desktopNoteStoreTag}
+	case LayerFile:
+		fileTag := desktopFileStoreTagPrefix + id
+		s.RLock()
+		var staleIDs []string
+		for _, prev := range s.entries {
+			if entry.OwnerID != "" && prev.OwnerID != "" && prev.OwnerID != entry.OwnerID {
+				continue
+			}
+			if hasDesktopLayerTag(prev.Tags, fileTag) {
+				staleIDs = append(staleIDs, prev.ID)
+			}
+		}
+		s.RUnlock()
+		for _, sid := range staleIDs {
+			_ = s.Delete(sid)
+		}
+		entry.ID = ""
+		entry.Category = CategoryProjectKnowledge
+		entry.Tags = []string{fileTag}
+	default:
+		return
+	}
+	if entry.ID != "" {
+		_ = s.Delete(entry.ID)
+	}
+	_ = s.Save(entry)
+	_ = s.Flush()
+}
+
+func persistBookForgetToStore(s *Store, owner, id, text string) {
+	if s == nil {
+		return
+	}
+	owner = strings.TrimSpace(owner)
+	deleted := false
+	if id != "" {
+		if err := s.Delete(id); err == nil {
+			deleted = true
+		}
+	}
+	if !deleted && text != "" {
+		hash := memoryTextHash(text)
+		s.RLock()
+		var matchIDs []string
+		for _, e := range s.entries {
+			if owner != "" && e.OwnerID != "" && e.OwnerID != owner {
+				continue
+			}
+			if memoryTextHash(normalizeMemoryText(stripMemorySecrets(e.Content))) == hash {
+				matchIDs = append(matchIDs, e.ID)
+			}
+		}
+		s.RUnlock()
+		for _, mid := range matchIDs {
+			if err := s.Delete(mid); err == nil {
+				deleted = true
+			}
+		}
+	}
+	if deleted {
+		_ = s.Flush()
+	}
 }
 
 func (b *LayerBook) keepID(id, prefix string) string {
@@ -657,6 +923,11 @@ func (b *LayerBook) addLogLocked(text string, at time.Time) {
 }
 
 func (b *LayerBook) dropLocked(dst *[]memLine, id, text string) bool {
+	_, ok := b.dropLineLocked(dst, id, text)
+	return ok
+}
+
+func (b *LayerBook) dropLineLocked(dst *[]memLine, id, text string) (memLine, bool) {
 	lines := *dst
 	hash := ""
 	if text != "" {
@@ -665,10 +936,10 @@ func (b *LayerBook) dropLocked(dst *[]memLine, id, text string) bool {
 	for i, line := range lines {
 		if (id != "" && line.ID == id) || (hash != "" && line.Hash == hash) {
 			*dst = append(lines[:i], lines[i+1:]...)
-			return true
+			return line, true
 		}
 	}
-	return false
+	return memLine{}, false
 }
 
 func (b *LayerBook) sweepLocked() {

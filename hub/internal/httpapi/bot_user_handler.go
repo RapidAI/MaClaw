@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -784,6 +785,100 @@ func DeleteBotPreferenceHandler(svc *botmgmt.Service, identity botAuthenticator)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "withdrawn"})
+	}
+}
+
+// GetBotMemoryHandler GET /api/v1/bots/{id}/memory
+func GetBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+		offset, _ := strconv.Atoi(strings.TrimSpace(q.Get("offset")))
+		out, err := svc.ListBotMemories(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), q.Get("category"), q.Get("q"), limit, offset)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// PostBotMemoryHandler POST /api/v1/bots/{id}/memory
+func PostBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			Content  string `json:"content"`
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botPreferenceBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid memory payload")
+			return
+		}
+		out, err := svc.CreateBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), in.Content, in.Category)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusCreated, out)
+	}
+}
+
+// PutBotMemoryHandler PUT /api/v1/bots/{id}/memory/{memoryID}
+func PutBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			Content  string `json:"content"`
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botPreferenceBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid memory payload")
+			return
+		}
+		out, err := svc.UpdateBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("memoryID")), in.Content, in.Category)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// DeleteBotMemoryHandler DELETE /api/v1/bots/{id}/memory/{memoryID}
+func DeleteBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		if err := svc.DeleteBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("memoryID"))); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}
 }
 

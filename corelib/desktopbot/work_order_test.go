@@ -68,3 +68,22 @@ func TestDetectWorkOrderKeepsTheKnownOverMatch(t *testing.T) {
 		t.Fatal("expected the documented over-match to stay a work order")
 	}
 }
+
+func TestDetectWorkOrderRepeatedNegationDoesNotFalseMatch(t *testing.T) {
+	// Bug: matchWorkOrderMarker previously sliced core[:idx] with a relative
+	// offset into rest, so a second negated occurrence checked the start of
+	// core instead of the words immediately before that occurrence.
+	for _, text := range []string{
+		"不要删除A，不要删除B",
+		"别安装旧版本，也别安装新版本",
+		"不要导出这个，不要导出那个",
+	} {
+		if got, ok := DetectWorkOrder(text); ok {
+			t.Fatalf("DetectWorkOrder(%q) = %+v, want no work order for repeated negation", text, got)
+		}
+	}
+	// A negated occurrence followed by a genuine positive occurrence must still match.
+	if got, ok := DetectWorkOrder("别删除A，请删除B"); !ok || got.Kind != WorkOrderRequest {
+		t.Fatalf("DetectWorkOrder(negated then positive) = (%+v, %v), want work order", got, ok)
+	}
+}

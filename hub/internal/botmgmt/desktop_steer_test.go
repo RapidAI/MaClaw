@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // intakeSrv is a MaClawSrv stand-in that answers bot-intake and records
@@ -581,13 +582,15 @@ func TestHubContinueOnlyWhileARunIsLive(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
 	defer srv.Close()
 	svc := newTurnKeyService(t, srv)
+	// A bare "继续" naming a run that is no longer live must settle honestly
+	// instead of opening a bogus task named "继续".
 	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "继续", "execute", "turn-c")
-	if err != nil || adm.RunID == "" || adm.Kind == "continue" {
-		t.Fatalf("continue with no run = %+v %v", adm, err)
+	if err != nil || !adm.Settled || adm.RunID != "" || adm.Reply.Text != desktopbot.NothingRunningReply() {
+		t.Fatalf("bare continue with no run = %+v %v", adm, err)
 	}
 	fake.mu.Lock()
-	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0], "继续") {
-		t.Fatalf("posts=%v", fake.posts)
+	if len(fake.posts) != 0 {
+		t.Fatalf("bare continue should not start a task, posts=%v", fake.posts)
 	}
 	fake.mu.Unlock()
 }

@@ -154,17 +154,20 @@ func DetectWorkOrder(text string) (WorkOrder, bool) {
 // lost its punctuation and spaces.
 func matchWorkOrderMarker(core string) (string, bool) {
 	for _, marker := range workOrderMarkers {
-		rest := core
-		for {
+		offset := 0
+		for offset < len(core) {
+			rest := core[offset:]
 			idx := strings.Index(rest, marker)
 			if idx < 0 {
 				break
 			}
-			rest = rest[idx+len(marker):]
-			if workOrderNegatedBefore(core[:idx]) {
+			absIdx := offset + idx
+			after := rest[idx+len(marker):]
+			offset = absIdx + len(marker)
+			if workOrderNegatedBefore(core[:absIdx]) {
 				continue
 			}
-			if !workOrderHasContentAfter(rest) {
+			if !workOrderHasContentAfter(after) {
 				continue
 			}
 			return marker, true

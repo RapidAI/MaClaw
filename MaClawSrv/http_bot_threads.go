@@ -91,7 +91,15 @@ func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p a
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return
 	}
-	persistDesktopBotSchedule(p, r.PathValue("instanceId"), in, out)
+	if schedErr := persistDesktopBotSchedule(p, r.PathValue("instanceId"), in, out); schedErr != nil {
+		msg := "定时任务未能生效：" + schedErr.Error()
+		out.Kind = "reply"
+		out.Pace = "reply"
+		out.Ack = msg
+		out.Told = msg
+		out.Schedule = nil
+		out.Reason = "schedule failed"
+	}
 	if out.Spec && out.Phase == "plan" {
 		gen, draft := agentservice.SpecDraftForRefine(p.TenantID, p.UserID, in.BotID, out.Instruction)
 		noDesktop := in.NoDesktop || scheduleTurnHasNoDesktop(r.Context(), s.svc, p, r.PathValue("instanceId"))

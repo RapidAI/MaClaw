@@ -303,9 +303,12 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   padding: 24px 12px;
 }
 .bot-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  row-gap: 1px;
   align-items: center;
-  gap: 10px;
   width: 100%;
   text-align: left;
   border: 0;
@@ -319,6 +322,8 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 .bot-row.is-selected { background: var(--primary-soft); border-left-color: var(--primary); }
 .bot-row::before {
   content: attr(data-initial);
+  grid-column: 1;
+  grid-row: 1 / span 2;
   flex: none;
   width: 34px;
   height: 34px;
@@ -337,8 +342,9 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 .bot-row:nth-child(6n+4)::before { --av-a: #d97706; --av-b: #e8873a; }
 .bot-row:nth-child(6n+5)::before { --av-a: #db4b74; --av-b: #e86a63; }
 .bot-row:nth-child(6n+6)::before { --av-a: #475569; --av-b: #64748b; }
-.bot-row span {
-  flex: 1;
+.bot-name {
+  grid-column: 2;
+  grid-row: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -346,8 +352,24 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   font-weight: 600;
   font-size: 14px;
 }
+/* The line under the name: what this robot last said. */
+.bot-preview {
+  grid-column: 2;
+  grid-row: 2;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--faint);
+}
+.bot-row.is-selected .bot-preview { color: var(--muted); }
 .bot-row::after {
   content: attr(data-type);
+  grid-column: 3;
+  grid-row: 2;
+  justify-self: end;
   flex: none;
   font-size: 11px;
   font-weight: 600;
@@ -359,6 +381,9 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
    same way: one lamp means one thing — this robot has something you have
    not seen yet. */
 .unread-dot {
+  grid-column: 3;
+  grid-row: 1;
+  justify-self: end;
   flex: none;
   width: 8px;
   height: 8px;
@@ -642,7 +667,7 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
 .settings-body input:hover { border-color: var(--faint); }
 .settings-body input:focus { outline: none; border-color: var(--primary); box-shadow: var(--ring); background: var(--panel); }
 
-.rooms { flex-direction: column; }
+.rooms { flex-direction: column; position: relative; }
 .room-list { flex: 0 1 auto; max-height: 42%; padding: 8px; display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid var(--line); }
 #room-list:empty::before { content: "正在读取群聊…"; margin: 8px auto; color: var(--faint); font-size: 13px; }
 .room-item { display: flex; align-items: stretch; gap: 2px; }
@@ -823,6 +848,19 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   box-shadow: var(--ring);
 }
 .list-search input::-webkit-search-cancel-button { cursor: pointer; }
+
+/* The hub stopped answering. Say so instead of pretending the page is
+   still live: the messages really are not arriving. */
+.chat-offline {
+  margin: 0;
+  padding: 7px 14px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 24%, transparent);
+  flex: none;
+}
 
 /* ---------- Bubble furniture ---------- */
 
@@ -1029,6 +1067,142 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   .ask button { padding: 10px 18px; }
   .bubble > button { padding: 10px 18px; }
 }
+
+
+/* ---------- 点名补全（群聊） ---------- */
+
+/* 输入 @ 时浮出来的那张名字表。 */
+.mentions {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 86px;
+  max-height: 220px;
+  overflow: auto;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  z-index: 6;
+}
+.mention-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mention-item:hover { background: var(--panel-soft); }
+.mention-item.is-active { background: var(--primary-soft); color: var(--primary); }
+
+/* ---------- 消息下面那排操作 ---------- */
+
+/* 只有本人发的消息才有这排按钮：编辑、撤回。 */
+.msg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+button.msg-more {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  box-shadow: none;
+}
+button.msg-more:hover { background: var(--primary-soft); color: var(--primary); }
+.bubble.mine button.msg-more { color: rgba(255, 255, 255, 0.85); }
+.bubble.mine button.msg-more:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
+.msg-menu {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+.msg-menu-item {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: none;
+}
+.msg-menu-item:hover { background: var(--panel-soft); }
+.msg-menu-item.danger { color: var(--danger); }
+.msg-menu-item.danger:hover { background: var(--danger-soft); }
+.msg-edit { display: grid; gap: 8px; margin-top: 8px; }
+.msg-edit-text {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  font-size: 14px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.msg-edit-text:focus { outline: none; border-color: var(--primary); box-shadow: var(--ring); }
+.msg-edit-note { margin: 0; min-height: 1em; font-size: 12px; color: var(--danger); }
+.msg-edit .ghost { padding: 8px 14px; }
+.msg-edit .primary { padding: 8px 16px; justify-self: start; }
+
+/* 撤掉的消息：这一行还在，字不在了。 */
+.bubble.is-retracted .bubble-body { color: var(--faint); font-style: italic; }
+.bubble.mine.is-retracted {
+  background: var(--panel-soft);
+  color: var(--faint);
+  border-color: var(--line);
+  box-shadow: none;
+}
+.bubble.mine.is-retracted .bubble-meta { color: var(--faint); }
+.bubble.mine.is-retracted .bubble-who { color: var(--muted); }
+
+/* ---------- 快捷键说明 ---------- */
+
+.shortcut-card {
+  background: var(--panel);
+  margin: auto;
+  width: min(460px, 100%);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow-lg);
+}
+.shortcut-list {
+  margin: 0;
+  padding: 8px 18px 18px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+.shortcut-list dt {
+  padding: 10px 14px 10px 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+  border-bottom: 1px solid var(--line);
+}
+.shortcut-list dd {
+  margin: 0;
+  padding: 10px 0;
+  font-size: 13px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+.shortcut-list dt:last-of-type,
+.shortcut-list dd:last-of-type { border-bottom: 0; }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition-duration: 0.01ms !important; animation: none !important; }

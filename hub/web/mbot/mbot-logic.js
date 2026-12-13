@@ -69,10 +69,16 @@
       id: entry.id,
       botId: entry.bot_id || entry.botId || "",
       at: entry.at || "",
+      // 序号是这条消息在日志里的位置：改过正文也不动。
+      seq: Number(entry.created_seq || entry.createdSeq || 0) || 0,
       kind: "message",
       role: data.role === "user" || data.role === "assistant" ? data.role : "",
       text: data.content || data.text || "",
       failed: data.failed === true,
+      // 撤掉的消息：正文还在日志里，但不再显示。
+      retracted: data.retracted === true,
+      // 是哪个客户端写的。网页端自己写的那几条才由网页端来改。
+      by: entry.by || "",
       attachmentNote: attachmentNote(data),
       askOptions: cardOpen ? options.slice() : null,
       takeover: data.takeover === true,
@@ -111,10 +117,20 @@
     return out;
   };
 
-  root.mbotSortBots = function (bots, lang) {
+  // The robot list is re-sorted on every poll, and a collator is expensive to
+  // build. Keep one per language instead of making a new one every time.
+  var mbotCollators = {};
+  function mbotCollator(lang) {
     var locale = "zh-Hans-CN-u-co-pinyin";
     if (lang && String(lang).toLowerCase().indexOf("hant") >= 0) locale = "zh-Hant-TW-u-co-pinyin";
-    var collator = new Intl.Collator(locale, { numeric: true, sensitivity: "base" });
+    if (!mbotCollators[locale]) {
+      mbotCollators[locale] = new Intl.Collator(locale, { numeric: true, sensitivity: "base" });
+    }
+    return mbotCollators[locale];
+  }
+
+  root.mbotSortBots = function (bots, lang) {
+    var collator = mbotCollator(lang);
     return (bots || []).slice().sort(function (a, b) {
       return collator.compare((a && a.name) || "", (b && b.name) || "");
     });
@@ -203,13 +219,16 @@
     return [
       { id: "account", label: "账号与退出" },
       { id: "bots", label: "机器人" },
+      { id: "tasks", label: "任务管理" },
+      { id: "memory", label: "记忆与人设" },
+      { id: "knowledge", label: "知识库" },
+      { id: "schedule", label: "定时任务" },
       { id: "model", label: "模型" },
       { id: "network", label: "网络" },
       { id: "capability", label: "能力与上传" },
       { id: "permission", label: "权限" },
       { id: "search", label: "搜索引擎" },
       { id: "im", label: "IM" },
-      { id: "schedule", label: "定时任务" },
       { id: "computer", label: "电脑" },
       { id: "credits", label: "余额" }
     ];
@@ -258,13 +277,18 @@
     return tick % 12 === 0;
   };
 
-  root.mbotRoomNearBottom = function (thread) {
+  // Is the reader at the bottom? New messages only pull the view down when
+  // the reader was already there; scrolling up to read an old message must
+  // not yank it back.
+  root.mbotNearBottom = function (thread) {
     if (!thread) return false;
     var height = thread.scrollHeight || 0;
     var top = thread.scrollTop || 0;
     var client = thread.clientHeight || 0;
     return height - top - client < 80;
   };
+  // Kept under the old name too: the group chat already used it.
+  root.mbotRoomNearBottom = root.mbotNearBottom;
 
   root.mbotRoomsEmptyCopy = function () {
     return "还没有群聊";
@@ -579,4 +603,181 @@
     if (desktopState === "asleep" || desktopState === "display_stopped") return "asleep";
     return "";
   };
+
+  // ---------- 机器人列表的聚合视图 ----------
+
+  // 列表读的是一份聚合：每个机器人最后一句话，和它在日志里的序号。
+  // 拿序号和人已经看过的序号一比，就知道哪个机器人还没看。
+  root.mbotOverviewRequest = function (after) {
+    return {
+      url: "/api/v1/bots/overview?after=" + String(after || 0) + "&wait=25",
+      wait: 25,
+      credentials: "same-origin",
+      headers: {}
+    };
+  };
+
+  // 列表里那一行「最后一条消息」。本人说的话前面标一个「我」。
+  root.mbotPreviewLine = function (item) {
+    if (!item) return "";
+    var text = String(item.text || "").trim();
+    if (!text) return "";
+    var role = String(item.role || "").toLowerCase();
+    return role === "user" ? "我：" + text : text;
+  };
+
+  // 一行预览最多几个字。超了就断掉，别把列表撑开。
+  root.mbotPreviewMax = 42;
+
+  root.mbotClip = function (text, max) {
+    var s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    var limit = Number(max) > 0 ? Number(max) : 42;
+    var runes = Array.from(s);
+    if (runes.length <= limit) return s;
+    return runes.slice(0, limit).join("") + "…";
+  };
+
+  // 机器人最后一句话比人已经看过的旧，就是还没看。
+  root.mbotUnread = function (seq, seenSeq) {
+    return Number(seq || 0) > Number(seenSeq || 0);
+  };
+
+  // ---------- 编辑与撤回 ----------
+
+  // 编辑就是把同一条 id 再写一遍：正文换掉，位置不动，也不重发给机器人。
+  root.mbotEditEntry = function (botId, id, text) {
+    return {
+      url: "/api/v1/bots/conversation",
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: {
+        client_id: "mbot",
+        entries: [{
+          bot_id: botId || "",
+          id: id || "",
+          kind: "message",
+          data: { role: "user", content: text || "" }
+        }]
+      }
+    };
+  };
+
+  // 撤回是在同一条上盖一个标记：正文留着，但不再显示。
+  root.mbotRetractEntry = function (botId, id) {
+    return {
+      url: "/api/v1/bots/conversation",
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: {
+        client_id: "mbot",
+        entries: [{
+          bot_id: botId || "",
+          id: id || "",
+          kind: "message",
+          patch: true,
+          data: { retracted: true }
+        }]
+      }
+    };
+  };
+
+  // 整条写回去时带上撤回标记：刚发出去还没落进共享日志的那条也要能撤。
+  root.mbotRetractEntryFull = function (botId, id, text) {
+    var write = root.mbotEditEntry(botId, id, text);
+    write.body.entries[0].data.retracted = true;
+    return write;
+  };
+
+  // 只有本人发的、已经送出去的消息能改能撤。机器人的话和撤掉的都不能。
+  root.mbotCanEdit = function (row) {
+    if (!row) return false;
+    if (row.role !== "user") return false;
+    if (!row.id) return false;
+    if (row.retracted) return false;
+    if (row.failed) return false;
+    return true;
+  };
+
+  root.mbotRetractedCopy = function () { return "（已撤回）"; };
+
+  // ---------- 群聊点名 ----------
+
+  // 光标前面那个 @ 是不是还没写完的名字。
+  root.mbotMentionQuery = function (text, caret) {
+    var s = String(text == null ? "" : text);
+    var at = Number(caret);
+    if (!isFinite(at) || at < 0) at = s.length;
+    if (at > s.length) at = s.length;
+    var m = /[@＠]([^\s@＠]*)$/.exec(s.slice(0, at));
+    if (!m) return null;
+    return { start: at - m[0].length, end: at, query: m[1] };
+  };
+
+  // 补全之后文字长什么样，光标放哪。
+  root.mbotMentionInsert = function (text, start, end, name) {
+    var s = String(text == null ? "" : text);
+    var from = Number(start) > 0 ? Number(start) : 0;
+    var to = Number(end) >= from ? Number(end) : from;
+    var add = "@" + String(name || "") + " ";
+    var before = s.slice(0, from);
+    return { text: before + add + s.slice(to), caret: before.length + add.length };
+  };
+
+  // 群成员里谁的名字能对上这个前缀。
+  root.mbotMentionCandidates = function (query, members) {
+    var q = String(query || "").trim().toLowerCase();
+    var list = members || [];
+    var out = [];
+    for (var i = 0; i < list.length; i++) {
+      var m = list[i] || {};
+      var name = String(m.name || "");
+      var id = String(m.id || "");
+      if (!name && !id) continue;
+      if (q && name.toLowerCase().indexOf(q) < 0 && id.toLowerCase().indexOf(q) < 0) continue;
+      out.push({ id: id, name: name || id });
+    }
+    return out;
+  };
+
+  // ---------- 快捷键 ----------
+
+  root.mbotShortcuts = function () {
+    return [
+      { keys: "Ctrl / ⌘ + K", action: "搜索机器人" },
+      { keys: "/", action: "搜索机器人（不在输入框里时）" },
+      { keys: "Ctrl / ⌘ + Enter", action: "发送消息" },
+      { keys: "Alt + ↑ / ↓", action: "上一个 / 下一个机器人" },
+      { keys: "Ctrl + /", action: "快捷键说明" },
+      { keys: "Esc", action: "关闭浮层" }
+    ];
+  };
+
+  // 这个按键要做哪件事。没匹配就返回空字符串。
+  root.mbotShortcut = function (event, typing) {
+    if (!event) return "";
+    var key = String(event.key || "");
+    var cmd = !!(event.ctrlKey || event.metaKey);
+    var alt = !!event.altKey;
+    var shift = !!event.shiftKey;
+    if (key === "Escape") return "escape";
+    if (cmd && (key === "k" || key === "K")) return "search";
+    if (cmd && key === "/") return "help";
+    if (cmd && key === "Enter") return "send";
+    if (alt && key === "ArrowUp") return "prev";
+    if (alt && key === "ArrowDown") return "next";
+    if (!typing && !cmd && !alt && !shift && key === "/") return "search";
+    return "";
+  };
+
+  // 按键是不是落在输入框里。
+  root.mbotTypingTarget = function (event) {
+    var el = event && event.target;
+    if (!el) return false;
+    var tag = String(el.tagName || "").toUpperCase();
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+    return el.isContentEditable === true;
+  };
+
 })(typeof window !== "undefined" ? window : this);

@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // desktopIntakeBudget bounds the srv decision. The ack is part of that
@@ -150,6 +150,16 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// words to the bot as a work order would start the very thing
 			// they asked to end.
 			decision.RunID = ""
+		case "continue":
+			if cat, bare := desktopbot.DetectBareConfirmation(content); bare && cat == desktopbot.BareConfirmationContinue {
+				decision.RunID = ""
+			} else {
+				decision.Kind = "new"
+				decision.RunID = ""
+				if strings.TrimSpace(decision.Instruction) == "" {
+					decision.Instruction = content
+				}
+			}
 		default:
 			decision.Kind = "new"
 			decision.RunID = ""
@@ -161,6 +171,21 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	if strings.TrimSpace(decision.Phase) != "plan" {
 		decision.Phase = "execute"
 	}
+	// Persist in-conversation persona/preference changes decided by Intake so
+	// future turns on every client remember them instead of silently dropping
+	// decision.Persona.
+	decision.Persona = strings.TrimSpace(decision.Persona)
+	if decision.Persona != "" {
+		if decision.Persona == "-" {
+			if err := s.WithdrawBotPreference(ctx, in.TenantID, in.UserID, in.BotID); err != nil {
+				log.Printf("[botmgmt] withdraw persona bot=%s: %v", in.BotID, err)
+			}
+		} else {
+			if err := s.SaveBotPreference(ctx, in.TenantID, in.UserID, in.BotID, decision.Persona); err != nil {
+				log.Printf("[botmgmt] save persona bot=%s: %v", in.BotID, err)
+			}
+		}
+	}
 	base := BotAdmission{
 		Kind:            decision.Kind,
 		Ack:             decision.Ack,
@@ -169,6 +194,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		CommitmentID:    decision.CommitmentID,
 		ClientMessageID: in.ClientMessageID,
 		Instruction:     strings.TrimSpace(decision.Instruction),
+		Persona:         decision.Persona,
 		Schedule:        decision.Schedule,
 	}
 	if in.Admit && !actionReturn && decision.Kind == "new" && s.personHasBotKeyboard(in.TenantID, in.UserID, in.BotID) {
@@ -286,9 +312,14 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			return content, base, true, nil
 		}
 		_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
-		if err == nil || err == ErrPauseUnsupported {
+		if err == nil {
 			base.Settled = true
 			base.Reply.Text = decision.Ack
+			return content, base, true, nil
+		}
+		if errors.Is(err, ErrPauseUnsupported) {
+			base.Settled = true
+			base.Reply.Text = "当前服务暂不支持暂停运行中的任务；如果需要中止，请告诉我停止。"
 			return content, base, true, nil
 		}
 		// There is no run to pause. A pause is not a work order: the
@@ -341,7 +372,11 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 					return content, base, true, nil
 				}
 			}
-			_, _ = s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID)
+			if _, err := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); err != nil {
+				base.Settled = true
+				base.Reply.Text = "未能恢复该任务，请稍后重试或重新下达指令。"
+				return content, base, true, nil
+			}
 			base.Settled = true
 			base.Reply.Text = decision.Ack
 			return content, base, true, nil
@@ -409,7 +444,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		base.Instruction = ""
 		return content, base, true, nil
 	case "status":
-		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), "")
+		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), detectDesktopMessageLang(content))
 		if err != nil || strings.TrimSpace(text) == "" {
 			// The status could not be read. A question about running work
 			// still asks for no new work, so it is answered with the
@@ -747,6 +782,16 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	if earlier := s.earlierDesktopLines(ctx, in.TenantID, in.UserID, in.BotID, in.Content); len(earlier) > 0 {
 		body["earlier"] = earlier
 	}
+	if lang := detectDesktopMessageLang(in.Content); lang != "" {
+		body["lang"] = lang
+	}
+	personaRec := in.Rec
+	if personaRec == nil {
+		personaRec = rec
+	}
+	if persona := s.intakePersonaForBot(personaRec, in.BotID); persona != "" {
+		body["persona"] = persona
+	}
 	var out desktopIntake
 	path := "/api/v1/instances/" + url.PathEscape(in.InstanceID) + "/bot-intake"
 	step := time.Now()
@@ -769,19 +814,24 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 			"timeout", traceYes(timedOut),
 			"dur_ms", traceMS(time.Since(step)),
 		)
-		if !timedOut {
-			// The server answered with an error, or the transport broke.
-			// The words still have to reach it: the error has to surface,
-			// and a server that cannot answer the question at all (one
-			// older than the decision, or one that is broken) decides
-			// for itself what they mean. Only a server that was too
-			// slow to decide keeps the words as a discussion.
+		var statusErr *upstream.StatusError
+		legacyPreIntake := !timedOut && errors.As(err, &statusErr) && statusErr.Status == http.StatusNotFound
+		if legacyPreIntake {
+			// A server older than /bot-intake returns 404. Still protect
+			// clear greetings and status questions from opening bogus tasks,
+			// while forwarding real commands to the older server.
+			if st, ok := desktopbot.DetectSmallTalk(in.Content); ok {
+				reply := desktopbot.SmallTalkReply(st.Category)
+				return desktopIntake{Kind: "reply", Ack: reply, Told: reply, Pace: "reply", Phase: "execute", Reason: "small talk"}, nil
+			}
+			if _, ok := desktopbot.DetectStatusQuestion(in.Content); ok {
+				return desktopIntake{Kind: "status", Instruction: strings.TrimSpace(in.Content), Pace: "status", Phase: "execute", Reason: "status question"}, nil
+			}
 			return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no decision"}, nil
 		}
-		// The server was too slow to decide. The local settlement has to
-		// know that a question is open: a reply to that question settles
-		// the wait, and opening a task for it instead leaves the card
-		// waiting for an answer that already arrived.
+		// Whether intake timed out, returned 5xx, or produced an empty kind,
+		// settle locally with pending-answer awareness so greetings, status
+		// questions, and open-question answers never open bogus tasks.
 		return desktopFallbackIntakeWithPending(in, running, reason, s.pendingDesktopAnswer(ctx, in)), nil
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))
@@ -799,6 +849,47 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	return out, nil
 }
 
+func detectDesktopMessageLang(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	var han, latin int
+	for _, r := range text {
+		switch {
+		case r >= 0x4e00 && r <= 0x9fff:
+			han++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			latin++
+		}
+	}
+	if han > 0 {
+		return "zh-Hans"
+	}
+	if latin > 0 {
+		return "en"
+	}
+	return ""
+}
+
+func (s *Service) intakePersonaForBot(rec *record, botID string) string {
+	if rec == nil || strings.TrimSpace(botID) == "" {
+		return ""
+	}
+	style := botStyleMeta(rec, botID)
+	if len(style) == 0 {
+		return ""
+	}
+	var parts []string
+	if soul := strings.TrimSpace(style["bot_style_soul"]); soul != "" {
+		parts = append(parts, clipDesktopRunes(soul, 240))
+	}
+	if mem := strings.TrimSpace(style["bot_style_memory"]); mem != "" {
+		parts = append(parts, clipDesktopRunes(mem, 240))
+	}
+	return strings.Join(parts, "；")
+}
+
 // earlierDesktopLines is the recent chat Intake should see with the new
 // message. The line that is the new message itself is left out. Only the
 // last few lines are sent.
@@ -806,16 +897,16 @@ func (s *Service) earlierDesktopLines(ctx context.Context, tenantID, userID, bot
 	if s == nil {
 		return nil
 	}
-	page, err := s.ReadConversation(ctx, tenantID, userID, botID, 0, convPageMax, 0)
-	if err != nil || len(page.Entries) == 0 {
+	entries, err := s.readLatestConversation(ctx, tenantID, userID, botID, 40)
+	if err != nil || len(entries) == 0 {
 		return nil
 	}
 	current = strings.TrimSpace(current)
-	entries := append([]ConversationEntry(nil), page.Entries...)
-	sort.SliceStable(entries, func(i, j int) bool {
-		return convDisplaySeq(entries[i]) < convDisplaySeq(entries[j])
-	})
-	var lines []string
+	type parsedMsg struct {
+		role    string
+		content string
+	}
+	msgs := make([]parsedMsg, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Kind != convKindMessage || len(entry.Data) == 0 {
 			continue
@@ -829,13 +920,23 @@ func (s *Service) earlierDesktopLines(ctx context.Context, tenantID, userID, bot
 			continue
 		}
 		content := strings.TrimSpace(msg.Content)
-		if content == "" || content == current {
+		if content == "" {
 			continue
 		}
+		msgs = append(msgs, parsedMsg{role: msg.Role, content: content})
+	}
+	// Only omit the current message itself if it was already appended as the
+	// trailing user turn, rather than deleting every older identical line.
+	if n := len(msgs); n > 0 && current != "" && msgs[n-1].role == "user" && msgs[n-1].content == current {
+		msgs = msgs[:n-1]
+	}
+	lines := make([]string, 0, len(msgs))
+	for _, msg := range msgs {
 		who := "助手"
-		if msg.Role == "user" {
+		if msg.role == "user" {
 			who = "用户"
 		}
+		content := msg.content
 		rs := []rune(content)
 		if len(rs) > 200 {
 			content = string(rs[:200])

@@ -692,6 +692,7 @@ type BotAdmission struct {
 	// Instruction is the work order Intake wrote. The GUI stores it on the
 	// timer it shows, so a follow-up is not saved as the raw sentence alone.
 	Instruction string
+	Persona     string
 	Schedule    *DesktopSchedule
 	// Joined: a continuation of a handoff another post already continued.
 	// It has no turn of its own; RunID, when set, is that other post's run.
@@ -927,27 +928,36 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 	haveToken := false
 	if !hubStartedTurn(clientMessageID) && desktopCanonicalContinue(botID, continueSession) == "" {
 		if sticky, replay := s.peekDesktopRouteState(tenantID, userID, botID, clientMessageID); !replay {
-			step := time.Now()
-			var routeErr error
-			if f, tk, err := s.ownerTokenOn(ctx, tenantID, userID, botNode); err == nil {
-				fresh, token, haveToken = f, tk, true
-				route, routeErr = s.routeDesktopMessage(ctx, tenantID, userID, &fresh, &token, instanceID, botID, content, sticky, noDesktop)
+			// Skip the extra LLM thread-routing round-trip when there is no
+			// sticky thread and the message is locally recognizable as small
+			// talk or a status question; intake will settle it directly.
+			_, isSmallTalk := desktopbot.DetectSmallTalk(content)
+			_, isStatusQ := desktopbot.DetectStatusQuestion(content)
+			if sticky == "" && (isSmallTalk || isStatusQ) {
+				route = desktopRoute{Session: botID, Via: "main"}
 			} else {
-				routeErr = err
-			}
-			if admission, offlineErr, parked := s.nodeOfflineAdmission(ctx, admit, tenantID, userID, botID, botNode, clientMessageID, content, phase, continueSession, continues, routeErr); parked || offlineErr != nil {
-				traceBot(botID, "route_done", offlineErr, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
-				if parked {
-					return admission, nil
+				step := time.Now()
+				var routeErr error
+				if f, tk, err := s.ownerTokenOn(ctx, tenantID, userID, botNode); err == nil {
+					fresh, token, haveToken = f, tk, true
+					route, routeErr = s.routeDesktopMessage(ctx, tenantID, userID, &fresh, &token, instanceID, botID, content, sticky, noDesktop)
+				} else {
+					routeErr = err
 				}
-				return BotAdmission{}, offlineErr
-			}
-			if !haveToken && sticky != "" {
-				route = desktopRoute{Session: sticky, Via: "sticky"}
-			}
-			traceBot(botID, "route_done", nil, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
-			if route.Via == "content" && desktopSessionIsThread(botID, route.Session) {
-				continueSession = route.Session
+				if admission, offlineErr, parked := s.nodeOfflineAdmission(ctx, admit, tenantID, userID, botID, botNode, clientMessageID, content, phase, continueSession, continues, routeErr); parked || offlineErr != nil {
+					traceBot(botID, "route_done", offlineErr, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
+					if parked {
+						return admission, nil
+					}
+					return BotAdmission{}, offlineErr
+				}
+				if !haveToken && sticky != "" {
+					route = desktopRoute{Session: sticky, Via: "sticky"}
+				}
+				traceBot(botID, "route_done", nil, "via", route.Via, "dur_ms", traceMS(time.Since(step)))
+				if route.Via == "content" && desktopSessionIsThread(botID, route.Session) {
+					continueSession = route.Session
+				}
 			}
 		}
 	}
@@ -962,6 +972,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			ClientMessageID: clientMessageID, ContinueSession: continueSession,
 			Action: action, Admit: admit, NoDesktop: noDesktop, NodeID: botNode,
 			AskRun:   desktopAskRunOf(ctx),
+			Rec:      &rec,
 			TokenRec: &fresh, Token: &token, HaveToken: haveToken,
 		})
 		if steerErr != nil {

@@ -1935,8 +1935,10 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 			PromptProfile:   promptProfile,
 			ManagedSemantic: managedSemantic,
 		},
-		MemoryStore:      c.memory,
-		SSHHostLister:    c.configuredSSHHosts,
+		MemoryStore:       c.memory,
+		MemoryOwnerID:     c.memoryOwner(),
+		MemoryStrictOwner: strings.TrimSpace(c.botID) != "",
+		SSHHostLister:     c.configuredSSHHosts,
 		HasKnowledgeBase: c.knowledgeStore != nil,
 		UserProfileSection: func() string {
 			return profile.PromptSection()
@@ -2005,7 +2007,10 @@ Specified IM file delivery:
 		prompt = desktopbot.PinWorthSayingFor(prompt, c.botHasNoDesktop())
 		prompt = desktopbot.PinRecurringWork(prompt)
 	}
-	prompt = c.pinDesktopSystemPrompt(prompt)
+	prompt, memSnap := c.pinDesktopSystemPromptAndMemory(prompt)
+	if memSnap != "" && !strings.Contains(prompt, memSnap) {
+		prompt = strings.TrimSpace(prompt + "\n\n" + memSnap)
+	}
 	if section := c.onlineHelpPromptSection(); section != "" {
 		prompt = strings.TrimSpace(prompt + "\n\n" + section)
 	}
@@ -2016,8 +2021,13 @@ Specified IM file delivery:
 // the first message for one desktop-bot conversation. A later turn that
 // rebuilds different bytes still sends the pinned system text.
 func (c *coreAgentCallbacks) pinDesktopSystemPrompt(prompt string) string {
+	system, _ := c.pinDesktopSystemPromptAndMemory(prompt)
+	return system
+}
+
+func (c *coreAgentCallbacks) pinDesktopSystemPromptAndMemory(prompt string) (string, string) {
 	if !c.promptPrefixActive() {
-		return prompt
+		return prompt, ""
 	}
 	first, history := agent.PromptHistoryText(c.history, c.userText)
 	decision := agent.PrepareConversationPrefix(c.promptPrefixMeta(), agent.PromptPrefixInput{
@@ -2032,7 +2042,7 @@ func (c *coreAgentCallbacks) pinDesktopSystemPrompt(prompt string) string {
 		ProvideFirst:   true,
 		ProvideHistory: true,
 	})
-	return decision.Send.System
+	return decision.Send.System, strings.TrimSpace(decision.Send.MemorySnapshot)
 }
 
 func (c *coreAgentCallbacks) promptPrefixActive() bool {
@@ -2047,6 +2057,26 @@ func (c *coreAgentCallbacks) promptPrefixMeta() agent.PromptPrefixMeta {
 			mode = "none"
 		}
 	}
+	if c.lastPromptProfile.IsLight() {
+		if mode == "" {
+			mode = "light"
+		} else {
+			mode += ":light"
+		}
+	} else if c.forceFullPrompt {
+		if mode == "" {
+			mode = "full"
+		} else {
+			mode += ":full"
+		}
+	}
+	if fp := c.botStyleFingerprint(); fp != "" {
+		if mode == "" {
+			mode = "style:" + fp
+		} else {
+			mode += ":style:" + fp
+		}
+	}
 	return agent.PromptPrefixMeta{
 		ConversationID: c.session.ID,
 		BotID:          c.botID,
@@ -2054,6 +2084,28 @@ func (c *coreAgentCallbacks) promptPrefixMeta() agent.PromptPrefixMeta {
 		Model:          c.llmCfg.Model,
 		DesktopMode:    mode,
 	}
+}
+
+func (c *coreAgentCallbacks) botStyleFingerprint() string {
+	if c == nil {
+		return ""
+	}
+	var soul, mem, parts string
+	if c.messageMetadata != nil {
+		soul = strings.TrimSpace(c.messageMetadata["bot_style_soul"])
+		mem = strings.TrimSpace(c.messageMetadata["bot_style_memory"])
+		parts = strings.TrimSpace(c.messageMetadata["bot_style_parts"])
+	}
+	if soul == "" && mem == "" && parts == "" && c.instance.Metadata != nil {
+		soul = strings.TrimSpace(c.instance.Metadata["hub_bot_style_soul"])
+		mem = strings.TrimSpace(c.instance.Metadata["hub_bot_style_memory"])
+		parts = strings.TrimSpace(c.instance.Metadata["hub_bot_style_parts"])
+	}
+	if soul == "" && mem == "" && parts == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(soul + "\x00" + mem + "\x00" + parts))
+	return fmt.Sprintf("%x", sum[:4])
 }
 
 func (c *coreAgentCallbacks) promptMemorySnapshot() string {
@@ -2069,6 +2121,7 @@ func (c *coreAgentCallbacks) promptMemorySnapshot() string {
 	owner := c.memoryOwner()
 	book := memory.DesktopBook(owner)
 	book.SeedFromStore(c.memory, owner)
+	book.SyncFromStore(c.memory, owner)
 	return book.Excerpt()
 }
 
@@ -2107,6 +2160,10 @@ func (c *coreAgentCallbacks) desktopMemoryCall(name string, args map[string]inte
 		}
 	}
 	book := memory.DesktopBook(owner)
+	if c != nil && c.memory != nil {
+		book.SeedFromStore(c.memory, owner)
+		book.SyncFromStore(c.memory, owner)
+	}
 	if helper {
 		book = book.Helper(helperID)
 	}
@@ -2116,14 +2173,16 @@ func (c *coreAgentCallbacks) desktopMemoryCall(name string, args map[string]inte
 // PinModelTools implements agent.PromptToolPinner. Desktop-bot conversations
 // send the tool JSON pinned at the first request. A mid-conversation MCP
 // change is reported and does not replace that JSON.
+// Managed semantic turns issue per-turn opaque grant names that cannot be
+// reused across turns, so pinning is bypassed for them.
 func (c *coreAgentCallbacks) PinModelTools(tools []map[string]interface{}) []map[string]interface{} {
 	if c.onlineHelpEmployee() {
 		tools = filterOnlineHelpToolDefinitions(tools)
 	}
-	if !c.promptPrefixActive() {
+	if !c.promptPrefixActive() || c.dynamicSemanticManaged {
 		return tools
 	}
-	tools = memory.SwapDesktopMemoryTools(tools)
+	tools = memory.SwapBotMemoryTools(tools)
 	decision := agent.PrepareConversationPrefix(c.promptPrefixMeta(), agent.PromptPrefixInput{
 		Segments:     agent.PromptPrefixSegments{Tools: agent.CanonicalToolJSON(tools)},
 		ProvideTools: true,
@@ -2227,6 +2286,8 @@ func coreToolReadsOnly(name string) bool {
 		"list_directory", "list_dir", "glob", "ripgrep", "grep", "search_files", "session_search",
 		"web_search", "web_fetch",
 		"knowledge_search", "knowledge_image_search", "knowledge_context_pack", "knowledge_export",
+		"knowledge_list_sources", "knowledge_source_detail", "knowledge_stats",
+		"knowledge_list_source_labels", "knowledge_list_import_batches", "knowledge_list_import_items",
 		"memory_search":
 		return true
 	default:
@@ -3445,11 +3506,11 @@ func (c *coreAgentCallbacks) desktopBotKeepsLoggedInBrowser() bool {
 
 func desktopLeavesLoggedInBrowser(name string) bool {
 	switch strings.TrimSpace(name) {
-	case "web_fetch", "web_search", "download_file", "knowledge_save_url", "open", "browser", "computer_use":
+	case "web_fetch", "web_search", "download_file", "knowledge_save_url", "knowledge_save_urls", "open", "browser", "computer_use":
 		return true
 	}
 	switch coretool.SemanticModelFunctionName(name) {
-	case "web_fetch", "web_search", "download_file", "open", "browser", "computer_use":
+	case "web_fetch", "web_search", "download_file", "knowledge_save_url", "knowledge_save_urls", "open", "browser", "computer_use":
 		return true
 	}
 	return false

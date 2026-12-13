@@ -17,7 +17,10 @@ var mbotHarness = {
   roomMessage: null,
   sendCodeBody: null,
   nextMessageStatus: 0,
-  nextConversationStatus: 0
+  nextConversationStatus: 0,
+  nextConversationFails: 0,
+  nextConversationSave: null,
+  overview: null
 };
 
 function PromiseSync(executor) {
@@ -183,6 +186,7 @@ function mbotMakeEl(tag) {
   el.getBoundingClientRect = function () {
     return { left: 0, top: 0, width: el.width || 0, height: el.height || 0 };
   };
+  el.focus = function () { el._focused = true; };
   return el;
 }
 
@@ -213,7 +217,10 @@ this.localStorage = {
 };
 this.location = { href: "https://hub.example/mbot", reload: function () {} };
 this.innerWidth = 1400;
-this.addEventListener = function () {};
+this.windowListeners = {};
+this.addEventListener = function (type, fn) {
+  (this.windowListeners[type] || (this.windowListeners[type] = [])).push(fn);
+};
 
 function AbortController() { this.signal = { aborted: false, _ls: [] }; }
 AbortController.prototype.abort = function () {
@@ -257,7 +264,15 @@ function mbotAnswer(rec) {
     }
     return { status: 200, data: { rooms: false } };
   }
+  if (method === "GET" && url.indexOf("/api/v1/bots/overview") >= 0) {
+    return { status: 200, data: mbotHarness.overview || { head: 0, items: [] } };
+  }
   if (url.indexOf("/conversation") >= 0) {
+    if (method === "POST" && mbotHarness.nextConversationSave) {
+      var scriptedSave = mbotHarness.nextConversationSave;
+      mbotHarness.nextConversationSave = null;
+      return scriptedSave;
+    }
     if (mbotHarness.nextConversationStatus) {
       var scriptedConvStatus = mbotHarness.nextConversationStatus;
       mbotHarness.nextConversationStatus = 0;
@@ -348,6 +363,10 @@ function mbotResponse(payload) {
 }
 this.fetch = function (url, options) {
   options = options || {};
+  if (mbotHarness.nextConversationFails && String(url).indexOf("/conversation") >= 0) {
+    mbotHarness.nextConversationFails = 0;
+    return new PromiseSync(function (_, reject) { reject(new Error("network down")); });
+  }
   var body = null;
   if (options.body) {
     try { body = JSON.parse(options.body); } catch (err) { body = options.body; }
@@ -429,9 +448,31 @@ function mbotClick(el) {
     list[i]({ preventDefault: function () {}, target: el, offsetX: 8, offsetY: 9 });
   }
 }
-function mbotKey(key) {
+function mbotKey(key, mods) {
+  mods = mods || {};
   var list = (document._listeners && document._listeners.keydown) || [];
-  for (var i = 0; i < list.length; i++) list[i]({ key: key });
+  for (var i = 0; i < list.length; i++) {
+    list[i]({
+      key: key,
+      ctrlKey: !!mods.ctrlKey,
+      metaKey: !!mods.metaKey,
+      altKey: !!mods.altKey,
+      shiftKey: !!mods.shiftKey,
+      target: mods.target || null,
+      preventDefault: function () {},
+      stopImmediatePropagation: function () {}
+    });
+  }
+}
+function mbotBotRow(id) {
+  return mbotFind(document.getElementById("bot-rows"), function (el) {
+    return el.dataset && el.dataset.botId === id;
+  }, "bot row " + id);
+}
+function mbotSelectedRow() {
+  return mbotFind(document.getElementById("bot-rows"), function (el) {
+    return el.classList && el.classList.contains("is-selected");
+  }, "selected row");
 }
 function mbotSubmit(el) {
   var list = (el._listeners && el._listeners.submit) || [];
@@ -1013,7 +1054,8 @@ var askSends = mbotHarness.calls.filter(function (call) {
 });
 if (askSends.length !== 2 || !askSends[1].body || askSends[1].body.content !== "甲") throw new Error("ask send " + JSON.stringify(askSends));
 var askPatches = mbotHarness.calls.filter(function (call) {
-  return call.method === "POST" && call.url === "/api/v1/bots/conversation";
+  return call.method === "POST" && call.url === "/api/v1/bots/conversation" &&
+    call.body && call.body.entries && call.body.entries[0] && call.body.entries[0].patch === true;
 });
 if (askPatches.length !== 1) throw new Error("ask patch count " + askPatches.length);
 var askEntry = askPatches[0].body && askPatches[0].body.entries && askPatches[0].body.entries[0];
@@ -1196,6 +1238,56 @@ var linuxRow = mbotFind(document.getElementById("bot-rows"), function (el) { ret
 if (!linuxRow.classList.contains("is-unread")) throw new Error("the unread mark is missing");
 document.hasFocus = function () { return true; };
 
+// ---------- The message goes into the shared journal, so the other
+//            clients of this person see it too ----------
+mbotHarness.nextMessageStatus = 0;
+document.getElementById("composer-text").value = "写进共享日志的那条";
+mbotSubmit(document.getElementById("composer"));
+var journalWrites = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/conversation" &&
+    call.body && call.body.entries && call.body.entries[0] && call.body.entries[0].patch !== true;
+});
+if (!journalWrites.length) throw new Error("the message was not written to the shared journal");
+var journalEntry = journalWrites[journalWrites.length - 1].body.entries[0];
+if (journalWrites[journalWrites.length - 1].body.client_id !== "mbot") throw new Error("journal client id");
+if (!journalEntry || journalEntry.kind !== "message" || journalEntry.bot_id !== "linux-1") throw new Error("journal entry " + JSON.stringify(journalEntry));
+if (!journalEntry.data || journalEntry.data.role !== "user" || journalEntry.data.content !== "写进共享日志的那条") throw new Error("journal data " + JSON.stringify(journalEntry.data));
+var dispatched = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/messages";
+});
+var dispatchedID = dispatched[dispatched.length - 1].body.client_message_id;
+if (!dispatchedID || journalEntry.id !== dispatchedID) throw new Error("the journal id and the turn id differ " + journalEntry.id + " / " + dispatchedID);
+// The journal copy lands on the bubble that is already here: one line, not two.
+var journalBubbles = 0;
+var threadKids2 = document.getElementById("thread").children || [];
+for (var jb = 0; jb < threadKids2.length; jb++) {
+  if (threadKids2[jb].textContent.indexOf("写进共享日志的那条") >= 0) journalBubbles++;
+}
+if (journalBubbles !== 1) throw new Error("the message shows twice " + journalBubbles);
+mbotHarness.nextConversation = { entries: [{ id: dispatchedID, bot_id: "linux-1", kind: "message", at: "2026-12-13T07:30:00Z", data: { role: "user", content: "写进共享日志的那条" } }], next: 50 };
+var journalPoll = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+journalPoll[journalPoll.length - 1].fn();
+var journalBubbles2 = 0;
+var threadKids3 = document.getElementById("thread").children || [];
+for (var jc = 0; jc < threadKids3.length; jc++) {
+  if (threadKids3[jc].textContent.indexOf("写进共享日志的那条") >= 0) journalBubbles2++;
+}
+if (journalBubbles2 !== 1) throw new Error("the journal copy made a second bubble " + journalBubbles2);
+
+// ---------- Coming back to the window clears the unread mark ----------
+document.hasFocus = function () { return false; };
+mbotHarness.nextConversation = { entries: [{ id: "unread-2", kind: "message", data: { role: "assistant", content: "你不在时来的第二条" } }], next: 60 };
+var focusPoll = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+if (!focusPoll.length) throw new Error("the conversation poll is not running");
+focusPoll[focusPoll.length - 1].fn();
+var linuxRow2 = mbotFind(document.getElementById("bot-rows"), function (el) { return el.dataset && el.dataset.botId === "linux-1"; }, "linux row");
+if (!linuxRow2.classList.contains("is-unread")) throw new Error("the unread mark is missing");
+document.hasFocus = function () { return true; };
+var focusHandlers = window.windowListeners.focus || [];
+if (!focusHandlers.length) throw new Error("the page does not watch for the window coming back");
+for (var fh = 0; fh < focusHandlers.length; fh++) focusHandlers[fh]();
+if (linuxRow2.classList.contains("is-unread")) throw new Error("the unread mark stayed after the window came back");
+
 // ---------- A message that did not arrive says so, and can be sent again ----------
 var sendsBeforeFailure = mbotHarness.calls.filter(function (call) {
   return call.method === "POST" && call.url === "/api/v1/bots/linux-1/messages";
@@ -1217,6 +1309,36 @@ var chatRetries = mbotHarness.calls.filter(function (call) {
 });
 if (chatRetries.length !== sendsBeforeFailure + 2) throw new Error("the retry did not send again " + chatRetries.length);
 
+// ---------- The hub stopped answering: back off, and say so ----------
+if (!document.getElementById("chat-offline").classList.contains("hidden")) throw new Error("the offline notice was on before anything failed");
+mbotHarness.nextConversationFails = 1;
+var poll400 = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+if (!poll400.length) throw new Error("the conversation poll is not running");
+poll400[poll400.length - 1].fn();
+var poll800 = mbotHarness.timers.filter(function (timer) { return timer.ms === 800; });
+if (!poll800.length) throw new Error("the poll did not back off after one failure");
+mbotHarness.nextConversationFails = 1;
+poll800[poll800.length - 1].fn();
+var poll1600 = mbotHarness.timers.filter(function (timer) { return timer.ms === 1600; });
+if (!poll1600.length) throw new Error("the poll did not keep backing off");
+if (document.getElementById("chat-offline").classList.contains("hidden")) throw new Error("the offline notice is missing");
+poll1600[poll1600.length - 1].fn();
+var pollBack = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+if (!pollBack.length) throw new Error("the poll did not come back to its normal pace");
+if (!document.getElementById("chat-offline").classList.contains("hidden")) throw new Error("the offline notice stayed after the hub answered again");
+
+// ---------- A new message does not drag the reader back to the bottom ----------
+var chatThread = document.getElementById("thread");
+chatThread.clientHeight = 100;
+chatThread.scrollHeight = 500;
+chatThread.scrollTop = 100;
+mbotHarness.nextConversation = { entries: [{ id: "far-2", kind: "message", data: { role: "assistant", content: "远处来的新消息" } }], next: 40 };
+var pollTimers2 = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
+if (!pollTimers2.length) throw new Error("the conversation poll is not running");
+pollTimers2[pollTimers2.length - 1].fn();
+if (chatThread.scrollTop !== 100) throw new Error("the reader was dragged to the bottom " + chatThread.scrollTop);
+if (chatThread.textContent.indexOf("远处来的新消息") < 0) throw new Error("the new message is missing");
+
 // ---------- A session that expired goes back to the login card ----------
 mbotHarness.nextConversationStatus = 401;
 var expiredTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 400; });
@@ -1226,4 +1348,146 @@ if (document.getElementById("screen-contact").classList.contains("hidden")) thro
 if (document.getElementById("login-error").textContent.indexOf("过期") < 0) {
   throw new Error("the expired session is not explained " + document.getElementById("login-error").textContent);
 }
+if (!document.getElementById("app").classList.contains("hidden")) throw new Error("the expired session left the workbench on screen");
+var expiryReleases = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.body && call.body.release === true;
+});
+if (!expiryReleases.length) throw new Error("the expired session kept the desktop watch");
+// ---------- A login request that never answers must not freeze the page ----------
+mbotHarness.defer = function (rec) { return rec.url.indexOf("/send-code") >= 0; };
+document.getElementById("mbot-contact").value = "watchdog@example.com";
+mbotSubmit(document.getElementById("login-card"));
+var watchdog = mbotHarness.timers.filter(function (timer) { return timer.ms === 20000; });
+if (!watchdog.length) throw new Error("the login has no watchdog");
+watchdog[watchdog.length - 1].fn();
+if (document.getElementById("login-next").disabled) throw new Error("the watchdog did not release the button");
+if (document.getElementById("login-error").textContent.indexOf("网络") < 0) {
+  throw new Error("the watchdog did not explain itself " + document.getElementById("login-error").textContent);
+}
+mbotHarness.defer = null;
+
+
+// ---------- The robot list shows what every robot last said, and marks
+//            the ones the person has not read ----------
+// The session expired above and the page went back to the login card, so
+// sign in again before testing the workbench.
+mbotHarness.defer = null;
+mbotHarness.authBody = { status: 200, data: { ok: true } };
+document.getElementById("mbot-contact").value = "back@example.com";
+mbotSubmit(document.getElementById("login-card"));
+document.getElementById("mbot-code").value = "123456";
+mbotSubmit(document.getElementById("login-card"));
+mbotById["composer-text"].tagName = "TEXTAREA";
+mbotById["room-text"].tagName = "TEXTAREA";
+mbotById["bot-search"].tagName = "INPUT";
+mbotClick(mbotBotRow("linux-1"));
+mbotHarness.overview = {
+  head: 40,
+  items: [
+    { bot_id: "linux-1", seq: 12, at: "2026-12-13T07:00:00Z", role: "assistant", text: "机器人最后说的那句" },
+    { bot_id: "phone-1", seq: 13, at: "2026-12-13T07:01:00Z", role: "user", text: "本人最后说的那句" }
+  ]
+};
+var overviewTimers = mbotHarness.timers.filter(function (timer) { return timer.ms === 2000; });
+if (!overviewTimers.length) throw new Error("the overview poll is not running");
+overviewTimers[overviewTimers.length - 1].fn();
+var linuxRow = mbotBotRow("linux-1");
+var phoneRow = mbotBotRow("phone-1");
+if (linuxRow.textContent.indexOf("机器人最后说的那句") < 0) throw new Error("the preview is missing " + linuxRow.textContent);
+if (phoneRow.textContent.indexOf("我：本人最后说的那句") < 0) throw new Error("the own preview is not marked " + phoneRow.textContent);
+if (String(linuxRow.getAttribute("aria-label")).indexOf("机器人最后说的那句") < 0) {
+  throw new Error("the preview is not read out " + linuxRow.getAttribute("aria-label"));
+}
+if (linuxRow.classList.contains("is-unread")) throw new Error("the robot in front was marked unread");
+if (!phoneRow.classList.contains("is-unread")) throw new Error("the other robot was not marked unread");
+// Opening the robot clears its mark: what is in front has been read.
+mbotClick(mbotBotRow("phone-1"));
+if (mbotBotRow("phone-1").classList.contains("is-unread")) throw new Error("the unread mark stayed on the opened robot");
+
+// ---------- The group chat completes the names you can @ ----------
+mbotHarness.roomList = [{ id: "r-mention", name: "点名群", members: ["linux-1", "phone-1"] }];
+mbotHarness.said = [];
+mbotClick(document.getElementById("open-rooms"));
+mbotClick(mbotFind(document.getElementById("room-list"), function (el) { return el.tagName === "button" && el.textContent === "点名群"; }, "点名群"));
+var mentionField = document.getElementById("room-text");
+mentionField.value = "@手";
+var mentionInputs = mentionField._listeners.input || [];
+if (!mentionInputs.length) throw new Error("the room composer does not watch for typing");
+mentionInputs[0]({ target: mentionField });
+var mentionBox = document.getElementById("room-mentions");
+if (mentionBox.classList.contains("hidden")) throw new Error("the mention list stayed hidden");
+if (mentionBox.textContent.indexOf("手机") < 0) throw new Error("the mention list is empty " + mentionBox.textContent);
+if (mentionBox.textContent.indexOf("Linux机") >= 0) throw new Error("the mention list ignored the prefix " + mentionBox.textContent);
+mbotClick(mbotFind(mentionBox, function (el) { return el.tagName === "button" && el.textContent === "手机"; }, "手机"));
+if (mentionField.value !== "@手机 ") throw new Error("the mention was not inserted: " + mentionField.value);
+if (!mentionBox.classList.contains("hidden")) throw new Error("the mention list stayed open");
+mbotKey("Escape");
+mbotKey("Escape");
+
+// ---------- A message of your own can be edited and taken back ----------
+mbotClick(mbotBotRow("linux-1"));
+document.getElementById("composer-text").value = "可以改的那条";
+mbotSubmit(document.getElementById("composer"));
+var ownBubble = mbotFind(document.getElementById("thread"), function (el) {
+  return el.classList && el.classList.contains("mine") && el.textContent.indexOf("可以改的那条") >= 0;
+}, "own bubble");
+mbotClick(mbotFind(ownBubble, function (el) { return el.tagName === "button" && el.textContent === "⋯"; }, "message actions"));
+var messageMenu = mbotFind(ownBubble, function (el) { return el.classList && el.classList.contains("msg-menu"); }, "message menu");
+mbotClick(mbotFind(messageMenu, function (el) { return el.tagName === "button" && el.textContent === "编辑"; }, "edit"));
+var editor = mbotFind(ownBubble, function (el) { return el.classList && el.classList.contains("msg-edit"); }, "editor");
+var editField = mbotFind(editor, function (el) { return el.tagName === "textarea"; }, "edit field");
+editField.value = "改过的那条";
+mbotClick(mbotFind(editor, function (el) { return el.tagName === "button" && el.textContent === "保存"; }, "save"));
+var editWrites = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/conversation" &&
+    call.body && call.body.entries && call.body.entries[0] && call.body.entries[0].patch !== true &&
+    call.body.entries[0].data && call.body.entries[0].data.content === "改过的那条";
+});
+if (editWrites.length !== 1) throw new Error("the edit was not written " + editWrites.length);
+if (editWrites[0].body.client_id !== "mbot") throw new Error("the edit client id");
+if (ownBubble.textContent.indexOf("改过的那条") < 0) throw new Error("the edited text is not on screen " + ownBubble.textContent);
+mbotClick(mbotFind(ownBubble, function (el) { return el.tagName === "button" && el.textContent === "⋯"; }, "message actions again"));
+var retractMenu = mbotFind(ownBubble, function (el) { return el.classList && el.classList.contains("msg-menu"); }, "message menu again");
+mbotHarness.nextConversationSave = { status: 200, data: { head: 70, assigned: [{ bot_id: "linux-1", id: "x", seq: 70, created_seq: 70 }] } };
+mbotClick(mbotFind(retractMenu, function (el) { return el.tagName === "button" && el.textContent === "撤回"; }, "retract"));
+var retracts = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/conversation" &&
+    call.body && call.body.entries && call.body.entries[0] && call.body.entries[0].patch === true &&
+    call.body.entries[0].data && call.body.entries[0].data.retracted === true;
+});
+if (retracts.length !== 1) throw new Error("the retract was not written " + retracts.length);
+if (ownBubble.textContent.indexOf("（已撤回）") < 0) throw new Error("the message is not marked as taken back " + ownBubble.textContent);
+if (ownBubble.textContent.indexOf("改过的那条") >= 0) throw new Error("the taken back text is still on screen");
+
+// ---------- The shortcuts ----------
+mbotKey("/", { ctrlKey: true });
+var shortcutPanel = document.getElementById("shortcuts");
+if (shortcutPanel.classList.contains("hidden")) throw new Error("the shortcut panel stayed hidden");
+if (document.getElementById("shortcut-list").textContent.indexOf("搜索机器人") < 0) throw new Error("the shortcut list is empty");
+mbotKey("Escape");
+if (!shortcutPanel.classList.contains("hidden")) throw new Error("the shortcut panel stayed open");
+document.getElementById("bot-search")._focused = false;
+mbotKey("k", { ctrlKey: true });
+if (!document.getElementById("bot-search")._focused) throw new Error("the shortcut did not focus the search");
+document.getElementById("bot-search")._focused = false;
+mbotKey("/");
+if (!document.getElementById("bot-search")._focused) throw new Error("the slash did not focus the search");
+document.getElementById("bot-search")._focused = false;
+mbotKey("/", { target: document.getElementById("composer-text") });
+if (document.getElementById("bot-search")._focused) throw new Error("the slash stole the keystroke");
+document.getElementById("composer-text").value = "快捷键发出去的那条";
+var sendsBeforeShortcut = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/messages";
+}).length;
+mbotKey("Enter", { ctrlKey: true });
+var sendsAfterShortcut = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/messages";
+}).length;
+if (sendsAfterShortcut !== sendsBeforeShortcut + 1) throw new Error("the shortcut did not send " + sendsAfterShortcut);
+if (document.getElementById("composer-text").value !== "") throw new Error("the composer kept the text");
+var selectedBefore = mbotSelectedRow().dataset.botId;
+mbotKey("ArrowDown", { altKey: true });
+var selectedAfter = mbotSelectedRow().dataset.botId;
+if (selectedAfter === selectedBefore) throw new Error("the shortcut did not switch the robot " + selectedAfter);
+
 console.log("COMPUTER_APP socket=" + pictureSocket.url + " binaryType=" + pictureSocket.binaryType + " decoded=key drawImage=" + mbotHarness.paintCount + " live=" + canvas.dataset.live + " frameFirst={} frameNext=" + JSON.stringify(phoneFrames[1].body) + " delay=30000 wake=" + wakeCalls[0].url + " body=" + JSON.stringify(wakeCalls[0].body) + " asleep=这台电脑现在没开着");

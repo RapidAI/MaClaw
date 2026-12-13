@@ -194,11 +194,11 @@ kind:
 - stop: the message asks to stop or abandon a running task or open commitment.
 - pause: the message asks to hold a running task or open commitment and resume it later, not to abandon it.
 - continue: the message only asks to keep going on a running task or open commitment and adds no new instruction. Put the number of that running task in run, or the exact id of that commitment in commitment, so the ack can name the work — unless you are asking which one they mean, and then both stay empty.
-- reply: small talk, thanks, or an identity, with no desktop work.
+- reply: small talk, thanks, or an identity, with no desktop or tool work. Do NOT use reply for questions that require searching the user's memory, knowledge base, files, email, web, SSH, databases, or MCP tools — route those to new so the assistant's tools run instead of guessing.
 - ask: a fact only this person knows is missing, so the work cannot start; or which of several running jobs they mean to keep going on, when the earlier messages do not say which.
 - schedule: they want work at a later time or on a repeat, the work should keep happening, or they want that timer stopped. When it should keep happening and names no period, still use schedule and set interval_minutes to a period that fits that work. A job that is finished in one run is not schedule.
 - status: they ask how work is going or what it already produced. Do not invent the answer. A short question that only asks whether something is done is status, even when it names nothing at all ("可以了吗?", "好了吗?", "买好了吗?", "下单了吗?"): it asks about the work that is already running, and running those words as an order would start a second job out of a question. A message that also asks for new work is that new work.
-- new: an independent job the person asked for. A message that asks for no work is reply, and a message you are not sure asks for work is reply too: a message that starts no work is corrected by the next line, while a task that starts by itself cannot be taken back.
+- new: an independent job the person asked for, including any request that needs tools (memory recall/management, knowledge base search/management, web search/fetch, files, email, SSH, MCP, or desktop actions). A message that asks for no work is reply, and a message you are not sure asks for work is reply too: a message that starts no work is corrected by the next line, while a task that starts by itself cannot be taken back.
 
 A complete new work order is new even when it resembles a running task. A different city, recipient, file, product, topic, or other target makes it another order unless the person explicitly corrects or redirects the earlier task (for example 改成/改为/换成/不是/不要, or clear words such as "instead"). Example: while "查询北京天气并生成 PDF" is running, "重庆天气，生成pdf" is kind new with run 0; "改成重庆" or "不要北京，查重庆" is change. When in doubt about the work itself, choose reply: only a message that clearly asks for work is new. When in doubt which running task a message belongs to, kind is new with run 0 and commitment empty. The ack must not say 改成 or 改为 when kind is new.
 
@@ -298,9 +298,9 @@ func IsBotSmallTalkPrompt(system string) bool {
 	return system == botSmallTalkSystem
 }
 
-// botSmallTalkUserPrompt is the person's own words, the shape of them and
-// the identity they keep, so the answer speaks in that voice.
-func botSmallTalkUserPrompt(st desktopbot.SmallTalk, content, persona string) string {
+// botSmallTalkUserPrompt is the person's own words, the shape of them, recent
+// turns, and the identity they keep, so the answer speaks in that voice.
+func botSmallTalkUserPrompt(st desktopbot.SmallTalk, content, persona string, earlier ...string) string {
 	rs := []rune(strings.TrimSpace(content))
 	if len(rs) > 120 {
 		rs = rs[:120]
@@ -308,6 +308,23 @@ func botSmallTalkUserPrompt(st desktopbot.SmallTalk, content, persona string) st
 	prompt := "The person wrote: " + string(rs) + "\nWhat it is: " + st.Category
 	if p := strings.TrimSpace(persona); p != "" {
 		prompt += "\nThe person keeps this identity: " + oneLineRunes(p, 400) + "\nAnswer in that voice."
+	}
+	if len(earlier) > 0 {
+		recent := earlier
+		if len(recent) > 4 {
+			recent = recent[len(recent)-4:]
+		}
+		var b strings.Builder
+		for _, line := range recent {
+			if line = oneLineRunes(line, 160); line != "" {
+				b.WriteString("- ")
+				b.WriteString(line)
+				b.WriteByte('\n')
+			}
+		}
+		if b.Len() > 0 {
+			prompt += "\nRecent conversation context:\n" + b.String()
+		}
 	}
 	return prompt
 }
@@ -319,11 +336,11 @@ func botSmallTalkUserPrompt(st desktopbot.SmallTalk, content, persona string) st
 // The answer is the model's own sentence when the model answers at all;
 // the shared line is what the person reads when it does not. Either way
 // the person gets words, not a work order for their own hello.
-func smallTalkIntake(ctx context.Context, classify BotIntakeClassifier, st desktopbot.SmallTalk, content, persona string) BotIntake {
+func smallTalkIntake(ctx context.Context, classify BotIntakeClassifier, st desktopbot.SmallTalk, content, persona string, earlier ...string) BotIntake {
 	reply := ""
 	if classify != nil && ctx != nil {
 		cctx, cancel := context.WithTimeout(ctx, BotSmallTalkBudget)
-		raw, err := classify(cctx, botSmallTalkSystem, botSmallTalkUserPrompt(st, content, persona))
+		raw, err := classify(cctx, botSmallTalkSystem, botSmallTalkUserPrompt(st, content, persona, earlier...))
 		cancel()
 		if err == nil {
 			reply = parseSmallTalkReply(raw)
@@ -641,6 +658,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	running := liveIntakeRuns(in.Running)
 	commitments, commitmentRuns := s.intakeOpenCommitments(ctx, p, bot)
 	draft := desktopbot.SpecOf(p.TenantID, p.UserID, bot)
+	in.Persona = mergeIntakePersonaWithBotStyle(in.Persona, inst.Metadata)
 	// This message answers a question the bot asked. The reply is a word
 	// ("确认", "继续", "就用这个"), not a work order, so it belongs to the
 	// run that asked and never starts a task of its own.
@@ -662,12 +680,13 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 	// The decision prompt below is the one that timed out in the field:
 	// a greeting waited for it, the wait ran out twice, and the message
 	// came back as a new task with the person's own words as the order
-	// — the bot read "你好" as work. An open spec or an open commitment
-	// is a thread with the person, so the decision prompt stays in
-	// charge there.
-	if draft == "" && len(commitments) == 0 {
+	// — the bot read "你好" as work. Only an open spec or a commitment
+	// explicitly waiting for the user's answer keeps the decision prompt in
+	// charge; background timers and long jobs must not block small talk or
+	// status questions.
+	if draft == "" && pendingAnswerCommitment(commitments) == nil {
 		if st, ok := desktopbot.DetectSmallTalk(content); ok {
-			return smallTalkIntake(ctx, classify, st, content, in.Persona), nil
+			return smallTalkIntake(ctx, classify, st, content, in.Persona, in.Earlier...), nil
 		}
 		// A question about work that is already running asks for no new
 		// work. It is answered with the state of the running tasks, and it
@@ -2793,11 +2812,26 @@ func normalizeBotIntake(in BotIntake, content string, running []BotIntakeRun, co
 		switch kind {
 		case "stop", "pause":
 			return BotIntake{Kind: kind, Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to steer"}
+		case "continue":
+			if cat, bare := desktopbot.DetectBareConfirmation(content); bare && cat == desktopbot.BareConfirmationContinue {
+				return BotIntake{Kind: "continue", Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
+			}
 		}
-		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "no run"}
+		order := strings.TrimSpace(in.Instruction)
+		if order == "" {
+			order = content
+		}
+		return BotIntake{Kind: "new", Instruction: order, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "no run"}
 	}
 	if kind == "continue" && len(running) == 0 && commitmentID == "" {
-		return BotIntake{Kind: "new", Instruction: content, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
+		if cat, bare := desktopbot.DetectBareConfirmation(content); bare && cat == desktopbot.BareConfirmationContinue {
+			return BotIntake{Kind: "continue", Instruction: "", Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
+		}
+		order := strings.TrimSpace(in.Instruction)
+		if order == "" {
+			order = content
+		}
+		return BotIntake{Kind: "new", Instruction: order, Pace: "direct", Phase: "execute", Ack: in.Ack, Reason: "nothing to continue"}
 	}
 	instruction := strings.TrimSpace(in.Instruction)
 	if instruction == "" && (kind == "new" || kind == "supplement" || kind == "change") {
@@ -3072,6 +3106,27 @@ func clipPersona(s string) string {
 		return s
 	}
 	return oneLineRunes(s, 500)
+}
+
+func mergeIntakePersonaWithBotStyle(persona string, meta map[string]string) string {
+	base := strings.TrimSpace(persona)
+	if len(meta) == 0 {
+		return base
+	}
+	var parts []string
+	if base != "" {
+		parts = append(parts, base)
+	}
+	if soul := oneLineRunes(strings.TrimSpace(meta["hub_bot_style_soul"]), 240); soul != "" && !strings.Contains(base, soul) {
+		parts = append(parts, soul)
+	}
+	if mem := oneLineRunes(strings.TrimSpace(meta["hub_bot_style_memory"]), 240); mem != "" && !strings.Contains(base, mem) {
+		parts = append(parts, mem)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return oneLineRunes(strings.Join(parts, "；"), 500)
 }
 
 func atoi(s string) (int, bool) {
