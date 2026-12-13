@@ -904,6 +904,7 @@
     event.preventDefault();
     var text = $("composer-text").value.trim();
     $("composer-text").value = "";
+    resetComposerHeight($("composer-text"));
     sendText(text);
   });
 
@@ -924,6 +925,18 @@
         form.dispatchEvent(new Event("submit", { cancelable: true }));
       }
     });
+    // 随内容长高，封顶仍交给 CSS 的 max-height；发完落回单行。
+    // 替身 DOM 没有 style（也不派发 input），跳过注册。
+    if (textarea.style) {
+      textarea.addEventListener("input", function () {
+        textarea.style.height = "auto";
+        textarea.style.height = Math.min(textarea.scrollHeight, 180) + "px";
+      });
+    }
+  }
+  function resetComposerHeight(textarea) {
+    if (!textarea || !textarea.style) return;
+    textarea.style.height = "";
   }
   bindEnterToSend($("composer-text"), $("composer"));
 
@@ -1811,6 +1824,9 @@
       var item = items[i];
       var button = document.createElement("button");
       button.type = "button";
+      // 宿主是 listbox，子项就得是 option：读屏器才知道选中态在哪一行。
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", i === 0 ? "true" : "false");
       button.className = "mention-item" + (i === 0 ? " is-active" : "");
       button.textContent = item.name;
       button.dataset.mentionId = item.id;
@@ -1831,6 +1847,7 @@
     for (var i = 0; i < kids.length; i++) {
       if (!kids[i].classList) continue;
       kids[i].classList.toggle("is-active", i === mentionState.index);
+      if (kids[i].setAttribute) kids[i].setAttribute("aria-selected", i === mentionState.index ? "true" : "false");
     }
   }
 
@@ -1899,7 +1916,10 @@
       var follow = mbotRoomNearBottom(host);
       host.appendChild(roomBubble(message));
       if (follow) host.scrollTop = host.scrollHeight;
-      if ($("room-text").value.trim() === text) $("room-text").value = "";
+      if ($("room-text").value.trim() === text) {
+        $("room-text").value = "";
+        resetComposerHeight($("room-text"));
+      }
     });
   }
 
@@ -1975,6 +1995,7 @@
     var text = $("composer-text").value.trim();
     if (!text) return;
     $("composer-text").value = "";
+    resetComposerHeight($("composer-text"));
     sendText(text);
   }
 
@@ -2352,6 +2373,7 @@
     if (hasTime) {
       return (dayLabel || "每天") + " " + hhmm;
     }
+    if (dayLabel) return dayLabel;
     if (sc.cron_expr) return sc.cron_expr;
     return "";
   }
@@ -2705,9 +2727,11 @@
         var hits = (res.data && (res.data.results || res.data.items)) || [];
         if (!hits.length) { searchOut.textContent = "没有检索到匹配内容。"; return; }
         hits.forEach(function (h) {
-          var row = document.createElement("div");
           var srcTitle = (h.source && (h.source.title || h.source.name)) || h.node_title || h.card_title || h.title || h.source_title || "";
           var snippet = h.snippet || h.summary || h.claim || h.content || h.text || "";
+          // 标题和正文都空就不画这一行：否则是一行带分隔线的空气。
+          if (!srcTitle && !snippet) return;
+          var row = document.createElement("div");
           row.textContent = srcTitle ? (srcTitle + "：" + snippet) : snippet;
           searchOut.appendChild(row);
         });

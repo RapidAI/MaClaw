@@ -185,7 +185,7 @@ button, .bot-row, .room-row, .settings-item, .tool-btn, .icon-btn {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: linear-gradient(180deg, var(--bg-deep) 0%, var(--bg) 32%);
+  background: linear-gradient(180deg, var(--bg-deep) 0%, var(--bg) 100%);
 }
 .login-card {
   width: min(400px, 100%);
@@ -395,7 +395,8 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   flex: none;
   font-size: 11px;
   font-weight: 600;
-  color: var(--faint);
+  /* 可读文本，不是装饰：faint 在列表底上只有 ~2.9:1，soft 过 AA。 */
+  color: var(--soft);
   letter-spacing: .02em;
 }
 .bot-row.is-selected::after { color: var(--primary); }
@@ -785,6 +786,15 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   justify-content: flex-end;
 }
 .settings-card-actions input { width: 170px; margin-bottom: 0; }
+/* 任务卡的「进行到哪/报错」详情行：独占整行，安静的次级文字。 */
+.settings-card > .settings-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: break-word;
+}
 .settings-card > .settings-row { grid-column: 1 / -1; }
 .settings-rows { display: grid; }
 .settings-rows > div {
