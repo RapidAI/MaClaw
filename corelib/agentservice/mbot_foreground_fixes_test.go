@@ -415,14 +415,34 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 		t.Fatalf("park timer commitment: %v", err)
 	}
 
-	// Save a bot-scoped preference memory (as SaveBotPreference does) so small talk
-	// picks it up on subsequent turns alongside bot style metadata.
-	if _, err := svc.SaveUserMemory(ctx, p, UserMemorySaveInput{
+	// Save bot-scoped preference and instruction memories (with a tag on one) so
+	// we verify both flow into small talk and UpdateUserMemory preserves omitted tags.
+	prefView, err := svc.SaveUserMemory(ctx, p, UserMemorySaveInput{
 		Content:  "每次打招呼都带一点幽默感",
 		Category: "preference",
+		Tags:     []string{"desktop_note", "tone"},
+		BotID:    "bot_st",
+	})
+	if err != nil {
+		t.Fatalf("SaveUserMemory preference: %v", err)
+	}
+	editedView, err := svc.UpdateUserMemory(ctx, p, prefView.ID, UserMemorySaveInput{
+		Content:  "每次打招呼都带一点幽默感，别太客套",
+		Category: "preference",
+		BotID:    "bot_st",
+	})
+	if err != nil {
+		t.Fatalf("UpdateUserMemory nil tags: %v", err)
+	}
+	if len(editedView.Tags) != 2 || editedView.Tags[0] != "desktop_note" {
+		t.Fatalf("UpdateUserMemory with nil Tags wiped existing tags: %+v", editedView.Tags)
+	}
+	if _, err := svc.SaveUserMemory(ctx, p, UserMemorySaveInput{
+		Content:  "回复控制在两句话以内",
+		Category: "instruction",
 		BotID:    "bot_st",
 	}); err != nil {
-		t.Fatalf("SaveUserMemory preference: %v", err)
+		t.Fatalf("SaveUserMemory instruction: %v", err)
 	}
 
 	var gotSystem, gotUser string
@@ -449,6 +469,9 @@ func TestIntakeFastPathNotBlockedByTimerAndPassesEarlierAndStyle(t *testing.T) {
 	}
 	if !strings.Contains(gotUser, "每次打招呼都带一点幽默感") {
 		t.Fatalf("small-talk prompt missing saved preference memory:\n%s", gotUser)
+	}
+	if !strings.Contains(gotUser, "回复控制在两句话以内") {
+		t.Fatalf("small-talk prompt missing saved instruction memory:\n%s", gotUser)
 	}
 	if !strings.Contains(gotUser, "昨天聊到去杭州玩") {
 		t.Fatalf("small-talk prompt missing earlier conversation context:\n%s", gotUser)

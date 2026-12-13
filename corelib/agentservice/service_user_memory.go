@@ -196,19 +196,28 @@ func (s *Service) UpdateUserMemory(ctx context.Context, p Principal, id string, 
 	}
 	defer release()
 	ownerID := userMemoryOwnerID(p, in.BotID)
-	if entry, ok := findMutableMemoryEntry(store, id, ownerID); !ok {
+	entry, ok := findMutableMemoryEntry(store, id, ownerID)
+	if !ok {
 		return nil, ErrRecordNotFound
-	} else if entry.Category.IsProtected() {
+	}
+	if entry.Category.IsProtected() {
 		return nil, fmt.Errorf("protected memory cannot be edited here")
 	}
-	tags, err := cleanMemoryTags(in.Tags)
-	if err != nil {
-		return nil, err
+	var tags []string
+	if in.Tags == nil {
+		// Preserve existing tags (including desktop_note / system tags) when
+		// the caller omits the tags field on an edit (e.g. Web UI content edit).
+		tags = append([]string(nil), entry.Tags...)
+	} else {
+		tags, err = cleanMemoryTags(in.Tags)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if err := store.Update(id, content, category, tags); err != nil {
 		return nil, err
 	}
-	entry, _ := findMutableMemoryEntry(store, id, ownerID)
+	entry, _ = findMutableMemoryEntry(store, id, ownerID)
 	out := userMemoryView(entry, ownerID)
 	return &out, nil
 }

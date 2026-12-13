@@ -2331,11 +2331,18 @@
   }
 
   function formatScheduleTiming(sc) {
-    if (sc.interval_minutes) return "每 " + sc.interval_minutes + " 分钟";
-    if (typeof sc.hour === "number" && typeof sc.minute === "number" && sc.hour >= 0 && sc.minute >= 0) {
-      var hh = (sc.hour < 10 ? "0" : "") + sc.hour;
-      var mm = (sc.minute < 10 ? "0" : "") + sc.minute;
-      return "每天 " + hh + ":" + mm;
+    var weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    var hasTime = typeof sc.hour === "number" && typeof sc.minute === "number" && sc.hour >= 0 && sc.minute >= 0;
+    var hhmm = hasTime ? (((sc.hour < 10 ? "0" : "") + sc.hour) + ":" + ((sc.minute < 10 ? "0" : "") + sc.minute)) : "";
+    var dayLabel = (typeof sc.day_of_week === "number" && sc.day_of_week >= 0 && sc.day_of_week <= 6) ? weekdays[sc.day_of_week] : "";
+    if (sc.interval_minutes) {
+      var when = "每 " + sc.interval_minutes + " 分钟";
+      if (hasTime && (sc.hour !== 0 || sc.minute !== 0)) when += "，从 " + hhmm + " 起";
+      if (dayLabel) when += "，" + dayLabel;
+      return when;
+    }
+    if (hasTime) {
+      return (dayLabel || "每天") + " " + hhmm;
     }
     if (sc.cron_expr) return sc.cron_expr;
     return "";
@@ -2691,7 +2698,9 @@
         if (!hits.length) { searchOut.textContent = "没有检索到匹配内容。"; return; }
         hits.forEach(function (h) {
           var row = document.createElement("div");
-          row.textContent = (h.title || h.source_title || "") + "：" + (h.content || h.snippet || h.text || "");
+          var srcTitle = (h.source && (h.source.title || h.source.name)) || h.node_title || h.card_title || h.title || h.source_title || "";
+          var snippet = h.snippet || h.summary || h.claim || h.content || h.text || "";
+          row.textContent = srcTitle ? (srcTitle + "：" + snippet) : snippet;
           searchOut.appendChild(row);
         });
       }).catch(function () { if (gen === settingsGen) { searchBtn.disabled = false; searchOut.textContent = "检索失败"; } });

@@ -3108,25 +3108,27 @@ func clipPersona(s string) string {
 	return oneLineRunes(s, 500)
 }
 
-// botSavedPreferences reads the bot's own persisted preference memories (saved
-// via SaveBotPreference / /api/v1/memory) so small talk and Intake follow
-// in-conversation tone/persona changes on subsequent turns too.
+// botSavedPreferences reads the bot's own persisted preference and instruction
+// memories (saved via SaveBotPreference / /api/v1/memory) so small talk and
+// Intake follow in-conversation tone/persona changes on subsequent turns too.
 func (s *Service) botSavedPreferences(ctx context.Context, p Principal, botID string) []string {
 	if s == nil || strings.TrimSpace(botID) == "" {
 		return nil
 	}
-	res, err := s.ListUserMemories(ctx, p, UserMemoryListInput{
-		Category: "preference",
-		BotID:    botID,
-		Limit:    6,
-	})
-	if err != nil || res == nil || len(res.Items) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(res.Items))
-	for _, item := range res.Items {
-		if text := oneLineRunes(strings.TrimSpace(item.Content), 160); text != "" {
-			out = append(out, text)
+	var out []string
+	for _, cat := range []string{"preference", "instruction"} {
+		res, err := s.ListUserMemories(ctx, p, UserMemoryListInput{
+			Category: cat,
+			BotID:    botID,
+			Limit:    4,
+		})
+		if err != nil || res == nil || len(res.Items) == 0 {
+			continue
+		}
+		for _, item := range res.Items {
+			if text := oneLineRunes(strings.TrimSpace(item.Content), 160); text != "" {
+				out = append(out, text)
+			}
 		}
 	}
 	return out
