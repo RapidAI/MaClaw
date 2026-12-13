@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -18,6 +19,53 @@ func useTempMultibotState(t *testing.T) string {
 	multibotStatePath = func() string { return path }
 	t.Cleanup(func() { multibotStatePath = old })
 	return path
+}
+
+func TestDesktopNotifyFileHubContextsAreSequentialAndDetachParent(t *testing.T) {
+	parent, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	fileCtx, fileCancel := desktopNotifyFileContext(parent, true)
+	defer fileCancel()
+	if dl, ok := fileCtx.Deadline(); !ok || time.Until(dl) < 10*time.Minute {
+		t.Fatalf("file ctx deadline too short: ok=%v until=%v", ok, time.Until(dl))
+	}
+	time.Sleep(80 * time.Millisecond)
+	if parent.Err() == nil {
+		t.Fatal("parent should have expired")
+	}
+	if fileCtx.Err() != nil {
+		t.Fatalf("file ctx must outlive parent step deadline: %v", fileCtx.Err())
+	}
+	// Hub wait starts after file prep — UploadBudget floor, not leftover of file budget.
+	files := []map[string]any{{"name": "shot.png", "size": int64(800 << 10), "ref": "bf_x"}}
+	hubCtx, hubCancel := desktopNotifyHubContext(parent, files)
+	defer hubCancel()
+	if dl, ok := hubCtx.Deadline(); !ok || time.Until(dl) < desktopNotifyHubFilesFloor-time.Second {
+		t.Fatalf("hub ctx should be ≥floor after files: ok=%v until=%v", ok, time.Until(dl))
+	}
+	if hubCtx.Err() != nil {
+		t.Fatalf("hub ctx must outlive parent: %v", hubCtx.Err())
+	}
+	hubNoFiles, cancelNo := desktopNotifyHubContext(context.Background(), nil)
+	defer cancelNo()
+	if dl, ok := hubNoFiles.Deadline(); !ok || time.Until(dl) > 15*time.Second {
+		t.Fatalf("no-files hub wait should be ~10s, until=%v ok=%v", time.Until(dl), ok)
+	}
+}
+
+func TestDesktopNotifyHubWaitTracksUploadBudget(t *testing.T) {
+	small := desktopNotifyHubWait([]map[string]any{{"size": int64(100)}})
+	if small < desktopNotifyHubFilesFloor {
+		t.Fatalf("small files should keep the %v floor, got %v", desktopNotifyHubFilesFloor, small)
+	}
+	large := desktopNotifyHubWait([]map[string]any{{"size": int64(200 << 20)}})
+	want := desktop.UploadBudget(200 << 20)
+	if large < want {
+		t.Fatalf("200MB wait should follow UploadBudget (%v), got %v", want, large)
+	}
+	if desktopNotifyHubWait(nil) != 10*time.Second {
+		t.Fatalf("no files should wait 10s")
+	}
 }
 
 func TestDesktopNotifyMainPostsReportAndCapsPerRun(t *testing.T) {
@@ -526,6 +574,30 @@ func TestDesktopInboxTextNamesLocalMaterialPaths(t *testing.T) {
 	req := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Instance: inst}}
 	text := desktopInboxText(context.Background(), req)
 	if !strings.Contains(text, "attached=[report.png]") || !strings.Contains(text, "local=[~/素材/主/report-note_local-1.png]") {
+		t.Fatalf("text = %q", text)
+	}
+}
+
+func TestDesktopInboxTextIgnoresSenderPathWithCaiCaiSubstring(t *testing.T) {
+	useTempMultibotState(t)
+	desktopRemoteInbox = func(_ context.Context, body map[string]any) ([]map[string]any, error) {
+		if body["ack"] != nil {
+			return nil, nil
+		}
+		return []map[string]any{{
+			"id": "note_fake", "from": "bot_pub", "kind": "report", "topic": "done", "text": "图",
+			"artifacts": []any{"/home/desktop/素材备份/shot.png"},
+			"files":     []any{map[string]any{"name": "shot.png", "ref": "bf_fake0000000000000000001"}},
+		}}, nil
+	}
+	defer func() { desktopRemoteInbox = nil }()
+	inst := agentservice.Instance{ID: "inst_main", Metadata: map[string]string{"hub_user_id": "alice"}}
+	req := agentruntime.TurnRequest{Input: agentservice.ExecuteRequest{Instance: inst}}
+	text := desktopInboxText(context.Background(), req)
+	if strings.Contains(text, "local=") {
+		t.Fatalf("sender 素材备份 path must not count as local: %q", text)
+	}
+	if !strings.Contains(text, "attached=[shot.png]") || !strings.Contains(text, "on Hub") {
 		t.Fatalf("text = %q", text)
 	}
 }

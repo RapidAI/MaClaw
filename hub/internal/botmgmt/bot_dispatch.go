@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
 )
 
 // Hub's bot dispatcher: the server-side half of main-bot coordination.
@@ -367,8 +369,6 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 	if admit == nil {
 		admit = s.AdmitDesktopMessage
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), dispatchAdmitWait)
-	ctx = withDispatchNotes(ctx, job.noteIDs)
 	var adm BotAdmission
 	var err error
 	if job.kind == "delegate" {
@@ -381,7 +381,7 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		if local := noteLocalMaterialFiles(job.note); len(local) > 0 {
 			job.content = delegateFilesBrief(job.content, local, job.note.Artifacts)
 		} else {
-			fctx, fcancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			fctx, fcancel := context.WithTimeout(context.Background(), mailDeliverBudget(job.note.Files))
 			var files []preparedDelegateFile
 			files, err = s.prepareDelegateFiles(fctx, tenantID, userID, job.targetBot, job.note)
 			fcancel()
@@ -397,11 +397,14 @@ func (s *Service) runDispatchJob(tenantID, userID string, job dispatchJob) (bool
 		// paths in its mailbox and could not open them (hub3 2026-12-13).
 		// Copy best-effort onto this bot's materials folder and name the
 		// local paths in the wake content; a copy miss must not skip the wake.
-		// Own deadline: a multi-megabyte copy must not eat the admit budget.
-		ectx, ecancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		s.enrichWakeWithMailFiles(ectx, tenantID, userID, &job)
-		ecancel()
+		// enrichWakeWithMailFiles sizes its own UploadBudget from the notes
+		// that still need a put (wake jobs do not carry job.note.Files).
+		s.enrichWakeWithMailFiles(context.Background(), tenantID, userID, &job)
 	}
+	// Start the admit clock AFTER file prep. Opening the 3min window before
+	// PreferStore copies left admit already cancelled for multi-minute puts.
+	ctx, cancel := context.WithTimeout(context.Background(), dispatchAdmitWait)
+	ctx = withDispatchNotes(ctx, job.noteIDs)
 	if err == nil {
 		adm, err = admit(ctx, tenantID, userID, job.botID, job.content, "execute", job.key)
 	}
@@ -880,10 +883,18 @@ func botTeamMetadata(rec *record, userID string) string {
 	return strings.Join(lines, "\n")
 }
 
-// dispatchClaimFresh: Hub's own claim lasts as long as one admit may wait.
-// After that (Hub restarted mid-admit) the same key is sent again, which
-// MaClawSrv answers with the run it already started.
+// dispatchClaimHold is how long a Hub-started delegate claim stays exclusive
+// after pick. PreferStore prep can run for UploadBudget(UploadMax) before the
+// admit clock even starts; the old admit-only window (~3.5min) let a Hub
+// restart mid-copy re-pick the same note and double-admit.
+func dispatchClaimHold() time.Duration {
+	return desktop.UploadBudget(int64(desktop.UploadMax)) + dispatchAdmitWait + 30*time.Second
+}
+
+// dispatchClaimFresh: Hub's own claim lasts through PreferStore prep + one
+// admit. After that (Hub restarted mid-flight) the same key is sent again,
+// which MaClawSrv answers with the run it already started.
 func dispatchClaimFresh(started string, now time.Time) bool {
 	at, err := time.Parse(time.RFC3339, strings.TrimSpace(started))
-	return err == nil && now.Sub(at) < dispatchAdmitWait+30*time.Second
+	return err == nil && now.Sub(at) < dispatchClaimHold()
 }

@@ -1054,6 +1054,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				WaitKind:        desktopQueueWaitMemory,
 				Surface:         queueSurfaceFrom(ctx),
 				Secrets:         desktopSecretBag(ctx),
+				NoteIDs:         dispatchNotes(ctx),
 				Continuation:    continues,
 			})
 			if qerr == nil {
@@ -1091,6 +1092,7 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				Instruction:     content,
 				Ack:             queuedAck,
 				Secrets:         desktopSecretBag(ctx),
+				NoteIDs:         dispatchNotes(ctx),
 				Continuation:    continues,
 			})
 			if qerr == nil {

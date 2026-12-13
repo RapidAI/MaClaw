@@ -300,9 +300,7 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 			}
 			held = false
 			s.mu.Unlock()
-			if local := s.deliverReportMailFiles(tenantID, userID, note); len(local) > 0 {
-				note.Artifacts = local
-			}
+			note = s.afterMailFileDeliver(tenantID, userID, note)
 			return note, nil
 		}
 		if target == "" || target == fromBotID || !botOwned(rec.Bots, userID, target) {
@@ -348,9 +346,7 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 		s.mu.Unlock()
 		// Copy PreferStore attachments before admit/wake so a busy retry
 		// (and the worker brief) already sees ~/素材 paths.
-		if local := s.deliverReportMailFiles(tenantID, userID, note); len(local) > 0 {
-			note.Artifacts = local
-		}
+		note = s.afterMailFileDeliver(tenantID, userID, note)
 		if kind == "delegate" {
 			s.kickDispatch(tenantID, userID)
 		}
@@ -396,14 +392,47 @@ func (s *Service) PostBotCrossTalk(ctx context.Context, tenantID, userID, fromBo
 		}
 		held = false
 		s.mu.Unlock()
-		if local := s.deliverReportMailFiles(tenantID, userID, note); len(local) > 0 {
-			note.Artifacts = local
-		}
+		note = s.afterMailFileDeliver(tenantID, userID, note)
 		s.kickDispatch(tenantID, userID)
 		return note, nil
 	default:
 		return BotCrossNote{}, ErrInvalidInput
 	}
+}
+
+// afterMailFileDeliver copies PreferStore attachments onto the receiver and
+// refreshes Artifacts/Order/Text from the store so the HTTP response matches
+// what kickDispatch and GUI claim will see (rememberReportLocalArtifacts
+// rewrites the brief for delegates).
+func (s *Service) afterMailFileDeliver(tenantID, userID string, note BotCrossNote) BotCrossNote {
+	if len(note.Files) == 0 {
+		return note
+	}
+	local := s.deliverReportMailFiles(tenantID, userID, note)
+	if len(local) == 0 {
+		return note
+	}
+	note.Artifacts = local
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return note
+	}
+	stored := findCrossNote(rec.CrossNotes, note.ID)
+	if stored == nil {
+		return note
+	}
+	// Only adopt store Artifacts/Order when remember already landed the
+	// rewrite. Blindly copying store over `local` undoes a successful put
+	// when remember lagged or deliver short-circuited on an in-memory local
+	// note while the durable row still named sender paths.
+	if noteLocalMaterialFiles(*stored) != nil {
+		note.Artifacts = append([]string(nil), stored.Artifacts...)
+		note.Order = stored.Order
+		note.Text = stored.Text
+	}
+	return note
 }
 
 // Report limits: one bot may send at most reportPerHour reports, and an
@@ -501,6 +530,8 @@ func (s *Service) reportLockedRouting(rec *record, userID, fromBotID string, in 
 	}
 	now := s.now()
 	recent := 0
+	inFiles := cleanMailFiles(in.Files)
+	inFileFP := mailFilesFingerprint(inFiles)
 	for i := len(rec.CrossNotes) - 1; i >= 0; i-- {
 		n := rec.CrossNotes[i]
 		if n.Kind != "report" || n.Owner != userID || n.From != fromBotID {
@@ -511,7 +542,11 @@ func (s *Service) reportLockedRouting(rec *record, userID, fromBotID string, in 
 			continue
 		}
 		age := now.Sub(stamp)
-		if age <= reportDedupe && n.Target == target && n.Topic == topic && n.Text == text && strings.Join(n.Artifacts, ",") == strings.Join(artifacts, ",") {
+		// Artifacts may already be ~/素材 paths after deliverReportMailFiles;
+		// a keyless retry still names the sender paths, so also match Files.
+		sameArts := strings.Join(n.Artifacts, ",") == strings.Join(artifacts, ",")
+		sameFiles := inFileFP != "" && inFileFP == mailFilesFingerprint(n.Files)
+		if age <= reportDedupe && n.Target == target && n.Topic == topic && n.Text == text && (sameArts || sameFiles) {
 			n.Duplicate = true
 			return n, false, nil
 		}
@@ -532,7 +567,7 @@ func (s *Service) reportLockedRouting(rec *record, userID, fromBotID string, in 
 		Topic:     topic,
 		Text:      text,
 		Artifacts: artifacts,
-		Files:     cleanMailFiles(in.Files),
+		Files:     inFiles,
 		RunID:     strings.TrimSpace(in.RunID),
 		ReplyTo:   strings.TrimSpace(in.ReplyTo),
 		CreatedAt: now.UTC().Format(time.RFC3339),
@@ -543,6 +578,26 @@ func (s *Service) reportLockedRouting(rec *record, userID, fromBotID string, in 
 	rec.CrossNotes = capCrossNotes(rec.CrossNotes, *rec, userID)
 	s.requestPeerReviewLocked(rec, userID, note)
 	return note, true, nil
+}
+
+// mailFilesFingerprint identifies Hub-stored attachments by ref or sha so a
+// report retry still dedupes after Artifacts were rewritten to ~/素材 paths.
+func mailFilesFingerprint(files []BotMailFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, f := range files {
+		name := mailFileName(f.Name)
+		if ref := strings.TrimSpace(f.Ref); ref != "" {
+			fmt.Fprintf(&b, "ref:%s/%s;", ref, name)
+			continue
+		}
+		if sha := strings.TrimSpace(f.SHA); len(sha) == 64 {
+			fmt.Fprintf(&b, "sha:%s/%s;", sha, name)
+		}
+	}
+	return b.String()
 }
 
 // assignmentReportRouter names the bot that owns the delegate this report
@@ -604,9 +659,7 @@ func (s *Service) PostBotReportFromInstance(ctx context.Context, tenantID, userI
 	s.mu.Unlock()
 	// Copy before kickDispatch so the wake/inbox already sees ~/素材 paths
 	// (and GUI-owned wakes that skip xwake- still get the bytes).
-	if local := s.deliverReportMailFiles(tenantID, userID, note); len(local) > 0 {
-		note.Artifacts = local
-	}
+	note = s.afterMailFileDeliver(tenantID, userID, note)
 	s.kickDispatch(tenantID, userID)
 	return note, nil
 }
@@ -703,8 +756,12 @@ func (s *Service) ClaimBotCrossStart(ctx context.Context, tenantID, userID, botI
 		}
 		files := noteLocalMaterialFiles(claimed)
 		if len(files) == 0 {
+			// GUI claim requests carry a short HTTP deadline; PreferStore
+			// copies must not inherit it (same budget as deliverReportMailFiles).
+			fctx, fcancel := context.WithTimeout(context.WithoutCancel(ctx), mailDeliverBudget(claimed.Files))
 			var prepErr error
-			files, prepErr = s.prepareDelegateFiles(ctx, tenantID, userID, target, claimed)
+			files, prepErr = s.prepareDelegateFiles(fctx, tenantID, userID, target, claimed)
+			fcancel()
 			if prepErr != nil {
 				s.clearBotCrossClaim(tenantID, userID, botID, noteID, stamp)
 				return claimed, false, fmt.Errorf("delegated files were not copied to the receiver desktop: %w", prepErr)
@@ -726,8 +783,11 @@ func (s *Service) ClaimBotCrossStart(ctx context.Context, tenantID, userID, botI
 		if len(arts) > 0 {
 			claimed.Artifacts = arts
 		}
+		// Persist Order/Artifacts even if the claim HTTP ctx already expired
+		// during a long PreferStore copy.
+		saveCtx, saveCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		s.mu.Lock()
-		if rec, err := s.loadForUser(ctx, tenantID, userID); err == nil {
+		if rec, err := s.loadForUser(saveCtx, tenantID, userID); err == nil {
 			if stored := findCrossNote(rec.CrossNotes, noteID); stored != nil && stored.Target == botID && stored.StartedAt == stamp && strings.TrimSpace(stored.RunID) == "" {
 				if strings.TrimSpace(stored.Order) != "" {
 					stored.Order = rewritten
@@ -737,10 +797,11 @@ func (s *Service) ClaimBotCrossStart(ctx context.Context, tenantID, userID, botI
 				if len(arts) > 0 {
 					stored.Artifacts = arts
 				}
-				_ = s.save(ctx, tenantID, rec)
+				_ = s.save(saveCtx, tenantID, rec)
 			}
 		}
 		s.mu.Unlock()
+		saveCancel()
 	}
 	return claimed, true, nil
 }

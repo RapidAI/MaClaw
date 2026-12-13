@@ -58,6 +58,33 @@ func botFileOwner(tenant, user string) (string, string) {
 	return store.NormalizeTenantID(tenant), owner
 }
 
+// errBotFileIncomplete is a PreferStore bf_ that is still uploading. Accepting
+// it would hit cleanMailFiles with an empty SHA and silently drop the
+// attachment — the report lands, the bytes do not (hub3 PreferStore path).
+var errBotFileIncomplete = errors.New("the stored file is still uploading")
+
+// botMailFileFromRef resolves a completed PreferStore bf_ into a mailbox
+// attachment. Incomplete uploads are refused so notify/delegate cannot
+// pretend the file was attached.
+func botMailFileFromRef(store *botfiles.Store, tenantID, userID, name, ref string) (botmgmt.BotMailFile, error) {
+	ref = strings.TrimSpace(ref)
+	if store == nil {
+		return botmgmt.BotMailFile{}, botfiles.ErrNotFound
+	}
+	tenant, owner := botFileOwner(tenantID, userID)
+	m, err := store.Lookup(tenant, owner, ref)
+	if err != nil {
+		return botmgmt.BotMailFile{}, err
+	}
+	if !m.Complete || len(m.SHA256) != 64 {
+		return botmgmt.BotMailFile{}, errBotFileIncomplete
+	}
+	if strings.TrimSpace(name) == "" {
+		name = m.Name
+	}
+	return botmgmt.BotMailFile{Name: name, MIME: m.MIME, Size: int(m.Size), SHA: m.SHA256, Ref: m.ID}, nil
+}
+
 func writeBotFileError(w http.ResponseWriter, err error, received int64) {
 	status, code := http.StatusInternalServerError, "BOT_FILE_FAILED"
 	switch {

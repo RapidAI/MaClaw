@@ -130,25 +130,24 @@ func desktopNotifyMain(ctx context.Context, request agentruntime.TurnRequest, ar
 	if direct {
 		body["deliver_if_direct"] = true
 	}
-	files, skipped := desktopNotifyFiles(ctx, fileScope, artifacts)
+	// PreferStore streaming + Hub deliverReportMailFiles can take minutes;
+	// do not inherit a short step/tool deadline (same pattern as screen open).
+	// Budgets are sequential: hub wait starts after files are prepared.
+	fileCtx, fileCancel := desktopNotifyFileContext(ctx, len(artifacts) > 0)
+	defer fileCancel()
+	files, skipped := desktopNotifyFiles(fileCtx, fileScope, artifacts)
 	if len(files) > 0 {
 		body["files"] = files
 	}
 	body["key"] = desktopMessageKey(runKey, kind, fmt.Sprint(body["target"]), text, fmt.Sprint(body["reply_to"]), strings.Join(artifacts, ","))
-	wait := 10 * time.Second
-	if _, ok := body["files"]; ok {
-		// Hub may copy PreferStore attachments onto the receiver desktop
-		// before answering (deliverReportMailFiles, up to ~2 min).
-		wait = 3 * time.Minute
-	}
-	cctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
+	hubCtx, hubCancel := desktopNotifyHubContext(ctx, files)
+	defer hubCancel()
 	var out map[string]any
 	var err error
 	if desktopRemoteNotify != nil {
-		out, err = desktopRemoteNotify(cctx, body)
+		out, err = desktopRemoteNotify(hubCtx, body)
 	} else if client := desktopHubClientFromEnv(); client != nil {
-		out, err = client.Notify(cctx, body)
+		out, err = client.Notify(hubCtx, body)
 	} else {
 		err = fmt.Errorf("Hub is not configured on this server")
 	}
@@ -464,13 +463,15 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 		return "", fmt.Errorf("delegate can carry at most %d files; put the rest into one archive or hand them over in a follow-up", desktopNotifyFilesMax)
 	}
 	var skipped []string
+	var files []map[string]any
+	fileCtx, fileCancel := desktopNotifyFileContext(ctx, len(artifacts) > 0)
+	defer fileCancel()
 	if len(artifacts) > 0 {
 		fileScope := request.Scope
 		if s, _, err := desktopScopeForTurn(request); err == nil {
 			fileScope = s
 		}
-		var files []map[string]any
-		files, skipped = desktopNotifyFiles(ctx, fileScope, artifacts)
+		files, skipped = desktopNotifyFiles(fileCtx, fileScope, artifacts)
 		for i, file := range files {
 			size, _ := file["size"].(int64)
 			if size > int64(desktop.UploadMax) {
@@ -489,20 +490,14 @@ func desktopDelegate(ctx context.Context, request agentruntime.TurnRequest, args
 		desktopNotifyGiveBack(runKey)
 		return "", fmt.Errorf("delegate was not sent because these files could not be attached: %s. Fix the path or make the file readable, then delegate again", strings.Join(skipped, "; "))
 	}
-	wait := 10 * time.Second
-	if _, ok := body["files"]; ok {
-		// Hub copies delegate attachments onto the receiver before admit;
-		// PreferStore uploads plus desktop put can exceed a minute.
-		wait = 3 * time.Minute
-	}
-	cctx, cancel := context.WithTimeout(ctx, wait)
-	defer cancel()
+	hubCtx, hubCancel := desktopNotifyHubContext(ctx, files)
+	defer hubCancel()
 	var out map[string]any
 	var err error
 	if desktopRemoteDelegate != nil {
-		out, err = desktopRemoteDelegate(cctx, body)
+		out, err = desktopRemoteDelegate(hubCtx, body)
 	} else if client := desktopHubClientFromEnv(); client != nil {
-		out, err = client.Delegate(cctx, body)
+		out, err = client.Delegate(hubCtx, body)
 	} else {
 		err = fmt.Errorf("Hub is not configured on this server")
 	}
@@ -570,6 +565,62 @@ var desktopNotifyStoreFile = func(ctx context.Context, scope agentruntime.Scope,
 		return nil, err
 	}
 	return map[string]any{"name": name, "mime": mime, "ref": ref, "size": size}, nil
+}
+
+// desktopNotifyFileBudget matches botFileStoreFromDesktop's stream ceiling.
+const desktopNotifyFileBudget = 20 * time.Minute
+
+// desktopNotifyHubFilesFloor is the minimum Hub round-trip wait when
+// attachments need deliverReportMailFiles on the receiver.
+const desktopNotifyHubFilesFloor = 3 * time.Minute
+
+// desktopNotifyFileContext is for reading/storing paths before the Hub post.
+// When withFiles is set it detaches from a short parent step deadline.
+func desktopNotifyFileContext(ctx context.Context, withFiles bool) (context.Context, context.CancelFunc) {
+	if !withFiles {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), desktopNotifyFileBudget)
+}
+
+// desktopNotifyHubWait mirrors Hub's mailDeliverBudget (desktop.UploadBudget)
+// so a large PreferStore deliver is not cut by a fixed three-minute client wait.
+func desktopNotifyHubWait(files []map[string]any) time.Duration {
+	if len(files) == 0 {
+		return 10 * time.Second
+	}
+	var total int64
+	for _, f := range files {
+		switch size := f["size"].(type) {
+		case int64:
+			if size > 0 {
+				total += size
+			}
+		case int:
+			if size > 0 {
+				total += int64(size)
+			}
+		case float64:
+			if size > 0 {
+				total += int64(size)
+			}
+		}
+	}
+	wait := desktop.UploadBudget(total)
+	if wait < desktopNotifyHubFilesFloor {
+		wait = desktopNotifyHubFilesFloor
+	}
+	return wait
+}
+
+// desktopNotifyHubContext is for the Hub notify/delegate HTTP call. Call it
+// AFTER files are prepared so PreferStore cannot eat the deliver budget.
+func desktopNotifyHubContext(ctx context.Context, files []map[string]any) (context.Context, context.CancelFunc) {
+	wait := desktopNotifyHubWait(files)
+	if len(files) == 0 {
+		return context.WithTimeout(ctx, wait)
+	}
+	return context.WithTimeout(context.WithoutCancel(ctx), wait)
 }
 
 // desktopNotifyPreferStore reports that this desktop file should go through
@@ -745,8 +796,10 @@ func desktopInboxLocalArtifactPaths(it map[string]any) []string {
 		if p == "" || p == "<nil>" {
 			continue
 		}
-		// ~/素材/… or /home/desktop/素材/… — both are receiver-local.
-		if strings.Contains(p, "素材") || strings.Contains(strings.ToLower(p), "/materials/") {
+		// Require the materials root prefix — a bare "素材" substring would
+		// mislabel a sender path that merely contains that word.
+		if strings.HasPrefix(p, "~/素材/") || strings.HasPrefix(p, desktop.MaterialsRoot+"/") ||
+			strings.Contains(strings.ToLower(p), "/materials/") {
 			out = append(out, p)
 		}
 	}

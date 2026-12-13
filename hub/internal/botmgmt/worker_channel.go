@@ -47,14 +47,22 @@ func openWorkerAssignment(notes []BotCrossNote, userID, bot string, now time.Tim
 
 var workerSayPhrase = regexp.MustCompile(`(?i)[^。.;；\n]*(action\s*=\s*say|desktop\s+say|直接(把[^。;；\n]*)?(告诉|说给|发给)(人|主人|用户))[^。.;；\n]*[。.;；]?`)
 
+const workerBriefMarker = "（你是这件事的执行者：不要用 action=say"
+
 // workerBrief strips "tell the person directly" wording from a delegate
 // brief and states the worker's channel.
 func workerBrief(body, assignmentID, router string) string {
+	body = strings.TrimSpace(body)
+	// Check before workerSayPhrase: that scrubber matches "action=say" inside
+	// this very marker and would strip it, then append a second copy.
+	if strings.Contains(body, workerBriefMarker) {
+		return body
+	}
 	body = strings.TrimSpace(workerSayPhrase.ReplaceAllString(body, ""))
-	body = strings.TrimRight(strings.TrimSpace(body), "，,")
+	body = strings.TrimRight(body, "，,")
 	target := ""
 	if router = strings.TrimSpace(router); router != "" {
 		target = " target=" + router
 	}
-	return body + "\n\n（你是这件事的执行者：不要用 action=say，也不要直接和主人说话。做完、卡住或需要主人确认，都用 action=report reply_to=" + assignmentID + target + " （state=completed / blocked / waiting_human）交回派活的 MBot，由它告诉主人。）"
+	return body + "\n\n" + workerBriefMarker + "，也不要直接和主人说话。做完、卡住或需要主人确认，都用 action=report reply_to=" + assignmentID + target + " （state=completed / blocked / waiting_human）交回派活的 MBot，由它告诉主人。）"
 }

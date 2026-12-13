@@ -3,8 +3,22 @@ package botmgmt
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
+
+func TestCleanMailFilesDropsPreferStoreRefWithoutSHA(t *testing.T) {
+	// An incomplete bf_ upload has a ref but no sha yet. Accepting it would
+	// make the note look attached while deliver/open has nothing durable.
+	sha := strings.Repeat("a", 64)
+	got := cleanMailFiles([]BotMailFile{
+		{Name: "shot.png", Ref: "bf_incomplete", Size: 100},
+		{Name: "ok.png", Ref: "bf_ok", SHA: sha, Size: 3},
+	})
+	if len(got) != 1 || got[0].Ref != "bf_ok" {
+		t.Fatalf("got %#v", got)
+	}
+}
 
 // A file shared mid-run is readable by the owner as soon as the message
 // is stored, and only through a message of that owner.

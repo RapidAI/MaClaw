@@ -88,6 +88,38 @@ func TestDesktopDelegateHandlerStoresInlineAndReferencedFiles(t *testing.T) {
 	}
 }
 
+func TestDesktopDelegateHandlerRejectsIncompletePreferStoreRef(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desktop-token")
+	oldFiles := botFiles
+	botFiles = &botfiles.Store{Dir: t.TempDir()}
+	t.Cleanup(func() { botFiles = oldFiles })
+	// Create without Append — SHA empty, Complete false.
+	meta, _, err := botFiles.Create("tenant-a", "alice", "", "", "shot.png", "image/png", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.Complete || meta.SHA256 != "" {
+		t.Fatalf("fixture must be incomplete: %#v", meta)
+	}
+	mem := &botSettingsMem{value: `{"bots":[
+		{"id":"bot_main","name":"主","owner_user_id":"alice","instance_id":"inst_main","created_at":"2026-01-01T00:00:00Z"},
+		{"id":"bot_test","name":"测试员","owner_user_id":"alice","instance_id":"inst_test","created_at":"2026-02-01T00:00:00Z"}
+	]}`}
+	svc := botmgmt.NewService(mem)
+	svc.MailFileDir = t.TempDir()
+	body := `{"tenant_id":"tenant-a","user_id":"alice","instance_id":"inst_main","target":"测试员","text":"看图","order":"打开图","artifacts":["/home/desktop/shot.png"],"files":[{"name":"shot.png","ref":"` + meta.ID + `"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/desktop-services/delegate", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer desktop-token")
+	rec := httptest.NewRecorder()
+	PostDesktopDelegateHandler(svc).ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "BOT_FILE_INCOMPLETE") {
+		t.Fatalf("body=%s", rec.Body.String())
+	}
+}
+
 func TestDesktopDelegateHandlerKeepsHumanTextAndOrderApart(t *testing.T) {
 	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "desktop-token")
 	mem := &botSettingsMem{value: `{"bots":[

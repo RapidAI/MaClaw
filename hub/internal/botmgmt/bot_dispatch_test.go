@@ -151,6 +151,193 @@ func TestHubCopiesDelegateFilesIntoTargetAndroidDesktop(t *testing.T) {
 	}
 }
 
+// After PreferStore landing rewrites Artifacts to ~/素材, a keyless retry
+// that still names the sender path must dedupe on Files, not open a second
+// report (and a second wake).
+func TestReportDedupeMatchesFilesAfterLocalArtifactRewrite(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z", NodeID: "node-main"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z"},
+	})
+	desk := &delegateDesktop{}
+	svc.BotDispatch = false
+	svc.Desktop = desk
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	shot, err := svc.StoreBotMailFile("tenant-a", "report.png", "image/png", []byte("png-dedupe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "done", Text: "截图好了", Target: "bot_main",
+		Artifacts: []string{"/home/desktop/Desktop/report.png"}, Files: []BotMailFile{shot},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Artifacts) != 1 || !strings.Contains(first.Artifacts[0], "素材") {
+		t.Fatalf("first artifacts = %#v", first.Artifacts)
+	}
+	dup, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "done", Text: "截图好了", Target: "bot_main",
+		Artifacts: []string{"/home/desktop/Desktop/report.png"}, Files: []BotMailFile{shot},
+	})
+	if err != nil || !dup.Duplicate || dup.ID != first.ID {
+		t.Fatalf("dup = %#v err=%v want id=%s", dup, err, first.ID)
+	}
+	if len(desk.uploads) != 1 {
+		t.Fatalf("dedupe must not re-deliver: uploads=%#v", desk.uploads)
+	}
+	notes, err := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := 0
+	for _, n := range notes {
+		if n.Kind == "report" && n.From == "bot_pub" {
+			reports++
+		}
+	}
+	if reports != 1 {
+		t.Fatalf("reports = %d want 1 (notes=%#v)", reports, notes)
+	}
+}
+
+func TestAfterMailFileDeliverKeepsLocalWhenStoreStillHasSenderPaths(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z", NodeID: "node-main"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z"},
+	})
+	svc.BotDispatch = false
+	svc.Desktop = &delegateDesktop{}
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	shot, err := svc.StoreBotMailFile("tenant-a", "shot.png", "image/png", []byte("png-lag"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "artifact", Text: "图", Target: "bot_main",
+		Artifacts: []string{"/home/desktop/shot.png"}, Files: []BotMailFile{shot},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(note.Artifacts) != 1 || !strings.Contains(note.Artifacts[0], "素材") {
+		t.Fatalf("post should deliver: %#v", note.Artifacts)
+	}
+	local := note.Artifacts[0]
+	// Durable row rolled back to sender paths (remember lag / short-circuit).
+	svc.mu.Lock()
+	rec, err := svc.loadForUser(ctx, "tenant-a", "alice")
+	if err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	stored := findCrossNote(rec.CrossNotes, note.ID)
+	if stored == nil {
+		svc.mu.Unlock()
+		t.Fatal("missing note")
+	}
+	stored.Artifacts = []string{"/home/desktop/shot.png"}
+	if err := svc.save(ctx, "tenant-a", rec); err != nil {
+		svc.mu.Unlock()
+		t.Fatal(err)
+	}
+	svc.mu.Unlock()
+	// In-memory note still names the local copy — deliver short-circuits;
+	// afterMailFileDeliver must not re-apply the lagged sender Artifacts.
+	note.Artifacts = []string{local}
+	out := svc.afterMailFileDeliver("tenant-a", "alice", note)
+	if len(out.Artifacts) != 1 || out.Artifacts[0] != local {
+		t.Fatalf("local artifacts overwritten by lagged store: %#v want %s", out.Artifacts, local)
+	}
+}
+
+func TestMailDeliverBudgetFollowsUploadBudget(t *testing.T) {
+	small := mailDeliverBudget([]BotMailFile{{Size: 100}})
+	if small < 2*time.Minute {
+		t.Fatalf("small files should keep a 2m floor, got %v", small)
+	}
+	large := mailDeliverBudget([]BotMailFile{{Size: 200 << 20}})
+	want := desktop.UploadBudget(200 << 20)
+	if large < want {
+		t.Fatalf("200MB budget should follow UploadBudget (%v), got %v", want, large)
+	}
+	empty := mailDeliverBudget(nil)
+	if empty < 2*time.Minute {
+		t.Fatalf("empty files should still keep the floor, got %v", empty)
+	}
+}
+
+func TestNoteLocalMaterialFilesRejectsSenderMaterialsPath(t *testing.T) {
+	// Worker's own ~/素材 path must not look "already delivered" for this note.
+	n := BotCrossNote{
+		ID:        "note_abc123",
+		Files:     []BotMailFile{{Name: "shot.png", Size: 3, SHA: strings.Repeat("a", 64)}},
+		Artifacts: []string{"~/素材/发布员/shot.png"},
+	}
+	if got := noteLocalMaterialFiles(n); got != nil {
+		t.Fatalf("sender materials path treated as local: %#v", got)
+	}
+	n.Artifacts = []string{"/home/desktop/素材备份/shot.png"}
+	if got := noteLocalMaterialFiles(n); got != nil {
+		t.Fatalf("素材 substring treated as local: %#v", got)
+	}
+	n.Artifacts = []string{"~/素材/主/shot-note_abc123-1.png"}
+	if got := noteLocalMaterialFiles(n); len(got) != 1 || got[0].Path != n.Artifacts[0] {
+		t.Fatalf("hub copy not recognised: %#v", got)
+	}
+}
+
+func TestNoteLocalMaterialFilesRequiresDelegateOrderRewrite(t *testing.T) {
+	local := "~/素材/安卓/orders-note_d1-1.csv"
+	n := BotCrossNote{
+		ID:        "note_d1",
+		Kind:      "delegate",
+		Order:     "核对 /home/desktop/orders.csv",
+		Files:     []BotMailFile{{Name: "orders.csv", Size: 3, SHA: strings.Repeat("b", 64)}},
+		Artifacts: []string{local},
+	}
+	if got := noteLocalMaterialFiles(n); got != nil {
+		t.Fatalf("delegate without order rewrite treated as local: %#v", got)
+	}
+	n.Order = "核对 " + local + "\n\n" + delegateFilesCopiedMarker + "，使用这些路径：\n- " + local + "）"
+	if got := noteLocalMaterialFiles(n); len(got) != 1 || got[0].Path != local {
+		t.Fatalf("delegate with rewritten order not recognised: %#v", got)
+	}
+}
+
+func TestDeliverReportMailFilesIsIdempotent(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z", NodeID: "node-main"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z"},
+	})
+	desk := &delegateDesktop{}
+	svc.BotDispatch = false
+	svc.Desktop = desk
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	shot, err := svc.StoreBotMailFile("tenant-a", "shot.png", "image/png", []byte("png-once"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.PostBotReportFromInstance(ctx, "tenant-a", "alice", "inst_pub", BotCrossNote{
+		Topic: "artifact", Text: "图", Target: "bot_main",
+		Artifacts: []string{"/home/desktop/Desktop/shot.png"}, Files: []BotMailFile{shot},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := svc.deliverReportMailFiles("tenant-a", "alice", note)
+	if len(again) != 1 || again[0] != note.Artifacts[0] {
+		t.Fatalf("second deliver = %#v want %#v", again, note.Artifacts)
+	}
+	if len(desk.uploads) != 1 {
+		t.Fatalf("uploads = %#v", desk.uploads)
+	}
+}
+
 // Even when Hub leaves the wake to a live GUI (no xwake-), report files must
 // still land on the target desktop so a later turn can open them.
 func TestReportFilesCopyEvenWhenDispatchWakeIsSkipped(t *testing.T) {
@@ -285,6 +472,57 @@ func TestGUIClaimCopiesDelegateFilesBeforeManualStart(t *testing.T) {
 	stored := findCrossNote(notes, note.ID)
 	if stored == nil || !strings.Contains(stored.Order, local) {
 		t.Fatalf("stored order was not rewritten: %#v", stored)
+	}
+}
+
+// PreferStore copies on GUI claim must not inherit a cancelled HTTP request
+// deadline — otherwise a slow desktop put fails and the claim is rolled back
+// even though the person already confirmed.
+func TestGUIClaimFileCopySurvivesExpiredHTTPContext(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "bot_android", Name: "安卓测试员", OwnerUserID: "alice", InstanceID: "inst_android", CreatedAt: "2026-02-01T00:00:00Z", DesktopMode: desktop.BotDesktopModeIsolated, DesktopType: desktop.BotDesktopTypeAndroidTablet, Orientation: "landscape", NodeID: "node-android"},
+	})
+	svc.BotDispatch = false
+	svc.Desktop = nil // post must leave Artifacts as sender paths
+	svc.MailFileDir = t.TempDir()
+	ctx := context.Background()
+	small, err := svc.StoreBotMailFile("tenant-a", "orders.csv", "text/csv", []byte("a,b"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	note, err := svc.PostBotDelegateFromInstance(ctx, "tenant-a", "alice", "inst_main", BotCrossNote{
+		Target: "安卓测试员", Text: "核对附件", Order: "核对 /home/desktop/orders.csv", Key: "manual-files-expired-ctx",
+		Artifacts: []string{"/home/desktop/orders.csv"}, Files: []BotMailFile{small},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local := noteLocalMaterialFiles(note); local != nil {
+		t.Fatalf("post without desktop should not rewrite artifacts: %#v", note.Artifacts)
+	}
+	desk := &delegateDesktop{}
+	svc.Desktop = desk
+	expired, cancel := context.WithCancel(context.Background())
+	cancel()
+	claim, claimed, err := svc.ClaimBotCrossStart(expired, "tenant-a", "alice", "bot_android", note.ID)
+	if err != nil || !claimed {
+		t.Fatalf("claimed=%v err=%v", claimed, err)
+	}
+	if len(desk.uploads) != 1 {
+		t.Fatalf("uploads = %#v", desk.uploads)
+	}
+	local := desktop.MaterialDisplayPath(desk.uploads[0].path)
+	if !strings.Contains(claim.Order, local) {
+		t.Fatalf("claim order missing local path: %q", claim.Order)
+	}
+	notes, err := svc.ListBotCrossNotes(ctx, "tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := findCrossNote(notes, note.ID)
+	if stored == nil || !strings.Contains(stored.Order, local) {
+		t.Fatalf("stored order was not rewritten after expired claim ctx: %#v", stored)
 	}
 }
 
@@ -504,6 +742,86 @@ func TestRoomWakeAdmitGivesUpWithoutARun(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("give-up lines = %d in %+v", n, said)
 	}
+}
+
+func TestDispatchClaimHoldCoversPreferStorePrep(t *testing.T) {
+	hold := dispatchClaimHold()
+	// Must outlast a max-size PreferStore put plus the admit window; the old
+	// admit-only freshness (~3.5min) expired mid-copy after a Hub restart.
+	min := desktop.UploadBudget(int64(desktop.UploadMax)) + dispatchAdmitWait
+	if hold < min {
+		t.Fatalf("claim hold %v < prep+admit %v", hold, min)
+	}
+	started := time.Now().UTC().Add(-(dispatchAdmitWait + time.Minute))
+	if !dispatchClaimFresh(started.Format(time.RFC3339), time.Now()) {
+		t.Fatalf("claim should still be fresh after admit-wait+1m (prep may still be running)")
+	}
+	stale := time.Now().UTC().Add(-(hold + time.Minute))
+	if dispatchClaimFresh(stale.Format(time.RFC3339), time.Now()) {
+		t.Fatalf("claim should expire after the full hold")
+	}
+}
+
+// PreferStore copies can take longer than dispatchAdmitWait. The admit
+// deadline must start after file prep, or a slow put leaves admit dead.
+func TestDispatchAdmitDeadlineStartsAfterFilePrep(t *testing.T) {
+	svc := primaryFixture(t, []Bot{
+		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},
+		{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", InstanceID: "inst_pub", CreatedAt: "2026-02-01T00:00:00Z", NodeID: "node-pub"},
+	})
+	svc.BotDispatch = false
+	svc.MailFileDir = t.TempDir()
+	delay := 150 * time.Millisecond
+	svc.Desktop = &slowDelegateDesktop{delay: delay}
+	var admitUntil time.Duration
+	svc.dispatchAdmit = func(ctx context.Context, tenantID, userID, botID, content, phase, key string) (BotAdmission, error) {
+		if dl, ok := ctx.Deadline(); ok {
+			admitUntil = time.Until(dl)
+		}
+		if ctx.Err() != nil {
+			return BotAdmission{}, ctx.Err()
+		}
+		return BotAdmission{Accepted: true, RunID: "run_after_prep"}, nil
+	}
+	shot, err := svc.StoreBotMailFile("tenant-a", "shot.png", "image/png", []byte("png-slow"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Skip Post deliver so runDispatchJob must prepare itself.
+	note := BotCrossNote{
+		ID: "note_slow_prep", Owner: "alice", From: "bot_main", Target: "bot_pub",
+		Kind: "delegate", Text: "看图", Order: "打开 /home/desktop/shot.png",
+		Artifacts: []string{"/home/desktop/shot.png"}, Files: []BotMailFile{shot},
+		CreatedAt: svc.now().UTC().Format(time.RFC3339),
+	}
+	started, busy := svc.runDispatchJob("tenant-a", "alice", dispatchJob{
+		kind: "delegate", botID: "bot_pub", noteIDs: []string{note.ID},
+		content: note.Order, key: "xdel-" + note.ID,
+		targetBot: Bot{ID: "bot_pub", Name: "发布员", OwnerUserID: "alice", NodeID: "node-pub"},
+		note: note,
+	})
+	if !started || busy {
+		t.Fatalf("started=%v busy=%v admitUntil=%v", started, busy, admitUntil)
+	}
+	// After a delayed put, admit must still see nearly the full wait — not a
+	// leftover sliced by the prep time (the old bug left ~3min−delay).
+	if admitUntil < dispatchAdmitWait-30*time.Millisecond {
+		t.Fatalf("admit deadline eaten by file prep: until=%v want≈%v", admitUntil, dispatchAdmitWait)
+	}
+}
+
+type slowDelegateDesktop struct {
+	delegateDesktop
+	delay time.Duration
+}
+
+func (d *slowDelegateDesktop) UploadFile(ctx context.Context, tenant, user, path string, body io.Reader, size int64) (string, error) {
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-time.After(d.delay):
+	}
+	return d.delegateDesktop.UploadFile(ctx, tenant, user, path, body, size)
 }
 
 // A teammate wake that fails before a run stays marked. Those notes spend
