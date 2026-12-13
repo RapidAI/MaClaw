@@ -254,6 +254,10 @@ class Packed:
         self.A = torch.zeros(B, K, dtype=torch.long)
         self.M = torch.zeros(B, K)
         self.Y = torch.zeros(B, dtype=torch.long)
+        # YA is the ACTION of the target, not the slot it sits in. The slot
+        # index depends on how many tasks are running, so a class weight
+        # computed over the slot index would weigh positions, not classes.
+        self.YA = torch.zeros(B, dtype=torch.long)
         self.W = torch.zeros(B)
         for i, it in enumerate(items):
             self.U[i] = it["u"]
@@ -267,6 +271,7 @@ class Packed:
                     self.A[i, k] = ACTION_IDX[a]
                     self.M[i, k] = 1.0
                 self.Y[i] = ACTION_IDX[action_of_slot(it["ids"][it["target"]])]
+                self.YA[i] = self.Y[i]
             else:
                 for k, (a, t) in enumerate(it["cands"]):
                     self.A[i, k] = ACTION_IDX[a]
@@ -274,12 +279,13 @@ class Packed:
                     if t and t in tvec:
                         self.V[i, k] = tvec[t]
                 self.Y[i] = it["target"]
+                self.YA[i] = ACTION_IDX[action_of_slot(it["ids"][it["target"]])]
             self.W[i] = it["weight"]
         self.n = B
         self.dim = D
 
     def to(self, device):
-        for name in ("U", "V", "P", "A", "M", "Y", "W"):
+        for name in ("U", "V", "P", "A", "M", "Y", "YA", "W"):
             setattr(self, name, getattr(self, name).to(device))
         return self
 
@@ -593,7 +599,7 @@ def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=No
 
 def class_weights(pk, idx):
     """The class mix of the training rows, as the linear head used it."""
-    Y = pk.Y[idx]
+    Y = pk.YA[idx]
     counts = torch.bincount(Y, minlength=len(ACTIONS)).float().clamp(min=1)
     return (counts.sum() / (len(ACTIONS) * counts)).to(pk.U.device)
 
@@ -602,6 +608,13 @@ def train_stages(model, pk, items, cfg, seed, stage_epoch, stage_lr, probe_only=
     """Stage 2 or 3: train on a slice of the rows."""
     idx = torch.tensor([i for i, d in enumerate(items) if d["source"] != "real"]
                        if stage_epoch >= 0 else [], dtype=torch.long, device=pk.U.device)
+    if cw is None and cfg.get("balance") and len(idx):
+        # The teacher corpus is not balanced by traffic: the hard case is a
+        # continuation, so the corpus holds three times as many supplements
+        # as fresh orders. Left alone, that mix becomes the head's prior
+        # and the head under-predicts "new" - which is the commonest thing
+        # people say. The class weights undo the mix, not the content.
+        cw = class_weights(pk, idx)
     return fit(model, pk, idx, stage_epoch, stage_lr, cfg["l2"], seed, cw, probe_only)
 
 
@@ -616,7 +629,25 @@ def train_real(model, pk, items, cfg, seed):
     if keep > 0 and syn:
         g = torch.Generator(device="cpu").manual_seed(seed + 5)
         pick = torch.tensor(syn, dtype=torch.long, device=dev)
-        pick = pick[torch.randperm(len(pick), generator=g)[:keep].to(dev)]
+        if cfg.get("balance"):
+            # Draw the corpus slice class by class, so the slice keeps the
+            # corpus's diversity without carrying its skew into the stage
+            # that is supposed to reproduce the real traffic.
+            by_cls = collections.defaultdict(list)
+            for i in pick.tolist():
+                by_cls[int(pk.YA[i])].append(i)
+            chosen = []
+            per = max(1, keep // max(1, len(by_cls)))
+            for cls in sorted(by_cls):
+                ids = torch.tensor(by_cls[cls], dtype=torch.long)
+                # the permutation is drawn on the cpu (the generator is a
+                # cpu generator), so the index has to be applied before the
+                # ids move to the device
+                ids = ids[torch.randperm(len(ids), generator=g)[:per]].to(dev)
+                chosen.append(ids)
+            pick = torch.cat(chosen) if chosen else pick[:0]
+        else:
+            pick = pick[torch.randperm(len(pick), generator=g)[:keep].to(dev)]
         mix = torch.cat([real_t, pick])
     else:
         mix = real_t
@@ -653,6 +684,8 @@ def main():
     ap.add_argument("--ported-in-state", type=int, default=0,
                     help="train the state stages on the ported corpus too "
                          "(its tasks are random, so it teaches the probe, not the state)")
+    ap.add_argument("--balance", type=int, default=1,
+                    help="class-balance the teacher corpus in the state stages")
     ap.add_argument("--cf-weight", type=float, default=1.0,
                     help="how much the counterfactual real rows weigh "
                          "(a fresh order while a task is running)")
@@ -692,6 +725,8 @@ def main():
         "synth_mix": args.synth_mix,
         "real_weight": args.real_weight,
         "ported_in_state": args.ported_in_state,
+        "balance": args.balance,
+        "cf_weight": args.cf_weight,
     }
     folds = args.folds
     oof = {}
