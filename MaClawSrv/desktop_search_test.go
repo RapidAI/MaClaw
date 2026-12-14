@@ -448,6 +448,120 @@ func desktopTestNoRuntimeSearch() func() {
 	return func() { desktopRuntimeSearch = previous }
 }
 
+// TestDesktopSearchRefetchesBingFromTheInternationalEntry pins the retry
+// the plain Bing entry needs from an overseas exit IP: the first page
+// carries the results container but no result item, and the international
+// entry answers with the result.
+func TestDesktopSearchRefetchesBingFromTheInternationalEntry(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = func(string, string) (corelib.WebSearchStrategy, bool) {
+		return desktopTestStrategy(
+			corelib.WebSearchEngineConfig{ID: "bing_cn", Enabled: true, Priority: 1, Transport: corelib.WebSearchTransportHTTPHTML},
+		), true
+	}
+	var calls []string
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		calls = append(calls, rawURL)
+		if strings.Contains(rawURL, "ensearch=1") {
+			return `<ol id="b_results"><li class="b_algo"><h2><a href="https://go.dev/">The Go Programming Language</a></h2><div class="b_caption"><p>Build systems with Go.</p></div></li></ol>`, 200, "text/html", nil
+		}
+		// The plain entry answers an overseas visitor with the Bing home
+		// page: the query stays in the URL, no search is run, and the
+		// page carries no result block at all (measured 2026-12-14 on
+		// the hub3 node).
+		return `<!doctype html><html lang="zh"><head><title>搜索 - Microsoft 必应</title></head><body><form id="sb_form"></form></body></html>`, 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("page calls = %#v, want the plain entry and the international entry", calls)
+	}
+	if !strings.Contains(out, "The Go Programming Language") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+// TestDesktopSearchReadsAnEmptyAnswerAsNoResults keeps the China edition's
+// 「没有与此相关的结果」 from being reported as a layout change: the engine
+// answered, it just had nothing, and the run has to go on to the next engine.
+func TestDesktopSearchReadsAnEmptyAnswerAsNoResults(t *testing.T) {
+	t.Cleanup(desktopTestNoRuntimeSearch())
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+	})
+
+	desktopUserSearchStrategy = func(string, string) (corelib.WebSearchStrategy, bool) {
+		return desktopTestStrategy(
+			corelib.WebSearchEngineConfig{ID: "bing_cn", Enabled: true, Priority: 1, Transport: corelib.WebSearchTransportHTTPHTML},
+		), true
+	}
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		return `<ol id="b_results"><li class="b_no"><h1>没有与此相关的结果</h1></li></ol>`, 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if strings.Contains(out, "layout changed") {
+		t.Fatalf("an engine that answered with no results must not read as a layout change: %q", out)
+	}
+	if !strings.Contains(out, "returned no results") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+// TestDesktopSearchGoesOnAfterABlockedRuntimePage keeps one blocked page
+// from failing the whole search: the engine that answers with a security
+// check did not answer, so the run goes on with the next engine.
+func TestDesktopSearchGoesOnAfterABlockedRuntimePage(t *testing.T) {
+	previousStrategy := desktopUserSearchStrategy
+	previousHTTP := desktopRemoteHTTP
+	previousRuntime := desktopRuntimeSearch
+	t.Cleanup(func() {
+		desktopUserSearchStrategy = previousStrategy
+		desktopRemoteHTTP = previousHTTP
+		desktopRuntimeSearch = previousRuntime
+	})
+
+	desktopUserSearchStrategy = func(string, string) (corelib.WebSearchStrategy, bool) {
+		return desktopTestStrategy(
+			corelib.WebSearchEngineConfig{ID: "baidu", Enabled: true, Priority: 1, Transport: corelib.WebSearchTransportHTTPHTML},
+		), true
+	}
+	desktopRuntimeSearch = func(context.Context, string, desktopSearchEngine) ([]desktop.SearchHit, error) {
+		return nil, fmt.Errorf("%w: Baidu returned no parseable results (possibly captcha page)", websearch.ErrSearchPageBlocked)
+	}
+	var calls []string
+	desktopRemoteHTTP = func(_ context.Context, _, _, rawURL string) (string, int, string, error) {
+		calls = append(calls, rawURL)
+		return `<html><body><a class="result__a" href="https://example.com/ddg">Duck Result</a></body></html>`, 200, "text/html", nil
+	}
+
+	out, err := desktopSearch(context.Background(), "tenant-a", "alice", "golang")
+	if err != nil {
+		t.Fatalf("desktopSearch: %v", err)
+	}
+	if !strings.Contains(out, "Duck Result") {
+		t.Fatalf("output = %q", out)
+	}
+	if len(calls) != 1 || !strings.Contains(calls[0], "duckduckgo.com") {
+		t.Fatalf("page calls = %#v, want the DuckDuckGo net", calls)
+	}
+}
 func TestDesktopStoredSearchStrategyNeedsAStoredStrategy(t *testing.T) {
 	if _, ok := desktopStoredSearchStrategy(corelib.AppConfig{}); ok {
 		t.Fatal("an account without a strategy must keep the legacy search path")

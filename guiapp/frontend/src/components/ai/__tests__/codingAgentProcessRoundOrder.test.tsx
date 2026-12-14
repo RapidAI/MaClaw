@@ -87,4 +87,69 @@ describe("coding round order", () => {
         expect(summary.getAttribute("aria-expanded")).toBe("false");
         expect(container.querySelector(".caps-process-summary-chevron")).toBeTruthy();
     });
+
+    it("renders inline code in the narration line", () => {
+        // The narration is the model's own sentence. Its code spans have to
+        // read as code, with the delimiters gone.
+        const detail = `而 \`DEBUG_POSTFIX "d"\` 让 Debug 产物改名。`;
+        render(
+            <CodingAgentProcessTimeline
+                items={[row("goal", event({ event: "assistant_note", detail }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        const narration = screen.getByTestId("coding-agent-process-narration");
+        const code = narration.querySelector("code") as HTMLElement;
+        expect(code.textContent).toBe('DEBUG_POSTFIX "d"');
+        expect(narration.textContent).not.toContain("`");
+    });
+
+    it("renders an escaped code span in the narration line", () => {
+                const detail = "\\`Say\\` 是 printf 风格，需要改成 \\`.c_str()\\`：";
+        render(
+            <CodingAgentProcessTimeline
+                items={[row("goal", event({ event: "assistant_note", detail }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        const narration = screen.getByTestId("coding-agent-process-narration");
+        const codes = Array.from(narration.querySelectorAll("code")).map((node) => node.textContent);
+        expect(codes).toEqual(["Say", ".c_str()"]);
+        expect(narration.textContent).not.toContain("\\");
+    });
+    it("keeps a code span from crossing a line break in the narration", () => {
+        const detail = "第一行 `code\n第二行 `tail";
+        render(
+            <CodingAgentProcessTimeline
+                items={[row("goal", event({ event: "assistant_note", detail }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        const narration = screen.getByTestId("coding-agent-process-narration");
+        expect(narration.querySelectorAll("code").length).toBe(0);
+    });
+    it("keeps two code chips on two narration lines apart", () => {
+        const detail = "第一行 `a`\n第二行 `b`";
+        render(
+            <CodingAgentProcessTimeline
+                items={[row("goal", event({ event: "assistant_note", detail }))]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        const narration = screen.getByTestId("coding-agent-process-narration");
+        const codes = Array.from(narration.querySelectorAll("code")).map((node) => node.textContent);
+        expect(codes).toEqual(["a", "b"]);
+    });
 });

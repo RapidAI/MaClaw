@@ -418,6 +418,56 @@ describe("renderContentWithCodeBlocks", () => {
         expect(link.style.overflowWrap).toBe("break-word");
     });
 
+    it("renders an inline code span with a quoted argument as one chip", () => {
+        // The whole span is code, the quoted argument inside it included.
+        const text = "而 `DEBUG_POSTFIX \"d\"` 让 Debug 产物改名。";
+        const { container } = render(<div>{renderContentWithCodeBlocks(text, lightTheme)}</div>);
+
+        const code = container.querySelector("code") as HTMLElement;
+        expect(code.textContent).toBe('DEBUG_POSTFIX "d"');
+        expect(container.textContent).not.toContain("\\");
+    });
+
+    it("renders every escaped backtick pair in the line as its own code span", () => {
+        const text = "\\`Say\\` 是 printf 风格，需要改成 \\`.c_str()\\`：";
+        const { container } = render(<div>{renderContentWithCodeBlocks(text, lightTheme)}</div>);
+
+        const codes = Array.from(container.querySelectorAll("code")).map((node) => node.textContent);
+        expect(codes).toEqual(["Say", ".c_str()"]);
+        expect(container.textContent).not.toContain("\\");
+    });
+
+    it("shows a lone escaped backtick as the delimiter itself", () => {
+        const text = "用 \\` 转义反引号";
+        const { container } = render(<div>{renderContentWithCodeBlocks(text, lightTheme)}</div>);
+
+        expect(container.textContent).toBe("用 ` 转义反引号");
+    });
+
+    it("keeps prose between two lone escaped backticks as prose", () => {
+        // Two lone escapes are two delimiters, not a code span: the prose
+        // between them must not turn into a chip.
+        const text = "反引号 \\` 要成对出现，单独的 \\` 不会渲染";
+        const { container } = render(<div>{renderContentWithCodeBlocks(text, lightTheme)}</div>);
+
+        expect(container.querySelectorAll("code").length).toBe(0);
+        expect(container.textContent).toContain("` 要成对出现，单独的 `");
+    });
+
+    it("keeps a lone escaped backtick next to a quoted path", () => {
+        const text = "\\`C:\\Users\\test\"";
+        const { container } = render(<div>{renderContentWithCodeBlocks(text, lightTheme)}</div>);
+
+        expect(container.textContent).toContain("`");
+    });
+
+    it("keeps an escaped path clickable", () => {
+        const text = "\\`C:\\Users\\test\\`";
+        const { container } = render(<div>{renderContentWithCodeBlocks(text, lightTheme)}</div>);
+
+        expect(container.querySelector("a")?.textContent || "").toContain("C:\\Users\\test");
+    });
+
     it("renders inline LaTeX without interpreting formulas inside code spans", () => {
         const { container } = render(
             <div>{renderContentWithCodeBlocks("设 $x \\in X$，而 `const price = $5;` 保持为代码。", lightTheme)}</div>,
