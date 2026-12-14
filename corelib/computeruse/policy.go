@@ -40,6 +40,13 @@ type Policy struct {
 	// stop. A later computer_done still has to pass the acceptance audit.
 	// That completion does not clear the latch; the next task does.
 	inputDenied bool
+	// ApprovedApps is the per-app consent list. An app key (see
+	// AppKeyFromTitle) is approved when it is listed here.
+	ApprovedApps []string
+	// RequireAppApproval turns the consent list into a gate: an action on
+	// an app nobody approved is refused. The TargetApps allowlist counts as
+	// an approval, because the person wrote that list down by hand.
+	RequireAppApproval bool
 }
 
 // NewPolicy builds a policy from config.
@@ -183,9 +190,68 @@ func (p *Policy) AllowClickAt(x, y int, windowTitle string) error {
 	if len(p.TargetApps) > 0 && windowTitle != "" && !titleMatchesAny(windowTitle, p.TargetApps) {
 		return fmt.Errorf("window %q is outside approved target apps %v", windowTitle, p.TargetApps)
 	}
+	// Per-app consent. It is a gate of its own: the target-app allowlist
+	// and the approval list both have to pass. An unknown window title
+	// fails closed, because a window nobody can name is a window nobody
+	// approved.
+	if p.RequireAppApproval {
+		if strings.TrimSpace(windowTitle) == "" {
+			return fmt.Errorf("computer use needs an approved app, and this window has no readable title; approve the app in Settings → Computer Use")
+		}
+		if !p.appApprovedForWindow(windowTitle) {
+			return fmt.Errorf("app %q is not approved for computer use; ask the person to approve it in Settings → Computer Use", AppKeyFromTitle(windowTitle))
+		}
+	}
 	_ = x
 	_ = y
 	return nil
+}
+
+// SetApprovedApps sets the per-app consent list and whether it is required.
+func (p *Policy) SetApprovedApps(apps []string, required bool) {
+	if p == nil {
+		return
+	}
+	p.ApprovedApps = append([]string(nil), apps...)
+	p.RequireAppApproval = required
+}
+
+// AppApproved reports whether an app key is on the consent list.
+func (p *Policy) AppApproved(key string) bool {
+	if p == nil {
+		return false
+	}
+	key = strings.ToLower(strings.TrimSpace(key))
+	if key == "" {
+		return false
+	}
+	for _, app := range p.ApprovedApps {
+		if strings.ToLower(strings.TrimSpace(app)) == key {
+			return true
+		}
+	}
+	return false
+}
+
+// appApprovedForWindow reports whether any candidate key of the window
+// title is approved. A title names the app on either side of the " - "
+// separator, so one approval has to cover both readings.
+func (p *Policy) appApprovedForWindow(title string) bool {
+	for _, key := range AppKeysFromTitle(title) {
+		if p.AppApproved(key) {
+			return true
+		}
+	}
+	return false
+}
+
+// TitleAllowed reports whether a window title passes the TargetApps
+// allowlist. An empty allowlist allows every non-blocked title.
+func (p *Policy) TitleAllowed(title string) bool {
+	if p == nil || len(p.TargetApps) == 0 {
+		return true
+	}
+	return titleMatchesAny(title, p.TargetApps)
 }
 
 // SetAllowPixelClick updates whether raw x,y clicks are permitted.

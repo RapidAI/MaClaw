@@ -474,14 +474,15 @@ func registerComputerUseTools(registry *ToolRegistry, app *App) {
 	registry.Register(RegisteredTool{
 		Name: "computer_focus",
 		Description: "Bring a desktop window to the foreground by title substring " +
-			"(e.g. Notepad, 记事本). Call before click/type when the target app is not frontmost.",
+			"(e.g. Notepad, 记事本) or by the id computer_windows reported. " +
+			"Call before click/type when the target app is not frontmost.",
 		Category: ToolCategoryBuiltin,
 		Tags:     []string{"computer", "gui", "desktop", "focus", "window"},
 		Priority: 8,
 		Status:   RegToolAvailable,
-		Required: []string{"window"},
 		InputSchema: map[string]interface{}{
 			"window": map[string]interface{}{"type": "string", "description": "Window title substring to activate"},
+			"id":     map[string]interface{}{"type": "integer", "description": "Window id from computer_windows; exact, no title guessing"},
 		},
 		Source: "builtin:computer_use",
 		Handler: func(args map[string]interface{}) string {
@@ -555,6 +556,47 @@ func registerComputerUseTools(registry *ToolRegistry, app *App) {
 		},
 	})
 
+	// --- computer_script ---
+	// Several actions in one call. The round trip, not the click, is what
+	// makes Computer Use slow: a click, a type and a key press used to cost
+	// three model turns.
+	registry.Register(RegisteredTool{
+		Name:        "computer_script",
+		Description: cuScriptDescription,
+		Category:    ToolCategoryBuiltin,
+		Tags:        []string{"computer", "gui", "desktop", "script"},
+		Priority:    8,
+		Status:      RegToolAvailable,
+		Required:    []string{"steps"},
+		InputSchema: map[string]interface{}{
+			"steps":         map[string]interface{}{"type": "string", "description": "One action per line: click ref=e3 / type ref=e3 text=\"hi\" / key enter / wait ms=500"},
+			"stop_on_error": map[string]interface{}{"type": "boolean", "description": "Stop at the first refusal (default true)"},
+		},
+		Source: "builtin:computer_use",
+		Handler: func(args map[string]interface{}) string {
+			return cuHandleScript(args)
+		},
+	})
+
+	// --- computer_windows ---
+	// Naming the window beats guessing its title: every candidate gets a
+	// stable id the next action can use.
+	registry.Register(RegisteredTool{
+		Name:        "computer_windows",
+		Description: cuWindowsDescription,
+		Category:    ToolCategoryBuiltin,
+		Tags:        []string{"computer", "gui", "desktop", "window"},
+		Priority:    7,
+		Status:      RegToolAvailable,
+		InputSchema: map[string]interface{}{
+			"window": map[string]interface{}{"type": "string", "description": "Optional title substring filter"},
+		},
+		Source: "builtin:computer_use",
+		Handler: func(args map[string]interface{}) string {
+			return cuHandleWindows(args)
+		},
+	})
+
 	log.Printf("[computer-use] tools registered (text-primary, OmniParser=%v OCR=available-on-demand)", yolo != nil)
 
 	// Catalog registration only: the computer-use family drives external
@@ -570,6 +612,7 @@ func registerComputerUseTools(registry *ToolRegistry, app *App) {
 		"computer_drag", "computer_wait", "computer_focus", "computer_done",
 		"computer_verify", "computer_wait_until",
 		"computer_playbook", "computer_find",
+		"computer_script", "computer_windows",
 	} {
 		annotateSemanticTool(registry, name, []tool.CapabilityProvision{{
 			Capability: tool.CapabilityComputerControlDesktop, Quality: 1,
@@ -591,10 +634,19 @@ func cuGuardDisabled(tool string) string {
 			return msg
 		}
 	}
-	if computerUseToolsEnabled() {
-		return ""
+	if !computerUseToolsEnabled() {
+		return fmt.Sprintf("%s: Computer Use is disabled (computer_use_enabled=false). Enable it in Settings → Computer Use first.", tool)
 	}
-	return fmt.Sprintf("%s: Computer Use is disabled (computer_use_enabled=false). Enable it in Settings → Computer Use first.", tool)
+	// One desktop, one driver. A second provider would fight this one over
+	// the mouse and the keyboard, and the person could not tell which one
+	// moved. The playbook is read-only and computer_done only reports, so
+	// both stay available: a completion must never be blocked.
+	if tool != "computer_playbook" && tool != "computer_done" {
+		if msg := computerUseLeaseRefusal(tool); msg != "" {
+			return msg
+		}
+	}
+	return ""
 }
 
 // cuAttemptTerminal reports that this attempt can no longer inject.
@@ -1357,6 +1409,12 @@ var computerUseRefreshCapture = captureComputerUseRefresh
 
 func cuFinishAction(prefix string, window ...string) string {
 	prefix = cuAppendRaisedNote(prefix)
+	// A script takes one crop at the end. One crop per action would cost a
+	// screenshot and an OCR pass per line. The switch belongs to the
+	// running session, so another chat tab keeps its own crop.
+	if cuRefreshSuppressedForSession() {
+		return prefix
+	}
 	hint := ""
 	if len(window) > 0 {
 		hint = window[0]
@@ -1778,10 +1836,19 @@ func cuHandleFocus(args map[string]interface{}) string {
 		return msg
 	}
 	window := guiStrArg(args, "window", "")
-	if window == "" {
-		return "computer_focus: missing window (title substring)"
+	// cuIntArg reads a number that arrived as a string too: a model may
+	// quote the id it got from computer_windows.
+	windowID := cuIntArg(args, "id")
+	if windowID <= 0 {
+		windowID = cuIntArg(args, "window_id")
+	}
+	if window == "" && windowID <= 0 {
+		return "computer_focus: missing window (title substring) or id (a window id from computer_windows)"
 	}
 	sess := cuSession()
+	if windowID > 0 {
+		return cuFocusWindowByID(sess, uint64(windowID))
+	}
 	detail := fmt.Sprintf("window=%q", window)
 	if computeruse.ExecutablePathTitle(window) {
 		msg := fmt.Sprintf("no application window matching %q", window)
@@ -2900,9 +2967,11 @@ func cuHandleWait(args map[string]interface{}) string {
 			return captureSettleScreenshot()
 		}, nil)
 		if err := obs.WaitForStable(time.Duration(timeoutMs) * time.Millisecond); err != nil {
-			return fmt.Sprintf("computer_wait stable: %v", err)
+			// The wording marks it as a failure on purpose: a wait that
+			// never settled did not do its job.
+			return fmt.Sprintf("computer_wait failed: %v", err)
 		}
-		return cuFinishAction(fmt.Sprintf("computer_wait: UI considered stable (timeout %dms)", timeoutMs))
+		return cuFinishAction(fmt.Sprintf("UI considered stable (timeout %dms)", timeoutMs))
 	}
 	if ms < 0 {
 		ms = 0
@@ -2911,7 +2980,7 @@ func cuHandleWait(args map[string]interface{}) string {
 		ms = 30000
 	}
 	time.Sleep(time.Duration(ms) * time.Millisecond)
-	return cuFinishAction(fmt.Sprintf("computer_wait: slept %dms", ms))
+	return cuFinishAction(fmt.Sprintf("waited %dms", ms))
 }
 
 func decodeImageSizeB64(b64 string) (w, h int, ok bool) {
