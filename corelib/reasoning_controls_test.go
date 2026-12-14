@@ -1237,6 +1237,72 @@ func TestMiniMaxCodeAnthropicWireSkipsClaudeBudget(t *testing.T) {
 	}
 }
 
+// MiniMax Code's forced-on checkpoints answer HTTP 400 [2013] when the
+// request carries thinking.type=disabled: "requires adaptive thinking". The
+// request must never carry that value. An omitted block asks for no trace,
+// and adaptive is the only value that turns thinking on. Plain M3 is
+// switchable and keeps accepting disabled.
+func TestMiniMaxAdaptiveOnlyCheckpointsNeverDisableThinking(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		model string
+		level string
+		want  string
+	}{
+		{name: "m3.1 flash none", model: "MiniMax-M3.1-Flash", level: "none", want: ""},
+		{name: "m3.1 flash high", model: "MiniMax-M3.1-Flash", level: "high", want: "adaptive"},
+		{name: "m3.1 flash auto", model: "MiniMax-M3.1-Flash", level: "auto", want: ""},
+		{name: "m4 none", model: "MiniMax-M4", level: "none", want: ""},
+		{name: "m4 high", model: "MiniMax-M4", level: "high", want: "adaptive"},
+		{name: "deepseek flash none", model: "DeepSeek-Flash", level: "none", want: ""},
+		{name: "deepseek flash high", model: "DeepSeek-Flash", level: "high", want: "adaptive"},
+		{name: "m3 switchable none", model: "MiniMax-M3", level: "none", want: "disabled"},
+		{name: "m3 switchable high", model: "MiniMax-M3", level: "high", want: "adaptive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ApplyGlobalThinkingLevel(MaclawLLMConfig{
+				URL:   "https://agent.minimax.cn/mavis/api/v1/llm",
+				Model: tc.model,
+			}, tc.level)
+			body := map[string]interface{}{}
+			ApplyReasoningControls(cfg, body, ReasoningAPIAnthropic)
+			thinking, _ := body["thinking"].(map[string]interface{})
+			if tc.want == "" {
+				if thinking != nil {
+					t.Fatalf("%s %s = %#v, want no thinking block", tc.model, tc.level, body["thinking"])
+				}
+				return
+			}
+			if thinking["type"] != tc.want {
+				t.Fatalf("%s %s = %#v, want %s", tc.model, tc.level, body["thinking"], tc.want)
+			}
+		})
+	}
+}
+
+// The service refusal is also the signal the retry path uses to fall back to
+// a legal thinking level, so it has to be recognized as a refusal to disable.
+func TestThinkingOffRejectedEffortRecognizesMiniMaxAdaptiveRefusal(t *testing.T) {
+	message := `{"type":"error","error":{"type":"invalid_request_error","message":"invalid params, model \"MiniMax-M3.1-Flash\" requires adaptive thinking; thinking.type=\"disabled\" (including reasoning.effort=none) is not allowed (2013)"}}`
+	effort, ok := ThinkingOffRejectedEffort(message)
+	if !ok || effort != "low" {
+		t.Fatalf("effort = %q ok=%v, want low", effort, ok)
+	}
+}
+
+// A forced-on checkpoint cannot be quiet by value, so the probe keeps room
+// for a trace even though it asks for none.
+func TestProbeNeedsReasoningRoomKeepsRoomForAdaptiveOnlyMiniMax(t *testing.T) {
+	adaptive := MaclawLLMConfig{URL: "https://agent.minimax.cn/mavis/api/v1/llm", Model: "MiniMax-M3.1-Flash"}
+	if !ProbeNeedsReasoningRoom(adaptive) {
+		t.Fatal("adaptive-only MiniMax must keep room for a trace")
+	}
+	switchable := MaclawLLMConfig{URL: "https://agent.minimax.cn/mavis/api/v1/llm", Model: "MiniMax-M3"}
+	if ProbeNeedsReasoningRoom(switchable) {
+		t.Fatal("switchable M3 must keep the short probe cap")
+	}
+}
+
 func TestProbeNeedsReasoningRoom(t *testing.T) {
 	needs := []MaclawLLMConfig{
 		{URL: "https://open.bigmodel.cn/api/anthropic", Model: "glm-5.3-flash"},
