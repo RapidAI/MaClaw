@@ -3153,8 +3153,25 @@ func attachCommitmentPendingAsk(ctx context.Context, db *SQLiteStore, out *Commi
 	if pendingAskAnswersQuestion(sessionAsk, question) {
 		ask.InputType = sessionAsk.InputType
 		ask.Options = sessionAsk.Options
+		ask.HandoffAnswers = sessionAsk.HandoffAnswers
+	}
+	// A handoff ask has exactly two real answers: the person did the step on
+	// the computer, or the step is not theirs to do. The chat keeps this ask
+	// free text on purpose — the phone renders it as a takeover card, and a
+	// card with chips would lose the 「接管」 entry — so the task list is
+	// where the choices belong. Without them the person gets an empty text
+	// box for a question that only has two answers.
+	if len(ask.Options) == 0 && ask.HandoffAnswers {
+		ask.Options = commitmentHandoffAskOptions()
+		ask.InputType = "choice"
 	}
 	out.PendingAsk = ask
+}
+
+// commitmentHandoffAskOptions are the two answers a handoff ask has. They
+// read as the person's own words because they are what the person sends.
+func commitmentHandoffAskOptions() []string {
+	return []string{"我已完成这一步，请继续", "这一步我过不去，请帮我换个方式"}
 }
 
 // pendingAskOfCommitmentSession reads the pending question of the session the

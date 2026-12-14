@@ -9883,3 +9883,33 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `corelib/intent/tool_affinity.go`（两份定义必须一致，有等价性测试）、
   `corelib/longhorizon/tools.go` 的 `GUIExecutorTools`。
 - 设计说明与 DeepSeek Harness v0.3.0-rc.2 的逐条对照：`docs/computer-use-dsh-rc2.md`。
+
+## MBot 问人的回复分两种：选项按钮与自然语言 (corelib + MaClawSrv + guiapp)
+
+- **能枚举的答案一律给选项，别把人扔进空输入框**：MBot 的提问分两类，界面分开呈现——
+  有限答案（是/否、选哪个、要不要继续、完成了没）渲染成**按钮**，点一下就回；开放式输入
+  （名字、验证码、路径、密钥、任意描述）才给**自然语言输入框**，它是兜底不是默认。
+  模型侧唯一的口子就是 `corelib/agent/tool_register_core.go` 里 `ask_user` 的工具描述：
+  「答案集合有限就必须带 options（2-4 个具体选项），只有真正开放的输入才用
+  input_type=text」。选项一路带到界面：`ask_user` 的 options → 消息 metadata
+  `ask_user_options_json` → 会话 metadata `pending_ask_user_options_json` → 承诺投影
+  `pending_ask.options` → Hub `commitment_pending_ask.options` → GUI 任务行的按钮
+  （`desktop-bot-task-option-*`）；聊天里同一份选项渲染成 `DesktopBotInquiryCard`。
+- **接管类提问在任务列表给两个可点答案，聊天里仍然是自由文本**：登录墙/二次验证那一步
+  发生在**电脑上**，不是聊天回答，所以聊天里的这条 ask 不带选项——手机端把它渲染成接管卡
+  `_TakeoverCard`，一旦带上选项，`isDesktopHandoffAsk`（`mobilebot/lib/features/bots/bot_models.dart`）
+  就会改走 `_AskCard`，人反而点不到「接管」。但任务列表只有一块屏幕、没有接管按钮，
+  于是 `corelib/agentservice` 的承诺投影给这类 ask 补上两个真实答案：「我已完成这一步，
+  请继续」/「这一步我过不去，请帮我换个方式」。认这类 ask 靠的是 **`HandoffAnswers` 位**，
+  不是问题文本、也不是 `Takeover` 位：`agent.AskUserRequest.HandoffAnswers` → 消息 metadata
+  `ask_user_handoff_answers` → 会话 metadata `pending_ask_user_handoff_answers`
+  （`setPendingAskUserMetadata` 写、`clearPendingAskUserMetadata` 清）→
+  `SessionPendingAsk.HandoffAnswers` → `attachCommitmentPendingAsk` 补选项。默认是**不给**
+  按钮：只有显式声明了这一位的 ask 才有选项，别的提问照旧是自由文本。
+- **钱的步骤不在这套按钮里**：支付那一步归 checkout gate（`desktop_checkout_gate.go` 的
+  `确认支付 x` / `取消支付` 是它自己的选项），接管卡也是它的地盘——`HandoffAnswers` 不给
+  支付那步设（`MaClawSrv/desktop_runtime.go` 的 `finishDesktopActionPhase` 里，
+  登录墙/二次验证设，支付那步不设）。别在别处塞「我已完成支付」这种字样：授权只能由
+  checkout gate 和带 approval id 的那个提问代表。
+- **自由文本入口永远留着**：任务行里选项旁边那一个「其他回复」是兜底口子，问开放式问题
+  （「把 mini 的 IP 告诉我」）时它就是唯一的入口。

@@ -308,7 +308,7 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 
 	// --- Structured question tool ---
 	askUserSchema, askUserRequired := overlayCoreToolSchema("ask_user", nil)
-	reg("ask_user", "向用户提出结构化问题并等待回答。适用于需要用户从多个选项中选择、或提供缺失信息的场景。编码工作流的阶段确认不要使用此工具。",
+	reg("ask_user", "向用户提出结构化问题并等待回答。答案集合有限时必须带 options（2-4 个具体选项）：界面会把它渲染成按钮，用户点一下就是回答；只有真正开放的输入（姓名、验证码、路径、密钥）才用不带选项的提问。编码工作流的阶段确认不要使用此工具。",
 		ToolCategoryBuiltin, []string{"ask", "question", "confirm", "clarify", "input"},
 		askUserSchema, askUserRequired,
 		func(args map[string]interface{}) string { return h.toolAskUser(args) })

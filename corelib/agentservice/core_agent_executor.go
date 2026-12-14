@@ -57,6 +57,10 @@ const (
 	// a sentence: a client that matches the prose loses the handoff the
 	// moment the wording changes.
 	metaAskUserTakeover = "ask_user_takeover"
+	// metaAskUserHandoffAnswers marks a handoff ask with a known answer set:
+	// the person did the step on the computer, or the step is not theirs to
+	// do. The task list turns it into two buttons.
+	metaAskUserHandoffAnswers = "ask_user_handoff_answers"
 	// metaPartialResult marks an assistant message assembled from a run that
 	// ended in an error. The text is real output from earlier rounds, not a
 	// summary of the failure, so the reader can see how far the run got.
@@ -1077,6 +1081,9 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 	}
 	if result.AskUser != nil && result.AskUser.Takeover {
 		metadata[metaAskUserTakeover] = "1"
+	}
+	if result.AskUser != nil && result.AskUser.HandoffAnswers {
+		metadata[metaAskUserHandoffAnswers] = "1"
 	}
 	if handle, err := cb.issueTaskContinuationHandle(); err == nil && handle != "" {
 		metadata["task_continuation_handle"] = handle
