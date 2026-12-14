@@ -215,6 +215,14 @@ function createHarness(options) {
           warning: 'node without a desktop service record'
         });
       }
+      if (opts.nodeSrvWarning) {
+        // The Hub warns when a node srv stops being the service node.
+        return Promise.resolve({
+          updated: 'n1',
+          srv_warning_code: 'NODE_SRV_STOPPED',
+          srv_warning: 'the node srv is no longer the service node'
+        });
+      }
       return Promise.resolve({ updated: 'n1' });
     }
     if (url.indexOf('/api/admin/bots/nodes/') === 0 && request && request.method === 'DELETE') {
@@ -726,6 +734,96 @@ async function testSwitchingUserOpensThatDesktop() {
   assertEqual(harness.elements.desktopVncTitle.textContent, 'VNC \u67e5\u770b \u00b7 bob@example.com \u00b7 Linux \u7535\u8111', 'the viewer names the new desktop');
 }
 
+async function testNodeSettingsTurnsTheNodeSrvIntoTheServiceNode() {
+  console.log('  Test: the node settings switch makes the node srv the service node');
+  const harness = createHarness({
+    servers: [],
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true, has_srv: true, owner_user_id: 'u_alice', srv_linked: true, srv_admin_ready: true, srv_active: false, srv_pinned_users: [] }]
+  });
+  harness.mount();
+  await harness.load();
+  const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
+  const box = harness.elements.desktopNodeEditSrv;
+  assert(!!box, 'the dialog carries the srv switch');
+  assertEqual(box.checked, false, 'the switch starts on the state the Hub reports');
+  assertEqual(box.disabled, false, 'a node with a srv can be a service node');
+  assertEqual(harness.elements.desktopNodeEditSrvSecretField.hidden, true, 'the secret field waits for the switch');
+  box.checked = true;
+  harness.fire(box, 'change');
+  assertEqual(harness.elements.desktopNodeEditSrvSecretField.hidden, false, 'the secret field shows while the switch is on');
+  harness.elements.desktopNodeEditSrvSecret.value = 'typed-secret';
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  const call = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; })[0];
+  assert(!!call, 'the settings request is sent');
+  const body = JSON.parse(call.body);
+  assertEqual(body.use_srv, true, 'the switch rides along with the save');
+  assertEqual(body.srv_admin_secret, 'typed-secret', 'the typed secret rides along');
+}
+
+async function testNodeSettingsLeavesTheNodeSrvAloneWhenTheSwitchIsUntouched() {
+  console.log('  Test: an untouched srv switch does not decide where the bots run');
+  const harness = createHarness({
+    servers: [],
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true, has_srv: true, owner_user_id: 'u_alice', srv_linked: true, srv_admin_ready: true, srv_active: true, srv_pinned_users: ['u_alice'] }]
+  });
+  harness.mount();
+  await harness.load();
+  assertIncludes(harness.elements.desktopNodeList.innerHTML, 'Alice', 'the account that runs on that srv is named');
+  const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
+  assertEqual(harness.elements.desktopNodeEditSrv.checked, true, 'the switch shows the state the Hub reports');
+  harness.elements.desktopNodeEditName.value = 'lab-west';
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  const call = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; })[0];
+  const body = JSON.parse(call.body);
+  assert(!('use_srv' in body), 'an untouched switch decides nothing');
+  assertEqual(body.name, 'lab-west', 'the rename still rides along');
+}
+
+async function testNodeSettingsReportsAStoppedNodeSrv() {
+  console.log('  Test: turning the node srv off is reported to the admin');
+  const harness = createHarness({
+    servers: [],
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true, has_srv: true, owner_user_id: 'u_alice', srv_linked: true, srv_admin_ready: true, srv_active: true, srv_pinned_users: ['u_alice'] }],
+    nodeSrvWarning: true
+  });
+  harness.mount();
+  await harness.load();
+  const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
+  harness.elements.desktopNodeEditSrv.checked = false;
+  harness.fire(harness.elements.desktopNodeEditSrv, 'change');
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  const call = harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; })[0];
+  assertEqual(JSON.parse(call.body).use_srv, false, 'the switch rides along with the save');
+  const warned = harness.toasts.filter(function (t) { return t.kind === 'warn'; });
+  assertEqual(warned.length, 1, 'the warning is toasted once');
+  assert(warned[0] && warned[0].msg.indexOf('maclawsrv') >= 0, 'the warning names the node srv');
+}
+
+async function testNodeSettingsAsksForAnAccountBeforeTheNodeSrv() {
+  console.log('  Test: a node srv needs an account before it serves anyone');
+  const harness = createHarness({
+    servers: [],
+    nodes: [{ id: 'n1', name: 'lab', online: true, has_desktopd: true, has_srv: true, owner_user_id: '', srv_linked: true, srv_admin_ready: true, srv_active: false, srv_pinned_users: [] }]
+  });
+  harness.mount();
+  await harness.load();
+  const settings = harness.elements.desktopNodeList.querySelectorAll('[data-node-settings]')[0];
+  harness.fire(harness.elements.desktopNodeList, 'click', { target: settings });
+  harness.elements.desktopNodeEditSrv.checked = true;
+  harness.fire(harness.elements.desktopNodeEditSrv, 'change');
+  harness.fire(harness.elements.desktopNodeEditSave, 'click');
+  await flush();
+  assertEqual(harness.calls.filter(function (c) { return c.path === '/api/admin/bots/nodes/n1/settings'; }).length, 0, 'nothing is saved without an account');
+  const last = harness.toasts[harness.toasts.length - 1];
+  assertEqual(last && last.kind, 'error', 'the admin is told to pick an account first');
+}
+
 async function testNodeSettingsEditsNameAndOwnership() {
   console.log('  Test: node settings edits the name and shared vs personal owner');
   const harness = createHarness({
@@ -1099,6 +1197,10 @@ Promise.resolve()
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)
   .then(testIntranetNodeNamesTheRegistrant)
   .then(testNodeSettingsEditsNameAndOwnership)
+  .then(testNodeSettingsTurnsTheNodeSrvIntoTheServiceNode)
+  .then(testNodeSettingsLeavesTheNodeSrvAloneWhenTheSwitchIsUntouched)
+  .then(testNodeSettingsReportsAStoppedNodeSrv)
+  .then(testNodeSettingsAsksForAnAccountBeforeTheNodeSrv)
   .then(testNodeSettingsReportsNodeIsolationState)
   .then(testNodeSettingsWarnsAboutANodeWithoutDesktop)
   .then(testNodeSettingsDialogClosesWithoutSaving)

@@ -9705,6 +9705,28 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   改完这台节点才进 `GET /api/v1/bots/desktop-node`，建 bot 的「运行位置」
   下拉才选得到它（`hub/internal/httpapi/bot_user_handler.go:168` 的 `node_id`，
   `userOwnsDesktopNode`（同文件 `:245`）校验归属 / `HasSrv` / `HasDesktopd`）。
+- **管理台可以直接把这台节点的 maclawsrv 设为服务节点**：节点设置弹窗里的
+  「用节点的 maclawsrv 作服务节点」开关 = `POST /api/admin/bots/nodes/{id}/settings`
+  的 `use_srv`（`hub/internal/httpapi/edge_handler.go:223`，判定在 `:274`）。
+  **开**（`wantSrv`，`:281`）：① 节点必须上报过 srv（`has_srv`，否则报
+  `NODE_SRV_MISSING`）；② 必须先选「使用范围」账号（共享节点没有账号可 pin，
+  报 `NODE_SRV_NO_OWNER`）；③ 密钥三选一 —— 请求里的 `srv_admin_secret` →
+  enroll 上报的 `node.SrvAdmin` → Hub 已登记的那把（都没有就报
+  `NODE_SRV_SECRET`，去节点 `/etc/maclaw/maclawsrv.env` 取
+  `MACLAW_ADMIN_SECRET`）；④ 记下 srv 连接（`AttachNodeSrv`）并把该账号 pin 到
+  这台节点（`PinOwnerNode`，`:358`）→ **这个账号新建的 bot 就跑在这台机器的 srv
+  上**，内网模型直连。**关**（`stopSrv`，`:373`）：解除所有指向该节点的账号 pin
+  （`UnpinNodeExcept(nodeID, "")`），**srv 连接不删**，所以已经建在这台机器上的
+  bot 仍在节点 srv 上跑（响应带 `srv_warning_code=NODE_SRV_STOPPED`，`:404`）。
+  节点列表会报 `srv_linked` / `srv_admin_ready` / `srv_active` /
+  `srv_pinned_users`（`botmgmt.Service.NodeSrvStates`，
+  `hub/internal/botmgmt/node_srv_state.go:29`；`srv_active` = 该节点的账号在 pin
+  名单里，同文件 `:71`）。前端开关在 `hub/web/admin/desktop-tab.js:943`（弹窗），
+  `:1228`（保存时**只在开关与 Hub 现状不同**才发 `use_srv`，所以改名不会顺手改掉
+  bot 落在哪台 srv）。**这个开关只决定「新建 bot 落在哪台 srv」，已经建好的 bot
+  迁不走**（`Bot.NodeID` 只在建 bot 时写入）；纯 srv 节点（没有 desktopd）上要画面的
+  bot 会按 `LanDesktopAvailable`（`hub/internal/httpapi/router.go:597`，要求既有
+  srv 又有 desktopd）回退到云端，只有不需画面的 bot 才真的跑在节点 srv 上。
 - **管理员发的注册码登记的节点不属于任何账号**：`POST
   /api/admin/bots/nodes/codes` → `IssueCodeBy`
   （`hub/internal/edgenode/node.go:247`）→ `owner=""`；账号自己的注册码是

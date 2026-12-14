@@ -171,7 +171,19 @@
       capDetail: '\u8be6\u60c5',
       capAt: '\u91c7\u96c6\u65f6\u95f4',
       nodeIdLabel: '\u8282\u70b9 ID',
-      nodeIsolationUnknown: '\u672a\u62a5\u544a'
+      nodeIsolationUnknown: '\u672a\u62a5\u544a',
+      nodeSrvService: '\u7528\u8282\u70b9\u7684 maclawsrv \u4f5c\u670d\u52a1\u8282\u70b9',
+      nodeSrvServiceText: '\u628a\u8fd9\u53f0\u673a\u5668\u7684 maclawsrv \u7528\u4f5c\u670d\u52a1\u8282\u70b9',
+      nodeSrvServiceHint: '\u5f00\u542f\u540e\uff0c\u8fd9\u4e2a\u8d26\u53f7\u65b0\u5efa\u7684 Bot \u8dd1\u5728\u8fd9\u53f0\u673a\u5668\u7684 maclawsrv \u4e0a\uff0c\u80fd\u76f4\u63a5\u8fde\u5185\u7f51\u6a21\u578b\uff1b\u5df2\u7ecf\u5efa\u597d\u7684 Bot \u4e0d\u53d7\u5f71\u54cd\u3002',
+      nodeSrvServiceOff: '\u5173\u95ed\u540e\uff0c\u8fd9\u4e2a\u8d26\u53f7\u65b0\u5efa\u7684 Bot \u8dd1\u5728\u4e91\u7aef srv \u4e0a\u3002',
+      nodeSrvServiceTag: '\u670d\u52a1\u8282\u70b9',
+      nodeSrvSecret: 'srv \u7ba1\u7406\u5bc6\u94a5',
+      nodeSrvSecretHint: '\u8282\u70b9\u4e0a /etc/maclaw/maclawsrv.env \u91cc\u7684 MACLAW_ADMIN_SECRET\uff1bHub \u5df2\u7ecf\u6709\u8bb0\u5f55\u65f6\u53ef\u4ee5\u7559\u7a7a\u3002',
+      nodeSrvSecretNeeded: 'Hub \u8fd8\u6ca1\u6709\u8fd9\u4e2a\u8282\u70b9\u7684 srv \u5bc6\u94a5\uff0c\u8bf7\u5148\u586b\u4e0a\u3002',
+      nodeSrvNoSrv: '\u8fd9\u4e2a\u8282\u70b9\u6ca1\u6709 maclawsrv\uff0c\u4e0d\u80fd\u4f5c\u670d\u52a1\u8282\u70b9\u3002',
+      nodeSrvNeedOwner: '\u5148\u9009\u4f7f\u7528\u8303\u56f4\uff08\u8d26\u53f7\uff09\uff0c\u518d\u5f00\u542f\u3002',
+      nodeSrvBound: '\u5df2\u7ed1\u5b9a\u8d26\u53f7',
+      nodeSrvStopped: '\u8fd9\u4e2a\u8282\u70b9\u7684 maclawsrv \u4e0d\u518d\u4f5c\u4e3a\u670d\u52a1\u8282\u70b9\uff1a\u8fd9\u4e2a\u8d26\u53f7\u4e4b\u540e\u65b0\u5efa\u7684 Bot \u4f1a\u8dd1\u5728\u4e91\u7aef srv\uff1b\u5df2\u7ecf\u5efa\u5728\u8fd9\u53f0\u673a\u5668\u4e0a\u7684 Bot \u4ecd\u5728\u8282\u70b9 srv \u4e0a\u8fd0\u884c\u3002'
     },
     en: {
       servers: 'Docker services',
@@ -319,7 +331,19 @@
       capDetail: 'Detail',
       capAt: 'Taken at',
       nodeIdLabel: 'Node ID',
-      nodeIsolationUnknown: 'Not reported'
+      nodeIsolationUnknown: 'Not reported',
+      nodeSrvService: 'Service node',
+      nodeSrvServiceText: 'Use this node\'s MacLawSrv as the service node',
+      nodeSrvServiceHint: 'When on, new bots of this account run on this machine\'s MacLawSrv and reach the intranet models directly. Bots that already exist keep their server.',
+      nodeSrvServiceOff: 'When off, new bots of this account run on the cloud srv.',
+      nodeSrvServiceTag: 'service node',
+      nodeSrvSecret: 'srv admin secret',
+      nodeSrvSecretHint: 'The MACLAW_ADMIN_SECRET in /etc/maclaw/maclawsrv.env on the node. Leave it empty when the Hub already has one.',
+      nodeSrvSecretNeeded: 'The Hub has no srv secret for this node yet. Fill it in first.',
+      nodeSrvNoSrv: 'This node has no MacLawSrv, so it cannot be a service node.',
+      nodeSrvNeedOwner: 'Pick the account that may use it first.',
+      nodeSrvBound: 'Bound accounts',
+      nodeSrvStopped: 'This node\'s MacLawSrv is no longer the service node: new bots of this account run on the cloud srv, while the bots that already run on that machine stay there.'
     }
   };
 
@@ -812,6 +836,20 @@
     return id;
   }
 
+  // nodeSrvPinnedLabel names the accounts whose bots run on a node's srv.
+  // The list holds user ids, so they are resolved to the org label the
+  // admin knows.
+  function nodeSrvPinnedLabel(node, users) {
+    var ids = (node && Array.isArray(node.srv_pinned_users)) ? node.srv_pinned_users : [];
+    if (!ids.length) return '';
+    return ids.map(function (id) {
+      for (var i = 0; i < users.length; i += 1) {
+        if (users[i] && users[i].id === id) return String(users[i].label || id);
+      }
+      return String(id);
+    }).join(' / ');
+  }
+
   function renderNodes(view) {
     var panel = host();
     if (panel) panel._nodes = view || { nodes: [] };
@@ -831,6 +869,7 @@
       if (node.owner_user_id) tags.push('<span class="bot-node-tag bot-node-tag-own">' + escapeHtml(t.nodePersonal) + '</span>');
       if (node.has_desktopd) tags.push('<span class="bot-node-tag">' + escapeHtml(t.nodeDesktop) + '</span>');
       if (node.has_srv) tags.push('<span class="bot-node-tag">' + escapeHtml(t.nodeSrv) + '</span>');
+      if (node.srv_active) tags.push('<span class="bot-node-tag bot-node-tag-own">' + escapeHtml(t.nodeSrvServiceTag) + '</span>');
       if (node.version) tags.push('<span class="bot-node-tag bot-node-tag-dim">' + escapeHtml(t.nodeVersion + ' ' + node.version) + '</span>');
       var owner = nodeOwnerLabel(node, users);
       var sub = [];
@@ -842,6 +881,8 @@
       var seen = nodeTime(node.last_seen);
       if (seen) sub.push('<span>' + escapeHtml(t.nodeLastSeen) + ' ' + escapeHtml(seen) + '</span>');
       if (node.direct_base) sub.push('<span>' + escapeHtml(t.nodeDirect) + ' ' + escapeHtml(node.direct_base) + '</span>');
+      var srvUsers = nodeSrvPinnedLabel(node, users);
+      if (srvUsers) sub.push('<span>' + escapeHtml(t.nodeSrvBound + ' ' + srvUsers) + '</span>');
       // Which desktop service runs on this node is a question about the
       // desktop service view too, so the bot module answers it.
       if (typeof global.mbotNodeDesktopServiceHTML === 'function') {
@@ -866,6 +907,9 @@
   }
 
   var editingNodeID = null;
+  // The srv state of the node the settings dialog is open for: whether its
+  // maclawsrv is the service node now, and what the Hub knows about it.
+  var editingNodeSrv = null;
   // Body overflow saved while the dialog is open, so wheel/touch over the
   // panel cannot scroll the page behind (null = not locked).
   var nodeSettingsScrollPrev = null;
@@ -893,6 +937,15 @@
       + '<div style="display:grid;gap:12px">'
       + '<div class="bot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
       + '<div class="bot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
+      // Whether this node's maclawsrv serves the node's own account: the
+      // new bots of that account then run on that srv instead of the cloud
+      // one, so they reach the intranet models directly.
+      + '<div class="bot-field"><label id="desktopNodeEditSrvLabel"></label>'
+      + '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="desktopNodeEditSrv"><span id="desktopNodeEditSrvText"></span></label>'
+      + '<div id="desktopNodeEditSrvHint" style="padding-top:4px;font-size:13px;line-height:1.5"></div></div>'
+      // The admin secret of that srv. It is needed only when the Hub has
+      // none on file for it.
+      + '<div class="bot-field" id="desktopNodeEditSrvSecretField" hidden><label id="desktopNodeEditSrvSecretLabel" for="desktopNodeEditSrvSecret"></label><input id="desktopNodeEditSrvSecret" type="password" autocomplete="off"><div id="desktopNodeEditSrvSecretHint" style="padding-top:4px;font-size:13px;line-height:1.5"></div></div>'
       + '<div class="bot-field"><label id="desktopNodeEditDirectLabel" for="desktopNodeEditDirect"></label><input id="desktopNodeEditDirect" maxlength="300" autocomplete="off" placeholder="http://192.168.1.20:18081"></div>'
       // Read-only: the hub reports the node's own per-user isolation state but
       // cannot switch it (a fixed flag on the desktopd host), so the row shows
@@ -911,6 +964,8 @@
     overlay.addEventListener('wheel', blockBackdropScroll, { passive: false });
     overlay.addEventListener('touchmove', blockBackdropScroll, { passive: false });
     byID('desktopNodeEditSave').addEventListener('click', saveNodeSettings);
+    var srvBox = byID('desktopNodeEditSrv');
+    if (srvBox) srvBox.addEventListener('change', renderNodeSrvRow);
     byID('desktopNodeEditCancel').addEventListener('click', closeNodeSettings);
     [byID('desktopNodeEditName'), byID('desktopNodeEditDirect')].forEach(function (input) {
       if (!input) return;
@@ -934,9 +989,14 @@
     setLabel('desktopNodeEditOwnerLabel', t.nodeOwnerScope);
     setLabel('desktopNodeEditDirectLabel', t.nodeDirectBase);
     setLabel('desktopNodeEditIsolationLabel', t.capIsolation);
+    setLabel('desktopNodeEditSrvLabel', t.nodeSrvService);
+    setLabel('desktopNodeEditSrvText', t.nodeSrvServiceText);
+    setLabel('desktopNodeEditSrvSecretLabel', t.nodeSrvSecret);
+    setLabel('desktopNodeEditSrvSecretHint', t.nodeSrvSecretHint);
     setLabel('desktopNodeEditSave', t.saveEdit);
     setLabel('desktopNodeEditCancel', t.cancel);
     renderNodeIsolationRow();
+    renderNodeSrvRow();
   }
 
   function nodeSettingsImeComposing(event) {
@@ -1011,6 +1071,33 @@
     el.className = 'bot-node-iso';
   }
 
+  // renderNodeSrvRow refreshes the srv row of the node settings dialog: the
+  // hint under the switch, and the admin secret field, which only matters
+  // while the switch is on.
+  function renderNodeSrvRow() {
+    if (!editingNodeSrv) return;
+    var t = text();
+    var box = byID('desktopNodeEditSrv');
+    var on = !!(box && box.checked);
+    var secretField = byID('desktopNodeEditSrvSecretField');
+    if (secretField) secretField.hidden = !on;
+    var hint = byID('desktopNodeEditSrvHint');
+    if (!hint) return;
+    var lines = [];
+    if (!editingNodeSrv.hasSrv) {
+      lines.push(t.nodeSrvNoSrv);
+    } else if (on) {
+      lines.push(t.nodeSrvServiceHint);
+      if (!editingNodeSrv.adminReady) lines.push(t.nodeSrvSecretNeeded);
+    } else {
+      lines.push(t.nodeSrvServiceOff);
+    }
+    if (editingNodeSrv.pinnedLabel) {
+      lines.push(t.nodeSrvBound + ' ' + editingNodeSrv.pinnedLabel);
+    }
+    hint.textContent = lines.join(' ');
+  }
+
   function openNodeSettings(id) {
     var nodes = (host() && host()._nodes && host()._nodes.nodes) || [];
     var node = null;
@@ -1039,6 +1126,22 @@
     name.value = node.name || '';
     var direct = byID('desktopNodeEditDirect');
     if (direct) direct.value = node.direct_base || '';
+    // The switch starts on the state the Hub reports, so a save that does
+    // not touch it leaves the decision alone.
+    editingNodeSrv = {
+      active: !!node.srv_active,
+      linked: !!node.srv_linked,
+      adminReady: !!node.srv_admin_ready,
+      hasSrv: !!node.has_srv,
+      pinnedLabel: nodeSrvPinnedLabel(node, users)
+    };
+    var srvBox = byID('desktopNodeEditSrv');
+    if (srvBox) {
+      srvBox.checked = editingNodeSrv.active;
+      srvBox.disabled = !editingNodeSrv.hasSrv;
+    }
+    var srvSecret = byID('desktopNodeEditSrvSecret');
+    if (srvSecret) srvSecret.value = '';
     // The isolation row reads the node's own capability. Remember which node
     // this dialog is for, and fetch that capability if it is not on file yet
     // so the row can report the real state instead of "not reported".
@@ -1065,6 +1168,7 @@
 
   function closeNodeSettings() {
     editingNodeID = null;
+    editingNodeSrv = null;
     document.removeEventListener('keydown', nodeSettingsKeyHandler);
     if (nodeSettingsScrollPrev !== null) {
       if (document.body && document.body.style) document.body.style.overflow = nodeSettingsScrollPrev;
@@ -1085,13 +1189,19 @@
     }
   }
 
-  // nodeSettingsWarning reads the warning the Hub sent with a node save.
+  // nodeSettingsWarnings reads the warnings the Hub sent with a node save.
   // The client knows the code, so it can speak the admin's language; the
   // server text is the fallback for a code this build does not know.
-  function nodeSettingsWarning(out) {
-    if (!out || !out.warning_code) return '';
-    if (out.warning_code === 'NODE_WITHOUT_DESKTOP') return text().nodeWithoutDesktop;
-    return String(out.warning || '');
+  function nodeSettingsWarnings(out) {
+    var t = text();
+    var list = [];
+    if (out && out.warning_code) {
+      list.push(out.warning_code === 'NODE_WITHOUT_DESKTOP' ? t.nodeWithoutDesktop : String(out.warning || ''));
+    }
+    if (out && out.srv_warning_code) {
+      list.push(out.srv_warning_code === 'NODE_SRV_STOPPED' ? t.nodeSrvStopped : String(out.srv_warning || ''));
+    }
+    return list.filter(function (item) { return !!item; });
   }
 
   function saveNodeSettings() {
@@ -1112,19 +1222,37 @@
       if (directInput && directInput.focus) directInput.focus();
       return;
     }
+    var payload = { name: name, owner_user_id: owner, direct_base: direct };
+    // The srv switch rides along only when the admin changed it: a rename
+    // must not decide where this account's bots run.
+    var srvBox = byID('desktopNodeEditSrv');
+    if (srvBox && editingNodeSrv) {
+      var wantSrv = !!srvBox.checked;
+      if (wantSrv !== editingNodeSrv.active) {
+        if (wantSrv && !String(owner || '').trim()) {
+          showToast(text().nodeSrvNeedOwner, 'error');
+          return;
+        }
+        payload.use_srv = wantSrv;
+        if (wantSrv) {
+          var secretInput = byID('desktopNodeEditSrvSecret');
+          var typed = secretInput ? String(secretInput.value || '').trim() : '';
+          if (typed) payload.srv_admin_secret = typed;
+        }
+      }
+    }
     var button = byID('desktopNodeEditSave');
     if (panel) panel._savingNodeSettings = true;
     if (button) button.disabled = true;
     api('/api/admin/bots/nodes/' + encodeURIComponent(id) + '/settings', {
       method: 'POST',
-      body: JSON.stringify({ name: name, owner_user_id: owner, direct_base: direct })
+      body: JSON.stringify(payload)
     }).then(function (out) {
       closeNodeSettings();
       // The Hub answers a warning when the scope change cannot reach the
       // user's computer list (a node without a desktop service). The admin
       // must see it, or the user waits for a computer that never shows up.
-      var warning = nodeSettingsWarning(out);
-      if (warning) showToast(warning, 'warn');
+      nodeSettingsWarnings(out).forEach(function (message) { showToast(message, 'warn'); });
       return load();
     }).catch(function (err) { showToast(messageOf(err), 'error'); }).then(function () {
       if (panel) panel._savingNodeSettings = false;
