@@ -3,6 +3,7 @@ package botmgmt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // OwnerLLMRoute is the model one owner role runs.
@@ -45,8 +47,13 @@ func (r *OwnerLLMRoute) IsOfficial() bool {
 
 // ownerLLMConfigTTL is how long a read owner configuration is reused. The
 // read reaches the owner's MaClawSrv and carries the whole service state,
-// so one read serves every role of that owner.
-const ownerLLMConfigTTL = 60 * time.Second
+// so one read serves every role of that owner. An expiring OAuth grant is
+// refreshed on every read, so this window does not shorten the grant's life.
+const ownerLLMConfigTTL = 5 * time.Minute
+
+// ownerLLMConfigTimeout bounds one read of the owner configuration. The
+// call sits on a message path: a srv that cannot answer must not hold it.
+const ownerLLMConfigTimeout = 12 * time.Second
 
 type ownerLLMConfigEntry struct {
 	cfg    corelib.AppConfig
@@ -127,7 +134,9 @@ func (s *Service) ownerLLMConfig(ctx context.Context, rec record, principal owne
 	if ok && now.Sub(entry.at) < ownerLLMConfigTTL {
 		return entry.cfg, entry.secret, nil
 	}
-	cfg, secret, err := s.readOwnerLLMConfig(ctx, rec, principal)
+	readCtx, cancel := context.WithTimeout(ctx, ownerLLMConfigTimeout)
+	defer cancel()
+	cfg, secret, err := s.readOwnerLLMConfig(readCtx, rec, principal)
 	if err != nil {
 		return corelib.AppConfig{}, false, err
 	}
@@ -150,7 +159,8 @@ func (s *Service) readOwnerLLMConfig(ctx context.Context, rec record, principal 
 		} `json:"users"`
 	}
 	path := ownerLLMRouteExportPath(principal)
-	if err := s.doAdmin(ctx, rec, http.MethodGet, path, nil, &exported); err == nil {
+	exportErr := s.doAdmin(ctx, rec, http.MethodGet, path, nil, &exported)
+	if exportErr == nil {
 		for _, user := range exported.Users {
 			if user.Config == nil || len(user.Config.AppConfig) == 0 {
 				continue
@@ -161,9 +171,15 @@ func (s *Service) readOwnerLLMConfig(ctx context.Context, rec record, principal 
 			}
 			return ownerLLMRefreshedConfig(ctx, cfg), true, nil
 		}
+	} else if !ownerLLMSrvAnswered(exportErr) {
+		// The srv did not answer at all. The plain endpoint would fail the
+		// same way, and asking twice only holds the message longer.
+		return corelib.AppConfig{}, false, exportErr
 	}
 	// The export is refused or carries nothing: the plain endpoint still
-	// says which model runs, and the credential stays out of reach.
+	// says which model runs, and the credential stays out of reach. A srv
+	// that could not be reached is not asked twice: the second read would
+	// fail the same way.
 	var current struct {
 		AppConfig map[string]any `json:"app_config"`
 	}
@@ -175,6 +191,13 @@ func (s *Service) readOwnerLLMConfig(ctx context.Context, rec record, principal 
 		return corelib.AppConfig{}, false, err
 	}
 	return ownerLLMRefreshedConfig(ctx, cfg), false, nil
+}
+
+// ownerLLMSrvAnswered reports that the srv answered the request. Only
+// then is the plain configuration endpoint worth asking.
+func ownerLLMSrvAnswered(err error) bool {
+	var statusErr *upstream.StatusError
+	return errors.As(err, &statusErr)
 }
 
 // ownerLLMRefreshedConfig refreshes an expiring OAuth grant in memory.
