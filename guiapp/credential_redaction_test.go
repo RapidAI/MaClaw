@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // withIsolatedCredentialSecrets gives a test its own secret registry so the
@@ -216,6 +218,67 @@ func TestTrajectoryFlushMasksCredentialsOnDisk(t *testing.T) {
 	}
 	if !json.Valid(data) {
 		t.Fatalf("the trajectory file is no longer valid JSON: %s", data)
+	}
+}
+
+// The assistant rows of the trajectory carry the tool call the model
+// wrote, and the arguments are where the password is. This is the incident's
+// own shape: the goal was masked, the tool call was not.
+func TestTrajectoryFlushMasksCredentialsInAssistantToolCalls(t *testing.T) {
+	withIsolatedCredentialSecrets(t)
+	base := t.TempDir()
+	recorder := NewTrajectoryRecorderForBaseDir(base)
+	recorder.StartSession("sess-redaction-toolcalls", "provider", "model", "protocol", "user", "platform", nil)
+	calls := []llm.ToolCall{{
+		ID:   "call-1",
+		Type: "function",
+		Function: llm.ToolCallFunction{
+			Name:      "ssh",
+			Arguments: `{"host":"10.58.34.75","user":"mayong","password":"SUnion321sunio321!!","command":"df -h"}`,
+		},
+	}}
+	recorder.Record("assistant", "connecting", calls, "", "")
+	rememberCredentialSecret("SUnion321sunio321!!")
+	recorder.Flush()
+	files, err := filepath.Glob(filepath.Join(base, "trajectories", "*.json"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("the trajectory was not written: %v", err)
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil {
+		t.Fatalf("read the trajectory: %v", err)
+	}
+	if strings.Contains(string(data), "SUnion321sunio321") {
+		t.Fatalf("the password reached the trajectory file through the tool call: %s", data)
+	}
+	if !json.Valid(data) {
+		t.Fatalf("the trajectory file is no longer valid JSON: %s", data)
+	}
+}
+
+// A registered value that happens to be a part of a label word must not
+// defeat the labelled rule: the value the label marks would survive.
+func TestRedactCredentialTextKeepsLabelledValuesMaskedWhenARegisteredValueIsPartOfTheLabel(t *testing.T) {
+	withIsolatedCredentialSecrets(t)
+	rememberCredentialSecret("pass")
+	got := redactCredentialText("password=hunter22")
+	if strings.Contains(got, "hunter22") {
+		t.Fatalf("the labelled value survived: %q", got)
+	}
+}
+
+// A number is a legal password, and an unquoted value in a JSON payload is
+// a number. Masking it must not turn the arguments into something no parser
+// accepts.
+func TestRedactCredentialTextKeepsJSONValidForAnUnquotedValue(t *testing.T) {
+	withIsolatedCredentialSecrets(t)
+	args := `{"host":"10.58.34.75","password":12345}`
+	got := redactCredentialText(args)
+	if strings.Contains(got, "12345") {
+		t.Fatalf("the numeric password survived: %q", got)
+	}
+	if !json.Valid([]byte(got)) {
+		t.Fatalf("the redacted arguments are no longer valid JSON: %q", got)
 	}
 }
 

@@ -49,6 +49,7 @@ func TestTrustedSSHOutcomeNeverReadsAsSettledWhenTheCommandMayStillRun(t *testin
 		status remote.SessionStatus
 	}{
 		{name: "the interrupt was sent but the shell never came back", lines: []string{remote.SSHWaitTimeoutShellBusyNotice}, status: remote.SessionRunning},
+		{name: "the deadline arrived with the prompt already back", lines: []string{"ok", "root@host:~#", remote.SSHWaitDeadlinePromptBackNotice}, status: remote.SessionRunning},
 		{name: "the session ended", lines: []string{"partial output"}, status: remote.SessionError},
 		{name: "the session exited", lines: []string{"partial output"}, status: remote.SessionExited},
 	}
