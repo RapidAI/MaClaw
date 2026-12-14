@@ -9728,10 +9728,33 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   现在有账号在用**（有 pin 就是有），共享节点被分配过账号时它也是开着的，
   这样管理员才关得掉）。前端开关在 `hub/web/admin/desktop-tab.js:943`（弹窗），
   `:1230`（保存时**只在开关与 Hub 现状不同**才发 `use_srv`，所以改名不会顺手改掉
-  bot 落在哪台 srv）。**这个开关只决定「新建 bot 落在哪台 srv」，已经建好的 bot
-  迁不走**（`Bot.NodeID` 只在建 bot 时写入）；纯 srv 节点（没有 desktopd）上要画面的
+  bot 落在哪台 srv）。**这个开关只决定「新建 bot 落在哪台 srv」**；已经建好的
+  bot 用下面的迁移接口搬（`Bot.NodeID` 只在建 bot 时写入）；纯 srv 节点（没有
+  desktopd）上要画面的
   bot 会按 `LanDesktopAvailable`（`hub/internal/httpapi/router.go:597`，要求既有
   srv 又有 desktopd）回退到云端，只有不需画面的 bot 才真的跑在节点 srv 上。
+- **管理台可以按 bot 把它迁到别的 srv**：bot 卡片上的「运行位置」下拉 =
+`GET /api/admin/bots/servers`（`hub/internal/httpapi/bot_move_handler.go:75`，
+路由 `hub/internal/httpapi/router.go:662`）给出的可选 srv 列表 +
+`POST /api/admin/bots/{id}/move`（同文件 `:24`，路由 `router.go:562`）。
+**迁移 = 在目标 srv 上重建 agent 实例 + 把 bot 记录指过去**：
+`Bot.NodeID`（跑在哪台 srv）与 `Bot.InstanceID`（该 srv 上的实例）一起换
+（`hub/internal/botmgmt/bot_move.go:64`）。srv 的建实例接口不接受指定 id
+（`corelib/agentservice/types.go:945`），所以目标上一定是**新实例 id**。
+步骤：读旧实例 metadata（人格 / 网络 / 桌面类型，
+`readInstanceSettings`，`bot_move.go:226`）→ 目标 srv `POST /api/v1/instances`
+（同名同描述，`allow_invalid_config:true`，metadata 带上 `hub_bot_id` /
+`hub_user_id` / `hub_tenant_id` / `hub_bot` / `llm_service_group_id` /
+`hub_bot_desktop` / `hub_desktop_bot`，并刷新 `hub_bot_team`）→ 加锁重读记录改
+`NodeID`+`InstanceID` → 保存失败就把刚建的孤儿实例删掉（`deleteInstance`，
+`bot_move.go:247`）。**会话历史搬不过去**：srv 没有「只写历史不触发 agent 运行」
+的接口（`POST .../sessions/{sid}/messages` 会真的跑一轮），所以历史留在旧 srv，
+结果里用 `history_stays` 标记，前端也会提示。旧 srv 不可达**不阻断**迁移
+（设置按 Hub 已知重建）；目标 srv 不可达 / 没密钥 → `ErrMoveTarget` → HTTP 400
+`BOT_MOVE_TARGET`。**电脑（`ComputerNodeID`）不跟着搬**：`ComputerNodeID` 为空时
+电脑随 `NodeID` 解析（`desktopComputerFor` → `EffectiveComputerNode`）。
+前端在 `hub/web/admin/bot-tab.js:2078`（卡片下拉）、`:2117`（迁移）、
+`:862`（srv 列表）；改选项即发起迁移，列表只给 Hub 真能用的 srv。
 - **管理员发的注册码登记的节点不属于任何账号**：`POST
   /api/admin/bots/nodes/codes` → `IssueCodeBy`
   （`hub/internal/edgenode/node.go:247`）→ `owner=""`；账号自己的注册码是

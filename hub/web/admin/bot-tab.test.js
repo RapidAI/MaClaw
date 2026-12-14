@@ -237,6 +237,23 @@ function createHarness(options) {
       if (opts.visionGate) return visionGate.then(function () { return opts.visionResult || settings; });
       return Promise.resolve(opts.visionResult || settings);
     }
+    if (url === '/api/admin/bots/servers') {
+      return Promise.resolve({ servers: opts.servers || [] });
+    }
+    const move = String(url || '').match(/^\/api\/admin\/bots\/([^/]+)\/move$/);
+    if (move && request && request.method === 'POST') {
+      if (opts.moveError) return Promise.reject(new Error(opts.moveError));
+      const id = decodeURIComponent(move[1]);
+      const body = JSON.parse(request.body || '{}');
+      settings.bots = (settings.bots || []).map(function (bot) {
+        if (!bot || bot.id !== id) return bot;
+        const moved = Object.assign({}, bot);
+        moved.node_id = body.node_id || '';
+        moved.instance_id = 'inst-moved';
+        return moved;
+      });
+      return Promise.resolve({ from_node_id: '', to_node_id: body.node_id || '', history_stays: true });
+    }
     const forceDelete = String(url || '').match(/^\/api\/admin\/bots\/([^/]+)\/force-delete$/);
     if (forceDelete && request && request.method === 'POST') {
       const id = decodeURIComponent(forceDelete[1]);
@@ -1048,6 +1065,81 @@ async function testForceDeleteBotConfirmsThenRemovesTheRow() {
   }), 'a leftover instance is an info toast');
 }
 
+async function testBotCardMovesToAnotherSrv() {
+  console.log('  Test: the bot card names the srv the bot runs on and moves it to another one');
+  const servers = [
+    { id: '', name: '', kind: 'public', ready: true },
+    { id: 'node-1', name: 'Lab node', kind: 'node', ready: true },
+    { id: 'node-2', name: 'Spare node', kind: 'node', ready: false }
+  ];
+  const harness = createHarness({ servers: servers });
+  harness.settings.bots = [
+    { id: 'bot_a', name: 'Alpha', owner_user_id: 'u_alice', instance_id: 'inst_a', node_id: '' },
+    { id: 'bot_b', name: 'Beta', owner_user_id: 'u_alice', instance_id: 'inst_b', node_id: 'node-1' }
+  ];
+  await harness.open();
+  await flush();
+
+  const html = harness.elements.botList._html;
+  assertIncludes(html, 'data-bot-move="bot_a"', 'the card offers a run-location picker');
+  assertIncludes(html, 'data-bot-move="bot_b"', 'every bot card offers the picker');
+  assertIncludes(html, '<option value="" selected>', 'the public srv is the selected location of a public bot');
+  assertIncludes(html, '<option value="node-1" selected>', 'the node srv is the selected location of a bot that runs there');
+  assertIncludes(html, 'Lab node', 'the node srv is named');
+  assertIncludes(html, 'value="node-2" disabled', 'a srv the Hub has no secret for is not offered');
+
+  let confirms = 0;
+  let confirmMessage = '';
+  let releaseConfirm = function () {};
+  harness.context.AdminUI = {
+    confirmDialog: function (message) {
+      confirms += 1;
+      confirmMessage = message;
+      return new Promise(function (resolve) { releaseConfirm = function () { resolve(true); }; });
+    }
+  };
+  function pick(botId, nodeId) {
+    harness.elements.botList.listeners.change[0]({
+      target: {
+        value: nodeId,
+        getAttribute: function (name) { return name === 'data-bot-move' ? botId : null; },
+        parentElement: null
+      }
+    });
+  }
+
+  pick('bot_a', 'node-1');
+  await flush();
+  assert(confirms === 1, 'the move asks before it runs');
+  assertIncludes(confirmMessage, 'Alpha', 'the question names the bot');
+  releaseConfirm();
+  await flush();
+  const posted = harness.calls.filter(function (call) { return call.path === '/api/admin/bots/bot_a/move'; });
+  assert(posted.length === 1 && posted[0].method === 'POST', 'confirming posts one move');
+  assert(posted[0].body && JSON.parse(posted[0].body).node_id === 'node-1', 'the move names the target srv');
+  assert(harness.toasts.some(function (toast) { return toast.kind === 'success'; }), 'the move reports success');
+  assert(harness.settings.bots.some(function (bot) { return bot && bot.id === 'bot_a' && bot.node_id === 'node-1'; }), 'the bot runs on the new srv');
+  assertIncludes(harness.elements.botList._html, '<option value="node-1" selected>', 'the card shows the new location');
+
+  const failing = createHarness({ servers: servers, moveError: 'srv down' });
+  failing.settings.bots = [
+    { id: 'bot_a', name: 'Alpha', owner_user_id: 'u_alice', instance_id: 'inst_a', node_id: '' }
+  ];
+  await failing.open();
+  await flush();
+  failing.context.AdminUI = {
+    confirmDialog: function () { return Promise.resolve(true); }
+  };
+  failing.elements.botList.listeners.change[0]({
+    target: {
+      value: 'node-1',
+      getAttribute: function (name) { return name === 'data-bot-move' ? 'bot_a' : null; },
+      parentElement: null
+    }
+  });
+  await flush();
+  assert(failing.toasts.some(function (toast) { return toast.kind === 'error'; }), 'a refused move is an error toast');
+}
 async function testLLMSettingsProvidersAreManagedAndRolesPickTheModel() {
   console.log('  Test: providers are added and edited in a dialog; the foreground role picks the provider and model');
   const harness = createHarness();
@@ -1471,6 +1563,7 @@ Promise.resolve()
   .then(testBotOwnerUsesDirectoryName)
   .then(testBotListFilterAndPagination)
   .then(testForceDeleteBotConfirmsThenRemovesTheRow)
+  .then(testBotCardMovesToAnotherSrv)
   .then(testLLMSettingsProvidersAreManagedAndRolesPickTheModel)
   .then(testLLMRoleSettingsFollowForegroundAndPinSeparately)
   .then(testLLMModelFetchPopulatesThePicker)

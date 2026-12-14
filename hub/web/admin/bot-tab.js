@@ -96,6 +96,14 @@
       forceDeleteConfirm: '\u5c06\u5f3a\u5236\u5220\u9664\u300c{name}\u300d\u53ca\u5176\u5173\u8054\u6570\u636e\uff0c\u5305\u62ec MaClawSrv \u5b9e\u4f8b\u3001\u5bf9\u8bdd\u8bb0\u5f55\u3001\u89d2\u8272\u8bbe\u5b9a\u3001\u7fa4\u804a\u6210\u5458\u3001\u5b9a\u65f6\u4efb\u52a1\u548c\u684c\u9762\u6570\u636e\u3002\u6b64\u64cd\u4f5c\u4e0d\u80fd\u6062\u590d\u3002',
       forceDeleteDone: '\u5df2\u5f3a\u5236\u5220\u9664\u8fd9\u4e2a MBot \u53ca\u5176\u5173\u8054\u6570\u636e\u3002',
       forceDeleteInstanceLeft: 'MBot \u5df2\u4ece Hub \u5220\u9664\u3002\u8fdc\u7aef\u5b9e\u4f8b\u6ca1\u80fd\u5220\u6389\uff0c\u8bf7\u5230 MaClawSrv \u6838\u5bf9\u662f\u5426\u8fd8\u5728\u3002',
+      runLocation: '\u8fd0\u884c\u4f4d\u7f6e',
+      srvPublic: '\u79df\u6237\u516c\u7f51 srv',
+      srvNodeTag: '\u8282\u70b9 srv',
+      srvNotReady: '\u4e0d\u53ef\u7528',
+      moveAction: '\u8fc1\u79fb',
+      moveConfirm: '\u628a\u300c{name}\u300d\u8fc1\u79fb\u5230 {target}\uff1f\u76ee\u6807 srv \u4e0a\u4f1a\u91cd\u5efa\u8fd9\u4e2a bot \u7684\u5b9e\u4f8b\uff0c\u5386\u53f2\u5bf9\u8bdd\u7559\u5728\u539f srv\u3002',
+      moveDone: '\u5df2\u8fc1\u79fb\u5230 {target}\u3002',
+      moveDoneHistory: '\u5df2\u8fc1\u79fb\u5230 {target}\uff0c\u5386\u53f2\u5bf9\u8bdd\u4ecd\u5728\u539f srv\u3002',
       listFilter: '\u6309\u7528\u6237\u7b5b\u9009\uff08\u90ae\u7bb1\u6216\u624b\u673a\u53f7\uff09',
       listFilterNone: '\u6ca1\u6709\u5339\u914d\u8fd9\u4e2a\u7528\u6237\u7684 MBot\u3002',
       listCount: '\u5171 {n} \u4e2a',
@@ -265,6 +273,14 @@
       forceDeleteConfirm: 'Force delete "{name}" and its associated data, including the MaClawSrv instance, chat history, style, room membership, schedules, and desktop data. This cannot be undone.',
       forceDeleteDone: 'This MBot and its associated data were force-deleted.',
       forceDeleteInstanceLeft: 'The MBot was removed from Hub. The remote instance could not be deleted. Check MaClawSrv to see whether it is still there.',
+      runLocation: 'Run location',
+      srvPublic: 'Tenant public srv',
+      srvNodeTag: 'Node srv',
+      srvNotReady: 'Unavailable',
+      moveAction: 'Move',
+      moveConfirm: 'Move "{name}" to {target}? The bot instance is created again on the target srv; the chat history stays on the old srv.',
+      moveDone: 'Moved to {target}.',
+      moveDoneHistory: 'Moved to {target}. The chat history stays on the old srv.',
       listFilter: 'Filter by user (email or phone)',
       listFilterNone: 'No MBots match this user.',
       listCount: '{n} MBots',
@@ -634,6 +650,9 @@
       + '#tab-bots .bot-card-meta-label{flex:0 0 auto;font-size:9.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:#94a3b8}'
       + '#tab-bots .bot-card-meta-value{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;color:#334155}'
       + '#tab-bots .bot-card-instance .bot-card-meta-value{font-family:ui-monospace,SFMono-Regular,Consolas,"Courier New",monospace;font-size:10.5px;color:#475569}'
+      + '#tab-bots .bot-card-srv-item{grid-column:1 / -1}'
+      + '#tab-bots .bot-card-srv{height:26px;min-height:26px;max-width:100%;padding:0 7px;font-size:11px;border-radius:8px;background:#fff;color:#334155}'
+      + '#tab-bots .bot-card-srv:disabled{opacity:.55;cursor:not-allowed}'
       + '@media (max-width:1000px){#tab-bots .bot-cards{grid-template-columns:1fr}}'
       + '#tab-bots .bot-pager{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-top:6px;grid-column:1 / -1}'
       + '#tab-bots .bot-pager .btn-ghost{height:26px;min-height:26px;padding:0 10px;font-size:11px;box-shadow:none}'
@@ -818,6 +837,7 @@
     });
     byID('botOrgTree').addEventListener('click', onOrgClick);
     byID('botList').addEventListener('click', onBotListClick);
+    byID('botList').addEventListener('change', onBotListChange);
     byID('botListFilter').addEventListener('input', onBotListFilterInput);
     byID('botOrgTree').addEventListener('change', function (event) { saveGrantLimit(event && event.target); });
     if (typeof global.mountBotDesktop === 'function') global.mountBotDesktop();
@@ -833,7 +853,21 @@
     }).catch(function (err) {
       showToast(messageOf(err), 'error');
     });
-    return Promise.all([settings, directory]);
+    return Promise.all([settings, directory, loadBotServers()]);
+  }
+
+  /* The srv a bot can run on. The list comes from the server, so a card
+     never offers a srv the Hub cannot reach. A failure here only hides the
+     picker: the rest of the bot list still works. */
+  function loadBotServers() {
+    return api('/api/admin/bots/servers').then(function (res) {
+      var panel = byID('tab-bots');
+      if (panel) panel._botServers = res && Array.isArray(res.servers) ? res.servers : [];
+      if (panel && panel._botView) renderBots(panel._botView);
+    }).catch(function () {
+      var panel = byID('tab-bots');
+      if (panel) panel._botServers = [];
+    });
   }
 
   function openBotTab() {
@@ -1938,6 +1972,7 @@
         + botCardMeta(t.owner, userLabel(bot.owner_user_id) || bot.owner_user_id || '', 'bot-card-owner')
         + botCardMeta(t.created, shortTime(bot.created_at), 'bot-card-created')
         + botCardMeta(t.instance, bot.instance_id || '', 'bot-card-instance')
+        + botRunLocationHTML(bot)
         + '</div>'
         + '</div>';
     }).join('')
@@ -2013,6 +2048,123 @@
       showToast(messageOf(err), 'error');
     }).then(function () {
       if (panel && panel._botForceDelete === id) panel._botForceDelete = '';
+      if (panel && panel._botView) renderBots(panel._botView);
+    });
+  }
+
+  /* The srv list the admin can move a bot onto. It comes from the server,
+     so the card only offers what the Hub can actually reach. */
+  function botServers() {
+    var panel = byID('tab-bots');
+    var list = panel && panel._botServers;
+    return Array.isArray(list) ? list : [];
+  }
+
+  function botServerKey(server) {
+    return String(server && server.id || '');
+  }
+
+  function botServerLabel(server) {
+    var t = text();
+    var kind = String(server && server.kind || 'public');
+    var name = String(server && server.name || '').trim();
+    if (kind === 'public') return t.srvPublic;
+    return name || botServerKey(server) || t.srvNodeTag;
+  }
+
+  /* The run-location picker on a bot card. It names every srv the Hub can
+     put a bot on and marks the one the bot runs on now. A srv the Hub has
+     no admin secret for cannot be used, so it is not offered. */
+  function botRunLocationHTML(bot) {
+    var servers = botServers();
+    if (!servers.length) return '';
+    var t = text();
+    var panel = byID('tab-bots');
+    var current = String(bot && bot.node_id || '');
+    var known = servers.filter(function (server) { return botServerKey(server) === current; }).length;
+    if (!known) {
+      // The bot runs where the Hub has no srv record any more: keep that
+      // location visible instead of showing another one as if it were it.
+      servers = [{ id: current, kind: current ? 'node' : 'public', name: current, ready: true }].concat(servers);
+    }
+    var busy = String(panel && panel._botMove || '');
+    var options = servers.map(function (server) {
+      var key = botServerKey(server);
+      var label = botServerLabel(server);
+      var ready = server && server.ready !== false;
+      if (!ready) label += ' \u00b7 ' + t.srvNotReady;
+      var selected = key === current ? ' selected' : '';
+      var disabled = ready ? '' : ' disabled';
+      return '<option value="' + escapeHtml(key) + '"' + selected + disabled + '>' + escapeHtml(label) + '</option>';
+    }).join('');
+    return '<div class="bot-card-meta-item bot-card-srv-item">'
+      + '<span class="bot-card-meta-label">' + escapeHtml(t.runLocation) + '</span>'
+      + '<select class="bot-card-srv" data-bot-move="' + escapeHtml(String(bot && bot.id || '')) + '"'
+      + (busy ? ' disabled' : '') + '>' + options + '</select></div>';
+  }
+
+  function onBotListChange(event) {
+    var node = event && event.target;
+    if (!node || !node.getAttribute) return;
+    var id = node.getAttribute('data-bot-move');
+    if (!id) return;
+    moveBot(id, node.value);
+  }
+
+  /* Moving a bot means the agent instance is created again on the target
+     srv: the srv cannot carry the instance over. The chat history stays on
+     the old srv, so the admin is told about it. */
+  function moveBot(id, nodeID) {
+    id = String(id || '').trim();
+    nodeID = String(nodeID || '').trim();
+    var panel = byID('tab-bots');
+    if (!id || (panel && panel._botMove)) return Promise.resolve();
+    var view = panel && panel._botView;
+    var bots = view && Array.isArray(view.bots) ? view.bots : [];
+    var name = id;
+    var current = '';
+    for (var i = 0; i < bots.length; i += 1) {
+      if (bots[i] && bots[i].id === id) {
+        name = bots[i].name || id;
+        current = String(bots[i].node_id || '');
+        break;
+      }
+    }
+    if (nodeID === current) return Promise.resolve();
+    var t = text();
+    var target = '';
+    var servers = botServers();
+    for (var j = 0; j < servers.length; j += 1) {
+      if (botServerKey(servers[j]) === nodeID) { target = botServerLabel(servers[j]); break; }
+    }
+    if (!target) target = nodeID || t.srvPublic;
+    var ui = global.AdminUI;
+    var ask = ui && typeof ui.confirmDialog === 'function'
+      ? ui.confirmDialog
+      : function () { return Promise.resolve(false); };
+    if (panel) panel._botMove = id;
+    renderBots(view);
+    return Promise.resolve(ask(String(t.moveConfirm || '').replace('{name}', name).replace('{target}', target), {
+      title: t.runLocation,
+      confirmText: t.moveAction,
+      cancelText: t.llmCancel
+    })).then(function (ok) {
+      if (!ok) return;
+      return api('/api/admin/bots/' + encodeURIComponent(id) + '/move', {
+        method: 'POST',
+        body: JSON.stringify({ node_id: nodeID })
+      }).then(function (res) {
+        var history = !!(res && res.history_stays);
+        return load().then(function () {
+          showToast(String(history ? t.moveDoneHistory : t.moveDone).replace('{target}', target), 'success');
+        });
+      }).catch(function (err) {
+        showToast(messageOf(err), 'error');
+      });
+    }).catch(function (err) {
+      showToast(messageOf(err), 'error');
+    }).then(function () {
+      if (panel && panel._botMove === id) panel._botMove = '';
       if (panel && panel._botView) renderBots(panel._botView);
     });
   }

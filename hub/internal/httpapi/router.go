@@ -557,6 +557,9 @@ func NewRouter(
 	mux.HandleFunc("PATCH /api/admin/bots/grants/{id}", requireTenantAdmin(PatchBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PUT /api/admin/bots/{id}/desktop-mode", requireTenantAdmin(PutBotDesktopModeAdminHandler(botSvc)))
 	mux.HandleFunc("POST /api/admin/bots/{id}/force-delete", requireTenantAdmin(ForceDeleteBotAdminHandler(botSvc, adminAudit)))
+	// Moving a bot to another srv: the bot's agent instance is created
+	// again on the target srv and the bot record is pointed at it.
+	mux.HandleFunc("POST /api/admin/bots/{id}/move", requireTenantAdmin(PostBotMoveAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("DELETE /api/admin/bots/grants/{id}", requireTenantAdmin(DeleteBotGrantAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("GET /api/admin/online-help", requireTenantAdmin(GetOnlineHelpAdminHandler(system)))
 	mux.HandleFunc("PUT /api/admin/online-help", requireTenantAdmin(PutOnlineHelpAdminHandler(system, deviceSvc, helpLLM)))
@@ -655,6 +658,8 @@ func NewRouter(
 			return node.Name, node.HostKind, node.DeviceKind, node.Platform
 		}
 		mux.HandleFunc("GET /api/admin/bots/nodes", requireTenantAdmin(GetEdgeNodesAdminHandler(edgeRegistry, edgeBroker, botSvc)))
+		// Every srv a bot can run on, for the bot card's run-location picker.
+		mux.HandleFunc("GET /api/admin/bots/servers", requireTenantAdmin(GetBotServersAdminHandler(edgeRegistry, botSvc)))
 		mux.HandleFunc("GET /api/admin/platform/edge-nodes", requireGlobalAdmin(GetEdgeNodesPlatformHandler(edgeRegistry, edgeBroker)))
 		mux.HandleFunc("GET /api/admin/platform/tenants/{tenantId}/edge-policy", requireGlobalAdmin(GetEdgePolicyPlatformHandler(edgeRegistry)))
 		mux.HandleFunc("PUT /api/admin/platform/tenants/{tenantId}/edge-policy", requireGlobalAdmin(PutEdgePolicyPlatformHandler(edgeRegistry)))
