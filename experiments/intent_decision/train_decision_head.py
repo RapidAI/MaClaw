@@ -390,6 +390,7 @@ def build_dataset():
             "ids": ids,
             "target": ids.index(target),
             "weight": float(ins.get("weight", 1.0)) * (CF_WEIGHT if is_cf else 1.0),
+            "patch": int(ins.get("patch", 0)),
             "ambiguous": bool(ins.get("ambiguous")),
             "source": ins.get("source", "real"),
             "action": action,
@@ -735,6 +736,19 @@ def train_real(model, pk, items, cfg, seed):
             pick = torch.cat(chosen) if chosen else pick[:0]
         else:
             pick = pick[torch.randperm(len(pick), generator=g)[:keep].to(dev)]
+        # The human-reviewed corpus rows must be IN the slice. The final
+        # stage trains on the real rows plus a random corpus slice (keep =
+        # len(real) * synth_mix, a few hundred rows out of 23k), so a
+        # relabelled row that is not forced in never reaches the head and
+        # the whole patch is a no-op.
+        if cfg.get("force_patched"):
+            forced = [i for i in syn if int(items[i].get("patch", 0)) == 1]
+            if forced:
+                have = set(pick.tolist())
+                miss = [i for i in forced if i not in have]
+                if miss:
+                    pick = torch.cat([pick, torch.tensor(miss, dtype=torch.long, device=dev)])
+                    print("forced patched corpus rows into the slice:", len(miss), file=sys.stderr)
         mix = torch.cat([real_t, pick])
     else:
         mix = real_t
@@ -774,6 +788,8 @@ def main():
     ap.add_argument("--synth-mix", type=float, default=1.0)
     ap.add_argument("--real-weight", type=float, default=3.0,
                     help="how much the real rows weigh in the fine-tune")
+    ap.add_argument("--force-patched", type=int, default=0,
+                    help="force the human-reviewed corpus rows into the final slice")
     ap.add_argument("--ported-in-state", type=int, default=0,
                     help="train the state stages on the ported corpus too "
                          "(its tasks are random, so it teaches the probe, not the state)")
@@ -832,6 +848,7 @@ def main():
         "finetune_epochs": args.finetune_epochs,
         "synth_mix": args.synth_mix,
         "real_weight": args.real_weight,
+        "force_patched": args.force_patched,
         "ported_in_state": args.ported_in_state,
         "balance": args.balance,
         "cf_weight": args.cf_weight,
