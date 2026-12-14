@@ -1544,6 +1544,47 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 			return
 		}
 		logRequestedModel = llmEndpointRequestedModel(body)
+		// An owner whose every role runs on a model of their own has no
+		// official service in their configuration: the requests their
+		// machines make run on that model, and the official service never
+		// sees them.
+		if decision := ownerRouteDecisionFor(ctx, principal); decision != nil {
+			if decision.Unavailable {
+				logProviderID = decision.ProviderID
+				writeLoggedError(http.StatusForbidden, "LLM_OWNER_MODEL_UNAVAILABLE", "the model you configured for this role has no readable credential")
+				return
+			}
+			respBody, usage, status, providerID, wroteStream, err := serveOwnerRouteLLMRequest(w, r, decision, body, logRequestedModel)
+			if status <= 0 {
+				status = http.StatusBadGateway
+			}
+			logStatusCode = status
+			logProviderID = providerID
+			logUsage = usage
+			if status >= 400 && err == nil {
+				if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests {
+					hubStatus, hubCode, detail := providerAuthOrRateError(status, providerID, respBody)
+					writeLoggedErrorWithDiag(hubStatus, hubCode, detail, "upstream_provider", status)
+					return
+				}
+				writeLoggedErrorWithDiag(status, "LLM_OWNER_MODEL_FAILED", ownerRouteUpstreamMessage(status, respBody), "upstream_provider", status)
+				return
+			}
+			if err != nil {
+				if wroteStream {
+					logErrorCode = "LLM_STREAM_INTERRUPTED"
+					return
+				}
+				writeLoggedErrorWithDiag(http.StatusBadGateway, "LLM_UPSTREAM_FAILED", llmUpstreamFailedMessage(err), "hub_to_upstream", status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-MaClaw-Authorized-Model", decision.Model.Name)
+			w.Header().Set("X-MaClaw-Upstream-Provider", providerID)
+			w.WriteHeader(status)
+			_, _ = w.Write(respBody)
+			return
+		}
 		// Reconcile any earlier official request that was sent but lost its final
 		// response before evaluating this user's new balance.
 		reconcilePendingOfficialBillingReservations(ctx, system, principal.UserID, principal.Email)
@@ -1932,6 +1973,47 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 			return
 		}
 		logRequestedModel = llmEndpointRequestedModel(body)
+		// An owner whose every role runs on a model of their own has no
+		// official service in their configuration: the requests their
+		// machines make run on that model, and the official service never
+		// sees them.
+		if decision := ownerRouteDecisionFor(ctx, principal); decision != nil {
+			if decision.Unavailable {
+				logProviderID = decision.ProviderID
+				writeLoggedError(http.StatusForbidden, "LLM_OWNER_MODEL_UNAVAILABLE", "the model you configured for this role has no readable credential")
+				return
+			}
+			respBody, usage, status, providerID, wroteStream, err := serveOwnerRouteResponsesRequest(w, r, decision, body, logRequestedModel)
+			if status <= 0 {
+				status = http.StatusBadGateway
+			}
+			logStatusCode = status
+			logProviderID = providerID
+			logUsage = usage
+			if status >= 400 && err == nil {
+				if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests {
+					hubStatus, hubCode, detail := providerAuthOrRateError(status, providerID, respBody)
+					writeLoggedErrorWithDiag(hubStatus, hubCode, detail, "upstream_provider", status)
+					return
+				}
+				writeLoggedErrorWithDiag(status, "LLM_OWNER_MODEL_FAILED", ownerRouteUpstreamMessage(status, respBody), "upstream_provider", status)
+				return
+			}
+			if err != nil {
+				if wroteStream {
+					logErrorCode = "LLM_STREAM_INTERRUPTED"
+					return
+				}
+				writeLoggedErrorWithDiag(http.StatusBadGateway, "LLM_UPSTREAM_FAILED", llmUpstreamFailedMessage(err), "hub_to_upstream", status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-MaClaw-Authorized-Model", decision.Model.Name)
+			w.Header().Set("X-MaClaw-Upstream-Provider", providerID)
+			w.WriteHeader(status)
+			_, _ = w.Write(respBody)
+			return
+		}
 		chatBody, responseModel, err := corelib.OpenAICompatResponsesRequestToChat(body)
 		if err != nil {
 			writeLoggedError(http.StatusBadRequest, "INVALID_RESPONSES_REQUEST", err.Error())

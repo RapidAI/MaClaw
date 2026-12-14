@@ -506,6 +506,39 @@ func NewRouter(
 			CredentialMissing: route.CredentialMissing,
 		}
 	})
+	// The calls an owner machine makes to the Hub's LLM endpoint run on
+	// the model that owner configured too. An owner whose every role runs
+	// on a model of their own has no official service in their
+	// configuration, so those calls never spend official quota.
+	im.SetOwnerRouteSetResolver(func(ctx context.Context, userID string) *im.OwnerRouteSet {
+		set, err := botSvc.OwnerLLMRouteSet(ctx, hubTenantOfUser(ctx, identity, userID), userID)
+		if err != nil {
+			log.Printf("[owner-llm-route] could not resolve the owner route set for user=%s: %v", userID, err)
+			return nil
+		}
+		if set == nil {
+			return nil
+		}
+		out := &im.OwnerRouteSet{HasOfficial: set.HasOfficial, Routes: map[string]*im.OwnerRoute{}}
+		for role, route := range set.Routes {
+			if route == nil {
+				continue
+			}
+			out.Routes[role] = &im.OwnerRoute{
+				Config: &im.HubLLMConfig{
+					Enabled:   true,
+					APIURL:    route.URL,
+					APIKey:    route.Key,
+					Model:     route.Model,
+					Protocol:  route.Protocol,
+					WireAPI:   route.WireAPI,
+				},
+				Official:          route.Official,
+				CredentialMissing: route.CredentialMissing,
+			}
+		}
+		return out
+	})
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PATCH /api/admin/bots/settings", requireTenantAdmin(PatchBotSettingsAdminHandler(botSvc, adminAudit)))

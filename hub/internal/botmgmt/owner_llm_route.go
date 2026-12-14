@@ -306,8 +306,19 @@ func (s *Service) ownerLLMRouteFromChoice(ctx context.Context, tenantID, hubUser
 	if override == nil {
 		return nil, nil
 	}
+	return ownerLLMRouteFromOverride(override), nil
+}
+
+// ownerLLMRouteFromOverride describes the model one stored role names.
+//
+// A role that names no model has no route: the official service is never
+// assumed for it.
+func ownerLLMRouteFromOverride(override *ownerLLMOverride) *OwnerLLMRoute {
+	if override == nil {
+		return nil
+	}
 	if override.Official {
-		return &OwnerLLMRoute{Official: true}, nil
+		return &OwnerLLMRoute{Official: true}
 	}
 	route := &OwnerLLMRoute{
 		ProviderName: strings.TrimSpace(override.Name),
@@ -319,16 +330,16 @@ func (s *Service) ownerLLMRouteFromChoice(ctx context.Context, tenantID, hubUser
 		AuthType:     strings.TrimSpace(override.AuthType),
 	}
 	if route.URL == "" {
-		return nil, nil
+		return nil
 	}
 	if ownerLLMRouteIsOfficialURL(route.URL) {
 		route.Official = true
-		return route, nil
+		return route
 	}
 	if route.Key == "" {
 		route.CredentialMissing = true
 	}
-	return route, nil
+	return route
 }
 
 // ownerLLMRoleOverride returns the owner's stored row for one role.
