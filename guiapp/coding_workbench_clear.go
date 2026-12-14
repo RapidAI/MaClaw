@@ -240,7 +240,7 @@ func (h *IMMessageHandler) tryHostClearCodingWorkspace(
 	userText = normalizeCodingWorkspaceClearText(userText)
 	if !codingRequestIsPureWorkspaceClear(userText) {
 		if codingRequestLooksExplicitWorkspaceClear(userText) {
-			log.Printf("[coding-env] host workspace clear skipped: mixed request text=%q", truncateRunes(userText, 80))
+			log.Printf("[coding-env] host workspace clear skipped: mixed request text=%q", safeTaskForLog(userText, 80))
 		}
 		return nil
 	}

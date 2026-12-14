@@ -29,9 +29,18 @@ func TestTrustedSSHUnobservedReconnectFailureNamesSSH(t *testing.T) {
 }
 
 func TestTrustedSSHWaitResultKeepsFinishedOutput(t *testing.T) {
-	got, err := trustedSSHWaitResult([]string{"ok", "root@host:~#"}, remote.SessionRunning, context.DeadlineExceeded, "")
+	// A command that finished before the deadline: the wait saw the
+	// completion signal and wrote no notice, so the output is the result.
+	got, err := trustedSSHWaitResult([]string{"ok", "root@host:~#"}, remote.SessionRunning, nil, "")
 	if err != nil || got != "ok\nroot@host:~#" {
-		t.Fatalf("finished output at the deadline = %q err=%v", got, err)
+		t.Fatalf("finished output = %q err=%v", got, err)
+	}
+	// The same output when the deadline arrived: the wait now records that
+	// it gave up, and a deadline without an interrupt must not read as a
+	// finished command — the command may still be running on the remote host.
+	_, err = trustedSSHWaitResult([]string{"ok", "root@host:~#", remote.SSHWaitDeadlinePromptBackNotice}, remote.SessionRunning, context.DeadlineExceeded, "")
+	if err == nil || !strings.Contains(err.Error(), "trusted_ssh_outcome_unobserved") {
+		t.Fatalf("deadline with the prompt already back = %v, want an unobserved outcome", err)
 	}
 	_, err = trustedSSHWaitResult([]string{remote.SSHWaitTimeoutShellBusyNotice}, remote.SessionRunning, nil, "")
 	if err == nil || !strings.Contains(err.Error(), "trusted_ssh_outcome_unobserved") {

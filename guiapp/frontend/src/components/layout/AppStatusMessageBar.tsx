@@ -12,6 +12,12 @@ type AppStatusMessageBarProps = {
     messengerStatus?: string;
     maclawLLMOnline: boolean;
     maclawLLMConfigured: boolean;
+    /**
+     * The limit a model request was refused for, as a stable backend code
+     * (corelib/llmreason). When it is set the row names the cause instead
+     * of saying the model is unreachable.
+     */
+    maclawLLMReasonCode?: string;
     remoteActivated: boolean;
     showLansenger?: boolean;
     navTab: string;
@@ -28,6 +34,31 @@ type AppStatusMessageBarProps = {
     variant?: 'row' | 'inline';
 };
 
+// The reason a model request was refused, as the person reads it. The codes
+// come from the backend (corelib/llmreason); the wording is ours, so the row
+// stays localizable.
+const LLM_LIMIT_ROW_TEXT: Record<string, { en: string; zh: string }> = {
+    rate_limited: { en: 'Model rate limited, remote commands unavailable', zh: '模型被限流，远程指令不可用' },
+    quota_exhausted: { en: 'Model quota used up, remote commands unavailable', zh: '模型额度已用尽，远程指令不可用' },
+    credits_insufficient: { en: 'Model credits insufficient, remote commands unavailable', zh: '模型额度不足，远程指令不可用' },
+    credits_required: { en: 'Model needs credits, remote commands unavailable', zh: '模型需要有效额度，远程指令不可用' },
+    grant_expired: { en: 'Model grant expired, remote commands unavailable', zh: '模型授权已过期，远程指令不可用' },
+    grant_queued: { en: 'Model grant not active yet, remote commands unavailable', zh: '模型授权尚未生效，远程指令不可用' },
+    provider_rate_limited: { en: 'Upstream model rate limited, remote commands unavailable', zh: '上游模型被限流，远程指令不可用' },
+    queue_full: { en: 'Model queue is full, remote commands unavailable', zh: '模型服务队列已满，远程指令不可用' },
+};
+
+// llmLimitReasonCodeOf reads the limit reason out of the profile panel
+// state. The request path reports it directly; the probe reports it through
+// the assistant's own reason code, and only when that code is a limit.
+export const llmLimitReasonCodeOf = (panel: any): string => {
+    const direct = String(panel?.limit_reason_code ?? '').trim();
+    if (direct && LLM_LIMIT_ROW_TEXT[direct]) return direct;
+    const assistantCode = String(panel?.assistant?.reason_code ?? '').trim();
+    if (assistantCode && LLM_LIMIT_ROW_TEXT[assistantCode]) return assistantCode;
+    return '';
+};
+
 export const AppStatusMessageBar = ({
     status,
     lang,
@@ -39,6 +70,7 @@ export const AppStatusMessageBar = ({
     messengerStatus = '',
     maclawLLMOnline,
     maclawLLMConfigured,
+    maclawLLMReasonCode = '',
     remoteActivated,
     showLansenger = false,
     navTab,
@@ -55,7 +87,12 @@ export const AppStatusMessageBar = ({
     const imConnected = qqBotStatus === 'connected' || telegramStatus === 'connected' || weixinStatus === 'connected' || lansengerConnected || messengerStatus === 'connected';
     const anyImConfigured = !!config?.qqbot_enabled || !!config?.telegram_enabled || !!config?.weixin_enabled || !!config?.messenger_enabled || lansengerConfigured;
     const showImWarning = anyImConfigured && !imConnected;
-    const showWarning = (!maclawLLMOnline || !remoteActivated || showImWarning) && !(navTab === 'settings' && settingsTab === 'llm');
+    // A limit is more specific than "the model is unreachable": it says what
+    // the person has to fix, so it wins the row.
+    const limitRowText = maclawLLMReasonCode && LLM_LIMIT_ROW_TEXT[maclawLLMReasonCode]
+        ? tailText(lang ?? '', LLM_LIMIT_ROW_TEXT[maclawLLMReasonCode].en, LLM_LIMIT_ROW_TEXT[maclawLLMReasonCode].zh)
+        : '';
+    const showWarning = (!maclawLLMOnline || !remoteActivated || showImWarning || !!limitRowText) && !(navTab === 'settings' && settingsTab === 'llm');
     const isImIssue = maclawLLMOnline && remoteActivated && showImWarning;
     const statusText = String(status || '').trim();
     const installStatus = String(backgroundInstallStatus || '').trim();
@@ -169,13 +206,15 @@ export const AppStatusMessageBar = ({
                     >
                         <img src={(!maclawLLMOnline && !remoteActivated) ? lobsterOffline : lobsterHalf} alt="" className="asmb-warn-icon" />
                         <span className="asmb-ellipsis">
-                            {!maclawLLMOnline
-                                ? (maclawLLMConfigured
-                                    ? (tailText(lang ?? "", 'LLM unreachable, remote commands unavailable', '大模型不可达，远程指令不可用'))
-                                    : (tailText(lang ?? "", 'LLM not configured, remote commands unavailable', '未配置大模型，远程指令不可用')))
-                                : !remoteActivated
-                                    ? (tailText(lang ?? "", 'Mobile not registered', '手机端未注册'))
-                                        : (tailText(lang ?? "", 'IM not connected', 'IM 未连接'))}
+                            {limitRowText
+                                ? limitRowText
+                                : (!maclawLLMOnline
+                                    ? (maclawLLMConfigured
+                                        ? (tailText(lang ?? "", 'LLM unreachable, remote commands unavailable', '大模型不可达，远程指令不可用'))
+                                        : (tailText(lang ?? "", 'LLM not configured, remote commands unavailable', '未配置大模型，远程指令不可用')))
+                                    : !remoteActivated
+                                        ? (tailText(lang ?? "", 'Mobile not registered', '手机端未注册'))
+                                            : (tailText(lang ?? "", 'IM not connected', 'IM 未连接')))}
                         </span>
                     </span>
                 )}

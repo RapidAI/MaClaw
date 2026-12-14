@@ -112,7 +112,7 @@ const btwMaxIterations = config.MinAgentIterations
 // Execute runs the /btw query in an independent agent loop.
 // The conversation is independent — no IM rules, no workflow, no 40+ tools.
 func (b *BtwSubAgent) Execute(query string) *BtwResult {
-	log.Printf("[btw-subagent] starting query: %s", truncateRunesForSubAgent(query, 80))
+	log.Printf("[btw-subagent] starting query: %s", truncateRunesForSubAgent(redactCredentialText(query), 80))
 
 	if b.onProgress != nil {
 		b.onProgress("/btw 侧查询中...")

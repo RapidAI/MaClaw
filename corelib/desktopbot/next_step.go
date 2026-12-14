@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unicode/utf8"
+
+	"github.com/RapidAI/CodeClaw/corelib/llmreason"
 )
 
 // Sentences the model and the operator can act on. Internal codes such as
@@ -104,10 +106,40 @@ func FailReceiptWhy(errText string) string {
 	case strings.Contains(t, "no endpoint"), strings.Contains(t, "supervisor"):
 		return "这台 Bot 的电脑没能打开：电脑容器里的桌面服务没能给出屏幕"
 	}
+	// A limit that did not arrive under the "LLM call failed:" prefix still
+	// has to name its cause: the receipt is the only thing the person reads
+	// after the run stops, and "中途出了问题" hides a refused request.
+	if reason := limitReceiptWhy(t); reason != "" {
+		return reason
+	}
 	if len([]rune(t)) <= 60 && !strings.ContainsAny(t, "{}\n") && !strings.Contains(t, "HTTP") && !strings.Contains(t, "http") {
 		return t
 	}
 	return ""
+}
+
+// limitReceiptWhy names a rate limit or an empty quota for the receipt.
+//
+// The rendered error may arrive without the "LLM call failed:" prefix (a
+// probe error, a wrapped transport error), so the machine code is often
+// gone and only the sentence for the person is left. ClassifyLimitReasonText
+// reads that sentence back.
+func limitReceiptWhy(errText string) string {
+	reason, ok := llmreason.ClassifyText(errText)
+	if !ok {
+		return ""
+	}
+	msg := strings.Join(strings.Fields(reason.Detail), " ")
+	msg = httpStatusSuffixRe.ReplaceAllString(msg, "")
+	msg = strings.TrimSpace(strings.TrimRight(msg, " ，,。"))
+	if msg == "" {
+		return ""
+	}
+	msg = ScrubSecrets(msg)
+	if runes := []rune(msg); len(runes) > 90 {
+		msg = string(runes[:90]) + "…"
+	}
+	return msg
 }
 
 // llmFailReceiptWhy renders the user-facing half of an "LLM call failed:"
