@@ -138,5 +138,39 @@ describe('ProgrammingToolsSettingsPanel external ACP agent', () => {
         expect((screen.getByLabelText('端口') as HTMLInputElement).value).toBe('0');
         expect(screen.queryByLabelText('Agent 命令')).toBeNull();
     });
+
+    it('hydrates the agent environment and authentication fields from config', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({
+                    acp_agent_env: 'GEMINI_API_KEY=from-config',
+                    acp_agent_auth_method: 'gemini-api-key',
+                    acp_agent_auth_token: 'auth-token',
+                    acp_agent_auth_params: '{"methodId":"gemini-api-key"}',
+                })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        expect((screen.getByLabelText('Agent 环境变量') as HTMLTextAreaElement).value).toBe('GEMINI_API_KEY=from-config');
+        expect((screen.getByLabelText('认证方式') as HTMLInputElement).value).toBe('gemini-api-key');
+        expect((screen.getByLabelText('认证凭据') as HTMLInputElement).value).toBe('auth-token');
+        expect((screen.getByLabelText('认证参数（JSON）') as HTMLTextAreaElement).value).toBe('{"methodId":"gemini-api-key"}');
+    });
+
+    it('persists the authentication params override', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.change(screen.getByLabelText('认证参数（JSON）'), { target: { value: '{"methodId":"gemini-api-key"}' } });
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ acp_agent_auth_params: '{"methodId":"gemini-api-key"}' });
+    });
 });
 

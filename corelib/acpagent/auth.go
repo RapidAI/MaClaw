@@ -142,6 +142,7 @@ func (a *acpAuth) failure(err error) error {
 	b.WriteString("acpagent: the external agent requires authentication (methods: ")
 	b.WriteString(methods)
 	b.WriteString(")")
+	secrets := runnerSecrets(a.cfg)
 	configured := strings.TrimSpace(a.cfg.AuthMethod)
 	switch {
 	case configured == "":
@@ -152,11 +153,11 @@ func (a *acpAuth) failure(err error) error {
 		b.WriteString(" is not one of the advertised methods")
 	case a.lastErr != nil:
 		b.WriteString("; authentication failed: ")
-		b.WriteString(a.lastErr.Error())
+		b.WriteString(redactCredentialText(a.lastErr.Error(), secrets))
 	}
 	if err != nil {
 		b.WriteString("; agent error: ")
-		b.WriteString(err.Error())
+		b.WriteString(redactCredentialText(err.Error(), secrets))
 		var rpcErr *RPCError
 		if errors.As(err, &rpcErr) {
 			b.WriteString(" (code ")

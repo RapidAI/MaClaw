@@ -323,3 +323,87 @@ func TestDefaultReverseHandlerRefusesEscapeAndDenies(t *testing.T) {
 		t.Fatalf("outcome = %v, want %s", inner["outcome"], PermissionOutcomeRefused)
 	}
 }
+
+// fs/read_text_file honours the 1-based line and limit window of the ACP
+// spec instead of always returning the whole file.
+func TestClientReadTextFileAppliesLineLimit(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "lines.txt"), []byte("l1\nl2\nl3\nl4\n"), 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+	client, agent := newFakeAgent(t, nil)
+	client.SetReverseHandler(DefaultReverseHandler(LocalFileSystem{Root: root}, AutoApprovePermission))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	readContent := func(params map[string]any) string {
+		t.Helper()
+		resp, err := agent.ask(ctx, "fs/read_text_file", params)
+		if err != nil {
+			t.Fatalf("ask read: %v", err)
+		}
+		if _, ok := resp["error"]; ok {
+			t.Fatalf("read refused: %v", resp["error"])
+		}
+		resultRaw, _ := resp["result"].(json.RawMessage)
+		var result map[string]any
+		if err := json.Unmarshal(resultRaw, &result); err != nil {
+			t.Fatalf("decode read result: %v", err)
+		}
+		content, _ := result["content"].(string)
+		return content
+	}
+
+	if got := readContent(map[string]any{"path": "lines.txt", "line": 2, "limit": 2}); got != "l2\nl3" {
+		t.Fatalf("line=2 limit=2 content = %q, want %q", got, "l2\nl3")
+	}
+	if got := readContent(map[string]any{"path": "lines.txt", "line": 3}); got != "l3\nl4\n" {
+		t.Fatalf("line=3 content = %q, want %q", got, "l3\nl4\n")
+	}
+	if got := readContent(map[string]any{"path": "lines.txt", "line": 99}); got != "" {
+		t.Fatalf("line beyond EOF content = %q, want empty", got)
+	}
+}
+
+// An agent error must keep its typed RPCError across the client error path,
+// so callers can inspect the JSON-RPC code instead of parsing text.
+func TestClientPreservesTypedRPCError(t *testing.T) {
+	clientSide, agentSide := net.Pipe()
+	defer agentSide.Close()
+	go func() {
+		scanner := bufio.NewScanner(agentSide)
+		for scanner.Scan() {
+			var env map[string]json.RawMessage
+			if json.Unmarshal(scanner.Bytes(), &env) != nil {
+				continue
+			}
+			id, hasID := env["id"]
+			if !hasID {
+				continue
+			}
+			line, _ := encodeLine(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      json.RawMessage(id),
+				"error":   map[string]any{"code": -32000, "message": "session refused"},
+			})
+			_, _ = agentSide.Write(line)
+		}
+	}()
+	client := NewClient(clientSide, clientSide)
+	defer client.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := client.SessionNew(ctx, "/tmp/work", nil)
+	if err == nil {
+		t.Fatal("expected an RPC error")
+	}
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("err = %T (%v), want *RPCError", err, err)
+	}
+	if rpcErr.Code != -32000 || rpcErr.Message != "session refused" {
+		t.Fatalf("rpc error = %+v, want code -32000 message %q", rpcErr, "session refused")
+	}
+}

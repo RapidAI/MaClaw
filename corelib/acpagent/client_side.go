@@ -28,10 +28,10 @@ type PermissionOption struct {
 
 // PermissionRequest is a decoded session/request_permission call.
 type PermissionRequest struct {
-	SessionID string             `json:"sessionId"`
-	ToolCallID string            `json:"toolCallId"`
-	ToolName  string             `json:"toolName"`
-	Options   []PermissionOption `json:"options"`
+	SessionID  string             `json:"sessionId"`
+	ToolCallID string             `json:"toolCallId"`
+	ToolName   string             `json:"toolName"`
+	Options    []PermissionOption `json:"options"`
 }
 
 // PermissionDecision is the client answer to a permission request.
@@ -241,7 +241,31 @@ func handleReadTextFile(req Request, fs FileSystem) (any, *RPCError) {
 	if err != nil {
 		return nil, newRPCError(CodeInternalError, "read file: "+err.Error())
 	}
-	return map[string]any{"content": content}, nil
+	return map[string]any{"content": sliceTextLines(content, params.Line, params.Limit)}, nil
+}
+
+// sliceTextLines applies the ACP fs/read_text_file line/limit window.
+//
+// line is 1-based and limit is a maximum line count; both are optional. A
+// request that names neither returns the file untouched, so the trailing
+// newline of a whole-file read is preserved.
+func sliceTextLines(content string, line, limit int) string {
+	if line <= 1 && limit <= 0 {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	start := line
+	if start < 1 {
+		start = 1
+	}
+	if start > len(lines) {
+		return ""
+	}
+	end := len(lines)
+	if limit > 0 && start-1+limit < end {
+		end = start - 1 + limit
+	}
+	return strings.Join(lines[start-1:end], "\n")
 }
 
 func handleWriteTextFile(req Request, fs FileSystem) (any, *RPCError) {

@@ -34,6 +34,7 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
     const acpEnv = (cfgVal(config, 'acp_agent_env', '') as string) || '';
     const acpAuthMethod = (cfgVal(config, 'acp_agent_auth_method', '') as string) || '';
     const acpAuthToken = (cfgVal(config, 'acp_agent_auth_token', '') as string) || '';
+    const acpAuthParams = (cfgVal(config, 'acp_agent_auth_params', '') as string) || '';
     const acpAutoApprove = cfgVal<boolean>(config, 'acp_agent_auto_approve', true);
 
     const refresh = () => {
@@ -145,6 +146,11 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
                         <div className="prog-tools__field">
                             <label className="prog-tools__field-label" htmlFor="acp-auth-token">{t(lang, 'Authentication credential', '认证凭据')}</label>
                             <input id="acp-auth-token" className="form-input" type="password" value={acpAuthToken} onChange={(e) => patch({ acp_agent_auth_token: e.target.value })} />
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-auth-params">{t(lang, 'Authentication params (JSON)', '认证参数（JSON）')}</label>
+                            <textarea id="acp-auth-params" className="form-input" rows={2} placeholder='{"methodId":"gemini-api-key"}' value={acpAuthParams} onChange={(e) => patch({ acp_agent_auth_params: e.target.value })} />
+                            <div className="settings-help-text">{t(lang, 'Optional JSON object merged into the authenticate request params. Leave it empty for the default {methodId, apiKey} request.', '可选，JSON 对象，会合并进 authenticate 请求参数。留空时使用默认的 {methodId, apiKey} 请求。')}</div>
                         </div>
                     </>
                 )}

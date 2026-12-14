@@ -13,19 +13,27 @@ import (
 
 // TestMain lets the test binary act as a fake ACP agent process when the
 // child is started with MACLAW_TEST_ACP_AGENT=1. The "auth" mode speaks an
-// agent that refuses a session until the client authenticates, and the
-// "authfail" mode speaks an agent whose authenticate call fails while its
-// sessions work.
+// agent that refuses a session until the client authenticates, "authfail"
+// an agent whose authenticate call fails while its sessions work, "authleak"
+// an agent whose error echoes the credential it received, and "authloop" an
+// agent that keeps refusing sessions no matter how often the client
+// authenticates.
 func TestMain(m *testing.M) {
 	switch os.Getenv("MACLAW_TEST_ACP_AGENT") {
 	case "1":
 		runFakeACPAgentProcess()
 		return
 	case "auth":
-		runFakeAuthACPAgentProcess(true)
+		runFakeAuthACPAgentProcess("auth")
 		return
 	case "authfail":
-		runFakeAuthACPAgentProcess(false)
+		runFakeAuthACPAgentProcess("authfail")
+		return
+	case "authleak":
+		runFakeAuthACPAgentProcess("authleak")
+		return
+	case "authloop":
+		runFakeAuthACPAgentProcess("authloop")
 		return
 	}
 	os.Exit(m.Run())
@@ -59,6 +67,10 @@ func runFakeACPAgentProcess() {
 		case "session/new":
 			writeFakeFrame(writer, id, hasID, map[string]any{"sessionId": "fake-session"})
 		case "session/prompt":
+			if leak := strings.TrimSpace(os.Getenv("MACLAW_TEST_ACP_AGENT_LEAK")); leak != "" {
+				writeFakeError(writer, id, hasID, -32000, "prompt rejected: "+leak)
+				continue
+			}
 			writeFakeNotification(writer, "session/update", map[string]any{
 				"sessionId": "fake-session",
 				"update": map[string]any{

@@ -19,7 +19,8 @@ import (
 // requireAuth selects the behaviour: an agent that requires the credential,
 // or an agent whose authenticate call fails while its sessions still work.
 
-func runFakeAuthACPAgentProcess(requireAuth bool) {
+func runFakeAuthACPAgentProcess(mode string) {
+	requireAuth := mode == "auth" || mode == "authleak" || mode == "authloop"
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 1024*1024), 8*1024*1024)
 	writer := bufio.NewWriter(os.Stdout)
@@ -52,7 +53,8 @@ func runFakeAuthACPAgentProcess(requireAuth bool) {
 			if logPath := strings.TrimSpace(os.Getenv("MACLAW_TEST_ACP_AGENT_LOG")); logPath != "" {
 				writeFakeAuthLog(logPath, env["params"])
 			}
-			if requireAuth {
+			switch mode {
+			case "auth":
 				params := string(env["params"])
 				if !strings.Contains(params, "apiKey") {
 					writeFakeError(writer, id, hasID, -32602, "missing apiKey")
@@ -64,12 +66,24 @@ func runFakeAuthACPAgentProcess(requireAuth bool) {
 				}
 				authenticated = true
 				writeFakeFrame(writer, id, hasID, map[string]any{})
-				continue
+			case "authfail":
+				// This agent refuses the credential but still serves sessions.
+				writeFakeError(writer, id, hasID, -32601, "method not found")
+			case "authleak":
+				// The error echoes the credential it received, the way a
+				// careless agent reports a rejected key.
+				var decoded struct {
+					APIKey string `json:"apiKey"`
+				}
+				_ = json.Unmarshal(env["params"], &decoded)
+				writeFakeError(writer, id, hasID, -32000, "credential rejected: "+decoded.APIKey)
+			case "authloop":
+				// The agent accepts the authenticate call but never accepts
+				// the session: the client must stop retrying.
+				writeFakeFrame(writer, id, hasID, map[string]any{})
 			}
-			// This agent refuses the credential but still serves sessions.
-			writeFakeError(writer, id, hasID, -32601, "method not found")
 		case "session/new":
-			if requireAuth && !authenticated {
+			if (mode == "authloop" || requireAuth) && !authenticated {
 				writeFakeError(writer, id, hasID, -32000, "Authentication required")
 				continue
 			}
@@ -101,7 +115,12 @@ func writeFakeAuthLog(path string, params json.RawMessage) {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(path, raw, 0o644)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	_, _ = file.Write(append(raw, '\n'))
 }
 
 func writeFakeError(w *bufio.Writer, id json.RawMessage, hasID bool, code int, message string) {
@@ -338,5 +357,111 @@ func TestRunTaskPassesTheAgentEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "key-from-env") {
 		t.Fatalf("the spawned agent did not receive the configured environment: %s", raw)
+	}
+}
+
+// One delegated turn must not authenticate more than maxAuthAttempts times:
+// an agent that keeps refusing sessions cannot make the client loop.
+func TestRunTaskStopsRetryingAuthentication(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+	workspace := t.TempDir()
+	logPath := filepath.Join(workspace, "auth-log.json")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, err = RunTask(ctx, RunnerConfig{
+		Command:     exe,
+		Cwd:         workspace,
+		Env:         map[string]string{"MACLAW_TEST_ACP_AGENT": "authloop", "MACLAW_TEST_ACP_AGENT_LOG": logPath},
+		AuthMethod:  "gemini-api-key",
+		AuthToken:   "secret-key",
+		AutoApprove: true,
+	}, "please do the thing")
+	if err == nil {
+		t.Fatal("expected an error when the agent keeps refusing sessions")
+	}
+	raw, readErr := os.ReadFile(logPath)
+	if readErr != nil {
+		t.Fatalf("read auth log: %v", readErr)
+	}
+	attempts := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		if strings.TrimSpace(line) != "" {
+			attempts++
+		}
+	}
+	if attempts != maxAuthAttempts {
+		t.Fatalf("authenticate attempts = %d, want %d", attempts, maxAuthAttempts)
+	}
+}
+
+// A credential echoed back by the agent must never reach the operator-facing
+// error.
+func TestRunTaskRedactsCredentialFromAuthenticationFailure(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+	workspace := t.TempDir()
+	const secret = "secret-auth-key-987654"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, err = RunTask(ctx, RunnerConfig{
+		Command:     exe,
+		Cwd:         workspace,
+		Env:         map[string]string{"MACLAW_TEST_ACP_AGENT": "authleak"},
+		AuthMethod:  "gemini-api-key",
+		AuthToken:   secret,
+		AutoApprove: true,
+	}, "please do the thing")
+	if err == nil {
+		t.Fatal("expected an error when the credential is rejected")
+	}
+	message := err.Error()
+	if strings.Contains(message, secret) {
+		t.Fatalf("the error leaked the credential: %v", err)
+	}
+	if !strings.Contains(message, redactedCredentialPlaceholder) {
+		t.Fatalf("the error must mark the redacted credential: %v", err)
+	}
+}
+
+// A credential echoed back in a prompt error must be redacted too.
+func TestRunTaskRedactsCredentialFromPromptFailure(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("executable: %v", err)
+	}
+	workspace := t.TempDir()
+	const secret = "desk-token-abc123456"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	_, err = RunTask(ctx, RunnerConfig{
+		Command:     exe,
+		Cwd:         workspace,
+		Env:         map[string]string{"MACLAW_TEST_ACP_AGENT": "1", "MACLAW_TEST_ACP_AGENT_LEAK": secret},
+		Token:       secret,
+		AutoApprove: true,
+	}, "please do the thing")
+	if err == nil {
+		t.Fatal("expected a session/prompt error")
+	}
+	message := err.Error()
+	if strings.Contains(message, secret) {
+		t.Fatalf("the error leaked the credential: %v", err)
+	}
+	if !strings.Contains(message, redactedCredentialPlaceholder) {
+		t.Fatalf("the error must mark the redacted credential: %v", err)
+	}
+	if !strings.Contains(message, "session/prompt") {
+		t.Fatalf("the error must still name the failing step: %v", err)
 	}
 }
