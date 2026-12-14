@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { FetchMaclawLLMProfileModels, GetMaclawLLMProfilePanelState, SaveMaclawLLMProfiles, TestMaclawLLMProfile } from "../../../wailsjs/go/main/App";
 import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
-import { inputStyle, labelStyle } from "./LLMConfigPanelShared";
+import { inputStyle, labelStyle, profileSelectorsGridStyle } from "./LLMConfigPanelShared";
 import { SuggestCombobox } from "../ui/SuggestCombobox";
 import { capabilityBandName, hubOfficialModelAliases, officialModelAlias } from "../../utils/capabilityModelLabel";
 import { panelText } from "../../i18n/mnPanel";
@@ -134,12 +134,6 @@ function codingImplementIsSet(profile?: Profile): boolean {
     return !!String(profile?.provider_id || "").trim() && !!String(profile?.model || "").trim();
 }
 
-// Draft-vs-saved comparison through the same clone the dirty flag uses, so
-// normalization (coding_implement, cloud null-ness) cannot fake a difference.
-function sameProfiles(a?: PanelState["profiles"] | null, b?: PanelState["profiles"] | null): boolean {
-    return JSON.stringify(cloneProfiles(a ?? ({} as PanelState["profiles"]))) === JSON.stringify(cloneProfiles(b ?? ({} as PanelState["profiles"])));
-}
-
 const cloneProfiles = (profiles: PanelState["profiles"]): PanelState["profiles"] => ({
     ...profiles,
     version: profiles.version,
@@ -240,7 +234,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const [error, setError] = useState("");
     // The quiet footer status: "已保存" feedback after the first successful
     // auto-save. Empty while the panel has not saved anything yet.
-    const [savedOnce, setSavedOnce] = useState(false);
+    const [hasSaved, setHasSaved] = useState(false);
     const [testingProfile, setTestingProfile] = useState<"assistant" | "coding" | "caption" | null>(null);
     const [probeResults, setProbeResults] = useState<Partial<Record<"assistant" | "coding" | "caption", ProbeResult>>>({});
     const [catalogByProvider, setCatalogByProvider] = useState<Record<string, string[]>>({});
@@ -254,6 +248,10 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const savingRef = useRef(false);
     const autoSaveTimerRef = useRef<number | null>(null);
     const autoSaveArmedRef = useRef(true);
+    // Bumped synchronously by updateDraft (and by draft adoption on load), so
+    // save() can detect edits that landed mid-request even when their render
+    // has not committed yet — draftRef alone would still show the old draft.
+    const draftVersionRef = useRef(0);
     // The debounced save must read the newest draft/snapshot, not the render
     // the timer was scheduled from.
     const draftRef = useRef(draft);
@@ -320,6 +318,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                 return;
             }
             setState(next);
+            draftVersionRef.current += 1;
             setDraft(cloneProfiles(next.profiles));
             setCatalogByProvider({});
             invalidateProbeResults("assistant", "coding", "caption");
@@ -349,6 +348,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                 return;
             }
             setState(next);
+            draftVersionRef.current += 1;
             setDraft(cloneProfiles(next.profiles));
             setCatalogByProvider({});
             invalidateProbeResults("assistant", "coding", "caption");
@@ -520,6 +520,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     // save re-arms auto-save instead of stranding the edit behind the error.
     const updateDraft = useCallback((update: (prev: PanelState["profiles"] | null) => PanelState["profiles"] | null) => {
         autoSaveArmedRef.current = true;
+        draftVersionRef.current += 1;
         setDraft(update);
     }, []);
 
@@ -812,16 +813,20 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         savingRef.current = true;
         setSaving(true);
         setError("");
+        const draftVersionAtStart = draftVersionRef.current;
         try {
             await SaveMaclawLLMProfiles(draftSnapshot as any, snapshot.revision);
             preserveDraftForSwitchRef.current = false;
             setAssistantSwitchHint(null);
-            setSavedOnce(true);
+            setHasSaved(true);
             // The user may have edited while the request was in flight.
             // Adopting the full snapshot then would put the just-saved
             // assignment back over those edits; refresh the revision only and
-            // let the auto-save loop persist the newer draft.
-            const draftMoved = !!draftRef.current && !sameProfiles(draftRef.current, draftSnapshot);
+            // let the auto-save loop persist the newer draft. The version
+            // counter bumps synchronously in updateDraft, so an edit that
+            // landed between the request and this check counts even if its
+            // render has not committed yet.
+            const draftMoved = draftVersionRef.current !== draftVersionAtStart;
             await load(draftMoved ? { preserveDraft: true } : { force: true });
             onSaved?.();
             return true;
@@ -951,7 +956,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     };
     const cloudRowProfile = (profile: AssignmentRowKey): boolean => profile === "cloud_chat" || profile === "cloud_coding_review" || profile === "cloud_coding_implement";
     const renderSelectors = (profile: AssignmentRowKey, value: Profile) => (
-        <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 8, alignItems: "end" }}>
+        <div className="llm-profile-selectors" style={profileSelectorsGridStyle}>
             <div>
                 <label style={labelStyle}>{t("Provider", "服务商")}</label>
                 <select aria-label={selectorAria(profile, "provider")}
@@ -1059,7 +1064,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     ? t("Saving…", "正在保存…")
                     : dirty
                         ? t("Changes save automatically", "更改将自动保存")
-                        : savedOnce ? t("Saved", "已保存") : ""}
+                        : hasSaved ? t("Saved", "已保存") : ""}
             </span>
         </div>
     );
@@ -1130,7 +1135,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                                 <span className="llm-profile-effective__text">{implementPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{codingShownProviderName} · {codingShownModelLabel}</span>
                             </div>
                         ) : (
-                            <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 8, alignItems: "end" }}>
+                            <div className="llm-profile-selectors" style={profileSelectorsGridStyle}>
                                 <div>
                                     <label style={labelStyle}>{t("Provider", "服务商")}</label>
                                     <select aria-label={t("Coding provider", "编码服务商")}
@@ -1270,7 +1275,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                 {dirty && <button type="button" className="llm-profile-error__btn" disabled={controlsLocked} onClick={refreshDraft}>{t("Refresh draft", "刷新草稿")}</button>}
             </div>
         )}
-        {(saving || dirty || savedOnce) && footer}
+        {(saving || dirty || hasSaved) && footer}
     </>);
 
 }

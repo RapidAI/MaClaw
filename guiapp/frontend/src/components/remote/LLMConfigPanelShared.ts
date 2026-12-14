@@ -206,6 +206,14 @@ export const inputStyle: CSSProperties = {
 export const labelStyle: CSSProperties = {
     fontSize: "0.76rem", color: colors.textSecondary, marginBottom: 4, display: "block",
 };
+// Shared by the assignment selector rows (provider + model on one line) in
+// LLMProfileAssignments and BubaoModelAssignment.
+export const profileSelectorsGridStyle: CSSProperties = {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
+    gap: 8,
+    alignItems: "end",
+};
 export const readonlyStyle: CSSProperties = {
     ...inputStyle, color: colors.textMuted, cursor: "default",
 };
