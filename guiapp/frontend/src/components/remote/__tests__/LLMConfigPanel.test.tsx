@@ -131,7 +131,7 @@ vi.mock('../../CustomDialog', () => ({
 
 import { LLMConfigPanel } from '../LLMConfigPanel';
 import { resetProviderDialogDeepLinkForTests } from '../useProviderDialogDeepLink';
-import { canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubOfficialStatus, isProviderTestCancelMessage } from '../LLMConfigPanelShared';
+import { canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubOfficialStatus, isProviderTestCancelMessage, KNOWN_OPENAI_ENDPOINTS } from '../LLMConfigPanelShared';
 
 describe('LLMConfigPanel test-and-save flow', () => {
     beforeEach(() => {
@@ -2016,6 +2016,27 @@ describe('LLMConfigPanel test-and-save flow', () => {
         fireEvent.click(toggle);
         expect(screen.getByPlaceholderText('128000')).toBeTruthy();
         expect(screen.getByPlaceholderText('65536')).toBeTruthy();
+    });
+
+    it('keeps every supported preset provider selectable — none may disappear', async () => {
+        // 服务商目录是承诺：布局怎么改，每个预设都必须仍以 chip 的形式出现在
+        // 对话框里（丢一个就是用户配好的连接没了入口）。
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: KNOWN_OPENAI_ENDPOINTS.map(ep => ({
+                name: ep.name, url: ep.url, key: '', model: '', protocol: 'openai',
+            })),
+            current: KNOWN_OPENAI_ENDPOINTS[0].name,
+        });
+
+        render(<LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} />);
+        await screen.findByText(KNOWN_OPENAI_ENDPOINTS[0].name);
+        fireEvent.click(screen.getByRole('button', { name: '服务商管理' }));
+
+        await screen.findByRole('dialog', { name: '模型服务商管理' });
+        for (const ep of KNOWN_OPENAI_ENDPOINTS) {
+            expect(screen.getAllByRole('button', { name: ep.name }).length).toBeGreaterThan(0);
+        }
+        expect(screen.getByRole('button', { name: '暂不配置' })).toBeTruthy();
     });
 });
 
