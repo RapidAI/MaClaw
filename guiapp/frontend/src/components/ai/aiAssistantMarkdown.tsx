@@ -787,27 +787,28 @@ export function renderInlineMarkdown(text: string, t: Theme, quietCode = false):
     if (text.includes("*")) {
         const pieces = splitEmphasisContainingMath(text);
         if (pieces) {
-            return pieces.flatMap((piece, index): React.ReactNode[] => {
+            // Each piece keeps its own node list: the per-piece node keys
+            // restart at zero, and a nested list is its own key scope.
+            return pieces.map((piece, index): React.ReactNode => {
                 const inner = renderInlineMarkdown(piece.text, t, quietCode);
-                // Each piece is its own fragment: the per-piece node keys
-                // restart at zero, and a fragment gives every piece its own
-                // sibling scope.
-                if (piece.kind === "text") return [<React.Fragment key={`em-${index}`}>{inner}</React.Fragment>];
+                if (piece.kind === "text") return inner;
                 const style: React.CSSProperties = piece.kind === "bold"
                     ? { color: t.boldColor, fontWeight: 700, ...inlineWrapStyle }
                     : { color: t.italicColor, ...inlineWrapStyle };
                 return piece.kind === "bold"
-                    ? [<strong key={`em-${index}`} style={style}>{inner}</strong>]
-                    : [<em key={`em-${index}`} style={style}>{inner}</em>];
+                    ? <strong key={`em-${index}`} style={style}>{inner}</strong>
+                    : <em key={`em-${index}`} style={style}>{inner}</em>;
             });
         }
     }
     const segments = splitInlineMath(text);
     if (segments.length === 1 && segments[0].kind === "text") return renderInlineMarkdownRestored(text, t, quietCode);
-    return segments.flatMap((segment, index) => (
+    // Each segment keeps its own node list: the per-segment node keys
+    // restart at zero, and a nested list is its own key scope.
+    return segments.map((segment, index): React.ReactNode => (
         segment.kind === "math"
-            ? [renderMath(segment.value, false, `math-${index}`)]
-            : [<React.Fragment key={`seg-${index}`}>{renderInlineMarkdownRestored(segment.value, t, quietCode)}</React.Fragment>]
+            ? renderMath(segment.value, false, `math-${index}`)
+            : renderInlineMarkdownRestored(segment.value, t, quietCode)
     ));
 }
 

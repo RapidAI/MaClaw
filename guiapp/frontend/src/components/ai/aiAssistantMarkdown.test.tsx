@@ -9,6 +9,7 @@ import {
     renderCodingAgentThinkingTimelineItem,
     reasoningTrailMarkdownOptions,
     renderContentWithCodeBlocks,
+    renderInlineMarkdown,
     renderMessage,
 } from "./aiAssistantMarkdown";
 import { ChatBubblesProvider } from "./ChatBubbleFrame";
@@ -514,6 +515,22 @@ describe("renderContentWithCodeBlocks", () => {
         expect(screen.getAllByTestId("assistant-inline-math")).toHaveLength(2);
         expect(screen.getByText(/设/).textContent).not.toContain("$X$");
         expect(screen.getByText(/满足条件/).textContent).not.toContain("$d:");
+    });
+
+    it("keeps two math segments and a code span in one line without a duplicate key", () => {
+        // Each segment builds its own node list and those lists number their
+        // keys from zero again. A nested array is its own key scope in React,
+        // so the segments never collide with each other.
+        const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+        const { container } = render(
+            <div>{renderInlineMarkdown("设 $X$ 与 $Y$ 满足 `条件`，共 $z$ 个。", lightTheme)}</div>,
+        );
+        const warnings = spy.mock.calls.map((call) => String(call[0])).filter((msg) => msg.includes("same key"));
+        spy.mockRestore();
+
+        expect(warnings).toEqual([]);
+        expect(screen.getAllByTestId("assistant-inline-math")).toHaveLength(3);
+        expect(container.querySelector("code")?.textContent).toBe("条件");
     });
 
     it("keeps an inline formula readable without a nested horizontal scrollbar", () => {
