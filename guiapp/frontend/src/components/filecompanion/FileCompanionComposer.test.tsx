@@ -8,9 +8,10 @@ import { fileCompanionInputHistory, hydrateFileCompanionInputHistory, rememberFi
 
 const ASSISTANT_PROMPT_HISTORY_KEY = "ai-assistant-prompt-history";
 
-function Harness({ path = "a.pdf", busy = false }: { path?: string; busy?: boolean }) {
+function Harness({ path = "a.pdf", busy = false, onQueue }: { path?: string; busy?: boolean; onQueue?: (text: string) => boolean }) {
     const [value, setValue] = useState("");
     const [sent, setSent] = useState<string[]>([]);
+    const [queued, setQueued] = useState<string[]>([]);
     return (
         <>
             <FileCompanionComposer
@@ -22,8 +23,13 @@ function Harness({ path = "a.pdf", busy = false }: { path?: string; busy?: boole
                     setSent((prev) => [...prev, value.trim()]);
                     setValue("");
                 }}
+                onQueue={onQueue ? (text) => {
+                    setQueued((prev) => [...prev, text]);
+                    return onQueue(text);
+                } : undefined}
             />
             <div data-testid="sent">{sent.join("|")}</div>
+            <div data-testid="queued">{queued.join("|")}</div>
         </>
     );
 }
@@ -186,6 +192,57 @@ describe("FileCompanionComposer", () => {
         expect(screen.getByTestId("sent").textContent).toBe("");
         expect(input().value).toBe("先别发出去");
         expect(fileCompanionInputHistory()).toEqual([]);
+    });
+
+    it("queues a question typed while a turn is in flight", async () => {
+        render(<Harness busy onQueue={() => true} />);
+        fireEvent.change(input(), { target: { value: "接着问" } });
+        fireEvent.keyDown(input(), { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("queued").textContent).toBe("接着问"));
+        // The line waits for the next turn. It is not a turn of its own.
+        expect(screen.getByTestId("sent").textContent).toBe("");
+        await waitFor(() => expect(input().value).toBe(""));
+        expect(fileCompanionInputHistory()).toContain("接着问");
+    });
+
+    it("queues a question from the queue button and keeps a refused line in the box", async () => {
+        render(<Harness busy onQueue={() => true} />);
+        const queue = screen.getByTestId("file-companion-queue-send");
+        expect(queue.textContent).toBe("排队");
+        fireEvent.change(input(), { target: { value: "排队的问题" } });
+        fireEvent.click(queue);
+        await waitFor(() => expect(screen.getByTestId("queued").textContent).toBe("排队的问题"));
+        await waitFor(() => expect(input().value).toBe(""));
+
+        render(<Harness busy onQueue={() => false} />);
+        fireEvent.change(screen.getAllByTestId("file-companion-input")[1], { target: { value: "被拒绝" } });
+        fireEvent.click(screen.getAllByTestId("file-companion-queue-send")[1]);
+        expect((screen.getAllByTestId("file-companion-input")[1] as HTMLTextAreaElement).value).toBe("被拒绝");
+    });
+
+    it("runs a reset command instead of queueing it", () => {
+        const onSubmit = vi.fn();
+        const onQueue = vi.fn();
+        render(
+            <FileCompanionComposer
+                path="a.pdf"
+                value="/clear"
+                busy
+                onChange={() => undefined}
+                onSubmit={onSubmit}
+                onQueue={onQueue}
+            />,
+        );
+        fireEvent.click(screen.getByTestId("file-companion-queue-send"));
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+        expect(onQueue).not.toHaveBeenCalled();
+    });
+
+    it("says the running turn takes the next line", () => {
+        render(<Harness busy onQueue={() => true} />);
+        expect(input().getAttribute("placeholder")).toBe("任务运行中，输入后回车将排队");
+        render(<Harness />);
+        expect(screen.getAllByTestId("file-companion-input")[1].getAttribute("placeholder")).toBe("输入问题，Enter 发送");
     });
 
     it("cancels a running turn from the progress button and leaves the draft", () => {

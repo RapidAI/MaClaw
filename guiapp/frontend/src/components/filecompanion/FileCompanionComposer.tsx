@@ -16,12 +16,15 @@ interface FileCompanionComposerProps {
     onChange: (next: string) => void;
     // false means the turn was not accepted, so the line stays out of history.
     onSubmit: () => void | boolean | Promise<void | boolean>;
+    // A line typed while a turn is running waits in the pre-input queue.
+    // false means the queue refused it, so the line stays in the box.
+    onQueue?: (text: string) => void | boolean | Promise<void | boolean>;
     busy?: boolean;
     lang?: string;
     onCancel?: () => void;
 }
 
-export function FileCompanionComposer({ path, value, onChange, onSubmit, busy = false, lang = "zh-Hans", onCancel }: FileCompanionComposerProps) {
+export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue, busy = false, lang = "zh-Hans", onCancel }: FileCompanionComposerProps) {
     setCompanionUiLang(lang);
     const { assistantTheme } = useCompanionAppearance();
     const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -105,16 +108,12 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, busy = 
         onCancel?.();
     };
 
-    const submitTyped = () => {
-        const text = value.trim();
-        // /clear still runs while a reply is on the way. Other text waits.
-        if (!text || (busy && !isHistoryResetCommandText(text))) return;
-        const accepted = onSubmit();
-        // A sync host (and a host that already returned) records in this turn.
-        // `await` would defer the write by a microtask, so ↑ in the same turn
-        // would still walk the previous list. A promise records when it settles
-        // to anything other than false — the window resolves at acceptance,
-        // before the model reply.
+    // A host that already took the line records it in this turn. `await`
+    // would defer the write by a microtask, so ↑ in the same turn would still
+    // walk the previous list. A promise records when it settles to anything
+    // other than false — the window resolves at acceptance, before the model
+    // reply.
+    const settleAccepted = (accepted: void | boolean | Promise<void | boolean>, text: string) => {
         if (accepted && typeof accepted === "object" && typeof accepted.then === "function") {
             void accepted.then((ok) => {
                 if (ok === false) return;
@@ -124,6 +123,43 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, busy = 
         }
         if (accepted === false) return;
         commitTyped(text);
+    };
+
+    // A running turn does not eat the line. It waits in the pre-input
+    // queue and goes out as the next turn of this file.
+    const queueTyped = (text: string) => {
+        if (!onQueue) return;
+        // /clear is a local command, not a question. It runs now, the way
+        // Enter runs it. A queued reset would wipe the conversation later,
+        // without the reader expecting it, and would push that wipe to the
+        // share.
+        if (isHistoryResetCommandText(text)) {
+            settleAccepted(onSubmit(), text);
+            return;
+        }
+        const accepted = onQueue(text);
+        const settle = (ok: boolean | void) => {
+            if (ok === false) return;
+            onChange("");
+            commitTyped(text);
+        };
+        if (accepted && typeof accepted === "object" && typeof accepted.then === "function") {
+            void accepted.then(settle, () => undefined);
+            return;
+        }
+        if (accepted === false) return;
+        settle(true);
+    };
+
+    const submitTyped = () => {
+        const text = value.trim();
+        if (!text) return;
+        // /clear still runs while a reply is on the way. Other text waits.
+        if (busy && !isHistoryResetCommandText(text)) {
+            queueTyped(text);
+            return;
+        }
+        settleAccepted(onSubmit(), text);
     };
 
     const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -185,7 +221,7 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, busy = 
                     aria-controls={autocomplete.open ? historyListboxId : undefined}
                     aria-activedescendant={autocomplete.open ? `${historyListboxId}-option-${autocomplete.selectedIndex}` : undefined}
                     value={buffered.value}
-                    placeholder={cs("输入问题，Enter 发送")}
+                    placeholder={busy ? cs("任务运行中，输入后回车将排队") : cs("输入问题，Enter 发送")}
                     onChange={buffered.onChange}
                     onCompositionStart={(event) => {
                         buffered.onCompositionStart(event);
@@ -198,6 +234,17 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, busy = 
                     onKeyDown={onKeyDown}
                     style={{ flex: 1, minHeight: 44, maxHeight: 160, border: "none", outline: "none", resize: "none", padding: "6px 4px", font: "inherit", fontSize: 14, lineHeight: 1.5, background: "transparent", color: "var(--theme-text-primary, #1e293b)" }}
                 />
+                {busy ? (
+                    <button
+                        type="button"
+                        className="file-companion-queue-send"
+                        data-testid="file-companion-queue-send"
+                        disabled={!onQueue || !value.trim()}
+                        aria-label={cs("排队")}
+                        title={cs("排队")}
+                        onClick={() => queueTyped(value.trim())}
+                    >{cs("排队")}</button>
+                ) : null}
                 <button
                     type={busy ? "button" : "submit"}
                     className="file-companion-send"

@@ -34583,6 +34583,63 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
+/* 任务信息编辑弹窗：改一件活的名字、说明、目录、模型、远端目标。
+   字段竖着排，远端目标折起来 —— 多数任务没有远端目标，摊开只是噪声。 */
+.bubao-task-edit {
+    width: min(560px, calc(100vw - 48px));
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+}
+.bubao-task-edit__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px 8px;
+}
+.bubao-task-edit__header h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+.bubao-task-edit__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 16px 12px;
+}
+.bubao-task-edit__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 0;
+}
+.bubao-task-edit__row {
+    display: flex;
+    gap: 10px;
+}
+.bubao-task-edit__remote summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-task-edit__error {
+    margin: 0;
+    color: var(--theme-danger, #dc1f25);
+    font-size: 12px;
+}
+.bubao-task-edit__hint {
+    margin: 0;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 12px;
+}
+.bubao-task-edit__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px 16px 14px;
+}
 /* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
    依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
    点击目标，动作就是两个图标按钮。 */
@@ -44688,6 +44745,75 @@ body.companion-pdf-translation-dragging * {
 .file-companion-send[aria-busy="true"] {
   background: var(--mc-btn-primary-bg);
   color: var(--mc-btn-primary-ink);
+}
+.file-companion-queue {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 0;
+  background: var(--theme-surface, #ffffff);
+}
+.file-companion-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: 10px;
+  background: var(--theme-surface-muted, #f1f6fc);
+}
+.file-companion-queue-badge {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: 999px;
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-secondary, #46586f);
+  font: 600 11px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+}
+.file-companion-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-queue-remove {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text-muted, #94a3b8);
+  font: 400 14px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+}
+.file-companion-queue-remove:hover {
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-queue-send {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface-muted, #f1f6fc);
+  color: var(--theme-text-primary, #1e293b);
+  font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.file-companion-queue-send:hover:not(:disabled) {
+  border-color: var(--theme-accent, #2f6feb);
+}
+.file-companion-queue-send:disabled {
+  color: var(--theme-text-muted, #94a3b8);
+  cursor: default;
 }
 .file-companion-split {
   flex: 1;

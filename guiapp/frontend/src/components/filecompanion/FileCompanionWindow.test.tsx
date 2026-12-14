@@ -731,6 +731,130 @@ describe("FileCompanionWindow", () => {
         await act(async () => { release(); });
     });
 
+    it("queues the next question while a turn runs and sends it when the turn ends", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+
+        // The turn is still running. The next line waits in the queue.
+        fireEvent.change(input, { target: { value: "第二个问题" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row").textContent).toContain("第二个问题"));
+        expect(send).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(input.value).toBe(""));
+
+        // The turn ends. The waiting line goes out on its own.
+        await act(async () => { release(); });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string }];
+        expect(queuedCall[0].text).toBe("第二个问题");
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
+    });
+
+    it("keeps the passage a queued question was written about", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.py"] });
+        open.mockImplementation(async (path: string) => doc(path, { editable: true, readOnly: false, content: "alpha beta gamma" }));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        const editor = await sourceEditor();
+        editor.setSelectionRange(0, 5);
+        fireEvent.select(editor);
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+
+        // The next question is written about the passage selected now.
+        fireEvent.change(input, { target: { value: "第二个问题" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+
+        // The reader selects another passage before the turn ends.
+        editor.setSelectionRange(6, 10);
+        fireEvent.select(editor);
+        await act(async () => { release(); });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string; selection?: string }];
+        expect(queuedCall[0].text).toBe("第二个问题");
+        expect(queuedCall[0].selection).toBe("alpha");
+    });
+
+    it("holds a queued question when the reader stops the running turn", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "排队的下一句" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+
+        // 停止 ends the turn. The waiting line does not start behind the
+        // reader's back.
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await act(async () => { release(); });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("file-companion-queue-row").textContent).toContain("排队的下一句");
+    });
+
+    it("drops a held queued question when its file is closed", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        const runtime = installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "排队的下一句" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+
+        // 停止 holds the queue. Closing the file drops the held line with it.
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await act(async () => { release(); });
+        fireEvent.click(screen.getByLabelText("关闭 a.md"));
+        runtime.emit("file-companion:open", ["C:/notes/a.md"]);
+        await waitFor(() => expect(screen.getByTestId("file-companion-tab-a.md")).toBeTruthy());
+        expect(screen.queryByTestId("file-companion-queue")).toBeNull();
+    });
+
+    it("drops a queued question the reader removes", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "算了这句" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+        fireEvent.click(screen.getByTestId("file-companion-queue-row").querySelector("button") as HTMLButtonElement);
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
+        await act(async () => { release(); });
+        expect(send).toHaveBeenCalledTimes(1);
+    });
+
     it("recalls a sent question with ArrowUp and leaves the assistant history alone", async () => {
         localStorage.setItem("ai-assistant-prompt-history", JSON.stringify(["助手里的一句"]));
         boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });

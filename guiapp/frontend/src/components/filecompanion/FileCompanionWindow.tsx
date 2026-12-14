@@ -80,6 +80,8 @@ import { useAssistantOutputScroll } from "../ai/useAssistantOutputScroll";
 import { CompanionStatus } from "./CompanionNoteStatus";
 import { noteClockFor, noteMediaFromKind, type NoteMedia } from "./noteStatusModel";
 import { FileCompanionComposer } from "./FileCompanionComposer";
+import { CompanionInputQueueTray } from "./CompanionInputQueueTray";
+import { useCompanionInputQueue } from "./companionInputQueue";
 import { CompanionFigureStrip, type CompanionFigure } from "./CompanionFigureStrip";
 import { companionVisibleText, finishCompanionReply, splitCompanionStreamDelta } from "./companionReasoning";
 import { companionCodeMathToTex } from "./companionMathMarkdown";
@@ -5024,6 +5026,22 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const [uploadBusyPath, setUploadBusyPath] = useState("");
     const [uploadedPaths, setUploadedPaths] = useState<ReadonlySet<string>>(() => new Set());
     const [sendingPaths, setSendingPaths] = useState<ReadonlySet<string>>(() => new Set());
+    // The lines a reader typed while a turn was running. Each file keeps its
+    // own waiting lines, and they go out one per turn.
+    const {
+        entries: queuedInputs,
+        enqueue: enqueueQueuedInput,
+        remove: removeQueuedInput,
+        takeHead: takeQueuedHead,
+        restoreHead: restoreQueuedHead,
+    } = useCompanionInputQueue();
+    // A file whose queued line was refused stops draining until the world
+    // changes again, so a refused line cannot spin the drain loop.
+    const drainPausedRef = useRef(new Set<string>());
+    // The file whose queued line is on its way out. One turn at a time.
+    const drainBusyRef = useRef(new Set<string>());
+    // The latest send, so the drain never calls a stale one.
+    const sendRef = useRef<((options?: { text?: string; path?: string; fromQueue?: boolean; selection?: string; selectionStart?: number }) => Promise<boolean>) | null>(null);
     const [paperBusyPaths, setPaperBusyPaths] = useState<ReadonlySet<string>>(() => new Set());
     const paperBusyPathsRef = useRef<ReadonlySet<string>>(paperBusyPaths);
     const [noteBusyPaths, setNoteBusyPaths] = useState<ReadonlySet<string>>(() => new Set());
@@ -5083,6 +5101,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         sendingOwnerRef.current.set(path, requestID);
         latestRequestRef.current.set(path, requestID);
         markSending(path, true);
+        // A new turn is a new intent. The file may drain its waiting lines.
+        drainPausedRef.current.delete(path);
     };
     // An older turn must not clear a question the reader already sent.
     const endSending = (path: string, requestID: string) => {
@@ -5137,6 +5157,9 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         const busy = sendingPathsRef.current.has(path) || tab.status.trim() !== "";
         if (!busy && !requestID) return;
         if (requestID) cancelledRequestsRef.current.add(requestID);
+        // 停止 stops the pipeline. A waiting line waits for the next turn the
+        // reader starts instead of starting one behind their back.
+        drainPausedRef.current.add(path);
         endSending(path, requestID);
         endPaper(path, requestID);
         setTabs((current) => current.map((item) => item.path === path ? { ...item, status: "" } : item));
@@ -5493,45 +5516,54 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         }
     };
 
-    const send = async (): Promise<boolean> => {
-        if (!activeTab) return false;
-        const text = activeTab.draft.trim();
+    // A queued line goes out for its own file, even when the reader has
+    // moved on to another tab. The text is the line that was queued; the
+    // draft in the box belongs to whatever was typed after that.
+    const send = async (options?: { text?: string; path?: string; fromQueue?: boolean; selection?: string; selectionStart?: number }): Promise<boolean> => {
+        const target = options?.path ? tabsRef.current.find((item) => item.path === options.path) : activeTab;
+        if (!target) return false;
+        const text = (options?.text ?? target.draft).trim();
         if (!text) return false;
-        if (isHistoryResetCommandText(text)) return clearCompanionChat(activeTab, text);
-        const tabPath = activeTab.path;
-        if (tabIsSending(tabPath) || activeTab.status.trim()) return false;
-        const sessionId = activeTab.sessionId;
-        const selection = activeTab.selection;
-        const selectionStart = activeTab.selectionStart;
-        const mediaKind = filePreviewKindFromName(activeTab.name);
-        const notePhrase = !isWebTab && (mediaKind === "video" || mediaKind === "audio") && (companionVideoNotePhrase(text) || companionNoteAlias(text));
-        const webNotePhrase = isWebTab && (text === "记笔记" || companionVideoNotePhrase(text) || companionNoteAlias(text));
+        if (isHistoryResetCommandText(text)) return clearCompanionChat(target, text);
+        const tabPath = target.path;
+        if (tabIsSending(tabPath) || target.status.trim()) return false;
+        const sessionId = target.sessionId;
+        // A queued line asks about the passage that was selected when it was
+        // written. A selection made since then belongs to another question.
+        const selection = options?.fromQueue ? (options.selection ?? "") : target.selection;
+        const selectionStart = options?.fromQueue ? (options.selectionStart ?? -1) : target.selectionStart;
+        const tabIsWeb = target.kind === "web";
+        const mediaKind = filePreviewKindFromName(target.name);
+        const notePhrase = !tabIsWeb && (mediaKind === "video" || mediaKind === "audio") && (companionVideoNotePhrase(text) || companionNoteAlias(text));
+        const webNotePhrase = tabIsWeb && (text === "记笔记" || companionVideoNotePhrase(text) || companionNoteAlias(text));
         // The button and a typed alias share one paper turn. The request id is
         // what hides the model draft and attaches the result card.
-        const paperTurn = !isWebTab && companionPaperAlias(text);
+        const paperTurn = !tabIsWeb && companionPaperAlias(text);
         // One player. A second web note would record over the one already running.
         if (webNotePhrase && otherWebNoteRunning(tabPath)) return false;
         // The progress button is already 「发送」, and a normal question can go
         // out. This tab's note is still writing, so another note waits.
         if ((notePhrase || webNotePhrase) && noteBusyPathsRef.current.has(tabPath)) return false;
         // A new question always re-arms the follow, even if the reader had
-        // scrolled away during the previous answer.
-        scrollToBottom("auto", true);
+        // scrolled away during the previous answer. A queued line for another
+        // file must not yank the tab the reader is looking at.
+        if (!options?.path || options.path === activeRef.current) scrollToBottom("auto", true);
         const requestID = nextCompanionRequestID();
         beginSending(tabPath, requestID);
         bindCompanionRequest(sessionId, requestID);
         let accepted = false;
         try {
-            if (activeTab.dirty && activeTab.editable && !activeTab.readOnly) {
-                const outcome = await saveTab(activeTab, activeTab.loadedHash);
+            if (target.dirty && target.editable && !target.readOnly) {
+                const outcome = await saveTab(target, target.loadedHash);
                 if (outcome !== "saved") return false;
             }
             const message: ChatMessage = { id: `${requestID}:user`, role: "user", text };
             setTabs((current) => current.map((tab) => {
                 if (tab.path !== tabPath) return tab;
                 // The captured text is what was sent. A draft typed while the
-                // dirty save was in flight is a different line and stays.
-                const draft = tab.draft.trim() === text ? "" : tab.draft;
+                // dirty save was in flight is a different line and stays. A
+                // queued line never came from the draft, so it stays too.
+                const draft = options?.fromQueue ? tab.draft : (tab.draft.trim() === text ? "" : tab.draft);
                 return { ...tab, draft, messages: [...tab.messages, message] };
             }));
             accepted = true;
@@ -5556,7 +5588,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         // question into a failed note the host never sees.
         const shareNoteText = composedNote.length > 1900 ? `${composedNote.slice(0, 1900)}…` : composedNote;
         let hostThread = false;
-        if (accepted && !isWebTab) {
+        if (accepted && !tabIsWeb) {
             const key = companionSharePathKey(tabPath);
             const shared = shareByPathRef.current.get(key);
             if (shared) {
@@ -5602,7 +5634,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                     // The note is the turn. The host agent answers it and the
                     // reply arrives through the shared note list, for every
                     // reader, not only this one.
-                } else if (isWebTab) {
+                } else if (tabIsWeb) {
                     await SendFileCompanionWebMessage({
                         sessionId,
                         text,
@@ -5656,6 +5688,75 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         })();
         return true;
     };
+
+    sendRef.current = send;
+
+    // A line typed while a turn was running waits here and goes out as the
+    // next turn of the same file.
+    const queueCompanionText = (text: string): boolean => {
+        const path = activeRef.current;
+        const trimmed = text.trim();
+        if (!path || !trimmed) return false;
+        const tab = tabsRef.current.find((item) => item.path === path);
+        // The passage the reader had selected travels with the line.
+        const selection = tab?.selection ?? "";
+        const selectionStart = tab?.selectionStart ?? -1;
+        const entry = enqueueQueuedInput(path, trimmed, selection ? { selection, selectionStart } : undefined);
+        if (!entry) return false;
+        // A new line is a new intent. The file may drain again.
+        drainPausedRef.current.delete(path);
+        return true;
+    };
+    const dropQueuedInput = (id: string) => {
+        const entry = queuedInputs.find((item) => item.id === id);
+        if (!entry) return;
+        removeQueuedInput(id);
+        drainPausedRef.current.delete(entry.path);
+    };
+
+    // The queue drains into the next free turn of the same file. This effect
+    // runs again whenever a turn ends, so a waiting line goes out on its own.
+    useEffect(() => {
+        if (queuedInputs.length === 0) return;
+        for (const entry of queuedInputs) {
+            const path = entry.path;
+            const tab = tabsRef.current.find((item) => item.path === path);
+            if (!tab) {
+                // The file is gone. A waiting line has nowhere to go. This
+                // check comes before the pause: a held line that outlived
+                // its file must not wait for a turn that never comes.
+                removeQueuedInput(entry.id);
+                drainPausedRef.current.delete(path);
+                continue;
+            }
+            if (drainBusyRef.current.has(path)) continue;
+            if (drainPausedRef.current.has(path)) continue;
+            // The file is still answering. The line waits for that turn.
+            if (sendingPathsRef.current.has(path) || tab.status.trim() !== "") continue;
+            const taken = takeQueuedHead(path);
+            if (!taken) continue;
+            drainBusyRef.current.add(path);
+            void (async () => {
+                try {
+                    const ok = await sendRef.current?.({
+                        path,
+                        text: taken.text,
+                        fromQueue: true,
+                        selection: taken.selection,
+                        selectionStart: taken.selectionStart,
+                    });
+                    if (ok === false) {
+                        // The turn was refused. The line waits again, and the
+                        // file stops draining until something changes.
+                        restoreQueuedHead(taken);
+                        drainPausedRef.current.add(path);
+                    }
+                } finally {
+                    drainBusyRef.current.delete(path);
+                }
+            })();
+        }
+    }, [queuedInputs, tabs, sendingPaths, enqueueQueuedInput, removeQueuedInput, takeQueuedHead, restoreQueuedHead]);
 
     const sendPaper = async () => {
         if (!activeTab || activeTab.error || tabIsSending(activeTab.path) || activeTab.status.trim()) return;
@@ -7354,6 +7455,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                                 ) : null}
                             </div>
                         ) : null}
+                        <CompanionInputQueueTray
+                            entries={queuedInputs.filter((entry) => entry.path === activeTab.path)}
+                            lang={uiLang}
+                            onRemove={dropQueuedInput}
+                        />
                         <FileCompanionComposer
                             path={activeTab.path}
                             value={activeTab.draft}
@@ -7361,6 +7467,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             lang={uiLang}
                             onChange={(draft) => updateActive({ draft })}
                             onSubmit={() => send()}
+                            onQueue={queueCompanionText}
                             onCancel={() => { cancelGeneration(); }}
                         />
                     </section>
