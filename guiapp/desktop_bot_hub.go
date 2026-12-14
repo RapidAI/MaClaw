@@ -945,6 +945,29 @@ func (a *App) DesktopBotAccess() (*DesktopBotAccess, error) {
 	return access, nil
 }
 
+// BotRuntimeNode is one intranet host behind this account's bots: where
+// the agent's maclawsrv runs, and whether the same host also carries the
+// desktopd that shows the screen.
+type BotRuntimeNode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	HasSrv      bool   `json:"has_srv"`
+	HasDesktopd bool   `json:"has_desktopd"`
+	Online      bool   `json:"online"`
+}
+
+// ListBotRuntimeNodes reads the hosts this account's bots run on, so the
+// detail panel can name them instead of showing a bare node id.
+func (a *App) ListBotRuntimeNodes() ([]BotRuntimeNode, error) {
+	var out struct {
+		Nodes []BotRuntimeNode `json:"nodes"`
+	}
+	if err := a.desktopBotCall(context.Background(), http.MethodGet, "/api/v1/bots/runtime-nodes", nil, &out, 20*time.Second); err != nil {
+		return nil, err
+	}
+	return out.Nodes, nil
+}
+
 func (a *App) ListDesktopBots() ([]DesktopBotInfo, error) {
 	var out struct {
 		Items []hubBot `json:"items"`

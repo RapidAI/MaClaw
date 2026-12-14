@@ -1244,12 +1244,17 @@ jobs:
     runs-on: macos-latest
     env:
       # The 3-brand matrix runs tsc+vite concurrently; a shared macos runner
-      # OOM'd tsc mid-type-check (V8.7.0.12945, 2026-12-13: "Reached heap
-      # limit", exit 134, fail-fast cancelled the sibling matrix jobs).
+      # OOM'd tsc mid-type-check (V8.7.0.12945, 2026-12-13 and V8.7.0.12950,
+      # 2026-12-15: "Reached heap limit", exit 134 — the second time this
+      # block had been silently dropped by a merge, so pin it again).
       NODE_OPTIONS: --max-old-space-size=8192
     strategy:
       matrix:
         brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
+      # one brand's runner flake must not cancel the sibling matrix jobs
+      # (cascelling cancel observed on three 12950 runs; other build jobs
+      # carry the same fail-fast:false)
+      fail-fast: false
     steps:
       - uses: actions/checkout@v5
       - name: Stage app icon

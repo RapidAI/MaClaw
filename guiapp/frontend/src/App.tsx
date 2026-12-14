@@ -220,7 +220,7 @@ import { useBotAccessEnabled, useInProgressBotTaskCount } from './components/lay
 import { useCloudAgentsEnabled } from './components/layout/cloudAgentAvailability';
 import { MAX_USER_FAVORITES, normalizeFavoriteEmployeeIds } from './components/settings/favoriteEmployees';
 import { MainTopHeader } from './components/layout/MainTopHeader';
-import { AppStatusMessageBar } from './components/layout/AppStatusMessageBar';
+import { AppStatusMessageBar, llmLimitReasonCodeOf } from './components/layout/AppStatusMessageBar';
 import { useOpenCloudDriveTab } from './components/layout/useOpenCloudDriveTab';
 import { ThanksModal } from './components/modals/ThanksModal';
 import { AboutPanel } from './components/AboutPanel';
@@ -4454,11 +4454,18 @@ function App() {
         const offHealth = safeEventsOn('llm-profile-health-changed', () => {
             void refreshLLMProfilePanelState();
         });
+        // A model request that was refused for a limit reports it here. The
+        // status row has to learn the cause while the person is waiting, not
+        // on the next ten minute health poll.
+        const offLimit = safeEventsOn('llm-limit-changed', () => {
+            void refreshLLMProfilePanelState();
+        });
         return () => {
             llmProfilePanelSeqRef.current += 1;
             llmProfileHealthRefreshSeqRef.current += 1;
             if (typeof off === 'function') off(); else safeEventsOff('llm-profiles-changed');
             if (typeof offHealth === 'function') offHealth(); else safeEventsOff('llm-profile-health-changed');
+            if (typeof offLimit === 'function') offLimit(); else safeEventsOff('llm-limit-changed');
         };
     }, [refreshLLMProfileHealth, refreshLLMProfilePanelState]);
 
@@ -6226,114 +6233,6 @@ ${instruction}`;
         onOpenOnboarding: requestOnboarding,
         onTaskPrefsChanged: () => { void refreshSessionsOnly(); },
     }), [aiAssistant.panelActions, requestOnboarding, refreshSessionsOnly]);
-    const sidebarProfileSummaries = useMemo(
-        () => llmProfilePanelState
-            ? { assistant: llmProfilePanelState.assistant, coding: llmProfilePanelState.coding, foreground: llmProfilePanelState.foreground }
-            : null,
-        [llmProfilePanelState],
-    );
-    const handleTaskSwitchBlocked = useCallback(
-        () => showToastMessage(localizeText('System is warming up. Please switch later.', '系统正在预热，请稍后切换。', '系統正在預熱，請稍後切換。')),
-        [showToastMessage],
-    );
-    const handleOpenVEConversation = useCallback((ve: any) => {
-        switchTool('ai');
-        setPendingVEOpen(ve);
-    }, [switchTool]);
-    const handleOpenHistoryDiscussion = useCallback((discussion: any) => {
-        switchTool('ai');
-        setPendingHistoryDiscussionOpen(discussion);
-    }, [switchTool]);
-    const handleRemoveFavoriteEmployeeEntry = useCallback(
-        (ve: { id: string }) => handleRemoveFavoriteEmployee(ve.id),
-        [handleRemoveFavoriteEmployee],
-    );
-    const handleCloseAIPanel = useCallback(() => {
-        switchTool('settings');
-    }, [switchTool]);
-    const handlePendingVEOpenHandled = useCallback(() => setPendingVEOpen(null), []);
-    const handlePendingHistoryDiscussionOpenHandled = useCallback(() => setPendingHistoryDiscussionOpen(null), []);
-    const handlePendingExpertOpenHandled = useCallback(() => setPendingExpertOpen(null), []);
-    const handleHideMainWindowSilent = useCallback(() => {
-        void callBackend(() => WindowHide());
-    }, []);
-    const handleOpenBubaoTask = useCallback((projectPath: string) => {
-        void resumeTask(projectPath);
-    }, [resumeTask]);
-    const aiPanelWindowProp = useMemo(() => ({
-        inline: true,
-        maximized: aiPanelMaximized,
-        onToggleMaximize: handleAIPanelMaximizeToggle,
-        onHideWindow: handleHideMainWindowSilent,
-    }), [aiPanelMaximized, handleAIPanelMaximizeToggle, handleHideMainWindowSilent]);
-    const aiPanelSidebarTogglesProp = useMemo(() => ({
-        paneCollapsed: taskPaneCollapsed,
-        railCollapsed: navRailCollapsed,
-        onTogglePane: toggleTaskPaneCollapsed,
-        onToggleRail: toggleNavRailCollapsed,
-    }), [taskPaneCollapsed, navRailCollapsed, toggleTaskPaneCollapsed, toggleNavRailCollapsed]);
-    const bubaoPetSkin = (config?.pet_skin || '').trim() || 'ragdoll';
-    const bubaoPetEnabled = !!config?.pet_enabled;
-    const bubaoPetMotionEnabled = petMotionAllowed(config) && config?.bubao_title_pet_animated !== false;
-    const bubaoSavedPet = useMemo(() => ({
-        skin: bubaoPetSkin,
-        enabled: bubaoPetEnabled,
-        motionEnabled: bubaoPetMotionEnabled,
-    }), [bubaoPetSkin, bubaoPetEnabled, bubaoPetMotionEnabled]);
-    const handleOpenLLMSettingsFromStatus = useCallback(() => {
-        setNavTabNow('settings');
-        selectSettingsTab('llm');
-    }, [selectSettingsTab, setNavTabNow]);
-    const remoteActivated = !!remoteActivationStatus?.activated;
-    const appStatusMessageBarProps = useMemo(() => ({
-        status,
-        lang,
-        config,
-        qqBotStatus,
-        telegramStatus,
-        weixinStatus,
-        lansengerStatus,
-        messengerStatus,
-        maclawLLMOnline,
-        maclawLLMConfigured,
-        remoteActivated,
-        showLansenger: true as const,
-        navTab,
-        settingsTab: resolvedSettingsTab,
-        backgroundInstallStatus,
-        lobsterOffline,
-        lobsterHalf,
-        onOpenIMSettings: openIMSettingsPage,
-        onOpenLLMSettings: handleOpenLLMSettingsFromStatus,
-    }), [
-        status,
-        lang,
-        config,
-        qqBotStatus,
-        telegramStatus,
-        weixinStatus,
-        lansengerStatus,
-        messengerStatus,
-        maclawLLMOnline,
-        maclawLLMConfigured,
-        remoteActivated,
-        navTab,
-        resolvedSettingsTab,
-        backgroundInstallStatus,
-        lobsterOffline,
-        lobsterHalf,
-        openIMSettingsPage,
-        handleOpenLLMSettingsFromStatus,
-    ]);
-    const aiPanelStatusSlot = useMemo(
-        () => config ? (
-            <AppStatusMessageBar
-                variant="inline"
-                {...appStatusMessageBarProps}
-            />
-        ) : null,
-        [config, appStatusMessageBarProps],
-    );
 
     if (isLoading) {
         logStartupTrace('render-gate-isLoading', { envLogsCount: envLogs.length, isManualCheck });
@@ -6381,6 +6280,33 @@ ${instruction}`;
             </div>
         );
     }
+
+    // Shared props for the shell status cluster (AI inline quick-settings row +
+    // tool-page full-width strip). Keep one object so the two call sites cannot drift.
+    const appStatusMessageBarProps = {
+        status,
+        lang,
+        config,
+        qqBotStatus,
+        telegramStatus,
+        weixinStatus,
+        lansengerStatus,
+        messengerStatus,
+        maclawLLMOnline,
+        maclawLLMConfigured,
+        // The limit the last model request was refused for. The status row
+        // names it, so a rate limited model does not read as "unreachable".
+        maclawLLMReasonCode: llmLimitReasonCodeOf(llmProfilePanelState),
+        remoteActivated: !!remoteActivationStatus?.activated,
+        showLansenger: true as const,
+        navTab,
+        settingsTab: resolvedSettingsTab,
+        backgroundInstallStatus,
+        lobsterOffline,
+        lobsterHalf,
+        onOpenIMSettings: openIMSettingsPage,
+        onOpenLLMSettings: () => { setNavTabNow('settings'); selectSettingsTab('llm'); },
+    };
 
     const toolCfg = isToolTab(navTab)
         ? (config as any)[navTab]
@@ -6474,7 +6400,7 @@ ${instruction}`;
                 setRenameValue={setRenameValue}
                 resumeTask={resumeTask}
                 assistantReady={aiAssistant.ready}
-                onTaskSwitchBlocked={handleTaskSwitchBlocked}
+                onTaskSwitchBlocked={() => showToastMessage(localizeText('System is warming up. Please switch later.', '系统正在预热，请稍后切换。', '系統正在預熱，請稍後切換。'))}
                 createTask={createTask}
                 onCreateExpertTask={createExpertTask}
                 refreshTasks={refreshTasks}
@@ -6506,8 +6432,8 @@ ${instruction}`;
                 codingAgentTurnSnapshot={codingAgentTurnSnapshot}
                 handleTaskManagementResizeStart={handleTaskManagementResizeStart}
                 isTaskManagementResizing={isTaskManagementResizing}
-                onOpenVEConversation={handleOpenVEConversation}
-                onOpenHistoryDiscussion={handleOpenHistoryDiscussion}
+                onOpenVEConversation={(ve) => { switchTool('ai'); setPendingVEOpen(ve); }}
+                onOpenHistoryDiscussion={(discussion) => { switchTool('ai'); setPendingHistoryDiscussionOpen(discussion); }}
                 favoriteEmployees={favoriteEmployeeSlots}
                 veAuthorized={veAuthorized}
                 digitalEmployeeFeatureStatus={digitalEmployeeFeatureStatus}
@@ -6517,7 +6443,7 @@ ${instruction}`;
                 onRenameFavoriteEmployee={handleRenameFavoriteEmployee}
                 onSetFavoriteEmployee={handleSetFavoriteEmployee}
                 onRemoveFavoriteEmployeeById={handleRemoveFavoriteEmployee}
-                onRemoveFavoriteEmployee={handleRemoveFavoriteEmployeeEntry}
+                onRemoveFavoriteEmployee={(ve) => handleRemoveFavoriteEmployee(ve.id)}
                 favoriteEmployeeIds={userFavoriteEmployeeIds}
                 favoriteEmployeeNames={favoriteEmployeeNames}
                 showAppEntry={showAppEntryEnabled}
@@ -6538,7 +6464,7 @@ ${instruction}`;
                 onDismissModelMenu={dismissQuickProfileProviderDraft}
                 providerSelectionPending={!!quickDraftProvider && quickDraftProvider.profile === activeExecutionProfile}
                 profileSavePending={quickProfileSavePending}
-                profileSummaries={sidebarProfileSummaries}
+                profileSummaries={llmProfilePanelState ? { assistant: llmProfilePanelState.assistant, coding: llmProfilePanelState.coding, foreground: llmProfilePanelState.foreground } : null}
                 activeProfile={activeExecutionProfile}
                 codingInheritsAssistant={activeProfileSummary?.inherit_assistant === true}
                 moaSticky={moaSession}
@@ -6559,7 +6485,7 @@ ${instruction}`;
                     }>
                     <div className="ai-main-panel-shell">
                     <AIAssistantPanel
-                            onClose={handleCloseAIPanel}
+                            onClose={() => { switchTool('settings'); }}
                             startOnWorkbenchHome
                             lang={lang}
                             brandId={brandInfo?.id}
@@ -6576,13 +6502,13 @@ ${instruction}`;
                             audioInputDeviceId={(config as any)?.audio_input_device_id || ''}
                             audioOutputDeviceId={(config as any)?.audio_output_device_id || ''}
                             pendingVEOpen={pendingVEOpen}
-                            onPendingVEOpenHandled={handlePendingVEOpenHandled}
+                            onPendingVEOpenHandled={() => setPendingVEOpen(null)}
                             pendingHistoryDiscussionOpen={pendingHistoryDiscussionOpen}
-                            onPendingHistoryDiscussionOpenHandled={handlePendingHistoryDiscussionOpenHandled}
+                            onPendingHistoryDiscussionOpenHandled={() => setPendingHistoryDiscussionOpen(null)}
                             pendingProjectTabOpen={pendingProjectTabOpen}
                             onPendingProjectTabOpenHandled={handlePendingProjectTabOpenHandled}
                             pendingExpertOpen={pendingExpertOpen}
-                            onPendingExpertOpenHandled={handlePendingExpertOpenHandled}
+                            onPendingExpertOpenHandled={() => setPendingExpertOpen(null)}
                             onEnsureExpertTask={ensureExpertTask}
                             onEnsureAssistantTabTask={ensureAssistantTabTask}
                             onOpenProjectTabsChange={handleOpenProjectTabsChange}
@@ -6637,16 +6563,37 @@ ${instruction}`;
                             tasks={taskItems}
                             tasksLoaded={taskListLoaded}
                             onOpenTask={resumeTask}
-                            statusSlot={aiPanelStatusSlot}
+                            statusSlot={(
+                                <AppStatusMessageBar
+                                    variant="inline"
+                                    {...appStatusMessageBarProps}
+                                />
+                            )}
                             state={aiPanelState}
                             actions={aiPanelActions}
-                            window={aiPanelWindowProp}
-                            sidebarToggles={aiPanelSidebarTogglesProp}
+                            window={{
+                                inline: true,
+                                maximized: aiPanelMaximized,
+                                onToggleMaximize: handleAIPanelMaximizeToggle,
+                                onHideWindow: () => { void callBackend(() => WindowHide()); },
+                            }}
+                            sidebarToggles={{
+                                paneCollapsed: taskPaneCollapsed,
+                                railCollapsed: navRailCollapsed,
+                                onTogglePane: toggleTaskPaneCollapsed,
+                                onToggleRail: toggleNavRailCollapsed,
+                            }}
                     />
                     <BubaoWorkbenchHost
                         lang={lang}
                         defaultOpen
-                        savedPet={bubaoSavedPet}
+                        savedPet={{
+                            skin: (config?.pet_skin || '').trim() || 'ragdoll',
+                            enabled: !!config?.pet_enabled,
+                            // 设置→布宝 的宠物动画开关叠加在全局宠物动作开关之上：
+                            // 任一关闭，标题栏都只留一个静止形象。
+                            motionEnabled: petMotionAllowed(config) && config?.bubao_title_pet_animated !== false,
+                        }}
                         underlyingTabId={activeAssistantTask?.projectPath || null}
                         activeTabKey={activeAssistantTask ? `${activeAssistantTask.expertId || ''}|${activeAssistantTask.projectPath || ''}` : ''}
                         tasks={taskItems}
@@ -6654,10 +6601,10 @@ ${instruction}`;
                         chatFontSize={chatFontSize}
                         chatFontFamily={chatFontFamily}
                         theme={bubaoWorkbenchTheme}
-                        onHideWindow={handleHideMainWindowSilent}
+                        onHideWindow={() => { void callBackend(() => WindowHide()); }}
                         onToggleMaximize={handleAIPanelMaximizeToggle}
                         maximized={aiPanelMaximized}
-                        onOpenTask={handleOpenBubaoTask}
+                        onOpenTask={(projectPath) => { void resumeTask(projectPath); }}
                     />
                     </div>
                     </Suspense>

@@ -405,6 +405,11 @@ func ClassifyHubServiceError(code, message string, retryAfterSeconds int64, retr
 		return hubServiceSubject + "授权已过期：请兑换新的授权额度或切换其他模型提供方。"
 	case "LLM_SERVICE_CREDITS_REQUIRED":
 		return hubServiceSubject + "需要有效额度：请兑换额度或切换其他模型提供方。"
+	case "LLM_SERVICE_CREDITS_INSUFFICIENT_FOR_REQUEST":
+		// This code answers with HTTP 403, so a reader that only looks at
+		// the status hears "forbidden" and blames the key. The credits are
+		// what ran out; say so.
+		return hubServiceSubject + "本次请求额度不足：请兑换额度或切换其他模型提供方。"
 	}
 	if strings.HasPrefix(code, "LLM_SERVICE_") && strings.TrimSpace(message) != "" {
 		return summarizeUserFacingMessage(message)

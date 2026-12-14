@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -42,6 +43,13 @@ func TestClassifySSHWaitOutcome(t *testing.T) {
 		{
 			name:    "the interrupt was sent but the shell never came back",
 			lines:   []string{SSHWaitTimeoutShellBusyNotice},
+			status:  SessionRunning,
+			waitErr: context.DeadlineExceeded,
+			want:    SSHOutcomeUnobserved,
+		},
+		{
+			name:    "the deadline arrived with the prompt already back",
+			lines:   []string{"ok", "root@host:~#", SSHWaitDeadlinePromptBackNotice},
 			status:  SessionRunning,
 			waitErr: context.DeadlineExceeded,
 			want:    SSHOutcomeUnobserved,
@@ -103,5 +111,44 @@ func TestClassifySSHWaitOutcomeIgnoresNoticeTextInTheCommandOutput(t *testing.T)
 	got, _ := ClassifySSHWaitOutcome([]string{"[maclaw] 命令执行超时", "uptime"}, SessionRunning, context.DeadlineExceeded)
 	if got != SSHOutcomeSettled {
 		t.Fatalf("outcome = %v, want settled: the notice text came from the command", got)
+	}
+}
+
+// Only a line that IS the notice counts. A command whose output merely
+// mentions the notice text — on the last line, where the wait's own notice
+// would sit — must not steer the classification.
+func TestClassifySSHWaitOutcomeOnlyReadsANoticeThatIsTheWholeLine(t *testing.T) {
+	got, _ := ClassifySSHWaitOutcome([]string{"uptime", "see [maclaw] 命令执行超时 for details"}, SessionRunning, context.DeadlineExceeded)
+	if got != SSHOutcomeSettled {
+		t.Fatalf("outcome = %v, want settled: the last line is not the notice", got)
+	}
+	got, _ = ClassifySSHWaitOutcome([]string{"uptime", SSHWaitTimeoutInterruptedNotice + "（命令自己的输出）"}, SessionRunning, context.DeadlineExceeded)
+	if got != SSHOutcomeSettled {
+		t.Fatalf("outcome = %v, want settled: the last line is not the notice", got)
+	}
+}
+
+// Every timeout notice carries the common prefix, so a reader that scans for
+// the prefix still finds them all.
+func TestEveryTimeoutNoticeCarriesTheCommonPrefix(t *testing.T) {
+	for _, notice := range []string{
+		SSHWaitTimeoutShellBusyNotice,
+		SSHWaitTimeoutInterruptedNotice,
+		SSHWaitTimeoutInterruptedNoOutputNotice,
+	} {
+		if !strings.HasPrefix(notice, SSHWaitTimeoutNotice) {
+			t.Fatalf("notice %q does not carry the prefix %q", notice, SSHWaitTimeoutNotice)
+		}
+	}
+}
+
+// The red line, from the wait's own evidence: a deadline that expired
+// without an interrupt must never read as a finished command, on either
+// host. The wait says so in the captured text; the classification must
+// honour it.
+func TestClassifySSHWaitOutcomeKeepsTheDeadlinePromptBackUnobserved(t *testing.T) {
+	got, _ := ClassifySSHWaitOutcome([]string{"ok", "root@host:~#", SSHWaitDeadlinePromptBackNotice}, SessionRunning, context.DeadlineExceeded)
+	if got == SSHOutcomeSettled || got == SSHOutcomeInterrupted {
+		t.Fatalf("a deadline without an interrupt must not read as finished, got %v", got)
 	}
 }

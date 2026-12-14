@@ -66,6 +66,7 @@ const clearBotOrder = vi.hoisted(() => vi.fn(async (_userId?: string) => undefin
 const getDesktopComputer = vi.hoisted(() => vi.fn(async (): Promise<{ restart_allowed: boolean; reset_allowed: boolean; active_runs: number; intranet?: boolean }> => ({ restart_allowed: true, reset_allowed: true, active_runs: 0 })));
 const resetDesktopComputer = vi.hoisted(() => vi.fn(async (_force: boolean, _kind?: string) => ({ busy: false })));
 const listDesktopNodes = vi.hoisted(() => vi.fn(async () => ({ enabled: false, nodes: [] as Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; active?: boolean; node_id?: string; with_srv?: boolean; desktopd_url?: string; desktopd_addr?: string; desktopd_port?: number; online?: boolean }> })));
+const listBotRuntimeNodes = vi.hoisted(() => vi.fn(async () => [] as Array<{ id: string; name: string; has_srv: boolean; has_desktopd: boolean; online: boolean }>));
 const createBot = vi.hoisted(() => vi.fn(async (name: string, description: string, _nodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const createBotChoice = vi.hoisted(() => vi.fn(async (name: string, description: string, _color?: string, _shape?: string, _needs?: boolean, _nodeID?: string, _computerNodeID?: string): Promise<HubDesktopBot> => ({ id: 'bot_1', title: name, description, instance_id: '' })));
 const listEnvComputers = vi.hoisted(() => vi.fn(async () => [] as Array<{ node_id: string; name?: string; device_kind?: string; online?: boolean }>));
@@ -230,6 +231,7 @@ vi.mock('../../../wailsjs/go/main/App', () => ({
     SaveDesktopBotLLM: (input: BotLLMIn) => saveBotLLM(input),
     GetMaclawLLMProviders: () => listProviders(),
     ListDesktopNodes: () => listDesktopNodes(),
+    ListBotRuntimeNodes: () => listBotRuntimeNodes(),
     FetchProviderModels: (...args: unknown[]) => fetchProviderModels(...(args as [string, string, string, string])),
     PersistDesktopBotPreference: (botId: string, persona: string) => persistPreference(botId, persona),
     QueryDesktopBotTaskStatus: (botId: string, hint: string, lang: string) => queryTaskStatus(botId, hint, lang),
@@ -471,6 +473,7 @@ beforeEach(() => {
     vi.stubGlobal('EncodedVideoChunk', class { constructor(_init: unknown) {} });
     vi.stubGlobal('WebSocket', FakeDesktopWebSocket);
     setAppearance.mockReset();
+    listBotRuntimeNodes.mockResolvedValue([]);
     setAppearance.mockResolvedValue({});
     createBotChoice.mockReset();
     createBotChoice.mockImplementation(async (name: string, description: string) => ({ id: 'bot_1', title: name, description, instance_id: '' }));
@@ -5691,6 +5694,25 @@ describe('DesktopBotWorkspace', () => {
         expect((await openDetails('bot_none')).textContent).toBe('无电脑');
     });
 
+    it('names the host the bot runs on and what that host provides', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_intranet', title: '内网助手', description: '', instance_id: 'inst_i', node_id: 'dn_intranet', desktop_mode: 'isolated' },
+        ]);
+        listDesktopNodes.mockResolvedValue({ enabled: true, nodes: [] });
+        listBotRuntimeNodes.mockResolvedValue([
+            { id: 'dn_intranet', name: '10.58.34.75', has_srv: true, has_desktopd: true, online: true },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_intranet');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        const runtime = await screen.findByTestId('desktop-bot-desktopd-runtime');
+        expect(runtime.textContent).toContain('maclawsrv');
+        expect(runtime.textContent).toContain('desktopd');
+        expect(screen.getByTestId('desktop-bot-desktopd-node-name').textContent).toContain('10.58.34.75');
+    });
+
     it('lists desktopd connection under computer, with a warning when offline or unresolved', async () => {
         listBots.mockResolvedValue([
             { id: 'bot_direct', title: '直连', description: '', instance_id: 'inst_d', node_id: 'dn_direct', desktop_mode: 'isolated' },
@@ -5741,6 +5763,61 @@ describe('DesktopBotWorkspace', () => {
         expect(offlineTag?.textContent).not.toMatch(/\p{Extended_Pictographic}/u);
         expect(screen.getByTestId('desktop-bot-desktopd-warn').textContent).toContain('已离线');
         expect(screen.getByTestId('desktop-bot-desktopd-warn').textContent).toContain('无法解析');
+    });
+
+    it('keeps the local connection mode when the hub lists the same node', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_both', title: '同一台', description: '', instance_id: 'inst_b', node_id: 'dn_both', desktop_mode: 'isolated' },
+        ]);
+        listDesktopNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [
+                { id: 'n1', name: 'lab', mode: 'direct', host: '10.0.0.9', user: 'znsoft', status: 'ready', node_id: 'dn_both', desktopd_url: 'http://10.0.0.9:18082', online: true },
+            ],
+        });
+        listBotRuntimeNodes.mockResolvedValue([
+            { id: 'dn_both', name: '10.58.34.75', has_srv: true, has_desktopd: true, online: false },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_both');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        await screen.findByTestId('desktop-bot-desktopd');
+        // The hub's copy of the node says what the host provides. It must
+        // not turn a machine this computer dials directly into a hub relay.
+        expect(screen.getByTestId('desktop-bot-desktopd-link').textContent).toBe('直连');
+        expect(screen.getByTestId('desktop-bot-desktopd-address').textContent).toBe('http://10.0.0.9:18082');
+        expect(screen.getByTestId('desktop-bot-desktopd-node-name').textContent).toContain('lab');
+        expect(screen.getByTestId('desktop-bot-desktopd-online').textContent).toBe('在线');
+        // What the host provides still comes from the hub.
+        expect(screen.getByTestId('desktop-bot-desktopd-runtime').textContent).toContain('maclawsrv');
+    });
+
+    it('does not warn about an unresolved address for a host the hub reaches', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_relay', title: '中转', description: '', instance_id: 'inst_r', node_id: 'dn_relay', desktop_mode: 'shared' },
+        ]);
+        listDesktopNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [
+                { id: 'n1', name: 'relay', mode: 'ssh', host: '192.168.1.8', user: 'ops', status: 'ready', node_id: 'dn_relay', online: true },
+            ],
+        });
+        listBotRuntimeNodes.mockResolvedValue([
+            { id: 'dn_relay', name: '10.58.34.75', has_srv: true, has_desktopd: true, online: true },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_relay');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        await screen.findByTestId('desktop-bot-desktopd');
+        expect(screen.getByTestId('desktop-bot-desktopd-link').textContent).toBe('经 Hub 中转');
+        // The hub drives that desktopd, so this computer not resolving the
+        // intranet address is not a fault and must not raise a red badge.
+        expect(screen.getByTestId('desktop-bot-desktopd-address').querySelector('.desktop-bot-panel__badge.is-danger')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-desktopd-warn')).toBeNull();
     });
 
     it('does not ask Hub for the screen of a bot with no computer', async () => {

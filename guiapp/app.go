@@ -125,6 +125,10 @@ type App struct {
 	// ephemeral and must never be persisted alongside credentials.
 	llmProfileHealthMu sync.Mutex
 	llmProfileHealth   map[string]maclawLLMProfileHealthRecord
+	// llmLimitMu guards llmLimitNote: the limit the last real model request
+	// was refused for. Ephemeral like llmProfileHealth, never persisted.
+	llmLimitMu   sync.Mutex
+	llmLimitNote maclawLLMLimitNote
 	// botLLMCacheMu guards botLLMChoice only. It is never held across Hub I/O,
 	// so a role lookup is not stuck behind a settings sync.
 	botLLMCacheMu  sync.RWMutex

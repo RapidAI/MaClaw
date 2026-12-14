@@ -3760,7 +3760,6 @@ AGENT_BROWSER_POLICY = json.dumps({
     "NewTabPageLocation": "about:blank",
     "HomepageLocation": "about:blank",
     "HomepageIsNewTabPage": False,
-    "HideRestoreDialogEnabled": True,
 }, indent=2, sort_keys=True) + "\n"
 
 # xfce4-notifyd draws popups over the screen the agent reads. It is not
@@ -4187,15 +4186,6 @@ def install_browser_integration(root=Path("/")):
             set_ini_value(mimeapps, "Default Applications", mime, "chromium.desktop")
         for scheme in BROWSER_EXCLUDED_SCHEMES:
             set_ini_value(mimeapps, "Default Applications", "x-scheme-handler/%s" % scheme, NOOP_PROTOCOL_DESKTOP_NAME)
-    # Atril is the desktop PDF reader. System, new-user, and the live desktop
-    # user all need the same default, or xdg-open still offers Chromium.
-    if (root / "usr/share/applications/atril.desktop").exists():
-        for mimeapps in (
-            root / "etc/xdg/mimeapps.list",
-            root / "etc/skel/.config/mimeapps.list",
-            root / "home/desktop/.config/mimeapps.list",
-        ):
-            set_ini_value(mimeapps, "Default Applications", "application/pdf", "atril.desktop")
 
 
 def shared_browser_key(env=None):

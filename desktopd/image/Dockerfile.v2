@@ -60,7 +60,7 @@ RUN set -eux; \
       xvfb fluxbox xdotool x11vnc novnc python3 python3-websockify chromium \
       dbus-x11 xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings xfconf \
       thunar xfce4-terminal xfce4-whiskermenu-plugin xfce4-taskmanager xfce4-notifyd \
-      xfce4-appfinder zenity mousepad ristretto xarchiver galculator atril zip p7zip-full adwaita-icon-theme xdg-utils \
+      xfce4-appfinder zenity mousepad ristretto xarchiver adwaita-icon-theme xdg-utils \
       locales tzdata fonts-noto-cjk fonts-noto-color-emoji \
       fcitx5 fcitx5-chinese-addons fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 fcitx5-frontend-qt5 \
       sudo ca-certificates curl wget gnupg git unzip xz-utils less nano procps psmisc iproute2 \
@@ -88,7 +88,7 @@ RUN set -eux; \
 COPY --from=shim /src/libclose_range_shim.so /usr/lib/x86_64-linux-gnu/libclose_range_shim.so
 RUN echo /usr/lib/x86_64-linux-gnu/libclose_range_shim.so > /etc/ld.so.preload
 COPY fcitx5-profile /etc/xdg/fcitx5/profile
-# Clean desktop theme: xfwm4 (MaClaw-Frost, copied from Arc) + picom (xrender, shadows/fades) + bottom
+# Clean desktop theme: xfwm4 (Arc) + picom (xrender, shadows/fades) + bottom
 # Plank dock, no xfce4-panel/xfdesktop, light gray-blue diagonal wallpaper, Papirus icons,
 # Noto Sans CJK SC. Plank keeps a strut (hide-mode none) so maximized windows
 # stop above it, and it lists running apps for switching windows.
@@ -110,17 +110,10 @@ COPY theme/maclaw-icon-64.png /usr/share/icons/hicolor/64x64/apps/maclaw.png
 # instruction (Docker 20.10 and buildx both report "unknown instruction: FOR"),
 # so the generator is a copied file, not an inline string.
 COPY theme/write_gray_gradient.py /usr/lib/maclaw/write_gray_gradient.py
-# MaClaw-Frost is Arc's xfwm4 theme with frost title colors and a blue close
-# button. Generated here so a build does not need a theme left in a container.
-COPY theme/write_xfwm4_frost.py /usr/lib/maclaw/write_xfwm4_frost.py
 RUN set -eux; \
     mkdir -p /etc/dconf/profile; printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user; dconf update; \
     mkdir -p /usr/share/backgrounds/maclaw /etc/maclaw; echo soft25 > /etc/maclaw/theme; gtk-update-icon-cache -f /usr/share/icons/hicolor || true; \
     python3 /usr/lib/maclaw/write_gray_gradient.py /usr/share/backgrounds/maclaw/gray-gradient.png; \
-    python3 /usr/lib/maclaw/write_xfwm4_frost.py; \
-    test -f /usr/share/themes/MaClaw-Frost/xfwm4/themerc; \
-    grep -qx 'active_text_color=#1d1d1f' /usr/share/themes/MaClaw-Frost/xfwm4/themerc; \
-    grep -q 'value="MaClaw-Frost"' /etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml; \
     printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=MaClaw theme (wallpaper, picom, Plank)' \
       'Exec=/usr/bin/maclaw-theme' 'OnlyShowIn=XFCE;' 'X-GNOME-Autostart-Phase=Panel' > /etc/xdg/autostart/maclaw-theme.desktop; \
     for d in /etc/skel /home/desktop; do \
@@ -185,9 +178,6 @@ RUN python3 /desktop_supervisor.py install-browser \
   && test -x /usr/bin/maclaw-browser && test -f /etc/chromium.d/zz-maclaw-shared-browser \
   && grep -q 'corner-radius = 16;' /etc/xdg/picom.conf \
  && grep -qx 'WebBrowser=chromium' /etc/xdg/xfce4/helpers.rc \
- && grep -qx 'application/pdf=atril.desktop' /etc/xdg/mimeapps.list \
- && grep -qx 'application/pdf=atril.desktop' /etc/skel/.config/mimeapps.list \
- && grep -qx 'application/pdf=atril.desktop' /home/desktop/.config/mimeapps.list \
  && test -f /etc/chromium/policies/managed/maclaw-agent.json \
  && grep -qx 'Hidden=true' /home/desktop/.config/autostart/xfce4-notifyd.desktop \
  && python3 -c 'import pyatspi'

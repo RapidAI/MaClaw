@@ -139,7 +139,11 @@ func TestCreateBotUsesTheServerTheUserPicked(t *testing.T) {
 	}
 }
 
-func TestDesktopBotDoesNotUseASrvOnlyNode(t *testing.T) {
+// A bound node with a maclawsrv hosts the account's new bots even when
+// it carries no desktopd: the agent belongs on that machine, and the screen
+// comes from the assignment. A node the person picked is refused instead —
+// there they can pick another one.
+func TestDesktopBotKeepsTheBoundNodeWithoutADesktop(t *testing.T) {
 	publicSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeNodeStub(w, r, "public-token")
 	}))
@@ -170,8 +174,8 @@ func TestDesktopBotDoesNotUseASrvOnlyNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pinned.NodeID != "" {
-		t.Fatalf("automatic pin stayed on the srv-only node: %+v", pinned)
+	if pinned.NodeID != "node-1" {
+		t.Fatalf("the bound node did not host the new bot: %+v", pinned)
 	}
 	if _, err := svc.CreateBotForUserOnNode(ctx, "tenant-a", "alice", "explicit bot", "", &yes, "node-1"); !errors.Is(err, ErrNodeDesktopUnavailable) {
 		t.Fatalf("explicit desktop bot err = %v", err)

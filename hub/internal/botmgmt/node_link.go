@@ -137,6 +137,22 @@ func ownerNodeID(rec record, owner string) string {
 	return strings.TrimSpace(rec.OwnerNode[owner])
 }
 
+// ownerSrvNode is the node whose maclawsrv hosts this owner's new bots:
+// the node the admin bound to the account, when the Hub knows how to reach
+// that node's maclawsrv. A bound node without a maclawsrv keeps the public
+// srv — the account still gets bots, they just run on the shared one.
+func ownerSrvNode(rec record, owner string) string {
+	pin := ownerNodeID(rec, owner)
+	if pin == "" {
+		return ""
+	}
+	view, ok := nodeView(rec, pin)
+	if !ok || strings.TrimSpace(view.BaseURL) == "" {
+		return ""
+	}
+	return pin
+}
+
 // callTarget is the srv a command should use. An empty nodeID keeps the
 // public connection. A node with a srv does not need that public connection.
 func callTarget(rec record, nodeID string) (record, error) {

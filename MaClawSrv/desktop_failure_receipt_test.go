@@ -61,6 +61,34 @@ func TestDesktopWatchdogErrorsReplyNamesWhatWasDelivered(t *testing.T) {
 	}
 }
 
+// The model was being refused the whole time the run stood still (hub3
+// run_5df6aa03: HTTP 429 for twenty minutes, then the watchdog ended the
+// run). The receipt has to name the refusal: "很久没有可测的进展" alone
+// leaves the person guessing.
+func TestDesktopFailedRunReceiptNamesTheLimitBehindAStall(t *testing.T) {
+	scope := agentruntime.Scope{TenantID: "t", UserID: "u-limit", RunID: "run_limit_stall"}
+	t.Cleanup(func() { desktopWatchdogEnd(scope.RunID) })
+	desktopWatchdogAfter(scope, errors.New("LLM call failed: Hub 服务周期限流：当前周期额度已用尽"))
+	run := &agentservice.Run{ID: scope.RunID, TenantID: "t", UserID: "u-limit", InstanceID: "i", Status: agentservice.RunStatusFailed}
+	out := desktopFailedRunReceipt(run, "", nil, "", "key-limit-stall")
+	if !strings.Contains(out, "周期限流") {
+		t.Fatalf("the receipt does not name the refusal: %q", out)
+	}
+}
+
+// The run's own error already names the cause: the receipt must not say it
+// twice.
+func TestDesktopFailedRunReceiptDoesNotRepeatTheCause(t *testing.T) {
+	run := &agentservice.Run{ID: "run_limit_once", TenantID: "t", UserID: "u-limit", InstanceID: "i", Status: agentservice.RunStatusFailed}
+	out := desktopFailedRunReceipt(run, "", errors.New("LLM call failed: 模型服务 API 请求过于频繁，请稍后再试 (HTTP 429)"), "", "key-limit-once")
+	if !strings.Contains(out, "过于频繁") {
+		t.Fatalf("the receipt does not name the refusal: %q", out)
+	}
+	if strings.Count(out, "过于频繁") != 1 {
+		t.Fatalf("the cause is repeated: %q", out)
+	}
+}
+
 // A failed run leaves one result: the receipt revises the message the
 // service already stored for it, in the same row, and the agent's own stop
 // sentence is replaced by the receipt.

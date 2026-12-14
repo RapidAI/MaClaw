@@ -165,6 +165,12 @@ LINEAR_PRED = load_linear_predictions()
 # Set from the command line before the dataset is built.
 CF_WEIGHT = 1.0
 
+# The DIFFERENCE encoder, the same way: set from the command line
+# before the dataset is built. It changes WHERE the previous turn's
+# vector comes from (the classification space, so the difference is
+# computed inside one role space) and whether the encoder reads it.
+ENC_DIFF = 0
+
 
 def candidate_slice(state):
     """The dynamic candidate list for one state, in a stable order."""
@@ -183,7 +189,7 @@ def candidate_slice(state):
 
 
 class Head(nn.Module):
-    def __init__(self, dim, hidden, mean=None, invscale=None, enc_hidden=0):
+    def __init__(self, dim, hidden, mean=None, invscale=None, enc_hidden=0, enc_diff=False):
         super().__init__()
         self.dim = dim
         self.actions = nn.Parameter(torch.randn(len(ACTIONS), dim) * 0.02)
@@ -201,8 +207,24 @@ class Head(nn.Module):
         # a non-linear read of the same vector, and the probe stays as
         # the residual baseline, so the encoder can only add to it.
         self.enc_hidden = int(enc_hidden)
+        # The DIFFERENCE encoder.
+        #
+        # The probe and the state features answer "what does this
+        # sentence look like" and "what is running". The human's
+        # correction/supplement line answers a third question: "how does
+        # this sentence differ from the PREVIOUS one". A probe on the
+        # human rows measured that line at 0.700 with the utterance
+        # alone and 0.775 with the difference added - and a SHUFFLED
+        # previous turn dropped it to 0.675, so the gain is the
+        # difference itself and not the geometry.
+        #
+        # The difference is a 1024-dim vector and the state block holds
+        # only scalars, so it cannot go there: it goes into the TEXT
+        # encoder, which is the one place that can read a vector.
+        self.enc_diff = bool(enc_diff)
+        self.enc_diff_dim = dim
         if self.enc_hidden > 0:
-            self.enc1 = nn.Linear(dim, self.enc_hidden)
+            self.enc1 = nn.Linear(dim * (2 if self.enc_diff else 1), self.enc_hidden)
             self.enc2 = nn.Linear(self.enc_hidden, len(ACTIONS))
             # The encoder starts as a small residual: the head begins
             # where the linear probe was and learns away from it.
@@ -243,7 +265,16 @@ class Head(nn.Module):
         # The encoder reads the utterance ONCE, not once per slot: the
         # utterance does not depend on which action is being scored.
         if self.use_enc and self.enc_hidden > 0:
-            h = F.relu(self.enc1(Us))            # [B,H]
+            if self.enc_diff:
+                # The difference to the previous turn, standardised the
+                # same way as the utterance. A row without a previous
+                # turn has a zero difference - which reads as "nothing
+                # changed", the honest answer for a first message.
+                Ps = (P - self.mean) * self.invscale     # [B,D]
+                Dd = Us - Ps
+                h = F.relu(self.enc1(torch.cat([Us, Dd], dim=1)))   # [B,H]
+            else:
+                h = F.relu(self.enc1(Us))            # [B,H]
             e = self.enc2(h)                     # [B,7]
             # gather, not e[:, A]: a two dimensional index after a slice
             # keeps the sliced dimension, so e[:, A] would be [B,B,K]
@@ -390,11 +421,12 @@ def build_dataset():
             "ids": ids,
             "target": ids.index(target),
             "weight": float(ins.get("weight", 1.0)) * (CF_WEIGHT if is_cf else 1.0),
+            "patch": int(ins.get("patch", 0)),
             "ambiguous": bool(ins.get("ambiguous")),
             "source": ins.get("source", "real"),
             "action": action,
             "is_primary": is_primary,
-            "prev_vec": prev_vec_of(ins, uvec_none, tvec),
+            "prev_vec": prev_vec_of(ins, uvec_none, tvec, uvec if ENC_DIFF else None),
         })
     return out, tvec
 
@@ -466,12 +498,25 @@ def build_ported_rows(tvec):
     return out
 
 
-def prev_vec_of(ins, uvec_none, tvec):
+def prev_vec_of(ins, uvec_none, tvec, uvec=None):
     """The vector of the turn the person came from.
 
     It is an utterance in the real corpus and a task title in the teacher
     corpus. Both live in the same RoleNone space as the task vectors.
+
+    The DIFFERENCE encoder needs the previous turn in the SAME space as
+    the utterance: a difference across two role spaces carries the role
+    offset on top of the content (the offset is 0.285 of a unit
+    utterance). Measured on the human rows, the same-space difference
+    beats the cross-space one: 103/139 against 101/139 on the six
+    actions, 32/40 against 31/40 on the correction/supplement pair. So
+    the previous UTTERANCE is taken from the classification file when
+    that is available, and the cross-space vector is the fallback.
     """
+    if uvec is not None:
+        pv = uvec.get(ins.get("prev", ""))
+        if pv is not None:
+            return pv
     pv = uvec_none.get(ins.get("prev", ""))
     if pv is None:
         pv = tvec.get(ins.get("prev_task", ""))
@@ -494,7 +539,7 @@ def fold_of(utt, folds):
     return h % folds
 
 
-def loss_on(model, pk, idx, cw=None, wmul=None):
+def loss_on(model, pk, idx, cw=None, wmul=None, margin=0.0):
     U, V, P, A, M, Y, Wt = pk.batch(idx)
     s = model(U, V, P, A, M)
     logp = F.log_softmax(s, dim=1)
@@ -505,6 +550,31 @@ def loss_on(model, pk, idx, cw=None, wmul=None):
     w = Wt if cw is None else Wt * cw[Y]
     if wmul is not None:
         w = w * wmul
+    # The MARGIN against the best wrong action.
+    #
+    # The gold action is already in the model's top two for 95% of the
+    # real rows, and the raw accuracy is 86%. What is missing is not
+    # evidence, it is SEPARATION: the right action is there and the head
+    # still ranks another one first. A plain cross entropy has no reason
+    # to widen that gap once the ranking is roughly right, so the margin
+    # term asks for it explicitly - the gold action has to beat the best
+    # slot of a DIFFERENT action by a fixed margin.
+    #
+    # The confuser is the best slot whose ACTION differs, not merely the
+    # best other slot: two slots of the same action (the same action
+    # bound to two different tasks) are the same decision as far as the
+    # action-level metric is concerned, and pulling them apart would
+    # fight the binding instead of the classification.
+    if margin and margin > 0:
+        gold_action = A.gather(1, Y.unsqueeze(1)).squeeze(1)
+        wrong = (A != gold_action.unsqueeze(1)) & (M > 0)
+        s_wrong = s.masked_fill(~wrong, -1e4)
+        has_conf = wrong.any(dim=1)
+        conf = s_wrong.max(dim=1).values
+        s_gold = s.gather(1, Y.unsqueeze(1)).squeeze(1)
+        pen = torch.clamp(margin - (s_gold - conf), min=0.0)
+        pen = pen * has_conf.to(pen.dtype)
+        brier = brier + margin * pen
     wsum = w.sum()
     if float(wsum) == 0:
         return None
@@ -623,7 +693,7 @@ def per_class(pred, gold, classes):
 
 
 def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=None,
-         gate_lr=None, corr_lr=None, enc_lr=None):
+         gate_lr=None, corr_lr=None, enc_lr=None, margin=0.0):
     """One training phase over a fixed set of rows.
 
     probe_only trains the action probe and the bias alone - the shape of
@@ -673,7 +743,7 @@ def fit(model, pk, idx, epochs, lr, l2, seed, cw=None, probe_only=False, wmul=No
         for i in range(0, len(perm), 64):
             b = perm[i:i + 64]
             wm = None if wmul is None else wmul[b]
-            loss = loss_on(model, pk, b, cw, wm)
+            loss = loss_on(model, pk, b, cw, wm, margin)
             if loss is None:
                 continue
             opt.zero_grad()
@@ -702,7 +772,7 @@ def train_stages(model, pk, items, cfg, seed, stage_epoch, stage_lr, probe_only=
         cw = class_weights(pk, idx)
     return fit(model, pk, idx, stage_epoch, stage_lr, cfg["l2"], seed, cw, probe_only,
                gate_lr=cfg.get("gate_lr"), corr_lr=cfg.get("corr_lr"),
-               enc_lr=cfg.get("enc_lr"))
+               enc_lr=cfg.get("enc_lr"), margin=cfg.get("margin", 0.0))
 
 
 def train_real(model, pk, items, cfg, seed):
@@ -735,6 +805,19 @@ def train_real(model, pk, items, cfg, seed):
             pick = torch.cat(chosen) if chosen else pick[:0]
         else:
             pick = pick[torch.randperm(len(pick), generator=g)[:keep].to(dev)]
+        # The human-reviewed corpus rows must be IN the slice. The final
+        # stage trains on the real rows plus a random corpus slice (keep =
+        # len(real) * synth_mix, a few hundred rows out of 23k), so a
+        # relabelled row that is not forced in never reaches the head and
+        # the whole patch is a no-op.
+        if cfg.get("force_patched"):
+            forced = [i for i in syn if int(items[i].get("patch", 0)) == 1]
+            if forced:
+                have = set(pick.tolist())
+                miss = [i for i in forced if i not in have]
+                if miss:
+                    pick = torch.cat([pick, torch.tensor(miss, dtype=torch.long, device=dev)])
+                    print("forced patched corpus rows into the slice:", len(miss), file=sys.stderr)
         mix = torch.cat([real_t, pick])
     else:
         mix = real_t
@@ -749,9 +832,23 @@ def train_real(model, pk, items, cfg, seed):
     for i in mix.tolist():
         if i in real_set:
             wmul[i] = cfg["real_weight"]
+    # The correction class is the one the human set teaches worst: the
+    # whole traffic says "supplement" far more often than "correction",
+    # and the head inherits that asymmetry. Six of the nine unambiguous
+    # errors are one direction - the human said CORRECTION and the head
+    # said SUPPLEMENT, on rows that carry an explicit correction cue
+    # ("rewrite it", "change it to", "redeploy", "I meant"). This knob
+    # lets the fine-tune push that one class up without touching the
+    # rest of the mix.
+    up = float(cfg.get("change_upweight", 0.0))
+    if up > 0:
+        want = ACTION_IDX["change"]
+        for i in mix.tolist():
+            if int(pk.YA[i]) == want:
+                wmul[i] = wmul[i] * up
     return fit(model, pk, mix, cfg["finetune_epochs"], cfg["finetune_lr"], cfg["l2"], seed + 7,
                None, False, wmul, gate_lr=cfg.get("gate_lr"), corr_lr=cfg.get("corr_lr"),
-               enc_lr=cfg.get("enc_lr"))
+               enc_lr=cfg.get("enc_lr"), margin=cfg.get("margin", 0.0))
 
 
 def main():
@@ -774,6 +871,8 @@ def main():
     ap.add_argument("--synth-mix", type=float, default=1.0)
     ap.add_argument("--real-weight", type=float, default=3.0,
                     help="how much the real rows weigh in the fine-tune")
+    ap.add_argument("--force-patched", type=int, default=0,
+                    help="force the human-reviewed corpus rows into the final slice")
     ap.add_argument("--ported-in-state", type=int, default=0,
                     help="train the state stages on the ported corpus too "
                          "(its tasks are random, so it teaches the probe, not the state)")
@@ -785,8 +884,18 @@ def main():
                     help="width of the text MLP encoder (0 = linear probe only)")
     ap.add_argument("--enc-lr", type=float, default=0.0,
                     help="learning rate of the text encoder (0 = the encoder is off)")
+    ap.add_argument("--enc-diff", type=int, default=0,
+                    help="1 = the text encoder also reads the DIFFERENCE to "
+                         "the previous turn (the human's correction/supplement "
+                         "line lives there; 0 = the utterance alone)")
     ap.add_argument("--balance", type=int, default=1,
                     help="class-balance the teacher corpus in the state stages")
+    ap.add_argument("--change-upweight", type=float, default=1.0,
+                    help="how much the correction rows weigh in the "
+                         "fine-tune on the real rows")
+    ap.add_argument("--margin-weight", type=float, default=0.0,
+                    help="the margin the gold action has to keep over the "
+                         "best slot of a different action (0 = off)")
     ap.add_argument("--cf-weight", type=float, default=1.0,
                     help="how much the counterfactual real rows weigh "
                          "(a fresh order while a task is running)")
@@ -800,12 +909,19 @@ def main():
     ap.add_argument("--out", default=os.path.join(OUT, "decision_head.json"))
     ap.add_argument("--report", default=os.path.join(OUT, "train_report.json"))
     ap.add_argument("--parity", default=os.path.join(OUT, "parity.json"))
+    ap.add_argument("--dump-probs", default="",
+                    help="write the per-row probabilities here: the abstain "
+                         "curve has to be recomputable for any subset of the "
+                         "rows, and the old rows and the new rows are "
+                         "different populations")
     args = ap.parse_args()
     DATA = args.data
     torch.manual_seed(args.seed)
     os.makedirs(OUT, exist_ok=True)
     global CF_WEIGHT
     CF_WEIGHT = args.cf_weight
+    global ENC_DIFF
+    ENC_DIFF = int(args.enc_diff)
 
     device = args.device
     if device == "auto":
@@ -832,13 +948,17 @@ def main():
         "finetune_epochs": args.finetune_epochs,
         "synth_mix": args.synth_mix,
         "real_weight": args.real_weight,
+        "force_patched": args.force_patched,
         "ported_in_state": args.ported_in_state,
         "balance": args.balance,
         "cf_weight": args.cf_weight,
+        "margin": args.margin_weight,
+        "change_upweight": args.change_upweight,
         "gate_lr": args.gate_lr,
         "corr_lr": args.corr_lr,
         "enc_hidden": args.enc_hidden,
         "enc_lr": args.enc_lr,
+        "enc_diff": int(args.enc_diff),
         "no_control": bool(args.no_control),
     }
     folds = args.folds
@@ -850,7 +970,7 @@ def main():
         # ---- the dynamic model -----------------------------------------
         pk = Packed(stage_items, tvec).to(device)
         model = Head(pk.dim, cfg["hidden"], mean.to(device), invscale.to(device),
-                     enc_hidden=cfg["enc_hidden"]).to(device)
+                     enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"])).to(device)
         stage1(model, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
         train_stages(model, pk, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"])
         train_real(model, pk, stage_items, cfg, cfg["seed"] + f)
@@ -863,7 +983,7 @@ def main():
         if not cfg["no_control"]:
             pk_f = Packed(stage_items, tvec, fixed=True).to(device)
             fixed = Head(pk_f.dim, cfg["hidden"], mean.to(device), invscale.to(device),
-                         enc_hidden=cfg["enc_hidden"]).to(device)
+                         enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"])).to(device)
             stage1(fixed, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"] + f)
             train_stages(fixed, pk_f, stage_items, cfg, cfg["seed"] + f, cfg["state_epochs"], cfg["state_lr"],
                          probe_only=True)
@@ -881,6 +1001,16 @@ def main():
         for d, lg, ab, fx in zip([va[i] for i in idx.tolist()], lgs, abl, fxs):
             oof[d["utt"]] = (lg.cpu(), ab.cpu(), fx.cpu(), d)
         print("fold", f, "trained on", len(tr), "scored", len(idx), file=sys.stderr)
+        # The packed tensors of a fold are [rows, slots, 1024] float32 -
+        # several gigabytes each, and they are rebuilt for every fold. The
+        # next fold allocates its own copy while this one is still
+        # referenced, and on a 128 GB machine that is the difference
+        # between four parallel runs and an OOM kill.
+        del pk, pk_va
+        if fixed is not None:
+            del pk_f, pk_fva
+        if device == "cuda":
+            torch.cuda.empty_cache()
 
     all_lgs = [v[0] for v in oof.values()]
     all_labels = [v[3]["target"] for v in oof.values()]
@@ -915,6 +1045,25 @@ def main():
         if lab == p_act_gold[i]:
             lin_ok += 1
     pooled_linear = (lin_ok / lin_n) if lin_n else 0.0
+
+    if args.dump_probs:
+        # the per-row probabilities. A curve over a pool of two different
+        # populations hides what happens in each of them, and a curve
+        # without the rows cannot be recomputed afterwards.
+        with io.open(args.dump_probs, "w", encoding="utf-8") as f:
+            for i, d in enumerate(p_items):
+                pr = p_probs[i]
+                f.write(json.dumps({
+                    "idx": str(d.get("idx")),
+                    "utt": d.get("utt"),
+                    "gold": p_act_gold[i],
+                    "pred": p_act_pred[i],
+                    "conf": round(float(pr.max()), 6),
+                    "probs": [round(float(x), 6) for x in pr],
+                    "ids": list(d.get("ids", [])),
+                    "ambiguous": bool(d.get("ambiguous")),
+                }, ensure_ascii=False) + "\n")
+        print("dumped per-row probabilities:", args.dump_probs, file=sys.stderr)
 
     classes = ["new", "chat", "supplement", "change", "control"]
     detail = {
@@ -1008,7 +1157,7 @@ def main():
     stage_items = data + (fixed_rows if cfg["ported_in_state"] else [])
     pk_all = Packed(stage_items, tvec).to(device)
     final = Head(pk_all.dim, cfg["hidden"], mean.to(device), invscale.to(device),
-                  enc_hidden=cfg["enc_hidden"]).to(device)
+                  enc_hidden=cfg["enc_hidden"], enc_diff=bool(cfg["enc_diff"])).to(device)
     stage1(final, fixed_rows, tvec, cfg, mean, invscale, device, cfg["seed"])
     train_stages(final, pk_all, stage_items, cfg, cfg["seed"], cfg["state_epochs"], cfg["state_lr"])
     train_real(final, pk_all, stage_items, cfg, cfg["seed"])

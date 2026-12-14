@@ -2902,6 +2902,8 @@ export function GetDesktopComputer():Promise<{ restart_allowed: boolean; reset_a
 
 export function ListDesktopNodes():Promise<{ enabled: boolean; hub_error?: string; nodes: Array<{ id: string; name: string; mode: string; host?: string; port?: number; user?: string; status: string; message?: string; node_id?: string; desktopd_url?: string; desktopd_port?: number; desktopd_addr?: string; with_srv?: boolean; srv_token_set?: boolean; last_kind?: string; last_result?: string; last_at?: string; registered: boolean; online: boolean; active: boolean; memory?: string; cpus?: string }> }>;
 
+export function ListBotRuntimeNodes():Promise<Array<{ id: string; name: string; has_srv: boolean; has_desktopd: boolean; online: boolean }>>;
+
 export function ListLocalDesktopJobs():Promise<Array<{ id: string; title: string; status: string; started_at: string }>>;
 
 export function UpgradeDesktopNode(arg1:string, arg2:string):Promise<{ id: string; status: string; message?: string }>;

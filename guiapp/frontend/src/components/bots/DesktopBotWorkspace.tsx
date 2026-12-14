@@ -96,6 +96,7 @@ import {
     SetBotControlMode,
     ListDesktopBots,
     ListDesktopNodes,
+    ListBotRuntimeNodes,
     GetSelfDesktopServices,
     LoadDesktopBotOrder,
     SaveDesktopBotOrder,
@@ -621,8 +622,23 @@ function intranetDesktopWhere(node: { mode?: string; host?: string; port?: numbe
     return (node.name || '').trim();
 }
 
+// DesktopRuntimeHost is one host the hub says this account's bots run
+// on: where the agent's maclawsrv is, and whether the host also carries
+// the desktopd that shows the screen.
+type DesktopRuntimeHost = {
+    id?: string;
+    name?: string;
+    has_srv?: boolean;
+    has_desktopd?: boolean;
+    online?: boolean;
+};
+
 type DesktopNodeConn = {
     node_id?: string;
+    // srv_ready and desktopd_ready come from the hub: they say what the
+    // host behind the node provides, not what this computer knows about it.
+    srv_ready?: boolean;
+    desktopd_ready?: boolean;
     mode?: string;
     host?: string;
     port?: number;
@@ -818,9 +834,13 @@ function desktopdConnView(
     const hasDesktopdAddr = !!node && !!(node.desktopd_url || node.desktopd_addr || node.desktopd_port);
     const direct = !!node && (node.mode === 'direct' || (hasDesktopdAddr && !!dial.address && !dial.unresolved));
     const who = node ? [node.name, node.user && node.host ? `${node.user}@${node.host}` : ''].filter(Boolean).join(' · ') : '';
+    // A host the hub says carries a desktopd is reached through the hub, so
+    // this computer failing to resolve that intranet address is not a fault
+    // — the screen still opens. Only an address nothing can reach warns.
+    const unresolved = dial.unresolved && !node?.desktopd_ready;
     const warning = [
         node && node.online === false ? text.warnOffline : '',
-        !node || dial.unresolved ? text.warnUnresolved : '',
+        !node || unresolved ? text.warnUnresolved : '',
     ].filter(Boolean).join(' ');
     return {
         kind: !node ? text.linkUnknown : direct ? text.linkDirect : text.linkHub,
@@ -829,7 +849,7 @@ function desktopdConnView(
         nodeName: who || text.dash,
         online: !node || typeof node.online !== 'boolean' ? text.dash : node.online ? text.online : text.offline,
         onlineWarn: !!node && node.online === false,
-        addressWarn: !!dial.address && dial.unresolved,
+        addressWarn: !!dial.address && unresolved,
         desktopMode,
         warning,
     };
@@ -845,6 +865,7 @@ function DesktopdConnDetails({ bot, nodes, text }: {
         desktopdNodeId: string;
         desktopdNodeName: string;
         desktopdOnline: string;
+        desktopdProvides: string;
         desktopdMode: string;
         desktopdDash: string;
         desktopdDirect: string;
@@ -883,12 +904,19 @@ function DesktopdConnDetails({ bot, nodes, text }: {
     const tag = (label: string) => (
         <span className="desktop-bot-panel__badge is-danger">{label}</span>
     );
+    // The runtime host says what the machine behind the node provides, so a
+    // person can tell where the agent runs from where the screen comes.
+    const host = nodes.find(item => String(item?.node_id || '').trim() === view.nodeId);
+    const provides = host && (host.srv_ready || host.desktopd_ready)
+        ? [host.srv_ready ? 'maclawsrv' : '', host.desktopd_ready ? 'desktopd' : ''].filter(Boolean).join(' · ')
+        : '';
     const rows: Array<[string, string, ReactNode]> = [
         ['link', text.desktopdLink, view.kind],
         ['address', text.desktopdAddress, view.addressWarn ? <>{view.address !== text.desktopdDash ? <span>{view.address}</span> : null}{tag(text.desktopdTagUnresolved)}</> : view.address],
         ['node-id', text.desktopdNodeId, view.nodeId],
         ['node-name', text.desktopdNodeName, view.nodeName],
         ['online', text.desktopdOnline, view.onlineWarn ? tag(text.desktopdTagOffline) : view.online],
+        ...(provides ? [['runtime', text.desktopdProvides, provides] as [string, string, ReactNode]] : []),
         ['mode', text.desktopdMode, view.desktopMode],
     ];
     return (
@@ -1672,6 +1700,7 @@ function desktopdWords(lang: string) {
         desktopdNodeId: L('node_id', 'node_id', 'node_id'),
         desktopdNodeName: L('Node', '节点', '節點'),
         desktopdOnline: L('Online', '在线状态', '線上狀態'),
+        desktopdProvides: L('Runtime', '运行位置', '執行位置'),
         desktopdMode: L('desktop_mode', 'desktop_mode', 'desktop_mode'),
         desktopdDash: L('—', '—', '—'),
         desktopdDirect: L('Direct', '直连', '直連'),
@@ -6570,9 +6599,43 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setListFailed(true);
             setListNotice(error instanceof Error && error.message ? error.message : text.unavailable);
         });
-        void ListDesktopNodes().then(view => {
+        // The hub names the hosts this account's bots run on; the local
+        // list knows the machines of this computer. Both belong in one
+        // table, so the detail panel can name the host a bot runs on.
+        void Promise.all([ListDesktopNodes(), ListBotRuntimeNodes().catch(() => [] as DesktopRuntimeHost[])]).then(([view, runtime]) => {
             if (gen !== loadGen.current) return;
-            setDesktopNodes(Array.isArray(view?.nodes) ? view.nodes : []);
+            const merged: DesktopNodeConn[] = Array.isArray(view?.nodes) ? [...view.nodes] : [];
+            for (const host of (Array.isArray(runtime) ? runtime : [])) {
+                const id = String(host?.id || '').trim();
+                if (!id) continue;
+                const entry: DesktopNodeConn = {
+                    node_id: id,
+                    name: String(host?.name || '').trim() || id,
+                    mode: 'hub',
+                    online: !!host?.online,
+                    srv_ready: !!host?.has_srv,
+                    desktopd_ready: !!host?.has_desktopd,
+                };
+                const index = merged.findIndex(node => String(node?.node_id || '').trim() === id);
+                if (index >= 0) {
+                    // This computer knows how it reaches the node; the hub
+                    // knows what the host provides. The hub's copy must not
+                    // overwrite the local mode: a machine this GUI dials
+                    // directly is not a hub relay, and a wrong mode sends
+                    // the troubleshooting panel down the wrong path.
+                    const local = merged[index];
+                    merged[index] = {
+                        ...local,
+                        name: String(local?.name || '').trim() || entry.name,
+                        online: typeof local?.online === 'boolean' ? local.online : entry.online,
+                        srv_ready: entry.srv_ready,
+                        desktopd_ready: entry.desktopd_ready,
+                    };
+                } else {
+                    merged.push(entry);
+                }
+            }
+            setDesktopNodes(merged);
         }).catch(() => {
             if (gen !== loadGen.current) return;
             setDesktopNodes([]);

@@ -348,6 +348,10 @@ type Service struct {
 	// of this tenant carrying both MaClawSrv and a registered desktopd — i.e.
 	// a usable LAN computer. A nil hook reports no LAN desktop.
 	LanDesktopAvailable func(ctx context.Context, tenantID, nodeID string) bool
+	// NodeDisplayName names a node the way the admin knows it, so the
+	// create-bot panel can say where a new bot will run. A nil hook leaves
+	// the name empty.
+	NodeDisplayName func(ctx context.Context, tenantID, nodeID string) string
 	// LocalRelaySSHState projects live LAN relay grants into the owner-visible
 	// SSH panel. They are not sshtool sessions, but for a person the important
 	// fact is the same: this bot is reaching a host through a controlled path.

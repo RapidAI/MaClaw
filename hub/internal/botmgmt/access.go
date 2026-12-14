@@ -377,6 +377,18 @@ func (s *Service) CreateBotForUserDesktopKind(ctx context.Context, tenantID, use
 // lands on that machine. Empty keeps the old behaviour: the owner's pin or
 // the cloud computer decides.
 func (s *Service) CreateBotForUserDesktopKindWithComputer(ctx context.Context, tenantID, userID, name, description string, wantDesktop *bool, nodeID, desktopType, computerNodeID string) (Bot, error) {
+	nodeID = strings.TrimSpace(nodeID)
+	return s.CreateBotForUserDesktopKindWithComputerChoice(ctx, tenantID, userID, name, description, wantDesktop, &nodeID, desktopType, computerNodeID)
+}
+
+// CreateBotForUserDesktopKindWithComputerChoice is
+// CreateBotForUserDesktopKindWithComputer with an explicit "no choice"
+// state. A nil nodeChoice leaves the account's bound node to decide where
+// the agent runs (the admin bound that node to the account, and it has a
+// maclawsrv, so the new bot runs there); an empty string asks for the
+// public srv on purpose. A client that has no node to offer sends no
+// choice at all, so it never overrides the binding.
+func (s *Service) CreateBotForUserDesktopKindWithComputerChoice(ctx context.Context, tenantID, userID, name, description string, wantDesktop *bool, nodeChoice *string, desktopType, computerNodeID string) (Bot, error) {
 	if _, err := s.loadForUser(ctx, tenantID, userID); err != nil {
 		return Bot{}, err
 	}
@@ -384,9 +396,12 @@ func (s *Service) CreateBotForUserDesktopKindWithComputer(ctx context.Context, t
 	if err != nil {
 		return Bot{}, err
 	}
-	nodeID = strings.TrimSpace(nodeID)
 	computerNodeID = strings.TrimSpace(computerNodeID)
-	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, &nodeID, desktopType, &computerNodeID)
+	if nodeChoice != nil {
+		picked := strings.TrimSpace(*nodeChoice)
+		nodeChoice = &picked
+	}
+	bot, err := s.createBot(ctx, tenantID, userID, name, description, true, wantDesktop, nodeChoice, desktopType, &computerNodeID)
 	if err != nil {
 		return Bot{}, err
 	}
@@ -2432,9 +2447,19 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 	} else if desktop.BotDesktopTypeIsAndroid(desktopType) {
 		mode = desktop.BotDesktopModeIsolated
 	}
-	nodeID := ownerNodeID(rec, ownerUserID)
+	// Which srv the agent runs on. A named node wins. Without a name the
+	// account's bound node decides: a bound node that has a maclawsrv hosts
+	// the new bots, a bound node without one keeps the public srv. The
+	// caller that names the public srv on purpose sends an empty choice.
+	nodeID := ""
+	nodePicked := false
 	if nodeChoice != nil {
-		nodeID = strings.TrimSpace(*nodeChoice)
+		if picked := strings.TrimSpace(*nodeChoice); picked != "" {
+			nodeID = picked
+			nodePicked = true
+		}
+	} else {
+		nodeID = ownerSrvNode(rec, ownerUserID)
 	}
 	// The computer is a separate choice from the srv the agent runs on. A
 	// person may point a bot at one of their own machines — a GUI desktop
@@ -2459,10 +2484,15 @@ func (s *Service) createBot(ctx context.Context, tenantID, ownerUserID, name, de
 			available = s.LanDesktopAvailable(ctx, tenantID, nodeID)
 		}
 		if !available {
-			if nodeChoice != nil {
+			if nodePicked {
+				// The person picked this node: it cannot host the bot, so
+				// they pick another one.
 				return Bot{}, ErrNodeDesktopUnavailable
 			}
-			nodeID = ""
+			// The account's bound node has a maclawsrv but no usable
+			// desktop. The agent still runs there — that is where the
+			// account's model and tools live — and a command that needs the
+			// screen is refused by the computer gate later.
 		}
 	}
 	callRec, err := callTarget(rec, nodeID)
