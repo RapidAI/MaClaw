@@ -249,6 +249,20 @@
   `当前打开的网页正文：` label; `fileCompanionStripNoteExcerptText` cuts that
   label plus the note-excerpt label back out of history and bubbles, so the body
   never accumulates across questions.
+- The companion takes a pre-input queue (`companionInputQueue.ts`): a line typed
+  while a turn is running waits per file and goes out as that file's next turn.
+  Enter while busy queues the line (the composer used to drop it); the 排队
+  button does the same for the mouse. The queue is in memory only — it does not
+  survive a reload of the window, unlike the workbench buffer queue.
+- The drain is path-based, not tab-based: `send()` takes the target file, so a
+  queued line still goes out after the reader switched to another tab, and the
+  draft in the box is left alone (`fromQueue`). The drain waits for BOTH the
+  progress status to clear and the sending lock to release, because the reply
+  event and the host promise can land in either order.
+- 停止 holds the queue (`drainPausedRef`): an explicit stop must not start the
+  next question behind the reader's back. The pause clears when the reader
+  starts a new turn or queues a new line. A refused turn restores the line at
+  the head and pauses the same way, so a refused line cannot spin the drain.
 
 ## Known test quirks
 
@@ -9585,3 +9599,77 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `__tests__/bubaoProfileBriefing.test.ts`（旧卡不回来、事件+补拉只落一张、
   跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
   上一场的请求不再被 ↑ 召回）。
+
+## 应用更新提示卡（guiapp）
+
+- 浮动「新版本已就绪」卡是 `AssistantUpdateNotice` 的 floating
+  variant（`guiapp/frontend/src/components/ai/AssistantUpdateNotice.tsx`），
+  portalled 到 `<body>`、固定在物理左下角。2026-12-14 重排为紧凑竖排卡
+  （头部一行：图标章 + 「新版本已就绪」+ 内联版本号；第二行：安静的
+  「查看详情」文字钮 + 唯一的实心「开始更新」CTA）。旧的 510px 单行条
+  里两个按钮都是 ghost（primary 只是 7% 绿底），主次不分。
+- CTA 类名是 `app-update-float__button--cta`，**不要改回 `--primary`**：
+  `100-pet-store-mc.css` 有一条全局
+  `button[class*='primary'] { … !important }` 皮肤规则，卡片 portalled
+  到 `<body>` 后不受容器限定，`--primary` 会被它刷成蓝的 soft-primary
+  （和当年 coding-step 前缀选择器是同一类事故）。改类名前先 grep
+  pet-store 皮肤里的 `button[class*=` 捕获器。
+- 卡的颜色走组件内联 CSS 变量（`--app-update-surface/-border/-text/
+  -muted/-accent/-cta-bg/-cta-ink`）：portalled 卡在任何 themed 子树之外，
+  `--app-update-cta-bg/-ink` 由组件按 themeMode 给（浅色 #11813a+白字、
+  深色 #5c9e6e+近黑字，两对都过 AA）。深色阴影在
+  `.app-update-float[data-ai-theme='dark']` 分支。
+- **不要给这张卡加入场动画**（2026-12-14 试过又拆掉）：scrim 规则用
+  `display:none` 藏卡，恢复显示会重启元素上所有 CSS 动画 —— 用户开着
+  卡片进出任意全屏对话框，卡都会重新滑入一次。用 animationend 卸掉
+  `--enter` 类的方案救不了：jsdom 没有 AnimationEvent（探测过，连原生
+  dispatch 都到不了 React handler），被遮挡的窗口动画时钟会冻结在 0
+  （ZCode IAB 里 `document.timeline.currentTime` 恒 0），两种环境都
+  验证不了「只播一次」。卡的出现本身就是状态变化，不需要编排。
+- 文案（zh：新版本已就绪 / 查看详情 / 开始更新）改动要同步：
+  组件测试 `AssistantUpdateNotice.test.tsx` 的浮动卡用例 +
+  `i18n/mnInline.ts` 里按英文键索引的蒙古语条目（"View details"、
+  "Install now"）。
+- 样式真源是 `styles/partials/30-settings-knowledge.css` 的
+  `.app-update-float` 块（App.css 是 assemble 产物）；改完跑
+  `node scripts/assemble-app-css.mjs`，规则变了就
+  `node scripts/verify-app-css-baseline.mjs --update`。
+  视觉验证用 `update-float-preview.html`（vite dev，?theme=dark 看深色，
+  背景是模拟侧栏底部的 shim）。
+
+## 限流原因要抛到前台（corelib/llmreason）
+
+- **限流不是宕机**。上游 429 / 额度用尽 / 授权未生效，旧文案一律说「服务暂时不可用」
+  或「大模型不可达」，用户看不出该换模型、该充额度还是该等。hub3 的 bot 就是这么停摆的：
+  20 分钟连续 429，看门狗以「很久没有可测的进展」收尾，真实原因从没出现过。
+- **词表住在 `corelib/llmreason`**（叶子包，不依赖仓库内任何包）。原因码：
+  `rate_limited` / `quota_exhausted` / `credits_insufficient` / `credits_required` /
+  `grant_expired` / `grant_queued` / `provider_rate_limited` / `queue_full`。
+  **必须放叶子包**：`corelib/desktopbot` 不能 import `corelib/llm`——
+  `llm → corelib → scheduler → desktopbot` 是既有环，加回去直接编译失败。
+- **机器码 → 原因码**：`LLM_SERVICE_PERIOD_LIMITED` / `LLM_SERVICE_CREDITS_EXHAUSTED` →
+  `quota_exhausted`；`LLM_SERVICE_CREDITS_INSUFFICIENT_FOR_REQUEST` → `credits_insufficient`
+  （这个码用 **HTTP 403** 回答，之前被当成「key 无效」，现在 `ClassifyHubServiceError`
+  有专门的中文文案）；`LLM_ENDPOINT_USER_RATE_LIMITED` → `rate_limited`；
+  `LLM_UPSTREAM_RATE_LIMITED` → `provider_rate_limited`；队列/并发满 → `queue_full`。
+- **文本兜底**：给用户看过一遍的错误里机器码已经没了（`llm.UserFacingError` 换成了
+  中文句子），所以回执/看门狗只能靠 `llmreason.ClassifyText` 认中文句子。
+  「周期限流」必须排在「额度已用尽」前面，前者包含后者。
+- **四个前台出口**：
+  - 重试行：`LLMRetryWaitStatusWithReason` / `llmRetryKeepGoingStatusWithReason`，
+    有原因时不再说「API 暂时不可用」。
+  - 失败回执：`desktopbot.FailReceiptWhy`（无 `LLM call failed:` 前缀的也要认），
+    `MaClawSrv/desktop_watchdog.go` 的 `desktopFailedRunReceipt` 在看门狗以 stalled/
+    errors 收尾时补一句「最后一次模型调用失败：…」，已有原因时不重复。
+  - GUI 状态条：`maclawLLMProfileHealthFromPing` 先判限流再判认证（403 额度不足不能
+    说成 key 失效），探针改读响应体（`maclawLLMProbeStatusBody`）；真实请求的限流
+    记在 `App.noteMaclawLLMLimit` → 面板状态 `limit_reason_code` → 前端
+    `llmLimitReasonCodeOf` → `AppStatusMessageBar`。
+  - 探针只查 /models，模型目录路由不一定和补全路由一样被限流闸挡住，所以真实请求
+    路径也上报（`guiapp/im_llm_retry.go` 的 `noteLLMResult`）。
+- **老接口不许破坏**：`LLMRetryWaitStatus` / `llmRetryKeepGoingStatus` 的旧文案保持不变，
+  有原因才走新函数。
+- 测试：`corelib/llmreason/limit_reason_test.go`、`corelib/llm/limit_reason_test.go`、
+  `corelib/agent/llm_retry_status_test.go`、`corelib/desktopbot/fail_receipt_test.go`、
+  `MaClawSrv/desktop_failure_receipt_test.go`、`guiapp/app_maclaw_llm_limit_test.go`、
+  `guiapp/frontend/src/components/layout/__tests__/AppStatusMessageBar.test.tsx`。

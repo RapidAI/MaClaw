@@ -13383,6 +13383,75 @@ body.companion-pdf-translation-dragging * {
   background: var(--mc-btn-primary-bg);
   color: var(--mc-btn-primary-ink);
 }
+.file-companion-queue {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 0;
+  background: var(--theme-surface, #ffffff);
+}
+.file-companion-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: 10px;
+  background: var(--theme-surface-muted, #f1f6fc);
+}
+.file-companion-queue-badge {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: 999px;
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-secondary, #46586f);
+  font: 600 11px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+}
+.file-companion-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-queue-remove {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text-muted, #94a3b8);
+  font: 400 14px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+}
+.file-companion-queue-remove:hover {
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-queue-send {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface-muted, #f1f6fc);
+  color: var(--theme-text-primary, #1e293b);
+  font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.file-companion-queue-send:hover:not(:disabled) {
+  border-color: var(--theme-accent, #2f6feb);
+}
+.file-companion-queue-send:disabled {
+  color: var(--theme-text-muted, #94a3b8);
+  cursor: default;
+}
 .file-companion-split {
   flex: 1;
   display: flex;

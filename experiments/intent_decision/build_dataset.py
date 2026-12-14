@@ -242,6 +242,13 @@ def stage_texts():
             "ambiguous": r["ambiguous"] == "1",
             "idx": r["idx"],
             "prev": prev_by_idx.get(r["idx"], ""),
+            # rows the ENGINE wrote (agent briefs, self-repair prompts) are
+            # kept in the seed - their text is still the previous turn of
+            # the row that follows, and their vector is still needed - but
+            # they are not a thing a person typed, so they never become a
+            # scored instance
+            "illegal": r.get("illegal") == "1",
+            "illegal_reason": r.get("illegal_reason") or "",
         })
         stats["gold_" + gold] += 1
     for j, (action, text) in enumerate(TEMPLATES):
@@ -308,6 +315,8 @@ def stage_instances():
 
     instances = []
     for s in seed:
+        if s.get("illegal"):
+            continue
         u = uvec.get(s["utt"])
         if u is None:
             continue
@@ -509,7 +518,7 @@ def stage_instances():
                 "action": action,
                 "gold": action,
                 "ambiguous": False,
-                "weight": 1.0,
+                "weight": float(s.get("weight", 1.0)),
                 "source": "synthetic",
                 "idx": uid,
                 "prev": prev,
@@ -544,8 +553,19 @@ def stage_prev():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["texts", "instances", "prev"])
+    # The dataset directory can be pointed elsewhere. The expanded
+    # evaluation set lives in its own directory, and the head that ships
+    # is trained on the production vectors of THIS machine - the screening
+    # runs on the dgx use the vectors of the dgx.
+    ap.add_argument("--report", default=REPORT,
+                    help="the evaluation CSV the gold labels come from")
+    ap.add_argument("--data", default=DATA,
+                    help="the dataset directory (default: the data "
+                         "directory of this checkout)")
     args = ap.parse_args()
-    os.makedirs(DATA, exist_ok=True)
+    globals()["DATA"] = args.data
+    globals()["REPORT"] = args.report
+    os.makedirs(args.data, exist_ok=True)
     if args.stage == "texts":
         stage_texts()
     elif args.stage == "prev":

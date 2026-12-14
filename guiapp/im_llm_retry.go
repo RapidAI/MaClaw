@@ -141,7 +141,7 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestAdaptive(
 			adaptiveRetry.RecordFailure("llm_request", category, decision)
 			log.Printf("[LLM] AdaptiveRetry: %s error, retry after %v (%d): %v", string(category), decision.Delay, retryAttempt+1, result.Err)
 			result.RetryWaitElapsed += decision.Delay
-			announced := reportLLMRetryWait(category == FailureTransient, onProgress, decision.Delay, retryAttempt+1, maxTransientRetries)
+			announced := reportLLMRetryWait(category == FailureTransient, onProgress, decision.Delay, retryAttempt+1, maxTransientRetries, result.Err)
 			if waitCancelled(ctx, decision.Delay) {
 				result.Cancelled = true
 				return
@@ -152,6 +152,7 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestAdaptive(
 		}
 		retryMetrics := &llmStreamMetrics{}
 		result.Response, result.Err = h.doLLMRequestStream(reqCtx, cfg, llmEndpointCategoryMainStream, conversation, tools, httpClient, onToken, retryMetrics)
+		h.noteLLMResult(result.Err)
 		markLLMRetryResponse(result, retryMetrics)
 		if !firstRequestMarked || firstRequestMetrics.RequestBuildElapsed == 0 {
 			firstRequestMetrics.AddStreamMetrics(retryMetrics)
@@ -221,7 +222,7 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestFallback(
 		} else {
 			log.Printf("[LLM] request failed, retry after %v (%d/%d): %v", retryDelay, retryAttempt+1, retryMax, result.Err)
 			result.RetryWaitElapsed += retryDelay
-			announced := reportLLMRetryWait(isTransient, onProgress, retryDelay, retryAttempt+1, retryMax)
+			announced := reportLLMRetryWait(isTransient, onProgress, retryDelay, retryAttempt+1, retryMax, result.Err)
 			if waitCancelled(ctx, retryDelay) {
 				result.Cancelled = true
 				return
@@ -232,6 +233,7 @@ func (h *IMMessageHandler) retryAgentLoopLLMRequestFallback(
 		}
 		retryMetrics := &llmStreamMetrics{}
 		result.Response, result.Err = h.doLLMRequestStream(reqCtx, cfg, llmEndpointCategoryMainStream, conversation, tools, httpClient, onToken, retryMetrics)
+		h.noteLLMResult(result.Err)
 		markLLMRetryResponse(result, retryMetrics)
 		firstRequestMetrics.AddStreamMetrics(retryMetrics)
 		if result.Err == nil && streamDoneCallback != nil {
@@ -287,11 +289,34 @@ func waitCancelled(ctx *LoopContext, delay time.Duration) bool {
 	}
 }
 
-func reportLLMRetryWait(isTransient bool, onProgress tool.ProgressCallback, delay time.Duration, attempt, max int) bool {
+// reportLLMRetryWait announces the wait between two model attempts.
+//
+// cause is the error that ended the last attempt. A rate limit or an empty
+// quota has to be named in the row: "API 暂时不可用" reads like a broken
+// provider, and the person then waits out a retry budget that was never
+// going to work.
+// noteLLMResult records what the model refused the last request for, so the
+// status row can name the reason instead of "大模型不可达". A request that
+// answered clears the note: the limit is over and the row must stop saying
+// it.
+func (h *IMMessageHandler) noteLLMResult(err error) {
+	if h == nil || h.app == nil {
+		return
+	}
+	if err == nil {
+		h.app.clearMaclawLLMLimit()
+		return
+	}
+	if reason, ok := llm.ClassifyLimitReason(err); ok {
+		h.app.noteMaclawLLMLimit(reason.Code)
+	}
+}
+
+func reportLLMRetryWait(isTransient bool, onProgress tool.ProgressCallback, delay time.Duration, attempt, max int, cause error) bool {
 	if !isTransient || onProgress == nil {
 		return false
 	}
-	onProgress(agent.LLMRetryWaitStatus(attempt, max, delay, false))
+	onProgress(agent.LLMRetryWaitStatusWithReason(attempt, max, delay, false, agent.LLMRetryReason(cause)))
 	return true
 }
 

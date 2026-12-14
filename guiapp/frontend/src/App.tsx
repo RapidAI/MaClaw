@@ -220,7 +220,7 @@ import { useBotAccessEnabled, useInProgressBotTaskCount } from './components/lay
 import { useCloudAgentsEnabled } from './components/layout/cloudAgentAvailability';
 import { MAX_USER_FAVORITES, normalizeFavoriteEmployeeIds } from './components/settings/favoriteEmployees';
 import { MainTopHeader } from './components/layout/MainTopHeader';
-import { AppStatusMessageBar } from './components/layout/AppStatusMessageBar';
+import { AppStatusMessageBar, llmLimitReasonCodeOf } from './components/layout/AppStatusMessageBar';
 import { useOpenCloudDriveTab } from './components/layout/useOpenCloudDriveTab';
 import { ThanksModal } from './components/modals/ThanksModal';
 import { AboutPanel } from './components/AboutPanel';
@@ -4454,11 +4454,18 @@ function App() {
         const offHealth = safeEventsOn('llm-profile-health-changed', () => {
             void refreshLLMProfilePanelState();
         });
+        // A model request that was refused for a limit reports it here. The
+        // status row has to learn the cause while the person is waiting, not
+        // on the next ten minute health poll.
+        const offLimit = safeEventsOn('llm-limit-changed', () => {
+            void refreshLLMProfilePanelState();
+        });
         return () => {
             llmProfilePanelSeqRef.current += 1;
             llmProfileHealthRefreshSeqRef.current += 1;
             if (typeof off === 'function') off(); else safeEventsOff('llm-profiles-changed');
             if (typeof offHealth === 'function') offHealth(); else safeEventsOff('llm-profile-health-changed');
+            if (typeof offLimit === 'function') offLimit(); else safeEventsOff('llm-limit-changed');
         };
     }, [refreshLLMProfileHealth, refreshLLMProfilePanelState]);
 
@@ -6287,6 +6294,9 @@ ${instruction}`;
         messengerStatus,
         maclawLLMOnline,
         maclawLLMConfigured,
+        // The limit the last model request was refused for. The status row
+        // names it, so a rate limited model does not read as "unreachable".
+        maclawLLMReasonCode: llmLimitReasonCodeOf(llmProfilePanelState),
         remoteActivated: !!remoteActivationStatus?.activated,
         showLansenger: true as const,
         navTab,

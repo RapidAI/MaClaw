@@ -6550,30 +6550,44 @@ body {
     flex-shrink: 0;
 }
 
-/* App update notice: a persistent, non-draggable card anchored to the
+/* App update notice: a compact, non-draggable card anchored to the
    physical lower-left corner. It is rendered through a portal because the
-   assistant itself sits inside the scaled app layer. */
+   assistant itself sits inside the scaled app layer. The card is stacked
+   (header row, then actions) and sized to the sidebar column it overlays:
+   a full-width bar dwarfed the copy and left both buttons reading as equal
+   ghost pills, so the install CTA carries the one solid accent surface and
+   the release-notes link stays a quiet text button.
+   NO entrance animation on purpose: the scrim rule below hides the card
+   with display:none, and re-showing restarts every CSS animation on the
+   element — a slide-in would replay every time a full-screen dialog closes
+   while the notice is up. An animationend-retired class cannot carry this:
+   jsdom has no AnimationEvent and occluded windows can freeze the animation
+   timeline, so the drop would be untestable and best-effort. The card
+   appearing is the state change; it needs no choreography. */
 .app-update-float {
     position: fixed;
     left: 24px;
     bottom: 20px;
     z-index: 5600;
     display: flex;
-    align-items: center;
-    gap: 14px;
-    width: min(510px, calc(100vw - 48px));
-    min-height: 62px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    width: min(292px, calc(100vw - 48px));
     box-sizing: border-box;
-    padding: 10px 12px 10px 14px;
+    padding: 12px;
     border: 1px solid var(--app-update-border, var(--theme-border));
     border-radius: var(--radius-lg);
     background: var(--app-update-surface, var(--theme-surface));
     color: var(--app-update-text, var(--theme-text-primary));
-    box-shadow: 0 10px 28px rgba(30, 58, 95, 0.16), 0 2px 7px rgba(30, 58, 95, 0.08);
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
     -webkit-app-region: no-drag;
     --wails-draggable: no-drag;
     pointer-events: auto;
     font-size: 13px;
+}
+.app-update-float[data-ai-theme='dark'] {
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35);
 }
 /* The card is portalled to <body>, outside the scaled layer that hosts the
    dialog scrims, so no z-index on a scrim can cover it. Hide it while any
@@ -6603,8 +6617,8 @@ body:has(
     align-items: center;
     gap: 9px;
     min-width: 0;
-    flex: 1 1 auto;
-    padding-right: 4px;
+    /* Keep the copy clear of the absolute close button in the top-right corner. */
+    padding-right: 22px;
 }
 .app-update-float__icon {
     display: grid;
@@ -6616,34 +6630,42 @@ body:has(
     background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 13%, transparent);
     color: var(--app-update-accent, var(--theme-success));
 }
+/* Title and version share one line; a very long title lets the version
+   wrap beneath it instead of truncating the version away. */
 .app-update-float__copy {
     display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    column-gap: 6px;
     min-width: 0;
-    flex-direction: column;
-    gap: 2px;
 }
 .app-update-float__copy strong {
     color: var(--app-update-text, var(--theme-text-primary));
-    font-size: 14px;
-    font-weight: 700;
-    line-height: 1.25;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.35;
     white-space: nowrap;
 }
 .app-update-float__copy span {
     color: var(--app-update-muted, var(--theme-text-muted));
-    font-size: 11px;
-    line-height: 1.2;
+    font-size: 12px;
+    line-height: 1.35;
+    white-space: nowrap;
+    /* The version is backend data and can be a long pre-release tag; it
+       ellipsizes within the card instead of pushing past the border. */
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 .app-update-float__actions {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
-    flex: 0 0 auto;
-    padding-right: 22px;
 }
 .app-update-float__button {
-    min-height: 34px;
-    padding: 0 13px;
+    min-height: 30px;
+    padding: 0 12px;
     border: 1px solid transparent;
     border-radius: var(--radius-md);
     background: transparent;
@@ -6664,19 +6686,29 @@ body:has(
     outline: 2px solid color-mix(in srgb, var(--app-update-accent, var(--theme-primary)) 52%, transparent);
     outline-offset: 2px;
 }
-.app-update-float__button--outline {
-    border-color: var(--app-update-accent, var(--theme-success));
-    color: var(--app-update-accent-strong, var(--theme-success));
+/* Release notes stay a quiet text button: the card has exactly one decision
+   to offer, and two outlined pills read as equal choices. */
+.app-update-float__button--ghost {
+    border-color: transparent;
+    color: var(--app-update-muted, var(--theme-text-muted));
     background: transparent;
 }
-.app-update-float__button--outline:hover { background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 10%, transparent); }
-.app-update-float__button--primary {
-    border-color: var(--app-update-accent, var(--theme-success));
-    background: var(--mc-btn-success-bg);
-    color: var(--mc-btn-success-ink);
-    box-shadow: 0 2px 7px color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 24%, transparent);
+.app-update-float__button--ghost:hover {
+    background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 8%, transparent);
+    color: var(--app-update-text, var(--theme-text-primary));
 }
-.app-update-float__button--primary:hover { background: var(--mc-btn-success-bg-hover); border-color: var(--app-update-accent-strong, var(--theme-success)); }
+/* The install CTA is the card's only solid surface. Ink comes from the
+   component per theme mode (the card is portalled outside every themed
+   subtree): light pairs the deep success green with white ink, dark pairs
+   the lighter success green with near-black ink so both pass AA. */
+.app-update-float__button--cta {
+    border-color: transparent;
+    background: var(--app-update-cta-bg, var(--theme-success));
+    color: var(--app-update-cta-ink, #ffffff);
+    padding-inline: 14px;
+}
+.app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-success)) 88%, #000); }
+.app-update-float[data-ai-theme='dark'] .app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-success)) 88%, #fff); }
 .app-update-float__close {
     position: absolute;
     top: 5px;
@@ -6701,15 +6733,10 @@ body:has(
         bottom: 12px;
         width: auto;
         gap: 8px;
-        padding-left: 11px;
+        padding: 10px;
     }
-    .app-update-float__actions { gap: 5px; padding-right: 20px; }
+    .app-update-float__actions { gap: 6px; }
     .app-update-float__button { padding-inline: 9px; }
-}
-@media (max-width: 390px) {
-    .app-update-float { align-items: flex-start; }
-    .app-update-float__actions { flex-direction: column; align-items: stretch; }
-    .app-update-float__button { min-height: 30px; }
 }
 
 .knowledge-panel {
@@ -34583,6 +34610,63 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
 }
+/* 任务信息编辑弹窗：改一件活的名字、说明、目录、模型、远端目标。
+   字段竖着排，远端目标折起来 —— 多数任务没有远端目标，摊开只是噪声。 */
+.bubao-task-edit {
+    width: min(560px, calc(100vw - 48px));
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+}
+.bubao-task-edit__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px 8px;
+}
+.bubao-task-edit__header h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+.bubao-task-edit__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 16px 12px;
+}
+.bubao-task-edit__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 0;
+}
+.bubao-task-edit__row {
+    display: flex;
+    gap: 10px;
+}
+.bubao-task-edit__remote summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-task-edit__error {
+    margin: 0;
+    color: var(--theme-danger, #dc1f25);
+    font-size: 12px;
+}
+.bubao-task-edit__hint {
+    margin: 0;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 12px;
+}
+.bubao-task-edit__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px 16px 14px;
+}
 /* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
    依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
    点击目标，动作就是两个图标按钮。 */
@@ -44688,6 +44772,75 @@ body.companion-pdf-translation-dragging * {
 .file-companion-send[aria-busy="true"] {
   background: var(--mc-btn-primary-bg);
   color: var(--mc-btn-primary-ink);
+}
+.file-companion-queue {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px 0;
+  background: var(--theme-surface, #ffffff);
+}
+.file-companion-queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: 10px;
+  background: var(--theme-surface-muted, #f1f6fc);
+}
+.file-companion-queue-badge {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: 999px;
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-secondary, #46586f);
+  font: 600 11px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  white-space: nowrap;
+}
+.file-companion-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 12px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-queue-remove {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text-muted, #94a3b8);
+  font: 400 14px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
+  cursor: pointer;
+}
+.file-companion-queue-remove:hover {
+  background: var(--theme-surface, #ffffff);
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-queue-send {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-md);
+  background: var(--theme-surface-muted, #f1f6fc);
+  color: var(--theme-text-primary, #1e293b);
+  font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.file-companion-queue-send:hover:not(:disabled) {
+  border-color: var(--theme-accent, #2f6feb);
+}
+.file-companion-queue-send:disabled {
+  color: var(--theme-text-muted, #94a3b8);
+  cursor: default;
 }
 .file-companion-split {
   flex: 1;

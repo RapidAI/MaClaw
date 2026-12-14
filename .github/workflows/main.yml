@@ -1242,11 +1242,6 @@ jobs:
   # ============================================================
   build-macos:
     runs-on: macos-latest
-    env:
-      # The 3-brand matrix runs tsc+vite concurrently; a shared macos runner
-      # OOM'd tsc mid-type-check (V8.7.0.12945, 2026-12-13: "Reached heap
-      # limit", exit 134, fail-fast cancelled the sibling matrix jobs).
-      NODE_OPTIONS: --max-old-space-size=8192
     strategy:
       matrix:
         brand: ${{ inputs.BRAND == 'maclaw' && fromJSON('[""]') || inputs.BRAND == 'qianxin' && fromJSON('["qianxin"]') || inputs.BRAND == 'metastaff' && fromJSON('["metastaff"]') || fromJSON('["", "qianxin", "metastaff"]') }}
