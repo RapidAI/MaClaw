@@ -51,6 +51,28 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/ws"
 )
 
+// hubTenantOfUser returns the Hub tenant a user belongs to.
+//
+// The IM layer carries the tenant the message came from (the srv tenant),
+// while the bot management record is filed under the Hub tenant. The user
+// row is the one place that knows both, so the owner route is looked up in
+// the tenant that actually holds the account.
+func hubTenantOfUser(ctx context.Context, identity *auth.IdentityService, userID string) string {
+	userID = strings.TrimSpace(userID)
+	if identity == nil || userID == "" {
+		return store.DefaultTenantID
+	}
+	repo := identity.UsersRepo()
+	if repo == nil {
+		return store.DefaultTenantID
+	}
+	user, err := repo.GetByID(ctx, userID)
+	if err != nil || user == nil || strings.TrimSpace(user.TenantID) == "" {
+		return store.DefaultTenantID
+	}
+	return user.TenantID
+}
+
 func resolveHubRuntimeDataDir(hubCfg *config.Config, configPath string) string {
 	if hubCfg != nil && strings.EqualFold(strings.TrimSpace(hubCfg.Database.Driver), "sqlite") {
 		dsn := strings.TrimSpace(hubCfg.Database.DSN)
@@ -435,7 +457,7 @@ func NewRouter(
 	// configured third-party model is the only model used: the MaClaw
 	// official service stays out of the deal.
 	im.SetOwnerRouteResolver(func(ctx context.Context, userID, role string) *im.OwnerRoute {
-		route, err := botSvc.OwnerLLMRoute(ctx, im.TenantIDFromContext(ctx), userID, role)
+		route, err := botSvc.OwnerLLMRoute(ctx, hubTenantOfUser(ctx, identity, userID), userID, role)
 		if err != nil {
 			log.Printf("[owner-llm-route] could not resolve the owner route for user=%s role=%s: %v", userID, role, err)
 			return nil

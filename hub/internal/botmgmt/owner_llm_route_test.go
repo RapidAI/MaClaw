@@ -9,6 +9,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
 const ownerRouteConfigPath = "/api/v1/admin/tenants/maclaw-tenant/users/user_alice/config"
@@ -217,6 +218,43 @@ func TestOwnerLLMRouteReportsAMissingCredential(t *testing.T) {
 	}
 	if route.Key != "" {
 		t.Fatalf("route carries a masked credential: %#v", route)
+	}
+}
+
+// The account may live under the Hub tenant while the caller carries the
+// srv tenant. The route still has to find the owner's model.
+func TestOwnerLLMRouteFindsTheAccountUnderTheHubTenant(t *testing.T) {
+	srv := &ownerRouteSrv{appConfig: ownerRouteCustomConfig()}
+	rec := ownerLLMTestRecordWithAdminDefault()
+	settings := &memSettings{}
+	rec.Principals = []ownerPrincipal{{
+		HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice",
+		APIKey: "key-alice", APISecret: "sec-alice",
+	}}
+	server := httptest.NewServer(srv.serve(t))
+	t.Cleanup(server.Close)
+	rec.BaseURL = server.URL
+	rec.AdminSecret = "admin-secret"
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey(store.DefaultTenantID), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = server.Client()
+	useDirectNodeDial(svc)
+
+	route, err := svc.OwnerLLMRoute(context.Background(), "tenant_8244acfc", "alice", agentservice.LLMRoleForeground)
+	if err != nil {
+		t.Fatalf("foreground route: %v", err)
+	}
+	if route == nil || route.URL != "https://api.x.ai/v1" || route.Model != "grok-4.7" {
+		t.Fatalf("route = %#v", route)
+	}
+	if route.Official {
+		t.Fatal("the owner configured a third-party model")
 	}
 }
 

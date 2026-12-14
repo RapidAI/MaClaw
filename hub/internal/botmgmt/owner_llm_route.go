@@ -13,6 +13,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/hub/internal/store"
 	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
@@ -90,6 +91,16 @@ func (s *Service) OwnerLLMRoute(ctx context.Context, tenantID, hubUserID, role s
 		return nil, err
 	}
 	principal := findPrincipal(rec.Principals, hubUserID)
+	if principal == nil {
+		// The caller may carry the srv tenant while the account is filed
+		// under the Hub tenant. The default tenant record is the other
+		// place an owner account can live.
+		if alt, altErr := s.load(ctx, store.DefaultTenantID); altErr == nil {
+			if p := findPrincipal(alt.Principals, hubUserID); p != nil {
+				rec, principal = alt, p
+			}
+		}
+	}
 	if principal != nil {
 		if route, routeErr := s.ownerLLMRouteFromSrv(ctx, rec, *principal, role); routeErr == nil && route != nil {
 			return route, nil
