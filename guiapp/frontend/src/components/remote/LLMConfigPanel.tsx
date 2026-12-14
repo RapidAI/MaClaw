@@ -1353,7 +1353,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
                                 {/* Custom: quick-fill from known endpoints */}
                                 {dlgProvider.is_custom && (
-                                    <div style={{ marginBottom: 12 }}>
+                                    <div style={{ marginBottom: 10 }}>
                                         <label style={labelStyle}>{t("Quick-fill from known provider", "从已知服务商快速填充")}</label>
                                         <select
                                             style={{ ...inputStyle, cursor: "pointer" }}
@@ -1370,7 +1370,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
                                 {/* Protocol selection — only for custom providers */}
                                 {dlgProvider.is_custom && (
-                                    <div style={{ marginBottom: 12 }}>
+                                    <div style={{ marginBottom: 10 }}>
                                         <label style={labelStyle}>{t("API Protocol", "API 协议")}</label>
                                         <div style={{ display: "flex", gap: 6 }}>
                                             {(["openai", "anthropic"] as const).map(proto => {
