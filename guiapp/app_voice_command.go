@@ -238,7 +238,7 @@ func (a *App) NormalizeVoiceCommand(text string) VoiceCommandNormalizationResult
 	}
 	normalized := normalizeVoiceCommandLLMResult(resp.Content, input)
 	log.Printf("[voice-command] normalized is_command=%t confidence=%.2f input=%q corrected=%q reason=%q",
-		normalized.IsCommand, normalized.Confidence, truncateRunes(input, 80), truncateRunes(normalized.CorrectedText, 80), normalized.Reason)
+		normalized.IsCommand, normalized.Confidence, safeTaskForLog(input, 80), safeTaskForLog(normalized.CorrectedText, 80), normalized.Reason)
 	return normalized
 }
 
@@ -323,7 +323,7 @@ func (a *App) correctASRTextWithLLM(input string) string {
 	}
 	corrected := parseASRCorrectionLLMResult(resp.Content)
 	log.Printf("[voice-command] asr-text-correction input=%q corrected=%q",
-		truncateRunes(input, 80), truncateRunes(corrected, 80))
+		safeTaskForLog(input, 80), safeTaskForLog(corrected, 80))
 	return corrected
 }
 
@@ -422,18 +422,18 @@ func (a *App) transcribeIMVoiceAttachment(wavData []byte, onProgress func(string
 	asrElapsed := time.Since(start)
 	if shouldSkipASRLLMCorrection(text) {
 		log.Printf("[IM] voice ASR ok (skip correction, concise transcript) elapsed=%s text=%q",
-			asrElapsed, truncateRunes(text, 80))
+			asrElapsed, safeTaskForLog(text, 80))
 		return text
 	}
 	// If ASR already took long, skip LLM correction for snappier replies.
 	if asrElapsed > imASRSkipCorrectionAfter {
 		log.Printf("[IM] voice ASR ok (skip correction, asr slow) elapsed=%s text=%q",
-			asrElapsed, truncateRunes(text, 80))
+			asrElapsed, safeTaskForLog(text, 80))
 		return text
 	}
 	if !deadline.IsZero() && time.Until(deadline) < voiceCommandNormalizationTimeout {
 		log.Printf("[IM] voice ASR ok (skip correction, total budget low) elapsed=%s text=%q",
-			asrElapsed, truncateRunes(text, 80))
+			asrElapsed, safeTaskForLog(text, 80))
 		return text
 	}
 
@@ -443,9 +443,9 @@ func (a *App) transcribeIMVoiceAttachment(wavData []byte, onProgress func(string
 	corrected := a.correctASRText(text)
 	if corrected != text {
 		log.Printf("[IM] voice ASR corrected elapsed=%s input=%q corrected=%q",
-			time.Since(start), truncateRunes(text, 80), truncateRunes(corrected, 80))
+			time.Since(start), safeTaskForLog(text, 80), safeTaskForLog(corrected, 80))
 	} else {
-		log.Printf("[IM] voice ASR ok elapsed=%s text=%q", time.Since(start), truncateRunes(text, 80))
+		log.Printf("[IM] voice ASR ok elapsed=%s text=%q", time.Since(start), safeTaskForLog(text, 80))
 	}
 	return corrected
 }

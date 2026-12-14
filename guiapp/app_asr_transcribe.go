@@ -461,7 +461,7 @@ func (a *App) transcribeWAVBytes(wavData []byte, opts asrTranscribeOpts) (string
 		if opts.Quiet {
 			log.Printf("[asr] dropped suspicious transcript (%s)", reason)
 		} else {
-			log.Printf("[asr] dropped suspicious transcript (%s): %q", reason, text)
+			log.Printf("[asr] dropped suspicious transcript (%s): %q", reason, safeTaskForLog(text, 512))
 		}
 		return "", nil
 	}
@@ -469,7 +469,7 @@ func (a *App) transcribeWAVBytes(wavData []byte, opts asrTranscribeOpts) (string
 	if opts.Quiet {
 		log.Printf("[asr] transcribed %d samples", len(pcm))
 	} else {
-		log.Printf("[asr] transcribed %d samples -> %q", len(pcm), text)
+		log.Printf("[asr] transcribed %d samples -> %q", len(pcm), safeTaskForLog(text, 512))
 	}
 	return text, nil
 }
