@@ -24,6 +24,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	corellm "github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
+	"github.com/RapidAI/CodeClaw/corelib/workbuddy"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
@@ -6480,24 +6481,52 @@ var (
 	llmProviderUpstreamStreamHTTPClientCache sync.Map
 )
 
+// llmProviderUpstreamClientCacheKey names one upstream client.
+//
+// The dialect of the upstream decides how the client has to behave, so the
+// key carries it: a WorkBuddy upstream is called through its own transport
+// and an ordinary one is not.
+func llmProviderUpstreamClientCacheKey(timeoutSec int, cfg corelib.MaclawLLMConfig) string {
+	dialect := "plain"
+	if workbuddy.Matches(cfg) {
+		dialect = "workbuddy"
+	}
+	return fmt.Sprintf("%d|%s", timeoutSec, dialect)
+}
+
+// llmProviderUpstreamHTTPClient returns the client one upstream call uses.
+//
+// A WorkBuddy upstream does not speak plain OpenAI chat: it takes a
+// streaming request only and needs the conversation headers of its
+// edition. Its transport rewrites the call and hands a non-streaming
+// caller one aggregated answer, so the Hub can serve an owner whose model
+// runs there.
 func llmProviderUpstreamHTTPClient(cfg corelib.MaclawLLMConfig) *http.Client {
 	timeoutSec := corelib.NormalizeAgentTimeoutSec(cfg.EffectiveTimeoutSec())
-	if client, ok := llmProviderUpstreamHTTPClientCache.Load(timeoutSec); ok {
+	cacheKey := llmProviderUpstreamClientCacheKey(timeoutSec, cfg)
+	if client, ok := llmProviderUpstreamHTTPClientCache.Load(cacheKey); ok {
 		return client.(*http.Client)
 	}
 	client := corelib.NewLLMEndpointHTTPClientWithTimeout(timeoutSec)
-	actual, _ := llmProviderUpstreamHTTPClientCache.LoadOrStore(timeoutSec, client)
+	if workbuddy.Matches(cfg) {
+		client = workbuddy.WrapClient(client)
+	}
+	actual, _ := llmProviderUpstreamHTTPClientCache.LoadOrStore(cacheKey, client)
 	return actual.(*http.Client)
 }
 
 func llmProviderUpstreamStreamHTTPClient(cfg corelib.MaclawLLMConfig) *http.Client {
 	timeoutSec := corelib.NormalizeAgentTimeoutSec(cfg.EffectiveTimeoutSec())
-	if client, ok := llmProviderUpstreamStreamHTTPClientCache.Load(timeoutSec); ok {
+	cacheKey := llmProviderUpstreamClientCacheKey(timeoutSec, cfg)
+	if client, ok := llmProviderUpstreamStreamHTTPClientCache.Load(cacheKey); ok {
 		return client.(*http.Client)
 	}
 	client := corelib.NewLLMEndpointHTTPClientWithTimeout(timeoutSec)
 	client.Timeout = 0
-	actual, _ := llmProviderUpstreamStreamHTTPClientCache.LoadOrStore(timeoutSec, client)
+	if workbuddy.Matches(cfg) {
+		client = workbuddy.WrapClient(client)
+	}
+	actual, _ := llmProviderUpstreamStreamHTTPClientCache.LoadOrStore(cacheKey, client)
 	return actual.(*http.Client)
 }
 
