@@ -79,6 +79,14 @@ notice 只在**末行**读：等待实现把它追加在最后，所以远端命
 3. 红线"未发出中断的期限到期不得判为已结算"在**结构上**仍留有一格：等待实现看到末行像 prompt 就会直接返回（不发中断、不写 notice），分类器据此判"其余 → settled"。收紧完成判定让这条路径变得罕见（命令输出不再轻易冒充 prompt），但没有消灭它——要消灭它需要等待实现自己记下"我是靠 prompt 判定的"，属另一次改动。
 4. 判定只看最后一行与未完成的半行；命令输出中间出现的 prompt 形状行不参与判定（与旧行为一致）。
 
+### 收紧是否引入回归：三树对照（2026-12-14 合并前实测）
+
+对 `guiapp` 宽集群（`TestSemantic|TestIMSemantic|TestDirectory|TestPetition|TestToolsSearch|TestRetired`）在本分支最终状态、回退本轮全部改动后的原始树、以及干净检出的 `origin/main` 三棵树上各跑一遍，失败清单**逐项完全相同**（26 项）——本轮改动零新增失败。
+
+那 26 项是 main 上既有的整簇顺序依赖问题：同一批用例单独跑会红，整簇跑时记账状态在用例之间互相污染。与本轮的分类收紧、完成判定收紧、凭据脱敏、退休事实记账都无关，因此未做改动。
+
+其中与本轮最相关的两项（`TestSemanticFailedRetiredToolDenialDoesNotClaimSuccess` "已用尽家族必须继续拒绝"、`TestSemanticCodingRepeatStopsAtTheDeclaredBudget` "预算用尽后能力必须离开表面"）在 `origin/main` 上同样失败，可据此排除本轮 P2 退休记账引入的可能。
+
 ## 4. P1-2：Hub 侧收窄"结果未定"（**待安全评审**）
 
 ### 要改什么
