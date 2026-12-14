@@ -71,6 +71,21 @@ async function settle() {
     });
 }
 
+// A panel state that mirrors what the auto-save writes: post-save reloads
+// keep the user's pick instead of reverting to the initial snapshot. Use it
+// in tests whose draft edit must survive its own auto-save (probe tests that
+// then operate on the persisted pick). Untyped like the vi.fn() mocks it
+// feeds — the fixtures carry optional Provider fields the narrow `state`
+// literal does not declare.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function usePersistingPanelState(base: any) {
+    let current = base;
+    getState.mockImplementation(async () => current);
+    saveProfiles.mockImplementation(async (payload: any) => {
+        current = { ...current, profiles: payload, revision: `${current.revision}+saved` };
+    });
+}
+
 describe("LLMProfileAssignments", () => {
     beforeEach(() => {
         getState.mockReset();
@@ -547,15 +562,19 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("tests the unsaved profile draft without persisting it", async () => {
-        getState.mockResolvedValue(state);
+        usePersistingPanelState(state);
         testProfile.mockResolvedValue({ profile: "coding", health: "unavailable", reason_code: "authentication_failed" });
         render(<LLMProfileAssignments lang="en" />);
 
+        // The review pick persists itself via auto-save first; the probe below
+        // must not be what writes it.
         fireEvent.change(await screen.findByLabelText("Review provider"), { target: { value: "assistant" } });
+        await awaitAutoSaveWindow();
+        expect(saveProfiles).toHaveBeenCalledTimes(1);
         fireEvent.click(screen.getAllByRole("button", { name: "Test connection" })[1]);
 
         await waitFor(() => expect(testProfile).toHaveBeenCalledWith("coding", "assistant", "gpt-5"));
-        expect(saveProfiles).not.toHaveBeenCalled();
+        expect(saveProfiles).toHaveBeenCalledTimes(1);
         expect(screen.getByText("Unavailable")).toBeTruthy();
     });
 
@@ -791,22 +810,27 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("tests image support for an untested assigned model without saving the assignment", async () => {
-        getState.mockResolvedValue({
+        const base = {
             ...state,
             providers: [
                 { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5", "gpt-5-mini"], supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true },
                 state.providers[1],
             ],
-        });
+        };
+        usePersistingPanelState(base);
         testProfile.mockResolvedValue({ profile: "assistant", health: "configured", supports_vision: true, vision_probe_status: "supported" });
         render(<LLMProfileAssignments lang="en" />);
 
         fireEvent.change(await screen.findByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
         expect(screen.getByText("Vision support: not tested")).toBeTruthy();
+        // The model pick persists itself first; the probe below must not be
+        // what writes the assignment.
+        await awaitAutoSaveWindow();
+        expect(saveProfiles).toHaveBeenCalledTimes(1);
         fireEvent.click(screen.getByRole("button", { name: "Test connection and image support" }));
 
         await waitFor(() => expect(testProfile).toHaveBeenCalledWith("assistant", "assistant", "gpt-5-mini"));
-        expect(saveProfiles).not.toHaveBeenCalled();
+        expect(saveProfiles).toHaveBeenCalledTimes(1);
         expect(screen.getByText("Connected")).toBeTruthy();
         expect(screen.getByText("Vision support: enabled")).toBeTruthy();
         expect(screen.queryByText("Vision support: not tested")).toBeNull();
@@ -814,7 +838,7 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("accepts Wails PascalCase vision fields from an assignment probe", async () => {
-        getState.mockResolvedValue({
+        usePersistingPanelState({
             ...state,
             providers: [
                 { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5", "gpt-5-mini"], supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true },
@@ -825,6 +849,7 @@ describe("LLMProfileAssignments", () => {
         render(<LLMProfileAssignments lang="en" />);
 
         fireEvent.change(await screen.findByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
+        await awaitAutoSaveWindow();
         fireEvent.click(screen.getByRole("button", { name: "Test connection and image support" }));
 
         expect(await screen.findByText("Vision support: enabled")).toBeTruthy();
@@ -832,7 +857,7 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("keeps image testing available when a vision result cannot be saved", async () => {
-        getState.mockResolvedValue({
+        usePersistingPanelState({
             ...state,
             providers: [
                 { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5", "gpt-5-mini"], supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true },
@@ -849,6 +874,7 @@ describe("LLMProfileAssignments", () => {
         render(<LLMProfileAssignments lang="en" />);
 
         fireEvent.change(await screen.findByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
+        await awaitAutoSaveWindow();
         fireEvent.click(screen.getByRole("button", { name: "Test connection and image support" }));
 
         expect(await screen.findByText("The image-support result could not be saved. Test it again.")).toBeTruthy();
@@ -858,7 +884,7 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("rewrites the assignment draft to the probed model ID", async () => {
-        getState.mockResolvedValue({
+        usePersistingPanelState({
             ...state,
             providers: [
                 { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5", "gpt-5-mini"], supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true },
@@ -876,6 +902,7 @@ describe("LLMProfileAssignments", () => {
         render(<LLMProfileAssignments lang="en" />);
 
         fireEvent.change(await screen.findByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
+        await awaitAutoSaveWindow();
         fireEvent.click(screen.getByRole("button", { name: "Test connection and image support" }));
 
         await waitFor(() => expect((screen.getByLabelText("Chat model") as HTMLInputElement).value).toBe("canonical-mini"));
@@ -883,7 +910,7 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("records an unsupported assignment vision result without treating it as capable", async () => {
-        getState.mockResolvedValue({
+        usePersistingPanelState({
             ...state,
             providers: [
                 { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5", "gpt-5-mini"], supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true },
@@ -894,6 +921,7 @@ describe("LLMProfileAssignments", () => {
         render(<LLMProfileAssignments lang="en" />);
 
         fireEvent.change(await screen.findByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
+        await awaitAutoSaveWindow();
         fireEvent.click(screen.getByRole("button", { name: "Test connection and image support" }));
 
         await waitFor(() => expect(screen.queryByRole("button", { name: "Test connection and image support" })).toBeNull());
@@ -904,7 +932,7 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("does not keep a stale inconclusive vision result after the same model is confirmed", async () => {
-        getState.mockResolvedValue({
+        usePersistingPanelState({
             ...state,
             providers: [
                 { id: "assistant", name: "OpenAI", model: "gpt-5", models: ["gpt-5", "gpt-5-mini"], supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true },
@@ -917,6 +945,7 @@ describe("LLMProfileAssignments", () => {
         render(<LLMProfileAssignments lang="en" />);
 
         fireEvent.change(await screen.findByLabelText("Chat model"), { target: { value: "gpt-5-mini" } });
+        await awaitAutoSaveWindow();
         fireEvent.change(screen.getByLabelText("Caption provider"), { target: { value: "assistant" } });
         fireEvent.change(screen.getByLabelText("Caption model"), { target: { value: "gpt-5-mini" } });
         const visionButtons = screen.getAllByRole("button", { name: "Test connection and image support" });

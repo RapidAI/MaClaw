@@ -13854,28 +13854,29 @@ button.knowledge-chip:disabled {
 .llm-config-provider-section,
 .llm-config-form-card,
 .llm-config-alert {
-    margin: 16px 0 0 !important;
+    margin: 12px 0 0 !important;
 }
 
 .llm-config-provider-grid {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px !important;
+    gap: 6px !important;
     align-items: center;
-    padding-top: 8px;
+    padding-top: 6px;
 }
 
-/* Provider chips: pill toggles with a tested dot and an optional corner tag. */
+/* Provider chips: pill toggles with a tested dot and an optional corner tag.
+   Compact metrics: 20+ presets wrap into ~4 rows instead of 5+. */
 .llm-config-dialog button.llm-config-provider-chip,
 .settings-content.settings-panel .llm-config-provider-grid button.llm-config-provider-chip {
     position: relative;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    min-height: 36px;
-    padding: 5px 14px !important;
+    min-height: 30px;
+    padding: 3px 12px !important;
     border-radius: var(--radius-pill) !important;
-    font-size: 0.78rem;
+    font-size: 0.74rem;
     font-weight: 600;
     cursor: pointer;
     background: var(--theme-surface) !important;
@@ -13933,7 +13934,7 @@ button.knowledge-chip:disabled {
 }
 
 .llm-config-form-card {
-    padding: 18px 20px !important;
+    padding: 14px 16px !important;
 }
 
 .llm-config-form-card__title {
@@ -13948,12 +13949,12 @@ button.knowledge-chip:disabled {
 .llm-config-form-card input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
 .llm-config-form-card select,
 .llm-config-form-card textarea {
-    min-height: 40px;
+    min-height: 36px;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-md);
     background: var(--theme-surface);
     color: var(--theme-text-primary);
-    font-size: 0.84rem !important;
+    font-size: 0.82rem !important;
 }
 .llm-config-form-card input[role='combobox'] {
     border-start-end-radius: 0;
@@ -13963,7 +13964,7 @@ button.knowledge-chip:disabled {
 /* Grouped form sections inside the config card. */
 .llm-config-form-section {
     border-top: 1px solid var(--theme-border-subtle);
-    padding-top: 14px;
+    padding-top: 12px;
 }
 
 .llm-config-form-section__title {
