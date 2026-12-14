@@ -19,10 +19,16 @@ type DesktopQuota struct {
 	CloudDesktop bool `json:"cloud_desktop"`
 	// LanDesktop reports whether the owner's pinned bot node is a usable LAN
 	// computer (srv plus a registered desktopd). A srv-only node is not one:
-	// desktop:true creation falls back to the cloud instead of landing there.
-	// Clients that cannot pick a node read cloud_desktop || lan_desktop as
-	// "a computer bot is possible".
+	// the agent still runs there, but the screen has to come from the
+	// assignment. Clients that cannot pick a node read cloud_desktop ||
+	// lan_desktop as "a computer bot is possible".
 	LanDesktop bool `json:"lan_desktop"`
+	// DefaultNodeID is the node whose maclawsrv hosts this account's new
+	// bots: the node the admin bound to the account, when that node has a
+	// maclawsrv. Empty means the public srv. The name is filled in by the
+	// hub, which knows the node registry.
+	DefaultNodeID   string `json:"default_node_id,omitempty"`
+	DefaultNodeName string `json:"default_node_name,omitempty"`
 }
 
 // desktopBotLimit resolves the user's effective cap as a cascade: the user
@@ -157,6 +163,10 @@ func (s *Service) DesktopQuotaForUser(ctx context.Context, tenantID, userID stri
 	}
 	if pin := ownerNodeID(rec, userID); pin != "" && s.LanDesktopAvailable != nil {
 		quota.LanDesktop = s.LanDesktopAvailable(ctx, tenantID, pin)
+	}
+	quota.DefaultNodeID = ownerSrvNode(rec, userID)
+	if quota.DefaultNodeID != "" && s.NodeDisplayName != nil {
+		quota.DefaultNodeName = s.NodeDisplayName(ctx, tenantID, quota.DefaultNodeID)
 	}
 	return quota, nil
 }
