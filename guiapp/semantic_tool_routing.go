@@ -64,10 +64,21 @@ type semanticCallSurface struct {
 	// removeTurnFence is installed only for a managed surface owned by a live
 	// LoopContext. It is detached when that loop ends normally; replacement and
 	// cancellation retain the fence long enough to revoke authority durably.
-	removeTurnFence  func()
-	tenantID         string
-	grants           map[string]tool.InvocationGrant   // stable model function name -> grant
-	retiredGrants    map[string]tool.InvocationGrant   // host-call replay lookup only; never re-rendered
+	removeTurnFence func()
+	tenantID        string
+	grants          map[string]tool.InvocationGrant // stable model function name -> grant
+	retiredGrants   map[string]tool.InvocationGrant // host-call replay lookup only; never re-rendered
+	// retiredFacts records every retirement of this surface together with
+	// the scope its execution record was written under. The execution
+	// record is keyed by scope, and a surface succession publishes a new
+	// scope (the child's plan id and turn id differ), so an inherited
+	// retirement is only readable under the scope it was written under.
+	//
+	// The facts only grow. A name that is retired again must not erase the
+	// older fact: the older one may still hold an unsettled outcome, and
+	// losing it would hand out a live tool while a command is still
+	// running on the remote host.
+	retiredFacts     []semanticRetiredFact
 	rendered         map[string]bool                   // function names emitted to this host surface
 	completed        map[string]bool                   // trusted completed selection IDs
 	materialized     map[string]bool                   // selection IDs already given a grant
@@ -2754,6 +2765,7 @@ func (h *IMMessageHandler) openPreparedSemanticCallSurface(requestCtx context.Co
 	// receipt, as well as a failed/unknown execution such as a rejected
 	// parameter schema. The gateway/outbox owns receipt reconciliation; failed
 	// selections require an explicit new route revision, never a stale retry.
+	retiredBefore := snapshotSemanticRetiredGrants(surface)
 	if err := tool.RetireConsumedLiveGrants(surface.grants, surface.retiredGrants, executor, scope, func(grant tool.InvocationGrant) error {
 		_, err := routeState.RetireMaterialization(scope, state.Plan.ID, grant.Token, time.Now().UTC())
 		if err != nil {
@@ -2763,6 +2775,7 @@ func (h *IMMessageHandler) openPreparedSemanticCallSurface(requestCtx context.Co
 	}); err != nil {
 		return nil, nil, err
 	}
+	noteRetiredGrantFacts(surface, scope, retiredBefore)
 	completed, err := tool.LoadCompletedSelections(executor, routeState, scope)
 	if err != nil {
 		return nil, nil, fmt.Errorf("recover semantic plan completion: %w", err)
@@ -2815,10 +2828,13 @@ func completeSemanticCallSurfaceSelection(surface *semanticCallSurface, complete
 	// Its signed nonce is already durably consumed; removing the host lookup
 	// also prevents a model from treating an obsolete function name as a
 	// current action in a later round.
-	return tool.RetireLiveGrantsForSelection(surface.grants, surface.retiredGrants, completedSelectionID, func(_ string, grant tool.InvocationGrant) error {
+	retiredBefore := snapshotSemanticRetiredGrants(surface)
+	err := tool.RetireLiveGrantsForSelection(surface.grants, surface.retiredGrants, completedSelectionID, func(_ string, grant tool.InvocationGrant) error {
 		_, err := surface.routeState.RetireMaterialization(surface.scope, surface.plan.ID, grant.Token, time.Now().UTC())
 		return err
 	})
+	noteRetiredGrantFacts(surface, surface.scope, retiredBefore)
+	return err
 }
 
 // retireSemanticCallSurfaceSelection removes an admitted one-time invocation
@@ -2841,13 +2857,107 @@ func retireSemanticCallSurfaceSelection(surface *semanticCallSurface, selectionI
 		return nil, fmt.Errorf("semantic selection id is required")
 	}
 	surface.invalidateEpoch()
+	retiredBefore := snapshotSemanticRetiredGrants(surface)
 	if err := tool.RetireLiveGrantsForSelection(surface.grants, surface.retiredGrants, selectionID, func(_ string, grant tool.InvocationGrant) error {
 		_, err := surface.routeState.RetireMaterialization(surface.scope, surface.plan.ID, grant.Token, time.Now().UTC())
 		return err
 	}); err != nil {
 		return nil, err
 	}
+	noteRetiredGrantFacts(surface, surface.scope, retiredBefore)
 	return refreshSemanticCallSurface(surface)
+}
+
+// inheritRetiredFacts carries the retirement facts of this turn into the
+// next surface of the same turn.
+//
+// A succession publishes a new scope (the child's plan id and turn id
+// differ) and the execution record is keyed by scope, so without this the
+// next surface would know nothing about the commands this turn already
+// spent: a session family would read as a missing capability, and the hold
+// on a command that may still be running would be lost.
+func inheritRetiredFacts(parent, child *semanticCallSurface) {
+	if parent == nil || child == nil {
+		return
+	}
+	if child.retiredGrants == nil {
+		child.retiredGrants = make(map[string]tool.InvocationGrant)
+	}
+	// The child's own retirement is the newer one: the parent's older entry
+	// must not overwrite it.
+	for key, grant := range parent.retiredGrants {
+		if _, ok := child.retiredGrants[key]; ok {
+			continue
+		}
+		child.retiredGrants[key] = grant
+	}
+	// The facts travel with their scope. They are appended, so the parent's
+	// older facts stay in front of the child's own ones.
+	child.retiredFacts = append(child.retiredFacts, parent.retiredFacts...)
+}
+
+// semanticRetiredFact is one retirement fact: the grant that was retired
+// and the scope its execution record was written under. The scope travels
+// with the grant, so a grant and its scope cannot drift apart.
+type semanticRetiredFact struct {
+	Key   string
+	Grant tool.InvocationGrant
+	Scope tool.InvocationScope
+}
+
+// noteRetiredGrantFacts records the retirement facts of the keys whose
+// retired grant changed since the snapshot.
+//
+// The record is the authority on whether a command may still be running, and
+// the record is keyed by scope. A surface succession publishes a new scope,
+// so a retirement that crosses one must be read under the scope it was
+// written under — otherwise the record looks absent, and an absent record
+// reads as "settled".
+//
+// The scope travels with the grant inside one fact, so the two cannot drift
+// apart: a name retired again records a new fact instead of leaving the old
+// scope behind a new grant.
+func noteRetiredGrantFacts(surface *semanticCallSurface, scope tool.InvocationScope, before map[string]tool.InvocationGrant) {
+	if surface == nil {
+		return
+	}
+	for key, grant := range surface.retiredGrants {
+		if old, ok := before[key]; ok && old.SelectionID == grant.SelectionID {
+			// This retirement did not touch the key.
+			continue
+		}
+		if semanticRetiredFactExists(surface, key, grant.SelectionID) {
+			continue
+		}
+		surface.retiredFacts = append(surface.retiredFacts, semanticRetiredFact{Key: key, Grant: grant, Scope: scope})
+	}
+}
+
+// snapshotSemanticRetiredGrants copies the retired table so the caller can
+// tell which keys a retirement actually touched.
+func snapshotSemanticRetiredGrants(surface *semanticCallSurface) map[string]tool.InvocationGrant {
+	if surface == nil {
+		return nil
+	}
+	before := make(map[string]tool.InvocationGrant, len(surface.retiredGrants))
+	for key, grant := range surface.retiredGrants {
+		before[key] = grant
+	}
+	return before
+}
+
+// semanticRetiredFactExists reports whether this surface already remembers
+// the retirement of one selection under one key.
+func semanticRetiredFactExists(surface *semanticCallSurface, key, selectionID string) bool {
+	if surface == nil {
+		return false
+	}
+	for _, fact := range surface.retiredFacts {
+		if fact.Key == key && fact.Grant.SelectionID == selectionID {
+			return true
+		}
+	}
+	return false
 }
 
 // semanticExecutionConsumesModelGrant identifies durable execution states
@@ -5606,6 +5716,13 @@ func (h *IMMessageHandler) publishSemanticChildRevision(requestCtx context.Conte
 		grants: make(map[string]tool.InvocationGrant), retiredGrants: make(map[string]tool.InvocationGrant), rendered: make(map[string]bool), artifacts: newSemanticArtifactBroker(childScope, artifactStore, surface.routeState, surface.coordinator), pendingArtifacts: make(map[string][]tool.ArtifactPayload),
 		replan: childReplan,
 	}
+	// The retirement facts of this turn survive the succession: the grant is
+	// gone but the capability is not, and the execution record that says
+	// whether the command may still be running lives under the parent's
+	// scope. Dropping them here would turn a spent session family into a
+	// missing capability, and would drop the hold on a command that may
+	// still be running on the remote host.
+	inheritRetiredFacts(surface, child)
 	for _, materialization := range state.Materializations {
 		if materialization.State == tool.RouteMaterializationExposed {
 			if surface.coordinator == nil {

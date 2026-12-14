@@ -3258,7 +3258,11 @@ func repeatSelectionSpent(surface *semanticCallSurface, selectionID string) bool
 	if surface.executor == nil {
 		return false
 	}
-	record, err := surface.executor.Execution(surface.scope, selectionID)
+	// The record is read under the scope it was written under. A selection
+	// an earlier surface of this turn retired was written under that
+	// surface's scope; reading it here would find no record, and a missing
+	// record reads as "not spent".
+	record, err := surface.executor.Execution(semanticRetiredRecordScopeForSelection(surface, selectionID), selectionID)
 	if err != nil {
 		return false
 	}
@@ -3280,7 +3284,9 @@ func selectionSpentListsNext(surface *semanticCallSurface, selectionID string) b
 	if surface.executor == nil {
 		return false
 	}
-	record, err := surface.executor.Execution(surface.scope, selectionID)
+	// The record is read under the scope it was written under, for the
+	// same reason as repeatSelectionSpent.
+	record, err := surface.executor.Execution(semanticRetiredRecordScopeForSelection(surface, selectionID), selectionID)
 	if err != nil || record.State != tool.PlanExecutionFailed {
 		return false
 	}
