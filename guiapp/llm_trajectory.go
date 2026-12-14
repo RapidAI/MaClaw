@@ -1212,6 +1212,11 @@ func (r *TrajectoryRecorder) Flush() {
 		r.session = nil
 		return
 	}
+	// The trajectory is exported with the diagnostics bundle, so a password
+	// in it leaves the machine. The goal is the user's own text and the
+	// transcript carries the tool arguments: mask the credentials before the
+	// bytes touch the disk.
+	data = []byte(redactCredentialText(string(data)))
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		log.Printf("[Trajectory] write error: %v", err)
 		r.session = nil
