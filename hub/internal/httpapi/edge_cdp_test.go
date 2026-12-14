@@ -16,6 +16,59 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
 )
 
+func TestBotScopedDesktopUserGetsACDPTicket(t *testing.T) {
+	t.Cleanup(holdEdgeState())
+	t.Setenv("HUB_EDGE_NODES", "on")
+	const gate = "gate-secret"
+	key, err := desktop.UserKey("tenant-a", "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The tunnel carries the owner's key: the container, the gate and the
+	// profile belong to the person, and a bot only picks a display inside
+	// it. A bot step names the bot-scoped desktop user, so the two must
+	// still meet or the bot has no browser at all.
+	session := desktoppool.DesktopSession{
+		CDP:      "http://desktop:" + gate + "@dockerd.example:19020",
+		LocalCDP: "http://desktop:" + gate + "@10.1.0.8/v1/desktops/tunnel/" + key + "/cdp",
+		Display:  ":21",
+		NodeID:   "node-1",
+	}
+	t.Cleanup(func() { dropCDPTickets("node-1") })
+	ctx := context.WithValue(context.Background(), edgeOriginKey{}, "https://hub.example")
+
+	botUser := desktop.BotDesktopUser("alice", "bot_1")
+	got, err := cdpURLForSession(ctx, "tenant-a", botUser, session)
+	if err != nil {
+		t.Fatalf("bot cdp relay: %v", err)
+	}
+	if !strings.HasPrefix(got, "https://hub.example"+edgeCDPPrefix) {
+		t.Fatalf("bot cdp %q", got)
+	}
+	if strings.Contains(got, gate) {
+		t.Fatalf("gate token leaked into %q", got)
+	}
+	// The ticket carries the owner's key (the tunnel path) and the bot's
+	// gate token (the browser inside the owner's container).
+	ticket, ok := lookupCDPTicket(strings.TrimPrefix(got, "https://hub.example"+edgeCDPPrefix))
+	if !ok {
+		t.Fatal("no cdp ticket was issued")
+	}
+	if ticket.UserKey != key {
+		t.Fatalf("ticket user key %q", ticket.UserKey)
+	}
+	if ticket.GateToken != gate {
+		t.Fatalf("ticket gate token %q", ticket.GateToken)
+	}
+	// Another owner gets no ticket, and a malformed bot part fails closed.
+	if _, err := cdpURLForSession(ctx, "tenant-a", desktop.BotDesktopUser("mallory", "bot_1"), session); err == nil {
+		t.Fatal("a foreign owner was issued a cdp ticket")
+	}
+	if _, err := cdpURLForSession(ctx, "tenant-a", "alice::desk::bad bot!", session); err == nil {
+		t.Fatal("a malformed bot id was issued a cdp ticket")
+	}
+}
+
 func TestCDPRelayKeepsTheGateTokenOffTheCaller(t *testing.T) {
 	t.Setenv("HUB_EDGE_NODES", "on")
 	const gate = "gate-secret"
