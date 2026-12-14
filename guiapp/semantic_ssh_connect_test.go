@@ -1812,6 +1812,151 @@ func TestSelectHostCommandFollowUpStaysOnTheNamedSession(t *testing.T) {
 	}
 }
 
+// TestDiscoverySpentSSHPetitionReopensTheGovernedSurface is the 2026-12-14
+// production failure. A turn had already granted ssh; the invocation was
+// spent and the next command could not be listed. The petition used to be
+// refused with an empty message, the discovery page read that as a
+// capability miss, and the model left the governed surface for a
+// hand-written paramiko script (diagnostics
+// d/af29b6c353d5094ed2421a3724bdd9d3b283ee96cd9eef1ad956022f89b7ebcb).
+//
+// The remote session survives a spent invocation: the connection is still
+// bound to the turn. The refusal must therefore end on a live ssh tool, not
+// on the extension path.
+func TestDiscoverySpentSSHPetitionReopensTheGovernedSurface(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "更新桌面docker到最新版本", discovery)
+	cb.userID = "user-ssh-held"
+	notes, admitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if !admitted {
+		t.Fatalf("the first ssh petition must load the provider: %q", notes)
+	}
+	grant, live := cb.semanticSurface.grants["ssh"]
+	if !live {
+		t.Fatalf("ssh must be on the surface after the petition: %v", agentLoopToolNamesForLog(cb.tools))
+	}
+	// The invocation is spent: the selection is completed and its grant is
+	// retired. The next command is not listed, so the managed surface
+	// cannot serve it.
+	if cb.semanticSurface.completed == nil {
+		cb.semanticSurface.completed = map[string]bool{}
+	}
+	if cb.semanticSurface.retiredGrants == nil {
+		cb.semanticSurface.retiredGrants = map[string]tool.InvocationGrant{}
+	}
+	cb.semanticSurface.completed[grant.SelectionID] = true
+	cb.semanticSurface.retiredGrants["ssh"] = tool.InvocationGrant{
+		AdapterName: grant.AdapterName, SelectionID: grant.SelectionID,
+	}
+	delete(cb.semanticSurface.grants, "ssh")
+
+	notes, admitted, _, _ = cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if !admitted {
+		t.Fatalf("a spent session family must reopen on the governed surface: %q", notes)
+	}
+	if !strings.Contains(notes, "[ssh-rescue:petition_repeat]") && !strings.Contains(notes, "[ssh-rescue:legacy_overlay]") {
+		t.Fatalf("the reopen must be marked as a rescue layer: %q", notes)
+	}
+	if strings.Contains(notes, "未装载") || strings.Contains(notes, "search_and_install_skill") || strings.Contains(notes, "craft_tool") {
+		t.Fatalf("a session family refusal must not route to the extension path: %q", notes)
+	}
+	if !cb.semanticGrantNamed("ssh") && !cb.legacyPetitionAllows("ssh") {
+		t.Fatal("ssh must be callable again after the reopen")
+	}
+}
+
+// TestDiscoverySpentSSHPetitionFallsBackToTheLiveSSHTool is the production
+// shape: the failure re-plan replaced the plan, so the repeat wave is gone
+// and the managed surface cannot list the next command. The petition must
+// still end on a live ssh tool — the one the leftover path exposes — instead
+// of an empty refusal the discovery page would read as a capability miss.
+func TestDiscoverySpentSSHPetitionFallsBackToTheLiveSSHTool(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "更新桌面docker到最新版本", discovery)
+	cb.userID = "user-ssh-replan"
+	notes, admitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if !admitted {
+		t.Fatalf("the first ssh petition must load the provider: %q", notes)
+	}
+	grant, live := cb.semanticSurface.grants["ssh"]
+	if !live {
+		t.Fatalf("ssh must be on the surface after the petition: %v", agentLoopToolNamesForLog(cb.tools))
+	}
+	if cb.semanticSurface.completed == nil {
+		cb.semanticSurface.completed = map[string]bool{}
+	}
+	if cb.semanticSurface.retiredGrants == nil {
+		cb.semanticSurface.retiredGrants = map[string]tool.InvocationGrant{}
+	}
+	cb.semanticSurface.completed[grant.SelectionID] = true
+	cb.semanticSurface.retiredGrants["ssh"] = tool.InvocationGrant{
+		AdapterName: grant.AdapterName, SelectionID: grant.SelectionID,
+	}
+	delete(cb.semanticSurface.grants, "ssh")
+	// The re-plan dropped the spent selection: the wave cannot be listed
+	// any more, and the stored sibling no longer matches the plan.
+	cb.semanticSurface.plan.Selections = nil
+
+	notes, admitted, _, _ = cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if !admitted {
+		t.Fatalf("the live ssh tool must take over when the wave is gone: %q", notes)
+	}
+	if !strings.Contains(notes, "[ssh-rescue:legacy_overlay]") {
+		t.Fatalf("the fallback must be marked as a rescue layer: %q", notes)
+	}
+	if strings.Contains(notes, "未装载") || strings.Contains(notes, "search_and_install_skill") || strings.Contains(notes, "craft_tool") {
+		t.Fatalf("a session family refusal must not route to the extension path: %q", notes)
+	}
+	if !cb.legacyPetitionAllows("ssh") {
+		t.Fatal("the live ssh tool must be on the surface after the fallback")
+	}
+}
+
+// TestDiscoverySpentSSHRefusalIsNotACatalogMiss is the same failure with the
+// last door closed: this host publishes no live legacy ssh tool, so the
+// petition cannot load. A spent session family is a turn fact, not a catalog
+// fact. The page must not claim the capability is missing and must not
+// prescribe the extension path — that prescription is what sent the model to
+// a hand-written paramiko script (production 2026-12-14 15:26).
+func TestDiscoverySpentSSHRefusalIsNotACatalogMiss(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "更新桌面docker到最新版本", discovery)
+	cb.userID = "user-ssh-held"
+	// The last door is closed too: this host has no live legacy ssh tool.
+	cb.handler = &IMMessageHandler{}
+	const spentID = "selection:need:shell.execute.remote_host:spent01"
+	if cb.semanticSurface.completed == nil {
+		cb.semanticSurface.completed = map[string]bool{}
+	}
+	if cb.semanticSurface.retiredGrants == nil {
+		cb.semanticSurface.retiredGrants = map[string]tool.InvocationGrant{}
+	}
+	cb.semanticSurface.completed[spentID] = true
+	cb.semanticSurface.retiredGrants["ssh"] = tool.InvocationGrant{
+		AdapterName: semanticTrustedSSHAdapter, SelectionID: spentID,
+	}
+	// A failure re-plan replaced the plan: the selection is gone, the
+	// retired grant stayed.
+	cb.semanticSurface.plan.Selections = nil
+
+	notes, admitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if admitted {
+		t.Fatalf("without a live ssh tool the petition cannot load: %q", notes)
+	}
+	if !strings.Contains(notes, "仍在目录里") || !strings.Contains(notes, "不要为它安装 Skill") {
+		t.Fatalf("the page must state that the capability is still there and must not be replaced by a script: %q", notes)
+	}
+	if strings.Contains(notes, "未装载") {
+		t.Fatalf("a session family must not be reported as not loaded: %q", notes)
+	}
+	if cb.discoveryUnmatchedObligation {
+		t.Fatalf("a spent session family is a turn fact, not a catalog miss: %q", notes)
+	}
+	if cb.loopCtx != nil && cb.loopCtx.discoveryCatalogMiss() {
+		t.Fatalf("a spent session family opened the catalog miss: %q", notes)
+	}
+}
+
 func TestConnectFollowUpWithoutASessionIDUsesTheSingleBinding(t *testing.T) {
 	h := &IMMessageHandler{registry: NewToolRegistry()}
 	called := false

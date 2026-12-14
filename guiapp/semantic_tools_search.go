@@ -2868,6 +2868,13 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 	if _, ok := cb.discoverySearchBodies[name]; ok {
 		return "[已装载]"
 	}
+	// A live legacy overlay is on this request's function list: the row must
+	// say so. The retired grant of the same name is history (the managed wave
+	// is spent), and calling that "本轮授权已用尽" contradicts the rescue
+	// message that just put the tool back on the surface.
+	if cb != nil && cb.legacyPetitionAllows(name) {
+		return "[已在当前工具面]"
+	}
 	if surface != nil {
 		if grant, ok := semanticRetiredGrantForName(surface, name); ok {
 			if strings.HasPrefix(strings.TrimSpace(grant.AdapterName), "installed-mcp:") {
@@ -2890,9 +2897,6 @@ func semanticToolsSearchStatus(cb *sharedAgentLoopCallbacks, name string) string
 			}
 			return "[本轮授权已用尽，不要调用]"
 		}
-	}
-	if cb != nil && cb.legacyPetitionAllows(name) {
-		return "[已在当前工具面]"
 	}
 	// Only the exact stable adapter name selected by this plan is "planned".
 	// Capability equality alone is unsafe: multiple display aliases can map to

@@ -485,6 +485,45 @@ func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retir
 	return retiredRepeatUnsettled
 }
 
+// semanticRetiredSessionFamily reports whether a retired name belongs to the
+// remote-command family: the ssh session stays bound to the turn when the
+// invocation is spent, so the capability still exists and the turn may
+// continue on it. Only this turn's invocation is gone.
+//
+// The family is deliberately narrow. A continuable capability is not a
+// session family: a local write, a download or a repo inspection may keep
+// working in the same turn, but its next invocation is a new effect, and a
+// spent grant there really is the end of this turn's authorization for that
+// name. A one-shot family (send, deliver, generate_pdf) has no session to
+// continue at all.
+//
+// The distinction matters at the refusal: a silent refusal of a session
+// family reads to the model as "this product has no such tool", and the
+// discovery page then prescribes search_and_install_skill and craft_tool.
+// That is how the governed ssh surface was abandoned for a hand-written
+// paramiko script (production 2026-12-14 15:26, diagnostics
+// d/af29b6c353d5094ed2421a3724bdd9d3b283ee96cd9eef1ad956022f89b7ebcb).
+func semanticRetiredSessionFamily(surface *semanticCallSurface, name string) bool {
+	if surface == nil {
+		return false
+	}
+	grant, ok := semanticRetiredGrantForName(surface, name)
+	if !ok {
+		return false
+	}
+	if selection, found := semanticSelectionByID(surface.plan, grant.SelectionID); found {
+		return tool.IterativeRemoteCommand(selection)
+	}
+	// The plan no longer holds the selection: a failure re-plan replaced the
+	// plan while the retired grant stayed behind. The name still says which
+	// family it was, and a remote command keeps its session.
+	capability, ok := semanticPetitionableCapabilities[strings.TrimSpace(name)]
+	if !ok {
+		return false
+	}
+	return capability == tool.CapabilityShellExecuteRemoteHost
+}
+
 func semanticSurfaceRepeatRetirement(surface *semanticCallSurface) (continuable, unsettled map[string]bool) {
 	if surface == nil {
 		return nil, nil
