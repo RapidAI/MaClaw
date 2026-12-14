@@ -32,7 +32,7 @@ func TestHostSSHWaitOutcomeCodeKeepsTheConservativeReading(t *testing.T) {
 			name:    "an unobserved command on a live session is unknown",
 			outcome: remote.SSHOutcomeUnobserved,
 			status:  remote.SessionRunning,
-			want:    "host_ssh_timeout",
+			want:    "host_ssh_outcome_unobserved",
 			unknown: true,
 		},
 		{
@@ -85,5 +85,19 @@ func TestHostSSHOutcomeClassificationKeepsTheRedLine(t *testing.T) {
 	}
 	if code := hostSSHWaitOutcomeCode(outcome, remote.SessionRunning); code == "" {
 		t.Fatal("an unobserved command must carry a failure code")
+	}
+	// A deadline that expired with the prompt already back is the same
+	// physical event: no interrupt was sent, so the command may still be
+	// running on the remote host.
+	outcome, _ = remote.ClassifySSHWaitOutcome([]string{"ok", "root@host:~#", remote.SSHWaitDeadlinePromptBackNotice}, remote.SessionRunning, context.DeadlineExceeded)
+	if outcome != remote.SSHOutcomeUnobserved {
+		t.Fatalf("outcome = %v, want unobserved", outcome)
+	}
+	code := hostSSHWaitOutcomeCode(outcome, remote.SessionRunning)
+	if code == "" {
+		t.Fatal("a deadline without an interrupt must carry a failure code")
+	}
+	if !dynamicHostObservedExternalUnknown(code) {
+		t.Fatalf("code %q must stay an unknown outcome: the grant is consumed and no retry is invited", code)
 	}
 }
