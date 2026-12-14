@@ -61,7 +61,7 @@ curl -sI -H "Authorization: Bearer $T" \
 | 能力 | 说明 |
 | --- | --- |
 | 桌面 | Debian 12 + XFCE(xfwm4、Thunar、xfce4-terminal、Mousepad、LibreOffice Writer),`startxfce4` 启动;没有 XFCE 的旧镜像自动回退 fluxbox |
-| 外观 | 默认主题 `soft25`:浅灰蓝斜向渐变壁纸、浅色 Arc GTK、MaClaw-Frost 窗口装饰(由 Arc xfwm4 复制并改标题和关闭按钮颜色)、Papirus 图标、Noto Sans CJK SC;无顶部面板、无桌面图标;底部居中圆角半透明 Plank dock 最左边是彩色应用网格图标,然后钉扁平浏览器、深色 >_ 终端、黄色文件夹、灰色主目录和彩色三角「窗口」项(点最左边弹出停在该图标上方的分层开始菜单,不是铺满屏幕的图标网格:浅色半透明磨砂、大圆角、细边和内缩蓝色圆角高亮,搜索是带“搜索”占位的圆角胶囊;第一层按 Categories 分成办公、图形、互联网、影音、附件、开发、系统、其他,每行左侧约 22px 彩色图标(优先 ePapirus 的 applications-internet、applications-graphics、applications-office、applications-multimedia、applications-development、applications-system、applications-accessories、applications-other,找不到就画彩色图形,不留空),悬停时图标留在浅色底上不被蓝色盖住,移上或点开后在旁边列出该分类应用,子菜单停在 Dock 上方,小图标加完整名称,可搜索,Esc 或点外面关闭;不收设置项、NoDisplay 和 picom/Plank/X11VNC 这类后台组件;Writer、Mousepad 在菜单里,不占任务栏;运行中的程序带指示点、点自己的图标切换;「窗口」项列出已打开窗口并可切换、最小化、关闭,不是完整任务栏;hide-mode none 加 xfwm4 `margin_bottom=56`,最大化停在 dock 上方);picom(xrender、窗口圆角 16px、最大化/全屏保持直角、阴影+短淡入淡出、无 GPU)。见下文「桌面主题」 |
+| 外观 | 默认主题 `soft25`:浅灰蓝斜向渐变壁纸、浅色 Arc GTK/xfwm4 主题、Papirus 图标、Noto Sans CJK SC;无顶部面板、无桌面图标;底部居中圆角半透明 Plank dock 最左边是彩色应用网格图标,然后钉扁平浏览器、深色 >_ 终端、黄色文件夹、灰色主目录和彩色三角「窗口」项(点最左边弹出停在该图标上方的分层开始菜单,不是铺满屏幕的图标网格:浅色半透明磨砂、大圆角、细边和内缩蓝色圆角高亮,搜索是带“搜索”占位的圆角胶囊;第一层按 Categories 分成办公、图形、互联网、影音、附件、开发、系统、其他,每行左侧约 22px 彩色图标(优先 ePapirus 的 applications-internet、applications-graphics、applications-office、applications-multimedia、applications-development、applications-system、applications-accessories、applications-other,找不到就画彩色图形,不留空),悬停时图标留在浅色底上不被蓝色盖住,移上或点开后在旁边列出该分类应用,子菜单停在 Dock 上方,小图标加完整名称,可搜索,Esc 或点外面关闭;不收设置项、NoDisplay 和 picom/Plank/X11VNC 这类后台组件;Writer、Mousepad 在菜单里,不占任务栏;运行中的程序带指示点、点自己的图标切换;「窗口」项列出已打开窗口并可切换、最小化、关闭,不是完整任务栏;hide-mode none 加 xfwm4 `margin_bottom=56`,最大化停在 dock 上方);picom(xrender、窗口圆角 16px、最大化/全屏保持直角、阴影+短淡入淡出、无 GPU)。见下文「桌面主题」 |
 | 浏览器 | Chromium,CDP 端口经 token gate 暴露;登录态写在每用户 profile 卷里 |
 | 共用浏览器 | 面板/底部 dock 的“网络浏览器”、应用菜单、`xdg-open`/`exo-open`、`x-www-browser` 都进入**同一个**受监管 Chromium(同 profile、同登录态、带 CDP):有窗口就恢复并激活(含最小化窗口),带链接就作为新标签打开;浏览器被关掉/崩溃时只重启浏览器(恢复 CDP 与登录态),不会再起第二套桌面。实现见 `desktop_supervisor.py browser` 与 `/usr/bin/maclaw-browser`、`/etc/chromium.d/zz-maclaw-shared-browser` |
 | 中文输入 | fcitx5 + 拼音,默认输入法列表 `keyboard-us` + `pinyin`,**Ctrl+Space** 切换;`GTK_IM_MODULE/QT_IM_MODULE/XMODIFIERS=fcitx`,`LANG=zh_CN.UTF-8` |
@@ -985,10 +985,8 @@ Agent(MaClawSrv `desktop` 工具)记住每个用户最近一次**全屏**截图�
 `install_browser_integration`(镜像构建时与每次 ensure 时都执行,幂等):
 - Chromium 托管策略 `/etc/chromium/policies/managed/maclaw-agent.json`:`TranslateEnabled=false`、`PromptForDownloadLocation=false`、
   `DownloadDirectory=${home}/Downloads`、`PasswordManagerEnabled=false`、`AutofillAddressEnabled=false`、`AutofillCreditCardEnabled=false`、
-  `DefaultNotificationsSetting=2`、`DefaultBrowserSettingEnabled=false`、`PromotionalTabsEnabled=false`、`HideRestoreDialogEnabled=true`(另有 `maclaw-browser-signin.json`)。
+  `DefaultNotificationsSetting=2`、`DefaultBrowserSettingEnabled=false`、`PromotionalTabsEnabled=false`(另有 `maclaw-browser-signin.json`)。
 - xfce4-notifyd:用户 autostart 覆盖文件 `Hidden=true`(包文件不动),并在 `/etc/xdg/xfce4/xfconf/.../xfce4-notifyd.xml` 默认开启勿扰。
-- PDF 默认用 Atril:`application/pdf=atril.desktop` 写在 `/etc/xdg/mimeapps.list`、`/etc/skel/.config/mimeapps.list`、`/home/desktop/.config/mimeapps.list`。镜像里没有 `atril.desktop` 时不改这三份文件。
-- 窗口装饰是 `MaClaw-Frost`:构建时由 `theme/write_xfwm4_frost.py` 复制已安装的 Arc xfwm4,改 `themerc` 标题颜色(`active_text_color=#1d1d1f`)和关闭按钮颜色,写到 `/usr/share/themes/MaClaw-Frost/xfwm4`。`xfwm4.xml` 的 theme 是 `MaClaw-Frost`;浅色变体的 `wm` 也是它,暗色变体仍是 `wm=Arc-Dark`。主题文件不进仓库,构建不能依赖已有容器里的那份。
 - 新容器默认分辨率 1280x800:镜像 `ENV MACLAW_DESKTOP_GEOMETRY=1280x800x24`(容器级 env 仍可覆盖)。supervisor 内置回退值仍为 1440x900,所以旧镜像创建的现有容器拿到新 supervisor 后分辨率不变。
 - 会话环境去掉 `NO_AT_BRIDGE`,设置 `QT_ACCESSIBILITY=1`(GTK 程序默认就暴露 AT-SPI)。
 - `--test-type`:已在测试桌面评估(2026-10-14)——加上后 `--no-sandbox` 警告条消失、CDP 正常;但它是测试框架开关,会把警告对人也隐藏,其它副作用不属于稳定契约。结论:默认不启用,仅当容器环境 `MACLAW_BROWSER_TEST_TYPE=1` 时追加(opt-in)。

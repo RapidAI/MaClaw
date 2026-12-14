@@ -21,6 +21,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/corelib/browser"
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/corelib/llmreason"
 )
 
 // Independent run watchdog (Super-agent prototype: a supervisor outside the
@@ -104,7 +105,12 @@ type watchdogRun struct {
 	inflight bool
 	// still: the last few steps that changed nothing, for the stall reply.
 	still []string
-	scope agentruntime.Scope
+	// lastErr is the last step error of this run. A run that stalls while
+	// the model keeps being refused has no failed tool step to show, so the
+	// receipt would say "很久没有可测的进展" and hide the refusal that
+	// caused it.
+	lastErr string
+	scope   agentruntime.Scope
 }
 
 var (
@@ -379,6 +385,13 @@ func desktopWatchdogAfter(scope agentruntime.Scope, err error) {
 		return
 	}
 	w.errRun++
+	text := strings.TrimSpace(err.Error())
+	if text != "" {
+		if len(text) > 400 {
+			text = text[:400]
+		}
+		w.lastErr = text
+	}
 	if strings.HasPrefix(strings.TrimSpace(err.Error()), "refused") {
 		w.refused++
 	}
@@ -417,6 +430,19 @@ func desktopWatchdogStopped(runID string) (string, bool) {
 		return "", false
 	}
 	return w.stop, true
+}
+
+// desktopWatchdogLastError is the last step error the watchdog saw for a
+// run. It is the fallback evidence for a receipt: a run can be ended with
+// no error of its own.
+func desktopWatchdogLastError(runID string) string {
+	watchdogMu.Lock()
+	defer watchdogMu.Unlock()
+	w, ok := watchdogRuns[runID]
+	if !ok {
+		return ""
+	}
+	return w.lastErr
 }
 
 var desktopWatchdogWhy = map[string]string{
@@ -860,6 +886,14 @@ func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error
 		reason = "中途出了问题"
 	}
 	text := "这件我没做完：" + reason + "。"
+	// A refused model request is why the run stopped, and the receipt is
+	// the only thing the person reads afterwards. Without this the person
+	// hears "很久没有可测的进展" and never learns that the model was
+	// refusing the work (hub3 run_5df6aa03: HTTP 429 for 20 minutes, then
+	// the watchdog ended the run).
+	if limit := desktopLimitReasonText(run, runErr); limit != "" && !strings.Contains(reason, limit) {
+		text += "最后一次模型调用失败：" + limit + "。"
+	}
 	wrote := []string(nil)
 	steps, good := 0, 0
 	if snap, ok := desktopWatchdogSnapshot(run.ID); ok {
@@ -881,6 +915,27 @@ func desktopFailedRunReceipt(run *agentservice.Run, partial string, runErr error
 		text += body + "\n"
 	}
 	return text + "剩下的部分还没做，要继续的话跟我说一声，我从这里接着做。"
+}
+
+// desktopLimitReasonText names the rate limit or empty quota behind a
+// stopped run. The run's own error is the first source; the last step error
+// the watchdog saw is the fallback for a run that was ended without one.
+func desktopLimitReasonText(run *agentservice.Run, runErr error) string {
+	texts := make([]string, 0, 2)
+	if runErr != nil {
+		texts = append(texts, runErr.Error())
+	}
+	if run != nil {
+		if last := desktopWatchdogLastError(run.ID); last != "" {
+			texts = append(texts, last)
+		}
+	}
+	for _, text := range texts {
+		if reason, ok := llmreason.ClassifyText(text); ok {
+			return reason.Detail
+		}
+	}
+	return ""
 }
 
 // desktopFailureKeepText is the part of the agent's last words that is worth

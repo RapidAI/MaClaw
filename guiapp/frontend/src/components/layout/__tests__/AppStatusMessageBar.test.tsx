@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { AppStatusMessageBar } from '../AppStatusMessageBar';
+import { AppStatusMessageBar, llmLimitReasonCodeOf } from '../AppStatusMessageBar';
 
 const noop = vi.fn();
 
@@ -168,5 +168,67 @@ describe('AppStatusMessageBar', () => {
             />,
         );
         expect(container.firstChild).toBeNull();
+    });
+
+    it('names the limit instead of saying the model is unreachable', () => {
+        render(
+            <AppStatusMessageBar
+                status=""
+                lang="zh-Hans"
+                config={{}}
+                qqBotStatus=""
+                telegramStatus=""
+                weixinStatus=""
+                lansengerStatus=""
+                maclawLLMOnline={false}
+                maclawLLMConfigured
+                maclawLLMReasonCode="quota_exhausted"
+                remoteActivated
+                navTab="ai"
+                settingsTab="general"
+                backgroundInstallStatus=""
+                lobsterOffline="/offline.png"
+                lobsterHalf="/half.png"
+                onOpenIMSettings={noop}
+                onOpenLLMSettings={noop}
+            />,
+        );
+        const bar = screen.getByTestId('app-status-message-bar');
+        expect(bar.textContent).toContain('模型额度已用尽');
+        expect(bar.textContent).not.toContain('大模型不可达');
+    });
+
+    it('keeps the unreachable wording when no limit was reported', () => {
+        render(
+            <AppStatusMessageBar
+                status=""
+                lang="zh-Hans"
+                config={{}}
+                qqBotStatus=""
+                telegramStatus=""
+                weixinStatus=""
+                lansengerStatus=""
+                maclawLLMOnline={false}
+                maclawLLMConfigured
+                remoteActivated
+                navTab="ai"
+                settingsTab="general"
+                backgroundInstallStatus=""
+                lobsterOffline="/offline.png"
+                lobsterHalf="/half.png"
+                onOpenIMSettings={noop}
+                onOpenLLMSettings={noop}
+            />,
+        );
+        const bar = screen.getByTestId('app-status-message-bar');
+        expect(bar.textContent).toContain('大模型不可达');
+    });
+
+    it('reads the limit reason out of the profile panel state', () => {
+        expect(llmLimitReasonCodeOf({ limit_reason_code: 'rate_limited' })).toBe('rate_limited');
+        expect(llmLimitReasonCodeOf({ assistant: { reason_code: 'quota_exhausted' } })).toBe('quota_exhausted');
+        expect(llmLimitReasonCodeOf({ assistant: { reason_code: 'probe_retryable' } })).toBe('');
+        expect(llmLimitReasonCodeOf({ limit_reason_code: 'nonsense' })).toBe('');
+        expect(llmLimitReasonCodeOf(null)).toBe('');
     });
 });

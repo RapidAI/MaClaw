@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // LLM retry progress shares one chat row. The prefix is the row's identity.
@@ -48,17 +49,58 @@ func llmRetryWaitSeconds(wait time.Duration) int {
 
 // LLMRetryWaitStatus is the fast exponential wait, 重试 1/5 through 5/5.
 func LLMRetryWaitStatus(attempt, max int, wait time.Duration, auth bool) string {
-	pattern := "重试 %d/%d：API 暂时不可用，%d 秒后重试"
-	if auth {
-		pattern = "重试 %d/%d：模型认证暂时失败，%d 秒后重试"
+	return LLMRetryWaitStatusWithReason(attempt, max, wait, auth, "")
+}
+
+// LLMRetryWaitStatusWithReason names why the model call is being retried.
+//
+// A rate limit or an exhausted quota is not "the API is temporarily
+// unavailable": the route is answering, it is refusing. The person has to
+// hear the cause while the wait is running, or the row reads like an outage
+// and the retry budget looks like the only plan.
+func LLMRetryWaitStatusWithReason(attempt, max int, wait time.Duration, auth bool, reason string) string {
+	seconds := llmRetryWaitSeconds(wait)
+	reason = strings.TrimSpace(reason)
+	switch {
+	case reason != "":
+		return llmRetryLiveStatus(fmt.Sprintf("重试 %d/%d：%s，%d 秒后重试", attempt, max, reason, seconds))
+	case auth:
+		return llmRetryLiveStatus(fmt.Sprintf("重试 %d/%d：模型认证暂时失败，%d 秒后重试", attempt, max, seconds))
+	default:
+		return llmRetryLiveStatus(fmt.Sprintf("重试 %d/%d：API 暂时不可用，%d 秒后重试", attempt, max, seconds))
 	}
-	return llmRetryLiveStatus(fmt.Sprintf(pattern, attempt, max, llmRetryWaitSeconds(wait)))
 }
 
 // llmRetryKeepGoingStatus continues the same count after the fast budget.
 // 第 6 次 follows 重试 5/5. The tail does not start again at 1.
 func llmRetryKeepGoingStatus(attempt int, wait time.Duration) string {
-	return llmRetryLiveStatus(fmt.Sprintf("仍在重试，第 %d 次：服务暂时不可用，%d 秒后继续", attempt, llmRetryWaitSeconds(wait)))
+	return llmRetryKeepGoingStatusWithReason(attempt, wait, "")
+}
+
+// llmRetryKeepGoingStatusWithReason is the keep-going row with the cause
+// named. The fast budget is already spent by the time this row shows, so the
+// sentence is the only thing that tells the person what the run is waiting
+// for.
+func llmRetryKeepGoingStatusWithReason(attempt int, wait time.Duration, reason string) string {
+	seconds := llmRetryWaitSeconds(wait)
+	reason = strings.TrimSpace(reason)
+	if reason != "" {
+		return llmRetryLiveStatus(fmt.Sprintf("仍在重试，第 %d 次：%s，%d 秒后继续", attempt, reason, seconds))
+	}
+	return llmRetryLiveStatus(fmt.Sprintf("仍在重试，第 %d 次：服务暂时不可用，%d 秒后继续", attempt, seconds))
+}
+
+// LLMRetryReason is the short cause a retry row shows, or "" when the
+// failure is not a limit and the generic wording is the honest one.
+func LLMRetryReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	reason, ok := llm.ClassifyLimitReason(err)
+	if !ok {
+		return ""
+	}
+	return reason.Detail
 }
 
 // LLMRetryAuthRefreshStatus is the same chat row as the countdown.

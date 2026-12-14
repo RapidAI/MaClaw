@@ -3084,10 +3084,10 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					case llmContinueKeepGoing:
 						log.Printf("[agent-loop] transient LLM error, continuing this task in %s: %v", backoff, err)
 						// 重试 5/5 is followed by 第 6 次. Restarting at 1 looks like a new wait.
-						cb.OnProgress(llmRetryKeepGoingStatus(continuationAttempt(continuation.fast, continuation.extra), backoff))
+						cb.OnProgress(llmRetryKeepGoingStatusWithReason(continuationAttempt(continuation.fast, continuation.extra), backoff, LLMRetryReason(err)))
 					default:
 						log.Printf("[agent-loop] LLM error (attempt %d/%d), retrying in %s: %v", continuation.fast, maxLLMRetries, backoff, err)
-						cb.OnProgress(LLMRetryWaitStatus(continuation.fast, maxLLMRetries, backoff, llm.IsTransientTokenValidationError(err)))
+						cb.OnProgress(LLMRetryWaitStatusWithReason(continuation.fast, maxLLMRetries, backoff, llm.IsTransientTokenValidationError(err), LLMRetryReason(err)))
 					}
 				} else if switchedSelection {
 					log.Printf("[agent-loop] retrying immediately on the current model %q (attempt %d/%d)", cfg.Model, continuation.fast, maxLLMRetries)
