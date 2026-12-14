@@ -8458,7 +8458,7 @@ func TestSaveMaclawLLMProviders_RejectsMissingHubProviderWhenSyncUnavailable(t *
 
 	providers := []corelib.MaclawLLMProvider{{Name: "Custom1", URL: "https://example.com/v1", Model: "gpt-test", IsCustom: true}}
 	err := app.SaveMaclawLLMProviders(providers, hubServiceProviderName)
-	if err == nil || !strings.Contains(err.Error(), "MaClaw 官方服务商暂不可用") {
+	if err == nil || !strings.Contains(err.Error(), "Hub 服务暂不可用") {
 		t.Fatalf("SaveMaclawLLMProviders() error = %v, want missing hub provider error", err)
 	}
 
@@ -8557,7 +8557,7 @@ func TestSaveMaclawLLMProviders_ExplainsInactiveHubProviderWhenServiceEntryMissi
 			if !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("SaveMaclawLLMProviders() error = %v, want %q", err, tt.want)
 			}
-			if strings.Contains(err.Error(), "MaClaw 官方服务商暂不可用") || strings.Contains(err.Error(), "服务商暂不可用") {
+			if strings.Contains(err.Error(), "Hub 服务暂不可用") || strings.Contains(err.Error(), "服务暂不可用") {
 				t.Fatalf("SaveMaclawLLMProviders() error = %v, should explain inactive grant state", err)
 			}
 		})

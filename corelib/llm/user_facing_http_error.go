@@ -320,18 +320,20 @@ func classifyStructuredCode(f llmErrorFields, statusCode int, provider string) s
 		}
 		return fmt.Sprintf("请求的模型未授权或不存在 (HTTP %d)", statusOr(statusCode, http.StatusNotFound))
 	case "LLM_ENDPOINT_USER_RATE_LIMITED":
+		// The queue that timed out belongs to the Hub, not to a provider. The
+		// route behind it can be any upstream, so no brand may be named here.
 		if retry := formatHubRetryText(f.RetryAfterSeconds, f.RetryAfterAt); retry != "" {
-			return "MaClaw官方请求过快，Hub 排队已超时，请约 " + retry + " 后重试。"
+			return "Hub 请求过快，排队已超时，请约 " + retry + " 后重试。"
 		}
-		return "MaClaw官方请求过快，Hub 本地排队已超时，请稍后再试。"
+		return "Hub 请求过快，本地排队已超时，请稍后再试。"
 	case "LLM_ENDPOINT_USER_RATE_LIMIT_WAIT_CANCELED":
 		return "请求在 Hub 限流排队等待时被取消。"
 	case "LLM_PROVIDER_QUEUE_FULL":
-		return "MaClaw官方上游队列已满，请稍后再试。"
+		return "上游队列已满，请稍后再试。"
 	case "LLM_PROVIDER_QUEUE_TIMEOUT":
-		return "MaClaw官方上游排队等待超时，请稍后再试。"
+		return "上游排队等待超时，请稍后再试。"
 	case "LLM_ENDPOINT_CONCURRENCY_FULL":
-		return "MaClaw官方网关并发已满，请稍后再试。"
+		return "网关并发已满，请稍后再试。"
 	case "LLM_UPSTREAM_AUTH_FAILED", "LLM_OFFICIAL_AUTH_FAILED":
 		if detail != "" {
 			return detail
@@ -374,25 +376,35 @@ func classifyStructuredCode(f llmErrorFields, statusCode int, provider string) s
 	return ""
 }
 
+// hubServiceSubject names what a Hub service denial is actually about: the
+// tenant's own Hub service quota. These codes are decided by the Hub's own
+// credit gate, before any upstream is contacted, so the route behind them can
+// be any provider. The builtin official route forwards to a HubCenter pool
+// that multiplexes third-party upstreams, which is why naming a provider
+// brand here used to be wrong as often as it was right.
+const hubServiceSubject = "Hub 服务"
+
 // ClassifyHubServiceError maps Hub LLM service denial codes to clear UI text.
+// The subject stays brand-neutral on purpose: a service denial is about the
+// tenant's Hub quota, not about an upstream provider.
 func ClassifyHubServiceError(code, message string, retryAfterSeconds int64, retryAfterAt string) string {
 	switch strings.TrimSpace(code) {
 	case "LLM_SERVICE_PERIOD_LIMITED":
 		if retry := formatHubRetryText(retryAfterSeconds, retryAfterAt); retry != "" {
-			return "MaClaw 官方周期限流：当前周期额度已用尽，约 " + retry + " 后恢复。"
+			return hubServiceSubject + "周期限流：当前周期额度已用尽，约 " + retry + " 后恢复。"
 		}
-		return "MaClaw 官方周期限流：当前周期额度已用尽。"
+		return hubServiceSubject + "周期限流：当前周期额度已用尽。"
 	case "LLM_SERVICE_CREDITS_EXHAUSTED":
-		return "MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。"
+		return hubServiceSubject + "额度已用尽：请兑换额度或切换其他模型提供方。"
 	case "LLM_SERVICE_GRANT_QUEUED":
 		if retry := formatHubRetryText(retryAfterSeconds, retryAfterAt); retry != "" {
-			return "MaClaw 官方授权尚未生效：约 " + retry + " 后生效。"
+			return hubServiceSubject + "授权尚未生效：约 " + retry + " 后生效。"
 		}
-		return "MaClaw 官方授权尚未生效，请稍后再试。"
+		return hubServiceSubject + "授权尚未生效，请稍后再试。"
 	case "LLM_SERVICE_GRANT_EXPIRED":
-		return "MaClaw 官方授权已过期：请兑换新的授权额度或切换其他模型提供方。"
+		return hubServiceSubject + "授权已过期：请兑换新的授权额度或切换其他模型提供方。"
 	case "LLM_SERVICE_CREDITS_REQUIRED":
-		return "MaClaw 官方需要有效额度：请兑换额度或切换其他模型提供方。"
+		return hubServiceSubject + "需要有效额度：请兑换额度或切换其他模型提供方。"
 	}
 	if strings.HasPrefix(code, "LLM_SERVICE_") && strings.TrimSpace(message) != "" {
 		return summarizeUserFacingMessage(message)

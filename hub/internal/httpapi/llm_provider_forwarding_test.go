@@ -1886,6 +1886,20 @@ func TestLLMV1ChatCompletionsHandlerPrioritizesPeriodLimitDenialForAuto(t *testi
 	if resp["retry_after_at"] == "" || resp["retry_after_seconds"] == nil || rr.Header().Get("Retry-After") == "" {
 		t.Fatalf("expected retry metadata, header=%q body=%s", rr.Header().Get("Retry-After"), rr.Body.String())
 	}
+	// A billing denial is answered by the Hub before any upstream is
+	// contacted, so the refusal has to name the stage, the request and the
+	// refused route. Without them the error and the access log cannot be
+	// traced back to one route.
+	if resp["failure_stage"] != llmBillingDenialFailureStage {
+		t.Fatalf("expected the denial to name its stage, body = %s", rr.Body.String())
+	}
+	if requestID, _ := resp["request_id"].(string); requestID == "" {
+		t.Fatalf("expected the denial to carry the request id, body = %s", rr.Body.String())
+	}
+	providerID, _ := resp["provider_id"].(string)
+	if providerID != "provider-queued" && providerID != "provider-limited" {
+		t.Fatalf("expected the denial to name the refused route, body = %s", rr.Body.String())
+	}
 }
 
 func TestLLMV1ChatCompletionsHandlerAllowsFreeServiceWithoutCredits(t *testing.T) {

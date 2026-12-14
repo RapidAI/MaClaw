@@ -2230,7 +2230,7 @@ if (harnessHttpUpsert.upsert_mcp[0].transport !== "http" || harnessHttpUpsert.up
 const harnessStdioUpsert = mbotCapabilityUpsertBody({ id: "n2", name: "n2", transport: "stdio", command: " npx ", args: " -y  @playwright/mcp " });
 if (harnessStdioUpsert.upsert_mcp[0].transport !== "stdio" || harnessStdioUpsert.upsert_mcp[0].command !== "npx" || harnessStdioUpsert.upsert_mcp[0].args.join("|") !== "-y|@playwright/mcp" || harnessStdioUpsert.upsert_mcp[0].url) throw new Error("stdio upsert " + JSON.stringify(harnessStdioUpsert));
 // 额度类文案认得出来，别把别的报错也挂上「怎么办」。
-for (const harnessQuota of ["MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。", "模型服务 支付或额度问题：Insufficient Balance", "当前账号额度不足"]) {
+for (const harnessQuota of ["Hub 服务额度已用尽：请兑换额度或切换其他模型提供方。", "MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。", "模型服务 支付或额度问题：Insufficient Balance", "当前账号额度不足"]) {
   if (mbotQuotaHint(harnessQuota) !== "quota") throw new Error("quota miss " + harnessQuota);
 }
 if (mbotQuotaHint("这条没做成：工具坏了。你说一声我再试一次。")) throw new Error("quota false positive");

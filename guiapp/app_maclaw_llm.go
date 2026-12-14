@@ -1535,7 +1535,7 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 			if haveHubStatus {
 				return fmt.Errorf("%s", hubLLMServiceMissingProviderMessage(hubStatus))
 			}
-			return fmt.Errorf("MaClaw 官方服务商暂不可用：请刷新 Hub 服务状态后重试")
+			return fmt.Errorf("Hub 服务暂不可用：请刷新 Hub 服务状态后重试")
 		}
 	}
 	providers = ensureMaclawLLMProviderIDs(providers, cfg.MaclawLLMProviders)

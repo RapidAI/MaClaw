@@ -70,7 +70,7 @@ func newPartialResultFixture(t *testing.T, executor Executor) (*Service, Princip
 // terminal status. Before this the executor's output was dropped with the error
 // and the person saw an empty turn.
 func TestFailedRunKeepsPartialOutput(t *testing.T) {
-	boom := errors.New("LLM call failed: MaClaw 官方周期限流：当前周期额度已用尽，约 6 小时 后恢复。")
+	boom := errors.New("LLM call failed: Hub 服务周期限流：当前周期额度已用尽，约 6 小时 后恢复。")
 	svc, p, instanceID, sessionID := newPartialResultFixture(t, failingExecutor{
 		content: "仓库已推送，v1.0.1 三个平台产物已发布。",
 		err:     boom,
@@ -142,7 +142,7 @@ func TestFailedRunWithoutOutputStaysTerminalOnly(t *testing.T) {
 // It drives the branch through a host EarlyStop-style cancellation by
 // cancelling the parent context the moment the executor is entered.
 func TestCancelledRunKeepsExecutorReason(t *testing.T) {
-	throttled := errors.New("LLM call failed: MaClaw 官方周期限流：当前周期额度已用尽，约 6 小时 后恢复。")
+	throttled := errors.New("LLM call failed: Hub 服务周期限流：当前周期额度已用尽，约 6 小时 后恢复。")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	svc, p, instanceID, sessionID := newPartialResultFixture(t, &cancelAndFailExecutor{err: throttled, cancel: cancel})

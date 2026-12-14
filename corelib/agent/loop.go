@@ -3080,7 +3080,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					switch kind {
 					case llmContinuePeriod:
 						log.Printf("[agent-loop] period quota exhausted, continuing this task in %s: %v", backoff, err)
-						cb.OnProgress(llmRetryLiveStatus(fmt.Sprintf("官方额度约 %s 后恢复，到时继续当前任务。", formatContinuationWait(backoff))))
+						cb.OnProgress(llmRetryLiveStatus(fmt.Sprintf("Hub 服务额度约 %s 后恢复，到时继续当前任务。", formatContinuationWait(backoff))))
 					case llmContinueKeepGoing:
 						log.Printf("[agent-loop] transient LLM error, continuing this task in %s: %v", backoff, err)
 						// 重试 5/5 is followed by 第 6 次. Restarting at 1 looks like a new wait.

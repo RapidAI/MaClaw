@@ -391,8 +391,13 @@ func TestShouldRetrySimpleLLMError_SkipsTerminalHubDenials(t *testing.T) {
 	if shouldRetrySimpleLLMError(newLLMHTTPError(http.StatusRequestTimeout, "LLM_ENDPOINT_USER_RATE_LIMIT_WAIT_CANCELED")) {
 		t.Fatal("canceled wait carried on llmHTTPError must not be retried")
 	}
-	if shouldRetrySimpleLLMError(errors.New("MaClaw 官方周期限流：当前周期额度已用尽")) {
+	if shouldRetrySimpleLLMError(errors.New("Hub 服务周期限流：当前周期额度已用尽")) {
 		t.Fatal("user-facing period-limit text must not be retried")
+	}
+	// A client that still speaks the older brand-named wording must keep the
+	// same no-retry decision.
+	if shouldRetrySimpleLLMError(errors.New("MaClaw 官方周期限流：当前周期额度已用尽")) {
+		t.Fatal("legacy brand-named period-limit text must not be retried")
 	}
 }
 

@@ -18,7 +18,7 @@ import (
 func periodLimitHTTPError() *llm.HTTPStatusError {
 	return &llm.HTTPStatusError{
 		StatusCode: 429,
-		Body:       []byte(`{"error":{"code":"LLM_SERVICE_PERIOD_LIMITED","message":"MaClaw 官方周期限流：当前周期额度已用尽，约 6 小时 后恢复。"}}`),
+		Body:       []byte(`{"error":{"code":"LLM_SERVICE_PERIOD_LIMITED","message":"Hub 服务周期限流：当前周期额度已用尽，约 6 小时 后恢复。"}}`),
 	}
 }
 
@@ -28,7 +28,7 @@ func periodLimitHTTPError() *llm.HTTPStatusError {
 // did, and it left every layer above the loop matching substrings.
 func TestLoopFailureErrorSurvivesBeyondUserFacingText(t *testing.T) {
 	cause := periodLimitHTTPError()
-	text := "LLM call failed: MaClaw 官方周期限流：当前周期额度已用尽，约 6 小时 后恢复。"
+	text := "LLM call failed: Hub 服务周期限流：当前周期额度已用尽，约 6 小时 后恢复。"
 	result := &agent.LoopResult{Error: text, Err: cause}
 
 	err := loopFailureError(result)

@@ -254,7 +254,7 @@ func TestIsRetryableLLMError_Includes429(t *testing.T) {
 }
 
 func TestIsRetryableLLMError_IncludesHubUserRateLimitQueueTimeout(t *testing.T) {
-	err := errors.New("MaClaw官方请求过快，Hub 排队已超时，请约 2 秒 后重试。")
+	err := errors.New("Hub 请求过快，排队已超时，请约 2 秒 后重试。")
 	if !isRetryableLLMError(err) {
 		t.Error("expected true for hub user rate-limit queue timeout")
 	}
@@ -281,7 +281,7 @@ func TestIsRetryableLLMError_ExcludesHubRateLimitWaitCanceled(t *testing.T) {
 }
 
 func TestProviderPressureExcludesHubPeriodLimit(t *testing.T) {
-	err := errors.New("MaClaw 官方周期限流：当前周期额度已用尽，约 1 小时 后恢复。")
+	err := errors.New("Hub 服务周期限流：当前周期额度已用尽，约 1 小时 后恢复。")
 	if isProviderPressureLLMError(err) {
 		t.Fatal("period quota should not be treated as gateway pressure")
 	}
@@ -299,14 +299,14 @@ func TestProviderPressureExcludesHubPeriodLimit(t *testing.T) {
 	if isProviderPressureLLMError(httpPeriod) || isForegroundLLMThrottleError(httpPeriod) {
 		t.Fatal("period-limit HTTP 429 must not throttle the scheduler")
 	}
-	pressure := errors.New("MaClaw官方请求过快，Hub 排队已超时，请约 2 秒 后重试。")
+	pressure := errors.New("Hub 请求过快，排队已超时，请约 2 秒 后重试。")
 	if !isProviderPressureLLMError(pressure) || !isForegroundLLMThrottleError(pressure) {
 		t.Fatal("hub user rate-limit queue timeout should be treated as pressure")
 	}
 }
 
 func TestIsRetryableLLMError_ExcludesHubPeriodLimit(t *testing.T) {
-	err := errors.New("MaClaw 官方周期限流：当前周期额度已用尽，约 2 小时 后恢复。")
+	err := errors.New("Hub 服务周期限流：当前周期额度已用尽，约 2 小时 后恢复。")
 	if isRetryableLLMError(err) {
 		t.Error("expected false for Hub period limit")
 	}

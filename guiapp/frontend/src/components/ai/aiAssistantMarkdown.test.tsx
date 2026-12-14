@@ -3109,17 +3109,29 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText(/insufficient credits for this request/)).toBeNull();
     });
 
-    it("splits official-service denials into headline and advice", () => {
+    it("splits Hub service denials into headline and advice", () => {
         render(<div>{renderMessage({
             id: "official-denied",
+            role: "error",
+            content: "Hub 服务额度已用尽：请兑换额度或切换其他模型提供方。",
+            timestamp: Date.now(),
+        }, vi.fn(), lightTheme, false, "Saved file", "zh-Hans", false)}</div>);
+
+        expect(screen.getByTestId("assistant-error-title-official-denied").textContent).toBe("Hub 服务额度已用尽");
+        expect(screen.getByTestId("assistant-error-detail-official-denied").textContent).toBe("请兑换额度或切换其他模型提供方。");
+        expect(screen.queryByTestId("assistant-error-hint-official-denied")).toBeNull();
+    });
+
+    it("keeps a legacy brand-named Hub denial on the brand-neutral wording", () => {
+        render(<div>{renderMessage({
+            id: "legacy-denied",
             role: "error",
             content: "MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。",
             timestamp: Date.now(),
         }, vi.fn(), lightTheme, false, "Saved file", "zh-Hans", false)}</div>);
 
-        expect(screen.getByTestId("assistant-error-title-official-denied").textContent).toBe("MaClaw 官方额度已用尽");
-        expect(screen.getByTestId("assistant-error-detail-official-denied").textContent).toBe("请兑换额度或切换其他模型提供方。");
-        expect(screen.queryByTestId("assistant-error-hint-official-denied")).toBeNull();
+        expect(screen.getByTestId("assistant-error-title-legacy-denied").textContent).toBe("Hub 服务额度已用尽");
+        expect(screen.getByTestId("assistant-error-detail-legacy-denied").textContent).toBe("请兑换额度或切换其他模型提供方。");
     });
 
     it("renders no alert bubble for empty error content", () => {
