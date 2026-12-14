@@ -109,10 +109,12 @@ func redactCredentialText(text string) string {
 		return text
 	}
 	text = redactKnownCredentialValues(text)
-	text = redactHostAdjacentCredential(text)
+	// The labelled rules come first: a labelled credential keeps its label,
+	// and the position rule below must not swallow the label with the value.
 	text = redactLabelledCredential(text, credentialAsciiLabelPattern)
 	text = redactLabelledCredential(text, credentialCJKLabelPattern)
 	text = redactLabelledCredential(text, credentialFlagPattern)
+	text = redactHostAdjacentCredential(text)
 	return text
 }
 
@@ -168,6 +170,17 @@ func redactHostAdjacentCredential(text string) string {
 		groups := credentialHostAdjacentPattern.FindStringSubmatch(match)
 		if len(groups) < 4 || !looksLikeCredentialToken(groups[3]) {
 			return match
+		}
+		token := groups[3]
+		if strings.Contains(token, credentialSecretMask) {
+			// Already masked.
+			return match
+		}
+		// A token that carries its own label keeps the label. The label
+		// rule may not know that shape, but the value still must not
+		// reach the log.
+		if idx := strings.IndexAny(token, "=:"); idx > 0 {
+			return groups[1] + groups[2] + token[:idx+1] + credentialSecretMask
 		}
 		return groups[1] + groups[2] + credentialSecretMask
 	})
