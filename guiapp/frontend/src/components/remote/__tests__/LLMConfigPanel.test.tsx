@@ -1946,7 +1946,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         ]) {
             expect(screen.getByRole('button', { name: label })).toBeTruthy();
         }
-        const grid = screen.getByRole('dialog', { name: 'MaClaw LLM тохиргоо' }).querySelector('.llm-config-provider-grid');
+        const grid = screen.getByRole('dialog', { name: 'Модел үйлчилгээ үзүүлэгчийн удирдлага' }).querySelector('.llm-config-provider-grid');
         expect(grid?.textContent).not.toMatch(/[\u3400-\u9fff]/);
     });
 
