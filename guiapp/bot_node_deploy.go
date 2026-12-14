@@ -42,13 +42,18 @@ const (
 // desktopd is healthy, to register this machine into that Hub's tenant.
 // Access is "private" or "public". Public also needs PublicURL.
 type BotNodeDeployRequest struct {
-	Name                 string `json:"name"`
-	Host                 string `json:"host"`
-	Port                 int    `json:"port"`
-	User                 string `json:"user"`
-	Password             string `json:"password"`
-	CanSudo              bool   `json:"can_sudo"`
-	WithSrv              bool   `json:"with_srv"`
+	Name     string `json:"name"`
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	User     string `json:"user"`
+	Password string `json:"password"`
+	CanSudo  bool   `json:"can_sudo"`
+	WithSrv  bool   `json:"with_srv"`
+	// SrvSource says which MaClawSrv the node serves: "existing" reuses
+	// the one already installed on that machine, "install" puts a new one
+	// there, "none" runs no srv. Empty is auto: probe the machine and
+	// reuse what is already there.
+	SrvSource            string `json:"srv_source"`
 	HubURL               string `json:"hub_url"`
 	Access               string `json:"access"`
 	PublicURL            string `json:"public_url"`
@@ -76,14 +81,18 @@ type BotNodeEnrollRequest struct {
 
 // BotNodeRecord is one private node this GUI asked an agent to install.
 type BotNodeRecord struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	User         string `json:"user"`
-	HostKey      string `json:"host_key,omitempty"`
-	CanSudo      bool   `json:"can_sudo,omitempty"`
-	WithSrv      bool   `json:"with_srv,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Host    string `json:"host"`
+	Port    int    `json:"port"`
+	User    string `json:"user"`
+	HostKey string `json:"host_key,omitempty"`
+	CanSudo bool   `json:"can_sudo,omitempty"`
+	WithSrv bool   `json:"with_srv,omitempty"`
+	// SrvSource is the resolved source: which MaClawSrv this node serves.
+	SrvSource string `json:"srv_source,omitempty"`
+	// SrvVersion is the version of the srv this node reuses, when it reuses one.
+	SrvVersion   string `json:"srv_version,omitempty"`
 	HubURL       string `json:"hub_url,omitempty"`
 	Public       bool   `json:"public,omitempty"`
 	PublicURL    string `json:"public_url,omitempty"`
@@ -346,6 +355,20 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 	}
 	privilege, privErr := chooseBotNodePrivilege(conn, req.CanSudo)
 	hostKey := conn.hostKey
+	// The machine may already run a MaClawSrv. Reusing it is the default:
+	// installing a second one changes a machine behind the user's back.
+	srvSource := botNodeSrvSourceInstall
+	var srvProbe BotNodeSrvProbe
+	if privErr == nil {
+		probe, probeErr := a.probeBotNodeSrvConn(conn, req.Password, privilege)
+		srvProbe = probe
+		resolved, sourceErr := botNodeSrvSourceFor(req.SrvSource, req.WithSrv, probe, probeErr)
+		if sourceErr != nil {
+			conn.Close()
+			return nil, sourceErr
+		}
+		srvSource = resolved
+	}
 	conn.Close()
 	if privErr != nil {
 		return nil, privErr
@@ -363,7 +386,9 @@ func (a *App) DeployBotNode(req BotNodeDeployRequest) (*BotNodeRecord, error) {
 		User:         req.User,
 		HostKey:      hostKey,
 		CanSudo:      req.CanSudo,
-		WithSrv:      req.WithSrv,
+		WithSrv:      srvSource != botNodeSrvSourceNone,
+		SrvSource:    srvSource,
+		SrvVersion:   srvProbe.Version,
 		HubURL:       docHub,
 		Public:       public,
 		PublicURL:    publicURL,
@@ -965,10 +990,13 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 		rec.Host, rec.Port, rec.User, password, desktopNodePrivilegeLine(privilege, "安装"))
 	fmt.Fprintf(&b, "安装文档：%s/docs/botnode\n", rec.HubURL)
 	fmt.Fprintf(&b, "HUB_URL=%s\n", rec.HubURL)
-	if rec.WithSrv {
-		b.WriteString("WITH_SRV=1\n")
-	} else {
+	switch botNodeSrvSourceOf(rec) {
+	case botNodeSrvSourceExisting:
+		b.WriteString("WITH_SRV=existing\n")
+	case botNodeSrvSourceNone:
 		b.WriteString("WITH_SRV=0\n")
+	default:
+		b.WriteString("WITH_SRV=1\n")
 	}
 	if rec.Public {
 		b.WriteString("NODE_ACCESS=public\n")
@@ -982,10 +1010,17 @@ func botNodePrompt(rec BotNodeRecord, password string, privilege desktopNodePriv
 	b.WriteString("注册方式：botnode 用 ENROLL_CODE 向 HUB_URL 这台 Hub 换长期密钥，节点进入发码的那个租户。成功的标志是 /var/lib/maclaw/botnode.json 里有 node_id，并且 hub_url 指向 HUB_URL 这台 Hub。默认端口不同仍是这一台。不要自己调用发码接口。\n")
 	b.WriteString("desktopd 的健康检查还没返回 \"ok\":true 之前，不要写 BOTNODE_ENROLL_CODE，也不要启动 maclaw-botnode。码过期、输错或已经用过就停下来，最后一行写失败原因，不要用旧码反复重试。\n")
 	b.WriteString("状态文件里已经有 node_id 时不要删文件。注册成功后删掉环境里的 BOTNODE_ENROLL_CODE，再重启 botnode。\n")
-	if rec.WithSrv {
-		b.WriteString("这次 WITH_SRV=1：先做第 7 节，等 node_id 出现后再做第 9 节。hub_token 写入 MACLAW_DESKTOP_API_TOKEN 之前不要启动 maclaw-srv。不要把 BOTNODE_SRV_ADDR 写成 off。\n")
-	} else {
+	switch botNodeSrvSourceOf(rec) {
+	case botNodeSrvSourceExisting:
+		b.WriteString("这次 WITH_SRV=existing：这台机器上已经装好 MaClawSrv")
+		if version := strings.TrimSpace(rec.SrvVersion); version != "" {
+			b.WriteString("（" + version + "）")
+		}
+		b.WriteString("，**不要编译、不要安装、不要覆盖它，也不要改写 /etc/maclaw/maclawsrv.env 里的 MACLAW_ADMIN_SECRET 和 MACLAW_TOKEN_SECRET**。第 4 节只编译 desktopd 和 botnode；第 7 节只做核对：env 里必须有 MACLAW_ADMIN_SECRET 和 MACLAW_TOKEN_SECRET，缺了就停下来报失败，不要自己生成新的（那会把 Hub 已经认过的身份换掉）；第 8 节照做，它会把现有的 MACLAW_ADMIN_SECRET 写进 BOTNODE_SRV_ADMIN；第 9 节确认 maclaw-srv 的单元在、已 enable、必要时重启。不要把 BOTNODE_SRV_ADDR 写成 off。\n")
+	case botNodeSrvSourceNone:
 		b.WriteString("这次 WITH_SRV=0：跳过第 7 节和第 9 节，BOTNODE_SRV_ADDR=off。\n")
+	default:
+		b.WriteString("这次 WITH_SRV=1：先做第 7 节，等 node_id 出现后再做第 9 节。hub_token 写入 MACLAW_DESKTOP_API_TOKEN 之前不要启动 maclaw-srv。不要把 BOTNODE_SRV_ADDR 写成 off。\n")
 	}
 	if rec.Public {
 		b.WriteString("公网节点按文档写 DESKTOPD_PUBLIC_URL 和 DESKTOPD_ADVERTISE_HOST，值用上面的 PUBLIC_URL 和 PUBLIC_HOST。不要写 DESKTOPD_INTRANET。18081 仍只监听本机。\n")

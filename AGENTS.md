@@ -9643,6 +9643,33 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
   上一场的请求不再被 ↑ 召回）。
 
+## 节点安装：默认用机器上已经装好的 MaClawSrv (guiapp + hub 手册)
+
+- **默认不是「再装一台」**：用户装的机器常常已经跑着 MaClawSrv。安装弹窗
+  多了一个「这台节点的 MaClawSrv」单选组，默认是「默认：探测到本机已装的
+  MaClawSrv 就用它」（`srv_source=auto`）。后端在部署时真的探测一次
+  （`guiapp/bot_node_srv_source.go` 的 `probeBotNodeSrvConn`）：探到能用的
+  就复用（`existing`），探不到就不装（`none`）——装新的必须用户明说
+  （`install`）。
+- **复用是安全的，因为身份是现成的**：Hub 认节点这台 srv 靠的是
+  `MACLAW_ADMIN_SECRET`。手册第 8 节本来就把 srv env 里的
+  `MACLAW_ADMIN_SECRET` 写进 `BOTNODE_SRV_ADMIN`（`botnode.md`），botnode
+  再把它当 `srv_admin_secret` 上报（`cmd/botnode/main.go:77`、
+  `corelib/edgelink/client.go:116`）。所以复用只要**不重写那份 env**。
+  换一把密钥等于让 Hub 认不出这台节点的服务。
+- **手册要跟着改**：`WITH_SRV` 多了一个取值 `existing`（`botnode.md` 的
+  第 4/7/8/9 节）。`existing` 跳过编译 maclawsrv、跳过第 7 节的写入
+  （只核对两把密钥在不在，缺了就停手，别自己生成）、第 8 节照做、第 9 节
+  只确认单元在。第 4 节和第 8 节的 `case` 都得认这个值，agent 是照着写的。
+- **探测只报「有没有」，不报密钥**：探测结果要显示在界面上，所以脚本只打印
+  布尔值（`has_secret`），密钥一个字节都不回传。
+- **老客户端不受影响**：`srv_source` 为空时按老的 `with_srv` 开关走
+  （`botNodeSrvSourceFor` 的空分支），新字段不会让老界面被静默改行为。
+- **钉子**：`guiapp/bot_node_srv_source_test.go`（auto 复用、没有就不装、
+  显式复用被拒不装、老开关保持原义、提示词带 `WITH_SRV=existing`）与
+  `guiapp/frontend/src/components/pages/__tests__/BotNodeInstall.test.tsx`
+  的「reuses the MaClawSrv already installed on the machine」。
+
 ## MBot 跑在哪台 srv 上：节点归属决定一切 (hub botmgmt + hub httpapi + MaClawSrv)
 
 - **判定只在 srv 上跑，Hub 不做判定**：`POST

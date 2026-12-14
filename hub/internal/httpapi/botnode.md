@@ -90,7 +90,7 @@ docker build -f /opt/maclaw-src/desktopd/image/Dockerfile.v2 --build-arg BASE_IM
 ```sh
 mkdir -p /opt/maclaw-node /var/lib/maclaw/desktopd /var/lib/maclaw/srv /etc/maclaw
 cd /opt/maclaw-src || exit 1
-case "${WITH_SRV}" in 1|0) ;; *) echo "set WITH_SRV=1 or WITH_SRV=0"; exit 1 ;; esac
+case "${WITH_SRV}" in 1|existing|0) ;; *) echo "set WITH_SRV=1, WITH_SRV=existing or WITH_SRV=0"; exit 1 ;; esac
 go_ok() { go version 2>/dev/null | grep -Eq 'go1\.(2[6-9]|[3-9][0-9])'; }
 if ! go_ok; then
   export PATH="/usr/local/go/bin:${PATH}"
@@ -134,6 +134,8 @@ fi
 ```
 
 `GOTOOLCHAIN=local` 让这次编译用刚装上的 Go，不要再从网上下载另一套工具链。模块下不来时，把 `GOPROXY` 改成 `https://proxy.golang.org,direct` 再执行这一节。
+
+`WITH_SRV=existing` 表示这台机器上已经装好 MaClawSrv：这一节只编译 desktopd 和 botnode，**不要编译 maclawsrv，也不要覆盖 `/opt/maclaw-node/maclawsrv`**。已经装好的那台就是这台节点的服务，不要再放一份。
 
 ## 5. 安装 desktopd
 
@@ -308,6 +310,26 @@ desktopd 健康检查通过之后再发注册码。管理员登录的是 `HUB_UR
 
 只安装 desktopd 时跳过这一节。
 
+`WITH_SRV=existing` 时也**不要执行下面的写入**，那会把 Hub 已经认过的身份换掉。这一节只做核对：
+
+```sh
+if [ "${WITH_SRV}" = "existing" ]; then
+  for f in /opt/maclaw-node/maclawsrv /opt/maclaw-node/bin/maclawsrv; do
+    if [ -x "$f" ]; then echo "maclawsrv: $f"; break; fi
+  done
+  admin=$(sed -n 's/^MACLAW_ADMIN_SECRET=//p' /etc/maclaw/maclawsrv.env 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+  token=$(sed -n 's/^MACLAW_TOKEN_SECRET=//p' /etc/maclaw/maclawsrv.env 2>/dev/null | tail -n 1 | tr -d '[:space:]')
+  if [ -z "$admin" ] || [ -z "$token" ]; then
+    echo "maclawsrv.env has no MACLAW_ADMIN_SECRET or MACLAW_TOKEN_SECRET"
+    exit 1
+  fi
+  echo "reusing the installed MaClawSrv"
+  exit 0
+fi
+```
+
+核对不通过就停下来报失败：**不要生成新的密钥**，换一把等于让 Hub 认不出这台节点的服务。令牌（`MACLAW_DESKTOP_API_TOKEN`）缺失不用管，Hub 会自己写进来。
+
 先写出环境。Hub 地址和桌面令牌注册成功后由 Hub 自己写进来（第 9 节），这里先把其余项写好；令牌已有就沿用，没有就先空着，Hub 会补上。srv 可以先启动，Hub 的下发是主动打过来的。文件里已经有管理员密钥、签名密钥或 `MACLAW_DESKTOP_API_TOKEN` 时沿用，不要另生成，也不要清掉令牌。同一项有多行时用最后一行，systemd 也认最后一行；把几行拼在一起会换成另一把钥匙。换了管理员密钥而 botnode 环境里还是旧的，隧道上的管理调用会对不上。
 
 ```sh
@@ -359,11 +381,11 @@ chmod 600 /etc/maclaw/maclawsrv.env
 
 空的 `BOTNODE_SRV_ADDR` 会被当成 `127.0.0.1:18080`。只安装 desktopd 时必须写成 `off`（或 `-`），并且不要写 `BOTNODE_SRV_ADMIN`。
 
-先确认这同一条 shell 里 `WITH_SRV`、`HUB_URL`、`ENROLL_CODE` 已经赋值。不要 echo。下面只写一次 `botnode.env`：`WITH_SRV=1` 带上 MaClawSrv，否则 `BOTNODE_SRV_ADDR=off`。不要再写第二份把前一份盖掉。
+先确认这同一条 shell 里 `WITH_SRV`、`HUB_URL`、`ENROLL_CODE` 已经赋值。不要 echo。下面只写一次 `botnode.env`：`WITH_SRV=1` 装新的 MaClawSrv，`WITH_SRV=existing` 用机器上已经装好的那台，否则 `BOTNODE_SRV_ADDR=off`。不要再写第二份把前一份盖掉。
 
 ```sh
 umask 077
-case "${WITH_SRV}" in 1|0) ;; *) echo "set WITH_SRV=1 or WITH_SRV=0"; exit 1 ;; esac
+case "${WITH_SRV}" in 1|existing|0) ;; *) echo "set WITH_SRV=1, WITH_SRV=existing or WITH_SRV=0"; exit 1 ;; esac
 HUB_URL=$(printf '%s' "$HUB_URL" | tr -d '[:space:]')
 ENROLL_CODE=$(printf '%s' "$ENROLL_CODE" | tr -d '[:space:]')
 DESKTOPD_TOKEN=
@@ -374,7 +396,7 @@ if [ -z "$HUB_URL" ] || [ -z "$ENROLL_CODE" ] || [ -z "$DESKTOPD_TOKEN" ]; then
   echo "HUB_URL, ENROLL_CODE, or DESKTOPD_TOKEN is empty"
   exit 1
 fi
-if [ "$WITH_SRV" = "1" ]; then
+if [ "$WITH_SRV" = "1" ] || [ "$WITH_SRV" = "existing" ]; then
   MACLAW_ADMIN_SECRET=
   if [ -f /etc/maclaw/maclawsrv.env ]; then
     MACLAW_ADMIN_SECRET=$(sed -n 's/^MACLAW_ADMIN_SECRET=//p' /etc/maclaw/maclawsrv.env | tail -n 1 | tr -d '[:space:]')
@@ -458,7 +480,7 @@ done
 
 ## 9. 启动 MaClawSrv，让 Hub 把地址和令牌写进来
 
-只安装 desktopd 时跳过这一节。
+只安装 desktopd 时跳过这一节。`WITH_SRV=existing` 时**不要重写 `/etc/maclaw/maclawsrv.env`**（第 7 节的密钥必须原样留着），只确认 `maclaw-srv` 的单元在、已 enable，必要时重启它。
 
 注册成功后 Hub 已经拿到了这台 srv 的 Hub 地址和桌面令牌。srv 起来之后，隧道建立时 Hub 会主动把这两项写进 `/etc/maclaw/maclawsrv.env`；srv 收到后立刻生效，不必再重启。管理台的「系统设置 → maclawsrv 接入」里能看到这台 srv 的下发状态和失败原因。
 
