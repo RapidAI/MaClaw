@@ -205,6 +205,8 @@
 
 ### 9.1 P1 远程命令结果分类：设计 / 桌面端 / Hub 三方对齐（代码·安全姿态）
 
+对照表文档：`docs/design/remote-command-outcome-taxonomy-zh.md`。**P1-1（共享分类）与 P1-3（防回归）已落地；P1-2（Hub 侧收窄"结果未定"）仍待安全评审放行**——Hub 端保持今天的保守口径，桌面端分类不变。
+
 #### 9.1.1 现状与证据
 
 两端其实用**同一个等待实现**，但读法不同，于是同一物理事件在两侧得到不同判定：
@@ -433,6 +435,21 @@
 - P1 的实现**必须**在安全评审之后；本节只交付对照表、论证与测试设计。
 - P2 不得顺手动一次性家族契约或 C1 的形状。
 - P3 三项**分别立项、分别验收**：不得因为"都是故障"合并成一张工单，也不得用其中一项的结论代替另一项。
+
+### 9.5 实施状态（2026-12-14 落地轮）
+
+| 项 | 状态 | 交付物 |
+|---|---|---|
+| P1-1 共享分类 | ✅ 已落地 | `corelib/remote/ssh_outcome.go`（`ClassifySSHWaitOutcome` + 四类结果码）；桌面端 `trustedSSHWaitResult` 与 Hub 端 `hostSSHWaitOutcomeCode` 都改为读它，notice 解析不再各写一份 |
+| P1-3 防回归 | ✅ 已落地 | `corelib/remote/ssh_outcome_test.go`（四个物理事件 + 负向红线断言）、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`（Hub 端保守口径钉住）、`guiapp/semantic_ssh_outcome_taxonomy_test.go`（桌面端分类与模型可见文字分开） |
+| P1-2 Hub 侧收窄 | ⛔ **未落地（按计划卡在安全评审）** | 改动与论证已写在 `docs/design/remote-command-outcome-taxonomy-zh.md` §4；评审签字后按该节执行，负向断言必须保持红 |
+| P2-1/P2-2 跨表面继承 | ✅ 已落地 | 退休事实随表面继承（`inheritRetiredFacts`），并记住每条退休记录的**所属 scope**（`retiredScopes`）；跨表面后"结果未定"的持有仍然成立，已结算的会话家族读作"可继续"而不是"本轮授权已用尽" |
+| P2-3 计划侧留位 | ⏳ 随 C1 | 在当前计划下开受管续接波次需要该选择仍在已发布的计划里，属统一 action 化（`action=resume`）的范畴；本轮不硬改计划结构 |
+| P3-1③ 502 文案分离 | ⏳ 未做（需 hub 部署侧先给根因） | 桌面端现状文案仍是"MaClawSrv 不可达"；归因文案要在 hub 侧确认是反代未响应还是后端崩溃之后再写，否则只是换一种猜测 |
+| P3-2 LLM 上游 | ⏳ 未做（文件所有权冲突） | 错误码与预算分级落在并行会话正在改的 LLM 传输文件里（`corelib/agent/llm_retry_status.go`、`corelib/llm/user_facing_http_error.go`），本轮不并行改同一文件 |
+| P3-3 凭据与认证失败 | ✅ 桌面端部分已落地 | `guiapp/credential_redaction.go`：口令按标签与**按值**两种形状脱敏，轨迹写盘前统一脱敏（诊断包会外发），回合日志同样脱敏；`trusted_ssh_auth_failed` 独立错误码与文案，认证失败不再读作"工具不可用"。凭据托管入口与轮换仍待运维侧确认 |
+
+新增回归用例：`guiapp/semantic_ssh_outcome_taxonomy_test.go`、`guiapp/semantic_ssh_succession_test.go`、`guiapp/credential_redaction_test.go`、`corelib/remote/ssh_outcome_test.go`、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`。
 
 ## 附录 1：本次变更集（A2 评审输入）
 
