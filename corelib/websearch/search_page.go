@@ -43,6 +43,50 @@ func BingSearchURL(query string, maxResults int) (string, error) {
 	})
 }
 
+// BingIntlSearchURL builds Bing's international search page URL.
+//
+// The plain cn.bing.com entry answers a visitor outside China with the
+// China edition: the request is redirected to www.bing.com and served as
+// /search?…&mkt=zh-CN, and that page says 「没有与此相关的结果」 for every
+// query. Measured 2026-12-14 on the hub3 node (exit IP outside China): the
+// plain entry gave the empty China edition 3 times out of 3, while the same
+// query reported 399,000 results on the global index. The international
+// entry serves that global index from any exit IP: the same node read 10
+// result blocks from it.
+func BingIntlSearchURL(query string, maxResults int) (string, error) {
+	q, err := SearchPageQuery(query)
+	if err != nil {
+		return "", err
+	}
+	return appendSearchURLQuery(defaultBingSearchURL, url.Values{
+		"q":        {q},
+		"count":    {fmt.Sprintf("%d", searchPageResultCount(maxResults))},
+		"ensearch": {"1"},
+	})
+}
+
+// BingPageNeedsInternationalRetry reports whether a Bing page must be asked
+// again from the international entry.
+//
+// A page that carries no result block at all is not an empty result set: it
+// is the China edition's answer to a visitor outside China, and the parser
+// reads nothing from it while the global index of the same query has
+// results. Measured 2026-12-14 on the hub3 node: the plain entry answered
+// 「没有与此相关的结果」 — no result block — for every query, and the
+// international entry answered the same queries with 10 result blocks.
+func BingPageNeedsInternationalRetry(page string) bool {
+	return !strings.Contains(page, `class="b_algo"`)
+}
+
+// BingPageSaysNoResults reports whether a Bing page says outright that it has
+// no result for the query. The China edition answers every query this way
+// from an exit outside China, and that is an answer, not a page the parser
+// could not read: reporting it as a layout change would send the reader to
+// fix markup that is fine.
+func BingPageSaysNoResults(page string) bool {
+	return strings.Contains(page, `class="b_no"`)
+}
+
 // BaiduSearchURL builds the Baidu HTML search page URL.
 func BaiduSearchURL(query string, maxResults int) (string, error) {
 	q, err := SearchPageQuery(query)

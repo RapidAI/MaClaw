@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -85,7 +86,11 @@ type desktopSearchRun struct {
 	// asked lists the engines that were asked, with where each ran, so a
 	// search that found nothing names what was actually tried.
 	asked   []string
-	wakeErr error
+	// blockedWhere names where a security check answered: the desktop's
+	// network or the runtime. A block on the runtime is not a block on the
+	// person's own network.
+	blockedWhere string
+	wakeErr      error
 }
 
 // desktopSearch runs the owner's configured engines in order. The free HTML
@@ -129,7 +134,24 @@ func desktopSearch(ctx context.Context, tenantID, userID, query string) (string,
 		return "", fmt.Errorf("search failed on %s: %w", source, run.lastErr)
 	}
 	if run.blocked {
-		return fmt.Sprintf("Search %q was blocked by %s's security check on this desktop's network (HTTP %d). The engine answered with a check page, not with results.", run.query, run.engineName, run.status), nil
+		// The check page came from one place: the desktop's network or the
+		// runtime. Naming the wrong one sends the person to fix a route
+		// that was never the one that answered.
+		where := run.blockedWhere
+		if where == "" {
+			where = desktopNetworkWhere
+		}
+		// The engines that were asked are named too: a blocked engine is
+		// only half of what happened, and the reader has to know whether
+		// another engine had its turn.
+		asked := ""
+		if len(run.asked) > 1 {
+			asked = fmt.Sprintf(" Asked: %s.", run.askedText())
+		}
+		if run.status > 0 {
+			return fmt.Sprintf("Search %q was blocked by %s's security check on %s (HTTP %d). The engine answered with a check page, not with results.%s", run.query, run.engineName, where, run.status, asked), nil
+		}
+		return fmt.Sprintf("Search %q was blocked by %s's security check on %s. The engine answered with a check page, not with results.%s", run.query, run.engineName, where, asked), nil
 	}
 	if run.drift {
 		return fmt.Sprintf("Search %q reached %s on this desktop's network (HTTP %d), but no result could be read from the page it returned. The engine's page layout changed, so this search cannot answer the question.", run.query, run.engineName, run.status), nil
@@ -187,6 +209,9 @@ func (r *desktopSearchRun) record(engine desktopSearchEngine, attempt desktopSea
 		r.blocked = true
 		if r.engineName == "" {
 			r.engineName = engine.name
+		}
+		if r.blockedWhere == "" {
+			r.blockedWhere = where
 		}
 		return "", false
 	case attempt.drift:
@@ -290,6 +315,13 @@ func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string
 	if engine.runtimeFetch {
 		hits, err := desktopRuntimeSearch(ctx, query, engine)
 		if err != nil {
+			if errors.Is(err, websearch.ErrSearchPageBlocked) {
+				// The engine answered with a security check, not with
+				// results. It did not answer, so the run goes on with the
+				// next engine instead of failing the whole search on one
+				// blocked page.
+				return desktopSearchAttempt{blocked: true, where: desktopRuntimeWhere}
+			}
 			return desktopSearchAttempt{err: err, where: desktopRuntimeWhere}
 		}
 		return desktopSearchAttempt{hits: hits, source: desktopRuntimeSource(engine.name), where: desktopRuntimeWhere}
@@ -318,12 +350,49 @@ func desktopSearchWithEngine(ctx context.Context, tenantID, userID, query string
 		return desktopSearchAttempt{status: status, blocked: true, source: desktopNetworkWhere, where: desktopNetworkWhere}
 	}
 	hits := desktopParseSearchPage(engine.id, body)
+	if len(hits) == 0 && engine.id == "bing_cn" && websearch.BingPageNeedsInternationalRetry(body) {
+		// cn.bing.com answers a visitor outside China with the China
+		// edition, which carries no result block for the query, so the
+		// engine would report "no results" where the global index has
+		// results. The international entry serves that index from here.
+		if intlHits, ok := desktopSearchBingInternational(ctx, tenantID, userID, query); ok {
+			return desktopSearchAttempt{hits: intlHits, status: status, source: desktopNetworkWhere, where: desktopNetworkWhere}
+		}
+	}
+	if len(hits) == 0 && engine.id == "bing_cn" && websearch.BingPageSaysNoResults(body) {
+		// The engine answered that it has nothing for this query. That is
+		// an empty result set, not a page the parser could not read, so
+		// the run goes on to the next engine instead of reporting a
+		// layout change.
+		return desktopSearchAttempt{status: status, source: desktopNetworkWhere, where: desktopNetworkWhere}
+	}
 	if len(hits) == 0 && desktopSearchPageHasResults(engine.id, body) {
 		// The page carried a result section, but no result could be read
 		// from it. The engine's markup moved; the search did not run.
 		return desktopSearchAttempt{status: status, drift: true, source: desktopNetworkWhere, where: desktopNetworkWhere}
 	}
 	return desktopSearchAttempt{hits: hits, status: status, source: desktopNetworkWhere, where: desktopNetworkWhere}
+}
+
+// desktopSearchBingInternational refetches one Bing query from Bing's
+// international entry through the desktop's network. The plain entry
+// answers a visitor outside China with the China edition, which carries no
+// result block, so the engine would report "no results" where the global
+// index has results.
+func desktopSearchBingInternational(ctx context.Context, tenantID, userID, query string) ([]desktop.SearchHit, bool) {
+	link, err := websearch.BingIntlSearchURL(query, desktopSearchMaxResults)
+	if err != nil {
+		return nil, false
+	}
+	body, _, _, err := desktopContainerHTTP(ctx, tenantID, userID, link)
+	if err != nil {
+		return nil, false
+	}
+	hits := desktopParseSearchPage("bing_cn", body)
+	if len(hits) == 0 {
+		return nil, false
+	}
+	return hits, true
 }
 
 // desktopSearchPageURL is the HTML search page of one free engine. It is the

@@ -1939,6 +1939,30 @@ func searchBingDirectWithBaseURL(ctx context.Context, query string, maxResults i
 	if err != nil {
 		return nil, err
 	}
+	results := parseBingResults(html, maxResults)
+	// The plain entry answers an overseas visitor with a page the parser
+	// cannot read. The international entry renders the same results there, so
+	// the engine answers instead of reporting an empty result set.
+	if len(results) == 0 && baseURL == defaultBingSearchURL && BingPageNeedsInternationalRetry(html) {
+		if intlResults, intlErr := searchBingInternational(ctx, query, maxResults); intlErr == nil && len(intlResults) > 0 {
+			return intlResults, nil
+		}
+	}
+	return results, nil
+}
+
+// searchBingInternational fetches one query from Bing's international entry.
+// It is the second try of the plain entry, which an overseas visitor gets
+// without server-rendered results.
+func searchBingInternational(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
+	searchURL, err := BingIntlSearchURL(query, maxResults)
+	if err != nil {
+		return nil, err
+	}
+	html, err := fetchRawHTMLWithChain(ctx, searchURL, nil)
+	if err != nil {
+		return nil, err
+	}
 	return parseBingResults(html, maxResults), nil
 }
 
