@@ -2,10 +2,16 @@ package websearch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 )
+
+// ErrSearchPageBlocked is a search page that answered with a security check
+// instead of results. The engine did not answer: the caller goes on with the
+// next engine instead of treating one blocked page as a failed search.
+var ErrSearchPageBlocked = errors.New("the engine answered with a security check instead of results")
 
 // Baidu answers a desktop agent with a security check page: the result page
 // itself comes back as 百度安全验证, with no result in it. Its old mobile
@@ -66,7 +72,10 @@ func searchBaiduMobilePage(ctx context.Context, query string, maxResults int, ba
 	}
 	results := parseBaiduResults(html, maxResults)
 	if len(results) == 0 {
-		return nil, fmt.Errorf("Baidu returned no parseable results (possibly captcha page)")
+		// The page answered with a security check, not with results. The
+		// engine did not answer, so the caller goes on with the next engine
+		// instead of failing the whole search on one blocked page.
+		return nil, fmt.Errorf("%w: Baidu returned no parseable results (possibly captcha page)", ErrSearchPageBlocked)
 	}
 	return results, nil
 }
