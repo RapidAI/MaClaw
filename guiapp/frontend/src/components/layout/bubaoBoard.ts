@@ -10,6 +10,8 @@ import type { StewardFile } from "./bubaoSteward";
 export interface BubaoCatalogTask {
     name?: string;
     project_path?: string;
+    /** 这件活实际跑在哪个目录 —— 它所属的项目就是那个目录的名字。 */
+    working_dir?: string;
     status?: string;
     has_output?: boolean;
     active_workflow?: { status?: string; phase?: string; pending_review?: boolean } | null;

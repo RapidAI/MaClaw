@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DesktopEnvPanel } from '../DesktopEnvPanel';
 
@@ -52,11 +52,126 @@ describe('desktop environment panel', () => {
         await waitFor(() => expect((hub as HTMLInputElement).value).toBe('https://connected.example'));
         const account = screen.getByTestId('desktop-env-account');
         await waitFor(() => expect((account as HTMLInputElement).value).toBe('alice@example.com'));
+        expect(account.closest('label')?.textContent || '').toContain('邮箱或手机号');
         /* The enrollment code is not needed for the hub this GUI is
-         * registered with. */
+         * registered with. A computer that is not registered yet has
+         * nothing to cancel. */
         expect(screen.queryByTestId('desktop-env-code')).toBeNull();
+        expect(screen.queryByTestId('desktop-env-unregister')).toBeNull();
         fireEvent.click(screen.getByTestId('desktop-env-register'));
         await waitFor(() => expect(appMock().RegisterDesktopEnv).toHaveBeenCalledWith('https://connected.example', 'alice@example.com', ['macos']));
+        await waitFor(() => expect(screen.queryByTestId('desktop-env-register')).toBeNull());
+        expect(screen.getByTestId('desktop-env-unregister')).toBeTruthy();
+    });
+
+    it('keeps a cleared account and hub when the status poll returns', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        try {
+            render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+            const account = await screen.findByTestId('desktop-env-account');
+            const hub = screen.getByTestId('desktop-env-hub');
+            await waitFor(() => expect((account as HTMLInputElement).value).toBe('alice@example.com'));
+            await waitFor(() => expect((hub as HTMLInputElement).value).toBe('https://connected.example'));
+            fireEvent.change(account, { target: { value: '' } });
+            fireEvent.change(hub, { target: { value: '' } });
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(3000);
+            });
+            expect((account as HTMLInputElement).value).toBe('');
+            expect((hub as HTMLInputElement).value).toBe('');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('fills the account once the signed-in address arrives', async () => {
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        try {
+            appMock().GetDesktopEnvStatus.mockResolvedValueOnce({
+                enabled: false,
+                status: 'offline',
+                hub_url: 'https://connected.example',
+                default_hub: 'https://connected.example',
+                mode: 'queue',
+            });
+            render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+            const account = await screen.findByTestId('desktop-env-account');
+            await waitFor(() => expect((account as HTMLInputElement).value).toBe(''));
+            await act(async () => {
+                await vi.advanceTimersByTimeAsync(3000);
+            });
+            await waitFor(() => expect((account as HTMLInputElement).value).toBe('alice@example.com'));
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('drops a slow status that returns after a newer one', async () => {
+        let resolveOld: (value: unknown) => void = () => undefined;
+        const old = new Promise((resolve) => { resolveOld = resolve; });
+        appMock().GetDesktopEnvStatus.mockReturnValueOnce(old).mockResolvedValue({
+            enabled: false,
+            status: 'offline',
+            hub_url: 'https://connected.example',
+            default_hub: 'https://connected.example',
+            account: 'alice@example.com',
+            verify_required: true,
+            verify_sent_to: 'a***@example.com',
+            mode: 'queue',
+        });
+        vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+        try {
+            render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+            await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+            expect((await screen.findByTestId('desktop-env-verify-sent-to')).textContent).toContain('a***@example.com');
+            await act(async () => {
+                resolveOld({
+                    enabled: false,
+                    status: 'offline',
+                    hub_url: 'https://old.example',
+                    default_hub: 'https://old.example',
+                    account: 'old@example.com',
+                    mode: 'queue',
+                });
+                await Promise.resolve();
+            });
+            expect(screen.getByTestId('desktop-env-verify-sent-to').textContent).toContain('a***@example.com');
+            expect((screen.getByTestId('desktop-env-hub') as HTMLInputElement).value).toBe('https://connected.example');
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('does not ask for an enrollment code before the hub is known', () => {
+        appMock().GetDesktopEnvStatus.mockReturnValue(new Promise(() => undefined));
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        expect(screen.queryByTestId('desktop-env-code')).toBeNull();
+    });
+
+    it('treats a cleared hub as this GUI hub', async () => {
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        const hub = await screen.findByTestId('desktop-env-hub');
+        await waitFor(() => expect((hub as HTMLInputElement).value).toBe('https://connected.example'));
+        fireEvent.change(hub, { target: { value: '' } });
+        expect(screen.queryByTestId('desktop-env-code')).toBeNull();
+        fireEvent.click(screen.getByTestId('desktop-env-register'));
+        await waitFor(() => expect(appMock().RegisterDesktopEnv).toHaveBeenCalledWith('', 'alice@example.com', ['macos']));
+    });
+
+    it('treats the default port as this GUI hub', async () => {
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        const hub = await screen.findByTestId('desktop-env-hub');
+        await waitFor(() => expect((hub as HTMLInputElement).value).toBe('https://connected.example'));
+        fireEvent.change(hub, { target: { value: 'https://connected.example:8443' } });
+        expect(await screen.findByTestId('desktop-env-code')).toBeTruthy();
+        fireEvent.change(hub, { target: { value: 'https://Connected.example:443/' } });
+        expect(screen.queryByTestId('desktop-env-code')).toBeNull();
+        fireEvent.click(screen.getByTestId('desktop-env-register'));
+        await waitFor(() => expect(appMock().RegisterDesktopEnv).toHaveBeenCalledWith(
+            'https://Connected.example:443/',
+            'alice@example.com',
+            ['macos'],
+        ));
     });
 
     it('asks for an enrollment code only on another hub', async () => {
@@ -88,6 +203,60 @@ describe('desktop environment panel', () => {
         await waitFor(() => expect(appMock().VerifyDesktopEnvRegistration).toHaveBeenCalledWith('123456'));
     });
 
+    it('says the previous registration is still on the hub', async () => {
+        appMock().GetDesktopEnvStatus.mockResolvedValue({
+            enabled: true,
+            status: 'online',
+            hub_url: 'https://connected.example',
+            default_hub: 'https://connected.example',
+            account: 'alice@example.com',
+            error: 'the previous registration of this computer is still on the hub',
+            mode: 'queue',
+        });
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        expect((await screen.findByTestId('desktop-env-error')).textContent).toContain('这台电脑上一次的注册还留在 Hub 上。');
+        expect(screen.getByTestId('desktop-env-unregister')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-env-register')).toBeNull();
+    });
+
+    it('translates a queued session and keeps the reason on the note', async () => {
+        appMock().GetDesktopEnvStatus.mockResolvedValue({
+            enabled: true,
+            status: 'online',
+            mode: 'queue',
+            attach_mode: 'queued',
+            session_user: 'console',
+            session_id: '1',
+            queue_reason: 'interactive session is already held; this edition will not launch another',
+            gap: 'interactive session is already held; this edition will not launch another',
+        });
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        const session = await screen.findByTestId('desktop-env-session');
+        expect(session.textContent).toContain('排队中');
+        expect(session.textContent).not.toContain('interactive session');
+        expect(screen.getByTestId('desktop-env-gap').textContent).toContain('不会再开一个');
+    });
+
+    it('keeps the verification code when registration fails', async () => {
+        appMock().GetDesktopEnvStatus.mockResolvedValue({
+            enabled: false,
+            status: 'offline',
+            hub_url: 'https://connected.example',
+            default_hub: 'https://connected.example',
+            account: 'alice@example.com',
+            verify_required: true,
+            verify_sent_to: 'a***@example.com',
+            mode: 'queue',
+        });
+        appMock().VerifyDesktopEnvRegistration.mockRejectedValueOnce(new Error('the hub refused this registration'));
+        render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
+        const input = await screen.findByTestId('desktop-env-verify-code');
+        fireEvent.change(input, { target: { value: '123456' } });
+        fireEvent.click(screen.getByTestId('desktop-env-verify-submit'));
+        await waitFor(() => expect(screen.getByTestId('desktop-env-error')).toBeTruthy());
+        expect((screen.getByTestId('desktop-env-verify-code') as HTMLInputElement).value).toBe('123456');
+    });
+
     it('offers the iOS Simulator only on a Mac with a booted simulator', async () => {
         appMock().GetDesktopEnvStatus.mockResolvedValue({
             enabled: false,
@@ -103,16 +272,18 @@ describe('desktop environment panel', () => {
         expect((picker as HTMLInputElement).disabled).toBe(true);
     });
 
-    it('shows why the iOS Simulator target is unavailable', async () => {
+    it('does not list an iOS Simulator fault on a computer that is not a Mac', async () => {
         appMock().GetDesktopEnvStatus.mockResolvedValue({
             enabled: true,
             status: 'online',
+            os: 'windows',
             mode: 'queue',
             simulator_ok: false,
             simulator_reason: 'iOS Simulator is only available on macOS',
         });
         render(<DesktopEnvPanel lang="zh" onBack={() => undefined} />);
-        expect((await screen.findByTestId('desktop-env-simulator')).textContent || '').toContain('iOS 模拟器只在 macOS 上可用');
+        expect(await screen.findByTestId('desktop-env-connection')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-env-simulator')).toBeNull();
     });
 
     it('shows the missing tools hint without calling simctl', async () => {
@@ -146,7 +317,7 @@ describe('desktop environment panel', () => {
             account: 'alice',
             devices: [
                 { device: 'macos', node_id: 'node-1', name: 'MyMac', online: true },
-                { device: 'ios_simulator', node_id: 'node-2', name: 'MyMac · iOS 模拟器', online: true },
+                { device: 'ios_simulator', node_id: 'node-2', name: 'MyMac · iOS 模拟器', online: false },
             ],
             mode: 'queue',
         });
@@ -154,6 +325,9 @@ describe('desktop environment panel', () => {
         const list = await screen.findByTestId('desktop-env-devices');
         expect(list.textContent || '').toContain('MyMac');
         expect(list.textContent || '').toContain('iOS 模拟器');
+        expect(screen.getByTestId('desktop-env-connection').textContent).toContain('在线');
+        expect(screen.getByTestId('desktop-env-device-macos').textContent).toContain('在线');
+        expect(screen.getByTestId('desktop-env-device-ios_simulator').textContent).toContain('离线');
         fireEvent.click(screen.getByTestId('desktop-env-unregister'));
         await waitFor(() => expect(appMock().SetDesktopEnvEnabled).toHaveBeenCalledWith(false, 'https://connected.example', ''));
     });

@@ -132,6 +132,38 @@ func TestSayUnfetchedResultSkipsWhenTranscriptAlreadyHasTheRun(t *testing.T) {
 	}
 }
 
+// A delegated worker run must never be said into the worker's human chat
+// (hub3 2026-12-13: Bot 3's Iron Dawn result leaked / hit WORKER_SAY).
+func TestSayUnfetchedResultSkipsDelegatedWorkerRun(t *testing.T) {
+	settings := &memSettings{}
+	seedRecord(t, settings, "t", record{
+		Bots: []Bot{
+			{ID: "bot_a", Name: "a", InstanceID: "i_a", OwnerUserID: "alice"},
+			{ID: "bot_b", Name: "b", InstanceID: "i_b", OwnerUserID: "alice"},
+		},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		CrossNotes: []BotCrossNote{{
+			ID: "note_del", Owner: "alice", From: "bot_a", Target: "bot_b", Kind: "delegate",
+			Text: "测一局", RunID: "run_del", CreatedAt: time.Now().UTC().Format(time.RFC3339),
+		}},
+	})
+	svc := NewService(settings)
+	if svc.desktopAdmits == nil {
+		svc.desktopAdmits = map[string]*desktopAdmitState{}
+	}
+	admitFinished(svc, "alice", "bot_b", "run_del")
+	svc.sayUnfetchedResultLater("t", "alice", "bot_b", "run_del", Reply{SendToUser: "只做完了一部分，还没有完成。"})
+	waitForCondition(t, "delegated admit settled without a say", func() bool {
+		svc.mu.Lock()
+		_, stillThere := svc.desktopAdmits[desktopAdmitKey("t", "alice", "bot_b", "run_del")]
+		svc.mu.Unlock()
+		return !stillThere
+	})
+	if says := crossSayTexts(t, settings); len(says) != 0 {
+		t.Fatalf("delegated result was said to the person: %#v", says)
+	}
+}
+
 // The control case: no transcript row carries the run, so the safeguard say
 // still fires and settles the admit.
 func TestSayUnfetchedResultStillSaysWhenTranscriptLacksTheRun(t *testing.T) {

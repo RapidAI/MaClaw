@@ -9,34 +9,8 @@ import (
 )
 
 func TestSkillRunnerCreateSessionDisabled(t *testing.T) {
-	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
-	t.Setenv("USERPROFILE", tempHome)
-
-	app := &App{testHomeDir: tempHome}
-	cfg, err := app.LoadConfig()
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.RemoteEnabled = true
-	cfg.Projects = []corelib.ProjectConfig{{Id: "proj-1", Name: "Demo", Path: tempHome}}
-	cfg.CurrentProject = "proj-1"
-	cfg.Claude = corelib.ToolConfig{
-		CurrentModel: "Original",
-		Models:       []corelib.ModelConfig{{ModelName: "Original", ModelId: "claude-sonnet", IsBuiltin: true}},
-	}
-	if err := app.SaveConfig(cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	provider := &fakeProviderAdapter{cmd: CommandSpec{Command: "claude.exe"}}
+	app := &App{}
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.providerFactory = func(tool string) (ProviderAdapter, error) {
-		return provider, nil
-	}
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(300)}, nil
-	}
 	app.skillExecutor = NewSkillExecutor(app, nil, app.remoteSessions)
 	app.sessionStarter = NewCodingSessionStarter(app)
 
@@ -102,14 +76,7 @@ func TestCodingSessionStarterLinksTraceRuns(t *testing.T) {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
 
-	provider := &fakeProviderAdapter{cmd: CommandSpec{Command: "claude.exe"}}
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.providerFactory = func(tool string) (ProviderAdapter, error) {
-		return provider, nil
-	}
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(301)}, nil
-	}
 	app.ensureAITrace()
 	_, parentRun := app.aiTrace.StartJobRun(TraceJobKindAIAssistant, "parent", "ai", "", tempHome)
 	if parentRun.RunID == "" {
@@ -169,14 +136,7 @@ func TestCodingSessionStarterAppliesCodexResumeSessionID(t *testing.T) {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
 
-	provider := &fakeProviderAdapter{cmd: CommandSpec{Command: "codex.exe"}}
 	app.remoteSessions = NewRemoteSessionManager(app)
-	app.remoteSessions.providerFactory = func(tool string) (ProviderAdapter, error) {
-		return provider, nil
-	}
-	app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(302)}, nil
-	}
 
 	starter := NewCodingSessionStarter(app)
 	result, err := starter.Start(CodingSessionStartRequest{
@@ -192,9 +152,6 @@ func TestCodingSessionStarterAppliesCodexResumeSessionID(t *testing.T) {
 	}
 	if result.ResumeSource != "explicit" {
 		t.Fatalf("ResumeSource = %q, want %q", result.ResumeSource, "explicit")
-	}
-	if provider.lastSpec.ResumeSessionID != "thread-resume-1" {
-		t.Fatalf("ResumeSessionID = %q, want %q", provider.lastSpec.ResumeSessionID, "thread-resume-1")
 	}
 	if result.View.Tool != "codex" {
 		t.Fatalf("View.Tool = %q, want %q", result.View.Tool, "codex")

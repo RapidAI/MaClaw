@@ -13,6 +13,11 @@ const (
 	LLMRoleBackground  = "background"
 	LLMRoleComputerUse = "computer_use"
 	LLMRoleGrounder    = "grounder"
+	// LLMRoleDecision is the model that decides what a message means. It
+	// is separate from the foreground role: the conversation model is
+	// chosen for how it answers, the decision model for how fast it
+	// answers a fixed question.
+	LLMRoleDecision = "decision"
 )
 
 // OfficialHubLLMProviderName is the MaClaw official row Hub writes into
@@ -39,7 +44,7 @@ var ErrGrounderUnused = fmt.Errorf("no grounding model is configured")
 func ResolveLLMRole(cfg corelib.AppConfig, role string) (corelib.MaclawLLMConfig, error) {
 	role = strings.ToLower(strings.TrimSpace(role))
 	switch role {
-	case LLMRoleForeground, LLMRoleBackground, LLMRoleComputerUse, LLMRoleGrounder, "":
+	case LLMRoleForeground, LLMRoleBackground, LLMRoleComputerUse, LLMRoleGrounder, LLMRoleDecision, "":
 	default:
 		return corelib.MaclawLLMConfig{}, fmt.Errorf("unknown LLM role %q", role)
 	}
@@ -94,6 +99,20 @@ func resolveServiceBotRole(cfg corelib.AppConfig, role string) (corelib.MaclawLL
 		if role == LLMRoleGrounder {
 			return corelib.MaclawLLMConfig{}, ErrGrounderUnused
 		}
+		// A decision pin that cannot be resolved must not take the
+		// decision path down: the decision follows the foreground role,
+		// which is where it ran before the role existed.
+		if role == LLMRoleDecision {
+			return ResolveLLMRole(cfg, LLMRoleForeground)
+		}
+	}
+	if role == LLMRoleDecision {
+		// An unset decision follows the foreground role, and the foreground
+		// role is resolved the way every other caller resolves it: the
+		// owner's own pin first, the service after it. The decision is
+		// asked on every message, so it cannot be left on the flat current
+		// provider while the conversation runs elsewhere.
+		return ResolveLLMRole(cfg, LLMRoleForeground)
 	}
 	if role == LLMRoleGrounder && mode != corelib.MaclawHubBotRoleInherit {
 		return corelib.MaclawLLMConfig{}, ErrGrounderUnused
@@ -128,6 +147,8 @@ func hubBotRole(roles corelib.MaclawHubBotRoles, role string) corelib.MaclawHubB
 		return roles.ComputerUse
 	case LLMRoleGrounder:
 		return roles.Grounder
+	case LLMRoleDecision:
+		return roles.Decision
 	default:
 		return roles.Foreground
 	}
@@ -144,6 +165,8 @@ func profileRoleAssignment(profiles *corelib.MaclawLLMProfiles, role string) cor
 		return profiles.ComputerUse
 	case LLMRoleGrounder:
 		return profiles.Grounder
+	case LLMRoleDecision:
+		return profiles.Decision
 	default:
 		return profiles.Foreground
 	}

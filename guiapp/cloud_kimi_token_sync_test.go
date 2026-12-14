@@ -77,6 +77,41 @@ func TestFindKimiCodeProviderPrefersUsableLogin(t *testing.T) {
 	}
 }
 
+func TestCloudKimiTokenSyncSkipsHubWhenThereIsNoLogin(t *testing.T) {
+	resetCloudKimiTokenSyncForTest()
+	t.Cleanup(resetCloudKimiTokenSyncForTest)
+	hits := 0
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer hub.Close()
+	listed := 0
+	originalList := cloudKimiListAgents
+	cloudKimiListAgents = func(*App) (CloudAgentList, error) {
+		listed++
+		return CloudAgentList{}, nil
+	}
+	t.Cleanup(func() { cloudKimiListAgents = originalList })
+
+	app := &App{testHomeDir: t.TempDir()}
+	if err := app.SaveConfig(corelib.AppConfig{
+		PetEnabled:               false,
+		RemoteHubURL:             hub.URL,
+		RemoteViewerToken:        "viewer-token",
+		MaclawLLMCurrentProvider: "OpenAI",
+		MaclawLLMProviders: []corelib.MaclawLLMProvider{{
+			Name: "OpenAI", URL: "https://api.openai.com/v1", Model: "gpt-4o",
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	app.syncCloudKimiToken()
+	if listed != 0 || hits != 0 {
+		t.Fatalf("listed=%d hubHits=%d, want no Hub call without a Kimi login", listed, hits)
+	}
+}
+
 func TestCloudKimiTokenSyncDeliversCurrentPair(t *testing.T) {
 	resetCloudKimiTokenSyncForTest()
 	t.Cleanup(resetCloudKimiTokenSyncForTest)

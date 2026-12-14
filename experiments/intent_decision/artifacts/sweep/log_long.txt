@@ -1,0 +1,173 @@
+device: cuda
+instances: 2396 tasks: 117 ported: 2157 real: 417 synthetic: 1979
+fold 0 trained on 1912 scored 29
+fold 1 trained on 1904 scored 30
+fold 2 trained on 1945 scored 22
+fold 3 trained on 1924 scored 26
+fold 4 trained on 1899 scored 32
+temperature: 30.0 logit gaps: {"p50": 12.11, "p90": 21.453, "max": 31.059, "min": 0.0}
+wrote artifacts/head_long.json tau 0.4
+{
+  "n": 139,
+  "slot_acc": 0.7986,
+  "act_acc": 0.7986,
+  "fixed_acc": 0.7266,
+  "state_gain": 0.0719,
+  "ablated_acc": 0.741,
+  "linear_acc": 0.7698,
+  "ece": 0.4824,
+  "temperature": 30.0,
+  "abstain_curve": {
+    "0.4": {
+      "acc": 1.0,
+      "coverage": 0.187
+    },
+    "0.5": {
+      "acc": 1.0,
+      "coverage": 0.007
+    }
+  },
+  "per_class": {
+    "dynamic": {
+      "new": {
+        "p": 0.859,
+        "r": 0.963,
+        "f1": 0.908,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.769,
+        "r": 0.417,
+        "f1": 0.541,
+        "n": 24
+      },
+      "change": {
+        "p": 0.889,
+        "r": 0.5,
+        "f1": 0.64,
+        "n": 16
+      },
+      "control": {
+        "p": 0.75,
+        "r": 0.8,
+        "f1": 0.774,
+        "n": 15
+      }
+    },
+    "fixed": {
+      "new": {
+        "p": 0.841,
+        "r": 0.841,
+        "f1": 0.841,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.474,
+        "r": 0.375,
+        "f1": 0.419,
+        "n": 24
+      },
+      "change": {
+        "p": 0.615,
+        "r": 0.5,
+        "f1": 0.552,
+        "n": 16
+      },
+      "control": {
+        "p": 0.812,
+        "r": 0.867,
+        "f1": 0.839,
+        "n": 15
+      }
+    },
+    "ablated": {
+      "new": {
+        "p": 0.822,
+        "r": 0.902,
+        "f1": 0.86,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.25,
+        "r": 1.0,
+        "f1": 0.4,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.55,
+        "r": 0.458,
+        "f1": 0.5,
+        "n": 24
+      },
+      "change": {
+        "p": 1.0,
+        "r": 0.25,
+        "f1": 0.4,
+        "n": 16
+      },
+      "control": {
+        "p": 0.706,
+        "r": 0.8,
+        "f1": 0.75,
+        "n": 15
+      }
+    },
+    "linear": {
+      "new": {
+        "p": 0.846,
+        "r": 0.805,
+        "f1": 0.825,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.765,
+        "r": 0.542,
+        "f1": 0.634,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.938,
+        "f1": 0.75,
+        "n": 16
+      },
+      "control": {
+        "p": 1.0,
+        "r": 0.733,
+        "f1": 0.846,
+        "n": 15
+      }
+    }
+  },
+  "config": {
+    "lr": 0.003,
+    "state_lr": 0.001,
+    "finetune_lr": 0.0006,
+    "l2": 0.0001,
+    "hidden": 32,
+    "seed": 7,
+    "pretrain_epochs": 150,
+    "state_epochs": 80,
+    "finetune_epochs": 120,
+    "synth_mix": 1.0,
+    "ported_in_state": 1
+  }
+}

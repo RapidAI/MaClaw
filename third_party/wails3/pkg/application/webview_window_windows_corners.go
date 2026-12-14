@@ -86,7 +86,26 @@ func (w *windowsWebviewWindow) updateFramelessCornerRegion() {
 		// signature would freeze the unclipped state until some unrelated
 		// geometry change. Leaving it stale lets the reconciler retry.
 		w.cornerRegionSignature = w.cornerClipSignature()
+		w.refreshLayeredShape()
 	}
+}
+
+// refreshLayeredShape re-applies the layered-window attributes after the
+// window region changed. A corner-clipped window is layered (see
+// framelessWindowExStyle) so that the region cut-out keeps per-pixel alpha
+// and the desktop shows through instead of an unwritten black hole. The
+// layered hit-test region follows the window region only after the layered
+// attributes are refreshed, so this must run after every SetWindowRgn.
+func (w *windowsWebviewWindow) refreshLayeredShape() {
+	if w.hwnd == 0 {
+		return
+	}
+	if exStyle := w32.GetWindowLong(w.hwnd, w32.GWL_EXSTYLE); exStyle&w32.WS_EX_LAYERED == 0 {
+		return
+	}
+	// LWA_ALPHA with alpha 255 keeps the painted body fully opaque; the
+	// region cut-out stays outside the window and therefore transparent.
+	w32.SetLayeredWindowAttributes(w.hwnd, 0, 255, w32.LWA_ALPHA)
 }
 
 // clearFramelessCornerRegion removes the clip from the window and every
@@ -100,6 +119,7 @@ func (w *windowsWebviewWindow) clearFramelessCornerRegion() {
 	w.forEachDescendant(func(child w32.HWND) {
 		w32.SetWindowRgn(child, 0, true)
 	})
+	w.refreshLayeredShape()
 	w.cornerRegionSignature = w.cornerClipSignature()
 }
 

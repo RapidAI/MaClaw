@@ -355,6 +355,11 @@ type Service struct {
 	LocalRelaySSHState func(tenantID, userID, botID string) []SSHSessionView
 	// CloseLocalRelaySSH closes one synthetic relay:… row. Nil refuses it.
 	CloseLocalRelaySSH func(tenantID, userID, botID, sessionID string) error
+	// Tenants lists the tenants this Hub knows about, so the owner model
+	// config reconcile reaches every tenant and not only the ones that
+	// serve traffic today. Nil leaves the reconcile with the default
+	// tenant and the tenants this Hub loaded a bot record for.
+	Tenants func(ctx context.Context) ([]string, error)
 
 	mu       sync.RWMutex
 	bearerMu sync.Mutex
@@ -371,6 +376,14 @@ type Service struct {
 	// llmRepairEpoch advances when a command succeeds. A rewrite that
 	// started before that success does not record a block afterwards.
 	llmRepairEpoch map[string]uint64
+	// ownerLLMReconcileOnce starts the reconcile loop that keeps an
+	// owner's model config on the MaClawSrv in step with the Hub.
+	ownerLLMReconcileOnce sync.Once
+	// ownerLLMTenantMu guards ownerLLMTenants, which lists the tenants
+	// this Hub loaded a bot record for.
+	ownerLLMTenantMu sync.Mutex
+	// ownerLLMTenants are the tenants a reconcile pass looks at.
+	ownerLLMTenants map[string]bool
 	handoff        map[string]handoffView
 	desktopView    map[string]desktopWatch
 	// desktopHeld maps a user to the bot that handed the desktop over.
@@ -1082,6 +1095,11 @@ func (s *Service) load(ctx context.Context, tenantID string) (record, error) {
 	}
 	if out.Grants == nil {
 		out.Grants = []Grant{}
+	}
+	// A tenant that holds owner rows is a tenant a reconcile pass has to
+	// look at: its owners may run bots that never pass through the Hub.
+	if len(out.Principals) > 0 || len(out.NodeLinks) > 0 {
+		s.noteOwnerLLMTenant(tenantID)
 	}
 	return out, nil
 }

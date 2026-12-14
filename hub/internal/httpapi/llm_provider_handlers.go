@@ -24,6 +24,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	corellm "github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llmpool"
+	"github.com/RapidAI/CodeClaw/corelib/workbuddy"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmservice"
@@ -1446,6 +1447,8 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 		logUsage := corelib.TokenUsageStat{}
 		logFailureStage := ""
 		logUpstreamStatus := 0
+		logDeniedProviderID := ""
+		logDeniedServiceGroupIDs := ""
 		logCreditMultiplier := 0.0
 		logCredits := 0.0
 		logBillingRecorded := false
@@ -1459,6 +1462,12 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 			}
 			if logUpstreamStatus > 0 {
 				metadata["upstream_status"] = logUpstreamStatus
+			}
+			if logDeniedProviderID != "" {
+				metadata["denied_provider_id"] = logDeniedProviderID
+			}
+			if logDeniedServiceGroupIDs != "" {
+				metadata["denied_service_group_ids"] = logDeniedServiceGroupIDs
 			}
 			if provider := providerReg.FindProvider(logProviderID); provider != nil {
 				metadata["upstream_api_url"] = strings.TrimSpace(provider.APIURL)
@@ -1522,7 +1531,10 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 		writeLoggedBillingDenied := func(status int, denial llmBillingDenial) {
 			logStatusCode = status
 			logErrorCode = denial.Code
-			fields := llmBillingDenialFields(denial)
+			logFailureStage = llmBillingDenialFailureStage
+			logDeniedProviderID = strings.TrimSpace(denial.ProviderID)
+			logDeniedServiceGroupIDs = strings.Join(denial.ServiceGroupIDs, ",")
+			fields := llmBillingDenialDiagnosticFields(denial, requestID)
 			if denial.RetryAfterSeconds > 0 {
 				w.Header().Set("Retry-After", strconv.FormatInt(denial.RetryAfterSeconds, 10))
 			}
@@ -1533,6 +1545,47 @@ func LLMV1ChatCompletionsHandler(identity *auth.IdentityService, system store.Sy
 			return
 		}
 		logRequestedModel = llmEndpointRequestedModel(body)
+		// An owner whose every role runs on a model of their own has no
+		// official service in their configuration: the requests their
+		// machines make run on that model, and the official service never
+		// sees them.
+		if decision := ownerRouteDecisionFor(ctx, principal); decision != nil {
+			if decision.Unavailable {
+				logProviderID = decision.ProviderID
+				writeLoggedError(http.StatusForbidden, "LLM_OWNER_MODEL_UNAVAILABLE", "the model you configured for this role has no readable credential")
+				return
+			}
+			respBody, usage, status, providerID, wroteStream, err := serveOwnerRouteLLMRequest(w, r, decision, body, logRequestedModel)
+			if status <= 0 {
+				status = http.StatusBadGateway
+			}
+			logStatusCode = status
+			logProviderID = providerID
+			logUsage = usage
+			if status >= 400 && err == nil {
+				if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests {
+					hubStatus, hubCode, detail := providerAuthOrRateError(status, providerID, respBody)
+					writeLoggedErrorWithDiag(hubStatus, hubCode, detail, "upstream_provider", status)
+					return
+				}
+				writeLoggedErrorWithDiag(status, "LLM_OWNER_MODEL_FAILED", ownerRouteUpstreamMessage(status, respBody), "upstream_provider", status)
+				return
+			}
+			if err != nil {
+				if wroteStream {
+					logErrorCode = "LLM_STREAM_INTERRUPTED"
+					return
+				}
+				writeLoggedErrorWithDiag(http.StatusBadGateway, "LLM_UPSTREAM_FAILED", llmUpstreamFailedMessage(err), "hub_to_upstream", status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-MaClaw-Authorized-Model", decision.Model.Name)
+			w.Header().Set("X-MaClaw-Upstream-Provider", providerID)
+			w.WriteHeader(status)
+			_, _ = w.Write(respBody)
+			return
+		}
 		// Reconcile any earlier official request that was sent but lost its final
 		// response before evaluating this user's new balance.
 		reconcilePendingOfficialBillingReservations(ctx, system, principal.UserID, principal.Email)
@@ -1827,6 +1880,8 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 		logUsage := corelib.TokenUsageStat{}
 		logFailureStage := ""
 		logUpstreamStatus := 0
+		logDeniedProviderID := ""
+		logDeniedServiceGroupIDs := ""
 		logCreditMultiplier := 0.0
 		logCredits := 0.0
 		logBillingRecorded := false
@@ -1841,6 +1896,12 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 			}
 			if logUpstreamStatus > 0 {
 				metadata["upstream_status"] = logUpstreamStatus
+			}
+			if logDeniedProviderID != "" {
+				metadata["denied_provider_id"] = logDeniedProviderID
+			}
+			if logDeniedServiceGroupIDs != "" {
+				metadata["denied_service_group_ids"] = logDeniedServiceGroupIDs
 			}
 			if provider := providerReg.FindProvider(logProviderID); provider != nil {
 				metadata["upstream_api_url"] = strings.TrimSpace(provider.APIURL)
@@ -1899,12 +1960,61 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 			}
 			writeErrorWithFields(w, status, code, message, fields)
 		}
+		writeLoggedBillingDenied := func(denial llmBillingDenial) {
+			logStatusCode = llmBillingDenialHTTPStatus(denial)
+			logErrorCode = denial.Code
+			logFailureStage = llmBillingDenialFailureStage
+			logDeniedProviderID = strings.TrimSpace(denial.ProviderID)
+			logDeniedServiceGroupIDs = strings.Join(denial.ServiceGroupIDs, ",")
+			writeLLMBillingDenied(w, denial, requestID)
+		}
 		var body map[string]any
 		if err := json.Unmarshal(bodyBytes, &body); err != nil {
 			writeLoggedError(http.StatusBadRequest, "INVALID_JSON", err.Error())
 			return
 		}
 		logRequestedModel = llmEndpointRequestedModel(body)
+		// An owner whose every role runs on a model of their own has no
+		// official service in their configuration: the requests their
+		// machines make run on that model, and the official service never
+		// sees them.
+		if decision := ownerRouteDecisionFor(ctx, principal); decision != nil {
+			if decision.Unavailable {
+				logProviderID = decision.ProviderID
+				writeLoggedError(http.StatusForbidden, "LLM_OWNER_MODEL_UNAVAILABLE", "the model you configured for this role has no readable credential")
+				return
+			}
+			respBody, usage, status, providerID, wroteStream, err := serveOwnerRouteResponsesRequest(w, r, decision, body, logRequestedModel)
+			if status <= 0 {
+				status = http.StatusBadGateway
+			}
+			logStatusCode = status
+			logProviderID = providerID
+			logUsage = usage
+			if status >= 400 && err == nil {
+				if status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests {
+					hubStatus, hubCode, detail := providerAuthOrRateError(status, providerID, respBody)
+					writeLoggedErrorWithDiag(hubStatus, hubCode, detail, "upstream_provider", status)
+					return
+				}
+				writeLoggedErrorWithDiag(status, "LLM_OWNER_MODEL_FAILED", ownerRouteUpstreamMessage(status, respBody), "upstream_provider", status)
+				return
+			}
+			if err != nil {
+				if wroteStream {
+					logErrorCode = "LLM_STREAM_INTERRUPTED"
+					return
+				}
+				writeLoggedErrorWithDiag(http.StatusBadGateway, "LLM_UPSTREAM_FAILED", llmUpstreamFailedMessage(err), "hub_to_upstream", status)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-MaClaw-Authorized-Model", decision.Model.Name)
+			w.Header().Set("X-MaClaw-Upstream-Provider", providerID)
+			w.WriteHeader(status)
+			_, _ = w.Write(respBody)
+			return
+		}
 		chatBody, responseModel, err := corelib.OpenAICompatResponsesRequestToChat(body)
 		if err != nil {
 			writeLoggedError(http.StatusBadRequest, "INVALID_RESPONSES_REQUEST", err.Error())
@@ -1946,15 +2056,11 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 		}
 		if err != nil {
 			if denial, ok := billingDenialForRequestedModel(deniedByModel, requestedModel); ok && requestedModel != "" && !strings.EqualFold(requestedModel, "auto") && !strings.EqualFold(requestedModel, "default") {
-				logStatusCode = llmBillingDenialHTTPStatus(denial)
-				logErrorCode = denial.Code
-				writeLLMBillingDenied(w, denial)
+				writeLoggedBillingDenied(denial)
 				return
 			}
 			if len(models) > 0 && len(billableModels) == 0 && firstDenial.Code != "" {
-				logStatusCode = llmBillingDenialHTTPStatus(firstDenial)
-				logErrorCode = firstDenial.Code
-				writeLLMBillingDenied(w, firstDenial)
+				writeLoggedBillingDenied(firstDenial)
 				return
 			}
 			writeLoggedError(http.StatusForbidden, "LLM_MODEL_FORBIDDEN", err.Error())
@@ -1964,9 +2070,7 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 		serviceReg, admitDenial, err = prepareAndReserveLLMPricing(ctx, system, providerReg, serviceReg, authorizedModel, chatBody, principal.UserID, principal.Email, tokenBankPuller)
 		if err != nil {
 			if admitDenial.Code != "" {
-				logStatusCode = llmBillingDenialHTTPStatus(admitDenial)
-				logErrorCode = admitDenial.Code
-				writeLLMBillingDenied(w, admitDenial)
+				writeLoggedBillingDenied(admitDenial)
 				return
 			}
 			writeLoggedError(http.StatusServiceUnavailable, "LLM_PRICING_QUOTE_INVALID", err.Error())
@@ -2132,8 +2236,31 @@ func LLMV1ResponsesHandler(identity *auth.IdentityService, system store.SystemSe
 	}
 }
 
-func writeLLMBillingDenied(w http.ResponseWriter, denial llmBillingDenial) {
+// llmBillingDenialFailureStage names the stage a billing denial stopped at.
+// The Hub's quota gate answers before an upstream is contacted, so this is the
+// one stage marker that tells an operator the request never left the Hub.
+const llmBillingDenialFailureStage = "billing_denial"
+
+// llmBillingDenialDiagnosticFields names the route a billing denial stopped.
+// The refusal carries no upstream status, so the denied route and the request
+// id are the only attribution a client or an operator can use.
+func llmBillingDenialDiagnosticFields(denial llmBillingDenial, requestID string) map[string]any {
 	fields := llmBillingDenialFields(denial)
+	if requestID != "" {
+		fields["request_id"] = requestID
+	}
+	fields["failure_stage"] = llmBillingDenialFailureStage
+	if denial.ProviderID != "" {
+		fields["provider_id"] = denial.ProviderID
+	}
+	if len(denial.ServiceGroupIDs) > 0 {
+		fields["service_group_ids"] = denial.ServiceGroupIDs
+	}
+	return fields
+}
+
+func writeLLMBillingDenied(w http.ResponseWriter, denial llmBillingDenial, requestID string) {
+	fields := llmBillingDenialDiagnosticFields(denial, requestID)
 	if denial.RetryAfterSeconds > 0 {
 		w.Header().Set("Retry-After", strconv.FormatInt(denial.RetryAfterSeconds, 10))
 	}
@@ -5611,6 +5738,12 @@ type llmBillingDenial struct {
 	// warranted when credits free right now cannot cover it. Zero means the
 	// denial did not price a floor; a card with nothing free still withdraws.
 	NeedCredits float64
+	// ProviderID is the route whose admission was refused. The request never
+	// reached an upstream, so this is the route that was denied, not the
+	// provider that served the call.
+	ProviderID string
+	// ServiceGroupIDs are the charged service groups whose quota was checked.
+	ServiceGroupIDs []string
 }
 
 func llmBillingDenialFields(denial llmBillingDenial) map[string]any {
@@ -5691,6 +5824,11 @@ func filterAuthorizedModelByBillingEligibility(ctx context.Context, reg *llmserv
 			eligibleProviderIDs = append(eligibleProviderIDs, providerID)
 			continue
 		}
+		// Keep the refused route on the denial: the request is stopped by the
+		// Hub's own quota gate, so without it the log and the error body name
+		// no route at all and the denial cannot be traced back to one.
+		denial.ProviderID = providerID
+		denial.ServiceGroupIDs = llmservice.ChargedServiceGroupIDs(model, providerID)
 		firstDenial = preferLLMBillingDenial(firstDenial, denial)
 	}
 	if len(eligibleProviderIDs) == 0 {
@@ -6343,24 +6481,52 @@ var (
 	llmProviderUpstreamStreamHTTPClientCache sync.Map
 )
 
+// llmProviderUpstreamClientCacheKey names one upstream client.
+//
+// The dialect of the upstream decides how the client has to behave, so the
+// key carries it: a WorkBuddy upstream is called through its own transport
+// and an ordinary one is not.
+func llmProviderUpstreamClientCacheKey(timeoutSec int, cfg corelib.MaclawLLMConfig) string {
+	dialect := "plain"
+	if workbuddy.Matches(cfg) {
+		dialect = "workbuddy"
+	}
+	return fmt.Sprintf("%d|%s", timeoutSec, dialect)
+}
+
+// llmProviderUpstreamHTTPClient returns the client one upstream call uses.
+//
+// A WorkBuddy upstream does not speak plain OpenAI chat: it takes a
+// streaming request only and needs the conversation headers of its
+// edition. Its transport rewrites the call and hands a non-streaming
+// caller one aggregated answer, so the Hub can serve an owner whose model
+// runs there.
 func llmProviderUpstreamHTTPClient(cfg corelib.MaclawLLMConfig) *http.Client {
 	timeoutSec := corelib.NormalizeAgentTimeoutSec(cfg.EffectiveTimeoutSec())
-	if client, ok := llmProviderUpstreamHTTPClientCache.Load(timeoutSec); ok {
+	cacheKey := llmProviderUpstreamClientCacheKey(timeoutSec, cfg)
+	if client, ok := llmProviderUpstreamHTTPClientCache.Load(cacheKey); ok {
 		return client.(*http.Client)
 	}
 	client := corelib.NewLLMEndpointHTTPClientWithTimeout(timeoutSec)
-	actual, _ := llmProviderUpstreamHTTPClientCache.LoadOrStore(timeoutSec, client)
+	if workbuddy.Matches(cfg) {
+		client = workbuddy.WrapClient(client)
+	}
+	actual, _ := llmProviderUpstreamHTTPClientCache.LoadOrStore(cacheKey, client)
 	return actual.(*http.Client)
 }
 
 func llmProviderUpstreamStreamHTTPClient(cfg corelib.MaclawLLMConfig) *http.Client {
 	timeoutSec := corelib.NormalizeAgentTimeoutSec(cfg.EffectiveTimeoutSec())
-	if client, ok := llmProviderUpstreamStreamHTTPClientCache.Load(timeoutSec); ok {
+	cacheKey := llmProviderUpstreamClientCacheKey(timeoutSec, cfg)
+	if client, ok := llmProviderUpstreamStreamHTTPClientCache.Load(cacheKey); ok {
 		return client.(*http.Client)
 	}
 	client := corelib.NewLLMEndpointHTTPClientWithTimeout(timeoutSec)
 	client.Timeout = 0
-	actual, _ := llmProviderUpstreamStreamHTTPClientCache.LoadOrStore(timeoutSec, client)
+	if workbuddy.Matches(cfg) {
+		client = workbuddy.WrapClient(client)
+	}
+	actual, _ := llmProviderUpstreamStreamHTTPClientCache.LoadOrStore(cacheKey, client)
 	return actual.(*http.Client)
 }
 

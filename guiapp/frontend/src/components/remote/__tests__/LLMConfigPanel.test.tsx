@@ -26,6 +26,8 @@ const StartKimiCodeOAuthMock = vi.fn();
 const WaitKimiCodeOAuthMock = vi.fn();
 const StartMiniMaxCodeOAuthMock = vi.fn();
 const WaitMiniMaxCodeOAuthMock = vi.fn();
+const StartCursorOAuthMock = vi.fn();
+const WaitCursorOAuthMock = vi.fn();
 const CancelXAIOAuthMock = vi.fn();
 const FetchCodeGenModelsMock = vi.fn();
 const StartCodeGenProviderSSOEmbeddedMock = vi.fn();
@@ -67,6 +69,9 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     StartMiniMaxCodeOAuth: (...args: unknown[]) => StartMiniMaxCodeOAuthMock(...args),
     WaitMiniMaxCodeOAuth: (...args: unknown[]) => WaitMiniMaxCodeOAuthMock(...args),
     CancelMiniMaxCodeOAuth: vi.fn(),
+    StartCursorOAuth: (...args: unknown[]) => StartCursorOAuthMock(...args),
+    WaitCursorOAuth: (...args: unknown[]) => WaitCursorOAuthMock(...args),
+    CancelCursorOAuth: vi.fn(),
     CancelXAIOAuth: (...args: unknown[]) => CancelXAIOAuthMock(...args),
     CancelWorkBuddyOAuth: vi.fn(),
     CancelOpenAIOAuth: vi.fn(),
@@ -1049,6 +1054,35 @@ describe('LLMConfigPanel test-and-save flow', () => {
         expect(WaitMiniMaxCodeOAuthMock).toHaveBeenCalledTimes(1);
         expect(StartKimiCodeOAuthMock).not.toHaveBeenCalled();
         await act(async () => finishLogin('MiniMax Code 登录成功'));
+    });
+
+    it('signs in to Cursor through the browser deep link and shows its icon name', async () => {
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'Cursor', url: 'https://api2.cursor.sh', key: '', model: 'default', protocol: 'openai', auth_type: 'oauth', supports_vision: false },
+            ],
+            current: 'Cursor',
+        });
+        StartCursorOAuthMock.mockResolvedValue({
+            auth_url: 'https://cursor.com/loginDeepControl?challenge=abc&uuid=id&mode=login&redirectTarget=cli',
+            browser_opened: true,
+        });
+        let finishLogin: (message: string) => void = () => {};
+        WaitCursorOAuthMock.mockImplementation(() => new Promise<string>(resolve => {
+            finishLogin = resolve;
+        }));
+
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in with Cursor' }));
+
+        expect(await screen.findByText(/loginDeepControl/)).toBeTruthy();
+        expect(screen.queryByText(/验证码|Code:/)).toBeNull();
+        expect(StartCursorOAuthMock).toHaveBeenCalledTimes(1);
+        expect(WaitCursorOAuthMock).toHaveBeenCalledTimes(1);
+        expect(StartMiniMaxCodeOAuthMock).not.toHaveBeenCalled();
+        await act(async () => finishLogin('Cursor 登录成功'));
     });
 
     it('passes the MiniMax Code provider name when fetching models', async () => {

@@ -280,6 +280,14 @@ func (s *acpHostSession) onMaclawPrepareRemoteCoding(raw json.RawMessage) (any, 
 	if err := s.app.PrepareRemoteCodingEnvironment(path, host, user, password, workDir, port); err != nil {
 		return nil, acpErr(acpagent.CodeInternalError, err.Error())
 	}
+	// The client sends its first instruction right after this call returns.
+	// A connection that is still coming up must not receive it: the turn
+	// would die with a reconnect prompt the client cannot answer.
+	if err := s.app.ensureRemoteCodingReady(path, &RemoteTarget{
+		Host: host, Port: port, User: user, Password: password, WorkDir: workDir,
+	}, remoteCodingReadyTimeout); err != nil {
+		return nil, acpErr(acpagent.CodeInternalError, err.Error())
+	}
 	// Persist the coordinates only after a successful connection. This lets a
 	// user correct an old host/work_dir from VS Code without saving unverified
 	// connection details when SSH authentication fails.

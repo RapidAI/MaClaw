@@ -1958,6 +1958,9 @@ class _AssistantScreenState extends ConsumerState<AssistantScreen> {
           Expanded(
             child: _messages.isEmpty && _liveWords.isEmpty
                 ? _EmptyState(
+                    // watch so account switch remounts chips against the
+                    // new credential instead of keeping the previous goals.
+                    api: ref.watch(assistantApiProvider),
                     onAsk: (q) {
                       _inputCtrl.text = q;
                       _send();
@@ -2373,18 +2376,82 @@ class _TaskStrip extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatelessWidget {
+class _EmptyState extends ConsumerStatefulWidget {
+  final AssistantApi? api;
   final void Function(String) onAsk;
 
-  const _EmptyState({required this.onAsk});
+  const _EmptyState({required this.onAsk, this.api});
+
+  @override
+  ConsumerState<_EmptyState> createState() => _EmptyStateState();
+}
+
+class _EmptyStateState extends ConsumerState<_EmptyState> {
+  List<String>? _profileSuggestions;
+  // Drop in-flight replies from a previous account / clear so a slow Hub
+  // cannot paint the last person's goals after a switch.
+  int _profileLoadGen = 0;
+  static const _profileSoftFailCooldown = Duration(seconds: 30);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadProfileSuggestions());
+  }
+
+  @override
+  void didUpdateWidget(covariant _EmptyState oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.api != widget.api) {
+      _profileSuggestions = null;
+      unawaited(_loadProfileSuggestions());
+    }
+  }
+
+  Future<void> _loadProfileSuggestions() async {
+    final api = widget.api;
+    if (api == null) return;
+    final gen = ++_profileLoadGen;
+    try {
+      final doc = await api.fetchDesktopUserProfile();
+      if (!mounted || gen != _profileLoadGen) return;
+      final fallback = [
+        context.S.asstSuggestWeekly,
+        context.S.asstSuggestExplain,
+        context.S.asstSuggestSummarize,
+      ];
+      setState(() {
+        _profileSuggestions = AssistantApi.suggestionChipsFromProfile(
+          doc,
+          fallback: fallback,
+        );
+      });
+    } catch (_) {
+      if (!mounted || gen != _profileLoadGen) return;
+      // Keep built-in chips; cooldown-retry so a brief Hub blip can recover
+      // without hammering every rebuild.
+      Future<void>.delayed(_profileSoftFailCooldown, () {
+        if (!mounted || gen != _profileLoadGen) return;
+        if (_profileSuggestions != null) return;
+        unawaited(_loadProfileSuggestions());
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final suggestions = [
-      context.S.asstSuggestWeekly,
-      context.S.asstSuggestExplain,
-      context.S.asstSuggestSummarize,
-    ];
+    ref.listen<int>(profileHintsEpochProvider, (previous, next) {
+      if (previous != next) {
+        _profileSuggestions = null;
+        unawaited(_loadProfileSuggestions());
+      }
+    });
+    final suggestions = _profileSuggestions ??
+        [
+          context.S.asstSuggestWeekly,
+          context.S.asstSuggestExplain,
+          context.S.asstSuggestSummarize,
+        ];
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
@@ -2399,7 +2466,7 @@ class _EmptyState extends StatelessWidget {
             alignment: WrapAlignment.center,
             children: [
               for (final s in suggestions)
-                OutlinedButton(onPressed: () => onAsk(s), child: Text(s)),
+                OutlinedButton(onPressed: () => widget.onAsk(s), child: Text(s)),
             ],
           ),
         ),

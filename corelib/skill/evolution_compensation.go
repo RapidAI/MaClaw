@@ -177,6 +177,121 @@ var evolutionCompensationMu sync.Mutex
 var evolutionCompensationQuarantineMu sync.Mutex
 var evolutionCompensationQuarantined map[string]struct{}
 
+// evolutionCompensationBeforeRead counts a real queue read. Production leaves
+// it nil. A repeat check of an unchanged file does not call it.
+var evolutionCompensationBeforeRead func()
+
+// compensationQueueCheckCache is the last queue that needed no migration.
+// Admission checks run on skill mutations and on the upload timer. The file
+// is read again when its size or mtime changes, when it is missing after a
+// cached file, or when the last read failed. A corrupt queue is never cached,
+// so the canonical reader still reports it on every check.
+var compensationQueueCheckCache struct {
+	ok      bool
+	missing bool
+	path    string
+	size    int64
+	mod     time.Time
+}
+
+func noteEvolutionCompensationRead() {
+	if evolutionCompensationBeforeRead != nil {
+		evolutionCompensationBeforeRead()
+	}
+}
+
+func forgetCompensationQueueCheckCache() {
+	compensationQueueCheckCache = struct {
+		ok      bool
+		missing bool
+		path    string
+		size    int64
+		mod     time.Time
+	}{}
+	compensationRecordsCache = struct {
+		ok      bool
+		missing bool
+		path    string
+		size    int64
+		mod     time.Time
+		records []EvolutionCompensationRecord
+	}{}
+}
+
+// compensationRecordsCache is the last queue a canonical read accepted.
+// Skill admission asks once per skill name, and each ask used to reopen the
+// same file. A changed size or mtime, a missing file after a cached file, or
+// a failed read parses again. A corrupt queue is never stored.
+var compensationRecordsCache struct {
+	ok      bool
+	missing bool
+	path    string
+	size    int64
+	mod     time.Time
+	records []EvolutionCompensationRecord
+}
+
+func cachedCompensationRecords(path string, info os.FileInfo) ([]EvolutionCompensationRecord, bool) {
+	if info == nil || !info.Mode().IsRegular() || !compensationRecordsCache.ok || compensationRecordsCache.missing ||
+		compensationRecordsCache.path != path || compensationRecordsCache.size != info.Size() ||
+		!compensationRecordsCache.mod.Equal(info.ModTime()) {
+		return nil, false
+	}
+	out := make([]EvolutionCompensationRecord, len(compensationRecordsCache.records))
+	copy(out, compensationRecordsCache.records)
+	return out, true
+}
+
+func rememberCompensationRecords(path string, info os.FileInfo, records []EvolutionCompensationRecord) {
+	again, err := os.Stat(path)
+	if err != nil || info == nil || !again.Mode().IsRegular() || again.Size() != info.Size() || !again.ModTime().Equal(info.ModTime()) {
+		compensationRecordsCache = struct {
+			ok      bool
+			missing bool
+			path    string
+			size    int64
+			mod     time.Time
+			records []EvolutionCompensationRecord
+		}{}
+		return
+	}
+	cloned := make([]EvolutionCompensationRecord, len(records))
+	copy(cloned, records)
+	compensationRecordsCache.ok = true
+	compensationRecordsCache.missing = false
+	compensationRecordsCache.path = path
+	compensationRecordsCache.size = again.Size()
+	compensationRecordsCache.mod = again.ModTime()
+	compensationRecordsCache.records = cloned
+}
+
+func rememberCompensationRecordsMissing(path string) {
+	compensationRecordsCache = struct {
+		ok      bool
+		missing bool
+		path    string
+		size    int64
+		mod     time.Time
+		records []EvolutionCompensationRecord
+	}{}
+	compensationRecordsCache.ok = true
+	compensationRecordsCache.missing = true
+	compensationRecordsCache.path = path
+}
+
+func rememberCompensationQueueCheck(path string, info os.FileInfo) {
+	again, err := os.Stat(path)
+	if err != nil || info == nil || again.Size() != info.Size() || !again.ModTime().Equal(info.ModTime()) {
+		forgetCompensationQueueCheckCache()
+		return
+	}
+	compensationQueueCheckCache.ok = true
+	compensationQueueCheckCache.missing = false
+	compensationQueueCheckCache.path = path
+	compensationQueueCheckCache.size = again.Size()
+	compensationQueueCheckCache.mod = again.ModTime()
+}
+
 func DefaultEvolutionCompensationPath() string {
 	return filepath.Join(corelib.MaclawBaseDir(), "skill_evolution", "audit_pending.jsonl")
 }
@@ -579,6 +694,7 @@ func appendEvolutionCompensation(record EvolutionCompensationRecord) error {
 	}
 	evolutionCompensationMu.Lock()
 	defer evolutionCompensationMu.Unlock()
+	forgetCompensationQueueCheckCache()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -1056,22 +1172,51 @@ func MigrateEvolutionCompensationQueue() error {
 	// snapshot.
 	evolutionCompensationMu.Lock()
 	defer evolutionCompensationMu.Unlock()
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if os.IsNotExist(err) {
+		if compensationQueueCheckCache.ok && compensationQueueCheckCache.missing && compensationQueueCheckCache.path == path {
+			return nil
+		}
+		forgetCompensationQueueCheckCache()
+		compensationQueueCheckCache.ok = true
+		compensationQueueCheckCache.missing = true
+		compensationQueueCheckCache.path = path
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	if compensationQueueCheckCache.ok && !compensationQueueCheckCache.missing &&
+		compensationQueueCheckCache.path == path &&
+		compensationQueueCheckCache.size == info.Size() &&
+		compensationQueueCheckCache.mod.Equal(info.ModTime()) {
+		return nil
+	}
+	noteEvolutionCompensationRead()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		forgetCompensationQueueCheckCache()
+		compensationQueueCheckCache.ok = true
+		compensationQueueCheckCache.missing = true
+		compensationQueueCheckCache.path = path
+		return nil
+	}
+	if err != nil {
+		forgetCompensationQueueCheckCache()
+		return err
+	}
 	needsMigration, err := compensationQueueNeedsSchemaMigration(data)
 	if err != nil {
+		forgetCompensationQueueCheckCache()
 		return err
 	}
 	records, err := readEvolutionCompensationsRawUnlocked()
 	if err != nil {
+		forgetCompensationQueueCheckCache()
 		return err
 	}
 	if !needsMigration {
+		rememberCompensationQueueCheck(path, info)
 		return nil
 	}
 	return writeEvolutionCompensationsUnlocked(records)
@@ -1191,11 +1336,28 @@ func readEvolutionCompensationsRaw() ([]EvolutionCompensationRecord, error) {
 
 func readEvolutionCompensationsRawUnlocked() ([]EvolutionCompensationRecord, error) {
 	path := DefaultEvolutionCompensationPath()
+	info, statErr := os.Stat(path)
+	if statErr == nil {
+		if records, ok := cachedCompensationRecords(path, info); ok {
+			return records, nil
+		}
+	} else if os.IsNotExist(statErr) {
+		if compensationRecordsCache.ok && compensationRecordsCache.missing && compensationRecordsCache.path == path {
+			return nil, nil
+		}
+		rememberCompensationRecordsMissing(path)
+		return nil, nil
+	} else {
+		return nil, statErr
+	}
+	noteEvolutionCompensationRead()
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
+		rememberCompensationRecordsMissing(path)
 		return nil, nil
 	}
 	if err != nil {
+		forgetCompensationQueueCheckCache()
 		return nil, err
 	}
 	defer f.Close()
@@ -1312,6 +1474,7 @@ func readEvolutionCompensationsRawUnlocked() ([]EvolutionCompensationRecord, err
 	for _, key := range order {
 		compacted = append(compacted, latest[key])
 	}
+	rememberCompensationRecords(path, info, compacted)
 	return compacted, nil
 }
 
@@ -1322,6 +1485,7 @@ func writeEvolutionCompensations(records []EvolutionCompensationRecord) error {
 }
 
 func writeEvolutionCompensationsUnlocked(records []EvolutionCompensationRecord) error {
+	forgetCompensationQueueCheckCache()
 	path := DefaultEvolutionCompensationPath()
 	if len(records) == 0 {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

@@ -22,6 +22,12 @@ type ownerBotLLM struct {
 	Background  *ownerLLMOverride `json:"background,omitempty"`
 	ComputerUse *ownerLLMOverride `json:"computer_use,omitempty"`
 	Grounder    *ownerLLMOverride `json:"grounder,omitempty"`
+	// Decision is the model that decides what a message MEANS. It is a
+	// role of its own because that question is asked on every message and
+	// has to come back fast. Unset means the decision follows the
+	// foreground model, which is what every bot did before this role
+	// existed.
+	Decision *ownerLLMOverride `json:"decision,omitempty"`
 	// Local is the four-stage model a locally installed desktop runs.
 	// Switching Mode does not clear it: default and custom are the cloud choice.
 	Local *localStageLLM `json:"local,omitempty"`
@@ -34,6 +40,9 @@ type localStageLLM struct {
 	Background  *ownerLLMOverride `json:"background,omitempty"`
 	ComputerUse *ownerLLMOverride `json:"computer_use,omitempty"`
 	Grounder    *ownerLLMOverride `json:"grounder,omitempty"`
+	// Decision is the model that decides what a message means on this
+	// desktop. Unset means the decision follows the foreground model.
+	Decision *ownerLLMOverride `json:"decision,omitempty"`
 }
 
 // persistedOwnerBotLLM returns the stored choice, migrating a legacy
@@ -162,6 +171,7 @@ func cloneOwnerBotLLM(in ownerBotLLM) ownerBotLLM {
 		Background:  cloneOwnerLLMOverride(in.Background),
 		ComputerUse: cloneOwnerLLMOverride(in.ComputerUse),
 		Grounder:    cloneOwnerLLMOverride(in.Grounder),
+		Decision:    cloneOwnerLLMOverride(in.Decision),
 		Local:       local,
 	}
 }
@@ -175,6 +185,7 @@ func cloneLocalStages(in *localStageLLM) *localStageLLM {
 		Background:  cloneOwnerLLMOverride(in.Background),
 		ComputerUse: cloneOwnerLLMOverride(in.ComputerUse),
 		Grounder:    cloneOwnerLLMOverride(in.Grounder),
+		Decision:    cloneOwnerLLMOverride(in.Decision),
 	}
 }
 
@@ -197,6 +208,7 @@ func (choice ownerBotLLM) view(stored bool) PrincipalLLMView {
 		Background:  roleView(choice.Background, false),
 		ComputerUse: roleView(choice.ComputerUse, false),
 		Grounder:    roleView(choice.Grounder, true),
+		Decision:    roleView(choice.Decision, false),
 	}
 	view := PrincipalLLMView{
 		Mode: corelib.MaclawGoLLMModeCustom, Choice: corelib.MaclawGoLLMModeCustom,
@@ -225,6 +237,7 @@ func localRolesView(stages *localStageLLM) *PrincipalLLMRolesView {
 		Background:  roleView(stages.Background, false),
 		ComputerUse: roleView(stages.ComputerUse, false),
 		Grounder:    roleView(stages.Grounder, false),
+		Decision:    roleView(stages.Decision, false),
 	}
 }
 
@@ -237,6 +250,7 @@ func effectiveServiceRoles(settings llmSettings) *PrincipalLLMRolesView {
 		Background:  effectiveServiceRole(settings, roles.Background, false),
 		ComputerUse: effectiveServiceRole(settings, roles.ComputerUse, false),
 		Grounder:    effectiveServiceRole(settings, roles.Grounder, true),
+		Decision:    effectiveServiceRole(settings, roles.Decision, false),
 	}
 }
 
@@ -346,7 +360,11 @@ func normalizeOwnerBotLLM(in PrincipalLLMInput, prev ownerBotLLM) (ownerBotLLM, 
 	if err != nil {
 		return ownerBotLLM{}, err
 	}
-	if err := consistentRoleProviders(fg, bg, cu, gr); err != nil {
+	de, err := normalizeOwnerLLMRole("decision", decisionRoleInput(in.Roles.Decision), prev, false)
+	if err != nil {
+		return ownerBotLLM{}, err
+	}
+	if err := consistentRoleProviders(fg, bg, cu, gr, de); err != nil {
 		return ownerBotLLM{}, err
 	}
 	return withLocalStages(ownerBotLLM{
@@ -355,6 +373,7 @@ func normalizeOwnerBotLLM(in PrincipalLLMInput, prev ownerBotLLM) (ownerBotLLM, 
 		Background:  bg,
 		ComputerUse: cu,
 		Grounder:    gr,
+		Decision:    de,
 	}, in, prev)
 }
 
@@ -382,6 +401,7 @@ func normalizeLocalStages(in PrincipalLLMRolesInput, prev ownerBotLLM) (*localSt
 		base.Background = prev.Local.Background
 		base.ComputerUse = prev.Local.ComputerUse
 		base.Grounder = prev.Local.Grounder
+		base.Decision = prev.Local.Decision
 	}
 	fg, err := normalizeOwnerLLMRole("foreground", localStageInput(in.Foreground), base, false)
 	if err != nil {
@@ -399,13 +419,27 @@ func normalizeLocalStages(in PrincipalLLMRolesInput, prev ownerBotLLM) (*localSt
 	if err != nil {
 		return nil, err
 	}
+	// The decision is optional here: unset means it follows the foreground
+	// model on this desktop, which is what every local bot did before.
+	de, err := normalizeOwnerLLMRole("decision", decisionRoleInput(in.Decision), base, false)
+	if err != nil {
+		return nil, err
+	}
 	if fg == nil || bg == nil || cu == nil || gr == nil {
 		return nil, fmt.Errorf("%w: local desktop models must all be set", ErrInvalidInput)
 	}
-	if err := consistentRoleProviders(fg, bg, cu, gr); err != nil {
+	if err := consistentRoleProviders(fg, bg, cu, gr, de); err != nil {
 		return nil, err
 	}
-	return &localStageLLM{Foreground: fg, Background: bg, ComputerUse: cu, Grounder: gr}, nil
+	return &localStageLLM{Foreground: fg, Background: bg, ComputerUse: cu, Grounder: gr, Decision: de}, nil
+}
+
+// decisionRoleInput reads the owner's decision row. Unused is a grounding-only
+// option, so a decision that asks for it means "no decision model": the
+// decision follows the foreground role instead of failing the whole save.
+func decisionRoleInput(in PrincipalLLMRoleInput) PrincipalLLMRoleInput {
+	in.Unused = false
+	return in
 }
 
 func localStageInput(in PrincipalLLMRoleInput) PrincipalLLMRoleInput {
@@ -447,6 +481,9 @@ func localRuntimeChoice(choice ownerBotLLM) ownerBotLLM {
 	out.Background = stage(local.Background)
 	out.ComputerUse = stage(local.ComputerUse)
 	out.Grounder = stage(local.Grounder)
+	// An unset decision stays unset: the decision follows the foreground
+	// model instead of being pinned to the official route.
+	out.Decision = local.Decision
 	return out
 }
 
@@ -470,6 +507,7 @@ func normalizeOwnerLLMRole(role string, in PrincipalLLMRoleInput, prev ownerBotL
 	one, err := normalizeCustomProvider(PrincipalLLMInput{
 		Mode: "custom", Name: in.Name, URL: in.URL, Key: in.Key, Model: in.Model,
 		Protocol: in.Protocol, WireAPI: in.WireAPI,
+		AuthType: in.AuthType, RefreshToken: in.RefreshToken, TokenExpiresAt: in.TokenExpiresAt,
 	}, prev, roleOverride(prev, role))
 	if err != nil {
 		return nil, err
@@ -485,6 +523,8 @@ func roleOverride(choice ownerBotLLM, role string) *ownerLLMOverride {
 		return choice.ComputerUse
 	case "grounder":
 		return choice.Grounder
+	case "decision":
+		return choice.Decision
 	default:
 		return choice.Foreground
 	}
@@ -494,7 +534,7 @@ func roleOverride(choice ownerBotLLM, role string) *ownerLLMOverride {
 // role. A later save can move that provider between roles without sending the
 // key again.
 func storedProviderKey(choice ownerBotLLM, name string) string {
-	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder} {
+	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder, choice.Decision} {
 		if role == nil || role.Official || !corelib.MaclawLLMProviderNameEqual(role.Name, name) {
 			continue
 		}
@@ -517,7 +557,8 @@ func consistentRoleProviders(roles ...*ownerLLMOverride) error {
 			seen[key] = role
 			continue
 		}
-		if prev.URL != role.URL || prev.Key != role.Key || prev.Protocol != role.Protocol || prev.WireAPI != role.WireAPI {
+		if prev.URL != role.URL || prev.Key != role.Key || prev.Protocol != role.Protocol || prev.WireAPI != role.WireAPI ||
+			prev.AuthType != role.AuthType || prev.RefreshToken != role.RefreshToken || prev.TokenExpiresAt != role.TokenExpiresAt {
 			return fmt.Errorf("%w: llm provider %s is inconsistent across roles", ErrInvalidInput, role.Name)
 		}
 	}
@@ -529,7 +570,7 @@ func ownerBotLLMStamp(choice ownerBotLLM) string {
 		return ""
 	}
 	hash := sha256.New()
-	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder} {
+	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder, choice.Decision} {
 		_, _ = io.WriteString(hash, principalLLMStamp(role)+"\n")
 	}
 	return hex.EncodeToString(hash.Sum(nil))
@@ -540,7 +581,7 @@ func ownerBotLLMStamp(choice ownerBotLLM) string {
 func localDesktopLLMStamp(choice ownerBotLLM) string {
 	runtime := localRuntimeChoice(choice)
 	hash := sha256.New()
-	for _, role := range []*ownerLLMOverride{runtime.Foreground, runtime.Background, runtime.ComputerUse, runtime.Grounder} {
+	for _, role := range []*ownerLLMOverride{runtime.Foreground, runtime.Background, runtime.ComputerUse, runtime.Grounder, runtime.Decision} {
 		_, _ = io.WriteString(hash, principalLLMStamp(role)+"\n")
 	}
 	return hex.EncodeToString(hash.Sum(nil))
@@ -576,6 +617,7 @@ func customRoleProfiles(existing any, choice ownerBotLLM) map[string]any {
 	setRolePin(profiles, "background", choice.Background)
 	setRolePin(profiles, "computer_use", choice.ComputerUse)
 	setRolePin(profiles, "grounder", choice.Grounder)
+	setRolePin(profiles, "decision", choice.Decision)
 	return profiles
 }
 
@@ -630,6 +672,7 @@ func clearRoleProfiles(app map[string]any) {
 	delete(next, "background")
 	delete(next, "computer_use")
 	delete(next, "grounder")
+	delete(next, "decision")
 	if len(next) == 0 {
 		delete(app, "maclaw_llm_profiles")
 		return
@@ -673,6 +716,7 @@ func choiceForPush(choice ownerBotLLM, existing []map[string]any) ownerBotLLM {
 	out.Background = rewrite(choice.Background)
 	out.ComputerUse = rewrite(choice.ComputerUse)
 	out.Grounder = rewrite(choice.Grounder)
+	out.Decision = rewrite(choice.Decision)
 	return out
 }
 
@@ -756,7 +800,7 @@ func appendCustomRoleProviders(providers []map[string]any, choice ownerBotLLM) [
 			have = append(have, strings.TrimSpace(name))
 		}
 	}
-	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder} {
+	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder, choice.Decision} {
 		if role == nil || role.Official {
 			continue
 		}
@@ -776,6 +820,17 @@ func appendCustomRoleProviders(providers []map[string]any, choice ownerBotLLM) [
 		}
 		if strings.TrimSpace(role.WireAPI) != "" {
 			entry["wire_api"] = role.WireAPI
+		}
+		// The OAuth grant rides with the row: MaclawSrv reads these json names
+		// straight into MaclawLLMProvider and refreshes the grant near expiry.
+		if strings.TrimSpace(role.AuthType) != "" {
+			entry["auth_type"] = role.AuthType
+		}
+		if strings.TrimSpace(role.RefreshToken) != "" {
+			entry["refresh_token"] = role.RefreshToken
+		}
+		if role.TokenExpiresAt > 0 {
+			entry["token_expires_at"] = role.TokenExpiresAt
 		}
 		providers = append(providers, entry)
 	}
@@ -807,6 +862,53 @@ func applyServiceBotLLMFlat(app map[string]any, settings llmSettings, endpoint, 
 	app["maclaw_llm_model"] = botLLMModel
 	delete(app, "maclaw_llm_protocol")
 	app["maclaw_llm_current_provider"] = botLLMProviderName
+}
+
+// ownerFlatRouteFollowsOwnProvider reports whether the flat route has to
+// run on the owner's own provider.
+//
+// The flat route is the one every path that does not resolve a role reads:
+// the assistant turn, the intent tree, the reply rewrite. An owner who chose
+// their own model for the foreground role must not have those paths run on
+// the MaClaw official service: their configuration says the official service
+// is not part of the deal. A role left unset follows the service, so the
+// service route stays in place for them.
+func ownerFlatRouteFollowsOwnProvider(choice ownerBotLLM) bool {
+	if !strings.EqualFold(strings.TrimSpace(choice.Mode), corelib.MaclawGoLLMModeCustom) {
+		return false
+	}
+	fg := choice.Foreground
+	if fg == nil || fg.Official {
+		return false
+	}
+	return strings.TrimSpace(fg.URL) != "" && strings.TrimSpace(fg.Key) != "" && strings.TrimSpace(fg.Model) != ""
+}
+
+// ownerConfigKeepsOfficialRow reports whether the MaClawSrv keeps the
+// official Hub row in its provider list.
+//
+// The official row is the MaClaw service route. It is in that list for two
+// reasons: a role the owner left unset follows the service, and a model
+// call that fails fails over to the next configured provider. An owner whose
+// models are all their own says the official service is not part of the
+// deal, so that row must not be there. A failover would call it, the
+// service would answer with a quota refusal, and the turn would keep going
+// on a model the owner never chose.
+func ownerConfigKeepsOfficialRow(choice ownerBotLLM) bool {
+	if !strings.EqualFold(strings.TrimSpace(choice.Mode), corelib.MaclawGoLLMModeCustom) {
+		return true
+	}
+	// A role the owner left unset follows the service, and the service
+	// route is the official one.
+	if choice.Foreground == nil || choice.Background == nil || choice.ComputerUse == nil {
+		return true
+	}
+	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder, choice.Decision} {
+		if role != nil && role.Official {
+			return true
+		}
+	}
+	return false
 }
 
 func applyCustomFlat(app map[string]any, choice ownerBotLLM, endpoint, viewerToken string) {

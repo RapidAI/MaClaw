@@ -4543,6 +4543,56 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 		if message, opened := c.reexposeSpentRepeat(name, retired); opened {
 			return true, message
 		}
+		// A session family keeps its session when the invocation is spent:
+		// the remote command ran, the connection is still bound to this
+		// turn, and the next command on it is legal. The wave could not be
+		// listed here (the previous outcome did not settle, or the stored
+		// sibling no longer matches the published provider), so the managed
+		// surface cannot serve the next call at this moment. The live
+		// legacy ssh tool is the same capability the leftover path exposes,
+		// and it keeps the turn on the governed tool, its session binding
+		// and its budget. A silent refusal is what turned "this turn's
+		// invocation is spent" into "ssh does not exist": the discovery page
+		// opened the catalog miss, the miss prescribed
+		// search_and_install_skill and craft_tool, and the model left the
+		// governed surface for a hand-written paramiko script (production
+		// 2026-12-14 15:26, diagnostics
+		// d/af29b6c353d5094ed2421a3724bdd9d3b283ee96cd9eef1ad956022f89b7ebcb).
+		if semanticRetiredSessionFamily(surface, name) {
+			// An unsettled outcome is the one hold the live tool must not
+			// answer: the previous command may still be running on the
+			// remote host, and handing the tool over invites the model to
+			// repeat it. The wave rule ("结果未定：不要再次调用") stands.
+			// A closed family is the opposite case: the command settled, or
+			// it never ran because the binding was replaced. There the live
+			// ssh tool IS the recovery, and the model gets its capability
+			// back instead of a page that says the capability is missing.
+			//
+			// The hold reads the execution record of the selection this
+			// surface ran, so it covers the command that is actually in
+			// doubt on this turn — see semanticRetiredOutcomeUnsettled for
+			// why the record, and not the plan, answers that question.
+			if semanticRetiredOutcomeUnsettled(surface, name) {
+				log.Printf("[semantic-routing] tool petition %q refused: the previous command's outcome is unsettled", name)
+				// An empty message is the generic absence denial, and that
+				// denial says the capability is gone for this turn — the
+				// reading that sent the model to a hand-written script. The
+				// core loop replaces the denial with any non-empty message
+				// (corelib/agent/loop.go), so the truth goes here. The
+				// wording is the discovery page's, on purpose: one fact,
+				// one sentence, two surfaces.
+				return false, semanticSpentSessionFamilyNote(name, true)
+			}
+			// A discovery surface spends no petition budget: every applicable
+			// name loads there. Charging the effectful budget here would
+			// mark every other petitionable name of this turn as exhausted
+			// in the directory rows.
+			consumeBudget := !semanticSurfaceIsModelDiscovery(surface)
+			if granted, message := c.overlayLegacySSHTool(name, "legacy_overlay", consumeBudget); granted {
+				return true, message
+			}
+			log.Printf("[semantic-routing] tool petition %q refused: the session family is closed and the live legacy tool is unavailable", name)
+		}
 		return false, ""
 	}
 	if legacySQLDatabaseToolName(name) && unsupportedExternalDatabaseUserText(c.userText) {
@@ -7510,6 +7560,25 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 			held = true
 			continue
 		}
+		// A session family (a remote command) keeps its session when the
+		// invocation is spent. The capability is present and the turn may
+		// continue on it; only this turn's invocation is gone. Counting
+		// that refusal as a failed load opened the catalog
+		// miss, and the miss page told the model the capability does not
+		// exist and prescribed search_and_install_skill and craft_tool
+		// (production 2026-12-14 15:26: the model replaced the governed ssh
+		// tool with a paramiko script). A session family refusal is a turn
+		// fact, not a catalog fact.
+		if semanticRetiredSessionFamily(c.semanticSurface, name) {
+			unsettled := semanticRetiredOutcomeUnsettled(c.semanticSurface, name)
+			notes = append(notes, semanticSpentSessionFamilyNote(name, unsettled))
+			if unsettled {
+				log.Printf("[semantic-routing] discovery tools_search did not load %q: the session family's outcome is unsettled", name)
+			} else {
+				log.Printf("[semantic-routing] discovery tools_search did not load %q: the session family is held", name)
+			}
+			continue
+		}
 		failed++
 		notLoaded = append(notLoaded, name)
 		log.Printf("[semantic-routing] discovery tools_search did not load %q: granted=%v message=%q", name, granted, message)
@@ -7572,6 +7641,22 @@ func discoveryRetiredAwaitingConfirmation(c *sharedAgentLoopCallbacks, name stri
 	}
 	awaiting, reason := semanticRetiredAwaitingReceipt(c.semanticSurface, grant.SelectionID)
 	return awaiting && mailboxDraftAwaitingConfirmation(reason)
+}
+
+// semanticSpentSessionFamilyNote is the model-visible truth for a session
+// family whose invocation is spent and whose next command is not listed yet.
+// The capability is present and the turn may continue on it. The sentence
+// also closes the bypass: a script that opens its own connection leaves the
+// governed surface, its session binding and its budget behind.
+func semanticSpentSessionFamilyNote(name string, unsettledOutcome bool) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	if unsettledOutcome {
+		return fmt.Sprintf("%s 上一步的调用结果未定，命令可能还在远端运行：这一回合不要再发新的 %s 命令，也不要重复刚才那一条。这个能力仍在目录里；需要继续时开新一轮，或请用户确认远端状态。不要为它安装 Skill，也不要用 craft_tool 或脚本自己连 %s。", name, name, name)
+	}
+	return fmt.Sprintf("%s 上一步的调用已经用完，这个能力仍在目录里，但本回合暂时没有新的 %s 调用可以执行。不要为它安装 Skill，也不要用 craft_tool 或脚本自己连 %s；请用当前已列出的工具完成，或向用户说明需要新的一轮。", name, name, name)
 }
 
 // discoveryExclusiveRetryNote is the action when a needs list names more
@@ -9456,6 +9541,9 @@ func (c *sharedAgentLoopCallbacks) executeBoundSemanticAdapterCanonical(selectio
 	if selection.Provider.Kind == "builtin" && selection.AdapterName == semanticTrustedConfigAdapter {
 		return c.executeTrustedConfig(selection, canonicalArgs)
 	}
+	if selection.Provider.Kind == "builtin" && selection.AdapterName == semanticTrustedUserProfileAdapter {
+		return c.executeTrustedUserProfile(selection, canonicalArgs)
+	}
 	if selection.Provider.Kind == "builtin" && selection.AdapterName == semanticTrustedMemoryAdapter {
 		return c.executeTrustedMemory(selection, canonicalArgs)
 	}
@@ -10152,6 +10240,32 @@ func (c *sharedAgentLoopCallbacks) executeTrustedConfig(_ tool.PlannedSelection,
 		return "[system rejected] " + err.Error()
 	}
 	out, err := semanticTrustedConfigResultProjection(text)
+	if err != nil {
+		return "[system rejected] " + err.Error()
+	}
+	return out
+}
+
+func (c *sharedAgentLoopCallbacks) executeTrustedUserProfile(_ tool.PlannedSelection, canonicalArgs tool.CanonicalRequest) string {
+	if reason := c.rejectGroupLocalAdmin(); reason != "" {
+		return reason
+	}
+	if c == nil || c.handler == nil {
+		return "[system rejected] semantic tool surface is unavailable"
+	}
+	var args map[string]interface{}
+	if err := json.Unmarshal(canonicalArgs.CanonicalJSON, &args); err != nil {
+		return "[system rejected] canonical_user_profile_arguments_invalid"
+	}
+	action, dimension, value, err := semanticTrustedUserProfileArgsAllowed(args)
+	if err != nil {
+		return semanticUnexecutedRejection(err)
+	}
+	text, err := c.handler.administerTrustedUserProfile(c.semanticPrincipalID(), action, dimension, value)
+	if err != nil {
+		return "[system rejected] " + err.Error()
+	}
+	out, err := semanticTrustedUserProfileResultProjection(text)
 	if err != nil {
 		return "[system rejected] " + err.Error()
 	}

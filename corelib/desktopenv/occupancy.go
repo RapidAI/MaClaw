@@ -200,7 +200,7 @@ func (l *Locker) acquire(account, user, session, botID string, waitOnly bool) (H
 	key := SessionKey{Account: account, User: user, Session: session}.id()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-// A refused launch only waits on its own key. The account queue would
+	// A refused launch only waits on its own key. The account queue would
 	// promote that bot into a hold when the console frees, which blocks the
 	// user who can actually attach. A booted iOS Simulator is not that queue.
 	if !waitOnly && !l.policy.ParallelSessions() && !independentSession(user) {
@@ -239,8 +239,13 @@ func (l *Locker) acquire(account, user, session, botID string, waitOnly bool) (H
 }
 
 func (l *Locker) enqueueAccountLocked(w Waiter) {
-	for _, item := range l.accountQ[w.Account] {
+	// One bot waits in one place. Leaving the earlier session-queue entry
+	// in place counted the bot twice, and releasing it promoted that
+	// leftover entry back onto the console.
+	l.dropFromSessionQueuesLocked(w.BotID)
+	for i, item := range l.accountQ[w.Account] {
 		if item.BotID == w.BotID {
+			l.accountQ[w.Account][i] = w
 			return
 		}
 	}
@@ -248,12 +253,43 @@ func (l *Locker) enqueueAccountLocked(w Waiter) {
 }
 
 func (l *Locker) enqueueLocked(key string, w Waiter) {
+	l.dropFromAccountQueueLocked(w.Account, w.BotID)
+	for other := range l.queues {
+		if other == key {
+			continue
+		}
+		l.dropQueuedLocked(other, w.BotID)
+	}
 	for _, item := range l.queues[key] {
 		if item.BotID == w.BotID {
 			return
 		}
 	}
 	l.queues[key] = append(l.queues[key], w)
+}
+
+func (l *Locker) dropFromSessionQueuesLocked(botID string) {
+	for key := range l.queues {
+		l.dropQueuedLocked(key, botID)
+	}
+}
+
+func (l *Locker) dropFromAccountQueueLocked(account, botID string) {
+	q := l.accountQ[account]
+	if len(q) == 0 {
+		return
+	}
+	next := q[:0]
+	for _, item := range q {
+		if item.BotID != botID {
+			next = append(next, item)
+		}
+	}
+	if len(next) == 0 {
+		delete(l.accountQ, account)
+		return
+	}
+	l.accountQ[account] = next
 }
 
 func (l *Locker) dropQueuedLocked(key, botID string) {
@@ -342,9 +378,13 @@ func (l *Locker) promoteLocked(key string) {
 	if !found {
 		return
 	}
-	if !l.policy.ParallelSessions() {
+	l.dropFromAccountQueueLocked(next.Account, next.BotID)
+	// A simulator hold is not the console. Promoting the next console
+	// waiter must not wait for it, and promoting a simulator waiter must
+	// not wait for the console.
+	if !l.policy.ParallelSessions() && !independentSession(next.User) {
 		for _, hold := range l.holds {
-			if hold.Account == next.Account {
+			if hold.Account == next.Account && !independentSession(hold.User) {
 				l.queues[key] = append([]Waiter{next}, l.queues[key]...)
 				return
 			}
@@ -361,7 +401,7 @@ func (l *Locker) promoteAccountLocked(account string) {
 		return
 	}
 	for _, hold := range l.holds {
-		if hold.Account == account {
+		if hold.Account == account && !independentSession(hold.User) {
 			return
 		}
 	}
@@ -393,8 +433,60 @@ func (l *Locker) promoteAccountLocked(account string) {
 		l.accountQ[account] = append([]Waiter{next}, l.accountQ[account]...)
 		return
 	}
+	l.dropFromSessionQueuesLocked(next.BotID)
 	l.holds[key] = Hold{Account: next.Account, User: next.User, Session: next.Session, BotID: next.BotID, Since: l.now()}
 	l.byBot[next.BotID] = key
+}
+
+// ReleaseWhere drops holds and waiters whose session user matches.
+// Stopping one computer uses it so the other computer keeps its bots.
+// It does not promote: a stop leaves that computer idle.
+func (l *Locker) ReleaseWhere(match func(user string) bool) []Hold {
+	if l == nil || match == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Hold, 0, len(l.holds))
+	for key, hold := range l.holds {
+		if !match(hold.User) {
+			continue
+		}
+		out = append(out, hold)
+		delete(l.holds, key)
+		if l.byBot[hold.BotID] == key {
+			delete(l.byBot, hold.BotID)
+		}
+	}
+	for key, q := range l.queues {
+		kept := q[:0]
+		for _, item := range q {
+			if match(item.User) {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			delete(l.queues, key)
+			continue
+		}
+		l.queues[key] = kept
+	}
+	for account, q := range l.accountQ {
+		kept := q[:0]
+		for _, item := range q {
+			if match(item.User) {
+				continue
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == 0 {
+			delete(l.accountQ, account)
+			continue
+		}
+		l.accountQ[account] = kept
+	}
+	return out
 }
 
 // ReleaseAll drops every hold and queue. Used when the tool is turned off.
@@ -454,7 +546,14 @@ func (l *Locker) QueueDepth(account, user, session string) int {
 	key := SessionKey{Account: account, User: user, Session: session}.id()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return len(l.queues[key]) + len(l.accountQ[account])
+	n := len(l.queues[key])
+	// The account queue is the console line. A simulator seat does not
+	// share it, so a console waiter must not show up as waiting for the
+	// simulator.
+	if !independentSession(user) {
+		n += len(l.accountQ[account])
+	}
+	return n
 }
 
 // HolderOf reports one current holder. The status page has a single field.

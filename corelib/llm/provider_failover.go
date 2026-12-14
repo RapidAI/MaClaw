@@ -25,6 +25,15 @@ func ProviderFailoverEligible(err error) bool {
 			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 			return true
 		}
+		if status == http.StatusForbidden {
+			// A denied key, an account without the model entitlement, or a
+			// revoked grant cannot be fixed by waiting on the same endpoint:
+			// another configured provider can (2026-12-12: the bot's pinned
+			// model answered 403 and the turn spun for 23 minutes before it
+			// ended with nothing at all). A content-policy block is permanent
+			// for every provider, so it stays on this one.
+			return !IsPermanentForbiddenError(err)
+		}
 		// A typed 4xx is deterministic for this request. Do not let a marker in
 		// its body or wrapper text turn it into a provider outage.
 		if status >= 400 && status < 500 {

@@ -14,7 +14,7 @@ import { maximizedInlineStyle } from '../../ai/aiAssistantPanelTheme';
 import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
-import { appendBubaoBriefingMessage, appendBubaoChatMessage, getBubaoChatMessages, resetBubaoChatForTests, setBubaoChatPersistBridgeForTests, BUBAO_CHAT_HOT_MESSAGES, type BubaoChatPersistedState } from '../bubaoChat';
+import { appendBubaoBriefingMessage, appendBubaoChatMessage, bubaoChatHydrationSettledForTests, getBubaoChatMessages, resetBubaoChatForTests, setBubaoChatPersistBridgeForTests, BUBAO_CHAT_HOT_MESSAGES, type BubaoChatPersistedState } from '../bubaoChat';
 import { normalizeBubaoProfileBriefing, type BubaoProfileBriefing } from '../bubaoProfile';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
@@ -47,6 +47,8 @@ const {
     bubaoInspectFilesMock,
     bubaoCreateRoutedTaskMock,
     bubaoBreakdownMock,
+    bubaoDispatchTriggerMock,
+    bubaoDispatchPlanMock,
     bubaoConnectorsMock,
     bubaoProfileBriefingMock,
     bubaoRunMBotTaskMock,
@@ -98,6 +100,8 @@ const {
     bubaoInspectFilesMock: vi.fn(),
     bubaoCreateRoutedTaskMock: vi.fn(),
     bubaoBreakdownMock: vi.fn(),
+    bubaoDispatchTriggerMock: vi.fn(),
+    bubaoDispatchPlanMock: vi.fn(),
     bubaoConnectorsMock: vi.fn(),
     bubaoProfileBriefingMock: vi.fn(),
     bubaoRunMBotTaskMock: vi.fn(),
@@ -214,6 +218,8 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
     BubaoCreateRoutedTask: (...args: unknown[]) => bubaoCreateRoutedTaskMock(...args),
     BubaoBreakdown: (...args: unknown[]) => bubaoBreakdownMock(...args),
+    BubaoDispatchTrigger: (...args: unknown[]) => bubaoDispatchTriggerMock(...args),
+    BubaoDispatchPlan: (...args: unknown[]) => bubaoDispatchPlanMock(...args),
     BubaoConnectors: (...args: unknown[]) => bubaoConnectorsMock(...args),
     BubaoProfileBriefing: (...args: unknown[]) => bubaoProfileBriefingMock(...args),
     BubaoRunMBotTask: (...args: unknown[]) => bubaoRunMBotTaskMock(...args),
@@ -508,6 +514,11 @@ describe('布宝工作台', () => {
         bubaoCreateRoutedTaskMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
         // 拆解：默认拆不出来（只有一件活的时候）。
         bubaoBreakdownMock.mockReset();
+        // 跨任务调度：默认不是调度回合 —— 只有话里指着家里已有的那几件才会问。
+        bubaoDispatchTriggerMock.mockReset();
+        bubaoDispatchTriggerMock.mockResolvedValue({ arrange: false });
+        bubaoDispatchPlanMock.mockReset();
+        bubaoDispatchPlanMock.mockResolvedValue({ survey: [], findings: [], new_tasks: [], adjustments: [] });
         // 连接器清单：这台机器默认什么都没装 —— 工作台会直说没装。
         bubaoConnectorsMock.mockReset();
         bubaoConnectorsMock.mockResolvedValue([]);
@@ -2086,10 +2097,10 @@ describe('布宝工作台', () => {
         expect(speakBubaoMessageMock).not.toHaveBeenCalled();
     });
 
-    it('刚打开程序：水合回来的历史不朗读，本轮新到的才播', async () => {
-        // 存档比挂载后到（LoadBubaoChatState 是异步的）：盖子先挂上，播报
-        // 指针初始化时 store 还是空的 —— 历史行靠 fromArchive 标记挡住，
-        // 否则刚打开程序就把上次的对话从头念一遍。
+    it('刚打开程序：上一场的对话不装回，本轮新到的才播', async () => {
+        // 存档比挂载后到（LoadBubaoChatState 是异步的）：启动清屏只取去重
+        // 键和序号，上一次的对话不装回界面 —— 工作台开场只等本轮的画像卡，
+        // 上一场的话既不上屏也不进播报。
         let release: (state: BubaoChatPersistedState) => void = () => {};
         setBubaoChatPersistBridgeForTests({
             load: () => new Promise<BubaoChatPersistedState>((resolve) => { release = resolve; }),
@@ -2108,9 +2119,10 @@ describe('布宝工作台', () => {
             cleared: false,
             lastSeq: 2,
         });
-        await vi.waitFor(() => expect(replyText()).toContain('上次的回答，不要再念一遍'));
-        await settleTurn();
-        expect(speakBubaoMessageMock).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 上一场的对话不上屏：用户行与布宝回复一个都没有。
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
         // 本轮新到的照常播。
         sendDraft('帮我查一下北京天气');
         await settleTurn();
@@ -3107,6 +3119,38 @@ describe('布宝工作台', () => {
             expect(screen.getByTestId('bubao-report-artifacts-more').textContent).toContain('4');
         });
 
+        // 产物一行排多个靠 CSS 网格（.bubao-report-artifacts 钩子，窄容器退回
+        // 单列）；主产物排第一由后端排好 —— 卡片照载荷顺序渲染，不能再排一遍。
+        it('产物卡片带上网格钩子，并按后端给的顺序渲染', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            await taskByGoal('安排周报');
+            act(() => {
+                applyStewardReport(reportFor({
+                    attachments: [
+                        { name: '北京建成1000年.pptx', path: 'D:/out/北京建成1000年.pptx' },
+                        { name: 'slide_001.png', path: 'D:/out/slide_001.png' },
+                        { name: 'slide_002.png', path: 'D:/out/slide_002.png' },
+                    ],
+                }));
+            });
+            const card = await screen.findByTestId('bubao-report');
+            const artifacts = within(card).getByTestId('bubao-report-artifacts');
+            expect(artifacts.className).toContain('bubao-report-artifacts');
+            const names = within(artifacts)
+                .getAllByTestId('bubao-report-artifact')
+                .map((item) => item.querySelector('.mc-task-artifact__name')?.textContent);
+            expect(names).toEqual(['北京建成1000年.pptx', 'slide_001.png', 'slide_002.png']);
+            // 网格只挂在布宝卡的钩子上：auto-fit 把空轨道收掉（单个产物仍占
+            // 满一行），min() 守住窄容器不横向溢出；全局的产物行仍是 flex，
+            // 工作台结果卡（每张最多五个按钮）不并排。
+            const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
+            expect(css).toMatch(/\.bubao-report-artifacts \.mc-task-artifacts__row\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit,\s*minmax\(min\(230px,\s*100%\),\s*1fr\)\)/);
+            expect(css).toMatch(/\.bubao-report-artifacts \.mc-task-artifact-item\s*\{[^}]*min-width:\s*0/);
+            expect(css).toMatch(/\.mc-task-artifacts__row \{ display: flex; flex-wrap: wrap; gap: 12px; \}/);
+        });
+
         // 总数是跟着富汇报一起到的：并进原来那条时不能把它弄丢。
         it('补发的富汇报带过来的产出物总数并进原来那条', async () => {
             renderDesk();
@@ -3401,7 +3445,8 @@ describe('布宝工作台', () => {
         expect(screen.queryByTestId('bubao-user')).toBeNull();
         expect(screen.queryByTestId('bubao-reply')).toBeNull();
         expect(screen.queryByTestId('bubao-history-banner')).toBeNull();
-        // 欢迎语跟着清掉：清屏之后聊天区是空的，重启才会再欢迎一次。
+        // 欢迎语跟着清掉：清屏之后聊天区是空的，再启动也不欢迎（存档里
+        // 有东西，开场只等本轮的画像卡）。
         expect(screen.queryByText('有要安排的，直接跟我说。')).toBeNull();
         // 任务板不受影响：行还在，状态没被清屏动过。
         const row = await taskByGoal('安排周报');
@@ -4177,10 +4222,9 @@ describe('布宝工作台', () => {
             expect(await pressArrow('ArrowUp')).toHaveValue('');
         });
 
-        it('重启回来的用户行（聊天存档）也能召回，会话级附件不跟着回来', async () => {
-            // 这一行是**重启后从存档里回来的**：水合把它装回活窗口，↑ 才召得回来。
-            // （早先的写法是在挂载前往 store 里塞一行 —— 那条会被随后落地的存档
-            // 整个换掉，测的其实是产品里不存在的时序。）
+        it('启动清屏之后，上一场的用户行不再召回', async () => {
+            // 启动清屏（bubaoChat.ts）不把存档装回界面：上一场的请求不在
+            // 活窗口里，↑ 也就召不回它 —— 召回源与屏幕上看到的是同一份。
             loadBubaoChatStateMock.mockResolvedValue({
                 messages: [{ role: 'user', text: '上一场对话里的请求', id: 1 }],
                 archived: [],
@@ -4190,11 +4234,10 @@ describe('布宝工作台', () => {
             });
             renderDesk();
             await openWorkbench();
-            // 等水合落定：那一行已经回到活窗口里了。
-            await waitFor(() => expect(screen.getAllByTestId('bubao-user').length).toBeGreaterThan(0));
-            expect(await pressArrow('ArrowUp')).toHaveValue('上一场对话里的请求');
-            // 附件是会话级的：存档里没有它，召回也不该凭空多出附件。
-            expect(screen.queryByTestId('bubao-attachment')).toBeNull();
+            await waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+            // 界面上没有上一场的气泡，↑ 也是空的。
+            expect(screen.queryByTestId('bubao-user')).toBeNull();
+            expect(await pressArrow('ArrowUp')).toHaveValue('');
         });
     });
 
@@ -4252,6 +4295,97 @@ describe('布宝工作台', () => {
             sendDraft('写一份周报');
             await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalled());
             expect(replyText()).not.toContain('京东 MCP');
+        });
+
+        // 跨任务调度：这一轮冲着家里已有的那几件来的 —— 先调查再判断，
+        // 据此的安排摆给操作者看，点头了才派活。
+        it('跨任务调度：调查完给出方案，点头了才派活', async () => {
+            bubaoDispatchTriggerMock.mockResolvedValue({ arrange: true, focus: ['Q4 规划'] });
+            bubaoDispatchPlanMock.mockResolvedValue({
+                survey: [{ project_path: 'D:/work/tasks/q4', name: 'Q4 规划', project: 'Q4', status: 'running' }],
+                findings: [{ scope: '', note: '两个项目卡在同一个接口上' }],
+                new_tasks: [{ name: '抽出公共接口', goal: '抽一个公共模块', project: 'Q4' }],
+                adjustments: [],
+                source: 'model',
+            });
+            renderDesk({
+                // has_output: false 的行侧边栏看不见 —— 布宝调度也看不见。
+                catalog: [{ name: 'Q4 规划', project_path: 'D:/work/tasks/q4', status: 'running', has_output: true }],
+            });
+            await openWorkbench();
+            sendDraft('看看Q4规划还有什么要安排的');
+            // 先问过模型这是不是调度回合 —— 问的是模型，不是词表。
+            await waitFor(() => expect(bubaoDispatchTriggerMock).toHaveBeenCalled());
+            // 确认门摆出来：调查说了什么、要开什么。
+            const gate = await screen.findByTestId('bubao-dispatch-plan');
+            expect(gate.textContent || '').toContain('两个项目卡在同一个接口上');
+            expect(gate.textContent || '').toContain('抽出公共接口');
+            // 还没点头就不派活 —— 派活要人过。
+            expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoCreateTaskMock).toHaveBeenCalled());
+            const call = bubaoCreateTaskMock.mock.calls[0] as unknown[];
+            expect(String(call[0])).toContain('抽出公共接口');
+        });
+
+        // 范围那条路认得出来的回合归它：模型不用被问「这是不是调度回合」。
+        it('范围优先：范围认得出来的回合不进调度', async () => {
+            renderDesk({
+                catalog: [
+                    { name: '任务一', project_path: 'D:/work/projects/QmStampRegV26/one', status: 'running', has_output: true },
+                    { name: '任务二', project_path: 'D:/work/projects/QmStampRegV26/two', status: 'running', has_output: true },
+                ],
+            });
+            // 家里现读的那一份：范围那条路要读得到家里才认得出范围。
+            listTasksMock.mockResolvedValue([
+                { name: '任务一', project_path: 'D:/work/projects/QmStampRegV26/one', status: 'running', has_output: true },
+                { name: '任务二', project_path: 'D:/work/projects/QmStampRegV26/two', status: 'running', has_output: true },
+            ]);
+            await openWorkbench();
+            sendDraft('把QmStampRegV26项目的各个任务都优化一遍');
+            // 范围自己认出了那几件 —— 确认门摆的是拆开的那几件。
+            await screen.findByTestId('bubao-breakdown-pieces');
+            expect(bubaoDispatchTriggerMock).not.toHaveBeenCalled();
+        });
+
+        // 管理类问句各有各的路：调度不抢，问数就答数。
+        it('管理类问句不进调度', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('现在有几个任务在跑');
+            await waitFor(() => expect(listTasksMock).toHaveBeenCalled());
+            expect(bubaoDispatchTriggerMock).not.toHaveBeenCalled();
+        });
+
+        // 插需求可能被拒（那一轮已经收口）：那一件没送进去，必须明说。
+        it('插需求被拒要明说：那一件没送进去', async () => {
+            bubaoDispatchTriggerMock.mockResolvedValue({ arrange: true, focus: ['Q4 规划'] });
+            bubaoDispatchPlanMock.mockResolvedValue({
+                survey: [{ project_path: 'D:/work/tasks/q4', name: 'Q4 规划', label: 'Q4 规划', project: 'Q4', status: 'running' }],
+                findings: [],
+                new_tasks: [],
+                adjustments: [{ task: 'Q4 规划', command: '改成调用公共接口', project_path: 'D:/work/tasks/q4', status: 'running' }],
+                source: 'model',
+            });
+            // 插需求被拒：不报错，只回一句「这一轮收不到新的调整了」。
+            bubaoSteerTaskMock.mockResolvedValue({
+                project_path: 'D:/work/tasks/q4',
+                accepted: false,
+                running: false,
+                reason: '这一轮已经收不到新的调整了',
+            });
+            renderDesk({
+                catalog: [{ name: 'Q4 规划', project_path: 'D:/work/tasks/q4', status: 'running', has_output: true }],
+            });
+            await openWorkbench();
+            sendDraft('看看Q4规划还有什么要安排的');
+            const gate = await screen.findByTestId('bubao-dispatch-plan');
+            expect(gate.textContent || '').toContain('Q4 规划');
+            fireEvent.click(screen.getByTestId('bubao-confirm'));
+            await waitFor(() => expect(bubaoSteerTaskMock).toHaveBeenCalled());
+            // 活儿一件没动，就不能说「已调整」。
+            await waitFor(() => expect(replyText()).toContain('没送进去'));
+            expect(replyText()).toContain('Q4 规划');
         });
     });
 });
@@ -4332,6 +4466,43 @@ describe('布宝开机给的那张画像卡', () => {
         expect(options[0].textContent).toContain('把「天气看板」的部署说明补齐');
         // 依据不能少：那是这张卡和一句套话的区别。
         expect(options[0].textContent).toContain('产出还没写清');
+    });
+
+    it('刚打开程序：上一场的对话不装回，屏幕上只剩本轮的画像卡', async () => {
+        // 启动清屏（bubaoChat.ts）：存档里的上一场对话不装回界面。本轮的
+        // 卡由事件送来 —— 用户在界面上看到的只有它，一条旧气泡都没有。
+        loadBubaoChatStateMock.mockResolvedValue({
+            messages: [
+                { role: 'user', text: '上一场的问题', id: 1 },
+                { role: 'assistant', text: '上一场的回答', id: 2 },
+            ],
+            archived: [{ role: 'assistant', text: '更早的一句', id: 3 }],
+            spokenKeys: [],
+            cleared: false,
+            lastSeq: 3,
+        });
+        const captured: Record<string, (...args: unknown[]) => void> = {};
+        eventsOnMock.mockImplementation((...args: unknown[]) => {
+            const [name, cb] = args;
+            if (typeof name === 'string' && typeof cb === 'function') {
+                captured[name] = cb as (...args: unknown[]) => void;
+            }
+            return vi.fn();
+        });
+        renderDesk();
+        await openWorkbench();
+        await waitFor(() => expect(bubaoChatHydrationSettledForTests()).toBe(true));
+        // 旧对话不上屏：用户行、布宝回复、历史横条一个都没有。
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
+        expect(screen.queryByTestId('bubao-history-banner')).toBeNull();
+        // 本轮的卡由事件送来，是聊天区唯一的内容。
+        act(() => {
+            captured[EVENT_BUBAO_PROFILE_BRIEFING]?.({ ...profileBriefing() });
+        });
+        expect(screen.getByTestId('bubao-profile-card')).toBeTruthy();
+        expect(screen.queryByTestId('bubao-user')).toBeNull();
+        expect(screen.queryByTestId('bubao-reply')).toBeNull();
     });
 
     it('点一条建议，布宝就把它当交待开出任务，活儿落在那个项目里', async () => {

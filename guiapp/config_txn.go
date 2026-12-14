@@ -9,6 +9,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/clientsecurity"
 	"github.com/RapidAI/CodeClaw/corelib/memory"
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // ---------------------------------------------------------------------------
@@ -174,6 +175,7 @@ func (a *App) publishConfigLocked(cfg corelib.AppConfig) {
 	snap := new(corelib.AppConfig)
 	*snap = slim
 	a.configSnap.Store(snap)
+	user.SetConfiguredProfileMode(cfg.UserProfileMode)
 	_ = a.applyDataDirFromConfigLocked(cfg)
 }
 

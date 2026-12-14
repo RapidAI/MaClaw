@@ -47,6 +47,9 @@ type desktopRunFinish struct {
 	// finish record is the only channel that leaves here.
 	AskQuestion string
 	AskTakeover bool
+	// MachineTarget names the machine the run could not reach, so the
+	// duty's own later check can ask about exactly that machine.
+	MachineTarget string
 }
 
 type desktopRunFact struct {
@@ -56,6 +59,10 @@ type desktopRunFact struct {
 	// the repeats that classes itself keeps to one entry. A blocker that
 	// comes back is the proof that the mechanical loop is stuck.
 	hits map[string]int
+	// target is the machine this run could not reach. The check that
+	// comes later asks the person's own computer about exactly this
+	// address, so a duty is only woken when the machine is really back.
+	target string
 }
 
 var desktopRunFactMu sync.Mutex
@@ -89,6 +96,28 @@ func desktopNoteRunBlocker(runID, class string) {
 	f.classes = append(f.classes, class)
 }
 
+// desktopNoteRunMachineTarget records the machine a run could not reach.
+//
+// The address is what the later check asks the person's own computer about.
+// Without it the check can only ask whether the computer is there, and a
+// computer that is there says nothing about a machine that is still off.
+func desktopNoteRunMachineTarget(runID, target string) {
+	runID, target = strings.TrimSpace(runID), strings.TrimSpace(target)
+	if runID == "" || target == "" {
+		return
+	}
+	desktopRunFactMu.Lock()
+	defer desktopRunFactMu.Unlock()
+	f := desktopRunFacts[runID]
+	if f == nil {
+		f = &desktopRunFact{}
+		desktopRunFacts[runID] = f
+	}
+	if f.target == "" {
+		f.target = target
+	}
+}
+
 func desktopNoteRunHeal(runID string) {
 	runID = strings.TrimSpace(runID)
 	if runID == "" {
@@ -111,7 +140,7 @@ func desktopRunFactOf(runID string) desktopRunFact {
 	if f == nil {
 		return desktopRunFact{}
 	}
-	out := desktopRunFact{heals: f.heals, classes: append([]string(nil), f.classes...)}
+	out := desktopRunFact{heals: f.heals, classes: append([]string(nil), f.classes...), target: f.target}
 	if len(f.hits) > 0 {
 		out.hits = make(map[string]int, len(f.hits))
 		for class, n := range f.hits {
@@ -150,6 +179,8 @@ func desktopBlockerKind(class string) (kind string, self bool) {
 		return "permission", false
 	case "desktop_unavailable":
 		return "computer", false
+	case desktopMachineConditionClass:
+		return "person_machine", false
 	case "infra_timeout", "timeout", "element_not_found", "script_error", "not_applied", "cross_origin_block", "rich_text_dom_write":
 		return "resource", true
 	default:
@@ -173,6 +204,8 @@ func desktopBlockerWords(kind string) string {
 		return "需要你确认"
 	case "computer":
 		return "这台 Bot 的电脑不可用"
+	case "person_machine":
+		return "你那边的机器现在够不到"
 	case "resource":
 		return "这一步的条件还不具备"
 	default:
@@ -199,6 +232,8 @@ func desktopUnblockFor(kind string, self bool, ask string) string {
 		return "你指定要用的账号"
 	case "computer":
 		return "把这个 MBot 换到有桌面服务的节点，或改用云端电脑"
+	case "person_machine":
+		return "让你那台电脑上的 MaClaw 保持连着（内网机器走中继），我会自己复查，机器回来就接着做"
 	case "resource":
 		if self {
 			return "我换一种做法再试"
@@ -576,7 +611,7 @@ func desktopComposeRunFinish(runID string, msg agentservice.Message, outcome, wh
 			kindClass = ""
 		}
 	}
-	fin := desktopRunFinish{Status: "failure", Next: "ask_user"}
+	fin := desktopRunFinish{Status: "failure", Next: "ask_user", MachineTarget: fact.target}
 	if outcome == agentservice.TaskOutcomeDone {
 		fin.Status = "success"
 		fin.Next = "none"

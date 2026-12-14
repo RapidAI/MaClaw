@@ -664,13 +664,13 @@ func (cm *ConversationMemory) evictionLoop() {
 // unfinished slot must survive until the user decides.
 func (cm *ConversationMemory) EvictExpired() {
 	cm.ensureLoaded()
-	if cm.Archiver != nil {
-		cm.ensureAllSessionEntriesLoaded()
-	}
+	// now is fixed before any transcript read so a session that was still
+	// fresh is not judged stale by the time that read finishes. Each body is
+	// read when that session is archived, not before.
 	now := time.Now()
 	type expiredEntry struct {
-		userID  string
-		entries []ConversationEntry
+		userID string
+		at     time.Time
 	}
 	var toArchive []expiredEntry
 	changed := false
@@ -696,7 +696,17 @@ func (cm *ConversationMemory) EvictExpired() {
 					continue
 				}
 				if cm.Archiver != nil {
-					toArchive = append(toArchive, expiredEntry{uid, s.entries})
+					// Delete only after the archive accepts the body. A failed
+					// archive used to drop the session and lose the transcript.
+					// The body is read after this lock, one session at a time.
+					// Reading every expiring transcript first kept them all
+					// resident for the whole archive.
+					toArchive = append(toArchive, expiredEntry{
+						userID: uid,
+						at:     s.lastAccess,
+					})
+					cm.detachedMu.Unlock()
+					continue
 				}
 				delete(sh.sessions, uid)
 				cm.detachedMu.Unlock()
@@ -714,9 +724,76 @@ func (cm *ConversationMemory) EvictExpired() {
 	})
 
 	for _, e := range toArchive {
-		if err := cm.Archiver.Archive(e.userID, e.entries); err != nil {
-			fmt.Fprintf(os.Stderr, "conversation_archiver: failed to archive user %s: %v\n", e.userID, err)
+		entries, ok := cm.snapshotExpiredSession(e.userID, e.at, now)
+		if !ok {
+			continue
 		}
+		if err := cm.Archiver.Archive(e.userID, entries); err != nil {
+			fmt.Fprintf(os.Stderr, "conversation_archiver: failed to archive user %s: %v\n", e.userID, err)
+			continue
+		}
+		cm.deleteArchivedSession(e.userID, e.at, now)
+	}
+}
+
+// snapshotExpiredSession reads one expiring transcript and copies it when
+// that session is still the one recorded at at. A failed read, a message
+// that landed since, or an exemption leaves the session in place.
+func (cm *ConversationMemory) snapshotExpiredSession(userID string, at, now time.Time) ([]ConversationEntry, bool) {
+	if cm.sqliteActive() {
+		cm.ensureSessionEntriesLoaded(userID)
+	}
+	sh := cm.shardNoWait(userID)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	s := sh.sessions[userID]
+	if s == nil || !s.lastAccess.Equal(at) {
+		return nil, false
+	}
+	if now.Sub(s.lastAccess) <= MemoryTTL || conversationSessionEvictExempt(userID, s) {
+		return nil, false
+	}
+	cm.detachedMu.Lock()
+	detached := strings.TrimSpace(cm.detached[userID]) != ""
+	cm.detachedMu.Unlock()
+	if detached {
+		return nil, false
+	}
+	if cm.Archiver != nil && cm.sqliteActive() && !s.entriesLoaded {
+		return nil, false
+	}
+	return append([]ConversationEntry(nil), s.entries...), true
+}
+
+// deleteArchivedSession removes a session whose archive just succeeded.
+// A message that landed during the archive keeps the session.
+func (cm *ConversationMemory) deleteArchivedSession(userID string, at, now time.Time) {
+	changed := false
+	cm.checkpointLockedMutation(func() {
+		sh := cm.shardNoWait(userID)
+		sh.mu.Lock()
+		defer sh.mu.Unlock()
+		s := sh.sessions[userID]
+		if s == nil || !s.lastAccess.Equal(at) {
+			return
+		}
+		if now.Sub(s.lastAccess) <= MemoryTTL || conversationSessionEvictExempt(userID, s) {
+			return
+		}
+		cm.detachedMu.Lock()
+		if path := strings.TrimSpace(cm.detached[userID]); path != "" {
+			cm.detachedMu.Unlock()
+			return
+		}
+		delete(sh.sessions, userID)
+		cm.detachedMu.Unlock()
+		if cm.sqliteActive() {
+			cm.markSessionDeleted(userID)
+		}
+		changed = true
+	})
+	if changed {
+		cm.markDirtyAndScheduleFlush()
 	}
 }
 
@@ -1063,7 +1140,6 @@ func (cm *ConversationMemory) LoadActiveBranch(userID string) []ConversationEntr
 		sh.mu.RUnlock()
 		entries, err := cm.sqlite.loadActiveBranch(userID, tipID)
 		if err != nil {
-			cm.loadBroken.Store(true)
 			log.Printf("[ConversationMemory] SQLite active-branch load failed user=%q err=%v", userID, err)
 			return nil
 		}

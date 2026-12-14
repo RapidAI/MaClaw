@@ -265,3 +265,93 @@ func knowledgeCloudUpload(svc *botmgmt.Service, identity botAuthenticator, srvPa
 		writeJSON(w, okStatus, out)
 	}
 }
+
+// PostKnowledgeCloudSearch POST /api/v1/knowledge/cloud/search
+func PostKnowledgeCloudSearch(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil || !json.Valid(raw) {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "search payload must be JSON")
+			return
+		}
+		out, err := svc.SearchKnowledgeCloud(r.Context(), tenantID, userID, json.RawMessage(raw))
+		if err != nil {
+			writeKnowledgeCloudError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// GetKnowledgeCloudStats GET /api/v1/knowledge/cloud/stats
+func GetKnowledgeCloudStats(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		out, err := svc.KnowledgeCloudStats(r.Context(), tenantID, userID)
+		if err != nil {
+			writeKnowledgeCloudError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// GetKnowledgeCloudSource GET /api/v1/knowledge/cloud/sources/{sourceId}
+func GetKnowledgeCloudSource(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		out, err := svc.GetKnowledgeSource(r.Context(), tenantID, userID, r.PathValue("sourceId"))
+		if err != nil {
+			writeKnowledgeCloudError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// PatchKnowledgeCloudSource PATCH /api/v1/knowledge/cloud/sources/{sourceId}
+func PatchKnowledgeCloudSource(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil || !json.Valid(raw) {
+			writeError(w, http.StatusBadRequest, "INVALID_KNOWLEDGE_CLOUD_REQUEST", "update payload must be JSON")
+			return
+		}
+		out, err := svc.UpdateKnowledgeSource(r.Context(), tenantID, userID, r.PathValue("sourceId"), json.RawMessage(raw))
+		if err != nil {
+			writeKnowledgeCloudError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// PostKnowledgeCloudSourceEnabled POST /api/v1/knowledge/cloud/sources/{sourceId}/enable|disable
+func PostKnowledgeCloudSourceEnabled(svc *botmgmt.Service, identity botAuthenticator, enabled bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenantID, userID, ok := knowledgeCloudPrincipal(w, r, identity, svc)
+		if !ok {
+			return
+		}
+		out, err := svc.SetKnowledgeSourceEnabled(r.Context(), tenantID, userID, r.PathValue("sourceId"), enabled)
+		if err != nil {
+			writeKnowledgeCloudError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}

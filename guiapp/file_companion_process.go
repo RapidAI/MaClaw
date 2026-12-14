@@ -35,7 +35,12 @@ func staleSingleInstanceLockIDs() []string {
 
 // desktopProcessHooks replaces native window and lifecycle boundaries in tests.
 type desktopProcessHooks struct {
-	showWindow     func()
+	showWindow func()
+	// hideMainWindow and showMainWindow replace the main-window swap the
+	// companion performs. Tests set them; production leaves them nil and uses
+	// the real main window.
+	hideMainWindow func()
+	showMainWindow func()
 	runMainStartup func(*App)
 	// requestQuit replaces requestAppQuit for companion-quit tests. Production
 	// leaves it nil and uses the process-wide exit controller.
@@ -470,7 +475,8 @@ func companionExecutable() (string, error) {
 }
 
 // ShowFileCompanion creates or reveals the companion window without starting
-// another process.
+// another process. Opening the companion from the workbench hands the screen
+// over to it: the main window is hidden until the companion is dismissed.
 func (a *App) ShowFileCompanion() error {
 	if a == nil {
 		return errors.New("app unavailable")
@@ -480,6 +486,7 @@ func (a *App) ShowFileCompanion() error {
 	}
 	a.revealFileCompanionWindow()
 	a.notifyFileCompanionShow()
+	a.hideMainWindowForFileCompanion()
 	return nil
 }
 

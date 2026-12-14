@@ -5,7 +5,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
@@ -60,10 +59,25 @@ type bubaoProfileHumanFacts struct {
 	// WorkPatterns 是「办事偏好」的取值：回流信号落在这一维度上
 	// （用户接下 / 跳过了哪一类建议）。
 	WorkPatterns []string
+	// Rhythm 是「协作节奏」的取值：作息、活跃时段。
+	//
+	// 它决定排期句的钟点（§9.3 路径二）—— 写死的「每天早上 8:30」
+	// 会排在他根本不在的时候。
+	Rhythm []string
 	// Taboos 是「雷区与禁忌」的取值：命中它们的候选不进候选池。
 	Taboos []string
 	// Summary 是人层渲染（排序器的 query 用它，不另造一份）。
 	Summary string
+}
+
+// bubaoProfileHumanTone 是人层影响 M8 **文案**的那两样。
+//
+// 这两样都只改措辞，不放松任何一道守门（§9.3 路径二）。
+type bubaoProfileHumanTone struct {
+	// WorkPatterns 是「办事偏好」的取值：决定用哪个动词。
+	WorkPatterns []string
+	// Rhythm 是「协作节奏」的取值：决定排期句的钟点。
+	Rhythm []string
 }
 
 // bubaoProfileHumanFactsFromModel 读一份画像里跟推荐有关的部分。
@@ -82,58 +96,19 @@ func bubaoProfileHumanFactsFromModel(model *user.Model) bubaoProfileHumanFacts {
 	facts.Goals = bubaoProfileDimensionValues(profile, user.DimensionCurrentGoals)
 	facts.Delivery = bubaoProfileDimensionValues(profile, user.DimensionDeliveryPreferences)
 	facts.WorkPatterns = bubaoProfileDimensionValues(profile, user.DimensionWorkPatterns)
+	facts.Rhythm = bubaoProfileDimensionValues(profile, user.DimensionCollaborationRhythm)
 	facts.Taboos = bubaoProfileTabooKeywords(bubaoProfileDimensionValues(profile, user.DimensionTaboos))
 	facts.Summary = model.FormatHumanLayer()
 	return facts
 }
 
-// bubaoProfileTabooPrefixes 是雷区对象开头常见的客套话与动作词。
-//
-// 长词在前：「给我搞」要先于「给我」被剥掉。
-var bubaoProfileTabooPrefixes = []string{
-	"给我搞", "给我来", "帮我", "给我", "替我", "我要",
-	"搞", "做", "写", "生成", "出", "改", "加", "提", "整", "弄", "用", "说", "问", "发", "建",
-}
-
 // bubaoProfileTabooKeyword 把一句雷区折成能当关键词用的那个词。
 //
-// 存的是对象（「给我搞竞品分析」），拿它去卡卡片标题（「做一份可汇报的
-// 竞品分析」）时两边对不上 —— 用户要挡的是「竞品分析」这件事，不是「给我搞」
-// 这个动作。去掉开头的客套话与动作词，剩下的才是那个词。
-//
-// **只影响匹配**：画像里存的还是原话（用户看到的是自己说的话）。
+// 尺子在 corelib/user（user.TabooObjectKeyword）：采集端也要用同一把尺子
+// 判断「触发词后面还有没有那件事本身」—— 两边各折一套就会对不上，画像里
+// 就会多出一条用户其实没禁过的硬过滤（§19.65）。
 func bubaoProfileTabooKeyword(phrase string) string {
-	keyword := strings.TrimSpace(phrase)
-	if keyword == "" {
-		return ""
-	}
-	for round := 0; round < 2; round++ {
-		trimmed := bubaoProfileStripTabooPrefix(keyword)
-		if trimmed == keyword {
-			break
-		}
-		keyword = trimmed
-	}
-	// 剥到只剩一两个字，多半剥过头了：宁可留原样。
-	if len([]rune(keyword)) < 2 {
-		return strings.TrimSpace(phrase)
-	}
-	return keyword
-}
-
-// bubaoProfileStripTabooPrefix 去掉对象开头的一个客套话或动作词。
-func bubaoProfileStripTabooPrefix(phrase string) string {
-	for _, prefix := range bubaoProfileTabooPrefixes {
-		if !strings.HasPrefix(phrase, prefix) {
-			continue
-		}
-		trimmed := strings.TrimSpace(strings.TrimPrefix(phrase, prefix))
-		if trimmed == "" {
-			continue
-		}
-		return trimmed
-	}
-	return phrase
+	return user.TabooObjectKeyword(phrase)
 }
 
 // bubaoProfileTabooKeywords 把一整组雷区折成关键词。
@@ -157,15 +132,17 @@ func bubaoProfileDimensionValues(profile user.Profile, name string) []string {
 	if !ok {
 		return nil
 	}
-	if ttl := user.DimensionTTL(name); ttl > 0 && dim.IsExpired(time.Now(), ttl) {
+	ttl := user.DimensionTTL(name)
+	if ttl > 0 && dim.IsExpired(time.Now(), ttl) {
 		return nil
 	}
-	values := dim.Values
-	if len(values) == 0 {
-		if value := strings.TrimSpace(dim.Value); value != "" {
-			values = []string{value}
-		}
-	}
+	// **同一把尺子**（§19.65）：取值级时效与条数上限都在这一把里 ——
+	// 推荐面与提示词面必须一致：过了期的取值不该推今天的活（§15.3），
+	// 一堆取值也不该把推荐撑爆（§19.77）。
+	//
+	// 这一处以前只按**维度级**过期过滤：同一条维里某一条取值过期了，它照样
+	// 跟着进推荐 —— 用户半年前才说过的偏好，还在推今天的活。
+	values := dim.PromptValues(time.Now(), ttl)
 	out := make([]string, 0, len(values))
 	for _, value := range values {
 		if value = strings.TrimSpace(value); value != "" {
@@ -173,6 +150,15 @@ func bubaoProfileDimensionValues(profile user.Profile, name string) []string {
 		}
 	}
 	return out
+}
+
+// tone 是人层影响 M8 **文案**的那两样。
+//
+// 协作节奏只在这里 —— 它改的是措辞（钟点），不改「推荐什么活」，所以
+// 不算进 empty()：画像里只有一条作息时，层 1 不该因此就启用（D30 的门槛
+// 是「有内容才启用」，内容指的是能指路的那些维度）。
+func (facts bubaoProfileHumanFacts) tone() bubaoProfileHumanTone {
+	return bubaoProfileHumanTone{WorkPatterns: facts.WorkPatterns, Rhythm: facts.Rhythm}
 }
 
 // empty 说画像里有没有跟推荐有关的取值。
@@ -225,7 +211,7 @@ func bubaoProfileCandidateKeyParts(key string) (string, string) {
 // 顺序即召回顺序：机层在前（按五类的既有优先级），人层在后。排序器拿到的
 // 就是这个顺序，它的有界加分只能把它挪动有限的几位（§11.5）。
 func bubaoProfileRecallCandidates(profile BubaoUserProfile, facts bubaoProfileHumanFacts) []bubaoProfileCandidate {
-	candidates := bubaoProfileMachineCandidates(profile, facts.WorkPatterns)
+	candidates := bubaoProfileMachineCandidates(profile, facts.tone())
 	candidates = append(candidates, bubaoProfileProfileCandidates(profile, facts)...)
 	// 同一个 key 只能有一条：排序器的输入就是候选 id（§11.4）。
 	candidates = bubaoProfileMergeDuplicateCandidates(candidates)
@@ -293,7 +279,7 @@ func bubaoProfileMergeDuplicateCandidates(candidates []bubaoProfileCandidate) []
 //
 // 五类的顺序照 bubaoProfileClassOf 的既有优先级 —— 那一类判定出来的
 // （机层赢的那一类）召回分最高。
-func bubaoProfileMachineCandidates(profile BubaoUserProfile, workPatterns []string) []bubaoProfileCandidate {
+func bubaoProfileMachineCandidates(profile BubaoUserProfile, tone bubaoProfileHumanTone) []bubaoProfileCandidate {
 	winner := bubaoProfileClassOf(profile)
 	classes := []string{
 		bubaoProfileClassSchedule,
@@ -310,7 +296,7 @@ func bubaoProfileMachineCandidates(profile BubaoUserProfile, workPatterns []stri
 			projects = projects[:bubaoProfileMachinePerClass]
 		}
 		for _, project := range projects {
-			suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
+			suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
 			score := bubaoProfileScoreMachine
 			if class == winner {
 				score = bubaoProfileScoreMachineWinner
@@ -385,7 +371,7 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 	}
 	for _, goal := range facts.Goals {
 		for _, project := range bubaoProfileProjectsMatching(profile, goal) {
-			candidate, ok := bubaoProfileProfileCandidate(profile, project, goal, true, facts.WorkPatterns)
+			candidate, ok := bubaoProfileProfileCandidate(profile, project, goal, true, facts.tone())
 			if !ok {
 				continue
 			}
@@ -397,7 +383,7 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 	values := append(append([]string{}, facts.Domain...), facts.Tools...)
 	for _, value := range values {
 		for _, project := range bubaoProfileProjectsMatching(profile, value) {
-			candidate, ok := bubaoProfileProfileCandidate(profile, project, value, false, facts.WorkPatterns)
+			candidate, ok := bubaoProfileProfileCandidate(profile, project, value, false, facts.tone())
 			if !ok {
 				continue
 			}
@@ -412,12 +398,12 @@ func bubaoProfileProfileCandidates(profile BubaoUserProfile, facts bubaoProfileH
 // bubaoProfileProfileCandidate 把一条画像命中变成候选。
 //
 // 候选必须点名项目：M8 的守门要求每条建议都能落到用户自己的项目上。
-func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfileProject, match string, focus bool, workPatterns []string) (bubaoProfileCandidate, bool) {
+func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfileProject, match string, focus bool, tone bubaoProfileHumanTone) (bubaoProfileCandidate, bool) {
 	class := bubaoProfileClassForProject(project, profile)
 	if class == "" {
 		return bubaoProfileCandidate{}, false
 	}
-	suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
+	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
 	score := bubaoProfileScoreProfileDomain
 	if focus {
 		score = bubaoProfileScoreProfileFocus
@@ -490,26 +476,30 @@ func bubaoProfileProjectHasValue(project BubaoProfileProject, value string) bool
 
 // bubaoProfileTextHasValue 说文本里有没有这条取值。
 //
-// 带拉丁字母的取值按**词边界**匹配：「Go」不该命中「Google」。
+// 首尾为 ASCII 词字符的取值按**词边界**匹配（纯拉丁如「Go」、中英混排如
+// 「Go 后端」「用 Go」均生效，避免命中「Google」「Django 后端」；而「C++」
+// 末尾是符号，仍可命中「C++20」）。
 func bubaoProfileTextHasValue(text string, value string) bool {
 	text = strings.TrimSpace(text)
 	value = strings.TrimSpace(value)
 	if text == "" || value == "" {
 		return false
 	}
-	if !bubaoProfileASCIIWord(value) {
-		return strings.Contains(strings.ToLower(text), strings.ToLower(value))
+	target := []rune(strings.ToLower(value))
+	needLeft := bubaoProfileWordRune(target[0])
+	needRight := bubaoProfileWordRune(target[len(target)-1])
+	if !needLeft && !needRight {
+		return strings.Contains(strings.ToLower(text), string(target))
 	}
 	runes := []rune(strings.ToLower(text))
-	target := []rune(strings.ToLower(value))
 	for i := 0; i+len(target) <= len(runes); i++ {
 		if string(runes[i:i+len(target)]) != string(target) {
 			continue
 		}
-		if i > 0 && bubaoProfileWordRune(runes[i-1]) {
+		if needLeft && i > 0 && bubaoProfileWordRune(runes[i-1]) {
 			continue
 		}
-		if i+len(target) < len(runes) && bubaoProfileWordRune(runes[i+len(target)]) {
+		if needRight && i+len(target) < len(runes) && bubaoProfileWordRune(runes[i+len(target)]) {
 			continue
 		}
 		return true
@@ -517,19 +507,17 @@ func bubaoProfileTextHasValue(text string, value string) bool {
 	return false
 }
 
-// bubaoProfileASCIIWord 说这个取值是不是纯拉丁词。
-func bubaoProfileASCIIWord(value string) bool {
-	for _, r := range value {
-		if r > unicode.MaxASCII {
-			return false
-		}
-	}
-	return true
-}
-
 // bubaoProfileWordRune 说这个字符是不是词内字符。
+//
+// **只认 ASCII 的字母、数字与下划线**：汉字、假名、西里尔字母都算**边界**。
+//
+// 这跟采集端 `corelib/user/evidence.go` 的 `isWordBoundaryChar` 是同一把
+// 尺子。以前这里用的是 `unicode.IsLetter` —— 汉字也是 letter，于是**紧挨
+// 汉字的拉丁取值永远匹配不上**：画像写着「VS Code」、项目叫「用VS Code重构
+// 登录模块」→ 判成词内字符 → 匹配不上；雷区写着「Java」、候选文案写着
+// 「用Java重构」→ 硬过滤漏放（§19.68）。
 func bubaoProfileWordRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r)
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_'
 }
 
 // bubaoProfileDropTabooCandidates 把命中雷区的候选剔掉。

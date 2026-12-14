@@ -570,6 +570,7 @@ const ROWS: readonly Row[] = [
     ["云端还不支持修改分享，需要更新 Hub", "This Hub cannot edit shares yet. Update the Hub.", "Энэ Hub хуваалцалт засахгүй. Hub-аа шинэчилнэ үү."],
     ["云端还不支持删除分享，需要更新 Hub", "This Hub cannot delete shares yet. Update the Hub.", "Энэ Hub хуваалцалт устгахгүй. Hub-аа шинэчилнэ үү."],
     ["分享链接不存在", "The share link does not exist", "Хуваалцах холбоос байхгүй"],
+    ["看不到这份分享", "You cannot see this share", "Энэ хуваалцалтыг харах боломжгүй"],
     ["分享密码不正确", "The share password is incorrect.", "Хуваалцах нууц үг буруу."],
     ["回答标注无法保存", "The answer mark could not be saved", "Хариултын тэмдэглэгээг хадгалж чадсангүй"],
     ["手绘无法保存", "The drawing could not be saved", "Гараар зурсныг хадгалж чадсангүй"],
@@ -771,6 +772,17 @@ const ROWS: readonly Row[] = [
     ["分享包含文档、高亮和聊天；后续更新仅同步给符合权限的参与者。", "The share includes the document, highlights, and chat. Later updates sync only to participants who still have access.", "Хуваалцалтад баримт, тодруулга, чат орно. Дараагийн шинэчлэл зөвхөн эрхтэй оролцогчдод синк хийгдэнэ."],
     ["确认移除成员", "Confirm member removal", "Гишүүнийг хасахыг баталгаажуулах"],
     ["确认移除？", "Remove this member?", "Энэ гишүүнийг хасах уу?"],
+    ["交流", "Talk", "Яриа"],
+    ["有新交流", "New talk", "Шинэ яриа"],
+    ["发到交流", "Send to talk", "Ярианд илгээх"],
+    ["发送到${room}", "Send to ${room}", "${room} руу илгээх"],
+    ["能看到这份分享的人可以在这里说一句。这里只留最近的交流。", "People who can see this share can say something here. Only the recent talk stays.", "Энэ хуваалцалтыг харж буй хүмүүс энд үг үлдээж болно. Зөвхөн сүүлийн яриа үлдэнэ."],
+    ["更早的交流已经不在这里", "Earlier talk is no longer here", "Өмнөх яриа энд байхгүй"],
+    ["${count} 条新交流", "${count} new", "${count} шинэ"],
+    ["说一句", "Say something", "Нэг үг хэлэх"],
+    ["内容过长", "Too long", "Хэт урт"],
+    ["说得太快了", "Too fast", "Хэт хурдан"],
+    ["请填写内容", "Write something", "Юмаа бичнэ үү"],
 ];
 
 const byZh = new Map<string, { en: string; mn: string }>();

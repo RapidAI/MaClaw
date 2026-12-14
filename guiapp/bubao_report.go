@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -146,6 +147,43 @@ func bubaoReportBody(items []ProjectConversationHistoryItem, view mcpTaskView, r
 	}
 }
 
+// bubaoReportMainArtifactExts are the suffixes of a finished deliverable:
+// the file the task was asked to produce (a PPT, a document, a video), not
+// the intermediate renders it passed along the way. Suffixes are the whole
+// signal, so the set stays conservative: .md is as often a working note as
+// a deliverable, and ranking it up would push an actual poster.png down —
+// an md-only deliverable keeps its natural order instead.
+var bubaoReportMainArtifactExts = map[string]bool{
+	"pptx": true, "ppt": true, "key": true,
+	"docx": true, "doc": true, "wps": true,
+	"xlsx": true, "xls": true,
+	"pdf":  true,
+	"html": true, "htm": true,
+	"zip":  true, "epub": true,
+	"mp4": true, "mov": true, "mp3": true, "wav": true,
+}
+
+// bubaoReportArtifactExt is the lowercased suffix of one path, whatever
+// separator it uses.
+func bubaoReportArtifactExt(path string) string {
+	name := bubaoReportFileName(path)
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 {
+		return ""
+	}
+	return strings.ToLower(name[dot+1:])
+}
+
+// bubaoReportArtifactRank puts a finished deliverable (0) ahead of the
+// intermediate files that produced it (1). Everything past the main
+// deliverables keeps the order the transcript wrote it in.
+func bubaoReportArtifactRank(path string) int {
+	if bubaoReportMainArtifactExts[bubaoReportArtifactExt(path)] {
+		return 0
+	}
+	return 1
+}
+
 // bubaoReportAttachments lists the files this task delivered.
 //
 // The files come from the transcript's assistant rows, the same source the
@@ -178,11 +216,6 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 			}
 			seen[key] = true
 			total++
-			// 超过上限的文件不列，但要记进总数：卡片上得说清楚还有几个没
-			// 列出来，不能让人以为就这些。
-			if len(out) >= bubaoReportMaxAttachments {
-				continue
-			}
 			entry := map[string]any{
 				"name": bubaoReportFileName(trimmed),
 				"path": trimmed,
@@ -192,6 +225,20 @@ func bubaoReportAttachments(items []ProjectConversationHistoryItem, remote bool)
 			}
 			out = append(out, entry)
 		}
+	}
+	// 主产物排第一：任务先写过程文件（PPT 的每页配图），最后才把成品
+	// 组装出来；照对话顺序列，成品落在最后，件数一多还会整个被上限截
+	// 掉。先按「是不是成品」稳定排序（同一档保持对话顺序），再套上限
+	// —— 成品不会因为列得晚而丢掉。
+	sort.SliceStable(out, func(left, right int) bool {
+		leftPath, _ := out[left]["path"].(string)
+		rightPath, _ := out[right]["path"].(string)
+		return bubaoReportArtifactRank(leftPath) < bubaoReportArtifactRank(rightPath)
+	})
+	// 超过上限的文件不列，但要记进总数：卡片上得说清楚还有几个没列出
+	// 来，不能让人以为就这些。
+	if len(out) > bubaoReportMaxAttachments {
+		out = out[:bubaoReportMaxAttachments]
 	}
 	return out, total
 }
@@ -218,7 +265,10 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string, extra map[str
 	if name == "" {
 		name = bubaoReportFileName(path)
 	}
+	// 脱管，但要**记着**：它读的是替身（包级变量），测试换回替身之前要能等它。
+	bubaoBackgroundWg.Add(1)
 	go func() {
+		defer bubaoBackgroundWg.Done()
 		items := bubaoReportHistoryFunc(a, path)
 		body := bubaoReportBody(items, view, reason)
 		remote := strings.TrimSpace(view.RemoteHost) != ""

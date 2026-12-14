@@ -419,8 +419,12 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 	// switch does not apply here, and the tenant provider catalog (its URLs
 	// and keys) is not copied onto that machine.
 	if strings.TrimSpace(rec.DialNode) != "" {
-		providers := []map[string]any{hubProvider}
-		localChoice := choiceForPush(localRuntimeChoice(choice), providers)
+		localRuntime := localRuntimeChoice(choice)
+		providers := []map[string]any{}
+		if ownerConfigKeepsOfficialRow(localRuntime) {
+			providers = append(providers, hubProvider)
+		}
+		localChoice := choiceForPush(localRuntime, providers)
 		providers = appendCustomRoleProviders(providers, localChoice)
 		applyCustomFlat(current.AppConfig, localChoice, endpoint, viewerToken)
 		current.AppConfig["maclaw_llm_providers"] = providers
@@ -433,7 +437,9 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 		return nil
 	}
 	providers := make([]map[string]any, 0, 2+len(settings.Providers))
-	providers = append(providers, hubProvider)
+	if ownerConfigKeepsOfficialRow(choice) {
+		providers = append(providers, hubProvider)
+	}
 	for _, item := range settings.Providers {
 		providers = append(providers, llmProviderWire(item))
 	}
@@ -446,14 +452,30 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 		written = choiceForPush(choice, providers)
 		providers = appendCustomRoleProviders(providers, written)
 	}
-	applyServiceBotLLMFlat(current.AppConfig, settings, endpoint, viewerToken)
+	// The flat route is the one every path that does not resolve a role
+	// reads. An owner who chose their own model for the foreground role must
+	// not have those paths run on the MaClaw official service: their
+	// configuration says the official service is not part of the deal. Every
+	// other owner keeps the service route.
+	if ownerFlatRouteFollowsOwnProvider(written) {
+		applyCustomFlat(current.AppConfig, written, endpoint, viewerToken)
+	} else {
+		applyServiceBotLLMFlat(current.AppConfig, settings, endpoint, viewerToken)
+	}
 	current.AppConfig["maclaw_llm_providers"] = providers
 	if choice.Mode == corelib.MaclawGoLLMModeCustom {
-		current.AppConfig["maclaw_llm_profiles"] = customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], written)
+		// A pin that names a provider this push did not write cannot be
+		// resolved on that MaClawSrv. The official row can be gone now that
+		// an owner whose models are all their own does not get it, so those
+		// pins are dropped instead of failing the profile that holds them.
+		current.AppConfig["maclaw_llm_profiles"] = dropUnresolvedProfiles(customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], written), providers)
 		current.AppConfig["maclaw_bot_llm_mode"] = corelib.MaclawGoLLMModeCustom
 	} else {
 		current.AppConfig["maclaw_bot_llm_mode"] = corelib.MaclawGoLLMModeDefault
 		clearRoleProfiles(current.AppConfig)
+		if profiles, ok := current.AppConfig["maclaw_llm_profiles"].(map[string]any); ok {
+			current.AppConfig["maclaw_llm_profiles"] = dropUnresolvedProfiles(profiles, providers)
+		}
 	}
 	if roles := hubBotRolesAppConfig(settings); roles != nil {
 		current.AppConfig["maclaw_hub_bot_roles"] = roles

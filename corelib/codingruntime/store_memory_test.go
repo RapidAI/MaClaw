@@ -335,3 +335,33 @@ func TestMemoryDeadChildClosesQueuedSiblings(t *testing.T) {
 		t.Fatalf("queued sibling error = %v, want ErrInvalidTransition", err)
 	}
 }
+
+func TestMemorySettleInterruptedWriterKeepsTheDeathClock(t *testing.T) {
+	store := NewMemoryStore()
+	now := time.Date(2026, 12, 11, 11, 10, 0, 0, time.UTC)
+	death := now.Add(2 * time.Minute)
+	task, err := store.CreateTask(Task{ProjectRef: "sdk", Mode: "local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := store.StartAttempt(task.TaskID, "owner", time.Hour, PolicySnapshot{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markLocalLiveWriter(attempt.AttemptID)
+	defer unmarkLocalLiveWriter(attempt.AttemptID)
+	if _, err := store.FinishAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain}, death); err != nil {
+		t.Fatal(err)
+	}
+	settled, err := store.SettleWriterAttempt(attempt.AttemptID, "owner", FinishInput{Status: TaskInterrupted, SideEffectState: SideEffectUncertain}, death.Add(10*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !settled.FinishedAt.Equal(death) {
+		t.Fatalf("attempt finished_at=%s, want death %s", settled.FinishedAt, death)
+	}
+	got, err := store.GetTask(task.TaskID)
+	if err != nil || got.Status != TaskInterrupted || !got.UpdatedAt.Equal(death) {
+		t.Fatalf("task=%+v err=%v, want interrupted at %s", got, err, death)
+	}
+}

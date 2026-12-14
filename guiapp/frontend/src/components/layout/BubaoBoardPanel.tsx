@@ -35,6 +35,7 @@ import {
 import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, type StewardFile, type StewardTask } from "./bubaoSteward";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { bubaoDeleteScope, deleteBubaoTask, pauseBubaoTask, renameBubaoTask, type BubaoDeleteScope } from "./bubaoTaskActions";
+import { BubaoTaskEditDialog } from "./BubaoTaskEditDialog";
 
 /** One card: the task Bubao arranged, plus every row recorded against it.
  * A project path groups its rows (arrange, resume, cancel...); a path-less
@@ -369,6 +370,9 @@ export function BubaoBoardPanel({
     const recordRenameSavedRef = useRef("");
     /** 取消标记：Esc 取消改名之后，输入框失焦不能再当成一次保存。 */
     const recordRenameCancelRef = useRef(false);
+    /** 正在编辑信息的那一行：路径 + 名字。空＝没在编辑。 */
+    const [recordEditPath, setRecordEditPath] = useState("");
+    const [recordEditName, setRecordEditName] = useState("");
     const dialog = useDialog();
 
     // 定时任务是调度器的只读视图：打开面板先取一次快照，之后靠
@@ -469,6 +473,13 @@ export function BubaoBoardPanel({
         } catch {
             // 后端是权威：没做成时，行上的状态词还是它说的那句。
         }
+    }
+
+    /** 打开这一行的信息编辑。改的是这件活本身：名字、说明、目录、模型。 */
+    function openRecordEdit(record: BubaoTaskRecord) {
+        if (!record.projectPath) return;
+        setRecordEditPath(record.projectPath);
+        setRecordEditName(record.name);
     }
 
     /** 拿住一行的锁，跑完再放：确认框开着的时候这一行不许再点。 */
@@ -644,6 +655,22 @@ export function BubaoBoardPanel({
                 )}
                 {actionable && !renaming && (
                     <span className="bubao-record__actions">
+                        <button
+                            type="button"
+                            className="bubao-record__btn"
+                            data-testid="bubao-record-edit"
+                            aria-label={localizeText(lang, `Edit information about "${record.name}"`, `编辑「${record.name}」的信息`, `編輯「${record.name}」的資訊`)}
+                            title={localizeText(
+                                lang,
+                                "Edit name, description, directory and model",
+                                "改名字、说明、目录和模型",
+                                "改名字、說明、目錄和模型",
+                            )}
+                            disabled={busy}
+                            onClick={() => { void withRecordLock(record.projectPath, async () => { openRecordEdit(record); }); }}
+                        >
+                            <AssistantInputIcon name="layers" size={12} />
+                        </button>
                         <button
                             type="button"
                             className="bubao-record__btn"
@@ -1072,6 +1099,7 @@ export function BubaoBoardPanel({
     const searchLabel = localizeText(lang, "Search tasks", "搜索任务", "搜尋任務");
 
     return (
+        <>
         <aside className="bubao-board" data-testid="bubao-board">
             <header className="bubao-board__bar">
                 <h2>{boardTitle}</h2>
@@ -1164,5 +1192,26 @@ export function BubaoBoardPanel({
                 </section>
             )}
         </aside>
+        {recordEditPath && (
+            <BubaoTaskEditDialog
+                projectPath={recordEditPath}
+                taskName={recordEditName}
+                lang={lang}
+                onClose={() => {
+                    setRecordEditPath("");
+                    setRecordEditName("");
+                }}
+                onFailed={(reason) => {
+                    // 没做成就把后端的原话给用户看：布宝不能把「没改成」
+                    // 说成「改好了」。
+                    if (!reason) return;
+                    void dialog.showAlert(
+                        reason,
+                        localizeText(lang, "Could not save", "没能改", "沒能改"),
+                    );
+                }}
+            />
+        )}
+        </>
     );
 }

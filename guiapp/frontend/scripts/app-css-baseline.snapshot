@@ -27729,9 +27729,17 @@ button.tbk-pill {
 .capc-sub-count { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
 .capc-subs-popover { position: absolute; z-index: 6; right: 0; left: auto; bottom: calc(100% - 6px); width: min(360px, 100%); box-sizing: border-box; padding-bottom: 6px; pointer-events: none; visibility: hidden; }
 .capc-subs.capc-open .capc-subs-popover { pointer-events: auto; visibility: visible; }
-.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+/* overflow-x hidden: overflow-y auto computes overflow-x to auto, and the
+   rotated .capc-chevron glyphs (base -90deg) leak their rotated bounding box
+   a few px past the 8px expand button — that phantom range was a permanent
+   horizontal scrollbar. Rows still ellipsize through the title chain. */
+.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; overflow-x: hidden; }
 .capc-sub-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 2px; border-radius: 6px; }
 .capc-sub-row:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+/* The +N overflow marker is a button when it opens the catalog (a plain div
+   in the expand-toggle fallback); strip the UA button chrome so it reads as
+   the same quiet row. */
+button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .capc-sub-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 30%, transparent); }
 .capc-sub-dot.is-active { background: var(--theme-success, #2f7a58); animation: capc-pulse 1.2s ease-in-out infinite; }
 .capc-sub-dot.is-bad { background: var(--theme-danger, #c43838); }
@@ -27747,12 +27755,12 @@ button.tbk-pill {
 .capc-subs-catalog[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
 /* Row title + catalog footer open the subagent output / catalog preview tabs
    (CodingSubAgentPreviewViews via the nav bus). Same affordance language as
-   the expand chevron: quiet until hover. */
-.capc-sub-open, .capc-subs-catalog-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.capc-sub-open { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.capc-sub-open:hover, .capc-subs-catalog-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
-.capc-sub-open:focus-visible, .capc-subs-catalog-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
-.capc-subs-catalog-open { flex: 0 0 auto; padding: 2px 6px; color: var(--theme-text-muted, #5b6b80); }
+   the expand chevron: quiet until hover. The footer itself is the catalog
+   affordance — the old separate chevron-only button read as dead chrome and
+   the labeled row only flipped an invisible expand state. */
+.capc-sub-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.capc-sub-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+.capc-sub-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
 
 /* CodingSubAgentPreviewViews — the preview-pane documents behind the
    subagent output / catalog tabs. Self-contained poll; pane theme colors. */
@@ -27803,6 +27811,13 @@ button.tbk-pill {
    wrapper collapses so the strip costs nothing while no children exist. */
 .capc-subs-standalone { position: relative; display: flex; justify-content: center; max-width: min(560px, 100%); margin: 0 auto 6px; }
 .capc-subs-standalone:empty { display: none; }
+/* The wrapper is a flex item whose auto cross-axis margins cancel the
+   stretch, so it shrink-wraps to the chip (~110px). As the popover's
+   positioned containing block it would shrink `width: min(360px, 100%)`
+   to that sliver — wrapped title, clipped rows, horizontal scrollbar.
+   Anchor the popover to the chip's center with a viewport-capped width
+   instead; the checklist mount (wide .capc-checklist host) keeps its rule. */
+.capc-subs-standalone .capc-subs-popover { right: auto; left: 50%; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); }
 .capc-file-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .capc-file-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 0; }
 .capc-file-row[data-preview-path] { cursor: pointer; margin: 0 -4px; padding-left: 4px; padding-right: 4px; border-radius: 6px; }
@@ -34002,6 +34017,14 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     overflow-y: auto;
     overflow-x: hidden;
 }
+/* A 1000-row commit of this list is far past a frame. Off-screen rows stay
+   in the DOM (testids, keyboard, find) and skip layout until scrolled near.
+   The size is fixed: contain-intrinsic-size: auto ballooned the conversation
+   scroller, and this list has no window spacer to absorb that. */
+.bubao-board__record-list > .bubao-task-row {
+    content-visibility: auto;
+    contain-intrinsic-size: 32px;
+}
 /* 任务记录行的三个动作：重命名、暂停、删除。它们是行的兄弟节点 —— 行本体
    是一个 button，里面不能再放 button —— 排在行右侧，图标按钮跟排期行
    同一套。平时收进行里（悬停/聚焦行时浮现）：三枚常驻图标把每行都变成
@@ -36910,6 +36933,14 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      fights the open gesture and paints a text cursor over the row. */
   user-select: none;
 }
+/* A 1000-row commit of this list is far past a frame. The wrapper stays in
+   the DOM; off-screen cards skip layout until scrolled near. The size is
+   fixed so the scroll height does not balloon the way a remembered
+   contain-intrinsic-size did on the conversation scroller. */
+.mc-task-pane [data-testid='sidebar-task-row'] {
+  content-visibility: auto;
+  contain-intrinsic-size: 48px;
+}
 /* The direct-child span rule counts the element and the class inside
    :not(), so it beats an attribute-only place-icon rule and centers the
    laptop and cloud glyphs on the two-line card. Exclude that icon here.
@@ -39557,6 +39588,10 @@ input.cwshare-url {
   color-scheme: dark;
 }
 .file-companion-titlebar {
+  /* The inline style consumes this, and the caption controls cancel it with
+     the same var to stay flush with the window edges (see the caption block
+     further down). */
+  --file-companion-titlebar-pad: 8px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -41332,8 +41367,59 @@ body.companion-pdf-translation-dragging * {
   opacity: 0.45;
   cursor: default;
 }
-.file-companion-tool--close {
-  margin-left: 8px;
+/* 最大化/恢复 and 隐藏 are the window caption controls, drawn as Windows
+   standard caption buttons: borderless, square, flush with the bar's top and
+   right edges (the strip fills the inline title-bar padding via the shared
+   --file-companion-titlebar-pad), a quiet gray hover wash, and the red close
+   wash with a white glyph. The generic tool skin — border, primary-tinted
+   hover, pressed wash — is a document action's look, so the caption pair
+   opts out of all of it. */
+.file-companion-titlebar .file-companion-tool--fullscreen,
+.file-companion-titlebar .file-companion-tool--close {
+  height: auto;
+  align-self: stretch;
+  /* 46px is the native caption-button width; the strip is bar-height tall. */
+  width: 46px;
+  margin: calc(-1 * var(--file-companion-titlebar-pad, 8px)) calc(-1 * var(--file-companion-titlebar-pad, 8px)) calc(-1 * var(--file-companion-titlebar-pad, 8px)) 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+}
+/* Close-only: cancel the bar row's 8px flex gap so maximize and close sit
+   flush, adjacent strips — the caption group still separates from the tools
+   before it. */
+.file-companion-titlebar .file-companion-tool--close {
+  margin-left: -8px;
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-text-primary, #1e293b) 7%, transparent);
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:active:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-text-primary, #1e293b) 12%, transparent);
+}
+/* Windows keeps no resting tint on the maximized caption button: the glyph
+   swap (maximize square → stacked restore squares) carries the state. Only
+   the resting state is neutralized — the caption hover/active washes above
+   still apply while maximized, like the native buttons. */
+.file-companion-titlebar .file-companion-tool--fullscreen[aria-pressed="true"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+}
+.file-companion-titlebar .file-companion-tool--close:hover:not(:disabled) {
+  background: #e81123;
+  color: #ffffff;
+}
+.file-companion-titlebar .file-companion-tool--close:active:not(:disabled) {
+  background: #f1707a;
+  color: #ffffff;
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:focus-visible,
+.file-companion-titlebar .file-companion-tool--close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 48%, transparent);
+  outline-offset: -2px;
 }
 .file-companion-tab {
   flex: 0 1 220px;
@@ -44194,6 +44280,116 @@ body.companion-pdf-translation-dragging * {
   line-height: 28px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.file-companion-talk-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+}
+.file-companion-talk-switch button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 22px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.file-companion-talk-switch button[aria-pressed="true"] {
+  background: var(--theme-surface-muted);
+  color: var(--theme-text);
+}
+.file-companion-talk {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* The strip is 260px and its head is 40px. A taller panel is clipped by
+     the strip, and the composer is the part that disappears. */
+  max-height: calc(260px - 40px);
+  overflow: hidden;
+}
+.file-companion-talk > :not(.file-companion-talk-log) {
+  flex-shrink: 0;
+}
+.file-companion-talk-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+}
+.file-companion-talk-line {
+  margin: 0 0 10px;
+}
+.file-companion-talk-author {
+  margin: 0;
+  font-size: 11px;
+  color: var(--theme-text-muted);
+}
+.file-companion-talk-author time {
+  margin-left: 6px;
+}
+.file-companion-talk-unread {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--theme-accent, #3b6cff);
+  vertical-align: 1px;
+}
+.file-companion-talk-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-companion-talk-quote {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--theme-surface-muted);
+  color: var(--theme-text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.file-companion-talk-gap,
+.file-companion-talk-empty,
+.file-companion-talk-fail {
+  margin: 0 0 8px;
+  color: var(--theme-text-muted);
+  font-size: 12px;
+}
+.file-companion-talk-fail {
+  color: var(--theme-danger, #b42318);
+}
+.file-companion-talk-compose {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--theme-border, transparent);
+}
+.file-companion-talk-compose textarea {
+  flex: 1 1 auto;
+  min-height: 36px;
+  max-height: 96px;
+  resize: none;
+  font: inherit;
+}
+.file-companion-talk-more {
+  margin: 0 12px 8px;
+}
+.file-companion-talk-failed {
+  max-height: 72px;
+  overflow: auto;
+  padding: 0 12px 8px;
 }
 .file-companion-annotations-toggle {
   display: inline-flex;

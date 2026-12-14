@@ -65,6 +65,10 @@ type DistributedRateLimiter interface {
 
 type Service struct {
 	store               Store
+	// localIntakeDecider answers the intake decision before the remote
+	// model does. It is nil when no local decision model is installed, and
+	// then every message goes to the remote decision model as before.
+	localIntakeDecider  LocalIntakeDecider
 	records             RecordStore
 	dynamicOperations   DynamicOperationLedger
 	dynamicCapabilities DynamicCapabilityContractRegistry

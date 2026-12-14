@@ -57,7 +57,10 @@ func TestImportPPTStyleSavesTheTemplateAndKeepsItAcrossGenerate(t *testing.T) {
 	if err != nil || file.Imports[card.ID].SlideCount != 1 {
 		t.Fatalf("generate erased imports: %+v %v", file.Imports, err)
 	}
-	if pptStylePreviewRevision != "13" {
+	// The revision guards the on-disk thumbnail cache: bump it whenever the
+	// renderer changes what a thumbnail looks like, or stale previews keep
+	// being served from disk.
+	if pptStylePreviewRevision != "14" {
 		t.Fatalf("revision = %s", pptStylePreviewRevision)
 	}
 }

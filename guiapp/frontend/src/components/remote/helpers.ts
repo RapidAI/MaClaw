@@ -80,7 +80,7 @@ export function buildVisibleRemoteTools(remoteToolMetadata: RemoteToolMetadataVi
             name: toolName,
             display_name: fallbackRemoteToolMeta[toolName].label,
             visible: true,
-            can_start: true,
+            can_start: false,
         };
     });
 }
@@ -91,12 +91,36 @@ export function getRemoteToolLabel(tool: string, remoteToolMetaByName: Record<st
     return remoteToolMetaByName[normalized]?.display_name ?? fallbackLabel ?? tool;
 }
 
+const externalToolsDisabledMarker = "external programming tools are disabled";
+
+export function localizeExternalToolsDisabledText(text: string, localizeText: LocalizeText): string {
+    if (!text.toLowerCase().includes(externalToolsDisabledMarker)) {
+        return text;
+    }
+    return localizeText(
+        "External programming tools are disabled. Use the built-in AI assistant.",
+        "外部编程工具已停用，请使用内置 AI 助手。",
+        "外部程式工具已停用，請使用內建 AI 助手。",
+    );
+}
+
+function externalProgrammingToolName(tool: string): boolean {
+    return isFallbackRemoteToolName(normalizeRemoteMetaName(tool)) || normalizeRemoteMetaName(tool) === "acp";
+}
+
 export function getRemoteToolConfigHint(
     tool: string,
     remoteToolMetaByName: Record<string, RemoteToolMetadataView>,
     localizeText: LocalizeText,
 ): string {
-    return remoteToolMetaByName[normalizeRemoteMetaName(tool)]?.readiness_hint ?? localizeText(
+    if (externalProgrammingToolName(tool)) {
+        return localizeExternalToolsDisabledText("external programming tools are disabled", localizeText);
+    }
+    const hint = remoteToolMetaByName[normalizeRemoteMetaName(tool)]?.readiness_hint;
+    if (hint) {
+        return localizeExternalToolsDisabledText(hint, localizeText);
+    }
+    return localizeText(
         `Checks ${getRemoteToolLabel(tool, remoteToolMetaByName)} command resolution, configuration wiring, and remote PTY readiness.`,
         `检查 ${getRemoteToolLabel(tool, remoteToolMetaByName)} 的命令解析、配置连通性，以及远程 PTY 就绪情况。`,
         `檢查 ${getRemoteToolLabel(tool, remoteToolMetaByName)} 的命令解析、配置連通性，以及遠端 PTY 就緒情況。`,
@@ -108,7 +132,14 @@ export function getRemoteToolSmokeHint(
     remoteToolMetaByName: Record<string, RemoteToolMetadataView>,
     localizeText: LocalizeText,
 ): string {
-    return remoteToolMetaByName[normalizeRemoteMetaName(tool)]?.smoke_hint ?? localizeText(
+    if (externalProgrammingToolName(tool)) {
+        return localizeExternalToolsDisabledText("external programming tools are disabled", localizeText);
+    }
+    const hint = remoteToolMetaByName[normalizeRemoteMetaName(tool)]?.smoke_hint;
+    if (hint) {
+        return localizeExternalToolsDisabledText(hint, localizeText);
+    }
+    return localizeText(
         `Runs registration, PTY, launch, real session start, and Hub visibility verification for ${getRemoteToolLabel(tool, remoteToolMetaByName)}.`,
         `执行 ${getRemoteToolLabel(tool, remoteToolMetaByName)} 的注册、PTY、启动、真实会话启动与 Hub 可见性验证。`,
         `執行 ${getRemoteToolLabel(tool, remoteToolMetaByName)} 的註冊、PTY、啟動、真實會話啟動與 Hub 可見性驗證。`,
@@ -262,7 +293,9 @@ export function getRemoteSuggestedAction(args: {
     }
     if (selectedRemoteToolCanStart) {
         return {
-            label: formatText("remoteStartTool", { tool: getRemoteToolLabel(selectedRemoteTool, remoteToolMetaByName) }),
+            label: selectedRemoteTool === "browser"
+                ? translate("remoteStartBrowser")
+                : formatText("remoteStartTool", { tool: getRemoteToolLabel(selectedRemoteTool, remoteToolMetaByName) }),
             description: translate("remoteLaunchProject"),
             action: "start",
         };

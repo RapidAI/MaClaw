@@ -4,7 +4,7 @@ import { normalizeWorkflowPhaseID, FALLBACK_NON_DOCUMENT_PHASE_IDS } from "./wor
 import { isChineseLang, localizeText, normalizeLang } from "../../i18n";
 import { WORKFLOW_PHASE_META } from "./workflowPhaseMeta.generated";
 import { withMarkdownProseTheme } from "./markdownPreviewInk";
-import { canonicalMermaidDiagramKeyword } from "./AssistantMermaidDiagram";
+import { sanitizeMermaidCode } from "./AssistantMermaidDiagram";
 import { getMermaidTheme, reinforceMermaidSvg, type MermaidThemeSource } from "./mermaidDiagramStyle";
 import { typesetMermaidLabelMath } from "./mermaidLabelMath";
 
@@ -79,56 +79,6 @@ async function renderMermaid(
             }
         });
     return result;
-}
-
-/**
- * Auto-fix common Mermaid syntax issues produced by LLMs.
- *
- * Diagram-type keywords are NOT lower-cased blindly: Mermaid's diagram-type
- * detectors are case-sensitive regexes (see MERMAID_DIAGRAM_TYPE_KEYWORDS in
- * AssistantMermaidDiagram.tsx — `sequenceDiagram`/`erDiagram`/`gitGraph`/…
- * must keep their camel case or detection fails at render time). Only the
- * flowchart body keywords (subgraph/end/click/…), whose grammars accept lower
- * case, are normalised here.
- */
-function sanitizeMermaidCode(raw: string): string {
-    // Diagram type declarations (line start) → canonical detector keyword
-    const diagramTypeRe = /^(\s*)(Graph|Flowchart|SequenceDiagram|StateDiagram|StateDiagram-v2|ClassDiagram|ErDiagram|Gantt|Pie|Gitgraph|Journey|Mindmap|Timeline|Quadrantchart|Sankey-beta|Xychart-beta)\b/i;
-    // Keywords that appear at line start and must be lowercase
-    const keywordRe = /^(\s*)(Subgraph|ClassDef|Style|Click|Note|Loop|Alt|Else|Opt|Par|Critical|Break|Rect|Activate|Deactivate|Direction)\b/i;
-    // "end" on its own line
-    const endRe = /^(\s*)End\s*$/;
-
-    return raw
-        .split("\n")
-        .map((line) => {
-            // Diagram type declaration: "Graph TB" → "graph TB",
-            // "SequenceDiagram" → "sequenceDiagram" (camel case preserved)
-            const dtMatch = line.match(diagramTypeRe);
-            if (dtMatch) {
-                const canonical = canonicalMermaidDiagramKeyword(dtMatch[2]);
-                if (dtMatch[2] !== canonical) {
-                    return line.replace(dtMatch[2], canonical);
-                }
-                return line;
-            }
-            // "End" on its own line → "end"
-            if (endRe.test(line)) {
-                return line.replace(/End/i, "end");
-            }
-            // Other keywords at line start
-            const kwMatch = line.match(keywordRe);
-            if (kwMatch) {
-                const kw = kwMatch[2];
-                // classDef is camelCase, not all-lowercase
-                const fixed = kw.toLowerCase() === "classdef" ? "classDef" : kw.toLowerCase();
-                if (kw !== fixed) {
-                    return `${kwMatch[1]}${fixed}${line.slice(kwMatch[0].length)}`;
-                }
-            }
-            return line;
-        })
-        .join("\n");
 }
 
 /** Renders a mermaid diagram from source code. */

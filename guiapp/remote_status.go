@@ -103,7 +103,6 @@ func buildRemoteSessionView(s *RemoteSession, includeOutput bool) RemoteSessionV
 	pid := s.PID
 	updatedAt := s.UpdatedAt
 	createdAt := s.CreatedAt
-	exec := s.Exec
 	thinking := s.ThinkingState == ThinkingActive
 	var thinkingSince int64
 	if thinking && !s.ThinkingSince.IsZero() {
@@ -119,13 +118,9 @@ func buildRemoteSessionView(s *RemoteSession, includeOutput bool) RemoteSessionV
 		rawLines[i] = sanitizeRawOutputLine(rawLines[i])
 	}
 
-	execMode := "sdk"
-	if _, isSDK := exec.(*SDKExecutionHandle); isSDK {
-		execMode = "sdk"
-	} else if _, isCodex := exec.(*CodexSDKExecutionHandle); isCodex {
-		execMode = "codex-sdk"
-	} else if _, isIFlow := exec.(*IFlowSDKExecutionHandle); isIFlow {
-		execMode = "iflow-acp"
+	execMode := ""
+	if s.Tool == "ai-assistant" {
+		execMode = "assistant"
 	}
 
 	return RemoteSessionView{
@@ -475,18 +470,10 @@ func (a *App) ensureRemoteLaunchToolInstalled(toolName string, launchSource Remo
 	if toolName == "browser" {
 		return nil
 	}
-	if !remoteToolSupported(toolName) {
-		return fmt.Errorf("tool %q does not support remote mode", toolName)
+	if isExternalCodingCLITool(toolName) {
+		return errExternalProgrammingToolsDisabled()
 	}
-	status := NewToolManager(a).GetToolStatus(toolName)
-	if status.Installed && strings.TrimSpace(status.Path) != "" {
-		return nil
-	}
-	if !remoteToolAutoInstallSupported(toolName) {
-		return fmt.Errorf("%s is not installed", toolName)
-	}
-	a.log(fmt.Sprintf("Remote launch: %s is not installed, installing on demand...", toolName))
-	return a.installToolOnDemandUnchecked(toolName)
+	return fmt.Errorf("%s is not installed", toolName)
 }
 
 func (a *App) RunRemoteClaudeSmoke(projectDir string, useProxy bool) (RemoteSmokeReport, error) {
@@ -494,68 +481,22 @@ func (a *App) RunRemoteClaudeSmoke(projectDir string, useProxy bool) (RemoteSmok
 }
 
 func (a *App) RunRemoteToolSmoke(toolName, projectDir string, useProxy bool) (RemoteSmokeReport, error) {
-	toolName = normalizeRemoteToolName(toolName)
-	if projectDir == "" {
-		projectDir = a.GetCurrentProjectPath()
+	tool := normalizeRemoteToolName(toolName)
+	if tool != "browser" {
+		return RemoteSmokeReport{}, errExternalProgrammingToolsDisabled()
 	}
-	projectDir = normalizeProjectSessionPath(projectDir)
-
-	report := RemoteSmokeReport{
-		Tool:        toolName,
-		ProjectPath: projectDir,
-		UseProxy:    useProxy,
-	}
-	if err := a.ensureWorkflowAllowsRemoteToolCallForOwner(remoteLaunchPolicyOwnerIDForProject(RemoteLaunchSourceDesktop, projectDir), remoteSessionStartPolicyToolName, map[string]interface{}{"tool": toolName, "project_dir": projectDir}); err != nil {
-		return report, err
-	}
-	report.Connection = a.GetRemoteConnectionStatus()
-	report.Readiness = a.GetRemoteToolReadiness(toolName, projectDir, useProxy)
-
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return report, err
-	}
-	if cfg.RemoteEmail == "" {
-		return report, fmt.Errorf("remote email is required before running full smoke")
-	}
-
-	if cfg.RemoteMachineID == "" || cfg.RemoteMachineToken == "" {
-		activation, err := a.ActivateRemote(cfg.RemoteEmail, "", "")
-		if err != nil {
-			return report, err
-		}
-		report.Activation = &activation
-	}
-
-	if err := a.ensureRemoteLaunchToolInstalled(toolName, RemoteLaunchSourceDesktop); err != nil {
-		return report, err
-	}
-
-	report.Connection = a.GetRemoteConnectionStatus()
-	report.Readiness = a.GetRemoteToolReadiness(toolName, projectDir, useProxy)
-
-	ptyProbe := a.GetRemotePTYProbe()
-	report.PTYProbe = &ptyProbe
-
-	launchProbe := a.GetRemoteToolLaunchProbe(toolName, projectDir, useProxy)
-	report.LaunchProbe = &launchProbe
-	if !launchProbe.Ready {
-		return report, fmt.Errorf("%s launch probe failed: %s", toolName, launchProbe.Message)
-	}
-
-	session, err := a.StartRemoteSession(toolName, projectDir, useProxy, "", RemoteLaunchSourceDesktop)
-	report.StartedSession = &session
-	if err != nil {
-		return report, err
-	}
-
-	visibility, verifyErr := verifyRemoteHubVisibility(a, report, 20*time.Second)
-	report.HubVisibility = &visibility
-	if verifyErr != nil {
-		return report, verifyErr
-	}
-
-	return report, nil
+	readiness := a.CheckRemoteToolReadiness(tool, projectDir, useProxy)
+	launch := a.CheckRemoteToolLaunchProbe(tool, projectDir, useProxy)
+	return RemoteSmokeReport{
+		Tool:            tool,
+		ProjectPath:     strings.TrimSpace(projectDir),
+		UseProxy:        useProxy,
+		Phase:           "ready",
+		Success:         readiness.Ready && launch.Ready,
+		RecommendedNext: "start the built-in browser agent",
+		Readiness:       readiness,
+		LaunchProbe:     &launch,
+	}, nil
 }
 
 // listRemoteSessionsFlight coalesces concurrent list snapshots so debounced
@@ -671,125 +612,11 @@ func (a *App) StartRemoteClaudeSession(projectDir string, useProxy bool) (Remote
 }
 
 func (a *App) StartRemoteSession(toolName, projectDir string, useProxy bool, provider string, launchSource RemoteLaunchSource) (RemoteSessionView, error) {
-	if normalizeRemoteLaunchSource(launchSource) != RemoteLaunchSourceDesktop {
-		return RemoteSessionView{}, fmt.Errorf("StartRemoteSession only accepts desktop launch source")
-	}
-	launchSource = RemoteLaunchSourceDesktop
-	toolName = normalizeRemoteToolName(toolName)
-	if !remoteToolSupported(toolName) {
-		return RemoteSessionView{}, fmt.Errorf("tool %q does not support remote mode", toolName)
-	}
-	if err := rejectAIExternalCodingSessionLaunch(LaunchSpec{Tool: toolName, LaunchSource: launchSource}); err != nil {
-		return RemoteSessionView{}, err
-	}
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	if !cfg.RemoteEnabled && normalizeRemoteLaunchSource(launchSource) == RemoteLaunchSourceDesktop {
-		return RemoteSessionView{}, fmt.Errorf("remote mode is disabled")
-	}
-
-	if projectDir == "" {
-		projectDir = a.GetCurrentProjectPath()
-	}
-	projectDir = normalizeProjectSessionPath(projectDir)
-	if err := a.ensureWorkflowAllowsRemoteToolCallForOwner(remoteLaunchPolicyOwnerIDForProject(launchSource, projectDir), remoteSessionStartPolicyToolName, map[string]interface{}{"tool": toolName, "project_dir": projectDir, "provider": provider, "launch_source": string(launchSource)}); err != nil {
-		return RemoteSessionView{}, err
-	}
-	if err := a.ensureRemoteLaunchToolInstalled(toolName, launchSource); err != nil {
-		return RemoteSessionView{}, err
-	}
-
-	if a.remoteSessions == nil {
-		a.ensureRemoteInfra()
-	}
-
-	hubClient := a.ensureHubClient()
-
-	if cfg.RemoteHubURL != "" && cfg.RemoteMachineID != "" && cfg.RemoteMachineToken != "" && !hubClient.IsConnected() {
-		if err := hubClient.Connect(); err != nil {
-			a.log("remote hub connect before launch failed: " + err.Error())
-		}
-	}
-
-	spec, err := a.buildRemoteLaunchSpec(toolName, cfg, false, false, "", projectDir, useProxy, provider, persistNativeToolConfig)
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	spec.LaunchSource = launchSource
-
-	session, err := a.remoteSessions.CreateUserSession(spec)
-	if err != nil && session == nil {
-		return RemoteSessionView{}, err
-	}
-
-	a.emitRemoteStateChanged()
-	if session == nil {
-		return RemoteSessionView{}, err
-	}
-	return toRemoteSessionView(session), err
+	return RemoteSessionView{}, errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) StartRemoteHandoffSession(toolName, projectDir string, useProxy bool, provider string, launchSource RemoteLaunchSource) (RemoteSessionView, error) {
-	if normalizeRemoteLaunchSource(launchSource) != RemoteLaunchSourceHandoff {
-		return RemoteSessionView{}, fmt.Errorf("StartRemoteHandoffSession only accepts handoff launch source")
-	}
-	launchSource = RemoteLaunchSourceHandoff
-	toolName = normalizeRemoteToolName(toolName)
-	if !remoteToolSupported(toolName) {
-		return RemoteSessionView{}, fmt.Errorf("tool %q does not support remote mode", toolName)
-	}
-	if err := rejectAIExternalCodingSessionLaunch(LaunchSpec{Tool: toolName, LaunchSource: launchSource}); err != nil {
-		return RemoteSessionView{}, err
-	}
-	cfg, err := a.LoadConfig()
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	if !cfg.RemoteEnabled && normalizeRemoteLaunchSource(launchSource) == RemoteLaunchSourceDesktop {
-		return RemoteSessionView{}, fmt.Errorf("remote mode is disabled")
-	}
-
-	if projectDir == "" {
-		projectDir = a.GetCurrentProjectPath()
-	}
-	projectDir = normalizeProjectSessionPath(projectDir)
-	if err := a.ensureWorkflowAllowsRemoteToolCallForOwner(remoteLaunchPolicyOwnerIDForProject(launchSource, projectDir), remoteSessionStartPolicyToolName, map[string]interface{}{"tool": toolName, "project_dir": projectDir, "provider": provider, "launch_source": string(launchSource)}); err != nil {
-		return RemoteSessionView{}, err
-	}
-	if err := a.ensureRemoteLaunchToolInstalled(toolName, launchSource); err != nil {
-		return RemoteSessionView{}, err
-	}
-
-	if a.remoteSessions == nil {
-		a.ensureRemoteInfra()
-	}
-
-	hubClient := a.ensureHubClient()
-
-	if cfg.RemoteHubURL != "" && cfg.RemoteMachineID != "" && cfg.RemoteMachineToken != "" && !hubClient.IsConnected() {
-		if err := hubClient.Connect(); err != nil {
-			a.log("remote hub connect before handoff failed: " + err.Error())
-		}
-	}
-
-	spec, err := a.buildRemoteLaunchSpec(toolName, cfg, false, false, "", projectDir, useProxy, provider, persistNativeToolConfig)
-	if err != nil {
-		return RemoteSessionView{}, err
-	}
-	spec.LaunchSource = launchSource
-
-	session, err := a.remoteSessions.CreateUserSession(spec)
-	if err != nil && session == nil {
-		return RemoteSessionView{}, err
-	}
-
-	a.emitRemoteStateChanged()
-	if session == nil {
-		return RemoteSessionView{}, err
-	}
-	return toRemoteSessionView(session), err
+	return RemoteSessionView{}, errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) ReconnectRemoteHub() error {
@@ -844,19 +671,7 @@ func (a *App) SendRemoteSessionRawInput(sessionID, text string) error {
 	if s.Exec == nil {
 		return fmt.Errorf("session execution not available: %s", sessionID)
 	}
-
-	// SDK sessions don't support raw keystroke input - route through
-	// the normal WriteInput path which wraps text in a JSON user message.
-	if _, isSDK := s.Exec.(*SDKExecutionHandle); isSDK {
-		a.log(fmt.Sprintf("[remote-raw-input] session=%s is SDK, routing to WriteInput", sessionID))
-		return a.remoteSessions.WriteInput(sessionID, text)
-	}
-	if _, isCodex := s.Exec.(*CodexSDKExecutionHandle); isCodex {
-		a.log(fmt.Sprintf("[remote-raw-input] session=%s is Codex SDK, routing to WriteInput", sessionID))
-		return a.remoteSessions.WriteInput(sessionID, text)
-	}
-	a.log(fmt.Sprintf("[remote-raw-input] session=%s, input_len=%d", sessionID, len([]rune(text))))
-	return s.Exec.Write([]byte(text))
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) InterruptRemoteSession(sessionID string) error {

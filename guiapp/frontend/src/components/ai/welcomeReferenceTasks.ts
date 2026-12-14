@@ -96,6 +96,7 @@ export const REFERENCE_TASK_SUGGESTIONS: Record<ReferenceTaskCategory, readonly 
 export type ProfileTaskSuggestionCard = {
     id?: string;
     kind?: string;
+    class?: string;
     category?: string;
     title?: string;
     detail?: string;
@@ -110,6 +111,10 @@ export type ProfileTaskSuggestionsPayload = {
     categories?: string[];
     excluded?: string[];
     blocked?: string[];
+    /** Per-category keywords the profile matched (`"grant": ["科研申报"]`).
+     * The fixed entries live here, so the matching happens where the copy
+     * is — the backend only says which keyword it hit. */
+    highlights?: Record<string, string[]>;
     source?: string;
     mode?: string;
 };
@@ -130,6 +135,67 @@ export function welcomeSuggestionBlocked(
         if (haystack.includes(keyword)) return true;
         return !!title && keyword.includes(title);
     });
+}
+
+/** The fixed-table entries the profile hit, first.
+ *
+ * The backend sends the keywords it matched per category; the entries live
+ * here, so the matching happens where the copy is. An entry is promoted
+ * when its own title/detail/prompt contains one of those keywords — a
+ * longer hit is a stronger hit. Nothing is dropped: the rest keep their
+ * order (the fixed table is the third layer, all 18 entries stay).
+ */
+export function orderWelcomeTaskSuggestions<T extends { title: string; detail: string; prompt: string }>(
+    suggestions: readonly T[],
+    highlights: readonly string[] | undefined,
+): T[] {
+    const keys = (highlights || [])
+        .map((raw) => (raw || "").trim().toLowerCase())
+        .filter((key) => key.length > 0);
+    if (!keys.length) return [...suggestions];
+    const rank = (item: T): number => {
+        const haystack = `${item.title || ""} ${item.detail || ""} ${item.prompt || ""}`.toLowerCase();
+        let best = -1;
+        for (const key of keys) {
+            if (!haystack.includes(key)) continue;
+            best = best < 0 ? key.length : Math.max(best, key.length);
+        }
+        return best;
+    };
+    return suggestions
+        .map((item, index) => ({ item, index, rank: rank(item) }))
+        .sort((a, b) => (b.rank - a.rank) || (a.index - b.index))
+        .map((entry) => entry.item);
+}
+
+/** Which category the welcome page should show.
+ *
+ * The profile's order wins until the user picks a tab themselves: a
+ * welcome page that still opens on the default tab shows the fixed table
+ * and hides everything the profile drove behind one click. A pinned tab
+ * is the user's own choice and is never overridden.
+ *
+ * `withCards` is the categories that actually carry a profile-driven card.
+ * The rail order scores **every** profile value, a card belongs to the
+ * category its own value matched, and only the first three cards ship -- so
+ * the profile's first category and the category the cards live in can be
+ * different ones. Opening on a category with no card shows the fixed table
+ * and none of the profile layer, which is exactly what this function exists
+ * to prevent.
+ */
+export function welcomeSelectedCategory(
+    current: ReferenceTaskCategory,
+    visible: readonly ReferenceTaskCategory[],
+    pinned: boolean,
+    withCards: readonly ReferenceTaskCategory[] = [],
+): ReferenceTaskCategory {
+    if (!visible.length) return current;
+    // The first visible category that carries a card; the profile's first
+    // category when there is no card anywhere.
+    const preferred = visible.find((id) => withCards.includes(id)) ?? visible[0];
+    if (!visible.includes(current)) return preferred;
+    if (pinned) return current;
+    return preferred;
 }
 
 /** The category order the profile asked for, with the rest after it.

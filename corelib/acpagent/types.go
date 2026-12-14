@@ -36,6 +36,8 @@ type InitializeParams struct {
 	ProtocolVersion    int                `json:"protocolVersion"`
 	ClientCapabilities map[string]any     `json:"clientCapabilities,omitempty"`
 	ClientInfo         ImplementationInfo `json:"clientInfo,omitempty"`
+	// AuthToken authenticates the client against a MaClaw Mode B host.
+	AuthToken string `json:"authToken,omitempty"`
 }
 
 // InitializeResult is the agent → client initialize response.

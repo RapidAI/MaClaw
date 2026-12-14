@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"errors"
 	"log"
 	"math/rand"
 	"time"
@@ -11,6 +12,24 @@ const (
 	hubReconnectMaxBackoff = 60 * time.Second
 	hubReconnectWatchEvery = 30 * time.Second
 )
+
+// A reconnect cannot succeed until these are saved. The fast cap (a Hub
+// process that just said it is restarting) must not keep dialing them.
+var (
+	errRemoteHubURLEmpty               = errors.New("remote hub url is empty")
+	errRemoteMachineIdentityIncomplete = errors.New("remote machine identity is incomplete")
+)
+
+// hubReconnectPace is the wait and the ceiling for the next try.
+// A planned Hub shutdown caps the wait at 2s so the new process is picked
+// up quickly. An empty URL or a missing machine identity stays missing
+// until the person saves one, so that cap only reloads config and logs.
+func hubReconnectPace(err error, backoff, maxBackoff time.Duration) (time.Duration, time.Duration) {
+	if errors.Is(err, errRemoteHubURLEmpty) || errors.Is(err, errRemoteMachineIdentityIncomplete) {
+		return hubReconnectMaxBackoff, hubReconnectMaxBackoff
+	}
+	return backoff, maxBackoff
+}
 
 // hubReconnectJitter spreads retries by ±20% so many desktops do not hit a
 // restarting Hub in the same second.

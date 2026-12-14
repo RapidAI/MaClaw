@@ -46,11 +46,20 @@ describe('aiAssistantI18n', () => {
     });
 
     it('translates Hub service denials that arrive pre-localized by the backend', () => {
-        expect(localizeAIAssistantError('MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。', 'en')).toBe('MaClaw official credits are exhausted. Redeem more credits or switch to another provider.');
-        expect(localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'en')).toBe('MaClaw official service is period-limited: current-period credits are exhausted; service resumes in about 1 hour.');
-        expect(localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽，约 2 小时 后恢复。', 'zh-Hant')).toBe('MaClaw 官方週期限流：目前週期額度已用盡，約 2 小時 後恢復。');
-        expect(localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽。', 'en')).toBe('MaClaw official service is period-limited: current-period credits are exhausted. Please try again later.');
-        expect(localizeAIAssistantError('MaClaw 官方服务商暂不可用：请刷新 Hub 服务状态后重试。', 'en')).toBe('MaClaw official provider is temporarily unavailable. Refresh Hub service status and try again.');
+        expect(localizeAIAssistantError('Hub 服务额度已用尽：请兑换额度或切换其他模型提供方。', 'en')).toBe('Hub service credits are exhausted. Redeem more credits or switch to another provider.');
+        expect(localizeAIAssistantError('Hub 服务周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'en')).toBe('Hub service quota is period-limited: current-period credits are exhausted; service resumes in about 1 hour.');
+        expect(localizeAIAssistantError('Hub 服务周期限流：当前周期额度已用尽，约 2 小时 后恢复。', 'zh-Hant')).toBe('Hub 服務週期限流：目前週期額度已用盡，約 2 小時 後恢復。');
+        expect(localizeAIAssistantError('Hub 服务周期限流：当前周期额度已用尽。', 'en')).toBe('Hub service quota is period-limited: current-period credits are exhausted. Please try again later.');
+        expect(localizeAIAssistantError('Hub 服务暂不可用：请刷新 Hub 服务状态后重试。', 'en')).toBe('Hub service is temporarily unavailable. Refresh Hub service status and try again.');
+    });
+
+    it('recognizes the legacy brand-named Hub denials without repeating the brand', () => {
+        // A Hub denial is about the tenant's own quota, so the older wording
+        // must not keep claiming a provider that the Hub never named.
+        expect(localizeAIAssistantError('MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。', 'en')).toBe('Hub service credits are exhausted. Redeem more credits or switch to another provider.');
+        expect(localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'en')).toBe('Hub service quota is period-limited: current-period credits are exhausted; service resumes in about 1 hour.');
+        expect(localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽。', 'en')).toBe('Hub service quota is period-limited: current-period credits are exhausted. Please try again later.');
+        expect(localizeAIAssistantError('MaClaw 官方服务商暂不可用：请刷新 Hub 服务状态后重试。', 'en')).toBe('Hub service is temporarily unavailable. Refresh Hub service status and try again.');
     });
 
     it('describes credit errors with title, amounts, and an actionable hint', () => {
@@ -123,6 +132,15 @@ describe('aiAssistantI18n', () => {
     it('splits official-service denials at the headline colon without adding a hint', () => {
         expect(describeAIAssistantError('MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。', 'zh-Hans'))
             .toEqual({ title: 'MaClaw 官方额度已用尽', detail: '请兑换额度或切换其他模型提供方。' });
+        expect(describeAIAssistantError('Hub 服务额度已用尽：请兑换额度或切换其他模型提供方。', 'zh-Hans'))
+            .toEqual({ title: 'Hub 服务额度已用尽', detail: '请兑换额度或切换其他模型提供方。' });
+        expect(describeAIAssistantError('Hub 服务周期限流：当前周期额度已用尽，约 6 小时 后恢复。', 'zh-Hans'))
+            .toEqual({ title: 'Hub 服务周期限流', detail: '当前周期额度已用尽，约 6 小时 后恢复。' });
+        expect(describeAIAssistantError('Hub service quota is period-limited: current-period credits are exhausted; service resumes in about 1 hour.', 'en'))
+            .toEqual({
+                title: 'Hub service quota is period-limited',
+                detail: 'current-period credits are exhausted; service resumes in about 1 hour.',
+            });
         expect(describeAIAssistantError('MaClaw official service is period-limited: current-period credits are exhausted; service resumes in about 1 hour.', 'en'))
             .toEqual({
                 title: 'MaClaw official service is period-limited',
@@ -134,8 +152,8 @@ describe('aiAssistantI18n', () => {
     });
 
     it('localizes credit and official-service errors into Khalkha', () => {
-        expect(localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'mn'))
-            .toBe('MaClaw албан ёсны мөчлөг хязгаарлагдсан: одоогийн кредит дууссан, ойролцоогоор 1 цагийн дараа сэргэнэ.');
+        expect(localizeAIAssistantError('Hub 服务周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'mn'))
+            .toBe('Hub үйлчилгээний мөчлөг хязгаарлагдсан: одоогийн кредит дууссан, ойролцоогоор 1 цагийн дараа сэргэнэ.');
         expect(localizeAIAssistantError('LLM call failed: insufficient credits for this request: need 14.039 credits, available 9.360', 'mn'))
             .toBe('LLM дуудлага амжилтгүй: 14.039 кредит хэрэгтэй, боломжтой 9.360.');
         expect(localizeAIAssistantError('LLM call failed: insufficient credits for this request: need 56.003 credits, available 6.430 (993.570 held by in-flight requests)', 'mn'))
@@ -193,10 +211,10 @@ describe('aiAssistantI18n', () => {
             hint: 'Дараа дахин оролдоно уу.',
         });
         expect(describeAIAssistantError(
-            localizeAIAssistantError('MaClaw 官方周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'mn'),
+            localizeAIAssistantError('Hub 服务周期限流：当前周期额度已用尽，约 1 小时 后恢复。', 'mn'),
             'mn',
         )).toEqual({
-            title: 'MaClaw албан ёсны мөчлөг хязгаарлагдсан',
+            title: 'Hub үйлчилгээний мөчлөг хязгаарлагдсан',
             detail: 'одоогийн кредит дууссан, ойролцоогоор 1 цагийн дараа сэргэнэ.',
         });
     });

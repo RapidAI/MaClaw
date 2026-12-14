@@ -115,6 +115,92 @@ func TestIOSSimulatorDoesNotShareTheConsoleQueue(t *testing.T) {
 	}
 }
 
+func TestSimulatorHoldDoesNotBlockConsolePromotion(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	if _, granted, err := lock.Acquire("alice", "ios-simulator", "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, granted, err := lock.Acquire("alice", "console", "seat", "bot-host"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, err := lock.Enqueue("alice", "console", "seat", "bot-wait"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := lock.Release("bot-host"); !ok {
+		t.Fatal("release")
+	}
+	holder, ok := lock.Holder("alice", "console", "seat")
+	if !ok || holder.BotID != "bot-wait" {
+		t.Fatalf("console waiter was not promoted: %+v %v", holder, ok)
+	}
+	sim, ok := lock.Holder("alice", "ios-simulator", "sim:1")
+	if !ok || sim.BotID != "bot-sim" {
+		t.Fatalf("simulator %+v %v", sim, ok)
+	}
+
+	// The account queue is the other promotion path. A console waiter
+	// parked there must also pass a simulator hold.
+	other := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	if _, granted, err := other.Acquire("alice", "ios-simulator", "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, granted, err := other.Acquire("alice", "console", "seat", "bot-host"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, granted, err := other.Acquire("alice", "console", "seat", "bot-wait"); err != nil || granted {
+		t.Fatalf("waiter granted %v err %v", granted, err)
+	}
+	if depth := other.QueueDepth("alice", "ios-simulator", "sim:1"); depth != 0 {
+		t.Fatalf("simulator queue counted the console waiter: %d", depth)
+	}
+	if depth := other.QueueDepth("alice", "console", "seat"); depth != 1 {
+		t.Fatalf("console queue = %d", depth)
+	}
+	if _, ok := other.Release("bot-host"); !ok {
+		t.Fatal("release")
+	}
+	holder, ok = other.Holder("alice", "console", "seat")
+	if !ok || holder.BotID != "bot-wait" {
+		t.Fatalf("account queue was not promoted: %+v %v", holder, ok)
+	}
+}
+
+func TestWaiterIsNotQueuedTwice(t *testing.T) {
+	lock := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	if _, granted, err := lock.Acquire("alice", "console", "seat-1", "bot-1"); err != nil || !granted {
+		t.Fatal(err)
+	}
+	// The first wait lands on the account line, because this machine runs
+	// one console. A later wait for the same seat used to add a second
+	// entry on the session line.
+	if _, granted, err := lock.Acquire("alice", "console", "seat-1", "bot-2"); err != nil || granted {
+		t.Fatalf("second acquire granted %v err %v", granted, err)
+	}
+	if _, err := lock.Enqueue("alice", "console", "seat-1", "bot-2"); err != nil {
+		t.Fatal(err)
+	}
+	if depth := lock.QueueDepth("alice", "console", "seat-1"); depth != 1 {
+		t.Fatalf("one waiter counted twice: %d", depth)
+	}
+	if _, ok := lock.Release("bot-1"); !ok {
+		t.Fatal("release holder")
+	}
+	holder, ok := lock.Holder("alice", "console", "seat-1")
+	if !ok || holder.BotID != "bot-2" {
+		t.Fatalf("promoted %+v %v", holder, ok)
+	}
+	if _, ok := lock.Release("bot-2"); !ok {
+		t.Fatal("release waiter")
+	}
+	if lock.Occupied() {
+		holder, _ = lock.Holder("alice", "console", "seat-1")
+		t.Fatalf("released waiter still holds %+v", holder)
+	}
+	if depth := lock.QueueDepth("alice", "console", "seat-1"); depth != 0 {
+		t.Fatalf("queue left behind: %d", depth)
+	}
+}
+
 func TestReleaseAllClearsHoldsAndQueue(t *testing.T) {
 	lock := NewLocker(PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
 	_, _, _ = lock.Acquire("alice", "console", "seat-1", "bot-1")

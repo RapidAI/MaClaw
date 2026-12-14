@@ -163,6 +163,7 @@ export function CancelKimiCodeOAuth():Promise<void>;
 
 export function CancelMiniMaxCodeOAuth():Promise<void>;
 
+export function CancelCursorOAuth():Promise<void>;
 export function CancelQoderOAuth():Promise<void>;
 export function CancelTraeOAuth():Promise<void>;
 export function CancelLobsterAIOAuth():Promise<void>;
@@ -789,6 +790,10 @@ export function SyncFileCompanionShareChat(arg1:string,arg2:string):Promise<Reco
 export function FetchFileCompanionShareMarks(arg1:string):Promise<Record<string, any>>;
 
 export function FetchFileCompanionShareChat(arg1:string):Promise<Record<string, any>>;
+
+export function FetchFileCompanionShareTalk(arg1:string,arg2:number):Promise<Record<string, any>>;
+
+export function PostFileCompanionShareTalk(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string):Promise<Record<string, any>>;
 
 export function FetchFileCompanionShareFigure(arg1:string,arg2:string):Promise<string>;
 
@@ -2721,6 +2726,18 @@ export function SendBtwQuery(arg1:string,arg2:string):Promise<main.IMAgentRespon
 export function SendDesktopBotTask(arg1:string,arg2:string,arg3:string):Promise<main.IMAgentResponse>;
 export function SendDesktopBotTaskTo(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<main.IMAgentResponse>;
 
+export function ListDesktopBotOutbox():Promise<Array<{key:string,id:string,bot_id:string,user_id:string,text:string,status:string,failed:string,retryable:boolean,created_at:number,dispatched_at:number,updated_at:number}>>;
+export function DesktopBotOutboxSnapshot():Promise<{items:Array<{key:string,id:string,bot_id:string,user_id:string,text:string,status:string,failed:string,retryable:boolean,created_at:number,dispatched_at:number,updated_at:number}>}>;
+export function DesktopBotSetOutboxStatus(arg1:string,arg2:string,arg3:string):Promise<void>;
+export function MarkDesktopBotOutboxFailed(arg1:string,arg2:string):Promise<void>;
+export function RelaunchDesktopBotOutbox(arg1:string):Promise<void>;
+
+export function SubmitDesktopBotInteraction(arg1:string,arg2:string,arg3:string,arg4:string):Promise<string>;
+
+export function OpenDesktopBotInteraction(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<{novnc_url:string,direct_url?:string,user_control:boolean,input_granted?:boolean,attention_reason?:string,desktop_mode?:string}>;
+
+export function GetChatCardShot(arg1:string,arg2:string,arg3:string):Promise<{mime:string,data:string}>;
+
 
 export function UploadDesktopBotMaterialChunk(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number,arg6:string,arg7:boolean):Promise<{upload_id:string,name:string,received:number,total:number,done:boolean,path?:string}>;
 
@@ -2768,9 +2785,11 @@ export function ArmDesktopBotSchedule(arg1:string,arg2:string,arg3:string,arg4:s
 
 export function ListDesktopBotSchedules(arg1:string):Promise<Array<{id:string,name:string,action:string,interval_minutes:number,hour:number,minute:number,day_of_week:number,next_run_at?:string,status?:string}>>;
 
+export function ListDesktopBotRelayFiles(arg1:string):Promise<Array<{id:string,bot_id:string,bot_name?:string,run_id?:string,direction:string,name?:string,local_path?:string,remote?:string,size:number,done:number,state:string,error?:string,at?:string,missing?:boolean}>>;
+
 export function ListDesktopBotTasks(arg1:string):Promise<Array<{run_id:string,bot_id:string,status:string,task:string}>>;
 
-export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,client_message_id?:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string}>>;
+export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,client_message_id?:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string,commitment_pending_ask?:{question?:string,input_type?:string,options?:string[]}}>>;
 
 export function DeleteDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
 
@@ -2929,11 +2948,11 @@ export function GetBotNetwork(arg1:string):Promise<{ bot_id: string; route: stri
 
 export function SaveBotNetwork(arg1:string,arg2:string,arg3:string):Promise<{ bot_id: string; route: string; proxy_url: string; effective_route: string; effective_proxy_url: string; shared_desktop?: boolean; account_route: string; tenant_default: string; locked: boolean; applied: boolean; warning?: string; reason?: string; intranet?: boolean }>;
 
-export function GetDesktopBotLLM():Promise<{ local_roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } }; mode: string; choice?: string; stored?: boolean; needs_role_save?: boolean; name?: string; url?: string; model?: string; key_set: boolean; warning?: string; roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } } }>;
+export function GetDesktopBotLLM():Promise<{ local_roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; decision: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } }; mode: string; choice?: string; stored?: boolean; needs_role_save?: boolean; name?: string; url?: string; model?: string; key_set: boolean; warning?: string; roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; decision: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } } }>;
 
-export function SyncDesktopBotLLM():Promise<{ local_roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } }; mode: string; choice?: string; stored?: boolean; needs_role_save?: boolean; name?: string; url?: string; model?: string; key_set: boolean; warning?: string; roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } } }>;
+export function SyncDesktopBotLLM():Promise<{ local_roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; decision: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } }; mode: string; choice?: string; stored?: boolean; needs_role_save?: boolean; name?: string; url?: string; model?: string; key_set: boolean; warning?: string; roles?: { foreground: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; decision: { unused?: boolean; official?: boolean; inherit?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } } }>;
 
-export function SaveDesktopBotLLM(arg1:{ local_roles?: { foreground: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; background: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; computer_use: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; grounder: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string } }; mode?: string; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string; roles?: { foreground: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; background: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; computer_use: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; grounder: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string } } }):Promise<{ mode: string; name?: string; url?: string; model?: string; key_set: boolean; warning?: string; roles?: { foreground: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } } }>;
+export function SaveDesktopBotLLM(arg1:{ local_roles?: { foreground: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; background: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; computer_use: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; grounder: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; decision: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string } }; mode?: string; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string; roles?: { foreground: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; background: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; computer_use: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; grounder: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string }; decision: { unused?: boolean; official?: boolean; name?: string; url?: string; key?: string; model?: string; protocol?: string; wire_api?: string } } }):Promise<{ mode: string; name?: string; url?: string; model?: string; key_set: boolean; warning?: string; roles?: { foreground: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; background: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; computer_use: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; grounder: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean }; decision: { unused?: boolean; official?: boolean; name?: string; url?: string; model?: string; protocol?: string; wire_api?: string; key_set?: boolean } } }>;
 
 export function SendMessageForTab(arg1:string,arg2:string,arg3:string):Promise<main.IMAgentResponse>;
 
@@ -3023,6 +3042,12 @@ export function BubaoBreakdown(arg1:{ user_text?: string; goal?: string; name?: 
 // MANUAL SYNC: mirrors guiapp/bubao_board_intent.go BubaoAnalyzeBoardIntent.
 export function BubaoAnalyzeBoardIntent(arg1:{ text?: string; lang?: string; rows?: Array<string> }):Promise<{ facet?: string; topic?: string; negated?: boolean; matched?: Array<string>; used?: boolean; reason?: string }>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchTrigger.
+export function BubaoDispatchTrigger(arg1:{ text?: string; lang?: string; rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }> }):Promise<{ arrange: boolean; focus?: Array<string>; reason?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchPlan.
+export function BubaoDispatchPlan(arg1:{ text?: string; lang?: string; rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>; focus?: Array<string> }):Promise<{ survey?: Array<{ project_path?: string; name?: string; label?: string; project?: string; status?: string; location?: string; working_dir?: string; mode?: string; round?: number; started_at?: string; finished_at?: string; output?: string; error?: string; end_reason?: string; end_detail?: string; goal?: string; read_error?: string }>; findings?: Array<{ scope?: string; note?: string }>; new_tasks?: Array<{ name?: string; goal?: string; project?: string; why?: string }>; adjustments?: Array<{ task?: string; command?: string; why?: string; project_path?: string; status?: string }>; source?: string; reason?: string }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; grant_id?: string; cloud_agent_id?: string; attachments?: Array<string>; provider?: string; model?: string }):Promise<Record<string, any>>;
 
@@ -3047,6 +3072,15 @@ export function BubaoSteerTask(arg1:string,arg2:string):Promise<{ project_path?:
 
 // MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerPendingNote.
 export function BubaoSteerPendingNote(arg1:string):Promise<string>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataCatalog.
+export function BubaoDataCatalog():Promise<Array<{ id?: string; title?: string; summary?: string; actions?: Array<{ id?: string; domain?: string; title?: string; summary?: string; requires_confirm?: boolean; destructive?: boolean }> }>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataRead.
+export function BubaoDataRead(arg1:{ action?: string; id?: string; query?: string; category?: string; limit?: number }):Promise<Record<string, any>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataWrite.
+export function BubaoDataWrite(arg1:{ action?: string; id?: string; name?: string; description?: string; working_dir?: string; provider?: string; model?: string; ssh_host?: string; ssh_user?: string; ssh_port?: number; ssh_work_dir?: string; content?: string; tags?: Array<string>; category?: string; fields?: Record<string, any>; entry?: Record<string, any>; kind?: string; confirm?: boolean }):Promise<{ action?: string; ok?: boolean; message?: string; changed?: Record<string, any> }>;
 
 export function ResolveBubaoAssistantModel(arg1:string):Promise<Record<string, any>>;
 
@@ -3190,6 +3224,7 @@ export function StartKimiCodeOAuth():Promise<{user_code:string; verification_uri
 
 export function StartMiniMaxCodeOAuth(arg1:string):Promise<{user_code:string; verification_uri:string; verification_uri_complete:string; browser_opened:boolean}>;
 
+export function StartCursorOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartQoderOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartTraeOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartLobsterAIOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
@@ -3453,6 +3488,7 @@ export function WaitKimiCodeOAuth():Promise<string>;
 
 export function WaitMiniMaxCodeOAuth():Promise<string>;
 
+export function WaitCursorOAuth():Promise<string>;
 export function WaitQoderOAuth():Promise<string>;
 export function WaitTraeOAuth():Promise<string>;
 export function WaitLobsterAIOAuth():Promise<string>;
@@ -3739,7 +3775,29 @@ export function BubaoProfileBriefing():Promise<{ key: string; profile: { project
 export function ProfileShadowLog(arg1:number):Promise<Array<{ kind?: string; owner_id?: string; at?: string; payload?: string }>>;
 
 // MANUAL SYNC: mirrors guiapp/app_profile_suggestions.go ProfileTaskSuggestions.
-export function ProfileTaskSuggestions():Promise<{ suggestions: Array<{ id?: string; kind?: string; category?: string; title?: string; detail?: string; prompt?: string; project_path?: string; project_name?: string; source?: string }>; categories?: Array<string>; excluded?: Array<string>; blocked?: Array<string>; source?: string; mode?: string }>;
+export function ProfileTaskSuggestions():Promise<{ suggestions: Array<{ id?: string; kind?: string; class?: string; category?: string; title?: string; detail?: string; prompt?: string; project_path?: string; project_name?: string; source?: string }>; categories?: Array<string>; excluded?: Array<string>; blocked?: Array<string>; highlights?: { [key: string]: Array<string> }; source?: string; mode?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/app_profile_feedback.go ProfileFeedbackRequest.
 export function RecordProfileFeedback(arg1:{ owner_id?: string; signal: string; dimension?: string; value?: string; class?: string }):Promise<void>;
+
+// MANUAL SYNC (stub): the pause-run lineage references this binding but the
+// Go side does not bind it yet.
+export function PauseDesktopBotRun(arg1:string,arg2:string,arg3?:string,arg4?:number):Promise<void>;
+
+// MANUAL SYNC (stub): see PauseDesktopBotRun above.
+export function ArmDesktopBotAdmitPause(arg1:string,arg2?:string):Promise<void>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileSnapshot.
+export function UserProfileSnapshot():Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ClearUserProfile.
+export function ClearUserProfile():Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ResetUserProfileDimension.
+export function ResetUserProfileDimension(arg1:string):Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go RemoveUserProfileValue.
+export function RemoveUserProfileValue(arg1:string, arg2:string):Promise<main.UserProfileSnapshot>;
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go SetUserProfileMode.
+export function SetUserProfileMode(arg1:string):Promise<main.UserProfileSnapshot>;

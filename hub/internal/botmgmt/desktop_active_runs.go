@@ -48,6 +48,19 @@ type ActiveDesktopRun struct {
 	CommitmentBlocker         string     `json:"commitment_blocker,omitempty"`
 	CommitmentNextWakeAt      *time.Time `json:"commitment_next_wake_at,omitempty"`
 	CommitmentWakeReason      string     `json:"commitment_wake_reason,omitempty"`
+	// CommitmentPendingAsk is the question the duty is parked on, with the
+	// choices the bot offered. It is the person's way back into the task:
+	// without it a waiting duty only says 「等待回复」 and the answer has to
+	// be found in the chat.
+	CommitmentPendingAsk *ActiveDesktopPendingAsk `json:"commitment_pending_ask,omitempty"`
+}
+
+// ActiveDesktopPendingAsk is one question a duty waits on, with the options
+// the bot offered for it.
+type ActiveDesktopPendingAsk struct {
+	Question  string   `json:"question,omitempty"`
+	InputType string   `json:"input_type,omitempty"`
+	Options   []string `json:"options,omitempty"`
 }
 
 type srvRunRow struct {
@@ -58,28 +71,38 @@ type srvRunRow struct {
 	Metadata       map[string]string `json:"metadata"`
 }
 
+// srvPendingAsk is the question a duty is parked on, as MaClawSrv
+// projects it. The choices travel with it: the task list shows the same
+// buttons the chat offered.
+type srvPendingAsk struct {
+	Question  string   `json:"question,omitempty"`
+	InputType string   `json:"input_type,omitempty"`
+	Options   []string `json:"options,omitempty"`
+}
+
 // srvCommitmentRow is the subset of MaClawSrv's commitment projection the
 // task list needs. It stays a projection: Hub may display it, but commitment
 // commands and state transitions remain MaClawSrv's control-plane authority.
 type srvCommitmentRow struct {
-	ID                string    `json:"id"`
-	BotID             string    `json:"bot_id"`
-	Title             string    `json:"title"`
-	Status            string    `json:"status"`
-	WaitReason        string    `json:"wait_reason"`
-	ExecutionHealth   string    `json:"execution_health"`
-	Priority          int       `json:"priority"`
-	ProgressSummary   string    `json:"progress_summary"`
-	NextAction        string    `json:"next_action"`
-	OpenQuestion      string    `json:"open_question"`
-	Blocker           string    `json:"blocker"`
-	ActiveRunID       string    `json:"active_run_id"`
-	ExecutionEpoch    int       `json:"execution_epoch"`
-	CheckpointVersion int       `json:"checkpoint_version"`
-	NextWakeAt        time.Time `json:"next_wake_at"`
-	WakeReason        string    `json:"wake_reason"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                string         `json:"id"`
+	BotID             string         `json:"bot_id"`
+	Title             string         `json:"title"`
+	Status            string         `json:"status"`
+	WaitReason        string         `json:"wait_reason"`
+	ExecutionHealth   string         `json:"execution_health"`
+	Priority          int            `json:"priority"`
+	ProgressSummary   string         `json:"progress_summary"`
+	NextAction        string         `json:"next_action"`
+	OpenQuestion      string         `json:"open_question"`
+	PendingAsk        *srvPendingAsk `json:"pending_ask,omitempty"`
+	Blocker           string         `json:"blocker"`
+	ActiveRunID       string         `json:"active_run_id"`
+	ExecutionEpoch    int            `json:"execution_epoch"`
+	CheckpointVersion int            `json:"checkpoint_version"`
+	NextWakeAt        time.Time      `json:"next_wake_at"`
+	WakeReason        string         `json:"wake_reason"`
+	CreatedAt         time.Time      `json:"created_at"`
+	UpdatedAt         time.Time      `json:"updated_at"`
 }
 
 // ActiveDesktopRuns lists the bot's ongoing runs: Hub-followed desktop runs,
@@ -223,12 +246,20 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 				if id == "" {
 					continue
 				}
+				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != botID {
+					continue
+				}
+				cmid := strings.TrimSpace(run.Metadata["client_message_id"])
+				srvTask := desktopTaskBody(strings.TrimSpace(run.Metadata["bot_task"]))
 				if seen[id] {
 					for i := range items {
 						if items[i].RunID == id {
 							items[i].WaitingForUser = run.WaitingForUser
+							if items[i].ClientMessageID == "" && cmid != "" {
+								items[i].ClientMessageID = cmid
+							}
 							if items[i].Task == "" {
-								items[i].Task = strings.TrimSpace(run.Metadata["bot_task"])
+								items[i].Task = srvTask
 							}
 							if items[i].Phase == "" {
 								items[i].Phase = strings.TrimSpace(run.Metadata["bot_phase"])
@@ -239,24 +270,36 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 							}
 						}
 					}
+					items = dropDuplicateQueueRows(items, cmid)
 					continue
 				}
-				if owner := strings.TrimSpace(run.Metadata["bot_id"]); owner != "" && owner != botID {
+				// Absorb an empty-runID reserve (sync POST or slow async admit)
+				// that represents this same live run so the task tab never
+				// renders a duplicate 「排队中」 row beside the live 「进行中」 row.
+				if absorbDesktopReserve(items, id, cmid, srvTask, run) {
+					seen[id] = true
+					if cmid != "" {
+						admitMessageIDs[cmid] = true
+					}
+					items = dropDuplicateQueueRows(items, cmid)
 					continue
 				}
+				items = dropDuplicateQueueRows(items, cmid)
 				row := ActiveDesktopRun{
-					RunID:          id,
-					BotID:          botID,
-					Source:         "server",
-					Status:         "running",
-					Task:           strings.TrimSpace(run.Metadata["bot_task"]),
-					Phase:          strings.TrimSpace(run.Metadata["bot_phase"]),
-					WaitingForUser: run.WaitingForUser,
+					RunID:           id,
+					BotID:           botID,
+					ClientMessageID: cmid,
+					Source:          "server",
+					Status:          "running",
+					Task:            srvTask,
+					Phase:           strings.TrimSpace(run.Metadata["bot_phase"]),
+					WaitingForUser:  run.WaitingForUser,
 				}
 				if !run.StartedAt.IsZero() {
 					t := run.StartedAt
 					row.StartedAt = &t
 				}
+				seen[id] = true
 				items = append(items, row)
 			}
 		}
@@ -293,6 +336,64 @@ func activeDesktopRunOngoing(status string) bool {
 	default:
 		return false
 	}
+}
+
+// absorbDesktopReserve upgrades an in-flight empty-runID reserve in items when
+// MaClawSrv already reports the live run for that same turn. Matching first by
+// client_message_id (exact) and second by identical task text (fallback for
+// runs whose metadata lacks client_message_id) prevents a synchronous POST or
+// slow async admit from appearing twice: once as 「排队中」 and once as 「进行中」.
+func absorbDesktopReserve(items []ActiveDesktopRun, runID, cmid, srvTask string, run srvRunRow) bool {
+	upgrade := func(i int) bool {
+		items[i].RunID = runID
+		items[i].Status = "running"
+		items[i].WaitingForUser = run.WaitingForUser
+		if items[i].ClientMessageID == "" && cmid != "" {
+			items[i].ClientMessageID = cmid
+		}
+		if items[i].Task == "" {
+			items[i].Task = srvTask
+		}
+		if items[i].Phase == "" {
+			items[i].Phase = strings.TrimSpace(run.Metadata["bot_phase"])
+		}
+		if items[i].StartedAt == nil && !run.StartedAt.IsZero() {
+			t := run.StartedAt
+			items[i].StartedAt = &t
+		}
+		return true
+	}
+	if cmid != "" {
+		for i := range items {
+			if items[i].Source == "desktop" && items[i].RunID == "" && items[i].ClientMessageID == cmid {
+				return upgrade(i)
+			}
+		}
+	}
+	if srvTask != "" {
+		for i := range items {
+			if items[i].Source == "desktop" && items[i].RunID == "" && items[i].Task != "" && items[i].Task == srvTask {
+				return upgrade(i)
+			}
+		}
+	}
+	return false
+}
+
+// dropDuplicateQueueRows removes queued/starting placeholders for a turn that
+// already has a live running row from MaClawSrv.
+func dropDuplicateQueueRows(items []ActiveDesktopRun, cmid string) []ActiveDesktopRun {
+	if cmid == "" {
+		return items
+	}
+	out := items[:0]
+	for _, item := range items {
+		if item.Source == "queue" && item.ClientMessageID == cmid {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func commitmentOwnedByBot(c srvCommitmentRow, botID, instanceID string) bool {
@@ -376,6 +477,23 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	switch row.CommitmentWaitReason {
 	case "user_input", "manual_review":
 		row.WaitingForUser = true
+	}
+	// The question the duty is parked on travels with it, so the task list can
+	// offer the answer next to the task instead of only naming the wait. A duty
+	// that waits on something else (a timer, an external job) never gets one.
+	if row.WaitingForUser && c.PendingAsk != nil {
+		ask := &ActiveDesktopPendingAsk{
+			Question:  strings.TrimSpace(c.PendingAsk.Question),
+			InputType: strings.TrimSpace(c.PendingAsk.InputType),
+		}
+		for _, option := range c.PendingAsk.Options {
+			if trimmed := strings.TrimSpace(option); trimmed != "" {
+				ask.Options = append(ask.Options, trimmed)
+			}
+		}
+		if ask.Question != "" || len(ask.Options) > 0 {
+			row.CommitmentPendingAsk = ask
+		}
 	}
 	if row.StartedAt == nil && !c.CreatedAt.IsZero() {
 		t := c.CreatedAt

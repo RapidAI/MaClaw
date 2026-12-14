@@ -68,9 +68,11 @@ func TestIntakeLatePassDecidesAfterTheFirstMisses(t *testing.T) {
 	}
 }
 
-// When the late pass misses too, the words start their own task, as they
-// did before. The fallback is a second chance, not a different rule.
-func TestIntakeLatePassMissKeepsTheWordsAsTheirOwnTask(t *testing.T) {
+// When the late pass misses too, the words start no task. The fallback is
+// a second chance, not a different rule: when both chances are gone, the
+// decision was never made, and a message that was never understood must
+// not become a job with the person's own words as the order.
+func TestIntakeLatePassMissKeepsTheWordsOutOfTheTaskPath(t *testing.T) {
 	desktopbot.ResetSpecMemory()
 	t.Cleanup(desktopbot.ResetSpecMemory)
 	prevBudget, prevLate := BotIntakeBudget, BotIntakeFallbackBudget
@@ -92,8 +94,11 @@ func TestIntakeLatePassMissKeepsTheWordsAsTheirOwnTask(t *testing.T) {
 	if calls.Load() != 2 {
 		t.Fatalf("the message was decided in %d passes", calls.Load())
 	}
-	if got.Kind != "new" || got.Instruction != "继续" {
-		t.Fatalf("the words did not start their own task: %+v", got)
+	if got.Kind == "new" {
+		t.Fatalf("the words started their own task: %+v", got)
+	}
+	if got.Kind != "ask" || !got.Spec {
+		t.Fatalf("expected fail-safe held spec without starting a task, got %+v", got)
 	}
 	if got.Reason != "classifier unavailable" {
 		t.Fatalf("the miss is not named: %q", got.Reason)
@@ -222,20 +227,17 @@ func TestIntakeLatePassArmsATimer(t *testing.T) {
 func TestIntakeFallbackPromptKeepsTheContract(t *testing.T) {
 	system := botIntakeFallbackSystemFor(false)
 	for _, want := range []string{
-		"- kind: one of new, supplement, change, stop, pause, continue, reply, ask, schedule, status.",
-		"- run: the number of the running task",
-		"never invent one",
-		"- spec: false.",
-		"- schedule: an object only when kind is schedule.",
-		"For supplement or change it is the whole updated order",
-		"ack must name that work",
-		"the ack asks which one they mean",
-		"A bare 继续 with nothing running is kind reply",
-		"Neither one is kind new",
-		"Do not point at a position in a list",
-		"do not summarize the request back",
-		"Do not promise a later report",
-		"say it in that persona's voice",
+		"Classify one user message in ANY language",
+		"- kind: new|supplement|change|stop|pause|continue|reply|ask|schedule|status.",
+		"- run: matching 1-based running task number or 0.",
+		"- commitment: matching open commitment id or \"\".",
+		"spec: false.",
+		"waiting_for",
+		"kind \"status\"",
+		"kind \"reply\"",
+		"kind \"schedule\" with schedule object",
+		"Always reply in the user's language.",
+		botIntakeNoRoutingVoice,
 	} {
 		if !strings.Contains(system, want) {
 			t.Fatalf("the late decision prompt lacks %q:\n%s", want, system)

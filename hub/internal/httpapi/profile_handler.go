@@ -16,10 +16,87 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/user"
 	"github.com/RapidAI/CodeClaw/hub/internal/auth"
 )
+
+// profileSyncDirForPrompt is the Hub on-disk profile-sync root. RegisterRoutes
+// installs it so MobileBot assistant turns can inject the synced desktop
+// profile without threading the path through every search/jobs signature.
+var profileSyncDirForPrompt atomic.Value // stores string
+
+func setProfileSyncDirForPrompt(dir string) {
+	profileSyncDirForPrompt.Store(strings.TrimSpace(dir))
+}
+
+func getProfileSyncDirForPrompt() string {
+	if v, ok := profileSyncDirForPrompt.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+// requireProfileViewer authenticates desktop/MobileBot Bearer tokens and the
+// Web MBot mbot_session cookie for /api/profile*.
+func requireProfileViewer(w http.ResponseWriter, r *http.Request, identity *auth.IdentityService) (*auth.ViewerPrincipal, bool) {
+	if identity == nil {
+		writeError(w, http.StatusNotImplemented, "IDENTITY_UNAVAILABLE", "Viewer identity is unavailable")
+		return nil, false
+	}
+	principal, err := authenticateViewerOrMbotSession(r, identity)
+	if err != nil {
+		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "Viewer authentication failed")
+		return nil, false
+	}
+	return principal, true
+}
+
+// readHubUserProfilePrompt loads the account's synced desktop-user profile and
+// renders it for system-prompt injection. Missing docs and parse errors soft-
+// degrade to "" so assistant turns are never blocked.
+func readHubUserProfilePrompt(baseDir string, principal *auth.ViewerPrincipal, scope string) string {
+	if principal == nil {
+		return ""
+	}
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir == "" {
+		baseDir = getProfileSyncDirForPrompt()
+	}
+	if baseDir == "" {
+		return ""
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		scope = profileDefaultScope
+	}
+	// Hold the sync lock across meta+body the same way Download does: a
+	// concurrent PUT must not leave inject reading a torn half-written file
+	// (parse would soft-fail to "" and the turn would silently drop profile).
+	profileSyncFileMu.Lock()
+	meta, path := loadProfileSyncMeta(baseDir, principal, scope)
+	var raw []byte
+	var readErr error
+	if meta != nil && path != "" {
+		raw, readErr = os.ReadFile(path)
+	}
+	profileSyncFileMu.Unlock()
+	if meta == nil || path == "" || readErr != nil || len(raw) == 0 {
+		return ""
+	}
+	if int64(len(raw)) > profileSyncMaxBytes*2 {
+		return ""
+	}
+	profile, err := user.ParseProfileSyncDocument(raw)
+	if err != nil {
+		return ""
+	}
+	// Mobile / Web MBot turns are Chinese-first: inject the human-layer
+	// Chinese clauses rather than the English markdown FormatProfileForPrompt.
+	return strings.TrimSpace(user.FormatHumanLayerFromProfile(profile))
+}
 
 const (
 	// profileSyncMaxBytes caps one profile document.
@@ -96,7 +173,8 @@ type profileSyncUploadRequest struct {
 
 // ProfileBudgetRequest asks for N model calls from the shared daily budget.
 type ProfileBudgetRequest struct {
-	Calls int `json:"calls"`
+	Calls int    `json:"calls"`
+	Day   string `json:"day,omitempty"`
 }
 
 // ProfileBudgetView reports the shared daily model call budget.
@@ -111,26 +189,28 @@ type ProfileBudgetView struct {
 // ProfileStatusHandler returns whether the signed-in user has a profile document.
 func ProfileStatusHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		principal, ok := requireProfileViewer(w, r, identity)
 		if !ok {
 			return
 		}
 		scope := profileScopeFromRequest(r)
+		day := resolveProfileBudgetDay(r.URL.Query().Get("day"))
 		profileSyncFileMu.Lock()
 		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
 		profileSyncFileMu.Unlock()
-		writeJSON(w, http.StatusOK, profileSyncViewFromMeta(meta, path != "", principal, scope, baseDir))
+		writeJSON(w, http.StatusOK, profileSyncViewFromMetaForDay(meta, path != "", principal, scope, baseDir, day))
 	}
 }
 
 // UploadProfileHandler stores (or overwrites) the profile document for one scope.
 func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		principal, ok := requireProfileViewer(w, r, identity)
 		if !ok {
 			return
 		}
 		scope := profileScopeFromRequest(r)
+		day := resolveProfileBudgetDay(r.URL.Query().Get("day"))
 		var req profileSyncUploadRequest
 		if err := json.NewDecoder(io.LimitReader(r.Body, profileSyncMaxBytes*2)).Decode(&req); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
@@ -165,7 +245,7 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 			// 先例：两台机器收敛到同一份文档时，过期的 if_match 不该把推送打成
 			// 冲突（那会让客户端白白走一遍「拉回来合并再推」，而重推只给一次
 			// 机会，白白用掉）。
-			writeJSON(w, http.StatusOK, profileSyncViewFromMeta(existing, true, principal, scope, baseDir))
+			writeJSON(w, http.StatusOK, profileSyncViewFromMetaForDay(existing, true, principal, scope, baseDir, day))
 			return
 		}
 		if ifMatch == profileSyncCreateOnlyRevision && existing != nil && existingPath != "" {
@@ -174,16 +254,25 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 			// 被整份盖掉。
 			writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
 				"cloud profile was updated on another device",
-				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
+				map[string]any{"status": profileSyncViewFromMetaForDay(existing, true, principal, scope, baseDir, day)})
 			return
 		}
-		if ifMatch != "" && ifMatch != profileSyncCreateOnlyRevision && existing != nil && existingPath != "" &&
-			strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
-			// 拿的是过期的 revision → 409，同上。
-			writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
-				"cloud profile was updated on another device",
-				map[string]any{"status": profileSyncViewFromMeta(existing, true, principal, scope, baseDir)})
-			return
+		if ifMatch != "" && ifMatch != profileSyncCreateOnlyRevision {
+			if existing == nil || existingPath == "" {
+				// 服务端那份已经不在（比如被删掉）而客户端仍带着旧 revision → 409，
+				// 不能静默当成新建复活已删文档。
+				writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
+					"cloud profile was deleted or replaced",
+					map[string]any{"status": profileSyncViewFromMetaForDay(nil, false, principal, scope, baseDir, day)})
+				return
+			}
+			if strings.TrimSpace(existing.Revision) != "" && existing.Revision != ifMatch {
+				// 拿的是过期的 revision → 409，同上。
+				writeErrorWithFields(w, http.StatusConflict, "PROFILE_CONFLICT",
+					"cloud profile was updated on another device",
+					map[string]any{"status": profileSyncViewFromMetaForDay(existing, true, principal, scope, baseDir, day)})
+				return
+			}
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339)
@@ -205,14 +294,14 @@ func UploadProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 			writeError(w, http.StatusInternalServerError, "PROFILE_SAVE_FAILED", err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, profileSyncViewFromMeta(meta, true, principal, scope, baseDir))
+		writeJSON(w, http.StatusOK, profileSyncViewFromMetaForDay(meta, true, principal, scope, baseDir, day))
 	}
 }
 
 // DownloadProfileHandler returns the stored profile document for one scope.
 func DownloadProfileHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		principal, ok := requireProfileViewer(w, r, identity)
 		if !ok {
 			return
 		}
@@ -251,7 +340,7 @@ func DownloadProfileHandler(identity *auth.IdentityService, baseDir string) http
 // DeleteProfileHandler removes the cloud profile document for one scope.
 func DeleteProfileHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		principal, ok := requireProfileViewer(w, r, identity)
 		if !ok {
 			return
 		}
@@ -272,7 +361,7 @@ func DeleteProfileHandler(identity *auth.IdentityService, baseDir string) http.H
 // allowance; over budget the caller falls back instead of hard-stopping.
 func ClaimProfileModelCallHandler(identity *auth.IdentityService, baseDir string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		principal, ok := requireKnowledgeShareViewer(w, r, identity)
+		principal, ok := requireProfileViewer(w, r, identity)
 		if !ok {
 			return
 		}
@@ -284,7 +373,8 @@ func ClaimProfileModelCallHandler(identity *auth.IdentityService, baseDir string
 		if calls > profileModelCallDailyLimit {
 			calls = profileModelCallDailyLimit
 		}
-		view, err := claimProfileModelCalls(baseDir, principal, calls)
+		day := resolveProfileBudgetDay(req.Day)
+		view, err := claimProfileModelCallsForDay(baseDir, principal, calls, day)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "PROFILE_BUDGET_FAILED", err.Error())
 			return
@@ -317,8 +407,12 @@ func validateProfileSyncPayload(raw []byte) error {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		return fmt.Errorf("payload is not a JSON object")
 	}
-	if _, ok := obj["dimensions"]; !ok {
+	dims, ok := obj["dimensions"]
+	if !ok {
 		return fmt.Errorf("payload must include dimensions")
+	}
+	if _, ok := dims.(map[string]any); !ok {
+		return fmt.Errorf("payload dimensions must be a JSON object")
 	}
 	return nil
 }
@@ -372,6 +466,10 @@ func profileSyncRevisionOf(raw []byte) string {
 }
 
 func profileSyncViewFromMeta(meta *profileSyncMeta, hasDocument bool, principal *auth.ViewerPrincipal, scope string, baseDir string) ProfileSyncView {
+	return profileSyncViewFromMetaForDay(meta, hasDocument, principal, scope, baseDir, profileBudgetDay())
+}
+
+func profileSyncViewFromMetaForDay(meta *profileSyncMeta, hasDocument bool, principal *auth.ViewerPrincipal, scope string, baseDir string, day string) ProfileSyncView {
 	view := ProfileSyncView{
 		Scope:          scope,
 		LimitBytes:     profileSyncMaxBytes,
@@ -383,7 +481,7 @@ func profileSyncViewFromMeta(meta *profileSyncMeta, hasDocument bool, principal 
 		view.OwnerUserEmail = principal.Email
 		view.TenantID = principal.TenantID
 	}
-	view.ModelCallsToday = profileModelCallsUsed(baseDir, principal)
+	view.ModelCallsToday = profileModelCallsUsedForDay(baseDir, principal, day)
 	if meta == nil || !hasDocument {
 		return view
 	}
@@ -404,6 +502,9 @@ func profileScopeFromRequest(r *http.Request) string {
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 	if scope == "" {
 		return profileDefaultScope
+	}
+	if len(scope) > 256 {
+		scope = scope[:256]
 	}
 	return scope
 }
@@ -518,9 +619,14 @@ func deleteProfileSyncDocument(baseDir string, principal *auth.ViewerPrincipal, 
 var profileBudgetMu sync.Mutex
 
 // profileBudgetFile is the shared daily model call counter.
+// Days holds per-calendar-day counts so devices in different timezones around
+// midnight (within the ±1 day window of resolveProfileBudgetDay) do not reset
+// each other's daily allowance back to zero. Legacy Day/Calls fields remain
+// populated for backward compatibility with existing budget.json files.
 type profileBudgetFile struct {
-	Day   string `json:"day"`
-	Calls int    `json:"calls"`
+	Day   string         `json:"day,omitempty"`
+	Calls int            `json:"calls,omitempty"`
+	Days  map[string]int `json:"days,omitempty"`
 }
 
 func profileBudgetPath(baseDir string, principal *auth.ViewerPrincipal) string {
@@ -532,6 +638,10 @@ func profileBudgetPath(baseDir string, principal *auth.ViewerPrincipal) string {
 }
 
 func loadProfileBudget(baseDir string, principal *auth.ViewerPrincipal) profileBudgetFile {
+	return loadProfileBudgetForDay(baseDir, principal, profileBudgetDay())
+}
+
+func loadProfileBudgetFile(baseDir string, principal *auth.ViewerPrincipal) profileBudgetFile {
 	path := profileBudgetPath(baseDir, principal)
 	if path == "" {
 		return profileBudgetFile{}
@@ -544,27 +654,90 @@ func loadProfileBudget(baseDir string, principal *auth.ViewerPrincipal) profileB
 	if err := json.Unmarshal(data, &budget); err != nil {
 		return profileBudgetFile{}
 	}
-	if budget.Day != profileBudgetDay() {
-		return profileBudgetFile{Day: profileBudgetDay()}
+	if budget.Days == nil {
+		budget.Days = map[string]int{}
+	}
+	if budget.Day != "" && budget.Calls > 0 {
+		if existing := budget.Days[budget.Day]; budget.Calls > existing {
+			budget.Days[budget.Day] = budget.Calls
+		}
 	}
 	return budget
+}
+
+func pruneProfileBudgetDays(days map[string]int, now time.Time) {
+	if len(days) == 0 {
+		return
+	}
+	cutoff := now.UTC().AddDate(0, 0, -3).Format("2006-01-02")
+	for d := range days {
+		if d < cutoff {
+			delete(days, d)
+		}
+	}
+}
+
+func loadProfileBudgetForDay(baseDir string, principal *auth.ViewerPrincipal, day string) profileBudgetFile {
+	if day == "" {
+		day = profileBudgetDay()
+	}
+	budget := loadProfileBudgetFile(baseDir, principal)
+	return profileBudgetFile{
+		Day:   day,
+		Calls: budget.Days[day],
+		Days:  budget.Days,
+	}
 }
 
 func profileBudgetDay() string {
 	return time.Now().UTC().Format("2006-01-02")
 }
 
+// resolveProfileBudgetDay validates an optional client-supplied local calendar
+// day (YYYY-MM-DD). To align daily resets with the user's local midnight while
+// preventing arbitrary past/future date spoofing, values within ±1 calendar day
+// of Hub's current UTC date are accepted; anything else falls back to Hub UTC.
+func resolveProfileBudgetDay(requested string) string {
+	requested = strings.TrimSpace(requested)
+	utcToday := time.Now().UTC()
+	fallback := utcToday.Format("2006-01-02")
+	if requested == "" {
+		return fallback
+	}
+	parsed, err := time.Parse("2006-01-02", requested)
+	if err != nil {
+		return fallback
+	}
+	utcMidnight := time.Date(utcToday.Year(), utcToday.Month(), utcToday.Day(), 0, 0, 0, 0, time.UTC)
+	diff := parsed.Sub(utcMidnight)
+	if diff < -24*time.Hour || diff > 24*time.Hour {
+		return fallback
+	}
+	return requested
+}
+
 // profileModelCallsUsed returns how many model calls the account used today.
 func profileModelCallsUsed(baseDir string, principal *auth.ViewerPrincipal) int {
+	return profileModelCallsUsedForDay(baseDir, principal, profileBudgetDay())
+}
+
+func profileModelCallsUsedForDay(baseDir string, principal *auth.ViewerPrincipal, day string) int {
 	// 读也要跟写串起来：Windows 上「原子写」是先删后改名（`writeWelcomeSyncFileAtomic`
 	// 的回退路径），读的人正好撞上那个窗口会看到文件不在 → 计数读成 0。
 	profileBudgetMu.Lock()
 	defer profileBudgetMu.Unlock()
-	return loadProfileBudget(baseDir, principal).Calls
+	return loadProfileBudgetForDay(baseDir, principal, day).Calls
 }
 
 // claimProfileModelCalls takes N calls from the shared daily budget.
 func claimProfileModelCalls(baseDir string, principal *auth.ViewerPrincipal, calls int) (ProfileBudgetView, error) {
+	return claimProfileModelCallsForDay(baseDir, principal, calls, profileBudgetDay())
+}
+
+func claimProfileModelCallsForDay(baseDir string, principal *auth.ViewerPrincipal, calls int, day string) (ProfileBudgetView, error) {
+	if day == "" {
+		day = profileBudgetDay()
+	}
 	path := profileBudgetPath(baseDir, principal)
 	if path == "" {
 		return ProfileBudgetView{}, fmt.Errorf("profile budget path is unavailable")
@@ -576,35 +749,40 @@ func claimProfileModelCalls(baseDir string, principal *auth.ViewerPrincipal, cal
 	// 都读到同一个旧计数，发出去的额度比记下来的多。
 	profileBudgetMu.Lock()
 	defer profileBudgetMu.Unlock()
-	budget := loadProfileBudget(baseDir, principal)
-	if budget.Day == "" {
-		budget.Day = profileBudgetDay()
+	stored := loadProfileBudgetFile(baseDir, principal)
+	if stored.Days == nil {
+		stored.Days = map[string]int{}
 	}
+	pruneProfileBudgetDays(stored.Days, time.Now())
+	used := stored.Days[day]
 	granted := 0
-	if budget.Calls < profileModelCallDailyLimit {
-		remaining := profileModelCallDailyLimit - budget.Calls
+	if used < profileModelCallDailyLimit {
+		remaining := profileModelCallDailyLimit - used
 		if calls > remaining {
 			calls = remaining
 		}
 		if calls > 0 {
-			budget.Calls += calls
+			used += calls
 			granted = calls
 		}
 	}
-	data, err := json.MarshalIndent(budget, "", "  ")
+	stored.Days[day] = used
+	stored.Day = day
+	stored.Calls = used
+	data, err := json.MarshalIndent(stored, "", "  ")
 	if err != nil {
 		return ProfileBudgetView{}, err
 	}
 	if err := writeWelcomeSyncFileAtomic(path, data); err != nil {
 		return ProfileBudgetView{}, err
 	}
-	remaining := profileModelCallDailyLimit - budget.Calls
+	remaining := profileModelCallDailyLimit - used
 	if remaining < 0 {
 		remaining = 0
 	}
 	return ProfileBudgetView{
-		Day:       budget.Day,
-		Used:      budget.Calls,
+		Day:       day,
+		Used:      used,
 		Limit:     profileModelCallDailyLimit,
 		Granted:   granted,
 		Remaining: remaining,

@@ -5,6 +5,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { companionFill, companionSay, getCompanionUiLang } from "../../i18n/mnCompanion";
+import { useTalkQuoteOffer } from "./FileCompanionTalk";
 import { capPdfAnnotationDraft } from "./chatAnnotations";
 import { CHAT_MARK_COLORS, CHAT_MARK_STYLES, type ChatMarkColor, type ChatMarkStyle } from "./chatMarks";
 
@@ -151,6 +152,7 @@ export function CompanionChatMarkMenu({
 }) {
     const shownLang = lang || getCompanionUiLang();
     const say = (zh: string) => companionSay(shownLang, zh);
+    const sendTalk = useTalkQuoteOffer();
     const rootRef = useRef<HTMLDivElement>(null);
     const [place, setPlace] = useState({ left: state.x, top: state.y });
     const [annotationOpen, setAnnotationOpen] = useState(false);
@@ -439,10 +441,18 @@ export function CompanionChatMarkMenu({
                             </div>
                         </div>
                     ) : (
+                        <>
                         <button type="button" role="menuitem" data-testid="chat-menu-annotate" className="companion-pdf-menu-item" {...activate(() => setAnnotationOpen(true))}>
                             <ChatMenuGlyph kind="note" />
                             <span className="companion-pdf-menu-item-label">{say("批注")}</span>
                         </button>
+                        {sendTalk && quote.trim() ? (
+                            <button type="button" role="menuitem" data-testid="chat-menu-talk" className="companion-pdf-menu-item" {...activate(() => { sendTalk(quote, 0); onClose(); })}>
+                                <ChatMenuGlyph kind="note" />
+                                <span className="companion-pdf-menu-item-label">{say("发到交流")}</span>
+                            </button>
+                        ) : null}
+                        </>
                     )}
                 </div>
             ) : null}

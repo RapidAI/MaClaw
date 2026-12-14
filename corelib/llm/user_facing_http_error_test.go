@@ -42,6 +42,49 @@ func TestUserFacingErrorPeriodLimitedWithRetry(t *testing.T) {
 	}
 }
 
+// A Hub service denial is decided by the tenant's own quota gate, before any
+// upstream is contacted. The route behind the Hub can be any provider, so the
+// message must name the Hub service and never a provider brand.
+func TestUserFacingHubServiceDenialDoesNotClaimAProviderBrand(t *testing.T) {
+	cases := []struct {
+		code string
+		want string
+	}{
+		{code: "LLM_SERVICE_PERIOD_LIMITED", want: "当前周期额度已用尽"},
+		{code: "LLM_SERVICE_CREDITS_EXHAUSTED", want: "额度已用尽"},
+		{code: "LLM_SERVICE_GRANT_QUEUED", want: "授权尚未生效"},
+		{code: "LLM_SERVICE_GRANT_EXPIRED", want: "授权已过期"},
+		{code: "LLM_SERVICE_CREDITS_REQUIRED", want: "需要有效额度"},
+	}
+	for _, tc := range cases {
+		body := []byte(fmt.Sprintf(`{"ok":false,"code":%q,"message":"denied"}`, tc.code))
+		got := UserFacingHTTPStatus(http.StatusForbidden, body)
+		if strings.Contains(got, "官方") {
+			t.Fatalf("%s: got %q, want no provider brand in a Hub service denial", tc.code, got)
+		}
+		if !strings.Contains(got, "Hub 服务") || !strings.Contains(got, tc.want) {
+			t.Fatalf("%s: got %q, want the Hub service quota named", tc.code, got)
+		}
+	}
+}
+
+// Hub-side queue and concurrency pressure is not a provider's rate limit
+// either, so those sentences must stay brand-free as well.
+func TestUserFacingHubGatewayPressureDoesNotClaimAProviderBrand(t *testing.T) {
+	for _, code := range []string{
+		"LLM_ENDPOINT_USER_RATE_LIMITED",
+		"LLM_PROVIDER_QUEUE_FULL",
+		"LLM_PROVIDER_QUEUE_TIMEOUT",
+		"LLM_ENDPOINT_CONCURRENCY_FULL",
+	} {
+		body := []byte(fmt.Sprintf(`{"ok":false,"code":%q,"message":"denied"}`, code))
+		got := UserFacingHTTPStatus(http.StatusForbidden, body)
+		if strings.Contains(got, "官方") {
+			t.Fatalf("%s: got %q, want no provider brand in a Hub gateway pressure message", code, got)
+		}
+	}
+}
+
 func TestUserFacingErrorNestedOpenAIEnvelopeHubCode(t *testing.T) {
 	body := []byte(`{"error":{"code":"LLM_SERVICE_CREDITS_EXHAUSTED","message":"selected model grant credits are exhausted","type":"invalid_request_error"}}`)
 	got := UserFacingHTTPStatus(http.StatusForbidden, body)

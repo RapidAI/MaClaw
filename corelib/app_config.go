@@ -215,8 +215,10 @@ type AppConfig struct {
 	MCPServers      []MCPServerEntry      `json:"mcp_servers,omitempty"`
 	LocalMCPServers []LocalMCPServerEntry `json:"local_mcp_servers,omitempty"`
 	// DesktopBotCapabilities is the MCP servers and skills every desktop bot
-	// of this account may use. Hub writes it. The GUI does not edit this
-	// copy; it edits the Hub record, which pushes here. Stdio env is absent.
+	// of this account may use. Hub is the writer: it pushes the account
+	// document through the admin user-config API. An ordinary user GET omits
+	// the field, and an ordinary user PUT keeps the stored bytes. This is
+	// not a per-bot allow-list.
 	DesktopBotCapabilities json.RawMessage `json:"desktop_bot_capabilities,omitempty"`
 	// NL Skills
 	NLSkills          []NLSkillEntry  `json:"nl_skills,omitempty"`
@@ -501,6 +503,27 @@ type AppConfig struct {
 	// AcpHostMirrorUI: when true (default), Mode B token/progress also emits
 	// AI assistant Wails events so the GUI chat surface can mirror activity.
 	AcpHostMirrorUI *bool `json:"acp_host_mirror_ui,omitempty"`
+	// ACP client: MaClaw calls an external Agent Client Protocol agent as a
+	// client. Nil AcpClientEnabled means off — the operator opts in by
+	// pointing the GUI at an external ACP implementation.
+	AcpClientEnabled *bool `json:"acp_client_enabled,omitempty"`
+	// AcpAgentCommand is the executable of the external ACP agent (stdio
+	// transport). Empty means no agent is configured.
+	AcpAgentCommand string `json:"acp_agent_command,omitempty"`
+	// AcpAgentArgs are extra arguments for the agent command.
+	AcpAgentArgs string `json:"acp_agent_args,omitempty"`
+	// AcpAgentTransport selects "stdio" (default, spawn the agent) or "tcp"
+	// (dial an already running ACP host).
+	AcpAgentTransport string `json:"acp_agent_transport,omitempty"`
+	// AcpAgentHost / AcpAgentPort address the ACP host for the tcp transport.
+	AcpAgentHost string `json:"acp_agent_host,omitempty"`
+	AcpAgentPort int    `json:"acp_agent_port,omitempty"`
+	// AcpAgentToken authenticates the tcp transport (MaClaw Mode B token).
+	AcpAgentToken string `json:"acp_agent_token,omitempty"`
+	// AcpAgentAutoApprove answers the agent's permission requests with
+	// allow_once. Workspace-scoped file access is already bounded by the
+	// workspace root.
+	AcpAgentAutoApprove *bool `json:"acp_agent_auto_approve,omitempty"`
 	// MCP host: this GUI is an inbound MCP server so other tools can create
 	// and read tasks. Nil or false means off. The listener starts only after
 	// the user turns it on. Port 0 tries 18790, then an ephemeral port.
@@ -675,6 +698,10 @@ type AppConfig struct {
 	// still unmute by clicking the clip. The static pre-React splash reads the
 	// localStorage mirror (bootIntroSoundSetting.ts), not this field.
 	BootIntroSoundEnabled *bool `json:"boot_intro_sound_enabled,omitempty"`
+	// UserProfileMode persists the user's choice for the profile system mode:
+	// "on", "shadow", or "off" (empty defaults to "shadow"). An explicit
+	// MACLAW_PROFILE environment variable takes precedence.
+	UserProfileMode string `json:"user_profile_mode,omitempty"`
 	// PreviewAutoOpen pops the assistant preview pane when a task creates or
 	// modifies a file. Nil means on. An explicit false keeps automatic diff
 	// preview closed; the user can still open it manually and those files
@@ -1048,6 +1075,14 @@ type MaclawHubBotRoles struct {
 	Background  MaclawHubBotRole `json:"background,omitempty"`
 	ComputerUse MaclawHubBotRole `json:"computer_use,omitempty"`
 	Grounder    MaclawHubBotRole `json:"grounder,omitempty"`
+	// Decision is the model that decides what a message MEANS: a new
+	// task, a supplement, the answer to the question the bot asked, or a
+	// chat line. It is a role of its own because that question is asked
+	// on every single message and it has to come back fast: the
+	// foreground role is chosen for the conversation, not for a
+	// classifier. An unset Decision follows the foreground role, which
+	// is what every bot did before this role existed.
+	Decision MaclawHubBotRole `json:"decision,omitempty"`
 }
 
 // MaclawLLMProfiles is the persisted model assignment.
@@ -1109,6 +1144,12 @@ type MaclawLLMProfiles struct {
 	// used only when pinned (inherit_hub false plus a model). Unset keeps the
 	// single-model behaviour.
 	Grounder MaclawLLMRoleAssignment `json:"grounder,omitempty"`
+	// Decision is the owner's own model for the question every message
+	// asks: what does this message mean. It is separate from Foreground
+	// so a small fast model can decide while the conversation stays on
+	// the model the owner picked for talking. Unset means the service
+	// decides, which is what every bot did before this row existed.
+	Decision MaclawLLMRoleAssignment `json:"decision,omitempty"`
 }
 
 // MaclawLLMHorizonProfiles holds optional per-role model overrides for the
@@ -2501,6 +2542,60 @@ func (c *AppConfig) IsAcpHostMirrorUI() bool {
 // SetAcpHostMirrorUI sets the AcpHostMirrorUI pointer field.
 func (c *AppConfig) SetAcpHostMirrorUI(v bool) {
 	c.AcpHostMirrorUI = &v
+}
+
+// IsAcpClientEnabled reports whether MaClaw may call an external ACP agent.
+// Default is off: calling an external agent is an explicit operator choice.
+func (c *AppConfig) IsAcpClientEnabled() bool {
+	if c == nil || c.AcpClientEnabled == nil {
+		return false
+	}
+	return *c.AcpClientEnabled
+}
+
+// SetAcpClientEnabled sets the AcpClientEnabled pointer field.
+func (c *AppConfig) SetAcpClientEnabled(v bool) {
+	c.AcpClientEnabled = &v
+}
+
+// AcpAgentTransportKind returns the configured ACP transport: "stdio" or
+// "tcp". Empty defaults to "stdio".
+func (c *AppConfig) AcpAgentTransportKind() string {
+	if c == nil {
+		return "stdio"
+	}
+	switch strings.ToLower(strings.TrimSpace(c.AcpAgentTransport)) {
+	case "tcp":
+		return "tcp"
+	default:
+		return "stdio"
+	}
+}
+
+// IsAcpAgentAutoApprove reports whether agent permission requests are
+// answered with allow_once.
+func (c *AppConfig) IsAcpAgentAutoApprove() bool {
+	if c == nil || c.AcpAgentAutoApprove == nil {
+		return true
+	}
+	return *c.AcpAgentAutoApprove
+}
+
+// SetAcpAgentAutoApprove sets the AcpAgentAutoApprove pointer field.
+func (c *AppConfig) SetAcpAgentAutoApprove(v bool) {
+	c.AcpAgentAutoApprove = &v
+}
+
+// AcpAgentConfigured reports whether an external ACP agent is reachable by
+// configuration.
+func (c *AppConfig) AcpAgentConfigured() bool {
+	if c == nil {
+		return false
+	}
+	if c.AcpAgentTransportKind() == "tcp" {
+		return c.AcpAgentPort > 0
+	}
+	return strings.TrimSpace(c.AcpAgentCommand) != ""
 }
 
 // PreferredAcpHostPort returns the configured preferred port (0 = ephemeral).

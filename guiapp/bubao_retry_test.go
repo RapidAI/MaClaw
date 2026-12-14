@@ -20,7 +20,10 @@ import (
 func stubBubaoRetryLimit(t *testing.T, limit int) {
 	t.Helper()
 	original := bubaoRetryLimitFn
-	t.Cleanup(func() { bubaoRetryLimitFn = original })
+	t.Cleanup(func() {
+		bubaoBackgroundWait()
+		bubaoRetryLimitFn = original
+	})
 	bubaoRetryLimitFn = func(a *App) int { return limit }
 }
 

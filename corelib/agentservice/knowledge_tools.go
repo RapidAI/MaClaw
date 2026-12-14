@@ -28,15 +28,90 @@ func knowledgeToolJSONResult(payload map[string]interface{}, err error) string {
 	return string(data)
 }
 
+type knowledgePrincipalScope struct {
+	TenantID string
+	OwnerID  string
+}
+
+// knowledgePrincipalScopes returns all (tenantID, ownerID) identities owned by
+// this turn's user: the MaClawSrv principal first, followed by the linked Hub
+// account (hub_tenant_id / hub_user_id on hub-managed bots) so knowledge_*
+// search, list, stats, and management tools see the same cloud library that
+// local_knowledge_search reads.
+func (c *coreAgentCallbacks) knowledgePrincipalScopes() []knowledgePrincipalScope {
+	if c == nil {
+		return nil
+	}
+	var out []knowledgePrincipalScope
+	seen := map[string]bool{}
+	add := func(tenantID, ownerID string) {
+		tenantID = strings.TrimSpace(tenantID)
+		ownerID = strings.TrimSpace(ownerID)
+		if tenantID == "" && ownerID == "" {
+			return
+		}
+		key := tenantID + "\x00" + ownerID
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, knowledgePrincipalScope{TenantID: tenantID, OwnerID: ownerID})
+	}
+	add(c.principal.TenantID, c.principal.UserID)
+	if c.instance.Metadata != nil {
+		add(c.instance.Metadata["hub_tenant_id"], c.instance.Metadata["hub_user_id"])
+	}
+	return out
+}
+
 // knowledgeListSourcesOptionsFromArgs builds ListSourcesOptions from tool
 // arguments, injecting the caller's tenant/owner scope. maxLimit caps the
 func (c *coreAgentCallbacks) executeKnowledgeListSources(args map[string]interface{}) string {
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 50, 500)
-	sources, err := c.knowledgeStore.ListSources(c.parentContext(), opts)
-	return knowledgeToolJSONResult(map[string]interface{}{"count": len(sources), "sources": sources}, err)
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) <= 1 {
+		opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 50, 500)
+		sources, err := c.knowledgeStore.ListSources(c.parentContext(), opts)
+		return knowledgeToolJSONResult(map[string]interface{}{"count": len(sources), "sources": sources}, err)
+	}
+	var merged []knowledge.Source
+	seen := map[string]bool{}
+	baseOpts := knowledgetool.BuildListSourcesOptions(args, scopes[0].TenantID, scopes[0].OwnerID, 50, 500)
+	limit := baseOpts.Limit
+	offset := baseOpts.Offset
+	fetchLimit := offset + limit
+	if fetchLimit <= 0 || fetchLimit > 500 {
+		fetchLimit = 500
+	}
+	for _, sc := range scopes {
+		opts := knowledgetool.BuildListSourcesOptions(args, sc.TenantID, sc.OwnerID, 50, 500)
+		opts.Offset = 0
+		opts.Limit = fetchLimit
+		batch, err := c.knowledgeStore.ListSources(c.parentContext(), opts)
+		if err != nil {
+			return knowledgeToolJSONResult(nil, err)
+		}
+		for _, src := range batch {
+			if seen[src.ID] {
+				continue
+			}
+			seen[src.ID] = true
+			merged = append(merged, src)
+		}
+	}
+	if offset > 0 {
+		if offset >= len(merged) {
+			merged = nil
+		} else {
+			merged = merged[offset:]
+		}
+	}
+	if limit > 0 && len(merged) > limit {
+		merged = merged[:limit]
+	}
+	return knowledgeToolJSONResult(map[string]interface{}{"count": len(merged), "sources": merged}, nil)
 }
 
 func (c *coreAgentCallbacks) executeKnowledgeSourceDetail(args map[string]interface{}) string {
@@ -55,18 +130,48 @@ func (c *coreAgentCallbacks) executeKnowledgeStats(args map[string]interface{}) 
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	// Multi-tenant hosts must not see global aggregate counts: aggregate from
-	// the caller's readable sources instead of the store-wide Stats.
-	if strings.TrimSpace(c.principal.TenantID) != "" || strings.TrimSpace(c.principal.UserID) != "" {
-		sources, err := c.knowledgeStore.ListSources(c.parentContext(), knowledge.ListSourcesOptions{
-			TenantID: c.principal.TenantID,
-			OwnerID:  c.principal.UserID,
-			Limit:    500,
-		})
-		if err != nil {
-			return knowledgeToolJSONResult(nil, err)
+	// Multi-tenant hosts must not see global aggregate counts: paginate over
+	// all of the caller's readable scopes instead of silently capping at 500.
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) > 0 {
+		const (
+			pageSize = 500
+			maxPages = 20 // up to 10,000 sources per scope
+		)
+		var all []knowledge.Source
+		seen := map[string]bool{}
+		truncated := false
+		for _, sc := range scopes {
+			for page := 0; page < maxPages; page++ {
+				batch, err := c.knowledgeStore.ListSources(c.parentContext(), knowledge.ListSourcesOptions{
+					TenantID: sc.TenantID,
+					OwnerID:  sc.OwnerID,
+					Limit:    pageSize,
+					Offset:   page * pageSize,
+				})
+				if err != nil {
+					return knowledgeToolJSONResult(nil, err)
+				}
+				for _, src := range batch {
+					if seen[src.ID] {
+						continue
+					}
+					seen[src.ID] = true
+					all = append(all, src)
+				}
+				if len(batch) < pageSize {
+					break
+				}
+				if page == maxPages-1 {
+					truncated = true
+				}
+			}
 		}
-		return knowledgeToolJSONResult(map[string]interface{}{"stats": knowledgeStatsFromSourcesList(sources)}, nil)
+		payload := map[string]interface{}{"stats": knowledgeStatsFromSourcesList(all)}
+		if truncated {
+			payload["truncated"] = true
+		}
+		return knowledgeToolJSONResult(payload, nil)
 	}
 	stats, err := c.knowledgeStore.Stats(c.parentContext())
 	return knowledgeToolJSONResult(map[string]interface{}{"stats": stats}, err)
@@ -110,9 +215,57 @@ func (c *coreAgentCallbacks) executeKnowledgeListSourceLabels(args map[string]in
 	if c.knowledgeStore == nil {
 		return "Error: knowledge base is not configured"
 	}
-	opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 1000, 5000)
-	labels, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
-	return knowledgeToolJSONResult(map[string]interface{}{"count": len(labels), "labels": labels}, err)
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) <= 1 {
+		opts := knowledgetool.BuildListSourcesOptions(args, c.principal.TenantID, c.principal.UserID, 1000, 5000)
+		labels, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
+		return knowledgeToolJSONResult(map[string]interface{}{"count": len(labels), "labels": labels}, err)
+	}
+	byLabel := map[string]*knowledge.SourceLabelSummary{}
+	seenSource := map[string]map[string]bool{}
+	var order []string
+	for _, sc := range scopes {
+		opts := knowledgetool.BuildListSourcesOptions(args, sc.TenantID, sc.OwnerID, 1000, 5000)
+		batch, err := c.knowledgeStore.ListSourceLabels(c.parentContext(), opts)
+		if err != nil {
+			return knowledgeToolJSONResult(nil, err)
+		}
+		for _, item := range batch {
+			agg, ok := byLabel[item.Label]
+			if !ok {
+				cp := item
+				cp.SourceIDs = append([]string(nil), item.SourceIDs...)
+				cp.SourceNames = append([]string(nil), item.SourceNames...)
+				byLabel[item.Label] = &cp
+				seenSource[item.Label] = map[string]bool{}
+				for _, sid := range item.SourceIDs {
+					seenSource[item.Label][sid] = true
+				}
+				order = append(order, item.Label)
+				continue
+			}
+			if len(item.SourceIDs) == 0 {
+				agg.Count += item.Count
+				continue
+			}
+			for i, sid := range item.SourceIDs {
+				if seenSource[item.Label][sid] {
+					continue
+				}
+				seenSource[item.Label][sid] = true
+				agg.SourceIDs = append(agg.SourceIDs, sid)
+				if i < len(item.SourceNames) {
+					agg.SourceNames = append(agg.SourceNames, item.SourceNames[i])
+				}
+				agg.Count++
+			}
+		}
+	}
+	merged := make([]knowledge.SourceLabelSummary, 0, len(order))
+	for _, lbl := range order {
+		merged = append(merged, *byLabel[lbl])
+	}
+	return knowledgeToolJSONResult(map[string]interface{}{"count": len(merged), "labels": merged}, nil)
 }
 
 func (c *coreAgentCallbacks) executeKnowledgeUpdateSourceLabels(args map[string]interface{}) string {
@@ -153,8 +306,39 @@ func (c *coreAgentCallbacks) executeKnowledgeUpdateSourceLabels(args map[string]
 	if len(req.AddLabels) == 0 && len(req.RemoveLabels) == 0 && len(req.ReplaceLabels) == 0 && strings.TrimSpace(req.RenameFrom) == "" && !req.ClearLabels {
 		return "Error: provide add_labels, remove_labels, replace_labels, rename_from/rename_to, or clear_labels"
 	}
-	result, err := c.knowledgeStore.UpdateSourceLabels(c.parentContext(), req)
-	return knowledgeToolJSONResult(map[string]interface{}{"result": result}, err)
+	scopes := c.knowledgePrincipalScopes()
+	if len(req.SourceIDs) > 0 || len(scopes) <= 1 {
+		result, err := c.knowledgeStore.UpdateSourceLabels(c.parentContext(), req)
+		return knowledgeToolJSONResult(map[string]interface{}{"result": result}, err)
+	}
+	// Filter-based bulk label update across all scopes owned by this user.
+	var combined knowledge.SourceLabelUpdateResult
+	seenID := map[string]bool{}
+	for _, sc := range scopes {
+		scReq := req
+		scReq.Filter = knowledgetool.BuildListSourcesOptions(args, sc.TenantID, sc.OwnerID, limit, 5000)
+		res, err := c.knowledgeStore.UpdateSourceLabels(c.parentContext(), scReq)
+		if err != nil {
+			return knowledgeToolJSONResult(nil, err)
+		}
+		combined.DryRun = res.DryRun
+		if combined.Mode == "" {
+			combined.Mode = res.Mode
+		}
+		combined.Requested += res.Requested
+		combined.Updated += res.Updated
+		combined.Failed += res.Failed
+		for _, sid := range res.SourceIDs {
+			if !seenID[sid] {
+				seenID[sid] = true
+				combined.SourceIDs = append(combined.SourceIDs, sid)
+			}
+		}
+		combined.Sources = append(combined.Sources, res.Sources...)
+		combined.LabelChanges = append(combined.LabelChanges, res.LabelChanges...)
+		combined.Failures = append(combined.Failures, res.Failures...)
+	}
+	return knowledgeToolJSONResult(map[string]interface{}{"result": combined}, nil)
 }
 
 // knowledgeHasSourceFilterArgs reports whether args carry any source filter
@@ -327,14 +511,18 @@ func (c *coreAgentCallbacks) executeKnowledgeListImportBatches(args map[string]i
 	if err != nil {
 		return knowledgeToolJSONResult(nil, err)
 	}
-	// Only expose the caller's own import batches (multi-tenant safety).
-	tenantID := strings.TrimSpace(c.principal.TenantID)
-	ownerID := strings.TrimSpace(c.principal.UserID)
-	if tenantID != "" || ownerID != "" {
+	// Only expose import batches belonging to any of the caller's own scopes.
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) > 0 {
 		own := batches[:0]
 		for _, batch := range batches {
-			if strings.TrimSpace(batch.TenantID) == tenantID && strings.TrimSpace(batch.OwnerID) == ownerID {
-				own = append(own, batch)
+			bt := strings.TrimSpace(batch.TenantID)
+			bo := strings.TrimSpace(batch.OwnerID)
+			for _, sc := range scopes {
+				if bt == sc.TenantID && bo == sc.OwnerID {
+					own = append(own, batch)
+					break
+				}
 			}
 		}
 		batches = own
@@ -474,15 +662,22 @@ func compactUniqueStrings(values []string) []string {
 	return out
 }
 
-// knowledgePrincipalOwnsSource reports whether the source belongs to the
-// caller's own scope. Empty principal (single-user hosts) owns everything.
+// knowledgePrincipalOwnsSource reports whether the source belongs to any of
+// the caller's own scopes (MaClawSrv principal or linked Hub account). Empty
+// principal (single-user hosts) owns everything.
 func (c *coreAgentCallbacks) knowledgePrincipalOwnsSource(source knowledge.Source) bool {
-	tenantID := strings.TrimSpace(c.principal.TenantID)
-	ownerID := strings.TrimSpace(c.principal.UserID)
-	if tenantID == "" && ownerID == "" {
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) == 0 {
 		return true
 	}
-	return strings.TrimSpace(source.TenantID) == tenantID && strings.TrimSpace(source.OwnerID) == ownerID
+	srcTenant := strings.TrimSpace(source.TenantID)
+	srcOwner := strings.TrimSpace(source.OwnerID)
+	for _, sc := range scopes {
+		if srcTenant == sc.TenantID && srcOwner == sc.OwnerID {
+			return true
+		}
+	}
+	return false
 }
 
 // knowledgeSourceForRead loads a source after verifying it is visible to the
@@ -495,19 +690,25 @@ func (c *coreAgentCallbacks) knowledgeSourceForRead(id string) (knowledge.Source
 	if c.knowledgePrincipalOwnsSource(source) {
 		return source, nil
 	}
-	visible, err := c.knowledgeStore.ListSources(c.parentContext(), knowledge.ListSourcesOptions{
-		TenantID: c.principal.TenantID,
-		OwnerID:  c.principal.UserID,
-		SourceID: id,
-		Limit:    1,
-	})
-	if err != nil {
-		return knowledge.Source{}, err
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) == 0 {
+		scopes = []knowledgePrincipalScope{{TenantID: c.principal.TenantID, OwnerID: c.principal.UserID}}
 	}
-	if len(visible) == 0 {
-		return knowledge.Source{}, fmt.Errorf("source %s not found or not accessible", id)
+	for _, sc := range scopes {
+		visible, err := c.knowledgeStore.ListSources(c.parentContext(), knowledge.ListSourcesOptions{
+			TenantID: sc.TenantID,
+			OwnerID:  sc.OwnerID,
+			SourceID: id,
+			Limit:    1,
+		})
+		if err != nil {
+			return knowledge.Source{}, err
+		}
+		if len(visible) > 0 {
+			return source, nil
+		}
 	}
-	return source, nil
+	return knowledge.Source{}, fmt.Errorf("source %s not found or not accessible", id)
 }
 
 // knowledgeSourceForWrite loads a source after verifying it belongs to the
@@ -530,15 +731,18 @@ func (c *coreAgentCallbacks) knowledgeImportBatchForWrite(batchID string) (knowl
 	if err != nil {
 		return knowledge.ImportBatch{}, err
 	}
-	tenantID := strings.TrimSpace(c.principal.TenantID)
-	ownerID := strings.TrimSpace(c.principal.UserID)
-	if tenantID == "" && ownerID == "" {
+	scopes := c.knowledgePrincipalScopes()
+	if len(scopes) == 0 {
 		return batch, nil
 	}
-	if strings.TrimSpace(batch.TenantID) != tenantID || strings.TrimSpace(batch.OwnerID) != ownerID {
-		return knowledge.ImportBatch{}, fmt.Errorf("import batch %s belongs to another user; only own batches can be managed", batchID)
+	batchTenant := strings.TrimSpace(batch.TenantID)
+	batchOwner := strings.TrimSpace(batch.OwnerID)
+	for _, sc := range scopes {
+		if batchTenant == sc.TenantID && batchOwner == sc.OwnerID {
+			return batch, nil
+		}
 	}
-	return batch, nil
+	return knowledge.ImportBatch{}, fmt.Errorf("import batch %s belongs to another user; only own batches can be managed", batchID)
 }
 
 // knowledgeManagementToolSpecs returns the knowledge-base management tool

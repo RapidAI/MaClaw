@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
 // IntentType is the LLM intent classification result.
@@ -126,8 +127,9 @@ func (ic *IntentClassifier) Classify(
 			return
 		}
 		defer ic.llmSem.Release()
-		// Server-side IM LLM always prefers system-free.
-		resp, err := DoSystemLLM(classifyCtx, DefaultSystemLLMResolver(), cfg, messages, ic.client, classifyTimeout)
+		// The model comes from the owner's own configuration: classifying a
+		// message is the decision role the owner picked.
+		resp, err := doOwnerLLM(classifyCtx, DefaultSystemLLMResolver(), cfg, messages, ic.client, classifyTimeout, userID, agentservice.LLMRoleDecision)
 		ch <- llmResult{resp, err}
 	}()
 

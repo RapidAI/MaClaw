@@ -1,0 +1,487 @@
+{"id": "seed-smalltalk-000", "text": "你好", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-001", "text": "在吗", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-002", "text": "早上好", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-003", "text": "谢谢", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-004", "text": "辛苦了", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-005", "text": "哈哈好的", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-006", "text": "今天好累", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-007", "text": "周末愉快", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-008", "text": "你真能干", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-009", "text": "没事了", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-010", "text": "随便聊聊", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-011", "text": "天气不错", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-012", "text": "吃了吗", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-013", "text": "晚安", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-014", "text": "好久不见", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-015", "text": "这个表情好可爱", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-016", "text": "我先忙别的", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-017", "text": "嗯嗯", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-018", "text": "收到，谢了", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-019", "text": "你是谁呀", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-020", "text": "讲个笑话", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-021", "text": "今天心情一般", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-022", "text": "外面下雨了", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-023", "text": "帮我开心一下", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-024", "text": "先不说正事", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-025", "text": "Hi", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-026", "text": "hello", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-027", "text": "thanks", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-028", "text": "good morning", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-029", "text": "how are you", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-030", "text": "lol ok", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-031", "text": "nice work", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-032", "text": "just saying hi", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-033", "text": "I'm bored", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-034", "text": "never mind", "label": "smalltalk", "lang": "en"}
+{"id": "seed-task-000", "text": "帮我做一个意图分类头", "label": "task", "lang": "zh"}
+{"id": "seed-task-001", "text": "训练一个分类器，骨干用 Qwen 0.6B 嵌入，不要动它", "label": "task", "lang": "zh"}
+{"id": "seed-task-002", "text": "把这份合同整理成摘要", "label": "task", "lang": "zh"}
+{"id": "seed-task-003", "text": "写一个周报", "label": "task", "lang": "zh"}
+{"id": "seed-task-004", "text": "帮我查一下明天北京的天气", "label": "task", "lang": "zh"}
+{"id": "seed-task-005", "text": "做一个登录页", "label": "task", "lang": "zh"}
+{"id": "seed-task-006", "text": "把桌面上的 PDF 转成 Word", "label": "task", "lang": "zh"}
+{"id": "seed-task-007", "text": "部署到测试环境", "label": "task", "lang": "zh"}
+{"id": "seed-task-008", "text": "给 MBot 加一个意图识别", "label": "task", "lang": "zh"}
+{"id": "seed-task-009", "text": "用 Mac mini 跑这个训练", "label": "task", "lang": "zh"}
+{"id": "seed-task-010", "text": "生成一份竞品对比", "label": "task", "lang": "zh"}
+{"id": "seed-task-011", "text": "把会议录音转写成纪要", "label": "task", "lang": "zh"}
+{"id": "seed-task-012", "text": "修一下这个空指针", "label": "task", "lang": "zh"}
+{"id": "seed-task-013", "text": "新建一个任务：导出上月账单", "label": "task", "lang": "zh"}
+{"id": "seed-task-014", "text": "请实现布宝工作台的意图路由", "label": "task", "lang": "zh"}
+{"id": "seed-task-015", "text": "帮我装一下 Node", "label": "task", "lang": "zh"}
+{"id": "seed-task-016", "text": "写一封请假邮件", "label": "task", "lang": "zh"}
+{"id": "seed-task-017", "text": "把这张表做成图", "label": "task", "lang": "zh"}
+{"id": "seed-task-018", "text": "开一个分支修这个 bug", "label": "task", "lang": "zh"}
+{"id": "seed-task-019", "text": "做一个能识别闲聊和任务的模型", "label": "task", "lang": "zh"}
+{"id": "seed-task-020", "text": "Train an intent head on the Mac mini", "label": "task", "lang": "en"}
+{"id": "seed-task-021", "text": "Build a small classifier for the GUI", "label": "task", "lang": "en"}
+{"id": "seed-task-022", "text": "Please create a weekly report from these notes", "label": "task", "lang": "en"}
+{"id": "seed-task-023", "text": "Set up the embedding service", "label": "task", "lang": "en"}
+{"id": "seed-task-024", "text": "Add a frozen-encoder classifier to MBot", "label": "task", "lang": "en"}
+{"id": "seed-task-025", "text": "Make a PDF of this draft", "label": "task", "lang": "en"}
+{"id": "seed-task-026", "text": "Fix the login timeout", "label": "task", "lang": "en"}
+{"id": "seed-task-027", "text": "Start a new task to clean the dataset", "label": "task", "lang": "en"}
+{"id": "seed-task-028", "text": "帮我把仓库克隆下来并跑测试", "label": "task", "lang": "zh"}
+{"id": "seed-task-029", "text": "给这个接口补文档", "label": "task", "lang": "zh"}
+{"id": "seed-supplement-000", "text": "另外再加一个英文版", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-001", "text": "补充一下，数据在桌面的 data 目录", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-002", "text": "还有，不要用 4B，只用 0.6B", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-003", "text": "顺便把日志也存下来", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-004", "text": "用我电脑上的 logo", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-005", "text": "预算控制在 500 以内", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-006", "text": "截止时间是周五", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-007", "text": "收件人再加上张三", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-008", "text": "输出格式用 JSON", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-009", "text": "记得冻结骨干，只训分类头", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-010", "text": "字体用思源黑体", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-011", "text": "测试集留 15%", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-012", "text": "再加一类：控制指令", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-013", "text": "地址写到报告末尾", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-014", "text": "用这个 IP 上的机器跑", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-015", "text": "标签用英文小写", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-016", "text": "再补一张架构图", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-017", "text": "Also add a confusion matrix", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-018", "text": "And keep the backbone frozen", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-019", "text": "Use the files in Downloads", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-020", "text": "Add a Chinese and English split", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-021", "text": "Please also save the metrics as JSON", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-022", "text": "The deadline is Friday", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-023", "text": "Put the model path in an env var", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-024", "text": "Include per-class recall", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-025", "text": "再加一条：闲聊不要建任务", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-026", "text": "补充要求：合成数据不能当上线分数", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-027", "text": "还有个细节，用户名是 znsoft 那台机器", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-028", "text": "把宏平均 F1 也写进报告", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-029", "text": "顺便对比一下关键词基线", "label": "supplement", "lang": "zh"}
+{"id": "seed-correction-000", "text": "不是 PDF，改成 Word", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-001", "text": "写错了，IP 是 192.168.1.155", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-002", "text": "不要用 4B，改成 0.6B", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-003", "text": "标题不对，改成意图分类", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-004", "text": "不是新建任务，是改当前这个", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-005", "text": "日期写错了，是周五不是周四", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-006", "text": "别用蓝色，改成红色", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-007", "text": "收件人不是李四，是王五", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-008", "text": "路径错了，在 Documents 不是 Desktop", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-009", "text": "不要微调骨干，只训分类头", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-010", "text": "类别少了一个，把闲聊和任务分开", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-011", "text": "更正：输出是 PDF 不是网页", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-012", "text": "其实要的是宏平均 F1，不是准确率", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-013", "text": "不对，Mac mini 不是 Windows 那台", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-014", "text": "把学习率从 1e-3 改成 1e-2", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-015", "text": "不是补充，这句话是在改要求", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-016", "text": "用户名写错了，是 znsoft", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-017", "text": "Change it to Word, not PDF", "label": "correction", "lang": "en"}
+{"id": "seed-correction-018", "text": "Wrong IP, use 192.168.1.155", "label": "correction", "lang": "en"}
+{"id": "seed-correction-019", "text": "Don't fine-tune the encoder, I said freeze it", "label": "correction", "lang": "en"}
+{"id": "seed-correction-020", "text": "The label should be correction, not task", "label": "correction", "lang": "en"}
+{"id": "seed-correction-021", "text": "Replace the title with Intent Head", "label": "correction", "lang": "en"}
+{"id": "seed-correction-022", "text": "It is Friday, not Thursday", "label": "correction", "lang": "en"}
+{"id": "seed-correction-023", "text": "Use macro-F1, not accuracy", "label": "correction", "lang": "en"}
+{"id": "seed-correction-024", "text": "The host is the Mac mini, not this PC", "label": "correction", "lang": "en"}
+{"id": "seed-correction-025", "text": "改一下，只要四类就行，不要控制类", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-026", "text": "更正要求：嵌入模型不能更新参数", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-027", "text": "不是闲聊，我是在下任务", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-028", "text": "把之前说的 CSV 改成 JSONL", "label": "correction", "lang": "zh"}
+{"id": "seed-control-000", "text": "继续", "label": "control", "lang": "zh"}
+{"id": "seed-control-001", "text": "先停一下", "label": "control", "lang": "zh"}
+{"id": "seed-control-002", "text": "取消这个任务", "label": "control", "lang": "zh"}
+{"id": "seed-control-003", "text": "做到哪了", "label": "control", "lang": "zh"}
+{"id": "seed-control-004", "text": "进度怎么样", "label": "control", "lang": "zh"}
+{"id": "seed-control-005", "text": "别做了", "label": "control", "lang": "zh"}
+{"id": "seed-control-006", "text": "暂停", "label": "control", "lang": "zh"}
+{"id": "seed-control-007", "text": "停", "label": "control", "lang": "zh"}
+{"id": "seed-control-008", "text": "接着做", "label": "control", "lang": "zh"}
+{"id": "seed-control-009", "text": "确认一下收到没有", "label": "control", "lang": "zh"}
+{"id": "seed-control-010", "text": "先别提交", "label": "control", "lang": "zh"}
+{"id": "seed-control-011", "text": "等我一下", "label": "control", "lang": "zh"}
+{"id": "seed-control-012", "text": "现在开始", "label": "control", "lang": "zh"}
+{"id": "seed-control-013", "text": "结束", "label": "control", "lang": "zh"}
+{"id": "seed-control-014", "text": "看一下状态", "label": "control", "lang": "zh"}
+{"id": "seed-control-015", "text": "不要再改了，就这样", "label": "control", "lang": "zh"}
+{"id": "seed-control-016", "text": "重跑一次", "label": "control", "lang": "zh"}
+{"id": "seed-control-017", "text": "先放着", "label": "control", "lang": "zh"}
+{"id": "seed-control-018", "text": "好了，开始吧", "label": "control", "lang": "zh"}
+{"id": "seed-control-019", "text": "检查一下还在不在跑", "label": "control", "lang": "zh"}
+{"id": "seed-control-020", "text": "Continue", "label": "control", "lang": "en"}
+{"id": "seed-control-021", "text": "Stop", "label": "control", "lang": "en"}
+{"id": "seed-control-022", "text": "Cancel that", "label": "control", "lang": "en"}
+{"id": "seed-control-023", "text": "What's the status", "label": "control", "lang": "en"}
+{"id": "seed-control-024", "text": "Pause for now", "label": "control", "lang": "en"}
+{"id": "seed-control-025", "text": "Go ahead", "label": "control", "lang": "en"}
+{"id": "seed-control-026", "text": "Hold on", "label": "control", "lang": "en"}
+{"id": "seed-control-027", "text": "Don't submit yet", "label": "control", "lang": "en"}
+{"id": "seed-control-028", "text": "Resume", "label": "control", "lang": "en"}
+{"id": "seed-control-029", "text": "Is it still running", "label": "control", "lang": "en"}
+{"id": "seed-smalltalk-101", "text": "哈哈", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-102", "text": "行吧", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-103", "text": "好的呀", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-104", "text": "嗯，知道了", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-105", "text": "你吃饭了没", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-106", "text": "今天风挺大", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-107", "text": "这个笑话一般", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-108", "text": "我去倒杯水", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-109", "text": "先聊会，正事等下再说", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-110", "text": "你这名字挺好玩", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-111", "text": "帮我乐一下，不开工", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-112", "text": "给我讲个冷笑话就行", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-113", "text": "陪我扯两句", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-114", "text": "不干活，就打个招呼", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-115", "text": "辛苦，去休息吧", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-116", "text": "今天不想谈工作", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-117", "text": "你觉得这天气适合出门吗", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-118", "text": "刚到公司", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-119", "text": "中午吃啥好", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-120", "text": "表情包收到了", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-121", "text": "哈哈那就先这样，不安排事", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-122", "text": "你真幽默", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-123", "text": "我有点困", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-124", "text": "周末有什么安排", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-125", "text": "这和任务没关系，随便说说", "label": "smalltalk", "lang": "zh"}
+{"id": "seed-smalltalk-126", "text": "hey there", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-127", "text": "good night", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-128", "text": "haha fair enough", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-129", "text": "just venting, no task", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-130", "text": "you are funny", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-131", "text": "I'm heading out", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-132", "text": "tell me a joke, not a job", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-133", "text": "no work talk please", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-134", "text": "ok cool", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-135", "text": "sounds good, nothing to do", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-136", "text": "how's the weather on your side", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-137", "text": "I need coffee", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-138", "text": "nice to meet you", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-139", "text": "that's hilarious", "label": "smalltalk", "lang": "en"}
+{"id": "seed-smalltalk-140", "text": "brb, grabbing lunch", "label": "smalltalk", "lang": "en"}
+{"id": "seed-task-101", "text": "把空指针修掉", "label": "task", "lang": "zh"}
+{"id": "seed-task-102", "text": "给登录接口补一份文档", "label": "task", "lang": "zh"}
+{"id": "seed-task-103", "text": "把上月账单导出成表", "label": "task", "lang": "zh"}
+{"id": "seed-task-104", "text": "克隆仓库然后跑测试", "label": "task", "lang": "zh"}
+{"id": "seed-task-105", "text": "开个分支修这个崩溃", "label": "task", "lang": "zh"}
+{"id": "seed-task-106", "text": "把会议录音整理成纪要", "label": "task", "lang": "zh"}
+{"id": "seed-task-107", "text": "做一版布宝工作台的意图路由", "label": "task", "lang": "zh"}
+{"id": "seed-task-108", "text": "在 MBot 里接上五类意图", "label": "task", "lang": "zh"}
+{"id": "seed-task-109", "text": "把桌面那份合同摘成三条结论", "label": "task", "lang": "zh"}
+{"id": "seed-task-110", "text": "写封邮件给张三，说明延期", "label": "task", "lang": "zh"}
+{"id": "seed-task-111", "text": "查一下这台 Mac mini 的磁盘", "label": "task", "lang": "zh"}
+{"id": "seed-task-112", "text": "把这张销售表画成柱状图", "label": "task", "lang": "zh"}
+{"id": "seed-task-113", "text": "部署到预发环境", "label": "task", "lang": "zh"}
+{"id": "seed-task-114", "text": "给设置页加一个深色主题", "label": "task", "lang": "zh"}
+{"id": "seed-task-115", "text": "把这些对话标成闲聊、任务、补充、更正或控制", "label": "task", "lang": "zh"}
+{"id": "seed-task-116", "text": "实现一个只训分类头的脚本", "label": "task", "lang": "zh"}
+{"id": "seed-task-117", "text": "把 PDF 里的表格提出来", "label": "task", "lang": "zh"}
+{"id": "seed-task-118", "text": "新建工作项：整理竞品价格", "label": "task", "lang": "zh"}
+{"id": "seed-task-119", "text": "请把这段日志里的错误单独列出来", "label": "task", "lang": "zh"}
+{"id": "seed-task-120", "text": "装一个能在苹果芯片上跑的 Python 环境", "label": "task", "lang": "zh"}
+{"id": "seed-task-121", "text": "把周报按项目拆开", "label": "task", "lang": "zh"}
+{"id": "seed-task-122", "text": "给这个按钮补无障碍说明", "label": "task", "lang": "zh"}
+{"id": "seed-task-123", "text": "从知识库里找出 Mac mini 的登录方式", "label": "task", "lang": "zh"}
+{"id": "seed-task-124", "text": "生成一份意图标签说明，给布宝用", "label": "task", "lang": "zh"}
+{"id": "seed-task-125", "text": "Patch the null pointer in the login path", "label": "task", "lang": "en"}
+{"id": "seed-task-126", "text": "Document this endpoint", "label": "task", "lang": "en"}
+{"id": "seed-task-127", "text": "Export last quarter's invoices", "label": "task", "lang": "en"}
+{"id": "seed-task-128", "text": "Clone the repo and run the tests", "label": "task", "lang": "en"}
+{"id": "seed-task-129", "text": "Open a branch and fix the crash", "label": "task", "lang": "en"}
+{"id": "seed-task-130", "text": "Turn the recording into minutes", "label": "task", "lang": "en"}
+{"id": "seed-task-131", "text": "Wire five intent labels into MBot", "label": "task", "lang": "en"}
+{"id": "seed-task-132", "text": "Summarize the contract on the desktop", "label": "task", "lang": "en"}
+{"id": "seed-task-133", "text": "Draft a delay note to Zhang San", "label": "task", "lang": "en"}
+{"id": "seed-task-134", "text": "Check disk space on the Mac mini", "label": "task", "lang": "en"}
+{"id": "seed-task-135", "text": "Chart this sales table", "label": "task", "lang": "en"}
+{"id": "seed-task-136", "text": "Ship it to the staging environment", "label": "task", "lang": "en"}
+{"id": "seed-task-137", "text": "Add a dark theme to the settings page", "label": "task", "lang": "en"}
+{"id": "seed-task-138", "text": "Label these utterances into the five intents", "label": "task", "lang": "en"}
+{"id": "seed-task-139", "text": "Write the frozen-encoder training script", "label": "task", "lang": "en"}
+{"id": "seed-task-140", "text": "Pull the tables out of the PDF", "label": "task", "lang": "en"}
+{"id": "seed-supplement-101", "text": "输出用 JSON", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-102", "text": "周五前交", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-103", "text": "logo 用桌面上那张", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-104", "text": "评测集不要混进训练", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-105", "text": "模型路径放到环境变量里", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-106", "text": "收件人加上王五", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-107", "text": "中英都要", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-108", "text": "字体用思源宋体", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-109", "text": "验证集按类分层", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-110", "text": "报告里写上每类召回", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-111", "text": "只用本机模型，不要联网下别的", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-112", "text": "图片放在对应段落下面", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-113", "text": "用户名按 znsoft 来", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-114", "text": "端口沿用 22", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-115", "text": "摘要控制在两百字", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-116", "text": "把混淆矩阵也附上", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-117", "text": "闲聊那类不要新建任务", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-118", "text": "硬测试集不能拿来调参", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-119", "text": "权重用 bfloat16 加载就行", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-120", "text": "保存路径用用户主目录下的 models", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-121", "text": "标题用「意图分类头」", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-122", "text": "再要一版英文按钮文案", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-123", "text": "日志写到 artifacts", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-124", "text": "学习率先按 0.01", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-125", "text": "弹窗那步记在 Windows 上操作", "label": "supplement", "lang": "zh"}
+{"id": "seed-supplement-126", "text": "Output JSON", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-127", "text": "Due Friday", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-128", "text": "Use the logo on the desktop", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-129", "text": "Keep the probe set out of training", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-130", "text": "Put the model path in an environment variable", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-131", "text": "Add Wang Wu as a recipient", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-132", "text": "Both Chinese and English", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-133", "text": "Use Source Han Serif", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-134", "text": "Stratify the validation split", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-135", "text": "Include per-class recall in the report", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-136", "text": "Stay on the local checkpoint", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-137", "text": "Put each figure under its paragraph", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-138", "text": "The account name is znsoft", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-139", "text": "Keep port 22", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-140", "text": "Cap the summary at 200 characters", "label": "supplement", "lang": "en"}
+{"id": "seed-supplement-141", "text": "Attach a confusion matrix too", "label": "supplement", "lang": "en"}
+{"id": "seed-correction-101", "text": "IP 写错了，是 192.168.1.155", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-102", "text": "主机是 Mac mini，不是这台 PC", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-103", "text": "要的是宏平均 F1，不是准确率", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-104", "text": "骨干不能更新，只动分类头", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-105", "text": "周五，不是周四", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-106", "text": "收件人是王五，刚才那个名字作废", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-107", "text": "路径在 Documents，不在桌面", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-108", "text": "标题换成意图分类", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-109", "text": "输出改 PDF，不要网页", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-110", "text": "学习率用 1e-2，把 1e-3 划掉", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-111", "text": "用户名是 znsoft，不是 root", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-112", "text": "类别要把闲聊和任务拆开", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-113", "text": "这句话是在改要求，不是在补充", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-114", "text": "文件格式改成 JSONL，CSV 不要了", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-115", "text": "颜色用红的，蓝的去掉", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-116", "text": "机器地址刚才说错了", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-117", "text": "不要四类，控制类留着", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-118", "text": "模型是嵌入 0.6B，不是生成模型", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-119", "text": "允许按钮在系统弹窗里，不在聊天窗口", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-120", "text": "评测门槛是 0.85，不是 0.8", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-121", "text": "池化用最后一个 token，不是均值", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-122", "text": "维度按官方 1024，不要猜成 768", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-123", "text": "账号写错了，重说一遍：znsoft", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-124", "text": "不是新建，是改当前这条任务", "label": "correction", "lang": "zh"}
+{"id": "seed-correction-125", "text": "The host is the Mac mini, not the PC in front of you", "label": "correction", "lang": "en"}
+{"id": "seed-correction-126", "text": "Friday, not Thursday", "label": "correction", "lang": "en"}
+{"id": "seed-correction-127", "text": "Macro-F1, not accuracy", "label": "correction", "lang": "en"}
+{"id": "seed-correction-128", "text": "Freeze the encoder, do not fine-tune it", "label": "correction", "lang": "en"}
+{"id": "seed-correction-129", "text": "The path is Documents, not the Desktop", "label": "correction", "lang": "en"}
+{"id": "seed-correction-130", "text": "Swap the title to Intent Head", "label": "correction", "lang": "en"}
+{"id": "seed-correction-131", "text": "PDF, not a web page", "label": "correction", "lang": "en"}
+{"id": "seed-correction-132", "text": "Learning rate 1e-2, drop 1e-3", "label": "correction", "lang": "en"}
+{"id": "seed-correction-133", "text": "Username znsoft, not root", "label": "correction", "lang": "en"}
+{"id": "seed-correction-134", "text": "Split smalltalk from task", "label": "correction", "lang": "en"}
+{"id": "seed-correction-135", "text": "This sentence revises the requirement", "label": "correction", "lang": "en"}
+{"id": "seed-correction-136", "text": "JSONL, drop the CSV", "label": "correction", "lang": "en"}
+{"id": "seed-correction-137", "text": "Red, not blue", "label": "correction", "lang": "en"}
+{"id": "seed-correction-138", "text": "That address was wrong", "label": "correction", "lang": "en"}
+{"id": "seed-correction-139", "text": "Keep the control class, do not drop it", "label": "correction", "lang": "en"}
+{"id": "seed-correction-140", "text": "Embedding 0.6B, not a generative model", "label": "correction", "lang": "en"}
+{"id": "seed-control-101", "text": "接着刚才那步往下做", "label": "control", "lang": "zh"}
+{"id": "seed-control-102", "text": "先停在这儿", "label": "control", "lang": "zh"}
+{"id": "seed-control-103", "text": "可以开工了", "label": "control", "lang": "zh"}
+{"id": "seed-control-104", "text": "把这一轮再跑一遍", "label": "control", "lang": "zh"}
+{"id": "seed-control-105", "text": "报一下当前进度", "label": "control", "lang": "zh"}
+{"id": "seed-control-106", "text": "先搁置，别往下走", "label": "control", "lang": "zh"}
+{"id": "seed-control-107", "text": "等我半分钟", "label": "control", "lang": "zh"}
+{"id": "seed-control-108", "text": "到此为止，不要再改文件", "label": "control", "lang": "zh"}
+{"id": "seed-control-109", "text": "现在进行到哪一步了", "label": "control", "lang": "zh"}
+{"id": "seed-control-110", "text": "作业还活着吗", "label": "control", "lang": "zh"}
+{"id": "seed-control-111", "text": "先别点提交", "label": "control", "lang": "zh"}
+{"id": "seed-control-112", "text": "行，按这个开始", "label": "control", "lang": "zh"}
+{"id": "seed-control-113", "text": "把当前任务暂停", "label": "control", "lang": "zh"}
+{"id": "seed-control-114", "text": "刚才那个作业取消", "label": "control", "lang": "zh"}
+{"id": "seed-control-115", "text": "先别再开一条新的", "label": "control", "lang": "zh"}
+{"id": "seed-control-116", "text": "等我坐到电脑前再往下", "label": "control", "lang": "zh"}
+{"id": "seed-control-117", "text": "把进度发过来", "label": "control", "lang": "zh"}
+{"id": "seed-control-118", "text": "先别动那些文件", "label": "control", "lang": "zh"}
+{"id": "seed-control-119", "text": "这一轮可以收尾了", "label": "control", "lang": "zh"}
+{"id": "seed-control-120", "text": "回我一句收到没有", "label": "control", "lang": "zh"}
+{"id": "seed-control-121", "text": "先挂起这个任务", "label": "control", "lang": "zh"}
+{"id": "seed-control-122", "text": "训练接着跑，别重开", "label": "control", "lang": "zh"}
+{"id": "seed-control-123", "text": "不要重启进程，顺着跑", "label": "control", "lang": "zh"}
+{"id": "seed-control-124", "text": "看一眼作业是不是还在", "label": "control", "lang": "zh"}
+{"id": "seed-control-125", "text": "就停在当前这一步", "label": "control", "lang": "zh"}
+{"id": "seed-control-126", "text": "Proceed", "label": "control", "lang": "en"}
+{"id": "seed-control-127", "text": "Keep going from here", "label": "control", "lang": "en"}
+{"id": "seed-control-128", "text": "Wait a second", "label": "control", "lang": "en"}
+{"id": "seed-control-129", "text": "Is the job still alive", "label": "control", "lang": "en"}
+{"id": "seed-control-130", "text": "Do not submit this yet", "label": "control", "lang": "en"}
+{"id": "seed-control-131", "text": "Pause at this point", "label": "control", "lang": "en"}
+{"id": "seed-control-132", "text": "Cancel the job that is running", "label": "control", "lang": "en"}
+{"id": "seed-control-133", "text": "Report the current progress", "label": "control", "lang": "en"}
+{"id": "seed-control-134", "text": "Resume from the last step", "label": "control", "lang": "en"}
+{"id": "seed-control-135", "text": "Do not open another run", "label": "control", "lang": "en"}
+{"id": "seed-control-136", "text": "Wait until I am at the desk", "label": "control", "lang": "en"}
+{"id": "seed-control-137", "text": "Stop after this step", "label": "control", "lang": "en"}
+{"id": "seed-control-138", "text": "Run that round again", "label": "control", "lang": "en"}
+{"id": "seed-control-139", "text": "Leave the files alone", "label": "control", "lang": "en"}
+{"id": "seed-control-140", "text": "Check if the process is still up", "label": "control", "lang": "en"}
+{"id": "seed-control-141", "text": "Wrap up this round", "label": "control", "lang": "en"}
+{"id": "seed2-task-001", "text": "把销售表画成柱状图", "label": "task", "lang": "zh"}
+{"id": "seed2-task-002", "text": "给设置按钮补无障碍说明", "label": "task", "lang": "zh"}
+{"id": "seed2-task-003", "text": "在 Mac mini 上只训分类头，嵌入不许动", "label": "task", "lang": "zh"}
+{"id": "seed2-task-004", "text": "把这堆对话标成闲聊或任务", "label": "task", "lang": "zh"}
+{"id": "seed2-task-005", "text": "导出上月发票", "label": "task", "lang": "zh"}
+{"id": "seed2-task-006", "text": "给布宝工作台做意图识别", "label": "task", "lang": "zh"}
+{"id": "seed2-task-007", "text": "整理桌面合同的三条结论", "label": "task", "lang": "zh"}
+{"id": "seed2-task-008", "text": "把登录空指针修掉", "label": "task", "lang": "zh"}
+{"id": "seed2-task-009", "text": "给这个接口写说明", "label": "task", "lang": "zh"}
+{"id": "seed2-task-010", "text": "把录音整理成纪要", "label": "task", "lang": "zh"}
+{"id": "seed2-task-011", "text": "查 Mac mini 还剩多少磁盘", "label": "task", "lang": "zh"}
+{"id": "seed2-task-012", "text": "写一封延期说明给张三", "label": "task", "lang": "zh"}
+{"id": "seed2-task-013", "text": "把 PDF 表格提出来", "label": "task", "lang": "zh"}
+{"id": "seed2-task-014", "text": "按项目拆开这份周报", "label": "task", "lang": "zh"}
+{"id": "seed2-task-015", "text": "给工作台接上五类意图", "label": "task", "lang": "zh"}
+{"id": "seed2-task-016", "text": "做一版只训分类头的脚本", "label": "task", "lang": "zh"}
+{"id": "seed2-task-017", "text": "Chart the sales table as bars", "label": "task", "lang": "en"}
+{"id": "seed2-task-018", "text": "Add an accessibility note to this button", "label": "task", "lang": "en"}
+{"id": "seed2-task-019", "text": "Train only the head on the Mac mini", "label": "task", "lang": "en"}
+{"id": "seed2-task-020", "text": "Label these chats as smalltalk or task", "label": "task", "lang": "en"}
+{"id": "seed2-task-021", "text": "Export last month's invoices", "label": "task", "lang": "en"}
+{"id": "seed2-task-022", "text": "Write the intent router for the workbench", "label": "task", "lang": "en"}
+{"id": "seed2-task-023", "text": "Pull three conclusions from the contract", "label": "task", "lang": "en"}
+{"id": "seed2-task-024", "text": "Fix the null pointer on login", "label": "task", "lang": "en"}
+{"id": "seed2-task-025", "text": "Document this API", "label": "task", "lang": "en"}
+{"id": "seed2-task-026", "text": "Turn the recording into notes", "label": "task", "lang": "en"}
+{"id": "seed2-supplement-001", "text": "评测要和关键词基线比", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-002", "text": "报告里写每类召回", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-003", "text": "用户名按 znsoft", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-004", "text": "弹窗在 Windows 上点", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-005", "text": "骨干校验和前后必须一致", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-006", "text": "输出 JSON", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-007", "text": "周五前要", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-008", "text": "中英都覆盖", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-009", "text": "验证集按类分层抽", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-010", "text": "图片跟在对应段落后面", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-011", "text": "端口还是 22，不用改", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-012", "text": "摘要两百字以内", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-013", "text": "混淆矩阵附上", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-014", "text": "闲聊不要建任务", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-015", "text": "硬测试集不参与调参", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-016", "text": "权重用 bfloat16 加载", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-017", "text": "标题就用意图分类头", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-018", "text": "日志落到 artifacts", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-019", "text": "学习率先用 0.01", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-020", "text": "logo 用桌面那张", "label": "supplement", "lang": "zh"}
+{"id": "seed2-supplement-021", "text": "Compare against the keyword baseline", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-022", "text": "Report per-class recall", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-023", "text": "Username is znsoft", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-024", "text": "The popup is clicked on Windows", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-025", "text": "Checksum the backbone before and after", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-026", "text": "JSON output", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-027", "text": "Need it by Friday", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-028", "text": "Cover both languages", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-029", "text": "Stratify by class", "label": "supplement", "lang": "en"}
+{"id": "seed2-supplement-030", "text": "Figures sit under their paragraphs", "label": "supplement", "lang": "en"}
+{"id": "seed2-correction-001", "text": "聊天里回 Allow 不算点了 Windows 上的允许", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-002", "text": "要的是分类头，不是微调 Qwen", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-003", "text": "指标换成宏平均 F1，门槛 0.85", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-004", "text": "机器用 Mac mini", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-005", "text": "IP 是 192.168.1.155", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-006", "text": "路径改到 Documents", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-007", "text": "标题改成意图分类", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-008", "text": "输出改成 PDF", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-009", "text": "学习率改成 1e-2", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-010", "text": "用户名改成 znsoft", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-011", "text": "类别要把闲聊和任务拆开，不要并成一类", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-012", "text": "文件改成 JSONL", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-013", "text": "颜色改成红的", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-014", "text": "控制类留着", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-015", "text": "池化改成最后一个 token", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-016", "text": "维度按 1024", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-017", "text": "评测门槛改成 0.85", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-018", "text": "这是在改当前任务，不是开新的", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-019", "text": "收件人改成王五", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-020", "text": "日期改到周五", "label": "correction", "lang": "zh"}
+{"id": "seed2-correction-021", "text": "Typing Allow in chat is not the Windows prompt", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-022", "text": "A classification head, not a Qwen fine-tune", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-023", "text": "The metric is macro-F1 at 0.85", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-024", "text": "Use the Mac mini", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-025", "text": "The address is 192.168.1.155", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-026", "text": "Move the path to Documents", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-027", "text": "Rename the title to Intent Head", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-028", "text": "Switch the output to PDF", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-029", "text": "Set the learning rate to 1e-2", "label": "correction", "lang": "en"}
+{"id": "seed2-correction-030", "text": "Set the username to znsoft", "label": "correction", "lang": "en"}
+{"id": "seed2-control-001", "text": "隧道先别再开，等我坐到电脑前", "label": "control", "lang": "zh"}
+{"id": "seed2-control-002", "text": "这轮训练结束了通知我", "label": "control", "lang": "zh"}
+{"id": "seed2-control-003", "text": "把刚才那个导出撤了", "label": "control", "lang": "zh"}
+{"id": "seed2-control-004", "text": "进度怎样了", "label": "control", "lang": "zh"}
+{"id": "seed2-control-005", "text": "先别提交这一单", "label": "control", "lang": "zh"}
+{"id": "seed2-control-006", "text": "把正在跑的停掉", "label": "control", "lang": "zh"}
+{"id": "seed2-control-007", "text": "等我回到座位再往下", "label": "control", "lang": "zh"}
+{"id": "seed2-control-008", "text": "这一步先挂着", "label": "control", "lang": "zh"}
+{"id": "seed2-control-009", "text": "不要再开一条", "label": "control", "lang": "zh"}
+{"id": "seed2-control-010", "text": "跑完了喊我", "label": "control", "lang": "zh"}
+{"id": "seed2-control-011", "text": "把刚才的导出撤掉", "label": "control", "lang": "zh"}
+{"id": "seed2-control-012", "text": "现在到哪了", "label": "control", "lang": "zh"}
+{"id": "seed2-control-013", "text": "先别动，我看看", "label": "control", "lang": "zh"}
+{"id": "seed2-control-014", "text": "可以收了", "label": "control", "lang": "zh"}
+{"id": "seed2-control-015", "text": "顺着上次的接着跑", "label": "control", "lang": "zh"}
+{"id": "seed2-control-016", "text": "先别重启", "label": "control", "lang": "zh"}
+{"id": "seed2-control-017", "text": "作业还在不在", "label": "control", "lang": "zh"}
+{"id": "seed2-control-018", "text": "停在导出之前", "label": "control", "lang": "zh"}
+{"id": "seed2-control-019", "text": "等我点头再继续", "label": "control", "lang": "zh"}
+{"id": "seed2-control-020", "text": "把当前这条挂起", "label": "control", "lang": "zh"}
+{"id": "seed2-control-021", "text": "Don't open another tunnel until I am at the computer", "label": "control", "lang": "en"}
+{"id": "seed2-control-022", "text": "Tell me when training finishes", "label": "control", "lang": "en"}
+{"id": "seed2-control-023", "text": "Cancel that export", "label": "control", "lang": "en"}
+{"id": "seed2-control-024", "text": "How far along is it", "label": "control", "lang": "en"}
+{"id": "seed2-control-025", "text": "Don't submit this order", "label": "control", "lang": "en"}
+{"id": "seed2-control-026", "text": "Kill the running job", "label": "control", "lang": "en"}
+{"id": "seed2-control-027", "text": "Wait until I am back at the desk", "label": "control", "lang": "en"}
+{"id": "seed2-control-028", "text": "Leave this step hanging", "label": "control", "lang": "en"}
+{"id": "seed2-control-029", "text": "Don't open a second one", "label": "control", "lang": "en"}
+{"id": "seed2-control-030", "text": "Ping me when it finishes", "label": "control", "lang": "en"}
+{"id": "seed2-smalltalk-001", "text": "我先忙别的，不安排事", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-002", "text": "哈哈，先这样", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-003", "text": "今天有点累", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-004", "text": "你在吗，随便问问", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-005", "text": "这天气真热", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-006", "text": "中午吃面吧，不开工", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-007", "text": "先聊到这", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-008", "text": "没什么正事", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-009", "text": "表情收到", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-010", "text": "你这回复挺快", "label": "smalltalk", "lang": "zh"}
+{"id": "seed2-smalltalk-011", "text": "I'm off to something else, no job", "label": "smalltalk", "lang": "en"}
+{"id": "seed2-smalltalk-012", "text": "pretty tired today", "label": "smalltalk", "lang": "en"}
+{"id": "seed2-smalltalk-013", "text": "only saying hello, no job", "label": "smalltalk", "lang": "en"}
+{"id": "seed2-smalltalk-014", "text": "hot out there", "label": "smalltalk", "lang": "en"}
+{"id": "seed2-smalltalk-015", "text": "nothing serious", "label": "smalltalk", "lang": "en"}

@@ -243,6 +243,7 @@ func fullyWiredSharedCatalogCallbacks(t *testing.T) *coreAgentCallbacks {
 	// Stop closes the archive DB (archive.db) and the backend. Windows refuses
 	// to remove a TempDir while those handles are still open.
 	t.Cleanup(mem.Stop)
+	acpEnabled := true
 	return &coreAgentCallbacks{
 		ctx:                        context.Background(),
 		principal:                  Principal{TenantID: "tenant_a", UserID: "user_a"},
@@ -263,7 +264,11 @@ func fullyWiredSharedCatalogCallbacks(t *testing.T) *coreAgentCallbacks {
 		localBashTenantID:          "tenant_a",
 		localBashUserID:            "user_a",
 		allowDirectSSH:             true,
-		appCfg:                     corelib.AppConfig{SSHHosts: []corelib.SSHHostEntry{{Label: "prod", Host: "example.com", User: "root"}}},
+		appCfg: corelib.AppConfig{
+			SSHHosts:        []corelib.SSHHostEntry{{Label: "prod", Host: "example.com", User: "root"}},
+			AcpClientEnabled: &acpEnabled,
+			AcpAgentCommand:  "acp-test-agent",
+		},
 	}
 }
 

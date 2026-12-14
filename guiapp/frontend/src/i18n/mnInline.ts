@@ -2052,4 +2052,8 @@ export const mnInline: Record<string, string> = {
     'No file path was given.': 'Файлын зам өгөөгүй.',
     'What it returned:': 'Буцаасан текст:',
     'The task finished without a result.': 'Даалгавар дууссан ч үр дүн ирээгүй.',
+    // 中继文件（详情面板的「中继文件」tab）
+    'to this computer': 'Энэ компьютерт',
+    'to cloud': 'Клуд руу',
+    'Could not read the relay log.': 'Дамжуулагчийн бүртгэлийг уншиж чадсангүй.',
 };

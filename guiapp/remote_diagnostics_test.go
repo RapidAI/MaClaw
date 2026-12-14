@@ -11,71 +11,13 @@ import (
 )
 
 func TestCheckRemoteClaudeReadinessReadyState(t *testing.T) {
-	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
-	t.Setenv("USERPROFILE", tempHome)
-	t.Setenv("AppData", filepath.Join(tempHome, "AppData", "Roaming"))
-
-	toolsDir := filepath.Join(tempHome, ".maclaw", "data", "tools")
-	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(toolsDir) error = %v", err)
+	app := &App{}
+	readiness := app.CheckRemoteClaudeReadiness(t.TempDir(), false)
+	if readiness.Ready {
+		t.Fatal("CheckRemoteClaudeReadiness() ready = true, want false")
 	}
-
-	claudeExe := "claude"
-	if runtime.GOOS == "windows" {
-		claudeExe = "claude.exe"
-	}
-	claudePath := filepath.Join(toolsDir, claudeExe)
-	if err := os.WriteFile(claudePath, []byte("stub"), 0o644); err != nil {
-		t.Fatalf("WriteFile(claudePath) error = %v", err)
-	}
-
-	projectDir := filepath.Join(tempHome, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(projectDir) error = %v", err)
-	}
-
-	app := &App{testHomeDir: tempHome}
-	cfg, err := app.LoadConfig()
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.RemoteEnabled = true
-	cfg.RemoteHubURL = "https://hub.example.com"
-	cfg.RemoteMachineID = "m-1"
-	cfg.RemoteMachineToken = "token-1"
-	cfg.CurrentProject = "p1"
-	cfg.Projects = []corelib.ProjectConfig{{
-		Id:   "p1",
-		Name: "Project",
-		Path: projectDir,
-	}}
-	cfg.Claude.CurrentModel = "Original"
-	cfg.Claude.Models = []corelib.ModelConfig{{
-		ModelName: "Original",
-		ModelId:   "",
-		IsBuiltin: true,
-	}}
-	if err := app.SaveConfig(cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	oldProbe := remotePTYCapabilityProbe
-	remotePTYCapabilityProbe = func() (bool, string) { return true, "ok" }
-	defer func() { remotePTYCapabilityProbe = oldProbe }()
-
-	readiness := app.CheckRemoteClaudeReadiness(projectDir, false)
-	if !readiness.Ready {
-		t.Fatalf("CheckRemoteClaudeReadiness() ready = false, issues = %#v", readiness.Issues)
-	}
-	if !readiness.ToolInstalled {
-		t.Fatalf("ToolInstalled = false, want true")
-	}
-	if !readiness.ModelConfigured {
-		t.Fatalf("ModelConfigured = false, want true")
-	}
-	if readiness.CommandPath == "" {
-		t.Fatalf("CommandPath is empty")
+	if len(readiness.Issues) != 1 || !strings.Contains(readiness.Issues[0], "external programming tools are disabled") {
+		t.Fatalf("issues = %#v", readiness.Issues)
 	}
 }
 
@@ -214,8 +156,8 @@ func TestCheckRemotePTYProbeRunsInteractiveProbeWhenSupported(t *testing.T) {
 	if !got.Ready {
 		t.Fatalf("Ready = false, want true")
 	}
-	if got.Message != "interactive ok" {
-		t.Fatalf("Message = %q, want %q", got.Message, "interactive ok")
+	if got.Message != "supported" {
+		t.Fatalf("Message = %q, want capability message", got.Message)
 	}
 }
 
@@ -235,84 +177,30 @@ func TestCheckRemoteClaudeLaunchProbeReturnsCapabilityFailure(t *testing.T) {
 	}()
 
 	got := app.CheckRemoteClaudeLaunchProbe("", false)
-	if got.Supported {
-		t.Fatalf("Supported = true, want false")
+	if got.Supported || got.Ready {
+		t.Fatalf("probe = %#v, want disabled", got)
 	}
-	if got.Ready {
-		t.Fatalf("Ready = true, want false")
-	}
-	if got.Message != "not supported" {
-		t.Fatalf("Message = %q, want %q", got.Message, "not supported")
+	if !strings.Contains(got.Message, "external programming tools are disabled") {
+		t.Fatalf("Message = %q", got.Message)
 	}
 }
 
 func TestCheckRemoteClaudeLaunchProbeRunsLaunchProbe(t *testing.T) {
-	tempHome := t.TempDir()
-	t.Setenv("HOME", tempHome)
-	t.Setenv("USERPROFILE", tempHome)
-	t.Setenv("AppData", filepath.Join(tempHome, "AppData", "Roaming"))
-
-	toolsDir := filepath.Join(tempHome, ".maclaw", "data", "tools")
-	if err := os.MkdirAll(toolsDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(toolsDir) error = %v", err)
-	}
-
-	claudeExe := "claude"
-	if runtime.GOOS == "windows" {
-		claudeExe = "claude.exe"
-	}
-	claudePath := filepath.Join(toolsDir, claudeExe)
-	if err := os.WriteFile(claudePath, []byte("stub"), 0o644); err != nil {
-		t.Fatalf("WriteFile(claudePath) error = %v", err)
-	}
-
-	projectDir := filepath.Join(tempHome, "project")
-	if err := os.MkdirAll(projectDir, 0o755); err != nil {
-		t.Fatalf("MkdirAll(projectDir) error = %v", err)
-	}
-
-	app := &App{testHomeDir: tempHome}
-	cfg, err := app.LoadConfig()
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.Claude.CurrentModel = "Original"
-	cfg.Claude.Models = []corelib.ModelConfig{{ModelName: "Original", IsBuiltin: true}}
-	cfg.Projects = []corelib.ProjectConfig{{Id: "p1", Path: projectDir}}
-	cfg.CurrentProject = "p1"
-	if err := app.SaveConfig(cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	oldCapability := remotePTYCapabilityProbe
+	app := &App{}
+	called := false
 	oldLaunch := remoteClaudeLaunchProbe
-	remotePTYCapabilityProbe = func() (bool, string) { return true, "supported" }
 	remoteClaudeLaunchProbe = func(cmd CommandSpec) (bool, string) {
-		if cmd.Command == "" {
-			t.Fatalf("launch probe received empty command")
-		}
-		if cmd.Cwd != projectDir {
-			t.Fatalf("launch probe cwd = %q, want %q", cmd.Cwd, projectDir)
-		}
+		called = true
 		return true, "launch ok"
 	}
-	defer func() {
-		remotePTYCapabilityProbe = oldCapability
-		remoteClaudeLaunchProbe = oldLaunch
-	}()
+	defer func() { remoteClaudeLaunchProbe = oldLaunch }()
 
-	got := app.CheckRemoteClaudeLaunchProbe(projectDir, false)
-	if !got.Supported {
-		t.Fatalf("Supported = false, want true")
+	got := app.CheckRemoteClaudeLaunchProbe(t.TempDir(), false)
+	if called {
+		t.Fatal("launch probe started a process")
 	}
-	if !got.Ready {
-		t.Fatalf("Ready = false, want true")
-	}
-	if got.Message != "launch ok" {
-		t.Fatalf("Message = %q, want %q", got.Message, "launch ok")
-	}
-	if got.CommandPath == "" {
-		t.Fatalf("CommandPath is empty")
+	if got.Supported || got.Ready || !strings.Contains(got.Message, "external programming tools are disabled") {
+		t.Fatalf("probe = %#v", got)
 	}
 }
 
@@ -362,11 +250,37 @@ func TestCheckRemoteToolReadinessSupportsCodex(t *testing.T) {
 	if readiness.Tool != "codex" {
 		t.Fatalf("Tool = %q, want codex", readiness.Tool)
 	}
-	if !readiness.Ready {
-		t.Fatalf("CheckRemoteToolReadiness(codex) ready = false, issues = %#v", readiness.Issues)
+	if readiness.Ready || len(readiness.Issues) != 1 || !strings.Contains(readiness.Issues[0], "external programming tools are disabled") {
+		t.Fatalf("readiness = %#v", readiness)
 	}
-	if readiness.CommandPath == "" {
-		t.Fatalf("CommandPath is empty")
+}
+
+func TestSessionPrecheckRefusesExternalProgrammingTools(t *testing.T) {
+	ok, hint := NewSessionPrecheck(&App{}).checkTool("claude")
+	if ok || !strings.Contains(hint, "external programming tools are disabled") {
+		t.Fatalf("checkTool(claude) = %v, %q", ok, hint)
+	}
+	if (&SessionContextResolver{}).isToolAvailable("codex", NewToolManager(&App{})) {
+		t.Fatal("codex should not be recommended as an available programming tool")
+	}
+}
+
+func TestCheckRemoteToolReadinessBrowserIsBuiltin(t *testing.T) {
+	app := &App{}
+	readiness := app.CheckRemoteToolReadiness("browser", t.TempDir(), false)
+	if !readiness.Ready || !readiness.ToolInstalled || readiness.ToolPath != "builtin" {
+		t.Fatalf("browser readiness = %#v", readiness)
+	}
+	if len(readiness.Issues) != 0 {
+		t.Fatalf("browser issues = %#v", readiness.Issues)
+	}
+	probe := app.CheckRemoteToolLaunchProbe("browser", "", false)
+	if !probe.Ready || !probe.Supported || probe.CommandPath != "builtin" {
+		t.Fatalf("browser launch probe = %#v", probe)
+	}
+	report, err := app.RunRemoteToolSmoke("browser", "", false)
+	if err != nil || !report.Success || report.Tool != "browser" {
+		t.Fatalf("browser smoke = %#v, err = %v", report, err)
 	}
 }
 
@@ -428,11 +342,8 @@ func TestCheckRemoteToolLaunchProbeRunsForCodex(t *testing.T) {
 	if got.Tool != "codex" {
 		t.Fatalf("Tool = %q, want codex", got.Tool)
 	}
-	if !got.Supported || !got.Ready {
-		t.Fatalf("probe = %#v, want supported and ready", got)
-	}
-	if got.Message != "launch ok" {
-		t.Fatalf("Message = %q, want launch ok", got.Message)
+	if got.Supported || got.Ready || !strings.Contains(got.Message, "external programming tools are disabled") {
+		t.Fatalf("probe = %#v", got)
 	}
 }
 
@@ -531,7 +442,7 @@ func TestCheckRemoteToolReadinessDoesNotWriteNativeCodexConfig(t *testing.T) {
 	}
 }
 
-func TestBuildRemoteLaunchSpecWriteNativeCreatesCodexConfig(t *testing.T) {
+func TestBuildRemoteLaunchSpecDoesNotWriteNativeCodexConfig(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
 	t.Setenv("USERPROFILE", tempHome)
@@ -561,8 +472,8 @@ func TestBuildRemoteLaunchSpecWriteNativeCreatesCodexConfig(t *testing.T) {
 	if _, err := app.buildRemoteLaunchSpec("codex", cfg, false, false, "", projectDir, false, "", persistNativeToolConfig); err != nil {
 		t.Fatalf("buildRemoteLaunchSpec write-native error = %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(tempHome, ".codex", "config.toml")); err != nil {
-		t.Fatalf("launch path should write ~/.codex/config.toml: %v", err)
+	if _, err := os.Stat(filepath.Join(tempHome, ".codex", "config.toml")); !os.IsNotExist(err) {
+		t.Fatalf("launch spec must not write ~/.codex/config.toml, stat err = %v", err)
 	}
 }
 

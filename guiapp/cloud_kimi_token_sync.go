@@ -95,8 +95,7 @@ func (a *App) syncCloudKimiToken() {
 	if a == nil {
 		return
 	}
-	data := a.GetMaclawLLMProviders()
-	provider, ok := findKimiCodeProvider(data.Providers)
+	provider, ok := findKimiCodeProvider(a.localMaclawLLMProviders())
 	if !ok || strings.TrimSpace(provider.RefreshToken) == "" {
 		// No managed login (or it was removed): any earlier delivery issue is
 		// moot, and nothing should be pushed.
@@ -135,7 +134,7 @@ func (a *App) syncCloudKimiToken() {
 		}
 	}
 	// Re-read: the refresh may have rotated and persisted a new pair.
-	data = a.GetMaclawLLMProviders()
+	data := a.GetMaclawLLMProviders()
 	provider, ok = findKimiCodeProvider(data.Providers)
 	if !ok {
 		noteCloudKimiSyncIssue("Kimi Code provider disappeared")

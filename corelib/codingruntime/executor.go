@@ -331,17 +331,26 @@ func (r Runner) RunWithContinuation(ctx context.Context, task Task, policy Polic
 		}
 		return updated, currentAttempt, nil
 	}
+	// A newer attempt or an explicit cancellation owns the task. This
+	// executor's return must not overwrite either. An interrupt of THIS
+	// attempt while its executor is still on the stack does not: the sweep
+	// closed the row out from under the writer, and the writer's result is
+	// the outcome.
+	adoptInterrupted := false
 	if currentAttempt.Status != TaskRunning {
-		// A host executor may finish after an explicit cancellation, lease
-		// sweep, or another terminal transition has already closed this
-		// Attempt. Never let that late result overwrite task state (especially
-		// a newer recovery Attempt); persist only a bounded audit fact.
-		_, _ = r.Store.RecordStaleCallback(attempt.AttemptID, staleCallbackDigest(result), r.now())
-		updated, err := r.Store.GetTask(created.TaskID)
-		if err != nil {
-			return created, currentAttempt, err
+		discard, discardErr := r.discardClosedAttempt(created.TaskID, currentAttempt)
+		if discardErr != nil {
+			return created, currentAttempt, discardErr
 		}
-		return updated, currentAttempt, ErrStaleAttempt
+		if discard {
+			_, _ = r.Store.RecordStaleCallback(attempt.AttemptID, staleCallbackDigest(result), r.now())
+			updated, err := r.Store.GetTask(created.TaskID)
+			if err != nil {
+				return created, currentAttempt, err
+			}
+			return updated, currentAttempt, ErrStaleAttempt
+		}
+		adoptInterrupted = true
 	}
 	if ctx != nil && ctx.Err() != nil {
 		result = ExecutionResult{
@@ -431,12 +440,28 @@ func (r Runner) RunWithContinuation(ctx context.Context, task Task, policy Polic
 	if terminalDigest == "" {
 		terminalDigest = string(result.Status)
 	}
+	// AppendEvent only accepts an attempt that is still running. An adopt
+	// writes its own terminal event inside the settle, after that write lands.
 	_, _ = r.Store.AppendEvent(attempt.AttemptID, r.LeaseOwner, "attempt_terminal_"+string(result.Status), terminalDigest, r.now())
-	finished, err := r.Store.FinishAttempt(attempt.AttemptID, r.LeaseOwner, FinishInput{
+	finishInput := FinishInput{
 		Status: result.Status, SideEffectState: result.SideEffectState, WorkspaceAfter: result.WorkspaceAfter,
 		ErrorCode: result.ErrorCode, ErrorSummary: result.ErrorSummary,
 		ExpectedVersion: attempt.Version, EvidenceDigest: completionEvidenceDigest(result),
-	}, r.now())
+	}
+	var finished *Attempt
+	if adoptInterrupted {
+		finished, err = r.Store.SettleWriterAttempt(attempt.AttemptID, r.LeaseOwner, finishInput, r.now())
+		if errors.Is(err, ErrStaleAttempt) {
+			_, _ = r.Store.RecordStaleCallback(attempt.AttemptID, staleCallbackDigest(result), r.now())
+			updated, getErr := r.Store.GetTask(created.TaskID)
+			if getErr != nil {
+				return created, currentAttempt, getErr
+			}
+			return updated, currentAttempt, ErrStaleAttempt
+		}
+	} else {
+		finished, err = r.Store.FinishAttempt(attempt.AttemptID, r.LeaseOwner, finishInput, r.now())
+	}
 	if err != nil {
 		return created, attempt, err
 	}
@@ -621,6 +646,26 @@ func leaseDeathTime(leaseUntil, now time.Time) time.Time {
 		return now
 	}
 	return leaseUntil
+}
+
+// discardClosedAttempt reports whether a finished executor must not write.
+// Cancellation and a newer attempt own the task. An interrupt of this same
+// attempt, while this process is still inside its executor, does not: the
+// writer's result is still the outcome.
+func (r Runner) discardClosedAttempt(taskID string, current *Attempt) (bool, error) {
+	if current == nil || current.Status != TaskInterrupted || !localWriterLive(current.AttemptID) {
+		return true, nil
+	}
+	attempts, err := r.Store.ListAttempts(taskID)
+	if err != nil {
+		return false, err
+	}
+	for _, other := range attempts {
+		if other != nil && other.AttemptNo > current.AttemptNo {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // keepAttemptLease renews the admission lease until stop is called. The

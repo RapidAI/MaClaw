@@ -27,6 +27,11 @@ const (
 	CommitmentWaitWorkerOffline = "worker_offline"
 	CommitmentWaitResource      = "resource"
 	CommitmentWaitManualReview  = "manual_review"
+	// CommitmentWaitRecheck is the wait of a duty that is parked on a
+	// machine condition: the machine may come back on its own, so the duty
+	// checks itself and continues, instead of waiting for the person's
+	// words.
+	CommitmentWaitRecheck = "recheck"
 
 	// commitmentNextActionAwaitingExecution is the line a duty carries before
 	// its first projection. It names no wait, so it must not survive on a row
@@ -939,6 +944,53 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 	return tx.Commit()
 }
 
+// SetCommitmentWait moves a parked duty to another wait.
+//
+// The wait reason names who the duty is waiting for. A duty parked on a
+// machine waits for the machine, and a machine can be checked without the
+// person; a duty parked on a person waits for their words. The two must not
+// be confused: a duty that waits for a machine but is filed as a person
+// wait can only be woken by a human message (2026-12-13: the Mac mini
+// training sat on 「waiting for your answer」 while the machine it needed
+// came back on its own and nobody looked).
+func (s *SQLiteStore) SetCommitmentWait(ctx context.Context, commitmentID string, epoch int, wait, nextAction, question string) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question=?,updated_at=? WHERE id=? AND execution_epoch=?`,
+			CommitmentStatusWaiting, wait, nextAction, strings.TrimSpace(question), time.Now().UTC().Unix(), commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleCommitmentEpoch
+		}
+		return nil
+	})
+}
+
+// SetCommitmentOpenQuestion records the question a commitment is waiting on.
+//
+// The question is the one thing the decision model cannot invent. Without it
+// the classifier reads only "waiting for your answer" and has to guess what
+// the answer is for, so a reply to that question looks like a new job
+// (2026-12-13: the person answered 「已经在电脑 前面了」 and got a task
+// named after their own answer while the duty they answered waited).
+//
+// The write is epoch-fenced like every other projection write: a stale
+// executor must not put its question on a duty another attempt took over.
+func (s *SQLiteStore) SetCommitmentOpenQuestion(ctx context.Context, commitmentID string, epoch int, question string) error {
+	question = strings.TrimSpace(question)
+	return withSQLiteBusyRetry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET open_question=? WHERE id=? AND execution_epoch=?`, question, commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleCommitmentEpoch
+		}
+		return nil
+	})
+}
+
 func commitmentProjectionForRunOutcome(outcome, taskOutcome string) (status, wait, health, closeReason string) {
 	switch strings.TrimSpace(outcome) {
 	case string(RunStatusSucceeded):
@@ -985,6 +1037,8 @@ func commitmentNextActionForProjection(status, wait string) string {
 		switch strings.TrimSpace(wait) {
 		case CommitmentWaitUserInput:
 			return "waiting for your answer"
+		case CommitmentWaitRecheck:
+			return "waiting for the machine to come back"
 		case CommitmentWaitManualReview:
 			return "waiting for manual review"
 		case CommitmentWaitUserPause:
@@ -2024,6 +2078,20 @@ func (s *SQLiteStore) ListCommitmentEvents(ctx context.Context, commitmentID str
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// CountCommitmentEvents counts the events of one type on a duty.
+//
+// The count is durable state: a duty that parked on a machine condition has
+// to remember how many times it already checked, or every cycle starts the
+// countdown again and the duty checks itself forever.
+func (s *SQLiteStore) CountCommitmentEvents(ctx context.Context, commitmentID, typ string) (int, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type=?`, strings.TrimSpace(commitmentID), strings.TrimSpace(typ)).Scan(&n)
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
 }
 
 func (s *SQLiteStore) ListCommitmentsForUser(ctx context.Context, tenantID, userID string, limit int) ([]Commitment, error) {

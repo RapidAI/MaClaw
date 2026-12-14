@@ -1,10 +1,12 @@
 package guiapp
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/localrelay"
 	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
@@ -119,5 +121,54 @@ func TestTheLegacyDialogCanGoBackToAsk(t *testing.T) {
 	}
 	if got.Permission != localrelay.PermissionAsk {
 		t.Fatalf("the legacy permission is still %q", got.Permission)
+	}
+}
+
+func TestLocalRelaySettingsCacheIgnoresCallerEditsAndSeesAnExternalRewrite(t *testing.T) {
+	withLocalRelayDataDir(t)
+	localRelaySettingsMu.Lock()
+	s := loadLocalRelaySettingsLocked()
+	s.FilesEnabled = true
+	s.Approved = []string{"kept"}
+	s.Callers = map[string]localrelay.CallerAccess{
+		string(localrelay.CallerMBot): {Files: localrelay.AccessModeAsk, Network: localrelay.AccessModeAsk},
+	}
+	err := saveLocalRelaySettingsLocked(s)
+	localRelaySettingsMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := loadLocalRelaySettings()
+	got.Approved = append(got.Approved, "mutated")
+	got.Callers[string(localrelay.CallerMBot)] = localrelay.CallerAccess{Files: localrelay.AccessModeFull}
+	again := loadLocalRelaySettings()
+	if len(again.Approved) != 1 || again.Approved[0] != "kept" {
+		t.Fatalf("approval cache changed: %+v", again.Approved)
+	}
+	if again.FileAccess(string(localrelay.CallerMBot)) != localrelay.AccessModeAsk {
+		t.Fatalf("caller cache changed: %q", again.FileAccess(string(localrelay.CallerMBot)))
+	}
+	body := []byte(`{"files_enabled":false,"approved":["from-disk"],"permission":"ask"}`)
+	if err := os.WriteFile(localRelaySettingsPath(), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	external := loadLocalRelaySettings()
+	if len(external.Approved) != 1 || external.Approved[0] != "from-disk" || external.FilesEnabled {
+		t.Fatalf("external rewrite was not read: %+v", external)
+	}
+}
+
+func TestLocalRelayRetryWaitSitsAtTheCapWhenHubIsNotConfigured(t *testing.T) {
+	wait, failures := localRelayRetryWait(&localRelayDialError{err: fmt.Errorf("Hub URL not configured"), unconfigured: true}, 4, time.Now())
+	if wait != 32*time.Second || failures != 0 {
+		t.Fatalf("unconfigured wait=%s failures=%d", wait, failures)
+	}
+	wait, failures = localRelayRetryWait(&localRelayDialError{status: 404, err: fmt.Errorf("missing")}, 3, time.Now())
+	if wait != 10*time.Minute || failures != 3 {
+		t.Fatalf("missing route wait=%s failures=%d", wait, failures)
+	}
+	wait, failures = localRelayRetryWait(fmt.Errorf("dial tcp: connection refused"), 0, time.Now())
+	if wait != 2*time.Second || failures != 1 {
+		t.Fatalf("dial wait=%s failures=%d", wait, failures)
 	}
 }

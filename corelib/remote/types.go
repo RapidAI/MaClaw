@@ -213,19 +213,8 @@ type ImageTransferMessage struct {
 	Timestamp int64  `json:"timestamp"`
 }
 
-// ExecutionMode 描述提供商的启动模式。
-type ExecutionMode string
-
-const (
-	ExecModePTY         ExecutionMode = "pty"
-	ExecModeSDK         ExecutionMode = "sdk"
-	ExecModeCodexSDK    ExecutionMode = "codex-sdk"
-	ExecModeIFlowSDK    ExecutionMode = "iflow-sdk"
-	ExecModeOpenCodeSDK ExecutionMode = "opencode-sdk"
-	ExecModeKiloSDK     ExecutionMode = "kilo-sdk"
-)
-
 // ExecutionHandle 表示一个正在运行的远程执行实例。
+// SSH 通道仍实现这组方法；GUI 不再用它拉起外部编程 CLI。
 type ExecutionHandle interface {
 	PID() int
 	Write(data []byte) error
@@ -234,18 +223,6 @@ type ExecutionHandle interface {
 	Output() <-chan []byte
 	Exit() <-chan PTYExit
 	Close() error
-}
-
-// ExecutionStrategy 描述远程命令的启动和托管方式。
-type ExecutionStrategy interface {
-	Start(cmd CommandSpec) (ExecutionHandle, error)
-}
-
-// ProviderAdapter 描述一个托管 CLI 提供商的启动和控制方式。
-type ProviderAdapter interface {
-	ProviderName() string
-	BuildCommand(spec LaunchSpec) (CommandSpec, error)
-	ExecutionMode() ExecutionMode
 }
 
 // WorkspaceMode 描述工作区模式。

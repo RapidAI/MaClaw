@@ -1,7 +1,6 @@
 package acpagent
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
@@ -48,7 +46,7 @@ func DiscoverModeB() (ModeBEndpoint, bool) {
 	if json.Unmarshal(raw, &ep) != nil || ep.Port <= 0 {
 		return ModeBEndpoint{}, false
 	}
-	// Stale discovery after GUI crash: clear files so tools don't keep reporting
+	// Stale discovery after GUI crash: clear files so tools keep reporting
 	// a dead Mode B endpoint, and refuse so the bridge fails/falls back cleanly.
 	if ep.PID > 0 && !processAlive(ep.PID) {
 		_ = os.Remove(filepath.Join(dir, "endpoint.json"))
@@ -81,22 +79,17 @@ func DiscoverModeB() (ModeBEndpoint, bool) {
 type ReverseRequestHandler func(req Request) (result any, rpcErr *RPCError)
 
 // ModeBClient is a thin ACP client over TCP NDJSON for GUI Mode B.
+//
+// Only the discovery record and the token-authenticated handshake are Mode B
+// specific; the protocol itself lives in the shared Client so the stdio and
+// TCP transports cannot drift apart.
 type ModeBClient struct {
-	ep      ModeBEndpoint
-	conn    net.Conn
-	rw      *bufio.Reader
-	writeMu sync.Mutex
-	nextID  atomic.Int64
-	// pending responses by id string (client→agent calls)
-	pendingMu sync.Mutex
-	pending   map[string]chan json.RawMessage
-	// notifications fan-out
-	onUpdate func(SessionUpdateParams)
-	// reverse: agent→client requests (permission, etc.)
-	onReverse ReverseRequestHandler
-	closed    atomic.Bool
+	*Client
+	ep   ModeBEndpoint
+	conn net.Conn
 }
 
+// DialModeB connects to a GUI-hosted ACP endpoint and performs the handshake.
 func DialModeB(ctx context.Context, ep ModeBEndpoint) (*ModeBClient, error) {
 	if strings.TrimSpace(ep.Host) == "" {
 		ep.Host = "127.0.0.1"
@@ -113,13 +106,9 @@ func DialModeB(ctx context.Context, ep ModeBEndpoint) (*ModeBClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	cli := &ModeBClient{
-		ep:      ep,
-		conn:    c,
-		rw:      bufio.NewReaderSize(c, 1024*1024),
-		pending: map[string]chan json.RawMessage{},
-	}
-	go cli.readLoop()
+	client := NewClient(c, c)
+	client.SetCloser(c)
+	cli := &ModeBClient{Client: client, ep: ep, conn: c}
 	// initialize + auth
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -129,243 +118,20 @@ func DialModeB(ctx context.Context, ep ModeBEndpoint) (*ModeBClient, error) {
 		"authToken":       ep.Token,
 	})
 	if err != nil {
-		cli.closed.Store(true)
-		_ = c.Close()
+		_ = client.Close()
 		return nil, fmt.Errorf("mode-b initialize: %w", err)
 	}
 	return cli, nil
 }
 
-func (c *ModeBClient) SetUpdateHandler(fn func(SessionUpdateParams)) {
-	c.onUpdate = fn
+// Endpoint returns the discovery record this client was dialed with.
+func (c *ModeBClient) Endpoint() ModeBEndpoint {
+	return c.ep
 }
 
-// SetReverseHandler handles agent-initiated requests (session/request_permission).
-func (c *ModeBClient) SetReverseHandler(fn ReverseRequestHandler) {
-	c.onReverse = fn
-}
-
-func (c *ModeBClient) Close() error {
-	if c.closed.Swap(true) {
-		return nil
-	}
-	return c.conn.Close()
-}
-
+// SessionNew opens a session rooted at cwd (Mode B has no MCP servers).
 func (c *ModeBClient) SessionNew(ctx context.Context, cwd string) (string, error) {
-	raw, err := c.call(ctx, "session/new", map[string]any{"cwd": cwd})
-	if err != nil {
-		return "", err
-	}
-	var res SessionNewResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", err
-	}
-	return res.SessionID, nil
-}
-
-func (c *ModeBClient) SessionPrompt(ctx context.Context, sessionID string, prompt []ContentBlock) (string, error) {
-	raw, err := c.call(ctx, "session/prompt", map[string]any{
-		"sessionId": sessionID,
-		"prompt":    prompt,
-	})
-	if err != nil {
-		return "", err
-	}
-	var res SessionPromptResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return "", err
-	}
-	return res.StopReason, nil
-}
-
-func (c *ModeBClient) SessionCancel(sessionID string) error {
-	return c.notify("session/cancel", map[string]any{"sessionId": sessionID})
-}
-
-// SessionSteer forwards a guide-launch injection to the GUI host: the running
-// agent loop drains the text between iterations without cancelling the turn.
-func (c *ModeBClient) SessionSteer(ctx context.Context, sessionID string, text string) (bool, error) {
-	raw, err := c.call(ctx, "session/steer", map[string]any{"sessionId": sessionID, "text": text})
-	if err != nil {
-		return false, err
-	}
-	var res SessionSteerResult
-	if err := json.Unmarshal(raw, &res); err != nil {
-		return false, err
-	}
-	return res.Accepted, nil
-}
-
-// Call forwards an arbitrary JSON-RPC method to the Mode B host (e.g. maclaw/*).
-func (c *ModeBClient) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	return c.call(ctx, method, params)
-}
-
-func (c *ModeBClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	id := c.nextID.Add(1)
-	idRaw, _ := json.Marshal(id)
-	ch := make(chan json.RawMessage, 1)
-	c.pendingMu.Lock()
-	c.pending[string(idRaw)] = ch
-	c.pendingMu.Unlock()
-	defer func() {
-		c.pendingMu.Lock()
-		delete(c.pending, string(idRaw))
-		c.pendingMu.Unlock()
-	}()
-
-	msg := map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"method":  method,
-		"params":  params,
-	}
-	if err := c.write(msg); err != nil {
-		return nil, err
-	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case raw := <-ch:
-		var wrap map[string]json.RawMessage
-		if json.Unmarshal(raw, &wrap) == nil {
-			if errRaw, ok := wrap["__rpc_error__"]; ok {
-				var re RPCError
-				if json.Unmarshal(errRaw, &re) == nil && re.Message != "" {
-					return nil, fmt.Errorf("%s", re.Message)
-				}
-				return nil, fmt.Errorf("rpc error: %s", string(errRaw))
-			}
-		}
-		return raw, nil
-	}
-}
-
-func (c *ModeBClient) notify(method string, params any) error {
-	return c.write(map[string]any{
-		"jsonrpc": "2.0",
-		"method":  method,
-		"params":  params,
-	})
-}
-
-func (c *ModeBClient) write(v any) error {
-	if c.closed.Load() {
-		return fmt.Errorf("mode-b connection closed")
-	}
-	line, err := encodeLine(v)
-	if err != nil {
-		return err
-	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_, err = c.conn.Write(line)
-	return err
-}
-
-func (c *ModeBClient) writeResponse(id json.RawMessage, result any, rpcErr *RPCError) error {
-	resp := Response{
-		JSONRPC: "2.0",
-		ID:      id,
-		Result:  result,
-		Error:   rpcErr,
-	}
-	if rpcErr != nil {
-		resp.Result = nil
-	}
-	return c.write(resp)
-}
-
-func (c *ModeBClient) readLoop() {
-	defer func() {
-		// Unblock any waiters when the connection dies.
-		c.pendingMu.Lock()
-		for key, ch := range c.pending {
-			select {
-			case ch <- json.RawMessage(`{"__rpc_error__":{"code":-32000,"message":"connection closed"}}`):
-			default:
-			}
-			delete(c.pending, key)
-		}
-		c.pendingMu.Unlock()
-		c.closed.Store(true)
-	}()
-	for {
-		line, err := c.rw.ReadBytes('\n')
-		if err != nil {
-			return
-		}
-		for len(line) > 0 && (line[len(line)-1] == '\n' || line[len(line)-1] == '\r') {
-			line = line[:len(line)-1]
-		}
-		if len(line) == 0 {
-			continue
-		}
-		var envelope map[string]json.RawMessage
-		if json.Unmarshal(line, &envelope) != nil {
-			continue
-		}
-		if methodRaw, ok := envelope["method"]; ok {
-			var method string
-			_ = json.Unmarshal(methodRaw, &method)
-			idRaw, hasID := envelope["id"]
-			// Agent → client reverse request (has method + id).
-			// session/update is a notification (no id); if a peer mis-sends id, still fan-out update.
-			if method == "session/update" {
-				if c.onUpdate != nil {
-					var params SessionUpdateParams
-					if p, ok := envelope["params"]; ok {
-						_ = json.Unmarshal(p, &params)
-						c.onUpdate(params)
-					}
-				}
-				continue
-			}
-			if hasID && hasRequestID(idRaw) && c.onReverse != nil && method != "" {
-				req := Request{
-					JSONRPC: "2.0",
-					ID:      idRaw,
-					Method:  method,
-				}
-				if p, ok := envelope["params"]; ok {
-					req.Params = p
-				}
-				go func(r Request) {
-					result, rpcErr := c.onReverse(r)
-					_ = c.writeResponse(r.ID, result, rpcErr)
-				}(req)
-				continue
-			}
-			continue
-		}
-		if idRaw, ok := envelope["id"]; ok {
-			key := string(idRaw)
-			c.pendingMu.Lock()
-			ch := c.pending[key]
-			c.pendingMu.Unlock()
-			if ch == nil {
-				continue
-			}
-			if errRaw, ok := envelope["error"]; ok && len(errRaw) > 0 && string(errRaw) != "null" {
-				// Encode error for call() to unwrap.
-				wrapped, _ := json.Marshal(map[string]json.RawMessage{"__rpc_error__": errRaw})
-				select {
-				case ch <- wrapped:
-				default:
-				}
-				continue
-			}
-			result := json.RawMessage(`{}`)
-			if r, ok := envelope["result"]; ok {
-				result = r
-			}
-			select {
-			case ch <- result:
-			default:
-			}
-		}
-	}
+	return c.Client.SessionNew(ctx, cwd, nil)
 }
 
 // ServeStdioModeBProxy runs ACP stdio agent that proxies to GUI Mode B TCP.

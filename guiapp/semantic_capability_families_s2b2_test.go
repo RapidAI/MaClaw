@@ -68,6 +68,11 @@ func TestSemanticS2b2FamiliesAreManagedAndMapToGovernedNeeds(t *testing.T) {
 			// ceiling of the same capability. The archetype bundle may add
 			// further optional offers on top.
 			bundled := make(map[tool.CapabilityID]bool)
+			for _, template := range imSemanticIntentRuleSet[tc.label] {
+				if !template.Required {
+					bundled[template.Capability] = true
+				}
+			}
 			for _, companion := range semanticArchetypeBundles[tc.label] {
 				for _, template := range imSemanticIntentRuleSet[companion] {
 					if !strings.HasPrefix(string(template.Capability), "artifact.deliver.") {
@@ -270,11 +275,12 @@ func TestSemanticS2b2BuiltinCatalogAnnotations(t *testing.T) {
 	assertProvision(t, "open", tool.CapabilitySystemLaunchLocal, tool.EffectSensitive)
 	assertProvision(t, "download_file", tool.CapabilityArtifactAcquireRemote, tool.EffectSensitive)
 	for _, name := range []string{
-		"manage_config", "switch_llm_provider", "set_max_iterations", "manage_user_model",
+		"manage_config", "switch_llm_provider", "set_max_iterations",
 		"get_config", "update_config", "batch_update_config", "list_config_schema", "export_config", "import_config",
 	} {
 		assertProvision(t, name, tool.CapabilityConfigManageSelf, tool.EffectSensitive)
 	}
+	assertProvision(t, "manage_user_model", tool.CapabilityProfileManageUser, tool.EffectSensitive)
 	assertProvision(t, "memory", tool.CapabilityMemoryManageAgent, tool.EffectSensitive)
 	assertProvision(t, "task", tool.CapabilityTaskTrackLocal, tool.EffectSensitive)
 	assertProvision(t, "schedule_administer", tool.CapabilityScheduleAdministerLocal, tool.EffectLocalMutation)
@@ -373,7 +379,7 @@ func TestSemanticS2b2PolicyAdapterNewFamilies(t *testing.T) {
 		tool.CapabilitySystemLaunchLocal, tool.CapabilityMemoryManageAgent, tool.CapabilityMessageSendIM,
 	}
 	docOnlyDenied := []tool.CapabilityID{
-		tool.CapabilityArtifactAcquireRemote, tool.CapabilityConfigManageSelf,
+		tool.CapabilityArtifactAcquireRemote, tool.CapabilityConfigManageSelf, tool.CapabilityProfileManageUser,
 		tool.CapabilityTaskTrackLocal, tool.CapabilityGoalManageLongRunning,
 		tool.CapabilityTemplateManageSession, tool.CapabilitySessionManageCoding,
 		tool.CapabilityAgentDelegateSubtask, tool.CapabilityKnowledgeAdminMaintenance,

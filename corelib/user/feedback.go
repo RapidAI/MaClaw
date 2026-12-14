@@ -66,6 +66,9 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 	if value == "" {
 		return fmt.Errorf("feedback signal %s needs a value", signal)
 	}
+	// 归一（§19.44）：回流这条路的取值也按维度种类归一 —— 回流与采集写的是
+	// 同一个维度，两条路写出来的取值必须是同一个拼法。
+	value = normalizeProfileValue(canonical, value)
 	evidence := Evidence{
 		Observation: fmt.Sprintf("feedback %s: %s", signal, value),
 		Timestamp:   time.Now(),
@@ -101,9 +104,39 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 			// Values 是空的。直接拿 dim.Values 合并的话，那份 Value 就被丢掉
 			// —— 用户以前说的那条当场没了（UpdateDimension / MergeDimension
 			// 上都已经绕开这个坑，回流这条路以前漏了）。
-			dim.Values = sortValues(mergeValues(dimensionValueSet(*dim), value))
+			existing := dimensionValueSet(*dim)
+			// 一条取值就是一条（§19.72）：回流这条路的取值也按同一把尺子拆开
+			// —— 与采集、纠正、合并同一套判据（§19.65 定的「同一维度一个判据」）。
+			// 取值级时刻（§19.76）：回流确认了这条取值还成立 —— 它的
+			// 时刻跟维度级时间戳一起刷新。
+			now := time.Now()
+			for _, part := range splitProfileValue(canonical, value) {
+				if index, conflict := exclusiveConflict(existing, part, meta.ExclusiveGroups); conflict {
+					// 互斥的那一档撞上了：换结论 + 降置信度（§19.65）。
+					//
+					// 这一条以前漏了：回流这条路只并集、不认互斥分组，而采集
+					// （UpdateDimension）与合并（MergeDimension）两处都认。于是同一
+					// 维度有三个写法、两种判据 —— 同一条信号从采集那条路进来会换
+					// 结论，从回流这条路进来却把两档同时留着。
+					//
+					// **整档一起换**（§19.64）：「上午」与「早上」是同一档，两个都在。
+					// 只换掉一个的话，剩下的那个与新值仍然打架 —— 画像里就还是有
+					// 两档作息。
+					tier := exclusiveGroupIndex(existing[index], meta.ExclusiveGroups)
+					existing = sortValues(append(dropExclusiveTier(existing, tier, meta.ExclusiveGroups), part))
+					dim.noteValueUpdated(part, now)
+					dim.Confidence = dim.Confidence * 0.5
+				} else {
+					// 补充：并入取值集合，置信度往上走一点。
+					existing = sortValues(mergeValues(existing, part))
+					dim.noteValueUpdated(matchingStoredValue(existing, part), now)
+					dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+				}
+			}
+			dim.Values = existing
 			dim.Value = primaryValue(dim.Values)
-			dim.Confidence = dim.Confidence + FeedbackConfidenceGain
+			dim.pruneValueUpdatedAt(dim.Values)
+			clearValueTombstones(canonical, dim, dim.Values)
 		} else {
 			// 单值维度：值只有一个，新旧不同就是**矛盾**，不是「补充」。
 			//
@@ -125,6 +158,20 @@ func (m *Model) RecordFeedback(signal FeedbackSignal, dimension string, value st
 				dim.Confidence = dim.Confidence * 0.5
 			}
 		}
+		// 重新有值的写入要**撤掉删除标记与过期标记**：
+		//
+		//   - 删除标记（§4.5）：「有值」与「删过」**互斥** —— 用户删过这一
+		//     维，后来又有了新值，那条删除记录就不该再带着（不然跨端会把
+		//     这条值当「已删除」丢掉：用户刚产生的反馈跨端静默失效）。
+		//   - 过期标记（§15.3）：这一维刚有了新证据，不再是过期那条 ——
+		//     不撤的话，过期维度上的回流值永远不进提示词，而且**取决于
+		//     进程重启过没有**（重启时 ExpireStale 写下标记，没重启时
+		//     标记还是空的）。
+		//
+		// UpdateDimension 与 CorrectDimension 每次写入都做这两件事，
+		// 回流这条路以前一件都没做（§19.69）。
+		dim.ClearedAt = nil
+		dim.ExpiredAt = nil
 	} else {
 		// 跳过不改值，但证据照样多了一条：置信度 +0.1（D15）。
 		dim.Confidence = dim.Confidence + FeedbackConfidenceGain

@@ -27,6 +27,14 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 	if text == "" {
 		return // nothing for the person: a quiet finish stays quiet
 	}
+	// Belt-and-suspenders for the readmit path (no xdel- client key): a run
+	// that belongs to a delegate is the router's business, not this bot's
+	// human chat. Settle the admit quietly instead of arming the 2-minute say.
+	if s.desktopRunBelongsToDelegate(tenantID, userID, botID, runID) {
+		traceBot(botID, "result_skip", nil, "run", runID, "reason", "delegated")
+		_ = s.AckDesktopTask(context.Background(), tenantID, userID, botID, runID)
+		return
+	}
 	// A say carries text only. The result's pictures and files stay with
 	// the run (papers 11-11 22:12: Bot 2's reply said 「两个文件都附在这条消息里」
 	// but the said copy had no snake.html / screenshots, and the ack then
@@ -81,6 +89,24 @@ func (s *Service) sayUnfetchedResultLater(tenantID, userID, botID, runID string,
 			_ = s.AckDesktopTask(ctx, tenantID, userID, botID, runID)
 		}
 	}()
+}
+
+// desktopRunBelongsToDelegate reports that this run was started for a
+// delegate note. Those runs report to the router; they must not be said
+// into the worker's human conversation.
+func (s *Service) desktopRunBelongsToDelegate(tenantID, userID, botID, runID string) bool {
+	if s == nil || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return false
+	}
+	return delegateForRun(rec.CrossNotes, userID, botID, runID) != ""
 }
 
 // desktopResultUnfetched: the run's admit is still here and not acked.

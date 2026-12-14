@@ -5,7 +5,7 @@
 - All four binaries (maclaw-gui, maclawsrv, desktopd, maclaw-hub) carry
   `-X main.serviceVersion/serviceCommit/serviceBuiltAt` ldflags, fed from the
   repo `build_number` (the same number the GUI uses as the 4th part of its
-  `8.6.0.<n>` release version). Never invent per-deploy date/label versions —
+  `8.7.0.<n>` release version). Never invent per-deploy date/label versions —
   the comparison logic relies on the shared monotonic build number.
 - Services report their version: hub `GET /version` + `GET /api/version` and
   the `hub_version` field in machine.hello/heartbeat acks; maclawsrv
@@ -210,6 +210,23 @@
 - Main-window shutdown retires the companion automatically because both windows
   share one process. The retired `maclaw-lock-file-companion` lock is still cleaned
   up on upgrade so a stale file cannot block an old launch.
+- Opening the companion from the workbench (the 伴读 icon → `ShowFileCompanion`)
+  hands the screen to it: `hideMainWindowForFileCompanion` hides the main window
+  and arms `companionHidMainWindow`; dismissing the companion calls
+  `revealMainWindowAfterFileCompanion` once and gives the workbench back. The × is
+  a runtime hide, not a close (`HideOnClose`), so the restore listens to
+  `WindowClosing` (Alt+F4/native close) and to `WindowHide` — the latter is
+  skipped on macOS: it derives `WindowHide` from occlusion state, and a companion
+  merely covered by another app must not pop the workbench over it. The one-shot
+  flag makes the paired signals (close request, then hide) idempotent. A
+  companion-only launch never arms it (`mainWindowHidden` is already set), so
+  dismissing that companion keeps the main window pending. Any explicit
+  `revealMainWindow` (tray, pet, second instance) disarms the takeover: a visible
+  workbench is no longer a displaced one, so a later companion dismissal cannot
+  override that show/hide choice. `revealMainWindow`
+  carries the `UpdateTrayVisibility(true)` counterpart to `hideMainWindow`'s
+  false — without it `IsMainWindowVisible` stays false after a restore and later
+  notifications degrade to tray balloons.
 - The companion window is the SAME bundle as the main window; only the shell
   decides which one renders. `fileCompanionBootMiddleware` injects
   `window.__MACLAW_FILE_COMPANION__=true` into the companion window's
@@ -235,6 +252,15 @@
 
 ## Known test quirks
 
+- **`repairMergedTaskIdentityEntries(store)` takes the store as an argument on
+  purpose — do not "simplify" it back to reading `a.memoryStore`.** The
+  data-dir change path retires the old store and sets `a.memoryStore = nil`;
+  the old code read that field twice (nil-check, then `List`), and the retire
+  landed between the two reads, so the whole process died on a nil pointer
+  dereference. Reading a mutable field twice is a data race even when each
+  read is individually guarded. `repairMergedTaskIdentityEntriesHook` is the
+  test seam that pins that exact interleaving
+  (`guiapp/app_project_search_test.go`).
 - A full `go test ./MaClawSrv` on Windows is a clean baseline as of
   2026-12-11 (0 failures). The tests that used to fail here were fixed at
   their root rather than skipped: the checkout prompt contract
@@ -450,6 +476,32 @@
   `pkg/application/webview_window_windows_corners.go`. guiapp passes 8 on
   Win10 / 0 on Win11 via `framelessCornerRadiusForPlatform` (platform_*.go);
   the main window and the file companion are both wired.
+- **A region-clipped window MUST be `WS_EX_LAYERED`** (`framelessWindowExStyle`
+  in `webview_window_windows.go` adds the style whenever the corner clip is
+  active — frameless, solid background and `FramelessCornerRadius > 0`).
+  SetWindowRgn removes the rounded corners from the window and nobody paints
+  the removed area: the host's WM_ERASEBKGND fill is clipped by the same
+  region and DWM clips the WebView2 surface to it too. On an opaque window
+  that leaves an unwritten hole in the redirection surface, which DWM
+  composites as **solid black** — the "black blocks" in the four corners of
+  the Windows 10 shell (reported 2026-12-12; measured as #000000 and matched
+  against the user's screenshot). A layered window is composited with alpha and
+  the pixels excluded by the region are not part of the window's output at
+  all, so the hole stays transparent and the desktop shows through the rounded
+  corners, matching native Windows 11 rounding. After every SetWindowRgn the
+  layered attributes are refreshed (`refreshLayeredShape`) so the layered
+  hit-test region follows the new shape. Do NOT drop the layer style: the
+  symptom returns as black corner blocks; `MACLAW_WIN10_ROUNDED_CORNERS=off`
+  (square corners) is the fallback.
+- **What was measured, and what was not** (2026-12-12): the opaque behaviour
+  was confirmed by pixel analysis of a minimal WebView2 shell (the cut-out
+  renders as #000000), and the per-descendant regions were confirmed to be a
+  no-op for the rendered result. The layered variant was verified at the API
+  level only — `WS_EX_LAYERED` set, region intact, WebView2 content still
+  rendering — because its per-pixel transparency cannot be captured locally:
+  a screen capture from an RDP session reflects the *console* session, and
+  `PrintWindow` flattens alpha. The final visual check (rounded corners show
+  the desktop, not black) therefore has to happen on a Win10 desktop session.
 - The clip is applied to the host hwnd AND every descendant — WebView2's
   rendering lives in a child chain (`Chrome_WidgetWin_0/1`,
   `Chrome_RenderWidgetHostHWND`, `Intermediate D3D Window`), and each window
@@ -463,6 +515,14 @@
   `w32.EnumChildWindows` convenience wrapper in a repeating context: it
   allocates an immutable `syscall.NewCallback` thunk per call and leaks;
   `EnumChildWindowsRaw` with one persistent callback exists for that reason.
+  **Measured correction (2026-12-12):** the per-descendant regions are a
+  **no-op for the rendered result** — DWM clips the whole DirectComposition
+  tree to the *top-level* window's region. Probe results with a minimal
+  WebView2 shell: clipping the descendants only gives square corners and no
+  black; clipping the top-level only gives the same black cut-out as
+  clipping both. The descendant walk is kept so a child that paints itself
+  (windowed-mode controller) cannot spill outside the rounded shape; it is
+  not the mechanism that produces the rounding.
 - Maximised/fullscreen windows drop the region (square corners fill the work
   area), restore re-applies. Minimise keeps the clip untouched.
 - Region corners are hard-edged (no anti-aliasing) — inherent to
@@ -482,6 +542,10 @@
   impossible there — use GetWindowRgn/GetRgnBox on the hwnd chain for
   programmatic verification and ask the user for visual confirmation.
   DPI-aware capture code must set `SetProcessDpiAwarenessContext(-4)` AND
+  A screen capture also reflects the *console* session rather than the RDP
+  session the window lives in, so it can show an unrelated desktop;
+  `PrintWindow` on the window hwnd is the only reliable in-session capture,
+  and it flattens alpha, so it cannot prove per-pixel transparency.
   declare ctypes restype c_void_p for gdi32/user32 handles or every handle
   truncates to 32 bits (BitBlt fails with ERROR_INVALID_HANDLE).
 
@@ -1177,6 +1241,90 @@
 - 测试：`bubaoBoardQuestions.test.ts`（认「删掉」、答复/确认框/真删是同一件、计划
   里定下目标后板面变了也不改主意）、`bubaoWorkbench.test.tsx`（删除走确认框，
   确认后停掉的是那一件）。
+
+## 布宝管理这台电脑上的一切数据 (guiapp + guiapp/frontend)
+
+布宝以前能管的只有「任务」：派活、查状态、停、删。工作台上还有别的东西也归
+它管 —— 配置、Skill、MCP、会话、记忆、知识库、排期。2026-12-14 的截图
+（一个跨两台机器的清理任务挂在新建的事项下、说明里刻意不点名、巡检排期在
+跑、用户连问「完成没」「还没清除?」）正是这个缺口：那一幕里布宝管的每一样
+东西都在别处。
+
+- **一个统一的面，不是每域各造一套**（`guiapp/bubao_data_manage.go`）：
+  - 目录：`BubaoDataCatalog` —— 布宝知道自己能管什么、能做哪几件事。
+  - 读：`BubaoDataRead` —— 读某一件东西的现状。
+  - 写：`BubaoDataWrite` —— 改某一件东西。
+  域：任务 / 排期 / 配置 / Skill / MCP / 会话 / 记忆 / 知识库。
+- **目录是静态的**（`BubaoDataCatalog()` 里的字面量）：目录写在这里，不是
+  现读各域拼出来的 —— 拼出来的话，某域读不出来时目录就少一块，布宝会以为
+  自己管不了那件事。
+- **没登记的动作调不动**（`bubaoDataAction`）：这是这个面唯一的准入规则。
+  写入口只认目录里登记过的动作，布宝不能通过这个面调到目录之外的能力。
+- **要确认的动作没有确认就不做**（`RequiresConfirm` + `Confirm` 字段）：
+  删除/密钥/部署/花钱这四类要人过。**确认是「人」给的，布宝自己填不了** ——
+  布宝替用户省掉的是盯着的功夫，不是安全门。
+- **落到各域既有的后端能力上**（`bubaoDataApply`）：`PatchConfigFields`、
+  `InstallSkill`、`RegisterMCPServer`、`SaveMemory`、`KnowledgeSaveText`、
+  `RenameTask`、`UpdateScheduledTask`… 不另写一份业务逻辑，也不另造一套
+  「布宝专属的删除」—— 布宝改的和用户在面板上改的是同一件事，走的是同一段
+  代码。
+- **配置只认白名单**（落到 `PatchConfigFields`）：布宝带来的键由后端白名单裁决，
+  白名单外的键改不了。
+- **整组生效的字段不能只送一半**：模型那对（服务商 + 模型）和远端目标那组
+  （主机 + 用户 + 端口 + 远程目录）是**一起生效**的东西。半对半错要么被
+  后端当成「清掉」（`SetTaskLLMChoice` 空的那半就是清空这任务钉的模型），
+  要么钉出一个不搭的组合。所以：
+  - **模型那对不补齐**（`bubaoTaskEditPlan`）：只给一头就说清楚还差一个。
+    补齐另一半更坏 —— 模型是配着服务商走的，拿上一个服务商的模型配上新的
+    服务商，钉出来的是个不搭的组合。弹窗那边更直观：换了服务商就把模型
+    清空，让用户重新选一个（`BubaoTaskEditDialog` 的 `setProvider`）。
+  - **远端目标补齐**（从现状补）：主机、用户名、远程目录、端口是各自独立的，
+    补齐不会把两样东西配错 —— 只改端口就只送端口，缺的从现状拿。
+    和现状一模一样就不改：用户把某一栏清空，说的多半是「那一栏别动」。
+- **任务信息能编辑**（`task.edit`，`guiapp/bubao_data_manage_task_edit.go`）：
+  名字（`RenameTask`）、说明、工作目录、模型、远端目标。
+  - 说明改的是**观察名单里的那把尺子**（用户当初交待的那句，结果好坏拿它量），
+    走 `bubaoWatchGoalSet`（`guiapp/bubao_watch.go`）—— `bubaoWatchGoal` 记的是
+    **第一条**要求，改尺子是另一件事。尺子改不了就是没改成：这件活不在布宝的
+    观察名单里就没有尺子可改，这种话要说出来，不能说成「说明改好了」。
+  - 改到一半没改成，要说清楚已经改好了哪几项（`bubaoTaskEditFailure`）。
+- **读回来的是真的**（`task.read` 走 `GetTaskLLMChoice` / `GetRemoteCodingTaskMeta`）：
+  弹窗里显示的那几栏就是这件活现在的样子 —— 模型绑定、远端目标都是从既有
+  后端能力读的，不是空的，也不是猜的。本地任务没有远端目标时整组留空（不摆
+  一个假的端口出来）。
+- **没说的那一半留着原来的**：后端有些更新是**整条覆盖**（记忆的更新把内容、
+  分类、标签一起写；`UpdateManualMemory` 里 `updated.Category = desired.Category`、
+  `updated.Tags = desired.Tags…`），只改内容顺手把分类和标签抹了，是拿没打算
+  改的东西丢了。记忆的更新因此先读回这一条（`bubaoDataMemoryEntry`），没说的
+  那一半沿用原来的。
+- **字段各归各位，别串**（这几处串过，每一个都存成另一种东西）：
+  - Skill 的类型从包内容推（`bubaoSkillTypeForValue`：带 @ 是 address，其余
+    是 zip；`Fields["skill_type"]` 显式给了就听它的），`description` 回归
+    「技能说明」本义，`location` 是 user / project。
+  - 知识库的 `kind` 是**哪一类资料**（text / url / markdown …，固定词表），
+    **分类不是类型**：把「笔记」当类型传下去，后端会归成 conversation，存出来
+    的东西和用户在面板上存的不一样（内容哈希里还带着类型）。分类归 `topic_hint`。
+  - MCP 登记显式标 `Source: corelib.MCPSourceManual`：布宝登记的就是人登记的，
+    别让它看起来像市场下发的。
+- **知识库的读身份交给后端**（`knowledgeListOptionsForBubao` 返回空过滤）：
+  空的过滤＝这个人的整个库（`applyDesktopKnowledgeMembershipRead`）。自己设
+  `IncludeEmptyOwner` / `OwnerLineage` 是白设 —— `normalizeKnowledgeListOptions`
+  会把它们改成成员制口径。
+- **任务清单给事实不给状态词**（`task.list`）：给 `workflow_status` /
+  `workflow_phase` / `pending_review`，状态词由读的人按 `taskStatusBucketFor`
+  同一把尺子推 —— 两边用同一份事实推，不会打架。
+- **工作台上的入口**（`guiapp/frontend/src/components/layout/BubaoTaskEditDialog.tsx`）：
+  任务记录行的「编辑信息」按钮。弹窗**只送变了的那几项**（与读回来的原值
+  比过，`bubaoTaskEditDiff`）：把读回来的原值原样写回去不是改，是白写一遍，
+  还可能把没碰过的字段写空；但模型那对、远端目标那组改了任一头就整组送。
+  保存失败把后端原话给用户看，不说成「改好了」。
+- 测试：`guiapp/bubao_data_manage_test.go`（目录是静态的、动作不重名、没登记
+  的动作调不动、要确认的动作没确认就不做）、`guiapp/bubao_data_manage_fix_test.go`
+  （Skill 类型从内容推、知识库读身份交给后端、名字不能被丢掉、模型那对要
+  一起改、远端目标缺的部分从现状补、没说的分类和标签留着原来的、知识库的
+  kind 不是分类）、`bubaoDataManage.test.ts`（目录读成好用的形状、按组求差）、
+  `bubaoTaskEdit.test.tsx`（点开编辑先读回来、只送改过的字段、只改端口也整组送、
+  换了服务商要重选模型、没做成不说成做成了）。
 
 ## 布宝的回话：不能是模板 (guiapp)
 
@@ -1943,6 +2091,84 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   **水合期同一天不摆第二张**、**存档里同一天的几张卡留最新的那张**）。视觉自检走
   `bubao-workbench-preview.html?profile=1`（vite dev）。
 
+## 布宝的跨任务调度：几件活凑在一起看，才看得出什么 (guiapp + guiapp/frontend)
+
+2026-12-13：布宝的能力都是**一件一件**看的 —— 状态问句查一件、件数问句数一遍、
+拆解把一句交待拆成几件、改进拿用户当初的要求量一件活的结果。跨项目的关联
+（两个项目卡在同一个接口上、一件事的产物是另一件事的输入）只有同时看见几件
+才看得出来。于是「看看我这几个项目有什么要调整的」「A 和 B 的活理一理」
+「调查一下这些任务的进展」这一类话全都落进 `create_task`，在板面上开出
+名字就是问句本身的垃圾任务（实测：12 句候选说法里有 9 句被判成新活）。
+
+这一层是**三段流水线**，各有各的权威（`guiapp/bubao_dispatch.go`）：
+
+- **触发**（`BubaoDispatchTrigger`）：模型读用户的话和板上的行，宿主来问。
+  不是调度请求就明说不是，调用方走自己原来那条路。**判据不靠词表** ——
+  用户要的是一件跟已有的活无关的新活、只是问数问状态、或者要删要停、
+  要给某一件发一条命令，都不是调度。问的是模型：换个说法（「理一理」
+  「有什么要补的」「哪些能并」）照样认得出来。
+- **调查**（`BubaoDispatchPlan` 的前半）：每件活的细节**由宿主读** ——
+  状态、最后一段输出、报错、结束原因走 MCP 任务视图（和 `BubaoTaskStatus`
+  同一把尺子），用户当初交待的那句从观察名单读（`bubaoWatchGoalFor`）。
+  模型只读，不产出。读不到的那一件在调查里写明「读不到」，不当成没事发生。
+- **判断**（`BubaoDispatchPlan` 的后半）：模型读调查到的事实和用户的话，说
+  要新开什么、要调整哪几件。**它说的每一件都要过宿主的白名单**：
+  `bubaoDispatchWhitelistNewTasks` 只留调查里出现过的项目，
+  `bubaoDispatchWhitelistAdjustments` 只留调查里出现过的行 —— 没调查过的活
+  它碰不到，没见过的项目它开不进去。
+
+- **前端的门是结构性的，不是词表**（`guiapp/frontend/src/components/layout/bubaoDispatch.ts`）：
+  宿主先问一句「这句话指着家里已有的那几件吗」—— 话里点了名（某件活的名字、
+  某件活所属项目的名字，和「范围」那条路同一把尺子），或者说的是「那一堆」
+  （我这几个项目、手上这些活）。指着才去问模型。疑问量词（「有几个任务」）
+  不算：那问的是数，件数问句自己管。
+- **项目名是「活实际跑在的那个目录」，不是任务自己的目录**
+  （`bubaoDispatchProjectOf`）：任务目录是 `<数据目录>/tasks/<标题>-<时间戳>`，
+  它的末段是**任务的标题**，拿它当项目名，用户说的项目名永远对不上，新活也
+  开不进对的目录。活跑在哪个项目目录里，操作者就叫它什么；跑在自己的沙箱
+  里（`<任务目录>/workspace`）的那一件**没有项目** —— 不知道就说不知道。
+- **调度只接手「要开新活」那一种回合**（`dispatchGateRows` 看 `plan.kind`）：
+  问数、问状态、删除、暂停、发命令、改配置各有各的路和各自的门，调度去抢
+  就是替别的门放宽了 —— 只许收窄不许放宽。
+- **范围那条路优先**：「把家里那几件各自重做一遍」是拆解那件事
+  （`bubaoScope`），它认得出来就不抢 —— 调度只接手它没认下来的回合。
+- **派活要用户点头**（`stewardDispatchQuestion` + 确认卡）：调查结论、要新开的
+  活、要调整的旧活和那条命令都摆在确认卡上，点头了才动。新开的活各自建
+  任务、各自被盯着、各自汇报；调整旧活发的是那个任务的一条普通命令，还在
+  跑的那件走「插需求」（`BubaoSteerTask`）不打断当前这一轮 —— 那个任务自己
+  的门（删除/密钥/部署/花钱）照旧要人过。
+- **只调查不安排也是答案**：没有要开的活也没有要改的活，就把实情说清楚，
+  不摆确认门，也不硬凑一个安排。
+- **云端/远端那几件不带路**：它们的目录不是本机目录，拿来当新活的工作目录，
+  活就开到了本机上并不存在的地方（`dispatchWorkingDir` 只认本机那一件）。
+  新活开在项目目录里；项目是云端/远端的，就开在本机当前目录。
+- **新活带着用户当初那句话**（`stewardDispatchTaskPrompt`）：只把模型写的那
+  一句交给新活，它就不知道用户到底要什么（拆解出来的每一件也一样带着整句
+  交待，`stewardPiecePrompt`）。
+- **没送进去的必须明说**（`stewardDispatchStartedReply`）：用户点的是头，
+  哪一件没送进去要报出来 —— 只报成功数，那几件就凭空消失了。插需求被拒
+  （那一轮已经收口）**不报错**，只回一句「收不到新的调整了」，所以要看
+  `BubaoSteerTask` 的 `accepted`，不看就等于把没送进去的报成已调整。
+- **同名的那几件，标识要能把它们分开**（`bubaoDispatchLabels`）：两件活
+  同名（同标题、不同目录）时，模型说「调整 X」会解析到另一件 —— 命令发进
+  错的目录。宿主给每一行一个唯一标识（同名就带上项目名），模型只抄标识，
+  白名单也按标识认。
+- **新活的模式按它自己的话算**（`stewardModeForGoal`）：调度句本身不写
+  代码，按它算会把「抽一个公共模块」这种活开成聊天活儿 —— 那种活没有编码
+  工具链，本身就干不了。
+- **一轮里读一次清单**：范围那条路和调度这条路读的是同一份（`readTaskList`），
+  读两遍既是同一份清单付两次钱，两次快照也未必是同一份。
+- **宿主那句照旧先落屏**：调度多问的那一句在气泡落屏**之后**才问
+  （`dispatchGateRows` 是同步的那道门），不然「模型的话没回来之前，用户看到
+  的已经是完整的一句」这条就破了。
+
+- 测试：`guiapp/bubao_dispatch_test.go`（触发读模型、不是调度就不触发、模型
+  够不着时宿主自己决定、调查读的是权威任务视图、读不到要说明、白名单拦得住
+  没调查过的活和项目、判断不出来时调查照样交出去）、前端
+  `__tests__/bubaoDispatch.test.ts`（门认不认得家里那几件、点名与集体指代、
+  疑问量词不算、宿主句点名事实）、`__tests__/bubaoWorkbench.test.tsx`
+  （「跨任务调度：调查完给出方案，点头了才派活」）。
+
 ## 用户画像：跨端的服务对象档案 (corelib/user + guiapp)
 
 **这个人怎么干活**的档案。跟 M8 的开机画像不是一回事：开机画像是**机层**
@@ -1968,6 +2194,16 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   「先说 Go 后说 Python」是并列，两个都在、置信度上升；**互斥才降置信度**
   （同一维度内互斥取值，如「入门」vs「资深」；`exclusiveGroups`）。
   跨端合并取**并集**，不是二选一（`MergeDimension`）。
+- **一条维度最多 10 条取值进上下文**（`corelib/user/model.go` `maxPromptValues`，§19.77）：
+  上限作用在**渲染面**（提示词、人层、推荐），**库里一条都不删**（过期不等于删除，
+  §15.3）—— 诊断面与工具查看看得到全部，上云那份文档也带全部。取的是**最近提到**的
+  那几条（§19.76 的取值级时刻），不是挡下用户刚说的；**用户明说的不设上限** ——
+  `user_confirmed` 与雷区（用户亲口说的「别做 X」）少一条都可能出事。
+- **存量画像按变更层那两把尺子各跑一遍**（§19.75 / §19.77，
+  `corelib/user/legacy_split.go` / `corelib/user/legacy_normalize.go`）：拆分
+  （`splitProfileValue`，一条取值就是一条）与归一（`normalizeProfileValue`）用的是
+  **新写入那把尺子**，不新造一把 —— 存量与新写入必须落成同一份画像。**不刷新时间戳与
+  置信度**：迁移不是新证据，刷新 UpdatedAt 等于给存量的老取值续命。
 - **用户亲口说的压过模型推断**：`user_confirmed` 的维度永不被自动推断覆盖
   （自动推断只补一条证据），也**永不过期**。
 - **时效分档**：协作节奏 30 天、当前主线 14 天、交付/沟通/办事 180 天、
@@ -1990,13 +2226,25 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   记进 shadow 日志（`corelib/user/mode.go`）；`on` 全量生效。**上线按文档
   §17.1 的四批次切，每批在 shadow 下观察够时间再切 on。**
 - **shadow 期的对照记录要能逐条核对**：记录（「本该注入什么」「本该改哪条建议」）
-  **落盘**到 `<data>/profile_shadow.jsonl`（`guiapp/profile_shadow_log.go`），
+  **落盘**到 `<data>/profile_shadow.jsonl`（落盘在 `guiapp/profile_shadow_log.go`，
+  **读法在 `corelib/user/shadowlog.go`** —— guiapp 与 doctor 共用一份实现；写与读
+  各写一份格式迟早漂，字段一改，核对面上的内容**看起来仍然是正常的**），
   跨会话留存 —— 进程内的环形缓冲只有 50 条，重启就没了，而切 on 的判据是
-  「跑够时间后逐条看过」（§17.1）。出口有三个：绑定 `ProfileShadowLog()`、
+  「跑够时间后逐条看过」（§17.1）。出口有四个：绑定 `ProfileShadowLog()`、
   System Doctor 里的「用户画像 shadow 对照记录」一节（逐条列出 kind/时间/内容）、
-  doctor 的 `user.profile` 报「shadow 对照记录 N 条（最近：…）」。**切 on 之前
+  doctor 的 `user.profile` 报「本次进程 N 条（最近：…）」与「**累计 N 条（跨重启，
+  落盘 <路径>）**」。**累计那一行是跨进程都读得到的**（从落盘那份现算）：另一个
+  进程没有运行期状态，「本次进程」那一行在命令行**根本不出现** —— 读不到不等于
+  没跑过，别把一片空白当成「shadow 一次都没跑过」。**切 on 之前
   这份记录要过一遍人眼**：一次性吐槽被当成雷区、项目名被当成偏好、画像与用户
   明说的话矛盾 —— 这三类都该在 shadow 期被发现。
+- **两条就绪路都要起画像运行时的那三样**（`guiapp/app.go` `startProfileRuntime`）：
+  DOM 就绪（`finishDomReady`）与 HTML 到位（`markFrontendHTMLReady`）**两条都调**。
+  它们原来只挂在 DOM 就绪那条路上，而那条路**有一个提前返回**（index.html 的
+  boot ping 还没到就 return —— about:blank 先完成导航）：ping 迟到、或者干脆
+  没到时，那条路上再没有第二次机会 —— **shadow 对照记录永远不落盘**（切 on 的
+  核对面永远是空的）、布宝开机画像卡不生成、布宝的 watcher 不启动，而屏幕上
+  **什么异常都没有**。起两遍不要紧：三样各自都有一次性保护。
 - **shadow 记录要串行落盘，写不进去要说出来**：记录来自好几个 goroutine
   （对话轮次、开机那张卡、欢迎页），落盘与裁剪要加锁 —— 一个 goroutine 正在裁剪
   文件，另一个刚追加进去的那条就被抹掉（`guiapp/profile_shadow_log.go`
@@ -2005,7 +2253,15 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `state.ShadowLastError`（doctor 的 `shadow_last_error` 一眼可见）。
 - **off 模式一条对照记录都不写**：§18.6 说 off 是「画像完全不参与」—— 写了就
   等于「画像还在跑」，doctor 的计数也会跟着涨（`guiapp/bubao_profile.go`
-  `bubaoProfileCandidatePool`）。
+  `bubaoProfileSuggest` 里那段 shadow 记账，off 档压根不进）。
+- **shadow 的对照记录不许挂在「有没有模型」这道门后面**（2026-12-13，§19.115）：
+  「本该改哪一条建议」那条记录原来写在 `bubaoProfileCandidatePool` 里，而那条路的
+  前一站是「布宝的模型配置能不能解析出来」—— **没配模型时直接回退规则兜底，候选池
+  不计算，记录也就没有**。于是**没配 LLM 的机器上，这条对照记录永远出不来**（那台
+  机器恰恰最需要看：画像结论全是关键词推断，LLM 抽取那条路根本没通）。
+  召回本来就不调模型（§11.4「召回是便宜的一步」），「画像改了什么」的记账与有没有
+  模型无关。**现在记账放在 `bubaoProfileSuggest` 里、在 LLM 那道门之前**（只在 shadow
+  档记，off 档不记）—— 钉子 `guiapp/profile_shadow_suggestion_llm_test.go`。
 - **雷区折成关键词再匹配**：存的是对象（「给我搞竞品分析」），拿它去卡卡片标题
   （「做一份可汇报的竞品分析」）时两边对不上 —— **「雷区是硬过滤」会落空**。
   匹配用折过的关键词（`bubaoProfileTabooKeyword`），**画像里存的仍是原话**
@@ -2076,6 +2332,36 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   **没有**「用户改了一个已交付的产出」与「一类活是怎么完成的」这两个事件可挂 ——
   **不拿假事件凑数**。将来要接，分别落在：文件伴生窗口里用户改完已交付文件的那
   一下、任务结算时带上「怎么完成的」那一次。
+- **核对面只报桌面那一份**：本机除桌面主档案之外，每个助手身份各有一份
+  画像（任务级身份就是其中一类，owner id = 任务的工作目录）。doctor 现在把这一层
+  也报出来：「另有 N 个助手身份的画像（M 个有值，共 K 条维度）不在本核对面」
+  （`corelib/user/facts.go` `LocalOwnerProfiles` / `corelib/doctor/profile.go`）——
+  **只报文件名不报路径**（owner id 里有本机路径）。这些身份**不在 shadow 对照记录里**
+  （shadow 按 owner 落，任务级身份不产生记录），所以它们不在对照记录里（回收与汇总见下一条）。
+- **任务级画像的回收与汇总（2026-12-13，§19.120）**：以前是「打开即创建、**零回收**」
+  —— 任务删了画像还躺着（`corelib/user` 整包零 `os.Remove`，`guiapp` 也没有任何一处按
+  owner 删画像库），孤儿随任务 churn 累积。现在补上了：任务目录真的不在了 → 那个
+  身份的画像**结论汇总进桌面主档案**（§4.5 那把尺子：用户亲口说的赢、多值取并集）
+  + **本体回收**（存储文件删掉）；还没被抽取的用户原话**搬进**主档案的队列，不是删掉。
+  判据是**「任务目录还在不在」**，不是「这个身份看起来像任务」—— 专家/ACP/后台轮次
+  身份不是任务目录，它们的画像跟着身份活着。**认不出主人的老存储**：不敢汇总，但
+  **空的那份（0 维度 0 证据）当垃圾清掉**，有结论的宁可不删（删了等于把结论扔了）。
+  **off 档不退休**（退休是写：汇总 + 删文件）。
+  口径差：§12.1 的「按助手身份隔离」挡的是**不跨人**；这里汇总的是同一个人的另一个
+  身份（任务级身份），是用户拍板定的（§19.120）。
+- **退休的两个坑（2026-12-13，§19.122）**：① **先落盘再合并** —— 退休读的是
+  **磁盘上**那份（只读打开），内存里刚采到还没 Save 的结论不在里面；不先
+  `flushUserModel` 就合并，「刚说的一句话」正好卡在「采集完、任务删了、还没 Save」
+  这个缝里，跟着存储一起被回收掉。② **别用通配符认存储** —— `user_model.owner-*`
+  会把批量队列文件（`….owner-<hash>.json.batch-queue.json`）一起捞进来；存储的形状是
+  硬约定 `<基座>.owner-[0-9a-f]{16}\.(json|db)$`（哈希 = sha256 前 8 字节 = 16 个
+  十六进制字符）。把队列文件当存储去删，就是「把用户说过的话弄丢」（§18.3）。
+- **guiapp 全包回归在共享机器上要分块跑**（2026-12-13）：全包 16,614 个用例，单跑
+  一轮在别的测试套件同跑时**会卡在等待上**（`guiapp.test` 31 分钟只吃 16.7s CPU、
+  内存不变），一条卡住就拖垮整包且拿不到任何结论。按用例名前缀分 8 块跑
+  （`^Test[A-B]` / `^TestC` / `^Test[D-F]` / `^Test[G-K]` / `^Test[L-N]` /
+  `^Test[O-R]` / `^TestS` / `^Test[T-Z]`，覆盖不重不漏），每块各自 `-timeout`、
+  各自出结论 —— **一条卡住只毁一块**。分块清单与现况见 §19.114。
 - **诊断项**：`corelib/doctor/profile.go` 的 `user.profile` —— 模式、画像是否存在、
   维度数与过期数、上次同步时间、Hub 通不通、今天用了几次模型调用、最近错误
   （运行时状态在 `corelib/user/syncstate.go`）。**这些字段要写进 `message` 行** ——
@@ -2118,7 +2404,13 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `guiapp/profile_shadow_log_review_test.go`（同一条记录收并成一条、内容不同的
   不许收、两个偏好通道各记各的、合并后的候选也要进对照记录）、
   `guiapp/profile_state_test.go`（维度数/过期数/画像存在落到诊断状态、过期维度
-  也算有值、Hub 拉回来文档即置真）。
+  也算有值、Hub 拉回来文档即置真）、
+  `guiapp/profile_human_card_test.go`（人层渲染顶掉机层那一行、机层没有时补进去、
+  两边打架时留机层那句、人层自相矛盾时不渲染、用户自己写的话不进卡、shadow 下
+  卡一个字节都不变、渲染之后依据仍然接得上、卡片那一路真的渲染了）、
+  `guiapp/profile_rhythm_test.go`（协作节奏改排期句的钟点、认档取最具体的一档、
+  只改措辞不改推荐、守门没放松、只有协作节奏不启用画像驱动那一层、shadow 下是空的、
+  欢迎页层 1 与层 2 那两张卡都带着钟点）。
 - **推荐改造走两阶段**（§11.4）：**召回 → listwise 排序 → 生成文案 → 守门**。
   召回层（`guiapp/bubao_profile_recall.go`）不调模型：机层是 M8 那五类倾向
   **每类都出候选**（不再只出一类），人层是画像里的当前主线 / 领域 / 工具
@@ -2147,6 +2439,36 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   点名项目、仍然要过其余四道守门（空壳 / 机器词 / 点名 / 依据接地）——
   **其余四道一个字没动**（`guiapp/bubao_profile_decision.go`）。没有排序结果
   （没配模型 / 调用失败）时逐字沿用旧逻辑，今天的行为一条不变。
+- **人层影响 M8 的措辞，只改措辞**（§9.3 路径二「要克制」）：办事偏好换
+  动词、协作节奏换钟点、雷区整类硬过滤 —— **四道守门一条都不放松**
+  （空壳 / 机器词 / 点名 / 依据接地原样）。这一层**不改变「推荐什么活」**：推荐哪
+  一类活、哪个项目、标题与依据一个字都不变（`guiapp/bubao_profile_decision.go`
+  `bubaoProfileRuleSuggestion` 的 `tone` 参数）。
+- **卡上的习惯行从人层渲染**（§9.3 路径三「人层维度是唯一真相源」）：M8 的习惯
+  行不再只由机层现算 —— 人层那几句**模式级**的结论（「产出清一色是文档」「产出
+  以工程件为主」「反复做的同类活适合交出去」「开工多于收尾，先把手头开了的
+  收掉」）渲染上去，**顶掉**机层对应的那一行（同一件事卡上不说两遍）。
+  **只认系统自己写下的那几句措辞**（§19.35 沉淀的、§19.38 回落流的，逐字相同
+  才算）：用户自己写的偏好走 §9.3 路径二（换动词），不进卡 —— 卡上的习惯说的
+  是「这个人怎么干活」，不是「他要多简短」。
+  **机层的观测行与倾向行一个字不动**：观测行点名类型、点名项目、说计数（机层
+  内容，§9.4）；**倾向行更是守门层依据母题的来处**（`bubaoProfileBasisMotifs`）
+  —— 动它，模型写的「因为要做定时任务」这类依据就接不上，建议会被悄悄丢掉。
+  两边说的不是一回事时（人层是**这个人**的结论、机层是**这台机器最近这些**的
+  证据）留机层那句：卡上出现两句互相打架的话比少一句更糟。
+- **协作节奏 → 排期句的钟点**（§9.3 路径二最后一行）：排期句写死「每天早上 8:30」
+  的时候，钟点跟用户什么时候在屏幕前没关系 —— 排在他根本不在的钟点上。认档**按包含**
+  （画像里那句可能是「习惯晚上写东西」）、**取最具体的那一档**（周末 > 晚上 > 下午 >
+  上午），认不出就照旧用默认那一档、一个字都不改；钟点按时段平移（下午 +6、晚上
+  +12、周末 +2，分钟沿用默认）。**协作节奏不计入 `facts.empty()`** —— D30 的门槛
+  是「有内容才启用」，内容指**能指路**的那些维度；只有一条作息时不该因此就启用
+  画像驱动那一层（`guiapp/bubao_profile_decision.go` `bubaoProfileRhythmSlots`）。
+- **人层措辞的总开关罩住这一层**：shadow / off 下给的是空的 —— 那时今天的建议一条
+  都不许变（§18.1，`guiapp/bubao_profile.go` `bubaoProfileHumanTone`）。
+- **本机项目来源留了一条缝给测试**（`guiapp/bubao_profile.go`
+  `bubaoProfileProjectsSource`）：开机建卡与欢迎页那两路都从它读本机项目，测试换掉
+  就能造出「有项目」的样子。**没有这条缝，欢迎页那张卡（层 1 画像驱动 / 层 2 本机
+  项目驱动）一条端到端用例都没有** —— 它的文案跟不跟画像走，验不出来。
 - **候选池的 key 必须唯一**：人层候选与机层候选可能指向**同一件事** —— 项目
   既落在机层的某一类里，又因为画像里的一条取值命中了它而进了人层，两条候选
   的 key 一样。排序器的输入就是候选 id：同一个 id 出现两次，模型怎么排都排
@@ -2220,12 +2542,13 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   人层文档只含 `user.DimensionNames` 里的维度（机层的项目/产出/活跃度不许混
   进来），文档里不许有路径类的键、也不许有盘符形态的字符串 —— 人层是要上云的
   （§2.3 / §4.6 / §6 边界）。
-- **shadow 对照记录读回时收并同一条内容**（`guiapp/profile_shadow_log.go`
-  `collapseProfileShadowRecords`）：注入类记录是**每轮**都写一条的（同一份画像，
+- **shadow 对照记录读回时收并同一条内容**（`corelib/user/shadowlog.go`
+  `user.CollapseShadowRecords`）：注入类记录是**每轮**都写一条的（同一份画像，
   每轮注入的内容一模一样，布宝通道与 MBot 通道还交替着写）。不收的话，核对
   面板上 50 条里 48 条是同一句话 —— 真正要看的「本该改哪条建议」被挤出去，
   §17.1 的「逐条看过」就做不下去。收的是**读法**，不是文件：文件里一条不少
-  （doctor 的 `shadow_events` 照旧数全部，那是「跑够时间了没有」的判据）；
+  （doctor 的 `shadow_events` 照旧数**本次进程**写的，`shadow_records_total` 数
+  **落盘那份**的全部 —— 两个口径都在，切 on 的判据靠后者）；
   收完的每条带出现次数与第一次/最后一次的时刻。
 - **两个偏好通道各记各的**（§10.2）：布宝的偏好通道记
   `ShadowKindPreferenceOverlay`，MBot 的前台理解记 `ShadowKindDesktopBot` ——
@@ -2235,13 +2558,30 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   **维度数、过期数、画像是否存在这三个字段以前没人写** —— doctor 里永远是
   0 / false。「画像是看不见的子系统」（§18.2）：owner 隔离、跨端合并、每日总闸
   三处出问题时运维看不见任何东西。欢迎页层 2（「画像在 Hub 上却读不到时用本机
-  项目」）也因为 `ProfileExists` 永远是 false 而**从来没跑过**。现在现算现写：
-  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把
-  `ProfileExists` 置真（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）。
-- **doctor 的 shadow 计数是「本次进程」的，不是总数**（`corelib/doctor/profile.go`
-  `shadow_events_scope`）：重启从零再数 —— 照那个数判断「shadow 跑够时间了
-  没有」会提前切 on。累计条数看 System Doctor 的「对照记录」那一节（每条带
-  出现次数与首次时刻，跨重启看得到）。
+  项目」）也因为「画像存在」永远是 false 而**从来没跑过**。现在现算现写：
+  doctor 跑之前、欢迎页算推荐之前各算一次；Hub 拉回来一份文档时把**那个 owner**
+  的「Hub 那半」记为有（`guiapp/app_profile_sync.go` `recordProfileSyncResult`）——
+  「画像存在」是**按 owner** 记的（`SyncState.ProfileOwners`，§19.93）。
+- **核对面在另一个进程里也要看得见本机画像**（§19.43 步骤 1 指定的核对面就是
+  `maclaw-cli doctor --pretty`）：`corelib/user` 的运行期状态（`SyncState`）是
+  **进程内**的，只有 GUI 进程写过它 —— CLI 读到的是零值，于是 doctor 把
+  「本进程没看见」显示成「没有画像」「Hub 不通」，**两句话都是假的**。现在运行期
+  状态没观察到时，doctor 从**本机存储**现算（`corelib/user/facts.go`
+  `LocalProfileFacts`，**只读**：存储不在就报「没有」，绝不凭空造一份画像出来）；
+  画像的实况**一处实现**（`user.ProfileFactsOf`），guiapp 与 doctor 共用 ——
+  以前两处各数一遍，迟早漂。
+- **没观察到的就别装成「否」**：doctor 那一行的「Hub 通不通」是三态 ——
+  是 / 否 / **未观察**（字段名照样在输出里：§18.6 关键字段必须看得见，值要
+  诚实）。诊断状态新增 `RuntimeObserved`：本进程看见过运行期状态才为真。
+  钉子：`corelib/user/facts_test.go`、`corelib/doctor/profile_store_test.go`、
+  `guiapp/profile_state_test.go`。
+- **doctor 的 shadow 计数有两个口径，别混**（`corelib/doctor/profile.go`）：
+  「本次进程 N 条」是**这个进程**写的条数（`shadow_events_scope=process`）——
+  重启从零再数，照那个数判断「shadow 跑够时间了没有」会提前切 on；
+  「**累计 N 条（跨重启，落盘 <路径>）**」是从落盘那份现算的
+  （`shadow_records_scope=file`），**另一个进程也读得到** —— 切 on 的判据
+  看这一位。**逐条**看仍在 System Doctor 的「对照记录」那一节（每条带出现
+  次数与首次/最近时刻）。
 - **对照记录里「画像命中了哪一条」看 Match，不看来路**：机层那条与人层那条
   落在同一件事上时会并成一条（同一个 key），并完那条的来路仍是机层 —— 按
   来路判就会漏掉它，而它恰恰是画像真正改变了的那一条
@@ -2250,8 +2590,28 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   固定表那 18 条**一条不删**（D26）—— 它不需要画像、不需要模型、离线可用；
   画像驱动的部分只是「按画像给那 8 类排序 + 把雷区命中的卡片藏掉 + 加几张
   点名用户自己项目的卡片」，**不改 UI，只换数据源**（D28 / D29）。
+- **欢迎页默认选中的分类要跟着画像走**：标签栏的**顺序**早就按画像排了，但
+  **选中的那个**一直停在 `business` —— 画像说「科研申报」时，标签栏第一位是
+  「科研申报」，屏幕上还是「经营分析」，那 4 条固定条目一张不少，画像驱动的卡片
+  （只在自己那一类里）一条不出。**整层画像驱动默认是关着的**，只差一次点击。现在
+  画像到了就跟着画像的第一类走；**用户自己点过的标签不动**
+  （`referenceTaskCategoryPinned`）。
+  钉子：`guiapp/frontend/src/components/ai/__tests__/welcomeProfileSuggestions.test.ts`
+  （`welcomeSelectedCategory`）与 `…/welcomeProfileSuggestionsWiring.test.ts`
+  （组件真的用了它 —— 组件太大挂不动，钉的是接线）。
+- **固定表条目级别的提升：后端给关键词，前端在表上提**（§14.6 的第一条候选来源）：
+  后端 `bubaoProfileCategoryHighlights` 按类别给「命中了哪个关键词」
+  （`{"grant": ["科研申报", "申报"]}`），前端 `orderWelcomeTaskSuggestions` 在
+  **自己那张表**上找含那个词的条目、提到这一类前面。**表留在前端、后端不复制
+  一份** —— 那 18 条要离线可用（D26）、要带中英文两套文案，复制一份就迟早漂；
+  后端只说「命中了哪个词」。一条取值可以命中好几个关键词（「自然科学基金申报」
+  命中「基金」「申报」「自然科学基金」）—— 条目里有哪个算哪个。**命中词与类别
+  打分同一把尺子**（`bubaoProfileCategoryMatches` 是共同底座）：否则会出现
+  「排第一的类别里一条固定条目都没被提升」。钉子：
+  `guiapp/profile_fixed_entry_test.go`、`…/welcomeProfileSuggestions.test.ts`。
 - **前端绑定 `ProfileTaskSuggestions()`，且不挡界面**（D36 / D37）：接口慢或
-  失败 → **固定表立即出现**，画像到了再改顺序；「欢迎页不调模型」—— 排序放在
+  失败 → **固定表立即出现**，画像到了再改顺序（类别顺序 + 命中的条目提到前面）；
+  「欢迎页不调模型」—— 排序放在
   M8 那张卡上（每天一次），欢迎页每次打开都要立刻出卡片。
 - **过期状态也要参与跨端合并**（§15.3 / §4.5）：合并以前**完全不看过期** ——
   本机那条已经过期（标记还在、置信度被归零），对方推来一条新鲜的，合并后
@@ -2481,17 +2841,100 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   照常写盘，而推送被开关挡掉：**本地改了、云端没有**，回执还说「已设置」。用户
   以为改成了，另一台机器读到的还是老值。工具入口现在也查
   `user.ProfileModeCollects()`，off 模式一个字都不写。
+- **总开关还要罩住批量抽取的 flush 路**（§18.1）：采集入口
+  （`runEvidenceCollection`）查了开关，所以 off 模式下不会有新的话进队；但**上一个
+  进程攒下的那批还在磁盘上**（队列落盘是为了「重启不丢用户说过的话」）。而
+  `/new`、`/exit`、「新会话」三个入口都走 `flushEvidenceOnSessionEnd` →
+  `flushEvidenceBatch` —— 这条路以前没查开关，于是 off 模式下照样打模型（烧掉共享
+  的每日额度）、照样把维度写进画像并落盘、队列空了磁盘上那份也被删掉。off 是出事
+  时的回滚开关：回滚之后画像还在读写，比没有这个开关还糟。`flushEvidenceBatch`
+  现在查 `user.ProfileModeCollects()`（拦住**抽与写**），
+  `flushEvidenceOnSessionEnd` 也查（拦住**建库** —— `getEvidenceCollector` 会打开
+  画像的 SQLite 存储，off 模式下不该在用户的数据目录里凭空造一份出来）。
+  **off 只是「不参与」，不是「把用户说过的话扔了」**：队列原样留在磁盘上，切回
+  shadow/on 之后照旧能被抽出来。
+- **诊断读画像也只能读**（§18.1 / §18.2）：GUI 的 doctor 从 `syncProfileState` 拿
+  画像实况，而那条路以前走 `userModelForOwner` —— **那会把画像存储按读写打开**（建表、
+  补列、导旧档案），于是 `off` 模式下打开一次 System Doctor（系统诊断），就在用户的
+  data 目录里凭空造出 `user_model.db`。命令行那侧早就是只读的（`corelib/user/facts.go`
+  的 `LocalProfileFacts` → `openUserModelStoreReadOnly`：「诊断命令要读本机画像，但它
+  不该改用户的存储」）—— 两边诊断同一份东西，规矩却不一样。现在 `syncProfileState`
+  改成：内存里已经加载好的那份直接用，没有就读磁盘上那份**只读**（新增
+  `loadedUserModelForOwner` 只看内存、不开存储）。**不建库 ≠ 诊断瞎了**：off 模式下
+  诊断照样报得出「画像存在=是/否」「dimensions=N」。
+- **多值维度的互斥判据：互斥 = 不同档**（§12.2 / §19.64）：同一组里的取值是**同一档**
+  （互相加强：两条都在、置信度往上走），不同组里的取值才**互斥**（换结论、置信度降一档）；
+  落在任何一组之外的取值跟谁都不互斥（它是补充）。单值维度走 `sameExclusiveGroup`
+  （`corelib/user/model.go`），多值维度走 `exclusiveConflict`
+  （`corelib/user/dimensions.go`）—— **这两条判据曾经写反**：多值那一半判成了
+  「同组=矛盾、不同组=补充」，协作节奏整套反了（重复说同一档 → 置信度被砍半；说了两档
+  打架的 → 两条都留着）。协作节奏的互斥分组照文档是**四组**（上午/下午/晚上/周末），
+  「下班后」并进晚上那组 —— 认档表与维度表**同一份**关键词（钉子
+  `guiapp/profile_rhythm_table_test.go`）；**「工作日」不是一档**（它是周末的补集）。
+  多值分支换结论时**整档一起换**：同一档可能不止一个取值，只换掉一个还留着另一个。
+- **同一维度有多处写入口时，判据要共用一套**（§12.2 / §19.65）：这一维的结论有三个写
+  入口 —— 采集（`corelib/user/model.go` `UpdateDimension`）、跨端合并（同文件
+  `MergeDimension`）、回流（`corelib/user/feedback.go` `RecordFeedback`）。三处以前是**两套
+  判据**：前两处认互斥分组，回流那条路**只并集**。于是同一条信号从采集那条路进来会换
+  结论，从回流那条路进来却把两档同时留着 —— 画像记下什么取决于信号从哪条路进来，而
+  用户行为比模型推断更该被听进去。回流那条路现在也走 `exclusiveConflict`：**不同档**才
+  换结论（**整档一起换**、置信度降一档），同档互相加强，任何一组之外的取值跟谁都不互斥。
+  **判据漏了某一条路不会让任何既有测试变红** —— 这是 §19.64 的教训：三处写同一维度就要
+  共用一把尺子。钉子：`corelib/user/feedback_multi_value_test.go`（换档 / 整档让位两条 +
+  三条护栏）、`guiapp/profile_feedback_exclusive_test.go`（产品侧那道接缝也守同一套判据）。
+- **脱管的 goroutine 要有人管**（§19.66）：`go a.bubaoJudgeAndImprove(...)` 这种脱管的
+  goroutine 读的是**包级替身**时，测试把替身换回去就会与它并发 —— **数据竞争**。race
+  detector 一抓一个准（画像那几条路干净，布宝 watcher 那两条红了）。后台 goroutine 记一个
+  在飞计数（`guiapp/bubao_watch.go` `bubaoBackgroundWg`），测试在换回替身之前先
+  `bubaoBackgroundWait()`；**长驻的轮询 goroutine 不记**（等它等于等到天亮）。钉子：
+  `guiapp/bubao_background_test.go`。**`-race` 不开的话，这条竞争一直躺在那儿** —— 正常
+  跑的测试是绿的，竞争只在替身换回去的那一瞬间发生。
+- **开关要判在「取画像」之前**（§18.1 / §19.63）：off 模式下「画像一个字都不写」
+  也包括**不在用户的数据目录里凭空造出画像库**。`guiapp/profile_kill_switch.go` 的
+  `userProfilePromptSection`（每轮组系统提示词都要走一遍）与 `guiapp/bubao_profile.go`
+  的 `bubaoProfileCandidatePool`（开机建 M8 卡要走）以前都是**先取画像、再判开关** ——
+  取画像会打开画像的 SQLite 存储（建表、补列、导旧档案），于是 off 模式下用户
+  说一句话、或程序启动一次，`user_model.db` 就凭空出现在数据目录里。**语义闸成立
+  看不出问题**（画像确实没注入、确实没进推荐），漏的只是「开库」这个副作用 ——
+  闸判晚一步，画像就已经在动了。两处现在都**先判开关**：off 直接返回，连模型都
+  不取；shadow 仍要取画像（它得记「本该注入什么」），而 shadow 下画像照常采集
+  存储，存储本来就在，不算副作用。钉子：`guiapp/profile_kill_switch_store_test.go`
+  （off 不建库 ×2 + shadow / on 护栏 ×2）。
+- **§16 的 37 条决策逐条对过代码**（复查轮四十八，§19.62）：每一决策都带着
+  **文件:行号** 的落点对照表 —— 拍板时对着代码看就行。改画像的落点时，那张表要一起改，
+  不然它就成了「看起来对」的过期地图。
+- **总开关还要罩住跨端同步的两个对外入口**（§18.1）：后台那条路查了开关
+  （`scheduleProfilePush` / `PullProfileInBackground`），但 `ProfileSyncPull` 与
+  `ProfileSyncPush` 这两个对外入口没查 —— off 模式下拉取会把云端那份**合并进
+  本机画像并落盘**，推送会把本机那份交给服务端。off 是出事时的回滚开关：回滚
+  之后画像还在读写，比没有这个开关还糟。两个入口现在各查一次
+  `user.ProfileModeCollects()`，off 时回「画像当前处于关闭状态（MACLAW_PROFILE=off），
+  本操作未生效」。冲突链（拉回来合并 → 再推）走的是这两个入口的下游，一并挡住。
+- **M8 的结论要往上沉淀进人层**（§9.3 路径一 / §9.6 验收 / D6 的 F1）：M8 算出来的
+  模式级结论（同一类活反复出现、开工多于收尾、产出清一色是文档、主线）说的是**这个人
+  怎么干活** —— 换台机器依然成立，所以它该进人层，不该只留在当天那张卡上。
+  `guiapp/bubao_profile_sediment.go` 负责这件事，落在 `bubaoProfileBriefingNow`
+  （`bubaoProfileFinish` 之后、**复用判断之前**、问模型之前 —— 跟模型无关：卡片
+  出不出来，沉淀都要发生）。**「复用判断之前」这一条是钉死的**：卡被复用（当天
+  第二次打开程序，这是常态）时那张卡是现成的，沉淀写在复用判断之后就会被那条
+  提前返回一起带走 → 这一层画像只在重做新卡那天成立。四条硬约束：**脱名**（取值是模式级固定措辞，不是 M8 那句话；证据同样脱名，
+  它跟着画像上云）、**主线带项目名就不进**（主线可能来自用户自己写的标签）、
+  **用户明说的话压过一切**（`user_confirmed` 整条跳过，连证据都不补）、**不与回流抢
+  位置**（办事偏好是单值维度，回流信号写的就是它 —— 只在它空着时写）。沉淀完排一次
+  同步，别让结论只停在本机。
 - **诊断状态是路径绑定的**（§18.2）：换数据目录后，上一个目录的画像实况（维度数、
   画像是否存在、上次同步时刻）全部作废 —— 不重置的话，doctor 报的是旧目录的
   画像，欢迎页层 2 也按旧状态判断。`resetPathBoundStateForDataDirChange` 现在
-  跟着画像模型一起 `user.ResetSyncState()`。（`ProfileExists` 只增不减**不是**
-  缺陷：它是「或」语义 —— Hub 上有或本机有，都算画像存在。）
-- **本机额度要读所有 owner 桶**（§15.2 / §18.2）：本机兜底计数按 owner 分桶
-  （`modelCallBudgetKey` 把 owner 拼进键），而 doctor 只有一个画像诊断项，读的
-  是 `Used("")` —— 空 owner 归一成 `desktop-user`。别的助手身份在本机用掉的额度
-  在诊断里**永远是 0**：额度明明用掉了，运维看不见。
+  跟着画像模型一起 `user.ResetSyncState()`。（「画像存在」是「或」语义 —— Hub 上有
+  或本机有，都算画像存在；它现在是**按 owner** 记的 `ProfileOwners`，两半各自
+  可复位 —— §19.93。）
+- **本机额度要读所有账号桶**（§15.2 / §18.2）：本机兜底计数按**账号**分桶
+  （`modelCallBudgetKey` 把账号拼进键 —— 账号级，owner 不进键；没有账号就落机器级
+  桶），而 doctor 只有一个画像诊断项。别的账号在这台机器上用掉的额度在诊断里
+  **永远是 0**：额度明明用掉了，运维看不见。
   `ModelCallBudget.UsedTodayTotal` 读今日总额，doctor 另给一个
-  `local_model_calls_today` 字段。
+  `local_model_calls_today` 字段；Hub 那份与本机兜底那份**相加**才是真实用量
+  （§19.91）。
 - 测试（这一轮的钉子）：`corelib/user/feedback_single_value_test.go`（单值维度上
   方向变了要换值、置信度要降；同方向只加强、值不变；跳过不改值）、
   `guiapp/profile_kill_switch_test.go`（off 模式下工具不许写画像；on 模式下照常
@@ -2573,17 +3016,73 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   现在雷区检查补到守门层（旧守门、按 order 取第一条、规则兜底三条路）
   （`guiapp/bubao_profile_decision.go` `bubaoProfileHumanGuards`）。**守卫只在
   on 模式有值**：shadow / off 下今天的建议一条不许变（§18.1）。
+- **雷区「整类不发」与类别打分要同一把尺子**（§14.4 / §14.9）：整类过滤原来比的是
+  类别 Label（「经营分析」），类别打分比的是关键词表（「竞品分析」命中「竞品」）
+  —— 雷区写「竞品分析」时整类发不出去，而打分那一路还把这一类顶到最前面：用户说
+  「别再给我搞竞品分析」，打开欢迎页还是一整页经营分析。现在整类过滤也走
+  `bubaoProfileCategoryMatches` 的关键词表（跟打分、命中词同一把尺子）。
 - **排序提示词里的示例 id 必须与真实候选同形**：真实 id 是「类别|小写路径」
   （`bubaoProfileProjectKey`），而解析器对**任意一个**未知 id 就整份作废 ——
   示例给成项目名，模型照着写，排序每次都被判不可信丢掉，**排序这一层从来没跑成**
   （`guiapp/bubao_profile_rerank.go`）。
 - **人层「沟通方式 = 简短」要让 Why 变短**（§9.6）：剪到 60 字，**剪完重新过一次
-  接地检查** —— 剪没了依据就保持原样（宁可不短，也不能没有依据）。
+  接地检查** —— 剪没了依据就保持原样（宁可不短，也不能没有依据）。**认「要短」
+  要认包含**：画像里的取值不只有关键词表那五个 —— §2.5 的主力路是 LLM 批量抽取，
+  写进来的是一句自由文本（「回答要简短一些」），逐字相等认不出来 → 这条画像在
+  主力采集路上从来没生效过。**否定词一起认**：「不要简短」不是要短，「详细一点」
+  是要详细 —— 认错方向比认错方向更糟。**规则兜底那条路也要挂**
+  （`bubaoProfileApplyBriefWhy`）：模型那条路是剪，规则那条路是换一句短的。
 - **人层「办事偏好」要接到建议文案上**（§10.5）：偏好「先跑通」时，**文档类项目**的
   建议也改成「跑通一次」；偏好「先写清楚」时反过来（`bubaoProfileHandVerb` 认两
   档，两句话都是现成的，不新造文案）。**先跑那档先认** ——「先跑再补文档」里也有
   「文档」，认错档就反了；认不出档位（自己动手 / 一步步来 / 别问我）就按老规矩。
   shadow / off 下不接（§18.1）。
+- **画像跨端要对着真 Hub 验，别只对着假 Hub**（§19.55）：假 Hub（httptest 里手写
+  一个处理器）不认证、不分租户、也不落目录 —— §19.43 步骤 3 那张表照着跑，跑的是
+  假 Hub。真 Hub 的接线在 `hub/profiletest`（真的处理器 + 真的身份服务 + 真的落盘
+  目录 + 签发真的 viewer token）；端到端用例在 `guiapp/profile_hub_e2e_test.go`
+  （**留在 guiapp 包里** —— `App.testHomeDir` 是未导出字段，只有在这里才隔离得开
+  客户端的数据目录）。**别用 `corelib.SetMaclawBaseDir` 给测试换数据目录**：
+  配置里没有 `data_dir` 时 base dir 会被重算成 `DefaultBaseDir()`（进程内只算
+  一次），改不动 —— 客户端会去读用户真实的 `~/.maclaw`（第一版接线就是这么把
+  真画像推上了测试 Hub）。Hub 的画像处理器在 `hub/internal/httpapi`（internal 包
+  只能被 `hub/` 那棵子树引用）—— 所以接线包放在 `hub/profiletest`：在 `hub/`
+  下面（能引用 internal），又不在 internal 里面（guiapp 的用例能引用）。
+- **守卫要有能咬住它的用例**（§19.56）：§4.5「用户亲口说的最大」那条守卫
+  （`MergeDimension` 的 `user_confirmed` 分支）以前**没有任何用例咬得住** ——
+  掏空它，旧用例照绿：合并后的值还是对的（`user_confirmed` ⇒ 置信度 1.0，
+  置信度那把尺子给出的是同一个答案），而旧用例只断言「值」。掏空之后的实际
+  后果不是值错了，是**赢的那份丢了「用户确认过」这个标记**、置信度被砍半 ——
+  值看着对，以后任何一条机器推断都能盖掉它。**断言要连标记与置信度一起断言**，
+  光断言值等于没断言这条守卫。同理：对着**假 Hub** 验过的合并规则，说明不了
+  「客户端发过去的那份字节，真 Hub 存下来还是不是那一份」—— 删除标记
+  （`cleared_at`）就是靠这个活的。
+- **对着真 Hub 跑，不等于对着真路由表跑**（§19.57）：`hub/profiletest` 手接的
+  那五条路由绕过了 `hub/internal/httpapi/router.go` 的路由表 —— 路由表里那五条
+  画像路由改了路径，手接那一份照绿（它注册的是自己那五条），产品却已经坏了
+  （客户端打过去 404）。token 那头也一样：手接那一份是**往库里手写一行**，
+  绕过了身份服务真的铸造（`hashToken` + 30 天有效期 + 租户归属）。真进程接线在
+  `hub/profiletest.StartProcess`：真配置 → 真 `app.Bootstrap` → 真 mux → 真
+  socket → 真 `IssueViewerTokenForUser`。**真进程开着好几个 sqlite**
+  （`mobile/state.db` 等），Windows 上文件锁要等进程收干净才松 —— 数据目录
+  **不能用 `t.TempDir()`**（TempDir 清理会把用例判红），用 `os.MkdirTemp` +
+  尽力删。
+- **重活别并发跑；假失败要单独复跑再归因**（§19.58）：前端全量 vitest 与
+  `go test ./MaClawSrv/` **并发**跑时，前端有 1 条 `waitFor` 超时的**假失败**
+  （`AIAssistantPanel.test.tsx` 等 "Workflow progress"）—— 单独重跑那个文件
+  383 条全绿，独占重跑全量 666 文件 / 11374 条全绿。并发时 CPU 被抢，`waitFor`
+  的默认超时先到，红的是**时序**不是**逻辑**。看到红先**单独复跑那一条**：绿了
+  才算归因到并发/负载，红着才算回归 —— **「假失败」不能直接写成「已知问题」就
+  放过**（得先排除它是自己带进来的）。
+- **替身钉子只咬得住走那条接缝的调用点**（§19.59）：D17 的额度闸有**两条接缝** ——
+  App 侧 `profileModelCallGate`（建议生成、listwise 排序）与 handler 侧
+  `h.profileModelCallAllowed`（证据抽取）。轮三十二那条「都先领额度」的钉子**数的是
+  App 侧那个替身**，于是证据抽取那处**从来没被任何用例咬住**：把它的闸掏空，整套
+  画像用例照绿（`profileEvidenceSummarizer` 在整个 guiapp 测试里一处引用都没有）。
+  **同一道闸有两条接缝时要分别钉** —— 数替身不等于数全部调用点。画像侧真正的模型
+  调用点就三处（建议生成 / listwise 排序 / 证据抽取），三处都领额度；§15.2 的第四点
+  「人层重算（稳定维度）」在实现里**没有独立的调用点**（稳定维度走关键词表即时落地），
+  记忆层的 L5 合并器是另一个子系统、不领人层画像的额度。
 ## 布宝在手机上看得见 (guiapp + hub + mobilebot)
 
 不在电脑前也要知道布宝在跑什么 —— 这一条只做**只读**：看得到进度，点得进
@@ -3155,6 +3654,41 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   会话" result also names the close/force_new escape.
 - SFTP copies have their own one-shot link-loss retry
   (`callWithSessionClient`); SFTP status errors are never link loss.
+
+- Remote programming tasks gate their FIRST command on a ready
+  connection (`guiapp/remote_coding_ready.go`). The desktop wizard already
+  waited for this (the frontend re-reads `GetCodingWorkbenchStatus` and only
+  sends once the task is `armed && !needs_reconnect`); the MCP interface
+  used to dispatch the first turn as soon as `PrepareRemoteCodingEnvironment`
+  returned, so a host that was still completing its handshake turned that
+  turn into "SSH 会话还没有连上" and the task died before it started.
+  - `remoteCodingReadyState` = the pending remote template (armed) AND the
+    SSH session alive AND `TransportLive` (a positive keepalive inside
+    `sshProbeWait`). The session status alone is optimistic: a managed
+    session outlives its connection and still reports "running".
+  - `remoteCodingCommandReady` proves the host RUNS a command, on a
+    dedicated exec channel (`ExecCommandChannel`), never on the shared login
+    PTY: the terminal echo of a PTY probe would look like an answer, and an
+    exec channel cannot steal the agent's scrollback.
+  - `ensureRemoteCodingReady` waits (<=30s) and, when the caller still holds
+    the credentials, rebuilds the session through
+    `PrepareRemoteCodingEnvironment` (<=2 attempts). Without credentials a
+    dead session fails fast instead of burning the whole budget.
+  - MCP `create_task` (with a prompt) and `send_command` run the gate before
+    dispatching. A not-ready connection returns `failed` with the reason and
+    KEEPS the task record, so the caller can fix the credentials and retry
+    with the same `client_request_id`. Never dispatch a doomed turn.
+  - ACP `maclaw/prepare_remote_coding` runs the same gate with the password
+    it already holds.
+  - The gate never stands in front of a LOCAL command: `/stop`, `/cancel`,
+    `/clear`, `/new`, `/quit`, `/help`, `/sessions`, `/memory` and the
+    passthrough executors (`/run`, `/exec`, `/runctl`) are answered by this
+    computer. A remote task whose SSH session died still has to be stoppable
+    (`mcpCommandNeedsRemoteConnection` is that rule).
+  - The shared IM path still refuses a remote workbench without a live
+    session ("SSH 会话还没有连上，请在远程连接面板重新连接后再继续"). That is
+    the reconnect case, which is a different thing from "not ready yet".
+  - Tests: `guiapp/remote_coding_ready_test.go`.
 
 ## Model memory lifecycle
 
@@ -4200,6 +4734,33 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
 `DesktopRunStopReason`（用户要求停止这轮任务）、实例删除带出来的
 「机器人实例已删除，这轮任务随之结束」。
 
+## 中继文件在详情面板的「中继文件」tab (guiapp)
+
+- 聊天区那圈「存到本机」条目（`snapshot_dbs.py` 之类）是**本地中继落到本机的
+  文件**，不是聊天交付物。它由 `corelib/localrelay` 的 `write()` /
+  `downloadFetch()` / `lan_copy` 产生，经 `guiapp/bot_local_relay.go` 的
+  `Notify` 回调落成记录。
+- 记录写在数据目录的 `bot_relay_files.json`（`maclawpath.DataDir()`），
+  **跨重启还在**：列表读的是这个文件，不是聊天记录，所以关掉应用再打开，
+  那个脚本仍在列表里。绑定 `ListDesktopBotRelayFiles(botID)`（新增绑定后必须
+  同步 `wailsjs/go/main/App.js` 与 `App.d.ts`，并跑
+  `go run scripts/check_wails_bindings.go`）。
+- **只在开始和结束时写盘**：中继每 400ms 报一次进度
+  （`corelib/localrelay` 的 `progressReader`），进度 tick 只改内存不落盘，
+  否则一个传输会把文件重写几百次。
+- **中继文件 ≠ 产出物**：聊天附件走 `fetchQuiet`（`SaveDelivered`），不产生
+  中继记录，两个列表天然不重叠。产出物是「bot 交给人的东西」，中继文件是
+  「中继搬过什么」的记录；文件被本人删掉时标 `missing`，不假装能打开。
+- 前端：`guiapp/frontend/src/components/bots/DesktopBotRelayFiles.tsx` 渲染
+  表格（名称/方向/大小/时间）。输入框下方原来的 chip
+  （`DesktopBotLocalTransfers.tsx`，已删）不再显示——那正是用户嫌吵的地方。
+  面板 tab 数量会变（有电脑 6 个、没有电脑 5 个），所以
+  `.desktop-bot-panel__tabs` 用 `grid-auto-flow: column`，不要写死列数。
+- 记录上限：每个 bot 保留 100 条（`botRelayFilesKeep`），超出的丢最旧的。
+- 测试：`guiapp/bot_relay_files_test.go`、
+  `DesktopBotWorkspace.test.tsx`「lists the relay files on the relay tab and
+  opens one」。
+
 ## Knowledge cloud sync (guiapp → hub → MaClawSrv library)
 
 - The pusher (`guiapp/knowledge_cloud_sync.go`) copies this computer's
@@ -4280,6 +4841,47 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   Also: `go build -o maclawsrv ./MaClawSrv` on the case-insensitive Windows
   filesystem collapses onto the MaClawSrv/ DIRECTORY — the binary lands inside
   it as MaClawSrv/maclawsrv; check there, not the repo root.
+
+## Knowledge cloud mirror: the notes update themselves (2026-12-06)
+
+- A bot that runs where the person's computer cannot be reached still has to
+  answer "what did I write about that machine", and it can only answer it
+  from a copy. The copy is the CLOUD KNOWLEDGE MIRROR: the person's own
+  notes, published to the Hub as they change and pulled into the library the
+  bot searches. Nobody presses anything.
+- Three ends, one protocol:
+  - WRITE: `guiapp/knowledge_cloud_sync.go`. A note that is written or
+    changed on the person's computer is published to the Hub
+    (`PUT /api/knowledge/cloud/package`) with the computer it was written on
+    (`machine_id`). The trigger is the write itself: `KnowledgeSaveText`
+    kicks the loop, and a 60s ticker is the safety net for changes that
+    happen elsewhere (an import, an edit in another window). Only the notes
+    that CHANGED travel (`data/knowledge_cloud_sync.json` remembers what was
+    published), at most 200 per cycle; a note the person deleted travels as
+    `removed_source_ids`, and a disabled note is not published at all.
+  - HOLD: `hub/internal/httpapi/knowledge_cloud_handler.go`. One document
+    per owner (`knowledge-cloud/_email/<owner>/cloud-package.json`), merged
+    by source id, served to the owner's own desktops only (viewer token).
+    `GET` answers 304 when the desktop already has the current mirror
+    (`If-None-Match` on the digest), so an idle library costs nothing.
+  - READ: `MaClawSrv/knowledge_cloud_sync.go`. A 60s pull per account with
+    Hub credentials, into the srv's own knowledge store, filed under the
+    person's Hub account (`manifest.owner_id`/`tenant_id`). Only the notes
+    that changed are written, and they are written IN PLACE
+    (`PackageImportOptions.KeepSourceIDs` -> `ForceID`), so a note that
+    changed on the computer replaces the note the mirror already holds
+    instead of sitting next to it.
+- THE MIRROR IS NOT THE ENCRYPTED SYNC PACKAGE and not a share. The sync
+  package in the settings is a password-encrypted backup the person moves
+  by hand; a share is for other people. The mirror is the person's own
+  library, for their own bots, and it keeps the note's computer.
+- The cloud half of a bot's search asks under the HUB ACCOUNT as well as
+  the desktop account (`localKnowledgeCloudOwners`,
+  MaClawSrv/desktop_local_knowledge.go): the mirrored notes are filed under
+  the Hub account, and a bot that asked only under the desktop account would
+  read an empty library and say the person never wrote the note down.
+- Operator switch: `MACLAW_KNOWLEDGE_CLOUD_SYNC=off` turns both ends off
+  (GUI publish and srv pull).
 
 ## Bot 间委派确认门与唤醒纪律 (2026-12-04, user-decided)
 
@@ -8727,3 +9329,270 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 - **label 不是真相**：label 是创建时写的，之后可能被一次 update 改小
   （工作容器 label 写着 6g/4/2g，实际被压成 3 GiB/1.5 CPU/64 MiB）。
   判内存永远看 cgroup limit + `docker inspect .HostConfig.Memory`。
+
+
+## 用户数据设置页：画像的查看与清除 (guiapp + guiapp/frontend)
+
+**设置 → 数据与记忆 → 用户数据**。用户相关的数据操作收在这一页：画像的查看
+与清除、数据目录、记忆与知识库的入口。
+
+- **查看是只读的**（§19.61）：`App.UserProfileSnapshot` 内存里有就用内存里
+  那份（新鲜的：刚纠正过、还没落盘的那一维也要看得见），没有就只读磁盘上
+  那份（`user.LocalProfileSnapshot`，`corelib/user/snapshot.go`）。**存储
+  不在就报「没有画像」，读不动就报出原因，绝不因为用户看了一眼设置页就在
+  他的 data 目录里凭空造出一份画像出来** —— off 模式下画像一个字都不写，
+  这条红线查看与清除两头都不能破。
+- **清除走的是画像自己的删除留痕**（§4.5）：`App.ClearUserProfile` 逐条
+  `ResetDimension` + `Save`，**不是删文件**。值与证据清空、删除时刻记进
+  画像（`ClearedAt`），随云端文档推上去 —— 另一台设备拉回来时那份偏好跟
+  着消失，否则用户在这台机器上删了等于没删。
+- **清除不许与后台拉取赛跑**：`ClearUserProfile` 自己开存储
+  （`user.NewModelForOwner` + `setUserModel`），**不走 `userModelForOwner`
+  —— 那条路会起一次后台拉取，拉回来的旧画像会把刚清掉的维度带回来**：用户
+  点了「清除」几秒后画像又回来了，那就不是清除，是刷新。
+- **off 模式：遗留的那份仍然能删，但不许造出新的**。存储不存在 = 没有东西
+  可清，也不造一份出来（前端也先挡一层：没有画像时点「清除」只提示，不调
+  后端）。存储存在 = 删掉它 —— 那是删，不是写。
+- **云端那份是后台推的**：推去抖是 2 分钟，用户刚点完「清除」时云端那份还
+  留着，用户会以为没删干净。推送是软失败（§4.4）—— 本机已经删干净了，
+  云端那份只是还没跟上。**结果以结构化字段报出来**（`hub_status`：
+  pending / synced / error，外加 `hub_error`），不塞一句中文句子：前端要按
+  当前界面语言把这句话说出来，后端只报事实（§18.2：画像是看不见的子系统）。
+- **数据目录从「系统」页签搬过来了**：用户数据落盘的地方就在这一页。「记忆
+  管理」「知识库」保留独立页签，从这一页跳过去 —— 直接摘掉会打断现有使用
+  路径。
+- 绑定：`UserProfileSnapshot()` / `ClearUserProfile()`（`guiapp/app_user_data.go`），
+  模型在 `wailsjs/go/models.ts` 的 `main.UserProfileSnapshot` /
+  `main.UserProfileDimensionView`。
+- 测试：`guiapp/app_user_data_test.go`（只读不建存储 / 维度展示 / 清除全部
+  维度 / off 模式不建存储 / off 模式删遗留 / 删除标记进云端文档）、
+  `guiapp/frontend/src/components/settings/__tests__/UserDataSettingsPanel.test.tsx`、
+  `__tests__/SettingsTabsRail.test.tsx`（页签落在「数据与记忆」组里、紧挨
+  「记忆管理」）。
+## MBot 网页端：聚合视图、未读水位、编辑撤回与快捷键 (hub/web/mbot + hub/internal/botmgmt)
+
+(2026-12-13 第三轮。把前两轮刻意留的四件事做完：跨机器人未读 + 列表预览、
+群聊 @ 补全、消息编辑撤回、更多快捷键。)
+
+- **列表要一眼看出「谁刚说了什么」**：新增 `GET /api/v1/bots/overview`，
+  一次回答「每个机器人最后一句 + 它在日志里的展示序号」。前端每个机器人记一个
+  `seenSeq` 水位（这个人已经看过该机器人的哪一句）：聚合回来的序号比水位新 →
+  这条没看，点圆点；正在看的那一路算看过（`markBotSeen`），别人来的才点。
+  **序号用展示序号（`created_seq`），不用 `seq`** —— 改一次消息只涨 `seq`，
+  展示序号不动，未读不该因为一次编辑就重新亮起来。
+- **聚合接口也要会等**：`after=<head>&wait=<秒>`，日志没动就把请求挂住
+  （最多 25s，和会话轮询同一套等待），别让前端空转轮询。客户端游标比日志
+  还新时回 `reset: true`，前端从头再来。
+- **不要让前端拉全量正文来画一行预览**：`ReadConversation` 的 `bot_id` 为空
+  确实能一次拿全，但那是把每个机器人的会话都搬进浏览器。
+- **编辑 = 同一条 id 再写一遍**：正文换掉，展示序号不动，其它客户端看到的是
+  同一条被改过的消息。**撤回 = 同一条盖一个 `retracted: true` 的补丁**
+  （`patch: true`），正文留在日志里，界面显示「（已撤回）」。刚发出还没落进
+  日志的那条，撤回补丁会落空（`assigned` 为空），这时退回整条写回（正文照旧
+  + 撤回标记），保证「刚说的也能撤」。
+- **改记录不等于重发**：编辑与撤回只改共享日志，机器人已经按原来那句做过事了，
+  界面不要承诺它会重答。只有本人发的、已经送出去的消息能改能撤
+  （`mbotCanEdit`）：机器人的话不能改，撤掉的不能改，发不出去的不能改。
+- **@ 补全要和后端的点名规则对齐**：后端 `roomMentions` 按「@名字 或 @id」
+  认成员，前端插入的也是 `@名字 `。点名表吃掉了那次回车，就不要再把消息发
+  出去 —— 「回车发送」要认 `event.mbotHandled`。
+- **快捷键**：Ctrl/⌘+K 聚焦搜索、`/`（不在输入框时）聚焦搜索、Ctrl/⌘+Enter
+  发送、Alt+↑/↓ 换机器人、Ctrl+/ 打开说明、Esc 关浮层（先关点名表，再关
+  说明，再关群聊/电脑/列表）。
+- **浮层的开关看状态标志，不看 class**：替身 DOM 的初始 class 和真实页面
+  不一样（那块元素初始没有 `hidden`），只看 class 会把「还没打开过」当成
+  「正开着」。
+- 端点与前端：`hub/internal/botmgmt/conversation_overview.go`、
+  `hub/internal/httpapi/bot_overview_handler.go`、`hub/web/mbot/`；
+  测试：`hub/internal/httpapi/bot_overview_handler_test.go`、
+  `hub/internal/httpapi/testdata/mbot_app_harness.js`。
+
+## 模板软几何：圆角 / 胶囊 / 弧线 / 曲线语言 (corelib/pptx + corelib/docgen)
+
+PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是生成感最强的形状语言。
+现在两套模板共用一套「软几何」词汇：卡片圆角、分割线出胶囊、装饰用弧线，
+并且把直线语言换成曲线语言 —— 通栏细线改成浅弓弧线、硬斜切色带改成弧形色带、
+方点改成圆点、竖条一律胶囊。
+
+**母版个性保留，但硬边不再是默认语言** —— 手绘技术（石墨角标）、复古扁平（山块剪影）、
+峰橙动感（斜切飘带）、党政红与案卷（金线双框）、瑞士网格（细线克制）仍各自留着一到
+两个硬边锚点，其余容器、连接线与分隔线一律走圆角与曲线。
+
+- **PPT 原语在 `corelib/pptx/write_soft.go`**：`softRect` / `softFrame`（圆角与圆角描边，
+  半径用英寸给绝对值，不随形状大小缩放）、`pill` / `softRule` / `softAccent`（胶囊、
+  细线、短色条）、`arcStroke`（OOXML `arc` 预设，角度走 adj1/adj2，
+  60000 分之一度，屏幕坐标顺时针）、`softCurveRule` / `softArchRule`（弓形与拱形分隔线，
+  两端落在基线上、中间起伏）、`softRibbon`（等宽弧形色带，用来替掉硬斜切色块）、
+  `softWedge`（`pie` 预设的扇形）、`softDotRow`（圆点串）、`softLinkDots`（按卡片
+  间隙量出来的连接点串）、`gradSoftShape`（带圆角的
+  渐变面板）、`curveSeamRight`（跟随圆角面板右缘的接缝线）、`softTrackDots`
+  （时间线轨道：一串沿浅弧下沉的小圆点）。
+  旧 `roundRect` 已改为走 `softRadiusCard` 绝对半径 —— 之前写死 `adj=8000`，
+  宽卡片和窄条的圆角差别巨大。
+- **PPT 的硬边禁令**：`rect` 只留给「本来就是直边」的母版元素（页面边缘的导轨、
+  石墨框）。**画在圆角卡片上的色条会从圆角处溢出**，所以卡片顶部的色带
+  一律改成卡片内的短胶囊或圆点（`cardChip` 现在是圆点）。
+  `modernCard` 的描边从 `strokeFrame` 换成 `softFrame`，否则直角描边会戳出圆角卡片。
+- **PDF 原语在 `corelib/docgen/style_soft.go`**：`pdfRoundRect` / `pdfPill` / `pdfArc` /
+  `pdfDot` / `pdfCurveRule`（弓形分隔线）/ `pdfRibbon`（弧形色带）/ `pdfBlob`（有机团块）/
+  `pdfDotRow`；`pdfRoundRectEdge` 只圆上边或只圆下边的一对角（贴页边的那一侧保持
+  直角）；描边版的圆角框 `pdfRoundFrame` 放在 `style_cover.go`（`style_soft.go`
+  只提供填充版）。PDF 侧用 `Polygon` 采样圆角路径（左上原点，与
+  `coverFill` 同一套坐标系），所以圆角是真正的弧，不是折线近似。
+  `splitRulePDF` / `pdfTickRow` / `pdfDotGrid` 全部改胶囊与圆点；
+  `pdfBandCurve`（通栏色带，自由端那条边走浅弧）/
+  代码块与引用块的底板（`paintBlockPanel`）改圆角。
+- **胶囊不许压扁**：PPT 的 `pill` 用 `adj=50000`（相对短边），横竖都自动是胶囊；
+  PDF 的 `pdfPill` 必须显式给半径 —— 半径取短边一半，但**宽高照传**。
+  早期版本在 `h > w` 时把 `h` 压成 `w`，引用块左侧的竖条因此变成一个小方点。
+- **出血元素不许圆角**：贴着页面边缘的通栏色带与立柱（rail / sidebar / masthead / band /
+  ribbon / apex / plate）如果直接圆角，会在页面角上啃出白缺口。要么保持直角，
+  要么让形状向页面外溢出（bleed）把圆角推到页面之外，只圆自由端。
+  **PPT 侧**：`softRect(-0.12in, …, 宽 + 0.24in, …)` 这种左右各溢出一点的做法，
+  课程页通栏色带与 split chrome 的两个页角标记都这样处理。
+  **PDF 侧更严**：`pdfRoundRect` 四角全圆，没有「只圆自由端」的选项，所以贴边形状
+  必须靠 bleed 把多余的圆角整个推出页面（横向溢出或纵向溢出，二选一）；
+  通栏条改用 `pdfRoundRectEdge`，只圆自由端那一对角，贴页边的一侧保持直角。
+  **角不能圆，边可以弯**：贴着页边的形状，四个角里至少有一对落在页边上，
+  圆那一对就会在页角啃出白缺口 —— 所以它的自由端往往是**一条边**而不是一对角。
+  通栏色带的自由端就是下面那条横切，这条边走浅弧而角保持直角：
+  `pdfBandCurve`（页眉 masthead / band / ribbon / apex 都改走它）。
+  同样地，PPT 侧的通栏色带与立柱**保持直角**，别去试圆角。
+- **渐变面板现在真的按圆角渲染，贴边的必须出血**：r176 之前 `gradSoftShape` 的圆角
+  是假的 —— 渐变按外接矩形填，预览里每一块渐变面板都是四个硬直角（PowerPoint 画的
+  是圆角），预览比 PowerPoint 更「直」。r176 之后圆角是真的了，凡是贴着页边的
+  渐变面板就必须在页角啃出白缺口：要么让形状向页面外溢出（半径多大就溢出多少，
+  `x + r ≤ 0` 才算把圆角推出页面），要么把页边那一侧改成直角。
+- **连接点串按间隙量，不按固定点数**：`softLinkDots` 从两卡之间的实际 gap 反推点数与
+  间距；`softDotRow` 写死点数的做法在窄间隙下会溢出到下一张卡上。
+- **时间线的轨道是点串，不是直规**：`buildTimeline` 里原来那条 `fadeRule`
+  发丝线是两个节点之间最硬的边之一。改走 `softTrackDots`：一串沿浅弧下沉
+  的小圆点，颜色向右渐淡 —— 点串是这套模板已经在用的连接语言（`softLinkDots`）。
+- **发丝规要弓，不要直**：开放点母版（电子墨水 / 麦肯锡 / 石墨）里剩下的通栏发丝线
+  （行规、引用框下规、KPI / 时间线 / 对比卡片的上下规）全部改走 `softCurveRule`
+  —— 同族的页脚规本来就弓，卡片里的规没弓，弓不弓要一致。直发丝规读作「表格边界」，
+  弓形规读作「画出来的一笔」。
+- **PDF 的表格表头不要用 `<th>`**：GoPDF2 见到 `<th>` 会在表头外画一个
+  硬方框并铺一条灰带，整张表于是读成一张贴上去的网格。样式化的表格改用
+  `<td style="color:深蓝;font-weight:bold;text-align:center">`：表头是一行加粗的深蓝字，
+  下面几行保持开阔的空白。`<thead>` 保留（跨页重复表头靠它），`<th>` 只留给
+  未设样式的论文路径。
+- **弧线的两个渲染器都要过**：PPT 预览走 GoPPT 自己的光栅器，`arc` 预设它支持并按
+  adj 画弧（见 `renderArcBorder`），所以 GUI 内预览与 PowerPoint 一致；
+  PDF 侧用 `Polyline` 描圆弧。终点角度收在 359.9°（OOXML 把终点钉在整圈之前）。
+  GoPPT 光栅器只支持 ellipse / roundRect / arc / pie / chevron 等预设 ——
+  `donut` / `blockArc` / `cloud` 预览画不出来，别用。
+- **弧线描边是上游修好的，别把依赖降回去**：GoPPT 的 `arc` 预设此前按段描边，每段端点
+  先 int() 截断再逐段画，一段 1.27px 的长浅弧在预览里走成阶梯，关节还会被合成两次
+  而发珠；上游 r173 改成整条路径按列求解（`drawWuPath` / `strokePolylineAA`），
+  实测墨迹相对解析圆弧的偏离由 1.11px 降到 0.005px；r174 再把宽描边从「逐段画带」
+  改成「整条路径偏移成一条带」（`offsetPolyline`），弧线离开基线处不再收成一根
+  发丝（模板那条 3pt 浅弧的最细一列由 1.00px 回到 4.82px，描边宽 7px）。
+  上游 r175 再给按列求解补了垂直路径回退（x 跨度不足 0.5px 时退回逐段 Wu），
+  否则一条竖线会被求解器塌成一个点。
+  上游 r176 修了渐变圆角矩形：roundRect 的渐变填充此前是按外接矩形填的，
+  所以每一块渐变面板在预览里都是四个硬直角，而 Office 画的是圆角；现在渐变走
+  `fillRoundedRectGradient`，圆角判据与实体填充同一套。
+  aicoder 因此把 `go.mod` 钉在
+  `github.com/Vantagics/GoPPT v0.0.0-20261213022229-80ad6ae645a4`（r177）。
+  **降级依赖会让所有弓形分隔线重新变成阶梯**，所以 `softCurveRule` / `softArchRule`
+  直接用 `arcStroke` 画下半 / 上半椭圆（两端落在基线上、中间起伏），不再退回圆点串。
+  上游只改了 `arc` 预设的描边：闭合轮廓（云标注气泡、圆环、块弧）与自定义几何仍是
+  逐段描边。
+  上游 r177 修了圆角矩形的抗锯齿：roundRect 的圆角此前是二值判定，弧线在光栅上
+  是整像素台阶，一块 0.22in 半径的卡片在 1600px 预览里角上只有阶梯、没有过渡像素；
+  现在角像素按到角圆的有符号距离算覆盖率（`roundRectCornerCoverage` /
+  `roundedRectCoverage`），渐变面板按同一套判据裁剪。草稿渲染仍按「覆盖率 < 0.5 视为空」
+  收口，保持 Draft 无抗锯齿的契约。实测同一块卡片：草稿角上 0 个过渡像素，
+  全质量 39 个，轮廓从 2px 台阶变成 1px 台阶。
+  **模板选择器缩略图不再走草稿渲染**：`corelib/pptx/write_style.go` 的
+  `renderStylePreviewPNG` 去掉了 `Draft: true`（480px 单页很便宜，而缩略图是用户在
+  选择器里看到模板的唯一一面）；因此 `guiapp/ppt_styles.go` 的
+  `pptStylePreviewRevision` 必须从 `"13"` 提到 `"14"`，否则磁盘上旧的草稿缩略图
+  会被继续复用，用户看到的还是锯齿圆角。**渲染品质变了就要 bump 这个 revision。**
+- **PPT 与 PDF 的弓形不是同一条曲线**：矢高一样，形状不一样 —— PPT 侧是 OOXML
+  `arc` 预设能给的椭圆弧（PowerPoint 自己渲染成真弧），PDF 侧 `pdfCurveRule` 走
+  正弦折线（折线在短规则上更平滑，椭圆弧在两端是垂直切线、采样会看出折角）。
+  导出同一份内容到两种格式时，肩部会差不到 1pt，属已知差异。
+- **验证**：改完必须渲染出来看，不要只编译。PPT 用 `pptx.RenderPreview` 导 PNG，
+  PDF 用 `pdftoppm -png` 导图（本机 TeX Live 自带）后再读图核对；
+  通栏元素要放大看页面角有没有白缺口。
+  形状与颜色改动不进文字断言，测试只断言文本与结构。
+
+## MBot 网页端（hub/web/mbot）：轮询不重建 DOM、失败有人话、改名有落点 (2026-12-13)
+
+评审与整改记录见 `docs/design/mbot-web-ui-review-zh.md`（18 项问题，本批全修）。
+这一批真正要记住的是下面这几条约定，它们以后改这个页面时会被再次踩到：
+
+- **轮询不许重建 DOM**。会话每 400ms 回来一次，早先的实现用 `replaceWith` 换掉
+  每个气泡、整块重建机器人列表 —— 结果是文字没法选中（每 400ms 被换掉）、入场动画
+  重放、焦点和滚动位置闪。现在气泡带一份签名（`bubbleSignature`），签名不变就
+  **不碰 DOM**；机器人行只改类名和文字，顺序变了才搬节点（搬的是同一个节点）。
+  再改这个页面时，别用「清空重画」来做更新。
+- **原始 JSON 不直接给人看**。设置页原来把接口原样 `JSON.stringify` 甩出来，
+  现在一律拆成「名称 — 值」（`mbotHumanRows` / `mbotHumanValue` / `mbotFieldLabel`），
+  原始数据折进「技术详情」给人查。字段名认得的翻成人话，认不得的保持原样。
+- **失败要有人话**。状态码和枚举码在界面上翻译成一句话（`mbotSendFailureCopy` /
+  `mbotNetworkCopy`），不能把 `DESKTOP_PROXY_MODE_LOCKED` 这种写给机器的串漏出去。
+- **改名要有明确的落点**。群名在群聊头部改（`#room-name`，回车/失焦即 PUT），
+  不再放在发送框里 —— 以前发一条消息就顺手改了群名。机器人名在设置页的卡片里改。
+- **401 是终态**。`dataJSON` 统一识别 401：停掉全部轮询与画面连接、回登录页、
+  说清楚「登录已过期」。页面不能对着一个死掉的会话一直空转。
+- **点击要按设备的坐标系**。手机画面那张截图是按设备分辨率抓的，页面上却缩得更小，
+  直接用 `offsetX/offsetY` 会点到别的位置；`mbotDevicePoint` 负责换算
+  （取不到显示尺寸时回落到原坐标）。
+- **未读是一颗灯**。失焦（不只是标签页隐藏）就算没在看，回来了自动清除；标记画成
+  圆点而不是文字标签 —— 与桌面端「一颗灯只讲一件事」的约定一致。
+- **可切换显示的字段不要用 HTML `hidden` 属性**：UA 的 `[hidden]{display:none}`
+  赢过作者样式，把 class 去掉也显示不出来（本批就踩了一次：群名输入框永远隐身）。
+  一律用 `.hidden` class 切换。
+- **网页端也是日志客户端**。桌面端把本人消息写进共享日志
+  （`guiapp/desktop_bot_conversation.go`），网页端现在也写：条目 id 用回合的
+  `client_message_id`，`client_id` 用 `mbot`。气泡以这个 id 登记
+  （`state.bubbles[botId|id]`），日志回声落在**同一条**气泡上，不会变成两条。
+  重试复用同一个 id —— Hub 认得出是同一回合，不会新开一个。网页端不写日志时，
+  同一账号的桌面端根本看不到网页端发的消息。
+- **轮询失败要退避，并告诉人**。400ms 是正常节奏；Hub 不应答时指数退避
+  （400→800→1600→…→5000ms），会话区顶部挂「连接中断，正在重连…」，
+  恢复后回到正常节奏并撤掉提示。别对着一个死掉的 Hub 每 400ms 敲一次。
+- **每 400ms 都在跑的东西要便宜**：`Intl.Collator` 按语言缓存（构造很贵）；
+  机器人行的 `aria-label` / `data-*` 只在值变了时写（每次写都是一次样式重算）。
+- **新消息只在读者本来就在底部时才把视图拽到底**（`mbotNearBottom`）。读者往上翻
+  历史时被打断，比少一次自动滚动难受得多 —— 群聊线程本来就这么做，主线程原先没有。
+- **窗口失焦不等于标签页隐藏**：切到别的程序时 `visibilitychange` 不触发，未读标记
+  会一直挂着。监听 `window focus`：回到窗口时清未读并刷新机器人列表。
+- **请求挂住不能把按钮永久禁用**：登录请求加 20 秒看门狗，超时放开按钮并说明
+  「网络不通，请再试一次」。
+- 测试：`hub/internal/httpapi/mbot_page_test.go` 的 `TestMbotShippedLogic` 在 Node vm
+  里跑真实的 `mbot-app.js`（harness 在 `testdata/mbot_app_harness.js`），
+  新行为的断言加在那里和那个 harness 里；改前端先跑
+  `go test ./hub/internal/httpapi -run "TestMbot" -count=1`。
+  harness 里要驱动 window 事件时，`windowListeners` 记着（`this.addEventListener`
+  不是空函数了）。
+
+
+## 布宝工作台启动清史 (guiapp)
+
+- 工作台每次启动都是**新会话**：宿主挂载走 `hydrateBubaoChatForLaunch`
+  （`bubaoChat.ts`），存档（`bubao_chat_state.db`）只出借**汇报去重名册
+  （spokenKeys）与序号（lastSeq）**，旧对话、旧画像卡、旧汇报气泡一律不装
+  回来，随后空状态照常防抖落盘 —— 存档彻底翻篇，不可找回。「查看历史消息」
+  归档因此只在单次会话内积累。
+- 旧入口 `hydrateBubaoChatFromBackend`（打 `fromArchive` 标记、撞号重编号、
+  同天画像卡合并）保留给测试与纯读路径，生产唯一调用方是
+  `BubaoWorkbenchHost` 的挂载 effect，且清空发生在画像卡补拉
+  （`BubaoProfileBriefing()`）之前 —— 卡必然落进清空后的 transcript。
+- **水合期到达的行（arrived）是本轮消息，不是历史**：清史分支里它们照常
+  `restoreBubaoChatRow` 补回；`clearedDuringHydration`（用户在水合窗口里手动
+  清屏）仍压过启动档 —— 用户意图优先。
+- `cleared` 在启动档里保持复位：静态欢迎气泡照常可以显示，画像卡到达后
+  自然让位（欢迎气泡只在零消息时渲染）。手动清屏按钮语义不变。
+- 画像卡生成节奏**不变**（每天首次启动重算、同天复用，`bubaoProfileDecideRefresh`
+  + 当日模型闸门）——「新的推荐」由清史后的新会话呈现，不加模型开销。
+- 板面「任务记录」照常显示真实任务清单（进行中的活必须可见）；板面行本身
+  是内存态，启动即空。
+- 测试：`bubaoChat.test.ts` 的「bubaoChat 启动清史」describe（空状态落盘、
+  名册/序号保留、水合期汇报不丢、同键补发不复活、手动清屏仍压过启动档）、
+  `__tests__/bubaoProfileBriefing.test.ts`（旧卡不回来、事件+补拉只落一张、
+  跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
+  上一场的请求不再被 ↑ 召回）。

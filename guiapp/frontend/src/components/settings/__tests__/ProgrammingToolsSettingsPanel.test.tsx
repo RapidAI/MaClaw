@@ -83,3 +83,60 @@ describe('ProgrammingToolsSettingsPanel review-model advisor', () => {
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ coding_advisor_enabled: true });
     });
 });
+
+describe('ProgrammingToolsSettingsPanel external ACP agent', () => {
+    it('shows the external ACP agent off by default', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        const toggle = screen.getByLabelText('调用外部 ACP Agent') as HTMLInputElement;
+        expect(toggle.checked).toBe(false);
+    });
+
+    it('persists turning the external ACP agent on', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.click(screen.getByLabelText('调用外部 ACP Agent'));
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ acp_client_enabled: true });
+    });
+
+    it('persists the agent command for the stdio transport', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        fireEvent.change(screen.getByLabelText('Agent 命令'), { target: { value: 'gemini --experimental-acp' } });
+
+        expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ acp_agent_command: 'gemini --experimental-acp' });
+    });
+
+    it('switches to the TCP endpoint fields for the tcp transport', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({ acp_agent_transport: 'tcp' })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        expect((screen.getByLabelText('端口') as HTMLInputElement).value).toBe('0');
+        expect(screen.queryByLabelText('Agent 命令')).toBeNull();
+    });
+});
+

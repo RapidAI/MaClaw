@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { answeredSinceLast, applyBotStatusLine, applyRunScopedText, shownDesktopBotActivity, applyMention, attentionOf, humanPrompt, mentionCandidates, mentionQuery, placeChatSays, saidForChat, statusRowText, stateLabel, type Assignment, type SaidItem } from './botCollab';
+import { answeredSinceLast, applyBotProcessLines, applyBotStatusLine, applyRunScopedText, desktopBotProcessLinesOf, shownDesktopBotActivity, applyMention, attentionOf, humanPrompt, mentionCandidates, mentionQuery, placeChatSays, saidForChat, statusRowText, stateLabel, type Assignment, type SaidItem } from './botCollab';
 
 const bots = [{ id: 'm', title: '主管', primary: true }, { id: 'a', title: '小A' }, { id: 'b', title: '小B' }, { id: 'c', title: '小C' }, { id: 'd', title: '小D' }];
 const asg = (id: string, target: string, state: string, extra: Partial<Assignment> = {}): Assignment =>
@@ -198,6 +198,51 @@ describe('applyBotStatusLine', () => {
         st = applyRunScopedText(st, 'a', 'run_next', '正在读取', (text, runId, closed) => ({ text, runId, closed, at: 3 }));
         expect(st.a.runId).toBe('run_next');
         expect(st.a.text).toBe('正在读取');
+    });
+});
+
+describe('applyBotProcessLines', () => {
+    it('keeps one bucket per run, so interleaved polls cannot flip the log', () => {
+        let st = applyBotProcessLines({}, 'bot_1', 'run_a', ['笔记一', '笔记二'], 1000);
+        st = applyBotProcessLines(st, 'bot_1', 'run_b', ['另一件的笔记'], 1100);
+        // run_b's poll replaced only run_b's bucket — run_a's notes survive.
+        expect(desktopBotProcessLinesOf(st.bot_1, 1200)).toEqual(['笔记一', '笔记二', '另一件的笔记']);
+        st = applyBotProcessLines(st, 'bot_1', 'run_a', ['笔记一', '笔记二', '笔记三'], 1300);
+        expect(desktopBotProcessLinesOf(st.bot_1, 1400)).toEqual(['笔记一', '笔记二', '笔记三', '另一件的笔记']);
+        // A different bot never sees the other's notes.
+        expect(desktopBotProcessLinesOf(st.bot_2, 1400)).toEqual([]);
+    });
+    it('caps a run at 40 notes and keeps the bucket identity when the list repeats', () => {
+        const st = applyBotProcessLines({}, 'bot_1', 'run_a', ['一', '二'], 1000);
+        // Same list again: the heartbeat moves, the lines array does not.
+        const bumped = applyBotProcessLines(st, 'bot_1', 'run_a', ['一', '二'], 2000);
+        expect(bumped).not.toBe(st);
+        expect(bumped.bot_1.run_a.lines).toBe(st.bot_1.run_a.lines);
+        expect(bumped.bot_1.run_a.at).toBe(2000);
+        expect(applyBotProcessLines(bumped, 'bot_1', 'run_a', ['一', '二'], 2000)).toBe(bumped);
+        expect(applyBotProcessLines(st, 'bot_1', '', ['三'], 1000)).not.toBe(st);
+        const flood = Array.from({ length: 50 }, (_, i) => `第${i}条`);
+        const capped = applyBotProcessLines({}, 'bot_1', 'run_a', flood, 1000);
+        expect(capped.bot_1.run_a.lines.length).toBe(40);
+        expect(capped.bot_1.run_a.lines[0]).toBe('第10条');
+    });
+    it('ignores empty input and unknown bots', () => {
+        const st = applyBotProcessLines({}, 'bot_1', 'run_a', ['一'], 1000);
+        expect(applyBotProcessLines(st, '', 'run_a', ['二'], 1000)).toBe(st);
+        expect(applyBotProcessLines(st, 'bot_1', 'run_a', [], 1000)).toBe(st);
+    });
+    it('hides a quiet bucket from the union until its run notes again', () => {
+        // run_a finishes; turn B queues behind it, so no idle drop fires and
+        // run_a's bucket would otherwise outlive the whole of run_b.
+        let st = applyBotProcessLines({}, 'bot_1', 'run_a', ['旧的一件'], 1000);
+        st = applyBotProcessLines(st, 'bot_1', 'run_b', ['新的一件'], 2000);
+        // Within the fresh window both runs read; run_a goes quiet, then drops.
+        expect(desktopBotProcessLinesOf(st.bot_1, 61000)).toEqual(['旧的一件', '新的一件']);
+        expect(desktopBotProcessLinesOf(st.bot_1, 61001)).toEqual(['新的一件']);
+        // Hub's poll re-sends an unchanged list every second: that heartbeat
+        // alone keeps a live run's bucket in the union.
+        st = applyBotProcessLines(st, 'bot_1', 'run_a', ['旧的一件'], 61500);
+        expect(desktopBotProcessLinesOf(st.bot_1, 62000)).toEqual(['旧的一件', '新的一件']);
     });
 });
 

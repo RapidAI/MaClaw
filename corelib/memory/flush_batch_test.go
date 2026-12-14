@@ -74,3 +74,63 @@ func TestStoreFlushUsesBatchBackend(t *testing.T) {
 		t.Fatalf("per-entry calls = %d, want 0", b.perEntry)
 	}
 }
+
+// versionedBatchBackend records which rows a flush wrote and stamps a version
+// on them, the way the SQLite backend does.
+type versionedBatchBackend struct {
+	countingBackend
+	ids     []string
+	version int64
+}
+
+func (b *versionedBatchBackend) UpdateEntries(entries []*Entry) error {
+	if err := b.countingBackend.UpdateEntries(entries); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, entry := range entries {
+		if entry == nil {
+			continue
+		}
+		b.version++
+		entry.Version = b.version
+		b.ids = append(b.ids, entry.ID)
+	}
+	return nil
+}
+
+// TestStoreFlushWritesOnlyDirtyIDs pins the incremental backend flush: a
+// dirty id set writes those rows, writes the new version back onto the
+// in-memory entry, and leaves every other row untouched.
+func TestStoreFlushWritesOnlyDirtyIDs(t *testing.T) {
+	backend := &versionedBatchBackend{}
+	s := &Store{backend: backend}
+	s.entries = []Entry{
+		{ID: "a", Content: "one"},
+		{ID: "b", Content: "two"},
+		{ID: "c", Content: "three"},
+	}
+	s.dirty = true
+	s.dirtyIDs = map[string]struct{}{"b": {}}
+
+	if err := s.flush(); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+
+	backend.mu.Lock()
+	got := append([]string(nil), backend.ids...)
+	backend.mu.Unlock()
+	if len(got) != 1 || got[0] != "b" {
+		t.Fatalf("flushed ids = %v, want [b]", got)
+	}
+	if s.entries[0].Version != 0 || s.entries[2].Version != 0 {
+		t.Fatalf("untouched versions = %d %d, want 0 0", s.entries[0].Version, s.entries[2].Version)
+	}
+	if s.entries[1].Version != 1 {
+		t.Fatalf("dirty row version = %d, want 1", s.entries[1].Version)
+	}
+	if s.dirty {
+		t.Fatal("flush left the store dirty")
+	}
+}

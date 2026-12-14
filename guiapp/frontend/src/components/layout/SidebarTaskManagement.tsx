@@ -15,7 +15,7 @@ import { ProjectSearchIcon } from '../ai/ProjectSearchIcon';
 import { listedTaskTitle } from '../ai/describeTaskTitle';
 import { agentModeFromTaskTags, cloudSafePathLabel, cloudWorkspaceIdFromPath, isCloudWorkspacePath, cloudWorkspaceIdFromTags, cloudWorkspaceIdFromTaskFields, cloudWorkspaceSharePermissionFromTags, cloudWorkspaceSharedFromFromTags, CODING_TASK_COMMAND_MAX_LEN, isCloudWorkspaceTask, isExplicitTaskCopy, isOwnedCloudWorkspaceTask, isPureCodingTaskTags, isRemoteMaintenanceTaskTags, isTaskManagementTaskRow, lookupCloudWorkspaceDisplayName, rememberCloudWorkspaceDisplayNames, REVEAL_CLOUD_WORKSPACE_FILES_EVENT, remoteCodingMetaFromTaskTags, remoteHostFromTaskTags, remoteWorkspaceLocationLabel, scrubCloudWorkspaceError, visibleTaskRows, type PureCodingAgentMode } from '../ai/codingTaskMode';
 import { adoptOpenCloudAgentSnapshot, closeCloudAssistant, cloudAgentCatalog, cloudAgentsFromList, onCloudAgentListRefresh, openCloudAgent, requestCloudAgentListRefresh, useCloudAssistantId } from './cloudAgentAssistant';
-import { noteCloudAgentsEnabled, useCloudAgentsEnabled } from './cloudAgentAvailability';
+import { noteCloudAgentsEnabled, retainCloudAgentListOwner, useCloudAgentsEnabled } from './cloudAgentAvailability';
 import { SidebarToggleCluster, type SidebarTogglesState } from './SidebarToggleCluster';
 import { CloudAgentListRow, TaskPlaceIcon, TaskRowMoreButton, TaskStatusMark, cloudAgentRecency, cloudTurnRunning, mixRecentEntries, publishCloudTaskPlace, taskListStatusLabel, type CloudAgentListItem, type TaskListStatusKind } from './taskPlace';
 import { CloudAgentFilesDialog } from './CloudAgentFilesDialog';
@@ -2528,6 +2528,7 @@ export const SidebarTaskManagement = ({
         let generation = 0;
         const list = (window as unknown as { go?: { main?: { App?: { ListCloudAgents?: () => Promise<unknown> } } } }).go?.main?.App?.ListCloudAgents;
         if (typeof list !== 'function') return;
+        const releaseOwner = retainCloudAgentListOwner();
         const load = () => {
             const gen = ++generation;
             void list().then((rows) => {
@@ -2554,6 +2555,7 @@ export const SidebarTaskManagement = ({
         document.addEventListener('visibilitychange', onVisible);
         return () => {
             cancelled = true;
+            releaseOwner();
             window.clearInterval(timer);
             document.removeEventListener('visibilitychange', onVisible);
         };

@@ -14,12 +14,22 @@ import (
 // （D26）—— 它不需要画像、不需要模型、离线可用。后端只负责前两层；
 // 前端拿不到东西时自己用那张表，任何时候都有卡片可点。
 
+// bubaoProfileHighlightLimit 是一个类别给出的命中词上限。
+//
+// 命中词是给前端「找固定表里那几条」用的线索，不是画像内容 —— 一类的
+// 关键词就那么几个，多了没用。
+const bubaoProfileHighlightLimit = 8
+
 // ProfileTaskSuggestion 是欢迎页上的一张卡片。
 type ProfileTaskSuggestion struct {
 	// ID 是这张卡的身份。
 	ID string `json:"id"`
 	// Kind 是卡片的来路：project（本机项目，画像驱动）。
 	Kind string `json:"kind"`
+	// Class 是建议类别（schedule / finish / closeout / visible-result /
+	// recent-visible），点击卡片回流 suggestion_accepted 时传回后端映射为
+	// 规范的办事方式短语，避免把具体项目标题直接写进 work_patterns。
+	Class string `json:"class,omitempty"`
 	// Category 是它属于哪一类（8 类之一；D28：不新增类别）。
 	Category string `json:"category"`
 	// Title 一句话说清要做什么；Detail 一句话说清为什么是现在。
@@ -44,6 +54,12 @@ type ProfileTaskSuggestionsResult struct {
 	Excluded []string `json:"excluded"`
 	// Blocked 是雷区取值：前端用它把固定表里命中雷区的卡片藏掉。
 	Blocked []string `json:"blocked"`
+	// Highlights 是按类别给出的命中词：画像里的哪条取值命中了这一类的
+	// 哪个关键词。
+	//
+	// 前端拿它把固定表里命中的那几条排到这一类的前面（§14.6 的第一条候选
+	// 来源：条目级别的提升 —— 以前只有类别顺序的提升，条目那一层一直没做）。
+	Highlights map[string][]string `json:"highlights,omitempty"`
 	// Source 是这一份来自哪一层：profile / project / empty。
 	Source string `json:"source"`
 	// Mode 是画像总开关当时的模式（off / shadow / on）。
@@ -107,7 +123,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 	// 靠 `ProfileExists`，doctor 的维度数与过期数也靠它。
 	a.syncProfileState(desktopUserID)
 	facts := bubaoProfileHumanFactsFromModel(a.userModelForOwner(desktopUserID))
-	projects, truncation := bubaoProfileProjects(a)
+	projects, truncation := bubaoProfileProjectsSource(a)
 	profile := bubaoProfileFinish(projects, truncation)
 	if !facts.empty() {
 		// 层 1 · 画像驱动。
@@ -115,19 +131,32 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 		result.Blocked = facts.Taboos
 		result.Excluded = bubaoProfileExcludedCategories(facts.Taboos)
 		result.Categories = bubaoProfileTaskCategoryOrder(bubaoProfileCategoryScores(bubaoProfileTaskCategoryValues(facts)))
-		result.Suggestions = bubaoProfileTaskCards(profile, bubaoProfileTaskMatchValues(facts), result.Categories[0], facts.Taboos, facts.WorkPatterns)
-		if len(result.Suggestions) > 0 {
+		// 条目级别的提升（§14.6 的第一条候选来源）：画像命中的那些固定表
+		// 条目，在它自己那一类里排到前面。
+		result.Highlights = bubaoProfileCategoryHighlights(bubaoProfileTaskCategoryValues(facts))
+		fallbackCategory := bubaoProfileFirstVisibleCategory(result.Categories, result.Excluded)
+		matchValues := bubaoProfileTaskMatchValues(facts)
+		result.Suggestions = bubaoProfileTaskCards(profile, matchValues, fallbackCategory, result.Excluded, facts.Taboos, facts.tone())
+		// 若画像已有明确的项目/领域/主线/工具匹配词（matchValues 非空），则
+		// 保持在层 1（已给出按画像排好的类别与高亮），不再跌落到层 2 把毫不
+		// 相干的本机项目硬塞进当前第一类（例如把游戏项目塞进「科研申报」）。
+		// 仅当 matchValues 为空（例如画像只有协作节奏等非匹配维）时才允许
+		// 借层 2 展示本机活跃项目。
+		if len(result.Suggestions) > 0 || len(matchValues) > 0 {
 			return result, nil
 		}
 	}
 	// 层 2 · 本机项目驱动：画像在 Hub 上却读不到（同步状态说那边有，本地是空的）。
-	if user.CurrentSyncState().ProfileExists && len(projects) > 0 {
+	if user.CurrentSyncState().ProfileExistsFor(desktopUserID) && len(projects) > 0 {
 		// 雷区照旧是硬过滤：画像读得到雷区时，命中雷区的项目一样不出卡片。
-		cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, result.Categories[0], facts.Taboos, facts.WorkPatterns)
-		if len(cards) > 0 {
-			result.Source = "project"
-			result.Suggestions = cards
-			return result, nil
+		fallbackCategory := bubaoProfileFirstVisibleCategory(result.Categories, result.Excluded)
+		if fallbackCategory != "" {
+			cards := bubaoProfileTaskCardsForProjects(profile, profile.Projects, fallbackCategory, facts.Taboos, facts.tone())
+			if len(cards) > 0 {
+				result.Source = "project"
+				result.Suggestions = cards
+				return result, nil
+			}
 		}
 	}
 	return result, nil
@@ -174,12 +203,25 @@ func bubaoProfileCategoryForValue(value string, fallback string) string {
 	return best
 }
 
-// bubaoProfileCategoryScores 给每一类打分。
+// bubaoProfileCategoryMatch 是「一条取值在某类里命中的那个关键词」。
+type bubaoProfileCategoryMatch struct {
+	// Key 是命中的关键词。
+	Key string
+	// Score 是这次命中的分量：关键词越长越具体，完全相等再加两分。
+	Score int
+}
+
+// bubaoProfileCategoryMatches 给出每一类命中的那些关键词。
 //
-// 命中的关键词越长越具体：「科研申报」命中「科研申报」（4 字）而不是
-// 「科研」（2 字），所以科研申报类排在科研资料类前面。完全相等的再加两分。
-func bubaoProfileCategoryScores(values []string) map[string]int {
-	scores := map[string]int{}
+// 一类可以命中好几个：取值「自然科学基金申报」在「科研申报」那一类里
+// 命中「基金」「申报」「自然科学基金」三个 —— 条目级别的提升要靠它们
+// （「搭建科研申报书框架」里有「申报」，没有「自然科学基金」）。
+//
+// **分数只取最长的那个**：比的是证据有多硬，不是命中了几个词（§11.5 的
+// 有界加分）。完全相等的那个关键词一定是最长的（它整条等于取值，别的
+// 关键词只能是它的子串），所以「最长 + 完全相等加两分」照旧成立。
+func bubaoProfileCategoryMatches(values []string) map[string][]bubaoProfileCategoryMatch {
+	out := map[string][]bubaoProfileCategoryMatch{}
 	for _, value := range values {
 		value = strings.TrimSpace(value)
 		if value == "" {
@@ -187,32 +229,81 @@ func bubaoProfileCategoryScores(values []string) map[string]int {
 		}
 		lowered := strings.ToLower(value)
 		for _, category := range bubaoProfileTaskCategories {
-			best := 0
-			exact := false
 			for _, key := range category.Keys {
 				key = strings.ToLower(key)
-				if lowered == key {
-					best = len([]rune(key))
-					exact = true
+				exact := lowered == key
+				if !exact && !strings.Contains(lowered, key) {
 					continue
 				}
-				if strings.Contains(lowered, key) && len([]rune(key)) > best {
-					best = len([]rune(key))
+				score := len([]rune(key))
+				if exact {
+					score += 2
 				}
-			}
-			if best == 0 {
-				continue
-			}
-			score := best
-			if exact {
-				score += 2
-			}
-			if score > scores[category.ID] {
-				scores[category.ID] = score
+				out[category.ID] = append(out[category.ID], bubaoProfileCategoryMatch{Key: key, Score: score})
 			}
 		}
 	}
+	return out
+}
+
+// bubaoProfileCategoryScores 给每一类打分。
+//
+// 命中的关键词越长越具体：「科研申报」命中「科研申报」（4 字）而不是
+// 「科研」（2 字），所以科研申报类排在科研资料类前面。完全相等的再加两分。
+func bubaoProfileCategoryScores(values []string) map[string]int {
+	scores := map[string]int{}
+	for id, matches := range bubaoProfileCategoryMatches(values) {
+		best := 0
+		for _, match := range matches {
+			if match.Score > best {
+				best = match.Score
+			}
+		}
+		if best > 0 {
+			scores[id] = best
+		}
+	}
 	return scores
+}
+
+// bubaoProfileCategoryHighlights 是按类别给出的命中词。
+//
+// **跟类别打分同一把尺子**：给类别打分的那一组取值，也拿来算命中词 ——
+// 否则会出现「排第一的类别里一条固定条目都没被提升」。
+func bubaoProfileCategoryHighlights(values []string) map[string][]string {
+	matches := bubaoProfileCategoryMatches(values)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := map[string][]string{}
+	for _, category := range bubaoProfileTaskCategories {
+		items := matches[category.ID]
+		if len(items) == 0 {
+			continue
+		}
+		sort.SliceStable(items, func(i, j int) bool {
+			if items[i].Score != items[j].Score {
+				return items[i].Score > items[j].Score
+			}
+			return len([]rune(items[i].Key)) > len([]rune(items[j].Key))
+		})
+		seen := map[string]bool{}
+		keys := make([]string, 0, len(items))
+		for _, item := range items {
+			if seen[item.Key] {
+				continue
+			}
+			seen[item.Key] = true
+			keys = append(keys, item.Key)
+			if len(keys) >= bubaoProfileHighlightLimit {
+				break
+			}
+		}
+		if len(keys) > 0 {
+			out[category.ID] = keys
+		}
+	}
+	return out
 }
 
 // bubaoProfileTaskCategoryOrder 按分数给那 8 类排序。
@@ -244,30 +335,54 @@ func bubaoProfileTaskCategoryOrder(scores map[string]int) []string {
 // bubaoProfileExcludedCategories 是整类不发的那几类。
 //
 // 雷区说的是一整类事（「别再给我搞科研申报」）时，那一类一条都不发。
+//
+// **跟类别打分同一把尺子**（bubaoProfileCategoryMatches 的那张关键词表）：
+// 以前这里比的是类别 Label，于是雷区写「竞品分析」时整类发不出去 ——
+// 「经营分析」那一类的 Label 是「经营分析」，雷区值里没有它；可同一类别的
+// 关键词表里有「竞品」，打分那一路就是按关键词算的。两把尺子 → 雷区既没
+// 把那一类藏起来，又在打分那一路把这一类顶到最前面（§14.4 的「整类不发」
+// 与 §14.9 的验收都指着关键词）。
 func bubaoProfileExcludedCategories(taboos []string) []string {
 	var out []string
+	matches := bubaoProfileCategoryMatches(taboos)
 	for _, category := range bubaoProfileTaskCategories {
-		for _, taboo := range taboos {
-			taboo = strings.TrimSpace(taboo)
-			if taboo == "" {
-				continue
-			}
-			if bubaoProfileTextHasValue(category.Label, taboo) {
-				out = append(out, category.ID)
-				break
-			}
+		if len(matches[category.ID]) > 0 {
+			out = append(out, category.ID)
 		}
 	}
 	return out
 }
 
+// bubaoProfileFirstVisibleCategory 返回第一个未被雷区排除的分类；若全部被排除则为空。
+func bubaoProfileFirstVisibleCategory(categories []string, excluded []string) string {
+	excludedSet := make(map[string]bool, len(excluded))
+	for _, id := range excluded {
+		excludedSet[id] = true
+	}
+	for _, id := range categories {
+		if !excludedSet[id] {
+			return id
+		}
+	}
+	return ""
+}
+
 // bubaoProfileTaskCards 是画像命中的项目卡片。
 //
 // 顺序即画像的证据强度：当前主线在最前，其次是领域与工具。
-func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category string, taboos []string, workPatterns []string) []ProfileTaskSuggestion {
+// 命中已排除分类（excluded）的卡片整类不发（§14.4），也不会把卡片落到前端已隐藏的分类页签里。
+func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, fallbackCategory string, excluded []string, taboos []string, tone bubaoProfileHumanTone) []ProfileTaskSuggestion {
+	excludedSet := make(map[string]bool, len(excluded))
+	for _, id := range excluded {
+		excludedSet[id] = true
+	}
 	var out []ProfileTaskSuggestion
 	seen := map[string]bool{}
 	for _, value := range values {
+		targetCategory := bubaoProfileCategoryForValue(value, fallbackCategory)
+		if targetCategory == "" || excludedSet[targetCategory] {
+			continue
+		}
 		for _, project := range bubaoProfileProjectsMatching(profile, value) {
 			key := bubaoProfileProjectKey(project)
 			if seen[key] {
@@ -277,7 +392,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category s
 			if bubaoProfileTaskProjectBlocked(project, taboos) {
 				continue
 			}
-			out = append(out, bubaoProfileTaskCard(profile, project, bubaoProfileCategoryForValue(value, category), value, workPatterns))
+			out = append(out, bubaoProfileTaskCard(profile, project, targetCategory, value, tone))
 			if len(out) >= 3 {
 				return out
 			}
@@ -289,7 +404,7 @@ func bubaoProfileTaskCards(profile BubaoUserProfile, values []string, category s
 // bubaoProfileTaskCardsForProjects 把本机项目变成卡片（层 2）。
 //
 // 命中雷区的项目不出卡片：雷区是硬过滤（§11.5）。
-func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []BubaoProfileProject, category string, taboos []string, workPatterns []string) []ProfileTaskSuggestion {
+func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []BubaoProfileProject, category string, taboos []string, tone bubaoProfileHumanTone) []ProfileTaskSuggestion {
 	var out []ProfileTaskSuggestion
 	seen := map[string]bool{}
 	for _, project := range projects {
@@ -301,7 +416,9 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 		if bubaoProfileTaskProjectBlocked(project, taboos) {
 			continue
 		}
-		out = append(out, bubaoProfileTaskCard(profile, project, category, "", workPatterns))
+		card := bubaoProfileTaskCard(profile, project, category, "", tone)
+		card.Source = "project"
+		out = append(out, card)
 		if len(out) >= 3 {
 			break
 		}
@@ -312,9 +429,9 @@ func bubaoProfileTaskCardsForProjects(profile BubaoUserProfile, projects []Bubao
 // bubaoProfileTaskCard 把一个项目变成一张卡片。
 //
 // 文案照规则那一套：每张卡片都点名项目，用户点下去才知道是在哪件事上。
-func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject, category string, match string, workPatterns []string) ProfileTaskSuggestion {
+func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject, category string, match string, tone bubaoProfileHumanTone) ProfileTaskSuggestion {
 	class := bubaoProfileClassForProject(project, profile)
-	suggestion := bubaoProfileRuleSuggestion(class, project, profile, workPatterns)
+	suggestion := bubaoProfileRuleSuggestion(class, project, profile, tone)
 	detail := bubaoProfileClassLabel(class)
 	if match != "" {
 		detail = fmt.Sprintf("%s · %s", detail, match)
@@ -322,6 +439,7 @@ func bubaoProfileTaskCard(profile BubaoUserProfile, project BubaoProfileProject,
 	return ProfileTaskSuggestion{
 		ID:          "project-" + bubaoProfileProjectKey(project),
 		Kind:        "project",
+		Class:       class,
 		Category:    category,
 		Title:       suggestion.Title,
 		Detail:      detail,
@@ -373,19 +491,31 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 	if facts.empty() {
 		return
 	}
-	projects, truncation := bubaoProfileProjects(a)
+	projects, truncation := bubaoProfileProjectsSource(a)
 	profile := bubaoProfileFinish(projects, truncation)
 	values := bubaoProfileTaskMatchValues(facts)
 	scores := bubaoProfileCategoryScores(bubaoProfileTaskCategoryValues(facts))
 	order := bubaoProfileTaskCategoryOrder(scores)
+	highlights := bubaoProfileCategoryHighlights(bubaoProfileTaskCategoryValues(facts))
 	var parts []string
 	for index, category := range order {
 		if scores[category] > 0 {
 			parts = append(parts, fmt.Sprintf("%s 排到第 %d 位", category, index+1))
 		}
+		if keys := highlights[category]; len(keys) > 0 {
+			parts = append(parts, fmt.Sprintf("%s 类命中「%s」，固定条目排前面", category, strings.Join(keys, "、")))
+		}
 	}
-	for _, card := range bubaoProfileTaskCards(profile, values, order[0], facts.Taboos, facts.WorkPatterns) {
+	excluded := bubaoProfileExcludedCategories(facts.Taboos)
+	fallbackCategory := bubaoProfileFirstVisibleCategory(order, excluded)
+	for _, card := range bubaoProfileTaskCards(profile, values, fallbackCategory, excluded, facts.Taboos, facts.tone()) {
 		parts = append(parts, card.Title)
+	}
+	if len(excluded) > 0 {
+		parts = append(parts, fmt.Sprintf("排除分类：%s", strings.Join(excluded, "、")))
+	}
+	if len(facts.Taboos) > 0 {
+		parts = append(parts, fmt.Sprintf("雷区过滤：%s", strings.Join(facts.Taboos, "、")))
 	}
 	if len(parts) == 0 {
 		return

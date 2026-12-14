@@ -34,8 +34,8 @@ A selected `go test` that prints `[no tests to run]` or `[no test files]`, or th
 
 `lifecycle` (`go test -race -count=1`, `MACLAW_TEST_MODELS=off`):
 
-- `./MaClawSrv`: `TestDesktopReceiptPersistsVisibleOutcome`, `TestDesktopDeliverableExtractionChain`, `TestPlanFileIsNotDelivery`, `TestTextItemsNeedExplicitIDs`, `TestHTTPReadDuringFinalize`, `TestDesktopReceiptStaysUnreadyPastTwoSeconds`, `TestDesktopAbandonedReceiptBecomesUnverified`, `TestDesktopReceiptPersistFailureIsNotReady`, `TestBotPDFWorksWithAndWithoutDesktopAndAttachesToTurn`, `TestNoDesktopAsyncFinishKeepsGeneratedPDF`
-- `./corelib/agentservice`: `TestDesktopDeliverablesOnlyForExecuteDesktopTurns`
+- `./MaClawSrv`: `TestDesktopReceiptPersistsVisibleOutcome`, `TestDesktopDeliverableExtractionChain`, `TestPlanFileIsNotDelivery`, `TestTextItemsNeedExplicitIDs`, `TestHTTPReadDuringFinalize`, `TestDesktopReceiptStaysUnreadyPastTwoSeconds`, `TestDesktopAbandonedReceiptBecomesUnverified`, `TestDesktopReceiptPersistFailureIsNotReady`, `TestBotPDFWorksWithAndWithoutDesktopAndAttachesToTurn`, `TestNoDesktopAsyncFinishKeepsGeneratedPDF`, `TestDesktopBotCapabilitiesUserConfigPreservesManagedDocument`
+- `./corelib/agentservice`: `TestDesktopDeliverablesOnlyForExecuteDesktopTurns`, `TestRawManagedCapabilitySavesKeepAdminDocument`
 
 `hub-outcome` (no race, httptest, no credentials):
 
@@ -43,6 +43,7 @@ A selected `go test` that prints `[no tests to run]` or `[no test files]`, or th
 - `TestDelegatedRunEndHonoursTaskOutcome`
 - `TestSettleFinishedRunAgreesWithUndeliveredReceipt`
 - `TestDelegatedRunEndLeavesRunningJobOpen`
+- `TestChatCardDecisionReachesHub`
 
 Frontend install is `npm ci` against `guiapp/frontend/package-lock.json` (Node 22). `npm run build` is not used: its `prebuild` runs `go run scripts/check_wails_bindings.go` and the UI-guard scripts. Those stay with the native GUI build. Vitest must report `numTotalTests >= 1` and `numFailedTests === 0`. The vite step must leave a non-empty `guiapp/frontend/dist/index.html`. CSS partials are assembled into `src/App.css` by `prebuild`; this job does not re-assemble them. Vitest, `tsc`, and vite all run; the job fails if any of them fails. A vitest failure does not skip the typecheck or the build.
 
@@ -88,7 +89,7 @@ node scripts/pr-gate/run-vitest.mjs
 test -s guiapp/frontend/dist/index.html
 ```
 
-`node scripts/pr-gate/select.mjs --git <base-sha>` is what CI runs after `git fetch --depth=1` of the PR base. It diffs that commit against `HEAD` and exits non-zero when the plan is rejected. A missing base commit is a failure, not an empty plan.
+`node scripts/pr-gate/select.mjs --git <base-sha>` is what CI runs after `git fetch --depth=1` of the base. On a pull request the checkout is GitHub's merge commit, and the base is that commit's first parent (the tip the PR was merged into), not an older `pull_request.base.sha`. It diffs that commit against `HEAD` and exits non-zero when the plan is rejected. A missing base commit is a failure, not an empty plan.
 
 ## Stage-0 acceptance that this gate does not claim
 

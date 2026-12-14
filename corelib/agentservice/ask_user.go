@@ -50,6 +50,31 @@ func parsePendingAskUserOptions(raw string) []string {
 	return out
 }
 
+// pendingAskOfSession reads the question a session is parked on.
+//
+// The session keeps the question and the choices the bot offered while it
+// waits, and nowhere else does that choice list survive: a run that ends
+// with a question has already finished, so the session metadata is the only
+// place the options still live. A task list that wants to offer the same
+// buttons reads them from here.
+//
+// A session that is not waiting has no pending question, and one whose
+// question and options are both empty is not an answerable wait either.
+func pendingAskOfSession(sess Session) *SessionPendingAsk {
+	if sess.Metadata == nil || sess.Metadata[sessionMetaPendingAskUser] != "true" {
+		return nil
+	}
+	ask := &SessionPendingAsk{
+		Question:  strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]),
+		InputType: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType]),
+		Options:   parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions]),
+	}
+	if ask.Question == "" && len(ask.Options) == 0 {
+		return nil
+	}
+	return ask
+}
+
 func resolveAskUserAnswer(raw string, options []string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || len(options) == 0 {

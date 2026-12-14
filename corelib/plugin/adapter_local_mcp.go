@@ -87,18 +87,16 @@ func (a *LocalMCPPluginAdapter) Init(cfg PluginConfig) error {
 }
 
 func (a *LocalMCPPluginAdapter) Start(ctx context.Context) error {
-	cmd := exec.CommandContext(ctx, a.command, a.args...)
+	// Same logon-Path resolution as the other local MCP spawners.
+	bin, env := coretool.ProgramCommand(a.command, os.Environ(), a.env)
+	cmd := exec.CommandContext(ctx, bin, a.args...)
+	coretool.NoteMissingProgram(cmd, a.command)
 	coretool.PrepareCommandForTreeKill(cmd)
 	cmd.Cancel = func() error {
 		coretool.TerminateCommandTree(cmd)
 		return nil
 	}
-
-	// Inherit current env + overlay plugin env.
-	cmd.Env = os.Environ()
-	for k, v := range a.env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	cmd.Env = env
 	if a.manifest.Dir != "" {
 		cmd.Dir = a.manifest.Dir
 	}

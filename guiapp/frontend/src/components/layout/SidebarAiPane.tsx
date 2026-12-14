@@ -113,11 +113,11 @@ type SidebarAiPaneProps = SidebarCreditDisplayFormatters & {
     activeAssistantTaskRunning?: boolean;
     /** Busy task identities (normalized project paths + expert IDs) across all assistant tabs, incl. detached runs. */
     busyTaskRuns?: { projectPaths: string[]; expertIds: string[] };
-    sidebarCurrentProviderTokenUsage: SidebarCurrentProviderTokenUsage;
-    sidebarHubCredits: SidebarHubCredits | null;
+    sidebarCurrentProviderTokenUsage?: SidebarCurrentProviderTokenUsage;
+    sidebarHubCredits?: SidebarHubCredits | null;
     unlimitedHubCreditText: string;
     noHubAuthorizationText: string;
-    showHubCreditAction: boolean;
+    showHubCreditAction?: boolean;
     openHubCreditsPage: () => void;
     openServiceRedeemPage?: () => void;
     openLLMSettingsPage?: () => void;

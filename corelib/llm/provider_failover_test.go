@@ -32,6 +32,8 @@ func TestProviderFailoverEligible(t *testing.T) {
 		{name: "request timeout status", err: &HTTPStatusError{StatusCode: http.StatusRequestTimeout}, want: true},
 		{name: "deterministic bad request", err: &HTTPStatusError{StatusCode: http.StatusBadRequest}, want: false},
 		{name: "unauthorized stays on auth refresh", err: &HTTPStatusError{StatusCode: http.StatusUnauthorized}, want: false},
+		{name: "forbidden key can change providers", err: &HTTPStatusError{StatusCode: http.StatusForbidden, Body: []byte(`{"error":{"message":"Your API key is not authorized"}}`)}, want: true},
+		{name: "content policy block stays on this provider", err: &HTTPStatusError{StatusCode: http.StatusForbidden, Body: []byte(`{"error":{"message":"blocked by content policy"}}`)}, want: false},
 		{name: "dial refused", err: errors.New("dial tcp 127.0.0.1:1: connectex: connection refused"), want: true},
 		{name: "connection reset", err: errors.New("read tcp: connection reset by peer"), want: true},
 		{name: "windows forcibly closed", err: errors.New("wsarecv: An existing connection was forcibly closed by the remote host."), want: true},

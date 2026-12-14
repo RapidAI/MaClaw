@@ -61,6 +61,24 @@ const modsMessages: any[] = [
 
 const messagesByBot: Record<string, any[]> = { bot_ops: messages, bot_mods: modsMessages }
 
+// ?feed=1 seeds bot-to-bot traffic so the 协作动态 cards render: a six-report
+// group (the screenshot case), a file-carrying group, a server status row and
+// a one-report alert group, with a normal reply between them so grouping has
+// to break. ?feedOpen=1 expands the big group for the expanded look.
+const feedMessages: any[] = [
+    { id: 'feed_1', role: 'assistant', chat: true, content: 'Bot 2 交代：把《钢铁黎明》主线打完，结算要拿到 EXTRACTED。', feed: { from: 'Bot 2', to: 'Scheduler Sister', word: '交代' } },
+    { id: 'feed_2', role: 'assistant', chat: true, content: '发给 Bot 3（交代）：打《钢铁黎明》主线，结算目标 EXTRACTED。' },
+    { id: 'feed_3', role: 'assistant', chat: true, content: 'Bot 3 进展：通讯塔已摧毁，军官还在沙袋墙后面，正在绕后压枪线。', feed: { from: 'Bot 3', to: 'Scheduler Sister', word: '进展' } },
+    { id: 'feed_4', role: 'assistant', chat: true, content: 'Bot 3 卡住了：军官会向缺口靠过来，得沿西墙外侧撤才打得过。', feed: { from: 'Bot 3', to: 'Scheduler Sister', word: '卡住了' } },
+    { id: 'feed_5', role: 'assistant', chat: true, content: 'Bot 2 说：卡点在南门内侧，拆完塔停在缺口收他。', feed: { from: 'Bot 2', to: 'Scheduler Sister', word: '说' } },
+    { id: 'feed_6', role: 'assistant', chat: true, content: 'Bot 3 完成了：主线打完了。结算 EXTRACTED：通讯塔已摧毁，军官已击毙，已登上撤离直升机。终局坐标 872,531，倒计时 07:46，用时 13 秒，剩余生命 100。\n附件：钢铁黎明-终局.png', feed: { from: 'Bot 3', to: 'Scheduler Sister', word: '完成了', noteId: 'note_feed_final', stored: ['钢铁黎明-终局.png'] } },
+    { id: 'feed_note', role: 'assistant', content: '这一轮协作的记录都在上面；需要的话我可以把复盘整理成文档。' },
+    { id: 'feed_7', role: 'assistant', chat: true, content: 'Bot 3 交来文件：结算截图和复盘笔记都导出来了。\n附件：钢铁黎明-结算.png、钢铁黎明-复盘.md', feed: { from: 'Bot 3', to: 'Scheduler Sister', word: '交来文件', noteId: 'note_feed_preview', stored: ['钢铁黎明-复盘.md'] } },
+    { id: 'feed_8', role: 'assistant', chat: true, content: '已在服务器上开始做这件（run_feed_preview），结算报告一会儿就回。' },
+    { id: 'feed_9', role: 'assistant', chat: true, content: 'Bot 3 卡住了：登录要验证码，我这边过不去，先停在这里。', feed: { from: 'Bot 3', to: 'Scheduler Sister', word: '卡住了' } },
+]
+if (params.get('feed') === '1') messagesByBot.bot_ops = [...messages, ...feedMessages]
+
 const schedules = [
     { id: 't1', name: 'Check flight status', action: 'Open the airline website, check the flight status, and send a summary in the conversation.', interval_minutes: 0, hour: 7, minute: 30, day_of_week: -1, next_run_at: '2026-10-14T07:30:00+08:00' },
     { id: 't2', name: 'Weekly report cleanup', action: 'Consolidate the weekly data report into one spreadsheet on the desktop.', interval_minutes: 10080, hour: 9, minute: 0, day_of_week: 1, next_run_at: '2026-10-19T09:00:00+08:00', status: 'paused' },
@@ -346,6 +364,21 @@ if (params.get('panel') === '1') {
         window.clearInterval(tick)
         chip.click()
     }, 400)
+}
+
+// ?feedOpen=1 expands the first 协作动态 group, to look at the item rows and
+// the full-text wells rather than the collapsed card.
+if (params.get('feedOpen') === '1') {
+    const deadline = Date.now() + 15000
+    const tick = window.setInterval(() => {
+        const group = document.querySelector<HTMLDetailsElement>('[data-testid="desktop-bot-feed-group"]')
+        if (!group) {
+            if (Date.now() > deadline) window.clearInterval(tick)
+            return
+        }
+        window.clearInterval(tick)
+        group.open = true
+    }, 300)
 }
 
 // ?roomsDialog=list|empty|new|chat|edit opens the group-chat dialog in that

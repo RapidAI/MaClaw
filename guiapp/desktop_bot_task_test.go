@@ -151,8 +151,8 @@ func TestTimeoutAttachesTheDesktopOnlyWhenThePersonHasIt(t *testing.T) {
 		return desktopBotRelayResult{}, timeoutErr
 	}
 
-	desktopBotWatchOverride = func(context.Context, string) (string, bool, string, error) {
-		return "https://hub.example/vnc", false, "", nil
+	desktopBotWatchOverride = func(context.Context, string) (string, bool, string, string, error) {
+		return "https://hub.example/vnc", false, "", "", nil
 	}
 	app.finishDesktopBotTask("desktop-bot-timeout", "alice:bot_1", "bot_1", "open site", "execute")
 	if got == nil || got.DesktopHandoffURL != "" || got.DesktopUserControl || got.Error == "" {
@@ -164,8 +164,8 @@ func TestTimeoutAttachesTheDesktopOnlyWhenThePersonHasIt(t *testing.T) {
 
 	got = nil
 	views = nil
-	desktopBotWatchOverride = func(context.Context, string) (string, bool, string, error) {
-		return "https://hub.example/vnc", true, "login_wall", nil
+	desktopBotWatchOverride = func(context.Context, string) (string, bool, string, string, error) {
+		return "https://hub.example/vnc", true, "login_wall", "run_login", nil
 	}
 	app.finishDesktopBotTask("desktop-bot-timeout-hand", "alice:bot_1", "bot_1", "open site", "execute")
 	if got == nil || got.DesktopHandoffURL != "https://hub.example/vnc" || !got.DesktopUserControl || got.Error != "" {
@@ -185,8 +185,8 @@ func TestTimeoutAttachesTheDesktopOnlyWhenThePersonHasIt(t *testing.T) {
 	desktopBotRelayOverride = func(context.Context, string, string, string) (desktopBotRelayResult, error) {
 		return desktopBotRelayResult{}, fmt.Errorf("MaClawSrv 不可达")
 	}
-	desktopBotWatchOverride = func(context.Context, string) (string, bool, string, error) {
-		return "https://hub.example/vnc", true, "login_wall", nil
+	desktopBotWatchOverride = func(context.Context, string) (string, bool, string, string, error) {
+		return "https://hub.example/vnc", true, "login_wall", "run_login", nil
 	}
 	app.finishDesktopBotTask("desktop-bot-down", "alice:bot_1", "bot_1", "open site", "execute")
 	if got == nil || got.DesktopHandoffURL != "" || got.DesktopUserControl || !strings.Contains(got.Error, "不可达") {
@@ -194,6 +194,47 @@ func TestTimeoutAttachesTheDesktopOnlyWhenThePersonHasIt(t *testing.T) {
 	}
 	if len(views) != 1 || !strings.Contains(views[0], `"cleared":true`) {
 		t.Fatalf("unreachable send left a view up: %v", views)
+	}
+}
+
+func TestSettledChatPublishesNoEmptyRunDone(t *testing.T) {
+	app := &App{}
+	var got *IMAgentResponse
+	var published []string
+	prevGo := desktopConvGo
+	prevPublish := desktopConvTestPublish
+	prevUser := shareAccessRemoteUserOverride
+	desktopBotResultSink = func(resp *IMAgentResponse) { got = resp }
+	desktopBotRelayOverride = func(context.Context, string, string, string) (desktopBotRelayResult, error) {
+		return desktopBotRelayResult{Text: "在的，说吧。", SendToUser: "在的，说吧。"}, nil
+	}
+	desktopBotExchangeOverride = func(_ context.Context, method, path string, body any, dest any, _ time.Duration, _ map[string]string) (int, error) {
+		raw, _ := json.Marshal(body)
+		published = append(published, method+" "+path+" "+string(raw))
+		if dest != nil {
+			fillDesktopBotDest(t, dest, map[string]any{"head": 1, "assigned": []any{}})
+		}
+		return http.StatusOK, nil
+	}
+	desktopConvGo = func(f func()) { f() }
+	desktopConvTestPublish = true
+	shareAccessRemoteUserOverride = "alice"
+	t.Cleanup(func() {
+		desktopBotRelayOverride = nil
+		desktopBotResultSink = nil
+		desktopBotExchangeOverride = nil
+		desktopConvGo = prevGo
+		desktopConvTestPublish = prevPublish
+		shareAccessRemoteUserOverride = prevUser
+	})
+	app.finishDesktopBotTask("desktop-bot-hi", "alice:bot_1", "bot_1", "你好", "execute")
+	if got == nil || got.SendToUser != "在的，说吧。" || strings.TrimSpace(got.RunID) != "" {
+		t.Fatalf("settled chat = %#v", got)
+	}
+	for _, line := range published {
+		if strings.Contains(line, `"state":"done"`) || strings.Contains(line, `"state":"running"`) || strings.Contains(line, `"run_id":""`) {
+			t.Fatalf("settled chat published a run state: %s", line)
+		}
 	}
 }
 
@@ -1056,7 +1097,11 @@ func TestDesktopBotAdmissionPoll(t *testing.T) {
 		desktopBotExchangeOverride = func(_ context.Context, method, _ string, _ any, dest any, _ time.Duration, _ map[string]string) (int, error) {
 			calls++
 			if method == http.MethodPost {
-				fillDesktopBotDest(t, dest, map[string]any{"run_id": "run_slow", "status": "running"})
+				// 202 + accepted + run_id is the contract for "a run to wait
+				// on": the admission is keyed and the turn continues in the
+				// poll loop. Without accepted the reply reads as a
+				// synchronous one and nothing is ever polled.
+				fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "run_id": "run_slow", "status": "running"})
 				return http.StatusAccepted, nil
 			}
 			if calls == 2 {
@@ -1224,7 +1269,7 @@ func TestDesktopBotAdmissionPoll(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		desktopBotExchangeOverride = func(_ context.Context, method, _ string, _ any, dest any, _ time.Duration, _ map[string]string) (int, error) {
 			if method == http.MethodPost {
-				fillDesktopBotDest(t, dest, map[string]any{"run_id": "run_cancel", "status": "running"})
+				fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "run_id": "run_cancel", "status": "running"})
 				return http.StatusAccepted, nil
 			}
 			cancel()
@@ -1257,7 +1302,7 @@ func TestDesktopBotAdmissionPoll(t *testing.T) {
 				fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "status": "running"})
 				return http.StatusAccepted, nil
 			}
-			fillDesktopBotDest(t, dest, map[string]any{"run_id": "run_ctx", "status": "running"})
+			fillDesktopBotDest(t, dest, map[string]any{"accepted": true, "run_id": "run_ctx", "status": "running"})
 			return http.StatusAccepted, nil
 		}
 		t.Cleanup(func() { desktopBotExchangeOverride = nil })
@@ -1421,5 +1466,55 @@ func TestFinishDesktopBotTaskDoesNotWaitOnAPausedRun(t *testing.T) {
 	app.finishDesktopBotTask("desktop-bot-busy", "alice:bot_1", "bot_1", "发到 CSDN", "do")
 	if relays != 2 || got == nil || got.Text != "接着做了。" || got.Error != "" {
 		t.Fatalf("relays=%d reply=%#v", relays, got)
+	}
+}
+
+func TestDesktopBotRelaySettledSteeringWithRunIDPopulatesSendToUser(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+	}{
+		{
+			name: "new hub settled status with run_id and omitted send_to_user",
+			payload: map[string]any{
+				"accepted": false,
+				"status":   "settled",
+				"run_id":   "run_live_1",
+				"kind":     "supplement",
+				"text":     "已按你的补充更新正在进行的任务。",
+			},
+		},
+		{
+			name: "legacy hub 200 running status with run_id and accepted=false",
+			payload: map[string]any{
+				"accepted": false,
+				"status":   "running",
+				"run_id":   "run_live_1",
+				"kind":     "pause",
+				"text":     "已暂停。",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := &App{}
+			t.Cleanup(func() {
+				desktopBotExchangeOverride = nil
+			})
+			desktopBotExchangeOverride = func(_ context.Context, method, path string, _ any, dest any, _ time.Duration, _ map[string]string) (int, error) {
+				if method == http.MethodPost && strings.Contains(path, "/messages") {
+					fillDesktopBotDest(t, dest, tc.payload)
+					return http.StatusOK, nil
+				}
+				return http.StatusNotFound, fmt.Errorf("unexpected %s %s", method, path)
+			}
+			got, err := app.relayDesktopBot(context.Background(), "bot_1", "顺便加上湿度", "execute", "req-steer-1")
+			if err != nil {
+				t.Fatalf("relayDesktopBot: %v", err)
+			}
+			want := tc.payload["text"].(string)
+			if got.SendToUser != want {
+				t.Fatalf("SendToUser = %q, want %q (full=%+v)", got.SendToUser, want, got)
+			}
+		})
 	}
 }

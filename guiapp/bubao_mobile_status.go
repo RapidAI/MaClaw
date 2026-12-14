@@ -143,6 +143,17 @@ func bubaoMobileCloudTarget(path string) (string, string) {
 	return parts[1], parts[2]
 }
 
+// bubaoMobileCatalogStages 是读阶段名的测试钩子。空着就走清单。
+// 不能在这里直接写成调用 bubaoMobileStages：那条初始化链会绕回本文件。
+var bubaoMobileCatalogStages func(a *App) map[string]string
+
+func bubaoMobileStagesForSnapshot(a *App) map[string]string {
+	if bubaoMobileCatalogStages != nil {
+		return bubaoMobileCatalogStages(a)
+	}
+	return a.bubaoMobileStages()
+}
+
 // bubaoMobileStages 读任务清单里每一行的阶段名。
 //
 // 阶段名是板面那句 standing 的来源：同一份清单、同一个 active_workflow，
@@ -168,14 +179,33 @@ func (a *App) bubaoMobileStages() map[string]string {
 	return out
 }
 
+// bubaoMobileRowsNeedStages 说这轮快照会不会用到阶段名。
+//
+// 观察名单是空的，或者剩下的都是已经过了「最近」窗口的旧活，快照里
+// 一件都留不下，阶段名没有地方可贴。
+func bubaoMobileRowsNeedStages(rows []bubaoWatchRow) bool {
+	for _, row := range rows {
+		bucket := bubaoMobileBucket(row.status)
+		if bucket == "settled" && !bubaoMobileSettledIsRecent(row) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 // bubaoMobileStatusSnapshot 汇总布宝在盯的活。
 func (a *App) bubaoMobileStatusSnapshot() BubaoMobileStatus {
 	snapshot := BubaoMobileStatus{Tasks: []BubaoMobileTask{}}
 	if a == nil {
 		return snapshot
 	}
-	stages := a.bubaoMobileStages()
 	rows := bubaoWatchSnapshot()
+	// 阶段名只贴在还要上报的那几件上。没有这样的活就不要读清单。
+	var stages map[string]string
+	if bubaoMobileRowsNeedStages(rows) {
+		stages = bubaoMobileStagesForSnapshot(a)
+	}
 	now := time.Now().UTC()
 	for _, row := range rows {
 		bucket := bubaoMobileBucket(row.status)
@@ -260,9 +290,9 @@ func bubaoMobileSortTasks(tasks []BubaoMobileTask) {
 // 都推一次，那这个指纹就没白做。
 func bubaoMobileStatusFingerprint(snapshot BubaoMobileStatus) string {
 	fingerprint := struct {
-		Running int                        `json:"running"`
-		Waiting int                        `json:"waiting"`
-		Settled int                        `json:"settled"`
+		Running int                          `json:"running"`
+		Waiting int                          `json:"waiting"`
+		Settled int                          `json:"settled"`
 		Tasks   []bubaoMobileFingerprintTask `json:"tasks"`
 	}{
 		Running: snapshot.Running,

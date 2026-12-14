@@ -128,12 +128,12 @@ func ApplyTokenResult(provider corelib.MaclawLLMProvider, result *TokenResult) c
 	}
 	provider.TokenExpiresAt = time.Now().Unix() + int64(result.ExpiresIn)
 
-	keyPrefix := result.AccessToken
-	if len(keyPrefix) > 15 {
-		keyPrefix = keyPrefix[:15] + "..."
-	}
-	log.Printf("[oauth] ApplyTokenResult: token_prefix=%q expires_in=%d",
-		keyPrefix, result.ExpiresIn)
+	// The token must never reach the log. A prefix is still a credential
+	// — and the refresh path runs on every turn, so the log would carry a
+	// fresh usable fragment each time. The length is enough to tell "the
+	// provider sent a token" from "it sent nothing".
+	log.Printf("[oauth] ApplyTokenResult: token_len=%d expires_in=%d",
+		len(result.AccessToken), result.ExpiresIn)
 
 	return provider
 }

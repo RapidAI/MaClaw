@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"testing"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -374,12 +375,20 @@ func (a *App) understandDesktopBotTask(content, phase, lang string, earlier []st
 	}
 	// 人层画像渲染进 MBot 的 `user preferences:` 段（§10.2 / D31）：
 	// 同一份画像，布宝与 MBot 对用户的理解才一致。
-	if human := a.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot); human != "" {
+	if human := a.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindDesktopBot, 300); human != "" {
 		userPref = mergeProfileHumanLayer(userPref, human, 300)
+	}
+	if !testing.Testing() {
+		a.collectDesktopProfileEvidenceAsync(text)
 	}
 	roster := parseDesktopBotRoster(catalog)
 	userPrompt := desktopBotUnderstandUser(text, phase, lang, earlier, persona, userPref)
 	systemPrompt := desktopBotUnderstandSystem
+	// The external ACP agent is only mentioned when this desktop really has
+	// one configured, so the card never asks for a capability that is absent.
+	if hint := desktopBotACPAgentHint(a); hint != "" {
+		systemPrompt += hint
+	}
 	if rosterPrimary(roster) {
 		if mb := a.multiBot(); mb != nil {
 			mb.ensureWatch()

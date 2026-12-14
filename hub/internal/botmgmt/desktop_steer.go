@@ -8,11 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"sort"
 	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // desktopIntakeBudget bounds the srv decision. The ack is part of that
@@ -42,6 +42,11 @@ const (
 	desktopStoppedAck = "当前没有正在进行的任务，这条已经停下。"
 	desktopPausedAck  = "当前没有正在进行的任务，这条已经暂停。"
 )
+
+// desktopIntakeReasonAnswer marks the decision for a message that answers
+// a question one run asked. The srv sends it, and it is what tells Hub
+// that the named run is the one the answer belongs to.
+const desktopIntakeReasonAnswer = "answer to a question"
 
 // DesktopSchedule is a timer MaClawSrv decided and armed on its own clock
 // during bot-intake. Hub returns it so the GUI can show the ack. Hub does
@@ -87,11 +92,14 @@ type desktopSteerRequest struct {
 	Action          string
 	Admit           bool
 	NoDesktop       bool
-	NodeID          string
-	Rec             *record
-	TokenRec        *record
-	Token           *string
-	HaveToken       bool
+	// AskRun is the run id of the plan-phase question this message
+	// answers, when the client named one.
+	AskRun    string
+	NodeID    string
+	Rec       *record
+	TokenRec  *record
+	Token     *string
+	HaveToken bool
 }
 
 // steerDesktopMessage applies the server decision. handled means the caller
@@ -128,7 +136,13 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		}
 		decision.RunID = ""
 	}
-	if decision.RunID != "" && decision.CommitmentID == "" && !briefHas(running, decision.RunID) {
+	// The run this message answers may not be in the live list: the ask
+	// and the answer travel as two posts, and the ask's run can already
+	// be settled while its question is still open. The answer belongs to
+	// that run, so it is not downgraded to a new task here. Any other
+	// kind still is: a continue that names a run nobody is running has
+	// nothing to continue.
+	if decision.RunID != "" && decision.CommitmentID == "" && !briefHas(running, decision.RunID) && decision.Reason != desktopIntakeReasonAnswer && !s.srvHasRunningRun(ctx, in, decision.RunID) {
 		switch decision.Kind {
 		case "stop", "pause":
 			// The named work is already gone. A stop that finds nothing to
@@ -136,6 +150,19 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// words to the bot as a work order would start the very thing
 			// they asked to end.
 			decision.RunID = ""
+		case "continue":
+			// Without a concrete rewritten work order, a continue that names a
+			// vanished run has nothing to continue; keep it on the continue
+			// settlement path and clear the stale ack that assumed the run was
+			// still live so Hub reports plainly that nothing is running.
+			if strings.TrimSpace(decision.Instruction) == "" {
+				decision.RunID = ""
+				decision.Ack = ""
+				decision.Told = ""
+			} else {
+				decision.Kind = "new"
+				decision.RunID = ""
+			}
 		default:
 			decision.Kind = "new"
 			decision.RunID = ""
@@ -147,6 +174,21 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 	if strings.TrimSpace(decision.Phase) != "plan" {
 		decision.Phase = "execute"
 	}
+	// Persist in-conversation persona/preference changes decided by Intake so
+	// future turns on every client remember them instead of silently dropping
+	// decision.Persona.
+	decision.Persona = strings.TrimSpace(decision.Persona)
+	if decision.Persona != "" {
+		if decision.Persona == "-" {
+			if err := s.WithdrawBotPreference(ctx, in.TenantID, in.UserID, in.BotID); err != nil {
+				log.Printf("[botmgmt] withdraw persona bot=%s: %v", in.BotID, err)
+			}
+		} else {
+			if err := s.SaveBotPreference(ctx, in.TenantID, in.UserID, in.BotID, decision.Persona); err != nil {
+				log.Printf("[botmgmt] save persona bot=%s: %v", in.BotID, err)
+			}
+		}
+	}
 	base := BotAdmission{
 		Kind:            decision.Kind,
 		Ack:             decision.Ack,
@@ -155,6 +197,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		CommitmentID:    decision.CommitmentID,
 		ClientMessageID: in.ClientMessageID,
 		Instruction:     strings.TrimSpace(decision.Instruction),
+		Persona:         decision.Persona,
 		Schedule:        decision.Schedule,
 	}
 	if in.Admit && !actionReturn && decision.Kind == "new" && s.personHasBotKeyboard(in.TenantID, in.UserID, in.BotID) {
@@ -166,9 +209,9 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		// A held message must say so. Answering with the task ack here reads
 		// as "I started" while nothing runs — the person cannot tell the
 		// desktop is still theirs to finish, or what unblocks this message.
-		heldAck := desktopHeldAck
+		heldAck := desktopHeldReply(content)
 		if strings.TrimSpace(decision.Ack) != "" {
-			heldAck = desktopHeldAck + "\n" + strings.TrimSpace(decision.Ack)
+			heldAck = heldAck + "\n" + strings.TrimSpace(decision.Ack)
 		}
 		pos, err := s.enqueueDesktopMessage(in.TenantID, in.UserID, in.BotID, desktopQueueItem{
 			ClientMessageID: in.ClientMessageID,
@@ -199,42 +242,55 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		if decision.RunID != "" {
 			if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, text); err == nil {
 				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
 				return content, base, true, nil
+			} else if !errors.Is(err, ErrNotFound) {
+				// A transport/5xx miss must not open a parallel new task
+				// beside the run that may still be live. Retry the turn.
+				return content, base, true, err
 			}
-			if decision.CommitmentID != "" {
-				// The requirement was already appended durably at intake. A race with
-				// the live run ending must not turn the user's supplement into a new task.
-				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
-				return content, base, true, nil
-			}
-		} else if decision.CommitmentID != "" {
+		}
+		if decision.CommitmentID != "" {
+			// When the live run ended (or there was no live run) and the
+			// commitment is waiting on user input, record the answer so
+			// MaClawSrv schedules its question_answered wakeup instead of
+			// leaving the card parked on waiting forever.
 			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
 			if err != nil {
 				return content, base, true, err
 			}
 			if answered {
 				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
 				return content, base, true, nil
 			}
-			if !answered {
-				// Intake already appended the supplement to the commitment spec. A
-				// timer/external wait has no live run queue to receive the same words.
-				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
-				return content, base, true, nil
-			}
+			// Intake already appended the supplement to the commitment spec. A
+			// timer/external wait or finished live run must not turn this
+			// supplement into a duplicate new task.
+			base.Settled = true
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopSupplementReply(content))
+			return content, base, true, nil
 		}
 	case "stop":
 		if decision.CommitmentID != "" {
+			// Capture the active run before cancel clears it on MaClawSrv:
+			// Hub's local pause marker and stop reason live under that run id,
+			// and CancelDesktopCommitment alone never touches them (unlike
+			// CancelDesktopRunWithReason). Leaving the pause makes the task
+			// list say "paused" while the work is already stopped.
+			runID := strings.TrimSpace(decision.RunID)
+			if runID == "" {
+				if proj, perr := s.desktopCommitmentProjection(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); perr == nil {
+					runID = strings.TrimSpace(proj.ActiveRunID)
+				}
+			}
 			if err := s.CancelDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
 				return content, base, true, err
 			}
+			s.clearStoppedDesktopRun(in.TenantID, in.UserID, in.BotID, runID)
 			s.releaseStoppedDesktop(ctx, in)
 			base.Settled = true
-			base.Reply.Text = decision.Ack
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopStoppedReply(content))
 			return content, base, true, nil
 		}
 		if decision.RunID != "" {
@@ -242,7 +298,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			if err == nil {
 				s.releaseStoppedDesktop(ctx, in)
 				base.Settled = true
-				base.Reply.Text = decision.Ack
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopStoppedReply(content))
 				return content, base, true, nil
 			}
 			if !errors.Is(err, ErrNotFound) {
@@ -256,10 +312,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 		// work to end; starting their words as a task would do the exact
 		// opposite of what they asked for.
 		base.Settled = true
-		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
-		if strings.TrimSpace(base.Reply.Text) == "" {
-			base.Reply.Text = desktopStoppedAck
-		}
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopStoppedReply(content))
 		base.RunID = ""
 		return content, base, true, nil
 	case "pause":
@@ -268,22 +321,31 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				return content, base, true, err
 			}
 			base.Settled = true
-			base.Reply.Text = decision.Ack
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopPausedReply(content))
 			return content, base, true, nil
 		}
-		_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
-		if err == nil || err == ErrPauseUnsupported {
-			base.Settled = true
-			base.Reply.Text = decision.Ack
-			return content, base, true, nil
+		if decision.RunID != "" {
+			_, err := s.PauseDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, "", 0)
+			if err == nil {
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopPausedReply(content))
+				return content, base, true, nil
+			}
+			if errors.Is(err, ErrPauseUnsupported) {
+				base.Settled = true
+				base.Reply.Text = desktopPauseUnsupportedReply(content)
+				return content, base, true, nil
+			}
+			if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrRunNotRunning) {
+				// The pause itself failed while the run may still be active.
+				// Surface the error instead of claiming the task was paused.
+				return content, base, true, err
+			}
 		}
 		// There is no run to pause. A pause is not a work order: the
 		// person's words must not start something new here.
 		base.Settled = true
-		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
-		if strings.TrimSpace(base.Reply.Text) == "" {
-			base.Reply.Text = desktopPausedAck
-		}
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopPausedReply(content))
 		base.RunID = ""
 		return content, base, true, nil
 	case "continue":
@@ -297,26 +359,113 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 					return content, base, true, err
 				}
 				base.Settled = true
-				base.Reply.Text = decision.Ack
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
 				return content, base, true, nil
 			}
 			if projection.Status == "waiting" && projection.WaitReason == "user_pause" {
+				if extra := strings.TrimSpace(decision.Instruction); extra != "" && decision.RunID != "" {
+					if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, extra); err != nil && !errors.Is(err, ErrNotFound) {
+						// Keep the extra instruction: a 502 must not settle as
+						// "continued" while the words never reached the run.
+						return content, base, true, err
+					}
+				}
 				if err := s.ResumeDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
 					return content, base, true, err
+				}
+				if decision.RunID != "" {
+					s.runPauses.Delete(runPauseKey(in.TenantID, in.UserID, in.BotID, decision.RunID))
+				}
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
+				return content, base, true, nil
+			}
+			// If the commitment itself is still in_progress (not waiting) while
+			// its active run was paused at the run gate or asked a question,
+			// resume or deliver the answer to that live run before settling.
+			if projection.Status != "waiting" && decision.RunID != "" {
+				extra := strings.TrimSpace(decision.Instruction)
+				answersRun := decision.Reason == desktopIntakeReasonAnswer ||
+					(strings.TrimSpace(in.AskRun) != "" && strings.TrimSpace(in.AskRun) == decision.RunID)
+				if answersRun || extra != "" {
+					msg := firstNonEmptyString(extra, content)
+					if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg); err == nil {
+						if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
+							if _, rerr := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); rerr != nil {
+								base.Settled = true
+								base.Reply.Text = desktopResumeFailedReply(content)
+								return content, base, true, nil
+							}
+						}
+						base.Settled = true
+						base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
+						base.RunID = decision.RunID
+						return content, base, true, nil
+					} else if !errors.Is(err, ErrNotFound) {
+						return content, base, true, err
+					}
+				}
+				if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
+					if _, err := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); err != nil {
+						base.Settled = true
+						base.Reply.Text = desktopResumeFailedReply(content)
+						return content, base, true, nil
+					}
 				}
 			}
 			// A timer/external/resource wait is already continuing under its durable
 			// wakeup. "继续" is then an acknowledgement, not a reason to start a new
 			// task or to fire a second execution beside that wait.
 			base.Settled = true
-			base.Reply.Text = decision.Ack
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
 			return content, base, true, nil
 		} else if decision.RunID != "" {
-			_, _ = s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID)
+			// When the message answers a question this run asked (indicated
+			// structurally by AskRun or Reason), or carries concrete
+			// continuation detail, deliver it to the run via
+			// SupplementDesktopRun; if the run is also paused, resume it too
+			// so the extra instruction actually executes.
+			extra := strings.TrimSpace(decision.Instruction)
+			answersRun := decision.Reason == desktopIntakeReasonAnswer ||
+				(strings.TrimSpace(in.AskRun) != "" && strings.TrimSpace(in.AskRun) == decision.RunID)
+			if answersRun || extra != "" {
+				msg := firstNonEmptyString(extra, content)
+				if _, err := s.SupplementDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID, msg); err == nil {
+					if s.desktopRunPaused(in.TenantID, in.UserID, in.BotID, decision.RunID, s.now()) {
+						if _, rerr := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); rerr != nil {
+							base.Settled = true
+							base.Reply.Text = desktopResumeFailedReply(content)
+							return content, base, true, nil
+						}
+					}
+					base.Settled = true
+					base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
+					base.RunID = decision.RunID
+					return content, base, true, nil
+				} else if !errors.Is(err, ErrNotFound) {
+					// An answer / extra instruction that never reached the run
+					// must not settle as "continued" — the person would think
+					// the words landed while the run never heard them.
+					return content, base, true, err
+				}
+			}
+			if _, err := s.ResumeDesktopRun(ctx, in.TenantID, in.UserID, in.BotID, decision.RunID); err != nil {
+				base.Settled = true
+				base.Reply.Text = desktopResumeFailedReply(content)
+				return content, base, true, nil
+			}
 			base.Settled = true
-			base.Reply.Text = decision.Ack
+			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
 			return content, base, true, nil
 		}
+		// Nothing to continue: no run and no commitment. Preserve the model's
+		// own multilingual reply when present instead of overwriting it with
+		// a hardcoded Chinese fallback.
+		base.Settled = true
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopNothingRunningReply(content))
+		base.RunID = ""
+		base.Instruction = ""
+		return content, base, true, nil
 	case "reply", "ask":
 		if decision.CommitmentID != "" {
 			// The message may be the answer to the question the bot asked
@@ -331,7 +480,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			}
 			if answered {
 				base.Settled = true
-				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(content))
 				base.RunID = ""
 				return content, base, true, nil
 			}
@@ -348,33 +497,130 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// here would hand the person a work order for a message that
 			// asked for none.
 			base.Settled = true
-			base.Reply.Text = desktopbot.SmallTalkReply("")
+			base.Reply.Text = desktopSmallTalkFallbackReply(content)
 			base.RunID = ""
 			return content, base, true, nil
 		}
+		// A question the bot could not put into words is still a question:
+		// it asks for nothing to be started. Falling through here would
+		// run the person's own words as an order.
+		base.Settled = true
+		base.Reply.Text = desktopAskFallbackReply(content)
+		base.RunID = ""
+		return content, base, true, nil
+	case "discuss":
+		// The decision never arrived, so the message stays a discussion:
+		// no run, and the person is told that nothing was started.
+		base.Settled = true
+		base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopUndecidedReply(content))
+		base.RunID = ""
+		base.Instruction = ""
+		return content, base, true, nil
 	case "status":
-		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, firstNonEmptyString(decision.Instruction, content), "")
-		if err == nil && strings.TrimSpace(text) != "" {
-			base.Settled = true
-			base.Reply.Text = text
-			base.RunID = ""
-			return content, base, true, nil
+		// Pass the model-extracted target topic directly: an empty instruction
+		// means "all / general status" across every language without needing
+		// language-specific stopword stripping on raw user prose.
+		text, _, err := s.DesktopTaskQuery(ctx, in.TenantID, in.UserID, in.BotID, strings.TrimSpace(decision.Instruction), detectDesktopMessageLang(content))
+		if err != nil || strings.TrimSpace(text) == "" {
+			// The status could not be read. A question about running work
+			// still asks for no new work, so it is answered with the
+			// plain truth and settles here. Falling through would run the
+			// person's own question as an order and start a second job
+			// beside the one they asked about.
+			text = desktopStatusFallbackReply(content)
 		}
+		base.Settled = true
+		base.Reply.Text = text
+		base.RunID = ""
+		return content, base, true, nil
 	case "schedule":
 		if decision.Schedule != nil {
 			base.Settled = true
-			base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told)
+			text := firstNonEmptyString(decision.Ack, decision.Told)
+			if text == "" {
+				text = desktopScheduleUpdatedReply(content)
+			}
+			base.Reply.Text = text
 			base.RunID = ""
 			return content, base, true, nil
 		}
 	}
 	next := strings.TrimSpace(decision.Instruction)
+	next = strings.TrimSpace(strings.TrimPrefix(next, "【改变做法】"))
 	if next == "" {
 		next = content
 	}
 	base.Kind = "new"
 	base.RunID = ""
 	return next, base, false, nil
+}
+
+// desktopPendingAnswerBudget is how long Hub waits for the server's open
+// commitment list while settling a message it could not decide.
+//
+// The person has already waited for the decision that timed out. This read
+// is one row on the server's own store, so it answers in moments; the cap
+// only keeps a server that cannot answer from holding the person a second
+// time. Without the row the fallback falls back to its old behavior, which
+// is worse but not worse than an extra wait.
+const desktopPendingAnswerBudget = 4 * time.Second
+
+// desktopPendingAnswer is the open commitment that is waiting for this
+// person's answer, as Hub can read it.
+//
+// It is the one whose wait is on the person: a question the bot asked and
+// nobody answered yet. A timer wait, an external wait and a resource wait
+// are not answers — those keep their own wakeup, and a reply to them is an
+// ordinary message.
+type desktopPendingAnswer struct {
+	ID           string
+	OpenQuestion string
+}
+
+// pendingDesktopAnswer is the newest open commitment waiting on this person.
+//
+// Hub reads this from the server's own projection, so the answer lands on
+// the same card the person sees. The newest one is the question they are
+// answering: the bot asked the most recent question last.
+func (s *Service) pendingDesktopAnswer(ctx context.Context, in desktopSteerRequest) *desktopPendingAnswer {
+	if s == nil {
+		return nil
+	}
+	// The person is already waiting on the decision that timed out. This read
+	// is a local row on the server, so it answers in moments — but a server
+	// that cannot answer must not hold the person a second time. The wait is
+	// short on purpose: without the row the fallback behaves as it did
+	// before, and the person still gets their words read as an order.
+	ctx, cancel := context.WithTimeout(ctx, desktopPendingAnswerBudget)
+	defer cancel()
+	items, err := s.srvOpenCommitments(ctx, in.TenantID, in.UserID, in.NodeID)
+	if err != nil {
+		return nil
+	}
+	var found *desktopPendingAnswer
+	for _, c := range items {
+		if strings.TrimSpace(c.Status) != "waiting" {
+			continue
+		}
+		wait := strings.TrimSpace(c.WaitReason)
+		if wait != "user_input" && wait != "manual_review" {
+			continue
+		}
+		if !commitmentOwnedByBot(c, in.BotID, in.InstanceID) {
+			continue
+		}
+		candidate := &desktopPendingAnswer{ID: strings.TrimSpace(c.ID), OpenQuestion: strings.TrimSpace(c.OpenQuestion)}
+		if candidate.ID == "" {
+			continue
+		}
+		if found == nil {
+			found = candidate
+			continue
+		}
+		// srv returns them newest first; the first match is the newest.
+		break
+	}
+	return found
 }
 
 // answerWaitingDesktopCommitment records the person's words as the answer when
@@ -399,6 +645,19 @@ func supplementOff() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("MACLAW_SUPPLEMENT")), "off")
 }
 
+// clearStoppedDesktopRun drops Hub-local stop state for a run that ended
+// through a commitment cancel (which does not go through
+// CancelDesktopRunWithReason). Without this, a prior PauseDesktopRun leaves
+// runPauses set and the task list keeps saying "paused" after the stop.
+func (s *Service) clearStoppedDesktopRun(tenantID, userID, botID, runID string) {
+	runID = strings.TrimSpace(runID)
+	if s == nil || runID == "" {
+		return
+	}
+	s.noteDesktopRunReason(tenantID, userID, botID, runID, DesktopRunStopReason)
+	s.runPauses.Delete(runPauseKey(tenantID, userID, botID, runID))
+}
+
 // releaseStoppedDesktop gives the display back to the person after they
 // stopped the work on it.
 //
@@ -406,6 +665,10 @@ func supplementOff() bool {
 // supervisor then resumes the bot on that display: the task the person just
 // stopped would be picked up again, and the chat would say the bot is going
 // on while nobody asked for it. Ending the takeover takes that path away.
+//
+// DesktopUser may be empty (queued stop has no steer request): the bot's own
+// desktop user is resolved from the record so queue and live stop share one
+// cleanup path.
 func (s *Service) releaseStoppedDesktop(ctx context.Context, in desktopSteerRequest) {
 	if s == nil {
 		return
@@ -414,12 +677,16 @@ func (s *Service) releaseStoppedDesktop(ctx context.Context, in desktopSteerRequ
 	if botID == "" {
 		return
 	}
+	desktopUser := strings.TrimSpace(in.DesktopUser)
 	if bot, ok := s.findOwnedBot(ctx, in.TenantID, strings.TrimSpace(in.UserID), botID); ok {
-		if err := s.endDesktopTakeover(ctx, in.TenantID, in.DesktopUser, bot); err != nil {
+		if desktopUser == "" {
+			desktopUser = desktopUserForBot(in.UserID, bot)
+		}
+		if err := s.endDesktopTakeover(ctx, in.TenantID, desktopUser, bot); err != nil {
 			log.Printf("[bot-desktop] stop: end takeover for %s: %v", botID, err)
 		}
 	}
-	s.releaseDesktopKeyboard(in.TenantID, in.DesktopUser, botID)
+	s.releaseDesktopKeyboard(in.TenantID, desktopUser, botID)
 }
 
 func briefHas(running []desktopRunBrief, runID string) bool {
@@ -427,6 +694,31 @@ func briefHas(running []desktopRunBrief, runID string) bool {
 		if r.RunID == runID {
 			return true
 		}
+	}
+	return false
+}
+
+// srvHasRunningRun checks MaClawSrv's live runs when /bot-intake named a
+// run_id that is not in Hub's local desktopAdmits (e.g. a timer/schedule run
+// or a run that survived a Hub restart). Only called on the rare mismatch path.
+func (s *Service) srvHasRunningRun(ctx context.Context, in desktopSteerRequest, runID string) bool {
+	if s == nil || strings.TrimSpace(in.InstanceID) == "" || strings.TrimSpace(runID) == "" {
+		return false
+	}
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	rows, err := s.srvRunningRuns(qctx, in.TenantID, in.UserID, in.InstanceID, in.NodeID)
+	if err != nil {
+		return false
+	}
+	for _, r := range rows {
+		if strings.TrimSpace(r.ID) != runID {
+			continue
+		}
+		if owner := strings.TrimSpace(r.Metadata["bot_id"]); owner != "" && owner != strings.TrimSpace(in.BotID) {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -465,19 +757,55 @@ func (s *Service) desktopLiveRunBriefs(tenantID, userID, botID string) []desktop
 // A greeting is still a greeting. Handing the person a work order for their
 // own hello is the one thing this must not do: on 2026-12-11 the bot on
 // hub3 answered "你不好" with "收到「你不好」，这就开始做。" and opened a
-// desktop run for it, because the decision had timed out twice. Everything
-// else keeps the old shape — the person's own words start their own task.
-func desktopFallbackIntake(content, reason string) desktopIntake {
-	if st, ok := desktopbot.DetectSmallTalk(content); ok {
-		reply := desktopbot.SmallTalkReply(st.Category)
-		return desktopIntake{Kind: "reply", Ack: reply, Told: reply, Pace: "reply", Phase: "execute", Reason: "small talk"}
+// desktop run for it, because the decision had timed out twice.
+//
+// A question about running work is still a question, for the same reason.
+//
+// What is left is the message that may be an order. The decision never
+// arrived, so the words are not known to be one, and starting them would
+// open a task the person never asked for and take the keyboard for it. So
+// the message stays a discussion. Two exceptions keep the useful cases
+// working:
+//
+//   - an answer to a question the bot asked belongs to the run that asked,
+//     and that run id came with the message. It is checked here, without a
+//     model, because a live run is the one fact that can still be read.
+//   - an explicit execute is the person pressing the control that starts
+//     the work. Those words are the order the moment the decision is gone.
+func desktopFallbackIntake(in desktopSteerRequest, running []desktopRunBrief, reason string) desktopIntake {
+	return desktopFallbackIntakeWithPending(in, running, reason, nil)
+}
+
+// desktopFallbackIntakeWithPending is the fallback with the open commitment
+// that is waiting for this person's answer.
+//
+// pending is nil when there is no such commitment. It is not read from the
+// network here: the caller passes what it already has, and the fallback
+// stays a local decision.
+func desktopFallbackIntakeWithPending(in desktopSteerRequest, running []desktopRunBrief, reason string, _ *desktopPendingAnswer) desktopIntake {
+	// Structural routing only when the LLM classifier is unreachable — never
+	// guess intent from language-specific keyword tables, and never blindly
+	// open a task on phase="execute" (ordinary chat/status messages carry
+	// phase="execute" on the wire).
+	//
+	// 1. An explicit answer to a question the bot asked carries AskRun.
+	askRun := strings.TrimSpace(in.AskRun)
+	if askRun != "" && briefHas(running, askRun) {
+		return desktopIntake{Kind: "continue", RunID: askRun, Instruction: "", Pace: "direct", Phase: "execute", Reason: desktopIntakeReasonAnswer}
 	}
-	return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(content), Pace: "direct", Phase: "execute", Reason: reason}
+	// 2. Otherwise fail safe as a non-task discussion so unreachable intake
+	// never launches an unverified desktop task out of chat or a status query
+	// in any language.
+	line := desktopUndecidedReply(in.Content)
+	return desktopIntake{Kind: "discuss", Ack: line, Told: line, Pace: "reply", Phase: "execute", Reason: reason}
 }
 
 func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest, running []desktopRunBrief) (desktopIntake, error) {
 	if s == nil || strings.TrimSpace(in.InstanceID) == "" {
-		return desktopFallbackIntake(in.Content, "fallback"), nil
+		// There is no server to ask and no server to deliver to. The
+		// words go out as they did before, so the failure surfaces
+		// where it belongs instead of becoming a quiet chat line.
+		return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no instance"}, nil
 	}
 	rec := in.TokenRec
 	token := in.Token
@@ -485,12 +813,23 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		fresh, tk, err := s.tokenForBot(ctx, in.TenantID, in.UserID, in.BotID)
 		if err != nil {
 			if nodeLinkOffline(err) {
-				return desktopFallbackIntake(in.Content, "fallback"), err
+				return desktopFallbackIntake(in, running, "fallback"), err
 			}
-			return desktopFallbackIntake(in.Content, "no token"), nil
+			// No token means the server could not be asked at all. The
+			// words go out as they did before, so the failure surfaces.
+			return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no token"}, nil
 		}
-		rec = &fresh
-		token = &tk
+		// Write back to caller's pointers so subsequent route/deliver steps
+		// reuse the same token without an extra auth round-trip.
+		if in.TokenRec != nil && in.Token != nil {
+			*in.TokenRec = fresh
+			*in.Token = tk
+			rec = in.TokenRec
+			token = in.Token
+		} else {
+			rec = &fresh
+			token = &tk
+		}
 	}
 	budget := desktopIntakeBudget
 	if s.messageTimeout > 0 && s.messageTimeout/4 < budget {
@@ -502,6 +841,12 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		"bot_id":  in.BotID,
 		"content": in.Content,
 		"phase":   in.Phase,
+	}
+	// The ask this message answers, when the client named one. The srv
+	// decision needs it: a reply to a question is a word, not a work
+	// order, and running it as its own task starts a second job.
+	if askRun := strings.TrimSpace(in.AskRun); askRun != "" {
+		body["ask_run"] = askRun
 	}
 	if in.NoDesktop {
 		body["no_desktop"] = true
@@ -516,13 +861,23 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	if earlier := s.earlierDesktopLines(ctx, in.TenantID, in.UserID, in.BotID, in.Content); len(earlier) > 0 {
 		body["earlier"] = earlier
 	}
+	if lang := detectDesktopIntakeLangHint(in.Content); lang != "" {
+		body["lang"] = lang
+	}
+	personaRec := in.Rec
+	if personaRec == nil {
+		personaRec = rec
+	}
+	if persona := s.intakePersonaForBot(personaRec, in.BotID); persona != "" {
+		body["persona"] = persona
+	}
 	var out desktopIntake
 	path := "/api/v1/instances/" + url.PathEscape(in.InstanceID) + "/bot-intake"
 	step := time.Now()
 	err := s.authAsOwner(rctx, in.TenantID, in.UserID, rec, token, http.MethodPost, path, body, &out)
 	if err != nil || strings.TrimSpace(out.Kind) == "" {
 		if nodeLinkOffline(err) {
-			return desktopFallbackIntake(in.Content, "fallback"), err
+			return desktopFallbackIntake(in, running, "fallback"), err
 		}
 		reason := "fallback"
 		if rctx.Err() != nil {
@@ -532,12 +887,30 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 		// why the decision never arrived — timeout, transport error, or an
 		// empty answer — is what separates a slow model from a dead one;
 		// without this line both look like the canned ack in the chat.
+		timedOut := rctx.Err() != nil
 		traceBot(in.BotID, "intake_fell_back", err,
 			"reason", reason,
-			"timeout", traceYes(rctx.Err() != nil),
+			"timeout", traceYes(timedOut),
 			"dur_ms", traceMS(time.Since(step)),
 		)
-		return desktopFallbackIntake(in.Content, reason), nil
+		var statusErr *upstream.StatusError
+		if !timedOut && errors.As(err, &statusErr) {
+			// A legacy server (404, no /bot-intake route) or gateway outage
+			// (502/503/504) forwards to the direct message path (preserving
+			// explicit AskRun routing) so legacy servers work and genuine
+			// upstream outages surface instead of being swallowed as chat.
+			// A 500 inside /bot-intake itself fails safe via structural
+			// fallback so casual chat never opens a bogus desktop task.
+			switch statusErr.Status {
+			case http.StatusNotFound, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				if askRun := strings.TrimSpace(in.AskRun); askRun != "" && briefHas(running, askRun) {
+					return desktopIntake{Kind: "continue", RunID: askRun, Instruction: "", Pace: "direct", Phase: "execute", Reason: desktopIntakeReasonAnswer}, nil
+				}
+				return desktopIntake{Kind: "new", Instruction: strings.TrimSpace(in.Content), Pace: "direct", Phase: "execute", Reason: "no decision"}, nil
+			}
+		}
+		// Timeout, 5xx, or transport error: settle via structural rules only.
+		return desktopFallbackIntakeWithPending(in, running, reason, nil), nil
 	}
 	out.Kind = strings.ToLower(strings.TrimSpace(out.Kind))
 	out.RunID = strings.TrimSpace(out.RunID)
@@ -547,10 +920,186 @@ func (s *Service) fetchDesktopIntake(ctx context.Context, in desktopSteerRequest
 	}
 	traceBot(in.BotID, "intake_decided", nil,
 		"kind", out.Kind,
+		"run_id", out.RunID,
 		"ack", traceYes(strings.TrimSpace(out.Ack) != ""),
 		"dur_ms", traceMS(time.Since(step)),
 	)
 	return out, nil
+}
+
+func detectDesktopMessageLang(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return ""
+	}
+	var han, kana, hangul, cyrillic, arabic, latin int
+	for _, r := range text {
+		switch {
+		case (r >= 0x3040 && r <= 0x30ff) || (r >= 0x31f0 && r <= 0x31ff):
+			kana++
+		case (r >= 0xac00 && r <= 0xd7af) || (r >= 0x1100 && r <= 0x11ff) || (r >= 0x3130 && r <= 0x318f):
+			hangul++
+		case r >= 0x0400 && r <= 0x04ff:
+			cyrillic++
+		case r >= 0x0600 && r <= 0x06ff:
+			arabic++
+		case r >= 0x4e00 && r <= 0x9fff:
+			han++
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z'):
+			latin++
+		}
+	}
+	// Check Japanese kana before Han so Japanese sentences containing Kanji
+	// are never mislabelled as Chinese.
+	if kana > 0 {
+		return "ja"
+	}
+	if hangul > 0 {
+		return "ko"
+	}
+	if han > 0 {
+		return "zh-Hans"
+	}
+	if cyrillic > 0 {
+		return "ru"
+	}
+	if arabic > 0 {
+		return "ar"
+	}
+	if latin > 0 {
+		return "en"
+	}
+	return ""
+}
+
+// detectDesktopIntakeLangHint returns a language hint for the LLM intake
+// prompt ONLY when the script unambiguously identifies the language (Japanese
+// Kana, Korean Hangul, Chinese Han). Latin/Cyrillic/Arabic scripts are shared
+// across many languages (French, German, Spanish, English, Ukrainian, Persian,
+// etc.), so returning "" lets the LLM match the user's exact message language
+// instead of forcing English.
+func detectDesktopIntakeLangHint(text string) string {
+	lang := detectDesktopMessageLang(text)
+	switch lang {
+	case "ja", "ko", "zh-Hans":
+		return lang
+	default:
+		return ""
+	}
+}
+
+func desktopScheduleUpdatedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return "已按要求更新定时任务。"
+	}
+	return "Schedule updated."
+}
+
+func desktopSupplementReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return "已按你的补充更新正在进行的任务。"
+	}
+	return "Got it — I've updated the running task."
+}
+
+func desktopHeldReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopHeldAck
+	}
+	return "You still have keyboard control of this desktop. Hand it back when you're ready and I'll run this next."
+}
+
+func desktopSmallTalkFallbackReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopbot.SmallTalkReply("")
+	}
+	return "I'm here — let me know what you'd like to do."
+}
+
+func desktopAskFallbackReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopbot.AskFallbackReply()
+	}
+	return "Could you clarify what you'd like me to do?"
+}
+
+func desktopMessageIsChinese(content string) bool {
+	lang := detectDesktopMessageLang(content)
+	return lang == "" || strings.HasPrefix(lang, "zh")
+}
+
+func desktopStoppedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopStoppedAck
+	}
+	return "Stopped."
+}
+
+func desktopPausedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopPausedAck
+	}
+	return "Paused."
+}
+
+func desktopContinuedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return "好的，继续处理。"
+	}
+	return "Got it, continuing."
+}
+
+func desktopNothingRunningReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopbot.NothingRunningReply()
+	}
+	return "Nothing is running right now. Tell me what you'd like me to do."
+}
+
+func desktopUndecidedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopbot.UndecidedChatReply()
+	}
+	return "I couldn't reach the intent classifier right now, so I didn't start a task automatically. Please resend or tell me what you'd like me to run."
+}
+
+func desktopStatusFallbackReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return desktopbot.StatusQuestionReply()
+	}
+	return "I couldn't read the task status right now. No new task was started."
+}
+
+func desktopPauseUnsupportedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return "当前服务暂不支持暂停运行中的任务；如果需要中止，请告诉我停止。"
+	}
+	return "Pausing a running task is not supported on this service right now; tell me to stop if you want to cancel it."
+}
+
+func desktopResumeFailedReply(content string) string {
+	if desktopMessageIsChinese(content) {
+		return "未能恢复该任务，请稍后重试或重新下达指令。"
+	}
+	return "Could not resume that task. Please try again or resend the instruction."
+}
+
+func (s *Service) intakePersonaForBot(rec *record, botID string) string {
+	if rec == nil || strings.TrimSpace(botID) == "" {
+		return ""
+	}
+	style := botStyleMeta(rec, botID)
+	if len(style) == 0 {
+		return ""
+	}
+	var parts []string
+	if soul := strings.TrimSpace(style["bot_style_soul"]); soul != "" {
+		parts = append(parts, clipDesktopRunes(soul, 240))
+	}
+	if mem := strings.TrimSpace(style["bot_style_memory"]); mem != "" {
+		parts = append(parts, clipDesktopRunes(mem, 240))
+	}
+	return strings.Join(parts, "；")
 }
 
 // earlierDesktopLines is the recent chat Intake should see with the new
@@ -560,36 +1109,47 @@ func (s *Service) earlierDesktopLines(ctx context.Context, tenantID, userID, bot
 	if s == nil {
 		return nil
 	}
-	page, err := s.ReadConversation(ctx, tenantID, userID, botID, 0, convPageMax, 0)
-	if err != nil || len(page.Entries) == 0 {
+	entries, err := s.readLatestConversation(ctx, tenantID, userID, botID, 40)
+	if err != nil || len(entries) == 0 {
 		return nil
 	}
 	current = strings.TrimSpace(current)
-	entries := append([]ConversationEntry(nil), page.Entries...)
-	sort.SliceStable(entries, func(i, j int) bool {
-		return convDisplaySeq(entries[i]) < convDisplaySeq(entries[j])
-	})
-	var lines []string
+	type parsedMsg struct {
+		role    string
+		content string
+	}
+	msgs := make([]parsedMsg, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Kind != convKindMessage || len(entry.Data) == 0 {
 			continue
 		}
 		var msg struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-			Deleted bool   `json:"deleted"`
+			Role      string `json:"role"`
+			Content   string `json:"content"`
+			Deleted   bool   `json:"deleted"`
+			Retracted bool   `json:"retracted"`
 		}
-		if json.Unmarshal(entry.Data, &msg) != nil || msg.Deleted {
+		if json.Unmarshal(entry.Data, &msg) != nil || msg.Deleted || msg.Retracted {
 			continue
 		}
 		content := strings.TrimSpace(msg.Content)
-		if content == "" || content == current {
+		if content == "" {
 			continue
 		}
+		msgs = append(msgs, parsedMsg{role: msg.Role, content: content})
+	}
+	// Only omit the current message itself if it was already appended as the
+	// trailing user turn, rather than deleting every older identical line.
+	if n := len(msgs); n > 0 && current != "" && msgs[n-1].role == "user" && msgs[n-1].content == current {
+		msgs = msgs[:n-1]
+	}
+	lines := make([]string, 0, len(msgs))
+	for _, msg := range msgs {
 		who := "助手"
-		if msg.Role == "user" {
+		if msg.role == "user" {
 			who = "用户"
 		}
+		content := msg.content
 		rs := []rune(content)
 		if len(rs) > 200 {
 			content = string(rs[:200])

@@ -117,6 +117,10 @@ func initScheduler(dataRoot string, svc *agentservice.Service, executor *agentse
 	if svc != nil {
 		svc.CommitmentControlHandler = desktopScheduleCommitmentControl(mgr)
 	}
+	// The machine-condition check is installed after the other handlers so it
+	// sees every wakeup first: a duty parked on a machine is continued by
+	// the check itself, not by a person typing.
+	installDesktopBlockerRecheckClock(svc)
 	wakeupClock := desktopScheduleWakeupClockEnabled()
 	if wakeupClock {
 		// Chain after bindDesktopLongJobService so external_job wakeups keep

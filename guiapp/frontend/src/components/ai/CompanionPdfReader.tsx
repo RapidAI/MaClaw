@@ -10,6 +10,7 @@ import {
     taskResultPreviewURLRevision,
     type TaskResultPreviewPayload,
 } from "./taskResultPreview";
+import { useTalkQuoteOffer } from "../filecompanion/FileCompanionTalk";
 import {
     loadPdfDrawings,
     newPdfDrawingId,
@@ -842,6 +843,8 @@ function PdfSelectionMenu({
     // follows must not run it a second time. A press that already acted is
     // recorded here; the click handler consumes it and returns.
     const pressHandledRef = useRef<EventTarget | null>(null);
+    const sendTalk = useTalkQuoteOffer();
+    const talkPage = state.parts[0]?.page ?? state.anchor?.page ?? 0;
 
     const activate = (action: () => void) => ({
         onMouseDown: (event: React.MouseEvent) => {
@@ -1132,6 +1135,18 @@ function PdfSelectionMenu({
                             <span className="companion-pdf-menu-item-label">{tailText(lang, "Note", "批注")}</span>
                         </button>
                     )}
+                    {sendTalk && selectionText.trim() ? (
+                        <button
+                            type="button"
+                            role="menuitem"
+                            data-testid="pdf-send-talk"
+                            className="companion-pdf-menu-item"
+                            {...activate(() => { sendTalk(selectionText, talkPage); onClose(); })}
+                        >
+                            <PdfMenuGlyph kind="note" />
+                            <span className="companion-pdf-menu-item-label">{tailText(lang, "Send to talk", "发到交流")}</span>
+                        </button>
+                    ) : null}
                 </div>
             ) : null}
             {state.hitBookmarkId ? (

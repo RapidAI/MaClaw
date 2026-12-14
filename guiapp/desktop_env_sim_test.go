@@ -146,11 +146,12 @@ func TestIOSSimulatorOccupancyScreenshotAndGesture(t *testing.T) {
 	if pageStatus != http.StatusOK || !bytes.Contains(page, []byte("frame.png")) {
 		t.Fatalf("viewer page %d %q", pageStatus, page)
 	}
-	frameStatus, frame := desktopCall(t, addr, http.MethodGet, strings.TrimPrefix(strings.TrimSuffix(viewURL, "vnc.html?autoconnect=1"), "http://"+addr)+"frame.png", nil)
+	frameDir := desktopEnvFrameDir(addr, viewURL)
+	frameStatus, frame := desktopCall(t, addr, http.MethodGet, frameDir+"frame.png", nil)
 	if frameStatus != http.StatusOK || len(frame) < 8 || string(frame[:8]) != "\x89PNG\r\n\x1a\n" {
 		t.Fatalf("ticket frame %d %q", frameStatus, frame)
 	}
-	inputURL := strings.TrimSuffix(strings.TrimPrefix(viewURL, "http://"+addr), "vnc.html?autoconnect=1") + "input"
+	inputURL := frameDir + "input"
 	inputStatus, _ := desktopCall(t, addr, http.MethodPost, inputURL, map[string]any{"action": "click", "x": 8, "y": 9})
 	if inputStatus != http.StatusOK {
 		t.Fatalf("ticket input %d", inputStatus)
@@ -268,6 +269,71 @@ func TestIOSSimulatorInputRejectsMissingGesture(t *testing.T) {
 	}
 }
 
+func TestOpeningTheConsoleLeavesTheSimulator(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+
+	if _, granted, err := svc.holdSimulator("alice", "bot-a", iosSimTestUDID); err != nil || !granted {
+		t.Fatalf("simulator granted %v err %v", granted, err)
+	}
+	attach, _, granted, err := svc.prepare(context.Background(), "alice", "alice", "bot-a")
+	if err != nil || !granted || attach.Mode != attachModeAttached {
+		t.Fatalf("console %+v granted %v err %v", attach, granted, err)
+	}
+	if svc.simHeldBy("alice", "bot-a", iosSimTestUDID) {
+		t.Fatal("simulator hold stayed after the bot opened the console")
+	}
+
+	if _, granted, err := svc.holdSimulator("alice", "bot-a", iosSimTestUDID); err != nil || !granted {
+		t.Fatalf("back to the simulator granted %v err %v", granted, err)
+	}
+	if _, _, granted, err := svc.prepare(context.Background(), "alice", "alice", "bot-b"); err != nil || !granted {
+		t.Fatalf("other bot console granted %v err %v", granted, err)
+	}
+	queued, _, granted, err := svc.prepare(context.Background(), "alice", "alice", "bot-a")
+	if err != nil || granted {
+		t.Fatalf("queued behind the console %+v granted %v err %v", queued, granted, err)
+	}
+	if svc.simHeldBy("alice", "bot-a", iosSimTestUDID) {
+		t.Fatal("a bot waiting for the console still held the simulator")
+	}
+	if _, released := svc.releaseBot("bot-b"); !released {
+		t.Fatal("release")
+	}
+	if holder, held := svc.lock.Holder("alice", "alice", "1"); !held || holder.BotID != "bot-a" {
+		t.Fatalf("waiter was not promoted: %+v %v", holder, held)
+	}
+}
+
+func TestSwitchToSimulatorFreesTheConsoleSeat(t *testing.T) {
+	host := &fakeSessionHost{
+		can:   true,
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+
+	first, _, granted, err := svc.prepare(context.Background(), "alice", "alice", "bot-a")
+	if err != nil || !granted || first.Mode != attachModeAttached {
+		t.Fatalf("first attach %+v granted %v err %v", first, granted, err)
+	}
+	if _, simGranted, err := svc.holdSimulator("alice", "bot-a", iosSimTestUDID); err != nil || !simGranted {
+		t.Fatalf("switch granted %v err %v", simGranted, err)
+	}
+	next, _, granted, err := svc.prepare(context.Background(), "alice", "alice", "bot-b")
+	if err != nil || !granted || next.Mode != attachModeAttached {
+		t.Fatalf("console stayed taken after the switch %+v granted %v err %v", next, granted, err)
+	}
+}
+
 func TestSimulatorSwitchReleasesPreviousHold(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
 	svc := app.desktopEnv()
@@ -296,4 +362,14 @@ func TestSimulatorSwitchReleasesPreviousHold(t *testing.T) {
 	if svc.simHeldBy("alice", "bot-a", iosSimTestUDID) {
 		t.Fatal("simulator hold leaked after release")
 	}
+}
+
+// desktopEnvFrameDir is the directory of a viewer URL. The page is
+// view.html; frame.png and input sit next to it.
+func desktopEnvFrameDir(addr, viewURL string) string {
+	path := strings.TrimPrefix(viewURL, "http://"+addr)
+	if i := strings.LastIndex(path, "/"); i >= 0 {
+		path = path[:i+1]
+	}
+	return path
 }

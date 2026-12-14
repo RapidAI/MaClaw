@@ -1686,6 +1686,46 @@ func TestUnreadableFileAtBuildIsIndexedLater(t *testing.T) {
 	}
 }
 
+func TestSyncCorpusTreeStatsTheRootOnce(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "pkg")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subInfo, err := os.Stat(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &corpus{
+		root: root,
+		dirs: map[string]time.Time{
+			"":    rootInfo.ModTime(),
+			"pkg": subInfo.ModTime(),
+		},
+	}
+	var rootStats, subStats int
+	setDirStatForTest(t, func(name string) (os.FileInfo, error) {
+		switch filepath.Clean(name) {
+		case filepath.Clean(root):
+			rootStats++
+		case filepath.Clean(sub):
+			subStats++
+		}
+		return os.Stat(name)
+	})
+	syncCorpusTree(c)
+	if rootStats != 1 {
+		t.Fatalf("root stat %d times, want 1", rootStats)
+	}
+	if subStats != 1 {
+		t.Fatalf("child stat %d times, want 1", subStats)
+	}
+}
+
 func TestUnreadableNewFileIsIndexedLater(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "keep.go"), "package p\n\nfunc keptVisible() {}\n")
@@ -1799,11 +1839,14 @@ func setDirStatForTest(t *testing.T, fn func(string) (os.FileInfo, error)) {
 	t.Helper()
 	dirStatMu.Lock()
 	prev := dirStat
+	prevHooked := dirStatHooked
 	dirStat = fn
+	dirStatHooked = true
 	dirStatMu.Unlock()
 	t.Cleanup(func() {
 		dirStatMu.Lock()
 		dirStat = prev
+		dirStatHooked = prevHooked
 		dirStatMu.Unlock()
 	})
 }

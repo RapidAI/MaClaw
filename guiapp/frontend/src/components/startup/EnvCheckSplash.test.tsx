@@ -60,9 +60,9 @@ describe('EnvCheckSplash', () => {
         expect(screen.getByRole('status').textContent).toBe('正在检查 Node.js…');
 
         rerender(
-            <EnvCheckSplash {...props} envLogs={['[2/4] Checking Node.js...', 'Background tool check/update complete.']} />,
+            <EnvCheckSplash {...props} envLogs={['[2/4] Checking Node.js...', '— Base environment check complete.']} />,
         );
-        expect(screen.getByRole('status').textContent).toBe('后台工具检查与更新完成。');
+        expect(screen.getByRole('status').textContent).toBe('基础环境检查完成。');
     });
 
     it('keeps unknown environment logs untranslated for the detail log to explain', () => {

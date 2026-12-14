@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -26,6 +28,9 @@ type desktopEnvFakeHub struct {
 	// verifiedAnswer makes the claim answer with codes right away.
 	verifiedAnswer bool
 	sentTo         string
+	// failEdge fails the next edge enrollments. A spent verification
+	// code must still be retryable after that.
+	failEdge int
 }
 
 func desktopEnvFakeCodes(devices []string) map[string]string {
@@ -77,6 +82,11 @@ func (f *desktopEnvFakeHub) handler(t *testing.T) http.HandlerFunc {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"ok":true,"verified":true,"codes":` + string(codes) + `,"account":"alice"}`))
 		case "/api/v1/edge/desktop-env/enroll":
+			if f.failEdge > 0 {
+				f.failEdge--
+				http.Error(w, "unavailable", http.StatusInternalServerError)
+				return
+			}
 			f.enrolled = append(f.enrolled, body)
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"node_id":"node-` + string(rune('0'+len(f.enrolled))) + `","node_secret":"secret-` + string(rune('0'+len(f.enrolled))) + `","tenant_id":"tenant-a"}`))
@@ -204,7 +214,7 @@ func TestDesktopEnvRegisterCarriesTheOwnAccountID(t *testing.T) {
 		RemoteHubURL: hub.URL, RemoteMachineToken: "machine-token", RemoteUserID: "alice", RemoteEmail: "alice@example.com",
 	}}
 
-	if _, err := app.RegisterDesktopEnv(hub.URL, "alice@example.com", []string{"macos"}); err != nil {
+	if _, err := app.RegisterDesktopEnv(hub.URL, "Alice＠Example.com", []string{"macos"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.registered) != 1 {
@@ -219,8 +229,284 @@ func TestDesktopEnvRegisterCarriesTheOwnAccountID(t *testing.T) {
 	}
 }
 
+// A phone-only sign-in is named by that phone, including a leading 86.
+// The registration still carries the account id, and the panel shows the
+// phone rather than the internal id.
+func TestDesktopEnvRegisterCarriesTheOwnAccountIDFromAPhone(t *testing.T) {
+	cases := []struct{ stored, typed string }{
+		{"13800138000", "138-0013-8000"},
+		{"13800138000", "+86 138 0013 8000"},
+		{"13800138000", "0086-13800138000"},
+		{"13800138000", "＋８６　０１３８００１３８０００"},
+		{"8613800138000", "13800138000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.typed, func(t *testing.T) {
+			fake := &desktopEnvFakeHub{verifiedAnswer: true}
+			hub := httptest.NewServer(fake.handler(t))
+			defer hub.Close()
+			app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+				RemoteHubURL: hub.URL, RemoteMachineToken: "machine-token",
+				RemoteUserID: "alice", RemoteMobile: tc.stored,
+			}}
+			if got := app.GetDesktopEnvStatus().Account; got != "13800138000" {
+				t.Fatalf("the panel shows %q", got)
+			}
+			if _, err := app.RegisterDesktopEnv(hub.URL, tc.typed, []string{"macos"}); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.claimed) != 0 {
+				t.Fatalf("the own phone asked for a code: %v", fake.claimed)
+			}
+			if len(fake.registered) != 1 {
+				t.Fatalf("registrations %d", len(fake.registered))
+			}
+			account, _ := fake.registered[0]["account"].(string)
+			if account != "alice" {
+				t.Fatalf("the registration carried %q", account)
+			}
+		})
+	}
+}
+
+// A different number, or a note that happens to contain this number, is
+// somebody else. It is not registered as this GUI's account.
+func TestDesktopEnvRegisterDoesNotTreatAnotherPhoneAsOwn(t *testing.T) {
+	cases := []struct{ typed, sent string }{
+		{"+86 13900001111", "13900001111"},
+		{"＋８６　０１３９００００１１１１", "13900001111"},
+		{"ext 13800138000", "ext 13800138000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.typed, func(t *testing.T) {
+			fake := &desktopEnvFakeHub{sentTo: "139****1111"}
+			hub := httptest.NewServer(fake.handler(t))
+			defer hub.Close()
+			app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{
+				RemoteHubURL: hub.URL, RemoteMachineToken: "machine-token",
+				RemoteUserID: "alice", RemoteMobile: "13800138000",
+			}}
+
+			status, err := app.RegisterDesktopEnv(hub.URL, tc.typed, []string{"macos"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !status.VerifyRequired {
+				t.Fatalf("%q was registered as this account: %+v", tc.typed, status)
+			}
+			if len(fake.registered) != 1 {
+				t.Fatalf("registrations %d", len(fake.registered))
+			}
+			account, _ := fake.registered[0]["account"].(string)
+			if account != tc.sent {
+				t.Fatalf("%q was sent as %q", tc.typed, account)
+			}
+		})
+	}
+}
+
+func TestDesktopEnvVerifyKeepsTheCodesWhenEnrollFails(t *testing.T) {
+	fake := &desktopEnvFakeHub{sentTo: "a***@example.com", failEdge: 1}
+	hub := httptest.NewServer(fake.handler(t))
+	defer hub.Close()
+	app := desktopEnvTestApp(t, hub.URL)
+
+	if _, err := app.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.VerifyDesktopEnvRegistration("123456"); err == nil {
+		t.Fatal("enrollment failure was ignored")
+	}
+	status := app.GetDesktopEnvStatus()
+	if !status.VerifyRequired {
+		t.Fatalf("a failed enroll forgot the verification: %+v", status)
+	}
+	if len(fake.verified) != 1 {
+		t.Fatalf("verification calls %d", len(fake.verified))
+	}
+	status, err := app.VerifyDesktopEnvRegistration("123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.VerifyRequired {
+		t.Fatalf("the retried enroll still waits: %+v", status)
+	}
+	if len(fake.verified) != 1 {
+		t.Fatalf("the retry asked for another verification code: %v", fake.verified)
+	}
+	if len(fake.enrolled) != 1 {
+		t.Fatalf("enrolled %d", len(fake.enrolled))
+	}
+}
+
+func TestDesktopEnvVerifyRetriesAfterTheCodeIsSpent(t *testing.T) {
+	fake := &desktopEnvFakeHub{sentTo: "a***@example.com"}
+	hub := httptest.NewServer(fake.handler(t))
+	defer hub.Close()
+	app := desktopEnvTestApp(t, hub.URL)
+	svc := app.desktopEnv()
+	t.Cleanup(func() {
+		for _, dev := range svc.deviceList() {
+			svc.stopDeviceListen(dev)
+		}
+	})
+	if _, err := app.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"}); err != nil {
+		t.Fatal(err)
+	}
+	// The data directory is a file, so the computer can be stored in
+	// memory after the hub spends the code, but not written to disk.
+	dataDir := filepath.Join(app.testHomeDir, ".maclaw", "data")
+	if err := os.RemoveAll(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dataDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataDir, []byte("not-a-directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.VerifyDesktopEnvRegistration("123456"); err == nil {
+		t.Fatal("a failed save was treated as success")
+	}
+	if len(fake.enrolled) != 1 || len(fake.verified) != 1 {
+		t.Fatalf("enrolled %d verified %d", len(fake.enrolled), len(fake.verified))
+	}
+	if err := os.Remove(dataDir); err != nil {
+		t.Fatal(err)
+	}
+	status, err := app.VerifyDesktopEnvRegistration("123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.VerifyRequired {
+		t.Fatalf("the computer was not stored on the retry: %+v", status)
+	}
+	if len(fake.enrolled) != 1 || len(fake.verified) != 1 {
+		t.Fatalf("the retry spent another code: enrolled %d verified %d", len(fake.enrolled), len(fake.verified))
+	}
+}
+
 // Another account is not the caller's own: the registration goes the way
 // the hub asks for, which is a verification code.
+func TestDesktopEnvRegisterDoesNotAskForASecondCode(t *testing.T) {
+	fake := &desktopEnvFakeHub{sentTo: "b***@example.com"}
+	hub := httptest.NewServer(fake.handler(t))
+	defer hub.Close()
+	app := desktopEnvTestApp(t, hub.URL)
+	t.Cleanup(func() {
+		svc := app.desktopEnv()
+		if svc == nil {
+			return
+		}
+		for _, dev := range svc.deviceList() {
+			svc.stopDeviceListen(dev)
+		}
+	})
+
+	first, err := app.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := app.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !second.VerifyRequired || second.VerifySentTo != first.VerifySentTo {
+		t.Fatalf("the verification was replaced: %+v", second)
+	}
+	if len(fake.claimed) != 1 {
+		t.Fatalf("the hub was asked for another code: %d", len(fake.claimed))
+	}
+	status, err := app.VerifyDesktopEnvRegistration("123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.VerifyRequired || len(fake.verified) != 1 || len(fake.enrolled) != 1 {
+		t.Fatalf("the first code no longer finishes registration: verify %v enrolled %d status %+v", fake.verified, len(fake.enrolled), status)
+	}
+}
+
+// A restart must not ask the hub for a second code. The one already in
+// the mailbox still finishes the registration.
+func TestDesktopEnvVerificationSurvivesRestart(t *testing.T) {
+	fake := &desktopEnvFakeHub{sentTo: "b***@example.com"}
+	hub := httptest.NewServer(fake.handler(t))
+	defer hub.Close()
+	dir := t.TempDir()
+	cfg := corelib.AppConfig{RemoteHubURL: hub.URL, RemoteMachineToken: "machine-token", RemoteUserID: "alice"}
+	app := &App{testHomeDir: dir, configCacheValid: true, configCache: cfg}
+	if _, err := app.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"}); err != nil {
+		t.Fatal(err)
+	}
+
+	restarted := &App{testHomeDir: dir, configCacheValid: true, configCache: cfg}
+	t.Cleanup(func() {
+		svc := restarted.desktopEnv()
+		if svc == nil {
+			return
+		}
+		for _, dev := range svc.deviceList() {
+			svc.stopDeviceListen(dev)
+		}
+	})
+	status := restarted.GetDesktopEnvStatus()
+	if !status.VerifyRequired || status.VerifySentTo != "b***@example.com" {
+		t.Fatalf("restart forgot the verification: %+v", status)
+	}
+	if _, err := restarted.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.claimed) != 1 {
+		t.Fatalf("restart asked for another code: %d", len(fake.claimed))
+	}
+	status, err := restarted.VerifyDesktopEnvRegistration("123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.VerifyRequired || len(fake.verified) != 1 || len(fake.enrolled) != 1 {
+		t.Fatalf("the original code no longer finishes registration: verify %v enrolled %d status %+v", fake.verified, len(fake.enrolled), status)
+	}
+}
+
+// Enrollment codes the hub already issued have to outlive the process. A
+// failed enroll used to lose them, and the next start asked for a second
+// verification code.
+func TestDesktopEnvEnrollmentCodesSurviveRestart(t *testing.T) {
+	fake := &desktopEnvFakeHub{sentTo: "b***@example.com", failEdge: 1}
+	hub := httptest.NewServer(fake.handler(t))
+	defer hub.Close()
+	dir := t.TempDir()
+	cfg := corelib.AppConfig{RemoteHubURL: hub.URL, RemoteMachineToken: "machine-token", RemoteUserID: "alice"}
+	app := &App{testHomeDir: dir, configCacheValid: true, configCache: cfg}
+	if _, err := app.RegisterDesktopEnv(hub.URL, "bob@example.com", []string{"macos"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.VerifyDesktopEnvRegistration("123456"); err == nil {
+		t.Fatal("enrollment failure was ignored")
+	}
+	if len(fake.verified) != 1 || len(fake.enrolled) != 0 {
+		t.Fatalf("verified %d enrolled %d", len(fake.verified), len(fake.enrolled))
+	}
+
+	restarted := &App{testHomeDir: dir, configCacheValid: true, configCache: cfg}
+	t.Cleanup(func() {
+		svc := restarted.desktopEnv()
+		if svc == nil {
+			return
+		}
+		for _, dev := range svc.deviceList() {
+			svc.stopDeviceListen(dev)
+		}
+	})
+	status, err := restarted.VerifyDesktopEnvRegistration("does-not-matter")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.VerifyRequired || len(fake.verified) != 1 || len(fake.enrolled) != 1 {
+		t.Fatalf("restart spent another verification: verify %v enrolled %d status %+v", fake.verified, len(fake.enrolled), status)
+	}
+}
+
 func TestDesktopEnvRegisterWaitsForTheVerificationCode(t *testing.T) {
 	fake := &desktopEnvFakeHub{sentTo: "a***@example.com"}
 	hub := httptest.NewServer(fake.handler(t))
@@ -278,6 +564,17 @@ func TestDesktopEnvRegisterFallsBackWhenTheHubHasNoDirectRegistration(t *testing
 	}
 	if len(fake.enrolled) != 1 {
 		t.Fatalf("the claim enrolled %d computers", len(fake.enrolled))
+	}
+}
+
+func TestDesktopEnvRegisterTreatsTheDefaultPortAsTheSameHub(t *testing.T) {
+	app := desktopEnvTestApp(t, "https://hub.example.test")
+	_, err := app.RegisterDesktopEnv("https://hub.example.test:443/", "alice@example.com", []string{"macos"})
+	if err == nil {
+		t.Fatal("the hub was reached")
+	}
+	if strings.Contains(err.Error(), "enrollment code") {
+		t.Fatalf("the default port was treated as another hub: %v", err)
 	}
 }
 

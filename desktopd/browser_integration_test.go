@@ -230,6 +230,58 @@ func TestPanelLauncherRaisesAMinimizedBrowser(t *testing.T) {
 	}
 }
 
+func TestPDFOpensWithAtril(t *testing.T) {
+	out := runSupervisorPython(t, `
+root = tmp / "rootfs"
+(root / "usr/share/applications").mkdir(parents=True)
+(root / "etc/xdg").mkdir(parents=True)
+(root / "etc/xdg/mimeapps.list").write_text("[Default Applications]\ntext/html=firefox.desktop\n")
+sup.install_browser_integration(root)
+absent = [(root / p).exists() for p in ("etc/xdg/mimeapps.list", "etc/skel/.config/mimeapps.list", "home/desktop/.config/mimeapps.list")]
+kept = (root / "etc/xdg/mimeapps.list").read_text()
+(root / "usr/share/applications/atril.desktop").write_text("[Desktop Entry]\n")
+sup.install_browser_integration(root)
+paths = ("etc/xdg/mimeapps.list", "etc/skel/.config/mimeapps.list", "home/desktop/.config/mimeapps.list")
+first = {p: (root / p).read_text() for p in paths}
+sup.install_browser_integration(root)
+again = {p: (root / p).read_text() for p in paths}
+print(json.dumps({"absent": absent, "kept": kept, "same": first == again, "files": first}))
+`)
+	for _, want := range []string{
+		`"absent": [true, false, false]`,
+		`text/html=firefox.desktop`,
+		`"same": true`,
+		`application/pdf=atril.desktop`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	if strings.Count(out, "application/pdf=atril.desktop") != 3 {
+		t.Fatalf("PDF default not written to all three mimeapps lists: %s", out)
+	}
+}
+
+func TestV2ImageInstallsDesktopTools(t *testing.T) {
+	raw, err := os.ReadFile("image/Dockerfile.v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	start := strings.Index(text, "apt-get install -y --no-install-recommends")
+	end := strings.Index(text, "locale-gen")
+	if start < 0 || end < start {
+		t.Fatal("desktop package install list not found")
+	}
+	list := text[start:end]
+	for _, pkg := range []string{"galculator", "atril", "zip", "p7zip-full"} {
+		if !strings.Contains(list, pkg) {
+			t.Errorf("Dockerfile.v2 install list lacks %q", pkg)
+		}
+	}
+}
+
+
 func TestAgentPoliciesAndQuietNotifications(t *testing.T) {
 	out := runSupervisorPython(t, `
 root = tmp / "rootfs"
@@ -249,7 +301,7 @@ print(json.dumps({"changed_again": changed, "policy": policy, "autostart": first
 		`"TranslateEnabled": false`, `"PromptForDownloadLocation": false`, `"DownloadDirectory": "${home}/Downloads"`,
 		`"PasswordManagerEnabled": false`, `"AutofillAddressEnabled": false`, `"AutofillCreditCardEnabled": false`,
 		`"DefaultNotificationsSetting": 2`, `"NewTabPageLocation": "about:blank"`, `"HomepageLocation": "about:blank"`,
-		`"HomepageIsNewTabPage": false`,
+		`"HideRestoreDialogEnabled": true`, `"HomepageIsNewTabPage": false`,
 		`Hidden=true`, `do-not-disturb\" type=\"bool\" value=\"true`,
 		`"package_kept": "[Desktop Entry]`, `"geometry": "1440x900x24"`,
 	} {

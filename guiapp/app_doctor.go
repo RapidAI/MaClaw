@@ -272,6 +272,7 @@ func (a *App) RunDoctor() doctor.Report {
 	return doctor.Run(doctor.Input{
 		Config:      cfg,
 		ConfigPath:  cfgPath,
+		BaseDir:     a.getMaclawBaseDir(),
 		ExtraChecks: extra,
 	})
 }

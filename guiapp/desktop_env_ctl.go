@@ -174,6 +174,12 @@ func (s *desktopEnvService) desktopEnvCtlHolder(in desktopEnvCtlRequest, r *http
 	if botID == "" {
 		return false
 	}
+	// The simulator is its own seat. A bot that holds only that seat can
+	// ask about it; it still cannot type on this machine's screen.
+	if s.desktopEnvCtlSimulator(r) {
+		hold, held := s.lock.BotHold(botID)
+		return held && hold.Account == account && hold.User == iosSimSessionUser
+	}
 	session := s.heldSession(account, botID)
 	holder, held := s.lock.Holder(account, session.User, session.ID)
 	return held && holder.BotID == botID
@@ -329,15 +335,15 @@ func (s *desktopEnvService) ctlStatus(w http.ResponseWriter, r *http.Request, in
 	width, height := desktopEnvScreenSize()
 	writeDesktopJSON(w, map[string]any{
 		"ok":      true,
-		"viewers": s.desktopEnvWatchers(),
-		"holders": s.desktopEnvHolders(),
+		"viewers": s.desktopEnvWatchers(s.deviceOf(r)),
+		"holders": s.desktopEnvHolders(s.deviceOf(r)),
 		"screen":  []int{width, height},
 	})
 }
 
 // desktopEnvWatchers counts the people looking at this computer right
-// now: every live frame ticket is one viewer.
-func (s *desktopEnvService) desktopEnvWatchers() int {
+// now. A viewer of the other computer in this process is not one of them.
+func (s *desktopEnvService) desktopEnvWatchers(dev *desktopEnvDevice) int {
 	if s == nil {
 		return 0
 	}
@@ -346,19 +352,41 @@ func (s *desktopEnvService) desktopEnvWatchers() int {
 	defer s.mu.Unlock()
 	count := 0
 	for _, item := range s.tickets {
-		if now.Before(item.Until) {
+		if now.Before(item.Until) && frameTicketOnDevice(item, dev) {
 			count++
 		}
 	}
 	return count
 }
 
+// frameTicketOnDevice reports whether a viewer ticket belongs to dev.
+// A ticket with no computer recorded is a host ticket: the control
+// status of a service that has not bound a listener still counts it.
+func frameTicketOnDevice(item frameTicket, dev *desktopEnvDevice) bool {
+	sim := dev != nil && dev.kind == iosSimTargetKind
+	if item.Target == iosSimTargetKind {
+		return sim
+	}
+	if sim {
+		return false
+	}
+	return item.Device == "" || dev == nil || item.Device == dev.kind
+}
+
 // desktopEnvHolders counts the bots that hold a seat on this computer.
-func (s *desktopEnvService) desktopEnvHolders() int {
+// The simulator and the host screen are different seats.
+func (s *desktopEnvService) desktopEnvHolders(dev *desktopEnvDevice) int {
 	if s == nil || s.lock == nil {
 		return 0
 	}
-	return len(s.lock.Holds())
+	sim := dev != nil && dev.kind == iosSimTargetKind
+	count := 0
+	for _, hold := range s.lock.Holds() {
+		if (hold.User == iosSimSessionUser) == sim {
+			count++
+		}
+	}
+	return count
 }
 
 // ctlWait waits for the screen of this computer to change. It is the one

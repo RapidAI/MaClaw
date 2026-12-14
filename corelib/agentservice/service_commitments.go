@@ -255,6 +255,11 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 		log.Printf("[commitment] finish execution commitment=%s run=%s failed: %v", lease.CommitmentID, run.ID, finishErr)
 		return
 	}
+	// The question the person has to answer belongs on the duty that is
+	// waiting for it. Without it the decision model sees only "waiting
+	// for your answer" and cannot tell a reply from a new job.
+	s.syncCommitmentOpenQuestion(db, lease, run)
+	s.parkMachineConditionCommitment(db, lease, run)
 	if scheduleTaskID := strings.TrimSpace(run.Metadata["schedule_task"]); scheduleTaskID != "" && run.Status == RunStatusSucceeded {
 		if err := db.ReopenScheduleCommitmentAfterRun(context.Background(), lease.CommitmentID, lease.ExecutionEpoch); err != nil && err != ErrStaleCommitmentEpoch {
 			log.Printf("[commitment] reopen schedule commitment=%s task=%s failed: %v", lease.CommitmentID, scheduleTaskID, err)
@@ -276,6 +281,324 @@ func (s *Service) finishCommitmentForRun(run *Run) {
 	if open, err := db.HasOpenWakeup(context.Background(), lease.CommitmentID, "open_recovery"); err == nil && open {
 		go s.processDueCommitmentWakeups(db)
 	}
+}
+
+// CommitmentBlockerRecheckReason is the wakeup that re-checks a machine
+// condition and continues the duty when the machine is back.
+const CommitmentBlockerRecheckReason = "blocker_recheck"
+
+// commitmentMachineBlockers are the blocker KINDS that name a machine
+// condition: the thing that has to come back may come back on its own.
+//
+// A person cannot wake a machine that is asleep by typing, and a duty parked
+// on such a blocker used to wait for their words (2026-12-13: the Mac mini
+// training sat on 「waiting for your answer」 for hours while the machine it
+// needed came back on its own). These kinds park the duty on a wait the duty
+// can check itself.
+//
+// The keys are KINDS, not failure classes. What a finished run carries in
+// outcome_blocker is the kind the person reads: desktopBlockerKind maps the
+// class person_machine_unreachable to the kind person_machine. A map keyed
+// by class therefore matched nothing in production, so the machine wait
+// never actually happened (2026-12-13).
+//
+// person_machine is the only kind here. It is the one whose condition can be
+// checked on the route the work would take — the person's own computer. The
+// bot's own desktop being unavailable (kind computer) needs an admin action
+// (move the bot to a node with a desktop service) that no self-check can
+// deliver, so it stays a person wait.
+var commitmentMachineBlockers = map[string]bool{
+	"person_machine": true,
+}
+
+// CommitmentMachineTargetKey is the run metadata key that names the machine
+// a duty could not reach.
+//
+// The check asks the person's own computer about exactly that address, so a
+// duty is only woken when the machine is really back instead of when the
+// route happens to be up.
+const CommitmentMachineTargetKey = "outcome_machine_target"
+
+// CommitmentMachineWaitMaxAttempts is how many times a duty checks a machine
+// condition before it asks the person.
+//
+// The count is durable and never restarts: a duty that woke up, found the
+// machine still away and went back to sleep must not begin the countdown
+// again, or it checks itself every couple of minutes for as long as the
+// machine is off (2026-12-13: the same report pasted into the chat over and
+// over).
+const CommitmentMachineWaitMaxAttempts = 4
+
+// commitmentEventMachineCheck is the event that records one scheduled
+// self-check of a machine condition. Its count is the countdown.
+const commitmentEventMachineCheck = "machine_check_scheduled"
+
+// parkMachineConditionCommitment moves a duty that is waiting on a machine
+// onto the wait it can check itself, and plans the first check.
+//
+// The check is the whole point: the machine may come back without the person
+// doing anything, and a duty that waits for words never notices that.
+func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLease, run *Run) {
+	if db == nil || run == nil {
+		return
+	}
+	blocker := strings.TrimSpace(run.Metadata["outcome_blocker"])
+	if blocker == "" || !commitmentMachineBlockers[blocker] {
+		return
+	}
+	ctx := context.Background()
+	c, err := db.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+		return
+	}
+	// The card names what the duty waits for NOW: the machine. The run's
+	// own ask stays in the chat the person read, and a card that still says
+	// 「tell me when it is awake」 next to 「waiting for the machine」 asks
+	// the person for something the duty does by itself.
+	question := "这一步在等那台机器（你那边的机器现在够不到）。我会自己复查，机器回来就接着做。"
+	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)
+	if err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {
+		log.Printf("[commitment] machine wait commitment=%s failed: %v", c.ID, err)
+		return
+	}
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	target := strings.TrimSpace(run.Metadata[CommitmentMachineTargetKey])
+	attempt, planned, err := s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)
+	if err != nil {
+		// The duty cannot check itself. A machine wait without a check is
+		// a duty nobody wakes: the waiting reminder only covers the waits
+		// that wait for a person, so this one would lie on the task list
+		// for good. The person is asked instead.
+		log.Printf("[commitment] machine wait schedule commitment=%s failed: %v", c.ID, err)
+		if err := s.FallbackCommitmentToPerson(ctx, c.ID, ""); err != nil {
+			log.Printf("[commitment] machine wait fallback commitment=%s failed: %v", c.ID, err)
+		}
+		return
+	}
+	if !planned {
+		// The duty already used up its checks: the person is asked
+		// instead of the duty checking itself for good.
+		if err := s.FallbackCommitmentToPerson(ctx, c.ID, ""); err != nil {
+			log.Printf("[commitment] machine wait fallback commitment=%s failed: %v", c.ID, err)
+		}
+		return
+	}
+	log.Printf("[commitment] machine wait planned commitment=%s blocker=%s attempt=%d", c.ID, blocker, attempt)
+	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_started", "maclawsrv", `{"blocker":`+quoteJSON(blocker)+`}`)
+}
+
+// ScheduleMachineCheck plans the next self-check of a machine condition.
+//
+// The duty checks itself: the machine it needs may come back on its own, and
+// nobody has to say anything. The check travels the person's own computer,
+// because a cloud machine can never see a private address — a check from
+// the cloud would say the opposite of the truth.
+//
+// The count of checks already made is durable and never restarts, so the
+// countdown toward asking the person survives the duty waking up, failing
+// again and parking once more.
+func (s *Service) ScheduleMachineCheck(ctx context.Context, commitmentID, blocker, instanceID, target string) (int, bool, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return 0, false, fmt.Errorf("commitment store is unavailable")
+	}
+	commitmentID = strings.TrimSpace(commitmentID)
+	prior, err := db.CountCommitmentEvents(ctx, commitmentID, commitmentEventMachineCheck)
+	if err != nil {
+		return 0, false, err
+	}
+	attempt := prior + 1
+	if attempt > CommitmentMachineWaitMaxAttempts {
+		// The duty used up its checks: the caller asks the person.
+		return attempt, false, nil
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return attempt, false, err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		// The check belongs to the machine wait and to nothing else: a
+		// wakeup on any other duty would wake a duty that is not waiting
+		// for a machine, and the handler would find nothing to do.
+		return attempt, false, nil
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"blocker":     strings.TrimSpace(blocker),
+		"attempt":     strconv.Itoa(attempt),
+		"instance_id": strings.TrimSpace(instanceID),
+		"tenant_id":   c.TenantID,
+		"user_id":     c.UserID,
+		"session_id":  c.SessionID,
+		"target":      strings.TrimSpace(target),
+	})
+	fireKey := commitmentID + ":blocker-recheck:" + strconv.Itoa(attempt)
+	delay := commitmentMachineFirstCheckDelay
+	if prior > 0 {
+		delay = commitmentMachineRecheckDelay(attempt)
+	}
+	if _, created, err := db.EnsureWakeup(ctx, commitmentID, fireKey, CommitmentBlockerRecheckReason, string(payload), time.Now().UTC().Add(delay)); err != nil {
+		return attempt, false, err
+	} else if !created {
+		// The check is already planned under this fire key: it is
+		// planned, but it is not a new check to count.
+		return attempt, true, nil
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, commitmentEventMachineCheck, "maclawsrv", `{"attempt":`+strconv.Itoa(attempt)+`,"blocker":`+quoteJSON(blocker)+`}`)
+	return attempt, true, nil
+}
+
+// commitmentMachineFirstCheckDelay is how long the first check waits. The
+// machine may well have come back while the duty was failing, so the first
+// check is soon.
+const commitmentMachineFirstCheckDelay = 2 * time.Minute
+
+// commitmentMachineRecheckDelay spaces the later checks out: the machine may
+// come back in a minute or in an hour, and checking every minute for an
+// hour spends the duty's budget on waiting.
+func commitmentMachineRecheckDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 2:
+		return 3 * time.Minute
+	case attempt == 3:
+		return 8 * time.Minute
+	default:
+		return 20 * time.Minute
+	}
+}
+
+// ResumeCommitmentAfterConditionCleared continues a duty whose machine
+// condition cleared.
+//
+// This is the other half of the machine wait: the duty checked, the machine
+// is back, and the work continues without the person typing anything. The
+// note is what the duty's own turn reads, so it says what happened.
+func (s *Service) ResumeCommitmentAfterConditionCleared(ctx context.Context, commitmentID, note string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return fmt.Errorf("commitment store is unavailable")
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return nil
+	}
+	return s.resumeCommitmentWithNote(ctx, db, c, note, "condition_cleared", "recheck")
+}
+
+// FallbackCommitmentToPerson parks a machine wait as a person wait.
+//
+// A machine wait that never ends is a duty nobody is watching: after enough
+// checks the person is asked, and the duty waits for their words.
+func (s *Service) FallbackCommitmentToPerson(ctx context.Context, commitmentID, question string) error {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return fmt.Errorf("commitment store is unavailable")
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return nil
+	}
+	question = strings.TrimSpace(question)
+	if question == "" {
+		question = "我一直没能连上那台机器。你确认一下它开着、和你这台电脑在同一个网段，我就接着做。"
+	}
+	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitUserInput)
+	if err := db.SetCommitmentWait(ctx, c.ID, c.ExecutionEpoch, CommitmentWaitUserInput, nextAction, question); err != nil {
+		return err
+	}
+	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_gave_up", "maclawsrv", `{"question":`+quoteJSON(question)+`}`)
+	if updated, err := db.GetCommitment(ctx, c.ID); err == nil {
+		s.ensureWaitingCommitmentReminder(ctx, db, updated, 2*time.Minute)
+	}
+	return nil
+}
+
+// syncCommitmentOpenQuestion records the question a parked duty is waiting
+// on, and clears it when the wait is over.
+//
+// The question is what the person has to answer, so the decision model can
+// see it. Without it, "waiting for your answer" is all the classifier gets,
+// and a reply to that question looks like a new job (2026-12-13: the bot
+// asked 「你到 Windows 前跟我说一声，我再开隧道」, the person answered
+// 「已经在电脑 前面了」, and a second task was opened for those words while
+// the first one waited for an answer that had already arrived).
+//
+// The wait ends in two ways: the duty leaves the waiting state, or it asks
+// a new question. Both write, so the question on the row is always the one
+// that is actually open.
+func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease, run *Run) {
+	if db == nil || run == nil || strings.TrimSpace(lease.CommitmentID) == "" {
+		return
+	}
+	ctx := context.Background()
+	c, err := db.GetCommitment(ctx, lease.CommitmentID)
+	if err != nil {
+		return
+	}
+	question := ""
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput {
+		// A run that parked without naming the question keeps the one on
+		// the record: it is still the question this duty is waiting on,
+		// and a question nobody can name helps nobody.
+		question = s.askQuestionOfRun(run)
+		if question == "" {
+			return
+		}
+	}
+	if strings.TrimSpace(c.OpenQuestion) == question {
+		return
+	}
+	if err := db.SetCommitmentOpenQuestion(ctx, lease.CommitmentID, lease.ExecutionEpoch, question); err != nil {
+		log.Printf("[commitment] open question commitment=%s failed: %v", lease.CommitmentID, err)
+	}
+}
+
+// askQuestionOfRun reads the question this run put to the person.
+//
+// The explicit ask is the question. When the run ended on a report instead
+// of an ask, the sentence the person read is the closest thing to one, and
+// it is only used when the run was waiting for an answer: a report is not a
+// question, and putting one in the record would send the decision model
+// after a question nobody asked.
+func (s *Service) askQuestionOfRun(run *Run) string {
+	if run == nil || s.store == nil {
+		return ""
+	}
+	outcome := strings.TrimSpace(run.Metadata[TaskOutcomeKey])
+	if msg, err := s.store.GetMessage(run.SessionID, run.AssistantMessageID); err == nil && msg.Metadata != nil {
+		if q := strings.TrimSpace(msg.Metadata[metaAskUserQuestion]); q != "" {
+			return q
+		}
+		asked := outcome == TaskOutcomeAwaitingUser || strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "ask"
+		if asked {
+			if q := strings.TrimSpace(msg.Metadata["send_to_user"]); q != "" {
+				return q
+			}
+		}
+	}
+	// The ask_user tool keeps its question on the session, so a run that
+	// asked through the tool still leaves the question on the record.
+	if sess, err := s.store.GetSession(run.TenantID, run.UserID, run.InstanceID, run.SessionID); err == nil {
+		if sess.PendingAsk != nil {
+			if q := strings.TrimSpace(sess.PendingAsk.Question); q != "" {
+				return q
+			}
+		}
+		if sess.Metadata != nil {
+			if q := strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]); q != "" {
+				return q
+			}
+		}
+	}
+	return ""
 }
 
 // saveCommitmentTerminalCheckpoint preserves the recovery boundary at which a
@@ -509,33 +832,113 @@ func (s *Service) recordCommitmentSpecPresented(ctx context.Context, meta map[st
 // router can attach follow-ups to the responsibility the user can see rather
 // than treating every message as a new job. The run map is only a hint: the
 // commitment id remains the durable identity.
-func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID string) ([]Commitment, map[string]string) {
+//
+// instanceID is the bot's MaClawSrv instance. Shadow writes that lacked a
+// hub bot_id stamped BotID=instanceID (see shadowCreateCommitmentForRun);
+// those rows must still surface under the hub bot that owns the instance.
+func (s *Service) intakeOpenCommitments(ctx context.Context, p Principal, botID, instanceID string) ([]Commitment, map[string]string) {
 	out := []Commitment{}
 	runs := map[string]string{}
 	db, ok := s.store.(*SQLiteStore)
 	if !ok || db == nil || strings.TrimSpace(botID) == "" {
 		return out, runs
 	}
-	items, err := db.ListOpenCommitments(ctx, p.TenantID, p.UserID, botID)
-	if err != nil {
-		return out, runs
+	seen := map[string]struct{}{}
+	owners := []string{strings.TrimSpace(botID)}
+	if inst := strings.TrimSpace(instanceID); inst != "" && inst != owners[0] {
+		owners = append(owners, inst)
 	}
-	for _, c := range items {
-		if len(out) >= 8 {
-			break
+	for _, owner := range owners {
+		items, err := db.ListOpenCommitments(ctx, p.TenantID, p.UserID, owner)
+		if err != nil {
+			return out, runs
 		}
-		out = append(out, c)
-		runID := strings.TrimSpace(c.ActiveRunID)
-		if runID == "" {
-			if latest, err := db.LatestRunForCommitment(ctx, c.ID); err == nil {
-				runID = latest
+		for _, c := range items {
+			if _, dup := seen[c.ID]; dup {
+				continue
 			}
-		}
-		if runID != "" {
-			runs[c.ID] = runID
+			if len(out) >= 8 {
+				return out, runs
+			}
+			seen[c.ID] = struct{}{}
+			// A duty that parked before the question was recorded carries
+			// none, and the decision model is blind to a question nobody
+			// wrote down: it sees "waiting for your answer" and cannot tell
+			// the answer from a new job. The ask is in the chat, so it is
+			// recovered once, and the card that is waiting can be answered
+			// instead of starting a second one.
+			if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput && strings.TrimSpace(c.OpenQuestion) == "" {
+				if question := s.commitmentOpenQuestionFromChat(ctx, c); question != "" {
+					if err := db.SetCommitmentOpenQuestion(ctx, c.ID, c.ExecutionEpoch, question); err != nil {
+						log.Printf("[commitment] backfill open question commitment=%s failed: %v", c.ID, err)
+					} else {
+						c.OpenQuestion = question
+					}
+				}
+			}
+			out = append(out, c)
+			runID := strings.TrimSpace(c.ActiveRunID)
+			if runID == "" {
+				if latest, err := db.LatestRunForCommitment(ctx, c.ID); err == nil {
+					runID = latest
+				}
+			}
+			if runID != "" {
+				runs[c.ID] = runID
+			}
 		}
 	}
 	return out, runs
+}
+
+// intakeCommitmentOwnedByBot reports whether a commitment row belongs to this
+// hub bot. Shadow rows may carry the instance id as BotID when the admit
+// metadata lacked bot_id.
+func intakeCommitmentOwnedByBot(commitmentBotID, botID, instanceID string) bool {
+	owner := strings.TrimSpace(commitmentBotID)
+	return owner != "" && (owner == strings.TrimSpace(botID) || owner == strings.TrimSpace(instanceID))
+}
+
+// commitmentOpenQuestionFromChat recovers the question a parked duty is
+// waiting on from the chat it came from.
+//
+// The question is written when the duty parks. A duty that parked before
+// that write existed carries none, and the decision model is blind to a
+// question nobody recorded.
+//
+// The newest thing the bot said to the person is what the person is
+// answering, so that is the question: the explicit ask when the bot asked
+// one, and otherwise the sentence it sent them.
+func (s *Service) commitmentOpenQuestionFromChat(ctx context.Context, c Commitment) string {
+	if s == nil || s.store == nil || strings.TrimSpace(c.SessionID) == "" {
+		return ""
+	}
+	msgs, err := s.store.ListMessages(c.SessionID)
+	if err != nil {
+		return ""
+	}
+	fallback := ""
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg := msgs[i]
+		if msg.Role != MessageRoleAssistant || msg.Metadata == nil {
+			continue
+		}
+		if q := strings.TrimSpace(msg.Metadata[metaAskUserQuestion]); q != "" {
+			return q
+		}
+		sent := strings.TrimSpace(msg.Metadata["send_to_user"])
+		if sent == "" {
+			continue
+		}
+		if strings.TrimSpace(msg.Metadata["send_to_user_kind"]) == "ask" {
+			return sent
+		}
+		// The newest sentence the bot sent is the fallback: the duty
+		// parked on it, and it is what the person's words answer.
+		fallback = sent
+		break
+	}
+	return fallback
 }
 
 // shadowAttachCommitmentForContinuationRun attaches an internal follow-up run
@@ -1643,9 +2046,6 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 }
 
 func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
-	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed || c.WaitReason == CommitmentWaitUserPause {
-		return nil
-	}
 	var payload struct {
 		Answer    string `json:"answer"`
 		MessageID string `json:"message_id"`
@@ -1655,38 +2055,58 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 	if answer == "" {
 		answer = restartNoticeContinue
 	}
+	messageID := strings.TrimSpace(payload.MessageID)
+	if messageID == "" {
+		messageID = wakeup.ID
+	}
+	return s.resumeCommitmentWithNote(ctx, db, c, answer, "answer", messageID)
+}
+
+// resumeCommitmentWithNote posts the turn that continues a parked duty.
+//
+// One place does it for every reason a duty can continue: the person
+// answered, or the machine the duty was waiting for came back. The origin
+// says which one it was, so the duty's own turn reads the right thing.
+func (s *Service) resumeCommitmentWithNote(ctx context.Context, db *SQLiteStore, c Commitment, note, origin, messageID string) error {
+	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed || c.WaitReason == CommitmentWaitUserPause {
+		return nil
+	}
+	note = strings.TrimSpace(note)
+	if note == "" {
+		note = restartNoticeContinue
+	}
 	instanceID, err := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	if err != nil || strings.TrimSpace(instanceID) == "" {
 		if errors.Is(err, ErrSessionNotFound) {
 			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行会话或机器人已经删除，无法继续任务")
 		}
-		return fmt.Errorf("answer recovery commitment %s: instance for session %s unavailable: %w", c.ID, c.SessionID, err)
+		return fmt.Errorf("%s recovery commitment %s: instance for session %s unavailable: %w", origin, c.ID, c.SessionID, err)
 	}
-	messageID := strings.TrimSpace(payload.MessageID)
+	messageID = strings.TrimSpace(messageID)
 	if messageID == "" {
-		messageID = wakeup.ID
+		messageID = c.ID
 	}
-	recoveryMessageID := "commitment-answer:" + c.ID + ":" + messageID
+	recoveryMessageID := "commitment-" + origin + ":" + c.ID + ":" + messageID
 	meta := map[string]string{
 		"commitment_id":     c.ID,
 		"commitment_answer": "1",
 		"client_message_id": recoveryMessageID,
 		"bot_id":            c.BotID,
-		"bot_origin":        "answer",
+		"bot_origin":        origin,
 		"task_request":      clipTaskRequest(c.CurrentSpec),
 	}
 	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
 		meta["commitment_current_spec"] = spec
 	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
-	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: answer, ClientMessageID: recoveryMessageID, Metadata: meta}, wakeup.ID)
+	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: note, ClientMessageID: recoveryMessageID, Metadata: meta}, messageID)
 	if err != nil {
 		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrSessionNotFound) {
 			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行机器人或会话已经删除，无法继续任务")
 		}
 		return err
 	}
-	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":"question_answered"}`)
+	_ = db.AppendCommitmentEvent(context.Background(), c.ID, "recovery_started", "maclawsrv", `{"kind":`+quoteJSON(origin)+`}`)
 	return nil
 }
 
@@ -2565,34 +2985,40 @@ func (s *Service) AnswerCommitmentQuestion(ctx context.Context, p Principal, com
 }
 
 type CommitmentProjection struct {
-	ID                          string    `json:"id"`
-	TenantID                    string    `json:"tenant_id"`
-	UserID                      string    `json:"user_id"`
-	BotID                       string    `json:"bot_id"`
-	SessionID                   string    `json:"session_id"`
-	Title                       string    `json:"title"`
-	Status                      string    `json:"status"`
-	WaitReason                  string    `json:"wait_reason"`
-	ExecutionHealth             string    `json:"execution_health"`
-	CloseReason                 string    `json:"close_reason"`
-	Priority                    int       `json:"priority"`
-	ProgressSummary             string    `json:"progress_summary"`
-	NextAction                  string    `json:"next_action"`
-	OpenQuestion                string    `json:"open_question"`
-	Blocker                     string    `json:"blocker"`
-	ActiveRunID                 string    `json:"active_run_id"`
-	ExecutionEpoch              int       `json:"execution_epoch"`
-	CheckpointVersion           int       `json:"checkpoint_version"`
-	UnverifiedReason            string    `json:"unverified_reason"`
-	NextWakeAt                  time.Time `json:"next_wake_at,omitempty"`
-	WakeReason                  string    `json:"wake_reason,omitempty"`
-	VerificationEvidenceClass   string    `json:"verification_evidence_class,omitempty"`
-	VerificationAcceptanceScope string    `json:"verification_acceptance_scope,omitempty"`
-	VerificationFacts           []string  `json:"verification_facts,omitempty"`
-	CreatedAt                   time.Time `json:"created_at"`
-	UpdatedAt                   time.Time `json:"updated_at"`
-	CompletedAt                 time.Time `json:"completed_at,omitempty"`
-	ClosedAt                    time.Time `json:"closed_at,omitempty"`
+	ID              string `json:"id"`
+	TenantID        string `json:"tenant_id"`
+	UserID          string `json:"user_id"`
+	BotID           string `json:"bot_id"`
+	SessionID       string `json:"session_id"`
+	Title           string `json:"title"`
+	Status          string `json:"status"`
+	WaitReason      string `json:"wait_reason"`
+	ExecutionHealth string `json:"execution_health"`
+	CloseReason     string `json:"close_reason"`
+	Priority        int    `json:"priority"`
+	ProgressSummary string `json:"progress_summary"`
+	NextAction      string `json:"next_action"`
+	OpenQuestion    string `json:"open_question"`
+	Blocker         string `json:"blocker"`
+	// PendingAsk is the question this duty is parked on, with the choices the
+	// bot offered. A duty that waits for the person used to say only
+	// 「等待回复」: the question lived in the chat, so a person who missed it
+	// had nowhere to answer and the duty hung. The session keeps the question
+	// and its options, so the task list can carry them.
+	PendingAsk                  *SessionPendingAsk `json:"pending_ask,omitempty"`
+	ActiveRunID                 string             `json:"active_run_id"`
+	ExecutionEpoch              int                `json:"execution_epoch"`
+	CheckpointVersion           int                `json:"checkpoint_version"`
+	UnverifiedReason            string             `json:"unverified_reason"`
+	NextWakeAt                  time.Time          `json:"next_wake_at,omitempty"`
+	WakeReason                  string             `json:"wake_reason,omitempty"`
+	VerificationEvidenceClass   string             `json:"verification_evidence_class,omitempty"`
+	VerificationAcceptanceScope string             `json:"verification_acceptance_scope,omitempty"`
+	VerificationFacts           []string           `json:"verification_facts,omitempty"`
+	CreatedAt                   time.Time          `json:"created_at"`
+	UpdatedAt                   time.Time          `json:"updated_at"`
+	CompletedAt                 time.Time          `json:"completed_at,omitempty"`
+	ClosedAt                    time.Time          `json:"closed_at,omitempty"`
 }
 
 func commitmentProjection(c Commitment) CommitmentProjection {
@@ -2684,9 +3110,89 @@ func (s *Service) ListCommitmentProjectionsForPrincipal(ctx context.Context, p P
 	}
 	out := make([]CommitmentProjection, 0, len(items))
 	for _, c := range items {
-		out = append(out, commitmentProjection(c))
+		projection := commitmentProjection(c)
+		attachCommitmentPendingAsk(ctx, db, &projection)
+		out = append(out, projection)
 	}
 	return out, nil
+}
+
+// attachCommitmentPendingAsk puts the question a duty is parked on onto its
+// projection, with the choices the bot offered.
+//
+// Only a duty that waits on the person gets one: a timer wait, an external
+// wait and a resource wait are not questions.
+//
+// The duty's own open question is what it waits for. The session keeps the
+// choices that go with it, and they are attached only when they belong to
+// that question: a session parked on an older question must not lend its
+// buttons to a different one.
+//
+// A session that cannot be read leaves the projection with the question and
+// no choices. The task list then offers the answer in the person's own
+// words instead of buttons that answer the wrong question.
+func attachCommitmentPendingAsk(ctx context.Context, db *SQLiteStore, out *CommitmentProjection) {
+	if db == nil || out == nil {
+		return
+	}
+	if out.Status != CommitmentStatusWaiting {
+		return
+	}
+	if out.WaitReason != CommitmentWaitUserInput && out.WaitReason != CommitmentWaitManualReview {
+		return
+	}
+	sessionAsk := pendingAskOfCommitmentSession(ctx, db, out)
+	question := strings.TrimSpace(out.OpenQuestion)
+	if question == "" && sessionAsk != nil {
+		question = sessionAsk.Question
+	}
+	if question == "" {
+		return
+	}
+	ask := &SessionPendingAsk{Question: question}
+	if pendingAskAnswersQuestion(sessionAsk, question) {
+		ask.InputType = sessionAsk.InputType
+		ask.Options = sessionAsk.Options
+	}
+	out.PendingAsk = ask
+}
+
+// pendingAskOfCommitmentSession reads the pending question of the session the
+// duty ran in. A session that cannot be read, or one that is not waiting,
+// has no pending ask.
+func pendingAskOfCommitmentSession(ctx context.Context, db *SQLiteStore, out *CommitmentProjection) *SessionPendingAsk {
+	sessionID := strings.TrimSpace(out.SessionID)
+	if sessionID == "" {
+		return nil
+	}
+	instanceID, err := db.InstanceIDForSession(ctx, out.TenantID, out.UserID, sessionID)
+	if err != nil || strings.TrimSpace(instanceID) == "" {
+		return nil
+	}
+	sess, err := db.GetSession(out.TenantID, out.UserID, instanceID, sessionID)
+	if err != nil {
+		return nil
+	}
+	return pendingAskOfSession(sess)
+}
+
+// pendingAskAnswersQuestion reports whether the choices belong to the
+// question the duty is waiting on. A session that names no question of its
+// own goes with the duty's; otherwise the two have to be the same sentence.
+func pendingAskAnswersQuestion(ask *SessionPendingAsk, question string) bool {
+	if ask == nil {
+		return false
+	}
+	if strings.TrimSpace(ask.Question) == "" {
+		return true
+	}
+	return commitmentAskKey(ask.Question) == commitmentAskKey(question)
+}
+
+// commitmentAskKey compares two questions the way a person reads them:
+// trimmed, with the runs of spaces collapsed.
+func commitmentAskKey(text string) string {
+	return strings.Join(strings.Fields(text), " ")
 }
 
 func (s *Service) GetCommitmentProjection(ctx context.Context, p Principal, commitmentID string) (CommitmentProjection, error) {

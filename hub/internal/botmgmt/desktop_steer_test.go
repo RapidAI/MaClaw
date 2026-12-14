@@ -3,6 +3,7 @@ package botmgmt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/corelib/desktopbot"
 )
 
 // intakeSrv is a MaClawSrv stand-in that answers bot-intake and records
@@ -32,6 +34,7 @@ type intakeSrv struct {
 	commitmentAnswers []string
 	commitmentStatus  string
 	commitmentWait    string
+	commitmentRunID   string
 }
 
 func (s *intakeSrv) handle(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +62,7 @@ func (s *intakeSrv) handle(w http.ResponseWriter, r *http.Request) {
 			id = id[:i]
 		}
 		s.mu.Lock()
-		status, wait := s.commitmentStatus, s.commitmentWait
+		status, wait, runID := s.commitmentStatus, s.commitmentWait, s.commitmentRunID
 		s.mu.Unlock()
 		if status == "" {
 			status = "waiting"
@@ -67,7 +70,12 @@ func (s *intakeSrv) handle(w http.ResponseWriter, r *http.Request) {
 		if wait == "" {
 			wait = "timer"
 		}
-		_, _ = w.Write([]byte(`{"id":"` + id + `","bot_id":"bot_alice","status":"` + status + `","wait_reason":"` + wait + `"}`))
+		body := `{"id":"` + id + `","bot_id":"bot_alice","status":"` + status + `","wait_reason":"` + wait + `"`
+		if runID != "" {
+			body += `,"active_run_id":"` + runID + `"`
+		}
+		body += `}`
+		_, _ = w.Write([]byte(body))
 	case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/api/v1/commitments/") && strings.HasSuffix(r.URL.Path, "/answers"):
 		raw, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
@@ -143,7 +151,7 @@ func TestHubIntakeSupplementDoesNotStartARun(t *testing.T) {
 	}
 }
 
-func TestHubIntakeTimeoutAdmitsTheWordsAsANewTask(t *testing.T) {
+func TestHubIntakeTimeoutFailsSafeWithoutStartingATask(t *testing.T) {
 	prev := desktopIntakeBudget
 	desktopIntakeBudget = 40 * time.Millisecond
 	t.Cleanup(func() { desktopIntakeBudget = prev })
@@ -159,18 +167,16 @@ func TestHubIntakeTimeoutAdmitsTheWordsAsANewTask(t *testing.T) {
 	svc := newTurnKeyService(t, srv)
 	start := time.Now()
 	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "打开报表", "execute", "turn-t")
-	if err != nil || adm.RunID == "" || time.Since(start) > time.Second {
-		t.Fatalf("adm=%+v err=%v after %v", adm, err, time.Since(start))
+	if err != nil || !adm.Settled || adm.RunID != "" || time.Since(start) > time.Second {
+		t.Fatalf("expected timeout fail-safe non-task settlement, got adm=%+v err=%v after %v", adm, err, time.Since(start))
 	}
-	// The intake timed out (no ack of its own), so the admit names the
-	// person's own command instead of going silent.
-	if !strings.Contains(adm.Ack, "打开报表") {
-		t.Fatalf("expected the admit ack to name the command, got %q", adm.Ack)
+	if adm.Kind != "discuss" || strings.TrimSpace(adm.Reply.Text) == "" {
+		t.Fatalf("expected discuss fail-safe reply, got adm=%+v", adm)
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0], "打开报表") {
-		t.Fatalf("posts=%v", fake.posts)
+	if len(fake.posts) != 0 {
+		t.Fatalf("intake timeout must not launch unverified tasks via keyword or phase fallback, posts=%v", fake.posts)
 	}
 }
 
@@ -223,6 +229,143 @@ func TestHubStopAndPause(t *testing.T) {
 		t.Fatalf("cancels=%d pauses=%d", fake.cancels, fake.pauses)
 	}
 	fake.mu.Unlock()
+}
+
+func TestHubStopViaCommitmentClearsStaleRunPause(t *testing.T) {
+	// Pause was recorded locally via PauseDesktopRun; stop arrives as a
+	// commitment cancel (intake named the commitment, not the run cancel
+	// route). Hub must still drop runPauses and note the stop reason —
+	// CancelDesktopCommitment alone never did either.
+	fake := &intakeSrv{
+		intake:           `{"kind":"stop","commitment_id":"cmt_paused","run_id":"run_paused","ack":"已取消。","pace":"direct"}`,
+		commitmentStatus: "waiting",
+		commitmentWait:   "user_pause",
+		commitmentRunID:  "run_paused",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_paused"): {
+			task: "export", status: "running", userID: "alice", botID: "bot_alice", runID: "run_paused", started: time.Now(),
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_alice", "run_paused"), RunPauseState{RunID: "run_paused", Paused: true})
+	if !svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_paused", time.Now()) {
+		t.Fatal("expected local pause before stop")
+	}
+	stopped, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "取消", "execute", "turn-stop-cmt")
+	if err != nil || stopped.Kind != "stop" || !stopped.Settled {
+		t.Fatalf("stop=%+v err=%v", stopped, err)
+	}
+	fake.mu.Lock()
+	cancels := fake.commitmentCancels
+	fake.mu.Unlock()
+	if cancels != 1 {
+		t.Fatalf("commitmentCancels=%d", cancels)
+	}
+	if svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_paused", time.Now()) {
+		t.Fatal("stale pause survived stop-via-commitment")
+	}
+	if got := svc.desktopRunRecordedReason("tenant-a", "alice", "bot_alice", "run_paused"); got != DesktopRunStopReason {
+		t.Fatalf("recorded reason = %q, want %q", got, DesktopRunStopReason)
+	}
+}
+
+func TestHubStopViaCommitmentResolvesActiveRunWhenIntakeOmitsRunID(t *testing.T) {
+	fake := &intakeSrv{
+		intake:           `{"kind":"stop","commitment_id":"cmt_paused","ack":"已取消。","pace":"direct"}`,
+		commitmentStatus: "waiting",
+		commitmentWait:   "user_pause",
+		commitmentRunID:  "run_from_proj",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_from_proj"): {
+			task: "export", status: "running", userID: "alice", botID: "bot_alice", runID: "run_from_proj", started: time.Now(),
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_alice", "run_from_proj"), RunPauseState{RunID: "run_from_proj", Paused: true})
+	stopped, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "取消", "execute", "turn-stop-proj")
+	if err != nil || stopped.Kind != "stop" || !stopped.Settled {
+		t.Fatalf("stop=%+v err=%v", stopped, err)
+	}
+	if svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_from_proj", time.Now()) {
+		t.Fatal("stale pause survived stop that only named the commitment")
+	}
+}
+
+func TestQueuedStopReleasesHeldKeyboard(t *testing.T) {
+	// A stop that waited behind a busy desktop must still end the person's
+	// takeover when it finally runs — otherwise the idle timer hands the
+	// screen back to the bot and the just-stopped work resumes itself.
+	fake := &intakeSrv{}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	dUser := desktopUserForBot("alice", Bot{ID: "bot_alice", OwnerUserID: "alice"})
+	svc.noteDesktopHeld("tenant-a", dUser, "bot_alice", "turn-hold")
+	if !svc.personHasBotKeyboard("tenant-a", "alice", "bot_alice") {
+		t.Fatal("expected keyboard held before stop")
+	}
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-stop-hold",
+		Content:         "停下",
+		Kind:            "stop",
+		RunID:           "run_hold",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := desktopQueueKey("tenant-a", "alice", "bot_alice")
+	svc.mu.Lock()
+	items := append([]*desktopQueueItem(nil), svc.desktopQueues[key]...)
+	svc.mu.Unlock()
+	if err := svc.dispatchQueuedItem("tenant-a", "alice", "bot_alice", items[0]); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if svc.personHasBotKeyboard("tenant-a", "alice", "bot_alice") {
+		t.Fatal("queued stop left the keyboard with the person")
+	}
+}
+
+func TestQueuedStopViaCommitmentClearsStaleRunPause(t *testing.T) {
+	fake := &intakeSrv{commitmentStatus: "waiting", commitmentWait: "user_pause", commitmentRunID: "run_q"}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_q"): {
+			task: "export", status: "running", userID: "alice", botID: "bot_alice", runID: "run_q", started: time.Now(),
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_alice", "run_q"), RunPauseState{RunID: "run_q", Paused: true})
+	if _, err := svc.enqueueDesktopMessage("tenant-a", "alice", "bot_alice", desktopQueueItem{
+		ClientMessageID: "q-stop-cmt",
+		Content:         "取消",
+		Kind:            "stop",
+		CommitmentID:    "cmt_q",
+		RunID:           "run_q",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := desktopQueueKey("tenant-a", "alice", "bot_alice")
+	svc.mu.Lock()
+	items := append([]*desktopQueueItem(nil), svc.desktopQueues[key]...)
+	svc.mu.Unlock()
+	if len(items) != 1 {
+		t.Fatalf("queued items=%d", len(items))
+	}
+	if err := svc.dispatchQueuedItem("tenant-a", "alice", "bot_alice", items[0]); err != nil {
+		t.Fatalf("dispatch: %v", err)
+	}
+	if svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_q", time.Now()) {
+		t.Fatal("stale pause survived queued stop-via-commitment")
+	}
+	if got := svc.desktopRunRecordedReason("tenant-a", "alice", "bot_alice", "run_q"); got != DesktopRunStopReason {
+		t.Fatalf("recorded reason = %q, want %q", got, DesktopRunStopReason)
+	}
 }
 
 func TestHubCommitmentControlWorksWithoutActiveRun(t *testing.T) {
@@ -581,13 +724,15 @@ func TestHubContinueOnlyWhileARunIsLive(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(fake.handle))
 	defer srv.Close()
 	svc := newTurnKeyService(t, srv)
+	// A bare "继续" naming a run that is no longer live must settle honestly
+	// instead of opening a bogus task named "继续".
 	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "继续", "execute", "turn-c")
-	if err != nil || adm.RunID == "" || adm.Kind == "continue" {
-		t.Fatalf("continue with no run = %+v %v", adm, err)
+	if err != nil || !adm.Settled || adm.RunID != "" || adm.Reply.Text != desktopbot.NothingRunningReply() || adm.Reply.SendToUser != desktopbot.NothingRunningReply() {
+		t.Fatalf("bare continue with no run = %+v %v", adm, err)
 	}
 	fake.mu.Lock()
-	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0], "继续") {
-		t.Fatalf("posts=%v", fake.posts)
+	if len(fake.posts) != 0 {
+		t.Fatalf("bare continue should not start a task, posts=%v", fake.posts)
 	}
 	fake.mu.Unlock()
 }
@@ -615,5 +760,293 @@ func TestHubSpecQuestionDoesNotStartARun(t *testing.T) {
 	defer fake.mu.Unlock()
 	if len(fake.posts) != 1 || !strings.Contains(fake.posts[0], "把表格做成周报发给老王") || strings.Contains(fake.posts[0], `"bot_phase":"plan"`) {
 		t.Fatalf("posts=%v", fake.posts)
+	}
+}
+
+func TestSteerPauseFailureSurfacesErrorInsteadOfClaimingPaused(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"pause","run_id":"run_live","ack":"Paused.","pace":"direct"}`))
+		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/runs/run_live/pause"):
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream failed"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_live"): {
+			runID: "run_live", botID: "bot_alice", task: "long job", status: "running", started: time.Now(),
+		},
+	}
+
+	_, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "pause it", "execute", "turn-pause-err")
+	if err == nil {
+		t.Fatal("expected pause failure to surface error instead of claiming task was paused")
+	}
+}
+
+func TestSupplementDesktopRunForwardsUnadmittedLiveRunAndRejectsForeignOrTerminal(t *testing.T) {
+	var supplemented []string
+	runStatus := "running"
+	runBotID := "bot_alice"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/runs/run_timer"):
+			_, _ = w.Write([]byte(`{"id":"run_timer","status":"` + runStatus + `","metadata":{"bot_id":"` + runBotID + `"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_timer/supplement"):
+			body, _ := io.ReadAll(r.Body)
+			supplemented = append(supplemented, string(body))
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	// Note: svc.desktopAdmits does NOT contain run_timer (simulating a timer run or post-Hub-restart run).
+
+	if _, err := svc.SupplementDesktopRun(context.Background(), "tenant-a", "alice", "bot_alice", "run_timer", "also attach CSV"); err != nil {
+		t.Fatalf("SupplementDesktopRun unadmitted live run failed: %v", err)
+	}
+	if len(supplemented) != 1 || !strings.Contains(supplemented[0], "also attach CSV") {
+		t.Fatalf("supplemented = %v, want 1 payload with also attach CSV", supplemented)
+	}
+
+	// Foreign bot_id must be rejected with ErrNotFound.
+	runBotID = "bot_other"
+	if _, err := svc.SupplementDesktopRun(context.Background(), "tenant-a", "alice", "bot_alice", "run_timer", "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("foreign bot err = %v, want ErrNotFound", err)
+	}
+
+	// Terminal run must be rejected with ErrNotFound.
+	runBotID = "bot_alice"
+	runStatus = "succeeded"
+	if _, err := svc.SupplementDesktopRun(context.Background(), "tenant-a", "alice", "bot_alice", "run_timer", "too late"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("terminal run err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestSteerSupplementFallsThroughToWaitingCommitmentWhenRunSupplementFails(t *testing.T) {
+	var answeredBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"supplement","run_id":"run_ended","commitment_id":"cmt_wait","instruction":"Use staging","ack":"Got it, using staging.","pace":"direct"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_ended/supplement"):
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"error":"run already ended"}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/runs/run_ended"):
+			_, _ = w.Write([]byte(`{"id":"run_ended","status":"succeeded","metadata":{"bot_id":"bot_alice"}}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/commitments/cmt_wait"):
+			_, _ = w.Write([]byte(`{"id":"cmt_wait","bot_id":"bot_alice","instance_id":"inst_alice","title":"Deploy","status":"waiting","wait_reason":"user_input","active_run_id":"run_ended"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/commitments/cmt_wait/answers"):
+			body, _ := io.ReadAll(r.Body)
+			answeredBody = string(body)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "Use staging", "execute", "turn-supp-cmt")
+	if err != nil {
+		t.Fatalf("AdmitDesktopMessage failed: %v", err)
+	}
+	if !adm.Settled || adm.CommitmentID != "cmt_wait" {
+		t.Fatalf("admit = %+v, want settled with commitment cmt_wait", adm)
+	}
+	if !strings.Contains(answeredBody, "Use staging") {
+		t.Fatalf("waiting commitment was not answered on supplement fallthrough, body=%q", answeredBody)
+	}
+}
+
+func TestSteerContinueAnswerTransientSupplementDoesNotSettleAsContinued(t *testing.T) {
+	var supplemented int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"continue","run_id":"run_ask","instruction":"","ack":"好。","pace":"direct","reason":"answer to a question"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_ask/supplement"):
+			supplemented++
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_ask/resume"):
+			t.Fatal("resume must not run after a failed answer supplement")
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_ask"): {
+			runID: "run_ask", botID: "bot_alice", task: "ask", status: "running", started: time.Now(),
+		},
+	}
+	adm, err := svc.AdmitDesktopMessageAct(context.Background(), "tenant-a", "alice", "bot_alice", "确认", "execute", "turn-ans-502", "", "")
+	if err == nil {
+		t.Fatal("expected transient answer-supplement failure to surface")
+	}
+	if adm.Settled {
+		t.Fatalf("settled as continued while the answer never reached the run: %+v", adm)
+	}
+	if supplemented != 1 {
+		t.Fatalf("supplement calls = %d, want 1", supplemented)
+	}
+}
+
+func TestSteerSupplementTransientFailureDoesNotOpenNewTask(t *testing.T) {
+	var posts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"supplement","run_id":"run_live","instruction":"只要前五条","ack":"好。","pace":"direct"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_live/supplement"):
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":"upstream"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages"):
+			posts++
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"async":true,"run":{"id":"run_dup"}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_live"): {
+			runID: "run_live", botID: "bot_alice", task: "long", status: "running", started: time.Now(),
+		},
+	}
+	_, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "只要前五条", "execute", "turn-supp-502")
+	if err == nil {
+		t.Fatal("expected transient supplement failure to surface")
+	}
+	if posts != 0 {
+		t.Fatalf("transient supplement failure opened %d new task(s)", posts)
+	}
+}
+
+func TestSteerContinueResumesPausedRunOnInProgressCommitment(t *testing.T) {
+	var resumed bool
+	var supplemented bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"continue","run_id":"run_paused","commitment_id":"cmt_live","instruction":"focus on page 2","ack":"Resuming now.","pace":"direct"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/commitments/cmt_live"):
+			_, _ = w.Write([]byte(`{"id":"cmt_live","bot_id":"bot_alice","instance_id":"inst_alice","title":"Report","status":"in_progress","active_run_id":"run_paused"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_paused/supplement"):
+			supplemented = true
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_paused/resume"):
+			resumed = true
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_paused"): {
+			runID: "run_paused", botID: "bot_alice", task: "Report", status: "running", started: time.Now(),
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_alice", "run_paused"), RunPauseState{RunID: "run_paused", Paused: true})
+
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "continue, focus on page 2", "execute", "turn-cont-cmt")
+	if err != nil {
+		t.Fatalf("AdmitDesktopMessage failed: %v", err)
+	}
+	if !adm.Settled || !resumed || !supplemented {
+		t.Fatalf("admit=%+v resumed=%v supplemented=%v, want settled+resumed+supplemented", adm, resumed, supplemented)
+	}
+}
+
+func TestPendingDesktopAnswerMatchesInstanceShadowCommitment(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/commitments"):
+			// Shadow commitment stamped with instance_id as bot_id.
+			_, _ = w.Write([]byte(`{"items":[{"id":"cmt_shadow","bot_id":"inst_alice","instance_id":"inst_alice","title":"Deploy","status":"waiting","wait_reason":"user_input","open_question":"Staging or prod?"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+
+	got := svc.pendingDesktopAnswer(context.Background(), desktopSteerRequest{
+		TenantID:   "tenant-a",
+		UserID:     "alice",
+		BotID:      "bot_alice",
+		InstanceID: "inst_alice",
+	})
+	if got == nil || got.ID != "cmt_shadow" || got.OpenQuestion != "Staging or prod?" {
+		t.Fatalf("pendingDesktopAnswer(shadow commitment) = %+v, want cmt_shadow", got)
+	}
+}
+
+func TestSteerContinueOnPausedCommitmentDeliversExtraAndClearsRunPause(t *testing.T) {
+	var resumedCommitment bool
+	var supplementedRun bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/bot-intake"):
+			_, _ = w.Write([]byte(`{"kind":"continue","run_id":"run_paused","commitment_id":"cmt_paused","instruction":"also export CSV","ack":"Resuming and exporting CSV.","pace":"direct"}`))
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/commitments/cmt_paused"):
+			_, _ = w.Write([]byte(`{"id":"cmt_paused","bot_id":"bot_alice","instance_id":"inst_alice","title":"Report","status":"waiting","wait_reason":"user_pause","active_run_id":"run_paused"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_paused/supplement"):
+			supplementedRun = true
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/commitments/cmt_paused/resume"):
+			resumedCommitment = true
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	svc := newTurnKeyService(t, srv)
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_paused"): {
+			runID: "run_paused", botID: "bot_alice", task: "Report", status: "running", started: time.Now(),
+		},
+	}
+	svc.runPauses.Store(runPauseKey("tenant-a", "alice", "bot_alice", "run_paused"), RunPauseState{RunID: "run_paused", Paused: true})
+
+	adm, err := svc.AdmitDesktopMessage(context.Background(), "tenant-a", "alice", "bot_alice", "continue, also export CSV", "execute", "turn-cont-paused-cmt")
+	if err != nil {
+		t.Fatalf("AdmitDesktopMessage failed: %v", err)
+	}
+	if !adm.Settled || !resumedCommitment || !supplementedRun {
+		t.Fatalf("admit=%+v resumed=%v supplemented=%v, want settled+resumed+supplemented", adm, resumedCommitment, supplementedRun)
+	}
+	if svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_paused", time.Now()) {
+		t.Fatal("stale runPauses entry was not cleared after resuming paused commitment")
 	}
 }

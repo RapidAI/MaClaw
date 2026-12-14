@@ -465,7 +465,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 		fmt.Println("Git not found. Installing...")
 		if err := a.installGitBashCLI(); err != nil {
 			fmt.Printf("-ERROR: Failed to install Git: %v\n", err)
-			fmt.Println("Git installation failed. AI tools will be installed, but some features may not work.")
+			fmt.Println("Git installation failed. Some features may not work.")
 		} else {
 			fmt.Println("Verifying Git installation...")
 			a.updatePathForGit()
@@ -489,7 +489,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 	// ===== STEP 3: Visual C++ Redistributable =====
 	fmt.Println("\n[3/5] Step 3: Visual C++ Redistributable")
 	fmt.Println("--------------------------------------")
-	fmt.Println("Checking Visual C++ Redistributable (required for codex)...")
+	fmt.Println("Checking Visual C++ Redistributable...")
 
 	arch := os.Getenv("PROCESSOR_ARCHITECTURE")
 	fmt.Printf("System Architecture: %s\n", arch)
@@ -503,7 +503,7 @@ func (a *App) RunEnvironmentCheckCLI() {
 		fmt.Println("Visual C++ Redistributable not found. Installing...")
 		if err := a.installVCRedist(); err != nil {
 			fmt.Printf("-WARNING: Failed to install VC Redistributable: %v\n", err)
-			fmt.Println("  Some tools like codex may not work properly without it.")
+			fmt.Println("  Some features may not work properly without it.")
 		} else {
 			fmt.Println("-Visual C++ Redistributable installed successfully")
 		}
@@ -546,7 +546,6 @@ func (a *App) RunEnvironmentCheckCLI() {
 	}
 
 	fmt.Println("\n-Base environment setup completed!")
-	fmt.Println("AI tools will be installed in background when the application starts.")
 }
 
 // detectMissingCoreTools performs a lightweight (<100ms) check for core runtime
@@ -580,8 +579,9 @@ func (a *App) detectMissingCoreTools() string {
 	return ""
 }
 
-// CheckEnvironment checks and installs base environment (Node.js, Git, VC++ Runtime)
-// Tools are checked and updated in background after base environment is ready
+// CheckEnvironment checks and installs base environment (Node.js, Git, VC++ Runtime).
+// External programming tools are no longer supported, so nothing else runs after
+// the base check.
 func (a *App) CheckEnvironment(force bool) {
 	noteEnvironmentCheckEntry()
 	go func() {
@@ -602,7 +602,6 @@ func (a *App) CheckEnvironment(force bool) {
 						a.log(a.tr("Skipping base environment check (core tools verified)."))
 						log.Printf("[startup-trace] emitting env-check-done (skip path)")
 						a.emitEvent("env-check-done")
-						go a.installToolsInBackground()
 						return
 					}
 					a.log(a.tr("Core tool missing: %s. Re-running environment setup...", coreMissing))
@@ -614,7 +613,6 @@ func (a *App) CheckEnvironment(force bool) {
 					a.ensureLocalNodeBinary()
 					log.Printf("[startup-trace] emitting env-check-done (config-missing skip path)")
 					a.emitEvent("env-check-done")
-					go a.installToolsInBackground()
 					return
 				}
 				a.log(a.tr("Config not loaded yet, but core tool missing: %s. Running environment setup...", coreMissing))
@@ -675,9 +673,6 @@ func (a *App) CheckEnvironment(force bool) {
 
 		log.Printf("[startup-trace] emitting env-check-done (full-check path)")
 		a.emitEvent("env-check-done")
-
-		// Always start background tool check/update after base environment is ready
-		go a.installToolsInBackground()
 	}()
 }
 
@@ -775,124 +770,10 @@ func (a *App) ensureGit() {
 	a.installMutex.Unlock()
 }
 
-// installToolsInBackground checks, installs and updates AI tools in background
-// This runs on every application startup
-func (a *App) installToolsInBackground() {
-	a.log(a.tr("Starting background tool check/update..."))
-
-	// Verify npm is available
-	a.log(a.tr("Verifying npm is available before installing AI tools..."))
-
-	var npmExec string
-	var npmReady bool
-	maxRetries := 10
-	retryDelay := 3 * time.Second
-
-	for i := 0; i < maxRetries; i++ {
-		if i > 0 {
-			a.log(a.tr("Retrying npm verification (attempt %d/%d)...", i+1, maxRetries))
-			time.Sleep(retryDelay)
-		}
-
-		var err error
-		npmExec, err = exec.LookPath("npm")
-		if err != nil {
-			npmExec, err = exec.LookPath("npm.cmd")
-		}
-
-		if err != nil || npmExec == "" {
-			a.log(a.tr("npm not found in PATH, updating environment..."))
-			a.updatePathForNode()
-			continue
-		}
-
-		npmTestCmd := exec.Command(npmExec, "--version")
-		npmTestCmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
-		if err := npmTestCmd.Run(); err != nil {
-			a.log(a.tr("npm command test failed: %v", err))
-			continue
-		}
-
-		npmReady = true
-		break
-	}
-
-	if !npmReady || npmExec == "" {
-		a.log(a.tr("WARNING: npm not found after %d attempts. Background checks will continue, but npm-based tools may not install or update.", maxRetries))
-	} else {
-		a.log(a.tr("npm verified successfully: %s", npmExec))
-	}
-
-	tm := NewToolManager(a)
-	tools := []string{"kilo", "claude", "codex", "opencode", "codebuddy", "iflow"}
-	expectedPrefix := filepath.Clean(privateToolsDirForApp(a))
-
-	for _, tool := range tools {
-		// Try to acquire lock for this tool
-		if !a.tryLockTool(tool) {
-			a.log(a.tr("Background: %s is being installed by user, skipping...", tool))
-			continue
-		}
-
-		a.log(a.tr("Background: Checking %s in private directory...", tool))
-		a.emitEvent("tool-checking", tool)
-		status := tm.GetToolStatus(tool)
-
-		if !status.Installed {
-			// Do NOT auto-install tools that the user hasn't explicitly installed.
-			// Auto-installation causes unwanted side effects: cmd window flashes,
-			// unexpected process launches (e.g. claude.exe --version triggers Node.js
-			// initialization), and wastes bandwidth/disk for unused tools.
-			// Users can install tools on-demand via the UI.
-			a.log(a.tr("Background: %s not installed, skipping (install via UI when needed).", tool))
-			a.unlockTool(tool)
-			continue
-		} else {
-			statusPath := filepath.Clean(status.Path)
-			if expectedPrefix == "" || (statusPath != expectedPrefix && !strings.HasPrefix(statusPath, expectedPrefix+string(os.PathSeparator))) {
-				a.log(a.tr("Background: WARNING: %s found at %s (not in private directory, skipping)", tool, status.Path))
-				a.unlockTool(tool)
-				continue
-			}
-
-			a.log(a.tr("Background: %s found in private directory at %s (version: %s).", tool, status.Path, status.Version))
-			a.log(a.tr("Background: Checking for %s updates...", tool))
-			needsUpdate, latest, err := tm.NeedsUpdate(tool, status.Version)
-			if err != nil {
-				a.log(a.tr("Background: Warning: failed to check updates for %s: %v", tool, err))
-			} else if needsUpdate {
-				a.log(a.tr("Background: New version available for %s: %s (current: %s). Updating...", tool, latest, status.Version))
-				a.emitEvent("tool-updating", tool)
-				if err := tm.UpdateTool(tool); err != nil {
-					errStr := err.Error()
-					if strings.Contains(errStr, "ripgrep") && strings.Contains(errStr, "403") {
-						a.log(a.tr("Background: Warning: %s update completed with ripgrep download issue.", tool))
-					} else if strings.Contains(errStr, "EPERM") || strings.Contains(errStr, "EBUSY") {
-						a.log(a.tr("Background: Warning: %s update failed due to file lock.", tool))
-					} else {
-						a.log(a.tr("Background: ERROR: Failed to update %s: %v", tool, err))
-					}
-				} else {
-					a.log(a.tr("Background: %s updated successfully to %s.", tool, latest))
-					a.emitEvent("tool-updated", tool)
-				}
-			} else {
-				a.log(a.tr("Background: %s is already up to date (version: %s).", tool, status.Version))
-			}
-		}
-
-		// Release lock for this tool
-		a.unlockTool(tool)
-	}
-
-	a.log(a.tr("Background tool check/update complete."))
-	a.emitEvent("tools-install-done")
-}
-
 // InstallToolOnDemand installs a specific tool when user clicks on it
 func (a *App) InstallToolOnDemand(toolName string) error {
-	return fmt.Errorf("external programming tools are disabled")
-
+	_ = toolName
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) installNodeJSCLI() error {
@@ -1827,333 +1708,7 @@ func isWSLShell(path string) bool {
 }
 
 func (a *App) platformLaunch(binaryName string, yoloMode bool, adminMode bool, pythonEnv string, projectDir string, env map[string]string, modelId string) error {
-	tm := NewToolManager(a)
-	a.log(fmt.Sprintf("platformLaunch: Looking for tool '%s'", binaryName))
-	status := tm.GetToolStatus(binaryName)
-
-	a.log(fmt.Sprintf("Tool status - Installed: %v, Path: %s, Version: %s", status.Installed, status.Path, status.Version))
-
-	binaryPath := ""
-	if status.Installed {
-		binaryPath = status.Path
-	}
-
-	if binaryPath == "" {
-		// Tool not found, attempt automatic repair/installation
-		a.log(fmt.Sprintf("Tool %s not found. Attempting automatic installation...", binaryName))
-
-		// Emit event to show installation progress dialog
-		a.emitEvent("tool-repair-start", binaryName)
-
-		// Check if npm is available first
-		npmPath := tm.getNpmPath()
-		if npmPath == "" {
-			a.emitEvent("tool-repair-failed", binaryName, a.tr("npm not found. Please run environment check first."))
-			a.ShowMessage(a.tr("Installation Error"), a.tr("npm not found. Please run environment check first."))
-			return fmt.Errorf("npm not found. Please run environment check first")
-		}
-
-		// Attempt to install the tool
-		err := tm.InstallTool(binaryName)
-		if err != nil {
-			a.emitEvent("tool-repair-failed", binaryName, err.Error())
-			a.ShowMessage(a.tr("Installation Error"), a.tr("Failed to install %s: %v", binaryName, err))
-			return fmt.Errorf("failed to install %s: %w", binaryName, err)
-		}
-
-		// Re-check tool status after installation
-		status = tm.GetToolStatus(binaryName)
-		if !status.Installed {
-			a.emitEvent("tool-repair-failed", binaryName, a.tr("Installation completed but tool not found"))
-			a.ShowMessage(a.tr("Installation Error"), a.tr("Installation completed but %s still not found. Please try running environment check.", binaryName))
-			return fmt.Errorf("installation completed but %s still not found", binaryName)
-		}
-
-		binaryPath = status.Path
-		a.emitEvent("tool-repair-success", binaryName, status.Version)
-		a.log(fmt.Sprintf("Tool %s installed successfully. Version: %s", binaryName, status.Version))
-	}
-	a.log("Using binary at: " + binaryPath)
-
-	projectDir = filepath.Clean(projectDir)
-
-	// Validate projectDir exists before launching. A stale or test-generated
-	// path will cause cmd /c start /d "..." to fail with ERROR_DIRECTORY.
-	if info, err := os.Stat(projectDir); err != nil || !info.IsDir() {
-		a.log(fmt.Sprintf("platformLaunch: projectDir %q does not exist or is not a directory, falling back to GetCurrentProjectPath()", projectDir))
-		fallback := a.GetCurrentProjectPath()
-		if fallback != "" {
-			projectDir = filepath.Clean(fallback)
-		}
-		// Final check: if still invalid, use user home
-		if info2, err2 := os.Stat(projectDir); err2 != nil || !info2.IsDir() {
-			home, _ := os.UserHomeDir()
-			projectDir = home
-			a.log(fmt.Sprintf("platformLaunch: fallback also invalid, using home dir: %s", projectDir))
-		}
-	}
-
-	binaryPath = filepath.Clean(binaryPath)
-
-	cmdArgs := ""
-	if binaryName == "codebuddy" && modelId != "" {
-		cmdArgs += fmt.Sprintf(" --model %s", modelId)
-	}
-
-	if yoloMode {
-		var flag string
-		switch binaryName {
-		case "claude":
-			flag = "--dangerously-skip-permissions"
-		case "codex":
-			flag = codexYoloModeFlag
-		case "codebuddy":
-			flag = "-y"
-		case "iflow":
-			flag = "-y"
-		case "kilo":
-			flag = ""
-		}
-		if flag != "" {
-			cmdArgs += " " + flag
-		}
-	}
-
-	batchContent := "@echo off\r\n"
-	batchContent += "setlocal\r\n"
-	batchContent += "chcp 65001 > nul\r\n"
-	batchContent += fmt.Sprintf("cd /d \"%s\"\r\n", projectDir)
-
-	for k, v := range env {
-		batchContent += fmt.Sprintf("set %s=%s\r\n", k, v)
-	}
-
-	localToolPath := privateToolsDirForApp(a)
-	nodePath := `C:\Program Files\nodejs`
-	npmPath := filepath.Join(os.Getenv("AppData"), "npm")
-
-	gitCmdPath := `C:\Program Files\Git\cmd`
-	gitBinPath := `C:\Program Files\Git\bin`
-	gitUsrBinPath := `C:\Program Files\Git\usr\bin`
-
-	batchContent += fmt.Sprintf("set PATH=%s;%s;%s;%s;%s;%s;%%PATH%%\r\n",
-		localToolPath, npmPath, nodePath, gitCmdPath, gitBinPath, gitUsrBinPath)
-
-	if pythonEnv != "" && pythonEnv != "None (Default)" {
-		condaRoot := a.getCondaRoot()
-		if condaRoot != "" {
-			activateScript := filepath.Join(condaRoot, "Scripts", "activate.bat")
-			batchContent += fmt.Sprintf("echo Initializing Conda from: %s\r\n", condaRoot)
-			batchContent += fmt.Sprintf("call \"%s\"\r\n", activateScript)
-			batchContent += fmt.Sprintf("echo Activating Python environment: %s\r\n", pythonEnv)
-			batchContent += fmt.Sprintf("call conda activate \"%s\"\r\n", pythonEnv)
-			batchContent += "if errorlevel 1 (\r\n"
-			batchContent += fmt.Sprintf("  echo Warning: Failed to activate conda environment '%s'. Continuing with base environment.\r\n", pythonEnv)
-			batchContent += ")\r\n"
-		} else {
-			batchContent += "echo Warning: Conda installation not found. Cannot activate environment.\r\n"
-		}
-	}
-
-	batchContent += fmt.Sprintf("echo Launching %s...\r\n", binaryName)
-	batchContent += "echo.\r\n"
-
-	ext := strings.ToLower(filepath.Ext(binaryPath))
-
-	if ext == ".cmd" || ext == ".bat" {
-		localToolsDir := filepath.Clean(privateToolsDirForApp(a))
-		cleanBinaryPath := filepath.Clean(binaryPath)
-		if localToolsDir != "" && (cleanBinaryPath == localToolsDir || strings.HasPrefix(cleanBinaryPath, localToolsDir+string(os.PathSeparator))) {
-			var jsEntryPoint string
-			packageName := tm.GetPackageName(binaryName)
-			if packageName != "" {
-				pkgDir := filepath.Join(localToolsDir, "node_modules", packageName)
-
-				possibleEntries := []string{
-					filepath.Join(pkgDir, "index.js"),
-					filepath.Join(pkgDir, "cli.js"),
-					filepath.Join(pkgDir, "dist", "index.js"),
-					filepath.Join(pkgDir, "bin", "index.js"),
-					filepath.Join(pkgDir, "bin", binaryName+".js"),
-					filepath.Join(pkgDir, "lib", "index.js"),
-					filepath.Join(pkgDir, "src", "index.js"),
-				}
-
-				for _, entry := range possibleEntries {
-					if _, err := os.Stat(entry); err == nil {
-						jsEntryPoint = entry
-						break
-					}
-				}
-			}
-
-			if jsEntryPoint != "" {
-				a.log(fmt.Sprintf("Using direct node invocation with entry point: %s", jsEntryPoint))
-				batchContent += fmt.Sprintf("node \"%s\"%s\r\n", jsEntryPoint, cmdArgs)
-			} else {
-				a.log(fmt.Sprintf("No JS entry point found, using wrapper script with 'call': %s", binaryPath))
-				batchContent += fmt.Sprintf("call \"%s\"%s\r\n", binaryPath, cmdArgs)
-			}
-		} else {
-			batchContent += fmt.Sprintf("call \"%s\"%s\r\n", binaryPath, cmdArgs)
-		}
-	} else if ext == ".ps1" {
-		batchContent += fmt.Sprintf("powershell -ExecutionPolicy Bypass -File \"%s\"%s\r\n", binaryPath, cmdArgs)
-	} else if ext == ".js" {
-		batchContent += fmt.Sprintf("node \"%s\"%s\r\n", binaryPath, cmdArgs)
-	} else if ext == "" {
-		if shPath, err := a.findSh(); err == nil {
-			batchContent += fmt.Sprintf("\"%s\" \"%s\"%s\r\n", shPath, binaryPath, cmdArgs)
-		} else {
-			// No Unix shell found, try to run the binary directly
-			batchContent += fmt.Sprintf("\"%s\"%s\r\n", binaryPath, cmdArgs)
-		}
-	} else {
-		batchContent += fmt.Sprintf("\"%s\"%s\r\n", binaryPath, cmdArgs)
-	}
-
-	batchContent += "set TOOL_EXIT_CODE=%errorlevel%\r\n"
-	batchContent += "echo.\r\n"
-	batchContent += "if %TOOL_EXIT_CODE% neq 0 (\r\n"
-	batchContent += "  echo ========================================\r\n"
-	batchContent += fmt.Sprintf("  echo %s exited with error code %%TOOL_EXIT_CODE%%\r\n", binaryName)
-	batchContent += "  echo ========================================\r\n"
-	batchContent += "  echo.\r\n"
-	batchContent += "  echo Press any key to close this window...\r\n"
-	batchContent += "  pause >nul\r\n"
-	batchContent += ") else (\r\n"
-	batchContent += "  echo ========================================\r\n"
-	batchContent += fmt.Sprintf("  echo %s completed successfully\r\n", binaryName)
-	batchContent += "  echo ========================================\r\n"
-	batchContent += ")\r\n"
-
-	tempBatchPath := filepath.Join(a.GetTempDir(), fmt.Sprintf("maclaw_launch_%d.bat", time.Now().UnixNano()))
-	err := os.WriteFile(tempBatchPath, []byte(batchContent), 0644)
-	if err != nil {
-		a.log("Error creating batch file: " + err.Error())
-		a.ShowMessage("Launch Error", "Failed to create temporary batch file")
-		return fmt.Errorf("failed to create temporary batch file: %w", err)
-	}
-
-	a.log(fmt.Sprintf("Created launch script: %s", tempBatchPath))
-
-	// Delay cleanup: give the freshly-spawned terminal a moment to finish
-	// reading the batch file before it is deleted.
-	cleanupDelay := 10 * time.Second
-	go func() {
-		time.Sleep(cleanupDelay)
-		os.Remove(tempBatchPath)
-	}()
-
-	if adminMode {
-		file := "cmd.exe"
-		params := fmt.Sprintf("/c \"%s\"", tempBatchPath)
-
-		if err := shellExecuteFile("runas", file, params, projectDir); err != nil {
-			a.log(fmt.Sprintf("ShellExecuteExW runas failed: %v", err))
-			if errors.Is(err, windows.ERROR_CANCELLED) {
-				a.ShowMessage("Launch Error", "Administrator approval was declined.")
-				return fmt.Errorf("failed to launch with admin privileges: the elevation prompt was declined")
-			}
-			a.ShowMessage("Launch Error", "Failed to launch with admin privileges.")
-			return fmt.Errorf("failed to launch with admin privileges: %w", err)
-		}
-		if binaryName == "claude" {
-			// ShellExecute does not return the child PID, but recording this
-			// success still distinguishes an elevated user launch from a retry.
-			log.Printf("[claude-launch] local-wrapper-started elevated=true pid=unknown project=%q batch=%q",
-				projectDir, tempBatchPath)
-		}
-	} else {
-		if binaryName == "codex" || binaryName == "openai" {
-			codexBatchContent := "@echo off\r\n"
-			codexBatchContent += "setlocal\r\n"
-			codexBatchContent += "chcp 65001 > nul\r\n"
-			codexBatchContent += fmt.Sprintf("cd /d \"%s\"\r\n", projectDir)
-
-			for k, v := range env {
-				codexBatchContent += fmt.Sprintf("set %s=%s\r\n", k, v)
-			}
-			codexBatchContent += fmt.Sprintf("set PATH=%s;%%PATH%%\r\n", localToolPath)
-
-			codexBatchContent += fmt.Sprintf("echo Launching %s...\r\n", binaryName)
-			codexBatchContent += "echo.\r\n"
-			// Bypass the .cmd shim and invoke node directly.
-			// npm's .cmd shim uses "goto #_undefined_#" trick that breaks under "call".
-			nodeExe := filepath.Join(filepath.Dir(binaryPath), "node.exe")
-			codexJsPath := filepath.Join(filepath.Dir(binaryPath), "node_modules", "@openai", "codex", "bin", "codex.js")
-			if _, err := os.Stat(nodeExe); err == nil {
-				// Local node.exe bundled alongside the tool
-				codexBatchContent += fmt.Sprintf("\"%s\" \"%s\"%s\r\n", nodeExe, codexJsPath, cmdArgs)
-			} else {
-				// Fall back to system node
-				codexBatchContent += fmt.Sprintf("node \"%s\"%s\r\n", codexJsPath, cmdArgs)
-			}
-
-			codexBatchContent += "set TOOL_EXIT_CODE=%errorlevel%\r\n"
-			codexBatchContent += "echo.\r\n"
-			codexBatchContent += "if %TOOL_EXIT_CODE% neq 0 (\r\n"
-			codexBatchContent += "  echo ========================================\r\n"
-			codexBatchContent += fmt.Sprintf("  echo %s exited with error code %%TOOL_EXIT_CODE%%\r\n", binaryName)
-			codexBatchContent += "  echo ========================================\r\n"
-			codexBatchContent += "  echo.\r\n"
-			codexBatchContent += "  echo Press any key to close this window...\r\n"
-			codexBatchContent += "  pause >nul\r\n"
-			codexBatchContent += ") else (\r\n"
-			codexBatchContent += "  echo ========================================\r\n"
-			codexBatchContent += fmt.Sprintf("  echo %s completed successfully\r\n", binaryName)
-			codexBatchContent += "  echo ========================================\r\n"
-			codexBatchContent += ")\r\n"
-
-			codexBatchPath := filepath.Join(a.GetTempDir(), fmt.Sprintf("maclaw_codex_%d.bat", time.Now().UnixNano()))
-			if err := os.WriteFile(codexBatchPath, []byte(codexBatchContent), 0644); err != nil {
-				a.log("Error creating codex batch file: " + err.Error())
-				a.ShowMessage("Launch Error", "Failed to create temporary batch file")
-				return fmt.Errorf("failed to create temporary codex batch file: %w", err)
-			}
-
-			a.log(fmt.Sprintf("Launching %s with TTY batch mode", binaryName))
-
-			go func() {
-				time.Sleep(cleanupDelay)
-				os.Remove(codexBatchPath)
-			}()
-
-			cmdLine := fmt.Sprintf(`cmd /c start "MaClaw - %s" /d "%s" cmd /k "%s"`,
-				binaryName, projectDir, codexBatchPath)
-			cmd := exec.Command(resolveCmdExe())
-			cmd.SysProcAttr = &syscall.SysProcAttr{
-				CmdLine:    cmdLine,
-				HideWindow: true,
-			}
-
-			if err := cmd.Start(); err != nil {
-				a.log("Error launching tool: " + err.Error())
-				a.ShowMessage("Launch Error", "Failed to start process: "+err.Error())
-				return fmt.Errorf("failed to start process: %w", err)
-			}
-		} else {
-			cmdLine := fmt.Sprintf(`cmd /c start "MaClaw - %s" /d "%s" cmd /k "%s"`, binaryName, projectDir, tempBatchPath)
-
-			cmd := exec.Command(resolveCmdExe())
-			cmd.SysProcAttr = &syscall.SysProcAttr{
-				CmdLine:    cmdLine,
-				HideWindow: true,
-			}
-
-			if err := cmd.Start(); err != nil {
-				a.log("Error launching tool: " + err.Error())
-				a.ShowMessage("Launch Error", "Failed to start process: "+err.Error())
-				return fmt.Errorf("failed to start process: %w", err)
-			}
-			if binaryName == "claude" {
-				log.Printf("[claude-launch] local-wrapper-started pid=%d cmd=%q project=%q batch=%q",
-					cmd.Process.Pid, resolveCmdExe(), projectDir, tempBatchPath)
-			}
-		}
-	}
-
-	return nil
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) syncToSystemEnv(config corelib.AppConfig) {

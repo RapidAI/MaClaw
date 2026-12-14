@@ -89,6 +89,10 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 	if err != nil {
 		return attach, desktopenv.Hold{}, false, err
 	}
+	// This bot asked for the host screen. Keeping a simulator hold makes
+	// the grant fail, and a queue entry behind that hold is never
+	// promoted: the bot would wait on a seat it can never take.
+	s.releaseSimulator(botID)
 	if attach.Queued {
 		account = strings.TrimSpace(account)
 		if account == "" {
@@ -106,6 +110,21 @@ func (s *desktopEnvService) prepare(ctx context.Context, account, user, botID st
 		hold, acqErr := s.lock.Enqueue(account, seat.User, seat.ID, botID)
 		if acqErr != nil {
 			return attach, desktopenv.Hold{}, false, acqErr
+		}
+		// Release promotes the next waiter onto the seat before this
+		// call. The book still says the seat is taken, but this bot is
+		// now the holder and must be told so.
+		if hold.BotID != "" && hold.BotID == botID {
+			if attach.Session.ID == "" {
+				attach.Session.ID = hold.Session
+				attach.Session.User = hold.User
+			}
+			attach.Mode = attachModeAttached
+			attach.Queued = false
+			attach.Reason = ""
+			s.sessions.note(attach)
+			s.sessions.remember(attach.Session)
+			return attach, hold, true, nil
 		}
 		attach.Mode = attachModeQueued
 		s.sessions.note(attach)
@@ -198,6 +217,13 @@ func (s *desktopEnvService) heldSession(account, botID string) interactiveSessio
 	botID = strings.TrimSpace(botID)
 	for _, hold := range s.lock.Holds() {
 		if hold.Account != account {
+			continue
+		}
+		if hold.User == iosSimSessionUser {
+			// The simulator is the other computer. Treating its hold as
+			// this screen would let that bot type and photograph here,
+			// and the status line would name whichever hold the map
+			// returned first.
 			continue
 		}
 		if botID != "" && hold.BotID != botID {

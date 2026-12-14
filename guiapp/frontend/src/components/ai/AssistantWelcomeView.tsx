@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
+import { EventsOn } from "../../../wailsjs/runtime";
 import { EVENT_OPEN_CREATE_CODING_TASK, type OpenCreateCodingTaskDetail } from "../../constants/events";
 import { resolvePrimaryFilledColors, type Theme } from "./aiAssistantPanelTheme";
 import type { ChatMessage } from "./useAIAssistant";
@@ -40,6 +41,8 @@ import {
     REFERENCE_TASK_CATEGORIES,
     REFERENCE_TASK_SUGGESTIONS,
     orderWelcomeCategories,
+    orderWelcomeTaskSuggestions,
+    welcomeSelectedCategory,
     welcomeSuggestionBlocked,
     type ProfileTaskSuggestionsPayload,
     type ReferenceTaskCategory,
@@ -79,6 +82,7 @@ import { WelcomeTemplatesImportPreviewPanel } from "./WelcomeTemplatesImportPrev
 import {
 	UpdateLocalStartMenuTemplates,
     ProfileTaskSuggestions,
+    RecordProfileFeedback,
     WelcomeSyncDelete,
     WelcomeSyncPull,
     WelcomeSyncPush,
@@ -468,6 +472,10 @@ export function AssistantWelcomeView({
     const [customTemplates, setCustomTemplates] = useState<WelcomeCustomTemplate[]>(() => loadWelcomeCustomTemplates());
     const [opsMode, setOpsMode] = useState<WelcomeOpsMode>("local");
     const [referenceTaskCategory, setReferenceTaskCategory] = useState<ReferenceTaskCategory>("business");
+    /** True once the user picks a category themselves. The profile may
+     * reorder the rail, but it must not yank the tab away from a
+     * deliberate choice. */
+    const [referenceTaskCategoryPinned, setReferenceTaskCategoryPinned] = useState(false);
     /** Profile-driven suggestions (stage four). They arrive in the background:
      * the fixed table shows right away and the profile only reorders it when
      * it lands (D37 — the welcome page must never wait for the backend). */
@@ -475,15 +483,29 @@ export function AssistantWelcomeView({
 
     useEffect(() => {
         let cancelled = false;
-        void (async () => {
+        const loadSuggestions = async () => {
             try {
                 const payload = await ProfileTaskSuggestions();
                 if (!cancelled && payload) setProfileTaskSuggestions(payload);
             } catch {
                 // Third layer stays: the fixed table is always there.
             }
-        })();
-        return () => { cancelled = true; };
+        };
+        void loadSuggestions();
+        let off: (() => void) | undefined;
+        try {
+            if (typeof EventsOn === "function") {
+                off = EventsOn("user-profile-updated", () => {
+                    void loadSuggestions();
+                });
+            }
+        } catch {
+            // Tests / environments without Wails runtime keep the initial fetch.
+        }
+        return () => {
+            cancelled = true;
+            if (typeof off === "function") off();
+        };
     }, []);
 
     /** Category order: the profile order first, the rest after it. Categories
@@ -508,6 +530,13 @@ export function AssistantWelcomeView({
     /** Taboo wording: fixed-table cards that hit it never show. */
     const referenceBlockedKeywords = useMemo(() => (profileTaskSuggestions?.blocked || []).filter(Boolean), [profileTaskSuggestions]);
 
+    /** The fixed table for this category, with the entries the profile hit
+     * first (§14.6's first candidate source: entry-level promotion). */
+    const referenceFixedSuggestions = useMemo(() => {
+        const list = REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory] || REFERENCE_TASK_SUGGESTIONS.business;
+        return orderWelcomeTaskSuggestions(list, profileTaskSuggestions?.highlights?.[referenceTaskCategory]);
+    }, [referenceTaskCategory, profileTaskSuggestions]);
+
     /** Profile-driven cards for the selected category. The backend writes
      * Chinese copy only, so the English surface keeps the fixed table. */
     const profileCategoryCards = useMemo(() => {
@@ -517,12 +546,36 @@ export function AssistantWelcomeView({
         );
     }, [profileTaskSuggestions, referenceTaskCategory, isZh]);
 
-    useEffect(() => {
-        if (!visibleReferenceCategories.length) return;
-        if (!visibleReferenceCategories.includes(referenceTaskCategory)) {
-            setReferenceTaskCategory(visibleReferenceCategories[0]);
+    /** The profile's first category wins until the user picks a tab.
+     *
+     * A welcome page that still opens on the default tab shows the fixed
+     * table and hides everything the profile drove behind one click: the
+     * profile-driven category sits in the rail but is not on screen. */
+    /** The categories that actually carry a profile-driven card.
+     *
+     * The rail order scores every profile value; a card belongs to the
+     * category its own value matched; only the first three cards ship.
+     * The profile's first category and the cards' category can differ, and
+     * opening on a category with no card shows the fixed table with none of
+     * the profile layer on screen.
+     */
+    const profileCardCategories = useMemo<ReferenceTaskCategory[]>(() => {
+        if (!isZh) return [];
+        const known = new Set<string>(REFERENCE_TASK_CATEGORIES.map((category) => category.id));
+        const out: ReferenceTaskCategory[] = [];
+        for (const card of profileTaskSuggestions?.suggestions || []) {
+            if (!card || card.kind !== "project" || !card.prompt) continue;
+            const category = card.category || "";
+            if (!known.has(category)) continue;
+            out.push(category as ReferenceTaskCategory);
         }
-    }, [visibleReferenceCategories, referenceTaskCategory]);
+        return out;
+    }, [profileTaskSuggestions, isZh]);
+
+    useEffect(() => {
+        const next = welcomeSelectedCategory(referenceTaskCategory, visibleReferenceCategories, referenceTaskCategoryPinned, profileCardCategories);
+        if (next !== referenceTaskCategory) setReferenceTaskCategory(next);
+    }, [visibleReferenceCategories, referenceTaskCategory, referenceTaskCategoryPinned, profileCardCategories]);
 
     useEffect(() => {
         if (!active) setParamDialog(null);
@@ -1716,13 +1769,28 @@ export function AssistantWelcomeView({
                     {st(lang, "Quick tasks", "快捷任务")}
                 </h3>
                 <div className="awv-quick-tasks">
-                    {REFERENCE_QUICK_TASKS.map((task) => (
+                    {REFERENCE_QUICK_TASKS
+                        .filter((task) => !welcomeSuggestionBlocked({
+                            title: task.label,
+                            detail: task.labelEn,
+                            prompt: `${task.prompt} ${task.promptEn}`,
+                        }, referenceBlockedKeywords))
+                        .map((task) => (
                         <button
                             key={task.id}
                             type="button"
                             data-testid={`welcome-reference-quick-task-${task.id}`}
                             aria-label={st(lang, task.labelEn, task.label)}
-                            onClick={() => onPromptSelect(isZh ? task.prompt : task.promptEn, { title: st(lang, task.labelEn, task.label), tabId: "reference" })}
+                            onClick={() => {
+                                onPromptSelect(isZh ? task.prompt : task.promptEn, { title: st(lang, task.labelEn, task.label), tabId: "reference" });
+                                if (typeof RecordProfileFeedback === "function") {
+                                    void RecordProfileFeedback({
+                                        signal: "suggestion_accepted",
+                                        dimension: "current_goals",
+                                        value: task.label,
+                                    }).catch(() => {});
+                                }
+                            }}
                             style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 8, minHeight: 44, flex: "1 1 160px", padding: "9px 14px", borderRadius: 12, border: `1px solid ${t.fieldBorder}`, background: t.fieldBg, color: t.text, cursor: "pointer", fontSize: 13, fontWeight: 500, lineHeight: 1.3, fontFamily: "system-ui, -apple-system, sans-serif", textAlign: "left" }}
                         >
                             <WelcomePromptIcon name={task.icon} color={t.textMuted} />
@@ -1837,7 +1905,10 @@ export function AssistantWelcomeView({
                                 aria-selected={selected}
                                 data-testid={`welcome-reference-category-${category.id}`}
                                 className="mc-welcome-reference-category"
-                                onClick={() => setReferenceTaskCategory(category.id)}
+                                onClick={() => {
+                                    setReferenceTaskCategory(category.id);
+                                    setReferenceTaskCategoryPinned(true);
+                                }}
                                 style={{
                                     flexShrink: 0,
                                     minHeight: 32,
@@ -1861,7 +1932,26 @@ export function AssistantWelcomeView({
                             key={card.id || card.prompt}
                             type="button"
                             data-testid={`welcome-profile-suggestion-${card.id || ""}`}
-                            onClick={() => onPromptSelect(card.prompt || "", { title: card.title || "", tabId: `profile-${card.category || referenceTaskCategory}` })}
+                            onClick={() => {
+                                onPromptSelect(card.prompt || "", { title: card.title || "", tabId: `profile-${card.category || referenceTaskCategory}` });
+                                if (typeof RecordProfileFeedback === "function") {
+                                    const feedbackClass = (card.class || "").trim();
+                                    const feedbackValue = (card.title || "").trim();
+                                    if (feedbackClass) {
+                                        void RecordProfileFeedback({
+                                            signal: "suggestion_accepted",
+                                            dimension: "work_patterns",
+                                            class: feedbackClass,
+                                        }).catch(() => {});
+                                    } else if (feedbackValue) {
+                                        void RecordProfileFeedback({
+                                            signal: "suggestion_accepted",
+                                            dimension: "current_goals",
+                                            value: feedbackValue,
+                                        }).catch(() => {});
+                                    }
+                                }
+                            }}
                             className="mc-reference-suggestion-card"
                         >
                             <span className="mc-reference-suggestion-card__icon"><WelcomePromptIcon name="target" color={t.btnColor || "#2f80ed"} /></span>
@@ -1869,14 +1959,23 @@ export function AssistantWelcomeView({
                             <span className="mc-reference-suggestion-card__arrow" aria-hidden="true">›</span>
                         </button>
                     ))}
-                    {(REFERENCE_TASK_SUGGESTIONS[referenceTaskCategory] || REFERENCE_TASK_SUGGESTIONS.business)
+                    {referenceFixedSuggestions
                         .filter((suggestion) => !welcomeSuggestionBlocked(suggestion, referenceBlockedKeywords))
                         .map((suggestion) => (
                         <button
                             key={suggestion.id}
                             type="button"
                             data-testid={`welcome-reference-suggestion-${suggestion.id}`}
-                            onClick={() => onPromptSelect(isZh ? suggestion.prompt : suggestion.promptEn, { title: st(lang, suggestion.titleEn, suggestion.title), tabId: `reference-${referenceTaskCategory}` })}
+                            onClick={() => {
+                                onPromptSelect(isZh ? suggestion.prompt : suggestion.promptEn, { title: st(lang, suggestion.titleEn, suggestion.title), tabId: `reference-${referenceTaskCategory}` });
+                                if (typeof RecordProfileFeedback === "function") {
+                                    void RecordProfileFeedback({
+                                        signal: "suggestion_accepted",
+                                        dimension: "current_goals",
+                                        value: suggestion.title,
+                                    }).catch(() => {});
+                                }
+                            }}
                             className="mc-reference-suggestion-card"
                         >
                             <span className="mc-reference-suggestion-card__icon"><WelcomePromptIcon name={suggestion.icon} color={t.btnColor || "#2f80ed"} /></span>

@@ -49,8 +49,11 @@ var (
 	// because a previous fresh parent Attempt already consumed the handoff.
 	ErrContinuationConsumed = errors.New("coding runtime parent continuation already consumed")
 	// ErrStaleAttempt means an executor callback arrived after its Attempt had
-	// already been closed. The callback is discarded and recorded as a bounded
-	// audit event; it must never alter a later Attempt for the same Task.
+	// already been closed by a newer Attempt or by an explicit cancellation.
+	// The callback is discarded and recorded as a bounded audit event; it must
+	// never alter that later Attempt or revive a cancelled task. An interrupt
+	// of the same Attempt while its executor is still on the stack is not this
+	// error: that executor's result is the Attempt's outcome.
 	ErrStaleAttempt = errors.New("coding runtime stale attempt callback discarded")
 	// ErrSemanticAnchorNotFound means the host has not durably bound a runtime
 	// attempt to a verified semantic invocation. Callers must fail closed rather
@@ -402,6 +405,11 @@ type Store interface {
 	ListEvents(attemptID string) ([]Event, error)
 	AppendRecoveryEvent(attemptID, eventType, payloadDigest string, now time.Time) (*Event, error)
 	FinishAttempt(attemptID, leaseOwner string, input FinishInput, now time.Time) (*Attempt, error)
+	// SettleWriterAttempt records the result of the executor that is still on
+	// this process's stack after its own Attempt was interrupted. It refuses a
+	// newer Attempt, a cancellation, and any caller that is not that live
+	// writer. Those stay ErrStaleAttempt and must not be rewritten here.
+	SettleWriterAttempt(attemptID, leaseOwner string, input FinishInput, now time.Time) (*Attempt, error)
 	// CancelTask records an explicit user cancellation for a task and every
 	// unfinished descendant. It closes any live or waiting-child Attempts so a
 	// late executor callback cannot resurrect work after cancellation. Hosts

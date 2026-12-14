@@ -3,7 +3,6 @@ import { GetEmbedAccelInfo, SetEmbedHWAccel } from '../../../wailsjs/go/main/App
 import { corelib, main } from '../../../wailsjs/go/models';
 import { localizeText } from '../../i18n';
 import { SystemDiagnosticsTable } from './SystemDiagnosticsTable';
-import { DataDirectorySection } from './DataDirectorySection';
 import { SystemTimeoutField } from './SystemTimeoutField';
 import { SystemCleanupSection } from './SystemCleanupSection';
 import { SystemSilentUpdateOption } from './SystemSilentUpdateOption';
@@ -162,7 +161,6 @@ export const SystemSettingsPanel = ({ config, setConfig, lang, audioDevices, sav
                 </div>
             </section>
 
-            <DataDirectorySection config={config} setConfig={(c) => setConfig(c)} lang={lang} showToastMessage={showToastMessage} />
             <SystemCleanupSection config={config} setConfig={(c) => setConfig(c)} lang={lang} showToastMessage={showToastMessage} />
 
             <section className="system-settings-card system-settings-card--diagnostics">

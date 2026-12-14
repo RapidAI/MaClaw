@@ -145,6 +145,22 @@ func (c *coreAgentCallbacks) knowledgeSearch(args map[string]interface{}, quiet 
 		if personalErr != nil {
 			log.Printf("[knowledge_search] personal search error: %v", personalErr)
 		}
+		if !help {
+			for _, sc := range c.knowledgePrincipalScopes() {
+				if sc.TenantID == strings.TrimSpace(opts.TenantID) && sc.OwnerID == strings.TrimSpace(opts.OwnerID) {
+					continue
+				}
+				extraOpts := knowledgetool.BuildSearchOptions(args, sc.TenantID, sc.OwnerID)
+				extraHits, err := c.knowledgeStore.Search(ctx, extraOpts)
+				if err != nil {
+					log.Printf("[knowledge_search] linked hub search error: %v", err)
+					continue
+				}
+				if len(extraHits) > 0 {
+					results = enterpriseknowledge.MergeSearchResults(results, extraHits, opts.Limit, true)
+				}
+			}
+		}
 	}
 
 	// MaClaw Help searches only the help user's own rows. Enterprise libraries
@@ -189,6 +205,16 @@ func (c *coreAgentCallbacks) executeKnowledgeImageSearch(args map[string]interfa
 	results, err := c.knowledgeStore.SearchImages(ctx, opts)
 	if err != nil {
 		return fmt.Sprintf("Error: knowledge image search failed: %v", err)
+	}
+	for _, sc := range c.knowledgePrincipalScopes() {
+		if sc.TenantID == strings.TrimSpace(opts.TenantID) && sc.OwnerID == strings.TrimSpace(opts.OwnerID) {
+			continue
+		}
+		extraOpts := knowledge.ImageSearchOptions{SearchOptions: knowledgetool.BuildSearchOptions(args, sc.TenantID, sc.OwnerID)}
+		extraHits, extraErr := c.knowledgeStore.SearchImages(ctx, extraOpts)
+		if extraErr == nil && len(extraHits) > 0 {
+			results = enterpriseknowledge.MergeSearchResults(results, extraHits, opts.Limit, true)
+		}
 	}
 	if len(results) == 0 {
 		return knowledge.EmptySearchResultMessage

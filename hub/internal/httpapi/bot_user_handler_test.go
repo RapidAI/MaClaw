@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/hub/internal/botmgmt"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
 	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -49,3 +51,54 @@ func TestUserOwnsDesktopNodeRequiresARegisteredDesktop(t *testing.T) {
 		t.Fatalf("registered desktop err = %v", err)
 	}
 }
+
+func TestBotAdmissionWireResponseStatusMatchesSettlementState(t *testing.T) {
+	status, body := botAdmissionWireResponse(botmgmt.BotAdmission{
+		Accepted: true,
+		Settled:  true,
+		Kind:     "reply",
+		Ack:      "你好呀！",
+		Reply:    botmgmt.Reply{Text: "你好呀！", SendToUser: "你好呀！"},
+	})
+	if status != http.StatusOK {
+		t.Fatalf("settled reply status = %d, want 200", status)
+	}
+	if got := body["status"]; got != "settled" {
+		t.Fatalf("settled reply wire status = %v, want settled (must not claim running)", got)
+	}
+	if got := body["send_to_user"]; got != "你好呀！" {
+		t.Fatalf("settled reply send_to_user = %v, want 你好呀！", got)
+	}
+
+	status, body = botAdmissionWireResponse(botmgmt.BotAdmission{
+		Settled: true,
+		RunID:   "run_live",
+		Kind:    "supplement",
+		Ack:     "好的，已补充进去。",
+		Reply:   botmgmt.Reply{Text: "好的，已补充进去。"},
+	})
+	if status != http.StatusOK || body["status"] != "settled" || body["send_to_user"] != "好的，已补充进去。" {
+		t.Fatalf("settled supplement with run_id = (%d, %v), want (200, settled, send_to_user set)", status, body)
+	}
+
+	status, body = botAdmissionWireResponse(botmgmt.BotAdmission{
+		Accepted: true,
+		RunID:    "run_1",
+		Kind:     "new",
+		Ack:      "这就开始。",
+	})
+	if status != http.StatusAccepted || body["status"] != "running" {
+		t.Fatalf("admitted run = (%d, %v), want (202, running)", status, body["status"])
+	}
+
+	status, body = botAdmissionWireResponse(botmgmt.BotAdmission{
+		Accepted: true,
+		Queued:   true,
+		Kind:     "new",
+		Position: 1,
+	})
+	if status != http.StatusAccepted || body["status"] != "queued" {
+		t.Fatalf("queued run = (%d, %v), want (202, queued)", status, body["status"])
+	}
+}
+

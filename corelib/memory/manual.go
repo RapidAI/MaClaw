@@ -42,6 +42,15 @@ func (s *Store) SaveManualMemoryForOwner(content string, category Category, tags
 	return s.Save(entry)
 }
 
+// SaveLayerBookEntry persists a LayerBook-managed entry (with its owner-namespaced
+// ID, timestamps, and desktop layer tags) through the reviewed Store write path.
+func (s *Store) SaveLayerBookEntry(entry Entry) error {
+	if s == nil {
+		return nil
+	}
+	return s.Save(entry)
+}
+
 // UpdateManualMemory updates a user-authored memory entry by ID while reusing
 // the same metadata-preserving update path used by generated-memory upserts.
 func (s *Store) UpdateManualMemory(id, content string, category Category, tags []string) error {

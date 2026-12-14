@@ -147,7 +147,7 @@ func botRejectsToolName(name string) bool {
 // server. A bot that does have a desktop keeps the list it already had.
 func noneDesktopDropsTool(name string) bool {
 	name = strings.TrimSpace(name)
-	if name == "" || name == "web_search" || name == "web_fetch" || name == "knowledge_save_url" {
+	if name == "" || name == "web_search" || name == "web_fetch" || name == "knowledge_save_url" || name == "knowledge_save_urls" {
 		return false
 	}
 	switch name {
@@ -172,7 +172,9 @@ func botHostSystemTool(name string) bool {
 	case "read_file", "write_file", "edit_file", "edit_lines", "list_directory",
 		"read_document", "FileRead", "ripgrep", "Glob", "search_files", "delete_file",
 		"bash", "craft_tool", "screenshot", "generate_pdf", "archive", "office",
-		"build_verify", "read_excel", "write_excel", "read_pptx", "write_pptx":
+		"build_verify", "read_excel", "write_excel", "read_pptx", "write_pptx",
+		"knowledge_import_files", "knowledge_import_directory", "knowledge_import_package",
+		"knowledge_export":
 		return true
 	}
 	if strings.HasPrefix(name, "git_") || strings.HasPrefix(name, "computer_") || strings.HasPrefix(name, "gui_") {
@@ -187,7 +189,7 @@ func botHostSystemTool(name string) bool {
 		"host_computer_control_desktop", "host_browser_control_web",
 		"host_visual_capture_desktop", "host_artifact_acquire_remote",
 		"host_build_verify_local", "host_information_search_web",
-		"host_information_fetch_web":
+		"host_information_fetch_web", "host_knowledge_ingest_local":
 		return true
 	}
 	return false

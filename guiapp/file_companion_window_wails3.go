@@ -3,6 +3,7 @@ package guiapp
 import (
 	"context"
 	"errors"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"time"
@@ -83,7 +84,57 @@ func (a *App) ensureFileCompanionWindow() error {
 		}
 		a.handleFileCompanionDrop(event.Context().DroppedFiles())
 	})
+	// The × hides the window through the Wails runtime; Alt+F4 and the native
+	// close go through HideOnClose. Both are dismissals, so both hand the
+	// workbench back when the companion had displaced it.
+	win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		a.revealMainWindowAfterFileCompanion()
+	})
+	if goruntime.GOOS != "darwin" {
+		// Windows reports a real hide here and Alt+F4 lands on it too (or on
+		// WindowClosing above, whichever comes first; the takeover flag makes
+		// the pair one-shot). macOS reports WindowHide from the window's
+		// occlusion state, where a companion merely covered by another app
+		// would pop the workbench over that app — the close request above is
+		// the only reliable dismissal signal there.
+		win.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) {
+			a.revealMainWindowAfterFileCompanion()
+		})
+	}
 	return nil
+}
+
+// hideMainWindowForFileCompanion hides the workbench when the companion is
+// opened from it, so the reading window is the only MaClaw window on screen.
+// A companion-only launch (mainWindowHidden already set) keeps its contract:
+// the main window stays pending until something asks for it.
+func (a *App) hideMainWindowForFileCompanion() {
+	if a == nil {
+		return
+	}
+	hasMainWindow := wails3MainWindow != nil || a.processHooks.hideMainWindow != nil
+	if a.mainWindowHidden.Load() || !hasMainWindow {
+		return
+	}
+	a.companionHidMainWindow.Store(true)
+	a.hideMainWindow()
+}
+
+// revealMainWindowAfterFileCompanion gives the workbench back when the
+// companion window is hidden. It only acts when the companion itself hid the
+// main window: a companion shown next to it (open-file launch, tray) leaves
+// the main window where it was. The one-shot flag also absorbs the paired
+// hide signals (a close request followed by the actual hide).
+func (a *App) revealMainWindowAfterFileCompanion() {
+	if a == nil || !a.companionHidMainWindow.Swap(false) {
+		return
+	}
+	a.mainWindowHidden.Store(false)
+	if a.processHooks.showMainWindow != nil {
+		a.processHooks.showMainWindow()
+		return
+	}
+	a.revealMainWindow()
 }
 
 func (a *App) handleFileCompanionDrop(paths []string) {
@@ -194,6 +245,10 @@ func (a *App) revealMainWindow() {
 		return
 	}
 	a.mainWindowHidden.Store(false)
+	// An explicit reveal (tray, the desktop pet, a second instance) ends any
+	// companion takeover: the workbench is back on screen, so dismissing the
+	// companion later must not override that explicit show (or a later hide).
+	a.companionHidMainWindow.Store(false)
 	// A click launch already has its window. mainStarted stays false until
 	// the background startup body finishes, and startDeferredMainWindow waits
 	// on that signal. A second click drained by that same body would deadlock
@@ -211,6 +266,10 @@ func (a *App) revealMainWindow() {
 		wails3MainWindow.UnMinimise()
 	}
 	wails3MainWindow.Focus()
+	// hideMainWindow reported the main window hidden to the tray (menu label,
+	// IsMainWindowVisible for notification routing). Showing it again has to
+	// clear that state or tray notifications keep treating the app as hidden.
+	UpdateTrayVisibility(true)
 }
 
 func (a *App) mainStarted() bool {

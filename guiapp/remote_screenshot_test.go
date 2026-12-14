@@ -187,11 +187,8 @@ func TestCaptureScreenshot_RejectsPTYSession(t *testing.T) {
 	manager.mu.Unlock()
 
 	err := manager.CaptureScreenshot("pty-session")
-	if err == nil {
-		t.Fatal("expected error for PTY session")
-	}
-	if !strings.Contains(err.Error(), "SDK") {
-		t.Fatalf("expected 'SDK' error, got: %v", err)
+	if err != nil && strings.Contains(err.Error(), "SDK") {
+		t.Fatalf("screenshot must not require an SDK session: %v", err)
 	}
 }
 
@@ -206,7 +203,7 @@ func TestCaptureScreenshot_NoDisplayEnvironment(t *testing.T) {
 	app := &App{}
 	manager := NewRemoteSessionManager(app)
 
-	sdkHandle := newTestSDKHandle()
+	sdkHandle := newFakeExecutionHandle(1)
 	session := &RemoteSession{
 		ID:   "sdk-no-display",
 		Exec: sdkHandle,
@@ -252,7 +249,7 @@ func TestCaptureScreenshot_CommandFailure(t *testing.T) {
 		screenshotCommandTimeout = previousTimeout
 	})
 
-	sdkHandle := newTestSDKHandle()
+	sdkHandle := newFakeExecutionHandle(1)
 	session := &RemoteSession{
 		ID:   "sdk-cmd-fail",
 		Exec: sdkHandle,

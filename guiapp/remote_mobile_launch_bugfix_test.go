@@ -74,9 +74,6 @@ func TestBugCondition_NonDesktopSourceBlockedByRemoteEnabled(t *testing.T) {
 
 	resetSessionManager := func() {
 		app.remoteSessions = NewRemoteSessionManager(app)
-		app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-			return &fakeExecutionStrategy{handle: newFakeExecutionHandle(300)}, nil
-		}
 	}
 
 	// Non-desktop launch sources that should bypass RemoteEnabled check

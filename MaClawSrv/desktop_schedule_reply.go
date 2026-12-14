@@ -344,7 +344,13 @@ func desktopScheduleReplyModel(ctx context.Context, svc *agentservice.Service, s
 	if inst, err := svc.GetInstance(ctx, principal, strings.TrimSpace(run.InstanceID)); err == nil && inst != nil {
 		instanceMeta = inst.Metadata
 	}
-	cfg, err := agentservice.ResolveTurnLLMRole(userCfg.AppConfig, run.Metadata, instanceMeta)
+	// Refresh an expiring OAuth grant before the turn resolves its role; a
+	// schedule reply runs unattended, so a 401 here has no operator watching.
+	turnCfg, refreshErr := svc.RefreshTurnOAuthTokens(ctx, principal, userCfg.AppConfig)
+	if refreshErr != nil {
+		log.Printf("[llm-oauth] schedule reply oauth refresh did not persist: %v", refreshErr)
+	}
+	cfg, err := agentservice.ResolveTurnLLMRole(turnCfg, run.Metadata, instanceMeta)
 	if err != nil {
 		return corelib.MaclawLLMConfig{}, false
 	}

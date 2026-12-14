@@ -165,7 +165,8 @@ export function BubaoWorkbenchHost({
     }, [open]);
     useEffect(() => { langRef.current = lang; }, [lang]);
     useEffect(() => { toastRef.current = toast; }, [toast]);
-    // 聊天存档水合：宿主挂载时从后端 SQLite 装回上一次的对话。模块级
+    // 聊天存档水合：宿主挂载时读一次档，但只取去重键和序号 —— 上一次的
+    // 对话不装回界面（启动即清屏），工作台开场只等本轮的画像卡。模块级
     // 幂等 —— 宿主随 AI 页签重挂不会重复装载，重挂时早已是水合过的状态。
     useEffect(() => {
         hydrateBubaoChatFromBackend();

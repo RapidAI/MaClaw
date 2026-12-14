@@ -127,14 +127,19 @@ var (
 	noteReadMu sync.Mutex
 	noteRead   = os.ReadFile
 	// dirRead lists a directory while applying a gitignore change. Tests
-	// replace it so a failed walk does not count as a finished one.
+	// replace it so a failed walk does not count as a finished one. Nil
+	// uses the listing this reconcile pass already took.
 	dirReadMu sync.Mutex
-	dirRead   = os.ReadDir
+	dirRead   func(string) ([]os.DirEntry, error)
 	// dirStat stats a corpus directory during reconcile. A permission or
-	// timeout error must not be treated as a deleted tree.
-	dirStatMu   sync.Mutex
-	dirStat     = os.Stat
-	reconcileOn sync.Once
+	// timeout error must not be treated as a deleted tree. dirStatHooked
+	// is set while a test replaces dirStat, so that test still sees every
+	// directory. dirStatNote, when set, observes each stat.
+	dirStatMu     sync.Mutex
+	dirStat       = os.Stat
+	dirStatHooked bool
+	dirStatNote   atomic.Value
+	reconcileOn   sync.Once
 	// testIndexBuilds counts BM25 rebuilds so a test can see a deleted file
 	// stop invalidating the corpus.
 	testIndexBuilds atomic.Int32
@@ -142,6 +147,7 @@ var (
 
 func init() {
 	maxFiles.Store(100000)
+	dirStatNote.Store((func(string))(nil))
 }
 
 // startReconciler starts the periodic corpus reconcile loop. It used to run
@@ -1511,10 +1517,26 @@ func reconcileOnce() {
 		// A file write changes the parent directory mtime. That is not a new
 		// tree. Rebuilding here retokenized every chunk on the same cadence
 		// as the edits that made the next search slow.
-		if !syncCorpusTree(c) {
-			noteChanged(c)
-		}
+		// The listing cache lives for this corpus only. A later tick must see
+		// a file that appeared after this pass. A panic mid-pass still drops
+		// the cache; the next pass must not reuse this one.
+		reconcileListingsPass(func() {
+			if !syncCorpusTree(c) {
+				noteChanged(c)
+			}
+		})
 		applyDirtyUntil(c, time.Now().Add(dirtyCatchupBudget), nil)
+	}
+}
+
+// reconcileListingsPass keeps the shared directory listing for one corpus
+// pass. The cache is cleared when the pass returns or panics, so a failed
+// pass cannot answer a later pass from its own snapshot.
+func reconcileListingsPass(fn func()) {
+	beginReconcileListings()
+	defer endReconcileListings()
+	if fn != nil {
+		fn()
 	}
 }
 
@@ -1548,7 +1570,6 @@ func syncCorpusTree(c *corpus) bool {
 	}
 	c.mu.Lock()
 	root := c.root
-	rules := append([]rule(nil), c.rules...)
 	dirs := make(map[string]time.Time, len(c.dirs))
 	for rel, mod := range c.dirs {
 		dirs[rel] = mod
@@ -1557,6 +1578,7 @@ func syncCorpusTree(c *corpus) bool {
 	for rel, mod := range c.gitignores {
 		gitignores[rel] = mod
 	}
+	fileDirs := indexedDirs(c.meta)
 	c.mu.Unlock()
 	if len(dirs) == 0 {
 		return false
@@ -1567,18 +1589,31 @@ func syncCorpusTree(c *corpus) bool {
 	if err != nil || !rootInfo.IsDir() {
 		return false
 	}
+	// Child directory mtimes are in a parent listing this pass already
+	// takes. On Windows a plain child of that parent is not stat'd again.
+	// A parent that would not be listed is left alone, and a test that
+	// replaces dirStat still sees every stat.
 	stamps := make(map[string]time.Time, len(dirs))
 	changed := make([]string, 0)
 	missing := make([]string, 0)
 	giChanged := make([]string, 0)
-	for rel, mod := range dirs {
+	rels := make([]string, 0, len(dirs))
+	for rel := range dirs {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
+		mod := dirs[rel]
 		abs := root
+		info := rootInfo
+		var err error
 		if rel != "" {
 			abs = filepath.Join(root, filepath.FromSlash(rel))
-		}
-		info, err := statDir(abs)
-		if rel == "" && (err != nil || !info.IsDir()) {
-			return false
+			var fromList bool
+			info, err, fromList = childDirFromListing(abs)
+			if !fromList {
+				info, err = statDir(abs)
+			}
 		}
 		// Permission, a timeout, or a disconnected volume is not deletion.
 		// Dropping the tree would keep the old size and mtime on the
@@ -1605,6 +1640,11 @@ func syncCorpusTree(c *corpus) bool {
 			if gitignoreStampChanged(abs, rel, gitignores) {
 				giChanged = append(giChanged, rel)
 			}
+		}
+		// A failed gitignore listing must not block the file check. Listing
+		// again is a cache hit when the first one succeeded.
+		if _, ok := fileDirs[rel]; ok {
+			cacheIndexedDirListing(abs)
 		}
 	}
 	for _, rel := range topmostDirs(missing) {
@@ -1633,7 +1673,7 @@ func syncCorpusTree(c *corpus) bool {
 		return false
 	}
 	c.mu.Lock()
-	rules = append([]rule(nil), c.rules...)
+	rules := append([]rule(nil), c.rules...)
 	meta := copyMeta(c.meta)
 	c.mu.Unlock()
 	known := indexSnaps(meta)
@@ -1643,7 +1683,7 @@ func syncCorpusTree(c *corpus) bool {
 		if rel != "" {
 			abs = filepath.Join(root, filepath.FromSlash(rel))
 		}
-		entries, err := os.ReadDir(abs)
+		entries, err := readReconcileDir(abs)
 		if err != nil {
 			unread[rel] = struct{}{}
 			continue
@@ -1988,7 +2028,7 @@ func noteIgnoreChanges(c *corpus, root, dirAbs, rel, sub string, rules []rule, m
 	done := true
 	var walk func(abs, relPath string)
 	walk = func(abs, relPath string) {
-		entries, err := readDir(abs)
+		entries, err := readIgnoreDir(abs)
 		if err != nil {
 			done = false
 			return
@@ -2059,7 +2099,29 @@ func noteIgnoreChanges(c *corpus, root, dirAbs, rel, sub string, rules []rule, m
 	return done
 }
 
+// indexedDirs is the set of directories that contain an indexed file.
+// Those directories are listed for file identity, so their child mtimes
+// can come from the same listing.
+func indexedDirs(meta map[string]fileSnap) map[string]struct{} {
+	if len(meta) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{})
+	for rel := range meta {
+		rel = strings.ReplaceAll(rel, "\\", "/")
+		dir := ""
+		if i := strings.LastIndex(rel, "/"); i >= 0 {
+			dir = rel[:i]
+		}
+		out[dir] = struct{}{}
+	}
+	return out
+}
+
 func statDir(name string) (os.FileInfo, error) {
+	if note, ok := dirStatNote.Load().(func(string)); ok && note != nil {
+		note(name)
+	}
 	dirStatMu.Lock()
 	fn := dirStat
 	dirStatMu.Unlock()
@@ -2067,6 +2129,29 @@ func statDir(name string) (os.FileInfo, error) {
 		fn = os.Stat
 	}
 	return fn(name)
+}
+
+func dirStatIsHooked() bool {
+	dirStatMu.Lock()
+	hooked := dirStatHooked
+	dirStatMu.Unlock()
+	return hooked
+}
+
+// readIgnoreDir lists a directory while applying a gitignore change.
+// A test that replaces dirRead still sees that failure. The default lister
+// reuses the listing this reconcile pass already took.
+func readIgnoreDir(name string) ([]os.DirEntry, error) {
+	dirReadMu.Lock()
+	fn := dirRead
+	dirReadMu.Unlock()
+	if fn != nil {
+		return fn(name)
+	}
+	if entries, ok := cachedReconcileListing(name); ok {
+		return entries, nil
+	}
+	return readReconcileDir(name)
 }
 
 func readDir(name string) ([]os.DirEntry, error) {
@@ -2177,7 +2262,7 @@ func ruleExists(rules []rule, candidate rule) bool {
 // gitignoreStampChanged reports a new, removed, or rewritten .gitignore.
 // The directory mtime is not a substitute: rewriting the file leaves it unchanged.
 func gitignoreStampChanged(dirAbs, rel string, stamps map[string]time.Time) bool {
-	info, err := os.Stat(filepath.Join(dirAbs, ".gitignore"))
+	info, err := gitignoreFileInfo(dirAbs)
 	prev, tracked := stamps[rel]
 	if err != nil {
 		return tracked
@@ -2206,26 +2291,42 @@ func dirKnown(dirs map[string]time.Time, rel string) bool {
 	return false
 }
 
+// noteLstat is the per-file identity check. Tests replace it. Windows listings
+// already carry size and mtime, so an idle reconcile does not call this for
+// every indexed file.
+var noteLstat = os.Lstat
+
+type noteItem struct {
+	rel  string
+	snap fileSnap
+}
+
+type noteFileView struct {
+	err  error
+	info os.FileInfo
+}
+
 func noteChanged(c *corpus) {
 	c.mu.Lock()
-	type item struct {
-		rel  string
-		snap fileSnap
-	}
-	items := make([]item, 0, len(c.meta))
+	items := make([]noteItem, 0, len(c.meta))
 	root := c.root
 	for rel, snap := range c.meta {
-		items = append(items, item{rel: rel, snap: snap})
+		items = append(items, noteItem{rel: rel, snap: snap})
 	}
 	c.mu.Unlock()
-	for _, item := range items {
+	views := noteChangedStats(root, items)
+	for i, item := range items {
 		abs := filepath.Join(root, filepath.FromSlash(item.rel))
-		info, err := os.Lstat(abs)
+		view := noteFileView{}
+		if i < len(views) {
+			view = views[i]
+		}
+		err, info := view.err, view.info
 		if item.snap.gone {
 			// A skipped file stays out while its size and mtime match the
 			// tombstone. A later edit does not change the directory mtime,
 			// so the identity on the snap is what brings it back.
-			if err != nil || !info.Mode().IsRegular() {
+			if err != nil || info == nil || !info.Mode().IsRegular() {
 				continue
 			}
 			if info.Size() == item.snap.size && info.ModTime().Equal(item.snap.mod) {
@@ -2234,7 +2335,7 @@ func noteChanged(c *corpus) {
 			NoteDirty(abs)
 			continue
 		}
-		if err != nil || !info.Mode().IsRegular() || info.Size() != item.snap.size || !info.ModTime().Equal(item.snap.mod) {
+		if err != nil || info == nil || !info.Mode().IsRegular() || info.Size() != item.snap.size || !info.ModTime().Equal(item.snap.mod) {
 			NoteDirty(abs)
 		}
 	}

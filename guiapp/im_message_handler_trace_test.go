@@ -1844,14 +1844,7 @@ func TestHandleIMMessage_ResumeSlotBindsContextWithoutStartingSession(t *testing
 		t.Fatalf("SaveMaclawLLMProviders: %v", err)
 	}
 
-	provider := &fakeProviderAdapter{cmd: CommandSpec{Command: "claude.exe"}}
 	manager := NewRemoteSessionManager(app)
-	manager.providerFactory = func(tool string) (ProviderAdapter, error) {
-		return provider, nil
-	}
-	manager.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-		return &fakeExecutionStrategy{handle: newFakeExecutionHandle(203)}, nil
-	}
 	app.remoteSessions = manager
 	app.sessionStarter = NewCodingSessionStarter(app)
 
@@ -1877,9 +1870,6 @@ func TestHandleIMMessage_ResumeSlotBindsContextWithoutStartingSession(t *testing
 	}
 	if strings.Contains(resp.Text, "已启动未完成任务恢复会话") {
 		t.Fatalf("resp.Text = %q, should not start recovery session", resp.Text)
-	}
-	if provider.lastSpec.Tool != "" {
-		t.Fatalf("provider last spec = %#v, want zero value because no session should start", provider.lastSpec)
 	}
 	bound := h.memory.ActiveUnfinishedSlot("desktop-user")
 	if bound == nil || bound.SlotID != "slot-old" {

@@ -2496,6 +2496,14 @@ export namespace corelib {
 	    acp_host_enabled?: boolean;
 	    acp_host_port?: number;
 	    acp_host_mirror_ui?: boolean;
+	    acp_client_enabled?: boolean;
+	    acp_agent_command?: string;
+	    acp_agent_args?: string;
+	    acp_agent_transport?: string;
+	    acp_agent_host?: string;
+	    acp_agent_port?: number;
+	    acp_agent_token?: string;
+	    acp_agent_auto_approve?: boolean;
 	    mcp_host_enabled?: boolean;
 	    mcp_host_port?: number;
 	    im_progress_nudge_enabled?: boolean;
@@ -2540,6 +2548,7 @@ export namespace corelib {
 	    chat_bubbles_enabled?: boolean;
 	    preview_auto_open?: boolean;
 	    boot_intro_sound_enabled?: boolean;
+	    user_profile_mode?: string;
 	    ssh_hosts?: SSHHostEntry[];
 	    knowledge_skill_token_budget: number;
 	    knowledge_vision_llm?: KnowledgeVisionLLMConfig;
@@ -2815,6 +2824,14 @@ export namespace corelib {
 	        this.acp_host_enabled = source["acp_host_enabled"];
 	        this.acp_host_port = source["acp_host_port"];
 	        this.acp_host_mirror_ui = source["acp_host_mirror_ui"];
+	        this.acp_client_enabled = source["acp_client_enabled"];
+	        this.acp_agent_command = source["acp_agent_command"];
+	        this.acp_agent_args = source["acp_agent_args"];
+	        this.acp_agent_transport = source["acp_agent_transport"];
+	        this.acp_agent_host = source["acp_agent_host"];
+	        this.acp_agent_port = source["acp_agent_port"];
+	        this.acp_agent_token = source["acp_agent_token"];
+	        this.acp_agent_auto_approve = source["acp_agent_auto_approve"];
 	        this.mcp_host_enabled = source["mcp_host_enabled"];
 	        this.mcp_host_port = source["mcp_host_port"];
 	        this.im_progress_nudge_enabled = source["im_progress_nudge_enabled"];
@@ -2859,6 +2876,7 @@ export namespace corelib {
 	        this.chat_bubbles_enabled = source["chat_bubbles_enabled"];
 	        this.preview_auto_open = source["preview_auto_open"];
 	        this.boot_intro_sound_enabled = source["boot_intro_sound_enabled"];
+	        this.user_profile_mode = source["user_profile_mode"];
 	        this.ssh_hosts = this.convertValues(source["ssh_hosts"], SSHHostEntry);
 	        this.knowledge_skill_token_budget = source["knowledge_skill_token_budget"];
 	        this.knowledge_vision_llm = this.convertValues(source["knowledge_vision_llm"], KnowledgeVisionLLMConfig);
@@ -22262,6 +22280,90 @@ export namespace tool {
 		}
 		return a;
 	}
+	}
+	// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileDimensionView.
+	export class UserProfileDimensionView {
+	    name: string;
+	    label: string;
+	    value: string;
+	    values: Array<string>;
+	    multi_value: boolean;
+	    confidence: number;
+	    user_confirmed: boolean;
+	    expired: boolean;
+	    updated_at: string;
+	    has_value: boolean;
+	    cleared: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new UserProfileDimensionView(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.label = source["label"];
+	        this.value = source["value"];
+	        this.values = source["values"];
+	        this.multi_value = source["multi_value"];
+	        this.confidence = source["confidence"];
+	        this.user_confirmed = source["user_confirmed"];
+	        this.expired = source["expired"];
+	        this.updated_at = source["updated_at"];
+	        this.has_value = source["has_value"];
+	        this.cleared = source["cleared"];
+	    }
+	}
+	// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileSnapshot.
+	export class UserProfileSnapshot {
+	    owner_id: string;
+	    mode: string;
+	    mode_from_env?: boolean;
+	    store_path: string;
+	    exists: boolean;
+	    dimensions: Array<UserProfileDimensionView>;
+	    filled: number;
+	    expired: number;
+	    read_error: string;
+	    hub_status: string;
+	    hub_error: string;
+
+	    static createFrom(source: any = {}) {
+	        return new UserProfileSnapshot(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.owner_id = source["owner_id"];
+	        this.mode = source["mode"];
+	        this.mode_from_env = source["mode_from_env"];
+	        this.store_path = source["store_path"];
+	        this.exists = source["exists"];
+	        this.dimensions = this.convertValues(source["dimensions"], UserProfileDimensionView);
+	        this.filled = source["filled"];
+	        this.expired = source["expired"];
+	        this.read_error = source["read_error"];
+	        this.hub_status = source["hub_status"];
+	        this.hub_error = source["hub_error"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+	        if (!a) {
+	            return a;
+	        }
+	        if (a.slice && a.map) {
+	            return (a as any[]).map(elem => this.convertValues(elem, classs));
+	        } else if ("object" === typeof a) {
+	            if (asMap) {
+	                for (const key of Object.keys(a)) {
+	                    a[key] = new classs(a[key]);
+	                }
+	                return a;
+	            }
+	            return new classs(a);
+	        }
+	        return a;
+	    }
 	}
 	// MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
 	export class BubaoProfileBriefing {

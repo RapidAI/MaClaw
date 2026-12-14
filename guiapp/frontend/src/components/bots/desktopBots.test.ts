@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
-import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageHoldsTheComputer, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
+import { addDesktopBot, desktopAckOwedOnDispatch, appendDesktopBotReport, botsForUser, botTaskText, botTranscriptGeneration, clearLiveBotTurn, clearedBotMessages, isDesktopBotClearCommand, confirmedWorkOrder, currentInProgressBotTasks, deleteDesktopBot, desktopBotAccountId, desktopBotActivityText, desktopBotAdmittingSentence, desktopBotAskingLabel, desktopBotCrossTargetText, desktopBotDestructive, desktopBotNoteConfirm, desktopBotOnboardingPhase, desktopBotWirePhase, desktopBotFiles, desktopBotImages, desktopBotLocalControl, desktopBotLocalPaths, desktopBotNoticeSeen, desktopBotRunningSentence, desktopBotStatusUnreachableSentence, desktopBotStopFailedSentence, desktopBotStopIdleSentence, desktopBotPauseAskSentence, desktopBotStopIntent, desktopBotStoppedSentence, desktopFalseStopClaim, desktopReplyClaimsStopped, desktopBotTaskHint, desktopBotTypedConfirmSentence, desktopBotWorkingLabel, desktopCreditReadout, desktopTaskStep, foldPlanConfirmation, forgetDesktopBotOnboarding, inProgressBotTasks, markDesktopBotNotice, markDesktopBotOnboarding, messageHoldsTheComputer, messageNeedsComputerTakeover, messagesForBot, namesLaterTime, orderDesktopTranscript, resetDesktopBotTranscriptMemoryForTest, resetStorageQuotaPressureReportForTest, noteLiveBotTurn, renameDesktopBot, saveBotMessages, settlePendingBotReply, userRequestBefore, BOT_PENDING_REPLY_WAIT_MS } from './desktopBots';
 import type { DesktopBotMessage } from './desktopBots';
 
 beforeEach(() => {
@@ -860,6 +860,33 @@ describe('/clear', () => {
     });
 });
 
+describe('transcript order and withdrawn asks', () => {
+    it('anchors a late reply to the user turn it answers and greys the old card', () => {
+        const transcript: DesktopBotMessage[] = [
+            { id: 'u1', role: 'user', content: 'buy a drink', serverAt: 100 },
+            { id: 'ask', role: 'assistant', content: 'Which one?', runId: 'run_6', askUser: { question: 'Which one?', options: ['tea', 'coffee'] }, serverAt: 200 },
+            { id: 'u2', role: 'user', content: 'tea', serverAt: 300 },
+            { id: 'u3', role: 'user', content: 'something else', serverAt: 400 },
+            { id: 'late', role: 'assistant', content: 'Got the tea.', runId: 'run_6', serverAt: 900 },
+        ];
+        const ordered = orderDesktopTranscript(transcript);
+        expect(ordered.map(item => item.id)).toEqual(['u1', 'ask', 'u2', 'late', 'u3']);
+        const ask = ordered.find(item => item.id === 'ask');
+        expect(ask?.askWithdrawn).toBe(true);
+        expect(ask?.askResolved).toBe(true);
+        expect(desktopTaskStep('buy a drink', ask || transcript[1])).not.toBe('ask');
+    });
+
+    it('keeps a late report with an earlier server time ahead of a newer turn', () => {
+        saveBotMessages('alice', 'bot_1', [
+            { id: 'u1', role: 'user', content: 'first', serverAt: 100 },
+            { id: 'u2', role: 'user', content: 'second', serverAt: 300 },
+        ]);
+        appendDesktopBotReport('alice', 'bot_1', { content: 'answer to the first', failed: false, runId: 'run_a', requestId: 'req-late', serverAt: 150 });
+        expect(messagesForBot('alice', 'bot_1').map(item => item.content)).toEqual(['first', 'answer to the first', 'second']);
+    });
+});
+
 describe('desktopAckOwedOnDispatch', () => {
     it('owes a reply for a plain new job with no line yet', () => {
         expect(desktopAckOwedOnDispatch({ sentence: '', verbatim: false, phase: 'execute', earlyAckPosted: false })).toBe(true);
@@ -908,5 +935,33 @@ describe('desktop bot onboarding phase', () => {
         expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('');
         markDesktopBotOnboarding('alice', 'bot_1', 'done');
         expect(desktopBotOnboardingPhase('alice', 'bot_1')).toBe('done');
+    });
+});
+
+describe('foldPlanConfirmation with premature local ack', () => {
+    it('drops a speculative localAck bubble when Hub settles inline without a run', () => {
+        const msgs: DesktopBotMessage[] = [
+            { id: 'u1', role: 'user', content: '查一下现在有什么任务' },
+            { id: 'ack1', role: 'assistant', content: '我去帮你查一下。', ack: true, localAck: true },
+            { id: 'r1', role: 'assistant', content: '目前没有正在运行的任务。', pending: false },
+        ];
+        const folded = foldPlanConfirmation(msgs, 2);
+        expect(folded.map(m => m.id)).toEqual(['u1', 'r1']);
+    });
+
+    it('keeps a real server ack or a run-backed turn intact', () => {
+        const serverAckInline: DesktopBotMessage[] = [
+            { id: 'u1', role: 'user', content: '整理一下' },
+            { id: 'ack1', role: 'assistant', content: '我先把这几项理一遍。', ack: true },
+            { id: 'r1', role: 'assistant', content: '整理好了，结果如下。', pending: false },
+        ];
+        expect(foldPlanConfirmation(serverAckInline, 2).map(m => m.id)).toEqual(['u1', 'ack1', 'r1']);
+
+        const localAckWithRun: DesktopBotMessage[] = [
+            { id: 'u1', role: 'user', content: '帮我查天气' },
+            { id: 'ack1', role: 'assistant', content: '我去帮你查天气。', ack: true, localAck: true },
+            { id: 'r1', role: 'assistant', content: '北京今天晴 22°C。', pending: false, runId: 'run_1' },
+        ];
+        expect(foldPlanConfirmation(localAckWithRun, 2).map(m => m.id)).toEqual(['u1', 'ack1', 'r1']);
     });
 });

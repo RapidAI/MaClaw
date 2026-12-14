@@ -1681,26 +1681,9 @@ func (h *IMMessageHandler) ensurePureCodingArmedForGoalContinuation(userID strin
 			h.rearmStickyLocalCodingEnvironment(userID, execDir)
 		}
 	case "remote":
-		sessionID := strings.TrimSpace(mem.RemoteSessionID)
-		workDir := strings.TrimSpace(mem.RemoteWorkDir)
-		projectDir := strings.TrimSpace(mem.RemoteProjectDir)
-		if workDir == "" {
-			workDir = projectDir
-		}
-		if projectDir == "" {
-			projectDir = workDir
-		}
-		if sessionID == "" || workDir == "" {
-			return
-		}
-		// Only re-arm when SSH session is still alive.
-		if h.ensureSSHManager() != nil && !h.sshSessionAlive(sessionID) {
-			return
-		}
-		h.rearmStickyRemoteCodingEnvironment(userID, remoteCodingTemplateContext{
-			SessionID:  sessionID,
-			WorkDir:    workDir,
-			ProjectDir: projectDir,
-		})
+		// Only re-arm when the SSH session is still alive. rearmRemoteCodingEngine
+		// reads the same sticky coordinates and refuses a dead session, so a
+		// dropped engine comes back without asking the user to reconnect.
+		h.rearmRemoteCodingEngine(userID)
 	}
 }

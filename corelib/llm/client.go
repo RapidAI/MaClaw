@@ -712,6 +712,9 @@ func BuildOpenAIChatRequestData(
 	messages []interface{},
 	opts OpenAIChatRequestOptions,
 ) (endpoint string, body []byte, err error) {
+	if err = refuseCursorChat(cfg); err != nil {
+		return "", nil, err
+	}
 	bodyMap := buildOpenAIChatRequestBody(cfg, messages, opts)
 	model, _ := bodyMap["model"].(string)
 	endpoint = BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent()))

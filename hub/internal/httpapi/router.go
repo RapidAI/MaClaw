@@ -31,6 +31,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/entry"
 	"github.com/RapidAI/CodeClaw/hub/internal/expert"
 	"github.com/RapidAI/CodeClaw/hub/internal/feishu"
+	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/industryexpert"
 	"github.com/RapidAI/CodeClaw/hub/internal/invitation"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmcache"
@@ -49,6 +50,28 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/workflow"
 	"github.com/RapidAI/CodeClaw/hub/internal/ws"
 )
+
+// hubTenantOfUser returns the Hub tenant a user belongs to.
+//
+// The IM layer carries the tenant the message came from (the srv tenant),
+// while the bot management record is filed under the Hub tenant. The user
+// row is the one place that knows both, so the owner route is looked up in
+// the tenant that actually holds the account.
+func hubTenantOfUser(ctx context.Context, identity *auth.IdentityService, userID string) string {
+	userID = strings.TrimSpace(userID)
+	if identity == nil || userID == "" {
+		return store.DefaultTenantID
+	}
+	repo := identity.UsersRepo()
+	if repo == nil {
+		return store.DefaultTenantID
+	}
+	user, err := repo.GetByID(ctx, userID)
+	if err != nil || user == nil || strings.TrimSpace(user.TenantID) == "" {
+		return store.DefaultTenantID
+	}
+	return user.TenantID
+}
 
 func resolveHubRuntimeDataDir(hubCfg *config.Config, configPath string) string {
 	if hubCfg != nil && strings.EqualFold(strings.TrimSpace(hubCfg.Database.Driver), "sqlite") {
@@ -176,8 +199,12 @@ func NewRouter(
 	}
 	knowledgeSharePackageDir := filepath.Join(runtimeDataDir, "knowledge-packages")
 	knowledgeSyncPackageDir := filepath.Join(runtimeDataDir, "knowledge-sync")
+	// The cloud knowledge mirror: the copy of the person's own notes the Hub
+	// keeps so a bot can read them when their computer cannot be reached.
+	knowledgeCloudPackageDir := filepath.Join(runtimeDataDir, "knowledge-cloud")
 	welcomeSyncPackageDir := filepath.Join(runtimeDataDir, "welcome-sync")
 	profileSyncPackageDir := filepath.Join(runtimeDataDir, "profile-sync")
+	setProfileSyncDirForPrompt(profileSyncPackageDir)
 	virtualRepositorySyncDir := filepath.Join(runtimeDataDir, "virtual-repository-sync")
 	StartKnowledgeSyncCleanup(knowledgeSyncPackageDir)
 
@@ -425,6 +452,93 @@ func NewRouter(
 		botSvc.OwnerLLM = botOwnerLLM{identity: identity, center: centerSvc}
 		helpLLM = newOnlineHelpLLMIssuer(identity, centerSvc, system)
 	}
+	if tenantRepo != nil {
+		// The reconcile reaches every tenant, not only the ones that serve
+		// traffic today: a tenant whose owners never talk to the Hub still
+		// has bots that run on their own schedule.
+		botSvc.Tenants = func(ctx context.Context) ([]string, error) {
+			list, err := tenantRepo.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]string, 0, len(list))
+			for _, item := range list {
+				if item == nil || item.DeletedAt != nil {
+					continue
+				}
+				if id := strings.TrimSpace(item.ID); id != "" {
+					out = append(out, id)
+				}
+			}
+			return out, nil
+		}
+	}
+	// The model config of an owner is written when a bot is opened, when a
+	// message arrives and when the owner saves their settings. A bot that
+	// runs on its own schedule - a wakeup, a desktop task - passes through
+	// none of them, so a Hub that changed what it writes left that
+	// MaClawSrv on the old config until the owner talked to the Hub again.
+	// The reconcile keeps every owner's config in step without that.
+	botSvc.StartOwnerLLMReconcile()
+	// The Hub's own server-side calls (message routing, direct answers,
+	// summaries, discussions) run on the model the owner configured. A
+	// configured third-party model is the only model used: the MaClaw
+	// official service stays out of the deal.
+	im.SetOwnerRouteResolver(func(ctx context.Context, userID, role string) *im.OwnerRoute {
+		route, err := botSvc.OwnerLLMRoute(ctx, hubTenantOfUser(ctx, identity, userID), userID, role)
+		if err != nil {
+			log.Printf("[owner-llm-route] could not resolve the owner route for user=%s role=%s: %v", userID, role, err)
+			return nil
+		}
+		if route == nil {
+			return nil
+		}
+		return &im.OwnerRoute{
+			Config: &im.HubLLMConfig{
+				Enabled:   true,
+				APIURL:    route.URL,
+				APIKey:    route.Key,
+				Model:     route.Model,
+				Protocol: route.Protocol,
+				WireAPI:  route.WireAPI,
+			},
+			Official:          route.Official,
+			CredentialMissing: route.CredentialMissing,
+		}
+	})
+	// The calls an owner machine makes to the Hub's LLM endpoint run on
+	// the model that owner configured too. An owner whose every role runs
+	// on a model of their own has no official service in their
+	// configuration, so those calls never spend official quota.
+	im.SetOwnerRouteSetResolver(func(ctx context.Context, userID string) *im.OwnerRouteSet {
+		set, err := botSvc.OwnerLLMRouteSet(ctx, hubTenantOfUser(ctx, identity, userID), userID)
+		if err != nil {
+			log.Printf("[owner-llm-route] could not resolve the owner route set for user=%s: %v", userID, err)
+			return nil
+		}
+		if set == nil {
+			return nil
+		}
+		out := &im.OwnerRouteSet{HasOfficial: set.HasOfficial, Routes: map[string]*im.OwnerRoute{}}
+		for role, route := range set.Routes {
+			if route == nil {
+				continue
+			}
+			out.Routes[role] = &im.OwnerRoute{
+				Config: &im.HubLLMConfig{
+					Enabled:   true,
+					APIURL:    route.URL,
+					APIKey:    route.Key,
+					Model:     route.Model,
+					Protocol:  route.Protocol,
+					WireAPI:   route.WireAPI,
+				},
+				Official:          route.Official,
+				CredentialMissing: route.CredentialMissing,
+			}
+		}
+		return out
+	})
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PATCH /api/admin/bots/settings", requireTenantAdmin(PatchBotSettingsAdminHandler(botSvc, adminAudit)))
@@ -643,6 +757,7 @@ func NewRouter(
 	mux.HandleFunc("GET /api/v1/bots/feed", BotFeedHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/conversation", BotConversationHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/conversation", BotConversationHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/overview", BotOverviewHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/feed", BotFeedHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/inbox", BotMailboxHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/inbox", BotMailboxHandler(botSvc, identity))
@@ -713,6 +828,17 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/bots/{id}/runs/{runID}/resume", PostBotRunResumeHandler(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/bots/{id}/preference", PostBotPreferenceHandler(botSvc, identity))
 	mux.HandleFunc("DELETE /api/v1/bots/{id}/preference", DeleteBotPreferenceHandler(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/bots/{id}/memory", GetBotMemoryHandler(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/bots/{id}/memory", PostBotMemoryHandler(botSvc, identity))
+	// The memory entry id travels in the query string, not the path: a
+	// "/api/v1/bots/{id}/memory/{memoryID}" pattern crosses the
+	// "/api/v1/bots/desktop-node/{server_id}/active" one (wildcards in
+	// opposite directions), and Go's ServeMux refuses to register such a
+	// pair — it panics before the hub ever listens. The desktop-node
+	// routes must keep their URLs (deployed GUI builds call them), so the
+	// memory API stays on the collection path.
+	mux.HandleFunc("PUT /api/v1/bots/{id}/memory", PutBotMemoryHandler(botSvc, identity))
+	mux.HandleFunc("DELETE /api/v1/bots/{id}/memory", DeleteBotMemoryHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}", GetBotRunHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/images", GetBotRunImagesHandler(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/bots/{id}/runs/{runID}/files", GetBotRunFilesHandler(botSvc, identity))
@@ -753,7 +879,13 @@ func NewRouter(
 	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/text", PostKnowledgeCloudImportText(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/file", PostKnowledgeCloudImportFile(botSvc, identity))
 	mux.HandleFunc("POST /api/v1/knowledge/cloud/import/image", PostKnowledgeCloudImportImage(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/search", PostKnowledgeCloudSearch(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/knowledge/cloud/stats", GetKnowledgeCloudStats(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/knowledge/cloud/sources", GetKnowledgeCloudSources(botSvc, identity))
+	mux.HandleFunc("GET /api/v1/knowledge/cloud/sources/{sourceId}", GetKnowledgeCloudSource(botSvc, identity))
+	mux.HandleFunc("PATCH /api/v1/knowledge/cloud/sources/{sourceId}", PatchKnowledgeCloudSource(botSvc, identity))
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/sources/{sourceId}/enable", PostKnowledgeCloudSourceEnabled(botSvc, identity, true))
+	mux.HandleFunc("POST /api/v1/knowledge/cloud/sources/{sourceId}/disable", PostKnowledgeCloudSourceEnabled(botSvc, identity, false))
 	mux.HandleFunc("DELETE /api/v1/knowledge/cloud/sources/{sourceId}", DeleteKnowledgeCloudSource(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/knowledge/cloud/import/jobs/{jobId}", GetKnowledgeCloudImportJob(botSvc, identity))
 	mux.HandleFunc("GET /api/v1/knowledge/cloud/import/batches", GetKnowledgeCloudImportBatches(botSvc, identity))
@@ -851,6 +983,11 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/knowledge/sync/package", UploadKnowledgeSyncPackageHandler(identity, knowledgeSyncPackageDir, centerSvc))
 	mux.HandleFunc("GET /api/knowledge/sync/package", DownloadKnowledgeSyncPackageHandler(identity, knowledgeSyncPackageDir, centerSvc))
 	mux.HandleFunc("DELETE /api/knowledge/sync/package", DeleteKnowledgeSyncPackageHandler(identity, knowledgeSyncPackageDir))
+	// Cloud knowledge mirror: the person's own notes, mirrored so the bots can
+	// read them without reaching the computer they were written on.
+	mux.HandleFunc("PUT /api/knowledge/cloud/package", PublishKnowledgeCloudPackageHandler(identity, knowledgeCloudPackageDir))
+	mux.HandleFunc("GET /api/knowledge/cloud/package", GetKnowledgeCloudPackageHandler(identity, knowledgeCloudPackageDir))
+	mux.HandleFunc("DELETE /api/knowledge/cloud/package", DeleteKnowledgeCloudPackageHandler(identity, knowledgeCloudPackageDir))
 	// Welcome templates / role / recent — small JSON blob per signed-in Hub user.
 	mux.HandleFunc("GET /api/welcome/sync/status", WelcomeSyncStatusHandler(identity, welcomeSyncPackageDir))
 	mux.HandleFunc("PUT /api/welcome/sync", UploadWelcomeSyncHandler(identity, welcomeSyncPackageDir))
@@ -1143,6 +1280,8 @@ func NewRouter(
 	mux.HandleFunc("POST /api/mobile/documents/shares/{token}/chat", CompanionDocumentShareChatUpdateHandler(identity))
 	mux.HandleFunc("GET /api/mobile/documents/shares/{token}/figures/{name}", CompanionDocumentShareFigureHandler(identity))
 	mux.HandleFunc("POST /api/mobile/documents/shares/{token}/figures/{name}", CompanionDocumentShareFigureUpdateHandler(identity))
+	mux.HandleFunc("GET /api/mobile/documents/shares/{token}/talk", CompanionDocumentShareTalkHandler(identity))
+	mux.HandleFunc("POST /api/mobile/documents/shares/{token}/talk", CompanionDocumentShareTalkHandler(identity))
 	mux.HandleFunc("POST /api/mobile/documents/shares/{token}/notes", CompanionDocumentShareNotesHandler(identity))
 	mux.HandleFunc("POST /api/mobile/documents/shares/{token}/notes/{noteID}/review", CompanionDocumentShareNoteReviewHandler(identity))
 	mux.HandleFunc("POST /api/mobile/documents/shares/{token}/host", CompanionDocumentShareHostHandler(identity))
@@ -1802,6 +1941,7 @@ func NewRouter(
 			mux.HandleFunc("POST /api/internal/cloud-agents/heartbeat", cloudSvc.ServeHeartbeat)
 			mux.HandleFunc("POST /api/internal/cloud-agents/stream", cloudAgentStream(rc, cloudSvc))
 			mux.HandleFunc("POST /api/internal/cloud-agents/llm/chat", cloudAgentLLMChat(hubDB, cloudSvc, identity, system, securitySvc, llmPromptCache))
+			mux.HandleFunc("GET /api/internal/cloud-agents/profile", cloudAgentProfile(hubDB, cloudSvc, profileSyncPackageDir))
 		}
 
 		// Admin routes (requireAdmin)

@@ -1,0 +1,579 @@
+{
+  "n": 139,
+  "clear_n": 115,
+  "clear_acc": 0.8522,
+  "errors": [
+    {
+      "idx": "158",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": true,
+      "conf": 0.7316,
+      "state": [
+        "tcc5048bf10"
+      ]
+    },
+    {
+      "idx": "121",
+      "text": "",
+      "gold": "control",
+      "pred": "supplement",
+      "ambiguous": true,
+      "conf": 0.5926,
+      "state": [
+        "tf3b308e132"
+      ]
+    },
+    {
+      "idx": "93",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.6418,
+      "state": [
+        "t27e131bd40"
+      ]
+    },
+    {
+      "idx": "57",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.6561,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "48",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.3446,
+      "state": [
+        "t2b6d596100"
+      ]
+    },
+    {
+      "idx": "11",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.8623,
+      "state": [
+        "t2640749dae"
+      ]
+    },
+    {
+      "idx": "181",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.4748,
+      "state": [
+        "tc713c02ab8"
+      ]
+    },
+    {
+      "idx": "177",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": true,
+      "conf": 0.8757,
+      "state": []
+    },
+    {
+      "idx": "131",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.3495,
+      "state": [
+        "tff74c64648"
+      ]
+    },
+    {
+      "idx": "99",
+      "text": "",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.8996,
+      "state": [
+        "t68c13dbc90"
+      ]
+    },
+    {
+      "idx": "35",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.7794,
+      "state": [
+        "t2f5ef1e150"
+      ]
+    },
+    {
+      "idx": "30",
+      "text": "",
+      "gold": "control",
+      "pred": "new",
+      "ambiguous": false,
+      "conf": 0.2998,
+      "state": [
+        "t62ced351b3"
+      ]
+    },
+    {
+      "idx": "26",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.5473,
+      "state": [
+        "t805e4ca09c"
+      ]
+    },
+    {
+      "idx": "12",
+      "text": "",
+      "gold": "supplement",
+      "pred": "change",
+      "ambiguous": false,
+      "conf": 0.5483,
+      "state": [
+        "t3c1affe304"
+      ]
+    },
+    {
+      "idx": "6",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.6775,
+      "state": []
+    },
+    {
+      "idx": "68",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.3964,
+      "state": [
+        "t7ad399c1f5"
+      ]
+    },
+    {
+      "idx": "59",
+      "text": "",
+      "gold": "supplement",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.5101,
+      "state": [
+        "t9ca2b43492"
+      ]
+    },
+    {
+      "idx": "27",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.4356,
+      "state": []
+    },
+    {
+      "idx": "142",
+      "text": "",
+      "gold": "new",
+      "pred": "chat",
+      "ambiguous": false,
+      "conf": 0.5858,
+      "state": []
+    },
+    {
+      "idx": "138",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.6818,
+      "state": [
+        "t175d2b587f"
+      ]
+    },
+    {
+      "idx": "64",
+      "text": "",
+      "gold": "supplement",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.7223,
+      "state": [
+        "ta46578faec"
+      ]
+    },
+    {
+      "idx": "19",
+      "text": "",
+      "gold": "change",
+      "pred": "new",
+      "ambiguous": true,
+      "conf": 0.9093,
+      "state": [
+        "t3190272ac9"
+      ]
+    },
+    {
+      "idx": "139",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.5753,
+      "state": []
+    },
+    {
+      "idx": "47",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.6735,
+      "state": []
+    },
+    {
+      "idx": "42",
+      "text": "",
+      "gold": "change",
+      "pred": "supplement",
+      "ambiguous": false,
+      "conf": 0.4651,
+      "state": [
+        "t2b6d596100"
+      ]
+    },
+    {
+      "idx": "9",
+      "text": "",
+      "gold": "new",
+      "pred": "control",
+      "ambiguous": false,
+      "conf": 0.7771,
+      "state": []
+    }
+  ],
+  "error_ambiguous": 9,
+  "error_clear": 17,
+  "slot_acc": 0.8129,
+  "act_acc": 0.8129,
+  "fixed_acc": 0.6906,
+  "state_gain": 0.1223,
+  "ablated_acc": 0.7122,
+  "linear_acc": 0.7698,
+  "ece": 0.0368,
+  "temperature": 3.971,
+  "abstain_curve": {
+    "0.3": {
+      "acc": 0.8188,
+      "coverage": 0.993
+    },
+    "0.32": {
+      "acc": 0.8175,
+      "coverage": 0.986
+    },
+    "0.34": {
+      "acc": 0.8162,
+      "coverage": 0.978
+    },
+    "0.36": {
+      "acc": 0.8284,
+      "coverage": 0.964
+    },
+    "0.38": {
+      "acc": 0.8284,
+      "coverage": 0.964
+    },
+    "0.4": {
+      "acc": 0.8333,
+      "coverage": 0.95
+    },
+    "0.42": {
+      "acc": 0.8333,
+      "coverage": 0.95
+    },
+    "0.44": {
+      "acc": 0.8397,
+      "coverage": 0.942
+    },
+    "0.46": {
+      "acc": 0.8385,
+      "coverage": 0.935
+    },
+    "0.48": {
+      "acc": 0.8492,
+      "coverage": 0.906
+    },
+    "0.5": {
+      "acc": 0.8492,
+      "coverage": 0.906
+    },
+    "0.52": {
+      "acc": 0.8537,
+      "coverage": 0.885
+    },
+    "0.54": {
+      "acc": 0.8512,
+      "coverage": 0.871
+    },
+    "0.56": {
+      "acc": 0.8644,
+      "coverage": 0.849
+    },
+    "0.58": {
+      "acc": 0.8696,
+      "coverage": 0.827
+    },
+    "0.6": {
+      "acc": 0.8829,
+      "coverage": 0.799
+    },
+    "0.62": {
+      "acc": 0.8818,
+      "coverage": 0.791
+    },
+    "0.64": {
+      "acc": 0.8807,
+      "coverage": 0.784
+    },
+    "0.66": {
+      "acc": 0.8952,
+      "coverage": 0.755
+    },
+    "0.68": {
+      "acc": 0.9109,
+      "coverage": 0.727
+    },
+    "0.7": {
+      "acc": 0.9192,
+      "coverage": 0.712
+    },
+    "0.72": {
+      "acc": 0.9175,
+      "coverage": 0.698
+    },
+    "0.74": {
+      "acc": 0.9341,
+      "coverage": 0.655
+    },
+    "0.76": {
+      "acc": 0.9318,
+      "coverage": 0.633
+    },
+    "0.78": {
+      "acc": 0.9518,
+      "coverage": 0.597
+    },
+    "0.8": {
+      "acc": 0.9506,
+      "coverage": 0.583
+    },
+    "0.82": {
+      "acc": 0.9506,
+      "coverage": 0.583
+    },
+    "0.84": {
+      "acc": 0.9487,
+      "coverage": 0.561
+    },
+    "0.86": {
+      "acc": 0.9474,
+      "coverage": 0.547
+    },
+    "0.88": {
+      "acc": 0.971,
+      "coverage": 0.496
+    },
+    "0.9": {
+      "acc": 0.9846,
+      "coverage": 0.468
+    },
+    "0.92": {
+      "acc": 1.0,
+      "coverage": 0.424
+    },
+    "0.94": {
+      "acc": 1.0,
+      "coverage": 0.403
+    },
+    "0.96": {
+      "acc": 1.0,
+      "coverage": 0.353
+    }
+  },
+  "operating_point": {
+    "tau": 0.78,
+    "target_acc": 0.95,
+    "coverage": 0.597,
+    "accepted_acc": 0.9518
+  },
+  "per_class": {
+    "dynamic": {
+      "new": {
+        "p": 0.915,
+        "r": 0.915,
+        "f1": 0.915,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.667,
+        "r": 1.0,
+        "f1": 0.8,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.7,
+        "r": 0.583,
+        "f1": 0.636,
+        "n": 24
+      },
+      "change": {
+        "p": 0.643,
+        "r": 0.562,
+        "f1": 0.6,
+        "n": 16
+      },
+      "control": {
+        "p": 0.65,
+        "r": 0.867,
+        "f1": 0.743,
+        "n": 15
+      }
+    },
+    "fixed": {
+      "new": {
+        "p": 0.831,
+        "r": 0.78,
+        "f1": 0.805,
+        "n": 82
+      },
+      "chat": {
+        "p": 1.0,
+        "r": 1.0,
+        "f1": 1.0,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.45,
+        "r": 0.375,
+        "f1": 0.409,
+        "n": 24
+      },
+      "change": {
+        "p": 0.643,
+        "r": 0.562,
+        "f1": 0.6,
+        "n": 16
+      },
+      "control": {
+        "p": 0.462,
+        "r": 0.8,
+        "f1": 0.585,
+        "n": 15
+      }
+    },
+    "ablated": {
+      "new": {
+        "p": 0.781,
+        "r": 0.915,
+        "f1": 0.843,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.333,
+        "r": 1.0,
+        "f1": 0.5,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.5,
+        "r": 0.042,
+        "f1": 0.077,
+        "n": 24
+      },
+      "change": {
+        "p": 0.818,
+        "r": 0.562,
+        "f1": 0.667,
+        "n": 16
+      },
+      "control": {
+        "p": 0.522,
+        "r": 0.8,
+        "f1": 0.632,
+        "n": 15
+      }
+    },
+    "linear": {
+      "new": {
+        "p": 0.846,
+        "r": 0.805,
+        "f1": 0.825,
+        "n": 82
+      },
+      "chat": {
+        "p": 0.222,
+        "r": 1.0,
+        "f1": 0.364,
+        "n": 2
+      },
+      "supplement": {
+        "p": 0.765,
+        "r": 0.542,
+        "f1": 0.634,
+        "n": 24
+      },
+      "change": {
+        "p": 0.625,
+        "r": 0.938,
+        "f1": 0.75,
+        "n": 16
+      },
+      "control": {
+        "p": 1.0,
+        "r": 0.733,
+        "f1": 0.846,
+        "n": 15
+      }
+    }
+  },
+  "config": {
+    "lr": 0.003,
+    "state_lr": 0.001,
+    "finetune_lr": 0.0006,
+    "l2": 0.0001,
+    "hidden": 32,
+    "seed": 7,
+    "pretrain_epochs": 60,
+    "state_epochs": 40,
+    "finetune_epochs": 60,
+    "synth_mix": 2.0,
+    "real_weight": 3.0,
+    "ported_in_state": 0,
+    "balance": 1,
+    "cf_weight": 0.1
+  }
+}

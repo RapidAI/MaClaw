@@ -7,7 +7,7 @@ require (
 	github.com/UserExistsError/conpty v0.1.4
 	github.com/VantageDataChat/GoExcel v0.0.0-20261110213740-d7496429564d
 	github.com/VantageDataChat/GoPDF2 v0.0.0-20261122010741-da94f9f909ae
-	github.com/Vantagics/GoPPT v0.0.0-20261122015305-b3f19c56417e
+	github.com/Vantagics/GoPPT v0.0.0-20261213022229-80ad6ae645a4
 	github.com/alexbrainman/odbc v0.0.0-20250601004241-49e6b2bc0cf0
 	github.com/braheezy/shine-mp3 v0.1.0
 	github.com/charmbracelet/bubbles v1.0.0

@@ -60,13 +60,31 @@ func localKnowledgeSearch(ctx context.Context, request agentruntime.TurnRequest,
 	cloudResults, cloudStatus, cloudErr := localKnowledgeCloudHalf(ctx, request, query, limit)
 	merged := mergeLocalKnowledgeHits(localResults, cloudResults, limit)
 
-	guidance := localKnowledgeGuidance(len(merged), localStatus, localMessage, cloudStatus, cloudErr)
+	// The computer the person is talking from, and the computer that
+	// answered. They are not always the same one: a turn the service
+	// resumed carries no sender machine, and the bridge then answers on
+	// another computer of the same account. Another computer holds another
+	// library, so the page has to say which library was read — otherwise the
+	// person reads another machine's notes as their own.
+	senderMachine := desktopSenderMachine(request)
+	answeringMachine := strings.TrimSpace(localMachine)
+	otherMachine := localKnowledgeAnsweredElsewhere(senderMachine, answeringMachine)
+
+	guidance := localKnowledgeGuidance(len(merged), localStatus, localMessage, cloudStatus, cloudErr, senderMachine, answeringMachine)
 	// The computer that answered is named: the person may have several, on
 	// different networks, and a note without its computer cannot be told
-	// apart from one about the machine in front of them.
-	machine := strings.TrimSpace(localMachine)
-	if machine != "" && localStatus == localKnowledgeStatusAnswered {
-		guidance += " The local hits come from the person's computer " + machine + "."
+	// apart from one about the machine in front of them. A computer that is
+	// not confirmed to be the person's own is named as such, so the model
+	// cannot present another machine's library as the one in front of them.
+	if answeringMachine != "" && localStatus == localKnowledgeStatusAnswered {
+		switch {
+		case otherMachine && len(merged) == 0:
+			// The empty page already names the computer that was searched.
+		case otherMachine:
+			guidance += " These local hits come from the computer " + answeringMachine + ", which is not confirmed to be the computer the person is talking from; name that computer, and do not present this library as the one in front of them."
+		default:
+			guidance += " The local hits come from the person's computer " + answeringMachine + "."
+		}
 	}
 	payload := map[string]any{
 		"ok":            true,
@@ -75,9 +93,15 @@ func localKnowledgeSearch(ctx context.Context, request agentruntime.TurnRequest,
 		"results":       merged,
 		"sources":       map[string]any{localKnowledgeOriginLocal: len(localResults), localKnowledgeOriginCloud: len(cloudResults)},
 		"local_status":  localStatus,
-		"local_machine": machine,
+		"local_machine": answeringMachine,
 		"cloud_status":  cloudStatus,
 		"guidance":      guidance,
+	}
+	if senderMachine != "" {
+		payload["sender_machine"] = senderMachine
+	}
+	if otherMachine {
+		payload["answered_by_other_machine"] = true
 	}
 	if localMessage != "" {
 		payload["local_error"] = localMessage
@@ -213,6 +237,11 @@ func localKnowledgeCloudOwners(request agentruntime.TurnRequest) []localKnowledg
 	}
 	if inst, ok := turnInstance(request); ok {
 		add(inst.TenantID, inst.UserID)
+		// The Hub account of the person. The notes their own computers
+		// publish to the Hub are filed under it, so a bot that asks
+		// under the desktop account only would read an empty library and
+		// say the person never wrote the note down.
+		add(strings.TrimSpace(inst.Metadata["hub_tenant_id"]), strings.TrimSpace(inst.Metadata["hub_user_id"]))
 	}
 	scope := desktopOwner(request.Scope)
 	add(scope.TenantID, scope.UserID)
@@ -283,7 +312,10 @@ func localKnowledgeHitKey(hit knowledge.SearchResult) string {
 // localKnowledgeGuidance tells the model what it may and may not conclude.
 // An empty answer from a bridge that never reached the computer is not
 // evidence that the person has no such note.
-func localKnowledgeGuidance(count int, localStatus, localMessage, cloudStatus string, cloudErr error) string {
+func localKnowledgeGuidance(count int, localStatus, localMessage, cloudStatus string, cloudErr error, senderMachine, answeringMachine string) string {
+	senderMachine = strings.TrimSpace(senderMachine)
+	answeringMachine = strings.TrimSpace(answeringMachine)
+	other := localKnowledgeAnsweredElsewhere(senderMachine, answeringMachine)
 	switch {
 	case count > 0:
 		guidance := knowledge.SearchResultsHeader
@@ -300,6 +332,12 @@ func localKnowledgeGuidance(count int, localStatus, localMessage, cloudStatus st
 		return "The person's own computer did not answer, so their notes and saved memory were NOT searched. These are cloud-library hits only. Say that their computer was unreachable instead of concluding the information does not exist."
 	case localStatus == localKnowledgeStatusFailed && localMessage != "":
 		return "The search over the person's own computer failed (" + localMessage + "), so their notes and saved memory were NOT searched. Say the search failed instead of concluding the information does not exist."
+	case other && localStatus == localKnowledgeStatusAnswered:
+		// Nothing anywhere. If the local half answered on a computer that is
+		// not confirmed to be the person's own, this empty page is that
+		// computer's library and nothing more: the person asked about their
+		// own notes, and those were not read.
+		return localKnowledgeOtherComputerEmptyText(senderMachine, answeringMachine)
 	case cloudStatus == localKnowledgeCloudStatusFailed && cloudErr != nil:
 		return "The cloud knowledge base could not be read (" + cloudErr.Error() + "). Say the search failed instead of concluding the information does not exist."
 	case cloudStatus == localKnowledgeCloudStatusSkipped:
@@ -307,6 +345,33 @@ func localKnowledgeGuidance(count int, localStatus, localMessage, cloudStatus st
 	default:
 		return knowledge.EmptySearchResultMessage
 	}
+}
+
+// localKnowledgeAnsweredElsewhere reports that the library that was read is
+// not the one of the computer the person is talking from. A turn the service
+// resumed carries no sender machine at all; the bridge then answers on
+// whichever computer of the account is online, and that computer holds
+// another library (2026-12-12: the bot read another Windows machine's
+// library and told the person their own notes held no Mac mini address).
+func localKnowledgeAnsweredElsewhere(senderMachine, answeringMachine string) bool {
+	answeringMachine = strings.TrimSpace(answeringMachine)
+	if answeringMachine == "" {
+		return false
+	}
+	senderMachine = strings.TrimSpace(senderMachine)
+	return senderMachine == "" || senderMachine != answeringMachine
+}
+
+// localKnowledgeOtherComputerEmptyText says what an empty page from another
+// computer means. The person asked about their own notes; this page is
+// another computer's library, so it cannot answer that question.
+func localKnowledgeOtherComputerEmptyText(senderMachine, answeringMachine string) string {
+	senderMachine = strings.TrimSpace(senderMachine)
+	answeringMachine = strings.TrimSpace(answeringMachine)
+	if senderMachine == "" {
+		return "Nothing was found in the knowledge library of computer " + answeringMachine + ". This turn did not record which computer the person is talking from, so this library cannot be confirmed to be the one in front of them; their own notes may hold the answer and were NOT searched. Name the computer that was searched and do not conclude that the information does not exist."
+	}
+	return "Nothing was found in the knowledge library of computer " + answeringMachine + ", which is NOT the computer the person is talking from (" + senderMachine + "); the computer in front of them was NOT searched, so their own notes may hold the answer. Say which computer was searched and do not conclude that the information does not exist."
 }
 
 // localKnowledgeCloudSearchEnabled reports whether the cloud library can be

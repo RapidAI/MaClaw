@@ -211,6 +211,8 @@ func (c *coreAgentCallbacks) executeSharedHostTool(name string, args map[string]
 		return agentruntime.GoalToolExecutionResult(out), true
 	case "delegate_task":
 		return c.executeDelegateTask(args), true
+	case agent.ACPAgentToolName:
+		return toolTextResult(c.executeACPAgent(args)), true
 	case "asr":
 		return c.executeASR(args), true
 	case "tts", "tts_render":

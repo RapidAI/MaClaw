@@ -37,15 +37,17 @@ func ResolveCmdExe() string {
 // Command creates an exec.Cmd with the console window hidden on Windows.
 // Use this instead of exec.Command to avoid forgetting HideCommandWindow.
 func Command(name string, args ...string) *exec.Cmd {
-	cmd := exec.Command(name, args...)
+	cmd := exec.Command(commandProgramName(name), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
+	NoteMissingProgram(cmd, name)
 	return cmd
 }
 
 // CommandContext creates an exec.Cmd with context and the console window
 // hidden on Windows.
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, commandProgramName(name), args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
+	NoteMissingProgram(cmd, name)
 	return cmd
 }

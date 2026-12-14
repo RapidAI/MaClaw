@@ -13,6 +13,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // 布宝 says what it will do. The workbench owns the facts; this binding only
@@ -465,8 +466,12 @@ func bubaoReplyCompose(ask func(nudge string) (string, error), req BubaoComposeR
 
 // bubaoReplyAsk sends one reply request and returns the raw model text.
 func (a *App) bubaoReplyAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, req BubaoComposeReplyRequest, goal string, nudge string) (string, error) {
+	systemPrompt := bubaoReplySystemPrompt(req)
+	if human := a.profileHumanLayerFor(user.DesktopOwnerID, user.ShadowKindPreferenceOverlay, 300); human != "" {
+		systemPrompt += "\n\n用户画像偏好（请顺应沟通方式并避开雷区）：\n" + human
+	}
 	messages := []interface{}{
-		map[string]string{"role": "system", "content": bubaoReplySystemPrompt(req) + nudge},
+		map[string]string{"role": "system", "content": systemPrompt + nudge},
 		map[string]string{"role": "user", "content": bubaoReplyFactSheet(req, goal)},
 	}
 	traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-reply"})

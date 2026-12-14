@@ -1372,20 +1372,16 @@ func PostDesktopNotifyHandler(bots *botmgmt.Service) http.HandlerFunc {
 				break
 			}
 			if ref := strings.TrimSpace(f.Ref); ref != "" {
-				if botFiles == nil {
-					continue
-				}
-				tenant, owner := botFileOwner(in.TenantID, in.UserID)
-				m, err := botFiles.Get(tenant, owner, ref)
+				stored, err := botMailFileFromRef(botFiles, in.TenantID, in.UserID, f.Name, ref)
 				if err != nil {
-					writeError(w, http.StatusBadRequest, "BOT_FILE_NOT_FOUND", "the stored file "+ref+" is not available: "+err.Error())
+					code := "BOT_FILE_NOT_FOUND"
+					if errors.Is(err, errBotFileIncomplete) {
+						code = "BOT_FILE_INCOMPLETE"
+					}
+					writeError(w, http.StatusBadRequest, code, "the stored file "+ref+" is not available: "+err.Error())
 					return
 				}
-				name := strings.TrimSpace(f.Name)
-				if name == "" {
-					name = m.Name
-				}
-				files = append(files, botmgmt.BotMailFile{Name: name, MIME: m.MIME, Size: int(m.Size), SHA: m.SHA256, Ref: m.ID})
+				files = append(files, stored)
 				continue
 			}
 			raw, err := base64.StdEncoding.DecodeString(f.Data)
@@ -1818,20 +1814,16 @@ func PostDesktopDelegateHandler(bots *botmgmt.Service) http.HandlerFunc {
 				break
 			}
 			if ref := strings.TrimSpace(f.Ref); ref != "" {
-				if botFiles == nil {
-					continue
-				}
-				tenant, owner := botFileOwner(in.TenantID, in.UserID)
-				m, err := botFiles.Get(tenant, owner, ref)
+				stored, err := botMailFileFromRef(botFiles, in.TenantID, in.UserID, f.Name, ref)
 				if err != nil {
-					writeError(w, http.StatusBadRequest, "BOT_FILE_NOT_FOUND", "the stored file "+ref+" is not available: "+err.Error())
+					code := "BOT_FILE_NOT_FOUND"
+					if errors.Is(err, errBotFileIncomplete) {
+						code = "BOT_FILE_INCOMPLETE"
+					}
+					writeError(w, http.StatusBadRequest, code, "the stored file "+ref+" is not available: "+err.Error())
 					return
 				}
-				name := strings.TrimSpace(f.Name)
-				if name == "" {
-					name = m.Name
-				}
-				files = append(files, botmgmt.BotMailFile{Name: name, MIME: m.MIME, Size: int(m.Size), SHA: m.SHA256, Ref: m.ID})
+				files = append(files, stored)
 				usedArtifacts = append(usedArtifacts, artifactAt(i))
 				continue
 			}
@@ -1991,20 +1983,16 @@ func PostDesktopSayHandler(bots *botmgmt.Service) http.HandlerFunc {
 				break
 			}
 			if ref := strings.TrimSpace(f.Ref); ref != "" {
-				if botFiles == nil {
-					continue
-				}
-				tenant, owner := botFileOwner(in.TenantID, in.UserID)
-				m, err := botFiles.Get(tenant, owner, ref)
+				stored, err := botMailFileFromRef(botFiles, in.TenantID, in.UserID, f.Name, ref)
 				if err != nil {
-					writeError(w, http.StatusBadRequest, "BOT_FILE_NOT_FOUND", "the stored file "+ref+" is not available: "+err.Error())
+					code := "BOT_FILE_NOT_FOUND"
+					if errors.Is(err, errBotFileIncomplete) {
+						code = "BOT_FILE_INCOMPLETE"
+					}
+					writeError(w, http.StatusBadRequest, code, "the stored file "+ref+" is not available: "+err.Error())
 					return
 				}
-				name := strings.TrimSpace(f.Name)
-				if name == "" {
-					name = m.Name
-				}
-				files = append(files, botmgmt.BotMailFile{Name: name, MIME: m.MIME, Size: int(m.Size), SHA: m.SHA256, Ref: m.ID})
+				files = append(files, stored)
 				continue
 			}
 			raw, err := base64.StdEncoding.DecodeString(f.Data)

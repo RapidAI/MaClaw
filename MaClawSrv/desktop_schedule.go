@@ -161,13 +161,15 @@ func desktopScheduleCommitmentControl(mgr *scheduler.Manager) func(context.Conte
 
 // persistDesktopBotSchedule writes the Intake decision onto the host clock.
 // The desktop does not copy that row into its own scheduled-task list.
-func persistDesktopBotSchedule(p agentservice.Principal, instanceID string, in agentservice.BotIntakeInput, decision agentservice.BotIntake) {
+func persistDesktopBotSchedule(p agentservice.Principal, instanceID string, in agentservice.BotIntakeInput, decision agentservice.BotIntake) error {
 	if decision.Kind != "schedule" || decision.Schedule == nil {
-		return
+		return nil
 	}
 	if err := armDesktopBotSchedule(getSrvSchedulerManager(), p, instanceID, in.BotID, in.Content, decision); err != nil {
 		log.Printf("[desktop-schedule] bot=%s instance=%s: %v", strings.TrimSpace(in.BotID), strings.TrimSpace(instanceID), err)
+		return err
 	}
+	return nil
 }
 
 // armDesktopBotSchedule creates, updates, or cancels one bot's timer.
@@ -261,7 +263,7 @@ func armDesktopBotSchedule(mgr *scheduler.Manager, p agentservice.Principal, ins
 				fields["hour"] = *decision.Schedule.Hour
 				fields["minute"] = *decision.Schedule.Minute
 			}
-		} else if decision.Schedule.Hour != nil && decision.Schedule.Minute != nil {
+		} else if decision.Schedule.Hour != nil {
 			fields["interval_minutes"] = 0
 			fields["hour"] = hour
 			fields["minute"] = minute

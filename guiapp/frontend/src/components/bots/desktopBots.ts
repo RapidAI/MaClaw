@@ -2,6 +2,7 @@ import type { BotFeedMeta } from './botFeedLine';
 import { normalizeLang } from '../../i18n/langSelect';
 import { visibleActivityPhrase } from './visibleDesktopTurn';
 import { nextBotTitle } from './botAppearance';
+import { desktopBotIsPlaceholderAck } from './desktopBotAck';
 import { LogFrontendDiagnostic } from '../../../wailsjs/go/main/App';
 
 export interface DesktopBot {
@@ -30,6 +31,25 @@ export type BotPhase = 'plan' | 'execute';
 // bubble has to be able to hold all four; declaring the union twice let the
 // message type fall behind the reader and fail to compile.
 export type DesktopBotNoReading = 'unread' | 'unscheduled' | 'unreachable' | 'unrouted';
+
+// Where one sent turn stands on the way to the Hub.
+//   local:    still inside this app, never handed to SendDesktopBotTaskTo.
+//   sent:     MaClawSrv accepted it into the durable outbox (deferred) or is
+//             about to be sent; not yet confirmed. NOT done.
+//   admitted: the Hub named a run for it — the only state that means the order
+//             actually reached a worker. Deferred is never admitted.
+//   failed:   delivery hit an error; shown as failed/unconfirmed with an
+//             explicit, idempotent retry. Nothing retries it on its own.
+export type DesktopBotDelivery = 'local' | 'sent' | 'admitted' | 'failed';
+
+// Map a durable outbox row (desktop_bot_outbox.go: queued|admitted|failed)
+// onto the bubble's delivery state. The outbox is the source of truth for
+// anything already sent; the local state only exists before the first send.
+export function desktopBotDeliveryFromOutbox(status: string, failed: string): DesktopBotDelivery {
+    if (status === 'admitted') return 'admitted';
+    if (status === 'failed' || (failed || '').trim() !== '') return 'failed';
+    return 'sent';
+}
 
 // What the latest plan reply still needs from the person.
 // done: the request is already fulfilled, so the reply is the result.
@@ -879,10 +899,10 @@ export function desktopBotAccountId(config: { remote_user_id?: unknown; remote_e
 // desktopTaskStep decides the next step from the request and this reply.
 // A screenshot that is already attached finished a look. An arrangement that
 // still names later work keeps the confirm control. A login handoff does not.
-export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved' | 'askUser' | 'askResolved' | 'workOrder' | 'confirm'>): DesktopTaskStep {
+export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage, 'content' | 'images' | 'files' | 'localPaths' | 'userControl' | 'attentionReason' | 'failed' | 'handoffResolved' | 'askUser' | 'askResolved' | 'askWithdrawn' | 'workOrder' | 'confirm'>): DesktopTaskStep {
     if (messageHoldsTheComputer(reply)) return 'assist';
     const ask = reply.askUser;
-    if (ask && !reply.askResolved && (ask.question || ask.secretName || (ask.options && ask.options.length > 0))) return 'ask';
+    if (ask && !reply.askResolved && !reply.askWithdrawn && (ask.question || ask.secretName || (ask.options && ask.options.length > 0))) return 'ask';
     const content = reply.content || '';
     if ((reply.localPaths && reply.localPaths.length > 0) || (reply.files && reply.files.length > 0)) return 'done';
     const remaining = REMAINING_WORK.test(content);
@@ -910,10 +930,20 @@ export function desktopTaskStep(userText: string, reply: Pick<DesktopBotMessage,
 export function foldPlanConfirmation(messages: DesktopBotMessage[], settledIndex: number): DesktopBotMessage[] {
     if (settledIndex <= 0 || settledIndex >= messages.length) return messages;
     const settled = messages[settledIndex];
-    if (settled.role !== 'assistant' || settled.ack || settled.pending || settled.failed || settled.phase !== 'plan') return messages;
+    if (settled.role !== 'assistant' || settled.ack || settled.pending || settled.failed) return messages;
     const content = (settled.content || '').trim();
-    if (!content || !REMAINING_WORK.test(content)) return messages;
     const previous = messages[settledIndex - 1];
+    if (previous.role === 'assistant' && previous.ack && content) {
+        const prevText = (previous.content || '').trim();
+        // Drop a duplicate ack bubble when the turn settled with the exact same
+        // sentence, or when a non-run settled reply superseded a premature
+        // local/placeholder/clipped first-line ack.
+        if (prevText && (prevText === content || (!settled.runId && (previous.localAck === true || desktopBotIsPlaceholderAck(prevText) || content.startsWith(prevText))))) {
+            return [...messages.slice(0, settledIndex - 1), ...messages.slice(settledIndex)];
+        }
+    }
+    if (settled.phase !== 'plan') return messages;
+    if (!content || !REMAINING_WORK.test(content)) return messages;
     if (previous.role !== 'assistant' || !previous.ack || !previous.understood) return messages;
     if (desktopTaskStep(userRequestBefore(messages, settledIndex), settled) !== 'arrange') return messages;
     return [...messages.slice(0, settledIndex - 1), ...messages.slice(settledIndex)];
@@ -962,11 +992,29 @@ export interface DesktopBotMessage {
     takeover?: boolean;
     phase?: BotPhase;
     askUser?: DesktopBotAsk;
+    interaction?: import('./chatInteractionCard').ChatInteraction;
     askResolved?: boolean;
+    // The question was superseded: a newer message arrived, or the run ended.
+    // The card stays so the person can see what was asked, and it does not accept a click.
+    askWithdrawn?: boolean;
     requestId?: string;
     // Set just before the order goes to SendDesktopBotTask. A pending bubble
     // without it never left this app: after a restart nothing will answer it.
     dispatched?: boolean;
+    // Real delivery state mirrored from the durable outbox. local until the
+    // send resolves a request id, sent once queued, admitted only on Hub ack,
+    // failed on a delivery error. Never inferred from dispatched alone: a
+    // deferred send is sent, not admitted.
+    delivery?: DesktopBotDelivery;
+    // The idempotent id the durable outbox keys this turn by (the send's
+    // request_id). A user-initiated retry passes it back so a duplicate admit
+    // binds to this same bubble instead of a new line.
+    clientMessageId?: string;
+    // True when the outbox marks a failed send safe to retry (transport /
+    // timeout). A permanent failure stays visible but offers no retry.
+    deliveryRetryable?: boolean;
+    // Last delivery error text, for the failed/unconfirmed bubble.
+    deliveryFailed?: string;
     // The worker order for a confirm arrangement. The visible content is the
     // short plan; this is what the accept button sends. It is not a user bubble.
     workOrder?: string;
@@ -976,6 +1024,11 @@ export interface DesktopBotMessage {
     // Instant "colleague accepted the task" reply. It never carries a handoff
     // or a result, so result lookups skip it.
     ack?: boolean;
+    // Set when the ack bubble was synthesized locally (WriteDesktopBotAck)
+    // before Hub's /bot-intake settled. If Hub settles inline with no run
+    // (chat, status, ask, schedule, stop/pause), foldPlanConfirmation drops
+    // this speculative local guess so only the authoritative reply remains.
+    localAck?: boolean;
     // The command this first reply belongs to (the request id, or the pending
     // bubble id when the request id is not on the transcript yet). One command
     // has one ack bubble: a later line replaces it, it is never appended again.
@@ -1042,6 +1095,9 @@ export interface DesktopBotMessage {
     // When this conversation was last attached to the bubble, for the
     // short sticky window on the page.
     conversationAt?: number;
+    // Server creation time in milliseconds. Late deliveries sort by this,
+    // and a reply sits with the user turn it answers.
+    serverAt?: number;
     // On the person's line: the earlier task thread the page routed it to
     // by content (ClassifyDesktopFollowUp), its title for the visible
     // line, and whether the person undid that choice.
@@ -1076,7 +1132,8 @@ export interface DesktopBotFile {
 }
 
 const SHOT_MAX = 1_200_000;
-const FILE_MAX = 200_000;
+// Same cap as desktop.FileDeliverBase64Max. 200_000 dropped a ~378KB PNG.
+const FILE_MAX = 700_000;
 
 // desktopBotFiles keeps the latest file. The chat does not choose a type.
 // A path, a hostile mime, or a payload that is not base64 never becomes a download.
@@ -1651,11 +1708,69 @@ export function noteDesktopBotTranscriptRefreshed(userId: string, botId: string)
     noteTranscriptWrite(userId, botId);
 }
 
+// orderDesktopTranscript puts each reply with the user turn it answers and
+// greys an ask the person has already moved past: server times order a fully
+// stamped transcript, a reply that answers an earlier ask is re-anchored next
+// to that ask's turn (a late report never jumps ahead of a newer question),
+// and an ask with a later user turn on the record is withdrawn.
+export function orderDesktopTranscript(messages: DesktopBotMessage[]): DesktopBotMessage[] {
+    const timed = messages.every(item => (item.serverAt || 0) > 0);
+    const ordered = timed
+        ? messages.map((item, index) => ({ item, index })).sort((a, b) => (a.item.serverAt || 0) - (b.item.serverAt || 0) || a.index - b.index).map(row => row.item)
+        : messages.slice();
+    const askAt = new Map<string, number>();
+    ordered.forEach((item, index) => {
+        if (item.role === 'assistant' && item.runId && item.askUser && !askAt.has(item.runId)) askAt.set(item.runId, index);
+    });
+    const answerAt = new Map<string, number>();
+    askAt.forEach((at, runId) => {
+        for (let j = at + 1; j < ordered.length; j++) {
+            if (ordered[j].role === 'user') { answerAt.set(runId, j); break; }
+        }
+    });
+    ordered.forEach((item, index) => {
+        if (item.role === 'user' && item.runId && !answerAt.has(item.runId)) answerAt.set(item.runId, index);
+    });
+    const moved = new Set<number>();
+    const extra = new Map<number, DesktopBotMessage[]>();
+    ordered.forEach((item, index) => {
+        if (item.role !== 'assistant' || !item.runId || item.askUser) return;
+        const at = answerAt.get(item.runId);
+        if (at == null || index <= at + 1) return;
+        let laterUser = false;
+        for (let j = at + 1; j < index; j++) {
+            if (ordered[j].role === 'user') laterUser = true;
+        }
+        if (!laterUser) return;
+        moved.add(index);
+        const list = extra.get(at) || [];
+        list.push(item);
+        extra.set(at, list);
+    });
+    const placed: DesktopBotMessage[] = [];
+    ordered.forEach((item, index) => {
+        if (moved.has(index)) return;
+        placed.push(item);
+        const more = extra.get(index);
+        if (more) placed.push(...more);
+    });
+    let newestUser = -1;
+    placed.forEach((item, index) => { if (item.role === 'user') newestUser = index; });
+    return placed.map((item, index) => {
+        if (item.role === 'assistant' && item.askUser && !item.askResolved && !item.askWithdrawn && newestUser > index) {
+            return { ...item, askResolved: true, askWithdrawn: true };
+        }
+        return item;
+    });
+}
+
 export function saveBotMessages(userId: string, botId: string, messages: DesktopBotMessage[]) {
     const key = desktopUserKey(userId);
     const memoryKey = transcriptMemoryKey(key, botId);
     failedTranscriptMemory.set(memoryKey, messages);
-    const kept = messages.slice(-80).map(withoutImageBytes);
+    // 落盘前排序：迟到的回话按服务器时间坐回它回答的那一轮旁边，混着无时间
+    // 戳的行时保持原顺序（orderDesktopTranscript 的 timed 门负责这件事）。
+    const kept = orderDesktopTranscript(messages).slice(-80).map(withoutImageBytes);
     let persisted = false;
     const store = storage();
     if (store) {
@@ -1738,7 +1853,7 @@ function withConversation<T extends { conversation?: string; conversationAt?: nu
     return { conversation: session, conversationAt: Number(patch.conversationAt || previous.conversationAt || 0) || now };
 }
 
-export function settlePendingBotReply(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; runId?: string; conversation?: string; conversationAt?: number }): string {
+export function settlePendingBotReply(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; interaction?: import('./chatInteractionCard').ChatInteraction; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; runId?: string; conversation?: string; conversationAt?: number; serverAt?: number }): string {
     const current = messagesForBot(userId, botId);
     const index = pendingBotIndex(current, patch.requestId || '');
     if (index < 0) return '';
@@ -1760,12 +1875,14 @@ export function settlePendingBotReply(userId: string, botId: string, patch: { co
         attentionReason: reason,
         handoffResolved: false,
         askUser: patch.askUser || previous.askUser,
+        interaction: patch.interaction || previous.interaction,
         images: patch.failed || shotPaths || attachmentIds ? undefined : desktopBotImages(patch.images),
         shotPaths,
         attachmentIds,
         localPaths,
         files: patch.failed || localPaths ? undefined : desktopBotFiles(patch.files),
         runId: (patch.runId || '').trim() || previous.runId,
+        serverAt: patch.serverAt || previous.serverAt,
         ...withConversation(previous, patch),
     };
     saveBotMessages(userId, botId, foldPlanConfirmation(next, index));
@@ -1995,7 +2112,7 @@ export function takeDesktopBotCrossRun(userId: string, botId: string): DesktopBo
 // The same request id is written once, so the open page and the store can
 // both hear the event. A scheduled report passes no phase, so it does not
 // take the confirm control. A destructive delegate passes phase plan.
-export function appendDesktopBotReport(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; phase?: BotPhase; workOrder?: string; confirm?: DesktopBotConfirm; crossNoteId?: string; noticeBots?: DesktopBotNoticeBot[]; chat?: boolean; feed?: BotFeedMeta; runId?: string; conversation?: string; conversationAt?: number }) {
+export function appendDesktopBotReport(userId: string, botId: string, patch: { content: string; failed: boolean; handoffUrl?: string; userControl?: boolean; takeover?: boolean; attentionReason?: string; askUser?: DesktopBotAsk; interaction?: import('./chatInteractionCard').ChatInteraction; requestId?: string; images?: DesktopBotImage[]; shotPaths?: string[]; attachmentIds?: string[]; files?: DesktopBotFile[]; localPaths?: string[]; phase?: BotPhase; workOrder?: string; confirm?: DesktopBotConfirm; crossNoteId?: string; noticeBots?: DesktopBotNoticeBot[]; chat?: boolean; feed?: BotFeedMeta; runId?: string; conversation?: string; conversationAt?: number; serverAt?: number }) {
     const requestId = (patch.requestId || '').trim();
     const runId = (patch.runId || '').trim();
     const current = messagesForBot(userId, botId);
@@ -2017,6 +2134,7 @@ export function appendDesktopBotReport(userId: string, botId: string, patch: { c
         takeover: patch.takeover === true ? true : undefined,
         attentionReason: reason,
         askUser: patch.askUser,
+        interaction: patch.interaction,
         images: patch.failed || shotPaths || attachmentIds ? undefined : desktopBotImages(patch.images),
         shotPaths,
         attachmentIds,
@@ -2030,6 +2148,7 @@ export function appendDesktopBotReport(userId: string, botId: string, patch: { c
         chat: patch.chat === true ? true : undefined,
         feed: patch.feed,
         runId: runId || undefined,
+        serverAt: patch.serverAt,
         ...withConversation({} as DesktopBotMessage, patch),
     };
     saveBotMessages(userId, botId, [...current, message]);

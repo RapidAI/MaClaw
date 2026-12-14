@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
 	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
@@ -35,6 +36,8 @@ func credentialStoreProviderID(provider corelib.MaclawLLMProvider) string {
 		return "github-copilot"
 	case provider.Name == "xAI-Grok" && kind.IsOAuth():
 		return "xai-grok"
+	case cursorcode.IsProviderName(provider.Name) && kind.IsOAuth():
+		return cursorcode.StoreID
 	case kimicode.IsProviderName(provider.Name) && kind.IsOAuth():
 		return kimicode.StoreID
 	case minimaxcode.IsProviderName(provider.Name) && kind.IsOAuth():
@@ -198,6 +201,21 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 			syncCred = updated
 			log.Printf("[credential-store] refreshed %s token", storeID)
 			return updated, nil
+		case cursorcode.StoreID:
+			refreshed, refreshErr := cursorcode.Refresh(ctx, old.RefreshToken)
+			if refreshErr != nil {
+				return old, fmt.Errorf("token refresh failed: %w", refreshErr)
+			}
+			updated := &oauth.StoredCredential{
+				Type:           old.Type,
+				AccessToken:    refreshed.AccessToken,
+				RawAccessToken: refreshed.AccessToken,
+				RefreshToken:   refreshed.RefreshToken,
+				ExpiresAt:      refreshed.ExpiresAt,
+			}
+			syncCred = updated
+			log.Printf("[credential-store] refreshed %s token", storeID)
+			return updated, nil
 		case kimicode.StoreID:
 			refreshed, refreshErr := kimicode.Refresh(ctx, old.RefreshToken, provider.URL)
 			if refreshErr != nil {
@@ -336,6 +354,12 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 	}
 	if err == nil && syncCred != nil && minimaxcode.IsStoreID(storeID) {
 		a.kickCloudMiniMaxTokenSync()
+	}
+	// Any rotated OAuth grant may need to reach the owner's MBot config; the
+	// loop re-saves the bot model settings only when a custom role actually
+	// references the provider.
+	if err == nil && syncCred != nil {
+		a.kickDesktopBotOAuthSync()
 	}
 	return err
 }

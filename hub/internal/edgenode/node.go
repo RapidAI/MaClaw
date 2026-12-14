@@ -1045,22 +1045,30 @@ func (b *Broker) Dial(ctx context.Context, tenantID, nodeID, target string) (net
 	if held && maxStreams > 0 {
 		release = func() { b.releaseStream(node.TenantID) }
 	}
+	// The opened stream stays a *yamux.Stream on purpose.
+	//
+	// yamux returns a nil *Stream when it cannot open one. Boxing that
+	// pointer into a net.Conn makes the interface look alive, so a nil
+	// check on the interface does not catch it: the cleanup path then
+	// closed a nil receiver, yamux dereferenced it, and the panic killed
+	// the whole hub process. On hub.mypapers.top that restarted the hub
+	// 14 times on 2026-12-13, every time an offline edge node was probed.
 	type opened struct {
-		conn net.Conn
-		err  error
+		stream *yamux.Stream
+		err    error
 	}
 	ch := make(chan opened, 1)
 	go func() {
-		conn, openErr := sess.OpenStream()
-		ch <- opened{conn, openErr}
+		stream, openErr := sess.OpenStream()
+		ch <- opened{stream, openErr}
 	}()
 	var stream net.Conn
 	select {
 	case <-ctx.Done():
 		go func() {
 			result := <-ch
-			if result.conn != nil {
-				_ = result.conn.Close()
+			if result.stream != nil {
+				_ = result.stream.Close()
 			}
 		}()
 		release()
@@ -1070,7 +1078,11 @@ func (b *Broker) Dial(ctx context.Context, tenantID, nodeID, target string) (net
 			release()
 			return nil, fmt.Errorf("%w: %s", ErrOffline, result.err.Error())
 		}
-		stream = result.conn
+		if result.stream == nil {
+			release()
+			return nil, fmt.Errorf("%w: the node did not open a stream", ErrOffline)
+		}
+		stream = result.stream
 	}
 	if err := edgelink.WriteTarget(stream, target); err != nil {
 		_ = stream.Close()

@@ -573,6 +573,7 @@ func (s *desktopEnvService) writeIOSSimPNG(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(png)
+	s.slideFrameTicket(r)
 }
 
 func (s *desktopEnvService) writeIOSSimGesture(w http.ResponseWriter, r *http.Request, account, botID string, args []string) {
@@ -597,6 +598,7 @@ func (s *desktopEnvService) writeIOSSimGesture(w http.ResponseWriter, r *http.Re
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
+	s.slideFrameTicket(r)
 	writeDesktopJSON(w, map[string]string{"output": "ok"})
 }
 
@@ -635,13 +637,16 @@ func iosSimViewerHTML() string {
 <style>html,body{margin:0;height:100%;background:#111;color:#eee}body{display:flex;align-items:center;justify-content:center}img{max-width:100%;max-height:100%;touch-action:none}p{position:fixed;left:8px;bottom:8px;margin:0}</style>
 </head><body><img id="frame" alt="iOS Simulator"><p id="note"></p><script>
 const img=document.getElementById('frame'), note=document.getElementById('note');
+const watch=new URLSearchParams(location.search).get('view_only')==='1';
 let press=null, url='';
 function point(ev){const b=img.getBoundingClientRect();return {x:Math.round((ev.clientX-b.left)*(img.naturalWidth/b.width)),y:Math.round((ev.clientY-b.top)*(img.naturalHeight/b.height));}}
 async function send(body){const res=await fetch('input',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!res.ok)note.textContent=await res.text();}
+if(!watch){
 img.addEventListener('pointerdown',ev=>{if(img.naturalWidth)press=point(ev);});
 img.addEventListener('pointerup',ev=>{if(!press)return;const end=point(ev),start=press;press=null;const dx=end.x-start.x,dy=end.y-start.y;if(dx*dx+dy*dy<144)send({action:'click',x:start.x,y:start.y});else send({action:'scroll',x:start.x,y:start.y,dy:start.y-end.y});});
+}
 async function tick(){try{const res=await fetch('frame.png?ts='+Date.now());if(!res.ok){note.textContent=await res.text();return;}const blob=await res.blob();const next=URL.createObjectURL(blob);img.onload=()=>{if(url)URL.revokeObjectURL(url);url=next;};img.src=next;note.textContent='';}catch(err){note.textContent=String(err);}}
-tick();setInterval(tick,500);
+(function loop(){tick().finally(()=>setTimeout(loop,500));})();
 </script></body></html>`
 }
 
@@ -726,8 +731,10 @@ func (s *desktopEnvService) holdSimulator(account, botID, udid string) (desktope
 	want := iosSimSessionID(udid)
 	if other, ok := s.lock.BotHold(botID); ok && (other.User != iosSimSessionUser || other.Session != want) {
 		// One bot holds one target. Drop the previous seat, then take this
-		// simulator. The two are never held together.
-		if _, released := s.lock.Release(botID); !released {
+		// simulator. The two are never held together. releaseBot also
+		// forgets a console seat nobody holds, so the next bot can attach
+		// instead of queueing behind a book entry that outlived the hold.
+		if _, released := s.releaseBot(botID); !released {
 			return desktopenv.Hold{}, false, desktopenv.ErrSessionBusy
 		}
 	}

@@ -203,6 +203,31 @@ func TestDesktopOutcomeSentenceReadsTheOpeningNotTheWords(t *testing.T) {
 	}
 }
 
+// MaClawSrv already prepends "这件还没完全做成…"; Hub must not stack its
+// own "只做完了一部分…" in front of that (hub3 2026-12-13 collaboration feed).
+func TestDesktopOutcomeSentenceSkipsMaClawSrvPartialLead(t *testing.T) {
+	srv := "这件还没完全做成，只完成了一部分。\n172.17.0.12 上进了一局。"
+	if got := desktopOutcomeSentence("partial", srv, nil); got != srv {
+		t.Fatalf("stacked lead: %q", got)
+	}
+	hub := "只做完了一部分，还没有完成。\n172.17.0.12 上进了一局。"
+	if got := desktopOutcomeSentence("partial", hub, nil); got != hub {
+		t.Fatalf("restacked hub lead: %q", got)
+	}
+}
+
+func TestDesktopOutcomePrefixDoesNotStack(t *testing.T) {
+	already := "只做完了一部分，还没有完成。\n这件还没完全做成，只完成了一部分。"
+	if got := desktopOutcomePrefix("partial", already); got != already {
+		t.Fatalf("prefix stacked: %q", got)
+	}
+	bare := "172.17.0.12 上进了一局。"
+	got := desktopOutcomePrefix("partial", bare)
+	if !strings.HasPrefix(got, "只做完了一部分，还没有完成。 ") || !strings.Contains(got, bare) {
+		t.Fatalf("prefix = %q", got)
+	}
+}
+
 func TestSettleFinishedRunAgreesWithUndeliveredReceipt(t *testing.T) {
 	svc := primaryFixture(t, []Bot{
 		{ID: "bot_main", Name: "主", OwnerUserID: "alice", InstanceID: "inst_main", CreatedAt: "2026-01-01T00:00:00Z"},

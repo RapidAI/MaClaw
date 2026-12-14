@@ -87,6 +87,11 @@ func createServiceOnListener(cfg agentservice.Config, executor agentservice.Exec
 		_ = listener.Close()
 		return nil, fmt.Errorf("create service: %w", err)
 	}
+	// The local intake decision model gets the first word on every message.
+	// It watches by default: the head writes its verdict next to the remote
+	// decision and the remote one still decides, until the shadow log says
+	// the head is worth trusting.
+	svc.SetLocalIntakeDecider(newSrvLocalIntakeDecider())
 	return svc, nil
 }
 
@@ -257,6 +262,13 @@ func runServer(ctx context.Context) error {
 			})
 		}
 		srvLog().Info("knowledge initialized")
+		// The cloud knowledge mirror: the notes the person's own computers
+		// publish to the Hub are pulled into the library the bots search, so
+		// a bot that cannot reach that computer still knows what it holds.
+		knowledgeCloudSync := startKnowledgeCloudSync(svc, knowledgeMgr.Store())
+		if knowledgeCloudSync != nil {
+			defer knowledgeCloudSync.Stop()
+		}
 	}
 
 	// Hub→local enterprise digital assets sync (per-user data dirs; non-fatal).

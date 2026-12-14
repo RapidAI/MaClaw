@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+    <meta charset="UTF-8"/>
+    <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+    <title>Coding subagents (子代理) preview</title>
+    <style>
+      html, body, #root { margin: 0; width: 100%; min-height: 100%; background-color: var(--theme-page-bg, #f7f9fc); }
+      /* #App 只作主题令牌载体。csp-page 是 preview 专属 CSS,产品布局规则
+         键在 #App 上,不会在这里打架。 */
+      .csp-page { box-sizing: border-box; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 32px; align-items: center; width: 100%; }
+      .csp-stage { position: relative; width: 900px; max-width: 100%; min-height: 320px; border: 1px dashed var(--theme-border, #d5e0ef); border-radius: 14px; padding: 60px 12px 24px; box-sizing: border-box; }
+      .csp-label { font-size: 12px; font-weight: 600; color: var(--theme-text-muted, #5b6b80); margin: 0 0 8px 2px; }
+    </style>
+</head>
+<body>
+<script>
+  window.__MACLAW_LAST_ERROR = '';
+  window.addEventListener('error', function (ev) {
+    window.__MACLAW_LAST_ERROR = String((ev && ev.message) || ev);
+  });
+</script>
+<div id="root"></div>
+<script src="./src/dev/subagentsPreview.tsx" type="module"></script>
+</body>
+</html>

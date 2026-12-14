@@ -21,7 +21,6 @@ type RemoteToolMetadata struct {
 	ReadinessHint         string
 	SmokeHint             string
 	ConfigSelector        func(corelib.AppConfig) corelib.ToolConfig
-	ProviderFactory       func(*App) ProviderAdapter
 }
 
 type RemoteToolMetadataView struct {
@@ -44,16 +43,15 @@ type RemoteToolMetadataView struct {
 
 var remoteToolCatalog = map[string]RemoteToolMetadata{
 	"claude": {
-		Name:            "claude",
-		DisplayName:     "Claude",
-		BinaryName:      "claude",
-		DefaultTitle:    "Claude Session",
-		SupportsProxy:   true,
-		SupportsRemote:  true,
-		ReadinessHint:   "Checks Anthropic-compatible auth, Claude launch command, and SDK stream-json readiness.",
-		SmokeHint:       "Runs registration, launch, real session start, and Hub visibility verification for Claude (SDK mode).",
-		ConfigSelector:  func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.Claude },
-		ProviderFactory: func(app *App) ProviderAdapter { return NewClaudeAdapter(app) },
+		Name:           "claude",
+		DisplayName:    "Claude",
+		BinaryName:     "claude",
+		DefaultTitle:   "Claude Session",
+		SupportsProxy:  true,
+		SupportsRemote: true,
+		ReadinessHint:  "Checks Anthropic-compatible auth, Claude launch command, and SDK stream-json readiness.",
+		SmokeHint:      "Runs registration, launch, real session start, and Hub visibility verification for Claude (SDK mode).",
+		ConfigSelector: func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.Claude },
 	},
 	"codex": {
 		Name:             "codex",
@@ -66,7 +64,6 @@ var remoteToolCatalog = map[string]RemoteToolMetadata{
 		ReadinessHint:    "Checks OpenAI-compatible auth, Codex command resolution, and exec --json SDK readiness.",
 		SmokeHint:        "Runs registration, launch, real session start, and Hub visibility verification for Codex (SDK mode).",
 		ConfigSelector:   func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.Codex },
-		ProviderFactory:  func(app *App) ProviderAdapter { return NewCodexAdapter(app) },
 	},
 	"opencode": {
 		Name:                  "opencode",
@@ -80,7 +77,6 @@ var remoteToolCatalog = map[string]RemoteToolMetadata{
 		ReadinessHint:         "Checks OpenCode config sync, OpenAI-compatible endpoints, and isolated session config.",
 		SmokeHint:             "Runs registration, PTY, launch, real session start, and Hub visibility verification for OpenCode.",
 		ConfigSelector:        func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.Opencode },
-		ProviderFactory:       func(app *App) ProviderAdapter { return NewOpencodeAdapter(app) },
 	},
 	"codebuddy": {
 		Name:                  "codebuddy",
@@ -94,7 +90,6 @@ var remoteToolCatalog = map[string]RemoteToolMetadata{
 		ReadinessHint:         "Checks CodeBuddy CLI installation, SDK stream-json readiness, and remote capability.",
 		SmokeHint:             "Runs registration, launch, real session start, and Hub visibility verification for CodeBuddy (SDK mode).",
 		ConfigSelector:        func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.CodeBuddy },
-		ProviderFactory:       func(app *App) ProviderAdapter { return NewCodeBuddyAdapter(app) },
 	},
 	"iflow": {
 		Name:                  "iflow",
@@ -108,7 +103,16 @@ var remoteToolCatalog = map[string]RemoteToolMetadata{
 		ReadinessHint:         "Checks iFlow config sync plus IFLOW and OpenAI-compatible environment wiring.",
 		SmokeHint:             "Runs registration, PTY, launch, real session start, and Hub visibility verification for iFlow.",
 		ConfigSelector:        func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.IFlow },
-		ProviderFactory:       func(app *App) ProviderAdapter { return NewIFlowAdapter(app) },
+	},
+	"acp": {
+		Name:           "acp",
+		DisplayName:    "ACP Agent",
+		BinaryName:     "acp",
+		DefaultTitle:   "ACP Session",
+		SupportsRemote: true,
+		ReadinessHint:  "Checks the configured ACP agent command (or TCP endpoint) and the ACP handshake.",
+		SmokeHint:      "Runs registration, launch, real session start, and Hub visibility verification for the external ACP agent.",
+		ConfigSelector: func(cfg corelib.AppConfig) corelib.ToolConfig { return corelib.ToolConfig{} },
 	},
 	"kilo": {
 		Name:                  "kilo",
@@ -122,7 +126,6 @@ var remoteToolCatalog = map[string]RemoteToolMetadata{
 		ReadinessHint:         "Checks Kilo config sync plus KILO and OpenAI-compatible environment wiring.",
 		SmokeHint:             "Runs registration, PTY, launch, real session start, and Hub visibility verification for Kilo.",
 		ConfigSelector:        func(cfg corelib.AppConfig) corelib.ToolConfig { return cfg.Kilo },
-		ProviderFactory:       func(app *App) ProviderAdapter { return NewKiloAdapter(app) },
 	},
 	"browser": {
 		Name:                  "browser",
@@ -135,7 +138,6 @@ var remoteToolCatalog = map[string]RemoteToolMetadata{
 		ReadinessHint:         "Starts a local browser agent session with CDP discovery, snapshots, refs, preview, and trace.",
 		SmokeHint:             "Launches a browser session and verifies snapshot/preview generation locally.",
 		ConfigSelector:        func(cfg corelib.AppConfig) corelib.ToolConfig { return corelib.ToolConfig{} },
-		ProviderFactory:       func(app *App) ProviderAdapter { return nil },
 	},
 }
 
@@ -203,17 +205,6 @@ func remoteToolConfig(cfg corelib.AppConfig, toolName string) (corelib.ToolConfi
 		return corelib.ToolConfig{}, fmt.Errorf("tool config unavailable for tool: %s", normalizeRemoteToolName(toolName))
 	}
 	return meta.ConfigSelector(cfg), nil
-}
-
-func (a *App) remoteProviderAdapter(toolName string) (ProviderAdapter, error) {
-	meta, err := getRemoteToolMetadata(toolName)
-	if err != nil {
-		return nil, err
-	}
-	if meta.ProviderFactory == nil {
-		return nil, fmt.Errorf("provider adapter unavailable for tool: %s", toolName)
-	}
-	return meta.ProviderFactory(a), nil
 }
 
 func remoteToolSupported(toolName string) bool {
@@ -286,8 +277,7 @@ func listRemoteToolMetadataForApp(app *App) []RemoteToolMetadataView {
 		// mount and every settings/remote tab switch.
 		status := toolManager.GetToolInstallStatus(name)
 		visible := remoteToolVisible(cfg, name)
-		installedReady := status.Installed && strings.TrimSpace(status.Path) != ""
-		canStart := visible && meta.SupportsRemote && (installedReady || remoteToolAutoInstallSupported(name))
+		canStart := false
 		if name == "browser" {
 			visible = true
 			status.Installed = true
@@ -295,8 +285,14 @@ func listRemoteToolMetadataForApp(app *App) []RemoteToolMetadataView {
 			canStart = true
 		}
 		reason := ""
+		readinessHint := meta.ReadinessHint
+		smokeHint := meta.SmokeHint
 		if !visible {
 			reason = "hidden in settings"
+		} else if name != "browser" {
+			reason = errExternalProgrammingToolsDisabled().Error()
+			readinessHint = reason
+			smokeHint = reason
 		} else if !status.Installed || strings.TrimSpace(status.Path) == "" {
 			reason = "tool is not installed"
 		}
@@ -314,8 +310,8 @@ func listRemoteToolMetadataForApp(app *App) []RemoteToolMetadataView {
 			CanStart:              canStart,
 			ToolPath:              status.Path,
 			UnavailableReason:     reason,
-			ReadinessHint:         meta.ReadinessHint,
-			SmokeHint:             meta.SmokeHint,
+			ReadinessHint:         readinessHint,
+			SmokeHint:             smokeHint,
 		})
 	}
 	return out

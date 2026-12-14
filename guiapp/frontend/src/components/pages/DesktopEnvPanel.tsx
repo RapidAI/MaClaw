@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { tailText } from '../../i18n/mnTail';
 
 type DesktopEnvDevice = {
@@ -77,6 +77,15 @@ function deviceKindLabel(lang: string, kind: string, os?: string): string {
     }
 }
 
+/* "Only on macOS" is a fact about this machine, not a fault. Showing it
+ * under an online Windows or Linux computer reads as something broken. */
+function simulatorStatusVisible(status: DesktopEnvStatus): boolean {
+    if (status.simulator_ok) return true;
+    const reason = (status.simulator_reason || status.sim_reason || '').trim();
+    if (reason === 'iOS Simulator is only available on macOS') return false;
+    return status.os === 'darwin' || reason !== '';
+}
+
 function simulatorLine(lang: string, status: DesktopEnvStatus): string {
     const devices = status.simulator_devices || [];
     if (devices.length > 1 && !status.sim_udid) {
@@ -132,8 +141,29 @@ function desktopEnvGapText(lang: string, raw: string): string {
             return tailText(lang, raw, '交互会话仍在启动中。');
         case 'no interactive session is attached':
             return tailText(lang, raw, '尚未附加交互会话。');
+        case 'interactive session is already held':
+            return tailText(lang, raw, '交互会话已被占用。');
+        case 'interactive session is already held; this edition will not launch another':
+            return tailText(lang, raw, '交互会话已被占用，这一版系统不会再开一个。');
+        case 'this edition only queues; a second interactive session is not launched':
+            return tailText(lang, raw, '这一版系统只排队，不会再开一个交互会话。');
         default:
             return raw;
+    }
+}
+
+function desktopEnvAttachText(lang: string, mode: string): string {
+    switch ((mode || '').trim()) {
+        case '':
+            return '';
+        case 'attached':
+            return tailText(lang, 'Attached', '已接上');
+        case 'queued':
+            return tailText(lang, 'Queued', '排队中');
+        case 'launched':
+            return tailText(lang, 'Starting', '正在启动');
+        default:
+            return mode;
     }
 }
 
@@ -177,6 +207,8 @@ function desktopEnvErrorText(lang: string, raw: string, os?: string): string {
             return tailText(lang, 'This machine has no booted iOS Simulator.', '这台机器没有已启动的 iOS 模拟器。');
         case 'this registration code is for another computer':
             return tailText(lang, 'This registration code is for another computer.', '这个注册码属于另一台电脑。');
+        case 'the previous registration of this computer is still on the hub':
+            return tailText(lang, 'The previous registration of this computer is still on the hub.', '这台电脑上一次的注册还留在 Hub 上。');
         default:
             return desktopEnvTargetErrorText(lang, raw, os);
     }
@@ -221,20 +253,60 @@ function statusLabel(lang: string, status: DesktopEnvStatus): string {
         case 'occupied':
             return tailText(lang, 'Occupied', '已占用');
         default:
+            if (status.online) {
+                return tailText(lang, 'Online', '在线');
+            }
             return tailText(lang, 'Offline', '离线');
     }
 }
 
+function deviceOnlineLabel(lang: string, online: boolean): string {
+    return online
+        ? tailText(lang, 'Online', '在线')
+        : tailText(lang, 'Offline', '离线');
+}
+
+function hubURLPort(url: URL): string {
+    if (url.port) return url.port;
+    if (url.protocol === 'https:') return '443';
+    if (url.protocol === 'http:') return '80';
+    return '';
+}
+
+/* The default port may be written on only one side. A different port, scheme,
+ * or path is a different hub. A query is not part of the address. */
 function sameHubAddress(left: string, right: string): boolean {
-    const a = (left || '').trim().replace(/\/+$/, '').toLowerCase();
-    const b = (right || '').trim().replace(/\/+$/, '').toLowerCase();
-    return a !== '' && a === b;
+    const a = (left || '').trim();
+    const b = (right || '').trim();
+    if (!a || !b) return false;
+    let leftURL: URL;
+    let rightURL: URL;
+    try {
+        leftURL = new URL(a);
+        rightURL = new URL(b);
+    } catch {
+        return a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+    }
+    if (!leftURL.host || !rightURL.host) {
+        return a.replace(/\/+$/, '').toLowerCase() === b.replace(/\/+$/, '').toLowerCase();
+    }
+    return leftURL.protocol.toLowerCase() === rightURL.protocol.toLowerCase()
+        && leftURL.hostname.toLowerCase() === rightURL.hostname.toLowerCase()
+        && hubURLPort(leftURL) === hubURLPort(rightURL)
+        && leftURL.pathname.replace(/\/+$/, '') === rightURL.pathname.replace(/\/+$/, '');
 }
 
 export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => void }) {
     const [status, setStatus] = useState<DesktopEnvStatus>({ status: 'offline', mode: 'queue' });
     const [hub, setHub] = useState('');
     const [account, setAccount] = useState('');
+    /* The status poll must not put a cleared field back. The person clears
+     * the address to name somebody else, and the hub address to type another hub. */
+    const accountEdited = useRef(false);
+    const hubEdited = useRef(false);
+    /* A slower status reply must not cover a newer one. Registration does
+     * the same: an in-flight poll is dropped once the result is known. */
+    const refreshGen = useRef(0);
     const [code, setCode] = useState('');
     const [verifyCode, setVerifyCode] = useState('');
     const [wantMacOS, setWantMacOS] = useState(true);
@@ -245,10 +317,12 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     const refresh = useCallback(async () => {
         const app = desktopEnvApp();
         if (!app?.GetDesktopEnvStatus) return;
+        const gen = ++refreshGen.current;
         const next = await app.GetDesktopEnvStatus();
+        if (gen !== refreshGen.current) return;
         setStatus(next || { status: 'offline' });
-        setHub((current) => current || next?.hub_url || next?.default_hub || '');
-        setAccount((current) => current || next?.account || '');
+        setHub((current) => (hubEdited.current ? current : current || next?.hub_url || next?.default_hub || ''));
+        setAccount((current) => (accountEdited.current ? current : current || next?.account || ''));
     }, []);
 
     useEffect(() => {
@@ -276,19 +350,26 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
         return out;
     }, [wantMacOS, wantSimulator, simulatorReady]);
 
-    /* Only the hub this GUI is registered with can issue a registration
-     * code. Another hub needs a pasted enrollment code. */
-    const crossHub = !sameHubAddress(hub, status.default_hub || '');
+    /* Only a hub that is known to be a different one needs a pasted
+     * enrollment code. An empty field is this GUI's own hub: the service
+     * fills the default. Before that default is known, this is not some
+     * other hub either. */
+    const typedHub = hub.trim();
+    const knownHub = (status.default_hub || '').trim();
+    const crossHub = typedHub !== '' && knownHub !== '' && !sameHubAddress(typedHub, knownHub);
 
     const run = async (action: () => Promise<DesktopEnvStatus | undefined>, fallback: DesktopEnvStatus) => {
         setBusy(true);
         setError('');
         try {
             const next = await action();
+            refreshGen.current += 1;
             setStatus(next || fallback);
+            return true;
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
             await refresh().catch(() => undefined);
+            return false;
         } finally {
             setBusy(false);
         }
@@ -330,8 +411,8 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
             setError(tailText(lang, 'The desktop environment service is unavailable.', '桌面环境服务还不可用。'));
             return;
         }
-        await run(() => verifyRegistration(verifyCode.trim()), { status: 'online' });
-        setVerifyCode('');
+        const ok = await run(() => verifyRegistration(verifyCode.trim()), { status: 'online' });
+        if (ok) setVerifyCode('');
     };
 
     /* The person does the privileged action themselves; the GUI only
@@ -363,8 +444,7 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     const sessionText = [
         status.session_user ? `${tailText(lang, 'System user', '系统用户')} ${status.session_user}` : '',
         status.session_id ? `${tailText(lang, 'Session', '会话')} ${status.session_id}` : '',
-        status.attach_mode || '',
-        status.queue_reason || '',
+        desktopEnvAttachText(lang, status.attach_mode || ''),
     ].filter(Boolean).join(' · ');
 
     return (
@@ -462,8 +542,9 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                 <p className="utilities-page__subtitle">
                     {tailText(
                         lang,
-                        'This computer registers as a private computer of one account, the way a private bot registers: your own account registers right away, and another account gets a verification code. Unregistering removes every computer and releases the session.',
-                        '这台电脑像私有 Bot 一样注册成某个帐号的私有电脑：填自己的帐号直接注册，填别人的帐号 Hub 会给那个帐号发验证码。取消注册会移除所有电脑并释放会话。',
+                        'This computer registers as a private computer of one account, the way a private bot registers: your own email or phone registers right away, and someone else\'s gets a verification code. Unregistering removes every computer and releases the session.',
+                        '这台电脑像私有 Bot 一样注册成某个帐号的私有电脑：填自己的邮箱或手机号直接注册，填别人的邮箱或手机号 Hub 会给那个帐号发验证码。取消注册会移除所有电脑并释放会话。',
+                        '這台電腦像私有 Bot 一樣註冊成某個帳號的私有電腦：填自己的電子郵件或手機號直接註冊，填別人的電子郵件或手機號 Hub 會給那個帳號發驗證碼。取消註冊會移除所有電腦並釋放工作階段。',
                     )}
                 </p>
                 <div className="utilities-devenv-grid">
@@ -474,18 +555,24 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                             data-testid="desktop-env-hub"
                             value={hub}
                             placeholder={status.default_hub || 'https://hub.example.com'}
-                            onChange={(event) => setHub(event.target.value)}
+                            onChange={(event) => {
+                                hubEdited.current = true;
+                                setHub(event.target.value);
+                            }}
                         />
                     </label>
                     <label className="utilities-field utilities-devenv-field">
-                        <span>{tailText(lang, 'Account', '使用者 id')}</span>
+                        <span>{tailText(lang, 'Email or phone', '邮箱或手机号', '電子郵件或手機號')}</span>
                         <input
                             className="utilities-input"
                             data-testid="desktop-env-account"
                             value={account}
                             autoComplete="off"
                             placeholder={status.account || 'name@example.com'}
-                            onChange={(event) => setAccount(event.target.value)}
+                            onChange={(event) => {
+                                accountEdited.current = true;
+                                setAccount(event.target.value);
+                            }}
                         />
                     </label>
                 </div>
@@ -579,15 +666,17 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                     </div>
                 ) : null}
                 <div className="utilities-actions">
-                    <button
-                        type="button"
-                        className="utilities-btn utilities-btn--primary"
-                        data-testid="desktop-env-register"
-                        disabled={busy}
-                        onClick={() => { void register(); }}
-                    >
-                        {tailText(lang, 'Register with Hub', '注册到 Hub')}
-                    </button>
+                    {enabled ? null : (
+                        <button
+                            type="button"
+                            className="utilities-btn utilities-btn--primary"
+                            data-testid="desktop-env-register"
+                            disabled={busy}
+                            onClick={() => { void register(); }}
+                        >
+                            {tailText(lang, 'Register with Hub', '注册到 Hub')}
+                        </button>
+                    )}
                     {enabled ? (
                         <button
                             type="button"
@@ -620,7 +709,7 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                         </svg>
                     </div>
                     <h3 className="utilities-deploy-card__title">{tailText(lang, 'Connection', '连接状态')}</h3>
-                    <span className="utilities-status-chip utilities-devenv-chip" data-state={status.status || 'offline'}>
+                    <span className="utilities-status-chip utilities-devenv-chip" data-testid="desktop-env-connection" data-state={status.status || (status.online ? 'online' : 'offline')}>
                         <span className="utilities-status-chip__dot" aria-hidden />
                         {statusLabel(lang, status)}
                     </span>
@@ -659,19 +748,24 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
                         {status.devices.map((dev) => (
                             <div className="utilities-devenv-row" key={dev.device || dev.node_id || 'device'}>
                                 <span className="utilities-devenv-row__label">{deviceKindLabel(lang, dev.device || '', status.os)}</span>
-                                <span className="utilities-devenv-row__value" data-testid={`desktop-env-device-${dev.device || 'device'}`}>
-                                    {dev.name || dev.node_id || '—'}
+                                <span className="utilities-devenv-row__value utilities-devenv-row__value--status" data-testid={`desktop-env-device-${dev.device || 'device'}`}>
+                                    <span>{dev.name || dev.node_id || '—'}</span>
+                                    <span className="utilities-devenv-online" data-online={dev.online ? '1' : '0'}>
+                                        {deviceOnlineLabel(lang, Boolean(dev.online))}
+                                    </span>
                                 </span>
                             </div>
                         ))}
                     </div>
                 ) : null}
-                <div className="utilities-devenv-rows">
-                    <div className="utilities-devenv-row" data-testid="desktop-env-simulator">
-                        <span className="utilities-devenv-row__label">{tailText(lang, 'iOS Simulator', 'iOS 模拟器')}</span>
-                        <span className="utilities-devenv-row__value">{simulatorLine(lang, status)}</span>
+                {simulatorStatusVisible(status) ? (
+                    <div className="utilities-devenv-rows">
+                        <div className="utilities-devenv-row" data-testid="desktop-env-simulator">
+                            <span className="utilities-devenv-row__label">{tailText(lang, 'iOS Simulator', 'iOS 模拟器')}</span>
+                            <span className="utilities-devenv-row__value">{simulatorLine(lang, status)}</span>
+                        </div>
                     </div>
-                </div>
+                ) : null}
             </section>
         </div>
     );

@@ -142,7 +142,7 @@ func TestBubaoProfileGatingScheduleClockMatchesTheStewardFile(t *testing.T) {
 	if gotHour != hour || gotMinute != minute {
 		t.Fatalf("schedule clock = %d:%02d, file says %d:%02d", gotHour, gotMinute, hour, minute)
 	}
-	sentence := bubaoProfileScheduleSentence()
+	sentence := bubaoProfileScheduleSentence(nil)
 	want := fmt.Sprintf("每天早上 %d:%02d，把我交待过的活汇总一次。", hour, minute)
 	if sentence != want {
 		t.Fatalf("sentence = %q, want %q", sentence, want)

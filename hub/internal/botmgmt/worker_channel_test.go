@@ -44,6 +44,10 @@ func TestWorkerBriefDropsDirectSay(t *testing.T) {
 	if !strings.Contains(got, "写一句关于冬天的话") || !strings.Contains(got, "reply_to=note_d1 target=bot_r") || !strings.Contains(got, "不要用 action=say") {
 		t.Fatal(got)
 	}
+	again := workerBrief(got, "note_d1", "bot_r")
+	if again != got || strings.Count(again, workerBriefMarker) != 1 {
+		t.Fatalf("worker brief stacked: %q", again)
+	}
 }
 
 func TestWorkerSayReleasedAfterTerminalReport(t *testing.T) {

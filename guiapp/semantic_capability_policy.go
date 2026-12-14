@@ -109,6 +109,7 @@ func imSemanticCapabilityPolicyAdapter() agentservice.StaticCapabilityPolicyAdap
 		tool.CapabilitySystemLaunchLocal,
 		tool.CapabilityArtifactAcquireRemote,
 		tool.CapabilityConfigManageSelf,
+		tool.CapabilityProfileManageUser,
 		tool.CapabilityMemoryManageAgent,
 		tool.CapabilityTaskTrackLocal,
 		tool.CapabilityGoalManageLongRunning,
@@ -140,7 +141,7 @@ func imSemanticCapabilityPolicyAdapter() agentservice.StaticCapabilityPolicyAdap
 		// states. record.update.worklog does not.
 		deny(string(v2.ToolPolicyDocOnly), tool.CapabilityBusinessDataMIS, tool.CapabilityBusinessDataDatabase, tool.CapabilityKnowledgeIngestLocal,
 			tool.CapabilityFSWriteLocal, tool.CapabilityFSDeleteLocal, tool.CapabilityAudioCaptureMicrophone,
-			tool.CapabilityArtifactAcquireRemote, tool.CapabilityConfigManageSelf,
+			tool.CapabilityArtifactAcquireRemote, tool.CapabilityConfigManageSelf, tool.CapabilityProfileManageUser,
 			tool.CapabilityTaskTrackLocal, tool.CapabilityGoalManageLongRunning,
 			tool.CapabilityTemplateManageSession, tool.CapabilitySessionManageCoding,
 			tool.CapabilityAgentDelegateSubtask, tool.CapabilityKnowledgeAdminMaintenance,

@@ -32,7 +32,7 @@ describe("isExternalBannerLink", () => {
 
 describe("guiNavAction", () => {
     it("maps every rail page onto the same navigation the rail uses", () => {
-        expect(GUI_NAV_IDS).toHaveLength(56);
+        expect(GUI_NAV_IDS).toHaveLength(53);
         expect(guiNavAction("plugins")).toEqual({ kind: "tool", tool: "plugins" });
         expect(GUI_NAV_CREATE_TASK_ID).toBe("create-task");
         expect(GUI_NAV_IDS).not.toContain("create-task");
@@ -67,7 +67,10 @@ describe("guiNavAction", () => {
             const action = guiNavAction(id);
             if (action?.kind === "settings" && id.startsWith("settings-")) settingsTabs.add(action.tab);
         }
+        // userData is a rail tab without a banner deep link (no settings-user-data id).
+        const tabsWithoutNavLink = new Set(["userData"]);
         for (const tab of SETTINGS_CONTENT_TAB_IDS) {
+            if (tabsWithoutNavLink.has(tab)) continue;
             expect(settingsTabs.has(tab), tab).toBe(true);
         }
     });

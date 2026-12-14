@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -131,6 +130,23 @@ func (r *SystemLLMResolver) Call(ctx context.Context, messages []interface{}, ti
 		// publish keeps the translation running for the whole timeout.
 		return agent.DoSimpleLLMRequestContext(ctx, cfg.ToMaclawLLMConfig(), messages, client, timeout)
 	}
+	return r.CallOfficial(ctx, messages, timeout)
+}
+
+// CallOfficial performs a server-side chat completion through the MaClaw
+// official service, ignoring any third-party provider registered for the
+// tenant.
+//
+// It is the route for a caller whose configuration says the MaClaw official
+// service serves that call: a registered third-party provider must not step
+// in front of it, because the official service is the one that was chosen.
+func (r *SystemLLMResolver) CallOfficial(ctx context.Context, messages []interface{}, timeout time.Duration) (*agent.LLMSimpleResponse, error) {
+	if r == nil {
+		return nil, fmt.Errorf("system LLM resolver not configured")
+	}
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
 	if r.MaClawClient == nil || !r.systemFreeUsesMaClaw(ctx) {
 		return nil, fmt.Errorf("system-free LLM is not configured")
 	}
@@ -252,33 +268,15 @@ func extractOpenAIChatContent(body []byte) (string, error) {
 	return text, nil
 }
 
-// DoSystemLLM is a package-level helper used by IM components. When the
-// resolver has a system-free route it is used first. A canceled caller stops
-// there. Otherwise a direct cfg call is the fallback.
+// DoSystemLLM is a package-level helper used by IM components.
+//
+// The model comes from the owner's own configuration when they have one, then
+// from a third-party provider registered for the tenant, and only then from
+// the MaClaw official service. A configured third-party model is the only
+// model used: a failed call is reported instead of falling back to the
+// official route behind the owner's back.
 func DoSystemLLM(ctx context.Context, resolver *SystemLLMResolver, cfg *HubLLMConfig, messages []interface{}, client *http.Client, timeout time.Duration) (*agent.LLMSimpleResponse, error) {
-	if resolver != nil {
-		// Prefer resolver when it has a real system-free route (local or maclaw).
-		if resolver.HasSystemFreeRoute(ctx) {
-			resp, err := resolver.Call(ctx, messages, timeout)
-			if err == nil {
-				return resp, nil
-			}
-			if ctx != nil && ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			log.Printf("[system-free-llm] Call failed: %v; trying direct cfg fallback", err)
-		}
-	}
-	if cfg == nil || !cfg.Enabled {
-		return nil, fmt.Errorf("LLM not configured")
-	}
-	if strings.TrimSpace(cfg.APIURL) == "" || strings.TrimSpace(cfg.APIKey) == "" {
-		return nil, fmt.Errorf("LLM endpoint not configured")
-	}
-	if client == nil {
-		client = &http.Client{Timeout: timeout}
-	}
-	return agent.DoSimpleLLMRequestContext(ctx, cfg.ToMaclawLLMConfig(), messages, client, timeout)
+	return doOwnerLLM(ctx, resolver, cfg, messages, client, timeout, "", "")
 }
 
 // Package-level resolver wired by app bootstrap for IM server-side LLM.

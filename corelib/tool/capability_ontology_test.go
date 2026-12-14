@@ -54,6 +54,7 @@ func TestBuiltinCapabilityOntologyCoversExpectedFamilies(t *testing.T) {
 		CapabilityKnowledgeIngestLocal:      EffectSensitive,
 		CapabilityKnowledgeAdminMaintenance: EffectSensitive,
 		CapabilityConfigManageSelf:          EffectSensitive,
+		CapabilityProfileManageUser:         EffectSensitive,
 		CapabilitySecurityAuditRead:         EffectReadOnly,
 		CapabilityTemplateManageSession:     EffectSensitive,
 		CapabilityBusinessDataRead:          EffectReadOnly,

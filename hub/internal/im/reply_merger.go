@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
 // ReplyMerger uses LLM to merge multiple device replies into a single
@@ -43,6 +44,12 @@ type DeviceReply struct {
 //  3. Multiple different + LLM available → LLM merge
 //  4. Multiple different + no LLM → structured format
 func (rm *ReplyMerger) MergeReplies(ctx context.Context, replies []DeviceReply) (*GenericResponse, error) {
+	return rm.MergeRepliesForUser(ctx, "", replies)
+}
+
+// MergeRepliesForUser merges the replies on the model the owner configured.
+// An empty user id merges on the service route.
+func (rm *ReplyMerger) MergeRepliesForUser(ctx context.Context, userID string, replies []DeviceReply) (*GenericResponse, error) {
 	// Filter successful text replies.
 	var good []DeviceReply
 	var errors []DeviceReply
@@ -84,7 +91,7 @@ func (rm *ReplyMerger) MergeReplies(ctx context.Context, replies []DeviceReply) 
 	// Try LLM merge.
 	cfg := rm.configProvider(ctx)
 	if cfg != nil && cfg.Enabled && rm.breaker.Allow() {
-		merged := rm.llmMerge(ctx, good, cfg)
+		merged := rm.llmMerge(ctx, userID, good, cfg)
 		if merged != "" {
 			body := merged
 			body += fmt.Sprintf("\n\n统计: %d 台设备回复", len(good))
@@ -113,7 +120,7 @@ func (rm *ReplyMerger) areSimilar(replies []DeviceReply) bool {
 	return areSimilarReplies(replies)
 }
 
-func (rm *ReplyMerger) llmMerge(ctx context.Context, replies []DeviceReply, cfg *HubLLMConfig) string {
+func (rm *ReplyMerger) llmMerge(ctx context.Context, userID string, replies []DeviceReply, cfg *HubLLMConfig) string {
 	var b strings.Builder
 	b.WriteString("以下是多台设备对同一问题的回复，请合并为一份整合回复：\n")
 	b.WriteString("要求：去除重复内容、保留各设备独特观点、标注观点来源设备名称、末尾列出关键差异。\n\n")
@@ -125,7 +132,7 @@ func (rm *ReplyMerger) llmMerge(ctx context.Context, replies []DeviceReply, cfg 
 		map[string]string{"role": "user", "content": b.String()},
 	}
 
-	resp, err := DoSystemLLM(ctx, DefaultSystemLLMResolver(), cfg, messages, rm.client, 10*time.Second)
+	resp, err := doOwnerLLM(ctx, DefaultSystemLLMResolver(), cfg, messages, rm.client, 10*time.Second, userID, agentservice.LLMRoleForeground)
 	if err != nil {
 		log.Printf("[ReplyMerger] LLM merge error: %v", err)
 		rm.breaker.RecordFailure()

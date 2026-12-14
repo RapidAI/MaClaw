@@ -11,6 +11,9 @@ const (
 	maclawLLMRoleForeground  = "foreground"
 	maclawLLMRoleBackground  = "background"
 	maclawLLMRoleComputerUse = "computer_use"
+	// maclawLLMRoleDecision is the model that decides what a message
+	// means: a new task, a supplement, an answer, or a chat line.
+	maclawLLMRoleDecision = "decision"
 )
 
 // MaclawLLMRoleSummary is the effective loop role shown in model settings.
@@ -29,17 +32,17 @@ type MaclawLLMRoleSummary struct {
 // A local pin (inherit_hub false plus a model) wins when no Hub bot-model
 // cache is present. A pin that also names a provider runs on that provider; a
 // legacy model-only pin stays on the Hub provider when one exists. Otherwise
-// the interactive assistant owns foreground and background whenever that
-// profile is not MaClaw official, and an explicit official model the user
-// selected wins over the Hub band. Computer use follows that assistant when
-// the model can see images. An official assistant left on auto still takes
-// the Hub snapshot, or the cached bot model once that view exists.
-// The bot cache replaces local role pins. It does not replace the assistant
-// the person switched to. The status card uses the same decision.
+// the assistant the person selected owns every loop role, MaClaw 官方 left on
+// auto included. Auto, and a band that is the same band as the Hub snapshot,
+// dial that snapshot on the official provider. An explicit band that differs
+// from the snapshot dials the chosen model. A cached bot role applies only
+// when that assistant selection does not resolve, and then it replaces local
+// role pins. The status card uses the same decision.
 func (a *App) ResolveMaclawLLMRole(role string) (corelib.MaclawLLMConfig, error) {
 	role = strings.ToLower(strings.TrimSpace(role))
 	switch role {
-	case maclawLLMRoleForeground, maclawLLMRoleBackground, maclawLLMRoleComputerUse:
+	case maclawLLMRoleForeground, maclawLLMRoleBackground, maclawLLMRoleComputerUse,
+		maclawLLMRoleDecision:
 	default:
 		return corelib.MaclawLLMConfig{}, fmt.Errorf("unknown LLM role %q", role)
 	}
@@ -55,8 +58,9 @@ func (a *App) ResolveMaclawLLMRole(role string) (corelib.MaclawLLMConfig, error)
 }
 
 // resolveLoopRole is the decision the chat loop and the status card share.
-// A cached Hub bot model replaces local role pins. A third-party assistant,
-// or an explicit official band, still owns the role the person switched.
+// A resolved assistant selection owns the provider, including MaClaw 官方
+// left on auto. A cached bot model replaces local role pins only when that
+// selection does not resolve.
 func (a *App) resolveLoopRole(role string, cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) (corelib.MaclawLLMConfig, error) {
 	// Owner and bot view stay on this snapshot. configuredRemoteUserID and a
 	// cold desktopBotLLMChoice each load config again, so a newer disk write
@@ -72,10 +76,11 @@ func (a *App) resolveLoopRole(role string, cfg corelib.AppConfig, providers []co
 }
 
 // assistantOwnedRole is the assistant switch applied before a bot-model cache.
-// Every role, computer use included, is whatever the current assistant is: no
-// cached bot role or Hub snapshot may replace the provider the person switched
-// to. Desktop computer use runs text-primary (OmniParser + OCR) when that model
-// cannot see, so a missing vision probe is not a reason to leave the provider.
+// A resolved selection owns the provider: MaClaw 官方 left on auto is that
+// selection, not an empty one. Auto and a same-band official model still dial
+// the Hub snapshot, on this provider. Desktop computer use runs text-primary
+// (OmniParser + OCR) when that model cannot see, so a missing vision probe is
+// not a reason to leave the provider.
 func (a *App) assistantOwnedRole(role string, cfg corelib.AppConfig, providers []corelib.MaclawLLMProvider, current string) (corelib.MaclawLLMConfig, bool) {
 	profiles, err := effectiveMaclawLLMProfiles(cfg, providers, current)
 	if err != nil || profiles == nil {
@@ -83,10 +88,18 @@ func (a *App) assistantOwnedRole(role string, cfg corelib.AppConfig, providers [
 	}
 	snapshot := normalizeDesktopRoleModel(hubRoleModel(cfg.HubRoleModels, role))
 	provider, model, selErr := effectiveMaclawLLMProfileSelection(maclawLLMProfileAssistant, cfg, providers, current, profiles)
-	if selErr != nil || !assistantSelectionOwnsRole(provider, model, snapshot) {
+	if selErr != nil {
 		return corelib.MaclawLLMConfig{}, false
 	}
-	return ensureHubAutoRoleVision(a.materializeMaclawLLMSelection(role, provider, model), providerIsHubService(provider)), true
+	// The assistant row owns the provider. hubSnapshotDial only replaces the
+	// model, and only on the official service: auto and a same-band short
+	// name dial that role's Hub snapshot. A third-party auto keeps its own
+	// model. A cached bot must not become the service because of auto.
+	dial := model
+	if snapped, ok := hubSnapshotDial(provider, model, snapshot); ok {
+		dial = snapped
+	}
+	return a.materializeResolvedRole(role, provider, dial), true
 }
 
 // resolveMaclawLLMRoleFromConfig resolves one role from the config and provider
@@ -112,14 +125,21 @@ func (a *App) resolveMaclawLLMRoleFromConfig(role string, cfg corelib.AppConfig,
 	snapshot := normalizeDesktopRoleModel(hubRoleModel(cfg.HubRoleModels, role))
 	if profiles != nil {
 		provider, model, selErr := effectiveMaclawLLMProfileSelection(maclawLLMProfileAssistant, cfg, providers, current, profiles)
-		if selErr == nil && assistantSelectionOwnsRole(provider, model, snapshot) {
-			// Every role is whatever the current assistant is, computer use
-			// included. Official auto borrows vision; a third-party auto model
-			// keeps the probe stored on its provider. Desktop computer use
-			// runs text-primary (OmniParser + OCR) when that model cannot see,
-			// so the Hub snapshot must never replace the person's provider for
-			// a desktop task.
-			return ensureHubAutoRoleVision(a.materializeMaclawLLMSelection(role, provider, model), providerIsHubService(provider)), nil
+		if selErr == nil {
+			// Official auto dials the snapshot on the assistant's own row,
+			// the same row assistantOwnedRole uses when a bot cache exists.
+			if dial, ok := hubSnapshotDial(provider, model, snapshot); ok {
+				return a.materializeResolvedRole(role, provider, dial), nil
+			}
+			if assistantSelectionOwnsRole(provider, model, snapshot) {
+				// Every role is whatever the current assistant is, computer use
+				// included. Official auto borrows vision; a third-party auto model
+				// keeps the probe stored on its provider. Desktop computer use
+				// runs text-primary (OmniParser + OCR) when that model cannot see,
+				// so the Hub snapshot must never replace the person's provider for
+				// a desktop task.
+				return ensureHubAutoRoleVision(a.materializeMaclawLLMSelection(role, provider, model), providerIsHubService(provider)), nil
+			}
 		}
 	}
 	if snapshot != "" {
@@ -182,6 +202,11 @@ func explicitDesktopBotRole(choice DesktopBotLLM, role string) (DesktopBotLLMRol
 		spec = choice.Roles.ComputerUse
 	case maclawLLMRoleGrounder:
 		spec = choice.Roles.Grounder
+	case maclawLLMRoleDecision:
+		// The decision row is the owner's own choice for the classifier.
+		// Reading the foreground row here showed the conversation model
+		// instead of the one they pinned (review 2026-12-13).
+		spec = choice.Roles.Decision
 	}
 	if spec.Inherit || spec.Unused {
 		return spec, false
@@ -207,6 +232,8 @@ func effectiveDesktopBotRole(choice DesktopBotLLM, role string) (DesktopBotLLMRo
 		spec = choice.Effective.ComputerUse
 	case maclawLLMRoleGrounder:
 		spec = choice.Effective.Grounder
+	case maclawLLMRoleDecision:
+		spec = choice.Effective.Decision
 	}
 	if spec.Unused || spec.Inherit {
 		return spec, false
@@ -249,6 +276,11 @@ func maclawLLMRoleAssignment(profiles corelib.MaclawLLMProfiles, role string) co
 		return profiles.Background
 	case maclawLLMRoleComputerUse:
 		return profiles.ComputerUse
+	case maclawLLMRoleDecision:
+		// The decision has its own assignment. Reading it as the
+		// foreground one showed the conversation model on the decision
+		// row, so a pin the owner made was invisible (review 2026-12-13).
+		return profiles.Decision
 	default:
 		return profiles.Foreground
 	}
@@ -303,19 +335,15 @@ func (a *App) ResolveHubLLMRole(role string) (corelib.MaclawLLMConfig, error) {
 	return a.materializeResolvedRole(role, provider, model), nil
 }
 
-// assistantSelectionOwnsRole reports that an inherited loop role (foreground,
-// background, or computer use) should call the assistant assignment. All three
-// roles share this one rule since 2026-11-25: before that, background kept the
-// Hub snapshot until 2026-10-21 and computer use kept it until 2026-11-25, so a
-// custom-model user's worker loops called another provider than the one the
-// agent was set to. Desktop computer use runs text-primary, so a missing vision
-// probe is not a reason to change providers.
+// assistantSelectionOwnsRole reports which model an inherited loop role dials.
+// It does not decide the provider. A resolved assistant selection owns the
+// provider. hubSnapshotDial is the only path that substitutes a Hub snapshot,
+// and it does that on the official row the person selected.
 //
-// Any non-official provider wins. On the official provider, an explicit model
-// other than auto wins over the Hub band. Auto keeps the band so an untouched
-// assistant profile still follows Hub. mid and official-mid are the same band:
-// the assignment UI stores the short name, while Hub's snapshot stores the
-// official-* id.
+// Any non-official provider dials its own model. On the official provider, an
+// explicit model other than auto wins over the Hub band. Auto keeps the band.
+// mid and official-mid are the same band: the assignment UI stores the short
+// name, while Hub's snapshot stores the official-* id.
 func assistantSelectionOwnsRole(provider corelib.MaclawLLMProvider, model, snapshot string) bool {
 	if !providerIsHubService(provider) {
 		return true
@@ -325,6 +353,26 @@ func assistantSelectionOwnsRole(provider corelib.MaclawLLMProvider, model, snaps
 		return false
 	}
 	return !sameDesktopRoleModel(chosen, snapshot)
+}
+
+// hubSnapshotDial is the Hub band an official auto (or same-band short name)
+// sends. The provider stays the assistant row. A third-party provider, an
+// explicit band that differs from the snapshot, and an empty snapshot keep
+// the selected model.
+func hubSnapshotDial(provider corelib.MaclawLLMProvider, model, snapshot string) (string, bool) {
+	if !providerIsHubService(provider) || snapshot == "" {
+		return "", false
+	}
+	if assistantSelectionOwnsRole(provider, model, snapshot) {
+		return "", false
+	}
+	// The assignment UI stores high; Hub's snapshot usually stores
+	// official-high. A short snapshot still leaves as the canonical id.
+	// A non-band snapshot (worker-model) stays as written.
+	if band := canonicalOfficialBand(snapshot); band != "" {
+		return band, true
+	}
+	return snapshot, true
 }
 
 func sameDesktopRoleModel(a, b string) bool {

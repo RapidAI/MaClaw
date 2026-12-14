@@ -81,7 +81,6 @@ const baseContentProps = {
     qqBotQRError: '',
     setQQBotQRError: vi.fn(),
     veNavigationAvailable: false,
-    desktopBotTabsAvailable: false,
     cloudAgentAvailable: false,
     veSettingsAuthorized: false,
     virtualEmployeeLayoutClassName: 'settings-ve-layout',

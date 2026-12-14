@@ -18,8 +18,8 @@ func TestNewCollector(t *testing.T) {
 	if len(c.batchQueue) != 0 {
 		t.Error("expected empty batch queue")
 	}
-	if len(c.updateCounts) != 0 {
-		t.Error("expected empty update counts")
+	if len(c.sessionValues) != 0 {
+		t.Error("expected empty session values")
 	}
 }
 
@@ -282,8 +282,8 @@ func TestResetSession(t *testing.T) {
 
 	// Verify counts are cleared
 	c.mu.Lock()
-	if len(c.updateCounts) != 0 {
-		t.Error("expected empty update counts after reset")
+	if len(c.sessionValues) != 0 {
+		t.Error("expected empty session values after reset")
 	}
 	// 批量队列留着：那些是用户说过的话（偏好），不是会话状态 ——
 	// 会话结束不该把它们扔掉（抽取失败时尤其不能扔）。

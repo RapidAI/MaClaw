@@ -576,6 +576,33 @@ describe("renderContentWithCodeBlocks", () => {
         expect(multiplied?.closest("strong")).toBeNull();
     });
 
+    it("typesets a bracket-delimited formula inside emphasis", () => {
+        const { container } = render(
+            <div>{renderContentWithCodeBlocks("**损失 \\[L_{ce}\\] 项** 与 *\\[F^l\\]*。", lightTheme)}</div>,
+        );
+
+        const strong = container.querySelector("strong");
+        const em = container.querySelector("em");
+        expect(strong?.querySelector("[data-testid='assistant-inline-math']")).not.toBeNull();
+        expect(strong?.textContent).toContain("损失");
+        expect(em?.querySelector("[data-testid='assistant-inline-math']")).not.toBeNull();
+        expect(container.textContent).not.toContain("**");
+    });
+
+    it("renders a standalone bracket-delimited inline formula", () => {
+        render(<div>{renderContentWithCodeBlocks("令 \\[x+y\\] 为和。", lightTheme)}</div>);
+
+        expect(screen.getByTestId("assistant-inline-math")).toBeTruthy();
+    });
+
+    it("does not typeset an empty \\(\\) or \\[\\] pair as a formula", () => {
+        render(<div>{renderContentWithCodeBlocks("文本 \\(\\) 与 \\[\\] 保留原样。", lightTheme)}</div>);
+
+        expect(screen.queryByTestId("assistant-inline-math")).toBeNull();
+        expect(document.body.textContent).toContain("\\(\\)");
+        expect(document.body.textContent).toContain("\\[\\]");
+    });
+
     it("does not let a leftover bold star italicize a later formula", () => {
         const { container } = render(
             <div>{renderContentWithCodeBlocks("**plain** and *$x$*", lightTheme)}</div>,
@@ -3082,17 +3109,29 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByText(/insufficient credits for this request/)).toBeNull();
     });
 
-    it("splits official-service denials into headline and advice", () => {
+    it("splits Hub service denials into headline and advice", () => {
         render(<div>{renderMessage({
             id: "official-denied",
+            role: "error",
+            content: "Hub 服务额度已用尽：请兑换额度或切换其他模型提供方。",
+            timestamp: Date.now(),
+        }, vi.fn(), lightTheme, false, "Saved file", "zh-Hans", false)}</div>);
+
+        expect(screen.getByTestId("assistant-error-title-official-denied").textContent).toBe("Hub 服务额度已用尽");
+        expect(screen.getByTestId("assistant-error-detail-official-denied").textContent).toBe("请兑换额度或切换其他模型提供方。");
+        expect(screen.queryByTestId("assistant-error-hint-official-denied")).toBeNull();
+    });
+
+    it("keeps a legacy brand-named Hub denial on the brand-neutral wording", () => {
+        render(<div>{renderMessage({
+            id: "legacy-denied",
             role: "error",
             content: "MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。",
             timestamp: Date.now(),
         }, vi.fn(), lightTheme, false, "Saved file", "zh-Hans", false)}</div>);
 
-        expect(screen.getByTestId("assistant-error-title-official-denied").textContent).toBe("MaClaw 官方额度已用尽");
-        expect(screen.getByTestId("assistant-error-detail-official-denied").textContent).toBe("请兑换额度或切换其他模型提供方。");
-        expect(screen.queryByTestId("assistant-error-hint-official-denied")).toBeNull();
+        expect(screen.getByTestId("assistant-error-title-legacy-denied").textContent).toBe("Hub 服务额度已用尽");
+        expect(screen.getByTestId("assistant-error-detail-legacy-denied").textContent).toBe("请兑换额度或切换其他模型提供方。");
     });
 
     it("renders no alert bubble for empty error content", () => {

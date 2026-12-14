@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
 // DiscussionConductor orchestrates multi-device discussions using LLM to
@@ -176,7 +177,7 @@ func (dc *DiscussionConductor) runConductedDiscussion(userID, platformName, plat
 			}
 		}
 
-		action := dc.decideNextAction(ctx, state, userInputs)
+		action := dc.decideNextAction(ctx, userID, state, userInputs)
 		if action == nil {
 			// LLM decision failed — fall back to conclude.
 			dc.router.deliverProgress(ctx, userID, platformName, platformUID, "── LLM 编排失败，自动生成总结 ──")
@@ -233,7 +234,7 @@ func (dc *DiscussionConductor) runConductedDiscussion(userID, platformName, plat
 	lastRound := state.Rounds[len(state.Rounds)-1]
 	if lastRound.Action != "conclude" {
 		dc.router.deliverProgress(ctx, userID, platformName, platformUID, "── 生成最终总结 ──")
-		summary := dc.generateFinalSummary(ctx, state)
+		summary := dc.generateFinalSummary(ctx, userID, state)
 		dc.router.deliverProgress(ctx, userID, platformName, platformUID,
 			fmt.Sprintf("最终总结:\n%s\n\n讨论结束。", summary))
 	}
@@ -313,7 +314,7 @@ func (dc *DiscussionConductor) deliverRoundReplies(
 	}
 }
 
-func (dc *DiscussionConductor) decideNextAction(ctx context.Context, state *ConductedDiscussionState, userInputs []string) *conductorAction {
+func (dc *DiscussionConductor) decideNextAction(ctx context.Context, userID string, state *ConductedDiscussionState, userInputs []string) *conductorAction {
 	cfg := dc.configProvider(ctx)
 	if cfg == nil || !dc.breaker.Allow() {
 		return nil
@@ -356,7 +357,7 @@ func (dc *DiscussionConductor) decideNextAction(ctx context.Context, state *Cond
 	}
 	defer sem.Release()
 
-	resp, err := DoSystemLLM(ctx, DefaultSystemLLMResolver(), cfg, messages, dc.client, 10*time.Second)
+	resp, err := doOwnerLLM(ctx, DefaultSystemLLMResolver(), cfg, messages, dc.client, 10*time.Second, userID, agentservice.LLMRoleForeground)
 	if err != nil {
 		log.Printf("[DiscussionConductor] LLM error: %v", err)
 		dc.breaker.RecordFailure()
@@ -380,7 +381,7 @@ func (dc *DiscussionConductor) decideNextAction(ctx context.Context, state *Cond
 	return &action
 }
 
-func (dc *DiscussionConductor) generateFinalSummary(ctx context.Context, state *ConductedDiscussionState) string {
+func (dc *DiscussionConductor) generateFinalSummary(ctx context.Context, userID string, state *ConductedDiscussionState) string {
 	cfg := dc.configProvider(ctx)
 	if cfg == nil || !dc.breaker.Allow() {
 		return dc.fallbackSummary(state)
@@ -414,7 +415,7 @@ func (dc *DiscussionConductor) generateFinalSummary(ctx context.Context, state *
 	}
 	defer sem.Release()
 
-	resp, err := DoSystemLLM(ctx, DefaultSystemLLMResolver(), cfg, messages, dc.client, 15*time.Second)
+	resp, err := doOwnerLLM(ctx, DefaultSystemLLMResolver(), cfg, messages, dc.client, 15*time.Second, userID, agentservice.LLMRoleForeground)
 	if err != nil {
 		log.Printf("[DiscussionConductor] summary LLM error: %v", err)
 		return dc.fallbackSummary(state)

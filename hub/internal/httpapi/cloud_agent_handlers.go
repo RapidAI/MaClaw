@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 
@@ -281,6 +282,71 @@ func cloudAgentLLMChat(db *sql.DB, svc *cloudagent.Service, identity *auth.Ident
 		}
 		principal := &auth.ViewerPrincipal{TenantID: tenantID, UserID: userID, Email: email}
 		next(w, r.WithContext(withCloudAgentOwner(r.Context(), principal)))
+	}
+}
+
+// cloudAgentProfile serves GET /api/internal/cloud-agents/profile for a
+// running MaClawSrv cloud agent to fetch its owner's synced Hub user profile.
+// Auth mirrors cloudAgentLLMChat (instance ID + srv admin secret + loopback
+// guard for non-node srvs).
+func cloudAgentProfile(db *sql.DB, svc *cloudagent.Service, baseDir string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method not allowed")
+			return
+		}
+		if svc == nil || db == nil {
+			writeError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "云端管理暂时不可用")
+			return
+		}
+		id := strings.TrimSpace(r.Header.Get("X-MaClaw-Cloud-Agent"))
+		tenantID, userID, srvNode, err := svc.InstanceOwner(r.Context(), id)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到这个云端实例")
+			return
+		}
+		isNode, authed := svc.SrvAuth(r.Context(), tenantID, srvNode, r.Header.Get("X-MaClaw-Admin-Secret"))
+		if !isNode && !cloudagent.LoopbackAddr(r.RemoteAddr) {
+			writeError(w, http.StatusForbidden, "FORBIDDEN", "云端运行时不可用")
+			return
+		}
+		if !authed {
+			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid admin secret")
+			return
+		}
+		var email string
+		if err := db.QueryRowContext(r.Context(), `SELECT email FROM users WHERE id = ? AND tenant_id = ?`, userID, tenantID).Scan(&email); err != nil {
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "没有找到实例主人")
+			return
+		}
+		principal := &auth.ViewerPrincipal{TenantID: tenantID, UserID: userID, Email: strings.TrimSpace(email)}
+		scope := profileScopeFromRequest(r)
+
+		profileSyncFileMu.Lock()
+		defer profileSyncFileMu.Unlock()
+		meta, path := loadProfileSyncMeta(baseDir, principal, scope)
+		if meta == nil || path == "" {
+			writeError(w, http.StatusNotFound, "PROFILE_NOT_FOUND", "no cloud profile document")
+			return
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "PROFILE_READ_FAILED", err.Error())
+			return
+		}
+		if int64(len(data)) > profileSyncMaxBytes*2 {
+			writeError(w, http.StatusInternalServerError, "PROFILE_CORRUPT", "stored document exceeds safe size")
+			return
+		}
+		revision := strings.TrimSpace(meta.Revision)
+		if revision == "" {
+			revision = profileSyncRevisionOf(data)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("X-Profile-Revision", revision)
+		w.Header().Set("X-Profile-Updated-At", meta.UpdatedAt)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
 	}
 }
 

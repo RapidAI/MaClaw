@@ -23,6 +23,7 @@ import {
     type ProviderDropdownPos,
 } from './sidebarProviderDropdownPos';
 import { formatWorkbenchTaskCountLine, type WorkbenchTaskCounts } from './backgroundTaskCount';
+import { showHubCreditActionFor, useSidebarUsage } from '../../utils/sidebarUsageStore';
 import { useSharedUnreadCount } from '../ai/useNotifications';
 import { contactedProfileForExecution, contactedProfileModel, contactedProfileProviderName, foregroundRoleSeparatesTurn, type ContactedProfileSummary } from '../../utils/contactedModelRoute';
 import { capabilityBandName, capabilityModelMenuLabel, capabilityMultiplierFor, orderCapabilityModels } from '../../utils/capabilityModelLabel';
@@ -71,11 +72,11 @@ type SidebarSystemStatusProps = SidebarCreditDisplayFormatters & {
     /** Opens System > Monitor with the background-task view selected. */
     onOpenBackgroundTasks?: () => void;
     localLLMCacheEnabled?: boolean;
-    sidebarCurrentProviderTokenUsage: SidebarCurrentProviderTokenUsage;
-    sidebarHubCredits: SidebarHubCredits | null;
+    sidebarCurrentProviderTokenUsage?: SidebarCurrentProviderTokenUsage;
+    sidebarHubCredits?: SidebarHubCredits | null;
     unlimitedHubCreditText: string;
     noHubAuthorizationText: string;
-    showHubCreditAction: boolean;
+    showHubCreditAction?: boolean;
     openHubCreditsPage: () => void;
     openServiceRedeemPage?: () => void;
     openLLMSettingsPage?: () => void;
@@ -296,8 +297,8 @@ export const SidebarSystemStatus = ({
     botTaskCount,
     onOpenBackgroundTasks,
     localLLMCacheEnabled = false,
-    sidebarCurrentProviderTokenUsage,
-    sidebarHubCredits,
+    sidebarCurrentProviderTokenUsage: sidebarUsageProp,
+    sidebarHubCredits: sidebarCreditsProp,
     formatSidebarTokens,
     formatSidebarHubExpiry,
     formatSidebarHubTotalCredits,
@@ -305,7 +306,7 @@ export const SidebarSystemStatus = ({
     formatSidebarCredit,
     unlimitedHubCreditText,
     noHubAuthorizationText,
-    showHubCreditAction,
+    showHubCreditAction: showHubCreditActionProp,
     openHubCreditsPage,
     openServiceRedeemPage,
     openLLMSettingsPage,
@@ -331,6 +332,10 @@ export const SidebarSystemStatus = ({
     providerSelectionPending = false,
     profileSavePending = false,
 }: SidebarSystemStatusProps) => {
+    const liveSidebarUsage = useSidebarUsage();
+    const sidebarCurrentProviderTokenUsage = sidebarUsageProp ?? liveSidebarUsage.usage;
+    const sidebarHubCredits = sidebarCreditsProp === undefined ? liveSidebarUsage.credits : sidebarCreditsProp;
+    const showHubCreditAction = showHubCreditActionProp ?? showHubCreditActionFor(sidebarHubCredits);
     const menuShowsCapabilityFee = availableProviders[0]?.isHubService === true;
     const modelFeeLabel = (modelId: string, showDefault = menuShowsCapabilityFee) => capabilityModelMenuLabel(modelId, capabilityMultiplierFor(modelId, modelMultipliers), showDefault);
     const baseProviderCanonical = String(sidebarCurrentProviderTokenUsage.provider || '').trim();

@@ -319,6 +319,10 @@ export function CancelMiniMaxCodeOAuth() {
 }
 
 
+export function CancelCursorOAuth() {
+  return window['go']['main']['App']['CancelCursorOAuth']();
+}
+
 export function CancelQoderOAuth() {
   return window['go']['main']['App']['CancelQoderOAuth']();
 }
@@ -1584,6 +1588,14 @@ export function FetchFileCompanionShareMarks(arg1) {
 
 export function FetchFileCompanionShareChat(arg1) {
   return window['go']['main']['App']['FetchFileCompanionShareChat'](arg1);
+}
+
+export function FetchFileCompanionShareTalk(arg1, arg2) {
+  return window['go']['main']['App']['FetchFileCompanionShareTalk'](arg1, arg2);
+}
+
+export function PostFileCompanionShareTalk(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['PostFileCompanionShareTalk'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function FetchFileCompanionShareFigure(arg1, arg2) {
@@ -5523,6 +5535,10 @@ export function ListDesktopBotSchedules(arg1) {
   return window['go']['main']['App']['ListDesktopBotSchedules'](arg1);
 }
 
+export function ListDesktopBotRelayFiles(arg1) {
+  return window['go']['main']['App']['ListDesktopBotRelayFiles'](arg1);
+}
+
 export function ListDesktopBotTasks(arg1) {
   return window['go']['main']['App']['ListDesktopBotTasks'](arg1);
 }
@@ -5740,6 +5756,26 @@ export function LoadDesktopBotLocalStore(arg1, arg2, arg3) {
 
 export function UnmarkDesktopBotLookMigrated(arg1, arg2) {
   return window['go']['main']['App']['UnmarkDesktopBotLookMigrated'](arg1, arg2);
+}
+
+export function ListDesktopBotOutbox() {
+  return window['go']['main']['App']['ListDesktopBotOutbox']();
+}
+
+export function DesktopBotOutboxSnapshot() {
+  return window['go']['main']['App']['DesktopBotOutboxSnapshot']();
+}
+
+export function DesktopBotSetOutboxStatus(arg1, arg2, arg3) {
+  return window['go']['main']['App']['DesktopBotSetOutboxStatus'](arg1, arg2, arg3);
+}
+
+export function MarkDesktopBotOutboxFailed(arg1, arg2) {
+  return window['go']['main']['App']['MarkDesktopBotOutboxFailed'](arg1, arg2);
+}
+
+export function RelaunchDesktopBotOutbox(arg1) {
+  return window['go']['main']['App']['RelaunchDesktopBotOutbox'](arg1);
 }
 
 export function DeleteDesktopBot(arg1) {
@@ -6034,6 +6070,16 @@ export function BubaoAnalyzeBoardIntent(arg1) {
   return window['go']['main']['App']['BubaoAnalyzeBoardIntent'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchTrigger.
+export function BubaoDispatchTrigger(arg1) {
+  return window['go']['main']['App']['BubaoDispatchTrigger'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_dispatch.go BubaoDispatchPlan.
+export function BubaoDispatchPlan(arg1) {
+  return window['go']['main']['App']['BubaoDispatchPlan'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
 export function BubaoCreateRoutedTask(arg1) {
   return window['go']['main']['App']['BubaoCreateRoutedTask'](arg1);
@@ -6075,6 +6121,21 @@ export function BubaoSteerTask(arg1, arg2) {
 // MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerPendingNote.
 export function BubaoSteerPendingNote(arg1) {
   return window['go']['main']['App']['BubaoSteerPendingNote'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataCatalog.
+export function BubaoDataCatalog() {
+  return window['go']['main']['App']['BubaoDataCatalog']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataRead.
+export function BubaoDataRead(arg1) {
+  return window['go']['main']['App']['BubaoDataRead'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataWrite.
+export function BubaoDataWrite(arg1) {
+  return window['go']['main']['App']['BubaoDataWrite'](arg1);
 }
 
 export function ResolveBubaoAssistantModel(arg1) {
@@ -6365,6 +6426,10 @@ export function StartMiniMaxCodeOAuth(arg1) {
   return window['go']['main']['App']['StartMiniMaxCodeOAuth'](arg1);
 }
 
+
+export function StartCursorOAuth() {
+  return window['go']['main']['App']['StartCursorOAuth']();
+}
 
 export function StartQoderOAuth(arg1) {
   return window['go']['main']['App']['StartQoderOAuth'](arg1);
@@ -6892,6 +6957,10 @@ export function WaitMiniMaxCodeOAuth() {
   return window['go']['main']['App']['WaitMiniMaxCodeOAuth']();
 }
 
+
+export function WaitCursorOAuth() {
+  return window['go']['main']['App']['WaitCursorOAuth']();
+}
 
 export function WaitQoderOAuth() {
   return window['go']['main']['App']['WaitQoderOAuth']();
@@ -7541,4 +7610,50 @@ export function ProfileTaskSuggestions() {
 // MANUAL SYNC: mirrors guiapp/app_profile_feedback.go ProfileFeedbackRequest.
 export function RecordProfileFeedback(arg1) {
   return window['go']['main']['App']['RecordProfileFeedback'](arg1);
+}
+
+// MANUAL SYNC (stub): the pause-run lineage references this binding but the
+// Go side does not bind it yet. It rejects loudly instead of silently no-op.
+export function PauseDesktopBotRun(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['PauseDesktopBotRun'](arg1, arg2, arg3, arg4);
+}
+
+// MANUAL SYNC (stub): see PauseDesktopBotRun above.
+export function ArmDesktopBotAdmitPause(arg1, arg2) {
+  return window['go']['main']['App']['ArmDesktopBotAdmitPause'](arg1, arg2);
+}
+
+// MANUAL SYNC (stub): the interaction-card lineage calls these bindings but
+// the Go side does not bind them yet. Calling them rejects loudly.
+export function SubmitDesktopBotInteraction(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['SubmitDesktopBotInteraction'](arg1, arg2, arg3, arg4);
+}
+
+export function OpenDesktopBotInteraction(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['OpenDesktopBotInteraction'](arg1, arg2, arg3, arg4, arg5);
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go UserProfileSnapshot.
+export function UserProfileSnapshot() {
+  return window['go']['main']['App']['UserProfileSnapshot']();
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ClearUserProfile.
+export function ClearUserProfile() {
+  return window['go']['main']['App']['ClearUserProfile']();
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go ResetUserProfileDimension.
+export function ResetUserProfileDimension(arg1) {
+  return window['go']['main']['App']['ResetUserProfileDimension'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go RemoveUserProfileValue.
+export function RemoveUserProfileValue(arg1, arg2) {
+  return window['go']['main']['App']['RemoveUserProfileValue'](arg1, arg2);
+}
+
+// MANUAL SYNC: mirrors guiapp/app_user_data.go SetUserProfileMode.
+export function SetUserProfileMode(arg1) {
+  return window['go']['main']['App']['SetUserProfileMode'](arg1);
 }

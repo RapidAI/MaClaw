@@ -24,6 +24,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/brand"
 	"github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/configfile"
+	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
@@ -70,7 +71,7 @@ const (
 	// maclawLLMProfileCloud names the 云端 Agent default-model row. Unlike the
 	// three execution profiles above it never materializes a request config —
 	// it only feeds the assignment surface and the cloud default resolver.
-	maclawLLMProfileCloud    = "cloud"
+	maclawLLMProfileCloud = "cloud"
 	// The per-kind cloud rows after the 会话/编程 split. Like the single row
 	// they only feed the assignment surface and the cloud default resolver.
 	maclawLLMProfileCloudChat            = "cloud_chat"
@@ -146,11 +147,13 @@ type MaclawLLMProfilePanelState struct {
 	CloudChat            MaclawLLMProfileEffectiveSummary `json:"cloud_chat"`
 	CloudCoding          MaclawLLMProfileEffectiveSummary `json:"cloud_coding"`
 	CloudCodingImplement MaclawLLMProfileEffectiveSummary `json:"cloud_coding_implement"`
-	Foreground  MaclawLLMRoleSummary             `json:"foreground"`
-	Background  MaclawLLMRoleSummary             `json:"background"`
-	ComputerUse MaclawLLMRoleSummary             `json:"computer_use"`
-	Grounder    MaclawLLMRoleSummary             `json:"grounder"`
-	Revision    string                           `json:"revision"`
+	Foreground           MaclawLLMRoleSummary             `json:"foreground"`
+	Background           MaclawLLMRoleSummary             `json:"background"`
+	ComputerUse          MaclawLLMRoleSummary             `json:"computer_use"`
+	Grounder             MaclawLLMRoleSummary             `json:"grounder"`
+	// Decision is the model that decides what a message means.
+	Decision MaclawLLMRoleSummary `json:"decision"`
+	Revision string               `json:"revision"`
 }
 
 // MaclawLLMProfileProbeResult is the non-sensitive result of testing a
@@ -309,6 +312,9 @@ func normalizeMaclawLLMProviders(providers []corelib.MaclawLLMProvider) []coreli
 		}
 		if profile, ok := minimaxcode.ProfileByName(provider.Name); ok {
 			provider = normalizeMiniMaxCodeProvider(provider, minimaxCodeProvider(profile))
+		}
+		if cursorcode.IsProviderName(provider.Name) {
+			provider = normalizeCursorProvider(provider, cursorProvider())
 		}
 		if corelib.MaclawLLMProviderNameEqual(provider.Name, configfile.ExternalAgentProviderOpenCode) {
 			provider = normalizeOpenCodeProvider(provider, openCodeDefaults)
@@ -924,6 +930,41 @@ func normalizeMiniMaxCodeProvider(provider, defaults corelib.MaclawLLMProvider) 
 	return provider
 }
 
+// cursorProvider is the built-in Cursor account login. The row is OAuth-only.
+// api2.cursor.sh is the login host, not an OpenAI chat base.
+func cursorProvider() corelib.MaclawLLMProvider {
+	return corelib.MaclawLLMProvider{
+		Name:          cursorcode.Name,
+		URL:           cursorcode.APIBase,
+		Model:         cursorcode.DefaultModel,
+		Models:        cursorcode.Models(),
+		Protocol:      cursorcode.Protocol,
+		AuthType:      "oauth",
+		ContextLength: cursorcode.ContextLength,
+		TimeoutSec:    corelib.DefaultLLMTimeoutSec,
+	}
+}
+
+// normalizeCursorProvider keeps the Cursor row on its account login.
+// An explicit model stays; a copied agent identity does not.
+func normalizeCursorProvider(provider, defaults corelib.MaclawLLMProvider) corelib.MaclawLLMProvider {
+	provider.URL = defaults.URL
+	provider.AuthType = defaults.AuthType
+	provider.Protocol = defaults.Protocol
+	provider.WireAPI = ""
+	provider.AgentType = ""
+	if strings.TrimSpace(provider.Model) == "" {
+		provider.Model = defaults.Model
+	}
+	if provider.ContextLength <= 0 {
+		provider.ContextLength = defaults.ContextLength
+	}
+	if len(provider.Models) == 0 {
+		provider.Models = append([]string(nil), defaults.Models...)
+	}
+	return provider
+}
+
 func minimaxCodeProvider(profile minimaxcode.Profile) corelib.MaclawLLMProvider {
 	return corelib.MaclawLLMProvider{
 		Name:          profile.Name,
@@ -1078,6 +1119,7 @@ func defaultMaclawLLMProviders() []corelib.MaclawLLMProvider {
 		{Name: "OpenAI", URL: "https://chatgpt.com/backend-api/codex", Model: oauth.CodexSubscriptionDefaultModel, AuthType: "oauth", ContextLength: 110000, TimeoutSec: corelib.DefaultLLMTimeoutSec, WireAPI: "responses-ws"},
 		{Name: "Anthropic", URL: "https://api.anthropic.com", Model: "claude-sonnet-4-5-20250514", AuthType: "oauth", Protocol: "anthropic", ContextLength: 200000, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 		{Name: "GitHub Copilot", URL: "https://api.githubcopilot.com", Model: "claude-sonnet-4", AuthType: "oauth", ContextLength: 200000, TimeoutSec: corelib.DefaultLLMTimeoutSec},
+		cursorProvider(),
 		{Name: "DeepSeek", URL: "https://api.deepseek.com/v1", Model: "deepseek-v4-flash", ContextLength: 400000, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 		// Mistral AI's La Plateforme API key. Hosted chat models: large/medium/
 		// small plus the codestral coding checkpoint. Reasoning spells as
@@ -1126,6 +1168,24 @@ func defaultMaclawLLMProviders() []corelib.MaclawLLMProvider {
 }
 
 // GetMaclawLLMProviders returns the provider list and current selection.
+// localMaclawLLMProviders is the saved provider list without a Hub status
+// refresh. The cloud token loops call it every two minutes only to see
+// whether a Kimi or MiniMax login exists.
+func (a *App) localMaclawLLMProviders() []corelib.MaclawLLMProvider {
+	if a == nil {
+		return nil
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil || len(cfg.MaclawLLMProviders) == 0 {
+		return nil
+	}
+	providers := normalizeMaclawLLMProviders(append([]corelib.MaclawLLMProvider(nil), cfg.MaclawLLMProviders...))
+	if len(providers) == 0 {
+		return nil
+	}
+	return providers
+}
+
 func (a *App) GetMaclawLLMProviders() struct {
 	Providers []corelib.MaclawLLMProvider `json:"providers"`
 	Current   string                      `json:"current"`
@@ -1475,7 +1535,7 @@ func (a *App) saveMaclawLLMProviders(providers []corelib.MaclawLLMProvider, curr
 			if haveHubStatus {
 				return fmt.Errorf("%s", hubLLMServiceMissingProviderMessage(hubStatus))
 			}
-			return fmt.Errorf("MaClaw 官方服务商暂不可用：请刷新 Hub 服务状态后重试")
+			return fmt.Errorf("Hub 服务暂不可用：请刷新 Hub 服务状态后重试")
 		}
 	}
 	providers = ensureMaclawLLMProviderIDs(providers, cfg.MaclawLLMProviders)
@@ -2429,6 +2489,7 @@ func validateMaclawLLMProfiles(profiles corelib.MaclawLLMProfiles, providers []c
 		{"background", profiles.Background},
 		{"computer use", profiles.ComputerUse},
 		{"grounder", profiles.Grounder},
+		{"decision", profiles.Decision},
 	} {
 		if err := validateMaclawLLMRoleAssignment(role.name, role.assignment, providers); err != nil {
 			return err
@@ -2550,6 +2611,7 @@ func validateMaclawLLMProfileAssignments(profiles, previous corelib.MaclawLLMPro
 		{"background", profiles.Background, previous.Background.ProviderID},
 		{"computer use", profiles.ComputerUse, previous.ComputerUse.ProviderID},
 		{"grounder", profiles.Grounder, previous.Grounder.ProviderID},
+		{"decision", profiles.Decision, previous.Decision.ProviderID},
 	} {
 		if role.assignment.InheritsHub() || strings.TrimSpace(role.assignment.ProviderID) == "" {
 			continue
@@ -2608,6 +2670,7 @@ func remapLegacyProfileProviderIDs(profiles *corelib.MaclawLLMProfiles, before, 
 	}
 	for _, role := range []*corelib.MaclawLLMRoleAssignment{
 		&profiles.Foreground, &profiles.Background, &profiles.ComputerUse, &profiles.Grounder,
+		&profiles.Decision,
 	} {
 		if mapped := durableByLegacyID[strings.TrimSpace(role.ProviderID)]; mapped != "" {
 			role.ProviderID = mapped
@@ -2956,6 +3019,10 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 	state.Background = a.maclawLLMRoleSummary(maclawLLMRoleBackground, profiles.Background, cfg, loaded.Providers, loaded.Current)
 	state.ComputerUse = a.maclawLLMRoleSummary(maclawLLMRoleComputerUse, profiles.ComputerUse, cfg, loaded.Providers, loaded.Current)
 	state.Grounder = a.maclawLLMGrounderSummary(cfg, *profiles, loaded.Providers, loaded.Current)
+	// The decision row is read back like every other role. Leaving it
+	// empty made the settings panel show no decision model even when the
+	// owner had pinned one (review 2026-12-13).
+	state.Decision = a.maclawLLMRoleSummary(maclawLLMRoleDecision, profiles.Decision, cfg, loaded.Providers, loaded.Current)
 	return state, nil
 }
 
@@ -3106,6 +3173,7 @@ func rewriteQoderAssignedModels(providers []corelib.MaclawLLMProvider, profiles 
 	rewriteRole(&profiles.Background)
 	rewriteRole(&profiles.ComputerUse)
 	rewriteRole(&profiles.Grounder)
+	rewriteRole(&profiles.Decision)
 }
 
 func mergeProviderModelCatalog(provider *corelib.MaclawLLMProvider, extra ...string) {
@@ -4405,7 +4473,14 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				}
 				updated := oauth.ApplyTokenResult(p, result)
 				data.Providers[i] = updated
-				return a.SaveMaclawLLMProviders(data.Providers, data.Current)
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				// Legacy path (no credential store): the rotated grant still
+				// has to reach the MBot model settings; the delivery loop
+				// dedupes by signature.
+				a.kickDesktopBotOAuthSync()
+				return nil
 			}
 			cfg := oauth.DefaultConfig()
 			saveFn := func(up corelib.MaclawLLMProvider) error {
@@ -4425,6 +4500,7 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				return err
 			}
 			data.Providers[i] = updated
+			a.kickDesktopBotOAuthSync()
 			break
 		}
 	}
@@ -4475,6 +4551,12 @@ func (a *App) TestMaclawLLM(llm corelib.MaclawLLMConfig) (corelib.MaclawLLMTestR
 	llm.Model = model
 	llm = applyOpenCodeResponsesWire(llm)
 	llm.Protocol = protocol
+	if cursorcode.Matches(llm.ProviderName, url) {
+		// The access token is a Cursor account JWT. This host does not speak
+		// OpenAI chat, so a generic probe would report a false failure of the
+		// login itself. The login is already stored; the probe stays unverified.
+		return corelib.MaclawLLMTestResult{}, fmt.Errorf("Cursor 登录已保存。这里的连通检测还不能代替 Cursor 自己的对话接口")
+	}
 	// The settings dialog waits on both checks. Run the image probe beside
 	// the text probe, and drop it if the text probe fails.
 	visionCtx, stopVision := context.WithCancel(context.Background())
@@ -5351,6 +5433,9 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 	}
 	if lobsterai.IsProviderName(llmCfg.ProviderName) || lobsterai.IsAPIBase(llmCfg.URL) {
 		return pingLobsterAI(llmCfg, authenticationFailuresAreOffline)
+	}
+	if cursorcode.Matches(llmCfg.ProviderName, baseURL) {
+		return MaclawLLMStatus{Online: false, Configured: true, Error: llm.CursorChatUnsupportedMessage}
 	}
 
 	probeBaseURL := normalizeOpenAIProbeBaseURL(baseURL, ua)
@@ -7959,6 +8044,14 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 	// Qoder serves its catalog on the site inference host only; there is no
 	// OpenAI-style /models endpoint to probe. Both editions share the chat
 	// URL, so fetchQoderCatalogModels resolves the edition from credentials.
+	if cursorcode.Matches(providerName, baseURL) {
+		items := make([]ProviderModelItem, 0, len(cursorcode.Models()))
+		for _, id := range cursorcode.Models() {
+			items = append(items, ProviderModelItem{ID: id, Name: id})
+		}
+		return items, nil
+	}
+
 	if qoder.IsChatBaseURL(baseURL) {
 		return a.fetchQoderCatalogModels(providerName)
 	}

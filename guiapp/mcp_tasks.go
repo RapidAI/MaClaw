@@ -149,6 +149,10 @@ type mcpTaskView struct {
 	// directory, which is not always the task record path. Publish copies it
 	// to WorkingDir. The unexported field stays the scope-match key.
 	workspace string `json:"-"`
+	// remoteReady marks a remote coding task whose SSH connection was already
+	// verified against the remote host. It is never serialized: the flag only
+	// says the readiness gate already ran for this dispatch.
+	remoteReady bool `json:"-"`
 	// cloudPlan is the parked cloud plan from the watch workbench
 	// (execution_plan plus the requirement restatement). The confirmation
 	// id plan-approval;<task> names the task, and a cloud read often has
@@ -602,6 +606,22 @@ func (a *App) mcpCreateRemoteTask(ctx context.Context, args mcpCreateArgs, promp
 		view.EndReason = mcpStatusFailed
 		view.EndDetail = warning
 		return view, nil
+	}
+	// The first command must not leave before the remote connection is
+	// usable. A task created while the SSH session is still coming up used
+	// to die on its very first turn with "SSH 会话还没有连上", and the MCP
+	// caller has no connection panel to click. The task record stays, so a
+	// caller that fixes the connection can retry with the same request id.
+	if strings.TrimSpace(prompt) != "" {
+		if err := a.ensureRemoteCodingReady(created.ProjectPath, remote, remoteCodingReadyTimeout); err != nil {
+			log.Printf("[mcp-task] remote coding task not ready project=%s host=%s err=%v", created.ProjectPath, remote.Host, err)
+			view.Status = mcpStatusFailed
+			view.Error = err.Error()
+			view.EndReason = mcpStatusFailed
+			view.EndDetail = err.Error() + "。任务的第一轮没有发出，任务记录已保留，改好凭据后可以用同一个 client_request_id 重试。"
+			return view, nil
+		}
+		view.remoteReady = true
 	}
 	a.mcpRememberResolvedModels(created.ProjectPath, providerName, model, codingName, codingModel)
 	a.recordMCPAccess(ctx, "create_task", view.Name, created.ProjectPath)
@@ -2152,6 +2172,23 @@ func (a *App) mcpStartPrompt(parent context.Context, view mcpTaskView, prompt st
 	path := normalizeProjectSessionPath(view.ProjectPath)
 	if path == "" {
 		return mcpTaskView{}, errors.New("没有创建任务")
+	}
+	// A remote programming task only sends its command on a live connection.
+	// The create path verified the connection with the credentials it held;
+	// every later command re-checks it, because the session can die while
+	// the task waits for the next instruction. A local command (stop, clear,
+	// help) never touches the remote host and must stay sendable: a task
+	// whose SSH session died still has to be stoppable.
+	if mcpTaskIsRemoteCoding(view) && !view.remoteReady && mcpCommandNeedsRemoteConnection(prompt) {
+		if err := a.ensureRemoteCodingReady(path, nil, remoteCodingReadyTimeout); err != nil {
+			log.Printf("[mcp-task] remote coding command refused project=%s err=%v", path, err)
+			failed := view
+			failed.Status = mcpStatusFailed
+			failed.Error = err.Error()
+			failed.EndReason = mcpStatusFailed
+			failed.EndDetail = err.Error() + "。这条指令没有发出，任务记录已保留。"
+			return failed, nil
+		}
 	}
 	userID := desktopAIAssistantUserIDForProjectPath(path)
 	if userID == "" || userID == desktopUserID {
@@ -4559,6 +4596,35 @@ func mcpSealRemoteWorkspace(view mcpTaskView) mcpTaskView {
 		view.WorkingDir = dir
 	}
 	return view
+}
+
+// mcpTaskIsRemoteCoding reports whether the task runs on a remote host over
+// SSH. The mode is the primary signal; the host field covers a view that was
+// rebuilt from the task tags.
+func mcpTaskIsRemoteCoding(view mcpTaskView) bool {
+	return strings.TrimSpace(view.Mode) == taskRemoteCodingDevTag ||
+		strings.TrimSpace(view.RemoteHost) != ""
+}
+
+// mcpCommandNeedsRemoteConnection reports whether a command can start work on
+// the remote host. The local commands are answered by this computer (stop,
+// clear, help, the passthrough executors), so a connection check must never
+// stand between the caller and them.
+func mcpCommandNeedsRemoteConnection(command string) bool {
+	trimmed := normalizeImmediateCommandText(command)
+	if trimmed == "" {
+		return true
+	}
+	if isPassthroughSlashText(trimmed) {
+		return false
+	}
+	switch classifyImmediateIMCommand(trimmed) {
+	case imCommandReset, imCommandExit, imCommandCancel, imCommandHelp,
+		imCommandSessions, imCommandMemory, imCommandCompress,
+		imCommandSkill, imCommandMCP, imCommandPlugin, imCommandInstall:
+		return false
+	}
+	return true
 }
 
 func mcpViewWithTaskTags(view mcpTaskView, tags []string) mcpTaskView {

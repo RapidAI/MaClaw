@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // ProfileConsolidator manages the TiMem L5 incremental persona profile.
@@ -51,6 +53,9 @@ func (pc *ProfileConsolidator) Consolidate(ctx context.Context) (*ConsolidationR
 // ConsolidateForOwner runs one owner-scoped L5 profile consolidation cycle.
 // Empty ownerID is single-user/shared mode.
 func (pc *ProfileConsolidator) ConsolidateForOwner(ctx context.Context, ownerID string) (*ConsolidationResult, error) {
+	if user.ResolveProfileMode() == user.ProfileModeOff {
+		return &ConsolidationResult{Level: LevelProfile}, nil
+	}
 	pc.mu.RLock()
 	llm := pc.llm
 	lastRun := pc.lastRun[ownerID]

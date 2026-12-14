@@ -13,12 +13,16 @@ import {
     type DesktopProxyModeState,
 } from './BotNetworkSettingsDialog';
 
-const { saveProfiles } = vi.hoisted(() => ({ saveProfiles: vi.fn(async (..._args: unknown[]) => undefined) }));
+const { saveProfiles, probeProviderModel } = vi.hoisted(() => ({
+    saveProfiles: vi.fn(async (..._args: unknown[]) => undefined),
+    probeProviderModel: vi.fn(async (..._args: unknown[]) => ({ message: 'pong' })),
+}));
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
     // Never settles: the cached provider list is what these tests read, and a
     // late answer would land after the test has already asserted.
     FetchProviderModels: () => new Promise(() => { /* pending */ }),
+    ProbeMaclawLLMProviderModel: (...args: unknown[]) => probeProviderModel(...args),
     GetMaclawLLMProfilePanelState: () => Promise.resolve({
         providers: [{ id: 'hub', name: 'MaClaw Official', model: 'auto', models: ['auto'], is_hub_service: true, connection_test_passed: true }],
         profiles: {
@@ -62,6 +66,9 @@ const llmLabels = {
     modelEmpty: '这个服务商暂时没有可选模型。',
     noProviders: '这台电脑上没有可用的服务商。',
     roleSaveHint: '有些角色还只在这台电脑上。保存一次后才会交给 Bot。',
+    test: '测试',
+    testing: '测试中…',
+    testOk: '可用，模型已回复。',
     save: '保存',
     cancel: '取消',
     close: '关闭',
@@ -179,7 +186,11 @@ describe('Bot settings tabs', () => {
 });
 
 describe('Bot model settings dialog', () => {
-    beforeEach(() => { saveProfiles.mockClear(); });
+    beforeEach(() => {
+        saveProfiles.mockClear();
+        probeProviderModel.mockClear();
+        probeProviderModel.mockResolvedValue({ message: 'pong' });
+    });
 
     function renderDialog(overrides: Partial<Parameters<typeof BotLLMSettingsDialog>[0]> = {}) {
         const onSubmit = vi.fn();
@@ -277,6 +288,34 @@ describe('Bot model settings dialog', () => {
         expect(saveProfiles).not.toHaveBeenCalled();
     });
 
+    // The decision row follows the foreground model until the owner picks one.
+    // Picking a model has to end that inheritance, or the choice was thrown
+    // away on save and the row still claimed to be pinned (review 2026-12-13).
+    it('keeps a model the owner picked for the decision row', () => {
+        const { onSubmit } = renderDialog({
+            initialMode: 'custom',
+            initialName: 'DeepSeek',
+            initialModel: 'deepseek-flash',
+            initialRoles: {
+                foreground: { name: 'DeepSeek', model: 'deepseek-flash' },
+                background: { name: 'DeepSeek', model: 'deepseek-flash' },
+                computer_use: { name: 'DeepSeek', model: 'deepseek-flash' },
+                grounder: { unused: true },
+            },
+        });
+        // The row says what it runs while it still follows the foreground.
+        expect(screen.getByTestId('bot-role-decision-inherit')).toBeTruthy();
+        fireEvent.change(screen.getByTestId('bot-role-decision-model'), { target: { value: 'deepseek-chat' } });
+        expect(screen.queryByTestId('bot-role-decision-inherit')).toBeNull();
+        fireEvent.click(screen.getByTestId('bot-llm-save'));
+        expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+            mode: 'custom',
+            roles: expect.objectContaining({
+                decision: expect.objectContaining({ name: 'DeepSeek', model: 'deepseek-chat' }),
+            }),
+        }));
+    });
+
     it('groups the role rows under the custom card', () => {
         renderDialog({ initialMode: 'custom', initialName: 'DeepSeek', initialModel: 'deepseek-chat' });
         const customCard = screen.getByTestId('bot-llm-mode-custom').closest('.bot-llm-dialog__option') as HTMLElement;
@@ -348,6 +387,32 @@ describe('Bot model settings dialog', () => {
         expect(button.closest('.bot-llm-dialog__section')?.textContent).toContain(llmLabels.title);
         fireEvent.click(button);
         expect(onAddProvider).toHaveBeenCalledTimes(1);
+    });
+
+    // The test button probes the selected provider+model through the backend
+    // (which refreshes a managed OAuth login first) without saving anything.
+    it('tests the selected role model and reports success', async () => {
+        renderDialog({ initialMode: 'custom', initialName: 'DeepSeek', initialModel: 'deepseek-chat' });
+        const button = screen.getByTestId('bot-role-foreground-test') as HTMLButtonElement;
+        fireEvent.click(button);
+        expect(button.textContent).toBe(llmLabels.testing);
+        expect(await screen.findByTestId('bot-role-foreground-test-result')).toHaveProperty('textContent', llmLabels.testOk);
+        expect(probeProviderModel).toHaveBeenCalledWith('DeepSeek', 'deepseek-chat');
+    });
+
+    it('reports a failed probe with the backend reason', async () => {
+        probeProviderModel.mockRejectedValueOnce(new Error('401 invalid key'));
+        renderDialog({ initialMode: 'custom', initialName: 'DeepSeek', initialModel: 'deepseek-chat' });
+        fireEvent.click(screen.getByTestId('bot-role-foreground-test'));
+        const result = await screen.findByTestId('bot-role-foreground-test-result');
+        expect(result.getAttribute('data-state')).toBe('error');
+        expect(result.textContent).toContain('401');
+    });
+
+    it('offers no test on official rows', () => {
+        renderDialog({ localDesktop: true });
+        expect(screen.queryByTestId('bot-local-role-foreground-test')).toBeNull();
+        expect(screen.queryByTestId('bot-local-role-foreground-test-result')).toBeNull();
     });
 });
 

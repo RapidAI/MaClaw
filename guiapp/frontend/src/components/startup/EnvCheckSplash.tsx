@@ -42,7 +42,6 @@ export function localizedEnvStatus(logs: string[], t: (key: string) => string): 
         phase(/\[3\/4\] checking git/, 'envCheckPhaseGit') ??
         phase(/\[4\/4\] checking python/, 'envCheckPhasePython') ??
         phase(/base environment check complete|环境检查完成|環境檢查完成/, 'envCheckPhaseBaseDone') ??
-        phase(/background tool check\/update complete/, 'envCheckPhaseToolsDone') ??
         phase(/skipping base environment check/, 'envCheckPhaseVerified') ??
         phase(/\binstalling\b|\bdownloading\b/, 'envCheckPhaseInstalling') ??
         last

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -349,4 +350,48 @@ func TestPauseRunningTaskCancelsAndKeepsTaskPaused(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("cancelled run did not persist completion state")
+}
+
+func TestCountMatchingReadsRowsInPlace(t *testing.T) {
+	manager, err := NewManager(filepath.Join(t.TempDir(), "scheduled_tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Stop)
+	if _, err := manager.Add(ScheduledTask{
+		Name: "drink", Action: strings.Repeat("prompt", 200), Hour: 9, Minute: 0, DayOfWeek: -1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Add(ScheduledTask{
+		Name: "hold", Action: "wait", Status: "paused", Hour: 9, Minute: 0, DayOfWeek: -1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	expired, err := manager.Add(ScheduledTask{
+		Name: "old", Action: "done", Hour: 9, Minute: 0, DayOfWeek: -1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager.mu.Lock()
+	for i := range manager.tasks {
+		if manager.tasks[i].ID == expired {
+			manager.tasks[i].Status = "expired"
+		}
+	}
+	manager.mu.Unlock()
+	got := manager.CountMatching(func(task *ScheduledTask) bool {
+		return task != nil && !strings.EqualFold(strings.TrimSpace(task.Status), "expired")
+	})
+	if got != 2 {
+		t.Fatalf("count = %d, want 2", got)
+	}
+	if manager.CountMatching(nil) != 0 {
+		t.Fatal("nil predicate counted rows")
+	}
+	var none *Manager
+	if none.CountMatching(func(*ScheduledTask) bool { return true }) != 0 {
+		t.Fatal("nil manager counted rows")
+	}
 }

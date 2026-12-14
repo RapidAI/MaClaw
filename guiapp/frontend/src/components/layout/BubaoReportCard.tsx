@@ -116,7 +116,7 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                 </div>
             ) : null}
             {attachments.length > 0 ? (
-                <div className="mc-task-artifacts" data-testid="bubao-report-artifacts">
+                <div className="mc-task-artifacts bubao-report-artifacts" data-testid="bubao-report-artifacts">
                     <div className="mc-task-artifacts__head">
                         <span className="mc-task-artifacts__glyph" aria-hidden="true">◈</span>
                         <span className="mc-task-artifacts__label">{localizeText(lang, "Artifacts", "产出物", "產出物")}</span>

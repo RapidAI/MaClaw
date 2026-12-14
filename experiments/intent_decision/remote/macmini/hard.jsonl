@@ -1,0 +1,20 @@
+{"id": "hard-smalltalk-000", "text": "哈哈那就这样吧", "label": "smalltalk", "lang": "zh"}
+{"id": "hard-smalltalk-001", "text": "你今天状态怎么样", "label": "smalltalk", "lang": "zh"}
+{"id": "hard-smalltalk-002", "text": "先聊两句，不干活", "label": "smalltalk", "lang": "zh"}
+{"id": "hard-smalltalk-003", "text": "Thanks, that's all", "label": "smalltalk", "lang": "en"}
+{"id": "hard-task-000", "text": "帮我在 Mac mini 上只训练分类头，Qwen 0.6B 嵌入不许动", "label": "task", "lang": "zh"}
+{"id": "hard-task-001", "text": "新建任务：给布宝工作台做意图识别", "label": "task", "lang": "zh"}
+{"id": "hard-task-002", "text": "请把这堆对话标成闲聊或任务", "label": "task", "lang": "zh"}
+{"id": "hard-task-003", "text": "Start a job to export last month's invoices", "label": "task", "lang": "en"}
+{"id": "hard-supplement-000", "text": "补充：评测要和关键词基线比，还要写可信度", "label": "supplement", "lang": "zh"}
+{"id": "hard-supplement-001", "text": "另外，弹窗允许是在 Windows 上点，不是在聊天里点", "label": "supplement", "lang": "zh"}
+{"id": "hard-supplement-002", "text": "再加一个约束，骨干参数校验和训练前后必须一致", "label": "supplement", "lang": "zh"}
+{"id": "hard-supplement-003", "text": "Also report per-class recall, not just accuracy", "label": "supplement", "lang": "en"}
+{"id": "hard-correction-000", "text": "更正：聊天里回 Allow 不算点了 Windows 上的允许", "label": "correction", "lang": "zh"}
+{"id": "hard-correction-001", "text": "不是要微调 Qwen，是分类头", "label": "correction", "lang": "zh"}
+{"id": "hard-correction-002", "text": "把目标从准确率改成宏平均 F1 至少 0.85", "label": "correction", "lang": "zh"}
+{"id": "hard-correction-003", "text": "Wrong machine, train on the Mac mini", "label": "correction", "lang": "en"}
+{"id": "hard-control-000", "text": "先别开新隧道，等我到电脑前", "label": "control", "lang": "zh"}
+{"id": "hard-control-001", "text": "训练跑完告诉我", "label": "control", "lang": "zh"}
+{"id": "hard-control-002", "text": "取消刚才那个导出", "label": "control", "lang": "zh"}
+{"id": "hard-control-003", "text": "Status?", "label": "control", "lang": "en"}

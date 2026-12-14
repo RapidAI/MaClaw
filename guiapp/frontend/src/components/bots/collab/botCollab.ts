@@ -411,6 +411,52 @@ export function applyBotStatusLine(prev: Record<string, RunScopedLine>, botId: s
     return applyRunScopedText(prev, botId, runId, line, (text, id, closed) => ({ text, runId: id, closed }));
 }
 
+/**
+ * applyBotProcessLines keeps one note list per run. Hub's poll returns a
+ * run's whole list every second, and two live runs on one bot publish in
+ * interleaved polls — a single per-bot slot flipped the chip between the
+ * two runs' logs. Each event now replaces only its own run's bucket; the
+ * row shows the union, and the idle drop clears the bot's whole entry.
+ */
+export interface BotProcessBucket { lines: string[]; at: number }
+
+/** A run's bucket stops refreshing when Hub's ~1s poll loop for it ends, so
+    a bucket quiet this long is a finished run's leftovers — hidden from the
+    union even while the bot stays busy with its next queued run (the idle
+    drop only fires once every turn of the bot has settled). */
+export const DESKTOP_PROCESS_FRESH_MS = 60000;
+
+export function applyBotProcessLines(
+    prev: Record<string, Record<string, BotProcessBucket>>,
+    botId: string,
+    runId: string,
+    lines: string[],
+    now = Date.now(),
+): Record<string, Record<string, BotProcessBucket>> {
+    if (!botId || !lines.length) return prev;
+    const next = lines.slice(-40);
+    const current = prev[botId];
+    const existing = current?.[runId];
+    if (existing && existing.lines.length === next.length && existing.lines.every((line, i) => line === next[i])) {
+        // Same list again: keep the heartbeat ticking so a live run's bucket
+        // stays fresh, without churning the lines array.
+        if (existing.at === now) return prev;
+        return { ...prev, [botId]: { ...current, [runId]: { lines: existing.lines, at: now } } };
+    }
+    return { ...prev, [botId]: { ...current, [runId]: { lines: next, at: now } } };
+}
+
+/** The union of a bot's fresh per-run note lists, in first-seen run order. */
+export function desktopBotProcessLinesOf(perRun: Record<string, BotProcessBucket> | undefined, now = Date.now(), freshMs = DESKTOP_PROCESS_FRESH_MS): string[] {
+    if (!perRun) return [];
+    const out: string[] = [];
+    for (const bucket of Object.values(perRun)) {
+        if (now - bucket.at > freshMs) continue;
+        out.push(...bucket.lines);
+    }
+    return out;
+}
+
 /** A wake label older than this is stale: the row falls back. */
 export const DESKTOP_WAKE_LABEL_MAX_MS = 120000;
 

@@ -21,14 +21,41 @@ func TestProfileDiagnosticStateIsResetWhenTheDataDirChanges(t *testing.T) {
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.Dimensions = 3
 		state.Expired = 1
-		state.ProfileExists = true
+		state.SetProfileLocal(user.DesktopOwnerID, true)
 		state.LastSyncAt = time.Now()
 	})
 
 	app.resetPathBoundStateForDataDirChange()
 
 	state := user.CurrentSyncState()
-	if state.Dimensions != 0 || state.Expired != 0 || state.ProfileExists {
+	if state.Dimensions != 0 || state.Expired != 0 || state.ProfileExistsFor(user.DesktopOwnerID) {
 		t.Fatalf("the diagnostic state survived the data dir change: %+v", state)
+	}
+}
+
+func TestSyncProfileStateClearsDesktopCountsWhenStoreDisappears(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+	user.ResetSyncState()
+	t.Cleanup(func() { user.ResetSyncState() })
+
+	user.UpdateSyncState(func(state *user.SyncState) {
+		state.Dimensions = 4
+		state.Expired = 2
+		state.DimensionNames = []string{user.DimensionPreferredLanguages, user.DimensionToolPreferences}
+		state.SetProfileLocal(user.DesktopOwnerID, true)
+	})
+
+	// 本机尚未建立桌面画像存储：syncProfileState 必须把维度计数和名称一并清零，
+	// 不能留下「画像存在=否; dimensions=4」的自相矛盾诊断状态。
+	app.syncProfileState(user.DesktopOwnerID)
+
+	state := user.CurrentSyncState()
+	if state.ProfileExistsFor(user.DesktopOwnerID) {
+		t.Fatalf("expected desktop profile existence to reset, got %+v", state)
+	}
+	if state.Dimensions != 0 || state.Expired != 0 || len(state.DimensionNames) != 0 {
+		t.Fatalf("stale desktop counts survived syncProfileState: dims=%d expired=%d names=%v",
+			state.Dimensions, state.Expired, state.DimensionNames)
 	}
 }

@@ -1893,6 +1893,54 @@
     100% { background-position: 0% 0; }
 }
 
+/* Working-row process chip: a quiet count word that opens the run's note
+   log. It used to be a bare <details> whose first-line summary (96 runes)
+   rendered at default body size and wrapped into a paragraph, squeezing the
+   status line out of the row. The summary is the count — the latest note
+   already shows in the status line beside it. */
+.desktop-bot-chat__process-chip {
+    flex: 0 1 auto;
+    /* min-width 0 lets the open log wrap to the row width; overflow hidden
+       keeps the nowrap summary from bleeding into the gap when the row is
+       squeezed past the status line's give. */
+    min-width: 0;
+    overflow: hidden;
+    color: var(--theme-text-secondary, #546479);
+    font-size: 14px;
+    line-height: 22px;
+}
+
+.desktop-bot-chat__process-chip summary {
+    list-style: none;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* Both marker syntaxes: the standard ::marker and WebKit's fallback. */
+.desktop-bot-chat__process-chip summary::marker { content: none; }
+.desktop-bot-chat__process-chip summary::-webkit-details-marker { display: none; }
+
+.desktop-bot-chat__process-chip summary:hover,
+.desktop-bot-chat__process-chip[open] summary {
+    color: var(--theme-text-primary, #1f2933);
+}
+
+.desktop-bot-chat__process-chip-body {
+    margin: 6px 0 0;
+    padding: 8px 10px;
+    max-height: 220px;
+    overflow: auto;
+    border: 1px solid var(--border-color, rgba(127, 127, 127, 0.35));
+    border-radius: 8px;
+    background: var(--surface-muted, rgba(127, 127, 127, 0.06));
+    font-size: 12px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
 @media (prefers-reduced-motion: reduce) {
     .desktop-bot-chat__processing-mark::before,
     .desktop-bot-chat__processing-mark::after {
@@ -3376,7 +3424,10 @@
 
 .desktop-bot-panel__tabs {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    /* The tab count moves (a bot without a computer has no 电脑 tab), so the
+       columns follow the buttons instead of a fixed count. */
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     gap: 2px;
     padding: 3px;
     border-radius: 10px;
@@ -3413,6 +3464,7 @@
 .desktop-bot-panel__details,
 .desktop-bot-panel__schedules,
 .desktop-bot-panel__artifacts,
+.desktop-bot-panel__relay,
 .desktop-bot-panel__computer {
     display: flex;
     flex-direction: column;
@@ -3432,7 +3484,8 @@
 
 .desktop-bot-panel__details,
 .desktop-bot-panel__schedules,
-.desktop-bot-panel__artifacts {
+.desktop-bot-panel__artifacts,
+.desktop-bot-panel__relay {
     gap: 12px;
     padding-top: 4px;
 }
@@ -3500,6 +3553,36 @@
     color: var(--theme-text-secondary, #667085);
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+}
+
+/* 中继文件是四列：名称 / 方向 / 大小 / 时间。列宽跟着这一张表走，
+   产出物表的三列不受影响。 */
+.desktop-bot-relay th:nth-child(2),
+.desktop-bot-relay td:nth-child(2) {
+    width: 20%;
+}
+
+.desktop-bot-relay th:nth-child(3),
+.desktop-bot-relay td:nth-child(3) {
+    width: 22%;
+}
+
+.desktop-bot-relay th:nth-child(4),
+.desktop-bot-relay td:nth-child(4) {
+    width: 26%;
+}
+
+.desktop-bot-relay__hint {
+    margin: 0 2px;
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.desktop-bot-relay__note {
+    color: var(--theme-text-muted, #657384);
+    font-size: 12px;
+    line-height: 1.4;
 }
 
 .bot-file-artifact__error {
@@ -3797,6 +3880,98 @@
 .desktop-bot-task__answer:disabled {
     cursor: default;
     opacity: 0.5;
+}
+
+/* The pending confirmation lives under the task it belongs to: the question
+   the bot asked and the choices it offered. A person who missed the question
+   in the chat answers it here, and the block is gone once the answer is in. */
+.desktop-bot-task__confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 22%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 6%, transparent);
+}
+
+.desktop-bot-task__confirm-question {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--theme-text-primary, #101828);
+}
+
+.desktop-bot-task__confirm-options {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.desktop-bot-task__confirm-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 10px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--mc-accent, #2f6fbc) 26%, transparent);
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-primary, #101828);
+    font: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.12s ease;
+}
+
+.desktop-bot-task__confirm-option:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 12%, transparent);
+}
+
+.desktop-bot-task__confirm-option:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+.desktop-bot-task__confirm-option:focus-visible {
+    outline: 2px solid var(--mc-accent, #2f6fbc);
+    outline-offset: 1px;
+}
+
+.desktop-bot-task__confirm-key {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+    font-size: 11px;
+    font-weight: 700;
+}
+
+.desktop-bot-task__confirm-option--other {
+    justify-content: center;
+    color: var(--mc-accent, #2f6fbc);
+    font-weight: 600;
+}
+
+/* A question that takes more than one answer: the picked choices stay
+   marked until the person confirms the set. */
+.desktop-bot-task__confirm-option.is-selected {
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 45%, transparent);
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, transparent);
+}
+
+.desktop-bot-task__confirm-option--send {
+    justify-content: center;
+    color: var(--mc-accent, #2f6fbc);
+    font-weight: 600;
 }
 
 .desktop-bot-task .desktop-bot-schedule__when {
@@ -4115,12 +4290,35 @@
 
 .bot-knowledge__modes {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: 1fr;
     gap: 8px;
 }
 
+/* 知识页签双栏后模式卡竖排：卡片内容自己撑高（图标行 + 说明），
+   不再钉 72px 最小高；内边距收紧一档，卡与卡之间靠 8px 缝隙分开。 */
 .bot-knowledge__modes .bot-llm-dialog__option {
-    min-height: 72px;
+    min-height: 0;
+    padding: 10px 12px;
+}
+
+/* 卡内说明缩进到名称文字下（图标 14 + 缝 9 + 圆点 16 + 缝 9 = 48px 起），
+   与行内其他从属说明同一套从属语言。 */
+.bot-knowledge__modes .bot-llm-dialog__hint {
+    margin: 3px 0 0;
+    padding-left: 48px;
+    font-size: 12px;
+}
+
+/* 模式卡左侧的 14px 线性图标：默认次级灰，选中卡上跟主题色走。 */
+.bot-knowledge__mode-icon {
+    flex: 0 0 auto;
+    width: 14px;
+    height: 14px;
+    color: var(--theme-text-secondary, #475467);
+}
+
+.bot-knowledge__modes .bot-llm-dialog__option.is-selected .bot-knowledge__mode-icon {
+    color: var(--theme-primary, #2e75cb);
 }
 
 .bot-knowledge__pick {
@@ -4154,12 +4352,175 @@
 }
 
 .bot-knowledge__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     max-width: 100%;
-    padding: 3px 8px;
+    padding: 3px 4px 3px 8px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 8%, var(--theme-surface, #fff));
     color: var(--theme-text-secondary, #344054);
     font-size: 12px;
+    line-height: 1.4;
+}
+
+/* 知识页签是 720px 双栏（bot-llm-dialog--kb）：左栏「导入」，右栏「库里已有」。
+   列宽各占一半余量，窄视口下整行折回单列（flex-wrap），与 --cap 页签
+   「左轨道 + 右面板」同骨架但互不牵连。 */
+.bot-kb__layout {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 16px;
+    min-width: 0;
+}
+
+.bot-kb__import,
+.bot-kb__library {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+/* 选择区是虚线「投放台」：按钮和选中内容住在同一张淡底卡里，和纯表单
+   （文本模式的标题/正文输入）在视觉上分成两族。 */
+.bot-kb__zone {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    padding: 10px 12px;
+    border: 1px dashed color-mix(in srgb, var(--theme-text-muted, #667085) 30%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--theme-text-muted, #667085) 4%, transparent);
+}
+
+/* 文档模式选中的多份文件折行占满整行；文本模式的图片 chips 跟在按钮后。 */
+.bot-kb__zone-files {
+    flex: 1 0 100%;
+}
+
+/* chip 上的小移除钮：10px 线性叉，悬停浮出淡红底。 */
+.bot-knowledge__chip-x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-left: 2px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: none;
+    color: var(--theme-text-muted, #667085);
+    cursor: pointer;
+}
+
+.bot-knowledge__chip-x:hover {
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 12%, transparent);
+    color: var(--theme-danger, #d92d20);
+}
+
+/* 库列表行的动作是 ghost 文字钮：常态只有字色，悬停浮出淡红底——一列
+   行不再被 5+ 个描边小按钮钉满。两步确认的「确认移除」常态就带危险色。 */
+.bot-knowledge__row-btn {
+    flex: 0 0 auto;
+    padding: 3px 10px;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: none;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--theme-text-muted, #667085);
+    cursor: pointer;
+    transition: background var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
+}
+
+.bot-knowledge__row-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-danger, #d92d20) 8%, transparent);
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-knowledge__row-btn--danger {
+    color: var(--theme-danger, #d92d20);
+}
+
+.bot-knowledge__row-btn:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+
+/* 行悬停：发丝边框提亮一档，配合 ghost 钮的淡红底。 */
+.bot-knowledge__row:hover {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 22%, var(--theme-border-subtle, #dde9fa));
+}
+
+.bot-kb__import {
+    flex: 1 1 250px;
+}
+
+.bot-kb__library {
+    flex: 1 1 300px;
+}
+
+/* 两列并排时右栏以发丝线分界；折回单列时取消，避免整块行上挂左竖线。 */
+@media (min-width: 660px) {
+    .bot-kb__library {
+        padding-left: 14px;
+        border-left: 1px solid var(--theme-border-subtle, #dde9fa);
+    }
+}
+
+/* 总数 pill 与 bot-cap__tab-count 同一套 token 语言，住进「库里已有」标题里。 */
+.bot-kb__count {
+    display: inline-block;
+    margin-left: 8px;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-text-muted, #667085) 10%, transparent);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    line-height: 1.5;
+    text-align: center;
+    color: var(--theme-text-muted, #667085);
+}
+
+/* 行尾更新时间：比类型 pill 更轻一档，等宽数字对齐。 */
+.bot-knowledge__time {
+    flex: 0 0 auto;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--theme-text-muted, #667085);
+}
+
+/* 空库引导块：虚线描边卡片 + 居中图标与一句话，代替原来的一行灰字。 */
+.bot-kb__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    padding: 22px 16px;
+    border: 1px dashed color-mix(in srgb, var(--theme-text-muted, #667085) 28%, transparent);
+    border-radius: 10px;
+    text-align: center;
+}
+
+.bot-kb__empty svg {
+    color: var(--theme-text-muted, #667085);
+    opacity: 0.7;
+}
+
+.bot-kb__empty strong {
+    font-size: 13px;
+    color: var(--theme-text-secondary, #475467);
+}
+
+.bot-kb__empty p {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--theme-text-muted, #667085);
 }
 
 .bot-knowledge__list {
@@ -4169,7 +4530,8 @@
     margin: 0;
     padding: 0;
     list-style: none;
-    max-height: 280px;
+    /* 双栏后右栏有高度余量，列表上限放宽（单列旧版是 280px）。 */
+    max-height: 460px;
     overflow: auto;
 }
 
@@ -4204,10 +4566,18 @@
     font-size: 11px;
 }
 
+/* 导入主按钮占满左栏整行：它是一栏里唯一的主动作，通栏比右对齐短钮
+   更有「提交这一栏」的份量。 */
 .bot-knowledge__actions {
     display: flex;
-    justify-content: flex-end;
     gap: 8px;
+    margin-top: 2px;
+}
+
+.bot-knowledge__actions .btn-primary {
+    width: 100%;
+    min-height: 34px;
+    font-size: 0.85rem;
 }
 
 /* narrow-panel: overlay the chat, list stays */
@@ -5015,92 +5385,209 @@ html[data-bot-busy-motion='always'] .desktop-bot-panel__avatar.is-busy .bot-avat
     height: 100%;
 }
 
-/* Bot-to-bot traffic: one compact muted line, full text on click. */
+/* ── 协作动态（bot↔bot 往来卡片）──────────────────────────────────────
+   一张安静的卡片：1px 全边框 + 淡主题色底 + 12px 圆角，和聊天气泡同一套
+   词汇（不用左竖条、不用 emoji）。组头两行：徽标行（交换图标 + 标签 +
+   状态词 + 文件数 + 展开箭头）在上，最新一条摘要独占一行在下。状态色只
+   落在图标和状态词上（--feed-accent：完成=绿、求助=琥珀、出错=红、
+   交代/文件=主题蓝），卡片底色保持中性；颜色全部走 --theme-* 令牌，
+   深浅主题自动适配。展开的原文缩进对齐摘要，放进一个更浅的底槽。 */
 .desktop-bot-feed {
+    --feed-accent: var(--theme-text-secondary, #46586f);
     align-self: stretch;
     margin: 2px 0;
     font-size: 12px;
-    color: var(--text-muted, #6b7280);
-    border-left: 2px solid rgba(107, 114, 128, 0.35);
-    padding: 1px 8px;
-    background: transparent;
+    color: var(--theme-text-secondary, #46586f);
+}
+.desktop-bot-feed[data-kind='完成'] { --feed-accent: var(--theme-success, #11813a); }
+.desktop-bot-feed[data-kind='求助'] { --feed-accent: var(--theme-warning, #aa5d05); }
+.desktop-bot-feed[data-kind='出错'] { --feed-accent: var(--theme-danger, #dc1f25); }
+.desktop-bot-feed[data-kind='交代任务'],
+.desktop-bot-feed[data-kind='交来文件'] { --feed-accent: var(--theme-primary, #2e75cb); }
+/* 求助/出错压过 data-kind 的颜色（组卡的 data-kind 是最新一条，可能不是
+   告警那条）：组里有一件在求助，整张卡就得读作琥珀。data-alert 是最近一
+   条告警的状态词（状态词 pill 也说它）；最近一条告警是出错时整张卡转红。 */
+.desktop-bot-feed.is-alert { --feed-accent: var(--theme-warning, #aa5d05); }
+.desktop-bot-feed.is-alert[data-kind='出错'],
+.desktop-bot-feed.is-alert[data-alert='出错'] { --feed-accent: var(--theme-danger, #dc1f25); }
+/* 卡片壳只落在会话流里的顶层行；组内明细行是素行（不嵌套卡片）。 */
+.desktop-bot-chat__entry--feed > .desktop-bot-feed {
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 13%, var(--theme-border, #d5e0ef));
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 3%, var(--theme-surface, #fff));
+    box-shadow: 0 1px 2px rgba(30, 58, 95, 0.04);
+    padding: 3px 6px;
+}
+.desktop-bot-chat__entry--feed > .desktop-bot-feed.is-alert {
+    border-color: color-mix(in srgb, var(--feed-accent) 30%, var(--theme-border, #d5e0ef));
+    background: color-mix(in srgb, var(--feed-accent) 5%, var(--theme-surface, #fff));
 }
 .desktop-bot-feed__row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
+    padding: 4px 8px;
+    border-radius: 8px;
     cursor: pointer;
     list-style: none;
     white-space: nowrap;
     overflow: hidden;
+    transition: background 120ms ease;
 }
 .desktop-bot-feed__row::-webkit-details-marker { display: none; }
-.desktop-bot-feed__dir { flex: none; opacity: 0.85; }
+.desktop-bot-feed__row:hover { background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 5%, transparent); }
+.desktop-bot-feed__row:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 50%, transparent);
+    outline-offset: -2px;
+}
+.desktop-bot-feed__icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--feed-accent);
+}
+.desktop-bot-feed__dir { flex: none; font-weight: 500; color: var(--theme-text-primary, #24364e); }
+.desktop-bot-feed__dir-arrow { font-weight: 400; color: var(--theme-text-muted, #5b6b80); }
 .desktop-bot-feed__kind {
     flex: none;
-    padding: 0 6px;
-    border-radius: 8px;
-    background: rgba(107, 114, 128, 0.12);
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.6;
+    color: var(--feed-accent);
+    background: color-mix(in srgb, var(--feed-accent) 9%, transparent);
 }
-.desktop-bot-feed__summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.desktop-bot-feed__file {
-    flex: none;
-    max-width: 180px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    padding: 0 6px;
-    border: 1px solid rgba(107, 114, 128, 0.3);
-    border-radius: 8px;
-}
-button.desktop-bot-feed__file {
-    font: inherit;
-    color: inherit;
-    background: transparent;
-    cursor: pointer;
-}
-.desktop-bot-feed__file.is-openable:hover { border-color: rgba(37, 99, 235, 0.6); color: #1d4ed8; }
-.desktop-bot-feed__file.is-disabled { opacity: 0.55; cursor: not-allowed; border-style: dashed; }
-.desktop-bot-feed__file.is-error { border-color: #f59e0b; color: #b45309; max-width: none; }
-.desktop-bot-feed__file-error { margin-left: 4px; }
+.desktop-bot-feed__summary { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--theme-text-muted, #5b6b80); }
+.desktop-bot-feed__summary:empty { display: none; }
 .desktop-bot-feed__full {
-    margin: 4px 0 2px;
+    margin: 2px 10px 4px 29px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--theme-text-muted, #5b6b80) 6%, transparent);
     white-space: pre-wrap;
     word-break: break-word;
     font-size: 12px;
+    line-height: 1.6;
+    color: var(--theme-text-secondary, #46586f);
 }
-.desktop-bot-feed.is-alert {
-    color: #b45309;
-    border-left-color: #f59e0b;
-    background: rgba(245, 158, 11, 0.08);
-    font-weight: 600;
+.desktop-bot-feed.is-alert .desktop-bot-feed__dir { font-weight: 600; }
+.desktop-bot-feed.is-alert .desktop-bot-feed__summary { color: var(--theme-text-secondary, #46586f); }
+.desktop-bot-feed__file {
+    /* 文件 chip 是动作不是状态：永远主题蓝（可点的语言），出错时转琥珀。
+       不吃行状态的 --feed-accent —— 绿色「完成」行上的下载 chip 该是蓝的。 */
+    --feed-accent: var(--theme-primary, #2e75cb);
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    max-width: 180px;
+    padding: 1.5px 8px;
+    border: 1px solid color-mix(in srgb, var(--feed-accent) 26%, transparent);
+    border-radius: 999px;
+    color: var(--feed-accent);
+    background: transparent;
+    font: inherit;
 }
-.desktop-bot-feed.is-alert[data-kind='出错'] {
-    color: #b91c1c;
-    border-left-color: #ef4444;
-    background: rgba(239, 68, 68, 0.08);
+.desktop-bot-feed__file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.desktop-bot-feed__file-icon { flex: none; width: 11px; height: 11px; }
+button.desktop-bot-feed__file { cursor: pointer; }
+.desktop-bot-feed__file.is-openable:hover {
+    border-color: var(--feed-accent);
+    background: color-mix(in srgb, var(--feed-accent) 8%, transparent);
 }
+.desktop-bot-feed__file.is-disabled { opacity: 0.55; cursor: not-allowed; border-style: dashed; }
+.desktop-bot-feed__file.is-error { --feed-accent: var(--theme-warning, #aa5d05); max-width: none; }
+.desktop-bot-feed__file-error { flex: none; margin-left: 4px; }
 
-.desktop-bot-feed-group {
-    border-left-color: rgba(59, 130, 246, 0.35);
-    background: rgba(59, 130, 246, 0.045);
+/* 组卡：徽标行 + 摘要行两段式头部，展开后是素行明细。 */
+.desktop-bot-feed-group__row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
 }
+.desktop-bot-feed-group__meta {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+}
+.desktop-bot-feed__badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 7px;
+    color: var(--feed-accent);
+    background: color-mix(in srgb, var(--feed-accent) 10%, transparent);
+}
+.desktop-bot-feed__badge svg { width: 12px; height: 12px; }
 .desktop-bot-feed-group__label {
     flex: none;
     font-weight: 600;
-    color: var(--text-normal, #374151);
+    color: var(--theme-text-primary, #24364e);
+}
+.desktop-bot-feed-group__spring { flex: 1 1 auto; min-width: 0; }
+.desktop-bot-feed__chevron {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--theme-text-muted, #5b6b80);
+    transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.desktop-bot-feed[open] > .desktop-bot-feed__row .desktop-bot-feed__chevron { transform: rotate(90deg); }
+/* 摘要行的缩进对齐徽标行里的标签文字：卡片内边距 6 + 行内边距 8 + 徽标 20 +
+   间距 7 = 41，行内容自身从 14 起，这里补 27px。 */
+.desktop-bot-feed-group__summary {
+    display: block;
+    margin: 1px 0 3px 27px;
+    white-space: nowrap;
 }
 .desktop-bot-feed-group__files {
     flex: none;
-    opacity: 0.82;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1.5px 7px;
+    border: 1px solid color-mix(in srgb, var(--feed-accent) 28%, transparent);
+    border-radius: 999px;
+    font-weight: 500;
+    color: var(--feed-accent);
 }
+.desktop-bot-feed-group__files svg { width: 10px; height: 10px; }
 .desktop-bot-feed-group__items {
-    margin: 3px 0 2px 18px;
-    border-top: 1px solid rgba(107, 114, 128, 0.14);
-    padding-top: 2px;
+    margin: 0;
+    border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+    padding: 2px 2px 0;
 }
 .desktop-bot-feed-group__items .desktop-bot-feed {
-    margin-left: 0;
-    padding-left: 6px;
+    margin: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+.desktop-bot-feed-group__items .desktop-bot-feed + .desktop-bot-feed {
+    border-top: 1px solid var(--theme-border-subtle, #e2e9f3);
+}
+.desktop-bot-feed-group__items .desktop-bot-feed__row { padding: 4px 6px; border-radius: 6px; }
+.desktop-bot-feed-group__items .desktop-bot-feed__full { margin: 2px 8px 4px 27px; }
+/* 单条组：不铺明细行（组头已说过方向、状态词和摘要），展开只补附件 chip
+   和原文，缩进对齐组头标签文字（items 内容 x=8，对齐 41 → 33px）。 */
+.desktop-bot-feed-group__single-files {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 4px 6px 0 33px;
+}
+.desktop-bot-feed-group__single .desktop-bot-feed__full { margin: 2px 8px 4px 33px; }
+@media (prefers-reduced-motion: reduce) {
+    .desktop-bot-feed__row { transition: none; }
+    .desktop-bot-feed__chevron { transition: none; }
 }
 
 /* ── Bot 设置弹窗（模型 / 网络）────────────────────────────────────────
@@ -5108,7 +5595,9 @@ button.desktop-bot-feed__file {
    可点整张卡片的单选项，选中态用主题色描边和淡底标出来；子字段缩进到单选项
    文字下，看得出从属关系。 */
 .modal-content.custom-dialog.bot-llm-dialog {
-    width: min(560px, calc(100vw - 40px));
+    /* 屏幕高度有限而设置项纵向堆得很长：加宽换高度。模型页的角色卡在
+       1080px 下排两列，其余页签的长列表也少折行。窄窗口仍按视口收缩。 */
+    width: min(1080px, calc(100vw - 40px));
     /* 弹窗容器自己会接住打开时的焦点（tabIndex={-1}），全局 :focus-visible
        会给它描一整圈蓝边。键盘焦点该落在里面的控件上，容器不画环。 */
     outline: none;
@@ -5117,14 +5606,20 @@ button.desktop-bot-feed__file {
 /* 桌面页签（内网桌面）要放节点卡片、行内确认表单和部署网格，比其他页签
    宽一档。修饰类只加在 BotDesktopNodesDialog 根元素上，别的页签不变。 */
 .modal-content.custom-dialog.bot-llm-dialog--nodes {
-    width: min(680px, calc(100vw - 40px));
+    width: min(1180px, calc(100vw - 40px));
 }
 
 /* MCP 与技能页签是左右布局：左侧垂直页签轨道 + 右侧列表面板，长描述
    要有地方展开。与 --nodes 同一档宽度，修饰类只加在
    BotCapabilitySettingsDialog 根元素上。 */
 .modal-content.custom-dialog.bot-llm-dialog--cap {
-    width: min(720px, calc(100vw - 40px));
+    width: min(1180px, calc(100vw - 40px));
+}
+
+/* 知识库页签是左右双栏（.bot-kb__layout：左导入 / 右库列表），与 --cap
+   同档宽度。修饰类只加在 BotKnowledgeSettingsDialog 根元素上。 */
+.modal-content.custom-dialog.bot-llm-dialog--kb {
+    width: min(1180px, calc(100vw - 40px));
 }
 
 /* 标题栏和标签条合成一块头部：一条分隔线落在标签下面，正文从干净的区域开始。
@@ -5141,7 +5636,7 @@ button.desktop-bot-feed__file {
 
 /* 标签页做成滑块：两枚按钮浮在浅槽上，选中的一枚抬成表面色。
    槽收缩到内容宽，不横贯整个弹窗 —— 它是一组开关，不是一条分隔带。
-   七个页签在 560px 弹窗里放不下：放不下的页签整枚折到第二行。之前
+   七个页签在旧 560px 弹窗里放不下：放不下的页签整枚折到第二行。之前
    用「横向滚动 + 藏滚动条」兜底，结果末尾的「语音」被无声裁掉，要
    点进更宽的「MCP 与技能」弹窗才出现——藏起的页签必须始终可见。
    折行的是页签本身，页签文字仍不折行（折行的中文标签是之前的破相）。 */
@@ -5216,8 +5711,8 @@ button.desktop-bot-feed__file {
 .bot-llm-dialog .custom-dialog__body {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 16px 18px 18px;
+    gap: 8px;
+    padding: 12px 16px 14px;
 }
 
 .bot-llm-dialog__local {
@@ -5250,7 +5745,7 @@ button.desktop-bot-feed__file {
 }
 
 .bot-llm-dialog__option {
-    padding: 12px 14px;
+    padding: 10px 12px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);
     border-radius: 10px;
     background: var(--theme-surface, #fff);
@@ -5815,28 +6310,32 @@ button.desktop-bot-feed__file {
    说明过长时省略，完整内容放在 title 里，避免再出现折行把标签挤没。 */
 .bot-llm-dialog__roles {
     margin-top: 6px;
-    padding-top: 14px;
+    padding-top: 12px;
     border-top: 1px solid var(--theme-border-subtle, #dde9fa);
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-}
-
-/* 自定义展开的角色行已经在选项卡片里，不再画第二道分隔。 */
-.bot-llm-dialog__roles.is-inline {
-    margin-top: 10px;
-    padding-top: 0;
-    border-top: none;
-}
-
-.bot-role-assignments {
     display: flex;
     flex-direction: column;
     gap: 8px;
 }
 
+/* 自定义展开的角色行已经在选项卡片里，不再画第二道分隔。 */
+.bot-llm-dialog__roles.is-inline {
+    margin-top: 8px;
+    padding-top: 0;
+    border-top: none;
+}
+
+/* 四个角色卡排两列：弹窗加宽后单列会把高度撑出屏幕，两列各放两张卡
+   （前台/后台一行，电脑操作/定位一行），整段高度大约减半。卡内容宽
+   不足时（窄窗口）auto-fit 自动塌回单列，说明与下拉不会挤坏。 */
+.bot-role-assignments {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
+    gap: 8px;
+}
+
 .bot-role-assignments__row {
-    padding: 10px 14px;
+    min-width: 0;
+    padding: 8px 12px;
     border: 1px solid var(--theme-border-subtle, #dde9fa);
     border-radius: 10px;
     background: var(--theme-surface, #fff);
@@ -5884,6 +6383,19 @@ button.desktop-bot-feed__file {
     color: var(--theme-text-muted, #667085);
 }
 
+/* The row says what it actually runs: a role that follows the foreground
+   model must not look like a pinned one. */
+.bot-role-assignments__inherit {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f2f4f7);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.6;
+    color: var(--theme-text-muted, #667085);
+}
+
 .bot-role-assignments__follow {
     display: inline-flex;
     flex-shrink: 0;
@@ -5915,9 +6427,9 @@ button.desktop-bot-feed__file {
 .bot-role-assignments__fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-    gap: 10px;
-    margin-top: 10px;
-    padding-top: 10px;
+    gap: 8px;
+    margin-top: 8px;
+    padding-top: 8px;
     border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle, #dde9fa) 80%, transparent);
 }
 
@@ -5928,6 +6440,62 @@ button.desktop-bot-feed__file {
     font-weight: 600;
     letter-spacing: 0.01em;
     color: var(--theme-text-secondary, #475467);
+}
+
+/* 模型连通性测试：按钮沿用次级按钮观感，结果行与搜索引擎测试同一套
+   语义色（测试中灰 / 成功绿 / 失败红）。探测由后端按 provider 名解析，
+   OAuth 登录会在探测前自动续期。 */
+.bot-role-assignments__test {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    margin-top: 8px;
+}
+
+.bot-role-assignments__test-btn {
+    flex: 0 0 auto;
+    padding: 4px 12px;
+    border: 1px solid var(--theme-border, #d5e0ef);
+    border-radius: 8px;
+    background: var(--theme-surface, #fff);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    color: var(--theme-text-secondary, #475467);
+    cursor: pointer;
+    transition: border-color var(--transition-fast, 120ms ease), color var(--transition-fast, 120ms ease);
+}
+
+.bot-role-assignments__test-btn:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 38%, var(--theme-border, #d5e0ef));
+    color: var(--theme-primary, #2e75cb);
+}
+
+.bot-role-assignments__test-btn:disabled {
+    cursor: default;
+    opacity: 0.72;
+}
+
+.bot-llm-dialog__test-result {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.bot-llm-dialog__test-result[data-state="testing"] {
+    color: var(--theme-text-muted, #667085);
+}
+
+.bot-llm-dialog__test-result[data-state="success"] {
+    color: var(--theme-success, #12b76a);
+}
+
+.bot-llm-dialog__test-result[data-state="error"] {
+    color: var(--theme-danger, #d92d20);
 }
 
 .bot-role-assignments__state {
@@ -6800,7 +7368,6 @@ button.desktop-bot-feed__file {
 .bot-local-dialog__field > span { flex: 0 0 auto; white-space: nowrap; }
 .bot-local-dialog__field input[type="number"] { width: 90px; }
 .bot-local-dialog__field--block { flex-direction: column; align-items: stretch; }
-.desktop-bot-local-transfers { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 0; }
 .bot-local-prompt-backdrop { z-index: 10050; }
 .bot-local-prompt { max-width: 460px; }
 .bot-local-prompt__action { font-weight: 600; word-break: break-all; }

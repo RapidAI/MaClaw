@@ -470,9 +470,22 @@ func idAllowed(allow func(*ScheduledTask) bool, tasks []ScheduledTask, id string
 
 // purgeExpired drops rows closedWindow rejects. A paused row with a passed
 // end_date stays. A failed save leaves the previous list in place.
-// Returns true when a removal was saved.
+// Returns true when a removal was saved. The 30s tick takes this path when
+// nothing has closed, so it looks first and copies prompts only when a row
+// is actually leaving.
 func (m *Manager) purgeExpired(now time.Time) bool {
 	m.mu.Lock()
+	closed := false
+	for i := range m.tasks {
+		if m.closedWindow(&m.tasks[i], now) {
+			closed = true
+			break
+		}
+	}
+	if !closed {
+		m.mu.Unlock()
+		return false
+	}
 	next := make([]ScheduledTask, 0, len(m.tasks))
 	for i := range m.tasks {
 		if m.closedWindow(&m.tasks[i], now) {
@@ -728,6 +741,23 @@ func (m *Manager) List() []ScheduledTask {
 		out[i] = cp
 	}
 	return out
+}
+
+// CountMatching counts rows the predicate accepts. The walk does not copy
+// prompts or delivery. match must not call back into the manager.
+func (m *Manager) CountMatching(match func(*ScheduledTask) bool) int {
+	if m == nil || match == nil {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for i := range m.tasks {
+		if match(&m.tasks[i]) {
+			n++
+		}
+	}
+	return n
 }
 
 // Running reports an executor that has claimed this id and has not finished.

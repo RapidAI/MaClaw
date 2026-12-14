@@ -78,8 +78,10 @@ export function describeAIAssistantError(localized: string, lang?: string | null
         };
     }
 
+    // A Hub service denial can carry a subject ("Hub 服务周期限流：…"), so the
+    // short exhausted phrase may arrive behind one.
     const exhausted = raw.match(
-        /^(?:LLM call failed|LLM 调用失败|LLM 調用失敗|LLM дуудлага амжилтгүй)[:：]\s*(current period credit limit is exhausted|selected model grant credits are exhausted|insufficient credits|当前周期额度已用尽。?|当前授权额度已用尽。?|目前週期額度已用盡。?|目前授權額度已用盡。?|额度不足。?|額度不足。?|одоогийн мөчлөгийн кредит дууссан[.。]?|олголтын кредит дууссан[.。]?|кредит хүрэлцэхгүй[.。]?)$/i,
+        /^(?:LLM call failed|LLM 调用失败|LLM 調用失敗|LLM дуудлага амжилтгүй)[:：]\s*(?:(?:Hub\s*(?:服务|service)|MaClaw)[^：:]*[:：]\s*)?(current period credit limit is exhausted|selected model grant credits are exhausted|insufficient credits|当前周期额度已用尽。?|当前授权额度已用尽。?|目前週期額度已用盡。?|目前授權額度已用盡。?|额度不足。?|額度不足。?|одоогийн мөчлөгийн кредит дууссан[.。]?|олголтын кредит дууссан[.。]?|кредит хүрэлцэхгүй[.。]?)$/i,
     );
     if (exhausted) {
         const phrase = exhausted[1].replace(/[.。]$/, "");
@@ -96,11 +98,13 @@ export function describeAIAssistantError(localized: string, lang?: string | null
         };
     }
 
-    // Hub official-service denials already read as "headline：actionable advice".
+    // Hub service denials already read as "headline：actionable advice".
     // Split them so the advice doesn't render as one heavy bold sentence.
-    const maclawSplit = raw.match(/^(MaClaw[^\s:：]*(?:\s+[^\s:：]+){0,5})\s*[:：]\s*(.+)$/);
-    if (maclawSplit) {
-        return { title: maclawSplit[1].trim(), detail: maclawSplit[2].trim() };
+    // The subject is the Hub service itself; a legacy brand-named subject is
+    // still accepted so an older server's text keeps the same shape.
+    const hubServiceSplit = raw.match(/^(Hub\s*(?:服务|service|үйлчилгээ)[^\s:：]*(?:\s+[^\s:：]+){0,5}|MaClaw[^\s:：]*(?:\s+[^\s:：]+){0,5})\s*[:：]\s*(.+)$/);
+    if (hubServiceSplit) {
+        return { title: hubServiceSplit[1].trim(), detail: hubServiceSplit[2].trim() };
     }
 
     const llmSplit = raw.match(/^(LLM call failed|LLM 调用失败|LLM 調用失敗|LLM дуудлага амжилтгүй)[:：]\s*(.+)$/i);

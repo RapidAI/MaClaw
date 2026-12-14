@@ -128,6 +128,7 @@ type Props = {
     heading: string;
     tabs?: ReactNode;
     lang: string;
+    botId?: string;
     onClose: () => void;
 };
 

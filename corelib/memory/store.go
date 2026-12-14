@@ -21,15 +21,22 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/experience/lifecycle"
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 	"github.com/RapidAI/CodeClaw/corelib/rerank"
+	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
 // Store provides persistent long-term memory storage.
 type Store struct {
-	mu                  sync.RWMutex
-	entries             []Entry
-	contentHashIdx      map[string]int // content+owner+project identity -> index
-	path                string
-	dirty               bool
+	mu             sync.RWMutex
+	entries        []Entry
+	contentHashIdx map[string]int // content+owner+project identity -> index
+	path           string
+	dirty          bool
+	// dirtyIDs, when non-nil, is the set of rows a backend flush must write.
+	// nil keeps the legacy full-store flush used by the JSON file and by
+	// callers that really did change every row. A backend insert used to
+	// leave this nil, so the debounced flush rewrote every row and handed
+	// every row a new version.
+	dirtyIDs            map[string]struct{}
 	dirtyGen            uint64
 	saveCh              chan struct{}
 	stopCh              chan struct{}
@@ -103,6 +110,17 @@ type Store struct {
 	queryEmbFlight map[string]*queryEmbeddingFlight
 
 	saveEmbeddingSem chan struct{}
+
+	// healthSnap caches HealthReport. The ring reads it every minute, and the
+	// walk is the whole hot set. A hit still checks the mutation generation,
+	// embedding writes, capacity, archive length, and the next InvalidAt.
+	healthSnap atomic.Pointer[healthReportSnap]
+	// healthRev covers embedding writes that update a row without bumping
+	// dirtyGen. SQLite backfill is that path.
+	healthRev uint64
+	// healthNow overrides the clock inside HealthReport. Tests advance it
+	// to show that a future InvalidAt still refreshes the cached report.
+	healthNow func() time.Time
 }
 
 // SetExperienceEventSink connects memory recall to the shared experience
@@ -570,6 +588,7 @@ func (s *Store) applyCompactFormIfReady(entryID string, contentHash string, comp
 		if err := s.backend.UpdateEntry(&entry); err != nil {
 			return err
 		}
+		s.noteOwnVersionLocked(entry.Version)
 	}
 	s.entries[idx] = entry
 	s.bm25.updateEntry(entry)
@@ -801,6 +820,9 @@ func (s *Store) updateEntriesAndDeleteIDs(entries []Entry, deleteIDs []string, e
 			s.mu.Unlock()
 			return false, fmt.Errorf("memory_store: persist entry mutation batch: %w", err)
 		}
+		for i := range updated {
+			s.noteOwnVersionLocked(updated[i].Version)
+		}
 	} else if s.backend != nil {
 		s.mu.Unlock()
 		return false, fmt.Errorf("memory_store: backend does not support atomic update/delete batch")
@@ -982,6 +1004,9 @@ func (s *Store) upsertEntriesByIDMode(entries []Entry, requireExisting bool, pre
 			s.mu.Unlock()
 			return fmt.Errorf("memory_store: persist updated entry batch: %w", err)
 		}
+		for i := range updated {
+			s.noteOwnVersionLocked(updated[i].Version)
+		}
 	} else if s.backend != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("memory_store: backend does not support atomic batch update")
@@ -1031,6 +1056,37 @@ func (s *Store) Delete(id string) error {
 		return fmt.Errorf("memory_store: delete entry: %w", err)
 	}
 	return nil
+}
+
+// ClearProfileEntries removes all CategoryProfile entries owned by ownerID
+// (plus shared empty-owner entries when ownerID is empty or desktop-user).
+func (s *Store) ClearProfileEntries(ownerID string) (int, error) {
+	if s == nil {
+		return 0, nil
+	}
+	ownerID = strings.TrimSpace(ownerID)
+	includeEmpty := ownerID == "" || user.NormalizeOwnerID(ownerID) == user.DesktopOwnerID
+
+	s.mu.RLock()
+	var ids []string
+	for _, e := range s.entries {
+		if e.Category != CategoryProfile {
+			continue
+		}
+		eOwner := strings.TrimSpace(e.OwnerID)
+		if eOwner == ownerID || (includeEmpty && eOwner == "") {
+			ids = append(ids, e.ID)
+		}
+	}
+	s.mu.RUnlock()
+
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if err := s.UpdateEntriesAndDeleteIDs(nil, ids); err != nil {
+		return 0, fmt.Errorf("memory_store: clear profile entries: %w", err)
+	}
+	return len(ids), nil
 }
 
 // ProjectIndex returns the project index for search and listing.
@@ -2087,6 +2143,9 @@ func (s *Store) syncGraphLinksLocked(ids ...string) bool {
 			s.entries[i].RelatedIDs = newIDs
 			s.entries[i].RelatedEdges = newEdges
 			changed = true
+			// The row was already persisted before the link change. A later
+			// flush has to write this row and only this row.
+			s.noteDirtyIDLocked(s.entries[i].ID)
 		}
 	}
 	return changed
@@ -2793,6 +2852,9 @@ func recallDynamicEntryAllowedWithExclusions(e Entry, category Category, project
 	if !e.IsActive() || !recallProjectEntryAllowed(e, projectLower) {
 		return false
 	}
+	if e.Category == CategoryProfile && user.ResolveProfileMode() == user.ProfileModeOff {
+		return false
+	}
 	if !recallBoundaryAllowed(e, projectLower, filterOwner) {
 		return false
 	}
@@ -2839,6 +2901,9 @@ func filterRecallDynamicCandidatesWithExclusions(candidates []recallScored, cate
 // all non-ScopeProject entries through.
 func recallDynamicEntryAllowedStrict(e Entry, category Category, projectLower, filterOwner string) bool {
 	if !e.IsActive() {
+		return false
+	}
+	if e.Category == CategoryProfile && user.ResolveProfileMode() == user.ProfileModeOff {
 		return false
 	}
 	// Multi-tenant owner filtering (same as non-strict).
@@ -4104,7 +4169,18 @@ func (s *Store) insertPreparedEntryLocked(entry Entry, hash string, now time.Tim
 	s.vecIndex.add(entry.ID, entry.Embedding)
 	s.autoLink(entry)
 	s.evictLRU()
-	s.markDirtyLocked()
+	// The backend already stored this row. Link edits are recorded
+	// individually by syncGraphLinksLocked. Marking the whole store dirty
+	// here made the debounced flush rewrite every row.
+	//
+	// The entries generation still moves: it is the contract every
+	// generation-keyed derived cache relies on, and the backend-backed
+	// insert is a mutation like any other. Without the bump the cache
+	// kept serving a store that no longer exists.
+	s.bumpEntriesGen()
+	if s.backend == nil {
+		s.markDirtyLocked()
+	}
 	if s.findEntryIndexByIDLocked(entry.ID) >= 0 {
 		if s.projIndex != nil {
 			s.projIndex.IndexEntry(&entry)
@@ -4127,9 +4203,39 @@ func (s *Store) markDirtyLocked() {
 
 func (s *Store) persistInsertedEntryLocked(entry *Entry) error {
 	if s.backend != nil {
-		return s.backend.SaveEntry(entry)
+		if err := s.backend.SaveEntry(entry); err != nil {
+			return err
+		}
+		s.noteOwnVersionLocked(entry.Version)
+		return nil
 	}
 	return nil
+}
+
+// noteDirtyIDLocked records one row for the next backend flush and wakes
+// the persist loop. A nil backend keeps the whole-file dirty flag, which
+// already rewrites every row. Caller MUST hold s.mu.
+func (s *Store) noteDirtyIDLocked(id string) {
+	if id == "" || s.backend == nil {
+		return
+	}
+	if s.dirtyIDs == nil {
+		s.dirtyIDs = make(map[string]struct{})
+	}
+	s.dirtyIDs[id] = struct{}{}
+	s.markDirtyLocked()
+}
+
+// noteOwnVersionLocked remembers a version this process just committed so
+// the sync poll does not treat it as a remote edit. Caller MUST hold s.mu.
+func (s *Store) noteOwnVersionLocked(version int64) {
+	if version <= 0 || s.sync == nil {
+		return
+	}
+	if s.sync.ownVersions == nil {
+		s.sync.ownVersions = make(map[int64]struct{})
+	}
+	s.sync.ownVersions[version] = struct{}{}
 }
 
 // MarkDirty marks the store as needing a flush.
@@ -4389,8 +4495,12 @@ func (s *Store) applyEntryEmbeddingLocked(entryID string, contentHash string, ve
 		if err := s.backend.UpdateEntry(&entry); err != nil {
 			return err
 		}
+		s.noteOwnVersionLocked(entry.Version)
 	}
 	s.entries[idx] = entry
+	// NoEmbedding changes here. SQLite does not bump dirtyGen on this write,
+	// so the health-report cache keeps its own revision.
+	s.healthRev++
 	// The vector index is refreshed here because the content indexes were
 	// already rebuilt from the pre-embedding snapshot.
 	s.vecIndex.update(entryID, vec)
@@ -5094,12 +5204,75 @@ func (s *Store) CapacityInfo() (active int, maxItems int) {
 	return len(s.entries), s.maxItems
 }
 
+// healthReportSnap is one finished HealthReport plus the facts that would
+// make the next read different. validUntil is the earliest future InvalidAt
+// among rows that count toward InvalidEntries. The zero time means nothing
+// is waiting to expire.
+type healthReportSnap struct {
+	gen         uint64
+	rev         uint64
+	embedderGen uint64
+	maxItems    int
+	archived    int
+	validUntil  time.Time
+	report      *HealthReport
+}
+
+func (snap *healthReportSnap) matches(gen, rev, embedderGen uint64, maxItems, archived int, now time.Time) bool {
+	if snap == nil || snap.report == nil {
+		return false
+	}
+	if snap.gen != gen || snap.rev != rev || snap.embedderGen != embedderGen || snap.maxItems != maxItems || snap.archived != archived {
+		return false
+	}
+	return snap.validUntil.IsZero() || now.Before(snap.validUntil)
+}
+
+func (s *Store) healthReportClock() time.Time {
+	if s != nil && s.healthNow != nil {
+		return s.healthNow()
+	}
+	return time.Now()
+}
+
+func cloneHealthReport(src *HealthReport) *HealthReport {
+	if src == nil {
+		return nil
+	}
+	out := *src
+	if src.CategoryCounts != nil {
+		out.CategoryCounts = make(map[string]int, len(src.CategoryCounts))
+		for key, count := range src.CategoryCounts {
+			out.CategoryCounts[key] = count
+		}
+	}
+	if src.RecallableCategoryCounts != nil {
+		out.RecallableCategoryCounts = make(map[string]int, len(src.RecallableCategoryCounts))
+		for key, count := range src.RecallableCategoryCounts {
+			out.RecallableCategoryCounts[key] = count
+		}
+	}
+	return &out
+}
+
 // HealthReport computes an aggregated health snapshot of the memory system.
 // Inspired by GBrain's `gbrain health` / `gbrain doctor` commands.
-// Safe to call from any goroutine.
+// Safe to call from any goroutine. A repeat call reuses the previous walk
+// until an entry changes, an embedding lands, capacity or the archive
+// length changes, or a counted InvalidAt is reached.
 func (s *Store) HealthReport() *HealthReport {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+
+	gen := atomic.LoadUint64(&s.dirtyGen)
+	archived := 0
+	if s.archive != nil {
+		archived = s.archive.Count()
+	}
+	now := s.healthReportClock()
+	if snap := s.healthSnap.Load(); snap.matches(gen, s.healthRev, s.embedderGen, s.maxItems, archived, now) {
+		return cloneHealthReport(snap.report)
+	}
 
 	r := &HealthReport{
 		ActiveEntries:            len(s.entries),
@@ -5112,14 +5285,11 @@ func (s *Store) HealthReport() *HealthReport {
 	if r.MaxCapacity > 0 {
 		r.CapacityPercent = float64(r.ActiveEntries) / float64(r.MaxCapacity) * 100
 	}
-
-	if s.archive != nil {
-		r.ArchivedEntries = s.archive.Count()
-	}
+	r.ArchivedEntries = archived
 
 	var totalAccess int
 	var oldest, newest time.Time
-	now := time.Now()
+	var nextExpiry time.Time
 
 	for _, e := range s.entries {
 		r.CategoryCounts[string(e.Category)]++
@@ -5133,6 +5303,8 @@ func (s *Store) HealthReport() *HealthReport {
 			r.RecallableCategoryCounts[string(MapToCanonical(e.Category))]++
 			if entryExpiredAt(e.InvalidAt, now) {
 				r.InvalidEntries++
+			} else if e.InvalidAt != nil && (nextExpiry.IsZero() || e.InvalidAt.Before(nextExpiry)) {
+				nextExpiry = *e.InvalidAt
 			}
 			if e.Stale {
 				r.StaleEntries++
@@ -5173,6 +5345,15 @@ func (s *Store) HealthReport() *HealthReport {
 		r.NewestEntry = newest.Format(time.RFC3339)
 	}
 
+	s.healthSnap.Store(&healthReportSnap{
+		gen:         gen,
+		rev:         s.healthRev,
+		embedderGen: s.embedderGen,
+		maxItems:    s.maxItems,
+		archived:    archived,
+		validUntil:  nextExpiry,
+		report:      cloneHealthReport(r),
+	})
 	return r
 }
 
@@ -5414,9 +5595,40 @@ func (s *Store) flush() error {
 			s.mu.RUnlock()
 			return nil
 		}
-		entries := make([]Entry, len(s.entries))
-		copy(entries, s.entries)
+		// Take the write lock to lift the dirty-id set. A nil set still
+		// means "every row", which is what a caller that set only the dirty
+		// flag asked for.
 		s.mu.RUnlock()
+		s.mu.Lock()
+		flushGen = atomic.LoadUint64(&s.dirtyGen)
+		if !s.dirty {
+			s.mu.Unlock()
+			return nil
+		}
+		idFilter := s.dirtyIDs
+		s.dirtyIDs = nil
+		var entries []Entry
+		if idFilter == nil {
+			entries = make([]Entry, len(s.entries))
+			copy(entries, s.entries)
+		} else {
+			entries = make([]Entry, 0, len(idFilter))
+			for i := range s.entries {
+				if _, ok := idFilter[s.entries[i].ID]; ok {
+					entries = append(entries, s.entries[i])
+				}
+			}
+		}
+		s.mu.Unlock()
+
+		if len(entries) == 0 {
+			s.mu.Lock()
+			if atomic.LoadUint64(&s.dirtyGen) == flushGen && len(s.dirtyIDs) == 0 {
+				s.dirty = false
+			}
+			s.mu.Unlock()
+			return nil
+		}
 
 		// One transaction for the whole flush when the backend supports it.
 		// The per-entry path opened and committed a transaction per row, so a
@@ -5426,27 +5638,50 @@ func (s *Store) flush() error {
 		// difference is safe here: the per-entry loop could leave earlier
 		// rows committed when a later row failed, while the batch call
 		// rolls the whole set back. In both cases flush returns the error
-		// and the store stays dirty, so the next flush rewrites the entire
+		// and the store stays dirty, so the next flush rewrites the dirty
 		// set — the batch path never leaves the store believing a partial
 		// write is complete. The per-entry loop remains the fallback for a
 		// backend without the batch interface.
+		writeErr := error(nil)
 		if batchBackend, ok := s.backend.(BatchStorageBackend); ok {
 			ptrs := make([]*Entry, len(entries))
 			for i := range entries {
 				ptrs[i] = &entries[i]
 			}
 			if err := batchBackend.UpdateEntries(ptrs); err != nil {
-				return fmt.Errorf("memory_store: backend flush batch: %w", err)
+				writeErr = fmt.Errorf("memory_store: backend flush batch: %w", err)
 			}
 		} else {
 			for i := range entries {
 				if err := s.backend.UpdateEntry(&entries[i]); err != nil {
-					return fmt.Errorf("memory_store: backend flush entry %s: %w", entries[i].ID, err)
+					writeErr = fmt.Errorf("memory_store: backend flush entry %s: %w", entries[i].ID, err)
+					break
 				}
 			}
 		}
+		if writeErr != nil {
+			s.mu.Lock()
+			if idFilter != nil {
+				if s.dirtyIDs == nil {
+					s.dirtyIDs = make(map[string]struct{})
+				}
+				for id := range idFilter {
+					s.dirtyIDs[id] = struct{}{}
+				}
+			}
+			s.dirty = true
+			s.mu.Unlock()
+			return writeErr
+		}
 		s.mu.Lock()
-		if atomic.LoadUint64(&s.dirtyGen) == flushGen {
+		for i := range entries {
+			s.noteOwnVersionLocked(entries[i].Version)
+			idx := s.findEntryIndexByIDLocked(entries[i].ID)
+			if idx >= 0 && s.entries[idx].Content == entries[i].Content && s.entries[idx].Version < entries[i].Version {
+				s.entries[idx].Version = entries[i].Version
+			}
+		}
+		if atomic.LoadUint64(&s.dirtyGen) == flushGen && len(s.dirtyIDs) == 0 {
 			s.dirty = false
 		}
 		s.mu.Unlock()

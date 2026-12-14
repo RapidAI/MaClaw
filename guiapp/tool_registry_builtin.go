@@ -6,6 +6,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/audioconv"
 	"github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/database"
@@ -246,6 +247,18 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 			return h.toolManageSkill(ctx, args, onProgress)
 		})
 	markSemanticControlPlane(registry, "manage_skill")
+
+	// --- External ACP agent delegation ---
+	// The schema comes from core so the desktop assistant, MBot and the cloud
+	// host expose the same acp_agent surface. This host binds the runner to
+	// the desktop ACP configuration (设置 → 编程工具 → ACP).
+	acpAgentSchema, acpAgentRequired := overlayCoreToolSchema(agent.ACPAgentToolName, nil)
+	regCtxP(agent.ACPAgentToolName, agent.ACPAgentToolDescription(),
+		ToolCategoryBuiltin, []string{"acp", "agent", "delegate", "external"},
+		acpAgentSchema, acpAgentRequired,
+		func(ctx context.Context, args map[string]interface{}, onProgress tool.ProgressCallback) string {
+			return h.toolACPAgent(ctx, args, onProgress)
+		})
 
 	// Legacy backward-compat aliases (handler only, no definition generation)
 	reg("list_skills", "", ToolCategoryBuiltin, nil, nil, nil,
@@ -802,21 +815,26 @@ func registerBuiltinTools(registry *ToolRegistry, h *IMMessageHandler) {
 	}}, []tool.EffectClass{tool.EffectReadOnly})
 
 	// --- User model management tool (dialectic user modeling) ---
-	reg("manage_user_model", "管理用户画像。查看、修正或重置用户偏好维度。",
+	reg("manage_user_model", "管理用户画像。查看、修正、重置，或删掉某一维里的某一条取值。",
 		ToolCategoryBuiltin, []string{"user", "profile", "preference", "model"},
 		map[string]interface{}{
-			"action":    map[string]string{"type": "string", "description": "操作类型: view（查看画像）、correct（修正维度）、reset（重置维度）"},
-			"dimension": map[string]string{"type": "string", "description": "维度名称（correct/reset 时必填）: communication_style, work_patterns, delivery_preferences, domain_expertise, technical_level, preferred_languages, tool_preferences, current_goals, taboos, collaboration_rhythm"},
-			"value":     map[string]string{"type": "string", "description": "新值（correct 时必填）"},
+			"action":    map[string]string{"type": "string", "description": "操作类型: view（查看画像）、correct（修正维度）、reset（清空整条维度）、remove（删掉维度里的某一条取值）"},
+			"dimension": map[string]string{"type": "string", "description": "维度名称（correct/reset/remove 时必填）: communication_style, work_patterns, delivery_preferences, domain_expertise, technical_level, preferred_languages, tool_preferences, current_goals, taboos, collaboration_rhythm"},
+			"value":     map[string]string{"type": "string", "description": "取值（correct 时是新值；remove 时是要删掉的那一条，如 taboos 里的 PDF）"},
 		}, []string{"action"},
 		func(args map[string]interface{}) string { return h.toolManageUserModel(args) })
 	// These entries stay annotated for unmanaged/legacy turns. The managed
 	// catalog unpublished this soup in favor of semantic_administer_trusted_config.
-	for _, name := range []string{"manage_config", "switch_llm_provider", "set_max_iterations", "manage_user_model"} {
+	for _, name := range []string{"manage_config", "switch_llm_provider", "set_max_iterations"} {
 		annotateSemanticTool(registry, name, []tool.CapabilityProvision{{
 			Capability: tool.CapabilityConfigManageSelf, Quality: 1,
 		}}, []tool.EffectClass{tool.EffectSensitive})
 	}
+	// manage_user_model stays annotated for unmanaged/legacy turns. The managed
+	// catalog unpublishes it in favor of semantic_manage_user_profile.
+	annotateSemanticTool(registry, "manage_user_model", []tool.CapabilityProvision{{
+		Capability: tool.CapabilityProfileManageUser, Quality: 1,
+	}}, []tool.EffectClass{tool.EffectSensitive})
 
 	// --- Web search & fetch tools ---
 	// web_search stays annotated for unmanaged/legacy turns. The managed

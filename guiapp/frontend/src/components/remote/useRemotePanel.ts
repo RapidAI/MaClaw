@@ -1,6 +1,6 @@
 import { EventsOff, EventsOn } from '../../../wailsjs/runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivateRemote, CheckToolsStatus, ClearRemoteActivation, GetLastRemoteSmokeReport, GetRemoteActivationStatus, GetRemoteConnectionStatus, GetRemotePTYProbe, GetRemoteToolLaunchProbe, GetRemoteToolReadiness, InstallToolOnDemand, InterruptRemoteSession as InterruptRemoteSessionAPI, KillRemoteSession as KillRemoteSessionAPI, ListRemoteSessionSummaries, ListRemoteToolMetadata, ListValidProviders, LoadConfig, PatchConfigFields, ProbeRemoteHub, ReconnectRemoteHub, RunRemoteToolSmoke, SendRemoteSessionInput, StartRemoteHandoffSession, StartRemoteSession, VerifyRemoteActivation } from '../../../wailsjs/go/main/App';
+import { ActivateRemote, CheckToolsStatus, ClearRemoteActivation, GetLastRemoteSmokeReport, GetRemoteActivationStatus, GetRemoteConnectionStatus, GetRemotePTYProbe, GetRemoteToolLaunchProbe, GetRemoteToolReadiness, InstallToolOnDemand, InterruptRemoteSession as InterruptRemoteSessionAPI, KillRemoteSession as KillRemoteSessionAPI, ListRemoteSessionSummaries, ListRemoteToolMetadata, ListValidProviders, LoadConfig, PatchConfigFields, ProbeRemoteHub, ReconnectRemoteHub, RunRemoteToolSmoke, SendRemoteSessionInput, StartBrowserSession, VerifyRemoteActivation } from '../../../wailsjs/go/main/App';
 import { corelib, main } from '../../../wailsjs/go/models';
 import {
     buildRemoteToolMetaByName,
@@ -13,6 +13,7 @@ import {
     getRemoteToolLabel as buildRemoteToolLabel,
     getRemoteToolSmokeHint as buildRemoteToolSmokeHint,
     getSelectedRemoteToolBadges,
+    localizeExternalToolsDisabledText,
 } from "./helpers";
 import {
     TERMINAL_SESSION_STATUSES,
@@ -205,8 +206,11 @@ export function useRemotePanel(params: UseRemotePanelParams) {
     const remoteToolMetaByName = useMemo(() => buildRemoteToolMetaByName(remoteToolMetadata), [remoteToolMetadata]);
     const visibleRemoteTools = useMemo(() => buildVisibleRemoteTools(remoteToolMetadata), [remoteToolMetadata]);
     const selectedRemoteToolInfo = remoteToolMetaByName[selectedRemoteTool];
-    const selectedRemoteToolCanStart = selectedRemoteToolInfo ? selectedRemoteToolInfo.can_start !== false : remoteToolMetadata.length === 0;
-    const selectedRemoteToolUnavailableReason = selectedRemoteToolInfo?.unavailable_reason || localizeText("cannot start", "无法启动", "無法啟動");
+    const selectedRemoteToolCanStart = selectedRemoteToolInfo?.can_start === true;
+    const selectedRemoteToolUnavailableReason = localizeExternalToolsDisabledText(
+        selectedRemoteToolInfo?.unavailable_reason || localizeText("cannot start", "无法启动", "無法啟動"),
+        localizeText,
+    );
 
     const getRemoteToolLabel = (tool: string): string => buildRemoteToolLabel(tool, remoteToolMetaByName);
     const getRemoteToolConfigHint = (tool: string): string => buildRemoteToolConfigHint(tool, remoteToolMetaByName, localizeText);
@@ -403,6 +407,9 @@ export function useRemotePanel(params: UseRemotePanelParams) {
         setRemoteBusy("readiness");
         try {
             const result = await GetRemoteToolReadiness(selectedRemoteTool, projectDir, getUseProxy());
+            if (Array.isArray(result?.issues)) {
+                result.issues = result.issues.map((item: string) => localizeExternalToolsDisabledText(String(item), localizeText));
+            }
             setRemoteToolReadiness(result);
         } catch (err) {
             console.error(`Failed to get remote ${selectedRemoteTool} readiness:`, err);
@@ -430,6 +437,9 @@ export function useRemotePanel(params: UseRemotePanelParams) {
         setRemoteBusy("launch");
         try {
             const result = await GetRemoteToolLaunchProbe(selectedRemoteTool, projectDir, getUseProxy());
+            if (result?.message) {
+                result.message = localizeExternalToolsDisabledText(String(result.message), localizeText);
+            }
             setRemoteToolLaunchProbe(result);
         } catch (err) {
             console.error(`Failed to run ${selectedRemoteTool} launch probe:`, err);
@@ -439,7 +449,25 @@ export function useRemotePanel(params: UseRemotePanelParams) {
         }
     };
 
+    const startBrowserAgent = async () => {
+        setRemoteBusy("start-session");
+        try {
+            await StartBrowserSession({ reuse_existing: true });
+            await refreshRemotePanel();
+            showToastMessage(translate("remoteStartBrowser"), 3000);
+        } catch (err) {
+            console.error("Failed to start browser agent:", err);
+            showToastMessage(formatText("remoteStartFailed", { error: String(err) }), 4000);
+        } finally {
+            setRemoteBusy("");
+        }
+    };
+
     const runRemoteSmoke = async () => {
+        if (selectedRemoteToolInfo?.can_start === false) {
+            showToastMessage(externalToolsDisabledMessage(), 4000);
+            return;
+        }
         const projectDir = getSelectedProjectForRemote();
         setRemoteBusy("smoke");
         try {
@@ -516,68 +544,34 @@ export function useRemotePanel(params: UseRemotePanelParams) {
         }
     };
 
+    const externalToolsDisabledMessage = () => localizeText(
+        "External programming tools are disabled. Use the built-in AI assistant.",
+        "外部编程工具已停用，请使用内置 AI 助手。",
+        "外部程式工具已停用，請使用內建 AI 助手。",
+    );
+
     const startRemoteSession = async () => {
-        const projectDir = getSelectedProjectForRemote();
-        if (!projectDir) {
-            showToastMessage(translate("remoteSelectProjectFirst"), 3000);
+        if (selectedRemoteTool === "browser" && selectedRemoteToolCanStart) {
+            await startBrowserAgent();
             return;
         }
-        if (!selectedRemoteToolCanStart) {
-            showToastMessage(formatText("remoteUnavailable", { reason: `${getRemoteToolLabel(selectedRemoteTool)} ${selectedRemoteToolUnavailableReason}` }), 4000);
-            return;
-        }
-        setRemoteBusy("start-session");
-        try {
-            await StartRemoteSession(selectedRemoteTool, projectDir, getUseProxy(), "", "desktop");
-            await refreshRemotePanel();
-            showToastMessage(formatText("remoteStartTool", { tool: getRemoteToolLabel(selectedRemoteTool) }), 3000);
-        } catch (err) {
-            console.error(`Failed to start remote ${selectedRemoteTool} session:`, err);
-            showToastMessage(formatText("remoteStartFailed", { error: String(err) }), 4000);
-        } finally {
-            setRemoteBusy("");
-        }
+        showToastMessage(externalToolsDisabledMessage(), 4000);
     };
 
-    const quickStartRemoteSession = async (tool: RemoteToolName, launchSource: "desktop" | "handoff" = "desktop") => {
-        const projectDir = getSelectedProjectForRemote();
-        if (!projectDir) {
-            showToastMessage(translate("remoteSelectProjectFirst"), 3000);
+    const quickStartRemoteSession = async (tool: RemoteToolName, _launchSource: "desktop" | "handoff" = "desktop") => {
+        const info = remoteToolMetaByName[tool];
+        if (tool === "browser" && info?.can_start !== false) {
+            await startBrowserAgent();
             return;
         }
-        if (!config?.remote_hub_url?.trim()) {
-            showToastMessage(translate("remoteServerRequired"), 3000);
-            return;
-        }
-        if (!config?.remote_email?.trim()) {
-            showToastMessage(translate("remoteEmailRequired"), 3000);
-            return;
-        }
-        if (!remoteActivationStatus?.activated) {
-            showToastMessage(translate("remoteActivateFirst"), 3000);
-            return;
-        }
-
-        setSelectedRemoteTool(tool);
-        setRemoteBusy("quick-start");
-        try {
-            const provider = getProviderForTool(tool);
-            if (launchSource === "handoff") {
-                await StartRemoteHandoffSession(tool, projectDir, getUseProxy(), provider, "handoff");
-            } else {
-                await StartRemoteSession(tool, projectDir, getUseProxy(), provider, "desktop");
-            }
-            await refreshRemotePanel();
-            showToastMessage(formatText("remoteStartTool", { tool: getRemoteToolLabel(tool) }), 3000);
-        } catch (err) {
-            console.error(`Failed to quick start remote ${tool} session:`, err);
-            showToastMessage(formatText("remoteStartFailed", { error: String(err) }), 4000);
-        } finally {
-            setRemoteBusy("");
-        }
+        showToastMessage(externalToolsDisabledMessage(), 4000);
     };
 
     const installSelectedRemoteTool = async () => {
+        if (selectedRemoteToolInfo?.can_start === false) {
+            showToastMessage(externalToolsDisabledMessage(), 4000);
+            return;
+        }
         if (selectedRemoteToolInfo?.installed) {
             showToastMessage(localizeText(
                 `${getRemoteToolLabel(selectedRemoteTool)} is already installed`,

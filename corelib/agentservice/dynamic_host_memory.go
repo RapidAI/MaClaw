@@ -299,9 +299,13 @@ func (c *coreAgentCallbacks) ManageReviewedHostMemory(ctx context.Context, princ
 	default:
 		args["action"] = string(memory.MemoryToolActionList)
 	}
+	ownerID := c.memoryOwner()
+	if ownerID == "" {
+		ownerID = memoryOwnerIDForPrincipal(principal)
+	}
 	out := memory.HandleTool(c.memory, args, memory.ToolOptions{
 		ContextHint: c.userText,
-		OwnerID:     memoryOwnerIDForPrincipal(principal),
+		OwnerID:     ownerID,
 		StrictOwner: true,
 		LoopID:      c.loopID,
 	})

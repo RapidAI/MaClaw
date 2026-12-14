@@ -1,4 +1,4 @@
-import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPassthroughCommands, ListPythonEnvironments, ListRemoteHubs, ListScheduledTasks, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
+import { BugReportScreenshotPreviewDataURL, CheckEnvironment, CheckinHubLLMService, ClampMaximizedWindowToWorkArea, SetMainWindowScreenPosition, RestoreMainWindowGeometry, ConsumeCreditGiftHandoff, ConsumeReferralHandoff, CreateExpertTask, CreateRemoteCodingTask, CreateRemoteOpsDiagnosisTask, CreateTask, CreateTaskForTransfer, CreateTaskWithCloudWorkspace, CreateTaskWithMode, DeleteSkillDetailed, DeleteTask, EnsureAssistantTabTask, EnsureCodingWorkbenchArmed, FetchMaclawLLMProfileModels, FetchProviderModels, GetAdaptiveWindowSize, GetAllLLMProfileTokenUsage, GetAllLLMTokenUsage, GetBootIntroSoundEnabled, GetBrandInfo, GetChatBubblesEnabled, GetChatFontFamily, GetChatFontSize, GetCodingFontFamily, GetDigitalEmployeeFeatureStatus, GetEnvCheckInterval, GetFramelessTopInset, GetHubLLMServiceStatus, GetLansengerLocalMode, GetLansengerStatus, GetMessengerStatus, GetMaclawLLMProfilePanelState, GetMaclawLLMProviders, GetMoASessionState, GetPreviewAutoOpen, GetQQBotLocalMode, GetQQBotStatus, GetSystemInfo, GetTelegramLocalMode, GetTelegramStatus, GetThirdPartyGatewayLocalMode, GetThirdPartyGatewayStatus, GetUIZoomFactor, GetUserHomeDir, GetWeixinLocalMode, GetWeixinStatus, GroupDiscussionAcceptInvite, GroupDiscussionProcessPendingInvites, GroupDiscussionPublishProfile, GroupDiscussionRejectInvite, GroupDiscussionStatus, HasPendingBugReportUpload, HideTask, IsGossipAllowed, IsNativeRoundedCorners, ListBackgroundLoops, ListMyBugReports, ListPythonEnvironments, ListRemoteHubs, ListSkills, ListSkillsWithInstallStatus, ListTasks, LoadConfigForUI, OpenSystemUrl, PackLog, PatchConfigFields, PinTask, PingMaclawLLM, PrepareLocalCodingEnvironment, PrepareRemoteCodingEnvironment, PrepareRemoteOpsDiagnosisEnvironment, QuickSaveMaclawLLMProfile, ReadBBS, ReadThanks, ReadTutorial, RefreshMaclawLLMProfileHealth, RenameTask, ResizeWindow, RespondDigitalEmployeeSensitiveRequest, ResumeCloudWorkspaceTask, ResumeTask, RetryAboutProblemReport, SaveConfig, SelectBugReportScreenshots, SelectProjectDir, SetBootIntroSoundEnabled, SetBugReportEnabled, SetDefaultLaunchMode, SetLanguage, SetMaclawLLMCurrentModel, SetMoASticky, SetMoAStickyPreset, SetTaskbarBadgeCount, ShouldCheckEnvironment, ShowFileCompanion, ShowItemInFolder, SubmitAboutProblemReport, UpdateLastEnvCheckTime } from '../wailsjs/go/main/App';
 import { BrowserOpenURL, EventsEmit, EventsOff, EventsOn, Quit, WindowGetPosition, WindowGetSize, WindowHide, WindowIsFullscreen, WindowIsMaximised, WindowSetSize, WindowToggleMaximise, WindowUnmaximise } from '../wailsjs/runtime';
 import { DesktopBotAccess, GetCurrentLanguage, PullDesktopBotDeliveries } from '../wailsjs/go/main/App';
 import { beginBotAccessRead, botOpenDecision, currentBotAccessEnabled, navigationEpoch, publishBotAccess } from './components/bots/botOpenGate';
@@ -173,7 +173,18 @@ import { reportBillingTimezoneOnAuthenticatedLaunch } from './utils/reportBillin
 import { restoreCloudWorkspaceTasksShared } from './utils/cloudWorkspaceTaskRestore';
 import { inferProviderModelFetchProtocol } from './utils/providerModelFetchProtocol';
 import { normalizeSidebarHubCredits } from './utils/sidebarHubCredits';
-import { sameSidebarPayload } from './utils/sameSidebarPayload';
+import {
+    getSidebarUsage,
+    patchSidebarUsage,
+    providersAvailableForSwitch,
+    setSidebarCredits,
+    setSidebarProviders,
+    resetSidebarUsage,
+    setSidebarUsage,
+    subscribeSidebarUsage,
+    updateSidebarCredits,
+} from './utils/sidebarUsageStore';
+import { fetchPassthroughCommandCount, fetchVisibleScheduledTaskCount } from './utils/sidebarWorkCounts';
 import { getSidebarUsageForProvider, selectSidebarCurrentProvider, sidebarEditorUsageProfile, sidebarTurnUsageProfile, sumSidebarProfileUsage, sumSidebarProviderProfiles, workbenchTurnUsageProfiles } from './utils/sidebarProviderSelection';
 import { buildSidebarModelOptions, replaceCachedModelsWithLiveCatalog } from './utils/sidebarModelOptions';
 import { isQoderProvider, providerNameForModelFetch } from './components/remote/providerLogos';
@@ -203,7 +214,7 @@ import { isProjectTabOpen, type TaskContextMenu } from './components/layout/Side
 import { buddyConfirmTarget, buddyFocusTarget, buildBuddySnapshot } from './components/layout/buddySnapshot';
 import { coerceActiveAssistantTask, expertIDFromTaskTags, isAutoACPAssistantTabTaskItem, isVEAssistantTabTaskItem, normalizeProjectSessionPath, purgeDeletedExpertTabLocalCache, purgeDeletedProjectTabLocalCache, sameActiveAssistantTask, type ActiveAssistantTaskIdentity } from './components/ai/aiAssistantPanelSessionUtils';
 import { FavoriteEmployeeReplacePicker } from './components/layout/FavoriteEmployeeReplacePicker';
-import { countActiveBackgroundLoops, countLiveAISessions, countPassthroughCommands, countVisibleScheduledTasks } from './components/layout/backgroundTaskCount';
+import { countActiveBackgroundLoops, countLiveAISessions } from './components/layout/backgroundTaskCount';
 import { taskbarInProgressCount } from './components/layout/taskbarInProgressCount';
 import { useBotAccessEnabled, useInProgressBotTaskCount } from './components/layout/useInProgressBotTaskCount';
 import { useCloudAgentsEnabled } from './components/layout/cloudAgentAvailability';
@@ -227,7 +238,7 @@ import { ConfirmDialog } from './components/modals/ConfirmDialog';
 import { DataMigrationOverlay } from './components/DataMigrationOverlay';
 import { EnvCheckSplash } from './components/startup/EnvCheckSplash';
 import { resetIntroState, waitForIntroFirstPass } from './components/startup/hideBootSplash';
-import type { RemoteCenterHubOption, SidebarCurrentProviderTokenUsage, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenUsageStat } from './types/appShell';
+import type { RemoteCenterHubOption, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenUsageStat } from './types/appShell';
 import { AIAssistantPanel, TutorialPage, ApiStorePage, ProjectManagerPage, RemoteSessionsPage, AppsPage, SkillsPage, MCPPage, PluginsPage, GossipPage, WorkflowsPage, UtilitiesPage, MobileDocumentsPanel, LatexTemplateLibraryPage, DesktopBotWorkspace, OnboardingWizard } from './appLazyComponents';
 import { bindDesktopBotResultStore } from './components/bots/desktopBotResultStore';
 import { BotsPageErrorBoundary } from './components/bots/BotsPageErrorBoundary';
@@ -566,7 +577,6 @@ function App() {
     const [lastUpdateTime, setLastUpdateTime] = useState<string>("");
     const [refreshKey, setRefreshKey] = useState<number>(0);
     const [activeTool, setActiveTool] = useState<string>("claude");
-    const [codexConfigUpdateCount, setCodexConfigUpdateCount] = useState(0);
     const [taskManagementPaneWidth, setTaskManagementPaneWidth] = useState(readSavedTaskPaneWidth);
     const [isTaskManagementResizing, setIsTaskManagementResizing] = useState(false);
     // Collapse toggles for 功能栏 (nav rail) + 任务列表 (task pane): title-bar buttons,
@@ -1287,8 +1297,8 @@ function App() {
         || favoriteEmployeeIds.length > 0;
     const veAuthorized = veNavigationAvailable;
     const veSettingsAuthorized = digitalEmployeeAuthorizationUsable;
-    // Bot Catalog / Agent Groups / Shared Pages are desktop-bot features; the
-    // rail grant poll (useSidebarHubAccess) publishes this flag.
+    // Desktop-bot grant from the rail poll (useSidebarHubAccess); gates the
+    // taskbar bot-task badge and bot-task polling.
     const botAccessEnabled = useBotAccessEnabled();
     // 云端 Agent settings tab follows the Hub tenant switch. The shared store
     // polls on its own, so the tab stays correct even while the task pane is
@@ -1298,10 +1308,9 @@ function App() {
     const settingsTabVisibility = useMemo<SettingsTabVisibility>(
         () => ({
             hideVirtualEmployee: !veNavigationAvailable,
-            hideDesktopBotTabs: !botAccessEnabled,
             hideCloudAgent: !cloudAgentsEnabled,
         }),
-        [veNavigationAvailable, botAccessEnabled, cloudAgentsEnabled],
+        [veNavigationAvailable, cloudAgentsEnabled],
     );
     // Sync setState only — startTransition deferred paint and caused intermittent blank settings.
     const selectSettingsTab = useCallback((tab: SettingsTabId) => {
@@ -1673,8 +1682,6 @@ function App() {
     // First cold-start ping. State, not a ref: a failed ping leaves `maclawLLMOnline`
     // false, and React will not re-render for that, so the gate would never run.
     const [maclawLLMStartupPing, setMaclawLLMStartupPing] = useState<{ online: boolean } | null>(null);
-    const [sidebarCurrentProviderTokenUsage, setSidebarCurrentProviderTokenUsage] = useState<SidebarCurrentProviderTokenUsage>({ provider: '', isHubService: false, input: 0, output: 0, total: 0, cachedInput: 0, cacheWrite: 0, requests: 0, cachedRequests: 0, localCacheRequests: 0, localCacheHits: 0 });
-    const [sidebarHubCredits, setSidebarHubCredits] = useState<SidebarHubCredits | null>(null);
     const hubCheckinFlightRef = useRef(false);
     const [moaSession, setMoaSession] = useState<{
         available: boolean;
@@ -1683,7 +1690,6 @@ function App() {
         preset?: string;
         presets?: Array<{ id: string; display_name?: string; ref_count?: number; enabled?: boolean }>;
     }>({ available: false, active: false });
-    const [sidebarProviderSummaries, setSidebarProviderSummaries] = useState<SidebarLLMProviderSummary[]>([]);
     const [activeExecutionProfile, setActiveExecutionProfile] = useState<AIExecutionProfile>('none');
     const [llmProfilePanelState, setLLMProfilePanelState] = useState<any>(null);
     const llmProfilePanelStateRef = useRef<any>(null);
@@ -1784,7 +1790,6 @@ function App() {
     const [onDemandInstallingTool, setOnDemandInstallingTool] = useState<string>("");  // Track which tool is being installed on-demand
     const [backgroundInstallStatus, setBackgroundInstallStatus] = useState<string>("");
     const [backgroundInstallingTool, setBackgroundInstallingTool] = useState<string>("");  // Track which tool is being installed in background
-    const [launchingTool, setLaunchingTool] = useState<string>("");  // Track which tool is being launched
     const [selectedProjectForLaunch, setSelectedProjectForLaunch] = useState<string>("");
     const [launchProjectKeyword, setLaunchProjectKeyword] = useState<string>("");
     const [projectSearchKeyword, setProjectSearchKeyword] = useState<string>("");
@@ -4550,27 +4555,25 @@ function App() {
             };
             const hubCredits = normalizeSidebarHubCredits(hubStatus);
             if (refreshSeq !== sidebarTokenUsageSeqRef.current) return;
-            // These three live in the App root, and only the sidebar reads
-            // them, but a fresh object identity re-renders every panel, list
-            // and sidebar underneath App. The poll runs every 60s while idle
-            // and every 10s while an agent is calling the model, so a poll
-            // that returns the same content keeps the previous reference
-            // and costs no render at all. The comparison is conservative:
-            // when it cannot prove the content is unchanged it updates, so
-            // no update is ever hidden.
+            // These three live in the sidebar store. App does not subscribe,
+            // so a poll re-renders the status card and not the rest of the
+            // tree. The poll runs every 60s while idle and every 10s while an
+            // agent is calling the model. A poll that returns the same content
+            // keeps the previous reference and notifies nobody. The comparison
+            // is conservative: when it cannot prove the content is unchanged
+            // it updates, so no update is ever hidden.
             const nextUsage = {
                 ...describeUsage(editor),
                 ...(contacted ? { contacted: describeUsage(contacted) } : {}),
             };
-            setSidebarCurrentProviderTokenUsage(previous => sameSidebarPayload(previous, nextUsage) ? previous : nextUsage);
-            setSidebarHubCredits(previous => sameSidebarPayload(previous, hubCredits) ? previous : hubCredits);
-            setSidebarProviderSummaries(previous => sameSidebarPayload(previous, providerSummaries) ? previous : providerSummaries);
+            setSidebarUsage(nextUsage);
+            setSidebarCredits(hubCredits);
+            setSidebarProviders(providerSummaries);
         } catch {
             if (refreshSeq !== sidebarTokenUsageSeqRef.current) return;
-            const emptyUsage = { provider: '', isHubService: false, input: 0, output: 0, total: 0, cachedInput: 0, cacheWrite: 0, requests: 0, cachedRequests: 0, localCacheRequests: 0, localCacheHits: 0 };
-            setSidebarCurrentProviderTokenUsage(previous => sameSidebarPayload(previous, emptyUsage) ? previous : emptyUsage);
-            setSidebarHubCredits(previous => sameSidebarPayload(previous, null) ? previous : null);
-            setSidebarProviderSummaries(previous => sameSidebarPayload(previous, []) ? previous : []);
+            setSidebarUsage({ provider: '', isHubService: false, input: 0, output: 0, total: 0, cachedInput: 0, cacheWrite: 0, requests: 0, cachedRequests: 0, localCacheRequests: 0, localCacheHits: 0 });
+            setSidebarCredits(null);
+            setSidebarProviders([]);
         }
     }, [activeExecutionProfile, llmProfilePanelState, normalizeSidebarProviderState, providers, selectedProvider]);
 
@@ -4670,7 +4673,7 @@ function App() {
             }
             // Flip today's check-in to its claimed state right away; the status
             // refresh below reconciles the full balance view.
-            setSidebarHubCredits((prev) => prev && prev.checkin ? { ...prev, checkin: { ...prev.checkin, checkedInToday: true } } : prev);
+            updateSidebarCredits((prev) => prev && prev.checkin ? { ...prev, checkin: { ...prev.checkin, checkedInToday: true } } : prev);
             void refreshSidebarTokenUsage();
             await showAlert(message, title);
             return true;
@@ -4705,50 +4708,13 @@ function App() {
         selectSettingsTab('im');
     }, [selectSettingsTab]);
 
-    // ── Provider quick-switch: compute available list + handler ──
-    const availableProvidersForSwitch = useMemo((): SidebarLLMProviderSummary[] => {
-        // Only include providers that are confirmed available:
-        // - Official hub provider: only if LLM is online AND hub credits authorized + not expired/exhausted
-        // - Third-party providers: only if LLM is online AND configured (has url/key/model)
-        if (!maclawLLMOnline) return [];
-        const currentName = sidebarCurrentProviderTokenUsage.provider;
-        const result: SidebarLLMProviderSummary[] = [];
-        // Current provider is always "available" (it's what we just pinged successfully)
-        if (currentName) {
-            const currentSummary = sidebarProviderSummaries.find((p) => p.name === currentName);
-            result.push({
-                name: currentName,
-                url: currentSummary?.url || '',
-                isHubService: sidebarCurrentProviderTokenUsage.isHubService,
-                model: currentSummary?.model,
-                models: currentSummary?.models,
-                protocol: currentSummary?.protocol,
-                agentType: currentSummary?.agentType,
-                authType: currentSummary?.authType,
-                configured: true,
-            });
-        }
-        // Add other configured providers from the backend's GetMaclawLLMProviders() result
-        for (const p of sidebarProviderSummaries) {
-            if (!p.name || p.name === currentName) continue;
-            // Skip unconfigured providers (no URL+key for third-party, or not a hub service)
-            if (!p.configured) continue;
-            // Official hub provider: only include if hub credits are authorized and not expired/exhausted
-            if (p.isHubService) {
-                if (!sidebarHubCredits?.authorized) continue;
-                const hubStatus = String(sidebarHubCredits.status || '').toLowerCase();
-                if (hubStatus === 'expired' || hubStatus === 'exhausted') continue;
-                // period_limited with service stopped = effectively unavailable
-                if (hubStatus === 'period_limited' && sidebarHubCredits.serviceActive === false) continue;
-            }
-            result.push(p);
-        }
-        return result;
-    }, [maclawLLMOnline, sidebarCurrentProviderTokenUsage, sidebarProviderSummaries, sidebarHubCredits]);
+    const maclawLLMOnlineRef = useRef(maclawLLMOnline);
+    maclawLLMOnlineRef.current = maclawLLMOnline;
+    useEffect(() => () => { resetSidebarUsage(); }, []);
 
     const handleQuickSwitchProvider = useCallback((providerName: string) => {
         // Optimistic update: immediately show new provider name in sidebar
-        setSidebarCurrentProviderTokenUsage(prev => ({ ...prev, provider: providerName }));
+        patchSidebarUsage({ provider: providerName });
         // Switching main provider clears sticky multi-model council on backend.
         setMoaSession(prev => ({ ...prev, active: false }));
         callBackend(() => PatchConfigFields({ maclaw_llm_current_provider: providerName })).then((saved) => {
@@ -4781,58 +4747,76 @@ function App() {
     const [sidebarCurrentModel, setSidebarCurrentModel] = useState('');
     const [sidebarModelsLoading, setSidebarModelsLoading] = useState(false);
     const sidebarModelsSeqRef = useRef(0);
-    const sidebarProviderSummariesRef = useRef(sidebarProviderSummaries);
-    const availableProvidersForSwitchRef = useRef(availableProvidersForSwitch);
-    sidebarProviderSummariesRef.current = sidebarProviderSummaries;
-    availableProvidersForSwitchRef.current = availableProvidersForSwitch;
 
     const lookupProviderSnapshot = useCallback((providerName: string) => {
+        const snap = getSidebarUsage();
         const name = String(providerName || '').trim();
-        return sidebarProviderSummariesRef.current.find((p) => p.name === name)
-            || availableProvidersForSwitchRef.current.find((p) => p.name === name)
+        const listed = providersAvailableForSwitch(maclawLLMOnlineRef.current, snap);
+        return snap.providers.find((p) => p.name === name)
+            || listed.find((p) => p.name === name)
             || null;
     }, []);
 
-    // Provider name change only: drop previous catalog to avoid cross-provider flash.
+    // The provider name and the summary list live in the sidebar store, so a
+    // token-count poll does not re-render App. This effect still resets the
+    // model catalog when the provider name changes, and seeds the configured
+    // model when summaries arrive for the same provider.
     useEffect(() => {
-        const currentName = sidebarCurrentProviderTokenUsage.provider;
-        const current = lookupProviderSnapshot(currentName);
-        const configured = String(current?.model || '').trim();
-        setSidebarCurrentModel(configured);
-        setSidebarModelOptions(buildSidebarModelOptions({
-            configuredModel: configured,
-            cachedModels: current?.models,
-        }));
-        sidebarModelsSeqRef.current += 1;
-        setSidebarModelsLoading(false);
-    }, [sidebarCurrentProviderTokenUsage.provider, lookupProviderSnapshot]);
-
-    // Summaries arrived/updated for the same provider: seed configured model without wiping a fetched catalog.
-    useEffect(() => {
-        const currentName = sidebarCurrentProviderTokenUsage.provider;
-        const current = lookupProviderSnapshot(currentName);
-        const configured = String(current?.model || '').trim();
-        if (!configured) return;
-        setSidebarCurrentModel((prev) => (prev === configured ? prev : configured));
-        setSidebarModelOptions((prev) => {
-            if (prev.length === 0) {
+        const resetCatalog = (name: string) => {
+            const current = lookupProviderSnapshot(name);
+            const configured = String(current?.model || '').trim();
+            setSidebarCurrentModel(configured);
+            setSidebarModelOptions(buildSidebarModelOptions({
+                configuredModel: configured,
+                cachedModels: current?.models,
+            }));
+            sidebarModelsSeqRef.current += 1;
+            setSidebarModelsLoading(false);
+        };
+        const seedCatalog = (name: string) => {
+            const current = lookupProviderSnapshot(name);
+            const configured = String(current?.model || '').trim();
+            if (!configured) return;
+            setSidebarCurrentModel((prev) => (prev === configured ? prev : configured));
+            setSidebarModelOptions((prev) => {
+                if (prev.length === 0) {
+                    return buildSidebarModelOptions({
+                        configuredModel: configured,
+                        cachedModels: current?.models,
+                    });
+                }
+                if (prev.includes(configured)) return prev;
                 return buildSidebarModelOptions({
                     configuredModel: configured,
                     cachedModels: current?.models,
+                    fetchedModels: prev,
                 });
-            }
-            if (prev.includes(configured)) return prev;
-            return buildSidebarModelOptions({
-                configuredModel: configured,
-                cachedModels: current?.models,
-                fetchedModels: prev,
             });
+        };
+        let prevName = getSidebarUsage().usage.provider;
+        let prevProviders = getSidebarUsage().providers;
+        resetCatalog(prevName);
+        seedCatalog(prevName);
+        return subscribeSidebarUsage(() => {
+            const snap = getSidebarUsage();
+            const name = snap.usage.provider;
+            if (name !== prevName) {
+                prevName = name;
+                prevProviders = snap.providers;
+                resetCatalog(name);
+                seedCatalog(name);
+                return;
+            }
+            if (snap.providers !== prevProviders) {
+                prevProviders = snap.providers;
+                seedCatalog(name);
+            }
         });
-    }, [sidebarProviderSummaries, sidebarCurrentProviderTokenUsage.provider, lookupProviderSnapshot]);
+    }, [lookupProviderSnapshot]);
 
     const refreshSidebarModelOptions = useCallback(async () => {
         const seq = ++sidebarModelsSeqRef.current;
-        const providerAtStart = sidebarCurrentProviderTokenUsage.provider;
+        const providerAtStart = getSidebarUsage().usage.provider;
         // Immediate local fallback so the open menu never shows another provider's models.
         const snapshot = lookupProviderSnapshot(providerAtStart);
         const snapshotConfigured = String(snapshot?.model || '').trim();
@@ -4907,7 +4891,6 @@ function App() {
         }
     }, [
         normalizeSidebarProviderState,
-        sidebarCurrentProviderTokenUsage.provider,
         lookupProviderSnapshot,
     ]);
 
@@ -5350,11 +5333,6 @@ function App() {
         return formatSidebarCredit(credits.used);
     }, [formatSidebarCredit, noHubAuthorizationText]);
 
-    const showHubCreditAction = !!sidebarHubCredits && (
-        sidebarHubCredits.status === 'period_limited' ||
-        (sidebarHubCredits.authorized && !sidebarHubCredits.unlimited && sidebarHubCredits.remaining < 500)
-    );
-
     const activeRemoteSessionForTool = useMemo(() => {
         return remoteSessions.find((session) => {
             if (session.tool !== activeTool) return false;
@@ -5363,13 +5341,14 @@ function App() {
         }) || null;
     }, [remoteSessions, activeTool]);
 
-    // Track manageable background loops, scheduled tasks, and passthrough
-    // commands for the sidebar badge and workbench status card. The badge
-    // stays on the rail after the workbench unmounts, so this refresh must
-    // not stop when the user opens 任务监控.
+    // Track manageable background loops for the taskbar, and the scheduled
+    // and passthrough counts for the sidebar badge. The counts do not copy
+    // task prompts or command bodies. The badge stays on the rail after the
+    // workbench unmounts, so this refresh must not stop when the user opens
+    // 任务监控.
     const [sidebarBgLoops, setSidebarBgLoops] = useState<any[]>([]);
-    const [sidebarScheduledTasks, setSidebarScheduledTasks] = useState<any[]>([]);
-    const [sidebarPassthroughCommands, setSidebarPassthroughCommands] = useState<any[]>([]);
+    const [sidebarScheduledCount, setSidebarScheduledCount] = useState(0);
+    const [sidebarPassthroughCount, setSidebarPassthroughCount] = useState(0);
     useEffect(() => {
         let cancelled = false;
         let inFlight = false;
@@ -5381,8 +5360,8 @@ function App() {
             try {
                 const [loops, scheduled, passthrough] = await Promise.allSettled([
                     ListBackgroundLoops(),
-                    ListScheduledTasks(),
-                    ListPassthroughCommands(),
+                    fetchVisibleScheduledTaskCount(),
+                    fetchPassthroughCommandCount(),
                 ]);
                 if (cancelled) return;
                 if (loops.status === 'fulfilled') {
@@ -5390,12 +5369,12 @@ function App() {
                     setSidebarBgLoops(previous => sameContent(previous, next) ? previous : next);
                 }
                 if (scheduled.status === 'fulfilled') {
-                    const next = Array.isArray(scheduled.value) ? scheduled.value : [];
-                    setSidebarScheduledTasks(previous => sameContent(previous, next) ? previous : next);
+                    const next = Number.isFinite(scheduled.value) ? scheduled.value : 0;
+                    setSidebarScheduledCount(previous => previous === next ? previous : next);
                 }
                 if (passthrough.status === 'fulfilled') {
-                    const next = Array.isArray(passthrough.value) ? passthrough.value : [];
-                    setSidebarPassthroughCommands(previous => sameContent(previous, next) ? previous : next);
+                    const next = Number.isFinite(passthrough.value) ? passthrough.value : 0;
+                    setSidebarPassthroughCount(previous => previous === next ? previous : next);
                 }
             } finally {
                 inFlight = false;
@@ -5414,8 +5393,8 @@ function App() {
     }, []);
 
     const activeBackgroundLoopCount = useMemo(() => countActiveBackgroundLoops(sidebarBgLoops), [sidebarBgLoops]);
-    const scheduledTaskCount = useMemo(() => countVisibleScheduledTasks(sidebarScheduledTasks), [sidebarScheduledTasks]);
-    const passthroughTaskCount = useMemo(() => countPassthroughCommands(sidebarPassthroughCommands), [sidebarPassthroughCommands]);
+    const scheduledTaskCount = sidebarScheduledCount;
+    const passthroughTaskCount = sidebarPassthroughCount;
 
     const backgroundTaskCount = useMemo(
         () => activeBackgroundLoopCount + countLiveAISessions(remoteSessions),
@@ -5934,22 +5913,14 @@ function App() {
 
         const newToolCfg = { ...toolCfg, current_model: modelName };
         const newConfig = new corelib.AppConfig({ ...config, [activeTool]: newToolCfg });
-        const isCodexProviderSwitch = activeTool === "codex";
         setConfig(newConfig);
         setStatus(t("syncing"));
-        if (isCodexProviderSwitch) {
-            setCodexConfigUpdateCount((count) => count + 1);
-        }
         callBackend(() => PatchConfigFields({ tool_current_model: { tool: activeTool, model: modelName } })).then((saved) => {
             setConfig(new corelib.AppConfig(saved));
             setStatus(t("switched"));
             setTimeout(() => setStatus(""), 1500);
         }).catch(err => {
             setStatus(localizeText("Error syncing: ", "同步失败：", "同步失敗：") + err);
-        }).finally(() => {
-            if (isCodexProviderSwitch) {
-                setCodexConfigUpdateCount((count) => Math.max(0, count - 1));
-            }
         });
     };
 
@@ -6091,11 +6062,9 @@ function App() {
         }
         setShowRemoteActivationModal(false);
         if (pendingRemoteLaunchTool) {
-            setStatus(localizeText('Starting remotely...', '正在启动远程...', '正在啟動遠端...'));
-            setLaunchingTool(pendingRemoteLaunchTool);
-            await quickStartRemoteSession(pendingRemoteLaunchTool as any);
+            const tool = pendingRemoteLaunchTool;
             setPendingRemoteLaunchTool("");
-            setTimeout(() => { setStatus(""); setLaunchingTool(""); }, 2000);
+            await quickStartRemoteSession(tool as any);
         }
     };
 
@@ -6361,7 +6330,6 @@ ${instruction}`;
             }
         }
     };
-    const codexConfigUpdating = codexConfigUpdateCount > 0;
     const virtualEmployeeLayoutClassName = veSettingsAuthorized
         ? 'settings-ve-layout'
         : 'settings-ve-layout settings-ve-layout--favorites-only';
@@ -6438,8 +6406,6 @@ ${instruction}`;
                 activeAssistantTask={activeAssistantTask}
                 activeAssistantTaskRunning={activeAssistantTaskRunning}
                 busyTaskRuns={busyTaskRuns}
-                sidebarCurrentProviderTokenUsage={sidebarCurrentProviderTokenUsage}
-                sidebarHubCredits={sidebarHubCredits}
                 formatSidebarTokens={formatSidebarTokens}
                 formatSidebarHubExpiry={formatSidebarHubExpiry}
                 formatSidebarHubTotalCredits={formatSidebarHubTotalCredits}
@@ -6447,7 +6413,6 @@ ${instruction}`;
                 formatSidebarCredit={formatSidebarCredit}
                 unlimitedHubCreditText={unlimitedHubCreditText}
                 noHubAuthorizationText={noHubAuthorizationText}
-                showHubCreditAction={showHubCreditAction}
                 openHubCreditsPage={openHubCreditsPage}
                 openServiceRedeemPage={openServiceRedeemPage}
                 openLLMSettingsPage={openLLMSettingsPage}
@@ -6727,7 +6692,6 @@ ${instruction}`;
                             qqBotQRError={qqBotQRError}
                             setQQBotQRError={setQQBotQRError}
                             veNavigationAvailable={veNavigationAvailable}
-                            desktopBotTabsAvailable={botAccessEnabled}
                             cloudAgentAvailable={cloudAgentsEnabled}
                             veSettingsAuthorized={veSettingsAuthorized}
                             virtualEmployeeLayoutClassName={virtualEmployeeLayoutClassName}
@@ -6947,19 +6911,6 @@ ${instruction}`;
                 )}
 
                 {/* Global Action Bar (Footer) */}
-                {codexConfigUpdating && (
-                    <div className="codex-config-progress-overlay" role="status" aria-live="polite">
-                        <div className="codex-config-progress-panel">
-                            <div className="codex-config-progress-title">
-                                {localizeText('Updating Codex configuration', 'Updating Codex configuration', 'Updating Codex configuration')}
-                            </div>
-                            <div className="codex-config-progress-track" aria-hidden="true">
-                                <div className="codex-config-progress-bar" />
-                            </div>
-                        </div>
-                    </div>
-                )}
-
                 {/* AI tab hosts this bar inline in the quick-settings row; keep a
                     full-width strip only on tool / settings / utilities pages. */}
                 {navTab !== 'ai' && (

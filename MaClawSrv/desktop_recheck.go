@@ -1,0 +1,266 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/localrelay"
+)
+
+// desktopMachineConditionClass is the blocker class for a step that could not
+// reach a machine that may come back on its own.
+//
+// The class names a condition, not a fault of the method: the person's own
+// computer was closed or asleep, or a private address on their network could
+// not be reached. A duty parked on this waits for the machine and checks
+// itself; it does not wait for the person to type.
+const desktopMachineConditionClass = "person_machine_unreachable"
+
+// desktopPrivateTargetRe finds an address on the person's own network and,
+// when the text carries one, its port.
+//
+// A cloud desktop is a public machine: it can never open 192.168.x.x or 10.x
+// on the person's own network by itself. A step that times out on a private
+// address therefore says the probe took the wrong route, not that the
+// machine at the other end is off — the private network is only reachable
+// through the relay in the person's own computer.
+//
+// (2026-12-13: the Mac mini training probed 192.168.1.155 straight from the
+// cloud, read the timeout as "the machine did not answer", and parked the
+// task on the person's words while the relay tunnel to that same machine sat
+// open on their Windows box.)
+var desktopPrivateTargetRe = regexp.MustCompile(`(?:^|[^0-9])((?:10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}))(?::([0-9]{1,5}))?(?:[^0-9]|$)`)
+
+// desktopTargetPortRe names the port in words: "connect to host 192.168.1.155
+// port 22". The word boundary keeps "report 22" from being read as a port.
+var desktopTargetPortRe = regexp.MustCompile(`\bport[ =:]+([0-9]{1,5})`)
+
+// desktopMachineTimeoutWords are the words that say the probe ran out of
+// time or could not get there.
+var desktopMachineTimeoutWords = []string{"timeout", "timed out", "unreachable", "no route", "not reachable", "超时", "不可达"}
+
+// desktopMachineConditionForStep names the machine condition a failed step
+// ran into, and the machine it was about.
+//
+// The address matters as much as the condition: the check that comes later
+// asks the person's own computer whether that exact machine is back, so the
+// duty is only woken when the machine really answers.
+func desktopMachineConditionForStep(action, out string, err error) (string, string) {
+	if strings.TrimSpace(action) != "bash" {
+		return "", ""
+	}
+	text := out
+	if err != nil {
+		text = text + "\n" + err.Error()
+	}
+	focus := desktopMachineTimeoutFocus(text)
+	if focus < 0 {
+		return "", ""
+	}
+	host, port := desktopMachineConditionTarget(text, focus)
+	if host == "" {
+		return "", ""
+	}
+	target := host
+	if port > 0 {
+		target = host + ":" + strconv.Itoa(port)
+	}
+	return desktopMachineConditionClass, target
+}
+
+// desktopMachineTimeoutFocus is where the failure is described in the text.
+func desktopMachineTimeoutFocus(text string) int {
+	low := strings.ToLower(text)
+	for _, word := range desktopMachineTimeoutWords {
+		if at := strings.Index(low, word); at >= 0 {
+			return at
+		}
+	}
+	return -1
+}
+
+// desktopMachineConditionTarget reads the private address the failure was
+// about.
+//
+// The address that matters is the one the failure names, not the first one in
+// the text: one probe can touch several addresses (the gateway and the
+// machine behind it), and the check that comes later has to dial the machine
+// that did not answer.
+func desktopMachineConditionTarget(text string, focus int) (string, int) {
+	matches := desktopPrivateTargetRe.FindAllStringSubmatchIndex(text, -1)
+	if len(matches) == 0 {
+		return "", 0
+	}
+	best := matches[0]
+	bestDist := -1
+	for _, m := range matches {
+		dist := focus - m[0]
+		if dist < 0 {
+			dist = -dist
+		}
+		if bestDist < 0 || dist < bestDist {
+			best, bestDist = m, dist
+		}
+	}
+	if len(best) < 6 || best[2] < 0 {
+		return "", 0
+	}
+	host := text[best[2]:best[3]]
+	port := 0
+	if best[4] >= 0 && best[5] >= 0 {
+		port, _ = strconv.Atoi(text[best[4]:best[5]])
+	} else {
+		tail := text[best[3]:]
+		if len(tail) > 120 {
+			tail = tail[:120]
+		}
+		if m := desktopTargetPortRe.FindStringSubmatch(tail); m != nil {
+			port, _ = strconv.Atoi(m[1])
+		}
+	}
+	return host, port
+}
+
+// desktopTargetHostPort reads the address the duty recorded.
+func desktopTargetHostPort(target string) (string, int) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return "", 0
+	}
+	if at := strings.LastIndex(target, ":"); at > 0 {
+		if port, err := strconv.Atoi(target[at+1:]); err == nil {
+			return target[:at], port
+		}
+	}
+	return target, 0
+}
+
+// installDesktopBlockerRecheckClock handles the machine-condition wakeup.
+//
+// It is installed last so it sees every wakeup before the other handlers do.
+func installDesktopBlockerRecheckClock(svc *agentservice.Service) {
+	if svc == nil {
+		return
+	}
+	prev := svc.CommitmentWakeupHandler
+	svc.CommitmentWakeupHandler = func(ctx context.Context, c agentservice.Commitment, wakeup agentservice.Wakeup) error {
+		if strings.TrimSpace(wakeup.Reason) == agentservice.CommitmentBlockerRecheckReason {
+			return desktopHandleBlockerRecheck(ctx, svc, c, wakeup)
+		}
+		if prev != nil {
+			return prev(ctx, c, wakeup)
+		}
+		return nil
+	}
+}
+
+// desktopHandleBlockerRecheck re-checks the machine a duty is waiting on.
+//
+// The check travels the route the work would: the person's own computer,
+// through the relay. A check from the cloud desktop would say the opposite
+// of the truth, because a cloud machine can never reach a private address.
+func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, wakeup agentservice.Wakeup) error {
+	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitRecheck {
+		// The duty moved on (the person answered, or it finished): the
+		// check is a no-op.
+		return nil
+	}
+	var payload desktopRecheckPayload
+	_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
+	cleared, detail := desktopMachineConditionCleared(ctx, c, payload)
+	if cleared {
+		log.Printf("[desktop-recheck] machine is back commitment=%s blocker=%s", c.ID, payload.Blocker)
+		return svc.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "刚才那台机器现在能连上了，接着做。")
+	}
+	attempt, planned, err := svc.ScheduleMachineCheck(ctx, c.ID, payload.Blocker, payload.InstanceID, payload.Target)
+	if err != nil {
+		log.Printf("[desktop-recheck] schedule commitment=%s failed: %v", c.ID, err)
+		return err
+	}
+	if !planned {
+		log.Printf("[desktop-recheck] giving up commitment=%s blocker=%s detail=%s", c.ID, payload.Blocker, detail)
+		return svc.FallbackCommitmentToPerson(ctx, c.ID, "我一直没能连上那台机器（"+detail+"）。你确认一下它开着、和你这台电脑在同一个网段，我就接着做。")
+	}
+	log.Printf("[desktop-recheck] still waiting commitment=%s blocker=%s attempt=%d detail=%s", c.ID, payload.Blocker, attempt, detail)
+	return nil
+}
+
+// desktopRecheckProbeBudget is how long one machine check may take.
+//
+// It is shorter than the wakeup handler's own budget on purpose: the probe
+// has to come back with a verdict (the machine is there, or it is not) so
+// the handler can plan the next check or ask the person. A probe that is cut
+// off half-way leaves the duty waiting for an answer it never got.
+const desktopRecheckProbeBudget = 30 * time.Second
+
+// desktopRecheckPayload is what a machine-condition check needs to know.
+type desktopRecheckPayload struct {
+	Blocker    string `json:"blocker"`
+	Attempt    string `json:"attempt"`
+	InstanceID string `json:"instance_id"`
+	TenantID   string `json:"tenant_id"`
+	UserID     string `json:"user_id"`
+	SessionID  string `json:"session_id"`
+	Target     string `json:"target"`
+}
+
+// desktopMachineConditionCleared asks whether the machine the duty needs is
+// really back.
+//
+// The check travels the person's own computers, because a cloud machine can
+// never see a private address. When the duty recorded the address it was
+// about, the question is exact: can one of those computers dial that
+// address? Only a real dial answers it. Without an address the weaker
+// question is asked — is the person's computer there at all.
+func desktopMachineConditionCleared(ctx context.Context, c agentservice.Commitment, payload desktopRecheckPayload) (bool, string) {
+	scope := agentruntime.Scope{
+		TenantID:   c.TenantID,
+		UserID:     c.UserID,
+		InstanceID: strings.TrimSpace(payload.InstanceID),
+		SessionID:  c.SessionID,
+	}
+	// The probe has to answer INSIDE the wakeup handler's budget (45s): a
+	// probe that is cut off mid-dial returns no verdict at all, and the
+	// duty then waits another whole cycle for an answer it could have
+	// had. Thirty seconds is enough for a dial on the person's own
+	// network and leaves the handler time to write the next check.
+	rctx, cancel := context.WithTimeout(ctx, desktopRecheckProbeBudget)
+	defer cancel()
+	host, port := desktopTargetHostPort(payload.Target)
+	if host == "" {
+		if _, err := localRelayCall(rctx, scope, "status", nil); err != nil {
+			if localrelay.CodeOf(err) == localrelay.CodeOffline {
+				return false, "你的电脑现在还没连上"
+			}
+			return false, strings.TrimSpace(err.Error())
+		}
+		return true, ""
+	}
+	if port <= 0 {
+		port = 22
+	}
+	// The person may have several computers on different networks, so
+	// every one of them is asked: the machine is back when one of them
+	// can reach it. A computer that cannot reach it does not hold the
+	// duty back when another one can.
+	report, err := localRelayFindHost(rctx, scope, map[string]any{"host": host, "port": port})
+	if err != nil {
+		if localrelay.CodeOf(err) == localrelay.CodeOffline {
+			return false, "你的电脑现在还没连上"
+		}
+		return false, strings.TrimSpace(err.Error())
+	}
+	for _, line := range strings.Split(report, "\n") {
+		if strings.Contains(line, "CAN REACH") {
+			return true, ""
+		}
+	}
+	return false, "那台机器现在还连不上"
+}

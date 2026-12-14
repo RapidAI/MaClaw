@@ -23,6 +23,7 @@ import (
 var (
 	ErrInvalidEmail               = errors.New("invalid email")
 	ErrEmailBlocked               = errors.New("email blocked")
+	ErrInvalidPhoneNumber         = errors.New("invalid phone number")
 	ErrInvalidUserCredentials     = errors.New("invalid user credentials")
 	ErrMachineUnauthorized        = errors.New("machine unauthorized")
 	ErrInvitationCodeRequired     = errors.New("invitation code is required")
@@ -85,6 +86,14 @@ type UserRouteSyncer interface {
 
 type UserRouteValidator interface {
 	AllowsUserRoute(ctx context.Context, email string, tenantIDOpt ...string) (bool, string, error)
+}
+
+// UserRouteTenantResolver asks the route plane WHERE an identity lives: which
+// Hub owns it and which tenant on that Hub. The HubCenter client implements
+// it; the mbot login layers it under the local scans so a contact never has
+// to answer the workspace question.
+type UserRouteTenantResolver interface {
+	ResolveUserRouteTenant(ctx context.Context, contact string) (hubID string, tenantID string, err error)
 }
 
 type userIdentityReassigner interface {
@@ -420,22 +429,23 @@ func (p *ViewerPrincipal) IsLLMEndpointAPIKey() bool {
 }
 
 type IdentityService struct {
-	users              store.UserRepository
-	enrollments        store.EnrollmentRepository
-	blocks             store.EmailBlocklistRepository
-	machines           store.MachineRepository
-	viewerTok          store.ViewerTokenRepository
-	loginTok           store.LoginTokenRepository
-	tenants            store.TenantRepository
-	settings           SystemSettingsRepository
-	invitationSvc      InvitationCodeValidator
-	enrollmentMode     string
-	allowSelfEnroll    bool
-	mailer             mail.Mailer
-	publicBaseURL      string
-	loginNotifier      LoginNotifier
-	userRouteSyncer    UserRouteSyncer
-	userRouteValidator UserRouteValidator
+	users                   store.UserRepository
+	enrollments             store.EnrollmentRepository
+	blocks                  store.EmailBlocklistRepository
+	machines                store.MachineRepository
+	viewerTok               store.ViewerTokenRepository
+	loginTok                store.LoginTokenRepository
+	tenants                 store.TenantRepository
+	settings                SystemSettingsRepository
+	invitationSvc           InvitationCodeValidator
+	enrollmentMode          string
+	allowSelfEnroll         bool
+	mailer                  mail.Mailer
+	publicBaseURL           string
+	loginNotifier           LoginNotifier
+	userRouteSyncer         UserRouteSyncer
+	userRouteValidator      UserRouteValidator
+	userRouteTenantResolver UserRouteTenantResolver
 }
 
 func (s *IdentityService) UsersRepo() store.UserRepository {
@@ -526,9 +536,30 @@ func (s *IdentityService) SetLoginNotifier(n LoginNotifier) {
 func (s *IdentityService) SetUserRouteSyncer(syncer UserRouteSyncer) {
 	s.userRouteSyncer = syncer
 	s.userRouteValidator = nil
+	s.userRouteTenantResolver = nil
 	if validator, ok := syncer.(UserRouteValidator); ok {
 		s.userRouteValidator = validator
 	}
+	if resolver, ok := syncer.(UserRouteTenantResolver); ok {
+		s.userRouteTenantResolver = resolver
+	}
+}
+
+// ResolveUserRouteTenant asks the route plane where this contact lives: the
+// Hub that owns it and the tenant on that Hub. Returns ok=false when the
+// route plane has no answer (no center, not registered, no route, center
+// error) — callers fall back to their local scans. A route that points at
+// ANOTHER hub is not an error here: the caller decides what a foreign hub
+// means (the mbot login reports 409 EMAIL_ROUTED_TO_ANOTHER_HUB).
+func (s *IdentityService) ResolveUserRouteTenant(ctx context.Context, contact string) (hubID string, tenantID string, ok bool, err error) {
+	if s == nil || s.userRouteTenantResolver == nil {
+		return "", "", false, nil
+	}
+	hub, tenant, err := s.userRouteTenantResolver.ResolveUserRouteTenant(ctx, contact)
+	if err != nil {
+		return "", "", false, err
+	}
+	return hub, tenant, true, nil
 }
 
 func (s *IdentityService) ensureUserRouteAllowed(ctx context.Context, email string) error {
@@ -1914,6 +1945,94 @@ func (s *IdentityService) ResolveTenantByEmail(ctx context.Context, email string
 		return id, true, false, nil
 	}
 	return "", false, false, nil
+}
+
+// tenantIDsByPhoneLookup resolves every tenant that already owns a phone
+// identity with one indexed query, mirroring tenantIDsByEmailLookup.
+type tenantIDsByPhoneLookup interface {
+	ListTenantIDsByPhone(ctx context.Context, phone string) ([]string, error)
+}
+
+// ResolveTenantByPhone maps a phone number to the workspace that owns it, by
+// scanning phone identities. There is no domain fallback: phone numbers do
+// not carry one. Callers that need more signal (the HubCenter route plane)
+// layer it on top.
+func (s *IdentityService) ResolveTenantByPhone(ctx context.Context, phone string) (tenantID string, found bool, ambiguous bool, err error) {
+	phone = normalizePhoneNumberIdentity(phone)
+	if phone == "" {
+		return "", false, false, ErrInvalidPhoneNumber
+	}
+	seen, err := s.tenantIDsForPhone(ctx, phone)
+	if err != nil {
+		return "", false, false, err
+	}
+	if len(seen) > 1 {
+		return "", true, true, nil
+	}
+	for id := range seen {
+		return id, true, false, nil
+	}
+	return "", false, false, nil
+}
+
+func (s *IdentityService) tenantIDsForPhone(ctx context.Context, phone string) (map[string]struct{}, error) {
+	if s == nil || s.users == nil {
+		return map[string]struct{}{}, nil
+	}
+	if lookup, ok := s.users.(tenantIDsByPhoneLookup); ok {
+		ids, err := lookup.ListTenantIDsByPhone(ctx, phone)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			seen[normalizeTenantIDValue(id)] = struct{}{}
+		}
+		return seen, nil
+	}
+	return s.scanTenantIDsForPhone(ctx, phone)
+}
+
+// scanTenantIDsForPhone is the repo-fallback walk: every user, then every
+// identity of type phone.
+func (s *IdentityService) scanTenantIDsForPhone(ctx context.Context, phone string) (map[string]struct{}, error) {
+	items, err := s.users.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]struct{}{}
+	for _, user := range items {
+		if user == nil {
+			continue
+		}
+		identities, err := s.users.ListIdentitiesByUser(ctx, user.TenantID, user.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, identity := range identities {
+			if identity == nil || !strings.EqualFold(strings.TrimSpace(identity.Type), "phone") {
+				continue
+			}
+			if normalizePhoneNumberIdentity(identity.Value) == phone {
+				seen[normalizeTenantIDValue(user.TenantID)] = struct{}{}
+			}
+		}
+	}
+	return seen, nil
+}
+
+// normalizePhoneNumberIdentity reduces a phone value to the digits-only shape
+// the identity store uses, without the "phone:" prefix.
+func normalizePhoneNumberIdentity(phone string) string {
+	phone = strings.TrimSpace(strings.ToLower(phone))
+	phone = strings.TrimPrefix(phone, "phone:")
+	var b strings.Builder
+	for _, r := range phone {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 func (s *IdentityService) tenantIDsForEmail(ctx context.Context, email string) (map[string]struct{}, error) {

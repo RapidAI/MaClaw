@@ -804,6 +804,9 @@ func (h *agentHost) BuildSystemPrompt(userText string, _ bool) string {
 	if h.childReview != "" {
 		base += "\n\n" + h.childReview
 	}
+	if profileSection := fetchHubUserProfilePrompt(h.turn, h.rt, h.inst); profileSection != "" {
+		base += "\n\n用户画像：" + profileSection
+	}
 	return base
 }
 func (h *agentHost) BuildTools(userText string) []map[string]interface{} {

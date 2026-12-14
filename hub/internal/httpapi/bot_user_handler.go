@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
@@ -540,30 +541,7 @@ func PostBotMessageHandler(svc *botmgmt.Service, identity botAuthenticator) http
 				return
 			}
 			if admission.Queued || (admission.Accepted && !admission.Settled) || (admission.Kind != "" && admission.Kind != "new") {
-				status := http.StatusOK
-				if admission.Queued || (admission.Accepted && !admission.Settled && strings.TrimSpace(admission.Reply.Text) == "") {
-					status = http.StatusAccepted
-				}
-				body := map[string]any{
-					"accepted":          admission.Accepted,
-					"run_id":            admission.RunID,
-					"status":            "running",
-					"client_message_id": admission.ClientMessageID,
-					"session":           admission.Session,
-					"routed_via":        admission.RoutedVia,
-					"routed_title":      admission.RoutedTitle,
-					"kind":              admission.Kind,
-					"ack":               admission.Ack,
-					"queued":            admission.Queued,
-					"held":              admission.Held,
-					"position":          admission.Position,
-					"text":              admission.Reply.Text,
-					"instruction":       admission.Instruction,
-					"schedule":          admission.Schedule,
-				}
-				if admission.Queued {
-					body["status"] = "queued"
-				}
+				status, body := botAdmissionWireResponse(admission)
 				writeJSON(w, status, body)
 				return
 			}
@@ -581,6 +559,48 @@ func PostBotMessageHandler(svc *botmgmt.Service, identity botAuthenticator) http
 
 // wantsAsyncBotReply is the desktop client's request to accept the command
 // before the run finishes. The reply is read from the run afterwards.
+func botAdmissionWireResponse(admission botmgmt.BotAdmission) (int, map[string]any) {
+	status := http.StatusOK
+	if admission.Queued || (admission.Accepted && !admission.Settled && strings.TrimSpace(admission.Reply.Text) == "") {
+		status = http.StatusAccepted
+	}
+	state := "running"
+	switch {
+	case admission.Queued:
+		state = "queued"
+	case admission.Settled:
+		state = "settled"
+	}
+	body := map[string]any{
+		"accepted":          admission.Accepted,
+		"run_id":            admission.RunID,
+		"status":            state,
+		"client_message_id": admission.ClientMessageID,
+		"session":           admission.Session,
+		"routed_via":        admission.RoutedVia,
+		"routed_title":      admission.RoutedTitle,
+		"kind":              admission.Kind,
+		"ack":               admission.Ack,
+		"queued":            admission.Queued,
+		"held":              admission.Held,
+		"position":          admission.Position,
+		"text":              admission.Reply.Text,
+		"instruction":       admission.Instruction,
+		"schedule":          admission.Schedule,
+	}
+	sendToUser := strings.TrimSpace(admission.Reply.SendToUser)
+	if sendToUser == "" && admission.Settled {
+		sendToUser = strings.TrimSpace(admission.Reply.Text)
+		if sendToUser == "" {
+			sendToUser = strings.TrimSpace(admission.Ack)
+		}
+	}
+	if sendToUser != "" {
+		body["send_to_user"] = sendToUser
+	}
+	return status, body
+}
+
 func wantsAsyncBotReply(r *http.Request) bool {
 	if r == nil {
 		return false
@@ -784,6 +804,116 @@ func DeleteBotPreferenceHandler(svc *botmgmt.Service, identity botAuthenticator)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "withdrawn"})
+	}
+}
+
+// GetBotMemoryHandler GET /api/v1/bots/{id}/memory
+func GetBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		q := r.URL.Query()
+		limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+		offset, _ := strconv.Atoi(strings.TrimSpace(q.Get("offset")))
+		out, err := svc.ListBotMemories(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), q.Get("category"), q.Get("q"), limit, offset)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// PostBotMemoryHandler POST /api/v1/bots/{id}/memory
+func PostBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		var in struct {
+			Content  string `json:"content"`
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botPreferenceBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid memory payload")
+			return
+		}
+		out, err := svc.CreateBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), in.Content, in.Category)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusCreated, out)
+	}
+}
+
+// PutBotMemoryHandler PUT /api/v1/bots/{id}/memory?memoryID=<id>
+//
+// The entry id comes from the query string: a path segment would cross the
+// desktop-node routes and Go's ServeMux refuses to register both.
+func PutBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		memoryID := strings.TrimSpace(r.URL.Query().Get("memoryID"))
+		if memoryID == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "memoryID is required")
+			return
+		}
+		var in struct {
+			Content  string `json:"content"`
+			Category string `json:"category"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, botPreferenceBodyLimit)).Decode(&in); err != nil {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid memory payload")
+			return
+		}
+		out, err := svc.UpdateBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), memoryID, in.Content, in.Category)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+	}
+}
+
+// DeleteBotMemoryHandler DELETE /api/v1/bots/{id}/memory?memoryID=<id>
+//
+// The entry id comes from the query string: a path segment would cross the
+// desktop-node routes and Go's ServeMux refuses to register both.
+func DeleteBotMemoryHandler(svc *botmgmt.Service, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		memoryID := strings.TrimSpace(r.URL.Query().Get("memoryID"))
+		if memoryID == "" {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "memoryID is required")
+			return
+		}
+		if err := svc.DeleteBotMemory(r.Context(), principal.TenantID, principal.UserID, strings.TrimSpace(r.PathValue("id")), memoryID); err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 	}
 }
 

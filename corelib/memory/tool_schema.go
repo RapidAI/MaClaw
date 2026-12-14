@@ -103,6 +103,20 @@ func SwapDesktopMemoryTools(tools []map[string]interface{}) []map[string]interfa
 	if len(tools) == 0 || !toolListHas(tools, "memory") || !toolListHas(tools, "desktop") {
 		return tools
 	}
+	return swapMemoryToolsWithDesktopSet(tools)
+}
+
+// SwapBotMemoryTools unifies the memory tool surface for any MBot (with or
+// without a desktop) so legacy memory and desktop memory_write/forget/search
+// are never exposed side-by-side pointing at separate stores.
+func SwapBotMemoryTools(tools []map[string]interface{}) []map[string]interface{} {
+	if len(tools) == 0 || !toolListHas(tools, "memory") {
+		return tools
+	}
+	return swapMemoryToolsWithDesktopSet(tools)
+}
+
+func swapMemoryToolsWithDesktopSet(tools []map[string]interface{}) []map[string]interface{} {
 	wrapped := false
 	for _, tool := range tools {
 		if toolNameOf(tool) == "memory" {

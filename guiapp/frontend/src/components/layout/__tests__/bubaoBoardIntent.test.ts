@@ -27,8 +27,8 @@ const weatherRows: CensusEntry[] = [
 ];
 
 const records: BubaoTaskRecord[] = [
-    { name: '成都天气', status: '已完成', projectPath: 'D:/t/1', recency: 1, tags: [] },
-    { name: '写周报', status: '进行中', projectPath: 'D:/t/2', recency: 2, tags: [] },
+    { name: '成都天气', status: '已完成', projectPath: 'D:/t/1', recency: 1, workingDir: '', tags: [] },
+    { name: '写周报', status: '进行中', projectPath: 'D:/t/2', recency: 2, workingDir: '', tags: [] },
 ];
 
 describe('板面问句的模型判读', () => {
@@ -259,7 +259,7 @@ describe('板面问句的模型判读', () => {
 
     it('清单问句也按模型挑的那几件念', () => {
         const snake: BubaoTaskRecord[] = [
-            { name: '开发一个贪吃蛇游戏，c++', status: '已完成', projectPath: 'D:/t/9', recency: 3, tags: [] },
+            { name: '开发一个贪吃蛇游戏，c++', status: '已完成', projectPath: 'D:/t/9', recency: 3, workingDir: '', tags: [] },
         ];
         expect(bubaoListTopic(snake, '编程', '编程', ['开发一个贪吃蛇游戏，c++'])).toBe('编程');
         expect(bubaoListMatches(snake, '编程', ['开发一个贪吃蛇游戏，c++']).length).toBe(1);

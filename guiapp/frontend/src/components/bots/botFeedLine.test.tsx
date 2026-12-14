@@ -212,4 +212,45 @@ describe('collaboration feed grouping', () => {
         fireEvent.click(view.getAllByTestId('desktop-bot-feed-file')[0]);
         await waitFor(() => expect(opened).toEqual(['note_group_test/黄仁勋_简历.docx']));
     });
+    it('the group pill names the unresolved ask, not a done state in amber', () => {
+        // 组里先求助、后做完：卡片仍是告警色，状态词也得说求助，不能是琥珀的「完成」。
+        const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码' }, bots);
+        const asked = botFeedLineOf(help.received, 'Bot 1', { feed: help.feed })!;
+        const done = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'done', text: '后来做完了' }, bots);
+        const finished = botFeedLineOf(done.received, 'Bot 1', { feed: done.feed })!;
+        const view = render(<BotFeedGroup lines={[asked, finished]} />);
+        const details = view.getByTestId('desktop-bot-feed-group');
+        expect(details.getAttribute('data-alert')).toBe('求助');
+        const pill = details.querySelector('.desktop-bot-feed__kind');
+        expect(pill?.textContent).toBe('求助');
+    });
+    it('a fold whose latest alert is an error wears red, not amber', () => {
+        const help = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'blocked', text: '先卡住了' }, bots);
+        const asked = botFeedLineOf(help.received, 'Bot 1', { feed: help.feed })!;
+        const err = desktopBotReportFeedText({ from: 'b2', target: 'b1', topic: 'question', text: '后来直接失败了' }, bots);
+        const failed = botFeedLineOf(err.received, 'Bot 1', { feed: err.feed })!;
+        // topic=question 落在求助；出错行用 failed 标记造出来。
+        const view = render(<BotFeedGroup lines={[asked, { ...failed, kind: '出错', alert: true }]} />);
+        expect(view.getByTestId('desktop-bot-feed-group').getAttribute('data-alert')).toBe('出错');
+    });
+    it('a one-report segment expands to the full text and chips without repeating the row', () => {
+        // 组头已经说了方向、状态词和摘要；单条组展开再铺一行就是把同一句话
+        // 说三遍。展开只补附件 chip 和原文。
+        const out = desktopBotReportFeedText(
+            { from: 'b2', target: 'b1', topic: 'blocked', text: '登录要验证码', files: [{ name: '验证码截图.png', sha256: 'sha1' }] },
+            bots,
+        );
+        const meta = { ...out.feed, noteId: 'note_single', stored: ['验证码截图.png'] };
+        const only = botFeedLineOf(out.received, 'Bot 1', { feed: meta })!;
+        const view = render(<BotFeedGroup lines={[only]} onOpenFile={async () => {}} />);
+        const details = view.getByTestId('desktop-bot-feed-group') as HTMLDetailsElement;
+        expect(view.queryByTestId('desktop-bot-feed')).toBeNull();
+        fireEvent.click(details.querySelector('summary')!);
+        expect(details.open).toBe(true);
+        expect(view.queryByTestId('desktop-bot-feed')).toBeNull();
+        expect(view.getByTestId('desktop-bot-feed-full').textContent).toContain('登录要验证码');
+        const chip = view.getByTestId('desktop-bot-feed-file');
+        expect(chip.tagName).toBe('BUTTON');
+        expect(view.queryByTestId('desktop-bot-feed-summary')).toBeNull();
+    });
 });

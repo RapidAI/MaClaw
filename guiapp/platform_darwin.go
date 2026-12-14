@@ -161,8 +161,9 @@ func (a *App) detectMissingCoreTools() string {
 	return ""
 }
 
-// CheckEnvironment checks and installs base environment (Node.js, Git)
-// Tools are checked and updated in background after base environment is ready
+// CheckEnvironment checks and installs base environment (Node.js, Git).
+// External programming tools are no longer supported, so nothing else runs after
+// the base check.
 func (a *App) CheckEnvironment(force bool) {
 	noteEnvironmentCheckEntry()
 	go func() {
@@ -190,7 +191,6 @@ func (a *App) CheckEnvironment(force bool) {
 				if coreMissing == "" {
 					a.log(a.tr("Skipping base environment check (core tools verified)."))
 					a.emitEvent("env-check-done")
-					go a.installToolsInBackground()
 					return
 				}
 				a.log(a.tr("Core tool missing: %s. Re-running environment setup...", coreMissing))
@@ -311,87 +311,14 @@ func (a *App) CheckEnvironment(force bool) {
 		}
 
 		a.emitEvent("env-check-done")
-
-		// Always start background tool check/update after base environment is ready
-		go a.installToolsInBackground()
 	}()
-}
-
-// installToolsInBackground checks, installs and updates AI tools in background
-// This runs on every application startup
-func (a *App) installToolsInBackground() {
-	a.log(a.tr("Starting background tool check/update..."))
-
-	tm := NewToolManager(a)
-	tools := []string{"kilo", "claude", "codex", "opencode", "codebuddy", "iflow"}
-	expectedPrefix := filepath.Clean(privateToolsDirForApp(a))
-
-	for _, tool := range tools {
-		// Try to acquire lock for this tool
-		if !a.tryLockTool(tool) {
-			a.log(a.tr("Background: %s is being installed by user, skipping...", tool))
-			continue
-		}
-
-		a.log(a.tr("Background: Checking %s...", tool))
-		a.emitEvent("tool-checking", tool)
-		status := tm.GetToolStatus(tool)
-
-		if !status.Installed {
-			a.log(a.tr("Background: %s not found. Installing...", tool))
-			a.emitEvent("tool-installing", tool)
-			if err := tm.InstallTool(tool); err != nil {
-				a.log(a.tr("Background: ERROR: Failed to install %s: %v", tool, err))
-			} else {
-				a.log(a.tr("Background: %s installed successfully.", tool))
-				a.updatePathForNode()
-				a.emitEvent("tool-installed", tool)
-			}
-		} else {
-			statusPath := filepath.Clean(status.Path)
-			if expectedPrefix == "" || (statusPath != expectedPrefix && !strings.HasPrefix(statusPath, expectedPrefix+string(os.PathSeparator))) {
-				a.log(a.tr("Background: WARNING: %s found at %s (not in private directory, skipping)", tool, status.Path))
-				a.unlockTool(tool)
-				continue
-			}
-
-			a.log(a.tr("Background: %s found at %s (version: %s).", tool, status.Path, status.Version))
-			a.log(a.tr("Background: Checking for %s updates...", tool))
-			needsUpdate, latest, err := tm.NeedsUpdate(tool, status.Version)
-			if err != nil {
-				a.log(a.tr("Background: Warning: failed to check updates for %s: %v", tool, err))
-			} else if needsUpdate {
-				a.log(a.tr("Background: New version available for %s: %s (current: %s). Updating...", tool, latest, status.Version))
-				a.emitEvent("tool-updating", tool)
-				if err := tm.UpdateTool(tool); err != nil {
-					errStr := err.Error()
-					if strings.Contains(errStr, "ripgrep") && strings.Contains(errStr, "403") {
-						a.log(a.tr("Background: Warning: %s update completed with ripgrep download issue.", tool))
-					} else {
-						a.log(a.tr("Background: ERROR: Failed to update %s: %v", tool, err))
-					}
-				} else {
-					a.log(a.tr("Background: %s updated successfully to %s.", tool, latest))
-					a.emitEvent("tool-updated", tool)
-				}
-			} else {
-				a.log(a.tr("Background: %s is already up to date (version: %s).", tool, status.Version))
-			}
-		}
-
-		// Release lock for this tool
-		a.unlockTool(tool)
-	}
-
-	a.log(a.tr("Background tool check/update complete."))
-	a.emitEvent("tools-install-done")
 }
 
 // InstallToolOnDemand installs a specific tool when user clicks on it
 // Returns error if installation fails
 func (a *App) InstallToolOnDemand(toolName string) error {
-	return fmt.Errorf("external programming tools are disabled")
-
+	_ = toolName
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) updatePathForNode() {
@@ -536,82 +463,7 @@ func startSystemOpenWindows(string) error {
 }
 
 func (a *App) platformLaunch(binaryName string, yoloMode bool, adminMode bool, pythonEnv string, projectDir string, env map[string]string, modelId string) error {
-	tm := NewToolManager(a)
-	status := tm.GetToolStatus(binaryName)
-	if !status.Installed {
-		// Tool not found, attempt automatic repair/installation
-		a.log(fmt.Sprintf("Tool %s not found. Attempting automatic installation...", binaryName))
-
-		// Emit event to show installation progress dialog
-		a.emitEvent("tool-repair-start", binaryName)
-
-		// Check if npm is available first
-		npmPath := tm.getNpmPath()
-		if npmPath == "" {
-			a.emitEvent("tool-repair-failed", binaryName, a.tr("npm not found. Please run environment check first."))
-			a.ShowMessage(a.tr("Installation Error"), a.tr("npm not found. Please run environment check first."))
-			return fmt.Errorf("npm not found. Please run environment check first")
-		}
-
-		// Attempt to install the tool
-		err := tm.InstallTool(binaryName)
-		if err != nil {
-			a.emitEvent("tool-repair-failed", binaryName, err.Error())
-			a.ShowMessage(a.tr("Installation Error"), a.tr("Failed to install %s: %v", binaryName, err))
-			return fmt.Errorf("failed to install %s: %w", binaryName, err)
-		}
-
-		// Re-check tool status after installation
-		status = tm.GetToolStatus(binaryName)
-		if !status.Installed {
-			a.emitEvent("tool-repair-failed", binaryName, a.tr("Installation completed but tool not found"))
-			a.ShowMessage(a.tr("Installation Error"), a.tr("Installation completed but %s still not found. Please try running environment check.", binaryName))
-			return fmt.Errorf("installation completed but %s still not found", binaryName)
-		}
-
-		a.emitEvent("tool-repair-success", binaryName, status.Version)
-		a.log(fmt.Sprintf("Tool %s installed successfully. Version: %s", binaryName, status.Version))
-	}
-
-	cmdArgs := []string{}
-	if binaryName == "codebuddy" && modelId != "" {
-		cmdArgs = append(cmdArgs, "--model", modelId)
-	}
-
-	if yoloMode {
-		switch binaryName {
-		case "claude":
-			cmdArgs = append(cmdArgs, "--dangerously-skip-permissions")
-		case "codex":
-			cmdArgs = append(cmdArgs, codexYoloModeFlag)
-		case "codebuddy":
-			cmdArgs = append(cmdArgs, "-y")
-		case "iflow":
-			cmdArgs = append(cmdArgs, "-y")
-		}
-	}
-
-	scriptPath := filepath.Join(a.GetTempDir(), fmt.Sprintf("maclaw_launch_%d.sh", time.Now().UnixNano()))
-	scriptContent := "#!/bin/bash\n"
-	scriptContent += fmt.Sprintf("cd \"%s\"\n", projectDir)
-	for k, v := range env {
-		scriptContent += fmt.Sprintf("export %s=\"%s\"\n", k, v)
-	}
-
-	localBin := filepath.Join(privateToolsDirForApp(a), "bin")
-	scriptContent += fmt.Sprintf("export PATH=\"%s:$PATH\"\n", localBin)
-
-	scriptContent += fmt.Sprintf("\"%s\" %s\n", status.Path, strings.Join(cmdArgs, " "))
-
-	if err := os.WriteFile(scriptPath, []byte(scriptContent), 0755); err != nil {
-		return fmt.Errorf("failed to create launch script: %w", err)
-	}
-
-	cmd := exec.Command("open", "-a", "Terminal", scriptPath)
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start Terminal: %w", err)
-	}
-	return nil
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) syncToSystemEnv(config corelib.AppConfig) {

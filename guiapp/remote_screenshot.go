@@ -44,20 +44,9 @@ func (m *RemoteSessionManager) CaptureWindowScreenshot(sessionID, windowTitle st
 // CaptureWindowScreenshot. It validates the session, executes the shell
 // command, parses the base64 output, and sends the image via the hub.
 func (m *RemoteSessionManager) captureAndSend(sessionID, label, cmdStr string) error {
-	s, ok := m.Get(sessionID)
-	if !ok {
+	if _, ok := m.Get(sessionID); !ok {
 		return fmt.Errorf("session not found: %s", sessionID)
 	}
-	// Screenshot capture works for SDK-mode sessions.
-	// The capture runs outside the CLI process (platform-native commands),
-	// so it doesn't depend on the CLI tool's own image support.
-	switch s.Exec.(type) {
-	case *SDKExecutionHandle:
-		// supported
-	default:
-		return fmt.Errorf("screenshot capture is only supported in SDK mode sessions")
-	}
-
 	// On macOS 10.15+, ensure screen recording permission is granted before
 	// spawning child processes. This ties the TCC prompt to our bundle ID
 	// so the user only sees it once, instead of repeatedly.
@@ -408,17 +397,9 @@ func (m *RemoteSessionManager) CaptureScreenshotToBase64(sessionID string) (stri
 	if sessionID == "" {
 		return m.CaptureScreenshotDirect()
 	}
-	s, ok := m.Get(sessionID)
-	if !ok {
+	if _, ok := m.Get(sessionID); !ok {
 		return "", fmt.Errorf("session not found: %s", sessionID)
 	}
-	switch s.Exec.(type) {
-	case *SDKExecutionHandle:
-		// supported
-	default:
-		return "", fmt.Errorf("screenshot capture is only supported in SDK mode sessions")
-	}
-
 	available, reason := remote.DetectDisplayServer()
 	if !available {
 		return "", fmt.Errorf("screenshot requires a graphical display: %s", reason)

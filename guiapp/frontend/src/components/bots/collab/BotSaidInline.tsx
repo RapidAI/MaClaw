@@ -55,6 +55,27 @@ export function saidPictureSource(name: string, file: SaidFileBytes | null | und
 }
 
 
+export type SaidImage = { mime: string; data: string };
+
+// SaidImageInline paints a png or jpeg from a said note. The bytes are
+// fetched the same way a staged screenshot is: not left as a file chip.
+function SaidImageInline({ noteId, name, mime, loadImage }: { noteId: string; name: string; mime?: string; loadImage?: (noteId: string, name: string) => Promise<SaidImage | null> }) {
+    const [src, setSrc] = useState('');
+    useEffect(() => {
+        if (!loadImage) return;
+        let live = true;
+        void loadImage(noteId, name).then(image => {
+            const kind = String(image?.mime || mime || '').toLowerCase();
+            const data = String(image?.data || '').replace(/\s+/g, '');
+            if (!live || (kind !== 'image/png' && kind !== 'image/jpeg') || !data) return;
+            setSrc(`data:${kind};base64,${data}`);
+        }).catch(() => undefined);
+        return () => { live = false; };
+    }, [noteId, name, mime, loadImage]);
+    if (!src) return <span className="bot-said__image-pending">{name}</span>;
+    return <img className="bot-said__image" data-testid={`bot-said-image-${noteId}-${name}`} alt={name} src={src} />;
+}
+
 // SaidFileChip opens one file a server-started turn said with its message
 // (Hub keeps the bytes on the said note). A failure shows on the chip.
 function SaidFileChip({ noteId, name, onOpenFile }: { noteId: string; name: string; onOpenFile?: (noteId: string, name: string) => Promise<void> }) {
@@ -87,6 +108,21 @@ export function DesktopBotProcessNote({ id, text, lang = 'zh-Hans' }: { id: stri
         <details className="desktop-bot-chat__process" data-message-kind="process" data-testid={`desktop-bot-process-${id}`}>
             <summary>{summary}</summary>
             <pre className="desktop-bot-chat__process-body">{text}</pre>
+        </details>
+    );
+}
+
+/** Working-row variant: a quiet count chip, not the note text. The latest
+    note already shows in the status line beside it (desktop_status_line.go
+    appends desktopLatestProcess), so a text summary there duplicated that
+    line and, unstyled, wrapped into a paragraph that squeezed the status
+    line out of the row (2026-12-12). The full log stays behind the click. */
+export function DesktopBotProcessChip({ id, text, count, lang = 'zh-Hans' }: { id: string; text: string; count: number; lang?: string }) {
+    const label = lang.startsWith('zh') ? `过程 (${count})` : `Process (${count})`;
+    return (
+        <details className="desktop-bot-chat__process-chip" data-message-kind="process" data-testid={`desktop-bot-process-${id}`}>
+            <summary>{label}</summary>
+            <pre className="desktop-bot-chat__process-chip-body">{text}</pre>
         </details>
     );
 }

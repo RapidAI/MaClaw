@@ -10,7 +10,19 @@ func Q8PISAName() string { return "off" }
 
 func q8pTileAsm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p int) bool { return false }
 
+func q8pTileTailAsm(out *[128]float32, act *Q8Act, w *Q8Packed, m0, p, rows int) bool {
+	return false
+}
+
+func q8pTileTailTwoAsm(dst1, dst2 *[128]float32, a1, a2 *Q8Act, w *Q8Packed, m0, p, rows int) bool {
+	return false
+}
+
 func quantizeQ8ActAsm(dst *Q8Act, a []float32, M, K int) bool { return false }
+
+func quantizeQ8ResidualAsm(dst *Q8Act, a []float32, src *Q8Act) bool { return false }
+
+func q8pAdd32Asm(dst, src []float32) bool { return false }
 
 func attnWSum128Asm(out, w, v []float32, rows, stride int, scale float32) bool { return false }
 

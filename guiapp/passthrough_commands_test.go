@@ -1043,6 +1043,76 @@ func TestPassthroughRunctlSaveExampleRoundTripsQuotedArgs(t *testing.T) {
 	}
 }
 
+func TestPassthroughListReusesAnUnchangedFileAndSeesARewrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "commands.json")
+	reg := newPassthroughRegistry(path)
+	if _, err := reg.Upsert(PassthroughCommand{
+		Name:           "repair-env",
+		Description:    "first",
+		ScriptPath:     "git",
+		Runtime:        "direct",
+		TimeoutSeconds: 5,
+		Enabled:        true,
+		TemplateArgs:   []string{"status"},
+		Params:         []PassthroughParam{{Name: "target", Type: "text"}},
+	}); err != nil {
+		t.Fatalf("upsert failed: %v", err)
+	}
+	first, err := reg.List()
+	if err != nil || len(first) != 1 || first[0].Description != "first" {
+		t.Fatalf("first list: %+v err=%v", first, err)
+	}
+	if n, err := reg.Count(); err != nil || n != 1 {
+		t.Fatalf("count = %d err=%v", n, err)
+	}
+	second, err := reg.List()
+	if err != nil || len(second) != 1 || second[0].Description != "first" {
+		t.Fatalf("second list: %+v err=%v", second, err)
+	}
+	second[0].TemplateArgs[0] = "mutated"
+	second[0].Params[0].Name = "mutated"
+	kept, err := reg.List()
+	if err != nil || len(kept) != 1 || kept[0].TemplateArgs[0] != "status" || kept[0].Params[0].Name != "target" {
+		t.Fatalf("list shares cache slices: %+v err=%v", kept, err)
+	}
+	if _, err := reg.Upsert(PassthroughCommand{
+		Name:           "repair-env",
+		Description:    "second",
+		ScriptPath:     "git",
+		Runtime:        "direct",
+		TimeoutSeconds: 5,
+		Enabled:        true,
+	}); err != nil {
+		t.Fatalf("rewrite failed: %v", err)
+	}
+	third, err := reg.List()
+	if err != nil || len(third) != 1 || third[0].Description != "second" {
+		t.Fatalf("rewritten list: %+v err=%v", third, err)
+	}
+	if err := reg.Delete("repair-env"); err != nil {
+		t.Fatalf("delete failed: %v", err)
+	}
+	fourth, err := reg.List()
+	if err != nil || len(fourth) != 0 {
+		t.Fatalf("deleted list: %+v err=%v", fourth, err)
+	}
+	if n, err := reg.Count(); err != nil || n != 0 {
+		t.Fatalf("count after delete = %d err=%v", n, err)
+	}
+	body := []byte(`{"version":1,"commands":[{"name":"repair-env","description":"from disk","script_path":"git","runtime":"direct","timeout_seconds":5,"enabled":true}]}`)
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatalf("external write: %v", err)
+	}
+	fifth, err := reg.List()
+	if err != nil || len(fifth) != 1 || fifth[0].Description != "from disk" {
+		t.Fatalf("external list: %+v err=%v", fifth, err)
+	}
+	if n, err := reg.Count(); err != nil || n != 1 {
+		t.Fatalf("count after external rewrite = %d err=%v", n, err)
+	}
+}
+
 func TestQuotePassthroughSingleArgRoundTripsEmbeddedSingleQuote(t *testing.T) {
 	fields, err := splitPassthroughFields("/runctl save quoted --cmd " + quotePassthroughSingleArg("tool --message Bob's") + " --confirm")
 	if err != nil {

@@ -69,9 +69,6 @@ func TestPreservation_DesktopRemoteEnabledFalse_ReturnsDisabledError(t *testing.
 
 	resetSessionManager := func() {
 		app.remoteSessions = NewRemoteSessionManager(app)
-		app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-			return &fakeExecutionStrategy{handle: newFakeExecutionHandle(400)}, nil
-		}
 	}
 
 	// Property: For all desktop-source requests with RemoteEnabled=false,
@@ -93,8 +90,8 @@ func TestPreservation_DesktopRemoteEnabledFalse_ReturnsDisabledError(t *testing.
 					ProjectID:    "p1",
 					LaunchSource: source,
 				})
-				if err == nil || !strings.Contains(err.Error(), "remote mode is disabled") {
-					t.Errorf("expected 'remote mode is disabled' error for desktop source %q, tool %q; got: %v",
+				if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+					t.Errorf("expected external programming tools to be disabled for desktop source %q, tool %q; got: %v",
 						label, tool, err)
 				}
 			})
@@ -109,8 +106,8 @@ func TestPreservation_DesktopRemoteEnabledFalse_ReturnsDisabledError(t *testing.
 		t.Run(name, func(t *testing.T) {
 			resetSessionManager()
 			_, err := app.StartRemoteSession(tool, projectDir, false, "", RemoteLaunchSourceDesktop)
-			if err == nil || !strings.Contains(err.Error(), "remote mode is disabled") {
-				t.Errorf("expected 'remote mode is disabled' error for StartRemoteSession(tool=%q); got: %v",
+			if err == nil || !strings.Contains(err.Error(), "external programming tools are disabled") {
+				t.Errorf("expected external programming tools to be disabled for StartRemoteSession(tool=%q); got: %v",
 					tool, err)
 			}
 		})
@@ -189,9 +186,6 @@ func TestPreservation_RemoteEnabledTrue_NoDisabledError(t *testing.T) {
 
 	resetSessionManager := func() {
 		app.remoteSessions = NewRemoteSessionManager(app)
-		app.remoteSessions.executionFactory = func(spec LaunchSpec) (ExecutionStrategy, error) {
-			return &fakeExecutionStrategy{handle: newFakeExecutionHandle(401)}, nil
-		}
 	}
 
 	// Property: For all requests (any source) with RemoteEnabled=true,

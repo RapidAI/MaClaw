@@ -292,7 +292,17 @@ func (m *Model) gpuResBlocks(x []float32, channels, frames int, style []float32,
 	if err := e.Wait(); err != nil {
 		return nil, false, err
 	}
+	m.noteMetalBackend()
 	return append([]float32(nil), bs.Float32s()[:n]...), true, nil
+}
+
+// noteMetalBackend records that a generator stage ran on the GPU. An NNAPI
+// text encoder keeps the "npu" label; the vocoder note does not replace it.
+func (m *Model) noteMetalBackend() {
+	if v, ok := m.backend.Load().(string); ok && v == "npu" {
+		return
+	}
+	m.backend.Store("metal")
 }
 
 // kokoroMetalSelfCheck compares AdaIN+snake and a dilated residual conv on
@@ -406,6 +416,7 @@ func (m *Model) gpuConv1D(out, x, res []float32, w, bias []float32, key string, 
 		return false, err
 	}
 	copy(out, by.Float32s()[:outC*outT])
+	m.noteMetalBackend()
 	return true, nil
 }
 
@@ -459,6 +470,7 @@ func (m *Model) gpuConvT1D(out, x, w, bias []float32, key string, inC, inT, outC
 		return false, err
 	}
 	copy(out, by.Float32s()[:outC*outT])
+	m.noteMetalBackend()
 	return true, nil
 }
 

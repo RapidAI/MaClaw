@@ -3,20 +3,14 @@
 export { localizeText } from '../../i18n';
 import { localizeText, normalizeLang } from '../../i18n';
 import { mnApproxAfter, mnDurationUnit } from '../../utils/hubServiceI18n';
+// The denial sentences live in their own module: this file has a hard line
+// budget and the wording is data, not logic.
+import { HUB_SERVICE_DENIAL_MESSAGES } from './hubServiceDenialMessages';
 
 /** English label for the new-task page. It is not a task. */
 export const LOCAL_ASSISTANT_TITLE_EN = "New task";
 /** Chinese (Hans/Hant) label for the new-task page. It is not a task. */
 export const LOCAL_ASSISTANT_TITLE_ZH = "新建任务";
-
-const OFFICIAL_SERVICE_MESSAGES: Array<[needle: string, en: string, zhHans: string, zhHant: string]> = [
-    ["MaClaw 官方周期限流：当前周期额度已用尽", "MaClaw official service is period-limited: current-period credits are exhausted. Please try again later.", "MaClaw 官方周期限流：当前周期额度已用尽。", "MaClaw 官方週期限流：目前週期額度已用盡。"],
-    ["MaClaw 官方额度已用尽", "MaClaw official credits are exhausted. Redeem more credits or switch to another provider.", "MaClaw 官方额度已用尽：请兑换额度或切换其他模型提供方。", "MaClaw 官方額度已用盡：請兌換額度或切換其他模型提供方。"],
-    ["MaClaw 官方授权尚未生效", "MaClaw official authorization is not active yet. Please try again later.", "MaClaw 官方授权尚未生效，请稍后再试。", "MaClaw 官方授權尚未生效，請稍後再試。"],
-    ["MaClaw 官方授权已过期", "MaClaw official authorization has expired. Redeem a new grant or switch to another provider.", "MaClaw 官方授权已过期：请兑换新的授权额度或切换其他模型提供方。", "MaClaw 官方授權已過期：請兌換新的授權額度或切換其他模型提供方。"],
-    ["MaClaw 官方需要有效额度", "MaClaw official service requires active credits. Redeem credits or switch to another provider.", "MaClaw 官方需要有效额度：请兑换额度或切换其他模型提供方。", "MaClaw 官方需要有效額度：請兌換額度或切換其他模型提供方。"],
-    ["MaClaw 官方服务商暂不可用", "MaClaw official provider is temporarily unavailable. Refresh Hub service status and try again.", "MaClaw 官方服务商暂不可用：请刷新 Hub 服务状态后重试。", "MaClaw 官方服務商暫不可用：請重新整理 Hub 服務狀態後重試。"],
-];
 
 /**
  * Localized title for the main AI assistant surface (local tab + panel chrome).
@@ -52,21 +46,21 @@ export function localizeAIAssistantError(error: unknown, lang?: string | null): 
     // Hub currently emits a few user-facing service denials in Simplified
     // Chinese. They can reach an English UI directly (or wrapped by the LLM
     // failure prefix), so translate the complete actionable message here.
-    const officialPeriodLimited = raw.match(/MaClaw\s*官方周期限流：当前周期额度已用尽，约\s*(.+?)\s*后恢复(?:；请刷新 Hub 服务状态)?。?/);
-    if (officialPeriodLimited) {
+    const hubPeriodLimited = raw.match(/(?:MaClaw\s*官方|Hub\s*服务)周期限流：当前周期额度已用尽，约\s*(.+?)\s*后恢复(?:；请刷新 Hub 服务状态)?。?/);
+    if (hubPeriodLimited) {
         if (normalizeLang(lang) === "mn") {
-            const duration = mnRetryDuration(officialPeriodLimited[1]);
-            return `MaClaw албан ёсны мөчлөг хязгаарлагдсан: одоогийн кредит дууссан, ${mnApproxAfter(duration)} сэргэнэ.`;
+            const duration = mnRetryDuration(hubPeriodLimited[1]);
+            return `Hub үйлчилгээний мөчлөг хязгаарлагдсан: одоогийн кредит дууссан, ${mnApproxAfter(duration)} сэргэнэ.`;
         }
-        const retry = localizeHubRetry(officialPeriodLimited[1], lang);
+        const retry = localizeHubRetry(hubPeriodLimited[1], lang);
         return localizeText(
             lang,
-            `MaClaw official service is period-limited: current-period credits are exhausted; service resumes in about ${retry}.`,
-            `MaClaw 官方周期限流：当前周期额度已用尽，约 ${officialPeriodLimited[1]} 后恢复。`,
-            `MaClaw 官方週期限流：目前週期額度已用盡，約 ${localizeHubRetry(officialPeriodLimited[1], "zh-Hant")} 後恢復。`,
+            `Hub service quota is period-limited: current-period credits are exhausted; service resumes in about ${retry}.`,
+            `Hub 服务周期限流：当前周期额度已用尽，约 ${hubPeriodLimited[1]} 后恢复。`,
+            `Hub 服務週期限流：目前週期額度已用盡，約 ${localizeHubRetry(hubPeriodLimited[1], "zh-Hant")} 後恢復。`,
         );
     }
-    for (const [needle, en, zhHans, zhHant] of OFFICIAL_SERVICE_MESSAGES) {
+    for (const [needle, en, zhHans, zhHant] of HUB_SERVICE_DENIAL_MESSAGES) {
         if (raw.includes(needle)) return localizeText(lang, en, zhHans, zhHant);
     }
 

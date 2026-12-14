@@ -122,7 +122,7 @@ func (a *App) configureHardwareAgent(h *IMMessageHandler) {
 	h.SetStructuredIMFileSender(func(req agent.IMFileDeliveryRequest) error {
 		return a.forwardDesktopFileToIMRequest(a.hubClient(), req)
 	})
-	if a.unifiedClassifier != nil {
+	if a.sharedClassifier() != nil {
 		h.unifiedClassifier = a.newHardwareIntentClassifier()
 	}
 }

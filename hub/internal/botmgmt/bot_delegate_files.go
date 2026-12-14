@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktop"
 	"github.com/RapidAI/CodeClaw/hub/internal/desktoppool"
@@ -163,6 +164,286 @@ func delegateFilesBrief(body string, files []preparedDelegateFile, artifacts []s
 	var b strings.Builder
 	b.WriteString(body)
 	b.WriteString("\n\n" + delegateFilesCopiedMarker + "，发送方桌面上的原路径在你这里不可用。使用这些路径：")
+	for _, file := range files {
+		fmt.Fprintf(&b, "\n- %s（原始文件名 %s，%d 字节）", file.Path, file.Name, file.Size)
+	}
+	b.WriteString("）")
+	return b.String()
+}
+
+const wakeFilesCopiedMarker = "（信箱附件已经由 Hub 复制到你自己的桌面"
+
+// deliverReportMailFiles copies a report's Hub-stored attachments onto the
+// target bot's materials folder and rewrites Artifacts to those ~/素材 paths.
+// Returns the local paths (empty on miss). Callers must not hold s.mu. Runs
+// before kickDispatch so a wake/inbox that follows already sees local paths.
+func (s *Service) deliverReportMailFiles(tenantID, userID string, note BotCrossNote) []string {
+	if s == nil || len(note.Files) == 0 {
+		return nil
+	}
+	target := strings.TrimSpace(note.Target)
+	if target == "" {
+		return nil
+	}
+	// A prior deliver (or wake/claim prepare) may already have rewritten
+	// Artifacts — do not upload the same PreferStore bytes again.
+	if local := noteLocalMaterialFiles(note); len(local) > 0 {
+		arts := make([]string, 0, len(local))
+		for _, f := range local {
+			if p := strings.TrimSpace(f.Path); p != "" {
+				arts = append(arts, p)
+			}
+		}
+		return arts
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), mailDeliverBudget(note.Files))
+	defer cancel()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return nil
+	}
+	if stored := findCrossNote(rec.CrossNotes, note.ID); stored != nil && stored.Owner == userID {
+		if local := noteLocalMaterialFiles(*stored); len(local) > 0 {
+			arts := make([]string, 0, len(local))
+			for _, f := range local {
+				if p := strings.TrimSpace(f.Path); p != "" {
+					arts = append(arts, p)
+				}
+			}
+			return arts
+		}
+		note = *stored
+	}
+	var bot Bot
+	for _, b := range botsOwnedBy(rec.Bots, userID) {
+		if b.ID == target {
+			bot = b
+			break
+		}
+	}
+	if bot.ID == "" || botNone(bot) {
+		return nil
+	}
+	files, err := s.prepareDelegateFiles(ctx, tenantID, userID, bot, note)
+	if err != nil {
+		traceBot(target, "report_files", err, "note", note.ID)
+		return nil
+	}
+	s.rememberReportLocalArtifacts(tenantID, userID, note.ID, files)
+	arts := make([]string, 0, len(files))
+	for _, f := range files {
+		if p := strings.TrimSpace(f.Path); p != "" {
+			arts = append(arts, p)
+		}
+	}
+	return arts
+}
+
+// rememberReportLocalArtifacts rewrites a note's Artifacts to the ~/素材
+// paths prepareDelegateFiles just wrote (reports and delegates). For
+// delegates it also rewrites Order/Text so a busy retry / GUI claim can
+// reuse the local paths without losing the sender-path substitution.
+// Best-effort; a missed save still leaves the bytes on the desktop.
+func (s *Service) rememberReportLocalArtifacts(tenantID, userID, noteID string, files []preparedDelegateFile) {
+	if s == nil || strings.TrimSpace(noteID) == "" || len(files) == 0 {
+		return
+	}
+	arts := make([]string, 0, len(files))
+	for _, f := range files {
+		if p := strings.TrimSpace(f.Path); p != "" {
+			arts = append(arts, p)
+		}
+	}
+	if len(arts) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return
+	}
+	n := findCrossNote(rec.CrossNotes, noteID)
+	if n == nil || n.Owner != userID {
+		return
+	}
+	if n.Kind == "delegate" {
+		orig := append([]string(nil), n.Artifacts...)
+		body := strings.TrimSpace(firstNonEmptyString(n.Order, n.Text))
+		rewritten := delegateFilesBrief(body, files, orig)
+		if strings.TrimSpace(n.Order) != "" {
+			n.Order = rewritten
+		} else {
+			n.Text = rewritten
+		}
+	}
+	n.Artifacts = arts
+	_ = s.save(ctx, tenantID, rec)
+}
+
+// enrichWakeWithMailFiles copies Files from the notes that triggered this
+// wake onto the waking bot's materials folder and appends those local paths
+// to the wake content. Best-effort: a single note's copy failure does not
+// cancel the wake — the person already sees the report in 协作动态.
+func (s *Service) enrichWakeWithMailFiles(ctx context.Context, tenantID, userID string, job *dispatchJob) {
+	if s == nil || job == nil || len(job.noteIDs) == 0 {
+		return
+	}
+	bot, notes := s.wakeNotesWithFiles(ctx, tenantID, userID, job.botID, job.noteIDs)
+	if bot.ID == "" || len(notes) == 0 {
+		return
+	}
+	// Wake jobs do not carry job.note.Files — size the copy budget from the
+	// notes that still need a PreferStore→desktop put.
+	var need []BotMailFile
+	for _, n := range notes {
+		if noteLocalMaterialFiles(n) != nil {
+			continue
+		}
+		need = append(need, n.Files...)
+	}
+	if len(need) > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), mailDeliverBudget(need))
+		defer cancel()
+	}
+	var prepared []preparedDelegateFile
+	for _, n := range notes {
+		// deliverReportMailFiles already rewrote Artifacts to ~/素材 — reuse
+		// them instead of uploading the same bytes again.
+		if local := noteLocalMaterialFiles(n); len(local) > 0 {
+			prepared = append(prepared, local...)
+			continue
+		}
+		files, err := s.prepareDelegateFiles(ctx, tenantID, userID, bot, n)
+		if err != nil {
+			traceBot(job.botID, "wake_files", err, "note", n.ID)
+			continue
+		}
+		prepared = append(prepared, files...)
+		s.rememberReportLocalArtifacts(tenantID, userID, n.ID, files)
+	}
+	if len(prepared) == 0 {
+		return
+	}
+	job.content = wakeFilesBrief(job.content, prepared, nil)
+}
+
+// mailDeliverBudget is how long Hub may spend copying PreferStore attachments
+// onto a receiver desktop. Matches desktop.UploadBudget so a multi-hundred-MB
+// put is not cut by the old fixed two-minute window (hub3 2026-12-13).
+func mailDeliverBudget(files []BotMailFile) time.Duration {
+	var total int64
+	for _, f := range files {
+		if f.Size > 0 {
+			total += int64(f.Size)
+		}
+	}
+	budget := desktop.UploadBudget(total)
+	if budget < 2*time.Minute {
+		budget = 2 * time.Minute
+	}
+	return budget
+}
+
+// noteLocalMaterialFiles reports that Artifacts already name receiver-local
+// materials paths for every attachment (post-deliverReportMailFiles).
+// For delegates it also requires the Order/Text rewrite marker: Artifacts
+// alone can look local while the brief still names sender paths, and a
+// reuse would skip prepare without fixing the brief (worker opens the
+// wrong path).
+func noteLocalMaterialFiles(n BotCrossNote) []preparedDelegateFile {
+	if len(n.Files) == 0 || len(n.Artifacts) != len(n.Files) {
+		return nil
+	}
+	if n.Kind == "delegate" {
+		body := strings.TrimSpace(firstNonEmptyString(n.Order, n.Text))
+		if !strings.Contains(body, delegateFilesCopiedMarker) {
+			return nil
+		}
+	}
+	noteID := strings.TrimSpace(n.ID)
+	out := make([]preparedDelegateFile, 0, len(n.Files))
+	for i, a := range n.Artifacts {
+		a = strings.TrimSpace(a)
+		if !mailArtifactIsLocalMaterial(a) {
+			return nil
+		}
+		// Hub's copy embeds note.ID in MaterialStoredName (…-note_xxx-1.ext).
+		// A sender's own ~/素材/… path must not skip the PreferStore copy.
+		if noteID != "" && !strings.Contains(filepath.Base(filepath.ToSlash(a)), noteID) {
+			return nil
+		}
+		out = append(out, preparedDelegateFile{Name: n.Files[i].Name, Path: a, Size: int64(n.Files[i].Size)})
+	}
+	return out
+}
+
+func mailArtifactIsLocalMaterial(path string) bool {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false
+	}
+	// Require the materials root prefix — a bare "素材" substring would treat
+	// a sender path like /home/desktop/素材备份/shot.png as already local and
+	// skip PreferStore copy onto the receiver.
+	if strings.HasPrefix(path, "~/素材/") || strings.HasPrefix(path, desktop.MaterialsRoot+"/") {
+		return true
+	}
+	lower := strings.ToLower(filepath.ToSlash(path))
+	return strings.Contains(lower, "/materials/")
+}
+
+// wakeNotesWithFiles returns the waking bot and the subset of its wake notes
+// that carry Hub-stored attachments.
+func (s *Service) wakeNotesWithFiles(ctx context.Context, tenantID, userID, botID string, noteIDs []string) (Bot, []BotCrossNote) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return Bot{}, nil
+	}
+	var bot Bot
+	for _, b := range botsOwnedBy(rec.Bots, userID) {
+		if b.ID == botID {
+			bot = b
+			break
+		}
+	}
+	if bot.ID == "" || botNone(bot) {
+		return Bot{}, nil
+	}
+	want := map[string]bool{}
+	for _, id := range noteIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			want[id] = true
+		}
+	}
+	out := make([]BotCrossNote, 0, len(want))
+	for _, n := range rec.CrossNotes {
+		if !want[n.ID] || n.Owner != userID || n.Target != botID || len(n.Files) == 0 {
+			continue
+		}
+		out = append(out, n)
+	}
+	return bot, out
+}
+
+// wakeFilesBrief names the receiver-local copies Hub placed for a mailbox
+// wake. Unlike a delegate order, the wake prompt has no sender paths to
+// rewrite — the mailbox text still carries those names as history.
+func wakeFilesBrief(body string, files []preparedDelegateFile, _ []string) string {
+	if len(files) == 0 {
+		return body
+	}
+	if strings.Contains(body, wakeFilesCopiedMarker) {
+		return body
+	}
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(body))
+	b.WriteString("\n\n" + wakeFilesCopiedMarker + "，发送方桌面上的原路径在你这里不可用。使用这些路径：")
 	for _, file := range files {
 		fmt.Fprintf(&b, "\n- %s（原始文件名 %s，%d 字节）", file.Path, file.Name, file.Size)
 	}

@@ -469,6 +469,8 @@ tools/cursorverify/*.exe
 tools/cursorprobe/*.exe
 tools/cursorprobe/*.exe~
 tools/cursorprobe/build/
+# windowsresgen 本地构建产物（5.8MB，二进制不该进仓库）
+tools/windowsresgen/*.exe
 
 # Recurring build-binary/artifact variants (keep out of releases)
 /maclawsrv-linux*
@@ -524,3 +526,16 @@ docs/go-toolchain-local.md
 # 是重命名前的旧副本（managed_components + 三份 build 缓存，3836 个文件），
 # 每一份有效源码在 iot-agentos/ 里都已有对应，不得再入库。
 /esp32s3-maclaw-client/
+
+# Experiment build outputs
+/experiments/intent_decision/bin/
+
+# Experiment data / generated artifacts & eval reports (local-only, not for the repo)
+/experiments/intent_decision/data/
+/experiments/intent_decision/artifacts/
+/experiments/intent_decision/remote/
+/experiments/intent_decision/__pycache__/
+/experiments/*/data/
+/experiments/*/artifacts/
+/experiments/*/__pycache__/
+/reports/

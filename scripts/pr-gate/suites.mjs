@@ -18,9 +18,11 @@ export const lifecycleSuite = {
       "TestDesktopReceiptPersistFailureIsNotReady",
       "TestBotPDFWorksWithAndWithoutDesktopAndAttachesToTurn",
       "TestNoDesktopAsyncFinishKeepsGeneratedPDF",
+      "TestDesktopBotCapabilitiesUserConfigPreservesManagedDocument",
     ],
     "./corelib/agentservice": [
       "TestDesktopDeliverablesOnlyForExecuteDesktopTurns",
+      "TestRawManagedCapabilitySavesKeepAdminDocument",
     ],
   },
 };
@@ -37,6 +39,7 @@ export const hubOutcomeSuite = {
       "TestDelegatedRunEndLeavesRunningJobOpen",
       "TestPendingReceiptIsNotDone",
       "TestPendingReceiptWaitsUntilReady",
+      "TestChatCardDecisionReachesHub",
     ],
   },
 };

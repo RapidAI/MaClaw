@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
@@ -21,10 +22,12 @@ const desktopEnvStateFile = "desktop-env.json"
 
 // DesktopEnvStatus is what the tools page shows. It never includes a secret.
 type DesktopEnvStatus struct {
-	Enabled     bool   `json:"enabled"`
-	Status      string `json:"status"`
-	HubURL      string `json:"hub_url,omitempty"`
-	DefaultHub  string `json:"default_hub,omitempty"`
+	Enabled    bool   `json:"enabled"`
+	Status     string `json:"status"`
+	HubURL     string `json:"hub_url,omitempty"`
+	DefaultHub string `json:"default_hub,omitempty"`
+	// Account is the email or phone this person knows the signed-in account
+	// by. The internal user id is not shown here: the person cannot read it.
 	Account     string `json:"account,omitempty"`
 	NodeID      string `json:"node_id,omitempty"`
 	Online      bool   `json:"online"`
@@ -123,6 +126,10 @@ type desktopEnvPrefs struct {
 type desktopEnvService struct {
 	app *App
 	mu  sync.Mutex
+	// stateMu serializes the state file. The snapshot is taken while it
+	// is held, so an enroll that copied the old prefs cannot write them
+	// back over a disable that already landed.
+	stateMu sync.Mutex
 	// ln is the listener the iOS Simulator code builds its viewer URLs
 	// from. It follows the simulator computer when one is registered and
 	// the primary computer otherwise; device code reads its own address
@@ -146,6 +153,11 @@ type desktopEnvService struct {
 	hostGOOS string
 	// claim is the registration that waits for a verification code.
 	claim desktopEnvClaimState
+	// retired are nodes the hub still has after a newer registration of
+	// the same computer replaced them. The new computer is kept; these
+	// are removed when the hub accepts the delete.
+	retired    []desktopEnvRetiredNode
+	retiredTry time.Time
 	// authMu guards authRequests.
 	authMu sync.Mutex
 	// authRequests are the authorizations bots asked the person for.
@@ -185,6 +197,7 @@ func (a *App) GetDesktopEnvStatus() DesktopEnvStatus {
 			SimulatorReason: simulatorNote(sim),
 		}
 	}
+	svc.kickRetiredRetry()
 	return svc.snapshot()
 }
 
@@ -253,9 +266,10 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	if s == nil {
 		return DesktopEnvStatus{Status: desktopenv.StatusOffline}
 	}
-	account := s.account()
+	signed := s.signedInAccount()
+	account := signed.id
 	session := s.heldSession(account, "")
-	holder, _ := s.lock.Holder(account, session.User, session.ID)
+	host, hostHeld := s.hostOccupant(account)
 	seat, mode, reason, seated := osSession{}, "", "", false
 	if s.sessions != nil {
 		seat, mode, reason, seated = s.sessions.status()
@@ -269,6 +283,7 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	enabled := s.prefs.Enabled
 	status := s.status
 	errText := s.errText
+	retiredLeft := len(s.retired) > 0
 	claim := s.claim
 	primaryAddr, primaryNode := "", ""
 	if primary := s.primaryDeviceLocked(); primary != nil {
@@ -292,17 +307,27 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 		})
 	}
 	s.mu.Unlock()
+	// A later registration clears the stored sentence. The old node is
+	// still on the hub until a delete is accepted, so the page keeps
+	// saying so. A newer failure is more specific and stays in front.
+	if errText == "" && retiredLeft {
+		errText = errDesktopEnvPreviousRegistration.Error()
+	}
+	queueAccount, queueUser, queueSession := account, session.User, session.ID
+	if hostHeld {
+		queueAccount, queueUser, queueSession = host.Account, host.User, host.Session
+	}
 	out := DesktopEnvStatus{
 		Enabled:           enabled,
 		Status:            status,
 		HubURL:            hub,
 		DefaultHub:        s.defaultHub(),
-		Account:           account,
+		Account:           signed.contact(),
 		NodeID:            primaryNode,
 		Online:            online,
-		Occupied:          s.lock.Occupied(),
-		Holder:            holder.BotID,
-		Queue:             s.lock.QueueDepth(account, session.User, session.ID),
+		Occupied:          hostHeld,
+		Holder:            host.BotID,
+		Queue:             s.lock.QueueDepth(queueAccount, queueUser, queueSession),
 		Mode:              s.policy.Mode(),
 		OS:                s.policy.OS,
 		Edition:           s.policy.Edition,
@@ -342,14 +367,43 @@ func (s *desktopEnvService) snapshot() DesktopEnvStatus {
 	}
 	if online {
 		out.Status = desktopenv.StatusOnline
-		if s.lock.Occupied() {
+		if hostHeld {
 			out.Status = desktopenv.StatusOccupied
 		}
+	} else if out.Status == desktopenv.StatusOnline || out.Status == desktopenv.StatusOccupied {
+		// Enrollment stores "online" and never takes it back. The tools
+		// page was still green after the tunnel dropped, while the
+		// computer row said offline.
+		out.Status = desktopenv.StatusOffline
 	}
 	if primaryAddr != "" {
 		out.FrameURL = "http://" + primaryAddr + "/v1/desktops/frame.jpg"
 	}
 	return out
+}
+
+// hostOccupant is the bot driving this machine's own screen. The simulator
+// is the other computer: counting its hold here marks the screen taken and
+// leaves the tools page with nobody to name.
+func (s *desktopEnvService) hostOccupant(account string) (desktopenv.Hold, bool) {
+	if s == nil || s.lock == nil {
+		return desktopenv.Hold{}, false
+	}
+	var other desktopenv.Hold
+	otherOK := false
+	for _, hold := range s.lock.Holds() {
+		if hold.User == iosSimSessionUser {
+			continue
+		}
+		if account != "" && hold.Account == account {
+			return hold, true
+		}
+		if !otherOK {
+			other = hold
+			otherOK = true
+		}
+	}
+	return other, otherOK
 }
 
 // deviceActiveLocked reports whether a bot holds this computer right now.
@@ -378,18 +432,10 @@ func (s *desktopEnvService) defaultHub() string {
 	return strings.TrimRight(s.app.PeekRemoteHubURLTrimmed(), "/")
 }
 
+// account is the internal id the session lock uses. The tools page shows
+// signedInAccount.contact instead: a person knows the email or phone, not this id.
 func (s *desktopEnvService) account() string {
-	if s == nil || s.app == nil {
-		return ""
-	}
-	cfg, err := s.app.LoadConfig()
-	if err != nil {
-		return ""
-	}
-	if id := strings.TrimSpace(cfg.RemoteUserID); id != "" {
-		return id
-	}
-	return strings.TrimSpace(cfg.RemoteEmail)
+	return s.signedInAccount().id
 }
 
 func (s *desktopEnvService) statePath() string {
@@ -413,6 +459,8 @@ func (s *desktopEnvService) load() {
 	var stored struct {
 		Prefs   desktopEnvPrefs                  `json:"prefs"`
 		Devices map[string]desktopEnvDeviceState `json:"devices"`
+		Claim   desktopEnvClaimState             `json:"claim"`
+		Retired []desktopEnvRetiredNode          `json:"retired"`
 		Creds   edgelink.Credentials             `json:"creds"`
 		Token   string                           `json:"token"`
 	}
@@ -439,6 +487,11 @@ func (s *desktopEnvService) load() {
 	}
 	s.mu.Lock()
 	s.prefs = stored.Prefs
+	s.claim = stored.Claim
+	s.retired = stored.Retired
+	if len(s.retired) > 0 {
+		s.errText = errDesktopEnvPreviousRegistration.Error()
+	}
 	for kind, state := range devices {
 		dev := s.deviceLocked(kind)
 		dev.state = state
@@ -447,7 +500,11 @@ func (s *desktopEnvService) load() {
 		}
 	}
 	enabled := s.prefs.Enabled
+	retired := len(s.retired)
 	s.mu.Unlock()
+	if retired > 0 && !testing.Testing() {
+		go s.retryRetiredNodes(context.Background())
+	}
 	if !enabled {
 		return
 	}
@@ -463,11 +520,18 @@ func (s *desktopEnvService) load() {
 
 // writeState keeps every registered computer. One entry is one node.
 func (s *desktopEnvService) writeState() error {
+	if s == nil {
+		return errors.New("desktop environment is unavailable")
+	}
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 	s.mu.Lock()
 	payload := struct {
 		Prefs   desktopEnvPrefs                  `json:"prefs"`
 		Devices map[string]desktopEnvDeviceState `json:"devices"`
-	}{Prefs: s.prefs, Devices: map[string]desktopEnvDeviceState{}}
+		Claim   desktopEnvClaimState             `json:"claim,omitempty"`
+		Retired []desktopEnvRetiredNode          `json:"retired,omitempty"`
+	}{Prefs: s.prefs, Devices: map[string]desktopEnvDeviceState{}, Claim: s.claim, Retired: append([]desktopEnvRetiredNode(nil), s.retired...)}
 	for kind, dev := range s.devices {
 		if dev == nil {
 			continue

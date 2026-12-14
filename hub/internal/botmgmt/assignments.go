@@ -168,7 +168,15 @@ func assignmentsOf(notes []BotCrossNote, userID string) []Assignment {
 			a.LastReport = n.Text
 			a.Artifacts = append(a.Artifacts, n.Artifacts...)
 			for _, f := range n.Files {
-				a.ArtifactRefs = append(a.ArtifactRefs, "file:"+f.SHA+"/"+f.Name)
+				// Large notify_main attachments live in the bot file store
+				// (bf_…); the SHA alone cannot reopen them from the mail dir.
+				if ref := strings.TrimSpace(f.Ref); ref != "" {
+					a.ArtifactRefs = append(a.ArtifactRefs, "ref:"+ref+"/"+f.Name)
+					continue
+				}
+				if sha := mailFileSHA(f.SHA); sha != "" {
+					a.ArtifactRefs = append(a.ArtifactRefs, "file:"+sha+"/"+f.Name)
+				}
 			}
 			st := assignmentReportState(n)
 			if n.ExpectsReply {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // pendingObservation represents an ambiguous signal queued for batch LLM analysis.
@@ -30,18 +31,25 @@ type BatchObservation struct {
 // 一个 owner 一个 collector（§12.1）：updateCounts 与批量队列都按 owner 分开，
 // A 的证据不会进 B 的档案。
 type Collector struct {
-	model        *Model
-	batchQueue   []pendingObservation
-	updateCounts map[string]int // dimension → updates this session
-	mu           sync.Mutex
+	model      *Model
+	batchQueue []pendingObservation
+	// sessionValues 记每个维度本会话写过哪些**取值**（键是小写，大小写算
+	// 同一个）。
+	//
+	// 预算按**取值个数**算，不按写入次数算（§19.3：一个多值维度每会话最多
+	// 5 个取值）。以前这里记的是「写了几次」，于是「Go、Python、Go、Go、
+	// Python」把 5 个额度用光 —— 用户只是把同一件事说了三遍，第 3 个语言
+	// 却永远记不上（maxValuesPerSession 的注释自己写着 distinct values）。
+	sessionValues map[string]map[string]bool
+	mu            sync.Mutex
 }
 
 // NewCollector creates an evidence collector bound to a user model.
 func NewCollector(model *Model) *Collector {
 	return &Collector{
-		model:        model,
-		batchQueue:   nil,
-		updateCounts: make(map[string]int),
+		model:         model,
+		batchQueue:    nil,
+		sessionValues: make(map[string]map[string]bool),
 	}
 }
 
@@ -318,7 +326,8 @@ func hitNegatedAt(msg string, pos int) bool {
 			return true
 		}
 	}
-	return false
+	// 紧挨着的那个「不」与英文否定同样算否定 —— 与纠正路共用一把尺子（§19.65）。
+	return negatedByTrailingBu(head) || negatedByEnglish(head)
 }
 
 // keywordHitPositions 给出关键词在消息里的所有命中位置（字节偏移）。
@@ -386,6 +395,14 @@ func (c *Collector) Analyze(userMessage string) bool {
 		}
 	}
 
+	// 解除：用户明说「那条不算数了」—— 撤掉的是他自己刚说的那条禁令
+	//（§19.109）。认不出来的取值不撤：撤错一条用户明说的禁令，代价太大。
+	for _, lift := range DetectLifts(msg) {
+		if c.model.ApplyTabooLift(lift, liftEvidence(lift)) {
+			changed = true
+		}
+	}
+
 	// Chinese keywords first — 中文用户说的偏好，英文正则一个都认不出来。
 	hitSoft := false
 	// hitDimensions 记这一条消息已经命中过的维度：同一条消息里同一个信号
@@ -396,6 +413,7 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 雷区单独走：一次性吐槽不算雷区，要按小句判（§17.1）。
 			continue
 		}
+		multi := IsMultiDimension(rule.dimension)
 		for _, keyword := range rule.keywords {
 			if !keywordMatches(msg, keyword) {
 				continue
@@ -406,6 +424,11 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 有没有否定标记 ——「我不要 PDF，用 Excel」里 PDF 被否定，
 			// Excel 没有。
 			if keywordHitIsNegated(msg, keyword) {
+				continue
+			}
+			// 上下文门控：过滤一次性任务素材/客套问候（如「早上好」「帮我解析这个 PDF」
+			// 「明天下午开会」「想把按钮改蓝」），避免把单轮内容误记为长期画像。
+			if !keywordHasProfileContext(msg, rule.dimension, keyword) {
 				continue
 			}
 			hitDimensions[rule.dimension] = true
@@ -443,13 +466,21 @@ func (c *Collector) Analyze(userMessage string) bool {
 			}) {
 				changed = true
 			}
-			break
+			if !multi {
+				break
+			}
 		}
 	}
 
 	// 雷区单独走一遍：一次性吐槽不是雷区（§17.1），而且判定要**按小句**看 ——
 	// 「这次做完了，下次别再生成 PDF」里的「这次」管不着后半句。
 	for _, clause := range splitCorrectionClauses(msg) {
+		// 「以后不用再禁 X 了」是**解除**，不是新的禁令（§19.109）：
+		// 这一小句说的是「那条不算数了」，不是「别用 X」。
+		if clauseIsUnban(clause) {
+			continue
+		}
+
 		if oneOffScopePattern.MatchString(clause) {
 			continue
 		}
@@ -462,7 +493,16 @@ func (c *Collector) Analyze(userMessage string) bool {
 			// 「以后别再生成 PDF」记的是「生成 PDF」，不是「别再」。
 			// 证据也带上对象：光有「别再」这个触发词，画像里看不出用户说了
 			// 什么，§17.1 的逐条核对在这一维上做不了。
-			object := extractSignalObject(clause, keyword)
+			object := extractTabooObject(clause, keyword)
+			// 一两个字的雷区不写 —— 与纠正路同一把尺子（纠正路早就认这条：
+			//「一两个字多半是口气话」）。
+			//
+			// 雷区是**硬过滤**：匹配面是「候选文案里含这个词」，而「问」「做」
+			// 这种字几乎出现在每一条候选里 —— 写进去等于把整张推荐表清空。
+			// 用户说「以后别问了」时真正该记住的不是「问」这个字。
+			if len([]rune(object)) < 2 {
+				break
+			}
 			if c.tryUpdate(DimensionTaboos, object, Evidence{
 				Observation: fmt.Sprintf("中文关键词命中: %s（观察到：%s）", keyword, object),
 				Timestamp:   time.Now(),
@@ -512,7 +552,11 @@ func (c *Collector) Analyze(userMessage string) bool {
 		if hitDimensions[DimensionTechnicalLevel] {
 			break
 		}
-		if match := pat.FindString(msg); match != "" {
+		if loc := pat.FindStringIndex(msg); loc != nil {
+			if hitNegatedAt(msg, loc[0]) {
+				continue
+			}
+			match := msg[loc[0]:loc[1]]
 			level := classifyExpertiseLevel(match)
 			if level != "" {
 				if c.tryUpdate(DimensionTechnicalLevel, level, Evidence{
@@ -581,8 +625,16 @@ func (c *Collector) FlushBatch(summarize func(string) (string, error)) (int, err
 		return 0, fmt.Errorf("batch LLM analysis failed: %w", err)
 	}
 
-	// Parse and apply results
-	applied := c.applyBatchResults(result)
+	// Parse and apply results, passing the newest observation timestamp in
+	// this batch so utterances spoken *before* a user-initiated Reset/Remove
+	// cannot resurrect the deleted dimension or value on a delayed flush.
+	var batchNewestAt time.Time
+	for _, obs := range pending {
+		if obs.Timestamp.After(batchNewestAt) {
+			batchNewestAt = obs.Timestamp
+		}
+	}
+	applied := c.applyBatchResultsAt(result, batchNewestAt)
 	// 落盘不在这里：corelib/user 不知道数据目录在哪，持久化归 guiapp 层
 	// （与 shadow 对照记录同一条规矩）。
 	return applied, nil
@@ -687,7 +739,7 @@ func (c *Collector) ResetSession() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	c.updateCounts = make(map[string]int)
+	c.sessionValues = make(map[string]map[string]bool)
 }
 
 // tryUpdate attempts to update a dimension, respecting the session limit and
@@ -699,8 +751,16 @@ func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 	if canonical == "" {
 		return false
 	}
-	if c.updateCounts[canonical] >= c.sessionLimit(canonical) {
-		// Rate limited: already updated this dimension this session
+	// 归一（§19.44）：冷却与额度比的都是**存进去的那个值**。不归一的话，
+	// LLM 路说「golang」而画像里存着「Go」，这一条会被当成新值：额度多算
+	// 一份，单值维度还会被冷却挡掉（说的话进不了画像）。
+	value = normalizeProfileValue(canonical, value)
+	if value == "" {
+		return false
+	}
+	if !c.sessionHasValue(canonical, value) && c.sessionValueCount(canonical) >= c.sessionLimit(canonical) {
+		// Rate limited: this dimension already took enough **distinct values**
+		// this session（重复说同一个值不算额度 —— §19.69）。
 		return false
 	}
 	if c.cooldownBlocks(canonical, value) {
@@ -709,10 +769,49 @@ func (c *Collector) tryUpdate(dimension, value string, evidence Evidence) bool {
 
 	err := c.model.UpdateDimension(canonical, value, evidence)
 	if err == nil {
-		c.updateCounts[canonical]++
+		c.noteSessionValue(canonical, value)
 		return true
 	}
 	return false
+}
+
+// noteSessionValue 记下这个维度本会话写过的一个取值。
+func (c *Collector) noteSessionValue(dimension string, value string) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return
+	}
+	seen, ok := c.sessionValues[dimension]
+	if !ok {
+		seen = map[string]bool{}
+		c.sessionValues[dimension] = seen
+	}
+	seen[strings.ToLower(value)] = true
+}
+
+// sessionHasValue 说这个值本会话是不是已经写过（重复说同一个值不算额度）。
+func (c *Collector) sessionHasValue(dimension string, value string) bool {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return false
+	}
+	return c.sessionValues[dimension][value]
+}
+
+// ClearBatchQueue 清空内存里积攒的待抽取队列（「清除画像」时一起清掉，
+// 免得清空后下一轮批量抽取把旧话又写回来）。
+func (c *Collector) ClearBatchQueue() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.batchQueue = nil
+}
+
+// sessionValueCount 说这个维度本会话写过几个**不同的取值**。
+//
+// 预算是「取值个数」，不是「写入次数」（§19.3：多值维度每会话最多 5 个
+// 取值）。同一件事说三遍不该把额度吃光 —— 那样第 3 个语言永远记不上。
+func (c *Collector) sessionValueCount(dimension string) int {
+	return len(c.sessionValues[dimension])
 }
 
 // sessionLimit is how many updates one dimension may take per session.
@@ -773,6 +872,10 @@ func dimensionContainsValue(dim Dimension, value string) bool {
 // applyBatchResults applies the extracted dimensions and reports how many
 // actually landed in the profile.
 func (c *Collector) applyBatchResults(result string) int {
+	return c.applyBatchResultsAt(result, time.Time{})
+}
+
+func (c *Collector) applyBatchResultsAt(result string, batchNewestAt time.Time) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -782,21 +885,65 @@ func (c *Collector) applyBatchResults(result string) int {
 		if !ok {
 			continue
 		}
-		if c.tryUpdate(dimension, value, Evidence{
-			Observation: fmt.Sprintf("Batch LLM analysis: %s", value),
-			Timestamp:   time.Now(),
-			Source:      "llm",
-		}) {
-			applied++
+		// 雷区**不收**这条路的产出（§19.87）：批量抽取的结果认不出它出自
+		// 哪一句，所以「立场成不成立」判不了 —— 一次性的吐槽（「这次别用
+		// PDF」）会被它变成一条**永不过期**的雷区（TTL=0），而雷区是硬过滤
+		// （那一类候选整类不发）。
+		//
+		// 雷区由那两条**确定性**的路写：关键词表（带一次性守卫）与纠正
+		// （带立场词）—— 它们按小句判，判得准。文档的口径也是「雷区只收
+		// 「别再 / 不要再 / 以后别 / 禁止」这类明确信号」（§16 的口径表）。
+		// 这条路提出来的雷区一律不落。
+		if dimension == DimensionTaboos {
+			continue
+		}
+		// 一行里的几个取值是**几条**取值（§19.72）：模型一句「偏好语言:
+		// Go, Python」要落成两条。整串塞进去的话，画像里会有一条叫
+		// 「Go, Python」的取值（之后再写「Python」就成两条，同一件事记了
+		// 两遍），会话额度也少算一个（额度按取值个数算，§19.3）。
+		//
+		// 每条带自己的证据：证据写的是**这一条**取值，画像里逐条对得上
+		// （§17.1 的逐条核对）。
+		for _, part := range splitProfileValue(dimension, value) {
+			if c.supersededByUserClear(dimension, part, batchNewestAt) {
+				continue
+			}
+			if c.tryUpdate(dimension, part, Evidence{
+				Observation: fmt.Sprintf("Batch LLM analysis: %s", part),
+				Timestamp:   time.Now(),
+				Source:      "llm",
+			}) {
+				applied++
+			}
 		}
 	}
 	return applied
 }
 
+// supersededByUserClear reports whether a batch-extracted candidate was spoken
+// at or before the user explicitly cleared that dimension or removed that
+// value, preventing stale queued turns from resurrecting deleted preferences.
+func (c *Collector) supersededByUserClear(dimension, value string, batchNewestAt time.Time) bool {
+	if c == nil || c.model == nil || batchNewestAt.IsZero() {
+		return false
+	}
+	canonical := CanonicalDimensionName(dimension)
+	if canonical == "" {
+		return false
+	}
+	dim, ok := c.model.DimensionSnapshot(canonical)
+	if !ok {
+		return false
+	}
+	return dim.SupersededByClear(canonical, value, batchNewestAt)
+}
+
 // parseBatchUpdate parses one "dimension: value" line from the LLM output.
 //
-// 模型回的多半是中文标签（「沟通方式: 简短」）—— CanonicalDimensionName 认中文，
-// 认不出来的整条丢掉，不猜。
+// 模型回的多半是中文标签（「沟通方式: 简短」），也经常带 Markdown 列表前缀、
+// 加粗或括号里的英文别名（如 `- 沟通方式 (communication_style): 简短`、
+// `**偏好语言**: Go`）。这里先做轻量清洗再查 CanonicalDimensionName，
+// 避免模型照着提示词格式输出时整行被静默丢弃；认不出来的仍整条丢掉，不猜。
 func parseBatchUpdate(line string) (string, string, bool) {
 	line = strings.TrimSpace(line)
 	if line == "" {
@@ -806,20 +953,237 @@ func parseBatchUpdate(line string) (string, string, bool) {
 	if separator <= 0 {
 		return "", "", false
 	}
-	dimension := CanonicalDimensionName(line[:separator])
-	value := strings.TrimSpace(line[separator+1:])
+	_, sepLen := utf8.DecodeRuneInString(line[separator:])
+	if sepLen <= 0 {
+		sepLen = 1
+	}
+	rawDim := cleanBatchDimensionToken(line[:separator])
+	dimension := CanonicalDimensionName(rawDim)
+	if dimension == "" {
+		// 兼容 `沟通方式 (communication_style)` / `沟通方式（communication_style）`
+		if idx := strings.IndexAny(rawDim, "(（"); idx > 0 {
+			dimension = CanonicalDimensionName(strings.TrimSpace(rawDim[:idx]))
+			if dimension == "" {
+				inner := strings.TrimRight(strings.TrimSpace(rawDim[idx+1:]), ")）")
+				dimension = CanonicalDimensionName(inner)
+			}
+		}
+	}
+	value := strings.TrimSpace(line[separator+sepLen:])
+	value = strings.Trim(value, "*`")
+	value = strings.TrimSpace(value)
 	if dimension == "" || value == "" {
 		return "", "", false
 	}
 	return dimension, value, true
 }
 
+func cleanBatchDimensionToken(raw string) string {
+	s := strings.TrimSpace(raw)
+	// Strip leading markdown bullets ("- ", "* ", "• ", "· ") or numbered list ("1. ", "2) ", "1、").
+	for {
+		trimmed := strings.TrimLeft(s, " \t")
+		switch {
+		case strings.HasPrefix(trimmed, "- "),
+			strings.HasPrefix(trimmed, "* "),
+			strings.HasPrefix(trimmed, "• "),
+			strings.HasPrefix(trimmed, "· "):
+			s = strings.TrimSpace(trimmed[strings.Index(trimmed, " ")+1:])
+			continue
+		case strings.HasPrefix(trimmed, "-") || strings.HasPrefix(trimmed, "*"):
+			if len(trimmed) > 1 && trimmed[1] != '*' {
+				s = strings.TrimSpace(trimmed[1:])
+				continue
+			}
+		}
+		// Numbered list prefix: digits followed by '.', ')', '、'
+		i := 0
+		for i < len(trimmed) && trimmed[i] >= '0' && trimmed[i] <= '9' {
+			i++
+		}
+		if i > 0 && i < len(trimmed) {
+			rest := trimmed[i:]
+			if strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, ")") {
+				s = strings.TrimSpace(rest[1:])
+				continue
+			}
+			if strings.HasPrefix(rest, "、") {
+				s = strings.TrimSpace(strings.TrimPrefix(rest, "、"))
+				continue
+			}
+		}
+		break
+	}
+	s = strings.Trim(s, "*_`\"'「」【】")
+	return strings.TrimSpace(s)
+}
+
+// keywordHasProfileContext filters out casual greetings, one-off file reads,
+// and ephemeral time references that share a substring with chineseSignalRules
+// but do not express a durable user preference.
+func keywordHasProfileContext(msg string, dimension string, keyword string) bool {
+	switch dimension {
+	case DimensionCollaborationRhythm:
+		return collaborationRhythmHasContext(msg, keyword)
+	case DimensionDeliveryPreferences:
+		return deliveryPreferenceHasContext(msg, keyword)
+	case DimensionCurrentGoals:
+		return currentGoalHasContext(msg, keyword)
+	default:
+		return true
+	}
+}
+
+var (
+	rhythmGreetingPhrases = []string{"早上好", "上午好", "下午好", "晚上好", "早安", "午安", "晚安"}
+	rhythmHabitCues       = []string{
+		"我一般", "我通常", "我习惯", "我平时", "每天", "一般都在", "通常在", "习惯在",
+		"只在", "尽量", "以后", "每次", "平时", "通常", "习惯", "作息", "活跃",
+		"在线", "有空", "休息", "工作", "上班", "下班", "忙", "发给我", "提醒我",
+		"别在", "不要在", "不看", "回我", "回复", "联系", "同步", "汇报", "沟通",
+	}
+	deliveryBareFormats = map[string]bool{
+		"PDF": true, "Excel": true, "Word": true, "PPT": true, "幻灯片": true, "Markdown": true,
+	}
+	deliveryOutputCues = []string{
+		"生成", "导出", "输出", "做成", "整理成", "转成", "换成", "改成",
+		"保存为", "存成", "另存为", "给我", "发我", "交付", "格式", "排版",
+		"偏好", "喜欢", "习惯", "以后用", "以后都用", "要用", "还要", "要一份",
+	}
+	deliveryInputMarkers = []string{
+		"解析", "读取", "读一下", "读这个", "打开", "分析", "总结", "翻译",
+		"提取", "看看这个", "看下这个", "查看这个", "检查这个", "帮我看",
+	}
+	currentGoalHorizonCues = []string{
+		"项目", "系统", "平台", "模块", "架构", "版本", "方案", "服务", "引擎",
+		"迁移", "重构", "上线", "落地", "优化", "升级", "打通", "跑通", "做完", "完成",
+		"推进", "迭代", "发布", "开发", "研究", "学习", "论文", "报告",
+	}
+)
+
+func collaborationRhythmHasContext(msg string, keyword string) bool {
+	// 客套问候（如「早上好」「晚上好，帮我写个脚本」）绝不是协作节奏偏好。
+	for _, g := range rhythmGreetingPhrases {
+		if strings.Contains(msg, g) && strings.Contains(g, keyword) {
+			return false
+		}
+	}
+	switch keyword {
+	case "回慢点", "不着急":
+		return true
+	case "尽快", "马上回":
+		for _, cue := range []string{"以后", "每次", "平时", "习惯", "希望", "一般", "通常", "响应", "回复"} {
+			if strings.Contains(msg, cue) {
+				return true
+			}
+		}
+		return false
+	default:
+		// 时间段词（上午/早上/下午/晚上/周末/工作日/下班后）需要习惯/协作上下文，
+		// 避免把「明天下午的航班」「今天上午开会」写入协作节奏。
+		for _, cue := range rhythmHabitCues {
+			if strings.Contains(msg, cue) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+func deliveryPreferenceHasContext(msg string, keyword string) bool {
+	if !deliveryBareFormats[keyword] {
+		return true
+	}
+	// Find the clause containing the keyword so multi-clause sentences like
+	// "我不要 PDF，用 Excel" or "把这个 PDF 转成 Markdown" judge each format
+	// by its own role in the clause.
+	lowerKey := strings.ToLower(keyword)
+	for _, clause := range splitCorrectionClauses(msg) {
+		lowerClause := strings.ToLower(clause)
+		pos := strings.Index(lowerClause, lowerKey)
+		if pos < 0 {
+			continue
+		}
+		before := clause[:pos]
+		after := clause[pos+len(keyword):]
+		// If the format is the source object of a conversion ("把这个 PDF 转成文本"),
+		// it's input material rather than a preferred output format.
+		if strings.Contains(after, "转成") || strings.Contains(after, "换成") || strings.Contains(after, "提取") {
+			continue
+		}
+		// Check if preceded by an input-reading verb without an output verb.
+		hasInputVerb := false
+		for _, in := range deliveryInputMarkers {
+			if strings.Contains(before, in) {
+				hasInputVerb = true
+				break
+			}
+		}
+		hasOutputCue := false
+		for _, out := range deliveryOutputCues {
+			if strings.Contains(before, out) || strings.Contains(after, out) {
+				hasOutputCue = true
+				break
+			}
+		}
+		// Allow direct "用 <format>" ("我不要 PDF，用 Excel" / "用 Markdown")
+		// without matching "你用这个 PDF 查一下资料" where "用" takes a demonstrative file.
+		trimmedBefore := strings.TrimSpace(before)
+		if !hasOutputCue && strings.HasSuffix(trimmedBefore, "用") {
+			hasOutputCue = true
+		}
+		if hasOutputCue && !hasInputVerb {
+			return true
+		}
+		if hasOutputCue && hasInputVerb {
+			// E.g. "帮我分析完生成 PDF" -> output verb appears closer to keyword than input verb.
+			lastOut := -1
+			for _, out := range deliveryOutputCues {
+				if idx := strings.LastIndex(before, out); idx > lastOut {
+					lastOut = idx
+				}
+			}
+			if strings.HasSuffix(trimmedBefore, "用") {
+				if idx := strings.LastIndex(before, "用"); idx > lastOut {
+					lastOut = idx
+				}
+			}
+			lastIn := -1
+			for _, in := range deliveryInputMarkers {
+				if idx := strings.LastIndex(before, in); idx > lastIn {
+					lastIn = idx
+				}
+			}
+			if lastOut > lastIn {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func currentGoalHasContext(msg string, keyword string) bool {
+	if keyword != "想把" && keyword != "要把" {
+		return true
+	}
+	// 「想把」「要把」在日常单轮小修里高频出现（如「想把按钮颜色改蓝」），
+	// 仅在带有明确阶段性/项目级语境时写入「当前主线与目标」。
+	for _, cue := range currentGoalHorizonCues {
+		if strings.Contains(msg, cue) {
+			return true
+		}
+	}
+	return false
+}
+
 // normalizeLangName normalizes a language name match to a canonical form.
 func normalizeLangName(match string) string {
 	lower := strings.ToLower(strings.TrimSpace(match))
 	switch {
-	case lower == "golang" || strings.HasPrefix(lower, "go "):
+	case lower == "go" || lower == "golang" || strings.HasPrefix(lower, "go "):
 		return "Go"
+	case lower == "sql":
+		return "SQL"
 	case lower == "javascript":
 		return "JavaScript"
 	case lower == "typescript":

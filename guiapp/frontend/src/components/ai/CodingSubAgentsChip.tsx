@@ -9,7 +9,7 @@
  * child's live audit into steps/files_* while it runs and keeps a snapshot
  * after it finished (absent after an app restart, like the ledger summary).
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { GetCodingSessionChildren, StopCodingSessionChild } from "../../../wailsjs/go/main/App";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 import { localizeText } from "./aiAssistantI18n";
@@ -140,7 +140,13 @@ export type CodingSubAgentsChipProps = {
      * the code-preview state). Absent keeps rows non-clickable.
      */
     onOpenChild?: (childTaskID: string) => void;
-    /** Opens the 子智能体目录 catalog tab; absent keeps the footer as a pure expand toggle. */
+    /**
+     * Opens the 子智能体目录 catalog tab; the footer row labeled with the
+     * catalog name is the affordance for it — a click that only flipped an
+     * invisible expand state read as "broken" (the collapsed popover already
+     * shows every active row plus 2 finished ones, so short sessions saw no
+     * difference). Absent keeps the footer as the expand toggle fallback.
+     */
     onOpenCatalog?: () => void;
 };
 
@@ -260,6 +266,20 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
         });
     })();
     const hiddenCount = rows.length - visibleRows.length;
+
+    // The footer row carries the catalog name, so it must DO what it says:
+    // with a preview target it opens the catalog tab; without one it falls
+    // back to expanding the in-popover history (no preview pane to open).
+    const catalogFooterProps: ButtonHTMLAttributes<HTMLButtonElement> = onOpenCatalog
+        ? {
+            title: localizeText(lang, "Open the catalog in the preview pane", "在预览区打开子智能体目录", "在預覽區打開子智能體目錄"),
+            onMouseDown: (event) => { event.preventDefault(); },
+            onClick: () => onOpenCatalog(),
+        }
+        : {
+            "aria-expanded": expanded,
+            onClick: () => setExpanded((value) => !value),
+        };
 
     const stop = async (childTaskID: string) => {
         if (!path || stopping) return;
@@ -485,34 +505,37 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
                             );
                         })}
                         {hiddenCount > 0 && (
-                            <div className="capc-sub-row capc-sub-row--more">
-                                <span className="capc-sub-time">… +{hiddenCount}</span>
-                            </div>
+                            onOpenCatalog ? (
+                                // The overflow marker answers to a click: with
+                                // the expand toggle retired on this path, the
+                                // catalog is where the hidden rows live.
+                                <button
+                                    type="button"
+                                    className="capc-sub-row capc-sub-row--more"
+                                    data-testid="coding-subagents-more"
+                                    title={localizeText(lang, "Open the catalog for the full list", "在子智能体目录中查看全部", "在子智能體目錄中查看全部")}
+                                    onMouseDown={(event) => { event.preventDefault(); }}
+                                    onClick={() => onOpenCatalog()}
+                                >
+                                    <span className="capc-sub-time">… +{hiddenCount}</span>
+                                </button>
+                            ) : (
+                                <div className="capc-sub-row capc-sub-row--more">
+                                    <span className="capc-sub-time">… +{hiddenCount}</span>
+                                </div>
+                            )
                         )}
                     </div>
                     <button
                         type="button"
                         className="capc-subs-catalog"
                         data-testid="coding-subagents-catalog"
-                        aria-expanded={expanded}
-                        onClick={() => setExpanded((value) => !value)}
+                        {...catalogFooterProps}
                     >
                         <span className="capc-sub-title">{catalogLabel}</span>
                         <span className="capc-sub-count">{rows.length}</span>
                         <span aria-hidden="true" className="capc-chevron">›</span>
                     </button>
-                    {onOpenCatalog && (
-                        <button
-                            type="button"
-                            className="capc-subs-catalog-open"
-                            data-testid="coding-subagents-catalog-open"
-                            title={localizeText(lang, "Open the catalog in the preview pane", "在预览区打开子智能体目录", "在預覽區打開子智能體目錄")}
-                            onMouseDown={(event) => { event.preventDefault(); }}
-                            onClick={() => onOpenCatalog()}
-                        >
-                            <span aria-hidden="true" className="capc-chevron capc-chevron-open">›</span>
-                        </button>
-                    )}
                 </div>
             </div>
         </div>

@@ -1191,24 +1191,26 @@ func (a *App) applyHubLLMServiceStatusPatchToConfig(cfg *corelib.AppConfig, stat
 }
 
 func hubLLMServiceMissingProviderMessage(status HubLLMServiceStatus) string {
+	// Same wording rule as the shared classifier: a missing service entry is a
+	// Hub service quota problem, never a statement about a provider brand.
 	grant := primaryHubLLMServiceGrant(status)
 	switch normalizeHubLLMServiceGrantStatusKind(grant.Status) {
 	case hubLLMServiceGrantStatusPeriodLimited:
 		if retry := formatHubLLMServiceRetry(grant); retry != "" {
-			return "MaClaw 官方周期限流：当前周期额度已用尽，约 " + retry + " 后恢复；请刷新 Hub 服务状态。"
+			return "Hub 服务周期限流：当前周期额度已用尽，约 " + retry + " 后恢复；请刷新 Hub 服务状态。"
 		}
-		return "MaClaw 官方周期限流：当前周期额度已用尽；请刷新 Hub 服务状态。"
+		return "Hub 服务周期限流：当前周期额度已用尽；请刷新 Hub 服务状态。"
 	case hubLLMServiceGrantStatusQueued:
 		if retry := formatHubLLMServiceRetry(grant); retry != "" {
-			return "MaClaw 官方授权尚未生效：约 " + retry + " 后生效；请刷新 Hub 服务状态。"
+			return "Hub 服务授权尚未生效：约 " + retry + " 后生效；请刷新 Hub 服务状态。"
 		}
-		return "MaClaw 官方授权尚未生效；请刷新 Hub 服务状态。"
+		return "Hub 服务授权尚未生效；请刷新 Hub 服务状态。"
 	case hubLLMServiceGrantStatusExhausted:
-		return "MaClaw 官方额度已用尽：请兑换或等待新的授权额度。"
+		return "Hub 服务额度已用尽：请兑换或等待新的授权额度。"
 	case hubLLMServiceGrantStatusExpired:
-		return "MaClaw 官方授权已过期：请兑换新的授权额度。"
+		return "Hub 服务授权已过期：请兑换新的授权额度。"
 	}
-	return "MaClaw 官方服务商暂不可用：Hub 未返回可用服务入口，请刷新 Hub 服务状态后重试。"
+	return "Hub 服务暂不可用：Hub 未返回可用服务入口，请刷新 Hub 服务状态后重试。"
 }
 
 func primaryHubLLMServiceGrant(status HubLLMServiceStatus) HubLLMActiveGrant {

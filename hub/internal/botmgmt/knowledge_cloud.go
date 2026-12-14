@@ -160,3 +160,87 @@ func (s *Service) ImportKnowledgeRelay(ctx context.Context, tenantID, hubUserID,
 	}
 	return s.callReader(ctx, rec, bearer, "", method, path, reader, int64(len(body)), contentType, dest)
 }
+
+// SearchKnowledgeCloud relays a knowledge search query to MaClawSrv.
+func (s *Service) SearchKnowledgeCloud(ctx context.Context, tenantID, hubUserID string, body json.RawMessage) (map[string]any, error) {
+	rec, bearer, err := s.knowledgeCloudBearer(ctx, tenantID, hubUserID)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := s.call(ctx, rec, bearer, "", http.MethodPost, "/api/v1/knowledge/search", body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// KnowledgeCloudStats relays the user's cloud knowledge base stats.
+func (s *Service) KnowledgeCloudStats(ctx context.Context, tenantID, hubUserID string) (map[string]any, error) {
+	rec, bearer, err := s.knowledgeCloudBearer(ctx, tenantID, hubUserID)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := s.call(ctx, rec, bearer, "", http.MethodGet, "/api/v1/knowledge/stats", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// GetKnowledgeSource relays one cloud knowledge source detail.
+func (s *Service) GetKnowledgeSource(ctx context.Context, tenantID, hubUserID, sourceID string) (map[string]any, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return nil, fmt.Errorf("%w: source id is required", ErrInvalidInput)
+	}
+	rec, bearer, err := s.knowledgeCloudBearer(ctx, tenantID, hubUserID)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v1/knowledge/sources/" + url.PathEscape(sourceID)
+	var out map[string]any
+	if err := s.call(ctx, rec, bearer, "", http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// UpdateKnowledgeSource relays a PATCH update (title/labels/metadata) for one source.
+func (s *Service) UpdateKnowledgeSource(ctx context.Context, tenantID, hubUserID, sourceID string, body json.RawMessage) (map[string]any, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return nil, fmt.Errorf("%w: source id is required", ErrInvalidInput)
+	}
+	rec, bearer, err := s.knowledgeCloudBearer(ctx, tenantID, hubUserID)
+	if err != nil {
+		return nil, err
+	}
+	path := "/api/v1/knowledge/sources/" + url.PathEscape(sourceID)
+	var out map[string]any
+	if err := s.call(ctx, rec, bearer, "", http.MethodPatch, path, body, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SetKnowledgeSourceEnabled enables or disables one cloud knowledge source.
+func (s *Service) SetKnowledgeSourceEnabled(ctx context.Context, tenantID, hubUserID, sourceID string, enabled bool) (map[string]any, error) {
+	sourceID = strings.TrimSpace(sourceID)
+	if sourceID == "" {
+		return nil, fmt.Errorf("%w: source id is required", ErrInvalidInput)
+	}
+	rec, bearer, err := s.knowledgeCloudBearer(ctx, tenantID, hubUserID)
+	if err != nil {
+		return nil, err
+	}
+	verb := "disable"
+	if enabled {
+		verb = "enable"
+	}
+	path := "/api/v1/knowledge/sources/" + url.PathEscape(sourceID) + "/" + verb
+	var out map[string]any
+	if err := s.call(ctx, rec, bearer, "", http.MethodPost, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}

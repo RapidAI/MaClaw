@@ -20889,21 +20889,29 @@ button.tbk-pill {
 }
 
 .data-directory-section {
-    gap: 10px;
+    gap: 12px;
 }
 
 .data-directory-section__row {
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) auto auto;
+    grid-template-columns: minmax(240px, 1fr) auto auto;
     gap: 8px;
     align-items: center;
 }
 
 .data-directory-section__row .form-input {
     min-width: 0;
-    min-height: 40px;
+    min-height: 36px;
     border-radius: var(--radius-md);
-    font-size: 0.84rem;
+    font-size: 0.78rem;
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
+}
+
+.data-directory-section__hint {
+    margin: 0;
+    color: var(--theme-text-muted);
+    font-size: 0.72rem;
+    line-height: 1.5;
 }
 
 .data-directory-section__save {
@@ -20917,6 +20925,497 @@ button.tbk-pill {
     background: var(--mc-btn-primary-bg-hover) !important;
     border-color: var(--mc-btn-primary-border) !important;
     color: var(--mc-btn-primary-ink) !important;
+}
+
+/* 用户数据设置页：画像的查看与清除（画像是私有用户数据，用户有权看见它、
+   也有权删掉它 —— §4.5）。2026-12-13 版式重排：三张卡统一「卡头」（标题 +
+   描述左、节级动作右）；画像的全部状态（模式 / 统计 / 云端同步 / 存储路径）
+   收进一条状态带；维度清单从一圈边框小盒改为 hairline 分隔的行；
+   「清除画像」改穿 danger 软色（破坏性操作不该用主色）。 */
+.user-data-settings-panel {
+    display: grid;
+    gap: 14px;
+}
+
+/* 三张卡共用的卡头：标题 + 描述（左），节级动作（右）。 */
+.user-data-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px 16px;
+}
+
+.user-data-card-head__copy {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.user-data-card-head__copy p {
+    margin: 0;
+    max-width: 68ch;
+    font-size: 0.78rem;
+    line-height: 1.55;
+}
+
+.user-data-card-head__refresh {
+    flex: 0 0 auto;
+}
+
+.user-data-profile-section {
+    gap: 14px;
+}
+
+/* 状态带：模式、统计、云端同步、存储路径都收在这里。 */
+.user-data-profile-section__status {
+    display: grid;
+    gap: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: var(--radius-lg);
+    background: var(--theme-surface-muted);
+}
+
+.user-data-profile-section__mode {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.user-data-profile-section__badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 22px;
+    padding: 2px 10px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: 999px;
+    background: var(--theme-surface);
+    color: var(--theme-text-secondary);
+    font-size: 0.7rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.user-data-profile-section__badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+    opacity: 0.85;
+}
+
+.user-data-profile-section__badge--on {
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+}
+
+/* 影子模式（记录但不注入）用琥珀 —— 蓝留给「已启用」，灰留给「已关闭」。 */
+.user-data-profile-section__badge--shadow {
+    border-color: color-mix(in srgb, var(--theme-warning) 34%, var(--theme-border));
+    background: var(--theme-warning-bg);
+    color: var(--theme-warning);
+}
+
+.user-data-profile-section__mode-switcher {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.user-data-profile-section__mode-btn {
+    min-height: 24px;
+    padding: 2px 10px;
+    font-size: 0.72rem;
+    border-radius: 999px;
+}
+
+.user-data-profile-section__mode-btn.is-active {
+    border-color: var(--mc-btn-primary-border);
+    background: var(--mc-btn-primary-bg);
+    color: var(--mc-btn-primary-ink);
+    font-weight: 600;
+}
+
+.user-data-profile-section__mode-hint {
+    color: var(--theme-text-secondary);
+    font-size: 0.74rem;
+    line-height: 1.5;
+}
+
+.user-data-profile-section__stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+    gap: 10px 16px;
+    margin: 0;
+    padding-top: 12px;
+    border-top: 1px solid color-mix(in srgb, var(--theme-border) 62%, transparent);
+}
+
+.user-data-profile-section__stats > div {
+    display: grid;
+    gap: 3px;
+    min-width: 0;
+}
+
+.user-data-profile-section__stats dt {
+    color: var(--theme-text-muted);
+    font-size: 0.68rem;
+    line-height: 1.4;
+}
+
+.user-data-profile-section__stats dd {
+    margin: 0;
+    color: var(--theme-text-primary);
+    font-size: 1.28rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.15;
+}
+
+.user-data-profile-section__stats dd[data-sync='error'] {
+    color: var(--theme-danger);
+}
+
+.user-data-profile-section__path {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    margin: 0;
+}
+
+.user-data-profile-section__path-label {
+    color: var(--theme-text-muted);
+    font-size: 0.68rem;
+}
+
+.user-data-profile-section__path code {
+    min-width: 0;
+    padding: 3px 8px;
+    border: 1px solid color-mix(in srgb, var(--theme-border) 62%, transparent);
+    border-radius: var(--radius-sm);
+    background: var(--theme-surface);
+    color: var(--theme-text-secondary);
+    font-family: ui-monospace, SFMono-Regular, Consolas, "Cascadia Mono", monospace;
+    font-size: 0.68rem;
+    line-height: 1.5;
+    word-break: break-all;
+}
+
+.user-data-profile-section__error {
+    margin: 0;
+    padding: 8px 10px;
+    /* --theme-danger-soft 不存在；软描边用 danger 混边的同一配方。 */
+    border: 1px solid color-mix(in srgb, var(--theme-danger, #dc1f25) 32%, var(--theme-border));
+    border-radius: var(--radius-md);
+    background: var(--theme-danger-bg, var(--theme-surface-muted));
+    color: var(--theme-danger, var(--theme-text-primary));
+    font-size: 0.74rem;
+    line-height: 1.5;
+}
+
+/* 维度清单：hairline 分隔的行式清单，不再是每个条目套一圈边框。 */
+.user-data-profile-section__list {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle) 72%, transparent);
+}
+
+.user-data-profile-section__item {
+    display: grid;
+    gap: 5px;
+    padding: 11px 2px;
+}
+
+.user-data-profile-section__item + .user-data-profile-section__item {
+    border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle) 72%, transparent);
+}
+
+.user-data-profile-section__item--empty .user-data-profile-section__label {
+    color: var(--theme-text-secondary);
+    font-weight: 600;
+}
+
+.user-data-profile-section__item--empty .user-data-profile-section__value {
+    /* 0.82rem 的小字要 ≥4.5:1；--theme-text-tertiary 只有 ~3.3:1，不够。 */
+    color: var(--theme-text-muted);
+}
+
+.user-data-profile-section__item-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+}
+
+.user-data-profile-section__label {
+    margin-right: auto;
+    color: var(--theme-text-primary);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.user-data-profile-section__tag {
+    display: inline-flex;
+    align-items: center;
+    min-height: 18px;
+    padding: 1px 7px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: 999px;
+    color: var(--theme-text-muted);
+    font-size: 0.66rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+/* 「你确认过」是用户背书的事实：低饱和绿。 */
+.user-data-profile-section__tag--confirmed {
+    border-color: color-mix(in srgb, var(--theme-success) 34%, var(--theme-border));
+    background: var(--theme-success-bg);
+    color: var(--theme-success);
+}
+
+.user-data-profile-section__tag--expired {
+    border-color: var(--theme-border-subtle);
+    color: var(--theme-text-muted);
+    text-decoration: line-through;
+}
+
+.user-data-profile-section__value {
+    color: var(--theme-text-primary);
+    font-size: 0.82rem;
+    line-height: 1.55;
+    word-break: break-word;
+}
+
+.user-data-profile-section__dim-clear {
+    padding: 1px 7px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--theme-text-muted);
+    font-size: 0.68rem;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.user-data-profile-section__dim-clear:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--theme-danger) 48%, var(--theme-border));
+    background: color-mix(in srgb, var(--theme-danger) 8%, transparent);
+    color: var(--theme-danger);
+}
+
+.user-data-profile-section__dim-clear:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.user-data-profile-section__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.user-data-profile-section__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 6px 2px 8px;
+    border: 1px solid var(--theme-border-subtle);
+    border-radius: 999px;
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-primary);
+    font-size: 0.76rem;
+    line-height: 1.35;
+}
+
+.user-data-profile-section__chip-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--theme-text-muted);
+    font-size: 0.85rem;
+    line-height: 1;
+    cursor: pointer;
+}
+
+.user-data-profile-section__chip-remove:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--theme-danger) 14%, transparent);
+    color: var(--theme-danger);
+}
+
+.user-data-profile-section__chip-remove:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.user-data-profile-section__meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    color: var(--theme-text-muted);
+    font-size: 0.68rem;
+}
+
+.user-data-profile-section__confidence {
+    display: inline-block;
+    width: 72px;
+    height: 4px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-border) 78%, transparent);
+    overflow: hidden;
+}
+
+/* 填充要真的可见：旧的 --theme-primary-soft（10% 蓝）在灰轨道上几乎看不见。 */
+.user-data-profile-section__confidence i {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--theme-primary) 66%, var(--theme-surface));
+}
+
+.user-data-profile-section__empty,
+.user-data-profile-section__note {
+    margin: 0;
+    color: var(--theme-text-secondary);
+    font-size: 0.74rem;
+    line-height: 1.55;
+}
+
+.user-data-profile-section__actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+    padding-top: 12px;
+    border-top: 1px solid color-mix(in srgb, var(--theme-border-subtle) 72%, transparent);
+}
+
+.user-data-profile-section__actions span {
+    max-width: 68ch;
+    color: var(--theme-text-muted);
+    font-size: 0.7rem;
+    line-height: 1.5;
+}
+
+/* 清除画像是破坏性操作：danger 软色（描边 + 浅底），不穿主色。 */
+.user-data-profile-section__clear {
+    min-height: 34px;
+    padding: 5px 14px;
+    border: 1px solid var(--mc-btn-danger-border);
+    border-radius: var(--radius-sm);
+    background: var(--mc-btn-danger-bg);
+    color: var(--mc-btn-danger-ink);
+    cursor: pointer;
+    font-size: 0.8rem;
+    font-weight: 600;
+    transition: background-color var(--transition-fast), border-color var(--transition-fast), opacity var(--transition-fast);
+}
+
+.user-data-profile-section__clear:hover:not(:disabled),
+.user-data-profile-section__clear:focus-visible {
+    background: var(--mc-btn-danger-bg-hover);
+    border-color: var(--mc-btn-danger-border);
+    color: var(--mc-btn-danger-ink);
+    outline: none;
+}
+
+.user-data-profile-section__clear:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+
+.user-data-related-section {
+    gap: 10px;
+}
+
+/* 相关数据：整行可点的链接行（名称 + 一句描述 + 箭头），不再是两个无名按钮。 */
+.user-data-related-section__links {
+    display: grid;
+}
+
+.user-data-related-section__link {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color var(--transition-fast);
+}
+
+.user-data-related-section__link + .user-data-related-section__link {
+    border-top-color: color-mix(in srgb, var(--theme-border-subtle) 72%, transparent);
+}
+
+.user-data-related-section__link:hover:not(:disabled) {
+    background: var(--theme-surface-muted);
+}
+
+.user-data-related-section__link:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--theme-primary-soft);
+}
+
+.user-data-related-section__link-copy {
+    display: grid;
+    gap: 2px;
+    flex: 1;
+    min-width: 0;
+}
+
+.user-data-related-section__link-copy strong {
+    color: var(--theme-text-primary);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.3;
+}
+
+.user-data-related-section__link-copy small {
+    color: var(--theme-text-secondary);
+    font-size: 0.72rem;
+    line-height: 1.45;
+}
+
+.user-data-related-section__link-arrow {
+    flex: 0 0 auto;
+    color: var(--theme-text-muted);
+    font-size: 1.05rem;
+    line-height: 1;
+    transition: transform var(--transition-fast), color var(--transition-fast);
+}
+
+.user-data-related-section__link:hover .user-data-related-section__link-arrow {
+    transform: translateX(2px);
+    color: var(--theme-primary-strong);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .user-data-related-section__link,
+    .user-data-related-section__link-arrow {
+        transition: none;
+    }
+
+    .user-data-related-section__link:hover .user-data-related-section__link-arrow {
+        transform: none;
+    }
 }
 
 .system-diagnostics-table-wrap {
@@ -27729,9 +28228,17 @@ button.tbk-pill {
 .capc-sub-count { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 600; }
 .capc-subs-popover { position: absolute; z-index: 6; right: 0; left: auto; bottom: calc(100% - 6px); width: min(360px, 100%); box-sizing: border-box; padding-bottom: 6px; pointer-events: none; visibility: hidden; }
 .capc-subs.capc-open .capc-subs-popover { pointer-events: auto; visibility: visible; }
-.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+/* overflow-x hidden: overflow-y auto computes overflow-x to auto, and the
+   rotated .capc-chevron glyphs (base -90deg) leak their rotated bounding box
+   a few px past the 8px expand button — that phantom range was a permanent
+   horizontal scrollbar. Rows still ellipsize through the title chain. */
+.capc-sub-rows { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; overflow-x: hidden; }
 .capc-sub-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 2px; border-radius: 6px; }
 .capc-sub-row:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+/* The +N overflow marker is a button when it opens the catalog (a plain div
+   in the expand-toggle fallback); strip the UA button chrome so it reads as
+   the same quiet row. */
+button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .capc-sub-dot { flex-shrink: 0; width: 7px; height: 7px; border-radius: 999px; background: color-mix(in srgb, currentColor 30%, transparent); }
 .capc-sub-dot.is-active { background: var(--theme-success, #2f7a58); animation: capc-pulse 1.2s ease-in-out infinite; }
 .capc-sub-dot.is-bad { background: var(--theme-danger, #c43838); }
@@ -27747,12 +28254,12 @@ button.tbk-pill {
 .capc-subs-catalog[aria-expanded="true"] .capc-chevron { transform: rotate(90deg); }
 /* Row title + catalog footer open the subagent output / catalog preview tabs
    (CodingSubAgentPreviewViews via the nav bus). Same affordance language as
-   the expand chevron: quiet until hover. */
-.capc-sub-open, .capc-subs-catalog-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.capc-sub-open { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.capc-sub-open:hover, .capc-subs-catalog-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
-.capc-sub-open:focus-visible, .capc-subs-catalog-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
-.capc-subs-catalog-open { flex: 0 0 auto; padding: 2px 6px; color: var(--theme-text-muted, #5b6b80); }
+   the expand chevron: quiet until hover. The footer itself is the catalog
+   affordance — the old separate chevron-only button read as dead chrome and
+   the labeled row only flipped an invisible expand state. */
+.capc-sub-open { display: inline-flex; align-items: center; min-width: 0; border: 0; margin: 0; padding: 2px 4px; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.capc-sub-open:hover { background: color-mix(in srgb, var(--theme-primary, #2f5f98) 7%, transparent); }
+.capc-sub-open:focus-visible { outline: 2px solid color-mix(in srgb, var(--theme-primary, #2f5f98) 60%, transparent); outline-offset: 1px; }
 
 /* CodingSubAgentPreviewViews — the preview-pane documents behind the
    subagent output / catalog tabs. Self-contained poll; pane theme colors. */
@@ -27803,6 +28310,13 @@ button.tbk-pill {
    wrapper collapses so the strip costs nothing while no children exist. */
 .capc-subs-standalone { position: relative; display: flex; justify-content: center; max-width: min(560px, 100%); margin: 0 auto 6px; }
 .capc-subs-standalone:empty { display: none; }
+/* The wrapper is a flex item whose auto cross-axis margins cancel the
+   stretch, so it shrink-wraps to the chip (~110px). As the popover's
+   positioned containing block it would shrink `width: min(360px, 100%)`
+   to that sliver — wrapped title, clipped rows, horizontal scrollbar.
+   Anchor the popover to the chip's center with a viewport-capped width
+   instead; the checklist mount (wide .capc-checklist host) keeps its rule. */
+.capc-subs-standalone .capc-subs-popover { right: auto; left: 50%; transform: translateX(-50%); width: min(360px, calc(100vw - 24px)); }
 .capc-file-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .capc-file-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 2px 0; }
 .capc-file-row[data-preview-path] { cursor: pointer; margin: 0 -4px; padding-left: 4px; padding-right: 4px; border-radius: 6px; }
@@ -34002,6 +34516,14 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     overflow-y: auto;
     overflow-x: hidden;
 }
+/* A 1000-row commit of this list is far past a frame. Off-screen rows stay
+   in the DOM (testids, keyboard, find) and skip layout until scrolled near.
+   The size is fixed: contain-intrinsic-size: auto ballooned the conversation
+   scroller, and this list has no window spacer to absorb that. */
+.bubao-board__record-list > .bubao-task-row {
+    content-visibility: auto;
+    contain-intrinsic-size: 32px;
+}
 /* 任务记录行的三个动作：重命名、暂停、删除。它们是行的兄弟节点 —— 行本体
    是一个 button，里面不能再放 button —— 排在行右侧，图标按钮跟排期行
    同一套。平时收进行里（悬停/聚焦行时浮现）：三枚常驻图标把每行都变成
@@ -36910,6 +37432,14 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      fights the open gesture and paints a text cursor over the row. */
   user-select: none;
 }
+/* A 1000-row commit of this list is far past a frame. The wrapper stays in
+   the DOM; off-screen cards skip layout until scrolled near. The size is
+   fixed so the scroll height does not balloon the way a remembered
+   contain-intrinsic-size did on the conversation scroller. */
+.mc-task-pane [data-testid='sidebar-task-row'] {
+  content-visibility: auto;
+  contain-intrinsic-size: 48px;
+}
 /* The direct-child span rule counts the element and the class inside
    :not(), so it beats an attribute-only place-icon rule and centers the
    laptop and cloud glyphs on the two-line card. Exclude that icon here.
@@ -37534,6 +38064,16 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
    the head row; keep its spacing here. */
 .mc-task-artifacts > .mc-task-artifacts__label { margin-bottom: 10px; }
 .mc-task-artifacts__row { display: flex; flex-wrap: wrap; gap: 12px; }
+/* 布宝汇报卡的产物一行排多个：气泡窄，340px 的下限一行只装得下一张，
+   14 个产物就是 14 层楼。网格按轨道宽自动排列（窄容器退回单列，min()
+   守住窄容器不横向溢出）；auto-fit 把空轨道收掉，单个产物仍占满一行。
+   卡片随轨道伸缩，min-width 让位给轨道。工作台结果卡（按钮多达五个）
+   不跟这一条，仍走上面的 flex。主产物排第一由后端排序负责。 */
+.bubao-report-artifacts .mc-task-artifacts__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+}
+.bubao-report-artifacts .mc-task-artifact-item { min-width: 0; }
 .mc-task-artifact-item {
   position: relative; display: flex; flex-direction: column; align-items: stretch;
   min-width: min(340px, 100%); max-width: 100%;
@@ -39557,6 +40097,10 @@ input.cwshare-url {
   color-scheme: dark;
 }
 .file-companion-titlebar {
+  /* The inline style consumes this, and the caption controls cancel it with
+     the same var to stay flush with the window edges (see the caption block
+     further down). */
+  --file-companion-titlebar-pad: 8px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -41332,8 +41876,59 @@ body.companion-pdf-translation-dragging * {
   opacity: 0.45;
   cursor: default;
 }
-.file-companion-tool--close {
-  margin-left: 8px;
+/* 最大化/恢复 and 隐藏 are the window caption controls, drawn as Windows
+   standard caption buttons: borderless, square, flush with the bar's top and
+   right edges (the strip fills the inline title-bar padding via the shared
+   --file-companion-titlebar-pad), a quiet gray hover wash, and the red close
+   wash with a white glyph. The generic tool skin — border, primary-tinted
+   hover, pressed wash — is a document action's look, so the caption pair
+   opts out of all of it. */
+.file-companion-titlebar .file-companion-tool--fullscreen,
+.file-companion-titlebar .file-companion-tool--close {
+  height: auto;
+  align-self: stretch;
+  /* 46px is the native caption-button width; the strip is bar-height tall. */
+  width: 46px;
+  margin: calc(-1 * var(--file-companion-titlebar-pad, 8px)) calc(-1 * var(--file-companion-titlebar-pad, 8px)) calc(-1 * var(--file-companion-titlebar-pad, 8px)) 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+}
+/* Close-only: cancel the bar row's 8px flex gap so maximize and close sit
+   flush, adjacent strips — the caption group still separates from the tools
+   before it. */
+.file-companion-titlebar .file-companion-tool--close {
+  margin-left: -8px;
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-text-primary, #1e293b) 7%, transparent);
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:active:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-text-primary, #1e293b) 12%, transparent);
+}
+/* Windows keeps no resting tint on the maximized caption button: the glyph
+   swap (maximize square → stacked restore squares) carries the state. Only
+   the resting state is neutralized — the caption hover/active washes above
+   still apply while maximized, like the native buttons. */
+.file-companion-titlebar .file-companion-tool--fullscreen[aria-pressed="true"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+}
+.file-companion-titlebar .file-companion-tool--close:hover:not(:disabled) {
+  background: #e81123;
+  color: #ffffff;
+}
+.file-companion-titlebar .file-companion-tool--close:active:not(:disabled) {
+  background: #f1707a;
+  color: #ffffff;
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:focus-visible,
+.file-companion-titlebar .file-companion-tool--close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 48%, transparent);
+  outline-offset: -2px;
 }
 .file-companion-tab {
   flex: 0 1 220px;
@@ -44194,6 +44789,116 @@ body.companion-pdf-translation-dragging * {
   line-height: 28px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.file-companion-talk-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+}
+.file-companion-talk-switch button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 22px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.file-companion-talk-switch button[aria-pressed="true"] {
+  background: var(--theme-surface-muted);
+  color: var(--theme-text);
+}
+.file-companion-talk {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* The strip is 260px and its head is 40px. A taller panel is clipped by
+     the strip, and the composer is the part that disappears. */
+  max-height: calc(260px - 40px);
+  overflow: hidden;
+}
+.file-companion-talk > :not(.file-companion-talk-log) {
+  flex-shrink: 0;
+}
+.file-companion-talk-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+}
+.file-companion-talk-line {
+  margin: 0 0 10px;
+}
+.file-companion-talk-author {
+  margin: 0;
+  font-size: 11px;
+  color: var(--theme-text-muted);
+}
+.file-companion-talk-author time {
+  margin-left: 6px;
+}
+.file-companion-talk-unread {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--theme-accent, #3b6cff);
+  vertical-align: 1px;
+}
+.file-companion-talk-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-companion-talk-quote {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--theme-surface-muted);
+  color: var(--theme-text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.file-companion-talk-gap,
+.file-companion-talk-empty,
+.file-companion-talk-fail {
+  margin: 0 0 8px;
+  color: var(--theme-text-muted);
+  font-size: 12px;
+}
+.file-companion-talk-fail {
+  color: var(--theme-danger, #b42318);
+}
+.file-companion-talk-compose {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--theme-border, transparent);
+}
+.file-companion-talk-compose textarea {
+  flex: 1 1 auto;
+  min-height: 36px;
+  max-height: 96px;
+  resize: none;
+  font: inherit;
+}
+.file-companion-talk-more {
+  margin: 0 12px 8px;
+}
+.file-companion-talk-failed {
+  max-height: 72px;
+  overflow: auto;
+  padding: 0 12px 8px;
 }
 .file-companion-annotations-toggle {
   display: inline-flex;

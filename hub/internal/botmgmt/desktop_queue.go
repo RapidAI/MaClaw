@@ -355,13 +355,24 @@ func (s *Service) DesktopQueueStatus(tenantID, userID, botID, clientMessageID st
 			state = "queued"
 		}
 		viewState := state
+		runID := item.RunID
 		if state == "starting" {
 			// Admission is in flight. Before the durable starting row existed
 			// the item was already out of the queue at this point and the poll
 			// called it running; keep that client-visible meaning.
 			viewState = "running"
 		}
-		return DesktopQueueView{State: viewState, RunID: item.RunID, Held: item.Held || state == "held", Position: pos, Outcome: item.Outcome}
+		if state == "done" {
+			// Control/chat/fold intents settle as "done" while still carrying
+			// a leftover RunID (the run they steered, or a continuation they
+			// folded into). Exposing that id makes the GUI waitDesktopBotRun
+			// on a turn this message did not start — hanging on someone
+			// else's live run, or replaying a finished result as this turn.
+			// Admit-ledger "done" (queueAdmitLocked below) still returns the
+			// real run id so a fast-finishing queued admit keeps its result.
+			runID = ""
+		}
+		return DesktopQueueView{State: viewState, RunID: runID, Held: item.Held || state == "held", Position: pos, Outcome: item.Outcome}
 	}
 	if item := s.desktopStarting[desktopStartingKey(tenantID, userID, botID, clientMessageID)]; item != nil {
 		return DesktopQueueView{State: "running", RunID: item.RunID}
@@ -851,7 +862,7 @@ func (s *Service) parkOfflineNodeMessage(ctx context.Context, admit bool, tenant
 // turn the queue will not take — returns ErrNodeOffline so the person sees
 // the same sentence.
 func (s *Service) nodeOfflineAdmission(ctx context.Context, admit bool, tenantID, userID, botID, nodeID, clientMessageID, content, phase, continueSession string, continuation bool, err error) (BotAdmission, error, bool) {
-	if err == nil || strings.TrimSpace(nodeID) == "" || !nodeLinkOffline(err) {
+	if err == nil || strings.TrimSpace(nodeID) == "" || (!nodeLinkOffline(err) && !nodeLinkUnready(err)) {
 		return BotAdmission{}, nil, false
 	}
 	if !desktopReplay(ctx) {
@@ -859,7 +870,15 @@ func (s *Service) nodeOfflineAdmission(ctx context.Context, admit bool, tenantID
 			return parked, nil, true
 		}
 	}
-	return BotAdmission{}, ErrNodeOffline, false
+	// A real tunnel drop that could not be parked (sync send, replay, or a
+	// queue that will not take it) reads as the offline sentence. An unready
+	// node keeps its own error — "no srv on this node" / "admin secret missing"
+	// — so the surface tells the owner to link or configure the node, not that
+	// it merely dropped.
+	if nodeLinkOffline(err) {
+		return BotAdmission{}, ErrNodeOffline, false
+	}
+	return BotAdmission{}, err, false
 }
 
 // failAdmit ends a desktop send that stopped before the message was posted.
@@ -922,46 +941,62 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 	ctx := contextReplayDesktop(context.Background())
 	switch kind {
 	case "supplement", "change":
-		if item.RunID != "" && s.runStillLive(tenantID, userID, botID, item.RunID) {
+		// Match the live steer path: try Supplement whenever a run id is
+		// named. Gate-keeping on runStillLive (local admit ledger only) used
+		// to skip live-but-unadmitted runs (timer / Hub-restart survivors) and
+		// fall through to kind=new — spawning a parallel task beside the one
+		// still running. Transient supplement failures must also retry, not
+		// open a second job.
+		if item.RunID != "" {
 			text := firstNonEmptyString(item.Instruction, item.Content)
 			if _, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, text); err == nil {
 				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 				return nil
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
 			}
-			if item.CommitmentID != "" {
-				// Durable intake is the fact; live delivery is only the fast path.
-				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
-				return nil
-			}
-		} else if item.CommitmentID != "" {
-			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID)
-			if answerErr != nil {
+		}
+		if item.CommitmentID != "" {
+			if _, answerErr := s.answerWaitingDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID); answerErr != nil {
 				return answerErr
 			}
-			if answered {
-				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
-				return nil
-			}
-			if !answered {
-				// The intake boundary already appended this supplement durably. A
-				// waiting timer/external commitment has no live run queue to steer.
-				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
-				return nil
-			}
+			// Whether answered==true (waiting on user_input) or false (intake
+			// already appended durably to a timer/external commitment), settle
+			// without spawning a duplicate new task.
+			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+			return nil
 		}
 		kind = "new"
 	case "stop":
 		if item.CommitmentID != "" {
+			// Same as live stop-via-commitment: clear Hub's local pause and
+			// record the stop reason for the active run before/after cancel.
+			runID := strings.TrimSpace(item.RunID)
+			if runID == "" {
+				if proj, perr := s.desktopCommitmentProjection(ctx, tenantID, userID, botID, item.CommitmentID); perr == nil {
+					runID = strings.TrimSpace(proj.ActiveRunID)
+				}
+			}
 			if err := s.CancelDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
 				return err
 			}
-			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
-			return nil
-		} else if item.RunID != "" && s.CancelDesktopRunWithReason(ctx, tenantID, userID, botID, item.RunID, DesktopRunStopReason) == nil {
+			s.clearStoppedDesktopRun(tenantID, userID, botID, runID)
+			// Match live stop: end takeover so the supervisor does not resume
+			// the just-stopped work when the keyboard idle timer fires.
+			s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
 		}
-		kind = "new"
+		if item.RunID != "" {
+			err := s.CancelDesktopRunWithReason(ctx, tenantID, userID, botID, item.RunID, DesktopRunStopReason)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
+		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+		// Never turn a queued stop into a new task when the target run already ended.
+		s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+		return nil
 	case "pause":
 		if item.CommitmentID != "" {
 			if err := s.PauseDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
@@ -969,14 +1004,18 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 			}
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
-		} else if item.RunID != "" {
-			if _, err := s.PauseDesktopRun(ctx, tenantID, userID, botID, item.RunID, "", 0); err == nil || err == ErrPauseUnsupported {
-				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
-				return nil
+		}
+		if item.RunID != "" {
+			_, err := s.PauseDesktopRun(ctx, tenantID, userID, botID, item.RunID, "", 0)
+			if err != nil && !errors.Is(err, ErrPauseUnsupported) && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrRunNotRunning) {
+				return err
 			}
 		}
-		kind = "new"
+		// Never turn a queued pause into a new task when the target run already ended.
+		s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+		return nil
 	case "continue":
+		extra := strings.TrimSpace(item.Instruction)
 		if item.CommitmentID != "" {
 			projection, err := s.desktopCommitmentProjection(ctx, tenantID, userID, botID, item.CommitmentID)
 			if err != nil {
@@ -987,20 +1026,69 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 					return err
 				}
 			} else if projection.Status == "waiting" && projection.WaitReason == "user_pause" {
+				if extra != "" && item.RunID != "" {
+					if _, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, extra); err != nil && !errors.Is(err, ErrNotFound) {
+						return err
+					}
+				}
 				if err := s.ResumeDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
 					return err
+				}
+				if item.RunID != "" {
+					s.runPauses.Delete(runPauseKey(tenantID, userID, botID, item.RunID))
+				}
+			} else if projection.Status != "waiting" && item.RunID != "" {
+				if extra != "" {
+					if _, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, extra); err != nil && !errors.Is(err, ErrNotFound) {
+						return err
+					}
+				}
+				if s.desktopRunPaused(tenantID, userID, botID, item.RunID, s.now()) {
+					if _, err := s.ResumeDesktopRun(ctx, tenantID, userID, botID, item.RunID); err != nil {
+						return err
+					}
 				}
 			}
 			// Timer/external waits are already continuing under their wakeups.
 			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
 			return nil
-		} else if item.RunID != "" && s.runStillLive(tenantID, userID, botID, item.RunID) {
-			_, _ = s.ResumeDesktopRun(ctx, tenantID, userID, botID, item.RunID)
-			s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+		}
+		if item.RunID != "" {
+			// Same as live continue: deliver extra instruction even when the
+			// run is not in the local admit ledger (SupplementDesktopRun
+			// verifies ownership with MaClawSrv). Do not require runStillLive.
+			if extra != "" {
+				if _, err := s.SupplementDesktopRun(ctx, tenantID, userID, botID, item.RunID, extra); err != nil && !errors.Is(err, ErrNotFound) {
+					return err
+				} else if err == nil {
+					if s.desktopRunPaused(tenantID, userID, botID, item.RunID, s.now()) {
+						if _, rerr := s.ResumeDesktopRun(ctx, tenantID, userID, botID, item.RunID); rerr != nil {
+							return rerr
+						}
+					}
+					s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+					return nil
+				}
+			} else if s.runStillLive(tenantID, userID, botID, item.RunID) || s.desktopRunPaused(tenantID, userID, botID, item.RunID, s.now()) {
+				if s.desktopRunPaused(tenantID, userID, botID, item.RunID, s.now()) {
+					if _, err := s.ResumeDesktopRun(ctx, tenantID, userID, botID, item.RunID); err != nil {
+						return err
+					}
+				} else {
+					_, _ = s.ResumeDesktopRun(ctx, tenantID, userID, botID, item.RunID)
+				}
+				s.finishQueued(tenantID, userID, botID, item, "done", item.RunID)
+				return nil
+			}
+		}
+		if extra == "" {
+			// A bare "continue" whose target run already finished must not start
+			// a bogus new task named "继续" / "continue".
+			s.finishQueued(tenantID, userID, botID, item, "done", "")
 			return nil
 		}
 		kind = "new"
-	case "reply", "ask", "status", "schedule":
+	case "reply", "ask", "status", "schedule", "discuss":
 		// An ask naming the same commitment is the same situation as a
 		// reply: the person wrote while the commitment was waiting for
 		// them, and the live path records those words against it. The
@@ -1015,10 +1103,24 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 		return nil
 	}
 	text := firstNonEmptyString(item.Instruction, item.Content)
+	// Queue replay skips steerDesktopMessage (which is where the live path
+	// parks behind a held keyboard). Without this gate a "new" item would
+	// start a parallel run on the same display the person still holds.
+	if (kind == "" || kind == "new") && s.personHasBotKeyboard(tenantID, userID, botID) {
+		heldAck := desktopHeldReply(item.Content)
+		if strings.TrimSpace(item.Ack) != "" {
+			heldAck = heldAck + "\n" + strings.TrimSpace(item.Ack)
+		}
+		s.reparkQueuedAdmission(tenantID, userID, botID, item, BotAdmission{
+			Accepted: true, Queued: true, Held: true, Ack: heldAck, Kind: "new",
+			Instruction: text,
+		})
+		return nil
+	}
 	// The values were taken out of the text before it was queued. Put them
-	// back on the replay only, then drop them from the item.
+	// back on the replay only, and drop them only once admission succeeds so
+	// a transient retry via pushFrontDesktopQueue never loses the secrets.
 	ctx = withDesktopSecretBag(ctx, item.Secrets)
-	item.Secrets = nil
 	if item.Continuation {
 		ctx = WithDesktopContinuation(ctx)
 	}
@@ -1027,9 +1129,15 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 	if err != nil {
 		return err
 	}
-	if !admission.Queued {
-		s.noteDesktopContinueRunning(tenantID, userID, botID, item.ClientMessageID)
+	if admission.Queued {
+		// Still parked (desktop busy). Keep secrets for the next drain —
+		// clearing them here and marking "running" made the poll think work
+		// started while the values were gone for the real start.
+		s.reparkQueuedAdmission(tenantID, userID, botID, item, admission)
+		return nil
 	}
+	item.Secrets = nil
+	s.noteDesktopContinueRunning(tenantID, userID, botID, item.ClientMessageID)
 	s.finishQueued(tenantID, userID, botID, item, "running", admission.RunID)
 	if strings.HasPrefix(item.ClientMessageID, "xdel-") {
 		noteID := strings.TrimPrefix(item.ClientMessageID, "xdel-")
@@ -1136,6 +1244,48 @@ func (s *Service) finishQueued(tenantID, userID, botID string, item *desktopQueu
 	// Keep a short record so a poll after the pop still sees running or done.
 	if !found {
 		s.desktopQueues[key] = append(s.desktopQueues[key], item)
+	}
+	s.persistDesktopState(tenantID)
+}
+
+// reparkQueuedAdmission puts a popped item back into queued/held after Admit
+// said the desktop is still unavailable. Secrets stay on the item; State is
+// not "running", so a poll does not treat the turn as started.
+func (s *Service) reparkQueuedAdmission(tenantID, userID, botID string, item *desktopQueueItem, admission BotAdmission) {
+	if s == nil || item == nil {
+		return
+	}
+	key := desktopQueueKey(tenantID, userID, botID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.queueItemCurrent(key, item) {
+		return
+	}
+	if admission.Held || item.Held {
+		item.Held = true
+		item.State = "held"
+	} else {
+		item.Held = false
+		item.State = "queued"
+	}
+	if ack := strings.TrimSpace(admission.Ack); ack != "" {
+		item.Ack = ack
+	}
+	if order := strings.TrimSpace(admission.Instruction); order != "" {
+		item.Instruction = order
+	}
+	if s.desktopQueues == nil {
+		s.desktopQueues = map[string][]*desktopQueueItem{}
+	}
+	found := false
+	for _, existing := range s.desktopQueues[key] {
+		if existing == item {
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.desktopQueues[key] = append([]*desktopQueueItem{item}, s.desktopQueues[key]...)
 	}
 	s.persistDesktopState(tenantID)
 }

@@ -552,7 +552,7 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 	}
 	baseReq.Host = job.BaseHost
 
-	chatMessages := mobileBuildLLMMessages(job.Query, nil, job.Messages, job.Context)
+	chatMessages := mobileMaybeInjectUserProfile(mobileBuildLLMMessages(job.Query, nil, job.Messages, job.Context), principal)
 	if job.DocumentID != "" {
 		if draft, ok := mobileLookupOwnedDraft(principal, job.DocumentID); ok {
 			chatMessages = mobileInjectBoundDocument(chatMessages, draft)
@@ -563,7 +563,7 @@ func mobileRunAgentJob(jobID string, principal *auth.ViewerPrincipal, officialLL
 	var citations []map[string]string
 	if results, err := mobileWebSearch(ctx, job.Query, 5); err == nil && len(results) > 0 {
 		citations = mobileSearchCitations(results)
-		chatMessages = mobileBuildLLMMessages(job.Query, citations, job.Messages, job.Context)
+		chatMessages = mobileMaybeInjectUserProfile(mobileBuildLLMMessages(job.Query, citations, job.Messages, job.Context), principal)
 		if job.DocumentID != "" {
 			if draft, ok := mobileLookupOwnedDraft(principal, job.DocumentID); ok {
 				chatMessages = mobileInjectBoundDocument(chatMessages, draft)

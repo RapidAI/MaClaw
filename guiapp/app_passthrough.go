@@ -17,6 +17,11 @@ func (a *App) ListPassthroughCommands() ([]PassthroughCommand, error) {
 	return a.ensurePassthroughRegistry().List()
 }
 
+// CountPassthroughCommands is the sidebar badge. It does not clone command bodies.
+func (a *App) CountPassthroughCommands() (int, error) {
+	return a.ensurePassthroughRegistry().Count()
+}
+
 func (a *App) GetPassthroughCommand(name string) (PassthroughCommand, error) {
 	cmd, ok, err := a.ensurePassthroughRegistry().Get(strings.TrimSpace(name))
 	if err != nil {

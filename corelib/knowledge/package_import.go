@@ -68,6 +68,12 @@ type PackageImportOptions struct {
 	PerSourceTimeout  time.Duration // Zero uses a conservative local-import default.
 	ItemWriteTimeout  time.Duration // Zero uses a short timeout for each non-critical item record.
 	BatchWriteTimeout time.Duration // Zero uses a bounded timeout for batch creation/finalization.
+	// KeepSourceIDs keeps the id of every imported source. A one-shot import
+	// may mint new ids (the same note imported twice is two rows), but a
+	// MIRROR of a library that is kept in sync has to keep the identity of
+	// the note: the note that changed on the person's computer must replace
+	// the note the mirror already holds, not sit next to it.
+	KeepSourceIDs bool
 }
 
 // PackageImportResult contains the outcome of a package import.
@@ -135,6 +141,15 @@ func packageImportTimeout(value, fallback time.Duration) time.Duration {
 		return value
 	}
 	return fallback
+}
+
+// packageForceSourceID is the id a mirrored note keeps when the import
+// is told to keep the source ids of the package.
+func packageForceSourceID(opts PackageImportOptions, item PackageSource) string {
+	if !opts.KeepSourceIDs {
+		return ""
+	}
+	return strings.TrimSpace(item.ID)
 }
 
 func packageHTTPURI(item PackageSource) string {
@@ -324,6 +339,7 @@ func ImportPackageSources(ctx context.Context, store PackageImportStore, sources
 					BatchID:      batchID,
 					MachineID:    item.MachineID,
 					MachineKnown: true,
+					ForceID:      packageForceSourceID(opts, item),
 				})
 				cancelSource()
 				if saveErr != nil {
@@ -386,6 +402,7 @@ func ImportPackageSources(ctx context.Context, store PackageImportStore, sources
 				BatchID:      batchID,
 				MachineID:    item.MachineID,
 				MachineKnown: true,
+				ForceID:      packageForceSourceID(opts, item),
 			})
 			cancelSource()
 			if err != nil {

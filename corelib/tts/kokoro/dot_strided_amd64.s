@@ -1044,3 +1044,67 @@ dsg_v8:
 	MOVSS X0, (R13)(R14*1)
 	VZEROUPPER
 	RET
+
+// idftTwo is the float64 value 2, used to double Hermitian bins.
+DATA ·idftTwo+0(SB)/8, $0x4000000000000000
+GLOBL ·idftTwo(SB), RODATA, $8
+
+// func idftAccum4(sum []float64, re, im []float32, cos, sin float64, doubled uint64)
+// sum[i] += float64(re[i])*cos - float64(im[i])*sin, then *= 2 when doubled != 0.
+// len(sum) must be a multiple of 4. re and im provide that many float32s.
+TEXT ·idftAccum4(SB), NOSPLIT, $0-96
+	MOVQ  sum_base+0(FP), DI
+	MOVQ  sum_len+8(FP), CX
+	MOVQ  re_base+24(FP), SI
+	MOVQ  im_base+48(FP), DX
+	MOVSD cos+72(FP), X2
+	VBROADCASTSD X2, Y2
+	MOVSD sin+80(FP), X3
+	VBROADCASTSD X3, Y3
+	MOVSD ·idftTwo(SB), X4
+	VBROADCASTSD X4, Y4
+	MOVQ  doubled+88(FP), R8
+	SHRQ  $2, CX
+	TESTQ CX, CX
+	JZ    ida_done
+	TESTQ R8, R8
+	JNZ   ida_loop2
+
+ida_loop:
+	VMOVUPS (SI), X0
+	VCVTPS2PD X0, Y0
+	VMOVUPS (DX), X1
+	VCVTPS2PD X1, Y1
+	VMULPD Y2, Y0, Y0
+	VMULPD Y3, Y1, Y1
+	VSUBPD Y1, Y0, Y0
+	VADDPD (DI), Y0, Y0
+	VMOVUPD Y0, (DI)
+	ADDQ $16, SI
+	ADDQ $16, DX
+	ADDQ $32, DI
+	DECQ CX
+	JNZ  ida_loop
+	JMP  ida_done
+
+ida_loop2:
+	VMOVUPS (SI), X0
+	VCVTPS2PD X0, Y0
+	VMOVUPS (DX), X1
+	VCVTPS2PD X1, Y1
+	VMULPD Y2, Y0, Y0
+	VMULPD Y3, Y1, Y1
+	VSUBPD Y1, Y0, Y0
+	VMULPD Y4, Y0, Y0
+	VADDPD (DI), Y0, Y0
+	VMOVUPD Y0, (DI)
+	ADDQ $16, SI
+	ADDQ $16, DX
+	ADDQ $32, DI
+	DECQ CX
+	JNZ  ida_loop2
+
+ida_done:
+	VZEROUPPER
+	RET
+

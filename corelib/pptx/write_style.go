@@ -760,11 +760,15 @@ func renderStylePreviewPNG(styleID, lang string) ([]byte, error) {
 	if err := WriteFile(path, outline); err != nil {
 		return nil, err
 	}
+	// The thumbnail is the only look a user gets at a style in the picker,
+	// so it is rendered with anti-aliasing: a draft render snaps the
+	// rounded corners to whole pixels and the cards read as jagged.
+	// One 480px slide is cheap enough to render in full quality, and the
+	// result is cached on disk by the caller.
 	result, err := RenderPreview(path, PreviewOptions{
 		OutputDir: filepath.Join(dir, "img"),
 		Width:     480,
 		MaxSlides: 1,
-		Draft:     true,
 	})
 	if err != nil {
 		return nil, err
@@ -1027,20 +1031,12 @@ func rect(slide *ppt.Slide, x, y, w, h int64, fill ppt.Color) {
 	sh.SetHeight(h)
 }
 
+// roundRect fills a rounded card with the catalog's standard corner
+// radius. The radius is absolute rather than a share of the short side, so
+// a wide card and a tall one round by the same amount and the deck keeps
+// one optical corner size.
 func roundRect(slide *ppt.Slide, x, y, w, h int64, fill ppt.Color) *ppt.AutoShape {
-	if slide == nil || w <= 0 || h <= 0 {
-		return nil
-	}
-	sh := slide.CreateAutoShape()
-	sh.SetAutoShapeType(ppt.AutoShapeRoundedRect)
-	sh.SetAdjustValue("adj", 8000)
-	sh.SetSolidFill(fill)
-	sh.SetBorder(ppt.NewBorder())
-	sh.SetOffsetX(x)
-	sh.SetOffsetY(y)
-	sh.SetWidth(w)
-	sh.SetHeight(h)
-	return sh
+	return softRect(slide, x, y, w, h, fill, softRadiusCard)
 }
 
 func paintSolidBackground(slide *ppt.Slide, fill ppt.Color) {
@@ -1520,15 +1516,15 @@ func buildOpenPoints(slide *ppt.Slide, theme deckTheme, box contentBox, texts []
 	for i, text := range texts {
 		y := box.y + int64(i)*(rowH+gap)
 		if theme.motif == motifInk {
-			rect(slide, box.x, y+emuIn(0.06), emuIn(0.045), rowH-emuIn(0.18), theme.accent)
+			pill(slide, box.x, y+emuIn(0.06), emuIn(0.045), rowH-emuIn(0.18), theme.accent)
 			deckText(slide, box.x+emuIn(0.14), y, emuIn(0.65), numH, fmt.Sprintf("%02d", i+1), 16, true, readableAccent(theme, theme.paper), ppt.HorizontalLeft)
 		} else {
 			deckText(slide, box.x, y, emuIn(0.7), numH, fmt.Sprintf("%02d", i+1), 16, true, readableAccent(theme, theme.paper), ppt.HorizontalLeft)
 			if rowH > emuIn(0.24) {
-				rect(slide, box.x+emuIn(0.72), y+emuIn(0.06), emuIn(0.012), rowH-emuIn(0.18), openPointRule(theme))
+				pill(slide, box.x+emuIn(0.72), y+emuIn(0.06), emuIn(0.03), rowH-emuIn(0.18), openPointRule(theme))
 			}
 			if i == n-1 {
-				rect(slide, box.x+box.w-emuIn(0.18), y+emuIn(0.08), emuIn(0.14), emuIn(0.14), theme.accent)
+				oval(slide, box.x+box.w-emuIn(0.18), y+emuIn(0.08), emuIn(0.14), emuIn(0.14), theme.accent)
 			}
 		}
 		head, body := splitCardLine(text)
@@ -1540,9 +1536,12 @@ func buildOpenPoints(slide *ppt.Slide, theme deckTheme, box contentBox, texts []
 			deckText(slide, box.x+emuIn(0.88), y, box.w-emuIn(1.1), remain(y, y, rowH, emuIn(0.08)), text, 18, false, textOn(theme.ink, theme.paper, theme), ppt.HorizontalLeft)
 		}
 		if rowH > emuIn(0.04) {
-			rect(slide, box.x, y+rowH-emuIn(0.015), box.w, emuIn(0.015), openPointRule(theme))
+			// The row divider bows instead of running flat: a rule that
+			// curves reads as drawn, and it lands on the baseline softly
+			// instead of cutting the row off with a hard edge.
+			softCurveRule(slide, box.x, y+rowH, box.w, openPointRule(theme), 0.09, 1)
 			if theme.motif == motifInk {
-				rect(slide, box.x, y+rowH-emuIn(0.025), emuIn(0.85), emuIn(0.025), theme.accent)
+				pill(slide, box.x, y+rowH-emuIn(0.045), emuIn(0.85), emuIn(0.03), theme.accent)
 			}
 		}
 	}
@@ -1581,17 +1580,10 @@ func buildAgenda(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box conte
 	}
 }
 
+// roundRectPill fills a badge whose ends are fully rounded — the number
+// chip and timeline node of the soft vocabulary.
 func roundRectPill(slide *ppt.Slide, x, y, w, h int64, fill ppt.Color) *ppt.AutoShape {
-	sh := slide.CreateAutoShape()
-	sh.SetAutoShapeType(ppt.AutoShapeRoundedRect)
-	sh.SetAdjustValue("adj", 20000)
-	sh.SetSolidFill(fill)
-	sh.SetBorder(ppt.NewBorder())
-	sh.SetOffsetX(x)
-	sh.SetOffsetY(y)
-	sh.SetWidth(w)
-	sh.SetHeight(h)
-	return sh
+	return pill(slide, x, y, w, h, fill)
 }
 
 func buildKPI(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box contentBox) {
@@ -1691,8 +1683,14 @@ func buildTimeline(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box con
 				theme.motif == motifSketch || theme.motif == motifCraft {
 				dashedLine(slide, trackX, rowY+nodeD/2, trackX+trackW, blend(theme.ink, theme.paper, 0.3), 1, ppt.BorderDot, false)
 			} else {
-				fadeRule(slide, trackX, rowY+nodeD/2-emuIn(0.02), trackW, 4, blend(theme.accent, theme.paper, 0.45), theme.paper)
-				shapeBadge(slide, trackX+trackW+emuIn(0.1), rowY+nodeD/2-emuIn(0.1), emuIn(0.2), ppt.AutoShapeChevron, blend(theme.accent, theme.paper, 0.15))
+				// The track is a run of dots that sags a little in the
+				// middle: a dead-straight rule between two nodes reads as
+				// a ruler edge, and the dot run is the link vocabulary
+				// this catalog already uses between cards.
+				softTrackDots(slide, trackX, rowY+nodeD/2-emuIn(0.02), trackW, theme.accent, theme.paper, 0.11)
+				// The track ends in a round node, matching the timeline
+				// badges: a chevron arrowhead broke the round vocabulary.
+				oval(slide, trackX+trackW+emuIn(0.1), rowY+nodeD/2-emuIn(0.1), emuIn(0.2), emuIn(0.2), blend(theme.accent, theme.paper, 0.15))
 			}
 		}
 	}
@@ -1744,11 +1742,21 @@ func buildComparison(slide *ppt.Slide, spec OutlineSlide, theme deckTheme, box c
 	if stack < box.h {
 		y0 = box.y + (box.h-stack)/2
 	}
-	// Central divider line between the two comparison columns, carrying a
-	// diamond badge at its middle.
+	// Central divider between the two comparison columns, carrying a
+	// diamond badge at its middle. It is a column of dots rather than a
+	// solid rule: the two halves stay apart without a hard cut down the page.
 	midX := box.x + colW + colGap/2
-	rect(slide, midX-emuIn(0.01), y0, emuIn(0.02), stack, blend(theme.accent, theme.paper, 0.55))
-	shapeBadge(slide, midX-emuIn(0.12), y0+stack/2-emuIn(0.12), emuIn(0.24), ppt.AutoShapeDiamond, theme.accent)
+	divColor := blend(theme.accent, theme.paper, 0.55)
+	divGap := emuIn(0.24)
+	divRows := int(stack / divGap)
+	if divRows < 1 {
+		divRows = 1
+	}
+	dotGrid(slide, midX-emuIn(0.04), y0, emuIn(0.08), 0, divGap, 1, divRows, divColor)
+	// A round badge marks the midpoint: the diamond read as a hard spike
+	// against the dotted column it sits in.
+	oval(slide, midX-emuIn(0.12), y0+stack/2-emuIn(0.12), emuIn(0.24), emuIn(0.24), theme.accent)
+	ring(slide, midX-emuIn(0.21), y0+stack/2-emuIn(0.21), emuIn(0.42), blend(theme.accent, theme.paper, 0.5))
 	for i, text := range texts {
 		col := i % 2
 		row := i / 2

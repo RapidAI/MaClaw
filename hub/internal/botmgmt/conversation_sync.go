@@ -656,3 +656,56 @@ func (s *Service) ReadConversation(ctx context.Context, tenantID, userID, botID 
 		}
 	}
 }
+
+// readLatestConversation returns up to limit most recent conversation entries
+// for botID sorted in ascending display order (oldest-to-newest within the tail
+// window). Unlike ReadConversation(after=0), it never gets stuck on the oldest
+// convPageMax entries once a conversation grows past a single page.
+func (s *Service) readLatestConversation(ctx context.Context, tenantID, userID, botID string, limit int) ([]ConversationEntry, error) {
+	if s == nil {
+		return nil, ErrSettingsUnavailable
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	userID = strings.TrimSpace(userID)
+	botID = strings.TrimSpace(botID)
+	rec, err := s.loadForUser(ctx, tenantID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if botID != "" {
+		canonical, ok := s.resolveOwnedBot(&rec, userID, botID)
+		if !ok {
+			return nil, ErrNotFound
+		}
+		botID = canonical
+	}
+	if limit <= 0 || limit > convPageMax {
+		limit = convPageMax
+	}
+	h := s.conv()
+	h.mu.Lock()
+	lg, err := s.convLogLocked(ctx, h, tenantID, userID)
+	if err != nil {
+		h.mu.Unlock()
+		return nil, err
+	}
+	entries := make([]ConversationEntry, 0, min(len(lg.entries), limit))
+	for _, e := range lg.entries {
+		if botID != "" && e.BotID != botID {
+			continue
+		}
+		if !s.ownedBot(&rec, userID, e.BotID) {
+			continue
+		}
+		if e.Kind == convKindMessage && e.CreatedSeq <= 0 {
+			e.CreatedSeq = e.Seq
+		}
+		entries = append(entries, e)
+	}
+	h.mu.Unlock()
+	sort.SliceStable(entries, func(i, j int) bool { return convDisplaySeq(entries[i]) < convDisplaySeq(entries[j]) })
+	if len(entries) > limit {
+		entries = entries[len(entries)-limit:]
+	}
+	return entries, nil
+}

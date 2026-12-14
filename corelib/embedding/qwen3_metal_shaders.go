@@ -48,9 +48,21 @@ kernel void rmsnorm_rows(device const float* x [[buffer(0)]],
     for (int i = t; i < p.D; i += 256) o[i] = xr[i] * sc * w[i];
 }
 
-// C[M×N] (=|+=) A[M×K] · Wᵀ, W = int8 qs [N×K] with f32 scales [N×K/32].
-// Threadgroup tile TMv×64, 4 simdgroups (2×2) of TMv/2×32, K step 32;
+// C[M×N] (=|+=) A[M×K] · Wᵀ.
+// Wq is int8 packed [K][N] (4 consecutive columns at one k are a char4).
+// Ws is f32 scales [N][K/32].
+// Threadgroup tile TMv×64, 4 simdgroups (2×2) of TMv/2×32, K step 32.
 // (TMv=64 was tried: register pressure made it ~5x slower on M4.)
+// QWEN3_METAL_F16 accumulates the simdgroup MMA in half. The host tries it
+// only when MACLAW_QWEN3_METAL_F16=1 and drops back to this float kernel
+// when the 0.9999 self-check misses.
+#ifdef QWEN3_METAL_F16
+#define QW_T half
+#define QW_SG simdgroup_half8x8
+#else
+#define QW_T float
+#define QW_SG simdgroup_float8x8
+#endif
 #define TN 64
 #define TK 32
 template<int TMv>
@@ -63,22 +75,27 @@ kernel void matmul_q8_t(device const float* A [[buffer(0)]],
                         uint t [[thread_index_in_threadgroup]],
                         uint sg [[simdgroup_index_in_threadgroup]]) {
     constexpr int RA = TMv / 16; // 8-row fragments per simdgroup
-    threadgroup float smem[TMv * TK + TK * TN];
-    threadgroup float* As = smem;
-    threadgroup float* Bs = smem + TMv * TK;
+    threadgroup QW_T smem[TMv * TK + TK * TN];
+    threadgroup QW_T* As = smem;
+    threadgroup QW_T* Bs = smem + TMv * TK;
     const int n0 = tg.x * TN;
     const int m0 = tg.y * TMv;
     const int nb = p.K / 32;
     const int sm = (sg >> 1) * (TMv / 2);
     const int sn = (sg & 1) * 32;
-    simdgroup_float8x8 c[RA][4];
+    QW_SG c[RA][4];
+#ifdef QWEN3_METAL_F16
+    for (int i = 0; i < RA; i++) for (int j = 0; j < 4; j++) c[i][j] = make_filled_simdgroup_matrix<half, 8, 8>(half(0));
+#else
     for (int i = 0; i < RA; i++) for (int j = 0; j < 4; j++) c[i][j] = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+#endif
     // A loader: thread t loads rows t/4 + 32*i, 8 floats at col (t%4)*8.
     const int ar = t >> 2, ac = (t & 3) * 8;
-    // B loader: thread t dequantises column t/2, 16 k values at (t%2)*16.
-    const int bn = t >> 1, bk = (t & 1) * 16;
-    device const char* Wp = Wq + (long)(n0 + bn) * p.K + bk;
-    device const float* Sp = Ws + (long)(n0 + bn) * nb;
+    // B loader: thread t owns one group of 4 columns and 4 k-rows (16 floats).
+    // 16 groups × 8 k-bases = 128 threads, covering the 64×32 tile.
+    const int col = (t & 15) * 4;
+    const int ks = (t >> 4) * 4;
+    device const float* Sp0 = Ws + (long)(n0 + col) * nb;
     // Split-K: threadgroup z covers blocks [z*splitBlocks, (z+1)*splitBlocks)
     // and writes its partial sum to C + z*splitStride (reduced by mm_reduce).
     const int kbBeg = tg.z * p.splitBlocks;
@@ -94,32 +111,44 @@ kernel void matmul_q8_t(device const float* A [[buffer(0)]],
                 a[i][0] = *(device const float4*)ap; a[i][1] = *(device const float4*)(ap + 4);
             }
         }
-        float s = Sp[kb];
-        char4 q0 = *(device const char4*)(Wp + k0);
-        char4 q1 = *(device const char4*)(Wp + k0 + 4);
-        char4 q2 = *(device const char4*)(Wp + k0 + 8);
-        char4 q3 = *(device const char4*)(Wp + k0 + 12);
+        float4 sc = float4(Sp0[kb], Sp0[nb + kb], Sp0[2 * nb + kb], Sp0[3 * nb + kb]);
+        float4 bq[4];
+        for (int i = 0; i < 4; i++) {
+            device const char* wp = Wq + (long)(k0 + ks + i) * p.N + n0 + col;
+            bq[i] = float4(*(device const char4*)wp) * sc;
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (int i = 0; i < TMv / 32; i++) {
+#ifdef QWEN3_METAL_F16
+            *(threadgroup half4*)(As + (ar + 32 * i) * TK + ac) = half4(a[i][0]);
+            *(threadgroup half4*)(As + (ar + 32 * i) * TK + ac + 4) = half4(a[i][1]);
+#else
             *(threadgroup float4*)(As + (ar + 32 * i) * TK + ac) = a[i][0];
             *(threadgroup float4*)(As + (ar + 32 * i) * TK + ac + 4) = a[i][1];
+#endif
         }
-        float4 f0 = float4(q0) * s, f1 = float4(q1) * s, f2 = float4(q2) * s, f3 = float4(q3) * s;
-        threadgroup float* bp = Bs + bk * TN + bn;
-        bp[0*TN] = f0.x; bp[1*TN] = f0.y; bp[2*TN] = f0.z; bp[3*TN] = f0.w;
-        bp[4*TN] = f1.x; bp[5*TN] = f1.y; bp[6*TN] = f1.z; bp[7*TN] = f1.w;
-        bp[8*TN] = f2.x; bp[9*TN] = f2.y; bp[10*TN] = f2.z; bp[11*TN] = f2.w;
-        bp[12*TN] = f3.x; bp[13*TN] = f3.y; bp[14*TN] = f3.z; bp[15*TN] = f3.w;
+        // Bs[k][n] is K-major × N so a float4/half4 sits on 4 consecutive columns.
+#ifdef QWEN3_METAL_F16
+        *(threadgroup half4*)(Bs + (ks + 0) * TN + col) = half4(bq[0]);
+        *(threadgroup half4*)(Bs + (ks + 1) * TN + col) = half4(bq[1]);
+        *(threadgroup half4*)(Bs + (ks + 2) * TN + col) = half4(bq[2]);
+        *(threadgroup half4*)(Bs + (ks + 3) * TN + col) = half4(bq[3]);
+#else
+        *(threadgroup float4*)(Bs + (ks + 0) * TN + col) = bq[0];
+        *(threadgroup float4*)(Bs + (ks + 1) * TN + col) = bq[1];
+        *(threadgroup float4*)(Bs + (ks + 2) * TN + col) = bq[2];
+        *(threadgroup float4*)(Bs + (ks + 3) * TN + col) = bq[3];
+#endif
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (int kk = 0; kk < TK; kk += 8) {
-            simdgroup_float8x8 af[RA], bf[4];
+            QW_SG af[RA], bf[4];
             for (int i = 0; i < RA; i++) simdgroup_load(af[i], As + (sm + i * 8) * TK + kk, TK);
             for (int j = 0; j < 4; j++) simdgroup_load(bf[j], Bs + kk * TN + sn + j * 8, TN);
             for (int i = 0; i < RA; i++) for (int j = 0; j < 4; j++) simdgroup_multiply_accumulate(c[i][j], af[i], bf[j], c[i][j]);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    threadgroup float* Cs = smem; // TMv×64 staging
+    threadgroup QW_T* Cs = smem; // TMv×64 staging
     for (int i = 0; i < RA; i++) for (int j = 0; j < 4; j++)
         simdgroup_store(c[i][j], Cs + (sm + i * 8) * TN + sn + j * 8, TN);
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -127,7 +156,7 @@ kernel void matmul_q8_t(device const float* A [[buffer(0)]],
         int r = e / TN, cc = e % TN;
         if (m0 + r < p.M) {
             device float* cp = C + (long)(m0 + r) * p.ldc + n0 + cc;
-            float v = Cs[e];
+            float v = (float)Cs[e];
             if (p.accum) v += *cp;
             *cp = v;
         }

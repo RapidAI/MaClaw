@@ -336,7 +336,6 @@ func closeLogSinks() {
 
 func closeLogSinksLocked() {
 	programLogger.Close()
-	closeSDKDiagLog()
 	closePetCompanionLog()
 	file, regFile := openLogSinkHandles.file, openLogSinkHandles.regFile
 	openLogSinkHandles.file, openLogSinkHandles.regFile = nil, nil

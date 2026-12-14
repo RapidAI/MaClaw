@@ -37,6 +37,11 @@ const (
 	// 一次就够：两台设备同时改同一份画像时，合并之后通常就推得上去；还不成
 	// 说明对方还在写 —— 那就软失败，等下一次改动再推（§6 跨端验收）。
 	profileSyncPushAttempts = 2
+	// profileSyncOffMessage 是总开关关着时同步入口的回执。
+	//
+	// 口径照 manage_user_model 那条路（off 模式直接回「未生效」）：off 是
+	// 出事时的回滚开关，回滚之后画像一个字都不许写、也不许读进来。
+	profileSyncOffMessage = "画像当前处于关闭状态（MACLAW_PROFILE=off），本操作未生效"
 	// profileSyncMaxAutoRetries 是推送失败之后自动重试的上限。
 	//
 	// 失败要重试（网络抖一下、另一台设备刚写完、Hub 刚升级），但不能无限
@@ -274,8 +279,8 @@ func (a *App) pushProfileToHub(ownerID string) {
 		}
 	}()
 	status, err := a.ProfileSyncPush(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
-	pushed = err == nil && status.Error == ""
-	a.recordProfileSyncResult("push", status, err)
+	pushed = err == nil && status.Error == "" && status.LoggedIn
+	a.recordProfileSyncResult("push", ownerID, status, err)
 }
 
 // PullProfileInBackground pulls the cloud profile for one owner once per
@@ -302,12 +307,12 @@ func (a *App) PullProfileInBackground(ownerID string) {
 	a.profileSyncMu.Unlock()
 	go func() {
 		status, err := a.ProfileSyncPull(ProfileSyncRequest{Scope: profileSyncScope(ownerID)})
-		a.recordProfileSyncResult("pull", status, err)
+		a.recordProfileSyncResult("pull", ownerID, status, err)
 	}()
 }
 
 // recordProfileSyncResult keeps the runtime sync state for the doctor (§18.2).
-func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus, err error) {
+func (a *App) recordProfileSyncResult(direction string, ownerID string, status ProfileSyncStatus, err error) {
 	if a == nil {
 		return
 	}
@@ -336,18 +341,29 @@ func (a *App) recordProfileSyncResult(direction string, status ProfileSyncStatus
 			state.ModelCallsToday = 0
 			state.ModelCallsDay = today
 		}
-		if direction == "pull" && status.HasDocument {
-			// Hub 上有画像文档：欢迎页层 2（「画像在 Hub 上却读不到时用本机
-			// 项目」）与诊断项的「画像是否存在」都靠这个信号（§14.5 / §18.2）。
-			// 以前没人写它 —— 那一层因此从来没跑过。
-			state.ProfileExists = true
+		succeeded := err == nil && status.Error == "" && status.LoggedIn
+		if direction == "pull" && succeeded {
+			// Hub 那半：**按 owner 记**（画像按 owner 隔离，§12.1）。以前是一个
+			// 全局位：任一 owner 拉回来一份就把全局置真，桌面主助手那份明明是空的
+			// 也被说成「画像存在」（§19.93）。
+			//
+			// 记成「有/没有」而不是「有就置真」：Hub 上那份删掉了，这一半要能复位
+			// （以前永不复位）。拉失败时不改 —— 那时候是**不知道**，不是「没有」。
+			state.SetProfileHub(ownerID, status.HasDocument)
+		} else if direction == "push" && succeeded {
+			state.SetProfileHub(ownerID, true)
 		}
-		if direction == "push" {
-			state.LastPushAt = time.Now()
-		} else {
-			state.LastPullAt = time.Now()
+		// 仅在真正同步成功时刷新时刻：推送/拉取失败时不覆盖 LastPushAt / LastPullAt /
+		// LastSyncAt，避免 doctor 或设置页把失败误报为「刚刚同步成功」。
+		if succeeded {
+			now := time.Now()
+			if direction == "push" {
+				state.LastPushAt = now
+			} else {
+				state.LastPullAt = now
+			}
+			state.LastSyncAt = now
 		}
-		state.LastSyncAt = time.Now()
 	})
 }
 
@@ -358,7 +374,7 @@ func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, er
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, Error: err.Error()}, nil
 	}
-	path := "/api/profile/status?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
+	path := "/api/profile/status?scope=" + url.QueryEscape(profileCloudScope(req.Scope)) + "&day=" + url.QueryEscape(user.ProfileCallDay(time.Now()))
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodGet, path, nil)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -386,6 +402,15 @@ func (a *App) ProfileSyncStatusOf(req ProfileSyncRequest) (ProfileSyncStatus, er
 // 跨端冲突（服务端 revision 变了）在这条链路里就地解决：拉回来合并，再推
 // 一次（§6 跨端验收：合并后重推，不报「保存失败」）。
 func (a *App) ProfileSyncPush(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	// 总开关罩住所有入口（§18.1：off = 画像完全不参与）。
+	//
+	// 后台那条路早就查过开关（scheduleProfilePush），这两个是对外的入口 ——
+	// 它们不查的话，off 模式下拉取会把云端那份**合并进本机画像并落盘**，
+	// 推送会把本机那份交给服务端：off 模式「一个字都不写」这条红线就漏了。
+	// off 是出事时的回滚开关，回滚之后画像还在动是最坏的一种。
+	if !user.ProfileModeCollects() {
+		return ProfileSyncStatus{Error: profileSyncOffMessage}, nil
+	}
 	status, err := a.profileSyncPush(req, profileSyncPushAttempts)
 	// 推成没推成，运维得看得见（§18.2：画像是看不见的子系统）。
 	a.publishProfilePendingPush()
@@ -442,7 +467,7 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 	if err != nil {
 		return ProfileSyncStatus{}, err
 	}
-	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope))
+	path := "/api/profile?scope=" + url.QueryEscape(profileCloudScope(req.Scope)) + "&day=" + url.QueryEscape(user.ProfileCallDay(time.Now()))
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPut, path, payload)
 	if err != nil {
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: err.Error()}, nil
@@ -488,6 +513,9 @@ func (a *App) profileSyncPush(req ProfileSyncRequest, attempts int) (ProfileSync
 // 拉回来合并之后，本机可能还与云端差着 —— 那部分要补一次推送（见
 // profileSyncPull 的 pushBack）。
 func (a *App) ProfileSyncPull(req ProfileSyncRequest) (ProfileSyncStatus, error) {
+	if !user.ProfileModeCollects() {
+		return ProfileSyncStatus{Error: profileSyncOffMessage}, nil
+	}
 	return a.profileSyncPull(req, true)
 }
 
@@ -515,7 +543,10 @@ func (a *App) profileSyncPull(req ProfileSyncRequest, pushBack bool) (ProfileSyn
 		return ProfileSyncStatus{LoggedIn: false, HubURL: hubURL, Error: strings.TrimSpace(string(body))}, nil
 	}
 	if statusCode == http.StatusNotFound {
-		// No cloud document yet — nothing to merge.
+		// Cloud document does not exist (never created or deleted remotely).
+		// Clear any cached revision so the next push sends an empty
+		// if_match_revision instead of looping forever on 409 Conflict.
+		a.clearProfileSyncRevision(ownerID)
 		return ProfileSyncStatus{LoggedIn: true, HubURL: hubURL}, nil
 	}
 	if statusCode < 200 || statusCode >= 300 {
@@ -548,6 +579,9 @@ func (a *App) profileSyncPull(req ProfileSyncRequest, pushBack bool) (ProfileSyn
 		// 到的 revision；服务端那边「内容相同就不算冲突」会吃掉无谓的写入
 		// （§4.3）。
 		a.pushProfileBackAfterPull(ownerID)
+	}
+	if ownerID == user.DesktopOwnerID {
+		a.notifyProfileConsumersChanged()
 	}
 	return status, nil
 }
@@ -587,7 +621,17 @@ func (a *App) resolveProfileSyncConflict(
 	attempts int,
 ) (ProfileSyncStatus, error) {
 	// 云端当前 revision：冲突响应里就带着（Hub 的 409 带着当前状态）。
-	a.setProfileSyncRevision(ownerID, profileSyncConflictRevision(conflictBody))
+	// 若云端文档已被删除（has_document=false / revision=""），必须把本地缓存的
+	// 旧 revision 清空，否则重试推送仍带着旧 revision 会陷入永久 409。
+	if rev, hasDoc, parsed := profileSyncConflictStatus(conflictBody); parsed {
+		if rev != "" {
+			a.setProfileSyncRevision(ownerID, rev)
+		} else if !hasDoc {
+			a.clearProfileSyncRevision(ownerID)
+		}
+	} else if rev := profileSyncConflictRevision(conflictBody); rev != "" {
+		a.setProfileSyncRevision(ownerID, rev)
+	}
 	// 先拉回来合并（按维度合并，user_confirmed 胜出）。
 	//
 	// 拉不回来就别再推了：没有合并过就重推，还是带着过期的 revision，
@@ -623,6 +667,19 @@ func profileSyncConflictRevision(body []byte) string {
 	return strings.TrimSpace(payload.Status.Revision)
 }
 
+func profileSyncConflictStatus(body []byte) (revision string, hasDocument bool, parsed bool) {
+	var payload struct {
+		Status struct {
+			HasDocument bool   `json:"has_document"`
+			Revision    string `json:"revision"`
+		} `json:"status"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", false, false
+	}
+	return strings.TrimSpace(payload.Status.Revision), payload.Status.HasDocument, true
+}
+
 // setProfileSyncRevision 记下云端当前的 revision。
 func (a *App) setProfileSyncRevision(ownerID string, revision string) {
 	revision = strings.TrimSpace(revision)
@@ -635,6 +692,19 @@ func (a *App) setProfileSyncRevision(ownerID string, revision string) {
 	}
 	a.profileSyncMu.Lock()
 	state.revision = revision
+	a.profileSyncMu.Unlock()
+}
+
+// clearProfileSyncRevision 清空已缓存的云端 revision（例如云端文档被删除后）。
+func (a *App) clearProfileSyncRevision(ownerID string) {
+	if a == nil {
+		return
+	}
+	ownerID = user.NormalizeOwnerID(ownerID)
+	a.profileSyncMu.Lock()
+	if state := a.profileSyncOwners[ownerID]; state != nil {
+		state.revision = ""
+	}
 	a.profileSyncMu.Unlock()
 }
 
@@ -668,25 +738,33 @@ func (a *App) publishProfilePendingPush() {
 // ClaimProfileModelCall takes one call from the shared daily model call
 // budget (D17). The Hub holds the counter so two machines share one
 // allowance; when the Hub is unreachable the local counter takes over.
-func (a *App) ClaimProfileModelCall(ownerID string) (granted bool, reachedHub bool) {
+//
+// 额度是**账号级**的：请求里只带「几次」，不带动手身份 —— Hub 那边按登录
+// 身份（租户 + email）计。这个方法以前收一个 owner 参数却从来没用过，那是
+// 「额度按 owner 分桶」的错觉的源头（§19.91）。
+//
+// request 里的 Hub 身份优先（按请求指定时用），空着就取本机配置里那份。
+func (a *App) ClaimProfileModelCall(request ProfileSyncRequest) (granted bool, reachedHub bool) {
 	if a == nil {
 		return false, false
 	}
-	req := a.fillProfileSyncIdentity(ProfileSyncRequest{})
+	req := a.fillProfileSyncIdentity(request)
 	hubURL, token, err := a.resolveProfileSyncHub(req)
 	if err != nil {
 		return false, false
 	}
-	payload, _ := json.Marshal(map[string]any{"calls": 1})
+	day := user.ProfileCallDay(time.Now())
+	payload, _ := json.Marshal(map[string]any{"calls": 1, "day": day})
 	statusCode, body, err := a.doProfileSyncRequest(req, hubURL, token, http.MethodPost, "/api/profile/budget", payload)
 	if err != nil || statusCode < 200 || statusCode >= 300 {
 		return false, false
 	}
 	var budget struct {
-		Used      int `json:"used"`
-		Limit     int `json:"limit"`
-		Granted   int `json:"granted"`
-		Remaining int `json:"remaining"`
+		Day       string `json:"day"`
+		Used      int    `json:"used"`
+		Limit     int    `json:"limit"`
+		Granted   int    `json:"granted"`
+		Remaining int    `json:"remaining"`
 	}
 	if err := json.Unmarshal(body, &budget); err != nil {
 		return false, false
@@ -694,7 +772,7 @@ func (a *App) ClaimProfileModelCall(ownerID string) (granted bool, reachedHub bo
 	user.UpdateSyncState(func(state *user.SyncState) {
 		state.HubReachable = true
 		state.ModelCallsToday = budget.Used
-		state.ModelCallsDay = user.ProfileCallDay(time.Now())
+		state.ModelCallsDay = day
 	})
 	return budget.Granted > 0, true
 }
@@ -720,7 +798,7 @@ func profileSyncDocument(model *user.Model, scope string) ([]byte, error) {
 			//
 			// 带删除标记的维度值与证据本来就是空的（ResetDimension 清了），
 			// StripLocalPaths 判 keep=false；这里按删除标记兜住。
-			if dim.ClearedAt == nil {
+			if dim.ClearedAt == nil && len(cleaned.ValueClearedAt) == 0 {
 				continue
 			}
 		}
@@ -761,11 +839,13 @@ func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 		return false, err
 	}
 	diverged := false
+	seenRemote := make(map[string]bool, len(doc.Dimensions))
 	for name, incoming := range doc.Dimensions {
 		canonical := user.CanonicalDimensionName(name)
 		if canonical == "" {
 			continue
 		}
+		seenRemote[canonical] = true
 		if err := model.MergeDimension(canonical, incoming); err != nil {
 			continue
 		}
@@ -777,6 +857,25 @@ func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 			diverged = true
 		}
 	}
+	// 远端文档里根本没有、但本机有内容（或删除/墓碑标记）的维度同样算差着，
+	// 合并后需要回推上云。
+	if !diverged {
+		profile := model.GetProfile()
+		for _, name := range user.DimensionNames {
+			if seenRemote[name] {
+				continue
+			}
+			dim, ok := user.ProfileDimension(profile, name)
+			if !ok {
+				continue
+			}
+			cleaned, keep := user.StripLocalPaths(dim)
+			if keep || dim.ClearedAt != nil || len(cleaned.ValueClearedAt) > 0 {
+				diverged = true
+				break
+			}
+		}
+	}
 	if err := model.Save(); err != nil {
 		return false, err
 	}
@@ -785,6 +884,20 @@ func applyProfileDocumentDiff(model *user.Model, raw []byte) (bool, error) {
 
 // dimensionDiverged 说合并之后本机这一维与云端那份还差着。
 func dimensionDiverged(local user.Dimension, remote user.Dimension) bool {
+	if local.UserConfirmed != remote.UserConfirmed {
+		return true
+	}
+	if (local.ClearedAt != nil) != (remote.ClearedAt != nil) {
+		return true
+	}
+	if len(local.ValueClearedAt) != len(remote.ValueClearedAt) {
+		return true
+	}
+	for k := range local.ValueClearedAt {
+		if _, ok := remote.ValueClearedAt[k]; !ok {
+			return true
+		}
+	}
 	localValues := profileDimensionValueSet(local)
 	remoteValues := profileDimensionValueSet(remote)
 	if len(localValues) != len(remoteValues) {
@@ -796,6 +909,23 @@ func dimensionDiverged(local user.Dimension, remote user.Dimension) bool {
 		}
 	}
 	return false
+}
+
+// resetProfileSyncStateForDataDirChange stops pending debounce timers and drops
+// path-bound per-owner sync state (lastPull / revision) when DataDir changes.
+func (a *App) resetProfileSyncStateForDataDirChange() {
+	if a == nil {
+		return
+	}
+	a.profileSyncMu.Lock()
+	for _, st := range a.profileSyncOwners {
+		if st != nil && st.trailing != nil {
+			st.trailing.Stop()
+			st.trailing = nil
+		}
+	}
+	a.profileSyncOwners = nil
+	a.profileSyncMu.Unlock()
 }
 
 // profileDimensionValueSet 把一维的取值摊平成一个集合（去重、排序）。

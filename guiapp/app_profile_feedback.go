@@ -51,6 +51,8 @@ func (a *App) RecordProfileFeedback(req ProfileFeedbackRequest) error {
 	if ownerID == "" {
 		ownerID = desktopUserID
 	}
+	// 任务页签身份（desktop-user:<path> / :task:<id>）的回流也写入桌面主档案。
+	ownerID = profileOwnerForHumanLayer(ownerID)
 	model := a.userModelForOwner(ownerID)
 	if model == nil {
 		return fmt.Errorf("profile model is unavailable")
@@ -69,7 +71,11 @@ func (a *App) RecordProfileFeedback(req ProfileFeedbackRequest) error {
 	if err := model.Save(); err != nil {
 		return err
 	}
+	a.syncProfileState(ownerID)
 	// 画像变了就推一份到 Hub（去抖、软失败）。
 	a.ScheduleProfileSync(ownerID)
+	if user.NormalizeOwnerID(ownerID) == user.DesktopOwnerID {
+		a.notifyProfileConsumersChanged()
+	}
 	return nil
 }

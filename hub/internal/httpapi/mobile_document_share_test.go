@@ -29,6 +29,7 @@ func resetCompanionDocShares(t *testing.T) {
 	companionDocShares.items = map[string]companionDocShare{}
 	companionDocShares.Unlock()
 	resetCompanionDocGroups()
+	resetCompanionTalk()
 	t.Cleanup(func() {
 		companionSharePersistWG.Wait()
 		companionDocShares.Lock()
@@ -36,6 +37,7 @@ func resetCompanionDocShares(t *testing.T) {
 		companionDocShares.items = map[string]companionDocShare{}
 		companionDocShares.Unlock()
 		resetCompanionDocGroups()
+		resetCompanionTalk()
 	})
 }
 

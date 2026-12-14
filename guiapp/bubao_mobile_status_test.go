@@ -64,13 +64,60 @@ func TestBubaoMobileStatusSnapshotCountsAndRows(t *testing.T) {
 	}
 }
 
+func TestBubaoMobileStatusSkipsTheCatalogWhenNothingIsWatched(t *testing.T) {
+	resetBubaoWatch(t)
+	app := &App{}
+	reads := 0
+	original := bubaoMobileCatalogStages
+	bubaoMobileCatalogStages = func(a *App) map[string]string {
+		reads++
+		// 观察名单在 Windows 上把斜杠收成反斜杠，两种写法都给阶段名。
+		return map[string]string{
+			"D:/tasks/run": "代码执行",
+			`D:\tasks\run`: "代码执行",
+		}
+	}
+	t.Cleanup(func() { bubaoMobileCatalogStages = original })
+
+	snapshot := app.bubaoMobileStatusSnapshot()
+	if reads != 0 {
+		t.Fatalf("catalog reads = %d, want none while the watch list is empty", reads)
+	}
+	if snapshot.Running != 0 || len(snapshot.Tasks) != 0 {
+		t.Fatalf("snapshot = %+v, want an empty board", snapshot)
+	}
+
+	bubaoWatchTask("D:/tasks/old", "很久以前跑完的活")
+	bubaoWatchNoteView("D:/tasks/old", mcpTaskView{
+		Status:     mcpStatusCompleted,
+		FinishedAt: time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339),
+	})
+	snapshot = app.bubaoMobileStatusSnapshot()
+	if reads != 0 {
+		t.Fatalf("catalog reads = %d, want none while only an old finished task remains", reads)
+	}
+	if len(snapshot.Tasks) != 0 {
+		t.Fatalf("snapshot = %+v, want the old finished task dropped", snapshot)
+	}
+
+	bubaoWatchTask("D:/tasks/run", "跑着的活")
+	bubaoWatchNoteView("D:/tasks/run", mcpTaskView{Status: mcpStatusRunning, Location: "local"})
+	snapshot = app.bubaoMobileStatusSnapshot()
+	if reads != 1 {
+		t.Fatalf("catalog reads = %d, want one once a live task is watched", reads)
+	}
+	if snapshot.Running != 1 || snapshot.Tasks[0].Stage != "代码执行" {
+		t.Fatalf("snapshot = %+v, want the running task and its stage", snapshot)
+	}
+}
+
 func TestBubaoMobileStatusDropsOldSettledTasks(t *testing.T) {
 	resetBubaoWatch(t)
 	app := &App{}
 
 	bubaoWatchTask("D:/tasks/old", "很久以前跑完的活")
 	bubaoWatchNoteView("D:/tasks/old", mcpTaskView{
-		Status:    mcpStatusCompleted,
+		Status:     mcpStatusCompleted,
 		FinishedAt: time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339),
 	})
 
@@ -208,6 +255,7 @@ func TestBubaoPublishMobileStatusWithoutHubIsQuiet(t *testing.T) {
 		t.Fatalf("pushes = %d, want none without a Hub connection", calls)
 	}
 }
+
 // 没连着 Hub 时，那份板面**不能**被记成「推过了」：记了，下一轮就以为没变、
 // 不再推，那份板面就再也出不去（重连时的强制补推只是兜底，不是主路）。
 func TestBubaoPublishMobileStatusKeepsAnUnsentBoardForTheNextRound(t *testing.T) {

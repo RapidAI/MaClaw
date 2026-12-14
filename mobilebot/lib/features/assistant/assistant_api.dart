@@ -178,6 +178,401 @@ class AssistantApi implements AssistantTurnSource {
     );
   }
 
+  /// Downloads the synced desktop-user profile document from Hub.
+  ///
+  /// Soft-fails to an empty map when the account has no cloud profile yet
+  /// (404 / has_document=false) so empty-state suggestions can fall back to
+  /// the built-in chips. Transient Hub faults (5xx / network / other 4xx)
+  /// rethrow so the sheet can show an error and chips can retry — they must
+  /// not be painted as "no profile". A rejected credential still trips
+  /// [ApiClient.onAuthRejected].
+  Future<Map<String, dynamic>> fetchDesktopUserProfile() async {
+    final status = await _client.guard(
+      () => _client.dio.get<Map<String, dynamic>>(
+        '/api/profile/status',
+        queryParameters: const {'scope': 'desktop-user'},
+        options: _client.opts(),
+      ),
+    );
+    if (status['has_document'] != true) {
+      return const <String, dynamic>{};
+    }
+    try {
+      final response = await _client.dio.get<Map<String, dynamic>>(
+        '/api/profile',
+        queryParameters: const {'scope': 'desktop-user'},
+        options: _client.opts(),
+      );
+      final code = response.statusCode ?? 0;
+      if (code == 401) {
+        _client.onAuthRejected?.call();
+        return const <String, dynamic>{};
+      }
+      if (code == 404) return const <String, dynamic>{};
+      if (code < 200 || code >= 300) {
+        throw DioException(
+          requestOptions: response.requestOptions,
+          response: response,
+          type: DioExceptionType.badResponse,
+          message: 'profile get $code',
+        );
+      }
+      // Status already said has_document: a null/empty body is still a
+      // document shell (so the sheet can offer clear), not "not synced".
+      final data = response.data;
+      if (data == null || data.isEmpty) {
+        return const <String, dynamic>{'dimensions': <String, dynamic>{}};
+      }
+      return data;
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 401) {
+        _client.onAuthRejected?.call();
+        return const <String, dynamic>{};
+      }
+      if (error.response?.statusCode == 404) {
+        return const <String, dynamic>{};
+      }
+      rethrow;
+    }
+  }
+
+  /// Clears the Hub-synced desktop-user profile document.
+  ///
+  /// Returns false on auth / network / server failure so the UI can keep the
+  /// local rows and ask the person to retry. Auth rejection still notifies
+  /// the session via [ApiClient.onAuthRejected].
+  Future<bool> clearDesktopUserProfile() async {
+    try {
+      final response = await _client.dio.delete<Map<String, dynamic>>(
+        '/api/profile',
+        queryParameters: const {'scope': 'desktop-user'},
+        options: _client.opts(),
+      );
+      final code = response.statusCode ?? 0;
+      if (code == 401) {
+        _client.onAuthRejected?.call();
+        return false;
+      }
+      return code >= 200 && code < 300;
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 401) {
+        _client.onAuthRejected?.call();
+      }
+      return false;
+    }
+  }
+
+  /// Parses Hub profile timestamps. Go `encoding/json` emits RFC3339Nano
+  /// (up to 9 fractional digits); Dart [DateTime.tryParse] only accepts ≤6,
+  /// so nanos must be trimmed or a re-confirmed dim looks still-cleared.
+  static DateTime? profileParseTime(Object? raw) {
+    if (raw == null) return null;
+    var s = '$raw'.trim();
+    if (s.isEmpty) return null;
+    final direct = DateTime.tryParse(s);
+    if (direct != null) return direct;
+    // Trim fractional seconds past microseconds: .123456789Z → .123456Z
+    final trimmed = s.replaceFirstMapped(
+      RegExp(r'(\.\d{6})\d+'),
+      (m) => m[1]!,
+    );
+    if (trimmed != s) {
+      final parsed = DateTime.tryParse(trimmed);
+      if (parsed != null) return parsed;
+    }
+    // Last resort: drop the fractional part entirely.
+    final noFrac = s.replaceFirstMapped(
+      RegExp(r'\.\d+(?=Z|[+-]|\s|$)'),
+      (_) => '',
+    );
+    return DateTime.tryParse(noFrac);
+  }
+
+  /// Whether a synced dimension is tombstoned (`cleared_at` wins unless
+  /// `updated_at` is strictly later) — mirrors Hub ParseProfileSyncDocument.
+  static bool profileDimIsCleared(Map dim) {
+    final clearedRaw = dim['cleared_at'];
+    if (clearedRaw == null) return false;
+    final updatedRaw = dim['updated_at'];
+    if (updatedRaw == null) return true;
+    final cleared = profileParseTime(clearedRaw);
+    if (cleared == null) return false; // bad tombstone stamp → fail open (show)
+    final updated = profileParseTime(updatedRaw);
+    if (updated == null) return true;
+    return !updated.isAfter(cleared);
+  }
+
+  /// value_updated_at mention time. Missing → null so a bare dim updated_at
+  /// cannot resurrect every tombstoned value (matches Hub valueMentionTime).
+  static DateTime? profileValueMentionTime(Map dim, String text) {
+    final table = dim['value_updated_at'];
+    if (table is! Map) return null;
+    final direct = table[text];
+    if (direct != null) return profileParseTime(direct);
+    final lower = text.trim().toLowerCase();
+    for (final key in table.keys) {
+      if ('$key'.trim().toLowerCase() == lower) {
+        return profileParseTime(table[key]);
+      }
+    }
+    return null;
+  }
+
+  /// Tombstone keys are valueMatchKey results: raw text for most dims, but
+  /// taboo keys are folded keywords — exact phrase match alone would keep
+  /// showing / filtering with a lifted taboo.
+  static bool profileDimValueTombstoned(
+    Map dim,
+    String text, {
+    String? dimName,
+  }) {
+    final tombs = dim['value_cleared_at'];
+    if (tombs is! Map) return false;
+    final lower = text.trim().toLowerCase();
+    if (lower.isEmpty) return false;
+    final mentioned = profileValueMentionTime(dim, text);
+    final isTaboo = dimName == 'taboos';
+    for (final key in tombs.keys) {
+      final k = '$key'.trim().toLowerCase();
+      if (k.isEmpty) continue;
+      var hit = k == lower;
+      if (!hit && isTaboo && k.length >= 2 && lower.contains(k)) hit = true;
+      if (!hit) continue;
+      final tombAt = profileParseTime(tombs[key]);
+      if (mentioned != null &&
+          tombAt != null &&
+          mentioned.isAfter(tombAt)) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /// Live display values for one dimension (skips cleared / tombstoned).
+  static List<String> profileDimLiveValues(Map dim, {String? dimName}) {
+    if (profileDimIsCleared(dim)) return const [];
+    final out = <String>[];
+    final values = dim['values'];
+    // When values[] is present it is authoritative — do not fall back to a
+    // stale `value` after every listed entry was tombstoned.
+    final hasValuesList = values is List && values.isNotEmpty;
+    if (hasValuesList) {
+      for (final item in values) {
+        final text = '$item'.trim();
+        if (text.isEmpty ||
+            profileDimValueTombstoned(dim, text, dimName: dimName)) {
+          continue;
+        }
+        if (!out.contains(text)) out.add(text);
+      }
+      return out;
+    }
+    final single = '${dim['value'] ?? ''}'.trim();
+    if (single.isNotEmpty &&
+        !profileDimValueTombstoned(dim, single, dimName: dimName)) {
+      out.add(single);
+    }
+    return out;
+  }
+
+  /// Fold a taboo phrase to the keyword chips should match — same intent as
+  /// corelib/user.TabooObjectKeyword (desktop Blocked list). Without this,
+  /// 「给我搞竞品分析」never contains-matches chip text 「竞品分析报告」.
+  static String profileTabooKeyword(String phrase) {
+    const politeness = ['帮我', '给我', '替我', '我要'];
+    const pointers = ['那种', '这种', '这类', '此类'];
+    const verbs = [
+      '生成', '整理', '改用', '建立', '发布', '产出', '编写', '输出', '完成', '处理',
+      '执行', '操作', '准备', '解决', '增加', '改进', '发送', '提交', '撰写', '汇报',
+      '搞', '做', '写', '出', '改', '加', '提', '整', '弄', '用', '说', '问', '发', '建',
+    ];
+    const suffixes = [
+      '生成', '写', '做', '搞', '弄', '发', '出', '建', '提', '整', '加', '改', '用',
+      '说', '问',
+    ];
+    const trailers = [
+      '了', '过', '着', '个', '份', '次', '篇', '套', '点', '些', '本', '张', '条',
+      '台', '件', '项', '种', '批', '轮', '遍',
+    ];
+    const scopes = [
+      '从今以后', '今后以后', '以后', '今后', '永远', '再也', '真的', '千万', '绝对',
+      '务必', '每次都', '每次', 'every time',
+    ];
+    const pronouns = ['我们', '我'];
+    final original = phrase.trim();
+    if (original.isEmpty) return '';
+
+    String? trimPrefix(String s, String p) {
+      if (!s.startsWith(p)) return null;
+      final next = s.substring(p.length).trimLeft();
+      return next.isEmpty ? null : next;
+    }
+
+    String? trimSuffix(String s, String p) {
+      if (!s.endsWith(p)) return null;
+      final next = s.substring(0, s.length - p.length).trimRight();
+      return next.isEmpty ? null : next;
+    }
+
+    String stripTrailer(String s) {
+      final runes = s.runes.toList();
+      const nums = '一二两三四五六七八九十几半';
+      if (runes.length >= 3 && nums.contains(String.fromCharCode(runes[0]))) {
+        for (final trailer in trailers) {
+          if (trailer.runes.length == 1 &&
+              String.fromCharCode(runes[1]) == trailer) {
+            return String.fromCharCodes(runes.skip(2)).trimLeft();
+          }
+        }
+      }
+      for (final trailer in trailers) {
+        final next = trimPrefix(s, trailer);
+        if (next != null) return next;
+      }
+      return s;
+    }
+
+    String stripPatient(String s) {
+      for (final pronoun in pronouns) {
+        if (!s.startsWith(pronoun)) continue;
+        for (final p in politeness) {
+          if (s.startsWith(p)) return s;
+        }
+        var next = s.substring(pronoun.length).trimLeft();
+        if (next.startsWith('的')) {
+          next = next.substring(1).trimLeft();
+        }
+        return next;
+      }
+      return s;
+    }
+
+    bool endsLatin(String s) {
+      final runes = s.trimRight().runes.toList();
+      for (var i = runes.length - 1; i >= 0; i--) {
+        final c = String.fromCharCode(runes[i]);
+        if (RegExp(r'[A-Za-z0-9_]').hasMatch(c)) return true;
+        if (!RegExp(r'\s').hasMatch(c)) return false;
+      }
+      return false;
+    }
+
+    String stripTrailing(String s) {
+      for (final p in politeness) {
+        final next = trimSuffix(s, p);
+        if (next != null) return next;
+      }
+      for (final pronoun in pronouns) {
+        final next = trimSuffix(s, pronoun);
+        if (next != null && !RegExp(r'(自|己)$').hasMatch(next)) return next;
+      }
+      return s;
+    }
+
+    String stripScope(String s) {
+      for (final scope in scopes) {
+        final next = trimPrefix(s, scope);
+        if (next != null) return next;
+      }
+      for (final scope in scopes) {
+        final next = trimSuffix(s, scope);
+        if (next != null) return next;
+      }
+      return s;
+    }
+
+    ({String text, int verbs}) stripPrefix(String s, int verbsUsed) {
+      final scoped = stripScope(s);
+      if (scoped != s) return (text: scoped, verbs: 0);
+      for (final p in politeness) {
+        final next = trimPrefix(s, p);
+        if (next != null) return (text: next, verbs: 0);
+      }
+      for (final p in pointers) {
+        final next = trimPrefix(s, p);
+        if (next != null) return (text: next, verbs: 0);
+      }
+      if (verbsUsed > 0) return (text: s, verbs: 0);
+      for (final verb in verbs) {
+        final next = trimPrefix(s, verb);
+        if (next == null) continue;
+        final peeled = stripPatient(stripTrailer(next));
+        if (peeled.runes.length < 2) continue;
+        return (text: peeled, verbs: 1);
+      }
+      return (text: s, verbs: 0);
+    }
+
+    String stripSuffix(String s) {
+      for (final suffix in suffixes) {
+        if (s.length < suffix.length || !s.endsWith(suffix)) continue;
+        final head = s.substring(0, s.length - suffix.length).trimRight();
+        if (!endsLatin(head)) continue;
+        final next = trimSuffix(s, suffix);
+        if (next != null) return next;
+      }
+      return s;
+    }
+
+    var keyword = original;
+    var verbsUsed = 0;
+    for (var round = 0; round < 6; round++) {
+      final trimmed = stripTrailing(keyword);
+      final pref = stripPrefix(trimmed, verbsUsed);
+      verbsUsed += pref.verbs;
+      final next = stripSuffix(pref.text);
+      if (next == keyword) break;
+      keyword = next;
+    }
+    if (keyword.runes.length < 2) return original;
+    return keyword;
+  }
+
+  /// Suggestion chips derived from current_goals / domain_expertise, with
+  /// taboo-blocked fixed prompts removed.
+  static List<String> suggestionChipsFromProfile(
+    Map<String, dynamic> doc, {
+    required List<String> fallback,
+  }) {
+    final dims = doc['dimensions'];
+    if (dims is! Map) return fallback;
+    final taboos = <String>{};
+    final tabooDim = dims['taboos'];
+    if (tabooDim is Map) {
+      for (final text in profileDimLiveValues(tabooDim, dimName: 'taboos')) {
+        final kw = profileTabooKeyword(text);
+        final folded = (kw.isNotEmpty ? kw : text).toLowerCase();
+        if (folded.isNotEmpty) taboos.add(folded);
+      }
+    }
+    bool blocked(String text) {
+      final lower = text.toLowerCase();
+      for (final taboo in taboos) {
+        if (taboo.isNotEmpty && lower.contains(taboo)) return true;
+      }
+      return false;
+    }
+
+    final out = <String>[];
+    void take(String key) {
+      final dim = dims[key];
+      if (dim is! Map) return;
+      for (final text in profileDimLiveValues(dim, dimName: key)) {
+        if (text.isEmpty || blocked(text) || out.contains(text)) continue;
+        out.add(text);
+        if (out.length >= 3) return;
+      }
+    }
+
+    take('current_goals');
+    if (out.length < 3) take('domain_expertise');
+    if (out.isEmpty) {
+      return [for (final item in fallback) if (!blocked(item)) item];
+    }
+    return out.take(3).toList(growable: false);
+  }
+
   /// Streams an assistant turn over server-sent events.
   ///
   /// `POST /api/mobile/search` with `stream: true` runs the same
@@ -325,6 +720,11 @@ final assistantApiProvider = Provider<AssistantApi?>((ref) {
   final client = ref.watch(apiClientProvider);
   return client == null ? null : AssistantApi(client);
 });
+
+/// Bumped when the Hub desktop-user profile is cleared (or otherwise
+/// invalidated) so empty-state suggestion chips reload instead of keeping
+/// goals that no longer exist.
+final profileHintsEpochProvider = StateProvider<int>((ref) => 0);
 
 /// The turn source the assistant screen uses.
 ///

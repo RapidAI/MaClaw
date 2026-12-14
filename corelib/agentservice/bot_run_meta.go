@@ -18,7 +18,12 @@ func stampBotRunIdentity(run *Run, meta map[string]string, content string) {
 	if run.Metadata == nil {
 		run.Metadata = map[string]string{}
 	}
-	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input"} {
+	// client_message_id is the one key that ties this run to the turn that
+	// started it. Hub keeps an admission row for that turn while the run is
+	// still starting, and the task list merges the two rows by this key: one
+	// piece of work, one card. Without it the same work showed twice — a
+	// 「排队中」 row without a run id beside the 「进行中」 row that had one.
+	for _, key := range []string{"bot_id", "bot_phase", "bot_origin", "bot_desktop", "schedule_task", "long_job_id", "long_job_outcome", "long_job_watch", "source_run_id", "commitment_id", "control_input", "client_message_id"} {
 		if strings.TrimSpace(run.Metadata[key]) != "" {
 			continue
 		}

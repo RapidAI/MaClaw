@@ -2839,7 +2839,7 @@ func MobileSearchHandler(identity *auth.IdentityService, runner mobileBotRunner,
 		}
 		links := mobileExtractQueryLinks(query)
 		citations := mobileMergeLinkCitations(mobileSearchCitations(results), links)
-		chatMessages := mobileBuildLLMMessages(query, citations, req.Messages, req.Context)
+		chatMessages := mobileMaybeInjectUserProfile(mobileBuildLLMMessages(query, citations, req.Messages, req.Context), principal)
 		boundDocID := ""
 		boundDocTitle := ""
 		var boundAttachments []agent.MessageAttachment
@@ -2940,6 +2940,31 @@ func mobileClipRunes(text string, max int) string {
 		return text
 	}
 	return string(runes[:max]) + "…"
+}
+
+// mobileInjectUserProfile appends the synced desktop user-profile section onto
+// the leading system turn (or prepends a system turn). Soft no-op on empty.
+func mobileInjectUserProfile(messages []map[string]string, prompt string) []map[string]string {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return messages
+	}
+	section := "用户画像：" + prompt
+	if len(messages) > 0 && messages[0]["role"] == "system" {
+		messages[0]["content"] = strings.TrimSpace(messages[0]["content"]) + "\n\n" + section
+		return messages
+	}
+	out := make([]map[string]string, 0, len(messages)+1)
+	out = append(out, map[string]string{"role": "system", "content": section})
+	out = append(out, messages...)
+	return out
+}
+
+// mobileMaybeInjectUserProfile loads the account's synced desktop-user profile
+// and merges it into the chat messages when present.
+func mobileMaybeInjectUserProfile(messages []map[string]string, principal *auth.ViewerPrincipal) []map[string]string {
+	prompt := readHubUserProfilePrompt("", principal, profileDefaultScope)
+	return mobileInjectUserProfile(messages, prompt)
 }
 
 func mobileBuildLLMMessages(query string, citations []map[string]string, history []mobileChatMessage, legacyContext []string) []map[string]string {

@@ -632,17 +632,112 @@ func resizeChannelTime(x []float32, channels, inT, outT int) []float32 {
 		}
 		return out
 	}
-	for c := 0; c < channels; c++ {
-		for t := 0; t < outT; t++ {
-			pos := float64(t) * float64(inT-1) / float64(outT-1)
-			lo := int(pos)
-			if lo >= inT-1 {
-				out[c*outT+t] = x[c*inT+inT-1]
-				continue
-			}
-			frac := float32(pos - float64(lo))
-			out[c*outT+t] = x[c*inT+lo]*(1-frac) + x[c*inT+lo+1]*frac
+	// The sample index depends only on t. One float64 division per output
+	// time, then every channel reuses that index. The division is the same
+	// expression as the old per-channel loop, so the lerp stays bit-identical.
+	num := float64(inT - 1)
+	den := float64(outT - 1)
+	last := inT - 1
+	lo := make([]int32, outT)
+	frac := make([]float32, outT)
+	if last > math.MaxInt32 {
+		for c := 0; c < channels; c++ {
+			resizeChannelTimeRow(out[c*outT:(c+1)*outT], x[c*inT:(c+1)*inT], num, den)
+		}
+		return out
+	}
+	last32 := int32(last)
+	for t := 0; t < outT; t++ {
+		pos := float64(t) * num / den
+		l := int32(pos)
+		if l >= last32 {
+			lo[t] = last32
+			continue
+		}
+		lo[t] = l
+		frac[t] = float32(pos - float64(l))
+	}
+	// pos grows with t, so the "copy the last input" case is a suffix.
+	split := outT
+	for t := outT - 1; t >= 0; t-- {
+		if lo[t] < last32 {
+			split = t + 1
+			break
+		}
+		if t == 0 {
+			split = 0
 		}
 	}
+	// This runs on the generator's main goroutine, after an upsample has
+	// finished and before the resblock workers start, so the cores are free.
+	// Each channel writes its own row.
+	workers := 1
+	if channels >= 8 && outT >= 1024 {
+		workers = runtime.GOMAXPROCS(0)
+		if workers > channels {
+			workers = channels
+		}
+	}
+	if workers < 2 {
+		for c := 0; c < channels; c++ {
+			resizeChannelTimeIndexed(out[c*outT:(c+1)*outT], x[c*inT:(c+1)*inT], lo, frac, split, last)
+		}
+		return out
+	}
+	chunk := (channels + workers - 1) / workers
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		c0 := w * chunk
+		if c0 >= channels {
+			break
+		}
+		c1 := c0 + chunk
+		if c1 > channels {
+			c1 = channels
+		}
+		wg.Add(1)
+		go func(c0, c1 int) {
+			defer wg.Done()
+			for c := c0; c < c1; c++ {
+				resizeChannelTimeIndexed(out[c*outT:(c+1)*outT], x[c*inT:(c+1)*inT], lo, frac, split, last)
+			}
+		}(c0, c1)
+	}
+	wg.Wait()
 	return out
+}
+
+func resizeChannelTimeIndexed(dst, src []float32, lo []int32, frac []float32, split, last int) {
+	t := 0
+	for ; t+4 <= split; t += 4 {
+		l0, l1, l2, l3 := lo[t], lo[t+1], lo[t+2], lo[t+3]
+		f0, f1, f2, f3 := frac[t], frac[t+1], frac[t+2], frac[t+3]
+		dst[t] = src[l0]*(1-f0) + src[l0+1]*f0
+		dst[t+1] = src[l1]*(1-f1) + src[l1+1]*f1
+		dst[t+2] = src[l2]*(1-f2) + src[l2+1]*f2
+		dst[t+3] = src[l3]*(1-f3) + src[l3+1]*f3
+	}
+	for ; t < split; t++ {
+		l := lo[t]
+		f := frac[t]
+		dst[t] = src[l]*(1-f) + src[l+1]*f
+	}
+	tail := src[last]
+	for ; t < len(dst); t++ {
+		dst[t] = tail
+	}
+}
+
+func resizeChannelTimeRow(dst, src []float32, num, den float64) {
+	last := len(src) - 1
+	for t := range dst {
+		pos := float64(t) * num / den
+		lo := int(pos)
+		if lo >= last {
+			dst[t] = src[last]
+			continue
+		}
+		frac := float32(pos - float64(lo))
+		dst[t] = src[lo]*(1-frac) + src[lo+1]*frac
+	}
 }

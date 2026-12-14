@@ -292,11 +292,81 @@ func bubaoProfileScheduleClock() (hour int, minute int) {
 	return hour, minute
 }
 
-// bubaoProfileScheduleSentence 是排期建议里那句钟点。时、分与前端那两个
-// 常量是同一对数字。
-func bubaoProfileScheduleSentence() string {
+// bubaoProfileScheduleSentence 是排期建议里那句钟点。
+//
+// 默认跟今天逐字一样：时、分与前端那两个常量是同一对数字。
+//
+// 人层「协作节奏」说清了他在什么时段接活时，钟点落进那个时段（§9.3 路径二）：
+// 写死的「每天早上 8:30」会排在他根本不在的时候 —— 排期这件事最忌讳
+// 排在人不在的钟点上。
+func bubaoProfileScheduleSentence(rhythm []string) string {
 	hour, minute := bubaoProfileScheduleClock()
-	return fmt.Sprintf("每天早上 %d:%02d，把我交待过的活汇总一次。", hour, minute)
+	prefix := "每天早上"
+	if slot, ok := bubaoProfileRhythmSlotOf(rhythm); ok {
+		prefix = slot.prefix
+		hour = (hour + slot.hourShift) % 24
+		if hour < 0 {
+			hour += 24
+		}
+	}
+	return fmt.Sprintf("%s %d:%02d，把我交待过的活汇总一次。", prefix, hour, minute)
+}
+
+// bubaoProfileRhythmSlot 是「协作节奏」对应的那一档钟点。
+type bubaoProfileRhythmSlot struct {
+	// prefix 是那句话里的时段说法：「每天早上」「每天下午」「每天晚上」「每个周末」。
+	prefix string
+	// hourShift 是钟点相对默认那一档挪几个小时（默认那一档是前端那个 8:30）。
+	hourShift int
+}
+
+// bubaoProfileRhythmSlots 是协作节奏分档。
+//
+// 顺序即**具体程度**：周末最窄、晚上次之、下午再次、上午最宽 —— 认档时
+// 取最具体的那一档，别让「上午」把「每个周末」盖掉。
+//
+// 关键词照维度表里协作节奏的互斥分组（上午 / 下午 / 晚上 / 周末）。
+var bubaoProfileRhythmSlots = []struct {
+	keywords  []string
+	prefix    string
+	hourShift int
+}{
+	{keywords: []string{"周末", "weekend"}, prefix: "每个周末", hourShift: 2},
+	{keywords: []string{"晚上", "夜里", "夜间", "下班后", "evening", "night"}, prefix: "每天晚上", hourShift: 12},
+	{keywords: []string{"下午", "afternoon"}, prefix: "每天下午", hourShift: 6},
+	{keywords: []string{"上午", "早上", "早晨", "morning"}, prefix: "每天早上", hourShift: 0},
+}
+
+// bubaoProfileRhythmSlotOf 从协作节奏的取值里认出那一档时段。
+//
+// 认的是**包含**：画像里那句可能是「习惯晚上写东西」，不只是一个词。
+// 认不出就返回 false —— 那就照旧用默认那一档，一个字都不改。
+func bubaoProfileRhythmSlotOf(rhythm []string) (bubaoProfileRhythmSlot, bool) {
+	best := -1
+	for _, value := range rhythm {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" {
+			continue
+		}
+		for index, slot := range bubaoProfileRhythmSlots {
+			if best >= 0 && index > best {
+				// 已经有更具体的那一档了：分档表按具体程度排，越靠前越具体，
+				// 所以只有更靠前的（index 更小的）才准替换。
+				continue
+			}
+			for _, keyword := range slot.keywords {
+				if strings.Contains(value, keyword) {
+					best = index
+					break
+				}
+			}
+		}
+	}
+	if best < 0 {
+		return bubaoProfileRhythmSlot{}, false
+	}
+	slot := bubaoProfileRhythmSlots[best]
+	return bubaoProfileRhythmSlot{prefix: slot.prefix, hourShift: slot.hourShift}, true
 }
 
 // bubaoProfileMarkRelativeStale 按「相对最新的那条活动」标冷掉。
@@ -661,6 +731,44 @@ func bubaoProfileDropTabooSuggestions(suggestions []BubaoProfileSuggestion, prof
 	return out
 }
 
+// bubaoProfileApplyBriefWhy 给「说得短一点」的画像一句更短的依据（§9.6）。
+//
+// 只换依据那句话：标题、prompt 与点名的那件活一律不动 —— 守门那几道
+// 一道都不许松。
+func bubaoProfileApplyBriefWhy(suggestions []BubaoProfileSuggestion, brief bool) []BubaoProfileSuggestion {
+	if !brief || len(suggestions) == 0 {
+		return suggestions
+	}
+	out := make([]BubaoProfileSuggestion, 0, len(suggestions))
+	for _, suggestion := range suggestions {
+		if short := bubaoProfileBriefRuleWhy(suggestion); short != "" {
+			suggestion.Why = short
+		}
+		out = append(out, suggestion)
+	}
+	return out
+}
+
+// bubaoProfileBriefRuleWhy 是「说得短一点」时规则兜底那句短依据。
+//
+// 每句都点名项目 —— 依据不能没有（§17.1 的第四道守门）。
+func bubaoProfileBriefRuleWhy(suggestion BubaoProfileSuggestion) string {
+	name := strings.TrimSpace(suggestion.ProjectName)
+	if name == "" {
+		return ""
+	}
+	switch suggestion.Class {
+	case bubaoProfileClassSchedule:
+		return fmt.Sprintf("「%s」这类活还在做", name)
+	case bubaoProfileClassFinish:
+		return fmt.Sprintf("「%s」还没收尾", name)
+	case bubaoProfileClassCloseout:
+		return fmt.Sprintf("「%s」很久没人动了", name)
+	default:
+		return fmt.Sprintf("「%s」还在动", name)
+	}
+}
+
 // bubaoProfileBriefWhyMaxRunes 是「要短一点」时 Why 行的上限。
 //
 // 平常那行是 120 字（bubaoProfileWhyMaxRunes）；画像说了要简短，就收到
@@ -738,8 +846,10 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 }
 
 // bubaoProfileRuleSuggestion 是这一类的那一条规则建议。
-func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, workPatterns []string) BubaoProfileSuggestion {
-	verb := bubaoProfileHandVerb(project, workPatterns)
+//
+// tone 是人层影响措辞的那两样（办事偏好换动词、协作节奏换钟点）。
+func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, tone bubaoProfileHumanTone) BubaoProfileSuggestion {
+	verb := bubaoProfileHandVerb(project, tone.WorkPatterns)
 	suggestion := BubaoProfileSuggestion{
 		ProjectPath: project.Path,
 		ProjectName: project.Name,
@@ -754,7 +864,7 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 		}
 		suggestion.Title = fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name)
 		suggestion.Why = fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", thread, project.Name)
-		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。%s", project.Name, verb, bubaoProfileScheduleSentence())
+		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。%s", project.Name, verb, bubaoProfileScheduleSentence(tone.Rhythm))
 	case bubaoProfileClassFinish:
 		suggestion.Title = fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name)
 		suggestion.Why = "这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间"

@@ -6366,7 +6366,15 @@ fieldset.expert-editor__body {
     min-width: 0;
 }
 
-/* Status chip tones per connection state. */
+/* Status chip tones per connection state. Online is a filled green pill so
+ * a red registration warning cannot be read as "this computer is down". */
+.utilities-devenv-chip[data-state='online'] {
+    color: var(--theme-success, #4f7f6f);
+    font-weight: 600;
+    border-color: color-mix(in srgb, var(--theme-success, #4f7f6f) 42%, var(--theme-border, #d5e0ef));
+    background: color-mix(in srgb, var(--theme-success, #4f7f6f) 12%, var(--theme-surface, #ffffff));
+}
+
 .utilities-devenv-chip[data-state='online'] .utilities-status-chip__dot {
     background: var(--theme-success, #4f7f6f);
 }
@@ -6423,6 +6431,23 @@ fieldset.expert-editor__body {
     min-width: 0;
     color: var(--theme-text-primary, #24364e);
     overflow-wrap: anywhere;
+}
+
+.utilities-devenv-row__value--status {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.utilities-devenv-online {
+    flex: 0 0 auto;
+    font-weight: 600;
+    color: var(--theme-text-muted, #8a99ac);
+}
+
+.utilities-devenv-online[data-online='1'] {
+    color: var(--theme-success, #4f7f6f);
 }
 
 @media (max-width: 640px) {

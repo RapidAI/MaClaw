@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/desktopenv"
 )
 
@@ -189,6 +190,132 @@ func TestDisableClearsSessionAttachment(t *testing.T) {
 	}
 }
 
+func TestHeldSessionIgnoresTheSimulator(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-console"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	got := svc.heldSession("alice", "")
+	if got.User != "console" || got.ID != "seat" {
+		t.Fatalf("host session %+v", got)
+	}
+	if sim := svc.heldSession("alice", "bot-sim"); sim.User == iosSimSessionUser {
+		t.Fatalf("simulator bot was given the host seat %+v", sim)
+	}
+	if snap := svc.snapshot(); snap.Holder != "bot-console" || !snap.Occupied {
+		t.Fatalf("holder %q occupied %v", snap.Holder, snap.Occupied)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/screenshot", nil)
+	if svc.screenshotAllowedFor(req, "alice", "bot-sim") {
+		t.Fatal("the simulator bot was allowed to photograph the host screen")
+	}
+	if !svc.screenshotAllowedFor(req, "alice", "bot-console") {
+		t.Fatal("the console bot was refused its own screen")
+	}
+}
+
+func TestSnapshotDoesNotTreatTheSimulatorAsTheHostScreen(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	link := &edgelinkRunner{}
+	link.mu.Lock()
+	link.up = true
+	link.mu.Unlock()
+	svc.device(desktopEnvDeviceMacOS).link = link
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	snap := svc.snapshot()
+	if snap.Occupied || snap.Holder != "" || snap.Status != desktopenv.StatusOnline {
+		t.Fatalf("simulator hold marked the screen taken: occupied %v holder %q status %q", snap.Occupied, snap.Holder, snap.Status)
+	}
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-console"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	snap = svc.snapshot()
+	if !snap.Occupied || snap.Holder != "bot-console" || snap.Status != desktopenv.StatusOccupied {
+		t.Fatalf("console hold occupied %v holder %q status %q", snap.Occupied, snap.Holder, snap.Status)
+	}
+	if _, ok := svc.releaseBot("bot-console"); !ok {
+		t.Fatal("release")
+	}
+	if _, granted, err := svc.lock.Acquire("bob", "console", "other", "bot-bob"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	snap = svc.snapshot()
+	if !snap.Occupied || snap.Holder != "bot-bob" {
+		t.Fatalf("another account's screen holder occupied %v holder %q", snap.Occupied, snap.Holder)
+	}
+	if _, err := svc.lock.Enqueue("bob", "console", "other", "bot-waiting"); err != nil {
+		t.Fatal(err)
+	}
+	snap = svc.snapshot()
+	if snap.Queue != 1 {
+		t.Fatalf("queue behind another account's holder = %d", snap.Queue)
+	}
+}
+
+func TestRetiredRegistrationStaysOnThePage(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir()}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.retired = []desktopEnvRetiredNode{{Hub: "https://hub.example", NodeID: "node-old"}}
+	svc.errText = ""
+	svc.mu.Unlock()
+	if got := svc.snapshot().Error; got != errDesktopEnvPreviousRegistration.Error() {
+		t.Fatalf("a later success hid the old node: %q", got)
+	}
+	svc.mu.Lock()
+	svc.errText = "enrollment code is invalid"
+	svc.mu.Unlock()
+	if got := svc.snapshot().Error; got != "enrollment code is invalid" {
+		t.Fatalf("a newer failure was replaced: %q", got)
+	}
+}
+
+func TestDesktopEnvStatusFollowsTheTunnel(t *testing.T) {
+	app := &App{testHomeDir: t.TempDir(), configCacheValid: true, configCache: corelib.AppConfig{RemoteUserID: "alice"}}
+	svc := app.desktopEnv()
+	svc.mu.Lock()
+	svc.status = desktopenv.StatusOnline
+	svc.prefs.Enabled = true
+	svc.mu.Unlock()
+	link := &edgelinkRunner{}
+	svc.device(desktopEnvDeviceMacOS).link = link
+	snap := svc.snapshot()
+	if snap.Status != desktopenv.StatusOffline || len(snap.Devices) != 1 || snap.Devices[0].Online {
+		t.Fatalf("a down tunnel still looked online: status %q devices %+v", snap.Status, snap.Devices)
+	}
+	link.mu.Lock()
+	link.up = true
+	link.mu.Unlock()
+	snap = svc.snapshot()
+	if snap.Status != desktopenv.StatusOnline || !snap.Devices[0].Online {
+		t.Fatalf("an up tunnel looked down: status %q online %v", snap.Status, snap.Devices[0].Online)
+	}
+}
+
+func TestDesktopEnvGapIsQuietWhenIdle(t *testing.T) {
+	parallel := desktopenv.PlatformPolicy{OS: "linux", InteractiveSessions: 2}
+	if got := desktopEnvGap(parallel, false, "", ""); got != "" {
+		t.Fatalf("an idle computer reported a gap %q", got)
+	}
+	if got := desktopEnvGap(parallel, false, attachModeQueued, ""); got != "waiting for an interactive session" {
+		t.Fatalf("queued gap %q", got)
+	}
+	if got := desktopEnvGap(parallel, true, "", ""); got != "" {
+		t.Fatalf("a seated computer reported a gap %q", got)
+	}
+	home := desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1}
+	if got := desktopEnvGap(home, false, "", ""); got == "" {
+		t.Fatal("a single-session machine said nothing about taking turns")
+	}
+}
+
 func TestHeldSessionFollowsOccupancyNotConsole(t *testing.T) {
 	app := &App{}
 	svc := app.desktopEnv()
@@ -242,6 +369,88 @@ func TestHubAccountIsNotAnOSUser(t *testing.T) {
 	}
 	if len(host.launched) != 0 {
 		t.Fatalf("must not launch the MaClaw account as an OS user, launched %v", host.launched)
+	}
+}
+
+func TestReleaseLetsALaterBotAttach(t *testing.T) {
+	host := &fakeSessionHost{
+		seats: []osSession{{ID: "1", User: "alice", State: "active", Graphical: true, Current: true}},
+	}
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	svc.sessions = newDesktopSessionBook(host)
+	if _, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-1"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, released := svc.releaseBot("bot-1"); !released {
+		t.Fatal("bot-1 was not released")
+	}
+	again, _, granted, err := svc.prepare(context.Background(), "acct", "alice", "bot-2")
+	if err != nil || !granted || again.Mode != attachModeAttached || again.Session.ID != "1" {
+		t.Fatalf("a free console must attach %+v granted %v err %v", again, granted, err)
+	}
+}
+
+func TestStopOneComputerLeavesTheOtherHeld(t *testing.T) {
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "darwin", InteractiveSessions: 1})
+	hostDev := svc.device(desktopEnvDeviceMacOS)
+	if _, granted, err := svc.lock.Acquire("alice", "console", "seat", "bot-host"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	svc.sessions.remember(osSession{ID: "seat", User: "console", State: "active", Graphical: true})
+	req := httptest.NewRequest(http.MethodPost, "/v1/desktops/stop", strings.NewReader(`{"user_id":"alice"}`))
+	req = req.WithContext(context.WithValue(req.Context(), desktopEnvDeviceKey{}, hostDev))
+	rec := httptest.NewRecorder()
+	svc.handleStop(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("stop %d %s", rec.Code, rec.Body.String())
+	}
+	if _, ok := svc.lock.BotHold("bot-host"); ok {
+		t.Fatal("stopping the console released nothing")
+	}
+	if _, ok := svc.lock.BotHold("bot-sim"); !ok {
+		t.Fatal("stopping the console released the simulator")
+	}
+	if _, _, _, ok := svc.sessions.status(); ok {
+		t.Fatal("the console seat stayed attached after stop")
+	}
+}
+
+func TestHostFrameTicketFollowsTheConsoleBot(t *testing.T) {
+	app := &App{}
+	svc := app.desktopEnv()
+	svc.lock = desktopenv.NewLocker(desktopenv.PlatformPolicy{OS: "windows", Edition: "Home", InteractiveSessions: 1})
+	if _, granted, err := svc.lock.Acquire("alice", iosSimSessionUser, "sim:1", "bot-sim"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	if _, granted, err := svc.lock.Acquire("alice", "alice", "1", "bot-host"); err != nil || !granted {
+		t.Fatal(err, granted)
+	}
+	ticket := svc.mintFrameTicket(&desktopEnvDevice{kind: desktopEnvDeviceMacOS}, "")
+	svc.mu.Lock()
+	item := svc.tickets[ticket]
+	svc.mu.Unlock()
+	if item.BotID != "bot-host" {
+		t.Fatalf("ticket stamped %q", item.BotID)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/desktops/frame/"+ticket+"/view.html", nil)
+	if !svc.frameTicketHolds(req) {
+		t.Fatal("the console holder cannot use the frame")
+	}
+	if _, ok := svc.releaseBot("bot-host"); !ok {
+		t.Fatal("release")
+	}
+	if svc.frameTicketHolds(req) {
+		t.Fatal("a released console still authorizes the frame")
+	}
+	if _, ok := svc.lock.BotHold("bot-sim"); !ok {
+		t.Fatal("the simulator hold was dropped with the console")
 	}
 }
 
@@ -399,4 +608,3 @@ func TestParseShowSessionIgnoresListColumnShift(t *testing.T) {
 		t.Fatalf("missing name must not invent a user, got %+v", got)
 	}
 }
-

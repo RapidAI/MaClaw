@@ -3,14 +3,16 @@
 <channel name="xfwm4" version="1.0">
   <property name="general" type="empty">
     <property name="use_compositing" type="bool" value="false"/>
-    <property name="theme" type="string" value="Arc"/>
+    <property name="theme" type="string" value="MaClaw-Frost"/>
     <property name="title_font" type="string" value="Noto Sans CJK SC Bold 10"/>
     <property name="title_alignment" type="string" value="center"/>
-    <property name="button_layout" type="string" value="O|HMC"/>
+    <property name="button_layout" type="string" value="|HMC"/>
     <property name="workspace_count" type="int" value="1"/>
     <property name="placement_ratio" type="int" value="100"/>
     <property name="placement_mode" type="string" value="center"/>
     <property name="snap_to_border" type="bool" value="true"/>
     <property name="wrap_windows" type="bool" value="false"/>
+    <!-- Centered Plank does not reserve the full bottom edge. This keeps a maximized window above the dock. -->
+    <property name="margin_bottom" type="int" value="56"/>
   </property>
 </channel>

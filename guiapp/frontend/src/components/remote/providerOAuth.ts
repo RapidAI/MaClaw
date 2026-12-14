@@ -1,5 +1,6 @@
 import {
     CancelCodeGenSSOPolling,
+    CancelCursorOAuth,
     CancelGitHubCopilotOAuth,
     CancelKimiCodeOAuth,
     CancelMiniMaxCodeOAuth,
@@ -15,6 +16,7 @@ import {
     CompleteAnthropicOAuth,
     StartAnthropicOAuth,
     StartCodeGenProviderSSOEmbedded,
+    StartCursorOAuth,
     StartGitHubCopilotOAuth,
     StartKimiCodeOAuth,
     StartMiniMaxCodeOAuth,
@@ -28,6 +30,7 @@ import {
     StartXAIOAuth,
     StartZhipuCodingOAuth,
     WaitCodeGenSSOResult,
+    WaitCursorOAuth,
     WaitGitHubCopilotOAuth,
     WaitKimiCodeOAuth,
     WaitMiniMaxCodeOAuth,
@@ -38,6 +41,7 @@ import {
 } from "../../../wailsjs/go/main/App";
 import { copyKimiCodeUserCode } from "./LLMConfigOAuthFields";
 import {
+    isCursorProvider,
     isKimiCodeProvider,
     isMiniMaxCodeProvider,
     isLobsterAIProvider,
@@ -90,6 +94,10 @@ export function cancelNamedProviderOAuth(providerName?: string) {
         CancelGitHubCopilotOAuth();
         return;
     }
+    if (isCursorProvider(providerName)) {
+        void CancelCursorOAuth();
+        return;
+    }
     if (providerName === "xAI-Grok") {
         void CancelXAIOAuth();
         return;
@@ -131,6 +139,7 @@ export function cancelNamedProviderOAuth(providerName?: string) {
 
 export function cancelAllNativeOAuth() {
     CancelOpenAIOAuth();
+    void CancelCursorOAuth();
     void CancelXAIOAuth();
     void CancelDevinLogin();
     void CancelWorkBuddyOAuth();
@@ -151,6 +160,9 @@ export function oauthBrowserHelp(name: string, t: Translate): string {
     }
     if (isWorkBuddyProvider(name)) {
         return t("Click below to authorize with your WorkBuddy account in the browser.", "点击下方按钮，将在浏览器中完成 WorkBuddy 账号授权。");
+    }
+    if (isCursorProvider(name)) {
+        return t("Click below to authorize with your Cursor account in the browser. After you approve, MaClaw finishes automatically.", "点击下方按钮，将在浏览器中打开 Cursor 登录页。允许后这里会自动完成，不用复制验证码。");
     }
     if (isKimiCodeProvider(name)) {
         return t("Click below to authorize with your Kimi Code account in the browser.", "点击下方按钮，将在浏览器中完成 Kimi Code 账号授权。");
@@ -174,6 +186,7 @@ export function oauthSignInLabel(name: string, t: Translate): string {
     if (name === "xAI-Grok") return t("Sign in with xAI", "使用 xAI 账号登录");
     if (name === "Devin") return t("Sign in with Devin", "使用 Devin 账号登录");
     if (isWorkBuddyProvider(name)) return t("Sign in with WorkBuddy", "使用 WorkBuddy 账号登录");
+    if (isCursorProvider(name)) return t("Sign in with Cursor", "使用 Cursor 账号登录");
     if (isKimiCodeProvider(name)) return t("Sign in with Kimi Code", "使用 Kimi Code 账号登录");
     if (isMiniMaxCodeProvider(name)) return t("Sign in with MiniMax Code", "使用 MiniMax Code 账号登录");
     if (isQoderProvider(name)) return t("Sign in with Qoder", "使用 Qoder 账号登录");
@@ -223,6 +236,17 @@ export async function promptMiniMaxCodeDeviceLogin(providerName: string, t: Tran
  * the hint carries the URL for when the browser could not be opened. Resolves
  * with the login message once WaitQoderOAuth completes.
  */
+/** Opens Cursor's deep-link page and waits until the account approves. */
+export async function promptCursorBrowserLogin(t: Translate, onHint: (hint: string) => void): Promise<string> {
+    const info = await StartCursorOAuth();
+    const manualURL = info.auth_url || "";
+    const opened = info.browser_opened
+        ? t("The browser is open. Approve the Cursor login.", "已打开浏览器，请在页面上允许 Cursor 登录。")
+        : t("The browser did not open. Open this page:", "浏览器未能自动打开，请打开此页面：");
+    onHint(`${opened}\n${manualURL}`);
+    return WaitCursorOAuth();
+}
+
 export async function promptQoderBrowserLogin(providerName: string, t: Translate, onHint: (hint: string) => void): Promise<string> {
     const edition = qoderEdition(providerName);
     if (!edition) throw new Error(t("Unknown Qoder edition", "未知的 Qoder 版本"));
@@ -373,6 +397,9 @@ export async function runProviderOAuthLogin(options: {
     }
     if (isWorkBuddyProvider(providerName)) {
         return StartWorkBuddyOAuth(providerName);
+    }
+    if (isCursorProvider(providerName)) {
+        return promptCursorBrowserLogin(t, onDeviceHint);
     }
     if (isKimiCodeProvider(providerName)) {
         return promptKimiCodeDeviceLogin(t, onDeviceHint);

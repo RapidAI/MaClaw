@@ -101,3 +101,33 @@ func TestPauseOnOlderServerIsUnsupported(t *testing.T) {
 		t.Fatalf("missing run: %v", err)
 	}
 }
+
+func TestCancelDesktopRunClearsStaleRunPause(t *testing.T) {
+	svc := pauseFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_a/pause"):
+			_, _ = w.Write([]byte(`{"run_id":"run_a","paused":true,"timeout_sec":0}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs/run_a/cancel"):
+			_, _ = w.Write([]byte(`{"status":"cancelled"}`))
+		case strings.HasSuffix(r.URL.Path, "/runs"):
+			_, _ = w.Write([]byte(`{"items":[]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	svc.desktopAdmits = map[string]*desktopAdmitState{
+		desktopAdmitKey("tenant-a", "alice", "bot_alice", "run_a"): {task: "t", status: "running", userID: "alice", botID: "bot_alice", runID: "run_a", started: time.Now()},
+	}
+	if _, err := svc.PauseDesktopRun(context.Background(), "tenant-a", "alice", "bot_alice", "run_a", "hold", 0); err != nil {
+		t.Fatalf("pause: %v", err)
+	}
+	if !svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_a", time.Now()) {
+		t.Fatal("expected run to be marked paused")
+	}
+	if err := svc.CancelDesktopRunWithReason(context.Background(), "tenant-a", "alice", "bot_alice", "run_a", "user_cancelled"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if svc.desktopRunPaused("tenant-a", "alice", "bot_alice", "run_a", time.Now()) {
+		t.Fatal("stale pause survived CancelDesktopRunWithReason")
+	}
+}

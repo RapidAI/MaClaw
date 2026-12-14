@@ -38,6 +38,16 @@ func TestDesktopInputDenialIsPrivilegeIsolation(t *testing.T) {
 	}
 }
 
+func TestMetaKeyIsTheWindowsKey(t *testing.T) {
+	inputs, err := KeyComboInputs("meta")
+	if err != nil || len(inputs) != 2 {
+		t.Fatalf("meta: %v inputs %d", err, len(inputs))
+	}
+	if inputs[0].Ki.Vk != 0x5B {
+		t.Fatalf("vk %x", inputs[0].Ki.Vk)
+	}
+}
+
 func TestWinInputSize(t *testing.T) {
 	// SendInput expects sizeof(INPUT) == 40 on 64-bit Windows.
 	sz := unsafe.Sizeof(winInput{})

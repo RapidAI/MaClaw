@@ -139,12 +139,16 @@ var desktopBotRelayOverride func(ctx context.Context, botID, text, phase string)
 var desktopBotExchangeOverride func(ctx context.Context, method, path string, body any, dest any, timeout time.Duration, headers map[string]string) (int, error)
 
 // desktopBotWatchOverride is set by tests that drive a timeout without Hub.
-var desktopBotWatchOverride func(ctx context.Context, botID string) (novncURL string, userControl bool, attentionReason string, err error)
+var desktopBotWatchOverride func(ctx context.Context, botID string) (novncURL string, userControl bool, attentionReason string, attentionID string, err error)
 
 // desktopContinueByRequest is the srv conversation a send should continue,
 // keyed by the per-turn request id. SendDesktopBotTaskTo records it; the
 // Hub post reads it. An empty value is not stored.
 var desktopContinueByRequest sync.Map
+
+// desktopActionByRequest is an explicit control for one send, such as
+// "start". A chat sentence is not an action.
+var desktopActionByRequest sync.Map
 
 // desktopAskRunByRequest is the plan-phase ask this send answers, keyed by
 // the per-turn request id. An empty value is not stored.
@@ -174,6 +178,32 @@ func takeDesktopAskRun(requestID string) string {
 	}
 	runID, _ := value.(string)
 	return strings.TrimSpace(runID)
+}
+
+func setDesktopBotAction(requestID, action string) {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return
+	}
+	action = strings.TrimSpace(action)
+	if action == "" {
+		desktopActionByRequest.Delete(requestID)
+		return
+	}
+	desktopActionByRequest.Store(requestID, action)
+}
+
+func takeDesktopBotAction(requestID string) string {
+	requestID = strings.TrimSpace(requestID)
+	if requestID == "" {
+		return ""
+	}
+	val, ok := desktopActionByRequest.LoadAndDelete(requestID)
+	if !ok {
+		return ""
+	}
+	action, _ := val.(string)
+	return strings.TrimSpace(action)
 }
 
 func setDesktopContinueSession(requestID, session string) {
@@ -226,11 +256,6 @@ const desktopBotBusyMessage = "这台云桌面还有一件在做。"
 // Tests set a few milliseconds. The default is one second.
 var desktopBotBusyPoll = time.Second
 
-// errDesktopOccurrenceSkipped is a scheduled occurrence whose wait ran out
-// while the desktop stayed busy. It is not the busy sentence, and it is not
-// reported as a failure.
-var errDesktopOccurrenceSkipped = errors.New("desktop occurrence skipped")
-
 // DesktopBotAccess is the gate for the left-hand bot entry.
 type DesktopBotAccess struct {
 	Enabled bool   `json:"enabled"`
@@ -278,12 +303,16 @@ type DesktopBotWatch struct {
 	UserControl     bool   `json:"user_control"`
 	InputGranted    bool   `json:"input_granted"`
 	AttentionReason string `json:"attention_reason,omitempty"`
-	ScanReason      string `json:"scan_reason,omitempty"`
-	ScanDirection   string `json:"scan_direction,omitempty"`
-	DesktopMode     string `json:"desktop_mode,omitempty"`
-	DesktopState    string `json:"desktop_state,omitempty"`
-	DesktopType     string `json:"desktop_type,omitempty"`
-	Code            string `json:"code,omitempty"`
+	// AttentionID names the pending attention request the holder has to
+	// answer. The watch endpoint already returns it; the struct just lost
+	// the field in a merge, so the literal below stopped compiling.
+	AttentionID   string `json:"attention_id,omitempty"`
+	ScanReason    string `json:"scan_reason,omitempty"`
+	ScanDirection string `json:"scan_direction,omitempty"`
+	DesktopMode   string `json:"desktop_mode,omitempty"`
+	DesktopState  string `json:"desktop_state,omitempty"`
+	DesktopType   string `json:"desktop_type,omitempty"`
+	Code          string `json:"code,omitempty"`
 }
 
 // desktopCodedError is a Hub failure that carried a code field. Callers
@@ -312,6 +341,7 @@ type DesktopBotScreen struct {
 	UserControl     bool   `json:"user_control"`
 	InputGranted    bool   `json:"input_granted"`
 	AttentionReason string `json:"attention_reason,omitempty"`
+	AttentionID     string `json:"attention_id,omitempty"`
 	DesktopMode     string `json:"desktop_mode"`
 }
 
@@ -474,6 +504,7 @@ func (a *App) watchOrWakeDesktopBot(botID string, epoch int, wake bool) (*Deskto
 		UserControl     bool   `json:"user_control"`
 		InputGranted    bool   `json:"input_granted"`
 		AttentionReason string `json:"attention_reason"`
+		AttentionID     string `json:"attention_id"`
 		DesktopMode     string `json:"desktop_mode"`
 		DesktopState    string `json:"desktop_state"`
 		DesktopType     string `json:"desktop_type"`
@@ -511,6 +542,7 @@ func (a *App) watchOrWakeDesktopBot(botID string, epoch int, wake bool) (*Deskto
 		UserControl:     out.UserControl,
 		InputGranted:    out.InputGranted,
 		AttentionReason: strings.TrimSpace(out.AttentionReason),
+		AttentionID:     strings.TrimSpace(out.AttentionID),
 		DesktopMode:     desktopModeLabel(out.DesktopMode),
 		DesktopState:    state,
 		DesktopType:     strings.TrimSpace(out.DesktopType),
@@ -755,6 +787,7 @@ func (a *App) GetDesktopBotScreen(botID string) (*DesktopBotScreen, error) {
 		UserControl     bool   `json:"user_control"`
 		InputGranted    bool   `json:"input_granted"`
 		AttentionReason string `json:"attention_reason"`
+		AttentionID     string `json:"attention_id"`
 		DesktopMode     string `json:"desktop_mode"`
 	}
 	err := a.desktopBotCall(context.Background(), http.MethodGet, "/api/v1/bots/"+url.PathEscape(botID)+"/desktop", nil, &out, 20*time.Second)
@@ -767,6 +800,7 @@ func (a *App) GetDesktopBotScreen(botID string) (*DesktopBotScreen, error) {
 		UserControl:     out.UserControl,
 		InputGranted:    out.InputGranted,
 		AttentionReason: strings.TrimSpace(out.AttentionReason),
+		AttentionID:     strings.TrimSpace(out.AttentionID),
 		DesktopMode:     desktopModeLabel(out.DesktopMode),
 	}, nil
 }
@@ -1132,6 +1166,9 @@ type DesktopBotLLMRoles struct {
 	Background  DesktopBotLLMRole `json:"background"`
 	ComputerUse DesktopBotLLMRole `json:"computer_use"`
 	Grounder    DesktopBotLLMRole `json:"grounder"`
+	// Decision is the model that decides what a message means. Unset
+	// means the decision follows the foreground role.
+	Decision DesktopBotLLMRole `json:"decision"`
 }
 
 // DesktopBotLLMInput is one save of that setting. Mode "default" returns
@@ -1139,28 +1176,40 @@ type DesktopBotLLMRoles struct {
 // "custom" without Roles is the older single-provider body. A blank Key keeps
 // the key already stored for that role's provider when the name is unchanged.
 type DesktopBotLLMInput struct {
-	Mode       string                   `json:"mode"`
-	Name       string                   `json:"name,omitempty"`
-	URL        string                   `json:"url,omitempty"`
-	Key        string                   `json:"key,omitempty"`
-	Model      string                   `json:"model,omitempty"`
-	Protocol   string                   `json:"protocol,omitempty"`
-	WireAPI    string                   `json:"wire_api,omitempty"`
-	Roles      *DesktopBotLLMRolesInput `json:"roles,omitempty"`
-	LocalRoles *DesktopBotLLMRolesInput `json:"local_roles,omitempty"`
-}
-
-// DesktopBotLLMRoleInput is one role in a custom save.
-type DesktopBotLLMRoleInput struct {
-	Unused   bool   `json:"unused,omitempty"`
-	Official bool   `json:"official,omitempty"`
-	Inherit  bool   `json:"inherit,omitempty"`
+	Mode     string `json:"mode"`
 	Name     string `json:"name,omitempty"`
 	URL      string `json:"url,omitempty"`
 	Key      string `json:"key,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Protocol string `json:"protocol,omitempty"`
 	WireAPI  string `json:"wire_api,omitempty"`
+	// OAuth grant fields for the legacy single-provider body, hydrated the
+	// same way as the role fields.
+	AuthType       string                   `json:"auth_type,omitempty"`
+	RefreshToken   string                   `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64                    `json:"token_expires_at,omitempty"`
+	Roles          *DesktopBotLLMRolesInput `json:"roles,omitempty"`
+	LocalRoles     *DesktopBotLLMRolesInput `json:"local_roles,omitempty"`
+}
+
+// DesktopBotLLMRoleInput is one role in a custom save.
+// AuthType carries "oauth" for managed logins; RefreshToken and TokenExpiresAt
+// ride only for those rows so the remote bot can refresh the grant itself near
+// expiry instead of failing at token rotation. The desktop fills them from its
+// credential store before the save goes out; the frontend never sees them.
+type DesktopBotLLMRoleInput struct {
+	Unused         bool   `json:"unused,omitempty"`
+	Official       bool   `json:"official,omitempty"`
+	Inherit        bool   `json:"inherit,omitempty"`
+	Name           string `json:"name,omitempty"`
+	URL            string `json:"url,omitempty"`
+	Key            string `json:"key,omitempty"`
+	Model          string `json:"model,omitempty"`
+	Protocol       string `json:"protocol,omitempty"`
+	WireAPI        string `json:"wire_api,omitempty"`
+	AuthType       string `json:"auth_type,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	TokenExpiresAt int64  `json:"token_expires_at,omitempty"`
 }
 
 // DesktopBotLLMRolesInput is the four roles sent with a custom save.
@@ -1169,6 +1218,8 @@ type DesktopBotLLMRolesInput struct {
 	Background  DesktopBotLLMRoleInput `json:"background"`
 	ComputerUse DesktopBotLLMRoleInput `json:"computer_use"`
 	Grounder    DesktopBotLLMRoleInput `json:"grounder"`
+	// Decision is the model that decides what a message means.
+	Decision DesktopBotLLMRoleInput `json:"decision"`
 }
 
 // DesktopBotCredits is the system-free allowance configured for this owner's
@@ -1255,6 +1306,7 @@ func (a *App) finishUserBotLLMSave(view DesktopBotLLM) {
 }
 
 func (a *App) putDesktopBotLLM(in DesktopBotLLMInput) (DesktopBotLLM, error) {
+	in = a.hydrateDesktopBotLLMOAuth(in)
 	var out DesktopBotLLM
 	if err := a.desktopBotCall(context.Background(), http.MethodPut, "/api/v1/bots/llm", in, &out, 30*time.Second); err != nil {
 		return DesktopBotLLM{}, err
@@ -1269,6 +1321,81 @@ func (a *App) putDesktopBotLLM(in DesktopBotLLMInput) (DesktopBotLLM, error) {
 		out.Choice = out.Mode
 	}
 	return out, nil
+}
+
+// hydrateDesktopBotLLMOAuth fills the OAuth grant fields of a custom save from
+// this computer's provider rows and credential store, so the remote bot can
+// refresh the grant itself near expiry instead of failing at token rotation.
+// Only managed-login rows (AuthType oauth) are touched; a rotated access token
+// also replaces the role's key so this save propagates it. The frontend never
+// carries the refresh token: the store is authoritative here.
+func (a *App) hydrateDesktopBotLLMOAuth(in DesktopBotLLMInput) DesktopBotLLMInput {
+	apply := func(role *DesktopBotLLMRoleInput) {
+		if role == nil || role.Official || role.Unused || role.Inherit || strings.TrimSpace(role.Name) == "" {
+			return
+		}
+		provider, ok := a.oauthProviderForBotRole(role.Name)
+		if !ok {
+			return
+		}
+		role.AuthType = "oauth"
+		if strings.TrimSpace(provider.Key) != "" {
+			role.Key = provider.Key
+		}
+		role.RefreshToken = strings.TrimSpace(provider.RefreshToken)
+		role.TokenExpiresAt = provider.TokenExpiresAt
+	}
+	if in.Roles != nil {
+		apply(&in.Roles.Foreground)
+		apply(&in.Roles.Background)
+		apply(&in.Roles.ComputerUse)
+		apply(&in.Roles.Grounder)
+		// The decision role is a role like the others: it names a provider
+		// and needs that provider's current grant, or the Hub sees a
+		// cross-role mismatch and refuses the save.
+		apply(&in.Roles.Decision)
+	} else if strings.TrimSpace(in.Name) != "" {
+		// The legacy single-provider body mirrors the foreground role.
+		role := DesktopBotLLMRoleInput{
+			Name:     in.Name,
+			URL:      in.URL,
+			Key:      in.Key,
+			Model:    in.Model,
+			Protocol: in.Protocol,
+			WireAPI:  in.WireAPI,
+		}
+		apply(&role)
+		if role.AuthType != "" {
+			in.AuthType = role.AuthType
+			in.Key = role.Key
+			in.RefreshToken = role.RefreshToken
+			in.TokenExpiresAt = role.TokenExpiresAt
+		}
+	}
+	if in.LocalRoles != nil {
+		apply(&in.LocalRoles.Foreground)
+		apply(&in.LocalRoles.Background)
+		apply(&in.LocalRoles.ComputerUse)
+		apply(&in.LocalRoles.Grounder)
+		apply(&in.LocalRoles.Decision)
+	}
+	return in
+}
+
+// oauthProviderForBotRole resolves one role's provider row on this computer
+// and materializes its current grant from the credential store. Only an OAuth
+// managed login returns ok; plain API-key rows stay untouched.
+func (a *App) oauthProviderForBotRole(name string) (corelib.MaclawLLMProvider, bool) {
+	for _, provider := range a.GetMaclawLLMProviders().Providers {
+		if !corelib.MaclawLLMProviderNameEqual(provider.Name, name) {
+			continue
+		}
+		if !normalizeMaclawLLMAuthTypeKind(provider.AuthType).IsOAuth() {
+			return corelib.MaclawLLMProvider{}, false
+		}
+		return a.applyStoredOAuthCredential(provider), true
+	}
+	return corelib.MaclawLLMProvider{}, false
 }
 
 // DesktopProxyMode is the network route of this user's cloud desktop:
@@ -1662,6 +1789,7 @@ var (
 	desktopAdmitCancelMu   sync.Mutex
 	desktopAdmitLive       = map[string]map[string]int{}
 	desktopAdmitWant       = map[string]map[string]struct{}{}
+	desktopAdmitPause      = map[string]map[string]string{}
 	desktopAdmitCancelSent = map[string]struct{}{}
 )
 
@@ -1742,6 +1870,7 @@ func resetDesktopAdmitCancel() {
 	desktopAdmitCancelMu.Lock()
 	desktopAdmitLive = map[string]map[string]int{}
 	desktopAdmitWant = map[string]map[string]struct{}{}
+	desktopAdmitPause = map[string]map[string]string{}
 	desktopAdmitCancelSent = map[string]struct{}{}
 	desktopAdmitCancelMu.Unlock()
 }
@@ -1878,11 +2007,71 @@ func forgetAdmitCancelSent(keys ...string) {
 // nameAdmittedDesktopRun records the run id and, when this request was
 // already stopped, cancels that run before the page waits on it.
 func (a *App) nameAdmittedDesktopRun(botID, requestID, runID string) error {
+	// Mark the outbox admitted before re-keying the active-run entry.
+	// setActiveDesktopRunID drops the requestID placeholder; if MarkAdmitted
+	// ran after that, a concurrent Relaunch could briefly see "not in flight"
+	// and "still queued" and start a second finish on the same turn.
+	a.desktopBotOutboxMarkAdmitted(botID, requestID)
 	a.setActiveDesktopRunID(botID, requestID, runID)
 	if !takeAdmitCancel(botID, requestID) {
 		return nil
 	}
 	return a.cancelAdmittedRunOnce(botID, runID)
+}
+
+func takeAdmitPause(botID, requestID string) (string, bool) {
+	botID = strings.TrimSpace(botID)
+	requestID = strings.TrimSpace(requestID)
+	desktopAdmitCancelMu.Lock()
+	defer desktopAdmitCancelMu.Unlock()
+	byBot := desktopAdmitPause[botID]
+	if byBot == nil {
+		return "", false
+	}
+	reason, ok := byBot[requestID]
+	if !ok {
+		return "", false
+	}
+	delete(byBot, requestID)
+	if len(byBot) == 0 {
+		delete(desktopAdmitPause, botID)
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "pause"
+	}
+	return reason, true
+}
+
+// ArmDesktopBotAdmitPause queues a pause for an admit that has not named
+// its run yet. The pause is applied when the run id arrives.
+func (a *App) ArmDesktopBotAdmitPause(botID, reason string) error {
+	if a == nil {
+		return fmt.Errorf("AI assistant backend is unavailable")
+	}
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return fmt.Errorf("bot id is required")
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "pause"
+	}
+	placeholders := desktopAdmitPlaceholderIDs(botID)
+	desktopAdmitCancelMu.Lock()
+	defer desktopAdmitCancelMu.Unlock()
+	byBot := desktopAdmitPause[botID]
+	if byBot == nil {
+		byBot = map[string]string{}
+		desktopAdmitPause[botID] = byBot
+	}
+	for id, depth := range desktopAdmitLive[botID] {
+		if depth > 0 {
+			byBot[id] = reason
+		}
+	}
+	for _, id := range placeholders {
+		byBot[id] = reason
+	}
+	return nil
 }
 
 // setActiveDesktopRunID swaps the request-id placeholder for the real run id
@@ -1895,15 +2084,20 @@ func (a *App) setActiveDesktopRunID(botID, requestID, runID string) {
 		return
 	}
 	activeDesktopRunsMu.Lock()
-	defer activeDesktopRunsMu.Unlock()
 	placeholder := desktopRunKey(botID, requestID)
 	run, exists := activeDesktopRuns[placeholder]
 	if !exists || run == nil {
+		activeDesktopRunsMu.Unlock()
 		return
 	}
 	delete(activeDesktopRuns, placeholder)
 	run.RunID = runID
 	activeDesktopRuns[desktopRunKey(botID, runID)] = run
+	activeDesktopRunsMu.Unlock()
+	requestID = strings.TrimSpace(requestID)
+	if a != nil && requestID != "" {
+		a.publishDesktopRunState(botID, requestID, runID, "running")
+	}
 }
 
 func unregisterActiveDesktopRun(botID, requestID, runID string) {
@@ -2100,6 +2294,69 @@ func (a *App) markDesktopRunWaitingForUser(botID, requestID string) {
 	a.publishDesktopRunDriving(botID)
 }
 
+// SubmitDesktopBotInteraction forwards one card decision. The body is the
+// card the person saw. This process does not decide that the task is done.
+func (a *App) SubmitDesktopBotInteraction(botID, runID, requestID, body string) (string, error) {
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(body), &payload); err != nil {
+		return "", err
+	}
+	for _, key := range []string{"user_id", "tenant_id", "authenticated", "actor", "done", "granted", "resume"} {
+		delete(payload, key)
+	}
+	var out map[string]any
+	path := "/api/v1/bots/" + url.PathEscape(strings.TrimSpace(botID)) + "/runs/" + url.PathEscape(strings.TrimSpace(runID)) + "/interactions/" + url.PathEscape(strings.TrimSpace(requestID)) + "/decision"
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, path, payload, &out, 20*time.Second); err != nil {
+		return "", err
+	}
+	out["done"] = false
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// OpenDesktopBotInteraction attaches the existing remote desktop for this
+// card's bot. It watches that bot and does not wake a different computer.
+// The PR gate does not compile or click this native GUI path.
+func (a *App) OpenDesktopBotInteraction(botID, runID, requestID, leaseID, capturedAt string) (*DesktopBotWatch, error) {
+	botID = strings.TrimSpace(botID)
+	var out struct {
+		BotID string `json:"bot_id"`
+		Wake  bool   `json:"wake"`
+	}
+	path := "/api/v1/bots/" + url.PathEscape(botID) + "/runs/" + url.PathEscape(strings.TrimSpace(runID)) + "/interactions/" + url.PathEscape(strings.TrimSpace(requestID)) + "/desktop"
+	body := map[string]string{"bot_id": botID, "lease_id": strings.TrimSpace(leaseID), "captured_at": strings.TrimSpace(capturedAt)}
+	if err := a.desktopBotCall(context.Background(), http.MethodPost, path, body, &out, 20*time.Second); err != nil {
+		return nil, err
+	}
+	if out.Wake || strings.TrimSpace(out.BotID) != botID {
+		return nil, fmt.Errorf("this screenshot belongs to a different computer")
+	}
+	watch, err := a.WatchDesktopBot(botID, 0)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := a.SetDesktopBotControl(botID, true); err != nil {
+		return nil, err
+	}
+	return watch, nil
+}
+
+// GetChatCardShot reads the captured screenshot for one card.
+func (a *App) GetChatCardShot(botID, runID, requestID string) (*DesktopBotImage, error) {
+	var out DesktopBotImage
+	path := "/api/v1/bots/" + url.PathEscape(strings.TrimSpace(botID)) + "/runs/" + url.PathEscape(strings.TrimSpace(runID)) + "/interactions/" + url.PathEscape(strings.TrimSpace(requestID)) + "/shot"
+	if err := a.desktopBotCall(context.Background(), http.MethodGet, path, nil, &out, 20*time.Second); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(out.Data) == "" {
+		return nil, fmt.Errorf("screenshot is not on this task")
+	}
+	return &out, nil
+}
+
 // postDesktopBotSupplement forwards one supplement to Hub for the named run.
 func (a *App) postDesktopBotSupplement(botID, runID, supplement string) (*desktopRunSupplementAck, error) {
 	var out desktopRunSupplementAck
@@ -2176,19 +2433,58 @@ func (a *App) reportDesktopSupplementState(botID, sessionKey, runID string) {
 	})
 }
 
+// desktopBotSyncSettleShouldAdmit reports whether a sync settle (no Hub
+// RunID) carried a real delivery the page should treat as admitted. An
+// empty or filler body is deleted as invisible — admitting it would leave
+// the person with no bubble and no retry.
+func desktopBotSyncSettleShouldAdmit(resp *IMAgentResponse, result desktopBotRelayResult) bool {
+	if resp == nil {
+		return false
+	}
+	if strings.TrimSpace(result.DeliveryID) != "" {
+		return true
+	}
+	if strings.TrimSpace(resp.Error) != "" {
+		// A RunError that reached the bubble: the turn ran; "尚未确认送达，
+		// 任务还没有执行" would be the wrong sentence.
+		return true
+	}
+	if desktopPersonStillAsked(resp.AskUserQuestion, resp.AskUserSecretName, resp.AskUserOptionsJSON) {
+		return true
+	}
+	if resp.DesktopUserControl || strings.TrimSpace(resp.DesktopAttentionReason) != "" {
+		return true
+	}
+	if len(resp.DesktopFiles) > 0 || len(resp.DesktopShotPaths) > 0 || len(resp.LocalFilePaths) > 0 || len(resp.DesktopAttachmentIDs) > 0 {
+		return true
+	}
+	if spoken := strings.TrimSpace(resp.SendToUser); spoken != "" {
+		return true
+	}
+	if prose := strings.TrimSpace(resp.Text); prose != "" && !desktopbot.Filler(prose) {
+		return true
+	}
+	return false
+}
+
 func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase string) {
 	run := a.registerActiveDesktopRun(botID, requestID, sessionKey, text, phase)
 	a.publishDesktopRunDriving(botID)
-	a.publishDesktopRunState(botID, requestID, "", "running")
+	// Running is published only once Hub names a run. An empty id here is the
+	// placeholder, and writing it as running/done makes a settled chat look
+	// like work that started and finished.
 	// The run id has to be read inside the closure. A bare defer would freeze
 	// the value it had when armed, which is the empty placeholder, because Hub
 	// only names the run later; the entry would then be re-keyed under the real
 	// id and never removed, and every finished run would go on being offered as
 	// a supplement target.
 	defer func() {
-		unregisterActiveDesktopRun(botID, requestID, run.RunID)
+		runID := strings.TrimSpace(run.RunID)
+		unregisterActiveDesktopRun(botID, requestID, runID)
 		a.publishDesktopRunDriving(botID)
-		a.publishDesktopRunState(botID, requestID, run.RunID, "done")
+		if runID != "" {
+			a.publishDesktopRunState(botID, requestID, runID, "done")
+		}
 		clearDesktopContinueSession(requestID)
 	}()
 	started := time.Now()
@@ -2211,6 +2507,13 @@ func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase str
 	waiting := false
 	if err != nil {
 		resp.Error = err.Error()
+		// The turn never reached an admitted run (run.RunID is still the
+		// placeholder): the send failed before Hub could confirm it. Keep it
+		// in the outbox as a visible, retryable failure instead of letting the
+		// local bubble look like it executed.
+		if strings.TrimSpace(run.RunID) == "" {
+			a.desktopBotOutboxMarkFailed(requestID, err.Error(), isDesktopBotRetryableErr(err))
+		}
 		if novnc, ok := a.desktopTimeoutHandoff(botID, err); ok {
 			resp.DesktopHandoffURL = novnc
 			resp.DesktopUserControl = true
@@ -2298,6 +2601,22 @@ func (a *App) finishDesktopBotTask(requestID, sessionKey, botID, text, phase str
 	if err == nil && emitted && deliveryID != "" {
 		noteDesktopRunShown(botID, deliveryID)
 	}
+	if err == nil {
+		// Async turns already marked admitted in nameAdmittedDesktopRun.
+		// Sync settles (no named run) only mark after the reply was handed
+		// to the page AND the settle is something the person can see —
+		// admitting an empty/filler body first would hide the banner and
+		// refuse retry while the bubble is deleted as invisible.
+		if strings.TrimSpace(run.RunID) != "" {
+			a.desktopBotOutboxMarkAdmitted(botID, requestID) // idempotent
+		} else if desktopBotSyncSettleShouldAdmit(resp, result) {
+			// EventsEmit handed the reply to the page, or the test sink
+			// stood in for that handoff (App.ctx is nil under go test).
+			if emitted || desktopBotResultSink != nil {
+				a.desktopBotOutboxMarkAdmitted(botID, requestID)
+			}
+		}
+	}
 	// The run is terminal now, so the server has already reaped its supplements
 	// and their states are final. A turn that ended to ask a question is not:
 	// its answer travels as the next ordinary turn, and the queued items may
@@ -2384,14 +2703,15 @@ func (a *App) relayDesktopBotWhenFree(ctx context.Context, botID, text, phase, r
 // live runs than when it was refused (one of them ended), or none. Hub has
 // already refused, so a list that does not show the work yet still waits one
 // poll: sending again in the same instant spins. A task-list error is not
-// "free". The context ending during the wait is a skipped occurrence, not
-// the busy sentence.
+// "free". The context ending during the wait must surface as ctx.Err()
+// (Canceled / DeadlineExceeded): wrapping it used to mark a window-close as
+// a permanent non-retryable failure instead of the surface-left queued path.
 func (a *App) waitUntilDesktopFree(ctx context.Context, botID string) error {
 	sawPause := false
 	refusedAt := -1
 	for {
 		if err := ctx.Err(); err != nil {
-			return errDesktopOccurrenceSkipped
+			return err
 		}
 		live, unknown := a.desktopLiveRuns(ctx, botID)
 		if !unknown && refusedAt < 0 {
@@ -2413,7 +2733,7 @@ func (a *App) waitUntilDesktopFree(ctx context.Context, botID string) error {
 				default:
 				}
 			}
-			return errDesktopOccurrenceSkipped
+			return ctx.Err()
 		case <-timer.C:
 		}
 	}
@@ -2481,11 +2801,22 @@ type desktopBotWireSchedule struct {
 	DayOfWeek       *int   `json:"day_of_week"`
 }
 
-func (a *App) emitDesktopBotIntake(botID, requestID, kind, ack string, queued, held bool, runID string) {
+type desktopBotDiscuss struct {
+	State   string `json:"state"`
+	Session string `json:"session"`
+	Plan    struct {
+		Goal        string   `json:"goal"`
+		Constraints []string `json:"constraints"`
+		Success     []string `json:"success"`
+		Open        []string `json:"open_questions"`
+	} `json:"plan"`
+}
+
+func (a *App) emitDesktopBotIntake(botID, requestID, kind, ack string, queued, held bool, runID string, discuss *desktopBotDiscuss) {
 	if a == nil {
 		return
 	}
-	a.emitEvent("desktop-bot-intake", map[string]any{
+	payload := map[string]any{
 		"bot_id":     strings.TrimSpace(botID),
 		"request_id": strings.TrimSpace(requestID),
 		"kind":       strings.TrimSpace(kind),
@@ -2493,7 +2824,16 @@ func (a *App) emitDesktopBotIntake(botID, requestID, kind, ack string, queued, h
 		"queued":     queued,
 		"held":       held,
 		"run_id":     strings.TrimSpace(runID),
-	})
+	}
+	if discuss != nil {
+		payload["discuss_state"] = strings.TrimSpace(discuss.State)
+		payload["discuss_session"] = strings.TrimSpace(discuss.Session)
+		payload["plan_goal"] = strings.TrimSpace(discuss.Plan.Goal)
+		payload["plan_constraints"] = discuss.Plan.Constraints
+		payload["plan_success"] = discuss.Plan.Success
+		payload["plan_open"] = discuss.Plan.Open
+	}
+	a.emitEvent("desktop-bot-intake", payload)
 }
 
 // pollDesktopBotQueue waits until Hub has started a parked message or
@@ -2519,8 +2859,14 @@ func (a *App) pollDesktopBotQueue(ctx context.Context, botID, clientMessageID st
 				}
 			case "gave_up":
 				return "", strings.TrimSpace(view.Outcome), nil
-			case "done", "missing":
+			case "done":
+				// Hub's queue-item "done" never carries a RunID (settled
+				// control/chat/fold). A RunID here is only from the admit
+				// ledger after a queued admit already finished — fetch that
+				// result once via waitDesktopBotRun, do not keep polling.
 				return strings.TrimSpace(view.RunID), "", nil
+			case "missing":
+				return "", "", nil
 			}
 		}
 		timer := time.NewTimer(time.Second)
@@ -2582,8 +2928,12 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		Position        int                     `json:"position"`
 		Instruction     string                  `json:"instruction"`
 		Schedule        *desktopBotWireSchedule `json:"schedule"`
+		Discuss         *desktopBotDiscuss      `json:"discuss"`
 	}
 	body := map[string]any{"content": text, "client_message_id": requestID}
+	if action := takeDesktopBotAction(requestID); action != "" {
+		body["action"] = action
+	}
 	if name, value := takeStagedBotSecret(botID); name != "" && value != "" {
 		body["secret_name"] = name
 		body["secret_value"] = value
@@ -2693,7 +3043,19 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	if err != nil {
 		return desktopBotRelayResult{}, err
 	}
-	a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID))
+	// Only emit a separate intake ack event when the turn is actually deferred
+	// (an admitted async run, queued, or held for keyboard). When Hub already
+	// settled the turn inline (chat reply, status, ask, schedule, stop, pause,
+	// supplement), finishDesktopBotTask emits the authoritative final reply via
+	// ai-assistant-response immediately — emitting a separate intake ack too
+	// would render two identical bubbles back-to-back.
+	deferredTurn := out.Queued || out.Held ||
+		(status == http.StatusAccepted && out.Accepted && strings.TrimSpace(out.RunID) != "" && strings.TrimSpace(out.Text) == "" && strings.TrimSpace(out.SendToUser) == "")
+	if deferredTurn {
+		a.emitDesktopBotIntake(botID, requestID, out.Kind, out.Ack, out.Queued, out.Held, strings.TrimSpace(out.RunID), out.Discuss)
+	} else if out.Discuss != nil {
+		a.emitDesktopBotIntake(botID, requestID, out.Kind, "", false, false, strings.TrimSpace(out.RunID), out.Discuss)
+	}
 	// The server clock already stored this timer. Copying it into the local
 	// scheduled-task list is what showed weather_report under 计划任务 and
 	// kept counting runs on this computer. A cancel still clears a copy
@@ -2701,6 +3063,20 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	if strings.EqualFold(out.Kind, "schedule") && out.Schedule != nil && strings.EqualFold(strings.TrimSpace(out.Schedule.Mode), "cancel") {
 		if _, armErr := a.ArmDesktopBotSchedule(botID, out.Schedule.Name, "cancel", "", 0, 0, 0, -1); armErr != nil && !strings.Contains(armErr.Error(), "no desktop bot schedule matched") {
 			botlog.Write(botID, "gui.schedule", armErr)
+		}
+	}
+	// A settled reply (whether RunID is empty or names the steered run, such as
+	// supplement/stop/pause/continue) carries the authoritative sentence on
+	// text/ack even if an older Hub omitted send_to_user. Copy it onto
+	// send_to_user so desktopbot.Visible renders the bubble instead of silence.
+	settledWire := strings.EqualFold(strings.TrimSpace(out.Status), "settled") ||
+		(status == http.StatusOK && !out.Queued && !out.Held && (strings.TrimSpace(out.RunID) == "" || !out.Accepted))
+	if strings.TrimSpace(out.SendToUser) == "" && settledWire {
+		if spoken := firstNonEmpty(out.Text, out.Ack); spoken != "" {
+			out.SendToUser = spoken
+			if strings.TrimSpace(out.Text) == "" {
+				out.Text = spoken
+			}
 		}
 	}
 	if out.Queued && strings.TrimSpace(out.RunID) == "" {
@@ -2719,9 +3095,14 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		}
 		out.RunID = runID
 		out.Text = ""
+		out.SendToUser = ""
+		out.Accepted = true
 		status = http.StatusAccepted
 	}
-	if status == http.StatusAccepted && strings.TrimSpace(out.RunID) != "" && strings.TrimSpace(out.Text) == "" {
+	// 202 with a run and no sentence is a run to wait on. accepted=false, or a
+	// sentence already spoken, is not a start. Waiting on it would drop the
+	// request and then publish an empty done.
+	if status == http.StatusAccepted && out.Accepted && strings.TrimSpace(out.RunID) != "" && strings.TrimSpace(out.Text) == "" && strings.TrimSpace(out.SendToUser) == "" {
 		botlog.Write(botID, "gui.admit", nil,
 			"run", strings.TrimSpace(out.RunID),
 			"http", strconv.Itoa(status),
@@ -4049,11 +4430,13 @@ type desktopViewSnap struct {
 	url     string
 	control bool
 	reason  string
+	attnID  string
 }
 
 func normalizeDesktopView(snap desktopViewSnap) desktopViewSnap {
 	snap.url = strings.TrimSpace(snap.url)
 	snap.reason = strings.TrimSpace(snap.reason)
+	snap.attnID = strings.TrimSpace(snap.attnID)
 	return snap
 }
 
@@ -4198,13 +4581,13 @@ func (a *App) releaseDesktopViewWatcher(botID string, w *desktopViewWatcher) {
 func (a *App) runDesktopViewWatcher(botID string, w *desktopViewWatcher) {
 	poll := func() {
 		callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		novnc, control, reason, err := a.watchDesktopBot(callCtx, botID)
+		novnc, control, reason, attnID, err := a.watchDesktopBot(callCtx, botID)
 		cancel()
 		if err != nil {
 			w.publish(desktopViewWatchEvent{err: err})
 			return
 		}
-		w.publish(desktopViewWatchEvent{snap: desktopViewSnap{url: novnc, control: control, reason: reason}})
+		w.publish(desktopViewWatchEvent{snap: desktopViewSnap{url: novnc, control: control, reason: reason, attnID: attnID}})
 	}
 	poll()
 	ticker := time.NewTicker(400 * time.Millisecond)
@@ -4275,6 +4658,7 @@ func (a *App) announceDesktopView(requestID, sessionKey string, prev, next deskt
 		"novnc_url":        next.url,
 		"user_control":     next.control,
 		"attention_reason": next.reason,
+		"attention_id":     next.attnID,
 	})
 	if err != nil {
 		return next
@@ -4321,7 +4705,7 @@ func (a *App) desktopAfterTimeout(botID string, err error) (string, bool, bool) 
 	if desktopBotWatchOverride == nil && desktopBotRelayOverride != nil {
 		return "", false, false
 	}
-	novnc, userControl, _, watchErr := a.watchDesktopBot(context.Background(), botID)
+	novnc, userControl, _, _, watchErr := a.watchDesktopBot(context.Background(), botID)
 	if watchErr != nil || strings.TrimSpace(novnc) == "" {
 		return "", false, false
 	}
@@ -4335,7 +4719,7 @@ func (a *App) desktopFailureKeepsLogin(botID string, err error) (string, bool) {
 	if desktopBotWatchOverride == nil && desktopBotRelayOverride != nil {
 		return "", false
 	}
-	novnc, userControl, _, watchErr := a.watchDesktopBot(context.Background(), botID)
+	novnc, userControl, _, _, watchErr := a.watchDesktopBot(context.Background(), botID)
 	if watchErr != nil || !keepLoginDesktopAfterFailure(err, novnc, userControl) {
 		return "", false
 	}
@@ -4362,7 +4746,7 @@ func desktopCommandTimedOut(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "没有在时限内")
 }
 
-func (a *App) watchDesktopBot(ctx context.Context, botID string) (string, bool, string, error) {
+func (a *App) watchDesktopBot(ctx context.Context, botID string) (string, bool, string, string, error) {
 	if desktopBotWatchOverride != nil {
 		return desktopBotWatchOverride(ctx, botID)
 	}
@@ -4370,12 +4754,13 @@ func (a *App) watchDesktopBot(ctx context.Context, botID string) (string, bool, 
 		NovncURL        string `json:"novnc_url"`
 		UserControl     bool   `json:"user_control"`
 		AttentionReason string `json:"attention_reason"`
+		AttentionID     string `json:"attention_id"`
 	}
 	err := a.desktopBotCall(ctx, http.MethodGet, "/api/v1/bots/"+url.PathEscape(strings.TrimSpace(botID))+"/desktop", nil, &out, 5*time.Second)
 	if err != nil {
-		return "", false, "", err
+		return "", false, "", "", err
 	}
-	return a.absoluteHubPath(out.NovncURL), out.UserControl, strings.TrimSpace(out.AttentionReason), nil
+	return a.absoluteHubPath(out.NovncURL), out.UserControl, strings.TrimSpace(out.AttentionReason), strings.TrimSpace(out.AttentionID), nil
 }
 
 // desktopMailFileMax is Hub's raw mail-file cap (botmgmt.mailFileMax).
@@ -4627,10 +5012,14 @@ func (a *App) logDesktopBotCall(botID, method, path, hub string, status int, dur
 	if strings.Contains(path, "/runs/") {
 		return
 	}
-	quiet := strings.HasSuffix(path, "/desktop")
-	if err == nil && quiet {
+	// Delivery pull and the team mailbox are timers, not a bot. A successful
+	// read was opening a log named "pending", or appending to "main" every
+	// 10s. Failures stay visible. A mail-file fetch does not end in /inbox,
+	// so that download is still recorded.
+	if err == nil && (strings.HasSuffix(path, "/desktop") || desktopBotPendingList(path) || desktopBotMailboxPoll(path)) {
 		return
 	}
+	quiet := strings.HasSuffix(path, "/desktop")
 	fields := []string{
 		"method", method,
 		"path", path,
@@ -4643,6 +5032,16 @@ func (a *App) logDesktopBotCall(botID, method, path, hub string, status int, dur
 		return
 	}
 	botlog.Write(botID, "gui.hub", err, fields...)
+}
+
+func desktopBotPendingList(path string) bool {
+	path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+	return strings.HasSuffix(path, "/pending")
+}
+
+func desktopBotMailboxPoll(path string) bool {
+	path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+	return strings.HasSuffix(path, "/inbox")
 }
 
 func botIDFromHubPath(path string) string {

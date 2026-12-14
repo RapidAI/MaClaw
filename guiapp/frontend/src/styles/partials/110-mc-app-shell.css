@@ -3153,6 +3153,14 @@
     overflow-y: auto;
     overflow-x: hidden;
 }
+/* A 1000-row commit of this list is far past a frame. Off-screen rows stay
+   in the DOM (testids, keyboard, find) and skip layout until scrolled near.
+   The size is fixed: contain-intrinsic-size: auto ballooned the conversation
+   scroller, and this list has no window spacer to absorb that. */
+.bubao-board__record-list > .bubao-task-row {
+    content-visibility: auto;
+    contain-intrinsic-size: 32px;
+}
 /* 任务记录行的三个动作：重命名、暂停、删除。它们是行的兄弟节点 —— 行本体
    是一个 button，里面不能再放 button —— 排在行右侧，图标按钮跟排期行
    同一套。平时收进行里（悬停/聚焦行时浮现）：三枚常驻图标把每行都变成
@@ -3211,6 +3219,63 @@
 .bubao-record__rename:focus-visible {
     outline: 2px solid var(--theme-primary, #2e75cb);
     outline-offset: 1px;
+}
+/* 任务信息编辑弹窗：改一件活的名字、说明、目录、模型、远端目标。
+   字段竖着排，远端目标折起来 —— 多数任务没有远端目标，摊开只是噪声。 */
+.bubao-task-edit {
+    width: min(560px, calc(100vw - 48px));
+    max-height: calc(100vh - 96px);
+    overflow: auto;
+}
+.bubao-task-edit__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 14px 16px 8px;
+}
+.bubao-task-edit__header h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+}
+.bubao-task-edit__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 16px 12px;
+}
+.bubao-task-edit__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 0;
+}
+.bubao-task-edit__row {
+    display: flex;
+    gap: 10px;
+}
+.bubao-task-edit__remote summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-task-edit__error {
+    margin: 0;
+    color: var(--theme-danger, #dc1f25);
+    font-size: 12px;
+}
+.bubao-task-edit__hint {
+    margin: 0;
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 12px;
+}
+.bubao-task-edit__actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 8px 16px 14px;
 }
 /* 定时任务段：调度器的只读行。名字吃剩余宽度，频率 / 下次 / 状态 / 动作
    依次排开；行不进卡片（scheduleId 行仍走任务板自己的卡片），它没有
@@ -6061,6 +6126,14 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
      fights the open gesture and paints a text cursor over the row. */
   user-select: none;
 }
+/* A 1000-row commit of this list is far past a frame. The wrapper stays in
+   the DOM; off-screen cards skip layout until scrolled near. The size is
+   fixed so the scroll height does not balloon the way a remembered
+   contain-intrinsic-size did on the conversation scroller. */
+.mc-task-pane [data-testid='sidebar-task-row'] {
+  content-visibility: auto;
+  contain-intrinsic-size: 48px;
+}
 /* The direct-child span rule counts the element and the class inside
    :not(), so it beats an attribute-only place-icon rule and centers the
    laptop and cloud glyphs on the two-line card. Exclude that icon here.
@@ -6685,6 +6758,16 @@ button.mc-workbench-status-card__row:disabled { cursor: default; }
    the head row; keep its spacing here. */
 .mc-task-artifacts > .mc-task-artifacts__label { margin-bottom: 10px; }
 .mc-task-artifacts__row { display: flex; flex-wrap: wrap; gap: 12px; }
+/* 布宝汇报卡的产物一行排多个：气泡窄，340px 的下限一行只装得下一张，
+   14 个产物就是 14 层楼。网格按轨道宽自动排列（窄容器退回单列，min()
+   守住窄容器不横向溢出）；auto-fit 把空轨道收掉，单个产物仍占满一行。
+   卡片随轨道伸缩，min-width 让位给轨道。工作台结果卡（按钮多达五个）
+   不跟这一条，仍走上面的 flex。主产物排第一由后端排序负责。 */
+.bubao-report-artifacts .mc-task-artifacts__row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(230px, 100%), 1fr));
+}
+.bubao-report-artifacts .mc-task-artifact-item { min-width: 0; }
 .mc-task-artifact-item {
   position: relative; display: flex; flex-direction: column; align-items: stretch;
   min-width: min(340px, 100%); max-width: 100%;
@@ -8708,6 +8791,10 @@ input.cwshare-url {
   color-scheme: dark;
 }
 .file-companion-titlebar {
+  /* The inline style consumes this, and the caption controls cancel it with
+     the same var to stay flush with the window edges (see the caption block
+     further down). */
+  --file-companion-titlebar-pad: 8px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -10483,8 +10570,59 @@ body.companion-pdf-translation-dragging * {
   opacity: 0.45;
   cursor: default;
 }
-.file-companion-tool--close {
-  margin-left: 8px;
+/* 最大化/恢复 and 隐藏 are the window caption controls, drawn as Windows
+   standard caption buttons: borderless, square, flush with the bar's top and
+   right edges (the strip fills the inline title-bar padding via the shared
+   --file-companion-titlebar-pad), a quiet gray hover wash, and the red close
+   wash with a white glyph. The generic tool skin — border, primary-tinted
+   hover, pressed wash — is a document action's look, so the caption pair
+   opts out of all of it. */
+.file-companion-titlebar .file-companion-tool--fullscreen,
+.file-companion-titlebar .file-companion-tool--close {
+  height: auto;
+  align-self: stretch;
+  /* 46px is the native caption-button width; the strip is bar-height tall. */
+  width: 46px;
+  margin: calc(-1 * var(--file-companion-titlebar-pad, 8px)) calc(-1 * var(--file-companion-titlebar-pad, 8px)) calc(-1 * var(--file-companion-titlebar-pad, 8px)) 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+}
+/* Close-only: cancel the bar row's 8px flex gap so maximize and close sit
+   flush, adjacent strips — the caption group still separates from the tools
+   before it. */
+.file-companion-titlebar .file-companion-tool--close {
+  margin-left: -8px;
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-text-primary, #1e293b) 7%, transparent);
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:active:not(:disabled) {
+  background: color-mix(in srgb, var(--theme-text-primary, #1e293b) 12%, transparent);
+}
+/* Windows keeps no resting tint on the maximized caption button: the glyph
+   swap (maximize square → stacked restore squares) carries the state. Only
+   the resting state is neutralized — the caption hover/active washes above
+   still apply while maximized, like the native buttons. */
+.file-companion-titlebar .file-companion-tool--fullscreen[aria-pressed="true"] {
+  border-color: transparent;
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+}
+.file-companion-titlebar .file-companion-tool--close:hover:not(:disabled) {
+  background: #e81123;
+  color: #ffffff;
+}
+.file-companion-titlebar .file-companion-tool--close:active:not(:disabled) {
+  background: #f1707a;
+  color: #ffffff;
+}
+.file-companion-titlebar .file-companion-tool--fullscreen:focus-visible,
+.file-companion-titlebar .file-companion-tool--close:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 48%, transparent);
+  outline-offset: -2px;
 }
 .file-companion-tab {
   flex: 0 1 220px;
@@ -13345,6 +13483,116 @@ body.companion-pdf-translation-dragging * {
   line-height: 28px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.file-companion-talk-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 8px;
+}
+.file-companion-talk-switch button {
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text-muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 22px;
+  padding: 0 8px;
+  cursor: pointer;
+}
+.file-companion-talk-switch button[aria-pressed="true"] {
+  background: var(--theme-surface-muted);
+  color: var(--theme-text);
+}
+.file-companion-talk {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  /* The strip is 260px and its head is 40px. A taller panel is clipped by
+     the strip, and the composer is the part that disappears. */
+  max-height: calc(260px - 40px);
+  overflow: hidden;
+}
+.file-companion-talk > :not(.file-companion-talk-log) {
+  flex-shrink: 0;
+}
+.file-companion-talk-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 12px;
+}
+.file-companion-talk-line {
+  margin: 0 0 10px;
+}
+.file-companion-talk-author {
+  margin: 0;
+  font-size: 11px;
+  color: var(--theme-text-muted);
+}
+.file-companion-talk-author time {
+  margin-left: 6px;
+}
+.file-companion-talk-unread {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--theme-accent, #3b6cff);
+  vertical-align: 1px;
+}
+.file-companion-talk-text {
+  margin: 2px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.file-companion-talk-quote {
+  display: inline-block;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--theme-surface-muted);
+  color: var(--theme-text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.file-companion-talk-gap,
+.file-companion-talk-empty,
+.file-companion-talk-fail {
+  margin: 0 0 8px;
+  color: var(--theme-text-muted);
+  font-size: 12px;
+}
+.file-companion-talk-fail {
+  color: var(--theme-danger, #b42318);
+}
+.file-companion-talk-compose {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--theme-border, transparent);
+}
+.file-companion-talk-compose textarea {
+  flex: 1 1 auto;
+  min-height: 36px;
+  max-height: 96px;
+  resize: none;
+  font: inherit;
+}
+.file-companion-talk-more {
+  margin: 0 12px 8px;
+}
+.file-companion-talk-failed {
+  max-height: 72px;
+  overflow: auto;
+  padding: 0 12px 8px;
 }
 .file-companion-annotations-toggle {
   display: inline-flex;

@@ -361,7 +361,6 @@ type RemoteSession struct {
 	// the reader cannot follow that frame. It stays nil when a test runs only
 	// one of the two loops.
 	outputDone chan struct{}
-	Provider   ProviderAdapter
 
 	// AgentLoop tracks a background AI-assistant task that is surfaced via the
 	// remote session list. These sessions do not have an ExecutionHandle, so
@@ -426,19 +425,10 @@ type SessionResumeContext struct {
 	ClaudeSessionID string `json:"claude_session_id,omitempty"`
 }
 
-// isStructuredSession returns true for sessions that use a structured
-// protocol (SDK JSON, ACP JSON-RPC, etc.) rather than a raw PTY.
-// These tools (Claude Code, Codex, iFlow) are known to exit
-// with code 1 as their normal termination — this should NOT be treated
-// as a failure.
+// isStructuredSession reports whether a session speaks a structured CLI
+// protocol. External programming tools are no longer launched, so this is
+// always false. Exit code 1 is a real failure.
 func (s *RemoteSession) isStructuredSession() bool {
-	if s.Exec == nil {
-		return false
-	}
-	switch s.Exec.(type) {
-	case *SDKExecutionHandle, *CodexSDKExecutionHandle, *IFlowSDKExecutionHandle:
-		return true
-	}
 	return false
 }
 

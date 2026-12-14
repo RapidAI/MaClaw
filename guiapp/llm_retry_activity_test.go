@@ -15,7 +15,7 @@ func TestLLMRetryProgressActivity(t *testing.T) {
 		want llmRetryActivity
 	}{
 		{text: "[LiveStatus:llm-retry] 正在重新请求模型（第 2 次）", want: llmRetryActivityArm},
-		{text: "[LiveStatus:llm-retry] 官方额度约 12 分钟后恢复，到时继续当前任务。", want: llmRetryActivityArm},
+		{text: "[LiveStatus:llm-retry] Hub 服务额度约 12 分钟后恢复，到时继续当前任务。", want: llmRetryActivityArm},
 		{text: "__heartbeat__", want: llmRetryActivityNone},
 		{text: "[Status] 正在准备执行路径", want: llmRetryActivityNone},
 		{text: "〔进度〕收到，正在处理", want: llmRetryActivityNone},

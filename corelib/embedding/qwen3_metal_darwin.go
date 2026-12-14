@@ -3,7 +3,6 @@
 package embedding
 
 import (
-	"encoding/binary"
 	"fmt"
 	"math"
 	"os"
@@ -17,8 +16,9 @@ import (
 )
 
 // qwen3GPU runs the Qwen3 forward on the Metal GPU (pure Go via purego, no
-// cgo). Weights are repacked once at load into int8 qs [N×K] + f32 scales
-// [N×K/32]; Q/K/V and gate/up are concatenated so each is one matmul.
+// cgo). Weights are repacked once at load into int8 qs [K×N] (columns of one
+// k are adjacent, so the kernel vector-loads four) + f32 scales [N×K/32].
+// Q/K/V and gate/up are concatenated so each is one matmul.
 // Several sequences are packed into one forward (block-causal attention).
 type qwen3GPU struct {
 	hp     Qwen3HParams
@@ -51,7 +51,17 @@ type qwen3GPULayer struct {
 
 var qwen3MetalKernels = []string{"rmsnorm_rows", "matmul_q8", "qk_norm_rope", "attention", "silu_mul", "mm_reduce", "attention_tiled"}
 
-func newQwen3GPU(q *Qwen3Embedder) (g *qwen3GPU, err error) {
+func newQwen3GPU(q *Qwen3Embedder) (*qwen3GPU, error) {
+	return compileQwen3GPU(q, os.Getenv("MACLAW_QWEN3_METAL_F16") == "1")
+}
+
+// newQwen3GPUFloat is the float32 kernel, used when the half kernel misses
+// the cosine gate.
+func newQwen3GPUFloat(q *Qwen3Embedder) (*qwen3GPU, error) {
+	return compileQwen3GPU(q, false)
+}
+
+func compileQwen3GPU(q *Qwen3Embedder, useHalf bool) (g *qwen3GPU, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			g, err = nil, fmt.Errorf("metal init panic: %v", r)
@@ -70,7 +80,11 @@ func newQwen3GPU(q *Qwen3Embedder) (g *qwen3GPU, err error) {
 	if err != nil {
 		return nil, err
 	}
-	pipe, err := dev.Compile(os.Getenv("MACLAW_QWEN3_METAL_DEFS")+qwen3MetalSource, qwen3MetalKernels)
+	src := os.Getenv("MACLAW_QWEN3_METAL_DEFS") + qwen3MetalSource
+	if useHalf {
+		src = "#define QWEN3_METAL_F16 1\n" + src
+	}
+	pipe, err := dev.Compile(src, qwen3MetalKernels)
 	if err != nil {
 		return nil, err
 	}
@@ -100,20 +114,13 @@ func newQwen3GPU(q *Qwen3Embedder) (g *qwen3GPU, err error) {
 	qo, so, no := 0, 0, 0
 	put := func(ts ...*tensor.Q8Tensor) (gpuMat, error) {
 		m := gpuMat{qOff: qo, sOff: so * 4, K: ts[0].Cols}
+		qb, sf, err := packMetalQ8(qa[qo:], sa[so:], ts...)
+		if err != nil {
+			return m, err
+		}
+		qo += qb
+		so += sf
 		for _, t := range ts {
-			if t.Cols != m.K || len(t.Data) < t.Rows*t.Cols/32*34 {
-				return m, fmt.Errorf("metal: bad weight shape")
-			}
-			nb := t.Cols / 32
-			for r := 0; r < t.Rows; r++ {
-				for b := 0; b < nb; b++ {
-					blk := t.Data[(r*nb+b)*34 : (r*nb+b+1)*34]
-					sa[so] = f16ToF32(binary.LittleEndian.Uint16(blk))
-					so++
-					copy(qa[qo:qo+32], blk[2:34])
-					qo += 32
-				}
-			}
 			m.N += t.Rows
 		}
 		return m, nil
@@ -159,26 +166,6 @@ func newQwen3GPU(q *Qwen3Embedder) (g *qwen3GPU, err error) {
 		return nil, err
 	}
 	return g, nil
-}
-
-func f16ToF32(h uint16) float32 {
-	sign := uint32(h>>15) << 31
-	exp := uint32(h>>10) & 0x1f
-	man := uint32(h) & 0x3ff
-	switch {
-	case exp == 0:
-		if man == 0 {
-			return math.Float32frombits(sign)
-		}
-		f := float32(man) / 1024 / 16384 // subnormal: man × 2^-24
-		if sign != 0 {
-			return -f
-		}
-		return f
-	case exp == 31:
-		return math.Float32frombits(sign | 0x7f800000 | man<<13)
-	}
-	return math.Float32frombits(sign | (exp+112)<<23 | man<<13)
 }
 
 func (g *qwen3GPU) ensureRows(n int) error {

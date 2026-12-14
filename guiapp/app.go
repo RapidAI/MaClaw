@@ -257,10 +257,15 @@ type App struct {
 	processHooks        desktopProcessHooks
 	// mainWindowHidden suppresses startup recovery from revealing the main
 	// window during a companion-only launch.
-	mainWindowHidden    atomic.Bool
-	mainWindowHTMLReady atomic.Bool
-	mainWindowPending   atomic.Bool
-	domReadyFinished    atomic.Bool
+	mainWindowHidden atomic.Bool
+	// companionHidMainWindow records that the companion took over the screen
+	// from a visible main window: hiding the companion gives the workbench
+	// back. It stays false for a companion-only launch, whose main window is
+	// pending rather than displaced.
+	companionHidMainWindow atomic.Bool
+	mainWindowHTMLReady    atomic.Bool
+	mainWindowPending      atomic.Bool
+	domReadyFinished       atomic.Bool
 	// secondInstanceQueue holds launch handoffs that arrive before
 	// ServiceStartup finishes. The single-instance listener starts inside
 	// application.New — before the main window exists and before a.ctx is set —
@@ -362,16 +367,23 @@ type App struct {
 	toolDefGenerator  *ToolDefinitionGenerator
 	toolRouter        *ToolRouter
 
-	unifiedClassifier        *intent.UnifiedIntentClassifier // UIC: shared three-layer intent classifier
-	classifierOnce           sync.Once                       // guards single creation of unifiedClassifier + gateIntentClassifier
-	embeddingActivated       atomic.Bool                     // ensures activateEmbedderAsync runs at most once
-	intentEmbeddingActive    atomic.Bool                     // ensures UIC-only embedding activation runs at most once
-	frontendDOMReady         atomic.Bool                     // set when Wails OnDomReady fires (may be about:blank)
-	frontendHTMLReady        atomic.Bool                     // set when index.html boot-ping arrives
-	frontendReactReady       atomic.Bool                     // set when main.tsx boot-ping arrives
-	hubVersionToastPending   atomic.Value                    // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
-	frontendEnvCheckDone     atomic.Bool                     // set when env-check-done has been emitted
-	frontendEnvCheckPromoted atomic.Bool                     // set when compact splash has been dismissed from Go
+	unifiedClassifier *intent.UnifiedIntentClassifier // UIC: shared three-layer intent classifier
+	classifierOnce    sync.Once                       // guards single creation of unifiedClassifier + gateIntentClassifier
+	// classifierMu guards the **publication** of unifiedClassifier (§19.67).
+	//
+	// classifierOnce 只保证「只创建一次」，**不保证「读者看得见」** —— 不调 Do
+	// 的读者与写的人之间没有 happens-before，race detector 会报出数据竞争
+	// （写方：initEarlyClassifier；读方：newIMMessageHandler 构造 IM 处理器时
+	// 抄的那一份）。这把锁给并发读者一条安全的读路，语义不变。
+	classifierMu             sync.Mutex
+	embeddingActivated       atomic.Bool  // ensures activateEmbedderAsync runs at most once
+	intentEmbeddingActive    atomic.Bool  // ensures UIC-only embedding activation runs at most once
+	frontendDOMReady         atomic.Bool  // set when Wails OnDomReady fires (may be about:blank)
+	frontendHTMLReady        atomic.Bool  // set when index.html boot-ping arrives
+	frontendReactReady       atomic.Bool  // set when main.tsx boot-ping arrives
+	hubVersionToastPending   atomic.Value // map[string]interface{}; replayed in markFrontendReactReady (events before React loads are lost)
+	frontendEnvCheckDone     atomic.Bool  // set when env-check-done has been emitted
+	frontendEnvCheckPromoted atomic.Bool  // set when compact splash has been dismissed from Go
 	// splashPaintsDuringStartup is set for the normal click launch, where the
 	// WebView is created on the UI thread while startup runs. Callers that
 	// show the window only after startup returns leave it false: nothing can
@@ -431,6 +443,8 @@ type App struct {
 	minimaxOwnedGen         uint64                      // oauth generation owned by the MiniMax Code login above
 	qoderLogin              *qoderLoginFlow             // in-progress Qoder device login
 	qoderOwnedGen           uint64                      // oauth generation owned by the Qoder login above
+	cursorLogin             *cursorLoginFlow            // in-progress Cursor deep-link login
+	cursorOwnedGen          uint64                      // oauth generation owned by the Cursor login above
 	traeLogin               *traeLoginFlow              // in-progress Trae device login
 	traeOwnedGen            uint64                      // oauth generation owned by the Trae login above
 	lobsterLogin            *lobsterLoginFlow           // in-progress LobsterAI browser login
@@ -1575,7 +1589,7 @@ func (a *App) ensureMemoryStore() {
 		// upsert, so recovery would keep rewriting it instead of recreating
 		// per-task records. Task list is derived from the memory index, not
 		// from scanning data/tasks.
-		if n := a.repairMergedTaskIdentityEntries(); n > 0 {
+		if n := a.repairMergedTaskIdentityEntries(ms); n > 0 {
 			log.Printf("[ensureMemoryStore] repaired %d merged task identity entries", n)
 		}
 		// Recover before the evolution-LLM refresh so the first ListTasks
@@ -3099,6 +3113,11 @@ func (a *App) startup(ctx context.Context) {
 	// before any browser session so the first launch is already windowless.
 	a.installAgentBrowserStage()
 	a.installDesktopHandoff()
+	// Recover the persistent desktop-bot outbox so sends that were queued or
+	// unadmitted when the app last closed come back as still-to-deliver. The
+	// data dir is derivable this early; loading now keeps a restarted window
+	// honest about what never reached Hub.
+	a.desktopBotOutboxInit()
 	// `MaClaw.exe --quit` only reaches OnStartup when no running instance was
 	// there to receive the handoff. The user asked for an exit, so do not open
 	// a window just because there was nothing to quit.
@@ -3332,6 +3351,10 @@ func (a *App) startup(ctx context.Context) {
 		// MiniMax Code refresh stays on this desktop. The loop pushes only
 		// the access token; the single-use refresh token never leaves.
 		a.startCloudMiniMaxTokenSync()
+		// MBot model OAuth grants: the remote bot refreshes its own copy near
+		// expiry. This loop only re-saves the bot model settings when a grant
+		// here actually rotated, so the new refresh token reaches the srv.
+		a.startDesktopBotOAuthTokenSync()
 		a.refreshPowerOptimizationStateFromConfig(config)
 		a.refreshWorkstationMode(config)
 		a.maybeStartSystemCleanup()
@@ -3459,6 +3482,49 @@ func (a *App) domReady(ctx context.Context) {
 	a.finishDomReady(ctx)
 }
 
+// startProfileRuntimeSteps 是「HTML 到位之后」要起的那三样的实现。
+//
+// 它是**测试口子**：把三样换掉，就能钉住「两条就绪路都起它们」，
+// 而不必在测试里真的起后台东西。
+var startProfileRuntimeSteps = func(a *App) {
+	a.startProfileShadowLog()
+	a.startBubaoWatch()
+	a.startBubaoProfileBriefing()
+}
+
+// startProfileRuntime 起「HTML 到位之后」的那三样后台东西：
+//
+//   - shadow 对照记录的落盘钩子（切 on 的核对面要跨会话留存）；
+//   - 布宝的 watcher（它盯着布宝自己排的活）；
+//   - 布宝开机画像卡（读项目索引，在后台做，不卡窗口）。
+//
+// 它们原来只挂在 `finishDomReady` 一条路上，而**那条路有一个提前返回**：
+// index.html 的 boot ping 还没到就 return（about:blank 先完成导航）。
+// 真正进 index.html 那次导航会再来一遍 —— **前提是 ping 那时已经到**。
+// ping 迟到、或者干脆没到（AGENTS.md 记着「有些启动它就没到」），这条路上
+// 就再没有第二次机会：那三样**一次都没起过**，而症状是静默的：
+//
+//   - shadow 对照记录永远不落盘 → 切 on 的核对面（§17.1 / §19.43 步骤 2）
+//     永远是空的，读起来像「shadow 一次都没跑过」；
+//   - 布宝开机画像卡不生成；
+//   - 布宝的 watcher 不启动。
+//
+// `markFrontendHTMLReady` 是那条备份路（boot ping 或绑定上报 html-ready）：
+// 它补的是环境检查与更新检查，**不补这三样**。现在两处都调这一处 ——
+// 三样各自都有自己的一次性保护（briefing 是包级 sync.Once，watch 自带
+// running 判断，shadow 落盘只是重挂一次 sink），起两遍也不出事。
+func (a *App) startProfileRuntime() {
+	if a == nil {
+		return
+	}
+	startProfileRuntimeSteps(a)
+	// 任务级画像的回收（§19.120）：任务删了、进程崩了，画像可能还躺着 ——
+	// 启动时扫一遍，任务目录已经不在的那些汇总进主档案然后删掉。
+	//
+	// **只跑一次**：两处启动路径都会调这里。
+	runRetireTaskUserModelSweepOnce(func() { a.sweepRetiredTaskUserModels() })
+}
+
 func (a *App) finishDomReady(ctx context.Context) {
 	a.frontendDOMReady.Store(true)
 	perfMarkDOMReady()
@@ -3468,6 +3534,13 @@ func (a *App) finishDomReady(ctx context.Context) {
 	log.Printf("[domReady] err=none wails navigation completed htmlReady=%v warmup_done=%v", a.frontendHTMLReady.Load(), a.warmupDone.Load())
 	if !a.frontendHTMLReady.Load() {
 		// about:blank completes navigation before index.html is requested.
+		//
+		// 这里提前返回，整段启动动作（环境检查、更新检查、布宝 watcher、
+		// 开机画像卡、shadow 落盘钩子）就都没起。真正进 index.html 那次
+		// 导航会再来一遍 —— **前提是 boot ping 那时已经到**。ping 迟到、
+		// 或者干脆没到（AGENTS.md 记着「有些启动它就没到」），这条路上就
+		// 再没有第二次机会：那三样一次都没起过，症状是静默的（详见
+		// `startProfileRuntime`）。所以它们由 HTML 到位那条路补上。
 		return
 	}
 	if !a.domReadyFinished.CompareAndSwap(false, true) {
@@ -3480,16 +3553,10 @@ func (a *App) finishDomReady(ctx context.Context) {
 	// Always arm the loop: each attempt re-reads check_update_on_startup so
 	// enabling/disabling mid-session takes effect without a restart.
 	a.startBackgroundUpdateChecks()
-	// 布宝 watches the tasks it arranged. The watcher has to run whether or
-	// not the workbench cover is open: a task that finishes while the cover
-	// is closed still has to be reported.
-	a.startBubaoWatch()
-	// 布宝 reads the operator's projects at startup and proposes a few
-	// things out of that profile. It runs in the background: the window
-	// must not wait for a model.
-	a.startBubaoProfileBriefing()
-	// 画像的 shadow 对照记录要跨会话留存：切 on 之前得能逐条核对。
-	a.startProfileShadowLog()
+	// 布宝的 watcher、开机画像卡、shadow 对照记录的落盘钩子。
+	// **两处都调**（DOM 就绪与 HTML 到位）：它们原来只挂在这一条路上，
+	// 而这条路上有个提前返回。
+	a.startProfileRuntime()
 	// Startup may begin maximised (low-res policy). Clamp after first paint so
 	// Win10 frameless windows do not sit under the taskbar.
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)
@@ -3619,6 +3686,9 @@ func (a *App) markFrontendHTMLReady() {
 	hideNativeEnvCheckSplash()
 	a.startStartupEnvironmentCheck()
 	a.startBackgroundUpdateChecks()
+	// DOM 就绪那条路可能因为 ping 没到而整段没跑（`finishDomReady` 的
+	// 提前返回）：那三样由这条备份路补上。
+	a.startProfileRuntime()
 	a.scheduleClampMaximizedWindowToWorkArea(120 * time.Millisecond)
 	a.watchEnvCheckPromote()
 	a.startCloudWorkspaceTaskSync(a.ctx)
@@ -4536,6 +4606,11 @@ func (a *App) buildRemoteLaunchEnvForTool(
 	useProxy bool,
 	writeNativeConfig bool,
 ) (map[string]string, error) {
+	// External coding CLIs are not launched, so a launch spec must not rewrite
+	// their native config files (~/.claude, ~/.codex, and the rest).
+	if writeNativeConfig && isExternalCodingCLITool(toolName) {
+		writeNativeConfig = false
+	}
 	toolKind := normalizeRemoteToolNameKind(toolName)
 	switch toolKind {
 	case remoteToolNameClaude:
@@ -4895,7 +4970,21 @@ func (a *App) MaximiseAndSaveGeometry() bool {
 }
 
 func (a *App) WindowHide() {
+	a.hideMainWindow()
+	if fa := a.ensureFloatingAssistant(); fa != nil {
+		fa.ShowFloatingButton()
+	}
+}
+
+// hideMainWindow hides the main workbench and keeps the taskbar/tray state in
+// step. The file companion uses it to swap itself in for the workbench without
+// surfacing the desktop pet, which belongs to the title-bar hide flow.
+func (a *App) hideMainWindow() {
 	a.mainWindowHidden.Store(true)
+	if a.processHooks.hideMainWindow != nil {
+		a.processHooks.hideMainWindow()
+		return
+	}
 	runtime.WindowHide(a.ctx)
 	// The taskbar button goes away with the window. The in-progress count
 	// usually does not change while the window is hidden, so the overlay
@@ -4904,9 +4993,6 @@ func (a *App) WindowHide() {
 	noteTaskbarBadgeWindowHidden()
 	if UpdateTrayVisibility != nil {
 		UpdateTrayVisibility(false)
-	}
-	if fa := a.ensureFloatingAssistant(); fa != nil {
-		fa.ShowFloatingButton()
 	}
 }
 func (a *App) SetFullscreen(fullscreen bool) {
@@ -6266,7 +6352,7 @@ func getBaseUrl(selectedModel *corelib.ModelConfig) string {
 	return baseUrl
 }
 func (a *App) LaunchTool(toolName string, yoloMode bool, adminMode bool, pythonProject bool, pythonEnv string, projectDir string, useProxy bool) error {
-	return fmt.Errorf("external programming tools are disabled; use the built-in AI assistant")
+	return errExternalProgrammingToolsDisabled()
 }
 
 func (a *App) launchToolRemoteSession(
@@ -6277,30 +6363,7 @@ func (a *App) launchToolRemoteSession(
 	useProxy bool,
 	launchToolKind remoteToolNameKind,
 ) error {
-	if launchToolKind.IsClaude() {
-		log.Printf("[claude-launch] requested source=desktop-ui mode=remote remote_enabled=%v project=%q yolo=%v admin=%v",
-			config.RemoteEnabled, projectDir, yoloMode, adminMode)
-	}
-	spec, err := a.buildRemoteLaunchSpec(toolName, config, yoloMode, adminMode, pythonEnv, projectDir, useProxy, "", persistNativeToolConfig)
-	if err != nil {
-		a.log("build remote launch spec failed: " + err.Error())
-		return err
-	}
-
-	if a.remoteSessions == nil {
-		a.createAndWireHubClient()
-	}
-
-	session, err := a.remoteSessions.CreateUserSession(spec)
-	if err != nil {
-		a.log("create remote session failed: " + err.Error())
-		return err
-	}
-	if launchToolKind.IsClaude() && session != nil {
-		log.Printf("[claude-launch] dispatched mode=remote session=%s pid=%d source=%s project=%q",
-			session.ID, session.PID, session.LaunchSource, session.ProjectPath)
-	}
-	return nil
+	return errExternalProgrammingToolsDisabled()
 }
 func (a *App) log(message string) {
 	if a.IsInitMode {
@@ -7380,13 +7443,20 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 		codingKnowledgeStoreMu.Unlock()
 	}
 	a.saveAndCloseUserModel("data_dir_change")
-	// 诊断状态是**路径绑定**的：换数据目录后，上一个目录的画像实况
-	// （维度数、画像是否存在、上次同步时刻）全部作废 —— 留着的话，
-	// doctor 报的是旧目录的画像，欢迎页层 2 也按旧状态判断（§18.2）。
+	// 诊断状态与路径绑定的画像运行态一并复位：换数据目录后，旧目录的画像实况、
+	// 去抖推送定时器、lastPull 冷却、布宝卡缓存、轮次计数与退休扫描闩全部作废。
+	a.resetProfileSyncStateForDataDirChange()
 	user.ResetSyncState()
+	user.DefaultModelCallBudget.Reset()
 	a.evidenceCollectorsMu.Lock()
 	a.evidenceCollectors = nil
 	a.evidenceCollectorsMu.Unlock()
+	evidenceTurnCounters.Range(func(k, _ any) bool {
+		evidenceTurnCounters.Delete(k)
+		return true
+	})
+	a.resetBubaoProfileBriefingState()
+	resetRetireTaskUserModelSweep()
 	a.templateManager = nil
 	if a.projectTabSessionPersist != nil {
 		_ = a.projectTabSessionPersist.Close()
@@ -9768,6 +9838,69 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 			}
 			cfg.SetAcpHostMirrorUI(v)
 			// no restart required
+		case "acp_client_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetAcpClientEnabled(v)
+			// no restart required
+		case "acp_agent_command":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentCommand = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_args":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentArgs = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_transport":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			transport := strings.ToLower(strings.TrimSpace(v))
+			if transport != "" && transport != "stdio" && transport != "tcp" {
+				return corelib.AppConfig{}, fmt.Errorf("acp_agent_transport must be stdio or tcp")
+			}
+			cfg.AcpAgentTransport = transport
+			// no restart required
+		case "acp_agent_host":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentHost = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_port":
+			v, err := intField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			if v < 0 || v > 65535 {
+				return corelib.AppConfig{}, fmt.Errorf("acp_agent_port must be between 0 and 65535")
+			}
+			cfg.AcpAgentPort = v
+			// no restart required
+		case "acp_agent_token":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentToken = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_auto_approve":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.SetAcpAgentAutoApprove(v)
+			// no restart required
 		case "mcp_host_enabled":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -10334,6 +10467,18 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BootIntroSoundEnabled = &v
+		case "user_profile_mode":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			normalized := strings.ToLower(strings.TrimSpace(v))
+			switch normalized {
+			case "", user.ProfileModeOn, user.ProfileModeShadow, user.ProfileModeOff:
+				cfg.UserProfileMode = normalized
+			default:
+				return corelib.AppConfig{}, fmt.Errorf("invalid user_profile_mode: %s", v)
+			}
 		case "env_check_interval":
 			v, err := intField(key, value)
 			if err != nil {
@@ -12917,40 +13062,7 @@ func compareVersions(v1, v2 string) int {
 	return 0
 }
 func (a *App) getInstalledClaudeVersion(claudePath string) (string, error) {
-	// Check if the path exists
-	if _, err := os.Stat(claudePath); err != nil {
-		// If explicit path fails, try finding it in PATH if it's just "claude"
-		if claudePath == "claude" {
-			path, err := exec.LookPath("claude")
-			if err != nil {
-				return "", err
-			}
-			claudePath = path
-		} else {
-			return "", err
-		}
-	}
-	var cmd *exec.Cmd
-	cmd = createVersionCmd(claudePath)
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
-	}
-	// Output format example: claude-code/0.2.29 darwin-arm64 node-v22.12.0
-	output := strings.TrimSpace(string(out))
-	parts := strings.Split(output, " ")
-	if len(parts) > 0 {
-		// "claude-code/0.2.29"
-		verParts := strings.Split(parts[0], "/")
-		if len(verParts) == 2 {
-			return verParts[1], nil
-		}
-		// If output is just the version (unlikely but possible)
-		if len(parts) == 1 && strings.Contains(parts[0], ".") {
-			return parts[0], nil
-		}
-	}
-	return "", fmt.Errorf("unexpected output format: %s", output)
+	return "", errExternalProgrammingToolsDisabled()
 }
 func (a *App) getLatestNpmVersion(npmPath string, packageName string) (string, error) {
 	var cmd *exec.Cmd
@@ -13424,7 +13536,6 @@ func (a *App) clearBugReportDiagnostics() {
 func rebindDiagnosticLogSinksLocked(logDir string) {
 	opened := openLogSinksLocked(logDir, false)
 	programLogger.initAt(logDir)
-	reopenSDKDiagLogAt(logDir)
 	if opened {
 		log.Printf("[bug-report] diagnostics cleared; log sinks reopened")
 		return

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CodingSubAgentsChip } from "../CodingSubAgentsChip";
@@ -89,7 +91,7 @@ describe("CodingSubAgentsChip", () => {
         expect(stopChild).toHaveBeenCalledWith("D:/repo", "child-1");
     });
 
-    it("opens a child tab from the row title and the catalog tab from the footer affordance", async () => {
+    it("opens a child tab from the row title and the catalog tab from the labeled footer row", async () => {
         const onOpenChild = vi.fn();
         const onOpenCatalog = vi.fn();
         getChildren.mockResolvedValue([
@@ -102,16 +104,54 @@ describe("CodingSubAgentsChip", () => {
         fireEvent.click(screen.getByTestId("coding-subagents-open-child-1"));
         expect(onOpenChild).toHaveBeenCalledWith("child-1");
 
-        // The footer button itself keeps the expand toggle; the open
-        // affordance is its own control next to it.
-        const before = screen.getByTestId("coding-subagents-catalog").getAttribute("aria-expanded");
-        fireEvent.click(screen.getByTestId("coding-subagents-catalog-open"));
+        // The footer row carries the catalog name, so it opens the catalog
+        // tab — the old separate chevron-only affordance is gone, and the
+        // footer no longer flips the (usually invisible) expand toggle.
+        const footer = screen.getByTestId("coding-subagents-catalog");
+        expect(footer.getAttribute("aria-expanded")).toBeNull();
+        fireEvent.click(footer);
         expect(onOpenCatalog).toHaveBeenCalledTimes(1);
-        expect(onOpenChild).toHaveBeenCalledTimes(1);
-        expect(screen.getByTestId("coding-subagents-catalog").getAttribute("aria-expanded")).toBe(before);
     });
 
-    it("keeps rows non-clickable without the open props", async () => {
+    it("opens the catalog from the hidden-rows overflow marker", async () => {
+        const onOpenCatalog = vi.fn();
+        getChildren.mockResolvedValue([
+            { child_task_id: "done-1", work: "完成一", status: "completed", started_at: iso(90_000), finished_at: iso(30_000) },
+            { child_task_id: "done-2", work: "完成二", status: "failed", started_at: iso(95_000), finished_at: iso(35_000) },
+            { child_task_id: "done-3", work: "完成三", status: "cancelled", started_at: iso(99_000), finished_at: iso(39_000) },
+        ]);
+        render(<CodingSubAgentsChip lang="zh" theme={overlayTheme} chrome={chrome} projectPath="D:/repo" onOpenCatalog={onOpenCatalog} />);
+
+        const chip = await screen.findByTestId("coding-subagents-chip");
+        fireEvent.mouseEnter(chip);
+
+        const body = screen.getByTestId("coding-subagents-body");
+        expect(body.textContent).toContain("+1");
+        // The overflow marker answers to a click: with the expand toggle
+        // retired on this path, the catalog is where the hidden rows live.
+        fireEvent.click(screen.getByTestId("coding-subagents-more"));
+        expect(onOpenCatalog).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("coding-subagents-catalog").getAttribute("aria-expanded")).toBeNull();
+    });
+
+    it("keeps the overflow marker inert without the open prop", async () => {
+        getChildren.mockResolvedValue([
+            { child_task_id: "done-1", work: "完成一", status: "completed", started_at: iso(90_000), finished_at: iso(30_000) },
+            { child_task_id: "done-2", work: "完成二", status: "failed", started_at: iso(95_000), finished_at: iso(35_000) },
+            { child_task_id: "done-3", work: "完成三", status: "cancelled", started_at: iso(99_000), finished_at: iso(39_000) },
+        ]);
+        render(<CodingSubAgentsChip lang="zh" theme={overlayTheme} chrome={chrome} projectPath="D:/repo" />);
+
+        const chip = await screen.findByTestId("coding-subagents-chip");
+        fireEvent.mouseEnter(chip);
+
+        // Fallback: no preview target, no catalog — the marker stays a plain
+        // row and the footer keeps the expand toggle.
+        expect(screen.queryByTestId("coding-subagents-more")).toBeNull();
+        expect(screen.getByTestId("coding-subagents-body").textContent).toContain("+1");
+    });
+
+    it("keeps rows non-clickable and the footer as expand toggle without the open props", async () => {
         getChildren.mockResolvedValue([
             { child_task_id: "child-1", work: "梳理认证流程", status: "running", started_at: iso(5_000) },
         ]);
@@ -119,7 +159,12 @@ describe("CodingSubAgentsChip", () => {
         const chip = await screen.findByTestId("coding-subagents-chip");
         fireEvent.mouseEnter(chip);
         expect(screen.queryByTestId("coding-subagents-open-child-1")).toBeNull();
-        expect(screen.queryByTestId("coding-subagents-catalog-open")).toBeNull();
+        // Without a preview target the footer falls back to the expand
+        // toggle for the in-popover history.
+        const footer = screen.getByTestId("coding-subagents-catalog");
+        expect(footer.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(footer);
+        expect(footer.getAttribute("aria-expanded")).toBe("true");
     });
 
     it("collapses finished history behind the catalog row", async () => {
@@ -215,5 +260,36 @@ describe("CodingSubAgentsChip", () => {
         // One refresh with no active rows: the tick stays at its initial 0
         // because nothing displays an elapsed timer for terminal rows.
         expect(screen.getByTestId("coding-subagents-body").querySelector("[data-subagents-tick]")?.getAttribute("data-subagents-tick")).toBe("0");
+    });
+
+    it("keeps the standalone popover wide and centered over the chip", () => {
+        // The standalone wrapper is a flex item whose auto cross-axis margins
+        // cancel the stretch, so it shrink-wraps to the chip (~110px). It is
+        // the popover's positioned containing block, so the shared
+        // `width: min(360px, 100%)` collapsed to that sliver (wrapped title,
+        // clipped rows, horizontal scrollbar). The scoped override anchors to
+        // the chip's center with a viewport-capped width; the checklist mount
+        // keeps the shared rule against its wide .capc-checklist host.
+        const partial = readFileSync(resolve(process.cwd(), "src/styles/partials/90-im-channels-markdown.css"), "utf8");
+        const override = partial.indexOf(".capc-subs-standalone .capc-subs-popover");
+        expect(override).toBeGreaterThan(-1);
+        const overrideBlock = partial.slice(override, partial.indexOf("}", override));
+        expect(overrideBlock).toContain("left: 50%");
+        expect(overrideBlock).toContain("transform: translateX(-50%)");
+        expect(overrideBlock).toContain("width: min(360px, calc(100vw - 24px))");
+        // The checklist mount still gets its width from the wide host.
+        const shared = partial.indexOf(".capc-subs-popover {");
+        expect(shared).toBeGreaterThan(-1);
+        expect(partial.slice(shared, partial.indexOf("}", shared))).toContain("width: min(360px, 100%)");
+        // overflow-y auto computes overflow-x to auto, and the rotated chevron
+        // glyph leaks its rotated bounding box past the 8px expand button —
+        // that phantom range painted a permanent horizontal scrollbar.
+        const rows = partial.indexOf(".capc-sub-rows {");
+        expect(rows).toBeGreaterThan(-1);
+        expect(partial.slice(rows, partial.indexOf("}", rows))).toContain("overflow-x: hidden");
+        // Both assembled and partial stay in step.
+        const assembledCss = readFileSync(resolve(process.cwd(), "src/App.css"), "utf8");
+        expect(assembledCss).toContain(".capc-subs-standalone .capc-subs-popover");
+        expect(assembledCss).toContain("overflow-y: auto; overflow-x: hidden;");
     });
 });

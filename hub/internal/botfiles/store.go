@@ -337,8 +337,11 @@ func fileSHA(p string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// Get returns a finished file of this owner.
-func (s *Store) Get(tenant, owner, id string) (Meta, error) {
+// Lookup returns a file of this owner even when the upload is still in
+// progress. Callers that must refuse incomplete bytes (notify/delegate
+// PreferStore attach) use this and check Complete themselves; Get stays
+// "finished only" for download paths.
+func (s *Store) Lookup(tenant, owner, id string) (Meta, error) {
 	m, err := s.readMeta(id)
 	if err != nil {
 		return Meta{}, err
@@ -348,6 +351,15 @@ func (s *Store) Get(tenant, owner, id string) (Meta, error) {
 	}
 	if s.now().After(m.Expires) {
 		return Meta{}, ErrExpired
+	}
+	return m, nil
+}
+
+// Get returns a finished file of this owner.
+func (s *Store) Get(tenant, owner, id string) (Meta, error) {
+	m, err := s.Lookup(tenant, owner, id)
+	if err != nil {
+		return Meta{}, err
 	}
 	if !m.Complete {
 		return m, ErrNotFound

@@ -921,7 +921,7 @@ func TestRemoteHubClientHandlesSessionInput(t *testing.T) {
 
 	manager := NewRemoteSessionManager(app)
 	execHandle := newFakeExecutionHandle(1)
-	manager.sessions["sess-input"] = &RemoteSession{ID: "sess-input", Exec: execHandle, Provider: &fakeProviderAdapter{}}
+	manager.sessions["sess-input"] = &RemoteSession{ID: "sess-input", Exec: execHandle}
 
 	client := NewRemoteHubClient(app, manager)
 	if err := client.Connect(); err != nil {
@@ -986,7 +986,7 @@ func TestRemoteHubClientHandlesInterruptAndKill(t *testing.T) {
 
 	manager := NewRemoteSessionManager(app)
 	execHandle := newFakeExecutionHandle(2)
-	manager.sessions["sess-control"] = &RemoteSession{ID: "sess-control", Exec: execHandle, Provider: &fakeProviderAdapter{}}
+	manager.sessions["sess-control"] = &RemoteSession{ID: "sess-control", Exec: execHandle}
 
 	client := NewRemoteHubClient(app, manager)
 	if err := client.Connect(); err != nil {

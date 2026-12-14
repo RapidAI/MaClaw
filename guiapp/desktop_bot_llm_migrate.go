@@ -121,6 +121,7 @@ func planLocalBotRoleMigration(cfg corelib.AppConfig, server DesktopBotLLM, kept
 		Background:  DesktopBotLLMRoleInput{Inherit: true},
 		ComputerUse: DesktopBotLLMRoleInput{Inherit: true},
 		Grounder:    DesktopBotLLMRoleInput{Unused: true},
+		Decision:    DesktopBotLLMRoleInput{Inherit: true},
 	}
 	var clear, pending, reasons []string
 	consider := func(name string, assignment corelib.MaclawLLMRoleAssignment, grounder bool) {
@@ -143,6 +144,8 @@ func planLocalBotRoleMigration(cfg corelib.AppConfig, server DesktopBotLLM, kept
 			roles.ComputerUse = input
 		case maclawLLMRoleGrounder:
 			roles.Grounder = input
+		case maclawLLMRoleDecision:
+			roles.Decision = input
 		}
 		clear = append(clear, name)
 		_ = grounder
@@ -152,6 +155,7 @@ func planLocalBotRoleMigration(cfg corelib.AppConfig, server DesktopBotLLM, kept
 		consider(maclawLLMRoleBackground, profiles.Background, false)
 		consider(maclawLLMRoleComputerUse, profiles.ComputerUse, false)
 		consider(maclawLLMRoleGrounder, profiles.Grounder, true)
+		consider(maclawLLMRoleDecision, profiles.Decision, false)
 	}
 	if len(clear) == 0 {
 		return localBotRoleMigration{Pending: pending, Reasons: reasons}
@@ -212,6 +216,9 @@ func pinnedRoleNames(profiles *corelib.MaclawLLMProfiles) []string {
 	if roleAssignmentPinned(profiles.Grounder) {
 		names = append(names, maclawLLMRoleGrounder)
 	}
+	if roleAssignmentPinned(profiles.Decision) {
+		names = append(names, maclawLLMRoleDecision)
+	}
 	return names
 }
 
@@ -250,6 +257,11 @@ func overlayPendingRoles(view DesktopBotLLM, cfg corelib.AppConfig, pending []st
 			view.Roles.ComputerUse = role
 		case maclawLLMRoleGrounder:
 			view.Roles.Grounder = role
+		case maclawLLMRoleDecision:
+			// A pending decision pin has to reach the view, or the dialog
+			// shows the row as unset while the pin is still waiting
+			// (review 2026-12-13).
+			view.Roles.Decision = role
 		}
 	}
 	view.NeedsRoleSave = true
@@ -264,6 +276,10 @@ func roleAssignmentByName(profiles corelib.MaclawLLMProfiles, name string) corel
 		return profiles.ComputerUse
 	case maclawLLMRoleGrounder:
 		return profiles.Grounder
+	case maclawLLMRoleDecision:
+		// The decision is a role of its own. Reading the foreground
+		// assignment here pinned the wrong model (review 2026-12-13).
+		return profiles.Decision
 	default:
 		return profiles.Foreground
 	}
@@ -304,6 +320,8 @@ func (a *App) patchDesktopBotLLMAccount(owner string, migrated bool, clear []str
 					profiles.ComputerUse = corelib.MaclawLLMRoleAssignment{}
 				case maclawLLMRoleGrounder:
 					profiles.Grounder = corelib.MaclawLLMRoleAssignment{}
+				case maclawLLMRoleDecision:
+					profiles.Decision = corelib.MaclawLLMRoleAssignment{}
 				}
 			}
 			cfg.MaclawLLMProfiles = &profiles

@@ -76,16 +76,26 @@ func newBubaoTestApp(t *testing.T) (*App, *bubaoEventCollector) {
 	// 临时目录。
 	originalReport := bubaoReportEnabled
 	bubaoReportEnabled = func(a *App) bool { return false }
-	t.Cleanup(func() { bubaoReportEnabled = originalReport })
+	t.Cleanup(func() {
+		// 换回替身之前要等后台 goroutine 跑完：它读的就是这个变量（§19.66）。
+		bubaoBackgroundWait()
+		bubaoReportEnabled = originalReport
+	})
 	// 第二道闸：会话记忆裸 App 服务不了，让它读不到东西。
 	originalHistory := bubaoReportHistoryFunc
 	bubaoReportHistoryFunc = func(a *App, path string) []ProjectConversationHistoryItem { return nil }
-	t.Cleanup(func() { bubaoReportHistoryFunc = originalHistory })
+	t.Cleanup(func() {
+		bubaoBackgroundWait()
+		bubaoReportHistoryFunc = originalHistory
+	})
 	// 重试上限钉成默认值：单元测试不读用户真实的配置文件。要试别的上限，
 	// 用 stubBubaoRetryLimit 自己换。
 	originalLimit := bubaoRetryLimitFn
 	bubaoRetryLimitFn = func(a *App) int { return corelib.DefaultBubaoRetryLimit }
-	t.Cleanup(func() { bubaoRetryLimitFn = originalLimit })
+	t.Cleanup(func() {
+		bubaoBackgroundWait()
+		bubaoRetryLimitFn = originalLimit
+	})
 	return app, collector
 }
 
@@ -95,6 +105,8 @@ func stubBubaoImprove(t *testing.T, judge func(req bubaoImproveRequest) (bubaoIm
 	originalJudge := bubaoImproveJudgeFn
 	originalSend := bubaoImproveSendFn
 	t.Cleanup(func() {
+		// 判定 goroutine 读的就是这两个变量：换回去之前要等它跑完（§19.66）。
+		bubaoBackgroundWait()
 		bubaoImproveJudgeFn = originalJudge
 		bubaoImproveSendFn = originalSend
 	})

@@ -190,12 +190,15 @@ type BubaoProfileBriefing struct {
 var bubaoProfileState struct {
 	sync.Mutex
 	briefing *BubaoProfileBriefing
+	started  bool
+	running  bool
+	recheck  bool
 }
 
-// bubaoProfileBriefingOnce keeps the card to one per process: the main
-// window and the file companion both run the startup path, and the card is
-// made once (one model call, one file, one event).
-var bubaoProfileBriefingOnce sync.Once
+// EventUserProfileUpdated notifies frontend surfaces (such as the Welcome page)
+// that the desktop user profile or its mode changed and cached suggestions
+// should be reloaded.
+const EventUserProfileUpdated = "user-profile-updated"
 
 // bubaoProfileBriefingFile is what lands in the data directory.
 type bubaoProfileBriefingFile struct {
@@ -250,6 +253,23 @@ var bubaoProfileStockPhrases = []string{
 // Only what the profile needs: name, directory, kind, tags, artifacts and
 // when it was last touched. Archived projects are skipped — a project the
 // operator filed away is not a live interest.
+// bubaoProfileProjectsSource 是机层项目的来源。
+//
+// 单独拎出来是为了让「卡片建出来 → 结论沉淀进人层」这条链**测得到**：项目从
+// 哪来是本机索引，测试里换掉它就能造出「有项目」的样子（生产永远是
+// bubaoProfileProjects）。没有这个口子，沉淀那条路只能靠人盯代码 ——
+// 而「函数写了但没人调」正是这条链最该防的那种坏。
+//
+// **本机项目那几路都读它**：开机建卡（bubaoProfileBriefingNow）与欢迎页的
+// 卡片（ProfileTaskSuggestions）。换源只换「本机项目从哪来」这一件事，
+// 别的路照旧。
+//
+// 欢迎页那层以前没有出口子 —— 它要本机项目才出卡片，而本机项目来自项目
+// 索引（sqlite），测试里造不出来。没有这个口子，欢迎页那张卡（层 1 画像
+// 驱动 / 层 2 本机项目驱动）的文案一条都验不到：那张卡的排期句跟不跟
+// 协作节奏走，正是靠这条链定的。
+var bubaoProfileProjectsSource = bubaoProfileProjects
+
 func bubaoProfileProjects(a *App) (projects []BubaoProfileProject, truncation string) {
 	if a == nil {
 		return nil, bubaoProfileTruncationNone
@@ -1019,14 +1039,14 @@ func bubaoProfileSuggestionIsQuestion(prompt string) bool {
 // 每一条都是**一件能省下以后时间的活**：把重复的交给排期、把冷掉的交接
 // 掉、把开了没收尾的做完、把没说明的补上。规则也读画像，只是没有模型。
 func bubaoProfileSuggestionsFromRules(profile BubaoUserProfile) []BubaoProfileSuggestion {
-	return bubaoProfileSuggestionsFromRulesWith(profile, nil)
+	return bubaoProfileSuggestionsFromRulesWith(profile, bubaoProfileHumanTone{})
 }
 
-// bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层的「办事偏好」。
+// bubaoProfileSuggestionsFromRulesWith 是规则兜底，带上人层影响措辞的那两样。
 //
-// workPatterns 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
+// tone 为空时与 bubaoProfileSuggestionsFromRules 逐字一致 —— shadow /
 // off 下画像**不影响推荐**（§18.1），那时候它给的就是空的。
-func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, workPatterns []string) []BubaoProfileSuggestion {
+func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoProfileHumanTone) []BubaoProfileSuggestion {
 	class := bubaoProfileClassOf(profile)
 	if class == "" {
 		return nil
@@ -1036,7 +1056,7 @@ func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, workPatterns
 	if !ok {
 		return nil
 	}
-	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, workPatterns)}
+	return []BubaoProfileSuggestion{bubaoProfileRuleSuggestion(class, project, profile, tone)}
 }
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
@@ -1355,14 +1375,35 @@ func bubaoProfileProjectByName(haystack string, profile BubaoUserProfile) (Bubao
 // just read it without a model. Either way the operator only sees
 // suggestions that name a project of their own.
 func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile) (string, []BubaoProfileSuggestion, string, int) {
-	// 人层的「办事偏好」能改这句交待怎么说（§10.5）：偏好「先跑通」时文档类
-	// 项目也改成「跑通一次」，偏好「先写清楚」时反过来。shadow / off 下给的是
-	// 空的 —— 那时今天的建议一条都不许变（§18.1）。
-	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileWorkPatterns())
+	// 人层能改这句交待怎么说（§10.5 / §9.3 路径二）：「办事偏好」换动词
+	// （偏好「先跑通」时文档类项目也改成「跑通一次」，偏好「先写清楚」时反过来），
+	// 「协作节奏」换排期句的钟点。shadow / off 下给的是空的 —— 那时今天的建议
+	// 一条都不许变（§18.1）。
+	rules := bubaoProfileSuggestionsFromRulesWith(profile, a.bubaoProfileHumanTone())
 	// 人层对守门层的影响（on 模式才有）：雷区是硬过滤，规则兜底也不能建议
 	// 用户说过「别再碰」的那件事（§11.5）。
 	guards := a.bubaoProfileHumanGuards()
 	rules = bubaoProfileDropTabooSuggestions(rules, profile, guards.Taboos)
+	// 「沟通方式 = 简短」时，规则兜底那句依据也要短（§9.6）。
+	//
+	// 模型那条路上 Why 是模型写的，剪到 60 字；规则兜底这条路上 Why 是模板，
+	// 截断截不出短句来 —— 换一句短的才是「变短」。模型不可用、额度用尽、
+	// 模型没写出接地建议时走的就是这条路（§18.3 的降级）。
+	rules = bubaoProfileApplyBriefWhy(rules, guards.BriefWhy)
+	// shadow：把「本该改哪一条建议」记进对照日志 —— **在「有没有模型」这道
+	// 门之前**。
+	//
+	// 召回不调模型（§11.4「召回是便宜的一步」），而这条记录要回答的正是
+	// 「画像把哪一条改了」—— 与有没有模型无关。
+	//
+	// 以前这道记录挂在候选池那条路上，而那条路的前一站是「布宝的模型配置
+	// 能不能解析出来」：没配模型时直接回退规则兜底，候选池不计算，记录也
+	// 就没有 —— **没配 LLM 的机器上这条对照记录永远出不来**（切 on 判据 1
+	// 的三种 kind 少了一种，§19.79）。
+	if user.ResolveProfileMode() == user.ProfileModeShadow {
+		facts := a.bubaoProfileHumanFacts()
+		a.bubaoProfileRecordShadowSuggestion(bubaoProfileRecallCandidates(profile, facts))
+	}
 	cfg, ok := a.bubaoReplyLLMConfig("")
 	if !ok {
 		return bubaoProfileGreeting(profile), rules, "rules", 0
@@ -1403,16 +1444,25 @@ func (a *App) bubaoProfileSuggest(ctx context.Context, profile BubaoUserProfile)
 // 让「只留赢的那一类」逐字沿用旧逻辑（今天的行为一条不变，§11.9）。
 // 拿召回顺序当 order 不行：那是五类的固定优先级，第一条未必是赢的那一类。
 func (a *App) bubaoProfileCandidatePool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile) ([]bubaoProfileCandidate, []string, int) {
-	facts := a.bubaoProfileHumanFacts()
-	pool := bubaoProfileRecallCandidates(profile, facts)
-	if !user.ProfileModeInjects() {
-		if user.ResolveProfileMode() == user.ProfileModeShadow {
-			// off：画像**完全不参与**（§18.6）—— 一条对照记录都不写。
-			// 写了就等于「画像还在跑」，跟开关的意思相反。
-			a.bubaoProfileRecordShadowSuggestion(pool)
-		}
+	// 总开关**先**判（§18.1）：off 模式下画像**完全不参与** —— 连画像存储
+	// 都不该开。
+	//
+	// 以前这里是先读画像再判开关：读画像会打开画像的 SQLite 存储（建表、
+	// 补列、导旧档案），而这条路是**开机建 M8 卡**时走的 —— off 模式下
+	// 只要启动一次程序，`user_model.db` 就凭空出现在用户的数据目录里。
+	// 开库这件事本身就是「画像在参与」。
+	mode := user.ResolveProfileMode()
+	if mode != user.ProfileModeOn {
+		// off 与 shadow 下画像**不进推荐** —— 今天的建议一条不变（§18.1）。
+		//
+		// shadow 的对照记录**不在这里记**，记在调用方（`bubaoProfileSuggest`）：
+		// 那一站才是「有没有模型」的门 —— 模型没配时这条路根本走不到这里，
+		// 记账就永远记不上（§19.79）。off 一条都不写 —— 写了就等于「画像
+		// 还在跑」，跟开关的意思相反。
 		return nil, nil, 0
 	}
+	facts := a.bubaoProfileHumanFacts()
+	pool := bubaoProfileRecallCandidates(profile, facts)
 	if len(pool) < 2 {
 		return pool, nil, 0
 	}
@@ -1455,15 +1505,18 @@ func (a *App) bubaoProfileFactsDigest() string {
 	return hex.EncodeToString(sum[:8])
 }
 
-// bubaoProfileWorkPatterns 是人层「办事偏好」的取值（on 模式才有）。
+// bubaoProfileHumanTone 是人层影响 M8 **措辞**的那两样（on 模式才有）。
+//
+// 办事偏好换动词（§10.5）、协作节奏换钟点（§9.3 路径二）。两样都只改措辞，
+// 不改「推荐什么活」—— 守门一条都不放松（§9.3 路径二那句「要克制」）。
 //
 // shadow / off 下画像**不影响推荐**（§18.1）—— 那时今天的建议一条都不许变，
 // 所以那时候给的是空的：文案照旧。
-func (a *App) bubaoProfileWorkPatterns() []string {
+func (a *App) bubaoProfileHumanTone() bubaoProfileHumanTone {
 	if a == nil || !user.ProfileModeInjects() {
-		return nil
+		return bubaoProfileHumanTone{}
 	}
-	return a.bubaoProfileHumanFacts().WorkPatterns
+	return a.bubaoProfileHumanFacts().tone()
 }
 
 // bubaoProfileHumanGuards 是人层画像对**守门层**的影响。
@@ -1485,14 +1538,101 @@ func (a *App) bubaoProfileHumanGuards() bubaoProfileHumanGuards {
 	return guards
 }
 
-// bubaoProfileWantsBriefWhy 说画像是不是要求「说得短一点」。
+// bubaoProfileBriefWhyMarkers 是「说得短一点」的几种说法。
 //
-// 只认明确要短的那几种说法。画像说「详细一点」「展开讲」时反过来 —— 认错
-// 了就把 Why 剪短，而用户要的是详细（§9.6）。
+// 画像里的取值**不只**是关键词表写下的那五个：§2.5 的主力路是 LLM 批量
+// 抽取，写进来的是一句自由文本（「回答要简短一些」「说话简短点」）——
+// 逐字相等只认得下关键词表那几句，模型抽成别的样子就当用户没说过。
+// 所以这里认**包含**，跟同仓里「办事偏好」那两个消费端
+// （bubaoProfilePrefersRunFirst）用同一把尺子。
+var bubaoProfileBriefWhyMarkers = []string{
+	"简短", "简洁", "精简", "简单", "结论先行", "先给结论", "少说", "短一点",
+}
+
+// bubaoProfileBriefWhyPhrases 是「说得短一点」的整句说法。
+//
+// 这些句子里那个否定词否定的是「啰嗦」而不是「简短」——「不要啰嗦」要的
+// 就是短，所以它们不走下面那套否定判定。
+var bubaoProfileBriefWhyPhrases = []string{
+	"不要啰嗦", "别啰嗦", "不啰嗦", "少啰嗦", "太啰嗦",
+}
+
+// bubaoProfileBriefWhyDetailMarkers 是「要详细」的说法。
+//
+// 认错方向比认错方向更糟：用户要的是详细，画像却把 Why 剪短了（§9.6）。
+var bubaoProfileBriefWhyDetailMarkers = []string{
+	"详细", "展开", "完整", "充分", "长一点", "长一些", "篇幅", "多写", "多讲", "多说", "写全",
+}
+
+// bubaoProfileBriefWhyNegations 是「不要」的那几种词。
+//
+// 「不要简短」里那个「简短」前面紧挨着「不要」—— 那不是「要短」，是
+// 「不要短」。反过来「别写太详细」里的「详细」也是被否掉的。
+var bubaoProfileBriefWhyNegations = []string{
+	"不要", "不用", "不必", "不需要", "不想", "不太", "别", "不", "没", "无",
+}
+
+// bubaoProfileWantsBriefWhy 说画像是不是要求「说得短一点」。
 func bubaoProfileWantsBriefWhy(values []string) bool {
 	for _, value := range values {
-		switch strings.TrimSpace(value) {
-		case "简短", "简洁", "先给结论", "结论先行", "少说点":
+		if bubaoProfileValueWantsBrief(value) {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileValueWantsBrief 说这一句取值是不是「要短一点」。
+//
+// 三个方向都得认：
+//   - 「回答要简短一些」→ 要短（LLM 抽出来的自由文本）；
+//   - 「详细一点」「展开讲」→ 要详细，**不能**剪短；
+//   - 「不要太简短」→ 短的那个词本身被否掉了 → 不要短。
+func bubaoProfileValueWantsBrief(value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if bubaoProfileValueWantsMarker(value, bubaoProfileBriefWhyPhrases) {
+		return true
+	}
+	if bubaoProfileValueWantsMarker(value, bubaoProfileBriefWhyDetailMarkers) {
+		return false
+	}
+	return bubaoProfileValueWantsMarker(value, bubaoProfileBriefWhyMarkers)
+}
+
+// bubaoProfileValueWantsMarker 说这行字里有没有那个词，而那个词**没有被否定**。
+func bubaoProfileValueWantsMarker(value string, markers []string) bool {
+	for _, marker := range markers {
+		rest := value
+		for {
+			index := strings.Index(rest, marker)
+			if index < 0 {
+				break
+			}
+			if !bubaoProfileValueNegatedPrefix(rest[:index]) {
+				return true
+			}
+			rest = rest[index+len(marker):]
+		}
+	}
+	return false
+}
+
+// bubaoProfileValueNegatedPrefix 说这个词前面那几个字里有没有否定词。
+//
+// 看的是**紧挨着的那几个字**，不是整句：「先给结论，别写太详细」里
+// 「详细」前面挨着「别」→ 那不是要详细，是别写详细；「回答要简短一些」
+// 前面那两个字里没有否定词 → 就是要短。
+func bubaoProfileValueNegatedPrefix(prefix string) bool {
+	runes := []rune(strings.TrimSpace(prefix))
+	if len(runes) > 6 {
+		runes = runes[len(runes)-6:]
+	}
+	window := string(runes)
+	for _, word := range bubaoProfileBriefWhyNegations {
+		if strings.Contains(window, word) {
 			return true
 		}
 	}
@@ -1672,11 +1812,16 @@ func (a *App) saveBubaoProfileBriefingFile(file *bubaoProfileBriefingFile) error
 // answer every time they open the workbench.
 func (a *App) BubaoProfileBriefing() (BubaoProfileBriefing, error) {
 	bubaoProfileState.Lock()
-	defer bubaoProfileState.Unlock()
-	if bubaoProfileState.briefing == nil {
+	briefing := bubaoProfileState.briefing
+	needStart := briefing == nil && !bubaoProfileState.started && !bubaoProfileState.running
+	bubaoProfileState.Unlock()
+	if briefing == nil {
+		if needStart && a != nil && a.ctx != nil {
+			a.refreshBubaoProfileBriefingAsync()
+		}
 		return BubaoProfileBriefing{}, nil
 	}
-	return *bubaoProfileState.briefing, nil
+	return *briefing, nil
 }
 
 // startBubaoProfileBriefing makes the card at startup and posts it.
@@ -1691,36 +1836,139 @@ func (a *App) startBubaoProfileBriefing() {
 	}
 	// finishDomReady 会为文件伴随窗口再跑一遍（file_companion_process.go）：
 	// 没有这道门就会起两个 goroutine 做同一张卡 —— 两次模型调用、两份
-	// 落盘、事件还发两遍。
-	bubaoProfileBriefingOnce.Do(func() {
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("[bubao] profile briefing panicked: %v", r)
-				}
-			}()
-			time.Sleep(bubaoProfileStartDelay)
-			briefing, err := a.bubaoProfileBriefingNow()
-			if err != nil {
-				log.Printf("[bubao] profile briefing: %v", err)
-				return
+	// 落盘、事件还发两遍。使用可复位的 started 状态而非 sync.Once，以便切换
+	// 数据目录或画像更新后能正常重新生成卡片。
+	bubaoProfileState.Lock()
+	if bubaoProfileState.started {
+		bubaoProfileState.Unlock()
+		return
+	}
+	bubaoProfileState.started = true
+	bubaoProfileState.running = true
+	bubaoProfileState.Unlock()
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[bubao] profile briefing panicked: %v", r)
 			}
-			if briefing == nil {
-				// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
-				time.Sleep(bubaoProfileRetryDelay)
-				retry, retryErr := a.bubaoProfileBriefingNow()
-				if retryErr != nil {
-					log.Printf("[bubao] profile briefing retry: %v", retryErr)
-					return
-				}
-				briefing = retry
-			}
-			if briefing == nil || len(briefing.Suggestions) == 0 {
-				return
-			}
-			a.emitEvent(EventBubaoProfileBriefing, briefing)
+			a.finishBubaoProfileBriefingRun()
 		}()
+		time.Sleep(bubaoProfileStartDelay)
+		briefing, err := a.bubaoProfileBriefingNow()
+		if err != nil {
+			log.Printf("[bubao] profile briefing: %v", err)
+			return
+		}
+		if briefing == nil {
+			// 没有项目就是没有画像 —— 但也可能只是索引还没加载好。
+			time.Sleep(bubaoProfileRetryDelay)
+			retry, retryErr := a.bubaoProfileBriefingNow()
+			if retryErr != nil {
+				log.Printf("[bubao] profile briefing retry: %v", retryErr)
+				return
+			}
+			briefing = retry
+		}
+		if briefing == nil || len(briefing.Suggestions) == 0 {
+			return
+		}
+		a.emitEvent(EventBubaoProfileBriefing, briefing)
+	}()
+}
+
+// resetBubaoProfileBriefingState resets cached briefing state on data-dir
+// switches so the new data directory can build its own startup briefing card.
+// Must not directly reference bubaoProfileBriefingNow (which references
+// package-level bubaoProfileProjectsSource) because this runs from LoadConfig's
+// data-dir reset path and would create a Go package init cycle.
+func (a *App) resetBubaoProfileBriefingState() {
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = nil
+	bubaoProfileState.started = false
+	bubaoProfileState.recheck = false
+	bubaoProfileState.Unlock()
+}
+
+// refreshBubaoProfileBriefingAsync re-evaluates the briefing card in the
+// background when the user profile changes (Hub pull, mode toggle, settings
+// edit, feedback, or data-dir switch). Coalesces overlapping triggers so at
+// most one refresh runs at a time, and bubaoProfileDecideRefresh ensures a
+// zero-LLM-call cache hit whenever the digest and day have not changed.
+func (a *App) refreshBubaoProfileBriefingAsync() {
+	if a == nil {
+		return
+	}
+	if a.ctx == nil {
+		// Invalidate any cached briefing even when the runtime context is not
+		// yet bound (early startup / headless tests) so the next read rebuilds.
+		a.resetBubaoProfileBriefingState()
+		return
+	}
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = nil
+	if bubaoProfileState.running {
+		bubaoProfileState.recheck = true
+		bubaoProfileState.Unlock()
+		return
+	}
+	bubaoProfileState.started = true
+	bubaoProfileState.running = true
+	bubaoProfileState.recheck = false
+	bubaoProfileState.Unlock()
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[bubao] profile briefing refresh panicked: %v", r)
+			}
+			a.finishBubaoProfileBriefingRun()
+		}()
+		briefing, err := a.bubaoProfileBriefingNow()
+		if err != nil {
+			log.Printf("[bubao] profile briefing refresh: %v", err)
+			return
+		}
+		if briefing == nil || len(briefing.Suggestions) == 0 {
+			return
+		}
+		a.emitEvent(EventBubaoProfileBriefing, briefing)
+	}()
+}
+
+func (a *App) finishBubaoProfileBriefingRun() {
+	bubaoProfileState.Lock()
+	recheck := bubaoProfileState.recheck
+	bubaoProfileState.running = false
+	bubaoProfileState.recheck = false
+	bubaoProfileState.Unlock()
+	if recheck && a != nil && a.ctx != nil {
+		a.refreshBubaoProfileBriefingAsync()
+	}
+}
+
+// bubaoProfileRefreshFn is wired in init() to avoid a Go package-variable
+// initialization cycle between bubaoProfileProjectsSource and LoadConfig/Sync.
+var bubaoProfileRefreshFn func(*App)
+
+func init() {
+	bubaoProfileRefreshFn = func(a *App) {
+		a.refreshBubaoProfileBriefingAsync()
+	}
+}
+
+// notifyProfileConsumersChanged tells downstream UI surfaces and Bubao's
+// cached briefing card that the desktop profile or its mode has changed.
+func (a *App) notifyProfileConsumersChanged() {
+	if a == nil {
+		return
+	}
+	a.emitEvent(EventUserProfileUpdated, map[string]any{
+		"mode": user.ResolveProfileMode(),
 	})
+	if bubaoProfileRefreshFn != nil {
+		bubaoProfileRefreshFn(a)
+	}
 }
 
 // bubaoProfileBriefingNow reads the profile and makes the card.
@@ -1730,7 +1978,7 @@ func (a *App) startBubaoProfileBriefing() {
 // cost three model calls and does not change the advice under the operator's
 // feet.
 func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
-	projects, truncation := bubaoProfileProjects(a)
+	projects, truncation := bubaoProfileProjectsSource(a)
 	if len(projects) == 0 {
 		return nil, nil
 	}
@@ -1745,6 +1993,16 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	if file, err := a.loadBubaoProfileBriefingFile(); err == nil {
 		existing = file
 	}
+	profile := bubaoProfileFinish(projects, truncation)
+	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
+	//
+	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
+	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
+	//
+	// **放在复用判断之前**：卡被复用（当天第二次打开程序）时这张卡是现成的，
+	// 原来那条提前返回把沉淀一起带走了 —— 「M8 算出的结论沉淀进人层」就只
+	// 在**重做新卡**那天成立，其余时间这一层画像一直是空的。
+	a.bubaoProfileSedimentHumanLayer(profile)
 	decision := bubaoProfileDecideRefresh(existing, key, digest)
 	if decision.Reuse || decision.KeepExisting {
 		if existing == nil {
@@ -1769,7 +2027,12 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		bubaoProfileState.Unlock()
 		return &briefing, nil
 	}
-	profile := bubaoProfileFinish(projects, truncation)
+	// 人层渲染成「卡」（§9.3 路径三）：人层维度是唯一真相源 —— 卡上的习惯
+	// 从人层渲染，机层特有的内容仍然现算（§9.4）。
+	//
+	// 放在沉淀**之后**：这一轮刚沉淀上去的结论，这一轮就该上卡（不然要等到
+	// 下一次开程序才看见）。
+	a.bubaoProfileApplyHumanCard(&profile)
 	ctx, cancel := context.WithTimeout(context.Background(), bubaoProfileTimeout)
 	defer cancel()
 	greeting, suggestions, source, rankingCalls := a.bubaoProfileSuggest(ctx, profile)

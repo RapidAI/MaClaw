@@ -2,6 +2,7 @@ package embedding
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"log"
 	"math"
@@ -17,6 +18,63 @@ import (
 // GPU error permanently falls back to the CPU for this embedder.
 
 const qwen3MetalSelfCheckMinCos = 0.9999
+
+// packMetalQ8 lays concatenated Q8_0 matrices out as int8 qs [K][N] and f32
+// scales [N][K/32]. Four consecutive columns at one k are adjacent, which is
+// what the Metal matmul loads with a char4. qa/sa are the free tails of the
+// arena; the returned counts are the bytes and floats consumed.
+func packMetalQ8(qa []byte, sa []float32, ts ...*tensor.Q8Tensor) (qBytes, sFloats int, err error) {
+	if len(ts) == 0 || ts[0] == nil {
+		return 0, 0, fmt.Errorf("metal: no weights")
+	}
+	K := ts[0].Cols
+	totalN := 0
+	for _, t := range ts {
+		if t == nil || t.Cols != K || K%32 != 0 || len(t.Data) < t.Rows*t.Cols/32*34 {
+			return 0, 0, fmt.Errorf("metal: bad weight shape")
+		}
+		totalN += t.Rows
+	}
+	nb := K / 32
+	if len(qa) < totalN*K || len(sa) < totalN*nb {
+		return 0, 0, fmt.Errorf("metal: short weight buffer")
+	}
+	n := 0
+	for _, t := range ts {
+		tNB := t.Cols / 32
+		for r := 0; r < t.Rows; r++ {
+			for b := 0; b < tNB; b++ {
+				blk := t.Data[(r*tNB+b)*34 : (r*tNB+b+1)*34]
+				sa[n*nb+b] = f16ToF32(binary.LittleEndian.Uint16(blk))
+				for k := 0; k < 32; k++ {
+					qa[(b*32+k)*totalN+n] = blk[2+k]
+				}
+			}
+			n++
+		}
+	}
+	return totalN * K, totalN * nb, nil
+}
+
+func f16ToF32(h uint16) float32 {
+	sign := uint32(h>>15) << 31
+	exp := uint32(h>>10) & 0x1f
+	man := uint32(h) & 0x3ff
+	switch {
+	case exp == 0:
+		if man == 0 {
+			return math.Float32frombits(sign)
+		}
+		f := float32(man) / 1024 / 16384 // subnormal: man × 2^-24
+		if sign != 0 {
+			return -f
+		}
+		return f
+	case exp == 31:
+		return math.Float32frombits(sign | 0x7f800000 | man<<13)
+	}
+	return math.Float32frombits(sign | (exp+112)<<23 | man<<13)
+}
 
 // metalSelfCheck runs the Metal backend over several probe texts, packed into
 // one forward, and requires every vector to match the CPU path. It returns the
@@ -91,7 +149,14 @@ func (q *Qwen3Embedder) initGPU() bool {
 		q.setGPUReason("hardware acceleration off")
 		return false
 	}
+	f16 := os.Getenv("MACLAW_QWEN3_METAL_F16") == "1"
 	g, err := newQwen3GPU(q)
+	if err != nil && f16 {
+		// A half kernel that fails to compile must not take Metal down with it.
+		log.Printf("qwen3: Metal f16 compile failed (%v); using float32", err)
+		g, err = newQwen3GPUFloat(q)
+		f16 = false
+	}
 	if err != nil {
 		q.setGPUReason(err.Error())
 		return false
@@ -101,8 +166,19 @@ func (q *Qwen3Embedder) initGPU() bool {
 	// just one) because the GPU packs its sequences, so a broken segment or mask
 	// can corrupt some inputs while leaving others correct; the run also
 	// exercises several sequence lengths.
-	if err := q.metalSelfCheck(g); err != nil {
+	err = q.metalSelfCheck(g)
+	if err != nil && f16 {
 		g.release()
+		log.Printf("qwen3: Metal f16 self-check failed (%v); using float32", err)
+		g, err = newQwen3GPUFloat(q)
+		if err == nil {
+			err = q.metalSelfCheck(g)
+		}
+	}
+	if err != nil {
+		if g != nil {
+			g.release()
+		}
 		q.setGPUReason("self-check: " + err.Error())
 		log.Printf("qwen3: Metal disabled — %s", q.GPUReason())
 		return false
