@@ -5794,6 +5794,10 @@ export function ListDesktopNodes() {
   return window['go']['main']['App']['ListDesktopNodes']();
 }
 
+export function ListBotRuntimeNodes() {
+  return window['go']['main']['App']['ListBotRuntimeNodes']();
+}
+
 export function ListLocalDesktopJobs() {
   return window['go']['main']['App']['ListLocalDesktopJobs']();
 }
