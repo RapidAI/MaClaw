@@ -9788,3 +9788,44 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `[bot-intake]` 日志（`/var/lib/maclaw/srv/logs/maclaw_srv.log`）——没有
   就证明判定没在这台机器上跑；③ `GET /api/v1/bots/desktop-node` 返回空 →
   节点没归属到本账号；④ 最后才看模型/key。
+
+## Computer Use：脚本批处理、窗口指名、驱动租约、每应用同意 (guiapp + corelib, 2026-12-15)
+
+- `computer_script`（`guiapp/tools_computer_script.go` + `corelib/computeruse/script.go`）
+  是 DeepSeek Harness `cua_run_code` 的对应物：一行一个动作，一次调用跑完一串。它
+  **复用单动作工具的处理器**（`cuHandleClick` 等），所以 pause/stop、目标应用、安全
+  窗口、结账与密码交接、步数预算一条不少。动作集封闭（`computeruse.ScriptVerbs`），
+  只有 `key` 收裸参数（`key enter`），其余必须写成 `key=value`。
+- **脚本期间不逐动作截屏**：开关在**会话**上（`Session.SetRefreshSuppressed`），
+  `cuFinishAction` 在本会话的开关打开时只返回前缀。逐动作截屏会为每一行付一次截图 +
+  OCR；脚本只在最后取一张。开关是会话级的：脚本只影响自己那个标签页，另一个标签页的
+  crop 照旧。
+- 脚本的成功/失败判定顺序：处理器返回文本的前缀（`computer_x blocked/failed/:`）优先，
+  其次是会话审计里该动作的 `ActionRecord.OK`。文本优先，因为它带的是给人看的那句话。
+- `computer_windows`（`guiapp/tools_computer_windows.go` +
+  `corelib/accessibility/windows_list.go`）列出顶层窗口并给出稳定 id，
+  `computer_focus id=` 按 id 前置窗口，不再靠标题子串猜。Windows 复用
+  `listAppFrames`（EnumWindows），其它平台只有前台窗口。
+- **驱动租约**（`guiapp/computer_use_lease.go` + `corelib/computeruse/lease.go`）：一台
+  机器同时只允许一个电脑操作驱动。租约是文件（`<base>/computer-use/lease.json`），
+  跨进程生效；持有者进程死了就把租约让出去，不把电脑锁死。**测试不拿租约**
+  （`testing.Testing()`），否则测试进程会和正在运行的 app 抢同一个租约文件、每次
+  Computer Use 调用都被拒。租约门挂在 `cuGuardDisabled` 上，`computer_playbook` 只读、
+  放行。
+- **每应用同意**（`guiapp/computer_use_consent.go` + `corelib/computeruse/consent.go`）：
+  `computer_use_require_app_approval` 打开后，动一个没批准过的应用会被拒，错误里写明
+  让人去设置里批准。**同意名单与目标应用白名单是两道门，都要过**：白名单说「只准动这些
+  应用」，同意名单说「这个应用我同意过」，白名单不能替同意名单签字。窗口标题读不出来
+  时**失败关闭**（连应用名都读不到，就没人批准过它）。应用键取窗口标题用 " - " 分开的
+  **每一段**（`AppKeysFromTitle`）："Inbox - Gmail - Chrome" 的键是 inbox / gmail /
+  chrome，三段都在候选里，批准 chrome 才管得住浏览器窗口。
+- **租约要还回去**：`releaseComputerUseLease()` 在 `a.shutdown` 里调用，退出时把
+  桌面交出去；当前持有者显示在 `GetComputerUseStatus` 的 `lease_holder`。
+- 脚本里每一步的成败**先看会话审计**（`ActionRecord.OK`），审计没记录的动作（wait）
+  才看措辞。所以成功文案不能写成 "computer_x: ..."——那个前缀现在只表示失败，
+  `computer_wait` 的成功文案因此改成了 "waited 10ms"。
+- 新的工具名进了四处名单，改一处就要改四处：`corelib/computeruse/intent.go` 的
+  `ToolNames`（路由器据此判定 fail-closed）、`corelib/intent/definitions.go`、
+  `corelib/intent/tool_affinity.go`（两份定义必须一致，有等价性测试）、
+  `corelib/longhorizon/tools.go` 的 `GUIExecutorTools`。
+- 设计说明与 DeepSeek Harness v0.3.0-rc.2 的逐条对照：`docs/computer-use-dsh-rc2.md`。

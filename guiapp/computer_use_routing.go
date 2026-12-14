@@ -927,12 +927,14 @@ func bindComputerUseApp(app *App) {
 	computerUseEnabledFn = func() bool {
 		return app.GetComputerUseEnabled()
 	}
-	computerUseTargetAppsFn = func() ([]string, bool) {
+	// One config read feeds both policy lists. The individual hooks
+	// stay as test seams; production uses the combined one.
+	computerUsePolicyConfigFn = func() ([]string, []string, bool, bool) {
 		cfg, err := app.LoadConfig()
 		if err != nil {
-			return nil, false
+			return nil, nil, false, false
 		}
-		return cfg.ComputerUseTargetApps, true
+		return cfg.ComputerUseTargetApps, cfg.ComputerUseApprovedApps, cfg.ComputerUseRequireAppApproval, true
 	}
 	computerUseVisionFn = func() bool {
 		cfg, err := app.ResolveMaclawLLMRole(maclawLLMRoleComputerUse)

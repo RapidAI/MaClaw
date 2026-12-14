@@ -19,6 +19,8 @@ var ToolNames = []string{
 	"computer_wait",
 	"computer_focus",
 	"computer_find",
+	"computer_script",
+	"computer_windows",
 	"computer_done",
 	"computer_playbook",
 }
