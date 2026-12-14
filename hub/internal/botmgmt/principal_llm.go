@@ -411,6 +411,14 @@ func principalLLMStamp(override *ownerLLMOverride) string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+// ownerFlatRouteVersion names the flat-route derivation.
+//
+// The stamp decides whether a MaClawSrv needs the owner's model config
+// again. A change in the derivation has to move the stamp: a srv that keeps
+// the route it has would keep running the official service for an owner who
+// chose their own model.
+const ownerFlatRouteVersion = "flat-v2"
+
 // ownerLLMStamp names the whole config written for one owner: the tenant
 // provider list plus that owner's role choice. Either half moving makes a
 // rewrite happen, which is how leaving custom roles restores the service,
@@ -421,5 +429,5 @@ func ownerLLMStamp(settings llmSettings, choice ownerBotLLM) string {
 	if base == "" && own == "" {
 		return ""
 	}
-	return base + "/" + own
+	return ownerFlatRouteVersion + "/" + base + "/" + own
 }

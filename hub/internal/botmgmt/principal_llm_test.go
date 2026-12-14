@@ -157,16 +157,18 @@ func TestOwnerLLMOverrideRoundTripRestoresSystemFreeDefault(t *testing.T) {
 		t.Fatalf("view after custom = %#v", view)
 	}
 	applied := recorder.last(t)
-	// The service route stays the current provider. The owner's provider is a
-	// role pin, so an unset role still follows the service.
-	if applied["maclaw_llm_url"] != ownerLLMTestEndpoint ||
-		applied["maclaw_llm_key"] != "viewer-token-1" ||
-		applied["maclaw_llm_model"] != botLLMModel ||
-		applied["maclaw_llm_current_provider"] != botLLMProviderName {
-		t.Fatalf("service route = %#v", applied)
+	// The flat route is the owner's own model. Every path that does not
+	// resolve a role reads it, and the official service must not be part of
+	// an owner whose models are all third-party. A role left unset still
+	// follows the service.
+	if applied["maclaw_llm_url"] != "https://api.mine.example/v1" ||
+		applied["maclaw_llm_key"] != "sk-mine-secret" ||
+		applied["maclaw_llm_model"] != "mine-large" ||
+		applied["maclaw_llm_current_provider"] != "MyProv" {
+		t.Fatalf("owner route = %#v", applied)
 	}
-	if _, ok := applied["maclaw_llm_protocol"]; ok {
-		t.Fatalf("service route kept a custom protocol: %#v", applied["maclaw_llm_protocol"])
+	if applied["maclaw_llm_protocol"] != "openai" {
+		t.Fatalf("owner route protocol = %#v", applied["maclaw_llm_protocol"])
 	}
 	// The provider has to exist by name in the same array, otherwise
 	// current_provider dangles and MaClawSrv refuses the instance.
@@ -249,8 +251,11 @@ func TestOwnerLLMOverrideRestoresAdministratorDefault(t *testing.T) {
 	}
 	custom := recorder.last(t)
 	assertSameRolePin(t, custom, "foreground", "MyProv", "mine-large")
-	if custom["maclaw_llm_current_provider"] != "Admin Pick" {
-		t.Fatalf("unset rows should keep the administrator route = %#v", custom["maclaw_llm_current_provider"])
+	// The flat route follows the owner's own model: the paths that do not
+	// resolve a role must not run on the administrator's provider while the
+	// owner chose one of their own.
+	if custom["maclaw_llm_current_provider"] != "MyProv" || custom["maclaw_llm_key"] != "sk-mine-secret" {
+		t.Fatalf("owner route = %#v", custom)
 	}
 
 	if _, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", PrincipalLLMInput{Mode: "default"}); err != nil {
@@ -379,8 +384,10 @@ func TestOwnerLLMCustomNameMayMatchTenantProvider(t *testing.T) {
 	if pinID := corelib.MaclawLLMLegacyProviderID(wire); pinID == corelib.MaclawLLMLegacyProviderID("Admin Pick") || pinID == "lp_admin0000000001" {
 		t.Fatalf("owner pin still names the tenant provider: %s", pinID)
 	}
-	if pushed["maclaw_llm_current_provider"] != "Admin Pick" || pushed["maclaw_llm_key"] != "sk-ant-admin" {
-		t.Fatalf("service route changed = %#v", pushed)
+	// The flat route runs on the owner's own row, under the name it was
+	// written with, so the credential is the owner's and not the tenant's.
+	if pushed["maclaw_llm_current_provider"] != wire || pushed["maclaw_llm_key"] != "sk-mine" {
+		t.Fatalf("owner route = %#v", pushed)
 	}
 	resolved := resolvePushedRole(t, pushed, "foreground")
 	if resolved.Key != "sk-mine" || resolved.Model != "mine-flash" || resolved.URL != "https://api.mine.example/v1" {
@@ -711,7 +718,7 @@ func TestSavePrincipalLLMRolesAreTheOnlySrvSource(t *testing.T) {
 		t.Fatalf("view = %#v", view)
 	}
 	pushed := recorder.last(t)
-	if pushed["maclaw_bot_llm_mode"] != "custom" || pushed["maclaw_llm_current_provider"] != "Admin Pick" {
+	if pushed["maclaw_bot_llm_mode"] != "custom" || pushed["maclaw_llm_current_provider"] != "MyProv" {
 		t.Fatalf("flat custom config = %#v", pushed)
 	}
 	if _, ok := pushed["maclaw_hub_bot_roles"]; !ok {

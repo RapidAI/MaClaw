@@ -446,7 +446,16 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 		written = choiceForPush(choice, providers)
 		providers = appendCustomRoleProviders(providers, written)
 	}
-	applyServiceBotLLMFlat(current.AppConfig, settings, endpoint, viewerToken)
+	// The flat route is the one every path that does not resolve a role
+	// reads. An owner who chose their own model for the foreground role must
+	// not have those paths run on the MaClaw official service: their
+	// configuration says the official service is not part of the deal. Every
+	// other owner keeps the service route.
+	if ownerFlatRouteFollowsOwnProvider(written) {
+		applyCustomFlat(current.AppConfig, written, endpoint, viewerToken)
+	} else {
+		applyServiceBotLLMFlat(current.AppConfig, settings, endpoint, viewerToken)
+	}
 	current.AppConfig["maclaw_llm_providers"] = providers
 	if choice.Mode == corelib.MaclawGoLLMModeCustom {
 		current.AppConfig["maclaw_llm_profiles"] = customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], written)

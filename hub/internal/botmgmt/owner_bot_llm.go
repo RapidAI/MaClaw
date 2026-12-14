@@ -864,6 +864,26 @@ func applyServiceBotLLMFlat(app map[string]any, settings llmSettings, endpoint, 
 	app["maclaw_llm_current_provider"] = botLLMProviderName
 }
 
+// ownerFlatRouteFollowsOwnProvider reports whether the flat route has to
+// run on the owner's own provider.
+//
+// The flat route is the one every path that does not resolve a role reads:
+// the assistant turn, the intent tree, the reply rewrite. An owner who chose
+// their own model for the foreground role must not have those paths run on
+// the MaClaw official service: their configuration says the official service
+// is not part of the deal. A role left unset follows the service, so the
+// service route stays in place for them.
+func ownerFlatRouteFollowsOwnProvider(choice ownerBotLLM) bool {
+	if !strings.EqualFold(strings.TrimSpace(choice.Mode), corelib.MaclawGoLLMModeCustom) {
+		return false
+	}
+	fg := choice.Foreground
+	if fg == nil || fg.Official {
+		return false
+	}
+	return strings.TrimSpace(fg.URL) != "" && strings.TrimSpace(fg.Key) != "" && strings.TrimSpace(fg.Model) != ""
+}
+
 func applyCustomFlat(app map[string]any, choice ownerBotLLM, endpoint, viewerToken string) {
 	fg := choice.Foreground
 	if fg == nil || fg.Official {
