@@ -138,6 +138,14 @@ func (s *Service) ownerLLMConfig(ctx context.Context, rec record, principal owne
 	defer cancel()
 	cfg, secret, err := s.readOwnerLLMConfig(readCtx, rec, principal)
 	if err != nil {
+		if ok && len(entry.cfg.MaclawLLMProviders) > 0 {
+			// The srv could not answer this time. The last known
+			// configuration still says which model runs, and a srv that
+			// is briefly offline must not send the Hub back to the
+			// official route.
+			log.Printf("[owner-llm-route] serving the last known owner configuration for %s: %v", principal.UserID, err)
+			return entry.cfg, entry.secret, nil
+		}
 		return corelib.AppConfig{}, false, err
 	}
 	ownerLLMConfigMu.Lock()
