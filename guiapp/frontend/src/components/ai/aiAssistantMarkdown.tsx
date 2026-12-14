@@ -307,7 +307,7 @@ function renderCodeBlockText(text: string, t: Theme): React.ReactNode[] {
     return parts;
 }
 // One compiled pattern for every chat line. Recursion saves and restores lastIndex.
-const inlineMarkdownRestoredPattern = /(`[^`]*[A-Za-z]:\\[^`]+`)|(`[^`]*(?:~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^`]+`)|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^\s*][^*]*?\*)|(\[[^\]]+\]\([^)]+\))|([A-Za-z]:\\[^\n\r*?"<>|,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\\)(?=[`'"\u2018\u2019\u201c\u201d\s,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\]]|$)|([A-Za-z]:\\[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|([A-Za-z]:\\[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\\])(?=[\s,;:!?\u3000-\u303f\u4e00-\u9fff\uff00-\uffef`'"\u2018\u2019\u201c\u201d()\[\]]|$)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[\w/.\-\\]+)|(https?:\/\/[^\s<>\[\]"'，。；：！？、）】》」』]+)/g;
+const inlineMarkdownRestoredPattern = /(`[^`]*[A-Za-z]:\\[^`]+`)|(`[^`]*(?:~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^`]+`)|(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^\s*][^*]*?\*)|(\[[^\]]+\]\([^)]+\))|([A-Za-z]:\\[^\n\r*?"<>|,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\\)(?=[`'"\u2018\u2019\u201c\u201d\s,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\]]|$)|([A-Za-z]:\\[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|([A-Za-z]:\\[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\\])(?=[\s,;:!?\u3000-\u303f\u4e00-\u9fff\uff00-\uffef`'"\u2018\u2019\u201c\u201d()\[\]]|$)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[\w/.\-\\]+)|(https?:\/\/[^\s<>\[\]"'，。；：！？、）】》」』]+)|(\\`[^`\s]*?\\`)|(\\`)/g;
 
 function renderLinkLabel(label: string, href: string, t: Theme, quietCode: boolean, keyRef: { n: number }): React.ReactNode {
     const shown = visibleMarkdownLinkLabel(label, href);
@@ -335,6 +335,10 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
     // 2. Generic backtick inline code
     // 3. Bold, italic, links
     // 4. Bare file paths
+    // 5. Escaped backticks (groups 15-16). The model sometimes leaves the
+    //    escape of a code span in its text. An escaped pair is one code span
+    //    and a lone escape is the delimiter alone, so the escape itself never
+    //    reaches the reader.
     //
     // Mechanism: Instead of matching all backtick content with one group then guessing if it's a path,
     // we match "backtick containing a path" as a SEPARATE higher-priority group. The regex engine
@@ -390,6 +394,25 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
             // Generic inline code (no path inside) — preserve source glyphs inside code.
             const inner = m.slice(1, -1);
             parts.push(<code key={idx++} style={inlineCodeChipStyle(t, quietCode)}>{inner}</code>);
+        } else if (match[15]) {
+            // Escaped code span: the source carries \` around a code span, an
+            // escaping artifact the model left in the text. The pair is one
+            // span, so the escape is dropped and the code keeps its glyphs.
+            // The content must read as one token: two lone escapes with prose
+            // between them are two delimiters, not a span, and the prose
+            // between them stays prose.
+            const inner = m.slice(2, -2);
+            const path = extractPathFromContent(inner);
+            if (path && path.length >= inner.trimStart().length * 0.7) {
+                parts.push(renderPathLink(path, idx++, t));
+            } else {
+                parts.push(<code key={idx++} style={inlineCodeChipStyle(t, quietCode)}>{inner}</code>);
+            }
+        } else if (match[16]) {
+            // A lone escaped backtick opens and closes nothing. Show the
+            // delimiter itself, without the escape. It is a fragment and not a
+            // string: the path quote-stripper must not eat it.
+            parts.push(<React.Fragment key={idx++}>{"\u0060"}</React.Fragment>);
         } else if (match[4]) {
             // Bold
             const inner = m.slice(2, -2);
@@ -766,7 +789,10 @@ export function renderInlineMarkdown(text: string, t: Theme, quietCode = false):
         if (pieces) {
             return pieces.flatMap((piece, index): React.ReactNode[] => {
                 const inner = renderInlineMarkdown(piece.text, t, quietCode);
-                if (piece.kind === "text") return inner;
+                // Each piece is its own fragment: the per-piece node keys
+                // restart at zero, and a fragment gives every piece its own
+                // sibling scope.
+                if (piece.kind === "text") return [<React.Fragment key={`em-${index}`}>{inner}</React.Fragment>];
                 const style: React.CSSProperties = piece.kind === "bold"
                     ? { color: t.boldColor, fontWeight: 700, ...inlineWrapStyle }
                     : { color: t.italicColor, ...inlineWrapStyle };
@@ -781,7 +807,7 @@ export function renderInlineMarkdown(text: string, t: Theme, quietCode = false):
     return segments.flatMap((segment, index) => (
         segment.kind === "math"
             ? [renderMath(segment.value, false, `math-${index}`)]
-            : renderInlineMarkdownRestored(segment.value, t, quietCode)
+            : [<React.Fragment key={`seg-${index}`}>{renderInlineMarkdownRestored(segment.value, t, quietCode)}</React.Fragment>]
     ));
 }
 

@@ -1,6 +1,7 @@
 import React, { Fragment } from "react";
 import { localizeText } from "../../i18n";
 import { cutAtRune } from "../../utils/textClip";
+import { renderInlineMarkdown } from "./aiAssistantMarkdown";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { codingThoughtTextIsBlank } from "./assistantLiveActivity";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
@@ -339,6 +340,23 @@ function CodingAgentProcessAdvisorMarker({ model, lang }: { model: string; lang:
 }
 
 /**
+ * The narration is the model's own sentence, so its code spans have to read
+ * as code. The line goes through the inline markdown renderer, one line at a
+ * time like a chat line: a stray backtick must not open a code span across
+ * the line break.
+ */
+function renderNarrationMarkdown(narration: string, theme: Theme): React.ReactNode[] {
+    // Each line is its own fragment: the per-line node keys restart at zero,
+    // and a fragment gives every line its own sibling scope.
+    return narration.split("\n").map((line, index) => (
+        <Fragment key={index}>
+            {index > 0 ? "\n" : null}
+            {renderInlineMarkdown(line, theme, true)}
+        </Fragment>
+    ));
+}
+
+/**
  * The trail of one coding turn, grouped by model round.
  *
  * Each round paints its own purpose line (what the model said it was doing),
@@ -468,7 +486,7 @@ export function CodingAgentProcessTimeline({
                     >
                         {round.narration ? (
                             <div className="caps-process-narration" data-testid="coding-agent-process-narration">
-                                {round.narration}
+                                {renderNarrationMarkdown(round.narration, theme)}
                             </div>
                         ) : null}
                         {round.thinking.map((row) => (
