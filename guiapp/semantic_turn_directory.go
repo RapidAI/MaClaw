@@ -461,7 +461,7 @@ const (
 // A one-shot family stays closed. Send, deliver, and generate_pdf do not
 // open another invocation.
 func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retiredRepeatState {
-	grant, ok := semanticRetiredGrantForName(surface, name)
+	grant, scope, ok := semanticRetiredGrantAndScope(surface, name)
 	if !ok {
 		return retiredRepeatClosed
 	}
@@ -475,8 +475,16 @@ func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retir
 		// only appends the sibling — so this is defense in depth for a plan
 		// replaced under a live grant. The answer still comes from the
 		// record, never from the plan's silence.
-		if semanticRetiredOutcomeUnsettled(surface, name) {
+		if semanticGrantOutcomeUnsettled(surface, grant, scope) {
 			return retiredRepeatUnsettled
+		}
+		// A retirement an earlier surface of this turn left behind is a
+		// session family the turn still owns: the grant is gone, the
+		// session is not. The family continues through the petition gate,
+		// so the row must not say "本轮授权已用尽" — that sentence is what
+		// sends the model to a script.
+		if semanticRetiredInheritedSessionFamily(surface, name, scope) {
+			return retiredRepeatContinue
 		}
 		return retiredRepeatClosed
 	}
@@ -489,7 +497,7 @@ func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retir
 		}
 		return retiredRepeatClosed
 	}
-	if !semanticGrantOutcomeUnsettled(surface, grant) {
+	if !semanticGrantOutcomeUnsettled(surface, grant, scope) {
 		return retiredRepeatClosed
 	}
 	return retiredRepeatUnsettled
@@ -558,21 +566,21 @@ func semanticRetiredSessionFamily(surface *semanticCallSurface, name string) boo
 // attempt is settled, while unknown, awaiting-receipt and running are not.
 // A family must not step past a command whose outcome nobody can vouch for.
 func semanticRetiredOutcomeUnsettled(surface *semanticCallSurface, name string) bool {
-	grant, ok := semanticRetiredGrantForName(surface, name)
+	grant, scope, ok := semanticRetiredGrantAndScope(surface, name)
 	if !ok {
 		return false
 	}
-	return semanticGrantOutcomeUnsettled(surface, grant)
+	return semanticGrantOutcomeUnsettled(surface, grant, scope)
 }
 
 // semanticGrantOutcomeUnsettled is the same question asked of one grant
 // that the caller already resolved, so the retired-grant table is not
 // scanned twice for the same name.
-func semanticGrantOutcomeUnsettled(surface *semanticCallSurface, grant tool.InvocationGrant) bool {
+func semanticGrantOutcomeUnsettled(surface *semanticCallSurface, grant tool.InvocationGrant, scope tool.InvocationScope) bool {
 	if surface == nil || surface.executor == nil {
 		return false
 	}
-	record, err := surface.executor.Execution(surface.scope, grant.SelectionID)
+	record, err := surface.executor.Execution(scope, grant.SelectionID)
 	if err != nil {
 		return false
 	}
@@ -895,6 +903,76 @@ func semanticGrantNameCandidates(key string, grant tool.InvocationGrant) []strin
 // semanticRetiredGrantForName returns the retired grant the model names.
 // An exact table key wins. Otherwise the directory candidates match, so a
 // grant stored as host_document_generate_file answers generate_pdf.
+// semanticRetiredGrantAndScope returns the retired grant the model names
+// together with the scope its execution record was written under.
+//
+// The scope is part of the answer because the execution record is keyed by
+// scope: a surface succession publishes a new scope (the child's plan id and
+// turn id differ), so an inherited retirement is only readable under the
+// scope it was written under.
+func semanticRetiredGrantAndScope(surface *semanticCallSurface, name string) (tool.InvocationGrant, tool.InvocationScope, bool) {
+	if surface == nil {
+		return tool.InvocationGrant{}, tool.InvocationScope{}, false
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return tool.InvocationGrant{}, tool.InvocationScope{}, false
+	}
+	if grant, ok := surface.retiredGrants[name]; ok {
+		return grant, semanticRetiredRecordScope(surface, name), true
+	}
+	for key, grant := range surface.retiredGrants {
+		for _, candidate := range semanticGrantNameCandidates(key, grant) {
+			if candidate == name {
+				return grant, semanticRetiredRecordScope(surface, key), true
+			}
+		}
+	}
+	return tool.InvocationGrant{}, tool.InvocationScope{}, false
+}
+
+// semanticRetiredRecordScope returns the scope a retired grant's execution
+// record was written under. A retirement that never left this surface keeps
+// this surface's own scope.
+func semanticRetiredRecordScope(surface *semanticCallSurface, key string) tool.InvocationScope {
+	if surface == nil {
+		return tool.InvocationScope{}
+	}
+	if scope, ok := surface.retiredScopes[key]; ok {
+		return scope
+	}
+	return surface.scope
+}
+
+// semanticRetiredRecordScopeForSelection returns the scope a selection's
+// execution record was written under, looked up through the retired table.
+func semanticRetiredRecordScopeForSelection(surface *semanticCallSurface, selectionID string) tool.InvocationScope {
+	if surface == nil || strings.TrimSpace(selectionID) == "" {
+		return tool.InvocationScope{}
+	}
+	for key, grant := range surface.retiredGrants {
+		if grant.SelectionID == selectionID {
+			return semanticRetiredRecordScope(surface, key)
+		}
+	}
+	return surface.scope
+}
+
+// semanticRetiredInheritedSessionFamily reports a retirement that an earlier
+// surface of this turn left behind. The current plan cannot answer for it,
+// but the turn still owns the session: the grant is gone and the capability
+// is not.
+func semanticRetiredInheritedSessionFamily(surface *semanticCallSurface, name string, scope tool.InvocationScope) bool {
+	if surface == nil {
+		return false
+	}
+	if tool.InvocationScopesCompatible(scope, surface.scope) {
+		// The retirement belongs to this surface: the plan owns the answer.
+		return false
+	}
+	return semanticRetiredSessionFamily(surface, name)
+}
+
 func semanticRetiredGrantForName(surface *semanticCallSurface, name string) (tool.InvocationGrant, bool) {
 	if surface == nil {
 		return tool.InvocationGrant{}, false
