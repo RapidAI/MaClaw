@@ -732,18 +732,34 @@ type acceptanceCharInfo struct {
 	Attr uint16
 }
 
-// acceptanceInputRecord is a KEY_EVENT INPUT_RECORD: WORD EventType, 2 bytes
-// of padding, then the 16-byte KEY_EVENT_RECORD. Arrow keys set ENHANCED_KEY
-// (0x0100) on dwControlKeyState. That is not SendInput's extended-key flag.
+// acceptanceInputRecord is one Windows INPUT_RECORD holding a KEY_EVENT.
+// The layout is the Windows one, byte for byte:
+//
+//	WORD  EventType          // 0
+//	WORD  Reserved           // 2
+//	WORD  wVirtualKeyCode    // 4
+//	WORD  wVirtualScanCode   // 6
+//	WCHAR uChar              // 8
+//	WORD  padding            // 10
+//	DWORD dwControlKeyState  // 12
+//	DWORD dwRepeatCount      // 16
+//	BOOL  bKeyDown           // 20
+//
+// sizeof(INPUT_RECORD) is 24. A shorter struct shifts every field: the
+// console would read the virtual key code out of the key-down flag and the
+// key-down flag out of the padding, and the second record of the pair would
+// be stack garbage. Arrow keys set ENHANCED_KEY (0x0100) on
+// dwControlKeyState. That is not SendInput's extended-key flag.
 type acceptanceInputRecord struct {
 	EventType uint16
 	_         uint16
-	KeyDown   int32
-	Repeat    uint16
-	VK        uint16
-	Scan      uint16
-	Rune      uint16
-	Control   uint32
+	VK        uint16 // wVirtualKeyCode
+	Scan      uint16 // wVirtualScanCode
+	Rune      uint16 // uChar
+	_         uint16 // padding before dwControlKeyState
+	Control   uint32 // dwControlKeyState
+	Repeat    uint32 // dwRepeatCount
+	KeyDown   int32  // bKeyDown
 }
 
 func acceptanceConsoleProcessList() ([]uint32, error) {
@@ -813,20 +829,12 @@ func readAcceptanceConsoleWindow(handle windows.Handle) (string, int, int, error
 }
 
 func writeAcceptanceConsoleKey(handle windows.Handle, key string) error {
-	vk, scan, char, enhanced, ok := acceptanceConsoleKey(key)
+	recs, ok := acceptanceConsoleKeyRecords(key)
 	if !ok {
 		return errors.New("key rejected")
 	}
 	if handle == 0 || handle == windows.InvalidHandle {
 		return errors.New("console input handle is invalid")
-	}
-	var control uint32
-	if enhanced {
-		control = 0x0100
-	}
-	recs := [2]acceptanceInputRecord{
-		{EventType: 0x0001, KeyDown: 1, Repeat: 1, VK: vk, Scan: scan, Rune: char, Control: control},
-		{EventType: 0x0001, KeyDown: 0, Repeat: 1, VK: vk, Scan: scan, Rune: char, Control: control},
 	}
 	var written uint32
 	r, _, callErr := procWriteConsoleInputW.Call(
@@ -842,6 +850,24 @@ func writeAcceptanceConsoleKey(handle windows.Handle, key string) error {
 		return fmt.Errorf("wrote %d console input records", written)
 	}
 	return nil
+}
+
+// acceptanceConsoleKeyRecords is the key-down and key-up pair of one key.
+// dwRepeatCount is 1, not a leftover flag word: the console repeats a
+// record by that count.
+func acceptanceConsoleKeyRecords(key string) ([2]acceptanceInputRecord, bool) {
+	vk, scan, char, enhanced, ok := acceptanceConsoleKey(key)
+	if !ok {
+		return [2]acceptanceInputRecord{}, false
+	}
+	var control uint32
+	if enhanced {
+		control = 0x0100
+	}
+	return [2]acceptanceInputRecord{
+		{EventType: 0x0001, VK: vk, Scan: scan, Rune: char, Control: control, Repeat: 1, KeyDown: 1},
+		{EventType: 0x0001, VK: vk, Scan: scan, Rune: char, Control: control, Repeat: 1, KeyDown: 0},
+	}, true
 }
 
 func acceptanceConsoleKey(key string) (vk, scan, char uint16, enhanced, ok bool) {

@@ -11,6 +11,16 @@ import (
 	"testing"
 )
 
+// platformAcceptanceProgramOwnsWindow reports whether the started program
+// owns a visible top-level window of its own. A console program has none.
+func platformAcceptanceProgramOwnsWindow(ctx context.Context, pid int) bool {
+	scan, err := acceptanceForeignScanWindows(ctx, pid)
+	if err != nil || len(scan.Windows) == 0 {
+		return false
+	}
+	return true
+}
+
 // acceptanceUnixLaunch starts the built program in its own process group.
 // The acceptance kill ends that group. Tests never reach this function:
 // the portable session uses the launch hook, and this body refuses a

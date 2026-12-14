@@ -5,8 +5,10 @@ package guiapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -189,8 +191,8 @@ func startAcceptanceConsoleFixture(t *testing.T) (int, func()) {
 }
 
 func TestAcceptanceConsoleStructSizes(t *testing.T) {
-	if unsafe.Sizeof(acceptanceInputRecord{}) != 20 {
-		t.Fatalf("INPUT_RECORD size = %d, want 20", unsafe.Sizeof(acceptanceInputRecord{}))
+	if unsafe.Sizeof(acceptanceInputRecord{}) != 24 {
+		t.Fatalf("INPUT_RECORD size = %d, want 24", unsafe.Sizeof(acceptanceInputRecord{}))
 	}
 	if unsafe.Sizeof(acceptanceCharInfo{}) != 4 {
 		t.Fatalf("CHAR_INFO size = %d, want 4", unsafe.Sizeof(acceptanceCharInfo{}))
@@ -206,6 +208,242 @@ func TestAcceptanceConsoleStructSizes(t *testing.T) {
 		t.Fatal("arrow record must set ENHANCED_KEY and leave UnicodeChar empty")
 	}
 }
+
+// The INPUT_RECORD layout is the Windows one. A shorter struct shifts
+// every field: the console reads the virtual key code out of the key-down
+// flag and the key-down flag out of the padding. The written key is then a
+// key-up of an unknown key, and the program never sees the press.
+func TestAcceptanceConsoleKeyRecordLayout(t *testing.T) {
+	var record acceptanceInputRecord
+	base := uintptr(unsafe.Pointer(&record))
+	for _, tc := range []struct {
+		name string
+		got  uintptr
+		want uintptr
+	}{
+		{"wVirtualKeyCode", uintptr(unsafe.Pointer(&record.VK)) - base, 4},
+		{"wVirtualScanCode", uintptr(unsafe.Pointer(&record.Scan)) - base, 6},
+		{"uChar", uintptr(unsafe.Pointer(&record.Rune)) - base, 8},
+		{"dwControlKeyState", uintptr(unsafe.Pointer(&record.Control)) - base, 12},
+		{"dwRepeatCount", uintptr(unsafe.Pointer(&record.Repeat)) - base, 16},
+		{"bKeyDown", uintptr(unsafe.Pointer(&record.KeyDown)) - base, 20},
+	} {
+		if tc.got != tc.want {
+			t.Fatalf("%s offset = %d, want %d", tc.name, tc.got, tc.want)
+		}
+	}
+	recs, ok := acceptanceConsoleKeyRecords("left")
+	if !ok {
+		t.Fatal("left is an accepted key")
+	}
+	raw := *(*[48]byte)(unsafe.Pointer(&recs[0]))
+	if raw[0] != 0x01 || raw[1] != 0x00 || raw[2] != 0x00 || raw[3] != 0x00 {
+		t.Fatalf("event type = % x", raw[0:4])
+	}
+	if raw[4] != 0x25 || raw[5] != 0x00 {
+		t.Fatalf("wVirtualKeyCode = % x, want 25 00 (VK_LEFT)", raw[4:6])
+	}
+	if raw[6] != 0x4B || raw[7] != 0x00 {
+		t.Fatalf("wVirtualScanCode = % x, want 4B 00", raw[6:8])
+	}
+	if raw[8] != 0x00 || raw[9] != 0x00 {
+		t.Fatalf("uChar = % x, want 00 00", raw[8:10])
+	}
+	if raw[12] != 0x00 || raw[13] != 0x01 || raw[14] != 0x00 || raw[15] != 0x00 {
+		t.Fatalf("dwControlKeyState = % x, want 00 01 00 00 (ENHANCED_KEY)", raw[12:16])
+	}
+	if raw[16] != 0x01 || raw[17] != 0x00 || raw[18] != 0x00 || raw[19] != 0x00 {
+		t.Fatalf("dwRepeatCount = % x, want 01 00 00 00", raw[16:20])
+	}
+	if raw[20] != 0x01 || raw[21] != 0x00 || raw[22] != 0x00 || raw[23] != 0x00 {
+		t.Fatalf("bKeyDown = % x, want 01 00 00 00", raw[20:24])
+	}
+	if raw[24] != 0x01 || raw[28] != 0x25 || raw[44] != 0x00 {
+		t.Fatalf("key-up record = % x", raw[24:48])
+	}
+}
+
+// TestAcceptanceConsoleKeyReachesTheProgram writes one key into the
+// console input buffer of a program that reads console input, and reads
+// back what that program saw. A malformed INPUT_RECORD shifts every field:
+// the program then sees a key-up of an unknown key, and the acceptance
+// reports that the screen did not change.
+func TestAcceptanceConsoleKeyReachesTheProgram(t *testing.T) {
+	if os.Getenv("MACLAW_ACCEPT_CONSOLE_ECHO") == "1" {
+		acceptanceConsoleEchoKeys()
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "echo.log")
+	os.Setenv("MACLAW_ACCEPT_CONSOLE_ECHO", "1")
+	os.Setenv("MACLAW_ACCEPT_CONSOLE_ECHO_LOG", logPath)
+	t.Cleanup(func() {
+		os.Unsetenv("MACLAW_ACCEPT_CONSOLE_ECHO")
+		os.Unsetenv("MACLAW_ACCEPT_CONSOLE_ECHO_LOG")
+	})
+	cmdLine := acceptanceQuoteWindowsArg(exe) + " -test.run=^TestAcceptanceConsoleKeyReachesTheProgram$"
+	var si windows.StartupInfo
+	si.Cb = uint32(unsafe.Sizeof(si))
+	var pi windows.ProcessInformation
+	if err := windows.CreateProcess(
+		windows.StringToUTF16Ptr(exe),
+		windows.StringToUTF16Ptr(cmdLine),
+		nil,
+		nil,
+		false,
+		windows.CREATE_NEW_CONSOLE|windows.CREATE_NEW_PROCESS_GROUP,
+		nil,
+		nil,
+		&si,
+		&pi,
+	); err != nil {
+		t.Fatalf("fixture console: %v", err)
+	}
+	_ = windows.CloseHandle(pi.Thread)
+	pid := int(pi.ProcessId)
+	proc := pi.Process
+	t.Cleanup(func() {
+		cmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid))
+		_ = cmd.Run()
+		_ = windows.CloseHandle(proc)
+	})
+
+	sess := &realConsoleSession{}
+	t.Cleanup(sess.closeHelper)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var probe consoleHelperResult
+	for attempt := 1; attempt <= 10; attempt++ {
+		probe, err = sess.Probe(ctx, pid)
+		if err == nil && probe.OK {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err != nil || !probe.OK {
+		t.Fatalf("probe = %+v err=%v", probe, err)
+	}
+
+	// The program reads the console in raw mode. The key is written only
+	// after that is on screen, or a cooked console would eat the arrow.
+	deadline := time.Now().Add(30 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) && !ready {
+		ready = strings.Contains(acceptanceConsoleEchoText(logPath), "printed READY")
+		if !ready {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if !ready {
+		t.Fatalf("the program never reached raw mode:\n%s", acceptanceConsoleEchoText(logPath))
+	}
+	if err := sess.Write(ctx, pid, "left"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	seen := false
+	for time.Now().Before(deadline) && !seen {
+		seen = strings.Contains(acceptanceConsoleEchoText(logPath), "KEYDOWN vk=37")
+		if !seen {
+			time.Sleep(200 * time.Millisecond)
+		}
+	}
+	if !seen {
+		t.Fatalf("the program never saw the key:\n%s", acceptanceConsoleEchoText(logPath))
+	}
+	// The console screen carries the same line, so the acceptance could
+	// read it back the way it reads a console program.
+	grid, err := sess.Read(ctx, pid)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.Contains(grid.text, "vk=37") {
+		t.Fatalf("the console screen does not carry the key: %q", grid.text)
+	}
+}
+
+// acceptanceConsoleEchoText reads the log the console reader wrote.
+func acceptanceConsoleEchoText(path string) string {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// acceptanceConsoleEchoKeys reads the console in raw mode and reports the
+// virtual key code of the first key-down. The parent reads the log file
+// and the console screen.
+func acceptanceConsoleEchoKeys() {
+	logf := acceptanceConsoleEchoLog
+	logf("child started pid=%d", os.Getpid())
+	in, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE)
+	logf("stdin handle=%v err=%v", in, err)
+	if err != nil {
+		return
+	}
+	var mode uint32
+	if err := windows.GetConsoleMode(in, &mode); err != nil {
+		logf("GetConsoleMode failed: %v", err)
+		return
+	}
+	logf("mode=%#x", mode)
+	raw := mode &^ uint32(windows.ENABLE_LINE_INPUT|windows.ENABLE_ECHO_INPUT|windows.ENABLE_PROCESSED_INPUT|windows.ENABLE_MOUSE_INPUT)
+	if err := windows.SetConsoleMode(in, raw); err != nil {
+		logf("SetConsoleMode failed: %v", err)
+		return
+	}
+	logf("raw mode is on")
+	fmt.Printf("READY\r\n")
+	logf("printed READY")
+	recs := make([]byte, 24*16)
+	reported := false
+	for {
+		var read uint32
+		r, _, callErr := acceptanceReadConsoleInputW.Call(
+			uintptr(in),
+			uintptr(unsafe.Pointer(&recs[0])),
+			uintptr(len(recs)/24),
+			uintptr(unsafe.Pointer(&read)),
+		)
+		logf("ReadConsoleInputW r=%v err=%v read=%d", r, callErr, read)
+		if read == 0 {
+			return
+		}
+		for i := 0; i < int(read); i++ {
+			rec := (*acceptanceInputRecord)(unsafe.Pointer(&recs[i*24]))
+			logf("record %d event=%d vk=%d scan=%d down=%d control=%#x", i, rec.EventType, rec.VK, rec.Scan, rec.KeyDown, rec.Control)
+			if rec.EventType != 0x0001 || rec.KeyDown == 0 {
+				continue
+			}
+			if !reported {
+				reported = true
+				fmt.Printf("KEYDOWN vk=%d scan=%d control=%#x\r\n", rec.VK, rec.Scan, rec.Control)
+				logf("KEYDOWN vk=%d", rec.VK)
+			}
+			// The program stays alive so the console screen can still be
+			// read by the parent.
+		}
+	}
+}
+
+// acceptanceConsoleEchoLog appends one line to the file the parent named.
+func acceptanceConsoleEchoLog(format string, args ...any) {
+	path := strings.TrimSpace(os.Getenv("MACLAW_ACCEPT_CONSOLE_ECHO_LOG"))
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	fmt.Fprintf(f, format+"\n", args...)
+}
+
+var acceptanceReadConsoleInputW = windows.NewLazySystemDLL("kernel32.dll").NewProc("ReadConsoleInputW")
 
 func TestAcceptanceExtendedKeyFlag(t *testing.T) {
 	flags, err := guiautomation.KeyComboFlagWords("left")
