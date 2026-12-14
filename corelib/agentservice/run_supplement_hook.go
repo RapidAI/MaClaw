@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
 )
@@ -18,7 +19,10 @@ import (
 // hundreds of times. Appending one message per supplement would mean the first
 // supplement is re-sent to the model on every remaining iteration, costing
 // tokens and diluting attention for the rest of the run.
-const supplementMarker = "\x1fMACLAW_SUPPLEMENT_SUMMARY\x1f"
+//
+// The value lives in corelib so the OpenAI-compatible request builder can
+// recognise and preserve the block when it compacts oversized system prompts.
+const supplementMarker = corelib.SupplementSummaryMarker
 
 // runSupplementAppliedObserver, when set, hears every supplement the moment a
 // run's loop folds it into the conversation. MaClawSrv uses it to show the
