@@ -68,6 +68,18 @@ func TestTrustedSSHOutcomeNeverReadsAsSettledWhenTheCommandMayStillRun(t *testin
 	}
 }
 
+// The wait appends its notice last, so a remote command that prints the
+// notice text itself must not be able to steer the classification.
+func TestTrustedSSHWaitResultIgnoresNoticeTextInTheCommandOutput(t *testing.T) {
+	settled, err := trustedSSHWaitResult([]string{"[maclaw] 命令执行超时", "uptime"}, remote.SessionRunning, context.DeadlineExceeded, "")
+	if err != nil {
+		t.Fatalf("a command that printed the notice text must not read as a timeout: %v", err)
+	}
+	if !strings.Contains(settled, "uptime") {
+		t.Fatalf("the command output must be kept: %q", settled)
+	}
+}
+
 // The model-facing text must keep the two readings apart: a settled failure
 // is "[system rejected]", an unknown is "[system unknown]".
 func TestTrustedSSHCommandResultKeepsSettledAndUnknownApart(t *testing.T) {
@@ -78,5 +90,14 @@ func TestTrustedSSHCommandResultKeepsSettledAndUnknownApart(t *testing.T) {
 	unknown := trustedSSHCommandResult("", errors.New("trusted_ssh_outcome_unobserved"), 15*time.Second)
 	if !semanticSelectionOutcomeUnknown(unknown) {
 		t.Fatalf("an unobserved outcome must read as unknown, got %q", unknown)
+	}
+}
+
+// An auth failure must not narrow an unknown: an error that also says the
+// session went away may still be running on the remote host.
+func TestTrustedSSHCommandResultKeepsAuthFailureFromNarrowingUnknown(t *testing.T) {
+	got := trustedSSHCommandResult("", errors.New("trusted_ssh_session_disconnected: ssh: no supported methods remain"), 15*time.Second)
+	if !semanticSelectionOutcomeUnknown(got) {
+		t.Fatalf("an unknown outcome must stay unknown, got %q", got)
 	}
 }

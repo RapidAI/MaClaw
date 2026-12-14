@@ -17,39 +17,55 @@ func TestHostSSHWaitOutcomeCodeKeepsTheConservativeReading(t *testing.T) {
 	cases := []struct {
 		name    string
 		outcome remote.SSHCommandOutcome
-		waitErr error
+		status  remote.SessionStatus
 		want    string
 		unknown bool
 	}{
 		{
 			name:    "an interrupted command is unknown for now",
 			outcome: remote.SSHOutcomeInterrupted,
-			waitErr: context.DeadlineExceeded,
+			status:  remote.SessionRunning,
 			want:    "host_ssh_timeout",
 			unknown: true,
 		},
 		{
-			name:    "an unobserved command is unknown",
+			name:    "an unobserved command on a live session is unknown",
 			outcome: remote.SSHOutcomeUnobserved,
-			waitErr: context.DeadlineExceeded,
+			status:  remote.SessionRunning,
 			want:    "host_ssh_timeout",
 			unknown: true,
 		},
 		{
-			name:    "a session that ended without a wait failure is a disconnect",
+			name:    "a session that ended is a disconnect",
 			outcome: remote.SSHOutcomeUnobserved,
+			status:  remote.SessionExited,
+			want:    "host_ssh_session_disconnected",
+			unknown: true,
+		},
+		{
+			name:    "a session that failed is a disconnect",
+			outcome: remote.SSHOutcomeUnobserved,
+			status:  remote.SessionError,
 			want:    "host_ssh_session_disconnected",
 			unknown: true,
 		},
 		{
 			name:    "a settled command has no failure code",
 			outcome: remote.SSHOutcomeSettled,
+			status:  remote.SessionRunning,
 			want:    "",
+		},
+		{
+			name:    "an outcome this host does not know is not a success",
+			outcome: remote.SSHCommandOutcome(99),
+			status:  remote.SessionRunning,
+			want:    "host_ssh_outcome_unobserved",
+			unknown: true,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := hostSSHWaitOutcomeCode(tc.outcome, tc.waitErr)
+			got := hostSSHWaitOutcomeCode(tc.outcome, tc.status)
 			if got != tc.want {
 				t.Fatalf("code = %q, want %q", got, tc.want)
 			}
@@ -67,7 +83,7 @@ func TestHostSSHOutcomeClassificationKeepsTheRedLine(t *testing.T) {
 	if outcome != remote.SSHOutcomeUnobserved {
 		t.Fatalf("outcome = %v, want unobserved", outcome)
 	}
-	if code := hostSSHWaitOutcomeCode(outcome, context.DeadlineExceeded); code == "" {
+	if code := hostSSHWaitOutcomeCode(outcome, remote.SessionRunning); code == "" {
 		t.Fatal("an unobserved command must carry a failure code")
 	}
 }

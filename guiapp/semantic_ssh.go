@@ -895,6 +895,10 @@ func semanticTrustedSSHConnectArgsAllowed(args map[string]interface{}) (map[stri
 // whether that session can take a command; the catalog verdict is not a
 // keepalive answer.
 func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
+	// Every mode can carry the password, and the model wrote it into the
+	// arguments: register the value before the mode branches, so a path
+	// that forgets it cannot leave the password in clear in the trajectory.
+	rememberSSHCredentialArgs(argsJSON)
 	switch mode {
 	case "select":
 		return semanticSSHSelectInvocationArgs(argsJSON)
@@ -906,6 +910,20 @@ func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
 		return semanticSSHMatchedEndpointArgs(argsJSON)
 	default:
 		return semanticSSHInvocationArgs(argsJSON, false, false)
+	}
+}
+
+// rememberSSHCredentialArgs registers the credential the model put into the
+// call arguments. The registration happens before the mode branches: a mode
+// that keeps the password and a mode that drops it both carry it in the
+// arguments the model wrote, and both reach the trajectory.
+func rememberSSHCredentialArgs(argsJSON string) {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return
+	}
+	if password, ok := parsed["password"].(string); ok {
+		rememberCredentialSecret(password)
 	}
 }
 
@@ -1693,7 +1711,7 @@ func trustedSSHWaitResult(lines []string, status remote.SessionStatus, waitErr e
 			return "", fmt.Errorf("trusted_ssh_timeout")
 		}
 		return "", fmt.Errorf("trusted_ssh_timeout: %s", output)
-	default:
+	case remote.SSHOutcomeSettled:
 		if output == "" {
 			return "", fmt.Errorf("trusted_ssh_empty")
 		}
@@ -1706,6 +1724,10 @@ func trustedSSHWaitResult(lines []string, status remote.SessionStatus, waitErr e
 			return "", fmt.Errorf("trusted_ssh_empty")
 		}
 		return output, nil
+	default:
+		// An outcome this host does not know must not read as a success:
+		// the command may still be running on the remote host.
+		return "", fmt.Errorf("trusted_ssh_outcome_unobserved")
 	}
 }
 
@@ -1797,14 +1819,17 @@ func trustedSSHCommandResult(text string, err error, timeout time.Duration) stri
 		if errors.As(err, &idle) {
 			return semanticUnexecutedRejection(err)
 		}
+		// The unknown reading comes first: an error that says the session
+		// went away may still be running on the remote host, and no other
+		// reading may narrow that into a settled failure.
+		if strings.Contains(err.Error(), "unavailable") || strings.Contains(err.Error(), "disconnect") || strings.Contains(err.Error(), "outcome_unobserved") {
+			return "[system unknown] " + err.Error()
+		}
 		if strings.Contains(err.Error(), "trusted_ssh_timeout") {
 			return semanticPrefixedRejection(err) + remoteSSHTimeoutHint(timeout)
 		}
 		if semanticSSHAuthRejected(err) {
 			return semanticPrefixedRejection(fmt.Errorf("trusted_ssh_auth_failed")) + remoteSSHAuthHint()
-		}
-		if strings.Contains(err.Error(), "unavailable") || strings.Contains(err.Error(), "disconnect") || strings.Contains(err.Error(), "outcome_unobserved") {
-			return "[system unknown] " + err.Error()
 		}
 		return semanticPrefixedRejection(err)
 	}

@@ -10,7 +10,7 @@ import (
 // The rows are the events the wait manager can produce (corelib/remote
 // ssh_manager.go): the session ended, the interrupt reached the command and
 // the prompt came back, the interrupt was sent but the shell never came
-// back, and the command simply produced its output.
+// back, and the command produced its output.
 func TestClassifySSHWaitOutcome(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -47,10 +47,11 @@ func TestClassifySSHWaitOutcome(t *testing.T) {
 			want:    SSHOutcomeUnobserved,
 		},
 		{
-			name:    "the deadline expired without any evidence",
+			name:    "the wait gave up and the command produced nothing",
+			lines:   []string{"", SSHWaitTimeoutShellBusyNotice},
 			status:  SessionRunning,
 			waitErr: context.DeadlineExceeded,
-			want:    SSHOutcomeInterrupted,
+			want:    SSHOutcomeUnobserved,
 		},
 		{
 			name:   "the command produced its output",
@@ -59,10 +60,16 @@ func TestClassifySSHWaitOutcome(t *testing.T) {
 			want:   SSHOutcomeSettled,
 		},
 		{
-			name:   "a cancellation says nothing about the command",
-			lines:  []string{"partial output"},
+			name:   "the command finished without producing any output",
 			status: SessionRunning,
 			want:   SSHOutcomeSettled,
+		},
+		{
+			name:    "a cancellation says nothing about the command",
+			lines:   []string{"partial output"},
+			status:  SessionRunning,
+			waitErr: context.Canceled,
+			want:    SSHOutcomeSettled,
 		},
 	}
 	for _, tc := range cases {
@@ -87,5 +94,14 @@ func TestClassifySSHWaitOutcomeNeverSettlesAnUnobservedCommand(t *testing.T) {
 	got, _ = ClassifySSHWaitOutcome([]string{"partial"}, SessionError, nil)
 	if got == SSHOutcomeSettled || got == SSHOutcomeInterrupted {
 		t.Fatalf("a command whose session ended must not read as finished, got %v", got)
+	}
+}
+
+// The wait appends its notice last, so a remote command that prints the
+// notice text itself must not be able to steer the classification.
+func TestClassifySSHWaitOutcomeIgnoresNoticeTextInTheCommandOutput(t *testing.T) {
+	got, _ := ClassifySSHWaitOutcome([]string{"[maclaw] 命令执行超时", "uptime"}, SessionRunning, context.DeadlineExceeded)
+	if got != SSHOutcomeSettled {
+		t.Fatalf("outcome = %v, want settled: the notice text came from the command", got)
 	}
 }

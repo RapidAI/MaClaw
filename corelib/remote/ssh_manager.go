@@ -39,10 +39,16 @@ type SSHManagedSession struct {
 	droppedLines int
 	// pendingLine 缓存跨 chunk 的不完整行，避免半行被当成完整行导致
 	// prompt/EXIT 检测失败、行号错乱。
-	pendingLine  string
-	CreatedAt    time.Time
-	ExitCode     *int
-	LastOutputAt time.Time
+	pendingLine string
+	// structuredPromptSeen 记录本会话是否展示过带结构的 prompt（user@host、
+	// 家目录或绝对路径）。登录横幅里的 prompt 是会话自己的；命令自己的输出
+	// 不是，所以写过命令之后不再学。
+	structuredPromptSeen bool
+	// commandWritten 记录本会话是否已经写入过命令。
+	commandWritten bool
+	CreatedAt      time.Time
+	ExitCode       *int
+	LastOutputAt   time.Time
 	// OwnerID is the conversation principal that opened this session.
 	// It is copied from SSHSessionSpec at create and does not change when
 	// the PTY reconnects. Another principal's session is a different session.
@@ -461,6 +467,8 @@ func (m *SSHSessionManager) WriteInput(sessionID, text string) error {
 	if !ok {
 		return fmt.Errorf("ssh session %s not found", sessionID)
 	}
+	// 从这里开始，形状像 prompt 的行就可能是命令自己的输出。
+	s.markCommandWritten()
 	h := s.PTY()
 	if h == nil {
 		return fmt.Errorf("ssh session %s has no handle", sessionID)
@@ -478,6 +486,8 @@ func (m *SSHSessionManager) WriteInputChecked(sessionID, text string) (reconnect
 	if !ok {
 		return false, fmt.Errorf("ssh session %s not found", sessionID)
 	}
+	// 从这里开始，形状像 prompt 的行就可能是命令自己的输出。
+	s.markCommandWritten()
 	h := s.PTY()
 	if h == nil {
 		return false, fmt.Errorf("ssh session %s has no handle", sessionID)
@@ -973,13 +983,12 @@ func (s *SSHManagedSession) shellPromptReturnedSince(afterLine int) bool {
 		return false
 	}
 	lines, _ := s.NewLinesSince(afterLine)
-	if len(lines) > 0 && looksLikeShellPrompt(lines) {
+	if len(lines) > 0 && s.lineIsPrompt(lines[len(lines)-1]) {
 		return true
 	}
 	s.mu.Lock()
-	pending := s.pendingLine
-	s.mu.Unlock()
-	return pending != "" && looksLikeShellPrompt([]string{pending})
+	defer s.mu.Unlock()
+	return s.pendingLine != "" && s.lineIsPromptLocked(s.pendingLine)
 }
 
 // promptAppearedAfter reports a shell prompt that was not already on screen
@@ -990,7 +999,7 @@ func (s *SSHManagedSession) promptAppearedAfter(afterLine int, pendingBefore str
 		return false
 	}
 	lines, _ := s.NewLinesSince(afterLine)
-	if len(lines) > 0 && looksLikeShellPrompt(lines) {
+	if len(lines) > 0 && s.lineIsPrompt(lines[len(lines)-1]) {
 		// One new line that is only the pending prompt being committed is
 		// the same prompt, not the shell returning after Ctrl+C.
 		if len(lines) == 1 && promptLineKey(lines[0]) == promptLineKey(pendingBefore) {
@@ -999,18 +1008,78 @@ func (s *SSHManagedSession) promptAppearedAfter(afterLine int, pendingBefore str
 		return true
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	pending := s.pendingLine
-	s.mu.Unlock()
 	if pending == "" || promptLineKey(pending) == promptLineKey(pendingBefore) {
 		return false
 	}
-	return looksLikeShellPrompt([]string{pending})
+	return s.lineIsPromptLocked(pending)
 }
 
 // promptLineKey compares prompt text after color codes and trailing cursor
 // space are removed. A redraw of the same prompt is not a new prompt.
 func promptLineKey(line string) string {
 	return strings.TrimRight(stripANSIForPromptCheck(line), " \t\r\n")
+}
+
+// lineIsPromptLocked 判断一行是否是本会话的 shell prompt。调用方必须持有 s.mu。
+//
+// 判据随会话自感知：本会话展示过带结构的 prompt（user@host、家目录、绝对路径）
+// 就走结构规则；从未展示过的会话保留旧的宽松规则，避免非标准 prompt
+// （如 sh:/tmp$）被读成"命令还没结束"。
+func (s *SSHManagedSession) lineIsPromptLocked(line string) bool {
+	if s == nil {
+		return false
+	}
+	if s.structuredPromptSeen {
+		return shellPromptLine(line, true)
+	}
+	return shellPromptLine(line, false)
+}
+
+// lineIsPrompt 是 lineIsPromptLocked 的加锁版本。
+func (s *SSHManagedSession) lineIsPrompt(line string) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lineIsPromptLocked(line)
+}
+
+// learnStructuredPromptLocked 从新到的行里学一次"本会话的 prompt 形态"。
+// 只有还没写过命令时学：写过命令之后，形状像 prompt 的行可能是命令自己的
+// 输出，学了就把命令输出当成了会话的 prompt。调用方必须持有 s.mu。
+func (s *SSHManagedSession) learnStructuredPromptLocked(lines []string) {
+	if s == nil || s.commandWritten || s.structuredPromptSeen {
+		return
+	}
+	for _, line := range lines {
+		prefix, last, ok := shellPromptCandidate(line)
+		if !ok {
+			continue
+		}
+		if promptPrefixHasShellStructure(prefix, last) {
+			s.structuredPromptSeen = true
+			return
+		}
+	}
+}
+
+// markCommandWritten 标记本会话已经写入过命令。此后形状像 prompt 的行
+// 可能是命令自己的输出，不能再用来学 prompt 形态。
+func (s *SSHManagedSession) markCommandWritten() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.commandWritten {
+		return
+	}
+	// 登录横幅里的 prompt 如果已经到过缓冲区，此刻就能认出来。
+	s.learnStructuredPromptLocked(s.PreviewLines)
+	s.commandWritten = true
 }
 
 // completionSignalSince inspects only lines after absolute afterLine (O(tail), no full copy).
@@ -1030,7 +1099,7 @@ func (s *SSHManagedSession) completionSignalSince(afterLine int) completionSigna
 			if lineLooksLikeExitMarker(s.pendingLine) {
 				return completionSignal{hasExit: true}
 			}
-			if looksLikeShellPrompt([]string{s.pendingLine}) {
+			if s.lineIsPromptLocked(s.pendingLine) {
 				return completionSignal{hasPrompt: true}
 			}
 		}
@@ -1065,9 +1134,9 @@ func (s *SSHManagedSession) completionSignalSince(afterLine int) completionSigna
 	// Prompt: last new line only, and require at least 2 new lines (skip pure echo)
 	if newCount >= 2 && n > 0 {
 		last := s.PreviewLines[n-1]
-		if looksLikeShellPrompt([]string{last}) {
+		if s.lineIsPromptLocked(last) {
 			sig.hasPrompt = true
-		} else if s.pendingLine != "" && looksLikeShellPrompt([]string{s.pendingLine}) {
+		} else if s.pendingLine != "" && s.lineIsPromptLocked(s.pendingLine) {
 			sig.hasPrompt = true
 		}
 	}
@@ -1122,41 +1191,90 @@ func lineLooksLikeExitMarker(line string) bool {
 	return true
 }
 
-// looksLikeShellPrompt 判断最后一行是否像 shell prompt。
-// 常见 prompt 模式：以 $ # > % 结尾（可能跟随空格）。
-// 处理 ANSI 转义序列：PTY 输出的 prompt 通常包含颜色/标题设置等转义码，
-// 需要剥离后再检查末尾字符。
+// looksLikeShellPrompt 判断最后一行是否像 shell prompt（结构规则）。
 //
-// 为避免误判（如 `echo "price is 100$"` 的输出以 $ 结尾），
-// 增加结构性验证：真正的 prompt 通常包含 user@host:path 格式的前缀。
+// 结构规则：prompt 行必须满足下列之一
+//   - 前缀含 user@host 形态的 "@"；
+//   - 前缀含家目录形态的 "~"；
+//   - 前缀是绝对路径（以 "/" 开头）且 prompt 字符是 "#" 或 "$"；
+//   - 整行只有单个 "$" / "#" / "%"。
+//
+// 末字符只认 $ # % >；裸 ">" 是 bash PS2 续行提示符，不是命令完成信号。
+//
+// 为什么收紧：旧判据只要求前缀含 "@" ":" "~" 任一，于是命令自己的输出
+// （"build: 50%"、"price: 100$"）也能通过，"命令已结束"因此是假阳性。
+// 收紧后这类输出不再被当成完成信号，而真正的 prompt 形态
+// （root@server:~# / user@host:~/project$ / [root@host ~]# / user@host %
+// / user@host ~/dir> / ~$ / /root#）都仍然成立。
+//
+// 非标准 prompt（如 sh:/tmp$）既不含 "@" "~" 也不以 "/" 开头，结构规则不认。
+// 这种会话走 looksLikeLooseShellPrompt 兜底，见
+// (*SSHManagedSession).lineIsPromptLocked。
 func looksLikeShellPrompt(lines []string) bool {
 	if len(lines) == 0 {
 		return false
 	}
-	last := lines[len(lines)-1]
-	// 剥离 ANSI 转义序列（CSI 和 OSC）
-	last = stripANSIForPromptCheck(last)
-	last = strings.TrimRight(last, " \t\r\n")
-	if last == "" {
-		return false
-	}
-	lastChar := last[len(last)-1]
-	if lastChar != '$' && lastChar != '#' && lastChar != '>' && lastChar != '%' {
-		return false
-	}
+	return shellPromptLine(lines[len(lines)-1], true)
+}
 
-	// 结构性验证：真正的 shell prompt 通常包含以下特征之一：
-	//   - user@host 格式（含 @）
-	//   - 路径分隔符（含 : 或 ~）
-	//   - 纯 $ / # / %（单字符 prompt，如 sh 默认）。
-	// 注意：单独的 ">" 通常是 bash PS2 续行提示符，不能当作命令完成信号，
-	// 否则多行脚本执行中途会被 WaitForOutput 误判为已完成。
-	if len(last) == 1 {
-		return lastChar == '$' || lastChar == '#' || lastChar == '%'
+// looksLikeLooseShellPrompt 是结构规则之前的旧判据：前缀含 "@" ":" "~"
+// 任一即算。只用于"本会话从未展示过结构化 prompt"的兜底场景。
+func looksLikeLooseShellPrompt(lines []string) bool {
+	if len(lines) == 0 {
+		return false
 	}
-	// 检查 prompt 前缀是否有结构性特征
-	prefix := last[:len(last)-1]
-	return strings.ContainsAny(prefix, "@:~")
+	return shellPromptLine(lines[len(lines)-1], false)
+}
+
+// shellPromptLine 按给定判据判断一行是否是 shell prompt。
+// strict=true 走结构规则，strict=false 走旧的宽松规则。
+func shellPromptLine(line string, strict bool) bool {
+	prefix, last, ok := shellPromptCandidate(line)
+	if !ok {
+		return false
+	}
+	if !strict {
+		if prefix == "" {
+			return last == '$' || last == '#' || last == '%'
+		}
+		return strings.ContainsAny(prefix, "@:~")
+	}
+	return promptPrefixHasShellStructure(prefix, last)
+}
+
+// shellPromptCandidate 把一行拆成 "prompt 前缀 + prompt 字符"，并报告该行
+// 是否具备 prompt 的形状（剥 ANSI、去尾部空白后末字符是 $ # % >）。
+func shellPromptCandidate(line string) (prefix string, last byte, ok bool) {
+	cleaned := strings.TrimRight(stripANSIForPromptCheck(line), " \t\r\n")
+	if cleaned == "" {
+		return "", 0, false
+	}
+	last = cleaned[len(cleaned)-1]
+	switch last {
+	case '$', '#', '%', '>':
+	default:
+		return "", 0, false
+	}
+	return cleaned[:len(cleaned)-1], last, true
+}
+
+// promptPrefixHasShellStructure 判断 prompt 前缀是否具备 shell 结构。
+func promptPrefixHasShellStructure(prefix string, last byte) bool {
+	if prefix == "" {
+		// 单字符 prompt：$ # % 算数；裸 ">" 是 PS2 续行提示符，
+		// 不能当作命令完成信号，否则多行脚本执行中途会被误判为已完成。
+		return last == '$' || last == '#' || last == '%'
+	}
+	if strings.Contains(prefix, "@") {
+		return true // user@host
+	}
+	if strings.Contains(prefix, "~") {
+		return true // ~/dir
+	}
+	if strings.HasPrefix(prefix, "/") && (last == '#' || last == '$') {
+		return true // /root#
+	}
+	return false
 }
 
 // stripANSIForPromptCheck 剥离 ANSI 转义序列用于 prompt 检测。
@@ -1331,9 +1449,12 @@ func (m *SSHSessionManager) runOutputLoop(s *SSHManagedSession, handle *SSHPTYSe
 			s.PreviewLines = append(s.PreviewLines, complete...)
 			s.trimPreviewLocked()
 			s.Summary.LastOutput = complete[len(complete)-1]
+			// 登录横幅里的 prompt 是会话自己的 prompt；写过命令之后，形状
+			// 像 prompt 的行就可能是命令自己的输出，不能再学。
+			s.learnStructuredPromptLocked(complete)
 		}
 		// 半行若已是 prompt/EXIT，flush 为一行以便完成检测（无需等待 '\n'）。
-		if remainder != "" && (looksLikeShellPrompt([]string{remainder}) || lineLooksLikeExitMarker(remainder)) {
+		if remainder != "" && (s.lineIsPromptLocked(remainder) || lineLooksLikeExitMarker(remainder)) {
 			s.PreviewLines = append(s.PreviewLines, remainder)
 			s.trimPreviewLocked()
 			s.Summary.LastOutput = remainder

@@ -207,7 +207,7 @@ func executeReviewedHostBoundSSH(ctx context.Context, mgr *remote.SSHSessionMana
 	// desktop host and the headless host run the same wait implementation,
 	// so the same physical event must classify the same way on both.
 	outcome, output := remote.ClassifySSHWaitOutcome(lines, status, runCtx.Err())
-	if code := hostSSHWaitOutcomeCode(outcome, runCtx.Err()); code != "" {
+	if code := hostSSHWaitOutcomeCode(outcome, status); code != "" {
 		return "", fmt.Errorf("%s", code)
 	}
 	if runCtx.Err() != nil {
@@ -225,21 +225,28 @@ func executeReviewedHostBoundSSH(ctx context.Context, mgr *remote.SSHSessionMana
 // no retry is invited. Splitting the interrupted case into a settled failure
 // is P1-2, and it is gated on a security review (see
 // docs/design/remote-command-outcome-taxonomy-zh.md).
-func hostSSHWaitOutcomeCode(outcome remote.SSHCommandOutcome, waitErr error) string {
+func hostSSHWaitOutcomeCode(outcome remote.SSHCommandOutcome, status remote.SessionStatus) string {
 	switch outcome {
 	case remote.SSHOutcomeUnobserved:
-		// The session ended, or the interrupt did not bring the prompt back:
-		// the command may still be running on the remote host.
-		if waitErr != nil {
-			return "host_ssh_timeout"
+		// Two different physical events land here: the session ended (a
+		// disconnect), or the interrupt did not bring the prompt back (the
+		// command may still be running on the remote host). The status tells
+		// them apart; the wait's own error does not — it only says that the
+		// wait ended, which is true for both.
+		if status == remote.SessionExited || status == remote.SessionError {
+			return "host_ssh_session_disconnected"
 		}
-		return "host_ssh_session_disconnected"
+		return "host_ssh_timeout"
 	case remote.SSHOutcomeInterrupted:
 		// The interrupt reached the command and the prompt came back: the
 		// command was stopped.
 		return "host_ssh_timeout"
-	default:
+	case remote.SSHOutcomeSettled:
 		return ""
+	default:
+		// An outcome this host does not know must not read as a success:
+		// the command may still be running on the remote host.
+		return "host_ssh_outcome_unobserved"
 	}
 }
 
