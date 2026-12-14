@@ -1,7 +1,7 @@
 # 远程命令结果分类对照表（P1）
 
 日期：2026-12-14
-状态：P1-1（共享分类）与 P1-3（防回归）已落地；**P1-2（Hub 侧收窄"结果未定"）仍卡在安全评审门上**，见 §4
+状态：P1-1（共享分类）、P1-3（防回归）已落地；P1-4（完成判定收紧）已单独立项落地，见 §3；**P1-2（Hub 侧收窄"结果未定"）仍卡在安全评审门上**，见 §4
 关联计划：`docs/design/ssh-availability-incident-review-and-improvement-plan-zh.md` §9.1
 
 ## 1. 为什么要这张表
@@ -25,22 +25,25 @@
 type SSHCommandOutcome int
 
 const (
-    SSHOutcomeSettled    SSHCommandOutcome = iota // 命令跑完了，结果已知
-    SSHOutcomeNotStarted                         // 命令根本没离开宿主
-    SSHOutcomeInterrupted                        // 宿主发了 Ctrl+C，prompt 回来了：命令被停下，结算为失败
-    SSHOutcomeUnobserved                          // 没人能证明命令跑没跑
+    SSHOutcomeUnobserved  SSHCommandOutcome = iota // 没人能证明命令跑没跑（零值：忘了赋值时不能读成"已完成"）
+    SSHOutcomeSettled                               // 命令跑完了，结果已知
+    SSHOutcomeInterrupted                           // 宿主发了 Ctrl+C，prompt 回来了：命令被停下，结算为失败
 )
 ```
 
-判读顺序（与等待实现回传的事实一一对应）：
+**没有"未开始"这一类**：命令有没有离开宿主，是写命令那一步知道的，等待看不到；一个没人能产出的分类只会成为下一端映射时的陷阱（原来的 `SSHOutcomeNotStarted` 没有任何 producer，两端的 `default` 分支还把它兜底成了成功）。两端各自的"未开始"由调用方在等待之前决定：桌面端 `semanticEffectNotStarted`、Hub 端 `host_ssh_session_unavailable`。
+
+**契约：等待实现是事实的权威**。它每次放弃等待都会在捕获文本的**最后一行**追加一条 notice，所以"没有 notice"意味着等待看到了完成信号。判读顺序：
 
 1. 会话已经退出或报错 → `unobserved`（命令在会话消失前写下去了，跑没跑不可知）。
-2. 输出里带 `SSHWaitTimeoutShellBusyNotice`（"中断后 shell 仍未返回"）→ `unobserved`（中断发出去了，但 prompt 没回来，远端可能还在跑）。
-3. 输出里带 `SSHWaitTimeoutNotice`（"命令执行超时"）→ `interrupted`（中断送达、prompt 回收，命令被停下，结算为**失败**）。
-4. 期限到期且没有任何证据 → `interrupted`（等待实现发中断前就放弃了，命令被停下但没有留下尾巴）。
+2. 等待被取消（不是期限到期）→ 取消对命令只字未提，文本原样交回，各宿主保留自己的取消语义。
+3. 末行带 `SSHWaitTimeoutShellBusyNotice`（"中断后 shell 仍未返回"）→ `unobserved`（中断发出去了，但 prompt 没回来，远端可能还在跑）。
+4. 末行带 `SSHWaitTimeoutNotice`（"命令执行超时"）→ `interrupted`（中断送达、prompt 回收，命令被停下，结算为**失败**）。
 5. 其余 → `settled`。
 
-两端各自把自己的分类映射成自己的错误码：桌面端 `trustedSSHWaitResult`（`guiapp/semantic_ssh.go`）与 Hub 端 `hostSSHWaitOutcomeCode`（`corelib/agentservice/dynamic_host_ssh.go`）。
+notice 只在**末行**读：等待实现把它追加在最后，所以远端命令自己打印一句"[maclaw] 命令执行超时"不能左右分类。
+
+两端各自把自己的分类映射成自己的错误码：桌面端 `trustedSSHWaitResult`（`guiapp/semantic_ssh.go`）与 Hub 端 `hostSSHWaitOutcomeCode`（`corelib/agentservice/dynamic_host_ssh.go`）。两端都不再用 `default` 兜底成成功：认不出来的 outcome 一律按"不可观察"记账。Hub 端区分"断连"与"可能还在跑"时看的是**会话状态**，不是"等待有没有失败"——后者对两种事件都为真。
 
 ## 3. 红线与防回归（P1-3，已落地）
 
@@ -50,9 +53,31 @@ const (
 
 落地方式：
 
-- `corelib/remote/ssh_outcome_test.go`：四个物理事件逐个断言分类；另有一条负向断言——shell 仍忙、会话已结束两种情况**不得**读成已结算。
-- `corelib/agentservice/dynamic_host_ssh_outcome_test.go`：Hub 端的映射钉住"两条都按未知记账"（授权消费掉、不邀请重试），直到 P1-2 放行。
-- `guiapp/semantic_ssh_outcome_taxonomy_test.go`：桌面端的映射钉住"已中断 = 已结算失败"、"不可观察 = 结果未定"，并检查两者在模型看到的文字里分开（`[system rejected]` vs `[system unknown]`）。
+- `corelib/remote/ssh_outcome_test.go`：逐个物理事件断言分类；负向断言——shell 仍忙、会话已结束**不得**读成已结算；另有一条断言"命令自己打印了 notice 文本"不得左右分类。
+- `corelib/agentservice/dynamic_host_ssh_outcome_test.go`：Hub 端的映射钉住"两条都按未知记账"（授权消费掉、不邀请重试），直到 P1-2 放行；并钉住"认不出来的 outcome 不是成功"。
+- `guiapp/semantic_ssh_outcome_taxonomy_test.go`：桌面端的映射钉住"已中断 = 已结算失败"、"不可观察 = 结果未定"，并检查两者在模型看到的文字里分开（`[system rejected]` vs `[system unknown]`）；另有一条断言"认证失败不得把结果未定收窄成已结算"。
+
+### 完成判定收紧（本轮单独立项落地）与仍然存在的残留
+
+本轮把"命令已结束"的判定从旧判据（末字符 `$ # > %`，且前缀含 `@ : ~` 任一）收紧为**结构规则**：
+
+- 前缀含 `user@host` 形态的 `@`；
+- 前缀含家目录形态的 `~`；
+- 前缀是绝对路径（以 `/` 开头）且 prompt 字符是 `#` 或 `$`；
+- 整行只有单个 `$` / `#` / `%`。
+
+裸 `>` 仍然是 bash PS2 续行提示符，不算完成信号。收紧后 `build: 50%`、`price: 100$`、`progress: 42%` 这类**命令自己的输出**不再被读成"命令已完成"（旧判据下它们都通过，因为前缀含 `:`）。
+
+判据随会话自感知：本会话在登录横幅里展示过带结构的 prompt，就走结构规则；**从未展示过的会话保留旧的宽松判据**（`looksLikeLooseShellPrompt`），避免非标准 prompt（如 `sh:/tmp$`）被读成"命令还没结束"。写过命令之后不再从输出里学 prompt 形态（`markCommandWritten` / `learnStructuredPromptLocked`）。
+
+用例：`corelib/remote/ssh_prompt_structure_test.go`——结构规则的真假样例、兜底规则、会话自感知切换、"命令输出不得被学成会话 prompt"、以及端到端的完成信号。
+
+**仍然存在的残留（按事实登记）**：
+
+1. **刻意模仿本会话 prompt 形状的输出仍无法区分。** 命令若自己打印 `root@server:~#`，结构规则照样放行——判定只能看形状，看不到意图。
+2. **从未展示过结构化 prompt 的会话仍用宽松判据**，该会话里 `build: 50%` 之类的输出仍可能被读成完成。
+3. 红线"未发出中断的期限到期不得判为已结算"在**结构上**仍留有一格：等待实现看到末行像 prompt 就会直接返回（不发中断、不写 notice），分类器据此判"其余 → settled"。收紧完成判定让这条路径变得罕见（命令输出不再轻易冒充 prompt），但没有消灭它——要消灭它需要等待实现自己记下"我是靠 prompt 判定的"，属另一次改动。
+4. 判定只看最后一行与未完成的半行；命令输出中间出现的 prompt 形状行不参与判定（与旧行为一致）。
 
 ## 4. P1-2：Hub 侧收窄"结果未定"（**待安全评审**）
 

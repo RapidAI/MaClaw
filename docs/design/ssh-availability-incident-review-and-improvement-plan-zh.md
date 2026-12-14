@@ -439,17 +439,40 @@
 ### 9.5 实施状态（2026-12-14 落地轮）
 
 | 项 | 状态 | 交付物 |
-|---|---|---|
-| P1-1 共享分类 | ✅ 已落地 | `corelib/remote/ssh_outcome.go`（`ClassifySSHWaitOutcome` + 四类结果码）；桌面端 `trustedSSHWaitResult` 与 Hub 端 `hostSSHWaitOutcomeCode` 都改为读它，notice 解析不再各写一份 |
+| P1-1 共享分类 | ✅ 已落地（评审后收紧） | `corelib/remote/ssh_outcome.go`（`ClassifySSHWaitOutcome` + **三类**结果码 unobserved / settled / interrupted；兑现不了的 `not_started` 已撤掉，零值改为保守读法）；桌面端 `trustedSSHWaitResult` 与 Hub 端 `hostSSHWaitOutcomeCode` 都读它，两端不再用 `default` 兜底成成功；notice 从捕获文本的**末行**读，远端命令自己打印 notice 文本不能左右分类 |
+| P1-3 防回归 | ✅ 已落地（评审后补强） | `corelib/remote/ssh_outcome_test.go`（逐个物理事件 + 负向红线断言 + "命令自己打印 notice 文本"断言 + 真正测到取消）、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`（Hub 端保守口径 + "认不出来的 outcome 不是成功"）、`guiapp/semantic_ssh_outcome_taxonomy_test.go`（桌面端分类与模型可见文字分开 + "认证失败不得把结果未定收窄"） |
 | P1-3 防回归 | ✅ 已落地 | `corelib/remote/ssh_outcome_test.go`（四个物理事件 + 负向红线断言）、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`（Hub 端保守口径钉住）、`guiapp/semantic_ssh_outcome_taxonomy_test.go`（桌面端分类与模型可见文字分开） |
 | P1-2 Hub 侧收窄 | ⛔ **未落地（按计划卡在安全评审）** | 改动与论证已写在 `docs/design/remote-command-outcome-taxonomy-zh.md` §4；评审签字后按该节执行，负向断言必须保持红 |
 | P2-1/P2-2 跨表面继承 | ✅ 已落地 | 退休事实随表面继承（`inheritRetiredFacts`），并记住每条退休记录的**所属 scope**（`retiredScopes`）；跨表面后"结果未定"的持有仍然成立，已结算的会话家族读作"可继续"而不是"本轮授权已用尽" |
 | P2-3 计划侧留位 | ⏳ 随 C1 | 在当前计划下开受管续接波次需要该选择仍在已发布的计划里，属统一 action 化（`action=resume`）的范畴；本轮不硬改计划结构 |
 | P3-1③ 502 文案分离 | ⚠️ 桌面端已可归因，hub 侧未做 | 桌面端现状已经把反代的 502 页面连同上游名写进日志（`err="MaClawSrv 不可达 body=<html>…502 Bad Gateway…nginx/1.24.0"`），聊天文案按既有评审保持"服务端连不上"的口径、与"工具不可用"分开；真正缺的是 **hub 侧的探活与告警**（本工作区拿不到部署权限），以及 13:11–15:26 那段窗口的根因结论 |
-| P3-2 LLM 上游 | ⏳ 未做（文件所有权冲突） | 错误码与预算分级落在并行会话正在改的 LLM 传输文件里（`corelib/agent/llm_retry_status.go`、`corelib/llm/user_facing_http_error.go`），本轮不并行改同一文件 |
+| P3-3 凭据与认证失败 | ✅ 桌面端部分已落地（评审后重做脱敏） | `guiapp/credential_redaction.go`：口令按标签（补齐 JSON 键形态、`--password` / `sshpass -p`、中文标签）、**按值**、**目标主机相邻凭据串**三种形状脱敏；轨迹在**会话副本上结构化遮蔽**后再落盘，文件仍是合法 JSON、含 `&` `"` 的口令也遮得住，而内存里的会话副本不遮蔽（skill pipeline 读到的仍是模型原文）；回合日志统一走 `safeTaskForLog`，`[AgentLoop] start` 与 `[AgentLoop] MAX ROUNDS EXHAUSTED` 两行都不再落原文；口令登记提到 ssh 模式派发入口，五条洗参路径都登记。`trusted_ssh_auth_failed` 独立错误码与文案，认证失败不再读作"工具不可用"，且**不得**把结果未定收窄成已结算失败。凭据托管入口与轮换仍待运维侧确认 |
 | P3-3 凭据与认证失败 | ✅ 桌面端部分已落地 | `guiapp/credential_redaction.go`：口令按标签与**按值**两种形状脱敏，轨迹写盘前统一脱敏（诊断包会外发），回合日志同样脱敏；`trusted_ssh_auth_failed` 独立错误码与文案，认证失败不再读作"工具不可用"。凭据托管入口与轮换仍待运维侧确认 |
 
-新增回归用例：`guiapp/semantic_ssh_outcome_taxonomy_test.go`、`guiapp/semantic_ssh_succession_test.go`、`guiapp/credential_redaction_test.go`、`corelib/remote/ssh_outcome_test.go`、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`。
+| P1-4 完成判定收紧（单独立项） | ✅ 已落地 | `corelib/remote/ssh_manager.go`：`looksLikeShellPrompt` 改成**结构规则**（前缀须含 `@` / `~`，或是绝对路径且末字符为 `#` / `$`；单字符 `$ # %` 仍算，裸 `>` 仍排除）；旧判据降级为 `looksLikeLooseShellPrompt`，只在本会话**从未展示过结构化 prompt** 时兜底；写过命令之后不再从输出学 prompt 形态（`markCommandWritten` / `learnStructuredPromptLocked`）；`corelib/remote/ssh_prompt_structure_test.go` 钉住结构规则、兜底规则与会话自感知切换 |
+新增回归用例：`guiapp/semantic_ssh_outcome_taxonomy_test.go`、`guiapp/semantic_ssh_succession_test.go`、`guiapp/credential_redaction_test.go`、`corelib/remote/ssh_outcome_test.go`、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`、`corelib/remote/ssh_prompt_structure_test.go`。
+
+### 9.6 独立评审轮（2026-12-14）
+
+三路独立评审（只读、逐条给证据）各出一份结论，修复如下。
+
+**P1（远程命令结果分类）**：评审判定 PARTIAL——红线在共享分类里"没有被真正执行"：共享分类把"没有 notice"当成了"已结算"的证据，而等待实现存在一条"期限到期、判定 prompt 成立、于是不发中断也不写 notice"的路径。可安全修的部分已修：
+
+- 撤掉兑现不了的 `SSHOutcomeNotStarted`，零值改为保守读法（`unobserved`）。
+- 删掉"期限到期且无输出 → 已中断"这一格：它假设"等待放弃前一定发了中断"，而该假设在等待实现的 prompt 判定路径上不成立。
+- notice 改从末行读；两端映射改为显式分支，认不出来的 outcome 不再兜底成成功。
+- Hub 端区分"断连"与"可能还在跑"改看会话状态，不再拿"等待有没有失败"当代理量。
+- 认证失败分支挪到"结果未定"判定之后：它不得把结果未定收窄成已结算失败。
+
+**P1-4（单独立项，本轮落地）**：评审里"未修"的那一项——等待实现对"命令已经结束"的判定偏松——已按单独立项落地：`looksLikeShellPrompt` 改为结构规则，`build: 50%` / `price: 100$` 这类命令自己的输出不再冒充 prompt；旧判据降级为"本会话从未展示过结构化 prompt"时的兜底，避免非标准 prompt（`sh:/tmp$`）被读成"命令还没结束"；写过命令之后不再从输出里学 prompt 形态。残留：命令若刻意打印与本会话相同的 prompt 形状仍无法区分，以及"从未展示过结构化 prompt 的会话"仍走宽松判据；已如实写进 `docs/design/remote-command-outcome-taxonomy-zh.md` §3。
+
+**P3-3（凭据脱敏）**：评审判定 FAIL——脱敏在 JSON 形态上整体失效，且会把轨迹文件变成非法 JSON；两条日志原文路径没有脱敏；两条 ssh 洗参路径没有登记口令。已修：
+
+- 轨迹脱敏改为**结构化**（在会话副本上遮蔽字段后再序列化）：轨迹文件仍是合法 JSON，含 `&` `"` 的口令也遮得住；内存里的会话副本不遮蔽，skill pipeline 读到的仍是模型原文。
+- 标签形态补齐 JSON 键形态、`--password` / `sshpass -p` 形态与中文标签；新增"目标主机相邻的凭据串"这一形态，覆盖**回合第一条日志**（那时宿主还不知道口令值）。
+- 回合日志统一走 `safeTaskForLog`：`[AgentLoop] start` 与 `[AgentLoop] MAX ROUNDS EXHAUSTED` 两行都不再落原文。
+- 口令登记提到 ssh 模式派发入口，五条洗参路径（select / connect / exec_released / exec_matched / exec）都登记。
+- 注册表满了淘汰最旧的一条并打日志，不再静默丢弃新口令。
 
 ## 附录 1：本次变更集（A2 评审输入）
 
