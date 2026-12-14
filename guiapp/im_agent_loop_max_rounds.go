@@ -54,7 +54,7 @@ func (h *IMMessageHandler) maxRoundsAgentLoopExit(ctx *LoopContext, opts agentLo
 		return resp
 	}
 	log.Printf("[AgentLoop] MAX ROUNDS EXHAUSTED loop=%s iteration=%d effectiveMax=%d configMax=%d loopOverride=%d grace=%d kind=%d user=%q task=%q elapsed=%s",
-		ctx.ID, opts.FinalIteration, opts.EffectiveMax, opts.ConfigMax, opts.LoopMaxOverride, opts.ChatFinalizeGrace, ctx.Kind, opts.UserID, truncateRunes(opts.UserText, 80), time.Since(opts.ConversationStartedAt))
+		ctx.ID, opts.FinalIteration, opts.EffectiveMax, opts.ConfigMax, opts.LoopMaxOverride, opts.ChatFinalizeGrace, ctx.Kind, opts.UserID, safeTaskForLog(opts.UserText, 80), time.Since(opts.ConversationStartedAt))
 	// In-place refills already happened inside the loop. Another session wave
 	// would be a new loop and would redo finished steps.
 	h.createMaxRoundsUnfinishedSlot(opts.UserID, opts.History)
