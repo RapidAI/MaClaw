@@ -9688,11 +9688,37 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   话被暂存成 open spec，没有 run、没有 commitment，所以它只会「按活记着」）。
 - **bot 的 agent 跑在哪台 srv = `Bot.NodeID`**：`callTarget(rec, bot.NodeID)`
   （`hub/internal/botmgmt/node_link.go:142`），空 = 租户的**公网** srv。
-  `NodeID` **只在建 bot 时写入**（`hub/internal/botmgmt/access.go:2435`：
-  先取账号 pin `ownerNodeID(rec, ownerUserID)`，再被请求里的 `node_id`
-  覆盖），之后**没有任何按 bot 改归属的写路径**（`UpdateBot` 只改名称和备注；
+  `NodeID` **在建 bot 时写入**（`hub/internal/botmgmt/access.go` 的
+  `createBot`：目标 srv 按「显式选择 > 账号绑定 > 公用」定，见下一条），
+  之后**没有任何按 bot 改归属的写路径**（`UpdateBot` 只改名称和备注；
   用户侧 `PATCH /api/v1/bots/{id}` 只收 name/description/color/shape）→
   **现有 bot 迁不走，只能重建**。
+- **新建 bot 跑在哪台 srv = 显式选择 > 账号绑定 > 公用**（2026-12-15
+  定的规则）：建 bot 时（`hub/internal/botmgmt/access.go` 的 `createBot`）先看
+  请求里的选择 —— `node_id` 非空 = 用户点名了节点；`srv_choice=cloud` = 用户
+  点名了公用 srv（`hub/internal/httpapi/bot_user_handler.go`）。
+  **两者都没有 = 没选**，这时**账号绑定说了算**：`ownerSrvNode(rec, owner)`
+  （`hub/internal/botmgmt/node_link.go`）= pin 指向的节点**且这台机器上有
+  maclawsrv**（Hub 记录里有这条 node link）。**绑定的机器上没有 maclawsrv
+  就回落公用的缺省 maclawsrv**，不是让创建失败。
+  **空 `node_id` 不再覆盖绑定**：老客户端没有可选节点时发的是 `node_id:""`
+  （新建对话框只列「我的电脑/私有服务」，管理台分配给账号的节点不在里面 →
+  下拉为空 → 默认选空；`guiapp/frontend/src/components/bots/DesktopBotWorkspace.tsx`
+  的 `submitCreate`），那是「没得选」而不是「选了云电脑」，所以 Hub 把它当成
+  没选；**显式要公用 srv 的写法是 `srv_choice:"cloud"`**。
+  绑定的节点有 maclawsrv 但没有 desktopd 时，agent 仍跑它（内网模型直连是
+  要紧的），屏幕走分配表；用户**点名**选了一个不能当电脑的节点仍是
+  `ErrNodeDesktopUnavailable`。
+- **账号的默认主机是看得见的**：`GET /api/v1/bots` 的
+  `desktop_quota.default_node_id` / `default_node_name`
+  （`hub/internal/botmgmt/bot_desktop_quota.go`）告诉客户端新建 bot 会落在
+  哪台，名字由 Hub 的节点注册表填（`NodeDisplayName` hook，
+  `hub/internal/httpapi/router.go`）。`GET /api/v1/bots/runtime-nodes`
+  （`hub/internal/httpapi/bot_user_handler.go` `GetBotRuntimeNodesHandler`）
+  列出这个账号的 bot 实际跑在哪些机器上、那台机器有没有 maclawsrv /
+  desktopd、在线吗；GUI 详情页的「运行位置」行就是它
+  （`guiapp/desktop_bot_hub.go` `ListBotRuntimeNodes` → 前端
+  `DesktopBotWorkspace.tsx` 合并进 `desktopNodes`）。
 - **账号级 pin 决定新建 bot 的默认 srv**：`OwnerNode[userID]`
   （`node_link.go:132`），由 `PinOwnerNode` 写（`node_link.go:274`）。
   enroll 时会自动 pin，但要**两个条件都满足**：节点**既有 srv 又有
