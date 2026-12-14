@@ -36,6 +36,7 @@ func lockAcceptanceHooks(t *testing.T) {
 	prevContainer := acceptanceInContainerExec
 	prevForeground := acceptanceReadForeground
 	prevClick := acceptanceDesktopClickHook
+	prevOwnsWindow := acceptanceProgramOwnsWindowHook
 	prevOwned := acceptanceObserveOwned
 	prevActivate := acceptanceActivateOwned
 	prevInspect := acceptanceInspectOwned
@@ -79,6 +80,7 @@ func lockAcceptanceHooks(t *testing.T) {
 		acceptanceInContainerExec = prevContainer
 		acceptanceReadForeground = prevForeground
 		acceptanceDesktopClickHook = prevClick
+		acceptanceProgramOwnsWindowHook = prevOwnsWindow
 		acceptanceObserveOwned = prevOwned
 		acceptanceActivateOwned = prevActivate
 		acceptanceInspectOwned = prevInspect
@@ -751,6 +753,169 @@ func TestAcceptanceConsoleDrive(t *testing.T) {
 	summary, acc = agent.applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, userID, false, false)
 	if sess.startCount != 1 || acc.Status != acceptanceStatusSkipped || !strings.Contains(acc.Reason, "沿用") || !strings.Contains(acc.Reason, "buffer.txt") {
 		t.Fatalf("second drive starts=%d acc=%+v\n%s", sess.startCount, acc, summary)
+	}
+}
+
+// A console-subsystem binary can still be a windowed program. Its keys
+// arrive as window messages, so the console input buffer cannot drive it.
+// The window is driven instead, and no key is spent on the console buffer.
+func TestAcceptanceWindowedProgramDrivesTheWindow(t *testing.T) {
+	lockAcceptanceHooks(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "app.exe")
+	acceptanceWritePE(t, exe, acceptanceImageSubsystemCUI)
+	userID := "acceptance-windowed"
+	agent := &CodingSubAgent{
+		handler:             &IMMessageHandler{},
+		projectPath:         dir,
+		turnCtx:             context.Background(),
+		acceptanceTurnStart: time.Now(),
+		permissionOwnerID:   userID,
+	}
+	agent.handler.sessionLoops.Store(userID, &sessionLoopState{windowHeld: true})
+	t.Cleanup(func() { agent.handler.clearCodingExecCheckpoint(userID) })
+	console := &scriptedConsole{}
+	desktop := &scriptedDesktop{image: exe}
+	acceptanceConsoleDriver = console
+	acceptanceDesktopDriver = desktop
+	acceptanceProgramOwnsWindowHook = func(ctx context.Context, pid int) bool { return true }
+	cb := &codingSubAgentCallbacks{commandsRun: []CodingSubAgentCommandResult{{
+		Command: "cargo build --bin app", WorkingDir: dir,
+	}}}
+	_, acc := agent.applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, userID, false, false)
+	if acc.Kind != acceptanceKindDesktop || acc.Status != acceptanceStatusPassed {
+		t.Fatalf("windowed acc=%+v", acc)
+	}
+	if console.startCount != 1 || len(console.writes) != 0 {
+		t.Fatalf("no key may reach the console buffer: starts=%d writes=%v", console.startCount, console.writes)
+	}
+	if desktop.startCount != 1 || strings.Join(desktop.keys, ",") != "left,right,down" {
+		t.Fatalf("window keys=%v starts=%d", desktop.keys, desktop.startCount)
+	}
+
+	// Computer Use off leaves the window to the person. A second owner
+	// is used: a passed artifact is remembered per owner and would be
+	// skipped before the check.
+	off := false
+	acceptanceComputerUseForTest = &off
+	desktop.keys = nil
+	otherID := "acceptance-windowed-cu-off"
+	other := &CodingSubAgent{
+		handler:             &IMMessageHandler{},
+		projectPath:         dir,
+		turnCtx:             context.Background(),
+		acceptanceTurnStart: time.Now(),
+		permissionOwnerID:   otherID,
+	}
+	other.handler.sessionLoops.Store(otherID, &sessionLoopState{windowHeld: true})
+	t.Cleanup(func() { other.handler.clearCodingExecCheckpoint(otherID) })
+	_, acc = other.applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, otherID, false, false)
+	if acc.Kind != acceptanceKindDesktop || acc.Status != acceptanceStatusSkipped || acc.Reason != acceptanceReasonComputerUseOff {
+		t.Fatalf("computer use off acc=%+v", acc)
+	}
+	if len(desktop.keys) != 0 {
+		t.Fatalf("no key may be sent: %v", desktop.keys)
+	}
+}
+
+// A program without a window of its own keeps the console buffer as its
+// input, and the keys are written there.
+func TestAcceptanceConsoleProgramKeepsTheConsoleBuffer(t *testing.T) {
+	lockAcceptanceHooks(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "snake.exe")
+	acceptanceWritePE(t, exe, acceptanceImageSubsystemCUI)
+	userID := "acceptance-console-program"
+	agent := &CodingSubAgent{
+		handler:             &IMMessageHandler{},
+		projectPath:         dir,
+		turnCtx:             context.Background(),
+		acceptanceTurnStart: time.Now(),
+		permissionOwnerID:   userID,
+	}
+	agent.handler.sessionLoops.Store(userID, &sessionLoopState{windowHeld: true})
+	t.Cleanup(func() { agent.handler.clearCodingExecCheckpoint(userID) })
+	steps := acceptanceFrameSteps()
+	still := acceptancePiece(0, 1, 2)
+	left := acceptancePiece(0, 0, 1)
+	right := acceptancePiece(0, 2, 3)
+	down := acceptancePiece(1, 1, 2)
+	reads := append(acceptanceRepeatGrid(still, steps+1), left)
+	reads = append(reads, acceptanceRepeatGrid(left, steps+1)...)
+	reads = append(reads, right)
+	reads = append(reads, acceptanceRepeatGrid(right, steps+1)...)
+	reads = append(reads, down)
+	console := &scriptedConsole{reads: reads}
+	desktop := &scriptedDesktop{image: exe}
+	acceptanceConsoleDriver = console
+	acceptanceDesktopDriver = desktop
+	acceptanceProgramOwnsWindowHook = func(ctx context.Context, pid int) bool { return false }
+	cb := &codingSubAgentCallbacks{commandsRun: []CodingSubAgentCommandResult{{
+		Command: "g++ -o snake.exe main.cpp", WorkingDir: dir,
+	}}}
+	_, acc := agent.applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, userID, false, false)
+	if acc.Kind != acceptanceKindConsole || acc.Status != acceptanceStatusPassed {
+		t.Fatalf("console acc=%+v", acc)
+	}
+	if strings.Join(console.writes, ",") != "left,right,down" {
+		t.Fatalf("console keys=%v", console.writes)
+	}
+	if desktop.startCount != 0 || len(desktop.keys) != 0 {
+		t.Fatalf("a console program must not be driven through a window: %v", desktop.keys)
+	}
+}
+
+// A console program that answered a key in the console buffer is
+// console-driven. A window it opens afterwards does not take the drive
+// away from the console buffer.
+func TestAcceptanceConsoleAnsweredKeyKeepsTheConsoleBuffer(t *testing.T) {
+	lockAcceptanceHooks(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "snake.exe")
+	acceptanceWritePE(t, exe, acceptanceImageSubsystemCUI)
+	userID := "acceptance-console-answered"
+	agent := &CodingSubAgent{
+		handler:             &IMMessageHandler{},
+		projectPath:         dir,
+		turnCtx:             context.Background(),
+		acceptanceTurnStart: time.Now(),
+		permissionOwnerID:   userID,
+	}
+	agent.handler.sessionLoops.Store(userID, &sessionLoopState{windowHeld: true})
+	t.Cleanup(func() { agent.handler.clearCodingExecCheckpoint(userID) })
+	steps := acceptanceFrameSteps()
+	still := acceptancePiece(0, 1, 2)
+	left := acceptancePiece(0, 0, 1)
+	right := acceptancePiece(0, 2, 3)
+	down := acceptancePiece(1, 1, 2)
+	reads := append(acceptanceRepeatGrid(still, steps+1), left)
+	reads = append(reads, acceptanceRepeatGrid(left, steps+1)...)
+	reads = append(reads, right)
+	reads = append(reads, acceptanceRepeatGrid(right, steps+1)...)
+	reads = append(reads, down)
+	console := &scriptedConsole{reads: reads}
+	desktop := &scriptedDesktop{image: exe}
+	acceptanceConsoleDriver = console
+	acceptanceDesktopDriver = desktop
+	// The window appears after the first key answered in the console
+	// buffer: the probe after the attach, then one per sample.
+	probes := 0
+	acceptanceProgramOwnsWindowHook = func(ctx context.Context, pid int) bool {
+		probes++
+		return probes > 1+steps
+	}
+	cb := &codingSubAgentCallbacks{commandsRun: []CodingSubAgentCommandResult{{
+		Command: "g++ -o snake.exe main.cpp", WorkingDir: dir,
+	}}}
+	_, acc := agent.applyCodingInteractiveAcceptance(nil, acceptanceTetrisClosing, cb, userID, false, false)
+	if acc.Kind != acceptanceKindConsole || acc.Status != acceptanceStatusPassed {
+		t.Fatalf("console acc=%+v probes=%d", acc, probes)
+	}
+	if strings.Join(console.writes, ",") != "left,right,down" {
+		t.Fatalf("console keys=%v", console.writes)
+	}
+	if desktop.startCount != 0 || len(desktop.keys) != 0 {
+		t.Fatalf("an answered console program must not be driven through a window: %v", desktop.keys)
 	}
 }
 

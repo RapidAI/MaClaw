@@ -29,6 +29,17 @@ func platformDesktopAcceptanceSession() (desktopAcceptanceSession, string) {
 	return &realDesktopSession{}, ""
 }
 
+// platformAcceptanceProgramOwnsWindow reports whether the started program
+// owns a visible top-level window of its own. A console program has none:
+// the console window belongs to conhost, not to the program.
+func platformAcceptanceProgramOwnsWindow(ctx context.Context, pid int) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	_, _, err := acceptanceInspectProcessWindow(pid, false)
+	return err == nil
+}
+
 func platformAcceptanceListens(project string) []acceptanceListen {
 	if testing.Testing() {
 		return nil

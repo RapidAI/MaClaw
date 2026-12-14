@@ -66,6 +66,7 @@ const (
 	acceptanceReasonNoTurnCtx      = "交互验证未做，因为这一回合没有可取消的执行上下文"
 	acceptanceReasonNoCandidate    = "交互验证未做，因为没有找到本回合新产生的控制台程序。"
 	acceptanceReasonGUI            = "交互验证未做，因为这个程序是窗口程序，控制台验收不会启动它。"
+	acceptanceReasonWindowed       = "这个程序开了自己的窗口，按键走窗口消息，不走控制台输入缓冲。"
 	acceptanceReasonMultiple       = "多个可执行文件，未选定交互目标"
 	acceptanceReasonMaClaw         = "不会驱动 MaClaw 自己的界面"
 	acceptanceReasonDisabled       = "交互验证已关闭"
@@ -102,6 +103,10 @@ type CodingInteractiveAcceptance struct {
 	Checks   []CodingAcceptanceCheckResult
 	Reason   string
 	Attempts int
+	// windowed marks a console candidate that opened a window of its own.
+	// Its keys arrive as window messages, so the console input buffer
+	// cannot drive it and the window is driven instead.
+	windowed bool
 }
 
 // CodingAcceptanceCheckResult is one scripted key compared with the no-key clock.
@@ -186,6 +191,9 @@ var (
 	// leaves both nil.
 	acceptanceReadForeground   func() (desktopObservation, bool)
 	acceptanceDesktopClickHook func(x, y int) error
+	// acceptanceProgramOwnsWindowHook replaces the window probe in tests.
+	// Production leaves it nil.
+	acceptanceProgramOwnsWindowHook func(ctx context.Context, pid int) bool
 	// acceptanceObserveOwned reads the window of the process this acceptance
 	// started. acceptanceActivateOwned brings that window to the foreground
 	// before input. Production leaves both nil.
@@ -213,6 +221,22 @@ var (
 
 func acceptanceDriversInstalled() bool {
 	return acceptanceConsoleDriver != nil || acceptanceDesktopDriver != nil || acceptanceBrowserDriver != nil || acceptanceRemoteDriver != nil || acceptanceListenFinder != nil || acceptanceProveDisplay != nil
+}
+
+// acceptanceProgramOwnsWindow reports whether the started program opened
+// a visible top-level window of its own. A console-subsystem binary can
+// still be a windowed program: a Rust GUI framework keeps the console
+// subsystem, and its keys arrive as window messages instead of as console
+// input records. Driving such a program through CONIN$ can never work, so
+// the window is found before the first key is written.
+func acceptanceProgramOwnsWindow(ctx context.Context, pid int) bool {
+	if acceptanceProgramOwnsWindowHook != nil {
+		return acceptanceProgramOwnsWindowHook(ctx, pid)
+	}
+	if pid <= 0 || testing.Testing() {
+		return false
+	}
+	return platformAcceptanceProgramOwnsWindow(ctx, pid)
 }
 
 func codingAcceptanceHookActive() bool {
@@ -422,7 +446,15 @@ func (s *CodingSubAgent) applyCodingInteractiveAcceptance(task *TaskItem, summar
 			return spliceAcceptanceSummary(summary, acc), acc
 		}
 		driven, grid = runConsoleAcceptance(ctx, sess, choice.launch, choice.workDir, checks)
-		driven.Kind = acceptanceKindConsole
+		if driven.windowed {
+			// The built program opened a window of its own. Its keys
+			// arrive as window messages, so the window is driven instead
+			// of the console input buffer. The console copy that proved
+			// it is already gone; the window driver starts its own.
+			driven = s.driveAcceptanceWindow(ctx, app, task, choice, checks)
+		} else {
+			driven.Kind = acceptanceKindConsole
+		}
 	}
 	driven.Launch = choice.launch
 	if driven.Status == acceptanceStatusPassed && s.handler != nil && choice.artifact != "" {
@@ -439,6 +471,40 @@ func (s *CodingSubAgent) applyCodingInteractiveAcceptance(task *TaskItem, summar
 		writeAcceptanceBufferFile(project, "page.txt", driven.Launch)
 	}
 	return spliceAcceptanceSummary(summary, driven), driven
+}
+
+// driveAcceptanceWindow drives the window of a program that opened one.
+// The console input buffer cannot reach such a program: its keys arrive as
+// window messages, so the window is activated and the key is sent there.
+// Nothing is sent to the foreground before the window of the program that
+// was just started is the foreground again.
+func (s *CodingSubAgent) driveAcceptanceWindow(ctx context.Context, app *App, task *TaskItem, choice acceptanceTargetChoice, checks []codingAcceptanceCheck) CodingInteractiveAcceptance {
+	if !acceptanceComputerUseOn(app) {
+		return CodingInteractiveAcceptance{
+			Kind:   acceptanceKindDesktop,
+			Status: acceptanceStatusSkipped,
+			Launch: choice.launch,
+			Reason: acceptanceReasonComputerUseOff,
+		}
+	}
+	desktop, why := sessionForDesktopAcceptance()
+	if desktop == nil {
+		reason := why
+		if reason == "" {
+			reason = acceptanceReasonTestNoDesktop
+		}
+		return CodingInteractiveAcceptance{
+			Kind:   acceptanceKindDesktop,
+			Status: acceptanceStatusPlatformBlocked,
+			Launch: choice.launch,
+			Reason: reason,
+		}
+	}
+	return runDesktopAcceptance(ctx, desktop, choice.launch, choice.workDir, checks, func() {
+		if s.onProgress != nil {
+			emitCodingAgentEvent(s.onProgress, codingAcceptanceProgressEvent(task, choice.launch+" 停止在托盘"))
+		}
+	})
 }
 
 type acceptanceTargetChoice struct {
@@ -631,6 +697,16 @@ func runConsoleAcceptance(ctx context.Context, sess consoleAcceptanceSession, ex
 		kill func()
 		grid consoleGrid
 	)
+	// A console program answers a key in the console buffer. Once that
+	// happened, the program is console-driven, and a window it opens
+	// later does not take the drive away from the console buffer.
+	consoleDriven := false
+	ownsWindow := func() bool {
+		if consoleDriven {
+			return false
+		}
+		return acceptanceProgramOwnsWindow(ctx, pid)
+	}
 	defer func() {
 		if kill != nil {
 			kill()
@@ -690,13 +766,26 @@ func runConsoleAcceptance(ctx context.Context, sess consoleAcceptanceSession, ex
 		clearAcceptanceDriving()
 	}
 
+	// The console is attached. A program that opened a window of its own
+	// reads its keys as window messages, so the console input buffer
+	// cannot drive it. The window is found before the first key is
+	// written, and no key is spent on a program that cannot read it.
+	if ownsWindow() {
+		acc.Kind = acceptanceKindDesktop
+		acc.Status = acceptanceStatusSkipped
+		acc.windowed = true
+		acc.Reason = acceptanceReasonWindowed
+		log.Printf("[coding-acceptance] pid=%d owns a window; the console buffer cannot drive it", pid)
+		return acc, grid
+	}
+
 	// No checks only need one interval to prove the screen can be read.
 	// Each real key watches a new no-key clock immediately before its write.
 	// A clock taken before an earlier key has already drifted to another tick.
 	acc.Checks = make([]CodingAcceptanceCheckResult, 0, len(checks))
 	passed := true
 	if len(checks) == 0 {
-		frames, fault := collectAcceptanceFrames(ctx, sess, pid, 1)
+		frames, fault := collectAcceptanceFrames(ctx, sess, pid, 1, ownsWindow)
 		var stop bool
 		grid, stop = finishAcceptanceWatch(&acc, pid, frames, fault)
 		if stop {
@@ -723,7 +812,7 @@ func runConsoleAcceptance(ctx context.Context, sess consoleAcceptanceSession, ex
 			break
 		}
 		steps := acceptanceFrameSteps()
-		frames, fault := collectAcceptanceFrames(ctx, sess, pid, steps)
+		frames, fault := collectAcceptanceFrames(ctx, sess, pid, steps, ownsWindow)
 		var stop bool
 		grid, stop = finishAcceptanceWatch(&acc, pid, frames, fault)
 		if stop {
@@ -800,6 +889,9 @@ func runConsoleAcceptance(ctx context.Context, sess consoleAcceptanceSession, ex
 			acc.Reason = fmt.Sprintf("已用 WriteConsoleInput 向 PID %d 的控制台输入缓冲写入按键，画面没有按脚本方向变化；没有把键发给前台窗口。", pid)
 			break
 		}
+		// The console buffer answered the key, so this program reads its
+		// keys from the console buffer.
+		consoleDriven = true
 	}
 	if acc.Status == acceptanceStatusCancelled {
 		return acc, grid
@@ -909,11 +1001,16 @@ type acceptanceWatchFault struct {
 	err    error
 	cancel bool
 	read   bool
+	// windowed means the program opened a window while the screen was
+	// being sampled. The console buffer is not its input.
+	windowed bool
 }
 
 // collectAcceptanceFrames reads the screen at the start and after each
-// sample interval. The caller chooses how many intervals.
-func collectAcceptanceFrames(ctx context.Context, sess consoleAcceptanceSession, pid int, steps int) ([]consoleGrid, acceptanceWatchFault) {
+// sample interval. The caller chooses how many intervals. ownsWindow
+// reports whether the program opened a window of its own; a nil probe
+// means the caller does not watch for one.
+func collectAcceptanceFrames(ctx context.Context, sess consoleAcceptanceSession, pid int, steps int, ownsWindow func() bool) ([]consoleGrid, acceptanceWatchFault) {
 	frames := make([]consoleGrid, 0, steps+1)
 	g, err := sess.Read(ctx, pid)
 	if err != nil {
@@ -926,6 +1023,9 @@ func collectAcceptanceFrames(ctx context.Context, sess consoleAcceptanceSession,
 	for i := 0; i < steps; i++ {
 		if err := acceptanceSleep(ctx, acceptanceSampleInterval); err != nil {
 			return frames, acceptanceWatchFault{err: err, cancel: true}
+		}
+		if ownsWindow != nil && ownsWindow() {
+			return frames, acceptanceWatchFault{windowed: true}
 		}
 		g, err = sess.Read(ctx, pid)
 		if err != nil {
@@ -950,7 +1050,14 @@ func lastAcceptanceFrame(frames []consoleGrid) consoleGrid {
 // watch completed.
 func finishAcceptanceWatch(acc *CodingInteractiveAcceptance, pid int, frames []consoleGrid, fault acceptanceWatchFault) (consoleGrid, bool) {
 	if fault.err == nil {
-		return lastAcceptanceFrame(frames), false
+		if fault.windowed {
+			acc.Kind = acceptanceKindDesktop
+			acc.Status = acceptanceStatusSkipped
+			acc.windowed = true
+			acc.Reason = acceptanceReasonWindowed
+			log.Printf("[coding-acceptance] pid=%d owns a window; the console buffer cannot drive it", pid)
+		}
+		return lastAcceptanceFrame(frames), fault.windowed
 	}
 	if fault.cancel {
 		acc.Status = acceptanceStatusCancelled
