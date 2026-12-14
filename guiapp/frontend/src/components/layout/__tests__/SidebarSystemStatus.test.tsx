@@ -1538,6 +1538,27 @@ describe('SidebarSystemStatus collapsed account line', () => {
         unmount();
     });
 
+    it('portals the status popover out of the sidebar and mirrors its open state', () => {
+        const { container, unmount } = renderStatus(baseCredits);
+        const host = document.getElementById('App') || document.body;
+
+        const popover = screen.getByTestId('workbench-status-popover');
+        // .sidebar is a flex item with z-index:100, so it is its own
+        // stacking context: a card left inside it is painted below the
+        // workbench cover (z-index 9999, 12001 when the panel is
+        // maximized). The card is portaled into the app overlay host.
+        expect(popover.parentElement).toBe(host);
+        expect(container.contains(popover)).toBe(false);
+
+        // The banner/panel rules can no longer reach the popover through
+        // the DOM, so the row mirrors the open state for them.
+        const status = document.querySelector('.sidebar-system-status');
+        expect(status?.getAttribute('data-status-popover-open')).toBe('false');
+        fireEvent.click(screen.getByTestId('workbench-status-line'));
+        expect(status?.getAttribute('data-status-popover-open')).toBe('true');
+        unmount();
+    });
+
     it('opens the full status popover on hover and closes it after the pointer leaves', () => {
         vi.useFakeTimers();
         try {
@@ -1711,6 +1732,20 @@ describe('SidebarSystemStatus collapsed account line', () => {
 });
 
 describe('SidebarSystemStatus devices popover', () => {
+    it('portals the QR card out of the sidebar so the workbench cover cannot clip it', async () => {
+        const { container } = renderStatus(baseCredits);
+        const host = document.getElementById('App') || document.body;
+
+        fireEvent.mouseEnter(screen.getByTestId('workbench-status-devices'));
+        await waitFor(() => {
+            expect(document.querySelector('[data-testid="workbench-status-devices-popover"]')?.getAttribute('data-open')).toBe('true');
+        });
+
+        const popover = document.querySelector('[data-testid="workbench-status-devices-popover"]');
+        expect(popover?.parentElement).toBe(host);
+        expect(container.contains(popover)).toBe(false);
+    });
+
     it('renders the devices entry after the notification bell', () => {
         renderStatus(baseCredits);
         expect(screen.getByTestId('workbench-status-devices')).toBeTruthy();

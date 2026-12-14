@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import { CreateMobileAuthDesktopQRSession, LoadConfigForUI, PatchConfigFields } from '../../../wailsjs/go/main/App';
 import type { SidebarCreditDisplayFormatters, SidebarCurrentProviderTokenUsage, SidebarHubCredits, SidebarLLMProviderSummary, SidebarTokenMeter } from '../../types/appShell';
@@ -624,6 +625,19 @@ export const SidebarSystemStatus = ({
             }
         };
     }, [statusPopOpen, updateStatusPopPosition, closeStatusPop]);
+
+    // ── Overlay host for the floating cards ──
+    // .sidebar is a flex item with z-index:100, so it forms its own
+    // stacking context: a fixed child can never paint above the workbench
+    // cover (z-index 9999, and 12001 when the AI panel is maximized) from
+    // inside it — the QR card was clipped in half by the 布宝工作台 cover.
+    // Portaling the cards into #App keeps every app-wide theme and skin
+    // selector (#App ...) matching while they escape the sidebar context.
+    const [overlayHost, setOverlayHost] = useState<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+        if (typeof document === 'undefined') return;
+        setOverlayHost(document.getElementById('App') || document.body);
+    }, []);
 
     // ── Devices icon: mobile-auth QR + remote-device-connect switch ──
     // Hover/focus opens a small fixed card showing the mobile-auth QR (the
@@ -1328,7 +1342,10 @@ export const SidebarSystemStatus = ({
     }, [statusPopOpen, updateStatusPopPosition, workbenchModelLabel, newUserLimitCardLines.length, workbenchTaskCountText]);
 
     return (
-        <div className="sidebar-system-status">
+        <div
+            className="sidebar-system-status"
+            data-status-popover-open={statusPopOpen ? 'true' : 'false'}
+        >
             <div
                 ref={statusRowRef}
                 className="mc-workbench-status-row"
@@ -1419,7 +1436,7 @@ export const SidebarSystemStatus = ({
                     </span>
                 ) : null}
             </div>
-            <div
+            {overlayHost ? createPortal(<div
                 ref={qrPopRef}
                 id="mc-workbench-status-devices-popover"
                 className="mc-workbench-devices-popover"
@@ -1509,8 +1526,8 @@ export const SidebarSystemStatus = ({
                     </label>
                 </div>
                 </>) : null}
-            </div>
-            <div
+            </div>, overlayHost) : null}
+            {overlayHost ? createPortal(<div
                 ref={statusPopRef}
                 id="mc-workbench-status-popover"
                 className="mc-workbench-status-popover"
@@ -1664,7 +1681,7 @@ export const SidebarSystemStatus = ({
                     )}
                 </button>
             </section>
-            </div>
+            </div>, overlayHost) : null}
             <div className="sidebar-system-status__panel">
                 <div className="sidebar-system-status__signals" aria-label="System status">
                     {renderStatusSignal(llmSignalLabel, profileSummaries ? activeProfileOnline : maclawLLMOnline, undefined, llmSignalAriaLabel, 'llm')}
@@ -1781,8 +1798,7 @@ export const SidebarSystemStatus = ({
                                 <path d="M1 3l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
                         </button>
-                        {dropdownOpen && (
-                            <div
+                        {dropdownOpen && overlayHost ? createPortal(<div
                                 ref={dropdownRef}
                                 className="sidebar-system-status__provider-dropdown"
                                 role="listbox"
@@ -1918,8 +1934,7 @@ export const SidebarSystemStatus = ({
                                         </button>
                                     </>
                                 )}
-                            </div>
-                        )}
+                            </div>, overlayHost) : null}
                     </div>
                     {hubServicePeriodLimited && (
                         <button

@@ -6033,6 +6033,18 @@ B. lan_copy 内网直拷 (corelib/localrelay + hub + MaClawSrv + guiapp):
   ALL visible ids for the SESSION (`sessionDismissedIds` in
   usePinnedNotifications.ts, in-memory: restart shows the banner again, a
   newly-published id still pops).
+- **侧栏浮层必须 portal 出去（2026-12-14）**：`.sidebar` 是 `#App` 的 flex item 且
+  `z-index:100`（flex item 的 z-index 生效），因此它自成层叠上下文——里面的
+  `position:fixed` 子元素永远压不过工作台盖子（`.bubao-cover` z-index 9999，AI
+  面板最大化时 12001），移动二维码卡就是这样被「布宝工作台」切掉一半的。状态卡
+  （`.mc-workbench-status-popover`）、设备卡（`.mc-workbench-devices-popover`）与
+  provider 下拉（`.sidebar-system-status__provider-dropdown`）现在都 `createPortal`
+  到 `#App`（取不到时回落 `document.body`，host 由
+  `useLayoutEffect` 解析）：浮层仍在 `.app-scale-layer` 内，fixed 坐标系不变，
+  `#App ...` 的主题/皮肤选择器继续命中。portal 之后浮层不再是状态行的兄弟或
+  后代，依赖 DOM 结构的规则必须改成状态镜像：状态行根节点上的
+  `data-status-popover-open`（横幅 CSS 与 `PinnedMessageBanner` 的 `covered`
+  都读它），面板隐藏规则也从「浮层的相邻兄弟」改成常驻隐藏。
 - The banner's fixed left/bottom/width are measured from the anchor rect and
   MUST be re-measured when the sidebar relayouts: a nav-rail collapse/expand
   or pane-divider drag moves the row without any window resize/scroll event,
