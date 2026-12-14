@@ -255,6 +255,33 @@ func TestComputerScriptRefusesABareArgumentOnAnActionThatTakesNone(t *testing.T)
 	}
 }
 
+func TestComputerScriptRejectsUnknownArguments(t *testing.T) {
+	steps, err := computeruse.ParseScript("click ref=e3 bogus=1")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if _, _, err := cuScriptStepTarget(steps[0]); err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Fatalf("an unknown argument must be refused, got %v", err)
+	}
+}
+
+func TestComputerScriptFocusPrefersTheWindowID(t *testing.T) {
+	steps, err := computeruse.ParseScript(`focus id=42 window="Notepad"`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	_, args, err := cuScriptStepTarget(steps[0])
+	if err != nil {
+		t.Fatalf("target: %v", err)
+	}
+	if args["id"] != "42" {
+		t.Fatalf("id = %#v, want 42", args["id"])
+	}
+	if _, ok := args["window"]; ok {
+		t.Fatalf("the title substring must not compete with an exact id: %#v", args)
+	}
+}
+
 func TestComputerScriptRejectsANonNumericCount(t *testing.T) {
 	steps, err := computeruse.ParseScript("click count=twice")
 	if err != nil {

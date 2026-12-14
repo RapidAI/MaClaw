@@ -63,6 +63,9 @@ func cuHandleWindows(args map[string]interface{}) string {
 		b.WriteByte('\n')
 	}
 	if shown == 0 {
+		if filter == "" {
+			return "computer_windows: no targetable window is open."
+		}
 		return fmt.Sprintf("computer_windows: no window matches %q.", filter)
 	}
 	head := fmt.Sprintf("computer_windows: %d window(s)", shown)
@@ -73,21 +76,35 @@ func cuHandleWindows(args map[string]interface{}) string {
 }
 
 // cuWindowConsentState reports whether the agent may act inside a window.
+//
+// The target-app allowlist and the per-app consent list are two gates and
+// both have to pass. An empty allowlist is the absence of that gate, not an
+// approval: with consent required, an unapproved app must still read
+// "needs approval".
 func cuWindowConsentState(sess *computeruse.Session, title string, keys []string) string {
 	if sess == nil || sess.Policy() == nil {
 		return "consent unknown"
 	}
 	policy := sess.Policy()
-	if policy.TitleAllowed(title) {
-		return "allowed by target apps"
+	hasAllowlist := len(policy.TargetApps) > 0
+	if hasAllowlist && !policy.TitleAllowed(title) {
+		return "outside target apps"
 	}
+	approved := false
 	for _, key := range keys {
 		if policy.AppApproved(key) {
-			return "approved"
+			approved = true
+			break
 		}
 	}
-	if policy.RequireAppApproval {
+	if policy.RequireAppApproval && !approved {
 		return "needs approval"
+	}
+	if approved {
+		return "approved"
+	}
+	if hasAllowlist {
+		return "allowed by target apps"
 	}
 	return "not restricted"
 }

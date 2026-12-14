@@ -196,7 +196,8 @@ API：`OpenComputerUsePermissionSettings(target)` — `accessibility` / `screen_
 - `computer_use_enabled=false` 时所有 `computer_*` handler 直接拒绝执行（不只是关闭激活门）。
 - **一机一驱动**：`computer_*` 工具共用主机级租约（`<base>/computer-use/lease.json`）。
   另一个电脑操作驱动已经占着这台电脑时，工具直接拒绝并写明是谁占着；租约持有者进程
-  死了就把租约让出去，不把电脑锁死。`computer_playbook` 只读，不占租约。
+  死了就把租约让出去，不把电脑锁死。`computer_playbook`（只读）与 `computer_done`
+  （只汇报）豁免，不占租约。
 - **每应用同意**（`computer_use_require_app_approval=true` 时）：动一个没批准过的
   应用会被拒，错误里写明让人去设置里批准。应用键取窗口标题用 ` - ` 分开的每一段；
   同意名单与 `computer_use_target_apps` 白名单是两道门，都要过；窗口标题读不出来时

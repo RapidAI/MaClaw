@@ -147,6 +147,9 @@ func cuScriptStepTarget(step computeruse.ScriptStep) (func(map[string]interface{
 	if len(step.Positional) > 0 && step.Verb != "key" {
 		return nil, nil, fmt.Errorf("the %s action does not take a bare argument", step.Verb)
 	}
+	if err := computeruse.UnknownArgError(step.Verb, step.Args); err != nil {
+		return nil, nil, err
+	}
 	switch step.Verb {
 	case "click":
 		for _, key := range []string{"ref", "target", "button"} {
@@ -258,14 +261,15 @@ func cuScriptStepTarget(step computeruse.ScriptStep) (func(map[string]interface{
 		}
 		return cuHandleWait, args, nil
 	case "focus":
-		window, ok := step.Args["window"]
-		if !ok || strings.TrimSpace(window) == "" {
-			id, hasID := step.Args["id"]
-			if !hasID || strings.TrimSpace(id) == "" {
-				return nil, nil, fmt.Errorf("focus needs window=... or id=..., for example focus window=\"Notepad\"")
-			}
+		// Match the single-action tool: an exact id wins over a title
+		// substring when a model passes both.
+		if id, ok := step.Args["id"]; ok && strings.TrimSpace(id) != "" {
 			args["id"] = id
 			return cuHandleFocus, args, nil
+		}
+		window, ok := step.Args["window"]
+		if !ok || strings.TrimSpace(window) == "" {
+			return nil, nil, fmt.Errorf("focus needs window=... or id=..., for example focus window=\"Notepad\"")
 		}
 		args["window"] = window
 		return cuHandleFocus, args, nil
@@ -319,6 +323,7 @@ func cuScriptClassify(step computeruse.ScriptStep, out string, records []compute
 
 // cuScriptFailureText reads a refusal out of the handler's first line.
 func cuScriptFailureText(step computeruse.ScriptStep, first string) (string, bool) {
+	first = strings.TrimSpace(first)
 	low := strings.ToLower(first)
 	for _, marker := range []string{
 		"computer_" + step.Verb + " blocked",
@@ -328,10 +333,13 @@ func cuScriptFailureText(step computeruse.ScriptStep, first string) (string, boo
 		if !strings.HasPrefix(low, marker) {
 			continue
 		}
-		rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(first), marker))
+		rest := ""
+		if len(first) > len(marker) {
+			rest = strings.TrimSpace(first[len(marker):])
+		}
 		rest = strings.TrimSpace(strings.TrimPrefix(rest, ":"))
 		if rest == "" {
-			rest = strings.TrimSpace(first)
+			rest = first
 		}
 		return rest, true
 	}

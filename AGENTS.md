@@ -9829,7 +9829,7 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   crop 照旧。
 - 脚本的成功/失败判定顺序：处理器返回文本的前缀（`computer_x blocked/failed/:`）优先，
   其次是会话审计里该动作的 `ActionRecord.OK`。文本优先，因为它带的是给人看的那句话。
-- `computer_windows`（`guiapp/tools_computer_windows.go` +
+- `computer_windows`（`guiapp/tools_computer_window_list.go` +
   `corelib/accessibility/windows_list.go`）列出顶层窗口并给出稳定 id，
   `computer_focus id=` 按 id 前置窗口，不再靠标题子串猜。Windows 复用
   `listAppFrames`（EnumWindows），其它平台只有前台窗口。

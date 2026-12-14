@@ -146,6 +146,60 @@ func TestLeaseHeartbeatDoesNotStompASuccessor(t *testing.T) {
 	}
 }
 
+func TestLeaseReleaseLeavesASuccessorWithTheSameProviderName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lease.json")
+	lease, err := AcquireLease(path, "provider-a")
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	// Another process with the same provider name took over.
+	successorPID := os.Getpid() + 1
+	raw, err := json.Marshal(LeaseState{
+		Provider:    "provider-a",
+		PID:         successorPID,
+		StartedAt:   time.Now(),
+		HeartbeatAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	lease.Release()
+	state, ok := ReadLease(path)
+	if !ok || state.PID != successorPID {
+		t.Fatalf("the old holder removed its successor's lease: %+v ok=%v", state, ok)
+	}
+}
+
+func TestLeaseHeartbeatDoesNotResurrectADeletedFile(t *testing.T) {
+	prev := LeaseHeartbeat
+	LeaseHeartbeat = 20 * time.Millisecond
+	t.Cleanup(func() { LeaseHeartbeat = prev })
+
+	path := filepath.Join(t.TempDir(), "lease.json")
+	lease, err := AcquireLease(path, "provider-a")
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer lease.Release()
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !lease.Lost() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !lease.Lost() {
+		t.Fatal("a holder whose lease file vanished must notice it lost the lease")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the heartbeat recreated a lease it no longer holds: stat err = %v", err)
+	}
+}
+
 func TestLeaseRefusesAnEmptyProvider(t *testing.T) {
 	if _, err := AcquireLease(filepath.Join(t.TempDir(), "lease.json"), "  "); err == nil {
 		t.Fatal("a lease without a provider name must be refused")

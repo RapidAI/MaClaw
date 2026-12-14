@@ -67,7 +67,7 @@ func AcquireLease(path, provider string) (*Lease, error) {
 			return nil, fmt.Errorf("computer use lease directory: %w", err)
 		}
 	}
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
 		if err == nil {
 			state := LeaseState{
@@ -76,12 +76,22 @@ func AcquireLease(path, provider string) (*Lease, error) {
 				StartedAt:   time.Now(),
 				HeartbeatAt: time.Now(),
 			}
-			_ = f.Close()
-			l := &Lease{path: path, provider: provider, stop: make(chan struct{})}
-			if err := l.write(state); err != nil {
+			raw, marshalErr := json.Marshal(state)
+			if marshalErr != nil {
+				_ = f.Close()
 				_ = os.Remove(path)
-				return nil, err
+				return nil, fmt.Errorf("computer use lease: %w", marshalErr)
 			}
+			if _, writeErr := f.Write(raw); writeErr != nil {
+				_ = f.Close()
+				_ = os.Remove(path)
+				return nil, fmt.Errorf("computer use lease: %w", writeErr)
+			}
+			if closeErr := f.Close(); closeErr != nil {
+				_ = os.Remove(path)
+				return nil, fmt.Errorf("computer use lease: %w", closeErr)
+			}
+			l := &Lease{path: path, provider: provider, stop: make(chan struct{})}
 			go l.heartbeat()
 			return l, nil
 		}
@@ -102,10 +112,22 @@ func AcquireLease(path, provider string) (*Lease, error) {
 		if ok && state.PID > 0 && processAlive(state.PID) && !leaseHeartbeatStale(state) {
 			return nil, fmt.Errorf("%w: %s (pid %d)", ErrLeaseHeld, state.Provider, state.PID)
 		}
-		// The holder is gone, or the file is unreadable. Take it over.
+		// The holder is gone, or the file is unreadable. Take it over, but
+		// only if the file still holds the state we judged stale: another
+		// provider may have already replaced it.
+		if ok {
+			if again, still := ReadLease(path); !still || !sameLeaseState(again, state) {
+				continue
+			}
+		}
 		_ = os.Remove(path)
 	}
 	return nil, fmt.Errorf("%w: %s", ErrLeaseHeld, path)
+}
+
+func sameLeaseState(a, b LeaseState) bool {
+	return a.Provider == b.Provider && a.PID == b.PID &&
+		a.StartedAt.Equal(b.StartedAt) && a.HeartbeatAt.Equal(b.HeartbeatAt)
 }
 
 // leaseHeartbeatStale reports a lease whose holder stopped refreshing it.
@@ -160,14 +182,14 @@ func (l *Lease) Release() {
 	l.once.Do(func() {
 		l.mu.Lock()
 		l.released = true
+		state, ok := ReadLease(l.path)
+		if !ok || (state.Provider == l.provider && state.PID == os.Getpid()) {
+			// The file is unreadable or still ours. Remove it while holding
+			// the lock so an in-flight heartbeat cannot recreate it after us.
+			_ = os.Remove(l.path)
+		}
 		l.mu.Unlock()
 		close(l.stop)
-		state, ok := ReadLease(l.path)
-		if ok && state.Provider != l.provider {
-			// Someone else took it over in the meantime. Leave it alone.
-			return
-		}
-		_ = os.Remove(l.path)
 	})
 }
 
@@ -180,28 +202,25 @@ func (l *Lease) heartbeat() {
 			return
 		case <-ticker.C:
 			l.mu.Lock()
-			released := l.released
-			l.mu.Unlock()
-			if released {
-				return
-			}
-			state, ok := ReadLease(l.path)
-			if ok && (state.Provider != l.provider || state.PID != os.Getpid()) {
-				// Another provider holds the lease now. Writing our
-				// record back would hide the real holder from it, and
-				// both sides would think they own the desktop.
-				l.mu.Lock()
-				l.lost = true
+			if l.released || l.lost {
 				l.mu.Unlock()
 				return
 			}
-			if !ok {
-				state = LeaseState{Provider: l.provider, PID: os.Getpid(), StartedAt: time.Now()}
+			state, ok := ReadLease(l.path)
+			if !ok || state.Provider != l.provider || state.PID != os.Getpid() {
+				// Another provider holds the lease now, or the file was
+				// removed by a takeover. Writing our record back would
+				// hide the real holder (or resurrect a lease we lost), and
+				// both sides would think they own the desktop.
+				l.lost = true
+				l.mu.Unlock()
+				return
 			}
 			state.Provider = l.provider
 			state.PID = os.Getpid()
 			state.HeartbeatAt = time.Now()
 			_ = l.write(state)
+			l.mu.Unlock()
 		}
 	}
 }
@@ -213,8 +232,21 @@ func (l *Lease) write(state LeaseState) error {
 	if err != nil {
 		return fmt.Errorf("computer use lease: %w", err)
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+	// A fixed ".tmp" name collides when a stale holder's last heartbeat
+	// races a new holder's write. Use a unique temp file next to the lease.
+	tmpf, err := os.CreateTemp(filepath.Dir(l.path), ".lease-*.tmp")
+	if err != nil {
+		return fmt.Errorf("computer use lease: %w", err)
+	}
+	tmp := tmpf.Name()
+	if _, err := tmpf.Write(raw); err != nil {
+		_ = tmpf.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("computer use lease: %w", err)
+	}
+	_ = tmpf.Chmod(0o644)
+	if err := tmpf.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return fmt.Errorf("computer use lease: %w", err)
 	}
 	if err := os.Rename(tmp, l.path); err != nil {

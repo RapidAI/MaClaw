@@ -44,8 +44,8 @@ type Policy struct {
 	// AppKeyFromTitle) is approved when it is listed here.
 	ApprovedApps []string
 	// RequireAppApproval turns the consent list into a gate: an action on
-	// an app nobody approved is refused. The TargetApps allowlist counts as
-	// an approval, because the person wrote that list down by hand.
+	// an app nobody approved is refused. The TargetApps allowlist is a
+	// separate gate and does not count as an approval.
 	RequireAppApproval bool
 }
 
