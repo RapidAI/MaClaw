@@ -1392,32 +1392,32 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 )}
 
                                 {!dlgProvider.import_source && dlgProvider.is_custom && (
-                                    <div style={{ marginBottom: 10 }}>
-                                        <label style={labelStyle}>{t("Provider Name", "服务商名称")}</label>
-                                        <input style={inputStyle} value={dlgProvider.name}
-                                            onChange={e => dlgUpdateField("name", e.target.value)}
-                                            placeholder={t("Custom name", "自定义名称")}
-                                            autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" />
+                                    <div className="llm-config-form-row">
+                                        <div style={{ marginBottom: 10 }}>
+                                            <label style={labelStyle}>{t("Provider Name", "服务商名称")}</label>
+                                            <input style={inputStyle} value={dlgProvider.name}
+                                                onChange={e => dlgUpdateField("name", e.target.value)}
+                                                placeholder={t("Custom name", "自定义名称")}
+                                                autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" />
+                                        </div>
+                                        <div style={{ marginBottom: 10 }}>
+                                            <label style={labelStyle}>{t("API URL", "API 地址 (URL)")}</label>
+                                            <input style={inputStyle} value={dlgProvider.url}
+                                                onChange={e => dlgUpdateField("url", e.target.value)}
+                                                placeholder="https://api.openai.com/v1"
+                                                autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" />
+                                        </div>
                                     </div>
                                 )}
 
-                                {!dlgProvider.import_source && <div style={{ marginBottom: 10 }}>
+                                {!dlgProvider.import_source && !dlgProvider.is_custom && <div style={{ marginBottom: 10 }}>
                                     <label style={labelStyle}>
                                         {t("API URL", "API 地址 (URL)")}
-                                        {!dlgProvider.is_custom && (
-                                            <span style={{ fontSize: "0.68rem", color: colors.textMuted, marginLeft: 6 }}>
-                                                {t("(preset)", "（预设，无需修改）")}
-                                            </span>
-                                        )}
+                                        <span style={{ fontSize: "0.68rem", color: colors.textMuted, marginLeft: 6 }}>
+                                            {t("(preset)", "（预设，无需修改）")}
+                                        </span>
                                     </label>
-                                    {dlgProvider.is_custom ? (
-                                        <input style={inputStyle} value={dlgProvider.url}
-                                            onChange={e => dlgUpdateField("url", e.target.value)}
-                                            placeholder="https://api.openai.com/v1"
-                                            autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" />
-                                    ) : (
-                                        <input style={readonlyStyle} value={dlgProvider.url} readOnly tabIndex={-1} />
-                                    )}
+                                    <input style={readonlyStyle} value={dlgProvider.url} readOnly tabIndex={-1} />
                                 </div>}
                                 </div>
                                 )}

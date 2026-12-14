@@ -13997,6 +13997,14 @@ button.knowledge-chip:disabled {
     padding-top: 0;
 }
 
+/* Paired fields inside one column: 服务商名称 | API 地址. Asymmetric — the
+   URL keeps ~2/3 of the column so a 362px column still leaves it ~230px. */
+.llm-config-form-row {
+    display: grid;
+    grid-template-columns: minmax(110px, 0.55fr) 1fr;
+    gap: 0 12px;
+}
+
 /* Collapsible 高级参数: a quiet toggle row instead of an always-open section;
    the chevron rotates and the row gains its content gap when expanded. */
 .llm-config-form-section__toggle {
