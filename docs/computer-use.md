@@ -37,12 +37,39 @@ MacLaw Computer Use 让 Agent 操作本机桌面 GUI。感知路径按**当前�
 | `computer_scroll_into_view` | 把 `ref` 滚进可视区 |
 | `computer_drag` | 从 `from_ref` 拖到 `to_ref` |
 | `computer_wait` | 等待 / UI 稳定 |
-| `computer_focus` | 按窗口标题子串前置前台 |
+| `computer_focus` | 前置前台：按窗口标题子串，或按 `computer_windows` 给的 id |
 | `computer_find` | 按关键词查找屏幕文本/元素（含无元素覆盖的 OCR 文本），命中即分配可点击 ref |
+| `computer_windows` | 列出可指名的顶层窗口（id / pid / 标题 / 矩形 / 是否前台） |
+| `computer_script` | 一次调用跑完一串动作（一行一个动作，见下） |
 | `computer_done` | 结束并汇报 |
 | `computer_playbook` | 打印操作规则 |
 
 旧版 `gui_*`（录制回放等）仍然可用；**CU 激活时**会暂时从工具列表中拿掉 `gui_click` / `gui_type` / `gui_screenshot`，避免模型瞎点坐标。
+
+## 脚本批处理（computer_script）
+
+慢的不是点击，是往返。一个「点开菜单、选中文件、输入、按回车」的交互原来是四次
+模型回合、四次桌面往返。`computer_script` 把它压成一次调用——一行一个动作：
+
+```
+computer_script steps:
+click ref=e3
+type ref=e3 text="hello world"
+key enter
+wait ms=500
+```
+
+- 动作集封闭：click / drag / find / focus / key / scroll / scroll_into_view / select /
+  type / wait。写错的动作名在解析阶段就报错。
+- 只有 `key` 收裸参数（`key enter`）；其余动作的参数必须写成 `key=value`，
+  值可加引号（`text="hello world"`）。
+- **每个动作走单动作工具的处理器**，pause/stop、目标应用、安全窗口、结账与密码
+  交接、步数预算一条不少。遇错默认即停，`stop_on_error=false` 可继续。
+- 脚本期间不逐动作截屏，只在最后取一次前台窗口 crop。
+- 上限：单次 24 个动作、8000 字符。
+
+对应 DeepSeek Harness 的 `cua_run_code`：一次调用里跑多步，而不是一动作一往返。
+设计说明见 [computer-use-dsh-rc2.md](computer-use-dsh-rc2.md)。
 
 ## 自动激活
 
@@ -57,6 +84,8 @@ MacLaw Computer Use 让 Agent 操作本机桌面 GUI。感知路径按**当前�
 | 配置 | 含义 |
 |------|------|
 | `computer_use_enabled` | 总开关（默认 true） |
+| `computer_use_approved_apps` | 已批准的应用键（每应用同意用） |
+| `computer_use_require_app_approval` | 每应用同意开关（默认关；打开后动未批准的应用会被拒） |
 | `screen_parsing_enabled` | OmniParser YOLO（默认 true；关则 observe 仍可用 a11y/OCR） |
 | Caption 模型（LLM 设置 → 模型分配） | 可选视觉模型；仅当聊天模型不支持视觉、且 observe 仍有未标注框时调用。未配置则保持 OCR/a11y/启发式标签 |
 
@@ -165,6 +194,13 @@ API：`OpenComputerUsePermissionSettings(target)` — `accessibility` / `screen_
 - 默认拒绝 UAC / 系统安全类窗口：observe 时每个元素按中心点归因所属窗口标题（`Session.SetWindowResolver` + `accessibility.WindowTitleAtPoint`）；`computer_click` 直接用元素的归属窗口过 `Policy.AllowClickAt` 黑名单，`computer_type` 的聚焦点击在点击发生前同样检查，`computer_key` 按前台窗口标题检查。
 - 可选 `TargetApps` 白名单：配置项 `computer_use_target_apps`（字符串数组或逗号分隔串，`PatchConfigFields`），每次工具调用前同步进 Session；黑名单优先于白名单。
 - `computer_use_enabled=false` 时所有 `computer_*` handler 直接拒绝执行（不只是关闭激活门）。
+- **一机一驱动**：`computer_*` 工具共用主机级租约（`<base>/computer-use/lease.json`）。
+  另一个电脑操作驱动已经占着这台电脑时，工具直接拒绝并写明是谁占着；租约持有者进程
+  死了就把租约让出去，不把电脑锁死。`computer_playbook` 只读，不占租约。
+- **每应用同意**（`computer_use_require_app_approval=true` 时）：动一个没批准过的
+  应用会被拒，错误里写明让人去设置里批准。应用键取窗口标题用 ` - ` 分开的每一段；
+  同意名单与 `computer_use_target_apps` 白名单是两道门，都要过；窗口标题读不出来时
+  失败关闭。
 - 步数上限默认 40。
 
 ## 代码

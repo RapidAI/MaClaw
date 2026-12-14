@@ -144,6 +144,9 @@ func (a *App) GetComputerUseStatus() map[string]interface{} {
 		"paused":            paused,
 		"stopped":           stopped,
 		"playbook":          computerusePlaybookShort(),
+		// lease_holder names the computer-use provider that owns this
+		// machine's input channel. It is empty when nobody holds it.
+		"lease_holder": computerUseLeaseHolder(),
 	}
 	status["uia_sidecar_alive"] = accessibility.UIASidecarAlive()
 	status["uia_sidecar_backend"] = accessibility.UIASidecarBackend()
