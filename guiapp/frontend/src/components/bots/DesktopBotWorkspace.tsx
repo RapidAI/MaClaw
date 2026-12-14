@@ -834,9 +834,13 @@ function desktopdConnView(
     const hasDesktopdAddr = !!node && !!(node.desktopd_url || node.desktopd_addr || node.desktopd_port);
     const direct = !!node && (node.mode === 'direct' || (hasDesktopdAddr && !!dial.address && !dial.unresolved));
     const who = node ? [node.name, node.user && node.host ? `${node.user}@${node.host}` : ''].filter(Boolean).join(' · ') : '';
+    // A host the hub says carries a desktopd is reached through the hub, so
+    // this computer failing to resolve that intranet address is not a fault
+    // — the screen still opens. Only an address nothing can reach warns.
+    const unresolved = dial.unresolved && !node?.desktopd_ready;
     const warning = [
         node && node.online === false ? text.warnOffline : '',
-        !node || dial.unresolved ? text.warnUnresolved : '',
+        !node || unresolved ? text.warnUnresolved : '',
     ].filter(Boolean).join(' ');
     return {
         kind: !node ? text.linkUnknown : direct ? text.linkDirect : text.linkHub,
@@ -845,7 +849,7 @@ function desktopdConnView(
         nodeName: who || text.dash,
         online: !node || typeof node.online !== 'boolean' ? text.dash : node.online ? text.online : text.offline,
         onlineWarn: !!node && node.online === false,
-        addressWarn: !!dial.address && dial.unresolved,
+        addressWarn: !!dial.address && unresolved,
         desktopMode,
         warning,
     };
@@ -6576,7 +6580,19 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 };
                 const index = merged.findIndex(node => String(node?.node_id || '').trim() === id);
                 if (index >= 0) {
-                    merged[index] = { ...merged[index], ...entry, name: String(merged[index]?.name || '').trim() || entry.name };
+                    // This computer knows how it reaches the node; the hub
+                    // knows what the host provides. The hub's copy must not
+                    // overwrite the local mode: a machine this GUI dials
+                    // directly is not a hub relay, and a wrong mode sends
+                    // the troubleshooting panel down the wrong path.
+                    const local = merged[index];
+                    merged[index] = {
+                        ...local,
+                        name: String(local?.name || '').trim() || entry.name,
+                        online: typeof local?.online === 'boolean' ? local.online : entry.online,
+                        srv_ready: entry.srv_ready,
+                        desktopd_ready: entry.desktopd_ready,
+                    };
                 } else {
                     merged.push(entry);
                 }

@@ -5765,6 +5765,61 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.getByTestId('desktop-bot-desktopd-warn').textContent).toContain('无法解析');
     });
 
+    it('keeps the local connection mode when the hub lists the same node', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_both', title: '同一台', description: '', instance_id: 'inst_b', node_id: 'dn_both', desktop_mode: 'isolated' },
+        ]);
+        listDesktopNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [
+                { id: 'n1', name: 'lab', mode: 'direct', host: '10.0.0.9', user: 'znsoft', status: 'ready', node_id: 'dn_both', desktopd_url: 'http://10.0.0.9:18082', online: true },
+            ],
+        });
+        listBotRuntimeNodes.mockResolvedValue([
+            { id: 'dn_both', name: '10.58.34.75', has_srv: true, has_desktopd: true, online: false },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_both');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        await screen.findByTestId('desktop-bot-desktopd');
+        // The hub's copy of the node says what the host provides. It must
+        // not turn a machine this computer dials directly into a hub relay.
+        expect(screen.getByTestId('desktop-bot-desktopd-link').textContent).toBe('直连');
+        expect(screen.getByTestId('desktop-bot-desktopd-address').textContent).toBe('http://10.0.0.9:18082');
+        expect(screen.getByTestId('desktop-bot-desktopd-node-name').textContent).toContain('lab');
+        expect(screen.getByTestId('desktop-bot-desktopd-online').textContent).toBe('在线');
+        // What the host provides still comes from the hub.
+        expect(screen.getByTestId('desktop-bot-desktopd-runtime').textContent).toContain('maclawsrv');
+    });
+
+    it('does not warn about an unresolved address for a host the hub reaches', async () => {
+        listBots.mockResolvedValue([
+            { id: 'bot_relay', title: '中转', description: '', instance_id: 'inst_r', node_id: 'dn_relay', desktop_mode: 'shared' },
+        ]);
+        listDesktopNodes.mockResolvedValue({
+            enabled: true,
+            nodes: [
+                { id: 'n1', name: 'relay', mode: 'ssh', host: '192.168.1.8', user: 'ops', status: 'ready', node_id: 'dn_relay', online: true },
+            ],
+        });
+        listBotRuntimeNodes.mockResolvedValue([
+            { id: 'dn_relay', name: '10.58.34.75', has_srv: true, has_desktopd: true, online: true },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        const row = await screen.findByTestId('desktop-bot-bot_relay');
+        fireEvent.click(row.querySelector('button.desktop-bot-workspace__open') as HTMLButtonElement);
+        fireEvent.click(await screen.findByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-details'));
+        await screen.findByTestId('desktop-bot-desktopd');
+        expect(screen.getByTestId('desktop-bot-desktopd-link').textContent).toBe('经 Hub 中转');
+        // The hub drives that desktopd, so this computer not resolving the
+        // intranet address is not a fault and must not raise a red badge.
+        expect(screen.getByTestId('desktop-bot-desktopd-address').querySelector('.desktop-bot-panel__badge.is-danger')).toBeNull();
+        expect(screen.queryByTestId('desktop-bot-desktopd-warn')).toBeNull();
+    });
+
     it('does not ask Hub for the screen of a bot with no computer', async () => {
         listBots.mockResolvedValue([
             { id: 'bot_cloud', title: '云端助手', description: '', instance_id: 'inst_c' },
