@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type FocusEvent } from 'react';
 import { Z } from "../ui/zIndex";
 import { createPortal } from 'react-dom';
 import { AbortCloudWorkspaceTaskProvision, ClearTransferredTaskFiles, CloudWorkspaceCacheDir, CloudWorkspaceEntitlement, CompleteCloudWorkspaceTaskProvision, CopyCloudAgentFilesToLocal, CopyTaskFilesToCloudAgent, CreateCloudAgent, CreateCloudWorkspace, DeleteCloudAgent, DeleteCloudWorkspace, DuplicateTask, ForceDeleteCloudWorkspace, GetRemoteCodingTaskMeta, ListExperts, ListManagedIndustryExperts, LoadConfig, OpenProjectDirectory, PrepareCloudWorkspace, ProvisionCloudWorkspaceTask, RenameCloudAgent, RenameCloudWorkspace, RestoreCloudWorkspace, ResumeCloudAgent, ResumeCloudWorkspaceTask, RetireTransferredLocalTask, SelectWorkingDir, ShowFileCompanion, StopCloudAgent, TestRemoteSSHConnection, UpdateRemoteCodingTaskMeta, UploadDirectoryToCloudAgent, UploadFilesToCloudAgent } from '../../../wailsjs/go/main/App';
@@ -1739,6 +1739,29 @@ function buildTaskContextMenuItems(opts: {
             });
         }
     }
+    // A local task's files live on this computer, so the row can hand the
+    // directory straight to the OS file manager. Cloud-workspace rows keep
+    // their files on the Hub (Browse pulls them in-app) and remote-coding rows
+    // run on the SSH host, so neither gets this item — the same rule as
+    // 转移到云端 below.
+    const isPlainLocalRow = !cloudWorkspaceId && !menu.isRemoteCoding;
+    if (isPlainLocalRow) {
+        const taskDir = String(menu.workingDir || menu.executionDir || '').trim();
+        if (taskDir && typeof OpenProjectDirectory === 'function') {
+            items.push({
+                label: textForLang(lang, 'Open Directory', '打开目录', '打開目錄'),
+                icon: 'browse',
+                testId: 'task-context-open-directory',
+                title: textForLang(lang, 'Open this task directory in the file manager', '在文件管理器中打开该任务的目录', '在檔案管理器中開啟該任務的目錄'),
+                action: () => {
+                    setTaskContextMenu(null);
+                    Promise.resolve(OpenProjectDirectory(taskDir)).catch(error => {
+                        console.warn('[SidebarTaskManagement] Open task directory failed:', taskDir, error);
+                    });
+                },
+            });
+        }
+    }
     if (menu.isRemoteCoding) {
         items.push({
             label: textForLang(lang, 'Edit remote SSH…', '编辑远程 SSH…', '編輯遠端 SSH…'),
@@ -1750,7 +1773,7 @@ function buildTaskContextMenuItems(opts: {
     // Ordinary local tasks convert into a cloud Agent. A cloud workspace row
     // keeps its own files on the Hub workspace, and a remote-coding row's files
     // are on the SSH host, so neither can be uploaded from this computer.
-    if (onTransferTask && allowCloudAgentTransfer && !cloudWorkspaceId && !menu.isRemoteCoding) {
+    if (onTransferTask && allowCloudAgentTransfer && isPlainLocalRow) {
         items.push({
             label: textForLang(lang, 'Move to cloud…', '转移到云端…', '轉移到雲端…'),
             icon: 'cloud',
@@ -2414,7 +2437,7 @@ const cloudProvisionText = (value: unknown, ...keys: string[]): string => {
     return '';
 };
 
-export const SidebarTaskManagement = ({
+export const SidebarTaskManagement = memo(({
     lang,
     themeMode,
     tasks,
@@ -7860,4 +7883,4 @@ export const SidebarTaskManagement = ({
         )}
     </div>
     );
-};
+});

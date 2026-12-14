@@ -1145,14 +1145,14 @@ func looksLikeBareJSONToolCallStreamPrefix(content string) bool {
 	if trimmed == "" {
 		return true
 	}
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix("```json", lower) || strings.HasPrefix(lower, "```json") {
+	if trimmed[0] == '{' || trimmed[0] == '[' {
 		return true
 	}
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
-		return true
+	const jsonFence = "```json"
+	if len(trimmed) > len(jsonFence) {
+		trimmed = trimmed[:len(jsonFence)]
 	}
-	return false
+	return strings.EqualFold(trimmed, jsonFence[:len(trimmed)])
 }
 
 // FirstContentToolCallMarkerIndex is the first byte index of a content-emitted

@@ -66,9 +66,12 @@ import { createWindowMaximizeRestoreSession } from "../../utils/windowRestoreGeo
 import { useToast } from "../Toast";
 import { companionDiscussionCounts, companionHostShares, companionLibrarySnapshotKey, companionLibrarySync, companionMineShares, companionNoteDecision, companionNoteKey, companionNotePost, companionNotesFrom, companionNotesRevisionWins, companionShareHosts, companionShareNotes, companionSharePathKey, companionInstalledSharePath, companionShouldPullShareMarks, companionShouldPullShareChat, companionShareChatBehind, companionZipKeepsAppliedMarks, companionShareMarksBehind, companionShareDocumentCatchUp, companionWithdrawnNotice, sameCompanionMineShare, takeCompanionLibraryList, CompanionGroupsDialog, CompanionImportDialog, CompanionLibraryView, CompanionPlaceDialog, CompanionShareDialog, type CompanionShareHost, type CompanionShareNote, type CompanionShareRow, type CompanionShareUpdate } from "./FileCompanionLibrary";
 import { AssistantReasoningPanel } from "../ai/AssistantReasoningPanel";
+import { useReasoningFoldOpen } from "../ai/assistantReasoningFold";
+import { useGrowingReasoningBody } from "../ai/assistantReasoningStream";
+import { createStreamCoalescer } from "../ai/streamCoalescer";
 import { copyTextToClipboard } from "../ai/AssistantReplyCopyButton";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
-import { reasoningTrailMarkdownOptions, renderContentWithCodeBlocks, renderInlineMarkdown } from "../ai/aiAssistantMarkdown";
+import { renderContentWithCodeBlocks, renderInlineMarkdown } from "../ai/aiAssistantMarkdown";
 import { lightTheme } from "../ai/aiAssistantPanelTheme";
 import type { Theme as AssistantTheme } from "../ai/aiAssistantPanelTheme";
 import { isMermaidCodeFence, renderMermaidFenceToPNGDataURL } from "../ai/AssistantMermaidDiagram";
@@ -1443,7 +1446,7 @@ const NoteStampAnswer = memo(function NoteStampAnswer({ text, path, web, preview
                             content={block.text}
                             theme={assistantTheme}
                             isUser={false}
-                            isStreaming={false}
+                            isStreaming={streaming && index === blocks.length - 1}
                             messageId={`${messageId}-${index}`}
                         />
                     );
@@ -1475,6 +1478,21 @@ const NoteStampAnswer = memo(function NoteStampAnswer({ text, path, web, preview
             })}
         </div>
     );
+});
+
+const CompanionReasoningBody = memo(function CompanionReasoningBody({
+    text,
+    theme,
+    live,
+}: {
+    text: string;
+    theme: AssistantTheme;
+    live: boolean;
+}) {
+    const foldOpen = useReasoningFoldOpen();
+    const expanded = foldOpen === null ? true : foldOpen;
+    const body = useGrowingReasoningBody(text, theme, expanded, live);
+    return <>{body}</>;
 });
 
 const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
@@ -1524,13 +1542,17 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
         : resolveVisibleAssistantReply(message.text, cleanedReasoning, { live: streaming });
     const displayReasoning = stripAssistantToolCallMarkers(visibleReply.reasoning).trim();
     const paperPending = !mine && !message.resultPath && paperRequestIds.current.has(paperRequestOf(message.id));
-    // The visible body was just resolved above. Export text resolves it again,
-    // which repeats the formula scan on every streamed token.
+    // Memoize companionCodeMathToTex so unrelated parent/row re-renders do not
+    // re-run the 1,400-line multi-pass formula rewriter on unchanged content.
+    const rewrittenAssistantBody = useMemo(
+        () => (mine || message.resultPath || paperPending ? "" : companionCodeMathToTex(visibleReply.content)),
+        [mine, message.resultPath, paperPending, visibleReply.content],
+    );
     const answerSource = message.resultPath || paperPending
         ? ""
         : mine
             ? companionMessageExportText(message, streaming)
-            : companionCodeMathToTex(visibleReply.content);
+            : rewrittenAssistantBody;
     const answerText = companionCommandBubble(uiLang, message.resultPath ? cs("已生成论文解读") : paperPending ? cs("正在生成论文解读…") : answerSource);
     // Both controls work on finished Markdown. Mid-stream text would copy a
     // half answer, and the paper reply exports through its own result card.
@@ -1567,7 +1589,7 @@ const CompanionChatMessageRow = memo(function CompanionChatMessageRow({
                             theme={theme}
                             live={streaming}
                         >
-                            {renderContentWithCodeBlocks(displayReasoning, theme, reasoningTrailMarkdownOptions)}
+                            <CompanionReasoningBody text={displayReasoning} theme={theme} live={streaming} />
                         </AssistantReasoningPanel>
                     </div>
                 ) : null}
@@ -1612,7 +1634,7 @@ const CompanionDiscussionReplyRow = memo(function CompanionDiscussionReplyRow({ 
     uiLang: string;
     theme: AssistantTheme;
 }) {
-    const replyMarkdown = companionCodeMathToTex(message.text);
+    const replyMarkdown = useMemo(() => companionCodeMathToTex(message.text), [message.text]);
     return (
         <div
             data-testid={`file-companion-share-reply-${message.id.replace(/^share-note-/, "")}`}
@@ -2306,6 +2328,15 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     tabsRef.current = tabs;
     const activeRef = useRef(active);
     activeRef.current = active;
+    // Live composer drafts live in a ref map so typing never clones `tabs`
+    // or re-renders the whole FileCompanionWindow tree on every keystroke.
+    const draftsByPathRef = useRef(new Map<string, string>());
+    const [draftEpoch, setDraftEpoch] = useState(0);
+    const handleDraftChange = useCallback((draft: string, targetPath?: string) => {
+        const key = targetPath || activeRef.current;
+        if (!key) return;
+        draftsByPathRef.current.set(key, draft);
+    }, []);
     // A cleared chat bumps this generation. A synced transcript does the same
     // for that file, so the reply already on the way cannot land on top of it.
     const chatEpochRef = useRef(new Map<string, number>());
@@ -3816,6 +3847,39 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 return { ...tab, status: text, noteStartedAt: clock.noteStartedAt, phaseStartedAt: clock.phaseStartedAt };
             }));
         };
+        type CompanionTokenChunk = { sessionId: string; requestID: string; text: string; reasoning: string };
+        const applyTokenChunks = (chunks: CompanionTokenChunk[]) => {
+            if (chunks.length === 0) return;
+            let textDelta = "";
+            let reasoningDelta = "";
+            const { sessionId, requestID } = chunks[0];
+            for (const chunk of chunks) {
+                if (chunk.text) textDelta += chunk.text;
+                if (chunk.reasoning) reasoningDelta += chunk.reasoning;
+            }
+            if (!textDelta && !reasoningDelta) return;
+            setTabs((current) => current.map((tab) => {
+                if (tab.sessionId !== sessionId) return tab;
+                const id = `${requestID}:assistant`;
+                const messages = tab.messages.slice();
+                const tail = messages.length - 1;
+                const index = messages[tail]?.id === id ? tail : messages.findIndex((item) => item.id === id);
+                if (index >= 0) {
+                    const currentMessage = messages[index];
+                    messages[index] = {
+                        ...currentMessage,
+                        text: textDelta ? currentMessage.text + textDelta : currentMessage.text,
+                        reasoning: reasoningDelta ? `${currentMessage.reasoning || ""}${reasoningDelta}` : currentMessage.reasoning,
+                    };
+                } else {
+                    messages.push({ id, role: "assistant", text: textDelta, reasoning: reasoningDelta });
+                }
+                return { ...tab, messages };
+            }));
+        };
+        const tokenCoalescer = createStreamCoalescer<string, CompanionTokenChunk>({
+            onFlush: (_key, items) => applyTokenChunks(items),
+        });
         const onToken = (payload: unknown) => {
             const parsed = parsedSession(payload);
             if (!parsed) return;
@@ -3824,29 +3888,22 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             const delta = eventString(parsed.body, "text", "Text");
             const part = splitCompanionStreamDelta(delta);
             if (!part.text && !part.reasoning) return;
-            setTabs((current) => current.map((tab) => {
-                if (tab.sessionId !== parsed.sessionId) return tab;
-                const id = `${parsed.requestID}:assistant`;
-                const messages = tab.messages.slice();
-                const tail = messages.length - 1;
-                const index = messages[tail]?.id === id ? tail : messages.findIndex((item) => item.id === id);
-                if (index >= 0) {
-                    const currentMessage = messages[index];
-                    messages[index] = {
-                        ...currentMessage,
-                        text: part.text ? currentMessage.text + part.text : currentMessage.text,
-                        reasoning: part.reasoning ? `${currentMessage.reasoning || ""}${part.reasoning}` : currentMessage.reasoning,
-                    };
-                } else {
-                    messages.push({ id, role: "assistant", text: part.text, reasoning: part.reasoning });
-                }
-                return { ...tab, messages };
-            }));
+            const chunk: CompanionTokenChunk = {
+                sessionId: parsed.sessionId,
+                requestID: parsed.requestID,
+                text: part.text,
+                reasoning: part.reasoning,
+            };
+            const coalesceKey = `${parsed.sessionId}\0${parsed.requestID}`;
+            if (tokenCoalescer.push(coalesceKey, chunk)) {
+                applyTokenChunks([chunk]);
+            }
         };
         const onResponse = (payload: unknown) => {
             const parsed = parsedSession(payload);
             if (!parsed) return;
             if (!companionEventCurrent(chatEpochRef.current, requestEpochRef.current, parsed.sessionId, parsed.requestID)) return;
+            tokenCoalescer.flush(`${parsed.sessionId}\0${parsed.requestID}`);
             const text = eventString(parsed.body, "text", "Text");
             const reasoning = eventString(parsed.body, "reasoning", "Reasoning");
             const errText = eventString(parsed.body, "error", "Error");
@@ -4174,6 +4231,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         })();
         return () => {
             cancelled = true;
+            tokenCoalescer.dispose();
             for (const off of offEvents) off?.();
             document.removeEventListener("fullscreenchange", onDomFull);
             document.removeEventListener("webkitfullscreenchange", onDomFull);
@@ -4186,7 +4244,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     // it. An empty list is written after the window has shown a document, which
     // is the user closing the last tab. The empty render at boot is not that:
     // writing it would erase the files this boot is about to open.
-    const openSetPayload = JSON.stringify(companionOpenSetPaths(tabs, active));
+    const openSetPayload = useMemo(() => JSON.stringify(companionOpenSetPaths(tabs, active)), [tabs, active]);
     const openSetSawDocument = useRef(false);
     const openSetSeq = useRef(0);
     const openSetChain = useRef(Promise.resolve());
@@ -4229,17 +4287,24 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         const publish = () => {
             setTabEnds((current) => assignTabEnds(current, readCompanionTabEnds(node)));
         };
+        let rafId = 0;
+        const scheduleResize = () => {
+            if (rafId) return;
+            rafId = requestAnimationFrame(() => {
+                rafId = 0;
+                revealUnlessNudged();
+                publish();
+            });
+        };
         revealUnlessNudged();
         publish();
-        node.addEventListener("scroll", publish);
-        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
-            revealUnlessNudged();
-            publish();
-        });
+        node.addEventListener("scroll", publish, { passive: true });
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleResize);
         observer?.observe(node);
         return () => {
             node.removeEventListener("scroll", publish);
             observer?.disconnect();
+            if (rafId) cancelAnimationFrame(rafId);
         };
     }, [tabStripKey]);
 
@@ -4603,12 +4668,15 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         window.getSelection()?.removeAllRanges();
     };
 
-    const editChatAnnotationBody = (id: string, body: string) => {
+    const writeChatAnnotationsRef = useRef(writeChatAnnotations);
+    writeChatAnnotationsRef.current = writeChatAnnotations;
+
+    const editChatAnnotationBody = useCallback((id: string, body: string) => {
         const note = chatAnnotationsRef.current.find((item) => item.id === id);
         const clipped = clipPdfAnnotationBody(body);
         if (!note || note.shared || !clipped || clipped === note.body) return;
-        writeChatAnnotations(chatAnnotationsRef.current.map((item) => item.id === id ? { ...item, body: clipped } : item), true);
-    };
+        writeChatAnnotationsRef.current(chatAnnotationsRef.current.map((item) => item.id === id ? { ...item, body: clipped } : item), true);
+    }, []);
 
     const renameChatAnnotation = (name: string) => {
         const id = chatMenuRef.current?.annotationId || "";
@@ -4618,7 +4686,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             setChatMenu(null);
             return;
         }
-        writeChatAnnotations(chatAnnotationsRef.current.map((item) => item.id === id ? { ...item, name: clipped } : item), true);
+        writeChatAnnotationsRef.current(chatAnnotationsRef.current.map((item) => item.id === id ? { ...item, name: clipped } : item), true);
         setChatMenu(null);
     };
 
@@ -4629,14 +4697,14 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             setChatMenu(null);
             return;
         }
-        writeChatAnnotations(chatAnnotationsRef.current.filter((item) => item.id !== id), true);
+        writeChatAnnotationsRef.current(chatAnnotationsRef.current.filter((item) => item.id !== id), true);
         setChatMenu(null);
     };
 
-    const placeChatAnnotation = (id: string, place: ChatAnnotationPlace | null) => {
+    const placeChatAnnotation = useCallback((id: string, place: ChatAnnotationPlace | null) => {
         const note = chatAnnotationsRef.current.find((item) => item.id === id);
         if (!note) return;
-        writeChatAnnotations(chatAnnotationsRef.current.map((item) => {
+        writeChatAnnotationsRef.current(chatAnnotationsRef.current.map((item) => {
             if (item.id !== id) return item;
             if (!place) {
                 const { place: _place, ...rest } = item;
@@ -4644,12 +4712,12 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             }
             return { ...item, place };
         }), note.shared !== true);
-    };
+    }, []);
 
-    const sizeChatAnnotation = (id: string, size: ChatAnnotationSize | null) => {
+    const sizeChatAnnotation = useCallback((id: string, size: ChatAnnotationSize | null) => {
         const note = chatAnnotationsRef.current.find((item) => item.id === id);
         if (!note) return;
-        writeChatAnnotations(chatAnnotationsRef.current.map((item) => {
+        writeChatAnnotationsRef.current(chatAnnotationsRef.current.map((item) => {
             if (item.id !== id) return item;
             if (!size) {
                 const { size: _size, ...rest } = item;
@@ -4657,18 +4725,18 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             }
             return { ...item, size };
         }), note.shared !== true);
-    };
+    }, []);
 
-    const toggleChatAnnotation = (id: string) => {
+    const toggleChatAnnotation = useCallback((id: string) => {
         setClosedChatAnnotationIds((current) => {
             const next = new Set(current);
             if (next.has(id)) next.delete(id);
             else next.add(id);
             return next;
         });
-    };
+    }, []);
 
-    const openChatAnnotationMenu = (event: React.MouseEvent, id: string) => {
+    const openChatAnnotationMenu = useCallback((event: React.MouseEvent, id: string) => {
         event.preventDefault();
         event.stopPropagation();
         const note = chatAnnotationsRef.current.find((item) => item.id === id);
@@ -4677,7 +4745,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             return;
         }
         setChatMenu({ x: event.clientX, y: event.clientY, slices: [], hit: -1, selected: note.text, annotationId: id });
-    };
+    }, []);
 
     const paintChatMarks = (color: ChatMarkColor, style?: ChatMarkStyle) => {
         const menu = chatMenuRef.current;
@@ -5190,11 +5258,15 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             lightTheme,
         );
     }, [activeTab, companionMessages, sendingPaths]);
-    const hasChatHistory = Boolean(activeTab && companionMessages.some((message) => message.text.trim() !== ""));
-    const chatExportable = Boolean(activeTab && companionChatHasExportableTurn(
-        companionMessages,
-        Boolean(activeTab.status) || sendingPaths.has(activeTab.path),
-    ));
+    const activeTabBusyForExport = Boolean(activeTab && (Boolean(activeTab.status) || sendingPaths.has(activeTab.path)));
+    const hasChatHistory = useMemo(
+        () => Boolean(activeTab && companionMessages.some((message) => message.text.trim() !== "")),
+        [activeTab, companionMessages],
+    );
+    const chatExportable = useMemo(
+        () => Boolean(activeTab && companionChatHasExportableTurn(companionMessages, activeTabBusyForExport)),
+        [activeTab, companionMessages, activeTabBusyForExport],
+    );
     const canExportChat = chatExportable && !chatExportBusy;
     const chatExportDestOpen = Boolean(activeTab && chatExportDestPath === activeTab.path && canExportChat);
     chatExportDestOpenRef.current = chatExportDestOpen;
@@ -5396,6 +5468,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             setChatMarksState({ path: tab.path, marks: clearedMarks });
             setChatAnnotationsState({ path: tab.path, notes: clearedNotes });
         }
+        const curDraft = draftsByPathRef.current.get(tab.path) ?? tab.draft;
+        if (curDraft.trim() === text) {
+            draftsByPathRef.current.set(tab.path, "");
+            setDraftEpoch((n) => n + 1);
+        }
         setTabs((current) => current.map((item) => {
             if (item.path !== tab.path) return item;
             const draft = item.draft.trim() === text ? "" : item.draft;
@@ -5522,7 +5599,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const send = async (options?: { text?: string; path?: string; fromQueue?: boolean; selection?: string; selectionStart?: number }): Promise<boolean> => {
         const target = options?.path ? tabsRef.current.find((item) => item.path === options.path) : activeTab;
         if (!target) return false;
-        const text = (options?.text ?? target.draft).trim();
+        const text = (options?.text ?? draftsByPathRef.current.get(target.path) ?? target.draft).trim();
         if (!text) return false;
         if (isHistoryResetCommandText(text)) return clearCompanionChat(target, text);
         const tabPath = target.path;
@@ -5558,6 +5635,13 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 if (outcome !== "saved") return false;
             }
             const message: ChatMessage = { id: `${requestID}:user`, role: "user", text };
+            if (!options?.fromQueue) {
+                const curDraft = draftsByPathRef.current.get(tabPath) ?? target.draft;
+                if (curDraft.trim() === text) {
+                    draftsByPathRef.current.set(tabPath, "");
+                    setDraftEpoch((n) => n + 1);
+                }
+            }
             setTabs((current) => current.map((tab) => {
                 if (tab.path !== tabPath) return tab;
                 // The captured text is what was sent. A draft typed while the
@@ -7462,10 +7546,11 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                         />
                         <FileCompanionComposer
                             path={activeTab.path}
-                            value={activeTab.draft}
+                            value={draftsByPathRef.current.get(activeTab.path) ?? activeTab.draft}
+                            draftVersion={draftEpoch}
                             busy={sendBusy}
                             lang={uiLang}
-                            onChange={(draft) => updateActive({ draft })}
+                            onChange={handleDraftChange}
                             onSubmit={() => send()}
                             onQueue={queueCompanionText}
                             onCancel={() => { cancelGeneration(); }}

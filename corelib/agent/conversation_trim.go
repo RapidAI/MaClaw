@@ -311,17 +311,20 @@ func TrimConversation(msgs []interface{}, tokenLimit int, toolsTokens int, summa
 	}}
 
 	// Start from keeping all groups, then drop from the front.
-	// First pass: find the minimum dropCount without summarization.
+	// Precompute per-group token estimates once in O(M) so finding the minimum
+	// dropCount is O(G) arithmetic instead of O(G²) full-history json.Marshal.
+	baseTokens := EstimateConversationTokens(systemMsg) + EstimateConversationTokens(fallbackPlaceholder)
+	groupTokens := make([]int, len(groups))
+	keptTokens := 0
+	for i, g := range groups {
+		gt := EstimateConversationTokens(msgs[g.start:g.end])
+		groupTokens[i] = gt
+		keptTokens += gt
+	}
 	bestDropCount := -1
 	for dropCount := 1; dropCount < len(groups); dropCount++ {
-		kept := groups[dropCount:]
-		var result []interface{}
-		result = append(result, systemMsg...)
-		result = append(result, fallbackPlaceholder...)
-		for _, g := range kept {
-			result = append(result, msgs[g.start:g.end]...)
-		}
-		if EstimateConversationTokens(result) <= msgBudget {
+		keptTokens -= groupTokens[dropCount-1]
+		if baseTokens+keptTokens <= msgBudget {
 			bestDropCount = dropCount
 			break
 		}
@@ -562,12 +565,22 @@ func TrimHistory(entries []ConversationEntry) []ConversationEntry {
 
 	// Token-level secondary validation: if the turn-trimmed result still
 	// exceeds the token budget (e.g. turns with large tool outputs), drop
-	// additional oldest groups until we fit.
+	// additional oldest groups until we fit. Precompute per-group token counts
+	// once in O(M) instead of re-marshaling all remaining entries on each drop.
 	keptGroups := groups[dropCount:]
-	for len(keptGroups) > 1 && EstimateConversationEntryTokens(trimmed) > MaxMemoryTokenEstimate {
+	groupTokens := make([]int, len(keptGroups))
+	keptTokens := 0
+	for i, g := range keptGroups {
+		gt := EstimateConversationEntryTokens(entries[g.Start:g.End])
+		groupTokens[i] = gt
+		keptTokens += gt
+	}
+	for len(keptGroups) > 1 && keptTokens > MaxMemoryTokenEstimate {
 		groupSize := keptGroups[0].End - keptGroups[0].Start
 		trimmed = trimmed[groupSize:]
+		keptTokens -= groupTokens[0]
 		keptGroups = keptGroups[1:]
+		groupTokens = groupTokens[1:]
 	}
 
 	cut := 0
@@ -586,7 +599,12 @@ func TrimHistory(entries []ConversationEntry) []ConversationEntry {
 	// pushes the checkpoint over the budget, and always keep the newest group.
 	for {
 		withHandoff := prependHistoryHandoff(entries[:cut], trimmed)
-		if len(keptGroups) <= 1 || EstimateConversationEntryTokens(withHandoff) <= MaxMemoryTokenEstimate {
+		prefixLen := len(withHandoff) - len(trimmed)
+		handoffTokens := 0
+		if prefixLen > 0 {
+			handoffTokens = EstimateConversationEntryTokens(withHandoff[:prefixLen])
+		}
+		if len(keptGroups) <= 1 || handoffTokens+keptTokens <= MaxMemoryTokenEstimate {
 			return withHandoff
 		}
 		groupSize := keptGroups[0].End - keptGroups[0].Start
@@ -594,7 +612,9 @@ func TrimHistory(entries []ConversationEntry) []ConversationEntry {
 			return withHandoff
 		}
 		trimmed = trimmed[groupSize:]
+		keptTokens -= groupTokens[0]
 		keptGroups = keptGroups[1:]
+		groupTokens = groupTokens[1:]
 		if len(keptGroups) > 0 {
 			cut = keptGroups[0].Start
 		} else {

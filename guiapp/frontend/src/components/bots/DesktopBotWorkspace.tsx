@@ -3236,6 +3236,38 @@ function botPathKind(path: string, message: { localPaths?: string[]; shotPaths?:
     return classifyBotPath(path, { guiPaths: [...(message.localPaths || []), ...(message.shotPaths || [])] });
 }
 
+function BotTranscriptChipProvider({ botId, messages, children }: {
+    botId: string;
+    messages: Parameters<typeof guiPathsFromMessages>[0];
+    children: ReactNode;
+}) {
+    const value = useMemo(() => {
+        const guiPaths = guiPathsFromMessages(messages);
+        return {
+            openLink: botChipOpenLink,
+            openPath: (event: { preventDefault: () => void; stopPropagation: () => void }, path: string) => { void openBotFile(event, path, botId); },
+            openDesktopPath: (event: { preventDefault: () => void; stopPropagation: () => void }, path: string) => openDesktopContainerFile(botId, event, path),
+            pathKind: (path: string) => classifyBotPath(path, { guiPaths }),
+        };
+    }, [botId, messages]);
+    return <BotChipContext.Provider value={value}>{children}</BotChipContext.Provider>;
+}
+
+function BotMessageChipProvider({ botId, localPaths, shotPaths, children }: {
+    botId: string;
+    localPaths?: string[];
+    shotPaths?: string[];
+    children: ReactNode;
+}) {
+    const value = useMemo(() => ({
+        openLink: botChipOpenLink,
+        openPath: (event: { preventDefault: () => void; stopPropagation: () => void }, path: string) => { void openBotFile(event, path, botId); },
+        openDesktopPath: (event: { preventDefault: () => void; stopPropagation: () => void }, path: string) => openDesktopContainerFile(botId, event, path),
+        pathKind: (path: string) => botPathKind(path, { localPaths, shotPaths }),
+    }), [botId, localPaths, shotPaths]);
+    return <BotChipContext.Provider value={value}>{children}</BotChipContext.Provider>;
+}
+
 function openDesktopContainerFile(botId: string, event: { preventDefault: () => void; stopPropagation: () => void }, filePath: string) {
     event.preventDefault();
     event.stopPropagation();
@@ -4043,11 +4075,12 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     // WebView quota pressure, but it must never erase a bubble this client just
     // put on screen. When this client has not loaded a bot yet, storage is the fallback.
     const transcriptForBot = (owner: string, botId: string) => messagesByBotRef.current[botId] ?? messagesForBot(owner, botId);
-    // Each bot keeps its own unsent draft. Switching chats must not carry
-    // the text, and coming back shows what was left there.
-    const [commandByBot, setCommandByBot] = useState<Record<string, string>>({});
-    const commandByBotRef = useRef(commandByBot);
-    const writeCommand = (botId: string, next: string) => {
+    // Each bot keeps its own unsent draft in a ref so live typing inside
+    // DesktopBotComposer does not re-render this 12K-line workspace on every
+    // keystroke. Only programmatic clears/resets bump commandDraftEpoch.
+    const commandByBotRef = useRef<Record<string, string>>({});
+    const [commandDraftEpoch, setCommandDraftEpoch] = useState(0);
+    const writeCommandSilent = useCallback((botId: string, next: string) => {
         if (!botId) return;
         const current = commandByBotRef.current;
         if ((current[botId] || '') === next) return;
@@ -4055,7 +4088,12 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         if (next) copy[botId] = next;
         else delete copy[botId];
         commandByBotRef.current = copy;
-        setCommandByBot(copy);
+    }, []);
+    const writeCommand = (botId: string, next: string) => {
+        if (!botId) return;
+        const prevVal = commandByBotRef.current[botId] || '';
+        writeCommandSilent(botId, next);
+        if (prevVal !== next) setCommandDraftEpoch(epoch => epoch + 1);
     };
     const [listNotice, setListNotice] = useState('');
     const [askingByBot, setAskingByBot] = useState<Record<string, string>>({});
@@ -6482,7 +6520,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setPersonaByBot(personasForUser(userId));
         setOnboardingByBot({});
         commandByBotRef.current = {};
-        setCommandByBot({});
+        setCommandDraftEpoch(epoch => epoch + 1);
         setDesktopPanels({});
         setSectionByBot({});
         setLiveDesktop({});
@@ -7199,11 +7237,17 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             const gen = ++scheduleLoadGen.current;
             void ListDesktopBotSchedules(botId).then(list => {
                 if (!live || gen !== scheduleLoadGen.current) return;
-                setSchedulesByBot(prev => ({ ...prev, [botId]: normalizeSchedules(list) }));
-                setScheduleNotice('');
+                const nextSchedules = normalizeSchedules(list);
+                setSchedulesByBot(prev => (
+                    JSON.stringify(prev[botId] ?? null) === JSON.stringify(nextSchedules)
+                        ? prev
+                        : { ...prev, [botId]: nextSchedules }
+                ));
+                setScheduleNotice(prev => (prev === '' ? prev : ''));
             }).catch((error: unknown) => {
                 if (!live || gen !== scheduleLoadGen.current) return;
-                setScheduleNotice(error instanceof Error && error.message ? error.message : text.unavailable);
+                const msg = error instanceof Error && error.message ? error.message : text.unavailable;
+                setScheduleNotice(prev => (prev === msg ? prev : msg));
             });
         };
         const refresh = () => {
@@ -7232,27 +7276,38 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             void ListDesktopBotActiveRuns(botId).then(list => {
                 if (!live || gen !== taskLoadGen.current) return;
                 const runs = Array.isArray(list) ? list as DesktopBotActiveRunRow[] : [];
-                setActiveRunsByBot(prev => ({ ...prev, [botId]: runs }));
-                setHubReachableByBot(prev => ({ ...prev, [botId]: true }));
-                setTaskNotice('');
+                setActiveRunsByBot(prev => (
+                    JSON.stringify(prev[botId] ?? null) === JSON.stringify(runs)
+                        ? prev
+                        : { ...prev, [botId]: runs }
+                ));
+                setHubReachableByBot(prev => (prev[botId] === true ? prev : { ...prev, [botId]: true }));
+                setTaskNotice(prev => (prev === '' ? prev : ''));
             }).catch((error: unknown) => {
                 if (!live || gen !== taskLoadGen.current) return;
-                setHubReachableByBot(prev => ({ ...prev, [botId]: false }));
-                setTaskNotice(error instanceof Error && error.message ? error.message : text.unavailable);
+                setHubReachableByBot(prev => (prev[botId] === false ? prev : { ...prev, [botId]: false }));
+                const msg = error instanceof Error && error.message ? error.message : text.unavailable;
+                setTaskNotice(prev => (prev === msg ? prev : msg));
             });
         };
         const loadSSH = () => {
             const gen = ++sshLoadGen.current;
             void (ListDesktopBotSSHState(botId) as Promise<DesktopBotSSHStateRow>).then(state => {
                 if (!live || gen !== sshLoadGen.current) return;
-                setSSHStateByBot(prev => ({ ...prev, [botId]: state || { sessions: [], background_tasks: [] } }));
+                const nextSSH = state || { sessions: [], background_tasks: [] };
+                setSSHStateByBot(prev => (
+                    JSON.stringify(prev[botId] ?? null) === JSON.stringify(nextSSH)
+                        ? prev
+                        : { ...prev, [botId]: nextSSH }
+                ));
                 // A recovered load retires only load errors. A success or
                 // failure message from a close/kill action stays until the
                 // next action instead of being wiped by the background poll.
                 setSSHNotice(prev => prev && prev.error ? null : prev);
             }).catch((error: unknown) => {
                 if (!live || gen !== sshLoadGen.current) return;
-                setSSHNotice({ text: error instanceof Error && error.message ? error.message : text.unavailable, error: true });
+                const msg = error instanceof Error && error.message ? error.message : text.unavailable;
+                setSSHNotice(prev => (prev && prev.error && prev.text === msg ? prev : { text: msg, error: true }));
             });
         };
         taskReload.current = load;
@@ -7946,25 +8001,34 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 // quiet. The list still shows it: that is the account wallet.
                 const wallet = normalizeSidebarHubCredits(statusResult.value);
                 if (!wallet || wallet.authorized === false) {
-                    setCreditReadout(null);
+                    setCreditReadout((prev) => (prev === null ? prev : null));
                     return;
                 }
-                if (wallet.unlimited) {
-                    setCreditReadout({ total: 0, remaining: 0, notice: '', unlimited: true });
-                    return;
-                }
-                setCreditReadout(desktopCreditReadout({
-                    mode: 'default',
-                    authorized: true,
-                    total: wallet.total,
-                    remaining: wallet.remaining,
-                }));
+                const nextReadout = wallet.unlimited
+                    ? { total: 0, remaining: 0, notice: '' as const, unlimited: true }
+                    : desktopCreditReadout({
+                        mode: 'default',
+                        authorized: true,
+                        total: wallet.total,
+                        remaining: wallet.remaining,
+                    });
+                setCreditReadout((prev) => (
+                    prev && nextReadout
+                    && prev.total === nextReadout.total
+                    && prev.remaining === nextReadout.remaining
+                    && prev.notice === nextReadout.notice
+                    && Boolean(prev.unlimited) === Boolean(nextReadout.unlimited)
+                        ? prev
+                        : nextReadout
+                ));
             } catch {
                 // Keep the previous readout.
             }
         };
         void load(creditEpoch > 0);
-        const timer = window.setInterval(() => { void load(false); }, 20_000);
+        const timer = window.setInterval(() => {
+            if (!document.hidden) void load(false);
+        }, 20_000);
         return () => {
             cancelled = true;
             window.clearInterval(timer);
@@ -11050,7 +11114,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             data-testid="desktop-bot-log"
                             onScroll={onLogScroll}
                         >
-                            <BotChipContext.Provider value={{ openLink: botChipOpenLink, openPath: (event, path) => { void openBotFile(event, path, selected.id); }, openDesktopPath: (event, path) => openDesktopContainerFile(selected.id, event, path), pathKind: (path) => classifyBotPath(path, { guiPaths: guiPathsFromMessages(messages) }) }}>
+                            <BotTranscriptChipProvider botId={selected.id} messages={messages}>
                             <div ref={logBodyRef} className="desktop-bot-chat__log-body">
                             {messages.length === 0 && welcomePhase !== 'done' ? (
                                 <div key={selected.id} className="desktop-bot-chat__welcome" data-testid="desktop-bot-welcome">
@@ -11104,7 +11168,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                     </div>
                                 );
                                 return (
-                                <BotChipContext.Provider key={message.id} value={{ openLink: botChipOpenLink, openPath: (event, path) => { void openBotFile(event, path, selected.id); }, openDesktopPath: (event, path) => openDesktopContainerFile(selected.id, event, path), pathKind: (path) => botPathKind(path, message) }}>
+                                <BotMessageChipProvider key={message.id} botId={selected.id} localPaths={message.localPaths} shotPaths={message.shotPaths}>
                                 <Fragment>
                                 {beats.slice(0, -1).map((beat, beatIndex) => (
                                     <div key={`${message.id}:beat${beatIndex}`} className="desktop-bot-chat__entry desktop-bot-chat__entry--assistant" data-message-role="assistant" data-testid="desktop-bot-beat">
@@ -11304,7 +11368,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                     <BotSaidInline items={placedSays.after.get(message.id) || []} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
                                 ) : null}
                                 </Fragment>
-                                </BotChipContext.Provider>
+                                </BotMessageChipProvider>
                                 );
                             })}
                             {!!selected && !handoffReturned(selected.id) && !selectedNoComputer && !handoffSettled && takeover && (personOperates || (!!handoffMessage && !agentOperating)) ? (
@@ -11316,7 +11380,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 <BotSaidInline items={placedSays.trailing} bots={bots} lookOf={lookOf} lang={lang} selfId={selected?.id || ''} onOpenFile={openFeedFile} ensureFile={ensureSaidFilePath} loadFile={loadSaidPicture} onOpenShot={openShot} openLabel={text.viewShot} />
                             ) : null}
                             </div>
-                            </BotChipContext.Provider>
+                            </BotTranscriptChipProvider>
                         </div>
                         {creditReadout && creditRoute !== 'custom' && creditReadout.notice ? (
                             <div className="desktop-bot-credit" role="status" data-testid="desktop-bot-credit-notice">
@@ -11355,9 +11419,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             userId={userId}
                             botId={selected.id}
                             lang={lang}
-                            value={commandByBot[selected.id] || ''}
-                            onChange={next => writeCommand(selected.id, next)}
-                            onLeaveBotDraft={writeCommand}
+                            value={commandByBotRef.current[selected.id] || ''}
+                            draftVersion={commandDraftEpoch}
+                            onChange={next => writeCommandSilent(selected.id, next)}
+                            onLeaveBotDraft={writeCommandSilent}
                             onSubmit={() => {
                                 if (secretOpenRef.current) return;
                                 const pending = materialsByBot[selected.id] || [];

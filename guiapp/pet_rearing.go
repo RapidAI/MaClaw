@@ -15,7 +15,10 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const petRearingDBFile = "pet-rearing.db"
+const (
+	petRearingDBFile          = "pet-rearing.db"
+	petRearingPersistInterval = 5 * time.Minute
+)
 
 // petRearingState counts wall time while one pack is the live pet and applies
 // the highest stage that time has reached. The user's saved size is not rewritten.
@@ -26,6 +29,11 @@ type petRearingState struct {
 	pack             string
 	loaded           int64
 	announced        string
+	savedValid       bool
+	savedPack        string
+	savedLoaded      int64
+	savedAnnounced   string
+	lastSavedAt      time.Time
 	userSize         int
 	running          bool
 	observed         bool
@@ -237,9 +245,9 @@ func (a *App) flushPetRearingForExitAt(now time.Time) {
 	a.petRearing.mu.Unlock()
 }
 
-func (a *App) flushPetRearingLocked(now time.Time) {
+func (a *App) advancePetRearingClockLocked(now time.Time) bool {
 	if !a.petRearing.running || a.petRearing.pack == "" || a.petRearing.last.IsZero() {
-		return
+		return false
 	}
 	dt := now.Sub(a.petRearing.last)
 	if dt < 0 {
@@ -250,6 +258,13 @@ func (a *App) flushPetRearingLocked(now time.Time) {
 	}
 	a.petRearing.loaded += dt.Milliseconds()
 	a.petRearing.last = now
+	return true
+}
+
+func (a *App) flushPetRearingLocked(now time.Time) {
+	if !a.advancePetRearingClockLocked(now) {
+		return
+	}
 	a.savePetRearingLocked()
 }
 
@@ -281,7 +296,9 @@ func (a *App) planPetRearingLocked() rearingWindow {
 	refresh := changed && a.petRearing.observed
 	a.petRearing.announced = stageID
 	a.petRearing.observed = true
-	a.savePetRearingLocked()
+	if changed || !a.petRearing.savedValid || a.petRearing.savedPack != a.petRearing.pack {
+		a.savePetRearingLocked()
+	}
 	a.petRearing.planSeq++
 	return rearingWindow{
 		variant:      variant,
@@ -311,7 +328,17 @@ func (a *App) deliverPetRearing(cmd rearingWindow) {
 		return
 	}
 	a.petRearing.deliverMu.Lock()
+	unchanged := a.petRearing.deliveredSeq > 0 &&
+		cmd.cue == "" &&
+		!cmd.refreshBuddy &&
+		cmd.variant == a.petRearing.deliveredVariant &&
+		cmd.windowSize == a.petRearing.deliveredSize &&
+		sameAdornmentSlots(cmd.adornments, a.petRearing.deliveredAdornments)
 	cmd = a.adoptPetRearingDeliveryLocked(cmd)
+	if unchanged {
+		a.petRearing.deliverMu.Unlock()
+		return
+	}
 	a.pushPetRearing(cmd)
 	refresh := cmd.refreshBuddy
 	stageID := cmd.stageID
@@ -372,8 +399,13 @@ func (a *App) petRearingLoop(stop <-chan struct{}) {
 				a.petRearing.mu.Unlock()
 				continue
 			}
-			a.flushPetRearingLocked(now)
+			a.advancePetRearingClockLocked(now)
 			cmd := a.planPetRearingLocked()
+			// Coalesce steady-state wall-time flushes to every 5 minutes;
+			// stage crossings, pack switches, hides, and exit still flush immediately.
+			if a.petRearing.lastSavedAt.IsZero() || now.Sub(a.petRearing.lastSavedAt) >= petRearingPersistInterval {
+				a.savePetRearingLocked()
+			}
 			a.petRearing.mu.Unlock()
 			a.deliverPetRearing(cmd)
 		}
@@ -544,6 +576,11 @@ func (a *App) loadPetRearingLocked(packID string) (int64, string) {
 	if loaded < 0 {
 		loaded = 0
 	}
+	a.petRearing.savedValid = true
+	a.petRearing.savedPack = packID
+	a.petRearing.savedLoaded = loaded
+	a.petRearing.savedAnnounced = announced
+	a.petRearing.lastSavedAt = time.Now()
 	return loaded, announced
 }
 
@@ -551,18 +588,31 @@ func (a *App) savePetRearingLocked() {
 	if a.petRearing.pack == "" {
 		return
 	}
+	if a.petRearing.savedValid &&
+		a.petRearing.savedPack == a.petRearing.pack &&
+		a.petRearing.savedLoaded == a.petRearing.loaded &&
+		a.petRearing.savedAnnounced == a.petRearing.announced {
+		return
+	}
 	a.openPetRearingDBLocked()
 	if a.petRearing.db == nil {
 		return
 	}
+	now := time.Now()
 	_, err := a.petRearing.db.Exec(`INSERT INTO pet_rearing(pack_id, loaded_ms, announced, updated_unix)
 		VALUES(?, ?, ?, ?)
 		ON CONFLICT(pack_id) DO UPDATE SET
 			loaded_ms = excluded.loaded_ms,
 			announced = excluded.announced,
 			updated_unix = excluded.updated_unix`,
-		a.petRearing.pack, a.petRearing.loaded, a.petRearing.announced, time.Now().Unix())
+		a.petRearing.pack, a.petRearing.loaded, a.petRearing.announced, now.Unix())
 	if err != nil {
 		log.Printf("[pet-rearing] save: %v", err)
+		return
 	}
+	a.petRearing.savedValid = true
+	a.petRearing.savedPack = a.petRearing.pack
+	a.petRearing.savedLoaded = a.petRearing.loaded
+	a.petRearing.savedAnnounced = a.petRearing.announced
+	a.petRearing.lastSavedAt = now
 }

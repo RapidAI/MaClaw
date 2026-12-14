@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -66,6 +67,14 @@ type DeviceGateway struct {
 	// remote backup with stale credentials.
 	credentialBackupPending string
 	credentialBackupRunning bool
+	// presenceFlush* coalesce periodic last-seen persistence off the hot
+	// DeviceGateway.principal(r) path so DB queries + JSON marshaling never
+	// hold g.mu. credentialStoreMu serializes store writes (strictly ordered
+	// after g.mu; runPresenceFlush never acquires g.mu while holding it).
+	presenceFlushPending bool
+	presenceFlushRunning bool
+	credentialStateGen   atomic.Uint64
+	credentialStoreMu    sync.Mutex
 
 	mu       sync.Mutex
 	pairings map[string]devicePairing
@@ -815,15 +824,71 @@ func (g *DeviceGateway) persistTokensLocked() error {
 	if g.store == nil {
 		return nil
 	}
-	raw, err := g.marshalPersistedCredentialsLocked()
+	g.credentialStateGen.Add(1)
+	snap := g.snapshotCredentialStateLocked()
+	raw, err := marshalCredentialStateSnapshot(context.Background(), snap)
 	if err != nil {
 		return err
 	}
-	if err := g.store.Set(context.Background(), deviceGatewayCredentialsKey, raw); err != nil {
+	g.credentialStoreMu.Lock()
+	err = g.store.Set(context.Background(), deviceGatewayCredentialsKey, raw)
+	g.credentialStoreMu.Unlock()
+	if err != nil {
 		return err
 	}
 	g.scheduleCredentialBackupLocked(raw)
 	return nil
+}
+
+// schedulePresenceFlushLocked coalesces last-seen updates into a single
+// background persistence worker so DeviceGateway.principal(r) never performs
+// SQLite lookups, multi-MB JSON marshaling, or store writes while holding g.mu.
+// Presence-only flushes do not trigger remote Hub Center credential backups.
+func (g *DeviceGateway) schedulePresenceFlushLocked() {
+	if g.store == nil {
+		return
+	}
+	g.credentialStateGen.Add(1)
+	g.presenceFlushPending = true
+	if g.presenceFlushRunning {
+		return
+	}
+	g.presenceFlushRunning = true
+	go g.runPresenceFlush()
+}
+
+func (g *DeviceGateway) runPresenceFlush() {
+	for {
+		g.mu.Lock()
+		if !g.presenceFlushPending || g.store == nil {
+			g.presenceFlushRunning = false
+			g.mu.Unlock()
+			return
+		}
+		g.presenceFlushPending = false
+		snap := g.snapshotCredentialStateLocked()
+		gen := g.credentialStateGen.Load()
+		g.mu.Unlock()
+
+		raw, err := marshalCredentialStateSnapshot(context.Background(), snap)
+		if err != nil {
+			log.Printf("device gateway: marshal presence snapshot: %v", err)
+			continue
+		}
+		if snap.store == nil {
+			continue
+		}
+		g.credentialStoreMu.Lock()
+		// Skip writing if a newer mutation or presence tick already superseded
+		// this snapshot, so an older async flush can never overwrite newer
+		// tokens/hardware/pairing state.
+		if g.credentialStateGen.Load() == gen {
+			if err := snap.store.Set(context.Background(), deviceGatewayCredentialsKey, raw); err != nil {
+				log.Printf("device gateway: persist last-seen snapshot: %v", err)
+			}
+		}
+		g.credentialStoreMu.Unlock()
+	}
 }
 
 // scheduleCredentialBackupLocked coalesces bursts of local changes and keeps
@@ -884,7 +949,18 @@ func (g *DeviceGateway) runCredentialBackup() {
 	}
 }
 
-func (g *DeviceGateway) marshalPersistedCredentialsLocked() (string, error) {
+type deviceCredentialStateSnapshot struct {
+	tokens           map[string]devicePrincipal
+	hardware         map[string]deviceHardwareConfig
+	ambientByMachine map[string]map[string]any
+	eventsByMachine  map[string]storedDeviceEvent
+	tenantsRepo      store.TenantRepository
+	usersRepo        store.UserRepository
+	machinesRepo     store.MachineRepository
+	store            deviceCredentialStore
+}
+
+func (g *DeviceGateway) snapshotCredentialStateLocked() deviceCredentialStateSnapshot {
 	copyTokens := make(map[string]devicePrincipal, len(g.tokens))
 	for token, principal := range g.tokens {
 		copyTokens[token] = principal
@@ -905,15 +981,32 @@ func (g *DeviceGateway) marshalPersistedCredentialsLocked() (string, error) {
 			copyEvents[machineID] = copy
 		}
 	}
-	tenants, users, machines, err := g.snapshotCredentialIdentitiesLocked(context.Background(), copyTokens)
+	return deviceCredentialStateSnapshot{
+		tokens:           copyTokens,
+		hardware:         copyHardware,
+		ambientByMachine: copyAmbient,
+		eventsByMachine:  copyEvents,
+		tenantsRepo:      g.credentialTenants,
+		usersRepo:        g.credentialUsers,
+		machinesRepo:     g.credentialMachines,
+		store:            g.store,
+	}
+}
+
+func (g *DeviceGateway) marshalPersistedCredentialsLocked() (string, error) {
+	return marshalCredentialStateSnapshot(context.Background(), g.snapshotCredentialStateLocked())
+}
+
+func marshalCredentialStateSnapshot(ctx context.Context, snap deviceCredentialStateSnapshot) (string, error) {
+	tenants, users, machines, err := snapshotCredentialIdentities(ctx, snap.tokens, snap.tenantsRepo, snap.usersRepo, snap.machinesRepo)
 	if err != nil {
 		return "", err
 	}
 	raw, err := json.Marshal(persistedDeviceCredentials{
-		Tokens:           copyTokens,
-		MachineHardware:  copyHardware,
-		AmbientByMachine: copyAmbient,
-		EventsByMachine:  copyEvents,
+		Tokens:           snap.tokens,
+		MachineHardware:  snap.hardware,
+		AmbientByMachine: snap.ambientByMachine,
+		EventsByMachine:  snap.eventsByMachine,
 		Tenants:          tenants,
 		Users:            users,
 		Machines:         machines,
@@ -924,8 +1017,14 @@ func (g *DeviceGateway) marshalPersistedCredentialsLocked() (string, error) {
 	return string(raw), nil
 }
 
-func (g *DeviceGateway) snapshotCredentialIdentitiesLocked(ctx context.Context, tokens map[string]devicePrincipal) ([]store.Tenant, []store.User, []store.Machine, error) {
-	if len(tokens) == 0 || g.credentialTenants == nil || g.credentialUsers == nil || g.credentialMachines == nil {
+func snapshotCredentialIdentities(
+	ctx context.Context,
+	tokens map[string]devicePrincipal,
+	tenantsRepo store.TenantRepository,
+	usersRepo store.UserRepository,
+	machinesRepo store.MachineRepository,
+) ([]store.Tenant, []store.User, []store.Machine, error) {
+	if len(tokens) == 0 || tenantsRepo == nil || usersRepo == nil || machinesRepo == nil {
 		return nil, nil, nil, nil
 	}
 	tenantIDs := make(map[string]struct{})
@@ -941,7 +1040,7 @@ func (g *DeviceGateway) snapshotCredentialIdentitiesLocked(ctx context.Context, 
 		if tenantID == "" {
 			return nil, nil, nil, fmt.Errorf("hardware credential has no tenant")
 		}
-		tenant, err := g.credentialTenants.GetByID(ctx, tenantID)
+		tenant, err := tenantsRepo.GetByID(ctx, tenantID)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -955,7 +1054,7 @@ func (g *DeviceGateway) snapshotCredentialIdentitiesLocked(ctx context.Context, 
 		if userID == "" {
 			return nil, nil, nil, fmt.Errorf("hardware credential has no user")
 		}
-		user, err := g.credentialUsers.GetByID(ctx, userID)
+		user, err := usersRepo.GetByID(ctx, userID)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -969,7 +1068,7 @@ func (g *DeviceGateway) snapshotCredentialIdentitiesLocked(ctx context.Context, 
 		if machineID == "" {
 			return nil, nil, nil, fmt.Errorf("hardware credential has no machine")
 		}
-		machine, err := g.credentialMachines.GetByID(ctx, machineID)
+		machine, err := machinesRepo.GetByID(ctx, machineID)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -4952,11 +5051,10 @@ func (g *DeviceGateway) principal(r *http.Request) (devicePrincipal, bool) {
 		}
 		if !state.lastSeenFlushAt.IsZero() && now.Sub(state.lastSeenFlushAt) >= deviceGatewayPresenceFlushInterval {
 			// Throttle failed writes as well: availability must not turn a store
-			// outage into one settings write per long poll.
+			// outage into one settings write per long poll. Flush asynchronously
+			// off g.mu so DB reads + JSON marshaling never stall concurrent devices.
 			state.lastSeenFlushAt = now
-			if err := g.persistTokensLocked(); err != nil {
-				log.Printf("device gateway: persist last-seen for client %q: %v", p.ClientID, err)
-			}
+			g.schedulePresenceFlushLocked()
 		}
 	}
 	g.mu.Unlock()

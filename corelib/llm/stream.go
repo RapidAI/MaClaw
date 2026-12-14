@@ -1229,13 +1229,19 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 			continue
 		}
 		lastPayload = payload
-		if upstreamErr := upstreamModelErrorFromPayload([]byte(payload)); upstreamErr != nil {
-			return nil, upstreamErr
-		}
+		payloadBytes := []byte(payload)
 
 		var chunk sseChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		if err := json.Unmarshal(payloadBytes, &chunk); err != nil {
+			if upstreamErr := upstreamModelErrorFromPayload(payloadBytes); upstreamErr != nil {
+				return nil, upstreamErr
+			}
 			continue
+		}
+		if len(chunk.Error) > 0 || (len(chunk.Code) > 0 && len(chunk.Choices) == 0 && (chunk.Message != "" || chunk.Msg != "")) {
+			if upstreamErr := upstreamModelErrorFromPayload(payloadBytes); upstreamErr != nil {
+				return nil, upstreamErr
+			}
 		}
 		if id := strings.TrimSpace(chunk.ID); id != "" {
 			if responseID == "" {

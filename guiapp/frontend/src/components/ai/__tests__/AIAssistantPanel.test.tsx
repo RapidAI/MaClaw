@@ -12979,13 +12979,15 @@ describe('composer typing cost', () => {
         const textarea = screen.getByTestId('ai-input') as HTMLTextAreaElement;
         await act(async () => { await new Promise<void>(resolve => setTimeout(resolve, 60)); });
 
-        // Calibrate against N forced panel renders.
+        // Calibrate against N forced panel renders (pass a fresh state object
+        // each iteration because AIAssistantPanel is memoized and bails out on
+        // unchanged props).
         const keystrokes = 20;
         durations.length = 0;
         for (let i = 0; i < keystrokes; i += 1) {
             rerender(
                 <Profiler id="panel" onRender={onRender}>
-                    <AIAssistantPanel {...props} />
+                    <AIAssistantPanel {...props} state={{ ...props.state }} />
                 </Profiler>,
             );
         }

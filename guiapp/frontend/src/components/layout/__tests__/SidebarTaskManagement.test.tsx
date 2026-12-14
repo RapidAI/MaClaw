@@ -3416,6 +3416,103 @@ describe('SidebarTaskManagement', () => {
         expect(screen.getByText(/Edit remote SSH|编辑远程 SSH|編輯遠端 SSH/i)).toBeTruthy();
     });
 
+    it('opens the local task directory in the file manager from the context menu', async () => {
+        const setTaskContextMenu = vi.fn();
+        renderTaskManagement({
+            lang: 'zh',
+            setTaskContextMenu,
+            taskContextMenu: {
+                x: 10,
+                y: 20,
+                projectPath: baseProject.project_path,
+                name: baseProject.name,
+                pinned: false,
+                workingDir: 'F:/workprj/test-rune',
+            },
+        });
+        expect(screen.getByTestId('task-context-open-directory')).toBeTruthy();
+        expect(screen.getByText('打开目录')).toBeTruthy();
+
+        fireEvent.click(screen.getByTestId('task-context-open-directory'));
+
+        await waitFor(() => expect(OpenProjectDirectory).toHaveBeenCalledWith('F:/workprj/test-rune'));
+        expect(setTaskContextMenu).toHaveBeenCalledWith(null);
+    });
+
+    it('falls back to the execution sandbox when the task has no working dir', async () => {
+        renderTaskManagement({
+            taskContextMenu: {
+                x: 10,
+                y: 20,
+                projectPath: baseProject.project_path,
+                name: baseProject.name,
+                pinned: false,
+                executionDir: 'D:/work/tasks/build-dashboard/workspace',
+            },
+        });
+        expect(screen.getByTestId('task-context-open-directory')).toBeTruthy();
+
+        fireEvent.click(screen.getByTestId('task-context-open-directory'));
+
+        await waitFor(() => expect(OpenProjectDirectory).toHaveBeenCalledWith('D:/work/tasks/build-dashboard/workspace'));
+    });
+
+    it('hides Open Directory when the task has no local directory', () => {
+        renderTaskManagement({
+            taskContextMenu: {
+                x: 10,
+                y: 20,
+                projectPath: baseProject.project_path,
+                name: baseProject.name,
+                pinned: false,
+            },
+        });
+        expect(screen.queryByTestId('task-context-open-directory')).toBeNull();
+    });
+
+    it('hides Open Directory for remote coding tasks and cloud workspace tasks', () => {
+        const setTaskContextMenu = vi.fn();
+        const { rerender } = renderTaskManagement({
+            setTaskContextMenu,
+            taskContextMenu: {
+                x: 10,
+                y: 20,
+                projectPath: baseProject.project_path,
+                name: baseProject.name,
+                pinned: false,
+                isRemoteCoding: true,
+                tags: ['remote_coding_dev', 'remote_host:10.0.0.8', 'remote_user:ubuntu', 'remote_port:22', 'remote_workdir:/app'],
+            },
+        });
+        expect(screen.queryByTestId('task-context-open-directory')).toBeNull();
+
+        rerender(<SidebarTaskManagement
+            lang="en"
+            tasks={[baseProject]}
+            renamingTaskPath={null}
+            setRenamingTaskPath={vi.fn()}
+            renameValue=""
+            setRenameValue={vi.fn()}
+            resumeTask={vi.fn()}
+            createTask={vi.fn()}
+            refreshTasks={vi.fn()}
+            taskContextMenu={{
+                x: 10,
+                y: 20,
+                projectPath: baseProject.project_path,
+                name: baseProject.name,
+                pinned: false,
+                tags: ['cloud_workspace:cws_a'],
+                workingDir: 'C:/Users/me/.maclaw/data/cloud-workspaces/tenant_default/cws_a',
+            }}
+            setTaskContextMenu={setTaskContextMenu}
+            renameTask={vi.fn()}
+            pinTask={vi.fn()}
+            hideTask={vi.fn()}
+        />);
+        expect(screen.queryByTestId('task-context-open-directory')).toBeNull();
+    });
+
     it('forks a task from the context menu and opens the copy', async () => {
         const refreshTasks = vi.fn();
         const resumeTask = vi.fn().mockResolvedValue(true);

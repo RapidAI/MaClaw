@@ -146,7 +146,7 @@ export function BubaoModelAssignment({ lang, providers, profile, disabled, onCha
             </div>
             <div className="llm-profile-band__body">
                 <p data-testid="bubao-model-readout">{readout}</p>
-                <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 10, alignItems: "end" }}>
+                <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 8, alignItems: "end" }}>
                     <div>
                         <label style={labelStyle}>
                             {localizeText(lang, "Provider", "服务商", "服務商")}

@@ -203,17 +203,20 @@ func (g *SemanticGraph) IndexEntry(e *Entry) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.removeEntryLocked(e.ID)
-	g.indexEntryLocked(e)
-	g.rebuildAliasesLocked()
+	removedAlias := g.removeEntryLocked(e.ID)
+	addedAlias := g.indexEntryLocked(e)
+	if removedAlias || addedAlias {
+		g.rebuildAliasesLocked()
+	}
 }
 
 // RemoveEntry removes all semantic facts grounded by entryID.
 func (g *SemanticGraph) RemoveEntry(entryID string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.removeEntryLocked(entryID)
-	g.rebuildAliasesLocked()
+	if g.removeEntryLocked(entryID) {
+		g.rebuildAliasesLocked()
+	}
 }
 
 // Stats returns basic graph index sizes for diagnostics and tests.
@@ -584,9 +587,9 @@ func (g *SemanticGraph) SearchWithOptions(queryEntities []string, opts SemanticS
 	return result
 }
 
-func (g *SemanticGraph) indexEntryLocked(e *Entry) {
+func (g *SemanticGraph) indexEntryLocked(e *Entry) (addedAlias bool) {
 	if e == nil || e.ID == "" {
-		return
+		return false
 	}
 	g.entryMeta[e.ID] = semanticEntryMeta{
 		Status:     e.Status,
@@ -615,6 +618,9 @@ func (g *SemanticGraph) indexEntryLocked(e *Entry) {
 	facts := semanticFactsFromEntry(e)
 	g.byEntry[e.ID] = facts
 	for _, fact := range facts {
+		if fact.Predicate == "alias_of" || fact.Predicate == "same_as" {
+			addedAlias = true
+		}
 		factIndex := len(g.facts)
 		g.facts = append(g.facts, fact)
 		g.adjacency[fact.Subject] = append(g.adjacency[fact.Subject], factIndex)
@@ -622,6 +628,7 @@ func (g *SemanticGraph) indexEntryLocked(e *Entry) {
 			g.adjacency[fact.Object] = append(g.adjacency[fact.Object], factIndex)
 		}
 	}
+	return addedAlias
 }
 
 func (g *SemanticGraph) rebuildAliasesLocked() {
@@ -954,27 +961,56 @@ func semanticIsNegated(content string) bool {
 	return false
 }
 
-func (g *SemanticGraph) removeEntryLocked(entryID string) {
+func (g *SemanticGraph) removeEntryLocked(entryID string) (removedAlias bool) {
 	if entryID == "" {
-		return
+		return false
 	}
-	for ent, ids := range g.entities {
-		delete(ids, entryID)
-		if len(ids) == 0 {
-			delete(g.entities, ent)
+	_, hasMeta := g.entryMeta[entryID]
+	oldFacts, hasByEntry := g.byEntry[entryID]
+	oldRawEnts, hasRaw := g.rawEntities[entryID]
+	if !hasMeta && !hasByEntry && !hasRaw {
+		return false
+	}
+	if hasRaw {
+		for _, ent := range semanticEntities(oldRawEnts) {
+			if ids := g.entities[ent]; ids != nil {
+				delete(ids, entryID)
+				if len(ids) == 0 {
+					delete(g.entities, ent)
+				}
+			}
+		}
+	} else {
+		for ent, ids := range g.entities {
+			delete(ids, entryID)
+			if len(ids) == 0 {
+				delete(g.entities, ent)
+			}
 		}
 	}
 	delete(g.byEntry, entryID)
 	delete(g.rawEntities, entryID)
 	delete(g.entryMeta, entryID)
+	if len(oldFacts) == 0 && hasByEntry {
+		return false
+	}
+	removedAnyFact := false
 	kept := g.facts[:0]
 	for _, fact := range g.facts {
 		if fact.EntryID != entryID {
 			kept = append(kept, fact)
+		} else {
+			removedAnyFact = true
+			if fact.Predicate == "alias_of" || fact.Predicate == "same_as" {
+				removedAlias = true
+			}
 		}
 	}
 	g.facts = kept
-	g.rebuildAdjacencyLocked()
+	if removedAnyFact {
+		g.rebuildAdjacencyLocked()
+	}
+	return removedAlias
 }
 
 func (g *SemanticGraph) rebuildAdjacencyLocked() {

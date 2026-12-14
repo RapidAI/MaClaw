@@ -20,6 +20,9 @@ interface DesktopBotComposerProps {
     botId: string;
     lang: string;
     value: string;
+    /** Bumped by the parent only on programmatic draft resets (e.g., send/clear)
+     *  so live keystrokes can update a parent ref without re-rendering the parent. */
+    draftVersion?: number;
     onChange: (next: string) => void;
     onSubmit: () => void;
     disabled?: boolean;
@@ -61,6 +64,7 @@ export function DesktopBotComposer({
     botId,
     lang,
     value,
+    draftVersion,
     onChange,
     onSubmit,
     disabled = false,
@@ -75,6 +79,26 @@ export function DesktopBotComposer({
     onVoiceText,
 }: DesktopBotComposerProps) {
     const [dragging, setDragging] = useState(false);
+    const [draftState, setDraftState] = useState(() => ({
+        value,
+        botId,
+        userId,
+        draftVersion,
+        local: value,
+    }));
+    const externalChanged =
+        draftState.value !== value
+        || draftState.botId !== botId
+        || draftState.userId !== userId
+        || draftState.draftVersion !== draftVersion;
+    if (externalChanged) {
+        setDraftState({ value, botId, userId, draftVersion, local: value });
+    }
+    const effectiveValue = externalChanged ? value : draftState.local;
+    const emitChange = useCallback((next: string) => {
+        setDraftState((prev) => (prev.local === next ? prev : { ...prev, local: next }));
+        onChange(next);
+    }, [onChange]);
     const inputRef = useRef<HTMLTextAreaElement | null>(null);
     const textComposition = useTextCompositionGuard();
     const [history, setHistory] = useState<string[]>(() => botInputHistory(userId));
@@ -83,9 +107,9 @@ export function DesktopBotComposer({
     // to the next bot when the leave effect runs, so the effect reads this.
     // Updated only while the owner is unchanged; a switch must not overwrite it
     // with the next bot's draft before that read.
-    const committedRef = useRef(value);
+    const committedRef = useRef(effectiveValue);
     if (seenScope.current.userId === userId && seenScope.current.botId === botId) {
-        committedRef.current = value;
+        committedRef.current = effectiveValue;
     }
     const valueRef = useRef(value);
     valueRef.current = value;
@@ -98,7 +122,7 @@ export function DesktopBotComposer({
     // the previous bot's line.
     const applyEpoch = useRef(0);
     const applyInputValue = useCallback((next: string) => {
-        onChange(next);
+        emitChange(next);
         const epoch = ++applyEpoch.current;
         requestAnimationFrame(() => {
             if (epoch !== applyEpoch.current) return;
@@ -108,19 +132,19 @@ export function DesktopBotComposer({
             const caret = Math.min(next.length, el.value.length);
             el.setSelectionRange(caret, caret);
         });
-    }, [onChange]);
+    }, [emitChange]);
 
     const { exitHistoryBrowsing, isSelectionCollapsedAtBoundary, recallHistory, releaseHistoryDraft, rememberHistoryEdit, resetHistoryBrowsing } = useAssistantInputHistory({
         applyInputValue,
         inputRef,
-        inputValue: value,
+        inputValue: effectiveValue,
         submittedPrompts: history,
     });
 
-    const buffered = useBufferedComposerValue(value, useCallback((next: string) => {
+    const buffered = useBufferedComposerValue(effectiveValue, useCallback((next: string) => {
         rememberHistoryEdit(next);
-        onChange(next);
-    }, [onChange, rememberHistoryEdit]), `${userId}\0${botId}`);
+        emitChange(next);
+    }, [emitChange, rememberHistoryEdit]), `${userId}\0${botId}`);
     const takeAbandonedRef = useRef(buffered.takeAbandonedComposition);
     takeAbandonedRef.current = buffered.takeAbandonedComposition;
     exitHistoryRef.current = exitHistoryBrowsing;
@@ -165,8 +189,8 @@ export function DesktopBotComposer({
 
     const applyAutocompleteValue = useCallback((next: string) => {
         rememberHistoryEdit(next);
-        onChange(next);
-    }, [onChange, rememberHistoryEdit]);
+        emitChange(next);
+    }, [emitChange, rememberHistoryEdit]);
 
     const autocomplete = useInputHistoryAutocomplete({
         inputValue: buffered.value,
@@ -225,7 +249,7 @@ export function DesktopBotComposer({
     const voiceDisabled = disabled || voiceInput.state === 'transcribing' || !voiceInput.asrReady;
 
     const submitTyped = () => {
-        const text = value.trim();
+        const text = effectiveValue.trim();
         if ((!text && !readyWithoutText) || disabled || holdSend) return;
         if (text) setHistory(rememberBotInput(userId, text));
         resetHistoryBrowsing();
@@ -354,7 +378,7 @@ export function DesktopBotComposer({
             {onVoiceText && voiceInput.error ? (
                 <span className="desktop-bot-chat__voice-error" role="status" title={voiceInput.error}>{voiceInput.error}</span>
             ) : null}
-            <button type="submit" className="desktop-bot-chat__send" data-testid="desktop-bot-send" disabled={(!value.trim() && !readyWithoutText) || disabled || holdSend}>{sendLabel}</button>
+            <button type="submit" className="desktop-bot-chat__send" data-testid="desktop-bot-send" disabled={(!effectiveValue.trim() && !readyWithoutText) || disabled || holdSend}>{sendLabel}</button>
         </form>
     );
 }

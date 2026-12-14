@@ -19,10 +19,15 @@ type postConversationTask struct {
 	EnqueuedAt       time.Time
 }
 
+const defaultPostConversationWorkerIdleTimeout = 2 * time.Minute
+
 type postConversationScheduler struct {
-	h       *IMMessageHandler
-	runTask func(context.Context, postConversationTask)
-	owners  sync.Map // map[string]*postConversationOwnerWorker
+	h           *IMMessageHandler
+	runTask     func(context.Context, postConversationTask)
+	idleTimeout time.Duration
+
+	mu     sync.Mutex
+	owners map[string]*postConversationOwnerWorker
 }
 
 type postConversationOwnerWorker struct {
@@ -35,7 +40,11 @@ type postConversationOwnerWorker struct {
 }
 
 func newPostConversationScheduler(h *IMMessageHandler) *postConversationScheduler {
-	s := &postConversationScheduler{h: h}
+	s := &postConversationScheduler{
+		h:           h,
+		idleTimeout: defaultPostConversationWorkerIdleTimeout,
+		owners:      make(map[string]*postConversationOwnerWorker),
+	}
 	s.runTask = func(ctx context.Context, task postConversationTask) {
 		if h != nil {
 			h.runPostConversationProcessing(ctx, task.UserID, task.RequestID, task.History, task.DeferredMessages)
@@ -52,7 +61,22 @@ func (s *postConversationScheduler) Enqueue(task postConversationTask) {
 	if task.EnqueuedAt.IsZero() {
 		task.EnqueuedAt = time.Now()
 	}
-	worker := s.workerForOwner(task.UserID)
+	// Coordinate lookup/spawn and non-blocking enqueue under s.mu so an idle
+	// worker exiting its loop cannot race with a new task for the same owner.
+	s.mu.Lock()
+	if s.owners == nil {
+		s.owners = make(map[string]*postConversationOwnerWorker)
+	}
+	worker := s.owners[task.UserID]
+	if worker == nil {
+		worker = &postConversationOwnerWorker{
+			scheduler: s,
+			userID:    task.UserID,
+			queue:     make(chan postConversationTask, 1),
+		}
+		s.owners[task.UserID] = worker
+		go worker.run()
+	}
 	worker.cancelActive("replace")
 	select {
 	case worker.queue <- task:
@@ -65,6 +89,7 @@ func (s *postConversationScheduler) Enqueue(task postConversationTask) {
 		}
 		worker.queue <- task
 	}
+	s.mu.Unlock()
 }
 
 func (s *postConversationScheduler) CancelOwner(userID, reason string) bool {
@@ -72,12 +97,13 @@ func (s *postConversationScheduler) CancelOwner(userID, reason string) bool {
 		return false
 	}
 	userID = strings.TrimSpace(userID)
-	if raw, ok := s.owners.Load(userID); ok {
-		if worker, ok := raw.(*postConversationOwnerWorker); ok && worker != nil {
-			activeCancelled := worker.cancelActive(reason)
-			pendingDropped := worker.dropPending(reason)
-			return activeCancelled || pendingDropped
-		}
+	s.mu.Lock()
+	worker := s.owners[userID]
+	s.mu.Unlock()
+	if worker != nil {
+		activeCancelled := worker.cancelActive(reason)
+		pendingDropped := worker.dropPending(reason)
+		return activeCancelled || pendingDropped
 	}
 	return false
 }
@@ -90,44 +116,61 @@ func (s *postConversationScheduler) CancelAll(reason string) int {
 	if reason == "" {
 		reason = "cancel-all"
 	}
-	cancelled := 0
-	s.owners.Range(func(_, value any) bool {
-		worker, ok := value.(*postConversationOwnerWorker)
-		if ok && worker != nil {
-			if worker.cancelActive(reason) {
-				cancelled++
-			}
-			if worker.dropPending(reason) {
-				cancelled++
-			}
+	s.mu.Lock()
+	workers := make([]*postConversationOwnerWorker, 0, len(s.owners))
+	for _, w := range s.owners {
+		if w != nil {
+			workers = append(workers, w)
 		}
-		return true
-	})
+	}
+	s.mu.Unlock()
+	cancelled := 0
+	for _, worker := range workers {
+		if worker.cancelActive(reason) {
+			cancelled++
+		}
+		if worker.dropPending(reason) {
+			cancelled++
+		}
+	}
 	if cancelled > 0 {
 		log.Printf("[post-conversation-scheduler] cancel_all reason=%s cancelled=%d", reason, cancelled)
 	}
 	return cancelled
 }
 
-func (s *postConversationScheduler) workerForOwner(userID string) *postConversationOwnerWorker {
-	if raw, ok := s.owners.Load(userID); ok {
-		return raw.(*postConversationOwnerWorker)
-	}
-	worker := &postConversationOwnerWorker{
-		scheduler: s,
-		userID:    userID,
-		queue:     make(chan postConversationTask, 1),
-	}
-	actual, loaded := s.owners.LoadOrStore(userID, worker)
-	if loaded {
-		return actual.(*postConversationOwnerWorker)
-	}
-	go worker.run()
-	return worker
-}
-
 func (w *postConversationOwnerWorker) run() {
-	for task := range w.queue {
+	idleTimeout := w.scheduler.idleTimeout
+	if idleTimeout <= 0 {
+		idleTimeout = defaultPostConversationWorkerIdleTimeout
+	}
+	timer := time.NewTimer(idleTimeout)
+	defer timer.Stop()
+
+	for {
+		var task postConversationTask
+		select {
+		case task = <-w.queue:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+			// Retire idle worker goroutine under s.mu if no task arrived in the window.
+			w.scheduler.mu.Lock()
+			if len(w.queue) == 0 {
+				if w.scheduler.owners[w.userID] == w {
+					delete(w.scheduler.owners, w.userID)
+				}
+				w.scheduler.mu.Unlock()
+				return
+			}
+			task = <-w.queue
+			w.scheduler.mu.Unlock()
+		}
+
 		ctx, cancel := context.WithCancel(context.Background())
 		w.activeMu.Lock()
 		w.activeCancel = cancel
@@ -147,6 +190,8 @@ func (w *postConversationOwnerWorker) run() {
 		wasCancelled := ctx.Err() != nil
 		cancel()
 		log.Printf("[post-conversation-scheduler] finish user=%s request_id=%q cancelled=%v total=%s", task.UserID, task.RequestID, wasCancelled, time.Since(task.EnqueuedAt).Round(time.Millisecond))
+
+		timer.Reset(idleTimeout)
 	}
 }
 

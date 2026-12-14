@@ -59,6 +59,11 @@ const (
 	bubaoWatchPollConcurrency = 8
 	// bubaoWatchReportRunes 是汇报正文的长度上限。完整答案在任务里看。
 	bubaoWatchReportRunes = 200
+	// bubaoWatchSettledPollInterval 是已终结且已汇报任务的降频轮询间隔：
+	// 避免历史完成任务（尤其云端/远程任务）每 10 秒重复拉取 mcpGetTask。
+	bubaoWatchSettledPollInterval = 2 * time.Minute
+	// bubaoWatchSettledMaxAge 超过该时长的静默已终结任务不再自动轮询。
+	bubaoWatchSettledMaxAge = 24 * time.Hour
 )
 
 // 布宝汇报的原因。
@@ -150,6 +155,9 @@ type bubaoWatchState struct {
 	tasks   map[string]*bubaoWatchEntry
 	stop    chan struct{}
 	running bool
+	// gen 仅在观察名单增删或任务的摘要字段（status/name/location/finishedAt）
+	// 实际变化时递增，用于让手机端摘要在无活跃任务时跳过重复 ListTasks 扫描。
+	gen uint64
 }
 
 // bubaoWatch 是进程内唯一的布宝 watcher 状态。
@@ -167,6 +175,80 @@ func bubaoWatchPaths() []string {
 		out = append(out, path)
 	}
 	return out
+}
+
+// bubaoWatchEntrySettledAge 返回已终结任务距离终结时刻的时长（用于降频轮询）。
+func bubaoWatchEntrySettledAge(entry *bubaoWatchEntry, now time.Time) time.Duration {
+	if finished := strings.TrimSpace(entry.lastView.FinishedAt); finished != "" {
+		if ts, err := time.Parse(time.RFC3339, finished); err == nil {
+			return now.Sub(ts)
+		}
+	}
+	if !entry.changedAt.IsZero() {
+		return now.Sub(entry.changedAt)
+	}
+	if !entry.startedAt.IsZero() {
+		return now.Sub(entry.startedAt)
+	}
+	return 0
+}
+
+// bubaoWatchPollDuePaths 返回本轮需要轮询的任务路径：活跃任务始终每轮检查，
+// 已终结且已汇报的静默任务降频到 bubaoWatchSettledPollInterval（超 24 小时停止自动轮询）。
+func bubaoWatchPollDuePaths(now time.Time) []string {
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	out := make([]string, 0, len(bubaoWatch.state.tasks))
+	for path, entry := range bubaoWatch.state.tasks {
+		if entry == nil {
+			continue
+		}
+		if bubaoMobileBucket(entry.lastView.Status) == "settled" &&
+			!entry.improvePending && !entry.retryInFlight && !entry.planApproveInFlight &&
+			len(entry.reported) > 0 && !entry.seenAt.IsZero() {
+			if bubaoWatchEntrySettledAge(entry, now) > bubaoWatchSettledMaxAge {
+				continue
+			}
+			if now.Sub(entry.seenAt) < bubaoWatchSettledPollInterval {
+				continue
+			}
+		}
+		out = append(out, path)
+	}
+	return out
+}
+
+// bubaoWatchSummaryMeta 返回观察名单摘要元数据：版本号、是否存在活跃（非 settled）任务，
+// 以及最近一个 settled 任务离开 24h 窗口的时间点。
+func bubaoWatchSummaryMeta(now time.Time) (gen uint64, hasActive bool, nextSettledExpiry time.Time) {
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	gen = bubaoWatch.state.gen
+	for _, entry := range bubaoWatch.state.tasks {
+		if entry == nil {
+			continue
+		}
+		if bubaoMobileBucket(entry.lastView.Status) != "settled" {
+			hasActive = true
+			continue
+		}
+		var base time.Time
+		if finished := strings.TrimSpace(entry.lastView.FinishedAt); finished != "" {
+			if ts, err := time.Parse(time.RFC3339, finished); err == nil {
+				base = ts
+			}
+		}
+		if base.IsZero() {
+			base = entry.startedAt
+		}
+		if !base.IsZero() {
+			expiry := base.Add(bubaoMobileSettledWindow)
+			if expiry.After(now) && (nextSettledExpiry.IsZero() || expiry.Before(nextSettledExpiry)) {
+				nextSettledExpiry = expiry
+			}
+		}
+	}
+	return gen, hasActive, nextSettledExpiry
 }
 
 // bubaoWatchRow 是观察名单里一项活现在的样子。
@@ -221,12 +303,19 @@ func bubaoWatchNoteView(path string, view mcpTaskView) {
 	if entry == nil {
 		return
 	}
-	changed := entry.lastStatus != strings.TrimSpace(view.Status)
+	status := strings.TrimSpace(view.Status)
+	changed := entry.lastStatus != status
+	metaChanged := changed ||
+		strings.TrimSpace(entry.lastView.Location) != strings.TrimSpace(view.Location) ||
+		strings.TrimSpace(entry.lastView.FinishedAt) != strings.TrimSpace(view.FinishedAt)
 	entry.lastView = view
 	entry.seenAt = time.Now()
 	if changed {
-		entry.lastStatus = strings.TrimSpace(view.Status)
+		entry.lastStatus = status
 		entry.changedAt = entry.seenAt
+	}
+	if metaChanged {
+		bubaoWatch.state.gen++
 	}
 }
 
@@ -242,9 +331,12 @@ func bubaoWatchTask(path, name string) {
 		bubaoWatch.state.tasks = map[string]*bubaoWatchEntry{}
 	}
 	if entry, ok := bubaoWatch.state.tasks[path]; ok {
-		if trimmed := strings.TrimSpace(name); trimmed != "" {
+		if trimmed := strings.TrimSpace(name); trimmed != "" && trimmed != entry.name {
 			entry.name = trimmed
+			bubaoWatch.state.gen++
 		}
+		// 重新登记时重置静默降频，让下一轮立即复查。
+		entry.seenAt = time.Time{}
 		return
 	}
 	if len(bubaoWatch.state.tasks) >= bubaoWatchMaxTasks {
@@ -268,6 +360,7 @@ func bubaoWatchTask(path, name string) {
 		startedAt: time.Now(),
 		reported:  map[string]bool{},
 	}
+	bubaoWatch.state.gen++
 }
 
 // bubaoWatchForget 停止观察一项任务。用户自己停掉的任务不用再汇报。
@@ -278,7 +371,10 @@ func bubaoWatchForget(path string) {
 	}
 	bubaoWatch.Lock()
 	defer bubaoWatch.Unlock()
-	delete(bubaoWatch.state.tasks, path)
+	if _, ok := bubaoWatch.state.tasks[path]; ok {
+		delete(bubaoWatch.state.tasks, path)
+		bubaoWatch.state.gen++
+	}
 }
 
 // bubaoWatchEntryFor 取一项被观察的任务。
@@ -335,6 +431,7 @@ func bubaoWatchGoalSet(path, goal string) bool {
 		return false
 	}
 	entry.goal = goal
+	entry.seenAt = time.Time{}
 	return true
 }
 
@@ -379,6 +476,7 @@ func bubaoWatchRecordAttempt(path string, verdict bubaoImproveVerdict) {
 	// 结果，也要重新判一次 —— 用户等的是「改好了」或「还是没行」，等来一片
 	// 安静最糟。
 	entry.improvePending = true
+	entry.seenAt = time.Time{}
 	summary := strings.TrimSpace(verdict.Summary)
 	if summary == "" {
 		summary = strings.TrimSpace(verdict.Command)
@@ -455,10 +553,10 @@ func (a *App) bubaoWatchPoll() {
 	if a == nil {
 		return
 	}
-	paths := bubaoWatchPaths()
+	paths := bubaoWatchPollDuePaths(time.Now())
 	if len(paths) == 0 {
-		// 没有在盯的活也要推一次：手机端那份摘要得从「3 件在跑」变成
-		//「没有在跑」，否则用户看到的还是一个早就过期的数字。
+		// 没有需要本轮拉取的活时仍走一次摘要检查（内部会在无活跃任务且无变化时 O(1) 跳过），
+		// 确保清单清空或 24h 窗口过期时能及时把手机端数字更新掉。
 		go a.bubaoPublishMobileStatus()
 		return
 	}

@@ -4137,8 +4137,14 @@ func (s *Store) insertPreparedEntryLocked(entry Entry, hash string, now time.Tim
 	if entry.ID == "" {
 		entry.ID = generateID()
 	}
-	if enqueueSemanticDedup && len(entry.Embedding) > 0 {
-		if candidate := s.findSemanticDupCandidate(entry.Embedding, entry.Category, entry.OwnerID, compressionProjectKey(entry)); candidate != nil {
+	// Compute vector similarities once and reuse across semantic dedup and
+	// autoLink instead of scanning the full vector corpus twice per insert.
+	var precomputedVecScores map[string]float64
+	if len(entry.Embedding) > 0 && (enqueueSemanticDedup || len(s.entries) > 0) {
+		precomputedVecScores = s.vecIndex.score(entry.Embedding)
+	}
+	if enqueueSemanticDedup && len(precomputedVecScores) > 0 {
+		if candidate := s.findSemanticDupCandidateWithScores(precomputedVecScores, entry.Category, entry.OwnerID, compressionProjectKey(entry)); candidate != nil {
 			s.enqueuePendingDedup(entry.ID, *candidate)
 		}
 	}
@@ -4167,7 +4173,7 @@ func (s *Store) insertPreparedEntryLocked(entry Entry, hash string, now time.Tim
 	s.contentHashIdxAdd(entry, len(s.entries)-1)
 	s.bm25.addEntry(entry)
 	s.vecIndex.add(entry.ID, entry.Embedding)
-	s.autoLink(entry)
+	s.autoLinkWithVecScores(entry, precomputedVecScores)
 	s.evictLRU()
 	// The backend already stored this row. Link edits are recorded
 	// individually by syncGraphLinksLocked. Marking the whole store dirty
@@ -4617,6 +4623,10 @@ const autoLinkTopK = 3
 //
 // Caller MUST hold s.mu write lock.
 func (s *Store) autoLink(entry Entry) {
+	s.autoLinkWithVecScores(entry, nil)
+}
+
+func (s *Store) autoLinkWithVecScores(entry Entry, precomputedVecScores map[string]float64) {
 	if len(s.entries) <= 1 {
 		return
 	}
@@ -4627,7 +4637,11 @@ func (s *Store) autoLink(entry Entry) {
 	// Gather cosine similarity scores if embedding is available.
 	var vecScores map[string]float64
 	if len(entry.Embedding) > 0 {
-		vecScores = s.vecIndex.score(entry.Embedding)
+		if precomputedVecScores != nil {
+			vecScores = precomputedVecScores
+		} else {
+			vecScores = s.vecIndex.score(entry.Embedding)
+		}
 	}
 
 	// Build a set of the new entry's tags (lowered) for overlap checking.

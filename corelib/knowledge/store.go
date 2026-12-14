@@ -6362,6 +6362,8 @@ func insertDocumentNode(ctx context.Context, tx *sql.Tx, node DocumentNode) erro
 	}
 	node = sanitizeSnapshotDocumentNode(node)
 	meta, _ := json.Marshal(node.Metadata)
+	var existed int
+	_ = tx.QueryRowContext(ctx, `SELECT 1 FROM document_nodes WHERE id = ?`, node.ID).Scan(&existed)
 	_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO document_nodes
 		(id, source_id, parent_id, type, title, text, level, page, sheet_name, row_range, col_range, xpath, offset, metadata_json, token_count)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -6371,7 +6373,9 @@ func insertDocumentNode(ctx context.Context, tx *sql.Tx, node DocumentNode) erro
 	if err != nil {
 		return err
 	}
-	_, _ = tx.ExecContext(ctx, `DELETE FROM document_nodes_fts WHERE node_id = ?`, node.ID)
+	if existed == 1 {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM document_nodes_fts WHERE node_id = ?`, node.ID)
+	}
 	_, _ = tx.ExecContext(ctx, `INSERT INTO document_nodes_fts(node_id, title, text) VALUES (?, ?, ?)`, node.ID, segmentTextForFTS(node.Title), segmentTextForFTS(node.Text))
 	return nil
 }
@@ -6382,8 +6386,13 @@ func insertDocumentNodes(ctx context.Context, tx *sql.Tx, nodes []DocumentNode) 
 }
 
 func insertCard(ctx context.Context, tx *sql.Tx, card Card) error {
-	if card.ID == "" {
+	isNewID := card.ID == ""
+	if isNewID {
 		card.ID = NewID("kcard")
+	}
+	var existed int
+	if !isNewID {
+		_ = tx.QueryRowContext(ctx, `SELECT 1 FROM knowledge_cards WHERE id = ?`, card.ID).Scan(&existed)
 	}
 	now := time.Now().UTC()
 	if card.CreatedAt.IsZero() {
@@ -6417,14 +6426,21 @@ func insertCard(ctx context.Context, tx *sql.Tx, card Card) error {
 		return err
 	}
 	ftsSummary := cardFTSSummary(card)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM knowledge_cards_fts WHERE card_id = ?`, card.ID)
+	if existed == 1 {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM knowledge_cards_fts WHERE card_id = ?`, card.ID)
+	}
 	_, _ = tx.ExecContext(ctx, `INSERT INTO knowledge_cards_fts(card_id, title, claim, summary) VALUES (?, ?, ?, ?)`, card.ID, segmentTextForFTS(card.Title), segmentTextForFTS(card.Claim), segmentTextForFTS(ftsSummary))
 	return nil
 }
 
 func insertFact(ctx context.Context, tx *sql.Tx, fact Fact) error {
-	if fact.ID == "" {
+	isNewID := fact.ID == ""
+	if isNewID {
 		fact.ID = NewID("kfact")
+	}
+	var existed int
+	if !isNewID {
+		_ = tx.QueryRowContext(ctx, `SELECT 1 FROM knowledge_facts WHERE id = ?`, fact.ID).Scan(&existed)
 	}
 	if fact.Confidence <= 0 {
 		fact.Confidence = 0.5
@@ -6436,7 +6452,9 @@ func insertFact(ctx context.Context, tx *sql.Tx, fact Fact) error {
 	if err != nil {
 		return err
 	}
-	_, _ = tx.ExecContext(ctx, `DELETE FROM knowledge_facts_fts WHERE fact_id = ?`, fact.ID)
+	if existed == 1 {
+		_, _ = tx.ExecContext(ctx, `DELETE FROM knowledge_facts_fts WHERE fact_id = ?`, fact.ID)
+	}
 	_, _ = tx.ExecContext(ctx, `INSERT INTO knowledge_facts_fts(fact_id, subject, predicate, object) VALUES (?, ?, ?, ?)`, fact.ID, segmentTextForFTS(fact.Subject), segmentTextForFTS(fact.Predicate), segmentTextForFTS(fact.Object))
 	return nil
 }

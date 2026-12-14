@@ -75,6 +75,8 @@ type Index struct {
 	docs     []indexedDoc
 	docIndex map[string]int
 	df       map[string]int
+	postings map[string][]int
+	totalLen int
 	avgDL    float64
 	k1       float64
 	b        float64
@@ -172,12 +174,18 @@ func (idx *Index) rebuildLocked(docs []Doc) {
 	// and a stale document-frequency map.
 	built := make([]indexedDoc, len(docs))
 	docIndex := make(map[string]int, len(docs))
+	df := make(map[string]int)
+	postings := make(map[string][]int)
 	totalLen := 0
 	for i, d := range docs {
 		doc := tokenizeDoc(d)
 		built[i] = doc
 		docIndex[doc.id] = i
 		totalLen += doc.length
+		for term := range doc.tf {
+			df[term]++
+			postings[term] = append(postings[term], i)
+		}
 	}
 	avgDL := 1.0
 	if len(docs) > 0 {
@@ -185,26 +193,29 @@ func (idx *Index) rebuildLocked(docs []Doc) {
 	}
 	idx.docs = built
 	idx.docIndex = docIndex
+	idx.df = df
+	idx.postings = postings
+	idx.totalLen = totalLen
 	idx.avgDL = avgDL
-	idx.recalcDocFreqLocked()
 }
 
 // Add appends a single document to the index.
 func (idx *Index) Add(d Doc) {
+	doc := tokenizeDoc(d)
+
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
-	doc := tokenizeDoc(d)
-	if idx.docIndex == nil {
-		idx.docIndex = make(map[string]int, len(idx.docs)+1)
-		for i, existing := range idx.docs {
-			idx.docIndex[existing.id] = i
-		}
-	}
-	idx.docIndex[doc.id] = len(idx.docs)
+	idx.ensureAuxIndexesLocked()
+	pos := len(idx.docs)
+	idx.docIndex[doc.id] = pos
 	idx.docs = append(idx.docs, doc)
-	idx.recalcAvgDL()
-	idx.recalcDocFreqLocked()
+	idx.totalLen += doc.length
+	idx.avgDL = float64(idx.totalLen) / float64(len(idx.docs))
+	for term := range doc.tf {
+		idx.df[term]++
+		idx.postings[term] = append(idx.postings[term], pos)
+	}
 	idx.docsHash = "" // invalidate cache
 }
 
@@ -213,15 +224,56 @@ func (idx *Index) Remove(id string) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
-	for i, d := range idx.docs {
-		if d.id == id {
-			idx.docs = append(idx.docs[:i], idx.docs[i+1:]...)
-			idx.rebuildDocIndexLocked()
-			idx.recalcAvgDL()
-			idx.docsHash = "" // invalidate cache
+	if len(idx.docs) == 0 {
+		return
+	}
+	idx.ensureAuxIndexesLocked()
+	pos, ok := idx.docIndex[id]
+	if !ok || pos < 0 || pos >= len(idx.docs) || idx.docs[pos].id != id {
+		found := -1
+		for i, d := range idx.docs {
+			if d.id == id {
+				found = i
+				break
+			}
+		}
+		if found < 0 {
 			return
 		}
+		pos = found
 	}
+
+	removed := idx.docs[pos]
+	idx.totalLen -= removed.length
+	delete(idx.docIndex, id)
+	for term := range removed.tf {
+		if n := idx.df[term]; n <= 1 {
+			delete(idx.df, term)
+			delete(idx.postings, term)
+		} else {
+			idx.df[term] = n - 1
+			idx.postings[term] = removePostingPos(idx.postings[term], pos)
+		}
+	}
+
+	last := len(idx.docs) - 1
+	if pos != last {
+		moved := idx.docs[last]
+		idx.docs[pos] = moved
+		idx.docIndex[moved.id] = pos
+		for term := range moved.tf {
+			replacePostingPos(idx.postings[term], last, pos)
+		}
+	}
+	idx.docs[last] = indexedDoc{}
+	idx.docs = idx.docs[:last]
+	if len(idx.docs) == 0 {
+		idx.totalLen = 0
+		idx.avgDL = 1
+	} else {
+		idx.avgDL = float64(idx.totalLen) / float64(len(idx.docs))
+	}
+	idx.docsHash = "" // invalidate cache
 }
 
 // Prepared is a batch of documents that have already been tokenized.
@@ -295,10 +347,18 @@ func (idx *Index) Clone() *Index {
 	for id, at := range idx.docIndex {
 		docIndex[id] = at
 	}
+	postings := make(map[string][]int, len(idx.postings))
+	for term, list := range idx.postings {
+		// Full-slice cap ensures a subsequent append on either generation
+		// allocates its own backing array instead of mutating shared memory.
+		postings[term] = list[:len(list):len(list)]
+	}
 	return &Index{
 		docs:     docs,
 		docIndex: docIndex,
 		df:       df,
+		postings: postings,
+		totalLen: idx.totalLen,
 		avgDL:    idx.avgDL,
 		k1:       idx.k1,
 		b:        idx.b,
@@ -349,56 +409,77 @@ func (idx *Index) replaceLocked(removeIDs []string, added []indexedDoc) {
 		}
 	}
 	idx.docs = kept
-	idx.rebuildDocIndexLocked()
-	idx.recalcAvgDL()
+	idx.rebuildAuxIndexesLocked()
 	idx.docsHash = ""
 }
 
 // Update replaces a document in the index. If not found, appends it.
 func (idx *Index) Update(d Doc) {
+	doc := tokenizeDoc(d)
+
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 
-	doc := tokenizeDoc(d)
-	for i, existing := range idx.docs {
-		if existing.id == d.ID {
-			idx.docs[i] = doc
-			if idx.docIndex == nil {
-				idx.rebuildDocIndexLocked()
-			} else {
-				idx.docIndex[doc.id] = i
+	idx.ensureAuxIndexesLocked()
+	if pos, ok := idx.docIndex[d.ID]; ok && pos >= 0 && pos < len(idx.docs) && idx.docs[pos].id == d.ID {
+		existing := idx.docs[pos]
+		idx.totalLen += doc.length - existing.length
+		for term := range existing.tf {
+			if _, still := doc.tf[term]; still {
+				continue
 			}
-			idx.recalcAvgDL()
-			idx.docsHash = "" // invalidate cache
-			return
+			if n := idx.df[term]; n <= 1 {
+				delete(idx.df, term)
+				delete(idx.postings, term)
+			} else {
+				idx.df[term] = n - 1
+				idx.postings[term] = removePostingPos(idx.postings[term], pos)
+			}
 		}
+		for term := range doc.tf {
+			if _, had := existing.tf[term]; had {
+				continue
+			}
+			idx.df[term]++
+			idx.postings[term] = append(idx.postings[term], pos)
+		}
+		idx.docs[pos] = doc
+		idx.avgDL = float64(idx.totalLen) / float64(len(idx.docs))
+		idx.docsHash = "" // invalidate cache
+		return
 	}
+	pos := len(idx.docs)
+	idx.docIndex[doc.id] = pos
 	idx.docs = append(idx.docs, doc)
-	idx.recalcAvgDL()
-	idx.recalcDocFreqLocked()
+	idx.totalLen += doc.length
+	idx.avgDL = float64(idx.totalLen) / float64(len(idx.docs))
+	for term := range doc.tf {
+		idx.df[term]++
+		idx.postings[term] = append(idx.postings[term], pos)
+	}
 	idx.docsHash = "" // invalidate cache
 }
 
 // Score computes BM25 scores for all documents against the query string.
 // Returns a map of document ID → BM25 score (only positive scores included).
 func (idx *Index) Score(query string) map[string]float64 {
+	terms, requireAll := scoreQueryTerms(query)
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
-	return idx.scoreQueryLocked(query, nil)
+	if len(idx.docs) == 0 {
+		return nil
+	}
+	return idx.scoreTermsLocked(terms, requireAll, nil)
 }
 
 // ScoreWithTokens is like Score but accepts pre-tokenized query tokens.
 // This avoids re-tokenizing the same query when both Score and external code
 // need the tokens (e.g. experience matching in Router).
 func (idx *Index) ScoreWithTokens(queryTokens []string) map[string]float64 {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-
-	if len(idx.docs) == 0 || len(queryTokens) == 0 {
+	if len(queryTokens) == 0 {
 		return nil
 	}
-
-	// Deduplicate query tokens.
+	// Deduplicate query tokens before taking the read lock.
 	seen := make(map[string]struct{}, len(queryTokens))
 	unique := make([]string, 0, len(queryTokens))
 	for _, qt := range queryTokens {
@@ -408,46 +489,28 @@ func (idx *Index) ScoreWithTokens(queryTokens []string) map[string]float64 {
 		}
 	}
 
-	n := float64(len(idx.docs))
-	idf := make(map[string]float64, len(unique))
-	for _, term := range unique {
-		freq := idx.df[term]
-		if freq == 0 {
-			continue
-		}
-		idf[term] = math.Log((n-float64(freq)+0.5)/(float64(freq)+0.5) + 1.0)
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if len(idx.docs) == 0 {
+		return nil
 	}
-
-	scores := make(map[string]float64, len(idx.docs))
-	for _, doc := range idx.docs {
-		var s float64
-		dl := float64(doc.length)
-		for _, qt := range unique {
-			tfVal := float64(doc.tf[qt])
-			if tfVal == 0 {
-				continue
-			}
-			num := tfVal * (idx.k1 + 1)
-			denom := tfVal + idx.k1*(1-idx.b+idx.b*dl/idx.avgDL)
-			s += idf[qt] * num / denom
-		}
-		if s > 0 {
-			scores[doc.id] = s
-		}
-	}
-	return scores
+	return idx.scoreTermsLocked(unique, false, nil)
 }
 
 // ScoreSubset computes BM25 scores only for documents whose IDs are in allowed.
 // Document frequency and average length still use the full index so scores stay
 // comparable with Score(); only the final scoring loop is pruned.
 func (idx *Index) ScoreSubset(query string, allowed map[string]struct{}) map[string]float64 {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
 	if len(allowed) == 0 {
 		return nil
 	}
-	return idx.scoreQueryLocked(query, allowed)
+	terms, requireAll := scoreQueryTerms(query)
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if len(idx.docs) == 0 {
+		return nil
+	}
+	return idx.scoreTermsLocked(terms, requireAll, allowed)
 }
 
 // scoreQueryLocked scores query against the index. allowed nil scores every
@@ -466,12 +529,13 @@ func (idx *Index) scoreQueryLocked(query string, allowed map[string]struct{}) ma
 // name and also the words around it, and those surrounding words are not
 // required to appear in the template.
 func (idx *Index) ScoreOverlaps(query string) map[string]float64 {
+	terms := uniqueTerms(Tokenize(query))
 	idx.mu.RLock()
 	defer idx.mu.RUnlock()
 	if len(idx.docs) == 0 {
 		return nil
 	}
-	return idx.scoreTermsLocked(uniqueTerms(Tokenize(query)), false, nil)
+	return idx.scoreTermsLocked(terms, false, nil)
 }
 
 // ScoreDistinctiveOverlaps scores a capability lookup. A hit must contain a
@@ -480,11 +544,6 @@ func (idx *Index) ScoreOverlaps(query string) map[string]float64 {
 // When every in-index overlap is generic, the result is empty: the rest of
 // the query is a capability this catalog does not have.
 func (idx *Index) ScoreDistinctiveOverlaps(query string) map[string]float64 {
-	idx.mu.RLock()
-	defer idx.mu.RUnlock()
-	if len(idx.docs) == 0 {
-		return nil
-	}
 	// Segment, not Tokenize. Overlapping character n-grams are recall hints for
 	// ordinary search. They are not evidence that a tool implements a capability:
 	// 文生图 and 正文 share no word, but a 2-gram can still overlap.
@@ -497,6 +556,11 @@ func (idx *Index) ScoreDistinctiveOverlaps(query string) map[string]float64 {
 		terms = append(terms, term)
 	}
 	if len(terms) == 0 {
+		return nil
+	}
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	if len(idx.docs) == 0 {
 		return nil
 	}
 	n := len(idx.docs)
@@ -560,6 +624,81 @@ func (idx *Index) scoreTermsLocked(terms []string, requireAll bool, allowed map[
 	}
 
 	if allowed == nil {
+		if idx.postings != nil {
+			if requireAll {
+				// Start from the term with the shortest posting list.
+				var minList []int
+				for i, term := range terms {
+					list := idx.postings[term]
+					if len(list) == 0 {
+						return map[string]float64{}
+					}
+					if i == 0 || len(list) < len(minList) {
+						minList = list
+					}
+				}
+				scores := make(map[string]float64, len(minList))
+				for _, docPos := range minList {
+					doc := idx.docs[docPos]
+					if s := scoreDoc(doc); s > 0 {
+						scores[doc.id] = s
+					}
+				}
+				return scores
+			}
+
+			// Fast path for single-term query: score directly from its postings list.
+			activeTerms := make([]string, 0, len(terms))
+			for _, term := range terms {
+				if idf[term] != 0 && len(idx.postings[term]) > 0 {
+					activeTerms = append(activeTerms, term)
+				}
+			}
+			if len(activeTerms) == 0 {
+				return map[string]float64{}
+			}
+			k1Plus1 := idx.k1 + 1
+			oneMinusB := 1 - idx.b
+			bOverAvgDL := idx.b / idx.avgDL
+			if len(activeTerms) == 1 {
+				term := activeTerms[0]
+				idfVal := idf[term]
+				list := idx.postings[term]
+				scores := make(map[string]float64, len(list))
+				for _, docPos := range list {
+					doc := idx.docs[docPos]
+					tfVal := float64(doc.tf[term])
+					if tfVal == 0 {
+						continue
+					}
+					denom := tfVal + idx.k1*(oneMinusB+bOverAvgDL*float64(doc.length))
+					if s := idfVal * tfVal * k1Plus1 / denom; s > 0 {
+						scores[doc.id] = s
+					}
+				}
+				return scores
+			}
+			docScores := make(map[int]float64)
+			for _, term := range activeTerms {
+				idfVal := idf[term]
+				for _, docPos := range idx.postings[term] {
+					doc := idx.docs[docPos]
+					tfVal := float64(doc.tf[term])
+					if tfVal == 0 {
+						continue
+					}
+					denom := tfVal + idx.k1*(oneMinusB+bOverAvgDL*float64(doc.length))
+					docScores[docPos] += idfVal * tfVal * k1Plus1 / denom
+				}
+			}
+			scores := make(map[string]float64, len(docScores))
+			for docPos, s := range docScores {
+				if s > 0 {
+					scores[idx.docs[docPos].id] = s
+				}
+			}
+			return scores
+		}
 		scores := make(map[string]float64)
 		for _, doc := range idx.docs {
 			if s := scoreDoc(doc); s > 0 {
@@ -616,6 +755,54 @@ func uniqueTerms(tokens []string) []string {
 	return unique
 }
 
+func (idx *Index) ensureAuxIndexesLocked() {
+	if idx.docIndex != nil && idx.df != nil && idx.postings != nil {
+		return
+	}
+	idx.rebuildAuxIndexesLocked()
+}
+
+func (idx *Index) rebuildAuxIndexesLocked() {
+	idx.docIndex = make(map[string]int, len(idx.docs))
+	idx.df = make(map[string]int)
+	idx.postings = make(map[string][]int)
+	total := 0
+	for i, doc := range idx.docs {
+		idx.docIndex[doc.id] = i
+		total += doc.length
+		for term := range doc.tf {
+			idx.df[term]++
+			idx.postings[term] = append(idx.postings[term], i)
+		}
+	}
+	idx.totalLen = total
+	if len(idx.docs) == 0 {
+		idx.avgDL = 1
+	} else {
+		idx.avgDL = float64(total) / float64(len(idx.docs))
+	}
+}
+
+func removePostingPos(list []int, pos int) []int {
+	for i, v := range list {
+		if v == pos {
+			last := len(list) - 1
+			list[i] = list[last]
+			return list[:last]
+		}
+	}
+	return list
+}
+
+func replacePostingPos(list []int, oldPos, newPos int) {
+	for i, v := range list {
+		if v == oldPos {
+			list[i] = newPos
+			return
+		}
+	}
+}
+
 func (idx *Index) rebuildDocIndexLocked() {
 	idx.docIndex = make(map[string]int, len(idx.docs))
 	for i, doc := range idx.docs {
@@ -634,6 +821,7 @@ func (idx *Index) recalcDocFreqLocked() {
 
 func (idx *Index) recalcAvgDL() {
 	if len(idx.docs) == 0 {
+		idx.totalLen = 0
 		idx.avgDL = 1
 		return
 	}
@@ -641,6 +829,7 @@ func (idx *Index) recalcAvgDL() {
 	for _, d := range idx.docs {
 		total += d.length
 	}
+	idx.totalLen = total
 	idx.avgDL = float64(total) / float64(len(idx.docs))
 }
 

@@ -42,6 +42,16 @@ const (
 	CodeInternalError  = -32603
 )
 
+// Error makes an RPCError usable as a Go error. The message alone is the
+// error text, so a caller that only reads the message keeps seeing the same
+// string it saw before.
+func (e *RPCError) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
 func newRPCError(code int, message string) *RPCError {
 	return &RPCError{Code: code, Message: message}
 }

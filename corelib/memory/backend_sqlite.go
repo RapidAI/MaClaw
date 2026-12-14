@@ -127,6 +127,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     tokenize='trigram'
 );
 
+CREATE TABLE IF NOT EXISTS memories_fts_rowid (
+    id        TEXT PRIMARY KEY,
+    fts_rowid INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -138,7 +143,36 @@ INSERT OR IGNORE INTO memory_meta(key, value) VALUES ('max_version', '0');
 	if err != nil {
 		return fmt.Errorf("sqlite_backend: create tables: %w", err)
 	}
+	if err := ensureMemoriesFTSRowidMap(db); err != nil {
+		return fmt.Errorf("sqlite_backend: init fts rowid map: %w", err)
+	}
 	return nil
+}
+
+func ensureMemoriesFTSRowidMap(db *sql.DB) error {
+	var done string
+	err := db.QueryRow(`SELECT value FROM memory_meta WHERE key = 'fts_rowid_map_v1'`).Scan(&done)
+	if err == nil && done == "1" {
+		return nil
+	}
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM memories_fts_rowid`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO memories_fts_rowid(id, fts_rowid) SELECT id, rowid FROM memories_fts`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO memory_meta(key, value) VALUES ('fts_rowid_map_v1', '1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // --- StorageBackend interface implementation ---
@@ -166,6 +200,12 @@ func (b *sqliteBackend) LoadAll() ([]Entry, error) {
 }
 
 func (b *sqliteBackend) SaveEntry(entry *Entry) error {
+	// Tokenize FTS text before opening the SQLite write transaction so we do
+	// not hold the single write connection while contending on global segMu.
+	ftsText := ""
+	if entry != nil && strings.TrimSpace(entry.ID) != "" && entry.IsActive() {
+		ftsText = sqliteFTSText(*entry)
+	}
 	tx, err := b.db.Begin()
 	if err != nil {
 		return err
@@ -179,7 +219,7 @@ func (b *sqliteBackend) SaveEntry(entry *Entry) error {
 	if err := sqliteSaveEntryTx(tx, entry); err != nil {
 		return err
 	}
-	if err := sqliteUpsertFTSTx(tx, entry); err != nil {
+	if err := sqliteUpsertFTSWithTextTx(tx, entry, ftsText); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -194,13 +234,19 @@ func (b *sqliteBackend) UpdateEntries(entries []*Entry) error {
 	if len(entries) == 0 {
 		return nil
 	}
+	ftsTexts := make([]string, len(entries))
+	for i, entry := range entries {
+		if entry != nil && strings.TrimSpace(entry.ID) != "" && entry.IsActive() {
+			ftsTexts[i] = sqliteFTSText(*entry)
+		}
+	}
 	tx, err := b.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	for _, entry := range entries {
+	for i, entry := range entries {
 		version, err := sqliteNextVersionTx(tx)
 		if err != nil {
 			return err
@@ -209,7 +255,7 @@ func (b *sqliteBackend) UpdateEntries(entries []*Entry) error {
 		if err := sqliteSaveEntryTx(tx, entry); err != nil {
 			return err
 		}
-		if err := sqliteUpsertFTSTx(tx, entry); err != nil {
+		if err := sqliteUpsertFTSWithTextTx(tx, entry, ftsTexts[i]); err != nil {
 			return err
 		}
 	}
@@ -220,13 +266,19 @@ func (b *sqliteBackend) UpdateEntriesAndDeleteIDs(entries []*Entry, deleteIDs []
 	if len(entries) == 0 && len(deleteIDs) == 0 {
 		return nil
 	}
+	ftsTexts := make([]string, len(entries))
+	for i, entry := range entries {
+		if entry != nil && strings.TrimSpace(entry.ID) != "" && entry.IsActive() {
+			ftsTexts[i] = sqliteFTSText(*entry)
+		}
+	}
 	tx, err := b.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	for _, entry := range entries {
+	for i, entry := range entries {
 		version, err := sqliteNextVersionTx(tx)
 		if err != nil {
 			return err
@@ -235,7 +287,7 @@ func (b *sqliteBackend) UpdateEntriesAndDeleteIDs(entries []*Entry, deleteIDs []
 		if err := sqliteSaveEntryTx(tx, entry); err != nil {
 			return err
 		}
-		if err := sqliteUpsertFTSTx(tx, entry); err != nil {
+		if err := sqliteUpsertFTSWithTextTx(tx, entry, ftsTexts[i]); err != nil {
 			return err
 		}
 	}
@@ -497,15 +549,33 @@ func sqliteUpsertFTSTx(tx *sql.Tx, entry *Entry) error {
 	if entry == nil || strings.TrimSpace(entry.ID) == "" {
 		return nil
 	}
+	ftsText := ""
+	if entry.IsActive() {
+		ftsText = sqliteFTSText(*entry)
+	}
+	return sqliteUpsertFTSWithTextTx(tx, entry, ftsText)
+}
+
+func sqliteUpsertFTSWithTextTx(tx *sql.Tx, entry *Entry, ftsText string) error {
+	if entry == nil || strings.TrimSpace(entry.ID) == "" {
+		return nil
+	}
 	if err := sqliteDeleteFTSTx(tx, entry.ID); err != nil {
 		return err
 	}
 	if !entry.IsActive() {
 		return nil
 	}
-	_, err := tx.Exec(`INSERT INTO memories_fts(id, text) VALUES (?, ?)`, entry.ID, sqliteFTSText(*entry))
+	res, err := tx.Exec(`INSERT INTO memories_fts(id, text) VALUES (?, ?)`, entry.ID, ftsText)
 	if err != nil {
 		return fmt.Errorf("sqlite_backend: fts upsert: %w", err)
+	}
+	ftsRowid, err := res.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("sqlite_backend: fts last insert id: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO memories_fts_rowid(id, fts_rowid) VALUES (?, ?)`, entry.ID, ftsRowid); err != nil {
+		return fmt.Errorf("sqlite_backend: fts rowid upsert: %w", err)
 	}
 	return nil
 }
@@ -514,9 +584,20 @@ func sqliteDeleteFTSTx(tx *sql.Tx, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return nil
 	}
-	_, err := tx.Exec(`DELETE FROM memories_fts WHERE id = ?`, id)
+	var ftsRowid int64
+	err := tx.QueryRow(`SELECT fts_rowid FROM memories_fts_rowid WHERE id = ?`, id).Scan(&ftsRowid)
+	if err == sql.ErrNoRows {
+		// O(log N) PK miss: brand-new or already-deleted ID needs no FTS5 scan.
+		return nil
+	}
 	if err != nil {
+		return fmt.Errorf("sqlite_backend: fts rowid lookup: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM memories_fts WHERE rowid = ?`, ftsRowid); err != nil {
 		return fmt.Errorf("sqlite_backend: fts delete: %w", err)
+	}
+	if _, err := tx.Exec(`DELETE FROM memories_fts_rowid WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("sqlite_backend: fts rowid delete: %w", err)
 	}
 	return nil
 }

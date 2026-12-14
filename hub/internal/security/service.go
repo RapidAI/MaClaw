@@ -1179,7 +1179,6 @@ func (s *SecurityService) GetHeartbeatPolicy(ctx context.Context, userID string)
 	if err != nil {
 		return nil, fmt.Errorf("get settings: %w", err)
 	}
-	policyUser := s.resolvePolicyUserIdentifier(ctx, userID)
 
 	if !settings.CentralizedSecurityEnabled {
 		// Even when centralized security is off, we still merge skill source
@@ -1201,6 +1200,7 @@ func (s *SecurityService) GetHeartbeatPolicy(ctx context.Context, userID string)
 		}, nil
 	}
 
+	policyUser := s.resolvePolicyUserIdentifier(ctx, userID)
 	policy, err := s.GetEffectivePolicy(ctx, policyUser)
 	if err != nil {
 		return nil, fmt.Errorf("get effective policy: %w", err)

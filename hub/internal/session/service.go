@@ -334,6 +334,21 @@ func (s *Service) OnSessionPreviewDelta(ctx context.Context, machineID, userID, 
 	var shouldWriteDB bool
 	tenantID := s.eventTenantID(sessionID, ctx)
 
+	// Decide before acquiring the cache shard lock whether this delta will
+	// trigger a throttled DB persist, so we skip joining up to 500 preview
+	// lines on ~99% of incoming WebSocket frames.
+	var persistNow, lastWrite time.Time
+	if s.sessions != nil {
+		persistNow = time.Now()
+		s.previewDBMu.Lock()
+		lastWrite = s.previewDBLastWrite[sessionID]
+		shouldWriteDB = persistNow.Sub(lastWrite) >= previewDBWriteInterval
+		if shouldWriteDB {
+			s.previewDBLastWrite[sessionID] = persistNow
+		}
+		s.previewDBMu.Unlock()
+	}
+
 	s.cache.Modify(sessionID, func() *SessionCacheEntry {
 		return &SessionCacheEntry{SessionID: sessionID, TenantID: tenantID, MachineID: machineID, UserID: userID, HostOnline: true, UpdatedAt: time.Now()}
 	}, func(entry *SessionCacheEntry) {
@@ -350,41 +365,32 @@ func (s *Service) OnSessionPreviewDelta(ctx context.Context, machineID, userID, 
 		entry.HostOnline = true
 		entry.UpdatedAt = time.Now()
 
-		// Capture snapshot for potential DB write (outside shard lock).
-		outputSeq = entry.Preview.OutputSeq
-		previewSnapshot = strings.Join(entry.Preview.PreviewLines, "\n")
+		// Only join preview lines when a throttled DB write is actually due.
+		if shouldWriteDB {
+			outputSeq = entry.Preview.OutputSeq
+			previewSnapshot = strings.Join(entry.Preview.PreviewLines, "\n")
+		}
 	})
 
 	// Throttle DB writes: the in-memory cache is always up-to-date for
 	// real-time WebSocket delivery. The DB write is only for persistence
 	// and can be deferred.
-	if s.sessions != nil {
-		now := time.Now()
-		s.previewDBMu.Lock()
-		lastWrite := s.previewDBLastWrite[sessionID]
-		shouldWriteDB = now.Sub(lastWrite) >= previewDBWriteInterval
-		if shouldWriteDB {
-			s.previewDBLastWrite[sessionID] = now
-		}
-		s.previewDBMu.Unlock()
-
-		if shouldWriteDB {
-			if err := s.sessions.UpdatePreview(ctx, sessionID, previewSnapshot, outputSeq, now); err != nil {
-				// The cache already has the line. A persist failure must not
-				// skip the broadcast, and must not keep the throttle stamp:
-				// the next delta retries. Returning the error here also
-				// tears down the machine websocket.
-				s.previewDBMu.Lock()
-				if s.previewDBLastWrite[sessionID].Equal(now) {
-					if lastWrite.IsZero() {
-						delete(s.previewDBLastWrite, sessionID)
-					} else {
-						s.previewDBLastWrite[sessionID] = lastWrite
-					}
+	if shouldWriteDB {
+		if err := s.sessions.UpdatePreview(ctx, sessionID, previewSnapshot, outputSeq, persistNow); err != nil {
+			// The cache already has the line. A persist failure must not
+			// skip the broadcast, and must not keep the throttle stamp:
+			// the next delta retries. Returning the error here also
+			// tears down the machine websocket.
+			s.previewDBMu.Lock()
+			if s.previewDBLastWrite[sessionID].Equal(persistNow) {
+				if lastWrite.IsZero() {
+					delete(s.previewDBLastWrite, sessionID)
+				} else {
+					s.previewDBLastWrite[sessionID] = lastWrite
 				}
-				s.previewDBMu.Unlock()
-				log.Printf("[session] preview persist failed session_id=%s: %v", sessionID, err)
 			}
+			s.previewDBMu.Unlock()
+			log.Printf("[session] preview persist failed session_id=%s: %v", sessionID, err)
 		}
 	}
 
