@@ -884,6 +884,33 @@ func ownerFlatRouteFollowsOwnProvider(choice ownerBotLLM) bool {
 	return strings.TrimSpace(fg.URL) != "" && strings.TrimSpace(fg.Key) != "" && strings.TrimSpace(fg.Model) != ""
 }
 
+// ownerConfigKeepsOfficialRow reports whether the MaClawSrv keeps the
+// official Hub row in its provider list.
+//
+// The official row is the MaClaw service route. It is in that list for two
+// reasons: a role the owner left unset follows the service, and a model
+// call that fails fails over to the next configured provider. An owner whose
+// models are all their own says the official service is not part of the
+// deal, so that row must not be there. A failover would call it, the
+// service would answer with a quota refusal, and the turn would keep going
+// on a model the owner never chose.
+func ownerConfigKeepsOfficialRow(choice ownerBotLLM) bool {
+	if !strings.EqualFold(strings.TrimSpace(choice.Mode), corelib.MaclawGoLLMModeCustom) {
+		return true
+	}
+	// A role the owner left unset follows the service, and the service
+	// route is the official one.
+	if choice.Foreground == nil || choice.Background == nil || choice.ComputerUse == nil {
+		return true
+	}
+	for _, role := range []*ownerLLMOverride{choice.Foreground, choice.Background, choice.ComputerUse, choice.Grounder, choice.Decision} {
+		if role != nil && role.Official {
+			return true
+		}
+	}
+	return false
+}
+
 func applyCustomFlat(app map[string]any, choice ownerBotLLM, endpoint, viewerToken string) {
 	fg := choice.Foreground
 	if fg == nil || fg.Official {

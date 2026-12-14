@@ -419,8 +419,12 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 	// switch does not apply here, and the tenant provider catalog (its URLs
 	// and keys) is not copied onto that machine.
 	if strings.TrimSpace(rec.DialNode) != "" {
-		providers := []map[string]any{hubProvider}
-		localChoice := choiceForPush(localRuntimeChoice(choice), providers)
+		localRuntime := localRuntimeChoice(choice)
+		providers := []map[string]any{}
+		if ownerConfigKeepsOfficialRow(localRuntime) {
+			providers = append(providers, hubProvider)
+		}
+		localChoice := choiceForPush(localRuntime, providers)
 		providers = appendCustomRoleProviders(providers, localChoice)
 		applyCustomFlat(current.AppConfig, localChoice, endpoint, viewerToken)
 		current.AppConfig["maclaw_llm_providers"] = providers
@@ -433,7 +437,9 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 		return nil
 	}
 	providers := make([]map[string]any, 0, 2+len(settings.Providers))
-	providers = append(providers, hubProvider)
+	if ownerConfigKeepsOfficialRow(choice) {
+		providers = append(providers, hubProvider)
+	}
 	for _, item := range settings.Providers {
 		providers = append(providers, llmProviderWire(item))
 	}

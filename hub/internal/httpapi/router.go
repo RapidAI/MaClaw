@@ -452,6 +452,13 @@ func NewRouter(
 		botSvc.OwnerLLM = botOwnerLLM{identity: identity, center: centerSvc}
 		helpLLM = newOnlineHelpLLMIssuer(identity, centerSvc, system)
 	}
+	// The model config of an owner is written when a bot is opened, when a
+	// message arrives and when the owner saves their settings. A bot that
+	// runs on its own schedule - a wakeup, a desktop task - passes through
+	// none of them, so a Hub that changed what it writes left that
+	// MaClawSrv on the old config until the owner talked to the Hub again.
+	// The reconcile keeps every owner's config in step without that.
+	botSvc.StartOwnerLLMReconcile()
 	// The Hub's own server-side calls (message routing, direct answers,
 	// summaries, discussions) run on the model the owner configured. A
 	// configured third-party model is the only model used: the MaClaw

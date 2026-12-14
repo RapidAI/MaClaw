@@ -90,3 +90,57 @@ func TestOwnerFlatRouteFollowsTheServiceInDefaultMode(t *testing.T) {
 		t.Fatalf("mode = %#v", applied["maclaw_bot_llm_mode"])
 	}
 }
+
+// An owner whose models are all their own does not get the official row at
+// all. A failed model call fails over to the next configured provider, and
+// the official service is not part of this owner's deal: a failover onto it
+// would call the service and get a quota refusal back.
+func TestOwnerProviderListDropsTheOfficialRowForAThirdPartyOwner(t *testing.T) {
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, record{})
+	ctx := context.Background()
+	own := PrincipalLLMRoleInput{
+		Name: "MyProv", URL: "https://api.mine.example/v1",
+		Key: "sk-mine", Model: "mine-large", Protocol: "openai",
+	}
+	if _, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", PrincipalLLMInput{
+		Mode: "custom",
+		Roles: &PrincipalLLMRolesInput{
+			Foreground:  own,
+			Background:  own,
+			ComputerUse: own,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applied := recorder.last(t)
+	if entry, ok := ownerLLMProviderEntry(t, applied, botLLMProviderName); ok {
+		t.Fatalf("official row present = %#v", entry)
+	}
+	own2, ok := ownerLLMProviderEntry(t, applied, "MyProv")
+	if !ok || own2["key"] != "sk-mine" {
+		t.Fatalf("owner row = %#v", own2)
+	}
+}
+
+// A role the owner left unset follows the service, so the official row has
+// to stay: without it that role has no route at all.
+func TestOwnerProviderListKeepsTheOfficialRowWhenARoleFollowsTheService(t *testing.T) {
+	svc, recorder := newPrincipalLLMFixture(t, &countingOwnerLLM{url: ownerLLMTestEndpoint}, record{})
+	ctx := context.Background()
+	if _, err := svc.SavePrincipalLLM(ctx, "tenant-a", "alice", PrincipalLLMInput{
+		Mode: "custom",
+		Roles: &PrincipalLLMRolesInput{
+			Foreground: PrincipalLLMRoleInput{
+				Name: "MyProv", URL: "https://api.mine.example/v1",
+				Key: "sk-mine", Model: "mine-large", Protocol: "openai",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applied := recorder.last(t)
+	entry, ok := ownerLLMProviderEntry(t, applied, botLLMProviderName)
+	if !ok || entry["url"] != ownerLLMTestEndpoint {
+		t.Fatalf("official row = %#v", applied["maclaw_llm_providers"])
+	}
+}

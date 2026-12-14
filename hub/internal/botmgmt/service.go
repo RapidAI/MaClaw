@@ -371,6 +371,14 @@ type Service struct {
 	// llmRepairEpoch advances when a command succeeds. A rewrite that
 	// started before that success does not record a block afterwards.
 	llmRepairEpoch map[string]uint64
+	// ownerLLMReconcileOnce starts the reconcile loop that keeps an
+	// owner's model config on the MaClawSrv in step with the Hub.
+	ownerLLMReconcileOnce sync.Once
+	// ownerLLMTenantMu guards ownerLLMTenants, which lists the tenants
+	// this Hub loaded a bot record for.
+	ownerLLMTenantMu sync.Mutex
+	// ownerLLMTenants are the tenants a reconcile pass looks at.
+	ownerLLMTenants map[string]bool
 	handoff        map[string]handoffView
 	desktopView    map[string]desktopWatch
 	// desktopHeld maps a user to the bot that handed the desktop over.
@@ -1070,6 +1078,9 @@ func (s *Service) load(ctx context.Context, tenantID string) (record, error) {
 	if s == nil || s.System == nil {
 		return out, ErrSettingsUnavailable
 	}
+	// A tenant whose record is read is a tenant a reconcile pass has to
+	// look at: its owners may run bots that never pass through the Hub.
+	s.noteOwnerLLMTenant(tenantID)
 	raw, err := s.System.Get(ctx, storageKey(tenantID))
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return out, nil

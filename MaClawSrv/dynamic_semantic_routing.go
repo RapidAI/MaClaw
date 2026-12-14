@@ -286,7 +286,7 @@ func (c *srvPrincipalIntentClassifier) defaultIntentTree(ctx, parentCtx context.
 	if err != nil {
 		return "", fmt.Errorf("load principal semantic classifier configuration: %w", err)
 	}
-	llmConfig, err := agentservice.ResolveLLMConfig(config.AppConfig)
+	llmConfig, err := srvIntentRoleLLMConfig(config.AppConfig)
 	if err != nil {
 		return "", fmt.Errorf("resolve principal semantic classifier configuration: %w", err)
 	}
@@ -366,6 +366,26 @@ func (c *srvPrincipalIntentClassifier) leaseHelpGroup(p agentservice.Principal, 
 		return ""
 	}
 	return strings.TrimSpace(lease.helpGroup)
+}
+
+// srvIntentRoleLLMConfig resolves the model that classifies a message.
+//
+// Classifying a message is the decision question, and the owner may have
+// pinned a model for it. The flat current provider is the last resort: it is
+// the route every other consumer of the configuration reads, so for an owner
+// whose models are all third-party it is their own model, and for an owner
+// who follows the service it is the service route.
+//
+// A role that cannot be resolved must not take the classifier down, so the
+// next role and finally the flat route are tried in turn.
+func srvIntentRoleLLMConfig(cfg corelib.AppConfig) (corelib.MaclawLLMConfig, error) {
+	for _, role := range []string{agentservice.LLMRoleDecision, agentservice.LLMRoleForeground} {
+		resolved, err := agentservice.ResolveLLMRole(cfg, role)
+		if err == nil && strings.TrimSpace(resolved.URL) != "" && strings.TrimSpace(resolved.Model) != "" {
+			return resolved, nil
+		}
+	}
+	return agentservice.ResolveLLMConfig(cfg)
 }
 
 func srvIntentLLMConfig(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
