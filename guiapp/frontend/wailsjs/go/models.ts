@@ -2504,6 +2504,10 @@ export namespace corelib {
 	    acp_agent_port?: number;
 	    acp_agent_token?: string;
 	    acp_agent_auto_approve?: boolean;
+	    acp_agent_env?: string;
+	    acp_agent_auth_method?: string;
+	    acp_agent_auth_token?: string;
+	    acp_agent_auth_params?: string;
 	    mcp_host_enabled?: boolean;
 	    mcp_host_port?: number;
 	    im_progress_nudge_enabled?: boolean;
@@ -2832,6 +2836,10 @@ export namespace corelib {
 	        this.acp_agent_port = source["acp_agent_port"];
 	        this.acp_agent_token = source["acp_agent_token"];
 	        this.acp_agent_auto_approve = source["acp_agent_auto_approve"];
+	        this.acp_agent_env = source["acp_agent_env"];
+	        this.acp_agent_auth_method = source["acp_agent_auth_method"];
+	        this.acp_agent_auth_token = source["acp_agent_auth_token"];
+	        this.acp_agent_auth_params = source["acp_agent_auth_params"];
 	        this.mcp_host_enabled = source["mcp_host_enabled"];
 	        this.mcp_host_port = source["mcp_host_port"];
 	        this.im_progress_nudge_enabled = source["im_progress_nudge_enabled"];

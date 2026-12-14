@@ -34,8 +34,8 @@ type RunnerConfig struct {
 	// a credential before it can create a session (for example
 	// "gemini-api-key"). Empty means no authentication is attempted.
 	AuthMethod string
-	// AuthToken is the credential for AuthMethod. It is sent under
-	// AuthParamName.
+	// AuthToken is the credential for AuthMethod. It is sent as the
+	// "apiKey" params key unless AuthParams already carries one.
 	AuthToken string
 	// AuthParams replaces the authenticate request params. The method id is
 	// added as "methodId" when the map does not carry one, and the credential
@@ -65,6 +65,7 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 	if text == "" {
 		return RunResult{}, fmt.Errorf("acpagent: empty task")
 	}
+	secrets := runnerSecrets(cfg)
 	client, cleanup, err := connectRunner(ctx, cfg)
 	if err != nil {
 		return RunResult{}, err
@@ -86,7 +87,7 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 	initRes, err := client.Initialize(initCtx, initParams)
 	initCancel()
 	if err != nil {
-		return RunResult{}, fmt.Errorf("acpagent: initialize: %w", err)
+		return RunResult{}, fmt.Errorf("acpagent: initialize: %w", redactError(err, secrets))
 	}
 
 	// The agent lists the credential methods it accepts in the initialize
@@ -110,7 +111,7 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 		if auth.required(err) {
 			return RunResult{}, auth.failure(err)
 		}
-		return RunResult{}, fmt.Errorf("acpagent: session/new: %w", err)
+		return RunResult{}, fmt.Errorf("acpagent: session/new: %w", redactError(err, secrets))
 	}
 
 	collector := &runCollector{}
@@ -128,7 +129,7 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 
 	stop, err := client.SessionPrompt(ctx, sessionID, []ContentBlock{{Type: "text", Text: text}})
 	if err != nil {
-		return RunResult{}, fmt.Errorf("acpagent: session/prompt: %w", err)
+		return RunResult{}, fmt.Errorf("acpagent: session/prompt: %w", redactError(err, secrets))
 	}
 	return RunResult{
 		Text:       collector.text(),

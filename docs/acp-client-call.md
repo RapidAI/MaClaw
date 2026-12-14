@@ -74,21 +74,33 @@ assistant instead」）。所以 ACP 没有做成又一个外部 CLI 工具项�
 | `acp_agent_host` | 127.0.0.1 | tcp：ACP host 地址 |
 | `acp_agent_port` | 0 | tcp：ACP host 端口 |
 | `acp_agent_token` | 空 | tcp：认证 token（MaClaw Mode B 用这个） |
+| `acp_agent_env` | 空 | stdio：外部 agent 进程的额外环境变量，每行一个 `KEY=VALUE`，也接受 JSON 对象（例如 `GEMINI_API_KEY=...`） |
+| `acp_agent_auth_method` | 空 | ACP `authenticate` 方法 id（例如 `gemini-api-key`）；留空表示不主动认证 |
+| `acp_agent_auth_token` | 空 | 认证凭据，未在 `acp_agent_auth_params` 里指定 `apiKey` 时作为该键发送 |
+| `acp_agent_auth_params` | 空 | JSON 对象，覆盖 `authenticate` 请求参数；缺 `methodId`/`apiKey` 时自动补齐 |
 | `acp_agent_auto_approve` | true | 是否自动通过 agent 的权限请求 |
 
 写入路径：`guiapp/app.go` 的 `PatchConfigFields` 有对应 case，
-`guiapp/config_settings_tab.go` 的 `programmingTools` 白名单已放行。
+`guiapp/config_settings_tab.go` 的 `programmingTools` 白名单已放行，
+设置面板在 `ProgrammingToolsSettingsPanel.tsx`（Wails 生成模型
+`guiapp/frontend/wailsjs/go/models.ts` 的 `AppConfig` 也包含这些字段，
+否则保存重建配置时会丢值）。
 
 ---
 
 ## 权限与边界
 
 - **工作区边界**：agent 的 `fs/*` 请求由 `acpagent.LocalFileSystem` 提供，
-  只在调用方的工作目录内生效，路径逃逸一律拒绝。
+  只在调用方的工作目录内生效，路径逃逸一律拒绝。`fs/read_text_file` 的
+  `line`（1 基）与 `limit`（最大行数）按 ACP 规范生效。
 - **权限请求**：`session/request_permission` 由宿主决定。默认放行
   （委派本身就是一次显式授权），宿主可以换成自己的策略：
   `ACPExecutionHandle.SetPermissionDecider` / 云端的 `acpAgentEnabled`。
-- **超时**：一次委派默认 1800 秒，上限 3600 秒。
+- **超时**：一次委派默认 1800 秒，下限 60 秒，上限 3600 秒；桌面与云端
+  handler 使用同一套 `timeout` 参数解析与边界。
+- **凭据**：`acp_agent_token`、`acp_agent_auth_token`、`acp_agent_auth_params`
+  与 `acp_agent_env` 的值在错误信息里会被替换成 `[redacted]`，即使外部 agent
+  在报错里回显了凭据；`errors.As` 仍可拿到 `*acpagent.RPCError`。
 
 ---
 
@@ -109,8 +121,16 @@ assistant instead」）。所以 ACP 没有做成又一个外部 CLI 工具项�
 
 - `corelib/acpagent/client_test.go`：握手、会话、通知流、权限反向请求、
   fs 反向请求、越界拒绝、协议版本不匹配。
+- `corelib/acpagent/auth_test.go`：认证握手、认证重试次数上限、凭据从
+  错误信息脱敏、advertised 方法提示、caller params 不被修改。
 - `corelib/acpagent/runner_test.go`：**真实子进程**端到端（测试二进制自身
   充当假 agent，走 spawn → initialize → session/new → session/prompt）。
+- `corelib/agentservice/acp_agent_tool_test.go`：云端 `timeout` 参数边界与
+  超时上下文。
+- `corelib/app_config_acp_test.go` / `guiapp/acp_agent_config_test.go`：
+  ACP 配置字段解析与写入白名单。
+- `guiapp/frontend/src/components/settings/__tests__/ProgrammingToolsSettingsPanel.test.tsx`：
+  外部 ACP agent 设置项与配置回显。
 - `corelib/agentservice/gui_srv_catalog_parity_test.go`：云端目录与 GUI
   目录对等（共享工具两端一致）。
 - `guiapp/srv_catalog_parity_test.go`：GUI 目录含全部共享核心能力。

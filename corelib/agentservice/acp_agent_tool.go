@@ -1,10 +1,23 @@
 package agentservice
 
 import (
+	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/acpagent"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+)
+
+const (
+	// acpAgentDefaultTimeout bounds one delegated cloud ACP turn when the
+	// caller sets no budget; it matches the desktop handler.
+	acpAgentDefaultTimeout = 1800 * time.Second
+	// acpAgentMaxTimeout caps the delegated cloud turn budget.
+	acpAgentMaxTimeout = 3600 * time.Second
+	// acpAgentMinTimeout is the floor for an explicit timeout argument.
+	acpAgentMinTimeout = 60 * time.Second
 )
 
 // acpAgentEnabled reports whether this cloud instance may call an external
@@ -75,7 +88,10 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 		AuthParams: c.appCfg.AcpAgentAuthParamsMap(),
 	}
 
-	result, err := acpagent.RunTask(c.ctx, runnerCfg, task)
+	runCtx, cancel := acpAgentContext(c.ctx, args)
+	defer cancel()
+
+	result, err := acpagent.RunTask(runCtx, runnerCfg, task)
 	if err != nil {
 		return "[acp] 外部 agent 调用失败：" + err.Error()
 	}
@@ -90,9 +106,35 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 		b.WriteString("[acp 工具调用] " + strings.Join(result.ToolCalls, "、"))
 	}
 	if b.Len() == 0 {
-		b.WriteString("[acp] 外部 agent 没有返回文本。")
+		b.WriteString(fmt.Sprintf("[acp] 外部 agent 没有返回文本（stop reason: %s）。", result.StopReason))
 	}
 	return b.String()
+}
+
+// acpAgentTimeout resolves the delegated turn budget from the tool arguments,
+// matching the desktop handler: 1800s default, 60s floor, 3600s ceiling.
+func acpAgentTimeout(args map[string]interface{}) time.Duration {
+	budget := acpAgentDefaultTimeout
+	if seconds := intArg(args, "timeout", 0); seconds > 0 {
+		budget = time.Duration(seconds) * time.Second
+	}
+	if budget > acpAgentMaxTimeout {
+		budget = acpAgentMaxTimeout
+	}
+	if budget < acpAgentMinTimeout {
+		budget = acpAgentMinTimeout
+	}
+	return budget
+}
+
+// acpAgentContext derives the bounded run context for one delegated turn. A
+// nil parent falls back to context.Background so a callback built outside a
+// turn does not panic and the turn is still bounded.
+func acpAgentContext(parent context.Context, args map[string]interface{}) (context.Context, context.CancelFunc) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	return context.WithTimeout(parent, acpAgentTimeout(args))
 }
 
 // acpAgentToolDescription mirrors the shared core description.
