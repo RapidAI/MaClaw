@@ -597,6 +597,16 @@ func NewRouter(
 		}
 		return err
 	}
+	botSvc.NodeDisplayName = func(ctx context.Context, tenantID, nodeID string) string {
+		if edgeRegistry == nil {
+			return ""
+		}
+		node, err := edgeRegistry.Lookup(ctx, nodeID)
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(node.Name)
+	}
 	botSvc.LanDesktopAvailable = func(ctx context.Context, tenantID, nodeID string) bool {
 		if edgeRegistry == nil {
 			return false
@@ -915,6 +925,7 @@ func NewRouter(
 	mux.HandleFunc("PUT /api/v1/bots/{id}/network", PutBotNetworkHandler(desktopPool, botSvc, identity))
 	if edgenode.Enabled() {
 		mux.HandleFunc("GET /api/v1/bots/desktop-node", GetSelfDesktopNodesHandler(desktopPool, edgeRegistry, edgeBroker, identity))
+		mux.HandleFunc("GET /api/v1/bots/runtime-nodes", GetBotRuntimeNodesHandler(botSvc, edgeRegistry, edgeBroker, identity))
 		mux.HandleFunc("POST /api/v1/bots/desktop-node/code", PostSelfDesktopCodeHandler(edgeRegistry, identity))
 		mux.HandleFunc("POST /api/v1/bots/desktop-env/code", PostDesktopEnvCodeHandler(identity))
 		mux.HandleFunc("POST /api/v1/bots/desktop-env/claim", PostDesktopEnvClaimHandler(identity, edgeRegistry, mailer, system, nil))

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -146,6 +147,76 @@ func ListBotsHandler(svc *botmgmt.Service, identity botAuthenticator) http.Handl
 	}
 }
 
+// BotRuntimeNode is one intranet host behind this account's bots: where
+// the agent's maclawsrv runs, and whether the same host also carries the
+// desktopd that shows the screen.
+type BotRuntimeNode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	HasSrv      bool   `json:"has_srv"`
+	HasDesktopd bool   `json:"has_desktopd"`
+	Online      bool   `json:"online"`
+}
+
+// GetBotRuntimeNodesHandler GET /api/v1/bots/runtime-nodes
+//
+// The hosts this account's bots run on: the node the account is bound to
+// and the nodes its bots name. The hub names them the way the admin does,
+// so a person can tell which maclawsrv serves a bot without asking anyone.
+// Only the hosts this account already touches are listed.
+func GetBotRuntimeNodesHandler(svc *botmgmt.Service, reg *edgenode.Registry, broker *edgenode.Broker, identity botAuthenticator) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		principal, ok := botMachine(w, r, identity)
+		if !ok || svc == nil {
+			if ok {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+			}
+			return
+		}
+		bots, err := svc.ListBotsForUser(r.Context(), principal.TenantID, principal.UserID)
+		if err != nil {
+			writeBotUserError(w, r, principal, err, "")
+			return
+		}
+		ids := map[string]bool{}
+		if quota, qerr := svc.DesktopQuotaForUser(r.Context(), principal.TenantID, principal.UserID); qerr == nil {
+			if id := strings.TrimSpace(quota.DefaultNodeID); id != "" {
+				ids[id] = true
+			}
+		}
+		for _, bot := range bots {
+			if id := strings.TrimSpace(bot.NodeID); id != "" {
+				ids[id] = true
+			}
+			if id := strings.TrimSpace(bot.ComputerNodeID); id != "" {
+				ids[id] = true
+			}
+		}
+		out := make([]BotRuntimeNode, 0, len(ids))
+		for id := range ids {
+			if reg == nil {
+				break
+			}
+			node, err := reg.Lookup(r.Context(), id)
+			if err != nil {
+				continue
+			}
+			item := BotRuntimeNode{
+				ID:          node.ID,
+				Name:        strings.TrimSpace(node.Name),
+				HasSrv:      node.HasSrv,
+				HasDesktopd: node.HasDesktopd,
+			}
+			if broker != nil {
+				item.Online = broker.Online(node.ID)
+			}
+			out = append(out, item)
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
+	}
+}
+
 // PostBotUserHandler POST /api/v1/bots
 func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgenode.Registry, identity botAuthenticator) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -162,10 +233,15 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 			Color       *string `json:"color"`
 			Shape       *string `json:"shape"`
 			Desktop     *bool   `json:"desktop"`
-			// NodeID chooses the server. Absent keeps the user's current pin.
-			// Empty is the cloud computer. A local id must be one of the
-			// caller's own desktop servers that has MaClawSrv.
+			// NodeID chooses the server. A local id must be one of the
+			// caller's own desktop servers that has MaClawSrv. Absent or
+			// empty leaves the account's bound node to decide, so a client
+			// that has no node to offer never overrides the binding.
 			NodeID *string `json:"node_id"`
+			// SrvChoice asks for a server by name when the account has a
+			// bound node: "cloud" is the public maclawsrv. Absent leaves the
+			// binding in charge.
+			SrvChoice string `json:"srv_choice"`
 			// DesktopType binds one desktop kind to this bot: linux (or absent)
 			// for the remote Linux desktop, android_tablet or android_phone for
 			// a redroid container. It applies only while a desktop is wanted.
@@ -211,18 +287,32 @@ func PostBotUserHandler(svc *botmgmt.Service, pool *desktoppool.Pool, reg *edgen
 				}
 			}
 		}
-		if (in.NodeID != nil || desktopType != "" || computerNodeID != "") && wantDesktop {
-			nodeID := ""
-			if in.NodeID != nil {
-				nodeID = strings.TrimSpace(*in.NodeID)
-				if nodeID != "" {
-					if err := userOwnsDesktopNode(r.Context(), pool, reg, principal.TenantID, principal.UserID, nodeID); err != nil {
-						writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
-						return
-					}
+		// Which srv the agent runs on. A named node wins. "cloud" asks
+		// for the public srv on purpose. Anything else — an absent field, or
+		// the empty id an older client sends when it has no node to offer —
+		// leaves the account's bound node to decide: a bot must not land on
+		// the public srv while the account is bound to a node with a
+		// maclawsrv.
+		var nodeChoice *string
+		picked := ""
+		if in.NodeID != nil {
+			picked = strings.TrimSpace(*in.NodeID)
+		}
+		switch {
+		case picked != "":
+			nodeChoice = &picked
+		case strings.EqualFold(strings.TrimSpace(in.SrvChoice), "cloud"):
+			empty := ""
+			nodeChoice = &empty
+		}
+		if (nodeChoice != nil || desktopType != "" || computerNodeID != "") && wantDesktop {
+			if nodeChoice != nil && *nodeChoice != "" {
+				if err := userOwnsDesktopNode(r.Context(), pool, reg, principal.TenantID, principal.UserID, *nodeChoice); err != nil {
+					writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", err.Error())
+					return
 				}
 			}
-			bot, err = svc.CreateBotForUserDesktopKindWithComputer(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop, nodeID, desktopType, computerNodeID)
+			bot, err = svc.CreateBotForUserDesktopKindWithComputerChoice(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop, nodeChoice, desktopType, computerNodeID)
 		} else {
 			bot, err = svc.CreateBotForUserDesktop(r.Context(), principal.TenantID, principal.UserID, in.Name, in.Description, &wantDesktop)
 		}
