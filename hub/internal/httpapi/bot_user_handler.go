@@ -201,6 +201,11 @@ func GetBotRuntimeNodesHandler(svc *botmgmt.Service, reg *edgenode.Registry, bro
 			if err != nil {
 				continue
 			}
+			// A node of another tenant is none of this account's business,
+			// even when a bot names it.
+			if edgeTenantMismatch(node.TenantID, principal.TenantID) {
+				continue
+			}
 			item := BotRuntimeNode{
 				ID:          node.ID,
 				Name:        strings.TrimSpace(node.Name),
