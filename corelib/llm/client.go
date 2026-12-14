@@ -1008,6 +1008,14 @@ func relocateOversizedSystemPromptForOpenAICompat(cfg corelib.MaclawLLMConfig, m
 
 func compactOversizedOpenAICompatSystemContext(systemContent string) string {
 	systemContent = strings.TrimSpace(systemContent)
+	// Late system messages (the running task's rotating supplement summary
+	// from corelib/agentservice) are merged into the leading system message
+	// before this compaction. They sit under no task keyword, so the keyword
+	// extractor drops them unless they are extracted explicitly — and that
+	// silently discards a mid-run requirement change. Reserve their budget
+	// first so a long task/skill block can never cut the person's words.
+	supplement := extractOpenAICompatSupplementContext(systemContent)
+	limit := conservativeOpenAICompatRuntimeContextLimit
 	parts := make([]string, 0, 2)
 	if task := extractOpenAICompatTaskContext(systemContent); task != "" {
 		parts = append(parts, task)
@@ -1015,10 +1023,24 @@ func compactOversizedOpenAICompatSystemContext(systemContent string) string {
 	if skill := extractOpenAICompatSkillPreference(systemContent); skill != "" {
 		parts = append(parts, skill)
 	}
-	if len(parts) > 0 {
-		return limitOpenAICompatRuntimeContext(strings.Join(parts, "\n\n"), conservativeOpenAICompatRuntimeContextLimit)
+	base := strings.Join(parts, "\n\n")
+	if supplement != "" {
+		remaining := limit - len(supplement) - 2
+		if remaining <= 0 {
+			return supplement
+		}
+		if len(base) > remaining {
+			base = limitOpenAICompatRuntimeContext(base, remaining)
+		}
+		if base == "" {
+			return supplement
+		}
+		return limitOpenAICompatRuntimeContext(base+"\n\n"+supplement, limit)
 	}
-	return limitOpenAICompatRuntimeContext(systemContent, conservativeOpenAICompatRuntimeContextLimit)
+	if base != "" {
+		return limitOpenAICompatRuntimeContext(base, limit)
+	}
+	return limitOpenAICompatRuntimeContext(systemContent, limit)
 }
 
 func CompactOpenAICompatMessagesForToollessRetry(cfg corelib.MaclawLLMConfig, messages []interface{}) []interface{} {
@@ -1123,6 +1145,9 @@ func compactOpenAICompatRuntimeContext(messages []interface{}, fallbackToTruncat
 		if skill := extractOpenAICompatSkillPreference(content); skill != "" {
 			parts = append(parts, skill)
 		}
+		if supplement := extractOpenAICompatSupplementContext(content); supplement != "" {
+			parts = append(parts, supplement)
+		}
 	}
 	if fallbackToTruncatedSystem {
 		// Tool-bearing Hub recoveries keep a truncated copy of the real
@@ -1199,6 +1224,34 @@ func extractOpenAICompatSkillPreference(content string) string {
 		}
 	}
 	return limitOpenAICompatRuntimeContext(strings.TrimSpace(strings.Join(out, "\n")), 1200)
+}
+
+// extractOpenAICompatSupplementContext pulls the marked supplement summary
+// block out of a (possibly merged) system prompt. The loop appends mid-run
+// user supplements as a trailing system message carrying
+// corelib.SupplementSummaryMarker; conservative OpenAI-compatible relays merge
+// late system messages into the leading system prompt, and an oversized prompt
+// is then relocated through keyword extraction, so the block must be extracted
+// explicitly or the person's requirement change never reaches the model.
+func extractOpenAICompatSupplementContext(content string) string {
+	lines := strings.Split(content, "\n")
+	var out []string
+	capturing := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.Contains(trimmed, corelib.SupplementSummaryMarker) {
+			capturing = true
+		} else if capturing && strings.HasPrefix(trimmed, "## ") {
+			capturing = false
+		}
+		if capturing {
+			out = append(out, line)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return limitOpenAICompatRuntimeContext(strings.TrimSpace(strings.Join(out, "\n")), conservativeOpenAICompatRuntimeContextLimit)
 }
 
 func containsOpenAICompatTaskKeyword(text string, keywords []string) bool {
