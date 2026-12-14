@@ -4793,6 +4793,56 @@ func TestTestMaclawLLMRejectsUnsignedOAuthProbe(t *testing.T) {
 	}
 }
 
+// MiniMax Code's forced-on checkpoints answer HTTP 400 [2013] when the
+// request carries thinking.type=disabled ("requires adaptive thinking"), so
+// the connection test must never send it. The probe failed with that error
+// until the request asked for no trace by omitting the thinking block.
+func TestTestMaclawLLMMiniMaxCodeProbeDoesNotDisableThinking(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []map[string]interface{}
+	stubMaclawLLMHTTPClient(t, func(req *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(req.Body)
+		var body map[string]interface{}
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("decode probe body: %v", err)
+		}
+		mu.Lock()
+		bodies = append(bodies, body)
+		mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(bytes.NewReader([]byte(`{"id":"msg","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`))),
+			Request:    req,
+		}, nil
+	})
+
+	app := &App{}
+	result, err := app.TestMaclawLLM(corelib.MaclawLLMConfig{
+		URL: "https://agent.minimax.cn/mavis/api/v1/llm", Key: "mmoat_test",
+		Model: "MiniMax-M3.1-Flash", Protocol: "anthropic",
+		ProviderName: "MiniMax Code", AuthType: "oauth",
+	})
+	if err != nil {
+		t.Fatalf("TestMaclawLLM() error = %v", err)
+	}
+	if result.Message == "" {
+		t.Fatal("probe message is empty")
+	}
+	mu.Lock()
+	sent := bodies
+	mu.Unlock()
+	if len(sent) == 0 {
+		t.Fatal("probe sent no request")
+	}
+	for _, body := range sent {
+		thinking, _ := body["thinking"].(map[string]interface{})
+		if thinking != nil && thinking["type"] == "disabled" {
+			t.Fatalf("probe disabled thinking: %#v", body["thinking"])
+		}
+	}
+}
+
 func TestOAuthFlowReplacementKeepsNewestCancellationHandle(t *testing.T) {
 	app := &App{}
 	first, finishFirst, _ := app.beginOAuthFlow(time.Minute)

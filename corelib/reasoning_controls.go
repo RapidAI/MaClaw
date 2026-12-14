@@ -605,7 +605,11 @@ func ThinkingOffRejectedEffort(text string) (string, bool) {
 		strings.Contains(lower, "does not support disabling thinking") ||
 		strings.Contains(lower, "cannot disable thinking") ||
 		strings.Contains(lower, "thinking cannot be disabled") ||
-		strings.Contains(lower, "does not support turning off thinking")
+		strings.Contains(lower, "does not support turning off thinking") ||
+		// MiniMax Code's forced-on checkpoints answer HTTP 400 [2013]:
+		// "requires adaptive thinking; thinking.type=\"disabled\" (including
+		// reasoning.effort=none) is not allowed".
+		strings.Contains(lower, "requires adaptive thinking")
 	if !rejected && strings.Contains(lower, "1210") && hasEffortWord(lower, "low") && hasEffortWord(lower, "max") {
 		rejected = true
 	}
@@ -856,8 +860,43 @@ func kimiK3Effort(cfg MaclawLLMConfig, mode string) string {
 	}
 }
 
+// miniMaxAdaptiveOnlyModel reports a MiniMax Code roster checkpoint whose
+// thinking cannot be switched off. The service answers HTTP 400 [2013] for
+// those: `model "MiniMax-M3.1-Flash" requires adaptive thinking; thinking.type=
+// "disabled" (including reasoning.effort=none) is not allowed`. Adaptive is
+// the only value they accept, and an omitted thinking block is how they are
+// asked for no trace.
+//
+// The service catalog states the rule per checkpoint (thinking_config.mode):
+// M3.1 and the later M3 minor versions, the M4 line, and the roster's
+// DeepSeek-Flash are forced_on. Plain M3 is switchable and still accepts
+// disabled.
+func miniMaxAdaptiveOnlyModel(id string) bool {
+	switch {
+	case strings.HasPrefix(id, "minimax-m3."):
+		return true
+	case strings.HasPrefix(id, "minimax-m4"):
+		return true
+	case id == "deepseek-flash" || strings.HasPrefix(id, "deepseek-flash-"):
+		return true
+	default:
+		return false
+	}
+}
+
 func applyMiniMaxReasoning(cfg MaclawLLMConfig, body map[string]interface{}, mode string) {
 	id := glmModelID(cfg)
+	if miniMaxAdaptiveOnlyModel(id) {
+		// These checkpoints cannot be switched off: the service rejects
+		// thinking.type=disabled with HTTP 400 [2013] ("requires adaptive
+		// thinking"), so writing it fails the whole request. Adaptive is the
+		// only value they take, and an omitted block is how they are asked
+		// for no trace. Every mode other than "disabled" asks for thinking.
+		if mode != "disabled" {
+			body["thinking"] = map[string]interface{}{"type": "adaptive"}
+		}
+		return
+	}
 	if strings.Contains(id, "minimax-m3") {
 		// M3 thinks adaptively unless the request disables it. type=enabled
 		// is not one of its accepted values.
@@ -1348,7 +1387,9 @@ func setChatTemplateEnableThinking(body map[string]interface{}, on bool) {
 // whose wire still spends the first tokens on a trace. A 256-token cap then
 // comes back with an empty answer. The set is the wires that cannot express
 // off: always-on GLM, xAI, Kimi K3 / k2.7-code, and MiniMax checkpoints other
-// than M3. M3 accepts thinking.type=disabled.
+// than M3. M3 accepts thinking.type=disabled; the forced-on roster
+// checkpoints reject it, so their probe asks for no trace by omitting the
+// block and still leaves room for one.
 func ProbeNeedsReasoningRoom(cfg MaclawLLMConfig) bool {
 	if IsAlwaysOnThinkingModel(cfg) || isXAIReasoningEndpoint(cfg) {
 		return true
@@ -1370,7 +1411,11 @@ func ProbeNeedsReasoningRoom(cfg MaclawLLMConfig) bool {
 			return false
 		}
 	case "minimax":
-		return !strings.Contains(glmModelID(cfg), "minimax-m3")
+		id := glmModelID(cfg)
+		if miniMaxAdaptiveOnlyModel(id) {
+			return true
+		}
+		return !strings.Contains(id, "minimax-m3")
 	default:
 		return false
 	}
