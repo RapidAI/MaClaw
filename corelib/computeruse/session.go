@@ -34,6 +34,9 @@ type Session struct {
 	// A refresh drops elements, and the stale-document check still needs it.
 	cropWindowID uint64
 	screenshotN  int
+	// refreshSuppressed turns the post-action crop off for this session.
+	// A script runs several actions and takes one crop at the end.
+	refreshSuppressed bool
 	// actuated is the control the agent last clicked or typed into.
 	// Observe does not clear it: a later screenshot does not move the caret.
 	// actuatedWindow is the window that received that click. A key goes to the
@@ -123,6 +126,39 @@ func (s *Session) SetTargetApps(apps []string) {
 	s.cfg.TargetApps = append([]string(nil), apps...)
 	if s.policy != nil {
 		s.policy.TargetApps = append([]string(nil), apps...)
+	}
+}
+
+// SetRefreshSuppressed turns the post-action screen crop off for this
+// session. The script tool sets it for its own session: another chat tab
+// keeps its crop.
+func (s *Session) SetRefreshSuppressed(suppressed bool) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshSuppressed = suppressed
+}
+
+// RefreshSuppressed reports whether this session asked for no post-action
+// crop.
+func (s *Session) RefreshSuppressed() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refreshSuppressed
+}
+
+// SetApprovedApps updates the per-app consent list and whether it is
+// required. An empty list with required=false leaves the gate off.
+func (s *Session) SetApprovedApps(apps []string, required bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.policy != nil {
+		s.policy.SetApprovedApps(apps, required)
 	}
 }
 
@@ -1063,7 +1099,8 @@ func PlaybookFor(mode ObserveMode) string {
 - Click with computer_click x=<image_x> y=<image_y> in the attached screenshot's pixel space, or ref=eN for a drawn mark.
 - A successful click, type, key, scroll, focus, select, drag, or wait already includes a fresh foreground-window crop of the window just operated and a new screenshot. Use that image. Call computer_observe only to switch windows, or when the result says the refresh failed.
 - Do not pass screen_index=-1. A stitch larger than 8 megapixels is refused. Pass window=<app title> to observe one app.
-- Use computer_focus with a window title substring before interacting with a specific app.
+- Use computer_focus with a window title substring before interacting with a specific app. computer_windows lists the open windows with a stable id, and computer_focus id=... raises exactly that one.
+- When the next steps are known, run them in one computer_script call: one action per line (click ref=e3 / type ref=e3 text="..." / key enter / wait ms=500). One call, same checks, far fewer round trips.
 - To reach a person/chat in an IM or any long list: use the app's own search box (click the search field, computer_type the name), then computer_find the result. Prefer the returned ref=eN over estimating x,y. The type result includes the next screenshot.
 - For one requested IM message: focus the app once, search the exact recipient, open the matching row, click the message input, type the exact body once, press Enter once, then call computer_done. Do not use shell/PowerShell, repeat focus, retype the body, or click Send after Enter.
 - Prefer computer_key for shortcuts (enter, ctrl+c, alt+tab). Use computer_select for list/tab items and computer_scroll_into_view before clicking off-screen chrome.
@@ -1077,7 +1114,8 @@ func PlaybookFor(mode ObserveMode) string {
 - Pass the window parameter (app title substring) to computer_observe to focus a specific app's accessibility tree. If omitted, the foreground window is enumerated automatically.
 - To locate a specific person, button, or text, call computer_find query=... first. It searches element labels AND raw OCR text, and returns clickable eN refs even for text that no element covers.
 - To reach a person/chat in an IM or any long list: prefer the app's own search box (focus window → find/click the search field → computer_type the name → computer_find the result). Otherwise computer_scroll. The result includes a fresh foreground-window crop; computer_find on that result.
-- Use computer_focus with a window title substring before interacting with a specific app.
+- Use computer_focus with a window title substring before interacting with a specific app. computer_windows lists the open windows with a stable id, and computer_focus id=... raises exactly that one.
+- When the next steps are known, run them in one computer_script call: one action per line (click ref=e3 / type ref=e3 text="..." / key enter / wait ms=500). One call, same checks, far fewer round trips.
 - Click with computer_click ref=eN. Use computer_select for list/tab items and computer_scroll_into_view to reveal off-screen chrome. computer_drag moves from_ref to to_ref.
 - Do NOT invent pixel coordinates unless explicitly allowed.
 - A successful click, type, key, scroll, focus, select, drag, or wait already includes a fresh foreground-window crop of the window just operated. Use that crop. Call computer_observe only to switch windows, or when the result says the refresh failed.

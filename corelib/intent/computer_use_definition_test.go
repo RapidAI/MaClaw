@@ -34,6 +34,7 @@ func TestComputerUseDefinitionRegistered(t *testing.T) {
 		"computer_observe", "computer_click", "computer_type", "computer_key",
 		"computer_scroll", "computer_select", "computer_scroll_into_view", "computer_drag",
 		"computer_wait", "computer_focus", "computer_find",
+		"computer_script", "computer_windows",
 		"computer_done", "computer_playbook",
 	}
 	got := make(map[string]bool, len(cu.ToolNames))

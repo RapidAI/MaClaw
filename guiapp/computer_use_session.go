@@ -209,11 +209,7 @@ func cuSessionLocked() *computeruse.Session {
 	evictComputerUseSessionsLocked(owner)
 	sess.SetWindowResolver(accessibility.WindowTitleAtPoint)
 	sess.SetWindowIDResolver(accessibility.WindowIDAtPoint)
-	if computerUseTargetAppsFn != nil {
-		if apps, ok := computerUseTargetAppsFn(); ok {
-			sess.SetTargetApps(apps)
-		}
-	}
+	cuApplyPolicyLists(sess)
 	return sess
 }
 

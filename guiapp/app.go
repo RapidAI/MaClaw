@@ -4033,6 +4033,10 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 	a.stopLocalRelay()
 	a.stopMCPHost()
+	// The desktop lease belongs to this process. Handing it back on the
+	// way out lets the next provider take the computer without waiting
+	// for the stale heartbeat to time out.
+	releaseComputerUseLease()
 	// Persist resume state before the slower teardown. Tray quit force-kills
 	// the process a few seconds after shutdown starts, and the serial-port
 	// and network steps below can use that whole window.
@@ -10582,6 +10586,32 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, fmt.Errorf("config field %q must be string array or comma-separated string", key)
 			}
 			cfg.ComputerUseTargetApps = apps
+		case "computer_use_approved_apps":
+			// Accept []interface{} of strings or a comma/semicolon-separated string.
+			var apps []string
+			switch v := value.(type) {
+			case string:
+				for _, part := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ';' || r == '，' || r == '；' }) {
+					if s := strings.TrimSpace(part); s != "" {
+						apps = append(apps, s)
+					}
+				}
+			case []interface{}:
+				for _, item := range v {
+					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+						apps = append(apps, s)
+					}
+				}
+			default:
+				return corelib.AppConfig{}, fmt.Errorf("config field %q must be string array or comma-separated string", key)
+			}
+			cfg.ComputerUseApprovedApps = apps
+		case "computer_use_require_app_approval":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.ComputerUseRequireAppApproval = v
 		case "computer_use_log_keep_newest":
 			v, err := intField(key, value)
 			if err != nil {
