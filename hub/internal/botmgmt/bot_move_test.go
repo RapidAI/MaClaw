@@ -21,6 +21,9 @@ type moveSrvStub struct {
 	created  []map[string]any
 	metadata map[string]string
 	token    string
+	// onCreate runs right after the stub accepted an instance, so a test
+	// can change the Hub record while the move is still running.
+	onCreate func()
 }
 
 func (m *moveSrvStub) hit(method, path string) {
@@ -61,7 +64,11 @@ func (m *moveSrvStub) serve() *httptest.Server {
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			m.mu.Lock()
 			m.created = append(m.created, body)
+			onCreate := m.onCreate
 			m.mu.Unlock()
+			if onCreate != nil {
+				onCreate()
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, fmt.Sprintf(`{"id":"inst-%s"}`, m.token))
 		case strings.HasPrefix(r.URL.Path, "/api/v1/instances/") && r.Method == http.MethodDelete:
@@ -232,6 +239,44 @@ func TestMoveBotToTheSrvItAlreadyRunsOnChangesNothing(t *testing.T) {
 	}
 	if node.hitCount("POST /api/v1/instances") != 0 {
 		t.Fatalf("the srv created an instance for a bot that stays: %v", node.hits)
+	}
+}
+
+func TestMoveBotRefusesWhenTheBotMovedWhileItRan(t *testing.T) {
+	public := &moveSrvStub{token: "public", metadata: map[string]string{"hub_bot_id": "bot-1"}}
+	node := &moveSrvStub{token: "node"}
+	publicSrv := public.serve()
+	defer publicSrv.Close()
+	nodeSrv := node.serve()
+	defer nodeSrv.Close()
+
+	svc, settings := newStubService(publicSrv)
+	useDirectNodeDial(svc)
+	seedRecord(t, settings, "tenant-a", moveRecord(publicSrv.URL, nodeSrv.URL, "", "inst-public"))
+	// Another move takes the bot while this one creates its instance.
+	node.onCreate = func() {
+		rec := storedRecord(t, settings, "tenant-a")
+		if len(rec.Bots) == 0 {
+			return
+		}
+		rec.Bots[0].NodeID = "node-2"
+		rec.Bots[0].InstanceID = "inst-other"
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			return
+		}
+		_ = settings.Set(context.Background(), storageKey("tenant-a"), string(raw))
+	}
+
+	if _, err := svc.MoveBotToSrv(context.Background(), "tenant-a", "bot-1", "node-1"); !errors.Is(err, ErrBotMoved) {
+		t.Fatalf("err = %v", err)
+	}
+	if node.hitCount("DELETE /api/v1/instances/") != 1 {
+		t.Fatalf("the orphan instance was not removed: %v", node.hits)
+	}
+	stored := storedRecord(t, settings, "tenant-a")
+	if stored.Bots[0].InstanceID != "inst-other" || stored.Bots[0].NodeID != "node-2" {
+		t.Fatalf("the other move was overwritten: %+v", stored.Bots[0])
 	}
 }
 

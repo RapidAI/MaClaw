@@ -43,10 +43,11 @@ func TestBotServersListNamesThePublicAndTheNodeSrv(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := botmgmt.NewService(settings)
+	broker := edgenode.NewBroker(reg)
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/admin/bots/servers", nil)
-	GetBotServersAdminHandler(reg, svc).ServeHTTP(rec, req)
+	GetBotServersAdminHandler(reg, broker, svc).ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body %s", rec.Code, rec.Body.String())
 	}
@@ -64,11 +65,37 @@ func TestBotServersListNamesThePublicAndTheNodeSrv(t *testing.T) {
 		t.Fatalf("public srv = %+v", public)
 	}
 	node := out.Servers[1]
-	if node.Kind != "node" || node.ID != enrolled.NodeID || !node.Ready {
+	if node.Kind != "node" || node.ID != enrolled.NodeID {
 		t.Fatalf("node srv = %+v", node)
+	}
+	// The node never opened its link, so the Hub cannot reach its srv and
+	// the panel must not offer it as a target.
+	if node.Ready {
+		t.Fatalf("an offline node was offered as a target: %+v", node)
 	}
 }
 
+func TestBotMoveErrorsNameTheReason(t *testing.T) {
+	cases := []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{botmgmt.ErrMoveTarget, http.StatusBadRequest, "BOT_MOVE_TARGET"},
+		{botmgmt.ErrBotMoved, http.StatusConflict, "BOT_MOVED"},
+		{botmgmt.ErrNotFound, http.StatusNotFound, "BOT_NOT_FOUND"},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		writeBotMoveError(rec, tc.err)
+		if rec.Code != tc.status {
+			t.Fatalf("%v: status %d body %s", tc.err, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), tc.code) {
+			t.Fatalf("%v: body %s", tc.err, rec.Body.String())
+		}
+	}
+}
 func TestBotMoveRefusesASrvTheHubCannotUse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)

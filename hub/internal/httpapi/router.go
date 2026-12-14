@@ -659,7 +659,7 @@ func NewRouter(
 		}
 		mux.HandleFunc("GET /api/admin/bots/nodes", requireTenantAdmin(GetEdgeNodesAdminHandler(edgeRegistry, edgeBroker, botSvc)))
 		// Every srv a bot can run on, for the bot card's run-location picker.
-		mux.HandleFunc("GET /api/admin/bots/servers", requireTenantAdmin(GetBotServersAdminHandler(edgeRegistry, botSvc)))
+		mux.HandleFunc("GET /api/admin/bots/servers", requireTenantAdmin(GetBotServersAdminHandler(edgeRegistry, edgeBroker, botSvc)))
 		mux.HandleFunc("GET /api/admin/platform/edge-nodes", requireGlobalAdmin(GetEdgeNodesPlatformHandler(edgeRegistry, edgeBroker)))
 		mux.HandleFunc("GET /api/admin/platform/tenants/{tenantId}/edge-policy", requireGlobalAdmin(GetEdgePolicyPlatformHandler(edgeRegistry)))
 		mux.HandleFunc("PUT /api/admin/platform/tenants/{tenantId}/edge-policy", requireGlobalAdmin(PutEdgePolicyPlatformHandler(edgeRegistry)))

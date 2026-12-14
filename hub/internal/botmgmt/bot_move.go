@@ -15,6 +15,10 @@ import (
 // there, or the Hub cannot sign in to it.
 var ErrMoveTarget = errors.New("目标 maclawsrv 不可用")
 
+// ErrBotMoved is a move that lost the race: somebody else moved the bot
+// while this move was creating its instance on the target srv.
+var ErrBotMoved = errors.New("这个 MBot 已经被别人迁移了")
+
 // SrvTarget is one MaClawSrv a bot can run on. The admin moves a bot
 // between them from the bot list.
 type SrvTarget struct {
@@ -26,7 +30,8 @@ type SrvTarget struct {
 	// Kind is "public" or "node".
 	Kind string `json:"kind"`
 	// Ready means the Hub can reach that srv with what it has on file: the
-	// node is enrolled and its admin secret is known.
+	// admin secret is known and, for a node, its link is up. A srv that is
+	// not ready cannot take a bot, so the panel does not offer it.
 	Ready bool `json:"ready"`
 }
 
@@ -108,10 +113,8 @@ func (s *Service) MoveBotToSrv(ctx context.Context, tenantID, botID, targetNodeI
 	meta["hub_bot"] = "1"
 	meta["hub_bot_id"] = bot.ID
 	meta["llm_service_group_id"] = botLLMServiceGroupID
-	if bot.OwnerUserID != "" {
-		meta["hub_user_id"] = bot.OwnerUserID
-		meta["hub_tenant_id"] = tenantID
-	}
+	meta["hub_user_id"] = bot.OwnerUserID
+	meta["hub_tenant_id"] = tenantID
 	// The metadata of the new instance has to match the Hub record, the way
 	// the sync of an existing instance does (access.go:1780).
 	// The personality comes from the Hub record, not from the old instance:
@@ -191,9 +194,15 @@ func (s *Service) MoveBotToSrv(ctx context.Context, tenantID, botID, targetNodeI
 	fresh, err := s.load(ctx, tenantID)
 	if err == nil {
 		index = indexOf(fresh.Bots, botID)
-		if index < 0 {
+		switch {
+		case index < 0:
 			err = ErrNotFound
-		} else {
+		case fresh.Bots[index].InstanceID != bot.InstanceID || fresh.Bots[index].NodeID != bot.NodeID:
+			// Another move took this bot while this one was creating its
+			// instance. That move owns the record now, so this one leaves
+			// nothing behind instead of overwriting it.
+			err = ErrBotMoved
+		default:
 			fresh.Bots[index].NodeID = targetNodeID
 			fresh.Bots[index].InstanceID = newInstance
 			err = s.save(ctx, tenantID, fresh)

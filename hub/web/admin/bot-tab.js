@@ -2078,6 +2078,9 @@
   function botRunLocationHTML(bot) {
     var servers = botServers();
     if (!servers.length) return '';
+    var botID = String(bot && bot.id || '');
+    // A row without an id cannot be addressed, so it gets no picker.
+    if (!botID) return '';
     var t = text();
     var panel = byID('tab-bots');
     var current = String(bot && bot.node_id || '');
@@ -2099,7 +2102,7 @@
     }).join('');
     return '<div class="bot-card-meta-item bot-card-srv-item">'
       + '<span class="bot-card-meta-label">' + escapeHtml(t.runLocation) + '</span>'
-      + '<select class="bot-card-srv" data-bot-move="' + escapeHtml(String(bot && bot.id || '')) + '"'
+      + '<select class="bot-card-srv" data-bot-move="' + escapeHtml(botID) + '"'
       + (busy ? ' disabled' : '') + '>' + options + '</select></div>';
   }
 

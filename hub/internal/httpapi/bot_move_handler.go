@@ -67,6 +67,12 @@ func writeBotMoveError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "BOT_MOVE_TARGET", err.Error())
 		return
 	}
+	if errors.Is(err, botmgmt.ErrBotMoved) {
+		// Somebody else moved this bot first. The admin can look at the
+		// list again instead of guessing where the bot ended up.
+		writeError(w, http.StatusConflict, "BOT_MOVED", err.Error())
+		return
+	}
 	writeBotError(w, err)
 }
 
@@ -74,13 +80,16 @@ func writeBotMoveError(w http.ResponseWriter, err error) {
 // Every MaClawSrv a bot can run on: the tenant's public one and each node
 // srv. "ready" says the Hub can reach it with what it has on file, so the
 // panel does not offer a srv that cannot be used.
-func GetBotServersAdminHandler(reg *edgenode.Registry, bots *botmgmt.Service) http.HandlerFunc {
+func GetBotServersAdminHandler(reg *edgenode.Registry, broker *edgenode.Broker, bots *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		tenantID := botTenantID(r)
 		items := []botmgmt.SrvTarget{}
 		if bots != nil {
 			if view, err := bots.View(r.Context(), tenantID); err == nil {
-				items = append(items, botmgmt.SrvTarget{Kind: "public", Ready: view.AdminSecretSet})
+				// The public srv needs an address and the admin secret: without
+				// them the Hub cannot sign in to it, so it is not offered.
+				ready := view.AdminSecretSet && strings.TrimSpace(view.BaseURL) != ""
+				items = append(items, botmgmt.SrvTarget{Kind: "public", Ready: ready})
 			}
 			states, _ := bots.NodeSrvStates(r.Context(), tenantID)
 			if reg != nil {
@@ -92,8 +101,11 @@ func GetBotServersAdminHandler(reg *edgenode.Registry, bots *botmgmt.Service) ht
 							// there is nothing to move a bot onto.
 							continue
 						}
+						// The Hub reaches a node srv through the node link, so an
+						// offline node cannot take a bot either.
+						ready := state.AdminReady && (broker == nil || broker.Online(node.ID))
 						items = append(items, botmgmt.SrvTarget{
-							ID: node.ID, Kind: "node", Name: node.Name, Ready: state.AdminReady,
+							ID: node.ID, Kind: "node", Name: node.Name, Ready: ready,
 						})
 					}
 				}

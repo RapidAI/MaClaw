@@ -1075,7 +1075,8 @@ async function testBotCardMovesToAnotherSrv() {
   const harness = createHarness({ servers: servers });
   harness.settings.bots = [
     { id: 'bot_a', name: 'Alpha', owner_user_id: 'u_alice', instance_id: 'inst_a', node_id: '' },
-    { id: 'bot_b', name: 'Beta', owner_user_id: 'u_alice', instance_id: 'inst_b', node_id: 'node-1' }
+    { id: 'bot_b', name: 'Beta', owner_user_id: 'u_alice', instance_id: 'inst_b', node_id: 'node-1' },
+    { name: 'No id', owner_user_id: 'u_alice' }
   ];
   await harness.open();
   await flush();
@@ -1087,6 +1088,7 @@ async function testBotCardMovesToAnotherSrv() {
   assertIncludes(html, '<option value="node-1" selected>', 'the node srv is the selected location of a bot that runs there');
   assertIncludes(html, 'Lab node', 'the node srv is named');
   assertIncludes(html, 'value="node-2" disabled', 'a srv the Hub has no secret for is not offered');
+  assertNotIncludes(html, 'data-bot-move=""', 'a bot without an id gets no picker');
 
   let confirms = 0;
   let confirmMessage = '';
