@@ -6,6 +6,7 @@ import { type Theme } from "./aiAssistantPanelTheme";
 import { chatCodeWellStyle, codeFenceInnerStyle, codeFenceScrollUnderLangStyle } from "./assistantCodeFence";
 import { copyTextToClipboard } from "./AssistantReplyCopyButton";
 import { quoteFlowchartEdgeLabels } from "./mermaidFlowEdgeLabels";
+import { quoteMermaidTextLabels } from "./mermaidQuotedLabels";
 import { typesetMermaidLabelMath } from "./mermaidLabelMath";
 import {
     getMermaidTheme,
@@ -530,7 +531,9 @@ export function sanitizeMermaidCode(raw: string): string {
         const normalized = keywordMatch[2].toLowerCase() === "classdef" ? "classDef" : keywordMatch[2].toLowerCase();
         return `${keywordMatch[1]}${normalized}${line.slice(keywordMatch[0].length)}`;
     }).join("\n");
-    return quoteFlowchartEdgeLabels(cased);
+    // The text-state labels first: quoting one turns it into a string, and
+    // the edge-text pass leaves a string alone.
+    return quoteFlowchartEdgeLabels(quoteMermaidTextLabels(cased));
 }
 
 /**

@@ -24,7 +24,8 @@ const OPEN_LINK = /^[xo<]?--\s*/;
 /** One ending character, matching the flowchart lexer. A `+` here swallows `--xx`. */
 const CLOSER = /^\s*[xo<]?--+[-xo>]/;
 
-function isFlowchart(source: string): boolean {
+/** True for a diagram whose labels Mermaid lexes as flowchart text. */
+export function isFlowchart(source: string): boolean {
     let frontmatter = false;
     for (const raw of source.split("\n")) {
         const line = raw.trim();
@@ -233,6 +234,47 @@ function quoteFlowchartEdgeLabelsOnLine(line: string): string {
         i += 1;
     }
     return out;
+}
+
+/**
+ * The spans an edge-text label occupies on one line: the text between a `--`
+ * opener and the link that closes it.
+ *
+ * Those spans are the `edgeText` lexer state, which already takes the
+ * characters the `text` state cannot, so a repair that rewrites a label has
+ * to leave them alone. A `--` that is part of a longer link (`-->`, `---`)
+ * opens no label.
+ */
+export function flowchartEdgeTextSpans(line: string): [number, number][] {
+    const spans: [number, number][] = [];
+    let i = 0;
+    while (i < line.length) {
+        const c = line[i];
+        if (c === '"') {
+            i = endOfQuotes(line, i);
+            continue;
+        }
+        if (c === "-" || c === "x" || c === "o" || c === "<") {
+            const rest = line.slice(i);
+            const full = FULL_LINK.exec(rest);
+            if (full && full.index === 0) {
+                i += full[0].length;
+                continue;
+            }
+            const open = OPEN_LINK.exec(rest);
+            if (open && open.index === 0 && open[0].includes("--")) {
+                const labelStart = i + open[0].length;
+                const closerAt = findCloser(line, labelStart);
+                if (closerAt >= 0) {
+                    spans.push([labelStart, closerAt]);
+                    i = closerAt;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    return spans;
 }
 
 /** Quote flowchart edge labels the `edgeText` lexer cannot consume. */
