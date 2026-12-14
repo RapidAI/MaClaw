@@ -172,10 +172,10 @@
       capAt: '\u91c7\u96c6\u65f6\u95f4',
       nodeIdLabel: '\u8282\u70b9 ID',
       nodeIsolationUnknown: '\u672a\u62a5\u544a',
-      nodeSrvService: '\u7528\u8282\u70b9\u7684 maclawsrv \u4f5c\u670d\u52a1\u8282\u70b9',
+      nodeSrvService: '\u670d\u52a1\u8282\u70b9',
       nodeSrvServiceText: '\u628a\u8fd9\u53f0\u673a\u5668\u7684 maclawsrv \u7528\u4f5c\u670d\u52a1\u8282\u70b9',
-      nodeSrvServiceHint: '\u5f00\u542f\u540e\uff0c\u8fd9\u4e2a\u8d26\u53f7\u65b0\u5efa\u7684 Bot \u8dd1\u5728\u8fd9\u53f0\u673a\u5668\u7684 maclawsrv \u4e0a\uff0c\u80fd\u76f4\u63a5\u8fde\u5185\u7f51\u6a21\u578b\uff1b\u5df2\u7ecf\u5efa\u597d\u7684 Bot \u4e0d\u53d7\u5f71\u54cd\u3002',
-      nodeSrvServiceOff: '\u5173\u95ed\u540e\uff0c\u8fd9\u4e2a\u8d26\u53f7\u65b0\u5efa\u7684 Bot \u8dd1\u5728\u4e91\u7aef srv \u4e0a\u3002',
+      nodeSrvServiceHint: '\u5f00\u542f\u540e\uff0c\u8fd9\u53f0\u673a\u5668\u7684 maclawsrv \u4f5c\u670d\u52a1\u8282\u70b9\uff1a\u65b0\u5efa\u7684 Bot \u76f4\u63a5\u8dd1\u5728\u5b83\u4e0a\u9762\uff0c\u80fd\u8fde\u5185\u7f51\u6a21\u578b\uff1b\u5df2\u7ecf\u5efa\u597d\u7684 Bot \u4e0d\u53d7\u5f71\u54cd\u3002',
+      nodeSrvServiceOff: '\u5173\u95ed\u540e\uff0c\u8fd9\u53f0\u673a\u5668\u7684 maclawsrv \u4e0d\u518d\u63a5\u65b0 Bot\uff1b\u5df2\u7ecf\u5efa\u597d\u7684 Bot \u4ecd\u5728\u8fd9\u91cc\u8dd1\u3002',
       nodeSrvServiceTag: '\u670d\u52a1\u8282\u70b9',
       nodeSrvSecret: 'srv \u7ba1\u7406\u5bc6\u94a5',
       nodeSrvSecretHint: '\u8282\u70b9\u4e0a /etc/maclaw/maclawsrv.env \u91cc\u7684 MACLAW_ADMIN_SECRET\uff1bHub \u5df2\u7ecf\u6709\u8bb0\u5f55\u65f6\u53ef\u4ee5\u7559\u7a7a\u3002',
@@ -183,7 +183,7 @@
       nodeSrvNoSrv: '\u8fd9\u4e2a\u8282\u70b9\u6ca1\u6709 maclawsrv\uff0c\u4e0d\u80fd\u4f5c\u670d\u52a1\u8282\u70b9\u3002',
       nodeSrvNeedOwner: '\u5148\u9009\u4f7f\u7528\u8303\u56f4\uff08\u8d26\u53f7\uff09\uff0c\u518d\u5f00\u542f\u3002',
       nodeSrvBound: '\u5df2\u7ed1\u5b9a\u8d26\u53f7',
-      nodeSrvStopped: '\u8fd9\u4e2a\u8282\u70b9\u7684 maclawsrv \u4e0d\u518d\u4f5c\u4e3a\u670d\u52a1\u8282\u70b9\uff1a\u8fd9\u4e2a\u8d26\u53f7\u4e4b\u540e\u65b0\u5efa\u7684 Bot \u4f1a\u8dd1\u5728\u4e91\u7aef srv\uff1b\u5df2\u7ecf\u5efa\u5728\u8fd9\u53f0\u673a\u5668\u4e0a\u7684 Bot \u4ecd\u5728\u8282\u70b9 srv \u4e0a\u8fd0\u884c\u3002'
+      nodeSrvStopped: '\u8fd9\u4e2a\u8282\u70b9\u7684 maclawsrv \u4e0d\u518d\u4f5c\u4e3a\u670d\u52a1\u8282\u70b9\uff1a\u4e4b\u540e\u65b0\u5efa\u7684 Bot \u4f1a\u8dd1\u5728\u4e91\u7aef srv\uff1b\u5df2\u7ecf\u5efa\u5728\u8fd9\u53f0\u673a\u5668\u4e0a\u7684 Bot \u4ecd\u5728\u8282\u70b9 srv \u4e0a\u8fd0\u884c\u3002'
     },
     en: {
       servers: 'Docker services',
@@ -334,8 +334,8 @@
       nodeIsolationUnknown: 'Not reported',
       nodeSrvService: 'Service node',
       nodeSrvServiceText: 'Use this node\'s MacLawSrv as the service node',
-      nodeSrvServiceHint: 'When on, new bots of this account run on this machine\'s MacLawSrv and reach the intranet models directly. Bots that already exist keep their server.',
-      nodeSrvServiceOff: 'When off, new bots of this account run on the cloud srv.',
+      nodeSrvServiceHint: 'When on, this machine\'s MacLawSrv takes the new bots: they run on it and reach the intranet models directly. Bots that already exist keep their server.',
+      nodeSrvServiceOff: 'When off, this machine\'s MacLawSrv takes no new bot. The bots that already run there keep running there.',
       nodeSrvServiceTag: 'service node',
       nodeSrvSecret: 'srv admin secret',
       nodeSrvSecretHint: 'The MACLAW_ADMIN_SECRET in /etc/maclaw/maclawsrv.env on the node. Leave it empty when the Hub already has one.',
@@ -343,7 +343,7 @@
       nodeSrvNoSrv: 'This node has no MacLawSrv, so it cannot be a service node.',
       nodeSrvNeedOwner: 'Pick the account that may use it first.',
       nodeSrvBound: 'Bound accounts',
-      nodeSrvStopped: 'This node\'s MacLawSrv is no longer the service node: new bots of this account run on the cloud srv, while the bots that already run on that machine stay there.'
+      nodeSrvStopped: 'This node\'s MacLawSrv is no longer the service node: new bots run on the cloud srv, while the bots that already run on that machine stay there.'
     }
   };
 
@@ -937,8 +937,8 @@
       + '<div style="display:grid;gap:12px">'
       + '<div class="bot-field"><label id="desktopNodeEditNameLabel" for="desktopNodeEditName"></label><input id="desktopNodeEditName" maxlength="80" autocomplete="off"></div>'
       + '<div class="bot-field"><label id="desktopNodeEditOwnerLabel" for="desktopNodeEditOwner"></label><select id="desktopNodeEditOwner"></select></div>'
-      // Whether this node's maclawsrv serves the node's own account: the
-      // new bots of that account then run on that srv instead of the cloud
+      // Whether this node's maclawsrv is the service node: the accounts
+      // bound to it run their new bots on that srv instead of the cloud
       // one, so they reach the intranet models directly.
       + '<div class="bot-field"><label id="desktopNodeEditSrvLabel"></label>'
       + '<label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="desktopNodeEditSrv"><span id="desktopNodeEditSrvText"></span></label>'

@@ -891,8 +891,9 @@ func TestNodeSettingsFailureRollsBackDirectBase(t *testing.T) {
 
 // nodeSrvRecord is the part of the bot settings the srv decision writes.
 type nodeSrvRecord struct {
-	OwnerNode map[string]string `json:"owner_node"`
-	NodeLinks []struct {
+	OwnerNode      map[string]string `json:"owner_node"`
+	OwnerCloudNode map[string]string `json:"owner_cloud_node"`
+	NodeLinks      []struct {
 		NodeID      string `json:"node_id"`
 		BaseURL     string `json:"base_url"`
 		AdminSecret string `json:"admin_secret"`
@@ -1012,6 +1013,114 @@ func TestNodeSettingsStopsTheNodeSrvAsTheServiceNode(t *testing.T) {
 	}
 	if len(record.NodeLinks) != 1 {
 		t.Fatalf("the srv connection was dropped: %+v", record.NodeLinks)
+	}
+}
+
+// TestNodeSettingsStopsTheNodeSrvWithoutTouchingTheCloudPick pins that the
+// admin switch governs the bot pins only: where an account sends its cloud
+// tasks is its own choice, and the switch does not move it.
+func TestNodeSettingsStopsTheNodeSrvWithoutTouchingTheCloudPick(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+	mem := &botSettingsMem{}
+	bots := botmgmt.NewService(mem)
+	ctx := context.Background()
+	nodeID := enrollAdminNode(t, reg, pool, bots, "srv-secret", true)
+	post := func(body string) *httptest.ResponseRecorder {
+		out := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/bots/nodes/"+nodeID+"/settings", strings.NewReader(body))
+		req.SetPathValue("id", nodeID)
+		PostEdgeNodeSettingsAdminHandler(reg, pool, bots).ServeHTTP(out, req)
+		return out
+	}
+	if out := post(`{"name":"lab","owner_user_id":"alice","use_srv":true}`); out.Code != http.StatusOK {
+		t.Fatalf("enable %d %s", out.Code, out.Body.String())
+	}
+	// The account sends its cloud tasks to that node srv as well.
+	if err := bots.PinOwnerCloudNode(ctx, store.DefaultTenantID, "alice", nodeID); err != nil {
+		t.Fatal(err)
+	}
+	if out := post(`{"name":"lab","owner_user_id":"alice","use_srv":false}`); out.Code != http.StatusOK {
+		t.Fatalf("disable %d %s", out.Code, out.Body.String())
+	}
+	record := readNodeSrvRecord(t, mem)
+	if _, ok := record.OwnerNode["alice"]; ok {
+		t.Fatalf("the bot pin survived the switch: %+v", record.OwnerNode)
+	}
+	if record.OwnerCloudNode["alice"] != nodeID {
+		t.Fatalf("the account lost its own cloud pick: %+v", record.OwnerCloudNode)
+	}
+}
+
+// TestNodeListReportsASharedNodeSrvInUse pins that the srv of a node that
+// serves an account reads as in use, so the admin can turn it off again.
+func TestNodeListReportsASharedNodeSrvInUse(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+	mem := &botSettingsMem{}
+	bots := botmgmt.NewService(mem)
+	ctx := context.Background()
+	nodeID := enrollAdminNode(t, reg, pool, bots, "srv-secret", true)
+	if err := bots.AttachNodeSrv(ctx, store.DefaultTenantID, nodeID, "http://srv."+nodeID+".node.invalid", "srv-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := bots.PinOwnerNode(ctx, store.DefaultTenantID, "alice", nodeID); err != nil {
+		t.Fatal(err)
+	}
+	listRec := httptest.NewRecorder()
+	listReq := httptest.NewRequest(http.MethodGet, "/api/admin/bots/nodes", nil)
+	GetEdgeNodesAdminHandler(reg, nil, bots).ServeHTTP(listRec, listReq)
+	body := listRec.Body.String()
+	if !strings.Contains(body, `"srv_active":true`) || !strings.Contains(body, `"srv_pinned_users":["alice"]`) {
+		t.Fatalf("the node list does not report the srv in use: %s", body)
+	}
+	// The admin can take that account off the node srv.
+	out := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/bots/nodes/"+nodeID+"/settings", strings.NewReader(`{"name":"lab","owner_user_id":"","use_srv":false}`))
+	req.SetPathValue("id", nodeID)
+	PostEdgeNodeSettingsAdminHandler(reg, pool, bots).ServeHTTP(out, req)
+	if out.Code != http.StatusOK {
+		t.Fatalf("disable %d %s", out.Code, out.Body.String())
+	}
+	if record := readNodeSrvRecord(t, mem); len(record.OwnerNode) != 0 {
+		t.Fatalf("the account kept a bot pin on the node srv: %+v", record.OwnerNode)
+	}
+}
+
+// TestNodeSettingsReportsAFailedSrvRelease pins that a release that did not
+// store is reported: the admin must not read "done" and believe the node srv
+// stopped serving.
+func TestNodeSettingsReportsAFailedSrvRelease(t *testing.T) {
+	t.Setenv("HUB_EDGE_NODES", "on")
+	settings := &edgeMemSettings{}
+	reg := edgenode.NewRegistry(settings)
+	pool := desktoppool.New(settings, nil)
+	storeMem := &gateBotSettings{}
+	bots := botmgmt.NewService(storeMem)
+	nodeID := enrollAdminNode(t, reg, pool, bots, "srv-secret", true)
+	if out := (func() *httptest.ResponseRecorder {
+		out := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/admin/bots/nodes/"+nodeID+"/settings", strings.NewReader(`{"name":"lab","owner_user_id":"alice","use_srv":true}`))
+		req.SetPathValue("id", nodeID)
+		PostEdgeNodeSettingsAdminHandler(reg, pool, bots).ServeHTTP(out, req)
+		return out
+	})(); out.Code != http.StatusOK {
+		t.Fatalf("enable %d %s", out.Code, out.Body.String())
+	}
+	storeMem.fail = true
+	out := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/bots/nodes/"+nodeID+"/settings", strings.NewReader(`{"name":"lab","owner_user_id":"alice","use_srv":false}`))
+	req.SetPathValue("id", nodeID)
+	PostEdgeNodeSettingsAdminHandler(reg, pool, bots).ServeHTTP(out, req)
+	if out.Code != http.StatusBadGateway || !strings.Contains(out.Body.String(), "NODE_SRV") {
+		t.Fatalf("status %d body %s", out.Code, out.Body.String())
+	}
+	if strings.Contains(out.Body.String(), "NODE_SRV_STOPPED") {
+		t.Fatalf("the failed release answered as done: %s", out.Body.String())
 	}
 }
 

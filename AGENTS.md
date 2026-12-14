@@ -9715,14 +9715,19 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `NODE_SRV_SECRET`，去节点 `/etc/maclaw/maclawsrv.env` 取
   `MACLAW_ADMIN_SECRET`）；④ 记下 srv 连接（`AttachNodeSrv`）并把该账号 pin 到
   这台节点（`PinOwnerNode`，`:358`）→ **这个账号新建的 bot 就跑在这台机器的 srv
-  上**，内网模型直连。**关**（`stopSrv`，`:373`）：解除所有指向该节点的账号 pin
-  （`UnpinNodeExcept(nodeID, "")`），**srv 连接不删**，所以已经建在这台机器上的
-  bot 仍在节点 srv 上跑（响应带 `srv_warning_code=NODE_SRV_STOPPED`，`:404`）。
+  上**，内网模型直连。**关**（`stopSrv`，`:373`）：解除所有指向该节点的**账号 pin**
+  （`UnpinOwnerNode`，`hub/internal/botmgmt/node_srv_state.go:28`），
+  **srv 连接不删**，所以已经建在这台机器上的 bot 仍在节点 srv 上跑（响应带
+  `srv_warning_code=NODE_SRV_STOPPED`，`:415`）；**解绑写不进去时答 502**
+  （`NODE_SRV`），不假装已经停掉。**账号的云端 agent 选点不动**：
+  `OwnerCloudNode` 是用户自己挑的（`PUT /api/v1/bots/desktop-node/cloud`，
+  `hub/internal/httpapi/cloud_agent_handlers.go:433`），管理台开关不替用户改。
   节点列表会报 `srv_linked` / `srv_admin_ready` / `srv_active` /
   `srv_pinned_users`（`botmgmt.Service.NodeSrvStates`，
-  `hub/internal/botmgmt/node_srv_state.go:29`；`srv_active` = 该节点的账号在 pin
-  名单里，同文件 `:71`）。前端开关在 `hub/web/admin/desktop-tab.js:943`（弹窗），
-  `:1228`（保存时**只在开关与 Hub 现状不同**才发 `use_srv`，所以改名不会顺手改掉
+  `hub/internal/botmgmt/node_srv_state.go:55`；**`srv_active` = 这台机器的 srv
+  现在有账号在用**（有 pin 就是有），共享节点被分配过账号时它也是开着的，
+  这样管理员才关得掉）。前端开关在 `hub/web/admin/desktop-tab.js:943`（弹窗），
+  `:1230`（保存时**只在开关与 Hub 现状不同**才发 `use_srv`，所以改名不会顺手改掉
   bot 落在哪台 srv）。**这个开关只决定「新建 bot 落在哪台 srv」，已经建好的 bot
   迁不走**（`Bot.NodeID` 只在建 bot 时写入）；纯 srv 节点（没有 desktopd）上要画面的
   bot 会按 `LanDesktopAvailable`（`hub/internal/httpapi/router.go:597`，要求既有

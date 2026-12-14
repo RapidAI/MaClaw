@@ -56,7 +56,7 @@ type adminEdgeNode struct {
 	// SrvAdminReady means the admin secret of that srv is on file, so Hub
 	// can sign in to it.
 	SrvAdminReady bool `json:"srv_admin_ready"`
-	// SrvActive means the node's own account runs its bots on that srv.
+	// SrvActive means the srv is in use: an account runs its bots on it.
 	SrvActive bool `json:"srv_active"`
 	// SrvPinnedUsers are the accounts whose new bots land on that srv.
 	SrvPinnedUsers []string `json:"srv_pinned_users"`
@@ -98,7 +98,7 @@ func GetEdgeNodesAdminHandler(reg *edgenode.Registry, broker *edgenode.Broker, b
 				Node:           node,
 				SrvLinked:      state.Linked,
 				SrvAdminReady:  state.AdminReady,
-				SrvActive:      botmgmt.NodeSrvServesOwner(node, pinned),
+				SrvActive:      len(pinned) > 0,
 				SrvPinnedUsers: pinned,
 			})
 		}
@@ -280,7 +280,7 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 		}
 		if wantSrv {
 			if !node.HasSrv {
-				writeError(w, http.StatusBadRequest, "NODE_SRV_MISSING", "这个节点没有 maclawsrv：先在节点上装好并重启 botnode，再把它设为服务节点。")
+				writeError(w, http.StatusBadRequest, "NODE_SRV_MISSING", "\u8fd9\u4e2a\u8282\u70b9\u767b\u8bb0\u65f6\u6ca1\u6709 maclawsrv\uff1a\u5148\u5728\u8282\u70b9\u4e0a\u88c5\u597d\uff0c\u518d\u7528\u7ba1\u7406\u53f0\u7684\u300c\u8f6e\u6362\u5bc6\u94a5\u300d\u53d1\u65b0\u7801\u8ba9\u8282\u70b9\u91cd\u65b0\u767b\u8bb0\u4e00\u6b21\u3002")
 				return
 			}
 			if in.OwnerUserID == "" {
@@ -373,8 +373,16 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 			case stopSrv:
 				// Nobody's new bot lands on this node's srv any more. The
 				// srv connection stays, so the bots that already run there
-				// keep working: a bot keeps the node it was created on.
-				_ = bots.UnpinNodeExcept(r.Context(), node.TenantID, node.ID, "")
+				// keep working: a bot keeps the node it was created on. The
+				// cloud-agent pins stay as they are: where an account sends
+				// its cloud tasks is its own choice.
+				if err := bots.UnpinOwnerNode(r.Context(), node.TenantID, node.ID); err != nil {
+					// The owner change above already happened and stays:
+					// it is its own decision. Say that the release failed,
+					// so the admin retries instead of trusting the answer.
+					writeError(w, http.StatusBadGateway, "NODE_SRV", "the node srv was not released")
+					return
+				}
 			case node.HasSrv && in.OwnerUserID != "" && in.OwnerUserID != prevOwner:
 				// Pin the new owner before dropping anyone else. A failed pin
 				// puts the previous owner back, so bots do not lose the node
@@ -405,7 +413,7 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 			// The srv connection stays, so this is not a failure: the bots
 			// that already run on that srv keep running there.
 			out["srv_warning_code"] = "NODE_SRV_STOPPED"
-			out["srv_warning"] = "这个节点的 maclawsrv 不再作为服务节点：这个账号之后新建的 Bot 会跑在云端 srv；已经建在这台机器上的 Bot 仍在节点 srv 上运行。"
+			out["srv_warning"] = "这个节点的 maclawsrv 不再作为服务节点：之后新建的 Bot 会跑在云端 srv；已经建在这台机器上的 Bot 仍在节点 srv 上运行。"
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

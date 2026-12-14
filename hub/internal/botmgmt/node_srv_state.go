@@ -4,8 +4,6 @@ import (
 	"context"
 	"sort"
 	"strings"
-
-	"github.com/RapidAI/CodeClaw/hub/internal/edgenode"
 )
 
 // NodeSrvState is what the admin panel shows about one node's srv: whether
@@ -21,6 +19,34 @@ type NodeSrvState struct {
 	AdminReady bool `json:"admin_ready"`
 	// PinnedUsers are the accounts whose new bots land on this node's srv.
 	PinnedUsers []string `json:"pinned_users"`
+}
+
+// UnpinOwnerNode drops every account pin that names this node srv, so no new
+// bot of those accounts runs on that srv any more. The cloud-agent pins stay:
+// where an account sends its cloud tasks is its own choice, and an admin
+// switch must not move it.
+func (s *Service) UnpinOwnerNode(ctx context.Context, tenantID, nodeID string) error {
+	nodeID = strings.TrimSpace(nodeID)
+	if s == nil || nodeID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, err := s.load(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	changed := false
+	for user, id := range rec.OwnerNode {
+		if id == nodeID {
+			delete(rec.OwnerNode, user)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.save(ctx, tenantID, rec)
 }
 
 // NodeSrvStates reports the srv state of every node of this tenant that has
@@ -63,20 +89,4 @@ func (s *Service) NodeSrvStates(ctx context.Context, tenantID string) (map[strin
 		out[nodeID] = state
 	}
 	return out, nil
-}
-
-// NodeSrvServesOwner reports whether the node's own account runs its bots on
-// that node's srv. The account is the node's owner: a shared node has none,
-// and its pinned accounts are listed instead.
-func NodeSrvServesOwner(node edgenode.Node, pinned []string) bool {
-	owner := strings.TrimSpace(node.OwnerUserID)
-	if owner == "" {
-		return false
-	}
-	for _, id := range pinned {
-		if strings.TrimSpace(id) == owner {
-			return true
-		}
-	}
-	return false
 }
