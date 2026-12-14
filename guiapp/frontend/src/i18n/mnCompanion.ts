@@ -783,6 +783,10 @@ const ROWS: readonly Row[] = [
     ["内容过长", "Too long", "Хэт урт"],
     ["说得太快了", "Too fast", "Хэт хурдан"],
     ["请填写内容", "Write something", "Юмаа бичнэ үү"],
+    ["排队中", "Queued", "Зэрэглэгдсэн"],
+    ["排队", "Queue", "Зэрэглэх"],
+    ["任务运行中，输入后回车将排队", "Task running — press Enter to queue", "Ажиллаж байна — бичээд Enter дарж зэрэглэнэ"],
+    ["删除排队内容", "Remove queued message", "Зэрэглэсэн текстийг хасах"],
 ];
 
 const byZh = new Map<string, { en: string; mn: string }>();
