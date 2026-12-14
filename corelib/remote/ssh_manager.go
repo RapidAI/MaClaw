@@ -12,11 +12,6 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// SSHWaitTimeoutShellBusyNotice is appended when a wait times out and the
-// shell prompt does not return after Ctrl+C. Callers must not send another
-// command into that session.
-const SSHWaitTimeoutShellBusyNotice = "[maclaw] 命令执行超时，中断后 shell 仍未返回"
-
 // sshPreviewMaxLines is the in-memory ring size for PTY preview text.
 // Older lines are dropped from the front; absolute line indices stay stable via droppedLines.
 //
@@ -859,9 +854,9 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 		recovered := s.PTY() != nil && s.promptAppearedAfter(mark, pendingBefore)
 		notice := SSHWaitTimeoutShellBusyNotice
 		if recovered && len(lines) == 0 {
-			notice = "[maclaw] 命令执行超时（无输出），已发送 Ctrl+C 中断"
+			notice = SSHWaitTimeoutInterruptedNoOutputNotice
 		} else if recovered {
-			notice = "[maclaw] 命令执行超时，已发送 Ctrl+C 中断"
+			notice = SSHWaitTimeoutInterruptedNotice
 		}
 		return append(lines, notice), status
 	}
