@@ -1391,48 +1391,8 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                     </div>
                                 )}
 
-                                {/* User-Agent selection. Qoder's chat API carries the device
-                                    token and normalizeQoderProvider always resets agent_type,
-                                    so a selector here would only pick a value that silently
-                                    never persists. Kimi Code's gateway only admits approved
-                                    coding-agent identities and the backend pins the official
-                                    Kimi CLI identity. MiniMax Code clears agent_type the same way. */}
-                                {!dlgProvider.import_source && !isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && !isMiniMaxCodeProvider(dlgProvider.name) && !isCursorProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
-                                    <label style={labelStyle}>User-Agent</label>
-                                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-                                        {KNOWN_USER_AGENTS.map(ua => (
-                                            <button key={ua} onClick={() => customUserAgent.selectPreset(ua, value => dlgUpdateField("agent_type", value))}
-                                                className={"llm-config-option-btn" + (customUserAgent.presetActive(ua) ? " is-active" : "")}>
-                                                {ua}
-                                            </button>
-                                        ))}
-                                        <button
-                                            onClick={() => customUserAgent.selectCustom(value => dlgUpdateField("agent_type", value))}
-                                            className={"llm-config-option-btn" + (customUserAgent.isCustom ? " is-active" : "")}>
-                                            {t("Custom", "\u81ea\u5b9a\u4e49", "\u81ea\u8a02")}
-                                        </button>
-                                        {customUserAgent.isCustom && (
-                                            <input style={{ ...inputStyle, flex: 1, minWidth: 120, margin: 0 }}
-                                                value={customUserAgent.inputValue}
-                                                onChange={e => customUserAgent.onInputChange(e.target.value, value => dlgUpdateField("agent_type", value))}
-                                                onBlur={e => customUserAgent.onInputBlur(e.target.value, value => dlgUpdateField("agent_type", value))}
-                                                placeholder={t("Custom User-Agent", "\u81ea\u5b9a\u4e49 User-Agent", "\u81ea\u8a02 User-Agent")}
-                                                autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" />
-                                        )}
-                                    </div>
-                                    <p style={{ fontSize: "0.68rem", color: colors.textMuted, margin: "4px 0 0 0", lineHeight: 1.4 }}>
-                                        {!customUserAgent.editing && customUserAgent.currentAgent === "claude code 2.0"
-                                            ? t("For providers requiring Claude Coding Plan identity (e.g. Kimi, Zhipu Coding)", "\u9002\u7528\u4e8e\u9700\u8981 Claude Coding Plan \u8eab\u4efd\u7684\u670d\u52a1\u5546\uff08\u5982 Kimi\u3001\u667a\u8c31\u7f16\u7a0b\uff09")
-                                            : !customUserAgent.editing && customUserAgent.currentAgent === "Kilo Code"
-                                                ? t("For providers requiring Kilo Code client identity.", "\u9002\u7528\u4e8e\u9700\u8981 Kilo Code \u5ba2\u6237\u7aef\u8eab\u4efd\u7684\u670d\u52a1\u5546\u3002", "\u9069\u7528\u65bc\u9700\u8981 Kilo Code \u5ba2\u6236\u7aef\u8eab\u5206\u7684\u670d\u52d9\u5546\u3002")
-                                            : customUserAgent.isCustom
-                                                ? t("Uses the custom client identity you enter.", "\u4f7f\u7528\u4f60\u8f93\u5165\u7684\u81ea\u5b9a\u4e49\u5ba2\u6237\u7aef\u8eab\u4efd\u3002", "\u4f7f\u7528\u4f60\u8f38\u5165\u7684\u81ea\u5b9a\u4e49\u5ba2\u6237\u7aef\u8eab\u5206\u3002")
-                                                : t("Most providers use OpenClaw identity (e.g. Zhipu Lobster)", "\u5927\u591a\u6570\u670d\u52a1\u5546\u4f7f\u7528 OpenClaw \u8eab\u4efd\uff08\u5982\u667a\u8c31\u9f99\u867e\uff09")}
-                                    </p>
-                                </div>}
-
                                 {!dlgProvider.import_source && dlgProvider.is_custom && (
-                                    <div style={{ marginBottom: 12 }}>
+                                    <div style={{ marginBottom: 10 }}>
                                         <label style={labelStyle}>{t("Provider Name", "服务商名称")}</label>
                                         <input style={inputStyle} value={dlgProvider.name}
                                             onChange={e => dlgUpdateField("name", e.target.value)}
@@ -1441,7 +1401,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                     </div>
                                 )}
 
-                                {!dlgProvider.import_source && <div style={{ marginBottom: 12 }}>
+                                {!dlgProvider.import_source && <div style={{ marginBottom: 10 }}>
                                     <label style={labelStyle}>
                                         {t("API URL", "API 地址 (URL)")}
                                         {!dlgProvider.is_custom && (
@@ -1626,7 +1586,8 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             <path d="M4.5 2.5l4 3.5-4 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                                         </svg>
                                     </button>
-                                    {dlgAdvancedOpen && <LLMConfigProviderLimitsFields
+                                    {dlgAdvancedOpen && <>
+                                    <LLMConfigProviderLimitsFields
                                         provider={dlgProvider}
                                         t={t}
                                         onUpdateField={dlgUpdateField}
@@ -1636,7 +1597,48 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             setDlgDirty(true);
                                             setDlgTestResult(null);
                                         }}
-                                    />}
+                                    />
+                                    {/* User-Agent identity: an advanced, rarely-touched setting.
+                                        Qoder's chat API carries the device token and
+                                        normalizeQoderProvider always resets agent_type, so a
+                                        selector here would only pick a value that silently never
+                                        persists. Kimi Code's gateway only admits approved
+                                        coding-agent identities and the backend pins the official
+                                        Kimi CLI identity. MiniMax Code clears agent_type the same way. */}
+                                    {!isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && !isMiniMaxCodeProvider(dlgProvider.name) && !isCursorProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
+                                        <label style={labelStyle}>User-Agent</label>
+                                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                                            {KNOWN_USER_AGENTS.map(ua => (
+                                                <button key={ua} onClick={() => customUserAgent.selectPreset(ua, value => dlgUpdateField("agent_type", value))}
+                                                    className={"llm-config-option-btn" + (customUserAgent.presetActive(ua) ? " is-active" : "")}>
+                                                    {ua}
+                                                </button>
+                                            ))}
+                                            <button
+                                                onClick={() => customUserAgent.selectCustom(value => dlgUpdateField("agent_type", value))}
+                                                className={"llm-config-option-btn" + (customUserAgent.isCustom ? " is-active" : "")}>
+                                                {t("Custom", "\u81ea\u5b9a\u4e49", "\u81ea\u8a02")}
+                                            </button>
+                                            {customUserAgent.isCustom && (
+                                                <input style={{ ...inputStyle, flex: 1, minWidth: 120, margin: 0 }}
+                                                    value={customUserAgent.inputValue}
+                                                    onChange={e => customUserAgent.onInputChange(e.target.value, value => dlgUpdateField("agent_type", value))}
+                                                    onBlur={e => customUserAgent.onInputBlur(e.target.value, value => dlgUpdateField("agent_type", value))}
+                                                    placeholder={t("Custom User-Agent", "\u81ea\u5b9a\u4e49 User-Agent", "\u81ea\u8a02 User-Agent")}
+                                                    autoCapitalize="off" autoCorrect="off" spellCheck={false} autoComplete="off" />
+                                            )}
+                                        </div>
+                                        <p style={{ fontSize: "0.68rem", color: colors.textMuted, margin: "4px 0 0 0", lineHeight: 1.4 }}>
+                                            {!customUserAgent.editing && customUserAgent.currentAgent === "claude code 2.0"
+                                                ? t("For providers requiring Claude Coding Plan identity (e.g. Kimi, Zhipu Coding)", "\u9002\u7528\u4e8e\u9700\u8981 Claude Coding Plan \u8eab\u4efd\u7684\u670d\u52a1\u5546\uff08\u5982 Kimi\u3001\u667a\u8c31\u7f16\u7a0b\uff09")
+                                                : !customUserAgent.editing && customUserAgent.currentAgent === "Kilo Code"
+                                                    ? t("For providers requiring Kilo Code client identity.", "\u9002\u7528\u4e8e\u9700\u8981 Kilo Code \u5ba2\u6237\u7aef\u8eab\u4efd\u7684\u670d\u52a1\u5546\u3002", "\u9069\u7528\u65bc\u9700\u8981 Kilo Code \u5ba2\u6237\u7aef\u8eab\u4efd\u7684\u670d\u52d9\u5546\u3002")
+                                                : customUserAgent.isCustom
+                                                    ? t("Uses the custom client identity you enter.", "\u4f7f\u7528\u4f60\u8f93\u5165\u7684\u81ea\u5b9a\u4e49\u5ba2\u6237\u7aef\u8eab\u4efd\u3002", "\u4f7f\u7528\u4f60\u8f38\u5165\u7684\u81ea\u5b9a\u4e49\u5ba2\u6237\u7aef\u8eab\u4efd\u3002")
+                                                    : t("Most providers use OpenClaw identity (e.g. Zhipu Lobster)", "\u5927\u591a\u6570\u670d\u52a1\u5546\u4f7f\u7528 OpenClaw \u8eab\u4efd\uff08\u5982\u667a\u8c31\u9f99\u867e\uff09")}
+                                        </p>
+                                    </div>}
+                                    </>}
                                 </div>
                                 )}
                             </div>
