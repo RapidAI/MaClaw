@@ -47,6 +47,34 @@ func TestToolAskUserOptionsDefaultToChoice(t *testing.T) {
 	}
 }
 
+// A handoff ask says its answer set is known: the person did the step on
+// the computer, or the step is not theirs to do. The bit rides the stable
+// marker, because the host that writes the marker (the desktop runtime) and
+// the surface that renders the buttons are different processes.
+func TestAskUserMarkerCarriesTheHandoffAnswersBit(t *testing.T) {
+	raw := AskUserResultMarker(&AskUserRequest{
+		Question:       "这一步需要你在当前桌面的浏览器里完成登录或验证。",
+		InputType:      "text",
+		Takeover:       true,
+		HandoffAnswers: true,
+	})
+	parsed, ok := ParseAskUserResult(raw)
+	if !ok {
+		t.Fatalf("marker did not parse: %q", raw)
+	}
+	if !parsed.HandoffAnswers {
+		t.Fatalf("marker lost the handoff bit: %q", raw)
+	}
+	if !parsed.Takeover {
+		t.Fatalf("marker lost the takeover bit: %q", raw)
+	}
+	// An ordinary ask carries neither bit.
+	plain, ok := ParseAskUserResult(AskUserResultMarker(&AskUserRequest{Question: "现在发布，还是先存草稿？", InputType: "text"}))
+	if !ok || plain.HandoffAnswers || plain.Takeover {
+		t.Fatalf("an ordinary ask claims to be a handoff: %#v", plain)
+	}
+}
+
 func TestFormatAskUserSelectedReplyJoins(t *testing.T) {
 	got := FormatAskUserSelectedReply([]string{"继续用 InferX", " 换成本地路径 ", ""})
 	if got != "继续用 InferX；换成本地路径" {

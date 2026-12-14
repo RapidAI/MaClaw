@@ -62,6 +62,123 @@ func TestCommitmentProjectionCarriesThePendingAsk(t *testing.T) {
 	}
 }
 
+// A handoff ask has exactly two real answers: the person did the step on
+// the computer, or the step is not theirs to do. The chat keeps such an ask
+// free text (the phone renders it as a takeover card), so the task list is
+// where the choices belong — otherwise the person gets an empty text box
+// for a question that only has two answers.
+func TestCommitmentProjectionGivesAHandoffAskItsChoices(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	question := "这一步需要你在当前桌面的浏览器里完成登录或验证。登录状态会留在这个浏览器里，完成后这个 MBot 会接着操作。"
+	sess.Metadata = map[string]string{
+		sessionMetaPendingAskUser:               "true",
+		sessionMetaPendingAskUserQuestion:       question,
+		sessionMetaPendingAskUserInputType:      "text",
+		sessionMetaPendingAskUserHandoffAnswers: "1",
+	}
+	if err := store.SaveSession(*sess); err != nil {
+		t.Fatal(err)
+	}
+
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-handoff-ask",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "在示例网站登录",
+		Request:   "在示例网站登录后把报表下载下来",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := svc.ListCommitmentProjectionsForPrincipal(ctx, p, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *CommitmentProjection
+	for i := range items {
+		if items[i].ID == c.ID {
+			got = &items[i]
+			break
+		}
+	}
+	if got == nil || got.PendingAsk == nil {
+		t.Fatalf("the duty carries no question: %#v", items)
+	}
+	if got.PendingAsk.Question != question {
+		t.Fatalf("question = %q", got.PendingAsk.Question)
+	}
+	if !got.PendingAsk.HandoffAnswers {
+		t.Fatal("the handoff bit did not reach the projection")
+	}
+	if len(got.PendingAsk.Options) != 2 {
+		t.Fatalf("the handoff ask carries no choices: %#v", got.PendingAsk.Options)
+	}
+	if got.PendingAsk.Options[0] != "我已完成这一步，请继续" || got.PendingAsk.Options[1] != "这一步我过不去，请帮我换个方式" {
+		t.Fatalf("options = %#v", got.PendingAsk.Options)
+	}
+	if got.PendingAsk.InputType != "choice" {
+		t.Fatalf("input_type = %q", got.PendingAsk.InputType)
+	}
+}
+
+// An ordinary question is not a handoff: it keeps the free-text answer, and
+// the task list must not invent choices for it.
+func TestCommitmentProjectionLeavesAnOrdinaryAskFree(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	sess.Metadata = map[string]string{
+		sessionMetaPendingAskUser:         "true",
+		sessionMetaPendingAskUserQuestion: "现在发布，还是先存草稿？",
+	}
+	if err := store.SaveSession(*sess); err != nil {
+		t.Fatal(err)
+	}
+
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-plain-ask",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "发布周报",
+		Request:   "把周报发出去",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := svc.ListCommitmentProjectionsForPrincipal(ctx, p, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range items {
+		if items[i].ID != c.ID {
+			continue
+		}
+		if items[i].PendingAsk == nil {
+			t.Fatal("the duty carries no question")
+		}
+		if len(items[i].PendingAsk.Options) != 0 {
+			t.Fatalf("an ordinary ask grew choices: %#v", items[i].PendingAsk.Options)
+		}
+		if items[i].PendingAsk.HandoffAnswers {
+			t.Fatal("an ordinary ask claims to be a handoff")
+		}
+		return
+	}
+	t.Fatalf("the duty is missing from the projection: %#v", items)
+}
+
 // A duty that waits on something else is not a question. A timer wait must
 // not borrow the session question, or the task list offers buttons for a
 // wake-up nobody asked for.

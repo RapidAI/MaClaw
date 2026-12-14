@@ -1871,13 +1871,21 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	noteDesktopAttention(scope.TenantID, scope.UserID, scope.InstanceID, reason, scope.RunID)
 	noteDesktopResume(scope)
 	question := desktopLoginQuestion
+	// The payment step is not a chat answer: the money moves on the person's
+	// screen and the checkout gate owns that step, so it gets no invented
+	// buttons. A login or a verification has exactly two answers — the
+	// person did it, or the step is not theirs to do — and the task list
+	// offers those as buttons instead of an empty text box.
+	handoffAnswers := true
 	if reason == "payment_confirm" {
 		question = "这一步是支付。请先点「人类接管」，在当前桌面的浏览器里核对订单和金额并完成支付；支付后再点「交还给 MBot」，MBot 会接着核验结果。"
+		handoffAnswers = false
 	}
 	return agent.AskUserResultMarker(&agent.AskUserRequest{
-		Question:  question,
-		InputType: "text",
-		Takeover:  true,
+		Question:       question,
+		InputType:      "text",
+		Takeover:       true,
+		HandoffAnswers: handoffAnswers,
 	}), nil
 }
 

@@ -23,6 +23,13 @@ type AskUserRequest struct {
 	// step happens on the computer screen, not in this chat. The display
 	// hint then points at the takeover button instead of a typed reply.
 	Takeover bool `json:"takeover,omitempty"`
+	// HandoffAnswers marks a handoff ask whose answer set is known: the
+	// person did the step on the computer, or the step is not theirs to do.
+	// A surface that cannot act on the computer (the task list) offers those
+	// two as buttons, so the person clicks instead of typing into an empty
+	// box. A money step never carries it: the checkout gate owns that step
+	// and the payment is never a chat answer.
+	HandoffAnswers bool `json:"handoff_answers,omitempty"`
 }
 
 // ValidSecretName reports whether name may be shown to a model.

@@ -18,6 +18,12 @@ const (
 	sessionMetaPendingRouteClarificationJSON = "pending_route_candidates_json"
 )
 
+// sessionMetaPendingAskUserHandoffAnswers marks a pending handoff ask whose
+// answer set is known: the person did the step on the computer, or the step
+// is not theirs to do. The chat keeps such an ask free text (the phone renders
+// it as a takeover card), so the task list is where the choices belong.
+const sessionMetaPendingAskUserHandoffAnswers = "pending_ask_user_handoff_answers"
+
 func buildEffectiveUserContent(sess Session, raw string) (string, *agent.AskUserRequest, string) {
 	if sess.Metadata == nil || sess.Metadata[sessionMetaPendingAskUser] != "true" {
 		return raw, nil, raw
@@ -65,9 +71,10 @@ func pendingAskOfSession(sess Session) *SessionPendingAsk {
 		return nil
 	}
 	ask := &SessionPendingAsk{
-		Question:  strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]),
-		InputType: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType]),
-		Options:   parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions]),
+		Question:       strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserQuestion]),
+		InputType:      strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType]),
+		Options:        parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions]),
+		HandoffAnswers: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserHandoffAnswers]) == "1",
 	}
 	if ask.Question == "" && len(ask.Options) == 0 {
 		return nil
@@ -152,6 +159,7 @@ func clearPendingAskUserMetadata(metadata map[string]string) map[string]string {
 	delete(next, sessionMetaPendingAskUserContext)
 	delete(next, sessionMetaPendingAskUserInputType)
 	delete(next, sessionMetaPendingAskUserOptions)
+	delete(next, sessionMetaPendingAskUserHandoffAnswers)
 	delete(next, sessionMetaPendingRouteClarification)
 	delete(next, sessionMetaPendingRouteClarificationJSON)
 	return next
@@ -170,6 +178,9 @@ func setPendingAskUserMetadata(metadata map[string]string, values map[string]str
 	next[sessionMetaPendingAskUserInputType] = values[metaAskUserInputType]
 	if options := values[metaAskUserOptionsJSON]; strings.TrimSpace(options) != "" {
 		next[sessionMetaPendingAskUserOptions] = options
+	}
+	if strings.TrimSpace(values[metaAskUserHandoffAnswers]) == "1" {
+		next[sessionMetaPendingAskUserHandoffAnswers] = "1"
 	}
 	return next
 }

@@ -39,6 +39,34 @@ func TestAskUserAnswerStaysOnTheCurrentTask(t *testing.T) {
 	}
 }
 
+// The handoff bit has to survive on the session: it is what tells the
+// task list that a parked ask is a desktop handoff with two real answers
+// instead of an open question.
+func TestPendingAskUserMetaKeepsTheHandoffAnswersBit(t *testing.T) {
+	meta := setPendingAskUserMetadata(map[string]string{}, map[string]string{
+		metaAskUserQuestion:       "这一步需要你在当前桌面的浏览器里完成登录或验证。",
+		metaAskUserInputType:      "text",
+		metaAskUserHandoffAnswers: "1",
+	})
+	if meta[sessionMetaPendingAskUser] != "true" {
+		t.Fatalf("the pending ask was not recorded: %#v", meta)
+	}
+	if meta[sessionMetaPendingAskUserHandoffAnswers] != "1" {
+		t.Fatalf("the handoff bit did not survive: %#v", meta)
+	}
+	if cleared := clearPendingAskUserMetadata(meta); cleared[sessionMetaPendingAskUserHandoffAnswers] != "" {
+		t.Fatalf("the handoff bit outlived the ask: %#v", cleared)
+	}
+	// An ordinary ask carries no bit.
+	plain := setPendingAskUserMetadata(map[string]string{}, map[string]string{
+		metaAskUserQuestion:  "现在发布，还是先存草稿？",
+		metaAskUserInputType: "text",
+	})
+	if plain[sessionMetaPendingAskUserHandoffAnswers] != "" {
+		t.Fatalf("an ordinary ask claims to be a handoff: %#v", plain)
+	}
+}
+
 func TestResolveAskUserAnswerLettersAndMulti(t *testing.T) {
 	options := []string{"继续用 InferX", "换成本地路径", "先观察"}
 	if got := resolveAskUserAnswer("A", options); got != "继续用 InferX" {
