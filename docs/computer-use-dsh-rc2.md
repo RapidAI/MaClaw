@@ -64,9 +64,9 @@ wait ms=500
 - **只在最后截一次屏**：脚本期间本会话的 `SetRefreshSuppressed` 打开，
   `cuFinishAction` 只返回前缀。逐动作截屏会为每一行付一次截图 + OCR。开关在会话上，
   另一个标签页的 crop 照旧。
-- **失败写在明处**：先看处理器返回文本的前缀（`computer_x blocked/failed/:`），再看
-  会话审计里该动作的 `ActionRecord.OK`。文本优先，因为它带的是给人看的那句话。
-  默认遇错即停（`stop_on_error=false` 可以继续）。
+- **失败写在明处**：会话审计里该动作的 `ActionRecord.OK` 是权威；处理器没记录审计
+  的动作（wait）才看返回文本的前缀（`computer_x blocked/failed/:`）。默认遇错即停
+  （`stop_on_error=false` 可以继续）。
 - 上限：单次 24 个动作、8000 字符。
 
 ## 2. computer_windows：把窗口变成可指名的对象
@@ -128,7 +128,7 @@ DSH 对每个应用单独征得同意，与每轮的 tool-approval 预设无关�
 | `corelib/computeruse/policy.go` | 每应用同意闸门（`SetApprovedApps` / `AppApproved`） |
 | `corelib/accessibility/windows_list.go` | 顶层窗口枚举（Windows） |
 | `guiapp/tools_computer_script.go` | `computer_script` 工具与调度 |
-| `guiapp/tools_computer_windows.go` | `computer_windows` 工具 |
+| `guiapp/tools_computer_window_list.go` | `computer_windows` 工具 |
 | `guiapp/computer_use_focus_id.go` | `computer_focus id=` |
 | `guiapp/computer_use_lease.go` | 租约的门 |
 | `guiapp/computer_use_consent.go` | 同意名单同步 |

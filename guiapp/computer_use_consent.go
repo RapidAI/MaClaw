@@ -1,10 +1,6 @@
 package guiapp
 
-import (
-	"strings"
-
-	"github.com/RapidAI/CodeClaw/corelib/computeruse"
-)
+import "github.com/RapidAI/CodeClaw/corelib/computeruse"
 
 // computerUseConsentFn supplies the per-app consent list and whether it is
 // required. ok=false means the config could not be read: callers keep the
@@ -61,13 +57,4 @@ func syncComputerUseConsent(sess *computeruse.Session) {
 		return
 	}
 	sess.SetApprovedApps(apps, required)
-}
-
-// computerUseAppApproved reports whether an app key is approved for the
-// current session. The target-apps allowlist counts as an approval.
-func computerUseAppApproved(sess *computeruse.Session, key string) bool {
-	if sess == nil || sess.Policy() == nil {
-		return false
-	}
-	return sess.Policy().AppApproved(strings.ToLower(strings.TrimSpace(key)))
 }

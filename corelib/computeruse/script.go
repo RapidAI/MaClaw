@@ -2,6 +2,7 @@ package computeruse
 
 import (
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -169,11 +170,38 @@ func scriptArgOrder(verb string) []string {
 	case "wait":
 		return []string{"ms", "stable", "timeout_ms"}
 	case "focus":
-		return []string{"window"}
+		return []string{"id", "window"}
 	case "find":
 		return []string{"query", "window", "limit"}
 	}
 	return nil
+}
+
+// ScriptArgNames returns the argument names one verb accepts. The set is
+// closed too: a misspelled argument (scroll delta=3) must fail at mapping
+// time instead of quietly running that action with a default.
+func ScriptArgNames(verb string) []string {
+	return scriptArgOrder(verb)
+}
+
+// UnknownArgError returns an error naming the first argument the verb does
+// not accept, in sorted order for a stable message.
+func UnknownArgError(verb string, args map[string]string) error {
+	allowed := map[string]bool{}
+	for _, key := range ScriptArgNames(verb) {
+		allowed[key] = true
+	}
+	var unknown []string
+	for key := range args {
+		if !allowed[key] {
+			unknown = append(unknown, key)
+		}
+	}
+	if len(unknown) == 0 {
+		return nil
+	}
+	sort.Strings(unknown)
+	return fmt.Errorf("the %s action does not take %s=...", verb, unknown[0])
 }
 
 func scriptArgOrdered(verb, key string) bool {

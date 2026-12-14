@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/accessibility"
+	"github.com/RapidAI/CodeClaw/corelib/computeruse"
 )
 
 func TestComputerWindowsListsCandidates(t *testing.T) {
@@ -50,6 +51,41 @@ func TestComputerFocusStillNeedsATarget(t *testing.T) {
 	out := cuHandleFocus(map[string]interface{}{})
 	if !strings.Contains(out, "missing window") {
 		t.Fatalf("out = %q", out)
+	}
+}
+
+func TestWindowConsentStateHonorsBothGates(t *testing.T) {
+	sess := computeruse.NewSession(computeruse.DefaultConfig())
+	sess.SetApprovedApps(nil, true)
+	if got := cuWindowConsentState(sess, "Chrome - Google", []string{"chrome", "google"}); got != "needs approval" {
+		t.Fatalf("empty target allowlist must not read as allowed; got %q", got)
+	}
+	// Matching the target allowlist is not consent.
+	sess.SetTargetApps([]string{"Chrome"})
+	if got := cuWindowConsentState(sess, "Chrome - Google", []string{"chrome", "google"}); got != "needs approval" {
+		t.Fatalf("target allowlist must not stand in for approval; got %q", got)
+	}
+	sess.SetApprovedApps([]string{"chrome"}, true)
+	if got := cuWindowConsentState(sess, "Chrome - Google", []string{"chrome", "google"}); got != "approved" {
+		t.Fatalf("approved app = %q", got)
+	}
+	sess.SetApprovedApps([]string{"chrome"}, false)
+	sess.SetTargetApps([]string{"Notepad"})
+	if got := cuWindowConsentState(sess, "Chrome - Google", []string{"chrome", "google"}); got != "outside target apps" {
+		t.Fatalf("window outside the allowlist = %q", got)
+	}
+
+	open := computeruse.NewSession(computeruse.DefaultConfig())
+	if got := cuWindowConsentState(open, "Chrome - Google", []string{"chrome"}); got != "not restricted" {
+		t.Fatalf("default policy = %q", got)
+	}
+	open.SetTargetApps([]string{"Chrome"})
+	if got := cuWindowConsentState(open, "Chrome - Google", []string{"chrome"}); got != "allowed by target apps" {
+		t.Fatalf("allowlist-allowed window = %q", got)
+	}
+	open.SetApprovedApps([]string{"chrome"}, false)
+	if got := cuWindowConsentState(open, "Chrome - Google", []string{"chrome"}); got != "approved" {
+		t.Fatalf("approved window = %q", got)
 	}
 }
 
