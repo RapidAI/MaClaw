@@ -545,6 +545,36 @@
 
 **P2（退休事实 scope）：本轮评审在运行时故障中未拿到结论**，上一轮的结论与已落地的修复不变，本轮不对这块做新改动。
 
+### 9.9 验证记录（2026-12-14 第二轮）
+
+**窄集群**（本轮全部新用例在内）：
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/remote` 全包（含新增 `ssh_wait_notice_test.go`） | ✅ 通过 |
+| `corelib/agentservice -run TestHostSSH` | ✅ 通过 |
+| `guiapp` 结果分类窄集群 | ✅ 通过 |
+| `guiapp` 脱敏窄集群（含 3 条新增用例） | ✅ 通过 |
+
+**宽集群两树对照**：选择器 `TestSemantic|TestIMSemantic|TestDirectory|TestPetition|TestToolsSearch|TestRetired`，在本轮最终树与"回退本轮全部改动后的基线树"（HEAD 树）上各整簇跑一遍：
+
+| 树 | 失败数 |
+| --- | --- |
+| 基线树（本轮改动全部回退） | 26 |
+| 本轮最终树 | 27 |
+
+失败清单**逐项比对：26 项完全相同**（同一批既有整簇顺序依赖问题，与 §9.7 记录的一致），本轮树多出的唯一一项是 `TestSemanticMCPInventorySeparatesSuccessfulSlowFromFailedProbe`，其失败原因是：
+
+```
+TempDir RemoveAll cleanup: unlinkat ...\.maclaw\data: The directory is not empty.
+```
+
+**这是 Windows 文件锁导致的 TempDir 清理 flake，不是断言失败**——该用例自己的断言通过，挂在测试结束时的目录清理上。AGENTS.md 已登记该类 flake 在干净基线上可复现。本轮没有修好任何既有失败（"仅基线失败"清单为空），也没有引入断言层面的新失败。
+
+**推送**：远端 main 以**快进**方式更新，内容 = 并行会话推送后的 head `114ff428` + 本轮 17 个文件；17 个文件的 blob 摘要与本地提交逐一比对，**0 处差异**。
+
+**为什么不是一个"两个父"的合并提交**：曾构造带两个父的合并提交并推送，被 GitHub 的 pre-receive 钩子拒绝——并行会话的本地分支历史里有 123MB 与 105MB 的实验数据集（`experiments/intent_decision/data/utt_vecs.jsonl` / `utt_vecs_none.jsonl`），超过 GitHub 100MB 单文件上限。按"不改写历史、不强推"的约束，本轮保留内容交付的快进提交；本轮的 6 个工作提交在分支 `release-12944` 上（`511758b2..5e91ea2b`），随下一次分支合入进入 main 的历史。
+
 ## 附录 1：本次变更集（A2 评审输入）
 
 **规则与预算**（corelib）
