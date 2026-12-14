@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './UtilitiesPage.css';
 import { EventsOn, BrowserOpenURL, ClipboardSetText } from '../../../wailsjs/runtime';
-import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, InitBotNodeAdmin, ListBotNodes, ListHubDeploys, LoadConfig, RegisterBotNode } from '../../../wailsjs/go/main/App';
+import { ClearBotNodeResult, ClearHubDeployResult, DeployBotNode, DeployHub, InitBotNodeAdmin, ListBotNodes, ListHubDeploys, LoadConfig, ProbeBotNodeSrv, RegisterBotNode } from '../../../wailsjs/go/main/App';
 import { EVENT_EXPERTS_CHANGED, EVENT_SURVEY_UPDATED } from '../../constants/events';
 import { ConfirmDialog } from '../modals/ConfirmDialog';
 import { useDialog } from '../CustomDialog';
@@ -99,6 +99,8 @@ type BotNodeRow = {
     user?: string;
     can_sudo?: boolean;
     with_srv?: boolean;
+    srv_source?: string;
+    srv_version?: string;
     hub_url?: string;
     public?: boolean;
     public_url?: string;
@@ -589,7 +591,12 @@ export const UtilitiesPage = ({
     const [botAdminPassword, setBotAdminPassword] = useState('');
     const [botAdminPasswordConfirm, setBotAdminPasswordConfirm] = useState('');
     const [botSudo, setBotSudo] = useState(false);
-    const [botWithSrv, setBotWithSrv] = useState(false);
+    // Which MaClawSrv this node serves. "auto" resolves on the machine: an
+    // installed MaClawSrv is reused instead of putting a second one there.
+    const [botSrvSource, setBotSrvSource] = useState<'auto' | 'existing' | 'install' | 'none'>('auto');
+    const [botSrvProbe, setBotSrvProbe] = useState<{ installed: boolean; active: boolean; version: string; has_secret: boolean; node_id: string } | null>(null);
+    const [botSrvProbeBusy, setBotSrvProbeBusy] = useState(false);
+    const [botSrvProbeError, setBotSrvProbeError] = useState('');
     const [botHub, setBotHub] = useState('');
     const [botHubTouched, setBotHubTouched] = useState(false);
     const [botAccess, setBotAccess] = useState<'private' | 'public'>('private');
@@ -598,6 +605,15 @@ export const UtilitiesPage = ({
     const [botBusy, setBotBusy] = useState(false);
     const [botError, setBotError] = useState('');
     const [botRows, setBotRows] = useState<BotNodeRow[]>([]);
+    // The node serves a srv unless the user says otherwise. "auto" resolves
+    // on the machine: an installed MaClawSrv is reused.
+    const botSrvEffective: 'existing' | 'install' | 'none' = botSrvSource === 'auto'
+        ? (botSrvProbe && botSrvProbe.installed && botSrvProbe.has_secret ? 'existing' : 'none')
+        : botSrvSource;
+    const botWithSrv = botSrvEffective !== 'none';
+    // "auto" may still end up on the installed srv, so the admin password
+    // has to be strong enough for that case too.
+    const botNeedsSrvAdmin = botSrvSource !== 'none';
     const [botRetry, setBotRetry] = useState<Record<string, { password: string; code: string; hub?: string; access?: 'private' | 'public'; publicUrl?: string; adminUser?: string; adminPassword?: string; adminPasswordConfirm?: string }>>({});
     // The tools and AI expert entries share the same lazy page instance. A
     // sub-page (for example, the survey editor) must never leak into the
@@ -1472,6 +1488,18 @@ export const UtilitiesPage = ({
         botNodeName: tailText(lang ?? "", 'Name (optional)', '名称（可选）'),
         botNodeSudo: tailText(lang ?? "", 'This account can sudo', '这个账号可以 sudo'),
         botNodeWithSrv: tailText(lang ?? "", 'Also install MaClawSrv', '同时安装 MaClawSrv'),
+        botNodeSrvSource: tailText(lang ?? "", 'MaClawSrv on this node', '这台节点的 MaClawSrv'),
+        botNodeSrvAuto: tailText(lang ?? "", 'Default: reuse the MaClawSrv already installed there', '默认：探测到本机已装的 MaClawSrv 就用它'),
+        botNodeSrvExisting: tailText(lang ?? "", 'Use the MaClawSrv already installed there', '用本机已装的 MaClawSrv'),
+        botNodeSrvInstall: tailText(lang ?? "", 'Install a new MaClawSrv', '装一台新的 MaClawSrv'),
+        botNodeSrvNone: tailText(lang ?? "", 'This node runs no MaClawSrv', '这台节点不跑 MaClawSrv'),
+        botNodeSrvProbe: tailText(lang ?? "", 'Check that machine', '检测这台机器'),
+        botNodeSrvProbing: tailText(lang ?? "", 'Checking…', '检测中…'),
+        botNodeSrvFound: tailText(lang ?? "", 'This machine already runs a MaClawSrv', '这台机器已经跑着 MaClawSrv'),
+        botNodeSrvMissing: tailText(lang ?? "", 'No MaClawSrv on that machine yet', '那台机器上还没有 MaClawSrv'),
+        botNodeSrvNeedTarget: tailText(lang ?? "", 'Fill in the IP, SSH user and password first', '先填 IP、SSH 用户和密码'),
+        botNodeSrvReused: tailText(lang ?? '', 'reused', '复用本机'),
+        botNodeSrvInstalled: tailText(lang ?? '', 'installed new', '新装'),
         botNodeCode: tailText(lang ?? "", 'Enroll code', '注册码'),
         botNodeAccess: tailText(lang ?? "", 'Access', '接入'),
         botNodePrivate: tailText(lang ?? "", 'Private', '私有'),
@@ -2602,8 +2630,24 @@ export const UtilitiesPage = ({
         short: t.botNodeAdminShort,
         long: t.botNodeAdminLong,
     };
+    const probeBotNodeSrv = async () => {
+        if (!botHost.trim() || !botUser.trim() || !botPassword) {
+            setBotSrvProbeError(t.botNodeSrvNeedTarget);
+            return;
+        }
+        setBotSrvProbeBusy(true);
+        setBotSrvProbeError('');
+        try {
+            const probe = await ProbeBotNodeSrv(botHost.trim(), Number(botPort) || 22, botUser.trim(), botPassword);
+            if (mountedRef.current) setBotSrvProbe(probe);
+        } catch (err) {
+            if (mountedRef.current) setBotSrvProbeError(err instanceof Error ? err.message : String(err));
+        } finally {
+            if (mountedRef.current) setBotSrvProbeBusy(false);
+        }
+    };
     const submitBotNode = async () => {
-        const adminError = botNodeAdminClientError(botAdminPassword, botAdminPasswordConfirm, botWithSrv, adminText);
+        const adminError = botNodeAdminClientError(botAdminPassword, botAdminPasswordConfirm, botNeedsSrvAdmin, adminText);
         if (adminError) {
             setBotError(adminError);
             return;
@@ -2619,6 +2663,7 @@ export const UtilitiesPage = ({
                 password: botPassword,
                 can_sudo: botSudo,
                 with_srv: botWithSrv,
+                srv_source: botSrvSource,
                 hub_url: botHub.trim(),
                 access: botAccess,
                 public_url: botAccess === 'public' ? botPublicURL.trim() : '',
@@ -2779,10 +2824,34 @@ export const UtilitiesPage = ({
                                     <input type="checkbox" checked={botSudo} onChange={(event) => setBotSudo(event.target.checked)} />
                                     <span className="utilities-deploy-switch__label">{t.botNodeSudo}</span>
                                 </label>
-                                <label className="utilities-deploy-switch">
-                                    <input type="checkbox" checked={botWithSrv} onChange={(event) => setBotWithSrv(event.target.checked)} />
-                                    <span className="utilities-deploy-switch__label">{t.botNodeWithSrv}</span>
-                                </label>
+                            </div>
+                            <div className="utilities-deploy-field utilities-deploy-field--full">
+                                <span>{t.botNodeSrvSource}</span>
+                                <div className="utilities-deploy-switches">
+                                    <label className="utilities-deploy-switch">
+                                        <input type="radio" name="bot-srv-source" checked={botSrvSource === 'auto'} onChange={() => setBotSrvSource('auto')} />
+                                        <span className="utilities-deploy-switch__label">{t.botNodeSrvAuto}</span>
+                                    </label>
+                                    <label className="utilities-deploy-switch">
+                                        <input type="radio" name="bot-srv-source" checked={botSrvSource === 'existing'} onChange={() => setBotSrvSource('existing')} disabled={!!botSrvProbe && !botSrvProbe.installed} />
+                                        <span className="utilities-deploy-switch__label">{t.botNodeSrvExisting}</span>
+                                    </label>
+                                    <label className="utilities-deploy-switch">
+                                        <input type="radio" name="bot-srv-source" checked={botSrvSource === 'install'} onChange={() => setBotSrvSource('install')} />
+                                        <span className="utilities-deploy-switch__label">{t.botNodeSrvInstall}</span>
+                                    </label>
+                                    <label className="utilities-deploy-switch">
+                                        <input type="radio" name="bot-srv-source" checked={botSrvSource === 'none'} onChange={() => setBotSrvSource('none')} />
+                                        <span className="utilities-deploy-switch__label">{t.botNodeSrvNone}</span>
+                                    </label>
+                                </div>
+                                <p className="utilities-deploy-note">
+                                    <button type="button" className="utilities-btn utilities-btn--ghost" onClick={() => { void probeBotNodeSrv(); }} disabled={botSrvProbeBusy}>
+                                        {botSrvProbeBusy ? t.botNodeSrvProbing : t.botNodeSrvProbe}
+                                    </button>
+                                    {botSrvProbe ? <span>{botSrvProbe.installed ? `${t.botNodeSrvFound}${botSrvProbe.version ? ' · ' + botSrvProbe.version : ''}` : t.botNodeSrvMissing}</span> : null}
+                                    {botSrvProbeError ? <span role="alert">{botSrvProbeError}</span> : null}
+                                </p>
                             </div>
                         </div>
                     </section>
@@ -2798,13 +2867,13 @@ export const UtilitiesPage = ({
                             </label>
                             <label className="utilities-deploy-field">
                                 <span>{t.botNodeAdminPassword}</span>
-                                <input className="utilities-input" type="password" value={botAdminPassword} onChange={(event) => setBotAdminPassword(event.target.value)} autoComplete="new-password" required placeholder={t.botNodeAdminMinHint.replace('{n}', String(botWithSrv ? 10 : 8))} />
+                                <input className="utilities-input" type="password" value={botAdminPassword} onChange={(event) => setBotAdminPassword(event.target.value)} autoComplete="new-password" required placeholder={t.botNodeAdminMinHint.replace('{n}', String(botNeedsSrvAdmin ? 10 : 8))} />
                             </label>
                             <label className="utilities-deploy-field utilities-deploy-field--full">
                                 <span>{t.botNodeAdminAgain}</span>
                                 <input className="utilities-input" type="password" value={botAdminPasswordConfirm} onChange={(event) => setBotAdminPasswordConfirm(event.target.value)} autoComplete="new-password" required />
                             </label>
-                            <p className="utilities-deploy-note utilities-deploy-field--full">{botWithSrv ? t.botNodeAdminHintSrv : t.botNodeAdminHint}</p>
+                            <p className="utilities-deploy-note utilities-deploy-field--full">{botNeedsSrvAdmin ? t.botNodeAdminHintSrv : t.botNodeAdminHint}</p>
                         </div>
                     </section>
                     <section className="utilities-deploy-group">
@@ -2885,6 +2954,7 @@ export const UtilitiesPage = ({
                                                 )}
                                                 {row.public ? <span className="utilities-deploy-record__chip">{t.botNodePublic}</span> : <span className="utilities-deploy-record__chip">{t.botNodePrivate}</span>}
                                                 {row.with_srv ? <span className="utilities-deploy-record__chip">MaClawSrv</span> : null}
+                                                {row.with_srv && row.srv_source ? <span className="utilities-deploy-record__chip">{row.srv_source === 'existing' ? t.botNodeSrvReused : t.botNodeSrvInstalled}{row.srv_version ? ' · ' + row.srv_version : ''}</span> : null}
                                             </div>
                                             <span className="utilities-deploy-record__badge" data-status={row.status}>
                                                 <span className="utilities-deploy-record__badge-dot" aria-hidden="true" />

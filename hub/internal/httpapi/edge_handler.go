@@ -46,8 +46,24 @@ var edgeUpgrader = websocket.Upgrader{
 	WriteBufferSize: 64 << 10,
 }
 
+// adminEdgeNode is one node in the admin list: the registry record plus what
+// the panel needs to know about the node's srv. The srv state is not part of
+// the registry: it lives with the bots that run on that srv.
+type adminEdgeNode struct {
+	edgenode.Node
+	// SrvLinked means Hub knows how to reach this node's srv.
+	SrvLinked bool `json:"srv_linked"`
+	// SrvAdminReady means the admin secret of that srv is on file, so Hub
+	// can sign in to it.
+	SrvAdminReady bool `json:"srv_admin_ready"`
+	// SrvActive means the srv is in use: an account runs its bots on it.
+	SrvActive bool `json:"srv_active"`
+	// SrvPinnedUsers are the accounts whose new bots land on that srv.
+	SrvPinnedUsers []string `json:"srv_pinned_users"`
+}
+
 // GetEdgeNodesAdminHandler GET /api/admin/bots/nodes
-func GetEdgeNodesAdminHandler(reg *edgenode.Registry, broker *edgenode.Broker) http.HandlerFunc {
+func GetEdgeNodesAdminHandler(reg *edgenode.Registry, broker *edgenode.Broker, bots *botmgmt.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if reg == nil || !edgenode.Enabled() {
 			writeError(w, http.StatusNotFound, "EDGE_DISABLED", "edge nodes are disabled")
@@ -63,7 +79,30 @@ func GetEdgeNodesAdminHandler(reg *edgenode.Registry, broker *edgenode.Broker) h
 				broker.ApplyLive(&nodes[i])
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"nodes": nodes})
+		states := map[string]botmgmt.NodeSrvState{}
+		if bots != nil {
+			states, err = bots.NodeSrvStates(r.Context(), botTenantID(r))
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "EDGE_NODES", err.Error())
+				return
+			}
+		}
+		out := make([]adminEdgeNode, 0, len(nodes))
+		for _, node := range nodes {
+			state := states[node.ID]
+			pinned := state.PinnedUsers
+			if pinned == nil {
+				pinned = []string{}
+			}
+			out = append(out, adminEdgeNode{
+				Node:           node,
+				SrvLinked:      state.Linked,
+				SrvAdminReady:  state.AdminReady,
+				SrvActive:      len(pinned) > 0,
+				SrvPinnedUsers: pinned,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 	}
 }
 
@@ -193,6 +232,12 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 			Name        string  `json:"name"`
 			OwnerUserID string  `json:"owner_user_id"`
 			DirectBase  *string `json:"direct_base"`
+			// UseSrv says whether this node's maclawsrv serves the node's
+			// own account. Absent keeps the current decision.
+			UseSrv *bool `json:"use_srv"`
+			// SrvAdminSecret is the admin secret of that srv. It is needed
+			// only when the Hub has none on file for it.
+			SrvAdminSecret string `json:"srv_admin_secret"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
 			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "invalid bot settings")
@@ -222,6 +267,51 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 				return
 			}
 			direct = &parsed
+		}
+		// The srv decision is not a node field: it decides where this
+		// account's new bots run, and it needs the admin secret of the srv,
+		// which the node registry does not carry in its list.
+		wantSrv := in.UseSrv != nil && *in.UseSrv
+		stopSrv := in.UseSrv != nil && !*in.UseSrv
+		srvSecret := strings.TrimSpace(in.SrvAdminSecret)
+		if len(srvSecret) > 4096 {
+			writeError(w, http.StatusBadRequest, "INVALID_BOT_SETTINGS", "srv admin secret is too long")
+			return
+		}
+		if wantSrv {
+			if !node.HasSrv {
+				writeError(w, http.StatusBadRequest, "NODE_SRV_MISSING", "\u8fd9\u4e2a\u8282\u70b9\u767b\u8bb0\u65f6\u6ca1\u6709 maclawsrv\uff1a\u5148\u5728\u8282\u70b9\u4e0a\u88c5\u597d\uff0c\u518d\u7528\u7ba1\u7406\u53f0\u7684\u300c\u8f6e\u6362\u5bc6\u94a5\u300d\u53d1\u65b0\u7801\u8ba9\u8282\u70b9\u91cd\u65b0\u767b\u8bb0\u4e00\u6b21\u3002")
+				return
+			}
+			if in.OwnerUserID == "" {
+				writeError(w, http.StatusBadRequest, "NODE_SRV_NO_OWNER", "先选择使用范围（账号），才能把这个节点的 maclawsrv 设为服务节点。")
+				return
+			}
+			if bots == nil {
+				writeError(w, http.StatusServiceUnavailable, "SETTINGS_UNAVAILABLE", "bot settings store is unavailable")
+				return
+			}
+			states, err := bots.NodeSrvStates(r.Context(), node.TenantID)
+			if err != nil {
+				writeError(w, http.StatusBadGateway, "NODE_SRV", "srv state could not be read")
+				return
+			}
+			state := states[node.ID]
+			if srvSecret == "" {
+				// The enrollment reported the secret of the srv that
+				// enrolled with this node. It is the secret that node runs
+				// its srv with, so the admin does not have to type it.
+				srvSecret = strings.TrimSpace(node.SrvAdmin)
+			}
+			if srvSecret == "" && !state.AdminReady {
+				writeError(w, http.StatusBadRequest, "NODE_SRV_SECRET", "这个节点的 maclawsrv 管理密钥还没有登记：填上节点上 /etc/maclaw/maclawsrv.env 里的 MACLAW_ADMIN_SECRET。")
+				return
+			}
+			// An empty secret keeps the one already on file.
+			if err := bots.AttachNodeSrv(r.Context(), node.TenantID, node.ID, "http://srv."+node.ID+".node.invalid", srvSecret); err != nil {
+				writeError(w, http.StatusBadGateway, "NODE_SRV", "srv connection was not recorded")
+				return
+			}
 		}
 		prevOwner := strings.TrimSpace(node.OwnerUserID)
 		prevName := node.Name
@@ -263,19 +353,50 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 				return
 			}
 		}
-		if bots != nil && node.HasSrv && in.OwnerUserID != "" && in.OwnerUserID != prevOwner {
-			// Pin the new owner before dropping anyone else. A failed pin
-			// puts the previous owner back, so bots do not lose the node
-			// while the new account never receives it. A desktop without
-			// an srv link still changes owner.
-			if err := bots.PinOwnerNode(r.Context(), node.TenantID, in.OwnerUserID, node.ID); err != nil && !errors.Is(err, botmgmt.ErrSrv) {
-				revertOwner()
-				writeError(w, http.StatusBadGateway, "NODE_PIN", "the user was not pinned to this node's srv")
-				return
+		if bots != nil {
+			switch {
+			case wantSrv:
+				// The node's own account runs its new bots on this node's
+				// srv. The link was recorded above, so the pin cannot fail
+				// for a missing srv.
+				if err := bots.PinOwnerNode(r.Context(), node.TenantID, in.OwnerUserID, node.ID); err != nil {
+					revertOwner()
+					writeError(w, http.StatusBadGateway, "NODE_PIN", "the user was not pinned to this node's srv")
+					return
+				}
+				if in.OwnerUserID != prevOwner {
+					// An exclusive desktop strands every other user's pin,
+					// not only the previous owner's (a shared node may have
+					// pinned several).
+					_ = bots.UnpinNodeExcept(r.Context(), node.TenantID, node.ID, in.OwnerUserID)
+				}
+			case stopSrv:
+				// Nobody's new bot lands on this node's srv any more. The
+				// srv connection stays, so the bots that already run there
+				// keep working: a bot keeps the node it was created on. The
+				// cloud-agent pins stay as they are: where an account sends
+				// its cloud tasks is its own choice.
+				if err := bots.UnpinOwnerNode(r.Context(), node.TenantID, node.ID); err != nil {
+					// The owner change above already happened and stays:
+					// it is its own decision. Say that the release failed,
+					// so the admin retries instead of trusting the answer.
+					writeError(w, http.StatusBadGateway, "NODE_SRV", "the node srv was not released")
+					return
+				}
+			case node.HasSrv && in.OwnerUserID != "" && in.OwnerUserID != prevOwner:
+				// Pin the new owner before dropping anyone else. A failed pin
+				// puts the previous owner back, so bots do not lose the node
+				// while the new account never receives it. A desktop without
+				// an srv link still changes owner.
+				if err := bots.PinOwnerNode(r.Context(), node.TenantID, in.OwnerUserID, node.ID); err != nil && !errors.Is(err, botmgmt.ErrSrv) {
+					revertOwner()
+					writeError(w, http.StatusBadGateway, "NODE_PIN", "the user was not pinned to this node's srv")
+					return
+				}
+				// An exclusive desktop strands every other user's pin, not only
+				// the previous owner's (a shared node may have pinned several).
+				_ = bots.UnpinNodeExcept(r.Context(), node.TenantID, node.ID, in.OwnerUserID)
 			}
-			// An exclusive desktop strands every other user's pin, not only
-			// the previous owner's (a shared node may have pinned several).
-			_ = bots.UnpinNodeExcept(r.Context(), node.TenantID, node.ID, in.OwnerUserID)
 		}
 		out := map[string]any{"updated": node.ID}
 		// A node without a desktop service row cannot appear in any user's
@@ -287,6 +408,12 @@ func PostEdgeNodeSettingsAdminHandler(reg *edgenode.Registry, pool *desktoppool.
 				out["warning_code"] = "NODE_WITHOUT_DESKTOP"
 				out["warning"] = "这个节点没有桌面服务记录：使用范围只影响私有云端服务（云端 agent），它不会出现在用户的「画面来自哪台电脑」列表里；装上 desktopd 之后才会有电脑。"
 			}
+		}
+		if stopSrv {
+			// The srv connection stays, so this is not a failure: the bots
+			// that already run on that srv keep running there.
+			out["srv_warning_code"] = "NODE_SRV_STOPPED"
+			out["srv_warning"] = "这个节点的 maclawsrv 不再作为服务节点：之后新建的 Bot 会跑在云端 srv；已经建在这台机器上的 Bot 仍在节点 srv 上运行。"
 		}
 		writeJSON(w, http.StatusOK, out)
 	}

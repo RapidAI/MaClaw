@@ -5814,6 +5814,10 @@ export function DeployBotNode(arg1) {
   return window['go']['main']['App']['DeployBotNode'](arg1);
 }
 
+export function ProbeBotNodeSrv(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['ProbeBotNodeSrv'](arg1, arg2, arg3, arg4);
+}
+
 export function RegisterBotNode(arg1) {
   return window['go']['main']['App']['RegisterBotNode'](arg1);
 }

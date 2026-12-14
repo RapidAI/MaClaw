@@ -249,20 +249,6 @@
   `当前打开的网页正文：` label; `fileCompanionStripNoteExcerptText` cuts that
   label plus the note-excerpt label back out of history and bubbles, so the body
   never accumulates across questions.
-- The companion takes a pre-input queue (`companionInputQueue.ts`): a line typed
-  while a turn is running waits per file and goes out as that file's next turn.
-  Enter while busy queues the line (the composer used to drop it); the 排队
-  button does the same for the mouse. The queue is in memory only — it does not
-  survive a reload of the window, unlike the workbench buffer queue.
-- The drain is path-based, not tab-based: `send()` takes the target file, so a
-  queued line still goes out after the reader switched to another tab, and the
-  draft in the box is left alone (`fromQueue`). The drain waits for BOTH the
-  progress status to clear and the sending lock to release, because the reply
-  event and the host promise can land in either order.
-- 停止 holds the queue (`drainPausedRef`): an explicit stop must not start the
-  next question behind the reader's back. The pause clears when the reader
-  starts a new turn or queues a new line. A refused turn restores the line at
-  the head and pauses the same way, so a refused line cannot spin the drain.
 
 ## Known test quirks
 
