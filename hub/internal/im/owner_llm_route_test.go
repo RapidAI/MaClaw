@@ -197,6 +197,30 @@ func TestDoOwnerLLMOfficialRouteSkipsTheTenantProvider(t *testing.T) {
 	}
 }
 
+// An owner model whose credential could not be read fails the call. The
+// official route is not a substitute for a configured third-party model.
+func TestDoOwnerLLMFailsWhenTheOwnerCredentialIsMissing(t *testing.T) {
+	official := &ownerRouteStub{}
+	officialSrv := httptest.NewServer(official)
+	defer officialSrv.Close()
+
+	SetOwnerRouteResolver(func(ctx context.Context, userID, role string) *OwnerRoute {
+		return &OwnerRoute{CredentialMissing: true}
+	})
+	t.Cleanup(func() { SetOwnerRouteResolver(nil) })
+
+	_, err := doOwnerLLM(context.Background(), nil,
+		&HubLLMConfig{Enabled: true, APIURL: officialSrv.URL + "/v1", APIKey: "sk-official", Model: "auto"},
+		[]interface{}{map[string]string{"role": "user", "content": "hi"}},
+		officialSrv.Client(), 5*time.Second, "alice", agentservice.LLMRoleForeground)
+	if err == nil {
+		t.Fatal("expected the unreadable owner credential to be reported")
+	}
+	if official.count() != 0 {
+		t.Fatalf("the official route ran %d times while the owner model had no credential", official.count())
+	}
+}
+
 // Without an owner model the service route serves the call.
 func TestDoOwnerLLMWithoutAnOwnerRouteUsesTheServiceConfig(t *testing.T) {
 	service := &ownerRouteStub{}

@@ -3,9 +3,12 @@ package botmgmt
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/agentservice"
@@ -28,12 +31,33 @@ type OwnerLLMRoute struct {
 	WireAPI      string
 	AuthType     string
 	Official     bool
+	// CredentialMissing reports that the owner's model is a third-party
+	// model whose credential the Hub could not read. The call has to fail
+	// then: the configuration says a third-party model runs, so the
+	// MaClaw official service is not part of the deal.
+	CredentialMissing bool
 }
 
 // IsOfficial reports whether the route is the MaClaw official service.
 func (r *OwnerLLMRoute) IsOfficial() bool {
 	return r != nil && r.Official
 }
+
+// ownerLLMConfigTTL is how long a read owner configuration is reused. The
+// read reaches the owner's MaClawSrv and carries the whole service state,
+// so one read serves every role of that owner.
+const ownerLLMConfigTTL = 60 * time.Second
+
+type ownerLLMConfigEntry struct {
+	cfg    corelib.AppConfig
+	secret bool
+	at     time.Time
+}
+
+var (
+	ownerLLMConfigMu    sync.Mutex
+	ownerLLMConfigCache = map[string]ownerLLMConfigEntry{}
+)
 
 // OwnerLLMRoute resolves the model one owner role runs.
 //
@@ -62,6 +86,8 @@ func (s *Service) OwnerLLMRoute(ctx context.Context, tenantID, hubUserID, role s
 	if principal != nil {
 		if route, routeErr := s.ownerLLMRouteFromSrv(ctx, rec, *principal, role); routeErr == nil && route != nil {
 			return route, nil
+		} else if routeErr != nil {
+			log.Printf("[owner-llm-route] could not read the owner configuration for user=%s role=%s: %v", hubUserID, role, routeErr)
 		}
 	}
 	return s.ownerLLMRouteFromChoice(ctx, tenantID, hubUserID, role)
@@ -71,35 +97,121 @@ func (s *Service) OwnerLLMRoute(ctx context.Context, tenantID, hubUserID, role s
 // MaClawSrv that runs their bots and resolves one role with the rules
 // that machine applies.
 func (s *Service) ownerLLMRouteFromSrv(ctx context.Context, rec record, principal ownerPrincipal, role string) (*OwnerLLMRoute, error) {
-	path := "/api/v1/admin/tenants/" + url.PathEscape(principal.TenantID) + "/users/" + url.PathEscape(principal.UserID) + "/config"
-	var current struct {
-		AppConfig map[string]any `json:"app_config"`
-	}
-	if err := s.doAdmin(ctx, rec, http.MethodGet, path, nil, &current); err != nil {
-		return nil, err
-	}
-	if len(current.AppConfig) == 0 {
-		return nil, nil
-	}
-	raw, err := json.Marshal(current.AppConfig)
+	cfg, secret, err := s.ownerLLMConfig(ctx, rec, principal)
 	if err != nil {
 		return nil, err
 	}
-	var cfg corelib.AppConfig
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return nil, err
+	if len(cfg.MaclawLLMProviders) == 0 {
+		return nil, nil
 	}
 	resolved, err := agentservice.ResolveLLMRole(cfg, role)
 	if err != nil {
 		return nil, err
 	}
-	return ownerLLMRouteFromConfig(cfg, resolved), nil
+	return ownerLLMRouteFromConfig(cfg, resolved, secret), nil
+}
+
+// ownerLLMConfig reads the owner's configuration from that MaClawSrv.
+//
+// The plain configuration endpoint masks every secret, so it can say which
+// model runs but not the credential that model runs on. The service export
+// carries the credential and is the primary read; a srv that refuses the
+// export still answers the plain endpoint, and the model is known then even
+// though its credential is not.
+func (s *Service) ownerLLMConfig(ctx context.Context, rec record, principal ownerPrincipal) (corelib.AppConfig, bool, error) {
+	key := strings.TrimSpace(rec.BaseURL) + "|" + principal.TenantID + "|" + principal.UserID
+	now := time.Now()
+	ownerLLMConfigMu.Lock()
+	entry, ok := ownerLLMConfigCache[key]
+	ownerLLMConfigMu.Unlock()
+	if ok && now.Sub(entry.at) < ownerLLMConfigTTL {
+		return entry.cfg, entry.secret, nil
+	}
+	cfg, secret, err := s.readOwnerLLMConfig(ctx, rec, principal)
+	if err != nil {
+		return corelib.AppConfig{}, false, err
+	}
+	ownerLLMConfigMu.Lock()
+	if ownerLLMConfigCache == nil {
+		ownerLLMConfigCache = map[string]ownerLLMConfigEntry{}
+	}
+	ownerLLMConfigCache[key] = ownerLLMConfigEntry{cfg: cfg, secret: secret, at: now}
+	ownerLLMConfigMu.Unlock()
+	return cfg, secret, nil
+}
+
+// readOwnerLLMConfig asks that srv for the owner's configuration.
+func (s *Service) readOwnerLLMConfig(ctx context.Context, rec record, principal ownerPrincipal) (corelib.AppConfig, bool, error) {
+	var exported struct {
+		Users []struct {
+			Config *struct {
+				AppConfig map[string]any `json:"app_config"`
+			} `json:"config"`
+		} `json:"users"`
+	}
+	path := ownerLLMRouteExportPath(principal)
+	if err := s.doAdmin(ctx, rec, http.MethodGet, path, nil, &exported); err == nil {
+		for _, user := range exported.Users {
+			if user.Config == nil || len(user.Config.AppConfig) == 0 {
+				continue
+			}
+			cfg, err := ownerLLMAppConfig(user.Config.AppConfig)
+			if err != nil {
+				return corelib.AppConfig{}, false, err
+			}
+			return ownerLLMRefreshedConfig(ctx, cfg), true, nil
+		}
+	}
+	// The export is refused or carries nothing: the plain endpoint still
+	// says which model runs, and the credential stays out of reach.
+	var current struct {
+		AppConfig map[string]any `json:"app_config"`
+	}
+	if err := s.doAdmin(ctx, rec, http.MethodGet, ownerLLMRouteConfigPath(principal), nil, &current); err != nil {
+		return corelib.AppConfig{}, false, err
+	}
+	cfg, err := ownerLLMAppConfig(current.AppConfig)
+	if err != nil {
+		return corelib.AppConfig{}, false, err
+	}
+	return ownerLLMRefreshedConfig(ctx, cfg), false, nil
+}
+
+// ownerLLMRefreshedConfig refreshes an expiring OAuth grant in memory.
+//
+// The srv refreshes a grant when its own machine runs a turn. The Hub's
+// calls are not that turn, so a grant that is about to expire is refreshed
+// here instead: it is the owner's own provider row and the owner's own
+// refresh token. The fresh token stays in memory, the srv keeps its copy.
+func ownerLLMRefreshedConfig(ctx context.Context, cfg corelib.AppConfig) corelib.AppConfig {
+	refreshed, err := agentservice.RefreshExpiringOAuthProviderTokens(ctx, cfg, nil)
+	if err != nil {
+		log.Printf("[owner-llm-route] could not refresh an expiring model grant: %v", err)
+		return cfg
+	}
+	return refreshed
+}
+
+// ownerLLMAppConfig decodes the configuration the srv answered with.
+func ownerLLMAppConfig(raw map[string]any) (corelib.AppConfig, error) {
+	if len(raw) == 0 {
+		return corelib.AppConfig{}, nil
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return corelib.AppConfig{}, err
+	}
+	var cfg corelib.AppConfig
+	if err := json.Unmarshal(encoded, &cfg); err != nil {
+		return corelib.AppConfig{}, err
+	}
+	return cfg, nil
 }
 
 // ownerLLMRouteFromConfig describes the resolved model and marks the
 // official route. A provider row the Hub wrote for the official service
 // carries the hub flag; a name of "hub-llm" is the same thing.
-func ownerLLMRouteFromConfig(cfg corelib.AppConfig, resolved corelib.MaclawLLMConfig) *OwnerLLMRoute {
+func ownerLLMRouteFromConfig(cfg corelib.AppConfig, resolved corelib.MaclawLLMConfig, secret bool) *OwnerLLMRoute {
 	route := &OwnerLLMRoute{
 		ProviderName: strings.TrimSpace(resolved.ProviderName),
 		ProviderID:   strings.TrimSpace(resolved.ProviderID),
@@ -127,6 +239,15 @@ func ownerLLMRouteFromConfig(cfg corelib.AppConfig, resolved corelib.MaclawLLMCo
 	}
 	if !route.Official && ownerLLMRouteIsOfficialURL(route.URL) {
 		route.Official = true
+	}
+	if route.Official {
+		return route
+	}
+	// A third-party model without a usable credential is still the owner's
+	// model: the call fails instead of running somewhere else.
+	if !secret || route.Key == "" || strings.HasPrefix(route.Key, "*") {
+		route.CredentialMissing = true
+		route.Key = ""
 	}
 	return route
 }
@@ -160,6 +281,10 @@ func (s *Service) ownerLLMRouteFromChoice(ctx context.Context, tenantID, hubUser
 	}
 	if ownerLLMRouteIsOfficialURL(route.URL) {
 		route.Official = true
+		return route, nil
+	}
+	if route.Key == "" {
+		route.CredentialMissing = true
 	}
 	return route, nil
 }
@@ -194,6 +319,19 @@ func normalizeOwnerLLMRouteRole(role string) string {
 	default:
 		return agentservice.LLMRoleForeground
 	}
+}
+
+// ownerLLMRouteConfigPath is the owner's configuration on that srv.
+func ownerLLMRouteConfigPath(principal ownerPrincipal) string {
+	return "/api/v1/admin/tenants/" + url.PathEscape(principal.TenantID) + "/users/" + url.PathEscape(principal.UserID) + "/config"
+}
+
+// ownerLLMRouteExportPath is the service export that carries the owner's
+// configuration with its credentials.
+func ownerLLMRouteExportPath(principal ownerPrincipal) string {
+	return "/api/v1/admin/export?tenant_id=" + url.QueryEscape(principal.TenantID) +
+		"&user_id=" + url.QueryEscape(principal.UserID) +
+		"&include_secrets=true&confirm=true&include_messages=false&include_runs=false&include_audit=false"
 }
 
 // ownerLLMRouteIsOfficialURL reports whether a URL is the Hub's own LLM

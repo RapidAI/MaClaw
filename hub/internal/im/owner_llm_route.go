@@ -20,6 +20,11 @@ type OwnerRoute struct {
 	// Official reports that the role runs on the MaClaw official service.
 	// Only such a route may spend official quota.
 	Official bool
+	// CredentialMissing reports that the owner's model is a third-party
+	// model whose credential could not be read. The call fails then: the
+	// configuration says a third-party model runs, so the official
+	// service is not part of the deal.
+	CredentialMissing bool
 }
 
 // OwnerRouteResolver resolves the model one owner role runs.
@@ -109,7 +114,16 @@ func doOwnerLLM(ctx context.Context, resolver *SystemLLMResolver, legacy *HubLLM
 	if client == nil {
 		client = &http.Client{Timeout: timeout}
 	}
-	if route := ownerRouteFor(ctx, userID, role); route != nil && route.Config != nil {
+	if route := ownerRouteFor(ctx, userID, role); route != nil {
+		if route.CredentialMissing {
+			// The owner configured a third-party model and the Hub could
+			// not read its credential. Running the call somewhere else
+			// would spend official quota the owner never agreed to.
+			return nil, fmt.Errorf("the model the owner configured for this role has no readable credential")
+		}
+		if route.Config == nil {
+			return doOfficialRoute(ctx, resolver, legacy, messages, client, timeout)
+		}
 		if !route.Official {
 			resp, err := agent.DoSimpleLLMRequestContext(ctx, route.Config.ToMaclawLLMConfig(), messages, client, timeout)
 			if err != nil {

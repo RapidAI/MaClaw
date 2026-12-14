@@ -15,27 +15,79 @@ const ownerRouteConfigPath = "/api/v1/admin/tenants/maclaw-tenant/users/user_ali
 
 // ownerRouteSrv stands in for the MaClawSrv that runs one owner's bots. It
 // answers the owner's model configuration and counts the reads.
+//
+// The plain configuration endpoint masks every secret, the way the real srv
+// does. The service export carries the credential.
 type ownerRouteSrv struct {
 	appConfig map[string]any
 	reads     int
 	fail      bool
+	noExport  bool
 }
 
 func (s *ownerRouteSrv) serve(t *testing.T) http.HandlerFunc {
 	t.Helper()
 	return func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path != ownerRouteConfigPath {
+		switch req.URL.Path {
+		case "/api/v1/admin/export":
+			s.reads++
+			if s.fail {
+				http.Error(w, "srv offline", http.StatusServiceUnavailable)
+				return
+			}
+			if s.noExport {
+				http.Error(w, "export refused", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"users": []any{map[string]any{
+					"config": map[string]any{"app_config": s.appConfig},
+				}},
+			})
+		case ownerRouteConfigPath:
+			s.reads++
+			if s.fail {
+				http.Error(w, "srv offline", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"app_config": maskOwnerRouteKeys(s.appConfig)})
+		default:
 			http.Error(w, "unexpected path "+req.URL.Path, http.StatusNotFound)
-			return
 		}
-		s.reads++
-		if s.fail {
-			http.Error(w, "srv offline", http.StatusServiceUnavailable)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"app_config": s.appConfig})
 	}
+}
+
+// maskOwnerRouteKeys masks every provider credential, the way the srv's
+// plain configuration endpoint does.
+func maskOwnerRouteKeys(appConfig map[string]any) map[string]any {
+	out := map[string]any{}
+	for key, value := range appConfig {
+		out[key] = value
+	}
+	providers, ok := out["maclaw_llm_providers"].([]any)
+	if !ok {
+		return out
+	}
+	masked := make([]any, 0, len(providers))
+	for _, item := range providers {
+		provider, ok := item.(map[string]any)
+		if !ok {
+			masked = append(masked, item)
+			continue
+		}
+		row := map[string]any{}
+		for key, value := range provider {
+			row[key] = value
+		}
+		if key, _ := row["key"].(string); key != "" {
+			row["key"] = "******"
+		}
+		masked = append(masked, row)
+	}
+	out["maclaw_llm_providers"] = masked
+	return out
 }
 
 // newOwnerRouteService builds a service whose tenant srv answers with the
@@ -110,6 +162,9 @@ func TestOwnerLLMRouteReadsTheOwnerSrvConfiguration(t *testing.T) {
 	if foreground.Official {
 		t.Fatal("the owner configured a third-party model, the route must not be official")
 	}
+	if foreground.CredentialMissing {
+		t.Fatal("the credential was readable")
+	}
 
 	decision, err := svc.OwnerLLMRoute(ctx, "tenant-a", "alice", agentservice.LLMRoleDecision)
 	if err != nil {
@@ -138,6 +193,30 @@ func TestOwnerLLMRouteReportsTheOfficialRole(t *testing.T) {
 	}
 	if route == nil || !route.Official {
 		t.Fatalf("route = %#v, want the official route", route)
+	}
+}
+
+// A third-party model whose credential cannot be read is still the owner's
+// model. The route says so instead of pointing at the official service.
+func TestOwnerLLMRouteReportsAMissingCredential(t *testing.T) {
+	srv := &ownerRouteSrv{appConfig: ownerRouteCustomConfig(), noExport: true}
+	svc := newOwnerRouteService(t, ownerLLMTestRecordWithAdminDefault(), srv)
+
+	route, err := svc.OwnerLLMRoute(context.Background(), "tenant-a", "alice", agentservice.LLMRoleForeground)
+	if err != nil {
+		t.Fatalf("foreground route: %v", err)
+	}
+	if route == nil {
+		t.Fatal("no foreground route")
+	}
+	if route.Official {
+		t.Fatal("the owner configured a third-party model, the route must not be official")
+	}
+	if !route.CredentialMissing {
+		t.Fatalf("route = %#v, want the missing credential reported", route)
+	}
+	if route.Key != "" {
+		t.Fatalf("route carries a masked credential: %#v", route)
 	}
 }
 

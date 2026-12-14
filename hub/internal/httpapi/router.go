@@ -452,7 +452,8 @@ func NewRouter(
 				Protocol: route.Protocol,
 				WireAPI:  route.WireAPI,
 			},
-			Official: route.Official,
+			Official:          route.Official,
+			CredentialMissing: route.CredentialMissing,
 		}
 	})
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
