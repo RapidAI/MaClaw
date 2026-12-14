@@ -6123,6 +6123,21 @@ export function BubaoSteerPendingNote(arg1) {
   return window['go']['main']['App']['BubaoSteerPendingNote'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataCatalog.
+export function BubaoDataCatalog() {
+  return window['go']['main']['App']['BubaoDataCatalog']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataRead.
+export function BubaoDataRead(arg1) {
+  return window['go']['main']['App']['BubaoDataRead'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataWrite.
+export function BubaoDataWrite(arg1) {
+  return window['go']['main']['App']['BubaoDataWrite'](arg1);
+}
+
 export function ResolveBubaoAssistantModel(arg1) {
   return window['go']['main']['App']['ResolveBubaoAssistantModel'](arg1);
 }

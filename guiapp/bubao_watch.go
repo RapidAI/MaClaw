@@ -312,6 +312,32 @@ func bubaoWatchGoal(path, goal string) {
 	}
 }
 
+// bubaoWatchGoalSet 改掉这项任务的要求。
+//
+// 它和 bubaoWatchGoal 是两件事：bubaoWatchGoal 记的是**第一条**要求
+// （后来的改进命令不是新的要求），这里是**人**改了要求 —— 改的是结果的那把
+// 尺子，所以要走人点头的门（调用方那边管），不是自动跟着改。
+//
+// 没有观察记录就写不进去：布宝只给自己盯着的活改说明。
+//
+// 返回值说的是**改成了没有**：没有观察记录时改不了，调用方要能知道
+// 「没改成」，不能把一句「说明改好了」说给用户听。
+func bubaoWatchGoalSet(path, goal string) bool {
+	key := normalizeProjectSessionPath(path)
+	goal = strings.TrimSpace(goal)
+	if key == "" || goal == "" {
+		return false
+	}
+	bubaoWatch.Lock()
+	defer bubaoWatch.Unlock()
+	entry := bubaoWatch.state.tasks[key]
+	if entry == nil {
+		return false
+	}
+	entry.goal = goal
+	return true
+}
+
 // bubaoWatchGoalFor 读回这项任务当初的要求。读和写一样要在锁内：要求是
 // 另一条线上写进来的（bubaoWatchGoal），锁外读会和那次写撞车。
 func bubaoWatchGoalFor(path string) string {

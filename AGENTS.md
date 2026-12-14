@@ -1242,6 +1242,90 @@
   里定下目标后板面变了也不改主意）、`bubaoWorkbench.test.tsx`（删除走确认框，
   确认后停掉的是那一件）。
 
+## 布宝管理这台电脑上的一切数据 (guiapp + guiapp/frontend)
+
+布宝以前能管的只有「任务」：派活、查状态、停、删。工作台上还有别的东西也归
+它管 —— 配置、Skill、MCP、会话、记忆、知识库、排期。2026-12-14 的截图
+（一个跨两台机器的清理任务挂在新建的事项下、说明里刻意不点名、巡检排期在
+跑、用户连问「完成没」「还没清除?」）正是这个缺口：那一幕里布宝管的每一样
+东西都在别处。
+
+- **一个统一的面，不是每域各造一套**（`guiapp/bubao_data_manage.go`）：
+  - 目录：`BubaoDataCatalog` —— 布宝知道自己能管什么、能做哪几件事。
+  - 读：`BubaoDataRead` —— 读某一件东西的现状。
+  - 写：`BubaoDataWrite` —— 改某一件东西。
+  域：任务 / 排期 / 配置 / Skill / MCP / 会话 / 记忆 / 知识库。
+- **目录是静态的**（`BubaoDataCatalog()` 里的字面量）：目录写在这里，不是
+  现读各域拼出来的 —— 拼出来的话，某域读不出来时目录就少一块，布宝会以为
+  自己管不了那件事。
+- **没登记的动作调不动**（`bubaoDataAction`）：这是这个面唯一的准入规则。
+  写入口只认目录里登记过的动作，布宝不能通过这个面调到目录之外的能力。
+- **要确认的动作没有确认就不做**（`RequiresConfirm` + `Confirm` 字段）：
+  删除/密钥/部署/花钱这四类要人过。**确认是「人」给的，布宝自己填不了** ——
+  布宝替用户省掉的是盯着的功夫，不是安全门。
+- **落到各域既有的后端能力上**（`bubaoDataApply`）：`PatchConfigFields`、
+  `InstallSkill`、`RegisterMCPServer`、`SaveMemory`、`KnowledgeSaveText`、
+  `RenameTask`、`UpdateScheduledTask`… 不另写一份业务逻辑，也不另造一套
+  「布宝专属的删除」—— 布宝改的和用户在面板上改的是同一件事，走的是同一段
+  代码。
+- **配置只认白名单**（落到 `PatchConfigFields`）：布宝带来的键由后端白名单裁决，
+  白名单外的键改不了。
+- **整组生效的字段不能只送一半**：模型那对（服务商 + 模型）和远端目标那组
+  （主机 + 用户 + 端口 + 远程目录）是**一起生效**的东西。半对半错要么被
+  后端当成「清掉」（`SetTaskLLMChoice` 空的那半就是清空这任务钉的模型），
+  要么钉出一个不搭的组合。所以：
+  - **模型那对不补齐**（`bubaoTaskEditPlan`）：只给一头就说清楚还差一个。
+    补齐另一半更坏 —— 模型是配着服务商走的，拿上一个服务商的模型配上新的
+    服务商，钉出来的是个不搭的组合。弹窗那边更直观：换了服务商就把模型
+    清空，让用户重新选一个（`BubaoTaskEditDialog` 的 `setProvider`）。
+  - **远端目标补齐**（从现状补）：主机、用户名、远程目录、端口是各自独立的，
+    补齐不会把两样东西配错 —— 只改端口就只送端口，缺的从现状拿。
+    和现状一模一样就不改：用户把某一栏清空，说的多半是「那一栏别动」。
+- **任务信息能编辑**（`task.edit`，`guiapp/bubao_data_manage_task_edit.go`）：
+  名字（`RenameTask`）、说明、工作目录、模型、远端目标。
+  - 说明改的是**观察名单里的那把尺子**（用户当初交待的那句，结果好坏拿它量），
+    走 `bubaoWatchGoalSet`（`guiapp/bubao_watch.go`）—— `bubaoWatchGoal` 记的是
+    **第一条**要求，改尺子是另一件事。尺子改不了就是没改成：这件活不在布宝的
+    观察名单里就没有尺子可改，这种话要说出来，不能说成「说明改好了」。
+  - 改到一半没改成，要说清楚已经改好了哪几项（`bubaoTaskEditFailure`）。
+- **读回来的是真的**（`task.read` 走 `GetTaskLLMChoice` / `GetRemoteCodingTaskMeta`）：
+  弹窗里显示的那几栏就是这件活现在的样子 —— 模型绑定、远端目标都是从既有
+  后端能力读的，不是空的，也不是猜的。本地任务没有远端目标时整组留空（不摆
+  一个假的端口出来）。
+- **没说的那一半留着原来的**：后端有些更新是**整条覆盖**（记忆的更新把内容、
+  分类、标签一起写；`UpdateManualMemory` 里 `updated.Category = desired.Category`、
+  `updated.Tags = desired.Tags…`），只改内容顺手把分类和标签抹了，是拿没打算
+  改的东西丢了。记忆的更新因此先读回这一条（`bubaoDataMemoryEntry`），没说的
+  那一半沿用原来的。
+- **字段各归各位，别串**（这几处串过，每一个都存成另一种东西）：
+  - Skill 的类型从包内容推（`bubaoSkillTypeForValue`：带 @ 是 address，其余
+    是 zip；`Fields["skill_type"]` 显式给了就听它的），`description` 回归
+    「技能说明」本义，`location` 是 user / project。
+  - 知识库的 `kind` 是**哪一类资料**（text / url / markdown …，固定词表），
+    **分类不是类型**：把「笔记」当类型传下去，后端会归成 conversation，存出来
+    的东西和用户在面板上存的不一样（内容哈希里还带着类型）。分类归 `topic_hint`。
+  - MCP 登记显式标 `Source: corelib.MCPSourceManual`：布宝登记的就是人登记的，
+    别让它看起来像市场下发的。
+- **知识库的读身份交给后端**（`knowledgeListOptionsForBubao` 返回空过滤）：
+  空的过滤＝这个人的整个库（`applyDesktopKnowledgeMembershipRead`）。自己设
+  `IncludeEmptyOwner` / `OwnerLineage` 是白设 —— `normalizeKnowledgeListOptions`
+  会把它们改成成员制口径。
+- **任务清单给事实不给状态词**（`task.list`）：给 `workflow_status` /
+  `workflow_phase` / `pending_review`，状态词由读的人按 `taskStatusBucketFor`
+  同一把尺子推 —— 两边用同一份事实推，不会打架。
+- **工作台上的入口**（`guiapp/frontend/src/components/layout/BubaoTaskEditDialog.tsx`）：
+  任务记录行的「编辑信息」按钮。弹窗**只送变了的那几项**（与读回来的原值
+  比过，`bubaoTaskEditDiff`）：把读回来的原值原样写回去不是改，是白写一遍，
+  还可能把没碰过的字段写空；但模型那对、远端目标那组改了任一头就整组送。
+  保存失败把后端原话给用户看，不说成「改好了」。
+- 测试：`guiapp/bubao_data_manage_test.go`（目录是静态的、动作不重名、没登记
+  的动作调不动、要确认的动作没确认就不做）、`guiapp/bubao_data_manage_fix_test.go`
+  （Skill 类型从内容推、知识库读身份交给后端、名字不能被丢掉、模型那对要
+  一起改、远端目标缺的部分从现状补、没说的分类和标签留着原来的、知识库的
+  kind 不是分类）、`bubaoDataManage.test.ts`（目录读成好用的形状、按组求差）、
+  `bubaoTaskEdit.test.tsx`（点开编辑先读回来、只送改过的字段、只改端口也整组送、
+  换了服务商要重选模型、没做成不说成做成了）。
+
 ## 布宝的回话：不能是模板 (guiapp)
 
 2026-12-08 的截图事故：布宝把「北京天气，生成pdf」和「每10分钟汇报一下任务状态」

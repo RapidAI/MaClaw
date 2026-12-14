@@ -3073,6 +3073,15 @@ export function BubaoSteerTask(arg1:string,arg2:string):Promise<{ project_path?:
 // MANUAL SYNC: mirrors guiapp/bubao_steer.go BubaoSteerPendingNote.
 export function BubaoSteerPendingNote(arg1:string):Promise<string>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataCatalog.
+export function BubaoDataCatalog():Promise<Array<{ id?: string; title?: string; summary?: string; actions?: Array<{ id?: string; domain?: string; title?: string; summary?: string; requires_confirm?: boolean; destructive?: boolean }> }>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataRead.
+export function BubaoDataRead(arg1:{ action?: string; id?: string; query?: string; category?: string; limit?: number }):Promise<Record<string, any>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataWrite.
+export function BubaoDataWrite(arg1:{ action?: string; id?: string; name?: string; description?: string; working_dir?: string; provider?: string; model?: string; ssh_host?: string; ssh_user?: string; ssh_port?: number; ssh_work_dir?: string; content?: string; tags?: Array<string>; category?: string; fields?: Record<string, any>; entry?: Record<string, any>; kind?: string; confirm?: boolean }):Promise<{ action?: string; ok?: boolean; message?: string; changed?: Record<string, any> }>;
+
 export function ResolveBubaoAssistantModel(arg1:string):Promise<Record<string, any>>;
 
 export function SetDiarizationEnabled(arg1:boolean):Promise<void>;

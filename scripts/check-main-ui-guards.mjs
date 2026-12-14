@@ -278,6 +278,7 @@ const patchConfigFieldsDynamicAllowedSnippets = [
   ['guiapp/computer_use_warmup.go', 'a.PatchConfigFields(patch)', 'computer-use log prune policy patch is assembled from validated keep/max-age fields and optional auto-prune toggle'],
   ['guiapp/frontend/src/components/pages/MCPServerPanel.tsx', 'PatchConfigFields({ [field]: value })', 'MCP toggles restrict field to the two literal mcp_host_enabled keys'],
   ['guiapp/bugreport_gui.go', 'a.PatchConfigFields(patch)', 'bug-report daily reset persists a closed patch map of bug report switches and collection date'],
+  ['guiapp/bubao_data_manage.go', 'a.PatchConfigFields(req.Fields)', '布宝配置面把请求里带来的键原样交给 PatchConfigFields：键仍由后端白名单裁决，布宝只是转交'],
 ];
 
 const collectDynamicPatchConfigFieldFailures = (files, readFile, allowedEntries = patchConfigFieldsDynamicAllowedSnippets) => {
