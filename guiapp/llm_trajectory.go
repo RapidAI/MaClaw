@@ -1206,7 +1206,16 @@ func (r *TrajectoryRecorder) Flush() {
 	filename := fmt.Sprintf("%s_%s_%s.json", ts, safeID, uniq)
 	path := filepath.Join(r.dir, filename)
 
-	data, err := json.MarshalIndent(r.session, "", "  ")
+	// The trajectory is exported with the diagnostics bundle, so a password
+	// in it leaves the machine. The goal is the user's own text and the
+	// transcript carries the tool arguments: mask the credentials before the
+	// bytes touch the disk.
+	//
+	// The masking runs on the session copy, not on the serialized text: a
+	// text-level replacement would swallow the closing quote of a JSON
+	// string and leave the trajectory file unparseable, and a password that
+	// contains "&" or a quote would survive in its escaped form.
+	data, err := json.MarshalIndent(redactTrajectorySession(r.session), "", "  ")
 	if err != nil {
 		log.Printf("[Trajectory] marshal error: %v", err)
 		r.session = nil

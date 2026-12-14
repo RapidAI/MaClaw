@@ -205,6 +205,8 @@
 
 ### 9.1 P1 远程命令结果分类：设计 / 桌面端 / Hub 三方对齐（代码·安全姿态）
 
+对照表文档：`docs/design/remote-command-outcome-taxonomy-zh.md`。**P1-1（共享分类）与 P1-3（防回归）已落地；P1-2（Hub 侧收窄"结果未定"）仍待安全评审放行**——Hub 端保持今天的保守口径，桌面端分类不变。
+
 #### 9.1.1 现状与证据
 
 两端其实用**同一个等待实现**，但读法不同，于是同一物理事件在两侧得到不同判定：
@@ -433,6 +435,145 @@
 - P1 的实现**必须**在安全评审之后；本节只交付对照表、论证与测试设计。
 - P2 不得顺手动一次性家族契约或 C1 的形状。
 - P3 三项**分别立项、分别验收**：不得因为"都是故障"合并成一张工单，也不得用其中一项的结论代替另一项。
+
+### 9.5 实施状态（2026-12-14 落地轮）
+
+| 项 | 状态 | 交付物 |
+| P1-1 共享分类 | ✅ 已落地（评审后收紧） | `corelib/remote/ssh_outcome.go`（`ClassifySSHWaitOutcome` + **三类**结果码 unobserved / settled / interrupted；兑现不了的 `not_started` 已撤掉，零值改为保守读法）；桌面端 `trustedSSHWaitResult` 与 Hub 端 `hostSSHWaitOutcomeCode` 都读它，两端不再用 `default` 兜底成成功；notice 从捕获文本的**末行**读，远端命令自己打印 notice 文本不能左右分类 |
+| P1-3 防回归 | ✅ 已落地（评审后补强） | `corelib/remote/ssh_outcome_test.go`（逐个物理事件 + 负向红线断言 + "命令自己打印 notice 文本"断言 + 真正测到取消）、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`（Hub 端保守口径 + "认不出来的 outcome 不是成功"）、`guiapp/semantic_ssh_outcome_taxonomy_test.go`（桌面端分类与模型可见文字分开 + "认证失败不得把结果未定收窄"） |
+| P1-3 防回归 | ✅ 已落地 | `corelib/remote/ssh_outcome_test.go`（四个物理事件 + 负向红线断言）、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`（Hub 端保守口径钉住）、`guiapp/semantic_ssh_outcome_taxonomy_test.go`（桌面端分类与模型可见文字分开） |
+| P1-2 Hub 侧收窄 | ⛔ **未落地（按计划卡在安全评审）** | 改动与论证已写在 `docs/design/remote-command-outcome-taxonomy-zh.md` §4；评审签字后按该节执行，负向断言必须保持红 |
+| P2-1/P2-2 跨表面继承 | ✅ 已落地（评审后重做记账） | 退休事实随表面继承（`inheritRetiredFacts`），并且**每一条退休事实带着它写记录时的 scope**（`semanticRetiredFact`）；事实只追加不覆盖：同名能力再次退休时旧事实不会被抹掉——旧事实可能正持有一条"结果未定"的持有。执行记录按事实里的 scope 读，不再硬编码当前表面的 scope；于是"已结算的会话家族"在**子计划仍持有父 selection 的生产形状**下也读作"可继续"，而不是"本轮授权已用尽" |
+| P2-3 计划侧留位 | ⏳ 随 C1 | 在当前计划下开受管续接波次需要该选择仍在已发布的计划里，属统一 action 化（`action=resume`）的范畴；本轮不硬改计划结构 |
+| P3-1③ 502 文案分离 | ⚠️ 桌面端已可归因，hub 侧未做 | 桌面端现状已经把反代的 502 页面连同上游名写进日志（`err="MaClawSrv 不可达 body=<html>…502 Bad Gateway…nginx/1.24.0"`），聊天文案按既有评审保持"服务端连不上"的口径、与"工具不可用"分开；真正缺的是 **hub 侧的探活与告警**（本工作区拿不到部署权限），以及 13:11–15:26 那段窗口的根因结论 |
+| P3-3 凭据与认证失败 | ✅ 桌面端部分已落地（评审后重做脱敏） | `guiapp/credential_redaction.go`：口令按标签（补齐 JSON 键形态、`--password` / `sshpass -p`、中文标签）、**按值**、**目标主机相邻凭据串**三种形状脱敏；轨迹在**会话副本上结构化遮蔽**后再落盘，文件仍是合法 JSON、含 `&` `"` 的口令也遮得住，而内存里的会话副本不遮蔽（skill pipeline 读到的仍是模型原文）；回合日志统一走 `safeTaskForLog`，`[AgentLoop] start` 与 `[AgentLoop] MAX ROUNDS EXHAUSTED` 两行都不再落原文；口令登记提到 ssh 模式派发入口，五条洗参路径都登记。`trusted_ssh_auth_failed` 独立错误码与文案，认证失败不再读作"工具不可用"，且**不得**把结果未定收窄成已结算失败。凭据托管入口与轮换仍待运维侧确认 |
+| P3-3 凭据与认证失败 | ✅ 桌面端部分已落地 | `guiapp/credential_redaction.go`：口令按标签与**按值**两种形状脱敏，轨迹写盘前统一脱敏（诊断包会外发），回合日志同样脱敏；`trusted_ssh_auth_failed` 独立错误码与文案，认证失败不再读作"工具不可用"。凭据托管入口与轮换仍待运维侧确认 |
+
+| P1-4 完成判定收紧（单独立项） | ✅ 已落地 | `corelib/remote/ssh_manager.go`：`looksLikeShellPrompt` 改成**结构规则**（前缀须含 `@` / `~`，或是绝对路径且末字符为 `#` / `$`；单字符 `$ # %` 仍算，裸 `>` 仍排除）；旧判据降级为 `looksLikeLooseShellPrompt`，只在本会话**从未展示过结构化 prompt** 时兜底；写过命令之后不再从输出学 prompt 形态（`markCommandWritten` / `learnStructuredPromptLocked`）；`corelib/remote/ssh_prompt_structure_test.go` 钉住结构规则、兜底规则与会话自感知切换 |
+新增回归用例：`guiapp/semantic_ssh_outcome_taxonomy_test.go`、`guiapp/semantic_ssh_succession_test.go`、`guiapp/credential_redaction_test.go`、`corelib/remote/ssh_outcome_test.go`、`corelib/agentservice/dynamic_host_ssh_outcome_test.go`、`corelib/remote/ssh_prompt_structure_test.go`。
+
+### 9.6 独立评审轮（2026-12-14）
+
+三路独立评审（只读、逐条给证据）各出一份结论，修复如下。
+
+**P1（远程命令结果分类）**：评审判定 PARTIAL——红线在共享分类里"没有被真正执行"：共享分类把"没有 notice"当成了"已结算"的证据，而等待实现存在一条"期限到期、判定 prompt 成立、于是不发中断也不写 notice"的路径。可安全修的部分已修：
+
+- 撤掉兑现不了的 `SSHOutcomeNotStarted`，零值改为保守读法（`unobserved`）。
+- 删掉"期限到期且无输出 → 已中断"这一格：它假设"等待放弃前一定发了中断"，而该假设在等待实现的 prompt 判定路径上不成立。
+- notice 改从末行读；两端映射改为显式分支，认不出来的 outcome 不再兜底成成功。
+- Hub 端区分"断连"与"可能还在跑"改看会话状态，不再拿"等待有没有失败"当代理量。
+- 认证失败分支挪到"结果未定"判定之后：它不得把结果未定收窄成已结算失败。
+
+**P1-4（单独立项，本轮落地）**：评审里"未修"的那一项——等待实现对"命令已经结束"的判定偏松——已按单独立项落地：`looksLikeShellPrompt` 改为结构规则，`build: 50%` / `price: 100$` 这类命令自己的输出不再冒充 prompt；旧判据降级为"本会话从未展示过结构化 prompt"时的兜底，避免非标准 prompt（`sh:/tmp$`）被读成"命令还没结束"；写过命令之后不再从输出里学 prompt 形态。残留：命令若刻意打印与本会话相同的 prompt 形状仍无法区分，以及"从未展示过结构化 prompt 的会话"仍走宽松判据；已如实写进 `docs/design/remote-command-outcome-taxonomy-zh.md` §3。
+
+**P3-3（凭据脱敏）**：评审判定 FAIL——脱敏在 JSON 形态上整体失效，且会把轨迹文件变成非法 JSON；两条日志原文路径没有脱敏；两条 ssh 洗参路径没有登记口令。已修：
+
+- 轨迹脱敏改为**结构化**（在会话副本上遮蔽字段后再序列化）：轨迹文件仍是合法 JSON，含 `&` `"` 的口令也遮得住；内存里的会话副本不遮蔽，skill pipeline 读到的仍是模型原文。
+- 标签形态补齐 JSON 键形态、`--password` / `sshpass -p` 形态与中文标签；新增"目标主机相邻的凭据串"这一形态，覆盖**回合第一条日志**（那时宿主还不知道口令值）。
+- 回合日志统一走 `safeTaskForLog`：`[AgentLoop] start` 与 `[AgentLoop] MAX ROUNDS EXHAUSTED` 两行都不再落原文。
+- 口令登记提到 ssh 模式派发入口，五条洗参路径（select / connect / exec_released / exec_matched / exec）都登记。
+- 注册表满了淘汰最旧的一条并打日志，不再静默丢弃新口令。
+
+**P2（跨表面退休事实继承）**：评审判定 FAIL——两条高严重度。① scope 记账陈旧：同名能力二次退休时，新 grant 旁边留着**旧 scope**，未结算的持有被读成"已结算"，活工具会被递出去（评审用探针实测复现）。② 本次改动的首要目标在**生产形状下没有实现**：子计划仍持有父的 selection（need id 不变 ⇒ selection id 不变），于是走 found 分支，而执行记录按当前表面的 scope 读 → 查不到 → 同一事实父表面读作"可继续"、子表面读作"本轮授权已用尽"。已修：
+
+- 退休事实与"它写记录时的 scope"绑在同一条记录里（`semanticRetiredFact`），scope 不可能再与 grant 错配。
+- 事实**只追加不覆盖**：同名再次退休时追加新事实，旧事实（可能正持有一条"结果未定"）不会被抹掉；"结果未定"的判定改为该名字的**所有事实**逐条读，任一条未结算即持有。
+- 执行记录一律按退休事实里的 scope 读（`repeatSelectionSpent` / `selectionSpentListsNext` / `semanticRetiredRecordScopeForSelection`），不再硬编码当前表面的 scope；查不到事实时回落到本表面自己的 scope——零 scope 读不到任何记录，而读不到记录就是"已结算"这个危险方向。
+- 继承时父的旧条目不再覆盖子自己的条目。
+
+新增用例 `guiapp/semantic_ssh_succession_scope_test.go`：生产形状（子计划保留父 selection）下已结算的会话家族读作"可继续"；同名二次退休后旧持有仍在、请愿仍被拒；mailbox 等待回执跨表面继承后仍在；一次性家族继承后仍走 catalog miss。
+
+### 9.7 验证记录（2026-12-14 合并前）
+
+**窄集群**（本轮全部新用例在内）：`corelib/remote` 全包通过；`corelib/agentservice -run TestHostSSH` 通过；`guiapp` 窄集群（26 个选择器）通过。合并结果树（`origin/main` + 本分支）上重跑同样三组，同样全绿。
+
+**宽集群**（`TestSemantic|TestIMSemantic|TestDirectory|TestPetition|TestToolsSearch|TestRetired`）在**三棵树上各跑一遍**，失败清单逐项完全相同（26 项）：
+
+| 树 | 说明 | 宽集群失败数 |
+| --- | --- | --- |
+| 本分支最终状态 | 含本轮全部改动 | 26 |
+| 原始树 | 本轮改动全部回退后 | 26 |
+| `origin/main` | 干净检出，不含本轮改动 | 26 |
+
+结论：**本轮改动零新增失败**。这 26 项是 main 上既有的整簇顺序依赖问题——同一批用例单独跑会红、整簇跑时状态互相污染（症状为"已用尽/可继续/lookup 需要"等记账在用例间串扰），与本轮的分类收紧、完成判定收紧、凭据脱敏、退休事实记账都无关。它们不在本轮范围内，未做改动。
+
+**过程中排除的两个误判**（记录下来，避免下次重蹈）：
+
+1. 只跑失败子集做对照基线 —— 这些用例依赖同进程内其它测试建立的状态，单独跑必红，不能据此判断回归；必须整簇跑同选择器。
+2. 早先两份日志各 11 项失败且彼此一致，看似"基线干净" —— 那两份是同一棵树的两次运行，不是两棵不同的树；差异其实来自整簇与选择器口径，不是来自代码。
+
+### 9.8 第二轮独立评审轮（2026-12-14）
+
+上一轮的 P1-1（共享分类）与 P1-4（完成判定收紧）落地后，本轮又走了三路独立评审（只读、逐条给证据）：P1 红线复核、P3-3 脱敏覆盖面、P2 退休事实 scope。P1 红线复核与 P3-3 脱敏评审都拿到了结论（前者 FAIL，后者 FAIL），P2 那路在运行时故障中未拿到结论。
+
+**红线被违反（判定 FAIL，必须修）**：红线"未发出中断的期限到期，不得判为已结算"此前**只在文档里成立**。等待实现在"期限到期、shell prompt 已经回来"这条路径上既不发中断也不写 notice 就返回，分类器据"没有 notice"判 `settled`——而桌面端把 `settled` 渲染成**成功**并把输出交给模型。于是：
+
+- 一条**可能还在远端跑**的命令被当成成功，模型可以立刻递出下一条命令（正是红线要防的重复执行）；
+- 同一物理事件在 Hub 端却因为调用点多推了一次 `ctx.Err()` 被报成 `host_ssh_timeout`（结果未定）——**两端判定不一致**，且与等待实现自己的注释（"the command finished; do not interrupt it and do not report a timeout"）直接矛盾。
+
+**已修**（改动落在"等待实现自己记下退出理由"这一层，两端都只信分类器）：
+
+1. 等待实现新增 `SSHWaitDeadlinePromptBackNotice`：期限到期且 prompt 已经回来时追加到捕获文本末行，"每次放弃等待都留一条 notice"这条契约从此字面成立（`corelib/remote/ssh_manager.go`）。
+2. 分类器新增这一格 → `unobserved`（`corelib/remote/ssh_outcome.go`）。按红线，"未发出中断的期限到期"不得判为已结算。
+3. Hub 端不再用 `ctx.Err()` 二次推导"等待放弃了"，只保留"等待被调用方取消"这一格的保守口径（`corelib/agentservice/dynamic_host_ssh.go`）。
+4. 分类器读 notice 改为**末行整行等于**某个 notice 常量才算（此前是"末行包含"）：远端命令把 notice 文本印在更长的行里（`grep` 结果、日志尾巴）不再能左右分类。
+5. Hub 端"shell 仍忙"这一格的码由 `host_ssh_timeout` 改为 `host_ssh_outcome_unobserved`，与对照表 §1 一致。两个码都在"结果未定"名单里，**授权消费与"不邀请重试"的行为不变**，改的只是诊断含义。
+
+**对已结算集合的影响：桌面端变窄，Hub 端不变。** 变窄的方向保守：不可能让可能还在远端跑的命令被当成已完成。代价（如实登记）：命令在期限前不足一个稳定窗口（约 600ms）内结束时，桌面端从"返回输出"改判"结果未定"。
+
+**P3-3（凭据脱敏）：评审判定 FAIL——上一轮"结构化遮蔽"只覆盖了一半的形状，事故的原始形状仍然以明文落盘。** 评审用 Go overlay 在包内跑真实函数复现：
+
+- **轨迹的 assistant 行保留明文口令。** `guiapp/credential_redaction.go` 的 `redactCredentialValue` 只认 `string` / `[]interface{}` / `map[string]interface{}`，而 `TrajectoryEntry.ToolCalls` 的真实类型是 `[]llm.ToolCall`，落到 `default` 分支原样返回。落盘文件里同一个会话的两行：`role=tool` 行被遮了（走 map 分支），`role=assistant` 行没有——**这正是事故的原始形状**（模型写出的 ssh 工具调用里带着口令），而上一轮"轨迹脱敏已做结构化遮蔽"的结论只对 tool 行成立。
+- **标签规则会被"已知值替换"击穿。** `redactCredentialText` 先跑 `redactKnownCredentialValues`（无边界 `ReplaceAll`），当登记的口令值恰好是标签词的一部分（`pass` 是 `password` 的前缀），标签词先被替换成 `***`，后面的标签正则再也匹配不上——**它标出来的那个值留在了明文里**。
+- **遮蔽会把 JSON 变成非法 JSON。** 标签规则的无引号分支把值替换成裸 `***`，于是 `{"password":12345}` 变成 `{"password":***}`，工具参数这个 JSON 字符串不可解析（外层轨迹文件仍是合法 JSON，所以上一轮没看出来）。
+- **若干日志写入点没走脱敏**：远端编码子代理把 ssh 命令与结果整段打进日志（`command=%q result=%q`，口令若在 `sshpass -p` 里就整条落地）、`/btw` 子代理的 `starting query`、编码工作台清理请求文本、ASR 转写文本、语音命令的归一化/纠错文本。
+
+已修：
+
+1. `redactCredentialValue` 增加 `[]llm.ToolCall` / `[]map[string]interface{}` / `map[string]string` / `[]string` 分支，助手行的工具参数按文本规则遮蔽（JSON 键形态本来就覆盖）。
+2. 规则顺序改为**标签 → 位置 → 已知值**：已知值替换放最后，标签结构不会被它破坏，标签标出来的值一定被遮。
+3. 无引号分支改用带引号的遮蔽值（`"***"`），工具参数始终是合法 JSON。
+4. 日志写入点补脱敏：`compactCodingSubAgentLogText`（覆盖远端编码子代理的 ssh 命令/结果等全部调用方）、`/btw` 查询、编码工作台请求文本、ASR 转写文本、语音命令的输入与纠错文本。
+
+**登记为残留（本轮不做）**：
+
+- **登记空窗**：口令登记只在 ssh 工具被调用时发生（`semanticSSHInvocationArgsMode`），而回合第一条日志（`[AgentLoop] start`）写在这之前——那一刻只能靠形态规则兜底。纯小写口令（`abcdefgh`）、`pwd=` / `pw=` / `pass=` 这类标签、`root@host:22` 形式、主机名形式都漏。**补 `pwd`/`pw`/`pass` 标签会与既有用例冲突**（`+ pwd: /home/user/project` 是路径不是口令，既有用例明确要求原样保留），所以这三条留作残留而不是顺手改。
+- **启发式误伤**：`token = 100`（预算）、`password: /home/user/project`（路径）、`secret: sauce`（散文）会被标签规则遮掉；"目标主机相邻"规则会遮掉 `10.58.34.75 mayong MacLawsrv` 这类普通词。
+- **登记表上限 64 条**：满了淘汰最旧，被淘汰的口令在后续日志与轨迹里会继续以明文出现（代码注释自己承认了这一点）。登记表只活在内存，进程重启即清零。
+- **`corelib/llm/stream.go:1835`** 把截断成非法 JSON 的工具参数尾部 120 字节打进日志——core 层拿不到桌面端的脱敏引擎，本轮未改。
+- **两套规则集并存**：`corelib/security.RedactSensitiveString`（会话持久化）与本引擎（日志与轨迹）规则不同，同一条文本在聊天记录与轨迹里的遮蔽结果可能不一致；未查。
+
+**P2（退休事实 scope）：本轮评审在运行时故障中未拿到结论**，上一轮的结论与已落地的修复不变，本轮不对这块做新改动。
+
+### 9.9 验证记录（2026-12-14 第二轮）
+
+**窄集群**（本轮全部新用例在内）：
+
+| 范围 | 结果 |
+| --- | --- |
+| `corelib/remote` 全包（含新增 `ssh_wait_notice_test.go`） | ✅ 通过 |
+| `corelib/agentservice -run TestHostSSH` | ✅ 通过 |
+| `guiapp` 结果分类窄集群 | ✅ 通过 |
+| `guiapp` 脱敏窄集群（含 3 条新增用例） | ✅ 通过 |
+
+**宽集群两树对照**：选择器 `TestSemantic|TestIMSemantic|TestDirectory|TestPetition|TestToolsSearch|TestRetired`，在本轮最终树与"回退本轮全部改动后的基线树"（HEAD 树）上各整簇跑一遍：
+
+| 树 | 失败数 |
+| --- | --- |
+| 基线树（本轮改动全部回退） | 26 |
+| 本轮最终树 | 27 |
+
+失败清单**逐项比对：26 项完全相同**（同一批既有整簇顺序依赖问题，与 §9.7 记录的一致），本轮树多出的唯一一项是 `TestSemanticMCPInventorySeparatesSuccessfulSlowFromFailedProbe`，其失败原因是：
+
+```
+TempDir RemoveAll cleanup: unlinkat ...\.maclaw\data: The directory is not empty.
+```
+
+**这是 Windows 文件锁导致的 TempDir 清理 flake，不是断言失败**——该用例自己的断言通过，挂在测试结束时的目录清理上。AGENTS.md 已登记该类 flake 在干净基线上可复现。本轮没有修好任何既有失败（"仅基线失败"清单为空），也没有引入断言层面的新失败。
+
+**推送**：远端 main 以**快进**方式更新，内容 = 并行会话推送后的 head `114ff428` + 本轮 17 个文件；17 个文件的 blob 摘要与本地提交逐一比对，**0 处差异**。
+
+**为什么不是一个"两个父"的合并提交**：曾构造带两个父的合并提交并推送，被 GitHub 的 pre-receive 钩子拒绝——并行会话的本地分支历史里有 123MB 与 105MB 的实验数据集（`experiments/intent_decision/data/utt_vecs.jsonl` / `utt_vecs_none.jsonl`），超过 GitHub 100MB 单文件上限。按"不改写历史、不强推"的约束，本轮保留内容交付的快进提交；本轮的 6 个工作提交在分支 `release-12944` 上（`511758b2..5e91ea2b`），随下一次分支合入进入 main 的历史。
 
 ## 附录 1：本次变更集（A2 评审输入）
 

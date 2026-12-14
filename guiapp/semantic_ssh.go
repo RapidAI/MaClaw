@@ -895,6 +895,10 @@ func semanticTrustedSSHConnectArgsAllowed(args map[string]interface{}) (map[stri
 // whether that session can take a command; the catalog verdict is not a
 // keepalive answer.
 func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
+	// Every mode can carry the password, and the model wrote it into the
+	// arguments: register the value before the mode branches, so a path
+	// that forgets it cannot leave the password in clear in the trajectory.
+	rememberSSHCredentialArgs(argsJSON)
 	switch mode {
 	case "select":
 		return semanticSSHSelectInvocationArgs(argsJSON)
@@ -906,6 +910,20 @@ func semanticSSHInvocationArgsMode(argsJSON, mode string) (string, error) {
 		return semanticSSHMatchedEndpointArgs(argsJSON)
 	default:
 		return semanticSSHInvocationArgs(argsJSON, false, false)
+	}
+}
+
+// rememberSSHCredentialArgs registers the credential the model put into the
+// call arguments. The registration happens before the mode branches: a mode
+// that keeps the password and a mode that drops it both carry it in the
+// arguments the model wrote, and both reach the trajectory.
+func rememberSSHCredentialArgs(argsJSON string) {
+	var parsed map[string]interface{}
+	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
+		return
+	}
+	if password, ok := parsed["password"].(string); ok {
+		rememberCredentialSecret(password)
 	}
 }
 
@@ -1077,6 +1095,12 @@ func semanticSSHInvocationArgs(argsJSON string, connectMode, released bool) (str
 	var parsed map[string]interface{}
 	if json.Unmarshal([]byte(argsJSON), &parsed) != nil || parsed == nil {
 		return argsJSON, nil
+	}
+	// The password the model supplied is a credential: remember its value
+	// so it can be masked wherever it appears (the request text, the
+	// transcript, the trajectory) instead of only in the arguments.
+	if password, ok := parsed["password"].(string); ok {
+		rememberCredentialSecret(password)
 	}
 	changed, err := foldSemanticSSHPathAliases(parsed)
 	if err != nil {
@@ -1372,6 +1396,37 @@ func semanticTrustedSSHTimeoutSeconds() int {
 	return seconds
 }
 
+// semanticSSHAuthRejected reports that the remote host refused the
+// credentials.
+//
+// This is not a tool problem: the governed surface is there, the session is
+// there, and the password is wrong. Reading it as "the tool is unavailable"
+// sends the operator (and the model) looking in the wrong place.
+func semanticSSHAuthRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"no supported methods remain",
+		"unable to authenticate",
+		"authentication failed",
+		"auth failed",
+		"permission denied (publickey",
+	} {
+		if strings.Contains(message, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// remoteSSHAuthHint tells the operator what to check when the remote host
+// refused the credentials.
+func remoteSSHAuthHint() string {
+	return "\n[system] 远端拒绝了凭据（认证失败）。这不是能力缺失：请核对用户名与口令，或改用密钥认证（key_path）。出口 IP 被封禁表现为连接超时或被拒，不是这一条。"
+}
+
 // remoteSSHTimeoutHint tells the model why the host interrupted the command.
 // A wait below the safety cap can be raised. The cap itself cannot.
 func remoteSSHTimeoutHint(waited time.Duration) string {
@@ -1632,18 +1687,22 @@ func recoverTrustedSSHSession(mgr *remote.SSHSessionManager, session *remote.SSH
 // Only an explicit timeout notice means the wait gave up. A still-busy shell
 // stays unobserved so another command is not written into it.
 func trustedSSHWaitResult(lines []string, status remote.SessionStatus, waitErr error, command string) (string, error) {
-	output := strings.TrimSpace(strings.Join(lines, "\n"))
-	// The command was already written when the session ended, so whether it ran
-	// is no longer observable. A deadline with empty output must not win: that
-	// would look like a settled timeout and the next command would be sent to
-	// a session that is gone.
-	if status == remote.SessionExited || status == remote.SessionError {
+	// The wait evidence is read by the shared rule (corelib/remote): the
+	// desktop host and the headless host run the same wait implementation,
+	// so the same physical event must classify the same way on both. This
+	// function only maps that classification onto the desktop host's own
+	// error codes.
+	outcome, output := remote.ClassifySSHWaitOutcome(lines, status, waitErr)
+	switch outcome {
+	case remote.SSHOutcomeUnobserved:
+		// The command was already written when the session ended, so whether
+		// it ran is no longer observable. A deadline with empty output must
+		// not win: that would look like a settled timeout and the next
+		// command would be sent to a session that is gone.
 		return "", fmt.Errorf("trusted_ssh_outcome_unobserved")
-	}
-	if strings.Contains(output, remote.SSHWaitTimeoutShellBusyNotice) {
-		return "", fmt.Errorf("trusted_ssh_outcome_unobserved")
-	}
-	if strings.Contains(output, "[maclaw] 命令执行超时") || (waitErr == context.DeadlineExceeded && output == "") {
+	case remote.SSHOutcomeInterrupted:
+		// The host sent Ctrl+C and the shell prompt came back: the command
+		// was stopped, so the outcome is settled (a failed one).
 		if output == "" {
 			return "", fmt.Errorf("trusted_ssh_timeout")
 		}
@@ -1652,18 +1711,24 @@ func trustedSSHWaitResult(lines []string, status remote.SessionStatus, waitErr e
 			return "", fmt.Errorf("trusted_ssh_timeout")
 		}
 		return "", fmt.Errorf("trusted_ssh_timeout: %s", output)
+	case remote.SSHOutcomeSettled:
+		if output == "" {
+			return "", fmt.Errorf("trusted_ssh_empty")
+		}
+		// PTY capture pads each line out to the terminal width and leaves
+		// bracketed paste / title sequences in the text. That padding, not
+		// the metrics, is what pushed a status command over the preview
+		// budget.
+		output = compactSSHPtyOutput(output)
+		if output == "" {
+			return "", fmt.Errorf("trusted_ssh_empty")
+		}
+		return output, nil
+	default:
+		// An outcome this host does not know must not read as a success:
+		// the command may still be running on the remote host.
+		return "", fmt.Errorf("trusted_ssh_outcome_unobserved")
 	}
-	if output == "" {
-		return "", fmt.Errorf("trusted_ssh_empty")
-	}
-	// PTY capture pads each line out to the terminal width and leaves bracketed
-	// paste / title sequences in the text. That padding, not the metrics, is
-	// what pushed a status command over the preview budget.
-	output = compactSSHPtyOutput(output)
-	if output == "" {
-		return "", fmt.Errorf("trusted_ssh_empty")
-	}
-	return output, nil
 }
 
 // stripLeadingCommandEcho removes the PTY echo of command from the front of
@@ -1754,11 +1819,17 @@ func trustedSSHCommandResult(text string, err error, timeout time.Duration) stri
 		if errors.As(err, &idle) {
 			return semanticUnexecutedRejection(err)
 		}
+		// The unknown reading comes first: an error that says the session
+		// went away may still be running on the remote host, and no other
+		// reading may narrow that into a settled failure.
+		if strings.Contains(err.Error(), "unavailable") || strings.Contains(err.Error(), "disconnect") || strings.Contains(err.Error(), "outcome_unobserved") {
+			return "[system unknown] " + err.Error()
+		}
 		if strings.Contains(err.Error(), "trusted_ssh_timeout") {
 			return semanticPrefixedRejection(err) + remoteSSHTimeoutHint(timeout)
 		}
-		if strings.Contains(err.Error(), "unavailable") || strings.Contains(err.Error(), "disconnect") || strings.Contains(err.Error(), "outcome_unobserved") {
-			return "[system unknown] " + err.Error()
+		if semanticSSHAuthRejected(err) {
+			return semanticPrefixedRejection(fmt.Errorf("trusted_ssh_auth_failed")) + remoteSSHAuthHint()
 		}
 		return semanticPrefixedRejection(err)
 	}
