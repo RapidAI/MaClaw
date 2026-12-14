@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { localizeText } from "../../i18n";
-import { labelStyle, inputStyle } from "./LLMConfigPanelShared";
+import { labelStyle, inputStyle, profileSelectorsGridStyle } from "./LLMConfigPanelShared";
 import { hubOfficialModelAliases } from "../../utils/capabilityModelLabel";
 import type { BubaoProfileRef, BubaoProviderRef } from "../layout/bubaoSteward";
 
@@ -146,7 +146,7 @@ export function BubaoModelAssignment({ lang, providers, profile, disabled, onCha
             </div>
             <div className="llm-profile-band__body">
                 <p data-testid="bubao-model-readout">{readout}</p>
-                <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 8, alignItems: "end" }}>
+                <div className="llm-profile-selectors" style={profileSelectorsGridStyle}>
                     <div>
                         <label style={labelStyle}>
                             {localizeText(lang, "Provider", "服务商", "服務商")}

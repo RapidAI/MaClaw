@@ -3844,6 +3844,33 @@ script 的 error 事件，所以兜底用定时器而不是只靠 `onerror`）�
   unchanged; the quick chip role label is 会话/Chat (the coding-inherits
   read-only chip says 编程 · 跟随会话).
 
+## 模型分配的自动保存 (guiapp/frontend)
+
+- `LLMProfileAssignments` 没有保存按钮：所有草稿修改都走 `updateDraft`（8 处
+  入口，包括探测回写和 BubaoModelAssignment 的 onChange），400ms 静默
+  （`ASSIGNMENT_AUTO_SAVE_DELAY_MS`）后自动 `save()`。SuggestCombobox 的逐键
+  onChange 靠这段防抖合并成一次写；自动保存 effect 的依赖里有 `draft`
+  （对象身份），每一次编辑都会重置计时器，不是只在 dirty 翻转时排一次。
+- 保存成功后若草稿在请求期间又被改了：`load({ preserveDraft: true })` 只
+  刷新 revision/服务商清单、保留脏草稿，尾部保存拿新 revision 续存。
+  **不要改回 `load(true)`** —— 那会把刚保存的快照盖掉用户在途的编辑；
+  `preserveDraft` 不进 load 顶部那个「跳过重载」守卫（那个守卫只认
+  `preserveDraftForSwitchRef`），它只在读回后的 profiles 取舍处生效。
+- 保存失败 disarm（`autoSaveArmedRef`）：失败后不自动重试，错误条给
+  「重试保存 / 刷新草稿」；下一次草稿修改经 `updateDraft` 重新武装。外部
+  profiles-changed 事件在 dirty 时也取消挂起的计时器并 disarm（冲突文案
+  照旧，挂起的保存对着旧 revision 发只会失败一次）。
+- footer 是安静状态条（正在保存… / 更改将自动保存 / 已保存），只在
+  `saving || dirty || hasSaved` 时渲染；测试助手 `advanceAutoSaveWindow`
+  （fake timers）与 `awaitAutoSaveWindow`（真实睡眠）越过保存窗口。
+  **fake timers 必须 `vi.useFakeTimers({ shouldAdvanceTime: true })`**：
+  冻结的定时器会让 RTL `waitFor` 首轮失败后永远挂起，挂起的协程不还原
+  timers，把 fake 状态泄漏给文件里后面所有真实定时器用例（表现为一串
+  5s 超时，而单跑某个用例是过的）。
+- 紧凑化在 partial `60-hub-updates-models.css`（band 内边距/列宽/role 卡、
+  探测按钮与图片理解状态并排一行）；`App.css` 是拼装产物，改完跑
+  `node scripts/assemble-app-css.mjs` 再 `node scripts/verify-app-css-baseline.mjs --update`。
+
 ## 云端 Agent 任务状态显示 (guiapp/frontend)
 
 - The cloud task header pill (`TaskExecutionHeading` status prop) is REAL run
