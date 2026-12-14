@@ -2,7 +2,7 @@
 
 日期：2026-09-18
 范围：语义工具迁移（semantic managed surface）中的能力可用性设计
-状态：事故链已闭合，补偿层全部就位；本计划面向防复发与框架演进
+状态：事故链已闭合，补偿层全部就位；本计划面向防复发与框架演进。2026-12-14 事故后仍有三项**明确未做**的遗留（代码·安全姿态 P1、代码·框架 P2、运维 P3），已分别立项并写入 §9
 
 ## 修订记录
 
@@ -21,6 +21,7 @@
 | v12 | 附录 1 同步至 35 文件（RunnerUp/地板/时限批次 10 个新文件入册）；标注 `corelib/intent/classifier.go` 为与并行会话的共用文件；附录 2 补 `hub/internal/httpapi/llm_usage_reports.go` |
 | v13 | 2026-12-14 事故追加：新增 §8——ssh 从工具面「消失」的机制链（请愿静默拒绝 → 目录 miss → 页面指路 craft_tool），落地修复（会话家族请愿走活的 legacy ssh 工具门 + 拒绝不再计为 catalog miss + 页面禁止脚本绕过），并给出新不变量与两个执行测试 |
 | v14 | §8 续修：补上"结果未知"这一支——执行记录未结算时不递活工具（防重复执行），目录行与 `tools_search` 状态行按"结果未知/已用完"分流说真话；§8.3 判定收窄说明与 §8.5 遗留项按查证结果改写（"provider 绑定过期"假设已证伪，触发点是环境侧非 ok 结果） |
+| v16 | 新增 §9：为三项**明确未做**的遗留制定落地计划——P1 远程命令结果分类的三方对齐（代码·安全姿态，须安全评审）、P2 退休但存活的选择如何续接（代码·框架，归属 C1/C2）、P3 运维三项分别立项（hub 反代 502 / LLM 上游链 502·504·超时 / ssh 认证失败与凭据明文落盘）。同时按代码事实修正 §8.2 与 §8.5 两处不准确表述：**桌面端的超时是"已结算失败"而不是"未知"**，Hub 侧却丢弃了同一等待实现回传的中断证据 |
 | v15 | 自审修正：v14 里"执行记录跨 re-plan 仍是权威"的说法**不成立**——`planExecutionKey` 含 plan id 与 turn id，而 surface 继承发布新 scope 且不带走 retired grants；结果未知又被刻意排除在 re-plan 资格之外。代码注释、§8.3/§8.4/§8.5 全部按事实改写，"未结算"判据统一到仓库自己的 `tool.SelectionExecutionUnsettled`；回归测试改钉生产形状（计划仍持有该选择）并保留"计划答不上来"这一防御用例 |
 
 ## 1. 背景
@@ -56,6 +57,8 @@
 ## 3. 改进计划
 
 每个条目带**验收标准**；无验收标准的计划项等于没有计划项。
+
+> 2026-12-14 事故后新立项的三项遗留（代码·安全姿态 P1、代码·框架 P2、运维 P3）不在本节 A–D 之内，各自立项于 §9。
 
 ### A. 立即（运维与收尾，本周）
 
@@ -107,6 +110,7 @@
 | B1–B4 | 语义框架维护者 | 每完成一项在本文件打勾并附链接；全部完成时开一次 30 分钟回顾，核对"是否有迁移绕过清单"。**进度（2026-09-18）：B1 ✅（检查表已交付）、B4 ✅（事件流落地）、B3 ✅（审计完成，见附录 4；L1–L4 立项）、B2 随 B1 交付** |
 | C1–C3 | 语义框架维护者 | 框架修订立项时从本表生成子任务，不另行排期 |
 | D1–D2 | 语义框架维护者（分别随 B4、B3 完成） | 第一个发布周期出基线报表 |
+| P1–P3（2026-12-14 遗留，见 §9） | 语义框架维护者（P1/P2）+ hub 部署与运维（P3）+ 安全评审人（P1 放行） | 按 §9.4 的检查点表逐项打勾；责任人在首次评审会上指定，本表仍为角色占位 |
 
 责任人在首次计划评审会上指定；本表"语义框架维护者"为角色占位。
 
@@ -144,7 +148,7 @@
 
 ### 8.2 机制链
 
-0. **触发点：结果未知的 ssh 调用按安全规则持有波次**。超时/掉线会让一次远程命令的结果变成"未知"（命令可能还在远端运行），波次规则因此不自动列下一条（`结果未定：不要再次调用`），ssh 于是离开函数列表。**这一步本身是对的**——把未知结果当成可以立刻重跑，正是 §11.55 修掉的缺陷；问题出在模型被要求"再请愿一次"之后宿主怎么回答。
+0. **触发点：结果未定的 ssh 调用按安全规则持有波次**。掉线、或中断后 shell 仍未返回（命令可能还在远端运行）会让一次远程命令的结果变成"结果未定"，波次规则因此不自动列下一条（`结果未定：不要再次调用`），ssh 于是离开函数列表。**这一步本身是对的**——把结果未定当成可以立刻重跑，正是 §11.55 修掉的缺陷；问题出在模型被要求"再请愿一次"之后宿主怎么回答。（注：**超时在桌面端不算"结果未定"**：宿主等不到 prompt 时会发 Ctrl+C 中断并收回 prompt，那是已结算失败。桌面端与 Hub 端口径不一致这件事立为 §9.1 的 P1，不在本次修复范围内。）
 1. **请愿静默拒绝**（`guiapp/im_agent_loop_shared.go`，`PetitionToolCall` 的 retired 分支）：本回合已经授予过、随后用尽（spent）的名字，再请愿时返回 `(false, "")`。空消息不携带任何事实——模型无法区分"这一回合的这次调用用完了"与"产品里没有这个能力"。
 2. **静默拒绝被当成目录 miss**（同文件 `admitDiscoverySearchNeeds`）：请愿失败计入 `failed`，`failed>0 && !admitted && !held` 打开 `noteDiscoveryCatalogMiss()`，页面决策落到 `semanticToolsSearchDiscoveryUnloaded`：
    「这些名字这一步没有加载。先调用 search_and_install_skill，query 用用户的原话；没有可用 Skill 时再调用 craft_tool。」
@@ -180,10 +184,255 @@
 ### 8.5 遗留项（不在本次静默修掉的范围内）
 
 - **这次持有按表面（scope）生效，不跨 surface 继承**：执行记录的键含 plan id 与 turn id（`planExecutionKey`），surface 继承会发布新的 scope 并新建空的 retired grants，父表面的记录在子表面读不到。**这不削弱本次修复**：结果未知被刻意排除在 re-plan 资格之外，所以"未结算"不是继承产生的状态；请愿发生在跑过那条命令的同一个表面上，记录读得到。真正需要跨继承延续的是"re-plan 后已不在计划里的 ssh 选择如何续接"，见下条。
-- **触发点是环境侧的非 ok 结果，不是绑定过期**。先前怀疑"ssh 发布模式随活会话数在回合中途变化（connect→exec→select）导致 provider 绑定过期"（`dynamic_binding_stale`）——**该假设经查证不成立**：`dynamic_binding_stale` 只作用于 MCP/skill 的动态目录，builtin ssh 走的是计划 + 签发机制，不经过那条路径。真实链条是：一次 ssh 调用返回非 ok 结果（超时/掉线）→ 结果判为"未知"（命令可能还在远端运行）→ 波次按安全规则持有该家族 → 工具离开函数列表 → 模型请愿 → 宿主静默拒绝 → 页面误判 catalog miss → 模型改用 craft_tool 自己连。
-- **ssh 的超时/掉线一律判"未知"是既定的刻意保守取舍**（`semantic-tool-routing-design-zh.md` §11.6x 一线）：判据是"没人能证明命令没在跑"，而不是"这次调用大概率失败了"。收窄这条判据会让宿主在无法确证时重复执行同一条远程命令，属于安全姿态变更，**必须单独论证、单独评审**，本次不静默做掉。本次只保证：**结果未结算时不递活工具**（不邀请重复执行），且宿主对模型说真话。
-- 回合中途被"用尽"的那个 ssh 选择（已经不在当前计划里时）应如何续接，属于 C1/C2 的统一 action 化范畴。本次只保证它不再被说成"能力不存在"，不解决"如何续接"。
-- 诊断包同时暴露了两个**与本次修复无关的独立问题**（未处理，需各自立项）：hub 自 13:11 起持续 502（`MaClawSrv 不可达`）；09:35 那轮对 10.58.34.75 的 ssh 认证失败是密码不对（`no supported methods remain`），不是工具面问题。
+- **触发点是环境侧的非 ok 结果，不是绑定过期**。先前怀疑"ssh 发布模式随活会话数在回合中途变化（connect→exec→select）导致 provider 绑定过期"（`dynamic_binding_stale`）——**该假设经查证不成立**：`dynamic_binding_stale` 只作用于 MCP/skill 的动态目录，builtin ssh 走的是计划 + 签发机制，不经过那条路径。真实链条是：一次 ssh 调用返回非 ok 结果（掉线 / 中断后 shell 仍忙）→ 结果判为"结果未定"（命令可能还在远端运行）→ 波次按安全规则持有该家族 → 工具离开函数列表 → 模型请愿 → 宿主静默拒绝 → 页面误判 catalog miss → 模型改用 craft_tool 自己连。
+- **"结果未定"的判定在两端不一致，而且桌面端的超时并不是"未知"**——这是本次没做、必须单独评审的安全姿态问题，落地计划见 §9.1 的 P1。事实：桌面端 `trustedSSHWaitResult`（`guiapp/semantic_ssh.go:1634`）读的是等待实现回传的 notice——宿主等不到 prompt 时会发 Ctrl+C 并收回 prompt，这种情况判**已结算失败**（`trusted_ssh_timeout` → `[system rejected]`）；只有"中断后 shell 仍未返回 / 传输不可用 / 掉线"才判**结果未定**（`trusted_ssh_outcome_unobserved` → `[system unknown]`）。Hub 侧相反：`executeReviewedHostBoundSSH`（`corelib/agentservice/dynamic_host_ssh.go:182`）在 `:206` 先判等待期限到期就返回 `host_ssh_timeout`，**把同一个等待实现回传的中断证据整个丢掉**，于是超时被判结果未定；框架设计文档 `semantic-tool-routing-design-zh.md:1347` 写的又是"超时/断连 = unknown"。三条口径、两套物理依据，按错误码名字对齐会引入重复执行风险。收窄这条判据属于安全姿态变更，**必须单独论证、单独评审**，本次不静默做掉。本次只保证：**结果未结算时不递活工具**（不邀请重复执行），且宿主对模型说真话。
+- 回合中途被"用尽"的那个 ssh 选择（已经不在当前计划里时）应如何续接，属于 C1/C2 的统一 action 化范畴。本次只保证它不再被说成"能力不存在"，不解决"如何续接"。落地计划见 §9.2 的 P2。
+- 诊断包同时暴露了三个**与本次修复无关、必须各自立项**的问题：hub 自 13:11 起持续 502（`MaClawSrv 不可达`，nginx 反代不到后端 MaClawSrv）；LLM 上游链在 11:33–11:50 出现超时 / 502 / 504 / TLS 握手失败；09:35 那轮对 10.58.34.75 的 ssh 失败是**密码不对**（`no supported methods remain`），且口令明文落进了轨迹与日志。三项分别立项，计划见 §9.3。
+
+## 9. 明确未做事项的落地计划（2026-12-14 事故后立项）
+
+### 9.0 本节说明
+
+2026-12-14 事故（§8）落地三轮修复后，还剩三件**明确没有做**的事。它们没被顺手做掉的理由各不相同：P1 改的是安全姿态（收窄"结果未定"的判定范围），按 §7「宁慢勿乱」必须单独论证、单独评审；P2 是框架级问题，终态形态由 C1/C2 决定；P3 需要 hub 部署侧与运维权限，本工作区拿不到。
+
+本节把这三件事写成可执行的计划，规则照旧：**每项带验收标准，无验收标准的计划项等于没有计划项**；每项都写明"不做什么"，避免执行时被顺手扩大范围。
+
+三条约束贯穿本节：
+
+1. **不静默改安全姿态**（§6、§7）：P1 的代码改动必须经安全评审放行；本节先只交付对照表、论证与测试设计。
+2. **执行记录是权威，计划不是**（§8.4）：P2 不引入第二套"这个选择能不能续接"的判据。
+3. **说真话**（§8.4）：P3 每一项都要落到"用户看到的文案 / 运维看到的告警"，不能只改日志。
+
+### 9.1 P1 远程命令结果分类：设计 / 桌面端 / Hub 三方对齐（代码·安全姿态）
+
+#### 9.1.1 现状与证据
+
+两端其实用**同一个等待实现**，但读法不同，于是同一物理事件在两侧得到不同判定：
+
+| 物理事件 | 桌面端（GUI） | Hub（headless） | 框架设计基线 |
+|---|---|---|---|
+| 命令根本没写出去（无会话 / 前置校验失败） | 可撤回（`semanticEffectNotStarted` → "工具仍可用"） | `host_ssh_session_unavailable` → **结果未定** | — |
+| 写入前掉线 | 可撤回（`semanticSSHInPlaceLostBeforeWrite`） | `host_ssh_session_disconnected` → **结果未定** | — |
+| 等待期限到期，宿主已发 Ctrl+C 且 prompt 已回收 | **已结算失败**（`trusted_ssh_timeout` → `[system rejected]`） | `host_ssh_timeout` → **结果未定** | "超时/断连 = unknown" |
+| 中断后 shell 仍忙 / 传输不可用 | 结果未定（`trusted_ssh_outcome_unobserved` → `[system unknown]`） | `host_ssh_outcome_unobserved` → 结果未定 | 同上 |
+
+证据到行：
+
+- 等待实现只有一处：`corelib/remote/ssh_manager.go:806 WaitForOutputContext`。期限到时它会发 Ctrl+C（`h.Interrupt()`），并在输出尾部附一条 notice——`"[maclaw] 命令执行超时，已发送 Ctrl+C 中断"` / `"…（无输出），已发送 Ctrl+C 中断"` / `SSHWaitTimeoutShellBusyNotice`（`"[maclaw] 命令执行超时，中断后 shell 仍未返回"`，`ssh_manager.go:15`）。
+- 桌面端**读** notice：`guiapp/semantic_ssh.go:1634 trustedSSHWaitResult` 把"已发中断"判成 `trusted_ssh_timeout`、"shell 仍忙"判成 `trusted_ssh_outcome_unobserved`；`guiapp/semantic_ssh.go:1751 trustedSSHCommandResult` 再把前者渲染成 `[system rejected]`、后者渲染成 `[system unknown]`；`guiapp/im_agent_loop_shared.go:8980 semanticSelectionOutcomeUnknown` 的判据就是 `[system unknown]` 前缀（底层 `corelib/agentruntime/semantic_outcomes.go:44`）。
+- Hub 侧**不读** notice：`corelib/agentservice/dynamic_host_ssh.go:182 executeReviewedHostBoundSSH` 在 `:206` 先判 `runCtx.Err() != nil` 就返回 `host_ssh_timeout`，把 `WaitForOutputContext` 返回的 lines（含 notice）整个丢掉；`corelib/agentservice/dynamic_semantic_execution.go:618 dynamicHostObservedExternalUnknown` 把 `host_ssh_timeout` / `host_ssh_session_disconnected` / `host_ssh_session_unavailable` 一律列为"结果未定"。
+- 框架设计基线：`docs/design/semantic-tool-routing-design-zh.md:1347` 写的是"超时/断连 = `unknown`，不自动重连重跑"。
+
+三个可观察后果：
+
+1. 桌面端一次超时后可以开下一个兄弟命令（`guiapp/im_agent_loop_shared.go:3129 openNextRepeatSibling` 的注释写明"宿主停等"属于已结算失败）；Hub 侧同一次超时把授权消费成"结果未定"，模型被告知"没人能证明命令没在跑"——而证据（Ctrl+C 已送达、prompt 已回收）恰恰就在被丢掉的那段输出里。
+2. Hub 把"根本没写出去"（无会话 / 写入前掉线）记成"结果未定"：物理上确定没发生，却白烧一次授权，并对模型说了假话。
+3. 三条口径（设计 / 桌面端 / Hub）各说各话；未来任何一次"按错误码名字对齐"的改动，都可能把一个**未发出中断**的期限到期判成已结算失败，直接招来重复执行。
+
+#### 9.1.2 目标
+
+- 分类判据从"错误码的名字"换成"物理事实"，两端共用同一张对照表：① 未写出 → 可撤回；② 已发中断且 prompt 回收 → 已结算失败；③ 已发中断但 shell 仍忙 / 传输不可用 → 结果未定；④ 期限到期但未发出中断 → 结果未定。
+- 同一物理事件在两端给同一判定（`corelib/agentruntime/semantic_outcomes.go` 的注释已写明这条要求："every host makes the same retry decision"）。
+- 堵死"按名字对齐"这条未来的风险路径。
+
+#### 9.1.3 非目标
+
+- 不改桌面端现状分类（"已发中断 + 回收 prompt = 已结算失败"是评审过的取舍，本次不动）。
+- 不引入自动重试，不改「宁慢勿乱」，不碰一次性家族（`generate_pdf` 等）契约。
+- 不在 Hub 侧新增中断发送（见 P1-4）。
+
+#### 9.1.4 方案
+
+| 子项 | 内容 |
+|---|---|
+| P1-1 共享分类 | 把 notice 解析从 `guiapp/semantic_ssh.go` 提到 `corelib`（`corelib/remote` 或 `corelib/agentruntime`）的一处共享函数，输出稳定分类码（`not_started` / `interrupted_settled` / `outcome_unobserved`）；桌面端与 Hub 都调用它，删掉两端各自的 notice 解析 |
+| P1-2 Hub 侧按物理事实分类 | `executeReviewedHostBoundSSH` 先看 `WaitForOutputContext` 回传的 notice 再决定错误码；`host_ssh_timeout` 拆成 `host_ssh_interrupted`（已结算失败）与 `host_ssh_outcome_unobserved`（结果未定）；`host_ssh_session_unavailable` 与写入前的 `host_ssh_session_disconnected` 改回"未开始"（可撤回），不再计入 `dynamicHostObservedExternalUnknown` |
+| P1-3 防回归 | 表驱动测试（4 个物理事件 × 2 个宿主）；一条**负向**断言——"未发出中断的期限到期被判为已结算"必须让测试变红；在 `SelectionOutcomeUnknown` 的注释里写明"`timeout` 一词在两端不指同一件事，按名字对齐会引入重复执行" |
+| P1-4（**默认不做**） | 让 Hub 在"期限到期且无法回收 prompt"时也发 Ctrl+C。收益是两侧口径彻底统一；代价是 headless 下会杀掉用户希望它继续跑的长任务。按 §7 只登记不实施 |
+
+#### 9.1.5 验收标准
+
+1. `corelib` 里有一处共享分类函数 + 一份对照表文档 `docs/design/remote-command-outcome-taxonomy-zh.md`；桌面端与 Hub 两端都调用它，代码里不再存在两份 notice 解析。
+2. 表驱动测试覆盖 4 个物理事件 × 2 个宿主，全绿；其中包含 P1-3 的负向断言（"未发中断判已结算" → 红）。
+3. 现有用例原样转绿：`guiapp/semantic_ssh_unobserved_test.go`、`guiapp/remote_watch_test.go`、`corelib/agentservice/dynamic_host_ssh_test.go`、`corelib/agentservice/dynamic_semantic_replay_test.go`。
+4. Hub 侧"未开始"回到可撤回后，`host_ssh_session_unavailable` 不再被 `dynamicHostObservedExternalUnknown` 计入（有定向断言）。
+5. 有一份安全评审记录，含红线条款：**"未发出中断的期限到期不得判为已结算"**。
+6. 框架设计文档 `semantic-tool-routing-design-zh.md:1347` 那句"超时/断连 = unknown"补上按物理事实分档的说明——否则下一位维护者仍会按名字对齐。
+
+#### 9.1.6 风险 / 依赖 / 交付物 / 责任 / 检查点
+
+- **风险**：P1-2 收窄了 Hub 侧的"结果未定"集合 → headless 下模型可能重发一条其实已结算的命令。缓解：放宽的唯一依据是"宿主自己产生的中断证据"，且只放宽"已发中断且 prompt 回收"这一种；P1-4 明确不做。共享分类函数落到 `corelib` 会同时影响桌面端与 headless 的既有测试；用基线对照法判定"是否新增失败"。
+- **依赖**：安全评审拍板（P1-2 属收窄未知集合）；不依赖 C1/C2；P3 的运维事实（Hub 侧超时实际频次）作为评审输入。
+- **交付物**：对照表文档 + 共享分类函数 + 表驱动测试 + 安全评审记录 + 框架设计文档修订。
+- **责任占位**：语义框架维护者（实现）、安全评审人（放行）、运维（提供 Hub 超时频次）。
+- **检查点**：① 对照表与测试设计先评审（不改代码）→ ② 安全评审放行 → ③ 实现 → ④ 随框架迭代窗口合入。
+
+### 9.2 P2 退休但存活的选择如何续接（代码·框架）
+
+#### 9.2.1 现状与证据
+
+受管面的"续接"有两道前置，**都挂在同一个表面 + 同一份计划上**：
+
+1. `guiapp/im_agent_loop_shared.go:3129 openNextRepeatSibling`：先要 `semanticRetiredGrantForName` 找得到退休授权（退休表是表面本地字段，见 `guiapp/semantic_turn_directory.go:898`），再要 `semanticSelectionByID(c.semanticSurface.plan, retired.SelectionID)`（`:3146`）**在当前计划里仍能找到这个选择**，才开得出下一个兄弟节点。
+2. `guiapp/semantic_tool_routing.go:5544 publishSemanticChildRevision`：发布子表面时 `childScope.PlanID/TurnID` 被改写，并用**空的** `retiredGrants: make(map[string]tool.InvocationGrant)`（`:5606`）造子表面；父表面的退休事实既没进子表面，也没进子计划。
+
+于是：**一次远程命令用尽后，只要计划被重写（失败 re-plan 或请愿扩展），这个选择就"既不在计划里、也不在退休表里"**——既开不出兄弟节点（`openNextRepeatSibling` 找不到 selection），也识别不出"它已退休但会话还活着"（退休表是空的）。剩下的只有 legacy overlay 兜底（`overlayLegacySSHTool`），而 legacy 面的参数形状与凭据处理路径和受管面不同——正是 C1 要消灭的分裂。
+
+注：结果未定**不会**经由 re-plan 走这条路（`corelib/tool/semantic_replan.go` 的 `ReplanFailureEligible` 只认 `*_binding_stale` / `*_bound_execution_unavailable`）；会让选择从计划里消失的是**普通失败**触发的 re-plan。
+
+#### 9.2.2 目标
+
+- 给"已退休、但会话仍绑定本主体、且仍在同一任务里"的远程命令选择，一条**受管的续接路径**，不依赖 legacy overlay 兜底。
+- 续接资格只由执行记录决定（§8.4）：结果未定 → 不递活工具（不变）；已结算失败 → 可续接。
+
+#### 9.2.3 非目标
+
+- 不改一次性家族契约（`send` / `deliver` / `generate_pdf` 用尽后不再有续接；`TestDiscoveryUnloadedNeedsDoesNotKeepPlanCall` 必须保持绿）。
+- 不复活 connect/exec 分裂（终态由 C1 统一 action 化）；不在本项里解决 P1 的分类问题（两条独立不变量）。
+
+#### 9.2.4 方案
+
+| 子项 | 内容 |
+|---|---|
+| P2-1 退休但存活显式化 | 表面新增 `retiredButLive`（selection id → {家族、会话 id、参数形状、最后结算状态}）；退休时写入，**随表面继承**（子表面从父表面复制，而不是空 map） |
+| P2-2 续接判据 | 仅当"会话仍绑定 + 结算状态 = 已结算失败"才允许开续接波次；结果未定一律不续接（与 P1 独立） |
+| P2-3 计划侧留位 | 计划被重写时，若存在退休但存活的选择，计划器保留一个续接节点（或由表面在计划外挂一个续接选择），使 `openNextRepeatSibling` 的两个前置不再同时落空 |
+| P2-4（随 C1/C2 退役） | 统一 action 化 adapter 用 `action=resume` 承接续接，P2-1~P2-3 的临时结构随之退役 |
+
+#### 9.2.5 验收标准
+
+1. 一条端到端回归用例覆盖**生产形状**（调用过了、grant 已退休、计划已重写且不再列出该选择）与**防御形状**（计划答不上来）：续接路径可达，页面不说"能力不存在"、不指路 craft_tool/脚本绕过。
+2. `guiapp/semantic_ssh_connect_test.go` 现有四条用例原样转绿：`TestDiscoverySpentSSHPetitionReopensTheGovernedSurface`、`TestDiscoverySpentSSHPetitionFallsBackToTheLiveSSHTool`、`TestDiscoverySpentSSHRefusalIsNotACatalogMiss`、`TestDiscoveryUnsettledSSHFamilyKeepsTheDoubleRunGuard`。
+3. 一次性家族契约保持：`generate_pdf` 授权用尽后**仍要**打开 catalog miss；`TestDiscoveryUnloadedNeedsDoesNotKeepPlanCall` 绿。
+4. 定向断言：退休但存活的选择在**子表面**上可被读到（退休表随表面继承）。
+5. 负向用例：结算状态为"结果未定"的选择**不得**因本项变得可调用（双跑防护不被削弱）。
+6. 随本项交付一页设计说明（续接契约的字段与状态机）。
+
+#### 9.2.6 风险 / 依赖 / 交付物 / 责任 / 检查点
+
+- **风险**：把"退休"从"用尽"扩展到"续接"，可能削弱一次性家族的授权边界。缓解：退休但存活**只对会话家族**开放（沿用 `semanticRetiredSessionFamily` 已收窄的判定：仅远程命令家族 ssh），一次性家族不进入该表。子表面继承退休事实可能让"更早的失败"跨计划复活；缓解：继承只带"结算状态 + 会话绑定"，不带"是否已完成"——完成集合仍由 `tool.LoadCompletedSelections` 单独投影。
+- **依赖**：终态形态依赖 C1/C2；P2-1/P2-2 可先落地，不等 P1。P2 的"结算状态"取值依赖 P1 的分类口径；P1 未落地时按现有口径实现（桌面端：已结算失败 / 结果未定）。
+- **交付物**：表面字段 + 继承逻辑 + 回归测试 + 一页设计说明。
+- **责任占位**：语义框架维护者。
+- **检查点**：本节评审通过后优先落 P2-1/P2-2（不依赖 C1）；P2-3 随下一次计划器改版；P2-4 随 C1。
+
+### 9.3 P3 运维三项（分别立项，三者互不依赖）
+
+#### 9.3.1 P3-1 hub 反代 → MaClawSrv 的 502（13:11:00–15:26:11）
+
+**现状与证据**（诊断包 `logs/`）：
+
+- `logs/bots/main.log`：`13:11:02` 起 `POST /api/v1/bots/main/inbox hub=hub.maclaw.top status=502`，`err="MaClawSrv 不可达 body=<html>…502 Bad Gateway…nginx/1.24.0"`，最后一条 `15:26:11`。
+- 同时段 `/api/v1/bots/conversation` 轮询同样 502（`maclaw.log` 13:11:00、13:19:23、13:41:29…），`[hub-llm-service] probe failed … status query failed: 502 Bad Gateway`（13:19:28、13:41:29），`[capability-market] managed sync … status=502`（13:41:29）。
+- `logs/registration.log`：`13:10:59` 起 `RemoteHubClient.Connect failed … websocket: bad handshake`——**WebSocket 同时断了**，起点比第一条 502 早 3 秒。
+- 结论：**hub 侧 nginx 反代不到后端 MaClawSrv**（HTTP 与 WS 同时失败），桌面端代码没有问题；窗口约 2 小时 15 分。
+
+**目标**：反代不可用时能被快速发现、快速失败，并说清这是服务端故障而不是用户的问题。
+
+**非目标**：不在桌面端做"绕过 hub"的通道；不改 MaClawSrv 业务逻辑（需 hub 部署侧定位）。
+
+**方案**：① hub 侧对反代上游做探活 + 熔断/退避（上游不可达时快速失败，不把每次请求都打到后端）；② nginx 侧显式化 `proxy_connect_timeout` / `proxy_next_upstream`，502 错误页带上游标识以便归因；③ 桌面端把 502 的呈现从"MaClawSrv 不可达"改为可归因文案（hub 反代不可达 / 上游未响应 / 属服务端故障），并与"工具不可用"区分开——这正是本次事故里最容易误判的一点。
+
+**验收标准**：
+
+1. 上游不可达时反代在 ≤2s 内让请求失败（p95），且错误响应带上游标识。
+2. 桌面端文案能把"hub 反代故障"与"工具不可用 / 凭据错误"区分开（定向用例）。
+3. 一次演练（临时停 MaClawSrv）能复现 502 并验证恢复；结论进运维手册。
+4. 告警：反代 502 连续 ≥5 分钟 → 值班可感知（通道由运维指定）。
+5. hub 侧给出 13:11–15:26 这段窗口的**根因结论**（后端崩溃？重启？连接数耗尽？），结论回填本节。
+
+**风险**：探活/熔断参数过紧会把偶发抖动放大成拒绝服务。缓解：熔断只对"连续不可达"触发并带半开探测，参数由运维按真实流量定。
+
+**依赖**：**hub 部署侧与运维权限**（本工作区无法验证 hub 后端状态；`https://hubs.maclaw.top/` 首页 200，但 `/health`、`/api/v1/health`、`/version`、`/api/version` 全部 404——这些路径不存在，不能作为探活依据）。
+
+**交付物**：运维配置变更 + 演练记录 + 桌面端文案改动 + 本节回填的根因结论。
+
+**责任占位**：hub 部署 / 运维 + 桌面端文案负责人。
+
+**检查点**：① 立项确认（运维接单）→ ② 根因结论回填 → ③ 演练验收。
+
+#### 9.3.2 P3-2 LLM 上游链的 502 / 504 / 超时（11:33–11:50，与 P3-1 时间不重叠）
+
+**现状与证据**（`logs/maclaw.log`）：
+
+- `11:33:03` `[bubao] reply compose failed … simple LLM request reached its scheduling budget after 10s and was detached: context deadline exceeded`（走 hub 的 `hub.maclaw.top/api/llm/v1/chat/completions`）。
+- `11:34:31` `POST https://codegen.qianxin-inc.cn/api/v1/chat/completions … status=error http_status=502 elapsed=4.166s`（上游网关错误，body 提示 upstream 不可用）。
+- `11:41:14` 同一上游 `http_status=504 elapsed=5m0.026s`（主回合，`messages=101 tools=13`，请求体 174KB）。
+- `11:42:11` `[enterpriseknowledge] background sync: Get "https://hub.maclaw.top/api/digital-assets/sync/manifest": net/http: TLS handshake timeout`。
+- `11:50:43` / `11:50:46` `hub.maclaw.top/api/llm/v1/chat/completions` `http_status=0 context deadline exceeded` 与 `wsarecv: A connection attempt failed`；`11:50:58` `[hub-llm-service] probe failed … context deadline exceeded`。
+
+关键观察：**同一条调用链上并存两套超时预算**——轻量请求 10s（11:33），主回合 5min（11:41）。上游挂起时用户要等 5 分钟才拿到失败。这与 §7「宁慢勿乱」并不冲突：那条原则说的是"为正确性多等"，不是"为故障多等"。
+
+**目标**：上游故障时快速失败并说清是哪一段（连接 / TLS / 网关 / 上游超时）；不同用途的请求有分级预算；后台同步不与前台共担预算。
+
+**非目标**：不换上游、不改模型选路策略（另有并行会话在做）；不把 5 分钟超时改成一个数就了事。
+
+**方案**：① 超时预算按用途分级并显式命名（轻量分类/摘要 ≤10s、主回合 ≤N s、后台同步独立预算），日志带"预算名"，让"等了多久"可归因；② 失败分类：连接失败 / TLS 握手失败 / 502 / 504 / 超时，各自独立错误码与文案，不混成"LLM 失败"；③ 后台同步（enterpriseknowledge 等）不与前台共用调度预算，失败只记日志不打断回合；④ 上游 502/504 的退避与熔断（与 P3-1 的探活机制分开实现，但同一份告警口径）。
+
+**验收标准**：
+
+1. 每个失败类别有独立错误码与面向用户的文案（定向用例覆盖 5 类）。
+2. 每条 LLM 请求日志带"预算名 + 实际耗时 + 失败类别"，可按类别聚合。
+3. 主回合超时的**上限**由运维/产品拍板并写进配置；验收要求"上游持续挂起时，用户在预算上限内拿到失败"，不再出现 5 分钟静默等待。
+4. 后台同步失败不影响前台回合（有定向用例）。
+5. 一次模拟 502 的演练产出可归因日志。
+
+**风险**：把主回合预算调短可能让慢但正确的上游被误杀。缓解：分级而不是统一调短；慢上游通过"预算名 + 命中次数"观测后再调整。
+
+**依赖**：与 P3-1 共享 hub 侧告警口径；与并行会话的 LLM 传输改动**不要同时改同一文件**（`corelib/agent/llm_retry_status.go`、`corelib/llm/user_facing_http_error.go` 等在并行会话的在途清单里）。
+
+**交付物**：预算分级配置 + 错误码与文案 + 埋点 + 演练记录。
+
+**责任占位**：LLM 传输负责人 + 桌面端文案负责人。
+
+**检查点**：① 立项确认 → ② 错误码与文案先评审 → ③ 随并行会话的 LLM 改动之后合入（避免同文件冲突）。
+
+#### 9.3.3 P3-3 ssh 认证失败与凭据治理
+
+**现状与证据**：
+
+- 09:35 那轮对 `10.58.34.75` 的连接失败是**认证失败**（`no supported methods remain`），不是工具面问题：受管面在不在都连不上。
+- **口令明文落盘**：同一条轨迹 `trajectories/2026-12-14_09-35-48.046_chat_18f0faed364f74f0.json` 的 `hop_run.goal` 里含 `10.58.34.75 mayong SUnion3…`（口令明文，此处掩码）；`logs/maclaw.log` 的 `[AgentLoop] start` 行也带同一段明文。
+- 这一条与 fail2ban 封禁（A1）是两回事：封禁表现为连接被拒 / 超时，认证失败表现为"方法不被接受"。
+
+**目标**：认证失败与"工具不可用"在文案上彻底分开；口令不再以明文进入轨迹与日志；凭据轮换有归属。
+
+**非目标**：不在客户端存 SSH 口令（凭据仍由用户提供或托管，不落盘进业务库）；不动 A1 的 fail2ban 白名单。
+
+**方案**：① 错误码与文案：`ssh_auth_failed`（凭据被拒，给出核查指引）与 `ssh_tool_unavailable`（工具面问题）彻底分开，页面上不得混用"不可用"；② 脱敏：轨迹与日志写入前对目标口令 / 密码做掩码（覆盖 goal、user text、tool args 三处入口）；③ 凭据治理：口令不进对话正文（引导用户走凭据托管入口），轮换流程有 owner；④ 诊断包导出沿用同一套脱敏——诊断包会外发，明文口令随包走就是凭据外泄。
+
+**验收标准**：
+
+1. `ssh_auth_failed` 有独立错误码与文案，且不出现"工具不可用"字样（定向用例）。
+2. 轨迹与日志中不再出现口令明文（定向用例：构造含口令的 goal，断言落盘内容已掩码）。
+3. 诊断包导出同样脱敏（用例 + 一次人工抽检）。
+4. 凭据轮换与托管有 owner 与入口（运维 / 产品指定）。
+
+**风险**：脱敏规则可能误伤正常文本（例如用户讨论密码学）。缓解：掩码只针对已知形态（目标主机相邻的凭据串、常见口令字段），并保留可审查的原文引用位置。
+
+**依赖**：需要 hub 部署侧 / 运维配合确认凭据托管入口。
+
+**交付物**：错误码与文案 + 脱敏实现与用例 + 凭据治理说明。
+
+**责任占位**：桌面端（文案与脱敏）+ 运维（凭据托管）。
+
+**检查点**：① 立项确认 → ② 脱敏用例先写后改 → ③ 与 P3-1/P3-2 无先后依赖。
+
+### 9.4 顺序、依赖与检查点总表
+
+| 项 | 类型 | 前置 | 是否需要他人权限 | 检查点 |
+|---|---|---|---|---|
+| P1 | 代码·安全姿态 | 无（对照表先行） | 是（安全评审） | 对照表评审 → 安全评审放行 → 实现 → 框架窗口合入 |
+| P2 | 代码·框架 | P2-1/P2-2 无前置；终态依赖 C1/C2 | 否 | 随本节评审通过即可动 P2-1/P2-2；P2-3 随计划器改版；P2-4 随 C1 |
+| P3-1 | 运维 | 无 | 是（hub 部署侧） | 立项 → 根因结论回填 → 演练 |
+| P3-2 | 运维/代码 | 与并行 LLM 改动错开 | 部分 | 立项 → 错误码与文案评审 → 合入 |
+| P3-3 | 运维/代码 | 无 | 部分（凭据托管） | 立项 → 脱敏用例 → 合入 |
+
+三条防走偏约束：
+
+- P1 的实现**必须**在安全评审之后；本节只交付对照表、论证与测试设计。
+- P2 不得顺手动一次性家族契约或 C1 的形状。
+- P3 三项**分别立项、分别验收**：不得因为"都是故障"合并成一张工单，也不得用其中一项的结论代替另一项。
 
 ## 附录 1：本次变更集（A2 评审输入）
 
