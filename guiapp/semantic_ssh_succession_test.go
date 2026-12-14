@@ -40,7 +40,7 @@ func TestRetiredSSHFamilySurvivesSurfaceSuccession(t *testing.T) {
 			cb.semanticSurface.executor = planExecutorWithState(t, parentScope, spentID, tc.state)
 			cb.semanticSurface.retiredGrants = map[string]tool.InvocationGrant{}
 			cb.semanticSurface.retiredGrants["ssh"] = tool.InvocationGrant{AdapterName: semanticTrustedSSHAdapter, SelectionID: spentID}
-			noteRetiredGrantScopes(cb.semanticSurface, parentScope)
+			noteRetiredGrantFacts(cb.semanticSurface, parentScope, nil)
 			// The succession publishes a new plan that no longer holds the
 			// spent selection.
 			cb.semanticSurface.plan.Selections = nil
@@ -57,7 +57,6 @@ func TestRetiredSSHFamilySurvivesSurfaceSuccession(t *testing.T) {
 				tenantID:      cb.semanticSurface.tenantID,
 				grants:        map[string]tool.InvocationGrant{},
 				retiredGrants: map[string]tool.InvocationGrant{},
-				retiredScopes: map[string]tool.InvocationScope{},
 				completed:     map[string]bool{},
 				materialized:  map[string]bool{},
 				rendered:      map[string]bool{},
