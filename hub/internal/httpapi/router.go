@@ -31,6 +31,7 @@ import (
 	"github.com/RapidAI/CodeClaw/hub/internal/entry"
 	"github.com/RapidAI/CodeClaw/hub/internal/expert"
 	"github.com/RapidAI/CodeClaw/hub/internal/feishu"
+	"github.com/RapidAI/CodeClaw/hub/internal/im"
 	"github.com/RapidAI/CodeClaw/hub/internal/industryexpert"
 	"github.com/RapidAI/CodeClaw/hub/internal/invitation"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmcache"
@@ -429,6 +430,31 @@ func NewRouter(
 		botSvc.OwnerLLM = botOwnerLLM{identity: identity, center: centerSvc}
 		helpLLM = newOnlineHelpLLMIssuer(identity, centerSvc, system)
 	}
+	// The Hub's own server-side calls (message routing, direct answers,
+	// summaries, discussions) run on the model the owner configured. A
+	// configured third-party model is the only model used: the MaClaw
+	// official service stays out of the deal.
+	im.SetOwnerRouteResolver(func(ctx context.Context, userID, role string) *im.OwnerRoute {
+		route, err := botSvc.OwnerLLMRoute(ctx, im.TenantIDFromContext(ctx), userID, role)
+		if err != nil {
+			log.Printf("[owner-llm-route] could not resolve the owner route for user=%s role=%s: %v", userID, role, err)
+			return nil
+		}
+		if route == nil {
+			return nil
+		}
+		return &im.OwnerRoute{
+			Config: &im.HubLLMConfig{
+				Enabled:   true,
+				APIURL:    route.URL,
+				APIKey:    route.Key,
+				Model:     route.Model,
+				Protocol: route.Protocol,
+				WireAPI:  route.WireAPI,
+			},
+			Official: route.Official,
+		}
+	})
 	mux.HandleFunc("GET /api/admin/bots/settings", requireTenantAdmin(GetBotSettingsAdminHandler(botSvc)))
 	mux.HandleFunc("PUT /api/admin/bots/settings", requireTenantAdmin(PutBotSettingsAdminHandler(botSvc, adminAudit)))
 	mux.HandleFunc("PATCH /api/admin/bots/settings", requireTenantAdmin(PatchBotSettingsAdminHandler(botSvc, adminAudit)))

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 )
 
 const (
@@ -31,11 +32,16 @@ type ConversationRound struct {
 type ConversationContext struct {
 	mu     sync.RWMutex
 	rounds []ConversationRound
+	// TenantID and UserID name the conversation owner. The summary runs on
+	// the model that owner configured, so the context has to know who it
+	// belongs to.
+	TenantID string
+	UserID   string
 }
 
 // RecordRound appends a round and asynchronously generates a summary.
 func (cc *ConversationContext) RecordRound(userText, responseText, targetDevice, deviceName string, llmCfg *HubLLMConfig, breaker *CircuitBreaker, llmSem *LLMSemaphore) {
-	summary := generateSummary(responseText, llmCfg, breaker, llmSem)
+	summary := generateSummary(cc.TenantID, cc.UserID, responseText, llmCfg, breaker, llmSem)
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
 	cc.rounds = append(cc.rounds, ConversationRound{
@@ -154,7 +160,7 @@ func (s *conversationContextStore) GetOrCreateForTenant(tenantID, userID string)
 	if cc = s.data[key]; cc != nil {
 		return cc
 	}
-	cc = &ConversationContext{}
+	cc = &ConversationContext{TenantID: tenantID, UserID: userID}
 	s.data[key] = cc
 	return cc
 }
@@ -172,7 +178,7 @@ func (s *conversationContextStore) Stats() (contexts int, totalRounds int) {
 
 // generateSummary creates a short summary of the agent's response.
 // Uses LLM if available (3s timeout), otherwise truncates to 100 chars.
-func generateSummary(responseText string, llmCfg *HubLLMConfig, breaker *CircuitBreaker, llmSem *LLMSemaphore) string {
+func generateSummary(tenantID, userID, responseText string, llmCfg *HubLLMConfig, breaker *CircuitBreaker, llmSem *LLMSemaphore) string {
 	if responseText == "" {
 		return "(空回复)"
 	}
@@ -198,7 +204,9 @@ func generateSummary(responseText string, llmCfg *HubLLMConfig, breaker *Circuit
 
 	client := &http.Client{Timeout: summaryTimeout}
 
-	resp, err := DoSystemLLM(context.Background(), DefaultSystemLLMResolver(), llmCfg, messages, client, summaryTimeout)
+	// The summary runs on the model the conversation owner configured.
+	summaryCtx := WithTenant(context.Background(), tenantID)
+	resp, err := doOwnerLLM(summaryCtx, DefaultSystemLLMResolver(), llmCfg, messages, client, summaryTimeout, userID, agentservice.LLMRoleBackground)
 	if err != nil {
 		log.Printf("[ConversationContext] summary LLM error: %v", err)
 		breaker.RecordFailure()

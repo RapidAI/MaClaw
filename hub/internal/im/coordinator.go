@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -753,8 +754,8 @@ func (c *Coordinator) hubDirectAnswer(
 			return
 		}
 		defer sem.Release()
-		// Server-side direct answers use the reserved system-free group.
-		r, e := DoSystemLLM(answerCtx, DefaultSystemLLMResolver(), cfg, messages, client, hubDirectAnswerTimeout)
+		// The answer runs on the model the owner configured.
+		r, e := doOwnerLLM(answerCtx, DefaultSystemLLMResolver(), cfg, messages, client, hubDirectAnswerTimeout, userID, agentservice.LLMRoleForeground)
 		ch <- llmResult{r, e}
 	}()
 
