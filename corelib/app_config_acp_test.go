@@ -53,3 +53,39 @@ func TestAcpClientConfigTCPNeedsPort(t *testing.T) {
 }
 
 func boolPtr(v bool) *bool { return &v }
+
+// The agent process needs the environment it authenticates from, so the
+// operator must be able to write it either way.
+func TestAcpAgentEnvMapAcceptsBothShapes(t *testing.T) {
+	cfg := AppConfig{AcpAgentEnv: "GEMINI_API_KEY=abc\nAGY_HOME=/opt/agy"}
+	env := cfg.AcpAgentEnvMap()
+	if env["GEMINI_API_KEY"] != "abc" || env["AGY_HOME"] != "/opt/agy" {
+		t.Fatalf("env = %#v, want the KEY=VALUE lines parsed", env)
+	}
+
+	object := AppConfig{AcpAgentEnv: `{"GEMINI_API_KEY":"abc","WITH_EQUALS":"a=b"}`}
+	env = object.AcpAgentEnvMap()
+	if env["GEMINI_API_KEY"] != "abc" || env["WITH_EQUALS"] != "a=b" {
+		t.Fatalf("env = %#v, want the JSON object parsed", env)
+	}
+
+	blank := AppConfig{AcpAgentEnv: "   "}
+	if blank.AcpAgentEnvMap() != nil {
+		t.Fatal("a blank environment must stay empty")
+	}
+}
+
+// The authenticate params override exists for agents whose params carry a
+// different shape than the default one.
+func TestAcpAgentAuthParamsMap(t *testing.T) {
+	cfg := AppConfig{AcpAgentAuthParams: `{"methodId":"gemini-api-key","apiKey":"abc"}`}
+	params := cfg.AcpAgentAuthParamsMap()
+	if params["methodId"] != "gemini-api-key" || params["apiKey"] != "abc" {
+		t.Fatalf("params = %#v, want the JSON object parsed", params)
+	}
+
+	broken := AppConfig{AcpAgentAuthParams: "{not json"}
+	if broken.AcpAgentAuthParamsMap() != nil {
+		t.Fatal("an invalid params object must be ignored")
+	}
+}

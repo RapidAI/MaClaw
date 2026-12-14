@@ -1,8 +1,10 @@
 package guiapp
 
 import (
+	"database/sql"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 )
 
@@ -51,9 +53,14 @@ type confirmationSnapshot struct {
 }
 
 type aiConfirmationStore struct {
-	mu        sync.RWMutex
-	items     map[string]*pendingConfirmation
-	storePath string
+	mu           sync.RWMutex
+	items        map[string]*pendingConfirmation
+	storePath    string
+	dbMu         sync.Mutex
+	db           *sql.DB
+	dbPath       string
+	jsonPath     string
+	legacySealed bool
 }
 
 func newAIConfirmationStore(storePath string) *aiConfirmationStore {
@@ -103,9 +110,14 @@ func (s *aiConfirmationStore) set(item *pendingConfirmation) {
 
 func (s *aiConfirmationStore) clear(userID string) {
 	s.mu.Lock()
-	delete(s.items, userID)
+	_, existed := s.items[userID]
+	if existed {
+		delete(s.items, userID)
+	}
 	s.mu.Unlock()
-	_ = s.saveToDisk()
+	if existed {
+		_ = s.saveToDisk()
+	}
 }
 
 func (s *aiConfirmationStore) clearExpired(now time.Time) {
@@ -123,7 +135,17 @@ func (s *aiConfirmationStore) clearExpired(now time.Time) {
 	}
 }
 
-func (s *aiConfirmationStore) stop() {}
+func (s *aiConfirmationStore) stop() {
+	if s == nil {
+		return
+	}
+	s.dbMu.Lock()
+	if s.db != nil {
+		_ = s.db.Close()
+		s.db = nil
+	}
+	s.dbMu.Unlock()
+}
 
 func (s *aiConfirmationStore) saveToDisk() error {
 	if s == nil || strings.TrimSpace(s.storePath) == "" {
@@ -132,7 +154,34 @@ func (s *aiConfirmationStore) saveToDisk() error {
 	s.mu.RLock()
 	items := cloneConfirmations(s.items)
 	s.mu.RUnlock()
-	return saveConfirmations(s.storePath, items)
+	// Under test keep per-call open/close so tests that discard the store
+	// without calling stop() never leave a Windows TempDir SQLite file locked.
+	if testing.Testing() {
+		return saveConfirmations(s.storePath, items)
+	}
+	s.dbMu.Lock()
+	defer s.dbMu.Unlock()
+	if s.db == nil {
+		jsonPath, dbPath := confirmationStorePaths(s.storePath)
+		if dbPath == "" {
+			return nil
+		}
+		db, err := openConfirmationDB(dbPath)
+		if err != nil {
+			return err
+		}
+		s.db = db
+		s.dbPath = dbPath
+		s.jsonPath = jsonPath
+	}
+	if err := saveConfirmationsWithDB(s.db, s.jsonPath, items, &s.legacySealed); err != nil {
+		// Drop the cached handle on write error so the next call re-opens cleanly.
+		_ = s.db.Close()
+		s.db = nil
+		s.legacySealed = false
+		return err
+	}
+	return nil
 }
 
 func (s *aiConfirmationStore) loadFromDisk() error {

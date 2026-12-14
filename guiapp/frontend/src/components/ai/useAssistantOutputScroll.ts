@@ -209,7 +209,11 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
         }
         // Snapshot channel: restores can fire per commit during a pathological
         // re-projection and must not eat the shared transition-event budget.
-        logAIScrollSnapshot("anchor-restore", { ...containerMetrics(), drift: Math.round(drift) }, 1000);
+        // Gate containerMetrics() behind scrollSnapshotDue so throttled frames
+        // skip the forced synchronous layout read right after mutating scrollTop.
+        if (scrollSnapshotDue("anchor-restore", 1000)) {
+            logAIScrollSnapshot("anchor-restore", { ...containerMetrics(), drift: Math.round(drift) }, 1000);
+        }
     }, [anchorHost, containerMetrics]);
 
     const applyScroll = useCallback((behavior: ScrollBehavior) => {
@@ -223,7 +227,9 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
             } else if (!userScrolledUpRef.current) {
                 userIntentRef.current = false;
             }
-            logAIScrollSnapshot("pin", { ...containerMetrics(), result, latch: userScrolledUpRef.current ? 1 : 0 });
+            if (scrollSnapshotDue("pin")) {
+                logAIScrollSnapshot("pin", { ...containerMetrics(), result, latch: userScrolledUpRef.current ? 1 : 0 });
+            }
         } finally {
             programmaticScrollRef.current = false;
         }
@@ -244,7 +250,9 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
         } else if (userScrolledUpRef.current) {
             // The pin request will be dropped by runPinnedScroll; this is the
             // stuck state the diagnostics are hunting for.
-            logAIScrollSnapshot("skip-latch", { ...containerMetrics(), settleFrames }, 5000);
+            if (scrollSnapshotDue("skip-latch", 5000)) {
+                logAIScrollSnapshot("skip-latch", { ...containerMetrics(), settleFrames }, 5000);
+            }
         }
         runPinnedScroll(applyScroll, cancelScheduledScroll, (id) => { scrollRafRef.current = id; }, behavior, force, userScrolledUpRef.current, settleFrames);
     }, [applyScroll, cancelScheduledScroll, commitScrolledUp, containerMetrics, suspendedRef]);
@@ -299,7 +307,12 @@ export function useAssistantOutputScroll({ activityKey, conversationKey = "", ha
             return;
         }
         if (!suspendedRef?.current) restoreAnchor();
-        captureAnchor();
+        // Skip synchronous write-then-read reflow when restoreAnchor already
+        // confirmed a connected anchor element; handleScroll updates anchorRef
+        // on user movement.
+        if (!anchorRef.current || !anchorRef.current.el?.isConnected) {
+            captureAnchor();
+        }
     });
 
     // The cover flag is written during render, after this hook is called, so it

@@ -72,6 +72,10 @@ func (s *SQLiteRecordStore) init() error {
 			FOREIGN KEY(record_id) REFERENCES structured_records(id) ON DELETE CASCADE
 		)`,
 		`CREATE VIRTUAL TABLE IF NOT EXISTS structured_record_fts USING fts5(record_id UNINDEXED, tenant_id UNINDEXED, user_id UNINDEXED, collection UNINDEXED, text)`,
+		`CREATE TABLE IF NOT EXISTS structured_record_fts_rowid (
+			record_id TEXT PRIMARY KEY,
+			fts_rowid INTEGER NOT NULL
+		)`,
 		`CREATE INDEX IF NOT EXISTS idx_structured_records_scope ON structured_records(tenant_id, user_id, collection, created_at, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_structured_records_updated ON structured_records(tenant_id, user_id, collection, updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_structured_record_tags_lookup ON structured_record_tags(tag_norm, record_id)`,
@@ -81,7 +85,34 @@ func (s *SQLiteRecordStore) init() error {
 			return err
 		}
 	}
+	// Backfill mapping table once for legacy DBs that have FTS rows without rowid mappings.
+	var hasFTS, hasMap int
+	_ = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM structured_record_fts LIMIT 1)`).Scan(&hasFTS)
+	if hasFTS == 1 {
+		_ = s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM structured_record_fts_rowid LIMIT 1)`).Scan(&hasMap)
+		if hasMap == 0 {
+			if _, err := s.db.Exec(`INSERT OR REPLACE INTO structured_record_fts_rowid(record_id, fts_rowid) SELECT record_id, rowid FROM structured_record_fts`); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func deleteStructuredRecordFTSTx(tx *sql.Tx, recordID string) error {
+	var ftsRowid int64
+	err := tx.QueryRow(`SELECT fts_rowid FROM structured_record_fts_rowid WHERE record_id = ?`, recordID).Scan(&ftsRowid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM structured_record_fts WHERE rowid = ?`, ftsRowid); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM structured_record_fts_rowid WHERE record_id = ?`, recordID)
+	return err
 }
 
 func (s *SQLiteRecordStore) SaveStructuredRecord(record StructuredRecord) error {
@@ -109,10 +140,18 @@ func (s *SQLiteRecordStore) SaveStructuredRecord(record StructuredRecord) error 
 			return err
 		}
 	}
-	if _, err = tx.Exec(`DELETE FROM structured_record_fts WHERE record_id = ?`, record.ID); err != nil {
+	if err = deleteStructuredRecordFTSTx(tx, record.ID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO structured_record_fts(record_id, tenant_id, user_id, collection, text) VALUES(?, ?, ?, ?, ?)`, record.ID, record.TenantID, record.UserID, record.Collection, recordSearchText(record, string(dataJSON))); err != nil {
+	res, err := tx.Exec(`INSERT INTO structured_record_fts(record_id, tenant_id, user_id, collection, text) VALUES(?, ?, ?, ?, ?)`, record.ID, record.TenantID, record.UserID, record.Collection, recordSearchText(record, string(dataJSON)))
+	if err != nil {
+		return err
+	}
+	ftsRowid, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT OR REPLACE INTO structured_record_fts_rowid(record_id, fts_rowid) VALUES(?, ?)`, record.ID, ftsRowid); err != nil {
 		return err
 	}
 	err = tx.Commit()
@@ -211,7 +250,7 @@ func (s *SQLiteRecordStore) DeleteStructuredRecord(tenantID, userID, collection,
 	if affected == 0 {
 		return ErrRecordNotFound
 	}
-	if _, err = tx.Exec(`DELETE FROM structured_record_fts WHERE record_id = ?`, recordID); err != nil {
+	if err = deleteStructuredRecordFTSTx(tx, recordID); err != nil {
 		return err
 	}
 	err = tx.Commit()
@@ -227,7 +266,10 @@ func (s *SQLiteRecordStore) DeleteStructuredRecordsForUser(tenantID, userID stri
 		return err
 	}
 	defer rollbackUnlessCommitted(tx, &err)
-	if _, err = tx.Exec(`DELETE FROM structured_record_fts WHERE record_id IN (SELECT id FROM structured_records WHERE tenant_id = ? AND user_id = ?)`, tenantID, userID); err != nil {
+	if _, err = tx.Exec(`DELETE FROM structured_record_fts WHERE rowid IN (SELECT m.fts_rowid FROM structured_record_fts_rowid m JOIN structured_records r ON r.id = m.record_id WHERE r.tenant_id = ? AND r.user_id = ?)`, tenantID, userID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`DELETE FROM structured_record_fts_rowid WHERE record_id IN (SELECT id FROM structured_records WHERE tenant_id = ? AND user_id = ?)`, tenantID, userID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec(`DELETE FROM structured_records WHERE tenant_id = ? AND user_id = ?`, tenantID, userID); err != nil {

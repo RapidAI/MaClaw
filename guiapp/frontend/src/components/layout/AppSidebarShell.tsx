@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { SidebarAiPane } from './SidebarAiPane';
 import { SidebarNavRail } from './SidebarNavRail';
@@ -161,7 +161,7 @@ interface AppSidebarShellProps extends SidebarCreditDisplayFormatters {
     activeProfile?: 'assistant' | 'coding' | 'none';
     codingInheritsAssistant?: boolean;
 }
-export const AppSidebarShell = ({
+export const AppSidebarShell = memo(({
     navTab,
     taskManagementPaneWidth,
     aiThemeMode,
@@ -458,4 +458,4 @@ export const AppSidebarShell = ({
             </div>
 </>
     );
-};
+});

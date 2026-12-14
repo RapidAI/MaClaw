@@ -72,15 +72,18 @@ func (s *Store) findSemanticDupCandidate(queryEmb []float32, category Category, 
 	if category.IsProtected() {
 		return nil
 	}
-
-	canonicalCat := MapToCanonical(category)
-
 	// Query vector index for cosine similarities.
 	// vecIndex has its own RWMutex — safe to call while holding s.mu.
 	scores := s.vecIndex.score(queryEmb)
-	if len(scores) == 0 {
+	return s.findSemanticDupCandidateWithScores(scores, category, ownerID, projectKey)
+}
+
+func (s *Store) findSemanticDupCandidateWithScores(scores map[string]float64, category Category, ownerID, projectKey string) *semanticDupCandidate {
+	if semanticDedupExcludedCategories[category] || category.IsProtected() || len(scores) == 0 {
 		return nil
 	}
+
+	canonicalCat := MapToCanonical(category)
 
 	// Find the best same-category candidate above threshold.
 	var best *semanticDupCandidate

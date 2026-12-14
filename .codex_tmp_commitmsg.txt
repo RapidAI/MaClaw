@@ -1,0 +1,39 @@
+feat(computer-use): 脚本批处理、窗口指名、驱动租约、每应用同意
+
+对照 DeepSeek Harness v0.3.0-rc.2（2026-12-14）的 Computer Use 形态，补齐本机
+CU 的四个差距：一次调用跑多步、能指名窗口、一台机器一个驱动、每个应用单独同意。
+
+computer_script（guiapp/tools_computer_script.go + corelib/computeruse/script.go）：
+cua_run_code 的对应物。一行一个动作，复用单动作工具的处理器，pause/stop、目标
+应用、安全窗口、结账与密码交接、步数预算一条不少。动作集封闭，只有 key 收裸参数
+（key enter），其余必须 key=value。上限 24 步 / 8000 字符，遇错默认即停。
+脚本期间按会话抑制逐动作截屏：逐行付一次截图 + OCR 太贵，脚本只在最后取一张，
+另一个标签页的 crop 照旧。
+
+computer_windows + computer_focus id=（guiapp/tools_computer_window_list.go +
+corelib/accessibility/windows_list.go）：列出顶层窗口并给出稳定 id，focus 按 id
+前置，不再靠标题子串猜。Windows 复用 listAppFrames，其它平台只有前台窗口。
+
+一机一驱动（guiapp/computer_use_lease.go + corelib/computeruse/lease.go）：文件租约
+（<base>/computer-use/lease.json）跨进程生效。持有者进程死了就把租约让出去，不把
+电脑锁死；租约门挂在 cuGuardDisabled 上，computer_playbook（只读）与 computer_done
+（只汇报）豁免；进程退出时归还租约，当前持有者显示在 GetComputerUseStatus 的
+lease_holder。租约文件写不了只记一次日志并放行——基础设施错误不该夺走整个功能，
+只有真冲突才拒绝。
+
+每应用同意（guiapp/computer_use_consent.go + corelib/computeruse/consent.go）：
+computer_use_require_app_approval 打开后，动没批准过的应用会被拒，并写明去哪批。
+同意名单与 computer_use_target_apps 白名单是两道独立的门，都要过——白名单不能替
+同意名单签字。窗口标题读不出来时失败关闭：连应用名都读不到，就没人批准过它。
+应用键取窗口标题按 " - " 分开的每一段，"Inbox - Gmail - Chrome" 的键是
+inbox / gmail / chrome，批准 chrome 才管得住浏览器窗口。
+
+新工具名进了四处名单（corelib/computeruse/intent.go 的 ToolNames、
+corelib/intent/definitions.go、corelib/intent/tool_affinity.go、
+corelib/longhorizon/tools.go）；路由器的 fail-closed 名单由 ToolNames 派生。
+
+回归测试：corelib/computeruse/{script,consent,lease}_test.go、
+guiapp/tools_computer_script_test.go、guiapp/tools_computer_window_list_test.go、
+corelib/intent/computer_use_definition_test.go。
+
+设计说明与 rc.2 的逐条对照见 docs/computer-use-dsh-rc2.md。

@@ -4,7 +4,7 @@
 // The anchor is skipped by the highlight walker, so the card's own text never
 // shifts the character offsets the note is stored against.
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { copyTextToClipboard } from "../ai/AssistantReplyCopyButton";
 import { companionSay, getCompanionUiLang } from "../../i18n/mnCompanion";
@@ -565,7 +565,7 @@ function ChatAnnotationCard({
     );
 }
 
-export function CompanionChatAnnotationLayer({
+export const CompanionChatAnnotationLayer = memo(function CompanionChatAnnotationLayer({
     logRef,
     notes,
     lang,
@@ -601,10 +601,18 @@ export function CompanionChatAnnotationLayer({
             setReady(true);
         };
         apply();
+        let frame = 0;
+        const scheduleApply = () => {
+            if (frame) return;
+            frame = requestAnimationFrame(() => {
+                frame = 0;
+                apply();
+            });
+        };
         // The log's own box stays put while a bubble grows: the reasoning
         // panel opens, or a figure arrives. Those moves are inside the
         // message, so the message itself has to be watched.
-        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => apply());
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleApply);
         observer?.observe(root);
         const seen = new Set<Element>();
         for (const note of notesRef.current) {
@@ -615,14 +623,9 @@ export function CompanionChatAnnotationLayer({
         }
         // Scrolling the log moves the bubble and the quote together. Scrolling
         // a code block or a formula does not: the quote slides inside the bubble.
-        let frame = 0;
         const onInnerScroll = (event: Event) => {
             if (event.target === root) return;
-            if (frame) return;
-            frame = requestAnimationFrame(() => {
-                frame = 0;
-                apply();
-            });
+            scheduleApply();
         };
         root.addEventListener("scroll", onInnerScroll, { capture: true, passive: true });
         return () => {
@@ -706,4 +709,4 @@ export function CompanionChatAnnotationLayer({
             })}
         </>
     );
-}
+});

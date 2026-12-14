@@ -118,6 +118,11 @@ type Props = {
     showCloudAgent?: boolean;
 };
 
+// Draft edits persist themselves after this idle gap instead of waiting for a
+// save button. Short enough to feel immediate, long enough to coalesce a
+// burst of combobox keystrokes into one write.
+export const ASSIGNMENT_AUTO_SAVE_DELAY_MS = 400;
+
 function normalizeCodingImplement(profile?: Profile): Profile | undefined {
     const provider = String(profile?.provider_id || "").trim();
     const model = String(profile?.model || "").trim();
@@ -127,6 +132,12 @@ function normalizeCodingImplement(profile?: Profile): Profile | undefined {
 
 function codingImplementIsSet(profile?: Profile): boolean {
     return !!String(profile?.provider_id || "").trim() && !!String(profile?.model || "").trim();
+}
+
+// Draft-vs-saved comparison through the same clone the dirty flag uses, so
+// normalization (coding_implement, cloud null-ness) cannot fake a difference.
+function sameProfiles(a?: PanelState["profiles"] | null, b?: PanelState["profiles"] | null): boolean {
+    return JSON.stringify(cloneProfiles(a ?? ({} as PanelState["profiles"]))) === JSON.stringify(cloneProfiles(b ?? ({} as PanelState["profiles"])));
 }
 
 const cloneProfiles = (profiles: PanelState["profiles"]): PanelState["profiles"] => ({
@@ -227,12 +238,28 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
+    // The quiet footer status: "已保存" feedback after the first successful
+    // auto-save. Empty while the panel has not saved anything yet.
+    const [savedOnce, setSavedOnce] = useState(false);
     const [testingProfile, setTestingProfile] = useState<"assistant" | "coding" | "caption" | null>(null);
     const [probeResults, setProbeResults] = useState<Partial<Record<"assistant" | "coding" | "caption", ProbeResult>>>({});
     const [catalogByProvider, setCatalogByProvider] = useState<Record<string, string[]>>({});
     const [codingImplementOpen, setCodingImplementOpen] = useState(false);
     const catalogFetchSeqRef = useRef<Record<string, number>>({});
     const dirtyRef = useRef(false);
+    // Auto-save bookkeeping. `savingRef` guards re-entry between a click and
+    // the render that flips `saving`; `autoSaveArmedRef` is cleared when a
+    // save fails so the panel never retries in a tight loop behind the
+    // user's back — the next draft edit re-arms it (updateDraft).
+    const savingRef = useRef(false);
+    const autoSaveTimerRef = useRef<number | null>(null);
+    const autoSaveArmedRef = useRef(true);
+    // The debounced save must read the newest draft/snapshot, not the render
+    // the timer was scheduled from.
+    const draftRef = useRef(draft);
+    draftRef.current = draft;
+    const stateRef = useRef(state);
+    stateRef.current = state;
     const appliedSwitchTokenRef = useRef(0);
     const switchFocusTimersRef = useRef<Array<number>>([]);
     // StrictMode clears the focus timer before it fires. A later directory
@@ -267,9 +294,16 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         });
     };
 
-    const load = useCallback(async (force = false) => {
+    const load = useCallback(async (opts?: { force?: boolean; preserveDraft?: boolean }) => {
+        const force = opts?.force === true;
+        // Post-save refresh while the user kept editing: adopt the new
+        // revision/provider list but keep the dirty draft, so the trailing
+        // auto-save sends it against a fresh revision instead of failing.
+        const preserveDraft = opts?.preserveDraft === true;
         // A handoff sets the flag before the next render. Save and discard pass
         // force so they still replace the draft after clearing that flag.
+        // `preserveDraft` deliberately does NOT skip the read: it only keeps
+        // the dirty draft over the freshly loaded profiles below.
         if (!force && preserveDraftForSwitchRef.current) return;
         const generation = ++loadGenerationRef.current;
         const loadingGeneration = ++loadingGenerationRef.current;
@@ -281,7 +315,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             // dirtyRef is still false while the handoff render is pending, and
             // it stays true after the preserve flag is cleared. An in-flight
             // reload must not put the saved assignment back over either one.
-            if (!force && (preserveDraftForSwitchRef.current || dirtyRef.current)) {
+            if (!force && (preserveDraft || preserveDraftForSwitchRef.current || dirtyRef.current)) {
                 setState(previous => previous ? { ...next, profiles: previous.profiles } : next);
                 return;
             }
@@ -482,6 +516,13 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     }, [state?.revision]);
     const controlsLocked = disabled || saving;
 
+    // Every draft mutation funnels through here so a change after a failed
+    // save re-arms auto-save instead of stranding the edit behind the error.
+    const updateDraft = useCallback((update: (prev: PanelState["profiles"] | null) => PanelState["profiles"] | null) => {
+        autoSaveArmedRef.current = true;
+        setDraft(update);
+    }, []);
+
     useEffect(() => {
         const onProfilesChanged = (payload?: { changed?: string }) => {
             if (payload?.changed === "providers" || payload?.changed === "hub-provider") {
@@ -497,6 +538,14 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             // picker or another settings window. Instead make the conflict
             // explicit and let the user refresh intentionally.
             if (dirtyRef.current) {
+                // A pending auto-save would fire against the stale revision and
+                // fail behind the user's back; stop it and let the retry or
+                // refresh button in the error strip drive the next attempt.
+                if (autoSaveTimerRef.current !== null) {
+                    window.clearTimeout(autoSaveTimerRef.current);
+                    autoSaveTimerRef.current = null;
+                }
+                autoSaveArmedRef.current = false;
                 setError(t("Model assignments changed elsewhere. Refresh before saving.", "模型分配已在其他位置更新，请刷新后再保存。"));
                 return;
             }
@@ -608,7 +657,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         // A handoff passes the model that just passed Test & Save so a stale
         // directory record cannot replace it.
         const nextModel = providerID ? (override || preferredMatch || models[0] || "") : "";
-        setDraft(prev => prev ? ({
+        updateDraft(prev => prev ? ({
             ...prev,
             [profile]: { ...prev[profile], provider_id: providerID, model: nextModel },
         }) : prev);
@@ -671,13 +720,13 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         preserveDraftForSwitchRef.current = false;
     }, [assistantSwitchHint]);
     const setModel = (profile: AssignmentRowKey, model: string) => {
-        setDraft(prev => prev ? ({ ...prev, [profile]: { ...prev[profile], model } }) : prev);
+        updateDraft(prev => prev ? ({ ...prev, [profile]: { ...prev[profile], model } }) : prev);
         if (!cloudRowKeys.includes(profile)) {
             invalidateProbeResults(profile as "assistant" | "coding" | "caption", ...(profile === "assistant" && codingFollows ? ["coding" as const] : []));
         }
     };
     const setCodingFollows = (inherit: boolean) => {
-        setDraft(prev => {
+        updateDraft(prev => {
             if (!prev) return prev;
             const current = { ...prev.coding, inherit_assistant: inherit };
             if (!inherit && (!current.provider_id || !current.model)) {
@@ -702,7 +751,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             && provider === String(assistant?.provider_id || "").trim()
             && sameModel;
         setCodingImplementOpen(!sameAsAssistant && !!provider);
-        setDraft(prev => {
+        updateDraft(prev => {
             if (!prev) return prev;
             if (!provider || sameAsAssistant) {
                 const next = { ...prev };
@@ -727,7 +776,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const setCodingImplementFollows = (follow: boolean) => {
         setCodingImplementOpen(!follow);
         if (follow) {
-            setDraft(prev => {
+            updateDraft(prev => {
                 if (!prev) return prev;
                 const next = { ...prev };
                 delete next.coding_implement;
@@ -743,7 +792,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     // cloud provider select filters those rows out — so it is skipped and the
     // official pin stands.
     const setCloudRowFollows = (key: "cloud_chat" | "cloud_coding_review" | "cloud_coding_implement", inherit: boolean, seed?: { providerId?: string; model?: string }) => {
-        setDraft(prev => {
+        updateDraft(prev => {
             if (!prev) return prev;
             const current = { ...(prev[key] || {}), inherit_assistant: inherit };
             if (!inherit && (!current.provider_id || !current.model)) {
@@ -757,20 +806,34 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         });
     };
     const save = async (): Promise<boolean> => {
-        if (!state || !draft || saving || disabled) return false;
+        const snapshot = stateRef.current;
+        const draftSnapshot = draftRef.current;
+        if (!snapshot || !draftSnapshot || savingRef.current || disabled) return false;
+        savingRef.current = true;
         setSaving(true);
         setError("");
         try {
-            await SaveMaclawLLMProfiles(draft as any, state.revision);
+            await SaveMaclawLLMProfiles(draftSnapshot as any, snapshot.revision);
             preserveDraftForSwitchRef.current = false;
             setAssistantSwitchHint(null);
-            await load(true);
+            setSavedOnce(true);
+            // The user may have edited while the request was in flight.
+            // Adopting the full snapshot then would put the just-saved
+            // assignment back over those edits; refresh the revision only and
+            // let the auto-save loop persist the newer draft.
+            const draftMoved = !!draftRef.current && !sameProfiles(draftRef.current, draftSnapshot);
+            await load(draftMoved ? { preserveDraft: true } : { force: true });
             onSaved?.();
             return true;
         } catch (err) {
+            // A failed save disarms auto-save: no silent retry loop while the
+            // backend is unreachable. The error strip offers 重试保存, and the
+            // next draft edit re-arms.
+            autoSaveArmedRef.current = false;
             setError(String(err));
             return false;
         } finally {
+            savingRef.current = false;
             setSaving(false);
         }
     };
@@ -784,8 +847,28 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         if (saving) return;
         preserveDraftForSwitchRef.current = false;
         setAssistantSwitchHint(null);
-        void load(true);
+        void load({ force: true });
     };
+    // Auto-save: a dirty draft schedules its own save once the edits settle.
+    // The timer resets on every draft change (draft is a dep), so a burst of
+    // combobox keystrokes writes once; while a save is in flight the lock
+    // suppresses scheduling, and the post-save state change re-schedules a
+    // trailing run if the draft is still dirty.
+    useEffect(() => {
+        if (!dirty || controlsLocked) return;
+        if (!autoSaveArmedRef.current) return;
+        const timer = window.setTimeout(() => {
+            autoSaveTimerRef.current = null;
+            if (dirtyRef.current) void saveRef.current();
+        }, ASSIGNMENT_AUTO_SAVE_DELAY_MS);
+        autoSaveTimerRef.current = timer;
+        return () => {
+            if (autoSaveTimerRef.current === timer) {
+                window.clearTimeout(timer);
+                autoSaveTimerRef.current = null;
+            }
+        };
+    }, [dirty, draft, controlsLocked]);
     const probeLabel = (result?: ProbeResult) => {
         if (!result) return "";
         const health = probeHealth(result);
@@ -825,7 +908,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             : provider),
                     } : prev);
                     if (previousModel && previousModel.toLowerCase() !== model.toLowerCase()) {
-                        setDraft(prev => {
+                        updateDraft(prev => {
                             if (!prev) return prev;
                             const next = cloneProfiles(prev);
                             const previousKey = previousModel.toLowerCase();
@@ -868,7 +951,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     };
     const cloudRowProfile = (profile: AssignmentRowKey): boolean => profile === "cloud_chat" || profile === "cloud_coding_review" || profile === "cloud_coding_implement";
     const renderSelectors = (profile: AssignmentRowKey, value: Profile) => (
-        <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 10, alignItems: "end" }}>
+        <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 8, alignItems: "end" }}>
             <div>
                 <label style={labelStyle}>{t("Provider", "服务商")}</label>
                 <select aria-label={selectorAria(profile, "provider")}
@@ -929,6 +1012,8 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         const testDisabled = testingProfile !== null || (profile === "caption" && !(caption?.provider_id && caption?.model));
         return (
             <div className="llm-profile-probe">
+                {/* One row keeps the compact band tight: button, connection
+                    result and the vision line share it and wrap when narrow. */}
                 <div className="llm-profile-probe__row">
                     <button type="button" onClick={() => void testProfile(profile)} disabled={testDisabled}
                         className="llm-profile-probe-btn" aria-busy={testingProfile === profile || undefined}>
@@ -937,8 +1022,8 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             : t("Test connection", "测试连接")}
                     </button>
                     {probe && <span role="status" className={"llm-profile-probe-status" + (health === "configured" ? " is-ok" : (health === "unavailable" || health === "invalid") ? " is-bad" : "")}>{probeLabel(probe)}</span>}
+                    {provider && model && !hideDuplicateVisionLine ? <span role="status" className={"llm-profile-probe-status" + (shownVision === "supported" ? " is-ok" : "")}>{visionStatusLabel(shownVision, provider.is_hub_service)}</span> : null}
                 </div>
-                {provider && model && !hideDuplicateVisionLine ? <span role="status" className={"llm-profile-probe-status" + (shownVision === "supported" ? " is-ok" : "")}>{visionStatusLabel(shownVision, provider.is_hub_service)}</span> : null}
             </div>
         );
     };
@@ -965,13 +1050,17 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const captionVision = visionSelection("caption");
     const assistantSwitchModelLabel = modelFieldValue(assistant?.provider_id, assistant?.model).trim();
     const assistantSwitchName = presetProviderDisplayName(lang, assistantSwitchHint?.name);
+    // No save button: edits persist themselves. The strip is quiet chrome —
+    // it states where the draft stands and stays out of the way otherwise.
     const footer = (
         <div className="llm-profile-footer">
-            {dirty && <span className="llm-profile-footer__unsaved">{t("Unsaved changes", "有未保存更改")}</span>}
-            {dirty && <button type="button" onClick={refreshDraft} disabled={controlsLocked} className="llm-config-btn">{t("Discard", "放弃更改")}</button>}
-            <button type="button" disabled={!dirty || controlsLocked} onClick={() => void save()} className="llm-config-btn llm-config-btn--primary">
-                {saving ? t("Saving…", "正在保存…") : t("Save changes", "保存更改")}
-            </button>
+            <span role="status" className="llm-profile-footer__status">
+                {saving
+                    ? t("Saving…", "正在保存…")
+                    : dirty
+                        ? t("Changes save automatically", "更改将自动保存")
+                        : savedOnce ? t("Saved", "已保存") : ""}
+            </span>
         </div>
     );
 
@@ -992,27 +1081,24 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                             {/* The visible sentence follows the draft model. A live region that includes it would re-announce on every keystroke. */}
                             <div role="status" className="sr-only">
                                 {t(
-                                    `“${assistantSwitchName}” is selected and is not saved yet. Choose a model and save for it to take effect.`,
-                                    `已选中「${assistantSwitchName}」，尚未保存。请选择模型并保存配置，即可生效。`,
-                                    `已選中「${assistantSwitchName}」，尚未保存。請選擇模型並保存配置，即可生效。`,
+                                    `“${assistantSwitchName}” is selected and will apply automatically.`,
+                                    `已选中「${assistantSwitchName}」，将自动保存生效。`,
+                                    `已選中「${assistantSwitchName}」，將自動儲存生效。`,
                                 )}
                             </div>
                             <div>
                                 {assistantSwitchModelLabel
                                     ? t(
-                                        `“${assistantSwitchName}” is selected with model “${assistantSwitchModelLabel}”, and is not saved yet. Choose a model and save for it to take effect.`,
-                                        `已选中「${assistantSwitchName}」，模型为「${assistantSwitchModelLabel}」，尚未保存。请选择模型并保存配置，即可生效。`,
-                                        `已選中「${assistantSwitchName}」，模型為「${assistantSwitchModelLabel}」，尚未保存。請選擇模型並保存配置，即可生效。`,
+                                        `“${assistantSwitchName}” is selected with model “${assistantSwitchModelLabel}” and will apply automatically. Pick a different model below if needed.`,
+                                        `已选中「${assistantSwitchName}」，模型为「${assistantSwitchModelLabel}」，将自动保存生效；如需更换，直接修改模型即可。`,
+                                        `已選中「${assistantSwitchName}」，模型為「${assistantSwitchModelLabel}」，將自動儲存生效；如需更換，直接修改模型即可。`,
                                     )
                                     : t(
-                                        `“${assistantSwitchName}” is selected as the chat provider and is not saved yet. Choose a model and save for it to take effect.`,
-                                        `已选中「${assistantSwitchName}」作为 Agent 的服务商，尚未保存。请选择模型并保存配置，即可生效。`,
-                                        `已選中「${assistantSwitchName}」作為 Agent 的服務商，尚未保存。請選擇模型並保存配置，即可生效。`,
+                                        `“${assistantSwitchName}” is selected as the chat provider and will apply automatically. Confirm the model below.`,
+                                        `已选中「${assistantSwitchName}」作为会话服务商，将自动保存生效；请确认下方模型。`,
+                                        `已選中「${assistantSwitchName}」作為會話服務商，將自動儲存生效；請確認下方模型。`,
                                     )}
                             </div>
-                            <button type="button" onClick={() => void save()} disabled={controlsLocked} className="llm-config-btn llm-config-btn--primary">
-                                {saving ? t("Saving…", "正在保存…") : t("Save changes", "保存更改")}
-                            </button>
                         </div>
                     )}
                     {renderSelectors("assistant", assistant || {})}
@@ -1044,7 +1130,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                                 <span className="llm-profile-effective__text">{implementPreviewPending ? t("Effective after save: ", "保存后生效：") : t("Effective now: ", "当前生效：")}{codingShownProviderName} · {codingShownModelLabel}</span>
                             </div>
                         ) : (
-                            <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 10, alignItems: "end" }}>
+                            <div className="llm-profile-selectors" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))", gap: 8, alignItems: "end" }}>
                                 <div>
                                     <label style={labelStyle}>{t("Provider", "服务商")}</label>
                                     <select aria-label={t("Coding provider", "编码服务商")}
@@ -1116,7 +1202,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     providers={providers}
                     profile={draft.bubao}
                     disabled={controlsLocked}
-                    onChange={(next) => setDraft(prev => prev ? { ...prev, bubao: next ?? undefined } : prev)}
+                    onChange={(next) => updateDraft(prev => prev ? { ...prev, bubao: next ?? undefined } : prev)}
                 />
             )}
 
@@ -1177,8 +1263,14 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                 </section>
             )}
         </div>
-        {error && <div role="alert" className="llm-profile-error"><span>{error}</span>{dirty && <button type="button" className="llm-profile-error__btn" onClick={refreshDraft}>{t("Refresh draft", "刷新草稿")}</button>}</div>}
-        {footer}
+        {error && (
+            <div role="alert" className="llm-profile-error">
+                <span>{error}</span>
+                {dirty && <button type="button" className="llm-profile-error__btn" disabled={controlsLocked} onClick={() => void saveRef.current()}>{saving ? t("Saving…", "正在保存…") : t("Retry save", "重试保存")}</button>}
+                {dirty && <button type="button" className="llm-profile-error__btn" disabled={controlsLocked} onClick={refreshDraft}>{t("Refresh draft", "刷新草稿")}</button>}
+            </div>
+        )}
+        {(saving || dirty || savedOnce) && footer}
     </>);
 
 }

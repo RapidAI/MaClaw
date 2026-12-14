@@ -572,8 +572,19 @@ function splitInlineMath(text: string): InlineMathSegment[] {
     return segments;
 }
 
-function renderMath(latex: string, displayMode: boolean, key: React.Key): React.ReactNode {
-    let html: string;
+const KATEX_RENDER_CACHE_MAX = 512;
+const katexRenderCache = new Map<string, string | null>();
+
+function renderMathToHTML(latex: string, displayMode: boolean): string | null {
+    const cacheKey = `${displayMode ? "D" : "I"}\0${latex}`;
+    const cached = katexRenderCache.get(cacheKey);
+    if (cached !== undefined) {
+        // Refresh LRU recency.
+        katexRenderCache.delete(cacheKey);
+        katexRenderCache.set(cacheKey, cached);
+        return cached;
+    }
+    let html: string | null;
     try {
         html = katex.renderToString(latex, {
             displayMode,
@@ -583,6 +594,19 @@ function renderMath(latex: string, displayMode: boolean, key: React.Key): React.
             output: "htmlAndMathml",
         });
     } catch {
+        html = null;
+    }
+    if (katexRenderCache.size >= KATEX_RENDER_CACHE_MAX) {
+        const oldest = katexRenderCache.keys().next().value;
+        if (oldest !== undefined) katexRenderCache.delete(oldest);
+    }
+    katexRenderCache.set(cacheKey, html);
+    return html;
+}
+
+function renderMath(latex: string, displayMode: boolean, key: React.Key): React.ReactNode {
+    const html = renderMathToHTML(latex, displayMode);
+    if (html === null) {
         // Keep malformed streaming content legible rather than losing the reply.
         return displayMode
             ? <div key={key} data-testid="assistant-display-math" className="aamd-math-display" style={{ margin: "6px 0", ...blockWrapStyle, overflowWrap: "normal", wordBreak: "normal" }}>{`$$${latex}$$`}</div>

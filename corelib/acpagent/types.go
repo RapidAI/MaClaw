@@ -1,5 +1,7 @@
 package acpagent
 
+import "strings"
+
 // ProtocolVersion is the negotiated ACP major version.
 const ProtocolVersion = 1
 
@@ -42,10 +44,55 @@ type InitializeParams struct {
 
 // InitializeResult is the agent → client initialize response.
 type InitializeResult struct {
-	ProtocolVersion    int                `json:"protocolVersion"`
-	AgentCapabilities  map[string]any     `json:"agentCapabilities"`
-	AgentInfo          ImplementationInfo `json:"agentInfo"`
-	AuthMethods        []map[string]any   `json:"authMethods,omitempty"`
+	ProtocolVersion   int                `json:"protocolVersion"`
+	AgentCapabilities map[string]any     `json:"agentCapabilities"`
+	AgentInfo         ImplementationInfo `json:"agentInfo"`
+	AuthMethods       []map[string]any   `json:"authMethods,omitempty"`
+}
+
+// AuthMethod is one authentication method an agent advertises in its
+// initialize result.
+//
+// An agent that needs a credential before it can create a session lists the
+// accepted methods here (the Antigravity ACP server, for example, advertises
+// oauth-personal, gemini-api-key and agent-platform).
+type AuthMethod struct {
+	ID          string `json:"id"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// AuthMethodIDs returns the ids of the authentication methods the agent
+// advertised.
+//
+// The agent chooses the key names, so every known spelling is accepted: a
+// client that only understands "id" must still be able to report what the
+// agent offers.
+func (r *InitializeResult) AuthMethodIDs() []string {
+	if r == nil {
+		return nil
+	}
+	var ids []string
+	for _, raw := range r.AuthMethods {
+		if raw == nil {
+			continue
+		}
+		id := ""
+		for _, key := range []string{"id", "methodId", "method", "name"} {
+			value, ok := raw[key].(string)
+			if !ok {
+				continue
+			}
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				id = trimmed
+				break
+			}
+		}
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // SessionNewParams creates a new ACP session.

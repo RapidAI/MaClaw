@@ -9,7 +9,7 @@
  * child's live audit into steps/files_* while it runs and keeps a snapshot
  * after it finished (absent after an app restart, like the ledger summary).
  */
-import { useEffect, useRef, useState, type ButtonHTMLAttributes } from "react";
+import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { GetCodingSessionChildren, StopCodingSessionChild } from "../../../wailsjs/go/main/App";
 import { onCodingWorkbenchStepsNudge } from "./codingWorkbenchStepsBus";
 import { localizeText } from "./aiAssistantI18n";
@@ -169,12 +169,17 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
             return;
         }
         let alive = true;
+        let lastSnapshotKey = "";
         const refresh = async () => {
             try {
                 const rows = await GetCodingSessionChildren(path);
                 const list = Array.isArray(rows) ? (rows as SubAgentRow[]) : [];
                 if (!alive) return;
-                setChildren(list);
+                const snapshotKey = list.length === 0 ? "" : JSON.stringify(list);
+                if (snapshotKey !== lastSnapshotKey) {
+                    lastSnapshotKey = snapshotKey;
+                    setChildren(list);
+                }
                 // Elapsed timers only need a ticking render while a row is
                 // active; an all-terminal snapshot must not re-render every
                 // 2s just to move a number nobody displays.
@@ -186,7 +191,9 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
             }
         };
         void refresh();
-        const pollTimer = window.setInterval(() => { void refresh(); }, SUBAGENTS_POLL_MS);
+        const pollTimer = window.setInterval(() => {
+            if (!document.hidden) void refresh();
+        }, SUBAGENTS_POLL_MS);
         let off: (() => void) | undefined;
         try {
             off = onCodingWorkbenchStepsNudge(() => { void refresh(); });
@@ -204,7 +211,7 @@ export function CodingSubAgentsChip({ lang, theme, chrome, projectPath, onOpenFi
         if (timer.current != null) window.clearTimeout(timer.current);
     }, []);
 
-    const rows = sortSubAgentRows(children);
+    const rows = useMemo(() => sortSubAgentRows(children), [children]);
     const activeCount = rows.filter((row) => subAgentStatusActive(String(row.status || ""))).length;
     const open = rows.length > 0 && (hovered || focused);
 

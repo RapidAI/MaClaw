@@ -389,7 +389,7 @@ ON CONFLICT(session_id) DO UPDATE SET
 		return orders, err
 	}
 	for _, id := range plan.deletes {
-		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts WHERE session_id=? AND node_id=?`, userID, id); err != nil {
+		if err := deleteConversationFTSEntryTx(tx, userID, id); err != nil {
 			return nil, err
 		}
 		if _, err := tx.Exec(`DELETE FROM conversation_entries WHERE session_id=? AND node_id=?`, userID, id); err != nil {
@@ -465,11 +465,7 @@ ON CONFLICT(session_id,node_id) DO UPDATE SET
 			entry.role, entry.toolName, entry.toolCallID, entry.contentText, entry.tsNS); err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts WHERE session_id=? AND node_id=?`, userID, entry.id); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec(`INSERT INTO conversation_entries_fts(session_id, node_id, role, tool_name, content_text) VALUES(?,?,?,?,?)`,
-			userID, entry.id, strings.ToLower(entry.role), strings.ToLower(entry.toolName), strings.ToLower(entry.contentText)); err != nil {
+		if err := upsertConversationFTSEntryTx(tx, userID, entry.id, strings.ToLower(entry.role), strings.ToLower(entry.toolName), strings.ToLower(entry.contentText)); err != nil {
 			return nil, err
 		}
 	}
@@ -762,6 +758,59 @@ type sqlitePlannedEntry struct {
 	tsNS        int64
 }
 
+// conversationEntriesEqual compares two ConversationEntry values directly
+// without reflect.DeepEqual on the common path (scalar fields + string Content),
+// avoiding O(M²) reflection allocations during per-turn SQLite flushes.
+func conversationEntriesEqual(a, b ConversationEntry) bool {
+	if a.ID != b.ID ||
+		a.ParentID != b.ParentID ||
+		a.Role != b.Role ||
+		a.Timestamp != b.Timestamp ||
+		a.ReasoningContent != b.ReasoningContent ||
+		a.ThoughtSignature != b.ThoughtSignature ||
+		a.ToolCallID != b.ToolCallID ||
+		a.ToolName != b.ToolName ||
+		a.ToolOutcome != b.ToolOutcome ||
+		a.FailureKind != b.FailureKind ||
+		a.FinishReason != b.FinishReason ||
+		a.TerminalClass != b.TerminalClass ||
+		a.HostContinuation != b.HostContinuation ||
+		a.HostTask != b.HostTask ||
+		a.HostInitiated != b.HostInitiated ||
+		a.HostAuthored != b.HostAuthored ||
+		a.HostOpensOwnTask != b.HostOpensOwnTask ||
+		a.CompactionID != b.CompactionID ||
+		a.CompactionSource != b.CompactionSource ||
+		a.CompactionFiles != b.CompactionFiles {
+		return false
+	}
+	if (a.LocalFilePaths == nil) != (b.LocalFilePaths == nil) || len(a.LocalFilePaths) != len(b.LocalFilePaths) {
+		return false
+	}
+	for i := range a.LocalFilePaths {
+		if a.LocalFilePaths[i] != b.LocalFilePaths[i] {
+			return false
+		}
+	}
+	if a.Content != nil || b.Content != nil {
+		sa, okA := a.Content.(string)
+		sb, okB := b.Content.(string)
+		if okA && okB {
+			if sa != sb {
+				return false
+			}
+		} else if !reflect.DeepEqual(a.Content, b.Content) {
+			return false
+		}
+	}
+	if a.ToolCalls != nil || b.ToolCalls != nil {
+		if !reflect.DeepEqual(a.ToolCalls, b.ToolCalls) {
+			return false
+		}
+	}
+	return true
+}
+
 func planSQLiteEntries(entries, baseline []ConversationEntry) (sqliteEntryPlan, error) {
 	baselineByID := make(map[string]ConversationEntry, len(baseline))
 	for _, entry := range baseline {
@@ -774,7 +823,7 @@ func planSQLiteEntries(entries, baseline []ConversationEntry) (sqliteEntryPlan, 
 			return sqliteEntryPlan{}, fmt.Errorf("conversation entry is missing a node ID")
 		}
 		currentIDs[entry.ID] = struct{}{}
-		if old, ok := baselineByID[entry.ID]; ok && reflect.DeepEqual(old, entry) {
+		if old, ok := baselineByID[entry.ID]; ok && conversationEntriesEqual(old, entry) {
 			continue
 		}
 		payload, err := json.Marshal(entry)
@@ -905,7 +954,7 @@ func (cm *ConversationMemory) flushSQLiteDirtyForUser(onlyUser string) error {
 		return restore(err)
 	}
 	for userID := range deletedSessions {
-		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts WHERE session_id=?`, userID); err != nil {
+		if err := deleteConversationFTSSessionTx(tx, userID); err != nil {
 			_ = tx.Rollback()
 			return restore(err)
 		}
@@ -1064,6 +1113,12 @@ func ensureConversationSearchSchema(db *sql.DB) error {
 			content_text,
 			tokenize='trigram'
 		)`,
+		`CREATE TABLE IF NOT EXISTS conversation_entries_fts_rowid (
+			session_id TEXT NOT NULL,
+			node_id    TEXT NOT NULL,
+			fts_rowid  INTEGER NOT NULL,
+			PRIMARY KEY (session_id, node_id)
+		)`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			return err
@@ -1072,11 +1127,82 @@ func ensureConversationSearchSchema(db *sql.DB) error {
 	return nil
 }
 
+func deleteConversationFTSEntryTx(tx *sql.Tx, sessionID, nodeID string) error {
+	var ftsRowid int64
+	err := tx.QueryRow(`SELECT fts_rowid FROM conversation_entries_fts_rowid WHERE session_id=? AND node_id=?`, sessionID, nodeID).Scan(&ftsRowid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM conversation_entries_fts WHERE rowid=?`, ftsRowid); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`DELETE FROM conversation_entries_fts_rowid WHERE session_id=? AND node_id=?`, sessionID, nodeID)
+	return err
+}
+
+func upsertConversationFTSEntryTx(tx *sql.Tx, sessionID, nodeID, role, toolName, contentText string) error {
+	if err := deleteConversationFTSEntryTx(tx, sessionID, nodeID); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`INSERT INTO conversation_entries_fts(session_id, node_id, role, tool_name, content_text) VALUES(?,?,?,?,?)`,
+		sessionID, nodeID, role, toolName, contentText)
+	if err != nil {
+		return err
+	}
+	ftsRowid, err := res.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT OR REPLACE INTO conversation_entries_fts_rowid(session_id, node_id, fts_rowid) VALUES(?,?,?)`,
+		sessionID, nodeID, ftsRowid)
+	return err
+}
+
+func deleteConversationFTSSessionTx(tx *sql.Tx, sessionID string) error {
+	if _, err := tx.Exec(`DELETE FROM conversation_entries_fts WHERE rowid IN (SELECT fts_rowid FROM conversation_entries_fts_rowid WHERE session_id=?)`, sessionID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM conversation_entries_fts_rowid WHERE session_id=?`, sessionID)
+	return err
+}
+
+func ensureConversationFTSRowidMap(db *sql.DB) error {
+	var value string
+	err := db.QueryRow(`SELECT value FROM conversation_meta WHERE key='fts_rowid_map_v1'`).Scan(&value)
+	if err == nil && value == "1" {
+		return nil
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM conversation_entries_fts_rowid`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR REPLACE INTO conversation_entries_fts_rowid(session_id, node_id, fts_rowid) SELECT session_id, node_id, rowid FROM conversation_entries_fts`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO conversation_meta(key, value) VALUES('fts_rowid_map_v1','1') ON CONFLICT(key) DO UPDATE SET value=excluded.value`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func backfillConversationSearchFields(db *sql.DB) error {
 	var value string
 	err := db.QueryRow(`SELECT value FROM conversation_meta WHERE key='entry_fields_v1'`).Scan(&value)
 	if err == nil && value == "1" {
-		return lowerConversationFTS(db)
+		if err := lowerConversationFTS(db); err != nil {
+			return err
+		}
+		return ensureConversationFTSRowidMap(db)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -1097,7 +1223,10 @@ func backfillConversationSearchFields(db *sql.DB) error {
 			return err
 		}
 		if done {
-			return lowerConversationFTS(db)
+			if err := lowerConversationFTS(db); err != nil {
+				return err
+			}
+			return ensureConversationFTSRowidMap(db)
 		}
 		wipe = false
 	}
@@ -1115,6 +1244,9 @@ type conversationBackfillEntry struct {
 func backfillConversationChunk(tx *sql.Tx, lastRowid *int64, wipe bool) (bool, error) {
 	if wipe {
 		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts`); err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts_rowid`); err != nil {
 			return false, err
 		}
 	}
@@ -1159,12 +1291,23 @@ func backfillConversationChunk(tx *sql.Tx, lastRowid *int64, wipe bool) (bool, e
 			return false, err
 		}
 		defer insertStmt.Close()
+		rowidStmt, err := tx.Prepare(`INSERT OR REPLACE INTO conversation_entries_fts_rowid(session_id, node_id, fts_rowid) VALUES(?,?,?)`)
+		if err != nil {
+			return false, err
+		}
+		defer rowidStmt.Close()
 		for _, item := range pending {
 			if _, err := updateStmt.Exec(item.role, item.toolName, item.toolCallID, item.text, item.ts, item.sessionID, item.nodeID); err != nil {
 				return false, err
 			}
-			if _, err := insertStmt.Exec(item.sessionID, item.nodeID, strings.ToLower(item.role), strings.ToLower(item.toolName), strings.ToLower(item.text)); err != nil {
+			res, err := insertStmt.Exec(item.sessionID, item.nodeID, strings.ToLower(item.role), strings.ToLower(item.toolName), strings.ToLower(item.text))
+			if err != nil {
 				return false, err
+			}
+			if ftsRowid, err := res.LastInsertId(); err == nil {
+				if _, err := rowidStmt.Exec(item.sessionID, item.nodeID, ftsRowid); err != nil {
+					return false, err
+				}
 			}
 		}
 	}
@@ -1220,6 +1363,9 @@ func lowerConversationFTSChunk(tx *sql.Tx, lastRowid *int64, wipe bool) (bool, e
 		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts`); err != nil {
 			return false, err
 		}
+		if _, err := tx.Exec(`DELETE FROM conversation_entries_fts_rowid`); err != nil {
+			return false, err
+		}
 	}
 	rows, err := tx.Query(`SELECT rowid, session_id, node_id, role, tool_name, content_text FROM conversation_entries WHERE rowid > ? ORDER BY rowid LIMIT 400`, *lastRowid)
 	if err != nil {
@@ -1252,9 +1398,20 @@ func lowerConversationFTSChunk(tx *sql.Tx, lastRowid *int64, wipe bool) (bool, e
 			return false, err
 		}
 		defer insertStmt.Close()
+		rowidStmt, err := tx.Prepare(`INSERT OR REPLACE INTO conversation_entries_fts_rowid(session_id, node_id, fts_rowid) VALUES(?,?,?)`)
+		if err != nil {
+			return false, err
+		}
+		defer rowidStmt.Close()
 		for _, item := range pending {
-			if _, err := insertStmt.Exec(item.sessionID, item.nodeID, strings.ToLower(item.role), strings.ToLower(item.toolName), strings.ToLower(item.text)); err != nil {
+			res, err := insertStmt.Exec(item.sessionID, item.nodeID, strings.ToLower(item.role), strings.ToLower(item.toolName), strings.ToLower(item.text))
+			if err != nil {
 				return false, err
+			}
+			if ftsRowid, err := res.LastInsertId(); err == nil {
+				if _, err := rowidStmt.Exec(item.sessionID, item.nodeID, ftsRowid); err != nil {
+					return false, err
+				}
 			}
 		}
 	}

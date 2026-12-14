@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore, type ClipboardEvent, type DragEvent } from "react";
+import { Fragment, lazy, memo, Suspense, useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore, type ClipboardEvent, type DragEvent } from "react";
 import { type CancelAIAssistantResult, type ChatMessage } from "./useAIAssistant";
 import { attachmentInfoFromFilePath, buildAttachmentDisplayText, findLastIndex, isPinnedNewsMessage, isImageFilePath, buildOutgoingMessageMulti, setActiveSessionKey, getActiveSessionKey, forgetAIAssistantSessionRounds } from "./useAIAssistant";
 import { userTurnDisplayOptions, stripUserTurnPromptArtifacts } from "./userTurnDisplay";
@@ -249,7 +249,7 @@ function taskGitBindingKey(view: GitConnectView | undefined): string {
     return JSON.stringify([view.connected || false, view.service || "", view.origin || "", view.repo || "", view.ref || "", view.dir || ""]);
 }
 
-export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
+export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     const { onClose, lang, startOnWorkbenchHome = false, activeAssistantTask: activeAssistantTaskProp = null, chatFontSize = 14, chatFontFamily = "system", codingFontFamily = "system", chatBubblesEnabled = true, themeMode: controlledThemeMode, darkSchemeId, lightSchemeId = DEFAULT_ASSISTANT_LIGHT_SCHEME_ID, onThemeModeChange, audioInputDeviceId, audioOutputDeviceId, petVoiceStartSeq = 0, petFocusInputSeq = 0, pendingVEOpen, onPendingVEOpenHandled, pendingHistoryDiscussionOpen, onPendingHistoryDiscussionOpenHandled, appUpdateAvailable, onOpenAppReleaseNotes, onOpenAppUpdate, onDismissAppUpdate, availableProviders, currentModel, contactProviderName, contactModelId, contactIsHubService, modelOptions, modelMultipliers, modelsLoading, onSwitchProvider, onSwitchModel, onOpenModelMenu, onDismissModelMenu, activeExecutionProfile, codingInheritsAssistant, providerSelectionPending, profileSavePending, onOpenLLMSettings, onAddCustomModel, onLanguageChange, onActiveExecutionProfileChange, statusSlot, tasks: taskListProp, tasksLoaded: tasksLoadedProp, onOpenTask: onOpenTaskProp, brandId, brandDisplayName, brandDisplayNameCN, taskModelProviders, taskModelCurrent, taskModelOptions, taskModelLoading, onSwitchTaskProvider, onSwitchTaskModel, onOpenTaskModelMenu, onDismissTaskModelMenu, taskModelLabel, taskModelTitle, onFollowTaskModel, taskModelFollows, taskModelProviderName, taskModelIsHubService, taskModelSettled, taskModelSavePending, taskModelWhenSaved, taskModelCoding } = props;
     const state = props.state || props;
     const actions = props.actions || props;
@@ -3428,10 +3428,16 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
                 projectStreamHistoryRef.current = streamingNow ? { tabId: tab.id, messages: nextHistory } : null;
                 if (!streamingNow || projectHistorySubstantiveDelta(existingHistory, nextHistory)) setProjectTabMessages(nextHistory);
             }
+            let addedId = false;
             for (const message of liveMessages) {
-                projectTabMsgIdsRef.current.add(message.id);
+                if (!projectTabMsgIdsRef.current.has(message.id)) {
+                    projectTabMsgIdsRef.current.add(message.id);
+                    addedId = true;
+                }
             }
-            persistProjectTabMsgIds();
+            if (addedId) {
+                persistProjectTabMsgIds();
+            }
         }
     }, [expertSessionFloorKey, getTabState, getTabs, messages, persistProjectTabMsgIds, saveTabState, taskListProp]);
     const rawDisplayMessages = useMemo(() => {
@@ -7152,6 +7158,12 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
     // Without pre-registration, the wasSending effect's fallback uses a
     // stale baseline (after messages are added), causing responses to not
     // appear in the project tab's message list.
+    // Keep projectTabMessages in a ref so panelExecuteAction stays referentially
+    // stable across 80ms project/coding streaming updates instead of invalidating
+    // msgRenderCacheRef and resetting incremental Markdown render state every flush.
+    const projectTabMessagesRef = useRef(projectTabMessages);
+    projectTabMessagesRef.current = projectTabMessages;
+
     const panelExecuteAction = useCallback((command: string) => {
         // Workflow review "supplement_focus": focus input box after disabling buttons.
         // This must be handled at the Panel level (not in useAIAssistant hook)
@@ -7166,18 +7178,19 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         // gate so stale confirmation/recovery cards cannot send into a remote
         // workbench while its SSH connection is unavailable.
         if (isPureCodingEnvironment && !codingTaskReadyForIntents) return;
+        const latestProjectTabMessages = projectTabMessagesRef.current;
         const routeOptions = isProjectTabActive && activeTab.projectPath
             ? {
                 project_path: activeTab.projectPath,
                 tabId: activeTab.id,
-                recentMessages: buildProjectTabRecentMessages(projectTranscriptBase(projectTabMessages, projectStreamHistoryRef.current?.tabId === activeTab.id ? projectStreamHistoryRef.current.messages : undefined, true)),
+                recentMessages: buildProjectTabRecentMessages(projectTranscriptBase(latestProjectTabMessages, projectStreamHistoryRef.current?.tabId === activeTab.id ? projectStreamHistoryRef.current.messages : undefined, true)),
             }
             : isExpertTabActive && activeTab.expertId
                 ? {
                     expert_id: activeTab.expertId,
                     tabId: activeTab.id,
                     ...(activeTab.projectPath ? { project_path: activeTab.projectPath } : {}),
-                    recentMessages: buildProjectTabRecentMessages(projectTranscriptBase(projectTabMessages, projectStreamHistoryRef.current?.tabId === activeTab.id ? projectStreamHistoryRef.current.messages : undefined, true)),
+                    recentMessages: buildProjectTabRecentMessages(projectTranscriptBase(latestProjectTabMessages, projectStreamHistoryRef.current?.tabId === activeTab.id ? projectStreamHistoryRef.current.messages : undefined, true)),
                 }
                 : undefined;
         // Preserve the single-argument callback contract for local actions;
@@ -7213,7 +7226,7 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         // logic (__workflow_choice__, __confirm_execution__, etc.) and
         // internally calls sendMessage with proper options.
         return executeRoutedAction(command);
-    }, [activeTab.expertId, activeTab.id, activeTab.projectPath, codingTaskReadyForIntents, executeAction, isExpertTabActive, isProjectTabActive, isPureCodingEnvironment, projectTabMessages]);
+    }, [activeTab.expertId, activeTab.id, activeTab.projectPath, codingTaskReadyForIntents, executeAction, isExpertTabActive, isProjectTabActive, isPureCodingEnvironment]);
 
     const buddyConfirmPathRef = useRef('');
     const buddyConfirmUntilRef = useRef(0);
@@ -8689,6 +8702,6 @@ export function AIAssistantPanel(props: AIAssistantPanelProps & any) {
         </div>
         </MarkdownImagePreviewProvider>
     );
-}
+});
 
 

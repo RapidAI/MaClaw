@@ -1866,6 +1866,7 @@ func RunMigrations(db *sql.DB) error {
 		`CREATE INDEX IF NOT EXISTS idx_sessions_updated_at ON sessions(updated_at DESC);`,
 		`CREATE INDEX IF NOT EXISTS idx_machines_user_tenant ON machines(tenant_id, user_id, status);`,
 		`CREATE INDEX IF NOT EXISTS idx_viewer_tokens_user_id ON viewer_tokens(user_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_viewer_tokens_token_hash ON viewer_tokens(token_hash);`,
 		`CREATE INDEX IF NOT EXISTS idx_login_tokens_expires_at ON login_tokens(expires_at);`,
 		`CREATE INDEX IF NOT EXISTS idx_user_identities_user ON user_identities(tenant_id, user_id);`,
 		`CREATE INDEX IF NOT EXISTS idx_user_identities_type_value ON user_identities(type, value);`,

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agentruntime"
@@ -77,7 +78,15 @@ func NewSQLiteJobRepositoryWithOptions(path string, opts SQLiteJobRepositoryOpti
 	// pin a removable data root forever. Multiple handles still coordinate
 	// through WAL and the per-connection busy timeout in the DSN.
 	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(0)
+	if testing.Testing() {
+		// Release Windows file handles promptly between operations in tests so
+		// TempDir cleanup never races an unclosed handle.
+		db.SetMaxIdleConns(0)
+	} else {
+		// Retain the single pooled connection in production so every job
+		// query/update does not re-open SQLite and re-run DSN PRAGMAs.
+		db.SetMaxIdleConns(1)
+	}
 	repository := &SQLiteJobRepository{db: db, path: path}
 	for _, statement := range []string{
 		`PRAGMA journal_mode=WAL`,

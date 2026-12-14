@@ -32,6 +32,7 @@ type vectorANNSpace struct {
 type vectorANNVector struct {
 	key    string
 	vector []float32
+	norm   float64 // optional precomputed Euclidean norm (> 0 means already validated)
 }
 
 const vectorANNSignatureBits = 16
@@ -66,20 +67,37 @@ func (s *SQLiteStore) VectorIndexStats() VectorIndexStats {
 }
 
 func (s *SQLiteStore) vectorANNCandidates(spaceKey string, generation uint64, values []vectorANNVector, query []float32, want int) []int {
-	if len(values) == 0 || !validEmbeddingVector(query, 0) {
+	queryNorm, ok := embeddingVectorNorm(query, 0)
+	if !ok {
+		return nil
+	}
+	return s.vectorANNCandidatesWithKey(spaceKey, generation, values, query, queryNorm, want, nil)
+}
+
+func (s *SQLiteStore) vectorANNCandidatesWithKey(spaceKey string, generation uint64, values []vectorANNVector, query []float32, queryNorm float64, want int, cachedKey *string) []int {
+	if len(values) == 0 || queryNorm <= 0 {
 		return nil
 	}
 	if want <= 0 {
 		want = 20
 	}
 	if s == nil || s.vectorANN == nil || !s.approximateVectorSearchEnabled() || len(values) < 256 {
-		return exactVectorCandidateIndexes(values, query, want)
+		return exactVectorCandidateIndexesWithNorm(values, query, queryNorm, want)
 	}
 	// Candidate rows are already ACL-filtered. Reuse an LSH space only when the
 	// complete ordered candidate identity matches; this preserves the strict
 	// scope isolation of the exact path while avoiding repeated rebuilds for
-	// identical queries.
-	key := vectorANNSpaceKey(spaceKey, generation, values)
+	// identical queries. When called in a want*=2 retry loop, reuse cachedKey
+	// instead of re-hashing every float in every vector per retry.
+	var key string
+	if cachedKey != nil && *cachedKey != "" {
+		key = *cachedKey
+	} else {
+		key = vectorANNSpaceKey(spaceKey, generation, values)
+		if cachedKey != nil {
+			*cachedKey = key
+		}
+	}
 	// An LRU policy keeps frequently used scopes warm. Unlike map iteration,
 	// eviction is deterministic and does not randomly discard a hot tenant.
 	s.vectorANN.mu.Lock()
@@ -119,17 +137,28 @@ func (s *SQLiteStore) vectorANNCandidates(spaceKey string, generation uint64, va
 	candidates := make([]vectorANNVector, 0, len(candidateSet))
 	positions := make([]int, 0, len(candidateSet))
 	for pos := range candidateSet {
-		if pos >= 0 && pos < len(values) && validEmbeddingVector(values[pos].vector, len(query)) {
-			positions = append(positions, pos)
-			candidates = append(candidates, values[pos])
+		if pos < 0 || pos >= len(values) {
+			continue
 		}
+		v := values[pos]
+		if v.norm <= 0 {
+			n, ok := embeddingVectorNorm(v.vector, len(query))
+			if !ok {
+				continue
+			}
+			v.norm = n
+		} else if len(v.vector) != len(query) {
+			continue
+		}
+		positions = append(positions, pos)
+		candidates = append(candidates, v)
 	}
 	// LSH is only an optimization. Sparse scoreable candidate sets cannot prove
 	// absence of relevant content, so use the exact path under the configured bar.
 	if len(candidates) < want*2 {
-		return exactVectorCandidateIndexes(values, query, want)
+		return exactVectorCandidateIndexesWithNorm(values, query, queryNorm, want)
 	}
-	order := exactVectorCandidateIndexes(candidates, query, want)
+	order := exactVectorCandidateIndexesWithNorm(candidates, query, queryNorm, want)
 	result := make([]int, 0, len(order))
 	for _, candidate := range order {
 		result = append(result, positions[candidate])
@@ -199,17 +228,37 @@ func vectorANNSignature(vector []float32) uint64 {
 }
 
 func exactVectorCandidateIndexes(values []vectorANNVector, query []float32, want int) []int {
+	queryNorm, ok := embeddingVectorNorm(query, 0)
+	if !ok {
+		return nil
+	}
+	return exactVectorCandidateIndexesWithNorm(values, query, queryNorm, want)
+}
+
+func exactVectorCandidateIndexesWithNorm(values []vectorANNVector, query []float32, queryNorm float64, want int) []int {
 	type scored struct {
 		index int
 		score float64
 		key   string
 	}
 	scores := make([]scored, 0, len(values))
+	qLen := len(query)
 	for i, value := range values {
-		if !validEmbeddingVector(value.vector, len(query)) {
+		vecNorm := value.norm
+		if vecNorm <= 0 {
+			n, ok := embeddingVectorNorm(value.vector, qLen)
+			if !ok {
+				continue
+			}
+			vecNorm = n
+		} else if len(value.vector) != qLen {
 			continue
 		}
-		scores = append(scores, scored{index: i, score: cosineSimilarity(query, value.vector), key: value.key})
+		scores = append(scores, scored{
+			index: i,
+			score: cosineSimilarityPrecomputed(query, queryNorm, value.vector, vecNorm),
+			key:   value.key,
+		})
 	}
 	sort.SliceStable(scores, func(i, j int) bool {
 		if scores[i].score == scores[j].score {

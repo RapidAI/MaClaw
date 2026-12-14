@@ -13,6 +13,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
 	"github.com/RapidAI/CodeClaw/corelib/embedding"
+	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
 
 type nodeEmbeddingRow struct {
@@ -140,7 +141,8 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		// whether the lexical page already answers the read.
 		return nil, err
 	}
-	if !validEmbeddingVector(queryVec, emb.Dim()) {
+	queryNorm, ok := embeddingVectorNorm(queryVec, emb.Dim())
+	if !ok {
 		return nil, nil
 	}
 	if !s.isEmbedderGenerationCurrent(generation) {
@@ -154,6 +156,7 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 	type candidate struct {
 		result SearchResult
 		vector []float32
+		norm   float64
 		sim    float64
 	}
 	var candidates []candidate
@@ -195,7 +198,8 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 				return nil, err
 			}
 			cardVec := bytesToFloat32Slice(embBlob)
-			if !validEmbeddingVector(cardVec, len(queryVec)) {
+			cardNorm, ok := embeddingVectorNorm(cardVec, len(queryVec))
+			if !ok {
 				continue
 			}
 			source.PublishedAt = parseTime(publishedAt)
@@ -205,8 +209,8 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 			result.Source = source
 			result.ResultType = "card"
 			result.Snippet = result.Claim
-			cardCandidates = append(cardCandidates, candidate{result: result, vector: cardVec})
-			vectorCandidates = append(vectorCandidates, vectorANNVector{key: "card:" + result.CardID, vector: cardVec})
+			cardCandidates = append(cardCandidates, candidate{result: result, vector: cardVec, norm: cardNorm})
+			vectorCandidates = append(vectorCandidates, vectorANNVector{key: "card:" + result.CardID, vector: cardVec, norm: cardNorm})
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -217,12 +221,13 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 		}
 		if len(cardCandidates) > 0 {
 			want := limit * 4
+			var cachedSpaceKey string
 			for {
-				indexes := s.vectorANNCandidates("card:"+modelID, generation, vectorCandidates, queryVec, want)
+				indexes := s.vectorANNCandidatesWithKey("card:"+modelID, generation, vectorCandidates, queryVec, queryNorm, want, &cachedSpaceKey)
 				candidates = candidates[:0]
 				for _, index := range indexes {
 					candidate := cardCandidates[index]
-					candidate.sim = cosineSimilarity(queryVec, candidate.vector)
+					candidate.sim = cosineSimilarityPrecomputed(queryVec, queryNorm, candidate.vector, candidate.norm)
 					if candidate.sim < 0.3 {
 						continue
 					}
@@ -353,23 +358,47 @@ func bytesToFloat32Slice(b []byte) []float32 {
 	return v
 }
 
-// cosineSimilarity computes the cosine similarity between two vectors.
+// cosineSimilarity computes the cosine similarity between two vectors using
+// single-pass validation+norm and SIMD-accelerated tensor.Dot.
 func cosineSimilarity(a, b []float32) float64 {
-	if !validEmbeddingVector(a, 0) || !validEmbeddingVector(b, len(a)) {
+	normA, okA := embeddingVectorNorm(a, 0)
+	if !okA {
 		return 0
 	}
-	var dot, normA, normB float64
-	for i := range a {
-		ai, bi := float64(a[i]), float64(b[i])
-		dot += ai * bi
-		normA += ai * ai
-		normB += bi * bi
+	normB, okB := embeddingVectorNorm(b, len(a))
+	if !okB {
+		return 0
 	}
-	denom := math.Sqrt(normA) * math.Sqrt(normB)
+	return cosineSimilarityPrecomputed(a, normA, b, normB)
+}
+
+func cosineSimilarityPrecomputed(a []float32, normA float64, b []float32, normB float64) float64 {
+	denom := normA * normB
 	if denom == 0 {
 		return 0
 	}
-	return dot / denom
+	return float64(tensor.Dot(a, b)) / denom
+}
+
+// embeddingVectorNorm validates vector length and rejects NaN/Inf/zero vectors
+// while computing the Euclidean norm in a single pass so callers never scan
+// the same vector multiple times.
+func embeddingVectorNorm(vector []float32, dimension int) (float64, bool) {
+	if len(vector) == 0 || (dimension > 0 && len(vector) != dimension) {
+		return 0, false
+	}
+	var sum float64
+	for _, value := range vector {
+		asFloat := float64(value)
+		if math.IsNaN(asFloat) || math.IsInf(asFloat, 0) {
+			return 0, false
+		}
+		sum += asFloat * asFloat
+	}
+	if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return 0, false
+	}
+	return math.Sqrt(sum), true
 }
 
 // validEmbeddingVector rejects malformed model output and legacy corrupt blobs
@@ -377,18 +406,8 @@ func cosineSimilarity(a, b []float32) float64 {
 // direction; accepting it makes ordering non-deterministic and can poison an
 // otherwise valid model space.
 func validEmbeddingVector(vector []float32, dimension int) bool {
-	if len(vector) == 0 || (dimension > 0 && len(vector) != dimension) {
-		return false
-	}
-	var norm float64
-	for _, value := range vector {
-		asFloat := float64(value)
-		if math.IsNaN(asFloat) || math.IsInf(asFloat, 0) {
-			return false
-		}
-		norm += asFloat * asFloat
-	}
-	return norm > 0
+	_, ok := embeddingVectorNorm(vector, dimension)
+	return ok
 }
 
 // validateEmbeddingBatchOutput keeps every persistence path aligned with the
@@ -1288,7 +1307,12 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 	type candidate struct {
 		result SearchResult
 		vector []float32
+		norm   float64
 		sim    float64
+	}
+	queryNorm, ok := embeddingVectorNorm(queryVec, 0)
+	if !ok {
+		return nil, nil
 	}
 	var candidates []candidate
 	var vectorCandidates []vectorANNVector
@@ -1307,7 +1331,8 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 		}
 
 		nodeVec := bytesToFloat32Slice(embBlob)
-		if !validEmbeddingVector(nodeVec, len(queryVec)) {
+		nodeNorm, ok := embeddingVectorNorm(nodeVec, len(queryVec))
+		if !ok {
 			continue
 		}
 
@@ -1317,8 +1342,8 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 		source.UpdatedAt = parseTime(updatedAt)
 		result.Source = source
 		result.ResultType = "node"
-		candidates = append(candidates, candidate{result: result, vector: nodeVec})
-		vectorCandidates = append(vectorCandidates, vectorANNVector{key: "node:" + result.NodeID, vector: nodeVec})
+		candidates = append(candidates, candidate{result: result, vector: nodeVec, norm: nodeNorm})
+		vectorCandidates = append(vectorCandidates, vectorANNVector{key: "node:" + result.NodeID, vector: nodeVec, norm: nodeNorm})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1327,11 +1352,11 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 		return nil, err
 	}
 	if len(candidates) > 0 {
-		candidateIndexes := s.vectorANNCandidates("node:"+modelID, generation, vectorCandidates, queryVec, limit*4)
+		candidateIndexes := s.vectorANNCandidatesWithKey("node:"+modelID, generation, vectorCandidates, queryVec, queryNorm, limit*4, nil)
 		accelerated := make([]candidate, 0, len(candidateIndexes))
 		for _, index := range candidateIndexes {
 			candidate := candidates[index]
-			candidate.sim = cosineSimilarity(queryVec, candidate.vector)
+			candidate.sim = cosineSimilarityPrecomputed(queryVec, queryNorm, candidate.vector, candidate.norm)
 			if candidate.sim < 0.25 { // lower threshold for nodes (more content → noisier embedding)
 				continue
 			}

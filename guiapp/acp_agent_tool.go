@@ -68,6 +68,13 @@ func (h *IMMessageHandler) toolACPAgent(ctx context.Context, args map[string]int
 		Port:        cfg.AcpAgentPort,
 		Token:       strings.TrimSpace(cfg.AcpAgentToken),
 		AutoApprove: cfg.IsAcpAgentAutoApprove(),
+		// The agent process needs the environment it authenticates from
+		// (GEMINI_API_KEY and friends), and the credential method when the
+		// agent refuses a session before it is authenticated.
+		Env:        cfg.AcpAgentEnvMap(),
+		AuthMethod: strings.TrimSpace(cfg.AcpAgentAuthMethod),
+		AuthToken:  strings.TrimSpace(cfg.AcpAgentAuthToken),
+		AuthParams: cfg.AcpAgentAuthParamsMap(),
 	}
 
 	if onProgress != nil {

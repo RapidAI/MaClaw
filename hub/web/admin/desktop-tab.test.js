@@ -95,6 +95,12 @@ function createHarness(options) {
       childNodes: [],
       options: [],
       selectedIndex: -1,
+      contains: function (node) {
+        for (let cur = node; cur; cur = cur.parentElement) {
+          if (cur === this) return true;
+        }
+        return false;
+      },
       setAttribute: function (name, value) { this.attrs[name] = String(value); },
       getAttribute: function (name) {
         return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
@@ -183,6 +189,9 @@ function createHarness(options) {
           : opts.viewUsers,
         desktops: opts.desktops
       });
+    }
+    if (url.indexOf('/api/admin/desktop-services/') === 0 && request && request.method === 'PATCH') {
+      return Promise.resolve({ updated: url.slice('/api/admin/desktop-services/'.length) });
     }
     if (url === '/api/admin/bots/nodes') {
       if (!opts.nodes) return Promise.reject(new Error('edge disabled'));
@@ -370,34 +379,58 @@ async function testEditingANodeKeepsItsVirtualAddress() {
   await harness.load();
   const edit = harness.elements.desktopServerList.querySelectorAll('[data-desktop-edit]')[0];
   harness.fire(edit, 'click');
-  harness.elements.desktopMemory.value = '4g';
-  harness.fire(harness.elements.desktopAdd, 'click');
+  const dialog = harness.elements.desktopServiceEditOverlay;
+  assert(!!dialog, 'the edit dialog is created');
+  assertEqual(dialog.classList.contains('show'), true, 'the edit dialog opens instead of the top form');
+  assertIncludes(dialog.innerHTML, 'aria-modal="true"', 'the panel is announced as a modal');
+  assertIncludes(dialog.dataset.title, 'lab', 'the dialog names the service');
+  // The top form stays the add form: an edit must not fill or scroll it.
+  assertEqual(harness.elements.desktopName.value, '', 'the add form keeps an empty name');
+  assertEqual(harness.elements.desktopUrl.value, '', 'the add form keeps an empty address');
+  assertEqual(harness.elements.desktopServiceEditName.value, 'lab', 'the dialog name is prefilled');
+  assertEqual(harness.elements.desktopServiceEditUrl.value, 'http://desktopd.n1.node.invalid', 'the dialog address is prefilled');
+  assertEqual(harness.elements.desktopServiceEditMemory.value, '3g', 'the dialog resources are prefilled');
+  harness.elements.desktopServiceEditMemory.value = '4g';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   const saved = harness.calls.filter(function (call) { return call.method === 'PATCH' && call.path === '/api/admin/desktop-services/s-node'; });
   assertEqual(saved.length, 1, 'a resource change is saved');
   const body = JSON.parse(saved[0].body);
   assertEqual(body.base_url, 'http://desktopd.n1.node.invalid', 'the node address stays');
   assertEqual(body.memory, '4g', 'the new memory is sent');
+  assertEqual(body.access_token, undefined, 'a blank token keeps the saved one');
+  // A token typed in the dialog rides along; a blank one does not.
+  harness.fire(edit, 'click');
+  harness.elements.desktopServiceEditToken.value = 'secret';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
+  await flush();
+  const withToken = harness.calls.filter(function (call) { return call.method === 'PATCH'; })[1];
+  assertEqual(JSON.parse(withToken.body).access_token, 'secret', 'a typed token is sent');
+
+  harness.fire(edit, 'click');
   const beforeUnit = harness.calls.length;
-  harness.elements.desktopMemory.value = '4';
-  harness.fire(harness.elements.desktopAdd, 'click');
+  harness.elements.desktopServiceEditMemory.value = '4';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   assertEqual(harness.calls.length, beforeUnit, 'memory without a unit is not saved');
   const unitToast = harness.toasts[harness.toasts.length - 1];
   assertEqual(unitToast && unitToast.kind, 'error', 'a bare memory value is rejected');
   assertIncludes(unitToast && unitToast.msg, '\u5185\u5b58', 'the operator is told to check the size');
+  assertEqual(dialog.classList.contains('show'), true, 'a failed save keeps the dialog open');
   const beforeEmpty = harness.calls.length;
-  harness.elements.desktopMemory.value = '';
-  harness.fire(harness.elements.desktopAdd, 'click');
+  harness.elements.desktopServiceEditMemory.value = '';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   assertEqual(harness.calls.length, beforeEmpty, 'empty memory is not saved');
 
   const before = harness.calls.length;
-  harness.elements.desktopUrl.value = 'http://desktopd.other.node.invalid';
-  harness.fire(harness.elements.desktopAdd, 'click');
+  harness.elements.desktopServiceEditUrl.value = 'http://desktopd.other.node.invalid';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   assertEqual(harness.calls.length, before, 'a different virtual host is not saved');
-  harness.fire(harness.elements.desktopCancel, 'click');
+  harness.fire(harness.elements.desktopServiceEditCancel, 'click');
+  assertEqual(dialog.classList.contains('show'), false, 'cancel closes the dialog');
+  assertEqual(harness.calls.length, before, 'cancel saves nothing');
   harness.elements.desktopName.value = 'public';
   harness.elements.desktopUrl.value = 'http://desktopd.abc.NODE.INVALID';
   harness.elements.desktopToken.value = 'secret';
@@ -1027,11 +1060,12 @@ async function testServiceEditBindsAndUnbindsANode() {
   await harness.load();
   const edit = harness.elements.desktopServerList.querySelectorAll('[data-desktop-edit]')[0];
   harness.fire(edit, 'click');
-  assertEqual(harness.elements.desktopNodeSelect.value, 'n1', 'the bound node is selected');
-  assertIncludes(harness.elements.desktopNodeSelect.innerHTML, 'lab', 'the node list names the node');
-  assertEqual(harness.elements.desktopUrl.value, 'http://desktopd.n1.node.invalid', 'the node address is shown');
-  assertEqual(harness.elements.desktopUrl.readOnly, true, 'the node address cannot be typed over');
-  harness.fire(harness.elements.desktopAdd, 'click');
+  assertEqual(harness.elements.desktopServiceEditNodeSelect.value, 'n1', 'the bound node is selected');
+  assertIncludes(harness.elements.desktopServiceEditNodeSelect.innerHTML, 'lab', 'the node list names the node');
+  assertEqual(harness.elements.desktopServiceEditUrl.value, 'http://desktopd.n1.node.invalid', 'the node address is shown');
+  assertEqual(harness.elements.desktopServiceEditUrl.readOnly, true, 'the node address cannot be typed over');
+  assertEqual(harness.elements.desktopServiceEditNodeField.hidden, false, 'the node pick is offered in the dialog');
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   const patches = function () {
     return harness.calls.filter(function (c) { return c.method === 'PATCH' && c.path === '/api/admin/desktop-services/s-node'; });
@@ -1042,21 +1076,78 @@ async function testServiceEditBindsAndUnbindsANode() {
   assertEqual(body.base_url, 'http://desktopd.n1.node.invalid', 'the node address is sent');
 
   // Taking the service off the node needs a real address.
-  harness.elements.desktopNodeSelect.value = '';
-  harness.fire(harness.elements.desktopNodeSelect, 'change');
-  assertEqual(harness.elements.desktopUrl.readOnly, false, 'the address is editable again');
-  harness.elements.desktopUrl.value = 'http://desktopd.n1.node.invalid';
-  harness.fire(harness.elements.desktopAdd, 'click');
+  harness.fire(edit, 'click');
+  harness.elements.desktopServiceEditNodeSelect.value = '';
+  harness.fire(harness.elements.desktopServiceEditNodeSelect, 'change');
+  assertEqual(harness.elements.desktopServiceEditUrl.readOnly, false, 'the address is editable again');
+  harness.elements.desktopServiceEditUrl.value = 'http://desktopd.n1.node.invalid';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   assertEqual(patches().length, 1, 'a virtual address is not posted when unbinding');
   assertIncludes(harness.toasts[harness.toasts.length - 1].msg, 'http://', 'the admin is told the address has to be a real one');
-  harness.elements.desktopUrl.value = 'http://cloud.example';
-  harness.fire(harness.elements.desktopAdd, 'click');
+  harness.elements.desktopServiceEditUrl.value = 'http://cloud.example';
+  harness.fire(harness.elements.desktopServiceEditSave, 'click');
   await flush();
   assertEqual(patches().length, 2, 'the unbind is saved');
   const unbound = JSON.parse(patches()[1].body);
   assertEqual(unbound.node_id, '', 'the unbind is posted');
   assertEqual(unbound.base_url, 'http://cloud.example', 'the real address is posted');
+}
+
+async function testServiceEditDialogClosesWithoutSaving() {
+  console.log('  Test: the service edit dialog closes on Esc, backdrop, and cancel without a request');
+  const harness = createHarness({});
+  harness.mount();
+  await harness.load();
+  const edit = harness.elements.desktopServerList.querySelectorAll('[data-desktop-edit]')[0];
+  const open = function () {
+    harness.fire(edit, 'click');
+    return harness.elements.desktopServiceEditOverlay;
+  };
+
+  // A keyboard admin has tabbed to the edit button before pressing it.
+  harness.context.document.activeElement = edit;
+  const esc = open();
+  assertEqual(harness.elements.body.style.overflow, 'hidden', 'the dialog locks page scroll');
+  assertEqual(harness.context.document.activeElement, harness.elements.desktopServiceEditName, 'opening moves focus into the dialog');
+  harness.pressKey('Escape', { isComposing: true });
+  assertEqual(esc.classList.contains('show'), true, 'Escape during an IME composition does not close');
+  harness.pressKey('Escape');
+  assertEqual(esc.classList.contains('show'), false, 'Escape closes the dialog');
+  assertEqual(harness.context.document.activeElement, edit, 'closing hands focus back to the edit button');
+  assertEqual(harness.elements.body.style.overflow, '', 'closing restores page scroll');
+  assertEqual(harness.calls.filter(function (c) { return c.method === 'PATCH'; }).length, 0, 'Escape saves nothing');
+
+  const backdrop = open();
+  harness.fire(backdrop, 'click', { target: backdrop });
+  assertEqual(backdrop.classList.contains('show'), false, 'a backdrop click closes the dialog');
+
+  const cancel = open();
+  harness.elements.desktopServiceEditName.value = 'renamed';
+  harness.fire(harness.elements.desktopServiceEditCancel, 'click');
+  assertEqual(cancel.classList.contains('show'), false, 'cancel closes the dialog');
+  assertEqual(harness.calls.filter(function (c) { return c.method === 'PATCH'; }).length, 0, 'cancel saves nothing');
+  const again = open();
+  assertEqual(again.classList.contains('show'), true, 'the dialog reopens after closing');
+  assertEqual(harness.elements.desktopServiceEditName.value, 'dockerd-a', 'a reopened dialog is prefilled fresh');
+  assertEqual(harness.elements.desktopServiceEditToken.value, '', 'a reopened dialog asks for a token again');
+
+  // Enter in the name field saves; an IME-composition Enter does not.
+  harness.fire(harness.elements.desktopServiceEditName, 'keydown', { key: 'Enter', isComposing: true });
+  assertEqual(harness.calls.filter(function (c) { return c.method === 'PATCH'; }).length, 0, 'an IME-composition Enter does not save');
+  harness.fire(harness.elements.desktopServiceEditName, 'keydown', { key: 'Enter' });
+  await flush();
+  const patches = harness.calls.filter(function (c) { return c.method === 'PATCH' && c.path === '/api/admin/desktop-services/s1'; });
+  assertEqual(patches.length, 1, 'Enter in the name field saves');
+  assertEqual(JSON.parse(patches[0].body).name, 'dockerd-a', 'the prefilled name is kept');
+  assertEqual(harness.elements.desktopServiceEditOverlay.classList.contains('show'), false, 'saving closes the dialog');
+
+  // Enter in the address field saves the same way.
+  harness.fire(edit, 'click');
+  harness.fire(harness.elements.desktopServiceEditUrl, 'keydown', { key: 'Enter' });
+  await flush();
+  assertEqual(harness.calls.filter(function (c) { return c.method === 'PATCH' && c.path === '/api/admin/desktop-services/s1'; }).length, 2, 'Enter in the address field saves too');
+  assertEqual(harness.elements.desktopServiceEditOverlay.classList.contains('show'), false, 'the dialog closes after the address save');
 }
 
 async function testNodeRowNamesItsDesktopService() {
@@ -1192,6 +1283,7 @@ Promise.resolve()
   .then(testRunningRepairSaysSoOnTheButton)
   .then(testCheckButtonExplainsTheService)
   .then(testServiceEditBindsAndUnbindsANode)
+  .then(testServiceEditDialogClosesWithoutSaving)
   .then(testNodeRowNamesItsDesktopService)
   .then(testIntranetNodesStayHiddenUntilTheFeatureIsOn)
   .then(testIntranetNodeListShowsStatusCapabilityAndVersion)

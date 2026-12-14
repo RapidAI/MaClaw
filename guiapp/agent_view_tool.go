@@ -709,7 +709,7 @@ func registeredToolValidateValue(path, label string, value interface{}, prop map
 			issues = append(issues, registeredToolValidationIssue{Path: path, Message: fmt.Sprintf("%s must be at most %s characters", label, formatConstraintNumber(maxLength))})
 		}
 		if pattern := nonEmptyStringFromAny(prop["pattern"]); pattern != "" {
-			if compiled, err := regexp.Compile(pattern); err == nil && !compiled.MatchString(text) {
+			if compiled := cachedAgentViewPatternRegexp(pattern); compiled != nil && !compiled.MatchString(text) {
 				issues = append(issues, registeredToolValidationIssue{Path: path, Message: fmt.Sprintf("%s has an invalid format", label)})
 			}
 		}
@@ -2652,6 +2652,26 @@ func formatConstraintNumber(value float64) string {
 	return text
 }
 
+var (
+	agentViewEmailRe        = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+	agentViewUUIDRe         = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	agentViewPatternReCache sync.Map // string -> *regexp.Regexp (nil for invalid patterns)
+)
+
+func cachedAgentViewPatternRegexp(pattern string) *regexp.Regexp {
+	if cached, ok := agentViewPatternReCache.Load(pattern); ok {
+		re, _ := cached.(*regexp.Regexp)
+		return re
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		agentViewPatternReCache.Store(pattern, (*regexp.Regexp)(nil))
+		return nil
+	}
+	agentViewPatternReCache.Store(pattern, re)
+	return re
+}
+
 func registeredToolFormatValidationError(label, text, format string) string {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -2659,7 +2679,7 @@ func registeredToolFormatValidationError(label, text, format string) string {
 	}
 	switch formatKind := normalizeAgentViewSchemaFormatKind(format); {
 	case formatKind == agentViewSchemaFormatEmail:
-		if regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`).MatchString(text) {
+		if agentViewEmailRe.MatchString(text) {
 			return ""
 		}
 		return fmt.Sprintf("%s must be a valid email", label)
@@ -2670,7 +2690,7 @@ func registeredToolFormatValidationError(label, text, format string) string {
 		}
 		return fmt.Sprintf("%s must be a valid URL", label)
 	case formatKind == agentViewSchemaFormatUUID:
-		if regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(text) {
+		if agentViewUUIDRe.MatchString(text) {
 			return ""
 		}
 		return fmt.Sprintf("%s must be a valid UUID", label)

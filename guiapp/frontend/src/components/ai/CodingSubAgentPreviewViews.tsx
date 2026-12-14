@@ -94,13 +94,22 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
             return;
         }
         let alive = true;
+        let lastSnapshotKey = "";
+        let hasLoaded = false;
         const refresh = async () => {
             try {
                 const next = await GetCodingSessionChildren(projectPath);
                 const list = Array.isArray(next) ? (next as SubAgentRow[]) : [];
                 if (!alive) return;
-                setRows(list);
-                setLoaded(true);
+                const snapshotKey = list.length === 0 ? "" : JSON.stringify(list);
+                if (!hasLoaded || snapshotKey !== lastSnapshotKey) {
+                    lastSnapshotKey = snapshotKey;
+                    setRows(list);
+                }
+                if (!hasLoaded) {
+                    hasLoaded = true;
+                    setLoaded(true);
+                }
                 // Only a view that displays a moving clock needs the 2s
                 // re-render: running elapsed or minute-granularity labels.
                 if (tickWhenTerminal || list.some((row) => ACTIVE_SUBAGENT_STATUSES.has(String(row.status || "")))) {
@@ -111,7 +120,9 @@ function useCodingSessionChildrenPoll(projectPath: string, tickWhenTerminal: boo
             }
         };
         void refresh();
-        const pollTimer = window.setInterval(() => { void refresh(); }, SUBAGENTS_POLL_MS);
+        const pollTimer = window.setInterval(() => {
+            if (!document.hidden) void refresh();
+        }, SUBAGENTS_POLL_MS);
         const off = onCodingWorkbenchStepsNudge(() => { void refresh(); });
         return () => {
             alive = false;

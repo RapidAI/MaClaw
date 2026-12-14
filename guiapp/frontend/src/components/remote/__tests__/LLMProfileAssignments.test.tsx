@@ -22,7 +22,7 @@ vi.mock("../../../../wailsjs/runtime", () => ({
     EventsOff: (...args: unknown[]) => eventsOff(...args),
 }));
 
-import { LLMProfileAssignments, captionModelMissingVision, modelVisionStatus } from "../LLMProfileAssignments";
+import { ASSIGNMENT_AUTO_SAVE_DELAY_MS, LLMProfileAssignments, captionModelMissingVision, modelVisionStatus } from "../LLMProfileAssignments";
 import type { AgentProviderSwitchTarget } from "../agentProviderSwitchOffer";
 
 const state = {
@@ -49,10 +49,26 @@ const followingState = {
     coding: { ...state.assistant, profile: "coding", inherit_assistant: true },
 };
 
-function footerSaveButton(): HTMLButtonElement {
-    const button = document.querySelector<HTMLButtonElement>(".llm-profile-footer .llm-config-btn--primary");
-    if (!button) throw new Error("assignment save button missing");
-    return button;
+// Edits persist themselves after the auto-save idle window; there is no save
+// button. Tests either advance the fake timer past the window (fast,
+// deterministic) or sleep past it when the test orchestrates real timers.
+async function advanceAutoSaveWindow() {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ASSIGNMENT_AUTO_SAVE_DELAY_MS + 50); });
+}
+
+async function awaitAutoSaveWindow() {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, ASSIGNMENT_AUTO_SAVE_DELAY_MS + 80)); });
+}
+
+// Flush the initial panel read (and any directly chained reads) without
+// advancing the auto-save timer.
+async function settle() {
+    await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+    });
 }
 
 describe("LLMProfileAssignments", () => {
@@ -125,33 +141,42 @@ describe("LLMProfileAssignments", () => {
         await waitFor(() => expect(optionValues("coding-profile-models")).toEqual(expect.arrayContaining(["deepseek-coder", "deepseek-chat"])));
     });
 
-    it("switches the assistant to the saved provider, focuses the model, and saves that draft", async () => {
-        const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
-        getState.mockResolvedValue(state);
-        saveProfiles.mockResolvedValue(undefined);
-        const request: AgentProviderSwitchTarget = { providerName: "DeepSeek", token: 1 };
+    it("switches the assistant to the saved provider, focuses the model, and auto-saves that draft", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
         try {
-            render(<LLMProfileAssignments lang="en" agentProviderSwitch={request} />);
+            const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+            getState.mockResolvedValue(state);
+            saveProfiles.mockResolvedValue(undefined);
+            const request: AgentProviderSwitchTarget = { providerName: "DeepSeek", token: 1 };
+            try {
+                render(<LLMProfileAssignments lang="en" agentProviderSwitch={request} />);
+                await settle();
 
-            const provider = await screen.findByLabelText("Chat provider") as HTMLSelectElement;
-            await waitFor(() => expect(provider.value).toBe("coding"));
-            const model = screen.getByLabelText("Chat model") as HTMLInputElement;
-            expect(model.value).toBe("deepseek-coder");
-            expect(screen.getByTestId("assistant-provider-switch-hint").textContent).toContain("DeepSeek");
-            expect(screen.getByTestId("assistant-provider-switch-hint").textContent).toContain("Choose a model and save");
-            await waitFor(() => expect(document.activeElement).toBe(model));
-            expect(scrollIntoView.mock.instances).toContain(model);
-            expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
-            expect(scrollIntoView.mock.instances.some(node => node instanceof HTMLElement && node.id === "llm-assistant-provider-switch")).toBe(false);
+                const provider = screen.getByLabelText("Chat provider") as HTMLSelectElement;
+                expect(provider.value).toBe("coding");
+                const model = screen.getByLabelText("Chat model") as HTMLInputElement;
+                expect(model.value).toBe("deepseek-coder");
+                expect(screen.getByTestId("assistant-provider-switch-hint").textContent).toContain("DeepSeek");
+                expect(screen.getByTestId("assistant-provider-switch-hint").textContent).toContain("will apply automatically");
+                // The handoff focuses the model from a 0ms timer; run it.
+                await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+                expect(document.activeElement).toBe(model);
+                expect(scrollIntoView.mock.instances).toContain(model);
+                expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+                expect(scrollIntoView.mock.instances.some(node => node instanceof HTMLElement && node.id === "llm-assistant-provider-switch")).toBe(false);
+            } finally {
+                scrollIntoView.mockRestore();
+            }
+
+            await advanceAutoSaveWindow();
+            expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                assistant: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder" }),
+            }), "rev-1");
+            await settle();
+            expect(screen.queryByTestId("assistant-provider-switch-hint")).toBeNull();
         } finally {
-            scrollIntoView.mockRestore();
+            vi.useRealTimers();
         }
-
-        fireEvent.click(footerSaveButton());
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-            assistant: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder" }),
-        }), "rev-1"));
-        await waitFor(() => expect(screen.queryByTestId("assistant-provider-switch-hint")).toBeNull());
     });
 
     it("focuses the model again after StrictMode clears the first timer", async () => {
@@ -169,71 +194,87 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("does not pull focus back to the model when a later directory refresh arrives", async () => {
+        // The auto-save request stays in flight, so the handoff draft is still
+        // dirty when the refresh lands: the read must adopt the new directory
+        // without reverting the draft or moving the user's caret.
         getState.mockResolvedValueOnce(state).mockResolvedValueOnce({
             ...state,
             providers: [...state.providers, { id: "extra", name: "Extra", model: "x", models: ["x"], connection_test_passed: true }],
         });
+        saveProfiles.mockReturnValue(new Promise(() => {}));
         const request: AgentProviderSwitchTarget = { providerName: "DeepSeek", model: "deepseek-v4-flash", token: 8 };
         const view = render(<LLMProfileAssignments lang="en" providerListRevision={0} agentProviderSwitch={request} />);
         const model = await screen.findByLabelText("Chat model") as HTMLInputElement;
         await waitFor(() => expect(document.activeElement).toBe(model));
-        const save = footerSaveButton();
-        await act(async () => { save.focus(); });
-        expect(document.activeElement).toBe(save);
+        // Let the handoff draft's auto-save request leave and hang in flight,
+        // so the refresh below lands while a save is pending.
+        await awaitAutoSaveWindow();
+        const provider = screen.getByLabelText("Chat provider") as HTMLSelectElement;
+        await act(async () => { provider.focus(); });
+        expect(document.activeElement).toBe(provider);
 
         view.rerender(<LLMProfileAssignments lang="en" providerListRevision={1} agentProviderSwitch={request} />);
         await waitFor(() => expect(getState).toHaveBeenCalledTimes(2));
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 80)); });
-        expect(document.activeElement).toBe(save);
+        expect(document.activeElement).toBe(provider);
         expect(model.value).toBe("deepseek-v4-flash");
     });
 
     it("applies the model that just passed Test and Save instead of the stale directory model", async () => {
-        getState.mockResolvedValue(state);
-        saveProfiles.mockResolvedValue(undefined);
-        const request: AgentProviderSwitchTarget = { providerName: "DeepSeek", model: "deepseek-v4-flash", token: 7 };
-        render(<LLMProfileAssignments lang="en" agentProviderSwitch={request} />);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getState.mockResolvedValue(state);
+            saveProfiles.mockResolvedValue(undefined);
+            render(<LLMProfileAssignments lang="en" agentProviderSwitch={{ providerName: "DeepSeek", model: "deepseek-v4-flash", token: 7 }} />);
+            await settle();
 
-        const provider = await screen.findByLabelText("Chat provider") as HTMLSelectElement;
-        await waitFor(() => expect(provider.value).toBe("coding"));
-        const model = screen.getByLabelText("Chat model") as HTMLInputElement;
-        expect(model.value).toBe("deepseek-v4-flash");
-        expect((screen.getByLabelText("Review model") as HTMLInputElement).value).toBe("deepseek-coder");
-        const toggle = document.querySelector<HTMLButtonElement>('button[aria-controls="assistant-profile-models"]');
-        if (toggle?.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle!);
-        const optionValues = () => Array.from(document.getElementById("assistant-profile-models")?.querySelectorAll("[data-value]") || []).map(node => node.getAttribute("data-value"));
-        await waitFor(() => expect(optionValues()[0]).toBe("deepseek-v4-flash"));
-        expect(optionValues()).toEqual(expect.arrayContaining(["deepseek-v4-flash", "deepseek-coder"]));
+            const provider = screen.getByLabelText("Chat provider") as HTMLSelectElement;
+            expect(provider.value).toBe("coding");
+            const model = screen.getByLabelText("Chat model") as HTMLInputElement;
+            expect(model.value).toBe("deepseek-v4-flash");
+            expect((screen.getByLabelText("Review model") as HTMLInputElement).value).toBe("deepseek-coder");
+            const toggle = document.querySelector<HTMLButtonElement>('button[aria-controls="assistant-profile-models"]');
+            if (toggle?.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle!);
+            const optionValues = () => Array.from(document.getElementById("assistant-profile-models")?.querySelectorAll("[data-value]") || []).map(node => node.getAttribute("data-value"));
+            expect(optionValues()[0]).toBe("deepseek-v4-flash");
+            expect(optionValues()).toEqual(expect.arrayContaining(["deepseek-v4-flash", "deepseek-coder"]));
 
-        fireEvent.click(footerSaveButton());
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-            assistant: expect.objectContaining({ provider_id: "coding", model: "deepseek-v4-flash" }),
-            coding: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder" }),
-        }), "rev-1"));
+            await advanceAutoSaveWindow();
+            expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                assistant: expect.objectContaining({ provider_id: "coding", model: "deepseek-v4-flash" }),
+                coding: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder" }),
+            }), "rev-1");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
-    it("follows the model the user picks and saves from the hint next to that field", async () => {
-        getState.mockResolvedValue(state);
-        saveProfiles.mockResolvedValue(undefined);
-        render(<LLMProfileAssignments lang="en" agentProviderSwitch={{ providerName: "DeepSeek", model: "deepseek-v4-flash", token: 12 }} />);
+    it("follows the model the user picks and auto-saves it from the hint next to that field", async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getState.mockResolvedValue(state);
+            saveProfiles.mockResolvedValue(undefined);
+            render(<LLMProfileAssignments lang="en" agentProviderSwitch={{ providerName: "DeepSeek", model: "deepseek-v4-flash", token: 12 }} />);
+            await settle();
 
-        const hint = await screen.findByTestId("assistant-provider-switch-hint");
-        await waitFor(() => expect(hint.textContent).toContain("deepseek-v4-flash"));
-        const statusText = () => hint.querySelector("[role='status']")?.textContent || "";
-        const announced = statusText();
-        expect(announced).toContain("not saved yet");
-        expect(announced).not.toContain("deepseek-v4-flash");
-        fireEvent.change(screen.getByLabelText("Chat model"), { target: { value: "deepseek-coder" } });
-        expect(statusText()).toBe(announced);
-        expect(hint.textContent).toContain("deepseek-coder");
-        expect(hint.textContent).not.toContain("deepseek-v4-flash");
+            const hint = screen.getByTestId("assistant-provider-switch-hint");
+            await waitFor(() => expect(hint.textContent).toContain("deepseek-v4-flash"));
+            const statusText = () => hint.querySelector("[role='status']")?.textContent || "";
+            const announced = statusText();
+            expect(announced).toContain("will apply automatically");
+            expect(announced).not.toContain("deepseek-v4-flash");
+            fireEvent.change(screen.getByLabelText("Chat model"), { target: { value: "deepseek-coder" } });
+            expect(statusText()).toBe(announced);
+            expect(hint.textContent).toContain("deepseek-coder");
+            expect(hint.textContent).not.toContain("deepseek-v4-flash");
 
-        const hintSave = hint.querySelector("button");
-        expect(hintSave?.textContent).toBe("Save changes");
-        fireEvent.click(hintSave!);
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-            assistant: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder" }),
-        }), "rev-1"));
+            await advanceAutoSaveWindow();
+            expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                assistant: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder" }),
+            }), "rev-1");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("hides the switch hint after the assistant draft matches the saved assignment again", async () => {
@@ -246,7 +287,8 @@ describe("LLMProfileAssignments", () => {
 
         fireEvent.change(screen.getByLabelText("Caption provider"), { target: { value: "coding" } });
         expect(screen.queryByTestId("assistant-provider-switch-hint")).toBeNull();
-        expect(footerSaveButton().disabled).toBe(false);
+        // The draft is still unsaved: the quiet footer reports the auto-save.
+        expect(document.querySelector(".llm-profile-footer__status")?.textContent).toBe("Changes save automatically");
     });
 
     it("does not show bot role rows on the LLM Config assignments panel", async () => {
@@ -289,7 +331,9 @@ describe("LLMProfileAssignments", () => {
 
         await waitFor(() => expect((screen.getByLabelText("Chat model") as HTMLInputElement).value).toBe("deepseek-coder"));
         expect(screen.queryByTestId("assistant-provider-switch-hint")).toBeNull();
-        expect(footerSaveButton().disabled).toBe(true);
+        // The handoff matches the saved assignment: nothing is dirty, so the
+        // auto-save footer strip is not rendered at all.
+        expect(document.querySelector(".llm-profile-footer")).toBeNull();
 
         view.rerender(<LLMProfileAssignments lang="en" providerListRevision={1} agentProviderSwitch={{ providerName: "DeepSeek", model: "deepseek-coder", token: 9 }} />);
         await waitFor(() => expect((screen.getByLabelText("Chat model") as HTMLInputElement).value).toBe("deepseek-chat"));
@@ -423,39 +467,53 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("refreshes the eligible provider directory after Provider management confirms a test without discarding a draft", async () => {
-        getState
-            .mockResolvedValueOnce({ ...state, providers: [state.providers[0]] })
-            .mockResolvedValueOnce({ ...state, revision: "rev-after-test" })
-            // Save reloads the authoritative snapshot once more; retain the
-            // new revision in this response so the test exercises a complete
-            // successful save rather than falling through to an empty mock.
-            .mockResolvedValueOnce({ ...state, revision: "rev-after-test" });
-        saveProfiles.mockResolvedValue(undefined);
-        const view = render(<LLMProfileAssignments lang="en" providerListRevision={0} />);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getState
+                .mockResolvedValueOnce({ ...state, providers: [state.providers[0]] })
+                .mockResolvedValueOnce({ ...state, revision: "rev-after-test" })
+                // The auto-save reloads the authoritative snapshot once more;
+                // retain the new revision in this response so the test
+                // exercises a complete successful save rather than falling
+                // through to an empty mock.
+                .mockResolvedValueOnce({ ...state, revision: "rev-after-test" });
+            saveProfiles.mockResolvedValue(undefined);
+            const view = render(<LLMProfileAssignments lang="en" providerListRevision={0} />);
+            await settle();
 
-        fireEvent.change(await screen.findByLabelText("Review provider"), { target: { value: "assistant" } });
-        view.rerender(<LLMProfileAssignments lang="en" providerListRevision={1} />);
+            fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
+            view.rerender(<LLMProfileAssignments lang="en" providerListRevision={1} />);
+            await settle();
+            expect(getState).toHaveBeenCalledTimes(2);
+            expect(Array.from((screen.getByLabelText("Chat provider") as HTMLSelectElement).options).map(option => option.text))
+                .toEqual(["Select provider", "OpenAI", "DeepSeek"]);
+            expect((screen.getByLabelText("Review provider") as HTMLSelectElement).value).toBe("assistant");
+            expect(saveProfiles).not.toHaveBeenCalled();
 
-        await waitFor(() => expect(getState).toHaveBeenCalledTimes(2));
-        expect(Array.from((screen.getByLabelText("Chat provider") as HTMLSelectElement).options).map(option => option.text))
-            .toEqual(["Select provider", "OpenAI", "DeepSeek"]);
-        expect((screen.getByLabelText("Review provider") as HTMLSelectElement).value).toBe("assistant");
-        expect(screen.getByText("Unsaved changes")).toBeTruthy();
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.anything(), "rev-after-test"));
+            await advanceAutoSaveWindow();
+            expect(saveProfiles).toHaveBeenCalledWith(expect.anything(), "rev-after-test");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("keeps coding independent and sends the profile revision on save", async () => {
-        getState.mockResolvedValue(state);
-        saveProfiles.mockResolvedValue(undefined);
-        render(<LLMProfileAssignments lang="en" />);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getState.mockResolvedValue(state);
+            saveProfiles.mockResolvedValue(undefined);
+            render(<LLMProfileAssignments lang="en" />);
+            await settle();
 
-        fireEvent.change(await screen.findByLabelText("Review provider"), { target: { value: "assistant" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+            fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
+            await advanceAutoSaveWindow();
 
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-            coding: expect.objectContaining({ provider_id: "assistant", model: "gpt-5", inherit_assistant: false }),
-        }), "rev-1"));
+            expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                coding: expect.objectContaining({ provider_id: "assistant", model: "gpt-5", inherit_assistant: false }),
+            }), "rev-1");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("hides coding selectors while coding follows the chat agent and keeps the saved review pin", async () => {
@@ -557,7 +615,8 @@ describe("LLMProfileAssignments", () => {
         });
         getState
             .mockImplementationOnce(() => new Promise(resolve => { resolveInitial = resolve; }))
-            .mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }));
+            .mockImplementationOnce(() => new Promise(resolve => { resolveRefresh = resolve; }))
+            .mockResolvedValue({ ...state, revision: "rev-2" });
         render(<LLMProfileAssignments lang="en" />);
 
         act(() => { onProfilesChanged?.(); });
@@ -567,7 +626,7 @@ describe("LLMProfileAssignments", () => {
         await act(async () => { resolveInitial?.({ ...state, revision: "rev-1", profiles: { ...state.profiles, assistant: { provider_id: "assistant", model: "stale-model" } } }); });
 
         fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        await awaitAutoSaveWindow();
         await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.anything(), "rev-2"));
     });
 
@@ -642,7 +701,8 @@ describe("LLMProfileAssignments", () => {
         getState
             .mockResolvedValueOnce(state)
             .mockImplementationOnce(() => new Promise(resolve => { resolveFirstRefresh = resolve; }))
-            .mockImplementationOnce(() => new Promise(resolve => { resolveSecondRefresh = resolve; }));
+            .mockImplementationOnce(() => new Promise(resolve => { resolveSecondRefresh = resolve; }))
+            .mockResolvedValue({ ...state, revision: "rev-3" });
         saveProfiles.mockResolvedValue(undefined);
         render(<LLMProfileAssignments lang="en" />);
 
@@ -657,7 +717,7 @@ describe("LLMProfileAssignments", () => {
         await act(async () => { resolveSecondRefresh?.({ ...state, revision: "rev-3" }); });
 
         fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        await awaitAutoSaveWindow();
         await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.anything(), "rev-3"));
     });
 
@@ -670,7 +730,8 @@ describe("LLMProfileAssignments", () => {
         });
         getState
             .mockResolvedValueOnce(state)
-            .mockImplementationOnce(() => new Promise(resolve => { resolveProfileRefresh = resolve; }));
+            .mockImplementationOnce(() => new Promise(resolve => { resolveProfileRefresh = resolve; }))
+            .mockResolvedValue({ ...state, revision: "rev-2" });
         render(<LLMProfileAssignments lang="en" />);
 
         await screen.findByRole("heading", { name: "Model assignments" });
@@ -681,22 +742,28 @@ describe("LLMProfileAssignments", () => {
         await act(async () => { resolveProfileRefresh?.({ ...state, revision: "rev-2" }); });
 
         fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+        await awaitAutoSaveWindow();
         await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.anything(), "rev-2"));
     });
 
     it("saves an optional caption model independently of assistant and coding", async () => {
-        getState.mockResolvedValue(state);
-        saveProfiles.mockResolvedValue(undefined);
-        render(<LLMProfileAssignments lang="en" />);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getState.mockResolvedValue(state);
+            saveProfiles.mockResolvedValue(undefined);
+            render(<LLMProfileAssignments lang="en" />);
+            await settle();
 
-        fireEvent.change(await screen.findByLabelText("Caption provider"), { target: { value: "assistant" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+            fireEvent.change(screen.getByLabelText("Caption provider"), { target: { value: "assistant" } });
+            await advanceAutoSaveWindow();
 
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-            caption: expect.objectContaining({ provider_id: "assistant", model: "gpt-5" }),
-            coding: expect.objectContaining({ provider_id: "coding" }),
-        }), "rev-1"));
+            expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                caption: expect.objectContaining({ provider_id: "assistant", model: "gpt-5" }),
+                coding: expect.objectContaining({ provider_id: "coding" }),
+            }), "rev-1");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("warns when the caption provider is not marked vision-capable", async () => {
@@ -971,35 +1038,41 @@ describe("LLMProfileAssignments", () => {
         });
 
         it("defaults never-configured cloud rows to follow without materializing them on save", async () => {
-            getState.mockResolvedValue(cloudState);
-            saveProfiles.mockResolvedValue(undefined);
-            render(<LLMProfileAssignments lang="en" showCloudAgent />);
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                getState.mockResolvedValue(cloudState);
+                saveProfiles.mockResolvedValue(undefined);
+                render(<LLMProfileAssignments lang="en" showCloudAgent />);
+                await settle();
 
-            await screen.findByText("Cloud chat", { selector: "strong" });
-            await screen.findByText("Cloud coding", { selector: "strong" });
-            // Absent from the snapshot = the follow state: every follow control
-            // renders checked and the previews are already effective.
-            const chatChecks = screen.getAllByRole("checkbox", { name: "Follow Chat Agent" });
-            expect((chatChecks[1] as HTMLInputElement).checked).toBe(true);
-            const codingBand = cloudBand("Cloud coding");
-            expect((codingBand.getByRole("checkbox", { name: "Same as cloud chat" }) as HTMLInputElement).checked).toBe(true);
-            expect((codingBand.getByRole("checkbox", { name: "Same as coding" }) as HTMLInputElement).checked).toBe(true);
-            // 编码 follows the chat agent, 审查 follows 编码: the local coding
-            // row and all three cloud rows show the assistant pair.
-            expect(screen.getAllByText("Effective now: OpenAI · gpt-5").length).toBe(4);
-            expect(screen.queryByLabelText("Cloud chat provider")).toBeNull();
-            expect(screen.queryByLabelText("Cloud coding provider")).toBeNull();
-            expect(screen.queryByLabelText("Cloud coding review provider")).toBeNull();
+                expect(screen.getByText("Cloud chat", { selector: "strong" })).toBeTruthy();
+                expect(screen.getByText("Cloud coding", { selector: "strong" })).toBeTruthy();
+                // Absent from the snapshot = the follow state: every follow control
+                // renders checked and the previews are already effective.
+                const chatChecks = screen.getAllByRole("checkbox", { name: "Follow Chat Agent" });
+                expect((chatChecks[1] as HTMLInputElement).checked).toBe(true);
+                const codingBand = cloudBand("Cloud coding");
+                expect((codingBand.getByRole("checkbox", { name: "Same as cloud chat" }) as HTMLInputElement).checked).toBe(true);
+                expect((codingBand.getByRole("checkbox", { name: "Same as coding" }) as HTMLInputElement).checked).toBe(true);
+                // 编码 follows the chat agent, 审查 follows 编码: the local coding
+                // row and all three cloud rows show the assistant pair.
+                expect(screen.getAllByText("Effective now: OpenAI · gpt-5").length).toBe(4);
+                expect(screen.queryByLabelText("Cloud chat provider")).toBeNull();
+                expect(screen.queryByLabelText("Cloud coding provider")).toBeNull();
+                expect(screen.queryByLabelText("Cloud coding review provider")).toBeNull();
 
-            // An unrelated save must not materialize any cloud row as an
-            // explicit pin.
-            fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
-            fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-            await waitFor(() => expect(saveProfiles).toHaveBeenCalled());
-            const payload = saveProfiles.mock.calls[0][0] as { cloud_chat?: unknown; cloud_coding_review?: unknown; cloud_coding_implement?: unknown };
-            expect(payload.cloud_chat).toBeUndefined();
-            expect(payload.cloud_coding_review).toBeUndefined();
-            expect(payload.cloud_coding_implement).toBeUndefined();
+                // An unrelated save must not materialize any cloud row as an
+                // explicit pin.
+                fireEvent.change(screen.getByLabelText("Review provider"), { target: { value: "assistant" } });
+                await advanceAutoSaveWindow();
+                expect(saveProfiles).toHaveBeenCalled();
+                const payload = saveProfiles.mock.calls[0][0] as { cloud_chat?: unknown; cloud_coding_review?: unknown; cloud_coding_implement?: unknown };
+                expect(payload.cloud_chat).toBeUndefined();
+                expect(payload.cloud_coding_review).toBeUndefined();
+                expect(payload.cloud_coding_implement).toBeUndefined();
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         it("unchecking the chat row seeds the assistant and offers MaClaw official without Hub-service rows", async () => {
@@ -1079,17 +1152,23 @@ describe("LLMProfileAssignments", () => {
         });
 
         it("saves an explicit cloud chat pick with the profile revision", async () => {
-            getState.mockResolvedValue(cloudState);
-            saveProfiles.mockResolvedValue(undefined);
-            render(<LLMProfileAssignments lang="en" showCloudAgent />);
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            try {
+                getState.mockResolvedValue(cloudState);
+                saveProfiles.mockResolvedValue(undefined);
+                render(<LLMProfileAssignments lang="en" showCloudAgent />);
+                await settle();
 
-            const chatChecks = await screen.findAllByRole("checkbox", { name: "Follow Chat Agent" });
-            fireEvent.click(chatChecks[1]);
-            fireEvent.change(screen.getByLabelText("Cloud chat provider"), { target: { value: "coding" } });
-            fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-            await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-                cloud_chat: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
-            }), "rev-1"));
+                const chatChecks = screen.getAllByRole("checkbox", { name: "Follow Chat Agent" });
+                fireEvent.click(chatChecks[1]);
+                fireEvent.change(screen.getByLabelText("Cloud chat provider"), { target: { value: "coding" } });
+                await advanceAutoSaveWindow();
+                expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                    cloud_chat: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
+                }), "rev-1");
+            } finally {
+                vi.useRealTimers();
+            }
         });
 
         it("distinguishes the effective follow default from an unsaved flip", async () => {
@@ -1134,26 +1213,34 @@ describe("LLMProfileAssignments", () => {
     });
 
     it("stores a coding model only when it differs from the effective chat agent", async () => {
-        getState.mockResolvedValue(state);
-        saveProfiles.mockResolvedValue(undefined);
-        render(<LLMProfileAssignments lang="en" />);
+        vi.useFakeTimers({ shouldAdvanceTime: true });
+        try {
+            getState.mockResolvedValue(state);
+            saveProfiles.mockResolvedValue(undefined);
+            render(<LLMProfileAssignments lang="en" />);
+            await settle();
 
-        fireEvent.click(await screen.findByRole("checkbox", { name: "Follow Chat Agent" }));
-        expect((screen.getByLabelText("Coding provider") as HTMLSelectElement).value).toBe("assistant");
-        // Picking the pair the row already follows keeps it following.
-        fireEvent.change(screen.getByLabelText("Coding model"), { target: { value: "gpt-5-mini" } });
-        fireEvent.change(screen.getByLabelText("Coding model"), { target: { value: "gpt-5" } });
-        expect((screen.getByRole("checkbox", { name: "Follow Chat Agent" }) as HTMLInputElement).checked).toBe(true);
-        expect(screen.queryByText("Unsaved changes")).toBeNull();
+            fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
+            expect((screen.getByLabelText("Coding provider") as HTMLSelectElement).value).toBe("assistant");
+            // Picking the pair the row already follows keeps it following.
+            fireEvent.change(screen.getByLabelText("Coding model"), { target: { value: "gpt-5-mini" } });
+            fireEvent.change(screen.getByLabelText("Coding model"), { target: { value: "gpt-5" } });
+            expect((screen.getByRole("checkbox", { name: "Follow Chat Agent" }) as HTMLInputElement).checked).toBe(true);
+            // The row ended up matching the chat agent again: nothing is dirty,
+            // so no auto-save footer strip appears and nothing is written.
+            expect(document.querySelector(".llm-profile-footer")).toBeNull();
 
-        // A different pair is a real pin; review keeps its own pick.
-        fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
-        fireEvent.change(screen.getByLabelText("Coding provider"), { target: { value: "coding" } });
-        fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
-        await waitFor(() => expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
-            coding: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder", inherit_assistant: false }),
-            coding_implement: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
-        }), "rev-1"));
+            // A different pair is a real pin; review keeps its own pick.
+            fireEvent.click(screen.getByRole("checkbox", { name: "Follow Chat Agent" }));
+            fireEvent.change(screen.getByLabelText("Coding provider"), { target: { value: "coding" } });
+            await advanceAutoSaveWindow();
+            expect(saveProfiles).toHaveBeenCalledWith(expect.objectContaining({
+                coding: expect.objectContaining({ provider_id: "coding", model: "deepseek-coder", inherit_assistant: false }),
+                coding_implement: { provider_id: "coding", model: "deepseek-coder", inherit_assistant: false },
+            }), "rev-1");
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it("matches backend vision-model rules for caption warnings", () => {

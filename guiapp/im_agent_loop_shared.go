@@ -179,7 +179,7 @@ func resolveSharedAgentLoopModeLive(h *IMMessageHandler) sharedAgentLoopMode {
 		return sharedAgentLoopShadow
 	}
 	if h != nil && h.app != nil {
-		if cfg, err := h.app.LoadConfig(); err == nil && cfg.SharedAgentLoopEnabled {
+		if cfg, err := h.app.peekOrLoadConfig(); err == nil && cfg.SharedAgentLoopEnabled {
 			return sharedAgentLoopOn
 		}
 	}
@@ -205,8 +205,8 @@ func sharedLoopPercent() int {
 func sharedLoopPercentFor(h *IMMessageHandler) int {
 	cfg := corelib.AppConfig{}
 	if h != nil && h.app != nil {
-		if loaded, err := h.app.LoadConfig(); err == nil {
-			cfg = loaded
+		if loaded, err := h.app.peekOrLoadConfig(); err == nil && loaded != nil {
+			cfg = *loaded
 		}
 	}
 	n, _ := doctor.ResolveSharedLoopPercent(cfg)
@@ -242,8 +242,8 @@ func sharedLoopWorkflowPilotEnabled() bool {
 func sharedLoopWorkflowPilotEnabledFor(h *IMMessageHandler) bool {
 	cfg := corelib.AppConfig{}
 	if h != nil && h.app != nil {
-		if loaded, err := h.app.LoadConfig(); err == nil {
-			cfg = loaded
+		if loaded, err := h.app.peekOrLoadConfig(); err == nil && loaded != nil {
+			cfg = *loaded
 		}
 	}
 	on, _ := doctor.ResolveSharedLoopWorkflowPilot(cfg)

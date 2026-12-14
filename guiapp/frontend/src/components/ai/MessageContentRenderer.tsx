@@ -6,7 +6,7 @@
  *
  * 用户消息保持 pre-wrap 纯文本（用户输入不含 Markdown 语法）。
  */
-import React, { useMemo, useRef } from "react";
+import React, { memo, useMemo, useRef } from "react";
 import { renderContentWithCodeBlocks, type ChatMarkdownRenderOptions, type Theme as MarkdownTheme } from "./aiAssistantMarkdown";
 import { createIncrementalRenderState, renderContentIncremental, streamingMarkdownUsesIncremental, type IncrementalRenderState } from "./IncrementalMarkdownRenderer";
 import { appendRolePrefixStrip, createRolePrefixStreamCursor } from "./rolePrefixDisplay";
@@ -31,7 +31,7 @@ export interface MessageContentRendererProps {
  * （代码块、表格、标题、加粗、斜体、链接、文件路径等）。
  * 用户消息保持 pre-wrap 纯文本。
  */
-export function MessageContentRenderer({ content, theme, isUser, isStreaming, messageId, markdownOptions }: MessageContentRendererProps) {
+export const MessageContentRenderer = memo(function MessageContentRenderer({ content, theme, isUser, isStreaming, messageId, markdownOptions }: MessageContentRendererProps) {
     // Role-prefix only; line-leading pictograph strip runs inside renderContentWithCodeBlocks.
     // The cursor matches stripRolePrefixForDisplay and does not rescan a dead line.
     const roleCursorRef = useRef(createRolePrefixStreamCursor("keep-body"));
@@ -77,4 +77,4 @@ export function MessageContentRenderer({ content, theme, isUser, isStreaming, me
     }
 
     return <>{rendered}</>;
-}
+});

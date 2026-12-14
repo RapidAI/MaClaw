@@ -12,10 +12,23 @@ import (
 )
 
 var (
-	desktopLongJobMu   sync.Mutex
-	desktopLongJobMem  = map[string]*desktopLongJob{}
-	desktopLongJobPath = func() string { return filepath.Join(corelib.MaclawDataDir(), "desktop-longjobs.json") }
+	desktopLongJobMu     sync.RWMutex
+	desktopLongJobLoaded bool
+	desktopLongJobMem    = map[string]*desktopLongJob{}
+	desktopLongJobPath   = func() string { return filepath.Join(corelib.MaclawDataDir(), "desktop-longjobs.json") }
 )
+
+func desktopLongJobEnsureLoaded() {
+	desktopLongJobMu.RLock()
+	loaded := desktopLongJobLoaded
+	desktopLongJobMu.RUnlock()
+	if loaded {
+		return
+	}
+	desktopLongJobMu.Lock()
+	desktopLongJobLoadLocked()
+	desktopLongJobMu.Unlock()
+}
 
 func desktopLongJobSave(j *desktopLongJob) error {
 	if j == nil || j.ID == "" {
@@ -23,6 +36,7 @@ func desktopLongJobSave(j *desktopLongJob) error {
 	}
 	desktopLongJobMu.Lock()
 	defer desktopLongJobMu.Unlock()
+	desktopLongJobLoadLocked()
 	cp := *j
 	desktopLongJobMem[j.ID] = &cp
 	return desktopLongJobFlushLocked()
@@ -33,9 +47,9 @@ func desktopLongJobGet(id string) *desktopLongJob {
 	if id == "" {
 		return nil
 	}
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	j := desktopLongJobMem[id]
 	if j == nil {
 		return nil
@@ -45,9 +59,9 @@ func desktopLongJobGet(id string) *desktopLongJob {
 }
 
 func desktopLongJobLatestFor(scope agentruntime.Scope) *desktopLongJob {
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	var best *desktopLongJob
 	for _, j := range desktopLongJobMem {
 		if !desktopLongJobSameOwner(j, scope) {
@@ -69,9 +83,9 @@ func desktopLongJobLatestFor(scope agentruntime.Scope) *desktopLongJob {
 }
 
 func desktopLongJobListFor(scope agentruntime.Scope) []*desktopLongJob {
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	var out []*desktopLongJob
 	for _, j := range desktopLongJobMem {
 		if desktopLongJobSameOwner(j, scope) {
@@ -83,9 +97,9 @@ func desktopLongJobListFor(scope agentruntime.Scope) []*desktopLongJob {
 }
 
 func desktopLongJobAll() []*desktopLongJob {
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	out := make([]*desktopLongJob, 0, len(desktopLongJobMem))
 	for _, j := range desktopLongJobMem {
 		cp := *j
@@ -95,9 +109,9 @@ func desktopLongJobAll() []*desktopLongJob {
 }
 
 func desktopLongJobRunning() []*desktopLongJob {
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	var out []*desktopLongJob
 	for _, j := range desktopLongJobMem {
 		if j.Status == "running" || j.Status == "stalled" {
@@ -113,9 +127,9 @@ func desktopLongJobForToolCall(toolCallID string) *desktopLongJob {
 	if toolCallID == "" {
 		return nil
 	}
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	for _, j := range desktopLongJobMem {
 		if j.ToolCallID == toolCallID {
 			cp := *j
@@ -129,9 +143,9 @@ func desktopLongJobForRun(runID string) *desktopLongJob {
 	if runID == "" {
 		return nil
 	}
-	desktopLongJobMu.Lock()
-	defer desktopLongJobMu.Unlock()
-	desktopLongJobLoadLocked()
+	desktopLongJobEnsureLoaded()
+	desktopLongJobMu.RLock()
+	defer desktopLongJobMu.RUnlock()
 	var best *desktopLongJob
 	for _, j := range desktopLongJobMem {
 		if j.SourceRun != runID {
@@ -172,9 +186,11 @@ func trimJobID(id string) string {
 }
 
 func desktopLongJobLoadLocked() {
-	if len(desktopLongJobMem) > 0 {
+	if desktopLongJobLoaded || len(desktopLongJobMem) > 0 {
+		desktopLongJobLoaded = true
 		return
 	}
+	desktopLongJobLoaded = true
 	raw, err := os.ReadFile(desktopLongJobPath())
 	if err != nil || len(raw) == 0 {
 		return
@@ -219,5 +235,6 @@ func desktopLongJobFlushLocked() error {
 func desktopLongJobResetForTest() {
 	desktopLongJobMu.Lock()
 	defer desktopLongJobMu.Unlock()
+	desktopLongJobLoaded = false
 	desktopLongJobMem = map[string]*desktopLongJob{}
 }

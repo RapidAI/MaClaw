@@ -31,6 +31,14 @@ func openBook(dir string) (*book, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+`); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	b := &book{db: db}
 	if err := b.schema(); err != nil {
 		_ = db.Close()
@@ -119,6 +127,7 @@ CREATE TABLE IF NOT EXISTS turn_events (
 	PRIMARY KEY (request_id, seq)
 );
 CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id);
+CREATE INDEX IF NOT EXISTS idx_client_messages_request_id ON client_messages(request_id);
 CREATE INDEX IF NOT EXISTS idx_turns_task ON turns(task_id);
 CREATE INDEX IF NOT EXISTS idx_turns_running ON turns(request_id) WHERE status = 'running';
 CREATE INDEX IF NOT EXISTS idx_turn_events_task ON turn_events(task_id);

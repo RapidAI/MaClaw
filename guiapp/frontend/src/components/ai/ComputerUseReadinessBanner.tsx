@@ -74,13 +74,17 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
             const r: any = await GetComputerUseReadiness();
             if (!r || r.enabled === false) {
                 setEnabled(false);
-                setAllIssues([]);
+                setAllIssues((prev) => (prev.length === 0 ? prev : []));
                 return;
             }
             setEnabled(true);
             const list = Array.isArray(r.issues) ? (r.issues as Issue[]) : [];
             const visible = list.filter((i) => i.severity === "warn" || i.severity === "error");
-            setAllIssues(visible);
+            setAllIssues((prev) => (
+                prev.length === visible.length && JSON.stringify(prev) === JSON.stringify(visible)
+                    ? prev
+                    : visible
+            ));
 
             // Drop dismiss entries for issues that no longer exist (can re-show later).
             setDismissedIds((prev) => {

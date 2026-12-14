@@ -166,25 +166,22 @@ func (r *llmServiceRegistryRepo) MutateLLMServiceRegistry(ctx context.Context, t
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	if err := r.ensureImportedTx(ctx, conn, tenantID, settingsKey); err != nil {
-		return err
-	}
-	document, err := r.readSetting(ctx, conn, settingsKey)
+	document, err := r.ensureImportedTx(ctx, conn, tenantID, settingsKey)
 	if err != nil {
 		return err
 	}
-	grants, err := r.loadGrants(ctx, conn, tenantID)
+	prevGrants, prevGrantSeqs, err := r.loadGrantsWithSeqs(ctx, conn, tenantID)
 	if err != nil {
 		return err
 	}
-	reservations, err := r.loadReservations(ctx, conn, tenantID)
+	prevReservations, prevReservationSeqs, err := r.loadReservationsWithSeqs(ctx, conn, tenantID)
 	if err != nil {
 		return err
 	}
 	update, err := mutate(&store.LLMServiceRegistryState{
 		Document:     document,
-		Grants:       grants,
-		Reservations: reservations,
+		Grants:       cloneStoreGrants(prevGrants),
+		Reservations: cloneStoreReservations(prevReservations),
 	})
 	if err != nil {
 		return err
@@ -192,13 +189,15 @@ func (r *llmServiceRegistryRepo) MutateLLMServiceRegistry(ctx context.Context, t
 	if update == nil {
 		return errors.New("service registry mutation returned no state")
 	}
-	if err := r.writeSetting(ctx, conn, settingsKey, update.Document); err != nil {
+	if document == "" || update.Document != document {
+		if err := r.writeSetting(ctx, conn, settingsKey, update.Document); err != nil {
+			return err
+		}
+	}
+	if err := r.syncGrants(ctx, conn, tenantID, prevGrants, prevGrantSeqs, update.Grants); err != nil {
 		return err
 	}
-	if err := r.replaceGrants(ctx, conn, tenantID, update.Grants); err != nil {
-		return err
-	}
-	if err := r.replaceReservations(ctx, conn, tenantID, update.Reservations); err != nil {
+	if err := r.syncReservations(ctx, conn, tenantID, prevReservations, prevReservationSeqs, update.Reservations); err != nil {
 		return err
 	}
 	if err := r.appendLedger(ctx, conn, tenantID, update.Ledger); err != nil {
@@ -209,6 +208,14 @@ func (r *llmServiceRegistryRepo) MutateLLMServiceRegistry(ctx context.Context, t
 	}
 	committed = true
 	return nil
+}
+
+// documentMayCarryLegacyRows avoids unmarshaling the stripped registry config
+// JSON on every read/mutation when none of the legacy row keys are present.
+func documentMayCarryLegacyRows(document string) bool {
+	return strings.Contains(document, `"grants"`) ||
+		strings.Contains(document, `"billing_reservations"`) ||
+		strings.Contains(document, `"billing_ledger"`)
 }
 
 // ensureImported moves a legacy registry document into the tables.
@@ -226,6 +233,9 @@ func (r *llmServiceRegistryRepo) ensureImported(ctx context.Context, tenantID, s
 	document, err := r.readSetting(ctx, r.readDB, settingsKey)
 	if err != nil {
 		return err
+	}
+	if !documentMayCarryLegacyRows(document) {
+		return nil
 	}
 	rows, err := store.ParseLLMServiceRegistryDocumentRows(document)
 	if err != nil {
@@ -248,7 +258,7 @@ func (r *llmServiceRegistryRepo) ensureImported(ctx context.Context, tenantID, s
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
 	}()
-	if err := r.ensureImportedTx(ctx, conn, tenantID, settingsKey); err != nil {
+	if _, err := r.ensureImportedTx(ctx, conn, tenantID, settingsKey); err != nil {
 		return err
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
@@ -259,38 +269,42 @@ func (r *llmServiceRegistryRepo) ensureImported(ctx context.Context, tenantID, s
 }
 
 // ensureImportedTx imports the legacy document of one tenant when it still
-// carries the rows. It runs inside the caller's transaction.
-func (r *llmServiceRegistryRepo) ensureImportedTx(ctx context.Context, conn llmServiceRegistryDB, tenantID, settingsKey string) error {
+// carries the rows. It runs inside the caller's transaction and returns the
+// post-import settings document so callers do not query system_settings twice.
+func (r *llmServiceRegistryRepo) ensureImportedTx(ctx context.Context, conn llmServiceRegistryDB, tenantID, settingsKey string) (string, error) {
 	document, err := r.readSetting(ctx, conn, settingsKey)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if !documentMayCarryLegacyRows(document) {
+		return document, nil
 	}
 	rows, err := store.ParseLLMServiceRegistryDocumentRows(document)
 	if err != nil {
-		return fmt.Errorf("decode service registry document %s: %w", settingsKey, err)
+		return "", fmt.Errorf("decode service registry document %s: %w", settingsKey, err)
 	}
 	// The marker alone must not decide. A legacy document that lands after
 	// the marker was written still carries its rows, and the next save
 	// rewrites the document without them, so skipping the import here
 	// destroys the balances, the holds and the settlement facts.
 	if len(rows.Grants) == 0 && len(rows.Reservations) == 0 && len(rows.Ledger) == 0 {
-		return nil
+		return document, nil
 	}
 	if err := r.insertGrants(ctx, conn, tenantID, rows.Grants); err != nil {
-		return err
+		return "", err
 	}
 	if err := r.insertReservations(ctx, conn, tenantID, rows.Reservations); err != nil {
-		return err
+		return "", err
 	}
 	if err := r.appendLedger(ctx, conn, tenantID, rows.Ledger); err != nil {
-		return err
+		return "", err
 	}
 	stripped, err := store.StripLLMServiceRegistryRows(document)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if err := r.writeSetting(ctx, conn, settingsKey, stripped); err != nil {
-		return err
+		return "", err
 	}
 	_, err = conn.ExecContext(ctx,
 		"INSERT INTO llm_service_registry_imports (tenant_id, settings_key, imported_at, grants, reservations, ledger) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(tenant_id, settings_key) DO UPDATE SET imported_at = excluded.imported_at, grants = excluded.grants, reservations = excluded.reservations, ledger = excluded.ledger",
@@ -301,7 +315,7 @@ func (r *llmServiceRegistryRepo) ensureImportedTx(ctx context.Context, conn llmS
 		len(rows.Reservations),
 		len(rows.Ledger),
 	)
-	return err
+	return stripped, err
 }
 
 // registryImported reports whether the tenant already moved its document into
@@ -359,9 +373,14 @@ const llmServiceLedgerReadColumns = "request_id, user_id, email, provider_id, se
 // loadGrants reads the grants of one tenant, oldest first, with their usage
 // events.
 func (r *llmServiceRegistryRepo) loadGrants(ctx context.Context, q llmServiceRegistryQuerier, tenantID string) ([]store.Grant, error) {
+	grants, _, err := r.loadGrantsWithSeqs(ctx, q, tenantID)
+	return grants, err
+}
+
+func (r *llmServiceRegistryRepo) loadGrantsWithSeqs(ctx context.Context, q llmServiceRegistryQuerier, tenantID string) ([]store.Grant, []int64, error) {
 	rows, err := q.QueryContext(ctx, "SELECT seq, "+llmServiceGrantReadColumns+" FROM llm_service_grants WHERE tenant_id = ? ORDER BY seq", tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	grants := make([]store.Grant, 0, 64)
@@ -402,7 +421,7 @@ func (r *llmServiceRegistryRepo) loadGrants(ctx context.Context, q llmServiceReg
 			&monthlyStart,
 			&grant.PeriodUsage.Monthly.CreditsUsed,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		grant.StartsAt = llmRegistryTimeValue(startsAt)
 		grant.ExpiresAt = llmRegistryTimeValue(expiresAt)
@@ -415,21 +434,21 @@ func (r *llmServiceRegistryRepo) loadGrants(ctx context.Context, q llmServiceReg
 		seqs = append(seqs, seq)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(grants) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	events, err := r.loadGrantUsageEvents(ctx, q, tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for i := range grants {
 		if list := events[seqs[i]]; len(list) > 0 {
 			grants[i].UsageEvents = list
 		}
 	}
-	return grants, nil
+	return grants, seqs, nil
 }
 
 // loadGrantUsageEvents reads the usage events of every grant of one tenant.
@@ -456,6 +475,387 @@ func (r *llmServiceRegistryRepo) loadGrantUsageEvents(ctx context.Context, q llm
 		return nil, err
 	}
 	return events, nil
+}
+
+const llmServiceGrantUpdateSQL = "UPDATE llm_service_grants SET grant_id = ?, user_id = ?, email = ?, billing_timezone = ?, service_group_id = ?, source = ?, card_id = ?, starts_at = ?, expires_at = ?, created_at = ?, permanent = ?, rolling_five_hour = ?, anchored_five_hour = ?, credits_total = ?, credits_used = ?, frozen = ?, limit_five_hour = ?, limit_daily = ?, limit_weekly = ?, limit_monthly = ?, usage_five_hour_start = ?, usage_five_hour_used = ?, usage_daily_start = ?, usage_daily_used = ?, usage_weekly_start = ?, usage_weekly_used = ?, usage_monthly_start = ?, usage_monthly_used = ? WHERE tenant_id = ? AND seq = ?"
+
+const llmServiceReservationUpdateSQL = "UPDATE llm_service_billing_reservations SET request_id = ?, user_id = ?, email = ?, service_group_ids = ?, credits = ?, provider_id = ?, provider_multiplier = ?, billing_group_multiplier = ?, sent_at = ?, expires_at = ?, created_at = ?, status = ? WHERE tenant_id = ? AND seq = ?"
+
+func cloneStoreGrants(src []store.Grant) []store.Grant {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]store.Grant, len(src))
+	for i := range src {
+		out[i] = src[i]
+		if len(src[i].UsageEvents) > 0 {
+			out[i].UsageEvents = append([]store.CreditUsageEvent(nil), src[i].UsageEvents...)
+		}
+	}
+	return out
+}
+
+func cloneStoreReservations(src []store.BillingReservation) []store.BillingReservation {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]store.BillingReservation, len(src))
+	for i := range src {
+		out[i] = src[i]
+		if len(src[i].ServiceGroupIDs) > 0 {
+			out[i].ServiceGroupIDs = append([]string(nil), src[i].ServiceGroupIDs...)
+		}
+	}
+	return out
+}
+
+func grantsEqualExceptEvents(a, b store.Grant) bool {
+	return a.ID == b.ID &&
+		a.UserID == b.UserID &&
+		a.Email == b.Email &&
+		a.BillingTimezone == b.BillingTimezone &&
+		a.ServiceGroupID == b.ServiceGroupID &&
+		a.Source == b.Source &&
+		a.CardID == b.CardID &&
+		llmRegistryTimeText(a.StartsAt) == llmRegistryTimeText(b.StartsAt) &&
+		llmRegistryTimeText(a.ExpiresAt) == llmRegistryTimeText(b.ExpiresAt) &&
+		llmRegistryTimeText(a.CreatedAt) == llmRegistryTimeText(b.CreatedAt) &&
+		a.Permanent == b.Permanent &&
+		a.RollingFiveHour == b.RollingFiveHour &&
+		a.AnchoredFiveHour == b.AnchoredFiveHour &&
+		a.CreditsTotal == b.CreditsTotal &&
+		a.CreditsUsed == b.CreditsUsed &&
+		a.Frozen == b.Frozen &&
+		a.PeriodLimits == b.PeriodLimits &&
+		llmRegistryTimeText(a.PeriodUsage.FiveHour.WindowStart) == llmRegistryTimeText(b.PeriodUsage.FiveHour.WindowStart) &&
+		a.PeriodUsage.FiveHour.CreditsUsed == b.PeriodUsage.FiveHour.CreditsUsed &&
+		llmRegistryTimeText(a.PeriodUsage.Daily.WindowStart) == llmRegistryTimeText(b.PeriodUsage.Daily.WindowStart) &&
+		a.PeriodUsage.Daily.CreditsUsed == b.PeriodUsage.Daily.CreditsUsed &&
+		llmRegistryTimeText(a.PeriodUsage.Weekly.WindowStart) == llmRegistryTimeText(b.PeriodUsage.Weekly.WindowStart) &&
+		a.PeriodUsage.Weekly.CreditsUsed == b.PeriodUsage.Weekly.CreditsUsed &&
+		llmRegistryTimeText(a.PeriodUsage.Monthly.WindowStart) == llmRegistryTimeText(b.PeriodUsage.Monthly.WindowStart) &&
+		a.PeriodUsage.Monthly.CreditsUsed == b.PeriodUsage.Monthly.CreditsUsed
+}
+
+func usageEventsEqual(a, b []store.CreditUsageEvent) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].CreditsUsed != b[i].CreditsUsed || llmRegistryTimeText(a[i].OccurredAt) != llmRegistryTimeText(b[i].OccurredAt) {
+			return false
+		}
+	}
+	return true
+}
+
+func stringSlicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func reservationsEqual(a, b store.BillingReservation) bool {
+	return a.RequestID == b.RequestID &&
+		a.UserID == b.UserID &&
+		a.Email == b.Email &&
+		stringSlicesEqual(a.ServiceGroupIDs, b.ServiceGroupIDs) &&
+		a.Credits == b.Credits &&
+		a.ProviderID == b.ProviderID &&
+		a.ProviderMultiplier == b.ProviderMultiplier &&
+		a.BillingGroupMultiplier == b.BillingGroupMultiplier &&
+		llmRegistryTimeText(a.SentAt) == llmRegistryTimeText(b.SentAt) &&
+		llmRegistryTimeText(a.ExpiresAt) == llmRegistryTimeText(b.ExpiresAt) &&
+		llmRegistryTimeText(a.CreatedAt) == llmRegistryTimeText(b.CreatedAt) &&
+		a.Status == b.Status
+}
+
+// syncGrants applies only the changed/added/removed grants of a tenant when
+// grant identities are unique and retained grants keep their relative order
+// (true for all normal billing mutations), avoiding O(N_grants + N_events)
+// full-tenant DELETE + re-INSERT on every LLM request.
+func (r *llmServiceRegistryRepo) syncGrants(ctx context.Context, conn llmServiceRegistryDB, tenantID string, prev []store.Grant, prevSeqs []int64, next []store.Grant) error {
+	if len(prev) == 0 {
+		return r.insertGrants(ctx, conn, tenantID, next)
+	}
+	if len(next) == 0 {
+		return r.replaceGrants(ctx, conn, tenantID, nil)
+	}
+	if len(prev) != len(prevSeqs) {
+		return r.replaceGrants(ctx, conn, tenantID, next)
+	}
+
+	prevByID := make(map[string]int, len(prev))
+	for i, g := range prev {
+		if g.ID == "" {
+			return r.replaceGrants(ctx, conn, tenantID, next)
+		}
+		if _, dup := prevByID[g.ID]; dup {
+			return r.replaceGrants(ctx, conn, tenantID, next)
+		}
+		prevByID[g.ID] = i
+	}
+
+	nextSeen := make(map[string]struct{}, len(next))
+	keptPrev := make([]bool, len(prev))
+	type grantPair struct {
+		prevIdx int
+		nextIdx int
+	}
+	var pairs []grantPair
+	var appended []store.Grant
+	lastPrevIdx := -1
+	sawNew := false
+
+	for ni, g := range next {
+		if g.ID == "" {
+			return r.replaceGrants(ctx, conn, tenantID, next)
+		}
+		if _, dup := nextSeen[g.ID]; dup {
+			return r.replaceGrants(ctx, conn, tenantID, next)
+		}
+		nextSeen[g.ID] = struct{}{}
+		if pi, ok := prevByID[g.ID]; ok {
+			if sawNew || pi <= lastPrevIdx {
+				// Reordered or inserted before an existing grant: rewrite cleanly.
+				return r.replaceGrants(ctx, conn, tenantID, next)
+			}
+			lastPrevIdx = pi
+			keptPrev[pi] = true
+			pairs = append(pairs, grantPair{prevIdx: pi, nextIdx: ni})
+		} else {
+			sawNew = true
+			appended = append(appended, g)
+		}
+	}
+
+	for pi, kept := range keptPrev {
+		if kept {
+			continue
+		}
+		seq := prevSeqs[pi]
+		if _, err := conn.ExecContext(ctx, "DELETE FROM llm_service_grant_usage_events WHERE tenant_id = ? AND grant_seq = ?", tenantID, seq); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, "DELETE FROM llm_service_grants WHERE tenant_id = ? AND seq = ?", tenantID, seq); err != nil {
+			return err
+		}
+	}
+
+	var updateStmt *sql.Stmt
+	defer func() {
+		if updateStmt != nil {
+			_ = updateStmt.Close()
+		}
+	}()
+	var eventInsertStmt *sql.Stmt
+	defer func() {
+		if eventInsertStmt != nil {
+			_ = eventInsertStmt.Close()
+		}
+	}()
+
+	for _, pair := range pairs {
+		oldG := prev[pair.prevIdx]
+		newG := next[pair.nextIdx]
+		seq := prevSeqs[pair.prevIdx]
+
+		if !grantsEqualExceptEvents(oldG, newG) {
+			if updateStmt == nil {
+				var err error
+				updateStmt, err = conn.PrepareContext(ctx, llmServiceGrantUpdateSQL)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := updateStmt.ExecContext(ctx,
+				newG.ID,
+				newG.UserID,
+				newG.Email,
+				newG.BillingTimezone,
+				newG.ServiceGroupID,
+				newG.Source,
+				newG.CardID,
+				llmRegistryTimeText(newG.StartsAt),
+				llmRegistryTimeText(newG.ExpiresAt),
+				llmRegistryTimeText(newG.CreatedAt),
+				newG.Permanent,
+				newG.RollingFiveHour,
+				newG.AnchoredFiveHour,
+				newG.CreditsTotal,
+				newG.CreditsUsed,
+				newG.Frozen,
+				newG.PeriodLimits.FiveHour,
+				newG.PeriodLimits.Daily,
+				newG.PeriodLimits.Weekly,
+				newG.PeriodLimits.Monthly,
+				llmRegistryTimeText(newG.PeriodUsage.FiveHour.WindowStart),
+				newG.PeriodUsage.FiveHour.CreditsUsed,
+				llmRegistryTimeText(newG.PeriodUsage.Daily.WindowStart),
+				newG.PeriodUsage.Daily.CreditsUsed,
+				llmRegistryTimeText(newG.PeriodUsage.Weekly.WindowStart),
+				newG.PeriodUsage.Weekly.CreditsUsed,
+				llmRegistryTimeText(newG.PeriodUsage.Monthly.WindowStart),
+				newG.PeriodUsage.Monthly.CreditsUsed,
+				tenantID,
+				seq,
+			); err != nil {
+				return err
+			}
+		}
+
+		if !usageEventsEqual(oldG.UsageEvents, newG.UsageEvents) {
+			startIdx := 0
+			if len(newG.UsageEvents) > len(oldG.UsageEvents) && usageEventsEqual(oldG.UsageEvents, newG.UsageEvents[:len(oldG.UsageEvents)]) {
+				// Pure append (the standard billing settlement case): insert only new tail events.
+				startIdx = len(oldG.UsageEvents)
+			} else {
+				if _, err := conn.ExecContext(ctx, "DELETE FROM llm_service_grant_usage_events WHERE tenant_id = ? AND grant_seq = ?", tenantID, seq); err != nil {
+					return err
+				}
+			}
+			if startIdx < len(newG.UsageEvents) {
+				if eventInsertStmt == nil {
+					var err error
+					eventInsertStmt, err = conn.PrepareContext(ctx, "INSERT INTO llm_service_grant_usage_events (tenant_id, grant_seq, seq, occurred_at, credits_used) VALUES (?, ?, ?, ?, ?)")
+					if err != nil {
+						return err
+					}
+				}
+				for i := startIdx; i < len(newG.UsageEvents); i++ {
+					ev := newG.UsageEvents[i]
+					if _, err := eventInsertStmt.ExecContext(ctx, tenantID, seq, i, llmRegistryTimeText(ev.OccurredAt), ev.CreditsUsed); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	if len(appended) > 0 {
+		return r.insertGrants(ctx, conn, tenantID, appended)
+	}
+	return nil
+}
+
+// syncReservations applies incremental INSERT/UPDATE/DELETE diffs to a tenant's
+// billing reservations when RequestIDs are unique and retained order is kept.
+func (r *llmServiceRegistryRepo) syncReservations(ctx context.Context, conn llmServiceRegistryDB, tenantID string, prev []store.BillingReservation, prevSeqs []int64, next []store.BillingReservation) error {
+	if len(prev) == 0 {
+		return r.insertReservations(ctx, conn, tenantID, next)
+	}
+	if len(next) == 0 {
+		return r.replaceReservations(ctx, conn, tenantID, nil)
+	}
+	if len(prev) != len(prevSeqs) {
+		return r.replaceReservations(ctx, conn, tenantID, next)
+	}
+
+	prevByID := make(map[string]int, len(prev))
+	for i, res := range prev {
+		if res.RequestID == "" {
+			return r.replaceReservations(ctx, conn, tenantID, next)
+		}
+		if _, dup := prevByID[res.RequestID]; dup {
+			return r.replaceReservations(ctx, conn, tenantID, next)
+		}
+		prevByID[res.RequestID] = i
+	}
+
+	nextSeen := make(map[string]struct{}, len(next))
+	keptPrev := make([]bool, len(prev))
+	type resPair struct {
+		prevIdx int
+		nextIdx int
+	}
+	var pairs []resPair
+	var appended []store.BillingReservation
+	lastPrevIdx := -1
+	sawNew := false
+
+	for ni, res := range next {
+		if res.RequestID == "" {
+			return r.replaceReservations(ctx, conn, tenantID, next)
+		}
+		if _, dup := nextSeen[res.RequestID]; dup {
+			return r.replaceReservations(ctx, conn, tenantID, next)
+		}
+		nextSeen[res.RequestID] = struct{}{}
+		if pi, ok := prevByID[res.RequestID]; ok {
+			if sawNew || pi <= lastPrevIdx {
+				return r.replaceReservations(ctx, conn, tenantID, next)
+			}
+			lastPrevIdx = pi
+			keptPrev[pi] = true
+			pairs = append(pairs, resPair{prevIdx: pi, nextIdx: ni})
+		} else {
+			sawNew = true
+			appended = append(appended, res)
+		}
+	}
+
+	for pi, kept := range keptPrev {
+		if kept {
+			continue
+		}
+		if _, err := conn.ExecContext(ctx, "DELETE FROM llm_service_billing_reservations WHERE tenant_id = ? AND seq = ?", tenantID, prevSeqs[pi]); err != nil {
+			return err
+		}
+	}
+
+	var updateStmt *sql.Stmt
+	defer func() {
+		if updateStmt != nil {
+			_ = updateStmt.Close()
+		}
+	}()
+	for _, pair := range pairs {
+		oldR := prev[pair.prevIdx]
+		newR := next[pair.nextIdx]
+		if reservationsEqual(oldR, newR) {
+			continue
+		}
+		if updateStmt == nil {
+			var err error
+			updateStmt, err = conn.PrepareContext(ctx, llmServiceReservationUpdateSQL)
+			if err != nil {
+				return err
+			}
+		}
+		groups, err := json.Marshal(newR.ServiceGroupIDs)
+		if err != nil {
+			return err
+		}
+		if _, err := updateStmt.ExecContext(ctx,
+			newR.RequestID,
+			newR.UserID,
+			newR.Email,
+			string(groups),
+			newR.Credits,
+			newR.ProviderID,
+			newR.ProviderMultiplier,
+			newR.BillingGroupMultiplier,
+			llmRegistryTimeText(newR.SentAt),
+			llmRegistryTimeText(newR.ExpiresAt),
+			llmRegistryTimeText(newR.CreatedAt),
+			newR.Status,
+			tenantID,
+			prevSeqs[pair.prevIdx],
+		); err != nil {
+			return err
+		}
+	}
+
+	if len(appended) > 0 {
+		return r.insertReservations(ctx, conn, tenantID, appended)
+	}
+	return nil
 }
 
 // replaceGrants rewrites the grants of one tenant.
@@ -578,17 +978,25 @@ func (r *llmServiceRegistryRepo) insertReservations(ctx context.Context, conn ll
 
 // loadReservations reads the billing reservations of one tenant.
 func (r *llmServiceRegistryRepo) loadReservations(ctx context.Context, q llmServiceRegistryQuerier, tenantID string) ([]store.BillingReservation, error) {
-	rows, err := q.QueryContext(ctx, "SELECT "+llmServiceReservationReadColumns+" FROM llm_service_billing_reservations WHERE tenant_id = ? ORDER BY seq", tenantID)
+	reservations, _, err := r.loadReservationsWithSeqs(ctx, q, tenantID)
+	return reservations, err
+}
+
+func (r *llmServiceRegistryRepo) loadReservationsWithSeqs(ctx context.Context, q llmServiceRegistryQuerier, tenantID string) ([]store.BillingReservation, []int64, error) {
+	rows, err := q.QueryContext(ctx, "SELECT seq, "+llmServiceReservationReadColumns+" FROM llm_service_billing_reservations WHERE tenant_id = ? ORDER BY seq", tenantID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	reservations := make([]store.BillingReservation, 0, 32)
+	seqs := make([]int64, 0, 32)
 	for rows.Next() {
+		var seq int64
 		var reservation store.BillingReservation
 		var groups string
 		var sentAt, expiresAt, createdAt string
 		if err := rows.Scan(
+			&seq,
 			&reservation.RequestID,
 			&reservation.UserID,
 			&reservation.Email,
@@ -602,20 +1010,21 @@ func (r *llmServiceRegistryRepo) loadReservations(ctx context.Context, q llmServ
 			&createdAt,
 			&reservation.Status,
 		); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := json.Unmarshal([]byte(groups), &reservation.ServiceGroupIDs); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		reservation.SentAt = llmRegistryTimeValue(sentAt)
 		reservation.ExpiresAt = llmRegistryTimeValue(expiresAt)
 		reservation.CreatedAt = llmRegistryTimeValue(createdAt)
 		reservations = append(reservations, reservation)
+		seqs = append(seqs, seq)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return reservations, nil
+	return reservations, seqs, nil
 }
 
 // appendLedger adds the settlement entries the tenant does not have yet.
@@ -626,9 +1035,17 @@ func (r *llmServiceRegistryRepo) appendLedger(ctx context.Context, conn llmServi
 	if len(entries) == 0 {
 		return nil
 	}
-	stored, err := r.storedLedgerRequestIDs(ctx, conn, tenantID)
-	if err != nil {
-		return err
+	// For small batches (the normal 1-entry settlement path), check existence
+	// via indexed point queries instead of scanning all settled request_ids.
+	var stored map[string]struct{}
+	if len(entries) > 16 {
+		var err error
+		stored, err = r.storedLedgerRequestIDs(ctx, conn, tenantID)
+		if err != nil {
+			return err
+		}
+	} else {
+		stored = make(map[string]struct{}, len(entries))
 	}
 	stmt, err := conn.PrepareContext(ctx, "INSERT OR IGNORE INTO llm_service_billing_ledger ("+llmServiceLedgerColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
 	if err != nil {
@@ -644,6 +1061,17 @@ func (r *llmServiceRegistryRepo) appendLedger(ctx context.Context, conn llmServi
 		key := strings.ToLower(requestID)
 		if _, ok := stored[key]; ok {
 			continue
+		}
+		if len(entries) <= 16 {
+			var exists int
+			qErr := conn.QueryRowContext(ctx, "SELECT 1 FROM llm_service_billing_ledger WHERE tenant_id = ? AND lower(request_id) = lower(?) LIMIT 1", tenantID, requestID).Scan(&exists)
+			if qErr == nil {
+				stored[key] = struct{}{}
+				continue
+			}
+			if !errors.Is(qErr, sql.ErrNoRows) {
+				return qErr
+			}
 		}
 		stored[key] = struct{}{}
 		inserted = true
@@ -694,8 +1122,15 @@ func (r *llmServiceRegistryRepo) appendLedger(ctx context.Context, conn llmServi
 	if !inserted {
 		return nil
 	}
-	// Keep the ledger bounded: the oldest entries fall out of the window the
-	// registry document used to keep.
+	// Only run the pruning DELETE when the tenant ledger actually exceeds the
+	// retention window, avoiding a full subquery scan on every settlement.
+	var total int
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM llm_service_billing_ledger WHERE tenant_id = ?", tenantID).Scan(&total); err != nil {
+		return err
+	}
+	if total <= store.LLMServiceRegistryLedgerKeep {
+		return nil
+	}
 	_, err = conn.ExecContext(ctx,
 		"DELETE FROM llm_service_billing_ledger WHERE tenant_id = ? AND seq NOT IN (SELECT seq FROM llm_service_billing_ledger WHERE tenant_id = ? ORDER BY seq DESC LIMIT ?)",
 		tenantID,
@@ -763,7 +1198,8 @@ func ensureLLMServiceRegistryImported(ctx context.Context, tx *sql.Tx, tenantID,
 	if imported {
 		return nil
 	}
-	return repo.ensureImportedTx(ctx, tx, tenantID, settingsKey)
+	_, err = repo.ensureImportedTx(ctx, tx, tenantID, settingsKey)
+	return err
 }
 
 // loadLLMServiceGrants reads the grants of one tenant.

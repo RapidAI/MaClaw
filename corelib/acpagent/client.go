@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -112,6 +113,35 @@ func (c *Client) Initialize(ctx context.Context, params InitializeParams) (*Init
 			ErrUnsupportedProtocolVersion, res.ProtocolVersion, ProtocolVersion)
 	}
 	return &res, nil
+}
+
+// Authenticate performs the ACP authenticate handshake.
+//
+// An agent that requires a credential answers session/new with an
+// authentication error until the client authenticates with one of the
+// methods the agent advertised in its initialize result.
+//
+// The method id is sent as "methodId". An agent that expects a different
+// params shape gets the exact params through RunnerConfig.AuthParams.
+func (c *Client) Authenticate(ctx context.Context, method string, params map[string]any) (json.RawMessage, error) {
+	method = strings.TrimSpace(method)
+	if method == "" {
+		return nil, fmt.Errorf("acpagent: authenticate needs a method id")
+	}
+	// The caller's map is copied: the method id belongs to this call, and
+	// a shared map must not carry it into the next one.
+	callParams := make(map[string]any, len(params)+1)
+	for key, value := range params {
+		callParams[key] = value
+	}
+	if _, ok := callParams["methodId"]; !ok {
+		callParams["methodId"] = method
+	}
+	raw, err := c.call(ctx, "authenticate", callParams)
+	if err != nil {
+		return nil, err
+	}
+	return raw, nil
 }
 
 // SessionNew opens an ACP session rooted at cwd and returns its session id.
@@ -367,7 +397,9 @@ func unwrapRPCError(raw json.RawMessage) error {
 	}
 	var re RPCError
 	if json.Unmarshal(errRaw, &re) == nil && re.Message != "" {
-		return fmt.Errorf("%s", re.Message)
+		// The typed error keeps the JSON-RPC code, so a caller can report
+		// it. The message stays the error text.
+		return &re
 	}
 	return fmt.Errorf("acpagent: rpc error: %s", string(errRaw))
 }
