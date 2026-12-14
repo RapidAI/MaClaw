@@ -467,12 +467,15 @@ func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retir
 	}
 	selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
 	if !found {
-		// A failure re-plan replaced the plan while the retired grant stayed
-		// behind. The session binding is gone, so the next call is not a
-		// continuation of this session — the sibling no longer matches the
-		// plan. The command that was running may still be running though,
-		// and the execution record, not the plan, is the authority on that.
-		if semanticRetiredOutcomeUnknown(surface, name) {
+		// The plan cannot answer for this name any more: the family cannot
+		// continue on it, because the next sibling is minted from the plan.
+		// The execution record still can, and the record is what says
+		// whether the command may still be running. No production path
+		// drops a spent selection from a live plan today — a plan revision
+		// only appends the sibling — so this is defense in depth for a plan
+		// replaced under a live grant. The answer still comes from the
+		// record, never from the plan's silence.
+		if semanticRetiredOutcomeUnsettled(surface, name) {
 			return retiredRepeatUnsettled
 		}
 		return retiredRepeatClosed
@@ -486,11 +489,7 @@ func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retir
 		}
 		return retiredRepeatClosed
 	}
-	if surface.executor == nil {
-		return retiredRepeatClosed
-	}
-	record, err := surface.executor.Execution(surface.scope, grant.SelectionID)
-	if err != nil || record.State != tool.PlanExecutionUnknown {
+	if !semanticGrantOutcomeUnsettled(surface, grant) {
 		return retiredRepeatClosed
 	}
 	return retiredRepeatUnsettled
@@ -525,9 +524,10 @@ func semanticRetiredSessionFamily(surface *semanticCallSurface, name string) boo
 	if selection, found := semanticSelectionByID(surface.plan, grant.SelectionID); found {
 		return tool.IterativeRemoteCommand(selection)
 	}
-	// The plan no longer holds the selection: a failure re-plan replaced the
-	// plan while the retired grant stayed behind. The name still says which
-	// family it was, and a remote command keeps its session.
+	// The plan cannot say which family this name was. The name still can: a
+	// remote command keeps its session, and the capability behind the name
+	// is the authority for that. (No production path drops a spent selection
+	// from a live plan today — a plan revision only appends the sibling.)
 	capability, ok := semanticPetitionableCapabilities[strings.TrimSpace(name)]
 	if !ok {
 		return false
@@ -535,25 +535,41 @@ func semanticRetiredSessionFamily(surface *semanticCallSurface, name string) boo
 	return capability == tool.CapabilityShellExecuteRemoteHost
 }
 
-// semanticRetiredOutcomeUnknown reports whether the retired selection's
-// outcome is unsettled: the command may still be running on the remote host,
-// so another call could duplicate it. The wave rule holds the family in that
-// case ("结果未定：不要再次调用"), and the live tool must not answer the
-// petition either.
+// semanticRetiredOutcomeUnsettled reports whether the retired selection's
+// execution record says the outcome is not settled: the command may still be
+// running on the remote host, so another call could duplicate it. The wave
+// rule holds the family in that case ("结果未定：不要再次调用"), and the live
+// tool must not answer the petition either.
 //
-// The executor is the authority here, not the plan: a failure re-plan can
-// drop the selection while its execution record stays, and the record is
-// what still knows whether the command finished.
+// The record is the authority, never the plan. A plan that no longer holds
+// the selection says nothing about whether the command finished; the plan
+// only decides whether the family may CONTINUE (the next sibling).
+//
+// The record is read under the scope it was written under, and that scope
+// is this surface's own. planExecutionKey hashes the plan id and the turn
+// id, so a surface succession — which publishes a new scope and does not
+// carry the retired grants — cannot reach the parent's records. That is not
+// a hole in this hold: an unknown outcome is excluded from re-plan
+// eligibility on purpose (corelib/tool/semantic_replan.go: unknown external
+// effects and awaiting receipts are excluded), so the succession is not what
+// produces this state.
 //
 // The test is the repo's own predicate, SelectionExecutionUnsettled: a failed
 // attempt is settled, while unknown, awaiting-receipt and running are not.
 // A family must not step past a command whose outcome nobody can vouch for.
-func semanticRetiredOutcomeUnknown(surface *semanticCallSurface, name string) bool {
-	if surface == nil || surface.executor == nil {
-		return false
-	}
+func semanticRetiredOutcomeUnsettled(surface *semanticCallSurface, name string) bool {
 	grant, ok := semanticRetiredGrantForName(surface, name)
 	if !ok {
+		return false
+	}
+	return semanticGrantOutcomeUnsettled(surface, grant)
+}
+
+// semanticGrantOutcomeUnsettled is the same question asked of one grant
+// that the caller already resolved, so the retired-grant table is not
+// scanned twice for the same name.
+func semanticGrantOutcomeUnsettled(surface *semanticCallSurface, grant tool.InvocationGrant) bool {
+	if surface == nil || surface.executor == nil {
 		return false
 	}
 	record, err := surface.executor.Execution(surface.scope, grant.SelectionID)
@@ -570,10 +586,10 @@ func semanticSurfaceRepeatRetirement(surface *semanticCallSurface) (continuable,
 	for key, grant := range surface.retiredGrants {
 		selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
 		if !found {
-			// The selection can be gone because a failure re-plan replaced
-			// the plan. Only the unsettled case survives: the command may
-			// still be running, so the row must not call the family spent.
-			// A continuation never survives here — the binding is stale.
+			// The plan cannot answer for this name. Only the unsettled case
+			// survives: the command may still be running, so the row must
+			// not call the family spent. A continuation never survives here
+			// — the sibling is minted from the plan.
 			if semanticRetiredRepeatState(surface, key) == retiredRepeatUnsettled {
 				if unsettled == nil {
 					unsettled = map[string]bool{}

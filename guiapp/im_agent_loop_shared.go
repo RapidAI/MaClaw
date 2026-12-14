@@ -4559,7 +4559,7 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 		// 2026-12-14 15:26, diagnostics
 		// d/af29b6c353d5094ed2421a3724bdd9d3b283ee96cd9eef1ad956022f89b7ebcb).
 		if semanticRetiredSessionFamily(surface, name) {
-			// An unknown outcome is the one hold the live tool must not
+			// An unsettled outcome is the one hold the live tool must not
 			// answer: the previous command may still be running on the
 			// remote host, and handing the tool over invites the model to
 			// repeat it. The wave rule ("结果未定：不要再次调用") stands.
@@ -4567,8 +4567,13 @@ func (c *sharedAgentLoopCallbacks) PetitionToolCall(name string) (bool, string) 
 			// it never ran because the binding was replaced. There the live
 			// ssh tool IS the recovery, and the model gets its capability
 			// back instead of a page that says the capability is missing.
-			if semanticRetiredOutcomeUnknown(surface, name) {
-				log.Printf("[semantic-routing] tool petition %q refused: the previous command's outcome is unknown", name)
+			//
+			// The hold reads the execution record of the selection this
+			// surface ran, so it covers the command that is actually in
+			// doubt on this turn — see semanticRetiredOutcomeUnsettled for
+			// why the record, and not the plan, answers that question.
+			if semanticRetiredOutcomeUnsettled(surface, name) {
+				log.Printf("[semantic-routing] tool petition %q refused: the previous command's outcome is unsettled", name)
 				// An empty message is the generic absence denial, and that
 				// denial says the capability is gone for this turn — the
 				// reading that sent the model to a hand-written script. The
@@ -7565,9 +7570,13 @@ func (c *sharedAgentLoopCallbacks) admitDiscoverySearchNeeds(names []string) (st
 		// tool with a paramiko script). A session family refusal is a turn
 		// fact, not a catalog fact.
 		if semanticRetiredSessionFamily(c.semanticSurface, name) {
-			unknown := semanticRetiredOutcomeUnknown(c.semanticSurface, name)
-			notes = append(notes, semanticSpentSessionFamilyNote(name, unknown))
-			log.Printf("[semantic-routing] discovery tools_search did not load %q: the session family is held", name)
+			unsettled := semanticRetiredOutcomeUnsettled(c.semanticSurface, name)
+			notes = append(notes, semanticSpentSessionFamilyNote(name, unsettled))
+			if unsettled {
+				log.Printf("[semantic-routing] discovery tools_search did not load %q: the session family's outcome is unsettled", name)
+			} else {
+				log.Printf("[semantic-routing] discovery tools_search did not load %q: the session family is held", name)
+			}
 			continue
 		}
 		failed++
@@ -7639,13 +7648,13 @@ func discoveryRetiredAwaitingConfirmation(c *sharedAgentLoopCallbacks, name stri
 // The capability is present and the turn may continue on it. The sentence
 // also closes the bypass: a script that opens its own connection leaves the
 // governed surface, its session binding and its budget behind.
-func semanticSpentSessionFamilyNote(name string, unknownOutcome bool) string {
+func semanticSpentSessionFamilyNote(name string, unsettledOutcome bool) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return ""
 	}
-	if unknownOutcome {
-		return fmt.Sprintf("%s 上一步的调用结果未知，命令可能还在远端运行：这一回合不要再发新的 %s 命令，也不要重复刚才那一条。这个能力仍在目录里；需要继续时开新一轮，或请用户确认远端状态。不要为它安装 Skill，也不要用 craft_tool 或脚本自己连 %s。", name, name, name)
+	if unsettledOutcome {
+		return fmt.Sprintf("%s 上一步的调用结果未定，命令可能还在远端运行：这一回合不要再发新的 %s 命令，也不要重复刚才那一条。这个能力仍在目录里；需要继续时开新一轮，或请用户确认远端状态。不要为它安装 Skill，也不要用 craft_tool 或脚本自己连 %s。", name, name, name)
 	}
 	return fmt.Sprintf("%s 上一步的调用已经用完，这个能力仍在目录里，但本回合暂时没有新的 %s 调用可以执行。不要为它安装 Skill，也不要用 craft_tool 或脚本自己连 %s；请用当前已列出的工具完成，或向用户说明需要新的一轮。", name, name, name)
 }
