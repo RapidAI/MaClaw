@@ -203,13 +203,44 @@ func executeReviewedHostBoundSSH(ctx context.Context, mgr *remote.SSHSessionMana
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	lines, status := mgr.WaitForOutputContext(runCtx, session.ID, before, timeout)
+	// The wait evidence is read by the shared rule (corelib/remote): the
+	// desktop host and the headless host run the same wait implementation,
+	// so the same physical event must classify the same way on both.
+	outcome, output := remote.ClassifySSHWaitOutcome(lines, status, runCtx.Err())
+	if code := hostSSHWaitOutcomeCode(outcome, runCtx.Err()); code != "" {
+		return "", fmt.Errorf("%s", code)
+	}
 	if runCtx.Err() != nil {
+		// The wait gave up without a usable result.
 		return "", fmt.Errorf("host_ssh_timeout")
 	}
-	if status == remote.SessionExited || status == remote.SessionError {
-		return "", fmt.Errorf("host_ssh_session_disconnected")
+	return reviewedHostSSHResultProjection(output)
+}
+
+// hostSSHWaitOutcomeCode maps the shared physical classification onto the
+// headless host's error codes.
+//
+// The headless host keeps the conservative reading: an interrupted command
+// and an unobserved command are both unknown, so the grant is consumed and
+// no retry is invited. Splitting the interrupted case into a settled failure
+// is P1-2, and it is gated on a security review (see
+// docs/design/remote-command-outcome-taxonomy-zh.md).
+func hostSSHWaitOutcomeCode(outcome remote.SSHCommandOutcome, waitErr error) string {
+	switch outcome {
+	case remote.SSHOutcomeUnobserved:
+		// The session ended, or the interrupt did not bring the prompt back:
+		// the command may still be running on the remote host.
+		if waitErr != nil {
+			return "host_ssh_timeout"
+		}
+		return "host_ssh_session_disconnected"
+	case remote.SSHOutcomeInterrupted:
+		// The interrupt reached the command and the prompt came back: the
+		// command was stopped.
+		return "host_ssh_timeout"
+	default:
+		return ""
 	}
-	return reviewedHostSSHResultProjection(strings.Join(lines, "\n"))
 }
 
 func (c *coreAgentCallbacks) ExecuteReviewedHostSSH(ctx context.Context, principal Principal, command string) (string, error) {
