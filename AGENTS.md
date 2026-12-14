@@ -9257,11 +9257,43 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 - **为什么会被改小**：节点上的 desktopd 原本是 12/09 的旧包
   （`/opt/maclaw-node/desktopd`，systemd 单元 `maclaw-desktopd.service`，
   `EnvironmentFile=/etc/maclaw/desktopd.env`，
-  `DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd`）。Hub 的 link 从 12/09 起
-  就是断的，它拿不到 Hub 下发的规格，退回本地默认值 3g / 1.5 CPU，
-  reconcile 时把容器 `docker update` 压下去（`desktopd/service.go` 里
+  `DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd`）。**这台节点上
+  desktopd 本来就不连 Hub**：`DESKTOPD_HUB_LINK=off` 是节点安装器的硬性
+  要求（`hub/internal/httpapi/botnode.md`：隧道只由 botnode 建立，
+  desktopd 自己不去连 Hub；写错会让 desktopd 自己等注册、桌面建不出来）。
+  节点的 Hub 连接在 botnode 那边（`hub_url=https://hub.maclaw.top`、
+  node_id `091b8779…`、tenant_default）。所以 desktopd 拿不到 Hub 下发的
+  规格，退回本地默认值 3g / 1.5 CPU，reconcile 时把容器
+  `docker update` 压下去（`desktopd/service.go` 里
   `docker update --memory --cpus` 是**唯一**一处 update，而且**不带
-  `--shm-size`**）。**旧包连 panel 选择文件都不认**，所以光写文件没用。
+  `--shm-size`**）。
+- **「光写文件没用」的真因是「只在启动时读」，不是「旧包不认」**：panel
+  选择文件就是 `/var/lib/maclaw/desktopd/desktop_resources.json`
+  （`desktopd/panel_resources.go:23`），**desktopd 启动时读一次**
+  （`LoadPanelResources`，`desktopd/panel_resources.go:28`），运行中改它
+  不生效。12/09 那个旧包**是认这个文件的**：备份
+  `desktopd.bak-20261211-195900`（mtime 12/09 16:54）里就带着
+  `desktop_resources.json` 这个字符串，功能本身 2026-11-16（`3a298161d`）
+  就合入了。**别把「写文件没反应」归到旧包头上**，真因是没重启。
+  Hub 那条路在这台机器上是死的（link off），panel 文件是这里唯一能给
+  非默认规格的入口——代码里它是**优先于** Hub 下发规格的
+  （`desktopd/service.go` 的 spec 归一化处），不是不相干的第二个源。
+- **重启 desktopd 会连带重启 botnode**：`maclaw-botnode.service` 里有
+  `PartOf=maclaw-desktopd.service`（实测 `systemctl show maclaw-botnode
+  -p PartOf` 就是它），是设计如此（bot 链路依赖桌面在）。`PartOf` 是
+  **停止**关系：停 desktopd 会带走 botnode，反过来不会。2026-12-14 实测
+  三次都同步重启（15:33:34、15:54:50→15:55:07、16:01:17→16:01:30，
+  停→起 13–17 秒），起来之后隧道自己接回来（`ss -tnp` 看到 botnode
+  ESTAB 到 Hub 的 443）。换二进制时看到 botnode 跟着重启不必惊慌，
+  但它确实断过一下。
+- **节点上的包到现在还是 dev 版，版本协议没落实**：2026-12-14 15:33 换上
+  去的 desktopd 报 `version=dev+7bc733290b06 commit=7bc733290b06…
+  built_at=`（`built_at` 为空），maclawsrv 同时报 `version=dev commit=""`
+  —— **12/11 那个带版本号的包（`version=12898 commit=411adfb11`）是被这次
+  替换覆盖掉的**，等于把一个合规的包换成了 dev 包。全仓库协议要求四个
+  二进制都带 `serviceVersion/serviceCommit/serviceBuiltAt`（取自仓库
+  `build_number`），dev 兜底只该是 `dev+<vcs-sha>`。**换包时把三个
+  `-X` 一起带上**，否则节点上看不出自己跑的是哪一版。
 - **节点上换二进制不是 `deploy_desktopd.cmd` 那条路**（2026-12-11 实做）：
   `deploy_desktopd.cmd` 装的是 GUI 拉的那套（`/data/soft/maclaw_desktopd`，
   root + plink + 交互输密码）；节点这台是 `/opt/maclaw-node/desktopd`，
@@ -9596,3 +9628,65 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `__tests__/bubaoProfileBriefing.test.ts`（旧卡不回来、事件+补拉只落一张、
   跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
   上一场的请求不再被 ↑ 召回）。
+
+## MBot 跑在哪台 srv 上：节点归属决定一切 (hub botmgmt + hub httpapi + MaClawSrv)
+
+- **判定只在 srv 上跑，Hub 不做判定**：`POST
+  /api/v1/instances/{instanceId}/bot-intake`（`MaClawSrv/http_routes_user.go:125`，
+  handler `MaClawSrv/http_bot_threads.go:80`）是唯一入口；Hub 只把消息转给
+  bot 的 srv（`hub/internal/botmgmt/desktop_steer.go:803` `fetchDesktopIntake`，
+  调用点 `:121`）。
+  **文案能区分是谁判的**：bot 说「这句我先按活记着，还没开工。你说一句
+  「开工」，我就按这句去做。」= `corelib/desktopbot/chat_reply.go:32` 的
+  `UndecidedOrderReply()`，只被 srv 的 `undecidedOrderReplyForLang`
+  （`corelib/agentservice/bot_intake.go:714`）用；Hub 自己的兜底
+  （`desktop_steer.go:1059` `desktopUndecidedReply`）用的是
+  `UndecidedChatReply()`（`chat_reply.go:20`），措辞不同。**看到 bot 回
+  这句，就是 srv 判的，而且判定失败走了兜底**
+  （`intakeFallbackDecisionForLang`，`bot_intake.go:789` → Undecided →
+  话被暂存成 open spec，没有 run、没有 commitment，所以它只会「按活记着」）。
+- **bot 的 agent 跑在哪台 srv = `Bot.NodeID`**：`callTarget(rec, bot.NodeID)`
+  （`hub/internal/botmgmt/node_link.go:142`），空 = 租户的**公网** srv。
+  `NodeID` **只在建 bot 时写入**（`hub/internal/botmgmt/access.go:2435`：
+  先取账号 pin `ownerNodeID(rec, ownerUserID)`，再被请求里的 `node_id`
+  覆盖），之后**没有任何按 bot 改归属的写路径**（`UpdateBot` 只改名称和备注；
+  用户侧 `PATCH /api/v1/bots/{id}` 只收 name/description/color/shape）→
+  **现有 bot 迁不走，只能重建**。
+- **账号级 pin 决定新建 bot 的默认 srv**：`OwnerNode[userID]`
+  （`node_link.go:132`），由 `PinOwnerNode` 写（`node_link.go:274`）。
+  enroll 时会自动 pin，但要**两个条件都满足**：节点**既有 srv 又有
+  desktopd**，且 `owner_user_id` 非空（`hub/internal/httpapi/edge_handler.go`
+  的 enroll handler：`in.HasDesktopd && node.OwnerUserID != ""`）——srv-only
+  的「私有云端服务」不 pin，它的新 bot 仍然落公网 srv。
+- **节点归属 = 管理台的「使用范围」**：`POST /api/admin/bots/nodes/{id}/settings`
+  带 `owner_user_id`（`hub/internal/httpapi/edge_handler.go:184`）一次做完
+  `UpdateNode` + `SetNodeServersOwner` + `PinOwnerNode` + `UnpinNodeExcept`。
+  改完这台节点才进 `GET /api/v1/bots/desktop-node`，建 bot 的「运行位置」
+  下拉才选得到它（`hub/internal/httpapi/bot_user_handler.go:168` 的 `node_id`，
+  `userOwnsDesktopNode`（同文件 `:245`）校验归属 / `HasSrv` / `HasDesktopd`）。
+- **管理员发的注册码登记的节点不属于任何账号**：`POST
+  /api/admin/bots/nodes/codes` → `IssueCodeBy`
+  （`hub/internal/edgenode/node.go:247`）→ `owner=""`；账号自己的注册码是
+  `IssueOwnedCode`（`node.go:252`，`POST /api/v1/bots/desktop-node/code`）。
+  owner 为空的节点不进任何账号的清单（`appendOwnServiceNodes` 按
+  `OwnerUserID` 过滤，`hub/internal/httpapi/edge_user_handler.go:119`），
+  GUI 建 bot 时也就选不到它。**「我的 node 装了 maclawsrv，服务就该在上面
+  跑」要成立，前提是这台节点在 Hub 侧归属到你的账号**——机制现成，不必
+  新加一个「maclawsrv 在哪运行」的字段。
+- **内网模型地址只能由内网的 srv 拨**：判定角色的候选顺序是「decision 钉 →
+  role 钉 → routes → auxiliary → foreground」
+  （`corelib/agentservice/control_plane_llm_config.go:130`）；profile
+  `inherit_hub:false` 时 URL/Key 是机器自己的 provider，**srv 直连**。
+  但走 owner 路由时是 **Hub 拨号**（`hub/internal/botmgmt/owner_llm_route.go:77`：
+  Hub 从 owner 的 srv 读配置和凭据，自己再向上游拨），Hub 在公网解析不到
+  内网域名 → `502 LLM_UPSTREAM_FAILED`（`failure_stage=hub_to_upstream`）→
+  判定兜底 → bot 回「先按活记着」。
+- **实测（2026-12-14）**：Hub 的 owner 路由拿内网 codegen 地址拨号必失败
+  （1.3–1.7s 内 502，报「模型地址无法解析…内网地址在云端是连不通的」）；
+  同一台节点上 `getent hosts codegen.qianxin-inc.cn` = 10.252.16.118（内网），
+  curl 该域名 0.19s 返回 401（通）。**「模型配错」和「配对了但不生效」要
+  分开看**：先确认这个请求是谁发的、谁拨号，再看模型和 key。
+- **排查顺序**：① bot 的 `node_id` 为空 → 落公网 srv；② 节点 srv 今天有没有
+  `[bot-intake]` 日志（`/var/lib/maclaw/srv/logs/maclaw_srv.log`）——没有
+  就证明判定没在这台机器上跑；③ `GET /api/v1/bots/desktop-node` 返回空 →
+  节点没归属到本账号；④ 最后才看模型/key。
