@@ -5233,8 +5233,11 @@
 }
 /* The status popover is glass and shares the banner's slot above the row.
    Hide the banner while it is open so the notice does not read through it.
-   The devices card is opaque and only covers the icon side, so the banner stays. */
-.sidebar-system-status:has(.mc-workbench-status-popover[data-open='true']) .mc-pinned-banner {
+   The devices card is opaque and only covers the icon side, so the banner stays.
+   The popover is portaled out of the sidebar (it has to escape the
+   sidebar's stacking context), so it can no longer be found through :has();
+   the row mirrors its open state instead. */
+.sidebar-system-status[data-status-popover-open='true'] .mc-pinned-banner {
   visibility: hidden;
   pointer-events: none;
   backdrop-filter: none;
@@ -5425,7 +5428,10 @@
   background: transparent !important;
   box-shadow: none !important;
 }
-.mc-workbench-status-popover + .sidebar-system-status__panel { display: none !important; }
+/* The workbench status card moved into the popover; the panel below it is
+   the legacy inline surface and stays hidden. The popover is portaled out of
+   the sidebar, so it can no longer hide the panel by sitting next to it. */
+.sidebar-system-status__panel { display: none !important; }
 .mc-workbench-status-card__heading,
 .mc-workbench-status-card__row {
   display: flex;

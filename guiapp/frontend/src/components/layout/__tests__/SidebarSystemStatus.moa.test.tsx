@@ -66,6 +66,18 @@ describe("SidebarSystemStatus MoA sticky", () => {
 });
 
 describe("SidebarSystemStatus provider dropdown UX", () => {
+    it("portals the provider dropdown out of the sidebar so the workbench cover cannot clip it", () => {
+        const { container } = render(<SidebarSystemStatus {...baseProps} />);
+        const host = document.getElementById("App") || document.body;
+        openProviderDropdown();
+        const listbox = screen.getByRole("listbox");
+        // .sidebar is a flex item with z-index:100 (its own stacking
+        // context); a fixed menu left inside it paints below the
+        // workbench cover (z-index 9999, 12001 when maximized).
+        expect(listbox.parentElement).toBe(host);
+        expect(container.contains(listbox)).toBe(false);
+    });
+
     it("marks the current provider with a checkmark, not the literal OK", () => {
         render(
             <SidebarSystemStatus

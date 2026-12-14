@@ -368,26 +368,27 @@ describe("PinnedMessageBanner", () => {
     ];
     const ref = createRef<HTMLDivElement>();
     const { container } = render(
-      <div className="sidebar-system-status">
-        <div className="mc-workbench-status-popover" data-open="false" />
+      <div className="sidebar-system-status" data-status-popover-open="false">
         <div ref={ref} />
         <PinnedMessageBanner messages={messages} lang="zh-Hans" anchorRef={ref} onDismiss={() => {}} />
       </div>,
     );
-    const popover = container.querySelector(".mc-workbench-status-popover");
-    expect(popover).toBeTruthy();
+    // The account popover is portaled out of the sidebar, so the row
+    // mirrors its open state for the banner.
+    const scope = container.querySelector(".sidebar-system-status");
+    expect(scope).toBeTruthy();
     act(() => {
       vi.advanceTimersByTime(PINNED_BANNER_SLIDE_MS - 1);
     });
     await act(async () => {
-      popover!.setAttribute("data-open", "true");
+      scope!.setAttribute("data-status-popover-open", "true");
     });
     act(() => {
       vi.advanceTimersByTime(PINNED_BANNER_SLIDE_MS * 3);
     });
     expect(screen.getByText("第一条")).toBeTruthy();
     await act(async () => {
-      popover!.setAttribute("data-open", "false");
+      scope!.setAttribute("data-status-popover-open", "false");
     });
     act(() => {
       vi.advanceTimersByTime(PINNED_BANNER_SLIDE_MS - 1);

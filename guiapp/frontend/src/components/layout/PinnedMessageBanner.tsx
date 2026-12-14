@@ -181,7 +181,11 @@ export function PinnedMessageBanner({
         const scope = el.closest('.sidebar-system-status');
         if (!scope) return;
         const sync = () => {
-            const open = scope.querySelector(".mc-workbench-status-popover[data-open='true']") != null;
+            // The status popover is portaled out of the sidebar (it has to
+            // escape the sidebar's stacking context to paint above the
+            // workbench cover), so the scope cannot find it in the DOM any
+            // more. The row mirrors the popover's open state instead.
+            const open = scope.getAttribute('data-status-popover-open') === 'true';
             setCovered(open);
             // The card can reappear under a pointer that never re-entered it
             // (the popover took pointer-events away). :hover still matches.
@@ -189,7 +193,7 @@ export function PinnedMessageBanner({
         };
         sync();
         const obs = new MutationObserver(sync);
-        obs.observe(scope, { attributes: true, subtree: true, attributeFilter: ['data-open'] });
+        obs.observe(scope, { attributes: true, attributeFilter: ['data-status-popover-open'] });
         return () => obs.disconnect();
     }, [messages.length]);
 
