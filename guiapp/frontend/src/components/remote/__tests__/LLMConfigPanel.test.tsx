@@ -562,6 +562,8 @@ describe('LLMConfigPanel test-and-save flow', () => {
 
         render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        // The User-Agent identity now lives in the collapsed 高级参数 row.
+        fireEvent.click(await screen.findByTestId('llm-config-advanced-toggle'));
 
         const input = await screen.findByPlaceholderText('Custom User-Agent') as HTMLInputElement;
         expect(input.value).toBe('workbuddy');
@@ -596,6 +598,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
 
         render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(await screen.findByTestId('llm-config-advanced-toggle'));
         fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
         fireEvent.change(screen.getByPlaceholderText('Custom User-Agent'), { target: { value: 'temp-agent' } });
 
@@ -625,9 +628,11 @@ describe('LLMConfigPanel test-and-save flow', () => {
 
         render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(await screen.findByTestId('llm-config-advanced-toggle'));
         fireEvent.change(await screen.findByPlaceholderText('Custom User-Agent'), { target: { value: 'temp-agent' } });
         fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(await screen.findByTestId('llm-config-advanced-toggle'));
         expect((await screen.findByPlaceholderText('Custom User-Agent') as HTMLInputElement).value).toBe('workbuddy');
     });
 
@@ -637,6 +642,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
 
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(await screen.findByTestId('llm-config-advanced-toggle'));
         fireEvent.click(screen.getByRole('button', { name: 'Custom' }));
         fireEvent.change(screen.getByPlaceholderText('Custom User-Agent'), { target: { value: 'myagent' } });
         fireEvent.change(await screen.findByPlaceholderText('https://api.openai.com/v1'), { target: { value: 'https://api.example.com/v1' } });
@@ -2222,6 +2228,8 @@ describe('Token Bank deposit badge', () => {
 
         render(<LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} />);
         fireEvent.click(await screen.findByRole('button', { name: '服务商管理' }));
+        // 展开高级参数：Kimi 断言在展开状态下进行（Kimi 被屏蔽 UA 选择器，展开也不出现）。
+        fireEvent.click(await screen.findByTestId('llm-config-advanced-toggle'));
 
         const title = await screen.findByText('Kimi Code 配置');
         const badge = screen.getByRole('button', { name: '将此服务商存入 Token 银行' });
