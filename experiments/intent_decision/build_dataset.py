@@ -428,7 +428,8 @@ def stage_instances():
         if uid not in uvec:
             continue
         bound = synth_task_id(task_text) if task_text else ""
-        synth_rows.append((uid, action, task_text, bound))
+        synth_rows.append((uid, action, task_text, bound,
+                           float(s.get("weight", 1.0)), int(s.get("patch", 0))))
         if bound:
             by_task.setdefault(bound, []).append(uid)
     prev_of = {}
@@ -472,7 +473,7 @@ def stage_instances():
         out = [t for _, t in scored[:k]]
         twin_cache[bound] = out
         return out
-    for uid, action, task_text, bound in synth_rows:
+    for uid, action, task_text, bound, sweight, spatch in synth_rows:
         text = utts.get(uid, "")
         pairs = []
         prev = prev_of.get(uid, "")
@@ -518,7 +519,8 @@ def stage_instances():
                 "action": action,
                 "gold": action,
                 "ambiguous": False,
-                "weight": float(s.get("weight", 1.0)),
+                "weight": sweight,
+                "patch": spatch,
                 "source": "synthetic",
                 "idx": uid,
                 "prev": prev,
