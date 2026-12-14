@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/RapidAI/CodeClaw/corelib/llm"
 )
 
 // A credential must not reach a log line or a trajectory. Both leave the
@@ -108,13 +110,17 @@ func redactCredentialText(text string) string {
 	if text == "" {
 		return text
 	}
-	text = redactKnownCredentialValues(text)
 	// The labelled rules come first: a labelled credential keeps its label,
 	// and the position rule below must not swallow the label with the value.
 	text = redactLabelledCredential(text, credentialAsciiLabelPattern)
 	text = redactLabelledCredential(text, credentialCJKLabelPattern)
 	text = redactLabelledCredential(text, credentialFlagPattern)
 	text = redactHostAdjacentCredential(text)
+	// The known values go last. Running them first replaces the label word
+	// itself when a registered value happens to be a part of it ("pass" in
+	// "password"), and the labelled rule then no longer matches — the value
+	// it marked would survive in clear.
+	text = redactKnownCredentialValues(text)
 	return text
 }
 
@@ -158,6 +164,13 @@ func redactLabelledCredential(text string, pattern *regexp.Regexp) string {
 		// 0x27 is the apostrophe.
 		if len(value) >= 2 && (value[0] == '"' || value[0] == 0x27) && value[len(value)-1] == value[0] {
 			replacement = string(value[0]) + credentialSecretMask + string(value[0])
+		} else if credentialValueCouldBeJSONLiteral(value) {
+			// An unquoted JSON literal — a number, a bool, null — would be
+			// broken by a bare mask: the tool arguments are a JSON string,
+			// and {"password":***} is not parseable. Quoting the mask keeps
+			// the payload valid. A value that cannot be a JSON literal keeps
+			// the bare mask, so a log line stays readable.
+			replacement = `"` + credentialSecretMask + `"`
 		}
 		return groups[1] + groups[2] + replacement
 	})
@@ -185,6 +198,24 @@ func redactHostAdjacentCredential(text string) string {
 		return groups[1] + groups[2] + credentialSecretMask
 	})
 }
+
+// credentialValueCouldBeJSONLiteral reports whether an unquoted value
+// could be a JSON literal. Those are the values a bare mask would break:
+// the tool arguments are a JSON string, and {"password":***} is not
+// parseable while {"password":"***"} is.
+func credentialValueCouldBeJSONLiteral(value string) bool {
+	if value == "" {
+		return false
+	}
+	switch strings.ToLower(value) {
+	case "true", "false", "null":
+		return true
+	}
+	return credentialJSONNumberPattern.MatchString(value)
+}
+
+// credentialJSONNumberPattern matches a JSON number.
+var credentialJSONNumberPattern = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 
 // looksLikeCredentialToken reports whether a token reads as a credential.
 // A digit is the strongest hint; a mixed-case word of some length is the
@@ -260,6 +291,39 @@ func redactCredentialValue(value interface{}) interface{} {
 		out := make(map[string]interface{}, len(typed))
 		for key, item := range typed {
 			out[key] = redactCredentialValue(item)
+		}
+		return out
+	case []llm.ToolCall:
+		// The assistant rows carry the tool call the model wrote, and the
+		// arguments are where the password is. This is the incident's own
+		// shape, so a typed slice that falls through to the default branch
+		// would keep the password in clear in the trajectory file.
+		out := make([]llm.ToolCall, len(typed))
+		copy(out, typed)
+		for i := range out {
+			out[i].Function.Arguments = redactCredentialText(out[i].Function.Arguments)
+		}
+		return out
+	case []map[string]interface{}:
+		out := make([]map[string]interface{}, len(typed))
+		for i, item := range typed {
+			redacted, ok := redactCredentialValue(item).(map[string]interface{})
+			if !ok {
+				redacted = item
+			}
+			out[i] = redacted
+		}
+		return out
+	case map[string]string:
+		out := make(map[string]string, len(typed))
+		for key, item := range typed {
+			out[key] = redactCredentialText(item)
+		}
+		return out
+	case []string:
+		out := make([]string, len(typed))
+		for i, item := range typed {
+			out[i] = redactCredentialText(item)
 		}
 		return out
 	default:
