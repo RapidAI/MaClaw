@@ -23,6 +23,15 @@ const (
 	// SSHWaitTimeoutInterruptedNoOutputNotice is the same, with nothing
 	// captured before the interrupt.
 	SSHWaitTimeoutInterruptedNoOutputNotice = "[maclaw] 命令执行超时（无输出），已发送 Ctrl+C 中断"
+	// SSHWaitDeadlinePromptBackNotice is appended when the wait gave up at
+	// the deadline but the shell prompt was already back: the command ended
+	// on its own and no interrupt was sent.
+	//
+	// It exists so the wait keeps its promise that every give-up leaves a
+	// notice. Without it the deadline path looked exactly like a command
+	// that finished, and "no notice" stopped meaning "the wait saw a
+	// completion signal".
+	SSHWaitDeadlinePromptBackNotice = "[maclaw] 等待期限到达，shell prompt 已返回（未发送中断）"
 )
 
 // SSHCommandOutcome is the physical classification of one remote command
@@ -80,8 +89,9 @@ func (o SSHCommandOutcome) String() string {
 // name of its error code will eventually align two different events.
 //
 // The notices are read from the tail of the captured text, because the wait
-// appends them last. A remote command that prints the notice text itself
-// must not be able to steer the classification.
+// appends them last, and only when the tail is the notice itself: a command
+// that prints the notice text inside a longer line must not be able to steer
+// the classification.
 //
 // waitErr is the wait context's error. A cancellation is not a deadline and
 // says nothing about the command, so each host keeps its own cancellation
@@ -100,14 +110,20 @@ func ClassifySSHWaitOutcome(lines []string, status SessionStatus, waitErr error)
 		return SSHOutcomeSettled, output
 	}
 	tail := lastCapturedLine(lines)
-	if strings.Contains(tail, SSHWaitTimeoutShellBusyNotice) {
+	switch tail {
+	case SSHWaitTimeoutShellBusyNotice:
 		// The interrupt was sent but the shell never came back: the remote
 		// command may still be running.
 		return SSHOutcomeUnobserved, output
-	}
-	if strings.Contains(tail, SSHWaitTimeoutNotice) {
+	case SSHWaitTimeoutInterruptedNotice, SSHWaitTimeoutInterruptedNoOutputNotice:
 		// The interrupt reached the command and the prompt came back.
 		return SSHOutcomeInterrupted, output
+	case SSHWaitDeadlinePromptBackNotice:
+		// The deadline arrived and the shell prompt was already back, so the
+		// wait gave up without sending an interrupt. The red line: a deadline
+		// without an interrupt must not read as settled — the command may
+		// still be running on the remote host.
+		return SSHOutcomeUnobserved, output
 	}
 	// No notice: the wait saw a completion signal. The wait records a
 	// notice whenever it gives up, so this is not a deadline that expired

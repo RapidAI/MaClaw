@@ -844,10 +844,15 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 	// prompt does not come back, say so: the shell is still busy.
 	finishDeadline := func() ([]string, SessionStatus) {
 		// The main loop ignores a lone prompt line. If that line is already
-		// the shell prompt, the command finished; do not interrupt it and do
-		// not report a timeout.
+		// the shell prompt, the command finished; do not interrupt it.
+		//
+		// The wait still records why it stopped. Without a notice this path
+		// looked exactly like a command that finished, and "no notice" would
+		// stop meaning "the wait saw a completion signal" — a deadline that
+		// expired without an interrupt must not read as settled.
 		if s.shellPromptReturnedSince(afterLine) {
-			return s.NewLinesSince(afterLine)
+			lines, status := s.NewLinesSince(afterLine)
+			return append(lines, SSHWaitDeadlinePromptBackNotice), status
 		}
 		// Only a prompt that appears after Ctrl+C counts. A prompt-shaped
 		// line or the same pending prompt the command already showed is not
@@ -965,6 +970,14 @@ func (m *SSHSessionManager) WaitForOutputContext(ctx context.Context, sessionID 
 	}
 
 	lines, status := s.NewLinesSince(afterLine)
+	if !exitedByBreak {
+		// The loop stopped because the deadline arrived, not because the
+		// command finished: a completion signal was visible but the output
+		// never settled, or the deadline simply won the race. No interrupt
+		// was sent, so the wait records that too — same reasoning as the
+		// deadline path above.
+		lines = append(lines, SSHWaitDeadlinePromptBackNotice)
+	}
 	return lines, status
 }
 
