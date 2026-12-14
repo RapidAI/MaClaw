@@ -3,6 +3,7 @@ package cloudagent
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log"
 	"log/slog"
 	"net/http"
@@ -642,6 +643,9 @@ func (rt *Runtime) postStream(inst *instance, grants []string, frame []byte) {
 		if resp.StatusCode != http.StatusOK {
 			rt.noteHubPostFailure(inst.meta.ID, "stream", resp.Status)
 		}
+		// Drain the small JSON response body so net/http can reuse the
+		// keep-alive TCP connection instead of tearing down a socket every 80ms.
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
 	}
 }

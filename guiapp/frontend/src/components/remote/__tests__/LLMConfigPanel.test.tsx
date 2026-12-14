@@ -1944,6 +1944,73 @@ describe('LLMConfigPanel test-and-save flow', () => {
         expect(grid?.textContent).not.toMatch(/[\u3400-\u9fff]/);
     });
 
+    it('titles the provider management dialog 模型服务商管理', async () => {
+        render(<LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} />);
+        // Wait for the saved provider list to load; the manage button is gated on it.
+        await screen.findByText('Custom1');
+        fireEvent.click(screen.getByRole('button', { name: '服务商管理' }));
+
+        const dialog = await screen.findByRole('dialog', { name: '模型服务商管理' });
+        expect(dialog.querySelector('.llm-config-dialog__title')?.textContent).toBe('模型服务商管理');
+    });
+
+    it('shows the login action before the model row for an OAuth provider', async () => {
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'Kimi Code', url: 'https://api.kimi.com/coding/v1', key: '', model: 'kimi-for-coding', protocol: 'openai', auth_type: 'oauth', supports_vision: false },
+            ],
+            current: 'Kimi Code',
+        });
+
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+        await screen.findByText('Kimi Code');
+        fireEvent.click(screen.getByRole('button', { name: 'Manage providers' }));
+
+        const login = await screen.findByRole('button', { name: 'Sign in with Kimi Code' });
+        const modelField = screen.getByRole('combobox');
+        // Both live in one 认证与模型 column, auth on top.
+        const section = login.closest('.llm-config-form-section');
+        expect(section?.textContent).toContain('Authentication & Model');
+        expect(section?.contains(modelField)).toBe(true);
+        expect(login.compareDocumentPosition(modelField) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('keeps 高级参数 collapsed by default and names customized limits on the toggle', async () => {
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'Custom1', url: 'https://api.example.com/v1', key: 'secret', model: 'gpt-test', protocol: 'openai', is_custom: true, context_length: 180000, supports_vision: false },
+            ],
+            current: 'Custom1',
+        });
+
+        render(<LLMConfigPanel lang="zh-Hans" onStatusChange={vi.fn()} />);
+        await screen.findByText('Custom1');
+        fireEvent.click(screen.getByRole('button', { name: '服务商管理' }));
+
+        const toggle = await screen.findByTestId('llm-config-advanced-toggle');
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        // 已设置 1 项 — the collapsed row still tells the user a limit is customized.
+        expect(toggle.textContent).toContain('已设置 1 项');
+        expect(screen.queryByText(/上下文长度/)).toBeNull();
+
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByDisplayValue('180000')).toBeTruthy();
+    });
+
+    it('expands 高级参数 on demand for a plain provider', async () => {
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+        await screen.findByText('Custom1');
+        fireEvent.click(screen.getByRole('button', { name: 'Manage providers' }));
+
+        const toggle = await screen.findByTestId('llm-config-advanced-toggle');
+        expect(toggle.getAttribute('aria-expanded')).toBe('false');
+        expect(toggle.textContent).not.toContain('1 set');
+
+        fireEvent.click(toggle);
+        expect(screen.getByPlaceholderText('128000')).toBeTruthy();
+        expect(screen.getByPlaceholderText('65536')).toBeTruthy();
+    });
 });
 
 describe('Zhipu (智谱编程) ZCode online login', () => {

@@ -85,6 +85,8 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
     const [dlgHubModel, setDlgHubModel] = useState("");
     const [dlgSaving, setDlgSaving] = useState(false);
     const [dlgTestResult, setDlgTestResult] = useState<{ ok: boolean; msg: string; retryable?: boolean } | null>(null);
+    // 高级参数默认收起，把登录/认证区留在首屏；只手动展开。
+    const [dlgAdvancedOpen, setDlgAdvancedOpen] = useState(false);
     const [dlgToast, setDlgToast] = useState<LLMConfigToastData | null>(null);
     const [dlgDirty, setDlgDirty] = useState(false);
     const [dlgTested, setDlgTested] = useState(false);
@@ -460,6 +462,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
         setDlgTested(false);
         setDlgNonePicked(false);
         setDlgHubModel("");
+        setDlgAdvancedOpen(false);
         setDlgOpen(true);
     }, [providers, currentName, hasHubEntitlement, providerListReady]);
 
@@ -631,6 +634,10 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
     const dlgIsNone = dlgSelectedIdx === null && !dlgHubSelected;
     const dlgProvider = dlgSelectedIdx !== null ? dlgProviders[dlgSelectedIdx] ?? null : null;
+    // 收起的「高级参数」仍有自定义值时，在折叠条上给出提示（1 上下文 / 2 输出）。
+    const advancedCustomCount = (dlgProvider && !dlgProvider.import_source)
+        ? ((dlgProvider.context_length ? 1 : 0) + (dlgProvider.max_output_tokens ? 1 : 0))
+        : 0;
     const dlgModelCatalogKey = dlgProvider
         ? `${dlgProvider.import_source || ""}|${dlgProvider.model || ""}|${(dlgProvider.models || []).join("\n")}`
         : "";
@@ -1206,14 +1213,14 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
             {dlgOpen && (
                 <div className="llm-config-dialog-overlay" {...configDialogBackdropProps}>
                     <div className="llm-config-dialog" role="dialog" aria-modal="true"
-                        aria-label={t("MaClaw LLM Configuration", "MaClaw 大模型配置")}
+                        aria-label={t("Model Provider Management", "模型服务商管理", "模型服務商管理")}
                         {...configDialogProps}>
 
                         {/* Header */}
                         <div className="llm-config-dialog__header">
                             <div className="llm-config-dialog__heading">
                                 <span className="llm-config-dialog__title">
-                                    {t("MaClaw LLM Configuration", "MaClaw 大模型配置")}
+                                    {t("Model Provider Management", "模型服务商管理", "模型服務商管理")}
                                 </span>
                                 <span className="llm-config-dialog__subtitle">
                                     {t("Pick a provider, verify the connection, and keep credentials current.", "选择服务商，检测连通性并维护连接凭据。", "選擇服務商，檢測連通性並維護連接憑據。")}
@@ -1337,6 +1344,9 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                     </p>
                                 )}
 
+                                {/* Compact two-column form: 连接配置 | 认证与模型. One column
+                                    stays when only the model section renders (imported agent). */}
+                                <div className="llm-config-form-columns">
                                 {!dlgProvider.import_source && (
                                 <div className="llm-config-form-section">
                                     <div className="llm-config-form-section__title">{t("Connection", "连接配置", "連接配置")}</div>
@@ -1453,7 +1463,62 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 )}
 
                                 <div className="llm-config-form-section">
-                                    <div className="llm-config-form-section__title">{t("Model & Authentication", "模型与认证", "模型與認證")}</div>
+                                    <div className="llm-config-form-section__title">{dlgProvider.import_source
+                                        ? t("Model", "模型", "模型")
+                                        : t("Authentication & Model", "认证与模型", "認證與模型")}</div>
+
+                                {/* Auth leads its column so the login action is visible without
+                                    scrolling past the connection fields. */}
+                                {!dlgProvider.import_source && (dlgProvider.auth_type === "oauth" ? (
+                                    <LLMConfigOAuthFields
+                                        provider={dlgProvider}
+                                        oauthBusy={oauthBusy}
+                                        testFailed={!!dlgTestResult && !dlgTestResult.ok}
+                                        hint={oauthHint}
+                                        t={t}
+                                        onLogin={handleOAuthLogin}
+                                        onCancel={() => {
+                                            const name = dlgSelectedIdx !== null ? dlgProviders[dlgSelectedIdx]?.name : undefined;
+                                            cancelActiveOAuth(name);
+                                        }}
+                                        onImported={async (msg) => {
+                                            await refreshProviderList();
+                                            setDlgDirty(false);
+                                            onStatusChange?.(true, true);
+                                            onProviderChanged?.();
+                                            setDlgTestResult({ ok: true, msg });
+                                        }}
+                                        onImportError={(e) => setDlgTestResult({ ok: false, msg: String(e) })}
+                                        onDevinToken={async (token) => {
+                                            const msg = await completeDevinPastedToken(token);
+                                            await refreshProviderList();
+                                            setDlgDirty(false);
+                                            onStatusChange?.(true, true);
+                                            onProviderChanged?.();
+                                            setDlgTestResult({ ok: true, msg: msg || t("Devin login successful", "Devin 登录成功") });
+                                        }}
+                                    />
+                                ) : dlgProvider.auth_type === "sso" ? (
+                                    <LLMConfigCodeGenSSOFields
+                                        provider={dlgProvider}
+                                        busy={oauthBusy}
+                                        t={t}
+                                        onLogin={() => { void handleCodeGenSSOLogin(); }}
+                                        onCancel={() => cancelActiveOAuth(dlgProvider.name)}
+                                    />
+                                ) : (
+                                    <LLMConfigApiKeyFields
+                                        provider={dlgProvider}
+                                        loginBusy={openCodeLoginBusy}
+                                        t={t}
+                                        focusNonce={openCodeKeyFocusNonce}
+                                        onUpdateKey={(key) => dlgUpdateField("key", key)}
+                                        onOpenCodeLogin={() => { void handleOpenCodeLogin(); }}
+                                        onZhipuLogin={handleOAuthLogin}
+                                        onZhipuCancel={() => cancelActiveOAuth(dlgProvider.name)}
+                                        zhipuLoginBusy={oauthBusy}
+                                    />
+                                ))}
 
                                 <div style={{ marginBottom: 12 }}>
                                     <label style={labelStyle}>
@@ -1537,64 +1602,31 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                         />
                                     )}
                                 </div>
-
-                                {/* Auth: OAuth login button / SSO login button / API Key input */}
-                                {!dlgProvider.import_source && (dlgProvider.auth_type === "oauth" ? (
-                                    <LLMConfigOAuthFields
-                                        provider={dlgProvider}
-                                        oauthBusy={oauthBusy}
-                                        testFailed={!!dlgTestResult && !dlgTestResult.ok}
-                                        hint={oauthHint}
-                                        t={t}
-                                        onLogin={handleOAuthLogin}
-                                        onCancel={() => {
-                                            const name = dlgSelectedIdx !== null ? dlgProviders[dlgSelectedIdx]?.name : undefined;
-                                            cancelActiveOAuth(name);
-                                        }}
-                                        onImported={async (msg) => {
-                                            await refreshProviderList();
-                                            setDlgDirty(false);
-                                            onStatusChange?.(true, true);
-                                            onProviderChanged?.();
-                                            setDlgTestResult({ ok: true, msg });
-                                        }}
-                                        onImportError={(e) => setDlgTestResult({ ok: false, msg: String(e) })}
-                                        onDevinToken={async (token) => {
-                                            const msg = await completeDevinPastedToken(token);
-                                            await refreshProviderList();
-                                            setDlgDirty(false);
-                                            onStatusChange?.(true, true);
-                                            onProviderChanged?.();
-                                            setDlgTestResult({ ok: true, msg: msg || t("Devin login successful", "Devin 登录成功") });
-                                        }}
-                                    />
-                                ) : dlgProvider.auth_type === "sso" ? (
-                                    <LLMConfigCodeGenSSOFields
-                                        provider={dlgProvider}
-                                        busy={oauthBusy}
-                                        t={t}
-                                        onLogin={() => { void handleCodeGenSSOLogin(); }}
-                                        onCancel={() => cancelActiveOAuth(dlgProvider.name)}
-                                    />
-                                ) : (
-                                    <LLMConfigApiKeyFields
-                                        provider={dlgProvider}
-                                        loginBusy={openCodeLoginBusy}
-                                        t={t}
-                                        focusNonce={openCodeKeyFocusNonce}
-                                        onUpdateKey={(key) => dlgUpdateField("key", key)}
-                                        onOpenCodeLogin={() => { void handleOpenCodeLogin(); }}
-                                        onZhipuLogin={handleOAuthLogin}
-                                        onZhipuCancel={() => cancelActiveOAuth(dlgProvider.name)}
-                                        zhipuLoginBusy={oauthBusy}
-                                    />
-                                ))}
+                                </div>
                                 </div>
 
                                 {!dlgProvider.import_source && (
-                                <div className="llm-config-form-section">
-                                    <div className="llm-config-form-section__title">{t("Advanced", "高级参数", "高級參數")}</div>
-                                    <LLMConfigProviderLimitsFields
+                                <div className="llm-config-form-section llm-config-form-section--advanced">
+                                    <button
+                                        type="button"
+                                        className="llm-config-form-section__toggle"
+                                        aria-expanded={dlgAdvancedOpen}
+                                        data-testid="llm-config-advanced-toggle"
+                                        onClick={() => setDlgAdvancedOpen(v => !v)}
+                                    >
+                                        <span className="llm-config-form-section__title">
+                                            {t("Advanced", "高级参数", "高級參數")}
+                                            {advancedCustomCount > 0 && !dlgAdvancedOpen && (
+                                                <span className="llm-config-form-section__toggle__badge">
+                                                    {t(`${advancedCustomCount} set`, `已设置 ${advancedCustomCount} 项`, `已設定 ${advancedCustomCount} 項`)}
+                                                </span>
+                                            )}
+                                        </span>
+                                        <svg className="llm-config-form-section__toggle__chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">
+                                            <path d="M4.5 2.5l4 3.5-4 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                                        </svg>
+                                    </button>
+                                    {dlgAdvancedOpen && <LLMConfigProviderLimitsFields
                                         provider={dlgProvider}
                                         t={t}
                                         onUpdateField={dlgUpdateField}
@@ -1604,7 +1636,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             setDlgDirty(true);
                                             setDlgTestResult(null);
                                         }}
-                                    />
+                                    />}
                                 </div>
                                 )}
                             </div>

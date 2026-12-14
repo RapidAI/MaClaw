@@ -266,9 +266,27 @@ func viewerStreamAllowed(name string) bool {
 	}
 }
 
+type viewerThinkBuf struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *viewerThinkBuf) append(s string) {
+	b.mu.Lock()
+	b.buf.WriteString(s)
+	b.mu.Unlock()
+}
+
+func (b *viewerThinkBuf) string() string {
+	b.mu.Lock()
+	s := b.buf.String()
+	b.mu.Unlock()
+	return s
+}
+
 var (
 	viewerThinkOpen sync.Map // session -> bool
-	viewerThinkText sync.Map // session -> string
+	viewerThinkText sync.Map // session -> *viewerThinkBuf
 	// viewerProgressTail keeps each session's last relayed progress text.
 	// The viewer feed replays every publish and consumers render one row per
 	// delivery, so the relay collapses a repeated delivery the same way the
@@ -337,7 +355,12 @@ func closeThinkingEvents(session, requestID string, seq uint64, path string) []v
 	text, _ := viewerThinkText.Load(session)
 	viewerThinkOpen.Delete(session)
 	viewerThinkText.Delete(session)
-	body, _ := text.(string)
+	var body string
+	if tb, ok := text.(*viewerThinkBuf); ok && tb != nil {
+		body = tb.string()
+	} else if s, ok := text.(string); ok {
+		body = s
+	}
 	return []viewerEvent{{
 		SessionKey:  session,
 		ProjectPath: path,
@@ -386,16 +409,29 @@ func tokenViewerEvents(event AIAssistantStreamEvent, path string) []viewerEvent 
 			}
 			if open, _ := viewerThinkOpen.Load(session); open != true {
 				viewerThinkOpen.Store(session, true)
-				viewerThinkText.Store(session, "")
+				viewerThinkText.Store(session, &viewerThinkBuf{})
 				out = append(out, viewerEvent{
 					SessionKey: session, ProjectPath: path, RequestID: event.RequestID,
 					Event: "thinking", Seq: event.Sequence, Lane: "reasoning",
 					State: "started",
 				})
 			}
-			prev, _ := viewerThinkText.Load(session)
-			prevText, _ := prev.(string)
-			viewerThinkText.Store(session, prevText+body)
+			if prev, ok := viewerThinkText.Load(session); ok {
+				if tb, ok := prev.(*viewerThinkBuf); ok && tb != nil {
+					tb.append(body)
+				} else {
+					tb = &viewerThinkBuf{}
+					if s, ok := prev.(string); ok {
+						tb.append(s)
+					}
+					tb.append(body)
+					viewerThinkText.Store(session, tb)
+				}
+			} else {
+				tb := &viewerThinkBuf{}
+				tb.append(body)
+				viewerThinkText.Store(session, tb)
+			}
 			ev := viewerEvent{
 				SessionKey: session, ProjectPath: path, RequestID: event.RequestID,
 				Event: "thinking", Seq: event.Sequence, Lane: "reasoning",

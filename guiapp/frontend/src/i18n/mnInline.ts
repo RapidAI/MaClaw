@@ -569,7 +569,7 @@ export const mnInline: Record<string, string> = {
     'Local only': 'Зөвхөн локал',
     'Locked': 'Түгжээтэй',
     'Logs: ${logs.path}': 'Бүртгэл: ${logs.path}',
-    'MaClaw LLM Configuration': 'MaClaw LLM тохиргоо',
+    'Model Provider Management': 'MaClaw LLM тохиргоо',
     'MaClaw Official': 'MaClaw',
     'maclaw official service has expired: you can still download existing sync data, but cannot upload a new version. If service is not restored for 7 consecutive days, sync data will be deleted automatically.': 'MaClaw албан ёсны үйлчилгээний хугацаа дууссан: одоо байгаа синкийн өгөгдлийг татаж болно, шинэ хувилбар байршуулах боломжгүй. Үйлчилгээ 7 өдөр дараалан сэргэхгүй бол синкийн өгөгдөл автоматаар устана.',
     'maclaw official service is active: sync data has no fixed expiry while the service is valid, with a 500MB server space limit.': 'MaClaw албан ёсны үйлчилгээ идэвхтэй: үйлчилгээ хүчинтэй үед синкийн өгөгдөлд тогтсон хугацаа байхгүй, серверийн зай 500MB.',

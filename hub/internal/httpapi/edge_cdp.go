@@ -111,7 +111,14 @@ func issueCDPTicketURL(ctx context.Context, tenantID, userID string, session des
 	if !ok {
 		return "", errCDPRelay
 	}
-	want, err := desktop.UserKey(tenantID, userID)
+	// The tunnel URL carries the owner's user key: the container, the gate
+	// and the profile belong to the person, and a bot only picks a display
+	// inside it. A bot step arrives here with the bot-scoped desktop user
+	// ("owner::desk::bot"), so the owner is what the key must match. A
+	// malformed bot part is kept in the user id by SplitDesktopUser and
+	// still fails the check below.
+	owner, _ := desktop.SplitDesktopUser(userID)
+	want, err := desktop.UserKey(tenantID, owner)
 	if err != nil || want != userKey {
 		return "", errCDPRelay
 	}

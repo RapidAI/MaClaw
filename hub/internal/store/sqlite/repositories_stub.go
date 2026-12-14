@@ -3467,6 +3467,24 @@ func (r *sessionRepo) RecordUserTokenUsageSnapshot(ctx context.Context, tenantID
 	}
 	observedAt = observedAt.UTC()
 
+	// Fast read-only pre-check: idle machine heartbeats repeatedly send the
+	// same cumulative token counters. Skip acquiring the single SQLite write
+	// connection when the snapshot has not changed.
+	if r.readDB != nil {
+		var cachedPrev store.UserTokenUsage
+		readErr := r.readDB.QueryRowContext(ctx, `
+			SELECT input_tokens, output_tokens, cached_input_tokens, cache_write_tokens
+			  FROM session_token_usage_snapshots
+			 WHERE tenant_id = ? AND session_id = ?`, tenantID, sourceID).
+			Scan(&cachedPrev.InputTokens, &cachedPrev.OutputTokens, &cachedPrev.CachedInputTokens, &cachedPrev.CacheWriteTokens)
+		if readErr == nil {
+			delta, writeSnapshot := usageSnapshotDelta(usage, cachedPrev, true)
+			if !writeSnapshot && delta.TotalTokens() == 0 {
+				return nil
+			}
+		}
+	}
+
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -3643,6 +3661,9 @@ func usageSnapshotDelta(current, previous store.UserTokenUsage, hasPrevious bool
 		if current.TotalTokens() < previous.TotalTokens()/lifetimeResetRatioDen {
 			return store.UserTokenUsage{}, true
 		}
+		return store.UserTokenUsage{}, false
+	}
+	if current == previous {
 		return store.UserTokenUsage{}, false
 	}
 	return store.UserTokenUsage{

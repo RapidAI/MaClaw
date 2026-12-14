@@ -1,0 +1,17 @@
+diff --git a/corelib/app_config.go b/corelib/app_config.go
+index 04740f6b..67c65eef 100644
+--- a/corelib/app_config.go
++++ b/corelib/app_config.go
+@@ -275,6 +275,12 @@ type AppConfig struct {
+ 	// ComputerUseTargetApps restricts computer_* interactions to windows whose title
+ 	// contains one of these substrings. Empty means all non-blocked windows.
+ 	ComputerUseTargetApps []string `json:"computer_use_target_apps,omitempty"`
++	// ComputerUseApprovedApps is the per-app consent list. An app key
++	// (computeruse.AppKeyFromTitle) is approved when it is listed here.
++	ComputerUseApprovedApps []string `json:"computer_use_approved_apps,omitempty"`
++	// ComputerUseRequireAppApproval turns the consent list into a gate:
++	// an action on an app nobody approved is refused.
++	ComputerUseRequireAppApproval bool `json:"computer_use_require_app_approval,omitempty"`
+ 	// ComputerUseLogKeepNewest is how many newest diag/csv files to keep per kind when pruning.
+ 	// Nil/0 means default 10.
+ 	ComputerUseLogKeepNewest *int `json:"computer_use_log_keep_newest,omitempty"`

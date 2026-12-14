@@ -55,7 +55,9 @@ type repetitionFilter struct {
 	downstream llm.TokenCallback
 
 	// pending accumulates tokens until a boundary is found.
-	pending strings.Builder
+	pending            strings.Builder
+	pendingRunes       int
+	nextLongCheckRunes int
 
 	// Layer 1: sentence-level tracking.
 	recentSentences []string
@@ -89,6 +91,7 @@ func (f *repetitionFilter) Write(delta string) {
 	}
 
 	f.pending.WriteString(delta)
+	f.pendingRunes += utf8.RuneCountInString(delta)
 
 	// Drain the pending buffer by splitting on the earliest boundary.
 	for {
@@ -102,8 +105,27 @@ func (f *repetitionFilter) Write(delta string) {
 
 		if sentIdx < 0 && paraIdx < 0 {
 			// No boundary. Fallback for very long content without any boundary.
-			if utf8.RuneCountInString(text) > repWindowMaxRunes/2 {
-				f.checkLongPendingRepetition(text)
+			// Use a geometric check threshold so total work stays O(N) instead
+			// of running per token on long code blocks / English prose.
+			minCheck := repWindowMaxRunes / 2
+			if f.nextLongCheckRunes < minCheck {
+				f.nextLongCheckRunes = minCheck
+			}
+			if f.pendingRunes > f.nextLongCheckRunes {
+				inCode := f.inCodeBlock
+				if strings.Contains(text, "```") && strings.Count(text, "```")%2 == 1 {
+					inCode = !inCode
+				}
+				if !inCode {
+					f.checkLongPendingRepetition(text)
+				}
+				if !f.halted {
+					stride := f.pendingRunes / 8
+					if stride < 64 {
+						stride = 64
+					}
+					f.nextLongCheckRunes = f.pendingRunes + stride
+				}
 			}
 			break
 		}
@@ -117,10 +139,11 @@ func (f *repetitionFilter) Write(delta string) {
 
 		if f.halted {
 			// Suppress whatever remains in pending.
-			rem := f.pending.String()
-			if rem != "" {
-				f.suppressedRunes += utf8.RuneCountInString(rem)
+			if f.pendingRunes > 0 {
+				f.suppressedRunes += f.pendingRunes
 				f.pending.Reset()
+				f.pendingRunes = 0
+				f.nextLongCheckRunes = 0
 			}
 			return
 		}
@@ -145,6 +168,8 @@ func (f *repetitionFilter) drainSentence(text string, sentEnd int) {
 	remainder := text[sentEnd:]
 	f.pending.Reset()
 	f.pending.WriteString(remainder)
+	f.pendingRunes = utf8.RuneCountInString(remainder)
+	f.nextLongCheckRunes = 0
 
 	// Toggle code block state on ``` fences.
 	f.trackCodeBlockFences(sentence)
@@ -191,6 +216,8 @@ func (f *repetitionFilter) drainParagraph(text string, breakStart int) {
 	remainder := text[breakEnd:]
 	f.pending.Reset()
 	f.pending.WriteString(remainder)
+	f.pendingRunes = utf8.RuneCountInString(remainder)
+	f.nextLongCheckRunes = 0
 
 	// Toggle code block state on ``` fences.
 	f.trackCodeBlockFences(emitPart)
@@ -230,6 +257,8 @@ func (f *repetitionFilter) Flush() {
 	}
 	f.downstream(remaining)
 	f.pending.Reset()
+	f.pendingRunes = 0
+	f.nextLongCheckRunes = 0
 
 	// Treat end-of-stream as a paragraph boundary: track the final chunk.
 	normalized := normalizeSentence(remaining)
@@ -278,29 +307,78 @@ func detectRepetition(window []string, maxPatLen int) bool {
 
 // checkLongPendingRepetition handles the case where the LLM repeats a
 // long phrase without any boundary (no sentence punctuation, no \n\n).
+// Uses a single whitespace-normalization pass plus the linear-time Z-algorithm
+// (O(N)) instead of O(N²) per-patLen normalization and allocation.
 func (f *repetitionFilter) checkLongPendingRepetition(text string) {
-	runes := []rune(text)
-	n := len(runes)
-	for patLen := n / 4; patLen <= n/2; patLen++ {
-		pattern := string(runes[:patLen])
-		normalized := normalizeSentence(pattern)
-		if utf8.RuneCountInString(normalized) < repMinSentenceRunes {
-			continue
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return
+	}
+	leadTrimBytes := strings.Index(text, trimmed)
+	if leadTrimBytes < 0 {
+		leadTrimBytes = 0
+	}
+
+	// Build normalized rune slice and the byte offset in text corresponding to
+	// each normalized rune in a single O(N) pass.
+	normRunes := make([]rune, 0, len(trimmed))
+	normByteOff := make([]int, 0, len(trimmed))
+	prevSpace := false
+	for i, r := range trimmed {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			if !prevSpace {
+				normRunes = append(normRunes, ' ')
+				normByteOff = append(normByteOff, leadTrimBytes+i)
+				prevSpace = true
+			}
+		} else {
+			normRunes = append(normRunes, r)
+			normByteOff = append(normByteOff, leadTrimBytes+i)
+			prevSpace = false
 		}
-		count := 0
-		for offset := 0; offset+patLen <= n; offset += patLen {
-			chunk := string(runes[offset : offset+patLen])
-			if normalizeSentence(chunk) == normalized {
-				count++
+	}
+	m := len(normRunes)
+	if m < repMinSentenceRunes*repMaxConsecutive {
+		return
+	}
+
+	// Compute Z-array on normRunes in O(m).
+	z := make([]int, m)
+	l, r := 0, 0
+	for i := 1; i < m; i++ {
+		if i < r {
+			if z[i-l] < r-i {
+				z[i] = z[i-l]
 			} else {
-				break
+				z[i] = r - i
 			}
 		}
-		if count >= repMaxConsecutive {
+		for i+z[i] < m && normRunes[z[i]] == normRunes[i+z[i]] {
+			z[i]++
+		}
+		if i+z[i] > r {
+			l, r = i, i+z[i]
+		}
+	}
+
+	// A repeating block of normalized length patLen appears repMaxConsecutive
+	// times from the start iff z[patLen] >= patLen*(repMaxConsecutive-1).
+	// Search [m/4, m/2] matching the original long-pending window.
+	minPat := m / 4
+	if minPat < repMinSentenceRunes {
+		minPat = repMinSentenceRunes
+	}
+	maxPat := m / repMaxConsecutive
+	for patLen := minPat; patLen <= maxPat; patLen++ {
+		if z[patLen] >= patLen*(repMaxConsecutive-1) {
+			cutByte := normByteOff[patLen]
+			pattern := text[:cutByte]
 			f.downstream(pattern)
 			f.halted = true
-			f.suppressedRunes += n - patLen
+			f.suppressedRunes += f.pendingRunes - utf8.RuneCountInString(pattern)
 			f.pending.Reset()
+			f.pendingRunes = 0
+			f.nextLongCheckRunes = 0
 			return
 		}
 	}

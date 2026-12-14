@@ -530,6 +530,20 @@ type AppConfig struct {
 	// allow_once. Workspace-scoped file access is already bounded by the
 	// workspace root.
 	AcpAgentAutoApprove *bool `json:"acp_agent_auto_approve,omitempty"`
+	// AcpAgentEnv holds extra environment variables for the spawned external
+	// ACP agent, as KEY=VALUE lines or as a JSON object. An agent that
+	// authenticates from its own environment (the Antigravity ACP server
+	// reads GEMINI_API_KEY) cannot be driven without it.
+	AcpAgentEnv string `json:"acp_agent_env,omitempty"`
+	// AcpAgentAuthMethod is the ACP authenticate method id used when the
+	// agent needs a credential before it can create a session.
+	AcpAgentAuthMethod string `json:"acp_agent_auth_method,omitempty"`
+	// AcpAgentAuthToken is the credential for AcpAgentAuthMethod.
+	AcpAgentAuthToken string `json:"acp_agent_auth_token,omitempty"`
+	// AcpAgentAuthParams replaces the authenticate request params (JSON).
+	// It exists for agents whose authenticate params carry a different
+	// shape than the default one.
+	AcpAgentAuthParams string `json:"acp_agent_auth_params,omitempty"`
 	// MCP host: this GUI is an inbound MCP server so other tools can create
 	// and read tasks. Nil or false means off. The listener starts only after
 	// the user turns it on. Port 0 tries 18790, then an ephemeral port.
@@ -2602,6 +2616,77 @@ func (c *AppConfig) AcpAgentConfigured() bool {
 		return c.AcpAgentPort > 0
 	}
 	return strings.TrimSpace(c.AcpAgentCommand) != ""
+}
+
+// AcpAgentEnvMap parses the configured environment of the external ACP
+// agent.
+//
+// Two shapes are accepted: a JSON object and KEY=VALUE lines. The JSON
+// object wins when it parses, so a value that contains "=" survives.
+func (c *AppConfig) AcpAgentEnvMap() map[string]string {
+	if c == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(c.AcpAgentEnv)
+	if trimmed == "" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var object map[string]string
+		if err := json.Unmarshal([]byte(trimmed), &object); err == nil {
+			env := map[string]string{}
+			for key, value := range object {
+				key = strings.TrimSpace(key)
+				if key == "" {
+					continue
+				}
+				env[key] = value
+			}
+			if len(env) == 0 {
+				return nil
+			}
+			return env
+		}
+	}
+	env := map[string]string{}
+	for _, line := range strings.Split(trimmed, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if !ok || key == "" {
+			continue
+		}
+		env[key] = strings.TrimSpace(value)
+	}
+	if len(env) == 0 {
+		return nil
+	}
+	return env
+}
+
+// AcpAgentAuthParamsMap parses the authenticate request params override.
+//
+// An invalid JSON object is ignored: the default params still work for the
+// agents that take the method id and the credential.
+func (c *AppConfig) AcpAgentAuthParamsMap() map[string]any {
+	if c == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(c.AcpAgentAuthParams)
+	if trimmed == "" {
+		return nil
+	}
+	var object map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &object); err != nil {
+		return nil
+	}
+	if len(object) == 0 {
+		return nil
+	}
+	return object
 }
 
 // PreferredAcpHostPort returns the configured preferred port (0 = ephemeral).

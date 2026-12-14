@@ -13,7 +13,11 @@ import { subscribeCompanionReaderState } from "./companionReaderState";
 interface FileCompanionComposerProps {
     path: string;
     value: string;
-    onChange: (next: string) => void;
+    // Bumped when the parent programmatically resets/overwrites the draft
+    // (e.g. after submit or /clear) while keeping live keystrokes decoupled
+    // from parent state.
+    draftVersion?: number;
+    onChange: (next: string, forPath?: string) => void;
     // false means the turn was not accepted, so the line stays out of history.
     onSubmit: () => void | boolean | Promise<void | boolean>;
     // A line typed while a turn is running waits in the pre-input queue.
@@ -24,13 +28,29 @@ interface FileCompanionComposerProps {
     onCancel?: () => void;
 }
 
-export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue, busy = false, lang = "zh-Hans", onCancel }: FileCompanionComposerProps) {
+export function FileCompanionComposer({ path, value, draftVersion = 0, onChange, onSubmit, onQueue, busy = false, lang = "zh-Hans", onCancel }: FileCompanionComposerProps) {
     setCompanionUiLang(lang);
     const { assistantTheme } = useCompanionAppearance();
     const inputRef = useRef<HTMLTextAreaElement>(null);
     const pathRef = useRef(path);
+    const currentPathRef = useRef(path);
+    currentPathRef.current = path;
     const textComposition = useTextCompositionGuard();
     const [history, setHistory] = useState<string[]>(() => fileCompanionInputHistory());
+    const [draftState, setDraftState] = useState(() => ({
+        path,
+        value,
+        draftVersion,
+        local: value,
+    }));
+    const externalChanged =
+        draftState.path !== path
+        || draftState.value !== value
+        || draftState.draftVersion !== draftVersion;
+    if (externalChanged) {
+        setDraftState({ path, value, draftVersion, local: value });
+    }
+    const localValue = externalChanged ? value : draftState.local;
     const listboxDomId = useId();
     const historyListboxId = `file-companion-input-history-${listboxDomId}`;
 
@@ -39,9 +59,16 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue
         setHistory(fileCompanionInputHistory());
     }), []);
 
+    const commitDraft = useCallback((next: string, targetPath: string) => {
+        if (currentPathRef.current === targetPath) {
+            setDraftState((prev) => (prev.local === next ? prev : { ...prev, local: next }));
+        }
+        onChange(next, targetPath);
+    }, [onChange]);
+
     const applyInputValue = useCallback((next: string) => {
-        onChange(next);
         const target = path;
+        commitDraft(next, target);
         requestAnimationFrame(() => {
             // A file switch restores the previous draft after this box already
             // shows the other file. Do not move the caret there.
@@ -51,19 +78,19 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue
             el.focus();
             el.setSelectionRange(next.length, next.length);
         });
-    }, [onChange, path]);
+    }, [commitDraft, path]);
 
     const { exitHistoryBrowsing, isSelectionCollapsedAtBoundary, recallHistory, rememberHistoryEdit, resetHistoryBrowsing } = useAssistantInputHistory({
         applyInputValue,
         inputRef,
-        inputValue: value,
+        inputValue: localValue,
         submittedPrompts: history,
     });
 
-    const buffered = useBufferedComposerValue(value, useCallback((next: string) => {
+    const buffered = useBufferedComposerValue(localValue, useCallback((next: string) => {
         rememberHistoryEdit(next);
-        onChange(next);
-    }, [onChange, rememberHistoryEdit]));
+        commitDraft(next, path);
+    }, [commitDraft, path, rememberHistoryEdit]));
 
     // pathRef stays on the file this walk belongs to until the effect below
     // restores that file's draft. Updating it during render would point the
@@ -81,8 +108,8 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue
 
     const applyAutocompleteValue = useCallback((next: string) => {
         rememberHistoryEdit(next);
-        onChange(next);
-    }, [onChange, rememberHistoryEdit]);
+        commitDraft(next, path);
+    }, [commitDraft, path, rememberHistoryEdit]);
 
     const autocomplete = useInputHistoryAutocomplete({
         inputValue: buffered.value,
@@ -140,7 +167,7 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue
         const accepted = onQueue(text);
         const settle = (ok: boolean | void) => {
             if (ok === false) return;
-            onChange("");
+            commitDraft("", path);
             commitTyped(text);
         };
         if (accepted && typeof accepted === "object" && typeof accepted.then === "function") {
@@ -152,7 +179,7 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue
     };
 
     const submitTyped = () => {
-        const text = value.trim();
+        const text = localValue.trim();
         if (!text) return;
         // /clear still runs while a reply is on the way. Other text waits.
         if (busy && !isHistoryResetCommandText(text)) {
@@ -239,17 +266,17 @@ export function FileCompanionComposer({ path, value, onChange, onSubmit, onQueue
                         type="button"
                         className="file-companion-queue-send"
                         data-testid="file-companion-queue-send"
-                        disabled={!onQueue || !value.trim()}
+                        disabled={!onQueue || !localValue.trim()}
                         aria-label={cs("排队")}
                         title={cs("排队")}
-                        onClick={() => queueTyped(value.trim())}
+                        onClick={() => queueTyped(localValue.trim())}
                     >{cs("排队")}</button>
                 ) : null}
                 <button
                     type={busy ? "button" : "submit"}
                     className="file-companion-send"
                     data-testid="file-companion-send"
-                    disabled={!busy && !value.trim()}
+                    disabled={!busy && !localValue.trim()}
                     aria-busy={busy}
                     aria-label={busy ? cs("取消") : cs("发送")}
                     title={busy ? cs("取消") : undefined}

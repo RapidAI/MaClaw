@@ -3193,7 +3193,11 @@ type sseChunk struct {
 		} `json:"delta"`
 		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
-	Usage *Usage `json:"usage,omitempty"`
+	Usage   *Usage          `json:"usage,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
+	Code    json.RawMessage `json:"code,omitempty"`
+	Message string          `json:"message,omitempty"`
+	Msg     string          `json:"msg,omitempty"`
 }
 
 // unknownOpenAIBlockTypesSeen dedupes the unknown-block-type log line per

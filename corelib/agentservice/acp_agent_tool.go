@@ -66,6 +66,13 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 		Port:        c.appCfg.AcpAgentPort,
 		Token:       strings.TrimSpace(c.appCfg.AcpAgentToken),
 		AutoApprove: c.appCfg.IsAcpAgentAutoApprove(),
+		// The agent process needs the environment it authenticates from
+		// (GEMINI_API_KEY and friends), and the credential method when the
+		// agent refuses a session before it is authenticated.
+		Env:        c.appCfg.AcpAgentEnvMap(),
+		AuthMethod: strings.TrimSpace(c.appCfg.AcpAgentAuthMethod),
+		AuthToken:  strings.TrimSpace(c.appCfg.AcpAgentAuthToken),
+		AuthParams: c.appCfg.AcpAgentAuthParamsMap(),
 	}
 
 	result, err := acpagent.RunTask(c.ctx, runnerCfg, task)

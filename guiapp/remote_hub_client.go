@@ -510,6 +510,8 @@ func prepareHubWebsocketConn(conn *websocket.Conn) {
 // compression flag is a plain field, and the following write is what reads
 // it. Every desktop hub write takes that lock, so a heartbeat cannot flip
 // the flag under a live frame. The trailing newline matches WriteJSON.
+const hubWSWriteTimeout = 15 * time.Second
+
 func (c *RemoteHubClient) writeHubJSON(v any) error {
 	if c == nil || c.conn == nil {
 		return errors.New("hub websocket is unavailable")
@@ -520,6 +522,9 @@ func (c *RemoteHubClient) writeHubJSON(v any) error {
 	}
 	data = append(data, '\n')
 	c.conn.EnableWriteCompression(hubWSFrameUsesCompression(v, len(data)))
+	// Bound every socket write so a stalled/half-open TCP connection cannot
+	// wedge c.mu indefinitely across readLoop, IsConnected, and Disconnect.
+	_ = c.conn.SetWriteDeadline(time.Now().Add(hubWSWriteTimeout))
 	return c.conn.WriteMessage(websocket.TextMessage, data)
 }
 
@@ -1131,8 +1136,8 @@ func (c *RemoteHubClient) sendMachineHelloLocked() error {
 
 func (c *RemoteHubClient) SendSessionCreated(s *RemoteSession) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.connected || c.conn == nil {
+		c.mu.Unlock()
 		return nil
 	}
 
@@ -1157,8 +1162,10 @@ func (c *RemoteHubClient) SendSessionCreated(s *RemoteSession) error {
 		},
 	}
 	err := c.writeHubJSON(msg)
-	if err == nil {
-		c.app.emitEvent("remote-session-changed", "created", s.ID)
+	app := c.app
+	c.mu.Unlock()
+	if err == nil && app != nil {
+		app.emitEvent("remote-session-changed", "created", s.ID)
 	}
 	return err
 }
@@ -1209,8 +1216,8 @@ func (c *RemoteHubClient) SendSessionSummary(summary SessionSummary) error {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.connected || c.conn == nil {
+		c.mu.Unlock()
 		return nil
 	}
 
@@ -1222,8 +1229,10 @@ func (c *RemoteHubClient) SendSessionSummary(summary SessionSummary) error {
 		Payload:   summary,
 	}
 	err = c.writeHubJSON(msg)
-	if err == nil {
-		c.app.emitEvent("remote-session-changed", "summary", summary.SessionID)
+	app := c.app
+	c.mu.Unlock()
+	if err == nil && app != nil {
+		app.emitEvent("remote-session-changed", "summary", summary.SessionID)
 	}
 	return err
 }
@@ -1257,8 +1266,8 @@ func (c *RemoteHubClient) SendBubaoStatus(payload map[string]any) error {
 
 func (c *RemoteHubClient) SendImportantEvent(event ImportantEvent) error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.connected || c.conn == nil {
+		c.mu.Unlock()
 		return nil
 	}
 
@@ -1271,8 +1280,10 @@ func (c *RemoteHubClient) SendImportantEvent(event ImportantEvent) error {
 		Payload:   event,
 	}
 	err := c.writeHubJSON(msg)
-	if err == nil {
-		c.app.emitEvent("remote-session-changed", "important_event", event.SessionID)
+	app := c.app
+	c.mu.Unlock()
+	if err == nil && app != nil {
+		app.emitEvent("remote-session-changed", "important_event", event.SessionID)
 	}
 	return err
 }
@@ -1426,7 +1437,14 @@ func capPreviewPending(pending *pendingPreviewDelta) {
 // armed when the line arrives.
 func (c *RemoteHubClient) startPreviewFlusher() {
 	c.previewMu.Lock()
-	// Stop any existing flusher before starting a new one
+	// Stop any existing flusher goroutine before starting a new one so repeated
+	// startPreviewFlusher calls do not leak the prior goroutine.
+	if c.previewStopCh != nil {
+		select {
+		case c.previewStopCh <- struct{}{}:
+		default:
+		}
+	}
 	if c.previewTicker != nil {
 		c.previewTicker.Stop()
 		c.previewTicker = nil
@@ -1521,11 +1539,12 @@ func (c *RemoteHubClient) flushPreviewDeltas() (attempted bool, failed bool) {
 
 func (c *RemoteHubClient) writePreviewBatch(toSend map[string]*pendingPreviewDelta) map[string]*pendingPreviewDelta {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.connected || c.conn == nil {
+		c.mu.Unlock()
 		return toSend
 	}
 	var failed map[string]*pendingPreviewDelta
+	var sentSessionIDs []string
 	for id, pending := range toSend {
 		if pending == nil || len(pending.Lines) == 0 {
 			continue
@@ -1550,8 +1569,13 @@ func (c *RemoteHubClient) writePreviewBatch(toSend map[string]*pendingPreviewDel
 			failed[id] = pending
 			continue
 		}
-		if c.app != nil {
-			c.app.emitEvent("remote-session-changed", "preview_delta", delta.SessionID)
+		sentSessionIDs = append(sentSessionIDs, delta.SessionID)
+	}
+	app := c.app
+	c.mu.Unlock()
+	if app != nil {
+		for _, sessionID := range sentSessionIDs {
+			app.emitEvent("remote-session-changed", "preview_delta", sessionID)
 		}
 	}
 	return failed

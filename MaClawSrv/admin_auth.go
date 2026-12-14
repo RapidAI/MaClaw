@@ -467,26 +467,7 @@ func getAdminSessionUser(dataRoot, token string, now time.Time) (*adminSessionRe
 		return nil, nil, os.ErrNotExist
 	}
 	tokenHash := hashAdminToken(token)
-	sessions, err := loadAdminSessions(dataRoot)
-	if err != nil {
-		return nil, nil, err
-	}
-	for i := range sessions {
-		session := sessions[i]
-		if session.TokenHash != tokenHash || !session.RevokedAt.IsZero() || !session.ExpiresAt.After(now) {
-			continue
-		}
-		users, err := loadAdminUsers(dataRoot)
-		if err != nil {
-			return nil, nil, err
-		}
-		for j := range users {
-			if users[j].ID == session.UserID && users[j].Status == "active" {
-				return &sessions[i], &users[j], nil
-			}
-		}
-	}
-	return nil, nil, os.ErrNotExist
+	return lookupAdminSessionAndUser(dataRoot, tokenHash, now)
 }
 
 func revokeAdminSession(dataRoot, token string, now time.Time) (*adminSessionRecord, error) {

@@ -1914,6 +1914,67 @@
     letter-spacing: 0.07em;
 }
 
+/* Compact two-column provider form: 连接配置 | 认证与模型 (auth leads its
+   column so the login action is visible without scrolling). auto-fit keeps
+   one column when only the model section renders or the dialog is narrow. */
+.llm-config-form-columns {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+    gap: 0 24px;
+}
+
+/* Collapsible 高级参数: a quiet toggle row instead of an always-open section;
+   the chevron rotates and the row gains its content gap when expanded. */
+.llm-config-form-section__toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    margin: 0;
+    padding: 2px 0;
+    border: 0;
+    background: none;
+    cursor: pointer;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+}
+
+.llm-config-form-section__toggle .llm-config-form-section__title {
+    margin: 0;
+}
+
+.llm-config-form-section__toggle:focus-visible {
+    outline: 2px solid var(--theme-primary);
+    outline-offset: 2px;
+    border-radius: var(--radius-sm, 4px);
+}
+
+.llm-config-form-section__toggle__chevron {
+    flex-shrink: 0;
+    color: var(--theme-text-muted);
+    transition: transform 0.15s ease;
+}
+
+.llm-config-form-section__toggle[aria-expanded='true'] .llm-config-form-section__toggle__chevron {
+    transform: rotate(90deg);
+}
+
+.llm-config-form-section__toggle[aria-expanded='true'] {
+    margin-bottom: 10px;
+}
+
+/* Collapsed state may still carry customized limits: name the count. */
+.llm-config-form-section__toggle__badge {
+    margin-left: 8px;
+    font-size: 0.62rem;
+    font-weight: 600;
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--theme-primary-strong);
+}
+
 /* Whitespace rhythm: fields carry their own bottom margin; the trailing
    element must not add a stray gap before the next divider. */
 .llm-config-form-section > :last-child {
@@ -2071,19 +2132,8 @@
     opacity: 1;
 }
 
-/* The assignments footer rebuilds this CTA family at a smaller scale. */
-.settings-content.settings-panel .llm-profile-footer button.llm-config-btn {
-    min-height: 32px;
-    padding: 0 14px;
-    font-size: 0.74rem;
-}
-
-.settings-content.settings-panel .llm-profile-footer button.llm-config-btn--primary {
-    background: var(--mc-btn-primary-bg) !important;
-    border-color: var(--mc-btn-primary-border) !important;
-    color: var(--mc-btn-primary-ink) !important;
-    font-weight: 700;
-}
+/* The assignment footer is a quiet status strip now (auto-save): no
+   save/discard buttons, so no footer CTA sizing is needed. */
 
 .llm-config-btn:focus-visible {
     outline: 2px solid var(--theme-primary);
@@ -2204,7 +2254,7 @@
 .llm-profile-assignments__head {
     display: grid;
     gap: 3px;
-    margin-bottom: 12px;
+    margin-bottom: 8px;
 }
 
 .llm-profile-assignments__title {
@@ -2272,7 +2322,7 @@
 }
 
 .llm-profile-assignments__state--soft {
-    margin-bottom: 14px;
+    margin-bottom: 10px;
     padding: 8px 10px;
     border-radius: var(--radius-md);
     background: var(--theme-surface-muted);
@@ -2289,14 +2339,14 @@
 
 .llm-profile-band {
     display: grid;
-    grid-template-columns: minmax(200px, 260px) minmax(0, 1fr);
-    gap: 4px 20px;
+    grid-template-columns: minmax(180px, 230px) minmax(0, 1fr);
+    gap: 4px 16px;
     align-items: start;
-    padding: 16px 2px;
+    padding: 10px 2px;
 }
 
 .llm-profile-band:first-child {
-    padding-top: 4px;
+    padding-top: 2px;
 }
 
 .llm-profile-band + .llm-profile-band {
@@ -2325,7 +2375,7 @@
 
 .llm-profile-band__body {
     display: grid;
-    gap: 10px;
+    gap: 8px;
     min-width: 0;
     max-width: 720px;
 }
@@ -2344,8 +2394,8 @@
 /* Review / Coding sub-cards inside the Coding Agent band. */
 .llm-profile-role {
     display: grid;
-    gap: 9px;
-    padding: 10px 12px 12px;
+    gap: 7px;
+    padding: 8px 10px 10px;
     border: 1px solid var(--theme-border);
     border-radius: var(--radius-lg);
     background: color-mix(in srgb, var(--theme-surface-muted) 60%, transparent);
@@ -2504,8 +2554,8 @@
 .llm-profile-probe {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    margin-top: 8px;
+    gap: 4px;
+    margin-top: 6px;
 }
 
 .llm-profile-probe__row {
@@ -2608,26 +2658,19 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    margin-top: 14px;
+    margin-top: 10px;
 }
 
-.llm-profile-footer__unsaved {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    margin-right: auto;
+/* Auto-save status: a quiet right-aligned line — 正在保存… / 更改将自动保存 /
+   已保存. No dot language; it is state text, not a warning. */
+.llm-profile-footer__status {
     font-size: 0.72rem;
-    font-weight: 600;
-    color: var(--theme-warning);
+    line-height: 1.5;
+    color: var(--theme-text-muted);
 }
 
-/* Same unsaved-state dot language as the dialog footer. */
-.llm-profile-footer__unsaved::before {
-    content: "";
-    width: 6px;
-    height: 6px;
-    border-radius: var(--radius-pill);
-    background: currentColor;
+.llm-profile-footer__status:empty {
+    display: none;
 }
 
 /* ── Settings ▸ LLM panel: MoA section head ── */

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -62,7 +63,17 @@ func adminStateDBPath(dataRoot string) string {
 	return filepath.Join(adminStateDir(dataRoot), "admin_state.db")
 }
 
+var (
+	adminStateDBPoolMu           sync.Mutex
+	adminStateDBPool             = map[string]*sql.DB{}
+	adminStateDBPoolForceEnabled bool // tests opt in when exercising pooled handles
+)
+
 func openAdminStateDB(dataRoot string) (*sql.DB, error) {
+	return openAdminStateDBWithIdle(dataRoot, testing.Testing() && !adminStateDBPoolForceEnabled)
+}
+
+func openAdminStateDBWithIdle(dataRoot string, disableIdle bool) (*sql.DB, error) {
 	dir := adminStateDir(dataRoot)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -72,14 +83,56 @@ func openAdminStateDB(dataRoot string) (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if testing.Testing() {
+	if disableIdle {
 		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
 	}
 	if _, err := db.Exec(adminStateSchema); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+// acquireAdminStateDB returns a cached persistent *sql.DB per dataRoot in
+// production so admin API requests do not re-open SQLite, re-run 11 DDL
+// statements, and checkpoint/close on every call. Under `go test` without
+// explicit opt-in, handles still close per call so Windows TempDir cleanup
+// never encounters locked database files.
+func acquireAdminStateDB(dataRoot string) (*sql.DB, func(), error) {
+	if testing.Testing() && !adminStateDBPoolForceEnabled {
+		db, err := openAdminStateDBWithIdle(dataRoot, true)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, func() { _ = db.Close() }, nil
+	}
+	key := filepath.Clean(adminStateDBPath(dataRoot))
+	adminStateDBPoolMu.Lock()
+	if db := adminStateDBPool[key]; db != nil {
+		adminStateDBPoolMu.Unlock()
+		return db, func() {}, nil
+	}
+	db, err := openAdminStateDBWithIdle(dataRoot, false)
+	if err != nil {
+		adminStateDBPoolMu.Unlock()
+		return nil, nil, err
+	}
+	adminStateDBPool[key] = db
+	adminStateDBPoolMu.Unlock()
+	return db, func() {}, nil
+}
+
+func closeAllAdminStateDBs() {
+	adminStateDBPoolMu.Lock()
+	defer adminStateDBPoolMu.Unlock()
+	for k, db := range adminStateDBPool {
+		if db != nil {
+			_ = db.Close()
+		}
+		delete(adminStateDBPool, k)
+	}
 }
 
 const adminStateSchema = `
@@ -117,6 +170,7 @@ CREATE TABLE IF NOT EXISTS admin_sessions (
   remote_ip TEXT NOT NULL DEFAULT '',
   user_agent TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_admin_sessions_token_hash ON admin_sessions(token_hash);
 CREATE TABLE IF NOT EXISTS admin_runtime_config (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   sandbox_mode TEXT NOT NULL DEFAULT '',
@@ -351,11 +405,11 @@ func decodeAdminAny(kind, text string) any {
 }
 
 func loadAdminBootstrapState(dataRoot string) (adminBootstrapState, error) {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return adminBootstrapState{}, err
 	}
-	defer db.Close()
+	defer release()
 	done, err := adminMarkerSet(db, "bootstrap")
 	if err != nil {
 		return adminBootstrapState{}, err
@@ -388,11 +442,11 @@ func loadAdminBootstrapState(dataRoot string) (adminBootstrapState, error) {
 }
 
 func saveAdminBootstrapState(dataRoot string, state adminBootstrapState) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "bootstrap", "admin_bootstrap.json")
 	if err := writeAdminBootstrap(db, state, seal); err != nil {
 		return err
@@ -444,11 +498,11 @@ func readAdminBootstrap(db *sql.DB) (adminBootstrapState, error) {
 }
 
 func loadAdminUsers(dataRoot string) ([]adminUserRecord, error) {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer release()
 	users, imported, err := importAdminUsers(db, dataRoot)
 	if err != nil {
 		return nil, err
@@ -491,11 +545,11 @@ func importAdminUsers(db *sql.DB, dataRoot string) ([]adminUserRecord, bool, err
 }
 
 func saveAdminUsers(dataRoot string, users []adminUserRecord) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "users", "admin_users.json")
 	if err := writeAdminUsers(db, users, seal); err != nil {
 		return err
@@ -565,11 +619,11 @@ func readAdminUsers(db *sql.DB) ([]adminUserRecord, error) {
 }
 
 func loadAdminSessions(dataRoot string) ([]adminSessionRecord, error) {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer release()
 	sessions, imported, err := importAdminSessions(db, dataRoot)
 	if err != nil {
 		return nil, err
@@ -612,11 +666,11 @@ func importAdminSessions(db *sql.DB, dataRoot string) ([]adminSessionRecord, boo
 }
 
 func saveAdminSessions(dataRoot string, sessions []adminSessionRecord) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "sessions", "admin_sessions.json")
 	if err := writeAdminSessions(db, sessions, seal); err != nil {
 		return err
@@ -682,12 +736,95 @@ func readAdminSessions(db *sql.DB) ([]adminSessionRecord, error) {
 	return sessions, rows.Err()
 }
 
+// lookupAdminSessionAndUser authenticates a session token on a single acquired
+// DB handle using indexed point queries instead of two separate open/DDL/close
+// cycles and full-table scans of admin_sessions and admin_users.
+func lookupAdminSessionAndUser(dataRoot, tokenHash string, now time.Time) (*adminSessionRecord, *adminUserRecord, error) {
+	db, release, err := acquireAdminStateDB(dataRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+
+	if _, _, err := importAdminSessions(db, dataRoot); err != nil {
+		return nil, nil, err
+	}
+
+	rows, err := db.Query(`SELECT id, token_hash, user_id, username, role, created_at, expires_at, revoked_at, remote_ip, user_agent FROM admin_sessions WHERE token_hash = ? ORDER BY position, id`, tokenHash)
+	if err != nil {
+		return nil, nil, err
+	}
+	var matched []adminSessionRecord
+	for rows.Next() {
+		var session adminSessionRecord
+		var created, expires, revoked string
+		if err := rows.Scan(&session.ID, &session.TokenHash, &session.UserID, &session.Username, &session.Role, &created, &expires, &revoked, &session.RemoteIP, &session.UserAgent); err != nil {
+			_ = rows.Close()
+			return nil, nil, err
+		}
+		if syntheticAdminRowID(session.ID) {
+			session.ID = ""
+		}
+		session.CreatedAt = parseAdminTime(created)
+		session.ExpiresAt = parseAdminTime(expires)
+		session.RevokedAt = parseAdminTime(revoked)
+		if !session.RevokedAt.IsZero() || !session.ExpiresAt.After(now) {
+			continue
+		}
+		matched = append(matched, session)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	if len(matched) == 0 {
+		return nil, nil, os.ErrNotExist
+	}
+
+	if _, _, err := importAdminUsers(db, dataRoot); err != nil {
+		return nil, nil, err
+	}
+	for i := range matched {
+		session := matched[i]
+		if session.UserID == "" {
+			users, err := readAdminUsers(db)
+			if err != nil {
+				return nil, nil, err
+			}
+			for j := range users {
+				if users[j].ID == "" && users[j].Status == "active" {
+					u := users[j]
+					return &session, &u, nil
+				}
+			}
+			continue
+		}
+		var user adminUserRecord
+		var created, updated, last string
+		err := db.QueryRow(`SELECT id, username, display_name, role, status, locale, password_hash, created_at, updated_at, last_login_at FROM admin_users WHERE id = ? AND status = 'active'`, session.UserID).
+			Scan(&user.ID, &user.Username, &user.DisplayName, &user.Role, &user.Status, &user.Locale, &user.PasswordHash, &created, &updated, &last)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		user.CreatedAt = parseAdminTime(created)
+		user.UpdatedAt = parseAdminTime(updated)
+		user.LastLoginAt = parseAdminTime(last)
+		return &session, &user, nil
+	}
+	return nil, nil, os.ErrNotExist
+}
+
 func loadAdminRuntimeConfig(dataRoot string) (adminRuntimeConfig, error) {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return adminRuntimeConfig{}, err
 	}
-	defer db.Close()
+	defer release()
 	done, err := adminMarkerSet(db, "runtime_config")
 	if err != nil {
 		return adminRuntimeConfig{}, err
@@ -720,11 +857,11 @@ func loadAdminRuntimeConfig(dataRoot string) (adminRuntimeConfig, error) {
 }
 
 func saveAdminRuntimeConfig(dataRoot string, cfg adminRuntimeConfig) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "runtime_config", "admin_runtime_config.json")
 	if err := writeAdminRuntime(db, cfg, seal); err != nil {
 		return err
@@ -783,11 +920,11 @@ func readAdminRuntime(db *sql.DB) (adminRuntimeConfig, error) {
 }
 
 func loadSandboxProfiles(dataRoot string) (sandboxProfilesFile, error) {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return sandboxProfilesFile{}, err
 	}
-	defer db.Close()
+	defer release()
 	done, err := adminMarkerSet(db, "sandbox_profiles")
 	if err != nil {
 		return sandboxProfilesFile{}, err
@@ -826,11 +963,11 @@ func saveSandboxProfiles(dataRoot string, profiles sandboxProfilesFile) error {
 	if profiles.Profiles == nil {
 		profiles.Profiles = map[string]sandboxProfile{}
 	}
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "sandbox_profiles", "sandbox_profiles.json")
 	if err := writeSandboxProfiles(db, profiles, seal); err != nil {
 		return err
@@ -980,11 +1117,11 @@ func readSandboxProfiles(db *sql.DB) (sandboxProfilesFile, error) {
 }
 
 func loadAdminServiceConfigDraft(dataRoot string) (adminServiceConfigDraft, error) {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return adminServiceConfigDraft{}, err
 	}
-	defer db.Close()
+	defer release()
 	done, err := adminMarkerSet(db, "service_draft")
 	if err != nil {
 		return adminServiceConfigDraft{}, err
@@ -1027,11 +1164,11 @@ func loadAdminServiceConfigDraft(dataRoot string) (adminServiceConfigDraft, erro
 }
 
 func saveAdminServiceConfigDraft(dataRoot string, draft adminServiceConfigDraft) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "service_draft", "admin_service_config_draft.json")
 	if err := writeAdminServiceDraft(db, draft, seal); err != nil {
 		return err
@@ -1043,11 +1180,11 @@ func saveAdminServiceConfigDraft(dataRoot string, draft adminServiceConfigDraft)
 }
 
 func clearAdminServiceConfigDraftStore(dataRoot string) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	tx, err := db.Begin()
 	if err != nil {
 		return err
@@ -1134,11 +1271,11 @@ func readAdminServiceDraft(db *sql.DB) (adminServiceConfigDraft, error) {
 
 func loadAdminDatabaseIdemRecords(dataRoot string) map[string]adminDatabaseProfileIdemRecord {
 	records := map[string]adminDatabaseProfileIdemRecord{}
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return records
 	}
-	defer db.Close()
+	defer release()
 	done, err := adminMarkerSet(db, "database_idem")
 	if err != nil {
 		return records
@@ -1164,11 +1301,11 @@ func loadAdminDatabaseIdemRecords(dataRoot string) map[string]adminDatabaseProfi
 }
 
 func saveAdminDatabaseIdemRecords(dataRoot string, records map[string]adminDatabaseProfileIdemRecord) error {
-	db, err := openAdminStateDB(dataRoot)
+	db, release, err := acquireAdminStateDB(dataRoot)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	seal := adminLegacySeal(db, dataRoot, "database_idem", adminDatabaseProfilesIdemFile)
 	if err := writeAdminIdem(db, records, seal); err != nil {
 		return err
