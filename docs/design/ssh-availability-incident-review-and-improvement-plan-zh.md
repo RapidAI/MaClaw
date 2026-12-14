@@ -502,6 +502,49 @@
 1. 只跑失败子集做对照基线 —— 这些用例依赖同进程内其它测试建立的状态，单独跑必红，不能据此判断回归；必须整簇跑同选择器。
 2. 早先两份日志各 11 项失败且彼此一致，看似"基线干净" —— 那两份是同一棵树的两次运行，不是两棵不同的树；差异其实来自整簇与选择器口径，不是来自代码。
 
+### 9.8 第二轮独立评审轮（2026-12-14）
+
+上一轮的 P1-1（共享分类）与 P1-4（完成判定收紧）落地后，本轮又走了三路独立评审（只读、逐条给证据）：P1 红线复核、P3-3 脱敏覆盖面、P2 退休事实 scope。P1 红线复核与 P3-3 脱敏评审都拿到了结论（前者 FAIL，后者 FAIL），P2 那路在运行时故障中未拿到结论。
+
+**红线被违反（判定 FAIL，必须修）**：红线"未发出中断的期限到期，不得判为已结算"此前**只在文档里成立**。等待实现在"期限到期、shell prompt 已经回来"这条路径上既不发中断也不写 notice 就返回，分类器据"没有 notice"判 `settled`——而桌面端把 `settled` 渲染成**成功**并把输出交给模型。于是：
+
+- 一条**可能还在远端跑**的命令被当成成功，模型可以立刻递出下一条命令（正是红线要防的重复执行）；
+- 同一物理事件在 Hub 端却因为调用点多推了一次 `ctx.Err()` 被报成 `host_ssh_timeout`（结果未定）——**两端判定不一致**，且与等待实现自己的注释（"the command finished; do not interrupt it and do not report a timeout"）直接矛盾。
+
+**已修**（改动落在"等待实现自己记下退出理由"这一层，两端都只信分类器）：
+
+1. 等待实现新增 `SSHWaitDeadlinePromptBackNotice`：期限到期且 prompt 已经回来时追加到捕获文本末行，"每次放弃等待都留一条 notice"这条契约从此字面成立（`corelib/remote/ssh_manager.go`）。
+2. 分类器新增这一格 → `unobserved`（`corelib/remote/ssh_outcome.go`）。按红线，"未发出中断的期限到期"不得判为已结算。
+3. Hub 端不再用 `ctx.Err()` 二次推导"等待放弃了"，只保留"等待被调用方取消"这一格的保守口径（`corelib/agentservice/dynamic_host_ssh.go`）。
+4. 分类器读 notice 改为**末行整行等于**某个 notice 常量才算（此前是"末行包含"）：远端命令把 notice 文本印在更长的行里（`grep` 结果、日志尾巴）不再能左右分类。
+5. Hub 端"shell 仍忙"这一格的码由 `host_ssh_timeout` 改为 `host_ssh_outcome_unobserved`，与对照表 §1 一致。两个码都在"结果未定"名单里，**授权消费与"不邀请重试"的行为不变**，改的只是诊断含义。
+
+**对已结算集合的影响：桌面端变窄，Hub 端不变。** 变窄的方向保守：不可能让可能还在远端跑的命令被当成已完成。代价（如实登记）：命令在期限前不足一个稳定窗口（约 600ms）内结束时，桌面端从"返回输出"改判"结果未定"。
+
+**P3-3（凭据脱敏）：评审判定 FAIL——上一轮"结构化遮蔽"只覆盖了一半的形状，事故的原始形状仍然以明文落盘。** 评审用 Go overlay 在包内跑真实函数复现：
+
+- **轨迹的 assistant 行保留明文口令。** `guiapp/credential_redaction.go` 的 `redactCredentialValue` 只认 `string` / `[]interface{}` / `map[string]interface{}`，而 `TrajectoryEntry.ToolCalls` 的真实类型是 `[]llm.ToolCall`，落到 `default` 分支原样返回。落盘文件里同一个会话的两行：`role=tool` 行被遮了（走 map 分支），`role=assistant` 行没有——**这正是事故的原始形状**（模型写出的 ssh 工具调用里带着口令），而上一轮"轨迹脱敏已做结构化遮蔽"的结论只对 tool 行成立。
+- **标签规则会被"已知值替换"击穿。** `redactCredentialText` 先跑 `redactKnownCredentialValues`（无边界 `ReplaceAll`），当登记的口令值恰好是标签词的一部分（`pass` 是 `password` 的前缀），标签词先被替换成 `***`，后面的标签正则再也匹配不上——**它标出来的那个值留在了明文里**。
+- **遮蔽会把 JSON 变成非法 JSON。** 标签规则的无引号分支把值替换成裸 `***`，于是 `{"password":12345}` 变成 `{"password":***}`，工具参数这个 JSON 字符串不可解析（外层轨迹文件仍是合法 JSON，所以上一轮没看出来）。
+- **若干日志写入点没走脱敏**：远端编码子代理把 ssh 命令与结果整段打进日志（`command=%q result=%q`，口令若在 `sshpass -p` 里就整条落地）、`/btw` 子代理的 `starting query`、编码工作台清理请求文本、ASR 转写文本、语音命令的归一化/纠错文本。
+
+已修：
+
+1. `redactCredentialValue` 增加 `[]llm.ToolCall` / `[]map[string]interface{}` / `map[string]string` / `[]string` 分支，助手行的工具参数按文本规则遮蔽（JSON 键形态本来就覆盖）。
+2. 规则顺序改为**标签 → 位置 → 已知值**：已知值替换放最后，标签结构不会被它破坏，标签标出来的值一定被遮。
+3. 无引号分支改用带引号的遮蔽值（`"***"`），工具参数始终是合法 JSON。
+4. 日志写入点补脱敏：`compactCodingSubAgentLogText`（覆盖远端编码子代理的 ssh 命令/结果等全部调用方）、`/btw` 查询、编码工作台请求文本、ASR 转写文本、语音命令的输入与纠错文本。
+
+**登记为残留（本轮不做）**：
+
+- **登记空窗**：口令登记只在 ssh 工具被调用时发生（`semanticSSHInvocationArgsMode`），而回合第一条日志（`[AgentLoop] start`）写在这之前——那一刻只能靠形态规则兜底。纯小写口令（`abcdefgh`）、`pwd=` / `pw=` / `pass=` 这类标签、`root@host:22` 形式、主机名形式都漏。**补 `pwd`/`pw`/`pass` 标签会与既有用例冲突**（`+ pwd: /home/user/project` 是路径不是口令，既有用例明确要求原样保留），所以这三条留作残留而不是顺手改。
+- **启发式误伤**：`token = 100`（预算）、`password: /home/user/project`（路径）、`secret: sauce`（散文）会被标签规则遮掉；"目标主机相邻"规则会遮掉 `10.58.34.75 mayong MacLawsrv` 这类普通词。
+- **登记表上限 64 条**：满了淘汰最旧，被淘汰的口令在后续日志与轨迹里会继续以明文出现（代码注释自己承认了这一点）。登记表只活在内存，进程重启即清零。
+- **`corelib/llm/stream.go:1835`** 把截断成非法 JSON 的工具参数尾部 120 字节打进日志——core 层拿不到桌面端的脱敏引擎，本轮未改。
+- **两套规则集并存**：`corelib/security.RedactSensitiveString`（会话持久化）与本引擎（日志与轨迹）规则不同，同一条文本在聊天记录与轨迹里的遮蔽结果可能不一致；未查。
+
+**P2（退休事实 scope）：本轮评审在运行时故障中未拿到结论**，上一轮的结论与已落地的修复不变，本轮不对这块做新改动。
+
 ## 附录 1：本次变更集（A2 评审输入）
 
 **规则与预算**（corelib）

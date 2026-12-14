@@ -14,6 +14,7 @@
 | 写入前掉线 | 可撤回（`semanticSSHInPlaceLostBeforeWrite`） | `host_ssh_session_disconnected` → **结果未定** | — |
 | 等待期限到期，宿主已发 Ctrl+C 且 prompt 已回收 | **已结算失败**（`trusted_ssh_timeout` → `[system rejected]`） | `host_ssh_timeout` → **结果未定** | "超时/断连 = unknown"（`semantic-tool-routing-design-zh.md:1347`） |
 | 中断后 shell 仍忙 / 传输不可用 | 结果未定（`trusted_ssh_outcome_unobserved` → `[system unknown]`） | `host_ssh_outcome_unobserved` → 结果未定 | 同上 |
+| **期限到期时 shell prompt 已经回来（未发中断）** | **结果未定**（`trusted_ssh_outcome_unobserved` → `[system unknown]`） | `host_ssh_outcome_unobserved` → 结果未定 | 红线：未发中断的期限到期不得判为已结算 |
 
 三条口径、两套物理依据。**按错误码的名字对齐是危险的方向**：如果有人把桌面端的超时按名字改成"未知"，或者反过来让 Hub 按名字把"未发出中断的期限到期"当成已结算，都会把一条可能还在远端运行的命令当成可以重跑。
 
@@ -37,13 +38,16 @@ const (
 
 1. 会话已经退出或报错 → `unobserved`（命令在会话消失前写下去了，跑没跑不可知）。
 2. 等待被取消（不是期限到期）→ 取消对命令只字未提，文本原样交回，各宿主保留自己的取消语义。
-3. 末行带 `SSHWaitTimeoutShellBusyNotice`（"中断后 shell 仍未返回"）→ `unobserved`（中断发出去了，但 prompt 没回来，远端可能还在跑）。
-4. 末行带 `SSHWaitTimeoutNotice`（"命令执行超时"）→ `interrupted`（中断送达、prompt 回收，命令被停下，结算为**失败**）。
-5. 其余 → `settled`。
+3. 末行**整行等于** `SSHWaitTimeoutShellBusyNotice`（"中断后 shell 仍未返回"）→ `unobserved`（中断发出去了，但 prompt 没回来，远端可能还在跑）。
+4. 末行**整行等于** `SSHWaitTimeoutInterruptedNotice` / `SSHWaitTimeoutInterruptedNoOutputNotice`（"已发送 Ctrl+C 中断"）→ `interrupted`（中断送达、prompt 回收，命令被停下，结算为**失败**）。
+5. 末行**整行等于** `SSHWaitDeadlinePromptBackNotice`（"等待期限到达，shell prompt 已返回（未发送中断）"）→ `unobserved`（期限到了但**没有发中断**：命令可能还在远端跑，按红线不得判为已结算）。
+6. 其余 → `settled`。
 
-notice 只在**末行**读：等待实现把它追加在最后，所以远端命令自己打印一句"[maclaw] 命令执行超时"不能左右分类。
+notice 只在**末行**读，而且**整行必须等于**某个 notice 常量才算 notice：等待实现把它追加在最后，远端命令自己打印一句"[maclaw] 命令执行超时"或把 notice 文本嵌在更长的行里，都不能左右分类。
 
-两端各自把自己的分类映射成自己的错误码：桌面端 `trustedSSHWaitResult`（`guiapp/semantic_ssh.go`）与 Hub 端 `hostSSHWaitOutcomeCode`（`corelib/agentservice/dynamic_host_ssh.go`）。两端都不再用 `default` 兜底成成功：认不出来的 outcome 一律按"不可观察"记账。Hub 端区分"断连"与"可能还在跑"时看的是**会话状态**，不是"等待有没有失败"——后者对两种事件都为真。
+**等待实现的契约是"每次放弃等待都留一条 notice"**。这条契约曾经在一处破过：期限到期时 shell prompt 已经回来了，等待实现既不发中断也不写 notice 就返回——那条路径和"命令跑完了"在外部完全一样，于是"没有 notice"就不再等于"等待看到了完成信号"，红线（未发出中断的期限到期不得判为已结算）在桌面端被违反成"成功"。现在等待实现在这条路径上追加 `SSHWaitDeadlinePromptBackNotice`，分类器据实记为 `unobserved`，两端一致。
+
+两端各自把自己的分类映射成自己的错误码：桌面端 `trustedSSHWaitResult`（`guiapp/semantic_ssh.go`）与 Hub 端 `hostSSHWaitOutcomeCode`（`corelib/agentservice/dynamic_host_ssh.go`）。两端都不再用 `default` 兜底成成功：认不出来的 outcome 一律按"不可观察"记账。Hub 端区分"断连"与"可能还在跑"时看的是**会话状态**，不是"等待有没有失败"——后者对两种事件都为真。Hub 端也不再用 `ctx.Err()` 二次推导"等待放弃了"：那是分类器已经读过的事实，Hub 端自己再推一次就会和等待实现的判断打架（同一个物理事件，桌面端报成功、Hub 端报超时）。Hub 端只保留"等待被调用方取消"这一格的保守口径。
 
 ## 3. 红线与防回归（P1-3，已落地）
 
@@ -76,8 +80,25 @@ notice 只在**末行**读：等待实现把它追加在最后，所以远端命
 
 1. **刻意模仿本会话 prompt 形状的输出仍无法区分。** 命令若自己打印 `root@server:~#`，结构规则照样放行——判定只能看形状，看不到意图。
 2. **从未展示过结构化 prompt 的会话仍用宽松判据**，该会话里 `build: 50%` 之类的输出仍可能被读成完成。
-3. 红线"未发出中断的期限到期不得判为已结算"在**结构上**仍留有一格：等待实现看到末行像 prompt 就会直接返回（不发中断、不写 notice），分类器据此判"其余 → settled"。收紧完成判定让这条路径变得罕见（命令输出不再轻易冒充 prompt），但没有消灭它——要消灭它需要等待实现自己记下"我是靠 prompt 判定的"，属另一次改动。
+3. **命令的末行若整行等于某个 notice 常量，仍能左右分类。** 精确匹配挡住了"文本里提到 notice"这一绝大多数情况，但"逐字打印出同一条 notice"仍与等待实现自己写的无法区分。notice 是宿主与远端共用的约定文本，远端照抄是可能的——这是设计上的残留，不是实现漏洞。
 4. 判定只看最后一行与未完成的半行；命令输出中间出现的 prompt 形状行不参与判定（与旧行为一致）。
+
+### 已关闭：红线在桌面端曾被违反成"成功"（2026-12-14 第二轮评审）
+
+原第 3 条残留写的是：红线"未发出中断的期限到期不得判为已结算"在**结构上**仍留有一格——期限到期时 shell prompt 已经回来了，等待实现既不发中断也不写 notice 就直接返回，分类器据此判"其余 → settled"。**第二轮独立评审实测复现了这条路径，并发现它在桌面端不是"判为已结算"，而是判为"成功"**：`guiapp/semantic_ssh.go` 的 `trustedSSHWaitResult` 走 `SSHOutcomeSettled` 分支，把输出原样交给模型；同一物理事件在 Hub 端却因为调用点多推了一次 `ctx.Err()` 被报成 `host_ssh_timeout`（结果未定）——**两端判定不一致，且与等待实现自己的注释（"the command finished; do not interrupt it and do not report a timeout"）矛盾**。
+
+修法（等待实现自己记下退出理由，两端都只信分类器）：
+
+1. 等待实现新增 `SSHWaitDeadlinePromptBackNotice`；期限到期且 prompt 已经回来时（`ssh_manager.go` 的 `finishDeadline` 与循环的期限分支），它把这条 notice 追加到捕获文本末行——**"每次放弃等待都留一条 notice"这条契约从此字面成立**。
+2. 分类器新增这一格 → `unobserved`。按红线，"未发出中断的期限到期"不得判为已结算：命令可能还在远端跑。
+3. Hub 端不再用 `ctx.Err()` 二次推导"等待放弃了"，只保留"等待被调用方取消"这一格的保守口径——分类器已经读过那份证据，自己再推一次就会与等待实现的判断打架。
+4. 分类器读 notice 改为**末行整行等于**某个 notice 常量才算（此前是"末行包含"）：远端命令把 notice 文本印在更长的行里（`grep` 结果、日志尾巴）不再能左右分类。
+
+**对已结算集合的影响：桌面端变窄，Hub 端不变。** 桌面端在"期限到期 + 未发中断"这一格从"成功"改判"结果未定"（`[system unknown]`），Hub 端维持"结果未定"。变窄的方向是保守的：它不可能让一条可能还在远端跑的命令被当成已完成。
+
+**代价（如实登记）**：命令在期限前**不足一个稳定窗口**内结束时，等待实现来不及确认输出已稳定就撞上期限，桌面端现在报"结果未定"而不是返回输出。窗口约 600ms（两轮 300ms 轮询）。落在窗口里的命令本来就在超时边缘；换来的是这条路径不再被当成"已结算成功"。命令在期限前正常结束的路径（等待实现确认了输出稳定）照旧判为 `settled`，桌面端照旧返回输出。
+
+**Hub 端错误码的诊断含义**："shell 仍忙 / 传输不可用"这一格的码由 `host_ssh_timeout` 改为 `host_ssh_outcome_unobserved`（与本表 §1 一致）。两个码都在"结果未定"名单里，**授权消费与"不邀请重试"的行为完全不变**；改的只是"运维读到这个码时能不能分辨是会话断了还是 shell 没回来"。
 
 ### 收紧是否引入回归：三树对照（2026-12-14 合并前实测）
 
