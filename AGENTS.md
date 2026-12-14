@@ -9677,18 +9677,21 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   （`intakeFallbackDecisionForLang`，`bot_intake.go:789` → Undecided →
   话被暂存成 open spec，没有 run、没有 commitment，所以它只会「按活记着」）。
 - **bot 的 agent 跑在哪台 srv = `Bot.NodeID`**：`callTarget(rec, bot.NodeID)`
-  （`hub/internal/botmgmt/node_link.go:142`），空 = 租户的**公网** srv。
+  （`hub/internal/botmgmt/node_link.go:158`），空 = 租户的**公网** srv。
   `NodeID` **在建 bot 时写入**（`hub/internal/botmgmt/access.go` 的
   `createBot`：目标 srv 按「显式选择 > 账号绑定 > 公用」定，见下一条），
   之后**没有任何按 bot 改归属的写路径**（`UpdateBot` 只改名称和备注；
   用户侧 `PATCH /api/v1/bots/{id}` 只收 name/description/color/shape）→
   **现有 bot 迁不走，只能重建**。
 - **新建 bot 跑在哪台 srv = 显式选择 > 账号绑定 > 公用**（2026-12-15
-  定的规则）：建 bot 时（`hub/internal/botmgmt/access.go` 的 `createBot`）先看
+  定的规则）：建 bot 时（`hub/internal/botmgmt/access.go:2398` 的
+  `createBot`，对外的入口是 `access.go:391`
+  `CreateBotForUserDesktopKindWithComputerChoice`）先看
   请求里的选择 —— `node_id` 非空 = 用户点名了节点；`srv_choice=cloud` = 用户
-  点名了公用 srv（`hub/internal/httpapi/bot_user_handler.go`）。
+  点名了公用 srv（`hub/internal/httpapi/bot_user_handler.go:249`，
+  翻译在同文件 `nodeChoice` 段）。
   **两者都没有 = 没选**，这时**账号绑定说了算**：`ownerSrvNode(rec, owner)`
-  （`hub/internal/botmgmt/node_link.go`）= pin 指向的节点**且这台机器上有
+  （`hub/internal/botmgmt/node_link.go:144`）= pin 指向的节点**且这台机器上有
   maclawsrv**（Hub 记录里有这条 node link）。**绑定的机器上没有 maclawsrv
   就回落公用的缺省 maclawsrv**，不是让创建失败。
   **空 `node_id` 不再覆盖绑定**：老客户端没有可选节点时发的是 `node_id:""`
@@ -9701,16 +9704,24 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `ErrNodeDesktopUnavailable`。
 - **账号的默认主机是看得见的**：`GET /api/v1/bots` 的
   `desktop_quota.default_node_id` / `default_node_name`
-  （`hub/internal/botmgmt/bot_desktop_quota.go`）告诉客户端新建 bot 会落在
+  （`hub/internal/botmgmt/bot_desktop_quota.go:149` `DesktopQuotaForUser`）
+  告诉客户端新建 bot 会落在
   哪台，名字由 Hub 的节点注册表填（`NodeDisplayName` hook，
-  `hub/internal/httpapi/router.go`）。`GET /api/v1/bots/runtime-nodes`
-  （`hub/internal/httpapi/bot_user_handler.go` `GetBotRuntimeNodesHandler`）
+  `hub/internal/httpapi/router.go:600`）。`GET /api/v1/bots/runtime-nodes`
+  （路由 `hub/internal/httpapi/router.go:928`，处理
+  `hub/internal/httpapi/bot_user_handler.go:167`
+  `GetBotRuntimeNodesHandler`）
   列出这个账号的 bot 实际跑在哪些机器上、那台机器有没有 maclawsrv /
-  desktopd、在线吗；GUI 详情页的「运行位置」行就是它
-  （`guiapp/desktop_bot_hub.go` `ListBotRuntimeNodes` → 前端
+  desktopd、在线吗（**别的租户的节点不出现在这里**）；GUI 详情页的「运行位置」
+  行就是它（`guiapp/desktop_bot_hub.go:961` `ListBotRuntimeNodes` → 前端
   `DesktopBotWorkspace.tsx` 合并进 `desktopNodes`）。
+  **合并时 Hub 那份只补「这台机器提供什么」（`srv_ready` /
+  `desktopd_ready`），不许覆盖本机那份的 `mode`/`host`/`user`/`online`**
+  —— 本机直连的机器不是「经 Hub 中转」，被 Hub 的 `mode:'hub'` 盖掉会把
+  排查引到错的路径上。同理，**Hub 说这台机器有 desktopd 时，地址解析不出来
+  不算故障**（屏幕走 Hub 中转），不要再挂「地址无法解析」的红标。
 - **账号级 pin 决定新建 bot 的默认 srv**：`OwnerNode[userID]`
-  （`node_link.go:132`），由 `PinOwnerNode` 写（`node_link.go:274`）。
+  （`node_link.go:132`），由 `PinOwnerNode` 写（`node_link.go:290`）。
   enroll 时会自动 pin，但要**两个条件都满足**：节点**既有 srv 又有
   desktopd**，且 `owner_user_id` 非空（`hub/internal/httpapi/edge_handler.go`
   的 enroll handler：`in.HasDesktopd && node.OwnerUserID != ""`）——srv-only
