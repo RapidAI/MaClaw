@@ -464,11 +464,18 @@ func (s *Service) pushBotOwnerLLM(ctx context.Context, rec record, principal own
 	}
 	current.AppConfig["maclaw_llm_providers"] = providers
 	if choice.Mode == corelib.MaclawGoLLMModeCustom {
-		current.AppConfig["maclaw_llm_profiles"] = customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], written)
+		// A pin that names a provider this push did not write cannot be
+		// resolved on that MaClawSrv. The official row can be gone now that
+		// an owner whose models are all their own does not get it, so those
+		// pins are dropped instead of failing the profile that holds them.
+		current.AppConfig["maclaw_llm_profiles"] = dropUnresolvedProfiles(customRoleProfiles(current.AppConfig["maclaw_llm_profiles"], written), providers)
 		current.AppConfig["maclaw_bot_llm_mode"] = corelib.MaclawGoLLMModeCustom
 	} else {
 		current.AppConfig["maclaw_bot_llm_mode"] = corelib.MaclawGoLLMModeDefault
 		clearRoleProfiles(current.AppConfig)
+		if profiles, ok := current.AppConfig["maclaw_llm_profiles"].(map[string]any); ok {
+			current.AppConfig["maclaw_llm_profiles"] = dropUnresolvedProfiles(profiles, providers)
+		}
 	}
 	if roles := hubBotRolesAppConfig(settings); roles != nil {
 		current.AppConfig["maclaw_hub_bot_roles"] = roles

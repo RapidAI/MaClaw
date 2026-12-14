@@ -452,6 +452,27 @@ func NewRouter(
 		botSvc.OwnerLLM = botOwnerLLM{identity: identity, center: centerSvc}
 		helpLLM = newOnlineHelpLLMIssuer(identity, centerSvc, system)
 	}
+	if tenantRepo != nil {
+		// The reconcile reaches every tenant, not only the ones that serve
+		// traffic today: a tenant whose owners never talk to the Hub still
+		// has bots that run on their own schedule.
+		botSvc.Tenants = func(ctx context.Context) ([]string, error) {
+			list, err := tenantRepo.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]string, 0, len(list))
+			for _, item := range list {
+				if item == nil || item.DeletedAt != nil {
+					continue
+				}
+				if id := strings.TrimSpace(item.ID); id != "" {
+					out = append(out, id)
+				}
+			}
+			return out, nil
+		}
+	}
 	// The model config of an owner is written when a bot is opened, when a
 	// message arrives and when the owner saves their settings. A bot that
 	// runs on its own schedule - a wakeup, a desktop task - passes through

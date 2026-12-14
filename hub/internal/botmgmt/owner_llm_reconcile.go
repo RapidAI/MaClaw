@@ -2,7 +2,9 @@ package botmgmt
 
 import (
 	"context"
+	"log"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -16,8 +18,9 @@ const (
 	// MaClawSrv connection is not ready yet, and a push that fails is
 	// simply tried again on the next tick.
 	ownerLLMReconcileFirstDelay = 90 * time.Second
-	// ownerLLMReconcileTimeout bounds one pass over the owners.
-	ownerLLMReconcileTimeout = 2 * time.Minute
+	// ownerLLMReconcileTimeout bounds one pass over the owners. Every owner
+	// is one remote write, so a hub with many owners needs the room.
+	ownerLLMReconcileTimeout = 5 * time.Minute
 )
 
 // StartOwnerLLMReconcile keeps every owner's model config on their
@@ -40,6 +43,11 @@ func (s *Service) StartOwnerLLMReconcile() {
 	if s == nil || s.OwnerLLM == nil {
 		return
 	}
+	// A test binary must not run a loop that rewrites a settings store
+	// ninety seconds into the run.
+	if testing.Testing() {
+		return
+	}
 	s.ownerLLMReconcileOnce.Do(func() {
 		go s.ownerLLMReconcileLoop()
 	})
@@ -57,13 +65,12 @@ func (s *Service) ownerLLMReconcileLoop() {
 	}
 }
 
-// reconcileOwnerLLMOnce is one pass over every tenant this Hub has seen a
-// bot record for.
+// reconcileOwnerLLMOnce is one pass over every tenant this Hub knows.
 func (s *Service) reconcileOwnerLLMOnce(ctx context.Context) {
 	if s == nil || s.OwnerLLM == nil {
 		return
 	}
-	for _, tenantID := range s.ownerLLMReconcileTenants() {
+	for _, tenantID := range s.ownerLLMReconcileTenants(ctx) {
 		s.reconcileOwnerLLMTenant(ctx, tenantID)
 	}
 }
@@ -106,6 +113,12 @@ func (s *Service) reconcileOwnerLLMPush(ctx context.Context, tenantID string, re
 	if token == "" {
 		return
 	}
+	// A row that is not the provisioned row for that Hub user cannot carry
+	// a config. Writing one for it would only make the next command miss
+	// it and mint another token.
+	if !ownerRowProvisioned(principal) {
+		return
+	}
 	endpoint := strings.TrimSpace(s.OwnerLLM.PublicLLMBaseURL(ctx))
 	if endpoint == "" {
 		return
@@ -122,25 +135,51 @@ func (s *Service) reconcileOwnerLLMPush(ctx context.Context, tenantID string, re
 		return
 	}
 	if err := s.writeBotOwnerLLM(ctx, tenantID, rec, hubUserID, false); err != nil {
-		traceBot("", "owner_llm_reconcile", err, "tenant", tenantID, "owner", hubUserID)
+		log.Printf("[owner-llm-reconcile] could not write the model config for owner=%s tenant=%s node=%s: %v", hubUserID, tenantID, nodeID, err)
 		return
 	}
-	traceBot("", "owner_llm_reconcile", nil, "tenant", tenantID, "owner", hubUserID)
+	log.Printf("[owner-llm-reconcile] rewrote the model config for owner=%s tenant=%s node=%s", hubUserID, tenantID, nodeID)
 }
 
-// ownerLLMReconcileTenants lists the tenants to reconcile: the default one
-// plus every tenant this Hub has loaded a bot record for.
-func (s *Service) ownerLLMReconcileTenants() []string {
+// ownerRowProvisioned reports whether this row is the provisioned row for
+// that Hub user. A stub that only shares the user id is not that row.
+func ownerRowProvisioned(p ownerPrincipal) bool {
+	return strings.TrimSpace(p.HubUserID) != "" &&
+		strings.TrimSpace(p.TenantID) != "" &&
+		strings.TrimSpace(p.UserID) != "" &&
+		strings.TrimSpace(p.APIKey) != "" &&
+		strings.TrimSpace(p.APISecret) != ""
+}
+
+// ownerLLMReconcileTenants lists the tenants to reconcile: the default one,
+// every tenant this Hub knows about, and every tenant this Hub has loaded a
+// bot record for.
+//
+// The known list matters on a hub with several tenants: a tenant whose
+// owners never talk to the Hub still has bots that run on their own
+// schedule, and their configs have to converge as well.
+func (s *Service) ownerLLMReconcileTenants(ctx context.Context) []string {
 	out := []string{store.DefaultTenantID}
 	seen := map[string]bool{store.DefaultTenantID: true}
-	s.ownerLLMTenantMu.Lock()
-	defer s.ownerLLMTenantMu.Unlock()
-	for tenantID := range s.ownerLLMTenants {
-		if seen[tenantID] {
-			continue
+	add := func(tenantID string) {
+		tenantID = store.NormalizeTenantID(tenantID)
+		if tenantID == "" || seen[tenantID] {
+			return
 		}
 		seen[tenantID] = true
 		out = append(out, tenantID)
+	}
+	if s.Tenants != nil {
+		if list, err := s.Tenants(ctx); err == nil {
+			for _, tenantID := range list {
+				add(tenantID)
+			}
+		}
+	}
+	s.ownerLLMTenantMu.Lock()
+	defer s.ownerLLMTenantMu.Unlock()
+	for tenantID := range s.ownerLLMTenants {
+		add(tenantID)
 	}
 	return out
 }

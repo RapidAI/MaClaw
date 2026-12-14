@@ -417,9 +417,10 @@ func principalLLMStamp(override *ownerLLMOverride) string {
 // The stamp decides whether a MaClawSrv needs the owner's model config
 // again. A change in the derivation has to move the stamp: a srv that keeps
 // the config it has would keep running the official service for an owner who
-// chose their own model, or would keep an official provider row that the
-// failover onto the official service needs.
-const ownerLLMConfigVersion = "config-v3"
+// chose their own model, would keep an official provider row that the
+// failover onto the official service needs, or would keep a profile pin
+// that names a provider this derivation no longer writes.
+const ownerLLMConfigVersion = "config-v4"
 
 // ownerLLMStamp names the whole config written for one owner: the tenant
 // provider list plus that owner's role choice. Either half moving makes a

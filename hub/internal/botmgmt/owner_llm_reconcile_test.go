@@ -190,3 +190,87 @@ func TestOwnerLLMReconcileLeavesAnOwnerWithoutAConfigAlone(t *testing.T) {
 		t.Fatalf("a viewer token was minted: %d", issuer.callsN())
 	}
 }
+
+// The reconcile reaches a tenant this Hub knows about even when that tenant
+// has served no traffic since the boot: its owners may run bots that never
+// pass through the Hub.
+func TestOwnerLLMReconcileReachesAKnownTenant(t *testing.T) {
+	const endpoint = "https://hub.example/api/llm/v1"
+	var (
+		mu      sync.Mutex
+		configs []map[string]any
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/admin/tenants/maclaw-tenant/users/user_alice/config":
+			_, _ = w.Write([]byte(`{"app_config":{}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/admin/tenants/maclaw-tenant/users/user_alice/config":
+			raw, _ := io.ReadAll(r.Body)
+			var body struct {
+				AppConfig map[string]any `json:"app_config"`
+			}
+			if err := json.Unmarshal(raw, &body); err != nil {
+				t.Errorf("config body: %v", err)
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			configs = append(configs, body.AppConfig)
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Date(2026, 10, 9, 3, 0, 0, 0, time.UTC)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice",
+			APIKey: "key-alice", APISecret: "sec-alice",
+			LLMViewerToken: "viewer-token-1", LLMViewerIssuedAt: now.Add(-24 * time.Hour).Format(time.RFC3339),
+			LLMEndpoint: endpoint, LLMConfigStamp: "stale-stamp",
+		}},
+		OwnerBotLLMs: map[string]*ownerBotLLM{
+			"alice": {
+				Mode: corelib.MaclawGoLLMModeCustom,
+				Foreground: &ownerLLMOverride{
+					Name: "own-vendor", URL: "https://own.example/v1", Key: "own-key",
+					Model: "own-model", Protocol: "openai",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-b"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+	svc.Now = func() time.Time { return now }
+	svc.OwnerLLM = &countingOwnerLLM{url: endpoint}
+	svc.Tenants = func(context.Context) ([]string, error) { return []string{"tenant-b"}, nil }
+
+	svc.reconcileOwnerLLMOnce(context.Background())
+
+	mu.Lock()
+	written := len(configs)
+	var cfg map[string]any
+	if written > 0 {
+		cfg = configs[0]
+	}
+	mu.Unlock()
+	if written != 1 {
+		t.Fatalf("config writes = %d, want 1", written)
+	}
+	if got := cfg["maclaw_llm_current_provider"]; got != "own-vendor" {
+		t.Fatalf("flat route provider = %v", got)
+	}
+}
