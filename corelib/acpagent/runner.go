@@ -29,6 +29,18 @@ type RunnerConfig struct {
 	// writable; paths outside the workspace are still refused by the
 	// workspace-scoped filesystem.
 	AutoApprove bool
+
+	// AuthMethod is the ACP authenticate method id used when the agent needs
+	// a credential before it can create a session (for example
+	// "gemini-api-key"). Empty means no authentication is attempted.
+	AuthMethod string
+	// AuthToken is the credential for AuthMethod. It is sent under
+	// AuthParamName.
+	AuthToken string
+	// AuthParams replaces the authenticate request params. The method id is
+	// added as "methodId" when the map does not carry one, and the credential
+	// is added as "apiKey" when the map does not carry it either.
+	AuthParams map[string]any
 }
 
 // RunResult is the outcome of one delegated ACP turn.
@@ -71,17 +83,33 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 		initParams.AuthToken = token
 	}
 	initCtx, initCancel := context.WithTimeout(ctx, 30*time.Second)
-	_, err = client.Initialize(initCtx, initParams)
+	initRes, err := client.Initialize(initCtx, initParams)
 	initCancel()
 	if err != nil {
 		return RunResult{}, fmt.Errorf("acpagent: initialize: %w", err)
 	}
 
+	// The agent lists the credential methods it accepts in the initialize
+	// result. An agent that needs one refuses session/new until the client
+	// authenticates, so the handshake happens before the session is opened.
+	auth := newACPAuth(client, cfg, initRes.AuthMethodIDs())
+	if auth.configured() && len(auth.methods()) > 0 {
+		auth.authenticate(ctx)
+	}
+
 	cwd := strings.TrimSpace(cfg.Cwd)
-	sessionCtx, sessionCancel := context.WithTimeout(ctx, 30*time.Second)
-	sessionID, err := client.SessionNew(sessionCtx, cwd, nil)
-	sessionCancel()
+	sessionID, err := openSession(ctx, client, cwd)
+	if err != nil && auth.required(err) {
+		// The agent refused the session because it is not authenticated.
+		// Authenticate and try once more.
+		if auth.authenticate(ctx) {
+			sessionID, err = openSession(ctx, client, cwd)
+		}
+	}
 	if err != nil {
+		if auth.required(err) {
+			return RunResult{}, auth.failure(err)
+		}
 		return RunResult{}, fmt.Errorf("acpagent: session/new: %w", err)
 	}
 
@@ -107,6 +135,13 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 		ToolCalls:  collector.toolCalls(),
 		StopReason: stop,
 	}, nil
+}
+
+// openSession creates one ACP session with a bounded deadline.
+func openSession(ctx context.Context, client *Client, cwd string) (string, error) {
+	sessionCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	return client.SessionNew(sessionCtx, cwd, nil)
 }
 
 // connectRunner opens the transport and returns the client plus its cleanup.

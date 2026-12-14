@@ -31,6 +31,9 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
     const acpHost = (cfgVal(config, 'acp_agent_host', '127.0.0.1') as string) || '127.0.0.1';
     const acpPort = Number(cfgVal(config, 'acp_agent_port', 0)) || 0;
     const acpToken = (cfgVal(config, 'acp_agent_token', '') as string) || '';
+    const acpEnv = (cfgVal(config, 'acp_agent_env', '') as string) || '';
+    const acpAuthMethod = (cfgVal(config, 'acp_agent_auth_method', '') as string) || '';
+    const acpAuthToken = (cfgVal(config, 'acp_agent_auth_token', '') as string) || '';
     const acpAutoApprove = cfgVal<boolean>(config, 'acp_agent_auto_approve', true);
 
     const refresh = () => {
@@ -128,6 +131,20 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
                         <div className="prog-tools__field">
                             <label className="prog-tools__field-label" htmlFor="acp-args">{t(lang, 'Extra arguments', '附加参数')}</label>
                             <input id="acp-args" className="form-input" value={acpArgs} onChange={(e) => patch({ acp_agent_args: e.target.value })} />
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-env">{t(lang, 'Agent environment', 'Agent 环境变量')}</label>
+                            <textarea id="acp-env" className="form-input" rows={3} placeholder="GEMINI_API_KEY=..." value={acpEnv} onChange={(e) => patch({ acp_agent_env: e.target.value })} />
+                            <div className="settings-help-text">{t(lang, 'Extra environment variables for the agent process, one KEY=VALUE per line. An agent that signs in from its own environment (GEMINI_API_KEY) needs it here.', '外部 Agent 进程的环境变量，每行一个 KEY=VALUE。需要从自身环境变量登录的 Agent（例如 GEMINI_API_KEY）要在这里填写。')}</div>
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-auth-method">{t(lang, 'Authentication method', '认证方式')}</label>
+                            <input id="acp-auth-method" className="form-input" placeholder="gemini-api-key" value={acpAuthMethod} onChange={(e) => patch({ acp_agent_auth_method: e.target.value })} />
+                            <div className="settings-help-text">{t(lang, 'The method id the agent advertises when MaClaw connects. Leave it empty when the agent needs no credential.', 'MaClaw 连接时 Agent 公布的认证方式 id。Agent 不需要凭据时留空。')}</div>
+                        </div>
+                        <div className="prog-tools__field">
+                            <label className="prog-tools__field-label" htmlFor="acp-auth-token">{t(lang, 'Authentication credential', '认证凭据')}</label>
+                            <input id="acp-auth-token" className="form-input" type="password" value={acpAuthToken} onChange={(e) => patch({ acp_agent_auth_token: e.target.value })} />
                         </div>
                     </>
                 )}

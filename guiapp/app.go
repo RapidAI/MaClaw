@@ -9909,6 +9909,34 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 			}
 			cfg.SetAcpAgentAutoApprove(v)
 			// no restart required
+		case "acp_agent_env":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentEnv = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_auth_method":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentAuthMethod = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_auth_token":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentAuthToken = strings.TrimSpace(v)
+			// no restart required
+		case "acp_agent_auth_params":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.AcpAgentAuthParams = strings.TrimSpace(v)
+			// no restart required
 		case "mcp_host_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

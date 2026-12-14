@@ -327,10 +327,12 @@ type bubaoMobileFingerprintTask struct {
 	Location string `json:"location"`
 }
 
-// bubaoMobilePublish 记住已经推过的指纹。
+// bubaoMobilePublish 记住已经推过的指纹和对应的观察名单版本。
 var bubaoMobilePublish = struct {
 	sync.Mutex
-	fingerprint string
+	fingerprint       string
+	lastGen           uint64
+	nextSettledExpiry time.Time
 }{}
 
 // bubaoSendMobileStatusFn 是推送的接缝。测试把它换成记录调用的替身，
@@ -364,6 +366,18 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 	if client == nil {
 		return
 	}
+	now := time.Now()
+	gen, hasActive, nextExpiry := bubaoWatchSummaryMeta(now)
+	if !force && !hasActive {
+		bubaoMobilePublish.Lock()
+		canSkip := bubaoMobilePublish.fingerprint != "" &&
+			bubaoMobilePublish.lastGen == gen &&
+			(bubaoMobilePublish.nextSettledExpiry.IsZero() || now.Before(bubaoMobilePublish.nextSettledExpiry))
+		bubaoMobilePublish.Unlock()
+		if canSkip {
+			return
+		}
+	}
 	snapshot := a.bubaoMobileStatusSnapshot()
 	fingerprint := bubaoMobileStatusFingerprint(snapshot)
 
@@ -374,6 +388,8 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 	defer bubaoMobilePublish.Unlock()
 	if !force && bubaoMobilePublish.fingerprint == fingerprint {
 		// 指纹一样就不重复推：watcher 每 10 秒走一轮，不该每轮都吵 Hub 一次。
+		bubaoMobilePublish.lastGen = gen
+		bubaoMobilePublish.nextSettledExpiry = nextExpiry
 		return
 	}
 	payload := map[string]any{
@@ -399,6 +415,8 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 		return
 	}
 	bubaoMobilePublish.fingerprint = fingerprint
+	bubaoMobilePublish.lastGen = gen
+	bubaoMobilePublish.nextSettledExpiry = nextExpiry
 }
 
 // bubaoHubClient 取桌面端连着 Hub 的那个客户端。

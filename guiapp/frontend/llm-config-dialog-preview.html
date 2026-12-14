@@ -35,10 +35,10 @@
 </div>
 
 <div class="llm-config-dialog-overlay">
-  <div class="llm-config-dialog" role="dialog" aria-modal="true" aria-label="MaClaw 大模型配置">
+  <div class="llm-config-dialog" role="dialog" aria-modal="true" aria-label="模型服务商管理">
     <div class="llm-config-dialog__header">
       <div class="llm-config-dialog__heading">
-        <span class="llm-config-dialog__title">MaClaw 大模型配置</span>
+        <span class="llm-config-dialog__title">模型服务商管理</span>
         <span class="llm-config-dialog__subtitle">选择服务商，检测连通性并维护连接凭据。</span>
       </div>
       <button class="llm-config-dialog__close" aria-label="关闭">
@@ -66,6 +66,7 @@
           <button class="llm-config-tokenbank-badge" style="border:1px solid color-mix(in srgb, var(--theme-primary) 32%, var(--theme-border)); border-radius:999px; background:var(--theme-surface); color:var(--theme-primary-strong); font-size:0.75rem; font-weight:600; cursor:pointer;">存入令牌银行</button>
         </div>
 
+        <div class="llm-config-form-columns">
         <div class="llm-config-form-section">
           <div class="llm-config-form-section__title">连接配置</div>
           <div style="margin-bottom:12px;">
@@ -95,45 +96,51 @@
             <label class="field-label">服务商名称</label>
             <input class="field-input" value="我的中转站">
           </div>
-          <div style="margin-bottom:12px;">
+          <div>
             <label class="field-label">API 地址 (URL)</label>
             <input class="field-input" value="https://api.example.com/v1">
           </div>
         </div>
 
         <div class="llm-config-form-section">
-          <div class="llm-config-form-section__title">模型与认证</div>
+          <div class="llm-config-form-section__title">认证与模型</div>
           <div style="margin-bottom:12px;">
+            <label class="field-label">认证方式 — API Key <span style="color:var(--theme-danger);">*</span></label>
+            <input class="field-input" type="password" value="sk-xxxxxxxxxxxxxxxx">
+          </div>
+          <div>
             <label class="field-label">模型名称 <span style="font-size:0.68rem;color:var(--theme-text-muted);margin-left:6px;">（可点击“获取”浏览）</span></label>
             <div style="display:flex;">
               <input class="field-input" role="combobox" value="deepseek-chat" style="border-radius:10px 0 0 10px; flex:1;">
               <button class="llm-config-option-btn" style="min-height:36px; border-start-start-radius:0; border-end-start-radius:0;" id="preview-fetch-btn">获取</button>
             </div>
           </div>
-          <div>
-            <label class="field-label">API Key <span style="color:var(--theme-danger);">*</span></label>
-            <input class="field-input" type="password" value="sk-xxxxxxxxxxxxxxxx">
-          </div>
+        </div>
         </div>
 
-        <div class="llm-config-form-section">
-          <div class="llm-config-form-section__title">高级参数</div>
-          <div style="margin-bottom:12px;">
-            <label class="field-label">上下文长度 (tokens)</label>
-            <input class="field-input" type="number" value="128000" placeholder="128000">
-            <p class="field-hint">模型支持的最大上下文长度。GLM 可支持 180000，留空默认 128000。</p>
-          </div>
-          <div style="margin-bottom:12px;">
-            <label class="field-label">最大输出长度 (tokens)</label>
-            <input class="field-input" type="number" value="65536" placeholder="65536">
-            <p class="field-hint">单次回复最大 token 数。默认 65536。</p>
-          </div>
-          <div style="margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
-            <div style="flex:1;">
-              <label class="field-label" style="margin-bottom:2px;">视觉支持</label>
-              <p style="font-size:0.68rem; color:var(--theme-text-muted); margin:0; line-height:1.4;">不支持视觉（图片会保存为文件，不发送给模型）</p>
+        <div class="llm-config-form-section llm-config-form-section--advanced">
+          <button class="llm-config-form-section__toggle" aria-expanded="false" type="button">
+            <span class="llm-config-form-section__title">高级参数</span>
+            <svg class="llm-config-form-section__toggle__chevron" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M4.5 2.5l4 3.5-4 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="llm-config-form-section__advanced-body" hidden>
+            <div style="margin-bottom:12px;">
+              <label class="field-label">上下文长度 (tokens)</label>
+              <input class="field-input" type="number" value="128000" placeholder="128000">
+              <p class="field-hint">模型支持的最大上下文长度。GLM 可支持 180000，留空默认 128000。</p>
             </div>
-            <input type="checkbox" style="width:18px; height:18px; accent-color:var(--theme-primary); cursor:pointer; flex-shrink:0;">
+            <div style="margin-bottom:12px;">
+              <label class="field-label">最大输出长度 (tokens)</label>
+              <input class="field-input" type="number" value="65536" placeholder="65536">
+              <p class="field-hint">单次回复最大 token 数。默认 65536。</p>
+            </div>
+            <div style="margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px;">
+              <div style="flex:1;">
+                <label class="field-label" style="margin-bottom:2px;">视觉支持</label>
+                <p style="font-size:0.68rem; color:var(--theme-text-muted); margin:0; line-height:1.4;">不支持视觉（图片会保存为文件，不发送给模型）</p>
+              </div>
+              <input type="checkbox" style="width:18px; height:18px; accent-color:var(--theme-primary); cursor:pointer; flex-shrink:0;">
+            </div>
           </div>
         </div>
       </div>
@@ -150,5 +157,13 @@
     </div>
   </div>
 </div>
+<script>
+    // 高级参数折叠条与真实组件一致：点击切换展开/收起。
+    document.querySelector('.llm-config-form-section__toggle').addEventListener('click', function () {
+        const open = this.getAttribute('aria-expanded') === 'true';
+        this.setAttribute('aria-expanded', String(!open));
+        document.querySelector('.llm-config-form-section__advanced-body').hidden = open;
+    });
+</script>
 </body>
 </html>

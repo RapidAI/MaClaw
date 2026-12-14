@@ -311,14 +311,17 @@ func DoResponsesAPIRequestStreamWithOptions(
 			var delta struct {
 				Delta       string `json:"delta"`
 				ItemID      string `json:"item_id"`
-				OutputIndex int    `json:"output_index"`
+				OutputIndex *int   `json:"output_index"`
 			}
-			rawDelta := map[string]json.RawMessage{}
-			if json.Unmarshal([]byte(payload), &delta) != nil || json.Unmarshal([]byte(payload), &rawDelta) != nil || delta.Delta == "" {
+			if json.Unmarshal([]byte(payload), &delta) != nil || delta.Delta == "" {
 				continue
 			}
-			_, indexPresent := rawDelta["output_index"]
-			item := responsesStreamItemForEvent(items, delta.OutputIndex, indexPresent, delta.ItemID)
+			outIdx := 0
+			indexPresent := delta.OutputIndex != nil
+			if indexPresent {
+				outIdx = *delta.OutputIndex
+			}
+			item := responsesStreamItemForEvent(items, outIdx, indexPresent, delta.ItemID)
 			item.itemType = firstResponsesStreamText(item.itemType, "function_call")
 			item.itemID = firstResponsesStreamText(item.itemID, delta.ItemID)
 			item.args.WriteString(delta.Delta)
@@ -330,12 +333,15 @@ func DoResponsesAPIRequestStreamWithOptions(
 			var done struct {
 				Arguments   string `json:"arguments"`
 				ItemID      string `json:"item_id"`
-				OutputIndex int    `json:"output_index"`
+				OutputIndex *int   `json:"output_index"`
 			}
-			rawDone := map[string]json.RawMessage{}
-			if json.Unmarshal([]byte(payload), &done) == nil && json.Unmarshal([]byte(payload), &rawDone) == nil && done.Arguments != "" {
-				_, indexPresent := rawDone["output_index"]
-				item := responsesStreamItemForEvent(items, done.OutputIndex, indexPresent, done.ItemID)
+			if json.Unmarshal([]byte(payload), &done) == nil && done.Arguments != "" {
+				outIdx := 0
+				indexPresent := done.OutputIndex != nil
+				if indexPresent {
+					outIdx = *done.OutputIndex
+				}
+				item := responsesStreamItemForEvent(items, outIdx, indexPresent, done.ItemID)
 				item.itemType = firstResponsesStreamText(item.itemType, "function_call")
 				item.itemID = firstResponsesStreamText(item.itemID, done.ItemID)
 				if len(done.Arguments) > MaxToolArgumentsBytes {
@@ -346,20 +352,23 @@ func DoResponsesAPIRequestStreamWithOptions(
 
 		case "response.output_item.done":
 			var done struct {
-				OutputIndex int                    `json:"output_index"`
+				OutputIndex *int                   `json:"output_index"`
 				ItemID      string                 `json:"item_id"`
 				Item        responsesAPIOutputItem `json:"item"`
 			}
-			rawItemDone := map[string]json.RawMessage{}
-			if json.Unmarshal([]byte(payload), &done) == nil && json.Unmarshal([]byte(payload), &rawItemDone) == nil {
+			if json.Unmarshal([]byte(payload), &done) == nil {
 				emitReasoningSummary(responsesStreamDisplaySummary(done.Item))
 				if done.Item.Type == "message" {
 					emitTextSummary(responsesStreamMessageText(done.Item))
 				}
 				if done.Item.Type == "function_call" {
-					_, indexPresent := rawItemDone["output_index"]
+					outIdx := 0
+					indexPresent := done.OutputIndex != nil
+					if indexPresent {
+						outIdx = *done.OutputIndex
+					}
 					itemID := firstResponsesStreamText(done.ItemID, done.Item.ID)
-					item := responsesStreamItemForEvent(items, done.OutputIndex, indexPresent, itemID)
+					item := responsesStreamItemForEvent(items, outIdx, indexPresent, itemID)
 					item.itemType = firstResponsesStreamText(item.itemType, done.Item.Type)
 					item.itemID = firstResponsesStreamText(item.itemID, itemID)
 					item.callID = firstResponsesStreamText(item.callID, done.Item.CallID)

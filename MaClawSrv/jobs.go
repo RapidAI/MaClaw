@@ -42,7 +42,11 @@ type asyncJobView = agentruntime.Job
 
 type asyncJobRecord struct {
 	asyncJobView
-	cancel context.CancelFunc
+	cancel                context.CancelFunc
+	cachedRedactedValid   bool
+	cachedRedactedVersion uint64
+	cachedRedactedSrc     json.RawMessage
+	cachedRedacted        json.RawMessage
 }
 
 type asyncJobSnapshot struct {
@@ -687,7 +691,7 @@ func (m *asyncJobManager) completeJob(ctx context.Context, jobID string, result 
 func (m *asyncJobManager) getUserJob(jobID string, p agentservice.Principal) (*asyncJobRecord, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.refreshFromRepositoryLocked()
+	m.refreshSingleJobFromRepositoryLocked(jobID)
 	m.pruneLocked(time.Now().UTC())
 	job, ok := m.jobs[jobID]
 	if !ok || job.TenantID != p.TenantID || job.UserID != p.UserID {
@@ -742,7 +746,7 @@ func (m *asyncJobManager) reconcileUserJob(ctx context.Context, jobID string, p 
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.refreshFromRepositoryLocked()
+	m.refreshSingleJobFromRepositoryLocked(job.ID)
 	current := m.jobs[job.ID]
 	if current == nil || current.TenantID != p.TenantID || current.UserID != p.UserID {
 		return nil, false, nil
@@ -791,7 +795,7 @@ func (m *asyncJobManager) listUserJobs(p agentservice.Principal, kind string, st
 func (m *asyncJobManager) cancelUserJob(jobID string, p agentservice.Principal) (*asyncJobRecord, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.refreshFromRepositoryLocked()
+	m.refreshSingleJobFromRepositoryLocked(jobID)
 	m.pruneLocked(time.Now().UTC())
 	job, ok := m.jobs[jobID]
 	if !ok || job.TenantID != p.TenantID || job.UserID != p.UserID {
@@ -818,7 +822,7 @@ func (m *asyncJobManager) cancelUserJob(jobID string, p agentservice.Principal) 
 func (m *asyncJobManager) deleteUserJob(jobID string, p agentservice.Principal) (*asyncJobRecord, bool, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.refreshFromRepositoryLocked()
+	m.refreshSingleJobFromRepositoryLocked(jobID)
 	m.pruneLocked(time.Now().UTC())
 	job, ok := m.jobs[jobID]
 	if !ok || job.TenantID != p.TenantID || job.UserID != p.UserID {
@@ -888,6 +892,24 @@ func (m *asyncJobManager) deleteUserJobs(p agentservice.Principal, kind string, 
 func (m *asyncJobManager) pruneLocked(now time.Time) {
 	m.retryPendingEffectCleanupLocked()
 	if len(m.jobs) == 0 {
+		return
+	}
+	// Fast no-op check: avoid allocating and copying all Job envelopes when
+	// neither count nor retention triggers a prune.
+	nowUTC := now.UTC()
+	if nowUTC.IsZero() {
+		nowUTC = time.Now().UTC()
+	}
+	needsPrune := len(m.jobs) > asyncJobMaxCount
+	if !needsPrune {
+		for _, job := range m.jobs {
+			if agentruntime.JobIsRetentionEligible(job.asyncJobView) && nowUTC.Sub(*job.CompletedAt) > asyncJobRetention {
+				needsPrune = true
+				break
+			}
+		}
+	}
+	if !needsPrune {
 		return
 	}
 	changed := false
@@ -1282,6 +1304,48 @@ func (m *asyncJobManager) mergeRepositoryJobLocked(item agentruntime.Job) *async
 	return record
 }
 
+// refreshSingleJobFromRepositoryLocked refreshes a single Job by primary key
+// instead of scanning and JSON-unmarshaling the entire async_jobs table on
+// every get/cancel/delete/reconcile call.
+func (m *asyncJobManager) refreshSingleJobFromRepositoryLocked(jobID string) {
+	if m.closed {
+		return
+	}
+	if m.store != nil {
+		m.refreshFromRepositoryLocked()
+		return
+	}
+	if m.repository == nil || stringsTrim(jobID) == "" {
+		return
+	}
+	item, err := m.repository.Get(context.Background(), jobID)
+	if err != nil {
+		if errors.Is(err, agentruntime.ErrJobRepositoryNotFound) {
+			if existing := m.jobs[jobID]; existing != nil && existing.Version > 0 {
+				if existing.cancel != nil {
+					existing.cancel()
+				}
+				delete(m.jobs, jobID)
+			}
+			m.lastPersistErr = nil
+			return
+		}
+		m.lastPersistErr = err
+		return
+	}
+	record := m.mergeRepositoryJobLocked(item)
+	now := time.Now().UTC()
+	if agentruntime.JobIsActive(record.asyncJobView.Status) &&
+		agentruntime.JobLeaseExpired(record.asyncJobView, now) &&
+		!(record.cancel != nil && record.LeaseOwnerID == m.instanceID) {
+		old := cloneAsyncJobEnvelope(record.asyncJobView)
+		m.applyExpiredJobRecoveryLocked(record, now)
+		if err := m.persistJobLocked(record); err != nil && !isJobRepositoryConcurrencyError(err) {
+			record.asyncJobView = old
+		}
+	}
+}
+
 func (m *asyncJobManager) refreshFromRepositoryLocked() {
 	if m.closed {
 		return
@@ -1520,12 +1584,31 @@ func (m *asyncJobManager) snapshot(job *asyncJobRecord) *asyncJobRecord {
 	}
 	copy := *job
 	copy.cancel = nil
+	copy.cachedRedactedValid = false
+	copy.cachedRedactedVersion = 0
+	copy.cachedRedactedSrc = nil
+	copy.cachedRedacted = nil
 	copy.Error = redactAsyncJobText(m.dataRoot, copy.Error)
 	copy.LastAttemptError = redactAsyncJobText(m.dataRoot, copy.LastAttemptError)
 	copy.Checkpoint = cloneJobCheckpoint(job.Checkpoint)
 	copy.LeaseExpiresAt = cloneAsyncJobTime(job.LeaseExpiresAt)
 	if job.Result != nil {
-		copy.Result = redactAsyncJobRawMessage(m.dataRoot, append(json.RawMessage(nil), job.Result...))
+		cacheHit := job.cachedRedactedValid &&
+			job.cachedRedactedVersion == job.Version &&
+			len(job.Result) == len(job.cachedRedactedSrc) &&
+			(len(job.Result) == 0 || &job.Result[0] == &job.cachedRedactedSrc[0])
+		if !cacheHit {
+			redacted := redactAsyncJobRawMessage(m.dataRoot, append(json.RawMessage(nil), job.Result...))
+			job.cachedRedactedValid = true
+			job.cachedRedactedVersion = job.Version
+			job.cachedRedactedSrc = job.Result
+			job.cachedRedacted = redacted
+		}
+		if job.cachedRedacted != nil {
+			copy.Result = append(json.RawMessage(nil), job.cachedRedacted...)
+		} else {
+			copy.Result = nil
+		}
 	}
 	return &copy
 }

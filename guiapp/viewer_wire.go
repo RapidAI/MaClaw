@@ -711,13 +711,16 @@ func clipPendingPieces(pieces []string, nbytes *int, clipped *bool, limit int) [
 	*clipped = true
 	for len(pieces) > 1 && *nbytes > limit {
 		*nbytes -= len(pieces[0])
+		// Clear the dropped slot so the backing array does not retain old strings
+		// while we reslice in O(1) amortized instead of copying on every token.
+		pieces[0] = ""
 		pieces = pieces[1:]
 	}
 	if len(pieces) == 1 && len(pieces[0]) > limit {
 		pieces[0] = trimRemoteStreamTail(pieces[0], limit)
 		*nbytes = len(pieces[0])
 	}
-	return append([]string(nil), pieces...)
+	return pieces
 }
 
 func (r *remoteWatchRegistry) armFlushLocked(turn *remoteLiveTurn, window time.Duration) {

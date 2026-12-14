@@ -51,6 +51,16 @@ func TokenizerOptionsFromGGUF(meta map[string]gguf.MetaValue) TokenizerOptions {
 	return o
 }
 
+type specialTrieEdge struct {
+	b    byte
+	next int32
+}
+
+type specialTrieNode struct {
+	edges   []specialTrieEdge
+	special int32 // index into Tokenizer.special, or -1 if non-terminal
+}
+
 // Tokenizer implements a minimal SentencePiece BPE tokenizer loaded from GGUF vocab.
 type Tokenizer struct {
 	vocab    []string       // id -> token string
@@ -60,7 +70,9 @@ type Tokenizer struct {
 	// special is llama.cpp's cache_special_tokens, sorted by descending text
 	// length.  Empty when the file declares no token_type array, which is also
 	// what disables the pre-partition.
-	special []specialToken
+	special     []specialToken
+	specialRoot [256]int32        // first-byte -> node index in specialTrie (0 = none)
+	specialTrie []specialTrieNode // index 0 is unused sentinel
 }
 
 // GGUF tokenizer.ggml.token_type values (llama.cpp's llama_token_type).  Only
@@ -123,8 +135,49 @@ func NewTokenizer(tokens []string, scores []float32, tokenTypes []int32, opt Tok
 		sort.SliceStable(t.special, func(a, b int) bool {
 			return len(t.special[a].text) > len(t.special[b].text)
 		})
+		t.buildSpecialTrie()
 	}
 	return t
+}
+
+func (t *Tokenizer) buildSpecialTrie() {
+	if len(t.special) == 0 {
+		return
+	}
+	// Index 0 is the sentinel for "no transition".
+	t.specialTrie = make([]specialTrieNode, 1, len(t.special)+1)
+	t.specialTrie[0].special = -1
+	for idx, st := range t.special {
+		if st.text == "" {
+			continue
+		}
+		b0 := st.text[0]
+		cur := t.specialRoot[b0]
+		if cur == 0 {
+			cur = int32(len(t.specialTrie))
+			t.specialTrie = append(t.specialTrie, specialTrieNode{special: -1})
+			t.specialRoot[b0] = cur
+		}
+		for i := 1; i < len(st.text); i++ {
+			b := st.text[i]
+			next := int32(0)
+			for _, edge := range t.specialTrie[cur].edges {
+				if edge.b == b {
+					next = edge.next
+					break
+				}
+			}
+			if next == 0 {
+				next = int32(len(t.specialTrie))
+				t.specialTrie = append(t.specialTrie, specialTrieNode{special: -1})
+				t.specialTrie[cur].edges = append(t.specialTrie[cur].edges, specialTrieEdge{b: b, next: next})
+			}
+			cur = next
+		}
+		if t.specialTrie[cur].special < 0 {
+			t.specialTrie[cur].special = int32(idx)
+		}
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -229,48 +282,96 @@ type tokenizerFragment struct {
 // around it stays raw and is tokenized normally.
 func (t *Tokenizer) partition(text string) []tokenizerFragment {
 	buf := []tokenizerFragment{{isToken: false, off: 0, length: len(text), id: -1}}
-
-	// A special token whose first byte does not occur anywhere in the input
-	// cannot match, so it can be skipped without changing the result.  llama.cpp
-	// pays a full scan per cache entry -- 6414 of them for this model, 6251 of
-	// those starting with '<' -- so this one pass collapses the common case (no
-	// markup in an embedding) to the ~160 whitespace/tag entries.  It is a pure
-	// short-circuit, not an approximation.
-	var firstByteSeen [256]bool
-	for i := 0; i < len(text); i++ {
-		firstByteSeen[text[i]] = true
+	if len(t.special) == 0 || len(text) == 0 {
+		return buf
 	}
 
-	for _, st := range t.special {
-		if st.text == "" {
-			continue // defensive: an empty needle never advances
+	// Single O(len(text)) trie pass to collect only the special tokens that
+	// actually appear in text.  For models like embeddinggemma-300M (6414
+	// special tokens, 6251 starting with '<'), a plain first-byte filter
+	// falls back to scanning all 6251 '<unused...>' entries whenever input
+	// contains a single '<' (code, HTML, XML, comparisons).  Matching with
+	// the trie rejects non-matching '<' in O(1) while preserving llama.cpp's
+	// exact longest-first partition order below.
+	var matched []int
+	var seenMap map[int]struct{}
+	addMatch := func(idx int) {
+		if len(matched) < 8 {
+			for _, existing := range matched {
+				if existing == idx {
+					return
+				}
+			}
+			matched = append(matched, idx)
+			return
 		}
-		if !firstByteSeen[st.text[0]] {
+		if seenMap == nil {
+			seenMap = make(map[int]struct{}, 16)
+			for _, existing := range matched {
+				seenMap[existing] = struct{}{}
+			}
+		}
+		if _, ok := seenMap[idx]; ok {
+			return
+		}
+		seenMap[idx] = struct{}{}
+		matched = append(matched, idx)
+	}
+
+	trie := t.specialTrie
+	for i := 0; i < len(text); i++ {
+		cur := t.specialRoot[text[i]]
+		if cur == 0 {
 			continue
 		}
+		if sp := trie[cur].special; sp >= 0 {
+			addMatch(int(sp))
+		}
+		for j := i + 1; j < len(text); j++ {
+			b := text[j]
+			next := int32(0)
+			for _, edge := range trie[cur].edges {
+				if edge.b == b {
+					next = edge.next
+					break
+				}
+			}
+			if next == 0 {
+				break
+			}
+			cur = next
+			if sp := trie[cur].special; sp >= 0 {
+				addMatch(int(sp))
+			}
+		}
+	}
+	if len(matched) == 0 {
+		return buf
+	}
+	if len(matched) > 1 {
+		sort.Ints(matched)
+	}
+
+	var next []tokenizerFragment
+	for _, spIdx := range matched {
+		st := t.special[spIdx]
 		tlen := len(st.text)
 
-		next := make([]tokenizerFragment, 0, len(buf)+2)
+		next = next[:0]
 		for _, f := range buf {
-			if f.isToken {
+			if f.isToken || f.length < tlen {
 				next = append(next, f)
 				continue
 			}
 			end := f.off + f.length
 			pos := f.off
-			for {
-				// The leftmost match at or after pos.  A match must lie entirely
-				// inside [off, end): `m+tlen > end` rejects the rest.  Note the
-				// *first* match failing this implies no later one can pass it
-				// either (matches only move right), so breaking is correct.
-				m := strings.Index(text[pos:], st.text)
+			for pos+tlen <= end {
+				// Bound search to [pos, end) so we never scan past the fragment.
+				m := strings.Index(text[pos:end], st.text)
 				if m < 0 {
 					break
 				}
 				m += pos
-				if m+tlen > end {
-					break
-				}
 				if m > pos {
 					next = append(next, tokenizerFragment{off: pos, length: m - pos, id: -1})
 				}
@@ -281,7 +382,7 @@ func (t *Tokenizer) partition(text string) []tokenizerFragment {
 				next = append(next, tokenizerFragment{off: pos, length: end - pos, id: -1})
 			}
 		}
-		buf = next
+		buf, next = next, buf
 	}
 	return buf
 }

@@ -74,7 +74,7 @@ func loadConfirmations(storePath string) (map[string]*pendingConfirmation, error
 }
 
 func saveConfirmations(storePath string, items map[string]*pendingConfirmation) error {
-	_, dbPath := confirmationStorePaths(storePath)
+	jsonPath, dbPath := confirmationStorePaths(storePath)
 	if dbPath == "" {
 		return nil
 	}
@@ -83,8 +83,19 @@ func saveConfirmations(storePath string, items map[string]*pendingConfirmation) 
 		return err
 	}
 	defer db.Close()
-	jsonPath, _ := confirmationStorePaths(storePath)
-	seal := confirmationLegacySeal(db, jsonPath)
+	return saveConfirmationsWithDB(db, jsonPath, items, nil)
+}
+
+func saveConfirmationsWithDB(db *sql.DB, jsonPath string, items map[string]*pendingConfirmation, sealedCache *bool) error {
+	seal := false
+	if sealedCache != nil && *sealedCache {
+		seal = true
+	} else {
+		seal = confirmationLegacySeal(db, jsonPath)
+		if seal && sealedCache != nil {
+			*sealedCache = true
+		}
+	}
 	if err := writeConfirmations(db, items, seal); err != nil {
 		return err
 	}

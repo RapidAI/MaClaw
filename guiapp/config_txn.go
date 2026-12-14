@@ -1,6 +1,7 @@
 package guiapp
 
 import (
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -135,6 +136,24 @@ func (a *App) PeekConfig() *corelib.AppConfig {
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	return a.promoteLegacyConfigCacheLocked()
+}
+
+// peekOrLoadConfig returns the published immutable config snapshot (without
+// reattaching NLSkills) when warm and coherent with disk, falling back to
+// LoadConfig on cold start or external disk change. Callers MUST NOT mutate
+// the returned AppConfig.
+func (a *App) peekOrLoadConfig() (*corelib.AppConfig, error) {
+	if a == nil {
+		return nil, errors.New("app is nil")
+	}
+	if p := a.PeekConfig(); p != nil && a.configCacheMatchesDisk() {
+		return p, nil
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return nil, err
+	}
+	return &cfg, nil
 }
 
 // promoteLegacyConfigCacheLocked promotes a pre-snapshot configCache seed.

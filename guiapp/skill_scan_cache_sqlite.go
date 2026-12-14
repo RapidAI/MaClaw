@@ -5,10 +5,41 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sync"
 	"testing"
 
 	_ "modernc.org/sqlite"
 )
+
+type skillScanCachedEntry struct {
+	mtimeUnixNano int64
+	size          int64
+	rec           skillScanCacheRecord
+}
+
+var (
+	skillScanReadCacheMu sync.RWMutex
+	skillScanReadCache   = map[string]skillScanCachedEntry{}
+)
+
+func skillScanCacheStatKey(dbPath string) (mtimeUnixNano, size int64, ok bool) {
+	info, err := os.Stat(dbPath)
+	if err != nil || info.IsDir() {
+		return 0, 0, false
+	}
+	// Bypass cache if a non-empty WAL exists, since committed pages may live
+	// in -wal without updating the main db file's mtime/size yet.
+	if walInfo, walErr := os.Stat(dbPath + "-wal"); walErr == nil && walInfo.Size() > 0 {
+		return 0, 0, false
+	}
+	return info.ModTime().UnixNano(), info.Size(), true
+}
+
+func invalidateSkillScanReadCache(dbPath string) {
+	skillScanReadCacheMu.Lock()
+	delete(skillScanReadCache, dbPath)
+	skillScanReadCacheMu.Unlock()
+}
 
 func openSkillScanDB(path string) (*sql.DB, error) {
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
@@ -44,22 +75,46 @@ CREATE TABLE IF NOT EXISTS scan_meta (
 }
 
 func readSkillScanCacheDB(dbPath, jsonPath string) (skillScanCacheRecord, error) {
+	// Fast path: if no legacy JSON file is waiting for import and the SQLite
+	// file's (mtime, size) matches our cached read with an empty/absent WAL,
+	// skip opening SQLite, running DDL, and chmodding 3 files.
+	if jsonPath == "" || !fileExists(jsonPath) {
+		if mtime, size, ok := skillScanCacheStatKey(dbPath); ok {
+			skillScanReadCacheMu.RLock()
+			entry, hit := skillScanReadCache[dbPath]
+			skillScanReadCacheMu.RUnlock()
+			if hit && entry.mtimeUnixNano == mtime && entry.size == size {
+				return entry.rec, nil
+			}
+		}
+	}
 	db, err := openSkillScanDB(dbPath)
 	if err != nil {
 		return skillScanCacheRecord{}, err
 	}
-	defer db.Close()
-	defer restrictSkillScanFiles(dbPath)
 	imported, rec, err := importSkillScanJSON(db, jsonPath)
 	if imported {
+		_ = db.Close()
+		restrictSkillScanFiles(dbPath)
+		if mtime, size, ok := skillScanCacheStatKey(dbPath); ok {
+			skillScanReadCacheMu.Lock()
+			skillScanReadCache[dbPath] = skillScanCachedEntry{mtimeUnixNano: mtime, size: size, rec: rec}
+			skillScanReadCacheMu.Unlock()
+		}
 		return rec, nil
 	}
 	stored, readErr := readSkillScanRow(db)
+	_ = db.Close()
 	if err != nil && errors.Is(readErr, os.ErrNotExist) {
 		return skillScanCacheRecord{}, err
 	}
 	if readErr != nil {
 		return skillScanCacheRecord{}, readErr
+	}
+	if mtime, size, ok := skillScanCacheStatKey(dbPath); ok {
+		skillScanReadCacheMu.Lock()
+		skillScanReadCache[dbPath] = skillScanCachedEntry{mtimeUnixNano: mtime, size: size, rec: stored}
+		skillScanReadCacheMu.Unlock()
 	}
 	return stored, nil
 }
@@ -95,13 +150,23 @@ func importSkillScanJSON(db *sql.DB, jsonPath string) (bool, skillScanCacheRecor
 }
 
 func writeSkillScanCacheDB(dbPath string, rec skillScanCacheRecord) error {
+	invalidateSkillScanReadCache(dbPath)
 	db, err := openSkillScanDB(dbPath)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	defer restrictSkillScanFiles(dbPath)
-	return writeSkillScanRow(db, rec)
+	writeErr := writeSkillScanRow(db, rec)
+	_ = db.Close()
+	restrictSkillScanFiles(dbPath)
+	if writeErr != nil {
+		return writeErr
+	}
+	if mtime, size, ok := skillScanCacheStatKey(dbPath); ok {
+		skillScanReadCacheMu.Lock()
+		skillScanReadCache[dbPath] = skillScanCachedEntry{mtimeUnixNano: mtime, size: size, rec: rec}
+		skillScanReadCacheMu.Unlock()
+	}
+	return nil
 }
 
 // restrictSkillScanFiles matches the old JSON cache, which was written as 0600.

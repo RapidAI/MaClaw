@@ -1181,7 +1181,7 @@ func (a *App) localMaclawLLMProviders() []corelib.MaclawLLMProvider {
 	if a == nil {
 		return nil
 	}
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil || len(cfg.MaclawLLMProviders) == 0 {
 		return nil
 	}
@@ -1801,6 +1801,14 @@ func maclawLLMProviderByReadID(providers []corelib.MaclawLLMProvider, providerID
 }
 
 func (a *App) materializeMaclawLLMProvider(p corelib.MaclawLLMProvider) corelib.MaclawLLMConfig {
+	thinkingMode := ""
+	if appCfg, err := a.peekOrLoadConfig(); err == nil && appCfg != nil {
+		thinkingMode = appCfg.MaclawLLMThinkingMode
+	}
+	return a.materializeMaclawLLMProviderWithThinking(p, thinkingMode)
+}
+
+func (a *App) materializeMaclawLLMProviderWithThinking(p corelib.MaclawLLMProvider, thinkingMode string) corelib.MaclawLLMConfig {
 	authKind := normalizeMaclawLLMAuthTypeKind(p.AuthType)
 	wireAPI := p.WireAPI
 	// Only the ChatGPT Codex subscription endpoint defaults to Responses.
@@ -1817,7 +1825,7 @@ func (a *App) materializeMaclawLLMProvider(p corelib.MaclawLLMProvider) corelib.
 		log.Printf("[LLM] materialize provider oauth: wire_api=%s credential_present=%t raw_oauth_present=%t auth=%s",
 			wireAPI, p.Key != "", p.OAuthAccessToken != "", p.AuthType)
 	}
-	cfg := a.withGlobalThinkingMode(corelib.MaclawLLMConfig{
+	cfg := corelib.ApplyGlobalThinkingLevel(corelib.MaclawLLMConfig{
 		URL:             p.URL,
 		Key:             key,
 		Model:           corelib.MigrateZhipuCodingModel(p.Name, p.Model),
@@ -1831,7 +1839,7 @@ func (a *App) materializeMaclawLLMProvider(p corelib.MaclawLLMProvider) corelib.
 		ProviderName:    p.Name,
 		ProviderID:      maclawLLMProviderIDForRead(p),
 		AuthType:        p.AuthType,
-	})
+	}, thinkingMode)
 	return a.attachTraeAccount(a.attachWorkBuddyAccount(cfg, p), p)
 }
 
@@ -2314,7 +2322,7 @@ func (a *App) materializeEffectiveMaclawLLMProfile(profile string, cfg corelib.A
 	if err != nil {
 		return corelib.MaclawLLMConfig{}, corelib.MaclawLLMProvider{}, err
 	}
-	return a.materializeMaclawLLMSelection(profile, provider, model), provider, nil
+	return a.materializeMaclawLLMSelectionWithThinking(profile, provider, model, cfg.MaclawLLMThinkingMode), provider, nil
 }
 
 // materializeMaclawLLMSelection builds a request config from a provider and
@@ -2322,6 +2330,15 @@ func (a *App) materializeEffectiveMaclawLLMProfile(profile string, cfg corelib.A
 // second lookup.
 func (a *App) materializeMaclawLLMSelection(profile string, provider corelib.MaclawLLMProvider, model string) corelib.MaclawLLMConfig {
 	resolved := a.materializeMaclawLLMProvider(provider)
+	resolved.Model = model
+	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
+	resolved.Profile = profile
+	resolved.RouteSource = "base"
+	return applyOpenCodeResponsesWire(resolved)
+}
+
+func (a *App) materializeMaclawLLMSelectionWithThinking(profile string, provider corelib.MaclawLLMProvider, model, thinkingMode string) corelib.MaclawLLMConfig {
+	resolved := a.materializeMaclawLLMProviderWithThinking(provider, thinkingMode)
 	resolved.Model = model
 	resolved.SupportsVision = corelib.ProviderSupportsVisionForModel(provider, model)
 	resolved.Profile = profile
@@ -5278,7 +5295,7 @@ func effectiveThinkingModeSetting(setting string) string {
 // LLM config. Auto leaves ordinary providers alone. Always-on models that
 // reject thinking off are coerced to their cheapest legal effort.
 func (a *App) withGlobalThinkingMode(cfg corelib.MaclawLLMConfig) corelib.MaclawLLMConfig {
-	appCfg, err := a.LoadConfig()
+	appCfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return cfg
 	}
@@ -5298,7 +5315,7 @@ func (a *App) maclawLLMConfigForMutation() (corelib.AppConfig, error) {
 // GetMaclawLLMThinkingMode returns the global thinking level: auto, low,
 // high, max, or none. Unset is auto.
 func (a *App) GetMaclawLLMThinkingMode() string {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return "auto"
 	}
@@ -5316,7 +5333,7 @@ func (a *App) SetMaclawLLMThinkingMode(mode string) error {
 //   - positive value: use that as the limit
 //   - -1 or 0 (not configured): unlimited → return 0
 func (a *App) GetMaclawAgentMaxIterations() int {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil || cfg.MaclawAgentMaxIterations <= 0 {
 		return config.MaxAgentIterationsCap // not configured → default 300
 	}
@@ -5333,7 +5350,7 @@ func (a *App) SetMaclawAgentMaxIterations(n int) error {
 }
 
 func (a *App) GetSubAgentConcurrency() int {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return corelib.DefaultSubAgentConcurrency
 	}
@@ -5921,7 +5938,7 @@ func maclawAnthropicProbe(cfg corelib.MaclawLLMConfig) (bool, error) {
 
 // GetLLMTrajectoryLogging returns the current trajectory logging toggle state.
 func (a *App) GetLLMTrajectoryLogging() bool {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return false
 	}
@@ -5936,7 +5953,7 @@ func (a *App) SetLLMTrajectoryLogging(enabled bool) error {
 
 // GetTrialReflectEnabled returns whether the assistant should use trial-and-reflect mode.
 func (a *App) GetTrialReflectEnabled() bool {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return false
 	}
@@ -6254,7 +6271,7 @@ func (a *App) flushPendingTokenUsage() {
 // If provider is empty, returns stats for the current provider.
 // Pending debounced deltas are merged so UI is not up to 2s stale.
 func (a *App) GetLLMTokenUsage(provider string) *corelib.TokenUsageStat {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return &corelib.TokenUsageStat{}
 	}
@@ -6275,7 +6292,7 @@ func (a *App) GetLLMTokenUsage(provider string) *corelib.TokenUsageStat {
 	// Give that transient snapshot the same pricing metadata as a persisted row;
 	// otherwise the sidebar reports zero cost for up to the first flush interval.
 	if stat.InputPricePerMTokensRMB == 0 && stat.OutputPricePerMTokensRMB == 0 {
-		stat.InputPricePerMTokensRMB, stat.OutputPricePerMTokensRMB, stat.CacheReadPricePerMTokensRMB, stat.CacheWritePricePerMTokensRMB = maclawLLMUsagePricesWithCacheFromConfig(&cfg, provider)
+		stat.InputPricePerMTokensRMB, stat.OutputPricePerMTokensRMB, stat.CacheReadPricePerMTokensRMB, stat.CacheWritePricePerMTokensRMB = maclawLLMUsagePricesWithCacheFromConfig(cfg, provider)
 	} else {
 		if stat.CacheReadPricePerMTokensRMB == 0 {
 			stat.CacheReadPricePerMTokensRMB = stat.InputPricePerMTokensRMB / 10
@@ -6293,7 +6310,7 @@ func (a *App) GetLLMTokenUsage(provider string) *corelib.TokenUsageStat {
 // GetAllLLMTokenUsage returns token usage stats for all providers.
 // Pending debounced deltas are merged so UI is not up to 2s stale.
 func (a *App) GetAllLLMTokenUsage() map[string]*corelib.TokenUsageStat {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return map[string]*corelib.TokenUsageStat{}
 	}
@@ -6323,7 +6340,7 @@ func (a *App) GetAllLLMTokenUsage() map[string]*corelib.TokenUsageStat {
 			out[name] = stat
 		}
 		if stat.InputPricePerMTokensRMB == 0 && stat.OutputPricePerMTokensRMB == 0 {
-			stat.InputPricePerMTokensRMB, stat.OutputPricePerMTokensRMB, stat.CacheReadPricePerMTokensRMB, stat.CacheWritePricePerMTokensRMB = maclawLLMUsagePricesWithCacheFromConfig(&cfg, name)
+			stat.InputPricePerMTokensRMB, stat.OutputPricePerMTokensRMB, stat.CacheReadPricePerMTokensRMB, stat.CacheWritePricePerMTokensRMB = maclawLLMUsagePricesWithCacheFromConfig(cfg, name)
 		} else {
 			if stat.CacheReadPricePerMTokensRMB == 0 {
 				stat.CacheReadPricePerMTokensRMB = stat.InputPricePerMTokensRMB / 10
@@ -6336,7 +6353,7 @@ func (a *App) GetAllLLMTokenUsage() map[string]*corelib.TokenUsageStat {
 	}
 	a.tokenUsageMu.Unlock()
 	for key, stat := range out {
-		backfillLLMUsagePrices(&cfg, key, stat)
+		backfillLLMUsagePrices(cfg, key, stat)
 		recalculateLLMTokenUsageCosts(stat)
 	}
 	applyTokenUsageWindows(out, cfg.LLMTokenUsageByDay, pendingWindows, time.Now())
@@ -6347,7 +6364,7 @@ func (a *App) GetAllLLMTokenUsage() map[string]*corelib.TokenUsageStat {
 // usage rows. The legacy provider-only map is intentionally not merged here:
 // historical data cannot be safely assigned to assistant or coding.
 func (a *App) GetAllLLMProfileTokenUsage() map[string]*corelib.TokenUsageStat {
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return map[string]*corelib.TokenUsageStat{}
 	}
@@ -6377,7 +6394,7 @@ func (a *App) GetAllLLMProfileTokenUsage() map[string]*corelib.TokenUsageStat {
 			out[key] = stat
 		}
 		if stat.InputPricePerMTokensRMB == 0 && stat.OutputPricePerMTokensRMB == 0 {
-			stat.InputPricePerMTokensRMB, stat.OutputPricePerMTokensRMB, stat.CacheReadPricePerMTokensRMB, stat.CacheWritePricePerMTokensRMB = maclawLLMUsagePricesWithCacheFromConfig(&cfg, delta.ProviderDisplayName)
+			stat.InputPricePerMTokensRMB, stat.OutputPricePerMTokensRMB, stat.CacheReadPricePerMTokensRMB, stat.CacheWritePricePerMTokensRMB = maclawLLMUsagePricesWithCacheFromConfig(cfg, delta.ProviderDisplayName)
 		} else {
 			if stat.CacheReadPricePerMTokensRMB == 0 {
 				stat.CacheReadPricePerMTokensRMB = stat.InputPricePerMTokensRMB / 10
@@ -6391,7 +6408,7 @@ func (a *App) GetAllLLMProfileTokenUsage() map[string]*corelib.TokenUsageStat {
 	a.tokenUsageMu.Unlock()
 	for key, stat := range out {
 		// Profile keys are opaque composites; price lookup needs the display name.
-		backfillLLMUsagePrices(&cfg, firstNonEmpty(stat.ProviderDisplayName, key), stat)
+		backfillLLMUsagePrices(cfg, firstNonEmpty(stat.ProviderDisplayName, key), stat)
 		recalculateLLMTokenUsageCosts(stat)
 	}
 	applyTokenUsageWindows(out, cfg.LLMTokenUsageByDay, pendingWindows, time.Now())
@@ -6415,7 +6432,7 @@ func (a *App) GetLLMTokenUsageByDay() []LLMTokenUsageDayPoint {
 	if a == nil {
 		return []LLMTokenUsageDayPoint{}
 	}
-	cfg, err := a.LoadConfig()
+	cfg, err := a.peekOrLoadConfig()
 	if err != nil {
 		return []LLMTokenUsageDayPoint{}
 	}

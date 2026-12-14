@@ -5,8 +5,8 @@
   var defaults = { image: 'maclaw-gui:2', memory: '3g', cpus: '1.5', shm: '1g' };
   var editingId = '';
   // The service being edited, and the real address it answers on. A node
-  // owns the address of a bound service, so the form keeps the last real
-  // one to hand back when the admin takes the service off the node.
+  // owns the address of a bound service, so the edit dialog keeps the last
+  // real one to hand back when the admin takes the service off the node.
   var editingServer = null;
   var nodeFreeBaseURL = '';
   // Probe answers, keyed by service id, so the result stays under the
@@ -405,15 +405,14 @@
     }
     setLabel('desktopNameLabel', t.name);
     setLabel('desktopUrlLabel', t.url);
-    setLabel('desktopNodeLabel', t.bindNode);
     setLabel('desktopTokenLabel', t.token);
-    setLabel('desktopTokenHint', editingId ? t.tokenKeep : t.tokenHint);
+    setLabel('desktopTokenHint', t.tokenHint);
     setLabel('desktopImageLabel', t.image);
     setLabel('desktopMemoryLabel', t.memory);
     setLabel('desktopCpusLabel', t.cpus);
     setLabel('desktopShmLabel', t.shm);
-    setLabel('desktopAdd', editingId ? t.saveEdit : t.add);
-    setLabel('desktopCancel', t.cancel);
+    setLabel('desktopAdd', t.add);
+    applyServiceEditI18n();
     setLabel('desktopAssignTitle', t.assignments);
     setLabel('desktopAssignHint', t.assignHint);
     setLabel('desktopScopeLabel', t.scope);
@@ -454,11 +453,11 @@
       + '<div id="desktopNodeList"></div></section>'
       + '<section class="item bot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('services') : '') + '<div><h3 class="item-title" id="desktopServersTitle"></h3><p class="item-meta" id="desktopHint"></p></div></div>'
+      // The top form only adds a service. Editing one opens the dialog below,
+      // so the page does not scroll away from the row the admin clicked.
       + '<div class="bot-form">'
       + '<div class="bot-field"><label id="desktopNameLabel" for="desktopName"></label><input id="desktopName" maxlength="80" autocomplete="off"></div>'
       + '<div class="bot-field"><label id="desktopUrlLabel" for="desktopUrl"></label><input id="desktopUrl" placeholder="http://docker-host:18081" autocomplete="off" spellcheck="false"></div>'
-      + '<div class="bot-field bot-field-wide" id="desktopNodeField" hidden><label id="desktopNodeLabel" for="desktopNodeSelect"></label><select id="desktopNodeSelect"></select>'
-      + '<p class="bot-field-note" id="desktopNodeHint"></p></div>'
       + '<div class="bot-field bot-field-wide"><label id="desktopTokenLabel" for="desktopToken"></label><input id="desktopToken" type="password" autocomplete="new-password">'
       + '<p class="bot-field-note" id="desktopTokenHint"></p></div>'
       + '</div>'
@@ -468,8 +467,7 @@
       + '<div><label id="desktopCpusLabel" for="desktopCpus"></label><input id="desktopCpus" autocomplete="off"></div>'
       + '<div><label id="desktopShmLabel" for="desktopShm"></label><input id="desktopShm" autocomplete="off"></div>'
       + '</div>'
-      + '<div class="bot-actions"><button type="button" class="btn-primary" id="desktopAdd"></button>'
-      + '<button type="button" class="btn-secondary" id="desktopCancel" hidden></button></div>'
+      + '<div class="bot-actions"><button type="button" class="btn-primary" id="desktopAdd"></button></div>'
       + '<div id="desktopServerList"></div></section>'
       + '<section class="item bot-section">'
       + '<div class="item-head">' + (global.botSecIcon ? global.botSecIcon('assign') : '') + '<div><h3 class="item-title" id="desktopAssignTitle"></h3><p class="item-meta" id="desktopAssignHint"></p></div></div>'
@@ -489,10 +487,8 @@
     byID('desktopCpus').value = defaults.cpus;
     byID('desktopShm').value = defaults.shm;
     byID('desktopAdd').addEventListener('click', saveServer);
-    byID('desktopNodeSelect').addEventListener('change', onNodeSelectChange);
     byID('desktopNodeCode').addEventListener('click', issueNodeCode);
     byID('desktopNodeList').addEventListener('click', onNodeListClick);
-    byID('desktopCancel').addEventListener('click', function () { clearForm(); });
     byID('desktopAssign').addEventListener('click', addAssignment);
     byID('desktopServer').addEventListener('change', relayHint);
     byID('desktopScope').addEventListener('change', function () {
@@ -507,14 +503,15 @@
     applyDesktopI18n();
   }
 
-  // The frame and the node-settings dialog are appended to body, so either
-  // would float over the next tab.
+  // The frame, the node-settings dialog, and the service-edit dialog are
+  // appended to body, so any of them would float over the next tab.
   function closeVncOnTabSwitch() {
     var original = global.openTab;
     if (typeof original !== 'function' || original._desktopVncWrapped) return;
     var wrapped = function () {
       closeVncModal();
       closeNodeSettings();
+      closeServiceEdit();
       return original.apply(global, arguments);
     };
     wrapped._desktopVncWrapped = true;
@@ -710,15 +707,9 @@
     syncDesktopActions();
   }
 
+  // clearForm resets the add form. The edit dialog owns its own fields and
+  // is closed by closeServiceEdit, so editing state never lives here.
   function clearForm() {
-    editingId = '';
-    editingServer = null;
-    var nodeField = byID('desktopNodeField');
-    if (nodeField) nodeField.hidden = true;
-    var nodeSelect = byID('desktopNodeSelect');
-    if (nodeSelect) nodeSelect.value = '';
-    setLabel('desktopNodeHint', '');
-    setUrlReadonly(false);
     var name = byID('desktopName');
     var url = byID('desktopUrl');
     var token = byID('desktopToken');
@@ -729,47 +720,154 @@
     if (byID('desktopMemory')) byID('desktopMemory').value = defaults.memory;
     if (byID('desktopCpus')) byID('desktopCpus').value = defaults.cpus;
     if (byID('desktopShm')) byID('desktopShm').value = defaults.shm;
-    setLabel('desktopAdd', text().add);
     setLabel('desktopTokenHint', text().tokenHint);
-    var cancel = byID('desktopCancel');
-    if (cancel) cancel.hidden = true;
   }
 
-  function beginEdit(id) {
+  // The edit dialog's own bookkeeping: page scroll saved while it is open
+  // (null = not locked), and the element to hand focus back to on close.
+  var serviceEditScrollPrev = null;
+  var serviceEditFocusReturn = null;
+
+  // The edit form lives in a small modal appended to body, mirroring the
+  // node settings dialog above: the service list can re-render underneath
+  // while the dialog stays open.
+  function ensureServiceEditModal() {
+    var overlay = byID('desktopServiceEditOverlay');
+    if (overlay) return overlay;
+    overlay = document.createElement('div');
+    overlay.id = 'desktopServiceEditOverlay';
+    overlay.className = 'session-modal-overlay';
+    overlay.innerHTML = '<div class="session-modal" role="dialog" aria-modal="true" aria-labelledby="desktopServiceEditTitle" style="' + nodeSettingsPanelStyle() + '">'
+      + '<div class="item-title" id="desktopServiceEditTitle" style="margin-bottom:12px"></div>'
+      // The .bot-form/.bot-actions spacing rules live under #tab-bots, which a
+      // body-level dialog never matches, so the field grid and button row carry
+      // their layout inline (the node settings dialog does the same).
+      + '<div style="display:grid;gap:12px">'
+      + '<div class="bot-field"><label id="desktopServiceEditNameLabel" for="desktopServiceEditName"></label><input id="desktopServiceEditName" maxlength="80" autocomplete="off"></div>'
+      + '<div class="bot-field"><label id="desktopServiceEditUrlLabel" for="desktopServiceEditUrl"></label><input id="desktopServiceEditUrl" placeholder="http://docker-host:18081" autocomplete="off" spellcheck="false">'
+      // Both node hints speak about the address: a bound one is locked, an
+      // unbinding one needs a real address again. The hint styling is inline:
+      // .bot-field-note has no rule inside a body-level dialog.
+      + '<p id="desktopServiceEditNodeHint" style="margin:6px 0 0;font-size:13px;line-height:1.5;color:#64748b"></p></div>'
+      + '<div class="bot-field" id="desktopServiceEditNodeField" hidden><label id="desktopServiceEditNodeLabel" for="desktopServiceEditNodeSelect"></label><select id="desktopServiceEditNodeSelect"></select></div>'
+      + '<div class="bot-field"><label id="desktopServiceEditTokenLabel" for="desktopServiceEditToken"></label><input id="desktopServiceEditToken" type="password" autocomplete="new-password">'
+      + '<p id="desktopServiceEditTokenHint" style="margin:6px 0 0;font-size:13px;line-height:1.5;color:#64748b"></p></div>'
+      + '<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px">'
+      + '<div><label id="desktopServiceEditImageLabel" for="desktopServiceEditImage"></label><input id="desktopServiceEditImage" autocomplete="off"></div>'
+      + '<div><label id="desktopServiceEditMemoryLabel" for="desktopServiceEditMemory"></label><input id="desktopServiceEditMemory" autocomplete="off"></div>'
+      + '<div><label id="desktopServiceEditCpusLabel" for="desktopServiceEditCpus"></label><input id="desktopServiceEditCpus" autocomplete="off"></div>'
+      + '<div><label id="desktopServiceEditShmLabel" for="desktopServiceEditShm"></label><input id="desktopServiceEditShm" autocomplete="off"></div>'
+      + '</div>'
+      + '</div>'
+      + '<div class="bot-actions" style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin-top:14px">'
+      + '<button type="button" class="btn-primary" id="desktopServiceEditSave"></button>'
+      + '<button type="button" class="btn-secondary" id="desktopServiceEditCancel"></button></div>'
+      + '</div>';
+    document.body.appendChild(overlay);
+    bindDialogShell(overlay, closeServiceEdit);
+    byID('desktopServiceEditSave').addEventListener('click', saveServiceEdit);
+    byID('desktopServiceEditCancel').addEventListener('click', closeServiceEdit);
+    byID('desktopServiceEditNodeSelect').addEventListener('change', onNodeSelectChange);
+    [byID('desktopServiceEditName'), byID('desktopServiceEditUrl')].forEach(function (input) {
+      if (!input) return;
+      input.addEventListener('keydown', function (event) {
+        // An Enter that confirms a CJK composition must not save the form.
+        if (!event || event.key !== 'Enter' || nodeSettingsImeComposing(event)) return;
+        if (event.preventDefault) event.preventDefault();
+        saveServiceEdit();
+      });
+    });
+    applyServiceEditI18n();
+    return overlay;
+  }
+
+  function applyServiceEditI18n() {
+    var overlay = byID('desktopServiceEditOverlay');
+    if (!overlay) return;
+    var t = text();
+    setLabel('desktopServiceEditTitle', overlay.dataset.title || t.edit);
+    setLabel('desktopServiceEditNameLabel', t.name);
+    setLabel('desktopServiceEditUrlLabel', t.url);
+    setLabel('desktopServiceEditNodeLabel', t.bindNode);
+    setLabel('desktopServiceEditTokenLabel', t.token);
+    setLabel('desktopServiceEditTokenHint', t.tokenKeep);
+    setLabel('desktopServiceEditImageLabel', t.image);
+    setLabel('desktopServiceEditMemoryLabel', t.memory);
+    setLabel('desktopServiceEditCpusLabel', t.cpus);
+    setLabel('desktopServiceEditShmLabel', t.shm);
+    setLabel('desktopServiceEditSave', t.saveEdit);
+    setLabel('desktopServiceEditCancel', t.cancel);
+  }
+
+  function serviceEditKeyHandler(event) {
+    dialogKeyHandler(event, 'desktopServiceEditOverlay', closeServiceEdit);
+  }
+
+  function openServiceEdit(id) {
     var servers = ((host() && host()._view) || {}).servers || [];
     var server = null;
-    servers.forEach(function (item) { if (item.id === id) server = item; });
+    servers.forEach(function (item) { if (item && item.id === id) server = item; });
     if (!server) return;
+    var overlay = ensureServiceEditModal();
+    var name = byID('desktopServiceEditName');
+    if (!name) return;
     editingId = id;
     editingServer = server;
-    var nodeField = byID('desktopNodeField');
+    serviceEditFocusReturn = document.activeElement || null;
+    var nodeField = byID('desktopServiceEditNodeField');
     if (nodeField) nodeField.hidden = false;
-    byID('desktopName').value = server.name || '';
-    byID('desktopUrl').value = server.base_url || '';
-    byID('desktopToken').value = '';
-    byID('desktopImage').value = server.image || defaults.image;
-    byID('desktopMemory').value = server.memory || defaults.memory;
-    byID('desktopCpus').value = server.cpus || defaults.cpus;
-    byID('desktopShm').value = server.shm_size || defaults.shm;
+    name.value = server.name || '';
+    byID('desktopServiceEditUrl').value = server.base_url || '';
+    byID('desktopServiceEditToken').value = '';
+    byID('desktopServiceEditImage').value = server.image || defaults.image;
+    byID('desktopServiceEditMemory').value = server.memory || defaults.memory;
+    byID('desktopServiceEditCpus').value = server.cpus || defaults.cpus;
+    byID('desktopServiceEditShm').value = server.shm_size || defaults.shm;
     fillNodeSelect(String(server.node_id || ''));
     // The real address of this service, kept aside so unbinding it can
     // hand the address back instead of a virtual host.
     nodeFreeBaseURL = (!server.node_id || !isVirtualHost(server.base_url)) ? String(server.base_url || '') : '';
     if (server.node_id) {
-      byID('desktopUrl').value = nodeVirtualBase(server.node_id);
+      byID('desktopServiceEditUrl').value = nodeVirtualBase(server.node_id);
       setUrlReadonly(true);
-      setLabel('desktopNodeHint', text().nodeAddressLocked);
+      setLabel('desktopServiceEditNodeHint', text().nodeAddressLocked);
     } else {
       setUrlReadonly(false);
-      setLabel('desktopNodeHint', '');
+      setLabel('desktopServiceEditNodeHint', '');
     }
-    setLabel('desktopAdd', text().saveEdit);
-    setLabel('desktopTokenHint', text().tokenKeep);
-    byID('desktopCancel').hidden = false;
-    var name = byID('desktopName');
-    if (name) {
+    var t = text();
+    overlay.dataset.title = t.edit + ' \u00b7 ' + String(server.name || server.id || '');
+    applyServiceEditI18n();
+    overlay.classList.add('show');
+    if (document.body && document.body.style && serviceEditScrollPrev === null) {
+      serviceEditScrollPrev = document.body.style.overflow || '';
+      document.body.style.overflow = 'hidden';
+    }
+    if (name.focus) {
       name.focus();
-      if (name.scrollIntoView) name.scrollIntoView({ block: 'center' });
+      if (name.select && name.value) name.select();
+    }
+    document.removeEventListener('keydown', serviceEditKeyHandler);
+    document.addEventListener('keydown', serviceEditKeyHandler);
+  }
+
+  function closeServiceEdit() {
+    editingId = '';
+    editingServer = null;
+    document.removeEventListener('keydown', serviceEditKeyHandler);
+    if (serviceEditScrollPrev !== null) {
+      if (document.body && document.body.style) document.body.style.overflow = serviceEditScrollPrev;
+      serviceEditScrollPrev = null;
+    }
+    var overlay = byID('desktopServiceEditOverlay');
+    if (overlay) overlay.classList.remove('show');
+    // Hand focus back to the trigger so keyboard admins keep their place. The
+    // save path re-renders the list afterwards, which may detach the trigger;
+    // a browser then moves focus to body on its own.
+    var returnTo = serviceEditFocusReturn;
+    serviceEditFocusReturn = null;
+    if (returnTo && returnTo.focus && returnTo.isConnected !== false) {
+      try { returnTo.focus(); } catch (err) { /* focus is best effort */ }
     }
   }
 
@@ -957,12 +1055,7 @@
       + '<button type="button" class="btn-secondary" id="desktopNodeEditCancel"></button></div>'
       + '</div>';
     document.body.appendChild(overlay);
-    overlay.addEventListener('click', function (event) { if (event.target === overlay) closeNodeSettings(); });
-    var blockBackdropScroll = function (event) {
-      if (event.target === overlay) event.preventDefault();
-    };
-    overlay.addEventListener('wheel', blockBackdropScroll, { passive: false });
-    overlay.addEventListener('touchmove', blockBackdropScroll, { passive: false });
+    bindDialogShell(overlay, closeNodeSettings);
     byID('desktopNodeEditSave').addEventListener('click', saveNodeSettings);
     var srvBox = byID('desktopNodeEditSrv');
     if (srvBox) srvBox.addEventListener('change', renderNodeSrvRow);
@@ -1005,27 +1098,40 @@
     return !!(event && (event.isComposing || event.keyCode === 229 || event.which === 229));
   }
 
-  function nodeSettingsFocusables() {
-    var overlay = byID('desktopNodeSettingsOverlay');
+  // The body-level dialogs (VNC frame, node settings, service edit) share
+  // their shell behavior: a backdrop click closes, wheel/touch over the
+  // backdrop must not scroll the page behind, Esc closes while the dialog is
+  // on top, and Tab keeps focus cycling inside the panel.
+  function bindDialogShell(overlay, close) {
+    overlay.addEventListener('click', function (event) { if (event.target === overlay) close(); });
+    var blockBackdropScroll = function (event) {
+      if (event.target === overlay) event.preventDefault();
+    };
+    overlay.addEventListener('wheel', blockBackdropScroll, { passive: false });
+    overlay.addEventListener('touchmove', blockBackdropScroll, { passive: false });
+  }
+
+  function dialogFocusables(overlay) {
     if (!overlay || !overlay.querySelectorAll) return [];
     return Array.prototype.slice.call(overlay.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled])'));
   }
 
-  function nodeSettingsKeyHandler(event) {
+  function dialogKeyHandler(event, overlayID, close) {
     if (!event || event.defaultPrevented || nodeSettingsImeComposing(event)) return;
     if (event.key === 'Escape' || event.key === 'Esc') {
-      // The dialog is on top: keep the key from also reaching the VNC frame.
+      // The dialog is on top: keep the key from also reaching the page
+      // behind it (the VNC frame listens on the same document).
       if (event.stopImmediatePropagation) event.stopImmediatePropagation();
       else if (event.stopPropagation) event.stopPropagation();
       if (event.preventDefault) event.preventDefault();
-      closeNodeSettings();
+      close();
       return;
     }
     if (event.key === 'Tab') {
-      // Keep focus cycling inside the dialog while it is open.
-      var list = nodeSettingsFocusables();
+      var overlay = byID(overlayID);
+      var list = dialogFocusables(overlay);
       if (!list.length) return;
-      var overlay = byID('desktopNodeSettingsOverlay');
+      // Keep focus cycling inside the dialog while it is open.
       var active = document.activeElement;
       var first = list[0];
       var last = list[list.length - 1];
@@ -1038,6 +1144,10 @@
         first.focus();
       }
     }
+  }
+
+  function nodeSettingsKeyHandler(event) {
+    dialogKeyHandler(event, 'desktopNodeSettingsOverlay', closeNodeSettings);
   }
 
   // nodeIsolationState reports the per-user network isolation state of the
@@ -1517,16 +1627,16 @@
   }
 
   function setUrlReadonly(on) {
-    var url = byID('desktopUrl');
+    var url = byID('desktopServiceEditUrl');
     if (!url) return;
     url.readOnly = !!on;
     if (url.setAttribute) url.setAttribute('readonly', on ? 'readonly' : '');
     if (on === false && url.removeAttribute) url.removeAttribute('readonly');
   }
 
-  // selectedNodeID is the node the admin picked, '' for not bound.
+  // selectedNodeID is the node the admin picked in the dialog, '' for not bound.
   function selectedNodeID() {
-    var select = byID('desktopNodeSelect');
+    var select = byID('desktopServiceEditNodeSelect');
     return select ? String(select.value || '') : '';
   }
 
@@ -1534,7 +1644,7 @@
   // a service is bound to stays in the list even when the node list does
   // not carry it, so saving never unbinds it by accident.
   function fillNodeSelect(selected) {
-    var select = byID('desktopNodeSelect');
+    var select = byID('desktopServiceEditNodeSelect');
     if (!select) return;
     var panel = host();
     var nodes = (panel && panel._nodes && panel._nodes.nodes) || [];
@@ -1555,12 +1665,12 @@
     select.value = current;
   }
 
-  // onNodeSelectChange follows the admin's pick: a bound service answers on
-  // the node address and the field is locked, an unbound one names a real
-  // address again.
+  // onNodeSelectChange follows the admin's pick in the dialog: a bound
+  // service answers on the node address and the field is locked, an unbound
+  // one names a real address again.
   function onNodeSelectChange() {
-    var select = byID('desktopNodeSelect');
-    var url = byID('desktopUrl');
+    var select = byID('desktopServiceEditNodeSelect');
+    var url = byID('desktopServiceEditUrl');
     if (!select || !url) return;
     var nodeID = String(select.value || '');
     var t = text();
@@ -1569,15 +1679,15 @@
       if (current && !isVirtualHost(current)) nodeFreeBaseURL = current;
       url.value = nodeVirtualBase(nodeID);
       setUrlReadonly(true);
-      setLabel('desktopNodeHint', t.nodeAddressLocked);
+      setLabel('desktopServiceEditNodeHint', t.nodeAddressLocked);
       return;
     }
     setUrlReadonly(false);
     // A service that was on a node needs a real address again, so the last
     // one it answered on is handed back to the field.
     if (nodeFreeBaseURL) url.value = nodeFreeBaseURL;
-    if (editingServer && editingServer.node_id) setLabel('desktopNodeHint', t.unbindNeedsRealUrl);
-    else setLabel('desktopNodeHint', '');
+    if (editingServer && editingServer.node_id) setLabel('desktopServiceEditNodeHint', t.unbindNeedsRealUrl);
+    else setLabel('desktopServiceEditNodeHint', '');
   }
 
   // nodeIDToSend is the binding the request carries. An empty value takes
@@ -1591,8 +1701,8 @@
   // address of a bound service and the backend rewrites it anyway, so a
   // service that was not on a node yet keeps its own address instead of a
   // virtual host the update would reject.
-  function postedBaseURL(nodeID) {
-    var raw = byID('desktopUrl').value.trim();
+  function postedBaseURL(fields, nodeID) {
+    var raw = fields.url.value.trim();
     if (!nodeID) return raw;
     if (editingServer && !editingServer.node_id) return nodeFreeBaseURL || raw;
     return raw;
@@ -1600,9 +1710,9 @@
 
   // validFormBaseURL checks the address the admin sees. A bound service
   // carries the address of its node, an unbound one a real address.
-  function validFormBaseURL(body) {
+  function validFormBaseURL(fields, body) {
     var nodeID = String(body.node_id || '');
-    var shown = byID('desktopUrl').value.trim();
+    var shown = fields.url.value.trim();
     if (nodeID) return sameStoredUrl(shown, nodeVirtualBase(nodeID));
     if (isVirtualHost(shown)) return false;
     return validServiceUrl(shown);
@@ -1664,7 +1774,7 @@
           + (inUse ? ' disabled title="' + escapeHtml(text().assignedDelete) + '"' : '') + '>' + escapeHtml(text().remove) + '</button></div></div>';
       }).join('') : '<p>' + escapeHtml(text().empty) + '</p>';
       list.querySelectorAll('[data-desktop-edit]').forEach(function (button) {
-        button.addEventListener('click', function () { beginEdit(button.getAttribute('data-desktop-edit')); });
+        button.addEventListener('click', function () { openServiceEdit(button.getAttribute('data-desktop-edit')); });
       });
       list.querySelectorAll('[data-desktop-delete]').forEach(function (button) {
         button.addEventListener('click', function () { removeServer(button.getAttribute('data-desktop-delete')); });
@@ -1743,15 +1853,42 @@
     });
   }
 
-  function formBody() {
+  // The fields the two forms read from: the top form adds a service, the
+  // dialog edits one. The save helpers take the fields so the validation
+  // stays shared.
+  function addFields() {
+    return {
+      name: byID('desktopName'),
+      url: byID('desktopUrl'),
+      token: byID('desktopToken'),
+      image: byID('desktopImage'),
+      memory: byID('desktopMemory'),
+      cpus: byID('desktopCpus'),
+      shm: byID('desktopShm')
+    };
+  }
+
+  function editFields() {
+    return {
+      name: byID('desktopServiceEditName'),
+      url: byID('desktopServiceEditUrl'),
+      token: byID('desktopServiceEditToken'),
+      image: byID('desktopServiceEditImage'),
+      memory: byID('desktopServiceEditMemory'),
+      cpus: byID('desktopServiceEditCpus'),
+      shm: byID('desktopServiceEditShm')
+    };
+  }
+
+  function formBody(fields) {
     var nodeID = nodeIDToSend();
     var body = {
-      name: byID('desktopName').value.trim(),
-      base_url: postedBaseURL(nodeID),
-      image: byID('desktopImage').value.trim(),
-      memory: byID('desktopMemory').value.trim(),
-      cpus: byID('desktopCpus').value.trim(),
-      shm_size: byID('desktopShm').value.trim()
+      name: fields.name.value.trim(),
+      base_url: postedBaseURL(fields, nodeID),
+      image: fields.image.value.trim(),
+      memory: fields.memory.value.trim(),
+      cpus: fields.cpus.value.trim(),
+      shm_size: fields.shm.value.trim()
     };
     // The node binding rides along with the edit: absent leaves it as it is,
     // an empty value takes the service off the node.
@@ -1780,15 +1917,19 @@
     });
   }
 
+  // saveServer adds a service from the top form. Editing one happens in the
+  // dialog (saveServiceEdit), so this is always a fresh POST and always
+  // needs a token.
   function saveServer() {
     var panel = host();
     if (panel && panel._saving) return;
-    var body = formBody();
+    var fields = addFields();
+    var body = formBody(fields);
     if (!body.name || !body.base_url) {
       showToast(text().needFields, 'error');
       return;
     }
-    if (!validFormBaseURL(body)) {
+    if (!validFormBaseURL(fields, body)) {
       showToast(text().badUrl, 'error');
       return;
     }
@@ -1796,24 +1937,16 @@
       showToast(text().badResources, 'error');
       return;
     }
-    var token = byID('desktopToken').value;
-    if (!editingId && !String(token).trim()) {
+    var token = fields.token.value;
+    if (!String(token).trim()) {
       showToast(text().tokenHint, 'error');
       return;
     }
-    var path = '/api/admin/desktop-services';
-    var method = 'POST';
-    if (editingId) {
-      path += '/' + encodeURIComponent(editingId);
-      method = 'PATCH';
-      if (token !== '') body.access_token = token;
-    } else {
-      body.access_token = token;
-    }
+    body.access_token = token;
     if (panel) panel._saving = true;
     var button = byID('desktopAdd');
     if (button) button.disabled = true;
-    return api(path, { method: method, body: JSON.stringify(body) }).then(function () {
+    return api('/api/admin/desktop-services', { method: 'POST', body: JSON.stringify(body) }).then(function () {
       clearForm();
       showToast(text().saved, 'success');
       return load().catch(function (err) { showToast(messageOf(err), 'error'); });
@@ -1823,9 +1956,45 @@
     });
   }
 
+  // saveServiceEdit patches the service the dialog was opened for. The token
+  // only rides along when the admin typed one: blank keeps the saved one.
+  function saveServiceEdit() {
+    var id = editingId;
+    if (!id) return;
+    var panel = host();
+    if (panel && panel._savingEdit) return;
+    var fields = editFields();
+    var body = formBody(fields);
+    if (!body.name || !body.base_url) {
+      showToast(text().needFields, 'error');
+      return;
+    }
+    if (!validFormBaseURL(fields, body)) {
+      showToast(text().badUrl, 'error');
+      return;
+    }
+    if (!validResources(body)) {
+      showToast(text().badResources, 'error');
+      return;
+    }
+    var token = fields.token.value;
+    if (token !== '') body.access_token = token;
+    if (panel) panel._savingEdit = true;
+    var button = byID('desktopServiceEditSave');
+    if (button) button.disabled = true;
+    return api('/api/admin/desktop-services/' + encodeURIComponent(id), { method: 'PATCH', body: JSON.stringify(body) }).then(function () {
+      closeServiceEdit();
+      showToast(text().saved, 'success');
+      return load().catch(function (err) { showToast(messageOf(err), 'error'); });
+    }).catch(function (err) { showToast(messageOf(err), 'error'); }).then(function () {
+      if (panel) panel._savingEdit = false;
+      if (button) button.disabled = false;
+    });
+  }
+
   function removeServer(id) {
     if (!global.confirm(text().confirmDelete)) return;
-    if (editingId === id) clearForm();
+    if (editingId === id) closeServiceEdit();
     return api('/api/admin/desktop-services/' + encodeURIComponent(id), { method: 'DELETE' }).then(load).catch(function (err) { showToast(messageOf(err), 'error'); });
   }
 
@@ -1906,13 +2075,7 @@
       + '<div id="desktopVncNote" style="padding:8px 16px;border-top:1px solid rgba(31,34,48,.08);font-size:12px;color:#64748b"></div>'
       + '</div>';
     document.body.appendChild(overlay);
-    overlay.addEventListener('click', function (event) { if (event.target === overlay) closeVncModal(); });
-    // Keep the page behind the frame still while the desktop is on screen.
-    var blockBackdropScroll = function (event) {
-      if (event.target === overlay) event.preventDefault();
-    };
-    overlay.addEventListener('wheel', blockBackdropScroll, { passive: false });
-    overlay.addEventListener('touchmove', blockBackdropScroll, { passive: false });
+    bindDialogShell(overlay, closeVncModal);
     byID('desktopVncClose').addEventListener('click', closeVncModal);
     return overlay;
   }

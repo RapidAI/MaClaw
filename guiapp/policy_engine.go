@@ -87,26 +87,49 @@ func (e *PolicyEngine) Mode() string {
 // rules in priority order and returning the action of the first matching rule.
 // If no rule matches, the default action is "ask".
 func (e *PolicyEngine) Evaluate(toolName string, args map[string]interface{}, risk security.RiskLevel) security.PolicyAction {
-	e.mu.Lock()
-	if e.reCache == nil {
-		e.reCache = make(map[string]*regexp.Regexp)
-	}
-	// Pre-compile any uncached regex patterns under write lock.
-	for _, rule := range e.rules {
-		if rule.ArgsPattern != "" {
-			if _, ok := e.reCache[rule.ArgsPattern]; !ok {
-				if re, err := regexp.Compile(rule.ArgsPattern); err == nil {
-					e.reCache[rule.ArgsPattern] = re
+	// Fast path: RLock when all rule regex patterns are already cached.
+	// Published reCache maps are never mutated in-place (copy-on-write on miss),
+	// so reading the snapshotted map after RUnlock is race-free.
+	e.mu.RLock()
+	rules := e.rules
+	reCache := e.reCache
+	needCompile := reCache == nil && len(rules) > 0
+	if !needCompile {
+		for _, rule := range rules {
+			if rule.ArgsPattern != "" {
+				if _, ok := reCache[rule.ArgsPattern]; !ok {
+					needCompile = true
+					break
 				}
 			}
 		}
 	}
+	e.mu.RUnlock()
 
-	// Snapshot rules and cache under the same lock to avoid a race
-	// between Unlock and RLock where LoadRules could replace the rules.
-	rules := e.rules
-	reCache := e.reCache
-	e.mu.Unlock()
+	if needCompile {
+		e.mu.Lock()
+		rules = e.rules
+		nextCache := make(map[string]*regexp.Regexp, len(e.reCache)+len(rules))
+		for k, v := range e.reCache {
+			nextCache[k] = v
+		}
+		for _, rule := range rules {
+			if rule.ArgsPattern != "" {
+				if _, ok := nextCache[rule.ArgsPattern]; !ok {
+					if re, err := regexp.Compile(rule.ArgsPattern); err == nil {
+						nextCache[rule.ArgsPattern] = re
+					} else {
+						// Negative-cache invalid patterns so they do not re-trigger
+						// regexp.Compile and write-lock acquisition on every call.
+						nextCache[rule.ArgsPattern] = nil
+					}
+				}
+			}
+		}
+		e.reCache = nextCache
+		reCache = nextCache
+		e.mu.Unlock()
+	}
 
 	argStr := flattenArgs(args)
 
@@ -358,6 +381,9 @@ func (e *PolicyEngine) matchesRuleSnapshot(rule security.PolicyRule, toolName, a
 			if err != nil {
 				return false
 			}
+		} else if re == nil {
+			// Negative-cached invalid pattern.
+			return false
 		}
 		if !re.MatchString(argStr) {
 			return false
