@@ -27,6 +27,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
+	"github.com/RapidAI/CodeClaw/corelib/llmreason"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
 	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
 	"github.com/RapidAI/CodeClaw/corelib/oauth"
@@ -154,6 +155,11 @@ type MaclawLLMProfilePanelState struct {
 	// Decision is the model that decides what a message means.
 	Decision MaclawLLMRoleSummary `json:"decision"`
 	Revision string               `json:"revision"`
+	// LimitReasonCode is the limit the last real model request was refused
+	// for, as a stable code from corelib/llmreason. It is empty when the
+	// model is not limited. The status row reads it so a refused request
+	// shows its cause instead of "大模型不可达".
+	LimitReasonCode string `json:"limit_reason_code,omitempty"`
 }
 
 // MaclawLLMProfileProbeResult is the non-sensitive result of testing a
@@ -2954,6 +2960,7 @@ func (a *App) GetMaclawLLMProfilePanelState() (MaclawLLMProfilePanelState, error
 		return MaclawLLMProfilePanelState{}, err
 	}
 	state := MaclawLLMProfilePanelState{Profiles: *profiles, HubRoleModels: cfg.HubRoleModels, Revision: maclawLLMProfileRevision(cfg)}
+	state.LimitReasonCode = a.maclawLLMLimitReasonCode()
 	for _, provider := range providers {
 		// Assigning an unverified catalog endpoint to an execution profile can
 		// make a working assistant silently switch to a broken service. Keep
@@ -5446,20 +5453,30 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 	probeCfg.Protocol = protocol
 	var err2 error
 	for _, endpoint := range openAIModelsEndpointCandidates(probeBaseURL, protocol) {
-		statusCode, probeErr := maclawLLMProbeStatus(http.MethodGet, endpoint, probeCfg)
+		statusCode, body, probeErr := maclawLLMProbeStatusBody(http.MethodGet, endpoint, probeCfg)
 		if probeErr == nil {
-			if authenticationFailuresAreOffline && (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) {
-				return MaclawLLMStatus{Online: false, Configured: true, Error: fmt.Sprintf("HTTP %d", statusCode)}
+			if authenticationFailuresAreOffline {
+				if status, ok := maclawLLMLimitStatus(statusCode, body); ok {
+					return status
+				}
+				if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+					return MaclawLLMStatus{Online: false, Configured: true, Error: fmt.Sprintf("HTTP %d", statusCode)}
+				}
 			}
 			return MaclawLLMStatus{Online: true, Configured: true}
 		}
 		err2 = probeErr
 	}
 
-	statusCode, err2 := maclawLLMProbeStatus(http.MethodHead, llm.BuildOpenAIChatCompletionsEndpoint(probeBaseURL), probeCfg)
+	statusCode, body, err2 := maclawLLMProbeStatusBody(http.MethodHead, llm.BuildOpenAIChatCompletionsEndpoint(probeBaseURL), probeCfg)
 	if err2 == nil {
-		if authenticationFailuresAreOffline && (statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden) {
-			return MaclawLLMStatus{Online: false, Configured: true, Error: fmt.Sprintf("HTTP %d", statusCode)}
+		if authenticationFailuresAreOffline {
+			if status, ok := maclawLLMLimitStatus(statusCode, body); ok {
+				return status
+			}
+			if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+				return MaclawLLMStatus{Online: false, Configured: true, Error: fmt.Sprintf("HTTP %d", statusCode)}
+			}
 		}
 		return MaclawLLMStatus{Online: true, Configured: true}
 	}
@@ -5579,6 +5596,15 @@ func maclawLLMProfileHealthFromPing(status MaclawLLMStatus) maclawLLMProfileHeal
 	}
 	if status.Online {
 		record.Health = "configured"
+		return record
+	}
+	// A limit is checked before the authentication check: a Hub quota
+	// denial answers 403, and a reader that only looks at the status would
+	// tell the person their key is broken while the real cause is an empty
+	// quota.
+	if reason, ok := llmreason.ClassifyText(status.Error); ok {
+		record.Health = "unverified"
+		record.ReasonCode = reason.Code
 		return record
 	}
 	message := strings.ToLower(status.Error)
@@ -5803,9 +5829,18 @@ func maclawLLMProbe(endpoint string, cfg corelib.MaclawLLMConfig) (bool, error) 
 // maclawLLMProbeStatus retains the response classification needed by profile
 // health without exposing raw responses or headers to callers.
 func maclawLLMProbeStatus(method, endpoint string, cfg corelib.MaclawLLMConfig) (int, error) {
+	statusCode, _, err := maclawLLMProbeStatusBody(method, endpoint, cfg)
+	return statusCode, err
+}
+
+// maclawLLMProbeStatusBody keeps the response body so a refusal can be
+// classified. A gateway that answers 429 has not run out of credit, it has
+// refused the request, and the body says why. The body is read for the
+// classification only: it is never logged, returned or persisted.
+func maclawLLMProbeStatusBody(method, endpoint string, cfg corelib.MaclawLLMConfig) (int, []byte, error) {
 	req, err := http.NewRequest(method, endpoint, nil)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	req.Header.Set("User-Agent", cfg.UserAgent())
 	if cfg.Key != "" {
@@ -5817,17 +5852,28 @@ func maclawLLMProbeStatus(method, endpoint string, cfg corelib.MaclawLLMConfig) 
 
 	resp, err := maclawLLMPingClient.Do(req)
 	if err != nil {
-		return 0, fmt.Errorf("request failed: %w", err)
+		return 0, nil, fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-	_, _ = io.ReadAll(io.LimitReader(resp.Body, 1024)) // drain for conn reuse
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096)) // drain for conn reuse
 
 	// 2xx or 4xx → server is alive (4xx = auth issue but reachable).
 	// 5xx → server error, treat as offline.
 	if resp.StatusCode < 500 {
-		return resp.StatusCode, nil
+		return resp.StatusCode, body, nil
 	}
-	return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
+	return resp.StatusCode, body, fmt.Errorf("HTTP %d", resp.StatusCode)
+}
+
+// maclawLLMLimitStatus turns a refusal into a status the health surface can
+// read. The cause travels in the error text, so one place classifies it and
+// the reason code never has to be guessed from a status code alone.
+func maclawLLMLimitStatus(statusCode int, body []byte) (MaclawLLMStatus, bool) {
+	reason, ok := llm.LimitReasonFromResponse(statusCode, body)
+	if !ok {
+		return MaclawLLMStatus{}, false
+	}
+	return MaclawLLMStatus{Online: false, Configured: true, Error: fmt.Sprintf("HTTP %d: %s", statusCode, reason.Detail)}, true
 }
 
 // maclawAnthropicProbe verifies the configured Anthropic-compatible endpoint.

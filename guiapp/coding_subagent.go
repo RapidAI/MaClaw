@@ -4403,6 +4403,11 @@ func compactCodingSubAgentLogText(text string, maxRunes int) string {
 		return ""
 	}
 	text = redactCodingSubAgentFreeformLogText(text)
+	// The shared credential engine covers the shapes the freeform patterns
+	// do not: a labelled password, a password next to the target host, a
+	// password inside an ssh command. These lines leave the machine with
+	// the diagnostics bundle.
+	text = redactCredentialText(text)
 	if maxRunes <= 0 {
 		return text
 	}

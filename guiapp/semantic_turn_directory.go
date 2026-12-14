@@ -461,38 +461,51 @@ const (
 // A one-shot family stays closed. Send, deliver, and generate_pdf do not
 // open another invocation.
 func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retiredRepeatState {
-	grant, ok := semanticRetiredGrantForName(surface, name)
-	if !ok {
+	facts := semanticRetiredFactsForName(surface, name)
+	if len(facts) == 0 {
 		return retiredRepeatClosed
 	}
-	selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
-	if !found {
-		// The plan cannot answer for this name any more: the family cannot
-		// continue on it, because the next sibling is minted from the plan.
-		// The execution record still can, and the record is what says
-		// whether the command may still be running. No production path
-		// drops a spent selection from a live plan today — a plan revision
-		// only appends the sibling — so this is defense in depth for a plan
-		// replaced under a live grant. The answer still comes from the
-		// record, never from the plan's silence.
-		if semanticRetiredOutcomeUnsettled(surface, name) {
+	// The hold comes first and covers every fact of this name: a retirement
+	// whose outcome nobody can vouch for keeps the name closed, even when a
+	// later retirement of the same name looks settled.
+	for _, fact := range facts {
+		if semanticGrantOutcomeUnsettled(surface, fact.Grant, fact.Scope) {
 			return retiredRepeatUnsettled
 		}
-		return retiredRepeatClosed
 	}
-	if !tool.IterativeRepeatCapability(selection) {
-		return retiredRepeatClosed
-	}
-	if repeatSelectionSpent(surface, grant.SelectionID) {
-		if selectionSpentListsNext(surface, grant.SelectionID) {
-			return retiredRepeatContinue
+	// Everything is settled. The newest fact decides whether the family may
+	// continue; an older fact still decides when the newest one cannot
+	// answer for itself.
+	for i := len(facts) - 1; i >= 0; i-- {
+		fact := facts[i]
+		selection, found := semanticSelectionByID(surface.plan, fact.Grant.SelectionID)
+		if !found {
+			// The plan cannot answer for this name any more: the family
+			// cannot continue on it, because the next sibling is minted
+			// from the plan. The execution record still can, and the
+			// record is what says whether the command may still be
+			// running. A retirement an earlier surface of this turn left
+			// behind is a session family the turn still owns: the grant is
+			// gone, the session is not. The family continues through the
+			// petition gate, so the row must not say "本轮授权已用尽" —
+			// that sentence is what sends the model to a script.
+			if semanticRetiredInheritedSessionFamily(surface, name, fact.Scope) {
+				return retiredRepeatContinue
+			}
+			continue
+		}
+		if !tool.IterativeRepeatCapability(selection) {
+			return retiredRepeatClosed
+		}
+		if repeatSelectionSpent(surface, fact.Grant.SelectionID) {
+			if selectionSpentListsNext(surface, fact.Grant.SelectionID) {
+				return retiredRepeatContinue
+			}
+			return retiredRepeatClosed
 		}
 		return retiredRepeatClosed
 	}
-	if !semanticGrantOutcomeUnsettled(surface, grant) {
-		return retiredRepeatClosed
-	}
-	return retiredRepeatUnsettled
+	return retiredRepeatClosed
 }
 
 // semanticRetiredSessionFamily reports whether a retired name belongs to the
@@ -558,21 +571,25 @@ func semanticRetiredSessionFamily(surface *semanticCallSurface, name string) boo
 // attempt is settled, while unknown, awaiting-receipt and running are not.
 // A family must not step past a command whose outcome nobody can vouch for.
 func semanticRetiredOutcomeUnsettled(surface *semanticCallSurface, name string) bool {
-	grant, ok := semanticRetiredGrantForName(surface, name)
-	if !ok {
-		return false
+	// Every fact of this name holds. A name retired twice in this turn keeps
+	// the hold of the older retirement too: that record may be the one whose
+	// outcome nobody can vouch for.
+	for _, fact := range semanticRetiredFactsForName(surface, name) {
+		if semanticGrantOutcomeUnsettled(surface, fact.Grant, fact.Scope) {
+			return true
+		}
 	}
-	return semanticGrantOutcomeUnsettled(surface, grant)
+	return false
 }
 
 // semanticGrantOutcomeUnsettled is the same question asked of one grant
 // that the caller already resolved, so the retired-grant table is not
 // scanned twice for the same name.
-func semanticGrantOutcomeUnsettled(surface *semanticCallSurface, grant tool.InvocationGrant) bool {
+func semanticGrantOutcomeUnsettled(surface *semanticCallSurface, grant tool.InvocationGrant, scope tool.InvocationScope) bool {
 	if surface == nil || surface.executor == nil {
 		return false
 	}
-	record, err := surface.executor.Execution(surface.scope, grant.SelectionID)
+	record, err := surface.executor.Execution(scope, grant.SelectionID)
 	if err != nil {
 		return false
 	}
@@ -890,6 +907,119 @@ func semanticGrantNameCandidates(key string, grant tool.InvocationGrant) []strin
 		strings.TrimSpace(grant.AdapterName),
 		semanticStableRenderedName(grant.AdapterName),
 	}
+}
+
+// semanticRetiredGrantAndScope returns the retired grant the model names
+// together with the scope its execution record was written under.
+//
+// The scope is part of the answer because the execution record is keyed by
+// scope: a surface succession publishes a new scope (the child's plan id and
+// turn id differ), so an inherited retirement is only readable under the
+// scope it was written under.
+func semanticRetiredGrantAndScope(surface *semanticCallSurface, name string) (tool.InvocationGrant, tool.InvocationScope, bool) {
+	facts := semanticRetiredFactsForName(surface, name)
+	if len(facts) == 0 {
+		return tool.InvocationGrant{}, tool.InvocationScope{}, false
+	}
+	// The newest fact is the current state of the name. The older ones stay
+	// in the table because their holds must not be lost.
+	fact := facts[len(facts)-1]
+	return fact.Grant, fact.Scope, true
+}
+
+// semanticRetiredFactsForName returns the retirement facts of the name the
+// model spells. A name can be retired more than once in a turn, and every
+// retirement keeps its own fact: the older one may still hold an unsettled
+// outcome.
+func semanticRetiredFactsForName(surface *semanticCallSurface, name string) []semanticRetiredFact {
+	if surface == nil {
+		return nil
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	var facts []semanticRetiredFact
+	for _, fact := range surface.retiredFacts {
+		if fact.Key == name {
+			facts = append(facts, fact)
+			continue
+		}
+		for _, candidate := range semanticGrantNameCandidates(fact.Key, fact.Grant) {
+			if candidate == name {
+				facts = append(facts, fact)
+				break
+			}
+		}
+	}
+	if len(facts) > 0 {
+		return facts
+	}
+	// No recorded fact: the retirement came from the retired table alone (a
+	// recovery, or a table written before the facts existed). Its record was
+	// written under this surface's own scope.
+	if grant, ok := semanticRetiredGrantForName(surface, name); ok {
+		return []semanticRetiredFact{{Key: name, Grant: grant, Scope: surface.scope}}
+	}
+	return nil
+}
+
+// semanticRetiredRecordScope returns the scope a retired grant's execution
+// record was written under. A retirement that never left this surface keeps
+// this surface's own scope.
+func semanticRetiredRecordScope(surface *semanticCallSurface, key string) tool.InvocationScope {
+	if surface == nil {
+		return tool.InvocationScope{}
+	}
+	for i := len(surface.retiredFacts) - 1; i >= 0; i-- {
+		if surface.retiredFacts[i].Key == key {
+			return surface.retiredFacts[i].Scope
+		}
+	}
+	return surface.scope
+}
+
+// semanticRetiredRecordScopeForSelection returns the scope a selection's
+// execution record was written under, looked up through the retired table.
+func semanticRetiredRecordScopeForSelection(surface *semanticCallSurface, selectionID string) tool.InvocationScope {
+	if surface == nil {
+		return tool.InvocationScope{}
+	}
+	selectionID = strings.TrimSpace(selectionID)
+	if selectionID == "" {
+		return surface.scope
+	}
+	// The newest fact of that selection wins. The scan is over the ordered
+	// fact list, so the answer does not depend on map iteration order.
+	for i := len(surface.retiredFacts) - 1; i >= 0; i-- {
+		if surface.retiredFacts[i].Grant.SelectionID == selectionID {
+			return surface.retiredFacts[i].Scope
+		}
+	}
+	for key, grant := range surface.retiredGrants {
+		if grant.SelectionID == selectionID {
+			return semanticRetiredRecordScope(surface, key)
+		}
+	}
+	// A selection this surface never retired was written under this
+	// surface's own scope. A zero scope matches no record at all, and a
+	// missing record reads as "settled" — the dangerous direction.
+	return surface.scope
+}
+
+// semanticRetiredInheritedSessionFamily reports a retirement that an earlier
+// surface of this turn left behind. The current plan cannot answer for it,
+// but the turn still owns the session: the grant is gone and the capability
+// is not.
+func semanticRetiredInheritedSessionFamily(surface *semanticCallSurface, name string, scope tool.InvocationScope) bool {
+	if surface == nil {
+		return false
+	}
+	if tool.InvocationScopesCompatible(scope, surface.scope) {
+		// The retirement belongs to this surface: the plan owns the answer.
+		return false
+	}
+	return semanticRetiredSessionFamily(surface, name)
 }
 
 // semanticRetiredGrantForName returns the retired grant the model names.

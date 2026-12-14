@@ -47,10 +47,9 @@ const DismissIcon = () => (
 );
 
 const UpdateReadyIcon = () => (
-    <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false">
-        <path d="M12 18V5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-        <path d="m7.5 9.5 4.5-4.5 4.5 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        <path d="M5 19.5h14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+    <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false">
+        <path d="M12 3.75a.75.75 0 0 1 .75.75v9.69l3.08-3.08a.75.75 0 1 1 1.06 1.06l-4.36 4.36a.75.75 0 0 1-1.06 0l-4.36-4.36a.75.75 0 1 1 1.06-1.06l3.08 3.08V4.5a.75.75 0 0 1 .75-.75Z" fill="currentColor" />
+        <path d="M4.25 13.75a.75.75 0 0 1 .75.75v2.75c0 .69.56 1.25 1.25 1.25h11.5c.69 0 1.25-.56 1.25-1.25V14.5a.75.75 0 0 1 1.5 0v2.75A2.75 2.75 0 0 1 17.75 20H6.25A2.75 2.75 0 0 1 3.5 17.25V14.5a.75.75 0 0 1 .75-.75Z" fill="currentColor" />
     </svg>
 );
 
@@ -68,9 +67,9 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
         ? localizeText(lang, `Online update to ${latestVersion}`, `\u5728\u7ebf\u66f4\u65b0\u5230 ${latestVersionDisplay} \u7248\u672c`, `\u5728\u7dda\u66f4\u65b0\u5230 ${latestVersionDisplay} \u7248\u672c`)
         : localizeText(lang, "Online update", "\u5728\u7ebf\u66f4\u65b0", "\u5728\u7dda\u66f4\u65b0");
     const skipText = localizeText(lang, "Do not remind this time", "\u6b64\u6b21\u4e0d\u63d0\u793a", "\u6b64\u6b21\u4e0d\u63d0\u793a");
-    const readyText = localizeText(lang, "New version ready", "\u65b0\u7248\u672c\u5c31\u7eea", "\u65b0\u7248\u672c\u5c31\u7dd2");
-    const releaseNotesText = localizeText(lang, "Release notes", "\u66f4\u65b0\u65e5\u5fd7", "\u66f4\u65b0\u65e5\u8a8c");
-    const restartUpdateText = localizeText(lang, "Restart to update", "\u91cd\u542f\u5347\u7ea7", "\u91cd\u555f\u5347\u7d1a");
+    const readyText = localizeText(lang, "New version ready", "\u65b0\u7248\u672c\u5df2\u5c31\u7eea", "\u65b0\u7248\u672c\u5df2\u5c31\u7dd2");
+    const releaseNotesText = localizeText(lang, "View details", "\u67e5\u770b\u8be6\u60c5", "\u67e5\u770b\u8a73\u60c5");
+    const restartUpdateText = localizeText(lang, "Install now", "\u5f00\u59cb\u66f4\u65b0", "\u958b\u59cb\u66f4\u65b0");
     const closeText = localizeText(lang, "Close update notice", "\u5173\u95ed\u66f4\u65b0\u63d0\u793a", "\u95dc\u9589\u66f4\u65b0\u63d0\u793a");
 
     useEffect(() => {
@@ -119,7 +118,11 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
             "--app-update-text": t.text,
             "--app-update-muted": t.textMuted,
             "--app-update-accent": themeMode === "dark" ? "#65d6a0" : "#36b98a",
-            "--app-update-accent-strong": themeMode === "dark" ? "#8de8bd" : "#249a72",
+            // The CTA is the card's one solid surface. The card is portalled to
+            // <body>, outside every themed subtree, so the ink pairing for the
+            // success green is supplied per theme mode here (both pairs pass AA).
+            "--app-update-cta-bg": themeMode === "dark" ? "#5c9e6e" : "#11813a",
+            "--app-update-cta-ink": themeMode === "dark" ? "#0a0a0a" : "#ffffff",
             "--wails-draggable": "no-drag",
         } as CSSProperties;
         const card = <div className="app-update-float" data-testid="assistant-update-float" data-ai-theme={themeMode} role="status" aria-live="polite" style={cardStyle}>
@@ -127,12 +130,12 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
                 <span className="app-update-float__icon" aria-hidden="true"><UpdateReadyIcon /></span>
                 <div className="app-update-float__copy">
                     <strong>{readyText}</strong>
-                    {latestVersionDisplay && <span>{latestVersionDisplay}</span>}
+                    {latestVersion && <span>{latestVersion}</span>}
                 </div>
             </div>
             <div className="app-update-float__actions">
-                <button type="button" className="app-update-float__button app-update-float__button--outline" onClick={handleFloatingReleaseNotes}>{releaseNotesText}</button>
-                <button type="button" className="app-update-float__button app-update-float__button--primary" onClick={handleFloatingOpen}>{restartUpdateText}</button>
+                <button type="button" className="app-update-float__button app-update-float__button--ghost" onClick={handleFloatingReleaseNotes}>{releaseNotesText}</button>
+                <button type="button" className="app-update-float__button app-update-float__button--cta" onClick={handleFloatingOpen}>{restartUpdateText}</button>
             </div>
             <button type="button" className="app-update-float__close" aria-label={closeText} title={closeText} onClick={handleFloatingDismiss}><DismissIcon /></button>
         </div>;

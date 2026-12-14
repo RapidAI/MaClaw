@@ -150,7 +150,7 @@ describe("AssistantUpdateNotice", () => {
         expect(container.firstChild).toBeNull();
     });
 
-    it("renders the reference-style floating update card", () => {
+    it("renders the compact floating update card with one solid CTA", () => {
         const onOpen = vi.fn();
         const onOpenReleaseNotes = vi.fn();
         const onDismiss = vi.fn();
@@ -169,10 +169,16 @@ describe("AssistantUpdateNotice", () => {
         );
 
         const card = screen.getByTestId("assistant-update-float");
-        expect(card.textContent).toContain("新版本就绪");
-        expect(card.textContent).toContain("3.4.5");
-        fireEvent.click(screen.getByRole("button", { name: "更新日志" }));
-        fireEvent.click(screen.getByRole("button", { name: "重启升级" }));
+        expect(card.className).toContain("app-update-float");
+        // Header row: icon chip + title, version kept as the user's own spelling.
+        expect(card.textContent).toContain("新版本已就绪");
+        expect(card.textContent).toContain("V3.4.5");
+        // Exactly one solid primary action; release notes stay a quiet ghost.
+        expect(card.querySelector(".app-update-float__button--cta")).toBeTruthy();
+        expect(card.querySelector(".app-update-float__button--ghost")).toBeTruthy();
+        expect(card.querySelectorAll(".app-update-float__button--cta")).toHaveLength(1);
+        fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
+        fireEvent.click(screen.getByRole("button", { name: "开始更新" }));
         fireEvent.click(screen.getByRole("button", { name: "关闭更新提示" }));
 
         expect(onOpenReleaseNotes).toHaveBeenCalledTimes(1);

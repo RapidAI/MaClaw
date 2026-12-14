@@ -249,20 +249,6 @@
   `当前打开的网页正文：` label; `fileCompanionStripNoteExcerptText` cuts that
   label plus the note-excerpt label back out of history and bubbles, so the body
   never accumulates across questions.
-- The companion takes a pre-input queue (`companionInputQueue.ts`): a line typed
-  while a turn is running waits per file and goes out as that file's next turn.
-  Enter while busy queues the line (the composer used to drop it); the 排队
-  button does the same for the mouse. The queue is in memory only — it does not
-  survive a reload of the window, unlike the workbench buffer queue.
-- The drain is path-based, not tab-based: `send()` takes the target file, so a
-  queued line still goes out after the reader switched to another tab, and the
-  draft in the box is left alone (`fromQueue`). The drain waits for BOTH the
-  progress status to clear and the sending lock to release, because the reply
-  event and the host promise can land in either order.
-- 停止 holds the queue (`drainPausedRef`): an explicit stop must not start the
-  next question behind the reader's back. The pause clears when the reader
-  starts a new turn or queues a new line. A refused turn restores the line at
-  the head and pauses the same way, so a refused line cannot spin the drain.
 
 ## Known test quirks
 
@@ -9271,43 +9257,11 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 - **为什么会被改小**：节点上的 desktopd 原本是 12/09 的旧包
   （`/opt/maclaw-node/desktopd`，systemd 单元 `maclaw-desktopd.service`，
   `EnvironmentFile=/etc/maclaw/desktopd.env`，
-  `DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd`）。**这台节点上
-  desktopd 本来就不连 Hub**：`DESKTOPD_HUB_LINK=off` 是节点安装器的硬性
-  要求（`hub/internal/httpapi/botnode.md`：隧道只由 botnode 建立，
-  desktopd 自己不去连 Hub；写错会让 desktopd 自己等注册、桌面建不出来）。
-  节点的 Hub 连接在 botnode 那边（`hub_url=https://hub.maclaw.top`、
-  node_id `091b8779…`、tenant_default）。所以 desktopd 拿不到 Hub 下发的
-  规格，退回本地默认值 3g / 1.5 CPU，reconcile 时把容器
-  `docker update` 压下去（`desktopd/service.go` 里
+  `DESKTOPD_STATE_DIR=/var/lib/maclaw/desktopd`）。Hub 的 link 从 12/09 起
+  就是断的，它拿不到 Hub 下发的规格，退回本地默认值 3g / 1.5 CPU，
+  reconcile 时把容器 `docker update` 压下去（`desktopd/service.go` 里
   `docker update --memory --cpus` 是**唯一**一处 update，而且**不带
-  `--shm-size`**）。
-- **「光写文件没用」的真因是「只在启动时读」，不是「旧包不认」**：panel
-  选择文件就是 `/var/lib/maclaw/desktopd/desktop_resources.json`
-  （`desktopd/panel_resources.go:23`），**desktopd 启动时读一次**
-  （`LoadPanelResources`，`desktopd/panel_resources.go:28`），运行中改它
-  不生效。12/09 那个旧包**是认这个文件的**：备份
-  `desktopd.bak-20261211-195900`（mtime 12/09 16:54）里就带着
-  `desktop_resources.json` 这个字符串，功能本身 2026-11-16（`3a298161d`）
-  就合入了。**别把「写文件没反应」归到旧包头上**，真因是没重启。
-  Hub 那条路在这台机器上是死的（link off），panel 文件是这里唯一能给
-  非默认规格的入口——代码里它是**优先于** Hub 下发规格的
-  （`desktopd/service.go` 的 spec 归一化处），不是不相干的第二个源。
-- **重启 desktopd 会连带重启 botnode**：`maclaw-botnode.service` 里有
-  `PartOf=maclaw-desktopd.service`（实测 `systemctl show maclaw-botnode
-  -p PartOf` 就是它），是设计如此（bot 链路依赖桌面在）。`PartOf` 是
-  **停止**关系：停 desktopd 会带走 botnode，反过来不会。2026-12-14 实测
-  三次都同步重启（15:33:34、15:54:50→15:55:07、16:01:17→16:01:30，
-  停→起 13–17 秒），起来之后隧道自己接回来（`ss -tnp` 看到 botnode
-  ESTAB 到 Hub 的 443）。换二进制时看到 botnode 跟着重启不必惊慌，
-  但它确实断过一下。
-- **节点上的包到现在还是 dev 版，版本协议没落实**：2026-12-14 15:33 换上
-  去的 desktopd 报 `version=dev+7bc733290b06 commit=7bc733290b06…
-  built_at=`（`built_at` 为空），maclawsrv 同时报 `version=dev commit=""`
-  —— **12/11 那个带版本号的包（`version=12898 commit=411adfb11`）是被这次
-  替换覆盖掉的**，等于把一个合规的包换成了 dev 包。全仓库协议要求四个
-  二进制都带 `serviceVersion/serviceCommit/serviceBuiltAt`（取自仓库
-  `build_number`），dev 兜底只该是 `dev+<vcs-sha>`。**换包时把三个
-  `-X` 一起带上**，否则节点上看不出自己跑的是哪一版。
+  `--shm-size`**）。**旧包连 panel 选择文件都不认**，所以光写文件没用。
 - **节点上换二进制不是 `deploy_desktopd.cmd` 那条路**（2026-12-11 实做）：
   `deploy_desktopd.cmd` 装的是 GUI 拉的那套（`/data/soft/maclaw_desktopd`，
   root + plink + 交互输密码）；节点这台是 `/opt/maclaw-node/desktopd`，
@@ -9361,17 +9315,6 @@ checkout 之后有一步 "Stage app icon"，把 `guiapp/build/appicon.png` 拷�
 - **钉子**（shm）：`desktopd/workspace_test.go` 的
   `TestWorkspaceGetsTheDesktopShmSize`（工作容器带上了 `--shm-size`）与
   `TestWorkspaceWithoutAShmSizeSkipsTheFlag`（空值不传这个参数）。
-- **工作容器也按 shm 自愈**（2026-12-12 补）：工作容器的重建判定以前只看
-  镜像、包卷、代理和网络，**不看 shm**，所以规格改了也不会重建。判据用
-  docker 自己的 `{{.HostConfig.ShmSize}}`（字节），**不要用 label**——旧包
-  写过 `maclaw.shm` label 却没传 `--shm-size`，label 写着 2g、容器实际
-  64 MiB，拿 label 判会永远认为「没问题」。读不到值就不重建（只有**已知
-  不同**才重建），免得每次调用都重建一遍工作容器、bot 的在途任务全丢。
-- **钉子**（工作容器自愈）：`desktopd/workspace_test.go` 的
-  `TestWorkspaceIsRebuiltWhenTheShmSizeDiffers`（64 MiB vs 2g → 重建）与
-  `TestWorkspaceKeepsAMatchingShmSize`（已是 2g → 不重建）；
-  `corelib/desktop` 的 `TestShmBytesCountsLikeDocker`（尺寸换算要和
-  docker 一个单位）。
 - **label 不是真相**：label 是创建时写的，之后可能被一次 update 改小
   （工作容器 label 写着 6g/4/2g，实际被压成 3 GiB/1.5 CPU/64 MiB）。
   判内存永远看 cgroup limit + `docker inspect .HostConfig.Memory`。
@@ -9643,32 +9586,79 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
   上一场的请求不再被 ↑ 召回）。
 
-## 节点安装：默认用机器上已经装好的 MaClawSrv (guiapp + hub 手册)
+## 应用更新提示卡（guiapp）
 
-- **默认不是「再装一台」**：用户装的机器常常已经跑着 MaClawSrv。安装弹窗
-  多了一个「这台节点的 MaClawSrv」单选组，默认是「默认：探测到本机已装的
-  MaClawSrv 就用它」（`srv_source=auto`）。后端在部署时真的探测一次
-  （`guiapp/bot_node_srv_source.go` 的 `probeBotNodeSrvConn`）：探到能用的
-  就复用（`existing`），探不到就不装（`none`）——装新的必须用户明说
-  （`install`）。
-- **复用是安全的，因为身份是现成的**：Hub 认节点这台 srv 靠的是
-  `MACLAW_ADMIN_SECRET`。手册第 8 节本来就把 srv env 里的
-  `MACLAW_ADMIN_SECRET` 写进 `BOTNODE_SRV_ADMIN`（`botnode.md`），botnode
-  再把它当 `srv_admin_secret` 上报（`cmd/botnode/main.go:77`、
-  `corelib/edgelink/client.go:116`）。所以复用只要**不重写那份 env**。
-  换一把密钥等于让 Hub 认不出这台节点的服务。
-- **手册要跟着改**：`WITH_SRV` 多了一个取值 `existing`（`botnode.md` 的
-  第 4/7/8/9 节）。`existing` 跳过编译 maclawsrv、跳过第 7 节的写入
-  （只核对两把密钥在不在，缺了就停手，别自己生成）、第 8 节照做、第 9 节
-  只确认单元在。第 4 节和第 8 节的 `case` 都得认这个值，agent 是照着写的。
-- **探测只报「有没有」，不报密钥**：探测结果要显示在界面上，所以脚本只打印
-  布尔值（`has_secret`），密钥一个字节都不回传。
-- **老客户端不受影响**：`srv_source` 为空时按老的 `with_srv` 开关走
-  （`botNodeSrvSourceFor` 的空分支），新字段不会让老界面被静默改行为。
-- **钉子**：`guiapp/bot_node_srv_source_test.go`（auto 复用、没有就不装、
-  显式复用被拒不装、老开关保持原义、提示词带 `WITH_SRV=existing`）与
-  `guiapp/frontend/src/components/pages/__tests__/BotNodeInstall.test.tsx`
-  的「reuses the MaClawSrv already installed on the machine」。
+- 浮动「新版本已就绪」卡是 `AssistantUpdateNotice` 的 floating
+  variant（`guiapp/frontend/src/components/ai/AssistantUpdateNotice.tsx`），
+  portalled 到 `<body>`、固定在物理左下角。2026-12-14 重排为紧凑竖排卡
+  （头部一行：图标章 + 「新版本已就绪」+ 内联版本号；第二行：安静的
+  「查看详情」文字钮 + 唯一的实心「开始更新」CTA）。旧的 510px 单行条
+  里两个按钮都是 ghost（primary 只是 7% 绿底），主次不分。
+- CTA 类名是 `app-update-float__button--cta`，**不要改回 `--primary`**：
+  `100-pet-store-mc.css` 有一条全局
+  `button[class*='primary'] { … !important }` 皮肤规则，卡片 portalled
+  到 `<body>` 后不受容器限定，`--primary` 会被它刷成蓝的 soft-primary
+  （和当年 coding-step 前缀选择器是同一类事故）。改类名前先 grep
+  pet-store 皮肤里的 `button[class*=` 捕获器。
+- 卡的颜色走组件内联 CSS 变量（`--app-update-surface/-border/-text/
+  -muted/-accent/-cta-bg/-cta-ink`）：portalled 卡在任何 themed 子树之外，
+  `--app-update-cta-bg/-ink` 由组件按 themeMode 给（浅色 #11813a+白字、
+  深色 #5c9e6e+近黑字，两对都过 AA）。深色阴影在
+  `.app-update-float[data-ai-theme='dark']` 分支。
+- **不要给这张卡加入场动画**（2026-12-14 试过又拆掉）：scrim 规则用
+  `display:none` 藏卡，恢复显示会重启元素上所有 CSS 动画 —— 用户开着
+  卡片进出任意全屏对话框，卡都会重新滑入一次。用 animationend 卸掉
+  `--enter` 类的方案救不了：jsdom 没有 AnimationEvent（探测过，连原生
+  dispatch 都到不了 React handler），被遮挡的窗口动画时钟会冻结在 0
+  （ZCode IAB 里 `document.timeline.currentTime` 恒 0），两种环境都
+  验证不了「只播一次」。卡的出现本身就是状态变化，不需要编排。
+- 文案（zh：新版本已就绪 / 查看详情 / 开始更新）改动要同步：
+  组件测试 `AssistantUpdateNotice.test.tsx` 的浮动卡用例 +
+  `i18n/mnInline.ts` 里按英文键索引的蒙古语条目（"View details"、
+  "Install now"）。
+- 样式真源是 `styles/partials/30-settings-knowledge.css` 的
+  `.app-update-float` 块（App.css 是 assemble 产物）；改完跑
+  `node scripts/assemble-app-css.mjs`，规则变了就
+  `node scripts/verify-app-css-baseline.mjs --update`。
+  视觉验证用 `update-float-preview.html`（vite dev，?theme=dark 看深色，
+  背景是模拟侧栏底部的 shim）。
+
+## 限流原因要抛到前台（corelib/llmreason）
+
+- **限流不是宕机**。上游 429 / 额度用尽 / 授权未生效，旧文案一律说「服务暂时不可用」
+  或「大模型不可达」，用户看不出该换模型、该充额度还是该等。hub3 的 bot 就是这么停摆的：
+  20 分钟连续 429，看门狗以「很久没有可测的进展」收尾，真实原因从没出现过。
+- **词表住在 `corelib/llmreason`**（叶子包，不依赖仓库内任何包）。原因码：
+  `rate_limited` / `quota_exhausted` / `credits_insufficient` / `credits_required` /
+  `grant_expired` / `grant_queued` / `provider_rate_limited` / `queue_full`。
+  **必须放叶子包**：`corelib/desktopbot` 不能 import `corelib/llm`——
+  `llm → corelib → scheduler → desktopbot` 是既有环，加回去直接编译失败。
+- **机器码 → 原因码**：`LLM_SERVICE_PERIOD_LIMITED` / `LLM_SERVICE_CREDITS_EXHAUSTED` →
+  `quota_exhausted`；`LLM_SERVICE_CREDITS_INSUFFICIENT_FOR_REQUEST` → `credits_insufficient`
+  （这个码用 **HTTP 403** 回答，之前被当成「key 无效」，现在 `ClassifyHubServiceError`
+  有专门的中文文案）；`LLM_ENDPOINT_USER_RATE_LIMITED` → `rate_limited`；
+  `LLM_UPSTREAM_RATE_LIMITED` → `provider_rate_limited`；队列/并发满 → `queue_full`。
+- **文本兜底**：给用户看过一遍的错误里机器码已经没了（`llm.UserFacingError` 换成了
+  中文句子），所以回执/看门狗只能靠 `llmreason.ClassifyText` 认中文句子。
+  「周期限流」必须排在「额度已用尽」前面，前者包含后者。
+- **四个前台出口**：
+  - 重试行：`LLMRetryWaitStatusWithReason` / `llmRetryKeepGoingStatusWithReason`，
+    有原因时不再说「API 暂时不可用」。
+  - 失败回执：`desktopbot.FailReceiptWhy`（无 `LLM call failed:` 前缀的也要认），
+    `MaClawSrv/desktop_watchdog.go` 的 `desktopFailedRunReceipt` 在看门狗以 stalled/
+    errors 收尾时补一句「最后一次模型调用失败：…」，已有原因时不重复。
+  - GUI 状态条：`maclawLLMProfileHealthFromPing` 先判限流再判认证（403 额度不足不能
+    说成 key 失效），探针改读响应体（`maclawLLMProbeStatusBody`）；真实请求的限流
+    记在 `App.noteMaclawLLMLimit` → 面板状态 `limit_reason_code` → 前端
+    `llmLimitReasonCodeOf` → `AppStatusMessageBar`。
+  - 探针只查 /models，模型目录路由不一定和补全路由一样被限流闸挡住，所以真实请求
+    路径也上报（`guiapp/im_llm_retry.go` 的 `noteLLMResult`）。
+- **老接口不许破坏**：`LLMRetryWaitStatus` / `llmRetryKeepGoingStatus` 的旧文案保持不变，
+  有原因才走新函数。
+- 测试：`corelib/llmreason/limit_reason_test.go`、`corelib/llm/limit_reason_test.go`、
+  `corelib/agent/llm_retry_status_test.go`、`corelib/desktopbot/fail_receipt_test.go`、
+  `MaClawSrv/desktop_failure_receipt_test.go`、`guiapp/app_maclaw_llm_limit_test.go`、
+  `guiapp/frontend/src/components/layout/__tests__/AppStatusMessageBar.test.tsx`。
 
 ## MBot 跑在哪台 srv 上：节点归属决定一切 (hub botmgmt + hub httpapi + MaClawSrv)
 

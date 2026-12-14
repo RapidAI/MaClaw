@@ -2,6 +2,7 @@ package agentservice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -203,13 +204,64 @@ func executeReviewedHostBoundSSH(ctx context.Context, mgr *remote.SSHSessionMana
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	lines, status := mgr.WaitForOutputContext(runCtx, session.ID, before, timeout)
-	if runCtx.Err() != nil {
+	// The wait evidence is read by the shared rule (corelib/remote): the
+	// desktop host and the headless host run the same wait implementation,
+	// so the same physical event must classify the same way on both.
+	outcome, output := remote.ClassifySSHWaitOutcome(lines, status, runCtx.Err())
+	if code := hostSSHWaitOutcomeCode(outcome, status); code != "" {
+		return "", fmt.Errorf("%s", code)
+	}
+	if runCtx.Err() != nil && !errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		// The caller cancelled the wait. A cancellation says nothing about
+		// the command, so the headless host keeps the conservative reading.
+		//
+		// A deadline is not a cancellation: the wait writes a notice
+		// whenever it gives up at the deadline, so the shared classification
+		// has already read that evidence. Overriding it here would make this
+		// host report a different verdict than the desktop host for the same
+		// physical event — and it would contradict the wait's own verdict,
+		// which is the authority on what happened.
 		return "", fmt.Errorf("host_ssh_timeout")
 	}
-	if status == remote.SessionExited || status == remote.SessionError {
-		return "", fmt.Errorf("host_ssh_session_disconnected")
+	return reviewedHostSSHResultProjection(output)
+}
+
+// hostSSHWaitOutcomeCode maps the shared physical classification onto the
+// headless host's error codes.
+//
+// The headless host keeps the conservative reading: an interrupted command
+// and an unobserved command are both unknown, so the grant is consumed and
+// no retry is invited. Splitting the interrupted case into a settled failure
+// is P1-2, and it is gated on a security review (see
+// docs/design/remote-command-outcome-taxonomy-zh.md).
+func hostSSHWaitOutcomeCode(outcome remote.SSHCommandOutcome, status remote.SessionStatus) string {
+	switch outcome {
+	case remote.SSHOutcomeUnobserved:
+		// Two different physical events land here: the session ended (a
+		// disconnect), or the interrupt did not bring the prompt back (the
+		// command may still be running on the remote host). The status tells
+		// them apart; the wait's own error does not — it only says that the
+		// wait ended, which is true for both.
+		//
+		// The two codes are both unknown outcomes, so nothing about the
+		// retry posture changes; they differ so an operator reading the
+		// code can tell "the session died" from "the shell never came
+		// back" (see docs/design/remote-command-outcome-taxonomy-zh.md §1).
+		if status == remote.SessionExited || status == remote.SessionError {
+			return "host_ssh_session_disconnected"
+		}
+		return "host_ssh_outcome_unobserved"
+	case remote.SSHOutcomeInterrupted:
+		// The interrupt reached the command and the prompt came back: the
+		// command was stopped.
+		return "host_ssh_timeout"
+	case remote.SSHOutcomeSettled:
+		return ""
+	default:
+		// An outcome this host does not know must not read as a success:
+		// the command may still be running on the remote host.
+		return "host_ssh_outcome_unobserved"
 	}
-	return reviewedHostSSHResultProjection(strings.Join(lines, "\n"))
 }
 
 func (c *coreAgentCallbacks) ExecuteReviewedHostSSH(ctx context.Context, principal Principal, command string) (string, error) {

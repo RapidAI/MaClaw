@@ -10,12 +10,12 @@ v="$1"
 W=/usr/share/backgrounds/maclaw
 case "$v" in
   dark)     gtk=Arc-Dark; wm=Arc-Dark; icons=Papirus-Dark; wall=$W/maclaw-dark.jpg;     plank=MaClaw-Dark;  panel=0 ;;
-  colorful) gtk=Arc;      wm=MaClaw-Frost; icons=Papirus;      wall=$W/maclaw-colorful.jpg; plank=MaClaw-Light; panel=0 ;;
-  soft25) gtk=Arc; wm=MaClaw-Frost; icons=Papirus; wall=$W/gray-gradient.png; plank=MaClaw-Light; panel=0 ;;
-  soft40|soft55) gtk=Arc; wm=MaClaw-Frost; icons=Papirus; wall=$W/maclaw-soft-${v#soft}.jpg; plank=MaClaw-Light; panel=0 ;;
-  soft-topbar) gtk=Arc; wm=MaClaw-Frost; icons=Papirus; wall=$W/maclaw-soft-40.jpg; plank=MaClaw-Light; panel=1 ;;
-  topbar)   gtk=Arc;      wm=MaClaw-Frost; icons=Papirus;      wall=$W/maclaw-colorful.jpg; plank=MaClaw-Light; panel=1 ;;
-  *)        v=clean; gtk=Arc; wm=MaClaw-Frost; icons=Papirus;      wall=$W/gray-gradient.png;   plank=Transparent;  panel=0 ;;
+  colorful) gtk=Arc;      wm=Arc;      icons=Papirus;      wall=$W/maclaw-colorful.jpg; plank=MaClaw-Light; panel=0 ;;
+  soft25) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/gray-gradient.png; plank=MaClaw-Light; panel=0 ;;
+  soft40|soft55) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/maclaw-soft-${v#soft}.jpg; plank=MaClaw-Light; panel=0 ;;
+  soft-topbar) gtk=Arc; wm=Arc; icons=Papirus; wall=$W/maclaw-soft-40.jpg; plank=MaClaw-Light; panel=1 ;;
+  topbar)   gtk=Arc;      wm=Arc;      icons=Papirus;      wall=$W/maclaw-colorful.jpg; plank=MaClaw-Light; panel=1 ;;
+  *)        v=clean; gtk=Arc; wm=Arc;  icons=Papirus;      wall=$W/gray-gradient.png;   plank=Transparent;  panel=0 ;;
 esac
 mkdir -p "$HOME/.config"; echo "$v" > "$HOME/.config/maclaw-theme"
 q() { xfconf-query -c "$1" -p "$2" -n -t string -s "$3" 2>/dev/null || xfconf-query -c "$1" -p "$2" -s "$3"; }
