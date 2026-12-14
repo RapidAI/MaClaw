@@ -20,6 +20,7 @@
 | v11 | 17:42 事故追加修：① 分类器 collapse 保留 RunnerUp 证据（激活死字段）；② 规划器入口提升 RunnerUp-ssh（修 imSemanticIntentIsManaged 早退第二缺陷）；③ 路由 miss 只读地板（knowledge_search/memory_recall 保底 + 群边界门控）；④ 新增 §7"宁慢勿乱"设计原则 + A4（tree 时限 12s→30s，用户定向） |
 | v12 | 附录 1 同步至 35 文件（RunnerUp/地板/时限批次 10 个新文件入册）；标注 `corelib/intent/classifier.go` 为与并行会话的共用文件；附录 2 补 `hub/internal/httpapi/llm_usage_reports.go` |
 | v13 | 2026-12-14 事故追加：新增 §8——ssh 从工具面「消失」的机制链（请愿静默拒绝 → 目录 miss → 页面指路 craft_tool），落地修复（会话家族请愿走活的 legacy ssh 工具门 + 拒绝不再计为 catalog miss + 页面禁止脚本绕过），并给出新不变量与两个执行测试 |
+| v14 | §8 续修：补上"结果未知"这一支——执行记录未结算时不递活工具（防重复执行），目录行与 `tools_search` 状态行按"结果未知/已用完"分流说真话；§8.3 判定收窄说明与 §8.5 遗留项按查证结果改写（"provider 绑定过期"假设已证伪，触发点是环境侧非 ok 结果） |
 
 ## 1. 背景
 
@@ -136,12 +137,13 @@
 |------|------|------|
 | 15:00:12 | 回合开始，分类=model discovery，layer=full | `maclaw.log` `[exec-router] … reason="model discovery"` |
 | 15:00:14 | ssh 由请愿扩展授予（connect 模式，当时 0 个活会话） | `[ssh-availability] event=rescue layer=petition_expand mode=connect` |
-| 15:25–15:26 | ssh 调用连续返回非 ok 结果，模型反复换命令重试 | `[agent-loop] no-progress … (lastTool=ssh)`、`tool ssh tried a different command despite a non-ok outcome` |
+| 15:25–15:26 | ssh 调用连续返回非 ok 结果（超时/掉线一类），模型反复换命令重试 | `[agent-loop] no-progress … (lastTool=ssh)`、`tool ssh tried a different command despite a non-ok outcome` |
 | 15:26:24 | 模型请愿 ssh，被**空消息**拒绝 | `[semantic-routing] discovery tools_search did not load "ssh": granted=false message=""` |
 | 之后 | 页面把这次拒绝渲染成「目录缺能力」，并指路 search_and_install_skill → craft_tool | 截图：`已调用工具 tools_search` → `craft_tool (用 Python + paramiko 连接 SSH 主机…)` |
 
 ### 8.2 机制链
 
+0. **触发点：结果未知的 ssh 调用按安全规则持有波次**。超时/掉线会让一次远程命令的结果变成"未知"（命令可能还在远端运行），波次规则因此不自动列下一条（`结果未定：不要再次调用`），ssh 于是离开函数列表。**这一步本身是对的**——把未知结果当成可以立刻重跑，正是 §11.55 修掉的缺陷；问题出在模型被要求"再请愿一次"之后宿主怎么回答。
 1. **请愿静默拒绝**（`guiapp/im_agent_loop_shared.go`，`PetitionToolCall` 的 retired 分支）：本回合已经授予过、随后用尽（spent）的名字，再请愿时返回 `(false, "")`。空消息不携带任何事实——模型无法区分"这一回合的这次调用用完了"与"产品里没有这个能力"。
 2. **静默拒绝被当成目录 miss**（同文件 `admitDiscoverySearchNeeds`）：请愿失败计入 `failed`，`failed>0 && !admitted && !held` 打开 `noteDiscoveryCatalogMiss()`，页面决策落到 `semanticToolsSearchDiscoveryUnloaded`：
    「这些名字这一步没有加载。先调用 search_and_install_skill，query 用用户的原话；没有可用 Skill 时再调用 craft_tool。」
@@ -156,22 +158,29 @@
 |----|------|------|
 | 请愿 | 会话家族被拒时改走**活的 legacy ssh 工具门**（`overlayLegacySSHTool`，层标记 `legacy_overlay`），不再静默拒绝；只有最后一扇门（live legacy 工具不可用）才落到空拒绝，并写结构化日志 | `guiapp/im_agent_loop_shared.go` |
 | 目录/页面 | 会话家族的拒绝是**回合事实**，不是目录事实：不计入 `failed`、不打开 catalog miss；页面给出真实说明（这个能力仍在目录里、本回合暂时没有新的调用），并**明确禁止**装 Skill 或用 craft_tool/脚本绕过 | `guiapp/im_agent_loop_shared.go`、`guiapp/semantic_turn_directory.go` |
-| 判定 | `semanticRetiredSessionFamily` 区分"会话家族"与"一次性家族"：远程命令/本地写入/已装 MCP 属前者（会话仍在，可续），send/deliver/generate 属后者（授权用尽即真的到头，扩展路径是诚实的下一步） | `guiapp/semantic_turn_directory.go` |
+| 判定 | `semanticRetiredSessionFamily` 区分"会话家族"与"其他家族"，**判定刻意收窄到远程命令家族（ssh）**：只有会话仍绑定本回合的名字才享受"拒绝不计入 miss + 页面禁止脚本绕过"。本地写入/下载/仓库检查虽可续，但下一次调用是一次新效果——用尽即本回合对这个名字的授权到头，维持原契约；send/deliver/generate_pdf 是一次性家族，扩展路径仍是诚实的下一步。（第一版曾把判定放宽到"所有可续家族"，破坏了既有契约，已收回） | `guiapp/semantic_turn_directory.go` |
 | 观测 | 拒绝原因落日志（`the session family is held`），下次事故可直接定位，不再只有 `granted=false message=""` | `guiapp/im_agent_loop_shared.go` |
+| 防重复 | **结果未知时不递工具**：执行记录是权威，判据取仓库自己的谓词 `tool.SelectionExecutionUnsettled`（awaiting-receipt / unknown / running = 尚未结算）——上一条命令可能还在远端运行，把活工具递出去等于邀请模型重复执行。未知只给真话（不要再发新命令、不要重复上一条、开新一轮或让用户确认远端状态），**闭家族**才走 legacy 工具门 | `guiapp/im_agent_loop_shared.go`、`guiapp/semantic_turn_directory.go` |
+| 目录行 | 目录行与页面说同一件事：re-plan 抹掉选择后，执行记录仍是"未结算"时，目录行写"结果未定，不要再次调用"，`tools_search` 状态行写 `[结果未定：不要再次调用]`，不再写"本轮授权已用尽"——那句话是把模型推向脚本的最后一推 | `guiapp/semantic_turn_directory.go` |
 
 ### 8.4 新不变量
 
 > **会话家族的"本回合用尽"永远不会变成"能力不存在"**：只要远程会话仍绑定在本回合，受管 ssh 必须以某种形式继续可达（managed 波次 → legacy 工具门），且任何页面不得把该名字渲染成目录 miss，或指路 craft_tool/脚本绕过。
+>
+> **"结果未知"与"用尽"必须分开说**：上一条命令结果未知时，宿主不得递出活工具（命令可能还在远端运行），但页面必须说清"结果未知、不要再重复"，而不是"授权已用尽"或"能力不存在"。
 
 执行形式（`guiapp/semantic_ssh_connect_test.go`）：
 - `TestDiscoverySpentSSHPetitionReopensTheGovernedSurface`——波次仍在时，用尽后再次请愿必须重新拿到受管 ssh（层标记 `[ssh-rescue:petition_repeat]`），且页面不得出现扩展路径。
 - `TestDiscoverySpentSSHPetitionFallsBackToTheLiveSSHTool`——re-plan 抹掉波次时，请愿改走活的 legacy ssh 工具门（层标记 `[ssh-rescue:legacy_overlay]`），仍不得指路扩展路径。
 - `TestDiscoverySpentSSHRefusalIsNotACatalogMiss`——最后一扇门关闭时，拒绝仍不得打开 catalog miss，也不得写"未装载"。
+- `TestDiscoveryUnsettledSSHFamilyKeepsTheDoubleRunGuard`——结果未知时不得递出活工具，页面必须写明"结果未知"，且仍不打开 catalog miss。
 
 ### 8.5 遗留项（不在本次静默修掉的范围内）
 
-- **为什么那一回合的下一条命令没有被列出来**（波次没能续上）：疑似与 ssh 发布模式随活会话数在回合中途变化（connect→exec→select）导致 provider 绑定过期有关（`corelib/agentservice/dynamic_semantic_execution.go` 的 `dynamic_binding_stale`）。本次只保证**失效不致命**（模型不会因此离开受管表面），根因另立项。
-- 回合中途被"用尽"的那个 ssh 选择（re-plan 后已不在计划里）应如何续接，属于 C1/C2 的统一 action 化范畴。
+- **触发点是环境侧的非 ok 结果，不是绑定过期**。先前怀疑"ssh 发布模式随活会话数在回合中途变化（connect→exec→select）导致 provider 绑定过期"（`dynamic_binding_stale`）——**该假设经查证不成立**：`dynamic_binding_stale` 只作用于 MCP/skill 的动态目录，builtin ssh 走的是计划 + 签发机制，不经过那条路径。真实链条是：一次 ssh 调用返回非 ok 结果（超时/掉线）→ 结果判为"未知"（命令可能还在远端运行）→ 波次按安全规则持有该家族 → 工具离开函数列表 → 模型请愿 → 宿主静默拒绝 → 页面误判 catalog miss → 模型改用 craft_tool 自己连。
+- **ssh 的超时/掉线一律判"未知"是既定的刻意保守取舍**（`semantic-tool-routing-design-zh.md` §11.6x 一线）：判据是"没人能证明命令没在跑"，而不是"这次调用大概率失败了"。收窄这条判据会让宿主在无法确证时重复执行同一条远程命令，属于安全姿态变更，**必须单独论证、单独评审**，本次不静默做掉。本次只保证：**结果未知时不递活工具**（不邀请重复执行），且宿主对模型说真话。
+- 回合中途被"用尽"的那个 ssh 选择（re-plan 后已不在计划里）应如何续接，属于 C1/C2 的统一 action 化范畴。本次只保证它不再被说成"能力不存在"，不解决"如何续接"。
+- 诊断包同时暴露了两个**与本次修复无关的独立问题**（未处理，需各自立项）：hub 自 13:11 起持续 502（`MaClawSrv 不可达`）；09:35 那轮对 10.58.34.75 的 ssh 认证失败是密码不对（`no supported methods remain`），不是工具面问题。
 
 ## 附录 1：本次变更集（A2 评审输入）
 

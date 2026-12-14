@@ -466,7 +466,18 @@ func semanticRetiredRepeatState(surface *semanticCallSurface, name string) retir
 		return retiredRepeatClosed
 	}
 	selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
-	if !found || !tool.IterativeRepeatCapability(selection) {
+	if !found {
+		// A failure re-plan replaced the plan while the retired grant stayed
+		// behind. The session binding is gone, so the next call is not a
+		// continuation of this session — the sibling no longer matches the
+		// plan. The command that was running may still be running though,
+		// and the execution record, not the plan, is the authority on that.
+		if semanticRetiredOutcomeUnknown(surface, name) {
+			return retiredRepeatUnsettled
+		}
+		return retiredRepeatClosed
+	}
+	if !tool.IterativeRepeatCapability(selection) {
 		return retiredRepeatClosed
 	}
 	if repeatSelectionSpent(surface, grant.SelectionID) {
@@ -524,13 +535,54 @@ func semanticRetiredSessionFamily(surface *semanticCallSurface, name string) boo
 	return capability == tool.CapabilityShellExecuteRemoteHost
 }
 
+// semanticRetiredOutcomeUnknown reports whether the retired selection's
+// outcome is unsettled: the command may still be running on the remote host,
+// so another call could duplicate it. The wave rule holds the family in that
+// case ("结果未定：不要再次调用"), and the live tool must not answer the
+// petition either.
+//
+// The executor is the authority here, not the plan: a failure re-plan can
+// drop the selection while its execution record stays, and the record is
+// what still knows whether the command finished.
+//
+// The test is the repo's own predicate, SelectionExecutionUnsettled: a failed
+// attempt is settled, while unknown, awaiting-receipt and running are not.
+// A family must not step past a command whose outcome nobody can vouch for.
+func semanticRetiredOutcomeUnknown(surface *semanticCallSurface, name string) bool {
+	if surface == nil || surface.executor == nil {
+		return false
+	}
+	grant, ok := semanticRetiredGrantForName(surface, name)
+	if !ok {
+		return false
+	}
+	record, err := surface.executor.Execution(surface.scope, grant.SelectionID)
+	if err != nil {
+		return false
+	}
+	return tool.SelectionExecutionUnsettled(record.State)
+}
+
 func semanticSurfaceRepeatRetirement(surface *semanticCallSurface) (continuable, unsettled map[string]bool) {
 	if surface == nil {
 		return nil, nil
 	}
 	for key, grant := range surface.retiredGrants {
 		selection, found := semanticSelectionByID(surface.plan, grant.SelectionID)
-		if !found || !tool.IterativeRepeatCapability(selection) {
+		if !found {
+			// The selection can be gone because a failure re-plan replaced
+			// the plan. Only the unsettled case survives: the command may
+			// still be running, so the row must not call the family spent.
+			// A continuation never survives here — the binding is stale.
+			if semanticRetiredRepeatState(surface, key) == retiredRepeatUnsettled {
+				if unsettled == nil {
+					unsettled = map[string]bool{}
+				}
+				addSemanticDirectoryNames(unsettled, key, grant)
+			}
+			continue
+		}
+		if !tool.IterativeRepeatCapability(selection) {
 			continue
 		}
 		switch semanticRetiredRepeatState(surface, key) {

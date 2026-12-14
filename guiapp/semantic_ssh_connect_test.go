@@ -1912,6 +1912,71 @@ func TestDiscoverySpentSSHPetitionFallsBackToTheLiveSSHTool(t *testing.T) {
 	}
 }
 
+// TestDiscoveryUnsettledSSHFamilyKeepsTheDoubleRunGuard is the 2026-12-14
+// trigger: an ssh command timed out or the session dropped, so its outcome
+// is unknown and the command may still be running on the remote host. The
+// wave rule holds the family ("结果未定：不要再次调用") and the tool leaves the
+// function list. The petition must then say exactly that — and must not
+// hand out the live ssh tool, which would invite the model to repeat a
+// command that may still be running. The page must still not open the
+// catalog miss.
+func TestDiscoveryUnsettledSSHFamilyKeepsTheDoubleRunGuard(t *testing.T) {
+	discovery := intent.ModelDiscoveryClassification()
+	_, _, cb := turnDirectoryPlannedSurface(t, "更新桌面docker到最新版本", discovery)
+	cb.userID = "user-ssh-unsettled"
+	const unsettledID = "selection:need:shell.execute.remote_host:unsettled01"
+	scope := tool.InvocationScope{RootTaskID: "root-ssh", PlanID: "plan-ssh", SessionID: "session", TurnID: "turn", PrincipalID: "principal"}
+	cb.semanticSurface.scope = scope
+	cb.semanticSurface.executor = planExecutorWithState(t, scope, unsettledID, tool.PlanExecutionUnknown)
+	if cb.semanticSurface.retiredGrants == nil {
+		cb.semanticSurface.retiredGrants = map[string]tool.InvocationGrant{}
+	}
+	cb.semanticSurface.retiredGrants["ssh"] = tool.InvocationGrant{
+		AdapterName: semanticTrustedSSHAdapter, SelectionID: unsettledID,
+	}
+	delete(cb.semanticSurface.grants, "ssh")
+	// A failure re-plan replaced the plan: the selection is gone, the
+	// retired grant and its execution record stayed.
+	cb.semanticSurface.plan.Selections = nil
+
+	notes, admitted, _, _ := cb.admitDiscoverySearchNeeds([]string{"ssh"})
+	if admitted {
+		t.Fatalf("an unknown outcome must not hand out the live ssh tool: %q", notes)
+	}
+	if !strings.Contains(notes, "结果未知") {
+		t.Fatalf("the page must state that the outcome is unknown: %q", notes)
+	}
+	if strings.Contains(notes, "未装载") || cb.discoveryUnmatchedObligation {
+		t.Fatalf("an unknown outcome is not a catalog miss: %q", notes)
+	}
+	if cb.loopCtx != nil && cb.loopCtx.discoveryCatalogMiss() {
+		t.Fatalf("an unknown outcome opened the catalog miss: %q", notes)
+	}
+	// The re-plan dropped the selection, so the directory row cannot read it
+	// from the plan any more. The execution record still knows the command
+	// may be running, so the row must say that — "本轮授权已用尽" is the
+	// sentence that sends the model looking for another tool.
+	if status := semanticToolsSearchStatus(cb, "ssh"); status != "[结果未定：不要再次调用]" {
+		t.Fatalf("the retired ssh status must stay unsettled: %q", status)
+	}
+	row := discoveryDirectoryLine(
+		semanticPromptWithTurnDirectory("Governed tools: fence\n", discovery, semanticSurfaceExposure(cb.semanticSurface)),
+		"ssh")
+	if !strings.Contains(row, "结果未定") || strings.Contains(row, "本轮授权已用尽") {
+		t.Fatalf("the retired ssh row must state that the outcome is unknown: %q", row)
+	}
+	// A direct call on a surface without the tool reaches the same host
+	// answer. The refusal must not be the generic absence denial: that one
+	// says the capability is gone, and the model reaches for a script.
+	granted, message := cb.PetitionToolCall("ssh")
+	if granted {
+		t.Fatalf("an unknown outcome must not hand out the live ssh tool: %q", message)
+	}
+	if !strings.Contains(message, "结果未知") {
+		t.Fatalf("the refusal must state that the outcome is unknown: %q", message)
+	}
+}
+
 // TestDiscoverySpentSSHRefusalIsNotACatalogMiss is the same failure with the
 // last door closed: this host publishes no live legacy ssh tool, so the
 // petition cannot load. A spent session family is a turn fact, not a catalog
