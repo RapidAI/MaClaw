@@ -2950,11 +2950,13 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 		Held            bool                    `json:"held"`
 		Position        int                     `json:"position"`
 		Instruction     string                  `json:"instruction"`
+		Joined          bool                    `json:"joined"`
 		Schedule        *desktopBotWireSchedule `json:"schedule"`
 		Discuss         *desktopBotDiscuss      `json:"discuss"`
 	}
 	body := map[string]any{"content": text, "client_message_id": requestID}
-	if action := takeDesktopBotAction(requestID); action != "" {
+	action := takeDesktopBotAction(requestID)
+	if action != "" {
 		body["action"] = action
 	}
 	if name, value := takeStagedBotSecret(botID); name != "" && value != "" {
@@ -2964,16 +2966,23 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	if text == desktopBotReturnTask {
 		// The login-done sentence is the button the GUI itself sends.
 		body["action"] = "return"
+		action = "return"
 	}
 	if phase = strings.TrimSpace(phase); phase != "" {
 		body["phase"] = phase
 	}
-	if askRun := takeDesktopAskRun(requestID); askRun != "" {
+	askRun := takeDesktopAskRun(requestID)
+	if askRun != "" {
 		body["ask_run"] = askRun
 	}
-	if session := takeDesktopContinueSession(requestID); session != "" {
-		body["continue_session"] = session
+	continueSession := takeDesktopContinueSession(requestID)
+	if continueSession != "" {
+		body["continue_session"] = continueSession
 	}
+	// Shadow-only snapshot of the state the local intake head would see.
+	// Nil when shadow is off/unavailable or this turn skips intake; it never
+	// changes the request or its result.
+	shadowSnap := a.guiIntakeShadowCapture(botID, requestID, text, phase, action, continueSession, askRun)
 	path := "/api/v1/bots/" + url.PathEscape(strings.TrimSpace(botID)) + "/messages"
 	// Prefer returns as soon as the run exists. An older Hub ignores it and
 	// still writes the reply on this same call, so the wait stays 30 minutes
@@ -3065,6 +3074,17 @@ func (a *App) relayDesktopBot(ctx context.Context, botID, text, phase, requestID
 	}
 	if err != nil {
 		return desktopBotRelayResult{}, err
+	}
+	if !out.Joined {
+		a.guiIntakeShadowComplete(shadowSnap, guiIntakeShadowOutcome{
+			at:       time.Now(),
+			kind:     out.Kind,
+			runID:    out.RunID,
+			status:   out.Status,
+			accepted: out.Accepted,
+			queued:   out.Queued,
+			held:     out.Held,
+		})
 	}
 	// Only emit a separate intake ack event when the turn is actually deferred
 	// (an admitted async run, queued, or held for keyboard). When Hub already
