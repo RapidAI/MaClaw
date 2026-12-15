@@ -126,14 +126,35 @@ export function meaningfulChatTaskOpenProblems(value: string | undefined): strin
     return text;
 }
 
+// One shared one-second timer for every live card/chip: the card and the tray
+// then tick on the same timestamp and one task never mounts two intervals.
+const chatTaskClockListeners = new Set<(nowMs: number) => void>();
+let chatTaskClockTimer: ReturnType<typeof setInterval> | null = null;
+
+function stopChatTaskClockIfIdle(): void {
+    if (chatTaskClockListeners.size > 0 || chatTaskClockTimer === null) return;
+    clearInterval(chatTaskClockTimer);
+    chatTaskClockTimer = null;
+}
+
 /** One-second clock for live cards/chips so "x 前更新" ages even when no event arrives. */
 export function useChatTaskClock(enabled: boolean): number {
     const [nowMs, setNowMs] = useState(() => Date.now());
     useEffect(() => {
         if (!enabled) return;
         setNowMs(Date.now());
-        const timer = setInterval(() => setNowMs(Date.now()), 1000);
-        return () => clearInterval(timer);
+        const listener = (now: number) => setNowMs(now);
+        chatTaskClockListeners.add(listener);
+        if (chatTaskClockTimer === null) {
+            chatTaskClockTimer = setInterval(() => {
+                const now = Date.now();
+                chatTaskClockListeners.forEach((notify) => notify(now));
+            }, 1000);
+        }
+        return () => {
+            chatTaskClockListeners.delete(listener);
+            stopChatTaskClockIfIdle();
+        };
     }, [enabled]);
     return nowMs;
 }

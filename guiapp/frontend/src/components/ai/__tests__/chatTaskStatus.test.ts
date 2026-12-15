@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { act, render, screen } from "@testing-library/react";
+import { createElement } from "react";
 import {
     CHAT_TASK_STALE_AFTER_SECONDS,
     chatTaskElapsedLabel,
@@ -8,6 +10,7 @@ import {
     formatChatTaskClockTime,
     meaningfulChatTaskOpenProblems,
     parseTaskProgress,
+    useChatTaskClock,
 } from "../chatTaskStatus";
 
 const NOW = Date.UTC(2026, 11, 15, 11, 25, 0);
@@ -45,5 +48,25 @@ describe("chatTaskStatus", () => {
     it("parses a tool progress line into an action label, tool name and details", () => {
         expect(parseTaskProgress("工具 · 远程操作 (ssh)", "zh")).toEqual({ label: "正在远程操作", tool: "ssh", detail: "" });
         expect(parseTaskProgress("__heartbeat__", "zh").label).toBe("");
+    });
+
+    it("ticks every enabled consumer from one shared clock", () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date(NOW));
+            function ClockProbe({ label }: { label: string }) {
+                const now = useChatTaskClock(true);
+                return createElement("span", { "data-testid": "task-clock-" + label }, String(now));
+            }
+            const view = render(createElement("div", null, createElement(ClockProbe, { label: "a" }), createElement(ClockProbe, { label: "b" })));
+            expect(screen.getByTestId("task-clock-a").textContent).toBe(String(NOW));
+            expect(screen.getByTestId("task-clock-b").textContent).toBe(String(NOW));
+            act(() => { vi.advanceTimersByTime(2000); });
+            expect(screen.getByTestId("task-clock-a").textContent).toBe(String(NOW + 2000));
+            expect(screen.getByTestId("task-clock-b").textContent).toBe(String(NOW + 2000));
+            view.unmount();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
