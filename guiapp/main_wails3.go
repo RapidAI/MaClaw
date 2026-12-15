@@ -98,6 +98,18 @@ func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) 
 	return nil
 }
 
+// mainWindowCloseShouldHide reports whether a macOS main-window close (the
+// native red traffic light) should run the title-bar hide flow. Wails also
+// closes every window during application shutdown; a close observed after the
+// app context is cancelled, or for a window that is already hidden, is not a
+// user hide.
+func mainWindowCloseShouldHide(a *App) bool {
+	if a == nil || a.mainWindowHidden.Load() {
+		return false
+	}
+	return a.ctx == nil || a.ctx.Err() == nil
+}
+
 // ServiceShutdown routes into the existing shutdown hook.
 func (a *App) ServiceShutdown() {
 	if a.ctx == nil {
@@ -285,7 +297,7 @@ func Main(v string) {
 			// Brand-scoped WebView2 profile — identical to the v2 layout
 			// (%APPDATA%/<BinaryName.exe>), so a promoted install inherits
 			// the user's existing profile instead of a fresh default.
-			WebviewUserDataPath:  webviewUserDataPath,
+			WebviewUserDataPath:   webviewUserDataPath,
 			AdditionalBrowserArgs: browserArgs,
 			// WebView2 152+ honours the Windows "hide pointer while typing"
 			// option, and it shipped with an unbalanced hide: the pointer
@@ -317,14 +329,14 @@ func Main(v string) {
 	editMenu.AddRole(application.EditMenu)
 	v3app.Menu.SetApplicationMenu(editMenu)
 
-	win := v3app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             "main",
-		Title:            brand.Current().WindowTitle,
-		Width:            winWidth,
-		Height:           winHeight,
-		Frameless:        true,
-		Hidden:           mainPending,
-		EnableFileDrop:   true,
+	winOpts := application.WebviewWindowOptions{
+		Name:           "main",
+		Title:          brand.Current().WindowTitle,
+		Width:          winWidth,
+		Height:         winHeight,
+		Frameless:      true,
+		Hidden:         mainPending,
+		EnableFileDrop: true,
 		// Match the brand-stage boot splash (#070b14): the first native
 		// frame, the static index.html splash, and the intro clip all read
 		// as one continuous dark surface. The workbench paints its own
@@ -345,16 +357,31 @@ func Main(v string) {
 			// (ICoreWebView2CompositionController + DirectComposition).
 			WebView2CompositionHosting: visualHosting,
 		},
-	})
+	}
+	applyPlatformWindowChrome(&winOpts)
+	win := v3app.Window.NewWithOptions(winOpts)
 	wruntime.SetMainWindow(win)
 	setWails3MainWindow(win)
 	if mainPending {
 		win.SetURL("/?maclaw-window=main-pending")
 	}
+	if goruntime.GOOS == "darwin" {
+		// The native red traffic light hides through HideOnClose; run the same
+		// hide action as the title-bar button so App state (hidden flag, pet,
+		// taskbar/tray bookkeeping) stays in step.
+		win.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+			// Wails closes every window during shutdown; only a user close
+			// should run the hide flow (and its desktop-pet handoff).
+			if !mainWindowCloseShouldHide(app) {
+				return
+			}
+			app.WindowHide()
+		})
+	}
 
 	// Tray: start after the single-instance lock is accepted (wails3 tag
 	// dispatches to the reused systray fork loop on Windows).
-	bootLog("wails3 window %dx%d frameless=true startMaximised=%v mode=%s", winWidth, winHeight, startMaximised, launch.Mode)
+	bootLog("wails3 window %dx%d frameless=%v startMaximised=%v mode=%s", winWidth, winHeight, winOpts.Frameless, startMaximised, launch.Mode)
 	setupTray3(app, args[1:])
 
 	// --desktop-stage=<full-player-url> is the smoke-test entry for the pop-out

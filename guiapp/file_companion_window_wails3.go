@@ -51,7 +51,7 @@ func (a *App) ensureFileCompanionWindow() error {
 	if runningWails3App == nil {
 		return errors.New("wails3 application is not initialized")
 	}
-	win := runningWails3App.Window.NewWithOptions(application.WebviewWindowOptions{
+	winOpts := application.WebviewWindowOptions{
 		Name:             fileCompanionWindowName,
 		Title:            brand.Current().DisplayName + " 伴读",
 		Width:            1280,
@@ -65,7 +65,9 @@ func (a *App) ensureFileCompanionWindow() error {
 			WebView2CompositionHosting:        useVisualHostingWails3(),
 			FramelessCornerRadius:             framelessCornerRadiusForPlatform(),
 		},
-	})
+	}
+	applyPlatformWindowChrome(&winOpts)
+	win := runningWails3App.Window.NewWithOptions(winOpts)
 	if win == nil {
 		return errors.New("file companion window creation failed")
 	}

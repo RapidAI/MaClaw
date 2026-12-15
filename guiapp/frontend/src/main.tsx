@@ -5,6 +5,7 @@ import './style.css'
 import './App.css'
 import { readFileCompanionBootFlag, applyCompanionBootTheme, publishStoredUIAppearance } from './components/filecompanion/fileCompanionBootFlag'
 import { hydrateCompanionReaderState } from './components/filecompanion/companionReaderState'
+import { applyHostPlatformAttributes } from './utils/hostPlatform'
 import { DialogProvider } from './components/CustomDialog'
 import { ToastProvider } from './components/Toast'
 import { KnowledgeImportProvider } from './components/settings/KnowledgeImportContext'
@@ -17,6 +18,10 @@ import { normalizeLang } from './i18n/langSelect'
 const App = React.lazy(() => import('./App'))
 const FileCompanionWindow = React.lazy(() => import('./components/filecompanion/FileCompanionWindow'))
 const isFileCompanionWindow = readFileCompanionBootFlag()
+// macOS windows use native AppKit traffic lights; stamp the host before any
+// React paint so CSS can hide the Windows-style caption buttons and reserve
+// the traffic-light gutter in every top bar.
+applyHostPlatformAttributes()
 // The lazy companion window is behind a loading shell. Stamp the theme first
 // so that shell inherits dark tokens instead of light text on a dark page.
 // The main window publishes the same stored choice now, before its own bundle

@@ -7656,7 +7656,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     const contextUsageEstimated = liveContextUsage?.estimated ?? false;
     return (
         <MarkdownImagePreviewProvider onPreviewImage={previewChatImage}>
-        <div data-testid="ai-panel-root" data-ai-view={newTaskHome ? "welcome" : "execution"} style={containerStyle}>
+        <div data-testid="ai-panel-root" data-ai-view={newTaskHome ? "welcome" : "execution"} data-ai-maximized={maximized ? "true" : undefined} style={containerStyle}>
             <style>{`.branch-hover-container:hover .branch-btn { opacity: 0.7 !important; } .branch-hover-container .branch-btn:hover { opacity: 1 !important; background: ${t.fieldBg} !important; }`}</style>
             {inline && newTaskHome && <AssistantDragHandle />}
             <div
