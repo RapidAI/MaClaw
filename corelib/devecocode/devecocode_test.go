@@ -128,6 +128,28 @@ func TestStartLoginCallbackAndExchange(t *testing.T) {
 	}
 }
 
+func TestCheckJWTIgnoresNonStringUserInfoFields(t *testing.T) {
+	jwt := testJWT(t, map[string]any{"userId": "user-bool", "exp": time.Now().Add(time.Hour).Unix()})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != jwtCheckPath {
+			http.NotFound(w, r)
+			return
+		}
+		// Huawei returns false/null/numbers for unused profile fields on some
+		// accounts (reported: userInfo.realName = false). Only the tokens matter.
+		_, _ = io.WriteString(w, `{"status":true,"userInfo":{"accessToken":"access-bool","refreshToken":"refresh-bool","nationalCode":156,"realName":false,"email":null,"vipLevel":2}}`)
+	}))
+	defer srv.Close()
+	overrideAuthBase(t, srv.URL)
+	token, err := Refresh(context.Background(), jwt)
+	if err != nil {
+		t.Fatalf("Refresh with non-string userInfo fields: %v", err)
+	}
+	if token.AccessToken != "access-bool" || token.RefreshToken != jwt || token.UserID != "user-bool" {
+		t.Fatalf("token = %#v", token)
+	}
+}
+
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
