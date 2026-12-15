@@ -6627,8 +6627,8 @@ body:has(
     flex: 0 0 30px;
     place-items: center;
     border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 13%, transparent);
-    color: var(--app-update-accent, var(--theme-success));
+    background: color-mix(in srgb, var(--app-update-accent, var(--theme-primary)) 13%, transparent);
+    color: var(--app-update-accent, var(--theme-primary));
 }
 /* Title and version share one line; a very long title lets the version
    wrap beneath it instead of truncating the version away. */
@@ -6694,21 +6694,23 @@ body:has(
     background: transparent;
 }
 .app-update-float__button--ghost:hover {
-    background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 8%, transparent);
+    background: color-mix(in srgb, var(--app-update-accent, var(--theme-primary)) 8%, transparent);
     color: var(--app-update-text, var(--theme-text-primary));
 }
-/* The install CTA is the card's only solid surface. Ink comes from the
-   component per theme mode (the card is portalled outside every themed
-   subtree): light pairs the deep success green with white ink, dark pairs
-   the lighter success green with near-black ink so both pass AA. */
+/* The install CTA is the card's only solid surface. The card is portalled
+   outside every themed subtree, so the component supplies the ACTIVE
+   scheme's own filled-button pair (sendBtnBg/sendBtnColor — the same solid
+   brand blue the main UI's buttons use); these --theme-primary fallbacks
+   only cover a caller that forgets the inline vars. Hover darkens in light
+   mode and lightens in dark mode, matching the ink each mode pairs. */
 .app-update-float__button--cta {
     border-color: transparent;
-    background: var(--app-update-cta-bg, var(--theme-success));
-    color: var(--app-update-cta-ink, #ffffff);
+    background: var(--app-update-cta-bg, var(--theme-primary));
+    color: var(--app-update-cta-ink, var(--theme-on-primary, #ffffff));
     padding-inline: 14px;
 }
-.app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-success)) 88%, #000); }
-.app-update-float[data-ai-theme='dark'] .app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-success)) 88%, #fff); }
+.app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-primary)) 88%, #000); }
+.app-update-float[data-ai-theme='dark'] .app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-primary)) 88%, #fff); }
 .app-update-float__close {
     position: absolute;
     top: 5px;
@@ -13784,7 +13786,7 @@ button.knowledge-chip:disabled {
     align-items: flex-start;
     gap: 16px;
     margin-bottom: 0 !important;
-    padding: 18px 24px 16px;
+    padding: 14px 20px 12px;
     border-bottom: 1px solid var(--theme-border-subtle);
     background: linear-gradient(135deg, color-mix(in srgb, var(--theme-primary) 9%, var(--theme-surface)) 0%, var(--theme-surface) 70%);
 }
@@ -13841,12 +13843,12 @@ button.knowledge-chip:disabled {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 4px 24px 20px;
+    padding: 6px 20px 16px;
 }
 
 .llm-config-dialog__footer {
     flex-shrink: 0;
-    padding: 12px 24px 16px;
+    padding: 10px 20px 14px;
     border-top: 1px solid var(--theme-border-subtle);
     background: var(--theme-surface-muted);
 }
@@ -13854,17 +13856,49 @@ button.knowledge-chip:disabled {
 .llm-config-provider-section,
 .llm-config-form-card,
 .llm-config-alert {
-    margin: 12px 0 0 !important;
+    margin: 10px 0 0 !important;
+}
+
+/* Section head row: the 选择服务商 label shares one line with the verified-dot
+   legend so the chip wall explains itself without a separate hint row. */
+.llm-config-provider-section__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    margin-bottom: 2px;
+}
+
+/* labelStyle carries a bottom margin that would lift the label text off the
+   legend's line inside this centered row. */
+.llm-config-provider-section__head > label {
+    margin-bottom: 0 !important;
+}
+
+.llm-config-provider-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 0.68rem;
+    font-weight: 600;
+    color: var(--theme-text-muted);
+}
+
+.llm-config-provider-legend .llm-config-provider-chip__dot {
+    width: 7px;
+    height: 7px;
 }
 
 .llm-config-provider-grid {
     display: flex;
     flex-wrap: wrap;
     /* 8px keeps the floating share chip (4px overshoot + 3px hit area)
-       clear of the row above; denser gaps let it cover the chip above. */
+       clear of the row above while it is hover-revealed; denser gaps let it
+       cover the chip above. */
     gap: 8px !important;
     align-items: center;
-    padding-top: 6px;
+    padding-top: 2px;
 }
 
 /* Provider chips: pill toggles with a tested dot and an optional corner tag.
@@ -13906,6 +13940,15 @@ button.knowledge-chip:disabled {
     border-color: var(--theme-success) !important;
 }
 
+/* 「暂不配置」 is the opt-out, not another provider: dashed edge and quiet
+   ink keep it visually apart from the real providers (:not(.is-active) lets
+   the selected state above still own its colors). */
+.llm-config-dialog button.llm-config-provider-chip--none:not(.is-active),
+.settings-content.settings-panel button.llm-config-provider-chip--none:not(.is-active) {
+    border-style: dashed !important;
+    color: var(--theme-text-secondary) !important;
+}
+
 .llm-config-provider-chip:focus-visible {
     outline: 2px solid var(--theme-primary);
     outline-offset: 2px;
@@ -13917,6 +13960,11 @@ button.knowledge-chip:disabled {
     height: 6px;
     border-radius: var(--radius-pill);
     background: var(--theme-success);
+    /* 皮肤误伤还原：100-pet-store 的 :where(..., [class*='chip']) 会扫到类名
+       含 chip 的本圆点，给它涂上 padding: 4px 9px（content-box 撑成 25x15 的
+       胖椭圆）。本规则的类选择器压过 :where 的零特异性，显式剥掉。 */
+    padding: 0;
+    border: 0;
 }
 
 .llm-config-provider-chip__tag {
@@ -13976,6 +14024,32 @@ button.knowledge-chip:disabled {
     color: var(--theme-text-muted) !important;
     text-transform: uppercase;
     letter-spacing: 0.07em;
+}
+
+/* Head row for a section that carries a compact control next to its title
+   (自定义服务商的快速填充 select); the title keeps its own margin elsewhere. */
+.llm-config-form-section__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    margin-bottom: 10px;
+}
+
+.llm-config-form-section__head .llm-config-form-section__title {
+    margin: 0;
+}
+
+/* Compact quick-fill select on the head row: auto width, control-height. */
+.llm-config-form-card select.llm-config-quickfill {
+    width: auto;
+    max-width: 240px;
+    min-height: 28px;
+    padding: 3px 24px 3px 10px;
+    font-size: 0.72rem !important;
+    flex-shrink: 0;
+    cursor: pointer;
 }
 
 /* Compact two-column provider form: 连接配置 | 认证与模型 (auth leads its
@@ -14107,9 +14181,10 @@ button.knowledge-chip:disabled {
     outline-offset: 2px;
 }
 
-/* Hub-managed official service card. */
+/* Hub-managed official service card. Same 10px top margin as the other
+   dialog blocks (provider-section / form-card / alert) — one rhythm. */
 .llm-config-hub-card {
-    margin: 16px 0 0 !important;
+    margin: 10px 0 0 !important;
     padding: 18px 20px;
     border-radius: var(--radius-lg, 12px);
     border: 1px solid color-mix(in srgb, var(--theme-success) 28%, var(--theme-border));
@@ -17041,12 +17116,22 @@ button.tbk-pill {
  * Colours come from the shared theme tokens in 00-tokens.css. No hardcoded
  * surfaces, so the dialog follows the app's dark/light switch. */
 
-/* Corner mark on a tested provider chip. Two classes beat the settings panel's 36px button floor. */
+/* Corner mark on a tested provider chip. Two classes beat the settings panel's 36px button floor.
+   The mark stays out of the chip wall's way (hidden until the chip is hovered or
+   keyboard-focused); the config card's heading keeps an always-visible deposit
+   badge, so the share entry never disappears entirely. */
 .llm-config-provider-chip-slot {
     position: relative;
     display: inline-flex;
     align-self: center;
     max-width: 100%;
+    /* 皮肤误伤还原：100-pet-store 的 :where(..., [class*='chip']) 扫到本包裹层
+       的类名（含 chip），涂上 padding/边框/底色，把每个胶囊悄悄撑大一圈。
+       类选择器压过 :where 的零特异性，显式剥掉。 */
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: inherit;
 }
 
 .llm-config-provider-grid .llm-config-tokenbank-btn {
@@ -17070,7 +17155,27 @@ button.tbk-pill {
     box-shadow: 0 0 0 2px var(--theme-surface);
     cursor: pointer;
     line-height: 0;
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    opacity: 0;
+    /* opacity alone keeps the hit target alive: an invisible badge (its ::after
+       even widens it) would silently steal the chip's corner clicks and fire a
+       hidden share action. */
+    pointer-events: none;
+    transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.12s;
+}
+
+/* Hover or keyboard focus on the chip reveals the share mark. */
+.llm-config-provider-chip-slot:hover .llm-config-tokenbank-btn,
+.llm-config-provider-chip-slot:focus-within .llm-config-tokenbank-btn {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+/* Touch surfaces have no hover: keep the mark visible. */
+@media (hover: none) {
+    .llm-config-provider-grid .llm-config-tokenbank-btn {
+        opacity: 1;
+        pointer-events: auto;
+    }
 }
 
 /* The drawn mark stays 22px. The extra box only enlarges the click target, and it stays inside the row gap. */
@@ -17110,7 +17215,7 @@ button.tbk-pill {
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 12px;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
 }
 
 .llm-config-form-card__heading > .llm-config-form-card__title {
@@ -28552,8 +28657,8 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
    first and opens the rows only when they need them. */
 .caps-process-round { margin: 0 0 2px; }
 /* The session agent's block: the same shape as a coding round — the
-   goal the model states, the operations behind it (every thought on its own
-   row, every call on its own row), and the closing line with the counts. */
+   goal the model states, the operations behind it (its thinking as one
+   block, every call on its own row), and the closing line with the counts. */
 .mc-session-process { margin: 0; }
 .mc-session-process-text { margin: 0 0 6px; }
 .mc-session-process-body { margin: 0; }
@@ -28561,7 +28666,13 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
    sit above its aggregate line. */
 .mc-session-process-calls { margin: 0; padding: 0; }
 .caps-process-narration { margin: 0; padding: 6px 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; }
-.caps-process-round-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 2px 0 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+/* border-box keeps the static div the same width as the button it replaces: a
+   button is border-box by default, a div is content-box, and width:100% plus
+   the side padding would stick out 4px past the block. */
+.caps-process-round-summary { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; margin: 2px 0 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+/* A round with no rows to fold is a status, not a switch: no pointer, no
+   chevron, nothing to promise. */
+.caps-process-round-summary--static { cursor: default; }
 .caps-process-round-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A folded round keeps its chevron: the closing line is the switch
    that opens the rows, so it has to look like one. */
@@ -36692,8 +36803,11 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
 }
 /* The status popover is glass and shares the banner's slot above the row.
    Hide the banner while it is open so the notice does not read through it.
-   The devices card is opaque and only covers the icon side, so the banner stays. */
-.sidebar-system-status:has(.mc-workbench-status-popover[data-open='true']) .mc-pinned-banner {
+   The devices card is opaque and only covers the icon side, so the banner stays.
+   The popover is portaled out of the sidebar (it has to escape the
+   sidebar's stacking context), so it can no longer be found through :has();
+   the row mirrors its open state instead. */
+.sidebar-system-status[data-status-popover-open='true'] .mc-pinned-banner {
   visibility: hidden;
   pointer-events: none;
   backdrop-filter: none;
@@ -36884,7 +36998,10 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
   background: transparent !important;
   box-shadow: none !important;
 }
-.mc-workbench-status-popover + .sidebar-system-status__panel { display: none !important; }
+/* The workbench status card moved into the popover; the panel below it is
+   the legacy inline surface and stays hidden. The popover is portaled out of
+   the sidebar, so it can no longer hide the panel by sitting next to it. */
+.sidebar-system-status__panel { display: none !important; }
 .mc-workbench-status-card__heading,
 .mc-workbench-status-card__row {
   display: flex;
@@ -48448,4 +48565,114 @@ body.companion-pdf-translation-dragging * {
     .mc-taskcfg-more [data-icon="chevronsRight"] {
         transition: none;
     }
+}
+
+/* -------------------------------------------------------------------------
+ * Native macOS window chrome
+ *
+ * On macOS the Wails desktop windows are AppKit titled windows with a
+ * transparent, hidden title bar (application.MacTitleBarHidden): AppKit draws
+ * the traffic lights at the top-left and the web content fills the entire
+ * window. The shared React shell mirrors that chrome:
+ *   - the Windows-style caption buttons stay mounted (handlers and tests rely
+ *     on them) but are hidden;
+ *   - the left edge of every top bar reserves the traffic-light gutter;
+ *   - the main window sidebar starts below the traffic-light strip, and its
+ *     drag strip covers that strip so the window still moves from there.
+ * data-host-mac is stamped on <html> by main.tsx before React mounts, so
+ * Windows, Linux and jsdom tests never match these rules.
+ * ------------------------------------------------------------------------- */
+html[data-host-mac="true"] {
+  --mc-mac-traffic-light-gutter: 78px;
+  --mc-mac-titlebar-inset: 28px;
+  /* Leading spacer for .mc-ai-titlebar: 24px inline padding + spacer + 14px
+     gap = gutter + 8px (86px). Below 1200px 110-mc-app-shell.css shrinks the
+     inline padding and gap to 12px / 8px, so the media query at the bottom
+     widens the spacer to keep the same clearance. */
+  --mc-mac-ai-titlebar-spacer: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px - 24px - 14px);
+}
+
+/* Windows caption buttons (maximize/restore + hide/close) are replaced by the
+   native traffic lights. The header/button containers carry inline display
+   styles, so this one grouped rule is the reliable switch. */
+html[data-host-mac="true"] .top-header-window-controls > button,
+html[data-host-mac="true"] [data-testid="ai-titlebar-window-group"],
+html[data-host-mac="true"] .atb-win-controls,
+html[data-host-mac="true"] .mc-task-execution-window-controls,
+html[data-host-mac="true"] .bubao-chat__maximize,
+html[data-host-mac="true"] .bubao-chat__hide,
+html[data-host-mac="true"] .file-companion-titlebar .file-companion-tool--fullscreen,
+html[data-host-mac="true"] .file-companion-titlebar .file-companion-tool--close {
+  display: none !important;
+}
+
+/* Main window: the sidebar shell is the leftmost column (navigation rail
+   and/or task pane). Its inline padding reads --mc-sidebar-shell-padding; on
+   macOS it starts below the traffic lights. The drag strip matches that height
+   so the empty strip still drags the window. */
+html[data-host-mac="true"] #App {
+  --mc-sidebar-drag-strip: var(--mc-mac-titlebar-inset, 28px);
+}
+html[data-host-mac="true"] #App > .office-agent-shell {
+  --mc-sidebar-shell-padding: var(--mc-mac-titlebar-inset, 28px) 0 0;
+  box-sizing: border-box;
+}
+
+/* AI tab: the title bar and task header start at the window edge when the
+   left sidebar column is empty (rail collapsed and either the task pane
+   collapsed or hidden by the <=900px breakpoint), and whenever the assistant
+   panel is maximized into a fixed full-window layer. A leading flex spacer /
+   extra padding keeps their content clear of the traffic lights; the rest of
+   the bar stays draggable. The collapsed sidebar is matched through the
+   sibling combinator rather than :has() so older WKWebView builds still
+   reserve the gutter. */
+html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true'] ~ .main-container .mc-ai-titlebar::before,
+html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .mc-ai-titlebar::before {
+  content: "";
+  flex: 0 0 var(--mc-mac-ai-titlebar-spacer, 48px);
+  align-self: stretch;
+}
+html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true'] ~ .main-container .mc-task-execution-header,
+html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .mc-task-execution-header {
+  padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+}
+@media (max-width: 900px) {
+  html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mc-ai-titlebar::before {
+    content: "";
+    flex: 0 0 var(--mc-mac-ai-titlebar-spacer, 48px);
+    align-self: stretch;
+  }
+  html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mc-task-execution-header {
+    padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+  }
+}
+
+/* Bubao workbench cover: when it spans the whole window (maximized) or the AI
+   main column itself starts at the window edge, its bar starts under the
+   traffic lights. Add the gutter to the bar's 24px left padding. */
+html[data-host-mac="true"] .bubao-cover[data-maximized='true'] .bubao-chat__bar,
+html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .bubao-chat__bar,
+html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true'] ~ .main-container .bubao-chat__bar {
+  padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+}
+@media (max-width: 900px) {
+  html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .bubao-chat__bar {
+    padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+  }
+}
+
+/* File companion title bar: a leading flex spacer (8px padding + 8px gap + 62px
+   spacer is about 78px) keeps the brand and tabs clear of the traffic lights
+   while the title bar stays a drag handle. */
+html[data-host-mac="true"] .file-companion-titlebar::before {
+  content: "";
+  flex: 0 0 62px;
+}
+
+/* Below 1200px the AI titlebar's inline 24px / 14px padding and gap are
+   overridden to 12px / 8px by the compact shell rules, so the spacer grows. */
+@media (max-width: 1200px) {
+  html[data-host-mac="true"] {
+    --mc-mac-ai-titlebar-spacer: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px - 12px - 8px);
+  }
 }

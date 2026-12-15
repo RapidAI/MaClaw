@@ -1897,6 +1897,11 @@
     height: 6px;
     border-radius: var(--radius-pill);
     background: var(--theme-success);
+    /* 皮肤误伤还原：100-pet-store 的 :where(..., [class*='chip']) 会扫到类名
+       含 chip 的本圆点，给它涂上 padding: 4px 9px（content-box 撑成 25x15 的
+       胖椭圆）。本规则的类选择器压过 :where 的零特异性，显式剥掉。 */
+    padding: 0;
+    border: 0;
 }
 
 .llm-config-provider-chip__tag {

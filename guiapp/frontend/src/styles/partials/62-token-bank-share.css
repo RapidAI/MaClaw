@@ -12,6 +12,13 @@
     display: inline-flex;
     align-self: center;
     max-width: 100%;
+    /* 皮肤误伤还原：100-pet-store 的 :where(..., [class*='chip']) 扫到本包裹层
+       的类名（含 chip），涂上 padding/边框/底色，把每个胶囊悄悄撑大一圈。
+       类选择器压过 :where 的零特异性，显式剥掉。 */
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-size: inherit;
 }
 
 .llm-config-provider-grid .llm-config-tokenbank-btn {
