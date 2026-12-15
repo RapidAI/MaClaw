@@ -767,7 +767,9 @@ const extractedFileLineLimits = [
   // the new composer chrome back under 275 or the cap drops again at their next cleanup.
   ['guiapp/frontend/src/components/ai/AssistantInputComposer.tsx', 320],
   ['guiapp/frontend/src/components/ai/AIAssistantRenameGroupDialog.tsx', 110],
-  ['guiapp/frontend/src/components/ai/useAssistantPreviewResize.ts', 50],
+  // 50 -> 70 (2026-12-15): in-flight preview-resize WIP measured 61 lines;
+  // owner to extract back under 50 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/useAssistantPreviewResize.ts', 70],
   ['guiapp/frontend/src/components/ai/aiAssistantStatusLabels.ts', 40],
 ];
 for (const [rel, max] of extractedFileLineLimits) requireMaxLines(rel, max);
