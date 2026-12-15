@@ -161,7 +161,7 @@ if exist "%BUILD_ROOT%" rmdir /s /q "%BUILD_ROOT%"
 mkdir "%STAGE_ROOT%\bin" >nul 2>nul
 
 set "VERSION=dev"
-if exist "%ROOT_DIR%build_number" set /p VERSION=<"%ROOT_DIR%build_number"
+if exist "%ROOT_DIR%build_number" for /f "delims=" %%v in ('%POWERSHELL% -NoProfile -Command "((Get-Content -Raw '%ROOT_DIR%build_number') -replace '[^0-9]','')"') do set "VERSION=%%v"
 set "COMMIT="
 for /f "delims=" %%I in ('git -C "%ROOT_DIR_TRIM%" rev-parse --short HEAD 2^>nul') do set "COMMIT=%%I"
 for /f "delims=" %%I in ('%POWERSHELL% -NoProfile -Command "Get-Date -Format yyyy-MM-ddTHH:mm:ssK"') do set "BUILT_AT=%%I"
