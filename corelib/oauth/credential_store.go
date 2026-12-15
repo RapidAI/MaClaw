@@ -86,6 +86,31 @@ func (c *StoredCredential) IsExpired() bool {
 type FileCredentialStore struct {
 	mu   sync.Mutex
 	path string
+	// The parsed file is cached and refreshed when stat's size/mtime changes.
+	// The OAuth key-resolution path reads credentials on every materialize
+	// (often 1 Hz), so re-reading and re-parsing credentials.json each time
+	// was pure repeated disk I/O.
+	cache        map[string]*StoredCredential
+	cacheValid   bool
+	cacheMissing bool
+	cacheModTime time.Time
+	cacheSize    int64
+}
+
+func cloneStoredCredential(cred *StoredCredential) *StoredCredential {
+	if cred == nil {
+		return nil
+	}
+	cp := *cred
+	return &cp
+}
+
+func cloneCredentialMap(all map[string]*StoredCredential) map[string]*StoredCredential {
+	cp := make(map[string]*StoredCredential, len(all)+1)
+	for k, v := range all {
+		cp[k] = v
+	}
+	return cp
 }
 
 // NewFileCredentialStore 创建一个文件存储。path 是 credentials.json 的完整路径。
@@ -116,7 +141,9 @@ func (s *FileCredentialStore) Read(providerID string) (*StoredCredential, error)
 	if !ok {
 		return nil, nil
 	}
-	return cred, nil
+	// Return a private copy: callers treat Read as a snapshot, and a mutation
+	// must not poison the cache or another reader's view.
+	return cloneStoredCredential(cred), nil
 }
 
 func (s *FileCredentialStore) Modify(providerID string, fn func(old *StoredCredential) (*StoredCredential, error)) error {
@@ -129,22 +156,30 @@ func (s *FileCredentialStore) Modify(providerID string, fn func(old *StoredCrede
 	}
 
 	old := all[providerID] // 可能为 nil
-	updated, err := fn(old)
+	updated, err := fn(cloneStoredCredential(old))
 	if err != nil {
 		return err
 	}
 
 	// Callers may mutate the existing *StoredCredential in place and return
 	// the same pointer. Pointer equality therefore cannot mean "no change".
+	// Work on a map copy so a failed write cannot corrupt the cached snapshot.
+	var next map[string]*StoredCredential
 	if updated == nil {
 		if old == nil {
 			return nil
 		}
-		delete(all, providerID)
+		next = cloneCredentialMap(all)
+		delete(next, providerID)
 	} else {
-		all[providerID] = updated
+		next = cloneCredentialMap(all)
+		next[providerID] = cloneStoredCredential(updated)
 	}
-	return s.saveLocked(all)
+	if err := s.saveLocked(next); err != nil {
+		return err
+	}
+	s.invalidateCacheLocked()
+	return nil
 }
 
 func (s *FileCredentialStore) Delete(providerID string) error {
@@ -158,32 +193,82 @@ func (s *FileCredentialStore) Delete(providerID string) error {
 	if _, ok := all[providerID]; !ok {
 		return nil // 不存在，no-op
 	}
-	delete(all, providerID)
-	return s.saveLocked(all)
+	next := cloneCredentialMap(all)
+	delete(next, providerID)
+	if err := s.saveLocked(next); err != nil {
+		return err
+	}
+	s.invalidateCacheLocked()
+	return nil
 }
 
 // loadLocked 从磁盘加载。文件不存在时返回空 map。
-// 调用方必须持有 s.mu。
+// 调用方必须持有 s.mu。命中未变化的缓存时不再读取或解析文件；外部进程
+// 改写 credentials.json 会改变 size/mtime，下一次 Read 自动刷新。
 func (s *FileCredentialStore) loadLocked() (map[string]*StoredCredential, error) {
+	info, statErr := os.Stat(s.path)
+	if statErr == nil {
+		if s.cacheValid && !s.cacheMissing && s.cacheModTime.Equal(info.ModTime()) && s.cacheSize == info.Size() {
+			return s.cache, nil
+		}
+	} else if os.IsNotExist(statErr) {
+		if s.cacheValid && s.cacheMissing {
+			return s.cache, nil
+		}
+		empty := make(map[string]*StoredCredential)
+		s.cache = empty
+		s.cacheValid = true
+		s.cacheMissing = true
+		s.cacheModTime = time.Time{}
+		s.cacheSize = 0
+		return empty, nil
+	}
+
 	data, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return make(map[string]*StoredCredential), nil
+			empty := make(map[string]*StoredCredential)
+			s.cache = empty
+			s.cacheValid = true
+			s.cacheMissing = true
+			s.cacheModTime = time.Time{}
+			s.cacheSize = 0
+			return empty, nil
 		}
 		return nil, fmt.Errorf("read credentials file: %w", err)
 	}
-	if len(data) == 0 {
-		return make(map[string]*StoredCredential), nil
-	}
 	var all map[string]*StoredCredential
-	if err := json.Unmarshal(data, &all); err != nil {
+	if len(data) == 0 {
+		all = make(map[string]*StoredCredential)
+	} else if err := json.Unmarshal(data, &all); err != nil {
 		log.Printf("[credential-store] parse error (resetting): %v", err)
-		return make(map[string]*StoredCredential), nil
+		all = make(map[string]*StoredCredential)
 	}
 	if all == nil {
 		all = make(map[string]*StoredCredential)
 	}
+	s.cache = all
+	if statErr == nil && info != nil {
+		s.cacheValid = true
+		s.cacheMissing = false
+		s.cacheModTime = info.ModTime()
+		s.cacheSize = info.Size()
+	} else {
+		s.cacheValid = false
+		s.cacheMissing = false
+	}
 	return all, nil
+}
+
+// invalidateCacheLocked drops the cached snapshot after a write. The next
+// read reloads and re-stamps from disk, so an external writer racing the save
+// can never be hidden behind a stamp taken before it wrote.
+func (s *FileCredentialStore) invalidateCacheLocked() {
+	s.cache = nil
+	s.cacheValid = false
+	s.cacheMissing = false
+	s.cacheModTime = time.Time{}
+	s.cacheSize = 0
 }
 
 // saveLocked 原子写入磁盘（临时文件 + rename）。

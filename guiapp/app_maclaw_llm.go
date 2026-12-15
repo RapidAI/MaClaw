@@ -1821,8 +1821,8 @@ func (a *App) materializeMaclawLLMProviderWithThinking(p corelib.MaclawLLMProvid
 			key = runtimeKey
 		}
 	}
-	if authKind.IsOAuth() {
-		log.Printf("[LLM] materialize provider oauth: wire_api=%s credential_present=%t raw_oauth_present=%t auth=%s",
+	if authKind.IsOAuth() && strings.TrimSpace(key) == "" {
+		log.Printf("[LLM] materialize provider oauth missing credential: wire_api=%s credential_present=%t raw_oauth_present=%t auth=%s",
 			wireAPI, p.Key != "", p.OAuthAccessToken != "", p.AuthType)
 	}
 	cfg := corelib.ApplyGlobalThinkingLevel(corelib.MaclawLLMConfig{
