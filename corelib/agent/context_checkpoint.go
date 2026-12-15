@@ -394,6 +394,15 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		}
 	}
 	previewMsg := map[string]string{"role": "user", "content": content}
+	result.AfterTokens = checkpointKeptTokens(systemTokens, groupCosts, drop, previewMsg)
+	if result.AfterTokens >= result.BeforeTokens {
+		// The just-created handle was never exposed in Conversation, so it is an
+		// orphan on this fail-closed path. Remove only this call's fresh file.
+		_ = os.Remove(projection.Handle.Path)
+		globalContextCheckpoint.fallbacks.Add(1)
+		result.Reason = "no_savings"
+		return result
+	}
 	next := assembleCheckpointConversationAt(conversation, groups, drop, content, previewAnchorGroup)
 	if memoWindow {
 		if idx := indexOfExactContent(next, content); idx >= 0 {
@@ -410,15 +419,6 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		if primary >= 0 {
 			next = StripExtraHandoffMemos(next, primary)
 		}
-	}
-	result.AfterTokens = checkpointKeptTokens(systemTokens, groupCosts, drop, previewMsg)
-	if result.AfterTokens >= result.BeforeTokens {
-		// The just-created handle was never exposed in Conversation, so it is an
-		// orphan on this fail-closed path. Remove only this call's fresh file.
-		_ = os.Remove(projection.Handle.Path)
-		globalContextCheckpoint.fallbacks.Add(1)
-		result.Reason = "no_savings"
-		return result
 	}
 	if memoWindow {
 		NoteCoveredMemo(handoffMemo, handoffFromLLM, keptExtra)
@@ -498,12 +498,17 @@ func latestRealUserCheckpointGroup(tail []interface{}, groups []EntryGroup, inli
 		if MsgRole(tail[g.Start]) != "user" {
 			continue
 		}
-		_, content := ExtractRoleContent(tail[g.Start])
-		trimmed := strings.TrimSpace(content)
-		if isSyntheticCheckpointUserMessage(trimmed) {
-			continue
+		if text, ok := plainStringContent(tail[g.Start]); ok {
+			if isSyntheticCheckpointUserMessage(strings.TrimSpace(text)) {
+				continue
+			}
+			return i
 		}
-		return i
+		// Non-plain-string user content (e.g. multimodal image+text blocks) is
+		// real user input; return directly without JSON-marshaling base64 payloads.
+		if mm, ok := tail[g.Start].(map[string]interface{}); ok && mm["content"] != nil {
+			return i
+		}
 	}
 	return -1
 }

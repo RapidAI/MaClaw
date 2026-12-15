@@ -251,6 +251,15 @@ func (mc *Compressor) Compress(ctx context.Context) (*CompressResult, error) {
 		result.ErrorCount++
 	}
 
+	// Deterministic task_artifact hygiene runs after backup + dedup and before
+	// LLM projection so manual "Compress Memories" / memory tool compress
+	// actions immediately reclaim redundant conversation_trim_ref and excess
+	// session_start_extraction bloat without wasting LLM calls on them.
+	if hygiene := mc.store.PruneRedundantTaskArtifacts(); hygiene.TotalAffected() > 0 {
+		result.DedupCount += hygiene.DedupRemoved
+		result.ArchivedCount += hygiene.TrimRefsArchived + hygiene.SessionSummariesCapped
+	}
+
 	if mc.llm != nil && mc.llm.IsConfigured() {
 		mc.store.mu.RLock()
 		var candidates []Entry

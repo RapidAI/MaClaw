@@ -179,6 +179,33 @@ describe('Memory pipeline completion', () => {
         await waitFor(() => expect(vi.mocked(ListMemoryBackups)).toHaveBeenCalledTimes(2));
         await waitFor(() => expect(vi.mocked(GetAutoCompressStatus)).toHaveBeenCalledTimes(2));
     });
+
+    it('renders archived_count in the compression summary banner', async () => {
+        vi.clearAllMocks();
+        listeners.clear();
+        vi.mocked(ListDesktopBots).mockResolvedValue([] as any);
+        vi.mocked(ListMemories).mockResolvedValue([] as any);
+        vi.mocked(IsMemoryCompressing).mockResolvedValue(false);
+        vi.mocked(ListMemoryBackups).mockResolvedValue([] as any);
+        vi.mocked(GetAutoCompressStatus).mockResolvedValue({ running: false, enabled: false } as any);
+        render(<MemoryManagementPanel lang="en" />);
+        fireEvent.click(screen.getByRole('tab', { name: /Time Machine/ }));
+        await waitFor(() => expect(listeners.has('memory:compressed')).toBe(true));
+        await act(async () => {
+            await listeners.get('memory:compressed')?.({
+                dedup_count: 12,
+                archived_count: 45,
+                merged_count: 0,
+                compressed_count: 2,
+                skipped_count: 1,
+                error_count: 0,
+                saved_chars: 1200,
+            });
+        });
+        const banner = await screen.findByRole('status');
+        expect(banner.textContent).toContain('Dedup: 12 removed');
+        expect(banner.textContent).toContain('Archived: 45 archived');
+    });
 });
 
 describe('Bot memory status projection', () => {

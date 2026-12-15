@@ -252,6 +252,18 @@
 
 ## Known test quirks
 
+- **Repo-wide static guards (`write_path_policy_test.go` and any new guard that
+  walks `repoRoot`) must skip dot-prefixed directories.** The repo root is
+  full of tooling state — `.worktrees/<branch>/` (sibling git-worktree
+  checkouts whose older copies predate the current policy), `.tmp/` (commit-tree
+  scratch), `.agent_tmp/`, `.devin-tmp/` — and a guard that descends into them
+  fails on files that are not this checkout's source. The skip rule is
+  "skip every dot-prefixed dir" (plus the non-dot scratch names
+  node_modules/vendor/build/dist); do not go back to naming each offender —
+  the next tooling dir would trip the guard again (2026-12-15: `.worktrees`
+  then `.tmp/commit-tree3` each broke `TestProductionMemoryWritesUseCorelibHelpers`
+  in turn before the rule was generalized).
+
 - **`repairMergedTaskIdentityEntries(store)` takes the store as an argument on
   purpose — do not "simplify" it back to reading `a.memoryStore`.** The
   data-dir change path retires the old store and sets `a.memoryStore = nil`;

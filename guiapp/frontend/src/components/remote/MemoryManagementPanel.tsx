@@ -53,6 +53,7 @@ interface BackupInfo {
 
 interface CompressResult {
     dedup_count: number;
+    archived_count?: number;
     merged_count: number;
     compressed_count: number;
     skipped_count: number;
@@ -918,8 +919,11 @@ function TimeMachineTab({ t, lang, onDataChanged }: TimeMachineProps) {
             loadStatus();
             onDataChanged();
         };
-        EventsOn("memory:compressed", handler);
-        return () => { EventsOff("memory:compressed"); };
+        const unsub = EventsOn("memory:compressed", handler);
+        return () => {
+            if (typeof unsub === "function") unsub();
+            else EventsOff("memory:compressed");
+        };
     }, [loadBackups, loadStatus, onDataChanged]);
 
     useEffect(() => {
@@ -928,8 +932,11 @@ function TimeMachineTab({ t, lang, onDataChanged }: TimeMachineProps) {
             loadStatus();
             onDataChanged();
         };
-        EventsOn("memory:pipeline_completed", handler);
-        return () => { EventsOff("memory:pipeline_completed"); };
+        const unsub = EventsOn("memory:pipeline_completed", handler);
+        return () => {
+            if (typeof unsub === "function") unsub();
+            else EventsOff("memory:pipeline_completed");
+        };
     }, [loadBackups, loadStatus, onDataChanged]);
 
     // Clean up delayed refresh timer on unmount.
@@ -1028,6 +1035,7 @@ function TimeMachineTab({ t, lang, onDataChanged }: TimeMachineProps) {
                 {compressResult && (
                     <div role="status" style={{ fontSize: "0.72rem", color: colors.success, background: colors.successBg, borderRadius: radius.sm, padding: "5px 10px", marginTop: 6 }}>
                         {compressResult.dedup_count > 0 && <>{t("Dedup", "去重")}: {compressResult.dedup_count} {t("removed", "条移除")} · </>}
+                        {(compressResult.archived_count ?? 0) > 0 && <>{t("Archived", "归档")}: {compressResult.archived_count} {t("archived", "条归档")} · </>}
                         {compressResult.merged_count > 0 && <>{t("Merged", "合并")}: {compressResult.merged_count} {t("merged", "条合并")} · </>}
                         {t("Compress", "压缩")}: {compressResult.compressed_count} {t("compressed", "条已压缩")}, {compressResult.skipped_count} {t("skipped", "条跳过")}, {compressResult.error_count} {t("errors", "条失败")}, {t("saved", "节省")} {compressResult.saved_chars} {t("chars", "字符")}
                     </div>

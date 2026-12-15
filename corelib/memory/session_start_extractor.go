@@ -122,13 +122,17 @@ func (e *SessionStartExtractor) MaybeExtract(ctx context.Context, userID string,
 
 	if !e.extract(ctx, userID, entries) {
 		// Roll back throttle state on failure/cancellation so the next turn can
-		// retry once the LLM is healthy instead of waiting +6 turns.
+		// retry once the LLM is healthy instead of waiting +6 turns. Guard the
+		// anchor rollback so a slower failed goroutine cannot clobber a newer
+		// extraction that already advanced extractedLen[anchorKey].
 		e.mu.Lock()
 		delete(e.processed, fingerprint)
-		if hadPrevLen {
-			e.extractedLen[anchorKey] = prevLen
-		} else {
-			delete(e.extractedLen, anchorKey)
+		if e.extractedLen[anchorKey] == len(entries) {
+			if hadPrevLen {
+				e.extractedLen[anchorKey] = prevLen
+			} else {
+				delete(e.extractedLen, anchorKey)
+			}
 		}
 		e.mu.Unlock()
 	}

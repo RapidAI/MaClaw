@@ -75,21 +75,29 @@ func (h *CompressionHook) TransformConversation(conversation []interface{}) []in
 		return nil
 	}
 	// Estimate once on the hot path. When lossless checkpoints are enabled,
-	// consult the checkpoint trigger line (including the large-window working
-	// cap) rather than waiting until 100% of the provider window.
-	before := EstimateConversationTokens(conversation)
+	// reuse the allocation-free EstimateMessageTokens count so the gate and
+	// CheckpointConversation agree exactly (and skip JSON marshaling on every
+	// round) while consulting the large-window soft trigger line.
 	budget := h.budget(limit)
+	before := 0
 	if h.Checkpoint != nil {
 		systemTokens := 0
-		if len(conversation) > 0 {
-			systemTokens = EstimateMessageTokens(conversation[0])
+		for i, msg := range conversation {
+			n := EstimateMessageTokens(msg)
+			if i == 0 {
+				systemTokens = n
+			}
+			before += n
 		}
 		threshold := checkpointEffectiveThresholdPct(h.Checkpoint.ThresholdPct)
 		if !checkpointTriggerExceeded(before, systemTokens, budget, threshold, h.Checkpoint.ThresholdPct) {
 			return nil
 		}
-	} else if before <= budget {
-		return nil
+	} else {
+		before = EstimateConversationTokens(conversation)
+		if before <= budget {
+			return nil
+		}
 	}
 	var summarizer func(string) string
 	if h.Summarize {
@@ -103,7 +111,7 @@ func (h *CompressionHook) TransformConversation(conversation []interface{}) []in
 		checkpoint := CheckpointConversation(conversation, opts)
 		if checkpoint.Applied {
 			log.Printf("[auto-compress] mid-loop checkpoint %d→%d tokens (%d→%d messages, handle=%s)",
-				before, checkpoint.AfterTokens, len(conversation), len(checkpoint.Conversation), checkpoint.Handle.ID)
+				checkpoint.BeforeTokens, checkpoint.AfterTokens, len(conversation), len(checkpoint.Conversation), checkpoint.Handle.ID)
 			return checkpoint.Conversation
 		}
 		switch checkpoint.Reason {

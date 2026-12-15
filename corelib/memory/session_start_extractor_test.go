@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -228,5 +229,80 @@ func TestSessionAnchorSkipsCompactionCheckpoints(t *testing.T) {
 	}
 	if anchorA != sessionAnchor(uncompactedA) {
 		t.Fatalf("compacted session anchor %q drifted from pre-compaction anchor %q", anchorA, sessionAnchor(uncompactedA))
+	}
+}
+
+type blockingFailSessionExtractorLLM struct {
+	mu      sync.Mutex
+	blocked bool
+	started chan struct{}
+	release chan struct{}
+}
+
+func (l *blockingFailSessionExtractorLLM) ChatCall(messages []map[string]string) (string, error) {
+	l.mu.Lock()
+	first := !l.blocked
+	if first {
+		l.blocked = true
+	}
+	l.mu.Unlock()
+	if first {
+		close(l.started)
+		<-l.release
+		return "", errors.New("stale run failed")
+	}
+	return "# Newer summary\n- Succeeded concurrently.", nil
+}
+
+func (l *blockingFailSessionExtractorLLM) IsConfigured() bool { return true }
+
+func TestSessionStartExtractorFailedOlderRunDoesNotClobberNewerThrottle(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	llm := &blockingFailSessionExtractorLLM{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	extractor := NewSessionStartExtractor(store, llm)
+
+	base := []ConversationMessage{
+		{Role: "user", Content: "Concurrent session extraction test"},
+		{Role: "assistant", Content: strings.Repeat("Substantial assistant content for extraction. ", 4)},
+		{Role: "user", Content: "step 2"},
+		{Role: "assistant", Content: "step 2 reply"},
+		{Role: "tool", Content: "ok"},
+		{Role: "assistant", Content: "done 1"},
+	}
+	newer := append(append([]ConversationMessage(nil), base...),
+		ConversationMessage{Role: "user", Content: "step 3"},
+		ConversationMessage{Role: "assistant", Content: "reply 3"},
+		ConversationMessage{Role: "user", Content: "step 4"},
+		ConversationMessage{Role: "assistant", Content: "reply 4"},
+		ConversationMessage{Role: "user", Content: "step 5"},
+		ConversationMessage{Role: "assistant", Content: "reply 5"},
+	)
+
+	doneOld := make(chan struct{})
+	go func() {
+		defer close(doneOld)
+		extractor.MaybeExtract(context.Background(), "desktop-user", base)
+	}()
+	<-llm.started
+
+	// Newer run advances extractedLen to 12 and succeeds while older run (len=6) is in flight.
+	extractor.MaybeExtract(context.Background(), "desktop-user", newer)
+	close(llm.release)
+	<-doneOld
+
+	anchorKey := "desktop-user|" + sessionAnchor(base)
+	extractor.mu.Lock()
+	gotLen := extractor.extractedLen[anchorKey]
+	extractor.mu.Unlock()
+	if gotLen != len(newer) {
+		t.Fatalf("failed older run clobbered newer throttle length: got %d, want %d", gotLen, len(newer))
 	}
 }

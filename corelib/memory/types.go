@@ -398,6 +398,7 @@ type CompressResult struct {
 	BackupName      string `json:"backup_name"`
 	TotalEntries    int    `json:"total_entries"`
 	DedupCount      int    `json:"dedup_count"`
+	ArchivedCount   int    `json:"archived_count,omitempty"`
 	MergedCount     int    `json:"merged_count"`
 	CompressedCount int    `json:"compressed_count"`
 	SkippedCount    int    `json:"skipped_count"`

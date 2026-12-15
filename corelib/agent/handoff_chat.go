@@ -336,14 +336,17 @@ func FoldHandoffUser(messages []interface{}, previewIndex int, keepEquals []stri
 	switch {
 	case prevOK && nextOK:
 		base := strings.TrimSpace(HandoffOutside(prevText) + "\n\n" + HandoffOutside(nextText))
-		setPlainContent(messages[previewIndex-1], ReplaceHandoffBlock(base, inner))
-		return removeMessages(messages, previewIndex, previewIndex+1)
+		out := append([]interface{}(nil), messages...)
+		out[previewIndex-1] = withPlainContent(out[previewIndex-1], ReplaceHandoffBlock(base, inner))
+		return removeMessages(out, previewIndex, previewIndex+1)
 	case prevOK:
-		setPlainContent(messages[previewIndex-1], ReplaceHandoffBlock(prevText, inner))
-		return removeMessages(messages, previewIndex)
+		out := append([]interface{}(nil), messages...)
+		out[previewIndex-1] = withPlainContent(out[previewIndex-1], ReplaceHandoffBlock(prevText, inner))
+		return removeMessages(out, previewIndex)
 	case nextOK:
-		setPlainContent(messages[previewIndex+1], ReplaceHandoffBlock(nextText, inner))
-		return removeMessages(messages, previewIndex)
+		out := append([]interface{}(nil), messages...)
+		out[previewIndex+1] = withPlainContent(out[previewIndex+1], ReplaceHandoffBlock(nextText, inner))
+		return removeMessages(out, previewIndex)
 	default:
 		return messages
 	}
@@ -384,12 +387,29 @@ func plainStringContent(msg interface{}) (string, bool) {
 	}
 }
 
-func setPlainContent(msg interface{}, content string) {
+// withPlainContent returns a shallow copy of a plain-string message with its
+// content updated so callers' original message maps are never mutated in place.
+func withPlainContent(msg interface{}, content string) interface{} {
 	switch m := msg.(type) {
 	case map[string]string:
-		m["content"] = content
+		cp := make(map[string]string, len(m))
+		for k, v := range m {
+			cp[k] = v
+		}
+		cp["content"] = content
+		return cp
 	case map[string]interface{}:
-		m["content"] = content
+		cp := make(map[string]interface{}, len(m))
+		for k, v := range m {
+			cp[k] = v
+		}
+		cp["content"] = content
+		return cp
+	case ConversationEntry:
+		m.Content = content
+		return m
+	default:
+		return msg
 	}
 }
 
@@ -411,6 +431,7 @@ func removeMessages(messages []interface{}, indexes ...int) []interface{} {
 // StripExtraHandoffMemos leaves one memo block. primary is the message that
 // keeps it. Other plain-string messages lose the block and keep the rest.
 func StripExtraHandoffMemos(messages []interface{}, primary int) []interface{} {
+	var out []interface{}
 	for i, msg := range messages {
 		if i == primary {
 			continue
@@ -419,7 +440,13 @@ func StripExtraHandoffMemos(messages []interface{}, primary int) []interface{} {
 		if !ok || !strings.Contains(text, handoffOpen) {
 			continue
 		}
-		setPlainContent(msg, HandoffOutside(text))
+		if out == nil {
+			out = append([]interface{}(nil), messages...)
+		}
+		out[i] = withPlainContent(msg, HandoffOutside(text))
+	}
+	if out != nil {
+		return out
 	}
 	return messages
 }
@@ -775,12 +802,14 @@ func trimConversationHandoff(msgs []interface{}, msgBudget int, summarize func(s
 		}
 		part := tail[group.Start:group.End]
 		if hasKeptMemo && !replaced {
-			for _, msg := range part {
+			for j, msg := range part {
 				text, ok := plainStringContent(msg)
 				if !ok || !strings.Contains(text, handoffOpen) {
 					continue
 				}
-				setPlainContent(msg, ReplaceHandoffBlock(text, memo.Render()))
+				copied := append([]interface{}(nil), part...)
+				copied[j] = withPlainContent(msg, ReplaceHandoffBlock(text, memo.Render()))
+				part = copied
 				replaced = true
 				break
 			}

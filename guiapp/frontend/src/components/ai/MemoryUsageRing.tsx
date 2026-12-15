@@ -4,6 +4,7 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { intlLocale, localizeText } from "../../i18n";
 import { Z } from "../ui/zIndex";
 import { getWailsAppModule } from "../../utils/wailsAppModule";
+import { EventsOn } from "../../../wailsjs/runtime";
 import { tailText } from "../../i18n/mnTail"
 
 interface MemoryUsageRingProps {
@@ -141,6 +142,16 @@ function readThemeScope(host: HTMLElement | null, themeMode: "light" | "dark"): 
     };
 }
 
+function categoriesEqual(a?: MemoryStatusCategory[], b?: MemoryStatusCategory[]): boolean {
+    const la = a?.length ?? 0;
+    const lb = b?.length ?? 0;
+    if (la !== lb) return false;
+    for (let i = 0; i < la; i++) {
+        if (a![i].category !== b![i].category || a![i].count !== b![i].count) return false;
+    }
+    return true;
+}
+
 /**
  * A tiny SVG ring chart showing memory usage percentage.
  * Self-contained: fetches data from the Wails binding on mount and every 60s.
@@ -178,7 +189,7 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
                         && prev.embedder_active === next.embedder_active
                         && prev.newest_entry === next.newest_entry
                         && prev.oldest_entry === next.oldest_entry
-                        && (prev.categories?.length ?? 0) === (next.categories?.length ?? 0)) {
+                        && categoriesEqual(prev.categories, next.categories)) {
                         return prev;
                     }
                     return next;
@@ -195,9 +206,16 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
         const interval = setInterval(() => {
             if (!document.hidden) void fetchStatus(true);
         }, 60_000);
+        const onMemoryMutated = () => {
+            if (mountedRef.current) void fetchStatus(true);
+        };
+        const unsubCompressed = EventsOn("memory:compressed", onMemoryMutated);
+        const unsubPipeline = EventsOn("memory:pipeline_completed", onMemoryMutated);
         return () => {
             mountedRef.current = false;
             clearInterval(interval);
+            if (typeof unsubCompressed === "function") unsubCompressed();
+            if (typeof unsubPipeline === "function") unsubPipeline();
         };
     }, [fetchStatus]);
 

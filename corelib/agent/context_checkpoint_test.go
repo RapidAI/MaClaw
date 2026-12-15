@@ -906,6 +906,21 @@ func TestLatestRealUserCheckpointGroupSkipsSyntheticMessages(t *testing.T) {
 	if got := latestRealUserCheckpointGroup(tail, groups, inlineOK); got != 0 {
 		t.Fatalf("latestRealUserCheckpointGroup = %d, want 0 (skip synthetic compaction messages)", got)
 	}
+
+	// Multimodal user turn (image block + caption) is recognized directly as the
+	// newest real user turn rather than falling back to Turn 1.
+	tailMultimodal := append(append([]interface{}{}, tail...),
+		map[string]interface{}{
+			"role": "user",
+			"content": []interface{}{
+				map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": "data:image/png;base64,AAAA"}},
+			},
+		},
+	)
+	mmGroups, mmInline := buildCheckpointGroups(tailMultimodal)
+	if got := latestRealUserCheckpointGroup(tailMultimodal, mmGroups, mmInline); got != len(mmGroups)-1 {
+		t.Fatalf("multimodal latestRealUserCheckpointGroup = %d, want %d", got, len(mmGroups)-1)
+	}
 }
 
 func TestCheckpointHandoffAllKeepsLargeCurrentUserInputOn800KWindow(t *testing.T) {
@@ -1045,6 +1060,27 @@ func TestBuildContextCheckpointPreviewFiltersSyntheticUsersAndPreservesRecoveryH
 	}
 	if !strings.Contains(preview, "tool=context_checkpoint id=20261215T000000_context_checkpoint_prev123") {
 		t.Fatalf("recovery handle footer was not carried forward into older_lossless_tool_handles:\n%s", preview)
+	}
+}
+
+func TestFoldHandoffUserDoesNotMutateCallerMessageMaps(t *testing.T) {
+	origUser := map[string]interface{}{"role": "user", "content": "original user prompt"}
+	origMemo := map[string]string{"role": "user", "content": handoffOpen + "\ntask: prior work\n" + handoffClose}
+	msgs := []interface{}{
+		map[string]string{"role": "system", "content": "sys"},
+		origMemo,
+		origUser,
+	}
+	folded := FoldHandoffUser(msgs, 1, nil)
+	if len(folded) != 2 {
+		t.Fatalf("expected 2 messages after fold, got %d", len(folded))
+	}
+	if origUser["content"] != "original user prompt" {
+		t.Fatalf("FoldHandoffUser mutated caller map in place: %q", origUser["content"])
+	}
+	_, foldedText := ExtractRoleContent(folded[1])
+	if !strings.Contains(foldedText, "original user prompt") || !strings.Contains(foldedText, handoffOpen) {
+		t.Fatalf("folded message missing expected content: %q", foldedText)
 	}
 }
 

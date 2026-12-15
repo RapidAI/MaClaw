@@ -50,11 +50,16 @@ func TestProductionMemoryWritesUseCorelibHelpers(t *testing.T) {
 		}
 		name := d.Name()
 		if d.IsDir() {
+			// Every dot-prefixed directory here is tooling state, not this
+			// checkout's source: ".git", ".worktrees" (sibling branch
+			// checkouts whose older copies predate this policy), ".tmp"
+			// (commit-tree scratch), ".agent_tmp", ".devin-tmp", … Skipping
+			// all of them beats naming each offender after it trips.
+			if strings.HasPrefix(name, ".") {
+				return filepath.SkipDir
+			}
 			switch name {
-			// ".worktrees" holds sibling git-worktree checkouts of other
-			// branches: their older copies of this package predate the
-			// policy and are not this checkout's source.
-			case ".git", "node_modules", "vendor", "build", "dist", ".claude", ".worktrees":
+			case "node_modules", "vendor", "build", "dist":
 				return filepath.SkipDir
 			}
 			return nil
