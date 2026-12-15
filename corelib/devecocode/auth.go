@@ -373,8 +373,6 @@ type tokenCheckResponse struct {
 	UserInfo *struct {
 		AccessToken  string `json:"accessToken"`
 		RefreshToken string `json:"refreshToken"`
-		NationalCode string `json:"nationalCode"`
-		RealName     string `json:"realName"`
 	} `json:"userInfo"`
 }
 
