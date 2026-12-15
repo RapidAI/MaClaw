@@ -1223,7 +1223,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                     {t("Model Provider Management", "模型服务商管理", "模型服務商管理")}
                                 </span>
                                 <span className="llm-config-dialog__subtitle">
-                                    {t("Pick a provider, verify the connection, and keep credentials current.", "选择服务商，检测连通性并维护连接凭据。", "選擇服務商，檢測連通性並維護連接憑據。")}
+                                    {t("Pick a provider, fill in the credentials, then click Test & Save to verify the connection.", "选择服务商，填写凭据后点「检测并保存」验证连接。", "選擇服務商，填寫憑據後點「檢測並保存」驗證連接。")}
                                 </span>
                             </div>
                             <button className="llm-config-dialog__close" onClick={closeDialog} aria-label={t("Close", "关闭")}>
@@ -1238,7 +1238,13 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
                         {/* Provider selection */}
                         <div className="llm-config-provider-section">
-                            <label style={labelStyle}>{t("Select Provider", "选择服务商")}</label>
+                            <div className="llm-config-provider-section__head">
+                                <label style={labelStyle}>{t("Select Provider", "选择服务商")}</label>
+                                <span className="llm-config-provider-legend">
+                                    <span className="llm-config-provider-chip__dot" aria-hidden="true" />
+                                    {t("Connection verified", "已验证连接", "已驗證連接")}
+                                </span>
+                            </div>
                             <div className="llm-config-provider-grid">
                                 {hasHubEntitlement && !hasHubProviderInDialog && (
                                     <button
@@ -1293,7 +1299,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 {/* Never offer a destructive-looking empty state while the saved list is unresolved. */}
                                 {providerListReady && (
                                     <button
-                                        className={"llm-config-provider-chip" + (dlgIsNone && (!currentIsLocalImport || dlgNonePicked) ? " is-active" : "")}
+                                        className={"llm-config-provider-chip llm-config-provider-chip--none" + (dlgIsNone && (!currentIsLocalImport || dlgNonePicked) ? " is-active" : "")}
                                         onClick={() => dlgSelectProvider(null)}
                                     >
                                         {t("None", "暂不配置")}
@@ -1349,23 +1355,25 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                 <div className="llm-config-form-columns">
                                 {!dlgProvider.import_source && (
                                 <div className="llm-config-form-section">
-                                    <div className="llm-config-form-section__title">{t("Connection", "连接配置", "連接配置")}</div>
-
-                                {/* Custom: quick-fill from known endpoints */}
-                                {dlgProvider.is_custom && (
-                                    <div style={{ marginBottom: 10 }}>
-                                        <label style={labelStyle}>{t("Quick-fill from known provider", "从已知服务商快速填充")}</label>
+                                {/* Custom: the quick-fill select lives on the section head row
+                                    so a known provider fills 连接配置 without a full label row. */}
+                                {dlgProvider.is_custom ? (
+                                    <div className="llm-config-form-section__head">
+                                        <div className="llm-config-form-section__title">{t("Connection", "连接配置", "連接配置")}</div>
                                         <select
-                                            style={{ ...inputStyle, cursor: "pointer" }}
+                                            className="llm-config-quickfill"
+                                            aria-label={t("Quick-fill from known provider", "从已知服务商快速填充")}
                                             value=""
                                             onChange={e => dlgQuickFill(e.target.value)}
                                         >
-                                            <option value="">{t("-- Select a known provider to auto-fill --", "-- 选择已知服务商自动填充 --")}</option>
+                                            <option value="">{t("Auto-fill on select", "选择后自动填充")}</option>
                                             {KNOWN_OPENAI_ENDPOINTS.map(ep => (
                                                 <option key={ep.name} value={ep.name}>{presetProviderDisplayName(lang, ep.name)} — {ep.model}</option>
                                             ))}
                                         </select>
                                     </div>
+                                ) : (
+                                    <div className="llm-config-form-section__title">{t("Connection", "连接配置", "連接配置")}</div>
                                 )}
 
                                 {/* Protocol selection — only for custom providers */}
@@ -1495,13 +1503,13 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                             <span style={{ fontSize: "0.68rem", color: colors.textMuted, marginLeft: 6 }}>
                                                 {providerModels.length > 0
                                                     ? t("(select model)", "（选择模型）")
-                                                    : t("(click Fetch to browse)", "（可点击“获取”浏览）", "（可點擊「獲取」瀏覽）")}
+                                                    : t("(click Fetch to browse)", "（可点「获取」浏览）", "（可點「獲取」瀏覽）")}
                                             </span>
                                         ) : dlgProvider.is_custom ? (
                                             <span style={{ fontSize: "0.68rem", color: colors.textMuted, marginLeft: 6 }}>
                                                 {providerModels.length > 0
                                                     ? t("(select model)", "（选择模型）")
-                                                    : t("(click Fetch to browse)", "（可点击“获取”浏览）", "（可點擊「獲取」瀏覽）")}
+                                                    : t("(click Fetch to browse)", "（可点「获取」浏览）", "（可點「獲取」瀏覽）")}
                                             </span>
                                         ) : (
                                             <span style={{ fontSize: "0.68rem", color: colors.textMuted, marginLeft: 6 }}>
@@ -1509,7 +1517,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                                     ? t("(select model)", "（选择模型）")
                                                     : dlgProvider.name === "\u706b\u5c71\u5f15\u64ce Agent Plan"
                                                         ? t("(preset model, enter manually)", "（预设模型，请手动填写）", "（預設模型，請手動填寫）")
-                                                        : t("(preset, click Fetch to browse)", "（预设，可点击“获取”浏览可用模型）", "（預設，可點擊「獲取」瀏覽可用模型）")}
+                                                        : t("(preset, click Fetch to browse)", "（预设，可点「获取」浏览）", "（預設，可點「獲取」瀏覽）")}
                                             </span>
                                         )}
                                     </label>
