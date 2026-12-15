@@ -3379,27 +3379,27 @@ func parseSSEToResponseWithToolParser(body []byte, contentToolParser contentTool
 	var skippedLines int
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == sseStreamLineTooLarge {
+		line := scanner.Bytes()
+		if bytes.Equal(line, sseStreamLineTooLargeBytes) {
 			skippedLines++
 			if err := noteSkippedSSELine("OpenAI", skippedLines); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		payload, ok := sseEventData(line)
+		payload, ok := sseEventDataBytes(line)
 		if !ok {
 			continue
 		}
-		if payload == "" || payload == "[DONE]" {
+		if len(payload) == 0 || bytes.Equal(payload, sseDoneBytes) {
 			continue
 		}
-		if upstreamErr := upstreamModelErrorFromPayload([]byte(payload)); upstreamErr != nil {
+		if upstreamErr := upstreamModelErrorFromPayload(payload); upstreamErr != nil {
 			return nil, upstreamErr
 		}
 
 		var chunk sseChunk
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		if err := json.Unmarshal(payload, &chunk); err != nil {
 			continue
 		}
 		if id := strings.TrimSpace(chunk.ID); id != "" {

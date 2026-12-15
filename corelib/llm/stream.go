@@ -1206,12 +1206,12 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 	// function has not advanced. The extra byte lets the splitter see an
 	// event past its window and skip to the blank line that ends it.
 	scanner.Buffer(make([]byte, 0, 64*1024), sseStreamMaxLineBytes+1)
-	var lastPayload string
+	var lastPayloadBuf []byte
 	var skippedLines int
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == sseStreamLineTooLarge {
+		line := scanner.Bytes()
+		if bytes.Equal(line, sseStreamLineTooLargeBytes) {
 			// One event that cannot fit is a cut, not a transport failure.
 			// Returning the prefix with an error makes the agent loop discard
 			// the deltas this scan already kept. Later events may close the turn.
@@ -1221,25 +1221,24 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 			}
 			continue
 		}
-		payload, ok := sseEventData(line)
+		payload, ok := sseEventDataBytes(line)
 		if !ok {
 			continue
 		}
-		if payload == "" || payload == "[DONE]" {
+		if len(payload) == 0 || bytes.Equal(payload, sseDoneBytes) {
 			continue
 		}
-		lastPayload = payload
-		payloadBytes := []byte(payload)
+		lastPayloadBuf = append(lastPayloadBuf[:0], payload...)
 
 		var chunk sseChunk
-		if err := json.Unmarshal(payloadBytes, &chunk); err != nil {
-			if upstreamErr := upstreamModelErrorFromPayload(payloadBytes); upstreamErr != nil {
+		if err := json.Unmarshal(payload, &chunk); err != nil {
+			if upstreamErr := upstreamModelErrorFromPayload(payload); upstreamErr != nil {
 				return nil, upstreamErr
 			}
 			continue
 		}
 		if len(chunk.Error) > 0 || (len(chunk.Code) > 0 && len(chunk.Choices) == 0 && (chunk.Message != "" || chunk.Msg != "")) {
-			if upstreamErr := upstreamModelErrorFromPayload(payloadBytes); upstreamErr != nil {
+			if upstreamErr := upstreamModelErrorFromPayload(payload); upstreamErr != nil {
 				return nil, upstreamErr
 			}
 		}
@@ -1422,7 +1421,7 @@ func parseSSEStreamPrefill(body io.Reader, onToken TokenCallback, onReasoning To
 		Usage:      usage,
 	}
 	if strings.TrimSpace(msg.Content) == "" && strings.TrimSpace(msg.ReasoningContent) == "" && len(msg.ToolCalls) == 0 && !legacyFunctionCallSeen {
-		log.Printf("[LLM-stream] upstream empty completion finish=%q payload=%s", finishReason, truncateUpstreamError(lastPayload))
+		log.Printf("[LLM-stream] upstream empty completion finish=%q payload=%s", finishReason, truncateUpstreamError(string(lastPayloadBuf)))
 	}
 	if streamErr != nil {
 		// A cut in the middle of a tool call that left no answer text and no
@@ -1472,19 +1471,19 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 	var skippedLines int
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		if line == sseStreamLineTooLarge {
+		line := scanner.Bytes()
+		if bytes.Equal(line, sseStreamLineTooLargeBytes) {
 			skippedLines++
 			if err := noteSkippedSSELine("Anthropic", skippedLines); err != nil {
 				return nil, err
 			}
 			continue
 		}
-		payload, ok := sseEventData(line)
+		payload, ok := sseEventDataBytes(line)
 		if !ok {
 			continue
 		}
-		if payload == "" || payload == "[DONE]" {
+		if len(payload) == 0 || bytes.Equal(payload, sseDoneBytes) {
 			continue
 		}
 
@@ -1514,7 +1513,7 @@ func parseAnthropicSSEStreamWithReasoning(body io.Reader, onToken TokenCallback,
 			} `json:"message,omitempty"`
 			Usage *Usage `json:"usage,omitempty"`
 		}
-		if err := json.Unmarshal([]byte(payload), &event); err != nil {
+		if err := json.Unmarshal(payload, &event); err != nil {
 			continue
 		}
 
@@ -1759,21 +1758,64 @@ func sseLinePastWindow(data []byte, maxLine int) (bool, int) {
 	return true, advance
 }
 
+var (
+	sseStreamLineTooLargeBytes = []byte(sseStreamLineTooLarge)
+	sseDataPrefixBytes         = []byte("data:")
+	sseDoneBytes               = []byte("[DONE]")
+)
+
+// sseEventDataBytes joins every data field in one event. A folded payload is
+// still one JSON value; an event: line is not payload. Comment and id
+// fields are ignored. ok is false when the event carries no data field. The
+// common single-line event returns a subslice of event with no allocation.
+func sseEventDataBytes(event []byte) ([]byte, bool) {
+	if len(event) == 0 {
+		return nil, false
+	}
+	if bytes.IndexByte(event, '\n') < 0 {
+		line := bytes.TrimSuffix(event, []byte("\r"))
+		if !bytes.HasPrefix(line, sseDataPrefixBytes) {
+			return nil, false
+		}
+		return bytes.TrimSpace(line[len(sseDataPrefixBytes):]), true
+	}
+	var buf []byte
+	have := false
+	for start := 0; start <= len(event); {
+		end := bytes.IndexByte(event[start:], '\n')
+		line := event[start:]
+		if end >= 0 {
+			line = event[start : start+end]
+			start += end + 1
+		} else {
+			start = len(event) + 1
+		}
+		line = bytes.TrimSuffix(line, []byte("\r"))
+		if !bytes.HasPrefix(line, sseDataPrefixBytes) {
+			continue
+		}
+		part := bytes.TrimSpace(line[len(sseDataPrefixBytes):])
+		if have {
+			buf = append(buf, '\n')
+		}
+		buf = append(buf, part...)
+		have = true
+	}
+	if !have {
+		return nil, false
+	}
+	return buf, true
+}
+
 // sseEventData joins every data field in one event. A folded payload is
 // still one JSON value; an event: line is not payload. Comment and id
 // fields are ignored. ok is false when the event carries no data field.
 func sseEventData(event string) (string, bool) {
-	var lines []string
-	for _, line := range strings.Split(event, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, "data:") {
-			lines = append(lines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
-		}
-	}
-	if len(lines) == 0 {
+	payload, ok := sseEventDataBytes([]byte(event))
+	if !ok {
 		return "", false
 	}
-	return strings.Join(lines, "\n"), true
+	return string(payload), true
 }
 
 func sseEventEnd(data []byte) (int, bool) {

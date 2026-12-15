@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -895,15 +897,11 @@ func marshalMarkupArgPairs(pairs [][]string) (json.RawMessage, bool) {
 }
 
 func splitLeadingToolName(body string) (string, string, bool) {
-	m := contentLeadingToolNameRe.FindStringSubmatch(body)
-	if len(m) < 2 {
+	name, end, ok := scanLeadingToolName(body)
+	if !ok {
 		return "", body, false
 	}
-	name := strings.TrimSpace(m[1])
-	if name == "" {
-		return "", body, false
-	}
-	rest := strings.TrimSpace(body[len(m[0]):])
+	rest := strings.TrimSpace(body[end:])
 	if rest == "" || rest[0] == '<' || rest[0] == '{' {
 		return name, rest, true
 	}
@@ -1303,19 +1301,19 @@ func couldBecomeLeakedLineOrientedToolLineMatching(line string, allowCompactName
 	if name := compactJSONToolLineNameMatching(trimmed, compactStreamNameValidator(allowCompactName)); name != "" {
 		return true
 	}
-	fields := strings.Fields(trimmed)
-	switch len(fields) {
+	first, second, count := firstWhitespaceFields(trimmed, 2)
+	switch count {
 	case 1:
-		return couldBeLeakedToolNamePrefix(fields[0])
+		return couldBeLeakedToolNamePrefix(first)
 	case 2:
-		return looksLikeJunkToolCallPrefix(fields[0]) && strings.HasPrefix(strings.ToLower(fields[1]), "glob")
+		return looksLikeJunkToolCallPrefix(first) && strings.HasPrefix(strings.ToLower(second), "glob")
 	default:
 		return false
 	}
 }
 
 func couldBeLeakedToolNamePrefix(ident string) bool {
-	if contentLeadingToolNameRe.FindString(ident) != ident {
+	if _, end, ok := scanLeadingToolName(ident); !ok || end != len(ident) {
 		return false
 	}
 	lower := strings.ToLower(ident)
@@ -1352,8 +1350,12 @@ func firstContentToolCallMarkerIndexMatching(s string, allowCompactName func(str
 			best = idx
 		}
 	}
-	if loc := contentDSMLMarkerRe.FindStringIndex(s); loc != nil && (best < 0 || loc[0] < best) {
-		best = loc[0]
+	// The DSML marker regex always carries the literal letters DSML; skip the
+	// backtracking scan for the common prose chunk that has none.
+	if hasDSMLWord(s) {
+		if loc := contentDSMLMarkerRe.FindStringIndex(s); loc != nil && (best < 0 || loc[0] < best) {
+			best = loc[0]
+		}
 	}
 	if idx := leakedLineOrientedToolMarkerIndex(s); idx >= 0 && (best < 0 || idx < best) {
 		best = idx
@@ -1976,15 +1978,11 @@ func braceCompactObject(rest string) (raw, tail string, ok bool) {
 
 func splitParenCompactToolHead(line string) (name, rest string, ok bool) {
 	trimmed := strings.TrimSpace(line)
-	m := contentLeadingToolNameRe.FindStringSubmatch(trimmed)
-	if len(m) < 2 {
+	name, end, ok := scanLeadingToolName(trimmed)
+	if !ok {
 		return "", "", false
 	}
-	name = strings.TrimSpace(m[1])
-	if name == "" {
-		return "", "", false
-	}
-	rest = strings.TrimSpace(trimmed[len(m[0]):])
+	rest = strings.TrimSpace(trimmed[end:])
 	if rest == "" || rest[0] != '(' {
 		return "", "", false
 	}
@@ -2791,18 +2789,18 @@ func lineOrientedToolName(line string) string {
 	if line == "" {
 		return ""
 	}
-	fields := strings.Fields(line)
-	switch len(fields) {
+	first, second, count := firstWhitespaceFields(line, 2)
+	switch count {
 	case 1:
-		if looksLikeLineOrientedToolName(fields[0]) {
-			return fields[0]
+		if looksLikeLineOrientedToolName(first) {
+			return first
 		}
 	case 2:
-		if !looksLikeLineOrientedToolName(fields[1]) {
+		if !looksLikeLineOrientedToolName(second) {
 			return ""
 		}
-		if looksLikeJunkToolCallPrefix(fields[0]) || strings.HasSuffix(strings.ToLower(fields[1]), "_tool") {
-			return fields[1]
+		if looksLikeJunkToolCallPrefix(first) || strings.HasSuffix(strings.ToLower(second), "_tool") {
+			return second
 		}
 	}
 	return ""
@@ -2810,7 +2808,10 @@ func lineOrientedToolName(line string) string {
 
 func looksLikeLineOrientedToolName(name string) bool {
 	name = strings.TrimSpace(name)
-	if name == "" || contentLeadingToolNameRe.FindString(name) != name {
+	if name == "" {
+		return false
+	}
+	if _, end, ok := scanLeadingToolName(name); !ok || end != len(name) {
 		return false
 	}
 	lower := strings.ToLower(name)
@@ -2844,7 +2845,78 @@ func looksLikeJunkToolCallPrefix(s string) bool {
 	return hasDigit
 }
 
+// scanLeadingToolName matches ^([A-Za-z_][A-Za-z0-9_.-]*) without the regexp
+// engine; it runs for every streamed chunk in the content tool-call filter.
+func scanLeadingToolName(s string) (name string, end int, ok bool) {
+	if s == "" {
+		return "", 0, false
+	}
+	c := s[0]
+	if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_') {
+		return "", 0, false
+	}
+	i := 1
+	for i < len(s) {
+		c = s[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' {
+			i++
+			continue
+		}
+		break
+	}
+	return s[:i], i, true
+}
+
+// firstWhitespaceFields returns the first two strings.Fields-style tokens and
+// the field count capped at limit+1, without allocating a slice per call.
+func firstWhitespaceFields(s string, limit int) (first, second string, count int) {
+	if limit < 2 {
+		limit = 2
+	}
+	i := 0
+	for i < len(s) {
+		for i < len(s) {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if !unicode.IsSpace(r) {
+				break
+			}
+			i += size
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if unicode.IsSpace(r) {
+				break
+			}
+			i += size
+		}
+		count++
+		if count == 1 {
+			first = s[start:i]
+		} else if count == 2 {
+			second = s[start:i]
+		}
+		if count > limit {
+			break
+		}
+	}
+	if count > limit {
+		count = limit + 1
+	}
+	return first, second, count
+}
+
 func stripContentSpecialTokens(s string) string {
+	s = strings.TrimSpace(s)
+	// Every token the pattern matches starts with the literal "<|". Prose
+	// without it skips the regex engine (this runs per streamed chunk and
+	// per candidate line).
+	if !strings.Contains(s, "<|") {
+		return s
+	}
 	return strings.TrimSpace(contentSpecialTokenRe.ReplaceAllString(s, ""))
 }
 
@@ -2893,7 +2965,7 @@ func compactOfficialNamePendingHoldLenMatching(s string, allowName func(string) 
 		last = s[idx+1:]
 	}
 	trimmed := stripContentSpecialTokens(strings.TrimSpace(last))
-	if len(strings.Fields(trimmed)) != 1 || !compactOfficialFetchName(trimmed, allowName) {
+	if _, _, count := firstWhitespaceFields(trimmed, 2); count != 1 || !compactOfficialFetchName(trimmed, allowName) {
 		return 0
 	}
 	return len(last)
@@ -2953,26 +3025,28 @@ func compactJSONToolMarkerIndex(s string) int {
 
 func compactJSONToolMarkerIndexMatching(s string, allowName func(string) bool) int {
 	allowName = compactStreamNameValidator(allowName)
-	parts := strings.Split(s, "\n")
-	offset := 0
-	last := len(parts) - 1
-	for i, line := range parts {
+	for offset := 0; ; {
+		line := s[offset:]
+		next := strings.IndexByte(line, '\n')
+		hasNewline := next >= 0
+		if hasNewline {
+			line = line[:next]
+		}
 		if name := compactJSONToolLineNameMatching(line, allowName); name != "" {
 			return offset
 		}
 		// A cut-off call can still close on the last line. Once a newline
 		// arrives, that line will not become a valid call.
-		if i != last {
+		if hasNewline {
 			if _, _, _, kind := classifyParenCompact(line, allowName); kind == parenCompactCutOff || kind == parenCompactHy3Open {
 				return offset
 			}
 		}
-		offset += len(line)
-		if i < len(parts)-1 {
-			offset++
+		if !hasNewline {
+			return -1
 		}
+		offset += next + 1
 	}
-	return -1
 }
 
 // markerIsOpenBareToolName reports a suppress-worthy tool name that is still
@@ -2996,19 +3070,21 @@ func markerIsOpenBareToolName(s string, idx int) bool {
 }
 
 func leakedLineOrientedToolMarkerIndex(s string) int {
-	parts := strings.Split(s, "\n")
-	offset := 0
-	for i, line := range parts {
+	for offset := 0; ; {
+		line := s[offset:]
+		next := strings.IndexByte(line, '\n')
+		if next >= 0 {
+			line = line[:next]
+		}
 		name := lineOrientedToolName(strings.TrimSpace(line))
 		if name != "" && leakedToolNameShouldSuppressStream(name) {
 			return offset
 		}
-		offset += len(line)
-		if i < len(parts)-1 {
-			offset++
+		if next < 0 {
+			return -1
 		}
+		offset += next + 1
 	}
-	return -1
 }
 
 func leakedToolNameShouldSuppressStream(name string) bool {

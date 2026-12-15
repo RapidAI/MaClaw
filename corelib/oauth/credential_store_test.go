@@ -207,6 +207,55 @@ func TestFileCredentialStore_AtomicWrite(t *testing.T) {
 	}
 }
 
+func TestFileCredentialStore_CachesReadsAndSeesExternalWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "creds.json")
+	store := NewFileCredentialStore(path)
+
+	// Missing file is cached as empty and later creation is observed.
+	if cred, err := store.Read("test"); err != nil || cred != nil {
+		t.Fatalf("Read missing: cred=%+v err=%v", cred, err)
+	}
+	if err := os.WriteFile(path, []byte(`{"test":{"type":"oauth","access_token":"v1"}}`), 0600); err != nil {
+		t.Fatalf("write credentials: %v", err)
+	}
+	cred, err := store.Read("test")
+	if err != nil || cred == nil || cred.AccessToken != "v1" {
+		t.Fatalf("Read after external create: cred=%+v err=%v", cred, err)
+	}
+
+	// Mutating the returned value must not alter the cached snapshot.
+	cred.AccessToken = "mutated"
+	again, _ := store.Read("test")
+	if again == nil || again.AccessToken != "v1" {
+		t.Fatalf("cache poisoned by caller mutation: %+v", again)
+	}
+
+	// A different file size (external write) invalidates the cache.
+	if err := os.WriteFile(path, []byte(`{"test":{"type":"oauth","access_token":"external-v2"}}`), 0600); err != nil {
+		t.Fatalf("external write: %v", err)
+	}
+	cred, err = store.Read("test")
+	if err != nil || cred == nil || cred.AccessToken != "external-v2" {
+		t.Fatalf("Read after external write: cred=%+v err=%v", cred, err)
+	}
+
+	// In-process Modify updates the cache immediately.
+	if err := store.Modify("test", func(old *StoredCredential) (*StoredCredential, error) {
+		if old == nil || old.AccessToken != "external-v2" {
+			t.Fatalf("Modify saw stale credential: %+v", old)
+		}
+		old.AccessToken = "v3"
+		return old, nil
+	}); err != nil {
+		t.Fatalf("Modify: %v", err)
+	}
+	cred, _ = store.Read("test")
+	if cred == nil || cred.AccessToken != "v3" {
+		t.Fatalf("Read after Modify: %+v", cred)
+	}
+}
+
 func TestStoredCredential_IsExpired(t *testing.T) {
 	cases := []struct {
 		name    string
