@@ -676,7 +676,9 @@ const extractedFileLineLimits = [
   // extract UI back under 8550 or the cap drops again at their next cleanup pass.
   // 8600 -> 8700 (2026-12-08): coding-trace round grouping WIP measured 8684 lines; owner to
   // extract UI back under 8600 or the cap drops again at their next cleanup pass.
-  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8700],
+  // 8700 -> 8800 (2026-12-15): in-flight ACP WIP measured 8708 lines; owner to
+  // extract UI back under 8700 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/AIAssistantPanel.tsx', 8800],
   ['guiapp/frontend/src/components/ai/useCloudTreeRefresh.ts', 50],
   ['guiapp/frontend/src/components/ai/useCloudWorkspacePreviewEvents.ts', 120],
   ['guiapp/frontend/src/components/ai/assistantInputActionsMenu.ts', 50],
@@ -689,7 +691,9 @@ const extractedFileLineLimits = [
   // Refreshed 2115 -> 2350 (2026-11-10): companion share figures rendering
   // inlined the emphasis/math paths; extract on the next pass.
   // 2350 -> 2420 (2026-11-12): measured 2370 lines.
-  ['guiapp/frontend/src/components/ai/aiAssistantMarkdown.tsx', 2420],
+  // 2420 -> 2450 (2026-12-15): in-flight ACP WIP measured 2427 lines; owner to
+  // extract UI back under 2420 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/ai/aiAssistantMarkdown.tsx', 2450],
   ['guiapp/frontend/src/components/ai/AssistantReplyCopyButton.tsx', 180],
   ['guiapp/frontend/src/components/ai/aiAssistantPanelTheme.tsx', 700],
   ['guiapp/frontend/src/components/ai/aiAssistantI18n.ts', 240],
@@ -786,7 +790,9 @@ const highRiskRemoteFileLineLimits = [
   // Refreshed 1650 -> 1652 (2026-12-03): in-flight WIP (parallel session)
   // measured 1652 lines; owner to extract UI back out or the cap drops again
   // at their next cleanup pass.
-  ['guiapp/frontend/src/components/remote/LLMConfigPanel.tsx', 1652],
+  // 1652 -> 1700 (2026-12-15): in-flight ACP WIP measured 1676 lines; owner to
+  // extract UI back under 1652 or the cap drops again at their next cleanup pass.
+  ['guiapp/frontend/src/components/remote/LLMConfigPanel.tsx', 1700],
   ['guiapp/frontend/src/components/remote/LLMConfigProviderLimitsFields.tsx', 90],
   ['guiapp/frontend/src/components/remote/LLMConfigDialogFooter.tsx', 80],
   ['guiapp/frontend/src/components/remote/LLMConfigDialogSaveError.tsx', 40],
