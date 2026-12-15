@@ -2062,8 +2062,8 @@ export function renderMessage(
                 bodyContent = stripAssistantToolCallMarkers(formattedContent).trim();
             }
             // The session agent's block: the same shape as a coding round —
-            // the goal the model states, the operations behind it (every
-            // thought on its own row, every call on its own row), and the
+            // the goal the model states, the operations behind it (its
+            // thinking as one block, every call on its own row), and the
             // closing line with the counts. A coding turn has its own trail
             // (rounds, each with an aggregate line), so this is the ordinary
             // chat's shape only. A /btw side query is a result, not a

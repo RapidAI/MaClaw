@@ -88,6 +88,34 @@ describe("coding round order", () => {
         expect(container.querySelector(".caps-process-summary-chevron")).toBeTruthy();
     });
 
+    it("leaves a round with no rows to fold as a plain status line", () => {
+        const { container } = render(
+            <CodingAgentProcessTimeline
+                items={[
+                    row("goal", event({ event: "assistant_note", detail: "先修好 DNS 解析" })),
+                    {
+                        id: "think-1",
+                        sequence: 2,
+                        kind: "thinking",
+                        content: "先看解析在哪一步丢了。",
+                        timestamp: 1_000,
+                    },
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        // No tool rows behind the line: a button and a chevron would promise
+        // an open that has nothing to show.
+        const summary = screen.getByTestId("coding-agent-round-summary");
+        expect(summary.tagName).toBe("DIV");
+        expect(summary.getAttribute("aria-expanded")).toBeNull();
+        expect(summary.textContent || "").toContain("思考 1 次");
+        expect(container.querySelector(".caps-process-summary-chevron")).toBeNull();
+    });
+
     it("renders inline code in the narration line", () => {
         // The narration is the model's own sentence. Its code spans have to
         // read as code, with the delimiters gone.
