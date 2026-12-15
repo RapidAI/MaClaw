@@ -24,7 +24,10 @@
 .llm-config-provider-grid .llm-config-tokenbank-btn {
     position: absolute;
     top: -4px;
-    right: -2px;
+    /* 相对包裹层右上角外移 10px：包裹层剥掉皮肤误涂的 9px 内边距后与胶囊同框，
+       不外移的 -2px 会压住服务商名文字尾部（grok-api2 的「2」）。-10px 让角标
+       从文字边界（胶囊 12px 右内边距）起悬在边角，只探进 8px 行距一点。 */
+    right: -10px;
     z-index: 2;
     display: inline-flex;
     align-items: center;
