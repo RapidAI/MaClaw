@@ -36,6 +36,31 @@ func TestApplyPlatformWindowChrome(t *testing.T) {
 	applyPlatformWindowChrome(nil)
 }
 
+func TestDarwinDockReopenShouldRevealMain(t *testing.T) {
+	if darwinDockReopenShouldRevealMain(nil, false) {
+		t.Fatal("nil app must not reveal")
+	}
+	a := &App{}
+	if darwinDockReopenShouldRevealMain(a, true) {
+		t.Fatal("a visible window needs no Dock reopen reveal")
+	}
+	if darwinDockReopenShouldRevealMain(a, false) {
+		t.Fatal("a shown, started app needs no Dock reopen reveal")
+	}
+	a.mainWindowHidden.Store(true)
+	if !darwinDockReopenShouldRevealMain(a, false) {
+		t.Fatal("a hidden main window should be revealed from the Dock")
+	}
+	if darwinDockReopenShouldRevealMain(a, true) {
+		t.Fatal("visible windows must suppress the Dock reopen reveal")
+	}
+	a.mainWindowHidden.Store(false)
+	a.mainWindowPending.Store(true)
+	if !darwinDockReopenShouldRevealMain(a, false) {
+		t.Fatal("a pending companion-only main window should be promoted from the Dock")
+	}
+}
+
 func TestMainWindowCloseShouldHide(t *testing.T) {
 	if mainWindowCloseShouldHide(nil) {
 		t.Fatal("nil app must not run the hide flow")

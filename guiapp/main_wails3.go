@@ -110,6 +110,19 @@ func mainWindowCloseShouldHide(a *App) bool {
 	return a.ctx == nil || a.ctx.Err() == nil
 }
 
+// darwinDockReopenShouldRevealMain reports whether clicking the Dock icon
+// should run the app's own reveal path. Wails' built-in reopen handler only
+// calls Show() on hidden windows, which leaves mainWindowHidden stale; the
+// next native close then skips its hide actions and tray state keeps treating
+// the visible window as hidden. revealMainWindow also handles a pending
+// companion-only launch, so reuse it whenever the app owns the hidden state.
+func darwinDockReopenShouldRevealMain(a *App, hasVisibleWindows bool) bool {
+	if a == nil || hasVisibleWindows {
+		return false
+	}
+	return a.mainWindowHidden.Load() || a.mainWindowPending.Load()
+}
+
 // ServiceShutdown routes into the existing shutdown hook.
 func (a *App) ServiceShutdown() {
 	if a.ctx == nil {
@@ -431,6 +444,14 @@ func Main(v string) {
 		})
 		v3app.Event.OnApplicationEvent(events.Mac.ApplicationDidFinishLaunching, func(*application.ApplicationEvent) {
 			app.darwinOnLaunchFileBatch(nil)
+		})
+		v3app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(event *application.ApplicationEvent) {
+			if event == nil || event.Context() == nil {
+				return
+			}
+			if darwinDockReopenShouldRevealMain(app, event.Context().HasVisibleWindows()) {
+				go app.revealMainWindow()
+			}
 		})
 	}
 
