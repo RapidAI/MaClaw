@@ -357,6 +357,24 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 			return nil, err
 		}
 		return relayMachineField(map[string]any{"ok": true, "text": resp.Text}, resp.Machine), nil
+	case "acp_grant":
+		// The local ACP host stays on the person's computer and its token
+		// never leaves it. The grant only carries the approved stream.
+		req := base
+		req.Op = localrelay.OpCheckACP
+		resp, err := localRelay.Call(ctx, key, req)
+		if err != nil {
+			return nil, err
+		}
+		g := localRelay.Mint(localrelay.Grant{
+			Key: key, BotID: botID, BotName: botName, Caller: base.Caller, RunID: base.RunID,
+			Kind: localrelay.KindACP, Machine: resp.Machine,
+		})
+		log.Printf("[local-relay] grant op=%s kind=%s caller=%s machine=%s id=%s", in.Op, g.Kind, g.Caller, g.Machine, g.ID)
+		return relayMachineField(map[string]any{
+			"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind,
+			"idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339),
+		}, resp.Machine), nil
 	case "close":
 		found := localRelay.Revoke(key, strings.TrimSpace(in.ID))
 		return map[string]any{"ok": true, "closed": found}, nil

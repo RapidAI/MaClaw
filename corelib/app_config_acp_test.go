@@ -41,6 +41,18 @@ func TestAcpClientConfigReadsOperatorsChoice(t *testing.T) {
 	}
 }
 
+func TestAcpClientConfigLocalRelayTransport(t *testing.T) {
+	for _, raw := range []string{"localrelay", "local-relay", "local_relay", "relay", "bridge", "localbridge", "local_bridge", "LOCALRELAY"} {
+		cfg := AppConfig{AcpClientEnabled: boolPtr(true), AcpAgentTransport: raw}
+		if got := cfg.AcpAgentTransportKind(); got != "localrelay" {
+			t.Fatalf("transport %q = %q, want localrelay", raw, got)
+		}
+		if !cfg.AcpAgentConfigured() {
+			t.Fatalf("transport %q must count as configured without a command or port", raw)
+		}
+	}
+}
+
 func TestAcpClientConfigTCPNeedsPort(t *testing.T) {
 	cfg := AppConfig{AcpClientEnabled: boolPtr(true), AcpAgentTransport: "tcp"}
 	if cfg.AcpAgentConfigured() {

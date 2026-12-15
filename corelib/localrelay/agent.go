@@ -35,7 +35,7 @@ type Prompt struct {
 	ID      string `json:"id"`
 	BotID   string `json:"bot_id"`
 	BotName string `json:"bot_name"`
-	// Kind is read, write, list or network.
+	// Kind is read, write, list, network or acp.
 	Kind string `json:"kind"`
 	// Caller is the kind of caller asking: "mbot" or "cloud-agent".
 	// The person sees who is asking.
@@ -98,6 +98,10 @@ type Agent struct {
 	RefreshLink func(ctx context.Context, ref string) (string, error)
 	// MCP runs one stdio MCP tool configured on this computer. Nil refuses.
 	MCP func(ctx context.Context, serverID, toolName, argsJSON string) (string, error)
+	// ACP opens the local ACP host connection on this computer. The caller's
+	// token is injected by this side; the cloud side never receives it.
+	// Nil refuses OpACP.
+	ACP func(ctx context.Context) (net.Conn, error)
 
 	mu     sync.Mutex
 	grants map[string]time.Time
@@ -372,6 +376,10 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 		if s.NetworkAccess(string(caller)) == AccessModeDenied {
 			return errCallerDenied(caller, "local resources")
 		}
+	case OpCheckACP, OpACP:
+		if s.FileAccess(string(caller)) == AccessModeDenied {
+			return errCallerDenied(caller, "local ACP")
+		}
 	case OpLanCopy:
 		// lan_copy does both halves: it reads a file AND reaches the
 		// intranet machine the file comes from. A caller that may not
@@ -422,8 +430,40 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 		return a.dial(ctx, stream, s, req)
 	case OpMCP:
 		return a.mcp(ctx, stream, req)
+	case OpCheckACP, OpACP:
+		return a.acp(ctx, stream, s, req)
 	}
 	return &Err{Code: CodeInvalid, Message: "unknown request " + req.Op}
+}
+
+// acp approves the caller once for the local ACP host, then either answers an
+// availability check or pipes the ACP stream to the host connection.
+func (a *Agent) acp(ctx context.Context, stream net.Conn, s Settings, req Request) error {
+	if a == nil || a.ACP == nil {
+		return &Err{Code: CodeDisabled, Message: "this computer cannot serve local ACP"}
+	}
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, "acp", Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "acp", Target: "本地 ACP（编程工具）"}); err != nil {
+		return err
+	}
+	conn, err := a.ACP(ctx)
+	if err != nil {
+		return err
+	}
+	if req.Op == OpCheckACP {
+		_ = conn.Close()
+		return WriteLine(stream, Response{OK: true})
+	}
+	defer conn.Close()
+	if err := WriteLine(stream, Response{OK: true}); err != nil {
+		return nil
+	}
+	ev := TransferEvent{ID: newID(), BotID: req.BotID, BotName: req.BotName, RunID: req.RunID, Direction: "acp", State: "running"}
+	a.notify(ev)
+	up, down := Pipe(stream, conn)
+	ev.Done = up + down
+	ev.State = "closed"
+	a.notify(ev)
+	return nil
 }
 
 func (a *Agent) mcp(ctx context.Context, stream net.Conn, req Request) error {

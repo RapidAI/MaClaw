@@ -11,7 +11,7 @@ package agent
 const ACPAgentToolName = "acp_agent"
 
 // ACPAgentNotConfiguredMessage is returned when the host has no ACP runner.
-const ACPAgentNotConfiguredMessage = "ACP 外部 agent 未配置。请在 设置 → 编程工具 → ACP 中启用并填写 agent 命令（stdio 命令或 tcp 端点）。"
+const ACPAgentNotConfiguredMessage = "ACP 外部 agent 未配置。请在 设置 → 编程工具 → ACP 中启用并填写 agent 命令（stdio 命令、tcp 端点或 localrelay 本地桥）。"
 
 // ACPAgentToolDescription explains when to delegate to an external ACP agent.
 func ACPAgentToolDescription() string {

@@ -518,8 +518,9 @@ type AppConfig struct {
 	AcpAgentCommand string `json:"acp_agent_command,omitempty"`
 	// AcpAgentArgs are extra arguments for the agent command.
 	AcpAgentArgs string `json:"acp_agent_args,omitempty"`
-	// AcpAgentTransport selects "stdio" (default, spawn the agent) or "tcp"
-	// (dial an already running ACP host).
+	// AcpAgentTransport selects "stdio" (default, spawn the agent), "tcp"
+	// (dial an already running ACP host) or "localrelay" (reach the local ACP
+	// host on the person's computer through the local bridge).
 	AcpAgentTransport string `json:"acp_agent_transport,omitempty"`
 	// AcpAgentHost / AcpAgentPort address the ACP host for the tcp transport.
 	AcpAgentHost string `json:"acp_agent_host,omitempty"`
@@ -2586,8 +2587,10 @@ func (c *AppConfig) SetAcpClientEnabled(v bool) {
 	c.AcpClientEnabled = &v
 }
 
-// AcpAgentTransportKind returns the configured ACP transport: "stdio" or
-// "tcp". Empty defaults to "stdio".
+// AcpAgentTransportKind returns the configured ACP transport: "stdio",
+// "tcp" or "localrelay". Empty defaults to "stdio". The local-relay
+// spellings are aliases of "localrelay": the cloud bot reaches the local
+// ACP host on the person's computer through the local bridge.
 func (c *AppConfig) AcpAgentTransportKind() string {
 	if c == nil {
 		return "stdio"
@@ -2595,6 +2598,8 @@ func (c *AppConfig) AcpAgentTransportKind() string {
 	switch strings.ToLower(strings.TrimSpace(c.AcpAgentTransport)) {
 	case "tcp":
 		return "tcp"
+	case "localrelay", "local-relay", "local_relay", "relay", "bridge", "localbridge", "local_bridge":
+		return "localrelay"
 	default:
 		return "stdio"
 	}
@@ -2620,8 +2625,13 @@ func (c *AppConfig) AcpAgentConfigured() bool {
 	if c == nil {
 		return false
 	}
-	if c.AcpAgentTransportKind() == "tcp" {
+	switch c.AcpAgentTransportKind() {
+	case "tcp":
 		return c.AcpAgentPort > 0
+	case "localrelay":
+		// The local ACP host lives on the person's computer and the local
+		// bridge provides the endpoint, so choosing this transport is enough.
+		return true
 	}
 	return strings.TrimSpace(c.AcpAgentCommand) != ""
 }

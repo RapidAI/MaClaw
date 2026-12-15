@@ -130,6 +130,10 @@ type CoreAgentExecutor struct {
 	// keeps computer.control.desktop unpublished. A missing runtime after
 	// publish must be unknown.
 	TrustedComputerUse func(ctx context.Context, principal Principal, action string) (string, error)
+	// ACPBridge opens a stream to the person's local ACP host through the
+	// local relay bridge. The host injects it; nil keeps localrelay calls
+	// refused with a clear reason.
+	ACPBridge ACPBridge
 	// DatabaseSecretResolver resolves profile secret_ref values without ever
 	// exposing credentials to the model or transport payload.
 	DatabaseSecretResolver database.SecretResolver
@@ -508,31 +512,31 @@ type coreAgentCallbacks struct {
 	// next iteration.
 	contentRetrievalHostKnowledgeRan bool
 	auditReader                      reviewedHostAuditReader
-	configManager                 reviewedHostConfigManager
-	mcpProvider                   MCPToolProvider
-	dynamicOperationLedger        DynamicOperationLedger
-	dynamicOperationLedgerMu      sync.Mutex
-	dynamicOperationScope         string
-	taskRelation                  TaskRelationDecision
-	mcpSurfaceMu                  sync.Mutex
-	mcpSurface                    *boundMCPCallSurface
-	skillProvider                 SkillToolProvider
-	skillSurfaceMu                sync.Mutex
-	skillSurface                  *boundSkillCallSurface
-	dynamicSemanticRouting        *DynamicSemanticRouting
-	dynamicSemanticSurface        *coreDynamicSemanticSurface
-	dynamicSemanticInitialized    bool
-	dynamicSemanticManaged        bool
-	loopID                        string
-	botID                         string
-	connectorGate                 *desktopbot.ConnectorGate
-	connectorAsk                  desktopbot.ConnectorAsk
-	botRound                      int32
-	onToken                       func(string)
-	onToolCall                    func(string)
-	onToolResult                  func(name, result string)
-	promptStats                   agent.PromptBundleTokenStats
-	promptStableCacheKey          string
+	configManager                    reviewedHostConfigManager
+	mcpProvider                      MCPToolProvider
+	dynamicOperationLedger           DynamicOperationLedger
+	dynamicOperationLedgerMu         sync.Mutex
+	dynamicOperationScope            string
+	taskRelation                     TaskRelationDecision
+	mcpSurfaceMu                     sync.Mutex
+	mcpSurface                       *boundMCPCallSurface
+	skillProvider                    SkillToolProvider
+	skillSurfaceMu                   sync.Mutex
+	skillSurface                     *boundSkillCallSurface
+	dynamicSemanticRouting           *DynamicSemanticRouting
+	dynamicSemanticSurface           *coreDynamicSemanticSurface
+	dynamicSemanticInitialized       bool
+	dynamicSemanticManaged           bool
+	loopID                           string
+	botID                            string
+	connectorGate                    *desktopbot.ConnectorGate
+	connectorAsk                     desktopbot.ConnectorAsk
+	botRound                         int32
+	onToken                          func(string)
+	onToolCall                       func(string)
+	onToolResult                     func(name, result string)
+	promptStats                      agent.PromptBundleTokenStats
+	promptStableCacheKey             string
 	// lastPromptProfile is set in BuildSystemPrompt so BuildTools can align the
 	// tool surface with light system prompts (same as TUI).
 	lastPromptProfile agent.PromptProfile
@@ -600,6 +604,7 @@ type coreAgentCallbacks struct {
 	trustedSSH                 func(context.Context, Principal, string) (string, error)
 	trustedBrowser             func(context.Context, Principal, string, string) (string, error)
 	trustedComputerUse         func(context.Context, Principal, string) (string, error)
+	acpBridge                  ACPBridge
 	executor                   *CoreAgentExecutor
 	mailboxHost                *mailbox.Host
 	// dispatcherOnce builds the Phase 2 pilot ToolDispatcher at most once per
@@ -924,6 +929,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 		trustedSSH:               e.TrustedSSH,
 		trustedBrowser:           e.TrustedBrowser,
 		trustedComputerUse:       e.TrustedComputerUse,
+		acpBridge:                e.ACPBridge,
 		sshDeps: sshtool.SSHToolDeps{
 			Manager:       sshResources.mgr,
 			BGTaskMgr:     sshResources.bg,
@@ -1946,7 +1952,7 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 		MemoryOwnerID:     c.memoryOwner(),
 		MemoryStrictOwner: strings.TrimSpace(c.botID) != "",
 		SSHHostLister:     c.configuredSSHHosts,
-		HasKnowledgeBase: c.knowledgeStore != nil,
+		HasKnowledgeBase:  c.knowledgeStore != nil,
 		UserProfileSection: func() string {
 			return profile.PromptSection()
 		},

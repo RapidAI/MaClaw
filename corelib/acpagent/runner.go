@@ -11,8 +11,10 @@ import (
 
 // RunnerConfig describes how to reach an external ACP agent.
 //
-// Two transports are supported: "stdio" (default) spawns Command/Args and
-// speaks NDJSON over the pipes, "tcp" dials a running ACP host.
+// Three transports are supported: "stdio" (default) spawns Command/Args and
+// speaks NDJSON over the pipes, "tcp" dials a running ACP host, and
+// "localrelay" opens a stream to the local ACP host on the person's computer
+// through the local bridge (DialContext).
 type RunnerConfig struct {
 	Transport string
 	Command   string
@@ -23,6 +25,12 @@ type RunnerConfig struct {
 	Host  string
 	Port  int
 	Token string
+
+	// DialContext opens the ACP stream for the "localrelay" transport. The
+	// local bridge supplies it: the connection reaches the person's computer
+	// through the outbound GUI link, and the local ACP token is injected on
+	// that computer, never here.
+	DialContext func(ctx context.Context) (net.Conn, error)
 
 	// AutoApprove answers agent permission requests with allow_once. A
 	// delegated task is an explicit operator request, so the workspace stays
@@ -66,21 +74,29 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 		return RunResult{}, fmt.Errorf("acpagent: empty task")
 	}
 	secrets := runnerSecrets(cfg)
+	localRelay := isLocalRelayTransport(cfg.Transport)
 	client, cleanup, err := connectRunner(ctx, cfg)
 	if err != nil {
 		return RunResult{}, err
 	}
 	defer cleanup()
 
-	initParams := InitializeParams{
-		ProtocolVersion: ProtocolVersion,
-		ClientCapabilities: map[string]any{
-			"fs": map[string]any{"readTextFile": true, "writeTextFile": true},
-		},
-		ClientInfo: ImplementationInfo{Name: "maclaw", Title: "MaClaw", Version: "1"},
+	clientCaps := map[string]any{}
+	if !localRelay {
+		// The local-relay agent runs on the person's computer and works on
+		// its own files there. This process must not advertise (or serve)
+		// its filesystem to that agent.
+		clientCaps["fs"] = map[string]any{"readTextFile": true, "writeTextFile": true}
 	}
-	if token := strings.TrimSpace(cfg.Token); token != "" {
-		// MaClaw Mode B authenticates the client during initialize.
+	initParams := InitializeParams{
+		ProtocolVersion:    ProtocolVersion,
+		ClientCapabilities: clientCaps,
+		ClientInfo:         ImplementationInfo{Name: "maclaw", Title: "MaClaw", Version: "1"},
+	}
+	if token := strings.TrimSpace(cfg.Token); token != "" && !localRelay {
+		// MaClaw Mode B authenticates the client during initialize. With the
+		// local relay transport the token stays on the person's computer and
+		// is injected there while forwarding initialize.
 		initParams.AuthToken = token
 	}
 	initCtx, initCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -118,7 +134,7 @@ func RunTask(ctx context.Context, cfg RunnerConfig, task string) (RunResult, err
 	client.SetUpdateHandler(collector.onUpdate)
 
 	var fs FileSystem
-	if cwd != "" {
+	if cwd != "" && !localRelay {
 		fs = LocalFileSystem{Root: cwd}
 	}
 	decider := DenyPermission
@@ -145,8 +161,29 @@ func openSession(ctx context.Context, client *Client, cwd string) (string, error
 	return client.SessionNew(sessionCtx, cwd, nil)
 }
 
+// isLocalRelayTransport reports whether kind names the local-relay transport.
+func isLocalRelayTransport(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "localrelay", "local-relay", "local_relay", "relay", "bridge", "localbridge", "local_bridge":
+		return true
+	}
+	return false
+}
+
 // connectRunner opens the transport and returns the client plus its cleanup.
 func connectRunner(ctx context.Context, cfg RunnerConfig) (*Client, func(), error) {
+	if isLocalRelayTransport(cfg.Transport) {
+		if cfg.DialContext == nil {
+			return nil, nil, fmt.Errorf("acpagent: localrelay transport needs a local bridge connection")
+		}
+		conn, err := cfg.DialContext(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		client := NewClient(conn, conn)
+		client.SetCloser(conn)
+		return client, func() { _ = client.Close() }, nil
+	}
 	if strings.EqualFold(strings.TrimSpace(cfg.Transport), "tcp") {
 		host := strings.TrimSpace(cfg.Host)
 		if host == "" {

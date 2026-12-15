@@ -20,11 +20,34 @@ GUI 桌面助手 / MBot / 云端 MaClawSrv
     ▼
 corelib/acpagent.Runner
     │  ACP（JSON-RPC 2.0 / NDJSON）
-    ├─ stdio：spawn 外部 agent 进程
-    └─ tcp：  连已运行的 ACP host（可带 token）
+    ├─ stdio：      spawn 外部 agent 进程
+    ├─ tcp：        连已运行的 ACP host（可带 token）
+    └─ localrelay： 云端 bot 经本地桥连用户电脑上的本地 ACP host
+                    （Hub Broker 授权流 → 用户 MaClaw 出站链路 →
+                     用户电脑上的 ACP Mode B；本机 token 只在用户电脑注入）
     ▼
 外部 ACP agent（它自己改文件、跑命令）
 ```
+
+### 本地桥 transport（云端 bot 操作本地 ACP）
+
+云端 bot（MaClawSrv 的 `CoreAgentExecutor`）本身不装 agy，也不直连用户电脑。
+把 `acp_agent_transport` 设为 `localrelay` 后：
+
+1. 云端 `acp_agent` 工具向托管它的 MaClawSrv 的 `ACPBridge` 要一条到本地 ACP
+   host 的连接；
+2. MaClawSrv 以桌面凭据向 Hub 发 `acp_grant`（带 `tenant_id/user_id/instance_id/
+   run_id` 和本轮来源电脑 `bot_sender_machine`）；
+3. Hub 先在用户电脑上做一次 `check_acp`（需要时在 GUI 弹一次「使用本地 ACP」
+   审批，按调用方 files 三态与 `<bot>|acp` 记住），成功后铸造 `KindACP` 授权；
+4. MaClawSrv 用授权 token 连 Hub 的 `/connect` 升级出原始流，作为
+   `RunnerConfig.DialContext` 交给 `acpagent.RunTask`；
+5. 用户 GUI 的本地桥收到 `OpACP`，连接本机 ACP host（Mode B），并在转发第一条
+   `initialize` 请求时把本机 ACP token 注入 `params.authToken`；
+6. 之后 initialize / session/new / session/prompt 与流式更新都在这一条流上往返。
+
+本地 ACP token 只存在于用户电脑，从不下发云端；`working_dir` 对 localrelay 是
+用户电脑上的路径（空则由本地 ACP host 用默认目录），不受云端工作区边界限制。
 
 外部 agent 在**调用方自己的工作目录**里干活，它写的文件直接落在磁盘上，
 MaClaw 不转发文件内容。
@@ -45,6 +68,11 @@ MaClaw 不转发文件内容。
 | 桌面 | `guiapp/tool_registry_builtin.go` | 把 `acp_agent` 注册进内置工具目录 |
 | 桌面 | `guiapp/desktop_bot_understand.go` | MBot 前台理解提示：配置了外部 agent 时才允许它点名委派 |
 | 云端 | `corelib/agentservice/acp_agent_tool.go` | 云端 handler + 目录项（按实例配置启用） |
+| 云端 | `corelib/agentservice/acp_bridge.go` | 云端本地桥拨号接口（`ACPBridgeRequest` / `ACPBridge`），由 MaClawSrv 注入 |
+| 云端 | `MaClawSrv/desktop_acp_bridge.go` | MaClawSrv 侧实现：`acp_grant` 铸造授权 + `ConnDialer` 打开流 |
+| 本地桥 | `corelib/localrelay/{protocol,agent,broker}.go` | `OpCheckACP`/`OpACP` 协议、GUI 审批与透传、`KindACP` 授权流 |
+| 本地桥 | `hub/internal/httpapi/local_relay_handler.go` | Hub `acp_grant`：先 `check_acp` 审批再铸造授权 |
+| 桌面 | `guiapp/bot_local_relay_acp.go` | GUI 本地桥 `ACP` 回调：连本机 ACP host 并注入 `authToken` |
 
 ### 为什么是「工具」而不是「编程工具项」
 
@@ -68,7 +96,7 @@ assistant instead」）。所以 ACP 没有做成又一个外部 CLI 工具项�
 | 字段 | 默认 | 含义 |
 |------|------|------|
 | `acp_client_enabled` | false | 是否允许调用外部 ACP agent（默认关，是一次显式的操作者选择） |
-| `acp_agent_transport` | stdio | `stdio`（拉起外部进程）或 `tcp`（连已运行的 ACP host） |
+| `acp_agent_transport` | stdio | `stdio`（拉起外部进程）、`tcp`（连已运行的 ACP host）或 `localrelay`（经本地桥连用户电脑上的本地 ACP host；别名 `local-relay`/`relay`/`bridge`） |
 | `acp_agent_command` | 空 | stdio：外部 agent 可执行文件，例如 `gemini --experimental-acp` |
 | `acp_agent_args` | 空 | stdio：附加参数 |
 | `acp_agent_host` | 127.0.0.1 | tcp：ACP host 地址 |
@@ -98,6 +126,9 @@ assistant instead」）。所以 ACP 没有做成又一个外部 CLI 工具项�
   `ACPExecutionHandle.SetPermissionDecider` / 云端的 `acpAgentEnabled`。
 - **超时**：一次委派默认 1800 秒，下限 60 秒，上限 3600 秒；桌面与云端
   handler 使用同一套 `timeout` 参数解析与边界。
+- **本地桥审批**：`localrelay` 调用复用调用方的 files 权限（denied 直接拒、ask 在
+  用户电脑弹窗、full 免问），审批类别固定为 `acp`（一次「始终允许」记住
+  `<bot>|acp`）；本机 ACP host 未运行时返回明确的 disabled 原因。
 - **凭据**：`acp_agent_token`、`acp_agent_auth_token`、`acp_agent_auth_params`
   与 `acp_agent_env` 的值在错误信息里会被替换成 `[redacted]`，即使外部 agent
   在报错里回显了凭据；`errors.As` 仍可拿到 `*acpagent.RPCError`。
@@ -126,7 +157,16 @@ assistant instead」）。所以 ACP 没有做成又一个外部 CLI 工具项�
 - `corelib/acpagent/runner_test.go`：**真实子进程**端到端（测试二进制自身
   充当假 agent，走 spawn → initialize → session/new → session/prompt）。
 - `corelib/agentservice/acp_agent_tool_test.go`：云端 `timeout` 参数边界与
-  超时上下文。
+  超时上下文；`acp_agent_tool_localrelay_test.go`：localrelay 经 `ACPBridge`
+  拨号、working_dir 透传与缺少本地桥的拒绝。
+- `corelib/acpagent/runner_localrelay_test.go`：localrelay transport 走
+  `DialContext`，且本地 token 不会随 `initialize` 发往云端客户端。
+- `corelib/localrelay/acp_test.go`：`OpACP`/`OpCheckACP` 审批与流式透传、
+  denied/拒绝不打开本地 host、`KindACP` 授权可复用。
+- `hub/internal/httpapi/local_relay_acp_test.go`：Hub `acp_grant` → 授权流
+  端到端透传。
+- `guiapp/bot_local_relay_acp_test.go`：`initialize` token 注入、拆包写入与
+  进程内 ACP host 令牌注入（不下发云端）。
 - `corelib/app_config_acp_test.go` / `guiapp/acp_agent_config_test.go`：
   ACP 配置字段解析与写入白名单。
 - `guiapp/frontend/src/components/settings/__tests__/ProgrammingToolsSettingsPanel.test.tsx`：

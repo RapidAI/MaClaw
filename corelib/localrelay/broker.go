@@ -27,6 +27,7 @@ const (
 	KindToLocal = "to_local" // a cloud file onto the person's computer
 	KindForward = "forward"  // container 127.0.0.1:port -> one LAN host:port
 	KindSocks   = "socks"    // container SOCKS5 -> any approved LAN host:port
+	KindACP     = "acp"      // the cloud bot -> the local ACP host on the person's computer
 )
 
 // ConnectPath is where the container helper connects with a grant token.
@@ -309,7 +310,7 @@ func (b *Broker) candidates(links []*hubLink, machine string) []*hubLink {
 // to the files of one specific computer.
 func opCarriesMachineFiles(op string) bool {
 	switch op {
-	case OpRead, OpWrite:
+	case OpRead, OpWrite, OpACP:
 		return true
 	}
 	return false
@@ -643,6 +644,8 @@ func (b *Broker) ServeConnect(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.Op, req.Host, req.Port = OpDial, host, port
+	case KindACP:
+		req.Op = OpACP
 	default:
 		writeConnectErr(w, &Err{Code: CodeInvalid, Message: "unknown grant"})
 		return
@@ -686,7 +689,7 @@ func (b *Broker) ServeConnect(w http.ResponseWriter, r *http.Request) {
 			final = Response{Code: CodeFailed, Error: "the person's computer did not confirm the saved file"}
 		}
 		_ = WriteLine(client, final)
-	case OpDial:
+	case OpDial, OpACP:
 		up, down = Pipe(client, st)
 	}
 }

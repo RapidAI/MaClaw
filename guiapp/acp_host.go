@@ -218,6 +218,15 @@ func (h *acpHost) Addr() string {
 	return h.listener.Addr().String()
 }
 
+// Token returns the per-process ACP auth token. Only the local side reads
+// it (the local relay injects it into initialize); it is never sent to the
+// cloud.
+func (h *acpHost) Token() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.token
+}
+
 func (h *acpHost) Start(preferredPort int) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

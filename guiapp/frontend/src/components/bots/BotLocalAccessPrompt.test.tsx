@@ -49,6 +49,12 @@ describe('access prompt full permission', () => {
         saveAccess.mockResolvedValue({ settings: { permission: 'full' }, connected: true, home: '' });
     });
 
+    it('describes a local ACP request as using the programming tool', async () => {
+        getPending.mockResolvedValue([{ ...prompt, kind: 'acp', target: '本地 ACP（编程工具）' }]);
+        render(<BotLocalAccessPrompt lang="zh" />);
+        expect(await screen.findByText(/想使用这台电脑上的本地 ACP（编程工具）/)).toBeTruthy();
+    });
+
     it('switches to full access from the question and keeps the other settings', async () => {
         render(<BotLocalAccessPrompt lang="zh" />);
         fireEvent.click(await screen.findByTestId('bot-local-full'));
