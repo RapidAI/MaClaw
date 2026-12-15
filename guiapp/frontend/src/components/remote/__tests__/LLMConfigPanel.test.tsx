@@ -133,6 +133,25 @@ import { LLMConfigPanel } from '../LLMConfigPanel';
 import { resetProviderDialogDeepLinkForTests } from '../useProviderDialogDeepLink';
 import { canQueryOpenAIOrganizationCosts, formatProviderTestError, formatProviderTestErrorOrFallback, hubOfficialStatus, isProviderTestCancelMessage, KNOWN_OPENAI_ENDPOINTS } from '../LLMConfigPanelShared';
 
+/**
+ * Stable locators for the two comboboxes in the provider form. The model
+ * field is the page's only role=combobox INPUT (ProviderModelCombobox); the
+ * quick-fill select is identified by one of its known option values. Index
+ * access ([0]/[1]) silently targets the wrong field when section order
+ * changes, so every site goes through these.
+ */
+const modelComboboxInput = () => {
+    const hit = screen.getAllByRole('combobox').find(el => el.tagName === 'INPUT');
+    if (!hit) throw new Error('model combobox input not found');
+    return hit;
+};
+const quickFillSelect = (optionValue: string) => {
+    const hit = screen.getAllByRole('combobox').find(el =>
+        Array.from(el.querySelectorAll('option')).some(option => option.value === optionValue));
+    if (!hit) throw new Error(`quick-fill select with option ${optionValue} not found`);
+    return hit;
+};
+
 describe('LLMConfigPanel test-and-save flow', () => {
     beforeEach(() => {
         resetProviderDialogDeepLinkForTests();
@@ -205,7 +224,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
             expect(FetchProviderModelsMock).toHaveBeenCalledWith('https://api.example.com/v1', 'secret', 'openai', 'openclaw');
         });
 
-        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'gpt-test' } });
+        fireEvent.change(modelComboboxInput(), { target: { value: 'gpt-test' } });
 
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
@@ -246,7 +265,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
         fireEvent.change(await screen.findByPlaceholderText('https://api.openai.com/v1'), { target: { value: 'https://api.example.com/v1' } });
         fireEvent.change(screen.getByPlaceholderText('sk-...'), { target: { value: 'secret' } });
-        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'gpt-test' } });
+        fireEvent.change(modelComboboxInput(), { target: { value: 'gpt-test' } });
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
         await waitFor(() => expect(showConfirmMock).toHaveBeenCalledTimes(1));
@@ -272,7 +291,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
         fireEvent.change(await screen.findByPlaceholderText('https://api.openai.com/v1'), { target: { value: 'https://api.example.com/v1' } });
         fireEvent.change(screen.getByPlaceholderText('sk-...'), { target: { value: 'secret' } });
-        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'gpt-test' } });
+        fireEvent.change(modelComboboxInput(), { target: { value: 'gpt-test' } });
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
         expect(await screen.findByTestId('agent-provider-switch')).toHaveProperty('textContent', 'Custom1:gpt-test');
@@ -291,7 +310,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
         fireEvent.change(await screen.findByPlaceholderText('https://api.openai.com/v1'), { target: { value: 'https://api.example.com/v1' } });
         fireEvent.change(screen.getByPlaceholderText('sk-...'), { target: { value: 'secret' } });
-        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'gpt-test' } });
+        fireEvent.change(modelComboboxInput(), { target: { value: 'gpt-test' } });
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
         expect(await screen.findByTestId('agent-provider-switch')).toHaveProperty('textContent', 'Custom1:gpt-test');
@@ -652,7 +671,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         await waitFor(() => {
             expect(FetchProviderModelsMock).toHaveBeenCalledWith('https://api.example.com/v1', 'secret', 'openai', 'myagent');
         });
-        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'gpt-test' } });
+        fireEvent.change(modelComboboxInput(), { target: { value: 'gpt-test' } });
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
         await waitFor(() => {
@@ -937,7 +956,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
 
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
-        fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: '\u706b\u5c71\u5f15\u64ce Agent Plan' } });
+        fireEvent.change(quickFillSelect('\u706b\u5c71\u5f15\u64ce Agent Plan'), { target: { value: '\u706b\u5c71\u5f15\u64ce Agent Plan' } });
         fireEvent.change(screen.getByPlaceholderText('sk-...'), { target: { value: 'secret' } });
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
@@ -967,7 +986,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
         render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
 
         fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
-        fireEvent.change(screen.getAllByRole('combobox')[0], { target: { value: 'xAI-Grok' } });
+        fireEvent.change(quickFillSelect('xAI-Grok'), { target: { value: 'xAI-Grok' } });
         expect(screen.getByRole('button', { name: 'Sign in with xAI' })).toBeTruthy();
         expect(screen.queryByPlaceholderText('sk-...')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Sign in with xAI' }));
@@ -1505,7 +1524,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
             expect(FetchProviderModelsMock).toHaveBeenCalledWith('https://api.example.com/v1', 'secret', 'openai', 'openclaw');
         });
 
-        fireEvent.change(screen.getAllByRole('combobox')[1], { target: { value: 'gpt-test' } });
+        fireEvent.change(modelComboboxInput(), { target: { value: 'gpt-test' } });
 
         fireEvent.click(screen.getByRole('button', { name: 'Test & Save' }));
 
