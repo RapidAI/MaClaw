@@ -377,6 +377,10 @@ describe('coding process rounds', () => {
         expect(blocks[0].item.content).toBe('先看入口。');
         expect(blocks[1].item.content).toBe('再读实现。');
         expect(blocks[1].firstIndex).toBe(2);
+        // The closing line counts the blocks actually painted: two rows, two
+        // thoughts, not the one-phase default.
+        expect(codingAgentRoundSummaryText(codingAgentRoundCounts(rounds[0], blocks.length), 'zh-Hans'))
+            .toBe('思考 2 次, 执行 2 条命令');
     });
 
     it('skips blank thinking rows and treats a hidden row as no boundary', () => {

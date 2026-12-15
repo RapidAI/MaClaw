@@ -524,8 +524,17 @@ export function codingAgentRoundDetailSearchSuffix(lang: string): string {
  *
  * Files are counted once: three reads of the same file are one file the
  * round looked at. A read without a file name still counts as a call.
+ *
+ * `thoughtBlocks` is the number of thinking blocks the round actually
+ * paints (consecutive rows merge, rows split by a tool call do not). The
+ * closing line counts the rows above it, so the caller that knows the
+ * boundaries passes the block count; without it the thinking counts as
+ * one block — the usual one-phase round.
  */
-export function codingAgentRoundCounts(round: CodingProcessRound): CodingProcessRoundCounts {
+export function codingAgentRoundCounts(
+    round: CodingProcessRound,
+    thoughtBlocks?: number,
+): CodingProcessRoundCounts {
     const viewed = new Set<string>();
     const modified = new Set<string>();
     let commands = 0;
@@ -570,10 +579,12 @@ export function codingAgentRoundCounts(round: CodingProcessRound): CodingProcess
                 break;
         }
     }
-    // The round's thinking rows paint as one merged 思考过程 block, so the
-    // closing line counts that block: the count names the row above it.
-    // A blank thought is a rule or a banner, not a thought.
-    const thoughts = round.thinking.some((row) => !codingThoughtTextIsBlank(row.item.content)) ? 1 : 0;
+    // The closing line counts the 思考过程 blocks above it: one per merged
+    // thought, more when a tool call split them. A blank thought is a rule
+    // or a banner, not a thought.
+    const thoughts = typeof thoughtBlocks === "number"
+        ? Math.max(0, thoughtBlocks)
+        : (round.thinking.some((row) => !codingThoughtTextIsBlank(row.item.content)) ? 1 : 0);
     return {
         thoughts,
         viewed: viewed.size,
