@@ -199,6 +199,11 @@ describe("ChatSessionLocator", () => {
         // fit-content clamps against that same width and collapses too.
         expect(card).not.toMatch(/width:\s*fit-content/);
         expect(card).toContain("max-width: var(--csl-current-max, 320px);");
+        // Excerpt inline code keeps the sentence ink (quiet chip), theme-driven.
+        const excerpt = css.slice(css.indexOf(".csl-card-excerpt {"), css.indexOf(".csl-card-chips"));
+        expect(excerpt).toContain(".csl-card-excerpt code");
+        expect(excerpt).toContain("color-mix(in srgb, var(--csl-text) 6%, var(--csl-bg))");
+        expect(excerpt).toContain("font-family: ui-monospace");
     });
 
     it("brightens the pointed tick, lengthens the two beside it, and shows only that topic", () => {
@@ -347,6 +352,25 @@ describe("ChatSessionLocator", () => {
         fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[1]);
         expect(screen.getByTestId("chat-session-locator-card").textContent).not.toContain("已修改");
         expect(onDetails).toHaveBeenCalledWith("short");
+    });
+
+    it("renders the excerpt's inline markdown instead of the raw markers", () => {
+        const onDetails = vi.fn((id: string) => (id === "long" ? {
+            excerpt: "已定位到具体代码行。**根因**: `tools/infer_e2e.py:289` 直接使用",
+        } : undefined));
+        render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onDetails={onDetails} onJump={vi.fn()} />);
+        const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
+        fireEvent.mouseEnter(list);
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[0]);
+        const excerpt = screen.getByTestId("chat-session-locator-card").querySelector(".csl-card-excerpt") as HTMLElement;
+        expect(excerpt.querySelector("strong")?.textContent).toBe("根因");
+        expect(excerpt.querySelector("code")?.textContent).toBe("tools/infer_e2e.py:289");
+        expect(excerpt.textContent).not.toContain("**");
+        expect(excerpt.textContent).not.toContain("`");
+        // A plain excerpt stays plain (no stray wrapper elements).
+        fireEvent.mouseEnter(screen.getAllByTestId("chat-session-locator-turn")[1]);
+        const plain = screen.getByTestId("chat-session-locator-card").querySelector(".csl-card-excerpt");
+        expect(plain).toBeNull();
     });
 
     it("toggles the local bookmark from the card and persists it", () => {

@@ -195,6 +195,74 @@ function clampLocatorExcerpt(text: string): string {
     return `${runes.slice(0, LOCATOR_EXCERPT_MAX).join("")}…`;
 }
 
+/** One inline-markdown run of the hover-card excerpt. */
+export type LocatorInlineSegment =
+    | { kind: "text"; text: string }
+    | { kind: "code"; text: string }
+    | { kind: "link"; text: string; url: string }
+    | { kind: "emphasis"; variant: "bold" | "italic"; children: LocatorInlineSegment[] };
+
+// Same inline shapes the transcript body renders, nothing block-level: code
+// spans first so `**` inside code stays literal, then bold, then italic, then
+// links. The excerpt is whitespace-collapsed, so there are no fences here.
+const LOCATOR_INLINE_RE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^\s*][^*]*?\*)|(\[[^\]]*\]\([^)]*\))/g;
+
+/**
+ * Splits a collapsed excerpt into inline-markdown segments for the hover
+ * card. The card is a preview, not a renderer: links keep only their visible
+ * label (the jump shows the live link), and emphasis recurses into its
+ * children (bold-wrapped code stays a code chip) up to a small depth so a
+ * pathological marker run cannot nest unbounded. Unclosed and spaced
+ * delimiters — a lone `*`, "3 * 4", "开头** 没有闭合" — stay literal; an
+ * ambiguous run like "2**3*4**5" reads "*3*" as italic, the same reading
+ * the transcript's line renderer gives it.
+ */
+export function locatorInlineSegments(text: string, depth = 0): LocatorInlineSegment[] {
+    if (!text) return [];
+    const out: LocatorInlineSegment[] = [];
+    const pushText = (chunk: string) => {
+        if (!chunk) return;
+        const prev = out[out.length - 1];
+        if (prev?.kind === "text") prev.text += chunk;
+        else out.push({ kind: "text", text: chunk });
+    };
+    const re = LOCATOR_INLINE_RE;
+    // pos is tracked by hand and re-anchored before every exec: the emphasis
+    // recursion re-enters this function against the SAME module-level regex,
+    // and a shared /g/ regex's lastIndex is clobbered by that inner scan.
+    // Advancing pos from match.index + raw.length (never from re.lastIndex)
+    // keeps the outer loop correct, and every alternative consumes 3+ chars
+    // so pos always moves forward.
+    let pos = 0;
+    while (pos < text.length) {
+        re.lastIndex = pos;
+        const match = re.exec(text);
+        if (!match) {
+            pushText(text.slice(pos));
+            break;
+        }
+        if (match.index > pos) pushText(text.slice(pos, match.index));
+        const raw = match[0];
+        if (match[1]) {
+            out.push({ kind: "code", text: raw.slice(1, -1) });
+        } else if (match[2] || match[3]) {
+            const bold = Boolean(match[2]);
+            const inner = bold ? raw.slice(2, -2) : raw.slice(1, -1);
+            const children = depth >= 2
+                ? [{ kind: "text", text: inner } as LocatorInlineSegment]
+                : locatorInlineSegments(inner, depth + 1);
+            out.push({ kind: "emphasis", variant: bold ? "bold" : "italic", children });
+        } else {
+            const cut = raw.indexOf("](");
+            const label = cut > 0 ? raw.slice(1, cut) : raw.slice(1, -1);
+            const url = cut > 0 ? raw.slice(cut + 2, -1).split(/\s+/)[0] || "" : "";
+            out.push({ kind: "link", text: label, url });
+        }
+        pos = match.index + raw.length;
+    }
+    return out;
+}
+
 /** Saved paths of one reply, deduped case-insensitively in row order. */
 function pushAssistantSavedPaths(message: ChatMessage, out: string[], seen: Set<string>): void {
     const push = (path: string | undefined) => {
