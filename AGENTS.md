@@ -9925,3 +9925,30 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   checkout gate 和带 approval id 的那个提问代表。
 - **自由文本入口永远留着**：任务行里选项旁边那一个「其他回复」是兜底口子，问开放式问题
   （「把 mini 的 IP 告诉我」）时它就是唯一的入口。
+
+## MBot 接管要有声音：提醒音与「通知提醒」页签 (guiapp + corelib)
+
+- **托盘消息之外还要听得见**：MBot 在这台电脑上跑，人可能在另一个房间。托盘气泡
+  （`notifyTaskResponseTray` 的「等待回复」/「需要确认」）只管屏幕上看得见；接管这件事
+  必须也听得见，所以这几条路径同时播提醒音：等回复、要确认或交接桌面
+  （`DesktopUserControl` / `DesktopAttentionReason`）、MBot 任务异常、以及 bot 请求访问本机文件
+  （`bot_local_relay.go` 的 `askLocalRelay`）。**只有 MBot 的轮次响**（请求号
+  `desktop-bot-` 前缀）：本机助手在窗口里等人，窗口就在眼前，再响一遍是同一件事敲两次门。
+- **提醒音是本机配置，不是账号配置**：`bot_notify_sound_enabled`（nil = 开）与
+  `bot_notify_sound_preset`（空 = `chime`）存在 AppConfig 里，和「动效」页签的
+  `bot_busy_motion_always` 一样走 `PatchConfigFields` 存在这台电脑上。声音是这台机器
+  放出来的，偏好就该跟着机器走。
+- **预置五种提醒音**（`guiapp/bot_notify_sound.go` 的 `botNotifySoundPresets`）：
+  `chime` 风铃 / `ding` 提示音 / `bell` 门铃 / `alarm` 警报 / `soft` 轻唤。**认不出的
+  值一律回落 `chime`**（`normalizeBotNotifySoundPreset`）：手改过的配置文件不该让提醒
+  变成哑的。
+- **Windows 走内核 Beep，其它平台走 afplay/paplay**（`bot_notify_sound_windows.go` /
+  `_other.go`）：和桌面宠物的音效同一套做法，不用音频文件、不用播放器。播放要放在
+  自己的 goroutine 里——Beep 会占住调用线程。
+- **页签在 MBot 设置里**（`BotSettingsTabs` 的 `notification` 页签，
+  `BotNotificationSettingsDialog.tsx`）：一个开关 + 五张音色卡片，点一下就试听并保存
+  （试听走 `PreviewBotNotifySound` 绑定，后端放的和真提醒是同一个音）。
+- **测试里不真的响**：`playBotNotifyAlert` 在 `testing.Testing()` 下直接返回，没打桩的
+  托盘测试不会在开发机上叫；要观察调用就替换这个变量。
+- 测试：`guiapp/bot_notify_sound_test.go`（接管响、任务异常响、非 MBot 轮次不响、开关关掉不响、
+  用配置的音色、未知音色回落）、`guiapp/frontend/src/components/bots/BotNotificationSettingsDialog.test.tsx`。

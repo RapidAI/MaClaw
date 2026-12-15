@@ -688,6 +688,14 @@ type AppConfig struct {
 	// asks for reduced motion. Absent means follow the system preference.
 	// Toggled in the bot settings motion tab.
 	BotBusyMotionAlways bool `json:"bot_busy_motion_always,omitempty"`
+	// BotNotifySoundEnabled plays an alert sound when an MBot needs the person
+	// to take over (a question, a confirmation, a desktop handover). Nil means
+	// on. An explicit false keeps the tray message but stays silent.
+	// Toggled in the bot settings notification tab.
+	BotNotifySoundEnabled *bool `json:"bot_notify_sound_enabled,omitempty"`
+	// BotNotifySoundPreset picks the alert tone: "chime", "ding", "bell",
+	// "alarm", or "soft". An empty value means "chime".
+	BotNotifySoundPreset string `json:"bot_notify_sound_preset,omitempty"`
 	// AgentVoiceReadback speaks a short summary of each settled Agent reply
 	// on this computer through the local Kokoro model. One switch for every
 	// Agent surface. Absent means off.

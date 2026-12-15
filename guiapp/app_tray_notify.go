@@ -95,6 +95,11 @@ func (a *App) notifyTaskResponseTray(resp *IMAgentResponse) {
 		if FlashAndBeep != nil {
 			FlashAndBeep()
 		}
+		// An MBot that failed is waiting for the person to step in, same as a
+		// question or a handover: the alert sound says so out loud.
+		if desktopBot {
+			a.notifyBotTakeoverSound()
+		}
 		msg := trayBalloonBody(resp.Error)
 		if msg == "" {
 			msg = "任务出现异常，请返回窗口查看"
@@ -103,6 +108,12 @@ func (a *App) notifyTaskResponseTray(resp *IMAgentResponse) {
 	case waits:
 		if FlashAndBeep != nil {
 			FlashAndBeep()
+		}
+		// An MBot runs on this computer while the person may be away: the
+		// balloon alone is easy to miss, so the takeover also plays the alert
+		// sound chosen in the bot settings notification tab.
+		if desktopBot {
+			a.notifyBotTakeoverSound()
 		}
 		msg := trayBalloonBody(resp.AskUserQuestion)
 		if desktopBot && desktopbot.Filler(resp.AskUserQuestion) {
@@ -123,6 +134,11 @@ func (a *App) notifyTaskResponseTray(resp *IMAgentResponse) {
 	case trayResponseNeedsConfirm(resp):
 		if FlashAndBeep != nil {
 			FlashAndBeep()
+		}
+		// A takeover, a confirmation or a desktop handover: the person has to
+		// come back to this computer, so the alert sound plays too.
+		if desktopBot {
+			a.notifyBotTakeoverSound()
 		}
 		msg := ""
 		if resp.Confirmation != nil {

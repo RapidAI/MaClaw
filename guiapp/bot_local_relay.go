@@ -480,6 +480,9 @@ func (a *App) askLocalRelay(ctx context.Context, p localrelay.Prompt) localrelay
 	if FlashAndBeep != nil {
 		FlashAndBeep()
 	}
+	// The bot asks to reach this computer and the person has to answer here.
+	// The tray message says so; the alert sound says it from another room.
+	a.notifyBotTakeoverSound()
 	if ShowNotification != nil {
 		who := strings.TrimSpace(p.BotName)
 		if who == "" {

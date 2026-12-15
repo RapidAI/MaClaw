@@ -254,6 +254,7 @@ import { DesktopBotRelayFiles } from './DesktopBotRelayFiles';
 import { BotNetworkSettingsDialog, BotSettingsTabs, type BotSettingsTab, type BotNetworkRouteValue, type BotNetworkState, type DesktopProxyModeState, type DesktopProxyModeValue } from './BotNetworkSettingsDialog';
 import { BotVoiceSettingsDialog } from './BotVoiceSettingsDialog';
 import { BotMotionSettingsDialog } from './BotMotionSettingsDialog';
+import { BotNotificationSettingsDialog } from './BotNotificationSettingsDialog';
 import { BotPermissionSettingsDialog } from './BotPermissionSettingsDialog';
 import { BotIMSettingsDialog } from './BotIMSettingsDialog';
 import { BotSearchEngineSettingsDialog } from './BotSearchEngineSettingsDialog';
@@ -2046,6 +2047,7 @@ ${command}`,
             settingsTabTools: 'MCP & skills',
             settingsTabVoice: 'Voice',
             settingsTabMotion: 'Motion',
+            settingsTabNotification: 'Alerts',
             settingsTabPermission: 'Permissions',
             settingsTabIM: 'IM',
             settingsTabSearch: 'Search',
@@ -2448,6 +2450,7 @@ ${command}`,
             settingsTabTools: 'MCP 與技能',
             settingsTabVoice: '語音',
             settingsTabMotion: '動效',
+            settingsTabNotification: '通知提醒',
             settingsTabPermission: '權限',
             settingsTabIM: 'IM',
             settingsTabSearch: '搜尋引擎',
@@ -2848,6 +2851,7 @@ ${command}`,
         settingsTabTools: 'MCP 与技能',
         settingsTabVoice: '语音',
         settingsTabMotion: '动效',
+        settingsTabNotification: '通知提醒',
         settingsTabPermission: '权限',
         settingsTabIM: 'IM',
         settingsTabSearch: '搜索引擎',
@@ -4036,6 +4040,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     }, []);
     const [voiceOpen, setVoiceOpen] = useState(false);
     const [motionOpen, setMotionOpen] = useState(false);
+    const [notifyOpen, setNotifyOpen] = useState(false);
     const [permissionOpen, setPermissionOpen] = useState(false);
     const [imOpen, setImOpen] = useState(false);
     const [searchOpen, setSearchOpen] = useState(false);
@@ -8217,6 +8222,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setToolsOpen(false);
             setVoiceOpen(false);
             setMotionOpen(false);
+            setNotifyOpen(false);
             setPermissionOpen(false);
             setImOpen(false);
             setSearchOpen(false);
@@ -8233,6 +8239,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setToolsOpen(false);
             setVoiceOpen(false);
             setMotionOpen(false);
+            setNotifyOpen(false);
             setPermissionOpen(false);
             setImOpen(false);
             setSearchOpen(true);
@@ -8248,6 +8255,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setToolsOpen(false);
             setVoiceOpen(false);
             setMotionOpen(false);
+            setNotifyOpen(false);
             setImOpen(false);
             setPermissionOpen(true);
             return;
@@ -8263,6 +8271,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setToolsOpen(false);
             setVoiceOpen(false);
             setMotionOpen(false);
+            setNotifyOpen(false);
             setImOpen(true);
             return;
         }
@@ -8274,6 +8283,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setLocalOpen(false);
             setToolsOpen(false);
             setMotionOpen(false);
+            setNotifyOpen(false);
             setVoiceOpen(true);
             return;
         }
@@ -8285,11 +8295,25 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             setLocalOpen(false);
             setToolsOpen(false);
             setVoiceOpen(false);
+            setNotifyOpen(false);
             setMotionOpen(true);
+            return;
+        }
+        if (tab === 'notification') {
+            setLlmOpen(false);
+            setNetOpen(false);
+            setPcOpen(false);
+            setDesktopOpen(false);
+            setLocalOpen(false);
+            setToolsOpen(false);
+            setVoiceOpen(false);
+            setMotionOpen(false);
+            setNotifyOpen(true);
             return;
         }
         setVoiceOpen(false);
         setMotionOpen(false);
+        setNotifyOpen(false);
         if (tab === 'tools') {
             setLlmOpen(false);
             setNetOpen(false);
@@ -8329,7 +8353,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         setNetOpen(false);
         void openLLMSettings();
     };
-    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch, knowledge: text.settingsTabKnowledge };
+    const settingsTabLabels = { model: text.settingsTabModel, network: text.settingsTabNetwork, computer: text.settingsTabComputer, desktop: text.settingsTabDesktop, local: text.settingsTabLocal, tools: text.settingsTabTools, voice: text.settingsTabVoice, motion: text.settingsTabMotion, notification: text.settingsTabNotification, permission: text.settingsTabPermission, im: text.settingsTabIM, search: text.settingsTabSearch, knowledge: text.settingsTabKnowledge };
 
     const submitNetwork = async (route: DesktopProxyModeValue, proxyUrl: string) => {
         if (netSaving) return;
@@ -12411,6 +12435,14 @@ const controlPausable = row.commitment_status === 'open' || (row.commitment_stat
                     lang={lang}
                     tabs={<BotSettingsTabs active="motion" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
                     onClose={() => setMotionOpen(false)}
+                />
+            ) : null}
+            {notifyOpen ? (
+                <BotNotificationSettingsDialog
+                    heading={text.settingsTitle}
+                    lang={lang}
+                    tabs={<BotSettingsTabs active="notification" labels={settingsTabLabels} onSelect={switchSettingsTab} />}
+                    onClose={() => setNotifyOpen(false)}
                 />
             ) : null}
             {permissionOpen ? (
