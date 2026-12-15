@@ -36,6 +36,10 @@
     cursor: pointer;
     line-height: 0;
     opacity: 0;
+    /* opacity alone keeps the hit target alive: an invisible badge (its ::after
+       even widens it) would silently steal the chip's corner clicks and fire a
+       hidden share action. */
+    pointer-events: none;
     transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.12s;
 }
 
@@ -43,12 +47,14 @@
 .llm-config-provider-chip-slot:hover .llm-config-tokenbank-btn,
 .llm-config-provider-chip-slot:focus-within .llm-config-tokenbank-btn {
     opacity: 1;
+    pointer-events: auto;
 }
 
 /* Touch surfaces have no hover: keep the mark visible. */
 @media (hover: none) {
     .llm-config-provider-grid .llm-config-tokenbank-btn {
         opacity: 1;
+        pointer-events: auto;
     }
 }
 

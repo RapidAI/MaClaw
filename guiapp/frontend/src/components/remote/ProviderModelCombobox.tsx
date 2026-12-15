@@ -74,7 +74,7 @@ export function ProviderModelCombobox({
                     onClick={onFetch}
                     disabled={fetching || !canFetch}
                     style={{
-                        fontSize: "0.72rem", padding: "6px 10px", minHeight: 40, cursor: (fetching || !canFetch) ? "not-allowed" : "pointer",
+                        fontSize: "0.72rem", padding: "4px 10px", minHeight: 36, cursor: (fetching || !canFetch) ? "not-allowed" : "pointer",
                         background: colors.surface, color: colors.text,
                         border: `1px solid ${colors.border}`, borderRadius: "var(--radius-md, 8px)",
                         whiteSpace: "nowrap", flexShrink: 0,
