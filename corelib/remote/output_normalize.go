@@ -36,9 +36,23 @@ func NormalizeChunkLines(chunk []byte) []string {
 	return out
 }
 
+func isASCIIWhitespace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}
+
 // StripANSI removes ANSI escape sequences and control characters from a string.
 func StripANSI(s string) string {
 	s = StripANSIKeepSpacing(s)
+	hasMultiSpace := false
+	for i := 1; i < len(s); i++ {
+		if isASCIIWhitespace(s[i]) && isASCIIWhitespace(s[i-1]) {
+			hasMultiSpace = true
+			break
+		}
+	}
+	if !hasMultiSpace {
+		return s
+	}
 	return multiSpacePattern.ReplaceAllString(s, " ")
 }
 
@@ -46,7 +60,22 @@ func StripANSI(s string) string {
 // collapsing runs of spaces. Column-aligned command output keeps its
 // separators; callers trim trailing PTY padding on their own.
 func StripANSIKeepSpacing(s string) string {
-	s = ansiPattern.ReplaceAllString(s, "")
+	hasEscape := false
+	hasControl := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == 0x1b {
+			hasEscape = true
+		} else if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f {
+			hasControl = true
+		}
+	}
+	if !hasEscape && !hasControl {
+		return s
+	}
+	if hasEscape {
+		s = ansiPattern.ReplaceAllString(s, "")
+	}
 	return controlPattern.ReplaceAllString(s, "")
 }
 

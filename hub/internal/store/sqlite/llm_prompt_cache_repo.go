@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
@@ -124,11 +125,32 @@ func (r *llmPromptCacheRepo) Purge(ctx context.Context) (int64, error) {
 	return res.RowsAffected()
 }
 
+func promptCachePrefixUpperBound(prefix string) (string, bool) {
+	b := []byte(prefix)
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] < 0xff {
+			b[i]++
+			return string(b[:i+1]), true
+		}
+	}
+	return "", false
+}
+
 func (r *llmPromptCacheRepo) PurgeByKeyPrefix(ctx context.Context, prefix string) (int64, error) {
 	if prefix == "" {
 		return 0, nil
 	}
-	res, err := r.db.ExecContext(ctx, `DELETE FROM llm_prompt_cache WHERE substr(cache_key, 1, ?) = ?`, len(prefix), prefix)
+	var (
+		res sql.Result
+		err error
+	)
+	// Use a sargable B-tree range predicate on the PRIMARY KEY instead of
+	// substr(cache_key, 1, ?) = ?, which forced a full table scan over BLOBs.
+	if upper, ok := promptCachePrefixUpperBound(prefix); ok {
+		res, err = r.db.ExecContext(ctx, `DELETE FROM llm_prompt_cache WHERE cache_key >= ? AND cache_key < ?`, prefix, upper)
+	} else {
+		res, err = r.db.ExecContext(ctx, `DELETE FROM llm_prompt_cache WHERE cache_key >= ?`, prefix)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -167,20 +189,56 @@ func (r *llmPromptCacheRepo) TrimToBytes(ctx context.Context, maxBytes int64) (i
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
 
-	trimmed := int64(0)
+	keysToDelete := make([]string, 0, 64)
 	totalBytes := stats.TotalBytes
 	for rows.Next() {
-		var cacheKey string
-		var payloadBytes int64
-		if err := rows.Scan(&cacheKey, &payloadBytes); err != nil {
-			return trimmed, err
-		}
 		if totalBytes <= maxBytes {
 			break
 		}
-		res, err := r.db.ExecContext(ctx, `DELETE FROM llm_prompt_cache WHERE cache_key = ?`, cacheKey)
+		var cacheKey string
+		var payloadBytes int64
+		if err := rows.Scan(&cacheKey, &payloadBytes); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		keysToDelete = append(keysToDelete, cacheKey)
+		totalBytes -= payloadBytes
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, err
+	}
+	_ = rows.Close()
+
+	if len(keysToDelete) == 0 {
+		return 0, nil
+	}
+
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	const batchSize = 500
+	trimmed := int64(0)
+	for start := 0; start < len(keysToDelete); start += batchSize {
+		end := start + batchSize
+		if end > len(keysToDelete) {
+			end = len(keysToDelete)
+		}
+		chunk := keysToDelete[start:end]
+		placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+		args := make([]any, len(chunk))
+		for i, k := range chunk {
+			args[i] = k
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM llm_prompt_cache WHERE cache_key IN (`+placeholders+`)`, args...)
 		if err != nil {
 			return trimmed, err
 		}
@@ -188,14 +246,12 @@ func (r *llmPromptCacheRepo) TrimToBytes(ctx context.Context, maxBytes int64) (i
 		if err != nil {
 			return trimmed, err
 		}
-		if affected > 0 {
-			trimmed += affected
-			totalBytes -= payloadBytes
-		}
+		trimmed += affected
 	}
-	if err := rows.Err(); err != nil {
+	if err := tx.Commit(); err != nil {
 		return trimmed, err
 	}
+	tx = nil
 	return trimmed, nil
 }
 

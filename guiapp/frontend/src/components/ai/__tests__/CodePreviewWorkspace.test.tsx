@@ -591,6 +591,31 @@ describe('CodePreviewWorkspace context menu', () => {
         expect(openLocally).not.toHaveBeenCalled();
     });
 
+    it('opens a local ZIP in the zip preview instead of requesting a text preview', async () => {
+        const onOpenFile = vi.fn();
+        getDirectory.mockResolvedValue({
+            root: 'D:/proj',
+            entries: [{ name: 'bundle.zip', path: 'release/bundle.zip', is_dir: false }],
+        });
+        getEntryProperties.mockResolvedValueOnce({
+            size: 12,
+            size_known: true,
+            modified_unix_nano: 50,
+        });
+        render(<CodePreviewWorkspace projectPath="D:/proj" lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+        fireEvent.click(await screen.findByText('bundle.zip'));
+        await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+            filePath: 'release/bundle.zip',
+            fileName: 'bundle.zip',
+            absPath: 'D:/proj/release/bundle.zip',
+            language: 'zip',
+            content: '',
+            previewRevision: '50:12',
+        })));
+        expect(getFilePreview).not.toHaveBeenCalled();
+        expect(openLocally).not.toHaveBeenCalled();
+    });
+
     it('stamps a local image click with the file version and refreshes when it changes', async () => {
         const onOpenFile = vi.fn();
         getDirectory.mockResolvedValue({
@@ -1167,6 +1192,33 @@ describe('CodePreviewWorkspace context menu', () => {
                 filePath: 'docs/report.pdf',
                 language: 'pdf',
                 absPath: 'C:/Users/me/AppData/Local/Temp/maclaw-cloud-preview/cag/report.pdf',
+                content: '',
+            }));
+            expect(openLocally).not.toHaveBeenCalled();
+            expect(getFilePreview).not.toHaveBeenCalled();
+        } finally {
+            (window as unknown as { go?: unknown }).go = previous;
+        }
+    });
+
+    it('opens a cloud-agent ZIP archive from the local cache', async () => {
+        const onOpenFile = vi.fn();
+        const materialize = vi.fn(async () => 'C:/Users/me/AppData/Local/Temp/maclaw-cloud-preview/cag/bundle.zip');
+        const previous = (window as unknown as { go?: unknown }).go;
+        (window as unknown as { go: unknown }).go = { main: { App: { MaterializeCloudAgentPreviewFile: materialize } } };
+        getDirectory.mockResolvedValue({
+            root: 'cloud-agent',
+            entries: [{ name: 'bundle.zip', path: 'release/bundle.zip', is_dir: false }],
+        });
+        try {
+            render(<CodePreviewWorkspace projectPath="cloud-agent:cag_test" cloudMode lang="zh-Hans" theme={theme} onOpenFile={onOpenFile} />);
+            fireEvent.click(await screen.findByText('bundle.zip'));
+            await waitFor(() => expect(materialize).toHaveBeenCalledWith('cloud-agent:cag_test', 'release/bundle.zip'));
+            expect(onOpenFile).toHaveBeenCalledWith(expect.objectContaining({
+                filePath: 'release/bundle.zip',
+                fileName: 'bundle.zip',
+                language: 'zip',
+                absPath: 'C:/Users/me/AppData/Local/Temp/maclaw-cloud-preview/cag/bundle.zip',
                 content: '',
             }));
             expect(openLocally).not.toHaveBeenCalled();

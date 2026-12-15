@@ -9,7 +9,7 @@ import { addParticipantIdentityKeys, participantIdentityMatches } from "./partic
 import { veStatusEventInfo } from "./veStatusEvent";
 import { safeAvatarDataURL } from "./virtualEmployeeAvatar";
 import { archiveExpertTranscriptForProject, expertSessionKey, isACPAssistantSessionKey, normalizeProjectSessionPath, purgeDeletedExpertTabLocalCache } from "./aiAssistantPanelSessionUtils";
-import { capPersistedProjectMessage, mergeProjectRoundHistory, trimProjectTabHistoriesToBudget, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
+import { capPersistedProjectMessage, mergeProjectRoundHistory, stringifyTrimmedProjectTabHistories, trimProjectTabHistoriesToBudget, withoutProjectContextMessages } from "./aiAssistantProjectTabState";
 import { hasRestorableProjectConversation, loadRestoredProjectConversationHistory } from "./assistantPreviewState";
 import { splitConversationView } from "./conversationViewWindow";
 import { cloudWorkspaceIdFromPath, cloudWorkspaceIdFromTaskFields, isExplicitTaskCopy } from "./codingTaskMode";
@@ -472,7 +472,7 @@ function persistProjectTabHistories(tabStates: Map<string, AITabState>, tabs: AI
         if (Object.keys(serialized).length === 0) {
             localStorage.removeItem(PROJECT_TAB_HISTORY_STORAGE_KEY);
         } else {
-            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, JSON.stringify(trimProjectTabHistoriesToBudget(serialized)));
+            localStorage.setItem(PROJECT_TAB_HISTORY_STORAGE_KEY, stringifyTrimmedProjectTabHistories(serialized));
         }
     } catch {
         // localStorage full or unavailable — silently skip

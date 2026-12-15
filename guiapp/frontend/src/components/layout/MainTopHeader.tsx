@@ -158,18 +158,6 @@ export const MainTopHeader = ({
             <div className="top-header-window-controls mth-window-controls">
                 <span className="mc-header-ready"><i aria-hidden="true" />{localizeText(lang, 'Ready', '准备就绪')}</span>
                 <button
-                    onMouseDown={handleWindowHide}
-                    // Stop the double-click: the header's dblclick-to-maximize
-                    // would otherwise fire on the just-hidden window and leave
-                    // it maximized when the user restores it from the tray.
-                    onDoubleClick={(event) => event.stopPropagation()}
-                    aria-label={localizeText(lang, 'Hide window', zhHans.hideWindow)}
-                    title={localizeText(lang, 'Hide window', zhHans.hideWindow)}
-                    style={windowControlBtnStyle}
-                >
-                    <WindowCloseIcon />
-                </button>
-                <button
                     onMouseDown={handleWindowMaximizeToggle}
                     // Two mousedowns of a double-click already toggle and
                     // revert; the header's dblclick handler would add a third
@@ -180,6 +168,18 @@ export const MainTopHeader = ({
                     style={windowControlBtnStyle}
                 >
                     {windowMaximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
+                </button>
+                <button
+                    onMouseDown={handleWindowHide}
+                    // Stop the double-click: the header's dblclick-to-maximize
+                    // would otherwise fire on the just-hidden window and leave
+                    // it maximized when the user restores it from the tray.
+                    onDoubleClick={(event) => event.stopPropagation()}
+                    aria-label={localizeText(lang, 'Hide window', zhHans.hideWindow)}
+                    title={localizeText(lang, 'Hide window', zhHans.hideWindow)}
+                    style={windowControlBtnStyle}
+                >
+                    <WindowCloseIcon />
                 </button>
             </div>
         </div>

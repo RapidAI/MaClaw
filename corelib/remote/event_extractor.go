@@ -15,130 +15,29 @@ func NewClaudeEventExtractor() *ClaudeEventExtractor {
 	return &ClaudeEventExtractor{}
 }
 
-// Consume implements EventExtractor.
-func (e *ClaudeEventExtractor) Consume(sessionID string, summary SessionSummary, lines []string) []ImportantEvent {
-	events := make([]ImportantEvent, 0)
-	for _, line := range lines {
-		if evt := e.detectFileRead(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-		if evt := e.detectFileChanged(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-		if evt := e.detectCommandStarted(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-		if evt := e.detectCommandResult(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-		if evt := e.detectTaskCompleted(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-		if evt := e.detectInputRequired(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-		if evt := e.detectError(sessionID, summary, line); evt != nil {
-			events = append(events, *evt)
-			continue
-		}
-	}
-	return events
-}
-
-func (e *ClaudeEventExtractor) detectFileRead(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	lower := strings.ToLower(line)
-	if !ContainsAny(lower, []string{"reading ", "read file", "inspecting ", "opened "}) {
-		return nil
-	}
-	file := ExtractFilePath(line)
-	return newExtractedEvent(sessionID, summary.MachineID, "file.read", "info", "Inspected file", line, file, "")
-}
-
-func (e *ClaudeEventExtractor) detectFileChanged(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	lower := strings.ToLower(line)
-	if !ContainsAny(lower, []string{"editing ", "modified ", "updated ", "patched ", "created ", "wrote ", "rewrote "}) {
-		return nil
-	}
-	file := ExtractFilePath(line)
-	return newExtractedEvent(sessionID, summary.MachineID, "file.change", "info", "Changed file", line, file, "")
-}
-
-func (e *ClaudeEventExtractor) detectCommandStarted(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	command, ok := ExtractCommand(line)
-	if !ok {
-		return nil
-	}
-	return newExtractedEvent(sessionID, summary.MachineID, "command.started", "info", "Running command", line, "", command)
-}
-
-func (e *ClaudeEventExtractor) detectInputRequired(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	lower := strings.ToLower(line)
-	keywords := []string{
+var (
+	extractorFileReadKeywords    = []string{"reading ", "read file", "inspecting ", "opened "}
+	extractorFileChangedKeywords = []string{"editing ", "modified ", "updated ", "patched ", "created ", "wrote ", "rewrote "}
+	extractorInputKeywords       = []string{
 		"need your input", "waiting for input", "please confirm",
 		"continue?", "choose an option", "approve",
 		"yes/no", "y/n", "do you want to", "would you like to",
 		"proceed?", "accept?", "allow?", "permission",
 	}
-	for _, kw := range keywords {
-		if strings.Contains(lower, kw) {
-			return newExtractedEvent(sessionID, summary.MachineID, "input.required", "warn", "Waiting for your input", line, "", "")
-		}
-	}
-	return nil
-}
-
-func (e *ClaudeEventExtractor) detectError(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	lower := strings.ToLower(line)
-	if ContainsAny(lower, []string{"0 errors", "without errors", "no error", "error count: 0"}) {
-		return nil
-	}
-	keywords := []string{"error:", "failed", "panic:", "traceback", "exit status", "exception"}
-	for _, kw := range keywords {
-		if strings.Contains(lower, kw) {
-			return newExtractedEvent(sessionID, summary.MachineID, "session.error", "error", "Error detected", line, "", "")
-		}
-	}
-	return nil
-}
-
-func (e *ClaudeEventExtractor) detectCommandResult(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	lower := strings.ToLower(line)
-	if strings.HasPrefix(lower, "error:") || strings.HasPrefix(lower, "error ") {
-		return nil
-	}
-	successKeywords := []string{
+	extractorErrorIgnoreKeywords = []string{"0 errors", "without errors", "no error", "error count: 0"}
+	extractorErrorKeywords       = []string{"error:", "failed", "panic:", "traceback", "exit status", "exception"}
+	extractorCmdSuccessKeywords  = []string{
 		"tests passed", "all tests pass", "test passed",
 		"build succeeded", "build successful", "compiled successfully",
 		"linting passed", "no issues found", "0 warnings",
 		"exit code 0", "exited with 0",
 	}
-	for _, kw := range successKeywords {
-		if strings.Contains(lower, kw) {
-			return newExtractedEvent(sessionID, summary.MachineID, "command.success", "info", "Command succeeded", line, "", "")
-		}
-	}
-	failKeywords := []string{
+	extractorCmdFailKeywords = []string{
 		"tests failed", "test failed", "build failed",
 		"compilation failed", "lint failed", "linting failed",
 		"exit code 1", "exited with 1", "non-zero exit",
 	}
-	for _, kw := range failKeywords {
-		if strings.Contains(lower, kw) {
-			return newExtractedEvent(sessionID, summary.MachineID, "command.failed", "error", "Command failed", line, "", "")
-		}
-	}
-	return nil
-}
-
-func (e *ClaudeEventExtractor) detectTaskCompleted(sessionID string, summary SessionSummary, line string) *ImportantEvent {
-	lower := strings.ToLower(line)
-	completionKeywords := []string{
+	extractorTaskCompletedKeywords = []string{
 		"task completed", "task complete", "task is complete",
 		"i've completed", "i have completed", "i've finished", "i have finished",
 		"all done", "changes are complete", "implementation is complete",
@@ -159,10 +58,102 @@ func (e *ClaudeEventExtractor) detectTaskCompleted(sessionID string, summary Ses
 		"i've created", "i have created",
 		"i've implemented", "i have implemented",
 	}
-	for _, kw := range completionKeywords {
-		if strings.Contains(lower, kw) {
-			return newExtractedEvent(sessionID, summary.MachineID, "task.completed", "info", "Task completed", line, "", "")
+)
+
+// Consume implements EventExtractor.
+func (e *ClaudeEventExtractor) Consume(sessionID string, summary SessionSummary, lines []string) []ImportantEvent {
+	events := make([]ImportantEvent, 0)
+	for _, line := range lines {
+		lower := strings.ToLower(line)
+		if evt := e.detectFileReadLower(sessionID, summary, line, lower); evt != nil {
+			events = append(events, *evt)
+			continue
 		}
+		if evt := e.detectFileChangedLower(sessionID, summary, line, lower); evt != nil {
+			events = append(events, *evt)
+			continue
+		}
+		if evt := e.detectCommandStarted(sessionID, summary, line); evt != nil {
+			events = append(events, *evt)
+			continue
+		}
+		if evt := e.detectCommandResultLower(sessionID, summary, line, lower); evt != nil {
+			events = append(events, *evt)
+			continue
+		}
+		if evt := e.detectTaskCompletedLower(sessionID, summary, line, lower); evt != nil {
+			events = append(events, *evt)
+			continue
+		}
+		if evt := e.detectInputRequiredLower(sessionID, summary, line, lower); evt != nil {
+			events = append(events, *evt)
+			continue
+		}
+		if evt := e.detectErrorLower(sessionID, summary, line, lower); evt != nil {
+			events = append(events, *evt)
+			continue
+		}
+	}
+	return events
+}
+
+func (e *ClaudeEventExtractor) detectFileReadLower(sessionID string, summary SessionSummary, line, lower string) *ImportantEvent {
+	if !ContainsAny(lower, extractorFileReadKeywords) {
+		return nil
+	}
+	file := ExtractFilePath(line)
+	return newExtractedEvent(sessionID, summary.MachineID, "file.read", "info", "Inspected file", line, file, "")
+}
+
+func (e *ClaudeEventExtractor) detectFileChangedLower(sessionID string, summary SessionSummary, line, lower string) *ImportantEvent {
+	if !ContainsAny(lower, extractorFileChangedKeywords) {
+		return nil
+	}
+	file := ExtractFilePath(line)
+	return newExtractedEvent(sessionID, summary.MachineID, "file.change", "info", "Changed file", line, file, "")
+}
+
+func (e *ClaudeEventExtractor) detectCommandStarted(sessionID string, summary SessionSummary, line string) *ImportantEvent {
+	command, ok := ExtractCommand(line)
+	if !ok {
+		return nil
+	}
+	return newExtractedEvent(sessionID, summary.MachineID, "command.started", "info", "Running command", line, "", command)
+}
+
+func (e *ClaudeEventExtractor) detectInputRequiredLower(sessionID string, summary SessionSummary, line, lower string) *ImportantEvent {
+	if ContainsAny(lower, extractorInputKeywords) {
+		return newExtractedEvent(sessionID, summary.MachineID, "input.required", "warn", "Waiting for your input", line, "", "")
+	}
+	return nil
+}
+
+func (e *ClaudeEventExtractor) detectErrorLower(sessionID string, summary SessionSummary, line, lower string) *ImportantEvent {
+	if ContainsAny(lower, extractorErrorIgnoreKeywords) {
+		return nil
+	}
+	if ContainsAny(lower, extractorErrorKeywords) {
+		return newExtractedEvent(sessionID, summary.MachineID, "session.error", "error", "Error detected", line, "", "")
+	}
+	return nil
+}
+
+func (e *ClaudeEventExtractor) detectCommandResultLower(sessionID string, summary SessionSummary, line, lower string) *ImportantEvent {
+	if strings.HasPrefix(lower, "error:") || strings.HasPrefix(lower, "error ") {
+		return nil
+	}
+	if ContainsAny(lower, extractorCmdSuccessKeywords) {
+		return newExtractedEvent(sessionID, summary.MachineID, "command.success", "info", "Command succeeded", line, "", "")
+	}
+	if ContainsAny(lower, extractorCmdFailKeywords) {
+		return newExtractedEvent(sessionID, summary.MachineID, "command.failed", "error", "Command failed", line, "", "")
+	}
+	return nil
+}
+
+func (e *ClaudeEventExtractor) detectTaskCompletedLower(sessionID string, summary SessionSummary, line, lower string) *ImportantEvent {
+	if ContainsAny(lower, extractorTaskCompletedKeywords) {
+		return newExtractedEvent(sessionID, summary.MachineID, "task.completed", "info", "Task completed", line, "", "")
 	}
 	return nil
 }

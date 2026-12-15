@@ -1,4 +1,4 @@
-import React, { Fragment } from "react";
+import React, { Fragment, memo } from "react";
 import { localizeText } from "../../i18n";
 import { cutAtRune } from "../../utils/textClip";
 import { renderInlineMarkdown } from "./aiAssistantMarkdown";
@@ -175,27 +175,35 @@ function sameSummaryInputs(prev: CodingAgentTimelineItem[], next: CodingAgentTim
  * The round's work is one line — "思考 1 次, 查看 3 个文件" — and the rows
  * behind it stay folded until the reader opens them.
  */
-export function CodingAgentProcessRoundSummary({
+function CodingAgentProcessRoundSummaryImpl({
     summary,
     open,
     onToggle,
+    roundKey,
+    onToggleRound,
     testId = "coding-agent-round-summary",
 }: {
     /** The aggregate line of the round, already counted. */
     summary: string;
     open: boolean;
-    onToggle: () => void;
+    onToggle?: () => void;
+    roundKey?: string;
+    onToggleRound?: (key: string) => void;
     /** The anchor a test looks for. The session block has its own. */
     testId?: string;
 }): React.ReactElement | null {
     if (!summary) return null;
+    const handleClick = () => {
+        if (onToggleRound && roundKey !== undefined) onToggleRound(roundKey);
+        else onToggle?.();
+    };
     return (
         <button
             type="button"
             className="caps-process-round-summary"
             data-testid={testId}
             aria-expanded={open}
-            onClick={onToggle}
+            onClick={handleClick}
         >
             <span aria-hidden="true" className="assistant-reasoning-mark">
                 <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
@@ -210,6 +218,8 @@ export function CodingAgentProcessRoundSummary({
     );
 }
 
+export const CodingAgentProcessRoundSummary = memo(CodingAgentProcessRoundSummaryImpl);
+
 /**
  * One row of the expanded detail list.
  *
@@ -217,7 +227,7 @@ export function CodingAgentProcessRoundSummary({
  * "已读取文件 node.go (100~219)". A file stays clickable, so the reader can
  * open the preview without leaving the trail.
  */
-function CodingAgentProcessDetailRow({
+const CodingAgentProcessDetailRow = memo(function CodingAgentProcessDetailRow({
     row,
     lang,
 }: {
@@ -225,7 +235,7 @@ function CodingAgentProcessDetailRow({
     lang: string;
 }): React.ReactElement {
     const onOpenPreviewFile = React.useContext(CodingAgentPreviewFocusContext);
-    const progress = parseCodingAgentProgress(row.item.content || "");
+    const progress = row.progress !== undefined ? row.progress : parseCodingAgentProgress(row.item.content || "");
     const previewPath = progress ? codingAgentPreviewTargetPaths(progress)[0] : undefined;
     const openPreview = onOpenPreviewFile && previewPath && codingTrailPathLooksLikeFile(previewPath)
         ? () => onOpenPreviewFile(previewPath)
@@ -295,7 +305,7 @@ function CodingAgentProcessDetailRow({
             ) : null}
         </div>
     );
-}
+});
 
 /**
  * The live step of a round: what the model is doing right now.
@@ -313,7 +323,8 @@ function codingProcessRoundLivePrefix(
         return localizeText(lang, "Thinking", "正在思考", "正在思考");
     }
     for (let index = round.tools.length - 1; index >= 0; index--) {
-        const progress = parseCodingAgentProgress(round.tools[index].item.content || "");
+        const toolRow = round.tools[index];
+        const progress = toolRow.progress !== undefined ? toolRow.progress : parseCodingAgentProgress(toolRow.item.content || "");
         if (!progress || !codingAgentLineIsRunning(progress)) continue;
         return codingAgentProcessLivePrefix(codingAgentProcessKind(progress), lang);
     }
@@ -356,6 +367,20 @@ function renderNarrationMarkdown(narration: string, theme: Theme): React.ReactNo
     ));
 }
 
+const CodingAgentProcessNarration = memo(function CodingAgentProcessNarration({
+    narration,
+    theme,
+}: {
+    narration: string;
+    theme: Theme;
+}): React.ReactElement {
+    return (
+        <div className="caps-process-narration" data-testid="coding-agent-process-narration">
+            {renderNarrationMarkdown(narration, theme)}
+        </div>
+    );
+});
+
 /**
  * The trail of one coding turn, grouped by model round.
  *
@@ -364,7 +389,7 @@ function renderNarrationMarkdown(narration: string, theme: Theme): React.ReactNo
  * The rows stay folded until the reader opens them; while the turn runs, the
  * round in flight is open so the running call is visible.
  */
-export function CodingAgentProcessTimeline({
+function CodingAgentProcessTimelineImpl({
     items,
     theme,
     lang,
@@ -485,9 +510,7 @@ export function CodingAgentProcessTimeline({
                         data-round-open={open ? "true" : "false"}
                     >
                         {round.narration ? (
-                            <div className="caps-process-narration" data-testid="coding-agent-process-narration">
-                                {renderNarrationMarkdown(round.narration, theme)}
-                            </div>
+                            <CodingAgentProcessNarration narration={round.narration} theme={theme} />
                         ) : null}
                         {round.thinking.map((row) => (
                             <Fragment key={row.item.id}>
@@ -504,7 +527,7 @@ export function CodingAgentProcessTimeline({
                         {open && details.length > 0 ? (
                             <div className="caps-process-round-details" data-testid="coding-agent-round-details">
                                 {details.map((row) => {
-                                    const progress = parseCodingAgentProgress(row.item.content || "");
+                                    const progress = row.progress !== undefined ? row.progress : parseCodingAgentProgress(row.item.content || "");
                                     const changes = progress && (progress.event || "").trim().toLowerCase() === "diff_summary"
                                         ? codingAgentFileChangeRows(progress)
                                         : [];
@@ -547,7 +570,8 @@ export function CodingAgentProcessTimeline({
                         <CodingAgentProcessRoundSummary
                             summary={summaryText}
                             open={open}
-                            onToggle={() => toggleRound(round.key)}
+                            roundKey={round.key}
+                            onToggleRound={toggleRound}
                         />
                     </div>
                 );
@@ -555,3 +579,5 @@ export function CodingAgentProcessTimeline({
         </div>
     );
 }
+
+export const CodingAgentProcessTimeline = memo(CodingAgentProcessTimelineImpl);

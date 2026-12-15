@@ -23,6 +23,7 @@ describe('filePreviewKindFromName', () => {
         expect(filePreviewKindFromName('notes.md')).toBe('markdown');
         expect(filePreviewKindFromName('brief.docx')).toBe('docx');
         expect(filePreviewKindFromName('sheet.xlsx')).toBe('xlsx');
+        expect(filePreviewKindFromName('bundle.ZIP')).toBe('zip');
         expect(filePreviewKindFromName('budget.XLS')).toBe('xlsx');
         expect(filePreviewKindFromName('data.ods')).toBe('xlsx');
         expect(filePreviewKindFromName('表.et')).toBe('xlsx');
@@ -58,6 +59,7 @@ describe('attachmentHasDocumentPreview', () => {
         expect(attachmentHasDocumentPreview('clip.mp4')).toBe(false);
         expect(attachmentHasDocumentPreview('voice.m4a')).toBe(false);
         expect(attachmentHasDocumentPreview('blob.bin')).toBe(false);
+        expect(attachmentHasDocumentPreview('bundle.zip')).toBe(false);
     });
 });
 
@@ -67,6 +69,7 @@ describe('isChromeLessPreviewKind', () => {
         expect(isChromeLessPreviewKind('docx')).toBe(true);
         expect(isChromeLessPreviewKind('pdf')).toBe(true);
         expect(isChromeLessPreviewKind('xlsx')).toBe(true);
+        expect(isChromeLessPreviewKind('zip')).toBe(true);
         expect(isChromeLessPreviewKind('latex')).toBe(true);
         expect(isChromeLessPreviewKind('image')).toBe(true);
         expect(isChromeLessPreviewKind('html')).toBe(true);
@@ -76,11 +79,13 @@ describe('isChromeLessPreviewKind', () => {
         expect(previewNeedsLocalFile('pptx')).toBe(true);
         expect(previewNeedsLocalFile('docx')).toBe(true);
         expect(previewNeedsLocalFile('xlsx')).toBe(true);
+        expect(previewNeedsLocalFile('zip')).toBe(true);
         expect(previewNeedsLocalFile('office')).toBe(false);
         expect(previewNeedsLocalFile('html')).toBe(false);
         expect(previewShouldMaterialize('pptx', true)).toBe(true);
         expect(previewShouldMaterialize('xlsx', true)).toBe(true);
         expect(previewShouldMaterialize('xlsx', false)).toBe(true);
+        expect(previewShouldMaterialize('zip', true)).toBe(true);
         expect(previewShouldMaterialize('office', true)).toBe(false);
         expect(previewShouldMaterialize('office', false)).toBe(true);
         expect(previewShouldMaterialize('html', true)).toBe(true);

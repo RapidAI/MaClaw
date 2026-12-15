@@ -23,6 +23,8 @@ export interface CodingProcessRoundRow {
     /** Position in the turn's trail. */
     index: number;
     item: CodingAgentTimelineItem;
+    /** Parsed progress cached during round grouping so downstream passes skip redundant JSON.parse. */
+    progress?: CodingAgentProgress | null;
 }
 
 export interface CodingProcessRound {
@@ -96,6 +98,8 @@ export interface CodingProcessDetailRow {
     /** The row this detail came from. */
     index: number;
     item: CodingAgentTimelineItem;
+    /** Cached parsed progress from the round row to avoid re-parsing JSON per detail row. */
+    progress?: CodingAgentProgress | null;
 }
 
 /** The scope an event belongs to: one task of one turn. */
@@ -219,7 +223,7 @@ export function buildCodingProcessRounds(
             // A session turn reports its tools as styled rows without a
             // coding event. They still belong to the round in flight.
             const round = currentRound() ?? openRound("", 0, index, item.id);
-            round.tools.push({ index, item });
+            round.tools.push({ index, item, progress: null });
             takePending(round);
             continue;
         }
@@ -269,7 +273,7 @@ export function buildCodingProcessRounds(
             continue;
         }
         const round = roundFor(progress, index, item);
-        round.tools.push({ index, item });
+        round.tools.push({ index, item, progress });
         takePending(round);
     }
     if (pendingThinking.length > 0 || pendingNotes.length > 0) {
@@ -378,7 +382,7 @@ export function codingAgentRoundDetailRows(round: CodingProcessRound, lang: stri
     const rows: CodingProcessDetailRow[] = [];
     for (const row of round.tools) {
         const item = row.item;
-        const progress = parseCodingAgentProgress(item.content || "");
+        const progress = row.progress !== undefined ? row.progress : parseCodingAgentProgress(item.content || "");
         const kind = codingProcessRowKind(progress, item.content || "");
         const object = codingProcessRowObject(progress, item.content || "", kind, lang);
         // A git_diff looks at the changes; it did not make them.
@@ -400,6 +404,7 @@ export function codingAgentRoundDetailRows(round: CodingProcessRound, lang: stri
             failed: codingProcessRowFailed(progress),
             index: row.index,
             item,
+            progress,
         });
     }
     return rows;
@@ -446,7 +451,7 @@ export function codingAgentRoundCounts(round: CodingProcessRound): CodingProcess
     let tools = 0;
     for (const row of round.tools) {
         const item = row.item;
-        const progress = parseCodingAgentProgress(item.content || "");
+        const progress = row.progress !== undefined ? row.progress : parseCodingAgentProgress(item.content || "");
         const kind = codingProcessRowKind(progress, item.content || "");
         const file = progress ? codingProcessRowFile(progress) : "";
         const event = progress ? (progress.event || "").trim().toLowerCase() : "";

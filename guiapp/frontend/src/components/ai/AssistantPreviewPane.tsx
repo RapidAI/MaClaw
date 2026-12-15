@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CodePreviewPanel, createCodePreviewTheme, LIGHT_EDITOR_CHROME_BORDER, maximumContrastInkOnFill, type CodePreviewTheme } from "./CodePreviewPanel";
 import { WorkflowDocPreview } from "./WorkflowDocPreview";
 import { contrastingInkOnFill, type Theme } from "./aiAssistantPanelTheme";
@@ -325,7 +325,7 @@ function PreviewTabRail({
     );
 }
 
-export function AssistantPreviewPane({
+function AssistantPreviewPaneImpl({
     agentView,
     codePreviewState,
     closeCodePreview,
@@ -866,3 +866,5 @@ function PluginPreviewBody({
         </div>
     );
 }
+
+export const AssistantPreviewPane = memo(AssistantPreviewPaneImpl);

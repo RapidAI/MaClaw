@@ -138,7 +138,19 @@ func (s *Store) scoreRecallCandidatesLocked(signals recallSignals, category Cate
 		vecArr[i] = c.vec
 		entryArr[i] = c.entry
 	}
-	rrfScores := rrfFuseScores(bm25Arr, vecArr, entryArr, projectLower, expanded.QueryTokens)
+	// Pre-normalize entry tags, entities, and alias terms once per recall pass
+	// so rrfFuseScores and tagExactMatchBoost do not allocate O(N*T*Q) strings
+	// and []rune slices while holding s.mu.RLock().
+	var entryTags [][]normalizedRecallTerm
+	normEntities := prepareNormalizedTerms(expanded.Entities, 2)
+	var normAliasOnly []normalizedRecallTerm
+	if s.aliasIndex != nil && len(aliasExpanded) > len(expanded.Entities) {
+		normAliasOnly = prepareNormalizedTerms(aliasExpanded[len(expanded.Entities):], 2)
+	}
+	if len(expanded.QueryTokens) > 0 || projectLower != "" || len(normEntities) > 0 || len(normAliasOnly) > 0 {
+		entryTags = prepareEntryLowerTags(entryArr)
+	}
+	rrfScores := rrfFuseScoresWithTags(bm25Arr, vecArr, entryArr, entryTags, projectLower, expanded.QueryTokens)
 
 	candidates := make([]recallScored, 0, len(raw))
 	for i, c := range raw {
@@ -149,15 +161,14 @@ func (s *Store) scoreRecallCandidatesLocked(signals recallSignals, category Cate
 		sc := memoryStreamScore(c.entry, fusedRelevance, c.bm25, projectLower, signals.now)
 		candidates = append(candidates, recallScored{entry: c.entry, score: sc})
 	}
-	if len(expanded.Entities) > 0 {
+	if len(normEntities) > 0 {
 		for i := range candidates {
-			candidates[i].score += tagExactMatchBoost(candidates[i].entry, expanded.Entities)
+			candidates[i].score += tagExactMatchBoostPrepared(entryTags[i], normEntities)
 		}
 	}
-	if s.aliasIndex != nil && len(aliasExpanded) > len(expanded.Entities) {
-		aliasOnly := aliasExpanded[len(expanded.Entities):]
+	if len(normAliasOnly) > 0 {
 		for i := range candidates {
-			boost := tagExactMatchBoost(candidates[i].entry, aliasOnly)
+			boost := tagExactMatchBoostPrepared(entryTags[i], normAliasOnly)
 			if boost > 0 {
 				if boost > AliasMatchBoost {
 					boost = AliasMatchBoost
@@ -176,16 +187,12 @@ func (s *Store) scoreRecallCandidatesLocked(signals recallSignals, category Cate
 	preExpandLen := len(candidates)
 	candidates = s.graphExpand(candidates, graphExpandSeeds)
 	if len(candidates) > preExpandLen {
-		var aliasOnly []string
-		if s.aliasIndex != nil && len(aliasExpanded) > len(expanded.Entities) {
-			aliasOnly = aliasExpanded[len(expanded.Entities):]
-		}
 		for i := preExpandLen; i < len(candidates); i++ {
-			if len(expanded.Entities) > 0 {
-				candidates[i].score += tagExactMatchBoost(candidates[i].entry, expanded.Entities)
+			if len(normEntities) > 0 {
+				candidates[i].score += tagExactMatchBoostWithPreparedEntities(candidates[i].entry, normEntities)
 			}
-			if len(aliasOnly) > 0 {
-				aliasBoost := tagExactMatchBoost(candidates[i].entry, aliasOnly)
+			if len(normAliasOnly) > 0 {
+				aliasBoost := tagExactMatchBoostWithPreparedEntities(candidates[i].entry, normAliasOnly)
 				if aliasBoost > AliasMatchBoost {
 					aliasBoost = AliasMatchBoost
 				}

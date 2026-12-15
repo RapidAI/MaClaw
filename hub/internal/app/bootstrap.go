@@ -713,7 +713,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	// allowing nginx to route traffic only to fully initialized instances.
 	httpapi.MarkHubReady()
 
-	router := httpapi.NewRouter(
+	router := httpapi.NewRouterWithReadDB(
 		adminService,
 		identityService,
 		centerService,
@@ -725,6 +725,7 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 		st.EmailInvites,
 		st.System,
 		provider.Write,
+		provider.Read,
 		promptCache,
 		st.AdminAudit,
 		st.FailureLogs,

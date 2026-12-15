@@ -1478,12 +1478,30 @@ export function resetDesktopBotTranscriptMemoryForTest(): void {
     failedTranscriptMemory.clear();
 }
 
+// The reload cache can reach MESSAGE_BUDGET (3.5 MB). Parsing it on every
+// read (messagesForBot, eachDesktopBotTranscript, saveBotMessages, overlay…)
+// is what made bot polls expensive, so the last parsed document is reused as
+// long as the stored raw text is unchanged. Writers refresh or drop the cache
+// together with the store.
+let messagesCacheRaw: string | null = null;
+let messagesCache: StoredMessages | null = null;
+
+function invalidateMessagesCache() {
+    messagesCacheRaw = null;
+    messagesCache = null;
+}
+
 function readMessages(): StoredMessages {
     const store = storage();
     if (!store) return {};
     try {
-        const parsed = JSON.parse(store.getItem(MESSAGE_KEY) || '{}') as StoredMessages;
-        return parsed && typeof parsed === 'object' ? parsed : {};
+        const raw = store.getItem(MESSAGE_KEY) || '{}';
+        if (messagesCache && raw === messagesCacheRaw) return messagesCache;
+        const parsed = JSON.parse(raw) as StoredMessages;
+        const normalized = parsed && typeof parsed === 'object' ? parsed : {};
+        messagesCacheRaw = raw;
+        messagesCache = normalized;
+        return normalized;
     } catch {
         return {};
     }
@@ -1675,11 +1693,15 @@ export function overlayDesktopBotTranscriptCache(userId: string, botId: string, 
     try {
         const all = readMessages();
         all[key] = { ...(all[key] || {}), [botId]: messages };
-        store.setItem(MESSAGE_KEY, JSON.stringify(all));
+        const payload = JSON.stringify(all);
+        store.setItem(MESSAGE_KEY, payload);
+        messagesCacheRaw = payload;
+        messagesCache = all;
         return true;
     } catch {
         // A full quota keeps the old cache; the database copy still seeds the
         // next boot attempt and the journal replay rebuilds the rest.
+        invalidateMessagesCache();
         return false;
     }
 }
@@ -1782,15 +1804,21 @@ export function saveBotMessages(userId: string, botId: string, messages: Desktop
         }
         try {
             store.setItem(MESSAGE_KEY, payload);
+            messagesCacheRaw = payload;
+            messagesCache = all;
             persisted = true;
         } catch {
             dropEveryShot(all[key]);
             try {
-                store.setItem(MESSAGE_KEY, JSON.stringify(all));
+                const retryPayload = JSON.stringify(all);
+                store.setItem(MESSAGE_KEY, retryPayload);
+                messagesCacheRaw = retryPayload;
+                messagesCache = all;
                 persisted = true;
             } catch {
                 // The previous cache stays. The in-memory transcript above is
                 // still this process's truth, and Hub is the durable copy.
+                invalidateMessagesCache();
             }
         }
         if (!persisted) reportStorageQuotaPressure('transcript-save');
@@ -2167,8 +2195,12 @@ function clearBotMessages(userId: string, botId: string) {
     // but the store can already be over budget from other keys. The in-memory
     // transcript is cleared either way; Hub holds the durable copy.
     try {
-        store.setItem(MESSAGE_KEY, JSON.stringify(all));
+        const payload = JSON.stringify(all);
+        store.setItem(MESSAGE_KEY, payload);
+        messagesCacheRaw = payload;
+        messagesCache = all;
     } catch {
+        invalidateMessagesCache();
         reportStorageQuotaPressure('transcript-clear');
     }
     noteTranscriptWrite(userId, botId);

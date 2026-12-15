@@ -265,19 +265,168 @@ function stripInlineThinkTags(text: string): string {
     return split.content;
 }
 
+function prepareChatBodyLinesWithState(
+    lines: string[],
+    startFence: string,
+    startMath: "$$" | "\\[" | "",
+): { lines: string[]; changed: boolean; fenceMarker: string; math: "$$" | "\\[" | "" } {
+    let fenceMarker = startFence;
+    let math: "$$" | "\\[" | "" = startMath;
+    let out: string[] | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        let next = line;
+        if (math) {
+            math = displayMathAfterLine(line, math);
+            next = stripLineDecorativePictographs(line);
+        } else {
+            const nextFence = markdownFenceAfterLine(line, fenceMarker);
+            if (fenceMarker || nextFence) {
+                fenceMarker = nextFence;
+            } else {
+                math = displayMathAfterLine(line, "");
+                next = stripLineDecorativePictographs(line);
+            }
+        }
+        if (next !== line) {
+            if (!out) out = lines.slice(0, i);
+            out.push(next);
+        } else if (out) {
+            out.push(line);
+        }
+    }
+    return { lines: out ?? lines, changed: out !== null, fenceMarker, math };
+}
+
+interface PreparedChatBodyCacheEntry {
+    raw: string;
+    out: string;
+    // Incremental streaming cursor up to the last '\n' boundary when the raw
+    // text has no inline <think> tags or goal continuation header and no
+    // sanitized control characters changed byte offsets.
+    canExtend: boolean;
+    prefixEnd: number;
+    prefixOut: string;
+    fenceAtPrefix: string;
+    mathAtPrefix: "$$" | "\\[" | "";
+}
+
+let lastPreparedChatBody: PreparedChatBodyCacheEntry | null = null;
+
 export function prepareChatBodyForDisplay(text: string): string {
+    if (!text) return "";
+    if (lastPreparedChatBody && lastPreparedChatBody.raw === text) {
+        return lastPreparedChatBody.out;
+    }
+    // Incremental append-only fast path for streaming replies: when the new
+    // text extends the cached prefix and the appended tail contains no
+    // inline-think/control/goal-header characters, only process the newly
+    // appended tail lines using the saved fence/math state.
+    if (
+        lastPreparedChatBody
+        && lastPreparedChatBody.canExtend
+        && lastPreparedChatBody.prefixEnd > 0
+        && text.length > lastPreparedChatBody.raw.length
+        && text.startsWith(lastPreparedChatBody.raw.slice(0, lastPreparedChatBody.prefixEnd))
+    ) {
+        const tailRaw = text.slice(lastPreparedChatBody.prefixEnd);
+        if (
+            !tailRaw.includes("<")
+            && !tailRaw.includes("&")
+            && !tailRaw.includes("[系统续接]")
+            && sanitizeVisibleChatText(tailRaw) === tailRaw
+        ) {
+            const tailLines = tailRaw.split("\n");
+            let newPrefixEnd = lastPreparedChatBody.prefixEnd;
+            let newPrefixOut = lastPreparedChatBody.prefixOut;
+            let fenceAtNewPrefix = lastPreparedChatBody.fenceAtPrefix;
+            let mathAtNewPrefix = lastPreparedChatBody.mathAtPrefix;
+            const lastNl = tailRaw.lastIndexOf("\n");
+            let fullOut: string;
+            if (lastNl >= 0) {
+                const completedLines = tailLines.slice(0, -1);
+                const partialLine = tailLines[tailLines.length - 1];
+                const completedRes = prepareChatBodyLinesWithState(completedLines, lastPreparedChatBody.fenceAtPrefix, lastPreparedChatBody.mathAtPrefix);
+                const partialRes = prepareChatBodyLinesWithState([partialLine], completedRes.fenceMarker, completedRes.math);
+                newPrefixEnd = lastPreparedChatBody.prefixEnd + lastNl + 1;
+                newPrefixOut = lastPreparedChatBody.prefixOut + completedRes.lines.join("\n") + "\n";
+                fenceAtNewPrefix = completedRes.fenceMarker;
+                mathAtNewPrefix = completedRes.math;
+                fullOut = newPrefixOut + partialRes.lines[0];
+            } else {
+                const partialRes = prepareChatBodyLinesWithState(tailLines, lastPreparedChatBody.fenceAtPrefix, lastPreparedChatBody.mathAtPrefix);
+                fullOut = lastPreparedChatBody.prefixOut + partialRes.lines[0];
+            }
+            lastPreparedChatBody = {
+                raw: text,
+                out: fullOut,
+                canExtend: true,
+                prefixEnd: newPrefixEnd,
+                prefixOut: newPrefixOut,
+                fenceAtPrefix: fenceAtNewPrefix,
+                mathAtPrefix: mathAtNewPrefix,
+            };
+            return fullOut;
+        }
+    }
+
     // Display only. Stored text keeps the phase line so a reopened task can
     // still hand the model the continuation contract. Strip lane sentinels
     // before the header check: a leading U+0001 is not whitespace, so the
     // line would no longer start with "[系统续接]" and the header would show.
-    const source = stripInlineThinkTags(sanitizeVisibleChatText(text));
+    const sanitized = sanitizeVisibleChatText(text);
+    const source = stripInlineThinkTags(sanitized);
     const withoutHeader = source.includes("[系统续接]") ? omitGoalContinuationHeader(source) : source;
-    if (!withoutHeader || !mayContainPictograph(withoutHeader)) return withoutHeader;
+    const identityPreserved = withoutHeader === text && !text.includes("<") && !text.includes("&");
+
+    if (!withoutHeader || !mayContainPictograph(withoutHeader)) {
+        lastPreparedChatBody = {
+            raw: text,
+            out: withoutHeader,
+            canExtend: false,
+            prefixEnd: 0,
+            prefixOut: "",
+            fenceAtPrefix: "",
+            mathAtPrefix: "",
+        };
+        return withoutHeader;
+    }
+
     const lines = withoutHeader.split("\n");
-    const prepared = prepareChatBodyLines(lines);
-    // No decorative pictographs removed → keep the header-stripped text.
-    if (prepared === lines) return withoutHeader;
-    return prepared.join("\n");
+    let outStr = withoutHeader;
+    let canExtend = false;
+    let prefixEnd = 0;
+    let prefixOut = "";
+    let fenceAtPrefix = "";
+    let mathAtPrefix: "$$" | "\\[" | "" = "";
+
+    const lastNl = withoutHeader.lastIndexOf("\n");
+    if (identityPreserved && lastNl >= 0 && withoutHeader.length >= 256) {
+        const completedRes = prepareChatBodyLinesWithState(lines.slice(0, -1), "", "");
+        const partialRes = prepareChatBodyLinesWithState([lines[lines.length - 1]], completedRes.fenceMarker, completedRes.math);
+        prefixEnd = lastNl + 1;
+        prefixOut = completedRes.lines.join("\n") + "\n";
+        fenceAtPrefix = completedRes.fenceMarker;
+        mathAtPrefix = completedRes.math;
+        canExtend = true;
+        outStr = (completedRes.changed || partialRes.changed)
+            ? prefixOut + partialRes.lines[0]
+            : withoutHeader;
+    } else {
+        const prepared = prepareChatBodyLines(lines);
+        if (prepared !== lines) outStr = prepared.join("\n");
+    }
+
+    lastPreparedChatBody = {
+        raw: text,
+        out: outStr,
+        canExtend,
+        prefixEnd,
+        prefixOut,
+        fenceAtPrefix,
+        mathAtPrefix,
+    };
+    return outStr;
 }
 
 /** Find the latest tool-specific progress message while the assistant is sending. */

@@ -230,8 +230,18 @@ export function CompanionDocAnnotator({
         });
         observer?.observe(host, { childList: true, characterData: true, subtree: true });
         // A pane resize does not mutate the DOM, so the MutationObserver alone
-        // cannot re-measure the bookmark ribbons when the text reflows.
-        const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
+        // cannot re-measure the bookmark ribbons when the text reflows. Only a
+        // real size change bumps domTick: ResizeObserver also fires for
+        // observations that leave the box unchanged.
+        let lastWidth = -1;
+        let lastHeight = -1;
+        const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver((entries) => {
+            const box = entries && entries[0] ? entries[0].contentRect : null;
+            if (box) {
+                if (box.width === lastWidth && box.height === lastHeight) return;
+                lastWidth = box.width;
+                lastHeight = box.height;
+            }
             setDomTick((tick) => tick + 1);
         });
         resizeObserver?.observe(host);
@@ -249,6 +259,13 @@ export function CompanionDocAnnotator({
         const host = hostRef.current;
         const body = bodyRef.current;
         if (!host || !body) return;
+        // Without bookmarks there is nothing to measure. Walking every text
+        // node of the rendered document on each DOM tick was pure waste for
+        // the common (unannotated) case.
+        if (bookmarks.length === 0) {
+            setTickLayout((current) => (Object.keys(current).length === 0 ? current : {}));
+            return;
+        }
         const spans = chatTextSpans(host);
         const total = chatTextLength(spans);
         if (total === 0) {

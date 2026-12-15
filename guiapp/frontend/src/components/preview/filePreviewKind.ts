@@ -8,6 +8,7 @@ export type FilePreviewKind =
     | 'docx'
     | 'pdf'
     | 'xlsx'
+    | 'zip'
     | 'latex'
     | 'image'
     | 'video'
@@ -58,6 +59,7 @@ export function filePreviewKindFromName(name: string, language?: string): FilePr
     if (ext === '.docx') return 'docx';
     if (ext === '.pdf') return 'pdf';
     if (SHEET_EXT.has(ext)) return 'xlsx';
+    if (ext === '.zip') return 'zip';
     if (ext === '.tex' || ext === '.latex' || ext === '.ltx') return 'latex';
     if (IMAGE_EXT.has(ext)) return 'image';
     if (VIDEO_EXT.has(ext)) return 'video';
@@ -68,6 +70,7 @@ export function filePreviewKindFromName(name: string, language?: string): FilePr
     if (lang === 'docx') return 'docx';
     if (lang === 'pdf') return 'pdf';
     if (lang === 'xlsx') return 'xlsx';
+    if (lang === 'zip') return 'zip';
     if (lang === 'latex' || lang === 'tex') return 'latex';
     if (lang === 'image') return 'image';
     if (lang === 'video') return 'video';
@@ -92,6 +95,7 @@ export function attachmentHasDocumentPreview(name: string): boolean {
         case 'image':
         case 'video':
         case 'audio':
+        case 'zip':
             return false;
         case 'code':
             return Boolean(LANGUAGE_BY_EXT[fileExtFromName(name)]);
@@ -102,12 +106,12 @@ export function attachmentHasDocumentPreview(name: string): boolean {
 
 /** Previewers that own scrolling / paging and should hide the code minimap. */
 export function isChromeLessPreviewKind(kind: FilePreviewKind): boolean {
-    return kind === 'pptx' || kind === 'docx' || kind === 'pdf' || kind === 'xlsx' || kind === 'latex' || kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'html';
+    return kind === 'pptx' || kind === 'docx' || kind === 'pdf' || kind === 'xlsx' || kind === 'zip' || kind === 'latex' || kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'html';
 }
 
 /** Native binary/page viewers that need a local original path. */
 export function previewNeedsLocalFile(kind: FilePreviewKind): boolean {
-    return kind === 'pptx' || kind === 'docx' || kind === 'pdf' || kind === 'xlsx' || kind === 'latex' || kind === 'image' || kind === 'video' || kind === 'audio';
+    return kind === 'pptx' || kind === 'docx' || kind === 'pdf' || kind === 'xlsx' || kind === 'zip' || kind === 'latex' || kind === 'image' || kind === 'video' || kind === 'audio';
 }
 
 /** Whether the mobile library should download the Hub original before previewing. */
@@ -195,7 +199,7 @@ const LANGUAGE_BY_EXT: Record<string, string> = {
 export function languageFromFileName(name: string, fallbackLanguage?: string): string {
     const kind = filePreviewKindFromName(name, fallbackLanguage);
     if (kind === 'office' || kind === 'markdown') return 'markdown';
-    if (kind === 'pptx' || kind === 'docx' || kind === 'pdf' || kind === 'xlsx' || kind === 'latex' || kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'html') {
+    if (kind === 'pptx' || kind === 'docx' || kind === 'pdf' || kind === 'xlsx' || kind === 'zip' || kind === 'latex' || kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'html') {
         return kind;
     }
     const ext = fileExtFromName(name);

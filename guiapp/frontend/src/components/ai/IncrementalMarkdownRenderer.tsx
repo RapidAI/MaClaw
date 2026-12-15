@@ -211,11 +211,14 @@ export function renderContentIncremental(
     // A live round only appends. A new round can replace the bubble with a
     // longer string that does not extend the frozen prefix; keeping those
     // nodes would paint the previous answer in front of the new one.
+    // Only validate the frozen prefix when frozen nodes actually exist and the
+    // string reference changed — everything after contentUpTo is re-parsed
+    // from scratch on every flush anyway.
     if (
         state.lastTheme !== t ||
         state.lastOmitBlankSpacers !== omitBlankSpacers ||
         content.length < state.lastContentLen ||
-        (state.lastContent.length > 0 && !content.startsWith(state.lastContent))
+        (state.frozen && content !== state.lastContent && !content.startsWith(state.lastContent.slice(0, state.frozen.contentUpTo)))
     ) {
         resetState(state);
     }

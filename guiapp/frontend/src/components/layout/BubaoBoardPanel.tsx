@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
 import { useDialog } from "../CustomDialog";
 import { EventsOn } from "../../../wailsjs/runtime";
@@ -340,7 +340,7 @@ function recordTask(record: BubaoTaskRecord): StewardTask {
     };
 }
 
-export function BubaoBoardPanel({
+function BubaoBoardPanelImpl({
     lang,
     rows,
     catalog = NO_CATALOG,
@@ -1215,3 +1215,5 @@ export function BubaoBoardPanel({
         </>
     );
 }
+
+export const BubaoBoardPanel = memo(BubaoBoardPanelImpl);

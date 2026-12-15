@@ -8,7 +8,7 @@ export const PREVIEW_TASK_RESULT_EVENT = "maclaw:preview-task-result";
 /** Custom event so the assistant panel can focus the composer for a follow-up edit. */
 export const CONTINUE_EDIT_TASK_RESULT_EVENT = "maclaw:continue-edit-task-result";
 
-export type TaskResultPreviewKind = "pptx" | "docx" | "pdf" | "xlsx" | "latex" | "image" | "video" | "audio" | "text";
+export type TaskResultPreviewKind = "pptx" | "docx" | "pdf" | "xlsx" | "zip" | "latex" | "image" | "video" | "audio" | "text";
 
 export type TaskResultPreviewPayload = {
     path: string;
@@ -64,7 +64,7 @@ export function pdfInlineDataURLFromBase64(payload: string): string {
 // so an unknown extension falls through to "".
 export function taskResultPreviewKindFromPath(path: string): Exclude<TaskResultPreviewKind, "text"> | "" {
     const kind = filePreviewKindFromName(path);
-    if (kind === "pptx" || kind === "docx" || kind === "pdf" || kind === "xlsx" || kind === "latex" || kind === "image" || kind === "video" || kind === "audio") return kind;
+    if (kind === "pptx" || kind === "docx" || kind === "pdf" || kind === "xlsx" || kind === "zip" || kind === "latex" || kind === "image" || kind === "video" || kind === "audio") return kind;
     return "";
 }
 
@@ -191,7 +191,7 @@ function taskResultCodeFile(
 /** Immediate visual tab so the pane opens without waiting on the backend. */
 export function codeFileForImmediateTaskResultPreview(
     path: string,
-    kind: "pptx" | "docx" | "pdf" | "xlsx" | "latex" | "image" | "video" | "audio",
+    kind: "pptx" | "docx" | "pdf" | "xlsx" | "zip" | "latex" | "image" | "video" | "audio",
 ): CodeFile {
     return taskResultCodeFile(path, fileNameFromPath(path), kind, "");
 }
@@ -200,7 +200,7 @@ export function codeFileFromTaskResultPreview(preview: TaskResultPreviewPayload,
     const path = String(preview?.path || fallbackPath || "").trim();
     const fileName = fileNameFromPath(path, preview?.file_name);
     const kind = String(preview?.kind || "").trim().toLowerCase();
-    if (kind === "pptx" || kind === "docx" || kind === "pdf" || kind === "xlsx" || kind === "latex" || kind === "image" || kind === "video" || kind === "audio") {
+    if (kind === "pptx" || kind === "docx" || kind === "pdf" || kind === "xlsx" || kind === "zip" || kind === "latex" || kind === "image" || kind === "video" || kind === "audio") {
         return taskResultCodeFile(path, fileName, kind, "");
     }
     return taskResultCodeFile(
@@ -238,6 +238,12 @@ export function localizeTaskResultPreviewError(message: string, lang: string): s
             return tailText(lang, "The file is too large to preview", "文件过大，无法预览");
         case "不是有效的 PDF 文件":
             return tailText(lang, "This is not a valid PDF file", "不是有效的 PDF 文件");
+        case "不是有效的 ZIP 文件":
+            return tailText(lang, "This is not a valid ZIP file", "不是有效的 ZIP 文件");
+        case "ZIP 目录不存在":
+            return tailText(lang, "This folder does not exist in the ZIP file", "ZIP 中不存在该目录");
+        case "ZIP 内路径无效":
+            return tailText(lang, "That folder path is not valid", "ZIP 内路径无效");
         case "无法打开文件":
         case "无法读取文件":
         case "无法预览该文档":

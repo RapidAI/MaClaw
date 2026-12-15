@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -39,13 +40,50 @@ const (
 )
 
 var (
-	companionReaderStateMu  sync.Mutex
-	companionReaderPathRe   = regexp.MustCompile(`^[a-zA-Z]:/`)
-	companionReaderStateNow = func() string { return time.Now().UTC().Format(time.RFC3339) }
+	companionReaderStateMu           sync.Mutex
+	companionReaderStateDB           *sql.DB
+	companionReaderStateDBPathCached string
+	companionReaderPathRe            = regexp.MustCompile(`^[a-zA-Z]:/`)
+	companionReaderStateNow          = func() string { return time.Now().UTC().Format(time.RFC3339) }
 )
 
 func (a *App) companionReaderStateDBPath() string {
 	return filepath.Join(a.GetDataDir(), "companion_reader_state.db")
+}
+
+func closeCompanionReaderStateDBLocked() {
+	if companionReaderStateDB != nil {
+		_ = companionReaderStateDB.Close()
+		companionReaderStateDB = nil
+		companionReaderStateDBPathCached = ""
+	}
+}
+
+func closeCompanionReaderStateDB() {
+	companionReaderStateMu.Lock()
+	closeCompanionReaderStateDBLocked()
+	companionReaderStateMu.Unlock()
+}
+
+func acquireCompanionReaderStateDBLocked(path string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openCompanionReaderStateDB(path)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, func() { _ = db.Close() }, nil
+	}
+	if companionReaderStateDB != nil && companionReaderStateDBPathCached == path {
+		return companionReaderStateDB, func() {}, nil
+	}
+	closeCompanionReaderStateDBLocked()
+	db, err := openCompanionReaderStateDB(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	companionReaderStateDB = db
+	companionReaderStateDBPathCached = path
+	return db, func() {}, nil
 }
 
 func openCompanionReaderStateDB(path string) (*sql.DB, error) {
@@ -55,15 +93,13 @@ func openCompanionReaderStateDB(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("create companion reader state directory: %w", err)
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, fmt.Errorf("open companion reader state database: %w", err)
 	}
-	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"} {
-		if _, err := db.Exec(pragma); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("configure companion reader state database: %w", err)
-		}
+	db.SetMaxOpenConns(1)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
 	}
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS reader_state (
 		kind TEXT NOT NULL,
@@ -118,16 +154,22 @@ func companionReaderNormalizeHistory(entries []string) []string {
 func (a *App) LoadCompanionReaderState(legacyPDFMarksJSON, legacyPDFTranslationsJSON, legacyInputHistoryJSON string) (string, error) {
 	companionReaderStateMu.Lock()
 	defer companionReaderStateMu.Unlock()
-	db, err := openCompanionReaderStateDB(a.companionReaderStateDBPath())
+	db, release, err := acquireCompanionReaderStateDBLocked(a.companionReaderStateDBPath())
 	if err != nil {
 		return "", err
 	}
-	defer db.Close()
+	defer release()
 	if err := importCompanionReaderState(db, legacyPDFMarksJSON, legacyPDFTranslationsJSON, legacyInputHistoryJSON); err != nil {
+		if !testing.Testing() {
+			closeCompanionReaderStateDBLocked()
+		}
 		return "", err
 	}
 	payload, err := readCompanionReaderState(db)
 	if err != nil {
+		if !testing.Testing() {
+			closeCompanionReaderStateDBLocked()
+		}
 		return "", err
 	}
 	body, err := json.Marshal(payload)
@@ -462,17 +504,20 @@ func (a *App) SaveCompanionInputHistory(historyJSON string) error {
 func (a *App) writeCompanionReaderState(kind, key, value string) error {
 	companionReaderStateMu.Lock()
 	defer companionReaderStateMu.Unlock()
-	db, err := openCompanionReaderStateDB(a.companionReaderStateDBPath())
+	db, release, err := acquireCompanionReaderStateDBLocked(a.companionReaderStateDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer release()
 	_, err = db.Exec(
 		`INSERT INTO reader_state (kind, key, value, updated_at) VALUES (?, ?, ?, ?)
 		 ON CONFLICT(kind, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		kind, key, value, companionReaderStateNow(),
 	)
 	if err != nil {
+		if !testing.Testing() {
+			closeCompanionReaderStateDBLocked()
+		}
 		return fmt.Errorf("save companion reader state: %w", err)
 	}
 	return nil
@@ -484,17 +529,20 @@ func (a *App) readCompanionReaderValue(kind, key string) (string, bool, error) {
 	}
 	companionReaderStateMu.Lock()
 	defer companionReaderStateMu.Unlock()
-	db, err := openCompanionReaderStateDB(a.companionReaderStateDBPath())
+	db, release, err := acquireCompanionReaderStateDBLocked(a.companionReaderStateDBPath())
 	if err != nil {
 		return "", false, err
 	}
-	defer db.Close()
+	defer release()
 	var value string
 	err = db.QueryRow(`SELECT value FROM reader_state WHERE kind = ? AND key = ?`, kind, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return "", false, nil
 	}
 	if err != nil {
+		if !testing.Testing() {
+			closeCompanionReaderStateDBLocked()
+		}
 		return "", false, fmt.Errorf("read companion reader state: %w", err)
 	}
 	return value, true, nil
@@ -504,12 +552,15 @@ func (a *App) deleteCompanionReaderState(kind, key string) error {
 	err := func() error {
 		companionReaderStateMu.Lock()
 		defer companionReaderStateMu.Unlock()
-		db, err := openCompanionReaderStateDB(a.companionReaderStateDBPath())
+		db, release, err := acquireCompanionReaderStateDBLocked(a.companionReaderStateDBPath())
 		if err != nil {
 			return err
 		}
-		defer db.Close()
+		defer release()
 		if _, err := db.Exec(`DELETE FROM reader_state WHERE kind = ? AND key = ?`, kind, key); err != nil {
+			if !testing.Testing() {
+				closeCompanionReaderStateDBLocked()
+			}
 			return fmt.Errorf("clear companion reader state: %w", err)
 		}
 		return nil

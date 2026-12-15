@@ -122,7 +122,9 @@ func (s *SSHManagedSession) trimPreviewLocked() {
 		return
 	}
 	drop := len(s.PreviewLines) - sshPreviewMaxLines
-	s.PreviewLines = s.PreviewLines[drop:]
+	copy(s.PreviewLines, s.PreviewLines[drop:])
+	clear(s.PreviewLines[sshPreviewMaxLines:])
+	s.PreviewLines = s.PreviewLines[:sshPreviewMaxLines]
 	s.droppedLines += drop
 }
 
@@ -1457,6 +1459,18 @@ func (m *SSHSessionManager) runOutputLoop(s *SSHManagedSession, handle *SSHPTYSe
 		// 拼接上次未完成的半行，再按完整行切分
 		combined := s.pendingLine + string(chunk)
 		complete, remainder := splitCompleteSSHLines(combined)
+		// Guard against unbounded O(N^2) growth on \r-only progress bars or
+		// extremely long binary/single-line output without '\n'.
+		const maxPendingLineBytes = 64 * 1024
+		const crTrimThresholdBytes = 32 * 1024
+		if len(remainder) > crTrimThresholdBytes {
+			if idx := strings.LastIndexByte(remainder, '\r'); idx >= 0 && idx+1 < len(remainder) {
+				remainder = remainder[idx+1:]
+			}
+			if len(remainder) > maxPendingLineBytes {
+				remainder = remainder[len(remainder)-maxPendingLineBytes:]
+			}
+		}
 		s.pendingLine = remainder
 		if len(complete) > 0 {
 			s.PreviewLines = append(s.PreviewLines, complete...)

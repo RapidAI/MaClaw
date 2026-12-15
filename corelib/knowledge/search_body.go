@@ -2,7 +2,6 @@ package knowledge
 
 import (
 	"context"
-	"database/sql"
 	"sort"
 	"strings"
 )
@@ -237,83 +236,174 @@ func sortSearchResultsByBodyScore(results []SearchResult) {
 	})
 }
 
+const knowledgeHydrateBatchSize = 200
+
+func (s *SQLiteStore) loadStoredNodeTextsBatch(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(ids); start += knowledgeHydrateBatchSize {
+		end := start + knowledgeHydrateBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(text, '') FROM document_nodes WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, text string
+			if err := rows.Scan(&id, &text); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = strings.TrimSpace(text)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+func (s *SQLiteStore) loadStoredRowTextsBatch(ctx context.Context, ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	if s == nil || s.db == nil || len(ids) == 0 {
+		return out, nil
+	}
+	for start := 0; start < len(ids); start += knowledgeHydrateBatchSize {
+		end := start + knowledgeHydrateBatchSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(row_text, '') FROM kb_rows WHERE id IN (`+placeholders+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, text string
+			if err := rows.Scan(&id, &text); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[id] = strings.TrimSpace(text)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
 func (s *SQLiteStore) hydrateCollapsedBodyText(ctx context.Context, query string, results []SearchResult) error {
 	if s == nil || s.db == nil || len(results) == 0 {
 		return nil
 	}
-	var nodeStmt, rowStmt *sql.Stmt
-	defer func() {
-		if nodeStmt != nil {
-			nodeStmt.Close()
-		}
-		if rowStmt != nil {
-			rowStmt.Close()
-		}
-	}()
+	var nodeIDs, rowIDs []string
+	var seenNodes, seenRows map[string]struct{}
 	for i := range results {
 		switch results[i].ResultType {
 		case "node":
 			// Filled before the limit so rerank can see a hit that arrived
 			// without text. The page replaces any highlight afterwards.
-			if strings.TrimSpace(results[i].Snippet) != "" || strings.TrimSpace(results[i].NodeID) == "" {
+			if strings.TrimSpace(results[i].Snippet) != "" {
 				continue
 			}
-			text, ok, err := loadStoredNodeText(ctx, &nodeStmt, s, results[i].NodeID)
-			if err != nil || !ok || text == "" {
-				if err != nil {
-					return err
-				}
+			id := strings.TrimSpace(results[i].NodeID)
+			if id == "" {
+				continue
+			}
+			if seenNodes == nil {
+				seenNodes = make(map[string]struct{})
+			}
+			if _, ok := seenNodes[id]; !ok {
+				seenNodes[id] = struct{}{}
+				nodeIDs = append(nodeIDs, id)
+			}
+		case "table_row":
+			if strings.TrimSpace(results[i].Summary) != "" || strings.TrimSpace(results[i].Snippet) != "" {
+				continue
+			}
+			id := strings.TrimSpace(results[i].RowID)
+			if id == "" {
+				continue
+			}
+			if seenRows == nil {
+				seenRows = make(map[string]struct{})
+			}
+			if _, ok := seenRows[id]; !ok {
+				seenRows[id] = struct{}{}
+				rowIDs = append(rowIDs, id)
+			}
+		}
+	}
+	var nodeTexts map[string]string
+	if len(nodeIDs) > 0 {
+		var err error
+		nodeTexts, err = s.loadStoredNodeTextsBatch(ctx, nodeIDs)
+		if err != nil {
+			return err
+		}
+	}
+	var rowTexts map[string]string
+	if len(rowIDs) > 0 {
+		var err error
+		rowTexts, err = s.loadStoredRowTextsBatch(ctx, rowIDs)
+		if err != nil {
+			return err
+		}
+	}
+	for i := range results {
+		switch results[i].ResultType {
+		case "node":
+			if strings.TrimSpace(results[i].Snippet) != "" {
+				continue
+			}
+			id := strings.TrimSpace(results[i].NodeID)
+			if id == "" {
+				continue
+			}
+			text := nodeTexts[id]
+			if text == "" {
 				continue
 			}
 			results[i].Snippet = searchBodyTextWindow(text, query)
 		case "table_row":
-			if strings.TrimSpace(results[i].Summary) != "" || strings.TrimSpace(results[i].Snippet) != "" || strings.TrimSpace(results[i].RowID) == "" {
+			if strings.TrimSpace(results[i].Summary) != "" || strings.TrimSpace(results[i].Snippet) != "" {
 				continue
 			}
-			if rowStmt == nil {
-				var err error
-				rowStmt, err = s.db.PrepareContext(ctx, `SELECT COALESCE(row_text, '') FROM kb_rows WHERE id = ?`)
-				if err != nil {
-					return err
-				}
-			}
-			var text string
-			err := rowStmt.QueryRowContext(ctx, results[i].RowID).Scan(&text)
-			if err == sql.ErrNoRows {
+			id := strings.TrimSpace(results[i].RowID)
+			if id == "" {
 				continue
 			}
-			if err != nil {
-				return err
+			text, ok := rowTexts[id]
+			if !ok {
+				continue
 			}
-			text = strings.TrimSpace(text)
 			results[i].Summary = text
 			results[i].Snippet = text
 		}
 	}
 	return nil
-}
-
-func loadStoredNodeText(ctx context.Context, stmt **sql.Stmt, s *SQLiteStore, nodeID string) (string, bool, error) {
-	nodeID = strings.TrimSpace(nodeID)
-	if nodeID == "" || s == nil || s.db == nil {
-		return "", false, nil
-	}
-	if *stmt == nil {
-		prepared, err := s.db.PrepareContext(ctx, `SELECT COALESCE(text, '') FROM document_nodes WHERE id = ?`)
-		if err != nil {
-			return "", false, err
-		}
-		*stmt = prepared
-	}
-	var text string
-	err := (*stmt).QueryRowContext(ctx, nodeID).Scan(&text)
-	if err == sql.ErrNoRows {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, err
-	}
-	return strings.TrimSpace(text), true, nil
 }
 
 // attachStoredNodeText replaces a page hit's highlight with the stored node.
@@ -325,18 +415,46 @@ func (s *SQLiteStore) attachStoredNodeText(ctx context.Context, query string, re
 	if s == nil || s.db == nil || len(results) == 0 {
 		return nil
 	}
-	var nodeStmt *sql.Stmt
-	defer func() {
-		if nodeStmt != nil {
-			nodeStmt.Close()
-		}
-	}()
+	var missingIDs []string
+	var seenMissing map[string]struct{}
 	for i := range results {
 		if results[i].ResultType != "node" {
 			continue
 		}
 		id := strings.TrimSpace(results[i].NodeID)
-		if loaded != nil && id != "" {
+		if id == "" {
+			continue
+		}
+		if loaded != nil {
+			if _, ok := loaded[id]; ok {
+				continue
+			}
+		}
+		if seenMissing == nil {
+			seenMissing = make(map[string]struct{})
+		}
+		if _, ok := seenMissing[id]; !ok {
+			seenMissing[id] = struct{}{}
+			missingIDs = append(missingIDs, id)
+		}
+	}
+	var fetched map[string]string
+	if len(missingIDs) > 0 {
+		var err error
+		fetched, err = s.loadStoredNodeTextsBatch(ctx, missingIDs)
+		if err != nil {
+			return err
+		}
+	}
+	for i := range results {
+		if results[i].ResultType != "node" {
+			continue
+		}
+		id := strings.TrimSpace(results[i].NodeID)
+		if id == "" {
+			continue
+		}
+		if loaded != nil {
 			if excerpt, ok := loaded[id]; ok {
 				if excerpt != "" {
 					results[i].Snippet = excerpt
@@ -344,19 +462,16 @@ func (s *SQLiteStore) attachStoredNodeText(ctx context.Context, query string, re
 				continue
 			}
 		}
-		text, ok, err := loadStoredNodeText(ctx, &nodeStmt, s, id)
-		if err != nil {
-			return err
-		}
+		text, ok := fetched[id]
 		if !ok || text == "" {
-			if loaded != nil && id != "" {
+			if loaded != nil {
 				loaded[id] = ""
 			}
 			continue
 		}
 		excerpt := storedNodeExcerpt(text, query)
 		results[i].Snippet = excerpt
-		if loaded != nil && id != "" {
+		if loaded != nil {
 			loaded[id] = excerpt
 		}
 	}

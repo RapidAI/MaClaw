@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -24,12 +25,50 @@ import (
 const maxDesktopBotLooksJSONBytes = 1 << 20
 
 var (
-	desktopBotLooksMu    sync.Mutex
-	desktopBotColorRe    = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	desktopBotShapeAllow = map[string]bool{
+	desktopBotLooksMu           sync.Mutex
+	desktopBotLooksDB           *sql.DB
+	desktopBotLooksDBPathCached string
+	desktopBotColorRe           = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	desktopBotShapeAllow        = map[string]bool{
 		"blob": true, "cloud": true, "leaf": true, "square": true, "pill": true, "circle": true,
 	}
 )
+
+func closeDesktopBotLooksDBLocked() {
+	if desktopBotLooksDB != nil {
+		_ = desktopBotLooksDB.Close()
+		desktopBotLooksDB = nil
+		desktopBotLooksDBPathCached = ""
+	}
+}
+
+func closeDesktopBotLooksDB() {
+	desktopBotLooksMu.Lock()
+	closeDesktopBotLooksDBLocked()
+	desktopBotLooksMu.Unlock()
+}
+
+func acquireDesktopBotLooksDBLocked(dbPath string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openDesktopBotLooksDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		db.SetMaxIdleConns(0)
+		return db, func() { _ = db.Close() }, nil
+	}
+	if desktopBotLooksDB != nil && desktopBotLooksDBPathCached == dbPath {
+		return desktopBotLooksDB, func() {}, nil
+	}
+	closeDesktopBotLooksDBLocked()
+	db, err := openDesktopBotLooksDB(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	desktopBotLooksDB = db
+	desktopBotLooksDBPathCached = dbPath
+	return db, func() {}, nil
+}
 
 // DesktopBotLook is one bot's badge color and shape.
 type DesktopBotLook struct {
@@ -68,7 +107,8 @@ func openDesktopBotLooksDB(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open desktop bot appearance database: %w", err)
 	}
-	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"} {
+	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA busy_timeout=5000"} {
 		if _, err := db.Exec(pragma); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("configure desktop bot appearance database: %w", err)
@@ -124,11 +164,11 @@ func validDesktopBotID(botID string) (string, bool) {
 func (a *App) LoadDesktopBotLooks(userID, legacyLooksJSON, legacyMigratedJSON string) (DesktopBotLooksFile, error) {
 	desktopBotLooksMu.Lock()
 	defer desktopBotLooksMu.Unlock()
-	db, err := openDesktopBotLooksDB(a.desktopBotLooksDBPath())
+	db, releaseDB, err := acquireDesktopBotLooksDBLocked(a.desktopBotLooksDBPath())
 	if err != nil {
 		return DesktopBotLooksFile{}, err
 	}
-	defer db.Close()
+	defer releaseDB()
 	if err := importDesktopBotLooks(db, legacyLooksJSON, legacyMigratedJSON); err != nil {
 		return DesktopBotLooksFile{}, err
 	}
@@ -305,11 +345,11 @@ func (a *App) SaveDesktopBotLook(userID, botID, color, shape string) error {
 	}
 	desktopBotLooksMu.Lock()
 	defer desktopBotLooksMu.Unlock()
-	db, err := openDesktopBotLooksDB(a.desktopBotLooksDBPath())
+	db, releaseDB, err := acquireDesktopBotLooksDBLocked(a.desktopBotLooksDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 	_, err = db.Exec(`INSERT INTO bot_look (user_key, bot_id, color, shape, updated_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT(user_key, bot_id) DO UPDATE SET
@@ -329,11 +369,11 @@ func (a *App) ClearDesktopBotLook(userID, botID string) error {
 	}
 	desktopBotLooksMu.Lock()
 	defer desktopBotLooksMu.Unlock()
-	db, err := openDesktopBotLooksDB(a.desktopBotLooksDBPath())
+	db, releaseDB, err := acquireDesktopBotLooksDBLocked(a.desktopBotLooksDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 	if _, err := db.Exec(`DELETE FROM bot_look WHERE user_key = ? AND bot_id = ?`, desktopBotLookUserKey(userID), botID); err != nil {
 		return fmt.Errorf("clear desktop bot appearance: %w", err)
 	}
@@ -348,11 +388,11 @@ func (a *App) MarkDesktopBotLookMigrated(userID, botID string) error {
 	}
 	desktopBotLooksMu.Lock()
 	defer desktopBotLooksMu.Unlock()
-	db, err := openDesktopBotLooksDB(a.desktopBotLooksDBPath())
+	db, releaseDB, err := acquireDesktopBotLooksDBLocked(a.desktopBotLooksDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 	if _, err := db.Exec(`INSERT INTO bot_look_migrated (user_key, bot_id) VALUES (?, ?)
 		ON CONFLICT(user_key, bot_id) DO NOTHING`, desktopBotLookUserKey(userID), botID); err != nil {
 		return fmt.Errorf("mark desktop bot appearance migrated: %w", err)
@@ -369,11 +409,11 @@ func (a *App) UnmarkDesktopBotLookMigrated(userID, botID string) error {
 	}
 	desktopBotLooksMu.Lock()
 	defer desktopBotLooksMu.Unlock()
-	db, err := openDesktopBotLooksDB(a.desktopBotLooksDBPath())
+	db, releaseDB, err := acquireDesktopBotLooksDBLocked(a.desktopBotLooksDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 	if _, err := db.Exec(`DELETE FROM bot_look_migrated WHERE user_key = ? AND bot_id = ?`, desktopBotLookUserKey(userID), botID); err != nil {
 		return fmt.Errorf("unmark desktop bot appearance migrated: %w", err)
 	}

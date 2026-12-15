@@ -204,6 +204,48 @@ function timelineItemsOverlap(earlier: CodingTrailItem, later: CodingTrailItem):
     return false;
 }
 
+function mergeSortedSpans(spans: Array<[number, number]>): Array<[number, number]> {
+    if (spans.length <= 1) return spans;
+    spans.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged: Array<[number, number]> = [spans[0]];
+    for (let i = 1; i < spans.length; i++) {
+        const cur = spans[i];
+        const last = merged[merged.length - 1];
+        if (cur[0] <= last[1]) {
+            if (cur[1] > last[1]) last[1] = cur[1];
+        } else {
+            merged.push([cur[0], cur[1]]);
+        }
+    }
+    return merged;
+}
+
+function spanOverlapsMerged(merged: Array<[number, number]>, start: number, end: number): boolean {
+    let lo = 0;
+    let hi = merged.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const [s, e] = merged[mid];
+        if (end < s) hi = mid - 1;
+        else if (start > e) lo = mid + 1;
+        else return true;
+    }
+    return false;
+}
+
+function pointInMergedSpans(merged: Array<[number, number]>, point: number): boolean {
+    let lo = 0;
+    let hi = merged.length - 1;
+    while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        const [s, e] = merged[mid];
+        if (point < s) hi = mid - 1;
+        else if (point > e) lo = mid + 1;
+        else return true;
+    }
+    return false;
+}
+
 /**
  * Groups are older snapshot, then live message. The live copy replaces rows
  * it overlaps, including the same trail id. A row it never reached stays.
@@ -211,15 +253,83 @@ function timelineItemsOverlap(earlier: CodingTrailItem, later: CodingTrailItem):
  * token does not allocate.
  */
 function unionCodingTrails(earlier: CodingTrail, later: CodingTrail): CodingTrail {
+    if (earlier.length === 0) return later;
+    if (later.length === 0) return earlier;
+    // Fast path for append-only streaming: every earlier item matches the
+    // leading prefix of `later` by id, so nothing from `earlier` survives.
+    if (later.length >= earlier.length) {
+        let allPrefixMatched = true;
+        for (let i = 0; i < earlier.length; i++) {
+            const id = earlier[i].id;
+            if (!id || id !== later[i].id) {
+                allPrefixMatched = false;
+                break;
+            }
+        }
+        if (allPrefixMatched) return later;
+    }
+    // Small trails stay allocation-free with the direct scan.
+    if (earlier.length * later.length <= 64) {
+        const kept: CodingTrailItem[] = [];
+        for (const item of earlier) {
+            let overlaps = false;
+            for (const next of later) {
+                if (!timelineItemsOverlap(item, next)) continue;
+                overlaps = true;
+                break;
+            }
+            if (!overlaps) kept.push(item);
+        }
+        if (kept.length === 0) return later;
+        const combined = kept.concat(later);
+        combined.sort((left, right) => (left.sequence || 0) - (right.sequence || 0));
+        return combined;
+    }
+    // Indexed O((E + L) log L) overlap check for long coding trails.
+    const laterIds = new Set<string>();
+    const laterEvents = new Set<number>();
+    const rawSpans: Array<[number, number]> = [];
+    for (const next of later) {
+        if (next.id) laterIds.add(next.id);
+        const span = positiveSpan(next);
+        if (span) rawSpans.push(span);
+        if (next.eventSequences) {
+            for (const seq of next.eventSequences) {
+                if (seq > 0) laterEvents.add(seq);
+            }
+        }
+    }
+    const mergedLaterSpans = mergeSortedSpans(rawSpans);
+    const sortedLaterEvents = laterEvents.size > 0 ? Array.from(laterEvents).sort((a, b) => a - b) : null;
     const kept: CodingTrailItem[] = [];
     for (const item of earlier) {
-        let overlaps = false;
-        for (const next of later) {
-            if (!timelineItemsOverlap(item, next)) continue;
-            overlaps = true;
-            break;
+        if (item.id && laterIds.has(item.id)) continue;
+        const left = positiveSpan(item);
+        if (left) {
+            if (mergedLaterSpans.length > 0 && spanOverlapsMerged(mergedLaterSpans, left[0], left[1])) continue;
+            if (sortedLaterEvents) {
+                // Binary search for any later event inside [left[0], left[1]].
+                let lo = 0;
+                let hi = sortedLaterEvents.length;
+                while (lo < hi) {
+                    const mid = (lo + hi) >> 1;
+                    if (sortedLaterEvents[mid] < left[0]) lo = mid + 1;
+                    else hi = mid;
+                }
+                if (lo < sortedLaterEvents.length && sortedLaterEvents[lo] <= left[1]) continue;
+            }
         }
-        if (!overlaps) kept.push(item);
+        let hitEvent = false;
+        if (item.eventSequences) {
+            for (const seq of item.eventSequences) {
+                if (seq <= 0) continue;
+                if (laterEvents.has(seq) || (mergedLaterSpans.length > 0 && pointInMergedSpans(mergedLaterSpans, seq))) {
+                    hitEvent = true;
+                    break;
+                }
+            }
+        }
+        if (!hitEvent) kept.push(item);
     }
     if (kept.length === 0) return later;
     const combined = kept.concat(later);
@@ -467,4 +577,45 @@ export function trimProjectTabHistoriesToBudget<T>(serialized: Record<string, T[
         trimmed[biggest] = kept;
     }
     return trimmed;
+}
+
+// stringifyTrimmedProjectTabHistories combines budget trimming and final JSON
+// serialization in a single pass so each tab's history is stringified once
+// instead of once for sizing and a second time for localStorage.setItem.
+export function stringifyTrimmedProjectTabHistories<T>(serialized: Record<string, T[]>, budget = PERSISTED_PROJECT_HISTORIES_BUDGET_CHARS): string {
+    const entries = Object.entries(serialized);
+    if (entries.length === 0) return "{}";
+    const jsonByTab = new Map<string, string>();
+    const histories = new Map<string, T[]>();
+    let total = 0;
+    for (const [tab, history] of entries) {
+        const list = history ?? [];
+        const encoded = JSON.stringify(list);
+        jsonByTab.set(tab, encoded);
+        histories.set(tab, list);
+        total += encoded.length;
+    }
+    while (total > budget) {
+        let biggest = "";
+        let biggestSize = 0;
+        for (const [tab, encoded] of jsonByTab) {
+            if (encoded.length > biggestSize) {
+                biggest = tab;
+                biggestSize = encoded.length;
+            }
+        }
+        if (!biggest) break;
+        const history = histories.get(biggest) ?? [];
+        if (history.length <= 1) break;
+        const kept = history.slice(-Math.max(1, Math.floor(history.length / 2)));
+        const encoded = JSON.stringify(kept);
+        total -= biggestSize - encoded.length;
+        jsonByTab.set(biggest, encoded);
+        histories.set(biggest, kept);
+    }
+    const parts: string[] = [];
+    for (const [tab, encoded] of jsonByTab) {
+        parts.push(`${JSON.stringify(tab)}:${encoded}`);
+    }
+    return `{${parts.join(",")}}`;
 }

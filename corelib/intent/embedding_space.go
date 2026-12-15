@@ -146,9 +146,30 @@ func maxAnchorScoreRaw(queryVec []float32, anchor intentAnchor, cal intentScoreC
 	if len(anchor.Vecs) == 0 {
 		return 0, 0, false
 	}
+	var queryNorm float64
+	if len(queryVec) > 0 {
+		var sum float64
+		for _, v := range queryVec {
+			fv := float64(v)
+			sum += fv * fv
+		}
+		queryNorm = math.Sqrt(sum)
+	}
+	return maxAnchorScoreRawWithNorm(queryVec, queryNorm, math.Abs(queryNorm-1.0) <= 1e-3, anchor, cal)
+}
+
+func maxAnchorScoreRawWithNorm(queryVec []float32, queryNorm float64, queryUnit bool, anchor intentAnchor, cal intentScoreCalibration) (float64, float64, bool) {
+	if len(anchor.Vecs) == 0 {
+		return 0, 0, false
+	}
+	hasPrecomputedNorms := len(anchor.norms) == len(anchor.Vecs)
 	maxSim, rawMax := 0.0, math.Inf(-1)
-	for _, vec := range anchor.Vecs {
-		sim := cosineSimilarity(queryVec, vec)
+	for i, vec := range anchor.Vecs {
+		var vecNorm float64
+		if hasPrecomputedNorms {
+			vecNorm = anchor.norms[i]
+		}
+		sim := cosineSimilarityWithQueryNorm(queryVec, queryNorm, queryUnit, vec, vecNorm, hasPrecomputedNorms && anchor.unitNorms)
 		if sim > maxSim {
 			maxSim = sim
 		}
@@ -162,16 +183,8 @@ func maxAnchorScoreRaw(queryVec []float32, anchor intentAnchor, cal intentScoreC
 // maxAnchorScore returns the calibrated max cosine between queryVec and one
 // anchor set, or ok=false when the anchor set is not warmed.
 func maxAnchorScore(queryVec []float32, anchor intentAnchor, cal intentScoreCalibration) (float64, bool) {
-	if len(anchor.Vecs) == 0 {
-		return 0, false
-	}
-	maxSim := 0.0
-	for _, vec := range anchor.Vecs {
-		if sim := cosineSimilarity(queryVec, vec); sim > maxSim {
-			maxSim = sim
-		}
-	}
-	return cal.apply(maxSim), true
+	maxSim, _, ok := maxAnchorScoreRaw(queryVec, anchor, cal)
+	return maxSim, ok
 }
 
 // ---------------------------------------------------------------------------
@@ -265,6 +278,7 @@ func loadIntentAnchorCache(dir, key string, emb embedding.Embedder, anchors []in
 			}
 		}
 		warmed[i].Vecs = vecs
+		warmed[i].populatePrecomputed()
 		next += len(anchor.Texts)
 	}
 	if next != len(file.Vecs) {

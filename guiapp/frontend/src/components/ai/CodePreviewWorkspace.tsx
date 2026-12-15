@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DeleteCodingWorkbenchEntry, DownloadCodingWorkbenchEntry, ExportLatexSubmissionZip, GetCodingWorkbenchDirectory, GetCodingWorkbenchEntryProperties, GetCodingWorkbenchFilePreview, IsCodingWorkbenchVSCodeAvailable, OpenCodingWorkbenchFileInVSCode, OpenCodingWorkbenchFileLocally } from "../../../wailsjs/go/main/App";
 import { EventsOn } from "../../../wailsjs/runtime";
 import { useDialog } from "../CustomDialog";
@@ -297,6 +297,7 @@ export function workspaceFileIconKind(name: string): { badge: string; kind: "cod
     if (["md", "txt", "rst", "log"].includes(ext)) return { badge: "TXT", kind: "text" };
     if (["html", "css", "scss", "svg"].includes(ext)) return { badge: "<>", kind: "markup" };
     if (ext === "pdf") return { badge: "PDF", kind: "file" };
+    if (ext === "zip") return { badge: "ZIP", kind: "file" };
     if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "heic"].includes(ext)) return { badge: "IMG", kind: "file" };
     return { badge: "FILE", kind: "file" };
 }
@@ -330,12 +331,13 @@ export function isLikelyBinaryName(name: string) {
     if (dot <= 0 || dot === name.length - 1) return false;
     return likelyBinaryExt.has(name.slice(dot + 1).toLowerCase());
 }
-function visualPreviewLanguage(name: string): "" | "pdf" | "docx" | "pptx" | "image" {
+function visualPreviewLanguage(name: string): "" | "pdf" | "docx" | "pptx" | "image" | "zip" {
     if (isPdfFileName(name)) return "pdf";
     if (isDocxFileName(name)) return "docx";
     if (isPptxFileName(name)) return "pptx";
+    if (name.trim().toLowerCase().endsWith(".zip")) return "zip";
     // Raster pictures use the image viewer. SVG stays a text page so the
-    // web frame can load it. Archives and other binaries stay on the OS path.
+    // web frame can load it. Other archives stay on the OS path.
     if (previewAutoOpenRasterImage({ fileName: name })) return "image";
     return "";
 }
@@ -451,7 +453,7 @@ const EntryRow = React.memo(function EntryRow({ entry, depth, expanded, selected
         style={style}><span className="cpws-tw">{entry.is_dir ? (expanded ? "v" : ">") : ""}</span><FileIcon entry={entry} theme={theme} open={expanded} /><span className="cpws-entry-name">{entry.name}</span></button>;
 });
 
-export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRefresh = false, cloudMode = false, paperWorkspace = false, hideHeader = false, hideTitle = false, manageFiles = false, onRefreshReady, cloudDownloadName = "", onDownloadReady, lang, theme, onOpenFile, onFileDeleted }: { projectPath?: string; refreshToken?: number; resetOnRefresh?: boolean; cloudMode?: boolean; paperWorkspace?: boolean; hideHeader?: boolean; hideTitle?: boolean; manageFiles?: boolean; onRefreshReady?: (refresh: () => void, refreshing: boolean) => void; cloudDownloadName?: string; onDownloadReady?: (download: (() => void) | null, downloading: boolean) => void; lang: string; theme: CodePreviewTheme; onOpenFile: (file: CodeFile) => void; onFileDeleted?: (path: string) => void }) {
+function CodePreviewWorkspaceImpl({ projectPath, refreshToken = 0, resetOnRefresh = false, cloudMode = false, paperWorkspace = false, hideHeader = false, hideTitle = false, manageFiles = false, onRefreshReady, cloudDownloadName = "", onDownloadReady, lang, theme, onOpenFile, onFileDeleted }: { projectPath?: string; refreshToken?: number; resetOnRefresh?: boolean; cloudMode?: boolean; paperWorkspace?: boolean; hideHeader?: boolean; hideTitle?: boolean; manageFiles?: boolean; onRefreshReady?: (refresh: () => void, refreshing: boolean) => void; cloudDownloadName?: string; onDownloadReady?: (download: (() => void) | null, downloading: boolean) => void; lang: string; theme: CodePreviewTheme; onOpenFile: (file: CodeFile) => void; onFileDeleted?: (path: string) => void }) {
     const { showConfirm } = useDialog();
     const [directories, setDirectories] = useState<Map<string, DirectoryResponse>>(new Map());
     const [expanded, setExpanded] = useState<Set<string>>(new Set([""]));
@@ -753,10 +755,10 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
         if (visualLanguage) {
             const listedPath = workspaceVisualAbsPath(projectPath, rootRef.current, entry.path);
             const listedIsLocal = isLocalDiskPath(listedPath);
-            // A remote POSIX pdf or picture is not a local file. Cloud
-            // pdf/docx/pptx/images and local files open in the viewer. The
+            // A remote POSIX pdf, picture, or ZIP is not a local file. Cloud
+            // pdf/docx/pptx/images/zips and local files open in the viewer. The
             // cloud-agent jail has no disk path, so those bytes are cached first.
-            const openHere = cloudMode || (visualLanguage !== "pdf" && visualLanguage !== "image") || listedIsLocal;
+            const openHere = cloudMode || (visualLanguage !== "pdf" && visualLanguage !== "image" && visualLanguage !== "zip") || listedIsLocal;
             if (openHere) {
                 const request = ++previewRef.current;
                 const openGen = cloudMode ? cloudAgentPreviewOpenGeneration(projectPath) : 0;
@@ -785,6 +787,10 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
                         const preparedPath = String(props?.abs_path || "").trim();
                         previewRevision = cloudCachePreviewRevision(props);
                         if (!previewRevision || !isLocalDiskPath(preparedPath)) {
+                            if (visualLanguage === "zip") {
+                                void openLocally(entry);
+                                return;
+                            }
                             setNoticeIsError(true);
                             setNotice(workspaceErrorMessage(new Error("cloud workspace file is not in the local cache"), cloudMode, lang));
                             return;
@@ -792,16 +798,20 @@ export function CodePreviewWorkspace({ projectPath, refreshToken = 0, resetOnRef
                         absPath = preparedPath;
                     } catch (error) {
                         if (request !== previewRef.current || cloudAgentPreviewOpenGeneration(projectPath) !== openGen) return;
+                        if (visualLanguage === "zip") {
+                            void openLocally(entry);
+                            return;
+                        }
                         setNoticeIsError(true);
                         setNotice(workspaceErrorMessage(error, cloudMode, lang));
                         return;
                     }
                 }
                 if (request !== previewRef.current || (cloudMode && cloudAgentPreviewOpenGeneration(projectPath) !== openGen)) return;
-                // A local picture keeps one path across saves. The viewer
+                // A local picture or ZIP keeps one path across saves. The viewer
                 // reloads only when this stamp changes, so the click has to
                 // read the file it is about to open.
-                if (visualLanguage === "image" && !cloudMode && listedIsLocal) {
+                if ((visualLanguage === "image" || visualLanguage === "zip") && !cloudMode && listedIsLocal) {
                     try {
                         const props = await GetCodingWorkbenchEntryProperties(projectPath, entry.path) as EntryProperties;
                         if (request !== previewRef.current) return;
@@ -1148,3 +1158,5 @@ function Properties({ entry, properties, loading, error, lang, theme, hideAbsPat
     const rows = [[label(lang, "Name", "名称", "名稱"), data.name || entry.name], [label(lang, "Type", "类型", "類型"), `${folder ? label(lang, "Folder", "文件夹", "資料夾") : label(lang, "File", "文件", "檔案")}${data.extension ? ` (.${data.extension})` : ""}`], [label(lang, "Path", "路径", "路徑"), data.path || entry.path || "."], ...(hideAbsPath ? [] : [[label(lang, "Full path", "完整路径", "完整路徑"), data.abs_path || "-"]]), [label(lang, "Size", "大小", "大小"), data.size_known ? fileSize(Number(data.size || 0)) : folder ? label(lang, "Not calculated", "未计算", "未計算") : "-"], [label(lang, "Modified", "修改时间", "修改時間"), modifiedAt(Number(data.modified_at || 0), lang)], [label(lang, "Permissions", "权限", "權限"), data.mode || "-"]];
     return <section data-testid="code-preview-workspace-properties" role="region" aria-label={label(lang, "Properties", "属性", "屬性")} style={{ margin: "8px 10px 12px", border: `1px solid ${theme.border}`, borderRadius: 8, background: theme.tabBg, overflow: "hidden" }}><header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "8px 10px", borderBottom: `1px solid ${theme.border}`, color: theme.tabActiveText }}><strong className="cpws-props-title">{label(lang, "Properties", "属性", "屬性")}</strong><button type="button" aria-label={label(lang, "Close properties", "关闭属性", "關閉屬性")} title={label(lang, "Close", "关闭", "關閉")} onClick={onClose} style={{ width: 28, height: 28, border: 0, borderRadius: 4, background: "transparent", color: theme.textMuted, cursor: "pointer", fontSize: 20, lineHeight: 1 }}>×</button></header><div className="cpws-props-grid">{rows.map(([name, value]) => <React.Fragment key={name}><span style={{ color: theme.textMuted }}>{`${name}: `}</span><span style={{ minWidth: 0, color: theme.text, overflowWrap: "anywhere" }}>{value}</span></React.Fragment>)}</div>{loading ? <div role="status" style={{ padding: "0 10px 10px", color: theme.textMuted, fontSize: 12 }}>{label(lang, "Loading properties...", "正在加载属性...", "正在載入屬性...")}</div> : null}{error ? <div role="status" style={{ padding: "0 10px 10px", color: theme.diffDeleteText, fontSize: 12, overflowWrap: "anywhere" }}>{error}</div> : null}</section>;
 }
+
+export const CodePreviewWorkspace = memo(CodePreviewWorkspaceImpl);

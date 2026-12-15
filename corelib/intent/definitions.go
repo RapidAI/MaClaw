@@ -1333,10 +1333,12 @@ func BuildAnchorsFromDefinitions(defs []IntentDefinition) []intentAnchor {
 		if len(def.EmbedTexts) == 0 {
 			continue
 		}
-		anchors = append(anchors, intentAnchor{
+		a := intentAnchor{
 			Label: def.Label,
 			Texts: def.EmbedTexts,
-		})
+		}
+		a.populatePrecomputed()
+		anchors = append(anchors, a)
 	}
 	return anchors
 }

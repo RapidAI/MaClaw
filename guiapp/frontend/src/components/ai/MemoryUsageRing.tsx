@@ -164,7 +164,25 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
         try {
             const result = await fn();
             if (mountedRef.current && result && typeof result.capacity_percent === "number") {
-                setStatus(result as MemoryStatus);
+                const next = result as MemoryStatus;
+                setStatus((prev) => {
+                    if (prev
+                        && prev.capacity_percent === next.capacity_percent
+                        && prev.total_entries === next.total_entries
+                        && prev.max_capacity === next.max_capacity
+                        && prev.recallable_entries === next.recallable_entries
+                        && prev.dormant_entries === next.dormant_entries
+                        && prev.archived_entries === next.archived_entries
+                        && prev.stale_entries === next.stale_entries
+                        && prev.pinned_entries === next.pinned_entries
+                        && prev.embedder_active === next.embedder_active
+                        && prev.newest_entry === next.newest_entry
+                        && prev.oldest_entry === next.oldest_entry
+                        && (prev.categories?.length ?? 0) === (next.categories?.length ?? 0)) {
+                        return prev;
+                    }
+                    return next;
+                });
             }
         } catch {
             // Silently ignore — ring stays hidden or shows last known state
@@ -174,7 +192,9 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
     useEffect(() => {
         mountedRef.current = true;
         void fetchStatus(true);
-        const interval = setInterval(() => { void fetchStatus(true); }, 60_000);
+        const interval = setInterval(() => {
+            if (!document.hidden) void fetchStatus(true);
+        }, 60_000);
         return () => {
             mountedRef.current = false;
             clearInterval(interval);

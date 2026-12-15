@@ -99,8 +99,8 @@ export function VEConversationTitleBar({ tab, tabs, lang, participantCount = 0, 
                 <BugReportButton lang={lang} />
                 {showWindowControls ? (
                     <div className="mc-task-execution-window-controls" data-testid="ve-window-controls" role="group" aria-label={localizeText(lang, "Window controls", "窗口控制", "窗口控制")}>
-                        {chrome?.onHideWindow ? <TaskHideWindowButton lang={lang} onHideWindow={chrome.onHideWindow} /> : null}
                         {chrome?.onToggleMaximize ? <TaskMaximizeWindowButton lang={lang} maximized={!!chrome.maximized} onToggleMaximize={chrome.onToggleMaximize} /> : null}
+                        {chrome?.onHideWindow ? <TaskHideWindowButton lang={lang} onHideWindow={chrome.onHideWindow} /> : null}
                     </div>
                 ) : null}
             </div>

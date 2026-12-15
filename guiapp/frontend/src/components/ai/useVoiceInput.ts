@@ -627,6 +627,146 @@ function isStableContinuousSpeech(segment: Pick<PendingSpeechSegment, "sampleRat
         segment.sampleCount / segment.sampleRate >= MIN_CONTINUOUS_SPEECH_SEC;
 }
 
+// Shared reference-counted voice config & ASR readiness subscriptions so
+// multiple mounted composers share a single LoadConfig + EventsOn + 30s
+// IsASRReady poller (and pause polling while the window is hidden).
+
+interface SharedVoiceConfigSnapshot {
+    noiseFloor: number;
+    speechLevel: number;
+    petAutoRetryOnNoHear: boolean;
+    petVoiceReadbackEnabled: boolean;
+    voiceCorrectionEnabled: boolean;
+    diarizationEnabled: boolean;
+}
+
+const DEFAULT_VOICE_CONFIG_SNAPSHOT: SharedVoiceConfigSnapshot = {
+    noiseFloor: 0,
+    speechLevel: 0,
+    petAutoRetryOnNoHear: false,
+    petVoiceReadbackEnabled: false,
+    voiceCorrectionEnabled: true,
+    diarizationEnabled: true,
+};
+
+type VoiceConfigListener = (snapshot: SharedVoiceConfigSnapshot) => void;
+const voiceConfigListeners = new Set<VoiceConfigListener>();
+let voiceConfigSnapshot: SharedVoiceConfigSnapshot | null = null;
+let voiceConfigOffChanged: (() => void) | null = null;
+let voiceConfigOffUpdated: (() => void) | null = null;
+let voiceConfigGen = 0;
+
+function fetchSharedVoiceConfig() {
+    const gen = ++voiceConfigGen;
+    LoadConfig().then((cfg) => {
+        if (voiceConfigListeners.size === 0 || gen !== voiceConfigGen) return;
+        const nf = (cfg as any)?.noise_floor_calibrated;
+        const sl = (cfg as any)?.speech_level_calibrated;
+        const snap: SharedVoiceConfigSnapshot = {
+            noiseFloor: typeof nf === "number" && nf > 0 ? nf : 0,
+            speechLevel: typeof sl === "number" && sl > 0 ? sl : 0,
+            petAutoRetryOnNoHear: !!(cfg as any)?.pet_auto_retry_on_no_hear,
+            petVoiceReadbackEnabled:
+                !!(cfg as any)?.pet_voice_readback_enabled &&
+                ((cfg as any)?.pet_readback_mode || "summary") !== "off",
+            voiceCorrectionEnabled: (cfg as any)?.asr_voice_correction_enabled !== false,
+            diarizationEnabled: (cfg as any)?.diarization_enabled !== false,
+        };
+        voiceConfigSnapshot = snap;
+        voiceConfigListeners.forEach((fn) => fn(snap));
+    }).catch(() => {
+        if (voiceConfigListeners.size === 0 || gen !== voiceConfigGen) return;
+        const snap = voiceConfigSnapshot ?? DEFAULT_VOICE_CONFIG_SNAPSHOT;
+        voiceConfigSnapshot = snap;
+        voiceConfigListeners.forEach((fn) => fn(snap));
+    });
+}
+
+function subscribeSharedVoiceConfig(listener: VoiceConfigListener): () => void {
+    const first = voiceConfigListeners.size === 0;
+    voiceConfigListeners.add(listener);
+    if (voiceConfigSnapshot) {
+        listener(voiceConfigSnapshot);
+    }
+    if (first) {
+        fetchSharedVoiceConfig();
+        const offChanged = EventsOn("config-changed", fetchSharedVoiceConfig);
+        const offUpdated = EventsOn("config-updated", fetchSharedVoiceConfig);
+        voiceConfigOffChanged = typeof offChanged === "function" ? offChanged : null;
+        voiceConfigOffUpdated = typeof offUpdated === "function" ? offUpdated : null;
+    }
+    return () => {
+        voiceConfigListeners.delete(listener);
+        if (voiceConfigListeners.size === 0) {
+            voiceConfigGen += 1;
+            voiceConfigOffChanged?.();
+            voiceConfigOffUpdated?.();
+            voiceConfigOffChanged = null;
+            voiceConfigOffUpdated = null;
+            voiceConfigSnapshot = null;
+        }
+    };
+}
+
+type AsrReadyListener = (ready: boolean) => void;
+const asrReadyListeners = new Set<AsrReadyListener>();
+let asrReadySnapshot: boolean | null = null;
+let asrReadyInterval: ReturnType<typeof setInterval> | null = null;
+let asrReadyVisHandler: (() => void) | null = null;
+let asrReadyGen = 0;
+
+function checkSharedAsrReady(force = false) {
+    if (!force && typeof document !== "undefined" && document.hidden) return;
+    const gen = ++asrReadyGen;
+    IsASRReady().then((ready) => {
+        if (asrReadyListeners.size === 0 || gen !== asrReadyGen) return;
+        const val = Boolean(ready);
+        if (asrReadySnapshot !== val) {
+            asrReadySnapshot = val;
+            asrReadyListeners.forEach((fn) => fn(val));
+        }
+    }).catch(() => {
+        if (asrReadyListeners.size === 0 || gen !== asrReadyGen) return;
+        if (asrReadySnapshot !== false) {
+            asrReadySnapshot = false;
+            asrReadyListeners.forEach((fn) => fn(false));
+        }
+    });
+}
+
+function subscribeSharedAsrReady(listener: AsrReadyListener): () => void {
+    const first = asrReadyListeners.size === 0;
+    asrReadyListeners.add(listener);
+    if (asrReadySnapshot !== null) {
+        listener(asrReadySnapshot);
+    }
+    if (first) {
+        checkSharedAsrReady(true);
+        asrReadyInterval = setInterval(() => checkSharedAsrReady(false), 30000);
+        if (typeof document !== "undefined") {
+            asrReadyVisHandler = () => {
+                if (!document.hidden) checkSharedAsrReady(true);
+            };
+            document.addEventListener("visibilitychange", asrReadyVisHandler);
+        }
+    }
+    return () => {
+        asrReadyListeners.delete(listener);
+        if (asrReadyListeners.size === 0) {
+            asrReadyGen += 1;
+            if (asrReadyInterval !== null) {
+                clearInterval(asrReadyInterval);
+                asrReadyInterval = null;
+            }
+            if (asrReadyVisHandler && typeof document !== "undefined") {
+                document.removeEventListener("visibilitychange", asrReadyVisHandler);
+                asrReadyVisHandler = null;
+            }
+            asrReadySnapshot = null;
+        }
+    };
+}
+
 // Hook
 
 export function useVoiceInput(
@@ -709,49 +849,30 @@ export function useVoiceInput(
     const lastPetRetryPromptAtRef = useRef(0);
     const configLoadedRef = useRef(false);     // true after LoadConfig completes -prevents race with early mic open
 
-    // Load persisted calibration from config on mount.
+    // Load persisted calibration from config on mount via shared subscription.
     // configLoadedRef gates processChunk's calibration path to prevent the race
     // where auto-calibration completes before LoadConfig returns.
     useEffect(() => {
-        const loadVoiceConfig = () => {
-            LoadConfig().then(cfg => {
-                const nf = (cfg as any).noise_floor_calibrated;
-                if (typeof nf === 'number' && nf > 0) {
-                    persistedNoiseFloorRef.current = nf;
-                }
-                const sl = (cfg as any).speech_level_calibrated;
-                if (typeof sl === 'number' && sl > 0) {
-                    persistedSpeechLevelRef.current = sl;
-                }
-                petAutoRetryOnNoHearRef.current = !!(cfg as any).pet_auto_retry_on_no_hear;
-                petVoiceReadbackEnabledRef.current = !!(cfg as any).pet_voice_readback_enabled && ((cfg as any).pet_readback_mode || 'summary') !== 'off';
-                // Default true when field is absent (AppConfigDefaults).
-                voiceCorrectionEnabledRef.current = (cfg as any).asr_voice_correction_enabled !== false;
-				diarizationEnabledRef.current = (cfg as any).diarization_enabled !== false;
-                configLoadedRef.current = true;
-            }).catch(() => {
-                configLoadedRef.current = true; // proceed with defaults on error
-            });
-        };
-        loadVoiceConfig();
-        const offConfigChanged = EventsOn('config-changed', loadVoiceConfig);
-        const offConfigUpdated = EventsOn('config-updated', loadVoiceConfig);
-        return () => {
-            if (typeof offConfigChanged === 'function') offConfigChanged();
-            if (typeof offConfigUpdated === 'function') offConfigUpdated();
-        };
+        return subscribeSharedVoiceConfig((snap) => {
+            if (snap.noiseFloor > 0) {
+                persistedNoiseFloorRef.current = snap.noiseFloor;
+            }
+            if (snap.speechLevel > 0) {
+                persistedSpeechLevelRef.current = snap.speechLevel;
+            }
+            petAutoRetryOnNoHearRef.current = snap.petAutoRetryOnNoHear;
+            petVoiceReadbackEnabledRef.current = snap.petVoiceReadbackEnabled;
+            voiceCorrectionEnabledRef.current = snap.voiceCorrectionEnabled;
+            diarizationEnabledRef.current = snap.diarizationEnabled;
+            configLoadedRef.current = true;
+        });
     }, []);
 
-    // Check ASR readiness
+    // Check ASR readiness via shared visibility-aware subscription
     useEffect(() => {
-        let cancelled = false;
-        const check = async () => {
-            try { if (!cancelled) setAsrReady(await IsASRReady()); }
-            catch { if (!cancelled) setAsrReady(false); }
-        };
-        check();
-        const iv = setInterval(check, 30000);
-        return () => { cancelled = true; clearInterval(iv); };
+        return subscribeSharedAsrReady((ready) => {
+            setAsrReady(ready);
+        });
     }, []);
 
     const promptPetRetryOnNoHear = useCallback((reason: string) => {

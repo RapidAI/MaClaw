@@ -30,7 +30,10 @@ func (b *RingPreviewBuffer) Append(sessionID string, lines []string) *SessionPre
 	b.seq += int64(len(filtered))
 	b.lines = append(b.lines, filtered...)
 	if len(b.lines) > b.maxLines {
-		b.lines = b.lines[len(b.lines)-b.maxLines:]
+		drop := len(b.lines) - b.maxLines
+		copy(b.lines, b.lines[drop:])
+		clear(b.lines[b.maxLines:])
+		b.lines = b.lines[:b.maxLines]
 	}
 
 	return &SessionPreviewDelta{

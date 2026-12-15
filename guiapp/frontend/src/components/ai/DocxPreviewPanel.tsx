@@ -379,8 +379,14 @@ function DocxPager({
         const host = hostRef.current;
         if (!ready || !scroller || !host || total < 1) return undefined;
         let seenPage = -1;
+        let frame = 0;
+        let pages: HTMLElement[] = [];
+        const collect = () => {
+            pages = Array.from(host.querySelectorAll<HTMLElement>("section"));
+        };
         const read = () => {
-            const pages = [...host.querySelectorAll<HTMLElement>("section")];
+            frame = 0;
+            if (!pages.length || !pages[0].isConnected) collect();
             if (!pages.length) return;
             const edge = scroller.getBoundingClientRect().top + 8;
             let chosen = 0;
@@ -400,8 +406,18 @@ function DocxPager({
             }
         };
         read();
-        scroller.addEventListener("scroll", read, { passive: true });
-        return () => scroller.removeEventListener("scroll", read);
+        // Scroll events can fire several times per frame; measure page boxes
+        // at most once per frame and reuse the cached section elements instead
+        // of re-querying the whole document on every scroll event.
+        const onScroll = () => {
+            if (frame) return;
+            frame = requestAnimationFrame(read);
+        };
+        scroller.addEventListener("scroll", onScroll, { passive: true });
+        return () => {
+            scroller.removeEventListener("scroll", onScroll);
+            if (frame) cancelAnimationFrame(frame);
+        };
     }, [ready, scrollerRef, hostRef, total]);
 
     if (!ready || total < 1) return null;

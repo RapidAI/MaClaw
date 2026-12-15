@@ -15,6 +15,7 @@ import { PdfPreviewPanel } from '../ai/PdfPreviewPanel';
 import { DocxPreviewPanel } from '../ai/DocxPreviewPanel';
 import { PptxPreviewPanel } from '../ai/PptxPreviewPanel';
 import { XlsxPreviewPanel } from '../ai/XlsxPreviewPanel';
+import { ZipPreviewPanel } from '../ai/ZipPreviewPanel';
 import {
     isTaskResultPdfPreviewURL,
     localizeTaskResultPreviewError,
@@ -559,7 +560,7 @@ export function filePreviewUsesSpecialRenderer(file?: FilePreviewSource | null):
     if (kind === 'xlsx') return true;
     if (kind === 'latex') return Boolean(file.absPath) || Boolean(file.latexWorkbench);
     return kind === 'pdf' || kind === 'image' || kind === 'video' || kind === 'audio'
-        || kind === 'office' || kind === 'markdown';
+        || kind === 'zip' || kind === 'office' || kind === 'markdown';
 }
 
 export const FilePreviewView = React.memo(function FilePreviewView({
@@ -659,6 +660,18 @@ export const FilePreviewView = React.memo(function FilePreviewView({
     }
     if (kind === 'video' || kind === 'audio') {
         return <MediaPreviewPanel key={fileKey} kind={kind} absPath={absPath} theme={theme} lang={lang} />;
+    }
+    if (kind === 'zip') {
+        return (
+            <ZipPreviewPanel
+                key={fileKey}
+                absPath={absPath}
+                fileName={name}
+                revision={file.previewRevision || ""}
+                theme={theme}
+                lang={lang}
+            />
+        );
     }
     if (kind === 'html') {
         return <HtmlPreviewPanel key={fileKey} absPath={absPath} content={file.content} theme={theme} lang={lang} />;

@@ -413,11 +413,13 @@ function App() {
     // the GUI was upgraded mid-run) is only picked up by a pull. Pulling only
     // on a tab change left it unfetched until Hub's 2-minute safeguard said it
     // as text and the screenshots never showed. So pull on a timer too.
+    const navTabForDeliveryRef = useRef(navTab);
+    navTabForDeliveryRef.current = navTab;
     useEffect(() => {
         if (!config?.remote_hub_url) return;
         const timer = window.setInterval(() => {
             const now = Date.now();
-            const every = navTab === 'bots' ? 20000 : 60000;
+            const every = document.hidden ? 120000 : (navTabForDeliveryRef.current === 'bots' ? 20000 : 60000);
             if (now - desktopDeliveryPullAt.current < every) return;
             desktopDeliveryPullAt.current = now;
             void PullDesktopBotDeliveries().catch(() => {
@@ -425,7 +427,7 @@ function App() {
             });
         }, 10000);
         return () => window.clearInterval(timer);
-    }, [config?.remote_hub_url, navTab]);
+    }, [config?.remote_hub_url]);
     // A notification request can originate from a page whose notification panel
     // is not mounted yet. Keep it pending until the AI surface has rendered.
     const [pendingSystemNotifications, setPendingSystemNotifications] = useState(false);
@@ -2132,7 +2134,7 @@ function App() {
         showToastMessage,
     });
 
-    const handleAIPanelMaximizeToggle = async () => {
+    const handleAIPanelMaximizeToggle = useCallback(async () => {
         if (aiPanelMaximized) {
             aiPanelMaximizeSeqRef.current += 1;
             await restoreAIPanelOwnedWindowMaximize();
@@ -2156,7 +2158,7 @@ function App() {
         } catch {
             restoreAIPanelOwnedWindowMaximize();
         }
-    };
+    }, [aiPanelMaximized, restoreAIPanelOwnedWindowMaximize]);
 
     const handleWindowHide = (e: React.MouseEvent) => {
         e.preventDefault();
@@ -6233,6 +6235,63 @@ ${instruction}`;
         onOpenOnboarding: requestOnboarding,
         onTaskPrefsChanged: () => { void refreshSessionsOnly(); },
     }), [aiAssistant.panelActions, requestOnboarding, refreshSessionsOnly]);
+    // Stable props for the memoized AIAssistantPanel. Inline arrows/objects at
+    // the JSX call site gave the panel a new prop set on every App render,
+    // which turned React.memo into a no-op for an 8.6k-line subtree.
+    const switchToolRef = useRef(switchTool);
+    switchToolRef.current = switchTool;
+    const handleAssistantCloseToSettings = useCallback(() => { switchToolRef.current('settings'); }, []);
+    const handlePendingVEOpenDismiss = useCallback(() => setPendingVEOpen(null), []);
+    const handlePendingHistoryDiscussionDismiss = useCallback(() => setPendingHistoryDiscussionOpen(null), []);
+    const handlePendingExpertOpenDismiss = useCallback(() => setPendingExpertOpen(null), []);
+    const handleAssistantWindowHide = useCallback(() => { void callBackend(() => WindowHide()); }, []);
+    const handleAssistantStatusOpenLLMSettings = useCallback(() => {
+        setNavTabNow('settings');
+        selectSettingsTab('llm');
+    }, [setNavTabNow, selectSettingsTab]);
+    const handleBubaoOpenTask = useCallback((projectPath: string) => { void resumeTask(projectPath); }, [resumeTask]);
+    const appStatusMessageBarProps = useMemo(() => ({
+        status,
+        lang,
+        config,
+        qqBotStatus,
+        telegramStatus,
+        weixinStatus,
+        lansengerStatus,
+        messengerStatus,
+        maclawLLMOnline,
+        maclawLLMConfigured,
+        // The limit the last model request was refused for. The status row
+        // names it, so a rate limited model does not read as "unreachable".
+        maclawLLMReasonCode: llmLimitReasonCodeOf(llmProfilePanelState),
+        remoteActivated: !!remoteActivationStatus?.activated,
+        showLansenger: true as const,
+        navTab,
+        settingsTab: resolvedSettingsTab,
+        backgroundInstallStatus,
+        lobsterOffline,
+        lobsterHalf,
+        onOpenIMSettings: openIMSettingsPage,
+        onOpenLLMSettings: handleAssistantStatusOpenLLMSettings,
+    }), [status, lang, config, qqBotStatus, telegramStatus, weixinStatus, lansengerStatus, messengerStatus, maclawLLMOnline, maclawLLMConfigured, llmProfilePanelState, remoteActivationStatus, navTab, resolvedSettingsTab, backgroundInstallStatus, lobsterOffline, lobsterHalf, openIMSettingsPage, handleAssistantStatusOpenLLMSettings]);
+    const assistantStatusSlot = useMemo(() => (
+        <AppStatusMessageBar
+            variant="inline"
+            {...appStatusMessageBarProps}
+        />
+    ), [appStatusMessageBarProps]);
+    const assistantPanelWindow = useMemo(() => ({
+        inline: true,
+        maximized: aiPanelMaximized,
+        onToggleMaximize: handleAIPanelMaximizeToggle,
+        onHideWindow: handleAssistantWindowHide,
+    }), [aiPanelMaximized, handleAIPanelMaximizeToggle, handleAssistantWindowHide]);
+    const assistantSidebarToggles = useMemo(() => ({
+        paneCollapsed: taskPaneCollapsed,
+        railCollapsed: navRailCollapsed,
+        onTogglePane: toggleTaskPaneCollapsed,
+        onToggleRail: toggleNavRailCollapsed,
+    }), [taskPaneCollapsed, navRailCollapsed, toggleTaskPaneCollapsed, toggleNavRailCollapsed]);
 
     if (isLoading) {
         logStartupTrace('render-gate-isLoading', { envLogsCount: envLogs.length, isManualCheck });
@@ -6282,31 +6341,7 @@ ${instruction}`;
     }
 
     // Shared props for the shell status cluster (AI inline quick-settings row +
-    // tool-page full-width strip). Keep one object so the two call sites cannot drift.
-    const appStatusMessageBarProps = {
-        status,
-        lang,
-        config,
-        qqBotStatus,
-        telegramStatus,
-        weixinStatus,
-        lansengerStatus,
-        messengerStatus,
-        maclawLLMOnline,
-        maclawLLMConfigured,
-        // The limit the last model request was refused for. The status row
-        // names it, so a rate limited model does not read as "unreachable".
-        maclawLLMReasonCode: llmLimitReasonCodeOf(llmProfilePanelState),
-        remoteActivated: !!remoteActivationStatus?.activated,
-        showLansenger: true as const,
-        navTab,
-        settingsTab: resolvedSettingsTab,
-        backgroundInstallStatus,
-        lobsterOffline,
-        lobsterHalf,
-        onOpenIMSettings: openIMSettingsPage,
-        onOpenLLMSettings: () => { setNavTabNow('settings'); selectSettingsTab('llm'); },
-    };
+    // tool-page full-width strip) are memoized above the loading gate.
 
     const toolCfg = isToolTab(navTab)
         ? (config as any)[navTab]
@@ -6485,7 +6520,7 @@ ${instruction}`;
                     }>
                     <div className="ai-main-panel-shell">
                     <AIAssistantPanel
-                            onClose={() => { switchTool('settings'); }}
+                            onClose={handleAssistantCloseToSettings}
                             startOnWorkbenchHome
                             lang={lang}
                             brandId={brandInfo?.id}
@@ -6502,13 +6537,13 @@ ${instruction}`;
                             audioInputDeviceId={(config as any)?.audio_input_device_id || ''}
                             audioOutputDeviceId={(config as any)?.audio_output_device_id || ''}
                             pendingVEOpen={pendingVEOpen}
-                            onPendingVEOpenHandled={() => setPendingVEOpen(null)}
+                            onPendingVEOpenHandled={handlePendingVEOpenDismiss}
                             pendingHistoryDiscussionOpen={pendingHistoryDiscussionOpen}
-                            onPendingHistoryDiscussionOpenHandled={() => setPendingHistoryDiscussionOpen(null)}
+                            onPendingHistoryDiscussionOpenHandled={handlePendingHistoryDiscussionDismiss}
                             pendingProjectTabOpen={pendingProjectTabOpen}
                             onPendingProjectTabOpenHandled={handlePendingProjectTabOpenHandled}
                             pendingExpertOpen={pendingExpertOpen}
-                            onPendingExpertOpenHandled={() => setPendingExpertOpen(null)}
+                            onPendingExpertOpenHandled={handlePendingExpertOpenDismiss}
                             onEnsureExpertTask={ensureExpertTask}
                             onEnsureAssistantTabTask={ensureAssistantTabTask}
                             onOpenProjectTabsChange={handleOpenProjectTabsChange}
@@ -6563,26 +6598,11 @@ ${instruction}`;
                             tasks={taskItems}
                             tasksLoaded={taskListLoaded}
                             onOpenTask={resumeTask}
-                            statusSlot={(
-                                <AppStatusMessageBar
-                                    variant="inline"
-                                    {...appStatusMessageBarProps}
-                                />
-                            )}
+                            statusSlot={assistantStatusSlot}
                             state={aiPanelState}
                             actions={aiPanelActions}
-                            window={{
-                                inline: true,
-                                maximized: aiPanelMaximized,
-                                onToggleMaximize: handleAIPanelMaximizeToggle,
-                                onHideWindow: () => { void callBackend(() => WindowHide()); },
-                            }}
-                            sidebarToggles={{
-                                paneCollapsed: taskPaneCollapsed,
-                                railCollapsed: navRailCollapsed,
-                                onTogglePane: toggleTaskPaneCollapsed,
-                                onToggleRail: toggleNavRailCollapsed,
-                            }}
+                            window={assistantPanelWindow}
+                            sidebarToggles={assistantSidebarToggles}
                     />
                     <BubaoWorkbenchHost
                         lang={lang}
@@ -6601,10 +6621,10 @@ ${instruction}`;
                         chatFontSize={chatFontSize}
                         chatFontFamily={chatFontFamily}
                         theme={bubaoWorkbenchTheme}
-                        onHideWindow={() => { void callBackend(() => WindowHide()); }}
+                        onHideWindow={handleAssistantWindowHide}
                         onToggleMaximize={handleAIPanelMaximizeToggle}
                         maximized={aiPanelMaximized}
-                        onOpenTask={(projectPath) => { void resumeTask(projectPath); }}
+                        onOpenTask={handleBubaoOpenTask}
                     />
                     </div>
                     </Suspense>
