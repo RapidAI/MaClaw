@@ -378,3 +378,45 @@ func TestBoilerplateTaskManagementStubExcludedFromGeneralRecall(t *testing.T) {
 		t.Fatalf("explicit task_artifact listing lost durable stub: %+v", listed)
 	}
 }
+
+func TestManualMaintenanceCompressRunsArtifactHygieneAndReportsArchivedCount(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	store.SetEntries([]Entry{
+		{
+			ID:         "trim-manual-1",
+			Content:    "Legacy trim ref A waiting for manual compress.",
+			Category:   CategoryTaskArtifact,
+			SourceType: "conversation_trim_ref",
+			OwnerID:    "desktop-user",
+			CreatedAt:  now.Add(-time.Hour),
+			UpdatedAt:  now.Add(-time.Hour),
+		},
+		{
+			ID:         "sched-manual-1",
+			Content:    "Scheduled polling summary waiting for manual compress.",
+			Category:   CategoryTaskArtifact,
+			SourceType: "session_start_extraction",
+			OwnerID:    "scheduled_task",
+			CreatedAt:  now.Add(-time.Hour),
+			UpdatedAt:  now.Add(-time.Hour),
+		},
+	})
+
+	maintenance := NewMaintenance(store, nil, nil)
+	res, err := maintenance.Compress(context.Background())
+	if err != nil {
+		t.Fatalf("maintenance.Compress: %v", err)
+	}
+	if res.ArchivedCount != 2 {
+		t.Fatalf("expected ArchivedCount=2 from manual compress hygiene, got %+v", res)
+	}
+	if active := store.List(CategoryTaskArtifact, ""); len(active) != 0 {
+		t.Fatalf("expected 0 remaining redundant artifacts after manual compress, got %+v", active)
+	}
+}

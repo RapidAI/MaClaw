@@ -20609,6 +20609,7 @@ export namespace memory {
 	    backup_name: string;
 	    total_entries: number;
 	    dedup_count: number;
+	    archived_count?: number;
 	    merged_count: number;
 	    compressed_count: number;
 	    skipped_count: number;
@@ -20624,6 +20625,7 @@ export namespace memory {
 	        this.backup_name = source["backup_name"];
 	        this.total_entries = source["total_entries"];
 	        this.dedup_count = source["dedup_count"];
+	        this.archived_count = source["archived_count"];
 	        this.merged_count = source["merged_count"];
 	        this.compressed_count = source["compressed_count"];
 	        this.skipped_count = source["skipped_count"];

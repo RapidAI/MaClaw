@@ -3,10 +3,21 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryUsageRing } from "../MemoryUsageRing";
 
-const { getMemoryStatus } = vi.hoisted(() => ({ getMemoryStatus: vi.fn() }));
+const { getMemoryStatus, listeners } = vi.hoisted(() => ({
+    getMemoryStatus: vi.fn(),
+    listeners: new Map<string, Set<() => void>>(),
+}));
 
 vi.mock("../../../utils/wailsAppModule", () => ({
     getWailsAppModule: vi.fn(async () => ({ GetMemoryStatus: getMemoryStatus })),
+}));
+
+vi.mock("../../../../wailsjs/runtime", () => ({
+    EventsOn: vi.fn((name: string, handler: () => void) => {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name)!.add(handler);
+        return () => { listeners.get(name)?.delete(handler); };
+    }),
 }));
 
 const theme = { textMuted: "#777" } as any;
@@ -45,6 +56,7 @@ async function renderRing() {
 describe("MemoryUsageRing composition card", () => {
     beforeEach(() => {
         getMemoryStatus.mockReset();
+        listeners.clear();
         getMemoryStatus.mockResolvedValue(statusFixture);
     });
 
@@ -168,5 +180,21 @@ describe("MemoryUsageRing composition card", () => {
         expect(screen.getByTestId("memory-usage-empty").textContent).toContain("暂无记忆数据");
         expect(screen.queryByTestId("memory-usage-category-more")).toBeNull();
         expect(screen.getByTestId("memory-usage-state-embedder").textContent).toContain("未启用");
+    });
+
+    it("refreshes immediately when memory:compressed or memory:pipeline_completed fires", async () => {
+        getMemoryStatus
+            .mockResolvedValueOnce({ ...statusFixture, total_entries: 538, capacity_percent: 26.9 })
+            .mockResolvedValueOnce({ ...statusFixture, total_entries: 219, capacity_percent: 11.0 });
+
+        const ring = await renderRing();
+        expect(ring.getAttribute("aria-label")).toBe("记忆 538/2000 (27%)");
+
+        await act(async () => {
+            listeners.get("memory:compressed")?.forEach((fn) => fn());
+        });
+        await waitFor(() => {
+            expect(ring.getAttribute("aria-label")).toBe("记忆 219/2000 (11%)");
+        });
     });
 });
