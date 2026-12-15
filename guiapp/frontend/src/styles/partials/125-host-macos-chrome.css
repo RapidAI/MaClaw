@@ -1,0 +1,107 @@
+/* -------------------------------------------------------------------------
+ * Native macOS window chrome
+ *
+ * On macOS the Wails desktop windows are AppKit titled windows with a
+ * transparent, hidden title bar (application.MacTitleBarHidden): AppKit draws
+ * the traffic lights at the top-left and the web content fills the entire
+ * window. The shared React shell mirrors that chrome:
+ *   - the Windows-style caption buttons stay mounted (handlers and tests rely
+ *     on them) but are hidden;
+ *   - the left edge of every top bar reserves the traffic-light gutter;
+ *   - the main window sidebar starts below the traffic-light strip, and its
+ *     drag strip covers that strip so the window still moves from there.
+ * data-host-mac is stamped on <html> by main.tsx before React mounts, so
+ * Windows, Linux and jsdom tests never match these rules.
+ * ------------------------------------------------------------------------- */
+html[data-host-mac="true"] {
+  --mc-mac-traffic-light-gutter: 78px;
+  --mc-mac-titlebar-inset: 28px;
+  /* Leading spacer for .mc-ai-titlebar: 24px inline padding + spacer + 14px
+     gap = gutter + 8px (86px). Below 1200px 110-mc-app-shell.css shrinks the
+     inline padding and gap to 12px / 8px, so the media query at the bottom
+     widens the spacer to keep the same clearance. */
+  --mc-mac-ai-titlebar-spacer: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px - 24px - 14px);
+}
+
+/* Windows caption buttons (maximize/restore + hide/close) are replaced by the
+   native traffic lights. The header/button containers carry inline display
+   styles, so this one grouped rule is the reliable switch. */
+html[data-host-mac="true"] .top-header-window-controls > button,
+html[data-host-mac="true"] [data-testid="ai-titlebar-window-group"],
+html[data-host-mac="true"] .atb-win-controls,
+html[data-host-mac="true"] .mc-task-execution-window-controls,
+html[data-host-mac="true"] .bubao-chat__maximize,
+html[data-host-mac="true"] .bubao-chat__hide,
+html[data-host-mac="true"] .file-companion-titlebar .file-companion-tool--fullscreen,
+html[data-host-mac="true"] .file-companion-titlebar .file-companion-tool--close {
+  display: none !important;
+}
+
+/* Main window: the sidebar shell is the leftmost column (navigation rail
+   and/or task pane). Its inline padding reads --mc-sidebar-shell-padding; on
+   macOS it starts below the traffic lights. The drag strip matches that height
+   so the empty strip still drags the window. */
+html[data-host-mac="true"] #App {
+  --mc-sidebar-drag-strip: var(--mc-mac-titlebar-inset, 28px);
+}
+html[data-host-mac="true"] #App > .office-agent-shell {
+  --mc-sidebar-shell-padding: var(--mc-mac-titlebar-inset, 28px) 0 0;
+  box-sizing: border-box;
+}
+
+/* AI tab: the title bar and task header start at the window edge when the
+   left sidebar column is empty (rail collapsed and either the task pane
+   collapsed or hidden by the <=900px breakpoint), and whenever the assistant
+   panel is maximized into a fixed full-window layer. A leading flex spacer /
+   extra padding keeps their content clear of the traffic lights; the rest of
+   the bar stays draggable. */
+html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true']) .mc-ai-titlebar::before,
+html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .mc-ai-titlebar::before {
+  content: "";
+  flex: 0 0 var(--mc-mac-ai-titlebar-spacer, 48px);
+  align-self: stretch;
+}
+html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true']) .mc-task-execution-header,
+html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .mc-task-execution-header {
+  padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+}
+@media (max-width: 900px) {
+  html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true']) .mc-ai-titlebar::before {
+    content: "";
+    flex: 0 0 var(--mc-mac-ai-titlebar-spacer, 48px);
+    align-self: stretch;
+  }
+  html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true']) .mc-task-execution-header {
+    padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+  }
+}
+
+/* Bubao workbench cover: when it spans the whole window (maximized) or the AI
+   main column itself starts at the window edge, its bar starts under the
+   traffic lights. Add the gutter to the bar's 24px left padding. */
+html[data-host-mac="true"] .bubao-cover[data-maximized='true'] .bubao-chat__bar,
+html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .bubao-chat__bar,
+html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true']) .bubao-chat__bar {
+  padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+}
+@media (max-width: 900px) {
+  html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true']) .bubao-chat__bar {
+    padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
+  }
+}
+
+/* File companion title bar: a leading flex spacer (8px padding + 8px gap + 62px
+   spacer is about 78px) keeps the brand and tabs clear of the traffic lights
+   while the title bar stays a drag handle. */
+html[data-host-mac="true"] .file-companion-titlebar::before {
+  content: "";
+  flex: 0 0 62px;
+}
+
+/* Below 1200px the AI titlebar's inline 24px / 14px padding and gap are
+   overridden to 12px / 8px by the compact shell rules, so the spacer grows. */
+@media (max-width: 1200px) {
+  html[data-host-mac="true"] {
+    --mc-mac-ai-titlebar-spacer: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px - 12px - 8px);
+  }
+}
