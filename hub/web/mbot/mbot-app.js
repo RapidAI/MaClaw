@@ -2440,11 +2440,23 @@
     renderChatStatus();
   }
 
-  function renderTasksPanel() {
+  var lastRenderedTasksJSON = "";
+
+  function renderTasksPanel(force) {
     var bot = selectedBot();
     var host = $("panel-tasks");
-    if (!bot) { host.textContent = ""; return; }
+    if (!bot) { host.textContent = ""; lastRenderedTasksJSON = ""; return; }
     var runs = state.runsByBot[bot.id] || [];
+    var active = typeof document !== "undefined" ? document.activeElement : null;
+    var activeDraftKey = (active && active.dataset && active.dataset.taskDraftKey) ? String(active.dataset.taskDraftKey) : "";
+    var activeStart = activeDraftKey && typeof active.selectionStart === "number" ? active.selectionStart : -1;
+    var activeEnd = activeDraftKey && typeof active.selectionEnd === "number" ? active.selectionEnd : -1;
+    var snap = "";
+    try { snap = bot.id + "|" + JSON.stringify(runs); } catch (e) { snap = ""; }
+    if (!force && activeDraftKey && snap && snap === lastRenderedTasksJSON) {
+      return;
+    }
+    lastRenderedTasksJSON = snap;
     host.textContent = "";
     if (!runs.length) {
       var empty = document.createElement("p");
@@ -2456,13 +2468,108 @@
     for (var i = 0; i < runs.length; i++) {
       host.appendChild(computerRunRow(bot, runs[i]));
     }
+    if (activeDraftKey && typeof host.querySelector === "function") {
+      var restored = host.querySelector('input[data-task-draft-key="' + activeDraftKey.replace(/"/g, '\\"') + '"]');
+      if (restored && typeof restored.focus === "function") {
+        restored.focus();
+        if (activeStart >= 0 && typeof restored.setSelectionRange === "function") {
+          try { restored.setSelectionRange(activeStart, activeEnd >= 0 ? activeEnd : activeStart); } catch (e) {}
+        }
+      }
+    }
     updateComputerBar();
+  }
+
+  var taskReplyDrafts = {};
+  var taskReplyOpen = {};
+  var taskReplyMulti = {};
+  var taskReplyBusy = {};
+  var taskReplyNote = {};
+  var taskAnswerSeq = 0;
+
+  function taskAskKey(cid, question, options) {
+    var q = String(question || "").trim().replace(/\s+/g, " ");
+    var opts = (options || []).join("\x1f");
+    return String(cid || "") + "\x1e" + q + "\x1e" + opts;
+  }
+
+  function submitTaskAnswer(bot, run, answer) {
+    var text = String(answer || "").trim();
+    if (!text) return;
+    var cid = String(run.commitment_id || "").trim();
+    if (!cid) {
+      sendText(text);
+      return;
+    }
+    if (taskReplyBusy[cid]) return;
+    taskReplyBusy[cid] = true;
+    taskReplyNote[cid] = { text: "正在发送回复…", error: false };
+    renderTasksPanel(true);
+    var msgID = "web-task-answer-" + chatSendSession + "-" + (++taskAnswerSeq);
+    var req = mbotCommitmentAction(bot.id, cid, "answers", { answer: text, message_id: msgID });
+    json(req.url, req.body, req.method).then(function (res) {
+      delete taskReplyBusy[cid];
+      if (!res || res.status >= 400) {
+        var errMsg = (res && res.data && (res.data.error || res.data.message)) || "发送回复失败，请重试";
+        taskReplyNote[cid] = { text: String(errMsg), error: true };
+        renderTasksPanel(true);
+        return;
+      }
+      delete taskReplyDrafts[cid];
+      delete taskReplyOpen[cid];
+      delete taskReplyNote[cid];
+      var prefix = cid + "\x1e";
+      for (var mk in taskReplyMulti) {
+        if (Object.prototype.hasOwnProperty.call(taskReplyMulti, mk) && mk.indexOf(prefix) === 0) {
+          delete taskReplyMulti[mk];
+        }
+      }
+      var list = state.runsByBot[bot.id] || [];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].commitment_id === cid) {
+          list[i] = Object.assign({}, list[i], {
+            status: list[i].run_id ? list[i].status : "in_progress",
+            waiting_for_user: false,
+            commitment_status: "in_progress",
+            commitment_wait_reason: "none",
+            commitment_open_question: "",
+            commitment_pending_ask: null,
+            step: "已收到回复，正在继续…"
+          });
+        }
+      }
+      renderChatStatus();
+      renderTasksPanel(true);
+      pollRuns();
+    }, function () {
+      delete taskReplyBusy[cid];
+      taskReplyNote[cid] = { text: "网络异常，回复未发出，请重试", error: true };
+      renderTasksPanel(true);
+    });
   }
 
   function computerRunRow(bot, run) {
     var row = document.createElement("div");
     row.className = "computer-run";
     row.dataset.runId = run.run_id || "";
+    if (run.commitment_id) row.dataset.commitmentId = run.commitment_id;
+    var cid = String(run.commitment_id || "").trim();
+    var waitReason = String(run.commitment_wait_reason || "").trim();
+    var waitsOnPerson = waitReason === "user_input" || waitReason === "manual_review";
+    var pendingAsk = run.commitment_pending_ask || null;
+    var openQuestion = String(run.commitment_open_question || "").trim();
+    var askQuestion = String((pendingAsk && pendingAsk.question) || openQuestion || "").trim();
+    var rawOptions = (pendingAsk && Array.isArray(pendingAsk.options)) ? pendingAsk.options : [];
+    var options = [];
+    for (var idx = 0; idx < rawOptions.length; idx++) {
+      var trimmedOpt = String(rawOptions[idx] || "").trim();
+      if (trimmedOpt) options.push(trimmedOpt);
+    }
+    var inputType = String((pendingAsk && pendingAsk.input_type) || "").trim().toLowerCase();
+    var multiAsk = inputType === "multi_choice";
+    var secretAsk = inputType === "secret" || inputType === "secret_fill";
+    var showAsk = !!(pendingAsk || (cid && waitsOnPerson));
+
     var tone = mbotRunTone(run.status);
     var mark = document.createElement("span");
     mark.className = "run-tone " + tone;
@@ -2474,51 +2581,153 @@
     title.textContent = mbotClip(run.task || run.run_id || "", 60);
     main.appendChild(title);
     var step = mbotRunStepText(run);
-    if (step) {
+    var stepClean = String(step || "").trim().replace(/\s+/g, " ");
+    var askClean = askQuestion.replace(/\s+/g, " ");
+    if (step && (!showAsk || !askClean || stepClean !== askClean)) {
       var line = document.createElement("p");
       line.textContent = step;
       main.appendChild(line);
     }
-    if (run.commitment_pending_ask && run.commitment_pending_ask.options && run.commitment_pending_ask.options.length) {
+    if (showAsk) {
+      var busy = !!(cid && taskReplyBusy[cid]);
       var ask = document.createElement("div");
       ask.className = "run-ask";
       var question = document.createElement("p");
-      question.textContent = run.commitment_pending_ask.question || "在等你的答复：";
+      question.className = "run-ask-question";
+      question.textContent = askQuestion || "在等你的答复：";
       ask.appendChild(question);
-      var options = run.commitment_pending_ask.options;
-      for (var oi = 0; oi < options.length && oi < 4; oi++) {
-        (function (option) {
-          var pick = document.createElement("button");
-          pick.type = "button";
-          pick.className = "tool-btn";
-          pick.textContent = option;
-          pick.addEventListener("click", function () { sendText(option); });
-          ask.appendChild(pick);
-        })(options[oi]);
+      if (secretAsk) {
+        var secHint = document.createElement("p");
+        secHint.className = "run-ask-hint";
+        secHint.textContent = "这一步涉及敏感凭据，请在对话区安全卡片中填写，不在任务列表明文提交。";
+        ask.appendChild(secHint);
+      } else {
+        var multiKey = taskAskKey(cid || run.run_id, askQuestion, options);
+        var pickedList = (multiAsk && Array.isArray(taskReplyMulti[multiKey])) ? taskReplyMulti[multiKey].filter(function (v) { return options.indexOf(v) >= 0; }) : [];
+        if (options.length) {
+          var optWrap = document.createElement("div");
+          optWrap.className = "run-ask-options";
+          for (var oi = 0; oi < options.length; oi++) {
+            (function (option) {
+              var pick = document.createElement("button");
+              pick.type = "button";
+              var selected = multiAsk && pickedList.indexOf(option) >= 0;
+              pick.className = "tool-btn" + (selected ? " is-selected" : "");
+              pick.disabled = busy;
+              pick.textContent = multiAsk ? ((selected ? "☑ " : "☐ ") + option) : option;
+              pick.addEventListener("click", function () {
+                if (!multiAsk) {
+                  submitTaskAnswer(bot, run, option);
+                  return;
+                }
+                var cur = Array.isArray(taskReplyMulti[multiKey]) ? taskReplyMulti[multiKey].slice() : [];
+                var at = cur.indexOf(option);
+                if (at >= 0) cur.splice(at, 1);
+                else cur.push(option);
+                taskReplyMulti[multiKey] = cur;
+                renderTasksPanel(true);
+              });
+              optWrap.appendChild(pick);
+            })(options[oi]);
+          }
+          if (multiAsk) {
+            var confirmBtn = document.createElement("button");
+            confirmBtn.type = "button";
+            confirmBtn.className = "tool-btn run-ask-send";
+            confirmBtn.disabled = busy || !pickedList.length;
+            confirmBtn.textContent = pickedList.length ? ("确认发送 (" + pickedList.length + ")") : "确认发送";
+            confirmBtn.addEventListener("click", function () {
+              if (!pickedList.length) return;
+              submitTaskAnswer(bot, run, pickedList.join("；"));
+            });
+            optWrap.appendChild(confirmBtn);
+          }
+          if (cid && !taskReplyOpen[cid]) {
+            var otherBtn = document.createElement("button");
+            otherBtn.type = "button";
+            otherBtn.className = "tool-btn run-ask-other";
+            otherBtn.disabled = busy;
+            otherBtn.textContent = "其他回复";
+            otherBtn.addEventListener("click", function () {
+              taskReplyOpen[cid] = true;
+              renderTasksPanel(true);
+            });
+            optWrap.appendChild(otherBtn);
+          }
+          ask.appendChild(optWrap);
+        }
+        var showInput = !options.length || (cid && taskReplyOpen[cid]);
+        if (showInput) {
+          var draftKey = cid || run.run_id || "ask";
+          var inputRow = document.createElement("div");
+          inputRow.className = "run-ask-input-row";
+          var input = document.createElement("input");
+          input.type = "text";
+          input.className = "run-ask-input";
+          input.dataset.taskDraftKey = draftKey;
+          input.placeholder = "输入你的回复…";
+          input.value = taskReplyDrafts[draftKey] || "";
+          input.disabled = busy;
+          input.addEventListener("input", function () {
+            taskReplyDrafts[draftKey] = input.value;
+          });
+          input.addEventListener("keydown", function (e) {
+            if (e && e.key === "Enter" && !e.shiftKey) {
+              if (e.preventDefault) e.preventDefault();
+              submitTaskAnswer(bot, run, input.value);
+            }
+          });
+          var sendBtn = document.createElement("button");
+          sendBtn.type = "button";
+          sendBtn.className = "tool-btn run-ask-send";
+          sendBtn.disabled = busy;
+          sendBtn.textContent = "回复";
+          sendBtn.addEventListener("click", function () {
+            submitTaskAnswer(bot, run, input.value);
+          });
+          inputRow.appendChild(input);
+          inputRow.appendChild(sendBtn);
+          ask.appendChild(inputRow);
+        }
+      }
+      if (cid && taskReplyNote[cid] && taskReplyNote[cid].text) {
+        var noteEl = document.createElement("p");
+        noteEl.className = "run-ask-note" + (taskReplyNote[cid].error ? " is-error" : "");
+        noteEl.textContent = taskReplyNote[cid].text;
+        ask.appendChild(noteEl);
       }
       main.appendChild(ask);
     }
     row.appendChild(main);
     var actions = document.createElement("div");
     actions.className = "run-actions";
-    var pause = mbotRunAction(bot.id, run.run_id, run.paused ? "resume" : "pause");
-    var toggle = document.createElement("button");
-    toggle.type = "button";
-    toggle.className = "tool-btn";
-    toggle.textContent = run.paused ? "继续" : "暂停";
-    toggle.addEventListener("click", function () {
-      json(pause.url, pause.body, pause.method).then(function () { pollRuns(); }, function () {});
-    });
-    actions.appendChild(toggle);
-    var stop = document.createElement("button");
-    stop.type = "button";
-    stop.className = "tool-btn";
-    stop.textContent = "停止";
-    stop.addEventListener("click", function () {
-      var cancel = mbotRunAction(bot.id, run.run_id, "cancel");
-      json(cancel.url, cancel.body, cancel.method).then(function () { pollRuns(); }, function () {});
-    });
-    actions.appendChild(stop);
+    var userPaused = run.paused === true || waitReason === "user_pause";
+    var hasRunId = Boolean(run.run_id && String(run.run_id).trim());
+    if (hasRunId || cid) {
+      var pauseAction = userPaused ? "resume" : "pause";
+      var pauseReq = hasRunId
+        ? mbotRunAction(bot.id, run.run_id, pauseAction)
+        : mbotCommitmentAction(bot.id, cid, pauseAction);
+      var toggle = document.createElement("button");
+      toggle.type = "button";
+      toggle.className = "tool-btn";
+      toggle.textContent = userPaused ? "继续" : "暂停";
+      toggle.addEventListener("click", function () {
+        json(pauseReq.url, pauseReq.body, pauseReq.method).then(function () { pollRuns(); }, function () {});
+      });
+      actions.appendChild(toggle);
+      var stop = document.createElement("button");
+      stop.type = "button";
+      stop.className = "tool-btn";
+      stop.textContent = "停止";
+      stop.addEventListener("click", function () {
+        var cancelReq = hasRunId
+          ? mbotRunAction(bot.id, run.run_id, "cancel")
+          : mbotCommitmentAction(bot.id, cid, "cancel");
+        json(cancelReq.url, cancelReq.body, cancelReq.method).then(function () { pollRuns(); }, function () {});
+      });
+      actions.appendChild(stop);
+    }
     row.appendChild(actions);
     return row;
   }

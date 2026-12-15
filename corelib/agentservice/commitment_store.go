@@ -59,6 +59,7 @@ const (
 
 var (
 	ErrCommitmentNotFound     = errors.New("commitment not found")
+	ErrCommitmentClosed       = errors.New("commitment is already finished or closed")
 	ErrCommitmentLeaseHeld    = errors.New("commitment execution lease is held")
 	ErrStaleCommitmentEpoch   = errors.New("stale commitment execution epoch")
 	ErrCommitmentMessageRetry = errors.New("message already received but not processed")
@@ -2307,37 +2308,63 @@ func (s *SQLiteStore) reprioritizeCommitmentOnce(ctx context.Context, commitment
 // It clears only question-driven waits; an explicit user pause stays paused
 // until the separate resume command/projects it back to execution.
 func (s *SQLiteStore) AnswerCommitmentQuestion(ctx context.Context, commitmentID, messageID, answer string) error {
-	return withSQLiteBusyRetry(ctx, func() error { return s.answerCommitmentQuestionOnce(ctx, commitmentID, messageID, answer) })
+	_, err := s.AnswerCommitmentQuestionWithTransition(ctx, commitmentID, messageID, answer)
+	return err
 }
 
-func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitmentID, messageID, answer string) error {
+// AnswerCommitmentQuestionWithTransition records the user's answer atomically
+// and reports whether this call actually transitioned the commitment out of a
+// user-input / manual-review wait. Callers use the boolean to schedule the
+// question_answered wakeup exactly once even when two surfaces race to answer.
+func (s *SQLiteStore) AnswerCommitmentQuestionWithTransition(ctx context.Context, commitmentID, messageID, answer string) (bool, error) {
+	var transitioned bool
+	err := withSQLiteBusyRetry(ctx, func() error {
+		var onceErr error
+		transitioned, onceErr = s.answerCommitmentQuestionOnce(ctx, commitmentID, messageID, answer)
+		return onceErr
+	})
+	return transitioned, err
+}
+
+func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitmentID, messageID, answer string) (bool, error) {
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
-		return fmt.Errorf("answer is required")
+		return false, fmt.Errorf("answer is required")
 	}
 	now := time.Now().UTC()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback()
 	var status, wait, question string
 	var epoch int
 	err = tx.QueryRowContext(ctx, `SELECT status,wait_reason,open_question,execution_epoch FROM commitments WHERE id=?`, commitmentID).Scan(&status, &wait, &question, &epoch)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ErrCommitmentNotFound
+		return false, ErrCommitmentNotFound
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
+	if status == CommitmentStatusCompleted || status == CommitmentStatusClosed {
+		return false, ErrCommitmentClosed
+	}
+	transitioned := false
 	if status == CommitmentStatusWaiting && (wait == CommitmentWaitUserInput || wait == CommitmentWaitManualReview) {
-		if _, err := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question='',blocker='',updated_at=? WHERE id=?`, CommitmentStatusInProgress, CommitmentWaitNone, now.Unix(), commitmentID); err != nil {
-			return err
+		res, execErr := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question='',blocker='',updated_at=? WHERE id=? AND status=? AND wait_reason IN (?,?)`, CommitmentStatusInProgress, CommitmentWaitNone, now.Unix(), commitmentID, CommitmentStatusWaiting, CommitmentWaitUserInput, CommitmentWaitManualReview)
+		if execErr != nil {
+			return false, execErr
+		}
+		if rows, _ := res.RowsAffected(); rows > 0 {
+			transitioned = true
 		}
 	}
 	payload := `{"message_id":` + quoteJSON(messageID) + `,"question":` + quoteJSON(question) + `,"answer":` + quoteJSON(clipCommitmentCriterion(answer, 500)) + `}`
 	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "question_answered", "user", payload, now); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return transitioned, nil
 }

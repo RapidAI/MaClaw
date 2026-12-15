@@ -116,13 +116,20 @@ func (a *App) ResumeDesktopBotCommitment(botID, commitmentID string) error {
 }
 
 // AnswerDesktopBotCommitment answers the durable open question shown on the
-// task row. The answer is committed before any wakeup is fired.
+// task row. The answer is committed before any wakeup is fired. Each
+// submission carries a unique message_id so answering two sequential prompts
+// with the same wording (e.g. clicking "确认" or "我已完成这一步，请继续"
+// twice across separate steps) gets its own recovery wakeup key.
 func (a *App) AnswerDesktopBotCommitment(botID, commitmentID, answer string) error {
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		return fmt.Errorf("answer is required")
 	}
-	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "answers", map[string]string{"answer": answer})
+	messageID := fmt.Sprintf("task-answer-%d", time.Now().UnixNano())
+	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "answers", map[string]string{
+		"answer":     answer,
+		"message_id": messageID,
+	})
 }
 
 // ReprioritizeDesktopBotCommitment records the person's manual priority for
@@ -468,9 +475,10 @@ type DesktopBotActiveRun struct {
 // DesktopBotPendingAsk is one question a task waits on, with the options the
 // bot offered for it.
 type DesktopBotPendingAsk struct {
-	Question  string   `json:"question,omitempty"`
-	InputType string   `json:"input_type,omitempty"`
-	Options   []string `json:"options,omitempty"`
+	Question       string   `json:"question,omitempty"`
+	InputType      string   `json:"input_type,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
 }
 
 // ListDesktopBotActiveRuns reads this bot's ongoing runs from Hub.
