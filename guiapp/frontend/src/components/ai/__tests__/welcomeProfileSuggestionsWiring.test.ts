@@ -42,6 +42,8 @@ describe("welcome view profile wiring", () => {
         expect(view).toContain("RecordProfileFeedback");
         expect(view).toContain('signal: "suggestion_accepted"');
         expect(view).toContain('dimension: "work_patterns"');
-        expect(view).toContain("class: feedbackClass || undefined");
+        // 画像卡反馈类的传法收口成 `class: feedbackClass,`：类名为空时源码
+        // 走 else 分支改报 current_goals/value，不再传 `|| undefined`。
+        expect(view).toContain("class: feedbackClass,");
     });
 });
