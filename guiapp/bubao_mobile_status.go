@@ -332,6 +332,8 @@ var bubaoMobilePublish = struct {
 	sync.Mutex
 	fingerprint       string
 	lastGen           uint64
+	lastTaskCount     int
+	lastHasActive     bool
 	nextSettledExpiry time.Time
 }{}
 
@@ -367,11 +369,13 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 		return
 	}
 	now := time.Now()
-	gen, hasActive, nextExpiry := bubaoWatchSummaryMeta(now)
+	gen, taskCount, hasActive, nextExpiry := bubaoWatchSummaryMeta(now)
 	if !force && !hasActive {
 		bubaoMobilePublish.Lock()
 		canSkip := bubaoMobilePublish.fingerprint != "" &&
+			!bubaoMobilePublish.lastHasActive &&
 			bubaoMobilePublish.lastGen == gen &&
+			bubaoMobilePublish.lastTaskCount == taskCount &&
 			(bubaoMobilePublish.nextSettledExpiry.IsZero() || now.Before(bubaoMobilePublish.nextSettledExpiry))
 		bubaoMobilePublish.Unlock()
 		if canSkip {
@@ -389,6 +393,8 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 	if !force && bubaoMobilePublish.fingerprint == fingerprint {
 		// 指纹一样就不重复推：watcher 每 10 秒走一轮，不该每轮都吵 Hub 一次。
 		bubaoMobilePublish.lastGen = gen
+		bubaoMobilePublish.lastTaskCount = taskCount
+		bubaoMobilePublish.lastHasActive = hasActive
 		bubaoMobilePublish.nextSettledExpiry = nextExpiry
 		return
 	}
@@ -416,6 +422,8 @@ func (a *App) bubaoPublishMobileStatusWith(force bool) {
 	}
 	bubaoMobilePublish.fingerprint = fingerprint
 	bubaoMobilePublish.lastGen = gen
+	bubaoMobilePublish.lastTaskCount = taskCount
+	bubaoMobilePublish.lastHasActive = hasActive
 	bubaoMobilePublish.nextSettledExpiry = nextExpiry
 }
 

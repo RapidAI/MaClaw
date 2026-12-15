@@ -3,7 +3,9 @@ package guiapp
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,4 +168,173 @@ func TestPostConversationScheduler_IdleWorkersExit(t *testing.T) {
 	remaining := len(s.owners)
 	s.mu.Unlock()
 	t.Fatalf("expected all idle owner workers to exit and be evicted, still have %d", remaining)
+}
+
+func TestBubaoPublishMobileStatusSkipsCatalogScanWhenSettledUnchanged(t *testing.T) {
+	bubaoWatch.Lock()
+	oldTasks := bubaoWatch.state.tasks
+	oldGen := bubaoWatch.state.gen
+	bubaoWatch.state.tasks = map[string]*bubaoWatchEntry{}
+	bubaoWatch.state.gen++
+	bubaoWatch.Unlock()
+	t.Cleanup(func() {
+		bubaoWatch.Lock()
+		bubaoWatch.state.tasks = oldTasks
+		bubaoWatch.state.gen = oldGen
+		bubaoWatch.Unlock()
+	})
+
+	bubaoMobilePublish.Lock()
+	oldFP := bubaoMobilePublish.fingerprint
+	oldLastGen := bubaoMobilePublish.lastGen
+	oldExpiry := bubaoMobilePublish.nextSettledExpiry
+	bubaoMobilePublish.fingerprint = ""
+	bubaoMobilePublish.lastGen = 0
+	bubaoMobilePublish.nextSettledExpiry = time.Time{}
+	bubaoMobilePublish.Unlock()
+	t.Cleanup(func() {
+		bubaoMobilePublish.Lock()
+		bubaoMobilePublish.fingerprint = oldFP
+		bubaoMobilePublish.lastGen = oldLastGen
+		bubaoMobilePublish.nextSettledExpiry = oldExpiry
+		bubaoMobilePublish.Unlock()
+	})
+
+	var stageReads atomic.Int32
+	var pushes atomic.Int32
+	oldStages := bubaoMobileCatalogStages
+	oldSend := bubaoSendMobileStatusFn
+	bubaoMobileCatalogStages = func(_ *App) map[string]string {
+		stageReads.Add(1)
+		return map[string]string{}
+	}
+	bubaoSendMobileStatusFn = func(_ *RemoteHubClient, _ map[string]any) error {
+		pushes.Add(1)
+		return nil
+	}
+	t.Cleanup(func() {
+		bubaoMobileCatalogStages = oldStages
+		bubaoSendMobileStatusFn = oldSend
+	})
+
+	taskPath := filepath.Join(t.TempDir(), "done-task")
+	bubaoWatchTask(taskPath, "Done Task")
+	bubaoWatchNoteView(taskPath, mcpTaskView{
+		Status:     mcpStatusCompleted,
+		Location:   "local",
+		FinishedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+
+	app := &App{remoteSessions: &RemoteSessionManager{hubClient: &RemoteHubClient{}}}
+	app.bubaoPublishMobileStatus()
+	if got := stageReads.Load(); got != 1 {
+		t.Fatalf("expected initial catalog stage read=1, got %d", got)
+	}
+	if got := pushes.Load(); got != 1 {
+		t.Fatalf("expected initial mobile push=1, got %d", got)
+	}
+
+	// Repeating idle ticks with only settled unchanged tasks must skip catalog scan.
+	for i := 0; i < 5; i++ {
+		app.bubaoPublishMobileStatus()
+	}
+	if got := stageReads.Load(); got != 1 {
+		t.Fatalf("expected settled unchanged ticks to skip catalog scan (want 1, got %d)", got)
+	}
+	if got := pushes.Load(); got != 1 {
+		t.Fatalf("expected no duplicate pushes (want 1, got %d)", got)
+	}
+}
+
+func TestBubaoWatchPollDuePathsBacksOffQuiescentSettledTasks(t *testing.T) {
+	bubaoWatch.Lock()
+	oldTasks := bubaoWatch.state.tasks
+	oldGen := bubaoWatch.state.gen
+	bubaoWatch.state.tasks = map[string]*bubaoWatchEntry{}
+	bubaoWatch.state.gen++
+	bubaoWatch.Unlock()
+	t.Cleanup(func() {
+		bubaoWatch.Lock()
+		bubaoWatch.state.tasks = oldTasks
+		bubaoWatch.state.gen = oldGen
+		bubaoWatch.Unlock()
+	})
+
+	now := time.Now()
+	p := normalizeProjectSessionPath(filepath.Join(t.TempDir(), "quiescent"))
+	bubaoWatchTask(p, "Quiescent")
+	bubaoWatchNoteView(p, mcpTaskView{
+		Status:     mcpStatusCompleted,
+		FinishedAt: now.UTC().Format(time.RFC3339),
+	})
+	bubaoWatch.Lock()
+	bubaoWatch.state.tasks[p].reported[bubaoReasonCompleted] = true
+	bubaoWatch.state.tasks[p].seenAt = now
+	bubaoWatch.Unlock()
+
+	if due := bubaoWatchPollDuePaths(now.Add(10 * time.Second)); len(due) != 0 {
+		t.Fatalf("expected quiescent settled task to back off within 2m, got %v", due)
+	}
+	if due := bubaoWatchPollDuePaths(now.Add(bubaoWatchSettledPollInterval + time.Second)); len(due) != 1 {
+		t.Fatalf("expected quiescent settled task due after backoff window, got %v", due)
+	}
+
+	// Re-registering resets backoff so next tick checks immediately.
+	bubaoWatchTask(p, "Quiescent")
+	if due := bubaoWatchPollDuePaths(now.Add(time.Second)); len(due) != 1 {
+		t.Fatalf("expected bubaoWatchTask to reset backoff, got %v", due)
+	}
+}
+
+func TestSkillScanReadCacheHitsWithoutReopeningDB(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "scan.db")
+	jsonPath := filepath.Join(dir, "scan.json")
+
+	want := skillScanCacheRecord{
+		SkillName:      "demo-skill",
+		Hash:           "abc123",
+		ScannerVersion: "v1",
+		Status:         "safe",
+		Summary:        "ok",
+	}
+	if err := writeSkillScanCacheDB(dbPath, want); err != nil {
+		t.Fatalf("writeSkillScanCacheDB: %v", err)
+	}
+	got1, err := readSkillScanCacheDB(dbPath, jsonPath)
+	if err != nil {
+		t.Fatalf("first readSkillScanCacheDB: %v", err)
+	}
+	if got1 != want {
+		t.Fatalf("first read mismatch: got %+v want %+v", got1, want)
+	}
+
+	skillScanReadCacheMu.RLock()
+	_, cached := skillScanReadCache[dbPath]
+	skillScanReadCacheMu.RUnlock()
+	if !cached {
+		t.Fatalf("expected skillScanReadCache to be populated for %s", dbPath)
+	}
+
+	got2, err := readSkillScanCacheDB(dbPath, jsonPath)
+	if err != nil {
+		t.Fatalf("second readSkillScanCacheDB: %v", err)
+	}
+	if got2 != want {
+		t.Fatalf("second read mismatch: got %+v want %+v", got2, want)
+	}
+
+	// Updating via writeSkillScanCacheDB must update/invalidate the cached record.
+	want2 := want
+	want2.Hash = "def456"
+	if err := writeSkillScanCacheDB(dbPath, want2); err != nil {
+		t.Fatalf("second writeSkillScanCacheDB: %v", err)
+	}
+	got3, err := readSkillScanCacheDB(dbPath, jsonPath)
+	if err != nil {
+		t.Fatalf("third readSkillScanCacheDB: %v", err)
+	}
+	if got3 != want2 {
+		t.Fatalf("third read mismatch after write: got %+v want %+v", got3, want2)
+	}
 }

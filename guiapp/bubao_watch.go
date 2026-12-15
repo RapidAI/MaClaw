@@ -218,12 +218,13 @@ func bubaoWatchPollDuePaths(now time.Time) []string {
 	return out
 }
 
-// bubaoWatchSummaryMeta 返回观察名单摘要元数据：版本号、是否存在活跃（非 settled）任务，
+// bubaoWatchSummaryMeta 返回观察名单摘要元数据：版本号、任务数、是否存在活跃（非 settled）任务，
 // 以及最近一个 settled 任务离开 24h 窗口的时间点。
-func bubaoWatchSummaryMeta(now time.Time) (gen uint64, hasActive bool, nextSettledExpiry time.Time) {
+func bubaoWatchSummaryMeta(now time.Time) (gen uint64, taskCount int, hasActive bool, nextSettledExpiry time.Time) {
 	bubaoWatch.Lock()
 	defer bubaoWatch.Unlock()
 	gen = bubaoWatch.state.gen
+	taskCount = len(bubaoWatch.state.tasks)
 	for _, entry := range bubaoWatch.state.tasks {
 		if entry == nil {
 			continue
@@ -248,7 +249,7 @@ func bubaoWatchSummaryMeta(now time.Time) (gen uint64, hasActive bool, nextSettl
 			}
 		}
 	}
-	return gen, hasActive, nextSettledExpiry
+	return gen, taskCount, hasActive, nextSettledExpiry
 }
 
 // bubaoWatchRow 是观察名单里一项活现在的样子。
