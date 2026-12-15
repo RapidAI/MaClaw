@@ -2163,6 +2163,11 @@ export function renderMessage(
                                 // The thinking is the trail: a settled turn draws
                                 // none of it, so it is not even cleaned here.
                                 reasoning={taskSettled ? "" : stripAssistantToolCallMarkers(visibleReply.reasoning)}
+                                // The streamed thinking phases carry the call
+                                // boundaries: only thoughts with no call between
+                                // them merge into one block. A turn restored from
+                                // history has none and falls back to the blob.
+                                thoughtItems={msg.pendingCodingThoughts}
                                 calls={bubbleToolCalls || []}
                                 theme={t}
                                 lang={lang}

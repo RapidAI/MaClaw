@@ -143,34 +143,6 @@ export function sessionProcessThinkingItems(reasoning: string): string[] {
 }
 
 /**
- * The goal of a session turn, and the rows behind it.
- *
- * The model states what it is about to do before it acts, and that sentence
- * is the goal of the turn. It arrives in one of two places: the model's
- * own words (the first paragraph) or its thinking. A turn that opens with
- * a tool call writes no words at all — the transcript of such a turn has
- * an empty body, thirty turns out of thirty in the stored sessions — so a
- * goal read from the words alone would be missing exactly when the reader
- * looks for it. The first thought that carries it is the goal then, and it
- * is not repeated as a thinking row: the count on the closing line has to
- * match the rows above it.
- */
-export interface SessionProcessGoalParts {
-    /** The goal line's text. Empty when the model has not said anything yet. */
-    goal: string;
-    /** The text after the goal. */
-    rest: string;
-    /** The thinking behind the goal, in order. */
-    thoughts: string[];
-    /**
-     * Which thought became the goal: -1 when the goal came from the words
-     * or when there is none. That thought is the goal, not a row, so it is
-     * not drawn twice.
-     */
-    goalThoughtIndex: number;
-}
-
-/**
  * The prose in front of the first code fence, and the code behind it.
  *
  * The goal row is one line of prose: a code block would show its raw
@@ -195,55 +167,6 @@ function sessionProcessProseAndCode(text: string): { prose: string; code: string
         }
     }
     return { prose: (text || "").trim(), code: "" };
-}
-
-export function sessionProcessGoalParts(
-    words: string,
-    reasoning: string,
-): SessionProcessGoalParts {
-    const parts = sessionProcessTextParts(words);
-    const thoughts = sessionProcessThinkingItems(reasoning);
-    // The words: the first paragraph is the goal, the rest is the body.
-    // A code block is not a goal and may not sit on the goal row, so the
-    // goal is the prose in front of the first fence and the block itself
-    // goes to the body, where it is painted as a code block.
-    const written = sessionProcessProseAndCode(parts.goal);
-    const fromWords = sessionProcessGoalText(written.prose);
-    if (fromWords) {
-        // The body keeps what the goal row cannot carry: the code that
-        // came with it, and the paragraphs after it.
-        const rest = [written.code, parts.rest]
-            .filter((piece) => piece.trim())
-            .join("\n\n");
-        return { goal: fromWords, rest, thoughts, goalThoughtIndex: -1 };
-    }
-    // The words were all code (or there were none): the body keeps them
-    // as they are, because the paragraphs after the fence are not the
-    // body on their own.
-    const rest = parts.goal.trim() ? words : parts.rest;
-    // The model wrote nothing before it acted: its first thought is the
-    // goal. The goal takes the same piece a thought's own words would: the
-    // prose in front of the first fence — a fence that stayed on the goal
-    // row would show its raw characters, but skipping the whole thought
-    // made the goal fall through to a LATER thought, and the block then
-    // read newest-first (the title above older rows). So the prose is
-    // promoted and the fence with everything behind it stays on the row.
-    // A thought that leaves nothing to read is not a goal either: it stays
-    // a row, because a goal line that says nothing and a missing row are
-    // the same loss. The first thought that can carry the goal is it.
-    for (let index = 0; index < thoughts.length; index++) {
-        const split = sessionProcessProseAndCode(thoughts[index]);
-        const candidate = sessionProcessGoalText(split.prose);
-        if (!candidate) continue;
-        if (!split.code) {
-            return { goal: candidate, rest, thoughts, goalThoughtIndex: index };
-        }
-        // The row keeps the remainder (the code and whatever follows it),
-        // so the promoted prose is not duplicated and no thought is lost.
-        const rows = thoughts.map((entry, at) => (at === index ? split.code : entry));
-        return { goal: candidate, rest, thoughts: rows, goalThoughtIndex: -1 };
-    }
-    return { goal: "", rest, thoughts, goalThoughtIndex: -1 };
 }
 
 /**
@@ -355,6 +278,185 @@ export interface SessionProcessCallRow {
     object?: string;
     /** The operand names a file, so it gets the file mark. */
     isFile?: boolean;
+}
+
+/**
+ * One thinking phase of a session turn: the paragraphs that streamed with
+ * no tool call between them. The phases come from the streamed thinking
+ * items when the turn has them — the transport puts an event gap (usually
+ * the tool call itself) between two phases, so a phase never spans a call
+ * and only PURE consecutive thoughts ever share a block.
+ */
+export interface SessionThoughtPhase {
+    /** Stable React key: the streamed item's id, or a paragraph index. */
+    id: string;
+    /** The phase's non-blank paragraphs, in stream order. */
+    paragraphs: string[];
+}
+
+/** Structural view of a streamed thinking item (pendingCodingThoughts). */
+export interface SessionThoughtPhaseSource {
+    id: string;
+    kind?: string;
+    content?: string;
+}
+
+/**
+ * The turn's thinking, as the phases the reader sees.
+ *
+ * With the streamed items the split is exact: one item is one phase, its
+ * paragraphs are consecutive pure thoughts and merge into one block. A
+ * restored turn that carries no items falls back to the blob: its
+ * paragraphs are one phase — the shape a single-round turn has — because
+ * the blob carries no call boundaries and a split it cannot prove would
+ * show a call-separated thought as pure.
+ */
+export function sessionProcessThoughtPhases(
+    reasoning: string,
+    thoughtItems?: readonly SessionThoughtPhaseSource[] | null,
+): SessionThoughtPhase[] {
+    const phases: SessionThoughtPhase[] = [];
+    if (thoughtItems && thoughtItems.length > 0) {
+        for (const item of thoughtItems) {
+            const paragraphs = sessionProcessThinkingItems(item.content || "");
+            if (paragraphs.length === 0) continue;
+            phases.push({ id: item.id || `session-thought-${phases.length}`, paragraphs });
+        }
+        return phases;
+    }
+    const paragraphs = sessionProcessThinkingItems(reasoning);
+    if (paragraphs.length > 0) phases.push({ id: "session-thought-0", paragraphs });
+    return phases;
+}
+
+/**
+ * The turn's goal and its thinking phases, decided together.
+ *
+ * The goal is the model's own words when it wrote any, else the first
+ * thought paragraph that can carry it — a turn that opens with a tool call
+ * has no words at all, and a goal read from the words alone would be
+ * missing exactly when the reader looks for it. The paragraph that became
+ * the goal is not painted twice: its prose grows on the goal line and its
+ * phase keeps the remainder (the code and the paragraphs after it).
+ */
+export interface SessionProcessThinkingPlan {
+    /** The goal line's text. Empty when the model has not said anything yet. */
+    goal: string;
+    /** The text after the goal: the model's words that are not the goal. */
+    rest: string;
+    /** The thinking phases to paint, the goal paragraph already taken out. */
+    phases: SessionThoughtPhase[];
+    /**
+     * True when the goal paragraph was the turn's last one: the thought
+     * that grows right now grows on the goal line, so no row claims the
+     * live mark (the closing line still says 正在思考).
+     */
+    liveRowOnGoal: boolean;
+}
+
+/**
+ * The goal one thinking paragraph can carry, and what stays on its row.
+ *
+ * The goal row is one line of prose: a code block would show its raw fence
+ * markers there. So the candidate is the prose in front of the first
+ * fence, and the paragraph keeps the fence with everything behind it. A
+ * paragraph that leaves nothing to read is not a goal either.
+ */
+function sessionProcessGoalCandidate(paragraph: string): { goal: string; kept: string } | null {
+    const split = sessionProcessProseAndCode(paragraph);
+    const goal = sessionProcessGoalText(split.prose);
+    if (!goal) return null;
+    return { goal, kept: split.code };
+}
+
+export function sessionProcessThinkingPlan(
+    words: string,
+    reasoning: string,
+    thoughtItems?: readonly SessionThoughtPhaseSource[] | null,
+): SessionProcessThinkingPlan {
+    const parts = sessionProcessTextParts(words);
+    const written = sessionProcessProseAndCode(parts.goal);
+    const fromWords = sessionProcessGoalText(written.prose);
+    const phases = sessionProcessThoughtPhases(reasoning, thoughtItems);
+    if (fromWords) {
+        // The body keeps what the goal row cannot carry: the code that came
+        // with the goal paragraph, and the paragraphs after it. The phases
+        // are untouched — the goal came from the words.
+        const rest = [written.code, parts.rest]
+            .filter((piece) => piece.trim())
+            .join("\n\n");
+        return { goal: fromWords, rest, phases, liveRowOnGoal: false };
+    }
+    // The words were all code (or there were none): the body keeps them as
+    // they are, because the paragraphs after the fence are not the body on
+    // their own.
+    const rest = parts.goal.trim() ? words : parts.rest;
+    // The first thought paragraph that can carry the goal becomes it. The
+    // scan is the blob path's own (first candidate wins), but it walks the
+    // phases — the same paragraphs the blocks paint, so the goal never
+    // detaches from what the reader sees.
+    let seen = 0;
+    let total = 0;
+    for (const phase of phases) total += phase.paragraphs.length;
+    for (let phaseIndex = 0; phaseIndex < phases.length; phaseIndex++) {
+        const phase = phases[phaseIndex];
+        for (let at = 0; at < phase.paragraphs.length; at++) {
+            const flat = seen + at;
+            const hit = sessionProcessGoalCandidate(phase.paragraphs[at]);
+            if (!hit) continue;
+            // The phase keeps the remainder (the code, the paragraphs after
+            // the goal one); a phase that is all goal disappears.
+            const kept = [
+                ...phase.paragraphs.slice(0, at),
+                ...(hit.kept ? [hit.kept] : []),
+                ...phase.paragraphs.slice(at + 1),
+            ];
+            if (kept.length > 0) phase.paragraphs = kept;
+            else phases.splice(phaseIndex, 1);
+            return { goal: hit.goal, rest, phases, liveRowOnGoal: flat === total - 1 };
+        }
+        seen += phase.paragraphs.length;
+    }
+    return { goal: "", rest, phases, liveRowOnGoal: false };
+}
+
+/**
+ * The goal the trail's first thoughts can carry, and the row it came from.
+ *
+ * The coding trail's goal row names the request or the task; a turn that
+ * stated its purpose in its first thinking paragraph promotes that
+ * sentence instead of leaving a goal the reader has to find inside a
+ * body. The paragraph is not painted twice: the row keeps its remainder
+ * (the code and the paragraphs after it), and a row that is all goal
+ * drops out of the blocks.
+ */
+export interface SessionThoughtGoalPick {
+    goal: string;
+    /** Trail index of the thinking row the goal came from. */
+    index: number;
+    /** The row's content after the goal paragraph is taken out. */
+    remaining: string;
+}
+
+export function sessionThoughtGoalPick(
+    items: ReadonlyArray<{ kind?: string; content?: string }>,
+): SessionThoughtGoalPick | null {
+    for (let index = 0; index < items.length; index++) {
+        const item = items[index];
+        if (!item || item.kind !== "thinking") continue;
+        const paragraphs = sessionProcessThinkingItems(item.content || "");
+        for (let at = 0; at < paragraphs.length; at++) {
+            const hit = sessionProcessGoalCandidate(paragraphs[at]);
+            if (!hit) continue;
+            const kept = [
+                ...paragraphs.slice(0, at),
+                ...(hit.kept ? [hit.kept] : []),
+                ...paragraphs.slice(at + 1),
+            ].filter((piece) => piece && !codingThoughtTextIsBlank(piece));
+            return { goal: hit.goal, index, remaining: kept.join("\n\n") };
+        }
+    }
+    return null;
 }
 
 /**

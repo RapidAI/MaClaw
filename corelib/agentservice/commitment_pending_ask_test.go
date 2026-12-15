@@ -427,15 +427,29 @@ func TestAnswerCommitmentQuestionRejectsClosedAndPreventsDuplicateWakeups(t *tes
 		t.Fatal(err)
 	}
 
-	// First answer transitions waiting -> in_progress and schedules one wakeup.
+	// First answer transitions waiting -> in_progress, resets stale next_action, and schedules one wakeup.
 	transitioned1, err := store.AnswerCommitmentQuestionWithTransition(ctx, c.ID, "msg-a1", "方案 A")
 	if err != nil || !transitioned1 {
 		t.Fatalf("first answer transitioned=%v err=%v", transitioned1, err)
 	}
-	// Second answer on the now-in_progress commitment must not transition again.
+	afterFirst, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterFirst.NextAction != "running" {
+		t.Fatalf("after answer next_action = %q, want running", afterFirst.NextAction)
+	}
+	// Second answer on the now-in_progress commitment must not transition again or append a duplicate event.
 	transitioned2, err := store.AnswerCommitmentQuestionWithTransition(ctx, c.ID, "msg-a2", "方案 B")
 	if err != nil || transitioned2 {
 		t.Fatalf("second answer transitioned=%v err=%v", transitioned2, err)
+	}
+	var answeredEvents int
+	if err := store.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type='question_answered'`, c.ID).Scan(&answeredEvents); err != nil {
+		t.Fatal(err)
+	}
+	if answeredEvents != 1 {
+		t.Fatalf("question_answered event count = %d, want 1", answeredEvents)
 	}
 
 	// Answering a closed commitment must return ErrCommitmentClosed instead of silently succeeding.

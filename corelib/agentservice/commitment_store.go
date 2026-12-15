@@ -2351,7 +2351,8 @@ func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitme
 	}
 	transitioned := false
 	if status == CommitmentStatusWaiting && (wait == CommitmentWaitUserInput || wait == CommitmentWaitManualReview) {
-		res, execErr := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question='',blocker='',updated_at=? WHERE id=? AND status=? AND wait_reason IN (?,?)`, CommitmentStatusInProgress, CommitmentWaitNone, now.Unix(), commitmentID, CommitmentStatusWaiting, CommitmentWaitUserInput, CommitmentWaitManualReview)
+		nextAction := commitmentNextActionForProjection(CommitmentStatusInProgress, CommitmentWaitNone)
+		res, execErr := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question='',blocker='',updated_at=? WHERE id=? AND status=? AND wait_reason IN (?,?)`, CommitmentStatusInProgress, CommitmentWaitNone, nextAction, now.Unix(), commitmentID, CommitmentStatusWaiting, CommitmentWaitUserInput, CommitmentWaitManualReview)
 		if execErr != nil {
 			return false, execErr
 		}
@@ -2359,9 +2360,25 @@ func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitme
 			transitioned = true
 		}
 	}
-	payload := `{"message_id":` + quoteJSON(messageID) + `,"question":` + quoteJSON(question) + `,"answer":` + quoteJSON(clipCommitmentCriterion(answer, 500)) + `}`
-	if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "question_answered", "user", payload, now); err != nil {
-		return false, err
+	// Record the event when this answer moved the commitment out of a wait or
+	// while the commitment is explicitly paused by the user. A duplicate/raced
+	// submit that lands after the commitment is already in_progress returns
+	// idempotently without writing a stray duplicate event.
+	if transitioned || status == CommitmentStatusWaiting {
+		payload := `{"message_id":` + quoteJSON(messageID) + `,"question":` + quoteJSON(question) + `,"answer":` + quoteJSON(clipCommitmentCriterion(answer, 500)) + `}`
+		if err := insertCommitmentEvent(ctx, tx, commitmentID, epoch, "question_answered", "user", payload, now); err != nil {
+			return false, err
+		}
+	}
+	if transitioned {
+		fireKey := commitmentID + ":answer:" + strings.TrimSpace(messageID)
+		if strings.TrimSpace(messageID) == "" {
+			fireKey = commitmentID + ":answer:" + fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
+		}
+		wakePayload := `{"message_id":` + quoteJSON(messageID) + `,"answer":` + quoteJSON(answer) + `}`
+		if _, err := tx.ExecContext(ctx, `INSERT INTO wakeups(id,commitment_id,fire_key,wake_at,reason,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(fire_key) DO UPDATE SET wake_at=excluded.wake_at,reason=excluded.reason,payload_json=excluded.payload_json,status='pending',claimed_by='',claimed_at=0,fired_at=0`, NewID("wake"), commitmentID, fireKey, now.Unix(), "question_answered", wakePayload, "pending", now.Unix()); err != nil {
+			return false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, err

@@ -1123,6 +1123,12 @@ function replayOffscreenRoundOntoMessage(message: ChatMessage, parts: readonly O
     // opening the tab does not copy the whole answer on every token.
     let next = message;
     let content: string[] = [];
+    // The replay has no transport sequences: hand out local ones so the
+    // thinking phases survive the replay. A tool part consumes a number —
+    // the gap splits the phases exactly where the call sat — and the
+    // thinking pieces after it open a new phase instead of merging across
+    // the call.
+    let sequence = 0;
     const flushContent = () => {
         if (content.length === 0) return;
         next = appendTokenToMessage(next, content.join(''));
@@ -1131,6 +1137,7 @@ function replayOffscreenRoundOntoMessage(message: ChatMessage, parts: readonly O
     for (const part of parts) {
         if (part.kind === 'tool') {
             flushContent();
+            sequence += 1;
             next = appendAssistantToolCall(next, part.text);
             continue;
         }
@@ -1145,7 +1152,8 @@ function replayOffscreenRoundOntoMessage(message: ChatMessage, parts: readonly O
             flushContent();
             // One thinking piece at a time. A joined block would paste the next
             // sentence onto a status bullet.
-            next = appendTokenToMessage(next, part.text);
+            sequence += 1;
+            next = appendTokenToMessage(next, part.text, sequence);
             continue;
         }
         content.push(part.text);

@@ -8,9 +8,10 @@ import { codingAgentRoundSummaryText } from "./codingProcessRounds";
 import {
     sessionProcessCallRows,
     sessionProcessCounts,
-    sessionProcessGoalParts,
+    sessionProcessThinkingPlan,
     type SessionProcessCallRow,
-    type SessionProcessGoalParts,
+    type SessionProcessThinkingPlan,
+    type SessionThoughtPhaseSource,
 } from "./assistantProcessBlock";
 import { sessionToolIconKind, type AssistantToolCall } from "./assistantToolCall";
 import { codingAgentProcessLivePrefix } from "./CodingAgentProgressStatus";
@@ -51,13 +52,18 @@ function SessionProcessCallRowView({ row }: { row: SessionProcessCallRow }): Rea
  * answer. The memos below still run — the hook count must not change
  * between renders — but they have nothing to look at.
  */
-const NO_GOAL_PARTS: SessionProcessGoalParts = { goal: "", rest: "", thoughts: [], goalThoughtIndex: -1 };
+const NO_THINKING_PLAN: SessionProcessThinkingPlan = {
+    goal: "",
+    rest: "",
+    phases: [],
+    liveRowOnGoal: false,
+};
 
 /** One thought of a session turn, shaped like a coding trail thought. */
-function sessionThoughtItem(index: number, content: string): CodingAgentTimelineItem {
+function sessionThoughtItem(id: string, content: string): CodingAgentTimelineItem {
     return {
-        id: `session-thought-${index}`,
-        sequence: index,
+        id,
+        sequence: 0,
         kind: "thinking",
         content,
         timestamp: 0,
@@ -67,18 +73,21 @@ function sessionThoughtItem(index: number, content: string): CodingAgentTimeline
 
 /**
  * The session agent's turn, in the shape the coding trail uses: the goal
- * first, then the operations behind it (its thinking as one block, every
- * call on its own row), then the closing line with what the turn did.
+ * first, then the operations behind it (its thinking as one block per pure
+ * phase, every call on its own row), then the closing line with what the
+ * turn did.
  *
  * The pieces are the coding trail's own — the goal row, the thinking item,
  * the call row, the aggregate line — so the two surfaces read alike. One
- * session turn is one round, and its thinking is one block: the paragraphs
- * the transcript split on are one thinking phase with no call between them,
- * and a stack of identical 思考过程 rows repeats the same thing N times.
+ * session turn is one round. A thinking phase is the paragraphs that
+ * streamed with no tool call between them, so they merge into one block;
+ * the phase a call starts paints on its own, and a stack of identical
+ * 思考过程 rows repeats the same thing N times.
  */
 export function SessionAgentProcessBlock({
     words,
     reasoning,
+    thoughtItems,
     calls,
     theme,
     lang,
@@ -96,6 +105,13 @@ export function SessionAgentProcessBlock({
     words: string;
     /** The turn's thinking, as one blob. It paints as one thought block. */
     reasoning: string;
+    /**
+     * The turn's streamed thinking phases (pendingCodingThoughts). An event
+     * gap — the tool call itself — starts a new phase, so only PURE
+     * consecutive thoughts share a block and a call-separated thought stays
+     * its own. Absent on a restored turn: the blob is then one phase.
+     */
+    thoughtItems?: readonly SessionThoughtPhaseSource[];
     /** The calls the turn made. */
     calls: AssistantToolCall[];
     theme: Theme;
@@ -142,31 +158,18 @@ export function SessionAgentProcessBlock({
     // missing. Once the turn settles the whole text is the answer.
     // The split runs once per turn, not once per render: a live turn
     // re-renders on every token flush.
-    const goalParts = React.useMemo(
-        () => (settled ? NO_GOAL_PARTS : sessionProcessGoalParts(words, reasoning)),
-        [settled, words, reasoning],
+    const plan = React.useMemo(
+        () => (settled ? NO_THINKING_PLAN : sessionProcessThinkingPlan(words, reasoning, thoughtItems)),
+        [settled, words, reasoning, thoughtItems],
     );
-    const goal = goalParts.goal;
-    const body = settled ? words : goalParts.rest;
-    // The turn's thinking paints as ONE block: the paragraphs the
-    // transcript split on are one thinking phase (no call sits between
-    // them; the block lists its thoughts before its calls), so a stack of
-    // identical 思考过程 rows would only repeat the same label. The block
-    // keeps the first row's id, so it stays the same item while the
-    // thought grows and a settled thought is not parsed again on every
-    // flush of the text below it. The thought that became the goal is not
-    // part of the block; it is drawn once, on the goal line.
-    const thoughts = goalParts.thoughts;
-    const thoughtItems = React.useMemo(() => {
-        const rows = thoughts
-            .map((content, index) => ({ content, index }))
-            .filter((entry) => entry.index !== goalParts.goalThoughtIndex);
-        if (rows.length === 0) return [];
-        return [sessionThoughtItem(
-            rows[0].index,
-            rows.map((entry) => entry.content.trim()).filter(Boolean).join("\n\n"),
-        )];
-    }, [thoughts, goalParts.goalThoughtIndex]);
+    const goal = plan.goal;
+    const body = settled ? words : plan.rest;
+    // The turn's thinking paints one block per phase: the paragraphs a
+    // phase carries streamed with no tool call between them, so they are
+    // pure consecutive thoughts and share a block; the phase a call starts
+    // stays its own. The paragraph that became the goal is not painted
+    // twice — its prose grows on the goal line, its phase keeps the rest.
+    const phases = plan.phases;
     // The turn is over: the process is history. The goal the model stated,
     // the thoughts and the calls describe the work that is done, and the
     // reader is left with the answer and the artifacts. So a settled turn
@@ -204,16 +207,16 @@ export function SessionAgentProcessBlock({
     // last thought that became the goal grows on the goal line above, and no
     // row grows then. The rows must not claim the live mark for an earlier
     // settled thought; the closing line still says 正在思考.
-    const liveThoughtIsRow = thoughtLive && goalParts.goalThoughtIndex !== thoughts.length - 1;
+    const liveThoughtIsRow = thoughtLive && !plan.liveRowOnGoal;
     // The live strip shows the call that runs now; the rows are the others.
     const rows = sessionProcessCallRows(calls, lang, liveCallId);
     // The count on the closing line names the block above it: the thought
     // that became the goal is not in the block, so it is not counted either.
-    const counts = sessionProcessCounts(calls, thoughtItems.length);
+    const counts = sessionProcessCounts(calls, phases.length);
     const summary = codingAgentRoundSummaryText(counts, lang, {
         livePrefix: live && open ? activity : undefined,
     });
-    if (!goal && !body && !thoughts.length && !rows.length && !summary) return null;
+    if (!goal && !body && !phases.length && !rows.length && !summary) return null;
     return (
         <div className="mc-session-process" data-testid="assistant-process">
             {goal || body ? (
@@ -237,22 +240,38 @@ export function SessionAgentProcessBlock({
                     ) : null}
                 </div>
             ) : null}
-            {thoughtItems.map((item) => (
-                <CodingAgentThinkingTimelineItem
-                    key={item.id}
-                    item={item}
-                    theme={theme}
-                    lang={lang}
-                    liveLabel={liveThoughtIsRow ? activity : undefined}
-                    liveObject={liveThoughtIsRow ? liveObject : undefined}
-                />
-            ))}
+            {phases.map((phase, index) => {
+                // The live mark rides the last phase only: an earlier phase
+                // is history, and a stack of live marks reads as noise.
+                const isLast = index === phases.length - 1;
+                const rowLive = liveThoughtIsRow && isLast;
+                // While a call runs the model is not thinking, so the last
+                // phase loses its live mark — but the thinking that led to
+                // the call is what the reader is reading, and the turn is
+                // still working: the fold stays open until the turn is over.
+                // A phase the goal consumed is not it: the live thought then
+                // grows on the goal line, and the painted row is history.
+                const stayOpen = live && isLast && !thoughtLive && !plan.liveRowOnGoal;
+                return (
+                    <CodingAgentThinkingTimelineItem
+                        key={phase.id}
+                        item={sessionThoughtItem(phase.id, phase.paragraphs.join("\n\n"))}
+                        theme={theme}
+                        lang={lang}
+                        liveLabel={rowLive ? activity : undefined}
+                        liveObject={rowLive ? liveObject : undefined}
+                        stayOpen={stayOpen}
+                    />
+                );
+            })}
             {/* A turn that is thinking but has not written anything yet still
-                shows its thinking row. */}
-            {thoughtLive && thoughts.length === 0 ? (
+                shows its thinking row. A sole thought that became the goal is
+                already growing on the goal line, so it must not add an empty
+                row here. */}
+            {thoughtLive && phases.length === 0 && !plan.liveRowOnGoal ? (
                 <CodingAgentThinkingTimelineItem
                     key="session-thought-live"
-                    item={sessionThoughtItem(-1, "")}
+                    item={sessionThoughtItem("session-thought-live", "")}
                     theme={theme}
                     lang={lang}
                     liveLabel={activity}

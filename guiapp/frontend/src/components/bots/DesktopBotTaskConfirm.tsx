@@ -82,6 +82,8 @@ export function DesktopBotTaskConfirm({
     const labels = {
         confirmTitle: localizeText(lang, 'Choices for this task', '任务待确认选项', '任務待確認選項'),
         send: localizeText(lang, 'Send', '发送回复', '發送回覆'),
+        sending: localizeText(lang, 'Sending…', '发送中…', '發送中…'),
+        sendingHint: localizeText(lang, 'Sending reply…', '正在发送回复…', '正在發送回覆…'),
         confirm: localizeText(lang, 'Confirm', '确认', '確認'),
         otherAnswer: localizeText(lang, 'Other reply', '其他回复', '其他回覆'),
         cancel: localizeText(lang, 'Cancel', '收起', '收起'),
@@ -160,7 +162,7 @@ export function DesktopBotTaskConfirm({
                                     }}
                                 >
                                     <span>
-                                        {validMultiPicks.length > 0 ? `${labels.confirm} (${validMultiPicks.length})` : labels.confirm}
+                                        {busy ? labels.sending : (validMultiPicks.length > 0 ? `${labels.confirm} (${validMultiPicks.length})` : labels.confirm)}
                                     </span>
                                 </button>
                             ) : null}
@@ -189,7 +191,7 @@ export function DesktopBotTaskConfirm({
                                 placeholder={labels.placeholder}
                                 onChange={event => onDraftChange(event.target.value)}
                                 onKeyDown={event => {
-                                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                                         event.preventDefault();
                                         submitDraft();
                                     } else if (event.key === 'Escape' && hasOptions) {
@@ -216,10 +218,15 @@ export function DesktopBotTaskConfirm({
                                     disabled={busy || !draft.trim()}
                                     onClick={submitDraft}
                                 >
-                                    <span>{labels.send}</span>
+                                    <span>{busy ? labels.sending : labels.send}</span>
                                 </button>
                             </div>
                         </div>
+                    ) : null}
+                    {busy ? (
+                        <p className="desktop-bot-task__confirm-hint" role="status" data-testid={`desktop-bot-task-sending-${commitmentId}`}>
+                            {labels.sendingHint}
+                        </p>
                     ) : null}
                 </>
             )}

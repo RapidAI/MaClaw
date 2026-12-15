@@ -31,6 +31,7 @@ import {
     type CodingProcessRound,
     type CodingProcessThoughtBlock,
 } from "./codingProcessRounds";
+import { sessionThoughtGoalPick } from "./assistantProcessBlock";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
 
 function rowStartMs(item: CodingAgentTimelineItem | undefined): number {
@@ -76,9 +77,10 @@ const EMPTY_TIMELINE_VISIBILITY: CodingProcessTimelineVisibility = {
  */
 const GOAL_SCAN_ROWS = 12;
 
-function codingProcessTimelineGoal(items: CodingAgentTimelineItem[]): string {
+function codingProcessTimelineGoalScan(items: CodingAgentTimelineItem[]): { title: string; narration: boolean } {
     let fallback = "";
     let scanned = 0;
+    let narration = false;
     for (const item of items) {
         if (item.kind !== "progress" || !item.content) continue;
         // A styled tool row does not name the round, so it does not spend
@@ -89,13 +91,22 @@ function codingProcessTimelineGoal(items: CodingAgentTimelineItem[]): string {
         scanned += 1;
         const progress = parseCodingAgentProgress(item.content);
         if (!progress) continue;
+        const event = (progress.event || "").trim().toLowerCase();
+        // The model's own sentence already paints as the round's purpose
+        // line. A goal then sits in front of the reader, and a thought must
+        // not be promoted to a second one.
+        if (event === "assistant_note") {
+            if (typeof progress.round === "number" && progress.round > 0 && (progress.detail || progress.summary || "").trim()) {
+                narration = true;
+            }
+            continue;
+        }
         const title = (progress.title || "").trim();
         if (!title) continue;
-        const event = (progress.event || "").trim().toLowerCase();
-        if (event === "task_status" || !event) return title;
+        if (event === "task_status" || !event) return { title, narration };
         if (!fallback) fallback = title;
     }
-    return fallback;
+    return { title: fallback, narration };
 }
 
 /** The hover tooltip of the goal row. A long request is cut so the tooltip stays readable. */
@@ -426,6 +437,7 @@ function CodingAgentProcessTimelineImpl({
     liveObject,
     live = false,
     goalText,
+    thoughtGoalAllowed = true,
 }: {
     items: CodingAgentTimelineItem[];
     theme: Theme;
@@ -442,11 +454,40 @@ function CodingAgentProcessTimelineImpl({
      * the title the trail itself carries.
      */
     goalText?: string;
+    /**
+     * False when the round a host opened on its own: it shows no goal of
+     * its own, so the first thought must not be promoted to manufacture
+     * one. Defaults to true.
+     */
+    thoughtGoalAllowed?: boolean;
 }): React.ReactElement {
     const visibility = useCodingProcessTimelineVisibility(items);
+    // The goal names the round and stays put while the rows fold: a folded
+    // trail still says what it was for. The user's own request wins over the
+    // task title the trail carries; the title is the fallback for a round
+    // that has no user row. A turn that stated its purpose in its first
+    // thinking paragraph promotes that sentence last: a goal buried in a
+    // body is a goal the reader has to find.
+    const trailGoalScan = React.useMemo(() => codingProcessTimelineGoalScan(items), [items]);
+    const trailGoal = trailGoalScan.title;
+    const thoughtGoal = React.useMemo(() => sessionThoughtGoalPick(items), [items]);
+    const goal = (goalText || "").trim() || trailGoal || (thoughtGoalAllowed && thoughtGoal ? thoughtGoal.goal : "");
+    // The promoted paragraph is not painted twice: the thinking row it came
+    // from keeps its remainder (the code and the paragraphs after it), and
+    // a row that is all goal drops out of the blocks. The other goal
+    // sources change no row, and so does a trail that already paints the
+    // model's own purpose line (the narration).
+    const promotedItems = React.useMemo(() => {
+        if (!thoughtGoalAllowed || !thoughtGoal || (goalText || "").trim() || trailGoal || trailGoalScan.narration) return items;
+        const source = items[thoughtGoal.index];
+        if (!source || (source.content || "").trim() === thoughtGoal.remaining.trim()) return items;
+        const next = items.slice();
+        next[thoughtGoal.index] = { ...source, content: thoughtGoal.remaining };
+        return next;
+    }, [items, thoughtGoal, goalText, trailGoal, trailGoalScan.narration, thoughtGoalAllowed]);
     const rounds = React.useMemo(
-        () => buildCodingProcessRounds(items, visibility.hidden, visibility.notes),
-        [items, visibility],
+        () => buildCodingProcessRounds(promotedItems, visibility.hidden, visibility.notes),
+        [promotedItems, visibility],
     );
     // The reader's own choices: a round they opened stays open, a round
     // they closed stays closed. Their choice outranks the auto-open.
@@ -487,12 +528,6 @@ function CodingAgentProcessTimelineImpl({
     // current activity. "正在调用工具" and a dropped label are not thinking.
     const thoughtLive = lastThinkingIndex >= 0
         && liveLabel === localizeText(lang, "Thinking", "正在思考", "正在思考");
-    // The goal names the round and stays put while the rows fold: a folded
-    // trail still says what it was for. The user's own request wins over the
-    // task title the trail carries; the title is the fallback for a round
-    // that has no user row.
-    const trailGoal = React.useMemo(() => codingProcessTimelineGoal(items), [items]);
-    const goal = (goalText || "").trim() || trailGoal;
     // The row shows one line; the text behind it can be far longer.
     const goalLine = React.useMemo(() => {
         const cut = cutAtRune(goal, GOAL_TEXT_MAX);
@@ -504,10 +539,10 @@ function CodingAgentProcessTimelineImpl({
     const thoughtBlocksByRound = React.useMemo(() => {
         const map = new Map<string, CodingProcessThoughtBlock[]>();
         for (const round of rounds) {
-            map.set(round.key, codingProcessThoughtBlocks(items, visibility.hidden, round, lastThinkingIndex));
+            map.set(round.key, codingProcessThoughtBlocks(promotedItems, visibility.hidden, round, lastThinkingIndex));
         }
         return map;
-    }, [rounds, items, visibility.hidden, lastThinkingIndex]);
+    }, [rounds, promotedItems, visibility.hidden, lastThinkingIndex]);
     // The aggregate line of every round, counted once per change of the
     // trail instead of once per render: a live turn re-renders on every
     // token flush, and counting the rounds again each time walks the whole
@@ -561,7 +596,7 @@ function CodingAgentProcessTimelineImpl({
                                 lang={lang}
                                 liveLabel={block.live ? liveLabel : undefined}
                                 liveObject={block.live ? liveObject : undefined}
-                                durationMs={thoughtBlockDurationMs(items, block, visibility.hidden)}
+                                durationMs={thoughtBlockDurationMs(promotedItems, block, visibility.hidden)}
                             />
                         ))}
                         {open && details.length > 0 ? (

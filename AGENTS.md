@@ -8751,10 +8751,23 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
   文本块 `assistant-process-text`、目标行 `assistant-process-goal`、正文
   `assistant-process-body`、调用行 `assistant-process-call`、汇总行
   `assistant-process-summary`。
-- **思考逐条成行**（`sessionProcessThinkingItems`）：按空行把思考切成一个念头
-  一行，逐条用 `CodingAgentThinkingTimelineItem` 画 —— **不再是一整块面板**。
-  围栏内不切；只有规则/空白的段落不算念头（`codingThoughtTextIsBlank`），
-  汇总行的「思考 N 次」必须与行数一致。
+- **思考按「阶段」成块**（2026-12-15 定案，**推翻本节早先的「逐条成行」和当天
+  上午的「整轮并成一块」**）：`sessionProcessThinkingPlan`（`assistantProcessBlock.ts`）
+  把思考分成阶段 —— **一个阶段 = 中间没有工具调用的连续思考**。流式阶段来自
+  `pendingCodingThoughts`（传输事件把阶段隔开：工具调用消耗一个序号，
+  `appendAdjacentCodingThought` 只在序号连续时合并，所以阶段天然不跨调用）；
+  阶段内的段落合成一块 思考过程，被调用隔开的阶段**各自成块**。没有流式项的
+  回合（历史恢复）回退成一整块 —— blob 里没有调用边界，拆不出能证明的纯度。
+  离屏回合采纳/落定走 `replayOffscreenRoundOntoMessage`，回放器自己分发序号
+  （工具消耗一个），边界在回放后仍在。汇总行的「思考 N 次」= 画出的块数
+  （被目标提升收走的段落不算）。围栏内不切；只有规则/空白的段落不算念头
+  （`codingThoughtTextIsBlank`）。
+- **活标记只挂在最后一个阶段**；轮次还在跑、当前跑的是工具调用时，最后一块
+  思考用 `stayOpen` 保持展开（`useAssistantReasoningFold(live || stayOpen)`），
+  但不带实时标题/活点 —— 正在跑的动作仍由实时条独占。落定后过程块整个收走，
+  只留答案（不变）。成为目标的那条思考不再作为行出现，也不进「思考 N 次」；
+  它是当轮最后一段时 `liveRowOnGoal` 为真 —— 活思考长在目标行上，没有任何行
+  冒充它。
 - **调用行现在存在了**（2026-12-10 改，**推翻了 2026-12-09 的「之前的调用不成
   行」**）：会话块按编程轨迹的形状列出**每一次调用**
   （`sessionProcessCallRows`，文案走 `codingAgentRoundDetailLabel`：
@@ -8773,6 +8786,14 @@ bot 的「桌面侧」和「后端侧」是分开的：桌面侧是容器里的�
 - **编码轨迹每一轮**：目的（白色）→ 思考过程 → 工具行 → 顾问标记 → 注记 →
   **汇总行收尾**。汇总行从轮次顶部移到了轮次末尾，它同时是展开/收起的开关，
   展开时箭头朝上（`rotate(-90deg)`）。
+- **目标行兜底提升**（2026-12-15）：请求（`goalText`）和任务名（task_status
+  标题）都缺、且轨迹**没有叙述行**（assistant_note 带轮号 —— 那时目的已经
+  在屏幕上，不得再来一行）时，`sessionThoughtGoalPick` 把**第一条能当目标的
+  思考段落**提升到目标行：原行保留余下内容（围栏与后面的段落），整段都是
+  目标的行从块里消失，「思考 N 次」跟着少一。**宿主自开的轮次不提升**
+  （`codingRoundThoughtGoalBlocked`，和 `codingRoundGoalTexts` 同一遍走查）：
+  部署/运维卡片上面已经写明这轮是什么，目标行是给「人的请求」留的 ——
+  远程镜像的三个契约测试钉的就是这条。
 - **样式走 CSS 类，不走内联 style**：`check-css-discipline.mjs` 的 TSX 内联
   style 预算已到上限，新增样式一律进
   `src/styles/partials/90-im-channels-markdown.css`，并用

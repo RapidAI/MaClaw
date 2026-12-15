@@ -50,6 +50,7 @@ describe("coding round order", () => {
                 ]}
                 theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
                 lang="zh-Hans"
+                goalText="修好 DNS 解析"
                 lastThinkingIndex={-1}
                 live
             />,
@@ -123,6 +124,7 @@ describe("coding round order", () => {
                 ]}
                 theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
                 lang="zh-Hans"
+                goalText="检查入口与实现"
                 lastThinkingIndex={-1}
             />,
         );
@@ -162,6 +164,7 @@ describe("coding round order", () => {
                 ]}
                 theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
                 lang="zh-Hans"
+                goalText="修好 DNS 解析"
                 lastThinkingIndex={-1}
             />,
         );
@@ -258,6 +261,7 @@ describe("coding round order", () => {
                 items={items}
                 theme={theme}
                 lang="zh-Hans"
+                goalText="先读这篇文档"
                 lastThinkingIndex={3}
                 liveLabel="正在思考"
                 live
@@ -280,6 +284,7 @@ describe("coding round order", () => {
                 items={items}
                 theme={theme}
                 lang="zh-Hans"
+                goalText="先读这篇文档"
                 lastThinkingIndex={-1}
                 live={false}
             />,
@@ -288,5 +293,74 @@ describe("coding round order", () => {
         expect(screen.getAllByTestId("coding-agent-thought")).toHaveLength(1);
         expect(settled.getAttribute("data-live")).toBe("false");
         expect(settled.textContent).toContain("· 5.0s");
+    });
+
+    it("promotes the first thought's purpose sentence to the goal row", () => {
+        // The turn stated its purpose in its first thinking paragraph and
+        // no request or task title names the goal: the sentence becomes the
+        // goal row instead of staying buried in a thinking body.
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: "think-1",
+                        sequence: 1,
+                        kind: "thinking",
+                        content: "我先查看当前工作区与远端状态，再决定本轮审查范围。",
+                        timestamp: 1_000,
+                    },
+                    row("run", event({
+                        event: "tool_finished",
+                        detail: "bash",
+                        outcome: "success",
+                        command: "go test ./...",
+                    })),
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live
+            />,
+        );
+
+        const goal = screen.getByTestId("coding-agent-process-goal");
+        expect(goal.textContent || "").toContain("目标");
+        expect(goal.textContent || "").toContain("我先查看当前工作区与远端状态");
+        // The thought it came from is not painted twice: the row was all
+        // goal, so it drops out of the blocks and the count follows.
+        expect(screen.queryByTestId("coding-agent-thought")).toBeNull();
+        expect(screen.getByTestId("coding-agent-round-summary").textContent).not.toContain("思考");
+    });
+
+    it("keeps the thinking row when the request already names the goal", () => {
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: "think-1",
+                        sequence: 1,
+                        kind: "thinking",
+                        content: "我先查看当前工作区与远端状态，再决定本轮审查范围。",
+                        timestamp: 1_000,
+                    },
+                    row("run", event({
+                        event: "tool_finished",
+                        detail: "bash",
+                        outcome: "success",
+                        command: "go test ./...",
+                    })),
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                goalText="审查未提交的改动"
+                live
+            />,
+        );
+
+        // The request wins the goal row, so the thought keeps its text.
+        const goal = screen.getByTestId("coding-agent-process-goal");
+        expect(goal.textContent || "").toContain("审查未提交的改动");
+        expect(screen.getByTestId("coding-agent-thought").textContent || "").toContain("我先查看当前工作区与远端状态");
     });
 });

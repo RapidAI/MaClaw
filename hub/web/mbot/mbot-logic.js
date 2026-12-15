@@ -1180,14 +1180,42 @@
     return "正在观看桌面";
   };
 
+  var mbotPlaceholderStepLabels = {
+    "awaiting execution": true,
+    "continue execution": true,
+    "running": true,
+    "verifying the result": true,
+    "waiting for your answer": true,
+    "waiting for manual review": true,
+    "waiting for the machine to come back": true,
+    "waiting for the external job": true,
+    "waiting for the next scheduled timer": true,
+    "waiting for execution resource": true,
+    "waiting for the worker to come back": true,
+    "paused by you": true
+  };
+
+  function mbotCleanStepLabel(raw) {
+    var text = String(raw || "").trim();
+    if (!text) return "";
+    if (mbotPlaceholderStepLabels[text.toLowerCase()]) return "";
+    return text;
+  }
+
   // 一次运行的步骤文案，跟图形界面的任务行同一套口径。
   root.mbotRunStepText = function (run) {
     run = run || {};
-    if (run.waiting_for_user) return "等你回复";
-    if (run.paused) return "已暂停";
+    var waitReason = String(run.commitment_wait_reason || "").trim().toLowerCase();
+    var st = String(run.commitment_status || run.status || "").trim().toLowerCase();
+    if (st !== "in_progress" && st !== "completed" && st !== "closed") {
+      if (run.waiting_for_user || waitReason === "user_input" || waitReason === "manual_review") return "等你回复";
+    }
+    if (run.paused || waitReason === "user_pause") return "已暂停";
     var parts = [];
-    if (run.step) parts.push(String(run.step));
-    if (run.next_step) parts.push("接着：" + run.next_step);
+    var step = mbotCleanStepLabel(run.step);
+    var nextStep = mbotCleanStepLabel(run.next_step);
+    if (step) parts.push(step);
+    if (nextStep && nextStep !== step) parts.push("接着：" + nextStep);
     return parts.join("，");
   };
 
@@ -1405,18 +1433,24 @@
     return next;
   };
 
-  // 头像下的状态行：在跑的活里有人等回复就是等，有活就是正在做，否则空闲。
+  // 头像下的状态行：在跑的活或待确认的持久任务里有人等回复就是等，有活就是正在做，否则空闲。
   root.mbotChatStatus = function (runs) {
     var list = runs || [];
-    var live = [];
+    var hasLive = false;
     for (var i = 0; i < list.length; i++) {
       var run = list[i];
-      if (run && run.run_id && !run.stale && (run.status === "running" || run.status === "queued")) live.push(run);
+      if (!run || run.stale) continue;
+      var status = String(run.commitment_status || run.status || "").trim().toLowerCase();
+      if (status === "completed" || status === "closed") continue;
+      var waitReason = String(run.commitment_wait_reason || "").trim().toLowerCase();
+      if (run.waiting_for_user || waitReason === "user_input" || waitReason === "manual_review") {
+        return { tone: "waiting", text: "等你回复" };
+      }
+      if ((run.run_id && (run.status === "running" || run.status === "queued")) || status === "in_progress" || status === "verifying") {
+        hasLive = true;
+      }
     }
-    for (var j = 0; j < live.length; j++) {
-      if (live[j].waiting_for_user) return { tone: "waiting", text: "等你回复" };
-    }
-    if (live.length) return { tone: "working", text: "正在做" };
+    if (hasLive) return { tone: "working", text: "正在做" };
     return { tone: "idle", text: "空闲" };
   };
 

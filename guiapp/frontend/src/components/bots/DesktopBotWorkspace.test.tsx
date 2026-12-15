@@ -5088,6 +5088,120 @@ describe('DesktopBotWorkspace', () => {
         expect((screen.getByTestId('desktop-bot-task-input-cmt_retry') as HTMLTextAreaElement).value).toBe('/data/exp-2');
     });
 
+    it('resolves a takeover chat card when a handoff task is answered and shows sending status', async () => {
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_1: [{
+                    id: 'm-takeover-1',
+                    role: 'assistant',
+                    content: '网站需要登录验证，请先在桌面完成登录。',
+                    pending: false,
+                    runId: 'run-login',
+                    askUser: {
+                        question: '请在桌面完成登录后告诉我',
+                        options: [],
+                        inputType: 'text',
+                        takeover: true,
+                    },
+                }],
+            },
+        }));
+        let resolveAnswer!: () => void;
+        answerCommitment.mockImplementationOnce(() => new Promise<undefined>(resolve => { resolveAnswer = () => resolve(undefined); }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '登录并导出报表',
+                commitment_id: 'cmt_handoff', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: '请在桌面完成登录',
+                    input_type: 'choice',
+                    options: ['我已完成这一步，请继续', '这一步我过不去，请帮我换个方式'],
+                    handoff_answers: true,
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        fireEvent.click(await screen.findByTestId('desktop-bot-task-option-cmt_handoff-0'));
+        expect(await screen.findByTestId('desktop-bot-task-sending-cmt_handoff')).toBeTruthy();
+        resolveAnswer();
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_handoff', '我已完成这一步，请继续'));
+        await waitFor(() => expect(messagesForBot('alice', 'bot_1')[0].askResolved).toBe(true));
+    });
+
+    it('shows a clear closed-task message when COMMITMENT_CLOSED is returned', async () => {
+        answerCommitment.mockRejectedValueOnce(new Error('COMMITMENT_CLOSED: commitment is already finished or closed'));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '确认参数',
+                commitment_id: 'cmt_done', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: { question: '需要继续吗？', options: ['继续'] },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        fireEvent.click(await screen.findByTestId('desktop-bot-task-option-cmt_done-0'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-task-notice').textContent).toBe('这项任务已结束，无需再回复。'));
+    });
+
+    it('shows waiting-reply badge on the tasks tab and ignores a stale in-flight poll after answering', async () => {
+        const waitingRow = {
+            run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '确认部署',
+            commitment_id: 'cmt_race', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+            waiting_for_user: true,
+            commitment_pending_ask: { question: '是否现在发布？', options: ['立即发布', '暂缓'] },
+            started_at: '2026-10-22T07:10:00Z',
+        };
+        const runningRow = {
+            run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'in_progress', task: '确认部署',
+            commitment_id: 'cmt_race', commitment_status: 'in_progress', commitment_wait_reason: 'none',
+            waiting_for_user: false,
+            started_at: '2026-10-22T07:10:00Z',
+        };
+        let resolveStalePoll: ((rows: Array<Record<string, unknown>>) => void) | null = null;
+        let answered = false;
+        let holdNextPoll = false;
+        answerCommitment.mockImplementationOnce(async () => { answered = true; return undefined; });
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockImplementation(() => {
+            if (answered) return Promise.resolve([runningRow]);
+            if (holdNextPoll && !resolveStalePoll) {
+                return new Promise<Array<Record<string, unknown>>>(resolve => { resolveStalePoll = resolve; });
+            }
+            return Promise.resolve([waitingRow]);
+        });
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+
+        // Before switching to the tasks tab, the badge already shows 1 waiting task.
+        expect((await screen.findByTestId('desktop-bot-tab-tasks-badge')).textContent).toBe('1');
+        // Hold the poll that starts when opening the tasks tab so it stays in flight while answering.
+        holdNextPoll = true;
+        fireEvent.click(screen.getByTestId('desktop-bot-tab-tasks'));
+
+        // Answer while the stale poll (started before answering) is still in flight.
+        fireEvent.click(await screen.findByTestId('desktop-bot-task-option-cmt_race-0'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_race', '立即发布'));
+
+        // Now resolve the stale poll with the old waiting row: it MUST NOT bring the buttons back!
+        expect(resolveStalePoll).not.toBeNull();
+        const finishStalePoll = resolveStalePoll as ((rows: Array<Record<string, unknown>>) => void) | null;
+        finishStalePoll?.([waitingRow]);
+        await waitFor(() => expect(screen.queryByTestId('desktop-bot-task-confirm-cmt_race')).toBeNull());
+        expect(screen.queryByTestId('desktop-bot-tab-tasks-badge')).toBeNull();
+    });
+
     it('keeps an early result on the job that is still waiting for its id', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         let counter = 0;

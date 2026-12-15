@@ -388,7 +388,29 @@ function hostRowOpensOwnTask(message: CodingRoundGoalMessage): boolean {
  * entry — a round without a trail has no goal row to fill.
  */
 export function codingRoundGoalTexts(messages: readonly CodingRoundGoalMessage[]): Map<string, string> {
+    return codingRoundGoalMaps(messages).goals;
+}
+
+/**
+ * Assistant rows whose round a host opened on its own.
+ *
+ * Such a round shows no goal of its own: the request in progress must not
+ * leak onto it, and a thinking paragraph must not be promoted to
+ * manufacture one either — the deploy card above the trail already says
+ * what the round is.
+ */
+export function codingRoundThoughtGoalBlocked(messages: readonly CodingRoundGoalMessage[]): Set<string> {
+    return codingRoundGoalMaps(messages).thoughtGoalBlocked;
+}
+
+interface CodingRoundGoalMaps {
+    goals: Map<string, string>;
+    thoughtGoalBlocked: Set<string>;
+}
+
+function codingRoundGoalMaps(messages: readonly CodingRoundGoalMessage[]): CodingRoundGoalMaps {
     const goals = new Map<string, string>();
+    const thoughtGoalBlocked = new Set<string>();
     // The raw request is kept until a round needs it: cleaning a request is
     // a regex pass, and the transcript is rebuilt on every token flush.
     let request = "";
@@ -435,15 +457,22 @@ export function codingRoundGoalTexts(messages: readonly CodingRoundGoalMessage[]
         }
         if (message.role !== "assistant") continue;
         const id = message.id || "";
-        if (!id || !request) continue;
+        if (!id) continue;
         // A round shows a trail when it has coding rows or the thoughts it
         // streamed before the first tool event. A round without either has no
         // goal row to fill.
         const hasTrail = (message.codingTimeline && message.codingTimeline.length > 0)
             || (message.pendingCodingThoughts && message.pendingCodingThoughts.length > 0);
+        if (!request) {
+            // No request in progress: the round was opened by a host row, or
+            // a files-only send ended the previous one. It shows no goal of
+            // its own, so a thought must not be promoted to one either.
+            if (hasTrail) thoughtGoalBlocked.add(id);
+            continue;
+        }
         if (!hasTrail) continue;
         const text = codingRoundRequestText(request);
         if (text) goals.set(id, text);
     }
-    return goals;
+    return { goals, thoughtGoalBlocked };
 }

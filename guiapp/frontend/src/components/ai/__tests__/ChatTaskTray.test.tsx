@@ -35,4 +35,28 @@ describe("ChatTaskTray", () => {
         render(<ChatTaskTray tasks={[running]} canDispatch={false} lang="zh" theme={theme} onRunInBackground={() => {}} onCancel={vi.fn()} />);
         expect((screen.getByTestId("run-in-background") as HTMLButtonElement).disabled).toBe(true);
     });
+
+    it("shows each running chip's last update age and flags stale tasks", () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const fresh: ChatTaskView = { ...running, id: "ct-fresh", title: "新任务", updatedAtUnix: nowSec - 6 };
+        const stale: ChatTaskView = { ...running, id: "ct-stale", title: "卡住的任务", updatedAtUnix: nowSec - 305 };
+        render(<ChatTaskTray tasks={[fresh, stale]} canDispatch={false} lang="zh" theme={theme} onRunInBackground={() => {}} onCancel={vi.fn()} />);
+        const freshChip = screen.getByTestId("chat-task-tray-ct-fresh");
+        expect(freshChip.textContent).toContain("秒前更新");
+        expect(freshChip.getAttribute("data-stale")).toBeNull();
+        const staleChip = screen.getByTestId("chat-task-tray-ct-stale");
+        expect(staleChip.getAttribute("data-stale")).toBe("true");
+        expect(staleChip.textContent).toContain("已 5 分钟没有新动态");
+        expect(screen.getByTestId("chat-task-tray").getAttribute("data-stale")).toBeNull();
+    });
+
+    it("stops the live pulse on the count dot when every running task is stale", () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const stale: ChatTaskView = { ...running, id: "ct-stale-only", updatedAtUnix: nowSec - 305 };
+        render(<ChatTaskTray tasks={[stale]} canDispatch={false} lang="zh" theme={theme} onRunInBackground={() => {}} onCancel={vi.fn()} />);
+        const tray = screen.getByTestId("chat-task-tray");
+        expect(tray.getAttribute("data-stale")).toBe("true");
+        expect(tray.querySelector(".chat-task-dot-live")).toBeNull();
+        expect(tray.textContent).toContain("已 5 分钟没有新动态");
+    });
 });

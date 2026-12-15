@@ -1051,7 +1051,14 @@ func (s *Service) processDueCommitmentWakeups(db *SQLiteStore) {
 					return
 				}
 				log.Printf("[commitment] wakeup=%s commitment=%s failed: %v", wakeup.ID, wakeup.CommitmentID, err)
-				_ = db.RetryWakeup(context.Background(), wakeup.ID, workerID, time.Now().UTC().Add(time.Minute))
+				retryDelay := time.Minute
+				if strings.TrimSpace(wakeup.Reason) == "question_answered" {
+					// A person just answered from the task list; if a short competing
+					// turn is still winding down, retry promptly instead of stalling
+					// the resumed task for a full minute.
+					retryDelay = 5 * time.Second
+				}
+				_ = db.RetryWakeup(context.Background(), wakeup.ID, workerID, time.Now().UTC().Add(retryDelay))
 				return
 			}
 			if err := db.MarkWakeupFired(context.Background(), wakeup.ID, workerID); err != nil {
@@ -2972,14 +2979,6 @@ func (s *Service) AnswerCommitmentQuestion(ctx context.Context, p Principal, com
 		return err
 	}
 	if transitioned {
-		fireKey := commitmentID + ":answer:" + strings.TrimSpace(messageID)
-		if strings.TrimSpace(messageID) == "" {
-			fireKey = commitmentID + ":answer:" + fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
-		}
-		payload := `{"message_id":` + quoteJSON(messageID) + `,"answer":` + quoteJSON(answer) + `}`
-		if _, err := db.ScheduleWakeup(ctx, commitmentID, fireKey, "question_answered", payload, time.Now().UTC()); err != nil {
-			return err
-		}
 		go s.processDueCommitmentWakeups(db)
 	}
 	return nil

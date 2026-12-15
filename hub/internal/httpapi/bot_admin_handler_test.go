@@ -369,6 +369,14 @@ func TestAdminBotErrorShowsUpstreamStatusButUserErrorDoesNot(t *testing.T) {
 		strings.Contains(task.Body.String(), "MACLAWSRV_REQUEST_FAILED") {
 		t.Fatalf("running-task status=%d body=%s", task.Code, task.Body.String())
 	}
+
+	closed := httptest.NewRecorder()
+	writeBotUserError(closed, req, &auth.MachinePrincipal{TenantID: "t_demo", UserID: "u_demo"}, botmgmt.ErrCommitmentClosed, "")
+	if closed.Code != http.StatusConflict ||
+		!strings.Contains(closed.Body.String(), "COMMITMENT_CLOSED") ||
+		strings.Contains(closed.Body.String(), "MACLAWSRV_REQUEST_FAILED") {
+		t.Fatalf("closed-commitment status=%d body=%s", closed.Code, closed.Body.String())
+	}
 }
 
 func TestBotSrvLinkHandlersNeverEchoTheSecret(t *testing.T) {

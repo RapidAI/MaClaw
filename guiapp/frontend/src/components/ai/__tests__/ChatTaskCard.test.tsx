@@ -96,3 +96,56 @@ describe("ChatTaskCard rendering", () => {
         await expect(cancel).resolves.toMatchObject({ detail: { action: "cancel", taskId: "ct-4" } });
     });
 });
+
+describe("ChatTaskCard liveness and details", () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    it("shows elapsed time, last update age, and expandable details for a healthy running task", () => {
+        const task: ChatTaskView = {
+            id: "ct-live", sessionKey: "desktop-user", title: "部署模型", status: "running",
+            progress: "工具 · 远程操作 (ssh)",
+            createdAtUnix: nowSec - 600,
+            updatedAtUnix: nowSec - 8,
+            whereWeAre: "工具 · 远程操作 (ssh)",
+            nextStep: "继续完成双机部署",
+            openProblems: "无",
+            progressPath: "C:\\Users\\ma139\\.maclaw\\data\\tasks\\ct-live\\PROGRESS.md",
+        };
+        render(<ChatTaskCard task={task} theme={theme} lang="zh" />);
+        const liveness = screen.getByTestId("chat-task-liveness-ct-live");
+        expect(liveness.textContent).toContain("已运行 10 分钟");
+        expect(liveness.textContent).toContain("秒前更新");
+        expect(liveness.getAttribute("data-stale")).toBeNull();
+        expect(screen.queryByTestId("chat-task-details-ct-live")).toBeNull();
+
+        const toggle = screen.getByTestId("chat-task-details-toggle-ct-live");
+        expect(toggle.getAttribute("aria-expanded")).toBe("false");
+        fireEvent.click(toggle);
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+        const details = screen.getByTestId("chat-task-details-ct-live");
+        expect(toggle.getAttribute("aria-controls")).toBe(details.id);
+        expect(details.id).toBe("chat-task-details-panel-ct-live");
+        expect(details.textContent).toContain("当前步骤");
+        expect(details.textContent).toContain("工具 · 远程操作 (ssh)");
+        expect(details.textContent).toContain("下一步");
+        expect(details.textContent).toContain("继续完成双机部署");
+        expect(details.textContent).not.toContain("待解决");
+        expect(details.textContent).toContain("开始");
+        expect(details.textContent).toContain("最近更新");
+        expect(screen.getByTestId("chat-task-progress-path-ct-live").textContent).toContain("PROGRESS.md");
+    });
+
+    it("warns when a running task has not reported for over two minutes", () => {
+        const task: ChatTaskView = {
+            id: "ct-stale", sessionKey: "desktop-user", title: "长任务", status: "running",
+            progress: "工具 · 远程操作 (ssh)",
+            createdAtUnix: nowSec - 3600,
+            updatedAtUnix: nowSec - 305,
+        };
+        render(<ChatTaskCard task={task} theme={theme} lang="zh" />);
+        const liveness = screen.getByTestId("chat-task-liveness-ct-stale");
+        expect(liveness.getAttribute("data-stale")).toBe("true");
+        expect(liveness.textContent).toContain("已 5 分钟没有新动态");
+        expect(screen.getByTestId("chat-task-card-ct-stale").getAttribute("data-stale")).toBe("true");
+    });
+});

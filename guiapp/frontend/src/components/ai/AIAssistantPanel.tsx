@@ -117,7 +117,7 @@ import { codingLiveHeaderProgress, codingTimelineForDisplay, progressMessagesFor
 import { codingTimelineOwnedProgressTexts, compactCodingAgentProgressMessages, latestCodingToolTrailAt, retainAssistantProgressText } from "./compactCodingAgentProgressMessages";
 import { CodingAgentPreviewFocusContext } from "./CodingAgentProgressStatus";
 import { CodingAgentProcessTimeline } from "./CodingAgentProcessTimeline";
-import { codingRoundGoalTexts } from "./codingRoundGoal";
+import { codingRoundGoalTexts, codingRoundThoughtGoalBlocked } from "./codingRoundGoal";
 import { GoalStageCommand, withGoalStageCommand } from "./goalStageCommand";
 import { goalStageProcessLive } from "./goalStagePresentation";
 import { GoalChecklistOverlay } from "./GoalChecklistOverlay";
@@ -7366,7 +7366,10 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         const windowedTranscript = renderWindowStart > 0 ? transcriptMessages.slice(renderWindowStart) : transcriptMessages;
         // The goal row names the request the person typed for that round.
         // Built here, inside the memo, so it always follows the transcript.
+        // The same walk also marks the rounds a host opened on its own: they
+        // show no goal of their own, so a thought must not be promoted.
         const roundGoalTexts = codingRoundGoalTexts(transcriptMessages);
+        const roundThoughtGoalBlocked = codingRoundThoughtGoalBlocked(transcriptMessages);
         const coveredNodes = windowedTranscript.map((msg: ChatMessage, offset: number) => {
             const idx = renderWindowStart + offset;
             // The floating GoalChecklistOverlay owns the 目标清单 card while
@@ -7436,6 +7439,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             liveObject={liveReasoningObject}
                             live={goalStageProcessLive(messageOwnsLive, liveWorkStreaming, activeSessionHasWork, msg.goalStageSettled)}
                             goalText={roundGoalTexts.get(msg.id)}
+                            thoughtGoalAllowed={!roundThoughtGoalBlocked.has(msg.id)}
                         />
                         {reply}
                     </Fragment>

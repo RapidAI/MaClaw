@@ -1956,6 +1956,7 @@ var detailsTabForReload = mbotFind(document.getElementById("computer-tabs"), fun
 }, "details tab");
 mbotClick(detailsTabForReload);
 mbotClick(tasksTab);
+if (tasksTab.dataset.waiting !== "2") throw new Error("tasks tab waiting badge = " + JSON.stringify(tasksTab.dataset.waiting) + ", want 2");
 var cmtPick = mbotFind(taskPanel, function (el) { return el.tagName === "button" && el.textContent === "我已完成这一步，请继续"; }, "commitment option pick");
 mbotClick(cmtPick);
 var cmtAnswerCalls = mbotHarness.calls.filter(function (call) {
@@ -1965,8 +1966,13 @@ var cmtAnswerCalls = mbotHarness.calls.filter(function (call) {
 if (cmtAnswerCalls.length !== 1) throw new Error("commitment option did not post to /commitments/answers: " + JSON.stringify(cmtAnswerCalls));
 
 var openInput = mbotFind(taskPanel, function (el) { return el.tagName === "input" && el.dataset && el.dataset.taskDraftKey === "cmt-open"; }, "open commitment input");
-openInput.value = "/tmp/reports";
 var openReplyBtn = mbotFind(taskPanel, function (el) { return el.tagName === "button" && el.textContent === "回复"; }, "open commitment reply button");
+if (!openReplyBtn.disabled) throw new Error("empty open commitment reply button should be disabled");
+openInput.value = "/tmp/reports";
+if (openInput._listeners && openInput._listeners.input) {
+  for (var ii = 0; ii < openInput._listeners.input.length; ii++) openInput._listeners.input[ii]({ target: openInput });
+}
+if (openReplyBtn.disabled) throw new Error("filled open commitment reply button should be enabled");
 mbotClick(openReplyBtn);
 var openAnswerCalls = mbotHarness.calls.filter(function (call) {
   return call.method === "POST" && call.url === "/api/v1/bots/linux-1/commitments/cmt-open/answers" &&
