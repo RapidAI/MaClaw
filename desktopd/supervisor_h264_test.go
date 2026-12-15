@@ -950,3 +950,79 @@ print(sup.bot_file_age(bot, "human_input"))
 		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
 	}
 }
+
+// A closed H.264 viewer must not stamp human_input back: a straggler input
+// frame racing the close would otherwise leave the 20s yield window behind.
+func TestSupervisorH264ClosedViewerDoesNotStampHumanInput(t *testing.T) {
+	out := runSupervisorPython(t, `
+import socket
+os.environ["MACLAW_DESKTOP_KEY"] = "ab" * 8
+bot = "ab" * 8 + "cd" * 8
+sup.desktop_running = lambda key: True
+(sup.ROOT / bot).mkdir()
+(sup.ROOT / bot / "takeover.json").write_text("{}")
+a, b = socket.socketpair()
+v = sup.H264Viewer(a, 23, bot, False, want_input=True)
+sup.register_h264_viewer(v)
+class Fake:
+    def apply(self, viewer, events): return ""
+    def release(self, viewer): pass
+    def holder_now(self): return None
+v.screen = Fake()
+v.send_json = lambda m: None
+v.handle({"type": "input", "seq": 0, "events": []})
+print(sup.bot_file_age(bot, "human_input") is not None)
+v.close()
+print(sup.bot_file_age(bot, "human_input") is None)
+v.handle({"type": "input", "seq": 1, "events": []})
+print(sup.bot_file_age(bot, "human_input") is None)
+a.close(); b.close()
+`)
+	want := "True\nTrue\nTrue"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// The noVNC gate relay releases human occupancy from the relay thread after
+// the last input chunk was sniffed: closing the connection clears the marker
+// at once instead of leaving ctl_bot_state on lease=human for 20s.
+func TestSupervisorVncRelayReleasesOnClose(t *testing.T) {
+	out := runSupervisorPython(t, `
+import socket, threading, time
+os.environ["MACLAW_DESKTOP_KEY"] = "ab" * 8
+bot = "ab" * 8 + "cd" * 8
+sup.desktop_running = lambda key: True
+sup.owner_gate_authorized = lambda head, token: False
+sup.bot_gate_route = lambda port, cred: (12345, bot)
+sa, sb = socket.socketpair()
+ua, ub = socket.socketpair()
+sup.socket.create_connection = lambda addr, timeout=1: ua
+t = threading.Thread(target=sup.gate_connection, args=(sa, sup.VNC_GATE_PORT, 6081, "cc" * 16), daemon=True)
+t.start()
+sb.sendall(b"GET /vnc.html HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer " + bot.encode() + b"\r\n\r\n")
+ub.settimeout(3)
+head = ub.recv(4096)
+print(head.startswith(b"GET /vnc.html"))
+payload = b"RFB 003.008\n" + b"\x01\x01" + bytes([4]) + bytes(7)
+mask = b"\x01\x02\x03\x04"
+masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+sb.sendall(bytes([0x82, 0x80 | len(payload)]) + mask + masked)
+deadline = time.time() + 3
+while time.time() < deadline and sup.bot_file_age(bot, "human_input") is None:
+    time.sleep(0.02)
+print(sup.bot_file_age(bot, "human_input") is not None)
+time.sleep(0.2)
+print(sup.bot_file_age(bot, "human_input") is not None)
+ub.close()
+deadline = time.time() + 3
+while time.time() < deadline and sup.bot_file_age(bot, "human_input") is not None:
+    time.sleep(0.02)
+print(sup.bot_file_age(bot, "human_input") is None)
+sb.close(); sa.close(); ub.close()
+`)
+	want := "True\nTrue\nTrue\nTrue"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
