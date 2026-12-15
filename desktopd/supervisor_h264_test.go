@@ -859,3 +859,94 @@ print("display_state" in p, "桌面画面未运行" in p, "function onVideo(buf)
 		t.Fatalf("got %q", out)
 	}
 }
+
+// Switching back to 仅观看 (or closing the interactive player) must release
+// the display at once: the interactive viewer's close clears its viewer
+// takeover and the human_input auto-yield marker so ctl_bot_state stops
+// answering lease=human / takeover while the GUI already shows 仅观看.
+// Another interactive viewer keeps the occupancy until it leaves too, and a
+// watch-only viewer never clears a real recent input.
+func TestSupervisorH264ViewerCloseReleasesHumanOccupancy(t *testing.T) {
+	out := runSupervisorPython(t, `
+import socket
+os.environ["MACLAW_DESKTOP_KEY"] = "ab" * 8
+bot = "ab" * 8 + "cd" * 8
+sup.desktop_running = lambda key: True
+a, b = socket.socketpair()
+v = sup.H264Viewer(a, 23, bot, False, want_input=True)
+sup.register_h264_viewer(v)
+sup.touch_bot_file(bot, "human_input", force=True)
+s = sup.ctl_bot_state({"key": bot})
+print(s["lease"], s["takeover"], s["yield"])
+v.close()
+s = sup.ctl_bot_state({"key": bot})
+print(s["lease"], s["takeover"], s["yield"], sup.bot_file_age(bot, "human_input") is None)
+c, d = socket.socketpair()
+v1 = sup.H264Viewer(c, 23, bot, False, want_input=True)
+sup.register_h264_viewer(v1)
+e, f = socket.socketpair()
+v2 = sup.H264Viewer(e, 23, bot, False, want_input=True)
+sup.register_h264_viewer(v2)
+sup.touch_bot_file(bot, "human_input", force=True)
+v1.close()
+s = sup.ctl_bot_state({"key": bot})
+print(s["lease"], s["takeover"])
+v2.close()
+s = sup.ctl_bot_state({"key": bot})
+print(s["lease"], s["takeover"])
+g, h = socket.socketpair()
+w = sup.H264Viewer(g, 23, bot, False)
+sup.register_h264_viewer(w)
+sup.touch_bot_file(bot, "human_input", force=True)
+w.close()
+print(sup.bot_file_age(bot, "human_input") is not None)
+a.close(); b.close(); c.close(); d.close(); e.close(); f.close(); g.close(); h.close()
+`, botOwner)
+	want := "human True True\nbot False False True\nhuman True\nbot False\nTrue"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// An explicit hand back also forgets the person's last input; otherwise the
+// 20s human_input window keeps the bot yielded right after it was handed back.
+func TestSupervisorHandBackClearsHumanInput(t *testing.T) {
+	out := runSupervisorPython(t, `
+os.environ["MACLAW_DESKTOP_KEY"] = "ab" * 8
+bot = "ab" * 8 + "cd" * 8
+sup.desktop_running = lambda key: True
+sup.heal_browser_window = lambda *a, **k: None
+sup.persist_website_login = lambda key: None
+sup.capture_page_login = lambda key: None
+v = sup.H264Viewer(None, 21, bot, False, want_input=True)
+sup.register_h264_viewer(v)
+sup.touch_bot_file(bot, "human_input", force=True)
+print(sup.ctl_bot_state({"key": bot})["lease"])
+sup.ctl_takeover_end({"key": bot})
+s = sup.ctl_bot_state({"key": bot})
+print(v.takes_over, s["lease"], s["takeover"], sup.bot_file_age(bot, "human_input") is None)
+`, botOwner)
+	want := "human\nFalse bot False True"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
+
+// A noVNC connection that injected input releases human occupancy when it
+// closes, the same way the H.264 interactive viewer does.
+func TestSupervisorVncInputReleaseClearsHumanInput(t *testing.T) {
+	out := runSupervisorPython(t, `
+bot = "ab" * 8 + "cd" * 8
+w = sup.BotTraffic(bot, True)
+w.stage = 3
+w.rfb = b"\x04" + b"\x00" * 7
+w._messages()
+print(w.saw_input, sup.bot_file_age(bot, "human_input") is not None)
+sup.release_human_occupancy(bot)
+print(sup.bot_file_age(bot, "human_input"))
+`)
+	want := "True True\nNone"
+	if out != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out, want)
+	}
+}
