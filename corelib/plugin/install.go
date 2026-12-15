@@ -650,7 +650,8 @@ func checkZipEntries(files []*zip.File, rejectExe bool) error {
 	var declaredTotal uint64
 	for _, file := range files {
 		name := strings.TrimSpace(file.Name)
-		if _, err := validateZipEntryPath(name); err != nil {
+		clean, err := validateZipEntryPath(name)
+		if err != nil {
 			return err
 		}
 		if file.Mode()&os.ModeSymlink != 0 {
@@ -659,7 +660,9 @@ func checkZipEntries(files []*zip.File, rejectExe bool) error {
 		if file.FileInfo().IsDir() {
 			continue
 		}
-		if rejectExe && isRejectedZipExecutable(name, strings.TrimPrefix(filepath.ToSlash(name), "./")) {
+		// Judge the canonical path: ".//bin/plugin" and "bin/./plugin" unzip
+		// to the sidecar binary name and must not slip past the raw-name check.
+		if rejectExe && isRejectedZipExecutable(name, clean) {
 			return fmt.Errorf("plugin install: zip contains an executable")
 		}
 		if file.UncompressedSize64 > uint64(zipMaxEntrySize) {
@@ -688,13 +691,20 @@ func ValidateCatalogPackageZip(data []byte) error {
 		return err
 	}
 	var manifestFile *zip.File
+	hasGoMod := false
 	for _, file := range reader.File {
 		clean, err := validateZipEntryPath(file.Name)
 		if err != nil {
 			return err
 		}
-		if clean == "plugin.yaml" && !file.FileInfo().IsDir() {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		if clean == "plugin.yaml" {
 			manifestFile = file
+		}
+		if clean == "go.mod" {
+			hasGoMod = true
 		}
 	}
 	if manifestFile == nil {
@@ -722,6 +732,9 @@ func ValidateCatalogPackageZip(data []byte) error {
 	}
 	if man.Type != PluginTypeGoModule {
 		return fmt.Errorf("plugin package: plugin.yaml is not a go_module")
+	}
+	if !hasGoMod {
+		return fmt.Errorf("plugin package: missing go.mod")
 	}
 	return nil
 }

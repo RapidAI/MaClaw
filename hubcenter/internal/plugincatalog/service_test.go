@@ -28,6 +28,13 @@ func testPluginZip(t *testing.T, tag string) []byte {
 	if _, err := w.Write([]byte("name: " + tag + "\ntype: go_module\nmanifest_version: 1\n")); err != nil {
 		t.Fatal(err)
 	}
+	mod, err := zw.Create("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mod.Write([]byte("module example.com/plugin\n\ngo 1.22\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -254,4 +261,59 @@ func newCatalogTest(t *testing.T) (*Service, *skillmarket.CreditsService, *skill
 	}
 	credits := skillmarket.NewCreditsService(store)
 	return NewService(db, credits), credits, user
+}
+
+func TestSaveCatalogValidatesSourceURLAndHonorsVisible(t *testing.T) {
+	svc, _, _ := newCatalogTest(t)
+	ctx := context.Background()
+	for _, bad := range []string{"file:///tmp/plugin", "http://github.com/example/plugin.git", "git@github.com:example/plugin.git", "https://"} {
+		if _, err := svc.SaveCatalog(ctx, Package{Name: "bad-url", Pricing: "free", Zip: testPluginZip(t, "bad-url"), SourceURL: bad}, nil); err == nil || !strings.Contains(err.Error(), "source_url") {
+			t.Fatalf("source_url %q accepted: %v", bad, err)
+		}
+	}
+	hidden := false
+	item, err := svc.SaveCatalog(ctx, Package{
+		Name: "hidden-one", Pricing: "free", Zip: testPluginZip(t, "hidden-one"),
+		SourceURL: "https://github.com/example/plugin.git", Visible: &hidden,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	anon, err := svc.List(ctx, "")
+	if err != nil || len(anon) != 0 {
+		t.Fatalf("hidden row listed publicly: %+v %v", anon, err)
+	}
+	all, err := svc.AdminList(ctx)
+	if err != nil || len(all) != 1 {
+		t.Fatalf("admin list %+v %v", all, err)
+	}
+	if all[0].ID != item.ID || all[0].Visible || all[0].SourceURL != "https://github.com/example/plugin.git" {
+		t.Fatalf("admin row %+v", all[0])
+	}
+	blob, _ := json.Marshal(all[0])
+	if strings.Contains(string(blob), "package_zip") {
+		t.Fatalf("admin list leaked zip: %s", blob)
+	}
+	if err := svc.SetVisibility(ctx, item.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	anon, err = svc.List(ctx, "")
+	if err != nil || len(anon) != 1 || anon[0].ID != item.ID {
+		t.Fatalf("republished row missing: %+v %v", anon, err)
+	}
+	// A later save without visible keeps the admin's current visibility.
+	hidden = false
+	if err := svc.SetVisibility(ctx, item.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SaveCatalog(ctx, Package{Name: "hidden-one", Pricing: "free", Zip: testPluginZip(t, "hidden-two")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	all, err = svc.AdminList(ctx)
+	if err != nil || len(all) != 1 || all[0].Visible {
+		t.Fatalf("save without visible republished a hidden row: %+v %v", all, err)
+	}
+	if err := svc.SetVisibility(ctx, "missing-plugin", false); !errors.Is(err, ErrCatalogNotFound) {
+		t.Fatalf("missing visibility err=%v", err)
+	}
 }

@@ -151,6 +151,44 @@ func (h *PluginCatalogHandlers) adminSave(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, item)
 }
 
+func (h *PluginCatalogHandlers) adminList(w http.ResponseWriter, r *http.Request) {
+	items, err := h.svc.AdminList(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "PLUGIN_CATALOG", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *PluginCatalogHandlers) adminSetVisibility(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ID      string `json:"id"`
+		Visible *bool  `json:"visible"`
+	}
+	if err := decodeLimitedJSON(w, r, &in, defaultJSONBodyLimit); err != nil {
+		writeJSONDecodeError(w, err, "INVALID_JSON", "Invalid request body")
+		return
+	}
+	if strings.TrimSpace(in.ID) == "" {
+		writeError(w, http.StatusBadRequest, "PLUGIN_VISIBILITY", "id is required")
+		return
+	}
+	if in.Visible == nil {
+		writeError(w, http.StatusBadRequest, "PLUGIN_VISIBILITY", "visible is required")
+		return
+	}
+	err := h.svc.SetVisibility(r.Context(), in.ID, *in.Visible)
+	if errors.Is(err, plugincatalog.ErrCatalogNotFound) {
+		writeError(w, http.StatusNotFound, "PLUGIN_VISIBILITY", "not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "PLUGIN_VISIBILITY", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (h *PluginCatalogHandlers) session(r *http.Request) (*skillmarket.Session, error) {
 	token := extractSessionToken(r)
 	if token == "" || h.auth == nil {
@@ -175,6 +213,7 @@ type pluginPackageBody struct {
 	PackageZipBase64    string   `json:"package_zip_base64"`
 	DeclaredPermissions []string `json:"declared_permissions"`
 	ApprovedPermissions []string `json:"approved_permissions"`
+	Visible             *bool    `json:"visible"`
 }
 
 func readPluginPackage(w http.ResponseWriter, r *http.Request) (plugincatalog.Package, []string, error) {
@@ -191,5 +230,6 @@ func readPluginPackage(w http.ResponseWriter, r *http.Request) (plugincatalog.Pa
 		Version: in.Version, SDKAPI: in.SDKAPI, Platforms: in.Platforms,
 		Pricing: in.Pricing, Price: in.Price, SourceURL: in.SourceURL, TrustLevel: in.TrustLevel,
 		SHA256: in.PackageSHA256, Signature: in.PackageSignature, Zip: zip, Permissions: in.DeclaredPermissions,
+		Visible: in.Visible,
 	}, in.ApprovedPermissions, nil
 }

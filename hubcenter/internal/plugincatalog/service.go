@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -57,6 +58,19 @@ type Submission struct {
 	ReviewNote          string   `json:"review_note"`
 }
 
+// AdminCatalogItem is one admin-visible catalog row. It never carries zip bytes.
+type AdminCatalogItem struct {
+	CatalogItem
+	Visible          bool   `json:"visible"`
+	SourceURL        string `json:"source_url,omitempty"`
+	TrustLevel       string `json:"trust_level,omitempty"`
+	PackageSHA256    string `json:"package_sha256,omitempty"`
+	PackageSignature string `json:"package_signature,omitempty"`
+}
+
+// ErrCatalogNotFound reports a missing admin catalog row.
+var ErrCatalogNotFound = errors.New("plugin catalog: not found")
+
 // Package is a source zip plus the identity the queue shows.
 type Package struct {
 	Name            string
@@ -74,6 +88,9 @@ type Package struct {
 	Zip             []byte
 	Permissions     []string
 	SubmitterUserID string
+	// Visible is the admin listing switch. Nil keeps the existing row's
+	// visibility (and defaults to visible on insert).
+	Visible *bool
 }
 
 // PurchaseResult is the row written before any later download.
@@ -128,6 +145,10 @@ func (s *Service) SaveCatalog(ctx context.Context, pkg Package, approved []strin
 	if strings.TrimSpace(pkg.Name) == "" || len(pkg.Zip) == 0 {
 		return CatalogItem{}, errors.New("plugin catalog: name and zip are required")
 	}
+	pkg.SourceURL = strings.TrimSpace(pkg.SourceURL)
+	if err := validatePluginSourceURL(pkg.SourceURL); err != nil {
+		return CatalogItem{}, err
+	}
 	if err := plugin.ValidateCatalogPackageZip(pkg.Zip); err != nil {
 		return CatalogItem{}, err
 	}
@@ -142,16 +163,30 @@ func (s *Service) SaveCatalog(ctx context.Context, pkg Package, approved []strin
 	if err != nil {
 		return CatalogItem{}, err
 	}
+	visible := 1
+	if existing != "" {
+		var currentVisible int
+		if err := s.db.QueryRowContext(ctx, `SELECT visible FROM hc_plugin_catalog WHERE id=?`, id).Scan(&currentVisible); err == nil {
+			visible = currentVisible
+		}
+	}
+	if pkg.Visible != nil {
+		if *pkg.Visible {
+			visible = 1
+		} else {
+			visible = 0
+		}
+	}
 	if existing == "" {
 		_, err = s.db.ExecContext(ctx, `INSERT INTO hc_plugin_catalog (
 			id, name, display_name, description, source_url, version, sdk_api, platforms, visible, trust_level,
 			pricing, price, package_sha256, package_signature, package_zip, approved_permissions, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			id, pkg.Name, first(pkg.DisplayName, pkg.Name), pkg.Description, pkg.SourceURL, pkg.Version, first(pkg.SDKAPI, "v1"), pkg.Platforms, first(pkg.TrustLevel, "community"),
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			id, pkg.Name, first(pkg.DisplayName, pkg.Name), pkg.Description, pkg.SourceURL, pkg.Version, first(pkg.SDKAPI, "v1"), pkg.Platforms, visible, first(pkg.TrustLevel, "community"),
 			normalizePricing(pkg.Pricing), pkg.Price, pkg.SHA256, pkg.Signature, pkg.Zip, string(blob), now, now)
 	} else {
-		_, err = s.db.ExecContext(ctx, `UPDATE hc_plugin_catalog SET display_name=?, description=?, source_url=?, version=?, sdk_api=?, platforms=?, trust_level=?, pricing=?, price=?, package_sha256=?, package_signature=?, package_zip=?, approved_permissions=?, updated_at=? WHERE id=?`,
-			first(pkg.DisplayName, pkg.Name), pkg.Description, pkg.SourceURL, pkg.Version, first(pkg.SDKAPI, "v1"), pkg.Platforms, first(pkg.TrustLevel, "community"),
+		_, err = s.db.ExecContext(ctx, `UPDATE hc_plugin_catalog SET display_name=?, description=?, source_url=?, version=?, sdk_api=?, platforms=?, visible=?, trust_level=?, pricing=?, price=?, package_sha256=?, package_signature=?, package_zip=?, approved_permissions=?, updated_at=? WHERE id=?`,
+			first(pkg.DisplayName, pkg.Name), pkg.Description, pkg.SourceURL, pkg.Version, first(pkg.SDKAPI, "v1"), pkg.Platforms, visible, first(pkg.TrustLevel, "community"),
 			normalizePricing(pkg.Pricing), pkg.Price, pkg.SHA256, pkg.Signature, pkg.Zip, string(blob), now, id)
 	}
 	if err != nil {
@@ -326,6 +361,78 @@ func (s *Service) Get(ctx context.Context, id, buyerID string) (CatalogItem, err
 		item.Owned, _ = s.owned(ctx, item.ID, buyerID)
 	}
 	return item, nil
+}
+
+// AdminList returns every catalog row, including hidden ones, without zip bytes.
+func (s *Service) AdminList(ctx context.Context) ([]AdminCatalogItem, error) {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, display_name, description, version, sdk_api, platforms, pricing, price, approved_permissions,
+		visible, source_url, trust_level, package_sha256, package_signature
+		FROM hc_plugin_catalog ORDER BY updated_at DESC, name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []AdminCatalogItem{}
+	for rows.Next() {
+		var item AdminCatalogItem
+		var raw string
+		var visible int
+		if err := rows.Scan(&item.ID, &item.Name, &item.DisplayName, &item.Description, &item.Version, &item.SDKAPI, &item.Platforms, &item.Pricing, &item.Price, &raw,
+			&visible, &item.SourceURL, &item.TrustLevel, &item.PackageSHA256, &item.PackageSignature); err != nil {
+			return nil, err
+		}
+		item.ApprovedPermissions = decodePerms(raw)
+		item.Visible = visible == 1
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SetVisibility hides or republishes one catalog row. Hidden rows are absent
+// from the public list, purchase, and download.
+func (s *Service) SetVisibility(ctx context.Context, id string, visible bool) error {
+	if err := s.EnsureSchema(ctx); err != nil {
+		return err
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrCatalogNotFound
+	}
+	flag := 0
+	if visible {
+		flag = 1
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE hc_plugin_catalog SET visible=?, updated_at=? WHERE id=?`,
+		flag, time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrCatalogNotFound
+	}
+	return nil
+}
+
+func validatePluginSourceURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || strings.TrimSpace(parsed.Host) == "" {
+		return errors.New("plugin catalog: source_url must be an https git URL")
+	}
+	return nil
 }
 
 // Purchase debits first, using a purchase id created before the debit.

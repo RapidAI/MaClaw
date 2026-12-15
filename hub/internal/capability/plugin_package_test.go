@@ -39,6 +39,13 @@ func TestPluginPackageSaveKeepsApprovedDistinctFromPermissions(t *testing.T) {
 	if _, err := zwFile.Write([]byte("name: hello\ntype: go_module\nmanifest_version: 1\n")); err != nil {
 		t.Fatal(err)
 	}
+	zwMod, err := zw.Create("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zwMod.Write([]byte("module example.com/plugin\n\ngo 1.22\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}

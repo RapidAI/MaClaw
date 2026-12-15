@@ -27,6 +27,13 @@ func testPluginCatalogZip(t *testing.T, tag string) []byte {
 	if _, err := w.Write([]byte("name: " + tag + "\ntype: go_module\nmanifest_version: 1\n")); err != nil {
 		t.Fatal(err)
 	}
+	mod, err := zw.Create("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mod.Write([]byte("module example.com/plugin\n\ngo 1.22\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}

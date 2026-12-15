@@ -106,7 +106,9 @@ type Session struct {
 	onUI      func(port int)
 	onNote    func(reason string)
 
-	writeMu sync.Mutex
+	// writeSem serializes stdin writes without making a blocked writer hide
+	// the caller's context deadline.
+	writeSem chan struct{}
 }
 
 // NewSession starts reading r until EOF or a fatal protocol error.
@@ -127,6 +129,7 @@ func NewSession(r io.Reader, w io.Writer, onKill func(string), onUI func(int), o
 		onKill:    onKill,
 		onUI:      onUI,
 		onNote:    note,
+		writeSem:  make(chan struct{}, 1),
 	}
 	go s.readLoop(r)
 	return s
@@ -267,9 +270,49 @@ func (s *Session) Request(ctx context.Context, msg ProtocolMessage) (ProtocolMes
 		s.mu.Unlock()
 		return ProtocolMessage{}, err
 	}
-	s.writeMu.Lock()
-	_, werr := s.w.Write(append(blob, '\n'))
-	s.writeMu.Unlock()
+	payload := append(blob, '\n')
+	// Acquire the writer slot within the caller's budget. A sidecar that
+	// stops draining stdin must not block before the timeout select below.
+	select {
+	case s.writeSem <- struct{}{}:
+	case <-ctx.Done():
+		s.mu.Lock()
+		delete(s.pending, msg.ID)
+		s.mu.Unlock()
+		return ProtocolMessage{}, ctx.Err()
+	case <-s.closed:
+		s.mu.Lock()
+		delete(s.pending, msg.ID)
+		s.mu.Unlock()
+		return ProtocolMessage{}, fmt.Errorf("session closed")
+	}
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := s.w.Write(payload)
+		<-s.writeSem
+		writeDone <- err
+	}()
+	var werr error
+	select {
+	case werr = <-writeDone:
+	case <-ctx.Done():
+		select {
+		case werr = <-writeDone:
+		default:
+			// The child is not draining its stdin pipe. Closing the session
+			// (and thereby stopping the process) releases the blocked writer.
+			s.mu.Lock()
+			delete(s.pending, msg.ID)
+			s.mu.Unlock()
+			s.kill("stdin write timed out")
+			return ProtocolMessage{}, ctx.Err()
+		}
+	case <-s.closed:
+		s.mu.Lock()
+		delete(s.pending, msg.ID)
+		s.mu.Unlock()
+		return ProtocolMessage{}, fmt.Errorf("session closed")
+	}
 	if werr != nil {
 		s.mu.Lock()
 		delete(s.pending, msg.ID)

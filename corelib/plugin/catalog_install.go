@@ -47,6 +47,9 @@ func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw st
 	if man.Type != PluginTypeGoModule || strings.TrimSpace(man.Name) == "" {
 		return PreparedInstall{}, fmt.Errorf("plugin install: catalog zip is not a go_module")
 	}
+	if st, statErr := os.Stat(filepath.Join(stage, "go.mod")); statErr != nil || st.IsDir() {
+		return PreparedInstall{}, fmt.Errorf("plugin install: catalog zip is missing go.mod")
+	}
 	if err := safePluginDirName(man.Name); err != nil {
 		return PreparedInstall{}, err
 	}

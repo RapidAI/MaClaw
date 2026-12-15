@@ -90,6 +90,13 @@ func pluginPackageZipBytes(t *testing.T) []byte {
 	if _, err := f.Write([]byte("name: hello\ntype: go_module\nmanifest_version: 1\n")); err != nil {
 		t.Fatal(err)
 	}
+	mod, err := zw.Create("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mod.Write([]byte("module example.com/plugin\n\ngo 1.22\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}

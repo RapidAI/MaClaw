@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -328,6 +329,7 @@ func TestCatalogInstallStripsHostRecordsAndKeepsDataOnUpgrade(t *testing.T) {
 	yaml := catalogYAML("hello", []string{"tool.deny"})
 	firstZip := catalogZipWithFiles(t, [][2]string{
 		{"plugin.yaml", yaml},
+		{"go.mod", "module example.com/hello\n\ngo 1.22\n"},
 		{"main.go", "package main\nfunc main() { println(1) }\n"},
 		{"build-record.json", `{"success":true,"source_sha256":"fake","binary_sha256":"fake"}`},
 		{"state.json", `{"enabled":true,"status":"running"}`},
@@ -350,6 +352,7 @@ func TestCatalogInstallStripsHostRecordsAndKeepsDataOnUpgrade(t *testing.T) {
 	mustWrite(t, filepath.Join(first.Root, "custom.txt"), "old-only")
 	secondZip := catalogZipWithFiles(t, [][2]string{
 		{"plugin.yaml", yaml},
+		{"go.mod", "module example.com/hello\n\ngo 1.22\n"},
 		{"main.go", "package main\nfunc main() { println(2) }\n"},
 	})
 	second, err := PrepareCatalogInstall(parent, "user", secondZip, `["tool.deny"]`)
@@ -387,6 +390,7 @@ func TestCatalogInstallStripsHostRecordsAndKeepsDataOnUpgrade(t *testing.T) {
 func TestValidateCatalogPackageZipRejectsUnsafeEntries(t *testing.T) {
 	valid := catalogZipWithFiles(t, [][2]string{
 		{"plugin.yaml", "name: hello\ntype: go_module\nmanifest_version: 1\n"},
+		{"go.mod", "module example.com/hello\n\ngo 1.22\n"},
 		{"main.go", "package main\nfunc main() {}\n"},
 	})
 	if err := ValidateCatalogPackageZip(valid); err != nil {
@@ -402,6 +406,15 @@ func TestValidateCatalogPackageZipRejectsUnsafeEntries(t *testing.T) {
 	})
 	if err := ValidateCatalogPackageZip(withExe); err == nil || !strings.Contains(err.Error(), "executable") {
 		t.Fatalf("zip with exe accepted: %v", err)
+	}
+	for _, hidden := range []string{".//bin/plugin", "bin/./plugin", "./bin/plugin"} {
+		withHidden := catalogZipWithFiles(t, [][2]string{
+			{"plugin.yaml", "name: hello\ntype: go_module\nmanifest_version: 1\n"},
+			{hidden, "ELF"},
+		})
+		if err := ValidateCatalogPackageZip(withHidden); err == nil || !strings.Contains(err.Error(), "executable") {
+			t.Fatalf("zip with canonical %q accepted: %v", hidden, err)
+		}
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -534,6 +547,13 @@ func TestValidateCatalogPackageZipRequiresGoModuleManifest(t *testing.T) {
 	if err := ValidateCatalogPackageZip(badYAML); err == nil || !strings.Contains(err.Error(), "invalid plugin.yaml") {
 		t.Fatalf("invalid manifest accepted: %v", err)
 	}
+	noGoMod := catalogZipWithFiles(t, [][2]string{
+		{"plugin.yaml", "name: hello\ntype: go_module\nmanifest_version: 1\n"},
+		{"main.go", "package main\nfunc main() {}\n"},
+	})
+	if err := ValidateCatalogPackageZip(noGoMod); err == nil || !strings.Contains(err.Error(), "go.mod") {
+		t.Fatalf("zip without go.mod accepted: %v", err)
+	}
 }
 
 func TestScrubbedPluginEnvDropsHostSecrets(t *testing.T) {
@@ -545,5 +565,56 @@ func TestScrubbedPluginEnvDropsHostSecrets(t *testing.T) {
 	}
 	if !strings.Contains(joined, "SCRIPT_TOKEN=configured") {
 		t.Fatal("configured plugin env was dropped")
+	}
+}
+
+type blockingSessionWriter struct {
+	started chan struct{}
+	release chan struct{}
+}
+
+func (w *blockingSessionWriter) Write(p []byte) (int, error) {
+	select {
+	case <-w.started:
+	default:
+		close(w.started)
+	}
+	<-w.release
+	return len(p), nil
+}
+
+func TestRequestWriteTimeoutKillsSession(t *testing.T) {
+	hostRead, pluginWrite := io.Pipe()
+	t.Cleanup(func() {
+		_ = hostRead.Close()
+		_ = pluginWrite.Close()
+	})
+	writer := &blockingSessionWriter{started: make(chan struct{}), release: make(chan struct{})}
+	killed := make(chan string, 1)
+	sess := NewSession(hostRead, writer, func(reason string) { killed <- reason }, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err := sess.Request(ctx, ProtocolMessage{ID: "slow-write", Method: "health"})
+	close(writer.release)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("write timeout err=%v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("Request did not honor the context deadline: %s", elapsed)
+	}
+	if !sess.Closed() {
+		t.Fatal("session stayed open after a blocked stdin write timed out")
+	}
+	select {
+	case reason := <-killed:
+		if !strings.Contains(reason, "write") {
+			t.Fatalf("kill reason %q", reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("write timeout did not notify onKill")
+	}
+	if _, err := sess.Request(context.Background(), ProtocolMessage{ID: "after", Method: "health"}); err == nil {
+		t.Fatal("closed session accepted another request")
 	}
 }

@@ -156,6 +156,7 @@ func catalogSourceZip(t *testing.T, yaml string, withExe bool) []byte {
 		}
 	}
 	write("plugin.yaml", yaml)
+	write("go.mod", "module example.com/hello\n\ngo 1.22\n")
 	write("main.go", "package main\nfunc main() {}\n")
 	if withExe {
 		write("plugin.exe", "not-a-real-binary")

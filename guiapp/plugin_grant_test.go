@@ -757,7 +757,7 @@ func pluginGrantYAML(name string, permissions ...string) string {
 func pluginSourceZip(yaml string) []byte {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	for name, body := range map[string]string{"plugin.yaml": yaml, "main.go": "package main\nfunc main() {}\n"} {
+	for name, body := range map[string]string{"plugin.yaml": yaml, "go.mod": "module example.com/hello\n\ngo 1.22\n", "main.go": "package main\nfunc main() {}\n"} {
 		w, _ := zw.Create(name)
 		_, _ = w.Write([]byte(body))
 	}
