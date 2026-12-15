@@ -462,6 +462,7 @@ export async function loadRestoredProjectConversationHistory(projectPath: string
                 content,
                 reasoning: reasoning || undefined,
                 resultStatus: restoredProjectHistoryResultStatus(entry),
+                cancelSource: firstRestoredHistoryString(entry?.cancel_source, entry?.cancelSource) || undefined,
                 attachments: entry.attachments,
                 codingTimeline: entry.codingTimeline ?? entry.coding_timeline,
                 toolCalls: entry.toolCalls ?? entry.tool_calls,

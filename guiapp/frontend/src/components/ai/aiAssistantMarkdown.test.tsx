@@ -3500,6 +3500,22 @@ describe("renderMessage assistant display guard", () => {
         expect(screen.queryByTestId("assistant-tool-call")).toBeNull();
     });
 
+    it("shows why an incomplete turn was stopped when cancel source is present", () => {
+        render(<div>{renderMessage({
+            id: "assistant-cancelled-with-reason",
+            role: "assistant",
+            content: "Task cancelled: 加载的以重也会切分吗?",
+            resultStatus: "incomplete",
+            cancelSource: "mcp_host.request_context_done",
+            timestamp: Date.now(),
+        }, vi.fn(), lightTheme, false, "Saved file", "zh", false)}</div>);
+
+        const status = screen.getByTestId("assistant-task-summary-status");
+        expect(status.textContent).toContain("未完成");
+        expect(status.textContent).toContain("MCP 宿主请求已结束");
+        expect(status.getAttribute("data-cancel-source")).toBe("mcp_host.request_context_done");
+    });
+
     it("shows 未完成 for a restored turn whose tool list was not stored", () => {
         render(<div>{renderMessage({
             id: "assistant-restored-incomplete",

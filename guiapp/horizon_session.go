@@ -258,7 +258,11 @@ func (h *IMMessageHandler) cancelHorizonSessionWithReason(userID, reason string)
 		sess.cancel()
 	}
 	if sess.loopCtx != nil {
-		sess.loopCtx.Cancel()
+		source := strings.TrimSpace(reason)
+		if source == "" {
+			source = "cancelled"
+		}
+		sess.loopCtx.CancelWithSource("horizon." + source)
 	}
 	if sess.state != nil {
 		sess.state.Status = longhorizon.StatusCancelled

@@ -27,7 +27,7 @@ func (h *IMMessageHandler) runAgentLoop(ctx *LoopContext, userID, systemPrompt s
 		}
 	}
 	if ctx != nil && ctx.IsCancelled() {
-		return h.cancelledExitResponse(userID, history, userText)
+		return h.cancelledExitResponseForLoop(ctx, userID, history, userText)
 	}
 	// Publish the runtime before choosing the shared/legacy implementation so a
 	// busy-turn steer has one exact consumer regardless of which loop path wins.
@@ -272,7 +272,7 @@ func (h *IMMessageHandler) runAgentLoop(ctx *LoopContext, userID, systemPrompt s
 	}
 
 	if ctx.IsCancelled() {
-		return h.cancelledExitResponse(userID, history, userText)
+		return h.cancelledExitResponseForLoop(ctx, userID, history, userText)
 	}
 
 	return h.finishAgentLoopAndRecordTelemetry(agentLoopCompletionOptions{

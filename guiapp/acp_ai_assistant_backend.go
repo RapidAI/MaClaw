@@ -245,6 +245,10 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 		leasePrefix = "gui:mcp:"
 		workflowID = "mcp"
 	}
+	cancelSource := "acp.request_context_done"
+	if hostMCP {
+		cancelSource = "mcp_host.request_context_done"
+	}
 	userID := desktopAIAssistantUserIDForProjectPath(projectPath)
 	if !hostMCP {
 		if sessionOwnerID := strings.TrimSpace(req.SessionOwnerID); sessionOwnerID != "" {
@@ -300,7 +304,7 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 		UserID:       userID,
 		Platform:     desktopPlatform,
 		Text:         agentText,
-		CancelCtx:    ctx,
+		CancelCtx:    withLoopCancelSource(ctx, cancelSource),
 		Lang:         msgLang,
 		ResumeSlotID: strings.TrimSpace(req.ResumeSlotID),
 		StartNewTask: req.StartNewTask,
@@ -356,10 +360,6 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 	if handler == nil {
 		return nil, fmt.Errorf("AI assistant handler not ready")
 	}
-	cancelSource := "acp.request_context_done"
-	if hostMCP {
-		cancelSource = "mcp_host.request_context_done"
-	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -382,9 +382,7 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 		// cancelling by session key alone used to stop whatever turn was live
 		// in the same project session — for the MCP host that is the person's
 		// desktop chat.
-		if _, canceled := handler.cancelSessionForRequestID(userID, requestID, cancelSource); canceled {
-			a.revokeDesktopCodingTaskRelation(userID)
-		} else {
+		if _, canceled := handler.cancelSessionForRequestID(userID, requestID, cancelSource); !canceled {
 			log.Printf("%s request context ended; no live turn for request_id=%s user=%q", logTag, requestID, userID)
 		}
 		a.stopAIAssistantOwnerRuntime(userID)

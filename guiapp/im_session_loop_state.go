@@ -255,7 +255,7 @@ func (h *IMMessageHandler) cancelAndClearInFlightTurn(userID string) {
 		return
 	}
 	if turn, _ := current.(*inFlightTurn); turn != nil && turn.ctx != nil {
-		turn.ctx.Cancel()
+		turn.ctx.CancelWithSource("session_reset")
 	}
 	// CompareAndDelete so a replacement turn stored after this load is kept.
 	h.inFlightTurns.CompareAndDelete(userID, current)

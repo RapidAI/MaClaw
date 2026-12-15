@@ -90,6 +90,8 @@ interface AIAssistantSendResult {
     SessionKey?: string;
     response_source?: string;
     ResponseSource?: string;
+    cancel_source?: string;
+    CancelSource?: string;
     trace_status?: string;
     TraceStatus?: string;
     trace_summary?: string;
@@ -617,6 +619,8 @@ export interface ChatMessage {
     resultText?: string;
     /** Set when a tool-using turn ends. Failed, timed out, or cancelled turns are incomplete. */
     resultStatus?: 'completed' | 'incomplete';
+    /** Loop cancellation source (cancel_source) when the turn was stopped. */
+    cancelSource?: string;
     /**
      * Individual streamed reasoning deltas, retained only until we know whether
      * this turn is a coding-agent turn.  A tool event can be delivered after a
@@ -3177,6 +3181,7 @@ function normalizeSendResponse(
         request_id: typeof raw.request_id === 'string' ? raw.request_id : (typeof raw.RequestID === 'string' ? raw.RequestID : ''),
         session_key: typeof raw.session_key === 'string' ? raw.session_key : (typeof raw.SessionKey === 'string' ? raw.SessionKey : ''),
         response_source: typeof raw.response_source === 'string' ? raw.response_source : (typeof raw.ResponseSource === 'string' ? raw.ResponseSource : ''),
+        cancel_source: typeof raw.cancel_source === 'string' ? raw.cancel_source : (typeof raw.CancelSource === 'string' ? raw.CancelSource : ''),
         trace_status: typeof raw.trace_status === 'string' ? raw.trace_status : (typeof raw.TraceStatus === 'string' ? raw.TraceStatus : ''),
         trace_summary: typeof raw.trace_summary === 'string' ? raw.trace_summary : (typeof raw.TraceSummary === 'string' ? raw.TraceSummary : ''),
         trace_event_count: typeof raw.trace_event_count === 'number' ? raw.trace_event_count : (typeof raw.TraceEventCount === 'number' ? raw.TraceEventCount : undefined),
@@ -3944,6 +3949,7 @@ function finalizeRoundMessage(messages: ChatMessage[], assistantMessageId: strin
         const nextContent = omitHiddenTraceInvite(resolveFinalRoundContent(message, response), preferences.showTraceEntry);
         const resultText = omitHiddenTraceInvite(terminalAssistantResult(message, response) || '', preferences.showTraceEntry) || undefined;
         const resultStatus = terminalAssistantResultStatus(message, response);
+        const cancelSource = String(response?.cancel_source ?? response?.CancelSource ?? '').trim() || message.cancelSource;
         // The transcript still shows each call. Don't also file that same
         // text under 思考过程 when the official answer arrives.
         const streamedForPark = contentHasAssistantToolCall(message.content) && contentHasAssistantToolCall(nextContent)
@@ -3978,6 +3984,7 @@ function finalizeRoundMessage(messages: ChatMessage[], assistantMessageId: strin
             ...(goalStageSettled ? { goalStageSettled: true } : {}),
             resultText,
             resultStatus,
+            cancelSource,
             reasoning: nextReasoning,
             codingTimeline: appendFinalReasoningToCodingTimeline(message, response),
             pendingCodingThoughts: undefined,

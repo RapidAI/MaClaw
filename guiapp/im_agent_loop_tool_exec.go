@@ -379,7 +379,7 @@ func (h *IMMessageHandler) executeAgentLoopToolCalls(opts agentLoopToolCallsOpti
 			if opts.Recorder != nil {
 				opts.Recorder.CloseUnpairedToolCalls("cancelled")
 			}
-			result.Response = h.cancelledExitResponse(opts.UserID, result.History, opts.UserText)
+			result.Response = h.cancelledExitResponseForLoop(opts.Context, opts.UserID, result.History, opts.UserText)
 			result.Cancelled = true
 			return result
 		}

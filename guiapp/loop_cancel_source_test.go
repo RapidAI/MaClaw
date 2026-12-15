@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/agent"
 )
 
 func TestLoopContextCancelWithSourceRecordsFirstReason(t *testing.T) {
@@ -45,6 +47,20 @@ func TestLoopContextCancelDefaultAndParentContextSources(t *testing.T) {
 	}
 	if got := child.CancelSource(); got != "parent-context" {
 		t.Fatalf("CancelSource() = %q, want parent-context", got)
+	}
+
+	labeledParent, cancelLabeled := context.WithCancel(context.Background())
+	defer cancelLabeled()
+	labeledChild := NewLoopContext("chat", 1, nil)
+	labeledChild.BindParentContext(withLoopCancelSource(labeledParent, "mcp_host.request_context_done"))
+	cancelLabeled()
+	select {
+	case <-labeledChild.CancelC:
+	case <-time.After(2 * time.Second):
+		t.Fatal("labeled parent context cancellation did not cancel the loop")
+	}
+	if got := labeledChild.CancelSource(); got != "mcp_host.request_context_done" {
+		t.Fatalf("CancelSource() = %q, want mcp_host.request_context_done", got)
 	}
 }
 
@@ -98,5 +114,49 @@ func TestCancelSessionForRequestIDOnlyCancelsOwnTurn(t *testing.T) {
 	}
 	if got := loop.CancelSource(); got != "mcp_host.request_context_done" {
 		t.Fatalf("CancelSource() = %q, want mcp_host.request_context_done", got)
+	}
+}
+
+func TestCancelledExitResponseRecordsCancelSource(t *testing.T) {
+	loop := NewLoopContext("chat", 1, nil)
+	loop.CancelWithSource("mcp_host.request_context_done")
+	h := &IMMessageHandler{memory: agent.NewConversationMemory()}
+	history := []agent.ConversationEntry{
+		{Role: "user", Content: "画一个图"},
+		{Role: "assistant", Content: "开始处理"},
+	}
+	agent.StampTurnTerminalClass(history, 1, "cancelled")
+	agent.StampTurnCancelSource(history, 1, loop.CancelSource())
+
+	resp := h.cancelledExitResponseForLoop(loop, "u1", history, "画一个图")
+	if resp == nil {
+		t.Fatal("cancelledExitResponseForLoop returned nil")
+	}
+	if resp.CancelSource != "mcp_host.request_context_done" {
+		t.Fatalf("CancelSource = %q, want mcp_host.request_context_done", resp.CancelSource)
+	}
+	loaded := h.memory.Load("u1")
+	if len(loaded) != 2 {
+		t.Fatalf("saved history entries = %d, want 2", len(loaded))
+	}
+	if loaded[1].TerminalClass != "cancelled" || loaded[1].CancelSource != "mcp_host.request_context_done" {
+		t.Fatalf("saved outcome = class %q source %q", loaded[1].TerminalClass, loaded[1].CancelSource)
+	}
+}
+
+func TestProjectConversationHistoryCarriesCancelSource(t *testing.T) {
+	// The project history projection is driven by handler.memory in the App;
+	// exercise the visible-history shaping directly to pin the field survives.
+	items := []ProjectConversationHistoryItem{
+		{Role: "user", Content: "画一个图"},
+		{Role: "assistant", Content: "思考", CancelSource: "remote_control.stop_task", planningEcho: true},
+		{Role: "assistant", Content: "Task cancelled: 画一个图", TerminalClass: "cancelled", ResultStatus: "incomplete"},
+	}
+	visible := visibleProjectConversationHistory(items)
+	if len(visible) != 2 {
+		t.Fatalf("visible items = %d, want 2", len(visible))
+	}
+	if visible[1].CancelSource != "remote_control.stop_task" {
+		t.Fatalf("visible CancelSource = %q, want remote_control.stop_task", visible[1].CancelSource)
 	}
 }

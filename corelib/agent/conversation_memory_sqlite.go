@@ -774,6 +774,7 @@ func conversationEntriesEqual(a, b ConversationEntry) bool {
 		a.FailureKind != b.FailureKind ||
 		a.FinishReason != b.FinishReason ||
 		a.TerminalClass != b.TerminalClass ||
+		a.CancelSource != b.CancelSource ||
 		a.HostContinuation != b.HostContinuation ||
 		a.HostTask != b.HostTask ||
 		a.HostInitiated != b.HostInitiated ||

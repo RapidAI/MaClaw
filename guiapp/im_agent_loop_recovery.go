@@ -284,6 +284,24 @@ func (h *IMMessageHandler) pendingBackgroundTaskBoundaryKey(ctx *LoopContext) st
 // paths inside runAgentLoop, structurally enforcing the invariant that the
 // loop always saves (never clears) history.
 func (h *IMMessageHandler) cancelledExitResponse(userID string, history []agent.ConversationEntry, userText string) *IMAgentResponse {
+	return h.cancelledExitResponseWithSource(userID, history, userText, "")
+}
+
+// cancelSourceForLoop reads the recorded cancellation source for a reply.
+func cancelSourceForLoop(ctx *LoopContext) string {
+	if ctx == nil {
+		return ""
+	}
+	return strings.TrimSpace(ctx.CancelSource())
+}
+
+// cancelledExitResponseForLoop records the loop's cancellation source on the
+// reply so the desktop surface can show why the task was abandoned.
+func (h *IMMessageHandler) cancelledExitResponseForLoop(ctx *LoopContext, userID string, history []agent.ConversationEntry, userText string) *IMAgentResponse {
+	return h.cancelledExitResponseWithSource(userID, history, userText, cancelSourceForLoop(ctx))
+}
+
+func (h *IMMessageHandler) cancelledExitResponseWithSource(userID string, history []agent.ConversationEntry, userText, source string) *IMAgentResponse {
 	// Cancel can interrupt the tool execution loop after the assistant
 	// message (with tool_calls) was recorded but before all tool results
 	// were added. This leaves a broken pair in history that would cause
@@ -294,7 +312,7 @@ func (h *IMMessageHandler) cancelledExitResponse(userID string, history []agent.
 	h.saveConversationHistoryTimed(userID, history, nil)
 	// Keep Error empty: UI/telemetry treat non-empty Error as a hard failure.
 	// Trajectory cancel is stamped via RecordLoopResult / Task-cancelled text detection.
-	return &IMAgentResponse{Text: cancelledTaskReplyText(userText)}
+	return &IMAgentResponse{Text: cancelledTaskReplyText(userText), CancelSource: strings.TrimSpace(source)}
 }
 
 func shouldRetireUserCancelCheckpoint(ctx *LoopContext) bool {
@@ -311,14 +329,16 @@ func (h *IMMessageHandler) sharedLoopCancelResponse(ctx *LoopContext, userID, ru
 	if shouldRetireUserCancelCheckpoint(ctx) {
 		h.retireUserCancelCheckpoint(userID, runID)
 		if pendingToolBatch {
-			return &IMAgentResponse{Text: cancelledTaskReplyText(userText)}
+			return &IMAgentResponse{Text: cancelledTaskReplyText(userText), CancelSource: cancelSourceForLoop(ctx)}
 		}
-		return h.cancelledExitResponse(userID, history, userText)
+		return h.cancelledExitResponseForLoop(ctx, userID, history, userText)
 	}
 	if pendingToolBatch {
-		return h.interruptedSharedLoopExitResponse(userText)
+		resp := h.interruptedSharedLoopExitResponse(userText)
+		resp.CancelSource = cancelSourceForLoop(ctx)
+		return resp
 	}
-	return h.cancelledExitResponse(userID, history, userText)
+	return h.cancelledExitResponseForLoop(ctx, userID, history, userText)
 }
 
 // retireUserCancelCheckpoint drops the run's durable recovery marker after an

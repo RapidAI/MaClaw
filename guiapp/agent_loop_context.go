@@ -504,14 +504,30 @@ func (c *LoopContext) BindParentContext(parentCtx context.Context) {
 	if parentCtx == nil {
 		return
 	}
+	source := "parent-context"
+	if labeled, ok := parentCtx.Value(loopCancelSourceKey{}).(string); ok && strings.TrimSpace(labeled) != "" {
+		source = strings.TrimSpace(labeled)
+	}
 	go func() {
 		select {
 		case <-parentCtx.Done():
-			c.CancelWithSource("parent-context")
+			c.CancelWithSource(source)
 		case <-c.DoneC:
 			// loop finished normally; goroutine exits cleanly
 		}
 	}()
+}
+
+// loopCancelSourceKey labels an external cancellation context so
+// BindParentContext records which transport ended the turn instead of a
+// generic "parent-context".
+type loopCancelSourceKey struct{}
+
+func withLoopCancelSource(ctx context.Context, source string) context.Context {
+	if ctx == nil || strings.TrimSpace(source) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, loopCancelSourceKey{}, strings.TrimSpace(source))
 }
 
 // MaxIterations returns the current max iterations (thread-safe).
@@ -973,7 +989,7 @@ func (c *LoopContext) CancelWithSource(source string) {
 	// closed channel and become a no-op rather than waiting for c.mu.
 	c.mu.Unlock()
 	if !done {
-		log.Printf("[loop-cancel] loop=%q kind=%s platform=%q user=%q source=%s\n%s", loopID, kind, platform, userID, source, loopCancelCallerStack())
+		log.Printf("[loop-cancel] loop=%q kind=%v platform=%q user=%q source=%s\n%s", loopID, kind, platform, userID, source, loopCancelCallerStack())
 	}
 	// Hooks persist the durable cancellation boundary (for example a coding
 	// runtime task). Run them after releasing the loop lock: SQLite can block

@@ -636,6 +636,7 @@ func (h *IMMessageHandler) executeSharedTurn(
 		}
 		agent.StampTurnTerminalClass(outHistory, len(history), "cancelled")
 		if ctx != nil {
+			agent.StampTurnCancelSource(outHistory, len(history), ctx.CancelSource())
 			ctx.SetLoopState(LoopStateStopped)
 		}
 		// Still stamp trajectory so cancel turns are not missing from session logs.

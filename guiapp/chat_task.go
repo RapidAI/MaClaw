@@ -842,7 +842,7 @@ func (h *IMMessageHandler) bindChatTaskLoop(taskID string, loop *LoopContext) {
 	task := reg.tasks[taskID]
 	if task == nil {
 		reg.mu.Unlock()
-		loop.Cancel()
+		loop.CancelWithSource("chat_task.cancelled")
 		return
 	}
 	task.loop = loop
@@ -851,7 +851,7 @@ func (h *IMMessageHandler) bindChatTaskLoop(taskID string, loop *LoopContext) {
 	// Cancel can win before the loop pointer is published. Stop the loop
 	// here so a late bind cannot keep running after the task is terminal.
 	if alreadyStopped {
-		loop.Cancel()
+		loop.CancelWithSource("chat_task.cancelled")
 	}
 }
 
@@ -1034,7 +1034,7 @@ func (r *chatTaskRegistry) publishTerminal(task *chatTaskRecord, loop *LoopConte
 	// Canceling that loop marks the completed turn cancelled. Only a user
 	// cancel should stop a loop that may still be inside the agent.
 	if status == chatTaskCanceled && loop != nil {
-		loop.Cancel()
+		loop.CancelWithSource("chat_task.cancelled")
 	}
 	r.persist()
 	r.emit(snap)

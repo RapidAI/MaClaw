@@ -343,6 +343,12 @@ func (h *IMMessageHandler) cancelSessionForRequestID(userID, requestID, source s
 	if ctx == nil || strings.TrimSpace(ctx.Runtime.RequestID) != requestID {
 		return "", false
 	}
+	// Fence the task relation before the loop observes cancellation, matching
+	// the full cancel path. Otherwise a late runtime callback can bind a new
+	// coding handle between Cancel and the revoke.
+	if h.app != nil {
+		h.app.revokeDesktopCodingTaskRelation(userID)
+	}
 	if ctx.IsCancelled() {
 		return taskText, true
 	}
@@ -454,10 +460,10 @@ func (h *IMMessageHandler) preLoopCancelResponse(msg IMUserMessage, loopCtx *Loo
 		return nil
 	}
 	if !loopCtx.IsCancelled() {
-		loopCtx.Cancel()
+		loopCtx.CancelWithSource("pre_loop")
 	}
-	log.Printf("[IM] pre-loop cancelled user=%s request_id=%s", msg.UserID, imRequestID(msg))
-	return h.cancelledExitResponse(msg.UserID, history, userText)
+	log.Printf("[IM] pre-loop cancelled user=%s request_id=%s source=%s", msg.UserID, imRequestID(msg), loopCtx.CancelSource())
+	return h.cancelledExitResponseForLoop(loopCtx, msg.UserID, history, userText)
 }
 
 // cancelAllSessionsForShutdown is a non-blocking lifecycle cancellation used
@@ -478,13 +484,13 @@ func (h *IMMessageHandler) cancelAllSessionsForShutdown() {
 		ctx := state.loopCtx
 		state.stateMu.RUnlock()
 		if ctx != nil {
-			ctx.Cancel()
+			ctx.CancelWithSource("runtime_shutdown")
 		}
 		return true
 	})
 	h.inFlightTurns.Range(func(key, value any) bool {
 		if turn, ok := value.(*inFlightTurn); ok && turn != nil && turn.ctx != nil {
-			turn.ctx.Cancel()
+			turn.ctx.CancelWithSource("runtime_shutdown")
 		}
 		h.inFlightTurns.CompareAndDelete(key, value)
 		return true

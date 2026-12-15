@@ -175,7 +175,7 @@ func (a *App) stopRunWindowSession(sessionUserID string) error {
 	if id := cloudAgentInstanceFromRunWindowSession(sessionUserID); id != "" {
 		return a.stopCloudRunWindow(id)
 	}
-	_, err := a.CancelAIAssistantSessionForSession(sessionUserID)
+	_, err := a.cancelAIAssistantSessionForSessionWithSource(sessionUserID, "run_window.stop_session")
 	// Skip only an id this call already stopped. A failed cancel must still
 	// be retried on every spelling, including the folded project id.
 	skipped := ""

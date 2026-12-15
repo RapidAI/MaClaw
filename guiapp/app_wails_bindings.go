@@ -4045,13 +4045,19 @@ func (a *App) CancelAIAssistantSession() (string, error) {
 	if hubClient == nil {
 		return "", fmt.Errorf("AI assistant not initialized")
 	}
-	return a.cancelAIAssistantSessionForOwner(hubClient.ensureIMHandler(), "")
+	return a.cancelAIAssistantSessionForOwnerWithSource(hubClient.ensureIMHandler(), "", "wails.CancelAIAssistantSession")
 }
 
 // CancelAIAssistantSessionForSession cancels the selected desktop/project AI
 // assistant session instead of whichever loop most recently updated global
 // legacy state.
 func (a *App) CancelAIAssistantSessionForSession(userID string) (string, error) {
+	return a.cancelAIAssistantSessionForSessionWithSource(userID, "wails.CancelAIAssistantSessionForSession")
+}
+
+// cancelAIAssistantSessionForSessionWithSource lets internal callers (ACP host,
+// run-window stop) name themselves in the cancellation log.
+func (a *App) cancelAIAssistantSessionForSessionWithSource(userID, source string) (string, error) {
 	targetUserID, err := normalizeAIAssistantSessionUserID(userID)
 	if err != nil {
 		return "", err
@@ -4062,14 +4068,14 @@ func (a *App) CancelAIAssistantSessionForSession(userID string) (string, error) 
 	if targetUserID != "" {
 		a.revokeDesktopCodingTaskRelation(targetUserID)
 	}
-	log.Printf("[AI assistant] cancel requested source=wails.CancelAIAssistantSessionForSession session_key=%q normalized=%q", userID, targetUserID)
+	log.Printf("[AI assistant] cancel requested source=%s session_key=%q normalized=%q", source, userID, targetUserID)
 	a.ensureInteractionInfra()
 	hubClient := a.ensureHubClient()
 	if hubClient == nil {
 		return "", fmt.Errorf("AI assistant not initialized")
 	}
 	handler := hubClient.ensureIMHandler()
-	return a.cancelAIAssistantSessionForOwner(handler, targetUserID)
+	return a.cancelAIAssistantSessionForOwnerWithSource(handler, targetUserID, source)
 }
 
 // cancelAIAssistantSessionForOwner resolves the same owner that the legacy
@@ -4077,6 +4083,10 @@ func (a *App) CancelAIAssistantSessionForSession(userID string) (string, error) 
 // resolution must happen before revocation because an empty legacy target means
 // "the active desktop owner", not an empty owner key.
 func (a *App) cancelAIAssistantSessionForOwner(handler *IMMessageHandler, userID string) (string, error) {
+	return a.cancelAIAssistantSessionForOwnerWithSource(handler, userID, "cancelAIAssistantSessionForOwner")
+}
+
+func (a *App) cancelAIAssistantSessionForOwnerWithSource(handler *IMMessageHandler, userID, source string) (string, error) {
 	if handler == nil {
 		return "", fmt.Errorf("AI assistant not initialized")
 	}
@@ -4100,8 +4110,12 @@ func (a *App) cancelAIAssistantSessionForOwner(handler *IMMessageHandler, userID
 	if tasks := handler.ensureChatTasks(); tasks != nil && !isChatTaskMemoryOwner(targetUserID) {
 		tasks.CancelSession(targetUserID)
 	}
-	log.Printf("[AI assistant] cancelling session owner=%q source=wails", targetUserID)
-	return handler.CancelSessionForUserWithSource(targetUserID, "wails.cancel_session")
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "cancelAIAssistantSessionForOwner"
+	}
+	log.Printf("[AI assistant] cancelling session owner=%q source=%s", targetUserID, source)
+	return handler.CancelSessionForUserWithSource(targetUserID, source)
 }
 
 func cancelAIAssistantSessionForHandler(handler *IMMessageHandler, userID string) (string, error) {

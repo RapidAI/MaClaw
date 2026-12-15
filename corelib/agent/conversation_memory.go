@@ -76,6 +76,11 @@ type ConversationEntry struct {
 	// TerminalClass is the loop stop code for this turn, such as no_progress.
 	// It names the outcome. It is not the sentence, and ToMessage omits it.
 	TerminalClass string `json:"terminal_class,omitempty"`
+	// CancelSource names the loop cancellation origin when this turn was
+	// abandoned (for example mcp_host.request_context_done). It is host
+	// metadata that lets a reopened transcript explain why, and ToMessage
+	// omits it.
+	CancelSource string `json:"cancel_source,omitempty"`
 	// HostContinuation is a loop-injected user row, such as a retry hint.
 	// It keeps the model going inside the same person turn. ToMessage omits
 	// it. Visible history does not treat it as a new request.
@@ -194,6 +199,28 @@ func StampTurnTerminalClass(entries []ConversationEntry, turnStart int, class st
 			continue
 		}
 		entries[i].TerminalClass = class
+	}
+}
+
+// StampTurnCancelSource records why the turn was abandoned on every
+// displayable assistant entry of that turn, mirroring StampTurnTerminalClass.
+// It keeps the reason visible after the task is reopened from memory.
+func StampTurnCancelSource(entries []ConversationEntry, turnStart int, source string) {
+	source = strings.TrimSpace(source)
+	if source == "" || len(entries) == 0 {
+		return
+	}
+	if turnStart < 0 {
+		turnStart = 0
+	}
+	if turnStart > len(entries) {
+		turnStart = len(entries)
+	}
+	for i := turnStart; i < len(entries); i++ {
+		if !assistantEntryDisplayable(entries[i]) {
+			continue
+		}
+		entries[i].CancelSource = source
 	}
 }
 
@@ -1515,6 +1542,9 @@ func deduplicateAdjacentAssistantEntries(entries []ConversationEntry, respectBra
 			if result[len(result)-1].TerminalClass == "" && strings.TrimSpace(entry.TerminalClass) != "" {
 				result[len(result)-1].TerminalClass = entry.TerminalClass
 			}
+			if result[len(result)-1].CancelSource == "" && strings.TrimSpace(entry.CancelSource) != "" {
+				result[len(result)-1].CancelSource = entry.CancelSource
+			}
 			continue
 		}
 		result = append(result, entry)
@@ -1564,15 +1594,16 @@ func mergeLinearEntriesIntoExistingTree(all []ConversationEntry, activeTipID str
 	// class. Matching only the model payload would keep the unstamped
 	// copy and the outcome would not survive reopen.
 	for i := 0; i < common; i++ {
-		class := strings.TrimSpace(entries[i].TerminalClass)
-		if class == "" || active[i].TerminalClass == class {
-			continue
+		if class := strings.TrimSpace(entries[i].TerminalClass); class != "" && active[i].TerminalClass != class {
+			if node := tree.entries[active[i].ID]; node != nil {
+				node.TerminalClass = class
+			}
 		}
-		node := tree.entries[active[i].ID]
-		if node == nil {
-			continue
+		if source := strings.TrimSpace(entries[i].CancelSource); source != "" && active[i].CancelSource != source {
+			if node := tree.entries[active[i].ID]; node != nil {
+				node.CancelSource = source
+			}
 		}
-		node.TerminalClass = class
 	}
 	if !tree.BranchAt(active[common-1].ID) {
 		return nil, "", false

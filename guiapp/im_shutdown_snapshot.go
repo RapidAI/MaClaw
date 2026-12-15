@@ -68,7 +68,7 @@ func (h *IMMessageHandler) snapshotInterruptedSessionForShutdown(userID, userTex
 	}
 	if taskText == "" {
 		log.Printf("[ShutdownSnapshot] skip user=%q reason=no_task_text", userID)
-		ctx.Cancel()
+		ctx.CancelWithSource("app_shutdown")
 		return
 	}
 	projectPath := h.effectiveWorkingDirForUser(userID)
@@ -85,7 +85,7 @@ func (h *IMMessageHandler) snapshotInterruptedSessionForShutdown(userID, userTex
 				h.retireUserCancelCheckpoint(userID, ctx.ID)
 				return
 			}
-			ctx.Cancel()
+			ctx.CancelWithSource("app_shutdown")
 			return
 		}
 	}
@@ -105,12 +105,12 @@ func (h *IMMessageHandler) snapshotInterruptedSessionForShutdown(userID, userTex
 	}
 	if !h.memory.ReplaceInFlightWithUnfinishedSlot(userID, slot) {
 		log.Printf("[ShutdownSnapshot] skip user=%q reason=invalid_slot", userID)
-		ctx.Cancel()
+		ctx.CancelWithSource("app_shutdown")
 		return
 	}
 	log.Printf("[ShutdownSnapshot] saved unfinished slot user=%q project=%q task=%q",
 		userID, projectPath, truncateRunes(taskText, 80))
-	ctx.Cancel()
+	ctx.CancelWithSource("app_shutdown")
 }
 
 func (h *IMMessageHandler) waitForInterruptedSessionsForShutdown() {

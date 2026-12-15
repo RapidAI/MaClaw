@@ -262,6 +262,8 @@ type ProjectConversationHistoryItem struct {
 	ReasoningContent string `json:"reasoning_content,omitempty"`
 	// TerminalClass is the loop stop code, such as no_progress. It is not the sentence.
 	TerminalClass string `json:"terminal_class,omitempty"`
+	// CancelSource is the loop cancellation origin for an abandoned turn.
+	CancelSource string `json:"cancel_source,omitempty"`
 	// ResultStatus is the display outcome of that turn: incomplete or completed.
 	ResultStatus string `json:"result_status,omitempty"`
 	// LocalFilePaths are files this turn delivered on this machine, such as a
@@ -6714,6 +6716,7 @@ func (a *App) LoadProjectConversationHistory(projectPath string) []ProjectConver
 			Role:             role,
 			Content:          content,
 			ReasoningContent: reasoning,
+			CancelSource:     strings.TrimSpace(entry.CancelSource),
 			LocalFilePaths:   append([]string{}, entry.LocalFilePaths...),
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, entry.FinishReason, entry.ToolCalls),
 			hostContinuation: entry.HostContinuation,
@@ -6803,6 +6806,8 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			ReasoningContent  interface{} `json:"reasoning_content"`
 			Reasoning         interface{} `json:"reasoning"`
 			TerminalClass     string      `json:"terminal_class"`
+			CancelSource      string      `json:"cancel_source"`
+			CancelSourceCamel string      `json:"cancelSource"`
 			ResultStatus      string      `json:"result_status"`
 			ResultStatusCamel string      `json:"resultStatus"`
 			FinishReason      string      `json:"finish_reason"`
@@ -6857,6 +6862,10 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 		if strings.TrimSpace(finish) == "" {
 			finish = entry.FinishReasonCamel
 		}
+		cancelSource := strings.TrimSpace(entry.CancelSource)
+		if cancelSource == "" {
+			cancelSource = strings.TrimSpace(entry.CancelSourceCamel)
+		}
 		calls := entry.ToolCalls
 		if calls == nil {
 			calls = entry.ToolCallsCamel
@@ -6865,6 +6874,7 @@ func projectConversationHistoryFromTabSession(conversation []interface{}) []Proj
 			Role:             role,
 			Content:          content,
 			ReasoningContent: reasoning,
+			CancelSource:     cancelSource,
 			LocalFilePaths:   localPaths,
 			planningEcho:     agent.AssistantPlanningEcho(content, reasoning, finish, calls),
 			hostContinuation: entry.HostContinuation,
@@ -6895,6 +6905,7 @@ func visibleProjectConversationHistory(items []ProjectConversationHistoryItem) [
 	drop := map[int]struct{}{}
 	inheritClass := map[int]string{}
 	inheritStatus := map[int]string{}
+	inheritCancelSource := map[int]string{}
 	for i := range items {
 		if items[i].hostContinuation {
 			drop[i] = struct{}{}
@@ -6902,7 +6913,7 @@ func visibleProjectConversationHistory(items []ProjectConversationHistoryItem) [
 	}
 	spanStart := 0
 	flush := func(end int) {
-		visibleHistoryOmitReasoningEcho(items, spanStart, end, drop, inheritClass, inheritStatus)
+		visibleHistoryOmitReasoningEcho(items, spanStart, end, drop, inheritClass, inheritStatus, inheritCancelSource)
 	}
 	for i := range items {
 		if personHistoryTurn(items[i]) && i > spanStart {
@@ -6911,7 +6922,7 @@ func visibleProjectConversationHistory(items []ProjectConversationHistoryItem) [
 		}
 	}
 	flush(len(items))
-	if len(drop) == 0 && len(inheritClass) == 0 && len(inheritStatus) == 0 {
+	if len(drop) == 0 && len(inheritClass) == 0 && len(inheritStatus) == 0 && len(inheritCancelSource) == 0 {
 		return items
 	}
 	out := make([]ProjectConversationHistoryItem, 0, len(items)-len(drop))
@@ -6925,12 +6936,15 @@ func visibleProjectConversationHistory(items []ProjectConversationHistoryItem) [
 		if status, ok := inheritStatus[i]; ok {
 			item.ResultStatus = status
 		}
+		if source, ok := inheritCancelSource[i]; ok {
+			item.CancelSource = source
+		}
 		out = append(out, item)
 	}
 	return out
 }
 
-func visibleHistoryOmitReasoningEcho(items []ProjectConversationHistoryItem, start, end int, drop map[int]struct{}, inheritClass, inheritStatus map[int]string) {
+func visibleHistoryOmitReasoningEcho(items []ProjectConversationHistoryItem, start, end int, drop map[int]struct{}, inheritClass, inheritStatus, inheritCancelSource map[int]string) {
 	if start < 0 {
 		start = 0
 	}
@@ -6946,6 +6960,7 @@ func visibleHistoryOmitReasoningEcho(items []ProjectConversationHistoryItem, sta
 	}
 	classes := map[string]struct{}{}
 	statuses := map[string]struct{}{}
+	sources := map[string]struct{}{}
 	hasRealReply := false
 	var echoes []int
 	var assistants []int
@@ -6966,6 +6981,9 @@ func visibleHistoryOmitReasoningEcho(items []ProjectConversationHistoryItem, sta
 		if status := strings.TrimSpace(item.ResultStatus); status != "" {
 			statuses[status] = struct{}{}
 		}
+		if source := strings.TrimSpace(item.CancelSource); source != "" {
+			sources[source] = struct{}{}
+		}
 	}
 	if !hasRealReply || len(echoes) == 0 {
 		return
@@ -6980,21 +6998,22 @@ func visibleHistoryOmitReasoningEcho(items []ProjectConversationHistoryItem, sta
 	} else if len(classes) == 0 {
 		status, _ = soleHistoryKey(statuses)
 	}
-	if class == "" && status == "" {
+	source, _ := soleHistoryKey(sources)
+	if class == "" && status == "" && source == "" {
 		return
 	}
 	for _, i := range assistants {
 		if _, skipped := drop[i]; skipped {
 			continue
 		}
-		if strings.TrimSpace(items[i].TerminalClass) != "" || strings.TrimSpace(items[i].ResultStatus) != "" {
-			continue
-		}
-		if class != "" {
+		if class != "" && strings.TrimSpace(items[i].TerminalClass) == "" {
 			inheritClass[i] = class
 		}
-		if status != "" {
+		if status != "" && strings.TrimSpace(items[i].ResultStatus) == "" {
 			inheritStatus[i] = status
+		}
+		if source != "" && strings.TrimSpace(items[i].CancelSource) == "" {
+			inheritCancelSource[i] = source
 		}
 	}
 }

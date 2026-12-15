@@ -48,6 +48,11 @@ type IMAgentResponse struct {
 	// userStopped is set when this turn's loop was stopped by the user.
 	// The goal scheduler pauses on that stop unless continue already re-armed it.
 	userStopped bool `json:"-"`
+	// CancelSource names what stopped the turn (LoopContext.CancelSource).
+	// The desktop surface renders it beside the incomplete status so a task
+	// abandoned by a host request or remote stop says why instead of only
+	// "Task cancelled".
+	CancelSource string `json:"cancel_source,omitempty"`
 	// trayTaskName is the short label for the completion balloon when the
 	// session key is not a task directory. It stays on the host.
 	trayTaskName   string                    `json:"-"`

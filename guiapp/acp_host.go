@@ -719,7 +719,7 @@ func (s *acpHostSession) onSessionCancel(raw json.RawMessage) {
 		cancel()
 	}
 	if sess != nil && s.app != nil {
-		_, _ = s.app.CancelAIAssistantSessionForSession(sess.UserID)
+		_, _ = s.app.cancelAIAssistantSessionForSessionWithSource(sess.UserID, "acp_host.session_cancel")
 		s.app.stopAIAssistantOwnerRuntime(sess.UserID)
 	}
 }

@@ -36,6 +36,7 @@ import { isBrowserEchoFieldLabel, stripRolePrefixForDisplay } from "./rolePrefix
 import { stripCodingAgentAuditSections } from "./codingAgentUserFinish";
 import { contentAuditForMessage, reasoningCleanedForMessage, replyBodyForDisplay, visibleReplyForAssistantMessage } from "./assistantReasoningBody";
 import { assistantToolCallKey, assistantToolCallTerminalAnswer, completedAssistantSummary, assistantTaskSettledIncomplete, isProgressOnlyToolAction, parseAssistantToolStatus, stripAssistantToolCallMarkers } from "./assistantToolCall";
+import { assistantCancelReasonText } from "./assistantCancelReason";
 import { AssistantToolCallRow, renderAssistantBodyWithToolCalls } from "./assistantToolCallRow";
 import { sessionProcessAnswerText, sessionProcessText } from "./assistantProcessBlock";
 import { SessionAgentProcessBlock } from "./SessionAgentProcessBlock";
@@ -2245,17 +2246,23 @@ export function renderMessage(
                             }
                             return (
                             <>
-                            {taskSettled && (
-                                <div
-                                    className="mc-task-summary-status"
-                                    data-status={assistantTaskSettledIncomplete(msg.resultStatus, formattedContent) ? "incomplete" : "completed"}
-                                    data-testid="assistant-task-summary-status"
-                                >
-                                    {assistantTaskSettledIncomplete(msg.resultStatus, formattedContent)
-                                        ? localizeText(lang, "Not completed", "未完成", "未完成")
-                                        : localizeText(lang, "Completed", "已完成", "已完成")}
-                                </div>
-                            )}
+                            {taskSettled && (() => {
+                                const incomplete = assistantTaskSettledIncomplete(msg.resultStatus, formattedContent);
+                                const cancelReason = incomplete ? assistantCancelReasonText(msg.cancelSource, lang) : "";
+                                return (
+                                    <div
+                                        className="mc-task-summary-status"
+                                        data-status={incomplete ? "incomplete" : "completed"}
+                                        data-cancel-source={msg.cancelSource || undefined}
+                                        data-testid="assistant-task-summary-status"
+                                    >
+                                        {incomplete
+                                            ? localizeText(lang, "Not completed", "未完成", "未完成")
+                                            : localizeText(lang, "Completed", "已完成", "已完成")}
+                                        {cancelReason ? ` · ${cancelReason}` : ""}
+                                    </div>
+                                );
+                            })()}
                             {/* The session block already showed the text and the
                                 calls; the body is for the other shapes. */}
                             {!sessionProcess && renderAssistantBodyWithToolCalls(bodyContent, bodyToolCalls, t, (segment, isTail) => {

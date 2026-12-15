@@ -43,7 +43,7 @@ func (h *IMMessageHandler) guardAgentLoopLLMResponse(
 	if result.Err != nil {
 		if ctx.IsCancelled() {
 			ctx.SetLoopState(LoopStateStopped)
-			result.Exit = h.cancelledExitResponse(userID, history, userText)
+			result.Exit = h.cancelledExitResponseForLoop(ctx, userID, history, userText)
 			return result
 		}
 
