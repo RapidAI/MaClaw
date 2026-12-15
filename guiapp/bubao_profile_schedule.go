@@ -18,14 +18,17 @@ package guiapp
 //   - **已经排上的不再推**：本机定时任务（名字 + 交待）已经覆盖的项目，不进
 //     排期；一组全被覆盖，这一类就让给下一类（收尾 / 交接 / 做出结果）。
 //
-// 展示用的 Focus / Threads / 习惯行不动：那是「事实」，卡上照旧说；这里管的
-// 是「凭什么推排期」。
+// 展示用的 Focus / Threads 不动：那是「事实」，卡上照旧说；但「习惯行」里
+// 的「反复做同一类活」与事实表的「反复做的是」也是判据，不能把簿记标签说成
+// 反复做的活 —— 它们同样只认真重复（bubaoProfileRealRepeats）。
 
 import (
 	"fmt"
 	"sort"
 	"strings"
 	"unicode"
+
+	"github.com/RapidAI/CodeClaw/corelib/scheduler"
 )
 
 // bubaoProfileRepeat 是一组真在重复的活。
@@ -93,19 +96,32 @@ func bubaoProfileNormalizedContainsWord(text, word string) bool {
 	return false
 }
 
+// bubaoProfileIsInternalWorkLabel 说这条说法是不是机器簿记翻出来的人话
+// （「自己手动发起的小活儿」「写代码的活儿」……），或机器标签本身。
+func bubaoProfileIsInternalWorkLabel(label string) bool {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return false
+	}
+	if bubaoProfileIsInternalTag(label) {
+		return true
+	}
+	for _, item := range bubaoProfileInternalWorkTypes {
+		if label == item.label {
+			return true
+		}
+	}
+	return false
+}
+
 // bubaoProfileIsUserTagLabel 说这条反复出现的说法是不是用户自己写的标签。
 //
 // 簿记人话（bubaoProfileInternalWorkTypes 翻出来的那几句）与工作流名
 // （「…这类活」）都不是：它们没有一个字是操作者写的。
 func bubaoProfileIsUserTagLabel(label string, projects []BubaoProfileProject) bool {
 	label = strings.TrimSpace(label)
-	if label == "" || bubaoProfileIsInternalTag(label) {
+	if label == "" || bubaoProfileIsInternalWorkLabel(label) {
 		return false
-	}
-	for _, item := range bubaoProfileInternalWorkTypes {
-		if label == item.label {
-			return false
-		}
 	}
 	for _, project := range projects {
 		if bubaoProfileProjectHasTag(project, label) {
@@ -115,33 +131,89 @@ func bubaoProfileIsUserTagLabel(label string, projects []BubaoProfileProject) bo
 	return false
 }
 
+// bubaoProfileScheduledTask 是本机一条已有定时任务：名字与交待分开存。
+//
+// 分开是因为短中文名 / 标签只认任务名：action 里常出现「报告」「数据」这类
+// 通用词，拿整段去比会把无关任务当成已覆盖。
+type bubaoProfileScheduledTask struct {
+	Name   string
+	Action string
+}
+
+func (t bubaoProfileScheduledTask) display() string {
+	name := strings.TrimSpace(t.Name)
+	action := strings.TrimSpace(t.Action)
+	switch {
+	case name == "":
+		return action
+	case action == "":
+		return name
+	default:
+		return name + " " + action
+	}
+}
+
+func bubaoProfileNameHasNonASCII(s string) bool {
+	for _, r := range s {
+		if r >= 128 {
+			return true
+		}
+	}
+	return false
+}
+
+// bubaoProfileShortWideName 说这个归一后的名字是不是太短的中文名：
+// 短到不够做二字片段，又不能拿整段 action 做子串匹配。
+func bubaoProfileShortWideName(s string) bool {
+	return len([]rune(s)) < 4 && bubaoProfileNameHasNonASCII(s)
+}
+
 // bubaoProfileScheduleCovered 说这个项目是不是已经有定时任务管着了。
 //
 // 定时任务的名字与交待是用户 / 布宝当时写的话，跟项目名未必逐字一样
 // （「北京天气PDF」对「北京天气，生成pdf」），所以先比归一后的包含关系，
-// 再看项目名的二字片段有六成以上落在定时任务的话里。
-func bubaoProfileScheduleCovered(project BubaoProfileProject, label string, scheduled []string) bool {
+// 再看项目名的二字片段有七成以上落在定时任务的话里。
+//
+// 两种误判要挡住：短中文名/标签只看任务名（action 里的「报告」不算）；
+// 纯 ASCII 名字只走词边界，不走二字片段（test 不能被 latest 盖住）。
+func bubaoProfileScheduleCovered(project BubaoProfileProject, label string, scheduled []bubaoProfileScheduledTask) bool {
 	if len(scheduled) == 0 {
 		return false
 	}
 	name := bubaoProfileNameKey(project.Name)
 	tag := bubaoProfileNameKey(label)
 	nameLen := len([]rune(name))
-	for _, raw := range scheduled {
-		text := bubaoProfileNameKey(raw)
-		if text == "" {
+	for _, task := range scheduled {
+		full := bubaoProfileNameKey(task.display())
+		if full == "" {
 			continue
+		}
+		taskName := bubaoProfileNameKey(task.Name)
+		nameHaystack := full
+		if bubaoProfileShortWideName(name) {
+			nameHaystack = taskName
 		}
 		// 单字项目名（「甲」）不按子串算：任何一个带这个字的定时任务都会把它
 		// 误判成已覆盖。
-		if nameLen >= 2 && (bubaoProfileNormalizedContainsWord(text, name) ||
-			(len([]rune(text)) >= 2 && bubaoProfileNormalizedContainsWord(name, text))) {
-			return true
+		if nameLen >= 2 && nameHaystack != "" {
+			if bubaoProfileNormalizedContainsWord(nameHaystack, name) {
+				return true
+			}
+			if len([]rune(taskName)) >= 2 && bubaoProfileNormalizedContainsWord(name, taskName) {
+				return true
+			}
 		}
-		if tag != "" && tag != name && len([]rune(tag)) >= 2 && bubaoProfileNormalizedContainsWord(text, tag) {
-			return true
+		if tag != "" && tag != name && len([]rune(tag)) >= 2 {
+			tagHaystack := full
+			if bubaoProfileShortWideName(tag) {
+				tagHaystack = taskName
+			}
+			if tagHaystack != "" && bubaoProfileNormalizedContainsWord(tagHaystack, tag) {
+				return true
+			}
 		}
-		if bubaoProfileBigramCoverage(name, text) >= bubaoProfileBigramCoverThreshold {
+		if nameLen >= 4 && bubaoProfileNameHasNonASCII(name) &&
+			bubaoProfileBigramCoverage(name, full) >= bubaoProfileBigramCoverThreshold {
 			return true
 		}
 	}
@@ -182,15 +254,38 @@ func bubaoProfileBigramCoverage(name, text string) float64 {
 	return float64(hit) / float64(total)
 }
 
+// bubaoProfileCoverageTasks 取用于覆盖判定的定时任务。
+//
+// 正常路径由 bubaoProfileWithScheduled 填好 scheduledTasks；老画像 / 手工
+// 构造的画像只有显示用的 Scheduled 字符串，退化成「整段当任务名」。
+func bubaoProfileCoverageTasks(profile BubaoUserProfile) []bubaoProfileScheduledTask {
+	if len(profile.scheduledTasks) > 0 {
+		return profile.scheduledTasks
+	}
+	if len(profile.Scheduled) == 0 {
+		return nil
+	}
+	out := make([]bubaoProfileScheduledTask, 0, len(profile.Scheduled))
+	for _, text := range profile.Scheduled {
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		out = append(out, bubaoProfileScheduledTask{Name: text})
+	}
+	return out
+}
+
 // bubaoProfileRepeats 列出真在重复的那几组，按该推的顺序。
 //
 // 同名组在前（同一件事手动做了好几遍，是最硬的证据），次数多的在前、次数
-// 一样看谁最近还在动；标签组在后，照 Threads 的顺序。每组只留还没排上
-// 定时任务的项目，全被覆盖的组不列。
+// 一样看谁最近还在动；标签组在后，照 Threads 的顺序，再把多标签项目里
+// 没当主类型的共享用户标签补进来。每组只留还没排上定时任务的项目，全被
+// 覆盖的组不列。
 func bubaoProfileRepeats(profile BubaoUserProfile) []bubaoProfileRepeat {
 	if len(profile.Projects) < 2 {
 		return nil
 	}
+	coverage := bubaoProfileCoverageTasks(profile)
 	var out []bubaoProfileRepeat
 	groups := map[string][]BubaoProfileProject{}
 	var order []string
@@ -218,7 +313,7 @@ func bubaoProfileRepeats(profile BubaoUserProfile) []bubaoProfileRepeat {
 			Label:    label,
 			SameName: true,
 			Count:    len(members),
-			Projects: bubaoProfileUncovered(members, label, profile.Scheduled),
+			Projects: bubaoProfileUncovered(members, label, coverage),
 		})
 	}
 	sort.SliceStable(named, func(i, j int) bool {
@@ -232,29 +327,89 @@ func bubaoProfileRepeats(profile BubaoUserProfile) []bubaoProfileRepeat {
 			out = append(out, group)
 		}
 	}
-	for _, thread := range profile.Threads {
-		if !bubaoProfileIsUserTagLabel(thread, profile.Projects) {
-			continue
+	seenTag := map[string]bool{}
+	addTagGroup := func(label string) {
+		label = strings.TrimSpace(label)
+		if label == "" || seenTag[label] {
+			return
+		}
+		seenTag[label] = true
+		if !bubaoProfileIsUserTagLabel(label, profile.Projects) {
+			return
 		}
 		var members []BubaoProfileProject
 		for _, project := range profile.Projects {
-			if bubaoProfileProjectIsType(project, profile, thread) {
+			if bubaoProfileProjectHasTag(project, label) {
 				members = append(members, project)
 			}
 		}
 		if len(members) < 2 {
-			continue
+			return
 		}
 		sort.SliceStable(members, func(i, j int) bool {
 			return bubaoProfileNewerThan(members[i], members[j])
 		})
-		uncovered := bubaoProfileUncovered(members, thread, profile.Scheduled)
+		uncovered := bubaoProfileUncovered(members, label, coverage)
 		if len(uncovered) == 0 {
-			continue
+			return
 		}
-		out = append(out, bubaoProfileRepeat{Label: thread, Count: len(members), Projects: uncovered})
+		out = append(out, bubaoProfileRepeat{Label: label, Count: len(members), Projects: uncovered})
+	}
+	for _, thread := range profile.Threads {
+		addTagGroup(thread)
+	}
+	// 一个项目只选一个主类型（bubaoProfileUserTag）；主类型之外、与别人
+	// 共享的用户标签同样是真重复，直接从原始标签聚合，别漏掉。
+	tagCounts := map[string]int{}
+	tagLatest := map[string]BubaoProfileProject{}
+	var extras []string
+	seenExtra := map[string]bool{}
+	for _, project := range profile.Projects {
+		seen := map[string]bool{}
+		for _, raw := range project.Tags {
+			tag := strings.TrimSpace(raw)
+			if tag == "" || seen[tag] || bubaoProfileIsInternalWorkLabel(tag) {
+				continue
+			}
+			seen[tag] = true
+			tagCounts[tag]++
+			if latest, ok := tagLatest[tag]; !ok || bubaoProfileNewerThan(project, latest) {
+				tagLatest[tag] = project
+			}
+			if !seenTag[tag] && !seenExtra[tag] {
+				seenExtra[tag] = true
+				extras = append(extras, tag)
+			}
+		}
+	}
+	sort.SliceStable(extras, func(i, j int) bool {
+		if tagCounts[extras[i]] != tagCounts[extras[j]] {
+			return tagCounts[extras[i]] > tagCounts[extras[j]]
+		}
+		left, right := tagLatest[extras[i]], tagLatest[extras[j]]
+		if bubaoProfileNewerThan(left, right) != bubaoProfileNewerThan(right, left) {
+			return bubaoProfileNewerThan(left, right)
+		}
+		return extras[i] < extras[j]
+	})
+	for _, tag := range extras {
+		addTagGroup(tag)
 	}
 	return out
+}
+
+// bubaoProfileRealRepeats 是这批项目里真在重复的活（不按定时任务过滤）。
+//
+// 习惯行与事实表用它来回答「有没有反复做的活」；簿记标签只是工作类型，
+// 不能被说成「你反复在做同一类活」。
+func bubaoProfileRealRepeats(projects []BubaoProfileProject) []bubaoProfileRepeat {
+	if len(projects) < 2 {
+		return nil
+	}
+	return bubaoProfileRepeats(BubaoUserProfile{
+		Projects: projects,
+		Threads:  bubaoProfileThreads(projects),
+	})
 }
 
 func (r bubaoProfileRepeat) firstOrZero() BubaoProfileProject {
@@ -265,7 +420,7 @@ func (r bubaoProfileRepeat) firstOrZero() BubaoProfileProject {
 }
 
 // bubaoProfileUncovered 留下还没排上定时任务的那几个。
-func bubaoProfileUncovered(members []BubaoProfileProject, label string, scheduled []string) []BubaoProfileProject {
+func bubaoProfileUncovered(members []BubaoProfileProject, label string, scheduled []bubaoProfileScheduledTask) []BubaoProfileProject {
 	out := make([]BubaoProfileProject, 0, len(members))
 	for _, project := range members {
 		if bubaoProfileScheduleCovered(project, label, scheduled) {
@@ -324,7 +479,7 @@ var bubaoProfileScheduledSource = bubaoProfileScheduledTasks
 
 // bubaoProfileScheduledTasks 是本机还在的定时任务（过期的不算）。暂停的也算：
 // 用户已经排过了，只是暂时停着，再推一遍就是让他排第二份。
-func bubaoProfileScheduledTasks(a *App) []string {
+func bubaoProfileScheduledTasks(a *App) []bubaoProfileScheduledTask {
 	if a == nil {
 		return nil
 	}
@@ -332,17 +487,39 @@ func bubaoProfileScheduledTasks(a *App) []string {
 	if a.scheduledTaskManager == nil {
 		return nil
 	}
-	var out []string
-	for _, task := range localPlanTasks(a.scheduledTaskManager.List()) {
+	return bubaoProfileScheduledTasksFromList(localPlanTasks(a.scheduledTaskManager.List()))
+}
+
+// bubaoProfileScheduledTasksFromList 把本机定时任务行转成覆盖判定用的条目。
+func bubaoProfileScheduledTasksFromList(tasks []scheduler.ScheduledTask) []bubaoProfileScheduledTask {
+	var out []bubaoProfileScheduledTask
+	for _, task := range tasks {
 		if strings.EqualFold(strings.TrimSpace(task.Status), "expired") {
 			continue
 		}
-		text := strings.TrimSpace(task.Name + " " + task.Action)
-		if text != "" {
+		item := bubaoProfileScheduledTask{
+			Name:   strings.TrimSpace(task.Name),
+			Action: strings.TrimSpace(task.Action),
+		}
+		if item.display() == "" {
+			continue
+		}
+		out = append(out, item)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].display() < out[j].display()
+	})
+	return out
+}
+
+// bubaoProfileScheduledDisplay 是给画像事实表与摘要用的显示串。
+func bubaoProfileScheduledDisplay(tasks []bubaoProfileScheduledTask) []string {
+	out := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		if text := task.display(); text != "" {
 			out = append(out, text)
 		}
 	}
-	sort.Strings(out)
 	return out
 }
 
@@ -381,11 +558,21 @@ func (a *App) bubaoProfileRefreshAfterScheduleChange() {
 }
 
 // bubaoProfileWithScheduled 把已有的定时任务放进画像，再重算倾向与事实表。
-func bubaoProfileWithScheduled(profile BubaoUserProfile, scheduled []string) BubaoUserProfile {
-	if len(scheduled) == 0 && len(profile.Scheduled) == 0 {
+func bubaoProfileWithScheduled(profile BubaoUserProfile, scheduled []bubaoProfileScheduledTask) BubaoUserProfile {
+	clean := make([]bubaoProfileScheduledTask, 0, len(scheduled))
+	for _, task := range scheduled {
+		if task.display() == "" {
+			continue
+		}
+		clean = append(clean, task)
+	}
+	display := bubaoProfileScheduledDisplay(clean)
+	if len(display) == 0 && len(profile.Scheduled) == 0 {
+		profile.scheduledTasks = nil
 		return profile
 	}
-	profile.Scheduled = scheduled
+	profile.Scheduled = display
+	profile.scheduledTasks = clean
 	profile.Tendency = bubaoProfileTendency(profile)
 	profile.Facts = bubaoProfileFactLines(profile)
 	return profile

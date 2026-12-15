@@ -803,10 +803,23 @@ func bubaoProfileClipBriefWhy(why string, project BubaoProfileProject, profile B
 // 只查动作（Title / Prompt），不查 Why：Closeout 的倾向句本身就带「排期」，
 // 查 Why 会把该类所有模型建议误杀。项目名先剥掉：项目可能就叫「定时任务
 // 管理器」，不能因为点名项目就判成排期建议。
+//
+// 不再单用一个「自动」：那会把「自动补全/自动保存」这类合法交待误杀；
+// 只认带执行动作的说法（自动运行/自动生成……）。
 var bubaoProfileSchedulePushMarkers = []string{
-	"定时", "排期", "排成", "周期任务", "周期性",
-	"每天", "每日", "每周", "每月", "每小时",
-	"自动", "cron", "schedule",
+	"定时", "排期", "排成", "周期任务", "周期性", "cron", "schedule",
+	"每晚", "每早", "每隔", "按天", "按周", "按月", "每个月", "每个小时",
+	"每小时", "每周", "每月", "每天", "每日",
+	"自动运行", "自动执行", "自动跑", "自动触发", "自动发送", "自动推送",
+	"自动汇总", "自动生成", "自动提醒",
+}
+
+// bubaoProfileScheduleDescriptivePhrases 不是「排成定时任务」的措辞，扫之前先剥掉：
+// Closeout 倾向句自己写着「收尾的排期」；「每天的汇总脚本」说的是已有工作，
+// 不是要再排一个。
+var bubaoProfileScheduleDescriptivePhrases = []string{
+	"收尾的排期", "收尾排期",
+	"每天的", "每日的", "每晚的", "每早的", "每周的", "每月的", "每个月的", "每小时的",
 }
 
 // bubaoProfileSuggestionPushesSchedule 说这条建议是不是在把人往「排成定时任务」上带。
@@ -825,6 +838,9 @@ func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion, pro
 	text := strings.ToLower(strings.TrimSpace(title + " " + prompt))
 	if text == "" {
 		return false
+	}
+	for _, phrase := range bubaoProfileScheduleDescriptivePhrases {
+		text = strings.ReplaceAll(text, phrase, " ")
 	}
 	for _, marker := range bubaoProfileSchedulePushMarkers {
 		if strings.Contains(text, marker) {

@@ -2663,6 +2663,7 @@ func (h *IMMessageHandler) toolCreateScheduledTaskLocalOnly(args map[string]inte
 		return fmt.Sprintf("创建定时任务失败: %s", err.Error())
 	}
 	h.emitAppEvent("scheduled-tasks-changed")
+	h.app.bubaoProfileRefreshAfterScheduleChange()
 	if created := manager.Get(id); created != nil && scheduler.IsRecurringTask(created) {
 		go func() {
 			if err := scheduler.SyncTaskToSystemCalendar(created); err != nil {
@@ -2709,6 +2710,7 @@ func (h *IMMessageHandler) toolUpdateScheduledTaskLocalOnly(args map[string]inte
 		return fmt.Sprintf("更新失败: %s", err.Error())
 	}
 	h.emitAppEvent("scheduled-tasks-changed")
+	h.app.bubaoProfileRefreshAfterScheduleChange()
 	h.rememberAdministeredTaskID(id)
 	if t := h.scheduledTaskForBot(manager, id); t != nil {
 		next := "-"
@@ -2964,6 +2966,7 @@ func (h *IMMessageHandler) toolCreateScheduledTask(args map[string]interface{}) 
 
 	// Notify frontend to refresh the scheduled tasks panel.
 	h.emitAppEvent("scheduled-tasks-changed")
+	h.app.bubaoProfileRefreshAfterScheduleChange()
 
 	// 非一次性任务同步到系统日历
 	if created := manager.Get(id); created != nil && scheduler.IsRecurringTask(created) {
@@ -3090,6 +3093,7 @@ func (h *IMMessageHandler) toolSetScheduledTaskPaused(args map[string]interface{
 		return fmt.Sprintf("更新定时任务状态失败: %s", err.Error())
 	}
 	h.emitAppEvent("scheduled-tasks-changed")
+	h.app.bubaoProfileRefreshAfterScheduleChange()
 	if paused {
 		return fmt.Sprintf("已暂停定时任务「%s」（ID: %s）", task.Name, id)
 	}
@@ -3133,6 +3137,7 @@ func (h *IMMessageHandler) toolDeleteScheduledTask(args map[string]interface{}) 
 	}
 	h.unbindScheduleDispatch(deletedID)
 	h.emitAppEvent("scheduled-tasks-changed")
+	h.app.bubaoProfileRefreshAfterScheduleChange()
 	return "定时任务已删除"
 }
 
@@ -3169,6 +3174,7 @@ func (h *IMMessageHandler) toolUpdateScheduledTask(args map[string]interface{}) 
 		return fmt.Sprintf("更新失败: %s", err.Error())
 	}
 	h.emitAppEvent("scheduled-tasks-changed")
+	h.app.bubaoProfileRefreshAfterScheduleChange()
 	// Show updated task info.
 	if t := h.scheduledTaskForBot(manager, id); t != nil {
 		next := "-"

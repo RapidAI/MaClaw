@@ -125,6 +125,11 @@ type BubaoUserProfile struct {
 	// instruction). A project they already cover is not proposed for
 	// scheduling again (bubao_profile_schedule.go).
 	Scheduled []string `json:"scheduled,omitempty"`
+
+	// scheduledTasks is the coverage view of Scheduled: name and action stay
+	// separate so short Chinese labels are matched against the task name only.
+	// Rebuilt with every profile; never persisted.
+	scheduledTasks []bubaoProfileScheduledTask
 }
 
 // BubaoProfileSuggestion is one thing 布宝 proposes, and why.
@@ -627,15 +632,18 @@ func bubaoProfileThreads(projects []BubaoProfileProject) []string {
 	return out
 }
 
-// bubaoProfileRepeatedThreads are the kinds of work that show up in more than
-// one project, with how many projects show them. A kind of work that keeps
-// coming back is the most valuable thing the profile can notice: the work
-// around it is repeatable.
-func bubaoProfileRepeatedThreads(projects []BubaoProfileProject) []string {
-	threads := bubaoProfileThreadsCounted(projects, 3)
-	out := make([]string, 0, len(threads))
-	for _, thread := range threads {
-		out = append(out, fmt.Sprintf("%s（%d 个项目都有）", thread.label, thread.count))
+// bubaoProfileRepeatedWorkLines 把真在重复的活写成「名字（N 个项目都有）」。
+//
+// 只列同名组与用户自己写的共享标签；簿记/工作流标签不是「反复做的活」，
+// 不在这里说。
+func bubaoProfileRepeatedWorkLines(projects []BubaoProfileProject) []string {
+	repeats := bubaoProfileRealRepeats(projects)
+	if len(repeats) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(repeats))
+	for _, repeat := range repeats {
+		out = append(out, fmt.Sprintf("%s（%d 个项目都有）", repeat.Label, repeat.Count))
 	}
 	return out
 }
@@ -700,7 +708,8 @@ func bubaoProfileHabits(projects []BubaoProfileProject) []string {
 	}
 	var habits []string
 	// 1. 同一类活反复出现 —— 最值钱的一条：重复的部分本来就不用人天天做。
-	if repeated := bubaoProfileRepeatedThreads(projects); len(repeated) > 0 {
+	// 只认真重复（同名组 / 用户共享标签），簿记标签只是工作类型。
+	if repeated := bubaoProfileRepeatedWorkLines(projects); len(repeated) > 0 {
 		habits = append(habits, "你反复在做同一类活："+strings.Join(repeated, "、"))
 	}
 	// 2. 开工比收尾多。
@@ -781,8 +790,12 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 		}
 		facts = append(facts, clipBubaoRunes(line, bubaoProfileFactMaxRunes))
 	}
-	if len(profile.Threads) > 0 {
-		facts = append(facts, "反复做的是："+strings.Join(profile.Threads, "、"))
+	if repeats := bubaoProfileRealRepeats(profile.Projects); len(repeats) > 0 {
+		labels := make([]string, 0, len(repeats))
+		for _, repeat := range repeats {
+			labels = append(labels, repeat.Label)
+		}
+		facts = append(facts, "反复做的是："+strings.Join(labels, "、"))
 	}
 	if profile.Focus != "" {
 		facts = append(facts, "多数项目都是 "+profile.Focus)
@@ -1073,8 +1086,12 @@ func bubaoProfileSuggestionsFromRulesWith(profile BubaoUserProfile, tone bubaoPr
 
 // bubaoProfileProjectHasTag says whether a project carries one tag.
 func bubaoProfileProjectHasTag(project BubaoProfileProject, tag string) bool {
+	tag = strings.TrimSpace(tag)
+	if tag == "" {
+		return false
+	}
 	for _, item := range project.Tags {
-		if item == tag {
+		if strings.TrimSpace(item) == tag {
 			return true
 		}
 	}
@@ -1995,11 +2012,21 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		return nil, nil
 	}
 	key := bubaoProfileKey(projects)
-	digest := bubaoProfileFactDigest(projects)
 	// 定时任务也是事实：用户刚排上一件，早上那条「排成定时任务」就该换掉。
 	scheduled := bubaoProfileScheduledSource(a)
-	if len(scheduled) > 0 {
-		sum := sha256.Sum256([]byte(strings.Join(scheduled, "\n")))
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), scheduled)
+	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
+	//
+	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
+	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
+	//
+	// **放在摘要计算与复用判断之前**：这一轮刚沉淀上去的画像要立刻进
+	// 「+profile:」摘要，否则同一轮保存的摘要还不含它，下一轮刷新就被当成
+	// 画像变了，多问一次模型、多计一次次。
+	a.bubaoProfileSedimentHumanLayer(profile)
+	digest := bubaoProfileFactDigest(projects)
+	if display := bubaoProfileScheduledDisplay(scheduled); len(display) > 0 {
+		sum := sha256.Sum256([]byte(strings.Join(display, "\n")))
 		digest = digest + "+sched:" + hex.EncodeToString(sum[:8])
 	}
 	// 画像进了推荐之后，画像变了也要重做这张卡。shadow / off 下画像不影响
@@ -2011,16 +2038,6 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	if file, err := a.loadBubaoProfileBriefingFile(); err == nil {
 		existing = file
 	}
-	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), scheduled)
-	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
-	//
-	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层
-	// 画像。沉淀的是「这个人怎么干活」，换个机器该继续用（§2.3）。
-	//
-	// **放在复用判断之前**：卡被复用（当天第二次打开程序）时这张卡是现成的，
-	// 原来那条提前返回把沉淀一起带走了 —— 「M8 算出的结论沉淀进人层」就只
-	// 在**重做新卡**那天成立，其余时间这一层画像一直是空的。
-	a.bubaoProfileSedimentHumanLayer(profile)
 	decision := bubaoProfileDecideRefresh(existing, key, digest)
 	if decision.Reuse || decision.KeepExisting {
 		if existing == nil {

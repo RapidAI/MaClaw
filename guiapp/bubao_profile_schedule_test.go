@@ -1,9 +1,14 @@
 package guiapp
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/scheduler"
 	"github.com/RapidAI/CodeClaw/corelib/user"
 )
 
@@ -29,6 +34,16 @@ func TestBubaoProfileScheduleIgnoresBookkeepingRepeats(t *testing.T) {
 	if strings.Contains(profile.Tendency, "定时任务") {
 		t.Fatalf("tendency still pushes a scheduled task: %q", profile.Tendency)
 	}
+	if strings.Contains(strings.Join(profile.Habits, "\n"), "反复在做同一类活") {
+		t.Fatalf("bookkeeping labels were displayed as repeated work: %v", profile.Habits)
+	}
+	facts := strings.Join(profile.Facts, "\n")
+	if strings.Contains(facts, "反复做的是") {
+		t.Fatalf("fact sheet still tells the model these are repeated work:\n%s", facts)
+	}
+	if !strings.Contains(facts, "自己手动发起的小活儿") {
+		t.Fatalf("work type label should still be in the fact sheet:\n%s", facts)
+	}
 }
 
 // 同一件活手动做了几次本来就是排期的依据；但只要本机已有定时任务覆盖，
@@ -43,8 +58,11 @@ func TestBubaoProfileScheduleSkipsProjectsAlreadyCovered(t *testing.T) {
 	if !bubaoProfileHasScheduleRepeat(profile) {
 		t.Fatal("same-name repeats with nothing scheduled should still be proposed for scheduling")
 	}
-	scheduled := []string{
-		"北京天气PDF 每天早上7:00，搜索北京当天天气预报，生成一份北京天气 PDF 报告，存放到项目目录 C:\\Users\\ma139\\.maclaw\\data\\tasks\\北京天气-生成pdf-1796861525225579500 下",
+	if habits := strings.Join(profile.Habits, "\n"); !strings.Contains(habits, "反复在做同一类活：北京天气，生成pdf（3 个项目都有）") {
+		t.Fatalf("same-name repeats should still show the repeated-work habit: %s", habits)
+	}
+	scheduled := []bubaoProfileScheduledTask{
+		{Name: "北京天气PDF", Action: "每天早上7:00，搜索北京当天天气预报，生成一份北京天气 PDF 报告，存放到项目目录 C:\\Users\\ma139\\.maclaw\\data\\tasks\\北京天气-生成pdf-1796861525225579500 下"},
 	}
 	covered := bubaoProfileWithScheduled(profile, scheduled)
 	if bubaoProfileHasScheduleRepeat(covered) {
@@ -70,7 +88,13 @@ func TestBubaoProfileScheduleKeepsUserTagRepeatsAndDropsCoveredOnes(t *testing.T
 	if !bubaoProfileHasScheduleRepeat(profile) {
 		t.Fatalf("a user-authored tag shared by two projects is a real repeat: threads=%v", profile.Threads)
 	}
-	covered := bubaoProfileWithScheduled(profile, []string{"周报 每周一早上汇总上周进展"})
+	if habits := strings.Join(profile.Habits, "\n"); !strings.Contains(habits, "反复在做同一类活：周报（2 个项目都有）") {
+		t.Fatalf("user tag repeats should show the repeated-work habit: %s", habits)
+	}
+	if facts := strings.Join(profile.Facts, "\n"); !strings.Contains(facts, "反复做的是：周报") {
+		t.Fatalf("user tag repeats should be in the fact sheet: %s", facts)
+	}
+	covered := bubaoProfileWithScheduled(profile, []bubaoProfileScheduledTask{{Name: "周报", Action: "每周一早上汇总上周进展"}})
 	for _, repeat := range bubaoProfileRepeats(covered) {
 		if repeat.Label == "周报" {
 			t.Fatalf("all 周报 projects are covered by the scheduled task: %+v", repeat)
@@ -107,7 +131,7 @@ func TestBubaoProfileScheduleCoveredProjectsLeaveNoCandidateInRecallPool(t *test
 		{Name: "北京天气，生成pdf", Path: "D:/t/2", HasOutput: true},
 		{Name: "北京天气，生成pdf", Path: "D:/t/3", HasOutput: true},
 	}
-	scheduled := []string{"北京天气PDF 每天早上 7:00 生成一份北京天气 PDF 报告，保存到 北京天气-生成pdf 目录"}
+	scheduled := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上 7:00 生成一份北京天气 PDF 报告，保存到 北京天气-生成pdf 目录"}}
 	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone), scheduled)
 	for _, cand := range bubaoProfileRecallCandidates(profile, bubaoProfileHumanFacts{}) {
 		if cand.Class == bubaoProfileClassSchedule {
@@ -179,7 +203,7 @@ func TestBubaoProfileScheduleTaskCardsDoNotProposeCoveredSchedule(t *testing.T) 
 		{Name: "北京天气，生成pdf", Path: "D:/t/1", HasOutput: true},
 		{Name: "北京天气，生成pdf", Path: "D:/t/2", HasOutput: true},
 	}
-	scheduled := []string{"北京天气PDF 每天早上7点查北京天气，生成PDF报告"}
+	scheduled := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点查北京天气，生成PDF报告"}}
 	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, bubaoProfileTruncationNone), scheduled)
 	cards := bubaoProfileTaskCards(profile, []string{"北京天气"}, "workflow", nil, nil, bubaoProfileHumanTone{})
 	if len(cards) == 0 {
@@ -200,16 +224,16 @@ func TestBubaoProfileScheduleTaskCardsDoNotProposeCoveredSchedule(t *testing.T) 
 // 共享短标签 / 短 ASCII 项目名的覆盖判定要按词边界：标签 go 不能被 google 命中，
 // 项目名 AI 不能被 email 命中，Go 不能被 django 命中。
 func TestBubaoProfileScheduleCoveredUsesWordBoundaryForShortAscii(t *testing.T) {
-	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "天气看板", Tags: []string{"go"}}, "go", []string{"google 每日新闻摘要 每天8点"}) {
+	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "天气看板", Tags: []string{"go"}}, "go", []bubaoProfileScheduledTask{{Name: "google 每日新闻摘要 每天8点", Action: "google 每日新闻摘要 每天8点"}}) {
 		t.Fatal("tag go matched inside google")
 	}
-	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "AI", Path: "D:/t/ai"}, "AI", []string{"发送 email 日报 每天早上8点"}) {
+	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "AI", Path: "D:/t/ai"}, "AI", []bubaoProfileScheduledTask{{Name: "发送 email 日报 每天早上8点", Action: "发送 email 日报 每天早上8点"}}) {
 		t.Fatal("project AI matched inside email")
 	}
-	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "Go", Path: "D:/t/go"}, "Go", []string{"django 部署检查 每天9点"}) {
+	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "Go", Path: "D:/t/go"}, "Go", []bubaoProfileScheduledTask{{Name: "django 部署检查 每天9点", Action: "django 部署检查 每天9点"}}) {
 		t.Fatal("project Go matched inside django")
 	}
-	if !bubaoProfileScheduleCovered(BubaoProfileProject{Name: "Go", Path: "D:/t/go"}, "Go", []string{"Go 每日构建 每天8点"}) {
+	if !bubaoProfileScheduleCovered(BubaoProfileProject{Name: "Go", Path: "D:/t/go"}, "Go", []bubaoProfileScheduledTask{{Name: "Go 每日构建 每天8点", Action: "Go 每日构建 每天8点"}}) {
 		t.Fatal("a standalone Go task should still cover project Go")
 	}
 }
@@ -217,11 +241,11 @@ func TestBubaoProfileScheduleCoveredUsesWordBoundaryForShortAscii(t *testing.T) 
 // 只与无关任务共享前缀（「自动生成」）不能把项目判成已覆盖；真实变体仍要命中。
 func TestBubaoProfileScheduleCoveredRejectsSharedPrefixBigrams(t *testing.T) {
 	project := BubaoProfileProject{Name: "自动生成周报", Path: "D:/t/weekly"}
-	if bubaoProfileScheduleCovered(project, "自动生成周报", []string{"每天自动生成北京天气PDF"}) {
+	if bubaoProfileScheduleCovered(project, "自动生成周报", []bubaoProfileScheduledTask{{Name: "每天自动生成北京天气PDF", Action: "每天自动生成北京天气PDF"}}) {
 		t.Fatal("shared prefix 自动生成 covered an unrelated weekly report project")
 	}
 	weather := BubaoProfileProject{Name: "北京天气，生成pdf", Path: "D:/t/weather"}
-	if !bubaoProfileScheduleCovered(weather, "北京天气，生成pdf", []string{"北京天气PDF 每天早上7点查北京天气，生成PDF报告"}) {
+	if !bubaoProfileScheduleCovered(weather, "北京天气，生成pdf", []bubaoProfileScheduledTask{{Name: "北京天气PDF 每天早上7点查北京天气，生成PDF报告", Action: "北京天气PDF 每天早上7点查北京天气，生成PDF报告"}}) {
 		t.Fatal("weather PDF variant should still be covered")
 	}
 }
@@ -310,7 +334,221 @@ func TestBubaoProfileScheduleSedimentIgnoresBookkeepingThreads(t *testing.T) {
 // 单字项目名不能被任意含该字的定时任务误判成已覆盖。
 func TestBubaoProfileScheduleCoveredIgnoresSingleRuneNames(t *testing.T) {
 	project := BubaoProfileProject{Name: "甲", Path: "D:/t/a"}
-	if bubaoProfileScheduleCovered(project, "甲", []string{"每天提醒甲类报表"}) {
+	if bubaoProfileScheduleCovered(project, "甲", []bubaoProfileScheduledTask{{Name: "每天提醒甲类报表", Action: "每天提醒甲类报表"}}) {
 		t.Fatal("a one-rune project name must not match by substring")
+	}
+}
+
+// 短中文名/标签只看任务名，4 字符纯 ASCII 名不走二字片段：通用词「报告」与
+// latest 里的 test 都不能把无关项目判成已覆盖。
+func TestBubaoProfileScheduleCoveredShortNamesAndAsciiBigrams(t *testing.T) {
+	weather := []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点生成一份北京天气PDF报告"}}
+	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "月度账单", Tags: []string{"报告"}}, "报告", weather) {
+		t.Fatal("short Chinese tag 报告 matched a generic word in an unrelated task action")
+	}
+	if bubaoProfileScheduleCovered(BubaoProfileProject{Name: "报告", Path: "D:/t/report"}, "报告", weather) {
+		t.Fatal("short Chinese project name 报告 matched a generic word in an unrelated task action")
+	}
+	reportTask := []bubaoProfileScheduledTask{{Name: "周报报告", Action: "每周一生成"}}
+	if !bubaoProfileScheduleCovered(BubaoProfileProject{Name: "月度账单", Tags: []string{"报告"}}, "报告", reportTask) {
+		t.Fatal("a task actually named 周报报告 should still cover tag 报告")
+	}
+	testProject := BubaoProfileProject{Name: "test", Path: "D:/t/test"}
+	if bubaoProfileScheduleCovered(testProject, "test", []bubaoProfileScheduledTask{{Name: "latest", Action: "每天查看最新版本"}}) {
+		t.Fatal("4-char ASCII name test matched latest via bigram coverage")
+	}
+	if !bubaoProfileScheduleCovered(testProject, "test", []bubaoProfileScheduledTask{{Name: "test 每日构建", Action: "每天跑一次"}}) {
+		t.Fatal("standalone ASCII task name test should still cover project test")
+	}
+}
+
+// 多标签项目里非主类型的共享标签同样是真重复（周报被发票主类型挤掉也要认）。
+func TestBubaoProfileScheduleKeepsSharedTagsBeyondPrimaryType(t *testing.T) {
+	projects := []BubaoProfileProject{
+		{Name: "报价单", Path: "D:/t/quote", Tags: []string{"周报", "发票"}},
+		{Name: "报销单", Path: "D:/t/reimb", Tags: []string{"周报", "发票"}},
+		{Name: "开票记录", Path: "D:/t/invoice", Tags: []string{"发票"}},
+	}
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	found := false
+	for _, repeat := range bubaoProfileRepeats(profile) {
+		if repeat.Label == "周报" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("shared tag 周报 disappeared when 发票 was the primary type: %+v", bubaoProfileRepeats(profile))
+	}
+}
+
+// 守门：周期词的各类变体要拦住；Closeout 的「收尾的排期」、描述已有工作的
+// 「每天的汇总脚本」和裸「自动保存」不能误杀。
+func TestBubaoProfileScheduleGuardPeriodVariantsAndDescriptivePhrases(t *testing.T) {
+	name := "北京天气，生成pdf"
+	blocked := []BubaoProfileSuggestion{
+		{Title: "把「" + name + "」设成每晚自动汇总", Prompt: "每晚自动汇总一次"},
+		{Title: "把「" + name + "」改成每个月重跑一次", Prompt: "每个月重跑一次"},
+		{Title: "把「" + name + "」设成每隔两小时检查一回", Prompt: "每隔两小时检查一回"},
+		{Title: "把「" + name + "」按天汇总", Prompt: "按天汇总一次"},
+	}
+	for _, suggestion := range blocked {
+		if !bubaoProfileSuggestionPushesSchedule(suggestion, name) {
+			t.Fatalf("schedule wording variant slipped through: %+v", suggestion)
+		}
+	}
+	allowed := []BubaoProfileSuggestion{
+		{Title: "把「" + name + "」的每天的汇总脚本理顺", Prompt: "在项目里把每天的汇总脚本理顺，自动保存中间结果。"},
+		{Title: "给「" + name + "」留一条收尾的排期", Prompt: "在这个项目里定一条收尾的排期，把剩下的说明补齐。"},
+		{Title: "把「" + name + "」的自动保存开关打开", Prompt: "打开自动保存。"},
+	}
+	for _, suggestion := range allowed {
+		if bubaoProfileSuggestionPushesSchedule(suggestion, name) {
+			t.Fatalf("legitimate wording was wrongly dropped by the schedule guard: %+v", suggestion)
+		}
+	}
+}
+
+// 已覆盖的重复仍有「反复做同类活」的事实，沉淀层不该因为排了定时任务就不写。
+func TestBubaoProfileScheduleSedimentCountsCoveredRepeats(t *testing.T) {
+	projects := []BubaoProfileProject{
+		{Name: "北京天气，生成pdf", Path: "D:/t/1", HasOutput: true},
+		{Name: "北京天气，生成pdf", Path: "D:/t/2", HasOutput: true},
+		{Name: "北京天气，生成pdf", Path: "D:/t/3", HasOutput: true},
+	}
+	profile := bubaoProfileWithScheduled(
+		bubaoProfileFinish(projects, bubaoProfileTruncationNone),
+		[]bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点查北京天气，生成PDF报告"}},
+	)
+	if len(bubaoProfileRepeats(profile)) != 0 {
+		t.Fatalf("setup: covered repeats should carry no schedule suggestion: %+v", bubaoProfileRepeats(profile))
+	}
+	found := false
+	for _, item := range bubaoProfileSedimentValues(profile) {
+		if item.dimension == user.DimensionWorkPatterns && item.value == "反复做的同类活适合交出去" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("a covered repeat is still repeated work and must sediment the work pattern")
+	}
+}
+
+// 内部工作类型标签不是目标，不能沉淀进 CurrentGoals。
+func TestBubaoProfileScheduleSedimentSkipsInternalFocus(t *testing.T) {
+	for _, focus := range []string{"自己手动发起的小活儿", "manual_task"} {
+		profile := BubaoUserProfile{
+			Focus:    focus,
+			Projects: []BubaoProfileProject{{Name: "甲活", Path: "D:/t/a", HasOutput: true}},
+		}
+		for _, item := range bubaoProfileSedimentValues(profile) {
+			if item.dimension == user.DimensionCurrentGoals && item.value == focus {
+				t.Fatalf("internal work label %q was sedimented as a current goal: %+v", focus, item)
+			}
+		}
+	}
+}
+
+// 旧版本沉淀的「反复做的同类活适合交出去」：本机没有真重复时不能继续上卡。
+func TestBubaoProfileScheduleDropsStaleRepeatWorkPattern(t *testing.T) {
+	got := bubaoProfileDropStaleRepeatWorkPatterns([]string{"反复做的同类活适合交出去", "先跑通"})
+	if len(got) != 1 || got[0] != "先跑通" {
+		t.Fatalf("stale repeat work pattern not dropped: %v", got)
+	}
+	if got := bubaoProfileDropStaleRepeatWorkPatterns(nil); got != nil {
+		t.Fatalf("nil input should stay nil: %v", got)
+	}
+
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+	t.Setenv(user.ProfileModeEnvVar, "on")
+	model := app.userModelForOwner(user.DesktopOwnerID)
+	if model == nil {
+		t.Fatal("profile model missing")
+	}
+	ev := user.Evidence{Observation: "反复做的同类活适合交出去", Timestamp: time.Now(), Source: "pattern"}
+	if err := model.UpdateDimension(user.DimensionWorkPatterns, "反复做的同类活适合交出去", ev); err != nil {
+		t.Fatal(err)
+	}
+	projects := []BubaoProfileProject{
+		{Name: "甲活", Path: "D:/t/a", HasOutput: true},
+		{Name: "乙活", Path: "D:/t/b", HasOutput: true},
+	}
+	profile := bubaoProfileFinish(projects, bubaoProfileTruncationNone)
+	app.bubaoProfileApplyHumanCard(&profile)
+	if profileHumanCardHas(profile.Habits, "反复做的同类活适合交出去") {
+		t.Fatalf("stale repeat work pattern reached the card: %v", profile.Habits)
+	}
+	if strings.Contains(strings.Join(profile.Facts, "\n"), "反复做的同类活适合交出去") {
+		t.Fatalf("stale repeat work pattern reached the fact sheet: %v", profile.Facts)
+	}
+}
+
+// 本机定时任务来源：过期/空任务与 bot 任务过滤掉，按显示串排序并保留名字与交待。
+func TestBubaoProfileScheduleTasksFromListFiltersAndSorts(t *testing.T) {
+	all := []scheduler.ScheduledTask{
+		{Name: " Beta ", Action: " second ", Status: "active"},
+		{Name: "Alpha", Action: "first", Status: "paused"},
+		{Name: "Expired", Action: "old", Status: "expired"},
+		{Name: "  ", Action: "   ", Status: "active"},
+		{Name: "BotOnly", Action: "bot", Status: "active", DesktopBotID: "bot-1"},
+	}
+	got := bubaoProfileScheduledTasksFromList(localPlanTasks(all))
+	if len(got) != 2 {
+		t.Fatalf("task list = %+v, want 2 entries", got)
+	}
+	if got[0].Name != "Alpha" || got[0].Action != "first" || got[1].Name != "Beta" || got[1].Action != "second" {
+		t.Fatalf("task list not trimmed/sorted: %+v", got)
+	}
+	if display := bubaoProfileScheduledDisplay(got); len(display) != 2 || display[0] != "Alpha first" || display[1] != "Beta second" {
+		t.Fatalf("display strings = %v", display)
+	}
+}
+
+// 定时任务摘要段只到 +profile: 之前；画像摘要追加在后面不能改写它。
+func TestBubaoProfileScheduledDigestStopsBeforeProfileSuffix(t *testing.T) {
+	cases := map[string]string{
+		"base+sched:abc123+profile:def456": "abc123",
+		"base+sched:abc123":                "abc123",
+		"base+profile:def456":              "",
+		"base":                             "",
+	}
+	for digest, want := range cases {
+		if got := bubaoProfileScheduledDigest(digest); got != want {
+			t.Fatalf("digest %q -> %q, want %q", digest, got, want)
+		}
+	}
+}
+
+// IM 工具里每一处定时任务变更事件都必须紧跟画像卡刷新：否则同会话里的旧卡
+// 仍会把刚排好的活再推荐一遍。
+func TestBubaoProfileScheduleChangeRefreshesProfileAtEveryIMEntry(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(file), "im_tools_misc.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceLines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
+	found := 0
+	for i, line := range sourceLines {
+		if !strings.Contains(line, "emitAppEvent(\"scheduled-tasks-changed\")") {
+			continue
+		}
+		found++
+		refreshed := false
+		for j := i + 1; j < len(sourceLines) && j <= i+3; j++ {
+			if strings.Contains(sourceLines[j], "bubaoProfileRefreshAfterScheduleChange") {
+				refreshed = true
+				break
+			}
+		}
+		if !refreshed {
+			t.Fatalf("im_tools_misc.go:%d emits scheduled-tasks-changed without refreshing the profile card", i+1)
+		}
+	}
+	if found < 6 {
+		t.Fatalf("expected at least 6 scheduled-task change emits in im_tools_misc.go, found %d", found)
 	}
 }

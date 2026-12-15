@@ -65,6 +65,21 @@ var bubaoProfileHumanWorkLines = []struct {
 	{value: "开工多于收尾，先把手头开了的收掉", prefix: "这几个项目里只有", text: "开工多于收尾，先把手头开了的收掉"},
 }
 
+// bubaoProfileDropStaleRepeatWorkPatterns 去掉旧沉淀留下来的「反复做的同类活」结论。
+func bubaoProfileDropStaleRepeatWorkPatterns(values []string) []string {
+	if len(values) == 0 {
+		return values
+	}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) == "反复做的同类活适合交出去" {
+			continue
+		}
+		out = append(out, value)
+	}
+	return out
+}
+
 // bubaoProfileHumanValuePresent 说人层的这一维里有没有这句话。
 //
 // 比的是**逐字相同**：人层的取值是结论本身（「产出清一色是文档」），不是
@@ -195,6 +210,11 @@ func (a *App) bubaoProfileApplyHumanCard(profile *BubaoUserProfile) {
 		return
 	}
 	facts := a.bubaoProfileHumanFacts()
+	if len(bubaoProfileRealRepeats(profile.Projects)) == 0 {
+		// 旧版本可能把簿记标签当成「反复做的同类活」沉淀进了人层；本机现在
+		// 没有真重复时不让这条旧结论继续顶到卡上、喂给模型。
+		facts.WorkPatterns = bubaoProfileDropStaleRepeatWorkPatterns(facts.WorkPatterns)
+	}
 	habits := bubaoProfileHumanCardHabits(facts, profile.Habits)
 	if bubaoProfileSameHabits(habits, profile.Habits) {
 		return

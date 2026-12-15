@@ -63,7 +63,10 @@ func bubaoProfileSedimentValues(profile BubaoUserProfile) []bubaoProfileSediment
 		})
 	}
 	// 当前主线与目标：主线（脱名后才准进 —— 主线可能来自用户自己写的标签）。
-	if focus := strings.TrimSpace(profile.Focus); focus != "" && !bubaoProfileFocusCarriesProjectName(focus, profile.Projects) {
+	// 簿记标签翻出来的工作类型（「自己手动发起的小活儿」）不是目标，不能沉淀。
+	if focus := strings.TrimSpace(profile.Focus); focus != "" &&
+		!bubaoProfileFocusCarriesProjectName(focus, profile.Projects) &&
+		!bubaoProfileIsInternalWorkLabel(focus) {
 		out = append(out, bubaoProfileSedimentValue{
 			dimension: user.DimensionCurrentGoals,
 			value:     focus,
@@ -72,7 +75,9 @@ func bubaoProfileSedimentValues(profile BubaoUserProfile) []bubaoProfileSediment
 	}
 	// 办事偏好：同一类活反复出现（M8 自己说这是最值钱的一条），
 	// 没有它再看开工比收尾多不多。
-	if len(bubaoProfileRepeats(profile)) > 0 {
+	// 沉淀的是「这个人是否在重复做同类活」，与那件活是否已经排了定时
+	// 任务无关，所以用不过滤 Scheduled 的真重复判据。
+	if len(bubaoProfileRealRepeats(profile.Projects)) > 0 {
 		out = append(out, bubaoProfileSedimentValue{
 			dimension: user.DimensionWorkPatterns,
 			value:     "反复做的同类活适合交出去",
