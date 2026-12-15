@@ -13,6 +13,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -28,11 +30,12 @@ import (
 )
 
 // The modes, mirroring the local L3 head:
-//   off    - the remote decision model decides everything (default until
-//           the head is trusted);
-//   shadow - the local model decides on paper: its verdict is logged next
-//           to the remote one, and the remote one still decides;
-//   on     - the local model decides when it is sure enough.
+//
+//	off    - the remote decision model decides everything (default until
+//	        the head is trusted);
+//	shadow - the local model decides on paper: its verdict is logged next
+//	        to the remote one, and the remote one still decides;
+//	on     - the local model decides when it is sure enough.
 const (
 	srvIntakeLocalOff    = "off"
 	srvIntakeLocalShadow = "shadow"
@@ -53,8 +56,14 @@ type srvLocalIntakeDecider struct {
 	headRead    bool
 	headRetryAt time.Time
 	cache       *decision.VectorCache
-	logMu       sync.Mutex
-	logFile     *os.File
+}
+
+// srvIntakeShadowLog is the single append-only writer shared by the local
+// shadow verdict and the online decision outcome.
+var srvIntakeShadowLog struct {
+	mu   sync.Mutex
+	path string
+	file *os.File
 }
 
 func newSrvLocalIntakeDecider() *srvLocalIntakeDecider {
@@ -156,14 +165,14 @@ func (d *srvLocalIntakeDecider) DecideIntake(ctx context.Context, p agentservice
 	raw := srvIntakeAnswerFromVerdict(v, content, running)
 	if raw == "" {
 		// the model picked a decision the runtime cannot act on
-		d.record(p, content, v, "no_action")
+		d.record(p, in, content, running, v, "no_action")
 		return "", false
 	}
 	if mode == srvIntakeLocalShadow {
-		d.record(p, content, v, raw)
+		d.record(p, in, content, running, v, raw)
 		return "", false
 	}
-	d.record(p, content, v, raw)
+	d.record(p, in, content, running, v, raw)
 	return raw, true
 }
 
@@ -260,38 +269,121 @@ func srvIntakeAnswerFromVerdict(v decision.Verdict, content string, running []ag
 	return string(b)
 }
 
-// record writes one shadow line: what the local model decided, how sure it
-// was, and what it would have done.
-func (d *srvLocalIntakeDecider) record(p agentservice.Principal, content string, v decision.Verdict, action string) {
-	path := os.Getenv("MACLAW_INTAKE_LOCAL_LOG")
+// srvIntakeContentHash keys the local verdict and the online decision for the
+// same message. Both sides trim content the same way the intake path does.
+func srvIntakeContentHash(content string) string {
+	sum := sha1.Sum([]byte(strings.TrimSpace(content)))
+	return hex.EncodeToString(sum[:])
+}
+
+// srvAppendIntakeShadowRecord writes one JSON line to MACLAW_INTAKE_LOCAL_LOG.
+// The writer is shared by the local shadow verdict and the remote outcome, so
+// a recorded sample carries both the context the head saw and its production
+// label.
+func srvAppendIntakeShadowRecord(rec map[string]any) {
+	path := strings.TrimSpace(os.Getenv("MACLAW_INTAKE_LOCAL_LOG"))
 	if path == "" {
 		return
-	}
-	d.logMu.Lock()
-	defer d.logMu.Unlock()
-	if d.logFile == nil {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return
-		}
-		d.logFile = f
-	}
-	rec := map[string]any{
-		"ts":     time.Now().Format(time.RFC3339Nano),
-		"tenant": p.TenantID,
-		"user":   p.UserID,
-		"action": v.Action,
-		"task":   v.TaskID,
-		"conf":   v.Conf,
-		"undecided": v.Undecided,
-		"answer": action,
-		"text":   content,
 	}
 	b, err := json.Marshal(rec)
 	if err != nil {
 		return
 	}
-	_, _ = d.logFile.Write(append(b, '\n'))
+	srvIntakeShadowLog.mu.Lock()
+	defer srvIntakeShadowLog.mu.Unlock()
+	if srvIntakeShadowLog.file == nil || srvIntakeShadowLog.path != path {
+		if srvIntakeShadowLog.file != nil {
+			_ = srvIntakeShadowLog.file.Close()
+			srvIntakeShadowLog.file = nil
+		}
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return
+		}
+		srvIntakeShadowLog.file = f
+		srvIntakeShadowLog.path = path
+	}
+	_, _ = srvIntakeShadowLog.file.Write(append(b, '\n'))
+}
+
+// srvCloseIntakeShadowLog closes the shared writer. Tests call it so a temp
+// file is not held open on Windows; the server never needs to close it.
+func srvCloseIntakeShadowLog() {
+	srvIntakeShadowLog.mu.Lock()
+	defer srvIntakeShadowLog.mu.Unlock()
+	if srvIntakeShadowLog.file != nil {
+		_ = srvIntakeShadowLog.file.Close()
+	}
+	srvIntakeShadowLog.file = nil
+	srvIntakeShadowLog.path = ""
+}
+
+// record writes the local shadow verdict with the exact state the head saw.
+// This is the input half of a training sample: the online decision outcome
+// written by srvRecordIntakeRemote is the automatic label half.
+func (d *srvLocalIntakeDecider) record(p agentservice.Principal, in agentservice.BotIntakeInput, content string, running []agentservice.BotIntakeRun, v decision.Verdict, action string) {
+	tasks := make([]map[string]string, 0, len(running))
+	for _, r := range running {
+		id := strings.TrimSpace(r.RunID)
+		if id == "" {
+			continue
+		}
+		tasks = append(tasks, map[string]string{
+			"run_id": id,
+			"task":   strings.TrimSpace(r.Task),
+		})
+	}
+	rec := map[string]any{
+		"ts":           time.Now().Format(time.RFC3339Nano),
+		"type":         "local",
+		"tenant":       p.TenantID,
+		"user":         p.UserID,
+		"bot_id":       strings.TrimSpace(in.BotID),
+		"content_sha1": srvIntakeContentHash(content),
+		"content_len":  len(strings.TrimSpace(content)),
+		"text":         strings.TrimSpace(content),
+		"lang":         strings.TrimSpace(in.Lang),
+		"phase":        strings.TrimSpace(in.Phase),
+		"no_desktop":   in.NoDesktop,
+		"ask_run":      strings.TrimSpace(in.AskRun),
+		"opening":      len(tasks) == 0,
+		"prev":         srvLastEarlierUserLine(in.Earlier),
+		"running":      tasks,
+		"action":       v.Action,
+		"task":         v.TaskID,
+		"conf":         v.Conf,
+		"undecided":    v.Undecided,
+		"answer":       action,
+	}
+	srvAppendIntakeShadowRecord(rec)
+}
+
+// srvRecordIntakeRemote writes the online decision outcome for one bot-intake
+// call. Pairing it with the local record by content_sha1 + time yields a
+// real-traffic sample already labelled by the existing production decision
+// path, with no extra model call.
+func srvRecordIntakeRemote(p agentservice.Principal, instanceID string, in agentservice.BotIntakeInput, out agentservice.BotIntake) {
+	if strings.TrimSpace(os.Getenv("MACLAW_INTAKE_LOCAL_LOG")) == "" {
+		return
+	}
+	content := strings.TrimSpace(in.Content)
+	rec := map[string]any{
+		"ts":           time.Now().Format(time.RFC3339Nano),
+		"type":         "remote",
+		"tenant":       p.TenantID,
+		"user":         p.UserID,
+		"bot_id":       strings.TrimSpace(in.BotID),
+		"instance":     strings.TrimSpace(instanceID),
+		"content_sha1": srvIntakeContentHash(content),
+		"content_len":  len(content),
+		"kind":         out.Kind,
+		"run_id":       strings.TrimSpace(out.RunID),
+		"pace":         out.Pace,
+		"phase":        out.Phase,
+		"spec":         out.Spec,
+		"undecided":    out.Undecided,
+	}
+	srvAppendIntakeShadowRecord(rec)
 }
 
 // srvCurrentIntentEmbedder returns the embedder the process already holds.

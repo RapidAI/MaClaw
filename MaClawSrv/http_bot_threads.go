@@ -92,6 +92,7 @@ func (s *HTTPServer) handleBotIntake(w http.ResponseWriter, r *http.Request, p a
 		writeRedactedError(w, err, s.svc.DataRoot())
 		return
 	}
+	srvRecordIntakeRemote(p, r.PathValue("instanceId"), in, out)
 	if schedErr := persistDesktopBotSchedule(p, r.PathValue("instanceId"), in, out); schedErr != nil {
 		msg := "Schedule could not be saved: " + schedErr.Error()
 		if scheduleErrorPrefersChinese(in.Lang, in.Content) {
