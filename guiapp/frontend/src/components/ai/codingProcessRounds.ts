@@ -74,6 +74,23 @@ export interface CodingProcessRoundCounts {
     tools: number;
 }
 
+/**
+ * One painted 思考过程 block: consecutive thinking rows of a round merged
+ * into a single thought.
+ */
+export interface CodingProcessThoughtBlock {
+    /** Stable React key and trail-clean cache id: the first row's id. */
+    id: string;
+    /** The block's item: the first row's item carrying the merged text. */
+    item: CodingAgentTimelineItem;
+    /** Trail index of the first row of the block. */
+    firstIndex: number;
+    /** Trail index of the last row of the block. */
+    lastIndex: number;
+    /** True when one of the block's rows is the live thought. */
+    live: boolean;
+}
+
 /** One row of the expanded detail list. */
 export interface CodingProcessDetailRow {
     kind: CodingAgentProcessKind;
@@ -305,6 +322,71 @@ function codingProcessAdvisorCallFailed(progress: CodingAgentProgress | null): b
     return !(progress.model || "").trim();
 }
 
+/**
+ * True when only thinking rows (and hidden rows) sit between the two trail
+ * indexes: the thoughts touch and are one thought.
+ */
+function codingThoughtRowsTouch(
+    items: CodingAgentTimelineItem[],
+    hidden: ReadonlySet<number>,
+    fromIndex: number,
+    toIndex: number,
+): boolean {
+    for (let index = fromIndex + 1; index < toIndex; index++) {
+        if (hidden.has(index)) continue;
+        const item = items[index];
+        if (!item || item.kind === "thinking") continue;
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Merge a round's consecutive thinking rows into the blocks the timeline paints.
+ *
+ * A model round can deliver one thought as several timeline rows: the reasoning
+ * stream splits around status events, or a resumed thought lands after a
+ * preamble. Painting one 思考过程 box per row turns that single thought into a
+ * wall of look-alike rows. Rows that touch in the trail (only hidden or blank
+ * rows between them) are one thought and paint as one block; a tool call
+ * between two rows keeps them apart. Blank rows (rules and step banners)
+ * carry nothing and are skipped.
+ */
+export function codingProcessThoughtBlocks(
+    items: CodingAgentTimelineItem[],
+    hidden: ReadonlySet<number>,
+    round: CodingProcessRound,
+    lastThinkingIndex = -1,
+): CodingProcessThoughtBlock[] {
+    const blocks: CodingProcessThoughtBlock[] = [];
+    let previousIndex = -1;
+    for (const row of round.thinking) {
+        const content = row.item.content || "";
+        if (codingThoughtTextIsBlank(content)) continue;
+        const live = row.index === lastThinkingIndex;
+        const previous = blocks[blocks.length - 1];
+        if (previous && codingThoughtRowsTouch(items, hidden, previousIndex, row.index)) {
+            const head = previous.item.content || "";
+            const merged = !head || !content || head.endsWith("\n") || content.startsWith("\n")
+                ? head + content
+                : head + "\n" + content;
+            previous.item = { ...previous.item, content: merged };
+            previous.lastIndex = row.index;
+            previous.live = previous.live || live;
+        } else {
+            blocks.push({
+                id: row.item.id,
+                item: { ...row.item, content },
+                firstIndex: row.index,
+                lastIndex: row.index,
+                live,
+            });
+        }
+        previousIndex = row.index;
+    }
+    return blocks;
+}
+
 /** The tool kind of a row: a coding event, or a session tool row. */
 function codingProcessRowKind(progress: CodingAgentProgress | null, content: string): CodingAgentProcessKind {
     if (progress) {
@@ -488,9 +570,10 @@ export function codingAgentRoundCounts(round: CodingProcessRound): CodingProcess
                 break;
         }
     }
-    // A blank thought is a rule or a banner, not a thought: it must not
-    // inflate the count.
-    const thoughts = round.thinking.filter((row) => !codingThoughtTextIsBlank(row.item.content)).length;
+    // The round's thinking rows paint as one merged 思考过程 block, so the
+    // closing line counts that block: the count names the row above it.
+    // A blank thought is a rule or a banner, not a thought.
+    const thoughts = round.thinking.some((row) => !codingThoughtTextIsBlank(row.item.content)) ? 1 : 0;
     return {
         thoughts,
         viewed: viewed.size,

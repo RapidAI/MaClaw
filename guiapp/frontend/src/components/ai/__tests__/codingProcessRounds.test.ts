@@ -4,6 +4,7 @@ import {
     codingAgentRoundCounts,
     codingAgentRoundDetailRows,
     codingAgentRoundSummaryText,
+    codingProcessThoughtBlocks,
 } from '../codingProcessRounds';
 import type { CodingAgentTimelineItem } from '../useAIAssistant';
 
@@ -337,5 +338,60 @@ describe('coding process rounds', () => {
         expect(rounds).toHaveLength(2);
         expect(rounds[0].narration).toBe('先摸清仓库结构。');
         expect(rounds[1].narration).toBe('再看性能基建。');
+    });
+
+    it('merges consecutive thinking rows of a round into one thought block', () => {
+        // One model round delivers its reasoning as several timeline rows
+        // when the stream splits around status events. They are one thought:
+        // one block, and the closing count names that block.
+        const items = [
+            row('n1', 1, event({ event: 'assistant_note', phase: 'running', round: 1, task_id: 'T1', detail: '先摸清仓库。' })),
+            row('t1', 2, '先看入口文件。', 'thinking'),
+            row('t2', 3, '再看测试。', 'thinking'),
+            row('t3', 4, '最后确认边界。', 'thinking'),
+            row('c1', 5, event({ event: 'tool_finished', phase: 'running', round: 1, task_id: 'T1', detail: 'bash', outcome: 'success', command: 'go test ./...' })),
+        ];
+        const rounds = buildCodingProcessRounds(items, noVisibility.hidden, noVisibility.notes);
+        const blocks = codingProcessThoughtBlocks(items, noVisibility.hidden, rounds[0]);
+        expect(blocks).toHaveLength(1);
+        expect(blocks[0].id).toBe('t1');
+        expect(blocks[0].item.content).toBe('先看入口文件。\n再看测试。\n最后确认边界。');
+        expect(blocks[0].firstIndex).toBe(1);
+        expect(blocks[0].lastIndex).toBe(3);
+        expect(codingAgentRoundSummaryText(codingAgentRoundCounts(rounds[0]), 'zh-Hans')).toBe('思考 1 次, 执行 1 条命令');
+    });
+
+    it('keeps a thought apart when a tool row sits between two thinking rows', () => {
+        // An unstamped trail joins one round, but the tool call between the
+        // two thoughts is a real boundary: they must not merge into one block.
+        const items = [
+            row('t1', 1, '先看入口。', 'thinking'),
+            row('c1', 2, event({ event: 'tool_finished', phase: 'running', detail: 'bash', outcome: 'success', command: 'ls' })),
+            row('t2', 3, '再读实现。', 'thinking'),
+            row('c2', 4, event({ event: 'tool_finished', phase: 'running', detail: 'bash', outcome: 'success', command: 'cat a.go' })),
+        ];
+        const rounds = buildCodingProcessRounds(items, noVisibility.hidden, noVisibility.notes);
+        expect(rounds).toHaveLength(1);
+        const blocks = codingProcessThoughtBlocks(items, noVisibility.hidden, rounds[0]);
+        expect(blocks).toHaveLength(2);
+        expect(blocks[0].item.content).toBe('先看入口。');
+        expect(blocks[1].item.content).toBe('再读实现。');
+        expect(blocks[1].firstIndex).toBe(2);
+    });
+
+    it('skips blank thinking rows and treats a hidden row as no boundary', () => {
+        const items = [
+            row('t1', 1, '第一段。', 'thinking'),
+            row('b1', 2, '---', 'thinking'),
+            row('p1', 3, event({ event: 'tool_finished', phase: 'running', round: 1, detail: 'bash', outcome: 'success', command: 'true' })),
+            row('t2', 4, '第二段。', 'thinking'),
+        ];
+        const rounds = buildCodingProcessRounds(items, noVisibility.hidden, noVisibility.notes);
+        // The hidden progress row leaves nothing visible between the two
+        // thoughts, so they still merge. The blank row carries no text.
+        const blocks = codingProcessThoughtBlocks(items, new Set([2]), rounds[0]);
+        expect(blocks).toHaveLength(1);
+        expect(blocks[0].item.content).toBe('第一段。\n第二段。');
+        expect(blocks[0].lastIndex).toBe(3);
     });
 });
