@@ -225,7 +225,6 @@ export function SessionAgentProcessBlock({
                         gives its purpose line. */}
                     {goal ? (
                         <div className="caps-process-goal mc-session-process-goal" data-testid="assistant-process-goal">
-                            <span className="caps-process-goal-label">{localizeText(lang, "Goal", "目标", "目標")}</span>
                             <span className="caps-process-goal-text">{renderGoal(goal)}</span>
                         </div>
                     ) : null}

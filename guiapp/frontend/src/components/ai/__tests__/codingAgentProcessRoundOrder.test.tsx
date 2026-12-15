@@ -324,7 +324,7 @@ describe("coding round order", () => {
         );
 
         const goal = screen.getByTestId("coding-agent-process-goal");
-        expect(goal.textContent || "").toContain("目标");
+        expect(goal.textContent || "").not.toContain("目标");
         expect(goal.textContent || "").toContain("我先查看当前工作区与远端状态");
         // The thought it came from is not painted twice: the row was all
         // goal, so it drops out of the blocks and the count follows.

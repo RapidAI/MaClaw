@@ -562,7 +562,6 @@ function CodingAgentProcessTimelineImpl({
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
             {goal ? (
                 <div className="caps-process-goal" data-testid="coding-agent-process-goal">
-                    <span className="caps-process-goal-label">{localizeText(lang, "Goal", "目标", "目標")}</span>
                     <span className="caps-process-goal-text" title={codingProcessGoalTooltip(goal)}>{goalLine}</span>
                 </div>
             ) : null}

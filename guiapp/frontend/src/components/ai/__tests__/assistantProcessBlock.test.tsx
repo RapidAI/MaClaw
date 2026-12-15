@@ -169,8 +169,9 @@ describe("session process block", () => {
         const strip = screen.getByTestId("assistant-tool-flip");
         const summary = screen.getByTestId("assistant-process-summary");
 
-        // The goal line is the coding trail's own row.
-        expect(goal.textContent || "").toContain("目标");
+        // The goal line is the coding trail's own row, without a label in
+        // front of the sentence.
+        expect(goal.textContent || "").not.toContain("目标");
         expect(goal.textContent || "").toContain("先在本机做一次连通性和 DNS 实测");
         // One paragraph is all goal, so there is no progress block under it.
         expect(screen.queryByTestId("assistant-process-body")).toBeNull();
@@ -759,7 +760,7 @@ describe("session process block", () => {
 
         const goal = screen.getByTestId("assistant-process-goal");
         // The goal leads, and it says what the model was about to do.
-        expect(goal.textContent || "").toContain("目标");
+        expect(goal.textContent || "").not.toContain("目标");
         expect(goal.textContent || "").toContain("让我先查实际状态");
         // The thought that became the goal is not a row as well.
         const thoughts = screen.getAllByTestId("coding-agent-thought");
@@ -801,7 +802,7 @@ describe("session process block", () => {
         // The goal row is prose: it carries the sentence in front of the
         // first fence, and the fence and the code stay out of it.
         const goal = screen.getByTestId("assistant-process-goal");
-        expect(goal.textContent || "").toContain("目标");
+        expect(goal.textContent || "").not.toContain("目标");
         expect(goal.textContent || "").toContain("让我先查实际状态");
         expect(goal.textContent || "").not.toContain("```");
         expect(goal.textContent || "").not.toContain("netns");

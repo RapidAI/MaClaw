@@ -2826,7 +2826,7 @@ describe('CodingAgentProgressStatus', () => {
             />,
         );
         const goal = screen.getByTestId('coding-agent-process-goal');
-        expect(goal.textContent).toContain('目标');
+        expect(goal.textContent).not.toContain('目标');
         expect(goal.textContent).toContain('Fix the scanner CLI');
     });
 
