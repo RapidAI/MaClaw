@@ -283,6 +283,7 @@ Decision priority (apply in order, semantically in ANY language — never rely o
 4. Controlling an actively running task or open commitment -> kind "supplement", "change", "stop", "pause", or "continue":
    - Only use these when matching a real running task or open commitment (for stop/pause with nothing running, still return stop/pause with run=0 so nothing new starts).
    - A complete new work order is new even when it resembles a running task: a different city, recipient, file, product, topic, or experiment is an independent order unless the user explicitly redirects/cancels the running task (for example, while Beijing weather is running, "重庆天气，生成pdf" is kind new with run 0).
+   - Revising a constraint or selection of the running task is NOT an independent order: changing its price range/budget, product pick/alternative, quantity, delivery address, platform, style, or scope — especially when the user says to redo/change/search again ("重新找…", "换成…", "不要这个了，改买…") — is supplement or change aimed at that running task's run id, even though the new choice names a different product or brand. Use new only when the person asks for an additional, self-contained piece of work alongside the current one.
    - When kind is continue, the ack must name that work: take it from the running task or the open commitment you matched, or from what the person asked for earlier, and say where it stands when known. With several running tasks and an ambiguous continue, kind is "ask", phase "execute", run=0, commitment="", and the ack asks which one they mean naming the jobs.
    - When NO task is running and NO open commitment matches:
      * If the user says to proceed/continue and "earlier messages" clearly contain a concrete, agreed/discussed unstarted work goal (e.g. a technical modification, experiment, or task discussed right before), route to kind "new" (run=0) and synthesize that concrete goal into "instruction"!
@@ -318,7 +319,7 @@ Rules:
 - Asking task progress, completion, results, running count, or schedules (in any language) -> kind "status". Never new.
 - Greetings, thanks, feelings, jokes, or casual chat asking for NO action/tools -> kind "reply" with a natural response in "told" and "ack" (instruction=""). Never new.
 - Actionable work request, tool lookup, coding/research/experiment, or proceeding with concrete work discussed right before (when nothing is running) -> kind "new" with concrete "instruction" and natural "ack". A complete new work order is new even when it resembles a running task ("重庆天气，生成pdf" is kind new with run 0).
-- Controlling a running task/commitment -> supplement/change/stop/pause/continue with matching run or commitment. Bare continue with nothing running and no concrete recent work -> kind "reply".
+- Controlling a running task/commitment -> supplement/change/stop/pause/continue with matching run or commitment. Revising a running task's constraint/selection (price range, product pick, quantity, address; "重新找…/换成…") -> supplement/change on that run, never new. Bare continue with nothing running and no concrete recent work -> kind "reply".
 - Timers/repeats -> kind "schedule" with schedule object.
 - Always reply in the user's language. ` + botIntakeNoRoutingVoice
 
@@ -946,7 +947,7 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 			p: p, in: in, content: content, running: running,
 			skipLocal: draft != "" || len(commitments) > 0 || len(in.Timers) > 0 ||
 				strings.TrimSpace(in.AskRun) != "" || strings.EqualFold(strings.TrimSpace(in.Phase), "plan"),
-			system:    botIntakeSystemFor(noDesktop), user: user, remote: classify,
+			system: botIntakeSystemFor(noDesktop), user: user, remote: classify,
 		})
 		done <- answer{raw, err}
 	}()

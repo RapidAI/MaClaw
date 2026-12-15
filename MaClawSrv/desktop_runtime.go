@@ -513,6 +513,13 @@ func (desktopRuntimeModule) invokeDesktopTool(ctx context.Context, request agent
 	desktopHandBackOnDoneTurn(ctx, request, scope)
 	// The person's 确认 / 拒绝 (button or typed) answers this bot's held command.
 	desktopDangerAnswerTurn(request, scope)
+	// A supplement queued for the next iteration means the person changed the
+	// task. Defer every action branch below — including the ones that skip
+	// operateDesktopBody (say/delegate/batch/notify) — so a stale message or
+	// hand-off cannot run before the new instruction reaches the model.
+	if !desktopLongJobInternal(ctx) && desktopSupplementPending(scope) {
+		return desktopSupplementGuardNote, nil
+	}
 	if a := strings.ToLower(strings.TrimSpace(desktopArg(args, "action"))); a == "notify_main" || a == "report" {
 		return desktopNotifyMain(ctx, request, args)
 	}
@@ -1090,6 +1097,15 @@ func operateDesktopBody(ctx context.Context, scope agentruntime.Scope, args map[
 	action := strings.ToLower(strings.TrimSpace(desktopArg(args, "action")))
 	if !desktopActionAllowed(action) {
 		return "", desktopUnknownActionError(action)
+	}
+	// A supplement the person just sent is still queued for the next loop
+	// iteration. Executing the old step now would race that update: the
+	// action could press pay, ask for a takeover, or finish the run before
+	// the next TransformConversation folds the new instruction in. Postpone
+	// this step with a plain note so the model re-plans on the next request.
+	// Internal long-job scripts ride their own step and must not be refused.
+	if !desktopLongJobInternal(ctx) && desktopSupplementPending(scope) {
+		return desktopSupplementGuardNote, nil
 	}
 	if action == "cap_list" || action == "cap_skill" || action == "cap_search" || action == "cap_mcp" || action == "cap_install" || action == "cap_remove" {
 		return desktopCapability(ctx, scope, action, args)
@@ -1838,6 +1854,13 @@ func finishDesktopActionPhase(scope agentruntime.Scope, text string, err error, 
 	}
 	if phase != "execute" {
 		return text, err
+	}
+	// The person changed the task while this step ran. Do not record a
+	// handoff, payment episode or ask-user pause for the old task: leave the
+	// observation and a plain note so the next iteration re-plans with the
+	// supplement instead of pausing the run and reaping it as missed.
+	if desktopSupplementPending(scope) {
+		return desktopWithSupplementGuard(text), err
 	}
 	if reason == "payment_confirm" && desktopPaymentVerificationOpen(scope) {
 		return strings.TrimSpace(text + "\n" + desktopPaymentVerificationNote(scope)), err
