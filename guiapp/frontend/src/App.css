@@ -14176,9 +14176,10 @@ button.knowledge-chip:disabled {
     outline-offset: 2px;
 }
 
-/* Hub-managed official service card. */
+/* Hub-managed official service card. Same 10px top margin as the other
+   dialog blocks (provider-section / form-card / alert) — one rhythm. */
 .llm-config-hub-card {
-    margin: 16px 0 0 !important;
+    margin: 10px 0 0 !important;
     padding: 18px 20px;
     border-radius: var(--radius-lg, 12px);
     border: 1px solid color-mix(in srgb, var(--theme-success) 28%, var(--theme-border));
