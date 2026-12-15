@@ -28,6 +28,8 @@ const StartMiniMaxCodeOAuthMock = vi.fn();
 const WaitMiniMaxCodeOAuthMock = vi.fn();
 const StartCursorOAuthMock = vi.fn();
 const WaitCursorOAuthMock = vi.fn();
+const StartDevEcoOAuthMock = vi.fn();
+const WaitDevEcoOAuthMock = vi.fn();
 const CancelXAIOAuthMock = vi.fn();
 const FetchCodeGenModelsMock = vi.fn();
 const StartCodeGenProviderSSOEmbeddedMock = vi.fn();
@@ -72,6 +74,9 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     StartCursorOAuth: (...args: unknown[]) => StartCursorOAuthMock(...args),
     WaitCursorOAuth: (...args: unknown[]) => WaitCursorOAuthMock(...args),
     CancelCursorOAuth: vi.fn(),
+    StartDevEcoOAuth: (...args: unknown[]) => StartDevEcoOAuthMock(...args),
+    WaitDevEcoOAuth: (...args: unknown[]) => WaitDevEcoOAuthMock(...args),
+    CancelDevEcoOAuth: vi.fn(),
     CancelXAIOAuth: (...args: unknown[]) => CancelXAIOAuthMock(...args),
     CancelWorkBuddyOAuth: vi.fn(),
     CancelOpenAIOAuth: vi.fn(),
@@ -1108,6 +1113,35 @@ describe('LLMConfigPanel test-and-save flow', () => {
         expect(WaitCursorOAuthMock).toHaveBeenCalledTimes(1);
         expect(StartMiniMaxCodeOAuthMock).not.toHaveBeenCalled();
         await act(async () => finishLogin('Cursor 登录成功'));
+    });
+
+    it('signs in to DevEco Code through the Huawei browser callback', async () => {
+        GetMaclawLLMProvidersMock.mockResolvedValue({
+            providers: [
+                { name: 'DevEco Code', url: 'https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2', key: '', model: 'glm-5', models: ['glm-5', 'Qwen2.5-VL-72B'], protocol: 'openai', auth_type: 'oauth', supports_vision: false },
+            ],
+            current: 'DevEco Code',
+        });
+        StartDevEcoOAuthMock.mockResolvedValue({
+            auth_url: 'https://cn.devecostudio.huawei.com/console/DevEcoIDE/apply?port=10101&appid=1008&code=abc',
+            browser_opened: true,
+        });
+        let finishLogin: (message: string) => void = () => {};
+        WaitDevEcoOAuthMock.mockImplementation(() => new Promise<string>(resolve => {
+            finishLogin = resolve;
+        }));
+
+        render(<LLMConfigPanel lang="en" onStatusChange={vi.fn()} />);
+
+        fireEvent.click(await screen.findByRole('button', { name: 'Manage providers' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in with DevEco Code' }));
+
+        expect(await screen.findByText(/DevEcoIDE\/apply/)).toBeTruthy();
+        expect(screen.queryByText(/验证码|Code:/)).toBeNull();
+        expect(StartDevEcoOAuthMock).toHaveBeenCalledTimes(1);
+        expect(WaitDevEcoOAuthMock).toHaveBeenCalledTimes(1);
+        expect(StartCursorOAuthMock).not.toHaveBeenCalled();
+        await act(async () => finishLogin('DevEco Code 登录成功'));
     });
 
     it('passes the MiniMax Code provider name when fetching models', async () => {

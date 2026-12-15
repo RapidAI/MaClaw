@@ -11,7 +11,7 @@ import {
     sameTokenBankAPI,
 } from '../../utils/hubcenterTokenBank';
 import { HUB_SERVICE_PROVIDER_NAME, type LLMProvider } from './LLMConfigPanelShared';
-import { isCursorProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider } from './providerLogos';
+import { isCursorProvider, isDevEcoProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider } from './providerLogos';
 import { presetProviderDisplayName } from './presetProviderLabel';
 
 /**
@@ -25,7 +25,7 @@ import { presetProviderDisplayName } from './presetProviderLabel';
  */
 export function isProviderShareExcluded(provider: { name?: unknown }): boolean {
     const name = String(provider.name || '').trim();
-    return isQoderProvider(name) || isTraeProvider(name) || isLobsterAIProvider(name) || isCursorProvider(name);
+    return isQoderProvider(name) || isTraeProvider(name) || isLobsterAIProvider(name) || isCursorProvider(name) || isDevEcoProvider(name);
 }
 
 // One confirm and one share dialog at a time. A second row used to replace the

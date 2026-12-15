@@ -9,6 +9,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
+	"github.com/RapidAI/CodeClaw/corelib/devecocode"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
 	"github.com/RapidAI/CodeClaw/corelib/minimaxcode"
@@ -38,6 +39,8 @@ func credentialStoreProviderID(provider corelib.MaclawLLMProvider) string {
 		return "xai-grok"
 	case cursorcode.IsProviderName(provider.Name) && kind.IsOAuth():
 		return cursorcode.StoreID
+	case devecocode.IsProviderName(provider.Name) && kind.IsOAuth():
+		return devecocode.StoreID
 	case kimicode.IsProviderName(provider.Name) && kind.IsOAuth():
 		return kimicode.StoreID
 	case minimaxcode.IsProviderName(provider.Name) && kind.IsOAuth():
@@ -212,6 +215,25 @@ func (a *App) ensureOAuthTokenViaStoreMaybeSyncForce(ctx context.Context, provid
 				RawAccessToken: refreshed.AccessToken,
 				RefreshToken:   refreshed.RefreshToken,
 				ExpiresAt:      refreshed.ExpiresAt,
+			}
+			syncCred = updated
+			log.Printf("[credential-store] refreshed %s token", storeID)
+			return updated, nil
+		case devecocode.StoreID:
+			// The saved refresh credential is the DevEco JWT; the server
+			// mints a fresh short-lived access token from it.
+			refreshed, refreshErr := devecocode.Refresh(ctx, old.RefreshToken)
+			if refreshErr != nil {
+				return old, fmt.Errorf("token refresh failed: %w", refreshErr)
+			}
+			updated := &oauth.StoredCredential{
+				Type:           old.Type,
+				AccessToken:    refreshed.AccessToken,
+				RawAccessToken: refreshed.AccessToken,
+				RefreshToken:   refreshed.RefreshToken,
+				ExpiresAt:      refreshed.ExpiresAt,
+				UserID:         old.UserID,
+				Email:          old.Email,
 			}
 			syncCred = updated
 			log.Printf("[credential-store] refreshed %s token", storeID)
@@ -554,6 +576,8 @@ func (a *App) saveOAuthResultToStore(providerName string, result *oauth.TokenRes
 		storeID = "xai-grok"
 	case kimicode.Name:
 		storeID = kimicode.StoreID
+	case devecocode.Name:
+		storeID = devecocode.StoreID
 	case codegenProviderName:
 		storeID = "codegen"
 	default:

@@ -1,6 +1,7 @@
 import {
     CancelCodeGenSSOPolling,
     CancelCursorOAuth,
+    CancelDevEcoOAuth,
     CancelGitHubCopilotOAuth,
     CancelKimiCodeOAuth,
     CancelMiniMaxCodeOAuth,
@@ -17,6 +18,7 @@ import {
     StartAnthropicOAuth,
     StartCodeGenProviderSSOEmbedded,
     StartCursorOAuth,
+    StartDevEcoOAuth,
     StartGitHubCopilotOAuth,
     StartKimiCodeOAuth,
     StartMiniMaxCodeOAuth,
@@ -31,6 +33,7 @@ import {
     StartZhipuCodingOAuth,
     WaitCodeGenSSOResult,
     WaitCursorOAuth,
+    WaitDevEcoOAuth,
     WaitGitHubCopilotOAuth,
     WaitKimiCodeOAuth,
     WaitMiniMaxCodeOAuth,
@@ -42,6 +45,7 @@ import {
 import { copyKimiCodeUserCode } from "./LLMConfigOAuthFields";
 import {
     isCursorProvider,
+    isDevEcoProvider,
     isKimiCodeProvider,
     isMiniMaxCodeProvider,
     isLobsterAIProvider,
@@ -98,6 +102,10 @@ export function cancelNamedProviderOAuth(providerName?: string) {
         void CancelCursorOAuth();
         return;
     }
+    if (isDevEcoProvider(providerName)) {
+        void CancelDevEcoOAuth();
+        return;
+    }
     if (providerName === "xAI-Grok") {
         void CancelXAIOAuth();
         return;
@@ -140,6 +148,7 @@ export function cancelNamedProviderOAuth(providerName?: string) {
 export function cancelAllNativeOAuth() {
     CancelOpenAIOAuth();
     void CancelCursorOAuth();
+    void CancelDevEcoOAuth();
     void CancelXAIOAuth();
     void CancelDevinLogin();
     void CancelWorkBuddyOAuth();
@@ -179,6 +188,9 @@ export function oauthBrowserHelp(name: string, t: Translate): string {
     if (isLobsterAIProvider(name)) {
         return t("Click below to sign in to LobsterAI in the browser. After the redirect back, MaClaw finishes automatically.", "点击下方按钮，将在浏览器中打开 LobsterAI 登录页。登录后页面会自动回跳，这里会完成登录，无需复制验证码。");
     }
+    if (isDevEcoProvider(name)) {
+        return t("Click below to sign in with your HUAWEI ID in the browser. After the redirect back, MaClaw finishes automatically.", "点击下方按钮，将在浏览器中打开华为账号登录页。登录并授权 DevEco Code 后页面会自动回跳，这里会完成登录，无需复制验证码。");
+    }
     return t("Click below to authorize with your OpenAI account in the browser.", "点击下方按钮，将在浏览器中完成 OpenAI 账号授权。");
 }
 
@@ -192,6 +204,7 @@ export function oauthSignInLabel(name: string, t: Translate): string {
     if (isQoderProvider(name)) return t("Sign in with Qoder", "使用 Qoder 账号登录");
     if (isTraeProvider(name)) return t("Sign in with Trae", "使用 Trae 账号登录");
     if (isLobsterAIProvider(name)) return t("Sign in with LobsterAI", "使用 LobsterAI 账号登录");
+    if (isDevEcoProvider(name)) return t("Sign in with DevEco Code", "使用 DevEco Code 账号登录");
     return t("Sign in with OpenAI", "使用 OpenAI 账号登录");
 }
 
@@ -288,6 +301,20 @@ export async function promptLobsterAIBrowserLogin(t: Translate, onHint: (hint: s
         : t("The browser did not open. Open this page:", "浏览器未能自动打开，请打开此页面：");
     onHint(`${opened}\n${manualURL}`);
     return WaitLobsterAIOAuth();
+}
+
+/**
+ * Runs the DevEco Code browser login. Huawei's approval page opens on its own
+ * and redirects back to MaClaw's local listener with a temporary token.
+ */
+export async function promptDevEcoBrowserLogin(t: Translate, onHint: (hint: string) => void): Promise<string> {
+    const info = await StartDevEcoOAuth();
+    const manualURL = info.auth_url || "";
+    const opened = info.browser_opened
+        ? t("The browser is open. Sign in with your HUAWEI ID to authorize DevEco Code.", "已打开浏览器，请使用华为账号登录并授权 DevEco Code。")
+        : t("The browser did not open. Open this page:", "浏览器未能自动打开，请打开此页面：");
+    onHint(`${opened}\n${manualURL}`);
+    return WaitDevEcoOAuth();
 }
 
 /**
@@ -400,6 +427,9 @@ export async function runProviderOAuthLogin(options: {
     }
     if (isCursorProvider(providerName)) {
         return promptCursorBrowserLogin(t, onDeviceHint);
+    }
+    if (isDevEcoProvider(providerName)) {
+        return promptDevEcoBrowserLogin(t, onDeviceHint);
     }
     if (isKimiCodeProvider(providerName)) {
         return promptKimiCodeDeviceLogin(t, onDeviceHint);

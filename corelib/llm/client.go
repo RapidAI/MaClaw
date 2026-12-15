@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/devecocode"
 )
 
 // MaxToolArgumentsBytes is the hard limit for a single tool-call arguments payload.
@@ -719,6 +720,10 @@ func BuildOpenAIChatRequestData(
 	model, _ := bodyMap["model"].(string)
 	endpoint = BuildOpenAIChatCompletionsEndpoint(corelib.NormalizeGLMCodingPlanOpenAIBaseURL(cfg.URL, cfg.UserAgent()))
 	endpoint = corelib.OpenCodeChatEndpointFor(endpoint, model, cfg.Key)
+	if !opts.Stream && devecocode.Matches(cfg.ProviderName, cfg.URL) {
+		// DevEco Code serves non-streaming completions on a dedicated route.
+		endpoint = devecocode.NonStreamEndpoint(endpoint)
+	}
 	body, err = json.Marshal(bodyMap)
 	return endpoint, body, err
 }

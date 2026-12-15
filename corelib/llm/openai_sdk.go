@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/devecocode"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
 	"github.com/RapidAI/CodeClaw/corelib/trae"
@@ -515,6 +516,9 @@ func WrapAssistantHTTPClient(client *http.Client, cfg corelib.MaclawLLMConfig) *
 	if workbuddy.Matches(cfg) {
 		client = workbuddy.WrapClient(client)
 	}
+	if devecocode.Matches(cfg.ProviderName, cfg.URL) {
+		client = devecocode.WrapClient(client)
+	}
 	if trae.Matches(cfg.ProviderName, cfg.URL) {
 		client = trae.WrapClient(client)
 	}
@@ -561,6 +565,15 @@ func openAISDKOptions(cfg corelib.MaclawLLMConfig, client *http.Client) []option
 	if workbuddy.Matches(cfg) {
 		hdr := make(http.Header)
 		workbuddy.ApplyHeaders(hdr, cfg)
+		for key, values := range hdr {
+			for _, value := range values {
+				opts = append(opts, option.WithHeader(key, value))
+			}
+		}
+	}
+	if devecocode.Matches(cfg.ProviderName, cfg.URL) {
+		hdr := make(http.Header)
+		devecocode.ApplyHeaders(hdr, cfg)
 		for key, values := range hdr {
 			for _, value := range values {
 				opts = append(opts, option.WithHeader(key, value))
