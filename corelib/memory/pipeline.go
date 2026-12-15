@@ -21,8 +21,9 @@ type PipelineResult struct {
 	Consolidation []ConsolidationResult         `json:"consolidation,omitempty"`
 	Profile       *ConsolidationResult          `json:"profile,omitempty"`
 	Profiles      []ConsolidationResult         `json:"profiles,omitempty"`
-	Dormant       int                           `json:"dormant_marked"`
-	Candidates    *CandidateConsolidationResult `json:"candidates,omitempty"`
+	Dormant         int                           `json:"dormant_marked"`
+	ArtifactCleanup *ArtifactCleanupResult        `json:"artifact_cleanup,omitempty"`
+	Candidates      *CandidateConsolidationResult `json:"candidates,omitempty"`
 	LLMCallsUsed  int                           `json:"llm_calls_used,omitempty"`
 	LLMCallsLeft  int                           `json:"llm_calls_left,omitempty"`
 	LLMBudgetHit  bool                          `json:"llm_budget_hit,omitempty"`
@@ -142,6 +143,16 @@ func (p *Pipeline) RunOnce(ctx context.Context) *PipelineResult {
 			log.Printf("[pipeline] persist dormant decay: %v", err)
 		} else {
 			result.Dormant = len(dormantUpdates)
+		}
+	}
+
+	// Step 0b: Deterministic, zero-LLM cleanup of redundant generated task
+	// artifacts (exact duplicate/stale conversation_trim_ref rows and excess
+	// session_start_extraction rows per owner). Runs even when LLM-backed
+	// auto-compression is disabled so legacy bloat is reclaimed automatically.
+	if ctx.Err() == nil {
+		if cleaned := p.store.PruneRedundantTaskArtifacts(); cleaned.TotalAffected() > 0 {
+			result.ArtifactCleanup = &cleaned
 		}
 	}
 

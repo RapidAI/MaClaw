@@ -17,6 +17,12 @@ const (
 
 	// recallStrengthBoost is added to Strength each time an entry is recalled.
 	recallStrengthBoost = 1.0
+
+	// maxEntryStrength caps peak strength so frequently recalled episodic or
+	// session summaries cannot become immortal (e.g. Strength=500 taking ~4 months
+	// to decay). At 20.0 with λ=0.003, an unaccessed entry still stays active for
+	// ~73 days before becoming dormant.
+	maxEntryStrength = 20.0
 )
 
 const (
@@ -69,7 +75,11 @@ func isDormant(e Entry, now time.Time) bool {
 // It also resets UpdatedAt so the decay restarts from the new peak.
 func boostStrength(e *Entry, now time.Time) {
 	current := decayStrength(*e, now)
-	e.Strength = current + recallStrengthBoost
+	next := current + recallStrengthBoost
+	if next > maxEntryStrength {
+		next = maxEntryStrength
+	}
+	e.Strength = next
 	e.UpdatedAt = now
 }
 

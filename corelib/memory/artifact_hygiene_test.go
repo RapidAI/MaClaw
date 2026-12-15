@@ -1,0 +1,267 @@
+package memory
+
+import (
+	"context"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestPruneRedundantTaskArtifactsDeduplicatesAndArchivesTrimRefs(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	// Seed 3 pre-existing legacy duplicate conversation_trim_ref entries plus a
+	// pinned trim ref and a durable task_management entry.
+	seeded := []Entry{
+		{
+			ID:          "trim-dup-0",
+			Content:     "Repeated bot status report dropped during conversation trim.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			Tags:        []string{"trimmed", "auto_salvaged", "ref:C:/tmp/20261211-0.md"},
+			AccessCount: 1,
+			Strength:    1,
+			CreatedAt:   now.Add(-10 * time.Hour),
+			UpdatedAt:   now.Add(-10 * time.Hour),
+		},
+		{
+			ID:          "trim-dup-1",
+			Content:     "Repeated bot status report dropped during conversation trim.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			Tags:        []string{"trimmed", "auto_salvaged", "ref:C:/tmp/20261211-1.md"},
+			AccessCount: 1,
+			Strength:    1,
+			CreatedAt:   now.Add(-9 * time.Hour),
+			UpdatedAt:   now.Add(-9 * time.Hour),
+		},
+		{
+			ID:          "trim-dup-2",
+			Content:     "Repeated bot status report dropped during conversation trim.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			Tags:        []string{"trimmed", "auto_salvaged", "ref:C:/tmp/20261211-2.md"},
+			AccessCount: 1,
+			Strength:    1,
+			CreatedAt:   now.Add(-8 * time.Hour),
+			UpdatedAt:   now.Add(-8 * time.Hour),
+		},
+		{
+			ID:          "trim-pinned",
+			Content:     "Pinned trim ref that the user explicitly kept.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			Pinned:      true,
+			AccessCount: 1,
+			Strength:    1,
+			CreatedAt:   now.Add(-5 * time.Hour),
+			UpdatedAt:   now.Add(-5 * time.Hour),
+		},
+		{
+			ID:          "durable-task",
+			Title:       "Deploy DeepSeek",
+			Content:     "# Deploy DeepSeek\n\nCreated from task management.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "manual",
+			Tags:        []string{"manual_task", "recent_task", "task_management", "C:/tasks/deepseek"},
+			AccessCount: 1,
+			Strength:    1,
+			CreatedAt:   now.Add(-20 * time.Hour),
+			UpdatedAt:   now.Add(-20 * time.Hour),
+		},
+	}
+	store.SetEntries(seeded)
+
+	res := store.PruneRedundantTaskArtifacts()
+	if res.DedupRemoved != 2 {
+		t.Fatalf("DedupRemoved = %d, want 2 (res=%+v)", res.DedupRemoved, res)
+	}
+	if res.TrimRefsArchived != 1 {
+		t.Fatalf("TrimRefsArchived = %d, want 1 (res=%+v)", res.TrimRefsArchived, res)
+	}
+
+	active := store.List(CategoryTaskArtifact, "")
+	if len(active) != 2 {
+		t.Fatalf("active task_artifacts = %d, want 2 (pinned + durable): %+v", len(active), active)
+	}
+	archived := store.ListArchive(CategoryTaskArtifact, "")
+	if len(archived) != 1 {
+		t.Fatalf("archived task_artifacts = %d, want 1", len(archived))
+	}
+}
+
+func TestPruneRedundantTaskArtifactsCapsSessionSummariesPerOwner(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	total := maxActiveSessionSummariesPerOwner + 4
+	for i := 0; i < total; i++ {
+		if err := store.Save(Entry{
+			ID:          fmt.Sprintf("sess-%d", i),
+			Title:       fmt.Sprintf("Session %d", i),
+			Content:     fmt.Sprintf("Unique session summary number %d for multi-bot coordination.", i),
+			Category:    CategoryTaskArtifact,
+			SourceType:  "session_start_extraction",
+			DerivedKind: "summary:session_start",
+			OwnerID:     "desktop-user",
+			Tags:        []string{"session_extraction", "auto", "desktop-user", fmt.Sprintf("session:%d", i)},
+			AccessCount: 10,
+			CreatedAt:   now.Add(-time.Duration(total-i) * time.Hour),
+			UpdatedAt:   now.Add(-time.Duration(total-i) * time.Hour),
+		}); err != nil {
+			t.Fatalf("save sess-%d: %v", i, err)
+		}
+	}
+
+	res := store.PruneRedundantTaskArtifacts()
+	if res.SessionSummariesCapped != 4 {
+		t.Fatalf("SessionSummariesCapped = %d, want 4 (res=%+v)", res.SessionSummariesCapped, res)
+	}
+	active := store.List(CategoryTaskArtifact, "")
+	if len(active) != maxActiveSessionSummariesPerOwner {
+		t.Fatalf("active session summaries = %d, want %d", len(active), maxActiveSessionSummariesPerOwner)
+	}
+	// Verify the newest entries survived.
+	activeIDs := make(map[string]bool, len(active))
+	for _, e := range active {
+		activeIDs[e.ID] = true
+	}
+	for i := 4; i < total; i++ {
+		id := fmt.Sprintf("sess-%d", i)
+		if !activeIDs[id] {
+			t.Fatalf("expected newest summary %q to stay active, got %v", id, activeIDs)
+		}
+	}
+	archived := store.ListArchive(CategoryTaskArtifact, "")
+	if len(archived) != 4 {
+		t.Fatalf("archived summaries = %d, want 4", len(archived))
+	}
+}
+
+func TestPipelineRunOnceRunsArtifactHygieneEvenWithAutoCompressOff(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	if err := store.Save(Entry{
+		ID:          "stale-trim-1",
+		Content:     "Old trimmed chat fragment saved before lossless checkpoints.",
+		Category:    CategoryTaskArtifact,
+		SourceType:  "conversation_trim_ref",
+		OwnerID:     "desktop-user",
+		Tags:        []string{"trimmed", "auto_salvaged"},
+		AccessCount: 1,
+		CreatedAt:   now.Add(-48 * time.Hour),
+		UpdatedAt:   now.Add(-48 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	maintenance := NewMaintenance(store, nil, nil)
+	maintenance.Pipeline().SetAutoCompressEnabled(false)
+	result := maintenance.Pipeline().RunOnce(context.Background())
+
+	if result.Compress != nil {
+		t.Fatalf("expected result.Compress == nil when autoCompress is off, got %+v", result.Compress)
+	}
+	if result.ArtifactCleanup == nil || result.ArtifactCleanup.TrimRefsArchived != 1 {
+		t.Fatalf("expected zero-LLM artifact hygiene to archive 1 trim ref, got %+v", result.ArtifactCleanup)
+	}
+	if got := len(store.List(CategoryTaskArtifact, "")); got != 0 {
+		t.Fatalf("expected 0 active trim refs after pipeline hygiene, got %d", got)
+	}
+}
+
+func TestBoostStrengthCapsAtMaxEntryStrength(t *testing.T) {
+	now := time.Now()
+	entry := Entry{Strength: 1.0, UpdatedAt: now}
+	for i := 0; i < 100; i++ {
+		boostStrength(&entry, now.Add(time.Duration(i)*time.Second))
+	}
+	if entry.Strength > maxEntryStrength {
+		t.Fatalf("Strength = %v, want <= %v", entry.Strength, maxEntryStrength)
+	}
+	if entry.Strength != maxEntryStrength {
+		t.Fatalf("Strength = %v, want %v", entry.Strength, maxEntryStrength)
+	}
+}
+
+func TestPruneRedundantTaskArtifactsClampsInflatedStrengthAndArchivesDormantTrimRefs(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	entries := []Entry{
+		{
+			ID:          "inflated-session",
+			Title:       "Hot session",
+			Content:     "Frequently recalled session summary with legacy strength=500.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "session_start_extraction",
+			OwnerID:     "desktop-user",
+			AccessCount: 500,
+			Strength:    499.99,
+			CreatedAt:   now.Add(-2 * time.Hour),
+			UpdatedAt:   now.Add(-1 * time.Hour),
+		},
+		{
+			ID:          "dormant-trim",
+			Content:     "Dormant trimmed chat snippet still occupying memory store.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			Status:      StatusDormant,
+			AccessCount: 1,
+			Strength:    0.05,
+			CreatedAt:   now.Add(-240 * time.Hour),
+			UpdatedAt:   now.Add(-240 * time.Hour),
+		},
+	}
+	// Also seed 30 excess trim refs (> hygieneArchiveChunkSize=25) to verify chunked archiving.
+	for i := 0; i < 30; i++ {
+		entries = append(entries, Entry{
+			ID:          fmt.Sprintf("chunk-trim-%d", i),
+			Content:     fmt.Sprintf("Unique stale trimmed message number %d.", i),
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			AccessCount: 1,
+			Strength:    1.0,
+			CreatedAt:   now.Add(-time.Duration(i+1) * time.Hour),
+			UpdatedAt:   now.Add(-time.Duration(i+1) * time.Hour),
+		})
+	}
+	store.SetEntries(entries)
+
+	res := store.PruneRedundantTaskArtifacts()
+	if res.TrimRefsArchived != 31 {
+		t.Fatalf("TrimRefsArchived = %d, want 31 (30 active + 1 dormant), res=%+v", res.TrimRefsArchived, res)
+	}
+	if res.StrengthsClamped != 1 {
+		t.Fatalf("StrengthsClamped = %d, want 1, res=%+v", res.StrengthsClamped, res)
+	}
+	got := store.SearchDirectByID("inflated-session")
+	if len(got) != 1 || got[0].Strength != maxEntryStrength {
+		t.Fatalf("inflated entry after clamp = %+v, want Strength=%v", got, maxEntryStrength)
+	}
+}

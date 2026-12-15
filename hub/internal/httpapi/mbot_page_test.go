@@ -416,6 +416,8 @@ if (w.mbotChatStatus([{ run_id: "r", status: "running", waiting_for_user: true }
 if (w.mbotChatStatus([{ run_id: "", status: "waiting", commitment_id: "cmt_1", commitment_status: "waiting", commitment_wait_reason: "user_input", waiting_for_user: true }]).tone !== "waiting") throw new Error("commitment waiting status");
 if (w.mbotChatStatus([{ run_id: "", status: "in_progress", commitment_id: "cmt_2", commitment_status: "in_progress" }]).tone !== "working") throw new Error("commitment working status");
 if (w.mbotChatStatus([{ run_id: "r", status: "running", stale: true }]).tone !== "idle") throw new Error("stale is idle");
+if (w.mbotRunStepText({ status: "in_progress", commitment_status: "in_progress", next_step: "running" }) !== "") throw new Error("placeholder next_step should be hidden");
+if (w.mbotRunStepText({ status: "waiting", commitment_status: "waiting", commitment_wait_reason: "user_pause", next_step: "paused by you" }) !== "已暂停") throw new Error("user_pause step text");
 if (w.mbotRunAction("b", "r", "pause", "pause").body.reason !== "pause") throw new Error("pause reason override");
 vm.runInContext([
   'var header = JSON.stringify({ key: true, codec: "avc1.42C029", seq: 7 });',
@@ -441,7 +443,11 @@ vm.runInContext(fs.readFileSync(process.env.MBOT_APP, "utf8"), sandbox, { filena
 vm.runInContext(harness[1], sandbox, { filename: "mbot-harness-assert.js" });
 console.log("PASS");
 `
-	cmd := exec.Command(node, "-e", script)
+	scriptPath := filepath.Join(t.TempDir(), "mbot_shipped_logic_test.js")
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(node, scriptPath)
 	cmd.Env = append(os.Environ(),
 		"MBOT_LOGIC="+logic,
 		"MBOT_APP="+filepath.Join(root, "web", "mbot", "mbot-app.js"),

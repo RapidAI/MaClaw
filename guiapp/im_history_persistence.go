@@ -17,7 +17,7 @@ import (
 )
 
 func (h *IMMessageHandler) extractSessionStartMemoryAsync(userID string, entries []agent.ConversationEntry) {
-	if h == nil || h.sessionStartMemoryExtractor() == nil || len(entries) < 6 || isIsolatedAssistantSessionUserID(userID) {
+	if h == nil || h.sessionStartMemoryExtractor() == nil || len(entries) < 6 || isIsolatedAssistantSessionUserID(userID) || isScheduledSessionExtractionOwner(userID) {
 		return
 	}
 	msgs := make([]memory.ConversationMessage, 0, len(entries))
@@ -35,38 +35,46 @@ func (h *IMMessageHandler) extractSessionStartMemoryAsync(userID string, entries
 	h.deferredSessionExtraction.Store(userID, msgs)
 }
 
+func isScheduledSessionExtractionOwner(userID string) bool {
+	u := strings.ToLower(strings.TrimSpace(userID))
+	return u == "scheduled_task" || strings.HasPrefix(u, "scheduled_task:") || strings.HasPrefix(u, "cron:")
+}
+
 func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history []agent.ConversationEntry, resp *IMAgentResponse) {
 	startedAt := time.Now()
 	history = sanitizeVEGroupExecutorHistory(userID, history)
 	history = fileCompanionStripNoteExcerptHistory(userID, history)
 	history, _ = stampProducedFilesOnLastAssistantEntry(history, resp)
 
-	// Dynamic entry limit: scale MaxConversationTurns proportionally to the
-	// model's effective context window. A 128K model can hold more entries
-	// than the default 40 without context overflow.
-	//
-	// Formula: base 40 entries for 102K effective tokens (128K * 80%).
-	// Scale linearly, clamped to [40, 80].
-	dynamicLimit := agent.MaxConversationTurns        // 40 default
-	dynamicTokenLimit := agent.MaxMemoryTokenEstimate // 60K default
+	// Keep persisted conversation history bounded even on huge-window models
+	// (e.g. 800K context) so context capacity stays available for current user
+	// inputs and documents rather than carrying 100K+ tokens of stale history.
+	const (
+		maxPersistedHistoryEntries = 48
+		maxPersistedHistoryTokens  = 48_000
+		minPersistedHistoryTokens  = 12_000
+	)
+	dynamicLimit := agent.MaxConversationTurns // 40 default
+	dynamicTokenLimit := maxPersistedHistoryTokens
 	if h.app != nil {
 		cfg := h.app.GetMaclawLLMConfig()
 		if ect := cfg.EffectiveContextTokens(); ect > 0 {
-			// Entry limit: ect / 1500, clamped to [40, 80].
-			scaled := ect / 1500
-			if scaled > 80 {
-				scaled = 80
+			scaled := ect / 2000
+			if scaled > maxPersistedHistoryEntries {
+				scaled = maxPersistedHistoryEntries
 			}
 			if scaled > dynamicLimit {
 				dynamicLimit = scaled
 			}
-			// Token limit: match the entry limit's token equivalent.
-			// This ensures the entry-based and token-based triggers are
-			// consistent - no double-compression.
-			tokenEquiv := dynamicLimit * 1500
-			if tokenEquiv > dynamicTokenLimit {
-				dynamicTokenLimit = tokenEquiv
+			// Keep persisted history under 45% of effective window and never above 48K.
+			tokenCap := ect * 45 / 100
+			if tokenCap < minPersistedHistoryTokens {
+				tokenCap = minPersistedHistoryTokens
 			}
+			if tokenCap > maxPersistedHistoryTokens {
+				tokenCap = maxPersistedHistoryTokens
+			}
+			dynamicTokenLimit = tokenCap
 		}
 	}
 
@@ -78,33 +86,16 @@ func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history [
 	willCompact := len(history) > dynamicLimit ||
 		(dynamicTokenLimit > 0 && estimatedTokens > dynamicTokenLimit)
 
-	// Collect dropped substantial texts for async memory sink (not on critical path).
-	// The memorySink callback collects texts during trimHistoryWithSummary, but
-	// the actual file I/O + Store.mu write happens AFTER response is returned.
-	type droppedText struct {
-		Content string
-		Tags    []string
-	}
-	var droppedTexts []droppedText
-	var memorySinkCollector func(string, []string)
-
-	if willCompact && h.currentMemoryStore() != nil && !isIsolatedAssistantSessionUserID(userID) {
-		memorySinkCollector = func(content string, tags []string) {
-			droppedTexts = append(droppedTexts, droppedText{Content: content, Tags: tags})
-		}
-	}
-
 	beforeCount := len(history)
-	// Compaction: trim without LLM summarizer (fast, <1ms). Uses static
-	// placeholder for dropped entries. memorySinkCollector only collects
-	// texts into a slice (no I/O, no locks) — actual persistence is async.
-	trimmed := trimHistoryWithSummaryPrecomputed(history, nil, memorySinkCollector, dynamicLimit, dynamicTokenLimit, estimatedTokens, confirmationOriginalTexts(h, userID))
+	// Compaction: trim without LLM summarizer (fast, <1ms). Dropped history is
+	// preserved losslessly by preserveAutoCompactionHistory (encrypted
+	// read_tool_result handle), PageIndex, and FTS5 transcripts, so we do NOT
+	// sink raw trimmed assistant chunks into CategoryTaskArtifact (which used
+	// to create hundreds of duplicate conversation_trim_ref entries).
+	trimmed := trimHistoryWithSummaryPrecomputed(history, nil, nil, dynamicLimit, dynamicTokenLimit, estimatedTokens, confirmationOriginalTexts(h, userID))
 	compacted := false
 	if willCompact || historyMayHaveCompacted(history, trimmed) {
 		trimmed, compacted = h.preserveAutoCompactionHistory(userID, history, trimmed)
-	}
-	if !compacted {
-		droppedTexts = nil
 	}
 	// A file-companion /clear or a synced transcript bumps a generation the
 	// live turn captured with the history it loaded. The loop still tries
@@ -183,74 +174,6 @@ func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history [
 	}
 	if requestID == "" {
 		requestID = h.activePostConversationRequestID(userID)
-	}
-
-	// Process dropped texts asynchronously — file I/O + Store.mu writes
-	// happen off the critical path so they never block response return.
-	if len(droppedTexts) > 0 && h.currentMemoryStore() != nil {
-		capturedUserID := userID
-		capturedTexts := droppedTexts
-		capturedStore := h.currentMemoryStore()
-		capturedApp := h.app
-		go func() {
-			// Overall timeout: if Store.mu is held by a long-running background
-			// operation, bail out rather than accumulating blocked goroutines.
-			timer := time.NewTimer(30 * time.Second)
-			defer timer.Stop()
-			processed := 0
-			for _, dt := range capturedTexts {
-				select {
-				case <-timer.C:
-					log.Printf("[compaction-async] timeout after 30s, processed %d/%d dropped texts for user=%s", processed, len(capturedTexts), capturedUserID)
-					return
-				default:
-				}
-				preview := memoryRefPreview(dt.Content)
-				if preview == "" {
-					continue
-				}
-				title := ""
-				for _, line := range strings.SplitN(preview, "\n", 10) {
-					line = strings.TrimSpace(line)
-					if line != "" && !strings.HasPrefix(line, "#") {
-						if runes := []rune(line); len(runes) > 60 {
-							title = string(runes[:60]) + "..."
-						} else {
-							title = line
-						}
-						break
-					}
-				}
-				refPath, err := writeMemoryRefFile(capturedStore.Path(), capturedUserID, "conversation_trim", dt.Content, time.Now())
-				if err != nil {
-					log.Printf("[compaction-async] failed to write memory ref for user=%s: %v", capturedUserID, err)
-					continue
-				}
-				entryTags := append([]string{}, dt.Tags...)
-				if refPath != "" {
-					entryTags = append(entryTags, "source_ref")
-				}
-				identityTagCount := len(entryTags)
-				if refPath != "" {
-					entryTags = append(entryTags, "ref:"+refPath)
-					identityTagCount = len(entryTags)
-				}
-				_, err = capturedStore.UpsertTaskArtifact(memory.TaskArtifactUpsertOptions{
-					Title:            title,
-					Content:          preview,
-					Tags:             entryTags,
-					IdentityTagCount: identityTagCount,
-					OwnerID:          capturedUserID,
-					SourceType:       "conversation_trim_ref",
-					SourceURL:        refPath,
-				})
-				if err == nil && capturedApp != nil {
-					capturedApp.triggerMemoryPipelineSoon(45 * time.Second)
-				}
-				processed++
-			}
-			log.Printf("[compaction-async] processed %d dropped texts for user=%s", processed, capturedUserID)
-		}()
 	}
 
 	if !isAnswerCacheHit {

@@ -663,6 +663,13 @@ type catOwnerKey struct {
 }
 
 func compressionProjectKey(entry Entry) string {
+	// Generated trim/checkpoint/session summaries are not project-bound records;
+	// their timestamped memory_refs paths must not split identical content into
+	// separate dedup buckets.
+	switch strings.ToLower(strings.TrimSpace(entry.SourceType)) {
+	case "conversation_trim_ref", "context_checkpoint_ref", "session_start_extraction":
+		return ""
+	}
 	return semanticNormalizeProjectPath(inferProjectPath(&entry))
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -19,6 +20,24 @@ const (
 	defaultCheckpointKeepGroups    = 12
 	defaultCheckpointPreviewLimit  = 4096
 	defaultCheckpointTailTargetPct = 80
+	// defaultCheckpointTriggerTokenCap caps automatic checkpoint triggering on
+	// large-context models (e.g. 256K-1M windows) so accumulated history is
+	// structurally compacted around ~48K tokens instead of waiting until 320K+,
+	// reserving the rest of the context window for user inputs and documents.
+	defaultCheckpointTriggerTokenCap = 48_000
+	// defaultCheckpointTailTokenCap caps the kept recent history tail after
+	// automatic compaction on large-window models (in addition to system prompt
+	// and preview; the newest group always stays intact even if it carries a
+	// huge user document).
+	defaultCheckpointTailTokenCap = 20_000
+	// defaultCheckpointHysteresisTokens guarantees headroom between the compact
+	// target (system + tail) and the next trigger so large system prompts never
+	// repeatedly enter group scanning only to return protected_window.
+	defaultCheckpointHysteresisTokens = 16_000
+	// defaultCheckpointPreInputCompactMinTokens is the minimum older pre-turn
+	// history size worth compacting immediately when the current turn itself
+	// carries a large user input document.
+	defaultCheckpointPreInputCompactMinTokens = 12_000
 )
 
 // ContextCheckpointOptions configures lossless model-context checkpoints.
@@ -139,13 +158,49 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	for _, n := range msgTokens {
 		result.BeforeTokens += n
 	}
-	if result.BeforeTokens*100 < budget*threshold {
+	systemTokens := 0
+	if len(msgTokens) > 0 {
+		systemTokens = msgTokens[0]
+	}
+	if !checkpointTriggerExceeded(result.BeforeTokens, systemTokens, budget, threshold, opts.ThresholdPct) {
 		result.Reason = "below_threshold"
 		return result
 	}
 
-	groups, inlineOK := buildCheckpointGroups(conversation[1:])
+	tail := conversation[1:]
+	groups, inlineOK := buildCheckpointGroups(tail)
 	groupCosts := checkpointGroupCosts(msgTokens, groups)
+
+	// Flag all replaces the default window. An explicit KeepGroups still
+	// uses checkpointKeepCount, including its shrink to the full budget.
+	memoWindow := HandoffMemoAll() && opts.KeepGroups <= 0
+
+	// When compacting proactively under the large-window soft cap (still safely
+	// inside the real provider window), protect the latest real user input group
+	// across all tool rounds of the current turn so user-supplied documents or
+	// prompts are never evicted mid-turn. Only non-input history and older turns
+	// trigger and get compacted; once the user starts the next turn, the previous
+	// input becomes normal history and compacts automatically.
+	pinnedUserIdx := -1
+	pinnedUserTokens := 0
+	if !memoWindow && checkpointLargeWindowCapActive(systemTokens, budget, threshold, opts.ThresholdPct) &&
+		result.BeforeTokens <= budget*defaultCheckpointTailTargetPct/100 {
+		if idx := latestRealUserCheckpointGroup(tail, groups, inlineOK); idx >= 0 {
+			pinnedUserIdx = idx
+			pinnedUserTokens = groupCosts[idx]
+			nonInputTokens := result.BeforeTokens - pinnedUserTokens
+			preInputTokens := 0
+			for i := 0; i < idx; i++ {
+				preInputTokens += groupCosts[i]
+			}
+			if !checkpointTriggerExceeded(nonInputTokens, systemTokens, budget, threshold, opts.ThresholdPct) &&
+				preInputTokens < defaultCheckpointPreInputCompactMinTokens {
+				result.Reason = "below_threshold"
+				return result
+			}
+		}
+	}
+
 	keepGroups := opts.KeepGroups
 	if keepGroups <= 0 {
 		keepGroups = defaultCheckpointKeepGroups
@@ -160,14 +215,6 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	// then replaced the dropped JSON with "history was omitted". Shrink the
 	// window until it fits; the newest group stays even when it alone is
 	// larger than the budget.
-	systemTokens := 0
-	if len(msgTokens) > 0 {
-		systemTokens = msgTokens[0]
-	}
-	// Flag all replaces the default window. An explicit KeepGroups still
-	// uses checkpointKeepCount, including its shrink to the full budget.
-	memoWindow := HandoffMemoAll() && opts.KeepGroups <= 0
-	tail := conversation[1:]
 	drop := make([]bool, len(groups))
 	dropped := make([]interface{}, 0)
 	opaqueBlocked := false
@@ -179,9 +226,28 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	} else {
 		// Leave headroom for subsequent tool rounds. Compressing back to the
 		// hard ceiling forced a new checkpoint and a new provider-prefix cache
-		// miss after almost every tool batch. The full JSON remains queryable.
+		// miss after almost every tool batch. On large-window models (256K-1M),
+		// also cap the kept history tail so accumulated turns compact to a lean
+		// working window instead of sitting at hundreds of thousands of tokens.
+		// The full JSON remains queryable via read_tool_result.
 		fitBudget := budget * defaultCheckpointTailTargetPct / 100
-		keepGroups = checkpointKeepCount(systemTokens, groupCosts, keepGroups, fitBudget, previewLimit, result.BeforeTokens)
+		if opts.ThresholdPct <= 0 {
+			workingTarget := systemTokens + pinnedUserTokens + defaultCheckpointTailTokenCap
+			if previewLimit > 0 {
+				workingTarget += (previewLimit*10 + 24) / 25
+			}
+			if fitBudget > workingTarget {
+				fitBudget = workingTarget
+			}
+		}
+		fixedOverhead := systemTokens
+		keepCosts := groupCosts
+		if pinnedUserIdx >= 0 && pinnedUserIdx < len(groupCosts) {
+			fixedOverhead += pinnedUserTokens
+			keepCosts = append([]int(nil), groupCosts...)
+			keepCosts[pinnedUserIdx] = 0
+		}
+		keepGroups = checkpointKeepCount(fixedOverhead, keepCosts, keepGroups, fitBudget, previewLimit, result.BeforeTokens)
 		if keepGroups < 1 {
 			result.Reason = "protected_window"
 			return result
@@ -194,6 +260,9 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		for i, group := range groups {
 			msgs := tail[group.Start:group.End]
 			if i >= suffixStart && i < len(inlineOK) && inlineOK[i] {
+				continue
+			}
+			if i == pinnedUserIdx && i < len(inlineOK) && inlineOK[i] {
 				continue
 			}
 			// An image has to stay inline: the handle is text, and a spilled
@@ -355,6 +424,84 @@ func checkpointPreviewFitLimit(limit int) int {
 		return defaultCheckpointPreviewLimit
 	}
 	return limit
+}
+
+// checkpointEffectiveThresholdPct resolves the percentage threshold used by
+// CheckpointConversation and CompressionHook.
+func checkpointEffectiveThresholdPct(explicitPct int) int {
+	if explicitPct > 0 && explicitPct <= 100 {
+		return explicitPct
+	}
+	if HandoffMemoAll() {
+		return HandoffChatThresholdPct()
+	}
+	return defaultCheckpointThresholdPct
+}
+
+func checkpointLargeWindowCapTokens(systemTokens int) int {
+	capTokens := defaultCheckpointTriggerTokenCap
+	if minWithSystem := systemTokens + defaultCheckpointTailTokenCap + defaultCheckpointHysteresisTokens; minWithSystem > capTokens {
+		capTokens = minWithSystem
+	}
+	return capTokens
+}
+
+func checkpointLargeWindowCapActive(systemTokens, budget, threshold, explicitPct int) bool {
+	if explicitPct > 0 {
+		return false
+	}
+	return budget*threshold > checkpointLargeWindowCapTokens(systemTokens)*100
+}
+
+// checkpointTriggerExceeded reports whether beforeTokens has reached the
+// checkpoint trigger line. Small/medium windows use budget*threshold/100;
+// large windows cap the trigger at max(48K, systemTokens+36K) so accumulated
+// tool history compacts proactively while maintaining hysteresis above the
+// compacted working tail (systemTokens+20K).
+func checkpointTriggerExceeded(beforeTokens, systemTokens, budget, threshold, explicitPct int) bool {
+	if checkpointLargeWindowCapActive(systemTokens, budget, threshold, explicitPct) {
+		return beforeTokens >= checkpointLargeWindowCapTokens(systemTokens)
+	}
+	return beforeTokens*100 >= budget*threshold
+}
+
+// latestRealUserCheckpointGroup finds the newest inline-valid user message group
+// that is real user input (skipping synthetic checkpoints, compaction handoffs,
+// and framework-injected user wrappers).
+func latestRealUserCheckpointGroup(tail []interface{}, groups []EntryGroup, inlineOK []bool) int {
+	for i := len(groups) - 1; i >= 0; i-- {
+		if i < len(inlineOK) && !inlineOK[i] {
+			continue
+		}
+		g := groups[i]
+		if g.Start < 0 || g.End > len(tail) || g.Start >= g.End {
+			continue
+		}
+		if MsgRole(tail[g.Start]) != "user" {
+			continue
+		}
+		_, content := ExtractRoleContent(tail[g.Start])
+		trimmed := strings.TrimSpace(content)
+		if isSyntheticCheckpointUserMessage(trimmed) {
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
+func isSyntheticCheckpointUserMessage(trimmed string) bool {
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "[context_checkpoint]") ||
+		strings.HasPrefix(trimmed, "[上下文恢复]") ||
+		strings.HasPrefix(trimmed, "[对话历史摘要]") ||
+		strings.HasPrefix(trimmed, "[注意：中间的对话历史") ||
+		strings.HasPrefix(trimmed, handoffOpen) {
+		return true
+	}
+	return corelib.IsSyntheticUserContent(trimmed)
 }
 
 // planHandoffCheckpoint chooses the flag-all window: a memo plus the newest
@@ -934,37 +1081,86 @@ func checkpointReferenceID(msg interface{}) string {
 
 func buildContextCheckpointPreview(dropped []interface{}) string {
 	var users []string
+	seenUser := make(map[string]bool)
+	addUser := func(text string, limit int) {
+		text = strings.TrimSpace(text)
+		if text == "" || strings.HasPrefix(text, "[context_checkpoint]") {
+			return
+		}
+		compact := compactCheckpointText(text, limit)
+		if seenUser[compact] {
+			return
+		}
+		seenUser[compact] = true
+		users = append(users, compact)
+	}
 	var progress []string
 	var handles []string
+	seenHandle := make(map[string]bool)
+	addHandle := func(h string) {
+		h = strings.TrimSpace(h)
+		if h == "" || seenHandle[h] {
+			return
+		}
+		seenHandle[h] = true
+		handles = append(handles, h)
+	}
 	toolCount := 0
+	toolCallsByName := make(map[string]int)
 	for _, msg := range dropped {
 		role := MsgRole(msg)
 		if role == "tool" {
 			toolCount++
+		}
+		if role == "assistant" {
+			if mm, ok := msg.(map[string]interface{}); ok && mm["tool_calls"] != nil {
+				visitToolCalls(mm["tool_calls"], func(_, name string) bool {
+					name = strings.TrimSpace(name)
+					if name != "" {
+						toolCallsByName[name]++
+					}
+					return true
+				})
+			}
 		}
 		_, content := ExtractRoleContent(msg)
 		content = strings.TrimSpace(content)
 		switch role {
 		case "user":
 			if strings.HasPrefix(content, "[context_checkpoint]") {
+				// Carry forward prior user goals and lossless handles cleanly
+				// without nesting the prior [context_checkpoint] header itself.
+				for _, priorGoal := range extractCheckpointSectionItems(content, "preserved_user_goals_and_constraints:") {
+					addUser(priorGoal, 400)
+				}
+				for _, priorHandle := range extractCheckpointSectionItems(content, "older_lossless_tool_handles:") {
+					addHandle(priorHandle)
+				}
 				if handle := checkpointHandleSummary(content); handle != "" {
-					handles = append(handles, handle)
+					addHandle(handle)
 				}
 			} else if content != "" {
-				users = append(users, compactCheckpointText(content, 1200))
+				addUser(content, 600)
 			}
 		case "assistant":
 			if content != "" {
-				progress = append(progress, compactCheckpointText(content, 700))
+				progress = append(progress, compactCheckpointText(content, 500))
 			}
 		case "tool":
 			if handle := checkpointHandleSummary(content); handle != "" {
-				handles = append(handles, handle)
+				addHandle(handle)
 			}
 			if checkpointOperationalSignal(content) {
-				progress = append(progress, compactCheckpointText(content, 500))
+				progress = append(progress, compactCheckpointText(content, 400))
 			}
 		}
+	}
+	if len(users) > 8 {
+		// Preserve the initial task goal(s) and the most recent user constraints.
+		kept := make([]string, 0, 8)
+		kept = append(kept, users[:2]...)
+		kept = append(kept, users[len(users)-6:]...)
+		users = kept
 	}
 	if len(progress) > 8 {
 		progress = progress[len(progress)-8:]
@@ -976,6 +1172,18 @@ func buildContextCheckpointPreview(dropped []interface{}) string {
 	b.WriteString("[context_checkpoint]\n")
 	fmt.Fprintf(&b, "dropped_messages: %d\n", len(dropped))
 	fmt.Fprintf(&b, "dropped_tool_results: %d\n", toolCount)
+	if len(toolCallsByName) > 0 {
+		names := make([]string, 0, len(toolCallsByName))
+		for name := range toolCallsByName {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		parts := make([]string, 0, len(names))
+		for _, name := range names {
+			parts = append(parts, fmt.Sprintf("%s×%d", name, toolCallsByName[name]))
+		}
+		fmt.Fprintf(&b, "tools_called: %s\n", strings.Join(parts, ", "))
+	}
 	b.WriteString("status: full original message JSON is stored in the handle below\n")
 	b.WriteString("instruction: preserve the user goals and constraints below; continue from recent messages; use read_tool_result with a query for the omitted decision, path, error, or tool detail before guessing or sequentially paging this checkpoint\n")
 	if len(users) > 0 {
@@ -997,6 +1205,43 @@ func buildContextCheckpointPreview(dropped []interface{}) string {
 		}
 	}
 	return b.String()
+}
+
+func extractCheckpointSectionItems(content, sectionHeader string) []string {
+	var items []string
+	lines := strings.Split(content, "\n")
+	inSection := false
+	for _, raw := range lines {
+		trimmed := strings.TrimSpace(raw)
+		if !inSection {
+			if trimmed == sectionHeader {
+				inSection = true
+			}
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, toolresult.HandleFooterMarker) {
+			break
+		}
+		if strings.HasPrefix(raw, "- ") {
+			item := strings.TrimSpace(strings.TrimPrefix(raw, "- "))
+			if item != "" {
+				items = append(items, item)
+			}
+			continue
+		}
+		if strings.HasPrefix(raw, "  ") && len(items) > 0 {
+			items[len(items)-1] += "\n" + strings.TrimSpace(raw)
+			continue
+		}
+		// Any other top-level key ends this section.
+		if strings.HasSuffix(trimmed, ":") || strings.Contains(trimmed, ":") {
+			break
+		}
+	}
+	return items
 }
 
 func compactCheckpointText(content string, limit int) string {

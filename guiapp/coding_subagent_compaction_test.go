@@ -275,6 +275,27 @@ func TestSubAgentCompactionHandoffTriggerAndPendingAsk(t *testing.T) {
 	}
 }
 
+func TestSubAgentCompactionCapsLargeWindowTriggerThreshold(t *testing.T) {
+	compactor := NewSubAgentCompactor(640_000, nil, nil, nil, nil)
+
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	if got := compactor.triggerThreshold(); got != subAgentCompactionMaxTriggerTokens {
+		t.Fatalf("flag-off 640K triggerThreshold = %d, want %d", got, subAgentCompactionMaxTriggerTokens)
+	}
+
+	t.Setenv("MACLAW_HANDOFF_MEMO", "all")
+	if got := compactor.triggerThreshold(); got != subAgentHandoffMaxTriggerTokens {
+		t.Fatalf("handoff 640K triggerThreshold = %d, want %d", got, subAgentHandoffMaxTriggerTokens)
+	}
+
+	// Small window still uses the percentage threshold without clamping.
+	small := NewSubAgentCompactor(40_000, nil, nil, nil, nil)
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	if got := small.triggerThreshold(); got != 30_000 {
+		t.Fatalf("small 40K triggerThreshold = %d, want 30000", got)
+	}
+}
+
 func TestSubAgentCompactionSealsUntilTheConversationGrows(t *testing.T) {
 	t.Setenv("MACLAW_HANDOFF_MEMO", "")
 	// The task message itself fills the window, so dropping the middle cannot shrink it.
