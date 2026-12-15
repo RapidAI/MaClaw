@@ -5037,7 +5037,11 @@ def gate_connection(client, listen_port, target_port, token):
             if listen_port != VNC_GATE_PORT:
                 note_gate_activity()
         threading.Thread(target=pipe, args=(client, remote, watch), daemon=True).start()
-        pipe(remote, client)
+        try:
+            pipe(remote, client)
+        finally:
+            if watch is not None and watch.saw_input and bot:
+                release_human_occupancy(bot)
     except OSError:
         try:
             client.close()
@@ -6172,6 +6176,12 @@ def unregister_h264_viewer(viewer):
             _h264_viewers.pop(viewer.key, None)
 
 
+def interactive_viewers_active(key):
+    """True while any connected interactive viewer still holds this display."""
+    with _h264_viewers_lock:
+        return any(v.key == key and v.takes_over for v in _h264_viewers.get(key, ()))
+
+
 def release_viewer_takeovers(key):
     """Demote every connected interactive viewer after an explicit hand back."""
     with _h264_viewers_lock:
@@ -6580,7 +6590,14 @@ class H264Viewer:
     def close(self):
         if self.closed.is_set():
             return
+        input_channel = self.want_input and not self.owner and bool(self.key)
         unregister_h264_viewer(self)
+        # Stop the lease ticker from refreshing the takeover marker during
+        # close; otherwise a last tick could recreate viewer_takeover after
+        # release_human_occupancy removed it.
+        with self.takeover_lock:
+            self.takes_over = False
+            self.takeover_held = False
         self.closed.set()
         with self.cond:
             self.cond.notify_all()
@@ -6594,6 +6611,8 @@ class H264Viewer:
             except OSError:
                 pass
         self.screen.release(self)
+        if input_channel:
+            release_human_occupancy(self.key)
         # Wakes a blocked read; close alone does not.
         try:
             self.client.shutdown(socket.SHUT_RDWR)
@@ -6806,6 +6825,26 @@ def touch_viewer_takeover(key):
         os.utime(path, None)
     except OSError:
         pass
+
+
+def clear_bot_file(key, name):
+    try:
+        (ROOT / key / name).unlink()
+    except OSError:
+        pass
+
+
+def release_human_occupancy(key):
+    """The person's input-taking viewer left the screen (switched to 仅观看,
+    closed the player, or handed back). Drop the viewer takeover and the
+    human_input auto-yield marker together: leaving either behind kept
+    ctl_bot_state answering lease=human / takeover for up to 20s after the
+    GUI already showed 仅观看, and one bot step in that window ended its turn
+    with person_busy."""
+    if not key or interactive_viewers_active(key):
+        return
+    clear_bot_file(key, "viewer_takeover")
+    clear_bot_file(key, "human_input")
 
 
 # The bot pauses only while the person operates: 90 s after the last input
@@ -7806,6 +7845,7 @@ class BotTraffic:
     def __init__(self, key, sniff_input):
         self.key = key
         self.sniff = sniff_input
+        self.saw_input = False
         self.frames = b""
         self.rfb = b""
         self.stage = 0
@@ -7890,6 +7930,7 @@ class BotTraffic:
                     break
                 if kind in (4, 6, 248) or (kind == 5 and data[1] != 0):
                     touch_bot_file(self.key, "human_input")
+                    self.saw_input = True
                 data = data[need:]
         self.rfb = data
 
@@ -8585,6 +8626,7 @@ def ctl_takeover_end(request):
         (ROOT / key / "viewer_takeover").unlink()
     except OSError:
         pass
+    clear_bot_file(key, "human_input")
     touch_bot_file(key, "activity", force=True)
     # Login handoff ended. The browser keeps running: quitting it here (the
     # old flush_browser) restarted Chromium, the tabs came back by URL and a
