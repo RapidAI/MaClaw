@@ -3,7 +3,10 @@
  * Colours come from the shared theme tokens in 00-tokens.css. No hardcoded
  * surfaces, so the dialog follows the app's dark/light switch. */
 
-/* Corner mark on a tested provider chip. Two classes beat the settings panel's 36px button floor. */
+/* Corner mark on a tested provider chip. Two classes beat the settings panel's 36px button floor.
+   The mark stays out of the chip wall's way (hidden until the chip is hovered or
+   keyboard-focused); the config card's heading keeps an always-visible deposit
+   badge, so the share entry never disappears entirely. */
 .llm-config-provider-chip-slot {
     position: relative;
     display: inline-flex;
@@ -32,7 +35,21 @@
     box-shadow: 0 0 0 2px var(--theme-surface);
     cursor: pointer;
     line-height: 0;
-    transition: background 0.15s, border-color 0.15s, color 0.15s;
+    opacity: 0;
+    transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.12s;
+}
+
+/* Hover or keyboard focus on the chip reveals the share mark. */
+.llm-config-provider-chip-slot:hover .llm-config-tokenbank-btn,
+.llm-config-provider-chip-slot:focus-within .llm-config-tokenbank-btn {
+    opacity: 1;
+}
+
+/* Touch surfaces have no hover: keep the mark visible. */
+@media (hover: none) {
+    .llm-config-provider-grid .llm-config-tokenbank-btn {
+        opacity: 1;
+    }
 }
 
 /* The drawn mark stays 22px. The extra box only enlarges the click target, and it stays inside the row gap. */
@@ -72,7 +89,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px 12px;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
 }
 
 .llm-config-form-card__heading > .llm-config-form-card__title {

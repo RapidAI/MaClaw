@@ -55,7 +55,7 @@ export function ProviderModelCombobox({
                         ? t("Loading...", "加载中...")
                         : hasModels
                             ? t("Select or type model name", "选择或输入模型名称", "選擇或輸入模型名稱")
-                            : t("Type model name or click Fetch", "输入模型名称或点击《获取》", "輸入模型名稱或點擊《獲取》")}
+                            : t("Type a model name, or click Fetch to list", "输入模型名称，或点「获取」拉取", "輸入模型名稱，或點「獲取」拉取")}
                     shellStyle={{ flex: 1, minWidth: 0, width: "auto" }}
                     inputStyle={{
                         flex: 1,
