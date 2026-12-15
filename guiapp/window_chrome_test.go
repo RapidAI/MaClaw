@@ -37,26 +37,27 @@ func TestApplyPlatformWindowChrome(t *testing.T) {
 }
 
 func TestDarwinDockReopenShouldRevealMain(t *testing.T) {
-	if darwinDockReopenShouldRevealMain(nil, false) {
+	if darwinDockReopenShouldRevealMain(nil) {
 		t.Fatal("nil app must not reveal")
 	}
 	a := &App{}
-	if darwinDockReopenShouldRevealMain(a, true) {
-		t.Fatal("a visible window needs no Dock reopen reveal")
-	}
-	if darwinDockReopenShouldRevealMain(a, false) {
+	if darwinDockReopenShouldRevealMain(a) {
 		t.Fatal("a shown, started app needs no Dock reopen reveal")
 	}
 	a.mainWindowHidden.Store(true)
-	if !darwinDockReopenShouldRevealMain(a, false) {
-		t.Fatal("a hidden main window should be revealed from the Dock")
+	if !darwinDockReopenShouldRevealMain(a) {
+		t.Fatal("a hidden main window should be revealed from the Dock even with an auxiliary panel visible")
 	}
-	if darwinDockReopenShouldRevealMain(a, true) {
-		t.Fatal("visible windows must suppress the Dock reopen reveal")
+	// A companion takeover owns the screen until the companion is dismissed:
+	// the Dock click must not pop the workbench over it.
+	a.companionHidMainWindow.Store(true)
+	if darwinDockReopenShouldRevealMain(a) {
+		t.Fatal("a companion takeover should keep the workbench hidden on Dock reopen")
 	}
 	a.mainWindowHidden.Store(false)
+	a.companionHidMainWindow.Store(false)
 	a.mainWindowPending.Store(true)
-	if !darwinDockReopenShouldRevealMain(a, false) {
+	if !darwinDockReopenShouldRevealMain(a) {
 		t.Fatal("a pending companion-only main window should be promoted from the Dock")
 	}
 }
