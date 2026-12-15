@@ -1118,7 +1118,7 @@ describe('LLMConfigPanel test-and-save flow', () => {
     it('signs in to DevEco Code through the Huawei browser callback', async () => {
         GetMaclawLLMProvidersMock.mockResolvedValue({
             providers: [
-                { name: 'DevEco Code', url: 'https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2', key: '', model: 'glm-5', models: ['glm-5', 'Qwen2.5-VL-72B'], protocol: 'openai', auth_type: 'oauth', supports_vision: false },
+                { name: 'DevEco Code', url: 'https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2', key: '', model: 'glm-5', models: ['glm-5'], protocol: 'openai', auth_type: 'oauth', supports_vision: false },
             ],
             current: 'DevEco Code',
         });

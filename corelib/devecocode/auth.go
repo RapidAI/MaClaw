@@ -117,17 +117,45 @@ func IsProviderName(name string) bool {
 	return strings.EqualFold(strings.TrimSpace(name), Name)
 }
 
-// DefaultModels are the free models the DevEco Code plugin ships as fallback.
-func DefaultModels() []string {
-	return []string{DefaultModel, "Qwen2.5-VL-72B"}
+// defaultBlacklistedModels mirrors the CLI's fallback task_default_model_map
+// blacklist: Qwen2.5-VL-72B is reserved for DevEco's own UI-verification task
+// and hidden from the selectable chat catalog.
+var defaultBlacklistedModels = map[string]struct{}{
+	"qwen2.5-vl-72b": {},
 }
 
-// ModelSpecs is the built-in fallback catalog with capability metadata.
+// DefaultModels are the selectable free models the DevEco Code plugin ships
+// as fallback, after the default blacklist is applied.
+func DefaultModels() []string {
+	specs := FallbackModelSpecs()
+	ids := make([]string, 0, len(specs))
+	for _, spec := range specs {
+		ids = append(ids, spec.ID)
+	}
+	return ids
+}
+
+// ModelSpecs is the built-in catalog with capability metadata before the
+// default blacklist is applied.
 func ModelSpecs() []ModelInfo {
 	return []ModelInfo{
 		{ID: DefaultModel, ContextLength: 202752, MaxOutputTokens: 131072, Reasoning: true, ToolCall: true},
 		{ID: "Qwen2.5-VL-72B", ContextLength: 32768, MaxOutputTokens: 8192, SupportsVision: true, ToolCall: true},
 	}
+}
+
+// FallbackModelSpecs is ModelSpecs minus the default blacklist, matching what
+// the CLI exposes when the live modelConfig catalog is unavailable.
+func FallbackModelSpecs() []ModelInfo {
+	specs := ModelSpecs()
+	out := make([]ModelInfo, 0, len(specs))
+	for _, spec := range specs {
+		if _, hidden := defaultBlacklistedModels[strings.ToLower(spec.ID)]; hidden {
+			continue
+		}
+		out = append(out, spec)
+	}
+	return out
 }
 
 // StartLogin binds a loopback callback listener and builds the approval URL.
