@@ -226,12 +226,24 @@ func (s *Store) UpsertEntryByTags(opts UpsertByTagsOptions) (UpsertResult, error
 // nested prose must not retarget one project's entry onto another. An entry
 // with no project path stays eligible for content-duplicate repair.
 func distinctProjectRecords(existing, incoming Entry) bool {
+	if isNonProjectGeneratedSourceType(existing.SourceType) || isNonProjectGeneratedSourceType(incoming.SourceType) {
+		return false
+	}
 	existingPath := inferProjectPath(&existing)
 	incomingPath := inferProjectPath(&incoming)
 	if existingPath == "" || incomingPath == "" {
 		return false
 	}
 	return existingPath != incomingPath
+}
+
+func isNonProjectGeneratedSourceType(sourceType string) bool {
+	switch strings.ToLower(strings.TrimSpace(sourceType)) {
+	case "conversation_trim_ref", "context_checkpoint_ref", "session_start_extraction":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Store) insertEntryFromUpsert(entry Entry) error {

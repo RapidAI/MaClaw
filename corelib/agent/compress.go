@@ -74,13 +74,23 @@ func (h *CompressionHook) TransformConversation(conversation []interface{}) []in
 	if limit <= 0 {
 		return nil
 	}
-	// TrimConversation re-checks the budget, but estimating first keeps the
-	// hot path — every iteration of every run — from paying for a fold and a
-	// group scan when there is nothing to drop.
-	if EstimateConversationTokens(conversation) <= h.budget(limit) {
+	// Estimate once on the hot path. When lossless checkpoints are enabled,
+	// consult the checkpoint trigger line (including the large-window working
+	// cap) rather than waiting until 100% of the provider window.
+	before := EstimateConversationTokens(conversation)
+	budget := h.budget(limit)
+	if h.Checkpoint != nil {
+		systemTokens := 0
+		if len(conversation) > 0 {
+			systemTokens = EstimateMessageTokens(conversation[0])
+		}
+		threshold := checkpointEffectiveThresholdPct(h.Checkpoint.ThresholdPct)
+		if !checkpointTriggerExceeded(before, systemTokens, budget, threshold, h.Checkpoint.ThresholdPct) {
+			return nil
+		}
+	} else if before <= budget {
 		return nil
 	}
-	before := EstimateConversationTokens(conversation)
 	var summarizer func(string) string
 	if h.Summarize {
 		summarizer = h.summarizerFor(cfg)
@@ -98,6 +108,10 @@ func (h *CompressionHook) TransformConversation(conversation []interface{}) []in
 		}
 		switch checkpoint.Reason {
 		case "below_threshold", "protected_window", "no_savings", "opaque_content", "nothing_to_drop", "pending_ask":
+			if len(checkpoint.Conversation) == len(conversation) &&
+				(len(conversation) == 0 || &checkpoint.Conversation[0] == &conversation[0]) {
+				return nil
+			}
 			return checkpoint.Conversation
 		}
 		conversation = checkpoint.Conversation

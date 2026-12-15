@@ -5202,6 +5202,54 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.queryByTestId('desktop-bot-tab-tasks-badge')).toBeNull();
     });
 
+    it('hides backend placeholder next_action labels and resolves chat cards when a waiting task is cancelled', async () => {
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify({
+            alice: {
+                bot_1: [{
+                    id: 'm-ask-cancel',
+                    role: 'assistant',
+                    content: '确认继续执行吗？',
+                    pending: false,
+                    runId: 'run-c1',
+                    askUser: {
+                        question: '确认继续执行吗？',
+                        options: ['继续', '取消'],
+                        inputType: 'choice',
+                    },
+                }],
+            },
+        }));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '确认任务',
+                commitment_id: 'cmt_cancel_ask', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                waiting_for_user: true,
+                commitment_pending_ask: { question: '确认继续执行吗？', options: ['继续', '取消'] },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'in_progress', task: '恢复执行中',
+                commitment_id: 'cmt_running_placeholder', commitment_status: 'in_progress', commitment_wait_reason: 'none',
+                commitment_next_action: 'running', next_step: 'running',
+                started_at: '2026-10-22T07:11:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const rows = await screen.findAllByTestId('desktop-bot-task-row');
+        expect(rows.length).toBe(2);
+        // Raw English placeholder "running" must never render as a step line.
+        expect(within(rows[1]).queryByText('running')).toBeNull();
+
+        fireEvent.click(screen.getByTestId('desktop-bot-task-stop-cmt_cancel_ask'));
+        await waitFor(() => expect(cancelCommitment).toHaveBeenCalledWith('bot_1', 'cmt_cancel_ask'));
+        await waitFor(() => expect(messagesForBot('alice', 'bot_1')[0].askResolved).toBe(true));
+    });
+
     it('keeps an early result on the job that is still waiting for its id', async () => {
         listBots.mockResolvedValue([{ id: 'bot_1', title: '值班', description: '共用桌面', instance_id: 'inst_1' }]);
         let counter = 0;

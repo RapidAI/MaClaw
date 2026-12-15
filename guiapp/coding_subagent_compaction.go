@@ -41,6 +41,13 @@ const (
 	// subAgentHandoffTriggerRatio is the coding/all flag threshold.
 	subAgentHandoffTriggerRatio = 0.45
 
+	// subAgentCompactionMaxTriggerTokens caps proactive mid-task compaction on
+	// huge-context models (e.g. 256K-800K) so coding loops compact stale file
+	// reads/tool outputs around 64K (or 48K under handoff mode) instead of
+	// running at 200K-480K tokens.
+	subAgentCompactionMaxTriggerTokens = 64_000
+	subAgentHandoffMaxTriggerTokens    = 48_000
+
 	// subAgentCompactionRecencyWindow: keep last N complete assistant turns intact
 	subAgentCompactionRecencyWindow = 5
 
@@ -189,10 +196,16 @@ func (c *SubAgentCompactor) triggerThreshold() int {
 		return 0
 	}
 	ratio := subAgentCompactionTriggerRatio
+	maxCap := subAgentCompactionMaxTriggerTokens
 	if agent.HandoffMemoCoding() {
 		ratio = subAgentHandoffTriggerRatio
+		maxCap = subAgentHandoffMaxTriggerTokens
 	}
-	return int(float64(window) * ratio)
+	threshold := int(float64(window) * ratio)
+	if threshold > maxCap {
+		threshold = maxCap
+	}
+	return threshold
 }
 
 // notePromptTokens records a provider prompt size. A tiny report after a

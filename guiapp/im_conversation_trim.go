@@ -1270,11 +1270,31 @@ func trimHistoryWithSummaryPrecomputed(entries []agent.ConversationEntry, summar
 
 	// Build a set of outside-tier-1 indices against the FINAL recentStart
 	// to avoid duplicating entries that moved into the new recent window.
+	// When maxTokens is set, cap the cumulative token cost of archived tier-1
+	// anchors (25% of maxTokens) so an old multi-10K document pasted turns ago
+	// is moved into the lossless checkpoint handle instead of permanently
+	// bloating persisted history on every future turn.
 	outsideSet := make(map[int]bool)
-	for _, idx := range tier1Indices {
-		if idx < recentStart {
-			outsideSet[idx] = true
+	outsideTokenBudget := 0
+	if maxTokens > 0 {
+		outsideTokenBudget = maxTokens / 4
+		if outsideTokenBudget < 2000 {
+			outsideTokenBudget = 2000
 		}
+	}
+	outsideTokens := 0
+	for _, idx := range tier1Indices {
+		if idx >= recentStart {
+			continue
+		}
+		if outsideTokenBudget > 0 {
+			tok := entryTokenCount(entries[idx])
+			if outsideTokens+tok > outsideTokenBudget {
+				continue
+			}
+			outsideTokens += tok
+		}
+		outsideSet[idx] = true
 	}
 
 	// If recalculation moved all tier-1 inside, fall back to FIFO.

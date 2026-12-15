@@ -2875,7 +2875,18 @@
             renderTasksPanel(true);
             return;
           }
-          if (cid) delete taskReplyNote[cid];
+          if (cid) {
+            resolveTaskAskInChat(bot.id, run, "");
+            delete taskReplyNote[cid];
+            delete taskReplyDrafts[cid];
+            delete taskReplyOpen[cid];
+            var cancelPrefix = cid + "\x1e";
+            for (var cmk in taskReplyMulti) {
+              if (Object.prototype.hasOwnProperty.call(taskReplyMulti, cmk) && cmk.indexOf(cancelPrefix) === 0) {
+                delete taskReplyMulti[cmk];
+              }
+            }
+          }
           invalidateRunsPoll();
           var cur = state.runsByBot[bot.id] || [];
           state.runsByBot[bot.id] = cur.filter(function (item) {

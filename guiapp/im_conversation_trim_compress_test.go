@@ -446,3 +446,36 @@ func TestGuardedCompactionSummarizer_Guards(t *testing.T) {
 		t.Fatalf("configured LLM + client should yield a summarizer")
 	}
 }
+
+func TestTrimHistoryBoundsOversizedArchivedTier1Entry(t *testing.T) {
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	hugeOldDoc := "HUGE_OLD_TURN1_DOC " + strings.Repeat("archived paragraph ", 4000)
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: hugeOldDoc},
+		{Role: "assistant", Content: "Analyzed old doc."},
+	}
+	for i := 0; i < 30; i++ {
+		entries = append(entries,
+			agent.ConversationEntry{Role: "user", Content: fmt.Sprintf("follow-up %d", i)},
+			agent.ConversationEntry{Role: "assistant", Content: fmt.Sprintf("reply %d", i)},
+		)
+	}
+	trimmed := trimHistoryWithSummaryPrecomputed(entries, nil, nil, 20, 12_000, 0, nil)
+	gotTokens := estimateConversationEntryTokens(trimmed)
+	if gotTokens > 12_000 {
+		t.Fatalf("trimmed history tokens = %d, want <= 12000 (oversized tier-1 entry leaked)", gotTokens)
+	}
+}
+
+func TestIsScheduledSessionExtractionOwner(t *testing.T) {
+	for _, owner := range []string{"scheduled_task", "scheduled_task:job-1", "cron:hourly"} {
+		if !isScheduledSessionExtractionOwner(owner) {
+			t.Fatalf("expected %q to be treated as scheduled owner", owner)
+		}
+	}
+	for _, owner := range []string{"desktop-user", "desktop-user:C:\\proj", ""} {
+		if isScheduledSessionExtractionOwner(owner) {
+			t.Fatalf("expected %q NOT to be treated as scheduled owner", owner)
+		}
+	}
+}

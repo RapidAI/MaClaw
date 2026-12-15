@@ -7504,6 +7504,23 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             else if (row.source === 'queue' && row.client_message_id) await CancelDesktopBotQueueItem(botId, row.client_message_id);
             else await ArmDesktopBotAdmitCancel(botId);
             if (userIdRef.current !== userId) return;
+            const cancelledCid = (row.commitment_id || '').trim();
+            if (cancelledCid) {
+                markTaskAskResolved(botId, row);
+                clearTaskMultiPicks(cancelledCid);
+                setTaskReplyDrafts(prev => {
+                    if (!(cancelledCid in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[cancelledCid];
+                    return next;
+                });
+                setTaskFreeReplyOpen(prev => {
+                    if (!prev[cancelledCid]) return prev;
+                    const next = { ...prev };
+                    delete next[cancelledCid];
+                    return next;
+                });
+            }
             bumpActiveRunsGen(botId);
             setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => activeRowKey(botId, item) !== key) }));
             setTaskNotice({ text: row.status === 'running' && !row.stale ? text.taskStopped : text.taskCancelled, error: false, fromAction: true });

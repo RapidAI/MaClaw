@@ -21,21 +21,32 @@ import (
 //   - Idempotent: tracks processed sessions to avoid duplicate extraction
 //   - Lightweight: reuses KnowledgeExtractor's LLM call and dedup logic
 //   - Bounded: skips trivial sessions (<6 entries) and caps input size
+const (
+	// minSessionGrowthForReextract avoids re-running LLM extraction on every
+	// single turn of an ongoing conversation.
+	minSessionGrowthForReextract = 6
+	// maxSessionSummaryRunes caps stored session summaries so they remain
+	// compact and never bloat recall results or context prompts.
+	maxSessionSummaryRunes = 600
+)
+
 type SessionStartExtractor struct {
 	store *Store
 	llm   LLMChatCaller
 
-	mu        sync.Mutex
-	processed map[string]bool // keyed by userID+sessionHash, prevents re-extraction
+	mu           sync.Mutex
+	processed    map[string]bool // keyed by userID+sessionFingerprint, prevents duplicate calls on unchanged history
+	extractedLen map[string]int  // keyed by userID+sessionAnchor, throttles re-extraction of the same session
 }
 
 // NewSessionStartExtractor creates an extractor that saves to the given store.
 // llm is the LLM caller for knowledge extraction (same interface as KnowledgeExtractor).
 func NewSessionStartExtractor(store *Store, llm LLMChatCaller) *SessionStartExtractor {
 	return &SessionStartExtractor{
-		store:     store,
-		llm:       llm,
-		processed: make(map[string]bool),
+		store:        store,
+		llm:          llm,
+		processed:    make(map[string]bool),
+		extractedLen: make(map[string]int),
 	}
 }
 
@@ -72,25 +83,7 @@ func (e *SessionStartExtractor) MaybeExtract(ctx context.Context, userID string,
 		return
 	}
 
-	// Build a lightweight session fingerprint for idempotency.
-	// Use first+last entry content hash to avoid re-processing.
-	fingerprint := userID + "|" + sessionFingerprint(entries)
-
-	e.mu.Lock()
-	if e.processed[fingerprint] {
-		e.mu.Unlock()
-		return
-	}
-	e.processed[fingerprint] = true
-	// Cap the processed map to prevent unbounded growth.
-	if len(e.processed) > 200 {
-		// Evict oldest entries (simple: clear all, since this is just
-		// an optimization; re-extraction is harmless due to dedup in Store).
-		e.processed = map[string]bool{fingerprint: true}
-	}
-	e.mu.Unlock()
-
-	// Check for substantial content: at least one assistant message > 100 chars.
+	// Check for substantial content before taking the throttle slot.
 	hasSubstantial := false
 	for _, m := range entries {
 		if m.Role == "assistant" && len([]rune(m.Content)) > 100 {
@@ -102,10 +95,46 @@ func (e *SessionStartExtractor) MaybeExtract(ctx context.Context, userID string,
 		return
 	}
 
-	e.extract(ctx, userID, entries)
+	// Build lightweight fingerprints for idempotency and per-session throttling.
+	fingerprint := userID + "|" + sessionFingerprint(entries)
+	anchorKey := userID + "|" + sessionAnchor(entries)
+
+	e.mu.Lock()
+	if e.processed[fingerprint] {
+		e.mu.Unlock()
+		return
+	}
+	prevLen, hadPrevLen := e.extractedLen[anchorKey]
+	if hadPrevLen && len(entries) < prevLen+minSessionGrowthForReextract {
+		e.mu.Unlock()
+		return
+	}
+	e.processed[fingerprint] = true
+	e.extractedLen[anchorKey] = len(entries)
+	// Cap the tracking maps to prevent unbounded growth.
+	if len(e.processed) > 200 {
+		e.processed = map[string]bool{fingerprint: true}
+	}
+	if len(e.extractedLen) > 200 {
+		e.extractedLen = map[string]int{anchorKey: len(entries)}
+	}
+	e.mu.Unlock()
+
+	if !e.extract(ctx, userID, entries) {
+		// Roll back throttle state on failure/cancellation so the next turn can
+		// retry once the LLM is healthy instead of waiting +6 turns.
+		e.mu.Lock()
+		delete(e.processed, fingerprint)
+		if hadPrevLen {
+			e.extractedLen[anchorKey] = prevLen
+		} else {
+			delete(e.extractedLen, anchorKey)
+		}
+		e.mu.Unlock()
+	}
 }
 
-func (e *SessionStartExtractor) extract(ctx context.Context, userID string, entries []ConversationMessage) {
+func (e *SessionStartExtractor) extract(ctx context.Context, userID string, entries []ConversationMessage) (succeeded bool) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("[session-start-extractor] panic recovered: %v", r)
@@ -183,18 +212,23 @@ func (e *SessionStartExtractor) extract(ctx context.Context, userID string, entr
 		return
 	}
 
-	// Redact secrets before saving.
+	// Redact secrets before saving and enforce a concise rune cap.
 	summary = redactSecretsInMemory(summary)
+	if runes := []rune(summary); len(runes) > maxSessionSummaryRunes {
+		summary = strings.TrimSpace(string(runes[:maxSessionSummaryRunes])) + "..."
+	}
 
-	// Save as task_artifact so it's available via proactive recall.
-	// Derive title from the first line of the LLM-generated summary.
+	// Save as task_artifact keyed by the stable session opening anchor so
+	// re-extraction of the same conversation updates one entry in place instead
+	// of spawning duplicate artifacts on every turn.
 	title := ""
 	if idx := strings.IndexByte(summary, '\n'); idx > 0 {
 		title = strings.TrimSpace(summary[:idx])
 		title = strings.TrimLeft(title, "# ")
 	}
 	sourceType := "session_start_extraction"
-	tags := []string{"session_extraction", "auto", userID, "session:" + sessionFingerprint(entries)}
+	anchor := sessionAnchor(entries)
+	tags := []string{"session_extraction", "auto", userID, "session_anchor:" + anchor}
 	_, err = e.store.UpsertTaskArtifact(TaskArtifactUpsertOptions{
 		Title:            title,
 		Content:          summary,
@@ -213,6 +247,7 @@ func (e *SessionStartExtractor) extract(ctx context.Context, userID string, entr
 	elapsed := time.Since(startedAt)
 	log.Printf("[session-start-extractor] extracted session memory for user %s: %d entries -> %d chars summary, took %dms",
 		userID, len(entries), len(summary), elapsed.Milliseconds())
+	return true
 }
 
 // sessionFingerprint creates a lightweight fingerprint from the first and
@@ -233,17 +268,36 @@ func sessionFingerprint(entries []ConversationMessage) string {
 	return computeContentHash(first + "|" + last)
 }
 
-const sessionExtractionPrompt = `You are a conversation memory extraction assistant. Read the prior conversation and produce one structured session summary for future recall.
+// sessionAnchor derives a stable per-conversation key from the first meaningful
+// message so repeated extractions of the same conversation update one record in
+// place instead of multiplying entries as the last message changes.
+func sessionAnchor(entries []ConversationMessage) string {
+	for _, m := range entries {
+		if m.Role == "system" || m.Role == "developer" {
+			continue
+		}
+		text := strings.TrimSpace(m.Content)
+		if text == "" {
+			continue
+		}
+		if r := []rune(text); len(r) > 80 {
+			text = string(r[:80])
+		}
+		return computeContentHash(m.Role + "|" + text)
+	}
+	return sessionFingerprint(entries)
+}
 
-The summary must include:
-1. Task goal: what the user wanted to accomplish.
-2. Key decisions: important technical or design decisions.
-3. Completion state: what is done and what remains.
-4. Important findings: problems, fixes, commands, configuration, and facts worth remembering.
-5. Files and paths: important project files, directories, and artifacts.
+const sessionExtractionPrompt = `You are a conversation memory extraction assistant. Read the prior conversation and produce one compact, structured session summary for future recall.
+
+Include only durable, reusable facts:
+- Goal: what the user wanted to accomplish.
+- Decisions: key technical or workflow decisions.
+- State: what finished and what remains (if anything).
+- Anchors: concrete file paths, commands, hosts, or config values.
 
 Requirements:
-- Be concise but complete, around 300-800 characters when possible.
-- Preserve concrete technical details such as file names, commands, config values, APIs, and project paths.
-- Exclude secrets and irrelevant chatter.
-- Use Markdown bullets.`
+- Keep it tight and structured, around 200-400 characters (max 500 characters).
+- Omit routine status chatter, retries, and raw tool output.
+- Exclude secrets and temporary credentials.
+- Use concise Markdown bullets.`
