@@ -1,6 +1,8 @@
 package capability_test
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -28,7 +30,19 @@ func TestPluginPackageSaveKeepsApprovedDistinctFromPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	zip := []byte("plugin-source-zip")
+	var zipBuf bytes.Buffer
+	zw := zip.NewWriter(&zipBuf)
+	zwFile, err := zw.Create("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zwFile.Write([]byte("name: hello\ntype: go_module\nmanifest_version: 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zip := zipBuf.Bytes()
 	if err := svc.SavePluginPackage(ctx, created.ID, capability.PluginPackageInput{
 		Zip:       zip,
 		Checksum:  "abc",

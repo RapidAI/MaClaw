@@ -316,6 +316,11 @@ type AppConfig struct {
 	ShowAppEntry       *bool `json:"show_app_entry,omitempty"`
 	ShowWorkflowEntry  *bool `json:"show_workflow_entry,omitempty"`
 	ShowUtilitiesEntry *bool `json:"show_utilities_entry,omitempty"`
+	// PluginsEnabled gates the go_module plugin feature. Nil and false are
+	// both off: the sidebar entry, preview mode, compile, and sidecar startup
+	// stay disabled until the user explicitly turns it on. Installed sources
+	// are kept on disk.
+	PluginsEnabled *bool `json:"plugins_enabled,omitempty"`
 	SurveyEnabled      *bool `json:"survey_enabled,omitempty"`
 	// RecentTaskCount caps the sidebar "最近任务" band. Nil uses the frontend
 	// default (5); an explicit 0 hides the band.
@@ -1461,6 +1466,12 @@ func NormalizeSubAgentConcurrency(n int) int {
 // Default false when the field has never been set (nil): the entry is opt-in.
 func (c AppConfig) IsShowAppEntryEnabled() bool {
 	return c.ShowAppEntry != nil && *c.ShowAppEntry
+}
+
+// IsPluginsEnabled reports whether the go_module plugin feature is enabled.
+// Default false when the field has never been set (nil).
+func (c AppConfig) IsPluginsEnabled() bool {
+	return c.PluginsEnabled != nil && *c.PluginsEnabled
 }
 
 // IsRemoteDeviceConnectEnabled reports whether this machine accepts remote

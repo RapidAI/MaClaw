@@ -367,7 +367,7 @@ const ROWS: readonly Row[] = [
     ["云端还没有文档分享，需要更新 Hub", "This Hub does not have document sharing yet. Update Hub", "Энэ Hub дээр баримт хуваалцах хараахан алга. Hub-аа шинэчилнэ үү"],
     ["请先登录 MaClaw Hub", "Sign in to MaClaw Hub first", "Эхлээд MaClaw Hub-д нэвтэрнэ үү"],
     ["伴读", "Companion", "Дагалдан унших"],
-    ["Enter 发送，Shift+Enter 换行，↑↓ 翻看已发送的内容，/clear 清空", "Enter sends, Shift+Enter inserts a line, Up/Down walks sent text, /clear clears", "Enter илгээнэ, Shift+Enter шинэ мөр, ↑↓ илгээснийг гүйлгэнэ, /clear цэвэрлэнэ"],
+    ["Enter 发送 · Shift+Enter 换行 · ↑↓ 翻看已发送 · /clear 清空", "Enter sends · Shift+Enter for a new line · ↑↓ walks sent text · /clear clears", "Enter илгээнэ · Shift+Enter шинэ мөр · ↑↓ илгээснийг гүйлгэнэ · /clear цэвэрлэнэ"],
     ["你的发言会进入讨论，同步给能看到这份分享的人。", "Your remarks join the discussion and sync to people who can see this share.", "Таны үг хэлэлцүүлэгт орж, энэ хуваалцалтыг харж чадах хүмүүст синк хийгдэнэ."],
     ["保存", "Save", "Хадгалах"],
     ["查看文档", "View document", "Баримтыг харах"],
@@ -787,6 +787,7 @@ const ROWS: readonly Row[] = [
     ["排队", "Queue", "Зэрэглэх"],
     ["任务运行中，输入后回车将排队", "Task running — press Enter to queue", "Ажиллаж байна — бичээд Enter дарж зэрэглэнэ"],
     ["删除排队内容", "Remove queued message", "Зэрэглэсэн текстийг хасах"],
+    ["编辑排队内容", "Edit queued message", "Зэрэглэсэн текстийг засах"],
 ];
 
 const byZh = new Map<string, { en: string; mn: string }>();

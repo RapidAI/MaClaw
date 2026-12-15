@@ -1167,6 +1167,11 @@ func (s *Store) CategoryStatsForProject(projectPath string) []CategoryStat {
 		if !e.IsActive() {
 			continue
 		}
+		if IsDurableTaskManagementEntry(&e) {
+			// Sidebar task-management rows are not knowledge entries; they are
+			// reported separately by HealthReport.TaskManagementEntries.
+			continue
+		}
 		canonical := MapToCanonical(e.Category)
 		if canonical == CategorySelfIdentity || canonical == CategorySessionCheckpoint || canonical == CategoryConversationSummary {
 			continue
@@ -1224,6 +1229,11 @@ func (s *Store) categoryStatsLocked() []CategoryStat {
 	var order []Category
 	for _, e := range s.entries {
 		if !e.IsActive() {
+			continue
+		}
+		if IsDurableTaskManagementEntry(&e) {
+			// Sidebar task-management rows are not knowledge entries; they are
+			// reported separately by HealthReport.TaskManagementEntries.
 			continue
 		}
 		canonical := MapToCanonical(e.Category)
@@ -5432,6 +5442,14 @@ func (s *Store) HealthReport() *HealthReport {
 		case StatusSuperseded:
 			r.SupersededEntries++
 		default:
+			// Durable task-management rows back the sidebar/project task list,
+			// not memory knowledge. Keep them out of the recallable hot-set
+			// composition (they would otherwise dominate task_artifact counts)
+			// and report them separately.
+			if IsDurableTaskManagementEntry(&e) {
+				r.TaskManagementEntries++
+				break
+			}
 			r.RecallableEntries++
 			r.RecallableCategoryCounts[string(MapToCanonical(e.Category))]++
 			if entryExpiredAt(e.InvalidAt, now) {

@@ -66,7 +66,7 @@ const (
 	// bubaoProfileTextVersion marks the wording of the card. Bump it
 	// when the words the operator reads change: the card is then made
 	// again, and the old one is replaced in place instead of piling up.
-	bubaoProfileTextVersion = "v5"
+	bubaoProfileTextVersion = "v6"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -121,6 +121,10 @@ type BubaoUserProfile struct {
 	// Truncation says whether the project window was cut short.
 	// Empty means the window is the whole recent page (none).
 	Truncation string `json:"truncation,omitempty"`
+	// Scheduled are this computer's existing scheduled tasks (name +
+	// instruction). A project they already cover is not proposed for
+	// scheduling again (bubao_profile_schedule.go).
+	Scheduled []string `json:"scheduled,omitempty"`
 }
 
 // BubaoProfileSuggestion is one thing 布宝 proposes, and why.
@@ -735,10 +739,8 @@ func bubaoProfileHabits(projects []BubaoProfileProject) []string {
 func bubaoProfileTendency(profile BubaoUserProfile) string {
 	switch bubaoProfileClassOf(profile) {
 	case bubaoProfileClassSchedule:
-		return fmt.Sprintf(
-			"你做的是同一类活的反复（%s），重复的那部分本来就不用你天天做 —— 眼下适合把它交给定时任务，而不是再手动做一遍。",
-			strings.Join(bubaoProfileTopThreads(profile.Threads, 2), "、"),
-		)
+		repeat, _ := bubaoProfileScheduleRepeat(profile)
+		return bubaoProfileScheduleTendency(repeat)
 	case bubaoProfileClassFinish:
 		return "你眼下更缺的是把手上这些收尾，不是再开新的 —— 先挑一件做完，比再开一件更省时间。"
 	case bubaoProfileClassCloseout:
@@ -793,6 +795,16 @@ func bubaoProfileFactLines(profile BubaoUserProfile) []string {
 	}
 	if profile.Tendency != "" {
 		facts = append(facts, "从这些习惯看出的倾向："+profile.Tendency)
+	}
+	if len(profile.Scheduled) > 0 {
+		var names []string
+		for _, item := range profile.Scheduled {
+			names = append(names, clipBubaoRunes(item, 40))
+			if len(names) >= 8 {
+				break
+			}
+		}
+		facts = append(facts, "已经排了定时任务的活（不要再建议把它们排成定时任务）："+strings.Join(names, "；"))
 	}
 	return facts
 }
@@ -1984,6 +1996,12 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	}
 	key := bubaoProfileKey(projects)
 	digest := bubaoProfileFactDigest(projects)
+	// 定时任务也是事实：用户刚排上一件，早上那条「排成定时任务」就该换掉。
+	scheduled := bubaoProfileScheduledSource(a)
+	if len(scheduled) > 0 {
+		sum := sha256.Sum256([]byte(strings.Join(scheduled, "\n")))
+		digest = digest + "+sched:" + hex.EncodeToString(sum[:8])
+	}
 	// 画像进了推荐之后，画像变了也要重做这张卡。shadow / off 下画像不影响
 	// 推荐，摘要照旧是空的 —— 那时候卡不该因为画像变而重做。
 	if extra := a.bubaoProfileFactsDigest(); extra != "" {
@@ -1993,7 +2011,7 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	if file, err := a.loadBubaoProfileBriefingFile(); err == nil {
 		existing = file
 	}
-	profile := bubaoProfileFinish(projects, truncation)
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), scheduled)
 	// M8 算完机层 → 往上沉淀进人层（§9.3 路径一）。
 	//
 	// 这一步跟模型无关：卡片出不出来，沉淀都要发生 —— 模型超时不该少一层

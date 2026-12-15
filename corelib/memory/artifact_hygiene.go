@@ -165,23 +165,19 @@ func (s *Store) PruneRedundantTaskArtifacts() ArtifactCleanupResult {
 	// Uses CAS-guarded chunked updates so concurrent content/tag edits are never
 	// overwritten.
 	s.mu.RLock()
-	var strengthBefore []Entry
-	var strengthAfter []Entry
+	var strengthCandidates []Entry
 	for _, e := range s.entries {
 		if !e.IsActive() || e.Pinned || e.Category.IsProtected() || IsDurableTaskManagementEntry(&e) {
 			continue
 		}
 		if e.Strength > maxEntryStrength {
-			updated := e
-			updated.Strength = maxEntryStrength
-			strengthBefore = append(strengthBefore, e)
-			strengthAfter = append(strengthAfter, updated)
+			strengthCandidates = append(strengthCandidates, e)
 		}
 	}
 	s.mu.RUnlock()
 
-	if len(strengthAfter) > 0 {
-		result.StrengthsClamped = s.clampStrengthsChunked(strengthBefore, strengthAfter)
+	if len(strengthCandidates) > 0 {
+		result.StrengthsClamped = s.clampStrengthsChunked(strengthCandidates)
 	}
 
 	if result.TotalAffected() > 0 {
@@ -200,38 +196,41 @@ func isScheduledArtifactOwner(ownerID string) bool {
 }
 
 // isBoilerplateTaskManagementStub reports whether an entry is a pure sidebar
-// task-management stub (only title/header + "Created from task management." +
-// Task ID / Working directory lines, with no substantive knowledge body).
-// These records stay durable for ProjectIndex but should not pollute general
-// semantic recall or waste LLM compaction calls.
+// task-management stub: only a title/header, the repeated title, and optional
+// "Created from task management." / Task ID / Working directory lines, with no
+// substantive knowledge body. Legacy rows predate the "Created from task
+// management." marker, so the marker is optional; any other prose line still
+// makes the record real content. These records stay durable for ProjectIndex
+// but should not pollute general semantic recall or waste LLM compaction calls.
 func isBoilerplateTaskManagementStub(e *Entry) bool {
 	if !IsDurableTaskManagementEntry(e) {
 		return false
 	}
-	if !strings.Contains(e.Content, "Created from task management.") {
-		return false
-	}
 	titleNorm := strings.TrimSpace(strings.TrimLeft(e.Title, "# "))
+	sawBoilerplate := false
 	for _, rawLine := range strings.Split(e.Content, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" {
 			continue
 		}
 		if strings.HasPrefix(line, "#") {
+			sawBoilerplate = true
 			continue
 		}
 		if line == "Created from task management." ||
 			strings.HasPrefix(line, "Task ID:") ||
 			strings.HasPrefix(line, "Working directory:") {
+			sawBoilerplate = true
 			continue
 		}
 		if titleNorm != "" && strings.EqualFold(line, titleNorm) {
+			sawBoilerplate = true
 			continue
 		}
 		// Any additional prose line means this record carries real content.
 		return false
 	}
-	return true
+	return sawBoilerplate
 }
 
 func isHygieneEligibleArtifact(e Entry) bool {
@@ -260,45 +259,107 @@ func (s *Store) deleteEntriesChunked(entries []Entry) int {
 			end = len(entries)
 		}
 		chunk := entries[start:end]
-		if n := s.tryDeleteEntries(chunk); n > 0 {
+		if n, ok := s.tryDeleteEntriesLive(chunk); ok {
 			removed += n
 			continue
 		}
 		// Fallback to single-entry delete so one concurrent mutation does not
 		// block removing the rest of the chunk.
 		for _, e := range chunk {
-			removed += s.tryDeleteEntries([]Entry{e})
+			if n, ok := s.tryDeleteEntriesLive([]Entry{e}); ok {
+				removed += n
+			}
 		}
 	}
 	return removed
 }
 
-func (s *Store) tryDeleteEntries(entries []Entry) int {
+// liveEntriesByIDs returns the current store rows for the given IDs.
+//
+// Hygiene guard expectations must be re-read before every retry: a delete or
+// archive batch strips deleted IDs out of unrelated survivors' relations, and
+// that strip bumps those survivors' Version/UpdatedAt. Retrying a later chunk
+// (or a single entry from the pre-batch snapshot) with the old snapshot would
+// therefore fail CAS forever and leave most redundant artifacts in the hot set.
+func (s *Store) liveEntriesByIDs(ids []string) []Entry {
+	if s == nil || len(ids) == 0 {
+		return nil
+	}
+	wanted := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if id = strings.TrimSpace(id); id != "" {
+			wanted[id] = struct{}{}
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	s.mu.RLock()
+	out := make([]Entry, 0, len(wanted))
+	for _, e := range s.entries {
+		if _, ok := wanted[e.ID]; ok {
+			out = append(out, e)
+		}
+	}
+	s.mu.RUnlock()
+	return out
+}
+
+func uniqueEntryIDs(entries []Entry) []string {
 	ids := make([]string, 0, len(entries))
-	expected := make(map[string]Entry, len(entries))
+	seen := make(map[string]struct{}, len(entries))
 	for _, e := range entries {
 		id := strings.TrimSpace(e.ID)
 		if id == "" {
 			continue
 		}
-		if _, dup := expected[id]; dup {
+		if _, dup := seen[id]; dup {
 			continue
 		}
+		seen[id] = struct{}{}
 		ids = append(ids, id)
-		expected[id] = e
 	}
+	return ids
+}
+
+func (s *Store) tryDeleteEntriesLive(entries []Entry) (int, bool) {
+	ids := uniqueEntryIDs(entries)
 	if len(ids) == 0 {
-		return 0
+		return 0, true
 	}
-	applied, err := s.UpdateEntriesAndDeleteIDsIfUnchanged(nil, ids, expected)
+	contentKeys := make(map[string]string, len(entries))
+	for _, e := range entries {
+		if id := strings.TrimSpace(e.ID); id != "" {
+			contentKeys[id] = strings.TrimSpace(strings.ToLower(e.Content))
+		}
+	}
+	live := s.liveEntriesByIDs(ids)
+	deleteIDs := make([]string, 0, len(live))
+	expected := make(map[string]Entry, len(live))
+	for _, e := range live {
+		if !isHygieneEligibleArtifact(e) {
+			continue
+		}
+		// A concurrent edit that rewrote the body means this is no longer the
+		// duplicate we planned to drop; leave it alone.
+		if key, ok := contentKeys[e.ID]; ok && key != "" && key != strings.TrimSpace(strings.ToLower(e.Content)) {
+			continue
+		}
+		deleteIDs = append(deleteIDs, e.ID)
+		expected[e.ID] = e
+	}
+	if len(deleteIDs) == 0 {
+		return 0, true
+	}
+	applied, err := s.UpdateEntriesAndDeleteIDsIfUnchanged(nil, deleteIDs, expected)
 	if err != nil {
 		log.Printf("[memory_hygiene] delete duplicate task_artifacts failed: %v", err)
-		return 0
+		return 0, false
 	}
 	if !applied {
-		return 0
+		return 0, false
 	}
-	return len(ids)
+	return len(deleteIDs), true
 }
 
 func (s *Store) archiveEntriesResilient(entries []Entry) int {
@@ -308,59 +369,91 @@ func (s *Store) archiveEntriesResilient(entries []Entry) int {
 		if end > len(entries) {
 			end = len(entries)
 		}
-		chunk := entries[start:end]
-		if err := s.ArchiveActiveEntries(chunk); err == nil {
-			archived += len(chunk)
+		chunkIDs := uniqueEntryIDs(entries[start:end])
+		if n, ok := s.archiveEntriesLive(chunkIDs); ok {
+			archived += n
 			continue
 		}
 		// A concurrent TouchAccess/update on one entry rejects the chunk CAS.
 		// Fall back per entry so every untouched entry still archives cleanly.
-		for _, e := range chunk {
-			if err := s.ArchiveActiveEntries([]Entry{e}); err == nil {
-				archived++
+		for _, id := range chunkIDs {
+			if n, ok := s.archiveEntriesLive([]string{id}); ok {
+				archived += n
 			}
 		}
 	}
 	return archived
 }
 
-func (s *Store) clampStrengthsChunked(before, after []Entry) int {
-	clamped := 0
-	for start := 0; start < len(after); start += hygieneArchiveChunkSize {
-		end := start + hygieneArchiveChunkSize
-		if end > len(after) {
-			end = len(after)
+func (s *Store) archiveEntriesLive(ids []string) (int, bool) {
+	live := s.liveEntriesByIDs(ids)
+	targets := make([]Entry, 0, len(live))
+	for _, e := range live {
+		// Re-check eligibility on the live row: a concurrent pin or category
+		// change must keep it out of the archive.
+		if isHygieneEligibleArtifact(e) {
+			targets = append(targets, e)
 		}
-		if n := s.tryClampStrengths(before[start:end], after[start:end]); n > 0 {
+	}
+	if len(targets) == 0 {
+		return 0, true
+	}
+	if err := s.ArchiveActiveEntries(targets); err != nil {
+		return 0, false
+	}
+	return len(targets), true
+}
+
+func (s *Store) clampStrengthsChunked(candidates []Entry) int {
+	clamped := 0
+	ids := uniqueEntryIDs(candidates)
+	for start := 0; start < len(ids); start += hygieneArchiveChunkSize {
+		end := start + hygieneArchiveChunkSize
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunkIDs := ids[start:end]
+		if n, ok := s.clampStrengthsLive(chunkIDs); ok {
 			clamped += n
 			continue
 		}
-		for i := start; i < end; i++ {
-			clamped += s.tryClampStrengths(before[i:i+1], after[i:i+1])
+		for _, id := range chunkIDs {
+			if n, ok := s.clampStrengthsLive([]string{id}); ok {
+				clamped += n
+			}
 		}
 	}
 	return clamped
 }
 
-func (s *Store) tryClampStrengths(before, after []Entry) int {
-	if len(after) == 0 || len(before) != len(after) {
-		return 0
-	}
-	expected := make(map[string]Entry, len(before))
-	for _, e := range before {
-		if id := strings.TrimSpace(e.ID); id != "" {
-			expected[id] = e
+func (s *Store) clampStrengthsLive(ids []string) (int, bool) {
+	live := s.liveEntriesByIDs(ids)
+	expected := make(map[string]Entry, len(live))
+	after := make([]Entry, 0, len(live))
+	for _, e := range live {
+		if !e.IsActive() || e.Pinned || e.Category.IsProtected() || IsDurableTaskManagementEntry(&e) {
+			continue
 		}
+		if e.Strength <= maxEntryStrength {
+			continue
+		}
+		expected[e.ID] = e
+		updated := e
+		updated.Strength = maxEntryStrength
+		after = append(after, updated)
+	}
+	if len(after) == 0 {
+		return 0, true
 	}
 	applied, err := s.UpdateEntriesAndDeleteIDsIfUnchanged(after, nil, expected)
 	if err != nil {
 		log.Printf("[memory_hygiene] clamp inflated strengths failed: %v", err)
-		return 0
+		return 0, false
 	}
 	if !applied {
-		return 0
+		return 0, false
 	}
-	return len(after)
+	return len(after), true
 }
 
 func artifactEntryPreferred(a, b Entry) bool {

@@ -84,6 +84,9 @@ func formatMemoryStatusTextChinese(hr *memory.HealthReport) string {
 	pct := float64(active) / float64(maxCap) * 100
 	sb.WriteString(fmt.Sprintf("**容量**: %d / %d (%.1f%%)\n", active, maxCap, pct))
 	sb.WriteString(fmt.Sprintf("可召回: %d，其中已失效 %d\n", hr.RecallableEntries, hr.InvalidEntries))
+	if hr.TaskManagementEntries > 0 {
+		sb.WriteString(fmt.Sprintf("任务记录: %d（任务管理条目，不计入可召回分类）\n", hr.TaskManagementEntries))
+	}
 	sb.WriteString(fmt.Sprintf("休眠: %d，已取代: %d\n", hr.DormantEntries, hr.SupersededEntries))
 	sb.WriteString(renderBarGauge(pct, 20))
 	sb.WriteString("\n\n")
@@ -181,6 +184,9 @@ func formatMemoryStatusTextEnglish(hr *memory.HealthReport, lang string) string 
 	pct := float64(active) / float64(maxCap) * 100
 	sb.WriteString(fmt.Sprintf(pickUI(lang, "**Capacity**: %d / %d (%.1f%%)\n", "**容量**: %d / %d (%.1f%%)\n", "**容量**: %d / %d (%.1f%%)\n"), active, maxCap, pct))
 	sb.WriteString(fmt.Sprintf(pickUI(lang, "Recallable: %d, including %d expired\n", "可召回: %d，其中已失效 %d\n", "可召回: %d，其中已失效 %d\n"), hr.RecallableEntries, hr.InvalidEntries))
+	if hr.TaskManagementEntries > 0 {
+		sb.WriteString(fmt.Sprintf(pickUI(lang, "Task records: %d (task-management entries, excluded from memory categories)\n", "任务记录: %d（任务管理条目，不计入可召回分类）\n", "任務記錄: %d（任務管理條目，不計入可召回分類）\n"), hr.TaskManagementEntries))
+	}
 	sb.WriteString(fmt.Sprintf(pickUI(lang, "Dormant: %d, superseded: %d\n", "休眠: %d，已取代: %d\n", "休眠: %d，已取代: %d\n"), hr.DormantEntries, hr.SupersededEntries))
 	sb.WriteString(renderBarGauge(pct, 20))
 	sb.WriteString("\n\n")

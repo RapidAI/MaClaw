@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"net/http"
@@ -13,6 +15,23 @@ import (
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/skillmarket"
 	_ "modernc.org/sqlite"
 )
+
+func testPluginCatalogZip(t *testing.T, tag string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("name: " + tag + "\ntype: go_module\nmanifest_version: 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
 
 func TestPluginDownloadHeadersAndAnonymous401(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "catalog.db"))
@@ -40,8 +59,9 @@ func TestPluginDownloadHeadersAndAnonymous401(t *testing.T) {
 		t.Fatal(err)
 	}
 	handlers := NewPluginCatalogHandlers(db, skillmarket.NewCreditsService(store), skillmarket.NewAuthService(store, nil, "http://example.test"))
+	freeZip := testPluginCatalogZip(t, "free-zip")
 	free, err := handlers.svc.SaveCatalog(context.Background(), plugincatalog.Package{
-		Name: "free-plugin", Pricing: "free", Zip: []byte("free-zip"), Signature: "ed25519:aa:bb",
+		Name: "free-plugin", Pricing: "free", Zip: freeZip, Signature: "ed25519:aa:bb",
 	}, []string{"tool.deny"})
 	if err != nil {
 		t.Fatal(err)
@@ -49,8 +69,9 @@ func TestPluginDownloadHeadersAndAnonymous401(t *testing.T) {
 	if _, err := db.Exec(`UPDATE hc_plugin_catalog SET approved_permissions=? WHERE id=?`, "{}", free.ID); err != nil {
 		t.Fatal(err)
 	}
+	paidZip := testPluginCatalogZip(t, "paid-zip")
 	paid, err := handlers.svc.SaveCatalog(context.Background(), plugincatalog.Package{
-		Name: "paid-plugin", Pricing: "paid", Price: 9, Zip: []byte("paid-zip"),
+		Name: "paid-plugin", Pricing: "paid", Price: 9, Zip: paidZip,
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +92,7 @@ func TestPluginDownloadHeadersAndAnonymous401(t *testing.T) {
 	if unowned.Code != http.StatusNotFound {
 		t.Fatalf("unowned %d %s", unowned.Code, unowned.Body.String())
 	}
-	if unowned.Body.String() == "paid-zip" {
+	if unowned.Body.String() == string(paidZip) {
 		t.Fatal("unowned paid returned zip bytes")
 	}
 
@@ -79,7 +100,7 @@ func TestPluginDownloadHeadersAndAnonymous401(t *testing.T) {
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/plugins/"+free.ID+"/download", nil)
 	req.Header.Set("Authorization", "Bearer sess-1")
 	mux.ServeHTTP(ok, req)
-	if ok.Code != http.StatusOK || ok.Body.String() != "free-zip" {
+	if ok.Code != http.StatusOK || ok.Body.String() != string(freeZip) {
 		t.Fatalf("download %d %q", ok.Code, ok.Body.String())
 	}
 	if ok.Header().Get("Content-Type") != "application/zip" {

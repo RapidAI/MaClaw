@@ -27,6 +27,7 @@ const statusFixture = {
     max_capacity: 2000,
     capacity_percent: 11.6,
     recallable_entries: 218,
+    task_management_entries: 6,
     dormant_entries: 8,
     superseded_entries: 4,
     invalid_entries: 2,
@@ -87,6 +88,8 @@ describe("MemoryUsageRing composition card", () => {
 
         // Lifecycle composition: zero rows (archived) stay out, real rows show.
         expect(screen.getByTestId("memory-usage-state-recallable").textContent).toContain("218");
+        expect(screen.getByTestId("memory-usage-state-task_management").textContent).toContain("任务记录");
+        expect(screen.getByTestId("memory-usage-state-task_management").textContent).toContain("6");
         expect(screen.getByTestId("memory-usage-state-dormant").textContent).toContain("8");
         expect(screen.queryByTestId("memory-usage-state-archived")).toBeNull();
         expect(screen.getByTestId("memory-usage-state-embedder").textContent).toContain("已启用");

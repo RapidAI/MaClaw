@@ -15,21 +15,25 @@ type HostStatusCatRow struct {
 
 // HostStatusData is the structured memory status used by GUI/TUI/server hosts.
 type HostStatusData struct {
-	TotalEntries      int                `json:"total_entries"`
-	MaxCapacity       int                `json:"max_capacity"`
-	CapacityPercent   float64            `json:"capacity_percent"`
-	RecallableEntries int                `json:"recallable_entries"`
-	DormantEntries    int                `json:"dormant_entries"`
-	SupersededEntries int                `json:"superseded_entries"`
-	InvalidEntries    int                `json:"invalid_entries"`
-	ArchivedEntries   int                `json:"archived_entries"`
-	StaleEntries      int                `json:"stale_entries"`
-	PinnedEntries     int                `json:"pinned_entries"`
-	EmbedderActive    bool               `json:"embedder_active"`
-	NoEmbedding       int                `json:"no_embedding"`
-	OldestEntry       string             `json:"oldest_entry,omitempty"`
-	NewestEntry       string             `json:"newest_entry,omitempty"`
-	Categories        []HostStatusCatRow `json:"categories"`
+	TotalEntries      int     `json:"total_entries"`
+	MaxCapacity       int     `json:"max_capacity"`
+	CapacityPercent   float64 `json:"capacity_percent"`
+	RecallableEntries int     `json:"recallable_entries"`
+	// TaskManagementEntries counts durable task-management rows (sidebar/project
+	// task list records). They are intentionally excluded from RecallableEntries
+	// and Categories so they do not read as task_artifact memory bloat.
+	TaskManagementEntries int                `json:"task_management_entries,omitempty"`
+	DormantEntries        int                `json:"dormant_entries"`
+	SupersededEntries     int                `json:"superseded_entries"`
+	InvalidEntries        int                `json:"invalid_entries"`
+	ArchivedEntries       int                `json:"archived_entries"`
+	StaleEntries          int                `json:"stale_entries"`
+	PinnedEntries         int                `json:"pinned_entries"`
+	EmbedderActive        bool               `json:"embedder_active"`
+	NoEmbedding           int                `json:"no_embedding"`
+	OldestEntry           string             `json:"oldest_entry,omitempty"`
+	NewestEntry           string             `json:"newest_entry,omitempty"`
+	Categories            []HostStatusCatRow `json:"categories"`
 }
 
 // ListEntriesForHost returns active memory entries for host management UIs.
@@ -161,21 +165,22 @@ func (s *Store) StatusForHost() *HostStatusData {
 	}
 	hr := s.HealthReport()
 	data := &HostStatusData{
-		TotalEntries:      hr.ActiveEntries,
-		MaxCapacity:       hr.MaxCapacity,
-		CapacityPercent:   hr.CapacityPercent,
-		RecallableEntries: hr.RecallableEntries,
-		DormantEntries:    hr.DormantEntries,
-		SupersededEntries: hr.SupersededEntries,
-		InvalidEntries:    hr.InvalidEntries,
-		ArchivedEntries:   hr.ArchivedEntries,
-		StaleEntries:      hr.StaleEntries,
-		PinnedEntries:     hr.PinnedEntries,
-		EmbedderActive:    hr.EmbedderActive,
-		NoEmbedding:       hr.NoEmbedding,
-		OldestEntry:       hr.OldestEntry,
-		NewestEntry:       hr.NewestEntry,
-		Categories:        []HostStatusCatRow{},
+		TotalEntries:          hr.ActiveEntries,
+		MaxCapacity:           hr.MaxCapacity,
+		CapacityPercent:       hr.CapacityPercent,
+		RecallableEntries:     hr.RecallableEntries,
+		TaskManagementEntries: hr.TaskManagementEntries,
+		DormantEntries:        hr.DormantEntries,
+		SupersededEntries:     hr.SupersededEntries,
+		InvalidEntries:        hr.InvalidEntries,
+		ArchivedEntries:       hr.ArchivedEntries,
+		StaleEntries:          hr.StaleEntries,
+		PinnedEntries:         hr.PinnedEntries,
+		EmbedderActive:        hr.EmbedderActive,
+		NoEmbedding:           hr.NoEmbedding,
+		OldestEntry:           hr.OldestEntry,
+		NewestEntry:           hr.NewestEntry,
+		Categories:            []HostStatusCatRow{},
 	}
 	total := hr.RecallableEntries
 	if total == 0 {

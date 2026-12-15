@@ -132,7 +132,7 @@ func bubaoProfileProjectKey(project BubaoProfileProject) string {
 func bubaoProfileClassOf(profile BubaoUserProfile) string {
 	started, shipped := bubaoProfileShippedCounts(profile.Projects)
 	switch {
-	case len(profile.Threads) > 0 && len(profile.Projects) >= 2:
+	case bubaoProfileHasScheduleRepeat(profile):
 		return bubaoProfileClassSchedule
 	case started > 0 && started > shipped:
 		return bubaoProfileClassFinish
@@ -152,10 +152,8 @@ func bubaoProfileClassOf(profile BubaoUserProfile) string {
 func bubaoProfileProjectInClass(project BubaoProfileProject, profile BubaoUserProfile, class string) bool {
 	switch class {
 	case bubaoProfileClassSchedule:
-		if len(profile.Threads) == 0 {
-			return false
-		}
-		return bubaoProfileProjectIsType(project, profile, profile.Threads[0])
+		repeat, ok := bubaoProfileScheduleRepeat(profile)
+		return ok && bubaoProfileProjectInRepeat(project, repeat)
 	case bubaoProfileClassFinish:
 		return !(project.HasOutput || len(project.Artifacts) > 0)
 	case bubaoProfileClassCloseout:
@@ -171,13 +169,11 @@ func bubaoProfileProjectInClass(project BubaoProfileProject, profile BubaoUserPr
 func bubaoProfileProjectForClass(profile BubaoUserProfile, class string) (BubaoProfileProject, bool) {
 	switch class {
 	case bubaoProfileClassSchedule:
-		if len(profile.Threads) == 0 {
+		repeat, ok := bubaoProfileScheduleRepeat(profile)
+		if !ok {
 			return BubaoProfileProject{}, false
 		}
-		thread := profile.Threads[0]
-		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
-			return bubaoProfileProjectIsType(project, profile, thread)
-		})
+		return bubaoProfileMostRecent(repeat.Projects, nil)
 	case bubaoProfileClassFinish:
 		return bubaoProfileMostRecent(profile.Projects, func(project BubaoProfileProject) bool {
 			return !(project.HasOutput || len(project.Artifacts) > 0)
@@ -541,6 +537,12 @@ func bubaoProfileDecideRefresh(existing *bubaoProfileBriefingFile, key string, d
 	if existing != nil && existing.Key == key && existing.FactDigest == digest && len(existing.Briefing.Suggestions) > 0 {
 		return bubaoProfileRefresh{Reuse: true}
 	}
+	// 定时任务变了，旧卡上的排期建议可能已经指向被覆盖的活 —— 这条变化比
+	// 当天的模型次数上限更要紧，必须重做一次（不占卡的名额，也不把计数顶过上限）。
+	if existing != nil && existing.Key == key &&
+		bubaoProfileScheduledDigest(existing.FactDigest) != bubaoProfileScheduledDigest(digest) {
+		return bubaoProfileRefresh{Call: true, ChargeCall: false}
+	}
 	if existing != nil && existing.Key == key && existing.ModelCalls >= bubaoProfileModelCallCap && len(existing.Briefing.Suggestions) > 0 && existing.FactDigest != digest {
 		return bubaoProfileRefresh{KeepExisting: true}
 	}
@@ -796,6 +798,20 @@ func bubaoProfileClipBriefWhy(why string, project BubaoProfileProject, profile B
 	return trimmed
 }
 
+// bubaoProfileSuggestionPushesSchedule 说这条建议是不是在把人往「排成定时任务」上带。
+//
+// 排期类不成立时（没有真重复，或那件活已经被本机定时任务覆盖），模型照着旧
+// 习惯或习惯行写出的排期句不能靠换个 class 混上卡 —— 类对了，话也得跟着类走。
+func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion) bool {
+	text := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
+	for _, marker := range []string{"定时任务", "排成定时", "排期", "每天自动", "定期自动"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // bubaoProfileFilterSuggestions 只留赢的那一类的一条。
 //
 // 优先留在这一类里最近还在动的那个项目上；模型没写到那个项目，才留这一类
@@ -825,6 +841,9 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 			continue
 		}
 		if bubaoProfileSuggestionHitsTaboo(suggestion, project, guards.Taboos) {
+			continue
+		}
+		if class != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion) {
 			continue
 		}
 		suggestion.Class = class
@@ -858,12 +877,9 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 	}
 	switch class {
 	case bubaoProfileClassSchedule:
-		thread := ""
-		if len(profile.Threads) > 0 {
-			thread = profile.Threads[0]
-		}
+		repeat, _ := bubaoProfileScheduleRepeat(profile)
 		suggestion.Title = fmt.Sprintf("把「%s」这类重复的活排成定时任务", project.Name)
-		suggestion.Why = fmt.Sprintf("好几个项目里都在做%s —— 「%s」就是其中一件，重复的那部分不用你天天做", thread, project.Name)
+		suggestion.Why = bubaoProfileScheduleWhy(repeat, project)
 		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s。%s", project.Name, verb, bubaoProfileScheduleSentence(tone.Rhythm))
 	case bubaoProfileClassFinish:
 		suggestion.Title = fmt.Sprintf("把「%s」收尾：跑通一次，把结果交出来", project.Name)
@@ -933,6 +949,9 @@ func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, 
 		}
 		if !ok {
 			// 池子外的项目：这一轮不出 —— 候选池说了算（§11.4）。
+			continue
+		}
+		if item.class != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion) {
 			continue
 		}
 		suggestion.Class = item.class

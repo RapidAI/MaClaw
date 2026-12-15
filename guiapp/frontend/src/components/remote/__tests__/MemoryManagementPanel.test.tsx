@@ -55,6 +55,7 @@ const status = {
     max_capacity: 2000,
     capacity_percent: 0.05,
     recallable_entries: 1,
+    task_management_entries: 3,
     archived_entries: 0,
     stale_entries: 0,
     pinned_entries: 0,
@@ -95,6 +96,7 @@ describe('MemoryManagementPanel', () => {
         vi.mocked(GetMemoryStatus).mockResolvedValueOnce(status as any);
         fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
         expect(await screen.findByText('Capacity')).toBeTruthy();
+        expect(await screen.findByText('Task records')).toBeTruthy();
     });
 });
 

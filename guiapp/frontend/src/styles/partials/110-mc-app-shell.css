@@ -13387,53 +13387,156 @@ body.companion-pdf-translation-dragging * {
   background: var(--theme-surface-muted, #f1f6fc);
   color: var(--theme-text-secondary, #46586f);
 }
-.file-companion-send {
-  height: 36px;
-  padding: 0 16px;
+/* Composer: one elevated box, the question on top and a quiet toolbar
+   (shortcuts left, actions right) under it. Focus draws a soft ring, busy
+   tints the border so the queue mode reads at a glance. */
+.file-companion-composer {
+  position: relative;
+  flex-shrink: 0;
+  padding: 8px 12px 12px;
+  background: var(--theme-surface, #ffffff);
+  border-top: 1px solid var(--theme-border, #e2e8f0);
+}
+.file-companion-composer-box {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--theme-border, #e2e8f0);
+  border-radius: var(--radius-xl);
+  background: var(--theme-surface, #ffffff);
+  box-shadow: var(--shadow-sm);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.file-companion-composer-box:focus-within {
+  border-color: var(--mc-btn-primary-border);
+  box-shadow: var(--shadow-md), 0 0 0 3px color-mix(in srgb, var(--theme-primary) 13%, transparent);
+}
+.file-companion-composer-box[data-busy] {
+  border-color: color-mix(in srgb, var(--theme-primary) 26%, var(--theme-border, #e2e8f0));
+  background: color-mix(in srgb, var(--theme-primary-soft) 40%, var(--theme-surface, #ffffff));
+}
+.file-companion-composer-input {
+  flex: 1 1 auto;
+  min-height: 48px;
+  max-height: 160px;
   border: none;
-  border-radius: var(--radius-md);
+  outline: none;
+  resize: none;
+  padding: 11px 14px 4px;
+  font: 400 14px/1.55 "Segoe UI", "SF Pro Text", "Microsoft YaHei", system-ui, sans-serif;
+  background: transparent;
+  color: var(--theme-text-primary, #1e293b);
+}
+.file-companion-composer-input::placeholder {
+  color: var(--theme-text-muted, #94a3b8);
+}
+.file-companion-composer-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px 7px 12px;
+}
+.file-companion-composer-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 11px/16px "Segoe UI", "Microsoft YaHei", sans-serif;
+  color: var(--theme-text-muted, #94a3b8);
+}
+.file-companion-composer-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.file-companion-send {
+  height: 32px;
+  padding: 0 18px;
+  border: 1px solid var(--mc-btn-primary-border);
+  border-radius: var(--radius-pill);
   background: var(--mc-btn-primary-bg);
   color: var(--mc-btn-primary-ink);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
 }
 .file-companion-send:hover:not(:disabled) {
   background: var(--mc-btn-primary-bg-hover);
+  box-shadow: var(--shadow-sm);
 }
 .file-companion-send:disabled {
   background: var(--theme-surface-muted);
+  border-color: transparent;
   color: var(--theme-text-muted, #94a3b8);
   cursor: default;
 }
 .file-companion-send[aria-busy="true"] {
   background: var(--mc-btn-primary-bg);
+  border-color: var(--mc-btn-primary-border);
   color: var(--mc-btn-primary-ink);
 }
+.file-companion-queue-send {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--theme-border, #d5e0ef);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--theme-text-secondary, #46586f);
+  font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.file-companion-queue-send:hover:not(:disabled) {
+  border-color: var(--mc-btn-primary-border);
+  background: var(--theme-primary-soft);
+  color: var(--mc-btn-primary-ink);
+}
+.file-companion-queue-send:disabled {
+  color: var(--theme-text-muted, #94a3b8);
+  cursor: default;
+}
+/* Queued lines: soft pills over the composer, badge tinted, hover lifts the
+   border; the pencil edits in place, × drops the line. */
 .file-companion-queue {
   flex: 0 0 auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 10px 12px 0;
+  padding: 8px 12px 0;
   background: var(--theme-surface, #ffffff);
 }
 .file-companion-queue-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 5px 10px;
+  padding: 6px 8px 6px 12px;
   border: 1px solid var(--theme-border, #d5e0ef);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--theme-surface-muted, #f1f6fc);
+  transition: border-color 0.15s ease;
+}
+.file-companion-queue-row:hover {
+  border-color: color-mix(in srgb, var(--theme-primary) 30%, var(--theme-border, #d5e0ef));
+}
+.file-companion-queue-row.is-editing {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  border-color: var(--mc-btn-primary-border);
+  background: var(--theme-surface, #ffffff);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary) 10%, transparent);
 }
 .file-companion-queue-badge {
   flex: 0 0 auto;
-  padding: 1px 8px;
-  border: 1px solid var(--theme-border, #d5e0ef);
+  padding: 1px 9px;
+  border: 1px solid transparent;
   border-radius: 999px;
-  background: var(--theme-surface, #ffffff);
-  color: var(--theme-text-secondary, #46586f);
+  background: var(--theme-primary-soft);
+  color: var(--mc-btn-primary-ink);
   font: 600 11px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
   white-space: nowrap;
 }
@@ -13443,41 +13546,90 @@ body.companion-pdf-translation-dragging * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 400 12px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  font: 400 12px/20px "Segoe UI", "Microsoft YaHei", sans-serif;
   color: var(--theme-text-primary, #1e293b);
 }
+.file-companion-queue-edit,
 .file-companion-queue-remove {
   flex: 0 0 auto;
-  width: 22px;
-  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: none;
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--theme-text-muted, #94a3b8);
   font: 400 14px/1 "Segoe UI", "Microsoft YaHei", sans-serif;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.file-companion-queue-edit:hover,
+.file-companion-queue-remove:hover {
+  background: var(--theme-primary-soft);
+  color: var(--mc-btn-primary-ink);
 }
 .file-companion-queue-remove:hover {
-  background: var(--theme-surface, #ffffff);
+  background: color-mix(in srgb, var(--theme-danger) 12%, transparent);
+  color: var(--theme-danger);
+}
+.file-companion-queue-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.file-companion-queue-edit-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.file-companion-queue-save,
+.file-companion-queue-cancel {
+  height: 26px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font: 600 12px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.file-companion-queue-save {
+  border: 1px solid var(--mc-btn-primary-border);
+  background: var(--mc-btn-primary-bg);
+  color: var(--mc-btn-primary-ink);
+}
+.file-companion-queue-save:hover {
+  background: var(--mc-btn-primary-bg-hover);
+}
+.file-companion-queue-cancel {
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--theme-text-muted, #94a3b8);
+}
+.file-companion-queue-cancel:hover {
+  background: var(--theme-surface-muted);
   color: var(--theme-text-primary, #1e293b);
 }
-.file-companion-queue-send {
-  height: 36px;
-  padding: 0 12px;
+.file-companion-queue-edit-input {
+  flex: 1 1 auto;
+  min-height: 44px;
+  max-height: 120px;
   border: 1px solid var(--theme-border, #d5e0ef);
   border-radius: var(--radius-md);
-  background: var(--theme-surface-muted, #f1f6fc);
+  outline: none;
+  resize: none;
+  padding: 6px 10px;
+  font: 400 12px/18px "Segoe UI", "Microsoft YaHei", sans-serif;
+  background: var(--theme-surface, #ffffff);
   color: var(--theme-text-primary, #1e293b);
-  font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
-  cursor: pointer;
-  flex-shrink: 0;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
-.file-companion-queue-send:hover:not(:disabled) {
-  border-color: var(--theme-accent, #2f6feb);
-}
-.file-companion-queue-send:disabled {
-  color: var(--theme-text-muted, #94a3b8);
-  cursor: default;
+.file-companion-queue-edit-input:focus {
+  border-color: var(--mc-btn-primary-border);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary) 12%, transparent);
 }
 .file-companion-split {
   flex: 1;

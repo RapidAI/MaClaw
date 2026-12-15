@@ -162,6 +162,98 @@ func TestHostListAndHealthProjectionsHandleNil(t *testing.T) {
 	}
 }
 
+func TestHostStatusSeparatesTaskManagementRecordsFromRecallableCategories(t *testing.T) {
+	store, err := NewStoreWithMode(t.TempDir(), StoreModeJSON)
+	if err != nil {
+		t.Fatalf("NewStoreWithMode: %v", err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	store.SetEntries([]Entry{
+		{ID: "fact-1", Content: "用户偏好简洁回答", Category: CategoryUserFact, CreatedAt: now, UpdatedAt: now},
+		{
+			ID: "task-1", Title: "生成打地鼠游戏", Content: "# 生成打地鼠游戏\n\nCreated from task management.\nTask ID: 1",
+			Category: CategoryTaskArtifact, SourceType: "manual",
+			Tags:      []string{"manual_task", "recent_task", "task_management"},
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "task-2", Title: "北京天气，生成pdf", Content: "# 北京天气，生成pdf\n\nCreated from task management.\nTask ID: 2",
+			Category: CategoryTaskArtifact, SourceType: "manual",
+			Tags:      []string{"manual_task", "recent_task", "task_management"},
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "artifact-1", Title: "部署方案", Content: "DeepSeek 4.1 部署方案输出摘要",
+			Category: CategoryTaskArtifact, SourceType: "workflow_output",
+			CreatedAt: now, UpdatedAt: now,
+		},
+	})
+
+	status := store.StatusForHost()
+	if status.TotalEntries != 4 {
+		t.Fatalf("TotalEntries = %d, want 4: %+v", status.TotalEntries, status)
+	}
+	if status.TaskManagementEntries != 2 {
+		t.Fatalf("TaskManagementEntries = %d, want 2: %+v", status.TaskManagementEntries, status)
+	}
+	if status.RecallableEntries != 2 {
+		t.Fatalf("RecallableEntries = %d, want 2 (user fact + real artifact): %+v", status.RecallableEntries, status)
+	}
+	counts := map[string]int{}
+	for _, row := range status.Categories {
+		counts[row.Category] = row.Count
+	}
+	if counts["task_artifact"] != 1 {
+		t.Fatalf("task_artifact category count = %d, want 1 (durable task rows excluded): %+v", counts["task_artifact"], status.Categories)
+	}
+	if counts["user_fact"] != 1 {
+		t.Fatalf("user_fact category count = %d, want 1: %+v", counts["user_fact"], status.Categories)
+	}
+	hr := store.HealthReport()
+	if hr.TaskManagementEntries != 2 || hr.RecallableEntries != 2 {
+		t.Fatalf("HealthReport task/recallable = %d/%d, want 2/2: %+v", hr.TaskManagementEntries, hr.RecallableEntries, hr)
+	}
+}
+
+func TestCategoryStatsAndMemorySummaryExcludeTaskManagementRecords(t *testing.T) {
+	store, err := NewStoreWithMode(t.TempDir(), StoreModeJSON)
+	if err != nil {
+		t.Fatalf("NewStoreWithMode: %v", err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	store.SetEntries([]Entry{
+		{ID: "fact-1", Content: "偏好简洁回答", Category: CategoryUserFact, CreatedAt: now, UpdatedAt: now},
+		{ID: "proj-1", Content: "项目使用 Go 1.24", Category: CategoryProjectKnowledge, CreatedAt: now, UpdatedAt: now},
+		{
+			ID: "task-1", Title: "生成打地鼠游戏", Content: "# 生成打地鼠游戏\n\nCreated from task management.\nTask ID: 1",
+			Category: CategoryTaskArtifact, SourceType: "manual",
+			Tags:      []string{"manual_task", "recent_task", "task_management"},
+			CreatedAt: now, UpdatedAt: now,
+		},
+	})
+
+	for _, stat := range store.CategoryStats() {
+		if stat.Category == CategoryTaskArtifact {
+			t.Fatalf("CategoryStats counted durable task rows as task_artifact: %+v", stat)
+		}
+	}
+	index := store.MemoryIndexForPrompt(false, "", "条")
+	if strings.Contains(index, CategoryTaskArtifact.DisplayName()) {
+		t.Fatalf("memory index exposed durable task rows: %q", index)
+	}
+	summary := store.FormatMemorySummary("")
+	if strings.Contains(summary, "生成打地鼠游戏") {
+		t.Fatalf("memory summary included durable task row: %q", summary)
+	}
+	if !strings.Contains(summary, "共 2 条活跃记忆") {
+		t.Fatalf("memory summary active count should exclude task rows: %q", summary)
+	}
+}
+
 func TestRecentArtifactTitlesForHostFiltersAndFormats(t *testing.T) {
 	store, err := NewStoreWithMode(t.TempDir(), StoreModeJSON)
 	if err != nil {

@@ -21,6 +21,10 @@ type LocalInstallRequest struct {
 	ProjectDir  string
 	UserRoot    string
 	ProjectRoot string
+	// StopExisting runs after the manifest is validated and before the
+	// installed tree is replaced. A running sidecar must be stopped first,
+	// or Windows cannot rename/delete its executable.
+	StopExisting func(name, scope string)
 }
 
 // PreparedInstall is the tree on disk before any go build.
@@ -142,23 +146,66 @@ func PrepareLocalInstall(ctx context.Context, req LocalInstallRequest, trust *Tr
 	if st, readErr := ReadModuleState(dest); readErr == nil && st.Status == StatusCompiling {
 		return PreparedInstall{}, fmt.Errorf("plugin %s is compiling", man.Name)
 	}
-	keepData := dirExists(filepath.Join(dest, "data"))
+	if req.StopExisting != nil {
+		req.StopExisting(man.Name, scope)
+	}
+	parent := filepath.Dir(dest)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return PreparedInstall{}, err
+	}
+	// Move the previous tree aside so a failed copy, hash, or state write
+	// restores it instead of leaving a half-written install and losing data/.
+	backup := ""
+	if dirExists(dest) {
+		backup, err = reserveSiblingPath(parent, ".plugin-backup-*")
+		if err != nil {
+			return PreparedInstall{}, err
+		}
+		if err := os.Rename(dest, backup); err != nil {
+			return PreparedInstall{}, fmt.Errorf("plugin install: could not move existing tree: %w", err)
+		}
+	}
+	rollback := func() {
+		if backup != "" {
+			destData := filepath.Join(dest, "data")
+			backupData := filepath.Join(backup, "data")
+			if dirExists(destData) && !dirExists(backupData) {
+				_ = os.Rename(destData, backupData)
+			}
+		}
+		_ = os.RemoveAll(dest)
+		if backup != "" {
+			_ = os.Rename(backup, dest)
+		}
+	}
 	if err := os.MkdirAll(dest, 0o755); err != nil {
+		rollback()
 		return PreparedInstall{}, err
 	}
-	if err := clearInstallExceptData(dest); err != nil {
+	if err := copyPluginTree(stage, dest, false); err != nil {
+		rollback()
 		return PreparedInstall{}, err
 	}
-	if err := copyPluginTree(stage, dest, keepData); err != nil {
-		return PreparedInstall{}, err
+	if backup != "" && dirExists(filepath.Join(backup, "data")) {
+		destData := filepath.Join(dest, "data")
+		if err := os.RemoveAll(destData); err != nil {
+			rollback()
+			return PreparedInstall{}, err
+		}
+		if err := os.Rename(filepath.Join(backup, "data"), destData); err != nil {
+			rollback()
+			return PreparedInstall{}, err
+		}
 	}
 	if scope == string(ScopeProject) {
 		if err := WriteGitignore(dest); err != nil {
+			rollback()
 			return PreparedInstall{}, err
 		}
 	}
 	hash, err := SourceSHA256(dest)
 	if err != nil {
+		rollback()
 		return PreparedInstall{}, err
 	}
 	trusted := trust != nil && trust.GoModuleTrusted(scope, man.Name, hash)
@@ -180,7 +227,11 @@ func PrepareLocalInstall(ctx context.Context, req LocalInstallRequest, trust *Tr
 		out.Status = StatusCompiling
 	}
 	if err := WriteModuleState(dest, st); err != nil {
+		rollback()
 		return PreparedInstall{}, err
+	}
+	if backup != "" {
+		_ = os.RemoveAll(backup)
 	}
 	return out, nil
 }
@@ -398,19 +449,68 @@ func acceptGitURL(raw string) bool {
 	return strings.HasPrefix(raw, "git@") && strings.Contains(raw, ":")
 }
 
+// ValidPluginDirName rejects a plugin name that is not a single safe path segment.
+func ValidPluginDirName(name string) error { return safePluginDirName(name) }
+
 func safePluginDirName(name string) error {
 	if name == "" || name == "." || name == ".." {
 		return fmt.Errorf("plugin install: invalid name")
 	}
-	if strings.ContainsAny(name, `/\`) || strings.Contains(name, "..") {
+	// A colon is an alternate-data-stream separator on Windows; reserved
+	// device names and trailing dots/spaces alias another path there too.
+	if strings.ContainsAny(name, `/\:`) || strings.Contains(name, "..") {
+		return fmt.Errorf("plugin install: invalid name")
+	}
+	if strings.TrimRight(name, ". ") != name {
+		return fmt.Errorf("plugin install: invalid name")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("plugin install: invalid name")
+		}
+	}
+	base := name
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	if isWindowsReservedDeviceName(strings.ToUpper(base)) {
 		return fmt.Errorf("plugin install: invalid name")
 	}
 	return nil
 }
 
+func isWindowsReservedDeviceName(name string) bool {
+	switch name {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+	if len(name) == 4 && (strings.HasPrefix(name, "COM") || strings.HasPrefix(name, "LPT")) && name[3] >= '1' && name[3] <= '9' {
+		return true
+	}
+	return false
+}
+
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+// reserveSiblingPath returns an unused path next to the install tree so a
+// directory can be renamed aside atomically on the same volume.
+func reserveSiblingPath(parent, pattern string) (string, error) {
+	f, err := os.CreateTemp(parent, pattern)
+	if err != nil {
+		return "", err
+	}
+	name := f.Name()
+	if err := f.Close(); err != nil {
+		_ = os.Remove(name)
+		return "", err
+	}
+	if err := os.Remove(name); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 func clearInstallExceptData(dest string) error {
@@ -460,6 +560,11 @@ func copyPluginTree(src, dest string, keepData bool) error {
 		if top == "bin" || top == "cache" || top == ".git" || top == "logs" || (keepData && top == "data") {
 			return nil
 		}
+		// Host records at the root are written by the installer, never copied
+		// from an untrusted source tree.
+		if !strings.Contains(rel, "/") && sourceHashSkipRootFiles[rel] {
+			return nil
+		}
 		if d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
@@ -471,15 +576,19 @@ func copyPluginTree(src, dest string, keepData bool) error {
 		if err != nil {
 			return err
 		}
-		defer in.Close()
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 		if err != nil {
+			in.Close()
 			return err
 		}
 		_, copyErr := io.Copy(out, in)
+		inCloseErr := in.Close()
 		closeErr := out.Close()
 		if copyErr != nil {
 			return copyErr
+		}
+		if inCloseErr != nil {
+			return inCloseErr
 		}
 		return closeErr
 	})
@@ -504,24 +613,112 @@ func unzipPluginBytes(data []byte, dest string, rejectExe bool) error {
 	return unzipEntries(reader.File, dest, rejectExe)
 }
 
+// Zip extraction limits protect against zip bombs and huge archives.
+// They are vars so tests can shrink them without building large fixtures.
+var (
+	zipMaxEntries   = 4096
+	zipMaxEntrySize = int64(64 << 20)
+	zipMaxTotalSize = int64(256 << 20)
+)
+
+// validateZipEntryPath rejects zip slip, absolute paths, drive letters, and
+// alternate data streams. It returns the cleaned slash-separated relative path.
+func validateZipEntryPath(raw string) (string, error) {
+	name := filepath.ToSlash(raw)
+	if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "../") || strings.Contains(name, ":") {
+		return "", fmt.Errorf("plugin install: zip slip")
+	}
+	clean := filepath.Clean(filepath.FromSlash(name))
+	if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("plugin install: zip slip")
+	}
+	if filepath.IsAbs(clean) {
+		return "", fmt.Errorf("plugin install: zip slip")
+	}
+	return filepath.ToSlash(clean), nil
+}
+
+func isRejectedZipExecutable(name, clean string) bool {
+	lowerPath := strings.ToLower(clean)
+	return strings.HasSuffix(strings.ToLower(name), ".exe") || lowerPath == "bin/plugin" || lowerPath == "bin/plugin.exe"
+}
+
+func checkZipEntries(files []*zip.File, rejectExe bool) error {
+	if len(files) > zipMaxEntries {
+		return fmt.Errorf("plugin install: zip has too many entries")
+	}
+	var declaredTotal uint64
+	for _, file := range files {
+		name := strings.TrimSpace(file.Name)
+		if _, err := validateZipEntryPath(name); err != nil {
+			return err
+		}
+		if file.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin install: zip contains a symlink")
+		}
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		if rejectExe && isRejectedZipExecutable(name, strings.TrimPrefix(filepath.ToSlash(name), "./")) {
+			return fmt.Errorf("plugin install: zip contains an executable")
+		}
+		if file.UncompressedSize64 > uint64(zipMaxEntrySize) {
+			return fmt.Errorf("plugin install: zip entry is too large")
+		}
+		declaredTotal += file.UncompressedSize64
+		if declaredTotal > uint64(zipMaxTotalSize) {
+			return fmt.Errorf("plugin install: zip is too large")
+		}
+	}
+	return nil
+}
+
+// ValidateCatalogPackageZip checks a catalog source zip before it is stored.
+// It requires plugin.yaml at the archive root and refuses executables and
+// symlinks. The desktop installer repeats these checks when unpacking.
+func ValidateCatalogPackageZip(data []byte) error {
+	if len(data) == 0 {
+		return fmt.Errorf("plugin package: empty zip")
+	}
+	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return fmt.Errorf("plugin package: zip: %w", err)
+	}
+	if err := checkZipEntries(reader.File, true); err != nil {
+		return err
+	}
+	hasManifest := false
+	for _, file := range reader.File {
+		clean, err := validateZipEntryPath(file.Name)
+		if err != nil {
+			return err
+		}
+		if clean == "plugin.yaml" && !file.FileInfo().IsDir() {
+			hasManifest = true
+		}
+	}
+	if !hasManifest {
+		return fmt.Errorf("plugin package: missing plugin.yaml")
+	}
+	return nil
+}
+
 func unzipEntries(files []*zip.File, dest string, rejectExe bool) error {
 	dest = filepath.Clean(dest)
+	if err := checkZipEntries(files, rejectExe); err != nil {
+		return err
+	}
+	var written int64
 	for _, file := range files {
-		name := filepath.ToSlash(file.Name)
-		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "../") || strings.Contains(name, ":") {
-			return fmt.Errorf("plugin install: zip slip")
+		cleanRel, err := validateZipEntryPath(file.Name)
+		if err != nil {
+			return err
 		}
-		clean := filepath.Clean(filepath.FromSlash(name))
-		if clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
-			return fmt.Errorf("plugin install: zip slip")
-		}
+		clean := filepath.FromSlash(cleanRel)
 		target := filepath.Join(dest, clean)
 		rel, err := filepath.Rel(dest, target)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return fmt.Errorf("plugin install: zip slip")
-		}
-		if rejectExe && strings.HasSuffix(strings.ToLower(name), ".exe") {
-			return fmt.Errorf("plugin install: zip contains an executable")
 		}
 		if file.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
@@ -541,11 +738,19 @@ func unzipEntries(files []*zip.File, dest string, rejectExe bool) error {
 			in.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, in)
+		// Limit the read as well: a zip header can understate its size.
+		n, copyErr := io.Copy(out, io.LimitReader(in, zipMaxEntrySize+1))
 		in.Close()
 		closeErr := out.Close()
 		if copyErr != nil {
 			return copyErr
+		}
+		if n > zipMaxEntrySize {
+			return fmt.Errorf("plugin install: zip entry is too large")
+		}
+		written += n
+		if written > zipMaxTotalSize {
+			return fmt.Errorf("plugin install: zip is too large")
 		}
 		if closeErr != nil {
 			return closeErr

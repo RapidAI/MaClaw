@@ -262,12 +262,18 @@ func (s *Session) Request(ctx context.Context, msg ProtocolMessage) (ProtocolMes
 	s.mu.Unlock()
 	blob, err := json.Marshal(msg)
 	if err != nil {
+		s.mu.Lock()
+		delete(s.pending, msg.ID)
+		s.mu.Unlock()
 		return ProtocolMessage{}, err
 	}
 	s.writeMu.Lock()
 	_, werr := s.w.Write(append(blob, '\n'))
 	s.writeMu.Unlock()
 	if werr != nil {
+		s.mu.Lock()
+		delete(s.pending, msg.ID)
+		s.mu.Unlock()
 		return ProtocolMessage{}, werr
 	}
 	select {

@@ -406,12 +406,19 @@ func (a *App) stageCatalogPlugin(req GoPluginCatalogInstallRequest, zipBytes []b
 	if scope == "" {
 		scope = string(plugin.ScopeUser)
 	}
+	if scope != string(plugin.ScopeUser) && scope != string(plugin.ScopeProject) {
+		return GoPluginInstallResult{Error: "plugin install: scope must be user or project"}, nil
+	}
 	userRoot, projectRoot := goModuleInstallRoots(req.ProjectDir)
 	parent := userRoot
 	if scope == string(plugin.ScopeProject) {
 		parent = projectRoot
 	}
-	prepared, err := plugin.PrepareCatalogInstall(parent, scope, zipBytes, approved)
+	prepared, err := plugin.PrepareCatalogInstall(parent, scope, zipBytes, approved, func(name, scope string) {
+		if sup := a.pluginSupervisor(); sup != nil {
+			sup.StopScoped(name, scope)
+		}
+	})
 	if err != nil {
 		return GoPluginInstallResult{Error: err.Error()}, nil
 	}

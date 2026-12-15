@@ -192,6 +192,10 @@ export const GeneralSettingsPanel = ({ config, setConfig, lang, t, onLanguageCha
                     <span>{textForLang(lang, 'Workflow entry', '\u5de5\u4f5c\u6d41\u5165\u53e3', '\u5de5\u4f5c\u6d41\u5165\u53e3')}</span>
                 </label>
                 <label className="general-settings-option general-settings-option--inline general-settings-option--plain">
+                    <input type="checkbox" checked={effectiveConfig?.plugins_enabled === true} onChange={(e) => saveConfigPatch({ plugins_enabled: e.target.checked })} />
+                    <span>{textForLang(lang, 'Plugins', '\u63d2\u4ef6', '\u63d2\u4ef6')}</span>
+                </label>
+                <label className="general-settings-option general-settings-option--inline general-settings-option--plain">
                     <input type="checkbox" checked={effectiveConfig?.show_utilities_entry !== false} onChange={(e) => saveConfigPatch({ show_utilities_entry: e.target.checked })} />
                     <span>{expertsEntryLabel(lang)}</span>
                 </label>

@@ -10082,6 +10082,12 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.ShowUtilitiesEntry = &v
+		case "plugins_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.PluginsEnabled = &v
 		case "survey_enabled":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -11210,6 +11216,9 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 		// See ensureEvolutionPipeline: the GUI intentionally has no automatic
 		// Nudge promotion until core accepts staged shared-committer publication.
 		a.evolutionPipeline.EnablePromoter = false
+	}
+	if _, ok := patch["plugins_enabled"]; ok {
+		a.syncGoModuleEnabled(&cfg)
 	}
 	log.Printf("[config] PatchConfigFields:done fields=%d keys=%v", len(patch), configPatchKeys(patch))
 	return cfg, nil

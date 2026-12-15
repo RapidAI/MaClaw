@@ -12,8 +12,19 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	coretool "github.com/RapidAI/CodeClaw/corelib/tool"
 )
+
+var protoSeq atomic.Uint64
+
+// nextProtoID is unique per process. UnixNano can repeat for concurrent
+// callers, and a repeated id kills the whole session.
+func nextProtoID(prefix string) string {
+	return fmt.Sprintf("%s-%d-%d", prefix, time.Now().UnixNano(), protoSeq.Add(1))
+}
 
 // LivePlugin is one running sidecar. It is not registered in tool.Registry.
 // Hooks is the manifest subscription list. Observer events go only to a
@@ -31,6 +42,9 @@ type LivePlugin struct {
 	cmd     *exec.Cmd
 	kill    func()
 	done    chan struct{}
+	// exited closes after cmd.Wait returns so a caller replacing or removing
+	// the tree can wait for the executable lock to be released.
+	exited chan struct{}
 	// scope is the install scope used to restart this root after a crash.
 	scope string
 	// published closes after the plugin is in the live map. The exit watcher
@@ -142,6 +156,48 @@ func (s *GoModuleSupervisor) Stop(name string) {
 	if lp != nil && lp.kill != nil {
 		lp.kill()
 	}
+	if lp != nil {
+		s.dropUIPreview(lp.Name, lp.scope)
+	}
+}
+
+// StopScoped kills one sidecar only when it belongs to scope. A project
+// plugin shadowing a same-named user plugin must not be stopped when the
+// hidden user row is disabled or removed.
+func (s *GoModuleSupervisor) StopScoped(name, scope string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	lp := s.live[name]
+	if lp != nil && strings.TrimSpace(scope) != "" && lp.scope != scope {
+		s.mu.Unlock()
+		return
+	}
+	if lp != nil {
+		delete(s.live, name)
+		s.noteSuppressLocked(name)
+	}
+	s.mu.Unlock()
+	if lp == nil {
+		return
+	}
+	notePluginStop(lp)
+	if lp.kill != nil {
+		lp.kill()
+	}
+	s.dropUIPreview(lp.Name, lp.scope)
+	s.waitExited(lp, 3*time.Second)
+}
+
+func (s *GoModuleSupervisor) waitExited(lp *LivePlugin, timeout time.Duration) {
+	if lp == nil || lp.exited == nil {
+		return
+	}
+	select {
+	case <-lp.exited:
+	case <-time.After(timeout):
+	}
 }
 
 // SetUIPort records a loopback port from an accepted ui_ready.
@@ -218,6 +274,13 @@ func (s *GoModuleSupervisor) retireUnhealthy(lp *LivePlugin, reason string) {
 	owned := s.live[lp.Name] == lp
 	if owned {
 		delete(s.live, lp.Name)
+		// Record the state while still holding the lock so a caller that
+		// observes Running()==false also reads the final state.
+		st, _ := ReadModuleState(lp.Root)
+		st.Enabled = true
+		st.Status = StatusUnhealthy
+		st.LastError = reason
+		_ = WriteModuleState(lp.Root, st)
 	}
 	// Close done before releasing the lock. ensure checks the same
 	// condition under this lock, so it cannot publish a process that
@@ -229,11 +292,6 @@ func (s *GoModuleSupervisor) retireUnhealthy(lp *LivePlugin, reason string) {
 	if !owned {
 		return
 	}
-	st, _ := ReadModuleState(lp.Root)
-	st.Enabled = true
-	st.Status = StatusUnhealthy
-	st.LastError = reason
-	_ = WriteModuleState(lp.Root, st)
 	s.dropUIPreview(lp.Name, lp.scope)
 }
 
@@ -372,6 +430,9 @@ func (s *GoModuleSupervisor) StopAll() {
 		if lp.kill != nil {
 			lp.kill()
 		}
+		if lp != nil {
+			s.dropUIPreview(lp.Name, lp.scope)
+		}
 	}
 }
 
@@ -407,15 +468,20 @@ func (s *GoModuleSupervisor) ensure(ctx context.Context, root, scope string, for
 	} else if s.restartSuppressed(man.Name) {
 		return EnsureResult{Status: StatusUnhealthy}, nil
 	}
+	st, _ := ReadModuleState(root)
 	if err := RejectUnresolvedSettings(man.Settings); err != nil {
-		_ = WriteModuleState(root, ModuleState{Enabled: true, Status: StatusBuildFailed, LastError: err.Error()})
+		// Keep install channel, approved permissions, and the enabled bit.
+		// Replacing the whole state would erase catalog metadata and enable
+		// a plugin the person had disabled.
+		st.Status = StatusBuildFailed
+		st.LastError = err.Error()
+		_ = WriteModuleState(root, st)
 		return EnsureResult{Status: StatusBuildFailed}, err
 	}
 	hash, err := SourceSHA256(root)
 	if err != nil {
 		return EnsureResult{}, err
 	}
-	st, _ := ReadModuleState(root)
 	if !st.Enabled {
 		st.Status = StatusDisabled
 		_ = WriteModuleState(root, st)
@@ -570,6 +636,11 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		cmd = exec.CommandContext(ctx, bin)
 		cmd.Dir = root
 		cmd.Env = env
+		coretool.PrepareCommandForTreeKill(cmd)
+		cmd.Cancel = func() error {
+			coretool.TerminateCommandTree(cmd)
+			return nil
+		}
 		stdin, err = cmd.StdinPipe()
 		if err != nil {
 			return nil, err
@@ -587,7 +658,7 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 	if err != nil {
 		return nil, err
 	}
-	lp := &LivePlugin{Name: man.Name, Root: root, scope: scope, cmd: cmd}
+	lp := &LivePlugin{Name: man.Name, Root: root, scope: scope, cmd: cmd, exited: make(chan struct{})}
 	if man != nil && man.GoModule != nil {
 		lp.Hooks = append([]string(nil), man.GoModule.Hooks...)
 	}
@@ -597,7 +668,9 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		stopOnce.Do(func() {
 			close(lp.done)
 			if cmd != nil && cmd.Process != nil {
-				_ = cmd.Process.Kill()
+				// Stop the whole tree, not just the direct child. A helper
+				// process left behind keeps files locked and can survive stop.
+				coretool.TerminateCommandTree(cmd)
 			}
 		})
 	}
@@ -653,7 +726,7 @@ func (s *GoModuleSupervisor) healthLoop(lp *LivePlugin) {
 		case <-ticker.C:
 			ctx, cancel := context.WithTimeout(context.Background(), healthWait)
 			resp, err := lp.Session.Request(ctx, ProtocolMessage{
-				ID:     fmt.Sprintf("health-%d", time.Now().UnixNano()),
+				ID:     nextProtoID("health"),
 				Method: "health",
 			})
 			cancel()
@@ -683,7 +756,7 @@ func (s *GoModuleSupervisor) CallTool(ctx context.Context, name, tool string, ar
 	if lp == nil || lp.Session == nil {
 		return ProtocolMessage{}, fmt.Errorf("plugin %s is not running", name)
 	}
-	id := fmt.Sprintf("call-%d", time.Now().UnixNano())
+	id := nextProtoID("call")
 	started := time.Now()
 	resp, err := lp.Session.Request(ctx, ProtocolMessage{ID: id, Method: "call_tool", Name: tool, Args: args})
 	status := "ok"
@@ -720,7 +793,7 @@ func (s *GoModuleSupervisor) HookEvent(ctx context.Context, name string, ev Hook
 	defer cancel()
 	started := time.Now()
 	resp, err := lp.Session.Request(hookCtx, ProtocolMessage{
-		ID:     fmt.Sprintf("hook-%d", time.Now().UnixNano()),
+		ID:     nextProtoID("hook"),
 		Method: "hook_event",
 		Event:  &ev,
 	})
@@ -912,67 +985,91 @@ func containsGrant(grants []string, grant string) bool {
 func (s *GoModuleSupervisor) grantedRequest(ctx context.Context, name, grant string, msg ProtocolMessage) (ProtocolMessage, bool, error) {
 	s.mu.Lock()
 	lp := s.live[name]
+	var allowed bool
+	var session *Session
+	if lp != nil {
+		allowed = containsGrant(lp.Grants, grant)
+		session = lp.Session
+	}
 	s.mu.Unlock()
-	if lp == nil || !containsGrant(lp.Grants, grant) {
+	if !allowed {
 		return ProtocolMessage{}, false, nil
 	}
-	if lp.Session == nil {
+	if session == nil {
 		return ProtocolMessage{}, true, fmt.Errorf("plugin %s is not running", name)
 	}
-	msg.ID = fmt.Sprintf("grant-%d", time.Now().UnixNano())
+	msg.ID = nextProtoID("grant")
+	if msg.Event == nil {
+		// The SDK reads the tool name from Event, not from Name.
+		switch msg.Method {
+		case "hook_decide", "hook_rewrite_args":
+			msg.Event = &HookEvent{Name: "pre_tool_call", Phase: "pre", Tool: msg.Name}
+		case "hook_rewrite_result":
+			msg.Event = &HookEvent{Name: "post_tool_call", Phase: "post", Tool: msg.Name, Outcome: "ok"}
+		}
+	}
 	hookCtx, cancel := context.WithTimeout(ctx, hookEventWait)
 	defer cancel()
-	resp, err := lp.Session.Request(hookCtx, msg)
+	resp, err := session.Request(hookCtx, msg)
 	return resp, true, err
 }
 
 // Decide asks one tool.deny holder. A missing grant does not send hook_decide.
+// An ok:false, malformed, timed-out, or crashed response does not deny.
 func (s *GoModuleSupervisor) Decide(ctx context.Context, name, toolName string, args map[string]any) (bool, error) {
 	resp, ok, err := s.grantedRequest(ctx, name, "tool.deny", ProtocolMessage{
 		Method: "hook_decide", Name: toolName, Args: args,
 	})
-	if !ok || err != nil {
+	if !ok || err != nil || !resp.OK {
 		return false, err
 	}
 	return resp.Deny != nil && *resp.Deny, nil
 }
 
 // RewriteArgs asks one tool.rewrite_args holder. A missing grant returns no args.
+// An ok:false response keeps the caller's original arguments.
 func (s *GoModuleSupervisor) RewriteArgs(ctx context.Context, name, toolName string, args map[string]any) (map[string]any, error) {
 	resp, ok, err := s.grantedRequest(ctx, name, "tool.rewrite_args", ProtocolMessage{
 		Method: "hook_rewrite_args", Name: toolName, Args: args,
 	})
-	if !ok || err != nil {
+	if !ok || err != nil || !resp.OK || resp.Args == nil {
 		return nil, err
 	}
 	return resp.Args, nil
 }
 
 // RewriteResult asks one tool.rewrite_result holder. The text is capped.
+// An ok:false response keeps the original result text.
 func (s *GoModuleSupervisor) RewriteResult(ctx context.Context, name, toolName, text string) (string, error) {
 	resp, ok, err := s.grantedRequest(ctx, name, "tool.rewrite_result", ProtocolMessage{
 		Method: "hook_rewrite_result", Name: toolName, Text: text,
 	})
-	if !ok || err != nil {
+	if !ok || err != nil || !resp.OK {
 		return "", err
 	}
 	return clipToolText(resp.Text), nil
 }
 
-// PromptAppend asks one prompt.append holder.
+// PromptAppend asks one prompt.append holder. Oversize or ok:false is skipped.
 func (s *GoModuleSupervisor) PromptAppend(ctx context.Context, name string) (string, error) {
 	resp, ok, err := s.grantedRequest(ctx, name, "prompt.append", ProtocolMessage{Method: "prompt_append"})
-	if !ok || err != nil {
+	if !ok || err != nil || !resp.OK {
 		return "", err
+	}
+	if len(resp.Text) > 4*1024 {
+		return "", fmt.Errorf("prompt_append exceeds 4KiB")
 	}
 	return resp.Text, nil
 }
 
-// SessionContext asks one session.context holder.
+// SessionContext asks one session.context holder. Oversize or ok:false is skipped.
 func (s *GoModuleSupervisor) SessionContext(ctx context.Context, name string) (string, error) {
 	resp, ok, err := s.grantedRequest(ctx, name, "session.context", ProtocolMessage{Method: "session_context"})
-	if !ok || err != nil {
+	if !ok || err != nil || !resp.OK {
 		return "", err
+	}
+	if len(resp.Text) > 2*1024 {
+		return "", fmt.Errorf("session_context exceeds 2KiB")
 	}
 	return resp.Text, nil
 }

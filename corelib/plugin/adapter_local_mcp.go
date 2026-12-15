@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -32,11 +33,18 @@ type LocalMCPPluginAdapter struct {
 	env     map[string]string
 
 	// Process management
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	reader *bufio.Reader
-	nextID int64
+	mu        sync.Mutex
+	rpcMu     sync.Mutex // serializes one JSON-RPC exchange at a time
+	cmd       *exec.Cmd
+	stdin     io.WriteCloser
+	lines     chan mcpReadLine
+	linesDone chan struct{}
+	nextID    int64
+}
+
+type mcpReadLine struct {
+	line []byte
+	err  error
 }
 
 // NewLocalMCPPluginAdapter creates a new LocalMCPPluginAdapter for the given manifest.
@@ -115,11 +123,15 @@ func (a *LocalMCPPluginAdapter) Start(ctx context.Context) error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start process: %w", err)
 	}
+	lines := make(chan mcpReadLine, 64)
+	done := make(chan struct{})
 	a.mu.Lock()
 	a.cmd = cmd
 	a.stdin = stdin
-	a.reader = bufio.NewReader(stdout)
+	a.lines = lines
+	a.linesDone = done
 	a.mu.Unlock()
+	go readMCPStdout(bufio.NewReader(stdout), lines, done)
 
 	// MCP initialize handshake.
 	initResp, err := a.rpcCall("initialize", map[string]interface{}{
@@ -189,7 +201,33 @@ type jsonRPCResponse struct {
 	Error   *json.RawMessage `json:"error,omitempty"`
 }
 
+// readMCPStdout is the only reader of the child's stdout. One goroutine lives
+// for the process lifetime so a timed-out rpcCall never leaks a blocked reader.
+func readMCPStdout(reader *bufio.Reader, out chan<- mcpReadLine, done <-chan struct{}) {
+	sc := bufio.NewScanner(reader)
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
+	for sc.Scan() {
+		line := append([]byte(nil), sc.Bytes()...)
+		select {
+		case out <- mcpReadLine{line: line}:
+		case <-done:
+			return
+		}
+	}
+	err := sc.Err()
+	if err == nil {
+		err = io.EOF
+	}
+	select {
+	case out <- mcpReadLine{err: err}:
+	case <-done:
+	}
+}
+
 func (a *LocalMCPPluginAdapter) rpcCall(method string, params interface{}) (json.RawMessage, error) {
+	a.rpcMu.Lock()
+	defer a.rpcMu.Unlock()
+
 	id := atomic.AddInt64(&a.nextID, 1)
 	req := jsonRPCRequest{
 		JSONRPC: "2.0",
@@ -206,7 +244,7 @@ func (a *LocalMCPPluginAdapter) rpcCall(method string, params interface{}) (json
 
 	// Write under lock (fast, non-blocking).
 	a.mu.Lock()
-	if a.stdin == nil || a.reader == nil {
+	if a.stdin == nil || a.lines == nil {
 		a.mu.Unlock()
 		return nil, fmt.Errorf("process not running")
 	}
@@ -214,33 +252,23 @@ func (a *LocalMCPPluginAdapter) rpcCall(method string, params interface{}) (json
 		a.mu.Unlock()
 		return nil, fmt.Errorf("write: %w", err)
 	}
-	reader := a.reader
+	lines := a.lines
+	done := a.linesDone
 	a.mu.Unlock()
 
-	// Read response outside the lock. Use a channel + goroutine to enforce timeout
-	// since bufio.Reader.ReadBytes is blocking and has no deadline support.
-	type readResult struct {
-		line []byte
-		err  error
-	}
-	lineCh := make(chan readResult, 1)
-
-	deadline := time.After(30 * time.Second)
+	deadline := time.NewTimer(30 * time.Second)
+	defer deadline.Stop()
 	for {
-		// Launch a goroutine for each read attempt.
-		go func() {
-			line, err := reader.ReadBytes('\n')
-			lineCh <- readResult{line, err}
-		}()
-
 		select {
-		case <-deadline:
+		case <-deadline.C:
 			return nil, fmt.Errorf("timeout waiting for response to %s", method)
-		case r := <-lineCh:
+		case <-done:
+			return nil, fmt.Errorf("process not running")
+		case r := <-lines:
 			if r.err != nil {
 				return nil, fmt.Errorf("read: %w", r.err)
 			}
-			line := []byte(strings.TrimSpace(string(r.line)))
+			line := bytes.TrimSpace(r.line)
 			if len(line) == 0 {
 				continue
 			}
@@ -297,6 +325,11 @@ func (a *LocalMCPPluginAdapter) killProcess() {
 		a.stdin.Close()
 		a.stdin = nil
 	}
+	if a.linesDone != nil {
+		close(a.linesDone)
+		a.linesDone = nil
+	}
+	a.lines = nil
 	if a.cmd != nil && a.cmd.Process != nil {
 		coretool.TerminateCommandTree(a.cmd)
 		a.cmd.Wait()

@@ -452,7 +452,11 @@ type HealthReport struct {
 	CapacityPercent float64 `json:"capacity_percent"`
 	// RecallableEntries is the hot-set rows still eligible for recall.
 	// ActiveEntries stays the hot-set length, which is what eviction compares.
+	// Durable task-management records are excluded here and reported in
+	// TaskManagementEntries instead: they exist for the sidebar/project task
+	// list, not as recallable memory knowledge.
 	RecallableEntries        int            `json:"recallable_entries"`
+	TaskManagementEntries    int            `json:"task_management_entries,omitempty"`
 	DormantEntries           int            `json:"dormant_entries"`
 	SupersededEntries        int            `json:"superseded_entries"`
 	InvalidEntries           int            `json:"invalid_entries"`

@@ -5100,9 +5100,22 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         entries: queuedInputs,
         enqueue: enqueueQueuedInput,
         remove: removeQueuedInput,
+        updateText: updateQueuedInputText,
         takeHead: takeQueuedHead,
         restoreHead: restoreQueuedHead,
     } = useCompanionInputQueue();
+    // Files with a waiting line the reader is rewording. The line stays put:
+    // the running turn ending must not send the old words under the keystrokes.
+    const [queueEditingPaths, setQueueEditingPaths] = useState<ReadonlySet<string>>(() => new Set());
+    const setQueueEditingPath = useCallback((path: string, editing: boolean) => {
+        setQueueEditingPaths((prev) => {
+            if (prev.has(path) === editing) return prev;
+            const next = new Set(prev);
+            if (editing) next.add(path);
+            else next.delete(path);
+            return next;
+        });
+    }, []);
     // A file whose queued line was refused stops draining until the world
     // changes again, so a refused line cannot spin the drain loop.
     const drainPausedRef = useRef(new Set<string>());
@@ -5811,6 +5824,15 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
         removeQueuedInput(id);
         drainPausedRef.current.delete(entry.path);
     };
+    // A reworded waiting line is a new intent: the words changed but the
+    // line keeps its place and its passage, and the file may drain again.
+    const editQueuedInput = (id: string, text: string): boolean => {
+        const entry = queuedInputs.find((item) => item.id === id);
+        if (!entry) return false;
+        if (!updateQueuedInputText(id, text)) return false;
+        drainPausedRef.current.delete(entry.path);
+        return true;
+    };
 
     // The queue drains into the next free turn of the same file. This effect
     // runs again whenever a turn ends, so a waiting line goes out on its own.
@@ -5829,6 +5851,10 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
             }
             if (drainBusyRef.current.has(path)) continue;
             if (drainPausedRef.current.has(path)) continue;
+            // A line this file's reader is rewording holds the whole file:
+            // sending the head now would go out as the old text, and a later
+            // line must not jump the edited one.
+            if (queueEditingPaths.has(path)) continue;
             // The file is still answering. The line waits for that turn.
             if (sendingPathsRef.current.has(path) || tab.status.trim() !== "") continue;
             const taken = takeQueuedHead(path);
@@ -5854,7 +5880,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                 }
             })();
         }
-    }, [queuedInputs, tabs, sendingPaths, enqueueQueuedInput, removeQueuedInput, takeQueuedHead, restoreQueuedHead]);
+    }, [queuedInputs, tabs, sendingPaths, queueEditingPaths, enqueueQueuedInput, removeQueuedInput, takeQueuedHead, restoreQueuedHead]);
 
     const sendPaper = async () => {
         if (!activeTab || activeTab.error || tabIsSending(activeTab.path) || activeTab.status.trim()) return;
@@ -7557,6 +7583,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             entries={queuedInputs.filter((entry) => entry.path === activeTab.path)}
                             lang={uiLang}
                             onRemove={dropQueuedInput}
+                            onUpdateText={editQueuedInput}
+                            onEditingChange={setQueueEditingPath}
                         />
                         <FileCompanionComposer
                             path={activeTab.path}

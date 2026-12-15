@@ -25,6 +25,7 @@ interface MemoryStatus {
     max_capacity: number;
     capacity_percent: number;
     recallable_entries?: number;
+    task_management_entries?: number;
     dormant_entries?: number;
     superseded_entries?: number;
     invalid_entries?: number;
@@ -182,6 +183,7 @@ export const MemoryUsageRing = memo(function MemoryUsageRing({ theme: t, themeMo
                         && prev.total_entries === next.total_entries
                         && prev.max_capacity === next.max_capacity
                         && prev.recallable_entries === next.recallable_entries
+                        && prev.task_management_entries === next.task_management_entries
                         && prev.dormant_entries === next.dormant_entries
                         && prev.archived_entries === next.archived_entries
                         && prev.stale_entries === next.stale_entries
@@ -431,6 +433,10 @@ function MemoryCompositionCard({
             value: Math.max(0, Number(status.recallable_entries ?? total) || 0),
         });
     }
+    // Task-management rows live in the same store for the sidebar task list,
+    // but they are not memory knowledge; show them separately so they never
+    // read as task_artifact composition.
+    pushState("task_management", "Task records", "任务记录", "任務記錄", status.task_management_entries);
     pushState("dormant", "Dormant", "休眠", "休眠", status.dormant_entries);
     pushState("superseded", "Superseded", "已取代", "已取代", status.superseded_entries);
     pushState("invalid", "Expired", "已失效", "已失效", status.invalid_entries);
@@ -551,7 +557,8 @@ function MemoryCompositionCard({
                     <div style={{ borderTop: `1px solid ${subtleBorder}`, margin: "9px 0 8px" }} />
                     <div style={{ color: secondaryColor, fontSize: 11, fontWeight: 600, marginBottom: 6 }}>{categoriesLabel}</div>
                     {visibleCategories.map(row => {
-                        const share = row.percent > 0 ? row.percent : (total > 0 ? (row.count / total) * 100 : 0);
+                        const categoryTotal = Math.max(0, Number(status.recallable_entries ?? total) || 0);
+                        const share = row.percent > 0 ? row.percent : (categoryTotal > 0 ? (row.count / categoryTotal) * 100 : 0);
                         return (
                             <div
                                 key={row.category}

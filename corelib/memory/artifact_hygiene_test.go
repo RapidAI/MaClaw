@@ -358,6 +358,18 @@ func TestBoilerplateTaskManagementStubExcludedFromGeneralRecall(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.Save(Entry{
+		ID:         "stub-legacy-no-marker",
+		Title:      "清理系统",
+		Content:    "# 清理系统\n\n清理系统\n\nWorking directory: C:\\work\\clean",
+		Category:   CategoryTaskArtifact,
+		SourceType: "manual",
+		Tags:       []string{"manual_task", "recent_task", "task_management", "C:/tasks/clean"},
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Entry{
 		ID:        "real-knowledge",
 		Content:   "deploy-deepseek-probe uses vLLM tensor parallel 8 on 192.168.1.201 and 192.168.1.202.",
 		Category:  CategoryProjectKnowledge,
@@ -373,9 +385,22 @@ func TestBoilerplateTaskManagementStubExcludedFromGeneralRecall(t *testing.T) {
 			t.Fatalf("boilerplate task_management stub leaked into general recall: %+v", e)
 		}
 	}
-	// Explicit CategoryTaskArtifact lookup / ProjectIndex still sees it.
+	// Legacy task-management rows predate the marker and must also stay out of
+	// general recall.
+	if legacy := store.SearchDirectByID("stub-legacy-no-marker"); len(legacy) != 1 || !isBoilerplateTaskManagementStub(&legacy[0]) {
+		t.Fatalf("markerless task-management stub not recognized: %+v", legacy)
+	}
+	for _, e := range store.RecallDynamic("清理系统", "", "") {
+		if e.ID == "stub-legacy-no-marker" {
+			t.Fatalf("markerless task_management stub leaked into general recall: %+v", e)
+		}
+	}
+	// Explicit CategoryTaskArtifact lookup / ProjectIndex still sees both.
 	if listed := store.List(CategoryTaskArtifact, "deploy-deepseek-probe"); len(listed) != 1 {
 		t.Fatalf("explicit task_artifact listing lost durable stub: %+v", listed)
+	}
+	if listed := store.List(CategoryTaskArtifact, "清理系统"); len(listed) != 1 {
+		t.Fatalf("explicit task_artifact listing lost legacy durable stub: %+v", listed)
 	}
 }
 
@@ -418,5 +443,51 @@ func TestManualMaintenanceCompressRunsArtifactHygieneAndReportsArchivedCount(t *
 	}
 	if active := store.List(CategoryTaskArtifact, ""); len(active) != 0 {
 		t.Fatalf("expected 0 remaining redundant artifacts after manual compress, got %+v", active)
+	}
+}
+
+func TestPruneRedundantTaskArtifactsRetriesAcrossRelatedMutation(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	total := hygieneArchiveChunkSize + 10
+	entries := make([]Entry, 0, total)
+	for i := 0; i < total; i++ {
+		rel := "trim-00"
+		if i == 0 {
+			rel = "trim-01"
+		}
+		entries = append(entries, Entry{
+			ID:          fmt.Sprintf("trim-%02d", i),
+			Content:     fmt.Sprintf("Trimmed bot status fragment %d dropped during conversation trim.", i),
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			Tags:        []string{"trimmed", "auto_salvaged"},
+			RelatedIDs:  []string{rel},
+			AccessCount: 1,
+			Strength:    1,
+			CreatedAt:   now.Add(-time.Hour),
+			UpdatedAt:   now.Add(-time.Hour),
+		})
+	}
+	store.SetEntries(entries)
+
+	// Archiving the first chunk strips trim-00 out of the later entries'
+	// relations, bumping their Version/UpdatedAt. The retry must re-read the
+	// live rows instead of reusing the pre-batch snapshot.
+	res := store.PruneRedundantTaskArtifacts()
+	if res.TrimRefsArchived != total {
+		t.Fatalf("TrimRefsArchived = %d, want %d (res=%+v)", res.TrimRefsArchived, total, res)
+	}
+	if active := store.List(CategoryTaskArtifact, ""); len(active) != 0 {
+		t.Fatalf("active task_artifacts = %d, want 0: %+v", len(active), active)
+	}
+	if archived := store.ListArchive(CategoryTaskArtifact, ""); len(archived) != total {
+		t.Fatalf("archived task_artifacts = %d, want %d", len(archived), total)
 	}
 }

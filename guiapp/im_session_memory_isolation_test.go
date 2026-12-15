@@ -121,6 +121,11 @@ func TestDesktopMemoryListKeepsProjectSessionsAndDropsInactive(t *testing.T) {
 		{Content: "old desktop", OwnerID: desktopUserID, Status: memory.StatusSuperseded},
 		{Content: "dormant project", OwnerID: projectOwner, Status: memory.StatusDormant},
 		{Content: "foreign boundary", Boundary: &memory.MemoryBoundary{OwnerID: "someone-else"}},
+		{
+			Content: "# 生成打地鼠游戏\n\nCreated from task management.", Title: "生成打地鼠游戏",
+			Category: memory.CategoryTaskArtifact, SourceType: "manual", OwnerID: desktopUserID,
+			Tags: []string{"manual_task", "recent_task", "task_management"},
+		},
 	})
 	got := map[string]bool{}
 	for _, entry := range visible {
@@ -131,7 +136,7 @@ func TestDesktopMemoryListKeepsProjectSessionsAndDropsInactive(t *testing.T) {
 			t.Fatalf("missing %q in %+v", want, visible)
 		}
 	}
-	for _, forbidden := range []string{"other", "bot", "bot boundary", "old desktop", "dormant project", "foreign boundary"} {
+	for _, forbidden := range []string{"other", "bot", "bot boundary", "old desktop", "dormant project", "foreign boundary", "# 生成打地鼠游戏\n\nCreated from task management."} {
 		if got[forbidden] {
 			t.Fatalf("included %q in %+v", forbidden, visible)
 		}

@@ -849,10 +849,136 @@ describe("FileCompanionWindow", () => {
         fireEvent.change(input, { target: { value: "算了这句" } });
         fireEvent.keyDown(input, { key: "Enter" });
         await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
-        fireEvent.click(screen.getByTestId("file-companion-queue-row").querySelector("button") as HTMLButtonElement);
+        fireEvent.click(screen.getByTestId("file-companion-queue-row").querySelector("[data-testid^='file-companion-queue-remove-']") as HTMLButtonElement);
         await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
         await act(async () => { release(); });
         expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it("rewords a queued question in place and sends the reworded line", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "第二个问题" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+
+        // The pencil opens the row for editing with the queued words.
+        fireEvent.click(screen.getByLabelText("编辑排队内容"));
+        const editInput = await screen.findByTestId("file-companion-queue-edit-input") as HTMLTextAreaElement;
+        expect(editInput.value).toBe("第二个问题");
+        fireEvent.change(editInput, { target: { value: "第二个问题，换个问法" } });
+        fireEvent.keyDown(editInput, { key: "Enter" });
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue-edit-input")).toBeNull());
+        expect(screen.getByTestId("file-companion-queue-row").textContent).toContain("第二个问题，换个问法");
+
+        // The turn ends. The reworded line goes out, not the queued one.
+        await act(async () => { release(); });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string }];
+        expect(queuedCall[0].text).toBe("第二个问题，换个问法");
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
+        // The closed edit hands the caret back to the composer.
+        await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("file-companion-input")));
+    });
+
+    it("holds the queue while a line is being edited and sends the old words only after the edit closes", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "第二个问题" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+        fireEvent.click(screen.getByLabelText("编辑排队内容"));
+        const editInput = await screen.findByTestId("file-companion-queue-edit-input") as HTMLTextAreaElement;
+        fireEvent.change(editInput, { target: { value: "还没改完的话" } });
+
+        // The turn ends mid-edit. The waiting line stays put — the old words
+        // must not go out under the keystrokes.
+        await act(async () => { release(); });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(screen.getByTestId("file-companion-queue-row").textContent).toContain("排队中");
+
+        // Esc closes the edit without saving. The queue resumes with the
+        // queued words.
+        fireEvent.keyDown(editInput, { key: "Escape" });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string }];
+        expect(queuedCall[0].text).toBe("第二个问题");
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue")).toBeNull());
+    });
+
+    it("releases the editing hold when the tray unmounts with its file closed", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        const runtime = installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "第二个问题" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+        fireEvent.click(screen.getByLabelText("编辑排队内容"));
+        await screen.findByTestId("file-companion-queue-edit-input");
+
+        // Closing the file unmounts the tray with the editor still open. The
+        // hold must go with it, or the reopened file never drains again.
+        fireEvent.click(screen.getByLabelText("关闭 a.md"));
+        runtime.emit("file-companion:open", ["C:/notes/a.md"]);
+        const reopened = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+
+        // The turn ends. A fresh line on the reopened file must go out on
+        // its own — proof the unmounted editor did not leave a hold behind.
+        await act(async () => { release(); });
+        fireEvent.change(reopened, { target: { value: "第三个问题" } });
+        fireEvent.keyDown(reopened, { key: "Enter" });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string }];
+        expect(queuedCall[0].text).toBe("第三个问题");
+    });
+
+    it("cancels a queued edit with Escape and keeps the queued words", async () => {
+        let release: () => void = () => {};
+        send.mockReturnValue(new Promise<void>((resolve) => { release = resolve; }));
+        boot.mockResolvedValue({ paths: ["C:/notes/a.md"] });
+        open.mockImplementation(async (path: string) => doc(path));
+        installRuntime();
+        renderWindow();
+        const input = await screen.findByTestId("file-companion-input") as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: "第一个问题" } });
+        fireEvent.click(screen.getByTestId("file-companion-send"));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        fireEvent.change(input, { target: { value: "第二个问题" } });
+        fireEvent.keyDown(input, { key: "Enter" });
+        await waitFor(() => expect(screen.getByTestId("file-companion-queue-row")).toBeTruthy());
+        fireEvent.click(screen.getByLabelText("编辑排队内容"));
+        const editInput = await screen.findByTestId("file-companion-queue-edit-input") as HTMLTextAreaElement;
+        fireEvent.change(editInput, { target: { value: "不是这句" } });
+        fireEvent.keyDown(editInput, { key: "Escape" });
+        await waitFor(() => expect(screen.queryByTestId("file-companion-queue-edit-input")).toBeNull());
+        expect(screen.getByTestId("file-companion-queue-row").textContent).toContain("第二个问题");
+        await act(async () => { release(); });
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        const queuedCall = send.mock.calls[1] as unknown as [{ text: string }];
+        expect(queuedCall[0].text).toBe("第二个问题");
     });
 
     it("recalls a sent question with ArrowUp and leaves the assistant history alone", async () => {

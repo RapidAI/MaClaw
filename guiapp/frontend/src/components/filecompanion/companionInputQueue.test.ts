@@ -9,6 +9,7 @@ import {
     removeCompanionQueuedInput,
     restoreCompanionQueuedInput,
     takeCompanionQueuedInput,
+    updateCompanionQueuedInputText,
     useCompanionInputQueue,
     type CompanionQueuedInput,
 } from "./companionInputQueue";
@@ -71,6 +72,30 @@ describe("companion pre-input queue", () => {
         expect(removeCompanionQueuedInput(removed.queue, "nope").removed).toBeNull();
     });
 
+    it("rewords one line in place and keeps its passage", () => {
+        let queue: CompanionQueuedInput[] = [];
+        queue = enqueueCompanionInput(queue, "a.pdf", "第一个", { selection: "选中的原文", selectionStart: 12 }).queue;
+        queue = enqueueCompanionInput(queue, "a.pdf", "第二个").queue;
+        const id = queue[0].id;
+        const result = updateCompanionQueuedInputText(queue, id, "第一个，换个问法");
+        expect(result.updated?.text).toBe("第一个，换个问法");
+        expect(result.updated?.id).toBe(id);
+        // The passage the line was written about is not the reader's edit.
+        expect(result.updated?.selection).toBe("选中的原文");
+        expect(result.updated?.selectionStart).toBe(12);
+        expect(companionQueuedInputsFor(result.queue, "a.pdf").map((entry) => entry.text)).toEqual(["第一个，换个问法", "第二个"]);
+        expect(updateCompanionQueuedInputText(result.queue, "nope", "随便").updated).toBeNull();
+    });
+
+    it("refuses a blank rewording and an unchanged one", () => {
+        let queue: CompanionQueuedInput[] = [];
+        queue = enqueueCompanionInput(queue, "a.pdf", "第一个").queue;
+        const id = queue[0].id;
+        expect(updateCompanionQueuedInputText(queue, id, "   ").updated).toBeNull();
+        expect(updateCompanionQueuedInputText(queue, id, "第一个").updated).toBeNull();
+        expect(companionQueuedInputsFor(queue, "a.pdf").map((entry) => entry.text)).toEqual(["第一个"]);
+    });
+
     it("previews a long line without cutting the words apart", () => {
         expect(companionQueuedInputPreview("短问题")).toBe("短问题");
         const long = "问".repeat(120);
@@ -100,5 +125,10 @@ describe("companion pre-input queue", () => {
             expect(result.current.remove(result.current.forPath("a.pdf")[0].id)).toBe(true);
         });
         expect(result.current.forPath("a.pdf")).toHaveLength(1);
+        act(() => {
+            expect(result.current.updateText(result.current.forPath("a.pdf")[0].id, "改过的问题")).toBe(true);
+        });
+        expect(result.current.forPath("a.pdf")[0].text).toBe("改过的问题");
+        expect(result.current.updateText("nope", "随便")).toBe(false);
     });
 });

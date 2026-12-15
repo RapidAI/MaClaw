@@ -89,7 +89,15 @@ func (s *Service) ListUserMemories(ctx context.Context, p Principal, in UserMemo
 	owned := make([]memory.Entry, 0, len(entries))
 	categoryCounts := map[string]int{}
 	for _, entry := range entries {
+		if !entry.IsActive() {
+			continue
+		}
 		if entry.OwnerID != "" && entry.OwnerID != ownerID {
+			continue
+		}
+		if memory.IsDurableTaskManagementEntry(&entry) {
+			// Sidebar task-management rows are not user memories; keep them
+			// out of the account/bot memory list and its category counts.
 			continue
 		}
 		owned = append(owned, entry)

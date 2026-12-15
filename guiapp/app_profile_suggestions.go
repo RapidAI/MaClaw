@@ -124,7 +124,7 @@ func (a *App) ProfileTaskSuggestions() (ProfileTaskSuggestionsResult, error) {
 	a.syncProfileState(desktopUserID)
 	facts := bubaoProfileHumanFactsFromModel(a.userModelForOwner(desktopUserID))
 	projects, truncation := bubaoProfileProjectsSource(a)
-	profile := bubaoProfileFinish(projects, truncation)
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), bubaoProfileScheduledSource(a))
 	if !facts.empty() {
 		// 层 1 · 画像驱动。
 		result.Source = "profile"
@@ -492,7 +492,7 @@ func (a *App) bubaoProfileRecordShadowTaskSuggestions() {
 		return
 	}
 	projects, truncation := bubaoProfileProjectsSource(a)
-	profile := bubaoProfileFinish(projects, truncation)
+	profile := bubaoProfileWithScheduled(bubaoProfileFinish(projects, truncation), bubaoProfileScheduledSource(a))
 	values := bubaoProfileTaskMatchValues(facts)
 	scores := bubaoProfileCategoryScores(bubaoProfileTaskCategoryValues(facts))
 	order := bubaoProfileTaskCategoryOrder(scores)

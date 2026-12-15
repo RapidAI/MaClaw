@@ -111,4 +111,22 @@ func TestUserMemoryAPIIsScopedToTheBot(t *testing.T) {
 	if err != nil || account.Total != 0 {
 		t.Fatalf("the account scope saw this bot's memory: %+v err=%v", account, err)
 	}
+
+	// Durable task-management rows live in the same memory store as the
+	// sidebar task list; they must not show up as account/bot memories.
+	if _, err := svc.SaveUserMemory(ctx, p, UserMemorySaveInput{
+		Content:  "# 生成打地鼠游戏\n\nCreated from task management.\nTask ID: 1",
+		Category: string(memory.CategoryTaskArtifact),
+		Tags:     []string{"manual_task", "recent_task", "task_management"},
+		BotID:    "bot-a",
+	}); err != nil {
+		t.Fatalf("SaveUserMemory task row: %v", err)
+	}
+	withTask, err := svc.ListUserMemories(ctx, p, UserMemoryListInput{BotID: "bot-a"})
+	if err != nil {
+		t.Fatalf("ListUserMemories after task row: %v", err)
+	}
+	if withTask.Total != 1 || withTask.CategoryCounts[string(memory.CategoryTaskArtifact)] != 0 {
+		t.Fatalf("task-management row leaked into memory list: %+v", withTask)
+	}
 }

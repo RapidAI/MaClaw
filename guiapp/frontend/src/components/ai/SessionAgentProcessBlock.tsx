@@ -300,29 +300,46 @@ export function SessionAgentProcessBlock({
                     ) : null}
                 </div>
             ) : null}
-            {phases.map((phase, index) => {
-                // The live mark rides the last phase only: an earlier phase
-                // is history, and a stack of live marks reads as noise.
-                const isLast = index === phases.length - 1;
-                const rowLive = liveThoughtIsRow && isLast;
-                // While a call runs the model is not thinking, so the last
-                // phase loses its live mark — but the thinking that led to
-                // the call is what the reader is reading, and the turn is
-                // still working: the fold stays open until the turn is over.
-                // A phase the goal consumed is not it: the live thought then
-                // grows on the goal line, and the painted row is history.
-                const stayOpen = live && isLast && !thoughtLive && !plan.liveRowOnGoal;
-                return (
-                    <CodingAgentThinkingTimelineItem
-                        key={phase.id}
-                        item={sessionThoughtItem(phase.id, phase.paragraphs.join("\n\n"))}
-                        theme={theme}
-                        lang={lang}
-                        liveLabel={rowLive ? activity : undefined}
-                        liveObject={rowLive ? liveObject : undefined}
-                        stayOpen={stayOpen}
-                    />
-                );
+            {/* Chronological painting: a thinking phase paints before the call
+                it led to, so the turn reads in stream order instead of
+                collecting thoughts and calls into two separate piles. A folded
+                turn (open=false) paints its phases without the call rows. */}
+            {Array.from({ length: Math.max(phases.length, open ? rows.length : 0) }, (_, i) => {
+                const nodes: React.ReactNode[] = [];
+                const phase = phases[i];
+                if (phase) {
+                    // The live mark rides the last phase only: an earlier phase
+                    // is history, and a stack of live marks reads as noise.
+                    const isLast = i === phases.length - 1;
+                    const rowLive = liveThoughtIsRow && isLast;
+                    // While a call runs the model is not thinking, so the last
+                    // phase loses its live mark — but the thinking that led to
+                    // the call is what the reader is reading, and the turn is
+                    // still working: the fold stays open until the turn is over.
+                    // A phase the goal consumed is not it: the live thought then
+                    // grows on the goal line, and the painted row is history.
+                    const stayOpen = live && isLast && !thoughtLive && !plan.liveRowOnGoal;
+                    nodes.push(
+                        <CodingAgentThinkingTimelineItem
+                            key={phase.id}
+                            item={sessionThoughtItem(phase.id, phase.paragraphs.join("\n\n"))}
+                            theme={theme}
+                            lang={lang}
+                            liveLabel={rowLive ? activity : undefined}
+                            liveObject={rowLive ? liveObject : undefined}
+                            stayOpen={stayOpen}
+                        />,
+                    );
+                }
+                const row = open ? rows[i] : undefined;
+                if (row) {
+                    nodes.push(
+                        <div className="mc-session-process-calls" data-testid="assistant-process-calls" key={row.id}>
+                            <SessionProcessCallRowView row={row} />
+                        </div>,
+                    );
+                }
+                return <React.Fragment key={`pair-${i}`}>{nodes}</React.Fragment>;
             })}
             {/* A turn that is thinking but has not written anything yet still
                 shows its thinking row. A sole thought that became the goal is
@@ -337,11 +354,6 @@ export function SessionAgentProcessBlock({
                     liveLabel={activity}
                     liveObject={liveObject}
                 />
-            ) : null}
-            {open && rows.length > 0 ? (
-                <div className="mc-session-process-calls" data-testid="assistant-process-calls">
-                    {rows.map((row) => <SessionProcessCallRowView key={row.id} row={row} />)}
-                </div>
             ) : null}
             {/* The call that runs now sits after the rows that finished: it
                 is the newest call of the turn, so between the completed

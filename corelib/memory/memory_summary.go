@@ -47,6 +47,11 @@ func (s *Store) FormatMemorySummaryForOwner(ownerID string, strictOwner bool) st
 		if !strictOwner && !namedOwnerVisible(e.OwnerID, ownerID) {
 			continue
 		}
+		// Durable sidebar task-management rows are not memory knowledge; keep
+		// them out of the "active memories" count and project-knowledge groups.
+		if IsDurableTaskManagementEntry(e) {
+			continue
+		}
 		totalActive++
 		if e.Stale {
 			staleCount++

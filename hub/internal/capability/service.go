@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/plugin"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
 
@@ -374,6 +375,9 @@ func (s *Service) SavePluginPackage(ctx context.Context, capabilityRef string, i
 	}
 	if len(in.Zip) == 0 {
 		return fmt.Errorf("plugin package zip is required")
+	}
+	if err := plugin.ValidateCatalogPackageZip(in.Zip); err != nil {
+		return err
 	}
 	item, err := s.Get(ctx, capabilityRef)
 	if err != nil {

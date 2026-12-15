@@ -113,6 +113,7 @@ export const SidebarNavRail = ({
     const appsLabel = miniAppShortLabel(lang);
     const workflowLabel = text('Workflows', '工作流', '工作流');
     const showWorkflowEntry = config?.show_workflow_entry !== false;
+    const pluginsEnabled = config?.plugins_enabled === true;
     const proFeaturesLabel = text('Features', '专业功能', '專業功能');
     const expertsMenuLabel = expertsNavLabel(lang);
     const resolvedUtilitiesLabel = utilitiesLabel || (showToolsEntry ? expertsNavLabel(lang) : utilitiesNavLabel(lang));
@@ -185,7 +186,7 @@ export const SidebarNavRail = ({
     const extensionsMenuItems: SystemMenuItem[] = [
         { id: 'skills', icon: <SkillsIcon />, label: t('skills'), visible: true },
         { id: 'mcp', icon: <MCPIcon />, label: connectorsLabel, visible: true },
-        { id: 'plugins', icon: <PluginRailIcon />, label: pluginsLabel, visible: true },
+        { id: 'plugins', icon: <PluginRailIcon />, label: pluginsLabel, visible: pluginsEnabled },
     ];
     const libraryMenuItems: SystemMenuItem[] = [
         { id: 'documents', icon: <MobileDocsIcon />, label: mobileDocsLabel, visible: true },

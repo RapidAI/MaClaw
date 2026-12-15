@@ -29,6 +29,9 @@ func (s *GoModuleSupervisor) watchProcess(lp *LivePlugin) {
 	go func() {
 		pid := lp.cmd.Process.Pid
 		waitErr := lp.cmd.Wait()
+		if lp.exited != nil {
+			close(lp.exited)
+		}
 		notePluginPhase(pluginLog{root: lp.Root, scope: lp.scope, name: lp.Name}, "exit", "exited", 0, pid, exitCodeOf(waitErr))
 		select {
 		case <-lp.done:

@@ -810,8 +810,8 @@ describe('SidebarNavRail favorite employees', () => {
         expect(screen.queryByTestId('extensions-popup-menu')).toBeNull();
     });
 
-    it('keeps skills, MCP and Plugins on the extensions menu, and leaves Token Bank off it', () => {
-        renderRail({ lang: 'zh-Hans', gossipAllowed: false, config: {} });
+    it('keeps skills, MCP and Plugins on the extensions menu when plugins are enabled, and leaves Token Bank off it', () => {
+        renderRail({ lang: 'zh-Hans', gossipAllowed: false, config: { plugins_enabled: true } });
 
         fireEvent.click(screen.getByTestId('system-menu-trigger'));
         expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
@@ -832,8 +832,17 @@ describe('SidebarNavRail favorite employees', () => {
         expect(screen.getByTestId('extensions-popup-menu').textContent).not.toContain('Token');
     });
 
-    it('opens the Plugins page from the extensions menu', () => {
-        const props = renderRail({ lang: 'zh-Hans' });
+    it('hides the Plugins entry by default when plugins_enabled is unset or false', () => {
+        renderRail({ lang: 'zh-Hans', config: {} });
+        openSystemSubmenu('extensions');
+        expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
+            'extensions-menu-skills',
+            'extensions-menu-mcp',
+        ]);
+    });
+
+    it('opens the Plugins page from the extensions menu when plugins are enabled', () => {
+        const props = renderRail({ lang: 'zh-Hans', config: { plugins_enabled: true } });
         openSystemSubmenu('extensions');
         expect(screen.getAllByRole('menuitem').map(item => item.getAttribute('data-testid'))).toEqual([
             'extensions-menu-skills',
@@ -847,7 +856,7 @@ describe('SidebarNavRail favorite employees', () => {
     });
 
     it('marks the bottom-left trigger and the plugins item current on the plugins page', () => {
-        renderRail({ lang: 'zh-Hans', navTab: 'plugins' });
+        renderRail({ lang: 'zh-Hans', navTab: 'plugins', config: { plugins_enabled: true } });
         expect(screen.getByTestId('system-menu-trigger').getAttribute('aria-current')).toBe('page');
         openSystemSubmenu('extensions');
         expect(screen.getByTestId('extensions-menu-plugins').getAttribute('aria-current')).toBe('page');

@@ -3,6 +3,7 @@ package plugin
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -40,6 +41,9 @@ func SourceSHA256(root string) (string, error) {
 		rel = filepath.ToSlash(rel)
 		if rel == "." {
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source contains a symlink: %s", rel)
 		}
 		top := rel
 		if i := strings.IndexByte(rel, '/'); i >= 0 {
@@ -99,6 +103,9 @@ func RejectNonGoSources(root string) error {
 		top := rel
 		if i := strings.IndexByte(rel, '/'); i >= 0 {
 			top = rel[:i]
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source contains a symlink: %s", rel)
 		}
 		if d.IsDir() {
 			if rel != "." && sourceHashSkipDirs[top] {

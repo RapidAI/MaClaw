@@ -244,6 +244,11 @@ func (pr *PluginRegistry) Get(name string) (*PluginInfo, bool) {
 // A single plugin failure does not affect the others.
 func (pr *PluginRegistry) LoadAndStart(ctx context.Context, manifests []PluginManifest) error {
 	for _, manifest := range manifests {
+		// The plugin name is used as a data directory component below.
+		if err := safePluginDirName(manifest.Name); err != nil {
+			log.Printf("WARN: skipping plugin %q: %v", manifest.Name, err)
+			continue
+		}
 		// 1. Create adapter via factory.
 		p := CreateAdapter(manifest)
 		if p == nil {

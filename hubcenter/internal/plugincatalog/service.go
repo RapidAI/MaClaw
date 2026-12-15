@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib/plugin"
 	"github.com/RapidAI/CodeClaw/hubcenter/internal/skillmarket"
 )
 
@@ -127,6 +128,9 @@ func (s *Service) SaveCatalog(ctx context.Context, pkg Package, approved []strin
 	if strings.TrimSpace(pkg.Name) == "" || len(pkg.Zip) == 0 {
 		return CatalogItem{}, errors.New("plugin catalog: name and zip are required")
 	}
+	if err := plugin.ValidateCatalogPackageZip(pkg.Zip); err != nil {
+		return CatalogItem{}, err
+	}
 	pkg.SHA256 = fillHash(pkg.SHA256, pkg.Zip)
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	existing, _ := s.catalogIDByName(ctx, pkg.Name)
@@ -169,6 +173,9 @@ func (s *Service) Submit(ctx context.Context, pkg Package) (Submission, error) {
 	}
 	if strings.TrimSpace(pkg.Name) == "" || len(pkg.Zip) == 0 {
 		return Submission{}, errors.New("plugin submission: name and zip are required")
+	}
+	if err := plugin.ValidateCatalogPackageZip(pkg.Zip); err != nil {
+		return Submission{}, err
 	}
 	pkg.SHA256 = fillHash(pkg.SHA256, pkg.Zip)
 	now := time.Now().UTC().Format(time.RFC3339Nano)

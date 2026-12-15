@@ -279,6 +279,7 @@ interface MemoryStatusData {
     max_capacity: number;
     capacity_percent: number;
     recallable_entries?: number;
+    task_management_entries?: number;
     dormant_entries?: number;
     superseded_entries?: number;
     invalid_entries?: number;
@@ -357,6 +358,7 @@ function MemoryStatusTab({ t, lang, traceFocus, revision }: { t: (en: string, zh
     }));
     const totalEntries = Math.max(0, data.total_entries || 0);
     const recallableEntries = Math.max(0, data.recallable_entries || 0);
+    const taskRecords = Math.max(0, data.task_management_entries || 0);
     const maxCap = data.max_capacity || 2000;
     const capPct = Math.max(0, data.capacity_percent || 0);
     const boundedEntries = Math.max(0, Math.min(totalEntries, maxCap));
@@ -391,6 +393,13 @@ function MemoryStatusTab({ t, lang, traceFocus, revision }: { t: (en: string, zh
                         `Hot-set occupancy. ${recallableEntries} entries are still recallable.`,
                         `热集占用。仍可召回 ${recallableEntries} 条。`,
                     )}
+                    {taskRecords > 0
+                        ? " " + t(
+                            `${taskRecords} task records are kept for the task sidebar and excluded from category distribution.`,
+                            `另有 ${taskRecords} 条任务记录仅用于侧栏任务列表，不计入分类占比。`,
+                            `另有 ${taskRecords} 條任務記錄僅用於側欄任務列表，不計入分類佔比。`,
+                        )
+                        : ""}
                     {capPct >= 90
                         ? " " + t("Older memories may be evicted.", "旧记忆可能会被淘汰。")
                         : ""}
@@ -429,6 +438,7 @@ function MemoryStatusTab({ t, lang, traceFocus, revision }: { t: (en: string, zh
 
             <div className="memory-status-stat-grid">
                 <MemoryStatusStatCard label={t("Recallable", "可召回")} value={recallableEntries} />
+                {taskRecords > 0 && <MemoryStatusStatCard label={t("Task records", "任务记录")} value={taskRecords} />}
                 <MemoryStatusStatCard label={t("Dormant", "休眠")} value={data.dormant_entries || 0} />
                 <MemoryStatusStatCard label={t("Superseded", "已取代")} value={data.superseded_entries || 0} />
                 <MemoryStatusStatCard label={t("Expired", "已失效")} value={data.invalid_entries || 0} />

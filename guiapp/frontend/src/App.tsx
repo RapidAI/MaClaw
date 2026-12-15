@@ -549,6 +549,7 @@ function App() {
     // The mini-app entry is opt-in: only an explicit true shows it.
     const showAppEntryEnabled = config?.show_app_entry === true;
     const showWorkflowEntryEnabled = config?.show_workflow_entry !== false;
+    const pluginsEnabled = (config as any)?.plugins_enabled === true;
 	const showUtilitiesEntryEnabled = (config as any)?.show_utilities_entry !== false;
     const showToolsEntryEnabled = (config as any)?.show_tools_entry !== false;
     useEffect(() => {
@@ -564,6 +565,9 @@ function App() {
     useEffect(() => {
         if (!showWorkflowEntryEnabled && navTab === 'workflows') setNavTabNow('ai');
     }, [navTab, setNavTabNow, showWorkflowEntryEnabled]);
+    useEffect(() => {
+        if (!pluginsEnabled && navTab === 'plugins') setNavTabNow('ai');
+    }, [navTab, setNavTabNow, pluginsEnabled]);
 	useEffect(() => {
 		if (!showUtilitiesEntryEnabled && navTab === 'utilities') setNavTabNow('ai');
 	}, [navTab, setNavTabNow, showUtilitiesEntryEnabled]);
@@ -6883,7 +6887,7 @@ ${instruction}`;
                         <MCPPage translate={translate} />
                     )}
 
-                    {navTab === 'plugins' && (
+                    {pluginsEnabled && navTab === 'plugins' && (
                         <PluginsPage projectDir={resolvedLaunchProject?.path || ''} onOpenPluginUI={(name) => {
                             switchTool('ai');
                             window.dispatchEvent(new CustomEvent('maclaw:open-plugin-preview', { detail: name }));

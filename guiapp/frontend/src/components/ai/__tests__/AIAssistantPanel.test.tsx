@@ -4893,7 +4893,15 @@ describe('AIAssistantPanel property tests', () => {
             streamingSessionKey: '',
         }} />);
         await waitFor(() => {
-            expect(container.querySelector('[data-live="true"] [data-testid="assistant-reasoning-label"]')?.textContent).toBe('正在调用工具 unknown_mcp');
+            // The thought keeps its own title: a tool label on a thinking body
+            // read as the thought calling the tool (2026-12-16). It stays open
+            // while the call runs, and the running status — with the unknown
+            // tool's name — moves to the round's aggregate line.
+            const thought = container.querySelector('[data-testid="coding-agent-thought"]');
+            expect(thought?.getAttribute('data-live')).toBe('false');
+            expect(thought?.querySelector('[data-testid="assistant-reasoning-label"]')?.textContent).toBe('思考过程');
+            expect(container.querySelector<HTMLDetailsElement>('[data-testid="coding-agent-thought"]')?.open).toBe(true);
+            expect(container.querySelector('[data-testid="coding-agent-round-summary"]')?.textContent).toContain('正在调用工具 unknown_mcp');
         });
         expect(container.querySelectorAll('[data-testid="assistant-reasoning-label"]')).toHaveLength(1);
         expect(container.querySelector('[data-testid="assistant-reasoning-object"]')).toBeNull();

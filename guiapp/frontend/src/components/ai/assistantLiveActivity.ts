@@ -930,8 +930,11 @@ export function codingTimelineLiveThoughtIndex(
     if (!ownsLive || !timeline?.length) return -1;
     const last = timeline.length - 1;
     if (timeline[last]?.kind === "thinking" && !codingThoughtTextIsBlank(timeline[last]?.content)) return last;
-    // "正在调用工具" has no trail row of its own. Keep that status as the
-    // thinking-panel title instead of a second bar under the transcript.
+    // "正在调用工具" has no trail row of its own: the index keeps the last
+    // thought as the timeline's live row so the panel treats the status as
+    // owned here (no second standalone bar) — but the thought's TITLE stays
+    // static 思考过程 (the trail gates the live title on actual thinking) and
+    // the running status paints on the round's aggregate line instead.
     if (liveKind === "calling_tool") return codingTimelineLastThoughtIndex(timeline);
     return -1;
 }

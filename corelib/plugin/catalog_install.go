@@ -11,10 +11,14 @@ import (
 // The trust record stays empty until ConfirmCatalogTrust. The frozen approved
 // array is stored in state.json, which source_sha256 does not cover.
 // A declared advanced name outside that array removes the staged tree.
-func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw string) (PreparedInstall, error) {
+func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw string, stopExisting ...func(name, scope string)) (PreparedInstall, error) {
 	approved, err := ParseApprovedPermissions(approvedRaw)
 	if err != nil {
 		return PreparedInstall{}, err
+	}
+	scope = strings.TrimSpace(scope)
+	if scope != string(ScopeUser) && scope != string(ScopeProject) {
+		return PreparedInstall{}, fmt.Errorf("plugin install: scope must be user or project")
 	}
 	parent = strings.TrimSpace(parent)
 	if parent == "" {
@@ -43,31 +47,73 @@ func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw st
 	if man.Type != PluginTypeGoModule || strings.TrimSpace(man.Name) == "" {
 		return PreparedInstall{}, fmt.Errorf("plugin install: catalog zip is not a go_module")
 	}
+	if err := safePluginDirName(man.Name); err != nil {
+		return PreparedInstall{}, err
+	}
 	grants, err := IntersectDeclared(man.Permissions, approved)
 	if err != nil {
 		return PreparedInstall{}, err
 	}
 	dest := filepath.Join(parent, man.Name)
-	if err := os.RemoveAll(dest); err != nil {
-		return PreparedInstall{}, err
+	if st, readErr := ReadModuleState(dest); readErr == nil && st.Status == StatusCompiling {
+		return PreparedInstall{}, fmt.Errorf("plugin %s is compiling", man.Name)
 	}
-	if err := os.Rename(stage, dest); err != nil {
-		return PreparedInstall{}, err
+	if len(stopExisting) > 0 && stopExisting[0] != nil {
+		stopExisting[0](man.Name, scope)
 	}
-	cleanup = false
-	if err := WriteModuleState(dest, ModuleState{
+	// Host records are not source. A packaged build-record.json is outside
+	// source_sha256 and could otherwise pair with a shipped binary to skip
+	// compilation; the installer writes both files itself.
+	for _, name := range []string{"build-record.json", "state.json"} {
+		if err := os.Remove(filepath.Join(stage, name)); err != nil && !os.IsNotExist(err) {
+			return PreparedInstall{}, err
+		}
+	}
+	if err := WriteModuleState(stage, ModuleState{
 		Enabled:             false,
 		Status:              StatusUntrusted,
 		InstallChannel:      "catalog",
 		ApprovedPermissions: append([]string(nil), approved...),
 	}); err != nil {
-		_ = os.RemoveAll(dest)
 		return PreparedInstall{}, err
 	}
-	hash, err := SourceSHA256(dest)
+	hash, err := SourceSHA256(stage)
 	if err != nil {
-		_ = os.RemoveAll(dest)
 		return PreparedInstall{}, err
+	}
+	// Move the previous install aside before replacing it. A failure while
+	// swapping restores the old tree (source, binary, data) instead of
+	// deleting it.
+	var backup string
+	if dirExists(dest) {
+		backup = stage + ".backup"
+		if err := os.Rename(dest, backup); err != nil {
+			return PreparedInstall{}, fmt.Errorf("plugin install: could not move existing tree: %w", err)
+		}
+	}
+	if err := os.Rename(stage, dest); err != nil {
+		if backup != "" {
+			_ = os.Rename(backup, dest)
+		}
+		return PreparedInstall{}, err
+	}
+	cleanup = false
+	if backup != "" {
+		// An upgrade keeps the plugin's own data directory, as a local install does.
+		if dirExists(filepath.Join(backup, "data")) {
+			destData := filepath.Join(dest, "data")
+			if err := os.RemoveAll(destData); err != nil {
+				restoreCatalogBackup(dest, stage, backup)
+				cleanup = true
+				return PreparedInstall{}, err
+			}
+			if err := os.Rename(filepath.Join(backup, "data"), destData); err != nil {
+				restoreCatalogBackup(dest, stage, backup)
+				cleanup = true
+				return PreparedInstall{}, err
+			}
+		}
+		_ = os.RemoveAll(backup)
 	}
 	return PreparedInstall{
 		Name:          man.Name,
@@ -78,6 +124,17 @@ func PrepareCatalogInstall(parent, scope string, zipBytes []byte, approvedRaw st
 		Permissions:   grants,
 		Status:        StatusUntrusted,
 	}, nil
+}
+
+// restoreCatalogBackup moves the freshly unpacked tree back to stage so the
+// deferred cleanup removes it, then puts the previous tree back at dest.
+func restoreCatalogBackup(dest, stage, backup string) {
+	if err := os.Rename(dest, stage); err == nil {
+		_ = os.Rename(backup, dest)
+		return
+	}
+	_ = os.RemoveAll(dest)
+	_ = os.Rename(backup, dest)
 }
 
 // ConfirmCatalogTrust grants the intersection of the manifest and the frozen

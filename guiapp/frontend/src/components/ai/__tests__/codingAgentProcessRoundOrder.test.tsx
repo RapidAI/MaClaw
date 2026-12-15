@@ -363,4 +363,43 @@ describe("coding round order", () => {
         expect(goal.textContent || "").toContain("审查未提交的改动");
         expect(screen.getByTestId("coding-agent-thought").textContent || "").toContain("我先查看当前工作区与远端状态");
     });
+
+    it("keeps the thinking title static while a call runs, with the status on the summary", () => {
+        // The live status used to ride the thought's own title: a thinking
+        // body headed 正在调用工具 read as the thought calling the tool
+        // (2026-12-16). Now the title stays 思考过程, the block stays open so
+        // the reader keeps what they were reading, and the running status —
+        // with the specific tool name — paints on the round's aggregate line.
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: "think-1",
+                        sequence: 1,
+                        kind: "thinking",
+                        content: "先看解析在哪一步丢了。",
+                        timestamp: 1_000,
+                    },
+                    row("run", event({ event: "tool_started", detail: "bash", command: "go test ./..." })),
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={0}
+                goalText="修 DNS 解析"
+                liveLabel="正在调用工具"
+                liveStatusPrefix="正在调用工具 go test ./..."
+                live
+            />,
+        );
+
+        const thought = screen.getByTestId("coding-agent-thought");
+        expect(thought.getAttribute("data-live")).toBe("false");
+        expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("思考过程");
+        // No live dot inside the thought: the pulse belongs to the running
+        // tool row below, which is genuinely live.
+        expect(thought.querySelector('[data-testid="coding-agent-process-live-dot"]')).toBeNull();
+        // Still open: the reader keeps the thinking that led to the call.
+        expect(thought).toHaveProperty("open", true);
+        expect(screen.getByTestId("coding-agent-round-summary").textContent).toContain("正在调用工具 go test ./...");
+    });
 });

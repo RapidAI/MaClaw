@@ -61,10 +61,36 @@ func (a *App) attachGoModuleRuntime(supervisor *plugin.GoModuleSupervisor) {
 	codingPluginGrants = supervisor.Grants
 }
 
+// syncGoModuleEnabled applies a live plugins_enabled change. Disabling stops
+// every sidecar, detaches the runtime so no compile can start, and leaves the
+// install directories on disk. Enabling starts the supervisor again.
+func (a *App) syncGoModuleEnabled(cfg *corelib.AppConfig) {
+	if a == nil {
+		return
+	}
+	enabled := cfg != nil && cfg.IsPluginsEnabled()
+	if !enabled {
+		if a.goModule != nil {
+			if sup := a.goModule.supervisor; sup != nil {
+				sup.ReleaseInstalled()
+			}
+			a.goModule = nil
+		}
+		return
+	}
+	if a.goModule == nil {
+		a.startGoModuleSupervisor(cfg)
+	}
+}
+
 // startGoModuleSupervisor boots the go_module sidecar supervisor and attaches
-// the catalog, observer, grant, and prompt hooks. It runs at startup; plugins
-// are always available. A project change re-syncs through syncInstalledGoModules.
+// the catalog, observer, grant, and prompt hooks. plugins_enabled defaults
+// off: when disabled nothing compiles or starts and no catalog is attached.
+// A project change re-syncs through syncInstalledGoModules.
 func (a *App) startGoModuleSupervisor(cfg *corelib.AppConfig) {
+	if cfg == nil || !cfg.IsPluginsEnabled() {
+		return
+	}
 	// Tests install the catalog source themselves. Opening the user trust
 	// file here would write the real desktop store.
 	if testing.Testing() {

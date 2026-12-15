@@ -91,6 +91,7 @@ export function FileCompanionComposer({ path, value, draftVersion = 0, onChange,
         rememberHistoryEdit(next);
         commitDraft(next, path);
     }, [commitDraft, path, rememberHistoryEdit]));
+    const composerHint = cs("Enter 发送 · Shift+Enter 换行 · ↑↓ 翻看已发送 · /clear 清空");
 
     // pathRef stays on the file this walk belongs to until the effect below
     // restores that file's draft. Updating it during render would point the
@@ -216,6 +217,7 @@ export function FileCompanionComposer({ path, value, draftVersion = 0, onChange,
 
     return (
         <form
+            className="file-companion-composer"
             onSubmit={(event) => {
                 event.preventDefault();
                 if (busy) {
@@ -224,7 +226,6 @@ export function FileCompanionComposer({ path, value, draftVersion = 0, onChange,
                 }
                 submitTyped();
             }}
-            style={{ position: "relative", flexShrink: 0, padding: 12, background: "var(--theme-surface, #ffffff)", borderTop: "1px solid var(--theme-border, #e2e8f0)" }}
         >
             <InputHistoryAutocomplete
                 open={autocomplete.open}
@@ -239,9 +240,10 @@ export function FileCompanionComposer({ path, value, draftVersion = 0, onChange,
                 testId="file-companion-input-history"
                 itemTestIdPrefix="file-companion-input-history-item"
             />
-            <div style={{ display: "flex", gap: 8, alignItems: "flex-end", border: "1px solid var(--theme-border, #e2e8f0)", borderRadius: 12, padding: 8, background: "var(--theme-surface, #ffffff)" }}>
+            <div className="file-companion-composer-box" data-busy={busy || undefined}>
                 <textarea
                     ref={inputRef}
+                    className="file-companion-composer-input"
                     data-testid="file-companion-input"
                     aria-autocomplete="list"
                     aria-expanded={autocomplete.open}
@@ -259,34 +261,39 @@ export function FileCompanionComposer({ path, value, draftVersion = 0, onChange,
                         textComposition.onCompositionEnd();
                     }}
                     onKeyDown={onKeyDown}
-                    style={{ flex: 1, minHeight: 44, maxHeight: 160, border: "none", outline: "none", resize: "none", padding: "6px 4px", font: "inherit", fontSize: 14, lineHeight: 1.5, background: "transparent", color: "var(--theme-text-primary, #1e293b)" }}
                 />
-                {busy ? (
-                    <button
-                        type="button"
-                        className="file-companion-queue-send"
-                        data-testid="file-companion-queue-send"
-                        disabled={!onQueue || !localValue.trim()}
-                        aria-label={cs("排队")}
-                        title={cs("排队")}
-                        onClick={() => queueTyped(localValue.trim())}
-                    >{cs("排队")}</button>
-                ) : null}
-                <button
-                    type={busy ? "button" : "submit"}
-                    className="file-companion-send"
-                    data-testid="file-companion-send"
-                    disabled={!busy && !localValue.trim()}
-                    aria-busy={busy}
-                    aria-label={busy ? cs("取消") : cs("发送")}
-                    title={busy ? cs("取消") : undefined}
-                    onClick={busy ? (event) => {
-                        event.preventDefault();
-                        cancelBusy();
-                    } : undefined}
-                >{busy ? cs("处理中") : cs("发送")}</button>
+                <div className="file-companion-composer-toolbar">
+                    <p className="file-companion-composer-hint" title={composerHint}>
+                        {composerHint}
+                    </p>
+                    <div className="file-companion-composer-actions">
+                        {busy ? (
+                            <button
+                                type="button"
+                                className="file-companion-queue-send"
+                                data-testid="file-companion-queue-send"
+                                disabled={!onQueue || !localValue.trim()}
+                                aria-label={cs("排队")}
+                                title={cs("排队")}
+                                onClick={() => queueTyped(localValue.trim())}
+                            >{cs("排队")}</button>
+                        ) : null}
+                        <button
+                            type={busy ? "button" : "submit"}
+                            className="file-companion-send"
+                            data-testid="file-companion-send"
+                            disabled={!busy && !localValue.trim()}
+                            aria-busy={busy}
+                            aria-label={busy ? cs("取消") : cs("发送")}
+                            title={busy ? cs("取消") : undefined}
+                            onClick={busy ? (event) => {
+                                event.preventDefault();
+                                cancelBusy();
+                            } : undefined}
+                        >{busy ? cs("处理中") : cs("发送")}</button>
+                    </div>
+                </div>
             </div>
-            <p style={{ margin: "6px 2px 0", fontSize: 12, color: "var(--theme-text-muted, #94a3b8)" }}>{cs("Enter 发送，Shift+Enter 换行，↑↓ 翻看已发送的内容，/clear 清空")}</p>
         </form>
     );
 }

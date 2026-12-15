@@ -1,6 +1,8 @@
 package plugincatalog
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,20 +16,38 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+// testPluginZip builds a minimal valid plugin source zip.
+func testPluginZip(t *testing.T, tag string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("name: " + tag + "\ntype: go_module\nmanifest_version: 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
 func TestListShowsEveryVisibleRowToASignedInBuyerAndOnlyFreeRowsAnonymously(t *testing.T) {
 	svc, _, _ := newCatalogTest(t)
 	ctx := context.Background()
 	for _, row := range []Package{
-		{Name: "free-one", Pricing: "free", Price: 0, Zip: []byte("free")},
-		{Name: "paid-one", Pricing: "paid", Price: 40, Zip: []byte("paid")},
-		{Name: "sub-one", Pricing: "subscription", Price: 15, Zip: []byte("sub")},
-		{Name: "free-mium", Pricing: "freemium", Price: 9, Zip: []byte("mium")},
+		{Name: "free-one", Pricing: "free", Price: 0, Zip: testPluginZip(t, "free")},
+		{Name: "paid-one", Pricing: "paid", Price: 40, Zip: testPluginZip(t, "paid")},
+		{Name: "sub-one", Pricing: "subscription", Price: 15, Zip: testPluginZip(t, "sub")},
+		{Name: "free-mium", Pricing: "freemium", Price: 9, Zip: testPluginZip(t, "mium")},
 	} {
 		if _, err := svc.SaveCatalog(ctx, row, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	pending, err := svc.Submit(ctx, Package{Name: "waiting", Zip: []byte("nope"), Permissions: []string{"tool.deny"}})
+	pending, err := svc.Submit(ctx, Package{Name: "waiting", Zip: testPluginZip(t, "waiting"), Permissions: []string{"tool.deny"}})
 	if err != nil || pending.Status != "pending" {
 		t.Fatalf("submission %+v %v", pending, err)
 	}
@@ -67,7 +87,7 @@ func TestListShowsEveryVisibleRowToASignedInBuyerAndOnlyFreeRowsAnonymously(t *t
 func TestPurchaseRefundsTheSameAmountWhenTheInsertFails(t *testing.T) {
 	svc, credits, user := newCatalogTest(t)
 	ctx := context.Background()
-	item, err := svc.SaveCatalog(ctx, Package{Name: "paid-one", Pricing: "paid", Price: 40, Zip: []byte("zip")}, []string{"tool.deny"})
+	item, err := svc.SaveCatalog(ctx, Package{Name: "paid-one", Pricing: "paid", Price: 40, Zip: testPluginZip(t, "paid-one")}, []string{"tool.deny"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,11 +140,14 @@ func TestPurchaseRefundsTheSameAmountWhenTheInsertFails(t *testing.T) {
 func TestSubsetReuploadReplacesTheZipAndANewAdvancedNameLeavesIt(t *testing.T) {
 	svc, _, _ := newCatalogTest(t)
 	ctx := context.Background()
-	item, err := svc.SaveCatalog(ctx, Package{Name: "hello", Version: "1", Pricing: "free", Zip: []byte("old-zip"), Signature: "sig-old"}, []string{"tool.deny", "prompt.append"})
+	oldZip := testPluginZip(t, "old")
+	newZip := testPluginZip(t, "new")
+	heldZip := testPluginZip(t, "held")
+	item, err := svc.SaveCatalog(ctx, Package{Name: "hello", Version: "1", Pricing: "free", Zip: oldZip, Signature: "sig-old"}, []string{"tool.deny", "prompt.append"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	replaced, err := svc.Submit(ctx, Package{Name: "hello", Version: "2", Zip: []byte("new-zip"), Signature: "sig-new", Permissions: []string{"tool.deny"}})
+	replaced, err := svc.Submit(ctx, Package{Name: "hello", Version: "2", Zip: newZip, Signature: "sig-new", Permissions: []string{"tool.deny"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +155,7 @@ func TestSubsetReuploadReplacesTheZipAndANewAdvancedNameLeavesIt(t *testing.T) {
 		t.Fatalf("status %s", replaced.Status)
 	}
 	zip, err := svc.CatalogZip(ctx, item.ID)
-	if err != nil || string(zip) != "new-zip" {
+	if err != nil || !bytes.Equal(zip, newZip) {
 		t.Fatalf("zip %q %v", zip, err)
 	}
 	got, err := svc.Get(ctx, item.ID, "")
@@ -142,7 +165,7 @@ func TestSubsetReuploadReplacesTheZipAndANewAdvancedNameLeavesIt(t *testing.T) {
 	if strings.Join(got.ApprovedPermissions, ",") != "tool.deny" || got.Version != "2" {
 		t.Fatalf("after subset %+v", got)
 	}
-	held, err := svc.Submit(ctx, Package{Name: "hello", Version: "3", Zip: []byte("held-zip"), Signature: "sig-held", Permissions: []string{"tool.deny", "coding.tools"}})
+	held, err := svc.Submit(ctx, Package{Name: "hello", Version: "3", Zip: heldZip, Signature: "sig-held", Permissions: []string{"tool.deny", "coding.tools"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +173,7 @@ func TestSubsetReuploadReplacesTheZipAndANewAdvancedNameLeavesIt(t *testing.T) {
 		t.Fatalf("new permission status %s", held.Status)
 	}
 	zip, err = svc.CatalogZip(ctx, item.ID)
-	if err != nil || string(zip) != "new-zip" {
+	if err != nil || !bytes.Equal(zip, newZip) {
 		t.Fatalf("zip changed to %q %v", zip, err)
 	}
 }
@@ -158,7 +181,8 @@ func TestSubsetReuploadReplacesTheZipAndANewAdvancedNameLeavesIt(t *testing.T) {
 func TestReviewListFreezesTheCheckedSetAndRejectKeepsTheCatalogRow(t *testing.T) {
 	svc, _, _ := newCatalogTest(t)
 	ctx := context.Background()
-	sub, err := svc.Submit(ctx, Package{Name: "hello", Version: "1", Zip: []byte("src"), Signature: "sig", Permissions: []string{"tool.deny", "prompt.append"}})
+	srcZip := testPluginZip(t, "src")
+	sub, err := svc.Submit(ctx, Package{Name: "hello", Version: "1", Zip: srcZip, Signature: "sig", Permissions: []string{"tool.deny", "prompt.append"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +200,7 @@ func TestReviewListFreezesTheCheckedSetAndRejectKeepsTheCatalogRow(t *testing.T)
 	if strings.Join(rows[0].ApprovedPermissions, ",") != "tool.deny" {
 		t.Fatalf("frozen %+v", rows[0].ApprovedPermissions)
 	}
-	again, err := svc.Submit(ctx, Package{Name: "hello", Version: "9", Zip: []byte("other"), Permissions: []string{"session.context"}})
+	again, err := svc.Submit(ctx, Package{Name: "hello", Version: "9", Zip: testPluginZip(t, "other"), Permissions: []string{"session.context"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +212,7 @@ func TestReviewListFreezesTheCheckedSetAndRejectKeepsTheCatalogRow(t *testing.T)
 		t.Fatalf("reject %s", rejected.Status)
 	}
 	zip, err := svc.CatalogZip(ctx, rows[0].ID)
-	if err != nil || string(zip) != "src" {
+	if err != nil || !bytes.Equal(zip, srcZip) {
 		t.Fatalf("catalog zip %q %v", zip, err)
 	}
 	visible, err := svc.List(ctx, "buyer")

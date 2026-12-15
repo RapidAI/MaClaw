@@ -1303,6 +1303,12 @@ func filterDesktopManageableMemories(entries []memory.Entry) []memory.Entry {
 	out := make([]memory.Entry, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsActive() && desktopMemoryOwnerVisible(entry) {
+			// Durable sidebar task-management rows live in the memory store
+			// but are not memories to edit/browse; they are managed by the
+			// task list and reported separately from category composition.
+			if memory.IsDurableTaskManagementEntry(&entry) {
+				continue
+			}
 			entry.Embedding = nil
 			entry.RelatedEdges = nil
 			out = append(out, entry)
@@ -1661,21 +1667,22 @@ func (a *App) GetMemoryHealth() *memory.HealthReport {
 
 // MemoryStatusData holds the structured memory status for the frontend pie chart.
 type MemoryStatusData struct {
-	TotalEntries      int                  `json:"total_entries"`
-	MaxCapacity       int                  `json:"max_capacity"`
-	CapacityPercent   float64              `json:"capacity_percent"`
-	RecallableEntries int                  `json:"recallable_entries"`
-	DormantEntries    int                  `json:"dormant_entries"`
-	SupersededEntries int                  `json:"superseded_entries"`
-	InvalidEntries    int                  `json:"invalid_entries"`
-	ArchivedEntries   int                  `json:"archived_entries"`
-	StaleEntries      int                  `json:"stale_entries"`
-	PinnedEntries     int                  `json:"pinned_entries"`
-	EmbedderActive    bool                 `json:"embedder_active"`
-	NoEmbedding       int                  `json:"no_embedding"`
-	OldestEntry       string               `json:"oldest_entry,omitempty"`
-	NewestEntry       string               `json:"newest_entry,omitempty"`
-	Categories        []MemoryStatusCatRow `json:"categories"`
+	TotalEntries          int                  `json:"total_entries"`
+	MaxCapacity           int                  `json:"max_capacity"`
+	CapacityPercent       float64              `json:"capacity_percent"`
+	RecallableEntries     int                  `json:"recallable_entries"`
+	TaskManagementEntries int                  `json:"task_management_entries,omitempty"`
+	DormantEntries        int                  `json:"dormant_entries"`
+	SupersededEntries     int                  `json:"superseded_entries"`
+	InvalidEntries        int                  `json:"invalid_entries"`
+	ArchivedEntries       int                  `json:"archived_entries"`
+	StaleEntries          int                  `json:"stale_entries"`
+	PinnedEntries         int                  `json:"pinned_entries"`
+	EmbedderActive        bool                 `json:"embedder_active"`
+	NoEmbedding           int                  `json:"no_embedding"`
+	OldestEntry           string               `json:"oldest_entry,omitempty"`
+	NewestEntry           string               `json:"newest_entry,omitempty"`
+	Categories            []MemoryStatusCatRow `json:"categories"`
 }
 
 // MemoryStatusCatRow is one row in the category breakdown.
@@ -1696,20 +1703,21 @@ func (a *App) GetMemoryStatus() *MemoryStatusData {
 	}
 	status := runtime.Store.StatusForHost()
 	data := &MemoryStatusData{
-		TotalEntries:      status.TotalEntries,
-		MaxCapacity:       status.MaxCapacity,
-		CapacityPercent:   status.CapacityPercent,
-		RecallableEntries: status.RecallableEntries,
-		DormantEntries:    status.DormantEntries,
-		SupersededEntries: status.SupersededEntries,
-		InvalidEntries:    status.InvalidEntries,
-		ArchivedEntries:   status.ArchivedEntries,
-		StaleEntries:      status.StaleEntries,
-		PinnedEntries:     status.PinnedEntries,
-		EmbedderActive:    status.EmbedderActive,
-		NoEmbedding:       status.NoEmbedding,
-		OldestEntry:       status.OldestEntry,
-		NewestEntry:       status.NewestEntry,
+		TotalEntries:          status.TotalEntries,
+		MaxCapacity:           status.MaxCapacity,
+		CapacityPercent:       status.CapacityPercent,
+		RecallableEntries:     status.RecallableEntries,
+		TaskManagementEntries: status.TaskManagementEntries,
+		DormantEntries:        status.DormantEntries,
+		SupersededEntries:     status.SupersededEntries,
+		InvalidEntries:        status.InvalidEntries,
+		ArchivedEntries:       status.ArchivedEntries,
+		StaleEntries:          status.StaleEntries,
+		PinnedEntries:         status.PinnedEntries,
+		EmbedderActive:        status.EmbedderActive,
+		NoEmbedding:           status.NoEmbedding,
+		OldestEntry:           status.OldestEntry,
+		NewestEntry:           status.NewestEntry,
 	}
 	for _, row := range status.Categories {
 		data.Categories = append(data.Categories, MemoryStatusCatRow{

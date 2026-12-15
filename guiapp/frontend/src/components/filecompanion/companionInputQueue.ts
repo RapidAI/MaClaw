@@ -71,6 +71,25 @@ export function removeCompanionQueuedInput(
 }
 
 /**
+ * Reword one waiting line in place. The line keeps its id, its place in the
+ * queue and the passage it was written about — only the words change. A blank
+ * rewording is not an edit: the caller sees `null` and the line stands.
+ */
+export function updateCompanionQueuedInputText(
+    queue: readonly CompanionQueuedInput[],
+    id: string,
+    text: string,
+): { queue: CompanionQueuedInput[]; updated: CompanionQueuedInput | null } {
+    const index = queue.findIndex((entry) => entry.id === id);
+    if (index < 0) return { queue: [...queue], updated: null };
+    const trimmed = (text ?? "").trim();
+    if (!trimmed || trimmed === queue[index].text) return { queue: [...queue], updated: null };
+    const next = [...queue];
+    next[index] = { ...next[index], text: trimmed };
+    return { queue: next, updated: next[index] };
+}
+
+/**
  * Take the oldest waiting line of one file. The line leaves the queue here:
  * a turn that is refused puts it back at the head.
  */
@@ -116,6 +135,7 @@ export interface CompanionInputQueue {
     forPath: (path: string) => CompanionQueuedInput[];
     enqueue: (path: string, text: string, options?: { selection?: string; selectionStart?: number }) => CompanionQueuedInput | null;
     remove: (id: string) => boolean;
+    updateText: (id: string, text: string) => boolean;
     takeHead: (path: string) => CompanionQueuedInput | null;
     restoreHead: (entry: CompanionQueuedInput) => void;
 }
@@ -148,6 +168,13 @@ export function useCompanionInputQueue(): CompanionInputQueue {
         return true;
     }, [commit]);
 
+    const updateText = useCallback((id: string, text: string) => {
+        const result = updateCompanionQueuedInputText(entriesRef.current, id, text);
+        if (!result.updated) return false;
+        commit(result.queue);
+        return true;
+    }, [commit]);
+
     const takeHead = useCallback((path: string) => {
         const result = takeCompanionQueuedInput(entriesRef.current, path);
         if (!result.entry) return null;
@@ -159,5 +186,5 @@ export function useCompanionInputQueue(): CompanionInputQueue {
         commit(restoreCompanionQueuedInput(entriesRef.current, entry));
     }, [commit]);
 
-    return { entries, forPath, enqueue, remove, takeHead, restoreHead };
+    return { entries, forPath, enqueue, remove, updateText, takeHead, restoreHead };
 }

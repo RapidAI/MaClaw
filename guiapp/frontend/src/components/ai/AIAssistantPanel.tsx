@@ -7440,6 +7440,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
                             live={goalStageProcessLive(messageOwnsLive, liveWorkStreaming, activeSessionHasWork, msg.goalStageSettled)}
                             goalText={roundGoalTexts.get(msg.id)}
                             thoughtGoalAllowed={!roundThoughtGoalBlocked.has(msg.id)}
+                            liveStatusPrefix={[shownLiveLabel, liveReasoningObject].filter(Boolean).join(" ") || undefined}
                         />
                         {reply}
                     </Fragment>

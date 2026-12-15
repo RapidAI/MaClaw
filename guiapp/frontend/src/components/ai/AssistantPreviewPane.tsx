@@ -861,6 +861,7 @@ function PluginPreviewBody({
                 data-testid="plugin-preview-frame"
                 src={pluginPreviewURL(page.port)}
                 sandbox="allow-scripts allow-forms"
+                referrerPolicy="no-referrer"
                 style={{ flex: 1, width: "100%", border: 0 }}
             />
         </div>

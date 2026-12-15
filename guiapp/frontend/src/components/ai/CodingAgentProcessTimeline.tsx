@@ -438,6 +438,7 @@ function CodingAgentProcessTimelineImpl({
     live = false,
     goalText,
     thoughtGoalAllowed = true,
+    liveStatusPrefix,
 }: {
     items: CodingAgentTimelineItem[];
     theme: Theme;
@@ -460,6 +461,13 @@ function CodingAgentProcessTimelineImpl({
      * one. Defaults to true.
      */
     thoughtGoalAllowed?: boolean;
+    /**
+     * The panel's own live status (label plus object, e.g. "正在调用工具
+     * unknown_mcp"). When present it becomes the in-flight round's summary
+     * prefix, carrying the specific tool name the round's own rows cannot
+     * spell (an unknown tool reads as the generic 正在调用工具 otherwise).
+     */
+    liveStatusPrefix?: string;
 }): React.ReactElement {
     const visibility = useCodingProcessTimelineVisibility(items);
     // The goal names the round and stays put while the rows fold: a folded
@@ -549,14 +557,21 @@ function CodingAgentProcessTimelineImpl({
     // trail.
     const summaryTexts = React.useMemo(() => {
         const texts = new Map<string, string>();
+        // The panel's live status is the more specific prefix: it carries the
+        // tool object ("正在调用工具 unknown_mcp"), which the round's own rows
+        // cannot spell for an unknown tool. It describes the in-flight round —
+        // the only one open while live.
+        const statusPrefix = (liveStatusPrefix || "").trim() || undefined;
         for (const round of rounds) {
             const isOpen = openByKey.get(round.key) === true;
-            const livePrefix = live && isOpen ? codingProcessRoundLivePrefix(round, lang, thoughtLive) : undefined;
+            const livePrefix = live && isOpen
+                ? (statusPrefix || codingProcessRoundLivePrefix(round, lang, thoughtLive))
+                : undefined;
             const blocks = thoughtBlocksByRound.get(round.key) || [];
             texts.set(round.key, codingAgentRoundSummaryText(codingAgentRoundCounts(round, blocks.length), lang, { livePrefix }));
         }
         return texts;
-    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive]);
+    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive, liveStatusPrefix]);
     const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
@@ -576,6 +591,74 @@ function CodingAgentProcessTimelineImpl({
                         row.index === runningToolIndex ? { ...row, running: true } : row
                     ))
                     : [];
+                // Chronological painting: a thought block and the tool rows
+                // around it paint in trail order, so the model's thinking
+                // interleaves with the calls it led to instead of collecting
+                // into two piles (thoughts first, tools after). A folded round
+                // paints its thinking without the call rows.
+                const blockByIndex = new Map<number, CodingProcessThoughtBlock>();
+                for (const block of thoughtBlocks) {
+                    for (let i = block.firstIndex; i <= block.lastIndex; i++) blockByIndex.set(i, block);
+                }
+                const paintedBlocks = new Set<string>();
+                const detailByIndex = new Map<number, CodingProcessDetailRow>();
+                for (const row of details) detailByIndex.set(row.index, row);
+                const mergedRows = [
+                    ...round.thinking.map((entry) => ({ index: entry.index, thinking: true, entry })),
+                    ...round.tools.map((entry) => ({ index: entry.index, thinking: false, entry })),
+                ].sort((a, b) => a.index - b.index);
+                const processNodes: React.ReactNode[] = [];
+                for (const merged of mergedRows) {
+                    if (merged.thinking) {
+                        const block = blockByIndex.get(merged.index);
+                        if (!block || paintedBlocks.has(block.id)) continue;
+                        paintedBlocks.add(block.id);
+                        processNodes.push(
+                            <CodingAgentThinkingTimelineItem
+                                key={block.id}
+                                item={block.item}
+                                theme={theme}
+                                lang={lang}
+                                // The live title rides the live block only while
+                                // the model is actually thinking. During a call
+                                // the block keeps the static 思考过程 title — a
+                                // tool label on a thinking body reads as the
+                                // thought calling a tool — and stays open
+                                // (stayOpen); the running status lives on the
+                                // round's aggregate line.
+                                liveLabel={block.live && thoughtLive ? liveLabel : undefined}
+                                liveObject={block.live && thoughtLive ? liveObject : undefined}
+                                stayOpen={block.live && live && !thoughtLive}
+                                durationMs={thoughtBlockDurationMs(promotedItems, block, visibility.hidden)}
+                            />,
+                        );
+                        continue;
+                    }
+                    const row = detailByIndex.get(merged.index);
+                    if (!row) continue;
+                    const progress = row.progress !== undefined ? row.progress : parseCodingAgentProgress(row.item.content || "");
+                    const changes = progress && (progress.event || "").trim().toLowerCase() === "diff_summary"
+                        ? codingAgentFileChangeRows(progress)
+                        : [];
+                    processNodes.push(
+                        <div className="caps-process-round-details" data-testid="coding-agent-round-details" key={row.item.id}>
+                            {progress && changes.length > 0 ? (
+                                <CodingAgentFileChangeTable
+                                    progress={progress}
+                                    rows={changes}
+                                    t={theme}
+                                    lang={lang}
+                                    flat
+                                />
+                            ) : (
+                                <CodingAgentProcessDetailRow
+                                    row={row}
+                                    lang={lang}
+                                />
+                            )}
+                        </div>,
+                    );
+                }
                 return (
                     <div
                         className="caps-process-round"
@@ -586,47 +669,7 @@ function CodingAgentProcessTimelineImpl({
                         {round.narration ? (
                             <CodingAgentProcessNarration narration={round.narration} theme={theme} />
                         ) : null}
-                        {/* Consecutive thinking rows are one thought: one block. */}
-                        {thoughtBlocks.map((block) => (
-                            <CodingAgentThinkingTimelineItem
-                                key={block.id}
-                                item={block.item}
-                                theme={theme}
-                                lang={lang}
-                                liveLabel={block.live ? liveLabel : undefined}
-                                liveObject={block.live ? liveObject : undefined}
-                                durationMs={thoughtBlockDurationMs(promotedItems, block, visibility.hidden)}
-                            />
-                        ))}
-                        {open && details.length > 0 ? (
-                            <div className="caps-process-round-details" data-testid="coding-agent-round-details">
-                                {details.map((row) => {
-                                    const progress = row.progress !== undefined ? row.progress : parseCodingAgentProgress(row.item.content || "");
-                                    const changes = progress && (progress.event || "").trim().toLowerCase() === "diff_summary"
-                                        ? codingAgentFileChangeRows(progress)
-                                        : [];
-                                    if (progress && changes.length > 0) {
-                                        return (
-                                            <CodingAgentFileChangeTable
-                                                key={row.item.id}
-                                                progress={progress}
-                                                rows={changes}
-                                                t={theme}
-                                                lang={lang}
-                                                flat
-                                            />
-                                        );
-                                    }
-                                    return (
-                                        <CodingAgentProcessDetailRow
-                                            key={row.item.id}
-                                            row={row}
-                                            lang={lang}
-                                        />
-                                    );
-                                })}
-                            </div>
-                        ) : null}
+                        {processNodes}
                         {round.advisor ? <CodingAgentProcessAdvisorMarker model={round.advisor} lang={lang} /> : null}
                         {round.notes.map((note) => (
                             <div

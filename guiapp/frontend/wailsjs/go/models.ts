@@ -2393,6 +2393,7 @@ export namespace corelib {
 	    show_app_entry?: boolean;
 	    show_workflow_entry?: boolean;
 	    show_utilities_entry?: boolean;
+	    plugins_enabled?: boolean;
 	    survey_enabled?: boolean;
 	    recent_task_count?: number;
 	    bubao_retry_limit?: number;
@@ -2727,6 +2728,7 @@ export namespace corelib {
 	        this.show_app_entry = source["show_app_entry"];
 	        this.show_workflow_entry = source["show_workflow_entry"];
 	        this.show_utilities_entry = source["show_utilities_entry"];
+	        this.plugins_enabled = source["plugins_enabled"];
 	        this.survey_enabled = source["survey_enabled"];
 	        this.recent_task_count = source["recent_task_count"];
 	        this.bubao_retry_limit = source["bubao_retry_limit"];
@@ -15140,6 +15142,7 @@ export namespace main {
 	    max_capacity: number;
 	    capacity_percent: number;
 	    recallable_entries: number;
+	    task_management_entries?: number;
 	    dormant_entries: number;
 	    superseded_entries: number;
 	    invalid_entries: number;
@@ -15162,6 +15165,7 @@ export namespace main {
 	        this.max_capacity = source["max_capacity"];
 	        this.capacity_percent = source["capacity_percent"];
 	        this.recallable_entries = source["recallable_entries"];
+	        this.task_management_entries = source["task_management_entries"];
 	        this.dormant_entries = source["dormant_entries"];
 	        this.superseded_entries = source["superseded_entries"];
 	        this.invalid_entries = source["invalid_entries"];

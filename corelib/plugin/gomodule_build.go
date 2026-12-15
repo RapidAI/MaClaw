@@ -313,8 +313,21 @@ func Compile(ctx context.Context, opt CompileOptions) (BuildRecord, error) {
 	if err := injectSDKReplace(filepath.Join(sandbox, "go.mod"), sdkDir); err != nil {
 		return fail(err)
 	}
-	sdkHashBefore, _ := dirFingerprint(sdkDir)
-	sandboxHashBefore, _ := SourceSHA256(sandbox)
+	expectedSDK, err := sdkEmbeddedFingerprint()
+	if err != nil {
+		return fail(fmt.Errorf("build_failed: embedded SDK unreadable: %w", err))
+	}
+	sdkHashBefore, err := dirFingerprint(sdkDir)
+	if err != nil {
+		return fail(fmt.Errorf("build_failed: SDK unreadable: %w", err))
+	}
+	if sdkHashBefore != expectedSDK {
+		return fail(fmt.Errorf("build_failed: embedded SDK changed"))
+	}
+	sandboxHashBefore, err := SourceSHA256(sandbox)
+	if err != nil {
+		return fail(err)
+	}
 	binDir := filepath.Join(opt.Root, "bin")
 	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		return fail(err)
@@ -354,9 +367,9 @@ func Compile(ctx context.Context, opt CompileOptions) (BuildRecord, error) {
 		restoreBinary(finalPath, prevPath, newPath)
 		return fail(fmt.Errorf("build_failed: %w", err))
 	}
-	sdkHashAfter, _ := dirFingerprint(sdkDir)
-	sandboxHashAfter, _ := SourceSHA256(sandbox)
-	if sdkHashBefore != sdkHashAfter || sandboxHashBefore != sandboxHashAfter {
+	sdkHashAfter, sdkErr := dirFingerprint(sdkDir)
+	sandboxHashAfter, sandboxErr := SourceSHA256(sandbox)
+	if sdkErr != nil || sandboxErr != nil || sdkHashBefore != sdkHashAfter || sandboxHashBefore != sandboxHashAfter {
 		restoreBinary(finalPath, prevPath, newPath)
 		return fail(fmt.Errorf("build_failed: sandbox changed during go build"))
 	}
@@ -442,7 +455,7 @@ func writeBuildRecord(root string, rec BuildRecord) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root, "build-record.json"), blob, 0o644)
+	return writeFileAtomic(filepath.Join(root, "build-record.json"), blob, 0o644)
 }
 
 // ReadBuildRecord loads build-record.json. A missing file is a zero record.
@@ -480,6 +493,9 @@ func copyHashedTree(src, dst string) error {
 		if slash == "." {
 			return os.MkdirAll(dst, 0o755)
 		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source contains a symlink: %s", slash)
+		}
 		top := slash
 		if i := strings.IndexByte(slash, '/'); i >= 0 {
 			top = slash[:i]
@@ -504,15 +520,19 @@ func copyHashedTree(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		defer in.Close()
 		out, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 		if err != nil {
+			in.Close()
 			return err
 		}
 		_, copyErr := io.Copy(out, in)
+		inCloseErr := in.Close()
 		closeErr := out.Close()
 		if copyErr != nil {
 			return copyErr
+		}
+		if inCloseErr != nil {
+			return inCloseErr
 		}
 		return closeErr
 	})
@@ -525,6 +545,10 @@ func ScanImports(root, goroot string) error {
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			rel, _ := filepath.Rel(root, path)
+			return fmt.Errorf("plugin source contains a symlink: %s", filepath.ToSlash(rel))
 		}
 		if d.IsDir() {
 			rel, _ := filepath.Rel(root, path)
@@ -747,11 +771,47 @@ func ReadModuleState(root string) (ModuleState, error) {
 	return st, nil
 }
 
-// WriteModuleState stores state.json.
+// WriteModuleState stores state.json atomically.
 func WriteModuleState(root string, st ModuleState) error {
 	blob, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(root, "state.json"), blob, 0o644)
+	return writeFileAtomic(filepath.Join(root, "state.json"), blob, 0o644)
+}
+
+// writeFileAtomic writes a temporary sibling and renames it over path.
+// A concurrent reader never observes a truncated state/record file.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
 }

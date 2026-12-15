@@ -431,7 +431,10 @@ func bubaoProfileProfileCandidate(profile BubaoUserProfile, project BubaoProfile
 // 顺序照五类本来的意思：反复做的那一类优先，其次是开了没收尾的、
 // 冷掉的、剩下就一个的、还有项目的。
 func bubaoProfileClassForProject(project BubaoProfileProject, profile BubaoUserProfile) string {
-	if len(profile.Threads) > 0 && bubaoProfileProjectIsType(project, profile, profile.Threads[0]) {
+	// 排期类只认真在重复、且还没被本机定时任务覆盖的活 —— 与赢家判定
+	// （bubaoProfileClassOf）是同一把尺子。旧写法「Threads 非空就算」会把
+	// 簿记标签（自己手动发起的小活儿）当成重复，整池候选只剩排期。
+	if repeat, ok := bubaoProfileScheduleRepeat(profile); ok && bubaoProfileProjectInRepeat(project, repeat) {
 		return bubaoProfileClassSchedule
 	}
 	if !(project.HasOutput || len(project.Artifacts) > 0) {

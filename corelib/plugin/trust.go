@@ -241,7 +241,7 @@ func (ts *TrustStore) save() {
 		log.Printf("WARN: trust store: create dir failed: %v", err)
 		return
 	}
-	if err := os.WriteFile(ts.filePath, data, 0o644); err != nil {
+	if err := writeFileAtomic(ts.filePath, data, 0o644); err != nil {
 		log.Printf("WARN: trust store: write failed: %v", err)
 	}
 }

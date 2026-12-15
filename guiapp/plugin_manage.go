@@ -222,6 +222,11 @@ func (a *App) InstallGoPlugin(req GoPluginInstallRequest) (GoPluginInstallResult
 		ProjectDir:  req.ProjectDir,
 		UserRoot:    userRoot,
 		ProjectRoot: projectRoot,
+		StopExisting: func(name, scope string) {
+			if sup := a.pluginSupervisor(); sup != nil {
+				sup.StopScoped(name, scope)
+			}
+		},
 	}, a.pluginTrust())
 	if err != nil {
 		return GoPluginInstallResult{Error: err.Error()}, nil
@@ -278,7 +283,7 @@ func (a *App) changeGoPluginEnabled(name, scope, projectDir string, enabled bool
 	}
 	if !enabled {
 		if sup := a.pluginSupervisor(); sup != nil {
-			sup.Stop(name)
+			sup.StopScoped(name, scope)
 		}
 		a.emitGoPluginState(got, scope, plugin.StatusDisabled)
 		return GoPluginInstallResult{Name: got, Scope: scope, Root: root, Status: plugin.StatusDisabled}, nil
@@ -315,7 +320,7 @@ func (a *App) RemoveGoPlugin(name, scope, projectDir string) error {
 		return err
 	}
 	if sup := a.pluginSupervisor(); sup != nil {
-		sup.Stop(name)
+		sup.StopScoped(name, scope)
 	}
 	if err := plugin.RemoveInstall(root, scope, name, a.pluginTrust()); err != nil {
 		return err
@@ -360,6 +365,9 @@ func (a *App) goPluginRoot(name, scope, projectDir string) (string, error) {
 		base = projectRoot
 	}
 	if strings.TrimSpace(base) == "" || strings.TrimSpace(name) == "" {
+		return "", errPlugin("plugin not found")
+	}
+	if err := plugin.ValidPluginDirName(name); err != nil {
 		return "", errPlugin("plugin not found")
 	}
 	return filepath.Join(base, name), nil
