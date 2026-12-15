@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { CodingAgentProcessTimeline } from "../CodingAgentProcessTimeline";
@@ -131,6 +133,18 @@ describe("coding round order", () => {
         const summary = screen.getByTestId("coding-agent-round-summary");
         expect(summary.textContent || "").toContain("思考 2 次");
         expect(summary.textContent || "").toContain("执行 2 条命令");
+    });
+
+    it("gives the static status line the same box width as the switch", () => {
+        // The status line is a div, and a div is content-box without a reset:
+        // width: 100% plus the side padding would stick out past the block.
+        // The button it replaces is border-box by default.
+        const css = readFileSync(
+            join(process.cwd(), "src/styles/partials/90-im-channels-markdown.css"),
+            "utf8",
+        );
+        const rule = css.split("\n").find((line) => line.startsWith(".caps-process-round-summary {")) || "";
+        expect(rule).toContain("box-sizing: border-box");
     });
 
     it("leaves a round with no rows to fold as a plain status line", () => {
