@@ -29,6 +29,20 @@ type ProtectedDisplayMathSegment = { text: string; math: boolean };
 
 type MarkdownFenceSegment = { text: string; fenced: boolean };
 
+const DEFAULT_PROTECTED_TOKEN_PREFIX = "__MACLAW_MD_PROTECTED__";
+const DEFAULT_PROTECTED_TOKEN_RE = /__MACLAW_MD_PROTECTED__(\d+)__/g;
+const UNICODE_WHITESPACE_CHAR_RE = /\s/u;
+
+function nextLineEndWithCR(content: string, pos: number): number {
+    const len = content.length;
+    for (let i = pos; i < len; i++) {
+        const c = content.charCodeAt(i);
+        if (c === 0x0a) return i + 1;
+        if (c === 0x0d) return i + 1 < len && content.charCodeAt(i + 1) === 0x0a ? i + 2 : i + 1;
+    }
+    return len;
+}
+
 /**
  * Split Markdown into source and fenced-code segments without mistaking a
  * shorter run of backticks (or tildes) for the closer of a longer fence.
@@ -43,64 +57,65 @@ function splitMarkdownFenceSegments(content: string): MarkdownFenceSegment[] {
     }
 
     const segments: MarkdownFenceSegment[] = [];
-    let source = "";
+    const len = content.length;
+    const hasCR = content.includes("\r");
+    let segStart = 0;
     let fence = "";
-    let fenced = "";
     let math: DisplayMathDelimiter | "" = "";
 
-    const pushSource = () => {
-        if (source) segments.push({ text: source, fenced: false });
-        source = "";
-    };
-    const pushFence = () => {
-        if (fenced) segments.push({ text: fenced, fenced: true });
-        fenced = "";
-    };
-
-    for (const line of content.match(/.*(?:\r\n|\n|\r|$)/g) || []) {
-        if (!line) continue;
+    let pos = 0;
+    while (pos < len) {
+        let end: number;
+        if (hasCR) {
+            end = nextLineEndWithCR(content, pos);
+        } else {
+            const nl = content.indexOf("\n", pos);
+            end = nl === -1 ? len : nl + 1;
+        }
+        const line = content.slice(pos, end);
         if (math) {
-            source += line;
             math = displayMathAfterLine(line, math);
+            pos = end;
             continue;
         }
         // Openers and closers both contain a fence run. Other lines skip the match.
         if (!lineHasFenceRun(line)) {
-            if (fence) fenced += line;
-            else {
-                source += line;
+            if (!fence) {
                 math = displayMathAfterLine(line, "");
             }
+            pos = end;
             continue;
         }
         const marker = line.trimStart().match(/^(`{3,}|~{3,})([^\r\n]*)/);
         if (!fence) {
             if (marker) {
-                pushSource();
+                if (pos > segStart) segments.push({ text: content.slice(segStart, pos), fenced: false });
+                segStart = pos;
                 fence = marker[1];
-                fenced = line;
             } else {
-                source += line;
                 math = displayMathAfterLine(line, "");
             }
+            pos = end;
             continue;
         }
 
-        fenced += line;
         if (
             marker
             && marker[1][0] === fence[0]
             && marker[1].length >= fence.length
             && !marker[2].trim()
         ) {
-            pushFence();
+            segments.push({ text: content.slice(segStart, end), fenced: true });
+            segStart = end;
             fence = "";
         }
+        pos = end;
     }
 
     // An unfinished streaming fence remains opaque until its closer arrives.
-    if (fence) pushFence();
-    else pushSource();
+    if (segStart < len) {
+        segments.push({ text: content.slice(segStart, len), fenced: Boolean(fence) });
+    }
     return segments;
 }
 
@@ -281,49 +296,58 @@ function splitDisplayMathSegments(content: string): ProtectedDisplayMathSegment[
         return content ? [{ text: content, math: false }] : [];
     }
     const segments: ProtectedDisplayMathSegment[] = [];
-    let source = "";
+    const len = content.length;
+    const hasCR = content.includes("\r");
+    let segStart = 0;
     let delimiter: "$$" | "\\[" | "" = "";
-    let math = "";
 
-    const pushSource = () => {
-        if (source) segments.push({ text: source, math: false });
-        source = "";
-    };
-    const pushMath = () => {
-        if (math) segments.push({ text: math, math: true });
-        math = "";
-    };
-
-    for (const line of content.match(/.*(?:\r\n|\n|\r|$)/g) || []) {
-        if (!line) continue;
+    let pos = 0;
+    while (pos < len) {
+        let end: number;
+        if (hasCR) {
+            end = nextLineEndWithCR(content, pos);
+        } else {
+            const nl = content.indexOf("\n", pos);
+            end = nl === -1 ? len : nl + 1;
+        }
+        const line = content.slice(pos, end);
         const trimmed = line.trim();
         if (!delimiter) {
             if (trimmed.startsWith("$$")) {
-                pushSource();
-                if (!(trimmed.endsWith("$$") && trimmed.length > 4)) delimiter = "$$";
-                math = line;
-                if (!delimiter) pushMath();
+                if (pos > segStart) segments.push({ text: content.slice(segStart, pos), math: false });
+                if (trimmed.endsWith("$$") && trimmed.length > 4) {
+                    segments.push({ text: line, math: true });
+                    segStart = end;
+                } else {
+                    delimiter = "$$";
+                    segStart = pos;
+                }
             } else if (trimmed.startsWith("\\[")) {
-                pushSource();
-                if (!(trimmed.endsWith("\\]") && trimmed.length > 4)) delimiter = "\\[";
-                math = line;
-                if (!delimiter) pushMath();
-            } else {
-                source += line;
+                if (pos > segStart) segments.push({ text: content.slice(segStart, pos), math: false });
+                if (trimmed.endsWith("\\]") && trimmed.length > 4) {
+                    segments.push({ text: line, math: true });
+                    segStart = end;
+                } else {
+                    delimiter = "\\[";
+                    segStart = pos;
+                }
             }
+            pos = end;
             continue;
         }
 
-        math += line;
         const closeDelimiter = delimiter === "$$" ? "$$" : "\\]";
         if (trimmed.endsWith(closeDelimiter)) {
-            pushMath();
+            segments.push({ text: content.slice(segStart, end), math: true });
+            segStart = end;
             delimiter = "";
         }
+        pos = end;
     }
 
-    if (delimiter) pushMath();
-    else pushSource();
+    if (segStart < len) {
+        segments.push({ text: content.slice(segStart, len), math: Boolean(delimiter) });
+    }
     return segments;
 }
 
@@ -397,32 +421,44 @@ function readProtectedLinkEnd(text: string, index: number): number {
     return -1;
 }
 
+function httpSchemeLengthAt(text: string, index: number): number {
+    if (index + 7 > text.length) return 0;
+    const c0 = text.charCodeAt(index) | 0x20;
+    const c1 = text.charCodeAt(index + 1) | 0x20;
+    const c2 = text.charCodeAt(index + 2) | 0x20;
+    const c3 = text.charCodeAt(index + 3) | 0x20;
+    if (c0 !== 0x68 || c1 !== 0x74 || c2 !== 0x74 || c3 !== 0x70) return 0; // "http"
+    const c4 = text.charCodeAt(index + 4);
+    if (c4 === 0x3a && text.charCodeAt(index + 5) === 0x2f && text.charCodeAt(index + 6) === 0x2f) return 7; // "http://"
+    if ((c4 | 0x20) === 0x73 && index + 8 <= text.length && text.charCodeAt(index + 5) === 0x3a && text.charCodeAt(index + 6) === 0x2f && text.charCodeAt(index + 7) === 0x2f) return 8; // "https://"
+    return 0;
+}
+
 function readProtectedUrlEnd(text: string, index: number): number {
-    if (text[index] !== "h" && text[index] !== "H") return -1;
-    const scheme = /^https?:\/\//i.exec(text.slice(index, index + 8));
-    if (!scheme) return -1;
-    let i = index + scheme[0].length;
+    const schemeLen = httpSchemeLengthAt(text, index);
+    if (schemeLen === 0) return -1;
+    let i = index + schemeLen;
     let depth = 0;
     const limit = Math.min(text.length, index + 2000);
     while (i < limit) {
-        const c = text[i];
-        if (c === "(") {
+        const code = text.charCodeAt(i);
+        if (code === 0x28) { // '('
             depth++;
             i++;
             continue;
         }
-        if (c === ")") {
+        if (code === 0x29) { // ')'
             if (depth === 0) break;
             depth--;
             i++;
             continue;
         }
-        // Same whitespace set as `\s`, including the ideographic space.
-        // A following `1)` must stay outside the URL so the list splitter can see it.
-        if (c === "<" || c === ">" || /\s/u.test(c)) break;
+        // Fast ASCII check for whitespace (\t\n\v\f\r and space) and angle brackets; fall back to \s/u for non-ASCII whitespace.
+        if (code === 0x20 || (code >= 0x09 && code <= 0x0d) || code === 0x3c || code === 0x3e) break;
+        if (code >= 0x80 && UNICODE_WHITESPACE_CHAR_RE.test(text[i])) break;
         i++;
     }
-    return i > index + scheme[0].length ? i : -1;
+    return i > index + schemeLen ? i : -1;
 }
 
 function isSensitiveSpanTrigger(text: string, index: number): boolean {
@@ -488,11 +524,14 @@ function maskSensitiveSpans(text: string, spans: string[], tokenPrefix: string):
 
 function withMarkdownSensitiveSpansProtected(text: string, transform: (value: string) => string): string {
     const spans: string[] = [];
-    let tokenPrefix = "__MACLAW_MD_PROTECTED__";
+    let tokenPrefix = DEFAULT_PROTECTED_TOKEN_PREFIX;
     while (text.includes(tokenPrefix)) tokenPrefix = `${tokenPrefix}_`;
     const protectedText = maskSensitiveSpans(text, spans, tokenPrefix);
     const transformed = transform(protectedText);
-    const tokenPattern = new RegExp(`${escapeRegExp(tokenPrefix)}(\\d+)__`, "g");
+    if (spans.length === 0) return transformed;
+    const tokenPattern = tokenPrefix === DEFAULT_PROTECTED_TOKEN_PREFIX
+        ? DEFAULT_PROTECTED_TOKEN_RE
+        : new RegExp(`${escapeRegExp(tokenPrefix)}(\\d+)__`, "g");
     return transformed.replace(tokenPattern, (_token, indexText) => {
         const index = Number(indexText);
         return spans[index] ?? _token;

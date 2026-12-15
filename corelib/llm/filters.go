@@ -38,17 +38,29 @@ var (
 )
 
 func StripThinkTags(s string) string {
-	return strings.TrimSpace(reThinkBlock.ReplaceAllString(s, ""))
+	if strings.Contains(s, "<think>") {
+		s = reThinkBlock.ReplaceAllString(s, "")
+	}
+	return strings.TrimSpace(s)
 }
 
 func StripDetailsBlocks(s string) string {
-	s = reDetailsBlock.ReplaceAllString(s, "")
-	s = reSummaryBlock.ReplaceAllString(s, "")
+	if strings.IndexByte(s, '<') >= 0 {
+		if indexASCIIFold(s, "<details") >= 0 {
+			s = reDetailsBlock.ReplaceAllString(s, "")
+		}
+		if indexASCIIFold(s, "<summary") >= 0 {
+			s = reSummaryBlock.ReplaceAllString(s, "")
+		}
+	}
 	return strings.TrimSpace(s)
 }
 
 func StripFunctionCalls(s string) string {
-	return strings.TrimSpace(reFuncCallBlock.ReplaceAllString(s, ""))
+	if strings.IndexByte(s, '<') >= 0 {
+		s = reFuncCallBlock.ReplaceAllString(s, "")
+	}
+	return strings.TrimSpace(s)
 }
 
 func StripXMLToolCalls(s string) string {
@@ -56,17 +68,31 @@ func StripXMLToolCalls(s string) string {
 	// Hy3's </tool_call:SUFFIX> is not </tool_call>. The open-to-end pattern
 	// below would otherwise delete every character after <tool_call:SUFFIX>.
 	s = stripHy3ToolMarkup(s)
-	s = reLongcatToolCallBlock.ReplaceAllString(s, "")
-	s = reLongcatToolCallOpenEnd.ReplaceAllString(s, "")
-	s = reToolCallBlock.ReplaceAllString(s, "")
-	s = reToolCallOpenToEnd.ReplaceAllString(s, "")
-	s = reFunctionEqBlock.ReplaceAllString(s, "")
-	s = reFunctionEqOpenToEnd.ReplaceAllString(s, "")
-	s = reCodexToolCallBlock.ReplaceAllString(s, "")
-	s = rePlainToolCallTail.ReplaceAllString(s, "")
-	s = reDSMLToolCallBlock.ReplaceAllString(s, "")
-	s = reDSMLInvokeBlock.ReplaceAllString(s, "")
-	s = reDSMLToolCallOpen.ReplaceAllString(s, "")
+	if strings.IndexByte(s, '<') >= 0 {
+		if indexASCIIFold(s, "<longcat_tool_call>") >= 0 {
+			s = reLongcatToolCallBlock.ReplaceAllString(s, "")
+			s = reLongcatToolCallOpenEnd.ReplaceAllString(s, "")
+		}
+		if indexASCIIFold(s, "<tool_call") >= 0 {
+			s = reToolCallBlock.ReplaceAllString(s, "")
+			s = reToolCallOpenToEnd.ReplaceAllString(s, "")
+		}
+		if indexASCIIFold(s, "<function=") >= 0 {
+			s = reFunctionEqBlock.ReplaceAllString(s, "")
+			s = reFunctionEqOpenToEnd.ReplaceAllString(s, "")
+		}
+		if strings.Contains(s, "<turn:") {
+			s = reCodexToolCallBlock.ReplaceAllString(s, "")
+		}
+		if indexASCIIFold(s, "<|dsml|") >= 0 {
+			s = reDSMLToolCallBlock.ReplaceAllString(s, "")
+			s = reDSMLInvokeBlock.ReplaceAllString(s, "")
+			s = reDSMLToolCallOpen.ReplaceAllString(s, "")
+		}
+	}
+	if indexASCIIFold(s, "tool_call") >= 0 {
+		s = rePlainToolCallTail.ReplaceAllString(s, "")
+	}
 	// The stream drops a trailing fence that never became a tag. The stored
 	// message uses this strip, so the same tail must not reappear there.
 	if n := dsmlOpenSuffixLen(s); n > 0 && strings.HasPrefix(collapseDSMLFence(s[len(s)-n:]), "<|") {
@@ -128,6 +154,8 @@ func leakedReasoningProtocolPresent(s string) bool {
 	return false
 }
 
+var reasoningProtocolTagNames = [...]string{"thinking", "tool_value", "tool_name"}
+
 // reasoningProtocolTagAt reports whether s begins with a thinking/tool_value/
 // tool_name tag, or an unfinished prefix of one. <thinkingish> is not a tag.
 // Comparison is ASCII-only so a character whose lowercase form changes length
@@ -144,7 +172,7 @@ func reasoningProtocolTagAt(s string) bool {
 	if rest == "" {
 		return false
 	}
-	for _, name := range []string{"thinking", "tool_value", "tool_name"} {
+	for _, name := range reasoningProtocolTagNames {
 		if hasASCIIPrefixFold(rest, name) {
 			if len(rest) == len(name) {
 				return true

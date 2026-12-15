@@ -104,8 +104,7 @@ function trimAnswerEdgeLeft(value: string): string {
 // The walk stays inside tail, so a NUL in the text cannot form a false edge.
 function sharedAnswerEdge(prefix: string, tail: string): number {
     if (!prefix || !tail) return 0;
-    const pi = new Array<number>(tail.length);
-    pi[0] = 0;
+    const pi = new Int32Array(tail.length);
     let k = 0;
     for (let i = 1; i < tail.length; i++) {
         while (k > 0 && tail.charCodeAt(i) !== tail.charCodeAt(k)) k = pi[k - 1];

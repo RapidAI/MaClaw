@@ -131,9 +131,31 @@ const ORDERED_MARKER_THEN_SPACE = /\d[.)]\s/;
 
 const LATIN_LETTER = /[A-Za-z]/;
 
+const UNICODE_WS_CHAR_RE = /\s/u;
+
+function leadingDigitCount(s: string): number {
+    let n = 0;
+    while (n < s.length) {
+        const c = s.charCodeAt(n);
+        if (c < 0x30 || c > 0x39) break;
+        n++;
+    }
+    return n;
+}
+
+function prevNonSpaceCharBefore(line: string, pos: number): string {
+    for (let i = pos - 1; i >= 0; i--) {
+        const c = line.charCodeAt(i);
+        if (c === 0x20 || (c >= 0x09 && c <= 0x0d)) continue;
+        if (c >= 0x80 && UNICODE_WS_CHAR_RE.test(line[i])) continue;
+        return line[i];
+    }
+    return "";
+}
+
 function splitGluedMidLineOrderedMarkers(text: string): string {
     return text.replace(MID_LINE_ORDERED_GLUED, (full, prev: string, marker: string) => {
-        const digitLen = marker.match(/^\d+/)?.[0].length ?? 0;
+        const digitLen = leadingDigitCount(marker);
         // Latin letter + multi-digit is usually amount/id (USD10. 00), not list glue.
         if (digitLen >= 2 && LATIN_LETTER.test(prev)) return full;
         return `${prev}\n${marker}`;
@@ -168,7 +190,7 @@ function expandOrderedItemsOnLines(text: string): string {
     for (const line of lines) {
         // Table rows keep their cells — "1." inside "| a | 1. b |" is column
         // text, not a packed list marker.
-        if (line.includes("|")) {
+        if (line.includes("|") || (!line.includes(".") && !line.includes(")")) || !ORDERED_MARKER_THEN_SPACE.test(line)) {
             out.push(line);
             continue;
         }
@@ -201,7 +223,7 @@ function expandOrderedItemsOnLines(text: string): string {
         // operator ("结果 1. a + 2. b") is arithmetic, not the next item.
         const matches = [...line.matchAll(ORDERED_MARKER_WITH_NON_DIGIT_BODY)]
             .filter((m) => {
-                const prev = line.slice(0, m.index ?? 0).trimEnd().slice(-1);
+                const prev = prevNonSpaceCharBefore(line, m.index ?? 0);
                 return prev === "" || !ORDERED_MARKER_GLUED_PREV.test(prev);
             });
         if (matches.length < 2) {

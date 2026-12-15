@@ -14,31 +14,28 @@ export function findRolePrefixForDisplay(text: string): RolePrefixDisplayMatch |
     if (!text.includes("Browser") && !text.includes("Tool")) return null;
     if (!text.includes(":") && !text.includes("：")) return null;
 
-    const parts: Array<{ text: string; isCode: boolean }> = [];
-    let rest = text;
-    while (rest.length > 0) {
-        const open = rest.indexOf("```");
-        if (open < 0) {
-            parts.push({ text: rest, isCode: false });
-            break;
-        }
-        if (open > 0) parts.push({ text: rest.slice(0, open), isCode: false });
-        const close = rest.indexOf("```", open + 3);
-        if (close < 0) {
-            parts.push({ text: rest.slice(open), isCode: true });
-            break;
-        }
-        const end = close + 3;
-        parts.push({ text: rest.slice(open, end), isCode: true });
-        rest = rest.slice(end);
+    if (!text.includes("```")) {
+        const match = displayRolePrefixPattern.exec(text);
+        if (!match || match.index === undefined) return null;
+        const start = match.index;
+        return {
+            kind: match[1] as "Browser" | "Tool",
+            index: start,
+            prefixEnd: start + match[0].length,
+            atStart: text.slice(0, start).trim().length === 0,
+        };
     }
 
-    let offset = 0;
-    for (const part of parts) {
-        if (!part.isCode) {
-            const match = displayRolePrefixPattern.exec(part.text);
+    let pos = 0;
+    const len = text.length;
+    while (pos < len) {
+        const open = text.indexOf("```", pos);
+        const segEnd = open < 0 ? len : open;
+        if (segEnd > pos) {
+            const segment = pos === 0 && segEnd === len ? text : text.slice(pos, segEnd);
+            const match = displayRolePrefixPattern.exec(segment);
             if (match && match.index !== undefined) {
-                const start = offset + match.index;
+                const start = pos + match.index;
                 const prefixEnd = start + match[0].length;
                 return {
                     kind: match[1] as "Browser" | "Tool",
@@ -48,7 +45,10 @@ export function findRolePrefixForDisplay(text: string): RolePrefixDisplayMatch |
                 };
             }
         }
-        offset += part.text.length;
+        if (open < 0) break;
+        const close = text.indexOf("```", open + 3);
+        if (close < 0) break;
+        pos = close + 3;
     }
     return null;
 }
@@ -107,21 +107,28 @@ export function createRolePrefixStreamCursor(mode: "keep-body" | "truncate"): Ro
 export function appendRolePrefixStrip(cursor: RolePrefixStreamCursor, text: string): string {
     const input = text || "";
     if (input === cursor.input) return cursor.output;
-    if (cursor.input && !input.startsWith(cursor.input)) {
-        const mode = cursor.mode;
-        const fresh = createRolePrefixStreamCursor(mode);
-        cursor.mode = fresh.mode;
-        cursor.input = fresh.input;
-        cursor.output = fresh.output;
-        cursor.frozen = fresh.frozen;
-        cursor.keepBody = fresh.keepBody;
-        cursor.fenceOpen = fresh.fenceOpen;
-        cursor.trailingTicks = fresh.trailingTicks;
-        cursor.lineStart = fresh.lineStart;
-        cursor.tailStart = fresh.tailStart;
-        cursor.tailInCode = fresh.tailInCode;
-        cursor.lineOpen = fresh.lineOpen;
-        return appendRolePrefixStrip(cursor, input);
+    if (cursor.input) {
+        const prevLen = cursor.input.length;
+        const mismatch = input.length < prevLen
+            || input.charCodeAt(0) !== cursor.input.charCodeAt(0)
+            || input.charCodeAt(prevLen - 1) !== cursor.input.charCodeAt(prevLen - 1)
+            || !input.startsWith(cursor.input);
+        if (mismatch) {
+            const mode = cursor.mode;
+            const fresh = createRolePrefixStreamCursor(mode);
+            cursor.mode = fresh.mode;
+            cursor.input = fresh.input;
+            cursor.output = fresh.output;
+            cursor.frozen = fresh.frozen;
+            cursor.keepBody = fresh.keepBody;
+            cursor.fenceOpen = fresh.fenceOpen;
+            cursor.trailingTicks = fresh.trailingTicks;
+            cursor.lineStart = fresh.lineStart;
+            cursor.tailStart = fresh.tailStart;
+            cursor.tailInCode = fresh.tailInCode;
+            cursor.lineOpen = fresh.lineOpen;
+            return appendRolePrefixStrip(cursor, input);
+        }
     }
     if (cursor.frozen) {
         const delta = input.slice(cursor.input.length);
@@ -176,37 +183,37 @@ function applyRolePrefixMode(mode: "keep-body" | "truncate", input: string): { o
 }
 
 function advanceRoleFence(cursor: RolePrefixStreamCursor, previousLength: number, input: string): void {
-    const delta = input.slice(previousLength);
     let open = cursor.fenceOpen;
     let ticks = cursor.trailingTicks;
     let lineStart = cursor.lineStart;
     let tailStart = cursor.tailStart;
     let tailInCode = cursor.tailInCode;
-    let index = 0;
-    while (index < delta.length) {
-        const ch = delta[index];
-        if (ch === "\n" || ch === "\r") {
-            lineStart = previousLength + index + 1;
+    let pos = previousLength;
+    const len = input.length;
+    while (pos < len) {
+        const ch = input.charCodeAt(pos);
+        if (ch === 0x0a || ch === 0x0d) {
+            lineStart = pos + 1;
             tailStart = lineStart;
             tailInCode = open;
             ticks = 0;
-            index += 1;
+            pos += 1;
             continue;
         }
-        if (ch !== "`") {
+        if (ch !== 0x60) {
             ticks = 0;
-            index += 1;
+            pos += 1;
             continue;
         }
         let run = ticks;
-        while (index < delta.length && delta[index] === "`") {
+        while (pos < len && input.charCodeAt(pos) === 0x60) {
             run += 1;
-            index += 1;
+            pos += 1;
         }
         if (Math.floor(run / 3) % 2 === 1) open = !open;
         ticks = run % 3;
         tailInCode = open;
-        if (!open) tailStart = previousLength + index;
+        if (!open) tailStart = pos;
     }
     cursor.fenceOpen = open;
     cursor.trailingTicks = ticks;

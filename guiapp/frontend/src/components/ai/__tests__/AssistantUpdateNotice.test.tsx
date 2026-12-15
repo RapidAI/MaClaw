@@ -177,6 +177,14 @@ describe("AssistantUpdateNotice", () => {
         expect(card.querySelector(".app-update-float__button--cta")).toBeTruthy();
         expect(card.querySelector(".app-update-float__button--ghost")).toBeTruthy();
         expect(card.querySelectorAll(".app-update-float__button--cta")).toHaveLength(1);
+        // The card is portalled outside every themed subtree, so it carries
+        // the ACTIVE scheme's own filled-button pair (sendBtnBg/sendBtnColor,
+        // the same brand blue the main UI's buttons use) — never the retired
+        // success green (2026-12-15: 配色与主界面协调).
+        expect(card.style.getPropertyValue("--app-update-accent")).toBe(lightTheme.btnColor);
+        expect(card.style.getPropertyValue("--app-update-cta-bg")).toBe(lightTheme.sendBtnBg);
+        expect(card.style.getPropertyValue("--app-update-cta-ink")).toBe(lightTheme.sendBtnColor);
+        expect(card.getAttribute("style")).not.toMatch(/11813a|5c9e6e|36b98a|65d6a0/i);
         fireEvent.click(screen.getByRole("button", { name: "查看详情" }));
         fireEvent.click(screen.getByRole("button", { name: "开始更新" }));
         fireEvent.click(screen.getByRole("button", { name: "关闭更新提示" }));

@@ -117,12 +117,15 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
             "--app-update-border": t.titleBarBorder,
             "--app-update-text": t.text,
             "--app-update-muted": t.textMuted,
-            "--app-update-accent": themeMode === "dark" ? "#65d6a0" : "#36b98a",
-            // The CTA is the card's one solid surface. The card is portalled to
-            // <body>, outside every themed subtree, so the ink pairing for the
-            // success green is supplied per theme mode here (both pairs pass AA).
-            "--app-update-cta-bg": themeMode === "dark" ? "#5c9e6e" : "#11813a",
-            "--app-update-cta-ink": themeMode === "dark" ? "#0a0a0a" : "#ffffff",
+            // The card is portalled to <body>, outside every themed subtree,
+            // so it cannot read --theme-*: the accent and the CTA's solid
+            // pairing are taken from the ACTIVE scheme's own button tokens.
+            // sendBtnBg/sendBtnColor is the exact pair every filled button in
+            // the main UI uses (e.g. Fluent's brand blue), so the notice
+            // reads as the same surface in every light/dark scheme.
+            "--app-update-accent": t.btnColor,
+            "--app-update-cta-bg": t.sendBtnBg || t.btnColor,
+            "--app-update-cta-ink": t.sendBtnColor || "#ffffff",
             "--wails-draggable": "no-drag",
         } as CSSProperties;
         const card = <div className="app-update-float" data-testid="assistant-update-float" data-ai-theme={themeMode} role="status" aria-live="polite" style={cardStyle}>
@@ -171,7 +174,7 @@ export function AssistantUpdateNotice({ inline, lang, onDismissAppUpdate, onOpen
         onDismissAppUpdate?.(latestVersion);
     };
     return <div ref={menuRef} className="aun-anchor">
-        <button className="ai-titlebar-tool ai-update-notice-button" {...toggleProps} aria-haspopup="menu" aria-expanded={open} aria-label={title} title={title} style={{ ...getTitleBarToolButtonStyle(t, "active"), color: triggerColor, background: `color-mix(in srgb, ${t.btnColor} 14%, ${t.fieldBg})`, boxShadow: "inset 0 0 0 1px rgba(79, 127, 111, 0.34), 0 0 0 0 rgba(79, 127, 111, 0.28)", position: "relative" }}><UpdateIcon /></button>
+        <button className="ai-titlebar-tool ai-update-notice-button" {...toggleProps} aria-haspopup="menu" aria-expanded={open} aria-label={title} title={title} style={{ ...getTitleBarToolButtonStyle(t, "active"), color: triggerColor, background: `color-mix(in srgb, ${t.btnColor} 14%, ${t.fieldBg})`, boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${t.btnColor} 34%, transparent)`, position: "relative" }}><UpdateIcon /></button>
         {open && <div role="menu" aria-label={title} style={{ position: "absolute", top: "32px", right: 0, minWidth: "180px", padding: "6px", borderRadius: "8px", border: `1px solid ${t.titleBarBorder}`, background: menuBackground, boxShadow: menuShadow, zIndex: 30040, color: t.text, "--wails-draggable": "no-drag" } as WailsDragStyle}>
             <button ref={firstMenuItemRef} role="menuitem" className="ai-update-menu-item" onClick={handleOnlineUpdate} style={menuItemStyle(t.text)}><UpdateIcon /><span>{onlineText}</span></button>
             <button role="menuitem" className="ai-update-menu-item" onClick={handleDismiss} style={menuItemStyle(t.textMuted)}><DismissIcon /><span>{skipText}</span></button>

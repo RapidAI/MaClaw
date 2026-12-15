@@ -352,9 +352,14 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
                         closeRail();
                     }}
                     onWheel={(event: WheelEvent<HTMLDivElement>) => {
-                        // The card sits on the transcript, outside the tick list,
-                        // so a wheel here has no scroller of its own.
+                        // The card usually has no scroller of its own, so the
+                        // wheel belongs to the transcript underneath. A card
+                        // clamped by max-height CAN scroll though (very short
+                        // windows); it consumes the wheel toward its ends
+                        // first, the same rule the tick list follows.
                         if (!event.deltaY) return;
+                        const card = event.currentTarget;
+                        if (!locatorWheelTargetsTranscript(true, card.scrollHeight, card.clientHeight, card.scrollTop, event.deltaY)) return;
                         onTranscriptWheel?.(event.deltaY);
                     }}
                 >
