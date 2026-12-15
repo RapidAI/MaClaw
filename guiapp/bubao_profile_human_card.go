@@ -80,6 +80,39 @@ func bubaoProfileDropStaleRepeatWorkPatterns(values []string) []string {
 	return out
 }
 
+// bubaoProfileDropStaleRepeatWorkSummary 从人层渲染摘要（「维度：值1、值2 | …」）
+// 里同样去掉旧沉淀值：排序器 query 与摘要 digest 用的都是这段文字，只过滤
+// 结构化取值不够。
+func bubaoProfileDropStaleRepeatWorkSummary(summary string) string {
+	if summary == "" || !strings.Contains(summary, "反复做的同类活适合交出去") {
+		return summary
+	}
+	parts := strings.Split(summary, " | ")
+	kept := make([]string, 0, len(parts))
+	for _, part := range parts {
+		at := strings.Index(part, "：")
+		if at < 0 {
+			if strings.TrimSpace(part) != "反复做的同类活适合交出去" {
+				kept = append(kept, part)
+			}
+			continue
+		}
+		label := part[:at]
+		values := bubaoProfileDropStaleRepeatWorkPatterns(strings.Split(part[at+len("："):], "、"))
+		clean := make([]string, 0, len(values))
+		for _, value := range values {
+			if value = strings.TrimSpace(value); value != "" {
+				clean = append(clean, value)
+			}
+		}
+		if len(clean) == 0 {
+			continue
+		}
+		kept = append(kept, label+"："+strings.Join(clean, "、"))
+	}
+	return strings.Join(kept, " | ")
+}
+
 // bubaoProfileHumanValuePresent 说人层的这一维里有没有这句话。
 //
 // 比的是**逐字相同**：人层的取值是结论本身（「产出清一色是文档」），不是

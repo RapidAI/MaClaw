@@ -360,6 +360,20 @@ func TestBubaoProfileScheduleCoveredShortNamesAndAsciiBigrams(t *testing.T) {
 	if !bubaoProfileScheduleCovered(testProject, "test", []bubaoProfileScheduledTask{{Name: "test 每日构建", Action: "每天跑一次"}}) {
 		t.Fatal("standalone ASCII task name test should still cover project test")
 	}
+	// 项目名带通用动作词「生成」、任务名是缩写：照样要覆盖，不能因为 action
+	// 没再写一遍「生成」就漏判。
+	weatherProject := BubaoProfileProject{Name: "北京天气，生成pdf", Path: "D:/t/weather"}
+	if !bubaoProfileScheduleCovered(weatherProject, "北京天气，生成pdf", []bubaoProfileScheduledTask{{Name: "北京天气PDF", Action: "每天早上7点查询北京天气并保存文件"}}) {
+		t.Fatal("生成-filler name variant 北京天气，生成pdf should be covered by task 北京天气PDF")
+	}
+	// 短 ASCII 名也不能被无关任务 action 里的同一个词覆盖（「用AI整理会议纪要」）。
+	aiProject := BubaoProfileProject{Name: "AI", Path: "D:/t/ai"}
+	if bubaoProfileScheduleCovered(aiProject, "AI", []bubaoProfileScheduledTask{{Name: "站会记录", Action: "用AI整理会议纪要"}}) {
+		t.Fatal("short ASCII name AI matched a word in an unrelated task action")
+	}
+	if !bubaoProfileScheduleCovered(aiProject, "AI", []bubaoProfileScheduledTask{{Name: "AI 日报", Action: "每天汇总AI新闻"}}) {
+		t.Fatal("a task actually named AI 日报 should still cover project AI")
+	}
 }
 
 // 多标签项目里非主类型的共享标签同样是真重复（周报被发票主类型挤掉也要认）。
@@ -390,6 +404,11 @@ func TestBubaoProfileScheduleGuardPeriodVariantsAndDescriptivePhrases(t *testing
 		{Title: "把「" + name + "」改成每个月重跑一次", Prompt: "每个月重跑一次"},
 		{Title: "把「" + name + "」设成每隔两小时检查一回", Prompt: "每隔两小时检查一回"},
 		{Title: "把「" + name + "」按天汇总", Prompt: "按天汇总一次"},
+		{Title: "把「" + name + "」设成每星期出一份汇总", Prompt: "每星期整理并生成汇总"},
+		{Title: "把「" + name + "」每个工作日检查一遍", Prompt: "每个工作日检查一遍"},
+		{Title: "把「" + name + "」改成一周一次", Prompt: "一周一次整理记录"},
+		{Title: "把「" + name + "」设成定期执行", Prompt: "定期执行一次整理"},
+		{Title: "把「" + name + "」做出一个能看的结果", Prompt: "在项目里整理材料，补上说明。", Why: "「" + name + "」已经手动做了三次，适合排成定时任务。"},
 	}
 	for _, suggestion := range blocked {
 		if !bubaoProfileSuggestionPushesSchedule(suggestion, name) {
@@ -400,6 +419,12 @@ func TestBubaoProfileScheduleGuardPeriodVariantsAndDescriptivePhrases(t *testing
 		{Title: "把「" + name + "」的每天的汇总脚本理顺", Prompt: "在项目里把每天的汇总脚本理顺，自动保存中间结果。"},
 		{Title: "给「" + name + "」留一条收尾的排期", Prompt: "在这个项目里定一条收尾的排期，把剩下的说明补齐。"},
 		{Title: "把「" + name + "」的自动保存开关打开", Prompt: "打开自动保存。"},
+		{Title: "把「" + name + "」跑通一次", Prompt: "在「" + name + "」里修复定时提醒逻辑并跑通一次。"},
+		{Title: "把零散记录排成一张表", Prompt: "在项目里把零散记录排成一张表，并标注来源。"},
+		{Title: "为「" + name + "」自动生成一份接口说明", Prompt: "自动生成接口说明文档。"},
+		{Title: "把每天积累的日志清理一下", Prompt: "把每天积累的日志清理一下。"},
+		{Title: "整理每周收到的反馈", Prompt: "整理每周收到的反馈。"},
+		{Title: "把「" + name + "」收尾：跑通一次", Prompt: "在项目里跑通一次。", Why: "已经有定时任务了，不用再排。"},
 	}
 	for _, suggestion := range allowed {
 		if bubaoProfileSuggestionPushesSchedule(suggestion, name) {
@@ -483,6 +508,36 @@ func TestBubaoProfileScheduleDropsStaleRepeatWorkPattern(t *testing.T) {
 	}
 }
 
+// 旧画像只有 Scheduled 显示串时按 Name + " " + Action 拆开：短标签仍只比任务名
+// （不会被 action 里的「报告」误覆盖），项目名带「模板」时也能被任务名「周报」覆盖。
+func TestBubaoProfileScheduleCoverageParsesLegacyScheduledDisplay(t *testing.T) {
+	billing := bubaoProfileFinish([]BubaoProfileProject{
+		{Name: "月度账单", Path: "D:/t/month", Tags: []string{"报告"}},
+		{Name: "季度账单", Path: "D:/t/quarter", Tags: []string{"报告"}},
+	}, bubaoProfileTruncationNone)
+	billing.Scheduled = []string{"周报 每天生成报告"}
+	billing.scheduledTasks = nil
+	found := false
+	for _, repeat := range bubaoProfileRepeats(billing) {
+		if repeat.Label == "报告" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("legacy Scheduled action text 误覆盖了短标签 报告: %+v", bubaoProfileRepeats(billing))
+	}
+
+	template := bubaoProfileFinish([]BubaoProfileProject{
+		{Name: "周报模板", Path: "D:/t/a"},
+		{Name: "周报模板", Path: "D:/t/b"},
+	}, bubaoProfileTruncationNone)
+	template.Scheduled = []string{"周报 每周一汇总"}
+	template.scheduledTasks = nil
+	if repeats := bubaoProfileRepeats(template); len(repeats) != 0 {
+		t.Fatalf("legacy Scheduled task name 周报 should cover 周报模板: %+v", repeats)
+	}
+}
+
 // 本机定时任务来源：过期/空任务与 bot 任务过滤掉，按显示串排序并保留名字与交待。
 func TestBubaoProfileScheduleTasksFromListFiltersAndSorts(t *testing.T) {
 	all := []scheduler.ScheduledTask{
@@ -554,20 +609,144 @@ func TestBubaoProfileScheduleChangeRefreshesProfileAtEveryIMEntry(t *testing.T) 
 }
 
 // 缓存卡上的定时任务清单与当前一致时，任务跑完一次不应触发刷新；清单变了才刷新。
-func TestBubaoProfileScheduleSameScheduledDisplay(t *testing.T) {
-	if !bubaoProfileSameScheduledDisplay(nil, nil) {
+func TestBubaoProfileScheduleSameScheduledTasks(t *testing.T) {
+	if !bubaoProfileSameScheduledTasks(nil, nil) {
 		t.Fatal("both empty should compare equal")
 	}
-	if !bubaoProfileSameScheduledDisplay([]string{"b", "a"}, []string{"a", "b"}) {
-		t.Fatal("same tasks in different order should compare equal")
+	if !bubaoProfileSameScheduledTasks(
+		[]bubaoProfileScheduledTask{{Name: "b", Action: "2"}, {Name: "a", Action: "1"}},
+		[]bubaoProfileScheduledTask{{Name: " a ", Action: " 1 "}, {Name: "b", Action: "2"}},
+	) {
+		t.Fatal("same tasks in different order/whitespace should compare equal")
 	}
-	if bubaoProfileSameScheduledDisplay([]string{"a"}, []string{"a", "b"}) {
+	if bubaoProfileSameScheduledTasks([]bubaoProfileScheduledTask{{Name: "a"}}, []bubaoProfileScheduledTask{{Name: "a"}, {Name: "b"}}) {
 		t.Fatal("added task should compare different")
 	}
-	if bubaoProfileSameScheduledDisplay([]string{"a"}, nil) {
+	if bubaoProfileSameScheduledTasks([]bubaoProfileScheduledTask{{Name: "a"}}, nil) {
 		t.Fatal("removed task should compare different")
 	}
-	if bubaoProfileSameScheduledDisplay([]string{"a"}, []string{"b"}) {
+	if bubaoProfileSameScheduledTasks([]bubaoProfileScheduledTask{{Name: "a"}}, []bubaoProfileScheduledTask{{Name: "b"}}) {
 		t.Fatal("changed task should compare different")
+	}
+	// 显示串相同但 Name/Action 边界变了：覆盖判定依赖这个边界，要算不同。
+	if bubaoProfileSameScheduledTasks(
+		[]bubaoProfileScheduledTask{{Name: "周报 报告"}},
+		[]bubaoProfileScheduledTask{{Name: "周报", Action: "报告"}},
+	) {
+		t.Fatal("same display with different Name/Action split should compare different")
+	}
+}
+
+// 旧版 v6 卡即使摘要相同也必须按新文案版本重做一次（不计次）。
+func TestBubaoProfileScheduleOldTextVersionRebuilds(t *testing.T) {
+	key := "profile-2026-12-16-abcdef"
+	digest := "base+sched:new"
+	existing := &bubaoProfileBriefingFile{
+		Key:        key,
+		FactDigest: digest,
+		ModelCalls: bubaoProfileModelCallCap,
+		Briefing: BubaoProfileBriefing{
+			Key:         key,
+			TextVersion: "v6",
+			Suggestions: []BubaoProfileSuggestion{{Title: "旧卡"}},
+		},
+	}
+	decision := bubaoProfileDecideRefresh(existing, key, digest)
+	if !decision.Call || decision.Reuse || decision.KeepExisting || decision.ChargeCall {
+		t.Fatalf("old text version = %+v, want one uncharged rebuild", decision)
+	}
+}
+
+// 旧沉淀值不只在卡片渲染层过滤：画像事实、空画像判断、类别打分与渲染摘要里
+// 也都不能出现。
+func TestBubaoProfileScheduleHumanFactsDropStaleRepeatWorkPattern(t *testing.T) {
+	app := newProfileTestApp(t)
+	defer app.saveAndCloseUserModel("test")
+	t.Setenv(user.ProfileModeEnvVar, "on")
+	model := app.userModelForOwner(user.DesktopOwnerID)
+	if model == nil {
+		t.Fatal("profile model missing")
+	}
+	stale := "反复做的同类活适合交出去"
+	ev := user.Evidence{Observation: stale, Timestamp: time.Now(), Source: "pattern"}
+	if err := model.UpdateDimension(user.DimensionWorkPatterns, stale, ev); err != nil {
+		t.Fatal(err)
+	}
+	facts := bubaoProfileHumanFactsFromModel(model)
+	if len(facts.WorkPatterns) != 0 {
+		t.Fatalf("stale WorkPatterns still read: %v", facts.WorkPatterns)
+	}
+	if strings.Contains(facts.Summary, stale) {
+		t.Fatalf("stale WorkPatterns still in human summary: %q", facts.Summary)
+	}
+	if strings.Contains(strings.Join(bubaoProfileTaskCategoryValues(facts), "|"), stale) {
+		t.Fatalf("stale WorkPatterns still in category values: %+v", bubaoProfileTaskCategoryValues(facts))
+	}
+	if !facts.empty() {
+		t.Fatalf("a profile carrying only the stale value must read as empty: %+v", facts)
+	}
+	if layer := app.profileHumanLayerFor(user.DesktopOwnerID, "", 600); strings.Contains(layer, stale) {
+		t.Fatalf("stale WorkPatterns still injected into prompt layer: %q", layer)
+	}
+}
+
+// 刷新行为：缓存卡上的结构化任务与当前一致则跳过；只改 Name/Action 边界或
+// 新增任务则触发刷新。
+func TestBubaoProfileScheduleRefreshSkipsUnchangedAndRefreshesChanged(t *testing.T) {
+	dir := t.TempDir()
+	mgr, err := scheduler.NewManager(filepath.Join(dir, "scheduled_tasks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Add(scheduler.ScheduledTask{Name: "Alpha", Action: "Beta", Hour: 7, TaskType: "reminder"}); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	app.scheduledTaskManager = mgr
+	base := BubaoUserProfile{Projects: []BubaoProfileProject{{Name: "甲", Path: "D:/t/a"}}}
+
+	origBriefing := bubaoProfileState.briefing
+	origRefresh := bubaoProfileRefreshFn
+	restore := func() {
+		bubaoProfileState.Lock()
+		bubaoProfileState.briefing = origBriefing
+		bubaoProfileState.Unlock()
+		bubaoProfileRefreshFn = origRefresh
+	}
+	defer restore()
+
+	calls := 0
+	bubaoProfileRefreshFn = func(*App) { calls++ }
+
+	// 同一条任务（Name="Alpha", Action="Beta"）：缓存结构化一致 → 跳过。
+	cached := bubaoProfileWithScheduled(base, bubaoProfileScheduledTasksFromList(localPlanTasks(mgr.List())))
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = &BubaoProfileBriefing{Profile: cached}
+	bubaoProfileState.Unlock()
+	app.bubaoProfileRefreshAfterScheduleChange()
+	if calls != 0 {
+		t.Fatalf("unchanged task list still refreshed: calls=%d", calls)
+	}
+
+	// 显示串相同但 Name/Action 边界不同（"Alpha Beta" vs "Alpha"+"Beta"）→ 触发刷新。
+	cached = bubaoProfileWithScheduled(base, []bubaoProfileScheduledTask{{Name: "Alpha Beta"}})
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = &BubaoProfileBriefing{Profile: cached}
+	bubaoProfileState.Unlock()
+	app.bubaoProfileRefreshAfterScheduleChange()
+	if calls != 1 {
+		t.Fatalf("changed Name/Action split should refresh: calls=%d", calls)
+	}
+
+	// 新增任务 → 触发刷新。
+	if _, err := mgr.Add(scheduler.ScheduledTask{Name: "Gamma", Action: "weekly", Hour: 8, TaskType: "reminder"}); err != nil {
+		t.Fatal(err)
+	}
+	bubaoProfileState.Lock()
+	bubaoProfileState.briefing = &BubaoProfileBriefing{Profile: bubaoProfileWithScheduled(base, []bubaoProfileScheduledTask{{Name: "Alpha Beta"}})}
+	bubaoProfileState.Unlock()
+	app.bubaoProfileRefreshAfterScheduleChange()
+	if calls != 2 {
+		t.Fatalf("added task should refresh: calls=%d", calls)
 	}
 }

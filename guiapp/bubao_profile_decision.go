@@ -800,42 +800,61 @@ func bubaoProfileClipBriefWhy(why string, project BubaoProfileProject, profile B
 
 // bubaoProfileSchedulePushMarkers 是「把活排成自动重复跑」的措辞线索。
 //
-// 只查动作（Title / Prompt），不查 Why：Closeout 的倾向句本身就带「排期」，
-// 查 Why 会把该类所有模型建议误杀。项目名先剥掉：项目可能就叫「定时任务
-// 管理器」，不能因为点名项目就判成排期建议。
-//
-// 不再单用一个「自动」：那会把「自动补全/自动保存」这类合法交待误杀；
-// 只认带执行动作的说法（自动运行/自动生成……）。
+// 项目名先剥掉：项目可能就叫「定时任务管理器」，不能因为点名项目就判成排期
+// 建议。不再单用一个「自动」或「定时」：那会把「自动补全/自动保存」「修复
+// 定时提醒逻辑」这类合法交待误杀；只认带执行/周期语境的写法。也不再单用
+// 「排成」——「把零散记录排成一张表」不是排期。
 var bubaoProfileSchedulePushMarkers = []string{
-	"定时", "排期", "排成", "周期任务", "周期性", "cron", "schedule",
+	"定时任务", "定时执行", "定时运行", "定时跑", "定时生成", "定时发送", "定时推送",
+	"定时汇总", "定时同步", "定时抓取", "设成定时", "做成定时", "改成定时",
+	"转为定时", "变成定时", "排成定时", "排成任务", "排成计划",
+	"定期执行", "定期运行", "定期跑", "定期生成", "定期发送", "定期推送",
+	"定期汇总", "定期同步", "定期抓取", "设成定期", "做成定期", "改成定期",
+	"排成定期",
+	"排期", "周期任务", "周期性", "cron", "schedule",
 	"每晚", "每早", "每隔", "按天", "按周", "按月", "每个月", "每个小时",
 	"每小时", "每周", "每月", "每天", "每日",
+	"每星期", "每个星期", "每礼拜", "每个礼拜", "每个工作日", "一周一次", "一月一次",
 	"自动运行", "自动执行", "自动跑", "自动触发", "自动发送", "自动推送",
-	"自动汇总", "自动生成", "自动提醒",
+	"自动汇总", "自动提醒", "设为自动生成", "设置成自动生成", "设成自动生成",
+	"改成自动生成", "变成自动生成",
 }
 
 // bubaoProfileScheduleDescriptivePhrases 不是「排成定时任务」的措辞，扫之前先剥掉：
-// Closeout 倾向句自己写着「收尾的排期」；「每天的汇总脚本」说的是已有工作，
-// 不是要再排一个。
+// Closeout 倾向句自己写着「收尾的排期」；「每天的汇总脚本」「每天积累的日志」
+// 说的是已有工作，不是要再排一个；「已经有定时任务」「不用再排」是在说明它
+// 已经被覆盖，不是在推荐排期。
 var bubaoProfileScheduleDescriptivePhrases = []string{
 	"收尾的排期", "收尾排期",
+	"已经排了定时任务", "已经排过定时任务", "已经有定时任务覆盖", "已有定时任务覆盖",
+	"已经有定时任务", "已有定时任务",
+	"不用再排成定时任务", "不必再排成定时任务", "不需要再排成定时任务",
+	"不用再排定时任务", "不必再排定时任务", "不需要再排定时任务",
+	"不用再排", "不必再排", "不需要再排",
 	"每天的", "每日的", "每晚的", "每早的", "每周的", "每月的", "每个月的", "每小时的",
+	"每天积累的", "每天收到的", "每天产生的", "每天记录的", "每天新增的", "每天发生的",
+	"每天看到的", "每天遇到的",
+	"每周收到的", "每周积累的", "每周产生的", "每周记录的", "每周新增的",
+	"每月收到的", "每月积累的", "每月产生的", "每月记录的", "每月新增的",
 }
 
 // bubaoProfileSuggestionPushesSchedule 说这条建议是不是在把人往「排成定时任务」上带。
 //
 // 排期类不成立时（没有真重复，或那件活已经被本机定时任务覆盖），模型照着旧
 // 习惯或习惯行写出的排期句不能靠换个 class 混上卡 —— 类对了，话也得跟着类走。
+// Why 同样会展示在卡片上，所以也一起查；Why 里说明「已覆盖/不用再排」或
+// Closeout 的「收尾的排期」会先被描述性短语剥掉，不会误杀。
 func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion, projectName string) bool {
-	title, prompt := suggestion.Title, suggestion.Prompt
+	title, prompt, why := suggestion.Title, suggestion.Prompt, suggestion.Why
 	for _, strip := range []string{strings.TrimSpace(projectName), strings.TrimSpace(suggestion.ProjectName), strings.TrimSpace(suggestion.ProjectPath)} {
 		if strip == "" {
 			continue
 		}
 		title = strings.ReplaceAll(title, strip, "")
 		prompt = strings.ReplaceAll(prompt, strip, "")
+		why = strings.ReplaceAll(why, strip, "")
 	}
-	text := strings.ToLower(strings.TrimSpace(title + " " + prompt))
+	text := strings.ToLower(strings.TrimSpace(title + " " + prompt + " " + why))
 	if text == "" {
 		return false
 	}

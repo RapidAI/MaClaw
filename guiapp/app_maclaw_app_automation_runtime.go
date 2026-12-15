@@ -116,6 +116,7 @@ func (a *App) reconcileMaclawAppAutomationTasks(mgr *scheduler.Manager) {
 		}
 		desired[appID] = desiredAutomation{appName: record.AppName, binding: binding}
 	}
+	changed := false
 	// Drop tasks whose app is gone or no longer configured for automation.
 	for _, task := range mgr.List() {
 		owner, ok := maclawAppAutomationAppIDFromTask(&task)
@@ -127,6 +128,8 @@ func (a *App) reconcileMaclawAppAutomationTasks(mgr *scheduler.Manager) {
 		}
 		if err := mgr.Delete(task.ID); err != nil {
 			log.Printf("[app-automation] reconcile: delete stale task %s (app %q): %v", task.ID, owner, err)
+		} else {
+			changed = true
 		}
 	}
 	// Create or update tasks for configured automation apps.
@@ -135,6 +138,8 @@ func (a *App) reconcileMaclawAppAutomationTasks(mgr *scheduler.Manager) {
 		if existing == nil {
 			if _, err := mgr.Add(want.binding.scheduledTaskSpec(appID, want.appName)); err != nil {
 				log.Printf("[app-automation] reconcile: add task for app %q: %v", appID, err)
+			} else {
+				changed = true
 			}
 			continue
 		}
@@ -143,7 +148,13 @@ func (a *App) reconcileMaclawAppAutomationTasks(mgr *scheduler.Manager) {
 		}
 		if err := mgr.Update(existing.ID, want.binding.updateArgs(appID, want.appName)); err != nil {
 			log.Printf("[app-automation] reconcile: update task %s for app %q: %v", existing.ID, appID, err)
+		} else {
+			changed = true
 		}
+	}
+	if changed && a != nil {
+		a.emitEvent("scheduled-tasks-changed")
+		a.bubaoProfileRefreshAfterScheduleChange()
 	}
 }
 

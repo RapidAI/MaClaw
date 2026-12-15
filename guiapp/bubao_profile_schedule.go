@@ -162,10 +162,26 @@ func bubaoProfileNameHasNonASCII(s string) bool {
 	return false
 }
 
-// bubaoProfileShortWideName 说这个归一后的名字是不是太短的中文名：
-// 短到不够做二字片段，又不能拿整段 action 做子串匹配。
-func bubaoProfileShortWideName(s string) bool {
-	return len([]rune(s)) < 4 && bubaoProfileNameHasNonASCII(s)
+// bubaoProfileShortName 说这个归一后的名字是不是太短，短到不够做二字片段，
+// 也不能拿整段 action 做子串匹配：中文「报告」与 ASCII「AI」都算。
+func bubaoProfileShortName(s string) bool {
+	return len([]rune(s)) < 4
+}
+
+// bubaoProfileNameFillerTokens 是项目名里常见的通用动作词。比较覆盖时把它们
+// 去掉再比一次：「北京天气，生成pdf」与定时任务名「北京天气PDF」只差一个「生成」。
+var bubaoProfileNameFillerTokens = []string{"生成", "制作", "整理", "汇总", "导出", "输出"}
+
+// bubaoProfileNameCore 是归一后的名字去掉通用动作词后的核心名。
+func bubaoProfileNameCore(normalizedName string) string {
+	core := normalizedName
+	for _, token := range bubaoProfileNameFillerTokens {
+		core = strings.ReplaceAll(core, token, "")
+	}
+	if core == "" {
+		return normalizedName
+	}
+	return core
 }
 
 // bubaoProfileScheduleCovered 说这个项目是不是已经有定时任务管着了。
@@ -181,6 +197,7 @@ func bubaoProfileScheduleCovered(project BubaoProfileProject, label string, sche
 		return false
 	}
 	name := bubaoProfileNameKey(project.Name)
+	nameCore := bubaoProfileNameCore(name)
 	tag := bubaoProfileNameKey(label)
 	nameLen := len([]rune(name))
 	for _, task := range scheduled {
@@ -189,31 +206,50 @@ func bubaoProfileScheduleCovered(project BubaoProfileProject, label string, sche
 			continue
 		}
 		taskName := bubaoProfileNameKey(task.Name)
-		nameHaystack := full
-		if bubaoProfileShortWideName(name) {
-			nameHaystack = taskName
+		taskNameCore := bubaoProfileNameCore(taskName)
+		taskNames := make([]string, 0, 2)
+		if taskName != "" {
+			taskNames = append(taskNames, taskName)
 		}
-		// 单字项目名（「甲」）不按子串算：任何一个带这个字的定时任务都会把它
-		// 误判成已覆盖。
-		if nameLen >= 2 && nameHaystack != "" {
-			if bubaoProfileNormalizedContainsWord(nameHaystack, name) {
-				return true
-			}
-			if len([]rune(taskName)) >= 2 && bubaoProfileNormalizedContainsWord(name, taskName) {
-				return true
+		if taskNameCore != "" && taskNameCore != taskName {
+			taskNames = append(taskNames, taskNameCore)
+		}
+		// 名字与任务名（含去掉通用动作词后的核心名）互相包含：完整词边界匹配。
+		// 短名只认任务名，不拿整段 action 做子串匹配（「报告」不能被无关任务
+		// 正文里的「生成报告」覆盖，「AI」不能被「用AI整理纪要」覆盖）。
+		if nameLen >= 2 {
+			for _, candidate := range []string{name, nameCore} {
+				if candidate == "" || len([]rune(candidate)) < 2 {
+					continue
+				}
+				for _, tn := range taskNames {
+					if bubaoProfileNormalizedContainsWord(tn, candidate) {
+						return true
+					}
+					if len([]rune(tn)) >= 2 && bubaoProfileNormalizedContainsWord(candidate, tn) {
+						return true
+					}
+				}
+				if !bubaoProfileShortName(candidate) && bubaoProfileNormalizedContainsWord(full, candidate) {
+					return true
+				}
 			}
 		}
 		if tag != "" && tag != name && len([]rune(tag)) >= 2 {
 			tagHaystack := full
-			if bubaoProfileShortWideName(tag) {
-				tagHaystack = taskName
+			if bubaoProfileShortName(tag) {
+				tagHaystack = strings.Join(taskNames, " ")
 			}
 			if tagHaystack != "" && bubaoProfileNormalizedContainsWord(tagHaystack, tag) {
 				return true
 			}
 		}
-		if nameLen >= 4 && bubaoProfileNameHasNonASCII(name) &&
-			bubaoProfileBigramCoverage(name, full) >= bubaoProfileBigramCoverThreshold {
+		bigramName := nameCore
+		if bigramName == "" {
+			bigramName = name
+		}
+		if len([]rune(bigramName)) >= 4 && bubaoProfileNameHasNonASCII(bigramName) &&
+			bubaoProfileBigramCoverage(bigramName, full) >= bubaoProfileBigramCoverThreshold {
 			return true
 		}
 	}
@@ -254,10 +290,27 @@ func bubaoProfileBigramCoverage(name, text string) float64 {
 	return float64(hit) / float64(total)
 }
 
+// bubaoProfileScheduledTaskFromDisplay 把旧画像里只有显示串的定时任务还原成
+// 名字与交待：旧格式是 Name + " " + Action，按第一个空白拆开；没有空白的
+// 整段只能当任务名。这样短名/标签仍只比任务名，而不是拿整段显示串去比。
+func bubaoProfileScheduledTaskFromDisplay(text string) bubaoProfileScheduledTask {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return bubaoProfileScheduledTask{}
+	}
+	if at := strings.IndexFunc(text, unicode.IsSpace); at >= 0 {
+		return bubaoProfileScheduledTask{
+			Name:   strings.TrimSpace(text[:at]),
+			Action: strings.TrimSpace(text[at:]),
+		}
+	}
+	return bubaoProfileScheduledTask{Name: text}
+}
+
 // bubaoProfileCoverageTasks 取用于覆盖判定的定时任务。
 //
 // 正常路径由 bubaoProfileWithScheduled 填好 scheduledTasks；老画像 / 手工
-// 构造的画像只有显示用的 Scheduled 字符串，退化成「整段当任务名」。
+// 构造的画像只有显示用的 Scheduled 字符串，按 Name + " " + Action 拆开。
 func bubaoProfileCoverageTasks(profile BubaoUserProfile) []bubaoProfileScheduledTask {
 	if len(profile.scheduledTasks) > 0 {
 		return profile.scheduledTasks
@@ -267,10 +320,11 @@ func bubaoProfileCoverageTasks(profile BubaoUserProfile) []bubaoProfileScheduled
 	}
 	out := make([]bubaoProfileScheduledTask, 0, len(profile.Scheduled))
 	for _, text := range profile.Scheduled {
-		if strings.TrimSpace(text) == "" {
+		task := bubaoProfileScheduledTaskFromDisplay(text)
+		if task.display() == "" {
 			continue
 		}
-		out = append(out, bubaoProfileScheduledTask{Name: text})
+		out = append(out, task)
 	}
 	return out
 }
@@ -540,18 +594,25 @@ func bubaoProfileScheduledDigest(digest string) string {
 	return rest
 }
 
-// bubaoProfileSameScheduledDisplay 说两组定时任务显示串是不是同一批任务。
-func bubaoProfileSameScheduledDisplay(left, right []string) bool {
+// bubaoProfileSameScheduledTasks 说两组定时任务是不是同一批（名字与交待分开比，
+// 显示串相同但 Name/Action 边界变了不算同一批：覆盖判定依赖这个边界）。
+func bubaoProfileSameScheduledTasks(left, right []bubaoProfileScheduledTask) bool {
 	if len(left) != len(right) {
 		return false
 	}
 	if len(left) == 0 {
 		return true
 	}
-	a := append([]string(nil), left...)
-	b := append([]string(nil), right...)
-	sort.Strings(a)
-	sort.Strings(b)
+	canonical := func(tasks []bubaoProfileScheduledTask) []string {
+		out := make([]string, 0, len(tasks))
+		for _, task := range tasks {
+			out = append(out, strings.TrimSpace(task.Name)+"\x00"+strings.TrimSpace(task.Action))
+		}
+		sort.Strings(out)
+		return out
+	}
+	a := canonical(left)
+	b := canonical(right)
 	for i := range a {
 		if a[i] != b[i] {
 			return false
@@ -560,13 +621,13 @@ func bubaoProfileSameScheduledDisplay(left, right []string) bool {
 	return true
 }
 
-// bubaoProfileScheduledDisplayIfReady 读当前定时任务的显示串，不初始化管理器。
+// bubaoProfileScheduledTasksIfReady 读当前定时任务，不初始化管理器。
 //
 // 刷新会挂在管理器的 change 回调上（回调在管理器锁外，但第一次初始化或
 // 数据目录切换时 scheduledTaskManagerMu 可能仍被本调用栈持有）：这里用
 // TryLock，拿不到就返回 ok=false，让调用方照旧走异步刷新，不能在这里阻塞
 // 自锁。
-func (a *App) bubaoProfileScheduledDisplayIfReady() ([]string, bool) {
+func (a *App) bubaoProfileScheduledTasksIfReady() ([]bubaoProfileScheduledTask, bool) {
 	if a == nil {
 		return nil, false
 	}
@@ -578,7 +639,7 @@ func (a *App) bubaoProfileScheduledDisplayIfReady() ([]string, bool) {
 	if manager == nil {
 		return nil, false
 	}
-	return bubaoProfileScheduledDisplay(bubaoProfileScheduledTasksFromList(localPlanTasks(manager.List()))), true
+	return bubaoProfileScheduledTasksFromList(localPlanTasks(manager.List())), true
 }
 
 // bubaoProfileRefreshAfterScheduleChange 在本机定时任务增删改后刷新画像卡。
@@ -594,11 +655,11 @@ func (a *App) bubaoProfileRefreshAfterScheduleChange() {
 	if a == nil {
 		return
 	}
-	if current, ok := a.bubaoProfileScheduledDisplayIfReady(); ok {
+	if current, ok := a.bubaoProfileScheduledTasksIfReady(); ok {
 		bubaoProfileState.Lock()
 		cached := bubaoProfileState.briefing
 		bubaoProfileState.Unlock()
-		if cached != nil && bubaoProfileSameScheduledDisplay(cached.Profile.Scheduled, current) {
+		if cached != nil && bubaoProfileSameScheduledTasks(bubaoProfileCoverageTasks(cached.Profile), current) {
 			return
 		}
 	}
@@ -615,6 +676,8 @@ func (a *App) bubaoProfileRefreshAfterScheduleChange() {
 func bubaoProfileWithScheduled(profile BubaoUserProfile, scheduled []bubaoProfileScheduledTask) BubaoUserProfile {
 	clean := make([]bubaoProfileScheduledTask, 0, len(scheduled))
 	for _, task := range scheduled {
+		task.Name = strings.TrimSpace(task.Name)
+		task.Action = strings.TrimSpace(task.Action)
 		if task.display() == "" {
 			continue
 		}

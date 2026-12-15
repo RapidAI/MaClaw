@@ -98,7 +98,11 @@ func bubaoProfileHumanFactsFromModel(model *user.Model) bubaoProfileHumanFacts {
 	facts.WorkPatterns = bubaoProfileDimensionValues(profile, user.DimensionWorkPatterns)
 	facts.Rhythm = bubaoProfileDimensionValues(profile, user.DimensionCollaborationRhythm)
 	facts.Taboos = bubaoProfileTabooKeywords(bubaoProfileDimensionValues(profile, user.DimensionTaboos))
-	facts.Summary = model.FormatHumanLayer()
+	// 旧版本按簿记标签沉淀出来的「反复做的同类活适合交出去」不是可靠结论：
+	// 在所有消费点统一滤掉（空画像判断、类别打分、排序 query、摘要 digest），
+	// 不能只过滤卡片渲染那一份。
+	facts.WorkPatterns = bubaoProfileDropStaleRepeatWorkPatterns(facts.WorkPatterns)
+	facts.Summary = bubaoProfileDropStaleRepeatWorkSummary(model.FormatHumanLayer())
 	return facts
 }
 

@@ -61,7 +61,7 @@ func (a *App) profileHumanLayerFor(ownerID string, kind string, maxRunes int) st
 	if !user.ProfileModeInjects() {
 		if user.ResolveProfileMode() == user.ProfileModeShadow {
 			if model := a.userModelForOwner(ownerID); model != nil {
-				if payload := profileHumanLayerCut(model.FormatHumanLayer(), maxRunes); payload != "" {
+				if payload := profileHumanLayerCut(bubaoProfileDropStaleRepeatWorkSummary(model.FormatHumanLayer()), maxRunes); payload != "" {
 					user.RecordShadow(user.ShadowEvent{
 						Kind:    kind,
 						OwnerID: ownerID,
@@ -76,7 +76,7 @@ func (a *App) profileHumanLayerFor(ownerID string, kind string, maxRunes int) st
 	if model == nil {
 		return ""
 	}
-	return profileHumanLayerCut(model.FormatHumanLayer(), maxRunes)
+	return profileHumanLayerCut(bubaoProfileDropStaleRepeatWorkSummary(model.FormatHumanLayer()), maxRunes)
 }
 
 // profileHumanLayerFor is the handler-side view of the App helper.

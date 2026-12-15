@@ -66,7 +66,7 @@ const (
 	// bubaoProfileTextVersion marks the wording of the card. Bump it
 	// when the words the operator reads change: the card is then made
 	// again, and the old one is replaced in place instead of piling up.
-	bubaoProfileTextVersion = "v6"
+	bubaoProfileTextVersion = "v7"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
