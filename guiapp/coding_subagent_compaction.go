@@ -48,6 +48,17 @@ const (
 	subAgentCompactionMaxTriggerTokens = 64_000
 	subAgentHandoffMaxTriggerTokens    = 48_000
 
+	// subAgentCompactionMaxKeepTokens caps the fitted recent window on huge
+	// models so Compact actually shrinks back below the trigger instead of
+	// allowing 30% of 640K (= 192K) to stay inline and defeat the 64K cap.
+	subAgentCompactionMaxKeepTokens = 24_000
+	subAgentHandoffMaxKeepTokens    = 16_000
+
+	// subAgentCompactionHysteresisTokens guarantees headroom above the kept
+	// fixed base (system + user task prompt) + recent tail so a large coding
+	// task spec never thrashes compaction on every single tool call.
+	subAgentCompactionHysteresisTokens = 16_000
+
 	// subAgentCompactionRecencyWindow: keep last N complete assistant turns intact
 	subAgentCompactionRecencyWindow = 5
 
@@ -145,7 +156,7 @@ func (c *SubAgentCompactor) ShouldCompact(conversation []interface{}) bool {
 	if c.sealedEstimate > 0 && est <= c.sealedEstimate && !c.promptPressured() {
 		return false
 	}
-	threshold := c.triggerThreshold()
+	threshold := c.effectiveTriggerThreshold(conversation)
 	_, known := c.contextLimit()
 	overPrompt := known && c.lastPromptTokens > threshold
 	return c.forceCompact || overPrompt || est > threshold
@@ -204,6 +215,58 @@ func (c *SubAgentCompactor) triggerThreshold() int {
 	threshold := int(float64(window) * ratio)
 	if threshold > maxCap {
 		threshold = maxCap
+	}
+	return threshold
+}
+
+// keepTokenCap bounds the fitted recent window in Compact. Small/medium
+// windows use 30% (or 15% under handoff mode); huge windows cap the recent
+// tail at 24K (or 16K) so compaction genuinely shrinks below the 64K/48K
+// trigger instead of keeping 192K+ inline.
+func (c *SubAgentCompactor) keepTokenCap() int {
+	window := c.triggerWindow()
+	keepTokens := window * 3 / 10
+	maxKeep := subAgentCompactionMaxKeepTokens
+	if agent.HandoffMemoCoding() {
+		keepTokens = window * 15 / 100
+		maxKeep = subAgentHandoffMaxKeepTokens
+	}
+	if keepTokens > maxKeep {
+		keepTokens = maxKeep
+	}
+	if keepTokens < 1000 {
+		keepTokens = 1000
+	}
+	return keepTokens
+}
+
+// effectiveTriggerThreshold adjusts the large-window soft trigger when the
+// always-preserved prefix (system prompt + user task specification) itself is
+// large, maintaining hysteresis above (fixedBase + keepCap) while never
+// exceeding the provider's normal percentage trigger.
+func (c *SubAgentCompactor) effectiveTriggerThreshold(conversation []interface{}) int {
+	threshold := c.triggerThreshold()
+	if threshold <= 0 || len(conversation) < 2 {
+		return threshold
+	}
+	window := c.triggerWindow()
+	ratio := subAgentCompactionTriggerRatio
+	maxCap := subAgentCompactionMaxTriggerTokens
+	if agent.HandoffMemoCoding() {
+		ratio = subAgentHandoffTriggerRatio
+		maxCap = subAgentHandoffMaxTriggerTokens
+	}
+	rawThreshold := int(float64(window) * ratio)
+	if rawThreshold <= maxCap {
+		return threshold
+	}
+	fixedBase := estimateConversationTokensForSubAgent(conversation[:2])
+	minWithBase := fixedBase + c.keepTokenCap() + subAgentCompactionHysteresisTokens
+	if minWithBase > threshold {
+		threshold = minWithBase
+	}
+	if threshold > rawThreshold {
+		threshold = rawThreshold
 	}
 	return threshold
 }
@@ -315,18 +378,13 @@ func (c *SubAgentCompactor) Compact(conversation []interface{}) []interface{} {
 	// Flag off keeps the last 5 turns, then shrinks to 30% of the window.
 	// Flag coding/all keeps the last 2, then shrinks to 15% (floor 1000).
 	turns := subAgentCompactionRecencyWindow
-	window := c.triggerWindow()
-	keepTokens := window * 3 / 10
 	if agent.HandoffMemoCoding() {
 		turns = subAgentHandoffRecencyWindow
-		keepTokens = window * 15 / 100
 	}
+	keepTokens := c.keepTokenCap()
 	recentStart := findSubAgentRecencyWindowStart(conversation, turns)
 	if recentStart < 2 {
 		recentStart = 2
-	}
-	if keepTokens < 1000 {
-		keepTokens = 1000
 	}
 	// Fit may already have dropped or truncated tool results. The shrink
 	// decision has to see that original, not the fitted slice compared with
@@ -346,8 +404,11 @@ func (c *SubAgentCompactor) Compact(conversation []interface{}) []interface{} {
 	// This guarantees: system → user(task+summary) → assistant → tool → ...
 	// which is valid for all LLM APIs (OpenAI, Anthropic, DeepSeek).
 	taskContent := ""
-	if tm, ok := taskMsg.(map[string]interface{}); ok {
+	switch tm := taskMsg.(type) {
+	case map[string]interface{}:
 		taskContent, _ = tm["content"].(string)
+	case map[string]string:
+		taskContent = tm["content"]
 	}
 	middleSection := conversation[2:recentStart]
 	var mergedContent string
@@ -502,7 +563,7 @@ func (c *SubAgentCompactor) finishCompact(before, after []interface{}, middle in
 	c.forceCompact = false
 	// Drop the stale size so a missing usage report does not compact again
 	// and stall. The full-window latch stays: the next 122 is still degenerate.
-	if afterTokens <= c.triggerThreshold() {
+	if afterTokens <= c.effectiveTriggerThreshold(after) {
 		c.lastPromptTokens = 0
 	}
 	c.compactionCount++

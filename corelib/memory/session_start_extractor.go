@@ -268,22 +268,37 @@ func sessionFingerprint(entries []ConversationMessage) string {
 	return computeContentHash(first + "|" + last)
 }
 
-// sessionAnchor derives a stable per-conversation key from the first meaningful
-// message so repeated extractions of the same conversation update one record in
-// place instead of multiplying entries as the last message changes.
+// sessionAnchor derives a stable per-conversation key from the first real
+// user message (skipping system/developer messages and synthetic compaction
+// checkpoints) so repeated extractions of the same conversation update one
+// record in place instead of multiplying entries or colliding on static
+// [context_checkpoint] boilerplate prefixes after compaction.
 func sessionAnchor(entries []ConversationMessage) string {
+	var fallbackRole, fallbackText string
 	for _, m := range entries {
-		if m.Role == "system" || m.Role == "developer" {
+		if m.Role == "system" || m.Role == "developer" || m.Role == "tool" {
 			continue
 		}
 		text := strings.TrimSpace(m.Content)
 		if text == "" {
 			continue
 		}
+		if m.Role == "user" && isMemoryExcludedUserContent(text) {
+			continue
+		}
 		if r := []rune(text); len(r) > 80 {
 			text = string(r[:80])
 		}
-		return computeContentHash(m.Role + "|" + text)
+		if m.Role == "user" {
+			return computeContentHash(m.Role + "|" + text)
+		}
+		if fallbackText == "" {
+			fallbackRole = m.Role
+			fallbackText = text
+		}
+	}
+	if fallbackText != "" {
+		return computeContentHash(fallbackRole + "|" + fallbackText)
 	}
 	return sessionFingerprint(entries)
 }

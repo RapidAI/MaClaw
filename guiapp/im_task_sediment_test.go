@@ -286,6 +286,23 @@ func TestLatestSedimentTurn(t *testing.T) {
 	}
 }
 
+func TestLatestSedimentTurnSkipsContextCheckpoint(t *testing.T) {
+	history := []agent.ConversationEntry{
+		{Role: "user", Content: "Deploy DeepSeek 4.1 Flash"},
+		{Role: "user", Content: "[context_checkpoint]\nEarlier conversation history was spilled."},
+		{Role: "assistant", ToolCalls: []interface{}{map[string]interface{}{"id": "call-1", "function": map[string]interface{}{"name": "write_file"}}}},
+		{Role: "tool", ToolCallID: "call-1", Content: "ok"},
+		{Role: "assistant", Content: "Deployed successfully."},
+	}
+	req, turn := latestSedimentTurn(history)
+	if req != "Deploy DeepSeek 4.1 Flash" {
+		t.Fatalf("req = %q, want real user request instead of checkpoint", req)
+	}
+	if !reflect.DeepEqual(turn, history[0:]) {
+		t.Fatalf("turn slice = %#v, want full real turn starting at index 0", turn)
+	}
+}
+
 func TestBuildSedimentTags(t *testing.T) {
 	standalone := filepath.Join("C:", "Users", "test", ".maclaw", "data", "tasks", "abc")
 	project := filepath.Join("D:", "workprj", "aicoder")

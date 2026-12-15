@@ -51,7 +51,10 @@ func TestProductionMemoryWritesUseCorelibHelpers(t *testing.T) {
 		name := d.Name()
 		if d.IsDir() {
 			switch name {
-			case ".git", "node_modules", "vendor", "build", "dist", ".claude":
+			// ".worktrees" holds sibling git-worktree checkouts of other
+			// branches: their older copies of this package predate the
+			// policy and are not this checkout's source.
+			case ".git", "node_modules", "vendor", "build", "dist", ".claude", ".worktrees":
 				return filepath.SkipDir
 			}
 			return nil
