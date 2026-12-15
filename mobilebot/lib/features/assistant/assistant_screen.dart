@@ -2391,7 +2391,17 @@ class _EmptyStateState extends ConsumerState<_EmptyState> {
   // Drop in-flight replies from a previous account / clear so a slow Hub
   // cannot paint the last person's goals after a switch.
   int _profileLoadGen = 0;
+  // Cooldown retry is a cancellable Timer (not Future.delayed) so dispose
+  // cancels it: a pending 30s timer after the tree dies trips the
+  // !timersPending invariant in widget tests.
+  Timer? _profileRetryTimer;
   static const _profileSoftFailCooldown = Duration(seconds: 30);
+
+  @override
+  void dispose() {
+    _profileRetryTimer?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -2412,6 +2422,8 @@ class _EmptyStateState extends ConsumerState<_EmptyState> {
     final api = widget.api;
     if (api == null) return;
     final gen = ++_profileLoadGen;
+    _profileRetryTimer?.cancel();
+    _profileRetryTimer = null;
     try {
       final doc = await api.fetchDesktopUserProfile();
       if (!mounted || gen != _profileLoadGen) return;
@@ -2430,7 +2442,8 @@ class _EmptyStateState extends ConsumerState<_EmptyState> {
       if (!mounted || gen != _profileLoadGen) return;
       // Keep built-in chips; cooldown-retry so a brief Hub blip can recover
       // without hammering every rebuild.
-      Future<void>.delayed(_profileSoftFailCooldown, () {
+      _profileRetryTimer = Timer(_profileSoftFailCooldown, () {
+        _profileRetryTimer = null;
         if (!mounted || gen != _profileLoadGen) return;
         if (_profileSuggestions != null) return;
         unawaited(_loadProfileSuggestions());
