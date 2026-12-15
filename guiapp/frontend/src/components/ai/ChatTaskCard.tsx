@@ -544,7 +544,7 @@ export function ChatTaskCard({ task, theme, lang }: { task: ChatTaskView; theme:
                 <div style={styles.statusPanel(theme, stale)}>
                     {progress && progress.label && (
                         <div style={styles.progressRow}>
-                            <span className="chat-task-spin" style={styles.spinner(progressColor)} />
+                            <span className={stale ? undefined : "chat-task-spin"} style={styles.spinner(progressColor)} />
                             <span style={styles.progressLabel(theme, stale)}>{progress.label}</span>
                             {progress.tool && <span style={styles.toolChip(theme)}>{progress.tool}</span>}
                         </div>
