@@ -67,12 +67,14 @@ function sessionThoughtItem(index: number, content: string): CodingAgentTimeline
 
 /**
  * The session agent's turn, in the shape the coding trail uses: the goal
- * first, then the operations behind it (every thought on its own row, every
+ * first, then the operations behind it (its thinking as one block, every
  * call on its own row), then the closing line with what the turn did.
  *
  * The pieces are the coding trail's own — the goal row, the thinking item,
  * the call row, the aggregate line — so the two surfaces read alike. One
- * session turn is one round.
+ * session turn is one round, and its thinking is one block: the paragraphs
+ * the transcript split on are one thinking phase with no call between them,
+ * and a stack of identical 思考过程 rows repeats the same thing N times.
  */
 export function SessionAgentProcessBlock({
     words,
@@ -92,7 +94,7 @@ export function SessionAgentProcessBlock({
 }: {
     /** The model's own words, the tool markers taken out. */
     words: string;
-    /** The turn's thinking, as one blob. It is split into one item per thought. */
+    /** The turn's thinking, as one blob. It paints as one thought block. */
     reasoning: string;
     /** The calls the turn made. */
     calls: AssistantToolCall[];
@@ -140,19 +142,25 @@ export function SessionAgentProcessBlock({
     );
     const goal = goalParts.goal;
     const body = settled ? words : goalParts.rest;
-    // Every thought gets its own row, so the thinking is never one lump.
-    // The rows keep their identity between renders, so a settled thought is
-    // not parsed again on every flush of the text below it. The row that
-    // became the goal is not a row; the others keep their own index, so
-    // taking one away does not renumber the rest.
+    // The turn's thinking paints as ONE block: the paragraphs the
+    // transcript split on are one thinking phase (no call sits between
+    // them; the block lists its thoughts before its calls), so a stack of
+    // identical 思考过程 rows would only repeat the same label. The block
+    // keeps the first row's id, so it stays the same item while the
+    // thought grows and a settled thought is not parsed again on every
+    // flush of the text below it. The thought that became the goal is not
+    // part of the block; it is drawn once, on the goal line.
     const thoughts = goalParts.thoughts;
-    const thoughtItems = React.useMemo(
-        () => thoughts
+    const thoughtItems = React.useMemo(() => {
+        const rows = thoughts
             .map((content, index) => ({ content, index }))
-            .filter((entry) => entry.index !== goalParts.goalThoughtIndex)
-            .map((entry) => sessionThoughtItem(entry.index, entry.content)),
-        [thoughts, goalParts.goalThoughtIndex],
-    );
+            .filter((entry) => entry.index !== goalParts.goalThoughtIndex);
+        if (rows.length === 0) return [];
+        return [sessionThoughtItem(
+            rows[0].index,
+            rows.map((entry) => entry.content.trim()).filter(Boolean).join("\n\n"),
+        )];
+    }, [thoughts, goalParts.goalThoughtIndex]);
     // The turn is over: the process is history. The goal the model stated,
     // the thoughts and the calls describe the work that is done, and the
     // reader is left with the answer and the artifacts. So a settled turn
@@ -193,8 +201,8 @@ export function SessionAgentProcessBlock({
     const liveThoughtIsRow = thoughtLive && goalParts.goalThoughtIndex !== thoughts.length - 1;
     // The live strip shows the call that runs now; the rows are the others.
     const rows = sessionProcessCallRows(calls, lang, liveCallId);
-    // The count on the closing line names the rows above it: the thought
-    // that became the goal is not a row, so it is not counted either.
+    // The count on the closing line names the block above it: the thought
+    // that became the goal is not in the block, so it is not counted either.
     const counts = sessionProcessCounts(calls, thoughtItems.length);
     const summary = codingAgentRoundSummaryText(counts, lang, {
         livePrefix: live && open ? activity : undefined,
@@ -223,14 +231,14 @@ export function SessionAgentProcessBlock({
                     ) : null}
                 </div>
             ) : null}
-            {thoughtItems.map((item, index) => (
+            {thoughtItems.map((item) => (
                 <CodingAgentThinkingTimelineItem
                     key={item.id}
                     item={item}
                     theme={theme}
                     lang={lang}
-                    liveLabel={liveThoughtIsRow && index === thoughtItems.length - 1 ? activity : undefined}
-                    liveObject={liveThoughtIsRow && index === thoughtItems.length - 1 ? liveObject : undefined}
+                    liveLabel={liveThoughtIsRow ? activity : undefined}
+                    liveObject={liveThoughtIsRow ? liveObject : undefined}
                 />
             ))}
             {/* A turn that is thinking but has not written anything yet still
@@ -262,6 +270,7 @@ export function SessionAgentProcessBlock({
                     summary={summary}
                     open={open}
                     onToggle={() => setUserOpen(!open)}
+                    expandable={rows.length > 0}
                     testId="assistant-process-summary"
                 />
             ) : null}

@@ -73,8 +73,9 @@ describe("session process block", () => {
         expect(sessionProcessGoalText(">")).toBe("");
     });
 
-    it("splits the thinking into one item per thought", () => {
-        // The thinking is never one lump: every thought is its own row.
+    it("splits the thinking into paragraphs for goal extraction", () => {
+        // The split finds the goal and drops blank thoughts; the block
+        // paints the remaining paragraphs as one thought block.
         expect(sessionProcessThinkingItems("先想第一件事。\n\n再想第二件事。"))
             .toEqual(["先想第一件事。", "再想第二件事。"]);
         expect(sessionProcessThinkingItems("只有一个念头。")).toEqual(["只有一个念头。"]);
@@ -136,12 +137,12 @@ describe("session process block", () => {
             .toEqual([]);
     });
 
-    it("leads with the goal, paints the thoughts one by one, and closes with the counts", () => {
+    it("leads with the goal, paints the thinking as one block, and closes with the counts", () => {
         const msg: ChatMessage = {
             id: "session-1",
             role: "assistant",
             content: `${marker("bash-1")}\n\n先在本机做一次连通性和 DNS 实测，再解释原因。`,
-            reasoning: "DNS 可能是元凶，先看解析。",
+            reasoning: "DNS 可能是元凶，先看解析。\n\n再看解析代码。",
             toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
             timestamp: Date.now(),
         };
@@ -173,8 +174,10 @@ describe("session process block", () => {
         expect(goal.textContent || "").toContain("先在本机做一次连通性和 DNS 实测");
         // One paragraph is all goal, so there is no progress block under it.
         expect(screen.queryByTestId("assistant-process-body")).toBeNull();
-        // The thinking is one row per thought, not one lump.
+        // The paragraphs are one thought block, not a stack of rows.
+        expect(screen.getAllByTestId("coding-agent-thought")).toHaveLength(1);
         expect(thought.textContent || "").toContain("DNS 可能是元凶");
+        expect(thought.textContent || "").toContain("再看解析代码");
         // Goal → thought → the call that runs now → the closing line.
         expect(goal.compareDocumentPosition(thought) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(thought.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -184,6 +187,11 @@ describe("session process block", () => {
         expect(summary.textContent || "").toContain("执行 1 条命令");
         // The running call owns the strip, so it is not a row as well.
         expect(screen.queryAllByTestId("assistant-process-call")).toHaveLength(0);
+        // No finished rows to fold: the closing line is a status, not a
+        // switch that promises an open doing nothing.
+        expect(summary.tagName).toBe("DIV");
+        expect(summary.getAttribute("aria-expanded")).toBeNull();
+        expect(summary.querySelector(".caps-process-summary-chevron")).toBeNull();
     });
 
     it("keeps the progress below the goal line", () => {
@@ -772,15 +780,15 @@ describe("session process block", () => {
         expect(goal.textContent || "").toContain("让我先查实际状态");
         expect(goal.textContent || "").not.toContain("```");
         expect(goal.textContent || "").not.toContain("netns");
-        // The fence with the code behind it stays a row, and the later
-        // thought follows it, so nothing of the turn is lost, the rows
-        // read forward, and the count still names the rows above it.
+        // The fence with the code behind it and the later thought are one
+        // thinking phase: one block keeps both, in order, so nothing of the
+        // turn is lost and the count still names the block above it.
         const thoughts = screen.getAllByTestId("coding-agent-thought");
-        expect(thoughts).toHaveLength(2);
+        expect(thoughts).toHaveLength(1);
         expect(thoughts[0].textContent || "").toContain("netns dns show encryption");
-        expect(thoughts[1].textContent || "").toContain("再看解析代码");
+        expect(thoughts[0].textContent || "").toContain("再看解析代码");
         const summary = screen.getByTestId("assistant-process-summary");
-        expect(summary.textContent || "").toContain("思考 2 次");
+        expect(summary.textContent || "").toContain("思考 1 次");
     });
 
     it("does not mark an earlier thought live when the last thought became the goal", () => {

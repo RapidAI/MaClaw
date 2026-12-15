@@ -7,9 +7,9 @@ import { codingAgentRoundDetailLabel, type CodingProcessRoundCounts } from "./co
 
 /**
  * The session agent's turn, the way a reader wants to meet it: the goal
- * the model stated, the operations behind it (every thought on its own
- * row, every call on its own row), and a closing line that names what
- * the turn did.
+ * the model stated, the operations behind it (its thinking as one block,
+ * every call on its own row), and a closing line that names what the turn
+ * did.
  *
  * The coding trail has the same shape with its own rounds, so this is the
  * ordinary-chat counterpart: one turn, one goal, one set of operations,
@@ -103,15 +103,15 @@ export function sessionProcessGoalText(text: string): string {
 }
 
 /**
- * The turn's thinking, one item per paragraph.
+ * The turn's thinking, split into paragraphs.
  *
- * The coding trail shows every thought on its own row; a session turn gets
- * the same treatment, so the thinking is never one lump. A blank line ends
- * a thought; a fenced code block is never split.
- *
- * A thought with nothing to read — whitespace, a rule, a step banner — is
- * not a thought: the coding trail drops those too, and the count on the
- * closing line must match the rows above it.
+ * The split is how the goal is found (the first thought that can carry it
+ * becomes the goal line) and how blank thoughts — whitespace, a rule, a
+ * step banner — are dropped so the count on the closing line matches what
+ * is drawn. The block itself paints every remaining paragraph as ONE
+ * thought block: the paragraphs had no call between them, so a stack of
+ * identical 思考过程 rows only repeated the same label. A blank line ends a
+ * paragraph; a fenced code block is never split.
  */
 export function sessionProcessThinkingItems(reasoning: string): string[] {
     const text = (reasoning || "").trim();

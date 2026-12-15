@@ -4113,8 +4113,8 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
    first and opens the rows only when they need them. */
 .caps-process-round { margin: 0 0 2px; }
 /* The session agent's block: the same shape as a coding round — the
-   goal the model states, the operations behind it (every thought on its own
-   row, every call on its own row), and the closing line with the counts. */
+   goal the model states, the operations behind it (its thinking as one
+   block, every call on its own row), and the closing line with the counts. */
 .mc-session-process { margin: 0; }
 .mc-session-process-text { margin: 0 0 6px; }
 .mc-session-process-body { margin: 0; }
@@ -4123,6 +4123,9 @@ button.capc-sub-row--more { width: 100%; border: 0; background: none; color: inh
 .mc-session-process-calls { margin: 0; padding: 0; }
 .caps-process-narration { margin: 0; padding: 6px 2px 2px; color: var(--theme-text-primary, #24364e); font-size: 13px; font-weight: 600; line-height: 1.6; white-space: pre-wrap; overflow-wrap: break-word; }
 .caps-process-round-summary { display: flex; align-items: center; gap: 6px; width: 100%; margin: 2px 0 0; padding: 0 2px; border: none; background: none; color: var(--theme-text-muted, #5b6b80); font: inherit; font-size: 13px; line-height: 26px; text-align: left; cursor: pointer; }
+/* A round with no rows to fold is a status, not a switch: no pointer, no
+   chevron, nothing to promise. */
+.caps-process-round-summary--static { cursor: default; }
 .caps-process-round-summary-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A folded round keeps its chevron: the closing line is the switch
    that opens the rows, so it has to look like one. */

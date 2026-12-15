@@ -491,7 +491,7 @@ createRoot(rootEl).render(
             </div>
 
             <div className="tcp-section">
-                <p className="tcp-label">会话 agent：目标 → 思考（逐条）→ 工具调用 → 汇总（做了啥），与编程轨迹同形；落定后过程块整个收走，只留答案</p>
+                <p className="tcp-label">会话 agent：目标 → 思考（合并为一块）→ 工具调用 → 汇总（做了啥），与编程轨迹同形；落定后过程块整个收走，只留答案</p>
                 <div className="tcp-bubble">
                     {renderMessage({
                         id: 'preview-session',
@@ -690,7 +690,7 @@ createRoot(rootEl).render(
             </div>
 
             <div className="tcp-section">
-                <p className="tcp-label">编码轨迹：思考 + 工具逐条列出，汇总行收尾</p>
+                <p className="tcp-label">编码轨迹：连续思考合并为一块，工具逐条列出，汇总行收尾</p>
                 <div className="tcp-trail">
                     <CodingAgentProcessTimeline
                         items={trail}

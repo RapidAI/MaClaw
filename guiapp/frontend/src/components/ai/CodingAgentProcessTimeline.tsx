@@ -187,6 +187,7 @@ function CodingAgentProcessRoundSummaryImpl({
     onToggle,
     roundKey,
     onToggleRound,
+    expandable = true,
     testId = "coding-agent-round-summary",
 }: {
     /** The aggregate line of the round, already counted. */
@@ -195,10 +196,33 @@ function CodingAgentProcessRoundSummaryImpl({
     onToggle?: () => void;
     roundKey?: string;
     onToggleRound?: (key: string) => void;
+    /**
+     * False when the round has no rows to fold: the line is then a status,
+     * not a switch. A button with nothing behind it promises an open that
+     * does nothing, and the chevron is the promise.
+     */
+    expandable?: boolean;
     /** The anchor a test looks for. The session block has its own. */
     testId?: string;
 }): React.ReactElement | null {
     if (!summary) return null;
+    const mark = (
+        <span aria-hidden="true" className="assistant-reasoning-mark">
+            <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
+        </span>
+    );
+    const text = <span className="caps-process-round-summary-text">{summary}</span>;
+    if (!expandable) {
+        return (
+            <div
+                className="caps-process-round-summary caps-process-round-summary--static"
+                data-testid={testId}
+            >
+                {mark}
+                {text}
+            </div>
+        );
+    }
     const handleClick = () => {
         if (onToggleRound && roundKey !== undefined) onToggleRound(roundKey);
         else onToggle?.();
@@ -211,10 +235,8 @@ function CodingAgentProcessRoundSummaryImpl({
             aria-expanded={open}
             onClick={handleClick}
         >
-            <span aria-hidden="true" className="assistant-reasoning-mark">
-                <CodingAgentProcessIcon kind="brain" className="assistant-reasoning-mark-icon" />
-            </span>
-            <span className="caps-process-round-summary-text">{summary}</span>
+            {mark}
+            {text}
             {/* The chevron is the affordance: the closing line is also the
                 switch that opens the rows, so it shows one either way. */}
             <span className="caps-process-summary-chevron" aria-hidden="true">
@@ -578,6 +600,7 @@ function CodingAgentProcessTimelineImpl({
                             open={open}
                             roundKey={round.key}
                             onToggleRound={toggleRound}
+                            expandable={round.tools.length > 0}
                         />
                     </div>
                 );
