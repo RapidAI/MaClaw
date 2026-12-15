@@ -4,7 +4,7 @@ import type { Theme } from "./aiAssistantPanelTheme";
 import { CodingAgentProcessIcon } from "./CodingAgentProcessIcon";
 import { CodingAgentProcessRoundSummary } from "./CodingAgentProcessTimeline";
 import { CodingAgentThinkingTimelineItem } from "./CodingAgentThinkingTimelineItem";
-import { codingAgentRoundSummaryText } from "./codingProcessRounds";
+import { codingAgentRoundSummaryText, type CodingProcessRoundCounts } from "./codingProcessRounds";
 import {
     sessionProcessCallRows,
     sessionProcessCounts,
@@ -58,6 +58,42 @@ const NO_THINKING_PLAN: SessionProcessThinkingPlan = {
     phases: [],
     liveRowOnGoal: false,
 };
+
+/**
+ * Same calls, field by field. A live turn re-renders on every token flush
+ * with a fresh array around the same calls, so comparing the fields keeps
+ * the cached rows and counts valid through the stream.
+ */
+function sameSessionCalls(
+    previous: readonly AssistantToolCall[],
+    next: readonly AssistantToolCall[],
+): boolean {
+    if (previous === next) return true;
+    if (previous.length !== next.length) return false;
+    for (let index = 0; index < next.length; index++) {
+        const before = previous[index];
+        const after = next[index];
+        if (before === after) continue;
+        if (!before || !after) return false;
+        if (
+            before.id !== after.id
+            || before.name !== after.name
+            || before.action !== after.action
+            || before.detail !== after.detail
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+interface SessionProcessCallCache {
+    calls: AssistantToolCall[];
+    lang: string;
+    liveCallId?: string;
+    rows: SessionProcessCallRow[];
+    counts: Map<number, CodingProcessRoundCounts>;
+}
 
 /** One thought of a session turn, shaped like a coding trail thought. */
 function sessionThoughtItem(id: string, content: string): CodingAgentTimelineItem {
@@ -151,6 +187,11 @@ export function SessionAgentProcessBlock({
     const toggleOpen = React.useCallback(() => {
         setUserOpen((prev) => !(prev ?? wasLive));
     }, [wasLive]);
+    // The call rows and counts depend on the calls, not on the streaming
+    // text; the live turn re-renders on every token flush, so they are cached
+    // on the call fields instead of being rebuilt (and their details
+    // JSON-parsed again) on every flush.
+    const callCache = React.useRef<SessionProcessCallCache | null>(null);
     // While the turn runs it has a goal: what the model said it was about
     // to do. The goal is the model's own words when it wrote any, and its
     // first thought when it went straight to a tool call — a turn like that
@@ -209,10 +250,30 @@ export function SessionAgentProcessBlock({
     // settled thought; the closing line still says 正在思考.
     const liveThoughtIsRow = thoughtLive && !plan.liveRowOnGoal;
     // The live strip shows the call that runs now; the rows are the others.
-    const rows = sessionProcessCallRows(calls, lang, liveCallId);
-    // The count on the closing line names the block above it: the thought
-    // that became the goal is not in the block, so it is not counted either.
-    const counts = sessionProcessCounts(calls, phases.length);
+    let callCacheEntry = callCache.current;
+    if (
+        !callCacheEntry
+        || callCacheEntry.lang !== lang
+        || callCacheEntry.liveCallId !== liveCallId
+        || !sameSessionCalls(callCacheEntry.calls, calls)
+    ) {
+        callCacheEntry = {
+            calls,
+            lang,
+            liveCallId,
+            rows: sessionProcessCallRows(calls, lang, liveCallId),
+            counts: new Map(),
+        };
+        callCache.current = callCacheEntry;
+    }
+    const rows = callCacheEntry.rows;
+    // The count on the closing line names the blocks above it: the thought
+    // that became the goal is not in a block, so it is not counted either.
+    let counts = callCacheEntry.counts.get(phases.length);
+    if (!counts) {
+        counts = sessionProcessCounts(calls, phases.length);
+        callCacheEntry.counts.set(phases.length, counts);
+    }
     const summary = codingAgentRoundSummaryText(counts, lang, {
         livePrefix: live && open ? activity : undefined,
     });
