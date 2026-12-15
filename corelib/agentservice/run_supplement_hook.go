@@ -65,6 +65,9 @@ type supplementHook struct {
 	mu sync.Mutex
 	// take drains this run's queue exactly once per item.
 	take func() []*RunSupplement
+	// pending answers whether a supplement is queued without consuming it.
+	// Read by DeferAskUser before the loop would honor an ask_user pause.
+	pending func() bool
 	// hold blocks while the run is paused; nil when pausing is unavailable.
 	hold func()
 	// record persists the control-plane delivery evidence after injection.
@@ -94,10 +97,11 @@ func newSupplementHook(svc *Service, botID, runID string) agent.LoopHooks {
 		return agent.DefaultLoopHooks{}
 	}
 	return &supplementHook{
-		botID: botID,
-		runID: runID,
-		take:  func() []*RunSupplement { return svc.takePendingRunSupplements(runID) },
-		hold:  func() { svc.holdAtStepBoundary(runID) },
+		botID:   botID,
+		runID:   runID,
+		take:    func() []*RunSupplement { return svc.takePendingRunSupplements(runID) },
+		pending: func() bool { return svc.HasPendingRunSupplement(runID) },
+		hold:    func() { svc.holdAtStepBoundary(runID) },
 		record: func(items []*RunSupplement, iteration int) {
 			svc.recordRunSupplementRequirementOutcome(runID, items, "requirement_applied", iteration)
 		},
@@ -156,6 +160,17 @@ func (h *supplementHook) TransformConversation(conversation []interface{}) []int
 	}
 	notifyRunSupplementApplied(h.botID, h.runID, taken)
 	return out
+}
+
+// DeferAskUser keeps the loop from pausing when a supplement for this run is
+// still queued for the next iteration. Honoring the pause would end the run
+// and reap the person's newest words as missed; deferring replaces the pause
+// marker with a note and lets the next TransformConversation fold them in.
+func (h *supplementHook) DeferAskUser(*agent.AskUserRequest) bool {
+	if h == nil || h.pending == nil {
+		return false
+	}
+	return h.pending()
 }
 
 // OnToolExecuted is a no-op. It is implemented rather than embedded because a

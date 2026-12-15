@@ -56,6 +56,12 @@ func requestDesktopTakeover(ctx context.Context, scope agentruntime.Scope, reaso
 	if reason == "" {
 		return "", fmt.Errorf("request_takeover requires reason")
 	}
+	// A supplement queued for the next loop iteration means the person has
+	// changed the task; taking the desktop over now would act on the stale
+	// plan. Let the next iteration re-plan first.
+	if desktopSupplementPending(scope) {
+		return desktopSupplementGuardNote, nil
+	}
 	// The class is the host's own reading of what the person has to do.
 	// The reason stays the model's own words: it goes to the human channel
 	// (the note below), never to the attention line the host speaks with.
@@ -123,6 +129,9 @@ func requestDesktopQRScan(ctx context.Context, scope agentruntime.Scope, reason,
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
 		return "", fmt.Errorf("request_scan requires reason")
+	}
+	if desktopSupplementPending(scope) {
+		return desktopSupplementGuardNote, nil
 	}
 	if !desktopIsolatedBot(scope) {
 		return "", fmt.Errorf("request_scan is only for an android tablet or phone; a linux desktop uses request_takeover")

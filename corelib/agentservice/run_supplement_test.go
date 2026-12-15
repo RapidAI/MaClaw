@@ -147,6 +147,57 @@ func TestRunSupplementReapReportsMissed(t *testing.T) {
 	}
 }
 
+// The pending probe must answer without consuming: the supplement may only be
+// drained by TransformConversation, or a guard would silently swallow it.
+func TestRunSupplementPendingProbeIsReadOnly(t *testing.T) {
+	svc := testServiceForSupplements()
+	svc.supplements.append("run_pending", "改成三十多块的", time.Now())
+	if !svc.HasPendingRunSupplement("run_pending") {
+		t.Fatal("queued supplement was not reported pending")
+	}
+	if svc.HasPendingRunSupplement("run_other") || svc.HasPendingRunSupplement("") || svc.HasPendingRunSupplement("   ") {
+		t.Fatal("pending probe matched a run without a queued supplement")
+	}
+	var nilSvc *Service
+	if nilSvc.HasPendingRunSupplement("run_pending") {
+		t.Fatal("nil service must answer false")
+	}
+	if !svc.HasPendingRunSupplement("run_pending") {
+		t.Fatal("probe consumed the queued supplement")
+	}
+	taken := svc.takePendingRunSupplements("run_pending")
+	if len(taken) != 1 {
+		t.Fatalf("take after probe = %d, want 1", len(taken))
+	}
+	if svc.HasPendingRunSupplement("run_pending") {
+		t.Fatal("applied supplement still reported pending")
+	}
+}
+
+// The loop hook defers an ask_user pause only while a supplement is queued for
+// its own run.
+func TestSupplementHookDefersAskUserOnlyWhilePending(t *testing.T) {
+	svc := testServiceForSupplements()
+	hook := newSupplementHook(svc, "bot-1", "run_defer")
+	deferrer, ok := hook.(agent.AskUserDeferrer)
+	if !ok {
+		t.Fatal("supplement hook does not implement AskUserDeferrer")
+	}
+	if deferrer.DeferAskUser(&agent.AskUserRequest{Question: "pay?"}) {
+		t.Fatal("deferred with nothing queued")
+	}
+	svc.supplements.append("run_defer", "重新找30多块的", time.Now())
+	if !deferrer.DeferAskUser(&agent.AskUserRequest{Question: "pay?"}) {
+		t.Fatal("did not defer while a supplement is queued")
+	}
+	if len(svc.takePendingRunSupplements("run_defer")) != 1 {
+		t.Fatal("asking to defer consumed the supplement")
+	}
+	if deferrer.DeferAskUser(&agent.AskUserRequest{Question: "pay?"}) {
+		t.Fatal("still deferred after the supplement was applied")
+	}
+}
+
 // I5: without a run identity nothing is delivered. This is the guard that stops
 // the queue from falling back to a session-wide guess if wiring regresses.
 func TestSupplementHookDisabledWithoutRunID(t *testing.T) {

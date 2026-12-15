@@ -137,6 +137,19 @@ applied:
 	return taken
 }
 
+// hasQueued reports whether any supplement for a run is still waiting for the
+// loop's next safe point. It is read-only on purpose: the guard that asks
+// "did the person just change the task" must never consume the item — only
+// TransformConversation does that, at most once.
+func (r *runSupplements) hasQueued(runID string) bool {
+	for _, item := range r.items[runID] {
+		if item != nil && item.State == runSupplementStateQueued {
+			return true
+		}
+	}
+	return false
+}
+
 // applied returns every supplement that reached the run, newest last. Used to
 // rebuild the rotating summary from scratch.
 func (r *runSupplements) applied(runID string) []*RunSupplement {
@@ -359,6 +372,30 @@ func (s *Service) takePendingRunSupplements(runID string) []*RunSupplement {
 		return nil
 	}
 	return s.supplements.takeQueued(runID, s.now())
+}
+
+// HasPendingRunSupplement reports whether the run has a supplement queued
+// that the loop has not folded into the conversation yet.
+//
+// It exists for callers outside the loop that are about to take an
+// irreversible or interrupting step on the run's behalf (handing the desktop
+// to the person, pausing for payment). A pending supplement means the person
+// has already changed the task; taking the old step would terminate the run
+// and reap their words as missed.
+func (s *Service) HasPendingRunSupplement(runID string) bool {
+	if s == nil {
+		return false
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return false
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.supplements == nil {
+		return false
+	}
+	return s.supplements.hasQueued(runID)
 }
 
 // recordRunSupplementRequirementOutcome writes the durable control-plane

@@ -544,6 +544,12 @@ func desktopCheckoutPause(scope agentruntime.Scope, approval desktopCheckoutAppr
 	if desktopUnattended(scope.InstanceID) {
 		return "", errDesktopCheckoutUnattended
 	}
+	// The person just changed the task; a pending supplement will reach the
+	// model on the next iteration. Do not open a payment episode or ask them
+	// to pay for an order they already replaced.
+	if desktopSupplementPending(scope) {
+		return desktopSupplementGuardNote, nil
+	}
 	if approval.Takeover {
 		if episode, ok := desktopPaymentEpisodeFor(scope); ok && episode.State == desktopPaymentVerifying {
 			return "", errDesktopCheckoutVerification

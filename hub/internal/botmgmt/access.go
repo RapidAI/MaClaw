@@ -1086,9 +1086,15 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 			return BotAdmission{}, ErrNoDesktopTurn
 		}
 		if admit && errors.Is(busyErr, ErrDesktopBusy) && !desktopQueueSuppressed(ctx) && !hubStartedTurn(clientMessageID) {
-			queuedAck := intakeAck
-			if strings.TrimSpace(queuedAck) == "" {
-				queuedAck = desktopQueuedAck(desktopAckContent(content, continues))
+			// The task acknowledged by intake is not running yet: it is
+			// waiting behind the live run. Lead with that fact instead of
+			// showing only intake's "I am doing X now" sentence, which would
+			// read as already under way while the old run keeps working (and
+			// can still hand the desktop over for its own step).
+			queuedAck := desktopQueuedAck(desktopAckContent(content, continues))
+			taskAck := strings.TrimSpace(intakeAck)
+			if taskAck != "" {
+				queuedAck = queuedAck + "\n" + taskAck
 			}
 			// Queue replay already holds the durable row as "starting". Do
 			// not enqueue a second copy (or wipe secrets on the first via
@@ -1105,10 +1111,13 @@ func (s *Service) deliverDesktopMessage(ctx context.Context, tenantID, userID, b
 				Kind:            "new",
 				CommitmentID:    intakeCommitmentID,
 				Instruction:     content,
-				Ack:             queuedAck,
-				Secrets:         desktopSecretBag(ctx),
-				NoteIDs:         dispatchNotes(ctx),
-				Continuation:    continues,
+				// Store the task ack only: the queue line is added by whoever
+				// renders a parked reply (held re-park prepends its own), so
+				// persisting the combined line would repeat "先排着" later.
+				Ack:          taskAck,
+				Secrets:      desktopSecretBag(ctx),
+				NoteIDs:      dispatchNotes(ctx),
+				Continuation: continues,
 			})
 			if qerr == nil {
 				return BotAdmission{Accepted: true, Queued: true, Position: pos, Ack: queuedAck, Kind: "new", ClientMessageID: clientMessageID}, nil

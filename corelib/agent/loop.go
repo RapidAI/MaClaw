@@ -1634,6 +1634,21 @@ type LoopHooks interface {
 	TransformConversation(conversation []interface{}) []interface{}
 }
 
+// AskUserDeferrer is an optional loop hook. It is consulted when a tool
+// call returned an ask_user pause marker while newer user input (a queued
+// supplement) has not been folded into the conversation yet. Returning true
+// makes the loop discard the marker with AskUserDeferredBySupplementNote and
+// continue: the next iteration's TransformConversation delivers the new words
+// and the model re-plans instead of ending the run with a stale question.
+type AskUserDeferrer interface {
+	DeferAskUser(req *AskUserRequest) bool
+}
+
+// AskUserDeferredBySupplementNote replaces a pause marker whose pause was
+// deferred because the person's newest instruction is still queued. It is a
+// plain tool result, not a marker, so it can never pause the turn again.
+const AskUserDeferredBySupplementNote = "USER_UPDATED_REQUEST: 用户刚刚补充或更改了要求，这条最新要求会在下一轮进入上下文。这一步的暂停/交还请求已经搁置：不要重复这一步，也不要按旧要求请用户支付、登录或确认；请按用户最新要求重新规划。"
+
 // ToolBatchMetadata describes a complete assistant tool-call batch after every
 // call has a paired result in HistoryDelta. It deliberately excludes arguments
 // and raw results: persistence hosts already receive the safe conversation
@@ -1731,6 +1746,16 @@ func (c loopHooksChain) TransformConversation(conversation []interface{}) []inte
 		}
 	}
 	return out
+}
+
+// DeferAskUser lets the first hook with a queued supplement defer a pause.
+func (c loopHooksChain) DeferAskUser(req *AskUserRequest) bool {
+	for _, h := range c {
+		if deferrer, ok := h.(AskUserDeferrer); ok && deferrer.DeferAskUser(req) {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrRestartYield is a step-boundary stop for a service restart. It is not
@@ -4710,6 +4735,16 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				// pending ask for later trimming.
 				if llmReplanAlreadyRequested(cb) {
 					replacePausedToolResult(&execResult, &result)
+					lastToolOutcome = toolOutcomeFromExecutionResult(execResult)
+				} else if deferrer, ok := h.(AskUserDeferrer); ok && deferrer.DeferAskUser(askReq) {
+					// A supplement the person just sent is still queued for
+					// the next iteration. Pausing here would end the run and
+					// reap those words as missed, leaving a stale question on
+					// the task the person already changed. Replace the marker
+					// with a plain note and keep going so the next
+					// TransformConversation folds the supplement in.
+					execResult.Result = AskUserDeferredBySupplementNote
+					result = AskUserDeferredBySupplementNote
 					lastToolOutcome = toolOutcomeFromExecutionResult(execResult)
 				} else {
 					workingState = applyThenSeekUser(workingState, &wsBatch, userText, executedTools, loopProjectedGoal(cb))
