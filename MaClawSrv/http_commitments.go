@@ -14,7 +14,7 @@ func commitmentErrorStatus(err error) int {
 	if errors.Is(err, agentservice.ErrCommitmentNotFound) || errors.Is(err, agentservice.ErrRunNotFound) {
 		return http.StatusNotFound
 	}
-	if errors.Is(err, agentservice.ErrRunNotRunning) {
+	if errors.Is(err, agentservice.ErrRunNotRunning) || errors.Is(err, agentservice.ErrCommitmentClosed) {
 		return http.StatusConflict
 	}
 	return http.StatusInternalServerError

@@ -4786,7 +4786,8 @@ describe('DesktopBotWorkspace', () => {
         expect(screen.getByText('发布知乎文章')).toBeTruthy();
         expect(within(taskRows[1]).getByText('等待回复').className).toContain('is-attention');
         expect(within(taskRows[1]).getByText(/开始 10-22 15:10/)).toBeTruthy();
-        expect(screen.getAllByText('现在发布，还是先保存草稿？').length).toBeGreaterThan(0);
+        // Duplicate step echoing commitment_open_question is suppressed so the question renders once.
+        expect(within(taskRows[1]).getAllByText('现在发布，还是先保存草稿？')).toHaveLength(1);
         expect(within(taskRows[3]).getByText('已暂停').className).toContain('is-muted');
         expect(within(taskRows[5]).getByText('等待定时唤醒').className).toContain('is-waiting');
         expect(within(taskRows[5]).getByText(/开始 11-14 21:32 · 下次唤醒 11-15 09:00/)).toBeTruthy();
@@ -4811,17 +4812,15 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(resumeCommitment).toHaveBeenCalledWith('bot_1', 'cmt_paused_external'));
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-answer-cmt_wait'));
-        let promptInput = await waitFor(() => {
-            const input = document.querySelector('.custom-dialog__input');
-            expect(input).toBeTruthy();
-            return input as HTMLInputElement;
-        });
-        fireEvent.change(promptInput, { target: { value: '先保存草稿' } });
-        fireEvent.click(document.querySelector('.custom-dialog .btn-primary') as HTMLButtonElement);
+        const inlineInput = await screen.findByTestId('desktop-bot-task-input-cmt_wait') as HTMLTextAreaElement;
+        fireEvent.change(inlineInput, { target: { value: '先保存草稿' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-task-submit-cmt_wait'));
         await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_wait', '先保存草稿'));
+        // Action feedback notice survives the post-action task reload.
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-task-notice').textContent).toContain('回复已发出'));
 
         fireEvent.click(screen.getByTestId('desktop-bot-task-priority-cmt_wait'));
-        promptInput = await waitFor(() => {
+        const promptInput = await waitFor(() => {
             const input = document.querySelector('.custom-dialog__input');
             expect(input).toBeTruthy();
             return input as HTMLInputElement;
@@ -5036,9 +5035,57 @@ describe('DesktopBotWorkspace', () => {
 
         const confirm = await screen.findByTestId('desktop-bot-task-confirm-cmt_plain');
         expect(within(confirm).getByText('现在发布，还是先存草稿？')).toBeTruthy();
+        expect(within(confirm).getByTestId('desktop-bot-task-input-cmt_plain')).toBeTruthy();
         expect(within(confirm).getByTestId('desktop-bot-task-other-cmt_plain')).toBeTruthy();
         // No choices to pick, so there is no choice list.
         expect(screen.queryByTestId('desktop-bot-task-option-cmt_plain-0')).toBeNull();
+        // Typing directly into the inline composer submits without opening a modal.
+        fireEvent.change(within(confirm).getByTestId('desktop-bot-task-input-cmt_plain'), { target: { value: '先存草稿' } });
+        fireEvent.click(within(confirm).getByTestId('desktop-bot-task-other-cmt_plain'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_plain', '先存草稿'));
+    });
+
+    it('protects secret task asks from plaintext submission in the task list', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '登录站点',
+                commitment_id: 'cmt_secret', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: { question: '请提供登录密码', input_type: 'secret' },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        expect(await screen.findByTestId('desktop-bot-task-secret-cmt_secret')).toBeTruthy();
+        expect(screen.queryByTestId('desktop-bot-task-input-cmt_secret')).toBeNull();
+    });
+
+    it('preserves inline draft text when submitting a task answer fails', async () => {
+        answerCommitment.mockRejectedValueOnce(new Error('network down'));
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '确认参数',
+                commitment_id: 'cmt_retry', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: { question: '需要用哪个目录？' },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const input = await screen.findByTestId('desktop-bot-task-input-cmt_retry') as HTMLTextAreaElement;
+        fireEvent.change(input, { target: { value: '/data/exp-2' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-task-other-cmt_retry'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_retry', '/data/exp-2'));
+        await waitFor(() => expect(screen.getByTestId('desktop-bot-task-notice').textContent).toContain('network down'));
+        expect((screen.getByTestId('desktop-bot-task-input-cmt_retry') as HTMLTextAreaElement).value).toBe('/data/exp-2');
     });
 
     it('keeps an early result on the job that is still waiting for its id', async () => {

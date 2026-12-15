@@ -1934,6 +1934,58 @@ var chatSendsAfterAsk = mbotHarness.calls.filter(function (call) {
 }).length;
 if (chatSendsAfterAsk !== chatSendsBeforeAsk + 1) throw new Error("the ask pick did not answer in the chat");
 
+// Commitment-backed waiting tasks answer directly through /commitments/{id}/answers
+// (not generic chat /messages), support open-ended input, and control via commitment routes.
+var savedActiveRuns = mbotHarness.activeRuns;
+mbotHarness.activeRuns = [
+  {
+    run_id: "", bot_id: "linux-1", source: "commitment", status: "waiting", task: "登录站点导出报表",
+    commitment_id: "cmt-choice", commitment_status: "waiting", commitment_wait_reason: "user_input",
+    waiting_for_user: true,
+    commitment_pending_ask: { question: "请确认是否已完成登录", input_type: "choice", options: ["我已完成这一步，请继续", "这一步我过不去，请帮我换个方式"] }
+  },
+  {
+    run_id: "", bot_id: "linux-1", source: "commitment", status: "waiting", task: "填写目标目录",
+    commitment_id: "cmt-open", commitment_status: "waiting", commitment_wait_reason: "user_input",
+    waiting_for_user: true,
+    commitment_open_question: "要保存到哪个目录？"
+  }
+];
+var detailsTabForReload = mbotFind(document.getElementById("computer-tabs"), function (el) {
+  return el.tagName === "button" && el.dataset.tab === "details";
+}, "details tab");
+mbotClick(detailsTabForReload);
+mbotClick(tasksTab);
+var cmtPick = mbotFind(taskPanel, function (el) { return el.tagName === "button" && el.textContent === "我已完成这一步，请继续"; }, "commitment option pick");
+mbotClick(cmtPick);
+var cmtAnswerCalls = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/commitments/cmt-choice/answers" &&
+    call.body && call.body.answer === "我已完成这一步，请继续" && Boolean(call.body.message_id);
+});
+if (cmtAnswerCalls.length !== 1) throw new Error("commitment option did not post to /commitments/answers: " + JSON.stringify(cmtAnswerCalls));
+
+var openInput = mbotFind(taskPanel, function (el) { return el.tagName === "input" && el.dataset && el.dataset.taskDraftKey === "cmt-open"; }, "open commitment input");
+openInput.value = "/tmp/reports";
+var openReplyBtn = mbotFind(taskPanel, function (el) { return el.tagName === "button" && el.textContent === "回复"; }, "open commitment reply button");
+mbotClick(openReplyBtn);
+var openAnswerCalls = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/commitments/cmt-open/answers" &&
+    call.body && call.body.answer === "/tmp/reports" && Boolean(call.body.message_id);
+});
+if (openAnswerCalls.length !== 1) throw new Error("open commitment reply did not post to /commitments/answers: " + JSON.stringify(openAnswerCalls));
+
+// Commitment-backed waiting tasks without a run_id pause/stop through /commitments/{id}/...
+var cmtStopBtn = mbotFind(taskPanel, function (el) { return el.tagName === "button" && el.textContent === "停止"; }, "commitment stop");
+mbotClick(cmtStopBtn);
+var cmtCancelCalls = mbotHarness.calls.filter(function (call) {
+  return call.method === "POST" && call.url === "/api/v1/bots/linux-1/commitments/cmt-choice/cancel";
+});
+if (cmtCancelCalls.length !== 1) throw new Error("commitment stop did not post to /commitments/cancel: " + JSON.stringify(cmtCancelCalls));
+
+mbotHarness.activeRuns = savedActiveRuns;
+mbotClick(detailsTabForReload);
+mbotClick(tasksTab);
+
 // ---------- 定时任务 tab lists the timers and can delete one ----------
 mbotHarness.scheduleList = [
   { id: "cron-1", name: "每 10 分钟汇报", action: "汇报任务状态", interval_minutes: 10, next_run_at: "2026-12-13T08:00:00Z" }

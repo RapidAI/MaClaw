@@ -544,7 +544,7 @@ func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease,
 		return
 	}
 	question := ""
-	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput {
+	if c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitUserInput || c.WaitReason == CommitmentWaitManualReview) {
 		// A run that parked without naming the question keeps the one on
 		// the record: it is still the question this duty is waiting on,
 		// and a question nobody can name helps nobody.
@@ -2963,14 +2963,15 @@ func (s *Service) ReportCommitmentResourceWait(runID string, waiting bool, detai
 }
 
 func (s *Service) AnswerCommitmentQuestion(ctx context.Context, p Principal, commitmentID, messageID, answer string) error {
-	before, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	_, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
 	if err != nil {
 		return err
 	}
-	if err := db.AnswerCommitmentQuestion(ctx, commitmentID, messageID, answer); err != nil {
+	transitioned, err := db.AnswerCommitmentQuestionWithTransition(ctx, commitmentID, messageID, answer)
+	if err != nil {
 		return err
 	}
-	if before.Status == CommitmentStatusWaiting && (before.WaitReason == CommitmentWaitUserInput || before.WaitReason == CommitmentWaitManualReview) {
+	if transitioned {
 		fireKey := commitmentID + ":answer:" + strings.TrimSpace(messageID)
 		if strings.TrimSpace(messageID) == "" {
 			fireKey = commitmentID + ":answer:" + fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
@@ -3213,11 +3214,13 @@ func commitmentAskKey(text string) string {
 }
 
 func (s *Service) GetCommitmentProjection(ctx context.Context, p Principal, commitmentID string) (CommitmentProjection, error) {
-	c, _, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
+	c, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
 	if err != nil {
 		return CommitmentProjection{}, err
 	}
-	return commitmentProjection(c), nil
+	projection := commitmentProjection(c)
+	attachCommitmentPendingAsk(ctx, db, &projection)
+	return projection, nil
 }
 
 func (s *Service) GetCommitmentCheckpoint(ctx context.Context, p Principal, commitmentID string) (CommitmentCheckpoint, error) {

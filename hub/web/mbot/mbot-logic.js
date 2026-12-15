@@ -229,6 +229,19 @@
     };
   };
 
+  // 持久任务（commitment）的操作：回答 / 暂停 / 继续 / 取消。等待用户回复的
+  // 任务往往没有活跃的 run_id，必须直达 commitment 路由才能精准送达并唤醒。
+  root.mbotCommitmentAction = function (botId, commitmentID, action, body) {
+    var kind = action === "answers" || action === "resume" || action === "cancel" ? action : "pause";
+    return {
+      method: "POST",
+      url: "/api/v1/bots/" + encodeURIComponent(botId || "") + "/commitments/" + encodeURIComponent(commitmentID || "") + "/" + kind,
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: body || {}
+    };
+  };
+
   // 删掉一个定时任务。
   root.mbotScheduleDelete = function (botId, taskID) {
     return {

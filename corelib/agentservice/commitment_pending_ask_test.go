@@ -369,3 +369,80 @@ func TestCommitmentProjectionPrefersTheDutyQuestion(t *testing.T) {
 	}
 	t.Fatalf("the duty is missing from the projection: %#v", items)
 }
+
+func TestGetCommitmentProjectionCarriesPendingAskAndHandoffFlag(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	question := "请完成桌面登录后继续。"
+	sess.Metadata = map[string]string{
+		sessionMetaPendingAskUser:               "true",
+		sessionMetaPendingAskUserQuestion:       question,
+		sessionMetaPendingAskUserInputType:      "text",
+		sessionMetaPendingAskUserHandoffAnswers: "1",
+	}
+	if err := store.SaveSession(*sess); err != nil {
+		t.Fatal(err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-get-proj-handoff",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "登录后台",
+		Request:   "登录后导出报表",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, question, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := svc.GetCommitmentProjection(ctx, p, c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PendingAsk == nil || !got.PendingAsk.HandoffAnswers || len(got.PendingAsk.Options) != 2 {
+		t.Fatalf("GetCommitmentProjection pending ask = %#v", got.PendingAsk)
+	}
+}
+
+func TestAnswerCommitmentQuestionRejectsClosedAndPreventsDuplicateWakeups(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-answer-atomic",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "确认方案",
+		Request:   "帮我确认部署方案",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question=? WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, "选方案 A 还是 B？", c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// First answer transitions waiting -> in_progress and schedules one wakeup.
+	transitioned1, err := store.AnswerCommitmentQuestionWithTransition(ctx, c.ID, "msg-a1", "方案 A")
+	if err != nil || !transitioned1 {
+		t.Fatalf("first answer transitioned=%v err=%v", transitioned1, err)
+	}
+	// Second answer on the now-in_progress commitment must not transition again.
+	transitioned2, err := store.AnswerCommitmentQuestionWithTransition(ctx, c.ID, "msg-a2", "方案 B")
+	if err != nil || transitioned2 {
+		t.Fatalf("second answer transitioned=%v err=%v", transitioned2, err)
+	}
+
+	// Answering a closed commitment must return ErrCommitmentClosed instead of silently succeeding.
+	if err := store.CancelCommitment(ctx, c.ID, "user", "不需要了"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AnswerCommitmentQuestion(ctx, p, c.ID, "msg-a3", "方案 A"); err == nil || err != ErrCommitmentClosed {
+		t.Fatalf("closed commitment answer err = %v, want ErrCommitmentClosed", err)
+	}
+}

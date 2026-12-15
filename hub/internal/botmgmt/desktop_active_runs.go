@@ -58,9 +58,10 @@ type ActiveDesktopRun struct {
 // ActiveDesktopPendingAsk is one question a duty waits on, with the options
 // the bot offered for it.
 type ActiveDesktopPendingAsk struct {
-	Question  string   `json:"question,omitempty"`
-	InputType string   `json:"input_type,omitempty"`
-	Options   []string `json:"options,omitempty"`
+	Question       string   `json:"question,omitempty"`
+	InputType      string   `json:"input_type,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
 }
 
 type srvRunRow struct {
@@ -75,9 +76,10 @@ type srvRunRow struct {
 // projects it. The choices travel with it: the task list shows the same
 // buttons the chat offered.
 type srvPendingAsk struct {
-	Question  string   `json:"question,omitempty"`
-	InputType string   `json:"input_type,omitempty"`
-	Options   []string `json:"options,omitempty"`
+	Question       string   `json:"question,omitempty"`
+	InputType      string   `json:"input_type,omitempty"`
+	Options        []string `json:"options,omitempty"`
+	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
 }
 
 // srvCommitmentRow is the subset of MaClawSrv's commitment projection the
@@ -483,8 +485,9 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 	// that waits on something else (a timer, an external job) never gets one.
 	if row.WaitingForUser && c.PendingAsk != nil {
 		ask := &ActiveDesktopPendingAsk{
-			Question:  strings.TrimSpace(c.PendingAsk.Question),
-			InputType: strings.TrimSpace(c.PendingAsk.InputType),
+			Question:       strings.TrimSpace(c.PendingAsk.Question),
+			InputType:      strings.TrimSpace(c.PendingAsk.InputType),
+			HandoffAnswers: c.PendingAsk.HandoffAnswers,
 		}
 		for _, option := range c.PendingAsk.Options {
 			if trimmed := strings.TrimSpace(option); trimmed != "" {
@@ -700,10 +703,35 @@ func (s *Service) ReprioritizeDesktopCommitment(ctx context.Context, tenantID, u
 // client id of the message that carries it: MaClawSrv keys the recovery
 // wakeup on it, so two identical sentences still start two turns while a
 // retried post stays deduplicated.
+//
+// When the answered question belongs to a desktop handoff (or while the
+// person still holds this bot's keyboard), Hub also ends the takeover and
+// releases the keyboard pin + attention reason so the resumed wakeup turn
+// can drive the display immediately instead of sitting behind a stale hold.
 func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer, messageID string) error {
+	if s == nil {
+		return ErrSettingsUnavailable
+	}
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		return ErrInvalidInput
 	}
-	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "answers", map[string]string{"answer": answer, "message_id": strings.TrimSpace(messageID)})
+	projection, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
+	if err != nil {
+		return err
+	}
+	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var out map[string]any
+	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/answers"
+	body := map[string]string{"answer": answer, "message_id": strings.TrimSpace(messageID)}
+	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out); err != nil {
+		return err
+	}
+	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
+	if handoffAsk || s.personHasBotKeyboard(tenantID, userID, botID) {
+		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+		s.forgetDesktopAttention(tenantID, userID, botID)
+	}
+	return nil
 }

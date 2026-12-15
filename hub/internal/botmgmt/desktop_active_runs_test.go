@@ -944,3 +944,66 @@ func TestListDesktopTasksPreservesPausedAndWaitingOverInProgressCommitment(t *te
 		t.Fatalf("in_progress commitment clobbered waiting_for_user run status to %q", got)
 	}
 }
+
+func TestAnswerDesktopCommitmentReleasesKeyboardAndAttentionOnHandoffAsk(t *testing.T) {
+	answered := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/token":
+			_, _ = w.Write([]byte(`{"access_token":"bearer-alice","principal":{"user_id":"user_alice"}}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/commitments/cmt_handoff":
+			_, _ = w.Write([]byte(`{"id":"cmt_handoff","bot_id":"bot_4","title":"登录网站","status":"waiting","wait_reason":"user_input","pending_ask":{"question":"请在桌面完成登录","input_type":"choice","options":["我已完成这一步，请继续","这一步我过不去，请帮我换个方式"],"handoff_answers":true}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/commitments/cmt_handoff/answers":
+			var body struct {
+				Answer    string `json:"answer"`
+				MessageID string `json:"message_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			answered = body.Answer + "|" + body.MessageID
+			_, _ = w.Write([]byte(`{"ok":true,"commitment_id":"cmt_handoff"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	settings := &memSettings{}
+	raw, err := json.Marshal(record{
+		BaseURL:     srv.URL,
+		AccessToken: "secret-token",
+		AdminSecret: "admin-secret",
+		Principals: []ownerPrincipal{{
+			HubUserID: "alice", TenantID: "maclaw-tenant", UserID: "user_alice", APIKey: "key-alice", APISecret: "sec-alice",
+		}},
+		Grants: []Grant{{ID: "g1", Scope: ScopeUser, TargetID: "alice"}},
+		Bots: []Bot{{
+			ID: "bot_4", Name: "Bot 4", OwnerUserID: "alice", InstanceID: "inst_4", CreatedAt: "2026-11-14T00:00:00Z",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.Set(context.Background(), storageKey("tenant-a"), string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewService(settings)
+	svc.HTTP = srv.Client()
+
+	svc.noteDesktopHeld("tenant-a", "alice", "bot_4", "turn-1")
+	svc.noteDesktopAttention("tenant-a", "alice", "bot_4", "login_wall")
+	if !svc.personHasBotKeyboard("tenant-a", "alice", "bot_4") {
+		t.Fatal("expected keyboard hold before answering handoff commitment")
+	}
+
+	if err := svc.AnswerDesktopCommitment(context.Background(), "tenant-a", "alice", "bot_4", "cmt_handoff", "我已完成这一步，请继续", "task-answer-1"); err != nil {
+		t.Fatalf("AnswerDesktopCommitment: %v", err)
+	}
+	if answered != "我已完成这一步，请继续|task-answer-1" {
+		t.Fatalf("forwarded answer = %q", answered)
+	}
+	if svc.personHasBotKeyboard("tenant-a", "alice", "bot_4") {
+		t.Fatal("keyboard hold remained set after answering handoff commitment")
+	}
+	if reason := svc.DesktopAttention("tenant-a", "alice", "bot_4"); reason != "" {
+		t.Fatalf("attention reason = %q, want cleared", reason)
+	}
+}
