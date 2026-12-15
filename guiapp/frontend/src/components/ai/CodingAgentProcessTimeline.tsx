@@ -26,8 +26,10 @@ import {
     codingAgentRoundCounts,
     codingAgentRoundDetailRows,
     codingAgentRoundSummaryText,
+    codingProcessThoughtBlocks,
     type CodingProcessDetailRow,
     type CodingProcessRound,
+    type CodingProcessThoughtBlock,
 } from "./codingProcessRounds";
 import type { CodingAgentTimelineItem } from "./useAIAssistant";
 
@@ -37,14 +39,18 @@ function rowStartMs(item: CodingAgentTimelineItem | undefined): number {
     return item?.timestamp || 0;
 }
 
-function thoughtDurationMs(
+/**
+ * How long a thought block lasted: from its first row to the next visible row
+ * after its last row (the call or the close that ended the thinking).
+ */
+function thoughtBlockDurationMs(
     items: CodingAgentTimelineItem[],
-    index: number,
+    block: CodingProcessThoughtBlock,
     hidden: ReadonlySet<number>,
 ): number | undefined {
-    const start = rowStartMs(items[index]);
+    const start = rowStartMs(items[block.firstIndex]);
     if (start <= 0) return undefined;
-    for (let next = index + 1; next < items.length; next++) {
+    for (let next = block.lastIndex + 1; next < items.length; next++) {
         if (hidden.has(next)) continue;
         const item = items[next];
         if (item?.kind === "thinking" && codingThoughtTextIsBlank(item.content)) continue;
@@ -512,17 +518,17 @@ function CodingAgentProcessTimelineImpl({
                         {round.narration ? (
                             <CodingAgentProcessNarration narration={round.narration} theme={theme} />
                         ) : null}
-                        {round.thinking.map((row) => (
-                            <Fragment key={row.item.id}>
-                                <CodingAgentThinkingTimelineItem
-                                    item={row.item}
-                                    theme={theme}
-                                    lang={lang}
-                                    liveLabel={row.index === lastThinkingIndex ? liveLabel : undefined}
-                                    liveObject={row.index === lastThinkingIndex ? liveObject : undefined}
-                                    durationMs={thoughtDurationMs(items, row.index, visibility.hidden)}
-                                />
-                            </Fragment>
+                        {/* Consecutive thinking rows are one thought: one block. */}
+                        {codingProcessThoughtBlocks(items, visibility.hidden, round, lastThinkingIndex).map((block) => (
+                            <CodingAgentThinkingTimelineItem
+                                key={block.id}
+                                item={block.item}
+                                theme={theme}
+                                lang={lang}
+                                liveLabel={block.live ? liveLabel : undefined}
+                                liveObject={block.live ? liveObject : undefined}
+                                durationMs={thoughtBlockDurationMs(items, block, visibility.hidden)}
+                            />
                         ))}
                         {open && details.length > 0 ? (
                             <div className="caps-process-round-details" data-testid="coding-agent-round-details">

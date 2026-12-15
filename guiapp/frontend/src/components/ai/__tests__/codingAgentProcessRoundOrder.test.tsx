@@ -152,4 +152,54 @@ describe("coding round order", () => {
         const codes = Array.from(narration.querySelectorAll("code")).map((node) => node.textContent);
         expect(codes).toEqual(["a", "b"]);
     });
+
+    it("merges consecutive thoughts into one block instead of a wall of rows", () => {
+        const items = [
+            row("goal", event({ event: "assistant_note", detail: "先读这篇文档" })),
+            { id: "t1", sequence: 2, kind: "thinking" as const, content: "正文没抓全。", timestamp: 1_000, startedAt: 1_000 },
+            { id: "t2", sequence: 3, kind: "thinking" as const, content: "换个镜像源。", timestamp: 2_000, startedAt: 2_000 },
+            { id: "t3", sequence: 4, kind: "thinking" as const, content: "试打印页。", timestamp: 3_000, startedAt: 3_000 },
+            {
+                ...row("run", event({ event: "tool_finished", detail: "web_fetch", outcome: "success" })),
+                timestamp: 6_000,
+                startedAt: 6_000,
+            },
+        ];
+        const theme = { text: "#111827", fieldLabel: "#6b7280" } as never;
+        const { rerender } = render(
+            <CodingAgentProcessTimeline
+                items={items}
+                theme={theme}
+                lang="zh-Hans"
+                lastThinkingIndex={3}
+                liveLabel="正在思考"
+                live
+            />,
+        );
+
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(1);
+        expect(thoughts[0].textContent).toContain("正文没抓全。");
+        expect(thoughts[0].textContent).toContain("换个镜像源。");
+        expect(thoughts[0].textContent).toContain("试打印页。");
+        expect(thoughts[0].getAttribute("data-live")).toBe("true");
+        expect(screen.getByTestId("assistant-reasoning-label").textContent).toBe("正在思考");
+        expect(screen.getByTestId("coding-agent-round-summary").textContent).toContain("思考 1 次");
+
+        // Once the turn settles the block folds, and its clock spans the whole
+        // merged thought: first row to the tool call that ended the thinking.
+        rerender(
+            <CodingAgentProcessTimeline
+                items={items}
+                theme={theme}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                live={false}
+            />,
+        );
+        const settled = screen.getByTestId("coding-agent-thought");
+        expect(screen.getAllByTestId("coding-agent-thought")).toHaveLength(1);
+        expect(settled.getAttribute("data-live")).toBe("false");
+        expect(settled.textContent).toContain("· 5.0s");
+    });
 });
