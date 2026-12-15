@@ -25,6 +25,33 @@ func TestHandleToolSupportsLightMemRecall(t *testing.T) {
 	}
 }
 
+func TestHandleToolListExcludesDurableTaskManagementRows(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	store.SetEntries([]Entry{
+		{ID: "fact-1", Content: "用户偏好简洁回答", Category: CategoryUserFact, CreatedAt: now, UpdatedAt: now},
+		{
+			ID: "task-1", Title: "生成打地鼠游戏", Content: "# 生成打地鼠游戏\n\nCreated from task management.\nTask ID: 1",
+			Category: CategoryTaskArtifact, SourceType: "manual",
+			Tags:      []string{"manual_task", "recent_task", "task_management"},
+			CreatedAt: now, UpdatedAt: now,
+		},
+	})
+
+	out := HandleTool(store, map[string]interface{}{"action": "list"}, ToolOptions{})
+	if !strings.Contains(out, "Found 1 memories") {
+		t.Fatalf("list should count only real memories, got:\n%s", out)
+	}
+	if strings.Contains(out, "生成打地鼠游戏") {
+		t.Fatalf("durable task-management row leaked into memory list:\n%s", out)
+	}
+}
+
 func TestHandleToolReportsMemoryCandidates(t *testing.T) {
 	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
 	if err != nil {

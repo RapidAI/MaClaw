@@ -440,6 +440,7 @@ func HandleTool(store *Store, args map[string]interface{}, opts ToolOptions) str
 		entries := store.List(Category(toolStringArg(args, "category")), toolStringArg(args, "keyword"))
 		entries = filterActiveEntries(entries)
 		entries = filterEntriesForToolOwner(entries, opts)
+		entries = filterOutDurableTaskManagementEntries(entries)
 		if len(entries) == 0 {
 			return "No matching memories found."
 		}
@@ -772,6 +773,23 @@ func FormatLightMemRecallPlanForTool(plan LightMemRecallPlan) string {
 	}
 	fmt.Fprintf(&b, "  results=%v\n", plan.ResultEntryIDs)
 	return b.String()
+}
+
+// filterOutDurableTaskManagementEntries keeps sidebar task-management rows out
+// of memory-tool listings: they live in the store for ProjectIndex/sidebar use,
+// not as browsable memories, and would otherwise flood memory(action=list).
+func filterOutDurableTaskManagementEntries(entries []Entry) []Entry {
+	if len(entries) == 0 {
+		return entries
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, entry := range entries {
+		if IsDurableTaskManagementEntry(&entry) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func FormatMemoryCandidatesForTool(store *Store, keyword string, limit int) string {

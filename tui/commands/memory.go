@@ -71,7 +71,7 @@ func memoryList(dataDir string, args []string) error {
 	}
 	defer store.Stop()
 
-	entries := store.List(memory.Category(*category), *keyword)
+	entries := filterTUIMemoryListEntries(store.List(memory.Category(*category), *keyword), *category)
 	if *jsonOut {
 		return PrintJSON(entries)
 	}
@@ -112,7 +112,7 @@ func memorySearch(dataDir string, args []string) error {
 	}
 	defer store.Stop()
 
-	entries := store.Search(memory.Category(*category), kw, *limit)
+	entries := filterTUIMemoryListEntries(store.Search(memory.Category(*category), kw, *limit), *category)
 	if *jsonOut {
 		return PrintJSON(entries)
 	}
@@ -130,6 +130,24 @@ func memorySearch(dataDir string, args []string) error {
 		Printf("%-24s %-20s %-12d %s\n", e.ID, e.Category, e.AccessCount, content)
 	}
 	return nil
+}
+
+// filterTUIMemoryListEntries hides durable sidebar task-management rows from
+// the default memory list/search output: they live in the store for the task
+// list, not as browsable memories. An explicit category filter still shows
+// them so operators can inspect task_artifact rows on demand.
+func filterTUIMemoryListEntries(entries []memory.Entry, category string) []memory.Entry {
+	if strings.TrimSpace(category) != "" || len(entries) == 0 {
+		return entries
+	}
+	out := make([]memory.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if memory.IsDurableTaskManagementEntry(&entry) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
 }
 
 func memoryRecall(dataDir string, args []string) error {
