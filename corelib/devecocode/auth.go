@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
 const (
@@ -48,11 +50,9 @@ const (
 	failedRedirect     = "/console/DevEcoCode/loginFailed"
 	callbackPath       = "/callback"
 
-	browserUA              = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	accessTokenLifetime    = 30 * time.Minute
-	loginLifetime          = 10 * time.Minute
-	defaultHTTPTimeout     = 20 * time.Second
-	modelConfigHTTPTimeout = 15 * time.Second
+	browserUA           = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	accessTokenLifetime = 30 * time.Minute
+	loginLifetime       = 10 * time.Minute
 )
 
 var (
@@ -306,6 +306,9 @@ func tempTokenToJWT(ctx context.Context, tempToken string) (string, error) {
 	if token == "" {
 		return "", fmt.Errorf("登录未返回临时令牌")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	q := url.Values{}
 	q.Set("tempToken", token)
 	q.Set("site", "CN")
@@ -317,7 +320,8 @@ func tempTokenToJWT(ctx context.Context, tempToken string) (string, error) {
 		return "", fmt.Errorf("构造 DevEco 令牌请求失败: %w", err)
 	}
 	setAuthRequestHeaders(req.Header)
-	resp, err := (&http.Client{Timeout: defaultHTTPTimeout}).Do(req)
+	// The OAuth shared client carries the MaClaw LLM-scope proxy setting.
+	resp, err := oauth.DoNoFollow(req)
 	if err != nil {
 		return "", fmt.Errorf("DevEco 令牌请求失败: %w", err)
 	}
@@ -351,6 +355,9 @@ func checkJWT(ctx context.Context, jwtToken string, refresh bool) (Token, error)
 	if jwtToken == "" {
 		return Token{}, fmt.Errorf("缺少 DevEco 登录凭证，请重新登录")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	payload, parseErr := ParseJWT(jwtToken)
 	if parseErr != nil {
 		return Token{}, fmt.Errorf("DevEco 登录凭证格式无效，请重新登录")
@@ -366,7 +373,7 @@ func checkJWT(ctx context.Context, jwtToken string, refresh bool) (Token, error)
 	setAuthRequestHeaders(req.Header)
 	req.Header.Set("refresh", strconv.FormatBool(refresh))
 	req.Header.Set("jwtToken", jwtToken)
-	resp, err := (&http.Client{Timeout: defaultHTTPTimeout}).Do(req)
+	resp, err := oauth.DoNoFollow(req)
 	if err != nil {
 		return Token{}, fmt.Errorf("DevEco 登录校验失败: %w", err)
 	}
