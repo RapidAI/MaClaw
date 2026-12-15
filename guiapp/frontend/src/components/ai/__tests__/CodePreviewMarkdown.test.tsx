@@ -174,4 +174,28 @@ describe("MarkdownPreview ink", () => {
         expect(container.textContent).toContain("text");
         expect(container.textContent).not.toContain("sec-i");
     });
+
+    it("moves find highlights without re-parsing the markdown tree", () => {
+        const theme = createCodePreviewTheme(fluentLightScheme.assistantTheme);
+        const doc = ["# Title", "", "alpha", "", "beta"].join("\n");
+        const { container, rerender } = render(
+            <MarkdownPreview content={doc} theme={theme} matchLineIndexes={[2]} activeMatchLine={2} />,
+        );
+        const blocks = () => Array.from(container.querySelectorAll<HTMLElement>('[data-testid="code-preview-md-block"]'));
+        const alpha = blocks().find((el) => el.textContent?.includes("alpha"))!;
+        expect(alpha.getAttribute("data-find-match")).toBe("true");
+        expect(alpha.getAttribute("data-find-active")).toBe("true");
+        expect(alpha.style.backgroundColor).toBe("rgba(234, 179, 8, 0.28)");
+
+        rerender(<MarkdownPreview content={doc} theme={theme} matchLineIndexes={[4]} activeMatchLine={4} />);
+        const alphaAfter = blocks().find((el) => el.textContent?.includes("alpha"))!;
+        // Same DOM node: the parse output was reused, only the highlight moved.
+        expect(alphaAfter).toBe(alpha);
+        expect(alphaAfter.getAttribute("data-find-match")).toBeNull();
+        expect(alphaAfter.getAttribute("data-find-active")).toBeNull();
+        expect(alphaAfter.style.backgroundColor).toBe("");
+        const beta = blocks().find((el) => el.textContent?.includes("beta"))!;
+        expect(beta.getAttribute("data-find-match")).toBe("true");
+        expect(beta.getAttribute("data-find-active")).toBe("true");
+    });
 });

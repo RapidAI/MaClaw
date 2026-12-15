@@ -964,4 +964,16 @@ describe('foldPlanConfirmation with premature local ack', () => {
         ];
         expect(foldPlanConfirmation(localAckWithRun, 2).map(m => m.id)).toEqual(['u1', 'ack1', 'r1']);
     });
+
+    it('re-reads the transcript cache when another window rewrites it', () => {
+        saveBotMessages('alice', 'bot_1', [{ id: 'm-1', role: 'assistant', content: 'one' }]);
+        expect(messagesForBot('alice', 'bot_1')[0].content).toBe('one');
+
+        const raw = localStorage.getItem('maclaw.desktopBotMessages.v1') || '{}';
+        const parsed = JSON.parse(raw);
+        parsed.alice.bot_1 = [{ id: 'm-2', role: 'assistant', content: 'two' }];
+        localStorage.setItem('maclaw.desktopBotMessages.v1', JSON.stringify(parsed));
+
+        expect(messagesForBot('alice', 'bot_1')[0].content).toBe('two');
+    });
 });
