@@ -48596,24 +48596,26 @@ html[data-host-mac="true"] #App > .office-agent-shell {
    collapsed or hidden by the <=900px breakpoint), and whenever the assistant
    panel is maximized into a fixed full-window layer. A leading flex spacer /
    extra padding keeps their content clear of the traffic lights; the rest of
-   the bar stays draggable. */
-html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true']) .mc-ai-titlebar::before,
+   the bar stays draggable. The collapsed sidebar is matched through the
+   sibling combinator rather than :has() so older WKWebView builds still
+   reserve the gutter. */
+html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true'] ~ .main-container .mc-ai-titlebar::before,
 html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .mc-ai-titlebar::before {
   content: "";
   flex: 0 0 var(--mc-mac-ai-titlebar-spacer, 48px);
   align-self: stretch;
 }
-html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true']) .mc-task-execution-header,
+html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true'] ~ .main-container .mc-task-execution-header,
 html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .mc-task-execution-header {
   padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
 }
 @media (max-width: 900px) {
-  html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true']) .mc-ai-titlebar::before {
+  html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mc-ai-titlebar::before {
     content: "";
     flex: 0 0 var(--mc-mac-ai-titlebar-spacer, 48px);
     align-self: stretch;
   }
-  html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true']) .mc-task-execution-header {
+  html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .mc-task-execution-header {
     padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
   }
 }
@@ -48623,11 +48625,11 @@ html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true
    traffic lights. Add the gutter to the bar's 24px left padding. */
 html[data-host-mac="true"] .bubao-cover[data-maximized='true'] .bubao-chat__bar,
 html[data-host-mac="true"] [data-testid='ai-panel-root'][data-ai-maximized='true'] .bubao-chat__bar,
-html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true']) .bubao-chat__bar {
+html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'][data-task-pane-collapsed='true'] ~ .main-container .bubao-chat__bar {
   padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
 }
 @media (max-width: 900px) {
-  html[data-host-mac="true"] #App[data-nav-tab='ai']:has(> .office-agent-shell[data-nav-rail-collapsed='true']) .bubao-chat__bar {
+  html[data-host-mac="true"] #App[data-nav-tab='ai'] > .office-agent-shell[data-nav-rail-collapsed='true'] ~ .main-container .bubao-chat__bar {
     padding-left: calc(var(--mc-mac-traffic-light-gutter, 78px) + 8px);
   }
 }
