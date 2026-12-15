@@ -498,6 +498,16 @@ function CodingAgentProcessTimelineImpl({
         const cut = cutAtRune(goal, GOAL_TEXT_MAX);
         return cut.length < goal.length ? cut + "\u2026" : cut;
     }, [goal]);
+    // The thought blocks of every round, built once per change of the
+    // trail: the summary counts them and the render paints them, and both
+    // must name the same rows.
+    const thoughtBlocksByRound = React.useMemo(() => {
+        const map = new Map<string, CodingProcessThoughtBlock[]>();
+        for (const round of rounds) {
+            map.set(round.key, codingProcessThoughtBlocks(items, visibility.hidden, round, lastThinkingIndex));
+        }
+        return map;
+    }, [rounds, items, visibility.hidden, lastThinkingIndex]);
     // The aggregate line of every round, counted once per change of the
     // trail instead of once per render: a live turn re-renders on every
     // token flush, and counting the rounds again each time walks the whole
@@ -507,10 +517,11 @@ function CodingAgentProcessTimelineImpl({
         for (const round of rounds) {
             const isOpen = openByKey.get(round.key) === true;
             const livePrefix = live && isOpen ? codingProcessRoundLivePrefix(round, lang, thoughtLive) : undefined;
-            texts.set(round.key, codingAgentRoundSummaryText(codingAgentRoundCounts(round), lang, { livePrefix }));
+            const blocks = thoughtBlocksByRound.get(round.key) || [];
+            texts.set(round.key, codingAgentRoundSummaryText(codingAgentRoundCounts(round, blocks.length), lang, { livePrefix }));
         }
         return texts;
-    }, [rounds, openByKey, lang, live, thoughtLive]);
+    }, [rounds, thoughtBlocksByRound, openByKey, lang, live, thoughtLive]);
     const anyOpen = rounds.some((round) => openByKey.get(round.key) === true);
     return (
         <div data-testid="coding-agent-interleaved-timeline" data-process-open={anyOpen ? "true" : "false"}>
@@ -523,6 +534,7 @@ function CodingAgentProcessTimelineImpl({
             {rounds.map((round) => {
                 const open = openByKey.get(round.key) === true;
                 const summaryText = summaryTexts.get(round.key) || "";
+                const thoughtBlocks = thoughtBlocksByRound.get(round.key) || [];
                 // A folded round paints no rows: the detail list is built
                 // only for the round that is open.
                 const details = open
@@ -541,7 +553,7 @@ function CodingAgentProcessTimelineImpl({
                             <CodingAgentProcessNarration narration={round.narration} theme={theme} />
                         ) : null}
                         {/* Consecutive thinking rows are one thought: one block. */}
-                        {codingProcessThoughtBlocks(items, visibility.hidden, round, lastThinkingIndex).map((block) => (
+                        {thoughtBlocks.map((block) => (
                             <CodingAgentThinkingTimelineItem
                                 key={block.id}
                                 item={block.item}

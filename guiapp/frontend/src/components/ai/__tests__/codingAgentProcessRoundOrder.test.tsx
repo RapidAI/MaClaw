@@ -88,6 +88,51 @@ describe("coding round order", () => {
         expect(container.querySelector(".caps-process-summary-chevron")).toBeTruthy();
     });
 
+    it("counts each painted thought block when a call splits them", () => {
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: "think-1",
+                        sequence: 1,
+                        kind: "thinking",
+                        content: "先看入口。",
+                        timestamp: 1_000,
+                    },
+                    row("run-1", event({
+                        event: "tool_finished",
+                        detail: "bash",
+                        outcome: "success",
+                        command: "ls",
+                    })),
+                    {
+                        id: "think-2",
+                        sequence: 3,
+                        kind: "thinking",
+                        content: "再读实现。",
+                        timestamp: 2_000,
+                    },
+                    row("run-2", event({
+                        event: "tool_finished",
+                        detail: "bash",
+                        outcome: "success",
+                        command: "cat a.go",
+                    })),
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+            />,
+        );
+
+        // The call between the two thoughts is a real boundary: two blocks,
+        // and the closing line names both of them.
+        expect(screen.getAllByTestId("coding-agent-thought")).toHaveLength(2);
+        const summary = screen.getByTestId("coding-agent-round-summary");
+        expect(summary.textContent || "").toContain("思考 2 次");
+        expect(summary.textContent || "").toContain("执行 2 条命令");
+    });
+
     it("leaves a round with no rows to fold as a plain status line", () => {
         const { container } = render(
             <CodingAgentProcessTimeline

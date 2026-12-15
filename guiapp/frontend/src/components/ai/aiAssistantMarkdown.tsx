@@ -2149,7 +2149,7 @@ export function renderMessage(
                         )}
                         {screenshotBase64 && renderScreenshotPreview(screenshotBase64, msg.localFilePath, t, lang)}
                         {/* The session block: the goal the model states, the
-                            operations behind it (every thought on its own row,
+                            operations behind it (its thinking as one block,
                             every call on its own row), and the closing line with
                             the counts — the shape a coding round has. */}
                         {sessionProcess ? (
@@ -2182,8 +2182,8 @@ export function renderMessage(
                             this header and stay folded when no tokens are arriving.
                             Programming agents use the same rule until the coding
                             timeline owns the thought. */}
-                        {/* The session block paints its own thoughts, one row
-                            each; the panel below is for the other shapes. */}
+                        {/* The session block paints its own thinking block;
+                            the panel below is for the other shapes. */}
                         {!sessionProcess && (showPeeledReasoning || (!msg.codingTimeline?.length && isLastAssistant && !!liveReasoningLabel)) && (() => {
                             // A tools-only trail has its own live row. This panel is the
                             // peeled plan, not a second "正在思考" header.
