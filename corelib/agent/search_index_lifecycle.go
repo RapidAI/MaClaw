@@ -1658,9 +1658,9 @@ func applySearchIndexDelta(idx *localSearchIndex, delta searchIndexDelta, inplac
 			continue
 		}
 		removeSearchPosting(next.postings, id, !inplace)
-		for trigram := range contentTrigramsBytes(data) {
+		forEachContentTrigramBytes(data, func(trigram string) {
 			addSearchPosting(next.postings, trigram, id, !inplace)
-		}
+		})
 		next.fileMeta[path] = localSearchFileMeta{size: info.Size(), modTime: info.ModTime(), signature: sig}
 		changed = true
 		settle(path)
@@ -1693,9 +1693,9 @@ func applySearchIndexDelta(idx *localSearchIndex, delta searchIndexDelta, inplac
 			signature: searchContentSignature(data),
 		}
 		idOf[path] = id
-		for trigram := range contentTrigramsBytes(data) {
+		forEachContentTrigramBytes(data, func(trigram string) {
 			addSearchPosting(next.postings, trigram, id, !inplace)
-		}
+		})
 		changed = true
 		forgetSearchUnread(next, path)
 		settle(path)

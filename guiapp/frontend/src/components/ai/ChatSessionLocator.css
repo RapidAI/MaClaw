@@ -114,6 +114,14 @@
     /* Top edge, already clamped to the nav by clampLocatorCardTop. */
     top: var(--csl-current-top, 50%);
     box-sizing: border-box;
+    /* The containing block is the nav itself, whose width is just the tick
+       column (~22px closed, ~28px with a hovered 20px tick). Without an
+       explicit sizing basis the abspos shrink-to-fit takes "available width"
+       from that minus the left offset (~26px) and collapses the card to one
+       CJK glyph per line. max-content sizes to the text; --csl-current-max
+       caps it. Note fit-content would NOT work here: it clamps against the
+       same near-zero available width and collapses to min-content again. */
+    width: max-content;
     /* --csl-current-max is the room left in the transcript column. */
     max-width: var(--csl-current-max, 320px);
     max-height: calc(100% - 8px);

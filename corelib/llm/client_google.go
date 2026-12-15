@@ -1071,14 +1071,76 @@ func DoGoogleRequestStreamWithOptions(ctx context.Context, cfg corelib.MaclawLLM
 	return parsed, nil
 }
 
+var (
+	googleSSEEventPrefix = []byte("event:")
+	googleSSEDataPrefix  = []byte("data:")
+)
+
+type googleStreamChunk struct {
+	ResponseID     string                  `json:"responseId"`
+	UsageMetadata  *googleUsageMetadata    `json:"usageMetadata"`
+	PromptFeedback *googlePromptFeedback   `json:"promptFeedback"`
+	Candidates     []googleStreamCandidate `json:"candidates"`
+}
+
+type googleUsageMetadata struct {
+	PromptTokenCount        *float64 `json:"promptTokenCount"`
+	CandidatesTokenCount    *float64 `json:"candidatesTokenCount"`
+	ThoughtsTokenCount      *float64 `json:"thoughtsTokenCount"`
+	TotalTokenCount         *float64 `json:"totalTokenCount"`
+	CachedContentTokenCount *float64 `json:"cachedContentTokenCount"`
+}
+
+type googlePromptFeedback struct {
+	BlockReason string `json:"blockReason"`
+}
+
+type googleStreamCandidate struct {
+	FinishReason string               `json:"finishReason"`
+	Content      *googleStreamContent `json:"content"`
+}
+
+type googleStreamContent struct {
+	Parts []googleStreamPart `json:"parts"`
+}
+
+type googleStreamPart struct {
+	Text             string                    `json:"text"`
+	Thought          bool                      `json:"thought"`
+	ThoughtSignature string                    `json:"thoughtSignature"`
+	FunctionCall     *googleStreamFunctionCall `json:"functionCall"`
+}
+
+type googleStreamFunctionCall struct {
+	ID   string          `json:"id"`
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
+}
+
+func bytesHasASCIIPrefixFold(s, prefix []byte) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i, p := range prefix {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		if b != p {
+			return false
+		}
+	}
+	return true
+}
+
 // ParseGoogleGenerateContent reads one non-streaming generateContent JSON body.
 func ParseGoogleGenerateContent(body []byte) (*Response, error) {
-	var raw map[string]interface{}
-	if err := json.Unmarshal(body, &raw); err != nil {
+	var chunk googleStreamChunk
+	if err := json.Unmarshal(body, &chunk); err != nil {
 		return nil, fmt.Errorf("parse google response: %w", err)
 	}
 	state := &googleStreamState{seen: map[string]struct{}{}}
-	state.addChunk(raw, nil, nil)
+	state.addTypedChunk(&chunk, nil, nil)
 	return state.response(), nil
 }
 
@@ -1125,22 +1187,22 @@ func parseGoogleGenerateContentStream(r io.Reader, onToken TokenCallback, onReas
 	scanner.Buffer(make([]byte, 64*1024), googleStreamScanBytes)
 	state := &googleStreamState{seen: map[string]struct{}{}}
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, ":") || strings.HasPrefix(strings.ToLower(line), "event:") {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 || line[0] == ':' || bytesHasASCIIPrefixFold(line, googleSSEEventPrefix) {
 			continue
 		}
 		payload := line
-		if strings.HasPrefix(strings.ToLower(line), "data:") {
-			payload = strings.TrimSpace(line[len("data:"):])
+		if bytesHasASCIIPrefixFold(line, googleSSEDataPrefix) {
+			payload = bytes.TrimSpace(line[len(googleSSEDataPrefix):])
 		}
-		if payload == "" || payload == "[DONE]" {
+		if len(payload) == 0 || bytes.Equal(payload, sseDoneBytes) {
 			continue
 		}
-		var chunk map[string]interface{}
-		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+		var chunk googleStreamChunk
+		if err := json.Unmarshal(payload, &chunk); err != nil {
 			return state.response(), fmt.Errorf("parse google stream chunk: %w", err)
 		}
-		state.addChunk(chunk, onToken, onReasoning)
+		state.addTypedChunk(&chunk, onToken, onReasoning)
 	}
 	if err := scanner.Err(); err != nil {
 		return state.response(), err
@@ -1159,76 +1221,71 @@ type googleStreamState struct {
 	id        string
 }
 
-func (s *googleStreamState) addChunk(raw map[string]interface{}, onToken TokenCallback, onReasoning TokenCallback) {
-	if raw == nil {
+func (s *googleStreamState) addTypedChunk(chunk *googleStreamChunk, onToken TokenCallback, onReasoning TokenCallback) {
+	if chunk == nil {
 		return
 	}
-	if id := strings.TrimSpace(stringField(raw, "responseId")); id != "" {
+	if id := strings.TrimSpace(chunk.ResponseID); id != "" {
 		s.id = id
 	}
-	if usage := googleUsage(raw["usageMetadata"]); usage != nil {
-		s.usage = usage
+	if chunk.UsageMetadata != nil {
+		if usage := chunk.UsageMetadata.toUsage(); usage != nil {
+			s.usage = usage
+		}
 	}
-	candidates, _ := raw["candidates"].([]interface{})
-	if len(candidates) == 0 {
-		if feedback := toStringInterfaceMap(raw["promptFeedback"]); feedback != nil && strings.TrimSpace(stringField(feedback, "blockReason")) != "" && s.finish == "" {
+	if len(chunk.Candidates) == 0 {
+		if chunk.PromptFeedback != nil && strings.TrimSpace(chunk.PromptFeedback.BlockReason) != "" && s.finish == "" {
 			s.finish = "SAFETY"
 		}
 		return
 	}
-	candidate := toStringInterfaceMap(candidates[0])
-	if candidate == nil {
-		return
-	}
-	if reason := strings.TrimSpace(stringField(candidate, "finishReason")); reason != "" {
+	candidate := &chunk.Candidates[0]
+	if reason := strings.TrimSpace(candidate.FinishReason); reason != "" {
 		s.finish = reason
 	}
-	content := toStringInterfaceMap(candidate["content"])
-	parts, _ := content["parts"].([]interface{})
-	for _, rawPart := range parts {
-		part := toStringInterfaceMap(rawPart)
-		if part == nil {
+	if candidate.Content == nil {
+		return
+	}
+	for i := range candidate.Content.Parts {
+		part := &candidate.Content.Parts[i]
+		if part.FunctionCall != nil {
+			s.addTypedFunctionCall(part.FunctionCall, part.ThoughtSignature)
 			continue
 		}
-		if call := toStringInterfaceMap(part["functionCall"]); call != nil {
-			s.addFunctionCall(call, stringField(part, "thoughtSignature"))
-			continue
-		}
-		text := stringField(part, "text")
 		// Thought parts are not replayed, so their signature cannot move onto
 		// another part. A later parallel function call must stay unsigned, and
 		// a visible text part keeps the signature that arrived on that part.
-		if googlePartIsThought(part) {
-			if text == "" {
+		if part.Thought {
+			if part.Text == "" {
 				continue
 			}
-			s.reasoning.WriteString(text)
+			s.reasoning.WriteString(part.Text)
 			if onReasoning != nil {
-				onReasoning(text)
+				onReasoning(part.Text)
 			}
 			continue
 		}
-		if sig := strings.TrimSpace(stringField(part, "thoughtSignature")); sig != "" {
+		if sig := strings.TrimSpace(part.ThoughtSignature); sig != "" {
 			s.textSig = sig
 		}
-		if text == "" {
+		if part.Text == "" {
 			continue
 		}
-		s.text.WriteString(text)
+		s.text.WriteString(part.Text)
 		if onToken != nil {
-			onToken(text)
+			onToken(part.Text)
 		}
 	}
 }
 
-func (s *googleStreamState) addFunctionCall(call map[string]interface{}, signature string) {
-	name := strings.TrimSpace(stringField(call, "name"))
+func (s *googleStreamState) addTypedFunctionCall(call *googleStreamFunctionCall, signature string) {
+	name := strings.TrimSpace(call.Name)
 	if name == "" {
 		return
 	}
-	args := googleFunctionArgsJSON(call["args"])
+	args := googleFunctionArgsRawJSON(call.Args)
 	signature = strings.TrimSpace(signature)
-	providerID := strings.TrimSpace(stringField(call, "id"))
+	providerID := strings.TrimSpace(call.ID)
 	key := name + "\n" + args + "\n" + signature + "\n" + providerID
 	if _, ok := s.seen[key]; ok {
 		return
@@ -1246,12 +1303,13 @@ func (s *googleStreamState) addFunctionCall(call map[string]interface{}, signatu
 	})
 }
 
-func googleFunctionArgsJSON(raw interface{}) string {
-	if raw == nil {
+func googleFunctionArgsRawJSON(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return "{}"
 	}
-	obj, ok := raw.(map[string]interface{})
-	if !ok || obj == nil {
+	var obj map[string]interface{}
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
 		return "{}"
 	}
 	data, err := json.Marshal(obj)
@@ -1261,9 +1319,80 @@ func googleFunctionArgsJSON(raw interface{}) string {
 	return string(data)
 }
 
-func googlePartIsThought(part map[string]interface{}) bool {
-	thought, ok := part["thought"].(bool)
-	return ok && thought
+func (m *googleUsageMetadata) toUsage() *Usage {
+	if m == nil {
+		return nil
+	}
+	var f corelib.LLMUsageFields
+	anyPresent := false
+	if m.PromptTokenCount != nil {
+		anyPresent = true
+		if v := int64(*m.PromptTokenCount); v >= 0 {
+			f.Input = v
+			f.InputObserved = true
+		}
+	}
+	if m.CandidatesTokenCount != nil || m.ThoughtsTokenCount != nil {
+		anyPresent = true
+		var candidates, thoughts float64
+		if m.CandidatesTokenCount != nil {
+			candidates = *m.CandidatesTokenCount
+		}
+		if m.ThoughtsTokenCount != nil {
+			thoughts = *m.ThoughtsTokenCount
+		}
+		if v := int64(candidates + thoughts); v >= 0 {
+			f.Output = v
+			f.OutputObserved = true
+		}
+	}
+	if m.TotalTokenCount != nil {
+		anyPresent = true
+		if v := int64(*m.TotalTokenCount); v >= 0 {
+			f.Total = v
+			f.TotalObserved = true
+		}
+	}
+	if m.CachedContentTokenCount != nil {
+		anyPresent = true
+		if v := int64(*m.CachedContentTokenCount); v >= 0 {
+			f.Cached = v
+			f.CachedObserved = true
+		}
+	}
+	if !anyPresent {
+		return nil
+	}
+	if f.Total > 0 {
+		switch {
+		case !f.InputObserved && !f.OutputObserved:
+			f.Input = f.Total
+			f.InputObserved = true
+			f.OutputObserved = true
+		case !f.InputObserved && f.Total > f.Output:
+			f.Input = f.Total - f.Output
+			f.InputObserved = true
+		case !f.OutputObserved && f.Total > f.Input:
+			f.Output = f.Total - f.Input
+			f.OutputObserved = true
+		}
+	}
+	if f.TotalObserved && f.Total == 0 {
+		switch {
+		case !f.InputObserved && !f.OutputObserved:
+			f.InputObserved = true
+			f.OutputObserved = true
+		case !f.InputObserved && f.OutputObserved && f.Output == 0:
+			f.InputObserved = true
+		case f.InputObserved && f.Input == 0 && !f.OutputObserved:
+			f.OutputObserved = true
+		}
+	}
+	if !f.TotalObserved || f.Total <= 0 || f.Input+f.Output > f.Total {
+		f.Total = f.Input + f.Output
+	}
+	usage := usageFromFields(f)
+	return &usage
 }
 
 func (s *googleStreamState) response() *Response {

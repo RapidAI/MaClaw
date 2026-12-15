@@ -13,8 +13,10 @@ import { isChineseLang, localizeText } from "../../i18n";
 // Regional indicators sit inside 1F300–1FAFF; listed ranges match corelib/textutil.
 // U+2B50 (⭐) sits outside 2600–27BF; include explicitly for rating columns.
 const PICTOGRAPH_UNIT = "[\\u{1F300}-\\u{1FAFF}\\u{2600}-\\u{27BF}\\u{2300}-\\u{23FF}\\u{2B50}]\\uFE0F?";
-/** Source only — never share a single /g RegExp across calls (lastIndex races). */
-const PICTOGRAPH_CLUSTER_SOURCE = `${PICTOGRAPH_UNIT}(?:\\u200D${PICTOGRAPH_UNIT})*`;
+/** Precompiled /gu matcher; exec callers save/restore lastIndex for re-entrancy. */
+const PICTOGRAPH_CLUSTER_RE = new RegExp(`${PICTOGRAPH_UNIT}(?:\\u200D${PICTOGRAPH_UNIT})*`, "gu");
+const COLLAPSE_INLINE_SPACES_RE = /[ \t]{2,}/g;
+const TRAILING_INLINE_SPACES_RE = /[ \t]+$/g;
 const LEADING_EMOJI_CLUSTER = new RegExp(
     `^(?:${PICTOGRAPH_UNIT}(?:\\u200D${PICTOGRAPH_UNIT})*\\s*)+`,
     "u",
@@ -67,25 +69,21 @@ export function inlineMarkVisual(base: string): InlineMarkVisual | null {
  * Multi-codepoint ZWJ sequences are always decorative (stripped).
  */
 export function classifyPictographCluster(cluster: string): InlineMarkVisual | null {
-    const bases: string[] = [];
+    let singleBase: string | null = null;
     // Walk code points; collect pictograph bases (skip FE0F / ZWJ joiners).
     for (const ch of cluster) {
         const cp = ch.codePointAt(0)!;
         if (cp === 0xfe0f || cp === 0x200d) continue;
-        bases.push(ch);
+        if (singleBase !== null) return null;
+        singleBase = ch;
     }
-    if (bases.length !== 1) return null;
-    return inlineMarkVisual(bases[0]);
+    if (singleBase === null) return null;
+    return inlineMarkVisual(singleBase);
 }
 
 /** True when text may contain a pictograph cluster worth scanning at render time. */
 export function textMayContainPictograph(text: string): boolean {
     return mayContainPictograph(text);
-}
-
-/** Fresh /gu matcher — safe under nested or concurrent scans. */
-function pictographClusterMatches(text: string): IterableIterator<RegExpExecArray> {
-    return text.matchAll(new RegExp(PICTOGRAPH_CLUSTER_SOURCE, "gu"));
 }
 
 /**
@@ -95,14 +93,22 @@ function pictographClusterMatches(text: string): IterableIterator<RegExpExecArra
 export function splitTextByPictographClusters(text: string): Array<string | { cluster: string; visual: InlineMarkVisual }> {
     if (!text || !mayContainPictograph(text)) return text ? [text] : [];
     const parts: Array<string | { cluster: string; visual: InlineMarkVisual }> = [];
+    const re = PICTOGRAPH_CLUSTER_RE;
+    const savedLastIndex = re.lastIndex;
+    re.lastIndex = 0;
     let lastIndex = 0;
-    for (const match of pictographClusterMatches(text)) {
-        if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
-        const cluster = match[0];
-        const visual = classifyPictographCluster(cluster);
-        if (visual) parts.push({ cluster, visual });
-        // Decorative: omit from output.
-        lastIndex = match.index + cluster.length;
+    try {
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(text)) !== null) {
+            if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
+            const cluster = match[0];
+            const visual = classifyPictographCluster(cluster);
+            if (visual) parts.push({ cluster, visual });
+            // Decorative: omit from output.
+            lastIndex = match.index + cluster.length;
+        }
+    } finally {
+        re.lastIndex = savedLastIndex;
     }
     if (lastIndex < text.length) parts.push(text.slice(lastIndex));
     return parts;
@@ -148,23 +154,31 @@ export function stripLineDecorativePictographs(line: string): string {
     let changed = false;
     let lastIndex = 0;
     const chunks: string[] = [];
-    for (const match of pictographClusterMatches(rest)) {
-        if (match.index > lastIndex) chunks.push(rest.slice(lastIndex, match.index));
-        const cluster = match[0];
-        let end = match.index + cluster.length;
-        if (classifyPictographCluster(cluster)) {
-            chunks.push(cluster);
+    const re = PICTOGRAPH_CLUSTER_RE;
+    const savedLastIndex = re.lastIndex;
+    re.lastIndex = 0;
+    try {
+        let match: RegExpExecArray | null;
+        while ((match = re.exec(rest)) !== null) {
+            if (match.index > lastIndex) chunks.push(rest.slice(lastIndex, match.index));
+            const cluster = match[0];
+            let end = match.index + cluster.length;
+            if (classifyPictographCluster(cluster)) {
+                chunks.push(cluster);
+                lastIndex = end;
+                continue;
+            }
+            changed = true;
+            // Drop spaces/tabs that trailed the decorative cluster (AI-flavor padding).
+            while (end < rest.length) {
+                const ch = rest.charCodeAt(end);
+                if (ch === 0x20 || ch === 0x09) end++;
+                else break;
+            }
             lastIndex = end;
-            continue;
         }
-        changed = true;
-        // Drop spaces/tabs that trailed the decorative cluster (AI-flavor padding).
-        while (end < rest.length) {
-            const ch = rest.charCodeAt(end);
-            if (ch === 0x20 || ch === 0x09) end++;
-            else break;
-        }
-        lastIndex = end;
+    } finally {
+        re.lastIndex = savedLastIndex;
     }
     if (lastIndex < rest.length) chunks.push(rest.slice(lastIndex));
 
@@ -173,8 +187,8 @@ export function stripLineDecorativePictographs(line: string): string {
     // Collapse residual double spaces introduced by mid-line removals only.
     const tidy = chunks
         .join("")
-        .replace(/[ \t]{2,}/g, " ")
-        .replace(/[ \t]+$/g, "");
+        .replace(COLLAPSE_INLINE_SPACES_RE, " ")
+        .replace(TRAILING_INLINE_SPACES_RE, "");
 
     return line.slice(0, wsEnd) + mdPrefix + tidy;
 }

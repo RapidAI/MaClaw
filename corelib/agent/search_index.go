@@ -907,9 +907,9 @@ func buildLocalSearchIndexCtx(ctx context.Context, root, globPattern, excludePat
 		idx.files = append(idx.files, path)
 		idx.fileSet[path] = true
 		idx.fileMeta[path] = localSearchFileMeta{size: info.Size(), modTime: info.ModTime(), signature: searchContentSignature(data)}
-		for trigram := range contentTrigramsBytes(data) {
+		forEachContentTrigramBytes(data, func(trigram string) {
 			idx.postings[trigram] = append(idx.postings[trigram], id)
-		}
+		})
 		return nil
 	})
 	noteSearchBuildBlocked(ctx, blocked)
@@ -2139,79 +2139,163 @@ func searchWarmRoot(path string) string {
 	return root
 }
 
+var asciiTrigramByte = func() [256]byte {
+	var table [256]byte
+	for b := 'a'; b <= 'z'; b++ {
+		table[b] = byte(b)
+	}
+	for b := 'A'; b <= 'Z'; b++ {
+		table[b] = byte(b + ('a' - 'A'))
+	}
+	for b := '0'; b <= '9'; b++ {
+		table[b] = byte(b)
+	}
+	table['_'] = '_'
+	return table
+}()
+
 func contentTrigrams(s string) map[string]bool {
 	return contentTrigramsBytes([]byte(s))
 }
 
 func contentTrigramsBytes(data []byte) map[string]bool {
-	seen := make(map[[3]byte]bool)
-	var window [3]byte
-	windowLen := 0
-	for _, b := range data {
-		if b >= utf8.RuneSelf {
-			return contentTrigramsUnicodeBytes(data)
-		}
-		switch {
-		case b >= 'A' && b <= 'Z':
-			b += 'a' - 'A'
-		case (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_':
-		default:
-			b = ' '
-		}
-		if windowLen < 3 {
-			window[windowLen] = b
-			windowLen++
-		} else {
-			window[0], window[1], window[2] = window[1], window[2], b
-		}
-		if windowLen < 3 || window[0] == ' ' || window[1] == ' ' || window[2] == ' ' {
-			continue
-		}
-		seen[window] = true
-	}
-	out := make(map[string]bool, len(seen))
-	for trigram := range seen {
+	asciiSeen, unicodeSeen := collectContentTrigramsBytes(data)
+	out := make(map[string]bool, len(asciiSeen)+len(unicodeSeen))
+	for trigram := range asciiSeen {
 		out[string(trigram[:])] = true
+	}
+	if len(unicodeSeen) > 0 {
+		var buf [3 * utf8.UTFMax]byte
+		for trigram := range unicodeSeen {
+			b := utf8.AppendRune(buf[:0], trigram[0])
+			b = utf8.AppendRune(b, trigram[1])
+			b = utf8.AppendRune(b, trigram[2])
+			out[string(b)] = true
+		}
 	}
 	return out
 }
 
-func contentTrigramsUnicodeBytes(data []byte) map[string]bool {
-	seen := make(map[[3]rune]bool)
-	var window [3]rune
+// forEachContentTrigramBytes invokes fn once per unique folded trigram in data
+// without allocating a second map[string]bool hash table.
+func forEachContentTrigramBytes(data []byte, fn func(string)) {
+	asciiSeen, unicodeSeen := collectContentTrigramsBytes(data)
+	for trigram := range asciiSeen {
+		fn(string(trigram[:]))
+	}
+	if len(unicodeSeen) > 0 {
+		var buf [3 * utf8.UTFMax]byte
+		for trigram := range unicodeSeen {
+			b := utf8.AppendRune(buf[:0], trigram[0])
+			b = utf8.AppendRune(b, trigram[1])
+			b = utf8.AppendRune(b, trigram[2])
+			fn(string(b))
+		}
+	}
+}
+
+func collectContentTrigramsBytes(data []byte) (map[[3]byte]struct{}, map[[3]rune]struct{}) {
+	asciiSeen := make(map[[3]byte]struct{})
+	var window [3]byte
 	windowLen := 0
-	for len(data) > 0 {
-		r, size := utf8.DecodeRune(data)
-		if r == utf8.RuneError && size == 1 {
-			r = ' '
-		}
-		data = data[size:]
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' {
-			if unicode.IsLetter(r) {
-				r = searchFoldRune(r)
+	for i, b := range data {
+		if b >= utf8.RuneSelf {
+			var rWin [3]rune
+			rLen := 0
+			switch windowLen {
+			case 1:
+				rWin[0] = rune(window[0])
+				rLen = 1
+			case 2:
+				rWin[0], rWin[1] = rune(window[0]), rune(window[1])
+				rLen = 2
+			case 3:
+				rWin[0], rWin[1] = rune(window[1]), rune(window[2])
+				rLen = 2
 			}
-		} else {
-			r = ' '
+			unicodeSeen := collectContentTrigramsUnicodeContinue(data[i:], asciiSeen, rWin, rLen)
+			return asciiSeen, unicodeSeen
 		}
-		if windowLen < 3 {
-			window[windowLen] = r
-			windowLen++
+		folded := asciiTrigramByte[b]
+		if folded == 0 {
+			windowLen = 0
+			continue
+		}
+		switch windowLen {
+		case 0:
+			window[0] = folded
+			windowLen = 1
+		case 1:
+			window[1] = folded
+			windowLen = 2
+		case 2:
+			window[2] = folded
+			windowLen = 3
+			asciiSeen[window] = struct{}{}
+		default:
+			window[0], window[1], window[2] = window[1], window[2], folded
+			asciiSeen[window] = struct{}{}
+		}
+	}
+	return asciiSeen, nil
+}
+
+func collectContentTrigramsUnicodeContinue(data []byte, asciiSeen map[[3]byte]struct{}, window [3]rune, windowLen int) map[[3]rune]struct{} {
+	var unicodeSeen map[[3]rune]struct{}
+	for len(data) > 0 {
+		var r rune
+		if b := data[0]; b < utf8.RuneSelf {
+			data = data[1:]
+			folded := asciiTrigramByte[b]
+			if folded == 0 {
+				windowLen = 0
+				continue
+			}
+			r = rune(folded)
 		} else {
+			var size int
+			r, size = utf8.DecodeRune(data)
+			data = data[size:]
+			if r == utf8.RuneError && size == 1 {
+				windowLen = 0
+				continue
+			}
+			// CJK Unified Ideographs are always letters and never case-fold.
+			if r < 0x4e00 || r > 0x9fff {
+				if unicode.IsLetter(r) {
+					r = searchFoldRune(r)
+				} else if !unicode.IsDigit(r) && r != '_' {
+					windowLen = 0
+					continue
+				}
+			}
+		}
+		switch windowLen {
+		case 0:
+			window[0] = r
+			windowLen = 1
+		case 1:
+			window[1] = r
+			windowLen = 2
+		case 2:
+			window[2] = r
+			windowLen = 3
+		default:
 			window[0], window[1], window[2] = window[1], window[2], r
 		}
 		if windowLen < 3 {
 			continue
 		}
-		if window[0] == ' ' || window[1] == ' ' || window[2] == ' ' {
+		if window[0] < utf8.RuneSelf && window[1] < utf8.RuneSelf && window[2] < utf8.RuneSelf {
+			asciiSeen[[3]byte{byte(window[0]), byte(window[1]), byte(window[2])}] = struct{}{}
 			continue
 		}
-		seen[window] = true
+		if unicodeSeen == nil {
+			unicodeSeen = make(map[[3]rune]struct{})
+		}
+		unicodeSeen[window] = struct{}{}
 	}
-	out := make(map[string]bool, len(seen))
-	for trigram := range seen {
-		out[string(trigram[:])] = true
-	}
-	return out
+	return unicodeSeen
 }
 
 // searchFoldRune maps a letter to the representative shared with every rune

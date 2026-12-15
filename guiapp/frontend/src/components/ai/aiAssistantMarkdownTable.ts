@@ -27,6 +27,7 @@ export interface MarkdownTableRenderModel extends MarkdownTableModel {
 const TABLE_LINE_LIST_MARKER_RE = /^(?:[-*+]|\u2022|\u00b7|\d+[.)])\s+(\S.*)$/;
 
 export function normalizeMarkdownTableLine(line: string): string {
+    if (!line.includes("|")) return line;
     const trimmed = line.trim();
     // -, *, +, •, ·, or ordered "1." / "1)"
     const listMatch = trimmed.match(TABLE_LINE_LIST_MARKER_RE);
@@ -39,6 +40,7 @@ export function normalizeMarkdownTableLine(line: string): string {
 }
 
 export function isMarkdownTableRow(line: string): boolean {
+    if (!line.includes("|")) return false;
     const trimmed = normalizeMarkdownTableLine(line).trim();
     if (trimmed.startsWith("|") && trimmed.length > 1) return true;
     if (!trimmed.includes("|")) return false;
@@ -46,6 +48,7 @@ export function isMarkdownTableRow(line: string): boolean {
 }
 
 export function isMarkdownTableSeparatorRow(line: string): boolean {
+    if (!line.includes("-")) return false;
     const trimmed = normalizeMarkdownTableLine(line).trim().replace(/^\|/, "").replace(/\|$/, "");
     return /^[\s|:\-]+$/.test(trimmed) && trimmed.includes("-");
 }

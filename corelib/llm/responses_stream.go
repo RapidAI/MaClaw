@@ -38,6 +38,13 @@ import (
 // is created.
 var responsesStreamMaxEventBytes = 4 << 20
 
+var responsesResponseKeyBytes = []byte(`"response"`)
+
+type responsesCompletedEnvelope struct {
+	Status   string               `json:"status"`
+	Usage    *Usage               `json:"usage,omitempty"`
+	Response responsesAPIResponse `json:"response"`
+}
 type responsesStreamItem struct {
 	itemType string
 	itemID   string
@@ -223,7 +230,8 @@ func DoResponsesAPIRequestStreamWithOptions(
 		if payload == "[DONE]" {
 			break
 		}
-		if eventResponseID := responsesStreamResponseID(payload); eventResponseID != "" {
+		payloadBytes := []byte(payload)
+		if eventResponseID := responsesStreamResponseIDBytes(payloadBytes); eventResponseID != "" {
 			if responseID == "" {
 				responseID = eventResponseID
 			} else if responseID != eventResponseID {
@@ -234,39 +242,50 @@ func DoResponsesAPIRequestStreamWithOptions(
 			}
 		}
 
-		switch strings.TrimSpace(eventType) {
+		trimmedEventType := strings.TrimSpace(eventType)
+		switch trimmedEventType {
 		case "response.output_item.added":
 			var added struct {
-				OutputIndex int                    `json:"output_index"`
-				ItemID      string                 `json:"item_id"`
-				Item        map[string]interface{} `json:"item"`
+				OutputIndex *int   `json:"output_index"`
+				ItemID      string `json:"item_id"`
+				Item        struct {
+					Type      string `json:"type"`
+					ID        string `json:"id"`
+					CallID    string `json:"call_id"`
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"item"`
 			}
-			rawAdded := map[string]json.RawMessage{}
-			if json.Unmarshal([]byte(payload), &added) != nil || json.Unmarshal([]byte(payload), &rawAdded) != nil {
+			if json.Unmarshal(payloadBytes, &added) != nil {
 				continue
 			}
-			item := &responsesStreamItem{}
-			item.itemType, _ = added.Item["type"].(string)
-			item.itemID = firstResponsesStreamText(added.ItemID, stringField(added.Item, "id"))
-			item.callID, _ = added.Item["call_id"].(string)
-			item.name, _ = added.Item["name"].(string)
-			if args, _ := added.Item["arguments"].(string); args != "" {
-				if len(args) > MaxToolArgumentsBytes {
-					return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, len(args))
+			item := &responsesStreamItem{
+				itemType: added.Item.Type,
+				itemID:   firstResponsesStreamText(added.ItemID, added.Item.ID),
+				callID:   added.Item.CallID,
+				name:     added.Item.Name,
+			}
+			if added.Item.Arguments != "" {
+				if len(added.Item.Arguments) > MaxToolArgumentsBytes {
+					return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, len(added.Item.Arguments))
 				}
-				item.args.WriteString(args)
+				item.args.WriteString(added.Item.Arguments)
 			}
 			// A later added event can reuse output_index 0 when the provider
 			// omitted it. Do not write that name onto the neighbour that
 			// already lives at 0 unless the item id says they are the same call.
-			_, indexPresent := rawAdded["output_index"]
-			placeResponsesStreamItem(items, added.OutputIndex, indexPresent, item)
+			outIdx := 0
+			indexPresent := added.OutputIndex != nil
+			if indexPresent {
+				outIdx = *added.OutputIndex
+			}
+			placeResponsesStreamItem(items, outIdx, indexPresent, item)
 
 		case "response.output_text.delta":
 			var delta struct {
 				Delta string `json:"delta"`
 			}
-			if json.Unmarshal([]byte(payload), &delta) == nil && delta.Delta != "" {
+			if json.Unmarshal(payloadBytes, &delta) == nil && delta.Delta != "" {
 				textBuf.WriteString(delta.Delta)
 				thinkSplit.Write(delta.Delta)
 			}
@@ -275,7 +294,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 				Text  string `json:"text"`
 				Delta string `json:"delta"`
 			}
-			if json.Unmarshal([]byte(payload), &done) == nil {
+			if json.Unmarshal(payloadBytes, &done) == nil {
 				emitTextSummary(firstResponsesStreamText(done.Text, done.Delta))
 			}
 
@@ -283,7 +302,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 			var delta struct {
 				Delta string `json:"delta"`
 			}
-			if json.Unmarshal([]byte(payload), &delta) == nil {
+			if json.Unmarshal(payloadBytes, &delta) == nil {
 				emitReasoningDelta(delta.Delta)
 			}
 		case "response.reasoning_summary_text.done", "response.reasoning_text.done", "response.reasoning_content.done", "response.reasoning.done":
@@ -291,7 +310,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 				Text  string `json:"text"`
 				Delta string `json:"delta"`
 			}
-			if json.Unmarshal([]byte(payload), &done) == nil {
+			if json.Unmarshal(payloadBytes, &done) == nil {
 				emitReasoningSummary(firstResponsesStreamText(done.Text, done.Delta))
 			}
 		case "response.reasoning_summary_part.added":
@@ -303,7 +322,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 					Text string `json:"text"`
 				} `json:"part"`
 			}
-			if json.Unmarshal([]byte(payload), &added) == nil {
+			if json.Unmarshal(payloadBytes, &added) == nil {
 				emitReasoningSummary(added.Part.Text)
 			}
 
@@ -313,7 +332,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 				ItemID      string `json:"item_id"`
 				OutputIndex *int   `json:"output_index"`
 			}
-			if json.Unmarshal([]byte(payload), &delta) != nil || delta.Delta == "" {
+			if json.Unmarshal(payloadBytes, &delta) != nil || delta.Delta == "" {
 				continue
 			}
 			outIdx := 0
@@ -335,7 +354,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 				ItemID      string `json:"item_id"`
 				OutputIndex *int   `json:"output_index"`
 			}
-			if json.Unmarshal([]byte(payload), &done) == nil && done.Arguments != "" {
+			if json.Unmarshal(payloadBytes, &done) == nil && done.Arguments != "" {
 				outIdx := 0
 				indexPresent := done.OutputIndex != nil
 				if indexPresent {
@@ -356,7 +375,7 @@ func DoResponsesAPIRequestStreamWithOptions(
 				ItemID      string                 `json:"item_id"`
 				Item        responsesAPIOutputItem `json:"item"`
 			}
-			if json.Unmarshal([]byte(payload), &done) == nil {
+			if json.Unmarshal(payloadBytes, &done) == nil {
 				emitReasoningSummary(responsesStreamDisplaySummary(done.Item))
 				if done.Item.Type == "message" {
 					emitTextSummary(responsesStreamMessageText(done.Item))
@@ -383,43 +402,56 @@ func DoResponsesAPIRequestStreamWithOptions(
 			}
 
 		case "response.completed", "response.incomplete":
+			// Parse the final snapshot once instead of unmarshaling the up-to-4MiB
+			// payload separately for status, usage, reasoning, text, and tool calls.
+			var completed responsesCompletedEnvelope
+			completedOK := json.Unmarshal(payloadBytes, &completed) == nil
 			// A gateway can label the final frame response.completed while
 			// response.status is failed. That is the same denial as
 			// response.failed. Do not fold its snapshot in: text that exists
 			// only inside the failure object has not been shown, and copying
 			// it would block the retry.
-			if strings.TrimSpace(eventType) == "response.completed" && responsesStatusFailed(payload) {
+			if trimmedEventType == "response.completed" && completedOK && (strings.EqualFold(strings.TrimSpace(completed.Status), "failed") || strings.EqualFold(strings.TrimSpace(completed.Response.Status), "failed")) {
 				return finishResponsesStream(), responsesStreamEventError(payload)
 			}
 			// Incomplete is the same final snapshot as completed, cut by the
 			// output cap. Read its text before marking length; a body that
 			// never sent deltas still has the partial program here.
-			if strings.TrimSpace(eventType) == "response.incomplete" {
+			if trimmedEventType == "response.incomplete" {
 				finishReason = "length"
 			}
-			if eventUsage := ExtractResponsesAPIUsageFromEventPayload([]byte(payload)); eventUsage != nil {
-				usage = eventUsage
-			}
-			for _, summary := range responsesCompletedStreamReasoning(payload) {
-				emitReasoningSummary(summary)
-			}
-			for _, text := range responsesCompletedStreamText(payload) {
-				emitTextSummary(text)
-			}
-			snapshot := responsesCompletedStreamToolCalls(payload)
-			for outputIndex, item := range snapshot {
-				if item.args.Len() > MaxToolArgumentsBytes {
-					return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, item.args.Len())
+			if completedOK {
+				if completed.Response.Usage != nil {
+					usage = completed.Response.Usage
+				} else if completed.Usage != nil {
+					usage = completed.Usage
 				}
-				outputIndex = responsesStreamSnapshotSlot(items, outputIndex, item, len(snapshot))
-				items[outputIndex] = mergeResponsesStreamToolItem(items[outputIndex], item)
+				output := completed.Response.Output
+				for _, item := range output {
+					if summary := responsesStreamDisplaySummary(item); summary != "" {
+						emitReasoningSummary(summary)
+					}
+				}
+				for _, item := range output {
+					if content := responsesStreamMessageText(item); content != "" {
+						emitTextSummary(content)
+					}
+				}
+				snapshot := responsesCompletedToolCallsFromOutput(output)
+				for outputIndex, item := range snapshot {
+					if item.args.Len() > MaxToolArgumentsBytes {
+						return finishResponsesStream(), responsesStreamToolArgumentsTooLarge(item.name, item.args.Len())
+					}
+					outputIndex = responsesStreamSnapshotSlot(items, outputIndex, item, len(snapshot))
+					items[outputIndex] = mergeResponsesStreamToolItem(items[outputIndex], item)
+				}
+				// A provider can send function_call_arguments.* without the matching
+				// output_item.added. The delta path then had to create an item with
+				// arguments but no name, and every such item reaches the loop as a
+				// nameless tool call, which the loop drops as a broken batch. The
+				// final snapshot still names them, so fill those names back in.
+				backfillResponsesStreamToolNames(items, snapshot)
 			}
-			// A provider can send function_call_arguments.* without the matching
-			// output_item.added. The delta path then had to create an item with
-			// arguments but no name, and every such item reaches the loop as a
-			// nameless tool call, which the loop drops as a broken batch. The
-			// final snapshot still names them, so fill those names back in.
-			backfillResponsesStreamToolNames(items, snapshot)
 			goto completed
 		case "response.failed", "error":
 			// Keep whatever text/reasoning/tool calls were accumulated before
@@ -455,12 +487,21 @@ completed:
 }
 
 func responsesStreamResponseID(payload string) string {
+	return responsesStreamResponseIDBytes([]byte(payload))
+}
+
+func responsesStreamResponseIDBytes(payload []byte) string {
+	// Delta frames (output_text.delta, reasoning*.delta, function_call_arguments.delta)
+	// carry no "response" envelope; skip json.Unmarshal on those high-frequency events.
+	if !bytes.Contains(payload, responsesResponseKeyBytes) {
+		return ""
+	}
 	var event struct {
 		Response struct {
 			ID string `json:"id"`
 		} `json:"response"`
 	}
-	if json.Unmarshal([]byte(payload), &event) != nil {
+	if json.Unmarshal(payload, &event) != nil {
 		return ""
 	}
 	return strings.TrimSpace(event.Response.ID)
@@ -565,7 +606,10 @@ func responsesCompletedStreamText(payload string) []string {
 }
 
 func responsesCompletedStreamToolCalls(payload string) map[int]*responsesStreamItem {
-	output := responsesCompletedStreamOutput(payload)
+	return responsesCompletedToolCallsFromOutput(responsesCompletedStreamOutput(payload))
+}
+
+func responsesCompletedToolCallsFromOutput(output []responsesAPIOutputItem) map[int]*responsesStreamItem {
 	items := make(map[int]*responsesStreamItem)
 	for position, item := range output {
 		if !strings.EqualFold(strings.TrimSpace(item.Type), "function_call") {

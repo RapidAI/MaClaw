@@ -1427,8 +1427,8 @@ body:has(
     flex: 0 0 30px;
     place-items: center;
     border-radius: var(--radius-md);
-    background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 13%, transparent);
-    color: var(--app-update-accent, var(--theme-success));
+    background: color-mix(in srgb, var(--app-update-accent, var(--theme-primary)) 13%, transparent);
+    color: var(--app-update-accent, var(--theme-primary));
 }
 /* Title and version share one line; a very long title lets the version
    wrap beneath it instead of truncating the version away. */
@@ -1494,21 +1494,23 @@ body:has(
     background: transparent;
 }
 .app-update-float__button--ghost:hover {
-    background: color-mix(in srgb, var(--app-update-accent, var(--theme-success)) 8%, transparent);
+    background: color-mix(in srgb, var(--app-update-accent, var(--theme-primary)) 8%, transparent);
     color: var(--app-update-text, var(--theme-text-primary));
 }
-/* The install CTA is the card's only solid surface. Ink comes from the
-   component per theme mode (the card is portalled outside every themed
-   subtree): light pairs the deep success green with white ink, dark pairs
-   the lighter success green with near-black ink so both pass AA. */
+/* The install CTA is the card's only solid surface. The card is portalled
+   outside every themed subtree, so the component supplies the ACTIVE
+   scheme's own filled-button pair (sendBtnBg/sendBtnColor — the same solid
+   brand blue the main UI's buttons use); these --theme-primary fallbacks
+   only cover a caller that forgets the inline vars. Hover darkens in light
+   mode and lightens in dark mode, matching the ink each mode pairs. */
 .app-update-float__button--cta {
     border-color: transparent;
-    background: var(--app-update-cta-bg, var(--theme-success));
-    color: var(--app-update-cta-ink, #ffffff);
+    background: var(--app-update-cta-bg, var(--theme-primary));
+    color: var(--app-update-cta-ink, var(--theme-on-primary, #ffffff));
     padding-inline: 14px;
 }
-.app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-success)) 88%, #000); }
-.app-update-float[data-ai-theme='dark'] .app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-success)) 88%, #fff); }
+.app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-primary)) 88%, #000); }
+.app-update-float[data-ai-theme='dark'] .app-update-float__button--cta:hover { background: color-mix(in srgb, var(--app-update-cta-bg, var(--theme-primary)) 88%, #fff); }
 .app-update-float__close {
     position: absolute;
     top: 5px;

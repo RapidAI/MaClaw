@@ -122,7 +122,7 @@ describe("ChatSessionLocator", () => {
         expect(onTranscriptWheel).toHaveBeenLastCalledWith(-40);
     });
 
-    it("rolls the transcript when the wheel is over the card", () => {
+    it("rolls the transcript when the wheel is over the card, but a scrollable card consumes it first", () => {
         const onTranscriptWheel = vi.fn();
         render(<ChatSessionLocator turns={turns} lang="zh-Hans" theme={lightTheme} sessionKey="desktop-user" onJump={vi.fn()} onTranscriptWheel={onTranscriptWheel} />);
         const list = screen.getByTestId("chat-session-locator").querySelector(".chat-session-locator-list") as HTMLElement;
@@ -133,6 +133,20 @@ describe("ChatSessionLocator", () => {
         expect(onTranscriptWheel).toHaveBeenCalledWith(24);
         fireEvent.wheel(current, { deltaY: 0 });
         expect(onTranscriptWheel).toHaveBeenCalledTimes(1);
+        // A card clamped small enough to scroll consumes the wheel mid-scroll
+        // and only hands off at either end, like the tick list.
+        Object.defineProperty(current, "scrollHeight", { configurable: true, value: 300 });
+        Object.defineProperty(current, "clientHeight", { configurable: true, value: 100 });
+        fireEvent.wheel(current, { deltaY: 20 });
+        expect(onTranscriptWheel).toHaveBeenCalledTimes(1);
+        Object.defineProperty(current, "scrollTop", { configurable: true, value: 50 });
+        fireEvent.wheel(current, { deltaY: -20 });
+        expect(onTranscriptWheel).toHaveBeenCalledTimes(1);
+        Object.defineProperty(current, "scrollTop", { configurable: true, value: 199 });
+        fireEvent.wheel(current, { deltaY: 20 });
+        expect(onTranscriptWheel).toHaveBeenLastCalledWith(20);
+        fireEvent.wheel(current, { deltaY: -20 });
+        expect(onTranscriptWheel).toHaveBeenCalledTimes(2);
     });
 
     it("keeps the latest command in view until the list is scrolled upward", () => {
@@ -174,6 +188,17 @@ describe("ChatSessionLocator", () => {
         expect(css).not.toContain("right: 16px;");
         expect(css).not.toContain("right: calc(100% - 2px);");
         expect(css).not.toContain("direction: rtl;");
+    });
+
+    it("sizes the hover card by its content, not by the ~22px nav containing block", () => {
+        const css = readFileSync(resolve(process.cwd(), "src/components/ai/ChatSessionLocator.css"), "utf8");
+        const card = css.slice(css.indexOf(".chat-session-locator-card {"), css.indexOf(".chat-session-locator-card:focus-visible"));
+        expect(card).toContain("width: max-content;");
+        // The nav is only the tick column wide; an auto-width abspos card
+        // shrink-to-fits against it and collapses to one glyph per line, and
+        // fit-content clamps against that same width and collapses too.
+        expect(card).not.toMatch(/width:\s*fit-content/);
+        expect(card).toContain("max-width: var(--csl-current-max, 320px);");
     });
 
     it("brightens the pointed tick, lengthens the two beside it, and shows only that topic", () => {

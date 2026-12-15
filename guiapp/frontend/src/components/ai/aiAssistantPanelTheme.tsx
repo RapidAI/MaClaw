@@ -525,9 +525,12 @@ export const AI_PANEL_STATIC_STYLE_TEXT = `
         0%, 100% { transform: scale(1); opacity: 1; }
         50% { transform: scale(1.03); opacity: 0.92; }
     }
+    /* The update-notice pulse tints from the button's own color (the active
+       scheme's btnColor), so the ring follows the theme instead of the
+       retired legacy green this keyframe used to hardcode. */
     @keyframes ai-update-notice-pulse {
-        0%, 100% { box-shadow: inset 0 0 0 1px rgba(79, 127, 111, 0.34), 0 0 0 0 rgba(79, 127, 111, 0.28); }
-        50% { box-shadow: inset 0 0 0 1px rgba(79, 127, 111, 0.52), 0 0 0 5px rgba(79, 127, 111, 0.10); }
+        0%, 100% { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 34%, transparent), 0 0 0 0 color-mix(in srgb, currentColor 28%, transparent); }
+        50% { box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 52%, transparent), 0 0 0 5px color-mix(in srgb, currentColor 10%, transparent); }
     }
     .pinned-news-card > div { margin-top: 0 !important; margin-bottom: 0 !important; }
     .ai-window-control:hover { background: var(--ai-window-control-hover-bg, rgba(148, 163, 184, 0.14)) !important; }

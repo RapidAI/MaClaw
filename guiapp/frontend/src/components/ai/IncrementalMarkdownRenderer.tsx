@@ -120,8 +120,19 @@ function findBestSplitPointForward(
 interface FrozenSegment {
     /** content 的字符偏移量（冻结段覆盖 [0, contentUpTo)） */
     contentUpTo: number;
+    /** Cached frozen prefix slice [0, contentUpTo) to avoid slicing on every streaming flush. */
+    prefix: string;
     /** 已解析的 React 节点列表 */
     nodes: React.ReactNode[];
+}
+
+function frozenPrefixMatches(content: string, prefix: string): boolean {
+    const len = prefix.length;
+    if (len === 0) return true;
+    if (content.length < len) return false;
+    if (content.charCodeAt(0) !== prefix.charCodeAt(0)) return false;
+    if (content.charCodeAt(len - 1) !== prefix.charCodeAt(len - 1)) return false;
+    return content.startsWith(prefix);
 }
 
 export interface IncrementalRenderState {
@@ -218,7 +229,7 @@ export function renderContentIncremental(
         state.lastTheme !== t ||
         state.lastOmitBlankSpacers !== omitBlankSpacers ||
         content.length < state.lastContentLen ||
-        (state.frozen && content !== state.lastContent && !content.startsWith(state.lastContent.slice(0, state.frozen.contentUpTo)))
+        (state.frozen && content !== state.lastContent && !frozenPrefixMatches(content, state.frozen.prefix))
     ) {
         resetState(state);
     }
@@ -271,6 +282,7 @@ export function renderContentIncremental(
 
                 state.frozen = {
                     contentUpTo: splitPos,
+                    prefix: content.slice(0, splitPos),
                     // New array reference ensures React detects children change
                     // after freeze expansion. The O(N) copy cost is negligible
                     // (~20μs for 200 freeze cycles with 100 nodes each).
