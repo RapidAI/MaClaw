@@ -255,7 +255,7 @@ func (mc *Compressor) Compress(ctx context.Context) (*CompressResult, error) {
 		mc.store.mu.RLock()
 		var candidates []Entry
 		for _, e := range mc.store.entries {
-			if !e.IsActive() || e.Category.IsProtected() || e.Pinned || e.CompactForm != "" {
+			if !e.IsActive() || e.Category.IsProtected() || e.Pinned || e.CompactForm != "" || IsDurableTaskManagementEntry(&e) {
 				continue
 			}
 			if len([]rune(e.Content)) >= mc.minContentLen {
@@ -330,7 +330,7 @@ func (mc *Compressor) backfillCompactForms(ctx context.Context) {
 	}
 	var todo []pending
 	for _, e := range mc.store.entries {
-		if e.IsActive() && e.CompactForm == "" && len([]rune(e.Content)) > 20 && !e.Category.IsProtected() {
+		if e.IsActive() && e.CompactForm == "" && len([]rune(e.Content)) > 20 && !e.Category.IsProtected() && !IsDurableTaskManagementEntry(&e) {
 			todo = append(todo, pending{id: e.ID, content: e.Content, cat: e.Category, expected: e})
 		}
 	}
@@ -666,8 +666,7 @@ func compressionProjectKey(entry Entry) string {
 	// Generated trim/checkpoint/session summaries are not project-bound records;
 	// their timestamped memory_refs paths must not split identical content into
 	// separate dedup buckets.
-	switch strings.ToLower(strings.TrimSpace(entry.SourceType)) {
-	case "conversation_trim_ref", "context_checkpoint_ref", "session_start_extraction":
+	if isNonProjectGeneratedSourceType(entry.SourceType) {
 		return ""
 	}
 	return semanticNormalizeProjectPath(inferProjectPath(&entry))

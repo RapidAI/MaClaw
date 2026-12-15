@@ -265,3 +265,116 @@ func TestPruneRedundantTaskArtifactsClampsInflatedStrengthAndArchivesDormantTrim
 		t.Fatalf("inflated entry after clamp = %+v, want Strength=%v", got, maxEntryStrength)
 	}
 }
+
+func TestPruneRedundantTaskArtifactsArchivesScheduledSummariesAndHighAccessTrimRefs(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	store.SetEntries([]Entry{
+		{
+			ID:          "sched-sess-1",
+			Title:       "Scheduled report",
+			Content:     "Recurring 10-minute status check summary.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "session_start_extraction",
+			OwnerID:     "scheduled_task",
+			AccessCount: 100,
+			Strength:    10,
+			CreatedAt:   now.Add(-time.Hour),
+			UpdatedAt:   now.Add(-time.Hour),
+		},
+		{
+			ID:          "sched-sess-lansenger",
+			Title:       "Lansenger scheduled report",
+			Content:     "Lansenger bot recurring health check.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "session_start_extraction",
+			OwnerID:     "lansenger-scheduled:3:bot:4:t1",
+			AccessCount: 5,
+			Strength:    5,
+			CreatedAt:   now.Add(-time.Hour),
+			UpdatedAt:   now.Add(-time.Hour),
+		},
+		{
+			ID:          "dormant-sess-summary",
+			Title:       "Dormant session summary",
+			Content:     "Old dormant session summary still occupying store capacity.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "session_start_extraction",
+			OwnerID:     "desktop-user",
+			Status:      StatusDormant,
+			AccessCount: 1,
+			Strength:    0.1,
+			CreatedAt:   now.Add(-48 * time.Hour),
+			UpdatedAt:   now.Add(-48 * time.Hour),
+		},
+		{
+			ID:          "hot-trim-ref",
+			Content:     "Old trimmed chat fragment with bumped access count.",
+			Category:    CategoryTaskArtifact,
+			SourceType:  "conversation_trim_ref",
+			OwnerID:     "desktop-user",
+			AccessCount: 9,
+			Strength:    5,
+			CreatedAt:   now.Add(-2 * time.Hour),
+			UpdatedAt:   now.Add(-2 * time.Hour),
+		},
+	})
+
+	res := store.PruneRedundantTaskArtifacts()
+	if res.TrimRefsArchived != 1 || res.SessionSummariesCapped != 3 {
+		t.Fatalf("expected 1 trim ref + 3 session summaries (2 scheduled + 1 dormant) archived, got %+v", res)
+	}
+	if active := store.List(CategoryTaskArtifact, ""); len(active) != 0 {
+		t.Fatalf("expected 0 active entries, got %+v", active)
+	}
+	if hr := store.HealthReport(); hr.ActiveEntries != 0 {
+		t.Fatalf("expected 0 entries remaining in primary store (including dormant), got %d", hr.ActiveEntries)
+	}
+}
+
+func TestBoilerplateTaskManagementStubExcludedFromGeneralRecall(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "memories.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Stop()
+
+	now := time.Now()
+	if err := store.Save(Entry{
+		ID:         "stub-deepseek",
+		Title:      "deploy-deepseek-probe",
+		Content:    "# deploy-deepseek-probe\n\ndeploy-deepseek-probe\n\nCreated from task management.\nTask ID: 12345\nWorking directory: C:\\work\\deepseek",
+		Category:   CategoryTaskArtifact,
+		SourceType: "manual",
+		Tags:       []string{"manual_task", "recent_task", "task_management", "C:/tasks/deepseek-probe"},
+		CreatedAt:  now,
+		UpdatedAt:  now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(Entry{
+		ID:        "real-knowledge",
+		Content:   "deploy-deepseek-probe uses vLLM tensor parallel 8 on 192.168.1.201 and 192.168.1.202.",
+		Category:  CategoryProjectKnowledge,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	general := store.RecallDynamic("deploy-deepseek-probe", "", "")
+	for _, e := range general {
+		if e.ID == "stub-deepseek" {
+			t.Fatalf("boilerplate task_management stub leaked into general recall: %+v", e)
+		}
+	}
+	// Explicit CategoryTaskArtifact lookup / ProjectIndex still sees it.
+	if listed := store.List(CategoryTaskArtifact, "deploy-deepseek-probe"); len(listed) != 1 {
+		t.Fatalf("explicit task_artifact listing lost durable stub: %+v", listed)
+	}
+}

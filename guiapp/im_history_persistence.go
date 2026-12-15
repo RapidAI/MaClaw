@@ -37,7 +37,10 @@ func (h *IMMessageHandler) extractSessionStartMemoryAsync(userID string, entries
 
 func isScheduledSessionExtractionOwner(userID string) bool {
 	u := strings.ToLower(strings.TrimSpace(userID))
-	return u == "scheduled_task" || strings.HasPrefix(u, "scheduled_task:") || strings.HasPrefix(u, "cron:")
+	return u == "scheduled_task" ||
+		strings.HasPrefix(u, "scheduled_task:") ||
+		strings.HasPrefix(u, "lansenger-scheduled:") ||
+		strings.HasPrefix(u, "cron:")
 }
 
 func (h *IMMessageHandler) saveConversationHistoryTimed(userID string, history []agent.ConversationEntry, resp *IMAgentResponse) {

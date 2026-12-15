@@ -468,7 +468,7 @@ func TestTrimHistoryBoundsOversizedArchivedTier1Entry(t *testing.T) {
 }
 
 func TestIsScheduledSessionExtractionOwner(t *testing.T) {
-	for _, owner := range []string{"scheduled_task", "scheduled_task:job-1", "cron:hourly"} {
+	for _, owner := range []string{"scheduled_task", "scheduled_task:job-1", "lansenger-scheduled:3:bot:4:t1", "cron:hourly"} {
 		if !isScheduledSessionExtractionOwner(owner) {
 			t.Fatalf("expected %q to be treated as scheduled owner", owner)
 		}
@@ -477,5 +477,21 @@ func TestIsScheduledSessionExtractionOwner(t *testing.T) {
 		if isScheduledSessionExtractionOwner(owner) {
 			t.Fatalf("expected %q NOT to be treated as scheduled owner", owner)
 		}
+	}
+}
+
+func TestCollectPreservedUserMessagesSkipsSyntheticCheckpoint(t *testing.T) {
+	entries := []agent.ConversationEntry{
+		{Role: "user", Content: "real requirement A"},
+		{Role: "user", Content: "[context_checkpoint]\nEarlier conversation history was spilled."},
+		{Role: "user", Content: "<handoff-memo>\ntask: old\n</handoff-memo>"},
+		{Role: "user", Content: "real requirement B"},
+	}
+	got := collectPreservedUserMessages(entries, len(entries), map[int]bool{}, 8000, 5)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 real user messages, got %d: %+v", len(got), got)
+	}
+	if got[0].Content != "real requirement A" || got[1].Content != "real requirement B" {
+		t.Fatalf("unexpected preserved messages: %+v", got)
 	}
 }

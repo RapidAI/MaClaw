@@ -91,7 +91,7 @@ var outputToolActions = map[string]map[string]bool{
 // but does NOT determine the index key (inferProjectPath picks the first
 // path-like tag, which is the standalone path).
 func (h *IMMessageHandler) sedimentTaskEntry(userID string, history []agent.ConversationEntry) {
-	if isIsolatedAssistantSessionUserID(userID) {
+	if isIsolatedAssistantSessionUserID(userID) || isScheduledSessionExtractionOwner(userID) {
 		return
 	}
 	if h.currentMemoryStore() == nil || len(history) == 0 {
@@ -164,6 +164,9 @@ func (h *IMMessageHandler) sedimentTaskEntry(userID string, history []agent.Conv
 func latestSedimentTurn(history []agent.ConversationEntry) (string, []agent.ConversationEntry) {
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != "user" {
+			continue
+		}
+		if isSyntheticUserMessage(history[i]) {
 			continue
 		}
 		if s, ok := history[i].Content.(string); ok && strings.TrimSpace(s) != "" {

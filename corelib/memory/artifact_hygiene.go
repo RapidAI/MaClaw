@@ -9,16 +9,9 @@ import (
 const (
 	// maxActiveSessionSummariesPerOwner bounds how many unpinned
 	// session_start_extraction task_artifact entries stay in the active hot set
-	// per owner. Older summaries are archived to archive.db so they remain
+	// per human owner. Older summaries are archived to archive.db so they remain
 	// recoverable without flooding active recall or memory capacity.
 	maxActiveSessionSummariesPerOwner = 5
-
-	// maxActiveTrimRefsPerOwner bounds legacy conversation_trim_ref entries
-	// kept in active memory when they have high access counts. Low-access
-	// trim refs (AccessCount <= 2) are archived directly because dropped
-	// history is already preserved losslessly via context checkpoints and FTS5
-	// session transcripts.
-	maxActiveTrimRefsPerOwner = 3
 
 	// hygieneArchiveChunkSize limits each CAS archive batch so a concurrent
 	// TouchAccess on one hot entry cannot roll back hundreds of unrelated rows.
@@ -110,6 +103,7 @@ func (s *Store) PruneRedundantTaskArtifacts() ArtifactCleanupResult {
 	if hasArchive {
 		trimByOwner := make(map[string][]Entry)
 		sessionByOwner := make(map[string][]Entry)
+		var sessionToArchive []Entry
 		for _, e := range fresh {
 			if !isHygieneEligibleArtifact(e) {
 				continue
@@ -119,7 +113,11 @@ func (s *Store) PruneRedundantTaskArtifacts() ArtifactCleanupResult {
 			case "conversation_trim_ref":
 				trimByOwner[owner] = append(trimByOwner[owner], e)
 			case "session_start_extraction":
-				if e.IsActive() {
+				if !e.IsActive() {
+					// Dormant session summaries are already inactive; move them
+					// to archive.db so they do not consume active store capacity.
+					sessionToArchive = append(sessionToArchive, e)
+				} else {
 					sessionByOwner[owner] = append(sessionByOwner[owner], e)
 				}
 			}
@@ -127,26 +125,22 @@ func (s *Store) PruneRedundantTaskArtifacts() ArtifactCleanupResult {
 
 		var trimToArchive []Entry
 		for _, list := range trimByOwner {
-			sort.SliceStable(list, func(i, j int) bool {
-				return artifactEntryPreferred(list[i], list[j])
-			})
-			kept := 0
-			for _, e := range list {
-				// Archive dormant or low-access trim refs immediately; cap any
-				// frequently accessed ones.
-				if !e.IsActive() || e.AccessCount <= 2 || kept >= maxActiveTrimRefsPerOwner {
-					trimToArchive = append(trimToArchive, e)
-				} else {
-					kept++
-				}
-			}
+			// Legacy conversation_trim_ref rows are superseded by lossless
+			// context_checkpoint handles, PageIndex, and FTS5 transcripts;
+			// archive all unpinned survivors safely into archive.db.
+			trimToArchive = append(trimToArchive, list...)
 		}
 		if len(trimToArchive) > 0 {
 			result.TrimRefsArchived = s.archiveEntriesResilient(trimToArchive)
 		}
 
-		var sessionToArchive []Entry
-		for _, list := range sessionByOwner {
+		for owner, list := range sessionByOwner {
+			if isScheduledArtifactOwner(owner) {
+				// Automated scheduled/cron polling summaries do not belong in
+				// active recallable memory; archive all unpinned rows.
+				sessionToArchive = append(sessionToArchive, list...)
+				continue
+			}
 			if len(list) <= maxActiveSessionSummariesPerOwner {
 				continue
 			}
@@ -195,6 +189,49 @@ func (s *Store) PruneRedundantTaskArtifacts() ArtifactCleanupResult {
 			result.DedupRemoved, result.TrimRefsArchived, result.SessionSummariesCapped, result.StrengthsClamped)
 	}
 	return result
+}
+
+func isScheduledArtifactOwner(ownerID string) bool {
+	u := strings.ToLower(strings.TrimSpace(ownerID))
+	return u == "scheduled_task" ||
+		strings.HasPrefix(u, "scheduled_task:") ||
+		strings.HasPrefix(u, "lansenger-scheduled:") ||
+		strings.HasPrefix(u, "cron:")
+}
+
+// isBoilerplateTaskManagementStub reports whether an entry is a pure sidebar
+// task-management stub (only title/header + "Created from task management." +
+// Task ID / Working directory lines, with no substantive knowledge body).
+// These records stay durable for ProjectIndex but should not pollute general
+// semantic recall or waste LLM compaction calls.
+func isBoilerplateTaskManagementStub(e *Entry) bool {
+	if !IsDurableTaskManagementEntry(e) {
+		return false
+	}
+	if !strings.Contains(e.Content, "Created from task management.") {
+		return false
+	}
+	titleNorm := strings.TrimSpace(strings.TrimLeft(e.Title, "# "))
+	for _, rawLine := range strings.Split(e.Content, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if line == "Created from task management." ||
+			strings.HasPrefix(line, "Task ID:") ||
+			strings.HasPrefix(line, "Working directory:") {
+			continue
+		}
+		if titleNorm != "" && strings.EqualFold(line, titleNorm) {
+			continue
+		}
+		// Any additional prose line means this record carries real content.
+		return false
+	}
+	return true
 }
 
 func isHygieneEligibleArtifact(e Entry) bool {

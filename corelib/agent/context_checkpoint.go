@@ -183,7 +183,9 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	// input becomes normal history and compacts automatically.
 	pinnedUserIdx := -1
 	pinnedUserTokens := 0
-	if !memoWindow && checkpointLargeWindowCapActive(systemTokens, budget, threshold, opts.ThresholdPct) &&
+	preInputOnlyTrigger := false
+	postInputTokens := 0
+	if checkpointLargeWindowCapActive(systemTokens, budget, threshold, opts.ThresholdPct) &&
 		result.BeforeTokens <= budget*defaultCheckpointTailTargetPct/100 {
 		if idx := latestRealUserCheckpointGroup(tail, groups, inlineOK); idx >= 0 {
 			pinnedUserIdx = idx
@@ -193,10 +195,16 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 			for i := 0; i < idx; i++ {
 				preInputTokens += groupCosts[i]
 			}
-			if !checkpointTriggerExceeded(nonInputTokens, systemTokens, budget, threshold, opts.ThresholdPct) &&
-				preInputTokens < defaultCheckpointPreInputCompactMinTokens {
-				result.Reason = "below_threshold"
-				return result
+			if !checkpointTriggerExceeded(nonInputTokens, systemTokens, budget, threshold, opts.ThresholdPct) {
+				if preInputTokens < defaultCheckpointPreInputCompactMinTokens {
+					result.Reason = "below_threshold"
+					return result
+				}
+				preInputOnlyTrigger = true
+				postInputTokens = nonInputTokens - systemTokens - preInputTokens
+				if postInputTokens < 0 {
+					postInputTokens = 0
+				}
 			}
 		}
 	}
@@ -221,8 +229,10 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 	var handoffMemo HandoffMemo
 	handoffFromLLM := false
 	keptExtra := false
+	previewAnchorGroup := -1
 	if memoWindow {
-		drop, dropped, handoffMemo, keptExtra, opaqueBlocked = planHandoffCheckpoint(tail, groups, inlineOK, groupCosts, budget, opts.KeepUserEquals)
+		drop, dropped, handoffMemo, keptExtra, opaqueBlocked = planHandoffCheckpoint(tail, groups, inlineOK, groupCosts, budget, opts.KeepUserEquals, pinnedUserIdx)
+		previewAnchorGroup = checkpointPreviewAnchorGroup(drop, inlineOK, len(groups), pinnedUserIdx)
 	} else {
 		// Leave headroom for subsequent tool rounds. Compressing back to the
 		// hard ceiling forced a new checkpoint and a new provider-prefix cache
@@ -232,7 +242,14 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		// The full JSON remains queryable via read_tool_result.
 		fitBudget := budget * defaultCheckpointTailTargetPct / 100
 		if opts.ThresholdPct <= 0 {
-			workingTarget := systemTokens + pinnedUserTokens + defaultCheckpointTailTokenCap
+			tailCap := defaultCheckpointTailTokenCap
+			if preInputOnlyTrigger && postInputTokens < tailCap {
+				// Entered solely to clear stale pre-turn history (>=12K) behind
+				// a large new user input; cap the kept tail to the current turn
+				// so [12K..20K] pre-turn history is not rejected as protected_window.
+				tailCap = postInputTokens
+			}
+			workingTarget := systemTokens + pinnedUserTokens + tailCap
 			if previewLimit > 0 {
 				workingTarget += (previewLimit*10 + 24) / 25
 			}
@@ -275,6 +292,7 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 			drop[i] = true
 			dropped = append(dropped, msgs...)
 		}
+		previewAnchorGroup = checkpointPreviewAnchorGroup(drop, inlineOK, suffixStart, pinnedUserIdx)
 	}
 	if len(dropped) == 0 {
 		if opaqueBlocked {
@@ -376,7 +394,7 @@ func CheckpointConversation(conversation []interface{}, opts ContextCheckpointOp
 		}
 	}
 	previewMsg := map[string]string{"role": "user", "content": content}
-	next := assembleCheckpointConversation(conversation, groups, drop, content)
+	next := assembleCheckpointConversationAt(conversation, groups, drop, content, previewAnchorGroup)
 	if memoWindow {
 		if idx := indexOfExactContent(next, content); idx >= 0 {
 			next = FoldHandoffUser(next, idx, opts.KeepUserEquals)
@@ -494,25 +512,21 @@ func isSyntheticCheckpointUserMessage(trimmed string) bool {
 	if trimmed == "" {
 		return true
 	}
-	if strings.HasPrefix(trimmed, "[context_checkpoint]") ||
-		strings.HasPrefix(trimmed, "[上下文恢复]") ||
-		strings.HasPrefix(trimmed, "[对话历史摘要]") ||
-		strings.HasPrefix(trimmed, "[注意：中间的对话历史") ||
-		strings.HasPrefix(trimmed, handoffOpen) {
-		return true
-	}
 	return corelib.IsSyntheticUserContent(trimmed)
 }
 
 // planHandoffCheckpoint chooses the flag-all window: a memo plus the newest
 // four groups inside the tail cap, plus pins. It does not widen the tail to
 // the full budget.
-func planHandoffCheckpoint(tail []interface{}, groups []EntryGroup, inlineOK []bool, groupCosts []int, budget int, keepEquals []string) (drop []bool, dropped []interface{}, memo HandoffMemo, keptExtra, opaqueBlocked bool) {
+func planHandoffCheckpoint(tail []interface{}, groups []EntryGroup, inlineOK []bool, groupCosts []int, budget int, keepEquals []string, pinnedUserIdx int) (drop []bool, dropped []interface{}, memo HandoffMemo, keptExtra, opaqueBlocked bool) {
 	n := len(groups)
 	roles := make([]string, n)
 	texts := make([]string, n)
 	plain := make([]bool, n)
 	pinned := make([]bool, n)
+	if pinnedUserIdx >= 0 && pinnedUserIdx < n {
+		pinned[pinnedUserIdx] = true
+	}
 	for i, group := range groups {
 		if group.Start < 0 || group.End > len(tail) || group.Start >= group.End {
 			continue
@@ -801,16 +815,46 @@ func checkpointKeptTokens(systemTokens int, groupCosts []int, drop []bool, previ
 	return total
 }
 
+// checkpointPreviewAnchorGroup picks which dropped group receives the compact
+// checkpoint preview message. By default (-1) it is inserted at the first
+// dropped group. When a mid-turn compaction keeps pinnedUserIdx while dropping
+// groups AFTER pinnedUserIdx (e.g. older turns before pinnedUserIdx AND earlier
+// tool rounds of the current turn), anchoring the checkpoint at the first
+// dropped group after pinnedUserIdx preserves turn chronology and keeps
+// [system, pinnedUser] as an immutable prompt-cache prefix across subsequent
+// mid-turn checkpoints.
+func checkpointPreviewAnchorGroup(drop []bool, inlineOK []bool, prefixEnd int, pinnedUserIdx int) int {
+	if pinnedUserIdx < 0 || pinnedUserIdx >= len(drop) || drop[pinnedUserIdx] {
+		return -1
+	}
+	if prefixEnd > len(drop) {
+		prefixEnd = len(drop)
+	}
+	for i := pinnedUserIdx + 1; i < prefixEnd; i++ {
+		if drop[i] && (i >= len(inlineOK) || inlineOK[i]) {
+			return i
+		}
+	}
+	return -1
+}
+
 func assembleCheckpointConversation(conversation []interface{}, groups []EntryGroup, drop []bool, preview string) []interface{} {
+	return assembleCheckpointConversationAt(conversation, groups, drop, preview, -1)
+}
+
+func assembleCheckpointConversationAt(conversation []interface{}, groups []EntryGroup, drop []bool, preview string, anchorGroup int) []interface{} {
 	tail := conversation[1:]
 	next := make([]interface{}, 0, len(conversation))
 	if len(conversation) > 0 {
 		next = append(next, conversation[0])
 	}
+	if anchorGroup < 0 || anchorGroup >= len(drop) || !drop[anchorGroup] {
+		anchorGroup = -1
+	}
 	inserted := false
 	for i, group := range groups {
 		if i < len(drop) && drop[i] {
-			if !inserted {
+			if !inserted && (anchorGroup < 0 || i == anchorGroup) {
 				next = append(next, map[string]string{"role": "user", "content": preview})
 				inserted = true
 			}
@@ -1140,7 +1184,12 @@ func buildContextCheckpointPreview(dropped []interface{}) string {
 					addHandle(handle)
 				}
 			} else if content != "" {
-				addUser(content, 600)
+				if handle := checkpointHandleSummary(content); handle != "" {
+					addHandle(handle)
+				}
+				if !corelib.IsSyntheticUserContent(content) || strings.HasPrefix(content, "[用户补充]") {
+					addUser(content, 600)
+				}
 			}
 		case "assistant":
 			if content != "" {

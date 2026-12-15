@@ -1793,9 +1793,10 @@ func collectPreservedUserMessages(entries []agent.ConversationEntry, recentStart
 		if !ok || text == "" {
 			continue
 		}
-		// A checkpoint handoff is not a user request. Its payload is carried
-		// by CompactionSource; keeping the visible text here repeats it.
-		if isCompactionHandoffEntry(entries[i]) {
+		// A checkpoint handoff or framework-injected synthetic user wrapper is
+		// not a real user request; copying it verbatim would bloat history and
+		// duplicate compaction markers. Keep explicit [用户补充] user steers.
+		if isSyntheticUserMessage(entries[i]) && !strings.HasPrefix(strings.TrimSpace(text), "[用户补充]") {
 			continue
 		}
 

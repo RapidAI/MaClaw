@@ -294,6 +294,22 @@ func TestSubAgentCompactionCapsLargeWindowTriggerThreshold(t *testing.T) {
 	if got := small.triggerThreshold(); got != 30_000 {
 		t.Fatalf("small 40K triggerThreshold = %d, want 30000", got)
 	}
+	if got := small.keepTokenCap(); got != 12_000 {
+		t.Fatalf("small 40K keepTokenCap = %d, want 12000", got)
+	}
+	if got := compactor.keepTokenCap(); got != subAgentCompactionMaxKeepTokens {
+		t.Fatalf("large 640K keepTokenCap = %d, want %d", got, subAgentCompactionMaxKeepTokens)
+	}
+
+	// Large user task spec on an 800K window must lift the effective trigger
+	// above fixedBase + keepCap + hysteresis so compaction does not thrash on
+	// every tool call, while still shrinking oversized tool tails when triggered.
+	largeTask := "SPEC_HEAD " + strings.Repeat("detailed architecture requirement ", 7000) + " SPEC_TAIL"
+	conv := codingCompactionTurns(largeTask, 2)
+	if compactor.ShouldCompact(conv) {
+		t.Fatalf("expected large user spec with only 2 small turns NOT to thrash compaction (est=%d, effThreshold=%d)",
+			estimateConversationTokensForSubAgent(conv), compactor.effectiveTriggerThreshold(conv))
+	}
 }
 
 func TestSubAgentCompactionSealsUntilTheConversationGrows(t *testing.T) {

@@ -768,7 +768,7 @@ func TestCheckpointConversationKeepsLargeCurrentUserInputAcrossMidTurnToolRounds
 	//   Round 0: huge user document stays inline while older turns compact
 	//   Round 1: 1 small tool round does NOT evict the current user document
 	//   Next turn: once the user sends a new prompt, the old huge document compacts
-	largeInput := "CURRENT_DOC_START " + strings.Repeat("detailed specification paragraph ", 5500) + " CURRENT_DOC_END"
+	largeInput := "CURRENT_DOC_START " + strings.Repeat("detailed specification paragraph ", 6500) + " CURRENT_DOC_END"
 	conversation := []interface{}{
 		map[string]string{"role": "system", "content": "system policy"},
 	}
@@ -905,6 +905,146 @@ func TestLatestRealUserCheckpointGroupSkipsSyntheticMessages(t *testing.T) {
 	groups, inlineOK := buildCheckpointGroups(tail)
 	if got := latestRealUserCheckpointGroup(tail, groups, inlineOK); got != 0 {
 		t.Fatalf("latestRealUserCheckpointGroup = %d, want 0 (skip synthetic compaction messages)", got)
+	}
+}
+
+func TestCheckpointHandoffAllKeepsLargeCurrentUserInputOn800KWindow(t *testing.T) {
+	t.Setenv("MACLAW_HANDOFF_MEMO", "all")
+	largeDoc := "HANDOFF_SPEC_HEAD " + strings.Repeat("architecture requirement line ", 5500) + " HANDOFF_SPEC_TAIL"
+	conversation := []interface{}{
+		map[string]string{"role": "system", "content": "system policy"},
+		map[string]string{"role": "user", "content": largeDoc},
+	}
+	for i := 0; i < 35; i++ {
+		id := fmt.Sprintf("ho_%d", i)
+		conversation = append(conversation,
+			map[string]interface{}{
+				"role":       "assistant",
+				"content":    fmt.Sprintf("Working step %d.", i),
+				"tool_calls": []interface{}{map[string]interface{}{"id": id, "type": "function", "function": map[string]interface{}{"name": "bash", "arguments": "{}"}}},
+			},
+			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": strings.Repeat("step output line ", 400)},
+		)
+	}
+	result := CheckpointConversation(conversation, ContextCheckpointOptions{
+		ContextLimit: 640_000,
+		SessionKey:   "owner-handoff-800k",
+		Tools:        []map[string]interface{}{checkpointReaderTool()},
+		Root:         t.TempDir(),
+	})
+	if !result.Applied || result.Handle == nil {
+		t.Fatalf("expected handoff-all compaction on 800K window: %+v", result)
+	}
+	foundDoc := false
+	for _, msg := range result.Conversation {
+		_, content := ExtractRoleContent(msg)
+		if strings.Contains(content, "HANDOFF_SPEC_HEAD") && strings.Contains(content, "HANDOFF_SPEC_TAIL") {
+			foundDoc = true
+			break
+		}
+	}
+	if !foundDoc {
+		t.Fatal("handoff-all mode evicted large current user document mid-turn")
+	}
+	assertNoOrphanedCheckpointToolMessages(t, result.Conversation)
+}
+
+func TestCheckpointMidTurnSplitDropPlacesPreviewAfterPinnedUser(t *testing.T) {
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	// Turn 1: earlier conversation that will be evicted.
+	conversation := []interface{}{
+		map[string]string{"role": "system", "content": "system policy"},
+		map[string]string{"role": "user", "content": "turn 1 initial request"},
+		map[string]string{"role": "assistant", "content": strings.Repeat("turn 1 analysis output ", 800)},
+	}
+	// Turn 2: current turn with a large user spec document + many tool rounds.
+	largeDoc := "TURN2_PINNED_HEAD " + strings.Repeat("deployment topology constraint ", 4500) + " TURN2_PINNED_TAIL"
+	conversation = append(conversation, map[string]string{"role": "user", "content": largeDoc})
+	for i := 0; i < 30; i++ {
+		id := fmt.Sprintf("split_%d", i)
+		conversation = append(conversation,
+			map[string]interface{}{
+				"role":       "assistant",
+				"content":    fmt.Sprintf("Step %d executing.", i),
+				"tool_calls": []interface{}{map[string]interface{}{"id": id, "type": "function", "function": map[string]interface{}{"name": "ssh_exec", "arguments": "{}"}}},
+			},
+			map[string]interface{}{"role": "tool", "tool_call_id": id, "content": strings.Repeat("cluster log output ", 400)},
+		)
+	}
+
+	result := CheckpointConversation(conversation, ContextCheckpointOptions{
+		ContextLimit: 640_000,
+		SessionKey:   "owner-split-drop",
+		Tools:        []map[string]interface{}{checkpointReaderTool()},
+		Root:         t.TempDir(),
+	})
+	if !result.Applied || result.Handle == nil {
+		t.Fatalf("expected split-drop compaction to apply: %+v", result)
+	}
+	if len(result.Conversation) < 4 {
+		t.Fatalf("unexpected short conversation: %d", len(result.Conversation))
+	}
+	// [system, pinnedUser(Turn 2), user([context_checkpoint]), recent tool rounds...]
+	_, msg1 := ExtractRoleContent(result.Conversation[1])
+	_, msg2 := ExtractRoleContent(result.Conversation[2])
+	if !strings.Contains(msg1, "TURN2_PINNED_HEAD") || !strings.Contains(msg1, "TURN2_PINNED_TAIL") {
+		t.Fatalf("expected pinned current user doc at index 1 for chronological & KV-cache stability, got: %.120q", msg1)
+	}
+	if !strings.HasPrefix(strings.TrimSpace(msg2), "[context_checkpoint]") {
+		t.Fatalf("expected [context_checkpoint] immediately after pinned user at index 2, got: %.120q", msg2)
+	}
+	assertNoOrphanedCheckpointToolMessages(t, result.Conversation)
+}
+
+func TestCheckpointPreInputOnlyTriggerCompacts15KOldHistoryWithoutDeadBand(t *testing.T) {
+	t.Setenv("MACLAW_HANDOFF_MEMO", "")
+	// Pre-turn history is ~15K tokens (inside the old [12K..21.6K] dead band),
+	// and the new user message brings a ~42K document pushing BeforeTokens > 48K.
+	conversation := []interface{}{
+		map[string]string{"role": "system", "content": "system policy"},
+		map[string]string{"role": "user", "content": "old turn 1 question"},
+		map[string]string{"role": "assistant", "content": strings.Repeat("old turn 1 detailed output ", 2600)},
+		map[string]string{"role": "user", "content": "NEW_DOC_START " + strings.Repeat("incoming user document payload ", 6500) + " NEW_DOC_END"},
+	}
+	result := CheckpointConversation(conversation, ContextCheckpointOptions{
+		ContextLimit: 640_000,
+		SessionKey:   "owner-preinput-15k",
+		Tools:        []map[string]interface{}{checkpointReaderTool()},
+		Root:         t.TempDir(),
+	})
+	if !result.Applied || result.Handle == nil {
+		t.Fatalf("expected ~15K pre-turn history to compact behind large new user input, got: %+v", result)
+	}
+	if result.DroppedCount != 2 {
+		t.Fatalf("expected 2 old turn-1 messages dropped, got %d", result.DroppedCount)
+	}
+	// [system, user([context_checkpoint]), user(NEW_DOC)]
+	_, lastContent := ExtractRoleContent(result.Conversation[len(result.Conversation)-1])
+	if !strings.Contains(lastContent, "NEW_DOC_START") || !strings.Contains(lastContent, "NEW_DOC_END") {
+		t.Fatalf("large new user doc was not preserved intact: %.120q", lastContent)
+	}
+	assertNoOrphanedCheckpointToolMessages(t, result.Conversation)
+}
+
+func TestBuildContextCheckpointPreviewFiltersSyntheticUsersAndPreservesRecoveryHandle(t *testing.T) {
+	dropped := []interface{}{
+		map[string]string{"role": "user", "content": "Deploy DeepSeek 4.1 Flash"},
+		map[string]string{"role": "user", "content": "[Recover 阶段] 请先检查失败原因"},
+		map[string]string{"role": "user", "content": "[上下文恢复] 早期历史已压缩\n\n" + toolresult.HandleFooterMarker + "\ntool: context_checkpoint\nid: 20261215T000000_context_checkpoint_prev123\n"},
+		map[string]string{"role": "user", "content": "[用户补充] 仅使用 201 和 202 两台机器"},
+	}
+	preview := buildContextCheckpointPreview(dropped)
+	if !strings.Contains(preview, "Deploy DeepSeek 4.1 Flash") {
+		t.Fatalf("missing real user goal in preview:\n%s", preview)
+	}
+	if !strings.Contains(preview, "[用户补充] 仅使用 201 和 202 两台机器") {
+		t.Fatalf("missing user supplement in preview:\n%s", preview)
+	}
+	if strings.Contains(preview, "[Recover 阶段]") || strings.Contains(preview, "[上下文恢复]") {
+		t.Fatalf("synthetic harness/recovery user message leaked into preview goals:\n%s", preview)
+	}
+	if !strings.Contains(preview, "tool=context_checkpoint id=20261215T000000_context_checkpoint_prev123") {
+		t.Fatalf("recovery handle footer was not carried forward into older_lossless_tool_handles:\n%s", preview)
 	}
 }
 

@@ -2978,7 +2978,12 @@ func recallDynamicEntryAllowedWithExclusions(e Entry, category Category, project
 	if category != "" {
 		return recallCategoryMatches(e.Category, category)
 	}
-	// No category specified: apply caller's exclusion policy.
+	// No category specified: apply caller's exclusion policy and skip pure
+	// boilerplate task-management sidebar stubs so real knowledge is not
+	// crowded out (including via graph expansion).
+	if isBoilerplateTaskManagementStub(&e) {
+		return false
+	}
 	for _, excluded := range excludeWhenNoCategory {
 		if MapToCanonical(e.Category) == MapToCanonical(excluded) {
 			return false
@@ -3032,7 +3037,7 @@ func recallDynamicEntryAllowedStrict(e Entry, category Category, projectLower, f
 		if !recallCategoryMatches(e.Category, category) {
 			return false
 		}
-	} else if categoryExcludedFromProactiveRecall(e.Category) {
+	} else if categoryExcludedFromProactiveRecall(e.Category) || isBoilerplateTaskManagementStub(&e) {
 		return false
 	}
 	// user_fact and preference stay available from any project tab.

@@ -203,3 +203,30 @@ func TestSessionStartExtractorRetriesAfterFailedExtraction(t *testing.T) {
 		t.Fatalf("expected 1 entry after retry succeeded, got %d", got)
 	}
 }
+
+func TestSessionAnchorSkipsCompactionCheckpoints(t *testing.T) {
+	checkpointPrefix := "[context_checkpoint]\nEarlier conversation history was spilled to a lossless handle."
+	sessionA := []ConversationMessage{
+		{Role: "user", Content: checkpointPrefix},
+		{Role: "user", Content: "Deploy DeepSeek 4.1 Flash on cluster nodes"},
+		{Role: "assistant", Content: "Done."},
+	}
+	sessionB := []ConversationMessage{
+		{Role: "user", Content: checkpointPrefix},
+		{Role: "user", Content: "Audit PostgreSQL replication lag"},
+		{Role: "assistant", Content: "Done."},
+	}
+	uncompactedA := []ConversationMessage{
+		{Role: "user", Content: "Deploy DeepSeek 4.1 Flash on cluster nodes"},
+		{Role: "assistant", Content: "Working."},
+	}
+
+	anchorA := sessionAnchor(sessionA)
+	anchorB := sessionAnchor(sessionB)
+	if anchorA == anchorB {
+		t.Fatalf("distinct compacted sessions collided on checkpoint boilerplate anchor %q", anchorA)
+	}
+	if anchorA != sessionAnchor(uncompactedA) {
+		t.Fatalf("compacted session anchor %q drifted from pre-compaction anchor %q", anchorA, sessionAnchor(uncompactedA))
+	}
+}
