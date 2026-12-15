@@ -129,6 +129,12 @@ export function SessionAgentProcessBlock({
         if (live) setWasLive(true);
     }, [live]);
     const open = userOpen ?? wasLive;
+    // Stable across re-renders: a live turn re-renders on every token flush,
+    // and a fresh callback would keep the memoized closing line re-rendering
+    // with it.
+    const toggleOpen = React.useCallback(() => {
+        setUserOpen((prev) => !(prev ?? wasLive));
+    }, [wasLive]);
     // While the turn runs it has a goal: what the model said it was about
     // to do. The goal is the model's own words when it wrote any, and its
     // first thought when it went straight to a tool call — a turn like that
@@ -269,7 +275,7 @@ export function SessionAgentProcessBlock({
                 <CodingAgentProcessRoundSummary
                     summary={summary}
                     open={open}
-                    onToggle={() => setUserOpen(!open)}
+                    onToggle={toggleOpen}
                     expandable={rows.length > 0}
                     testId="assistant-process-summary"
                 />

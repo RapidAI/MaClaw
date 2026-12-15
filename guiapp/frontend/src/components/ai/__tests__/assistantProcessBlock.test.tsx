@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderMessage } from "../aiAssistantMarkdown";
 import { lightTheme } from "../aiAssistantPanelTheme";
@@ -525,6 +525,17 @@ describe("session process block", () => {
         // The newest call owns the strip; the one before it is a row.
         expect(strip.getAttribute("aria-label")).toBe("read_file (src/net/resolver.ts)");
         expect(row.textContent || "").toContain("netns dns show encryption");
+        // The closing line folds the finished rows, and opens them again; the
+        // live strip is the "now" answer and stays either way.
+        expect(summary.tagName).toBe("BUTTON");
+        expect(summary.getAttribute("aria-expanded")).toBe("true");
+        fireEvent.click(summary);
+        expect(screen.queryByTestId("assistant-process-calls")).toBeNull();
+        expect(summary.getAttribute("aria-expanded")).toBe("false");
+        expect(screen.getByTestId("assistant-tool-flip")).toBeTruthy();
+        fireEvent.click(summary);
+        expect(screen.getByTestId("assistant-process-calls")).toBeTruthy();
+        expect(summary.getAttribute("aria-expanded")).toBe("true");
     });
 
     it("shows the goal without the raw heading markers", () => {
