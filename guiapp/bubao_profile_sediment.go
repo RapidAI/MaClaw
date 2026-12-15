@@ -72,7 +72,7 @@ func bubaoProfileSedimentValues(profile BubaoUserProfile) []bubaoProfileSediment
 	}
 	// 办事偏好：同一类活反复出现（M8 自己说这是最值钱的一条），
 	// 没有它再看开工比收尾多不多。
-	if len(bubaoProfileRepeatedThreads(profile.Projects)) > 0 {
+	if len(bubaoProfileRepeats(profile)) > 0 {
 		out = append(out, bubaoProfileSedimentValue{
 			dimension: user.DimensionWorkPatterns,
 			value:     "反复做的同类活适合交出去",

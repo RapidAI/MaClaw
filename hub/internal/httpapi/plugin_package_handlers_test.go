@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
@@ -40,8 +41,9 @@ func TestPluginPackageDownloadRequiresViewer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	pkgZip := pluginPackageZipBytes(t)
 	body, _ := json.Marshal(map[string]any{
-		"package_zip_base64":   base64.StdEncoding.EncodeToString([]byte("zip-bytes")),
+		"package_zip_base64":   base64.StdEncoding.EncodeToString(pkgZip),
 		"package_checksum":     "abc",
 		"package_signature":    "ed25519:aa:bb",
 		"approved_permissions": []string{"tool.deny"},
@@ -72,8 +74,72 @@ func TestPluginPackageDownloadRequiresViewer(t *testing.T) {
 	okReq := httptest.NewRequest(http.MethodGet, "/api/v1/plugins/"+created.ID+"/download", nil)
 	okReq.Header.Set("Authorization", "Bearer viewer-ok")
 	mux.ServeHTTP(ok, okReq)
-	if ok.Code != http.StatusOK || ok.Body.String() != "zip-bytes" || ok.Header().Get("Content-Type") != "application/zip" {
+	if ok.Code != http.StatusOK || !bytes.Equal(ok.Body.Bytes(), pkgZip) || ok.Header().Get("Content-Type") != "application/zip" {
 		t.Fatalf("download %d %q type %s", ok.Code, ok.Body.String(), ok.Header().Get("Content-Type"))
+	}
+}
+
+func pluginPackageZipBytes(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	f, err := zw.Create("plugin.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("name: hello\ntype: go_module\nmanifest_version: 1\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestAdminSavePluginPackageRejectsInvalidZip(t *testing.T) {
+	db := openPluginPackageHTTPDB(t)
+	svc := capability.NewService(db)
+	created, err := svc.UpsertCapability(context.Background(), capability.UpsertCapabilityInput{
+		ID: "cap-plugin-bad-zip", CapabilityType: "plugin", CapabilityID: "hello",
+		DisplayName: "Hello", GlobalKey: "plugin-hello-bad-zip", Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]any{
+		"package_zip_base64":   base64.StdEncoding.EncodeToString([]byte("not-a-zip")),
+		"package_checksum":     "abc",
+		"package_signature":    "ed25519:aa:bb",
+		"approved_permissions": []string{"tool.deny"},
+	})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/admin/capabilities/{id}/plugin-package", AdminSavePluginPackageHandler(svc))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/capabilities/"+created.ID+"/plugin-package", bytes.NewReader(body))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid zip %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminSavePluginPackageRejectsOversizedBody(t *testing.T) {
+	db := openPluginPackageHTTPDB(t)
+	svc := capability.NewService(db)
+	created, err := svc.UpsertCapability(context.Background(), capability.UpsertCapabilityInput{
+		ID: "cap-plugin-too-large", CapabilityType: "plugin", CapabilityID: "hello",
+		DisplayName: "Hello", GlobalKey: "plugin-hello-too-large", Status: "active",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"package_zip_base64":"` + strings.Repeat("A", pluginPackageBodyLimit+1) + `"}`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/admin/capabilities/{id}/plugin-package", AdminSavePluginPackageHandler(svc))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/admin/capabilities/"+created.ID+"/plugin-package", bytes.NewReader(body))
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -1870,6 +1870,7 @@ func (a *App) isCurrentMemoryPipelineSchedule(seq uint64) bool {
 func (a *App) wireScheduledTaskChangeEvents(m *scheduler.Manager) {
 	m.SetOnChange(func() {
 		a.emitEvent("scheduled-tasks-changed")
+		a.bubaoProfileRefreshAfterScheduleChange()
 	})
 	m.SetOnRunStart(func() {
 		a.emitEvent("scheduled-tasks-changed")

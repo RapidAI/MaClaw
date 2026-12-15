@@ -560,9 +560,15 @@ func TestUIReadyNotifiesAfterPublish(t *testing.T) {
 	var noteMu sync.Mutex
 	var noted []int
 	sup.SetUIPortNotify(func(name, scope string, port int) {
-		_, _, got, ok := sup.LiveProcess(name)
-		if !ok || got != port || name != "hello" || scope != "user" {
-			t.Errorf("notify name=%s scope=%s port=%d live=%d ok=%v", name, scope, port, got, ok)
+		// A publish notify (port != 0) names a live plugin with the
+		// announced port. A drop notify (port == 0) fires after the plugin
+		// left the live map — StopAll's cleanup does exactly that, so
+		// ok=false is the expected shape there, not an error.
+		if port != 0 {
+			_, _, got, ok := sup.LiveProcess(name)
+			if !ok || got != port || name != "hello" || scope != "user" {
+				t.Errorf("notify name=%s scope=%s port=%d live=%d ok=%v", name, scope, port, got, ok)
+			}
 		}
 		noteMu.Lock()
 		noted = append(noted, port)

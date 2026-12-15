@@ -95,8 +95,9 @@ func (a *LocalMCPPluginAdapter) Init(cfg PluginConfig) error {
 }
 
 func (a *LocalMCPPluginAdapter) Start(ctx context.Context) error {
-	// Same logon-Path resolution as the other local MCP spawners.
-	bin, env := coretool.ProgramCommand(a.command, os.Environ(), a.env)
+	// Same logon-Path resolution as the other local MCP spawners. The child
+	// environment is scrubbed; configured env is added explicitly.
+	bin, _ := coretool.ProgramCommand(a.command, os.Environ(), a.env)
 	cmd := exec.CommandContext(ctx, bin, a.args...)
 	coretool.NoteMissingProgram(cmd, a.command)
 	coretool.PrepareCommandForTreeKill(cmd)
@@ -104,7 +105,7 @@ func (a *LocalMCPPluginAdapter) Start(ctx context.Context) error {
 		coretool.TerminateCommandTree(cmd)
 		return nil
 	}
-	cmd.Env = env
+	cmd.Env = scrubbedPluginEnv(a.env)
 	if a.manifest.Dir != "" {
 		cmd.Dir = a.manifest.Dir
 	}

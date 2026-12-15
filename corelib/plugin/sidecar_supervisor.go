@@ -142,6 +142,30 @@ func (s *GoModuleSupervisor) Tools(name string) []ToolInfo {
 	return append([]ToolInfo(nil), lp.Tools...)
 }
 
+// stopLiveForReplace removes and stops a live sidecar before a rebuild
+// replaces its binary. Waiting for exit releases the executable lock on
+// Windows so the compile does not fail with a sharing violation.
+func (s *GoModuleSupervisor) stopLiveForReplace(name string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	lp := s.live[name]
+	if lp != nil {
+		delete(s.live, name)
+	}
+	s.mu.Unlock()
+	if lp == nil {
+		return
+	}
+	notePluginStop(lp)
+	if lp.kill != nil {
+		lp.kill()
+	}
+	s.dropUIPreview(lp.Name, lp.scope)
+	s.waitExited(lp, 3*time.Second)
+}
+
 // Stop kills one sidecar by plugin name. It does not delete the install directory.
 func (s *GoModuleSupervisor) Stop(name string) {
 	if s == nil {
@@ -412,7 +436,20 @@ func (s *GoModuleSupervisor) ReleaseInstalled() {
 	defer s.syncMu.Unlock()
 	s.projectSet = false
 	s.projectRoot = ""
+	s.mu.Lock()
+	type liveRef struct{ name, scope string }
+	refs := make([]liveRef, 0, len(s.live))
+	for _, lp := range s.live {
+		if lp != nil {
+			refs = append(refs, liveRef{name: lp.Name, scope: lp.scope})
+		}
+	}
+	s.mu.Unlock()
 	s.StopAll()
+	// ReleaseInstalled is a feature-level stop: clear every mounted preview.
+	for _, ref := range refs {
+		s.dropUIPreview(ref.name, ref.scope)
+	}
 }
 
 // StopAll kills every sidecar. It does not touch skill or MCP plugins.
@@ -429,9 +466,6 @@ func (s *GoModuleSupervisor) StopAll() {
 		notePluginStop(lp)
 		if lp.kill != nil {
 			lp.kill()
-		}
-		if lp != nil {
-			s.dropUIPreview(lp.Name, lp.scope)
 		}
 	}
 }
@@ -516,6 +550,9 @@ func (s *GoModuleSupervisor) ensure(ctx context.Context, root, scope string, for
 	}
 	notePluginPhase(pluginLog{root: root, scope: scope, name: man.Name}, "trust", "ok", 0, 0, 0)
 	if action == ActionCompile {
+		// A running sidecar holds bin/plugin(.exe) open on Windows. Stop it
+		// and wait for exit before Compile renames the executable aside.
+		s.stopLiveForReplace(man.Name)
 		st.Status = StatusCompiling
 		_ = WriteModuleState(root, st)
 		_, err := Compile(ctx, CompileOptions{
@@ -535,6 +572,9 @@ func (s *GoModuleSupervisor) ensure(ctx context.Context, root, scope string, for
 			_ = WriteModuleState(root, st)
 			return EnsureResult{Status: st.Status, Action: ActionCompile}, err
 		}
+	}
+	if action != ActionCompile {
+		s.stopLiveForReplace(man.Name)
 	}
 	lp, err := s.spawnBinary(ctx, root, scope, man)
 	if err != nil {
@@ -659,6 +699,10 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 		return nil, err
 	}
 	lp := &LivePlugin{Name: man.Name, Root: root, scope: scope, cmd: cmd, exited: make(chan struct{})}
+	if cmd == nil || cmd.Process == nil {
+		// A test seam may not start a real process; nothing will ever wait on it.
+		close(lp.exited)
+	}
 	if man != nil && man.GoModule != nil {
 		lp.Hooks = append([]string(nil), man.GoModule.Hooks...)
 	}
@@ -700,6 +744,7 @@ func (s *GoModuleSupervisor) spawnBinary(ctx context.Context, root, scope string
 	resp, err := lp.Session.Request(listCtx, ProtocolMessage{ID: "list-1", Method: "list_tools"})
 	if err != nil || !resp.OK {
 		lp.kill()
+		s.waitExited(lp, 3*time.Second)
 		if err == nil {
 			err = fmt.Errorf("list_tools not ok")
 		}

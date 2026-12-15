@@ -687,18 +687,41 @@ func ValidateCatalogPackageZip(data []byte) error {
 	if err := checkZipEntries(reader.File, true); err != nil {
 		return err
 	}
-	hasManifest := false
+	var manifestFile *zip.File
 	for _, file := range reader.File {
 		clean, err := validateZipEntryPath(file.Name)
 		if err != nil {
 			return err
 		}
 		if clean == "plugin.yaml" && !file.FileInfo().IsDir() {
-			hasManifest = true
+			manifestFile = file
 		}
 	}
-	if !hasManifest {
+	if manifestFile == nil {
 		return fmt.Errorf("plugin package: missing plugin.yaml")
+	}
+	const maxManifestBytes = 256 << 10
+	if manifestFile.UncompressedSize64 > maxManifestBytes {
+		return fmt.Errorf("plugin package: plugin.yaml is too large")
+	}
+	rc, err := manifestFile.Open()
+	if err != nil {
+		return fmt.Errorf("plugin package: plugin.yaml: %w", err)
+	}
+	blob, readErr := io.ReadAll(io.LimitReader(rc, maxManifestBytes+1))
+	rc.Close()
+	if readErr != nil {
+		return fmt.Errorf("plugin package: plugin.yaml: %w", readErr)
+	}
+	if len(blob) > maxManifestBytes {
+		return fmt.Errorf("plugin package: plugin.yaml is too large")
+	}
+	man, err := ParseManifestBytes(blob)
+	if err != nil {
+		return fmt.Errorf("plugin package: invalid plugin.yaml: %w", err)
+	}
+	if man.Type != PluginTypeGoModule {
+		return fmt.Errorf("plugin package: plugin.yaml is not a go_module")
 	}
 	return nil
 }

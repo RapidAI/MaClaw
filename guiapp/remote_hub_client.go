@@ -1753,6 +1753,7 @@ func (c *RemoteHubClient) handleRemoteControlExec(msg inboundHubEnvelope) {
 		c.sendRemoteControlResult(msg.RequestID, nil, "远控请求无效")
 		return
 	}
+	log.Printf("[hub-client] remote_control.exec request_id=%q op=%q grant=%q", msg.RequestID, payload.Op, payload.GrantID)
 	result, err := c.executeRemoteControlRecovered(payload.Op, payload.Body, payload.GrantID)
 	errText := ""
 	if err != nil {

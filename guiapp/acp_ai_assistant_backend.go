@@ -352,18 +352,42 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 			runtimeTaskID = mcpProgrammingRuntimeTaskID(userID, projectPath, requestID)
 		}
 	}
+	handler := hubClient.ensureIMHandler()
+	if handler == nil {
+		return nil, fmt.Errorf("AI assistant handler not ready")
+	}
+	cancelSource := "acp.request_context_done"
+	if hostMCP {
+		cancelSource = "mcp_host.request_context_done"
+	}
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		select {
 		case <-ctx.Done():
-			a.cancelACPProgrammingRuntimeTask(runtimeTaskID)
-			if _, err := a.CancelAIAssistantSessionForSession(userID); err != nil {
-				log.Printf("%s cancel session: %v", logTag, err)
-			}
-			a.stopAIAssistantOwnerRuntime(userID)
 		case <-done:
+			return
 		}
+		// A normal return can end this request's context in the same instant
+		// (mcpStartPrompt cancels its run context when the prompt returns).
+		// That race must never cancel a later turn in the same session.
+		select {
+		case <-done:
+			return
+		default:
+		}
+		a.cancelACPProgrammingRuntimeTask(runtimeTaskID)
+		// Cancel only the turn this request owns. The loop created for this
+		// request already observes ctx through BindParentContext(msg.CancelCtx);
+		// cancelling by session key alone used to stop whatever turn was live
+		// in the same project session — for the MCP host that is the person's
+		// desktop chat.
+		if _, canceled := handler.cancelSessionForRequestID(userID, requestID, cancelSource); canceled {
+			a.revokeDesktopCodingTaskRelation(userID)
+		} else {
+			log.Printf("%s request context ended; no live turn for request_id=%s user=%q", logTag, requestID, userID)
+		}
+		a.stopAIAssistantOwnerRuntime(userID)
 	}()
 
 	// Tool chips: agent loop emits start/end → Mode B host → VS Code tool_call UI.
@@ -372,10 +396,6 @@ func (a *App) RunAIAssistantProgrammingPrompt(
 		defer clearSink()
 	}
 
-	handler := hubClient.ensureIMHandler()
-	if handler == nil {
-		return nil, fmt.Errorf("AI assistant handler not ready")
-	}
 	a.restoreProjectAgentSession(handler, msg.UserID, projectPath)
 	if projectContinuationHistoryMissing(req, handler, msg.UserID, projectPath) {
 		log.Printf("%s continuation blocked without task history request_id=%s user=%q project=%q", logTag, requestID, msg.UserID, projectPath)

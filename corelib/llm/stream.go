@@ -286,7 +286,7 @@ func DoOpenAIRequestStreamWithOptions(
 			log.Printf("[LLM-stream] done %s model=%s configured_model=%s status=error elapsed=%s err=%v %s", endpoint, upstreamModel, cfg.Model, time.Since(startedAt).Round(time.Millisecond), err, traceFields)
 			return nil, fmt.Errorf("[%s] %w", endpoint, err)
 		}
-		log.Printf("[LLM-stream] done %s model=%s configured_model=%s status=%d elapsed=%s body_len=%d request=%s %s", endpoint, upstreamModel, cfg.Model, statusCode, time.Since(startedAt).Round(time.Millisecond), len(body), SummarizeOpenAIChatRequestBody(reqBody), traceFields)
+		log.Printf("[LLM-stream] done %s model=%s configured_model=%s status=%d elapsed=%s body_len=%d err=%v request=%s %s", endpoint, upstreamModel, cfg.Model, statusCode, time.Since(startedAt).Round(time.Millisecond), len(body), err, SummarizeOpenAIChatRequestBody(reqBody), traceFields)
 		if !TransparentRequestRetriesDisabled(ctx) {
 			if compactMessages, retryOpts, ok := compactRetryChatRequest(cfg, statusCode, messages, tools, opts, true); ok {
 				log.Printf("[LLM-stream] retry_compact_messages %s model=%s configured_model=%s reason=conservative_openai_compat_400_direct %s", endpoint, upstreamModel, cfg.Model, traceFields)
@@ -301,7 +301,7 @@ func DoOpenAIRequestStreamWithOptions(
 						log.Printf("[LLM-stream] retry_compact_messages done %s model=%s configured_model=%s status=error elapsed=%s err=%v %s", endpoint, upstreamModel, cfg.Model, time.Since(compactStartedAt).Round(time.Millisecond), err, traceFields)
 						return nil, fmt.Errorf("[%s] %w", endpoint, err)
 					}
-					log.Printf("[LLM-stream] retry_compact_messages done %s model=%s configured_model=%s status=%d elapsed=%s body_len=%d request=%s %s", endpoint, upstreamModel, cfg.Model, statusCode, time.Since(compactStartedAt).Round(time.Millisecond), len(body), SummarizeOpenAIChatRequestBody(reqBody), traceFields)
+					log.Printf("[LLM-stream] retry_compact_messages done %s model=%s configured_model=%s status=%d elapsed=%s body_len=%d err=%v request=%s %s", endpoint, upstreamModel, cfg.Model, statusCode, time.Since(compactStartedAt).Round(time.Millisecond), len(body), err, SummarizeOpenAIChatRequestBody(reqBody), traceFields)
 					return nil, streamHTTPStatusError(statusCode, body)
 				}
 				log.Printf("[LLM-stream] retry_compact_messages done %s model=%s configured_model=%s status=%d elapsed=%s %s", endpoint, upstreamModel, cfg.Model, statusCode, time.Since(compactStartedAt).Round(time.Millisecond), traceFields)

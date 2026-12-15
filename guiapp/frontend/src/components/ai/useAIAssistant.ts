@@ -6,7 +6,7 @@ import type { AgentView } from "./agentViewTypes";
 import { appendPromptHistory, normalizePromptHistory, promptHistoryFromPersisted, PROMPT_HISTORY_LIMIT, type PromptHistoryAttachment, type PromptHistoryEntry } from "./promptHistory";
 import type { AIAssistantPanelHookState, AIAssistantPanelHookActions } from "./aiAssistantPanelTypes";
 import { localizeText } from "./aiAssistantI18n";
-import { normalizeAssistantSessionKey, normalizeProjectSessionPath, projectPathFromSessionKey as normalizedProjectPathFromSessionKey, projectSessionKey, expertIdFromSessionKey, expertTaskSessionKey, sessionKeysForExpert, isHostGoalChecklistText, formatGoalChecklistFromRecord, goalChecklistMessageId, messageBelongsToSession, upsertGoalChecklistInHistory, fileTerminalResponseWithoutRound, type GoalChecklistRecord } from "./aiAssistantPanelSessionUtils";
+import { normalizeAssistantSessionKey, normalizeProjectSessionPath, projectPathFromSessionKey as normalizedProjectPathFromSessionKey, projectSessionKey, expertIdFromSessionKey, expertTaskSessionKey, sessionKeysForExpert, isHostGoalChecklistText, formatGoalChecklistFromRecord, goalChecklistMessageId, messageBelongsToSession, upsertGoalChecklistInHistory, fileTerminalResponseWithoutRound, logAIPanelDiagnostic, type GoalChecklistRecord } from "./aiAssistantPanelSessionUtils";
 import { noteAIScrollStreamFlush, noteAIScrollStreamRoundEnd, noteAIScrollStreamToken } from "./assistantScrollDiag";
 import { appendRolePrefixStrip, createRolePrefixStreamCursor, findRolePrefixForDisplay, isBrowserEchoFieldLabel, stripRolePrefixForDisplay, truncateRolePrefixForDisplay, type RolePrefixStreamCursor } from "./rolePrefixDisplay";
 import { isConversationBranchRewindCommand, isHistoryResetCommandText } from "./composeAction";
@@ -8542,6 +8542,25 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             requestId: canceledRound?.requestId || '',
             detached: cancelingDetachedRound,
             hasPendingTask: !!pendingTaskAtCancel,
+        });
+        // A stop can be a button click, a keyboard path, or a host/UI flow.
+        // Log the trigger and its call site so a cancelled task is attributable
+        // in the desktop log, not only in the WebView console.
+        let cancelStack = '';
+        try {
+            cancelStack = String(new Error().stack || '').split('\n').slice(1, 6).join(' | ').slice(0, 400);
+        } catch {
+            cancelStack = '';
+        }
+        logAIPanelDiagnostic({
+            tag: 'ai-assistant',
+            event: 'cancel_session_requested',
+            sessionKey: sessionKeyAtCancel || 'desktop-user',
+            requestId: canceledRound?.requestId || '',
+            forceBackend: !!forceBackend,
+            detached: cancelingDetachedRound,
+            hasPendingTask: !!pendingTaskAtCancel,
+            stack: cancelStack,
         });
         if (canceledRound?.assistantMessageId) {
             flushStreamTokenBuffer(canceledRound.requestId);

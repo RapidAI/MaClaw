@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -158,11 +157,9 @@ func (a *ScriptPluginAdapter) execute(args map[string]interface{}) (string, erro
 		cmd.Dir = a.manifest.Dir
 	}
 
-	// Set environment: inherit system env + overlay plugin env.
-	cmd.Env = os.Environ()
-	for k, v := range a.env {
-		cmd.Env = append(cmd.Env, k+"="+v)
-	}
+	// Legacy script plugins get a scrubbed environment plus explicit config
+	// env. Host secrets in os.Environ() must not leak into the child.
+	cmd.Env = scrubbedPluginEnv(a.env)
 
 	// Pass args as JSON on stdin.
 	if args != nil {

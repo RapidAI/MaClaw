@@ -560,6 +560,7 @@ func (h *IMMessageHandler) administerTrustedSchedule(principalID string, args se
 		}
 		h.rememberAdministeredTaskID(id)
 		h.emitAppEvent("scheduled-tasks-changed")
+		h.app.bubaoProfileRefreshAfterScheduleChange()
 		return semanticTrustedScheduleProjection("created", created), nil
 	case "update":
 		current := manager.Get(args.ID)
@@ -575,6 +576,7 @@ func (h *IMMessageHandler) administerTrustedSchedule(principalID string, args se
 		}
 		h.rememberAdministeredTaskID(args.ID)
 		h.emitAppEvent("scheduled-tasks-changed")
+		h.app.bubaoProfileRefreshAfterScheduleChange()
 		return semanticTrustedScheduleProjection("updated", updated), nil
 	case "delete":
 		if err := manager.Delete(args.ID); err != nil {
@@ -584,6 +586,7 @@ func (h *IMMessageHandler) administerTrustedSchedule(principalID string, args se
 			return "", err
 		}
 		h.emitAppEvent("scheduled-tasks-changed")
+		h.app.bubaoProfileRefreshAfterScheduleChange()
 		return "定时任务已删除。", nil
 	default:
 		listed := manager.List()

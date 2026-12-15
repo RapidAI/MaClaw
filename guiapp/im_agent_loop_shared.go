@@ -631,6 +631,9 @@ func (h *IMMessageHandler) executeSharedTurn(
 		// the signal, so mark Stopped here. Trace and experience read that
 		// state; a loop left Running is stored as a finished task.
 		// The class is what a reopened transcript uses.
+		if ctx != nil {
+			log.Printf("[agent-loop] shared cancelled owner=%q request_id=%q loop=%q source=%q user_cancelled=%v err=%q", userID, requestID, loopID, ctx.CancelSource(), ctx.UserCancelled(), loopResult.Error)
+		}
 		agent.StampTurnTerminalClass(outHistory, len(history), "cancelled")
 		if ctx != nil {
 			ctx.SetLoopState(LoopStateStopped)
@@ -7024,7 +7027,7 @@ func (c *sharedAgentLoopCallbacks) noteSemanticRouteAuthorityLoss(err error) boo
 		return true
 	}
 	if c.loopCtx != nil {
-		c.loopCtx.Cancel()
+		c.loopCtx.CancelWithSource("semantic_route_authority_lost")
 	}
 	return true
 }

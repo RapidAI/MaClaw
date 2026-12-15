@@ -25,7 +25,7 @@ func (h *IMMessageHandler) CancelCurrentSession() (string, error) {
 		return "", fmt.Errorf("no active session to cancel")
 	}
 	ctx.MarkUserCancel()
-	ctx.Cancel()
+	ctx.CancelWithSource("CancelCurrentSession")
 	if uid := strings.TrimSpace(ctx.UserID); uid != "" {
 		h.markTaskCancelledByUser(uid)
 	}
@@ -36,7 +36,15 @@ func (h *IMMessageHandler) CancelCurrentSession() (string, error) {
 }
 
 func (h *IMMessageHandler) CancelSessionForUser(userID string) (string, error) {
-	return h.finishUserSessionCancel(userID, true)
+	return h.CancelSessionForUserWithSource(userID, "CancelSessionForUser")
+}
+
+// CancelSessionForUserWithSource is CancelSessionForUser with the caller named
+// in the cancellation log. Wails bindings, remote control and the MCP host pass
+// their own source so a task that stops without the person clicking anything is
+// attributable in the log.
+func (h *IMMessageHandler) CancelSessionForUserWithSource(userID, source string) (string, error) {
+	return h.finishUserSessionCancelWithSource(userID, true, nil, source)
 }
 
 // RequestCancelSessionForUser starts cancellation without waiting for the
@@ -44,7 +52,13 @@ func (h *IMMessageHandler) CancelSessionForUser(userID string) (string, error) {
 // always stop a tool or model call that is holding the session mutex. The loop
 // context's cancellation hooks still revoke any durable coding-runtime work.
 func (h *IMMessageHandler) RequestCancelSessionForUser(userID string) (string, error) {
-	return h.finishUserSessionCancel(userID, false)
+	return h.finishUserSessionCancelWithSource(userID, false, nil, "RequestCancelSessionForUser")
+}
+
+// RequestCancelSessionForUserWithSource is RequestCancelSessionForUser with an
+// explicit diagnostic source (for example remote_control.stop_task).
+func (h *IMMessageHandler) RequestCancelSessionForUserWithSource(userID, source string) (string, error) {
+	return h.finishUserSessionCancelWithSource(userID, false, nil, source)
 }
 
 // requestCancelSessionForUserExcept is RequestCancelSessionForUser with one
@@ -52,7 +66,7 @@ func (h *IMMessageHandler) RequestCancelSessionForUser(userID string) (string, e
 // is the one still owing the person the tool's verified answer, so it is not
 // work to cancel. Everything else this session owns still stops.
 func (h *IMMessageHandler) requestCancelSessionForUserExcept(userID string, except *LoopContext) (string, error) {
-	return h.finishUserSessionCancelExcept(userID, false, except)
+	return h.finishUserSessionCancelWithSource(userID, false, except, "RequestCancelSessionForUserExcept")
 }
 
 // finishUserSessionCancel stops this session, including a goal continuation
@@ -65,16 +79,24 @@ func (h *IMMessageHandler) requestCancelSessionForUserExcept(userID string, exce
 // revokes, matching the goal bar. A stop that finds this spelling leaves
 // the pause to that turn.
 func (h *IMMessageHandler) finishUserSessionCancel(userID string, wait bool) (string, error) {
-	return h.finishUserSessionCancelExcept(userID, wait, nil)
+	return h.finishUserSessionCancelWithSource(userID, wait, nil, "CancelSessionForUser")
 }
 
 func (h *IMMessageHandler) finishUserSessionCancelExcept(userID string, wait bool, except *LoopContext) (string, error) {
+	return h.finishUserSessionCancelWithSource(userID, wait, except, "CancelSessionForUser")
+}
+
+func (h *IMMessageHandler) finishUserSessionCancelWithSource(userID string, wait bool, except *LoopContext, source string) (string, error) {
 	if h == nil {
 		return "", fmt.Errorf("missing userID")
 	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "CancelSessionForUser"
+	}
 	userID = strings.TrimSpace(userID)
 	h.noteDesktopPetTurnCanceled(userID)
-	twinText, loopStopped, timerStopped := h.signalSlashTwinGoalSessionExcept(userID, except)
+	twinText, loopStopped, timerStopped := h.signalSlashTwinGoalSessionExcept(userID, except, source)
 	// A fire can already have left the timer and not yet published a loop.
 	// Pause revokes that admit. Stop has to see it too, on every spelling.
 	admitted := h.liveContinuationAdmitted(userID)
@@ -95,9 +117,9 @@ func (h *IMMessageHandler) finishUserSessionCancelExcept(userID string, wait boo
 	var text string
 	var err error
 	if wait {
-		text, err = h.cancelSessionForUserOne(userID)
+		text, err = h.cancelSessionForUserOne(userID, source)
 	} else {
-		text, err = h.requestCancelSessionForUserOneExcept(userID, except)
+		text, err = h.requestCancelSessionForUserOneExcept(userID, except, source)
 	}
 	if err != nil && ownsPause {
 		log.Printf("[CancelSessionForUser] stopped slash-twin continuation user=%s twin_loop=%v twin_timer=%v admitted=%v", userID, loopStopped, timerStopped, admitted)
@@ -116,7 +138,7 @@ func (h *IMMessageHandler) finishUserSessionCancelExcept(userID string, wait boo
 // LoopContext.Cancel does not close DoneC. A queued timer is only reported;
 // the caller drops it. except is the turn asking to stop, which must survive
 // even if another spelling happens to resolve to the same context.
-func (h *IMMessageHandler) signalSlashTwinGoalSessionExcept(asked string, except *LoopContext) (taskText string, loopStopped, timerStopped bool) {
+func (h *IMMessageHandler) signalSlashTwinGoalSessionExcept(asked string, except *LoopContext, source string) (taskText string, loopStopped, timerStopped bool) {
 	if h == nil {
 		return "", false, false
 	}
@@ -134,7 +156,7 @@ func (h *IMMessageHandler) signalSlashTwinGoalSessionExcept(asked string, except
 		}
 		if ctx != nil && ctx != except && !ctx.IsCancelled() {
 			ctx.MarkUserCancel()
-			ctx.Cancel()
+			ctx.CancelWithSource(source + "/slash-twin")
 		}
 		h.markTaskCancelledByUser(id)
 		if taskText == "" {
@@ -208,7 +230,7 @@ func (h *IMMessageHandler) pauseSlashTwinGoalNow(userID string, loopStopped bool
 	h.pauseStillActiveUserStop(userID)
 }
 
-func (h *IMMessageHandler) cancelSessionForUserOne(userID string) (string, error) {
+func (h *IMMessageHandler) cancelSessionForUserOne(userID, source string) (string, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return "", fmt.Errorf("missing userID")
@@ -224,7 +246,7 @@ func (h *IMMessageHandler) cancelSessionForUserOne(userID string) (string, error
 			// (gates / prepare). Fence the next message and let abortIfCancelled
 			// stop this turn once it observes the boundary.
 			h.markTaskCancelledByUser(userID)
-			log.Printf("[CancelSessionForUser] cancelled pending foreground turn user=%s", userID)
+			log.Printf("[CancelSessionForUser] source=%s cancelled pending foreground turn user=%s", source, userID)
 			return taskText, nil
 		}
 		if cancelledHorizon {
@@ -235,8 +257,9 @@ func (h *IMMessageHandler) cancelSessionForUserOne(userID string) (string, error
 		}
 		return "", fmt.Errorf("no active session to cancel")
 	}
+	log.Printf("[CancelSessionForUser] source=%s user=%s loop=%q published=%v task=%q", source, userID, ctx.ID, published, taskText)
 	ctx.MarkUserCancel()
-	ctx.Cancel()
+	ctx.CancelWithSource(source)
 	// Close steer acceptance before clearing pending bags. Otherwise a guide can
 	// slip in after the clear and be acknowledged against a loop that is already
 	// being cancelled.
@@ -246,7 +269,7 @@ func (h *IMMessageHandler) cancelSessionForUserOne(userID string) (string, error
 		// published it or started runAgentLoop, so DoneC will not close until
 		// the dying goroutine returns. Do not wait: the next message is fenced
 		// by cancelledTaskBoundary, and executePreparedIMEntry aborts on CancelC.
-		log.Printf("[CancelSessionForUser] cancelled in-flight pre-loop user=%s", userID)
+		log.Printf("[CancelSessionForUser] source=%s cancelled in-flight pre-loop user=%s", source, userID)
 		return taskText, nil
 	}
 	h.waitPublishedLoopExit(ctx, userID)
@@ -257,7 +280,7 @@ func (h *IMMessageHandler) cancelSessionForUserOne(userID string) (string, error
 // one loop exempted. The exempted loop is the turn that invoked the stop tool:
 // it must finish so the tool's say can reach the person. Cancelling only that
 // turn would stop nothing and turn a verified answer into "Task cancelled".
-func (h *IMMessageHandler) requestCancelSessionForUserOneExcept(userID string, except *LoopContext) (string, error) {
+func (h *IMMessageHandler) requestCancelSessionForUserOneExcept(userID string, except *LoopContext, source string) (string, error) {
 	userID = strings.TrimSpace(userID)
 	if userID == "" {
 		return "", fmt.Errorf("missing userID")
@@ -275,7 +298,7 @@ func (h *IMMessageHandler) requestCancelSessionForUserOneExcept(userID string, e
 	if ctx == nil {
 		if taskText != "" {
 			h.markTaskCancelledByUser(userID)
-			log.Printf("[RequestCancelSessionForUser] cancelled pending foreground turn user=%s", userID)
+			log.Printf("[RequestCancelSessionForUser] source=%s cancelled pending foreground turn user=%s", source, userID)
 			return taskText, nil
 		}
 		if cancelledHorizon {
@@ -286,15 +309,48 @@ func (h *IMMessageHandler) requestCancelSessionForUserOneExcept(userID string, e
 		}
 		return "", fmt.Errorf("no active session to cancel")
 	}
+	log.Printf("[RequestCancelSessionForUser] source=%s user=%s loop=%q published=%v task=%q", source, userID, ctx.ID, published, taskText)
 	ctx.MarkUserCancel()
-	ctx.Cancel()
+	ctx.CancelWithSource(source)
 	// Close steering acceptance before clearing pending bags. Otherwise a guide
 	// can be acknowledged after the stop command but before the loop observes it.
 	h.markTaskCancelledByUser(userID)
 	if !published {
-		log.Printf("[RequestCancelSessionForUser] cancelled in-flight pre-loop user=%s", userID)
+		log.Printf("[RequestCancelSessionForUser] source=%s cancelled in-flight pre-loop user=%s", source, userID)
 	}
 	return taskText, nil
+}
+
+// cancelSessionForRequestID cancels the session's live turn only when that turn
+// is the given request. Host transports (MCP host, ACP Mode B) own a request
+// context that can end after their own turn finished; cancelling by session
+// key alone used to stop whatever turn was running at that moment, which for
+// the MCP host is the person's desktop chat in the same project session.
+func (h *IMMessageHandler) cancelSessionForRequestID(userID, requestID, source string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	userID = strings.TrimSpace(userID)
+	requestID = strings.TrimSpace(requestID)
+	if userID == "" || requestID == "" {
+		return "", false
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "request_context_done"
+	}
+	ctx, taskText, _ := h.loopContextForCancel(userID)
+	if ctx == nil || strings.TrimSpace(ctx.Runtime.RequestID) != requestID {
+		return "", false
+	}
+	if ctx.IsCancelled() {
+		return taskText, true
+	}
+	log.Printf("[CancelSessionForUser] source=%s user=%s loop=%q request_id=%q task=%q", source, userID, ctx.ID, requestID, taskText)
+	ctx.MarkUserCancel()
+	ctx.CancelWithSource(source)
+	h.markTaskCancelledByUser(userID)
+	return taskText, true
 }
 
 // waitPublishedLoopExit waits until ctx is both finished and no longer the

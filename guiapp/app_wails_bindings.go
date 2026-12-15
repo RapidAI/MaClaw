@@ -2173,7 +2173,7 @@ func (a *App) CreateScheduledTask(name, action string, hour, minute, dayOfWeek, 
 	if a.scheduledTaskManager == nil {
 		return "", fmt.Errorf("scheduled task manager not initialized")
 	}
-	return a.scheduledTaskManager.Add(scheduler.ScheduledTask{
+	id, err := a.scheduledTaskManager.Add(scheduler.ScheduledTask{
 		Name:            name,
 		Action:          action,
 		Hour:            hour,
@@ -2185,6 +2185,11 @@ func (a *App) CreateScheduledTask(name, action string, hour, minute, dayOfWeek, 
 		EndDate:         endDate,
 		TaskType:        taskType,
 	})
+	if err != nil {
+		return "", err
+	}
+	a.bubaoProfileRefreshAfterScheduleChange()
+	return id, nil
 }
 
 // UpdateScheduledTask modifies a scheduled task (Wails binding).
@@ -2196,7 +2201,11 @@ func (a *App) UpdateScheduledTask(id string, fields map[string]interface{}) erro
 	if a.scheduledTaskManager == nil {
 		return fmt.Errorf("scheduled task manager not initialized")
 	}
-	return a.scheduledTaskManager.Update(id, fields)
+	if err := a.scheduledTaskManager.Update(id, fields); err != nil {
+		return err
+	}
+	a.bubaoProfileRefreshAfterScheduleChange()
+	return nil
 }
 
 // DeleteScheduledTask removes a scheduled task by ID (Wails binding).
@@ -2208,7 +2217,11 @@ func (a *App) DeleteScheduledTask(id string) error {
 	if a.scheduledTaskManager == nil {
 		return fmt.Errorf("scheduled task manager not initialized")
 	}
-	return a.scheduledTaskManager.Delete(id)
+	if err := a.scheduledTaskManager.Delete(id); err != nil {
+		return err
+	}
+	a.bubaoProfileRefreshAfterScheduleChange()
+	return nil
 }
 
 // PauseScheduledTask pauses a scheduled task (Wails binding).
@@ -2220,7 +2233,11 @@ func (a *App) PauseScheduledTask(id string) error {
 	if a.scheduledTaskManager == nil {
 		return fmt.Errorf("scheduled task manager not initialized")
 	}
-	return a.scheduledTaskManager.Pause(id)
+	if err := a.scheduledTaskManager.Pause(id); err != nil {
+		return err
+	}
+	a.bubaoProfileRefreshAfterScheduleChange()
+	return nil
 }
 
 // ResumeScheduledTask resumes a paused scheduled task (Wails binding).
@@ -2232,7 +2249,11 @@ func (a *App) ResumeScheduledTask(id string) error {
 	if a.scheduledTaskManager == nil {
 		return fmt.Errorf("scheduled task manager not initialized")
 	}
-	return a.scheduledTaskManager.Resume(id)
+	if err := a.scheduledTaskManager.Resume(id); err != nil {
+		return err
+	}
+	a.bubaoProfileRefreshAfterScheduleChange()
+	return nil
 }
 
 // TriggerScheduledTask immediately runs a scheduled task (Wails binding).
@@ -3940,6 +3961,7 @@ func (a *App) ClearAIAssistantHistoryForSession(sessionKey string) error {
 	// a conversation-memory operation. Fence its verified task relation before
 	// cancelling the loop so a late runtime callback cannot bind an old handle
 	// after the user has explicitly discarded the session.
+	log.Printf("[AI assistant] clear session history requested source=wails session_key=%q normalized=%q", sessionKey, targetUserID)
 	a.revokeDesktopCodingTaskRelation(targetUserID)
 	// Task history can be restored from the durable tab-session snapshot when
 	// in-memory conversation memory is absent. Clear those snapshots as part of
@@ -3957,7 +3979,7 @@ func (a *App) ClearAIAssistantHistoryForSession(sessionKey string) error {
 	// memory after we clear it. This mirrors IM-channel behavior where /clear
 	// is serialized behind the per-session mutex and only runs after the loop exits.
 	_ = handler.cancelCurrentTaskForUser(targetUserID, handler.imCommandResponseLang(a.CurrentLanguage))
-	_, _ = handler.CancelSessionForUser(targetUserID)
+	_, _ = handler.CancelSessionForUserWithSource(targetUserID, "wails.ClearAIAssistantHistoryForSession")
 	if tasks := handler.ensureChatTasks(); tasks != nil {
 		tasks.CancelSession(targetUserID)
 	}
@@ -4017,6 +4039,7 @@ func (a *App) CancelAIAssistantTask(sessionID string) error {
 
 // CancelAIAssistantSession cancels the currently running AI assistant session.
 func (a *App) CancelAIAssistantSession() (string, error) {
+	log.Printf("[AI assistant] cancel requested source=wails.CancelAIAssistantSession")
 	a.ensureInteractionInfra()
 	hubClient := a.ensureHubClient()
 	if hubClient == nil {
@@ -4039,6 +4062,7 @@ func (a *App) CancelAIAssistantSessionForSession(userID string) (string, error) 
 	if targetUserID != "" {
 		a.revokeDesktopCodingTaskRelation(targetUserID)
 	}
+	log.Printf("[AI assistant] cancel requested source=wails.CancelAIAssistantSessionForSession session_key=%q normalized=%q", userID, targetUserID)
 	a.ensureInteractionInfra()
 	hubClient := a.ensureHubClient()
 	if hubClient == nil {
@@ -4076,7 +4100,8 @@ func (a *App) cancelAIAssistantSessionForOwner(handler *IMMessageHandler, userID
 	if tasks := handler.ensureChatTasks(); tasks != nil && !isChatTaskMemoryOwner(targetUserID) {
 		tasks.CancelSession(targetUserID)
 	}
-	return handler.CancelSessionForUser(targetUserID)
+	log.Printf("[AI assistant] cancelling session owner=%q source=wails", targetUserID)
+	return handler.CancelSessionForUserWithSource(targetUserID, "wails.cancel_session")
 }
 
 func cancelAIAssistantSessionForHandler(handler *IMMessageHandler, userID string) (string, error) {
@@ -4090,7 +4115,8 @@ func cancelAIAssistantSessionForHandler(handler *IMMessageHandler, userID string
 	if targetUserID == "" {
 		targetUserID = activeAIAssistantLoopUserID(handler)
 	}
-	return handler.CancelSessionForUser(targetUserID)
+	log.Printf("[AI assistant] cancelling session owner=%q source=cancelAIAssistantSessionForHandler", targetUserID)
+	return handler.CancelSessionForUserWithSource(targetUserID, "wails.cancelAIAssistantSessionForHandler")
 }
 
 // InjectAIAssistantSupplementary injects a supplementary message into the

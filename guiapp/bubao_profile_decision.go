@@ -798,13 +798,35 @@ func bubaoProfileClipBriefWhy(why string, project BubaoProfileProject, profile B
 	return trimmed
 }
 
+// bubaoProfileSchedulePushMarkers 是「把活排成自动重复跑」的措辞线索。
+//
+// 只查动作（Title / Prompt），不查 Why：Closeout 的倾向句本身就带「排期」，
+// 查 Why 会把该类所有模型建议误杀。项目名先剥掉：项目可能就叫「定时任务
+// 管理器」，不能因为点名项目就判成排期建议。
+var bubaoProfileSchedulePushMarkers = []string{
+	"定时", "排期", "排成", "周期任务", "周期性",
+	"每天", "每日", "每周", "每月", "每小时",
+	"自动", "cron", "schedule",
+}
+
 // bubaoProfileSuggestionPushesSchedule 说这条建议是不是在把人往「排成定时任务」上带。
 //
 // 排期类不成立时（没有真重复，或那件活已经被本机定时任务覆盖），模型照着旧
 // 习惯或习惯行写出的排期句不能靠换个 class 混上卡 —— 类对了，话也得跟着类走。
-func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion) bool {
-	text := suggestion.Title + " " + suggestion.Why + " " + suggestion.Prompt
-	for _, marker := range []string{"定时任务", "排成定时", "排期", "每天自动", "定期自动"} {
+func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion, projectName string) bool {
+	title, prompt := suggestion.Title, suggestion.Prompt
+	for _, strip := range []string{strings.TrimSpace(projectName), strings.TrimSpace(suggestion.ProjectName), strings.TrimSpace(suggestion.ProjectPath)} {
+		if strip == "" {
+			continue
+		}
+		title = strings.ReplaceAll(title, strip, "")
+		prompt = strings.ReplaceAll(prompt, strip, "")
+	}
+	text := strings.ToLower(strings.TrimSpace(title + " " + prompt))
+	if text == "" {
+		return false
+	}
+	for _, marker := range bubaoProfileSchedulePushMarkers {
 		if strings.Contains(text, marker) {
 			return true
 		}
@@ -843,7 +865,7 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 		if bubaoProfileSuggestionHitsTaboo(suggestion, project, guards.Taboos) {
 			continue
 		}
-		if class != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion) {
+		if class != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion, project.Name) {
 			continue
 		}
 		suggestion.Class = class
@@ -951,7 +973,7 @@ func bubaoProfileFilterSuggestionsByOrder(suggestions []BubaoProfileSuggestion, 
 			// 池子外的项目：这一轮不出 —— 候选池说了算（§11.4）。
 			continue
 		}
-		if item.class != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion) {
+		if item.class != bubaoProfileClassSchedule && bubaoProfileSuggestionPushesSchedule(suggestion, project.Name) {
 			continue
 		}
 		suggestion.Class = item.class

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -650,14 +651,23 @@ func remoteControlDeliveredFilePaths(messages []ProjectConversationHistoryItem) 
 // for the run to unwind. The Hub call gives up at 20s, while a loop can take
 // longer than that to notice. An idle task is already stopped.
 func (a *App) stopRemoteControlTask(path string) error {
+	return a.stopRemoteControlTaskWithSource(path, "remote_control.stop_task")
+}
+
+func (a *App) stopRemoteControlTaskWithSource(path, source string) error {
 	owner := projectSessionOwnerID(path)
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "remote_control.stop_task"
+	}
+	log.Printf("[remote-control] stop_task source=%s task=%q owner=%q", source, path, owner)
 	a.revokeDesktopCodingTaskRelation(owner)
 	a.ensureInteractionInfra()
 	hubClient := a.ensureHubClient()
 	if hubClient == nil || hubClient.ensureIMHandler() == nil {
 		return errors.New("对方暂时无法停止")
 	}
-	_, err := hubClient.ensureIMHandler().RequestCancelSessionForUser(owner)
+	_, err := hubClient.ensureIMHandler().RequestCancelSessionForUserWithSource(owner, source)
 	if err == nil || remoteControlStopIsIdle(err) {
 		return nil
 	}

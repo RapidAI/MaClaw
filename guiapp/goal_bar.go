@@ -293,7 +293,7 @@ func (h *IMMessageHandler) stopGoalBarLoop(userID string) {
 			h.app.goalContinuation.noteGoalBarHold(userID)
 		}
 		ctx.MarkUserCancel()
-		ctx.Cancel()
+		ctx.CancelWithSource("goal_bar.stop")
 	} else if strings.TrimSpace(taskText) != "" {
 		// The turn holds the session but has not published a loop yet.
 		// Mark that generation. The turn cancels itself when it builds the
@@ -461,7 +461,7 @@ func (h *IMMessageHandler) takeGoalBarStop(userID string, ctx *LoopContext) bool
 	h.goalBarStopGen.Delete(userID)
 	if ctx != nil && !ctx.IsCancelled() {
 		ctx.MarkUserCancel()
-		ctx.Cancel()
+		ctx.CancelWithSource("goal_bar.unpublished_turn_stop")
 	}
 	return true
 }

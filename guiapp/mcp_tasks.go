@@ -1966,6 +1966,7 @@ func (a *App) mcpStopTask(ctx context.Context, projectPath string) (mcpTaskView,
 	// Same as send: the delegated task is not visible until the registry is loaded.
 	a.mcpLoadDurable()
 	opts := mcpCallOptsFrom(ctx)
+	log.Printf("[mcp-host] stop_task requested project=%q dry_run=%v", projectPath, opts.DryRun)
 	if opts.DryRun {
 		// Same existence-then-version order as send. A preview must not
 		// cancel a cloud agent, a remote device, or a local round.
@@ -2017,7 +2018,7 @@ func (a *App) mcpStopTask(ctx context.Context, projectPath string) (mcpTaskView,
 	}
 	a.mcpCancelRun(path)
 	a.mcpDismissPendingConfirmation(path)
-	if stopErr := a.stopRemoteControlTask(path); stopErr != nil {
+	if stopErr := a.stopRemoteControlTaskWithSource(path, "mcp_host.stop_task"); stopErr != nil {
 		if view, ok := a.mcpViewFromRegistry(path); ok && view.Status == mcpStatusCancelled {
 			view.Error = stopErr.Error()
 			return a.mcpPublishTaskView(view), nil

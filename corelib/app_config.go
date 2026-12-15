@@ -321,7 +321,7 @@ type AppConfig struct {
 	// stay disabled until the user explicitly turns it on. Installed sources
 	// are kept on disk.
 	PluginsEnabled *bool `json:"plugins_enabled,omitempty"`
-	SurveyEnabled      *bool `json:"survey_enabled,omitempty"`
+	SurveyEnabled  *bool `json:"survey_enabled,omitempty"`
 	// RecentTaskCount caps the sidebar "最近任务" band. Nil uses the frontend
 	// default (5); an explicit 0 hides the band.
 	RecentTaskCount *int `json:"recent_task_count,omitempty"`

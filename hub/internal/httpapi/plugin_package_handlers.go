@@ -5,9 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/RapidAI/CodeClaw/hub/internal/capability"
 )
+
+// pluginPackageBodyLimit bounds the base64-in-JSON upload, matching HubCenter.
+const pluginPackageBodyLimit = 32 << 20
 
 // PluginPackageDownloadHandler returns the enterprise plugin zip.
 // The caller is a marketplace viewer. A skill-market session token is not accepted.
@@ -38,11 +42,16 @@ func AdminSavePluginPackageHandler(svc *capability.Service) http.HandlerFunc {
 			PackageSignature    string   `json:"package_signature"`
 			ApprovedPermissions []string `json:"approved_permissions"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, pluginPackageBodyLimit)).Decode(&req); err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				writeError(w, http.StatusRequestEntityTooLarge, "PLUGIN_PACKAGE_TOO_LARGE", "request body is too large")
+				return
+			}
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", "invalid request body")
 			return
 		}
-		zip, err := base64.StdEncoding.DecodeString(req.PackageZipBase64)
+		zip, err := base64.StdEncoding.DecodeString(strings.TrimSpace(req.PackageZipBase64))
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "PLUGIN_PACKAGE", "package_zip_base64 is invalid")
 			return

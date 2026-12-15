@@ -40,16 +40,57 @@ type bubaoProfileRepeat struct {
 	Projects []BubaoProfileProject
 }
 
-// bubaoProfileNameKey 把名字归一：小写，去掉空白、标点与符号。
+// bubaoProfileNameKey 把名字归一：小写，去掉空白与非 ASCII 标点/符号。
+//
+// ASCII 的标点与符号必须留着：C++ 与 C#、v1.0 与 v10 去掉符号后会折成
+// 同一个键，被误当成「同一件活做了两遍」。中文全角标点（，。、「」）仍去掉，
+// 「北京天气，生成pdf」与任务名「北京天气PDF」才能对上。
 func bubaoProfileNameKey(name string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(strings.TrimSpace(name)) {
-		if unicode.IsSpace(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		if unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			if r >= 128 {
+				continue
+			}
+			b.WriteRune(r)
 			continue
 		}
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// bubaoProfileNormalizedContainsWord 说归一后的 text 里有没有完整的 word。
+//
+// 词的首尾是 ASCII 字母/数字/下划线时要求前后也是词边界：标签「go」不能
+// 命中「google」，项目名「AI」不能命中「email」。纯中文没有词边界，照子串算。
+func bubaoProfileNormalizedContainsWord(text, word string) bool {
+	if text == "" || word == "" {
+		return false
+	}
+	target := []rune(word)
+	needLeft := bubaoProfileWordRune(target[0])
+	needRight := bubaoProfileWordRune(target[len(target)-1])
+	if !needLeft && !needRight {
+		return strings.Contains(text, word)
+	}
+	haystack := []rune(text)
+	for i := 0; i+len(target) <= len(haystack); i++ {
+		if string(haystack[i:i+len(target)]) != word {
+			continue
+		}
+		if needLeft && i > 0 && bubaoProfileWordRune(haystack[i-1]) {
+			continue
+		}
+		if needRight && i+len(target) < len(haystack) && bubaoProfileWordRune(haystack[i+len(target)]) {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // bubaoProfileIsUserTagLabel 说这条反复出现的说法是不是用户自己写的标签。
@@ -93,18 +134,27 @@ func bubaoProfileScheduleCovered(project BubaoProfileProject, label string, sche
 		}
 		// 单字项目名（「甲」）不按子串算：任何一个带这个字的定时任务都会把它
 		// 误判成已覆盖。
-		if nameLen >= 2 && (strings.Contains(text, name) || (len([]rune(text)) >= 2 && strings.Contains(name, text))) {
+		if nameLen >= 2 && (bubaoProfileNormalizedContainsWord(text, name) ||
+			(len([]rune(text)) >= 2 && bubaoProfileNormalizedContainsWord(name, text))) {
 			return true
 		}
-		if tag != "" && tag != name && len([]rune(tag)) >= 2 && strings.Contains(text, tag) {
+		if tag != "" && tag != name && len([]rune(tag)) >= 2 && bubaoProfileNormalizedContainsWord(text, tag) {
 			return true
 		}
-		if bubaoProfileBigramCoverage(name, text) >= 0.6 {
+		if bubaoProfileBigramCoverage(name, text) >= bubaoProfileBigramCoverThreshold {
 			return true
 		}
 	}
 	return false
 }
+
+// bubaoProfileBigramCoverThreshold 是二字覆盖率的最低门槛。
+//
+// 0.6 太低：5 个片段的项目名（「自动生成周报」）只要和无关任务共享
+// 「自动生成」三个连续字就 3/5 命中、误判已覆盖。0.75 要求四字名的
+// 所有片段、五个片段至少命中四个，真实变体（「北京天气，生成pdf」对
+// 「北京天气PDF」）仍能命中。
+const bubaoProfileBigramCoverThreshold = 0.75
 
 // bubaoProfileBigramCoverage 是 name 的二字片段有几成出现在 text 里。
 // 太短的名字（不到三个片段）不算 —— 两个字的名字什么都撞得上。
@@ -311,6 +361,23 @@ func bubaoProfileScheduledDigest(digest string) string {
 		rest = rest[:end]
 	}
 	return rest
+}
+
+// bubaoProfileRefreshAfterScheduleChange 在本机定时任务增删改后刷新画像卡。
+//
+// 卡片缓存在内存里；不主动刷新的话，用户刚排好的活在同一会话里仍会被旧卡
+// 推荐再排一份。刷新是异步的：摘要没变时直接复用现有卡，不会多调模型。
+func (a *App) bubaoProfileRefreshAfterScheduleChange() {
+	if a == nil {
+		return
+	}
+	// 走 bubaoProfileRefreshFn 这个间接层：这个函数挂在定时任务的 change
+	// 回调上，而回调栈又能绕回 ensureScheduledTaskManager → 画像读取的
+	// seam 变量；直接调 refreshBubaoProfileBriefingAsync 会构成包级变量
+	// 初始化环（与 notifyProfileConsumersChanged 同一个原因）。
+	if bubaoProfileRefreshFn != nil {
+		bubaoProfileRefreshFn(a)
+	}
 }
 
 // bubaoProfileWithScheduled 把已有的定时任务放进画像，再重算倾向与事实表。

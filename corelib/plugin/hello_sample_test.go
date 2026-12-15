@@ -30,7 +30,10 @@ func TestHelloSampleIsInstallTimeSidecarNotAHostImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	modText := string(mod)
+	// A tool that regenerates the sample on Windows writes CRLF; the
+	// assertions below match LF, so normalize first instead of going red on
+	// line endings that git itself normalizes away.
+	modText := strings.ReplaceAll(string(mod), "\r\n", "\n")
 	if !strings.Contains(modText, "module example.com/hello\n") || !strings.Contains(modText, "github.com/RapidAI/maclaw-plugin-sdk") {
 		t.Fatalf("go.mod %s", modText)
 	}
@@ -41,7 +44,7 @@ func TestHelloSampleIsInstallTimeSidecarNotAHostImport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainText := string(mainSrc)
+	mainText := strings.ReplaceAll(string(mainSrc), "\r\n", "\n")
 	if !strings.Contains(mainText, "github.com/RapidAI/maclaw-plugin-sdk/plugin") || !strings.Contains(mainText, `"echo"`) {
 		t.Fatal("hello main must serve the echo tool through the SDK")
 	}

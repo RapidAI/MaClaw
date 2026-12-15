@@ -2,8 +2,11 @@ package guiapp
 
 import (
 	"context"
+	"log"
 	"net/http"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -53,10 +56,11 @@ type LoopContext struct {
 	// so a later refill cannot move it. The next message clears it.
 	computerUseTerminalCeiling int
 	status                     LoopState
-	userCancelled              bool  // set only for an explicit user stop, before CancelC is closed
-	pauseAfterCurrent          bool  // finish the in-flight request or subtask, then stop before the next one
-	replanRevision             int64 // increments when live user guidance should interrupt/re-plan
-	replansSealed              bool  // final response won the accept/commit race; reject later steering
+	userCancelled              bool   // set only for an explicit user stop, before CancelC is closed
+	cancelSource               string // first CancelWithSource reason, diagnostic only
+	pauseAfterCurrent          bool   // finish the in-flight request or subtask, then stop before the next one
+	replanRevision             int64  // increments when live user guidance should interrupt/re-plan
+	replansSealed              bool   // final response won the accept/commit race; reject later steering
 	// workStopVerdict caches the host's verification of this turn's stop
 	// request. A stop tool call and the post-turn false-claim guard read the
 	// same sentence, and classifying it twice would spend a second model call.
@@ -503,7 +507,7 @@ func (c *LoopContext) BindParentContext(parentCtx context.Context) {
 	go func() {
 		select {
 		case <-parentCtx.Done():
-			c.Cancel()
+			c.CancelWithSource("parent-context")
 		case <-c.DoneC:
 			// loop finished normally; goroutine exits cleanly
 		}
@@ -905,6 +909,32 @@ func (c *LoopContext) ConsumePauseAfterCurrent() bool {
 
 // Cancel signals the loop to stop.
 func (c *LoopContext) Cancel() {
+	c.CancelWithSource("unspecified")
+}
+
+// CancelSource reports the reason recorded for the first cancellation. It is
+// "" until Cancel or CancelWithSource closes CancelC. Diagnostics only.
+func (c *LoopContext) CancelSource() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cancelSource
+}
+
+// CancelWithSource signals the loop to stop and records why. Before this,
+// every cancel (stop button, remote control stop_task, an MCP request context
+// ending, shutdown) logged nothing and looked identical to an upstream model
+// failure. The calling stack is logged once, on the transition itself.
+func (c *LoopContext) CancelWithSource(source string) {
+	if c == nil {
+		return
+	}
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "unspecified"
+	}
 	c.mu.Lock()
 	// Compatibility/test-created LoopContexts may omit CancelC.  Treat that as
 	// an uninitialised cancellation signal, not as a nil channel to close: the
@@ -920,6 +950,16 @@ func (c *LoopContext) Cancel() {
 	default:
 		close(c.CancelC)
 	}
+	if c.cancelSource == "" {
+		c.cancelSource = source
+	}
+	loopID, userID, platform, kind := c.ID, c.UserID, c.Platform, c.Kind
+	done := false
+	select {
+	case <-c.DoneC:
+		done = true
+	default:
+	}
 	hooks := make([]func(), 0, len(c.cancelHooks))
 	for _, hook := range c.cancelHooks {
 		hooks = append(hooks, hook)
@@ -932,6 +972,9 @@ func (c *LoopContext) Cancel() {
 	// unregister closure that races with hook execution must observe this
 	// closed channel and become a no-op rather than waiting for c.mu.
 	c.mu.Unlock()
+	if !done {
+		log.Printf("[loop-cancel] loop=%q kind=%s platform=%q user=%q source=%s\n%s", loopID, kind, platform, userID, source, loopCancelCallerStack())
+	}
 	// Hooks persist the durable cancellation boundary (for example a coding
 	// runtime task). Run them after releasing the loop lock: SQLite can block
 	// briefly, and hook code must never re-enter LoopContext while it is held.
@@ -940,6 +983,40 @@ func (c *LoopContext) Cancel() {
 			hook()
 		}
 	}
+}
+
+// loopCancelCallerStack captures the short call path that cancelled a loop.
+// Without it a silent Cancel() cannot be attributed to a stop button, a Hub
+// remote-control op, an MCP request ending, or shutdown.
+func loopCancelCallerStack() string {
+	pcs := make([]uintptr, 16)
+	n := runtime.Callers(2, pcs)
+	frames := runtime.CallersFrames(pcs[:n])
+	var b strings.Builder
+	shown := 0
+	for {
+		frame, more := frames.Next()
+		if strings.HasPrefix(frame.Function, "runtime.") ||
+			strings.HasSuffix(frame.Function, "(*LoopContext).Cancel") ||
+			strings.HasSuffix(frame.Function, "(*LoopContext).CancelWithSource") {
+			if !more {
+				break
+			}
+			continue
+		}
+		b.WriteString("	at ")
+		b.WriteString(frame.Function)
+		b.WriteString(" (")
+		b.WriteString(frame.File)
+		b.WriteString(":")
+		b.WriteString(strconv.Itoa(frame.Line))
+		b.WriteString(")\n")
+		shown++
+		if !more || shown >= 6 {
+			break
+		}
+	}
+	return b.String()
 }
 
 // RegisterCancelHook binds a short, host-owned cleanup action to this loop's

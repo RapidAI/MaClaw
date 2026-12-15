@@ -141,7 +141,7 @@ func (h *IMMessageHandler) forceStartWorkflow(msg IMUserMessage, workflowType, l
 
 	// Cancel any active agent loop first — starting a workflow is a new task.
 	if ctx := h.getSessionLoopCtx(userID); ctx != nil {
-		ctx.Cancel()
+		ctx.CancelWithSource("workflow.force_start")
 	}
 
 	// Cancel any active workflow for this user before starting a new one.

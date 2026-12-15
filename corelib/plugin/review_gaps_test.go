@@ -479,3 +479,71 @@ func TestSourceHashRejectsSymlink(t *testing.T) {
 		t.Fatalf("symlink was followed: %v", err)
 	}
 }
+
+func TestRebuildStopsLiveSidecarBeforeCompile(t *testing.T) {
+	root := writeModule(t, "module example.com/hello\n\ngo 1.22\n", "main.go", "package main\nfunc main() {}\n")
+	mustWrite(t, filepath.Join(root, "plugin.yaml"), goModuleYAML("hello"))
+	hash, err := SourceSHA256(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trust := &TrustStore{trusted: map[string]bool{}, filePath: filepath.Join(t.TempDir(), "trusted.json")}
+	trust.GrantLocal("user", "hello", hash, nil)
+	fake := &fakeGo{}
+	peer := newScriptedSidecar(t)
+	sup := NewGoModuleSupervisor(trust)
+	sup.SetGoRunner(fake)
+	sup.spawn = peer.spawn
+	if err := WriteModuleState(root, ModuleState{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := sup.Ensure(context.Background(), root, "user"); err != nil || res.Status != StatusRunning {
+		t.Fatalf("ensure res=%+v err=%v", res, err)
+	}
+	old := livePlugin(sup, "hello")
+	if old == nil {
+		t.Fatal("first ensure did not publish a live sidecar")
+	}
+	if _, err := sup.Rebuild(context.Background(), root, "user"); err != nil {
+		t.Fatalf("rebuild failed: %v", err)
+	}
+	if fake.builds != 2 || peer.spawns != 2 {
+		t.Fatalf("builds=%d spawns=%d", fake.builds, peer.spawns)
+	}
+	select {
+	case <-old.done:
+	default:
+		t.Fatal("rebuild compiled without stopping the live sidecar first")
+	}
+	if cur := livePlugin(sup, "hello"); cur == nil || cur == old {
+		t.Fatalf("new sidecar was not published: %+v", cur)
+	}
+	sup.StopAll()
+}
+
+func TestValidateCatalogPackageZipRequiresGoModuleManifest(t *testing.T) {
+	notGoModule := catalogZipWithFiles(t, [][2]string{
+		{"plugin.yaml", "name: hello\ntype: mcp\n"},
+	})
+	if err := ValidateCatalogPackageZip(notGoModule); err == nil || !strings.Contains(err.Error(), "go_module") {
+		t.Fatalf("non-go_module manifest accepted: %v", err)
+	}
+	badYAML := catalogZipWithFiles(t, [][2]string{
+		{"plugin.yaml", "name: [unterminated\n"},
+	})
+	if err := ValidateCatalogPackageZip(badYAML); err == nil || !strings.Contains(err.Error(), "invalid plugin.yaml") {
+		t.Fatalf("invalid manifest accepted: %v", err)
+	}
+}
+
+func TestScrubbedPluginEnvDropsHostSecrets(t *testing.T) {
+	t.Setenv("MACLAW_TEST_HOST_SECRET", "top-secret")
+	env := scrubbedPluginEnv(map[string]string{"SCRIPT_TOKEN": "configured"})
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "top-secret") {
+		t.Fatal("scrubbed environment inherited a host secret")
+	}
+	if !strings.Contains(joined, "SCRIPT_TOKEN=configured") {
+		t.Fatal("configured plugin env was dropped")
+	}
+}

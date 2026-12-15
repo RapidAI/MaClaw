@@ -3031,6 +3031,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					break
 				}
 				if requestBaseCtx.Err() != nil || cb.ShouldStop() {
+					log.Printf("[agent-loop] LLM request cancelled err=%v request_ctx_err=%v should_stop=%v iteration=%d phase=retry_gate", err, requestBaseCtx.Err(), cb.ShouldStop(), iteration)
 					finishRequest(err)
 					return finish(LoopResult{Error: "cancelled during LLM retry", Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 				}
@@ -3174,6 +3175,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					break
 				}
 				if requestBaseCtx.Err() != nil || cb.ShouldStop() {
+					log.Printf("[agent-loop] LLM request cancelled err=%v request_ctx_err=%v should_stop=%v iteration=%d phase=retry_wait", err, requestBaseCtx.Err(), cb.ShouldStop(), iteration)
 					// The previous request was already retired. Disposing here would
 					// settle that request twice. No successor manifest or transport
 					// handoff exists yet. A parked scheduler slot stays parked;
@@ -3191,6 +3193,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 							break
 						}
 						if requestBaseCtx.Err() != nil || cb.ShouldStop() {
+							log.Printf("[agent-loop] LLM request cancelled err=%v request_ctx_err=%v should_stop=%v iteration=%d phase=retry_resume", err, requestBaseCtx.Err(), cb.ShouldStop(), iteration)
 							finishRequest(err)
 							return finish(LoopResult{Error: "cancelled during LLM retry", Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 						}
@@ -3202,6 +3205,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 					break
 				}
 				if requestBaseCtx.Err() != nil || cb.ShouldStop() {
+					log.Printf("[agent-loop] LLM request cancelled err=%v request_ctx_err=%v should_stop=%v iteration=%d phase=before_send", err, requestBaseCtx.Err(), cb.ShouldStop(), iteration)
 					finishRequest(err)
 					return finish(LoopResult{Error: "cancelled during LLM retry", Err: err, Iterations: iteration, ToolCalls: totalToolCalls})
 				}
@@ -3330,6 +3334,7 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 			// operation context is already canceled. That is a stop, not a failed
 			// model call, and it must not start another countdown.
 			if err != nil && (requestBaseCtx.Err() != nil || cb.ShouldStop()) {
+				log.Printf("[agent-loop] LLM request cancelled err=%v request_ctx_err=%v should_stop=%v iteration=%d phase=after_send", err, requestBaseCtx.Err(), cb.ShouldStop(), iteration)
 				hostCanceledBeforeFinish = requestBaseCtx.Err() != nil
 				finishRequest(err)
 				// Carry what the model already said. A run that dies on a late

@@ -13433,7 +13433,8 @@ body.companion-pdf-translation-dragging * {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px 7px 12px;
+  /* Left edge aligns with the textarea text (14px input padding). */
+  padding: 4px 8px 7px 14px;
 }
 .file-companion-composer-hint {
   flex: 1 1 auto;
@@ -13452,10 +13453,13 @@ body.companion-pdf-translation-dragging * {
   gap: 8px;
 }
 .file-companion-send {
+  /* radius-md, not a pill: the idle button is type=submit, and the global
+     skin forces submit buttons to radius-md — a pill would flip to a
+     rounded rectangle the moment a turn starts (type=button). */
   height: 32px;
   padding: 0 18px;
   border: 1px solid var(--mc-btn-primary-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: var(--mc-btn-primary-bg);
   color: var(--mc-btn-primary-ink);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
@@ -13479,10 +13483,11 @@ body.companion-pdf-translation-dragging * {
   color: var(--mc-btn-primary-ink);
 }
 .file-companion-queue-send {
+  /* Same shape as 发送 beside it, in both the idle and the busy toolbar. */
   height: 32px;
   padding: 0 14px;
   border: 1px solid var(--theme-border, #d5e0ef);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--theme-text-secondary, #46586f);
   font: 600 13px "Segoe UI", "SF Pro Text", system-ui, sans-serif;
