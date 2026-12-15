@@ -364,27 +364,32 @@ func (s *Store) InsertMessage(msg *Message) (int64, error) {
 		}
 	}
 
-	// Increment channel seq.
+	// Increment channel seq and fetch tenant_id in a single statement inside tx
+	// (avoids an extra s.GetChannel query outside tx, which can also deadlock
+	// on single-connection SQLite pools).
 	var seq int64
+	var rawTenantID string
 	err = tx.QueryRow(
-		`UPDATE chat_channels SET last_seq = last_seq + 1 WHERE id = ? RETURNING last_seq`,
+		`UPDATE chat_channels SET last_seq = last_seq + 1 WHERE id = ? RETURNING last_seq, tenant_id`,
 		msg.ChannelID,
-	).Scan(&seq)
+	).Scan(&seq, &rawTenantID)
 	if err != nil {
 		return 0, fmt.Errorf("increment seq: %w", err)
 	}
 
-	attachJSON, _ := json.Marshal(msg.Attachments)
-	tenantID := store.DefaultTenantID
-	if ch, err := s.GetChannel(msg.ChannelID); err == nil && ch != nil {
-		tenantID = store.NormalizeTenantID(ch.TenantID)
+	attachStr := "[]"
+	if len(msg.Attachments) > 0 {
+		if attachJSON, mErr := json.Marshal(msg.Attachments); mErr == nil {
+			attachStr = string(attachJSON)
+		}
 	}
+	tenantID := store.NormalizeTenantID(rawTenantID)
 
 	_, err = tx.Exec(
 		`INSERT INTO chat_messages (id, channel_id, tenant_id, seq, sender_id, content, msg_type, attachments, created_at, client_msg_id)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		msg.ID, msg.ChannelID, tenantID, seq, msg.SenderID, msg.Content, msg.MsgType,
-		string(attachJSON), msg.CreatedAt.UnixMilli(), msg.ClientMsgID,
+		attachStr, msg.CreatedAt.UnixMilli(), msg.ClientMsgID,
 	)
 	if err != nil {
 		return 0, err
@@ -433,7 +438,9 @@ func (s *Store) queryMessages(query string, args ...any) ([]Message, error) {
 			t := time.UnixMilli(editedAt.Int64)
 			m.EditedAt = &t
 		}
-		_ = json.Unmarshal([]byte(attachJSON), &m.Attachments)
+		if attachJSON != "" && attachJSON != "[]" && attachJSON != "null" {
+			_ = json.Unmarshal([]byte(attachJSON), &m.Attachments)
+		}
 		msgs = append(msgs, m)
 	}
 	return msgs, rows.Err()

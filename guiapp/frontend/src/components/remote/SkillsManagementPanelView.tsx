@@ -2018,10 +2018,20 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         if (activeTab !== "evolution") {
             return;
         }
+        let live = true;
         const tick = () => {
+            if (typeof document !== "undefined" && document.hidden) return;
             void GetSkillEvolutionStatus()
                 .then((st) => {
-                    setEvolutionStatus(st && typeof st === "object" ? st : null);
+                    if (!live) return;
+                    const next = st && typeof st === "object" ? st : null;
+                    setEvolutionStatus((prev) => {
+                        if (prev === next) return prev;
+                        try {
+                            if (JSON.stringify(prev) === JSON.stringify(next)) return prev;
+                        } catch { /* fall through */ }
+                        return next;
+                    });
                 })
                 .catch(() => {
                     /* keep last snapshot */
@@ -2030,7 +2040,19 @@ export function SkillsManagementPanel({ localizeText }: Props) {
         };
         tick();
         const id = window.setInterval(tick, 5000);
-        return () => window.clearInterval(id);
+        const onVisible = () => {
+            if (typeof document !== "undefined" && !document.hidden) tick();
+        };
+        if (typeof document !== "undefined") {
+            document.addEventListener("visibilitychange", onVisible);
+        }
+        return () => {
+            live = false;
+            window.clearInterval(id);
+            if (typeof document !== "undefined") {
+                document.removeEventListener("visibilitychange", onVisible);
+            }
+        };
     }, [activeTab, loadEvolutionCompensations]);
 
     // Keep Evolution UI in sync when General Settings / manage_skill / PatchConfigFields

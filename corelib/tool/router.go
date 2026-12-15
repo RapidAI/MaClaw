@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/bm25"
 	"github.com/RapidAI/CodeClaw/corelib/computeruse"
@@ -672,12 +673,35 @@ func (s *routerRouteSnapshot) lookupRouteClassification(userMessage string, opts
 	return s.unifiedClassifier.Classify(classificationCacheMessage(userMessage, opts))
 }
 
-func (s *routerRouteSnapshot) matchRecommendations(msgTokens []string) map[string]interface{} {
-	if len(msgTokens) == 0 || s.recommender == nil {
-		return nil
+const recTokenCacheMaxEntries = 512
+
+var recTokenCache = struct {
+	mu    sync.RWMutex
+	items map[string][]string
+}{
+	items: make(map[string][]string),
+}
+
+func recommendationTokens(rec SkillRecommendation) []string {
+	key := rec.Name + "\x00" + rec.Description
+	recTokenCache.mu.RLock()
+	tokens, ok := recTokenCache.items[key]
+	recTokenCache.mu.RUnlock()
+	if ok {
+		return tokens
 	}
-	recommendations := s.recommender.GetRecommendations()
-	if len(recommendations) == 0 {
+	tokens = bm25.Tokenize(rec.Name + " " + rec.Description)
+	recTokenCache.mu.Lock()
+	if len(recTokenCache.items) >= recTokenCacheMaxEntries {
+		recTokenCache.items = make(map[string][]string, 64)
+	}
+	recTokenCache.items[key] = tokens
+	recTokenCache.mu.Unlock()
+	return tokens
+}
+
+func matchSkillRecommendations(recommendations []SkillRecommendation, msgTokens []string) map[string]interface{} {
+	if len(msgTokens) == 0 || len(recommendations) == 0 {
 		return nil
 	}
 	msgSet := make(map[string]struct{}, len(msgTokens))
@@ -685,12 +709,12 @@ func (s *routerRouteSnapshot) matchRecommendations(msgTokens []string) map[strin
 		msgSet[t] = struct{}{}
 	}
 	for _, rec := range recommendations {
-		recTokens := bm25.Tokenize(rec.Name + " " + rec.Description)
+		recTokens := recommendationTokens(rec)
 		matchCount := 0
 		for _, rt := range recTokens {
 			if _, ok := msgSet[rt]; ok {
 				matchCount++
-				if len([]rune(rt)) > 1 {
+				if utf8.RuneCountInString(rt) > 1 {
 					return SearchAndInstallSkillHint()
 				}
 			}
@@ -700,6 +724,13 @@ func (s *routerRouteSnapshot) matchRecommendations(msgTokens []string) map[strin
 		}
 	}
 	return nil
+}
+
+func (s *routerRouteSnapshot) matchRecommendations(msgTokens []string) map[string]interface{} {
+	if len(msgTokens) == 0 || s.recommender == nil {
+		return nil
+	}
+	return matchSkillRecommendations(s.recommender.GetRecommendations(), msgTokens)
 }
 
 // SetSkillProvider sets the SkillProvider used for skill-aware routing.
@@ -2702,33 +2733,10 @@ var knowledgeWriteToolNames = map[string]bool{
 }
 
 func (r *Router) matchRecommendations(msgTokens []string) map[string]interface{} {
-	if len(msgTokens) == 0 {
+	if len(msgTokens) == 0 || r.recommender == nil {
 		return nil
 	}
-	recommendations := r.recommender.GetRecommendations()
-	if len(recommendations) == 0 {
-		return nil
-	}
-	msgSet := make(map[string]struct{}, len(msgTokens))
-	for _, t := range msgTokens {
-		msgSet[t] = struct{}{}
-	}
-	for _, rec := range recommendations {
-		recTokens := bm25.Tokenize(rec.Name + " " + rec.Description)
-		matchCount := 0
-		for _, rt := range recTokens {
-			if _, ok := msgSet[rt]; ok {
-				matchCount++
-				if len([]rune(rt)) > 1 {
-					return SearchAndInstallSkillHint()
-				}
-			}
-		}
-		if matchCount >= 2 {
-			return SearchAndInstallSkillHint()
-		}
-	}
-	return nil
+	return matchSkillRecommendations(r.recommender.GetRecommendations(), msgTokens)
 }
 
 // SearchAndInstallSkillHint returns a tool definition for the search_and_install_skill hint.

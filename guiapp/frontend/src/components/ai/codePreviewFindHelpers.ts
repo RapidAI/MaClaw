@@ -70,6 +70,40 @@ export function findMatchLineIndexes(
     query: string,
     options: FindMatchOptions = {},
 ): number[] {
+    const useRegex = options.useRegex === true;
+    const q = useRegex ? query : query.trim();
+    if (!q) return [];
+
+    // Fast path for plain substring search: scan directly with indexOf and count
+    // newlines between hits so large files avoid content.split('\n') and per-line
+    // toLowerCase() allocations.
+    if (!useRegex && options.wholeWord !== true) {
+        if (q.includes('\n')) return [];
+        const caseSensitive = options.caseSensitive === true;
+        const haystack = caseSensitive ? content : content.toLowerCase();
+        const needle = caseSensitive ? q : q.toLowerCase();
+        let hit = haystack.indexOf(needle);
+        if (hit === -1) return [];
+
+        const matches: number[] = [];
+        let lineIdx = 0;
+        let scanPos = 0;
+        while (hit !== -1) {
+            let nl = haystack.indexOf('\n', scanPos);
+            while (nl !== -1 && nl < hit) {
+                lineIdx++;
+                nl = haystack.indexOf('\n', nl + 1);
+            }
+            matches.push(lineIdx);
+            const lineEnd = haystack.indexOf('\n', hit + needle.length);
+            if (lineEnd === -1) break;
+            lineIdx++;
+            scanPos = lineEnd + 1;
+            hit = haystack.indexOf(needle, scanPos);
+        }
+        return matches;
+    }
+
     const compiled = compileFindMatcher(query, options);
     if (!compiled.ok) return [];
     const lines = content.split('\n');

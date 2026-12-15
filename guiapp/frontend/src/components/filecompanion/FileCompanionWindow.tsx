@@ -5204,7 +5204,8 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const chatWidthRef = useRef(chatWidth);
     chatWidthRef.current = chatWidth;
     const splitRef = useRef<HTMLDivElement>(null);
-    const splitDrag = useRef<{ x: number; width: number } | null>(null);
+    const chatSectionRef = useRef<HTMLElement>(null);
+    const splitDrag = useRef<{ x: number; width: number; splitWidth: number; pendingWidth: number } | null>(null);
     const { showToast } = useToast();
     const showChatError = useCallback((sentence: string) => showToast(sentence, "error", 6000), [showToast]);
     const exportFlight = useRef(new Set<string>());
@@ -5289,17 +5290,30 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
     const onSplitPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
         if (event.button !== 0) return;
         event.preventDefault();
-        splitDrag.current = { x: event.clientX, width: chatWidthRef.current };
+        const splitWidth = splitRef.current?.clientWidth ?? 0;
+        splitDrag.current = { x: event.clientX, width: chatWidthRef.current, splitWidth, pendingWidth: chatWidthRef.current };
+        event.currentTarget.setAttribute("aria-valuemax", String(clampCompanionChatWidth(Number.MAX_SAFE_INTEGER, splitWidth)));
         event.currentTarget.setPointerCapture?.(event.pointerId);
     };
     const onSplitPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
         const drag = splitDrag.current;
         if (!drag) return;
-        resizeChat(drag.width - (event.clientX - drag.x));
+        const next = clampCompanionChatWidth(drag.width - (event.clientX - drag.x), drag.splitWidth);
+        if (next === drag.pendingWidth) return;
+        drag.pendingWidth = next;
+        chatWidthRef.current = next;
+        if (chatSectionRef.current) {
+            chatSectionRef.current.style.width = `${next}px`;
+        }
+        event.currentTarget.setAttribute("aria-valuenow", String(next));
     };
     const onSplitPointerEnd = (event: React.PointerEvent<HTMLDivElement>) => {
+        const drag = splitDrag.current;
         splitDrag.current = null;
         if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+        if (drag) {
+            setChatWidth((prev) => (prev === drag.pendingWidth ? prev : drag.pendingWidth));
+        }
     };
 
     const runExport = async (kind: "import" | "upload") => {
@@ -7338,7 +7352,7 @@ function FileCompanionWindowBody({ askOnOpen = true }: { askOnOpen?: boolean } =
                             }
                         }}
                     />
-                    <section className="file-companion-chat" data-testid="file-companion-chat" style={{ width: chatWidth }}>
+                    <section ref={chatSectionRef} className="file-companion-chat" data-testid="file-companion-chat" style={{ width: chatWidth }}>
                         {activeTab.status ? <CompanionStatus text={activeTab.status} kind={tabNoteKind(activeTab)} noteStartedAt={activeTab.noteStartedAt} phaseStartedAt={activeTab.phaseStartedAt} lang={uiLang} /> : null}
                         {convertCard ? (
                             <div data-testid="file-companion-convert-result">

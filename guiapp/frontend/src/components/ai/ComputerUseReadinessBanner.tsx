@@ -4,7 +4,7 @@
  * OmniParser weight download stays in the background and is not listed here.
  * Each issue can be dismissed independently (localStorage).
  */
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
     ComputerUseE2EInteract,
     ComputerUseSelfCheck,
@@ -59,7 +59,7 @@ function saveDismissedIds(ids: Set<string>) {
     }
 }
 
-export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
+export const ComputerUseReadinessBanner = memo(function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang]
@@ -105,10 +105,12 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
     }, []);
 
     useEffect(() => {
-        void refresh();
-        const id = window.setInterval(() => {
+        const refreshIfVisible = () => {
             if (!document.hidden) void refresh();
-        }, 15000);
+        };
+        void refresh();
+        const id = window.setInterval(refreshIfVisible, 15000);
+        document.addEventListener("visibilitychange", refreshIfVisible);
         // Unsubscribe THIS component's callbacks only: EventsOff(name) is a
         // global removal and would also kill ComputerUseQuickBar / OperatorPanel
         // subscriptions to the same shared events.
@@ -121,6 +123,7 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
         ];
         return () => {
             window.clearInterval(id);
+            document.removeEventListener("visibilitychange", refreshIfVisible);
             offs.forEach((off) => off());
         };
     }, [refresh]);
@@ -377,6 +380,6 @@ export function ComputerUseReadinessBanner({ lang, theme: t }: Props) {
             ))}
         </div>
     );
-}
+});
 
 export default ComputerUseReadinessBanner;

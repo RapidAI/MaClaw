@@ -696,6 +696,12 @@ export function CompanionPptxAnnotator({
         writeNotes(notesRef.current.map((item) => (item.id === id ? { ...item, place: { x: place.x, y: place.y } } : item)), true);
     };
 
+    const rectDragCleanupRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => {
+        rectDragCleanupRef.current?.();
+        rectDragCleanupRef.current = null;
+    }, []);
+
     // The rect-highlight gesture is a drag on a transparent layer, like the
     // pen's box tool but committing a stored mark instead of a drawing.
     const startRect = (event: React.MouseEvent) => {
@@ -705,6 +711,7 @@ export function CompanionPptxAnnotator({
         const target = event.target as HTMLElement | null;
         if (target?.closest?.("[data-pptx-note], [data-pptx-bookmark], .companion-doc-draw, .companion-pptx-note-card")) return;
         event.preventDefault();
+        rectDragCleanupRef.current?.();
         const start = pointOf(stageRef.current, event.clientX, event.clientY);
         if (!start) return;
         let draft: PdfMarkRect = { x: start.x, y: start.y, w: 0, h: 0 };
@@ -720,10 +727,16 @@ export function CompanionPptxAnnotator({
             };
             setRectDraft(draft);
         };
-        const finish = (upEvent: Event) => {
+        const detach = () => {
             window.removeEventListener("mousemove", move, true);
             window.removeEventListener("mouseup", finish, true);
             window.removeEventListener("blur", finish);
+            if (rectDragCleanupRef.current === detach) {
+                rectDragCleanupRef.current = null;
+            }
+        };
+        const finish = (upEvent: Event) => {
+            detach();
             // The release point counts even when no move event fired in
             // between (a quick click-drag commits the same rect).
             if (upEvent instanceof MouseEvent) {
@@ -749,6 +762,7 @@ export function CompanionPptxAnnotator({
             };
             writeMarks([...marksRef.current, mark]);
         };
+        rectDragCleanupRef.current = detach;
         window.addEventListener("mousemove", move, true);
         window.addEventListener("mouseup", finish, true);
         window.addEventListener("blur", finish);
@@ -1053,6 +1067,11 @@ function PptxNoteCard({
     // as its left edge crosses the midpoint under a steady cursor.
     const flipRef = useRef<{ x: boolean; y: boolean }>({ x: false, y: false });
     const cardRef = useRef<HTMLDivElement>(null);
+    const dragCleanupRef = useRef<(() => void) | null>(null);
+    useEffect(() => () => {
+        dragCleanupRef.current?.();
+        dragCleanupRef.current = null;
+    }, []);
     const imeKey = (event: React.KeyboardEvent) => event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
     const placeX = livePlace?.x ?? notePlaceX;
     const placeY = livePlace?.y ?? notePlaceY;
@@ -1064,6 +1083,7 @@ function PptxNoteCard({
         if (!stage || !card) return;
         event.preventDefault();
         event.stopPropagation();
+        dragCleanupRef.current?.();
         const stageBox = stage.getBoundingClientRect();
         const cardBox = card.getBoundingClientRect();
         const offX = event.clientX - cardBox.left;
@@ -1078,14 +1098,21 @@ function PptxNoteCard({
             last = moved(moveEvent);
             setLivePlace(last);
         };
-        const finish = (upEvent: PointerEvent) => {
+        const detach = () => {
             window.removeEventListener("pointermove", move, true);
             window.removeEventListener("pointerup", finish, true);
             window.removeEventListener("pointercancel", finish, true);
+            if (dragCleanupRef.current === detach) {
+                dragCleanupRef.current = null;
+            }
+        };
+        const finish = (upEvent: PointerEvent) => {
+            detach();
             if (upEvent.type === "pointerup") last = moved(upEvent);
             setLivePlace(null);
             onPlace(note.id, last);
         };
+        dragCleanupRef.current = detach;
         window.addEventListener("pointermove", move, true);
         window.addEventListener("pointerup", finish, true);
         window.addEventListener("pointercancel", finish, true);

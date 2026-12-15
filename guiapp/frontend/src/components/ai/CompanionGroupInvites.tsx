@@ -182,6 +182,7 @@ async function refreshInvites() {
         // sentence would have nothing to point at.
         const previousError = store.error;
         const error = previousError && invites.some((item) => item.id === previousError.id) ? previousError : null;
+        if (invites === store.invites && store.listError === "" && error === store.error) return;
         publish({ ...store, invites, listError: "", error });
     } catch (err) {
         if (seen !== epoch || ticket !== refreshTicket) return;
@@ -195,10 +196,22 @@ function onWindowFocus() {
     void refreshInvites();
 }
 
+function onVisibilityChange() {
+    if (typeof document !== "undefined" && !document.hidden) void refreshInvites();
+}
+
 function startPolling() {
-    if (!pollTimer) pollTimer = window.setInterval(() => { void refreshInvites(); }, 30_000);
+    if (!pollTimer) {
+        pollTimer = window.setInterval(() => {
+            if (typeof document !== "undefined" && document.hidden) return;
+            void refreshInvites();
+        }, 30_000);
+    }
     if (!focusBound) {
         window.addEventListener("focus", onWindowFocus);
+        if (typeof document !== "undefined") {
+            document.addEventListener("visibilitychange", onVisibilityChange);
+        }
         focusBound = true;
     }
 }
@@ -210,6 +223,9 @@ function stopPolling() {
     }
     if (focusBound) {
         window.removeEventListener("focus", onWindowFocus);
+        if (typeof document !== "undefined") {
+            document.removeEventListener("visibilitychange", onVisibilityChange);
+        }
         focusBound = false;
     }
 }

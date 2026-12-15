@@ -1476,6 +1476,7 @@ function transcriptMemoryKey(userKey: string, botId: string): string {
 
 export function resetDesktopBotTranscriptMemoryForTest(): void {
     failedTranscriptMemory.clear();
+    invalidateMessagesCache();
 }
 
 // The reload cache can reach MESSAGE_BUDGET (3.5 MB). Parsing it on every
@@ -1796,7 +1797,7 @@ export function saveBotMessages(userId: string, botId: string, messages: Desktop
     let persisted = false;
     const store = storage();
     if (store) {
-        const all = readMessages();
+        const all: StoredMessages = { ...readMessages() };
         all[key] = { ...(all[key] || {}), [botId]: kept };
         let payload = JSON.stringify(all);
         while (payload.length > MESSAGE_BUDGET && dropOldestShot(all, key, botId)) {

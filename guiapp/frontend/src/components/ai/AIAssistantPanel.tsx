@@ -241,6 +241,7 @@ const getEmptyAssistantProgressMessages = () => emptyAssistantProgressMessages;
 const EMPTY_PLUGIN_PREVIEW_PAGES: ReturnType<typeof useRunningPluginPreviews> = [];
 const EMPTY_PENDING_ATTACHMENTS: AttachmentInfo[] = [];
 const EMPTY_SELECTED_FILE_PATHS: string[] = [];
+const EMPTY_PROGRESS_NODES: React.ReactElement[] = [];
 const NOOP_CALLBACK = () => undefined;
 
 /** Seconds the local plan-approval gate waits for an explicit decision before
@@ -7532,16 +7533,41 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
     }, [transcriptMessages, renderWindowStart, panelExecuteAction, t, lastAssistantIdx, lastAssistantOwnsLiveActivity, savedFileLabel, lang, isBusy, activeSessionHasWork, liveWorkStreaming, liveReasoningKind, liveReasoningLabel, liveReasoningObject, branchPointByDisplayIndex, goalChecklistFloatActive, handleRecordingComplete, isPureCodingEnvironment, activeTab.expertId, taskConfigWiring.wizardOverlay]);
     // Only rows already on the live assistant's timeline leave the feed.
     // A previous answer's timeline must not hide the next continuation.
+    // retainAssistantProgressText only reads (m.role, m.toolCalls) from
+    // otherMessages — streaming text/reasoning flushes every 80ms do not change
+    // toolCalls, so stabilize the slice reference to avoid re-rendering every
+    // progress row on every token flush.
+    const otherToolCallMessagesRef = useRef<Array<{ role?: string; toolCalls?: ChatMessage["toolCalls"] }>>([]);
+    const otherToolCallMessages = useMemo(() => {
+        const next: Array<{ role?: string; toolCalls?: ChatMessage["toolCalls"] }> = [];
+        for (let i = 0; i < otherMessages.length; i++) {
+            const m = otherMessages[i];
+            if (m.toolCalls && m.toolCalls.length > 0) {
+                next.push(m);
+            }
+        }
+        const prev = otherToolCallMessagesRef.current;
+        if (
+            prev.length === next.length &&
+            prev.every((p, idx) => p.role === next[idx].role && p.toolCalls === next[idx].toolCalls)
+        ) {
+            return prev;
+        }
+        otherToolCallMessagesRef.current = next;
+        return next;
+    }, [otherMessages]);
     const renderedProgressMessages = useMemo(() => {
         const coveredProgress = taskConfigWiring.wizardOverlay ? coveredProgressNodesRef.current : null;
         if (coveredProgress && coveredProgress.length > 0) return coveredProgress;
+        if (compactProgressMessages.length === 0) return EMPTY_PROGRESS_NODES;
         const liveTimeline = isPureCodingEnvironment ? lastAssistantTimeline : undefined;
         const ownedProgress = codingTimelineOwnedProgressTexts(liveTimeline);
         // 工具 · cards older than the newest Read/Edit/$ are already painted.
         // A later card is the next command, including after a concluded timeline.
         const latestToolAt = isPureCodingEnvironment ? latestCodingToolTrailAt(liveTimeline, compactProgressMessages) : 0;
         const visibleProgress = compactProgressMessages.filter((message) =>
-            retainAssistantProgressText(message.content || "", ownedProgress, latestToolAt, message.timestamp || 0, otherMessages));
+            retainAssistantProgressText(message.content || "", ownedProgress, latestToolAt, message.timestamp || 0, otherToolCallMessages));
+        if (visibleProgress.length === 0) return EMPTY_PROGRESS_NODES;
         const progressNodes = visibleProgress.map((message) => (
             <Fragment key={message.id}>
                 {renderMessage(suppressWorkflowReviewActions(message), panelExecuteAction, t, false, savedFileLabel, lang, false, undefined, undefined, isPureCodingEnvironment)}
@@ -7549,7 +7575,7 @@ export const AIAssistantPanel = memo(function AIAssistantPanel(props: AIAssistan
         ));
         if (progressNodes.length > 0) coveredProgressNodesRef.current = progressNodes;
         return progressNodes;
-    }, [compactProgressMessages, lastAssistantTimeline, panelExecuteAction, t, savedFileLabel, lang, isPureCodingEnvironment, otherMessages, taskConfigWiring.wizardOverlay]);
+    }, [compactProgressMessages, lastAssistantTimeline, panelExecuteAction, t, savedFileLabel, lang, isPureCodingEnvironment, otherToolCallMessages, taskConfigWiring.wizardOverlay]);
     // maximizedInlineStyle uses inset:0 (not 100vw/100vh) so UI scale transform cannot clip chrome.
     const containerStyle: React.CSSProperties = !inline
         ? overlayStyle

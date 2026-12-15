@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { PreviewTaskResultFile } from "../../../wailsjs/go/main/App";
 import type { CodePreviewTheme } from "./FileTabBar";
 import { MarkdownPreview } from "./CodePreviewMarkdown";
@@ -11,9 +11,16 @@ import { tailText } from "../../i18n/mnTail"
 export { buildSheetGrid, previewWorkbookGrids, readPreviewWorkbook, releasePreviewWorkbook } from "./xlsxPreviewParse";
 
 
+const XLSX_FILE_EXTS = new Set(["xlsx", "xlsm", "xlsb", "xls", "et", "ett", "ods"]);
+const NUMERIC_PLAIN_RE = /^-?\d+(\.\d+)?%?$/;
+const NUMERIC_GROUPED_RE = /^-?\d{1,3}(,\d{3})+(\.\d+)?%?$/;
+const XLSX_VIRTUAL_THRESHOLD = 120;
+const XLSX_VIRTUAL_ROW_HEIGHT = 27;
+const XLSX_VIRTUAL_OVERSCAN = 25;
+
 /** .xlsx and the spreadsheet family the in-app grid renderer can lay out. */
 export function isXlsxFileName(name: string): boolean {
-    return ["xlsx", "xlsm", "xlsb", "xls", "et", "ett", "ods"].includes(name.toLowerCase().split(".").pop() || "");
+    return XLSX_FILE_EXTS.has(name.toLowerCase().split(".").pop() || "");
 }
 
 export interface XlsxPreviewPanelProps {
@@ -28,10 +35,13 @@ export interface XlsxPreviewPanelProps {
 function isNumericCell(cell: string): boolean {
     const trimmed = cell.trim();
     if (trimmed === "") return false;
-    if (/^-?\d+(\.\d+)?%?$/.test(trimmed)) return true;
+    const ch = trimmed.charCodeAt(0);
+    // Fast reject: numbers always start with '0'-'9' or '-'.
+    if ((ch < 48 || ch > 57) && ch !== 45) return false;
+    if (NUMERIC_PLAIN_RE.test(trimmed)) return true;
     // Thousands-grouped numbers: 1,234 / 12,345,678 / -1,234.56. "3,4,5" and
     // "1,2" are not valid groupings and stay text (left-aligned).
-    return /^-?\d{1,3}(,\d{3})+(\.\d+)?%?$/.test(trimmed);
+    return NUMERIC_GROUPED_RE.test(trimmed);
 }
 
 function isXlsxPreviewURL(value: string): boolean {
@@ -45,7 +55,7 @@ function isXlsxPreviewURL(value: string): boolean {
  * a sticky header row. The text extract used to flatten every cell onto its
  * own line.
  */
-export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }: XlsxPreviewPanelProps) {
+export const XlsxPreviewPanel = memo(function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }: XlsxPreviewPanelProps) {
     const isZh = lang.startsWith("zh");
     // Language and the tab extract only change the failure text. They must not
     // download and parse the workbook again.
@@ -63,6 +73,7 @@ export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }:
     const [progress, setProgress] = useState<PreviewProgress>({ phase: "wait", ratio: null });
     const [barOn, setBarOn] = useState(false);
     const gridScrollRef = useRef<HTMLDivElement | null>(null);
+    const [gridViewport, setGridViewport] = useState<{ scrollTop: number; height: number }>({ scrollTop: 0, height: 0 });
 
     // A new sheet renders into the same scroll container, so the previous
     // sheet's scroll offset would land the user mid-table otherwise. Effects
@@ -73,6 +84,7 @@ export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }:
             el.scrollTop = 0;
             el.scrollLeft = 0;
         }
+        setGridViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
     }, [activeSheet]);
 
     useEffect(() => {
@@ -213,6 +225,126 @@ export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }:
     const sheetName = parsed?.names[activeIndex] || "";
     const grid = parsed?.grids[activeIndex] ?? null;
 
+    // Precompute column wrap flags, span presence, and fixed-height eligibility
+    // once per sheet instead of allocating `${r}:${c}` strings and scanning
+    // column widths for up to 32,000 cells on every render.
+    const gridMeta = useMemo(() => {
+        if (!grid) {
+            return {
+                colWraps: [] as boolean[],
+                tableCh: 0,
+                hasSpans: false,
+                canVirtualize: false,
+            };
+        }
+        const colWraps = grid.colWidths.map(columnWrapsText);
+        let hasWrappingCols = false;
+        let tableCh = 0;
+        for (let i = 0; i < grid.colWidths.length; i += 1) {
+            tableCh += grid.colWidths[i];
+            if (colWraps[i]) hasWrappingCols = true;
+        }
+        const hasSpans = grid.covered.size > 0 || grid.spans.size > 0;
+        let hasMultiRowSpans = false;
+        if (grid.spans.size > 0) {
+            for (const span of grid.spans.values()) {
+                if (span.rowSpan > 1) {
+                    hasMultiRowSpans = true;
+                    break;
+                }
+            }
+        }
+        let hasNewlineCells = false;
+        if (!hasWrappingCols && !hasMultiRowSpans && grid.rows.length > XLSX_VIRTUAL_THRESHOLD) {
+            outer: for (let r = 1; r < grid.rows.length; r += 1) {
+                const row = grid.rows[r];
+                for (let c = 0; c < row.length; c += 1) {
+                    if (row[c].includes("\n")) {
+                        hasNewlineCells = true;
+                        break outer;
+                    }
+                }
+            }
+        }
+        return {
+            colWraps,
+            tableCh,
+            hasSpans,
+            canVirtualize: !hasWrappingCols && !hasMultiRowSpans && !hasNewlineCells && grid.rows.length > XLSX_VIRTUAL_THRESHOLD,
+        };
+    }, [grid]);
+
+    const cellStyles = useMemo(() => {
+        // One style object per role. A 500×64 sheet must not allocate a style per cell.
+        const textCell: CSSProperties = {
+            borderRight: `1px solid ${theme.border}`,
+            borderBottom: `1px solid ${theme.border}`,
+            padding: "4px 1ch",
+            boxSizing: "border-box",
+            // Fits on one line. `pre` keeps a real newline without offering a
+            // wrap point, so a squeezed column cannot stack the glyphs.
+            whiteSpace: "pre",
+            verticalAlign: "top",
+            textAlign: "left",
+            fontVariantNumeric: "tabular-nums",
+            wordBreak: "normal",
+            overflowWrap: "normal",
+        };
+        const wrapCell: CSSProperties = {
+            ...textCell,
+            whiteSpace: "pre-wrap",
+            // Only past the column cap. `anywhere` would make the min-content
+            // width one glyph and hand column sizing back to the pane.
+            overflowWrap: "break-word",
+        };
+        const numberCell: CSSProperties = { ...textCell, textAlign: "right" };
+        const wrapNumberCell: CSSProperties = { ...wrapCell, textAlign: "right" };
+        const headerCell: CSSProperties = { ...textCell, position: "sticky", top: 0, background: theme.lineNumBg, zIndex: 1 };
+        const headerWrapCell: CSSProperties = { ...wrapCell, position: "sticky", top: 0, background: theme.lineNumBg, zIndex: 1 };
+        const headerNumberCell: CSSProperties = { ...headerCell, textAlign: "right" };
+        const headerWrapNumberCell: CSSProperties = { ...headerWrapCell, textAlign: "right" };
+        return {
+            textCell,
+            wrapCell,
+            numberCell,
+            wrapNumberCell,
+            headerCell,
+            headerWrapCell,
+            headerNumberCell,
+            headerWrapNumberCell,
+        };
+    }, [theme.border, theme.lineNumBg]);
+
+    useEffect(() => {
+        if (!gridMeta.canVirtualize) return undefined;
+        const el = gridScrollRef.current;
+        if (!el) return undefined;
+        let rafId = 0;
+        const sync = () => {
+            rafId = 0;
+            const nextTop = el.scrollTop;
+            const nextHeight = el.clientHeight;
+            setGridViewport((prev) =>
+                prev.scrollTop === nextTop && prev.height === nextHeight
+                    ? prev
+                    : { scrollTop: nextTop, height: nextHeight },
+            );
+        };
+        sync();
+        const onScroll = () => {
+            if (rafId) return;
+            rafId = window.requestAnimationFrame(sync);
+        };
+        el.addEventListener("scroll", onScroll, { passive: true });
+        const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(onScroll) : null;
+        ro?.observe(el);
+        return () => {
+            el.removeEventListener("scroll", onScroll);
+            ro?.disconnect();
+            if (rafId) window.cancelAnimationFrame(rafId);
+        };
+    }, [gridMeta.canVirtualize, activeIndex, loading]);
+
     const fill: CSSProperties = {
         display: "flex",
         flexDirection: "column",
@@ -259,35 +391,69 @@ export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }:
     const noticeBits: string[] = [];
     if (grid.truncatedRows > 0) noticeBits.push(tailText(lang, `first ${grid.shownRows} rows`, `仅显示前 ${grid.shownRows} 行`));
     if (grid.truncatedCols > 0) noticeBits.push(tailText(lang, `first ${grid.shownCols} columns`, `仅显示前 ${grid.shownCols} 列`));
-    const tableCh = grid.colWidths.reduce((sum, width) => sum + width, 0);
-    // One style object per role. A 500×64 sheet must not allocate a style per cell.
-    const textCell: CSSProperties = {
-        borderRight: `1px solid ${theme.border}`,
-        borderBottom: `1px solid ${theme.border}`,
-        padding: "4px 1ch",
-        boxSizing: "border-box",
-        // Fits on one line. `pre` keeps a real newline without offering a
-        // wrap point, so a squeezed column cannot stack the glyphs.
-        whiteSpace: "pre",
-        verticalAlign: "top",
-        textAlign: "left",
-        fontVariantNumeric: "tabular-nums",
-        wordBreak: "normal",
-        overflowWrap: "normal",
-    };
-    const wrapCell: CSSProperties = {
-        ...textCell,
-        whiteSpace: "pre-wrap",
-        // Only past the column cap. `anywhere` would make the min-content
-        // width one glyph and hand column sizing back to the pane.
-        overflowWrap: "break-word",
-    };
-    const numberCell: CSSProperties = { ...textCell, textAlign: "right" };
-    const wrapNumberCell: CSSProperties = { ...wrapCell, textAlign: "right" };
-    const headerCell: CSSProperties = { ...textCell, position: "sticky", top: 0, background: theme.lineNumBg, zIndex: 1 };
-    const headerWrapCell: CSSProperties = { ...wrapCell, position: "sticky", top: 0, background: theme.lineNumBg, zIndex: 1 };
-    const headerNumberCell: CSSProperties = { ...headerCell, textAlign: "right" };
-    const headerWrapNumberCell: CSSProperties = { ...headerWrapCell, textAlign: "right" };
+    const { colWraps, tableCh, hasSpans, canVirtualize } = gridMeta;
+    const {
+        textCell,
+        wrapCell,
+        numberCell,
+        wrapNumberCell,
+        headerCell,
+        headerWrapCell,
+        headerNumberCell,
+        headerWrapNumberCell,
+    } = cellStyles;
+    const virtualized = canVirtualize && gridViewport.height > 0;
+    const dataRowCount = Math.max(0, grid.rows.length - 1);
+    const startDataIdx = virtualized
+        ? Math.max(0, Math.floor(gridViewport.scrollTop / XLSX_VIRTUAL_ROW_HEIGHT) - XLSX_VIRTUAL_OVERSCAN)
+        : 0;
+    const endDataIdx = virtualized
+        ? Math.min(dataRowCount, Math.ceil((gridViewport.scrollTop + gridViewport.height) / XLSX_VIRTUAL_ROW_HEIGHT) + XLSX_VIRTUAL_OVERSCAN)
+        : dataRowCount;
+    const topSpacerHeight = startDataIdx * XLSX_VIRTUAL_ROW_HEIGHT;
+    const bottomSpacerHeight = Math.max(0, dataRowCount - endDataIdx) * XLSX_VIRTUAL_ROW_HEIGHT;
+    const renderSheetRow = (row: string[], r: number) => (
+        <tr key={r} style={virtualized ? { height: XLSX_VIRTUAL_ROW_HEIGHT } : undefined}>
+            {row.map((cell, c) => {
+                let span: { rowSpan: number; colSpan: number } | undefined;
+                if (hasSpans) {
+                    const key = `${r}:${c}`;
+                    if (grid.covered.has(key)) return null;
+                    span = grid.spans.get(key);
+                }
+                const spanCols = span && span.colSpan > 1 ? span.colSpan : 1;
+                let wrap = colWraps[c] === true;
+                if (!wrap && spanCols > 1) {
+                    const spanEnd = Math.min(colWraps.length, c + spanCols);
+                    for (let i = c + 1; i < spanEnd; i += 1) {
+                        if (colWraps[i]) {
+                            wrap = true;
+                            break;
+                        }
+                    }
+                }
+                const numeric = isNumericCell(cell);
+                const style = r === 0
+                    ? (numeric ? (wrap ? headerWrapNumberCell : headerNumberCell) : (wrap ? headerWrapCell : headerCell))
+                    : (numeric ? (wrap ? wrapNumberCell : numberCell) : (wrap ? wrapCell : textCell));
+                return (
+                    <td
+                        key={c}
+                        rowSpan={span && span.rowSpan > 1 ? span.rowSpan : undefined}
+                        colSpan={span && span.colSpan > 1 ? span.colSpan : undefined}
+                        style={style}
+                    >
+                        {cell}
+                    </td>
+                );
+            })}
+        </tr>
+    );
+    const renderedDataRows: React.ReactNode[] = [];
+    for (let idx = startDataIdx; idx < endDataIdx; idx += 1) {
+        const r = idx + 1;
+        renderedDataRows.push(renderSheetRow(grid.rows[r], r));
+    }
     return (
         <div data-testid="xlsx-preview-panel" style={fill}>
             {parsed!.names.length > 1 ? (
@@ -365,38 +531,18 @@ export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }:
                             ))}
                         </colgroup>
                         <tbody>
-                            {grid.rows.map((row, r) => (
-                                <tr key={r}>
-                                    {row.map((cell, c) => {
-                                        const key = `${r}:${c}`;
-                                        if (grid.covered.has(key)) return null;
-                                        const span = grid.spans.get(key);
-                                        const spanCols = span && span.colSpan > 1 ? span.colSpan : 1;
-                                        let wrap = false;
-                                        const spanEnd = Math.min(grid.colWidths.length, c + spanCols);
-                                        for (let i = c; i < spanEnd; i += 1) {
-                                            if (columnWrapsText(grid.colWidths[i])) {
-                                                wrap = true;
-                                                break;
-                                            }
-                                        }
-                                        const numeric = isNumericCell(cell);
-                                        const style = r === 0
-                                            ? (numeric ? (wrap ? headerWrapNumberCell : headerNumberCell) : (wrap ? headerWrapCell : headerCell))
-                                            : (numeric ? (wrap ? wrapNumberCell : numberCell) : (wrap ? wrapCell : textCell));
-                                        return (
-                                            <td
-                                                key={c}
-                                                rowSpan={span && span.rowSpan > 1 ? span.rowSpan : undefined}
-                                                colSpan={span && span.colSpan > 1 ? span.colSpan : undefined}
-                                                style={style}
-                                            >
-                                                {cell}
-                                            </td>
-                                        );
-                                    })}
+                            {renderSheetRow(grid.rows[0], 0)}
+                            {topSpacerHeight > 0 ? (
+                                <tr aria-hidden="true" data-virtual-spacer="top">
+                                    <td colSpan={Math.max(1, grid.colWidths.length)} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
                                 </tr>
-                            ))}
+                            ) : null}
+                            {renderedDataRows}
+                            {bottomSpacerHeight > 0 ? (
+                                <tr aria-hidden="true" data-virtual-spacer="bottom">
+                                    <td colSpan={Math.max(1, grid.colWidths.length)} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
+                                </tr>
+                            ) : null}
                         </tbody>
                     </table>
                 </div>
@@ -417,4 +563,4 @@ export function XlsxPreviewPanel({ absPath, theme, lang, fallbackContent = "" }:
             ) : null}
         </div>
     );
-}
+});

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/agent"
@@ -72,6 +73,11 @@ func newSQLiteCommitApprovalStore(dbPath string) (*sqliteCommitApprovalStore, er
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if testing.Testing() {
+		db.SetMaxIdleConns(0)
+	} else {
+		db.SetMaxIdleConns(1)
+	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS commit_decisions (
 		task_key TEXT NOT NULL,
 		fingerprint TEXT NOT NULL,
@@ -113,10 +119,31 @@ func (s *sqliteCommitApprovalStore) closeLocked() {
 	}
 }
 
+// releaseAfterOpLocked closes the SQLite handle under `go test` so Windows
+// TempDir cleanup never hits file-in-use errors, while keeping the handle
+// pooled in production across commit-approval operations.
+func (s *sqliteCommitApprovalStore) releaseAfterOpLocked() {
+	if testing.Testing() {
+		s.closeLocked()
+	}
+}
+
+func closeAllCommitApprovalStores() {
+	commitApprovalStores.Range(func(key, value any) bool {
+		if store, ok := value.(*sqliteCommitApprovalStore); ok && store != nil {
+			store.mu.Lock()
+			store.closeLocked()
+			store.mu.Unlock()
+		}
+		commitApprovalStores.Delete(key)
+		return true
+	})
+}
+
 func (s *sqliteCommitApprovalStore) lookup(taskKey, fingerprint string) (agent.CommitDecision, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return "", false, err
 	}
@@ -134,7 +161,7 @@ func (s *sqliteCommitApprovalStore) lookup(taskKey, fingerprint string) (agent.C
 func (s *sqliteCommitApprovalStore) storeDecision(taskKey, fingerprint string, decision agent.CommitDecision) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return err
 	}
@@ -152,7 +179,7 @@ func (s *sqliteCommitApprovalStore) storeDecision(taskKey, fingerprint string, d
 func (s *sqliteCommitApprovalStore) deniedTools(taskKey string) ([]string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return nil, err
 	}
@@ -185,7 +212,7 @@ func (s *sqliteCommitApprovalStore) deniedTools(taskKey string) ([]string, error
 func (s *sqliteCommitApprovalStore) prepare(note commitAskNote) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return err
 	}
@@ -198,7 +225,7 @@ func (s *sqliteCommitApprovalStore) prepare(note commitAskNote) error {
 func (s *sqliteCommitApprovalStore) validate(note commitAskNote) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return err
 	}
@@ -223,7 +250,7 @@ func (s *sqliteCommitApprovalStore) validateLocked(note commitAskNote) error {
 func (s *sqliteCommitApprovalStore) settle(note commitAskNote, decision agent.CommitDecision) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return err
 	}
@@ -257,14 +284,15 @@ func (s *sqliteCommitApprovalStore) settle(note commitAskNote, decision agent.Co
 func (s *sqliteCommitApprovalStore) latestPendingTaskKey(scope string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return "", err
 	}
 	prefix := scope + "\n"
+	upper := scope + "\x0b"
 	var taskKey string
 	err := s.db.QueryRow(`SELECT task_key FROM commit_pending_asks
-		WHERE substr(task_key,1,?)=? ORDER BY created_at DESC LIMIT 1`, len(prefix), prefix).Scan(&taskKey)
+		WHERE task_key >= ? AND task_key < ? ORDER BY created_at DESC LIMIT 1`, prefix, upper).Scan(&taskKey)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
@@ -274,7 +302,7 @@ func (s *sqliteCommitApprovalStore) latestPendingTaskKey(scope string) (string, 
 func (s *sqliteCommitApprovalStore) forget(taskKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	defer s.closeLocked()
+	defer s.releaseAfterOpLocked()
 	if err := s.ensureLocked(); err != nil {
 		return err
 	}

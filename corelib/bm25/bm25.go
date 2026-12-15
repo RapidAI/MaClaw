@@ -5,6 +5,7 @@ package bm25
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"log"
 	"math"
 	"runtime/debug"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-ego/gse"
 )
@@ -100,12 +102,65 @@ func New() *Index {
 	return &Index{k1: 1.2, b: 0.75}
 }
 
+type indexGeneration struct {
+	docs     []indexedDoc
+	docIndex map[string]int
+	df       map[string]int
+	postings map[string][]int
+	totalLen int
+	avgDL    float64
+}
+
+func buildIndexGeneration(docs []Doc) indexGeneration {
+	// Build the new generation in locals before taking the write lock. A panic
+	// while tokenizing (gse on malformed input) leaves the previous generation
+	// intact, and concurrent readers keep querying without stalling on gse.
+	built := make([]indexedDoc, len(docs))
+	docIndex := make(map[string]int, len(docs))
+	df := make(map[string]int)
+	postings := make(map[string][]int)
+	totalLen := 0
+	for i, d := range docs {
+		doc := tokenizeDoc(d)
+		built[i] = doc
+		docIndex[doc.id] = i
+		totalLen += doc.length
+		for term := range doc.tf {
+			df[term]++
+			postings[term] = append(postings[term], i)
+		}
+	}
+	avgDL := 1.0
+	if len(docs) > 0 {
+		avgDL = float64(totalLen) / float64(len(docs))
+	}
+	return indexGeneration{
+		docs:     built,
+		docIndex: docIndex,
+		df:       df,
+		postings: postings,
+		totalLen: totalLen,
+		avgDL:    avgDL,
+	}
+}
+
+func (idx *Index) applyGenerationLocked(gen indexGeneration) {
+	idx.docs = gen.docs
+	idx.docIndex = gen.docIndex
+	idx.df = gen.df
+	idx.postings = gen.postings
+	idx.totalLen = gen.totalLen
+	idx.avgDL = gen.avgDL
+}
+
 // Rebuild reconstructs the entire index from a slice of documents.
 func (idx *Index) Rebuild(docs []Doc) {
+	gen := buildIndexGeneration(docs)
+	h := hashDocs(docs)
 	idx.mu.Lock()
-	defer idx.mu.Unlock()
-	idx.rebuildLocked(docs)
-	idx.docsHash = hashDocs(docs)
+	idx.applyGenerationLocked(gen)
+	idx.docsHash = h
+	idx.mu.Unlock()
 }
 
 // RebuildAsync reconstructs the entire index from a slice of documents in the
@@ -157,46 +212,25 @@ func (idx *Index) RebuildAsync(docs []Doc) <-chan struct{} {
 // last Rebuild/RebuildIfChanged call. Returns true if a rebuild occurred.
 func (idx *Index) RebuildIfChanged(docs []Doc) bool {
 	h := hashDocs(docs)
+	idx.mu.RLock()
+	unchanged := h == idx.docsHash
+	idx.mu.RUnlock()
+	if unchanged {
+		return false
+	}
+	gen := buildIndexGeneration(docs)
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	if h == idx.docsHash {
 		return false
 	}
-	idx.rebuildLocked(docs)
+	idx.applyGenerationLocked(gen)
 	idx.docsHash = h
 	return true
 }
 
 func (idx *Index) rebuildLocked(docs []Doc) {
-	// Build the new generation in locals and swap it in at the end. A panic
-	// while tokenizing (gse on malformed input) must leave the previous
-	// generation intact instead of a half-built index with empty documents
-	// and a stale document-frequency map.
-	built := make([]indexedDoc, len(docs))
-	docIndex := make(map[string]int, len(docs))
-	df := make(map[string]int)
-	postings := make(map[string][]int)
-	totalLen := 0
-	for i, d := range docs {
-		doc := tokenizeDoc(d)
-		built[i] = doc
-		docIndex[doc.id] = i
-		totalLen += doc.length
-		for term := range doc.tf {
-			df[term]++
-			postings[term] = append(postings[term], i)
-		}
-	}
-	avgDL := 1.0
-	if len(docs) > 0 {
-		avgDL = float64(totalLen) / float64(len(docs))
-	}
-	idx.docs = built
-	idx.docIndex = docIndex
-	idx.df = df
-	idx.postings = postings
-	idx.totalLen = totalLen
-	idx.avgDL = avgDL
+	idx.applyGenerationLocked(buildIndexGeneration(docs))
 }
 
 // Add appends a single document to the index.
@@ -550,7 +584,7 @@ func (idx *Index) ScoreDistinctiveOverlaps(query string) map[string]float64 {
 	raw := uniqueTerms(Segment(query))
 	terms := make([]string, 0, len(raw))
 	for _, term := range raw {
-		if len([]rune(term)) < 2 {
+		if utf8.RuneCountInString(term) < 2 {
 			continue
 		}
 		terms = append(terms, term)
@@ -601,6 +635,10 @@ func (idx *Index) scoreTermsLocked(terms []string, requireAll bool, allowed map[
 		idf[term] = math.Log((n-float64(freq)+0.5)/(float64(freq)+0.5) + 1.0)
 	}
 
+	k1Plus1 := idx.k1 + 1
+	oneMinusB := 1 - idx.b
+	bOverAvgDL := idx.b / idx.avgDL
+
 	scoreDoc := func(doc indexedDoc) float64 {
 		if requireAll {
 			for _, term := range terms {
@@ -610,15 +648,13 @@ func (idx *Index) scoreTermsLocked(terms []string, requireAll bool, allowed map[
 			}
 		}
 		var s float64
-		dl := float64(doc.length)
+		k1Norm := idx.k1 * (oneMinusB + bOverAvgDL*float64(doc.length))
 		for _, term := range terms {
 			tfVal := float64(doc.tf[term])
 			if tfVal == 0 {
 				continue
 			}
-			num := tfVal * (idx.k1 + 1)
-			denom := tfVal + idx.k1*(1-idx.b+idx.b*dl/idx.avgDL)
-			s += idf[term] * num / denom
+			s += idf[term] * (tfVal * k1Plus1) / (tfVal + k1Norm)
 		}
 		return s
 	}
@@ -657,9 +693,6 @@ func (idx *Index) scoreTermsLocked(terms []string, requireAll bool, allowed map[
 			if len(activeTerms) == 0 {
 				return map[string]float64{}
 			}
-			k1Plus1 := idx.k1 + 1
-			oneMinusB := 1 - idx.b
-			bOverAvgDL := idx.b / idx.avgDL
 			if len(activeTerms) == 1 {
 				term := activeTerms[0]
 				idfVal := idf[term]
@@ -843,11 +876,12 @@ func (idx *Index) recalcAvgDL() {
 // words the dictionary missed. Those n-grams are not identity evidence; use
 // ContentAnchors for that.
 func Tokenize(text string) []string {
-	tokens := Segment(text)
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	return addCJKFallbackNgrams(tokens, strings.ToLower(text))
+	lower := strings.ToLower(text)
+	tokens := segmentLower(lower)
+	return addCJKFallbackNgrams(tokens, lower)
 }
 
 // Segment returns dictionary and HMM cuts only. It does not add overlapping
@@ -856,14 +890,17 @@ func Segment(text string) []string {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
+	return segmentLower(strings.ToLower(text))
+}
+
+func segmentLower(lower string) []string {
 	waitSeg()
 
-	lower := strings.ToLower(text)
 	segMu.Lock()
 	segments := seg.Cut(lower, true)
 	segMu.Unlock()
 
-	var tokens []string
+	tokens := make([]string, 0, len(segments))
 	for _, s := range segments {
 		s = strings.TrimSpace(s)
 		if s == "" || isAllPunct(s) {
@@ -900,18 +937,20 @@ func ShortEntityMention(text string) bool {
 	return !hasQuestionCue(text)
 }
 
+var questionCues = [...]string{"什么", "怎么", "如何", "哪些", "为什么", "为何", "是否", "有没有"}
+
 // hasQuestionCue reports interrogative wording. Single-character cues count
 // only as their own word or a final particle, so 几何 stays a noun while
 // 马勇是谁 and 马勇有几本书 stay questions.
 func hasQuestionCue(text string) bool {
-	for _, cue := range []string{"什么", "怎么", "如何", "哪些", "为什么", "为何", "是否", "有没有"} {
+	for _, cue := range questionCues {
 		if strings.Contains(text, cue) {
 			return true
 		}
 	}
-	runes := []rune(strings.TrimSpace(text))
-	if len(runes) > 0 {
-		switch runes[len(runes)-1] {
+	trimmed := strings.TrimSpace(text)
+	if last, size := utf8.DecodeLastRuneInString(trimmed); size > 0 {
+		switch last {
 		case '吗', '呢', '吧', '啊':
 			return true
 		}
@@ -931,11 +970,15 @@ func hasQuestionCue(text string) bool {
 // countSegment reports a how-many phrase such as 几本 or 几本书. 几何 is a
 // noun and must not match.
 func countSegment(seg string) bool {
-	runes := []rune(seg)
-	if len(runes) < 2 || runes[0] != '几' {
+	r0, size0 := utf8.DecodeRuneInString(seg)
+	if size0 == 0 || r0 != '几' || len(seg) <= size0 {
 		return false
 	}
-	switch runes[1] {
+	r1, size1 := utf8.DecodeRuneInString(seg[size0:])
+	if size1 == 0 {
+		return false
+	}
+	switch r1 {
 	case '个', '本', '种', '次', '条', '项', '位', '名', '岁', '点', '号', '张', '件':
 		return true
 	}
@@ -976,7 +1019,7 @@ func classifyQueryAnchors(text string) (anchors []string, strict bool) {
 	anchors, mergedOOV := contentAnchors(text)
 	if len(anchors) == 0 {
 		for _, run := range cjkRuns(text) {
-			if len([]rune(run)) >= 2 {
+			if utf8.RuneCountInString(run) >= 2 {
 				anchors = append(anchors, run)
 			}
 		}
@@ -987,7 +1030,7 @@ func classifyQueryAnchors(text string) (anchors []string, strict bool) {
 	}
 	// A single span of four or more characters is a name or title, not a
 	// common word. Require that span itself instead of its character pieces.
-	return anchors, len([]rune(anchors[0])) >= 4
+	return anchors, utf8.RuneCountInString(anchors[0]) >= 4
 }
 
 type queryAnchorEntry struct {
@@ -1031,7 +1074,7 @@ func contentAnchors(text string) ([]string, bool) {
 	seen := make(map[string]struct{})
 	add := func(span string, merged bool) {
 		span = strings.TrimSpace(span)
-		if len([]rune(span)) < 2 || hanSpanIsStop(span) {
+		if utf8.RuneCountInString(span) < 2 || hanSpanIsStop(span) {
 			return
 		}
 		if _, ok := seen[span]; ok {
@@ -1071,7 +1114,7 @@ func contentAnchors(text string) ([]string, bool) {
 				flush()
 			}
 			rest = rest[idx+len(seg):]
-			if len([]rune(seg)) >= 2 {
+			if utf8.RuneCountInString(seg) >= 2 {
 				flush()
 				add(seg, false)
 				continue
@@ -1124,30 +1167,46 @@ func hanSpanIsStop(span string) bool {
 func addCJKFallbackNgrams(tokens []string, text string) []string {
 	seen := make(map[string]struct{}, len(tokens)+8)
 	out := make([]string, 0, len(tokens)+8)
-	add := func(token string) {
+	for _, token := range tokens {
 		if token == "" || isAllPunct(token) {
-			return
+			continue
 		}
 		if _, ok := seen[token]; ok {
-			return
+			continue
 		}
 		seen[token] = struct{}{}
 		out = append(out, token)
 	}
-	for _, token := range tokens {
-		add(token)
-	}
 
-	for _, run := range cjkRuns(text) {
-		runes := []rune(run)
-		if len(runes) < 3 || len(runes) > 24 {
-			continue
-		}
-		for n := 2; n <= 3; n++ {
-			for i := 0; i+n <= len(runes); i++ {
-				add(string(runes[i : i+n]))
+	// Scan CJK runs directly into a reusable rune buffer to avoid intermediate
+	// []string -> string -> []rune round-trip allocations.
+	var runes []rune
+	emitRun := func() {
+		if len(runes) >= 3 && len(runes) <= 24 {
+			for n := 2; n <= 3; n++ {
+				for i := 0; i+n <= len(runes); i++ {
+					gram := string(runes[i : i+n])
+					if _, ok := seen[gram]; ok {
+						continue
+					}
+					seen[gram] = struct{}{}
+					out = append(out, gram)
+				}
 			}
 		}
+		runes = runes[:0]
+	}
+	for _, r := range text {
+		if isCJKUnified(r) {
+			runes = append(runes, r)
+			continue
+		}
+		if len(runes) > 0 {
+			emitRun()
+		}
+	}
+	if len(runes) > 0 {
+		emitRun()
 	}
 	return out
 }
@@ -1158,7 +1217,7 @@ func cjkRuns(text string) []string {
 	flush := func() {
 		if len(current) > 0 {
 			runs = append(runs, string(current))
-			current = nil
+			current = current[:0]
 		}
 	}
 	for _, r := range text {
@@ -1194,22 +1253,27 @@ func isAllPunct(s string) bool {
 	return true
 }
 
+var hashNullSep = [1]byte{0}
+
 // hashDocs computes a deterministic hash over a slice of Docs.
 // Docs are sorted by ID first to ensure order-independence.
 func hashDocs(docs []Doc) string {
 	if len(docs) == 0 {
 		return ""
 	}
-	sorted := make([]Doc, len(docs))
-	copy(sorted, docs)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	ordered := docs
+	if len(docs) > 1 && !sort.SliceIsSorted(docs, func(i, j int) bool { return docs[i].ID < docs[j].ID }) {
+		ordered = make([]Doc, len(docs))
+		copy(ordered, docs)
+		sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
+	}
 
 	h := sha256.New()
-	for _, d := range sorted {
-		h.Write([]byte(d.ID))
-		h.Write([]byte{0})
-		h.Write([]byte(d.Text))
-		h.Write([]byte{0})
+	for _, d := range ordered {
+		_, _ = io.WriteString(h, d.ID)
+		_, _ = h.Write(hashNullSep[:])
+		_, _ = io.WriteString(h, d.Text)
+		_, _ = h.Write(hashNullSep[:])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

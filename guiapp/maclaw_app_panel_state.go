@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,7 +19,47 @@ import (
 // profile changes and can be included in the normal data backup.
 const maxMaclawAppsPanelStateBytes = 10 << 20
 
-var maclawAppsPanelStateMu sync.Mutex
+var (
+	maclawAppsPanelStateMu           sync.Mutex
+	maclawAppsPanelStateDB           *sql.DB
+	maclawAppsPanelStateDBPathCached string
+)
+
+func closeMaclawAppsPanelStateDBLocked() {
+	if maclawAppsPanelStateDB != nil {
+		_ = maclawAppsPanelStateDB.Close()
+		maclawAppsPanelStateDB = nil
+		maclawAppsPanelStateDBPathCached = ""
+	}
+}
+
+func closeMaclawAppsPanelStateDB() {
+	maclawAppsPanelStateMu.Lock()
+	closeMaclawAppsPanelStateDBLocked()
+	maclawAppsPanelStateMu.Unlock()
+}
+
+func acquireMaclawAppsPanelStateDBLocked(dbPath string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openMaclawAppsPanelStateDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		db.SetMaxIdleConns(0)
+		return db, func() { _ = db.Close() }, nil
+	}
+	if maclawAppsPanelStateDB != nil && maclawAppsPanelStateDBPathCached == dbPath {
+		return maclawAppsPanelStateDB, func() {}, nil
+	}
+	closeMaclawAppsPanelStateDBLocked()
+	db, err := openMaclawAppsPanelStateDB(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	maclawAppsPanelStateDB = db
+	maclawAppsPanelStateDBPathCached = dbPath
+	return db, func() {}, nil
+}
 
 func (a *App) maclawAppsPanelStateDBPath() string {
 	return filepath.Join(a.GetDataDir(), "apps_panel.db")
@@ -35,7 +76,8 @@ func openMaclawAppsPanelStateDB(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open apps panel database: %w", err)
 	}
-	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON"} {
+	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA busy_timeout=5000", "PRAGMA foreign_keys=ON"} {
 		if _, err := db.Exec(pragma); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("configure apps panel database: %w", err)
@@ -57,11 +99,11 @@ func openMaclawAppsPanelStateDB(dbPath string) (*sql.DB, error) {
 func (a *App) LoadMaclawAppsPanelState() (string, error) {
 	maclawAppsPanelStateMu.Lock()
 	defer maclawAppsPanelStateMu.Unlock()
-	db, err := openMaclawAppsPanelStateDB(a.maclawAppsPanelStateDBPath())
+	db, releaseDB, err := acquireMaclawAppsPanelStateDBLocked(a.maclawAppsPanelStateDBPath())
 	if err != nil {
 		return "", err
 	}
-	defer db.Close()
+	defer releaseDB()
 	var state string
 	err = db.QueryRow(`SELECT state_json FROM apps_panel_state WHERE id = 1`).Scan(&state)
 	if err == sql.ErrNoRows {
@@ -89,17 +131,18 @@ func (a *App) SaveMaclawAppsPanelState(stateJSON string) error {
 		return fmt.Errorf("apps panel state must be a JSON object")
 	}
 
-	maclawAppsPanelStateMu.Lock()
-	defer maclawAppsPanelStateMu.Unlock()
-	db, err := openMaclawAppsPanelStateDB(a.maclawAppsPanelStateDBPath())
-	if err != nil {
-		return err
-	}
-	defer db.Close()
 	canonicalJSON, err := json.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("canonicalize apps panel state: %w", err)
 	}
+
+	maclawAppsPanelStateMu.Lock()
+	defer maclawAppsPanelStateMu.Unlock()
+	db, releaseDB, err := acquireMaclawAppsPanelStateDBLocked(a.maclawAppsPanelStateDBPath())
+	if err != nil {
+		return err
+	}
+	defer releaseDB()
 	_, err = db.Exec(`INSERT INTO apps_panel_state (id, state_json, updated_at)
 		VALUES (1, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,

@@ -37,7 +37,8 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 		return nil, nil
 	}
 	queryVector, err := embedQueryWithinCaller(ctx, emb, opts.Query)
-	if err != nil || !validEmbeddingVector(queryVector, emb.Dim()) {
+	queryNorm, ok := embeddingVectorNorm(queryVector, emb.Dim())
+	if err != nil || !ok {
 		return nil, nil
 	}
 	if !s.isEmbedderGenerationCurrent(generation) {
@@ -64,6 +65,7 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 	type candidate struct {
 		result SearchResult
 		vector []float32
+		norm   float64
 		sim    float64
 	}
 	var candidates []candidate
@@ -79,8 +81,8 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 			&source.OwnerID, &source.TenantID, &source.ProjectPath, &source.TopicHint, &source.SourceTrust, &source.BatchID, &source.RelativePath, &source.Status, &source.ErrorMessage, &createdAt, &updatedAt); err != nil {
 			return nil, err
 		}
-		vector := bytesToFloat32Slice(blob)
-		if !validEmbeddingVector(vector, len(queryVector)) {
+		vector, norm, ok := bytesToFloat32SliceWithNorm(blob, len(queryVector))
+		if !ok {
 			continue
 		}
 		source.PublishedAt, source.FetchedAt, source.CreatedAt, source.UpdatedAt = parseTime(publishedAt), parseTime(fetchedAt), parseTime(createdAt), parseTime(updatedAt)
@@ -89,16 +91,16 @@ func (s *SQLiteStore) searchTableRowsByEmbedding(ctx context.Context, opts Struc
 		result.RowRange = fmt.Sprintf("%d:%d", result.RowIndex, result.RowIndex)
 		result.Snippet = result.Summary
 		result.Citation = formatResultCitation(result)
-		candidates = append(candidates, candidate{result: result, vector: vector})
-		vectors = append(vectors, vectorANNVector{key: "row:" + result.RowID, vector: vector})
+		candidates = append(candidates, candidate{result: result, vector: vector, norm: norm})
+		vectors = append(vectors, vectorANNVector{key: "row:" + result.RowID, vector: vector, norm: norm})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	indexes := s.vectorANNCandidates("table_row:"+embeddingModelIdentifier(emb), generation, vectors, queryVector, limit*4)
+	indexes := s.vectorANNCandidatesWithKey("table_row:"+embeddingModelIdentifier(emb), generation, vectors, queryVector, queryNorm, limit*4, nil)
 	for _, index := range indexes {
 		candidate := &candidates[index]
-		candidate.sim = cosineSimilarity(queryVector, candidate.vector)
+		candidate.sim = cosineSimilarityPrecomputed(queryVector, queryNorm, candidate.vector, candidate.norm)
 		if candidate.sim < .25 {
 			continue
 		}

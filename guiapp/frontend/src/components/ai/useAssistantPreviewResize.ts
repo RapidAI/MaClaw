@@ -1,9 +1,16 @@
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 const MIN_SPLIT_RATIO = 0.2;
 const MAX_SPLIT_RATIO = 0.8;
 
 export function useAssistantPreviewResize(setSplitRatio: (ratio: number) => void) {
+    const activeCleanupRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => () => {
+        activeCleanupRef.current?.();
+        activeCleanupRef.current = null;
+    }, []);
+
     return useCallback((startEvent?: MouseEvent | PointerEvent | number) => {
         if (typeof startEvent === "number") {
             setSplitRatio(Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, startEvent)));
@@ -11,6 +18,8 @@ export function useAssistantPreviewResize(setSplitRatio: (ratio: number) => void
         }
         const container = document.querySelector('[data-testid="ai-panel-root"]') as HTMLElement | null;
         if (!container) return;
+
+        activeCleanupRef.current?.();
 
         // A pointer drag also fires compatibility mouse events. Subscribing to
         // both families applied every move twice (two layout reads and two
@@ -45,7 +54,11 @@ export function useAssistantPreviewResize(setSplitRatio: (ratio: number) => void
             document.removeEventListener("mouseup", stopResize);
             document.body.style.cursor = "";
             document.body.style.userSelect = "";
+            if (activeCleanupRef.current === stopResize) {
+                activeCleanupRef.current = null;
+            }
         };
+        activeCleanupRef.current = stopResize;
         document.body.style.cursor = "col-resize";
         document.body.style.userSelect = "none";
         if (usePointer) {

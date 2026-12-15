@@ -203,10 +203,25 @@ export function GossipPanel({ lang }: GossipPanelProps) {
         fetchSnapshot();
     }, [fetchSnapshot]);
 
-    // Polling
+    // Polling (pause while window is hidden; catch up immediately on return)
     useEffect(() => {
-        const timer = setInterval(() => fetchSnapshot(true), POLL_INTERVAL);
-        return () => clearInterval(timer);
+        const tick = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            fetchSnapshot(true);
+        };
+        const timer = setInterval(tick, POLL_INTERVAL);
+        const onVisible = () => {
+            if (typeof document !== 'undefined' && !document.hidden) fetchSnapshot(true);
+        };
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisible);
+        }
+        return () => {
+            clearInterval(timer);
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisible);
+            }
+        };
     }, [fetchSnapshot]);
 
     // Filtered + sorted + paginated

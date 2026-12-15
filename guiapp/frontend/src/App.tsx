@@ -6292,6 +6292,17 @@ ${instruction}`;
         onTogglePane: toggleTaskPaneCollapsed,
         onToggleRail: toggleNavRailCollapsed,
     }), [taskPaneCollapsed, navRailCollapsed, toggleTaskPaneCollapsed, toggleNavRailCollapsed]);
+    const sidebarProfileSummaries = useMemo(
+        () => (llmProfilePanelState ? { assistant: llmProfilePanelState.assistant, coding: llmProfilePanelState.coding, foreground: llmProfilePanelState.foreground } : null),
+        [llmProfilePanelState],
+    );
+    const bubaoSavedPet = useMemo(() => ({
+        skin: (config?.pet_skin || '').trim() || 'ragdoll',
+        enabled: !!config?.pet_enabled,
+        // 设置→布宝 的宠物动画开关叠加在全局宠物动作开关之上：
+        // 任一关闭，标题栏都只留一个静止形象。
+        motionEnabled: petMotionAllowed(config) && config?.bubao_title_pet_animated !== false,
+    }), [config]);
 
     if (isLoading) {
         logStartupTrace('render-gate-isLoading', { envLogsCount: envLogs.length, isManualCheck });
@@ -6499,7 +6510,7 @@ ${instruction}`;
                 onDismissModelMenu={dismissQuickProfileProviderDraft}
                 providerSelectionPending={!!quickDraftProvider && quickDraftProvider.profile === activeExecutionProfile}
                 profileSavePending={quickProfileSavePending}
-                profileSummaries={llmProfilePanelState ? { assistant: llmProfilePanelState.assistant, coding: llmProfilePanelState.coding, foreground: llmProfilePanelState.foreground } : null}
+                profileSummaries={sidebarProfileSummaries}
                 activeProfile={activeExecutionProfile}
                 codingInheritsAssistant={activeProfileSummary?.inherit_assistant === true}
                 moaSticky={moaSession}
@@ -6607,13 +6618,7 @@ ${instruction}`;
                     <BubaoWorkbenchHost
                         lang={lang}
                         defaultOpen
-                        savedPet={{
-                            skin: (config?.pet_skin || '').trim() || 'ragdoll',
-                            enabled: !!config?.pet_enabled,
-                            // 设置→布宝 的宠物动画开关叠加在全局宠物动作开关之上：
-                            // 任一关闭，标题栏都只留一个静止形象。
-                            motionEnabled: petMotionAllowed(config) && config?.bubao_title_pet_animated !== false,
-                        }}
+                        savedPet={bubaoSavedPet}
                         underlyingTabId={activeAssistantTask?.projectPath || null}
                         activeTabKey={activeAssistantTask ? `${activeAssistantTask.expertId || ''}|${activeAssistantTask.projectPath || ''}` : ''}
                         tasks={taskItems}

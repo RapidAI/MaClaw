@@ -3787,17 +3787,21 @@ func softenExploreOnlyPlanDeps(tasks []*v2.TaskItem) []*v2.TaskItem {
 	return tasks
 }
 
+var (
+	codingWorkbenchPlanNumberedRE        = regexp.MustCompile(`^\s*(?:\d+[\.\)]|[Tt]\d+\s*[:：])\s+(.+)$`)
+	codingWorkbenchPlanNumberedBulletsRE = regexp.MustCompile(`^\s*(?:\d+[\.\)]|[Tt]\d+\s*[:：]|[-*•])\s+(.+)$`)
+)
+
 // parseCodingWorkbenchPlanNumbered extracts ordered steps from numbered lines.
 // allowBullets: LLM plans may use "- step"; user-authored plans should not
 // (false) so ordinary bullet lists are not treated as execution plans.
 func parseCodingWorkbenchPlanNumbered(raw string, allowBullets bool) []*v2.TaskItem {
 	lines := strings.Split(raw, "\n")
 	var out []*v2.TaskItem
-	pat := `^\s*(?:\d+[\.\)]|[Tt]\d+\s*[:：])\s+(.+)$`
+	re := codingWorkbenchPlanNumberedRE
 	if allowBullets {
-		pat = `^\s*(?:\d+[\.\)]|[Tt]\d+\s*[:：]|[-*•])\s+(.+)$`
+		re = codingWorkbenchPlanNumberedBulletsRE
 	}
-	re := regexp.MustCompile(pat)
 	for _, line := range lines {
 		m := re.FindStringSubmatch(line)
 		if len(m) < 2 {
