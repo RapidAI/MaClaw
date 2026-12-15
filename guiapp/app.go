@@ -10730,6 +10730,18 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BotBusyMotionAlways = v
+		case "bot_notify_sound_enabled":
+			v, err := boolField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BotNotifySoundEnabled = &v
+		case "bot_notify_sound_preset":
+			v, err := stringField(key, value)
+			if err != nil {
+				return corelib.AppConfig{}, err
+			}
+			cfg.BotNotifySoundPreset = normalizeBotNotifySoundPreset(v)
 		case "agent_voice_readback_enabled":
 			v, err := boolField(key, value)
 			if err != nil {

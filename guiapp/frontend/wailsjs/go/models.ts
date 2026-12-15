@@ -2541,6 +2541,8 @@ export namespace corelib {
 	    tts_auto_voice_summary?: boolean;
 	    bot_voice_readback_enabled?: boolean;
 	    bot_busy_motion_always?: boolean;
+    bot_notify_sound_enabled?: boolean;
+    bot_notify_sound_preset?: string;
 	    agent_voice_readback_enabled?: boolean;
 	    audio_input_device_id?: string;
 	    audio_output_device_id?: string;
@@ -2873,6 +2875,8 @@ export namespace corelib {
 	        this.tts_auto_voice_summary = source["tts_auto_voice_summary"];
 	        this.bot_voice_readback_enabled = source["bot_voice_readback_enabled"];
 	        this.bot_busy_motion_always = source["bot_busy_motion_always"];
+        this.bot_notify_sound_enabled = source["bot_notify_sound_enabled"];
+        this.bot_notify_sound_preset = source["bot_notify_sound_preset"];
 	        this.agent_voice_readback_enabled = source["agent_voice_readback_enabled"];
 	        this.audio_input_device_id = source["audio_input_device_id"];
 	        this.audio_output_device_id = source["audio_output_device_id"];

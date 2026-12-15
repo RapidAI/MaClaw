@@ -4549,6 +4549,10 @@ export function PptxPreviewEnsure(arg1) {
   return window['go']['main']['App']['PptxPreviewEnsure'](arg1);
 }
 
+export function PreviewBotNotifySound(arg1) {
+  return window['go']['main']['App']['PreviewBotNotifySound'](arg1);
+}
+
 export function PreviewTaskResultFile(arg1) {
   return window['go']['main']['App']['PreviewTaskResultFile'](arg1);
 }

@@ -2282,6 +2282,8 @@ export function PptxSlideThumbnailDataURL(arg1:string):Promise<string>;
 
 export function PptxPreviewEnsure(arg1:string):Promise<Record<string, any>>;
 
+export function PreviewBotNotifySound(arg1:string):Promise<void>;
+
 export function PreviewTaskResultFile(arg1:string):Promise<Record<string, any>>;
 
 export function PreflightMaclawAppOneClickPublish(arg1:string):Promise<Record<string, any>>;
