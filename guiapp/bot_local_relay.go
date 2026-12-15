@@ -287,6 +287,9 @@ func (a *App) startLocalRelay() {
 		Fetch:       a.botFileFetcher(),
 		RefreshLink: a.botFileRefresh,
 		MCP:         a.localRelayMCP,
+		// A cloud bot's acp_agent (transport localrelay) drives the local
+		// ACP host on this computer; the host token never leaves it.
+		ACP: a.localRelayACP,
 	}
 	agent := localRelayState.agent
 	localRelayState.mu.Unlock()
@@ -504,6 +507,8 @@ func (a *App) askLocalRelay(ctx context.Context, p localrelay.Prompt) localrelay
 
 func localRelayPromptLine(p localrelay.Prompt) string {
 	switch p.Kind {
+	case "acp":
+		return "使用本机的本地 ACP（编程工具），请在 MaClaw 窗口里允许或拒绝。"
 	case "network":
 		return "连接 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
 	case "write":

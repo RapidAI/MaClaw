@@ -105,9 +105,14 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
                     <select id="acp-transport" className="form-input" value={acpTransport} onChange={(e) => patch({ acp_agent_transport: e.target.value })}>
                         <option value="stdio">{t(lang, 'Local process (stdio)', '本地进程（stdio）')}</option>
                         <option value="tcp">{t(lang, 'Running ACP host (TCP)', '已运行的 ACP 端点（TCP）')}</option>
+                        <option value="localrelay">{t(lang, 'Local ACP host via local bridge', '本机 ACP（本地桥）')}</option>
                     </select>
                 </div>
-                {acpTransport === 'tcp' ? (
+                {acpTransport === 'localrelay' ? (
+                    <div className="prog-tools__field">
+                        <div className="settings-help-text">{t(lang, 'Reach the ACP host running on this computer through the local bridge. Cloud bots use the same transport to drive this computer\'s local ACP host through the person\'s MaClaw client; the ACP token stays on the computer and is never sent to the cloud.', '经本地桥调用本机上运行的 ACP 端点。云端 bot 也用这个连接方式，通过用户电脑上的 MaClaw 客户端调用本机的本地 ACP；ACP 令牌只留在本机，不会下发到云端。')}</div>
+                    </div>
+                ) : acpTransport === 'tcp' ? (
                     <>
                         <div className="prog-tools__field">
                             <label className="prog-tools__field-label" htmlFor="acp-host">{t(lang, 'Host', '主机')}</label>

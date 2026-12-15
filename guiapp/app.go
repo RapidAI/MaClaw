@@ -9873,8 +9873,14 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			transport := strings.ToLower(strings.TrimSpace(v))
-			if transport != "" && transport != "stdio" && transport != "tcp" {
-				return corelib.AppConfig{}, fmt.Errorf("acp_agent_transport must be stdio or tcp")
+			switch transport {
+			case "localrelay", "local-relay", "local_relay", "relay", "bridge", "localbridge", "local_bridge":
+				// The local bridge transport: the cloud bot reaches the local ACP
+				// host on the person's computer through Hub's outbound link.
+				transport = "localrelay"
+			case "", "stdio", "tcp":
+			default:
+				return corelib.AppConfig{}, fmt.Errorf("acp_agent_transport must be stdio, tcp or localrelay")
 			}
 			cfg.AcpAgentTransport = transport
 			// no restart required

@@ -59,8 +59,9 @@ func (h *IMMessageHandler) toolACPAgent(ctx context.Context, args map[string]int
 		return "[acp] 工作目录不可用：" + workingDir
 	}
 
+	transport := cfg.AcpAgentTransportKind()
 	runnerCfg := acpagent.RunnerConfig{
-		Transport:   cfg.AcpAgentTransportKind(),
+		Transport:   transport,
 		Command:     strings.TrimSpace(cfg.AcpAgentCommand),
 		Args:        acpagent.SplitArgs(cfg.AcpAgentArgs),
 		Cwd:         workingDir,
@@ -75,6 +76,15 @@ func (h *IMMessageHandler) toolACPAgent(ctx context.Context, args map[string]int
 		AuthMethod: strings.TrimSpace(cfg.AcpAgentAuthMethod),
 		AuthToken:  strings.TrimSpace(cfg.AcpAgentAuthToken),
 		AuthParams: cfg.AcpAgentAuthParamsMap(),
+	}
+	if transport == "localrelay" {
+		// On this desktop the local bridge ends at this computer's ACP host.
+		// Open it directly with the same token injection the relay path uses;
+		// the token never leaves this computer.
+		if _, _, ok := localRelayACPEndpoint(h.app); !ok {
+			return "[acp] 本机的本地 ACP 服务没有运行（请在 设置 → 编程工具 里开启 ACP Host）。"
+		}
+		runnerCfg.DialContext = h.app.localRelayACP
 	}
 
 	if onProgress != nil {

@@ -126,6 +126,21 @@ describe('ProgrammingToolsSettingsPanel external ACP agent', () => {
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ acp_agent_command: 'gemini --experimental-acp' });
     });
 
+    it('shows only the local-bridge help for the localrelay transport', () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({ acp_agent_transport: 'localrelay' })}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        expect((screen.getByLabelText('连接方式') as HTMLSelectElement).value).toBe('localrelay');
+        expect(screen.queryByLabelText('Agent 命令')).toBeNull();
+        expect(screen.queryByLabelText('端口')).toBeNull();
+        expect(screen.getByText(/云端 bot 也用这个连接方式/)).toBeTruthy();
+    });
+
     it('switches to the TCP endpoint fields for the tcp transport', () => {
         render(
             <ProgrammingToolsSettingsPanel

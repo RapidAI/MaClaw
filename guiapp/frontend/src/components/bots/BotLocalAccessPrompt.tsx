@@ -54,7 +54,9 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
     const who = promptCallerName(p, lang);
     const action = p.kind === 'network'
         ? L(`${who} wants to connect to ${p.target} through this computer`, `${who} 想经由这台电脑连接 ${p.target}`, `${who} 想經由這台電腦連線 ${p.target}`)
-        : p.kind === 'write'
+        : p.kind === 'acp'
+            ? L(`${who} wants to use the local ACP agent (programming tool) on this computer`, `${who} 想使用这台电脑上的本地 ACP（编程工具）`, `${who} 想使用這台電腦上的本機 ACP（程式設計工具）`)
+            : p.kind === 'write'
             ? L(`${who} wants to save a file here: ${p.target}`, `${who} 想把文件保存到：${p.target}`, `${who} 想把檔案儲存到：${p.target}`)
             : p.kind === 'list'
                 ? L(`${who} wants to see the folder ${p.target}`, `${who} 想查看文件夹 ${p.target}`, `${who} 想查看資料夾 ${p.target}`)

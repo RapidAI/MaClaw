@@ -550,6 +550,7 @@ func buildCoreAgentExecutorFromEnv() (*agentservice.CoreAgentExecutor, error) {
 		AllowDirectSSH:             allowDirectSSH,
 		AllowSSHFileTransfer:       allowSSHFileTransfer,
 		EnableVerificationProbes:   enableVerificationProbes,
+		ACPBridge:                  desktopACPBridgeFromEnv(),
 	}, nil
 }
 

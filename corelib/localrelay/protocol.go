@@ -52,6 +52,12 @@ const (
 	// OpMCP runs one tool on a stdio MCP server configured on this computer.
 	// The result text comes back on Response.Text. Env stays on the computer.
 	OpMCP = "mcp"
+	// OpCheckACP approves and verifies the local ACP host without opening a
+	// session stream.
+	OpCheckACP = "check_acp"
+	// OpACP approves the local ACP host, answers once, and then carries the
+	// ACP NDJSON stream to the host on this computer.
+	OpACP = "acp"
 )
 
 // Error codes in Response.Code. The bot tool turns them into plain sentences.
