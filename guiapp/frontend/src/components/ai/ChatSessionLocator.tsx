@@ -1,7 +1,7 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type WheelEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type WheelEvent } from "react";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { localizeText } from "./aiAssistantI18n";
-import { locatorChipMaxWidth, locatorCssEscape, locatorTurnTimeText, locatorWheelTargetsTranscript, type ChatSessionLocatorTurn, type ChatSessionLocatorTurnDetails } from "./chatSessionLocatorModel";
+import { locatorChipMaxWidth, locatorCssEscape, locatorInlineSegments, locatorTurnTimeText, locatorWheelTargetsTranscript, type ChatSessionLocatorTurn, type ChatSessionLocatorTurnDetails, type LocatorInlineSegment } from "./chatSessionLocatorModel";
 import { codingAgentFileChangesLabel } from "./CodingAgentFileChanges";
 import { IconBookmark, IconDocument, IconEdit } from "./WorkbenchIcons";
 import { chatTurnBookmarksVersion, isChatTurnBookmarked, subscribeChatTurnBookmarks, toggleChatTurnBookmark } from "./chatTurnBookmarks";
@@ -64,6 +64,27 @@ function clearLocatorCurrent(nav: HTMLElement): void {
     nav.style.removeProperty("--csl-current-left");
     nav.style.removeProperty("--csl-current-max");
     delete nav.dataset.currentVisible;
+}
+
+/** Inline markdown of the excerpt: bold/italic/code/labelled links only.
+ *  The card is a preview — no math, images, or clickable paths (a click here
+ *  means "jump to this turn"), but the reply must not show raw `**` marks. */
+function renderLocatorExcerpt(segments: readonly LocatorInlineSegment[], theme: Theme, keyPrefix: string): ReactNode[] {
+    return segments.map((segment, index) => {
+        const key = `${keyPrefix}-${index}`;
+        switch (segment.kind) {
+            case "text":
+                return segment.text;
+            case "code":
+                return <code key={key}>{segment.text}</code>;
+            case "link":
+                return <span key={key} style={{ color: theme.linkColor }} title={segment.url}>{segment.text}</span>;
+            case "emphasis":
+                return segment.variant === "bold"
+                    ? <strong key={key} style={{ color: theme.boldColor, fontWeight: 700 }}>{renderLocatorExcerpt(segment.children, theme, key)}</strong>
+                    : <em key={key} style={{ color: theme.italicColor }}>{renderLocatorExcerpt(segment.children, theme, key)}</em>;
+        }
+    });
 }
 
 /** Puts the single topic line on the tick the pointer or focus is on. */
@@ -386,7 +407,7 @@ export const ChatSessionLocator = memo(function ChatSessionLocator({
                         </button>
                     </div>
                     {cardTimeText ? <div className="csl-card-time">{cardTimeText}</div> : null}
-                    {details?.excerpt ? <div className="csl-card-excerpt">{details.excerpt}</div> : null}
+                    {details?.excerpt ? <div className="csl-card-excerpt">{renderLocatorExcerpt(locatorInlineSegments(details.excerpt), theme, "csl-x")}</div> : null}
                     {details?.doc || details?.editedFiles ? (
                         <div className="csl-card-chips">
                             {details?.doc ? (

@@ -205,6 +205,20 @@
     word-break: break-word;
 }
 
+/* Inline code in the excerpt: same ink as the sentence, only a light wash
+   marks the span (the transcript's quietCode look) — a loud blue chip would
+   shout inside a muted preview. strong/em carry their colors inline. */
+.csl-card-excerpt code {
+    background: color-mix(in srgb, var(--csl-text) 6%, var(--csl-bg));
+    color: inherit;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 0.92em;
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-weight: 500;
+    overflow-wrap: break-word;
+}
+
 .csl-card-chips {
     margin-top: 8px;
     padding-top: 8px;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatSessionLocatorLabel, chatSessionLocatorTurnDetails, chatSessionLocatorTurns, locatorChipMaxWidth, locatorTurnTimeText, locatorWheelTargetsTranscript, retainLocatorUserMessages, userTurnScrollTop, type ChatSessionLocatorMessage } from "./chatSessionLocatorModel";
+import { chatSessionLocatorLabel, chatSessionLocatorTurnDetails, chatSessionLocatorTurns, locatorChipMaxWidth, locatorInlineSegments, locatorTurnTimeText, locatorWheelTargetsTranscript, retainLocatorUserMessages, userTurnScrollTop, type ChatSessionLocatorMessage } from "./chatSessionLocatorModel";
 import type { ChatMessage } from "./useAIAssistant";
 
 describe("chatSessionLocatorTurns", () => {
@@ -113,6 +113,76 @@ describe("locatorTurnTimeText", () => {
         expect(locatorTurnTimeText(1700000000, "zh-Hans")).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
         expect(locatorTurnTimeText(undefined, "zh-Hans")).toBe("");
         expect(locatorTurnTimeText(0, "zh-Hans")).toBe("");
+    });
+});
+
+describe("locatorInlineSegments", () => {
+    it("splits the excerpt into bold, code, and text runs", () => {
+        expect(locatorInlineSegments("已定位到具体代码行。**根因**: `tools/infer_e2e.py:289` 直接使用")).toEqual([
+            { kind: "text", text: "已定位到具体代码行。" },
+            { kind: "emphasis", variant: "bold", children: [{ kind: "text", text: "根因" }] },
+            { kind: "text", text: ": " },
+            { kind: "code", text: "tools/infer_e2e.py:289" },
+            { kind: "text", text: " 直接使用" },
+        ]);
+    });
+
+    it("keeps bold-wrapped code a code chip inside the emphasis", () => {
+        expect(locatorInlineSegments("**`x = 1`** 是结论")).toEqual([
+            {
+                kind: "emphasis",
+                variant: "bold",
+                children: [{ kind: "code", text: "x = 1" }],
+            },
+            { kind: "text", text: " 是结论" },
+        ]);
+    });
+
+    it("keeps a link as its visible label only", () => {
+        expect(locatorInlineSegments("报告见 [性能对比](http://x/report.md) 一文")).toEqual([
+            { kind: "text", text: "报告见 " },
+            { kind: "link", text: "性能对比", url: "http://x/report.md" },
+            { kind: "text", text: " 一文" },
+        ]);
+    });
+
+    it("leaves spaced and unclosed delimiters literal", () => {
+        expect(locatorInlineSegments("乘号 * 与 5 * 6 保持原样")).toEqual([
+            { kind: "text", text: "乘号 * 与 5 * 6 保持原样" },
+        ]);
+        expect(locatorInlineSegments("开头** 没有闭合的记号")).toEqual([
+            { kind: "text", text: "开头** 没有闭合的记号" },
+        ]);
+    });
+
+    it("merges adjacent plain text and stops nesting after depth 2", () => {
+        expect(locatorInlineSegments("a**b**c")).toEqual([
+            { kind: "text", text: "a" },
+            { kind: "emphasis", variant: "bold", children: [{ kind: "text", text: "b" }] },
+            { kind: "text", text: "c" },
+        ]);
+        const shallow = locatorInlineSegments("**a `b`**");
+        expect(shallow).toEqual([
+            {
+                kind: "emphasis",
+                variant: "bold",
+                children: [{ kind: "text", text: "a " }, { kind: "code", text: "b" }],
+            },
+        ]);
+        // Past the depth cap the emphasis children stay literal instead of
+        // recursing. The scan reads "*a *" as italic from index 1 — char 0
+        // opens nothing (bold needs two stars, the italic run is `*a *`) —
+        // so it stays a plain leading run.
+        const capped = locatorInlineSegments("**a *b**", 2);
+        expect(capped).toEqual([
+            { kind: "text", text: "*" },
+            { kind: "emphasis", variant: "italic", children: [{ kind: "text", text: "a " }] },
+            { kind: "text", text: "b**" },
+        ]);
+    });
+
+    it("returns nothing for empty text", () => {
+        expect(locatorInlineSegments("")).toEqual([]);
     });
 });
 
