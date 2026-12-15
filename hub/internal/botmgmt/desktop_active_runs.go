@@ -2,11 +2,15 @@ package botmgmt
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/desktop"
+	"github.com/RapidAI/CodeClaw/hub/internal/upstream"
 )
 
 // ActiveDesktopRun is one ongoing piece of work for a bot's 任务 tab.
@@ -313,8 +317,9 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 	}
 	s.markPausedRuns(tenantID, userID, botID, items)
 	sort.SliceStable(items, func(i, j int) bool {
-		if activeDesktopRunOngoing(items[i].Status) != activeDesktopRunOngoing(items[j].Status) {
-			return activeDesktopRunOngoing(items[i].Status)
+		ri, rj := activeDesktopRunSortRank(items[i]), activeDesktopRunSortRank(items[j])
+		if ri != rj {
+			return ri < rj
 		}
 		if items[i].CommitmentPriority != items[j].CommitmentPriority {
 			return items[i].CommitmentPriority > items[j].CommitmentPriority
@@ -329,6 +334,33 @@ func (s *Service) ActiveDesktopRuns(ctx context.Context, tenantID, userID, botID
 		return a.After(b)
 	})
 	return items, nil
+}
+
+// activeDesktopRunSortRank puts tasks waiting on the person's reply at the top,
+// followed by actively running work, then queued/background/paused waits.
+func activeDesktopRunSortRank(row ActiveDesktopRun) int {
+	if activeDesktopRunNeedsUser(row) {
+		return 0
+	}
+	if activeDesktopRunOngoing(row.Status) {
+		return 1
+	}
+	return 2
+}
+
+func activeDesktopRunNeedsUser(row ActiveDesktopRun) bool {
+	if commitmentProjectionTerminal(row.CommitmentStatus) || commitmentProjectionTerminal(row.Status) {
+		return false
+	}
+	if row.WaitingForUser {
+		return true
+	}
+	switch strings.TrimSpace(row.CommitmentWaitReason) {
+	case "user_input", "manual_review":
+		return true
+	default:
+		return false
+	}
 }
 
 func activeDesktopRunOngoing(status string) bool {
@@ -657,6 +689,25 @@ func (s *Service) desktopCommitmentProjection(ctx context.Context, tenantID, use
 	return projection, err
 }
 
+func classifyCommitmentError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrSrvNotFound) {
+		return ErrNotFound
+	}
+	var se *upstream.StatusError
+	if errors.As(err, &se) {
+		switch se.Status {
+		case http.StatusConflict:
+			return ErrCommitmentClosed
+		case http.StatusNotFound:
+			return ErrNotFound
+		}
+	}
+	return err
+}
+
 // commandDesktopCommitment forwards one command to MaClawSrv's commitment
 // authority after validating the projection belongs to the bot.
 func (s *Service) commandDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, action string, body any) error {
@@ -669,19 +720,42 @@ func (s *Service) commandDesktopCommitment(ctx context.Context, tenantID, userID
 	}
 	_, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
 	if err != nil {
-		return err
+		return classifyCommitmentError(err)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var out map[string]any
 	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/" + action
-	return s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out)
+	return classifyCommitmentError(s.authAsOwner(ctx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out))
 }
 
 // CancelDesktopCommitment forwards one user's cancel command to MaClawSrv's
-// commitment authority.
+// commitment authority and clears any local pause marker, takeover/keyboard
+// hold, and attention banner owned by that task so cancelling a handoff task
+// from the task list never leaves the desktop pinned.
 func (s *Service) CancelDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
-	return s.commandDesktopCommitment(ctx, tenantID, userID, botID, commitmentID, "cancel", map[string]string{"reason": "user_cancelled"})
+	if s == nil {
+		return ErrSettingsUnavailable
+	}
+	projection, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
+	if err != nil {
+		return classifyCommitmentError(err)
+	}
+	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var out map[string]any
+	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/cancel"
+	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, map[string]string{"reason": "user_cancelled"}, &out); err != nil {
+		return classifyCommitmentError(err)
+	}
+	activeRunID := strings.TrimSpace(projection.ActiveRunID)
+	s.clearStoppedDesktopRun(tenantID, userID, botID, activeRunID)
+	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
+	if activeRunID != "" || handoffAsk || s.personHasBotKeyboard(tenantID, userID, botID) {
+		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+		s.forgetDesktopAttention(tenantID, userID, botID)
+	}
+	return nil
 }
 
 func (s *Service) PauseDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID string) error {
@@ -706,8 +780,8 @@ func (s *Service) ReprioritizeDesktopCommitment(ctx context.Context, tenantID, u
 //
 // When the answered question belongs to a desktop handoff (or while the
 // person still holds this bot's keyboard), Hub also ends the takeover and
-// releases the keyboard pin + attention reason so the resumed wakeup turn
-// can drive the display immediately instead of sitting behind a stale hold.
+// releases the keyboard pin + attention reason BEFORE posting the answer so
+// MaClawSrv's immediate question_answered wakeup never races a stale hold.
 func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID, botID, commitmentID, answer, messageID string) error {
 	if s == nil {
 		return ErrSettingsUnavailable
@@ -718,7 +792,18 @@ func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID,
 	}
 	projection, fresh, token, err := s.loadDesktopCommitmentForCommand(ctx, tenantID, userID, botID, commitmentID)
 	if err != nil {
-		return err
+		return classifyCommitmentError(err)
+	}
+	if commitmentProjectionTerminal(projection.Status) {
+		return ErrCommitmentClosed
+	}
+	waitsOnPerson := strings.TrimSpace(projection.Status) == "waiting" &&
+		(strings.TrimSpace(projection.WaitReason) == "user_input" || strings.TrimSpace(projection.WaitReason) == "manual_review")
+	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
+	releaseDesktop := handoffAsk || desktop.IsReturnControlMessage(answer) || s.personHasBotKeyboard(tenantID, userID, botID)
+	if waitsOnPerson && releaseDesktop {
+		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
+		s.forgetDesktopAttention(tenantID, userID, botID)
 	}
 	postCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -726,10 +811,9 @@ func (s *Service) AnswerDesktopCommitment(ctx context.Context, tenantID, userID,
 	path := "/api/v1/commitments/" + url.PathEscape(strings.TrimSpace(commitmentID)) + "/answers"
 	body := map[string]string{"answer": answer, "message_id": strings.TrimSpace(messageID)}
 	if err := s.authAsOwner(postCtx, tenantID, userID, &fresh, &token, http.MethodPost, path, body, &out); err != nil {
-		return err
+		return classifyCommitmentError(err)
 	}
-	handoffAsk := projection.PendingAsk != nil && projection.PendingAsk.HandoffAnswers
-	if handoffAsk || s.personHasBotKeyboard(tenantID, userID, botID) {
+	if !waitsOnPerson && releaseDesktop {
 		s.releaseStoppedDesktop(ctx, desktopSteerRequest{TenantID: tenantID, UserID: userID, BotID: botID})
 		s.forgetDesktopAttention(tenantID, userID, botID)
 	}

@@ -413,6 +413,8 @@ if (w.mbotHistoryStep([], -1, -1) !== -1) throw new Error("empty history");
 if (w.mbotChatStatus([]).tone !== "idle" || w.mbotChatStatus([]).text !== "空闲") throw new Error("idle status");
 if (w.mbotChatStatus([{ run_id: "r", status: "running" }]).tone !== "working") throw new Error("working status");
 if (w.mbotChatStatus([{ run_id: "r", status: "running", waiting_for_user: true }]).tone !== "waiting") throw new Error("waiting status");
+if (w.mbotChatStatus([{ run_id: "", status: "waiting", commitment_id: "cmt_1", commitment_status: "waiting", commitment_wait_reason: "user_input", waiting_for_user: true }]).tone !== "waiting") throw new Error("commitment waiting status");
+if (w.mbotChatStatus([{ run_id: "", status: "in_progress", commitment_id: "cmt_2", commitment_status: "in_progress" }]).tone !== "working") throw new Error("commitment working status");
 if (w.mbotChatStatus([{ run_id: "r", status: "running", stale: true }]).tone !== "idle") throw new Error("stale is idle");
 if (w.mbotRunAction("b", "r", "pause", "pause").body.reason !== "pause") throw new Error("pause reason override");
 vm.runInContext([

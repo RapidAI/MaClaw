@@ -3020,6 +3020,7 @@ describe('CodingAgentProgressStatus', () => {
             items: [thought],
             theme: { text: '#111827', fieldLabel: '#6b7280' } as never,
             lang: 'zh-Hans',
+            goalText: 'Review the build.',
             live: true,
         };
         const { rerender } = render(
@@ -3084,6 +3085,7 @@ describe('CodingAgentProgressStatus', () => {
                 ]}
                 theme={{ text: '#111827', fieldLabel: '#6b7280' } as never}
                 lang="zh-Hans"
+                goalText="Look at the build."
                 lastThinkingIndex={-1}
             />,
         );

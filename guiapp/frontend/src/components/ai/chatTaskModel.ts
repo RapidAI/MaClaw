@@ -15,7 +15,12 @@ export interface ChatTaskView {
     resultText?: string;
     error?: string;
     artifactPaths?: string[];
+    whereWeAre?: string;
+    nextStep?: string;
+    openProblems?: string;
+    progressPath?: string;
     recovered?: boolean;
+    createdAtUnix?: number;
     updatedAtUnix?: number;
 }
 
@@ -64,7 +69,12 @@ export function normalizeChatTask(raw: any): ChatTaskView | null {
         resultText: String(raw.result_text || raw.resultText || raw.ResultText || "").trim() || undefined,
         error: String(raw.error || raw.Error || "").trim() || undefined,
         artifactPaths: Array.isArray(paths) ? paths.map((path: unknown) => String(path || "").trim()).filter(Boolean) : undefined,
+        whereWeAre: String(raw.where_we_are || raw.whereWeAre || raw.WhereWeAre || "").trim() || undefined,
+        nextStep: String(raw.next_step || raw.nextStep || raw.NextStep || "").trim() || undefined,
+        openProblems: String(raw.open_problems || raw.openProblems || raw.OpenProblems || "").trim() || undefined,
+        progressPath: String(raw.progress_path || raw.progressPath || raw.ProgressPath || "").trim() || undefined,
         recovered: Boolean(raw.recovered || raw.Recovered),
+        createdAtUnix: Number(raw.created_at_unix || raw.createdAtUnix || raw.CreatedAtUnix || 0) || undefined,
         updatedAtUnix: Number(raw.updated_at_unix || raw.updatedAtUnix || raw.UpdatedAtUnix || 0) || undefined,
     };
 }

@@ -3435,6 +3435,10 @@
 }
 
 .desktop-bot-panel__tabs button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
     border: 0;
     background: transparent;
     color: var(--theme-text-muted, #667085);
@@ -3448,6 +3452,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
     cursor: pointer;
+}
+
+.desktop-bot-panel__tab-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: 999px;
+    background: #d97706;
+    color: #fff;
+    font-size: 10.5px;
+    font-weight: 700;
+    line-height: 1;
+    flex-shrink: 0;
 }
 
 .desktop-bot-panel__tabs button[aria-selected='true'] {

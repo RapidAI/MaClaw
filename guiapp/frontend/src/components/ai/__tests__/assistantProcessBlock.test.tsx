@@ -7,11 +7,11 @@ import {
     sessionProcessAnswerText,
     sessionProcessCallRows,
     sessionProcessCounts,
-    sessionProcessGoalParts,
     sessionProcessGoalText,
     sessionProcessText,
     sessionProcessTextParts,
     sessionProcessThinkingItems,
+    sessionProcessThinkingPlan,
 } from "../assistantProcessBlock";
 import { bindStreamingMarkdown, createIncrementalRenderState } from "../IncrementalMarkdownRenderer";
 import type { AssistantToolCall } from "../assistantToolCall";
@@ -641,51 +641,62 @@ describe("session process block", () => {
     });
 
     it("takes the goal from the model's words, and from its first thought when it wrote none", () => {
-        // The model wrote before it acted: its first paragraph is the goal.
-        const withWords = sessionProcessGoalParts("先做一次实测。\n\n再解释原因。", "先看解析。\n\n再实测。");
+        // The model wrote before it acted: its first paragraph is the goal,
+        // and the thinking phases are untouched.
+        const withWords = sessionProcessThinkingPlan("先做一次实测。\n\n再解释原因。", "先看解析。\n\n再实测。");
         expect(withWords.goal).toBe("先做一次实测。");
         expect(withWords.rest).toBe("再解释原因。");
-        expect(withWords.thoughts).toEqual(["先看解析。", "再实测。"]);
+        expect(withWords.phases).toHaveLength(1);
+        expect(withWords.phases[0].paragraphs).toEqual(["先看解析。", "再实测。"]);
+        expect(withWords.liveRowOnGoal).toBe(false);
 
         // A turn that opens with a tool call writes no words at all — the
         // stored sessions show an empty body in every one of them. The
         // model's own sentence is its first thought then, and that thought
-        // is the goal, not a row.
-        const withoutWords = sessionProcessGoalParts("", "让我先查实际状态，别猜。\n\n再看解析代码。");
+        // is the goal, not a row: the phase keeps only what follows it.
+        const withoutWords = sessionProcessThinkingPlan("", "让我先查实际状态，别猜。\n\n再看解析代码。");
         expect(withoutWords.goal).toBe("让我先查实际状态，别猜。");
         expect(withoutWords.rest).toBe("");
-        expect(withoutWords.goalThoughtIndex).toBe(0);
-        expect(withoutWords.thoughts).toEqual(["让我先查实际状态，别猜。", "再看解析代码。"]);
+        expect(withoutWords.liveRowOnGoal).toBe(false);
+        expect(withoutWords.phases).toHaveLength(1);
+        expect(withoutWords.phases[0].paragraphs).toEqual(["再看解析代码。"]);
 
         // A thought that opens with a code fence cannot carry the goal:
-        // the fence would show its raw characters on the goal row.
-        const fencedThought = sessionProcessGoalParts("", "```bash\nnslookup example.com\n```\n\n先看解析。");
+        // the fence would show its raw characters on the goal row, so the
+        // goal falls through to the later thought — which was the turn's
+        // last paragraph, so the growing text lives on the goal line.
+        const fencedThought = sessionProcessThinkingPlan("", "```bash\nnslookup example.com\n```\n\n先看解析。");
         expect(fencedThought.goal).toBe("先看解析。");
-        expect(fencedThought.goalThoughtIndex).toBe(1);
-        // Every thought is a code block: there is no goal, and the rows
-        // stay as they are.
-        const allFenced = sessionProcessGoalParts("", "```bash\nnslookup example.com\n```");
+        expect(fencedThought.liveRowOnGoal).toBe(true);
+        expect(fencedThought.phases).toHaveLength(1);
+        expect(fencedThought.phases[0].paragraphs).toEqual(["```bash\nnslookup example.com\n```"]);
+        // Every thought is a code block: there is no goal, and the phase
+        // stays as it is.
+        const allFenced = sessionProcessThinkingPlan("", "```bash\nnslookup example.com\n```");
         expect(allFenced.goal).toBe("");
-        expect(allFenced.goalThoughtIndex).toBe(-1);
-        expect(allFenced.thoughts).toEqual(["```bash\nnslookup example.com\n```"]);
+        expect(allFenced.liveRowOnGoal).toBe(false);
+        expect(allFenced.phases).toHaveLength(1);
+        expect(allFenced.phases[0].paragraphs).toEqual(["```bash\nnslookup example.com\n```"]);
 
-        // Nothing said at all: no goal, no rows.
-        const silent = sessionProcessGoalParts("", "");
+        // Nothing said at all: no goal, no phases.
+        const silent = sessionProcessThinkingPlan("", "");
         expect(silent.goal).toBe("");
-        expect(silent.thoughts).toEqual([]);
+        expect(silent.phases).toEqual([]);
 
         // A code block is not a goal: it stays in the body, and the goal
         // comes from the thinking.
-        const withCode = sessionProcessGoalParts("```bash\nnetns dns show encryption\n```", "先查解析。");
+        const withCode = sessionProcessThinkingPlan("```bash\nnetns dns show encryption\n```", "先查解析。");
         expect(withCode.goal).toBe("先查解析。");
         expect(withCode.rest).toContain("netns dns show encryption");
+        // The goal took the thought's only paragraph, so no block remains.
+        expect(withCode.phases).toEqual([]);
     });
 
     it("keeps code off the goal row and loses no thought", () => {
         // The words open with prose and carry a block of code: the prose
         // is the goal, the code goes to the body, where it is painted as
         // code instead of showing its raw fence markers on the goal row.
-        const written = sessionProcessGoalParts("先做一次实测。\n```bash\nnetns dns show encryption\n```", "");
+        const written = sessionProcessThinkingPlan("先做一次实测。\n```bash\nnetns dns show encryption\n```", "");
         expect(written.goal).toBe("先做一次实测。");
         expect(written.goal).not.toContain("```");
         expect(written.rest).toContain("```bash");
@@ -697,22 +708,22 @@ describe("session process block", () => {
         // no raw fence reaches the goal line and the block still reads
         // forward: a goal that fell through to a LATER thought put the
         // newest sentence above older rows (2026-12-11 review).
-        const fenced = sessionProcessGoalParts("", "让我先查状态。\n```bash\nnslookup example.com\n```\n\n再看解析。");
+        const fenced = sessionProcessThinkingPlan("", "让我先查状态。\n```bash\nnslookup example.com\n```\n\n再看解析。");
         expect(fenced.goal).toBe("让我先查状态。");
         expect(fenced.goal).not.toContain("```");
-        expect(fenced.goalThoughtIndex).toBe(-1);
-        expect(fenced.thoughts).toEqual([
+        expect(fenced.phases).toHaveLength(1);
+        expect(fenced.phases[0].paragraphs).toEqual([
             "```bash\nnslookup example.com\n```",
             "再看解析。",
         ]);
 
-        // A thought that leaves nothing to read is not a goal: it stays a
-        // row. Promoting it would swallow the thought and paint no goal
-        // in its place.
-        const empty = sessionProcessGoalParts("", "1. \n\n先看解析。");
+        // A thought that leaves nothing to read is not a goal: the scan
+        // moves on. Promoting it would swallow the thought and paint no
+        // goal in its place.
+        const empty = sessionProcessThinkingPlan("", "1. \n\n先看解析。");
         expect(empty.goal).toBe("先看解析。");
-        expect(empty.goalThoughtIndex).toBe(1);
-        expect(empty.thoughts).toEqual(["1.", "先看解析。"]);
+        expect(empty.liveRowOnGoal).toBe(true);
+        expect(empty.phases).toEqual([]);
     });
 
     it("leads with the goal the model stated in its thinking when it wrote no words", () => {
@@ -846,5 +857,180 @@ describe("session process block", () => {
         const summary = screen.getByTestId("assistant-process-summary");
         expect(summary.textContent || "").toContain("正在");
         expect(summary.textContent || "").toContain("思考 1 次");
+    });
+
+    it("paints one block per streamed thinking phase, split where the calls sat", () => {
+        // The turn streamed its thinking in two phases with a tool call
+        // between them. The phases are separate 思考过程 blocks — a call
+        // separates the thoughts, so they never merge into one. The goal
+        // comes from the model's words, so no phase is consumed by it.
+        const msg: ChatMessage = {
+            id: "session-phases",
+            role: "assistant",
+            content: `先做一次连通性实测。\n\n${marker("bash-1")}\n\n${marker("read-1")}`,
+            reasoning: "先查实际状态。\n\n再看解析差在哪。",
+            pendingCodingThoughts: [
+                { id: "phase-1", sequence: 1, kind: "thinking", content: "先查实际状态。", timestamp: 1, startedAt: 1 },
+                { id: "phase-2", sequence: 3, kind: "thinking", content: "再看解析差在哪。", timestamp: 3, startedAt: 3 },
+            ],
+            toolCalls: [
+                call("bash-1", "bash", "执行命令", "netns dns show encryption"),
+                call("read-1", "read_file", "读取文件", "src/net/resolver.ts"),
+            ],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(2);
+        expect(thoughts[0].textContent || "").toContain("先查实际状态");
+        expect(thoughts[1].textContent || "").toContain("再看解析差在哪");
+        // The count names the blocks above the closing line.
+        const summary = screen.getByTestId("assistant-process-summary");
+        expect(summary.textContent || "").toContain("思考 2 次");
+    });
+
+    it("merges the paragraphs of one streamed phase into one block", () => {
+        // One phase is the paragraphs that streamed with no call between
+        // them: pure consecutive thoughts share a block.
+        const msg: ChatMessage = {
+            id: "session-phase-merged",
+            role: "assistant",
+            content: `先做一次连通性实测。\n\n${marker("bash-1")}`,
+            reasoning: "先查实际状态。\n\n再看解析差在哪。",
+            pendingCodingThoughts: [
+                {
+                    id: "phase-1",
+                    sequence: 1,
+                    kind: "thinking",
+                    content: "先查实际状态。\n\n再看解析差在哪。",
+                    timestamp: 1,
+                    startedAt: 1,
+                },
+            ],
+            toolCalls: [call("bash-1", "bash", "执行命令", "netns dns show encryption")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+        )}</div>);
+
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(1);
+        expect(thoughts[0].textContent || "").toContain("先查实际状态");
+        expect(thoughts[0].textContent || "").toContain("再看解析差在哪");
+        const summary = screen.getByTestId("assistant-process-summary");
+        expect(summary.textContent || "").toContain("思考 1 次");
+    });
+
+    it("keeps the last phase open while a call runs, without the live mark", () => {
+        // The call runs now, so the model is not thinking: the phase loses
+        // its live title, but the turn is still working and the thinking
+        // that led to the call stays on screen. The goal comes from the
+        // words, so both phases paint.
+        const msg: ChatMessage = {
+            id: "session-phase-stay-open",
+            role: "assistant",
+            content: `先做一次连通性实测。\n\n${marker("bash-1")}\n\n${marker("bash-2")}`,
+            reasoning: "先查实际状态。\n\n再看解析差在哪。",
+            pendingCodingThoughts: [
+                { id: "phase-1", sequence: 1, kind: "thinking", content: "先查实际状态。", timestamp: 1, startedAt: 1 },
+                { id: "phase-2", sequence: 3, kind: "thinking", content: "再看解析差在哪。", timestamp: 3, startedAt: 3 },
+            ],
+            toolCalls: [
+                call("bash-1", "bash", "执行命令", "netns dns show encryption"),
+                call("bash-2", "bash", "执行命令", "go test ./..."),
+            ],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            "正在调用工具",
+            undefined,
+            true,
+        )}</div>);
+
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(2);
+        // No live mark anywhere: the running call owns the strip.
+        expect(screen.queryByTestId("coding-agent-process-live-dot")).toBeNull();
+        // The earlier phase folds; the last one stays open while the turn
+        // works — the reader keeps the thinking that led to the call.
+        expect(thoughts[0].getAttribute("data-open")).toBe("false");
+        expect(thoughts[1].getAttribute("data-open")).toBe("true");
+        expect(thoughts[1].getAttribute("data-live")).toBe("false");
+        expect(thoughts[1].textContent || "").toContain("再看解析差在哪");
+    });
+
+    it("does not paint an empty thinking row when the only thought became the goal", () => {
+        const msg: ChatMessage = {
+            id: "session-single-goal-thought",
+            role: "assistant",
+            content: marker("bash-1"),
+            reasoning: "先确认工作区改动范围。",
+            toolCalls: [call("bash-1", "bash", "执行命令", "git status --short")],
+            timestamp: Date.now(),
+        };
+        render(<div>{renderMessage(
+            msg,
+            vi.fn(),
+            lightTheme,
+            true,
+            "Saved file",
+            "zh-Hans",
+            false,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            true,
+            false,
+            true,
+        )}</div>);
+
+        const goal = screen.getByTestId("assistant-process-goal");
+        expect(goal.textContent || "").toContain("先确认工作区改动范围");
+        // The goal line carries the live thought, so no empty row appears under it.
+        expect(screen.queryByTestId("coding-agent-thought")).toBeNull();
     });
 });

@@ -24,6 +24,7 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     lang,
     liveLabel,
     liveObject,
+    stayOpen,
     durationMs,
 }: {
     item: CodingAgentTimelineItem;
@@ -33,6 +34,13 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     step?: number;
     liveLabel?: string;
     liveObject?: string;
+    /**
+     * The turn this thought belongs to is still working, but the live
+     * activity is elsewhere (a call runs now). The fold stays open — the
+     * thinking that led to the call is what the reader was reading — while
+     * the title keeps no live mark of its own.
+     */
+    stayOpen?: boolean;
     /** Milliseconds until the next timeline row. Under one second is omitted. */
     durationMs?: number;
 }) {
@@ -59,7 +67,9 @@ export const CodingAgentThinkingTimelineItem = React.memo(function CodingAgentTh
     const blank = codingThoughtTextIsBlank(item.content);
     // A running thought is open; a settled one folds itself so the trail
     // shows the current thinking instead of a wall of finished thoughts.
-    const fold = useAssistantReasoningFold(live);
+    // A thought the turn still needs stays open too — the call after it is
+    // running, and the turn is not over.
+    const fold = useAssistantReasoningFold(live || !!stayOpen);
     const body = React.useMemo(
         () => !blank && displayReasoning.trim()
             ? renderGrowingThought(displayReasoning.trim(), t, fold.isOpen, live, growingRef.current as ReturnType<typeof createGrowingThoughtState>)

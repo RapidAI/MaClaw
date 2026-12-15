@@ -1382,9 +1382,23 @@ type DesktopBotActiveRunRow = {
 // and it must not hide the row's own next action either.
 const HANDOFF_STEP_MAX = 20;
 
-// A placeholder the backend wrote when the duty was created. It names no
-// piece of work, so it must never be shown as the step.
-const PLACEHOLDER_TASK_LABELS = new Set(['awaiting execution', 'continue execution']);
+// Placeholders the backend writes as default next_action values. They repeat
+// the status pill in English instead of naming a concrete step, so they must
+// never leak into the task row's step line.
+const PLACEHOLDER_TASK_LABELS = new Set([
+    'awaiting execution',
+    'continue execution',
+    'running',
+    'verifying the result',
+    'waiting for your answer',
+    'waiting for manual review',
+    'waiting for the machine to come back',
+    'waiting for the external job',
+    'waiting for the next scheduled timer',
+    'waiting for execution resource',
+    'waiting for the worker to come back',
+    'paused by you',
+]);
 
 function isPlaceholderTaskLabel(value: unknown): boolean {
     const label = String(value ?? '').trim().toLowerCase();
@@ -2957,6 +2971,9 @@ function friendlyFailure(raw: string, lang: string): string {
     if (/interrupted: service restarted|service restarted while the run|run interrupted/i.test(detail)) {
         return localizeText(lang, 'My server restarted while I was on this, so it stopped partway. Ask me again if you still need it.', '刚才服务器重启，这个任务做到一半停了。还需要的话跟我说一声，我再做一次。', '剛才伺服器重啟，這個任務做到一半停了。還需要的話跟我說一聲，我再做一次。');
     }
+    if (/COMMITMENT_CLOSED|already finished or closed|这项任务已结束/i.test(detail)) {
+        return localizeText(lang, 'This task has already ended and no longer needs a reply.', '这项任务已结束，无需再回复。', '這項任務已結束，無需再回覆。');
+    }
     if (/unavailable|不可达/i.test(detail)) {
         return localizeText(lang, 'This one did not go through — I cannot reach my server right now. Please try sending it again in a moment.', '这条没送到——我这边暂时连不上我的服务器。麻烦稍后再发一次。', '這條沒送到——我這邊暫時連不上我的伺服器。麻煩稍後再發一次。');
     }
@@ -4156,6 +4173,15 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const [taskReplyDrafts, setTaskReplyDrafts] = useState<Record<string, string>>({});
     const [taskFreeReplyOpen, setTaskFreeReplyOpen] = useState<Record<string, boolean>>({});
     const taskLoadGen = useRef(0);
+    // Shared per-bot monotonic generation across BOTH active-runs pollers and
+    // optimistic task mutations (answer/stop) so an older in-flight poll can
+    // never overwrite an optimistic transition back to "waiting".
+    const activeRunsGenRef = useRef<Record<string, number>>({});
+    const bumpActiveRunsGen = (botId: string) => {
+        const next = (activeRunsGenRef.current[botId] || 0) + 1;
+        activeRunsGenRef.current[botId] = next;
+        return next;
+    };
     const sshLoadGen = useRef(0);
     const stopInFlightRef = useRef<Set<string>>(new Set());
     const taskReload = useRef<() => void>(() => {});
@@ -7286,8 +7312,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         let live = true;
         const load = () => {
             const gen = ++taskLoadGen.current;
+            const runsGen = bumpActiveRunsGen(botId);
             void ListDesktopBotActiveRuns(botId).then(list => {
-                if (!live || gen !== taskLoadGen.current) return;
+                if (!live || gen !== taskLoadGen.current || runsGen !== activeRunsGenRef.current[botId]) return;
                 const runs = Array.isArray(list) ? list as DesktopBotActiveRunRow[] : [];
                 setActiveRunsByBot(prev => (
                     JSON.stringify(prev[botId] ?? null) === JSON.stringify(runs)
@@ -7407,10 +7434,15 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             if (!live || pageHidden()) return;
             if (inflight.has(botId)) return;
             inflight.add(botId);
+            const runsGen = bumpActiveRunsGen(botId);
             try {
                 const list = await ListDesktopBotActiveRuns(botId);
                 if (!live) return;
                 failDelay.delete(botId);
+                if (runsGen !== activeRunsGenRef.current[botId]) {
+                    schedule(botId, 5000);
+                    return;
+                }
                 const runs = Array.isArray(list) ? list as DesktopBotActiveRunRow[] : [];
                 setActiveRunsByBot(prev => ({ ...prev, [botId]: runs }));
                 setHubReachableByBot(prev => ({ ...prev, [botId]: true }));
@@ -7472,6 +7504,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
             else if (row.source === 'queue' && row.client_message_id) await CancelDesktopBotQueueItem(botId, row.client_message_id);
             else await ArmDesktopBotAdmitCancel(botId);
             if (userIdRef.current !== userId) return;
+            bumpActiveRunsGen(botId);
             setActiveRunsByBot(prev => ({ ...prev, [botId]: (prev[botId] || []).filter(item => activeRowKey(botId, item) !== key) }));
             setTaskNotice({ text: row.status === 'running' && !row.stale ? text.taskStopped : text.taskCancelled, error: false, fromAction: true });
         } catch (error) {
@@ -7540,6 +7573,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                 delete next[commitmentId];
                 return next;
             });
+            bumpActiveRunsGen(botId);
             setActiveRunsByBot(prev => {
                 const list = prev[botId];
                 if (!Array.isArray(list) || list.length === 0) return prev;
@@ -10216,14 +10250,26 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const markTaskAskResolved = (botId: string, row: DesktopBotActiveRunRow, answer = '') => {
         const question = taskAskKey(row.commitment_pending_ask?.question || row.commitment_open_question || '');
         const said = taskAskKey(answer);
-        if (!question && !said) return;
+        const saidParts = answer
+            .split(/[；;]/)
+            .map(part => taskAskKey(part))
+            .filter(Boolean);
+        const isHandoff = Boolean(row.commitment_pending_ask?.handoff_answers);
+        if (!question && !said && !isHandoff) return;
         const stored = transcriptForBot(userId, botId);
         let changed = false;
         const next = stored.map(item => {
             if (item.role !== 'assistant' || item.askResolved || !item.askUser) return item;
-            const sameQuestion = !!question && taskAskKey(item.askUser.question || '') === question;
-            const sameAnswer = !!said && (item.askUser.options || []).some(option => taskAskKey(option) === said);
-            if (!sameQuestion && !sameAnswer) return item;
+            const itemQuestion = taskAskKey(item.askUser.question || '');
+            const sameQuestion = !!question && !!itemQuestion && (
+                itemQuestion === question ||
+                (question.length >= 8 && itemQuestion.length >= 8 && (itemQuestion.startsWith(question) || question.startsWith(itemQuestion)))
+            );
+            const itemOptions = (item.askUser.options || []).map(option => taskAskKey(option)).filter(Boolean);
+            const sameAnswer = (!!said && itemOptions.includes(said)) ||
+                (saidParts.length > 0 && saidParts.some(part => itemOptions.includes(part)));
+            const sameHandoff = isHandoff && item.askUser.takeover === true;
+            if (!sameQuestion && !sameAnswer && !sameHandoff) return item;
             changed = true;
             return { ...item, askResolved: true };
         });
@@ -11589,7 +11635,27 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                     <div className="desktop-bot-panel__tabs" role="tablist">
                         <button type="button" role="tab" id="desktop-bot-tab-details" aria-selected={panelSection === 'details'} aria-controls="desktop-bot-details" data-testid="desktop-bot-tab-details" onClick={() => setSectionByBot(prev => prev[selected.id] === 'details' ? prev : { ...prev, [selected.id]: 'details' })}>{text.details}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-schedules" aria-selected={panelSection === 'schedules'} aria-controls="desktop-bot-schedules" data-testid="desktop-bot-tab-schedules" onClick={() => setSectionByBot(prev => prev[selected.id] === 'schedules' ? prev : { ...prev, [selected.id]: 'schedules' })}>{text.schedules}</button>
-                        <button type="button" role="tab" id="desktop-bot-tab-tasks" aria-selected={panelSection === 'tasks'} aria-controls="desktop-bot-tasks" data-testid="desktop-bot-tab-tasks" onClick={() => setSectionByBot(prev => prev[selected.id] === 'tasks' ? prev : { ...prev, [selected.id]: 'tasks' })}>{text.tasks}</button>
+                        <button type="button" role="tab" id="desktop-bot-tab-tasks" aria-selected={panelSection === 'tasks'} aria-controls="desktop-bot-tasks" data-testid="desktop-bot-tab-tasks" onClick={() => setSectionByBot(prev => prev[selected.id] === 'tasks' ? prev : { ...prev, [selected.id]: 'tasks' })}>
+                            <span>{text.tasks}</span>
+                            {(() => {
+                                const waitingCount = (activeRunsByBot[selected.id] || []).filter(row => {
+                                    if (!row || row.stale) return false;
+                                    const st = (row.commitment_status || row.status || '').trim();
+                                    if (st === 'in_progress' || st === 'completed' || st === 'closed') return false;
+                                    const wait = (row.commitment_wait_reason || '').trim();
+                                    return row.waiting_for_user === true || wait === 'user_input' || wait === 'manual_review';
+                                }).length;
+                                return waitingCount > 0 ? (
+                                    <span
+                                        className="desktop-bot-panel__tab-badge"
+                                        data-testid="desktop-bot-tab-tasks-badge"
+                                        aria-label={localizeText(lang, `${waitingCount} waiting for reply`, `${waitingCount} 项等待回复`, `${waitingCount} 項等待回覆`)}
+                                    >
+                                        {waitingCount}
+                                    </span>
+                                ) : null;
+                            })()}
+                        </button>
                         <button type="button" role="tab" id="desktop-bot-tab-artifacts" aria-selected={panelSection === 'artifacts'} aria-controls="desktop-bot-artifacts" data-testid="desktop-bot-tab-artifacts" onClick={() => setSectionByBot(prev => prev[selected.id] === 'artifacts' ? prev : { ...prev, [selected.id]: 'artifacts' })}>{text.artifacts}</button>
                         <button type="button" role="tab" id="desktop-bot-tab-relay" aria-selected={panelSection === 'relay'} aria-controls="desktop-bot-relay" data-testid="desktop-bot-tab-relay" onClick={() => setSectionByBot(prev => prev[selected.id] === 'relay' ? prev : { ...prev, [selected.id]: 'relay' })}>{text.relayFiles}</button>
                         {selectedNoComputer ? null : <button type="button" role="tab" id="desktop-bot-tab-computer" aria-selected={panelSection === 'computer'} aria-controls="desktop-bot-computer" data-testid="desktop-bot-tab-computer" onClick={() => showComputer(selected.id)}>{deviceTabLabel}</button>}
@@ -11702,8 +11768,9 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const userPaused = row.paused === true || waitReason === 'user_pause';
                                         const waitsOnPerson = waitReason === 'user_input' || waitReason === 'manual_review';
                                         const commitmentId = (row.commitment_id || '').trim();
-                                        const needsAnswer = !!commitmentId && waitsOnPerson;
-                                        const showConfirmBlock = !!commitmentId && !!pendingAsk;
+                                        const commitmentLiveWait = row.commitment_status !== 'in_progress' && row.commitment_status !== 'completed' && row.commitment_status !== 'closed';
+                                        const needsAnswer = !!commitmentId && waitsOnPerson && commitmentLiveWait;
+                                        const showConfirmBlock = needsAnswer && !!pendingAsk;
                                         const inlineOpen = !!commitmentId && !!taskFreeReplyOpen[commitmentId];
                                         const askKey = commitmentId ? taskAskFingerprint(commitmentId, fullQuestion, pendingAsk?.options) : '';
                                         const multiPicks = askKey ? (taskMultiPicks[askKey] || []) : [];
@@ -11812,7 +11879,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                                 placeholder={localizeText(lang, 'Type your reply… (Enter to send, Shift+Enter for newline)', '输入回复内容…（Enter 发送，Shift+Enter 换行）', '輸入回覆內容…（Enter 發送，Shift+Enter 換行）')}
                                                                 onChange={event => setTaskReplyDrafts(prev => ({ ...prev, [commitmentId]: event.target.value }))}
                                                                 onKeyDown={event => {
-                                                                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                                                                    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                                                                         event.preventDefault();
                                                                         if (draft.trim() && !taskBusy[key]) void answerCommitment(selected.id, row, draft);
                                                                     } else if (event.key === 'Escape') {
@@ -11837,7 +11904,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                                     disabled={!!taskBusy[key] || !draft.trim()}
                                                                     onClick={() => { void answerCommitment(selected.id, row, draft); }}
                                                                 >
-                                                                    <span>{text.send}</span>
+                                                                    <span>{taskBusy[key] ? localizeText(lang, 'Sending…', '发送中…', '發送中…') : text.send}</span>
                                                                 </button>
                                                             </div>
                                                         </div>

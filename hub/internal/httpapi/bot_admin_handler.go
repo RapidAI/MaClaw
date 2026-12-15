@@ -114,6 +114,8 @@ func writeBotUserError(w http.ResponseWriter, r *http.Request, principal *auth.M
 		status, code, message = http.StatusForbidden, "BOT_DISABLED", botmgmt.DisabledMessage
 	case errors.Is(err, botmgmt.ErrRunNotRunning):
 		status, code, message = http.StatusConflict, "RUN_NOT_RUNNING", botmgmt.ErrRunNotRunning.Error()
+	case errors.Is(err, botmgmt.ErrCommitmentClosed):
+		status, code, message = http.StatusConflict, "COMMITMENT_CLOSED", botmgmt.ErrCommitmentClosed.Error()
 	case errors.Is(err, botmgmt.ErrPauseUnsupported):
 		status, code, message = http.StatusNotImplemented, "PAUSE_UNSUPPORTED", botmgmt.ErrPauseUnsupported.Error()
 	case errors.Is(err, botmgmt.ErrBotBusy):

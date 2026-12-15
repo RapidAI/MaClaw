@@ -921,6 +921,23 @@ html[data-step="code"] .login-steps li { background: var(--primary); }
   background: rgba(148, 163, 184, 0.16);
   font-weight: 600;
 }
+.computer-tab[data-waiting]:not([data-waiting=""])::after {
+  content: attr(data-waiting);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #d97706;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: 1px;
+}
 .computer-panels {
   flex: 1;
   min-height: 0;

@@ -529,6 +529,27 @@ createRoot(rootEl).render(
                         timestamp: Date.now(),
                     }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
                 </div>
+                {/* The streamed phases: the thinking items carry the call
+                    boundaries, so only the paragraphs with no call between
+                    them share a block — the phase a call starts paints on its
+                    own, and the last one stays open while the turn works. */}
+                <div className="tcp-bubble">
+                    {renderMessage({
+                        id: 'preview-session-phases',
+                        role: 'assistant',
+                        content: '先做一次连通性和 DNS 实测，再解释原因。\n\n<!--maclaw-tool:bash-1-->\n\n<!--maclaw-tool:read-1-->',
+                        reasoning: 'DNS 可能是元凶：先看两边的差异，再实测 TLS。\n\n两边的解析结果不一致，差异指向路由器。',
+                        pendingCodingThoughts: [
+                            { id: 'phase-1', sequence: 1, kind: 'thinking', content: 'DNS 可能是元凶：先看两边的差异，再实测 TLS。', timestamp: 1, startedAt: 1 },
+                            { id: 'phase-2', sequence: 3, kind: 'thinking', content: '两边的解析结果不一致，差异指向路由器。', timestamp: 3, startedAt: 3 },
+                        ],
+                        toolCalls: [
+                            { id: 'bash-1', name: 'bash', action: '执行命令', detail: 'netns dns show encryption' },
+                            { id: 'read-1', name: 'read_file', action: '读取文件', detail: 'src/net/resolver.ts' },
+                        ],
+                        timestamp: Date.now(),
+                    }, () => {}, theme, true, '', 'zh', false, undefined, undefined, false, undefined, undefined, undefined, true)}
+                </div>
                 <div className="tcp-bubble">
                     {renderMessage({
                         id: 'preview-session-settled',

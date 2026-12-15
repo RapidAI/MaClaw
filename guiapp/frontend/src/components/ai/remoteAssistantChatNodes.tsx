@@ -11,7 +11,7 @@ import { reasoningTrailMarkdownOptions, renderMessage } from "./aiAssistantMarkd
 import { isTranscriptToolCallText } from "./assistantToolCall";
 import { isCodingAgentProgressContent } from "./CodingAgentProgressStatus";
 import { CodingAgentProcessTimeline } from "./CodingAgentProcessTimeline";
-import { codingRoundGoalTexts } from "./codingRoundGoal";
+import { codingRoundGoalTexts, codingRoundThoughtGoalBlocked } from "./codingRoundGoal";
 import { codingTimelineLiveThoughtIndex } from "./assistantLiveActivity";
 import { remoteAssistantCanSend, remoteAssistantSend, remoteAssistantSending } from "../layout/remoteAssistantSession";
 import type { RemoteAssistantSession } from "../layout/remoteAssistantSession";
@@ -126,8 +126,11 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
             };
         });
     }, [remoteChat, remoteFileFetch, remoteWorkspaceDownload]);
-    // The goal row names the request the person typed for that round.
+    // The goal row names the request the person typed for that round. The
+    // same walk marks the rounds a host opened on its own: they show no
+    // goal of their own, so a thought must not be promoted to one.
     const remoteGoalTexts = useMemo(() => codingRoundGoalTexts(remoteTranscript), [remoteTranscript]);
+    const remoteThoughtGoalBlocked = useMemo(() => codingRoundThoughtGoalBlocked(remoteTranscript), [remoteTranscript]);
     const remoteRenderedMessages = useMemo(() => {
         if (!remoteTranscript.length) return null;
         const last = remoteTranscript.length - 1;
@@ -194,6 +197,7 @@ export function useRemoteAssistantChatNodes({ remoteChat, lang, theme: t }: {
                             liveLabel={liveLabel}
                             live={streaming}
                             goalText={remoteGoalTexts.get(message.id)}
+                            thoughtGoalAllowed={!remoteThoughtGoalBlocked.has(message.id)}
                         />
                         {reply}
                     </Fragment>

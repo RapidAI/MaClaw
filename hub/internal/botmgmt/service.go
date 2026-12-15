@@ -48,8 +48,11 @@ var (
 	// ErrBotBusy is a bot that still has a running task after Hub asked
 	// MaClawSrv to stop it. The GUI must show this reason; a generic 502
 	// looks like the delete never happened.
-	ErrBotBusy  = errors.New("this MBot has a running task")
-	ErrDisabled = errors.New("MBot feature is disabled")
+	ErrBotBusy = errors.New("this MBot has a running task")
+	// ErrCommitmentClosed means the target task already completed or closed,
+	// so answering or mutating it is no longer valid.
+	ErrCommitmentClosed = errors.New("这项任务已结束，无需再操作")
+	ErrDisabled         = errors.New("MBot feature is disabled")
 	// ErrDesktopBusy is one cloud desktop already running a command for this
 	// user. A second execute is refused. The same client message is not a
 	// second execute: MaClawSrv replays that key.
@@ -388,8 +391,8 @@ type Service struct {
 	ownerLLMTenantMu sync.Mutex
 	// ownerLLMTenants are the tenants a reconcile pass looks at.
 	ownerLLMTenants map[string]bool
-	handoff        map[string]handoffView
-	desktopView    map[string]desktopWatch
+	handoff         map[string]handoffView
+	desktopView     map[string]desktopWatch
 	// desktopHeld maps a user to the bot that handed the desktop over.
 	// A later failed message, or another bot finishing, must not stop it.
 	desktopHeld map[string]string

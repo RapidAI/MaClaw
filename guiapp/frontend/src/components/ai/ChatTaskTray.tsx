@@ -3,6 +3,13 @@ import type { ChatTaskView } from "./chatTaskModel";
 import { chatTaskDisplayTitle, chatTaskStatusTone, chatTaskTerminal, chatTaskToneColor } from "./chatTaskModel";
 import type { Theme } from "./aiAssistantPanelTheme";
 import { tailText } from "../../i18n/mnTail";
+import {
+    chatTaskIsStale,
+    chatTaskStaleLabel,
+    chatTaskUpdatedAgeLabel,
+    parseTaskProgress,
+    useChatTaskClock,
+} from "./chatTaskStatus";
 
 const styles = {
     tray(theme: Theme): CSSProperties {
@@ -32,12 +39,12 @@ const styles = {
             color: theme.textMuted,
         };
     },
-    countDot(theme: Theme): CSSProperties {
+    countDot(theme: Theme, stale = false): CSSProperties {
         return {
             width: 7,
             height: 7,
             borderRadius: "50%",
-            background: chatTaskToneColor(theme, "accent"),
+            background: chatTaskToneColor(theme, stale ? "attention" : "accent"),
             flexShrink: 0,
         };
     },
@@ -46,25 +53,26 @@ const styles = {
         flexWrap: "wrap",
         gap: 6,
     } satisfies CSSProperties,
-    chip(theme: Theme): CSSProperties {
+    chip(theme: Theme, stale = false): CSSProperties {
+        const staleColor = chatTaskToneColor(theme, "attention");
         return {
             display: "inline-flex",
             alignItems: "center",
             gap: 6,
             borderRadius: 999,
-            border: `1px solid ${theme.inputBarBorder}`,
+            border: `1px solid ${stale ? `color-mix(in srgb, ${staleColor} 45%, transparent)` : theme.inputBarBorder}`,
             background: theme.fieldBg,
             padding: "3px 5px 3px 9px",
             fontSize: 12,
             color: theme.text,
         };
     },
-    chipDot(theme: Theme, status: string): CSSProperties {
+    chipDot(theme: Theme, status: string, stale = false): CSSProperties {
         return {
             width: 6,
             height: 6,
             borderRadius: "50%",
-            background: chatTaskToneColor(theme, chatTaskStatusTone(status)),
+            background: chatTaskToneColor(theme, stale ? "attention" : chatTaskStatusTone(status)),
             flexShrink: 0,
         };
     },
@@ -74,6 +82,15 @@ const styles = {
         overflow: "hidden",
         textOverflow: "ellipsis",
     } satisfies CSSProperties,
+    chipAge(theme: Theme, stale: boolean): CSSProperties {
+        return {
+            fontSize: 11,
+            fontWeight: stale ? 600 : 500,
+            color: stale ? chatTaskToneColor(theme, "attention") : theme.textMuted,
+            whiteSpace: "nowrap",
+            flexShrink: 0,
+        };
+    },
     chipCancel(): CSSProperties {
         return {
             width: 18,
@@ -100,8 +117,8 @@ const styles = {
     },
 };
 
-function chipToneClass(status: string): string | undefined {
-    return status === "running" ? "chat-task-dot-live" : undefined;
+function chipToneClass(status: string, stale: boolean): string | undefined {
+    return status === "running" && !stale ? "chat-task-dot-live" : undefined;
 }
 
 export function ChatTaskTray({
@@ -120,12 +137,20 @@ export function ChatTaskTray({
     onCancel: (taskID: string) => void;
 }) {
     const open = tasks.filter(task => !chatTaskTerminal(task.status));
+    const runningTasks = open.filter(task => task.status === "running");
+    const nowMs = useChatTaskClock(runningTasks.length > 0);
+    const allRunningStale = runningTasks.length > 0 && runningTasks.every(task => chatTaskIsStale(task.updatedAtUnix, nowMs));
     if (!canDispatch && open.length === 0) return null;
     return (
-        <div data-testid="chat-task-tray" style={styles.tray(theme)}>
+        <div data-testid="chat-task-tray" data-stale={allRunningStale ? "true" : undefined} style={styles.tray(theme)}>
             <div style={styles.topRow}>
                 <span style={styles.countLabel(theme)}>
-                    {open.length > 0 && <span className="chat-task-dot-live" style={styles.countDot(theme)} />}
+                    {open.length > 0 && (
+                        <span
+                            className={allRunningStale ? undefined : "chat-task-dot-live"}
+                            style={styles.countDot(theme, allRunningStale)}
+                        />
+                    )}
                     {open.length > 0
                         ? tailText(lang, `${open.length} still going`, `${open.length} 项还在做`)
                         : tailText(lang, "Longer work can keep going. You can keep chatting.", "比较长的事先做着，这里可以继续聊")}
@@ -145,15 +170,24 @@ export function ChatTaskTray({
                 <div style={styles.chipRow}>
                     {open.map(task => {
                         const title = chatTaskDisplayTitle(task) || tailText(lang, "This work", "这项工作");
+                        const running = task.status === "running";
+                        const stale = running && chatTaskIsStale(task.updatedAtUnix, nowMs);
+                        const ageLabel = running ? chatTaskUpdatedAgeLabel(task.updatedAtUnix, nowMs, lang) : "";
+                        const staleLabel = stale ? chatTaskStaleLabel(task.updatedAtUnix, nowMs, lang) : "";
+                        const statusText = stale ? staleLabel : ageLabel;
+                        const progressLabel = running && task.progress ? parseTaskProgress(task.progress, lang).label : "";
+                        const tooltip = [task.title || title, progressLabel, statusText].filter(Boolean).join(" · ");
                         return (
                             <span
                                 key={task.id}
                                 data-testid={`chat-task-tray-${task.id}`}
-                                style={styles.chip(theme)}
-                                title={task.title || title}
+                                data-stale={stale ? "true" : undefined}
+                                style={styles.chip(theme, stale)}
+                                title={tooltip}
                             >
-                                <span className={chipToneClass(task.status)} style={styles.chipDot(theme, task.status)} />
+                                <span className={chipToneClass(task.status, stale)} style={styles.chipDot(theme, task.status, stale)} />
                                 <span style={styles.chipTitle}>{title}</span>
+                                {statusText && <span style={styles.chipAge(theme, stale)}>{statusText}</span>}
                                 <button
                                     type="button"
                                     className="chat-task-chip-x"

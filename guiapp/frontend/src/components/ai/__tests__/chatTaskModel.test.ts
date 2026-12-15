@@ -111,4 +111,24 @@ describe("chat task transcript", () => {
         expect(chatTaskDisplayTitle({ title: "工作目录：C:\\a\\b。没有后续标题的目录行" })).toBe("没有后续标题的目录行");
         expect(chatTaskDisplayTitle({ title: "" })).toBe("");
     });
+
+    it("keeps the stored progress details from a task snapshot", () => {
+        const parsed = parseChatTaskEvent({
+            id: "ct-detail", session_key: "desktop-user", status: "running",
+            where_we_are: "工具 · 远程操作 (ssh)",
+            next_step: "继续完成部署",
+            open_problems: "无",
+            progress_path: "C:\\tasks\\ct-detail\\PROGRESS.md",
+            created_at_unix: 1797323113,
+            updated_at_unix: 1797333751,
+        });
+        expect(parsed).toMatchObject({
+            whereWeAre: "工具 · 远程操作 (ssh)",
+            nextStep: "继续完成部署",
+            openProblems: "无",
+            progressPath: "C:\\tasks\\ct-detail\\PROGRESS.md",
+            createdAtUnix: 1797323113,
+            updatedAtUnix: 1797333751,
+        });
+    });
 });

@@ -619,8 +619,16 @@ export const AI_PANEL_STATIC_STYLE_TEXT = `
     .chat-task-primary:disabled { opacity: 0.45; cursor: default; }
     .chat-task-chip-x { background: transparent; opacity: 0.72; }
     .chat-task-chip-x:hover { background: color-mix(in srgb, var(--theme-danger) 14%, transparent); color: var(--theme-danger); opacity: 1; }
+    .chat-task-chevron { transition: transform 140ms ease; }
+    .chat-task-chevron[data-open="true"] { transform: rotate(90deg); }
+    .chat-task-input::placeholder { color: currentColor; opacity: 0.45; }
+    .chat-task-input:focus { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary) 16%, transparent); }
+    .chat-task-soft-primary { transition: filter 120ms ease; }
+    .chat-task-soft-primary:hover:not(:disabled) { filter: brightness(0.96); }
+    .chat-task-soft-primary:focus-visible { outline: 2px solid color-mix(in srgb, currentColor 42%, transparent); outline-offset: 1px; }
     @media (prefers-reduced-motion: reduce) {
         .chat-task-spin, .chat-task-dot-live { animation: none; }
+        .chat-task-soft-primary { transition: none; }
     }
 `;
 

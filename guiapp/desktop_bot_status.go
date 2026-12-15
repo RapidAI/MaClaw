@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
@@ -115,17 +116,21 @@ func (a *App) ResumeDesktopBotCommitment(botID, commitmentID string) error {
 	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "resume", map[string]string{})
 }
 
+var desktopTaskAnswerSeq uint64
+
 // AnswerDesktopBotCommitment answers the durable open question shown on the
 // task row. The answer is committed before any wakeup is fired. Each
 // submission carries a unique message_id so answering two sequential prompts
 // with the same wording (e.g. clicking "确认" or "我已完成这一步，请继续"
-// twice across separate steps) gets its own recovery wakeup key.
+// twice across separate steps) gets its own recovery wakeup key even when
+// Windows clock ticks share the same UnixNano timestamp.
 func (a *App) AnswerDesktopBotCommitment(botID, commitmentID, answer string) error {
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		return fmt.Errorf("answer is required")
 	}
-	messageID := fmt.Sprintf("task-answer-%d", time.Now().UnixNano())
+	seq := atomic.AddUint64(&desktopTaskAnswerSeq, 1)
+	messageID := fmt.Sprintf("task-answer-%d-%d", time.Now().UnixNano(), seq)
 	return a.postDesktopBotCommitmentCommand(botID, commitmentID, "answers", map[string]string{
 		"answer":     answer,
 		"message_id": messageID,
