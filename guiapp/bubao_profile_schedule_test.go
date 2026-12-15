@@ -552,3 +552,22 @@ func TestBubaoProfileScheduleChangeRefreshesProfileAtEveryIMEntry(t *testing.T) 
 		t.Fatalf("expected at least 6 scheduled-task change emits in im_tools_misc.go, found %d", found)
 	}
 }
+
+// 缓存卡上的定时任务清单与当前一致时，任务跑完一次不应触发刷新；清单变了才刷新。
+func TestBubaoProfileScheduleSameScheduledDisplay(t *testing.T) {
+	if !bubaoProfileSameScheduledDisplay(nil, nil) {
+		t.Fatal("both empty should compare equal")
+	}
+	if !bubaoProfileSameScheduledDisplay([]string{"b", "a"}, []string{"a", "b"}) {
+		t.Fatal("same tasks in different order should compare equal")
+	}
+	if bubaoProfileSameScheduledDisplay([]string{"a"}, []string{"a", "b"}) {
+		t.Fatal("added task should compare different")
+	}
+	if bubaoProfileSameScheduledDisplay([]string{"a"}, nil) {
+		t.Fatal("removed task should compare different")
+	}
+	if bubaoProfileSameScheduledDisplay([]string{"a"}, []string{"b"}) {
+		t.Fatal("changed task should compare different")
+	}
+}

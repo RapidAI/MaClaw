@@ -540,13 +540,67 @@ func bubaoProfileScheduledDigest(digest string) string {
 	return rest
 }
 
+// bubaoProfileSameScheduledDisplay 说两组定时任务显示串是不是同一批任务。
+func bubaoProfileSameScheduledDisplay(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	if len(left) == 0 {
+		return true
+	}
+	a := append([]string(nil), left...)
+	b := append([]string(nil), right...)
+	sort.Strings(a)
+	sort.Strings(b)
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// bubaoProfileScheduledDisplayIfReady 读当前定时任务的显示串，不初始化管理器。
+//
+// 刷新会挂在管理器的 change 回调上（回调在管理器锁外，但第一次初始化或
+// 数据目录切换时 scheduledTaskManagerMu 可能仍被本调用栈持有）：这里用
+// TryLock，拿不到就返回 ok=false，让调用方照旧走异步刷新，不能在这里阻塞
+// 自锁。
+func (a *App) bubaoProfileScheduledDisplayIfReady() ([]string, bool) {
+	if a == nil {
+		return nil, false
+	}
+	if !a.scheduledTaskManagerMu.TryLock() {
+		return nil, false
+	}
+	manager := a.scheduledTaskManager
+	a.scheduledTaskManagerMu.Unlock()
+	if manager == nil {
+		return nil, false
+	}
+	return bubaoProfileScheduledDisplay(bubaoProfileScheduledTasksFromList(localPlanTasks(manager.List()))), true
+}
+
 // bubaoProfileRefreshAfterScheduleChange 在本机定时任务增删改后刷新画像卡。
 //
 // 卡片缓存在内存里；不主动刷新的话，用户刚排好的活在同一会话里仍会被旧卡
 // 推荐再排一份。刷新是异步的：摘要没变时直接复用现有卡，不会多调模型。
+//
+// 任务执行完成 / 过期是管理器 onChange 的高频来源：只是跑完一次时，卡上的
+// 定时任务清单并没有变，缓存卡还是对的 —— 直接跳过，别每跑一次就清缓存、
+// 重算一遍、再推一遍同一条事件；清单真变了（新增、删除、改名、改为过期）
+// 才刷新。
 func (a *App) bubaoProfileRefreshAfterScheduleChange() {
 	if a == nil {
 		return
+	}
+	if current, ok := a.bubaoProfileScheduledDisplayIfReady(); ok {
+		bubaoProfileState.Lock()
+		cached := bubaoProfileState.briefing
+		bubaoProfileState.Unlock()
+		if cached != nil && bubaoProfileSameScheduledDisplay(cached.Profile.Scheduled, current) {
+			return
+		}
 	}
 	// 走 bubaoProfileRefreshFn 这个间接层：这个函数挂在定时任务的 change
 	// 回调上，而回调栈又能绕回 ensureScheduledTaskManager → 画像读取的
