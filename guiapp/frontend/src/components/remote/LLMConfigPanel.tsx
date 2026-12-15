@@ -634,6 +634,10 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
 
     const dlgIsNone = dlgSelectedIdx === null && !dlgHubSelected;
     const dlgProvider = dlgSelectedIdx !== null ? dlgProviders[dlgSelectedIdx] ?? null : null;
+    // The verified-dot legend only means something when at least one visible
+    // (non-import) provider carries the dot; over an all-untested wall it
+    // points at nothing.
+    const dlgHasVerifiedProvider = dlgProviders.some(p => !isLocalImportProvider(p) && p.connection_test_passed === true);
     // 收起的「高级参数」仍有自定义值时，在折叠条上给出提示（1 上下文 / 2 输出）。
     const advancedCustomCount = (dlgProvider && !dlgProvider.import_source)
         ? ((dlgProvider.context_length ? 1 : 0) + (dlgProvider.max_output_tokens ? 1 : 0))
@@ -1240,10 +1244,12 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                         <div className="llm-config-provider-section">
                             <div className="llm-config-provider-section__head">
                                 <label style={labelStyle}>{t("Select Provider", "选择服务商")}</label>
-                                <span className="llm-config-provider-legend">
-                                    <span className="llm-config-provider-chip__dot" aria-hidden="true" />
-                                    {t("Connection verified", "已验证连接", "已驗證連接")}
-                                </span>
+                                {dlgHasVerifiedProvider && (
+                                    <span className="llm-config-provider-legend">
+                                        <span className="llm-config-provider-chip__dot" aria-hidden="true" />
+                                        {t("Connection verified", "已验证连接", "已驗證連接")}
+                                    </span>
+                                )}
                             </div>
                             <div className="llm-config-provider-grid">
                                 {hasHubEntitlement && !hasHubProviderInDialog && (
