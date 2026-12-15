@@ -5036,12 +5036,17 @@ def gate_connection(client, listen_port, target_port, token):
             # Owner CDP / control paths still count; pure VNC watch does not.
             if listen_port != VNC_GATE_PORT:
                 note_gate_activity()
-        threading.Thread(target=pipe, args=(client, remote, watch), daemon=True).start()
-        try:
-            pipe(remote, client)
-        finally:
-            if watch is not None and watch.saw_input and bot:
-                release_human_occupancy(bot)
+        def relay_client():
+            try:
+                pipe(client, remote, watch)
+            finally:
+                # Input is sniffed on this direction only. Releasing from this
+                # thread's own finally means every feed() has finished, so a
+                # late chunk cannot stamp human_input back after the clear.
+                if watch is not None and watch.saw_input and bot:
+                    release_human_occupancy(bot)
+        threading.Thread(target=relay_client, daemon=True).start()
+        pipe(remote, client)
     except OSError:
         try:
             client.close()
@@ -6512,8 +6517,12 @@ class H264Viewer:
             self.send_json({"type": "input_error", "code": error})
             return
         if self.key:
-            touch_bot_file(self.key, "human_input")
-            demo_input_note(self.key, events)
+            with self.takeover_lock:
+                live = not self.closed.is_set()
+                if live:
+                    touch_bot_file(self.key, "human_input")
+            if live:
+                demo_input_note(self.key, events)
         self.tick_lease()
 
     def reader_loop(self):
@@ -6588,17 +6597,17 @@ class H264Viewer:
             self.close()
 
     def close(self):
-        if self.closed.is_set():
-            return
-        input_channel = self.want_input and not self.owner and bool(self.key)
-        unregister_h264_viewer(self)
-        # Stop the lease ticker from refreshing the takeover marker during
-        # close; otherwise a last tick could recreate viewer_takeover after
-        # release_human_occupancy removed it.
+        # Claim the close under the same lock the lease ticker and the input
+        # handler take: neither can refresh viewer_takeover or stamp
+        # human_input after the occupancy files are released below.
         with self.takeover_lock:
+            if self.closed.is_set():
+                return
             self.takes_over = False
             self.takeover_held = False
-        self.closed.set()
+            self.closed.set()
+        input_channel = self.want_input and not self.owner and bool(self.key)
+        unregister_h264_viewer(self)
         with self.cond:
             self.cond.notify_all()
         shared = getattr(self, "shared", None)
@@ -8618,15 +8627,8 @@ def ctl_takeover_end(request):
         heal_browser_window(key, display_of(key), "handback")
     except Exception:
         pass
-    try:
-        (ROOT / key / "takeover.json").unlink()
-    except OSError:
-        pass
-    try:
-        (ROOT / key / "viewer_takeover").unlink()
-    except OSError:
-        pass
-    clear_bot_file(key, "human_input")
+    for name in ("takeover.json", "viewer_takeover", "human_input"):
+        clear_bot_file(key, name)
     touch_bot_file(key, "activity", force=True)
     # Login handoff ended. The browser keeps running: quitting it here (the
     # old flush_browser) restarted Chromium, the tabs came back by URL and a
