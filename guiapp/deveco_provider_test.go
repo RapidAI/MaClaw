@@ -194,11 +194,16 @@ func TestFetchProviderModelsDevEcoFallsBackToBuiltInCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(items) != len(devecocode.ModelSpecs()) {
+	if len(items) != len(devecocode.FallbackModelSpecs()) {
 		t.Fatalf("fallback models = %#v", items)
 	}
 	if items[0].ID != devecocode.DefaultModel {
 		t.Fatalf("first fallback model = %#v", items[0])
+	}
+	for _, item := range items {
+		if item.ID == "Qwen2.5-VL-72B" {
+			t.Fatalf("default-blacklisted model leaked into fallback: %#v", items)
+		}
 	}
 }
 

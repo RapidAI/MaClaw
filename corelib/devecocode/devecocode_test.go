@@ -345,6 +345,26 @@ const mapModelConfigJSON = `{
   }
 }`
 
+func TestDefaultFallbackAppliesDefaultBlacklist(t *testing.T) {
+	models := DefaultModels()
+	if len(models) != 1 || models[0] != DefaultModel {
+		t.Fatalf("DefaultModels = %#v, want only %s", models, DefaultModel)
+	}
+	specs := FallbackModelSpecs()
+	if len(specs) != 1 || specs[0].ID != DefaultModel || specs[0].ContextLength != ContextLength {
+		t.Fatalf("FallbackModelSpecs = %#v", specs)
+	}
+	foundVision := false
+	for _, spec := range ModelSpecs() {
+		if spec.ID == "Qwen2.5-VL-72B" && spec.SupportsVision {
+			foundVision = true
+		}
+	}
+	if !foundVision {
+		t.Fatal("ModelSpecs lost the Qwen vision metadata")
+	}
+}
+
 func TestTransportRewritesNonStreamAndStampsHeaders(t *testing.T) {
 	var paths []string
 	var headers []http.Header

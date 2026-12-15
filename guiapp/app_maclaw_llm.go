@@ -8241,8 +8241,9 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 		models, err := devecocode.ListModels(context.Background(), apiKey)
 		if err != nil || len(models) == 0 {
 			// The account catalog wins; the built-in list only backs failures.
-			items := make([]ProviderModelItem, 0, len(devecocode.ModelSpecs()))
-			for _, spec := range devecocode.ModelSpecs() {
+			specs := devecocode.FallbackModelSpecs()
+			items := make([]ProviderModelItem, 0, len(specs))
+			for _, spec := range specs {
 				items = append(items, ProviderModelItem{ID: spec.ID, Name: spec.ID})
 			}
 			return items, nil
