@@ -57,7 +57,8 @@ var (
 
 // PreviewTaskResultFile loads a generated task-result file for the assistant
 // preview pane. PPTX is opened by the existing slide renderer; PDFs are served
-// through a short-lived AssetServer URL; everything else is bounded text.
+// through a short-lived AssetServer URL; ZIP archives open in the folder-only
+// archive browser; everything else is bounded text.
 func (a *App) PreviewTaskResultFile(filePath string) (*TaskResultPreview, error) {
 	cleaned, err := a.normalizeOpenPathForApp(filePath)
 	if err != nil {
@@ -94,6 +95,10 @@ func (a *App) PreviewTaskResultFile(filePath string) (*TaskResultPreview, error)
 		return out, nil
 	case ".docx":
 		return previewTaskResultBinary(cleaned, "docx", out)
+	case ".zip":
+		out.Kind = "zip"
+		out.Language = "zip"
+		return out, nil
 	}
 
 	if kind, _ := previewHTTPContentType(ext); kind != "" {
@@ -255,7 +260,7 @@ func taskResultPreviewMaxBytes(path string) int64 {
 	case "docx", "xlsx":
 		return taskResultPreviewDocumentMaxBytes
 	}
-	if ext == ".pptx" {
+	if ext == ".pptx" || ext == ".zip" {
 		return taskResultPreviewDocumentMaxBytes
 	}
 	return agent.MaxOfficeReadFileBytes

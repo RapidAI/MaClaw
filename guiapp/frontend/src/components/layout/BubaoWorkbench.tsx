@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
 import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
@@ -172,6 +172,41 @@ import {
 } from "./bubaoVoice";
 
 export type { BubaoCatalogTask, BubaoSavedPet };
+
+const BubaoProfileBubble = memo(function BubaoProfileBubble({
+    bubbleId,
+    briefing,
+    lang,
+    onPick,
+    onOther,
+    onSkip,
+}: {
+    bubbleId: number;
+    briefing: BubaoProfileBriefing;
+    lang?: string;
+    onPick: (bubbleId: number, briefing: BubaoProfileBriefing, suggestion: BubaoProfileSuggestion) => void;
+    onOther: (bubbleId: number, briefing: BubaoProfileBriefing, text: string) => void;
+    onSkip: (bubbleId: number, briefing: BubaoProfileBriefing) => void;
+}) {
+    const handlePick = useCallback((suggestion: BubaoProfileSuggestion) => {
+        onPick(bubbleId, briefing, suggestion);
+    }, [bubbleId, briefing, onPick]);
+    const handleOther = useCallback((text: string) => {
+        onOther(bubbleId, briefing, text);
+    }, [bubbleId, briefing, onOther]);
+    const handleSkip = useCallback(() => {
+        onSkip(bubbleId, briefing);
+    }, [bubbleId, briefing, onSkip]);
+    return (
+        <BubaoProfileCard
+            briefing={briefing}
+            lang={lang}
+            onPick={handlePick}
+            onOther={handleOther}
+            onSkip={handleSkip}
+        />
+    );
+});
 
 function fileNameFromPath(path: string): string {
     const trimmed = path.trim().replace(/[\\/]+$/, "");
@@ -409,7 +444,9 @@ export function BubaoWorkbench({
     // 宽度只在用户拖过之后才内联成 --bubao-board-width；没拖过时把手（以及
     // aria 读数）跟着 CSS 断点的默认值走，小窗口仍然是 CSS 说了算。
     const workbenchRef = useRef<HTMLElement>(null);
+    const boardSplitterRef = useRef<HTMLDivElement>(null);
     const boardResizeStartRef = useRef({ x: 0, width: 0 });
+    const boardResizePendingWidthRef = useRef<number | null>(null);
     const boardResizePointerIdRef = useRef<number | null>(null);
     /** 用户拖出来的宽度（存档值）。窗口变窄只收显示宽度，不改这个偏好 ——
      *  否则在大窗口拖到 560、缩一下窗口再放大，用户的宽度就被永久改掉了。 */
@@ -432,6 +469,7 @@ export function BubaoWorkbench({
             x: event.clientX,
             width: Math.round(board?.getBoundingClientRect().width || boardWidthNow),
         };
+        boardResizePendingWidthRef.current = null;
         const nativeEvent = event.nativeEvent as MouseEvent & { pointerId?: number };
         boardResizePointerIdRef.current = typeof nativeEvent.pointerId === "number" ? nativeEvent.pointerId : null;
         document.body.style.cursor = "col-resize";
@@ -442,14 +480,17 @@ export function BubaoWorkbench({
     useEffect(() => {
         if (!isBoardResizing) return;
         const applyWidth = (clientX: number) => {
-            const workbenchWidth = workbenchRef.current?.clientWidth ?? 0;
-            // 分隔线在任务栏左缘：往左拖 = 任务栏变宽。亚像素移动会被
-            // 四舍五入到同一个值，返回原值让 React 跳过这帧。
+            const workbench = workbenchRef.current;
+            const currentWorkbenchWidth = workbench?.clientWidth ?? 0;
+            // 分隔线在任务栏左缘：往左拖 = 任务栏变宽。拖动过程中直接写 CSS
+            // 变量与 aria-valuenow，避免每次 pointermove 都重渲染整个工作台；
+            // 松手时再提交一次 setBoardWidth 存档。
             const raw = boardResizeStartRef.current.width + (boardResizeStartRef.current.x - clientX);
-            setBoardWidth((prev) => {
-                const next = clampBubaoBoardWidth(raw, workbenchWidth);
-                return next === prev ? prev : next;
-            });
+            const next = clampBubaoBoardWidth(raw, currentWorkbenchWidth);
+            if (next === boardResizePendingWidthRef.current) return;
+            boardResizePendingWidthRef.current = next;
+            workbench?.style.setProperty("--bubao-board-width", `${next}px`);
+            boardSplitterRef.current?.setAttribute("aria-valuenow", String(next));
         };
         const handlePointerMove = (event: PointerEvent) => {
             if (boardResizePointerIdRef.current !== null && event.pointerId !== boardResizePointerIdRef.current) return;
@@ -460,6 +501,11 @@ export function BubaoWorkbench({
         const finish = (event?: PointerEvent) => {
             if (event && boardResizePointerIdRef.current !== null && event.pointerId !== boardResizePointerIdRef.current) return;
             boardResizePointerIdRef.current = null;
+            const committed = boardResizePendingWidthRef.current;
+            boardResizePendingWidthRef.current = null;
+            if (committed !== null) {
+                setBoardWidth((prev) => (prev === committed ? prev : committed));
+            }
             setIsBoardResizing(false);
         };
         const handleMouseUp = () => finish();
@@ -3136,6 +3182,46 @@ export function BubaoWorkbench({
         return hit ? bubaoCloudAgentInstanceId(hit.project_path || "") : "";
     }
 
+    const boardHandlersRef = useRef({
+        activate,
+        dropBoardRow,
+        supplementTask,
+        focusThread,
+        runProfileSuggestion,
+        runProfileOther,
+        skipProfileBriefing,
+    });
+    boardHandlersRef.current = {
+        activate,
+        dropBoardRow,
+        supplementTask,
+        focusThread,
+        runProfileSuggestion,
+        runProfileOther,
+        skipProfileBriefing,
+    };
+    const handleBoardActivate = useCallback((task: StewardTask) => {
+        boardHandlersRef.current.activate(task);
+    }, []);
+    const handleBoardRemove = useCallback((task: StewardTask) => {
+        void boardHandlersRef.current.dropBoardRow(task);
+    }, []);
+    const handleBoardSupplement = useCallback((task: StewardTask) => {
+        void boardHandlersRef.current.supplementTask(task);
+    }, []);
+    const handleBoardFocusThread = useCallback((task: StewardTask) => {
+        boardHandlersRef.current.focusThread(task);
+    }, []);
+    const handleProfilePick = useCallback((bubbleId: number, briefing: BubaoProfileBriefing, suggestion: BubaoProfileSuggestion) => {
+        void boardHandlersRef.current.runProfileSuggestion(bubbleId, briefing, suggestion);
+    }, []);
+    const handleProfileOther = useCallback((bubbleId: number, briefing: BubaoProfileBriefing, text: string) => {
+        void boardHandlersRef.current.runProfileOther(bubbleId, briefing, text);
+    }, []);
+    const handleProfileSkip = useCallback((bubbleId: number, briefing: BubaoProfileBriefing) => {
+        boardHandlersRef.current.skipProfileBriefing(bubbleId, briefing);
+    }, []);
+
     return (
         <div
             className="bubao-cover"
@@ -3339,13 +3425,14 @@ export function BubaoWorkbench({
                             const briefing = bubble.briefing;
                             return (
                             briefing ? (
-                                <BubaoProfileCard
+                                <BubaoProfileBubble
                                     key={bubble.id}
+                                    bubbleId={bubble.id}
                                     briefing={briefing}
                                     lang={lang}
-                                    onPick={(suggestion) => { void runProfileSuggestion(bubble.id, briefing, suggestion); }}
-                                    onOther={(text) => { void runProfileOther(bubble.id, briefing, text); }}
-                                    onSkip={() => skipProfileBriefing(bubble.id, briefing)}
+                                    onPick={handleProfilePick}
+                                    onOther={handleProfileOther}
+                                    onSkip={handleProfileSkip}
                                 />
                             ) : bubble.report ? (
                                 <BubaoReportCard
@@ -3717,6 +3804,7 @@ export function BubaoWorkbench({
                 {/* 聊天列与任务栏之间的分隔线：拖动调宽，双击恢复默认。网格
                     位置把它钉在任务栏那一列的左缘、只覆盖标题条下面一行。 */}
                 <div
+                    ref={boardSplitterRef}
                     className="bubao-board-resize"
                     data-testid="bubao-board-resize"
                     data-resizing={isBoardResizing ? "true" : "false"}
@@ -3761,10 +3849,10 @@ export function BubaoWorkbench({
                     catalog={catalog}
                     livePaths={livePaths}
                     savedPet={savedPet}
-                    onActivate={activate}
-                    onRemove={(task) => { void dropBoardRow(task); }}
-                    onSupplement={(task) => { void supplementTask(task); }}
-                    onFocusThread={(task) => { focusThread(task); }}
+                    onActivate={handleBoardActivate}
+                    onRemove={handleBoardRemove}
+                    onSupplement={handleBoardSupplement}
+                    onFocusThread={handleBoardFocusThread}
                 />
             </section>
             {pending && (

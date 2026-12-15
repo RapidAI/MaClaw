@@ -2,7 +2,7 @@
  * Markdown preview renderer for the code preview panel.
  * Supports find/go-to-line via data-line-start / data-line-end on blocks.
  */
-import React, { useMemo } from 'react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -125,48 +125,59 @@ type MdBlockPosition = { start?: { line?: number | null } | null; end?: { line?:
 
 interface MdPreviewBlockCtx {
     ink: MarkdownPreviewInk;
-    matchSet: Set<number>;
-    activeMatchLine: number;
     onOpenRelativeLink?: (href: string) => void;
 }
 
 /** Wrap a markdown block with line-range attrs for find / go-to-line. */
-function wrapMdFindBlock(ctx: MdPreviewBlockCtx, node: MdBlockPosition | undefined | null, child: React.ReactNode, className?: string): React.ReactNode {
+function wrapMdFindBlock(node: MdBlockPosition | undefined | null, child: React.ReactNode, className?: string): React.ReactNode {
     const start = Math.max(0, node?.start?.line ?? 0);
     const end = Math.max(start, node?.end?.line ?? start);
-    // Fast path when find is closed / no matches — skip the per-line scan.
-    // matchSet / activeMatchLine are 0-based; hast positions are 1-based.
-    let isMatch = false;
-    let isActive = false;
-    if (ctx.matchSet.size > 0 || ctx.activeMatchLine >= 0) {
-        for (let L = start; L <= end; L++) {
-            if (ctx.matchSet.has(L - 1)) isMatch = true;
-            if (L - 1 === ctx.activeMatchLine) isActive = true;
-            if (isMatch && isActive) break;
-        }
-    }
-    const bg = isActive
-        ? 'rgba(234, 179, 8, 0.28)'
-        : isMatch
-            ? 'rgba(234, 179, 8, 0.12)'
-            : undefined;
     return (
         <div
             className={className}
             data-testid="code-preview-md-block"
             data-line-start={start}
             data-line-end={end}
-            data-find-match={isMatch ? 'true' : undefined}
-            data-find-active={isActive ? 'true' : undefined}
-            style={{
-                backgroundColor: bg,
-                borderRadius: bg ? 4 : undefined,
-                margin: bg ? '2px 0' : undefined,
-            }}
         >
             {child}
         </div>
     );
+}
+
+// Find highlighting is applied to the rendered DOM instead of through the
+// markdown component map: changing match state used to rebuild the components
+// object and made ReactMarkdown re-parse the whole document (with remark-gfm,
+// remark-math and KaTeX) on every query keystroke and every next/prev step.
+function applyMarkdownFindHighlights(root: HTMLElement, matchSet: Set<number>, activeMatchLine: number) {
+    const blocks = root.querySelectorAll<HTMLElement>('[data-testid="code-preview-md-block"]');
+    const hasFind = matchSet.size > 0 || activeMatchLine >= 0;
+    for (let i = 0; i < blocks.length; i += 1) {
+        const el = blocks[i];
+        const start = Number(el.dataset.lineStart || 0);
+        const end = Number(el.dataset.lineEnd || 0);
+        let isMatch = false;
+        let isActive = false;
+        if (hasFind) {
+            // matchSet / activeMatchLine are 0-based; hast positions are 1-based.
+            for (let L = start; L <= end; L += 1) {
+                if (matchSet.has(L - 1)) isMatch = true;
+                if (L - 1 === activeMatchLine) isActive = true;
+                if (isMatch && isActive) break;
+            }
+        }
+        if (isMatch) el.setAttribute('data-find-match', 'true');
+        else el.removeAttribute('data-find-match');
+        if (isActive) el.setAttribute('data-find-active', 'true');
+        else el.removeAttribute('data-find-active');
+        const bg = isActive
+            ? 'rgba(234, 179, 8, 0.28)'
+            : isMatch
+                ? 'rgba(234, 179, 8, 0.12)'
+                : '';
+        el.style.backgroundColor = bg;
+        el.style.borderRadius = bg ? '4px' : '';
+        el.style.margin = bg ? '2px 0' : '';
+    }
 }
 
 /** Element children of a hast node, ignoring whitespace-only text. */
@@ -220,9 +231,15 @@ const rehypeRepoWikiHeadingIds: Plugin = () => (tree) => {
     walk(tree);
 };
 
+// Stable plugin arrays: a new array literal on each render makes ReactMarkdown
+// re-run its parse pipeline.
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkDocMathFixups, remarkMarkHighlight];
+const REHYPE_PLUGINS = [rehypeBareBr, rehypeKatex];
+const REHYPE_PLUGINS_WITH_WIKI = [rehypeBareBr, rehypeRepoWikiHeadingIds, rehypeKatex];
+
 function buildMarkdownComponents(ctx: MdPreviewBlockCtx): Components {
     const { ink } = ctx;
-    const wrap = (node: any, child: React.ReactNode, className?: string) => wrapMdFindBlock(ctx, node?.position, child, className);
+    const wrap = (node: any, child: React.ReactNode, className?: string) => wrapMdFindBlock(node?.position, child, className);
 
     const headingSizes: Record<number, number> = { 1: 22, 2: 18, 3: 15, 4: 14, 5: 13, 6: 12 };
     const headingMargins: Record<number, string> = { 1: '16px 0 8px', 2: '14px 0 6px', 3: '12px 0 4px', 4: '10px 0 4px', 5: '8px 0 3px', 6: '8px 0 3px' };
@@ -363,26 +380,35 @@ export const MarkdownPreview = React.memo(function MarkdownPreview({
 }) {
     const matchSet = useMemo(() => new Set(matchLineIndexes), [matchLineIndexes]);
     const ink = useMemo(() => markdownPreviewInkFromBg(theme.bg), [theme.bg]);
+    const viewRef = useRef<HTMLDivElement>(null);
 
     const components = useMemo(
-        () => buildMarkdownComponents({ ink, matchSet, activeMatchLine, onOpenRelativeLink }),
-        [activeMatchLine, ink, matchSet, onOpenRelativeLink],
+        () => buildMarkdownComponents({ ink, onOpenRelativeLink }),
+        [ink, onOpenRelativeLink],
     );
+    const rehypePlugins = onOpenRelativeLink ? REHYPE_PLUGINS_WITH_WIKI : REHYPE_PLUGINS;
 
     const rendered = useMemo(() => (
         <ReactMarkdown
-            remarkPlugins={[remarkGfm, remarkMath, remarkDocMathFixups, remarkMarkHighlight]}
-            rehypePlugins={onOpenRelativeLink ? [rehypeBareBr, rehypeRepoWikiHeadingIds, rehypeKatex] : [rehypeBareBr, rehypeKatex]}
+            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={rehypePlugins}
             skipHtml
             includeElementIndex
             components={components}
         >
             {content}
         </ReactMarkdown>
-    ), [components, content]);
+    ), [components, content, rehypePlugins]);
+
+    useLayoutEffect(() => {
+        const root = viewRef.current;
+        if (!root) return;
+        applyMarkdownFindHighlights(root, matchSet, activeMatchLine);
+    }, [rendered, matchSet, activeMatchLine]);
 
     return (
         <div
+            ref={viewRef}
             data-testid="code-preview-markdown-view"
             style={{ padding: '16px 20px', fontSize: 14, lineHeight: 1.6, color: ink.body, fontFamily: 'inherit', wordBreak: 'break-word' }}
         >

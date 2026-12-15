@@ -982,6 +982,8 @@ export function GetCodingWorkbenchRoutePref(arg1:string):Promise<string>;
 
 export function GetCodingWorkbenchStatus(arg1:string):Promise<main.CodingWorkbenchStatus>;
 
+export function GetZipPreviewDirectory(arg1:string,arg2:string):Promise<main.CodingWorkbenchDirectoryResponse>;
+
 export function GetCodingSessionChildren(arg1:string):Promise<Array<main.CodingSessionChild>>;
 
 export function StopCodingSessionChild(arg1:string,arg2:string):Promise<void>;

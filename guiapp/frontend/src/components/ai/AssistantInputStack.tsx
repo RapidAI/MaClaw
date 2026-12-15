@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type React from "react";
 import { BufferQueuePanel } from "./BufferQueuePanel";
 import { AssistantInputComposer } from "./AssistantInputComposer";
@@ -107,7 +108,7 @@ interface AssistantInputStackProps {
     voiceInput: UseVoiceInputResult;
 }
 
-export function AssistantInputStack(props: AssistantInputStackProps) {
+function AssistantInputStackImpl(props: AssistantInputStackProps) {
     const {
         active = true, attachButtonTestId, browseFile, canSend, cancelPending, cancelSession, cancelTitle, clearSelectedFile, composeAction, editingEntryId,
         exitHistoryBrowsing, finishVoicePointer, handleCancel, handleEditEntry, handleCancelEdit, handleClearInput, handleDragOver, handleDrop, handlePaste,
@@ -257,3 +258,5 @@ export function AssistantInputStack(props: AssistantInputStackProps) {
         </>
     );
 }
+
+export const AssistantInputStack = memo(AssistantInputStackImpl);

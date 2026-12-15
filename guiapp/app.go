@@ -3975,6 +3975,10 @@ func (a *App) prepareProcessExit() {
 	a.persistLivePetOriginForExit()
 	a.sealDesktopPetClick()
 	a.flushPetRearingForExit()
+	closeCompanionReaderStateDB()
+	closeDesktopBotLocalStoreDB()
+	closeDesktopBotLooksDB()
+	closeDesktopBotOrderDB()
 	a.persistSessionsForShutdown()
 }
 

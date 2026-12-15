@@ -2558,7 +2558,22 @@ export const SidebarTaskManagement = memo(({
                 if (cancelled || gen !== generation) return;
                 const catalog = cloudAgentCatalog(rows);
                 const items = cloudAgentsFromList(catalog.instances);
-                setCloudAgents(items);
+                setCloudAgents((prev) => {
+                    if (prev.length === items.length && prev.every((item, idx) => {
+                        const next = items[idx];
+                        return item.id === next.id
+                            && item.name === next.name
+                            && item.kind === next.kind
+                            && item.status === next.status
+                            && item.updatedAt === next.updatedAt
+                            && item.lastTurnStatus === next.lastTurnStatus
+                            && item.lastTurnRequestId === next.lastTurnRequestId
+                            && item.srvNodeId === next.srvNodeId;
+                    })) {
+                        return prev;
+                    }
+                    return items;
+                });
                 adoptOpenCloudAgentSnapshot(items);
                 noteCloudAgentsEnabled(catalog.enabled);
                 if (!catalog.enabled) setCloudPlaceSelected(false);

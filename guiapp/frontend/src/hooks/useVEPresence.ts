@@ -277,7 +277,11 @@ export function useVEPresence({ hubConfigured, listVirtualEmployees }: UseVEPres
 
     // --- Tick for expiry re-evaluation ---
     useEffect(() => {
-        const id = window.setInterval(() => setVersion(v => v + 1), TICK_INTERVAL);
+        const id = window.setInterval(() => {
+            if (document.hidden) return;
+            if (presenceMapRef.current.size === 0) return;
+            setVersion(v => v + 1);
+        }, TICK_INTERVAL);
         return () => window.clearInterval(id);
     }, []);
 

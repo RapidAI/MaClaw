@@ -11208,8 +11208,9 @@ describe('AIAssistantPanel property tests', () => {
         expect(btn.getAttribute('title')).toBe('最大化窗口');
         expect(btn.getAttribute('aria-pressed')).toBe('false');
         expect(btn.querySelector('svg rect')).toBeTruthy();
-        expect(controls.lastElementChild).toBe(btn);
-        expect(getByTestId('task-hide-window').nextElementSibling).toBe(btn);
+        const hideBtn = getByTestId('task-hide-window');
+        expect(controls.lastElementChild).toBe(hideBtn);
+        expect(btn.nextElementSibling).toBe(hideBtn);
         fireEvent.click(btn);
         expect(onToggleMaximize).toHaveBeenCalledTimes(1);
     });

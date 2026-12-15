@@ -481,6 +481,15 @@ func (a *App) v2WorkflowStatesByOwner() map[string]*v2.WorkflowState {
 	if a.workflowV2 == nil || a.workflowV2.store == nil {
 		return nil
 	}
+	if batchStore, ok := a.workflowV2.store.(interface {
+		LoadAll() (map[string]*v2.WorkflowState, error)
+	}); ok {
+		states, err := batchStore.LoadAll()
+		if err != nil {
+			return nil
+		}
+		return states
+	}
 	ids, err := a.workflowV2.store.ListAllUserIDs()
 	if err != nil {
 		return nil

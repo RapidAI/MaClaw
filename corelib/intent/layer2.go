@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding"
+	"github.com/RapidAI/CodeClaw/corelib/embedding/tensor"
 )
 
 // intentAnchor groups anchor texts and their pre-computed embeddings for one
@@ -16,6 +17,55 @@ type intentAnchor struct {
 	Label IntentLabel
 	Texts []string
 	Vecs  [][]float32
+	// Precomputed folded identity set and vector norms populated during
+	// BuildAnchorsFromDefinitions / anchor warmup; zero-value safe for test
+	// literals that only populate Label/Texts/Vecs.
+	foldedSet map[string]struct{}
+	norms     []float64
+	unitNorms bool
+}
+
+func buildAnchorFoldedSet(texts []string) map[string]struct{} {
+	if len(texts) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(texts))
+	for _, sample := range texts {
+		folded := foldEmbeddingIdentity(sample)
+		if utf8.RuneCountInString(folded) >= embeddingAnchorIdentityMinRunes {
+			set[folded] = struct{}{}
+		}
+	}
+	return set
+}
+
+func computeAnchorNorms(vecs [][]float32) ([]float64, bool) {
+	if len(vecs) == 0 {
+		return nil, false
+	}
+	norms := make([]float64, len(vecs))
+	allUnit := true
+	for i, v := range vecs {
+		if len(v) == 0 {
+			allUnit = false
+			continue
+		}
+		n := math.Sqrt(float64(tensor.Dot(v, v)))
+		norms[i] = n
+		if math.Abs(n-1.0) > 1e-3 {
+			allUnit = false
+		}
+	}
+	return norms, allUnit
+}
+
+func (a *intentAnchor) populatePrecomputed() {
+	if a.foldedSet == nil && len(a.Texts) > 0 {
+		a.foldedSet = buildAnchorFoldedSet(a.Texts)
+	}
+	if len(a.Vecs) > 0 {
+		a.norms, a.unitNorms = computeAnchorNorms(a.Vecs)
+	}
 }
 
 // defaultAnchors returns anchor text sets for all 10 non-ambiguous/unknown
@@ -520,6 +570,15 @@ func matchingAnchorIdentity(anchors []intentAnchor, text string) (IntentLabel, b
 	}
 	var found IntentLabel
 	for _, anchor := range anchors {
+		if anchor.foldedSet != nil {
+			if _, ok := anchor.foldedSet[folded]; ok {
+				if found != "" && found != anchor.Label {
+					return "", false
+				}
+				found = anchor.Label
+			}
+			continue
+		}
 		for _, sample := range anchor.Texts {
 			if foldEmbeddingIdentity(sample) != folded {
 				continue
@@ -659,13 +718,16 @@ func classifyByEmbeddingVecScores(embedder embedding.Embedder, anchors []intentA
 	}
 
 	// 2. Compute max cosine similarity for each anchor set, mapped onto the
-	// raw-text scale the thresholds below were calibrated on.
+	// raw-text scale the thresholds below were calibrated on. Precompute query
+	// norm once and use SIMD tensor.Dot across all anchors.
 	cal := intentScoreCalibrationFor(embedder)
+	queryNorm := math.Sqrt(float64(tensor.Dot(queryVec, queryVec)))
+	queryUnit := math.Abs(queryNorm-1.0) <= 1e-3
 	scores := make([]labelScore, 0, len(anchors))
 
 	raw := make(map[string]float64, len(anchors))
 	for _, anchor := range anchors {
-		maxSim, rawMax, ok := maxAnchorScoreRaw(queryVec, anchor, cal)
+		maxSim, rawMax, ok := maxAnchorScoreRawWithNorm(queryVec, queryNorm, queryUnit, anchor, cal)
 		if !ok {
 			continue // anchor not yet warmed up
 		}
@@ -929,6 +991,7 @@ func warmupAnchors(embedder embedding.Embedder, anchors []intentAnchor) ([]inten
 			}
 		}
 		warmed[i].Vecs = vecs
+		warmed[i].populatePrecomputed()
 	}
 	if cacheDir != "" && cacheKey != "" {
 		saveIntentAnchorCache(cacheDir, cacheKey, embedder, warmed)
@@ -937,25 +1000,33 @@ func warmupAnchors(embedder embedding.Embedder, anchors []intentAnchor) ([]inten
 	return warmed, nil
 }
 
-// cosineSimilarity computes the cosine similarity between two float32 vectors.
-// Returns 0.0 if either vector is empty or they have different lengths.
+// cosineSimilarity computes the cosine similarity between two float32 vectors
+// using SIMD-accelerated tensor.Dot. Returns 0.0 if either vector is empty or
+// they have different lengths.
 func cosineSimilarity(a, b []float32) float64 {
 	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
 		return 0.0
 	}
-
-	var dot, normA, normB float64
-	for i := range a {
-		ai := float64(a[i])
-		bi := float64(b[i])
-		dot += ai * bi
-		normA += ai * ai
-		normB += bi * bi
-	}
-
+	normA := float64(tensor.Dot(a, a))
+	normB := float64(tensor.Dot(b, b))
 	if normA == 0 || normB == 0 {
 		return 0.0
 	}
+	return float64(tensor.Dot(a, b)) / (math.Sqrt(normA) * math.Sqrt(normB))
+}
 
-	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
+func cosineSimilarityWithQueryNorm(queryVec []float32, queryNorm float64, queryUnit bool, vec []float32, vecNorm float64, vecUnit bool) float64 {
+	if len(queryVec) == 0 || len(vec) == 0 || len(queryVec) != len(vec) || queryNorm == 0 {
+		return 0.0
+	}
+	if queryUnit && vecUnit {
+		return float64(tensor.Dot(queryVec, vec))
+	}
+	if vecNorm == 0 {
+		vecNorm = math.Sqrt(float64(tensor.Dot(vec, vec)))
+		if vecNorm == 0 {
+			return 0.0
+		}
+	}
+	return float64(tensor.Dot(queryVec, vec)) / (queryNorm * vecNorm)
 }

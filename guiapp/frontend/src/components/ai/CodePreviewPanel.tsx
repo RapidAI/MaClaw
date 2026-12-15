@@ -19,7 +19,7 @@
  *
  * Uses inline styles based on theme props (no CSS modules).
  */
-import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { CodeFileDiffStat, FileTabBar, cycleFilePath } from './FileTabBar';
 import { CodePreviewFileListButton } from './CodePreviewFileList';
 import { PreviewFileActions } from './PreviewFileActions';
@@ -368,6 +368,9 @@ const HighlightedLine = React.memo(function HighlightedLine({ line, language, th
 });
 // ── Plain Code View ──
 
+const PLAIN_CODE_VIRTUAL_THRESHOLD = 400;
+const PLAIN_CODE_OVERSCAN_ROWS = 40;
+
 const PlainCodeView = React.memo(function PlainCodeView({
     content,
     language,
@@ -376,6 +379,7 @@ const PlainCodeView = React.memo(function PlainCodeView({
     activeMatchLine = -1,
     wordWrap = false,
     fontSize = CODE_PREVIEW_FONT_DEFAULT,
+    scrollRef,
 }: {
     content: string;
     language: string;
@@ -384,18 +388,113 @@ const PlainCodeView = React.memo(function PlainCodeView({
     activeMatchLine?: number;
     wordWrap?: boolean;
     fontSize?: number;
+    scrollRef?: React.RefObject<HTMLDivElement | null>;
 }) {
     // Same split semantics as the panel's contentLines ('' → one empty visual line).
     const lines = useMemo(() => content.split('\n'), [content]);
     const matchSet = useMemo(() => new Set(matchLineIndexes), [matchLineIndexes]);
     const size = clampCodePreviewFontSize(fontSize);
     const lineHeight = codePreviewLineHeight(size);
+    const canVirtualize = lines.length > PLAIN_CODE_VIRTUAL_THRESHOLD && !wordWrap && Boolean(scrollRef);
+
+    const [viewport, setViewport] = useState<{ scrollTop: number; height: number }>(() => {
+        const el = scrollRef?.current;
+        return { scrollTop: el?.scrollTop ?? 0, height: el?.clientHeight ?? 0 };
+    });
+
+    useEffect(() => {
+        if (!canVirtualize) return undefined;
+        const el = scrollRef?.current;
+        if (!el) return undefined;
+        let rafId: number | null = null;
+        const sync = () => {
+            rafId = null;
+            const nextTop = el.scrollTop;
+            const nextHeight = el.clientHeight;
+            setViewport((prev) =>
+                prev.scrollTop === nextTop && prev.height === nextHeight
+                    ? prev
+                    : { scrollTop: nextTop, height: nextHeight },
+            );
+        };
+        sync();
+        const onScroll = () => {
+            if (rafId != null) return;
+            rafId = window.requestAnimationFrame(sync);
+        };
+        el.addEventListener('scroll', onScroll, { passive: true });
+        const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onScroll) : null;
+        ro?.observe(el);
+        return () => {
+            el.removeEventListener('scroll', onScroll);
+            ro?.disconnect();
+            if (rafId != null) window.cancelAnimationFrame(rafId);
+        };
+    }, [canVirtualize, scrollRef]);
+
+    const virtualized = canVirtualize && viewport.height > 0;
+    const startIdx = virtualized
+        ? Math.max(0, Math.floor(viewport.scrollTop / lineHeight) - PLAIN_CODE_OVERSCAN_ROWS)
+        : 0;
+    const endIdx = virtualized
+        ? Math.min(lines.length, Math.ceil((viewport.scrollTop + viewport.height) / lineHeight) + PLAIN_CODE_OVERSCAN_ROWS)
+        : lines.length;
+    const topSpacerHeight = startIdx * lineHeight;
+    const bottomSpacerHeight = Math.max(0, lines.length - endIdx) * lineHeight;
+
+    const visibleRows: React.ReactNode[] = [];
+    for (let idx = startIdx; idx < endIdx; idx++) {
+        const line = lines[idx];
+        const isMatch = matchSet.has(idx);
+        const isActiveMatch = idx === activeMatchLine;
+        const rowBg = isActiveMatch
+            ? 'rgba(234, 179, 8, 0.28)'
+            : isMatch
+                ? 'rgba(234, 179, 8, 0.12)'
+                : undefined;
+        visibleRows.push(
+            <tr
+                key={idx}
+                data-line={idx + 1}
+                data-find-match={isMatch ? 'true' : undefined}
+                data-find-active={isActiveMatch ? 'true' : undefined}
+                style={{ backgroundColor: rowBg, height: virtualized ? lineHeight : undefined }}
+            >
+                <td style={{
+                    width: 50,
+                    minWidth: 50,
+                    textAlign: 'right',
+                    paddingRight: 12,
+                    paddingLeft: 8,
+                    color: theme.lineNumText,
+                    backgroundColor: rowBg ?? theme.lineNumBg,
+                    userSelect: 'none',
+                    verticalAlign: 'top',
+                    borderRight: `1px solid ${theme.border}`,
+                }}>
+                    {idx + 1}
+                </td>
+                <td style={{
+                    paddingLeft: 12,
+                    paddingRight: 8,
+                    whiteSpace: wordWrap ? 'pre-wrap' : 'pre',
+                    wordBreak: wordWrap ? 'break-word' : undefined,
+                    overflowWrap: wordWrap ? 'anywhere' : undefined,
+                    color: theme.text,
+                    textAlign: 'left',
+                }}>
+                    <HighlightedLine line={line} language={language} theme={theme} />
+                </td>
+            </tr>,
+        );
+    }
 
     return (
         <table
             data-testid="code-preview-plain-view"
             data-word-wrap={wordWrap ? 'true' : 'false'}
             data-font-size={String(size)}
+            data-virtualized={virtualized ? 'true' : 'false'}
             style={{
                 borderCollapse: 'collapse',
                 width: '100%',
@@ -405,50 +504,17 @@ const PlainCodeView = React.memo(function PlainCodeView({
             }}
         >
             <tbody>
-                {lines.map((line, idx) => {
-                    const isMatch = matchSet.has(idx);
-                    const isActiveMatch = idx === activeMatchLine;
-                    const rowBg = isActiveMatch
-                        ? 'rgba(234, 179, 8, 0.28)'
-                        : isMatch
-                            ? 'rgba(234, 179, 8, 0.12)'
-                            : undefined;
-                    return (
-                        <tr
-                            key={idx}
-                            data-line={idx + 1}
-                            data-find-match={isMatch ? 'true' : undefined}
-                            data-find-active={isActiveMatch ? 'true' : undefined}
-                            style={{ backgroundColor: rowBg }}
-                        >
-                            <td style={{
-                                width: 50,
-                                minWidth: 50,
-                                textAlign: 'right',
-                                paddingRight: 12,
-                                paddingLeft: 8,
-                                color: theme.lineNumText,
-                                backgroundColor: rowBg ?? theme.lineNumBg,
-                                userSelect: 'none',
-                                verticalAlign: 'top',
-                                borderRight: `1px solid ${theme.border}`,
-                            }}>
-                                {idx + 1}
-                            </td>
-                            <td style={{
-                                paddingLeft: 12,
-                                paddingRight: 8,
-                                whiteSpace: wordWrap ? 'pre-wrap' : 'pre',
-                                wordBreak: wordWrap ? 'break-word' : undefined,
-                                overflowWrap: wordWrap ? 'anywhere' : undefined,
-                                color: theme.text,
-                                textAlign: 'left',
-                            }}>
-                                <HighlightedLine line={line} language={language} theme={theme} />
-                            </td>
-                        </tr>
-                    );
-                })}
+                {topSpacerHeight > 0 ? (
+                    <tr aria-hidden="true" data-virtual-spacer="top">
+                        <td colSpan={2} style={{ height: topSpacerHeight, padding: 0, border: 0 }} />
+                    </tr>
+                ) : null}
+                {visibleRows}
+                {bottomSpacerHeight > 0 ? (
+                    <tr aria-hidden="true" data-virtual-spacer="bottom">
+                        <td colSpan={2} style={{ height: bottomSpacerHeight, padding: 0, border: 0 }} />
+                    </tr>
+                ) : null}
             </tbody>
         </table>
     );
@@ -881,7 +947,7 @@ function CodePreviewGoToLineBar({
 
 // ── Main Component ──
 
-export function CodePreviewPanel({
+function CodePreviewPanelImpl({
     files,
     activeFilePath,
     pinnedPaths,
@@ -1312,6 +1378,40 @@ export function CodePreviewPanel({
                     row = el;
                     break;
                 }
+            }
+        }
+        if (!row) {
+            // Virtualized PlainCodeView: scroll container directly to the target line's offset
+            // so the window mounts the row, then flash it on the next frame.
+            const plainTable = scrollRef.current.querySelector('table[data-testid="code-preview-plain-view"][data-virtualized="true"]');
+            if (plainTable) {
+                if (!opts?.force && lastScrolledLineRef.current === line1Based) {
+                    return;
+                }
+                lastScrolledLineRef.current = line1Based;
+                const tableFontSize = clampCodePreviewFontSize(Number(plainTable.getAttribute('data-font-size')) || CODE_PREVIEW_FONT_DEFAULT);
+                const rowHeight = codePreviewLineHeight(tableFontSize);
+                const container = scrollRef.current;
+                const targetTop = Math.max(0, (line1Based - 1) * rowHeight - Math.floor(container.clientHeight / 2));
+                container.scrollTop = targetTop;
+                if (opts?.flash !== false) {
+                    window.requestAnimationFrame(() => {
+                        const mounted = scrollRef.current?.querySelector(`[data-line="${line1Based}"]`);
+                        if (!(mounted instanceof HTMLElement)) return;
+                        clearScrollFlash();
+                        scrollFlashPrevOutlineRef.current = {
+                            outline: mounted.style.outline,
+                            offset: mounted.style.outlineOffset,
+                        };
+                        scrollFlashElRef.current = mounted;
+                        mounted.style.outline = '2px solid rgba(234, 179, 8, 0.85)';
+                        mounted.style.outlineOffset = '-2px';
+                        scrollFlashTimerRef.current = window.setTimeout(() => {
+                            clearScrollFlash();
+                        }, 900);
+                    });
+                }
+                return;
             }
         }
         if (row instanceof HTMLElement) {
@@ -2259,6 +2359,7 @@ export function CodePreviewPanel({
                                 activeMatchLine={activeMatchLine}
                                 wordWrap={wordWrap}
                                 fontSize={fontSize}
+                                scrollRef={scrollRef}
                             />
                     ) : activeFile ? null : (
                         <div style={{
@@ -2290,3 +2391,5 @@ export function CodePreviewPanel({
         </div>
     );
 }
+
+export const CodePreviewPanel = memo(CodePreviewPanelImpl);

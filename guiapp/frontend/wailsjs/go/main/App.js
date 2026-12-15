@@ -1918,6 +1918,10 @@ export function GetCodingWorkbenchFilePreview(arg1, arg2) {
   return window['go']['main']['App']['GetCodingWorkbenchFilePreview'](arg1, arg2);
 }
 
+export function GetZipPreviewDirectory(arg1, arg2) {
+  return window['go']['main']['App']['GetZipPreviewDirectory'](arg1, arg2);
+}
+
 export function GetCodingWorkbenchPendingPlan(arg1) {
   return window['go']['main']['App']['GetCodingWorkbenchPendingPlan'](arg1);
 }

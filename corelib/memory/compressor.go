@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
@@ -476,25 +477,82 @@ func (mc *Compressor) dedupWithError() (int, error) {
 	mc.store.mu.RUnlock()
 
 	lower := make([]string, n)
-	for i, e := range entries {
-		lower[i] = strings.TrimSpace(strings.ToLower(e.Content))
+	lowerRuneLen := make([]int, n)
+	contentRuneLen := make([]int, n)
+	buckets := make(map[catOwnerKey][]int)
+	for i := range entries {
+		e := entries[i]
+		if !e.IsActive() || e.Pinned || e.Category.IsProtected() {
+			continue
+		}
+		l := strings.TrimSpace(strings.ToLower(e.Content))
+		lower[i] = l
+		lowerRuneLen[i] = utf8.RuneCountInString(l)
+		contentRuneLen[i] = utf8.RuneCountInString(e.Content)
+		key := catOwnerKey{
+			Category:   MapToCanonical(e.Category),
+			OwnerID:    strings.TrimSpace(e.OwnerID),
+			ProjectKey: compressionProjectKey(e),
+		}
+		buckets[key] = append(buckets[key], i)
 	}
 
 	remove := make(map[int]bool)
 
-	for i := 0; i < n; i++ {
-		if remove[i] || entries[i].Pinned || entries[i].Category.IsProtected() {
+	for _, idxs := range buckets {
+		if len(idxs) < 2 {
 			continue
 		}
-		for j := i + 1; j < n; j++ {
-			if remove[j] || entries[j].Pinned || entries[j].Category.IsProtected() {
+		// Phase 1: O(K) exact duplicate collapse on lowercased content.
+		exactWinner := make(map[string]int, len(idxs))
+		for _, idx := range idxs {
+			l := lower[idx]
+			if prev, exists := exactWinner[l]; exists {
+				loser := pickLoserWithRuneLen(entries, contentRuneLen, prev, idx)
+				remove[loser] = true
+				if loser == prev {
+					exactWinner[l] = idx
+				}
+			} else {
+				exactWinner[l] = idx
+			}
+		}
+
+		// Phase 2: substring dedup only across surviving unique candidates
+		// that meet minSubstringLen.
+		subIdxs := make([]int, 0, len(exactWinner))
+		for _, idx := range idxs {
+			if !remove[idx] && lowerRuneLen[idx] >= minSubstringLen {
+				subIdxs = append(subIdxs, idx)
+			}
+		}
+		for a := 0; a < len(subIdxs); a++ {
+			i := subIdxs[a]
+			if remove[i] {
 				continue
 			}
-			if !isDuplicateLower(entries[i], entries[j], lower[i], lower[j]) {
-				continue
+			ci := lower[i]
+			for b := a + 1; b < len(subIdxs); b++ {
+				j := subIdxs[b]
+				if remove[j] {
+					continue
+				}
+				cj := lower[j]
+				var contained bool
+				if len(ci) <= len(cj) {
+					contained = strings.Contains(cj, ci)
+				} else {
+					contained = strings.Contains(ci, cj)
+				}
+				if !contained {
+					continue
+				}
+				loser := pickLoserWithRuneLen(entries, contentRuneLen, i, j)
+				remove[loser] = true
+				if loser == i {
+					break
+				}
 			}
-			loser := pickLoser(entries, i, j)
-			remove[loser] = true
 		}
 	}
 
@@ -534,20 +592,45 @@ func isDuplicateLower(a, b Entry, ca, cb string) bool {
 	}
 	// Claude-style categories already matched above, so a contained body is the
 	// same fact written at two lengths.
-	runeA, runeB := len([]rune(ca)), len([]rune(cb))
+	runeA, runeB := utf8.RuneCountInString(ca), utf8.RuneCountInString(cb)
 	shorter := runeA
 	if runeB < shorter {
 		shorter = runeB
 	}
-	if shorter >= minSubstringLen && (strings.Contains(ca, cb) || strings.Contains(cb, ca)) {
-		return true
+	if shorter >= minSubstringLen {
+		if len(ca) <= len(cb) {
+			return strings.Contains(cb, ca)
+		}
+		return strings.Contains(ca, cb)
 	}
 	return false
 }
+
+func pickLoserWithRuneLen(entries []Entry, runeLens []int, i, j int) int {
+	li, lj := runeLens[i], runeLens[j]
+	if li != lj {
+		if li > lj {
+			return j
+		}
+		return i
+	}
+	ei, ej := entries[i], entries[j]
+	if ei.AccessCount != ej.AccessCount {
+		if ei.AccessCount > ej.AccessCount {
+			return j
+		}
+		return i
+	}
+	if ei.UpdatedAt.After(ej.UpdatedAt) {
+		return j
+	}
+	return i
+}
+
 func pickLoser(entries []Entry, i, j int) int {
 	ei, ej := entries[i], entries[j]
-	li := len([]rune(ei.Content))
-	lj := len([]rune(ej.Content))
+	li := utf8.RuneCountInString(ei.Content)
+	lj := utf8.RuneCountInString(ej.Content)
 
 	if li != lj {
 		if li > lj {

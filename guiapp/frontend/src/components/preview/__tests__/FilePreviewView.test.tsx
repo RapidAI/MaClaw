@@ -54,6 +54,13 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     SaveCodingWorkbenchTextFile: vi.fn(async () => undefined),
     CompileLatexWorkbenchFile: vi.fn(async () => ({})),
     GetCodingWorkbenchFilePreview: vi.fn(async () => ({ content: '' })),
+    GetZipPreviewDirectory: vi.fn(async () => ({
+        path: '',
+        entries: [
+            { name: 'docs', path: 'docs', is_dir: true },
+            { name: 'readme.txt', path: 'readme.txt', is_dir: false },
+        ],
+    })),
 }));
 
 describe('filePreviewUsesSpecialRenderer', () => {
@@ -64,6 +71,8 @@ describe('filePreviewUsesSpecialRenderer', () => {
         expect(filePreviewUsesSpecialRenderer({ fileName: 'a.docx' })).toBe(false);
         expect(filePreviewUsesSpecialRenderer({ fileName: 'a.xlsx', absPath: 'D:/a.xlsx' })).toBe(true);
         expect(filePreviewUsesSpecialRenderer({ fileName: 'a.xlsx' })).toBe(true);
+        expect(filePreviewUsesSpecialRenderer({ fileName: 'bundle.zip', absPath: 'D:/bundle.zip' })).toBe(true);
+        expect(filePreviewUsesSpecialRenderer({ fileName: 'bundle.zip' })).toBe(true);
         expect(filePreviewUsesSpecialRenderer({ fileName: 'a.md' })).toBe(true);
         expect(filePreviewUsesSpecialRenderer({ fileName: 'a.html' })).toBe(false);
         expect(filePreviewUsesSpecialRenderer({ fileName: 'icon.svg' })).toBe(false);
@@ -113,6 +122,20 @@ describe('FilePreviewView', () => {
         expect(queryByTestId('office-preview-panel')).toBeNull();
         expect(fetchMock).toHaveBeenCalled();
         vi.unstubAllGlobals();
+    });
+
+    it('renders a ZIP archive as a folder listing instead of source text', async () => {
+        const { getByTestId, queryByTestId } = render(
+            <FilePreviewView
+                file={{ fileName: 'bundle.zip', absPath: 'D:/docs/bundle.zip' }}
+                theme={lightCodePreviewTheme}
+                lang="zh"
+            />,
+        );
+        await waitFor(() => expect(getByTestId('zip-preview-panel')).toBeTruthy());
+        expect(getByTestId('zip-preview-directory').textContent).toContain('docs');
+        expect(getByTestId('zip-preview-file').textContent).toContain('readme.txt');
+        expect(queryByTestId('code-preview-plain-view')).toBeNull();
     });
 
     it('yields a workbook without a local original to the parent extract view', () => {

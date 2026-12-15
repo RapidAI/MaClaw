@@ -57,6 +57,13 @@ type ConnContext struct {
 	// connection cleanup releases a newer claim from a reconnected client).
 	gwClaimSeqs map[string]uint64
 
+	// Reverse index of viewer subscriptions guarded by Gateway.mu so
+	// removeViewer cleans up in O(subscriptions) instead of scanning every
+	// machine and session Hub-wide under a global write lock.
+	watchedTracked  bool
+	watchedMachines map[string]struct{}
+	watchedSessions map[string]struct{}
+
 	// sendCh is a buffered channel for async writes. Messages are enqueued
 	// here and drained by a dedicated writer goroutine, preventing slow
 	// clients from blocking broadcast loops.
@@ -848,22 +855,36 @@ func logWebSocketReadError(ctx *ConnContext, err error) {
 
 func (g *Gateway) HandleSessionEvent(event session.Event) {
 	eventTenantID := store.NormalizeTenantID(event.TenantID)
+	notifyMachineWatchers := event.Type == "session.created" || event.Type == "session.closed" || event.Type == "session.summary"
+	var machineWatchers []*ConnContext
+	var watchers []*ConnContext
+
 	g.mu.RLock()
-	machineWatchers := make([]*ConnContext, 0, len(g.viewersByMachine[event.MachineID]))
-	for watcher := range g.viewersByMachine[event.MachineID] {
-		if eventTenantID != "" && store.NormalizeTenantID(watcher.TenantID) != eventTenantID {
-			continue
+	if notifyMachineWatchers {
+		if set := g.viewersByMachine[event.MachineID]; len(set) > 0 {
+			machineWatchers = make([]*ConnContext, 0, len(set))
+			for watcher := range set {
+				if eventTenantID != "" && store.NormalizeTenantID(watcher.TenantID) != eventTenantID {
+					continue
+				}
+				machineWatchers = append(machineWatchers, watcher)
+			}
 		}
-		machineWatchers = append(machineWatchers, watcher)
 	}
-	watchers := make([]*ConnContext, 0, len(g.viewersBySession[event.SessionID]))
-	for watcher := range g.viewersBySession[event.SessionID] {
-		if eventTenantID != "" && store.NormalizeTenantID(watcher.TenantID) != eventTenantID {
-			continue
+	if set := g.viewersBySession[event.SessionID]; len(set) > 0 {
+		watchers = make([]*ConnContext, 0, len(set))
+		for watcher := range set {
+			if eventTenantID != "" && store.NormalizeTenantID(watcher.TenantID) != eventTenantID {
+				continue
+			}
+			watchers = append(watchers, watcher)
 		}
-		watchers = append(watchers, watcher)
 	}
 	g.mu.RUnlock()
+
+	if len(watchers) == 0 && len(machineWatchers) == 0 {
+		return
+	}
 
 	var payload any
 	switch event.Type {
@@ -892,7 +913,7 @@ func (g *Gateway) HandleSessionEvent(event session.Event) {
 		watcher.Send(framed)
 	}
 
-	if event.Type != "session.created" && event.Type != "session.closed" && event.Type != "session.summary" {
+	if !notifyMachineWatchers {
 		return
 	}
 
@@ -904,15 +925,22 @@ func (g *Gateway) HandleSessionEvent(event session.Event) {
 func (g *Gateway) broadcastMachineEvent(machineID string, payload map[string]any) {
 	tenantID, _ := payload["tenant_id"].(string)
 	normalizedTenantID := store.NormalizeTenantID(tenantID)
+	var machineWatchers []*ConnContext
 	g.mu.RLock()
-	machineWatchers := make([]*ConnContext, 0, len(g.viewersByMachine[machineID]))
-	for watcher := range g.viewersByMachine[machineID] {
-		if normalizedTenantID != "" && store.NormalizeTenantID(watcher.TenantID) != normalizedTenantID {
-			continue
+	if set := g.viewersByMachine[machineID]; len(set) > 0 {
+		machineWatchers = make([]*ConnContext, 0, len(set))
+		for watcher := range set {
+			if normalizedTenantID != "" && store.NormalizeTenantID(watcher.TenantID) != normalizedTenantID {
+				continue
+			}
+			machineWatchers = append(machineWatchers, watcher)
 		}
-		machineWatchers = append(machineWatchers, watcher)
 	}
 	g.mu.RUnlock()
+
+	if len(machineWatchers) == 0 {
+		return
+	}
 
 	framed := marshalWSBroadcast(payload)
 	for _, watcher := range machineWatchers {
@@ -1009,6 +1037,11 @@ func (g *Gateway) handleViewerSubscribeSession(ctx *ConnContext, msg Envelope) e
 		g.viewersBySession[payload.SessionID] = map[*ConnContext]struct{}{}
 	}
 	g.viewersBySession[payload.SessionID][ctx] = struct{}{}
+	ctx.watchedTracked = true
+	if ctx.watchedSessions == nil {
+		ctx.watchedSessions = map[string]struct{}{}
+	}
+	ctx.watchedSessions[payload.SessionID] = struct{}{}
 	ctx.MachineID = payload.MachineID
 	g.mu.Unlock()
 
@@ -1048,6 +1081,11 @@ func (g *Gateway) handleViewerSubscribeMachine(ctx *ConnContext, msg Envelope) e
 		g.viewersByMachine[payload.MachineID] = map[*ConnContext]struct{}{}
 	}
 	g.viewersByMachine[payload.MachineID][ctx] = struct{}{}
+	ctx.watchedTracked = true
+	if ctx.watchedMachines == nil {
+		ctx.watchedMachines = map[string]struct{}{}
+	}
+	ctx.watchedMachines[payload.MachineID] = struct{}{}
 	g.mu.Unlock()
 
 	sessionsPayload := make([]map[string]any, 0, len(entries))
@@ -1158,6 +1196,9 @@ func (g *Gateway) handleViewerUnsubscribeMachine(ctx *ConnContext, msg Envelope)
 			delete(g.viewersByMachine, payload.MachineID)
 		}
 	}
+	if ctx.watchedMachines != nil {
+		delete(ctx.watchedMachines, payload.MachineID)
+	}
 	g.mu.Unlock()
 
 	return writeAck(ctx.Conn, msg.RequestID)
@@ -1179,6 +1220,9 @@ func (g *Gateway) handleViewerUnsubscribeSession(ctx *ConnContext, msg Envelope)
 		if len(watchers) == 0 {
 			delete(g.viewersBySession, payload.SessionID)
 		}
+	}
+	if ctx.watchedSessions != nil {
+		delete(ctx.watchedSessions, payload.SessionID)
 	}
 	g.mu.Unlock()
 	return writeAck(ctx.Conn, msg.RequestID)
@@ -1440,23 +1484,28 @@ func (g *Gateway) handleSessionImage(ctx *ConnContext, msg Envelope) error {
 		return writeWSError(ctx.Conn, "INVALID_MESSAGE", "session_id is required")
 	}
 
+	var watchers []*ConnContext
 	g.mu.RLock()
-	watchers := make([]*ConnContext, 0, len(g.viewersBySession[msg.SessionID]))
-	for watcher := range g.viewersBySession[msg.SessionID] {
-		watchers = append(watchers, watcher)
+	if set := g.viewersBySession[msg.SessionID]; len(set) > 0 {
+		watchers = make([]*ConnContext, 0, len(set))
+		for watcher := range set {
+			watchers = append(watchers, watcher)
+		}
 	}
 	g.mu.RUnlock()
 
-	fwd := map[string]any{
-		"type":       "session.image",
-		"ts":         time.Now().Unix(),
-		"machine_id": ctx.MachineID,
-		"session_id": msg.SessionID,
-		"payload":    json.RawMessage(msg.Payload),
-	}
-	framed := marshalWSBroadcast(fwd)
-	for _, watcher := range watchers {
-		watcher.Send(framed)
+	if len(watchers) > 0 {
+		fwd := map[string]any{
+			"type":       "session.image",
+			"ts":         time.Now().Unix(),
+			"machine_id": ctx.MachineID,
+			"session_id": msg.SessionID,
+			"payload":    json.RawMessage(msg.Payload),
+		}
+		framed := marshalWSBroadcast(fwd)
+		for _, watcher := range watchers {
+			watcher.Send(framed)
+		}
 	}
 
 	// Dispatch to session listeners (e.g. Feishu notifier) so they can
@@ -1478,12 +1527,19 @@ func (g *Gateway) handleSessionImageInputError(ctx *ConnContext, msg Envelope) e
 		return writeWSError(ctx.Conn, "INVALID_MESSAGE", "session_id is required")
 	}
 
+	var watchers []*ConnContext
 	g.mu.RLock()
-	watchers := make([]*ConnContext, 0, len(g.viewersBySession[msg.SessionID]))
-	for watcher := range g.viewersBySession[msg.SessionID] {
-		watchers = append(watchers, watcher)
+	if set := g.viewersBySession[msg.SessionID]; len(set) > 0 {
+		watchers = make([]*ConnContext, 0, len(set))
+		for watcher := range set {
+			watchers = append(watchers, watcher)
+		}
 	}
 	g.mu.RUnlock()
+
+	if len(watchers) == 0 {
+		return nil
+	}
 
 	fwd := map[string]any{
 		"type":       "session.image_input.error",
@@ -2313,6 +2369,27 @@ func (g *Gateway) removeViewer(ctx *ConnContext) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if ctx.watchedTracked {
+		for machineID := range ctx.watchedMachines {
+			if watchers := g.viewersByMachine[machineID]; watchers != nil {
+				delete(watchers, ctx)
+				if len(watchers) == 0 {
+					delete(g.viewersByMachine, machineID)
+				}
+			}
+		}
+		for sessionID := range ctx.watchedSessions {
+			if watchers := g.viewersBySession[sessionID]; watchers != nil {
+				delete(watchers, ctx)
+				if len(watchers) == 0 {
+					delete(g.viewersBySession, sessionID)
+				}
+			}
+		}
+		ctx.watchedMachines = nil
+		ctx.watchedSessions = nil
+		return
+	}
 	for machineID, watchers := range g.viewersByMachine {
 		delete(watchers, ctx)
 		if len(watchers) == 0 {

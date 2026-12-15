@@ -3238,12 +3238,40 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     useEffect(() => {
         const scroller = scrollerRef.current;
         if (!scroller) return undefined;
-        const measure = () => setWidth(scroller.clientWidth);
-        measure();
+        let lastCommitted = scroller.clientWidth;
+        let timer = 0;
+        setWidth(lastCommitted);
         if (typeof ResizeObserver === "undefined") return undefined;
-        const observer = new ResizeObserver(measure);
+        const apply = () => {
+            timer = 0;
+            const next = scroller.clientWidth;
+            if (next === lastCommitted) return;
+            lastCommitted = next;
+            setWidth(next);
+        };
+        const observer = new ResizeObserver(() => {
+            const next = scroller.clientWidth;
+            // Apply initial layout measurement immediately so first render
+            // does not stall; debounce subsequent drag/window resizes to avoid
+            // 60Hz multi-page pdf.js canvas re-rasterization.
+            if (lastCommitted === 0 && next > 0) {
+                if (timer) {
+                    window.clearTimeout(timer);
+                    timer = 0;
+                }
+                lastCommitted = next;
+                setWidth(next);
+                return;
+            }
+            if (Math.abs(next - lastCommitted) < 2) return;
+            if (timer) window.clearTimeout(timer);
+            timer = window.setTimeout(apply, 120);
+        });
         observer.observe(scroller);
-        return () => observer.disconnect();
+        return () => {
+            if (timer) window.clearTimeout(timer);
+            observer.disconnect();
+        };
     }, [pdf, loading]);
 
     useEffect(() => {
@@ -3506,12 +3534,15 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         }));
     };
 
-    const jumpBookmark = (bookmark: PdfBookmark) => {
+    const jumpToPlaceRef = useRef(jumpToPlace);
+    jumpToPlaceRef.current = jumpToPlace;
+
+    const jumpBookmark = useCallback((bookmark: PdfBookmark) => {
         // A note jump names a note, so the bookmark row it replaces must let go.
         // Otherwise its highlight would outlive the jump that set it.
         releaseRailFocus(annotationFocusRef.current, annotationFocusRef.current.gen);
-        jumpToPlace(bookmark.page, bookmark.y, bookmarkFocusRef.current, bookmark.id);
-    };
+        jumpToPlaceRef.current(bookmark.page, bookmark.y, bookmarkFocusRef.current, bookmark.id);
+    }, []);
 
     // A note's anchor is its first selection box. The card may hang above or
     // beside the selection later, but the passage is the place to return to.
@@ -3580,7 +3611,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
     // a hosted share pushes the text to participants. A received note is the
     // host's copy; the next project sync would replace a local edit, so it is
     // left unchanged and is not announced.
-    const updateAnnotation = (id: string, noteText: string) => {
+    const updateAnnotation = useCallback((id: string, noteText: string) => {
         const body = clipPdfAnnotationBody(noteText);
         if (!id || !body) return;
         const stored = loadPdfTranslations(pathRef.current);
@@ -3590,7 +3621,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         const next = stored.map((item) => (item.id === id ? { ...item, translation: body } : item));
         savePdfTranslations(pathRef.current, next);
         notifyPdfAnnotationsChanged(pathRef.current);
-    };
+    }, []);
 
     // Renames a note the reader wrote. A received note is the host's copy,
     // so the next project sync would replace the name; it is not editable.
@@ -3609,7 +3640,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         setMenu(null);
     };
 
-    const resizeNote = (id: string, size: PdfTranslationSize | null) => {
+    const resizeNote = useCallback((id: string, size: PdfTranslationSize | null) => {
         const stored = loadPdfTranslations(pathRef.current);
         const target = stored.find((item) => item.id === id);
         if (!target) return;
@@ -3623,7 +3654,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         });
         savePdfTranslations(pathRef.current, next);
         if (target.kind === "annotation") notifyPdfAnnotationsChanged(pathRef.current);
-    };
+    }, []);
 
     // A finished stroke or box is local to this reader until the companion
     // window hosts this document; that window uploads the project.
@@ -3710,11 +3741,11 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         })();
     };
 
-    const toggleNote = (id: string) => {
+    const toggleNote = useCallback((id: string) => {
         setOpenNoteId((current) => (current === id ? "" : id));
-    };
+    }, []);
 
-    const placeNote = (id: string, place: PdfTranslationPlace | null) => {
+    const placeNote = useCallback((id: string, place: PdfTranslationPlace | null) => {
         if (loadPdfTranslationDrafts(pathRef.current).some((item) => item.id === id)) {
             rememberPdfTranslationPlace(id, place);
             const drafts = loadPdfTranslationDrafts(pathRef.current);
@@ -3738,7 +3769,7 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
         });
         savePdfTranslations(pathRef.current, next);
         if (target.kind === "annotation") notifyPdfAnnotationsChanged(pathRef.current);
-    };
+    }, []);
 
     const onContextMenu = (event: React.MouseEvent) => {
         const target = event.target as HTMLElement | null;
@@ -4014,7 +4045,10 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
             </div>
             <div className="companion-pdf-scroll" ref={scrollerRef} data-testid="companion-pdf-scroll">
                 <div ref={pagesBoxRef}>
-                {pages.map((page) => (
+                {pages.map((page) => {
+                    const pageNotes = notesByPage.get(page) ?? NO_PDF_PAGE_ROWS;
+                    const pageOpenNoteId = openNoteId && pageNotes.some((item) => item.id === openNoteId) ? openNoteId : "";
+                    return (
                     <PdfPageView
                         key={page}
                         lang={lang}
@@ -4028,8 +4062,8 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                         drawTool={drawTool}
                         onAddDrawing={addDrawing}
                         onEraseDrawing={eraseDrawings}
-                        notes={notesByPage.get(page) ?? NO_PDF_PAGE_ROWS}
-                        openNoteId={openNoteId}
+                        notes={pageNotes}
+                        openNoteId={pageOpenNoteId}
                         onToggleNote={toggleNote}
                         onPlaceNote={placeNote}
                         onResizeNote={resizeNote}
@@ -4040,7 +4074,8 @@ export function CompanionPdfReader({ absPath, dataUrl, previewUrl, revision = ""
                         findParts={findByPage.get(page)}
                         findActiveHit={findHits[findActive]?.page === page ? findActive : -1}
                     />
-                ))}
+                    );
+                })}
                 </div>
             </div>
             </div>

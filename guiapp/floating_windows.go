@@ -331,8 +331,26 @@ type windowsFloatingWindow struct {
 	// Pre-computed distance from center for each pixel (avoids sqrt per frame)
 	distMap []float64
 
+	// Reusable per-frame buffer, precomputed halo ring pixels, and persistent
+	// Win32 GDI backing surface (accessed exclusively on the locked Win32
+	// message-loop thread in renderFrame / wmDestroy).
+	frameBuf     *image.NRGBA
+	haloRing     []floatingHaloRingPixel
+	haloRingSize int
+	gdiMemDC     uintptr
+	gdiBitmap    uintptr
+	gdiOldBmp    uintptr
+	gdiBits      unsafe.Pointer
+	gdiSize      int
+
 	// Stop signal for the message loop
 	stopCh chan struct{}
+}
+
+type floatingHaloRingPixel struct {
+	pixIdx     int
+	alphaScale float64
+	blueScale  float64
 }
 
 func newFloatingWindow(app *App) floatingWindow {
@@ -1545,6 +1563,145 @@ func floatingDistanceMap(sz int) []float64 {
 	return distMap
 }
 
+func buildFloatingHaloRing(distMap []float64, sz int) []floatingHaloRingPixel {
+	if sz <= 0 || len(distMap) != sz*sz {
+		return nil
+	}
+	logoRadius := float64(sz)/2 - 8
+	glowOuter := float64(sz) / 2
+	glowRange := glowOuter - logoRadius
+	if glowRange <= 0 {
+		return nil
+	}
+	ring := make([]floatingHaloRingPixel, 0, sz*16)
+	for i, dist := range distMap {
+		if dist > logoRadius && dist <= glowOuter {
+			t := (dist - logoRadius) / glowRange
+			ring = append(ring, floatingHaloRingPixel{
+				pixIdx:     i * 4,
+				alphaScale: 60.0 * (1 - t*t),
+				blueScale:  30.0 * (1 - t),
+			})
+		}
+	}
+	return ring
+}
+
+func (w *windowsFloatingWindow) ensureFrameBuffer(sz int) *image.NRGBA {
+	if w.frameBuf != nil && w.frameBuf.Bounds().Dx() == sz && w.frameBuf.Bounds().Dy() == sz {
+		return w.frameBuf
+	}
+	w.frameBuf = image.NewNRGBA(image.Rect(0, 0, sz, sz))
+	return w.frameBuf
+}
+
+func (w *windowsFloatingWindow) releaseGDIBacking() {
+	if w.gdiMemDC != 0 && w.gdiOldBmp != 0 {
+		procScreenshotSelectObject.Call(w.gdiMemDC, w.gdiOldBmp)
+		w.gdiOldBmp = 0
+	}
+	if w.gdiBitmap != 0 {
+		procScreenshotDeleteObject.Call(w.gdiBitmap)
+		w.gdiBitmap = 0
+	}
+	if w.gdiMemDC != 0 {
+		procScreenshotDeleteDC.Call(w.gdiMemDC)
+		w.gdiMemDC = 0
+	}
+	w.gdiBits = nil
+	w.gdiSize = 0
+}
+
+func (w *windowsFloatingWindow) ensureGDIBacking(sz int) (memDC uintptr, bits unsafe.Pointer, ok bool) {
+	if w.gdiMemDC != 0 && w.gdiBitmap != 0 && w.gdiBits != nil && w.gdiSize == sz {
+		return w.gdiMemDC, w.gdiBits, true
+	}
+	w.releaseGDIBacking()
+	memDC, _, _ = procCreateCompatibleDC.Call(0)
+	if memDC == 0 {
+		return 0, nil, false
+	}
+	bmi := bitmapInfo{
+		BmiHeader: bitmapInfoHeader{
+			BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+			BiWidth:       int32(sz),
+			BiHeight:      -int32(sz), // top-down
+			BiPlanes:      1,
+			BiBitCount:    32,
+			BiCompression: biRgb,
+		},
+	}
+	var dibBits unsafe.Pointer
+	hBitmap, _, _ := procCreateDIBSection.Call(
+		memDC, uintptr(unsafe.Pointer(&bmi)), 0,
+		uintptr(unsafe.Pointer(&dibBits)), 0, 0,
+	)
+	if hBitmap == 0 || dibBits == nil {
+		if hBitmap != 0 {
+			procScreenshotDeleteObject.Call(hBitmap)
+		}
+		procScreenshotDeleteDC.Call(memDC)
+		return 0, nil, false
+	}
+	oldBmp, _, _ := procScreenshotSelectObject.Call(memDC, hBitmap)
+	w.gdiMemDC = memDC
+	w.gdiBitmap = hBitmap
+	w.gdiOldBmp = oldBmp
+	w.gdiBits = dibBits
+	w.gdiSize = sz
+	return memDC, dibBits, true
+}
+
+func (w *windowsFloatingWindow) applyFrameToLayeredWindow(hwnd uintptr, img *image.NRGBA, sz int) {
+	memDC, bits, ok := w.ensureGDIBacking(sz)
+	if !ok {
+		applyNRGBAToLayeredWindow(hwnd, img, sz)
+		return
+	}
+	copyNRGBAToPremulBGRA(unsafe.Slice((*byte)(bits), sz*sz*4), img.Pix)
+	ptSrc := point{0, 0}
+	szW := sizeW{int32(sz), int32(sz)}
+	blend := blendFunction{acSrcOver, 0, 255, acSrcAlpha}
+	procUpdateLayeredWindow.Call(
+		hwnd, 0, 0,
+		uintptr(unsafe.Pointer(&szW)),
+		memDC,
+		uintptr(unsafe.Pointer(&ptSrc)),
+		0,
+		uintptr(unsafe.Pointer(&blend)),
+		uintptr(ulwAlpha),
+	)
+}
+
+func copyNRGBAToPremulBGRA(dst, src []byte) {
+	n := len(src)
+	if len(dst) < n {
+		n = len(dst)
+	}
+	for si := 0; si+3 < n; si += 4 {
+		a := src[si+3]
+		if a == 0 {
+			dst[si+0] = 0
+			dst[si+1] = 0
+			dst[si+2] = 0
+			dst[si+3] = 0
+			continue
+		}
+		if a == 255 {
+			dst[si+0] = src[si+2]
+			dst[si+1] = src[si+1]
+			dst[si+2] = src[si+0]
+			dst[si+3] = 255
+			continue
+		}
+		a16 := uint16(a)
+		dst[si+0] = byte(uint16(src[si+2]) * a16 / 255)
+		dst[si+1] = byte(uint16(src[si+1]) * a16 / 255)
+		dst[si+2] = byte(uint16(src[si+0]) * a16 / 255)
+		dst[si+3] = a
+	}
+}
+
 func normalizeFloatingNativeSize(sz int) int {
 	minWindow := minPetSize + 16
 	maxWindow := maxPetSize + 16
@@ -2650,7 +2807,7 @@ func (w *windowsFloatingWindow) renderFrame() {
 		return
 	}
 
-	frame := image.NewNRGBA(image.Rect(0, 0, sz, sz))
+	frame := w.ensureFrameBuffer(sz)
 	if petEnabled {
 		// The brace clip is long, and a task cue can still replace it. Put the
 		// picked-up pose back only when it is no longer the body, so a frame
@@ -2741,34 +2898,32 @@ func (w *windowsFloatingWindow) renderFrame() {
 		copy(frame.Pix, base.Pix)
 	}
 
-	// Animated pulsing glow overlay - modulate the glow ring alpha.
-	logoRadius := float64(sz)/2 - 8
-	glowOuter := float64(sz) / 2
-	glowRange := glowOuter - logoRadius
+	// Animated pulsing glow overlay - modulate only the precomputed outer
+	// annulus pixels instead of scanning all sz*sz pixels every 50ms.
+	if w.haloRingSize != sz || w.haloRing == nil {
+		w.haloRing = buildFloatingHaloRing(distMap, sz)
+		w.haloRingSize = sz
+	}
 	pulse := 0.5 + 0.5*math.Sin(phase) // 0..1 pulsing
-
-	for i := 0; i < sz*sz; i++ {
-		dist := distMap[i]
-		if dist > logoRadius && dist <= glowOuter {
-			t := (dist - logoRadius) / glowRange
-			extraAlpha := uint8(float64(60) * pulse * (1 - t*t))
-			idx := i * 4
-			a := frame.Pix[idx+3]
-			newA := uint16(a) + uint16(extraAlpha)
+	if pulse > 0 {
+		pix := frame.Pix
+		for _, p := range w.haloRing {
+			idx := p.pixIdx
+			extraAlpha := uint8(p.alphaScale * pulse)
+			newA := uint16(pix[idx+3]) + uint16(extraAlpha)
 			if newA > 255 {
 				newA = 255
 			}
-			frame.Pix[idx+3] = byte(newA)
-			b := frame.Pix[idx+2]
-			newB := uint16(b) + uint16(float64(30)*pulse*(1-t))
+			pix[idx+3] = byte(newA)
+			newB := uint16(pix[idx+2]) + uint16(p.blueScale*pulse)
 			if newB > 255 {
 				newB = 255
 			}
-			frame.Pix[idx+2] = byte(newB)
+			pix[idx+2] = byte(newB)
 		}
 	}
 
-	applyNRGBAToLayeredWindow(hwnd, frame, sz)
+	w.applyFrameToLayeredWindow(hwnd, frame, sz)
 }
 
 // petStateTransitionPose gives each semantic pack image a short, readable
@@ -2851,9 +3006,15 @@ func renderScaledPetFrame(dst, src *image.NRGBA, scale, offsetX, offsetY, alpha 
 		rect = rect.Add(image.Pt(0, b.Max.Y-rect.Max.Y))
 	}
 	if alpha >= 0.999 {
+		if rect == b && src.Bounds() == b && len(dst.Pix) == len(src.Pix) {
+			copy(dst.Pix, src.Pix)
+			return
+		}
+		clear(dst.Pix)
 		xdraw.CatmullRom.Scale(dst, rect, src, src.Bounds(), xdraw.Over, nil)
 		return
 	}
+	clear(dst.Pix)
 	tmp := image.NewNRGBA(dst.Bounds())
 	xdraw.CatmullRom.Scale(tmp, rect, src, src.Bounds(), xdraw.Over, nil)
 	alphaOverNRGBA(dst, tmp, alpha)
@@ -2916,16 +3077,7 @@ func applyNRGBAToLayeredWindow(hwnd uintptr, img *image.NRGBA, sz int) {
 	defer procScreenshotSelectObject.Call(memDC, oldBmp)
 
 	// Copy NRGBA to pre-multiplied BGRA.
-	pixelSlice := unsafe.Slice((*byte)(bits), sz*sz*4)
-	for i := 0; i < sz*sz; i++ {
-		si := i * 4
-		r, g, b, a := img.Pix[si], img.Pix[si+1], img.Pix[si+2], img.Pix[si+3]
-		a16 := uint16(a)
-		pixelSlice[si+0] = byte(uint16(b) * a16 / 255)
-		pixelSlice[si+1] = byte(uint16(g) * a16 / 255)
-		pixelSlice[si+2] = byte(uint16(r) * a16 / 255)
-		pixelSlice[si+3] = a
-	}
+	copyNRGBAToPremulBGRA(unsafe.Slice((*byte)(bits), sz*sz*4), img.Pix)
 
 	ptSrc := point{0, 0}
 	szW := sizeW{int32(sz), int32(sz)}
@@ -3217,6 +3369,7 @@ func floatingWndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 
 	case wmDestroy:
 		if w != nil {
+			w.releaseGDIBacking()
 			w.mu.Lock()
 			if w.hwnd == hwnd {
 				w.hwnd = 0

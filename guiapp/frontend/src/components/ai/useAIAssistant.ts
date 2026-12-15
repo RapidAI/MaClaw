@@ -1572,10 +1572,10 @@ function isExplicitHistoryResetCommand(text: string): boolean {
 }
 
 
-function serializePersistedMessages(msgs: ChatMessage[]): string | null {
+function preparePersistedMessages(msgs: ChatMessage[]): ChatMessage[] {
     // Only persist meaningful messages; skip progress/system and blank shells.
     // Strip image payloads to avoid blowing up localStorage (5MB limit).
-    const toSave = msgs
+    return msgs
         .filter(hasPersistableMessageContent)
         .filter(isLocalChatMessage)
         .slice(-MAX_PERSISTED_MESSAGES)
@@ -1597,6 +1597,10 @@ function serializePersistedMessages(msgs: ChatMessage[]): string | null {
                 attachments: rest.attachments.map(({ thumbnailDataUrl: ___, ...attachment }) => attachment),
             };
         });
+}
+
+function serializePersistedMessages(msgs: ChatMessage[]): string | null {
+    const toSave = preparePersistedMessages(msgs);
     return toSave.length === 0 ? null : JSON.stringify(toSave);
 }
 
@@ -4831,9 +4835,29 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         try { return { value: localStorage.getItem("ai_assistant_local_draft") || "", external: false }; } catch { return { value: "", external: false }; }
     });
     const draftInputValue = draftInput.value;
+    const latestDraftInputRef = useRef(draftInputValue);
+    latestDraftInputRef.current = draftInputValue;
+    const lastSavedDraftRef = useRef(draftInputValue);
     useEffect(() => {
-        try { localStorage.setItem("ai_assistant_local_draft", draftInputValue); } catch { }
+        if (draftInputValue === lastSavedDraftRef.current) return;
+        const flush = (val: string) => {
+            lastSavedDraftRef.current = val;
+            try { localStorage.setItem("ai_assistant_local_draft", val); } catch { }
+        };
+        if (draftInputValue === "") {
+            flush("");
+            return;
+        }
+        const timer = setTimeout(() => flush(draftInputValue), 300);
+        return () => clearTimeout(timer);
     }, [draftInputValue]);
+    useEffect(() => () => {
+        const val = latestDraftInputRef.current;
+        if (val !== lastSavedDraftRef.current) {
+            lastSavedDraftRef.current = val;
+            try { localStorage.setItem("ai_assistant_local_draft", val); } catch { }
+        }
+    }, []);
     // The composer's own publish: the owner mirrors what we handed it. The
     // composer still owns the text, so this is not a write from the outside.
     const publishDraftInputValue = useCallback((text: string) => {
@@ -6562,8 +6586,13 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
     const persistQueueRef = useRef<Promise<boolean>>(Promise.resolve(true));
     const sideStreamCoalescersRef = useRef<Set<{ dispose: () => void }>>(new Set());
 
-    const persistUIState = useCallback((nextMessages: ChatMessage[], nextHistory: PromptHistoryEntry[], nextBoundary: string | null): Promise<boolean> => {
-        const messagesToSave = parseSerializedMessages(serializePersistedMessages(nextMessages));
+    const persistUIState = useCallback((
+        nextMessages: ChatMessage[],
+        nextHistory: PromptHistoryEntry[],
+        nextBoundary: string | null,
+        preparedMessages?: ChatMessage[],
+    ): Promise<boolean> => {
+        const messagesToSave = preparedMessages ?? preparePersistedMessages(nextMessages);
         const historyToSave = normalizePromptHistory(nextHistory);
         const promptAttachments = historyToSave.map(entry => entry.attachments);
         const payload = {
@@ -6640,10 +6669,11 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
             if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
             persistTimerRef.current = setTimeout(() => {
                 persistTimerRef.current = null;
-                const payload = serializePersistedMessages(latestMessagesRef.current);
+                const prepared = preparePersistedMessages(latestMessagesRef.current);
+                const payload = prepared.length === 0 ? null : JSON.stringify(prepared);
                 if (payload === lastPersistedPayloadRef.current) return;
                 const promptPayload = JSON.stringify(latestPromptsRef.current);
-                void persistUIState(latestMessagesRef.current, latestPromptsRef.current, contextBoundaryMessageIDRef.current)
+                void persistUIState(latestMessagesRef.current, latestPromptsRef.current, contextBoundaryMessageIDRef.current, prepared)
                     .then((saved) => {
                         if (!saved) return;
                         lastPersistedPayloadRef.current = payload;
@@ -6659,8 +6689,9 @@ export function useAIAssistant(options?: UseAIAssistantOptions) {
         if (nextPayload === lastPersistedPromptsPayloadRef.current) {
             return;
         }
-        const messagePayload = serializePersistedMessages(latestMessagesRef.current);
-        void persistUIState(latestMessagesRef.current, promptHistory, contextBoundaryMessageIDRef.current)
+        const preparedMessages = preparePersistedMessages(latestMessagesRef.current);
+        const messagePayload = preparedMessages.length === 0 ? null : JSON.stringify(preparedMessages);
+        void persistUIState(latestMessagesRef.current, promptHistory, contextBoundaryMessageIDRef.current, preparedMessages)
             .then((saved) => {
                 if (!saved) return;
                 lastPersistedPayloadRef.current = messagePayload;

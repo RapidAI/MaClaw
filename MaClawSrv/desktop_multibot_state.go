@@ -66,45 +66,120 @@ func saveMultibotState(st multibotState) {
 func desktopNotifyTake(runKey string, limit int) bool {
 	multibotStateMu.Lock()
 	defer multibotStateMu.Unlock()
-	st := loadMultibotState()
-	c := st.Runs[runKey]
-	if c.N >= limit {
+	jsonPath := multibotStatePath()
+	db, release, err := acquireMultibotDBLocked(jsonPath)
+	if err != nil {
 		return false
 	}
-	c.N++
-	c.At = time.Now().UTC().Format(time.RFC3339)
-	st.Runs[runKey] = c
-	saveMultibotState(st)
+	defer release()
+	now := time.Now().UTC()
+	var n int
+	var at string
+	if err := db.QueryRow(`SELECT n, at FROM multibot_runs WHERE run_key = ?`, runKey).Scan(&n, &at); err == nil {
+		if !multibotTimestampFresh(at, now) {
+			n = 0
+		}
+	}
+	if n >= limit {
+		return false
+	}
+	n++
+	stamp := now.Format(time.RFC3339)
+	if _, err := db.Exec(
+		`INSERT INTO multibot_runs(run_key, n, at) VALUES(?,?,?)
+		 ON CONFLICT(run_key) DO UPDATE SET n = excluded.n, at = excluded.at`,
+		runKey, n, stamp,
+	); err != nil {
+		closeCachedMultibotDBLocked()
+		return false
+	}
+	pruneExpiredMultibotRowsLocked(db, multibotDBPath(jsonPath), now)
 	return true
 }
 
 func desktopNotifyGiveBack(runKey string) {
 	multibotStateMu.Lock()
 	defer multibotStateMu.Unlock()
-	st := loadMultibotState()
-	if c, ok := st.Runs[runKey]; ok && c.N > 0 {
-		c.N--
-		st.Runs[runKey] = c
-		saveMultibotState(st)
+	jsonPath := multibotStatePath()
+	db, release, err := acquireMultibotDBLocked(jsonPath)
+	if err != nil {
+		return
+	}
+	defer release()
+	now := time.Now().UTC()
+	var n int
+	var at string
+	if err := db.QueryRow(`SELECT n, at FROM multibot_runs WHERE run_key = ?`, runKey).Scan(&n, &at); err != nil {
+		return
+	}
+	if !multibotTimestampFresh(at, now) || n <= 0 {
+		return
+	}
+	if _, err := db.Exec(`UPDATE multibot_runs SET n = ? WHERE run_key = ?`, n-1, runKey); err != nil {
+		closeCachedMultibotDBLocked()
 	}
 }
 
 // desktopInboxFirstSeen marks ids as shown and returns, per id, whether it
 // was new.
 func desktopInboxFirstSeen(scope string, ids []string) []bool {
+	out := make([]bool, len(ids))
+	if len(ids) == 0 {
+		return out
+	}
 	multibotStateMu.Lock()
 	defer multibotStateMu.Unlock()
-	st := loadMultibotState()
-	out := make([]bool, len(ids))
-	stamp := time.Now().UTC().Format(time.RFC3339)
+	jsonPath := multibotStatePath()
+	db, release, err := acquireMultibotDBLocked(jsonPath)
+	if err != nil {
+		return out
+	}
+	defer release()
+	now := time.Now().UTC()
+	stamp := now.Format(time.RFC3339)
+	tx, err := db.Begin()
+	if err != nil {
+		closeCachedMultibotDBLocked()
+		return out
+	}
+	selectStmt, err := tx.Prepare(`SELECT at FROM multibot_seen WHERE seen_key = ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		closeCachedMultibotDBLocked()
+		return out
+	}
+	defer selectStmt.Close()
+	upsertStmt, err := tx.Prepare(`INSERT INTO multibot_seen(seen_key, at) VALUES(?,?) ON CONFLICT(seen_key) DO UPDATE SET at = excluded.at`)
+	if err != nil {
+		_ = tx.Rollback()
+		closeCachedMultibotDBLocked()
+		return out
+	}
+	defer upsertStmt.Close()
+	dirty := false
 	for i, id := range ids {
 		k := scope + "|" + id
-		if _, ok := st.Seen[k]; !ok {
-			out[i] = true
-			st.Seen[k] = stamp
+		var existingAt string
+		if err := selectStmt.QueryRow(k).Scan(&existingAt); err == nil && multibotTimestampFresh(existingAt, now) {
+			continue
 		}
+		out[i] = true
+		if _, err := upsertStmt.Exec(k, stamp); err != nil {
+			_ = tx.Rollback()
+			closeCachedMultibotDBLocked()
+			return make([]bool, len(ids))
+		}
+		dirty = true
 	}
-	saveMultibotState(st)
+	if dirty {
+		if err := tx.Commit(); err != nil {
+			closeCachedMultibotDBLocked()
+			return make([]bool, len(ids))
+		}
+		pruneExpiredMultibotRowsLocked(db, multibotDBPath(jsonPath), now)
+	} else {
+		_ = tx.Rollback()
+	}
 	return out
 }
 

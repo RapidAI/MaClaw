@@ -546,11 +546,19 @@ export const BubaoTitlePet = memo(function BubaoTitlePet({ skin, animate }: { sk
             }
         };
 
+        // Reading bar.offsetWidth on every 60-144Hz rAF tick forces a synchronous
+        // layout whenever the DOM changed in that frame. ResizeObserver already
+        // calls park() when the bar hides, so throttle the fallback poll to 500ms.
+        let lastWidthCheckAt = nowMs();
+        const hasResizeObserver = typeof ResizeObserver === 'function';
         const onClock = (now: number) => {
             if (stoppedRef.current || parked) return;
-            if (bar.offsetWidth <= 0) {
-                park();
-                return;
+            if (!hasResizeObserver || now - lastWidthCheckAt >= 500) {
+                lastWidthCheckAt = now;
+                if (bar.offsetWidth <= 0) {
+                    park();
+                    return;
+                }
             }
             const dt = Math.max(0, now - last);
             last = now;

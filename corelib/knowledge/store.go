@@ -3189,36 +3189,86 @@ func (s *SQLiteStore) hydrateSearchResultNodeMetadata(ctx context.Context, resul
 	if len(results) == 0 {
 		return nil
 	}
-	stmt, err := s.db.PrepareContext(ctx, `SELECT COALESCE(parent_id, ''), COALESCE(metadata_json, '{}') FROM document_nodes WHERE id = ?`)
-	if err != nil {
-		return err
-	}
-	defer stmt.Close()
+	var nodeIDs []string
+	seen := make(map[string]struct{}, len(results))
 	for i := range results {
 		nodeID := strings.TrimSpace(results[i].NodeID)
 		if nodeID == "" {
 			continue
 		}
-		var parentID, metadataJSON string
-		err := stmt.QueryRowContext(ctx, nodeID).Scan(&parentID, &metadataJSON)
-		if err == sql.ErrNoRows {
-			continue
+		if _, ok := seen[nodeID]; !ok {
+			seen[nodeID] = struct{}{}
+			nodeIDs = append(nodeIDs, nodeID)
 		}
+	}
+	if len(nodeIDs) == 0 {
+		return nil
+	}
+	type nodeMetaRow struct {
+		parentID     string
+		language     string
+		script       string
+		imageAssetID string
+	}
+	metaByID := make(map[string]nodeMetaRow, len(nodeIDs))
+	for start := 0; start < len(nodeIDs); start += knowledgeHydrateBatchSize {
+		end := start + knowledgeHydrateBatchSize
+		if end > len(nodeIDs) {
+			end = len(nodeIDs)
+		}
+		chunk := nodeIDs[start:end]
+		placeholders := strings.Repeat("?,", len(chunk))
+		placeholders = placeholders[:len(placeholders)-1]
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT id, COALESCE(parent_id, ''), COALESCE(metadata_json, '{}') FROM document_nodes WHERE id IN (`+placeholders+`)`, args...)
 		if err != nil {
 			return err
 		}
-		metadata := make(map[string]string)
-		_ = json.Unmarshal([]byte(metadataJSON), &metadata)
-		results[i].ParentNodeID = parentID
-		results[i].Language = metadata["language"]
-		results[i].Script = metadata["script"]
+		for rows.Next() {
+			var id, parentID, metadataJSON string
+			if err := rows.Scan(&id, &parentID, &metadataJSON); err != nil {
+				rows.Close()
+				return err
+			}
+			var row nodeMetaRow
+			row.parentID = parentID
+			if metadataJSON != "" && metadataJSON != "{}" {
+				metadata := make(map[string]string)
+				_ = json.Unmarshal([]byte(metadataJSON), &metadata)
+				row.language = metadata["language"]
+				row.script = metadata["script"]
+				row.imageAssetID = metadata[MetaImageAssetID]
+			}
+			metaByID[id] = row
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+	}
+	for i := range results {
+		nodeID := strings.TrimSpace(results[i].NodeID)
+		if nodeID == "" {
+			continue
+		}
+		meta, ok := metaByID[nodeID]
+		if !ok {
+			continue
+		}
+		results[i].ParentNodeID = meta.parentID
+		results[i].Language = meta.language
+		results[i].Script = meta.script
 		// Image assets have a stable, opaque identifier recorded at import time.
 		// Surface it through Media as soon as the result is hydrated so callers do
 		// not have to reconstruct an embedded-image asset ID from source/node IDs.
 		// The field is safe to expose: it is an asset lookup key, never a host path
 		// or image payload.
 		if results[i].NodeType == NodeTypeImage {
-			if assetID := metadata[MetaImageAssetID]; ImageAssetIDBelongsToSourceID(assetID, results[i].Source.ID) {
+			if assetID := meta.imageAssetID; ImageAssetIDBelongsToSourceID(assetID, results[i].Source.ID) {
 				if results[i].Media == nil {
 					results[i].Media = &SearchResultMedia{}
 				}

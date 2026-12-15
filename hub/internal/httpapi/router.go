@@ -128,6 +128,60 @@ func NewRouter(
 	knowledgeShares store.KnowledgeShareRepository,
 	tenantRepoOpt ...store.TenantRepository,
 ) http.Handler {
+	return NewRouterWithReadDB(
+		admins, identity, centerSvc, mailer, gateway, deviceSvc, sessionSvc,
+		invitationSvc, emailInviteRepo, system, hubDB, hubDB, llmPromptCache,
+		adminAudit, failureLogs, feishuNotifier, feishuPlugin, qqbotPlugin,
+		wecomPlugin, dingtalkPlugin, hubLLMStatusFn, convStatsFn, chatStore,
+		chatChannelSvc, chatMessageSvc, chatFileSvc, chatReadReceiptSvc,
+		chatPresenceSvc, chatVoiceSignaling, chatNotifier, securitySvc, hubCfg,
+		configPath, ensureTLSCert, tenantIMRuntimeReloader, knowledgeShares,
+		tenantRepoOpt...,
+	)
+}
+
+func NewRouterWithReadDB(
+	admins *auth.AdminService,
+	identity *auth.IdentityService,
+	centerSvc *center.Service,
+	mailer *mail.Service,
+	gateway *ws.Gateway,
+	deviceSvc *device.Service,
+	sessionSvc *session.Service,
+	invitationSvc *invitation.Service,
+	emailInviteRepo store.EmailInviteRepository,
+	system store.SystemSettingsRepository,
+	hubDB *sql.DB,
+	hubReadDB *sql.DB,
+	llmPromptCache *llmcache.Cache,
+	adminAudit store.AdminAuditRepository,
+	failureLogs store.FailureEventLogRepository,
+	feishuNotifier *feishu.Notifier,
+	feishuPlugin *feishu.FeishuPlugin,
+	qqbotPlugin *qqbot.Plugin,
+	wecomPlugin *wecom.Plugin,
+	dingtalkPlugin *dingtalk.Plugin,
+	hubLLMStatusFn func(context.Context) string,
+	convStatsFn func() (int, int),
+	chatStore *chat.Store,
+	chatChannelSvc *chat.ChannelService,
+	chatMessageSvc *chat.MessageService,
+	chatFileSvc *chat.FileService,
+	chatReadReceiptSvc *chat.ReadReceiptService,
+	chatPresenceSvc *chat.PresenceService,
+	chatVoiceSignaling *chat.VoiceSignaling,
+	chatNotifier *chat.Notifier,
+	securitySvc *security.SecurityService,
+	hubCfg *config.Config,
+	configPath string,
+	ensureTLSCert func(certFile, keyFile string) error,
+	tenantIMRuntimeReloader TenantIMRuntimeReloader,
+	knowledgeShares store.KnowledgeShareRepository,
+	tenantRepoOpt ...store.TenantRepository,
+) http.Handler {
+	if hubReadDB == nil {
+		hubReadDB = hubDB
+	}
 	var tenantRepo store.TenantRepository
 	if len(tenantRepoOpt) > 0 {
 		tenantRepo = tenantRepoOpt[0]
@@ -142,8 +196,8 @@ func NewRouter(
 	var platformMachines platformMachineLister
 	var userReferralRepo store.UserReferralRepository
 	if hubDB != nil && identity != nil && tenantRepo != nil {
-		userReferralRepo = storesqlite.NewUserReferralRepository(hubDB, hubDB)
-		system = userReferralMetricSystemSettings{SystemSettingsRepository: system, repo: userReferralRepo, usage: storesqlite.NewLLMUsageRepository(hubDB, hubDB), billing: storesqlite.NewLLMBillingLedgerRepository(hubDB, hubDB), reports: storesqlite.NewLLMUsageReportRepository(hubDB, hubDB)}
+		userReferralRepo = storesqlite.NewUserReferralRepository(hubDB, hubReadDB)
+		system = userReferralMetricSystemSettings{SystemSettingsRepository: system, repo: userReferralRepo, usage: storesqlite.NewLLMUsageRepository(hubDB, hubReadDB), billing: storesqlite.NewLLMBillingLedgerRepository(hubDB, hubReadDB), reports: storesqlite.NewLLMUsageReportRepository(hubDB, hubReadDB)}
 	}
 	if identity != nil {
 		userLookup = identity.UsersRepo()
@@ -220,7 +274,7 @@ func NewRouter(
 		settings.Enabled = enabled
 		host := digitalasset.NewKnowledgeHost(runtimeDataDir, settings.MaxOpenLibraries)
 		digitalAssetSvc = &digitalasset.Service{
-			Repo:     storesqlite.NewDigitalAssetRepository(hubDB, hubDB),
+			Repo:     storesqlite.NewDigitalAssetRepository(hubDB, hubReadDB),
 			Host:     host,
 			ACL:      &digitalasset.Evaluator{Groups: digitalasset.SecurityGroupLookup{Service: securitySvc}, AncestorMatch: true},
 			Limiter:  digitalasset.NewSyncLimiter(settings.PerUserPullRPM, settings.PerTenantConcurrentPulls),
@@ -343,7 +397,7 @@ func NewRouter(
 	mux.HandleFunc("POST /api/admin/password", requireAdmin(AdminChangePasswordHandler(admins)))
 	mux.HandleFunc("POST /api/admin/profile", requireAdmin(AdminUpdateProfileHandler(admins, centerSvc)))
 	if tenantRepo != nil {
-		mux.HandleFunc("GET /api/admin/tenants", requireGlobalAdmin(AdminTenantsListWithAuthHandler(tenantRepo, centerSvc, nil, hubDB)))
+		mux.HandleFunc("GET /api/admin/tenants", requireGlobalAdmin(AdminTenantsListWithAuthHandler(tenantRepo, centerSvc, nil, hubReadDB)))
 		mux.HandleFunc("POST /api/admin/tenants", requireGlobalAdmin(AdminTenantCreateWithPlatformCallbackHandler(system, tenantRepo, admins, adminAudit, centerSvc)))
 		mux.HandleFunc("GET /api/admin/tenants/{tenantId}", requireAdmin(AdminTenantDetailHandler(tenantRepo)))
 		mux.HandleFunc("PATCH /api/admin/tenants/{tenantId}/domains", requireAdmin(AdminTenantDomainsUpdateWithPlatformCallbackHandler(system, tenantRepo, adminAudit)))

@@ -718,8 +718,8 @@ func TestBuildCodingSubAgentCodeFileEventsEmitsImagePathOnly(t *testing.T) {
 	if !isCodePreviewImageFile("shot.png") || isCodePreviewImageFile("icon.svg") || isCodePreviewImageFile("asset.bin") {
 		t.Fatal("image classification drifted from the preview pane")
 	}
-	if !cloudAgentInAppPreviewExt("assets/shot.png") || !cloudAgentInAppPreviewExt("a.pdf") {
-		t.Fatal("png and pdf must be cacheable for the in-app viewer")
+	if !cloudAgentInAppPreviewExt("assets/shot.png") || !cloudAgentInAppPreviewExt("a.pdf") || !cloudAgentInAppPreviewExt("bundle.zip") {
+		t.Fatal("png, pdf, and zip must be cacheable for the in-app viewer")
 	}
 	if cloudAgentInAppPreviewExt("main.cpp") || cloudAgentInAppPreviewExt("notes.doc") || cloudAgentInAppPreviewExt("icon.svg") {
 		t.Fatal("source, legacy doc, and svg stay off the binary cache")

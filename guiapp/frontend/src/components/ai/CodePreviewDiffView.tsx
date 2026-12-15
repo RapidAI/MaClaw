@@ -188,19 +188,22 @@ function DiffSeparatorRow({ colSpan, children }: { colSpan: number; children: Re
 
 // ── Rows ──
 
-function SplitRow({
+const SplitRow = React.memo(function SplitRow({
     row,
     language,
     theme,
-    matchClass,
-    dataAttrs,
+    changeIndex,
+    isMatch,
+    isActiveMatch,
 }: {
     row: DiffRow;
     language: string;
     theme: CodePreviewTheme;
-    matchClass: string;
-    dataAttrs: Record<string, string | undefined>;
+    changeIndex: number;
+    isMatch: boolean;
+    isActiveMatch: boolean;
 }) {
+    const matchClass = isActiveMatch ? 'cp-diff-row-match-active' : isMatch ? 'cp-diff-row-match' : '';
     const oldFilled = row.kind !== 'add';
     const newFilled = row.kind !== 'delete';
     // Unchanged rows stay neutral; only the half that actually changed is tinted,
@@ -214,7 +217,14 @@ function SplitRow({
     const oldSign = oldFilled && row.kind !== 'unchanged' ? '-' : '';
     const newSign = newFilled && row.kind !== 'unchanged' ? '+' : '';
     return (
-        <tr className={`cp-diff-row cp-diff-row-split cp-diff-row-${row.kind} ${matchClass}`} {...dataAttrs}>
+        <tr
+            className={`cp-diff-row cp-diff-row-split cp-diff-row-${row.kind} ${matchClass}`}
+            data-line={row.newLineNum != null ? String(row.newLineNum) : undefined}
+            data-change-index={changeIndex >= 0 ? String(changeIndex) : undefined}
+            data-diff-kind={row.kind}
+            data-find-match={isMatch ? 'true' : undefined}
+            data-find-active={isActiveMatch ? 'true' : undefined}
+        >
             <Gutter value={oldFilled ? row.oldLineNum : undefined} />
             <Sign value={oldSign} className={oldSign ? 'cp-diff-sign-del' : undefined} />
             <DiffCell
@@ -237,54 +247,82 @@ function SplitRow({
             />
         </tr>
     );
-}
+});
 
-function InlineRow({
+const InlineRow = React.memo(function InlineRow({
     row,
     language,
     theme,
-    matchClass,
-    dataAttrs,
+    changeIndex,
+    isMatch,
+    isActiveMatch,
 }: {
     row: DiffRow;
     language: string;
     theme: CodePreviewTheme;
-    matchClass: string;
-    dataAttrs: Record<string, string | undefined>;
+    changeIndex: number;
+    isMatch: boolean;
+    isActiveMatch: boolean;
 }) {
-    const parts: React.ReactNode[] = [];
+    const matchClass = isActiveMatch ? 'cp-diff-row-match-active' : isMatch ? 'cp-diff-row-match' : '';
+    const dataLine = row.newLineNum != null ? String(row.newLineNum) : undefined;
+    const dataChangeIndex = changeIndex >= 0 ? String(changeIndex) : undefined;
+    const dataFindMatch = isMatch ? 'true' : undefined;
+    const dataFindActive = isActiveMatch ? 'true' : undefined;
     if (row.kind === 'modify') {
-        parts.push(
-            <tr key="old" className={`cp-diff-row cp-diff-row-inline cp-diff-row-modold ${matchClass}`} {...dataAttrs}>
-                <Gutter value={row.oldLineNum} />
-                <Gutter />
-                <Sign value="-" className="cp-diff-sign-del" />
-                <DiffCell text={row.oldText} segments={row.oldSegments} cellClass="cp-diff-cell-del" language={language} theme={theme} markClass="cp-diff-mark-del" />
-            </tr>,
+        return (
+            <>
+                <tr
+                    key="old"
+                    className={`cp-diff-row cp-diff-row-inline cp-diff-row-modold ${matchClass}`}
+                    data-line={dataLine}
+                    data-change-index={dataChangeIndex}
+                    data-diff-kind={row.kind}
+                    data-find-match={dataFindMatch}
+                    data-find-active={dataFindActive}
+                >
+                    <Gutter value={row.oldLineNum} />
+                    <Gutter />
+                    <Sign value="-" className="cp-diff-sign-del" />
+                    <DiffCell text={row.oldText} segments={row.oldSegments} cellClass="cp-diff-cell-del" language={language} theme={theme} markClass="cp-diff-mark-del" />
+                </tr>
+                <tr
+                    key="new"
+                    className={`cp-diff-row cp-diff-row-inline cp-diff-row-modnew ${matchClass}`}
+                    data-line={dataLine}
+                    data-change-index={dataChangeIndex}
+                    data-diff-kind={row.kind}
+                    data-find-match={dataFindMatch}
+                    data-find-active={dataFindActive}
+                >
+                    <Gutter />
+                    <Gutter value={row.newLineNum} />
+                    <Sign value="+" className="cp-diff-sign-add" />
+                    <DiffCell text={row.newText} segments={row.newSegments} cellClass="cp-diff-cell-add" language={language} theme={theme} markClass="cp-diff-mark-add" />
+                </tr>
+            </>
         );
-        parts.push(
-            <tr key="new" className={`cp-diff-row cp-diff-row-inline cp-diff-row-modnew ${matchClass}`} {...dataAttrs}>
-                <Gutter />
-                <Gutter value={row.newLineNum} />
-                <Sign value="+" className="cp-diff-sign-add" />
-                <DiffCell text={row.newText} segments={row.newSegments} cellClass="cp-diff-cell-add" language={language} theme={theme} markClass="cp-diff-mark-add" />
-            </tr>,
-        );
-        return <>{parts}</>;
     }
     const sign = row.kind === 'add' ? '+' : row.kind === 'delete' ? '-' : '';
     const signClass = row.kind === 'add' ? 'cp-diff-sign-add' : row.kind === 'delete' ? 'cp-diff-sign-del' : undefined;
     const cellClass = row.kind === 'add' ? 'cp-diff-cell-add' : row.kind === 'delete' ? 'cp-diff-cell-del' : '';
     const text = row.kind === 'delete' ? row.oldText : row.newText;
     return (
-        <tr className={`cp-diff-row cp-diff-row-inline cp-diff-row-${row.kind} ${matchClass}`} {...dataAttrs}>
+        <tr
+            className={`cp-diff-row cp-diff-row-inline cp-diff-row-${row.kind} ${matchClass}`}
+            data-line={dataLine}
+            data-change-index={dataChangeIndex}
+            data-diff-kind={row.kind}
+            data-find-match={dataFindMatch}
+            data-find-active={dataFindActive}
+        >
             <Gutter value={row.kind === 'add' ? undefined : row.oldLineNum} />
             <Gutter value={row.kind === 'delete' ? undefined : row.newLineNum} />
             <Sign value={sign} className={signClass} />
             <DiffCell text={text} cellClass={cellClass} language={language} theme={theme} markClass={row.kind === 'delete' ? 'cp-diff-mark-del' : 'cp-diff-mark-add'} />
         </tr>
     );
-}
+});
 
 // ── Items (rows + hunk headers + collapsed gaps) ──
 
@@ -549,17 +587,9 @@ export const CodePreviewDiffView = React.memo(function CodePreviewDiffView({
                 const contentLineIdx = row.newLineNum != null ? row.newLineNum - 1 : -1;
                 const isMatch = contentLineIdx >= 0 && matchSet.has(contentLineIdx);
                 const isActiveMatch = contentLineIdx >= 0 && contentLineIdx === activeMatchLine;
-                const matchClass = isActiveMatch ? 'cp-diff-row-match-active' : isMatch ? 'cp-diff-row-match' : '';
-                const dataAttrs: Record<string, string | undefined> = {
-                    'data-line': row.newLineNum != null ? String(row.newLineNum) : undefined,
-                    'data-change-index': item.changeIndex >= 0 ? String(item.changeIndex) : undefined,
-                    'data-diff-kind': row.kind,
-                    'data-find-match': isMatch ? 'true' : undefined,
-                    'data-find-active': isActiveMatch ? 'true' : undefined,
-                };
                 return mode === 'split'
-                    ? <SplitRow key={item.key} row={row} language={language} theme={theme} matchClass={matchClass} dataAttrs={dataAttrs} />
-                    : <InlineRow key={item.key} row={row} language={language} theme={theme} matchClass={matchClass} dataAttrs={dataAttrs} />;
+                    ? <SplitRow key={item.key} row={row} language={language} theme={theme} changeIndex={item.changeIndex} isMatch={isMatch} isActiveMatch={isActiveMatch} />
+                    : <InlineRow key={item.key} row={row} language={language} theme={theme} changeIndex={item.changeIndex} isMatch={isMatch} isActiveMatch={isActiveMatch} />;
             })}
             </tbody>
         </table>

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -61,7 +62,47 @@ func pruneDesktopBotLocalStoreTable(tx *sql.Tx, table string) error {
 	return nil
 }
 
-var desktopBotLocalStoreMu sync.Mutex
+var (
+	desktopBotLocalStoreMu           sync.Mutex
+	desktopBotLocalStoreDB           *sql.DB
+	desktopBotLocalStoreDBPathCached string
+)
+
+func closeDesktopBotLocalStoreDBLocked() {
+	if desktopBotLocalStoreDB != nil {
+		_ = desktopBotLocalStoreDB.Close()
+		desktopBotLocalStoreDB = nil
+		desktopBotLocalStoreDBPathCached = ""
+	}
+}
+
+func closeDesktopBotLocalStoreDB() {
+	desktopBotLocalStoreMu.Lock()
+	closeDesktopBotLocalStoreDBLocked()
+	desktopBotLocalStoreMu.Unlock()
+}
+
+func acquireDesktopBotLocalStoreDBLocked(dbPath string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openDesktopBotLocalStoreDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		db.SetMaxIdleConns(0)
+		return db, func() { _ = db.Close() }, nil
+	}
+	if desktopBotLocalStoreDB != nil && desktopBotLocalStoreDBPathCached == dbPath {
+		return desktopBotLocalStoreDB, func() {}, nil
+	}
+	closeDesktopBotLocalStoreDBLocked()
+	db, err := openDesktopBotLocalStoreDB(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	desktopBotLocalStoreDB = db
+	desktopBotLocalStoreDBPathCached = dbPath
+	return db, func() {}, nil
+}
 
 func (a *App) desktopBotLocalStoreDBPath() string {
 	return filepath.Join(a.GetDataDir(), desktopBotLocalStoreDBFile)
@@ -89,7 +130,8 @@ func openDesktopBotLocalStoreDB(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open desktop bot local store: %w", err)
 	}
-	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"} {
+	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA busy_timeout=5000"} {
 		if _, err := db.Exec(pragma); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("configure desktop bot local store: %w", err)
@@ -103,6 +145,7 @@ func openDesktopBotLocalStoreDB(dbPath string) (*sql.DB, error) {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (user_key, bot_id)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_transcript_updated_at ON bot_transcript(updated_at)`,
 		`CREATE TABLE IF NOT EXISTS bot_seen (
 			user_key TEXT NOT NULL,
 			bot_id TEXT NOT NULL,
@@ -110,6 +153,7 @@ func openDesktopBotLocalStoreDB(dbPath string) (*sql.DB, error) {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (user_key, bot_id)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_seen_updated_at ON bot_seen(updated_at)`,
 		`CREATE TABLE IF NOT EXISTS bot_cleared (
 			user_key TEXT NOT NULL,
 			bot_id TEXT NOT NULL,
@@ -117,6 +161,7 @@ func openDesktopBotLocalStoreDB(dbPath string) (*sql.DB, error) {
 			updated_at INTEGER NOT NULL,
 			PRIMARY KEY (user_key, bot_id)
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_bot_cleared_updated_at ON bot_cleared(updated_at)`,
 	} {
 		if _, err := db.Exec(ddl); err != nil {
 			_ = db.Close()
@@ -171,11 +216,11 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 	}
 	desktopBotLocalStoreMu.Lock()
 	defer desktopBotLocalStoreMu.Unlock()
-	db, err := openDesktopBotLocalStoreDB(a.desktopBotLocalStoreDBPath())
+	db, releaseDB, err := acquireDesktopBotLocalStoreDBLocked(a.desktopBotLocalStoreDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 	tx, err := db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin desktop bot local store save: %w", err)
@@ -183,6 +228,7 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 	defer func() { _ = tx.Rollback() }()
 	now := time.Now().UnixMilli()
 
+	wroteTranscripts := false
 	rows := 0
 	for _, row := range save.Transcripts {
 		if rows++; rows > maxDesktopBotLocalStoreRows {
@@ -201,6 +247,7 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 				desktopBotLocalStoreUserKey(row.UserID), botID, now); err != nil {
 				return fmt.Errorf("save desktop bot transcript: %w", err)
 			}
+			wroteTranscripts = true
 			continue
 		}
 		messages, err := json.Marshal(row.Messages)
@@ -215,7 +262,9 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 			desktopBotLocalStoreUserKey(row.UserID), botID, string(messages), now); err != nil {
 			return fmt.Errorf("save desktop bot transcript: %w", err)
 		}
+		wroteTranscripts = true
 	}
+	wroteSeen := false
 	rows = 0
 	for _, row := range save.Seen {
 		if rows++; rows > maxDesktopBotLocalStoreRows {
@@ -237,7 +286,9 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 			desktopBotLocalStoreUserKey(row.UserID), botID, string(ids), now); err != nil {
 			return fmt.Errorf("save desktop bot seen marks: %w", err)
 		}
+		wroteSeen = true
 	}
+	wroteCleared := false
 	rows = 0
 	for _, row := range save.Cleared {
 		if rows++; rows > maxDesktopBotLocalStoreRows {
@@ -252,9 +303,20 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 			desktopBotLocalStoreUserKey(row.UserID), botID, row.Before, now); err != nil {
 			return fmt.Errorf("save desktop bot cleared mark: %w", err)
 		}
+		wroteCleared = true
 	}
-	for _, table := range []string{"bot_transcript", "bot_seen", "bot_cleared"} {
-		if err := pruneDesktopBotLocalStoreTable(tx, table); err != nil {
+	if wroteTranscripts {
+		if err := pruneDesktopBotLocalStoreTable(tx, "bot_transcript"); err != nil {
+			return err
+		}
+	}
+	if wroteSeen {
+		if err := pruneDesktopBotLocalStoreTable(tx, "bot_seen"); err != nil {
+			return err
+		}
+	}
+	if wroteCleared {
+		if err := pruneDesktopBotLocalStoreTable(tx, "bot_cleared"); err != nil {
 			return err
 		}
 	}
@@ -274,11 +336,11 @@ func (a *App) SaveDesktopBotLocalStore(payload string) error {
 func (a *App) LoadDesktopBotLocalStore(legacyTranscriptsJSON, legacySeenJSON, legacyClearedJSON string) (string, error) {
 	desktopBotLocalStoreMu.Lock()
 	defer desktopBotLocalStoreMu.Unlock()
-	db, err := openDesktopBotLocalStoreDB(a.desktopBotLocalStoreDBPath())
+	db, releaseDB, err := acquireDesktopBotLocalStoreDBLocked(a.desktopBotLocalStoreDBPath())
 	if err != nil {
 		return "", err
 	}
-	defer db.Close()
+	defer releaseDB()
 	tx, err := db.Begin()
 	if err != nil {
 		return "", fmt.Errorf("begin desktop bot local store load: %w", err)

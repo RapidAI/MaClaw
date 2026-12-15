@@ -288,31 +288,62 @@ func Open(dataRoot, adminSecret string) (*Runtime, error) {
 }
 
 func (rt *Runtime) reload() error {
-	return filepath.WalkDir(rt.root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d == nil || d.IsDir() || d.Name() != "meta.json" {
+	// Instances always live at <root>/<tenant>/<owner>/<id>/meta.json.
+	// Using a bounded 3-level ReadDir scan avoids descending into each
+	// instance's workspace/ tree (.git, node_modules, build artifacts).
+	tenants, err := os.ReadDir(rt.root)
+	if err != nil {
+		if os.IsNotExist(err) {
 			return nil
 		}
-		if strings.Contains(path, ".deleted-") {
-			return nil
+		return err
+	}
+	for _, tEnt := range tenants {
+		if !tEnt.IsDir() || strings.HasPrefix(tEnt.Name(), ".deleted-") {
+			continue
 		}
-		raw, err := os.ReadFile(path)
+		tenantDir := filepath.Join(rt.root, tEnt.Name())
+		owners, err := os.ReadDir(tenantDir)
 		if err != nil {
-			return err
+			continue
 		}
-		var meta Spec
-		if err := json.Unmarshal(raw, &meta); err != nil {
-			return err
+		for _, oEnt := range owners {
+			if !oEnt.IsDir() || strings.HasPrefix(oEnt.Name(), ".deleted-") {
+				continue
+			}
+			ownerDir := filepath.Join(tenantDir, oEnt.Name())
+			insts, err := os.ReadDir(ownerDir)
+			if err != nil {
+				continue
+			}
+			for _, iEnt := range insts {
+				if !iEnt.IsDir() || strings.HasPrefix(iEnt.Name(), ".deleted-") {
+					continue
+				}
+				instDir := filepath.Join(ownerDir, iEnt.Name())
+				raw, err := os.ReadFile(filepath.Join(instDir, "meta.json"))
+				if err != nil {
+					if os.IsNotExist(err) {
+						continue
+					}
+					return err
+				}
+				var meta Spec
+				if err := json.Unmarshal(raw, &meta); err != nil {
+					return err
+				}
+				if meta.ID == "" {
+					continue
+				}
+				bk, err := openBook(instDir)
+				if err != nil {
+					return err
+				}
+				rt.instances[meta.ID] = &instance{dir: instDir, meta: meta, book: bk}
+			}
 		}
-		if meta.ID == "" {
-			return nil
-		}
-		bk, err := openBook(filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		rt.instances[meta.ID] = &instance{dir: filepath.Dir(path), meta: meta, book: bk}
-		return nil
-	})
+	}
+	return nil
 }
 
 // Start runs the heartbeat and the deleted-directory sweep until ctx ends.
@@ -590,20 +621,49 @@ func (rt *Runtime) Delete(id string) error {
 // Sweep removes deleted instance directories older than 7 days.
 func (rt *Runtime) Sweep(now time.Time) error {
 	cutoff := now.Add(-7 * 24 * time.Hour)
-	return filepath.WalkDir(rt.root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d == nil || !d.IsDir() || !strings.HasPrefix(d.Name(), ".deleted-") {
+	// Tombstones always live at <root>/<tenant>/<owner>/.deleted-<id>-<ts>.
+	// Scan only those 3 directory levels so active workspaces and unexpired
+	// tombstones are never walked recursively.
+	tenants, err := os.ReadDir(rt.root)
+	if err != nil {
+		if os.IsNotExist(err) {
 			return nil
 		}
-		info, err := d.Info()
+		return err
+	}
+	for _, tEnt := range tenants {
+		if !tEnt.IsDir() {
+			continue
+		}
+		tenantDir := filepath.Join(rt.root, tEnt.Name())
+		owners, err := os.ReadDir(tenantDir)
 		if err != nil {
-			return nil
+			continue
 		}
-		if info.ModTime().Before(cutoff) {
-			_ = os.RemoveAll(path)
-			return filepath.SkipDir
+		for _, oEnt := range owners {
+			if !oEnt.IsDir() {
+				continue
+			}
+			ownerDir := filepath.Join(tenantDir, oEnt.Name())
+			entries, err := os.ReadDir(ownerDir)
+			if err != nil {
+				continue
+			}
+			for _, ent := range entries {
+				if !ent.IsDir() || !strings.HasPrefix(ent.Name(), ".deleted-") {
+					continue
+				}
+				info, err := ent.Info()
+				if err != nil {
+					continue
+				}
+				if info.ModTime().Before(cutoff) {
+					_ = os.RemoveAll(filepath.Join(ownerDir, ent.Name()))
+				}
+			}
 		}
-		return nil
-	})
+	}
+	return nil
 }
 
 func (rt *Runtime) Close() error {

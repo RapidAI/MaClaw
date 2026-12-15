@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"testing"
 
 	_ "modernc.org/sqlite"
 )
@@ -23,7 +24,47 @@ import (
 
 const maxDesktopBotOrderEntries = 500
 
-var desktopBotOrderMu sync.Mutex
+var (
+	desktopBotOrderMu           sync.Mutex
+	desktopBotOrderDB           *sql.DB
+	desktopBotOrderDBPathCached string
+)
+
+func closeDesktopBotOrderDBLocked() {
+	if desktopBotOrderDB != nil {
+		_ = desktopBotOrderDB.Close()
+		desktopBotOrderDB = nil
+		desktopBotOrderDBPathCached = ""
+	}
+}
+
+func closeDesktopBotOrderDB() {
+	desktopBotOrderMu.Lock()
+	closeDesktopBotOrderDBLocked()
+	desktopBotOrderMu.Unlock()
+}
+
+func acquireDesktopBotOrderDBLocked(dbPath string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openDesktopBotOrderDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		db.SetMaxIdleConns(0)
+		return db, func() { _ = db.Close() }, nil
+	}
+	if desktopBotOrderDB != nil && desktopBotOrderDBPathCached == dbPath {
+		return desktopBotOrderDB, func() {}, nil
+	}
+	closeDesktopBotOrderDBLocked()
+	db, err := openDesktopBotOrderDB(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	desktopBotOrderDB = db
+	desktopBotOrderDBPathCached = dbPath
+	return db, func() {}, nil
+}
 
 func (a *App) desktopBotOrderDBPath() string {
 	return filepath.Join(a.GetDataDir(), "desktop_bot_order.db")
@@ -48,7 +89,8 @@ func openDesktopBotOrderDB(dbPath string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open desktop bot order database: %w", err)
 	}
-	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000"} {
+	db.SetMaxOpenConns(1)
+	for _, pragma := range []string{"PRAGMA journal_mode=WAL", "PRAGMA synchronous=NORMAL", "PRAGMA busy_timeout=5000"} {
 		if _, err := db.Exec(pragma); err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("configure desktop bot order database: %w", err)
@@ -81,11 +123,11 @@ func (a *App) LoadDesktopBotOrder(userID string) ([]string, error) {
 		}
 		return nil, fmt.Errorf("stat desktop bot order database: %w", err)
 	}
-	db, err := openDesktopBotOrderDB(path)
+	db, releaseDB, err := acquireDesktopBotOrderDBLocked(path)
 	if err != nil {
 		return nil, err
 	}
-	defer db.Close()
+	defer releaseDB()
 	rows, err := db.Query(`SELECT bot_id FROM bot_order WHERE user_key = ? ORDER BY position ASC`, desktopBotOrderUserKey(userID))
 	if err != nil {
 		return nil, fmt.Errorf("read desktop bot order: %w", err)
@@ -117,11 +159,11 @@ func (a *App) LoadDesktopBotOrder(userID string) ([]string, error) {
 func (a *App) SaveDesktopBotOrder(userID string, botIDs []string) error {
 	desktopBotOrderMu.Lock()
 	defer desktopBotOrderMu.Unlock()
-	db, err := openDesktopBotOrderDB(a.desktopBotOrderDBPath())
+	db, releaseDB, err := acquireDesktopBotOrderDBLocked(a.desktopBotOrderDBPath())
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 
 	cleaned := make([]string, 0, len(botIDs))
 	seen := make(map[string]bool, len(botIDs))

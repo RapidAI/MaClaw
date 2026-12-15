@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { memo, useState, type ReactNode } from "react";
 import { localizeText } from "../../i18n";
 import {
     bubaoProfileCardRetired,
@@ -103,7 +103,7 @@ function profileSuggestionIcon(suggestion: BubaoProfileSuggestion): ReactNode {
     }
 }
 
-export function BubaoProfileCard({
+function BubaoProfileCardImpl({
     briefing,
     lang,
     onPick,
@@ -284,3 +284,5 @@ export function BubaoProfileCard({
         </div>
     );
 }
+
+export const BubaoProfileCard = memo(BubaoProfileCardImpl);

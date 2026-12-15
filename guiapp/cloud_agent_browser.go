@@ -320,11 +320,12 @@ func cloudAgentPreviewCacheName(cleaned, base string, data []byte) string {
 
 // cloudAgentInAppPreviewExt is the set copied into the local viewer cache.
 // Raster images join pdf/docx/pptx so a written picture can open in the
-// pane. SVG stays out: it is text and the web frame serves it. A click on
-// any other binary still uses the OS-open path.
+// pane. ZIP archives are cached so the folder-only archive viewer can list
+// their central directory. SVG stays out: it is text and the web frame serves
+// it. A click on any other binary still uses the OS-open path.
 func cloudAgentInAppPreviewExt(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
-	case ".pdf", ".docx", ".pptx",
+	case ".pdf", ".docx", ".pptx", ".zip",
 		".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".tif", ".tiff", ".heic":
 		return true
 	default:
@@ -332,8 +333,8 @@ func cloudAgentInAppPreviewExt(path string) bool {
 	}
 }
 
-// MaterializeCloudAgentPreviewFile copies a cloud-agent pdf, docx, pptx, or
-// raster image into a local cache and returns that path. The in-app viewer
+// MaterializeCloudAgentPreviewFile copies a cloud-agent pdf, docx, pptx, zip,
+// or raster image into a local cache and returns that path. The in-app viewer
 // reads a local file. This cache path is not a server path. Other binaries
 // stay on the OS-open path, which does not return a path to the frontend.
 func (a *App) MaterializeCloudAgentPreviewFile(projectPath, relativePath string) (string, error) {

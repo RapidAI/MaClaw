@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib/embedding"
 	"github.com/RapidAI/CodeClaw/corelib/experience/lifecycle"
@@ -1747,11 +1748,64 @@ func (s *Store) activeCountLocked() int {
 
 const rrfK = 60 // RRF smoothing constant
 
+type normalizedRecallTerm struct {
+	lower string
+	runes int
+}
+
+// toLowerFast avoids allocating a new string when s is already lowercase ASCII.
+func toLowerFast(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= utf8.RuneSelf {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+func prepareNormalizedTerms(terms []string, minRunes int) []normalizedRecallTerm {
+	if len(terms) == 0 {
+		return nil
+	}
+	out := make([]normalizedRecallTerm, 0, len(terms))
+	for _, t := range terms {
+		lower := toLowerFast(t)
+		rc := utf8.RuneCountInString(lower)
+		if rc < minRunes {
+			continue
+		}
+		out = append(out, normalizedRecallTerm{lower: lower, runes: rc})
+	}
+	return out
+}
+
+func prepareEntryLowerTags(entries []Entry) [][]normalizedRecallTerm {
+	out := make([][]normalizedRecallTerm, len(entries))
+	for i := range entries {
+		tags := entries[i].Tags
+		if len(tags) == 0 {
+			continue
+		}
+		norm := make([]normalizedRecallTerm, len(tags))
+		for j, tag := range tags {
+			lower := toLowerFast(tag)
+			norm[j] = normalizedRecallTerm{lower: lower, runes: utf8.RuneCountInString(lower)}
+		}
+		out[i] = norm
+	}
+	return out
+}
+
 // rrfFuseScores computes RRF scores from parallel slices of BM25 and vector
 // scores. Returns a parallel slice of fused relevance scores. Includes project
 // affinity boost when projectLower is non-empty and entries have matching tags.
 // When queryTokens is non-nil, adds a third tag cross-matching signal.
 func rrfFuseScores(bm25Scores, vecScores []float64, entries []Entry, projectLower string, queryTokens []string) []float64 {
+	return rrfFuseScoresWithTags(bm25Scores, vecScores, entries, nil, projectLower, queryTokens)
+}
+
+func rrfFuseScoresWithTags(bm25Scores, vecScores []float64, entries []Entry, entryTags [][]normalizedRecallTerm, projectLower string, queryTokens []string) []float64 {
 	n := len(bm25Scores)
 	if n == 0 {
 		return nil
@@ -1766,9 +1820,17 @@ func rrfFuseScores(bm25Scores, vecScores []float64, entries []Entry, projectLowe
 	var tagRank []int
 	hasTagSignal := len(queryTokens) > 0
 	if hasTagSignal {
+		normTokens := make([]normalizedRecallTerm, len(queryTokens))
+		for i, tok := range queryTokens {
+			normTokens[i] = normalizedRecallTerm{lower: tok, runes: utf8.RuneCountInString(tok)}
+		}
 		tagScores := make([]float64, n)
 		for i := range entries {
-			tagScores[i] = tagCrossScore(entries[i], queryTokens)
+			if entryTags != nil {
+				tagScores[i] = tagCrossScorePrepared(entryTags[i], normTokens)
+			} else {
+				tagScores[i] = tagCrossScoreWithPreparedTokens(entries[i], normTokens)
+			}
 		}
 		tagRank = positiveSignalRanks(tagScores)
 	}
@@ -1789,10 +1851,19 @@ func rrfFuseScores(bm25Scores, vecScores []float64, entries []Entry, projectLowe
 		}
 		// Project affinity boost.
 		if projectLower != "" {
-			for _, tag := range entries[i].Tags {
-				if strings.ToLower(tag) == projectLower {
-					rrf += 3.0
-					break
+			if entryTags != nil {
+				for _, tag := range entryTags[i] {
+					if tag.lower == projectLower {
+						rrf += 3.0
+						break
+					}
+				}
+			} else {
+				for _, tag := range entries[i].Tags {
+					if toLowerFast(tag) == projectLower {
+						rrf += 3.0
+						break
+					}
 				}
 			}
 		}
@@ -1833,50 +1904,53 @@ func tagExactMatchBoost(entry Entry, entities []string) float64 {
 	if len(entry.Tags) == 0 || len(entities) == 0 {
 		return 0
 	}
+	normEntities := prepareNormalizedTerms(entities, 2)
+	if len(normEntities) == 0 {
+		return 0
+	}
+	return tagExactMatchBoostWithPreparedEntities(entry, normEntities)
+}
+
+func tagExactMatchBoostWithPreparedEntities(entry Entry, normEntities []normalizedRecallTerm) float64 {
+	if len(entry.Tags) == 0 || len(normEntities) == 0 {
+		return 0
+	}
+	tags := make([]normalizedRecallTerm, len(entry.Tags))
+	for i, tag := range entry.Tags {
+		lower := toLowerFast(tag)
+		tags[i] = normalizedRecallTerm{lower: lower}
+	}
+	return tagExactMatchBoostPrepared(tags, normEntities)
+}
+
+func tagExactMatchBoostPrepared(tags []normalizedRecallTerm, normEntities []normalizedRecallTerm) float64 {
+	if len(tags) == 0 || len(normEntities) == 0 {
+		return 0
+	}
 	boost := 0.0
-	for _, entity := range entities {
-		entityLower := strings.ToLower(entity)
-		if len([]rune(entityLower)) < 2 {
-			continue
-		}
-		for _, tag := range entry.Tags {
-			tagLower := strings.ToLower(tag)
-			if tagLower == entityLower {
+	for _, entity := range normEntities {
+		for _, tag := range tags {
+			tagLower := tag.lower
+			if tagLower == entity.lower {
 				boost += 5.0 // strong boost for exact tag match
 				break
 			}
-			// Containment boost: entity is a substring of a tag. This bridges
-			// the gap between stored compound tags ("api2服务器", "api2.maclaw.top")
-			// and shorter extracted entities ("api2", "SSH").
-			// Only single-direction: entity ⊂ tag (entity is the query fragment,
-			// tag is the stored label). Reverse direction (tag ⊂ entity) would
-			// cause short tags like "go"/"ai" to spuriously match long entities.
-			// Only apply for entities ≥ 3 runes to avoid noise from short tokens.
-			//
-			// For structured tags ("key:value" format like "tool:ssh"), only match
-			// against the value part — matching the key ("tool") would cause massive
-			// false positives on entries with many structured tags.
-			if len([]rune(entityLower)) >= 3 {
+			// Containment boost: entity is a substring of a tag.
+			if entity.runes >= 3 {
 				matchTarget := tagLower
 				if colonIdx := strings.IndexByte(tagLower, ':'); colonIdx >= 0 {
 					matchTarget = tagLower[colonIdx+1:]
 				}
-				if matchTarget != "" && strings.Contains(matchTarget, entityLower) {
+				if matchTarget != "" && strings.Contains(matchTarget, entity.lower) {
 					boost += 3.0 // moderate boost for containment match
 					break
 				}
 			}
 		}
 	}
-	// Tag specificity normalization: entries with many tags (e.g. 30+ tags on
-	// an aggregated "adaptive retry" entry) match almost any query by chance.
-	// Entries with few, precise tags (e.g. 3 tags on an SSH credential entry)
-	// are much more discriminative when they match. Divide by sqrt(tagCount)
-	// to reward specificity — this is analogous to IDF but for tag cardinality.
-	if tagCount := len(entry.Tags); tagCount > 5 {
+	if tagCount := len(tags); tagCount > 5 {
 		boost /= math.Sqrt(float64(tagCount) / 5.0)
 	}
-	// Cap to prevent a single entry from dominating.
 	if boost > 15.0 {
 		boost = 15.0
 	}
@@ -1891,21 +1965,61 @@ func tagCrossScore(entry Entry, queryTokens []string) float64 {
 	if len(entry.Tags) == 0 || len(queryTokens) == 0 {
 		return 0
 	}
+	normTokens := make([]normalizedRecallTerm, len(queryTokens))
+	for i, tok := range queryTokens {
+		normTokens[i] = normalizedRecallTerm{lower: tok, runes: utf8.RuneCountInString(tok)}
+	}
+	return tagCrossScoreWithPreparedTokens(entry, normTokens)
+}
+
+func tagCrossScoreWithPreparedTokens(entry Entry, normTokens []normalizedRecallTerm) float64 {
+	if len(entry.Tags) == 0 || len(normTokens) == 0 {
+		return 0
+	}
 	score := 0.0
 	for _, tag := range entry.Tags {
-		tagLower := strings.ToLower(tag)
-		if len([]rune(tagLower)) < 2 {
+		tagLower := toLowerFast(tag)
+		tagRunes := utf8.RuneCountInString(tagLower)
+		if tagRunes < 2 {
 			continue
 		}
-		for _, token := range queryTokens {
-			if token == tagLower {
+		for _, tok := range normTokens {
+			if tok.lower == tagLower {
+				score += 2.0
+				break
+			}
+			if tok.runes >= 3 && tagRunes >= 3 {
+				if strings.Contains(tagLower, tok.lower) || strings.Contains(tok.lower, tagLower) {
+					score += 1.0
+					break
+				}
+			}
+		}
+		if score >= 6.0 {
+			return 6.0
+		}
+	}
+	return score
+}
+
+func tagCrossScorePrepared(tags []normalizedRecallTerm, normTokens []normalizedRecallTerm) float64 {
+	if len(tags) == 0 || len(normTokens) == 0 {
+		return 0
+	}
+	score := 0.0
+	for _, tag := range tags {
+		if tag.runes < 2 {
+			continue
+		}
+		for _, tok := range normTokens {
+			if tok.lower == tag.lower {
 				score += 2.0
 				break // one match per tag
 			}
 			// Containment: only if both sides are at least 3 runes to avoid
 			// spurious matches from very short tags or tokens.
-			if len([]rune(token)) >= 3 && len([]rune(tagLower)) >= 3 {
-				if strings.Contains(tagLower, token) || strings.Contains(token, tagLower) {
+			if tok.runes >= 3 && tag.runes >= 3 {
+				if strings.Contains(tag.lower, tok.lower) || strings.Contains(tok.lower, tag.lower) {
 					score += 1.0
 					break
 				}

@@ -3,6 +3,18 @@ import { defaultCollabApi, FEATURES_OFF, type Assignment, type CollabApi, type C
 
 export const COLLAB_POLL_MS = 5000;
 
+// Poll payloads are small; comparing them structurally keeps unchanged polls
+// from allocating new arrays/objects and re-rendering every consumer (the
+// workspace tree is ~12k lines).
+function sameCollabValue(a: unknown, b: unknown): boolean {
+    if (Object.is(a, b)) return true;
+    try {
+        return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Polls the Hub for the collaboration parts that are on: what bots said to
  * the person and the assignment board. Features are read first; a part
@@ -19,13 +31,19 @@ export function useBotCollab(active: boolean, api: CollabApi = defaultCollabApi,
         if (!active) return;
         let live = true;
         let ticks = 0;
+        let inFlight = false;
         const tick = async () => {
+            // Hidden windows keep their last snapshot; the next visible tick
+            // refreshes it instead of burning renders in the background.
+            if (typeof document !== 'undefined' && document.hidden) return;
+            if (inFlight) return;
+            inFlight = true;
             try {
                 if (ticks++ % 12 === 0) {
                     const f = await api.features();
                     if (!live) return;
                     featuresRef.current = f;
-                    setFeatures(f);
+                    setFeatures(prev => (sameCollabValue(prev, f) ? prev : f));
                 }
                 const f = featuresRef.current;
                 const [s, a] = await Promise.all([
@@ -33,10 +51,14 @@ export function useBotCollab(active: boolean, api: CollabApi = defaultCollabApi,
                     f.assignments ? api.assignments() : Promise.resolve([] as Assignment[]),
                 ]);
                 if (!live) return;
-                setSaid(prev => (sameIds(prev, s || []) ? prev : s || []));
-                setAssignments(a || []);
+                const nextSaid = s || [];
+                const nextAssignments = a || [];
+                setSaid(prev => (sameCollabValue(prev, nextSaid) ? prev : nextSaid));
+                setAssignments(prev => (sameCollabValue(prev, nextAssignments) ? prev : nextAssignments));
             } catch {
                 // An older Hub has no such routes: keep everything hidden.
+            } finally {
+                inFlight = false;
             }
         };
         void tick();
@@ -45,8 +67,4 @@ export function useBotCollab(active: boolean, api: CollabApi = defaultCollabApi,
     }, [active, api, pollMs]);
 
     return { features, said, assignments };
-}
-
-function sameIds(a: SaidItem[], b: SaidItem[]): boolean {
-    return a.length === b.length && a.every((x, i) => x.id === b[i].id);
 }

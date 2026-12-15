@@ -8,11 +8,86 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
 
 	_ "modernc.org/sqlite"
 )
+
+const multibotPruneInterval = 10 * time.Minute
+
+var (
+	multibotCachedDB         *sql.DB
+	multibotCachedDBPath     string
+	multibotImportedDBPath   string
+	multibotLastPruneAt      time.Time
+	multibotLastPruneDBPath  string
+)
+
+func closeCachedMultibotDBLocked() {
+	if multibotCachedDB != nil {
+		_ = multibotCachedDB.Close()
+		multibotCachedDB = nil
+		multibotCachedDBPath = ""
+		multibotImportedDBPath = ""
+	}
+}
+
+// acquireMultibotDBLocked returns a ready SQLite handle for the current
+// multibotStatePath (with legacy JSON imported once). Production keeps a
+// persistent connection keyed by dbPath; tests open/close per call so Windows
+// TempDir cleanup never hits a locked handle. Caller holds multibotStateMu.
+func acquireMultibotDBLocked(jsonPath string) (*sql.DB, func(), error) {
+	dbPath := multibotDBPath(jsonPath)
+	if testing.Testing() {
+		db, err := openMultibotDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		_ = importMultibotJSON(db, jsonPath)
+		return db, func() { _ = db.Close() }, nil
+	}
+	if multibotCachedDB != nil && multibotCachedDBPath == dbPath {
+		if multibotImportedDBPath != dbPath {
+			_ = importMultibotJSON(multibotCachedDB, jsonPath)
+			multibotImportedDBPath = dbPath
+		}
+		return multibotCachedDB, func() {}, nil
+	}
+	closeCachedMultibotDBLocked()
+	db, err := openMultibotDB(dbPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	_ = importMultibotJSON(db, jsonPath)
+	multibotCachedDB = db
+	multibotCachedDBPath = dbPath
+	multibotImportedDBPath = dbPath
+	return db, func() {}, nil
+}
+
+func pruneExpiredMultibotRowsLocked(db *sql.DB, dbPath string, now time.Time) {
+	if db == nil {
+		return
+	}
+	if multibotLastPruneDBPath == dbPath && !multibotLastPruneAt.IsZero() && now.Sub(multibotLastPruneAt) < multibotPruneInterval {
+		return
+	}
+	cutoff := now.UTC().Add(-multibotStateKeep).Format(time.RFC3339)
+	_, _ = db.Exec(`DELETE FROM multibot_runs WHERE at = '' OR at < ?`, cutoff)
+	_, _ = db.Exec(`DELETE FROM multibot_seen WHERE at = '' OR at < ?`, cutoff)
+	multibotLastPruneAt = now
+	multibotLastPruneDBPath = dbPath
+}
+
+func multibotTimestampFresh(raw string, now time.Time) bool {
+	if raw == "" {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, raw)
+	return err == nil && now.Sub(at) <= multibotStateKeep
+}
 
 func multibotDBPath(jsonPath string) string {
 	if strings.EqualFold(filepath.Ext(jsonPath), ".json") {

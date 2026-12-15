@@ -55,10 +55,18 @@ func tenantAdminScopeActive(ctx context.Context, admin *store.AdminUser, tenantR
 	if tenantID == "" || strings.EqualFold(tenantID, auth.ExplicitGlobalAdminTenantScope) {
 		return false
 	}
+	var (
+		tenant *store.Tenant
+		err    error
+	)
 	if strings.EqualFold(tenantID, store.DefaultTenantID) {
-		_, _ = tenantRepos[0].EnsureDefault(ctx)
+		tenant, err = tenantRepos[0].EnsureDefault(ctx)
+		if err != nil || tenant == nil {
+			tenant, err = tenantRepos[0].GetByID(ctx, tenantID)
+		}
+	} else {
+		tenant, err = tenantRepos[0].GetByID(ctx, tenantID)
 	}
-	tenant, err := tenantRepos[0].GetByID(ctx, tenantID)
 	if err != nil || tenant == nil || tenant.DeletedAt != nil {
 		return false
 	}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type React from "react";
 import type { AgentView, AgentViewField, AgentViewOption, AgentViewTableColumn, AgentViewVariant, AgentViewWizardStep } from "./agentViewTypes";
 import type { Theme } from "./aiAssistantPanelTheme";
@@ -1259,7 +1259,7 @@ function ApprovalDecisionPanel({
     );
 }
 
-export function AgentTaskPanel({ view, onDismiss, onResizeStart, splitRatio = 0.6, onToggleMaximize, onSubmit, theme, lang }: AgentTaskPanelProps) {
+function AgentTaskPanelImpl({ view, onDismiss, onResizeStart, splitRatio = 0.6, onToggleMaximize, onSubmit, theme, lang }: AgentTaskPanelProps) {
     // AppView workspace shell — never nested (backend forbids nested app_view).
     // Route before any hooks so React rules of hooks stay valid.
     if (view.type === "app_view") {
@@ -2144,3 +2144,5 @@ function SupplementaryUploadSection({ theme, config, onFilesChanged }: Supplemen
         </div>
     );
 }
+
+export const AgentTaskPanel = memo(AgentTaskPanelImpl);
