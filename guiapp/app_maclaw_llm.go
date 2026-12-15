@@ -25,6 +25,7 @@ import (
 	"github.com/RapidAI/CodeClaw/corelib/config"
 	"github.com/RapidAI/CodeClaw/corelib/configfile"
 	"github.com/RapidAI/CodeClaw/corelib/cursorcode"
+	"github.com/RapidAI/CodeClaw/corelib/devecocode"
 	"github.com/RapidAI/CodeClaw/corelib/kimicode"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/llmreason"
@@ -321,6 +322,9 @@ func normalizeMaclawLLMProviders(providers []corelib.MaclawLLMProvider) []coreli
 		}
 		if cursorcode.IsProviderName(provider.Name) {
 			provider = normalizeCursorProvider(provider, cursorProvider())
+		}
+		if devecocode.IsProviderName(provider.Name) {
+			provider = normalizeDevEcoProvider(provider, devEcoProvider())
 		}
 		if corelib.MaclawLLMProviderNameEqual(provider.Name, configfile.ExternalAgentProviderOpenCode) {
 			provider = normalizeOpenCodeProvider(provider, openCodeDefaults)
@@ -1068,6 +1072,41 @@ func lobsterAIProvider() corelib.MaclawLLMProvider {
 	}
 }
 
+// devEcoProvider is the built-in DevEco Code chat config. The chat API talks
+// the Huawei account bearer, so it is OAuth-only.
+func devEcoProvider() corelib.MaclawLLMProvider {
+	return corelib.MaclawLLMProvider{
+		Name:          devecocode.Name,
+		URL:           devecocode.APIBase,
+		Model:         devecocode.DefaultModel,
+		Models:        devecocode.DefaultModels(),
+		Protocol:      "openai",
+		AuthType:      "oauth",
+		ContextLength: devecocode.ContextLength,
+		TimeoutSec:    corelib.DefaultLLMTimeoutSec,
+	}
+}
+
+// normalizeDevEcoProvider keeps the DevEco Code provider on its OAuth chat
+// path and drops any wire/agent override picked up from another preset.
+func normalizeDevEcoProvider(provider, defaults corelib.MaclawLLMProvider) corelib.MaclawLLMProvider {
+	provider.URL = defaults.URL
+	provider.Protocol = defaults.Protocol
+	provider.AuthType = defaults.AuthType
+	provider.WireAPI = ""
+	provider.AgentType = ""
+	if strings.TrimSpace(provider.Model) == "" {
+		provider.Model = defaults.Model
+	}
+	if len(provider.Models) == 0 {
+		provider.Models = defaults.Models
+	}
+	if provider.ContextLength <= 0 {
+		provider.ContextLength = defaults.ContextLength
+	}
+	return provider
+}
+
 // normalizeTraeProvider keeps both realms on the OAuth SOLO chat path. An
 // explicit model and context window are preserved; the client identity is
 // Trae's own agent API, so a stale agent override or wire variant is dropped.
@@ -1159,6 +1198,7 @@ func defaultMaclawLLMProviders() []corelib.MaclawLLMProvider {
 		traeProvider(trae.CNProfile()),
 		traeProvider(trae.GlobalProfile()),
 		lobsterAIProvider(),
+		devEcoProvider(),
 		{Name: "Custom1", URL: "", Model: "", IsCustom: true, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 		{Name: "Custom2", URL: "", Model: "", IsCustom: true, TimeoutSec: corelib.DefaultLLMTimeoutSec},
 	}
@@ -4464,6 +4504,23 @@ func (a *App) ensureOAuthTokenForProviderMaybeForce(ctx context.Context, provide
 				a.kickCloudKimiTokenSync()
 				return nil
 			}
+			if devecocode.Matches(p.Name, p.URL) && (force || oauth.NeedsRefresh(p)) {
+				if strings.TrimSpace(p.RefreshToken) == "" {
+					if force && !oauth.NeedsRefresh(p) {
+						return nil
+					}
+					return fmt.Errorf("refresh_token is empty, please re-login (DevEco Code OAuth)")
+				}
+				token, err := devecocode.Refresh(ctx, p.RefreshToken)
+				if err != nil {
+					return fmt.Errorf("token refresh failed: %w", err)
+				}
+				data.Providers[i] = oauth.ApplyTokenResult(p, devEcoTokenResult(token))
+				if err := a.SaveMaclawLLMProviders(data.Providers, data.Current); err != nil {
+					return err
+				}
+				return nil
+			}
 			if profile, ok := minimaxcode.ProfileFor(p.Name, p.URL); ok &&
 				minimaxcode.Matches(corelib.MaclawLLMConfig{ProviderName: p.Name, URL: p.URL, AuthType: p.AuthType}) &&
 				(force || oauth.NeedsRefresh(p)) {
@@ -5455,6 +5512,9 @@ func (a *App) pingResolvedMaclawLLMConfigWithAuthStatus(llmCfg corelib.MaclawLLM
 	if profile, ok := trae.ProfileByChatHost(llmCfg.URL); ok {
 		return pingTrae(profile, llmCfg, authenticationFailuresAreOffline)
 	}
+	if devecocode.Matches(llmCfg.ProviderName, baseURL) {
+		return pingDevEcoCode(llmCfg, authenticationFailuresAreOffline)
+	}
 	if lobsterai.IsProviderName(llmCfg.ProviderName) || lobsterai.IsAPIBase(llmCfg.URL) {
 		return pingLobsterAI(llmCfg, authenticationFailuresAreOffline)
 	}
@@ -5519,6 +5579,33 @@ func pingTrae(profile trae.Profile, cfg corelib.MaclawLLMConfig, authenticationF
 	}
 	if err == nil {
 		err = fmt.Errorf("%s 模型目录为空", profile.Name)
+	}
+	if isMaclawLLMAuthenticationError(err) {
+		if authenticationFailuresAreOffline {
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+		}
+		return MaclawLLMStatus{Online: true, Configured: true}
+	}
+	return MaclawLLMStatus{Online: false, Configured: true, Error: err.Error()}
+}
+
+// pingDevEcoCode probes the account model catalog; auth failures stay
+// "online" under the same convention pingLobsterAI uses.
+func pingDevEcoCode(cfg corelib.MaclawLLMConfig, authenticationFailuresAreOffline bool) MaclawLLMStatus {
+	if strings.TrimSpace(cfg.Key) == "" {
+		if authenticationFailuresAreOffline {
+			return MaclawLLMStatus{Online: false, Configured: true, Error: "authentication failed"}
+		}
+		return MaclawLLMStatus{Online: false, Configured: true, Error: "missing access token"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	models, err := devecocode.ListModels(ctx, cfg.Key)
+	if err == nil && len(models) > 0 {
+		return MaclawLLMStatus{Online: true, Configured: true}
+	}
+	if err == nil {
+		err = fmt.Errorf("%s 模型目录为空", devecocode.Name)
 	}
 	if isMaclawLLMAuthenticationError(err) {
 		if authenticationFailuresAreOffline {
@@ -8144,6 +8231,27 @@ func (a *App) fetchProviderModels(baseURL, apiKey, protocol, userAgent, provider
 			return items, nil
 		}
 		return nil, fmt.Errorf("%s 模型列表为空", profile.Name)
+	}
+
+	// DevEco Code lists models on the account host, not a /models path.
+	if devecocode.IsAPIBase(baseURL) || devecocode.IsProviderName(providerName) {
+		if apiKey == "" {
+			apiKey = a.resolveAPIKeyForModelFetch(baseURL)
+		}
+		models, err := devecocode.ListModels(context.Background(), apiKey)
+		if err != nil || len(models) == 0 {
+			// The account catalog wins; the built-in list only backs failures.
+			items := make([]ProviderModelItem, 0, len(devecocode.ModelSpecs()))
+			for _, spec := range devecocode.ModelSpecs() {
+				items = append(items, ProviderModelItem{ID: spec.ID, Name: spec.ID})
+			}
+			return items, nil
+		}
+		items := make([]ProviderModelItem, 0, len(models))
+		for _, model := range models {
+			items = append(items, ProviderModelItem{ID: model.ID, Name: model.ID})
+		}
+		return items, nil
 	}
 
 	// LobsterAI lists models on the account host, not a /models path.

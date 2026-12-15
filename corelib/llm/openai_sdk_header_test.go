@@ -181,6 +181,45 @@ func TestOpenAISDKSendsXAIOAuthHeader(t *testing.T) {
 	}
 }
 
+func TestOpenAISDKAdaptsDevEcoCodeNonStreamRequest(t *testing.T) {
+	var seenPath string
+	var seenAuth, seenLang, seenChatID string
+	client := &http.Client{Transport: openAISDKHeaderRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		seenPath = req.URL.Path
+		seenAuth = req.Header.Get("Authorization")
+		seenLang = req.Header.Get("lang")
+		seenChatID = req.Header.Get("Chat-Id")
+		return openAISDKHeaderResponse(req), nil
+	})}
+
+	resp, err := DoOpenAIRequest(context.Background(), corelib.MaclawLLMConfig{
+		URL:          "https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2",
+		Key:          "test-access-token",
+		Model:        "glm-5",
+		Protocol:     "openai",
+		ProviderName: "DevEco Code",
+		AuthType:     "oauth",
+	}, []interface{}{map[string]interface{}{"role": "user", "content": "hi"}}, nil, client)
+	if err != nil {
+		t.Fatalf("DoOpenAIRequest() error = %v", err)
+	}
+	if resp == nil || len(resp.Choices) != 1 {
+		t.Fatalf("response = %#v", resp)
+	}
+	if want := "/sse/codeGenie/maas/v2/no-stream/chat/completions"; !strings.HasSuffix(seenPath, want) {
+		t.Fatalf("path = %q, want suffix %q", seenPath, want)
+	}
+	if seenAuth != "Bearer test-access-token" {
+		t.Fatalf("Authorization = %q, want bearer token", seenAuth)
+	}
+	if seenLang != "en" {
+		t.Fatalf("lang = %q, want en", seenLang)
+	}
+	if len(seenChatID) != 32 || strings.Trim(seenChatID, "0123456789abcdef") != "" {
+		t.Fatalf("Chat-Id = %q, want 32 lowercase hex chars", seenChatID)
+	}
+}
+
 type openAISDKHeaderRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn openAISDKHeaderRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {

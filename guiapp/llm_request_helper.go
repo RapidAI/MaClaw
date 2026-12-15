@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/devecocode"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
 	"github.com/RapidAI/CodeClaw/corelib/lobsterai"
 	"github.com/RapidAI/CodeClaw/corelib/qoder"
@@ -649,6 +650,9 @@ func doSimpleOpenAIRequest(ctx context.Context, cfg corelib.MaclawLLMConfig, mes
 	}
 	if trae.Matches(cfg.ProviderName, cfg.URL) {
 		client = trae.WrapClient(client)
+	}
+	if devecocode.Matches(cfg.ProviderName, cfg.URL) {
+		client = devecocode.WrapClient(client)
 	}
 	if lobsterai.Matches(cfg.ProviderName, cfg.URL) {
 		client = lobsterai.WrapClient(client)

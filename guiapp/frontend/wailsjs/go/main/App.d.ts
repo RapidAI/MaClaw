@@ -164,6 +164,7 @@ export function CancelKimiCodeOAuth():Promise<void>;
 export function CancelMiniMaxCodeOAuth():Promise<void>;
 
 export function CancelCursorOAuth():Promise<void>;
+export function CancelDevEcoOAuth():Promise<void>;
 export function CancelQoderOAuth():Promise<void>;
 export function CancelTraeOAuth():Promise<void>;
 export function CancelLobsterAIOAuth():Promise<void>;
@@ -3233,6 +3234,7 @@ export function StartKimiCodeOAuth():Promise<{user_code:string; verification_uri
 export function StartMiniMaxCodeOAuth(arg1:string):Promise<{user_code:string; verification_uri:string; verification_uri_complete:string; browser_opened:boolean}>;
 
 export function StartCursorOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
+export function StartDevEcoOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartQoderOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartTraeOAuth(arg1:string):Promise<{auth_url:string; browser_opened:boolean}>;
 export function StartLobsterAIOAuth():Promise<{auth_url:string; browser_opened:boolean}>;
@@ -3497,6 +3499,7 @@ export function WaitKimiCodeOAuth():Promise<string>;
 export function WaitMiniMaxCodeOAuth():Promise<string>;
 
 export function WaitCursorOAuth():Promise<string>;
+export function WaitDevEcoOAuth():Promise<string>;
 export function WaitQoderOAuth():Promise<string>;
 export function WaitTraeOAuth():Promise<string>;
 export function WaitLobsterAIOAuth():Promise<string>;

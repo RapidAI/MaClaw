@@ -3,7 +3,7 @@ import { ImportCodexAuth } from '../../../wailsjs/go/main/App';
 import { ClipboardSetText } from '../../../wailsjs/runtime';
 import { colors } from './styles';
 import { labelStyle, type LLMProvider } from './LLMConfigPanelShared';
-import { isCursorProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
+import { isCursorProvider, isDevEcoProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider } from './providerLogos';
 
 type Translate = (en: string, zhHans: string, zhHant?: string) => string;
 
@@ -29,6 +29,7 @@ function oauthSignInLabel(name: string, t: Translate): string {
     if (isQoderProvider(name)) return t('Sign in with Qoder', '\u4f7f\u7528 Qoder \u8d26\u53f7\u767b\u5f55');
     if (isTraeProvider(name)) return t('Sign in with Trae', '\u4f7f\u7528 Trae \u8d26\u53f7\u767b\u5f55');
     if (isLobsterAIProvider(name)) return t('Sign in with LobsterAI', '\u4f7f\u7528 LobsterAI \u8d26\u53f7\u767b\u5f55');
+    if (isDevEcoProvider(name)) return t('Sign in with DevEco Code', '\u4f7f\u7528 DevEco Code \u8d26\u53f7\u767b\u5f55');
     return t('Sign in with OpenAI', '\u4f7f\u7528 OpenAI \u8d26\u53f7\u767b\u5f55');
 }
 

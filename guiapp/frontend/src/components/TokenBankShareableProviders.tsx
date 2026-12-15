@@ -4,7 +4,7 @@ import { GetMaclawLLMProviders } from '../../wailsjs/go/main/App';
 import { localizeText } from '../i18n/langSelect';
 import { tokenBankDisplayURL } from '../utils/hubcenterTokenBank';
 import { TokenBankShareChipButton, useTokenBankDepositBusy } from './remote/TokenBankShareChipButton';
-import { PROVIDER_LOGOS, isCursorProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider } from './remote/providerLogos';
+import { PROVIDER_LOGOS, isCursorProvider, isDevEcoProvider, isLobsterAIProvider, isQoderProvider, isTraeProvider } from './remote/providerLogos';
 import { presetProviderDisplayName } from './remote/presetProviderLabel';
 import {
     HUB_SERVICE_PROVIDER_NAME,
@@ -56,7 +56,7 @@ export function tokenBankShareCredential(provider: LLMProvider): string {
     // device fingerprint and LobsterAI's install uuid ride the account
     // session the same way. The badge gate reads the same rule via
     // isProviderShareExcluded.
-    if (isQoderProvider(name) || isTraeProvider(name) || isLobsterAIProvider(name) || isCursorProvider(name)) return '';
+    if (isQoderProvider(name) || isTraeProvider(name) || isLobsterAIProvider(name) || isCursorProvider(name) || isDevEcoProvider(name)) return '';
     const key = String(provider.key || '').trim();
     if (key) return key;
     if (name === COPILOT_PROVIDER_NAME) return '';

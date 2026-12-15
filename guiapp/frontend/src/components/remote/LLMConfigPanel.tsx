@@ -8,7 +8,7 @@ import { HUB_SERVICE_PROVIDER_NAME, KNOWN_OPENAI_ENDPOINTS, LLM_CONFIG_LOAD_TIME
 import { UsageDisplay } from "./UsageDisplay";
 import { TokenUsagePanel } from "./TokenUsagePanel";
 import { cancelNamedProviderOAuth, completeDevinPastedToken, promptKimiCodeDeviceLogin, runCodeGenSSOLogin, runProviderOAuthLogin } from "./providerOAuth";
-import { isCursorProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
+import { isCursorProvider, isDevEcoProvider, isKimiCodeProvider, isLobsterAIProvider, isMiniMaxCodeProvider, isQoderProvider, isTraeProvider, isWorkBuddyProvider, PROVIDER_LOGOS, providerNameForModelFetch } from "./providerLogos";
 import { presetProviderDisplayName } from "./presetProviderLabel";
 import { localizeModelNote } from "../../config/providerCatalog";
 import { useDialog } from "../CustomDialog";
@@ -1613,7 +1613,7 @@ export function LLMConfigPanel({ lang, onStatusChange, onProviderChanged, onRequ
                                         persists. Kimi Code's gateway only admits approved
                                         coding-agent identities and the backend pins the official
                                         Kimi CLI identity. MiniMax Code clears agent_type the same way. */}
-                                    {!isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && !isMiniMaxCodeProvider(dlgProvider.name) && !isCursorProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
+                                    {!isQoderProvider(dlgProvider.name) && !isTraeProvider(dlgProvider.name) && !isLobsterAIProvider(dlgProvider.name) && !isKimiCodeProvider(dlgProvider.name) && !isMiniMaxCodeProvider(dlgProvider.name) && !isCursorProvider(dlgProvider.name) && !isDevEcoProvider(dlgProvider.name) && <div style={{ marginBottom: 12 }}>
                                         <label style={labelStyle}>User-Agent</label>
                                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
                                             {KNOWN_USER_AGENTS.map(ua => (

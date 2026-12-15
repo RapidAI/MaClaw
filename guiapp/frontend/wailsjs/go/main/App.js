@@ -323,6 +323,10 @@ export function CancelCursorOAuth() {
   return window['go']['main']['App']['CancelCursorOAuth']();
 }
 
+export function CancelDevEcoOAuth() {
+  return window['go']['main']['App']['CancelDevEcoOAuth']();
+}
+
 export function CancelQoderOAuth() {
   return window['go']['main']['App']['CancelQoderOAuth']();
 }
@@ -6447,6 +6451,10 @@ export function StartCursorOAuth() {
   return window['go']['main']['App']['StartCursorOAuth']();
 }
 
+export function StartDevEcoOAuth() {
+  return window['go']['main']['App']['StartDevEcoOAuth']();
+}
+
 export function StartQoderOAuth(arg1) {
   return window['go']['main']['App']['StartQoderOAuth'](arg1);
 }
@@ -6976,6 +6984,10 @@ export function WaitMiniMaxCodeOAuth() {
 
 export function WaitCursorOAuth() {
   return window['go']['main']['App']['WaitCursorOAuth']();
+}
+
+export function WaitDevEcoOAuth() {
+  return window['go']['main']['App']['WaitDevEcoOAuth']();
 }
 
 export function WaitQoderOAuth() {

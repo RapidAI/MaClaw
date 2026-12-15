@@ -11,6 +11,7 @@ export const LOBSTERAI_PROVIDER = "LobsterAI";
 export const MINIMAX_CODE_PROVIDER = "MiniMax Code";
 export const MINIMAX_CODE_GLOBAL_PROVIDER = "MiniMax Code 国际版";
 export const CURSOR_PROVIDER = "Cursor";
+export const DEVECO_CODE_PROVIDER = "DevEco Code";
 
 /** GUI and TUI display names for the Zhipu coding preset (one provider). */
 const ZHIPU_CODING_PROVIDER_NAMES = ["智谱编程", "智谱 GLM (Coding)", "Zhipu GLM Coding"];
@@ -31,11 +32,15 @@ export function isCursorProvider(name: string | null | undefined) {
     return name === CURSOR_PROVIDER;
 }
 
+export function isDevEcoProvider(name: string | null | undefined) {
+    return (name || "").trim() === DEVECO_CODE_PROVIDER;
+}
+
 // providerNameForModelFetch is the name the model-list call must pass through.
 // Qoder's two editions share one chat URL. MiniMax Code's bearer stays on the
 // agent host only when the backend can see which provider the row is.
 export function providerNameForModelFetch(name: string | null | undefined): string {
-    if (isQoderProvider(name) || isMiniMaxCodeProvider(name)) return (name || "").trim();
+    if (isQoderProvider(name) || isMiniMaxCodeProvider(name) || isDevEcoProvider(name)) return (name || "").trim();
     return "";
 }
 
@@ -78,6 +83,16 @@ function WorkBuddyLogo() {
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M3.2 7.2 8.1 17.2h2.1L12 9.4l1.8 7.8h2.1l4.9-10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
             <circle cx="18.6" cy="5.4" r="1.35" fill="currentColor"/>
+        </svg>
+    );
+}
+
+/** Huawei DevEco blue tile with a white code bracket mark. */
+function DevEcoLogo() {
+    return (
+        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <rect width="24" height="24" rx="6" fill="#0A59F7"/>
+            <path d="M9.6 7.6 5.2 12l4.4 4.4M14.4 7.6 18.8 12l-4.4 4.4" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"/>
         </svg>
     );
 }
@@ -246,6 +261,7 @@ export const PROVIDER_LOGOS: Record<string, React.ReactNode> = {
         </svg>
     ),
     [CURSOR_PROVIDER]: <CursorLogo />,
+    [DEVECO_CODE_PROVIDER]: <DevEcoLogo />,
     "GitHub Copilot": (
         <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <path d="M12 2.7a9.3 9.3 0 0 0-2.94 18.12c.47.09.64-.2.64-.45v-1.63c-2.61.57-3.16-1.1-3.16-1.1-.42-1.08-1.05-1.37-1.05-1.37-.86-.58.07-.57.07-.57.95.07 1.45.98 1.45.98.85 1.45 2.22 1.03 2.76.79.09-.61.33-1.03.6-1.27-2.08-.24-4.27-1.04-4.27-4.64 0-1.03.37-1.87.97-2.53-.1-.24-.42-1.2.09-2.5 0 0 .79-.25 2.56.97A8.9 8.9 0 0 1 12 7.42c.78 0 1.56.1 2.29.31 1.77-1.22 2.55-.97 2.55-.97.51 1.3.19 2.26.1 2.5.6.66.96 1.5.96 2.53 0 3.61-2.2 4.4-4.28 4.63.34.29.64.84.64 1.69v2.5c0 .25.17.55.65.45A9.3 9.3 0 0 0 12 2.7Z" fill="currentColor"/>
