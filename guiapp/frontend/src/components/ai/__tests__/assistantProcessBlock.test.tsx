@@ -723,7 +723,10 @@ describe("session process block", () => {
         const empty = sessionProcessThinkingPlan("", "1. \n\n先看解析。");
         expect(empty.goal).toBe("先看解析。");
         expect(empty.liveRowOnGoal).toBe(true);
-        expect(empty.phases).toEqual([]);
+        // The marker-only paragraph is not the goal and is not blank: it
+        // stays a row, the same way the blob split kept it.
+        expect(empty.phases).toHaveLength(1);
+        expect(empty.phases[0].paragraphs).toEqual(["1."]);
     });
 
     it("leads with the goal the model stated in its thinking when it wrote no words", () => {

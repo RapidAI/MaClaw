@@ -64,7 +64,12 @@ describe("chatTaskStatus", () => {
             act(() => { vi.advanceTimersByTime(2000); });
             expect(screen.getByTestId("task-clock-a").textContent).toBe(String(NOW + 2000));
             expect(screen.getByTestId("task-clock-b").textContent).toBe(String(NOW + 2000));
+            // The clock hands out one shared tick per second, not one per consumer.
+            expect(vi.getTimerCount()).toBe(1);
             view.unmount();
+            // The last consumer gone, the shared clock stops: no interval is
+            // left running for a card that no longer exists.
+            expect(vi.getTimerCount()).toBe(0);
         } finally {
             vi.useRealTimers();
         }
