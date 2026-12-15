@@ -3221,6 +3221,52 @@ export function BubaoWorkbench({
     const handleProfileSkip = useCallback((bubbleId: number, briefing: BubaoProfileBriefing) => {
         boardHandlersRef.current.skipProfileBriefing(bubbleId, briefing);
     }, []);
+    // 窗口控制对（AssistantTitleBar 同款：最大化在左、×在右）搬到任务段
+    // 标题行的最右端 —— 那里才是窗口右上角。类名保持 bubao-chat__*：
+    // macOS 的 125-host-macos-chrome.css 按类名隐藏，搬家后照常生效。
+    // 盖子全窗口盖着工作台，最大化是给整个窗口的；×是隐藏（实为
+    // WindowHide），不关盖子 —— 盖子由 Escape、底下的页签激活、板面任务
+    // 行来收。
+    // BubaoBoardPanel 是 memo 组件、其余 props（board/handlers）都已收敛，
+    // 这两份也必须按引用稳定：聊天每来一个 token 都会重渲染工作台，
+    // 现造的 JSX/对象会把面板的 memo 击穿，整块板面跟着重渲染。
+    const boardHeaderExtra = useMemo(() => (
+        <>
+            {onToggleMaximize && (
+                <button
+                    type="button"
+                    className="bubao-chat__maximize"
+                    data-testid="bubao-maximize-toggle"
+                    {...windowNoDragRegionProps()}
+                    aria-pressed={maximized}
+                    aria-label={windowMaximizeLabel(lang ?? "", maximized)}
+                    title={windowMaximizeLabel(lang ?? "", maximized)}
+                    onClick={(event) => toggleWindowOnce(event, onToggleMaximize)}
+                    onDoubleClick={stopWindowControlEvent}
+                >
+                    {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
+                </button>
+            )}
+            {onHideWindow && (
+                <button
+                    type="button"
+                    className="bubao-chat__hide"
+                    data-testid="bubao-hide-window"
+                    {...windowNoDragRegionProps()}
+                    aria-label={windowHideLabel(lang ?? "")}
+                    title={windowHideLabel(lang ?? "")}
+                    onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)}
+                    onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)}
+                >
+                    <WindowCloseIcon />
+                </button>
+            )}
+        </>
+    ), [maximized, lang, onToggleMaximize, onHideWindow]);
+    const boardHeaderBarProps = useMemo(() => ({
+        ...windowDragHandleProps(true, { userSelect: "none" }),
+        onDoubleClick: () => { onToggleMaximize?.(); },
+    }), [onToggleMaximize]);
 
     return (
         <div
@@ -3253,9 +3299,10 @@ export function BubaoWorkbench({
                     ? undefined
                     : ({ ["--bubao-board-width" as string]: `${boardWidthNow}px` } as React.CSSProperties)}
             >
-                {/* 标题条拉通整个工作台（跨两列）：左边是布宝的身份，右边是
-                    窗口控制；下一行才是「聊天 | 任务栏」两栏，任务栏只是标题
-                    条下面的分栏，不再有自己的标题条。 */}
+                {/* 顶部一条两段：聊天段（布宝身份 + 动作图标左聚拢，尾段是
+                    窗口拖动区）| 任务段（任务栏自己的「任务」行提升入条，
+                    见 BubaoBoardPanel 的 headerExtra/headerBarProps）。下一行
+                    才是「聊天 | 任务栏」两栏。 */}
                 <header
                     className="bubao-chat__bar"
                     {...windowDragHandleProps(true, { userSelect: "none" })}
@@ -3326,39 +3373,6 @@ export function BubaoWorkbench({
                             <path d="m5 11 9 9" />
                         </svg>
                     </button>
-                    {/* 窗口控制对，与主标题条同款（AssistantTitleBar）：最大化
-                        在左、×在右。盖子全窗口盖着工作台，最大化是给整个窗口
-                        的；×是隐藏（实为 WindowHide），不关盖子 —— 盖子由
-                        Escape、底下的页签激活、板面任务行来收。 */}
-                    {onToggleMaximize && (
-                        <button
-                            type="button"
-                            className="bubao-chat__maximize"
-                            data-testid="bubao-maximize-toggle"
-                            {...windowNoDragRegionProps()}
-                            aria-pressed={maximized}
-                            aria-label={windowMaximizeLabel(lang ?? "", maximized)}
-                            title={windowMaximizeLabel(lang ?? "", maximized)}
-                            onClick={(event) => toggleWindowOnce(event, onToggleMaximize)}
-                            onDoubleClick={stopWindowControlEvent}
-                        >
-                            {maximized ? <WindowRestoreIcon /> : <WindowMaximizeIcon />}
-                        </button>
-                    )}
-                    {onHideWindow && (
-                        <button
-                            type="button"
-                            className="bubao-chat__hide"
-                            data-testid="bubao-hide-window"
-                            {...windowNoDragRegionProps()}
-                            aria-label={windowHideLabel(lang ?? "")}
-                            title={windowHideLabel(lang ?? "")}
-                            onMouseDown={(event) => hideWindowFromControlEvent(event, onHideWindow)}
-                            onClick={(event) => hideWindowFromControlEvent(event, onHideWindow)}
-                        >
-                            <WindowCloseIcon />
-                        </button>
-                    )}
                 </header>
                 <div className="bubao-chat">
                     {/* 线程条：哪几条线、现在看的是哪一条。空线 = 全部。
@@ -3802,7 +3816,9 @@ export function BubaoWorkbench({
                     </div>
                 </div>
                 {/* 聊天列与任务栏之间的分隔线：拖动调宽，双击恢复默认。网格
-                    位置把它钉在任务栏那一列的左缘、只覆盖标题条下面一行。 */}
+                    位置把它钉在任务栏那一列的左缘，从顶部条一直盖到工作台
+                    底缘 —— 顶部条已经是两段各自为政（聊天段 | 任务段），
+                    中缝贯通才好抓。 */}
                 <div
                     ref={boardSplitterRef}
                     className="bubao-board-resize"
@@ -3853,6 +3869,8 @@ export function BubaoWorkbench({
                     onRemove={handleBoardRemove}
                     onSupplement={handleBoardSupplement}
                     onFocusThread={handleBoardFocusThread}
+                    headerExtra={boardHeaderExtra}
+                    headerBarProps={boardHeaderBarProps}
                 />
             </section>
             {pending && (

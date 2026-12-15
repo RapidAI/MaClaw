@@ -647,28 +647,31 @@ describe('布宝工作台', () => {
         expect(isWindowDragArmTarget(bug)).toBe(false);
     });
 
-    it('spans the title bar across the workbench; the board is a column beneath it', async () => {
+    it('splits the top strip into a chat segment and a board segment on one row', async () => {
         renderDesk();
         const cover = await openWorkbench();
         const workbench = cover.querySelector<HTMLElement>('.bubao-workbench');
         const bar = cover.querySelector<HTMLElement>('.bubao-chat__bar');
         const chat = cover.querySelector<HTMLElement>('.bubao-chat');
         const board = screen.getByTestId('bubao-board');
-        // 标题条是工作台的直接子节点、不属于聊天列：它横贯整个窗口；
-        // 任务栏只是它下面的分栏（板的 任务/搜索/新建 行落在分栏里）。
+        // 顶部一条两段：聊天段标题条只占第一列，任务栏从顶部条一直贯到底缘
+        //（自己的「任务/搜索/新建」行提升入条，与聊天段并排）。
         expect(bar?.parentElement).toBe(workbench);
         expect(bar?.closest('.bubao-chat')).toBeNull();
         expect(chat?.parentElement).toBe(workbench);
         expect(board.parentElement).toBe(workbench);
-        expect(bar!.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
         expect(within(board).getByTestId('bubao-board-search')).toBeTruthy();
         expect(within(board).getByTestId('bubao-board-new')).toBeTruthy();
-        // jsdom 不做布局：把「跨两列、下一行才是分栏」钉在 CSS 上。
+        // jsdom 不做布局：把「条占一列 / 板贯两行」钉在 CSS 上。
         const css = readFileSync(join(process.cwd(), 'src/styles/partials/110-mc-app-shell.css'), 'utf8');
         expect(css).toMatch(/\.bubao-workbench\s*\{[^}]*display:\s*grid/);
-        expect(css).toMatch(/\.bubao-chat__bar\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+        expect(css).toMatch(/\.bubao-chat__bar\s*\{[^}]*grid-column:\s*1\s*;/);
         expect(css).toMatch(/\.bubao-chat\s*\{[^}]*grid-column:\s*1/);
         expect(css).toMatch(/\.bubao-board\s*\{[^}]*grid-column:\s*2/);
+        expect(css).toMatch(/\.bubao-board\s*\{[^}]*grid-row:\s*1\s*\/\s*3/);
+        // 两段底边线连成一条：同高、同样的下边框。
+        expect(css).toMatch(/\.bubao-board__bar\s*\{[^}]*min-height:\s*56px/);
+        expect(css).toMatch(/\.bubao-board__bar\s*\{[^}]*border-bottom:\s*1px solid var\(--theme-border/);
     });
 
     it('resizes the task board by dragging the divider between chat and board', async () => {
@@ -1881,7 +1884,7 @@ describe('布宝工作台', () => {
         expect(getBubaoCoverOpen()).toBe(false);
     });
 
-    it('lets the title bar drag the window but keeps the close button out of it', async () => {
+    it('lets the title bars drag the window but keeps every control out of it', async () => {
         renderDesk();
         const cover = await openWorkbench();
         const bar = cover.querySelector<HTMLElement>('.bubao-chat__bar');
@@ -1889,15 +1892,25 @@ describe('布宝工作台', () => {
         expect(bar!.hasAttribute('data-window-drag')).toBe(true);
         expect(bar!.style.getPropertyValue('--wails-draggable')).toBe('drag');
         expect(bar!.style.getPropertyValue('user-select')).toBe('none');
-        // The heading and avatar arm the native move; the window controls are
-        // plain controls inside the region, so clicking them never drags.
+        // The heading and avatar arm the native move; the bar's own controls
+        // are plain controls inside the region, so clicking them never drags.
         expect(isWindowDragArmTarget(within(bar as HTMLElement).getByRole('heading', { level: 1 }))).toBe(true);
-        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByTestId('bubao-hide-window'))).toBe(false);
-        expect(isWindowDragArmTarget(within(bar as HTMLElement).getByTestId('bubao-maximize-toggle'))).toBe(false);
         // Every bar control overrides the inherited CSS drag var for the
         // macOS/Linux path, where computed style inherits from the region.
-        for (const testid of ['bubao-bug-report', 'bubao-voice-toggle', 'bubao-clear', 'bubao-maximize-toggle', 'bubao-hide-window']) {
+        for (const testid of ['bubao-bug-report', 'bubao-voice-toggle', 'bubao-clear']) {
             const control = within(bar as HTMLElement).getByTestId(testid) as HTMLElement;
+            expect(isWindowDragArmTarget(control)).toBe(false);
+            expect(control.style.getPropertyValue('--wails-draggable')).toBe('no-drag');
+        }
+        // 窗口控制对搬到了任务段的头部行（窗口右上角），那一整行也是
+        // 窗口拖动区 —— 工具钮和窗口控制同样不参与拖动。
+        const boardBar = cover.querySelector<HTMLElement>('.bubao-board__bar');
+        expect(boardBar).toBeTruthy();
+        expect(boardBar!.hasAttribute('data-window-drag')).toBe(true);
+        expect(boardBar!.style.getPropertyValue('--wails-draggable')).toBe('drag');
+        for (const testid of ['bubao-board-search', 'bubao-board-new', 'bubao-maximize-toggle', 'bubao-hide-window']) {
+            const control = within(boardBar as HTMLElement).getByTestId(testid) as HTMLElement;
+            expect(isWindowDragArmTarget(control)).toBe(false);
             expect(control.style.getPropertyValue('--wails-draggable')).toBe('no-drag');
         }
     });
@@ -1958,6 +1971,13 @@ describe('布宝工作台', () => {
         // 顶栏自己的按钮（语音）双击不能把最大化也翻一遍。
         fireEvent.dblClick(screen.getByTestId('bubao-voice-toggle'));
         expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(1);
+        // 任务段的头部行也是窗口拖动区：空白处双击同样切换最大化。
+        const boardBar = cover.querySelector<HTMLElement>('.bubao-board__bar');
+        fireEvent.dblClick(boardBar as HTMLElement);
+        expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(2);
+        // 任务段的工具钮双击也不能翻最大化。
+        fireEvent.dblClick(screen.getByTestId('bubao-board-search'));
+        expect(bubaoMaximizeToggleMock).toHaveBeenCalledTimes(2);
     });
 
     it('omits the window-control pair when the host does not provide it', async () => {

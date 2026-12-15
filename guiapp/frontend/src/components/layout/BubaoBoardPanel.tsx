@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type HTMLAttributes, type ReactNode } from "react";
 import { AssistantInputIcon } from "../ai/aiAssistantPanelTheme";
 import { useDialog } from "../CustomDialog";
 import { EventsOn } from "../../../wailsjs/runtime";
@@ -33,6 +33,8 @@ import {
     type BubaoScheduleRow,
 } from "./bubaoSchedules";
 import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, type StewardFile, type StewardTask } from "./bubaoSteward";
+import { windowNoDragRegionProps } from "../../utils/windowDrag";
+import { stopWindowControlEvent } from "../ai/aiAssistantControls";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { bubaoDeleteScope, deleteBubaoTask, pauseBubaoTask, renameBubaoTask, type BubaoDeleteScope } from "./bubaoTaskActions";
 import { BubaoTaskEditDialog } from "./BubaoTaskEditDialog";
@@ -78,6 +80,15 @@ interface Props {
      * the task (and closes the workbench) — this is the way to come back
      * to the conversation without leaving. */
     onFocusThread?: (task: StewardTask) => void;
+    /** Window controls (maximize / hide) rendered at the far right end of the
+     * board header: that header is promoted into the workbench top strip
+     * (grid row 1), so this corner IS the window's top-right corner. macOS
+     * hides them by class via 125-host-macos-chrome.css. */
+    headerExtra?: ReactNode;
+    /** Spread onto the board header element: the top strip is a window drag
+     * region (BubaoWorkbench passes windowDragHandleProps + double-click
+     * maximize). Absent when the panel renders standalone in tests. */
+    headerBarProps?: HTMLAttributes<HTMLElement>;
 }
 
 function pathKey(path: string): string {
@@ -350,6 +361,8 @@ function BubaoBoardPanelImpl({
     onRemove,
     onSupplement,
     onFocusThread,
+    headerExtra,
+    headerBarProps,
 }: Props) {
     const [searchOpen, setSearchOpen] = useState(false);
     const [query, setQuery] = useState("");
@@ -1101,7 +1114,9 @@ function BubaoBoardPanelImpl({
     return (
         <>
         <aside className="bubao-board" data-testid="bubao-board">
-            <header className="bubao-board__bar">
+            {/* 头部提升进工作台顶部条（grid row 1）：条本身就是窗口拖动区，
+                工具按钮与窗口控制都要退出拖动、拦下双击。 */}
+            <header className="bubao-board__bar" {...headerBarProps}>
                 <h2>{boardTitle}</h2>
                 <div className="bubao-board__tools">
                     <button
@@ -1111,6 +1126,8 @@ function BubaoBoardPanelImpl({
                         aria-pressed={searchOpen}
                         aria-label={searchLabel}
                         title={searchLabel}
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
                         onClick={() => {
                             setSearchOpen((prev) => {
                                 if (prev) setQuery("");
@@ -1126,12 +1143,16 @@ function BubaoBoardPanelImpl({
                         data-testid="bubao-board-new"
                         aria-label={localizeText(lang, "New task", "新建任务", "新建任務")}
                         title={localizeText(lang, "New task", "新建任务", "新建任務")}
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
                         onClick={() => openNewTaskWizard()}
                     >
                         <AssistantInputIcon name="plus" size={14} />
                     </button>
                 </div>
+                {headerExtra}
             </header>
+            <div className="bubao-board__body">
             {searchOpen && (
                 <input
                     className="bubao-board__search"
@@ -1191,6 +1212,7 @@ function BubaoBoardPanelImpl({
                     </ul>
                 </section>
             )}
+            </div>
         </aside>
         {recordEditPath && (
             <BubaoTaskEditDialog

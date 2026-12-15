@@ -43,6 +43,14 @@ const previewFontSize = Number(new URLSearchParams(window.location.search).get('
 // ?maximized=1 previews the □ control's restore state (还原窗口 + pressed)。
 // 预览没有真窗口，最大化/隐藏回调只是占位：隐藏弹提示，最大化翻转本地状态。
 const previewMaximized = new URLSearchParams(window.location.search).get('maximized') === '1'
+// ?mac=1 previews the macOS window chrome on any host: data-host-mac on
+// <html> switches on 125-host-macos-chrome.css (caption buttons hidden,
+// traffic-light gutters). The product app stamps this attribute in main.tsx
+// via hostPlatform.ts; the preview fakes it so the strip can be checked in
+// a plain browser.
+if (new URLSearchParams(window.location.search).get('mac') === '1') {
+    document.documentElement.setAttribute('data-host-mac', 'true')
+}
 // ?pet=ragdoll shows the baked title reel. The default stays penguin so the
 // working-state swap (penguin at rest, ragdoll while a task is pending) is
 // still what this page opens on. Motion is forced on: this page exists to
@@ -184,7 +192,11 @@ function Preview() {
     const [previewMaximizedState, setPreviewMaximizedState] = useState(previewMaximized)
     useEffect(() => {
         const timer = window.setTimeout(() => {
-            seedPreviewBoard()
+            // ?board=empty：不种任务，板面走空态（idle 宠物 + 新建任务居中），
+            // 供顶部条重排后核对任务段头部与空态内容各归其位。
+            if (new URLSearchParams(window.location.search).get('board') !== 'empty') {
+                seedPreviewBoard()
+            }
             // ?chat=1：给聊天区放一点消息和归档，视觉验证清屏按钮与
             // 「查看历史消息」横条/对话框。填充消息先发：超过活窗口的部分
             // 进归档，最后这两条留在活窗口里，顺带验证气泡的 Markdown 渲染。
