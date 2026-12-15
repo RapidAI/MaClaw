@@ -5,7 +5,7 @@
  * or idle so the console does not linger after use. A new CU task re-opens
  * it — the backend lifts the stale stop on fresh activation.
  */
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
     ComputerUsePause,
     ComputerUseReset,
@@ -55,7 +55,7 @@ const empty: CUState = {
     label: "",
 };
 
-export function ComputerUseQuickBar({ lang, theme: t }: Props) {
+export const ComputerUseQuickBar = memo(function ComputerUseQuickBar({ lang, theme: t }: Props) {
     const tr = useCallback(
         (en: string, zh: string, zhHant: string = zh) => localizeText(lang, en, zh, zhHant),
         [lang]
@@ -94,13 +94,22 @@ export function ComputerUseQuickBar({ lang, theme: t }: Props) {
                     : "";
                 if (backend) label = `${label} · ${backend}`;
             }
-            setSt({
+            const next: CUState = {
                 visible: true,
                 paused,
                 steps: s.step_count ?? 0,
                 elements: s.element_count ?? 0,
                 label,
-            });
+            };
+            setSt((prev) =>
+                prev.visible === next.visible
+                && prev.paused === next.paused
+                && prev.steps === next.steps
+                && prev.elements === next.elements
+                && prev.label === next.label
+                    ? prev
+                    : next
+            );
         } catch {
             /* ignore */
         }
@@ -265,6 +274,6 @@ export function ComputerUseQuickBar({ lang, theme: t }: Props) {
             )}
         </div>
     );
-}
+});
 
 export default ComputerUseQuickBar;

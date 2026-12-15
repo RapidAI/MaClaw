@@ -197,8 +197,7 @@ func (s *SQLiteStore) searchByEmbedding(ctx context.Context, opts SearchOptions)
 				_ = rows.Close()
 				return nil, err
 			}
-			cardVec := bytesToFloat32Slice(embBlob)
-			cardNorm, ok := embeddingVectorNorm(cardVec, len(queryVec))
+			cardVec, cardNorm, ok := bytesToFloat32SliceWithNorm(embBlob, len(queryVec))
 			if !ok {
 				continue
 			}
@@ -356,6 +355,34 @@ func bytesToFloat32Slice(b []byte) []float32 {
 		v[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
 	}
 	return v
+}
+
+// bytesToFloat32SliceWithNorm decodes a little-endian float32 BLOB, validates
+// dimension and rejects NaN/Inf/zero vectors, and returns the Euclidean norm
+// in a single memory pass.
+func bytesToFloat32SliceWithNorm(b []byte, dimension int) ([]float32, float64, bool) {
+	if len(b) == 0 || len(b)%4 != 0 {
+		return nil, 0, false
+	}
+	n := len(b) / 4
+	if dimension > 0 && n != dimension {
+		return nil, 0, false
+	}
+	v := make([]float32, n)
+	var sum float64
+	for i := 0; i < n; i++ {
+		f := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+		asFloat := float64(f)
+		if math.IsNaN(asFloat) || math.IsInf(asFloat, 0) {
+			return nil, 0, false
+		}
+		v[i] = f
+		sum += asFloat * asFloat
+	}
+	if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+		return nil, 0, false
+	}
+	return v, math.Sqrt(sum), true
 }
 
 // cosineSimilarity computes the cosine similarity between two vectors using
@@ -1330,8 +1357,7 @@ func (s *SQLiteStore) searchNodesByEmbedding(ctx context.Context, queryVec []flo
 			return nil, err
 		}
 
-		nodeVec := bytesToFloat32Slice(embBlob)
-		nodeNorm, ok := embeddingVectorNorm(nodeVec, len(queryVec))
+		nodeVec, nodeNorm, ok := bytesToFloat32SliceWithNorm(embBlob, len(queryVec))
 		if !ok {
 			continue
 		}

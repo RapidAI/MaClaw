@@ -209,6 +209,10 @@ export function CompanionDocAnnotator({
     useLayoutEffect(() => {
         const root = rootRef.current;
         if (!root) return;
+        if (marks.length === 0) {
+            clearChatHighlights("companion-doc");
+            return;
+        }
         markSkippedNodes();
         applyChatHighlights(root, marks, "companion-doc");
     }, [marks, path]);
@@ -220,13 +224,23 @@ export function CompanionDocAnnotator({
         let frame = 0;
         const repaint = () => {
             frame = 0;
-            markSkippedNodes();
-            applyChatHighlights(root, marksRef.current, "companion-doc");
-            setDomTick((tick) => tick + 1);
+            const hasMarks = marksRef.current.length > 0;
+            const hasAnchors = bookmarksRef.current.length > 0 || notesRef.current.length > 0;
+            if (hasMarks) {
+                markSkippedNodes();
+                applyChatHighlights(root, marksRef.current, "companion-doc");
+            }
+            if (hasAnchors) {
+                setDomTick((tick) => tick + 1);
+            }
         };
-        const observer = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+        const scheduleRepaint = () => {
             if (frame) return;
             frame = requestAnimationFrame(repaint);
+        };
+        const observer = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
+            if (marksRef.current.length === 0 && bookmarksRef.current.length === 0 && notesRef.current.length === 0) return;
+            scheduleRepaint();
         });
         observer?.observe(host, { childList: true, characterData: true, subtree: true });
         // A pane resize does not mutate the DOM, so the MutationObserver alone
@@ -242,7 +256,8 @@ export function CompanionDocAnnotator({
                 lastWidth = box.width;
                 lastHeight = box.height;
             }
-            setDomTick((tick) => tick + 1);
+            if (bookmarksRef.current.length === 0 && notesRef.current.length === 0) return;
+            scheduleRepaint();
         });
         resizeObserver?.observe(host);
         return () => {

@@ -858,13 +858,43 @@ function getRules(language: string): TokenRule[] | undefined {
     return rules;
 }
 
+interface CompiledTokenRule {
+    sticky: RegExp;
+    type: HighlightToken['type'];
+}
+
+const compiledRulesCache = new Map<string, CompiledTokenRule[]>();
+const TOKENIZE_CACHE_MAX = 2048;
+const TOKENIZE_CACHE_MAX_LINE_LEN = 512;
+const tokenizeLineCache = new Map<string, HighlightToken[]>();
+
+function toStickyRegExp(pattern: RegExp): RegExp {
+    const src = pattern.source.startsWith('^') ? pattern.source.slice(1) : pattern.source;
+    const flags = pattern.flags.includes('y') ? pattern.flags : `${pattern.flags}y`;
+    return new RegExp(src, flags);
+}
+
+function getCompiledRules(language: string): CompiledTokenRule[] | undefined {
+    const cached = compiledRulesCache.get(language);
+    if (cached) return cached;
+    const rules = getRules(language);
+    if (!rules) return undefined;
+    const compiled = rules.map((rule) => ({
+        sticky: toStickyRegExp(rule.pattern),
+        type: rule.type,
+    }));
+    compiledRulesCache.set(language, compiled);
+    return compiled;
+}
+
 // ── Tokenizer ──
 
 /**
  * Tokenize a single line of code based on language.
  *
- * Processes the line left-to-right, matching the first applicable rule
- * at each position. Unmatched text becomes 'plain' tokens.
+ * Processes the line left-to-right using sticky (/y) regexes directly on the
+ * input string (zero per-character substring allocations) and caches recent
+ * short-line tokenizations for scroll/diff re-renders.
  *
  * For unsupported languages (including "plaintext" and "markdown"),
  * returns the entire line as a single 'plain' token.
@@ -876,28 +906,43 @@ function getRules(language: string): TokenRule[] | undefined {
 export function tokenizeLine(line: string, language: string): HighlightToken[] {
     if (line === '') return [];
 
-    const rules = getRules(language);
+    const rules = getCompiledRules(language);
     if (!rules) {
         // Unsupported language — return entire line as plain
         return [{ text: line, type: 'plain' }];
     }
 
-    const tokens: HighlightToken[] = [];
-    let pos = 0;
-    let plainStart = pos;
+    const cacheKey = line.length <= TOKENIZE_CACHE_MAX_LINE_LEN ? `${language}\0${line}` : '';
+    if (cacheKey) {
+        const hit = tokenizeLineCache.get(cacheKey);
+        if (hit) {
+            tokenizeLineCache.delete(cacheKey);
+            tokenizeLineCache.set(cacheKey, hit);
+            return hit;
+        }
+    }
 
-    while (pos < line.length) {
+    const tokens: HighlightToken[] = [];
+    const len = line.length;
+    const ruleCount = rules.length;
+    let pos = 0;
+    let plainStart = 0;
+
+    while (pos < len) {
         // Skip whitespace — accumulate into plain
-        if (line[pos] === ' ' || line[pos] === '\t') {
+        const ch = line.charCodeAt(pos);
+        if (ch === 32 || ch === 9) {
             pos++;
             continue;
         }
 
-        const remaining = line.substring(pos);
         let matched = false;
 
-        for (const rule of rules) {
-            const m = remaining.match(rule.pattern);
+        for (let i = 0; i < ruleCount; i++) {
+            const rule = rules[i];
+            const re = rule.sticky;
+            re.lastIndex = pos;
+            const m = re.exec(line);
             if (m && m[0].length > 0) {
                 // Flush accumulated plain text before this match
                 if (plainStart < pos) {
@@ -921,6 +966,14 @@ export function tokenizeLine(line: string, language: string): HighlightToken[] {
     // Flush remaining plain text
     if (plainStart < pos) {
         tokens.push({ text: line.substring(plainStart, pos), type: 'plain' });
+    }
+
+    if (cacheKey) {
+        if (tokenizeLineCache.size >= TOKENIZE_CACHE_MAX) {
+            const oldest = tokenizeLineCache.keys().next().value;
+            if (oldest !== undefined) tokenizeLineCache.delete(oldest);
+        }
+        tokenizeLineCache.set(cacheKey, tokens);
     }
 
     return tokens;

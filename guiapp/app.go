@@ -3981,6 +3981,10 @@ func (a *App) prepareProcessExit() {
 	closeDesktopBotLocalStoreDB()
 	closeDesktopBotLooksDB()
 	closeDesktopBotOrderDB()
+	closeMaclawAppsPanelStateDB()
+	closeBrowserExtensionDB()
+	closeToolVersionDB()
+	closeAllCommitApprovalStores()
 	a.persistSessionsForShutdown()
 }
 

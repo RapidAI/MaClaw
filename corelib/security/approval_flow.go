@@ -2,7 +2,6 @@ package security
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -224,6 +223,10 @@ func containsAny(s string, substrs ...string) bool {
 	return false
 }
 
+func isASCIIWordByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+}
+
 // containsWord reports whether any of words appears in s as a whole word.
 // s is expected to be lower-cased ASCII; non-ASCII bytes (e.g. CJK) count as
 // word boundaries, so "批准no" still matches "no".
@@ -232,12 +235,20 @@ func containsWord(s string, words ...string) bool {
 		if word == "" {
 			continue
 		}
-		re, err := regexp.Compile(`(^|[^a-z0-9_])` + regexp.QuoteMeta(word) + `([^a-z0-9_]|$)`)
-		if err != nil {
-			continue
-		}
-		if re.MatchString(s) {
-			return true
+		offset := 0
+		for offset <= len(s)-len(word) {
+			idx := strings.Index(s[offset:], word)
+			if idx < 0 {
+				break
+			}
+			pos := offset + idx
+			end := pos + len(word)
+			leftOK := pos == 0 || !isASCIIWordByte(s[pos-1])
+			rightOK := end == len(s) || !isASCIIWordByte(s[end])
+			if leftOK && rightOK {
+				return true
+			}
+			offset = pos + 1
 		}
 	}
 	return false

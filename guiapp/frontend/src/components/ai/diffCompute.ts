@@ -37,27 +37,49 @@ function splitLines(text: string): string[] {
  *   [1, line]  = insert from modified
  */
 function myersSES(a: string[], b: string[]): Array<[number, string]> {
-    const n = a.length;
-    const m = b.length;
+    const aLen = a.length;
+    const bLen = b.length;
 
-    if (n === 0 && m === 0) return [];
-    if (n === 0) return b.map(line => [1, line]);
-    if (m === 0) return a.map(line => [-1, line]);
+    if (aLen === 0 && bLen === 0) return [];
+    if (aLen === 0) return b.map(line => [1, line]);
+    if (bLen === 0) return a.map(line => [-1, line]);
+
+    // Trim common prefix and suffix before running Myers so localized edits in
+    // large files shrink max = n + m and the V/trace arrays proportionally.
+    let prefix = 0;
+    const minLen = Math.min(aLen, bLen);
+    while (prefix < minLen && a[prefix] === b[prefix]) prefix++;
+
+    let suffix = 0;
+    const maxSuffix = minLen - prefix;
+    while (suffix < maxSuffix && a[aLen - 1 - suffix] === b[bLen - 1 - suffix]) suffix++;
+
+    const n = aLen - prefix - suffix;
+    const m = bLen - prefix - suffix;
+
+    if (n === 0 || m === 0) {
+        const edits: Array<[number, string]> = [];
+        for (let i = 0; i < prefix; i++) edits.push([0, a[i]]);
+        for (let i = 0; i < n; i++) edits.push([-1, a[prefix + i]]);
+        for (let j = 0; j < m; j++) edits.push([1, b[prefix + j]]);
+        for (let i = 0; i < suffix; i++) edits.push([0, a[aLen - suffix + i]]);
+        return edits;
+    }
 
     const max = n + m;
     const offset = max;
     const size = 2 * max + 1;
 
-    // Each element of trace stores the V array state at the end of step d
-    const trace: number[][] = [];
-    const v = new Array<number>(size).fill(0);
+    // Store only the active diagonal window [-d, +d] per step in compact Int32Arrays
+    // (O(d²) memory instead of O(d * (n + m)) boxed JS arrays).
+    const trace: Int32Array[] = [];
+    const v = new Int32Array(size);
     v[1 + offset] = 0;
 
     // Forward pass: find shortest edit distance
     let dFinal = -1;
     for (let d = 0; d <= max; d++) {
-        // Save V state at the start of this d
-        trace.push([...v]);
+        trace.push(v.slice(offset - d, offset + d + 1));
 
         for (let k = -d; k <= d; k += 2) {
             // Decide whether to go down (insert) or right (delete)
@@ -71,7 +93,7 @@ function myersSES(a: string[], b: string[]): Array<[number, string]> {
             let y = x - k;
 
             // Follow diagonal (matching lines)
-            while (x < n && y < m && a[x] === b[y]) {
+            while (x < n && y < m && a[prefix + x] === b[prefix + y]) {
                 x++;
                 y++;
             }
@@ -90,7 +112,7 @@ function myersSES(a: string[], b: string[]): Array<[number, string]> {
     if (dFinal < 0) dFinal = max;
 
     // Backward pass: reconstruct the edit path
-    // We walk backwards through the trace to find the sequence of moves
+    // In trace[d] = v.slice(offset - d, offset + d + 1), diagonal k maps to index k + d.
     type Move = { prevX: number; prevY: number; x: number; y: number };
     const moves: Move[] = [];
 
@@ -98,23 +120,22 @@ function myersSES(a: string[], b: string[]): Array<[number, string]> {
     let y = m;
 
     for (let d = dFinal; d >= 0; d--) {
+        if (d === 0) {
+            // At d=0, we only have diagonal moves from (0,0)
+            break;
+        }
         const vd = trace[d];
         const k = x - y;
 
         // Determine which diagonal we came from
         let prevK: number;
-        if (d === 0) {
-            // At d=0, we only have diagonal moves from (0,0)
-            break;
-        }
-
-        if (k === -d || (k !== d && vd[k - 1 + offset] < vd[k + 1 + offset])) {
+        if (k === -d || (k !== d && vd[k - 1 + d] < vd[k + 1 + d])) {
             prevK = k + 1; // came from above (insert)
         } else {
             prevK = k - 1; // came from left (delete)
         }
 
-        const prevX = vd[prevK + offset];
+        const prevX = vd[prevK + d];
         const prevY = prevX - prevK;
 
         // Record the move from (prevX, prevY) to (x, y)
@@ -126,17 +147,20 @@ function myersSES(a: string[], b: string[]): Array<[number, string]> {
 
     moves.reverse();
 
-    // Build the edit script from the moves
+    // Build the edit script from common prefix, middle moves, and common suffix
     const edits: Array<[number, string]> = [];
+    for (let i = 0; i < prefix; i++) {
+        edits.push([0, a[i]]);
+    }
 
-    // Start from (0, 0)
+    // Start from (0, 0) in the trimmed middle region
     let cx = 0;
     let cy = 0;
 
     for (const move of moves) {
         // Diagonal from (cx, cy) to (move.prevX, move.prevY) — these are unchanged lines
         while (cx < move.prevX && cy < move.prevY) {
-            edits.push([0, a[cx]]);
+            edits.push([0, a[prefix + cx]]);
             cx++;
             cy++;
         }
@@ -149,17 +173,17 @@ function myersSES(a: string[], b: string[]): Array<[number, string]> {
 
             if (nextK < prevK2 || (move.x === move.prevX && move.y > move.prevY)) {
                 // Insert (down move: y increases, x stays)
-                edits.push([1, b[cy]]);
+                edits.push([1, b[prefix + cy]]);
                 cy++;
             } else {
                 // Delete (right move: x increases, y stays)
-                edits.push([-1, a[cx]]);
+                edits.push([-1, a[prefix + cx]]);
                 cx++;
             }
 
             // Diagonal after the step
             while (cx < move.x && cy < move.y) {
-                edits.push([0, a[cx]]);
+                edits.push([0, a[prefix + cx]]);
                 cx++;
                 cy++;
             }
@@ -168,9 +192,13 @@ function myersSES(a: string[], b: string[]): Array<[number, string]> {
 
     // Handle remaining diagonal at d=0 (from (0,0) to wherever we are)
     while (cx < n && cy < m) {
-        edits.push([0, a[cx]]);
+        edits.push([0, a[prefix + cx]]);
         cx++;
         cy++;
+    }
+
+    for (let i = 0; i < suffix; i++) {
+        edits.push([0, a[aLen - suffix + i]]);
     }
 
     return edits;
@@ -226,6 +254,16 @@ export function computeDiff(original: string, modified: string): DiffLine[] | nu
     // Size guard: skip diff for very large files to avoid O((n+m)²) memory
     if (oldLines.length + newLines.length > MAX_DIFF_LINES) {
         return null;
+    }
+
+    // Identical content fast path: skip Myers entirely.
+    if (original === modified) {
+        return oldLines.map((content, i) => ({
+            type: 'unchanged' as const,
+            content,
+            oldLineNum: i + 1,
+            newLineNum: i + 1,
+        }));
     }
 
     const edits = myersSES(oldLines, newLines);
@@ -334,17 +372,18 @@ function tokenizeForWordDiff(text: string): string[] {
     return text.match(/\s+|[A-Za-z0-9_$]+|[\u4e00-\u9fff]|[^\sA-Za-z0-9_$\u4e00-\u9fff]/g) || [];
 }
 
-/** LCS length ratio in [0,1] — shared by the word and character fallbacks. */
+/** LCS length ratio in [0,1] for token slices. */
 function lcsRatio(a: string[], b: string[]): number {
     const n = a.length;
     const m = b.length;
     if (n === 0 || m === 0) return 0;
-    let prev = new Array<number>(m + 1).fill(0);
-    let cur = new Array<number>(m + 1).fill(0);
+    let prev = new Int32Array(m + 1);
+    let cur = new Int32Array(m + 1);
     for (let i = n - 1; i >= 0; i--) {
         cur[m] = 0;
+        const ai = a[i];
         for (let j = m - 1; j >= 0; j--) {
-            cur[j] = a[i] === b[j] ? prev[j + 1] + 1 : Math.max(prev[j], cur[j + 1]);
+            cur[j] = ai === b[j] ? prev[j + 1] + 1 : Math.max(prev[j], cur[j + 1]);
         }
         // Rows are consumed right-to-left, so the just-built row becomes the
         // "previous" one; swapping beats copying the row back.
@@ -353,6 +392,59 @@ function lcsRatio(a: string[], b: string[]): number {
         cur = spare;
     }
     return (2 * prev[0]) / (n + m);
+}
+
+/** LCS length ratio in [0,1] directly over UTF-16 code units (no string.split('')). */
+function lcsCharRatio(a: string, b: string): number {
+    const n = a.length;
+    const m = b.length;
+    if (n === 0 || m === 0) return 0;
+    let prev = new Int32Array(m + 1);
+    let cur = new Int32Array(m + 1);
+    for (let i = n - 1; i >= 0; i--) {
+        cur[m] = 0;
+        const ac = a.charCodeAt(i);
+        for (let j = m - 1; j >= 0; j--) {
+            cur[j] = ac === b.charCodeAt(j) ? prev[j + 1] + 1 : Math.max(prev[j], cur[j + 1]);
+        }
+        const spare = prev;
+        prev = cur;
+        cur = spare;
+    }
+    return (2 * prev[0]) / (n + m);
+}
+
+interface PreparedCompareLine {
+    trimmed: string;
+    tokens: string[] | null;
+}
+
+function prepareCompareLine(text: string): PreparedCompareLine {
+    const trimmed = text.trim();
+    return { trimmed, tokens: null };
+}
+
+function preparedTokens(p: PreparedCompareLine): string[] {
+    if (p.tokens === null) {
+        p.tokens = p.trimmed ? tokenizeForCompare(p.trimmed) : [];
+    }
+    return p.tokens;
+}
+
+function lineSimilarityPrepared(a: PreparedCompareLine, b: PreparedCompareLine): number {
+    const x = a.trimmed;
+    const y = b.trimmed;
+    if (x === y) return 1;
+    if (!x || !y) return 0;
+    const wa = preparedTokens(a);
+    const wb = preparedTokens(b);
+    // One-token lines (identifiers, long paths) carry no word signal, and very
+    // long lines are too costly: fall back to characters.
+    if (wa.length <= 1 || wb.length <= 1 || wa.length > MAX_COMPARE_TOKENS || wb.length > MAX_COMPARE_TOKENS) {
+        if (x.length > MAX_CHAR_COMPARE || y.length > MAX_CHAR_COMPARE) return edgeRatio(x, y);
+        return lcsCharRatio(x, y);
+    }
+    return lcsRatio(wa, wb);
 }
 
 /**
@@ -378,19 +470,7 @@ function edgeRatio(x: string, y: string): number {
 
 /** Similarity in [0,1] — word-level LCS, character-level for single tokens. */
 export function lineSimilarity(a: string, b: string): number {
-    const x = a.trim();
-    const y = b.trim();
-    if (x === y) return 1;
-    if (!x || !y) return 0;
-    const wa = tokenizeForCompare(x);
-    const wb = tokenizeForCompare(y);
-    // One-token lines (identifiers, long paths) carry no word signal, and very
-    // long lines are too costly: fall back to characters.
-    if (wa.length <= 1 || wb.length <= 1 || wa.length > MAX_COMPARE_TOKENS || wb.length > MAX_COMPARE_TOKENS) {
-        if (x.length > MAX_CHAR_COMPARE || y.length > MAX_CHAR_COMPARE) return edgeRatio(x, y);
-        return lcsRatio(x.split(''), y.split(''));
-    }
-    return lcsRatio(wa, wb);
+    return lineSimilarityPrepared(prepareCompareLine(a), prepareCompareLine(b));
 }
 
 /** Longest common subsequence index pairs over two token arrays. */
@@ -532,13 +612,18 @@ function appendChangeBlock(lines: DiffLine[], from: number, to: number, out: Dif
     const pairs = new Map<number, number>();
     if (dels.length > 0 && adds.length > 0 && (dels.length + adds.length) <= MAX_PAIR_BLOCK) {
         const taken = new Set<number>();
+        const delPrepared = dels.map(di => prepareCompareLine(lines[di].content));
+        const addPrepared = adds.map(ai => prepareCompareLine(lines[ai].content));
         let probes = MAX_PAIR_PROBES;
-        for (const di of dels) {
+        for (let dIdx = 0; dIdx < dels.length; dIdx++) {
             if (probes <= 0) break;
+            const di = dels[dIdx];
             const oldText = lines[di].content;
+            const oldPrep = delPrepared[dIdx];
             let best = -1;
             let bestScore = 0;
-            for (const ai of adds) {
+            for (let aIdx = 0; aIdx < adds.length; aIdx++) {
+                const ai = adds[aIdx];
                 if (taken.has(ai)) continue;
                 if (probes <= 0) break;
                 const newText = lines[ai].content;
@@ -546,7 +631,7 @@ function appendChangeBlock(lines: DiffLine[], from: number, to: number, out: Dif
                 // ratio, so very different lengths cannot reach the threshold.
                 if (lengthRatio(oldText, newText) < PAIR_THRESHOLD) continue;
                 probes--;
-                const score = lineSimilarity(oldText, newText);
+                const score = lineSimilarityPrepared(oldPrep, addPrepared[aIdx]);
                 if (score > bestScore) {
                     bestScore = score;
                     best = ai;

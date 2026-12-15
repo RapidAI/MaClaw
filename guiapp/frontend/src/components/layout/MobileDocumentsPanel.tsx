@@ -1326,15 +1326,36 @@ export function MobileDocumentsPanel({ lang, open, onClose, inline = false }: Mo
 
   useEffect(() => {
     if (!open || !selected || !isProcessingAudio(selected)) return undefined;
-    const timer = window.setInterval(() => {
+    let alive = true;
+    let lastSnapshot = '';
+    const poll = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       void callGetLibraryItem(selected.id).then((updated) => {
+        if (!alive) return;
+        let nextSnapshot = '';
+        try { nextSnapshot = JSON.stringify(updated); } catch { /* ignore */ }
+        if (nextSnapshot && nextSnapshot === lastSnapshot) return;
+        lastSnapshot = nextSnapshot;
         setDrafts((current) => current.map((item) => item.id === updated.id ? { ...item, ...updated } : item));
         if (selectionIdRef.current !== updated.id) return;
         selectionGenRef.current += 1;
         setSelected(updated);
       }).catch(() => undefined);
-    }, 2500);
-    return () => window.clearInterval(timer);
+    };
+    const timer = window.setInterval(poll, 2500);
+    const onVisible = () => {
+      if (typeof document !== 'undefined' && !document.hidden) poll();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisible);
+    }
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisible);
+      }
+    };
   }, [open, selected?.id, selected?.processing?.status]);
 
   type ImportEntry = {

@@ -446,6 +446,10 @@ func (s *SQLiteStore) embedOntologyAskHits(ctx context.Context, question string,
 	if err != nil || len(vector) == 0 {
 		return nil
 	}
+	queryNorm, ok := embeddingVectorNorm(vector, 0)
+	if !ok {
+		return nil
+	}
 	type scored struct {
 		hit   ontologyAskHit
 		score float64
@@ -456,7 +460,11 @@ func (s *SQLiteStore) embedOntologyAskHits(ctx context.Context, question string,
 		if term.Status != SourceLinkStatusConfirmed || len(term.Embedding) == 0 {
 			continue
 		}
-		score := cosineSimilarity(vector, bytesToFloat32Slice(term.Embedding))
+		termVec, termNorm, valid := bytesToFloat32SliceWithNorm(term.Embedding, len(vector))
+		if !valid {
+			continue
+		}
+		score := cosineSimilarityPrecomputed(vector, queryNorm, termVec, termNorm)
 		if score < ontologyAskCosineMin {
 			continue
 		}

@@ -3610,21 +3610,22 @@ function MoreIcon() {
 }
 
 type BotRowActionsProps = {
-    botId: string;
-    // 开关状态由父组件统一持有（互斥菜单），()=>void 保证键盘 Enter 激活也只开一份。
+    bot: DesktopBot;
+    // 开关状态由父组件统一持有（互斥菜单），回调按 botId/bot 传回以保持 memo 稳定。
     open: boolean;
-    onOpenChange: (open: boolean) => void;
+    onOpenChange: (botId: string, open: boolean) => void;
     labels: { rowActions: string; editInfo: string; styleInfo: string; botNetwork: string; remove: string };
-    onEdit: () => void;
-    onStyle: () => void;
-    onNetwork: () => void;
-    onDelete: () => void;
+    onEdit: (bot: DesktopBot) => void;
+    onStyle: (bot: DesktopBot) => void;
+    onNetwork: (bot: DesktopBot) => void;
+    onDelete: (botId: string) => void;
 };
 
 // 行尾的 ⋯ 按钮：编辑/性格/网络/删除收进 portal 小菜单，按钮占真实排版空间，
 // 不再以浮层盖住名字与「主」徽标。定位与关闭套路照抄 AssistantPermissionModeMenu：
 // 测触发器 rect、右对齐、上下翻转、外点/Escape 关闭、滚动与缩放重定位。
-function BotRowActions({ botId, open, onOpenChange, labels, onEdit, onStyle, onNetwork, onDelete }: BotRowActionsProps) {
+const BotRowActions = memo(function BotRowActions({ bot, open, onOpenChange, labels, onEdit, onStyle, onNetwork, onDelete }: BotRowActionsProps) {
+    const botId = bot.id;
     const [menuPosition, setMenuPosition] = useState<{ left: number; top: number; openUp: boolean; maxHeight: number } | null>(null);
     // 收进 ref 再进 effect，父组件重渲染换回调也不必反复拆挂监听。
     const onOpenChangeRef = useRef(onOpenChange);
@@ -3659,13 +3660,13 @@ function BotRowActions({ botId, open, onOpenChange, labels, onEdit, onStyle, onN
 
     const setMenuOpen = useCallback((next: boolean) => {
         if (next) updateMenuPosition();
-        onOpenChangeRef.current(next);
-    }, [updateMenuPosition]);
+        onOpenChangeRef.current(botId, next);
+    }, [botId, updateMenuPosition]);
 
     const close = useCallback((focusTrigger: boolean) => {
-        onOpenChangeRef.current(false);
+        onOpenChangeRef.current(botId, false);
         if (focusTrigger) triggerRef.current?.focus();
-    }, []);
+    }, [botId]);
 
     useEffect(() => {
         if (!open) return;
@@ -3700,10 +3701,10 @@ function BotRowActions({ botId, open, onOpenChange, labels, onEdit, onStyle, onN
     };
 
     const items = [
-        { key: 'edit' as const, label: labels.editInfo, danger: false, icon: <RowActionIcon name="rename" />, onClick: () => runAction(onEdit) },
-        { key: 'style' as const, label: labels.styleInfo, danger: false, icon: <RowActionIcon name="style" />, onClick: () => runAction(onStyle) },
-        { key: 'network' as const, label: labels.botNetwork, danger: false, icon: <RowActionIcon name="network" />, onClick: () => runAction(onNetwork) },
-        { key: 'delete' as const, label: labels.remove, danger: true, icon: <RowActionIcon name="remove" />, onClick: () => runAction(onDelete) },
+        { key: 'edit' as const, label: labels.editInfo, danger: false, icon: <RowActionIcon name="rename" />, onClick: () => runAction(() => onEdit(bot)) },
+        { key: 'style' as const, label: labels.styleInfo, danger: false, icon: <RowActionIcon name="style" />, onClick: () => runAction(() => onStyle(bot)) },
+        { key: 'network' as const, label: labels.botNetwork, danger: false, icon: <RowActionIcon name="network" />, onClick: () => runAction(() => onNetwork(bot)) },
+        { key: 'delete' as const, label: labels.remove, danger: true, icon: <RowActionIcon name="remove" />, onClick: () => runAction(() => onDelete(botId)) },
     ];
 
     return (
@@ -3771,7 +3772,7 @@ function BotRowActions({ botId, open, onOpenChange, labels, onEdit, onStyle, onN
             )}
         </>
     );
-}
+});
 
 function readListWidth(): number {
     try {
@@ -10880,6 +10881,44 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
         togglePanel();
     };
     const customModelMark = creditRoute === 'custom' ? text.llmCustomMark(customModelDetailText) : '';
+    const botRowActionLabels = useMemo(() => ({
+        rowActions: text.rowActions,
+        editInfo: text.editInfo,
+        styleInfo: text.styleInfo,
+        botNetwork: text.botNetworkSettings,
+        remove: text.remove,
+    }), [text.rowActions, text.editInfo, text.styleInfo, text.botNetworkSettings, text.remove]);
+    const rowActionHandlersRef = useRef({ openBotNetworkSettings, remove });
+    rowActionHandlersRef.current = { openBotNetworkSettings, remove };
+    const handleRowMenuOpenChange = useCallback((botId: string, next: boolean) => {
+        setRowMenuId(next ? botId : null);
+    }, []);
+    const handleRowEdit = useCallback((bot: DesktopBot) => {
+        setEditBot(bot);
+        setEditNotice('');
+    }, []);
+    const handleRowStyle = useCallback((bot: DesktopBot) => {
+        setStyleBot(bot);
+    }, []);
+    const handleRowNetwork = useCallback((bot: DesktopBot) => {
+        void rowActionHandlersRef.current.openBotNetworkSettings(bot);
+    }, []);
+    const handleRowDelete = useCallback((botId: string) => {
+        void rowActionHandlersRef.current.remove(botId);
+    }, []);
+    const groupedTranscript = useMemo(
+        () => (selected ? groupBotFeedTranscript(messages, selected.title) : []),
+        [messages, selected],
+    );
+    const collabBusyList = useMemo(() => {
+        if (!collab.features.assignments) return [];
+        return bots.flatMap(bot => {
+            const phase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id));
+            return phase === 'execute' || phase === 'plan'
+                ? [{ bot: bot.id, phase, task: shownDesktopBotActivity(activityByBot[bot.id]) }]
+                : [];
+        });
+    }, [collab.features.assignments, bots, messagesByBot, userId, activityByBot, busyPhase]);
     return (
         <section
             ref={workspaceRef}
@@ -11069,14 +11108,14 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         ) : null}
                                     </button>
                                     <BotRowActions
-                                        botId={bot.id}
+                                        bot={bot}
                                         open={rowMenuId === bot.id}
-                                        onOpenChange={(next) => setRowMenuId(next ? bot.id : null)}
-                                        labels={{ rowActions: text.rowActions, editInfo: text.editInfo, styleInfo: text.styleInfo, botNetwork: text.botNetworkSettings, remove: text.remove }}
-                                        onEdit={() => { setEditBot(bot); setEditNotice(''); }}
-                                        onStyle={() => setStyleBot(bot)}
-                                        onNetwork={() => { void openBotNetworkSettings(bot); }}
-                                        onDelete={() => { void remove(bot.id); }}
+                                        onOpenChange={handleRowMenuOpenChange}
+                                        labels={botRowActionLabels}
+                                        onEdit={handleRowEdit}
+                                        onStyle={handleRowStyle}
+                                        onNetwork={handleRowNetwork}
+                                        onDelete={handleRowDelete}
                                     />
                                 </li>
                             );
@@ -11131,7 +11170,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                 </svg>
                             </button>
                         </header>
-                        {collab.features.assignments ? <BotCollabStatus assignments={collab.assignments} bots={bots} lang={lang} busy={bots.flatMap(bot => { const phase = busyPhase(bot.id, messagesByBot[bot.id] || transcriptForBot(userId, bot.id)); return phase === 'execute' || phase === 'plan' ? [{ bot: bot.id, phase, task: shownDesktopBotActivity(activityByBot[bot.id]) }] : []; })} /> : null}
+                        {collab.features.assignments ? <BotCollabStatus assignments={collab.assignments} bots={bots} lang={lang} busy={collabBusyList} /> : null}
                         <div
                             ref={logRef}
                             className="desktop-bot-chat__log"
@@ -11162,7 +11201,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                             ) : messages.length === 0 ? (
                                 <p className="desktop-bot-chat__pick" data-testid="desktop-bot-pick">{text.pickEmpty}</p>
                             ) : null}
-                            {groupBotFeedTranscript(messages, selected.title).map(item => {
+                            {groupedTranscript.map(item => {
                                 if (item.type === 'feedGroup') {
                                     const lines = item.entries.map(entry => entry.line);
                                     return (

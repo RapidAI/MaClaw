@@ -388,13 +388,27 @@ export function drawCodePreviewMinimap(
         const fontPx = Math.max(CODE_PREVIEW_MINIMAP_TEXT_ROW_PX, Math.min(4.5, rowH * 0.95));
         ctx.font = `${fontPx}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
         ctx.textBaseline = 'top';
+        let lastFillStyle: string | undefined;
+        let lastAlpha = -1;
         for (let i = 0; i < samples.length; i++) {
             const line = lines[i];
             if (!line || !lineHasVisibleGlyphs(line)) continue;
-            ctx.fillStyle = colorForMinimapKind(samples[i].kind, colors);
-            ctx.globalAlpha = samples[i].kind === 'plain' ? 0.55 : 0.92;
+            const kind = samples[i].kind;
+            const fillStyle = colorForMinimapKind(kind, colors);
+            if (fillStyle !== lastFillStyle) {
+                ctx.fillStyle = fillStyle;
+                lastFillStyle = fillStyle;
+            }
+            const alpha = kind === 'plain' ? 0.55 : 0.92;
+            if (alpha !== lastAlpha) {
+                ctx.globalAlpha = alpha;
+                lastAlpha = alpha;
+            }
             const y = i * rowH;
-            ctx.fillText(line.replace(/\t/g, '  ').slice(0, 48), padX, y, innerW);
+            // Slice before tab expansion so long/minified lines never run a global regex over KB of text.
+            const head = line.length > 48 ? line.slice(0, 48) : line;
+            const text = head.includes('\t') ? head.replace(/\t/g, '  ').slice(0, 48) : head;
+            ctx.fillText(text, padX, y, innerW);
         }
         ctx.globalAlpha = 1;
         return;
@@ -402,6 +416,8 @@ export function drawCodePreviewMinimap(
 
     const drawn = downsampleMinimapSamples(samples, Math.max(1, Math.round(height)));
     const rowH = height / drawn.length;
+    let lastFillStyle: string | undefined;
+    let lastAlpha = -1;
     for (let i = 0; i < drawn.length; i++) {
         const s = drawn[i];
         if (s.density <= 0.02) continue;
@@ -409,8 +425,16 @@ export function drawCodePreviewMinimap(
         const h = Math.max(1, rowH * 0.72);
         const x = padX + s.indent * innerW * 0.35;
         const w = Math.max(2, s.density * (width - x - padX));
-        ctx.fillStyle = colorForMinimapKind(s.kind, colors);
-        ctx.globalAlpha = s.kind === 'plain' ? 0.42 : 0.88;
+        const fillStyle = colorForMinimapKind(s.kind, colors);
+        if (fillStyle !== lastFillStyle) {
+            ctx.fillStyle = fillStyle;
+            lastFillStyle = fillStyle;
+        }
+        const alpha = s.kind === 'plain' ? 0.42 : 0.88;
+        if (alpha !== lastAlpha) {
+            ctx.globalAlpha = alpha;
+            lastAlpha = alpha;
+        }
         ctx.fillRect(x, y, w, h);
     }
     ctx.globalAlpha = 1;

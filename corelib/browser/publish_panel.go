@@ -328,17 +328,20 @@ func contentTags(title, body string) []string {
 	return out
 }
 
+var placeholderOptionRE = regexp.MustCompile(`请选择|select|choose|--`)
+
 // pickOption: the option naming want, else the first non-placeholder one.
 func pickOption(options []string, want string) int {
 	if want != "" {
+		wantNorm := normText(want)
 		for i, o := range options {
-			if strings.Contains(normText(o), normText(want)) {
+			if strings.Contains(normText(o), wantNorm) {
 				return i
 			}
 		}
 	}
 	for i, o := range options {
-		if t := normText(o); t != "" && !regexp.MustCompile(`请选择|select|choose|--`).MatchString(strings.ToLower(t)) {
+		if t := normText(o); t != "" && !placeholderOptionRE.MatchString(strings.ToLower(t)) {
 			return i
 		}
 	}

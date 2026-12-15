@@ -2559,8 +2559,23 @@ export const UtilitiesPage = ({
     const browserExtWaitsForLoad = browserExtRows.some((row) => row.detail === 'load-unpacked' || row.state === 'needs-enable' || row.state === 'needs-restart');
     useEffect(() => {
         if (!active || view !== 'browser-extension' || !browserExtWaitsForLoad) return;
-        const timer = window.setInterval(() => { void refreshBrowserExtensionStatus(); }, 2500);
-        return () => window.clearInterval(timer);
+        const tick = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            void refreshBrowserExtensionStatus();
+        };
+        const timer = window.setInterval(tick, 2500);
+        const onVisible = () => {
+            if (typeof document !== 'undefined' && !document.hidden) void refreshBrowserExtensionStatus();
+        };
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisible);
+        }
+        return () => {
+            window.clearInterval(timer);
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisible);
+            }
+        };
     }, [active, view, browserExtWaitsForLoad, refreshBrowserExtensionStatus]);
 
     const refreshHubDeploys = useCallback(async () => {

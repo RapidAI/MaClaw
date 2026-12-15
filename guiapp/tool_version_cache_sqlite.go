@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,50 @@ func toolVersionDBPath(jsonPath string) string {
 	return jsonPath + ".db"
 }
 
+var (
+	toolVersionDBMu         sync.Mutex
+	toolVersionDB           *sql.DB
+	toolVersionDBPathCached string
+)
+
+func closeToolVersionDBLocked() {
+	if toolVersionDB != nil {
+		_ = toolVersionDB.Close()
+		toolVersionDB = nil
+		toolVersionDBPathCached = ""
+	}
+}
+
+func closeToolVersionDB() {
+	toolVersionDBMu.Lock()
+	closeToolVersionDBLocked()
+	toolVersionDBMu.Unlock()
+}
+
+func acquireToolVersionDB(dbPath string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openToolVersionDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, func() { _ = db.Close() }, nil
+	}
+	toolVersionDBMu.Lock()
+	if toolVersionDB != nil && toolVersionDBPathCached == dbPath {
+		db := toolVersionDB
+		return db, func() { toolVersionDBMu.Unlock() }, nil
+	}
+	closeToolVersionDBLocked()
+	db, err := openToolVersionDB(dbPath)
+	if err != nil {
+		toolVersionDBMu.Unlock()
+		return nil, nil, err
+	}
+	toolVersionDB = db
+	toolVersionDBPathCached = dbPath
+	return db, func() { toolVersionDBMu.Unlock() }, nil
+}
+
 func (c *ToolVersionCache) loadFromPath(jsonPath string) {
 	if c == nil || strings.TrimSpace(jsonPath) == "" {
 		return
@@ -31,12 +76,12 @@ func (c *ToolVersionCache) loadFromPath(jsonPath string) {
 	if !fileExists(dbPath) && !fileExists(jsonPath) {
 		return
 	}
-	db, err := openToolVersionDB(dbPath)
+	db, releaseDB, err := acquireToolVersionDB(dbPath)
 	if err != nil {
 		log.Printf("[ToolVersionCache] open %s: %v", dbPath, err)
 		return
 	}
-	defer db.Close()
+	defer releaseDB()
 	if err := importToolVersionJSON(db, jsonPath); err != nil {
 		log.Printf("[ToolVersionCache] import %s: %v", jsonPath, err)
 	}
@@ -66,12 +111,12 @@ func (c *ToolVersionCache) saveToPath(jsonPath string) {
 		}
 		return true
 	})
-	db, err := openToolVersionDB(toolVersionDBPath(jsonPath))
+	db, releaseDB, err := acquireToolVersionDB(toolVersionDBPath(jsonPath))
 	if err != nil {
 		log.Printf("[ToolVersionCache] open cache: %v", err)
 		return
 	}
-	defer db.Close()
+	defer releaseDB()
 	seal := toolVersionLegacySeal(db, jsonPath)
 	if err := writeToolVersions(db, tools, seal); err != nil {
 		log.Printf("[ToolVersionCache] save cache: %v", err)

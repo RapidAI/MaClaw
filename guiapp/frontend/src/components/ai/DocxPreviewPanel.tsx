@@ -172,19 +172,25 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
         })();
         const scroll = scrollRef.current;
         let fittedWidth = scroll?.clientWidth ?? -1;
+        let resizeFrame = 0;
+        const applyResizeFit = () => {
+            resizeFrame = 0;
+            const pane = scrollRef.current;
+            const host = hostRef.current;
+            if (!pane || !host) return;
+            const width = pane.clientWidth;
+            // Height changes, including the scrollbar, are not a new layout.
+            if (width <= 0 || width === fittedWidth) return;
+            fittedWidth = width;
+            const top = pane.scrollTop;
+            const body = host.querySelector(":scope > div:last-child");
+            if (body instanceof HTMLElement) fitDocxToPane(pane, body);
+            if (top > 0) pane.scrollTop = top;
+        };
         const observer = scroll && typeof ResizeObserver !== "undefined"
             ? new ResizeObserver(() => {
-                const pane = scrollRef.current;
-                const host = hostRef.current;
-                if (!pane || !host) return;
-                const width = pane.clientWidth;
-                // Height changes, including the scrollbar, are not a new layout.
-                if (width <= 0 || width === fittedWidth) return;
-                fittedWidth = width;
-                const top = pane.scrollTop;
-                const body = host.querySelector(":scope > div:last-child");
-                if (body instanceof HTMLElement) fitDocxToPane(pane, body);
-                if (top > 0) pane.scrollTop = top;
+                if (resizeFrame) return;
+                resizeFrame = requestAnimationFrame(applyResizeFit);
             })
             : null;
         observer?.observe(scroll!);
@@ -192,6 +198,7 @@ export function DocxPreviewPanel({ absPath, revision = "", theme, lang, docAnnot
             cancelled = true;
             controller.abort();
             window.clearTimeout(barTimer);
+            if (resizeFrame) cancelAnimationFrame(resizeFrame);
             observer?.disconnect();
             const host = hostRef.current;
             if (host) clearDomFindMarks(host);
@@ -390,11 +397,43 @@ function DocxPager({
             if (!pages.length) return;
             const edge = scroller.getBoundingClientRect().top + 8;
             let chosen = 0;
-            for (let index = 0; index < pages.length; index += 1) {
-                const box = pages[index].getBoundingClientRect();
-                if (box.height < 1 && box.width < 1) continue;
-                if (box.top <= edge) chosen = index;
-                else break;
+            if (pages.length > 12) {
+                // Binary-search monotonically ordered sections (O(log N) layout
+                // reads instead of O(N)); fall back to linear scan if any probed
+                // section has collapsed to zero size.
+                let lo = 0;
+                let hi = pages.length - 1;
+                let fallback = false;
+                while (lo <= hi) {
+                    const mid = (lo + hi) >> 1;
+                    const box = pages[mid].getBoundingClientRect();
+                    if (box.height < 1 && box.width < 1) {
+                        fallback = true;
+                        break;
+                    }
+                    if (box.top <= edge) {
+                        chosen = mid;
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                if (fallback) {
+                    chosen = 0;
+                    for (let index = 0; index < pages.length; index += 1) {
+                        const box = pages[index].getBoundingClientRect();
+                        if (box.height < 1 && box.width < 1) continue;
+                        if (box.top <= edge) chosen = index;
+                        else break;
+                    }
+                }
+            } else {
+                for (let index = 0; index < pages.length; index += 1) {
+                    const box = pages[index].getBoundingClientRect();
+                    if (box.height < 1 && box.width < 1) continue;
+                    if (box.top <= edge) chosen = index;
+                    else break;
+                }
             }
             const page = chosen + 1;
             if (page === seenPage) return;

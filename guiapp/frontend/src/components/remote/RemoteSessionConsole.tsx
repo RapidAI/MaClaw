@@ -916,6 +916,11 @@ export function RemoteSessionConsole(props: Props) {
         return elements;
     }, [rawLines, session.output_images, clearOffset]);
 
+    const rawOutputText = useMemo(() => {
+        if (isStructured || rawLines.length === 0) return "";
+        return rawLines.map(stripAnsi).join("\n");
+    }, [isStructured, rawLines]);
+
     return (
         <div className="rsc-overlay" style={overlayStyle}>
             {/* ── Title bar ── */}
@@ -989,7 +994,7 @@ export function RemoteSessionConsole(props: Props) {
                 ) : isStructured ? (
                     outputElements
                 ) : (
-                    rawLines.map(stripAnsi).join("\n")
+                    rawOutputText
                 )}
                 <div ref={outputEndRef} />
             </div>

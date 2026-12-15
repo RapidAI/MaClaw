@@ -42,22 +42,39 @@ export function useResizableAssistantInput(
         resizeInput();
     }, [inputAreaHeight, resizeInput]);
 
+    const activeCleanupRef = useRef<(() => void) | null>(null);
+
+    useEffect(() => () => {
+        activeCleanupRef.current?.();
+        activeCleanupRef.current = null;
+    }, []);
+
     const startInputResize = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
         e.preventDefault();
+        activeCleanupRef.current?.();
         const stack = e.currentTarget.nextElementSibling as HTMLElement | null;
         const startY = e.clientY;
         const startHeight = inputAreaHeight ?? stack?.getBoundingClientRect().height ?? 150;
+        let lastHeight: number | null = null;
         const onMouseMove = (moveEvent: MouseEvent) => {
             const next = Math.max(INPUT_STACK_MIN_HEIGHT, Math.min(INPUT_STACK_MAX_HEIGHT, startHeight - (moveEvent.clientY - startY)));
+            if (next === lastHeight) return;
+            lastHeight = next;
             setInputAreaHeight(next);
         };
-        const onMouseUp = () => {
+        const teardown = (notifyEnd: boolean) => {
             document.removeEventListener("mousemove", onMouseMove);
             document.removeEventListener("mouseup", onMouseUp);
             document.body.style.cursor = "";
             document.body.style.userSelect = "";
-            onResizeEnd?.();
+            if (activeCleanupRef.current === cancelDrag) {
+                activeCleanupRef.current = null;
+            }
+            if (notifyEnd) onResizeEnd?.();
         };
+        const onMouseUp = () => teardown(true);
+        const cancelDrag = () => teardown(false);
+        activeCleanupRef.current = cancelDrag;
         document.body.style.cursor = "ns-resize";
         document.body.style.userSelect = "none";
         document.addEventListener("mousemove", onMouseMove);

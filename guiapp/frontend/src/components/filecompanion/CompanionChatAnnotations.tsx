@@ -124,7 +124,7 @@ function NoteGlyph({ kind }: { kind: "note" | "pen" | "check" | "copy" | "close"
     );
 }
 
-function ChatAnnotationCard({
+const ChatAnnotationCard = memo(function ChatAnnotationCard({
     lang,
     note,
     hostW,
@@ -139,7 +139,7 @@ function ChatAnnotationCard({
     note: ChatAnnotation;
     hostW: number;
     hostH: number;
-    onClose: () => void;
+    onClose: (id: string) => void;
     onBody: (id: string, body: string) => void;
     onPlace: (id: string, place: ChatAnnotationPlace | null) => void;
     onSize: (id: string, size: ChatAnnotationSize | null) => void;
@@ -194,23 +194,30 @@ function ChatAnnotationCard({
         // card fit under the quote in this viewport.
         const scroller = span?.closest<HTMLElement>("[data-testid='file-companion-chat-log'], [data-doc-scroller]");
         if (!pop || !span || !scroller) return;
+        let frame = 0;
         const measure = () => {
+            frame = 0;
             if (dragVisual.current || resizeVisual.current) return;
             const spanBox = span.getBoundingClientRect();
             const view = scroller.getBoundingClientRect();
             const wantAbove = chatAnnotationOpensAbove(spanBox.top, spanBox.bottom, view.top, view.bottom, pop.getBoundingClientRect().height);
             setAutoAbove((current) => (current === wantAbove ? current : wantAbove));
         };
+        const scheduleMeasure = () => {
+            if (frame) return;
+            frame = requestAnimationFrame(measure);
+        };
         measure();
         // Scrolling moves the quote through the viewport without resizing the
         // bubble, and so does making the log shorter. The side is chosen again
         // from where the quote sits. A side the reader dragged stays put.
-        scroller.addEventListener("scroll", measure, { capture: true, passive: true });
-        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+        scroller.addEventListener("scroll", scheduleMeasure, { capture: true, passive: true });
+        const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleMeasure);
         observer?.observe(scroller);
         return () => {
-            scroller.removeEventListener("scroll", measure, { capture: true });
+            scroller.removeEventListener("scroll", scheduleMeasure, { capture: true });
             observer?.disconnect();
+            if (frame) cancelAnimationFrame(frame);
         };
     }, [note.id, note.body, note.name, note.text, note.place, editing, hostW, hostH]);
     const above = note.place ? note.place.above === true : autoAbove;
@@ -494,7 +501,7 @@ function ChatAnnotationCard({
                                     title={say(lang, "关闭")}
                                     aria-label={say(lang, "关闭批注")}
                                     onMouseDown={stop}
-                                    onClick={onClose}
+                                    onClick={() => onClose(note.id)}
                                 >
                                     <NoteGlyph kind="close" />
                                 </button>
@@ -563,7 +570,7 @@ function ChatAnnotationCard({
             />
         </span>
     );
-}
+});
 
 export const CompanionChatAnnotationLayer = memo(function CompanionChatAnnotationLayer({
     logRef,
@@ -592,9 +599,15 @@ export const CompanionChatAnnotationLayer = memo(function CompanionChatAnnotatio
     const [ready, setReady] = useState(false);
     const notesRef = useRef(notes);
     notesRef.current = notes;
+    const hasNotes = notes.length > 0;
     useLayoutEffect(() => {
         const root = logRef.current;
         if (!root) return;
+        if (!hasNotes) {
+            setLayout((current) => (Object.keys(current).length === 0 ? current : {}));
+            setReady(true);
+            return;
+        }
         const apply = () => {
             const next = measureAnchors(root, notesRef.current);
             setLayout((current) => (sameAnchorLayout(current, next) ? current : next));
@@ -633,7 +646,7 @@ export const CompanionChatAnnotationLayer = memo(function CompanionChatAnnotatio
             root.removeEventListener("scroll", onInnerScroll, { capture: true });
             if (frame) cancelAnimationFrame(frame);
         };
-    }, [anchorKey, logRef]);
+    }, [anchorKey, hasNotes, logRef]);
     const root = logRef.current;
     if (!ready || !root || notes.length === 0) return null;
     return (
@@ -695,7 +708,7 @@ export const CompanionChatAnnotationLayer = memo(function CompanionChatAnnotatio
                                 note={note}
                                 hostW={box.hostW}
                                 hostH={box.hostH}
-                                onClose={() => onToggle(note.id)}
+                                onClose={onToggle}
                                 onBody={onBody}
                                 onPlace={onPlace}
                                 onSize={onSize}

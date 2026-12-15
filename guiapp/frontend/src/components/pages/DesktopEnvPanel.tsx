@@ -320,7 +320,13 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
         const gen = ++refreshGen.current;
         const next = await app.GetDesktopEnvStatus();
         if (gen !== refreshGen.current) return;
-        setStatus(next || { status: 'offline' });
+        const resolved = next || { status: 'offline' };
+        setStatus((prev) => {
+            try {
+                if (JSON.stringify(prev) === JSON.stringify(resolved)) return prev;
+            } catch { /* fall through */ }
+            return resolved;
+        });
         setHub((current) => (hubEdited.current ? current : current || next?.hub_url || next?.default_hub || ''));
         setAccount((current) => (accountEdited.current ? current : current || next?.account || ''));
     }, []);
@@ -332,10 +338,25 @@ export function DesktopEnvPanel({ lang, onBack }: { lang: string; onBack: () => 
     /* A bot asks for an authorization while the person works. The panel
      * polls so the request shows up without a manual refresh. */
     useEffect(() => {
-        const timer = window.setInterval(() => {
+        const tick = () => {
+            if (typeof document !== 'undefined' && document.hidden) return;
             void refresh().catch(() => undefined);
-        }, 3000);
-        return () => window.clearInterval(timer);
+        };
+        const timer = window.setInterval(tick, 3000);
+        const onVisible = () => {
+            if (typeof document !== 'undefined' && !document.hidden) {
+                void refresh().catch(() => undefined);
+            }
+        };
+        if (typeof document !== 'undefined') {
+            document.addEventListener('visibilitychange', onVisible);
+        }
+        return () => {
+            window.clearInterval(timer);
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', onVisible);
+            }
+        };
     }, [refresh]);
 
     /* The simulator is a computer of its own. It can only be picked on a

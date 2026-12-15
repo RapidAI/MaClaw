@@ -190,10 +190,17 @@ function isPathQuoteChar(value: string): boolean {
     return value.length === 1 && pathQuoteCharsPattern.test(value);
 }
 
+const filePathWinPrefixPattern = /^[A-Za-z]:\\/;
+const filePathUnixPrefixPattern = /^(~|\/(?:Users|home|tmp|var|opt|etc|usr))[/\\]/;
+const extractPathFromContentPattern = /([A-Za-z]:\\[^\n\r*?"<>|,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\\)(?=[`'"\u2018\u2019\u201c\u201d\s,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\]]|$)|([A-Za-z]:\\[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|([A-Za-z]:\\[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\\])|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[\w/.\-\\]+)/;
+const HEADING_FONT_SIZES: Record<number, string> = { 1: "1.25em", 2: "1.12em", 3: "1.0em", 4: "0.92em", 5: "0.9em", 6: "0.88em" };
+const HEADING_FONT_WEIGHTS: Record<number, number> = { 1: 700, 2: 700, 3: 600, 4: 600, 5: 600, 6: 600 };
+const HEADING_MARGINS: Record<number, string> = { 1: "0.6em 0 0.3em", 2: "0.5em 0 0.25em", 3: "0.4em 0 0.2em", 4: "0.3em 0 0.15em", 5: "0.25em 0 0.12em", 6: "0.2em 0 0.1em" };
+
 function looksLikeFilePath(s: string): boolean {
     const value = stripPathWrapping(s);
-    if (/^[A-Za-z]:\\/.test(value)) return true;
-    if (/^(~|\/(?:Users|home|tmp|var|opt|etc|usr))[/\\]/.test(value)) return true;
+    if (filePathWinPrefixPattern.test(value)) return true;
+    if (filePathUnixPrefixPattern.test(value)) return true;
     return false;
 }
 /**
@@ -202,7 +209,7 @@ function looksLikeFilePath(s: string): boolean {
  */
 function extractPathFromContent(s: string): string | null {
     // Home paths accept both ~/… and ~\… (Windows-style portable paths).
-    const m = s.match(/([A-Za-z]:\\[^\n\r*?"<>|,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+\\)(?=[`'"\u2018\u2019\u201c\u201d\s,;:!?\u3002\uff0c\uff1b\uff1a\uff01\uff1f\uff09\]]|$)|([A-Za-z]:\\[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|([A-Za-z]:\\[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]+[^\n\r\s*?"<>|:,\u3000-\u303f\u4e00-\u9fff\uff00-\uffef\\])|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[^\n\r*?"<>|:,\u3000-\u303f\uff00-\uffef]+\.\w+)|((~[/\\]|\/(?:Users|home|tmp|var|opt|etc|usr)\/)[\w/.\-\\]+)/);
+    const m = extractPathFromContentPattern.exec(s);
     return m ? m[0] : null;
 }
 
@@ -362,10 +369,11 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
         if (typeof last !== "string") return;
         parts[parts.length - 1] = last.replace(pathTrailingWrappingPattern, "");
     };
+    const hasImagePrefix = text.includes("![");
     while (true) {
         const match = re.exec(text);
         const boundary = match ? match.index : text.length;
-        const image = findMarkdownImage(text, lastIndex, boundary);
+        const image = hasImagePrefix ? findMarkdownImage(text, lastIndex, boundary) : null;
         if (image) {
             if (image.index > lastIndex) pushPlainText(parts, text.slice(lastIndex, image.index), "t", keyRef);
             if (image.src) parts.push(<MarkdownImagePreview key={idx++} src={image.src} alt={image.alt} />);
@@ -488,7 +496,7 @@ function renderInlineMarkdownRestored(text: string, t: Theme, quietCode = false,
             const filePath = stripPathWrapping(m);
             if (filePath.length !== m.length) re.lastIndex -= (m.length - filePath.length);
             parts.push(renderPathLink(filePath, idx++, t));
-        } else if (/^https?:\/\//i.test(m)) {
+        } else if (match[14]) {
             const raw = m;
             const href = trimAutolink(raw);
             if (href.length !== raw.length) re.lastIndex -= raw.length - href.length;
@@ -896,7 +904,7 @@ function renderMarkdownLine(text: string, key: string | number, t: Theme, quietC
     // revive the deprecated third path field even if it is ignored locally:
     // model output must never normalize a legacy path-carrying marker into a
     // renderable image.
-    const wrappedImage = trimmed.startsWith("[![") ? readWrappedMarkdownImage(trimmed, 0) : null;
+    const wrappedImage = lead === 0x5b && trimmed.startsWith("[![") ? readWrappedMarkdownImage(trimmed, 0) : null;
     if (wrappedImage && wrappedImage.end === trimmed.length) {
         return (
             <div key={key} style={{ margin: "6px 0", ...blockWrapStyle }}>
@@ -905,7 +913,7 @@ function renderMarkdownLine(text: string, key: string | number, t: Theme, quietC
         );
     }
 
-    const standaloneImage = parseMarkdownImageAt(trimmed, 0);
+    const standaloneImage = lead === 0x21 ? parseMarkdownImageAt(trimmed, 0) : null;
     if (standaloneImage && standaloneImage.end === trimmed.length) {
         return (
             <div key={key} style={{ margin: "6px 0", ...blockWrapStyle }}>
@@ -926,9 +934,6 @@ function renderMarkdownLine(text: string, key: string | number, t: Theme, quietC
         const headingMatch = trimmed.match(HEADING_LINE_RE);
         if (headingMatch) {
             const level = headingMatch[1].length;
-            const sizes: Record<number, string> = { 1: "1.25em", 2: "1.12em", 3: "1.0em", 4: "0.92em", 5: "0.9em", 6: "0.88em" };
-            const weights: Record<number, number> = { 1: 700, 2: 700, 3: 600, 4: 600, 5: 600, 6: 600 };
-            const margins: Record<number, string> = { 1: "0.6em 0 0.3em", 2: "0.5em 0 0.25em", 3: "0.4em 0 0.2em", 4: "0.3em 0 0.15em", 5: "0.25em 0 0.12em", 6: "0.2em 0 0.1em" };
             // The plan-approval headings are UI events, not prose structure:
             // the accent tick + brand color make the gate moment scannable in
             // the streamed transcript. Backend emits these exact strings
@@ -939,10 +944,10 @@ function renderMarkdownLine(text: string, key: string | number, t: Theme, quietC
                 && (headingText === "需要确认执行计划" || headingText === "本轮需求理解" || headingText === "需求理解");
             return (
                 <div key={key} className={isPlanGateTitle ? "aamd-plan-title" : undefined} style={{
-                    fontSize: sizes[level] || "1em",
-                    fontWeight: weights[level] || 600,
+                    fontSize: HEADING_FONT_SIZES[level] || "1em",
+                    fontWeight: HEADING_FONT_WEIGHTS[level] || 600,
                     color: isPlanGateTitle ? t.btnColor : t.headingColor,
-                    margin: margins[level] || "0.4em 0 0.2em",
+                    margin: HEADING_MARGINS[level] || "0.4em 0 0.2em",
                     letterSpacing: level === 1 ? "0.01em" : undefined,
                     ...blockWrapStyle,
                 }}>

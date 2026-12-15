@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/RapidAI/CodeClaw/corelib/fileutil"
@@ -23,16 +24,60 @@ func browserExtensionStatePaths(dir string) (jsonPath, dbPath string) {
 	return filepath.Join(dir, "browser-extension-state.json"), filepath.Join(dir, "browser-extension-state.db")
 }
 
+var (
+	browserExtensionDBMu         sync.Mutex
+	browserExtensionDB           *sql.DB
+	browserExtensionDBPathCached string
+)
+
+func closeBrowserExtensionDBLocked() {
+	if browserExtensionDB != nil {
+		_ = browserExtensionDB.Close()
+		browserExtensionDB = nil
+		browserExtensionDBPathCached = ""
+	}
+}
+
+func closeBrowserExtensionDB() {
+	browserExtensionDBMu.Lock()
+	closeBrowserExtensionDBLocked()
+	browserExtensionDBMu.Unlock()
+}
+
+func acquireBrowserExtensionDB(dbPath string) (*sql.DB, func(), error) {
+	if testing.Testing() {
+		db, err := openBrowserExtensionDB(dbPath)
+		if err != nil {
+			return nil, nil, err
+		}
+		return db, func() { _ = db.Close() }, nil
+	}
+	browserExtensionDBMu.Lock()
+	if browserExtensionDB != nil && browserExtensionDBPathCached == dbPath {
+		db := browserExtensionDB
+		return db, func() { browserExtensionDBMu.Unlock() }, nil
+	}
+	closeBrowserExtensionDBLocked()
+	db, err := openBrowserExtensionDB(dbPath)
+	if err != nil {
+		browserExtensionDBMu.Unlock()
+		return nil, nil, err
+	}
+	browserExtensionDB = db
+	browserExtensionDBPathCached = dbPath
+	return db, func() { browserExtensionDBMu.Unlock() }, nil
+}
+
 func loadBrowserExtensionState(dir string) (browserExtensionStateFile, error) {
 	jsonPath, dbPath := browserExtensionStatePaths(dir)
 	if !fileExists(dbPath) && !fileExists(jsonPath) {
 		return browserExtensionStateFile{}, nil
 	}
-	db, err := openBrowserExtensionDB(dbPath)
+	db, releaseDB, err := acquireBrowserExtensionDB(dbPath)
 	if err != nil {
 		return browserExtensionStateFile{}, err
 	}
-	defer db.Close()
+	defer releaseDB()
 	if err := importBrowserExtensionJSON(db, jsonPath); err != nil {
 		return browserExtensionStateFile{}, err
 	}
@@ -78,11 +123,11 @@ func saveBrowserExtensionState(dir string, state browserExtensionStateFile, forc
 		return err
 	}
 	jsonPath, dbPath := browserExtensionStatePaths(dir)
-	db, err := openBrowserExtensionDB(dbPath)
+	db, releaseDB, err := acquireBrowserExtensionDB(dbPath)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
+	defer releaseDB()
 	seal := forceSeal || browserExtensionLegacySeal(db, jsonPath)
 	if !seal {
 		return errBrowserExtensionLegacyPending
