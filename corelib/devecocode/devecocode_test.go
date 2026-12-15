@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/oauth"
+	"github.com/RapidAI/CodeClaw/corelib/proxyutil"
 )
 
 func testJWT(t *testing.T, claims map[string]any) string {
@@ -258,6 +260,71 @@ func TestListModelsParsesCatalogAndFiltersBlacklist(t *testing.T) {
 	}
 	if _, err := ListModels(context.Background(), ""); err == nil {
 		t.Fatal("empty token accepted")
+	}
+}
+
+func TestListModelsHonorsOAuthProxy(t *testing.T) {
+	t.Cleanup(func() { oauth.SetProxy(proxyutil.Config{Enabled: false}) })
+	oauth.SetProxy(proxyutil.Config{Enabled: false})
+
+	catalog := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != modelConfigPath {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("X-Via-Test-Proxy") != "1" {
+			http.Error(w, "direct access blocked", http.StatusForbidden)
+			return
+		}
+		_, _ = io.WriteString(w, mapModelConfigJSON)
+	}))
+	defer catalog.Close()
+	overrideAuthBase(t, catalog.URL)
+
+	if _, err := ListModels(context.Background(), "access-token"); err == nil {
+		t.Fatal("direct catalog access should be blocked")
+	}
+
+	var proxied bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxied = true
+		out, err := http.NewRequest(r.Method, r.URL.String(), r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		out.Header = r.Header.Clone()
+		out.Header.Set("X-Via-Test-Proxy", "1")
+		resp, err := http.DefaultClient.Do(out)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		for k, vs := range resp.Header {
+			for _, v := range vs {
+				w.Header().Add(k, v)
+			}
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer proxy.Close()
+	parsedProxy, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oauth.SetProxy(proxyutil.Config{Enabled: true, Protocol: "http", Host: parsedProxy.Hostname(), Port: parsedProxy.Port()})
+
+	models, err := ListModels(context.Background(), "access-token")
+	if err != nil {
+		t.Fatalf("ListModels via proxy: %v", err)
+	}
+	if !proxied {
+		t.Fatal("ListModels did not use the configured proxy")
+	}
+	if len(models) == 0 {
+		t.Fatal("models empty")
 	}
 }
 

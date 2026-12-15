@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/RapidAI/CodeClaw/corelib/oauth"
 )
 
 // ModelInfo is one DevEco Code chat model from the account model config.
@@ -23,6 +25,9 @@ type ModelInfo struct {
 // ListModels fetches the account's available DevEco models. The model config
 // endpoint is not an OpenAI /models route; it lives on the auth host.
 func ListModels(ctx context.Context, accessToken string) ([]ModelInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	accessToken = strings.TrimSpace(accessToken)
 	if accessToken == "" {
 		return nil, fmt.Errorf("DevEco Code 访问令牌为空，请先登录")
@@ -38,7 +43,8 @@ func ListModels(ctx context.Context, accessToken string) ([]ModelInfo, error) {
 	setAuthRequestHeaders(req.Header)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: modelConfigHTTPTimeout}).Do(req)
+	// The OAuth shared client carries the MaClaw LLM-scope proxy setting.
+	resp, err := oauth.DoNoFollow(req)
 	if err != nil {
 		return nil, fmt.Errorf("获取 DevEco 模型列表失败: %w", err)
 	}
