@@ -1107,7 +1107,9 @@ export const SidebarSystemStatus = ({
         ...(typeof botTaskCount === 'number' ? { bot: botTaskCount } : {}),
     };
     const workbenchTaskCountLabels = {
-        background: textForLang(lang, 'Background', '后台', '後台'),
+        // "Active", not "Background": the row label already says "Background
+        // tasks", and repeating it squeezed English into "Background 0 · Sched…".
+        background: textForLang(lang, 'Active', '后台', '後台'),
         scheduled: textForLang(lang, 'Scheduled', '计划', '計劃'),
         passthrough: textForLang(lang, 'Passthrough', '直通', '直通'),
         bot: 'Bot',

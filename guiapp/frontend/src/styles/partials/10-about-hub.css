@@ -1575,7 +1575,10 @@ html, body {
 }
 
 body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', 'Roboto', 'Helvetica Neue', sans-serif;
+    /* One stack for the whole shell: the --font-ui design token (00-tokens.css).
+       This rule used to hardcode a second, disagreeing stack (no CJK faces, a
+       wishful 'Inter') — whatever import order decided won per reload. */
+    font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif);
     color: var(--theme-text-primary);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

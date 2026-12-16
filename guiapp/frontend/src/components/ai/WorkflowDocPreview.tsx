@@ -1517,9 +1517,9 @@ export function WorkflowDocPreview({
                         color: theme.text,
                         flexShrink: 0,
                     }}>
-                        {gateResult.passed ? "OK" : "WARN"} 质量门禁：
+                        {gateResult.passed ? "OK" : "WARN"} {localizeText(lang || "zh-Hans", "Quality gate:", "质量门禁：", "品質門檻：")}
                         {gateItems.length === 0 && (
-                            <span style={{ marginLeft: "8px", color: theme.textMuted }}>暂无检查项</span>
+                            <span style={{ marginLeft: "8px", color: theme.textMuted }}>{localizeText(lang || "zh-Hans", "no checks yet", "暂无检查项", "暫無檢查項")}</span>
                         )}
                         {gateItems.map((item, i) => (
                             <span key={i} className="wdp-gate-item">

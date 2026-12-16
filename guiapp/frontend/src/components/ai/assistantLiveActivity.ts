@@ -368,7 +368,7 @@ export function latchLiveModel(held: LiveModelTarget | null, active: boolean, re
 
 export function formatLiveModelObject(lang: string, providerName?: string, modelId?: string, isHubService?: boolean): string {
     const provider = isHubService
-        ? localizeText(lang, "MaClaw official", "MaClaw官方", "MaClaw官方")
+        ? localizeText(lang, "MaClaw Official", "MaClaw官方", "MaClaw官方")
         : presetProviderDisplayName(lang, providerName);
     const model = String(modelId || "").trim();
     const name = [provider, model].filter(Boolean).join(" ");
@@ -376,6 +376,9 @@ export function formatLiveModelObject(lang: string, providerName?: string, model
     // "${name} model" is not a catalog template. Once the provider name is
     // already Mongolian, the English word would mix the two languages.
     if (normalizeLang(lang) === "mn") return `${name} загвар`;
+    // The en header already says "Contacting the model" — appending " model"
+    // again reads like a word-for-word translation ("MaClaw official auto model").
+    if (normalizeLang(lang) === "en") return name;
     return localizeText(lang, `${name} model`, `${name} 模型`, `${name} 模型`);
 }
 

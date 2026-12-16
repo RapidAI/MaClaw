@@ -150,7 +150,7 @@ export const MainTopHeader = ({
                             className="btn-secondary mth-bot-rooms-btn"
                             data-testid="bot-rooms-open"
                             onClick={openDesktopBotRoomsFromHeader}
-                        >群聊</button>
+                        >{localizeText(lang, 'Group chat', '群聊', '群聊')}</button>
                     ) : null}
                     <BugReportButton lang={lang} />
                 </div>

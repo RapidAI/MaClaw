@@ -1526,6 +1526,7 @@ function AgentTaskPanelContent({ view, onDismiss, onResizeStart, splitRatio = 0.
                             <ResumeUploadSection
                                 theme={theme}
                                 phaseID={view.id || ""}
+                                lang={lang}
                                 onPrefilled={(prefilled) => {
                                     // Switch to manual_mode variant so prefilled fields become visible and submittable.
                                     // Without this, the form stays in resume_mode where only the file field is rendered,
@@ -1886,10 +1887,11 @@ function AgentTaskPanelContent({ view, onDismiss, onResizeStart, splitRatio = 0.
 interface ResumeUploadSectionProps {
     theme: Theme;
     phaseID: string;
+    lang?: string;
     onPrefilled: (prefilled: Record<string, { value: unknown; source: string; confidence: number }>) => void;
 }
 
-function ResumeUploadSection({ theme, phaseID, onPrefilled }: ResumeUploadSectionProps) {
+function ResumeUploadSection({ theme, phaseID, lang, onPrefilled }: ResumeUploadSectionProps) {
     const [status, setStatus] = useState<"idle" | "parsing" | "done" | "error">("idle");
     const [errorMsg, setErrorMsg] = useState("");
     const [filledCount, setFilledCount] = useState(0);
@@ -1947,17 +1949,17 @@ function ResumeUploadSection({ theme, phaseID, onPrefilled }: ResumeUploadSectio
             <div className="atp-grow">
                 {status === "idle" && (
                     <div style={{ color: theme.textMuted, fontSize: 12, lineHeight: 1.5 }}>
-                        上传简历/CV 自动填充表单（支持 PDF、Word、PowerPoint、Excel、Markdown、TXT）
+                        {localizeText(lang, "Upload a resume/CV to auto-fill the form (PDF, Word, PowerPoint, Excel, Markdown, TXT)", "上传简历/CV 自动填充表单（支持 PDF、Word、PowerPoint、Excel、Markdown、TXT）", "上傳履歷/CV 自動填充表單（支援 PDF、Word、PowerPoint、Excel、Markdown、TXT）")}
                     </div>
                 )}
                 {status === "parsing" && (
                     <div style={{ color: theme.text, fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>
-                        <IconHourglass size={13} /> 正在解析简历并提取信息...
+                        <IconHourglass size={13} /> {localizeText(lang, "Parsing the resume and extracting fields...", "正在解析简历并提取信息...", "正在解析履歷並擷取資訊...")}
                     </div>
                 )}
                 {status === "done" && (
                     <div className="atp-success-row">
-                        <IconCheck size={13} color="currentColor" /> 已从简历中提取 {filledCount} 个字段，请核对后提交
+                        <IconCheck size={13} color="currentColor" /> {localizeText(lang, `Extracted ${filledCount} fields from the resume — review and submit`, `已从简历中提取 ${filledCount} 个字段，请核对后提交`, `已從履歷中擷取 ${filledCount} 個欄位，請核對後提交`)}
                     </div>
                 )}
                 {status === "error" && (

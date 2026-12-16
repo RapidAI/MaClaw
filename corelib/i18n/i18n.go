@@ -1464,20 +1464,25 @@ var translations = map[string]map[string]string{
 		MsgDurationHoursMinutesSeconds: "%d hr %d min %d sec",
 		MsgMilestoneCompletedTruncated: "%s, %d steps",
 		MsgStatusInProgress:            "Still processing...",
-		MsgStatusTaskReceived:          "Task received, preparing the execution path",
-		MsgStatusPreflightDone:         "Session check finished, preparing context",
-		MsgStatusSessionReady:          "Session is ready, choosing how to run",
-		MsgStatusContextReady:          "Context is ready, starting the task",
-		MsgStatusDirectMatched:         "Matched a direct action, working on it",
-		MsgStatusFastPath:              "Chose the fast path, building the request",
-		MsgStatusFullPath:              "Chose the full path, building the request",
-		MsgStatusPrepareModel:          "Organizing context and preparing the model request",
-		MsgStatusModelWaiting:          "Model request sent, waiting for a response",
+		// Status lines read as short product copy, not word-for-word renderings
+		// of the Chinese: an em-dash joins the done step to the current one, and
+		// substrings the GUI parses (assistantLiveActivity liveActivityFromStatusText:
+		// "building the request", "task received", "preparing the execution",
+		// "conversation context", "analyzing the task") stay intact.
+		MsgStatusTaskReceived:          "Task received — preparing the execution path",
+		MsgStatusPreflightDone:         "Session checked — preparing context",
+		MsgStatusSessionReady:          "Session ready — choosing how to run",
+		MsgStatusContextReady:          "Context ready — starting the task",
+		MsgStatusDirectMatched:         "Matched a direct action — working on it",
+		MsgStatusFastPath:              "Taking the fast path — building the request",
+		MsgStatusFullPath:              "Taking the full path — building the request",
+		MsgStatusPrepareModel:          "Preparing the model request",
+		MsgStatusModelWaiting:          "Model request sent — waiting for the response",
 		MsgStatusTaskReceivedShort:     "Task received",
 		MsgStatusPreparingPath:         "Preparing the execution path",
 		MsgStatusEnvReady:              "Execution environment is ready",
-		MsgStatusSyncContext:           "Synchronizing conversation context",
-		MsgStatusAnalyzing:             "Analyzing the task and starting work",
+		MsgStatusSyncContext:           "Syncing conversation context",
+		MsgStatusAnalyzing:             "Analyzing the task",
 	},
 }
 

@@ -406,7 +406,7 @@ export function TaskMachineBar({
                         remote.selectLocal();
                     }}
                 >
-                    {localizeText(lang, 'MyPC', '本机', '本機')}
+                    {localizeText(lang, 'My PC', '本机', '本機')}
                 </button>
                 {cloudAvailable ? (
                     <button

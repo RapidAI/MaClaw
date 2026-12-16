@@ -32,7 +32,8 @@ describe("AgentTaskPanel", () => {
 
         render(<AgentTaskPanel view={view} theme={lightTheme} />);
 
-        expect(screen.getByText(/PDF、Word、PowerPoint、Excel、Markdown、TXT/)).toBeTruthy();
+        // No lang prop → English: the six formats stay listed either way.
+        expect(screen.getByText(/PDF, Word, PowerPoint, Excel, Markdown, TXT/)).toBeTruthy();
     });
 
     it("keeps the task panel header draggable while close stays clickable", () => {

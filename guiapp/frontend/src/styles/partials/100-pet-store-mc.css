@@ -353,9 +353,12 @@ button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: v
   .sidebar-task-row, .modal-content, .panel-card, .workspace-card { animation: none; }
   .sidebar button, .sidebar a, .sidebar .sidebar-icon { transition: none !important; }
 }
-/* Keep labels readable when the rail collapses. */
-.sidebar .left-nav-item { white-space: nowrap; overflow: hidden; }
-.sidebar .left-nav-item > span:not(.sidebar-icon) { text-overflow: ellipsis; overflow: hidden; }
+/* Keep labels readable when the rail collapses. Rail labels may wrap to a
+   second line: English labels run long ("Digital employees" clipped to
+   "Digital employ…" under nowrap — mid-word ellipsis reads as translated
+   software, a wrapped centered label reads as a native rail). */
+.sidebar .left-nav-item { overflow: hidden; }
+.sidebar .left-nav-item > span:not(.sidebar-icon) { overflow: hidden; }
 
 /* Workspace typography hierarchy */
 :where(.main-content, .content-panel, .workspace-content) h1 {

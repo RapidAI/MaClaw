@@ -69,8 +69,12 @@ export function stripCodingAgentAuditSections(text: string): string {
     return next;
 }
 
+// Anchored: each alternative is a whole milestone line. Keep every superseded
+// wording (old builds persist transcripts; history must still classify) and add
+// the current corelib/i18n en sentences when they change — they read "A — B",
+// which the comma-split fallback below cannot break apart.
 const CODING_WORKBENCH_STATUS_MILESTONE =
-    /^(?:Task received|Preparing the execution(?: path)?|Execution environment is ready|Synchronizing conversation context|Analyzing the task(?: and starting work)?|Building the request|Step complete|Received, (?:now )?processing|\u6536\u5230\uff0c\u6b63\u5728\u5904\u7406|\u5df2\u63a5\u6536\u4efb\u52a1|\u6b63\u5728\u51c6\u5907\u6267\u884c\u8def\u5f84|\u6267\u884c\u73af\u5883\u5df2\u5c31\u7eea|\u6b63\u5728\u540c\u6b65\u4f1a\u8bdd\u4e0a\u4e0b\u6587|\u6b63\u5728\u5206\u6790\u4efb\u52a1(?:\u5e76\u5f00\u59cb\u5904\u7406)?|\u4f1a\u8bdd\u9884\u68c0\u5b8c\u6210|\u4f1a\u8bdd\u5df2\u5c31\u7eea|\u4e0a\u4e0b\u6587\u5df2\u51c6\u5907|\u6b63\u5728\u6574\u7406\u4e0a\u4e0b\u6587|\u6a21\u578b\u8bf7\u6c42\u5df2\u53d1\u9001|\u5df2\u5339\u914d\u76f4\u63a5\u6267\u884c|\u5df2\u9009\u62e9\u5feb\u901f\u6267\u884c|\u5df2\u9009\u62e9\u5b8c\u6574\u6267\u884c|\u6b63\u5728\u542f\u52a8\u4efb\u52a1)$/i;
+    /^(?:Task received(?: \u2014 preparing the execution path)?|Preparing the execution(?: path)?|Execution environment is ready|Synchronizing conversation context|Syncing conversation context|Analyzing the task(?: and starting work)?|Building the request|Session checked \u2014 preparing context|Session ready \u2014 choosing how to run|Context ready \u2014 starting the task|Matched a direct action \u2014 working on it|Taking the (?:fast|full) path \u2014 building the request|Preparing the model request|Model request sent \u2014 waiting for the response|Step complete|Received, (?:now )?processing|\u6536\u5230\uff0c\u6b63\u5728\u5904\u7406|\u5df2\u63a5\u6536\u4efb\u52a1|\u6b63\u5728\u51c6\u5907\u6267\u884c\u8def\u5f84|\u6267\u884c\u73af\u5883\u5df2\u5c31\u7eea|\u6b63\u5728\u540c\u6b65\u4f1a\u8bdd\u4e0a\u4e0b\u6587|\u6b63\u5728\u5206\u6790\u4efb\u52a1(?:\u5e76\u5f00\u59cb\u5904\u7406)?|\u4f1a\u8bdd\u9884\u68c0\u5b8c\u6210|\u4f1a\u8bdd\u5df2\u5c31\u7eea|\u4e0a\u4e0b\u6587\u5df2\u51c6\u5907|\u6b63\u5728\u6574\u7406\u4e0a\u4e0b\u6587|\u6a21\u578b\u8bf7\u6c42\u5df2\u53d1\u9001|\u5df2\u5339\u914d\u76f4\u63a5\u6267\u884c|\u5df2\u9009\u62e9\u5feb\u901f\u6267\u884c|\u5df2\u9009\u62e9\u5b8c\u6574\u6267\u884c|\u6b63\u5728\u542f\u52a8\u4efb\u52a1)$/i;
 
 export function isCodingWorkbenchStatusLine(line: string): boolean {
     const trimmed = (line || "").trim();

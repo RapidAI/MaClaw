@@ -347,6 +347,7 @@ export const mnTailPackF: Record<string, string> = {
     "This task has no title to carry over.": "Энэ даалгаварт шилжүүлэх гарчиг алга.",
     "Failed to move the task": "Даалгаврыг зөөж чадсангүй",
     "Search tasks, cloud, knowledge…": "Даалгавар, үүл, мэдлэг хайх…",
+    "Search tasks, cloud files, knowledge…": "Даалгавар, үүлэн файл, мэдлэг хайх…",
     "My tasks": "Миний даалгаврууд",
     "New task (configure on the welcome page)": "Шинэ даалгавар (угтах хуудсан дээр тохируулна)",
     "Open the companion": "Дагалдагчийг нээх",

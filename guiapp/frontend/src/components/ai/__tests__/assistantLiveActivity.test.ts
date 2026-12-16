@@ -557,7 +557,7 @@ describe('assistantLiveActivity', () => {
             providerName: 'hub-official',
             modelId: 'auto',
             isHubService: true,
-        })).toBe('MaClaw official auto model');
+        })).toBe('MaClaw Official auto');
         expect(assistantLiveActivityObject('accessing_model', 'mn', {
             providerName: '智谱编程',
             modelId: 'glm-5.3',

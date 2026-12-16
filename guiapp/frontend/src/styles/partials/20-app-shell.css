@@ -274,10 +274,13 @@
     flex-shrink: 0;
 }
 
-/* Higher specificity than `.sidebar[data-ai-theme] .left-nav-item span { color: inherit }`. */
+/* Higher specificity than `.sidebar[data-ai-theme] .left-nav-item span { color: inherit }`.
+   Same ramp as the other rail labels (railItemLabelStyle in SidebarNavRailPieces):
+   one size for every rail entry — the old 0.68rem made "Workbench" visibly
+   smaller than "Library" beside it. */
 .left-nav-item.left-nav-item--ai .ai-nav-label {
-    font-size: 0.68rem;
-    line-height: 1;
+    font-size: 0.72rem;
+    line-height: 1.15;
     font-weight: 600;
     color: var(--theme-text-primary);
 }

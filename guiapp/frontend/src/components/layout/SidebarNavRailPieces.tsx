@@ -137,7 +137,10 @@ type SidebarPrimaryNavProps = {
     lang?: string;
 };
 
-const railItemLabelStyle = { fontSize: '0.72rem', lineHeight: 1.15, fontWeight: 700, textAlign: 'center', width: '100%' } as const;
+// 600 (semibold), not 700: native rails label in medium/semibold ink; 700 on
+// an 11.5px Latin label reads heavy and cramped. Keep in step with
+// `.ai-nav-label` in 20-app-shell.css (same size, same weight).
+const railItemLabelStyle = { fontSize: '0.72rem', lineHeight: 1.15, fontWeight: 600, textAlign: 'center', width: '100%' } as const;
 
 const sharedHeaderStyle = { justifyContent: 'flex-start', width: '100%', flexDirection: 'column' } as const;
 const maclawHeaderStyle = { ...sharedHeaderStyle, height: '56px', padding: '0', gap: '0' } as const;

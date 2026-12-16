@@ -5890,7 +5890,9 @@ export const SidebarTaskManagement = memo(({
     const remoteTaskQuery = !!remote.selected && taskSearchQuery.trim() !== '';
     const taskSearchFieldLabel = remote.selected
         ? textForLang(lang, 'Search tasks on that computer', '搜索这台电脑上的任务', '搜尋這台電腦上的任務')
-        : textForLang(lang, 'Search tasks, cloud, knowledge…', '搜索任务、云盘、知识库等', '搜尋任務、雲端硬碟、知識庫等');
+        // "cloud" alone read as truncated; say what it searches (cloud files),
+        // matching the unified header search phrasing.
+        : textForLang(lang, 'Search tasks, cloud files, knowledge…', '搜索任务、云盘、知识库等', '搜尋任務、雲端硬碟、知識庫等');
     // A narrowed filter whose only hits sit in a collapsed Archive would
     // otherwise show a header and no rows. Open it for this view. Collapse
     // and expand then stay on the view: the saved flag is unchanged.
@@ -6002,7 +6004,9 @@ export const SidebarTaskManagement = memo(({
                     : textForLang(lang, 'New task (configure on the welcome page)', '新建任务（在引导页配置后发送创建）', '新建任務（在引導頁配置後傳送建立）')}
             >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" /></svg>
-                <span>{textForLang(lang, 'New task', '新建任务', '新建任務')}</span>
+                {/* The glyph is the plus; the label stays "New" in English so a
+                    narrow pane never ellipsizes it to "New t…" (zh keeps 新建任务). */}
+                <span>{textForLang(lang, 'New', '新建任务', '新建任務')}</span>
             </button>
             <button
                 type="button"

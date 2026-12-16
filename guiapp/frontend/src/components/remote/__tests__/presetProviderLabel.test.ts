@@ -25,9 +25,21 @@ describe("presetProviderDisplayName", () => {
         }
     });
 
+    it("localizes built-in provider names in English", () => {
+        // Mixed-script labels ("MaClaw官方") are the surest tell of translated
+        // software; the English UI renders the preset names in English while
+        // the stored name stays canonical.
+        expect(presetProviderDisplayName("en", "MaClaw官方")).toBe("MaClaw Official");
+        expect(presetProviderDisplayName("en", "MaClaw 官方")).toBe("MaClaw Official");
+        expect(presetProviderDisplayName("en", "WorkBuddy 国内版")).toBe("WorkBuddy CN");
+        expect(presetProviderDisplayName("en", "阿里云")).toBe("Alibaba Cloud");
+        expect(presetProviderDisplayName("en", "Custom1")).toBe("Custom1");
+        expect(presetProviderDisplayName("en", "OpenAI")).toBe("OpenAI");
+    });
+
     it("keeps the canonical name for Chinese, English, and custom providers", () => {
         expect(presetProviderDisplayName("zh-Hans", "智谱编程")).toBe("智谱编程");
-        expect(presetProviderDisplayName("en", "WorkBuddy 国内版")).toBe("WorkBuddy 国内版");
+        expect(presetProviderDisplayName("zh-Hant", "MaClaw官方")).toBe("MaClaw官方");
         expect(presetProviderDisplayName("mn", "OpenAI")).toBe("OpenAI");
         expect(presetProviderDisplayName("mn", "Custom1")).toBe("Custom1");
         expect(presetProviderDisplayName("mn", "  ")).toBe("");

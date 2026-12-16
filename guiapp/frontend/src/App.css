@@ -1819,7 +1819,10 @@ html, body {
 }
 
 body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', 'Roboto', 'Helvetica Neue', sans-serif;
+    /* One stack for the whole shell: the --font-ui design token (00-tokens.css).
+       This rule used to hardcode a second, disagreeing stack (no CJK faces, a
+       wishful 'Inter') — whatever import order decided won per reload. */
+    font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica Neue', sans-serif);
     color: var(--theme-text-primary);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -2112,10 +2115,13 @@ body {
     flex-shrink: 0;
 }
 
-/* Higher specificity than `.sidebar[data-ai-theme] .left-nav-item span { color: inherit }`. */
+/* Higher specificity than `.sidebar[data-ai-theme] .left-nav-item span { color: inherit }`.
+   Same ramp as the other rail labels (railItemLabelStyle in SidebarNavRailPieces):
+   one size for every rail entry — the old 0.68rem made "Workbench" visibly
+   smaller than "Library" beside it. */
 .left-nav-item.left-nav-item--ai .ai-nav-label {
-    font-size: 0.68rem;
-    line-height: 1;
+    font-size: 0.72rem;
+    line-height: 1.15;
     font-weight: 600;
     color: var(--theme-text-primary);
 }
@@ -30380,9 +30386,12 @@ button[class*='primary'], .btn-primary, button[type='submit'] { border-radius: v
   .sidebar-task-row, .modal-content, .panel-card, .workspace-card { animation: none; }
   .sidebar button, .sidebar a, .sidebar .sidebar-icon { transition: none !important; }
 }
-/* Keep labels readable when the rail collapses. */
-.sidebar .left-nav-item { white-space: nowrap; overflow: hidden; }
-.sidebar .left-nav-item > span:not(.sidebar-icon) { text-overflow: ellipsis; overflow: hidden; }
+/* Keep labels readable when the rail collapses. Rail labels may wrap to a
+   second line: English labels run long ("Digital employees" clipped to
+   "Digital employ…" under nowrap — mid-word ellipsis reads as translated
+   software, a wrapped centered label reads as a native rail). */
+.sidebar .left-nav-item { overflow: hidden; }
+.sidebar .left-nav-item > span:not(.sidebar-icon) { overflow: hidden; }
 
 /* Workspace typography hierarchy */
 :where(.main-content, .content-panel, .workspace-content) h1 {

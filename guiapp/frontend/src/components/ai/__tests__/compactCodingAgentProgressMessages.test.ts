@@ -403,6 +403,35 @@ describe("stripLeadingCodingWorkbenchStatus", () => {
         expect(stripCodingWorkbenchStatusReasoning(withStatus)).toBe(legacyStatus(withStatus));
         expect(stripCodingWorkbenchStatusReasoning(withStatus)).toBe(legacyStatus(withStatus));
     });
+
+    it("recognizes the current English milestone sentences from corelib/i18n", () => {
+        // Kept in step with the "en" table in corelib/i18n/i18n.go (MsgStatus*):
+        // these are emitted verbatim as "[Status] …" and must still classify.
+        const sentences = [
+            "Task received",
+            "Task received — preparing the execution path",
+            "Session checked — preparing context",
+            "Session ready — choosing how to run",
+            "Context ready — starting the task",
+            "Matched a direct action — working on it",
+            "Taking the fast path — building the request",
+            "Taking the full path — building the request",
+            "Preparing the model request",
+            "Model request sent — waiting for the response",
+            "Preparing the execution path",
+            "Execution environment is ready",
+            "Syncing conversation context",
+            "Analyzing the task",
+            // History rendered by an older build: still a milestone.
+            "Synchronizing conversation context",
+            "Task received, preparing the execution path",
+        ];
+        for (const sentence of sentences) {
+            expect(isCodingWorkbenchStatusLine(`[Status] ${sentence}`)).toBe(true);
+            expect(isCodingWorkbenchStatusLine(`• ${sentence}`)).toBe(true);
+        }
+        expect(isCodingWorkbenchStatusLine("Analyzing the task's complexity")).toBe(false);
+    });
 });
 
 function legacyStatus(text: string): string {
