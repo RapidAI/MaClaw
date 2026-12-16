@@ -484,6 +484,15 @@ type DesktopBotPendingAsk struct {
 	InputType      string   `json:"input_type,omitempty"`
 	Options        []string `json:"options,omitempty"`
 	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
+	// Requirement / DefaultAnswer / AskedAt / DefaultApplyAt describe how the
+	// duty waits: required, or defaultable with a safe option the host applies
+	// once DefaultApplyAt passes without a reply. Hub sends RFC3339 strings
+	// (or omits the times), matching StartedAt above, so the task list can
+	// render the default badge and countdown.
+	Requirement    string `json:"requirement,omitempty"`
+	DefaultAnswer  string `json:"default_answer,omitempty"`
+	AskedAt        string `json:"asked_at,omitempty"`
+	DefaultApplyAt string `json:"default_apply_at,omitempty"`
 }
 
 // ListDesktopBotActiveRuns reads this bot's ongoing runs from Hub.

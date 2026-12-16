@@ -80,16 +80,20 @@ type BotIntakeSchedule struct {
 // one applies. Instruction is the work order. Ack is the first sentence
 // the person sees; empty means the caller shows its own neutral line.
 type BotIntake struct {
-	Kind         string             `json:"kind"`
-	RunID        string             `json:"run_id,omitempty"`
-	CommitmentID string             `json:"commitment_id,omitempty"`
-	Instruction  string             `json:"instruction,omitempty"`
-	Ack          string             `json:"ack,omitempty"`
-	Pace         string             `json:"pace,omitempty"`
-	Told         string             `json:"told,omitempty"`
-	Persona      string             `json:"persona,omitempty"`
-	Schedule     *BotIntakeSchedule `json:"schedule,omitempty"`
-	Reason       string             `json:"reason,omitempty"`
+	Kind         string `json:"kind"`
+	RunID        string `json:"run_id,omitempty"`
+	CommitmentID string `json:"commitment_id,omitempty"`
+	// Answer is the exact choice label a deterministic route resolved a
+	// waiting commitment's reply to (an option text matched from A/1/typed).
+	// Empty means the person's own words are the answer.
+	Answer      string             `json:"answer,omitempty"`
+	Instruction string             `json:"instruction,omitempty"`
+	Ack         string             `json:"ack,omitempty"`
+	Pace        string             `json:"pace,omitempty"`
+	Told        string             `json:"told,omitempty"`
+	Persona     string             `json:"persona,omitempty"`
+	Schedule    *BotIntakeSchedule `json:"schedule,omitempty"`
+	Reason      string             `json:"reason,omitempty"`
 	// Phase is execute or plan. execute is the default. plan is a destructive
 	// order, or a task still being specified with the person. A specifying
 	// plan is not shown as a mode: kind stays ask until the spec is settled.
@@ -104,6 +108,10 @@ type BotIntake struct {
 	// word. A message that was never decided must never be settled as a
 	// chat line: that is how a request disappears (hub3, 2026-12-12).
 	Undecided bool `json:"undecided,omitempty"`
+	// AskOptions are clickable choices for an intake clarification (an
+	// ambiguous reply to more than one waiting task). Clicking one sends
+	// that sentence back, which routeWaitingReply routes deterministically.
+	AskOptions []string `json:"ask_options,omitempty"`
 }
 
 // BotIntakeClassifier answers the intake prompt with the model's raw text.
@@ -904,6 +912,14 @@ func (s *Service) IntakeBotMessage(ctx context.Context, p Principal, instanceID 
 		if ans, ok := s.answerIntakeQuestion(ctx, askRun, running, content, in.Lang, classify); ok {
 			return ans, nil
 		}
+	}
+	// A reply to a waiting commitment is routed locally before the model is
+	// asked: options, a clear answer to a single open question, a resume
+	// keyword for a self-checking wait, or an honest clarification when the
+	// message fits more than one waiting task. A new request is never
+	// claimed here and falls through to the classifier.
+	if route, ok := s.routeWaitingReply(ctx, commitments, content, in.Lang); ok {
+		return route, nil
 	}
 	// Pure punctuation/emoji with zero letters or digits in any script is
 	// structurally a reaction (no language-specific keywords). All messages
@@ -3083,6 +3099,10 @@ func intakeUserPromptClean(content string, in BotIntakeInput, running []BotIntak
 				b.WriteString(" | next: ")
 				b.WriteString(oneLineRunes(c.NextAction, 120))
 			}
+			if AnswerRequirementOrDefault(c.AnswerRequirement) == AnswerRequirementDefaultable && strings.TrimSpace(c.DefaultAnswer) != "" {
+				b.WriteString(" | default_if_no_reply: ")
+				b.WriteString(oneLineRunes(c.DefaultAnswer, 60))
+			}
 		}
 	}
 	b.WriteString("\nnew message:\n")
@@ -3216,6 +3236,7 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 		Kind        string             `json:"kind"`
 		Run         flexIntakeInt      `json:"run"`
 		Commitment  string             `json:"commitment"`
+		Answer      string             `json:"answer"`
 		Instruction string             `json:"instruction"`
 		Ack         string             `json:"ack"`
 		Pace        string             `json:"pace"`
@@ -3252,6 +3273,7 @@ func parseBotIntake(raw string) (BotIntake, bool) {
 	out := BotIntake{
 		Kind:         kind,
 		CommitmentID: strings.TrimSpace(v.Commitment),
+		Answer:       strings.TrimSpace(v.Answer),
 		Instruction:  strings.TrimSpace(v.Instruction),
 		Ack:          oneLineRunes(v.Ack, 200),
 		Pace:         strings.ToLower(strings.TrimSpace(v.Pace)),
@@ -3379,6 +3401,7 @@ func normalizeBotIntakeForLang(in BotIntake, content, lang string, running []Bot
 		Kind:         kind,
 		RunID:        runID,
 		CommitmentID: commitmentID,
+		Answer:       strings.TrimSpace(in.Answer),
 		Instruction:  instruction,
 		Ack:          in.Ack,
 		Pace:         in.Pace,

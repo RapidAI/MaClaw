@@ -66,6 +66,13 @@ type ActiveDesktopPendingAsk struct {
 	InputType      string   `json:"input_type,omitempty"`
 	Options        []string `json:"options,omitempty"`
 	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
+	// Requirement / DefaultAnswer / AskedAt / DefaultApplyAt describe how
+	// the duty waits: required, or defaultable with a safe option the host
+	// applies once DefaultApplyAt passes without a reply.
+	Requirement    string     `json:"requirement,omitempty"`
+	DefaultAnswer  string     `json:"default_answer,omitempty"`
+	AskedAt        *time.Time `json:"asked_at,omitempty"`
+	DefaultApplyAt *time.Time `json:"default_apply_at,omitempty"`
 }
 
 type srvRunRow struct {
@@ -80,10 +87,14 @@ type srvRunRow struct {
 // projects it. The choices travel with it: the task list shows the same
 // buttons the chat offered.
 type srvPendingAsk struct {
-	Question       string   `json:"question,omitempty"`
-	InputType      string   `json:"input_type,omitempty"`
-	Options        []string `json:"options,omitempty"`
-	HandoffAnswers bool     `json:"handoff_answers,omitempty"`
+	Question       string     `json:"question,omitempty"`
+	InputType      string     `json:"input_type,omitempty"`
+	Options        []string   `json:"options,omitempty"`
+	HandoffAnswers bool       `json:"handoff_answers,omitempty"`
+	Requirement    string     `json:"requirement,omitempty"`
+	DefaultAnswer  string     `json:"default_answer,omitempty"`
+	AskedAt        *time.Time `json:"asked_at,omitempty"`
+	DefaultApplyAt *time.Time `json:"default_apply_at,omitempty"`
 }
 
 // srvCommitmentRow is the subset of MaClawSrv's commitment projection the
@@ -520,6 +531,16 @@ func applyCommitmentProjection(row *ActiveDesktopRun, c srvCommitmentRow) {
 			Question:       strings.TrimSpace(c.PendingAsk.Question),
 			InputType:      strings.TrimSpace(c.PendingAsk.InputType),
 			HandoffAnswers: c.PendingAsk.HandoffAnswers,
+			Requirement:    strings.TrimSpace(c.PendingAsk.Requirement),
+			DefaultAnswer:  strings.TrimSpace(c.PendingAsk.DefaultAnswer),
+		}
+		if c.PendingAsk.AskedAt != nil && !c.PendingAsk.AskedAt.IsZero() {
+			t := *c.PendingAsk.AskedAt
+			ask.AskedAt = &t
+		}
+		if c.PendingAsk.DefaultApplyAt != nil && !c.PendingAsk.DefaultApplyAt.IsZero() {
+			t := *c.PendingAsk.DefaultApplyAt
+			ask.DefaultApplyAt = &t
 		}
 		for _, option := range c.PendingAsk.Options {
 			if trimmed := strings.TrimSpace(option); trimmed != "" {

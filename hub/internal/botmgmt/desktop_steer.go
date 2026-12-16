@@ -64,6 +64,7 @@ type desktopIntake struct {
 	Kind         string           `json:"kind"`
 	RunID        string           `json:"run_id"`
 	CommitmentID string           `json:"commitment_id"`
+	Answer       string           `json:"answer"`
 	Instruction  string           `json:"instruction"`
 	Ack          string           `json:"ack"`
 	Pace         string           `json:"pace"`
@@ -74,6 +75,7 @@ type desktopIntake struct {
 	Phase        string           `json:"phase"`
 	Spec         bool             `json:"spec"`
 	Undecided    bool             `json:"undecided"`
+	AskOptions   []string         `json:"ask_options"`
 }
 
 type desktopRunBrief struct {
@@ -260,7 +262,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// commitment is waiting on user input, record the answer so
 			// MaClawSrv schedules its question_answered wakeup instead of
 			// leaving the card parked on waiting forever.
-			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
+			answered, err := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, firstNonEmptyString(strings.TrimSpace(decision.Answer), content), in.ClientMessageID)
 			if err != nil {
 				return content, base, true, err
 			}
@@ -360,7 +362,19 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 				return content, base, true, err
 			}
 			if projection.Status == "waiting" && (projection.WaitReason == "user_input" || projection.WaitReason == "manual_review") {
-				if err := s.AnswerDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID); err != nil {
+				answer := firstNonEmptyString(strings.TrimSpace(decision.Answer), content)
+				if err := s.AnswerDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, answer, in.ClientMessageID); err != nil {
+					return content, base, true, err
+				}
+				base.Settled = true
+				base.Reply.Text = firstNonEmptyString(decision.Ack, decision.Told, desktopContinuedReply(answer))
+				return content, base, true, nil
+			}
+			if projection.Status == "waiting" && projection.WaitReason == "recheck" {
+				// The duty is waiting on a condition that clears by itself,
+				// and the person just told us it cleared. Resume now instead
+				// of waiting for the next scheduled check.
+				if err := s.ResumeDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID); err != nil {
 					return content, base, true, err
 				}
 				base.Settled = true
@@ -479,7 +493,7 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			// person wrote while the commitment was waiting for them.
 			// Recording those words is what lets the commitment resume
 			// instead of waiting forever for an answer that already arrived.
-			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, content, in.ClientMessageID)
+			answered, answerErr := s.answerWaitingDesktopCommitment(ctx, in.TenantID, in.UserID, in.BotID, decision.CommitmentID, firstNonEmptyString(strings.TrimSpace(decision.Answer), content), in.ClientMessageID)
 			if answerErr != nil {
 				return content, base, true, answerErr
 			}
@@ -495,6 +509,13 @@ func (s *Service) steerDesktopMessage(ctx context.Context, in desktopSteerReques
 			base.Settled = true
 			base.Reply.Text = text
 			base.RunID = ""
+			if len(decision.AskOptions) > 0 {
+				if data, err := json.Marshal(decision.AskOptions); err == nil {
+					base.Reply.AskUserQuestion = text
+					base.Reply.AskUserInputType = "choice"
+					base.Reply.AskUserOptionsJSON = string(data)
+				}
+			}
 			return content, base, true, nil
 		}
 		if decision.Kind == "reply" {

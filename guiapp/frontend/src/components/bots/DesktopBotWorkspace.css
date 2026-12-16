@@ -4103,6 +4103,44 @@
     opacity: 0.45;
 }
 
+/* The choice the duty takes when nobody replies: marked, but still a normal
+   choice the person can override. */
+.desktop-bot-task__confirm-option.is-default {
+    border-color: color-mix(in srgb, var(--mc-accent, #2f6fbc) 42%, transparent);
+}
+
+.desktop-bot-task__confirm-default {
+    flex: 0 0 auto;
+    margin-left: auto;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mc-accent, #2f6fbc) 14%, transparent);
+    color: var(--mc-accent, #2f6fbc);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.desktop-bot-task__badge.is-required {
+    flex: 0 0 auto;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-warning, #b45309) 14%, transparent);
+    color: var(--theme-warning, #b45309);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    white-space: nowrap;
+}
+
+.desktop-bot-task__default {
+    margin: 0;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--theme-text-muted, #657384);
+}
+
 .desktop-bot-task .desktop-bot-schedule__when {
     display: flex;
     flex-wrap: wrap;

@@ -218,6 +218,17 @@ type SessionPendingAsk struct {
 	// the person did the step on the computer, or the step is not theirs to
 	// do. The task list turns it into two buttons.
 	HandoffAnswers bool `json:"handoff_answers,omitempty"`
+	// Requirement names how badly the bot needs this answer: required
+	// (default), defaultable (a safe default exists and is applied after a
+	// grace window), or optional (informational; the bot does not block).
+	Requirement string `json:"requirement,omitempty"`
+	// DefaultAnswer is the option the bot continues with when a defaultable
+	// question is left unanswered. It is always one of Options.
+	DefaultAnswer string `json:"default_answer,omitempty"`
+	// AskedAt is when the question was put to the person.
+	AskedAt time.Time `json:"asked_at,omitempty"`
+	// DefaultApplyAt is when an unanswered defaultable question is applied.
+	DefaultApplyAt time.Time `json:"default_apply_at,omitempty"`
 }
 
 type Session struct {

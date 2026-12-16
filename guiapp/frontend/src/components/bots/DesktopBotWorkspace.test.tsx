@@ -4871,6 +4871,147 @@ describe('DesktopBotWorkspace', () => {
         await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_ask', 'B: 我去把 mini 唤醒'));
     });
 
+    // A defaultable question names the choice the host takes when nobody
+    // replies, and says when that happens. The person can still take over
+    // with any other choice.
+    it('marks the default choice and its countdown on a defaultable task', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        const applyAt = new Date(Date.now() + 8 * 60 * 1000).toISOString();
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '整理周报',
+                commitment_id: 'cmt_default', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: '这次用哪个路径？',
+                    options: ['继续用 InferX', '先观察'],
+                    requirement: 'defaultable',
+                    default_answer: '继续用 InferX',
+                    asked_at: new Date().toISOString(),
+                    default_apply_at: applyAt,
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByTestId('desktop-bot-task-default-badge-cmt_default-0').textContent).toBe('默认');
+        expect(within(row).queryByTestId('desktop-bot-task-default-badge-cmt_default-1')).toBeNull();
+        const note = within(row).getByTestId('desktop-bot-task-default-cmt_default').textContent || '';
+        expect(note).toContain('未回复将在');
+        expect(note).toContain('继续用 InferX');
+
+        fireEvent.click(within(row).getByTestId('desktop-bot-task-option-cmt_default-0'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_default', '继续用 InferX'));
+    });
+
+    // A duty that checks itself can be pushed forward now: the person may
+    // know the desktop is free before the next check tick.
+    it('offers immediate continue on a self-checking wait', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '在 Mac mini 上训练',
+                commitment_id: 'cmt_recheck', commitment_status: 'waiting', commitment_wait_reason: 'recheck',
+                started_at: '2026-11-14T13:40:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        const resume = within(row).getByTestId('desktop-bot-task-resume-cmt_recheck');
+        expect(resume.getAttribute('aria-label')).toBe('立即继续');
+        fireEvent.click(resume);
+        await waitFor(() => expect(resumeCommitment).toHaveBeenCalledWith('bot_1', 'cmt_recheck'));
+    });
+
+    it('marks only a required wait with the reply-needed badge', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        const applyAt = new Date(Date.now() + 8 * 60 * 1000).toISOString();
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_required', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: 'Mac mini 现在够不到。你方便怎么给？',
+                    options: ['告诉我 mini 的 IP', '我去把 mini 唤醒'],
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '整理周报',
+                commitment_id: 'cmt_default_required', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                commitment_pending_ask: {
+                    question: '这次用哪个路径？',
+                    options: ['继续用 InferX', '先观察'],
+                    requirement: 'defaultable',
+                    default_answer: '继续用 InferX',
+                    asked_at: new Date().toISOString(),
+                    default_apply_at: applyAt,
+                },
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const taskRows = await screen.findAllByTestId('desktop-bot-task-row');
+        const requiredRow = taskRows.find(row => row.textContent?.includes('训练意图分类头'));
+        const defaultRow = taskRows.find(row => row.textContent?.includes('整理周报'));
+        if (!requiredRow || !defaultRow) throw new Error('task rows not rendered');
+        expect(within(requiredRow).getByTestId('desktop-bot-task-required-cmt_required').textContent).toBe('需要你回复');
+        expect(within(defaultRow).queryByTestId('desktop-bot-task-required-cmt_default_required')).toBeNull();
+        expect(within(defaultRow).getByTestId('desktop-bot-task-default-badge-cmt_default_required-0').textContent).toBe('默认');
+    });
+
+    it('names the desktop idle wait on a recheck task that waits for the desktop', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '整理共享桌面上的文件',
+                commitment_id: 'cmt_desktop_idle', commitment_status: 'waiting', commitment_wait_reason: 'recheck',
+                commitment_open_question: '你正在用这个桌面，等你交还了我再接着做。',
+                started_at: '2026-11-14T13:40:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByText('等待桌面空闲，自动继续').className).toContain('is-waiting');
+        expect(within(row).getByTestId('desktop-bot-task-resume-cmt_desktop_idle').getAttribute('aria-label')).toBe('立即继续');
+    });
+
+    it('names a machine recheck as waiting for the machine even when the task title mentions the computer', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '整理远程电脑上的日志',
+                commitment_id: 'cmt_machine_wait', commitment_status: 'waiting', commitment_wait_reason: 'recheck',
+                commitment_open_question: '这一步在等那台机器（你那边的机器现在够不到）。我会自己复查，机器回来就接着做。',
+                started_at: '2026-11-14T13:40:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByText('等机器回来').className).toContain('is-waiting');
+        expect(within(row).queryByText('等待桌面空闲，自动继续')).toBeNull();
+    });
+
     // The chat card and the task row are two doors to the same question.
     // Answering in the task list takes the card's buttons away too, or the
     // person sees a question that was already answered and can send a second
@@ -4958,6 +5099,33 @@ describe('DesktopBotWorkspace', () => {
         expect(within(row).getByTestId('desktop-bot-task-answer-cmt_prose')).toBeTruthy();
         // No choices, so no choice list: there is nothing to choose from.
         expect(screen.queryByTestId('desktop-bot-task-confirm-cmt_prose')).toBeNull();
+    });
+
+    // A waiting task with no recorded question still tells the person what
+    // kind of reply is wanted. The reply dialog repeats the hint with a
+    // placeholder instead of only the task title and an empty box.
+    it('shows a reply hint when a waiting task has no recorded question', async () => {
+        listBots.mockResolvedValue([{ id: 'bot_1', title: 'Bot 2', description: '共用桌面', instance_id: 'inst_1' }]);
+        listTaskRuns.mockResolvedValue([
+            {
+                run_id: '', bot_id: 'bot_1', source: 'commitment', status: 'waiting', task: '训练意图分类头',
+                commitment_id: 'cmt_prose', commitment_status: 'waiting', commitment_wait_reason: 'user_input',
+                started_at: '2026-10-22T07:10:00Z',
+            },
+        ]);
+        renderBots(<DesktopBotWorkspace lang="zh-Hans" userId="alice" />);
+        fireEvent.click(await screen.findByText('Bot 2'));
+        fireEvent.click(screen.getByTestId('desktop-bot-open-desktop'));
+        fireEvent.click(await screen.findByTestId('desktop-bot-tab-tasks'));
+
+        const row = await screen.findByTestId('desktop-bot-task-row');
+        expect(within(row).getByTestId('desktop-bot-task-answer-hint').textContent).toContain('这个任务正在等你回复');
+        fireEvent.click(within(row).getByTestId('desktop-bot-task-answer-cmt_prose'));
+        const input = await screen.findByTestId('desktop-bot-task-input-cmt_prose') as HTMLTextAreaElement;
+        expect(input.placeholder).toContain('输入回复内容');
+        fireEvent.change(input, { target: { value: '继续整理' } });
+        fireEvent.click(screen.getByTestId('desktop-bot-task-submit-cmt_prose'));
+        await waitFor(() => expect(answerCommitment).toHaveBeenCalledWith('bot_1', 'cmt_prose', '继续整理'));
     });
 
     // A question that takes more than one answer is answered by the set the

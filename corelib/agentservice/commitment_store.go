@@ -66,38 +66,44 @@ var (
 )
 
 type Commitment struct {
-	ID                 string    `json:"id"`
-	TenantID           string    `json:"tenant_id"`
-	UserID             string    `json:"user_id"`
-	BotID              string    `json:"bot_id"`
-	SessionID          string    `json:"session_id"`
-	Title              string    `json:"title"`
-	OriginalRequest    string    `json:"original_request"`
-	CurrentSpec        string    `json:"current_spec"`
-	SpecVersion        int       `json:"spec_version"`
-	AcceptanceCriteria string    `json:"acceptance_criteria_json"`
-	Verification       string    `json:"verification_json"`
-	UnverifiedReason   string    `json:"unverified_reason"`
-	Status             string    `json:"status"`
-	WaitReason         string    `json:"wait_reason"`
-	ExecutionHealth    string    `json:"execution_health"`
-	CloseReason        string    `json:"close_reason"`
-	Priority           int       `json:"priority"`
-	ProgressSummary    string    `json:"progress_summary"`
-	NextAction         string    `json:"next_action"`
-	OpenQuestion       string    `json:"open_question"`
-	Blocker            string    `json:"blocker"`
-	ActiveRunID        string    `json:"active_run_id"`
-	ExecutionEpoch     int       `json:"execution_epoch"`
-	CheckpointVersion  int       `json:"checkpoint_version"`
-	NextWakeAt         time.Time `json:"next_wake_at,omitempty"`
-	WakeReason         string    `json:"wake_reason"`
-	LastUserMessageID  string    `json:"last_user_message_id"`
-	LastProgressAt     time.Time `json:"last_progress_at,omitempty"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
-	CompletedAt        time.Time `json:"completed_at,omitempty"`
-	ClosedAt           time.Time `json:"closed_at,omitempty"`
+	ID                 string `json:"id"`
+	TenantID           string `json:"tenant_id"`
+	UserID             string `json:"user_id"`
+	BotID              string `json:"bot_id"`
+	SessionID          string `json:"session_id"`
+	Title              string `json:"title"`
+	OriginalRequest    string `json:"original_request"`
+	CurrentSpec        string `json:"current_spec"`
+	SpecVersion        int    `json:"spec_version"`
+	AcceptanceCriteria string `json:"acceptance_criteria_json"`
+	Verification       string `json:"verification_json"`
+	UnverifiedReason   string `json:"unverified_reason"`
+	Status             string `json:"status"`
+	WaitReason         string `json:"wait_reason"`
+	ExecutionHealth    string `json:"execution_health"`
+	CloseReason        string `json:"close_reason"`
+	Priority           int    `json:"priority"`
+	ProgressSummary    string `json:"progress_summary"`
+	NextAction         string `json:"next_action"`
+	OpenQuestion       string `json:"open_question"`
+	Blocker            string `json:"blocker"`
+	// AnswerRequirement / DefaultAnswer / DefaultApplyAt are the waiting
+	// contract of a person wait (see wait_answer_policy.go). Old rows keep
+	// the column defaults: required, no default, no apply time.
+	AnswerRequirement string    `json:"answer_requirement,omitempty"`
+	DefaultAnswer     string    `json:"default_answer,omitempty"`
+	DefaultApplyAt    time.Time `json:"default_apply_at,omitempty"`
+	ActiveRunID       string    `json:"active_run_id"`
+	ExecutionEpoch    int       `json:"execution_epoch"`
+	CheckpointVersion int       `json:"checkpoint_version"`
+	NextWakeAt        time.Time `json:"next_wake_at,omitempty"`
+	WakeReason        string    `json:"wake_reason"`
+	LastUserMessageID string    `json:"last_user_message_id"`
+	LastProgressAt    time.Time `json:"last_progress_at,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+	CompletedAt       time.Time `json:"completed_at,omitempty"`
+	ClosedAt          time.Time `json:"closed_at,omitempty"`
 }
 
 type CreateCommitmentInput struct {
@@ -186,6 +192,8 @@ CREATE TABLE IF NOT EXISTS commitments (
   execution_health TEXT NOT NULL DEFAULT 'healthy', close_reason TEXT NOT NULL DEFAULT '',
   priority INTEGER NOT NULL DEFAULT 0, progress_summary TEXT NOT NULL DEFAULT '',
   next_action TEXT NOT NULL DEFAULT '', open_question TEXT NOT NULL DEFAULT '', blocker TEXT NOT NULL DEFAULT '',
+  answer_requirement TEXT NOT NULL DEFAULT 'required', default_answer TEXT NOT NULL DEFAULT '',
+  default_apply_at INTEGER NOT NULL DEFAULT 0,
   active_run_id TEXT NOT NULL DEFAULT '', execution_epoch INTEGER NOT NULL DEFAULT 0,
   checkpoint_version INTEGER NOT NULL DEFAULT 0, next_wake_at INTEGER NOT NULL DEFAULT 0,
   wake_reason TEXT NOT NULL DEFAULT '', last_user_message_id TEXT NOT NULL DEFAULT '',
@@ -251,8 +259,21 @@ CREATE TABLE IF NOT EXISTS commitment_metric_counters (
 `
 
 func (s *SQLiteStore) ensureCommitmentSchema(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, commitmentSchema)
-	return err
+	if _, err := s.db.ExecContext(ctx, commitmentSchema); err != nil {
+		return err
+	}
+	// Columns added after the first release. Old databases are upgraded in
+	// place; the defaults keep every existing waiting duty required.
+	for _, ddl := range []string{
+		`ALTER TABLE commitments ADD COLUMN answer_requirement TEXT NOT NULL DEFAULT 'required'`,
+		`ALTER TABLE commitments ADD COLUMN default_answer TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE commitments ADD COLUMN default_apply_at INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if _, err := s.db.ExecContext(ctx, ddl); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
+		}
+	}
+	return nil
 }
 
 func unixOrZero(t time.Time) int64 {
@@ -275,15 +296,16 @@ func jsonOr(v, fallback string) string {
 }
 func quoteJSON(v string) string { b, _ := json.Marshal(v); return string(b) }
 
-const selectCommitmentSQL = `SELECT id,tenant_id,user_id,bot_id,session_id,title,original_request,current_spec,spec_version,acceptance_criteria_json,verification_json,unverified_reason,status,wait_reason,execution_health,close_reason,priority,progress_summary,next_action,open_question,blocker,active_run_id,execution_epoch,checkpoint_version,next_wake_at,wake_reason,last_user_message_id,last_progress_at,created_at,updated_at,completed_at,closed_at FROM commitments`
+const selectCommitmentSQL = `SELECT id,tenant_id,user_id,bot_id,session_id,title,original_request,current_spec,spec_version,acceptance_criteria_json,verification_json,unverified_reason,status,wait_reason,execution_health,close_reason,priority,progress_summary,next_action,open_question,blocker,active_run_id,execution_epoch,checkpoint_version,next_wake_at,wake_reason,last_user_message_id,last_progress_at,created_at,updated_at,completed_at,closed_at,answer_requirement,default_answer,default_apply_at FROM commitments`
 
 func scanCommitment(row interface{ Scan(...any) error }) (Commitment, error) {
 	var c Commitment
-	var wake, progress, created, updated, completed, closed int64
-	err := row.Scan(&c.ID, &c.TenantID, &c.UserID, &c.BotID, &c.SessionID, &c.Title, &c.OriginalRequest, &c.CurrentSpec, &c.SpecVersion, &c.AcceptanceCriteria, &c.Verification, &c.UnverifiedReason, &c.Status, &c.WaitReason, &c.ExecutionHealth, &c.CloseReason, &c.Priority, &c.ProgressSummary, &c.NextAction, &c.OpenQuestion, &c.Blocker, &c.ActiveRunID, &c.ExecutionEpoch, &c.CheckpointVersion, &wake, &c.WakeReason, &c.LastUserMessageID, &progress, &created, &updated, &completed, &closed)
+	var wake, progress, created, updated, completed, closed, applyAt int64
+	err := row.Scan(&c.ID, &c.TenantID, &c.UserID, &c.BotID, &c.SessionID, &c.Title, &c.OriginalRequest, &c.CurrentSpec, &c.SpecVersion, &c.AcceptanceCriteria, &c.Verification, &c.UnverifiedReason, &c.Status, &c.WaitReason, &c.ExecutionHealth, &c.CloseReason, &c.Priority, &c.ProgressSummary, &c.NextAction, &c.OpenQuestion, &c.Blocker, &c.ActiveRunID, &c.ExecutionEpoch, &c.CheckpointVersion, &wake, &c.WakeReason, &c.LastUserMessageID, &progress, &created, &updated, &completed, &closed, &c.AnswerRequirement, &c.DefaultAnswer, &applyAt)
 	if err != nil {
 		return c, err
 	}
+	c.DefaultApplyAt = timeOrZero(applyAt)
 	c.NextWakeAt, c.LastProgressAt = timeOrZero(wake), timeOrZero(progress)
 	c.CreatedAt, c.UpdatedAt, c.CompletedAt, c.ClosedAt = timeOrZero(created), timeOrZero(updated), timeOrZero(completed), timeOrZero(closed)
 	return c, nil
@@ -955,9 +977,15 @@ func (s *SQLiteStore) finishExecutionLeaseWithVerificationOnce(ctx context.Conte
 // training sat on 「waiting for your answer」 while the machine it needed
 // came back on its own and nobody looked).
 func (s *SQLiteStore) SetCommitmentWait(ctx context.Context, commitmentID string, epoch int, wait, nextAction, question string) error {
+	wait = strings.TrimSpace(wait)
 	return withSQLiteBusyRetry(ctx, func() error {
-		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question=?,updated_at=? WHERE id=? AND execution_epoch=?`,
-			CommitmentStatusWaiting, wait, nextAction, strings.TrimSpace(question), time.Now().UTC().Unix(), commitmentID, epoch)
+		// Moving to another wait always clears the previous question's
+		// answer policy in the same statement: a lingering default must
+		// never fire on a machine wait, a fallback person wait, or a later
+		// question, and a failure between two statements would leave it
+		// half-applied.
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question=?,answer_requirement=?,default_answer='',default_apply_at=0,updated_at=? WHERE id=? AND execution_epoch=?`,
+			CommitmentStatusWaiting, wait, nextAction, strings.TrimSpace(question), AnswerRequirementRequired, time.Now().UTC().Unix(), commitmentID, epoch)
 		if err != nil {
 			return err
 		}
@@ -982,6 +1010,45 @@ func (s *SQLiteStore) SetCommitmentOpenQuestion(ctx context.Context, commitmentI
 	question = strings.TrimSpace(question)
 	return withSQLiteBusyRetry(ctx, func() error {
 		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET open_question=? WHERE id=? AND execution_epoch=?`, question, commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleCommitmentEpoch
+		}
+		return nil
+	})
+}
+
+// SetCommitmentAnswerPolicy records the waiting contract of a person wait.
+// A wait that is not defaultable clears its default and apply time, so a
+// stale default can never fire on a later wait for a different question.
+func (s *SQLiteStore) SetCommitmentAnswerPolicy(ctx context.Context, commitmentID string, epoch int, requirement, defaultAnswer string, applyAt time.Time) error {
+	requirement = AnswerRequirementOrDefault(requirement)
+	defaultAnswer = strings.TrimSpace(defaultAnswer)
+	if requirement != AnswerRequirementDefaultable {
+		defaultAnswer = ""
+		applyAt = time.Time{}
+	}
+	return withSQLiteBusyRetry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET answer_requirement=?,default_answer=?,default_apply_at=? WHERE id=? AND execution_epoch=?`,
+			requirement, defaultAnswer, unixOrZero(applyAt), commitmentID, epoch)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrStaleCommitmentEpoch
+		}
+		return nil
+	})
+}
+
+// SetCommitmentDefaultApplyAt records when an unanswered defaultable
+// question will be answered by the host. It is epoch-fenced like every other
+// projection write so a stale executor cannot move the deadline.
+func (s *SQLiteStore) SetCommitmentDefaultApplyAt(ctx context.Context, commitmentID string, epoch int, applyAt time.Time) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		res, err := s.db.ExecContext(ctx, `UPDATE commitments SET default_apply_at=? WHERE id=? AND execution_epoch=?`, unixOrZero(applyAt), commitmentID, epoch)
 		if err != nil {
 			return err
 		}
@@ -1548,6 +1615,28 @@ func (s *SQLiteStore) HasOpenWakeup(ctx context.Context, commitmentID, reason st
 	return n > 0, err
 }
 
+// HasOpenWakeupWithFireKey reports whether this exact wakeup edge is already
+// pending or claimed. Re-planning compares the edge identity instead of only
+// the reason: a new question gets a new deadline and therefore a new edge,
+// while re-planning the same edge must not duplicate it.
+func (s *SQLiteStore) HasOpenWakeupWithFireKey(ctx context.Context, commitmentID, reason, fireKey string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=? AND fire_key=? AND status IN ('pending','claimed')`, commitmentID, reason, fireKey).Scan(&n)
+	return n > 0, err
+}
+
+// SupersedeOpenWakeups retires every open wakeup of the reason whose fire key
+// differs from keepFireKey. A timer that belonged to an earlier question or
+// deadline must not stay claimable after the wait moved on. The handlers still
+// re-check their payload against the live row, so this is only the first line
+// of defense.
+func (s *SQLiteStore) SupersedeOpenWakeups(ctx context.Context, commitmentID, reason, keepFireKey string) error {
+	return withSQLiteBusyRetry(ctx, func() error {
+		_, err := s.db.ExecContext(ctx, `UPDATE wakeups SET status='superseded',fired_at=? WHERE commitment_id=? AND reason=? AND status IN ('pending','claimed') AND fire_key<>?`, time.Now().UTC().Unix(), commitmentID, reason, keepFireKey)
+		return err
+	})
+}
+
 // ListCommitmentsMissingForwardPath finds non-terminal duties that have no
 // live execution owner and no live durable wakeup. Those rows are the exact
 // shape of a forgotten task: nothing in the system will ever look at them again.
@@ -2032,25 +2121,32 @@ func (s *SQLiteStore) setCommitmentResourceWaitOnce(ctx context.Context, leaseID
 }
 
 type CommitmentMetricsSnapshot struct {
-	CommitmentsCreatedTotal    int64     `json:"commitments_created_total"`
-	IngressMessageRetriesTotal int64     `json:"ingress_message_retries_total"`
-	OpenCommitments            int64     `json:"open_commitments"`
-	InProgressCommitments      int64     `json:"in_progress_commitments"`
-	WaitingCommitments         int64     `json:"waiting_commitments"`
-	VerifyingCommitments       int64     `json:"verifying_commitments"`
-	CompletedCommitments       int64     `json:"completed_commitments"`
-	ClosedCommitments          int64     `json:"closed_commitments"`
-	EvidencedCompletions       int64     `json:"evidenced_completions"`
-	UnverifiedCompletions      int64     `json:"unverified_completions"`
-	ForgottenOpenCommitments   int64     `json:"forgotten_open_commitments"`
-	PendingWakeups             int64     `json:"pending_wakeups"`
-	PendingNotifications       int64     `json:"pending_notifications"`
-	FailedNotifications        int64     `json:"failed_notifications"`
-	SentNotifications          int64     `json:"sent_notifications"`
-	UnknownExecutionSteps      int64     `json:"unknown_execution_steps"`
-	RequirementsAddedTotal     int64     `json:"requirements_added_total"`
-	RecoveryStartedTotal       int64     `json:"recovery_started_total"`
-	GeneratedAt                time.Time `json:"generated_at"`
+	CommitmentsCreatedTotal    int64 `json:"commitments_created_total"`
+	IngressMessageRetriesTotal int64 `json:"ingress_message_retries_total"`
+	OpenCommitments            int64 `json:"open_commitments"`
+	InProgressCommitments      int64 `json:"in_progress_commitments"`
+	WaitingCommitments         int64 `json:"waiting_commitments"`
+	VerifyingCommitments       int64 `json:"verifying_commitments"`
+	CompletedCommitments       int64 `json:"completed_commitments"`
+	ClosedCommitments          int64 `json:"closed_commitments"`
+	EvidencedCompletions       int64 `json:"evidenced_completions"`
+	UnverifiedCompletions      int64 `json:"unverified_completions"`
+	ForgottenOpenCommitments   int64 `json:"forgotten_open_commitments"`
+	PendingWakeups             int64 `json:"pending_wakeups"`
+	PendingNotifications       int64 `json:"pending_notifications"`
+	FailedNotifications        int64 `json:"failed_notifications"`
+	SentNotifications          int64 `json:"sent_notifications"`
+	UnknownExecutionSteps      int64 `json:"unknown_execution_steps"`
+	RequirementsAddedTotal     int64 `json:"requirements_added_total"`
+	RecoveryStartedTotal       int64 `json:"recovery_started_total"`
+	// Default-answer statistics: how many defaultable questions were
+	// offered, how many defaults the host applied, how many it refused to
+	// apply after the safety recheck, and the applied share of offered.
+	DefaultableQuestionsOfferedTotal int64     `json:"defaultable_questions_offered_total"`
+	DefaultAnswersAppliedTotal       int64     `json:"default_answers_applied_total"`
+	DefaultAnswersSkippedTotal       int64     `json:"default_answers_skipped_total"`
+	DefaultAnswerAppliedRate         float64   `json:"default_answer_applied_rate"`
+	GeneratedAt                      time.Time `json:"generated_at"`
 }
 
 func scanCommitmentCount(ctx context.Context, db *sql.DB, query string, args ...any) (int64, error) {
@@ -2164,6 +2260,22 @@ func (s *SQLiteStore) CommitmentMetricsSnapshot(ctx context.Context) (Commitment
 	}
 	if out.RecoveryStartedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitment_events WHERE type='recovery_started'`); err != nil {
 		return out, err
+	}
+	if out.DefaultableQuestionsOfferedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitment_events WHERE type=?`, commitmentEventAnswerDefaultOffered); err != nil {
+		return out, err
+	}
+	if out.DefaultAnswersAppliedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitment_events WHERE type=?`, commitmentEventAnswerDefaultApplied); err != nil {
+		return out, err
+	}
+	if out.DefaultAnswersSkippedTotal, err = scanCommitmentCount(ctx, s.db, `SELECT COUNT(1) FROM commitment_events WHERE type=?`, commitmentEventAnswerDefaultSkipped); err != nil {
+		return out, err
+	}
+	if out.DefaultableQuestionsOfferedTotal > 0 {
+		rate := float64(out.DefaultAnswersAppliedTotal) / float64(out.DefaultableQuestionsOfferedTotal)
+		if rate > 1 {
+			rate = 1
+		}
+		out.DefaultAnswerAppliedRate = rate
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT verification_json,unverified_reason FROM commitments WHERE status='completed'`)
 	if err != nil {
@@ -2317,16 +2429,28 @@ func (s *SQLiteStore) AnswerCommitmentQuestion(ctx context.Context, commitmentID
 // user-input / manual-review wait. Callers use the boolean to schedule the
 // question_answered wakeup exactly once even when two surfaces race to answer.
 func (s *SQLiteStore) AnswerCommitmentQuestionWithTransition(ctx context.Context, commitmentID, messageID, answer string) (bool, error) {
+	return s.AnswerCommitmentQuestionWithSourceTransition(ctx, commitmentID, messageID, answer, "user")
+}
+
+// AnswerCommitmentQuestionWithSourceTransition is AnswerCommitmentQuestionWithTransition
+// with provenance carried into the question_answered wakeup payload. source is
+// "user" for a real reply and "default" when the host applied a declared
+// default after the person did not answer in time.
+func (s *SQLiteStore) AnswerCommitmentQuestionWithSourceTransition(ctx context.Context, commitmentID, messageID, answer, source string) (bool, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "user"
+	}
 	var transitioned bool
 	err := withSQLiteBusyRetry(ctx, func() error {
 		var onceErr error
-		transitioned, onceErr = s.answerCommitmentQuestionOnce(ctx, commitmentID, messageID, answer)
+		transitioned, onceErr = s.answerCommitmentQuestionOnce(ctx, commitmentID, messageID, answer, source)
 		return onceErr
 	})
 	return transitioned, err
 }
 
-func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitmentID, messageID, answer string) (bool, error) {
+func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitmentID, messageID, answer, source string) (bool, error) {
 	answer = strings.TrimSpace(answer)
 	if answer == "" {
 		return false, fmt.Errorf("answer is required")
@@ -2352,7 +2476,7 @@ func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitme
 	transitioned := false
 	if status == CommitmentStatusWaiting && (wait == CommitmentWaitUserInput || wait == CommitmentWaitManualReview) {
 		nextAction := commitmentNextActionForProjection(CommitmentStatusInProgress, CommitmentWaitNone)
-		res, execErr := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question='',blocker='',updated_at=? WHERE id=? AND status=? AND wait_reason IN (?,?)`, CommitmentStatusInProgress, CommitmentWaitNone, nextAction, now.Unix(), commitmentID, CommitmentStatusWaiting, CommitmentWaitUserInput, CommitmentWaitManualReview)
+		res, execErr := tx.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,next_action=?,open_question='',blocker='',answer_requirement=?,default_answer='',default_apply_at=0,updated_at=? WHERE id=? AND status=? AND wait_reason IN (?,?)`, CommitmentStatusInProgress, CommitmentWaitNone, nextAction, AnswerRequirementRequired, now.Unix(), commitmentID, CommitmentStatusWaiting, CommitmentWaitUserInput, CommitmentWaitManualReview)
 		if execErr != nil {
 			return false, execErr
 		}
@@ -2375,7 +2499,7 @@ func (s *SQLiteStore) answerCommitmentQuestionOnce(ctx context.Context, commitme
 		if strings.TrimSpace(messageID) == "" {
 			fireKey = commitmentID + ":answer:" + fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
 		}
-		wakePayload := `{"message_id":` + quoteJSON(messageID) + `,"answer":` + quoteJSON(answer) + `}`
+		wakePayload := `{"message_id":` + quoteJSON(messageID) + `,"answer":` + quoteJSON(answer) + `,"answer_source":` + quoteJSON(source) + `}`
 		if _, err := tx.ExecContext(ctx, `INSERT INTO wakeups(id,commitment_id,fire_key,wake_at,reason,payload_json,status,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(fire_key) DO UPDATE SET wake_at=excluded.wake_at,reason=excluded.reason,payload_json=excluded.payload_json,status='pending',claimed_by='',claimed_at=0,fired_at=0`, NewID("wake"), commitmentID, fireKey, now.Unix(), "question_answered", wakePayload, "pending", now.Unix()); err != nil {
 			return false, err
 		}

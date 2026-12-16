@@ -55,6 +55,7 @@ type desktopQueueItem struct {
 	Kind            string `json:"kind,omitempty"`
 	RunID           string `json:"run_id,omitempty"`
 	CommitmentID    string `json:"commitment_id,omitempty"`
+	Answer          string `json:"answer,omitempty"`
 	Instruction     string `json:"instruction,omitempty"`
 	Ack             string `json:"ack,omitempty"`
 	// Secrets ride with the queued message in memory only. They are not
@@ -1022,7 +1023,12 @@ func (s *Service) dispatchQueuedItem(tenantID, userID, botID string, item *deskt
 				return err
 			}
 			if projection.Status == "waiting" && (projection.WaitReason == "user_input" || projection.WaitReason == "manual_review") {
-				if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, item.Content, item.ClientMessageID); err != nil {
+				answer := firstNonEmptyString(strings.TrimSpace(item.Answer), item.Content)
+				if err := s.AnswerDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID, answer, item.ClientMessageID); err != nil {
+					return err
+				}
+			} else if projection.Status == "waiting" && projection.WaitReason == "recheck" {
+				if err := s.ResumeDesktopCommitment(ctx, tenantID, userID, botID, item.CommitmentID); err != nil {
 					return err
 				}
 			} else if projection.Status == "waiting" && projection.WaitReason == "user_pause" {

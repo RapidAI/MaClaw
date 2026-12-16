@@ -418,14 +418,19 @@ func RegisterCoreTools(r *CoreToolRegistry, deps CoreToolDeps) {
 		Description: "Ask the user a structured follow-up question and wait for an answer. " +
 			"When the question has a finite set of answers, always pass options (2-4 concrete choices): " +
 			"the app renders them as buttons and the person's click becomes the reply. " +
-			"Use input_type=text only when the answer is genuinely open (a name, a code, a path, a secret).",
+			"Use input_type=text only when the answer is genuinely open (a name, a code, a path, a secret). " +
+			"When continuing without a reply is safe and reversible, pass default_option (one of options) and optionally default_after_seconds: the bot continues with that choice if the person does not answer in time. " +
+			"Never pass default_option for payment, login or secrets, takeover, deletion, publishing or any other irreversible step.",
 		Properties: map[string]interface{}{
-			"question":       map[string]string{"type": "string", "description": "Question to ask"},
-			"options":        map[string]interface{}{"type": "array", "description": "Concrete choices for the question. Required when the answer set is finite: the app shows them as buttons, so the person answers by clicking instead of typing.", "items": map[string]string{"type": "string"}},
-			"context":        map[string]string{"type": "string", "description": "Optional background context"},
-			"input_type":     map[string]string{"type": "string", "description": "Input type: text (open answer), choice (single), multi_choice (several), confirm (确认/拒绝), secret, or secret_fill"},
-			"allow_multiple": map[string]interface{}{"type": "boolean", "description": "When true with options, use multi_choice so the person can pick several. Prefer this over listing every combination."},
-			"secret_name":    map[string]string{"type": "string", "description": "Environment-style name such as SITE_PASSWORD. Never put the secret value here."},
+			"question":              map[string]string{"type": "string", "description": "Question to ask"},
+			"options":               map[string]interface{}{"type": "array", "description": "Concrete choices for the question. Required when the answer set is finite: the app shows them as buttons, so the person answers by clicking instead of typing.", "items": map[string]string{"type": "string"}},
+			"context":               map[string]string{"type": "string", "description": "Optional background context"},
+			"input_type":            map[string]string{"type": "string", "description": "Input type: text (open answer), choice (single), multi_choice (several), confirm (确认/拒绝), secret, or secret_fill"},
+			"allow_multiple":        map[string]interface{}{"type": "boolean", "description": "When true with options, use multi_choice so the person can pick several. Prefer this over listing every combination."},
+			"secret_name":           map[string]string{"type": "string", "description": "Environment-style name such as SITE_PASSWORD. Never put the secret value here."},
+			"default_option":        map[string]string{"type": "string", "description": "Optional. One of options: the safe, reversible choice to continue with if the person does not answer in time. Omit when a reply is required."},
+			"default_after_seconds": map[string]string{"type": "integer", "description": "Optional seconds to wait before applying default_option (60 to 86400; the host default applies when omitted)."},
+			"requirement":           map[string]string{"type": "string", "description": "Optional. required (default) waits for the person's reply; defaultable continues with default_option after the grace window; optional is an informational notice only — the bot continues working and does not wait, and the person can still correct it later. Never use optional for payment, login or secrets, takeover, deletion, publishing or anything unsafe."},
 		},
 		Required: []string{"question"},
 		Handler:  func(args map[string]interface{}) string { return ToolAskUser(args) },

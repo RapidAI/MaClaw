@@ -166,6 +166,16 @@ func installDesktopBlockerRecheckClock(svc *agentservice.Service) {
 // The check travels the route the work would: the person's own computer,
 // through the relay. A check from the cloud desktop would say the opposite
 // of the truth, because a cloud machine can never reach a private address.
+type desktopConditionRecheckHandler func(context.Context, *agentservice.Service, agentservice.Commitment, desktopRecheckPayload) error
+
+// desktopConditionRecheckHandlers is the one registry of self-checking
+// condition kinds. A new wait that can clear by itself joins here instead
+// of adding another branch that half the paths forget.
+var desktopConditionRecheckHandlers = map[string]desktopConditionRecheckHandler{
+	agentservice.CommitmentConditionMachine:     desktopHandleMachineRecheck,
+	agentservice.CommitmentConditionDesktopBusy: desktopHandleDesktopBusyRecheck,
+}
+
 func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, wakeup agentservice.Wakeup) error {
 	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitRecheck {
 		// The duty moved on (the person answered, or it finished): the
@@ -174,6 +184,20 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,
 	}
 	var payload desktopRecheckPayload
 	_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
+	kind := strings.TrimSpace(payload.ConditionKind)
+	if kind == "" {
+		// Older machine waits carried no condition_kind.
+		kind = agentservice.CommitmentConditionMachine
+	}
+	handler, ok := desktopConditionRecheckHandlers[kind]
+	if !ok {
+		log.Printf("[desktop-recheck] unknown condition kind=%q commitment=%s", kind, c.ID)
+		return nil
+	}
+	return handler(ctx, svc, c, payload)
+}
+
+func desktopHandleMachineRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload desktopRecheckPayload) error {
 	cleared, detail := desktopMachineConditionCleared(ctx, c, payload)
 	if cleared {
 		log.Printf("[desktop-recheck] machine is back commitment=%s blocker=%s", c.ID, payload.Blocker)
@@ -192,6 +216,67 @@ func desktopHandleBlockerRecheck(ctx context.Context, svc *agentservice.Service,
 	return nil
 }
 
+// desktopHandleDesktopBusyRecheck checks whether the person has finished
+// using the bot's desktop. While they are still there the duty keeps
+// checking; once the desktop is free it continues without a typed reply.
+func desktopHandleDesktopBusyRecheck(ctx context.Context, svc *agentservice.Service, c agentservice.Commitment, payload desktopRecheckPayload) error {
+	if c.Status != agentservice.CommitmentStatusWaiting || c.WaitReason != agentservice.CommitmentWaitRecheck {
+		return nil
+	}
+	if desktopBusyConditionCleared(ctx, c, payload) {
+		log.Printf("[desktop-recheck] desktop is free commitment=%s", c.ID)
+		return svc.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "桌面现在空出来了，接着做。")
+	}
+	attempt, planned, err := svc.ScheduleDesktopBusyCheck(ctx, c.ID, payload.Blocker, payload.InstanceID)
+	if err != nil {
+		log.Printf("[desktop-recheck] desktop busy schedule commitment=%s failed: %v", c.ID, err)
+		return err
+	}
+	if !planned {
+		log.Printf("[desktop-recheck] desktop busy giving up commitment=%s", c.ID)
+		return svc.FallbackCommitmentToPerson(ctx, c.ID, agentservice.CommitmentDesktopBusyFallbackAsk)
+	}
+	log.Printf("[desktop-recheck] desktop still busy commitment=%s attempt=%d", c.ID, attempt)
+	return nil
+}
+
+// desktopBusyConditionCleared reports whether nobody is holding the desktop
+// for this person any more.
+//
+// The question is read from the same two sources the step guard uses: the
+// ownership pin (desktopPersonInstance) and the supervisor's own state
+// (desktopPersonPresent) for the account that owns this instance's display.
+// A commitment's UserID may be the service principal, while an isolated bot's
+// supervisor state is keyed by owner+bot, so the instance binding is resolved
+// first.
+func desktopBusyConditionCleared(ctx context.Context, c agentservice.Commitment, payload desktopRecheckPayload) bool {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tenantID := strings.TrimSpace(c.TenantID)
+	userID := strings.TrimSpace(c.UserID)
+	instanceID := strings.TrimSpace(payload.InstanceID)
+	if account, ok := desktopAccountForInstance(instanceID); ok {
+		userID = account.UserID
+		if strings.TrimSpace(account.TenantID) != "" {
+			tenantID = account.TenantID
+		}
+	}
+	scope := agentruntime.Scope{
+		TenantID:   tenantID,
+		UserID:     userID,
+		InstanceID: instanceID,
+		SessionID:  c.SessionID,
+	}
+	if _, held := desktopPersonInstanceID(scope); held {
+		return false
+	}
+	if present, _ := desktopPersonPresent(ctx, scope); present {
+		return false
+	}
+	return true
+}
+
 // desktopRecheckProbeBudget is how long one machine check may take.
 //
 // It is shorter than the wakeup handler's own budget on purpose: the probe
@@ -202,13 +287,14 @@ const desktopRecheckProbeBudget = 30 * time.Second
 
 // desktopRecheckPayload is what a machine-condition check needs to know.
 type desktopRecheckPayload struct {
-	Blocker    string `json:"blocker"`
-	Attempt    string `json:"attempt"`
-	InstanceID string `json:"instance_id"`
-	TenantID   string `json:"tenant_id"`
-	UserID     string `json:"user_id"`
-	SessionID  string `json:"session_id"`
-	Target     string `json:"target"`
+	ConditionKind string `json:"condition_kind"`
+	Blocker       string `json:"blocker"`
+	Attempt       string `json:"attempt"`
+	InstanceID    string `json:"instance_id"`
+	TenantID      string `json:"tenant_id"`
+	UserID        string `json:"user_id"`
+	SessionID     string `json:"session_id"`
+	Target        string `json:"target"`
 }
 
 // desktopMachineConditionCleared asks whether the machine the duty needs is

@@ -2792,7 +2792,7 @@ export function ListDesktopBotRelayFiles(arg1:string):Promise<Array<{id:string,b
 
 export function ListDesktopBotTasks(arg1:string):Promise<Array<{run_id:string,bot_id:string,status:string,task:string}>>;
 
-export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,client_message_id?:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string,commitment_pending_ask?:{question?:string,input_type?:string,options?:string[],handoff_answers?:boolean}}>>;
+export function ListDesktopBotActiveRuns(arg1:string):Promise<Array<{run_id:string,bot_id:string,client_message_id?:string,source:string,status:string,task:string,step:string,next_step:string,phase:string,waiting_for_user:boolean,stale:boolean,started_at:string,paused?:boolean,pause_expires_at?:string,commitment_id?:string,commitment_status?:string,commitment_wait_reason?:string,commitment_execution_health?:string,commitment_priority?:number,commitment_progress_summary?:string,commitment_next_action?:string,commitment_open_question?:string,commitment_blocker?:string,commitment_pending_ask?:{question?:string,input_type?:string,options?:string[],handoff_answers?:boolean,requirement?:string,default_answer?:string,asked_at?:string,default_apply_at?:string}}>>;
 
 export function DeleteDesktopBotSchedule(arg1:string,arg2:string):Promise<void>;
 
