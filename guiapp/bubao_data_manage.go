@@ -75,7 +75,7 @@ func BubaoDataCatalog() []BubaoDataDomain {
 			Actions: []BubaoDataAction{
 				{ID: "task.list", Domain: "task", Title: "列出任务", Summary: "读一遍任务清单。"},
 				{ID: "task.read", Domain: "task", Title: "读任务", Summary: "读一件活的详情：状态、说明、跑的地点。"},
-				{ID: "task.progress", Domain: "task", Title: "查任务进度", Summary: "读一件活做到哪一步了：每步状态、当前在做什么、停在哪、多久没新活动、未结异常。"},
+				{ID: "task.progress", Domain: "task", Title: "查任务进度", Summary: "读一件活做到哪一步了：每步状态、当前在做什么、停在哪、多久没新活动、未结异常；传 targets 可一次查多件（最多 8 件并发取，超出折叠）。"},
 				{ID: "task.rename", Domain: "task", Title: "给任务改名", Summary: "换一个显示名；给空名就是恢复自动名。"},
 				{ID: "task.edit", Domain: "task", Title: "改任务信息", Summary: "改这件活的说明、工作目录、模型、远端目标。"},
 				{ID: "task.retry", Domain: "task", Title: "重试任务", Summary: "任务失败或停下时，让它按上一轮的原因再跑一遍。"},
@@ -213,6 +213,8 @@ type BubaoDataReadRequest struct {
 	Limit int `json:"limit,omitempty"`
 	// Detail 是读多细（task.progress 用）：summary 或 detail。
 	Detail string `json:"detail,omitempty"`
+	// Targets 是一次查多件（task.progress 用）：最多 8 件，超出折叠。
+	Targets []string `json:"targets,omitempty"`
 }
 
 // BubaoDataWriteRequest 是改哪一件东西。
@@ -280,7 +282,7 @@ func (a *App) BubaoDataRead(req BubaoDataReadRequest) (map[string]interface{}, e
 	case "task.read":
 		return a.bubaoDataReadTask(req.ID)
 	case "task.progress":
-		return a.bubaoDataReadTaskProgress(req.ID, req.Detail)
+		return a.bubaoDataReadTaskProgress(req.ID, req.Detail, req.Targets)
 	case "schedule.list":
 		return a.bubaoDataReadScheduleList()
 	case "config.read":

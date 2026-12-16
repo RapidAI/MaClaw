@@ -6141,6 +6141,16 @@ export function BubaoTaskProgress(arg1) {
   return window['go']['main']['App']['BubaoTaskProgress'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_progress.go BubaoTaskProgressBatch.
+export function BubaoTaskProgressBatch(arg1) {
+  return window['go']['main']['App']['BubaoTaskProgressBatch'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_pending.go BubaoPendingActions.
+export function BubaoPendingActions() {
+  return window['go']['main']['App']['BubaoPendingActions']();
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_patrol.go BubaoPatrolConfirm.
 export function BubaoPatrolConfirm(arg1) {
   return window['go']['main']['App']['BubaoPatrolConfirm'](arg1);
@@ -7807,6 +7817,11 @@ export function ResetUserProfileDimension(arg1) {
 // MANUAL SYNC: mirrors guiapp/app_user_data.go RemoveUserProfileValue.
 export function RemoveUserProfileValue(arg1, arg2) {
   return window['go']['main']['App']['RemoveUserProfileValue'](arg1, arg2);
+}
+
+// MANUAL SYNC: mirrors guiapp/desktop_bot_hub.go GetChatCardShot.
+export function GetChatCardShot(arg1, arg2, arg3) {
+  return window['go']['main']['App']['GetChatCardShot'](arg1, arg2, arg3);
 }
 
 // MANUAL SYNC: mirrors guiapp/app_user_data.go SetUserProfileMode.

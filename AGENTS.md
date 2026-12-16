@@ -2009,8 +2009,9 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
   `.bubao-task` 允许折行、`.bubao-task__name` 有 `min-width: 5em` 下限、
   相对时间靠 `margin-left: auto` 留在右边 —— **挤不下就折成两行，不许把
   名字省略成一个字**。改这块样式时连着 `bubao-task__ago` 一起看。
-- 四道安全门（删除 / 密钥 / 部署 / 花钱）不因「拆开了」而绕过：拆解只改
-  「拆成几件」，每件照样走自己的门。
+- 安全红线（P0-3 改写后）不因「拆开了」而绕过：拆解只改「拆成几件」，
+  每件照样走自己的门 —— 合并/推送/对外发送/公开部署、删除/项目外改动任何
+  授权档位都必确认；登录/验证码/密码/密钥/付款只由用户本人操作。
 - 测试：`guiapp/bubao_breakdown_test.go`（别拆 / 问句 / 读不出来就不拆 /
   最多五件）、`frontend/.../__tests__/bubaoBreakdown.test.ts`、
   `bubaoWorkbench.test.tsx` 的「一句交待拆成几件」。
@@ -2142,7 +2143,8 @@ workbuddy 一类工具「任务一旦跑起来就插不进新要求，只能等�
 - **点选即交待**：点一条，那句话就是用户自己说的交待 —— 强制 `create_task`、
   强制本机、指定 `working_dir` 落在建议点名的那个项目上，不走意图分类
   （建议写着「把…跑通」，分类器会读成「问进度」）。
-- **安全边界不变**：这张卡只是建议。删除 / 密钥 / 部署 / 花钱四道门照旧要人过。
+- **安全边界不变**：这张卡只是建议。删除 / 密钥 / 部署 / 花钱等安全红线照旧要人过
+  （分类见 P0-3：合并/推送/对外发送/公开部署与删除/项目外改动任何档位都必确认，账号/验证码/密码/密钥/付款本人操作）。
 - 测试：`guiapp/bubao_profile_test.go`（习惯与倾向、依据守门、规则兜底、已用
   状态、**机器词不外泄 / 依据接人话 / 文案变了重做卡 / 事实表无机器词 /
   同一天继承今天的决定**）、
@@ -9682,11 +9684,18 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
 
 ## 布宝工作台启动清史 (guiapp)
 
-- 工作台每次启动都是**新会话**：宿主挂载走 `hydrateBubaoChatForLaunch`
+- 工作台每次启动默认仍是**新会话**：宿主挂载走 `hydrateBubaoChatForLaunch`
   （`bubaoChat.ts`），存档（`bubao_chat_state.db`）只出借**汇报去重名册
-  （spokenKeys）与序号（lastSeq）**，旧对话、旧画像卡、旧汇报气泡一律不装
-  回来，随后空状态照常防抖落盘 —— 存档彻底翻篇，不可找回。「查看历史消息」
-  归档因此只在单次会话内积累。
+  （spokenKeys）与序号（lastSeq）**，旧对话、旧画像卡、旧汇报气泡不自动装
+  回来。「查看历史消息」归档只在单次会话内积累。
+- 但上一场不再「彻底翻篇」：启动水合前与点「新开一场」前，后端在同一把
+  `bubaoChatStateMu` 锁内调 `BubaoChatRotateSession` 把当前场原子快照进
+  `bubao_chat_state.db` 的 `bubao_chat_sessions` / `bubao_chat_session_messages`
+  （同场按 `session_id` 幂等，超过保留上限按 `ended_at` 淘汰最旧）。「上一场」
+  只读查看；「接着聊」把该场消息复制成当前新场次（id 从 lastSeq 续增、导入
+  去重名册、跳过旧画像卡），旧快照不可变；任务/板面/磁盘文件不动。
+- 逐轮对话摘要（P1-3）也落同库摘要表，每轮增量更新、≤400 字、由宿主接地
+  守门；「接着聊」沿用旧场摘要，「新开一场」清空摘要。
 - 旧入口 `hydrateBubaoChatFromBackend`（打 `fromArchive` 标记、撞号重编号、
   同天画像卡合并）保留给测试与纯读路径，生产唯一调用方是
   `BubaoWorkbenchHost` 的挂载 effect，且清空发生在画像卡补拉
@@ -9705,6 +9714,64 @@ PPT 与 PDF 的模板此前把一切画成直角矩形和方头色条，这是�
   `__tests__/bubaoProfileBriefing.test.ts`（旧卡不回来、事件+补拉只落一张、
   跳过状态不泄漏）、`__tests__/bubaoWorkbench.test.tsx`（启动不念旧对话、
   上一场的请求不再被 ↑ 召回）。
+
+## 布宝工作台对标 Bunny 的改进落点 (guiapp + guiapp/frontend)
+
+计划与验收见 `docs/bubao-workbench-bunny-benchmark-plan-zh.md`（v7）。改这些地方前先对照它：
+
+- **待处理状态条（P0-1）**：`BubaoPendingActions()` 聚合任务视图（`bubaoWatch` 快照 +
+  `ListTasks` 合并且只对过期项 `mcpGetTask`）与 `bubaoOpsListPending()`（脱敏、只列
+  未过期、不消费）；前端 `BubaoPendingBar.tsx` 固定在输入区上方、最多 3 项折叠、空态
+  不渲染；`bubao:task-status` 节流重拉，点「去处理」先校验 `version`。计划确认门
+  （`bubaoPlanApproveOffer`）不进条；`blocked_unknown` 不算等人。
+- **授权档位与红线（P0-3）**：输入区四档（跟随全局/主动询问/智能授权/始终授权，会话级
+  不落盘，重启复位）；显式档位走 `BubaoCreateRoutedTask` 带 `permission_mode`，派发
+  时解析并钉任务快照（`TaskPermissionPinned` / `bubaoPermissionSnapshotForDispatch`），
+  自动续跑继承任务快照、不升档；云工作区/远程编程本机执行可钉定，云端 agent/远程设备
+  标 `enforced:false` 显示「由远端决定」。必确认硬拦截在 `security_mandatory_confirm.go`
+  （`SecurityFirewall.Check` 顶部独立支）：合并/推送/对外发送/公开部署、删除/项目外改动
+  任何档位都必确认（relaxed/developer/analyzer==nil/会话缓存/unattended 都不能放行，
+  无确认通道不放行）；登录/验证码/密码/密钥/付款只由本人操作。宿主动作确认门
+  （`bubaoOpsStepRequiresConfirm`）与任务内确认门是两层，互不绕过。
+- **进度查询（P0-4）**：`BubaoTaskProgress(req)` 与数据面读动作 `task.progress` 共用
+  `bubaoTaskProgressView(mcpTaskView)`；状态词补 `waiting_review`→waiting 与
+  `blocked_unknown`→unknown（`statusRaw` 保留原词）；`current` 按固定优先级推导
+  （确认 > 待审阅 > 状态不明 > 排队中 > 已停止 > 第 k/N 步 > 卡住步骤 > 子任务 >
+  10 分钟无新活动 > 最近动作 > 最后输出 > 结论 > unknown），不估算 ETA、不把最后输出
+  说成当前步骤；挂未结异常台账；`BubaoOpsStep.Detail` 透传 `detail`；前端状态问句
+  切到进度答复。批量 `BubaoTaskProgressBatch` 与 `task.progress` 的 `targets` 一次
+  最多查 8 件（超出折叠 `folded`/note）、多件并发、每件沿用 6s 超时，一件失败不拖垮其它；
+  `BubaoOpsStep.Targets` 透传；批量目标先按任务目录/ID 精确读（含相对 ID 与
+  云任务 cloud-agent/...），读不到再按名称查候选。
+- **模型搭配（P1-1）**：`bubao_model_pairing`（quick/balanced/max/custom，只存
+  provider/model）；`PatchConfigFields` 显式 case 校验 + `schemaConfigStructuredSwitchKeys`
+  成对登记；未选临时模型时用任务模型默认，显式临时选择优先，回落要显式标记。
+- **工作线（P1-2）**：后端 `BubaoLine` store（`bubao_line_*.go`），界面统一叫「工作线」，
+  不出现已退役的词；派发把行内简报注入任务并自动归属；板面按工作线分层，资料只存索引
+  （`Existence` 核验，不存正文）。
+- **对话摘要（P1-3）**：`bubao_chat_state.db` 摘要表，与 P0-2 同一临界区；逐轮增量、≤400 字、
+  接地守门（编造文件/任务/密钥一律丢）、失败保留上一版并按 `rev`/`to_id` 丢弃过期结果。
+- **定时巡场（P1-4）**：`bubao_patrol_config` 结构化配置；独立 `ScheduledTask.Kind =
+  "bubao_patrol"`（不重载 TaskType）；默认关闭，开启默认「观察+建议卡」；事实不变不调模型、
+  不重复报告；错过时段不补跑；派活只在用户确认后经 `BubaoPatrolConfirm`（带当前档位），
+  不自动结案异常；报告/建议卡 `BubaoPatrolCard.tsx` 走 CSS 类（不要加回内联样式，基线在
+  `scripts/check-css-discipline.mjs` 只降不升）。
+- **开机推荐统一（P1-5）**：`class` 即场景注册表 id（七类，含 content-piece/news-brief），
+  不新增 `scene`；建议带 `origin: profile|fallback`，画像不足才出通用兜底卡（点选只填草稿）；
+  `alternatives` 按 `(key, class)` 缓存、`active_class` 切换，**不能把 class 拼进
+  `bubaoProfileKey`**（会重置已接下/跳过、一天多张卡）；兜底模板同样记账；切换绑定
+  `BubaoProfileSwitchClass(class)` 不静默回退到别类。
+- **并发上限与排队（P2-1）**：`bubao_max_concurrent_tasks`（默认 4、范围 1–16，加载/保存/
+  补丁归一夹紧）与 `bubao_queue_restore_on_restart`（默认关 = 重启后未开始的排队不保留并删
+  队列文件，界面必须写明）；队列在布宝派发层（`guiapp/bubao_dispatch_queue.go`），FIFO；
+  超限/观察名单 64 满时返回合成路径 `bubao-queue-<n>` 与状态 `queued`（界面「排队中」），
+  排队项不建任务/不占 watcher 槽/不进待处理条/不触发重试改进；前面结束后经
+  `bubao:queue-update` 切到真实路径；取消排队直接移除不产生产物。状态词共用见
+  `bubaoSteward.ts` / `bubaoBoard.ts` / `bubao_progress.go` / `bubao_patrol.go`。
+- 守卫：改前端后跑 `cd guiapp/frontend; node scripts/assemble-app-css.mjs`；新增绑定手工同步
+  `App.d.ts`/`App.js`/`models.ts` 后跑 `go run scripts/check_wails_bindings.go`；
+  全部 prebuild 守卫（`check-css-discipline`、`check-main-ui-guards`、编码、hook 顺序）
+  必须通过。
 
 ## 应用更新提示卡（guiapp）
 

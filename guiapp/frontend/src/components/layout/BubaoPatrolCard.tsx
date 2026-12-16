@@ -50,17 +50,8 @@ export const BubaoPatrolCard = memo(function BubaoPatrolCard({
         }
     };
     return (
-        <div
-            data-testid="bubao-patrol-card"
-            style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                borderTop: "1px solid var(--theme-border, #e6edf5)",
-                paddingTop: 8,
-            }}
-        >
-            <div data-testid="bubao-patrol-card-title" style={{ fontSize: 12, fontWeight: 600, color: "var(--theme-text-secondary, #5b6b80)" }}>
+        <div data-testid="bubao-patrol-card" className="bubao-patrol-card">
+            <div data-testid="bubao-patrol-card-title" className="bubao-patrol-card__title">
                 {localizeText(lang, "Suggestions — nothing is dispatched until you confirm", "建议（你点头才会派活）", "建議（你點頭才會派活）")}
             </div>
             {suggestions.map((suggestion) => {
@@ -86,35 +77,17 @@ export const BubaoPatrolCard = memo(function BubaoPatrolCard({
                         data-testid="bubao-patrol-suggestion"
                         data-kind={suggestion.kind}
                         data-status={status}
-                        style={{
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: 6,
-                            border: "1px solid var(--theme-border, #e6edf5)",
-                            borderRadius: 8,
-                            padding: "8px 10px",
-                            fontSize: 12,
-                            lineHeight: 1.6,
-                        }}
+                        className="bubao-patrol-card__suggestion"
                     >
-                        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                            <span
-                                data-testid="bubao-patrol-suggestion-kind"
-                                style={{
-                                    fontSize: 11,
-                                    padding: "1px 6px",
-                                    borderRadius: 999,
-                                    background: "var(--theme-surface-muted, #eef2f7)",
-                                    color: "var(--theme-text-secondary, #5b6b80)",
-                                }}
-                            >
+                        <div className="bubao-patrol-card__head">
+                            <span data-testid="bubao-patrol-suggestion-kind" className="bubao-patrol-card__kind">
                                 {kindLabel}
                             </span>
                             <strong data-testid="bubao-patrol-suggestion-name">{suggestion.name}</strong>
                         </div>
-                        {detail ? <div data-testid="bubao-patrol-suggestion-detail" style={{ color: "var(--theme-text-primary, #1a1a1a)", overflowWrap: "anywhere" }}>{detail}</div> : null}
-                        {target ? <div data-testid="bubao-patrol-suggestion-target" style={{ color: "var(--theme-text-muted, #94a3b8)" }}>{targetLine}</div> : null}
-                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        {detail ? <div data-testid="bubao-patrol-suggestion-detail" className="bubao-patrol-card__detail">{detail}</div> : null}
+                        {target ? <div data-testid="bubao-patrol-suggestion-target" className="bubao-patrol-card__target">{targetLine}</div> : null}
+                        <div className="bubao-patrol-card__actions">
                             {status === "pending" ? (
                                 <button
                                     type="button"
@@ -128,7 +101,8 @@ export const BubaoPatrolCard = memo(function BubaoPatrolCard({
                             ) : (
                                 <span
                                     data-testid="bubao-patrol-status"
-                                    style={{ color: status === "confirmed" ? "var(--theme-success, #11813a)" : "var(--theme-warning, #b26a00)" }}
+                                    className="bubao-patrol-card__status"
+                                    data-tone={status === "confirmed" ? "done" : "attention"}
                                 >
                                     {status === "confirmed"
                                         ? localizeText(lang, "Confirmed", "已确认", "已確認")
@@ -136,7 +110,7 @@ export const BubaoPatrolCard = memo(function BubaoPatrolCard({
                                 </span>
                             )}
                         </div>
-                        {reply ? <div data-testid="bubao-patrol-reply" style={{ color: "var(--theme-text-secondary, #5b6b80)" }}>{reply}</div> : null}
+                        {reply ? <div data-testid="bubao-patrol-reply" className="bubao-patrol-card__reply">{reply}</div> : null}
                     </div>
                 );
             })}

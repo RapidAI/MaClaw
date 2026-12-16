@@ -147,7 +147,7 @@ var (
 	bubaoPatrolIncidentsHook         func(a *App) []BubaoIncident
 	bubaoPatrolGoalHook              func(projectPath string) string
 	bubaoPatrolEmitHook              func(a *App, payload map[string]any)
-	bubaoPatrolSaveConfigHook        func(a *App, cfg corelib.BubaoPatrolConfig) error
+	bubaoPatrolPersistConfigHook     func(a *App, cfg corelib.BubaoPatrolConfig) error
 	bubaoPatrolCreateTaskHook        func(a *App, opts BubaoCreateTaskOptions) (map[string]any, error)
 	bubaoPatrolSendCommandHook       func(a *App, projectPath, command string) (map[string]any, error)
 )
@@ -239,9 +239,9 @@ func bubaoPatrolEmit(a *App, payload map[string]any) {
 	a.emitEvent(EventBubaoTaskStatus, payload)
 }
 
-func bubaoPatrolSaveConfig(a *App, cfg corelib.BubaoPatrolConfig) error {
-	if bubaoPatrolSaveConfigHook != nil {
-		return bubaoPatrolSaveConfigHook(a, cfg)
+func bubaoPatrolPersistConfig(a *App, cfg corelib.BubaoPatrolConfig) error {
+	if bubaoPatrolPersistConfigHook != nil {
+		return bubaoPatrolPersistConfigHook(a, cfg)
 	}
 	if a == nil {
 		return errors.New("app is nil")
@@ -1544,7 +1544,7 @@ func (a *App) bubaoRunPatrol(ctx context.Context, task *scheduler.ScheduledTask)
 	// Same facts as last time: no model call, no repeated report.
 	if patrol.LastFactKey != "" && patrol.LastFactKey == survey.Fingerprint {
 		patrol.LastRunAt = now.Format(time.RFC3339)
-		if err := bubaoPatrolSaveConfig(a, patrol); err != nil {
+		if err := bubaoPatrolPersistConfig(a, patrol); err != nil {
 			log.Printf("[bubao-patrol] save unchanged checkpoint: %v", err)
 		}
 		state.LastSlot = slot
@@ -1588,7 +1588,7 @@ func (a *App) bubaoRunPatrol(ctx context.Context, task *scheduler.ScheduledTask)
 	// Advance the checkpoint only after a real judgment.
 	patrol.LastRunAt = now.Format(time.RFC3339)
 	patrol.LastFactKey = survey.Fingerprint
-	if err := bubaoPatrolSaveConfig(a, patrol); err != nil {
+	if err := bubaoPatrolPersistConfig(a, patrol); err != nil {
 		log.Printf("[bubao-patrol] save checkpoint: %v", err)
 	}
 	state.LastSlot = slot

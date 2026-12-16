@@ -24,6 +24,8 @@ const (
 	bubaoProgressTextDetail  = 1200
 	// bubaoProgressStaleWindow 是「多久没有新活动」的阈值。
 	bubaoProgressStaleWindow = 10 * time.Minute
+	// bubaoProgressBatchLimit 是一次批量进度查询的上限（超出折叠）。
+	bubaoProgressBatchLimit = 8
 )
 
 // bubaoProgressNow 是测试接缝：进度里的时长都按它算。
@@ -204,9 +206,13 @@ func (a *App) BubaoTaskProgress(req BubaoTaskProgressRequest) (BubaoTaskProgress
 	now := bubaoProgressNow()
 	if bubaoProgressCacheTTL > 0 {
 		bubaoProgressCache.Lock()
-		if entry, ok := bubaoProgressCache.items[cacheKey]; ok && now.Sub(entry.at) < bubaoProgressCacheTTL {
-			bubaoProgressCache.Unlock()
-			return entry.view, nil
+		if entry, ok := bubaoProgressCache.items[cacheKey]; ok {
+			if now.Sub(entry.at) < bubaoProgressCacheTTL {
+				bubaoProgressCache.Unlock()
+				return entry.view, nil
+			}
+			// 过期即清：批量查询会把条目按目标数放大，不留旧快照占内存。
+			delete(bubaoProgressCache.items, cacheKey)
 		}
 		bubaoProgressCache.Unlock()
 	}
@@ -237,10 +243,107 @@ func (a *App) BubaoTaskProgress(req BubaoTaskProgressRequest) (BubaoTaskProgress
 		if bubaoProgressCache.items == nil {
 			bubaoProgressCache.items = make(map[string]bubaoProgressCacheEntry)
 		}
+		for key, entry := range bubaoProgressCache.items {
+			if now.Sub(entry.at) >= bubaoProgressCacheTTL {
+				delete(bubaoProgressCache.items, key)
+			}
+		}
 		bubaoProgressCache.items[cacheKey] = bubaoProgressCacheEntry{at: now, view: progress}
 		bubaoProgressCache.Unlock()
 	}
 	return progress, nil
+}
+
+// BubaoTaskProgressBatchRequest 是一次查多件任务进度的入参。
+type BubaoTaskProgressBatchRequest struct {
+	// Targets 是任务目录/任务 ID 或任务名；读不到或同名多件按单件规则如实返回。
+	Targets []string `json:"targets"`
+	Detail  string   `json:"detail,omitempty"`
+}
+
+// BubaoTaskProgressBatchItem 是批量里一件的结果；读不到时 Error 非空、
+// View 仍是 status=unknown 的如实快照，不编造。
+type BubaoTaskProgressBatchItem struct {
+	Target string                `json:"target,omitempty"`
+	View   BubaoTaskProgressView `json:"view"`
+	Error  string                `json:"error,omitempty"`
+}
+
+// BubaoTaskProgressBatchResult 是批量结果：最多 bubaoProgressBatchLimit 件并发取，
+// 超出部分折叠（Folded 记件数）。
+type BubaoTaskProgressBatchResult struct {
+	Limit  int                          `json:"limit"`
+	Items  []BubaoTaskProgressBatchItem `json:"items"`
+	Folded int                          `json:"folded,omitempty"`
+	Note   string                       `json:"note,omitempty"`
+}
+
+// BubaoTaskProgressBatch 一次查多件任务的进度（只读绑定）。
+//
+// 多件并发取，每件各自沿用 bubaoStatusTimeout（6s）超时；一件读不到不拖垮
+// 其它件。超过上限的部分折叠，不静默丢弃也不无限展开。
+func (a *App) BubaoTaskProgressBatch(req BubaoTaskProgressBatchRequest) (BubaoTaskProgressBatchResult, error) {
+	targets := make([]string, 0, len(req.Targets))
+	for _, target := range req.Targets {
+		if t := strings.TrimSpace(target); t != "" {
+			targets = append(targets, t)
+		}
+	}
+	if len(targets) == 0 {
+		return BubaoTaskProgressBatchResult{Limit: bubaoProgressBatchLimit}, errors.New("没有指定要查哪件任务")
+	}
+	detail := bubaoProgressNormDetail(req.Detail)
+	folded := 0
+	if len(targets) > bubaoProgressBatchLimit {
+		folded = len(targets) - bubaoProgressBatchLimit
+		targets = targets[:bubaoProgressBatchLimit]
+	}
+	items := make([]BubaoTaskProgressBatchItem, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func(idx int, target string) {
+			defer wg.Done()
+			view, err := a.bubaoProgressReadBatchTarget(target, detail)
+			item := BubaoTaskProgressBatchItem{Target: target, View: view}
+			if err != nil {
+				item.Error = err.Error()
+			}
+			items[idx] = item
+		}(i, target)
+	}
+	wg.Wait()
+	out := BubaoTaskProgressBatchResult{Limit: bubaoProgressBatchLimit, Items: items, Folded: folded}
+	if folded > 0 {
+		out.Note = fmt.Sprintf("一次最多查 %d 件，其余 %d 件已折叠", bubaoProgressBatchLimit, folded)
+	}
+	return out, nil
+}
+
+// bubaoProgressReadBatchTarget 读批量里的一个目标：先按任务目录/ID 精确读
+// （相对 ID 如 named-a 与云任务 cloud-agent/... 都走这里），读不到再按名称
+// 查候选（名称里带 / 或 : 也能命中）；绝对路径找不到时不再按名称误试。
+func (a *App) bubaoProgressReadBatchTarget(target, detail string) (BubaoTaskProgressView, error) {
+	pathReq := BubaoTaskProgressRequest{ProjectPath: target, Detail: detail}
+	view, err := a.BubaoTaskProgress(pathReq)
+	if err == nil || view.Current.Kind == "ambiguous" {
+		return view, err
+	}
+	if a != nil && !bubaoProgressLooksAbsolutePath(target) && len(a.bubaoProgressNameCandidates(target)) > 0 {
+		if nameView, nameErr := a.BubaoTaskProgress(BubaoTaskProgressRequest{Name: target, Detail: detail}); nameErr == nil || nameView.Current.Kind == "ambiguous" {
+			return nameView, nameErr
+		}
+	}
+	return view, err
+}
+
+// bubaoProgressLooksAbsolutePath 只认绝对路径/UNC（含盘符），用于避免把
+// 找不到的绝对路径再当任务名扫一遍清单。
+func bubaoProgressLooksAbsolutePath(target string) bool {
+	if strings.HasPrefix(target, "/") || strings.HasPrefix(target, "\\") {
+		return true
+	}
+	return len(target) >= 3 && target[1] == ':' && (target[2] == '/' || target[2] == '\\')
 }
 
 func bubaoProgressNormDetail(detail string) string {
@@ -821,12 +924,25 @@ func (a *App) bubaoProgressNameCandidates(name string) []BubaoTaskProgressCandid
 }
 
 // bubaoDataReadTaskProgress 是数据目录 task.progress 的读实现（只读）。
-func (a *App) bubaoDataReadTaskProgress(id, detail string) (map[string]interface{}, error) {
+//
+// 传 targets 时一次查多件（最多 8 件并发取，超出折叠）；否则按单件返回同一视图。
+func (a *App) bubaoDataReadTaskProgress(id, detail string, targets []string) (map[string]interface{}, error) {
+	if len(targets) > 0 {
+		res, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{Targets: targets, Detail: detail})
+		if err != nil {
+			return nil, err
+		}
+		return bubaoProgressToMap(res)
+	}
 	view, err := a.BubaoTaskProgress(BubaoTaskProgressRequest{ProjectPath: id, Detail: detail})
 	if err != nil {
 		return nil, err
 	}
-	raw, err := json.Marshal(view)
+	return bubaoProgressToMap(view)
+}
+
+func bubaoProgressToMap(value interface{}) (map[string]interface{}, error) {
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -299,5 +300,188 @@ func TestBubaoComposeReplyFactSheetCarriesProgress(t *testing.T) {
 	}, "生成图表做到哪了")
 	if !strings.Contains(sheet, "第 2/4 步 · 生成图表") {
 		t.Fatalf("fact sheet = %q", sheet)
+	}
+}
+
+func TestBubaoTaskProgressBatchConcurrentLimitedAndFolded(t *testing.T) {
+	a := newBubaoOpsTestApp(t)
+	var inFlight int32
+	var maxSeen int32
+	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
+		cur := atomic.AddInt32(&inFlight, 1)
+		for {
+			old := atomic.LoadInt32(&maxSeen)
+			if cur <= old || atomic.CompareAndSwapInt32(&maxSeen, old, cur) {
+				break
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+		atomic.AddInt32(&inFlight, -1)
+		if strings.HasSuffix(projectPath, "missing") {
+			return mcpTaskView{}, errors.New("没有找到任务")
+		}
+		return mcpTaskView{
+			ProjectPath: projectPath,
+			Name:        "生成图表",
+			Status:      mcpStatusRunning,
+			Steps:       []mcpStepView{{ID: "T1", Title: "生成图表", Status: mcpStatusRunning}},
+		}, nil
+	})
+	// 多件并发取：4 件各睡 150ms，串行要 ~600ms，并发应明显更快。
+	started := time.Now()
+	res, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{
+		Targets: []string{"D:/work/tasks/a", "D:/work/tasks/b", "D:/work/tasks/c", "D:/work/tasks/missing"},
+		Detail:  "detail",
+	})
+	elapsed := time.Since(started)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed > 450*time.Millisecond {
+		t.Fatalf("batch took %v, want concurrent (<450ms)", elapsed)
+	}
+	if maxSeen < 2 {
+		t.Fatalf("max concurrent reads = %d, want >= 2", maxSeen)
+	}
+	if len(res.Items) != 4 || res.Folded != 0 {
+		t.Fatalf("batch result = %+v", res)
+	}
+	// 一件读不到不拖垮其它件。
+	if res.Items[0].Error != "" || res.Items[0].View.Current.Kind != "step_running" {
+		t.Fatalf("item[0] = %+v", res.Items[0])
+	}
+	if res.Items[3].Error == "" || res.Items[3].View.Current.Kind != "unknown" {
+		t.Fatalf("missing item = %+v", res.Items[3])
+	}
+	// 超过上限 8 件：只查前 8 件，超出部分折叠并说明。
+	many := make([]string, 0, 11)
+	for i := 0; i < 11; i++ {
+		many = append(many, "D:/work/tasks/t"+string(rune('a'+i)))
+	}
+	over, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{Targets: many})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if over.Limit != bubaoProgressBatchLimit || len(over.Items) != bubaoProgressBatchLimit || over.Folded != 3 {
+		t.Fatalf("folded batch = limit %d items %d folded %d", over.Limit, len(over.Items), over.Folded)
+	}
+	if !strings.Contains(over.Note, "3") || !strings.Contains(over.Note, "折叠") {
+		t.Fatalf("folded note = %q", over.Note)
+	}
+	if _, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{}); err == nil {
+		t.Fatal("empty batch must fail")
+	}
+}
+
+func TestBubaoTaskProgressCachePrunesExpiredEntries(t *testing.T) {
+	a := newBubaoOpsTestApp(t)
+	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
+		return mcpTaskView{ProjectPath: projectPath, Name: projectPath, Status: mcpStatusRunning}, nil
+	})
+	base := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	now := base
+	bubaoProgressCacheTTL = 2 * time.Second
+	bubaoProgressNow = func() time.Time { return now }
+	if _, err := a.BubaoTaskProgress(BubaoTaskProgressRequest{ProjectPath: "D:/work/tasks/a"}); err != nil {
+		t.Fatal(err)
+	}
+	now = base.Add(3 * time.Second)
+	if _, err := a.BubaoTaskProgress(BubaoTaskProgressRequest{ProjectPath: "D:/work/tasks/b"}); err != nil {
+		t.Fatal(err)
+	}
+	bubaoProgressCache.Lock()
+	count := len(bubaoProgressCache.items)
+	stale := false
+	for _, entry := range bubaoProgressCache.items {
+		if entry.view.ProjectPath != "D:/work/tasks/b" {
+			stale = true
+		}
+	}
+	bubaoProgressCache.Unlock()
+	if count != 1 || stale {
+		t.Fatalf("cache entries = %d stale=%v, want only the fresh entry", count, stale)
+	}
+}
+
+func TestBubaoTaskProgressBatchResolvesRelativeIDsAndSlashNames(t *testing.T) {
+	a := newBubaoOpsTestApp(t)
+	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
+		switch projectPath {
+		case "named-a", "D:/work/tasks/plan":
+			return mcpTaskView{
+				ProjectPath: projectPath,
+				Name:        "A/B 规划",
+				Status:      mcpStatusRunning,
+				Steps:       []mcpStepView{{ID: "T1", Title: "整理方案", Status: mcpStatusRunning}},
+			}, nil
+		default:
+			return mcpTaskView{}, errors.New("没有找到任务")
+		}
+	})
+	bubaoProgressListTasksFn = func(a *App, limit int) []ProjectSearchResult {
+		return []ProjectSearchResult{
+			{ProjectPath: "D:/work/tasks/plan", Name: "A/B 规划"},
+		}
+	}
+	// 相对任务 ID（不含分隔符）不能被当成名称查丢。
+	rel, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{Targets: []string{"named-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rel.Items) != 1 || rel.Items[0].Error != "" || rel.Items[0].View.Current.Kind != "step_running" {
+		t.Fatalf("relative id batch item = %+v", rel.Items)
+	}
+	// 名称里带 / 也能按名称命中，而不是被当成路径后失败。
+	named, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{Targets: []string{"A/B 规划"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(named.Items) != 1 || named.Items[0].Error != "" || named.Items[0].View.ProjectPath != "D:/work/tasks/plan" {
+		t.Fatalf("slash name batch item = %+v", named.Items)
+	}
+	// 找不到的绝对路径直接如实报读不到，不误按名称命中。
+	missing, err := a.BubaoTaskProgressBatch(BubaoTaskProgressBatchRequest{Targets: []string{"D:/work/tasks/missing"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing.Items[0].Error == "" || missing.Items[0].View.ProjectPath != "D:/work/tasks/missing" {
+		t.Fatalf("missing absolute path item = %+v", missing.Items[0])
+	}
+}
+
+func TestBubaoDataReadTaskProgressTargetsAndOpsPassthrough(t *testing.T) {
+	a := newBubaoOpsTestApp(t)
+	withProgressTaskStub(t, func(a *App, ctx context.Context, projectPath string) (mcpTaskView, error) {
+		return mcpTaskView{
+			ProjectPath: projectPath,
+			Name:        "生成图表",
+			Status:      mcpStatusRunning,
+			Steps:       []mcpStepView{{ID: "T1", Title: "生成图表", Status: mcpStatusRunning}},
+		}, nil
+	})
+	out, err := a.BubaoDataRead(BubaoDataReadRequest{
+		Action:  "task.progress",
+		Detail:  "detail",
+		Targets: []string{"D:/work/tasks/a", "D:/work/tasks/b"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _ := out["items"].([]interface{})
+	if len(items) != 2 {
+		t.Fatalf("batch read items = %v", out["items"])
+	}
+	first, _ := items[0].(map[string]interface{})
+	view, _ := first["view"].(map[string]interface{})
+	current, _ := view["current"].(map[string]interface{})
+	if current == nil || !strings.Contains(current["text"].(string), "生成图表") {
+		t.Fatalf("batch read first = %v", first)
+	}
+	req := bubaoOpsStepToReadRequest(BubaoOpsStep{Action: "task.progress", Detail: "detail", Targets: []string{"D:/x", "D:/y"}})
+	if len(req.Targets) != 2 {
+		t.Fatalf("ops read request = %+v", req)
+	}
+	if !strings.Contains(bubaoOpsSystemPrompt(), "targets") {
+		t.Fatal("ops prompt does not list targets field")
 	}
 }
