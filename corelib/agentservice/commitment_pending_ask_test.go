@@ -1,6 +1,7 @@
 package agentservice
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -468,4 +469,109 @@ func TestAnswerCommitmentQuestionRejectsClosedAndPreventsDuplicateWakeups(t *tes
 	if err := svc.AnswerCommitmentQuestion(ctx, p, c.ID, "msg-a3", "方案 A"); err == nil || err != ErrCommitmentClosed {
 		t.Fatalf("closed commitment answer err = %v, want ErrCommitmentClosed", err)
 	}
+}
+
+// A duty parked because the person was using the desktop recorded no question
+// (the stop came from the host, not from ask_user). The task list still has to
+// say what the duty waits for and offer the one answer that means 「go on」:
+// otherwise the person gets a blank reply box and has to guess.
+func TestCommitmentProjectionRecoversTheDesktopBusyAskFromChat(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	const hostSentence = "你正在用这个桌面，我这边的桌面操作先停一下，等你交还了我再接着做。"
+	if err := store.SaveMessage(Message{
+		ID:         "msg_desktop_busy",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       MessageRoleAssistant,
+		Content:    hostSentence + "这一步没能推进。",
+		Metadata: map[string]string{
+			"send_to_user":      hostSentence + "这一步没能推进。",
+			"send_to_user_kind": "report",
+		},
+	}); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-desktop-busy",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "用 C++ 开发推箱子游戏",
+		Request:   "用 C++ 开发一款图形界面的推箱子游戏",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question='' WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := svc.ListCommitmentProjectionsForPrincipal(ctx, p, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.ID != c.ID {
+			continue
+		}
+		if item.PendingAsk == nil {
+			t.Fatal("the waiting duty carries no ask: the task list shows a blank reply box")
+		}
+		if !strings.Contains(item.PendingAsk.Question, hostSentence) {
+			t.Fatalf("question = %q, want the sentence the bot sent the person", item.PendingAsk.Question)
+		}
+		if len(item.PendingAsk.Options) != 1 || item.PendingAsk.Options[0] != "我已经用完桌面了，请继续" {
+			t.Fatalf("options = %#v", item.PendingAsk.Options)
+		}
+		if item.PendingAsk.InputType != "choice" {
+			t.Fatalf("input_type = %q", item.PendingAsk.InputType)
+		}
+		return
+	}
+	t.Fatalf("the duty is missing from the projection: %#v", items)
+}
+
+// When there is no question and nothing was said, the task still names the
+// wait; an empty box is the one thing the task list must not show.
+func TestCommitmentProjectionNamesAGenericWait(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-generic-wait",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "整理下载目录",
+		Request:   "整理下载目录",
+	})
+	if err != nil || !ok {
+		t.Fatalf("create ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, `UPDATE commitments SET status=?,wait_reason=?,open_question='' WHERE id=?`, CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := svc.ListCommitmentProjectionsForPrincipal(ctx, p, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range items {
+		if item.ID != c.ID {
+			continue
+		}
+		if item.PendingAsk == nil || item.PendingAsk.Question != commitmentWaitingHint {
+			t.Fatalf("pending ask = %#v, want the generic hint", item.PendingAsk)
+		}
+		if len(item.PendingAsk.Options) != 0 {
+			t.Fatalf("a generic wait grew options: %#v", item.PendingAsk.Options)
+		}
+		return
+	}
+	t.Fatalf("the duty is missing from the projection: %#v", items)
 }

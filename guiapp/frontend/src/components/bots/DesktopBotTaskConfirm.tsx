@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { localizeText } from '../../i18n';
 
 export type DesktopBotTaskPendingAsk = {
@@ -6,6 +6,10 @@ export type DesktopBotTaskPendingAsk = {
     input_type?: string;
     options?: string[];
     handoff_answers?: boolean;
+    requirement?: string;
+    default_answer?: string;
+    asked_at?: string;
+    default_apply_at?: string;
 };
 
 const OPTION_PREFIX_RE = /^([A-Za-z]|[0-9]{1,2})\s*[.:：、)\]]\s*/;
@@ -34,6 +38,9 @@ export function DesktopBotTaskConfirm({
     draft,
     freeOpen,
     multiPicks,
+    defaultAnswer,
+    defaultBadgeLabel,
+    defaultNote,
     onDraftChange,
     onToggleFree,
     onToggleMulti,
@@ -48,6 +55,9 @@ export function DesktopBotTaskConfirm({
     draft: string;
     freeOpen: boolean;
     multiPicks: string[];
+    defaultAnswer?: string;
+    defaultBadgeLabel?: string;
+    defaultNote?: ReactNode;
     onDraftChange: (value: string) => void;
     onToggleFree: (open: boolean) => void;
     onToggleMulti: (option: string) => void;
@@ -101,6 +111,7 @@ export function DesktopBotTaskConfirm({
                     {displayQuestion}
                 </p>
             ) : null}
+            {defaultNote}
             {secretAsk ? (
                 <div className="desktop-bot-task__confirm-secret" data-testid={`desktop-bot-task-secret-${commitmentId}`}>
                     <p className="desktop-bot-task__confirm-hint">{labels.secretHint}</p>
@@ -130,7 +141,7 @@ export function DesktopBotTaskConfirm({
                                     <button
                                         key={`${option}:${index}`}
                                         type="button"
-                                        className={'desktop-bot-task__confirm-option' + (selected ? ' is-selected' : '')}
+                                        className={'desktop-bot-task__confirm-option' + (selected ? ' is-selected' : '') + (option === defaultAnswer ? ' is-default' : '')}
                                         data-testid={`desktop-bot-task-option-${commitmentId}-${index}`}
                                         aria-pressed={multiAsk ? selected : undefined}
                                         disabled={busy}
@@ -148,6 +159,9 @@ export function DesktopBotTaskConfirm({
                                             </span>
                                         ) : null}
                                         <span>{option}</span>
+                                        {option === defaultAnswer ? (
+                                            <span className="desktop-bot-task__confirm-default" data-testid={`desktop-bot-task-default-badge-${commitmentId}-${index}`}>{defaultBadgeLabel || localizeText(lang, 'Default', '默认', '預設')}</span>
+                                        ) : null}
                                     </button>
                                 );
                             })}

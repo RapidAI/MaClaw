@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -30,6 +31,91 @@ type AskUserRequest struct {
 	// box. A money step never carries it: the checkout gate owns that step
 	// and the payment is never a chat answer.
 	HandoffAnswers bool `json:"handoff_answers,omitempty"`
+	// DefaultOption is the choice the bot would continue with if the person
+	// does not answer in time. It must be one of Options, and the host only
+	// honours it for a safe, reversible question: payment, secrets, takeover
+	// and destructive steps are never defaulted.
+	DefaultOption string `json:"default_option,omitempty"`
+	// DefaultAfterSeconds bounds how long the bot waits before applying
+	// DefaultOption. Zero means the host's own default window.
+	DefaultAfterSeconds int `json:"default_after_seconds,omitempty"`
+	// Requirement names how the host treats the question: required
+	// (default) waits for a reply; defaultable applies DefaultOption after
+	// the grace window; optional is an informational notice the bot keeps
+	// working after, with no waiting state.
+	Requirement string `json:"requirement,omitempty"`
+}
+
+const (
+	AskUserRequirementRequired    = "required"
+	AskUserRequirementDefaultable = "defaultable"
+	AskUserRequirementOptional    = "optional"
+)
+
+// IsOptionalNotice reports whether this ask is only an informational
+// notice: the loop shows it and keeps working instead of pausing. An
+// unsafe optional request is never a notice: the safety gate downgrades
+// it to a real question the person has to answer.
+func (r *AskUserRequest) IsOptionalNotice() bool {
+	return r != nil &&
+		strings.EqualFold(strings.TrimSpace(r.Requirement), AskUserRequirementOptional) &&
+		AskUserOptionalSafe(r.InputType, r.Question, r.Options, r.DefaultOption, r.Takeover, r.HandoffAnswers, r.SecretName)
+}
+
+// askUserAnswerDenyWords are the steps the host never lets a model answer
+// or skip on the person's behalf. The list is deliberately conservative:
+// a false positive only costs a question, while a false negative could pay,
+// publish or delete on the person's behalf.
+var askUserAnswerDenyWords = []string{
+	"支付", "付款", "付费", "转账", "下单", "扣款", "购买", "充值", "退款", "确认订单", "checkout", "pay now", "paypal", "refund", "payment", "purchase", "删除", "删掉", "清空", "覆盖", "格式化", "卸载", "迁移", "发布", "上线", "推送", "群发", "发送邮件", "发邮件", "发消息", "合并", "delete", "remove", "format", "publish", "deploy", "push", "send email", "overwrite", "验证码", "登录", "登陆", "授权", "扫码", "密码", "二次验证", "mfa", "login", "log in", "sign in", "password", "captcha", "authorize",
+}
+
+// AskUserAnswerDefaultSafe reports whether a question may carry a default
+// answer. A default is only allowed for a safe, reversible question.
+func AskUserAnswerDefaultSafe(question, defaultOption string, options []string) bool {
+	text := strings.ToLower(strings.Join([]string{question, defaultOption, strings.Join(options, "\n")}, "\n"))
+	for _, word := range askUserAnswerDenyWords {
+		if strings.Contains(text, strings.ToLower(word)) {
+			return false
+		}
+	}
+	return true
+}
+
+// AskUserOptionalSafe reports whether an optional notice is only
+// informational. Secrets, takeover, handoff, multi-choice and unsafe words
+// always fall back to a real question.
+func AskUserOptionalSafe(inputType, question string, options []string, defaultOption string, takeover, handoff bool, secretName string) bool {
+	if takeover || handoff || strings.TrimSpace(secretName) != "" {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(inputType)) {
+	case "secret", "secret_fill", "multi_choice", "takeover":
+		return false
+	}
+	return AskUserAnswerDefaultSafe(question, defaultOption, options)
+}
+
+// FormatAskUserOptionalNotice is the line shown to the person for an
+// optional notice. It names the direction the bot is taking and keeps the
+// door open for a correction.
+func FormatAskUserOptionalNotice(req *AskUserRequest) string {
+	if req == nil {
+		return ""
+	}
+	if choice := strings.TrimSpace(req.DefaultOption); choice != "" {
+		return "我先按「" + choice + "」继续了，想改随时直接告诉我。"
+	}
+	if question := strings.TrimSpace(req.Question); question != "" {
+		return question + "\n（我先按这个方向继续处理，不需要你回复；想改随时直接告诉我。）"
+	}
+	return "我先继续处理了，想改随时直接告诉我。"
+}
+
+// AskUserOptionalToolNote is the tool result the model sees after an
+// optional notice: it was shown to the person and the loop keeps going.
+func AskUserOptionalToolNote(req *AskUserRequest) string {
+	return "已向用户发出告知（无需等待回复）：" + FormatAskUserOptionalNotice(req) + "\n请直接继续完成任务；用户之后仍可纠正。"
 }
 
 // ValidSecretName reports whether name may be shown to a model.
@@ -101,6 +187,30 @@ func ToolAskUser(args map[string]interface{}) string {
 		}
 	}
 
+	defaultOption := ""
+	if v, ok := args["default_option"].(string); ok {
+		defaultOption = strings.TrimSpace(v)
+	}
+	defaultAfterSeconds := 0
+	switch v := args["default_after_seconds"].(type) {
+	case float64:
+		defaultAfterSeconds = int(v)
+	case int:
+		defaultAfterSeconds = v
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			defaultAfterSeconds = n
+		}
+	}
+	requirement := ""
+	if v, ok := args["requirement"].(string); ok {
+		requirement = strings.ToLower(strings.TrimSpace(v))
+	}
+	switch requirement {
+	case "", AskUserRequirementRequired, AskUserRequirementDefaultable, AskUserRequirementOptional:
+	default:
+		requirement = ""
+	}
 	ctx, _ := args["context"].(string)
 	secretName := strings.TrimSpace(fmt.Sprint(args["secret_name"]))
 	if secretName == "<nil>" {
@@ -137,15 +247,31 @@ func ToolAskUser(args map[string]interface{}) string {
 	if inputType == "multi_choice" && len(options) < 2 {
 		return "错误: multi_choice 至少需要 2 个 options"
 	}
+	if defaultOption != "" {
+		matched := ""
+		for _, option := range options {
+			if strings.TrimSpace(option) == defaultOption {
+				matched = strings.TrimSpace(option)
+				break
+			}
+		}
+		// A default that is not one of the final offered choices is not a
+		// default the person could have picked. Match after confirm/multi
+		// auto-options so a confirm default survives omitted options.
+		defaultOption = matched
+	}
 
 	// Build the structured response that the agent loop will detect
 	// and render as an interactive UI element.
 	req := AskUserRequest{
-		Question:   question,
-		Options:    options,
-		Context:    ctx,
-		InputType:  inputType,
-		SecretName: secretName,
+		Question:            question,
+		Options:             options,
+		Context:             ctx,
+		InputType:           inputType,
+		SecretName:          secretName,
+		DefaultOption:       defaultOption,
+		DefaultAfterSeconds: defaultAfterSeconds,
+		Requirement:         requirement,
 	}
 
 	return AskUserResultMarker(&req)

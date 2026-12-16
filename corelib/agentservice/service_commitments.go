@@ -343,10 +343,26 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 		return
 	}
 	blocker := strings.TrimSpace(run.Metadata["outcome_blocker"])
+	ctx := context.Background()
+	// A duty that stopped because the person was using the bot's desktop
+	// waits on a condition that clears by itself. Park it on the same
+	// self-check wait the machine condition uses, instead of a person wait
+	// that only a typed answer could wake.
+	askedQuestion := s.askQuestionOfRun(run)
+	if isCommitmentDesktopBusyQuestion(askedQuestion) || runDesktopBusy(run, askedQuestion) {
+		c, err := db.GetCommitment(ctx, lease.CommitmentID)
+		if err != nil {
+			return
+		}
+		if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+			return
+		}
+		s.parkDesktopBusyCommitment(ctx, db, lease, c, blocker)
+		return
+	}
 	if blocker == "" || !commitmentMachineBlockers[blocker] {
 		return
 	}
-	ctx := context.Background()
 	c, err := db.GetCommitment(ctx, lease.CommitmentID)
 	if err != nil {
 		return
@@ -359,35 +375,77 @@ func (s *Service) parkMachineConditionCommitment(db *SQLiteStore, lease WorkerLe
 	// 「tell me when it is awake」 next to 「waiting for the machine」 asks
 	// the person for something the duty does by itself.
 	question := "这一步在等那台机器（你那边的机器现在够不到）。我会自己复查，机器回来就接着做。"
-	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)
-	if err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {
-		log.Printf("[commitment] machine wait commitment=%s failed: %v", c.ID, err)
-		return
-	}
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
 	target := strings.TrimSpace(run.Metadata[CommitmentMachineTargetKey])
-	attempt, planned, err := s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)
-	if err != nil {
-		// The duty cannot check itself. A machine wait without a check is
-		// a duty nobody wakes: the waiting reminder only covers the waits
-		// that wait for a person, so this one would lie on the task list
-		// for good. The person is asked instead.
-		log.Printf("[commitment] machine wait schedule commitment=%s failed: %v", c.ID, err)
-		if err := s.FallbackCommitmentToPerson(ctx, c.ID, ""); err != nil {
-			log.Printf("[commitment] machine wait fallback commitment=%s failed: %v", c.ID, err)
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionMachine, question, "", "machine_wait_started",
+		func() (int, bool, error) {
+			return s.ScheduleMachineCheck(ctx, c.ID, blocker, instanceID, target)
+		})
+}
+
+// parkConditionCommitment is the one path a self-checking condition wait
+// takes: move the duty onto CommitmentWaitRecheck, plan the first check,
+// and fall back to asking the person when the check cannot be planned or
+// the checks ran out. Machine and desktop-busy waits differ only in the
+// check they schedule and the wording they show.
+func (s *Service) parkConditionCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, kind, question, fallbackQuestion, eventType string, schedule func() (int, bool, error)) {
+	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitRecheck)
+	if err := db.SetCommitmentWait(ctx, c.ID, lease.ExecutionEpoch, CommitmentWaitRecheck, nextAction, question); err != nil {
+		log.Printf("[commitment] %s wait commitment=%s failed: %v", kind, c.ID, err)
+		return
+	}
+	if schedule == nil {
+		return
+	}
+	attempt, planned, err := schedule()
+	if err != nil || !planned {
+		if err != nil {
+			log.Printf("[commitment] %s wait schedule commitment=%s failed: %v", kind, c.ID, err)
+		}
+		if ferr := s.FallbackCommitmentToPerson(ctx, c.ID, fallbackQuestion); ferr != nil {
+			log.Printf("[commitment] %s wait fallback commitment=%s failed: %v", kind, c.ID, ferr)
 		}
 		return
 	}
-	if !planned {
-		// The duty already used up its checks: the person is asked
-		// instead of the duty checking itself for good.
-		if err := s.FallbackCommitmentToPerson(ctx, c.ID, ""); err != nil {
-			log.Printf("[commitment] machine wait fallback commitment=%s failed: %v", c.ID, err)
+	log.Printf("[commitment] %s wait planned commitment=%s attempt=%d", kind, c.ID, attempt)
+	_ = db.AppendCommitmentEvent(ctx, c.ID, eventType, "maclawsrv", `{"kind":`+quoteJSON(kind)+`,"attempt":`+strconv.Itoa(attempt)+`}`)
+	if updated, gerr := db.GetCommitment(ctx, c.ID); gerr == nil {
+		s.queueConditionWaitNotice(ctx, db, updated, kind)
+	}
+}
+
+// queueConditionWaitNotice tells the person once that a duty entered a
+// self-checking wait. The outbox id is stable, so a re-park cannot repeat
+// the notice.
+func (s *Service) queueConditionWaitNotice(ctx context.Context, db *SQLiteStore, c Commitment, kind string) {
+	if db == nil {
+		return
+	}
+	body := "这项任务在等一个会自己恢复的条件，我会自己复查，条件解除就接着做。"
+	if kind == CommitmentConditionDesktopBusy {
+		body = "桌面正被你使用，我先等它空出来，会自动继续；你用完了直接告诉我也可以。"
+	} else if kind == CommitmentConditionMachine {
+		body = "这一步在等那台机器回来，我会自己复查，机器回来就接着做。"
+	}
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	payload := `{"instance_id":` + quoteJSON(instanceID) + `,"commitment_id":` + quoteJSON(c.ID) + `,"session_id":` + quoteJSON(c.SessionID) + `,"bot_id":` + quoteJSON(c.BotID) + `,"condition_kind":` + quoteJSON(kind) + `}`
+	n := NotificationOutbox{
+		ID:           "notice:condition-wait:" + c.ID + ":" + kind,
+		CommitmentID: c.ID,
+		TenantID:     c.TenantID,
+		UserID:       c.UserID,
+		BotID:        c.BotID,
+		Kind:         "waiting",
+		Body:         body,
+		Payload:      payload,
+	}
+	if _, err := db.QueueNotification(ctx, n); err != nil {
+		if !strings.Contains(strings.ToLower(err.Error()), "unique") {
+			log.Printf("[commitment] condition notice commitment=%s failed: %v", c.ID, err)
 		}
 		return
 	}
-	log.Printf("[commitment] machine wait planned commitment=%s blocker=%s attempt=%d", c.ID, blocker, attempt)
-	_ = db.AppendCommitmentEvent(ctx, c.ID, "machine_wait_started", "maclawsrv", `{"blocker":`+quoteJSON(blocker)+`}`)
+	s.processDueCommitmentNotifications(db)
 }
 
 // ScheduleMachineCheck plans the next self-check of a machine condition.
@@ -426,13 +484,14 @@ func (s *Service) ScheduleMachineCheck(ctx context.Context, commitmentID, blocke
 		return attempt, false, nil
 	}
 	payload, _ := json.Marshal(map[string]string{
-		"blocker":     strings.TrimSpace(blocker),
-		"attempt":     strconv.Itoa(attempt),
-		"instance_id": strings.TrimSpace(instanceID),
-		"tenant_id":   c.TenantID,
-		"user_id":     c.UserID,
-		"session_id":  c.SessionID,
-		"target":      strings.TrimSpace(target),
+		"condition_kind": CommitmentConditionMachine,
+		"blocker":        strings.TrimSpace(blocker),
+		"attempt":        strconv.Itoa(attempt),
+		"instance_id":    strings.TrimSpace(instanceID),
+		"tenant_id":      c.TenantID,
+		"user_id":        c.UserID,
+		"session_id":     c.SessionID,
+		"target":         strings.TrimSpace(target),
 	})
 	fireKey := commitmentID + ":blocker-recheck:" + strconv.Itoa(attempt)
 	delay := commitmentMachineFirstCheckDelay
@@ -464,6 +523,123 @@ func commitmentMachineRecheckDelay(attempt int) time.Duration {
 		return 3 * time.Minute
 	case attempt == 3:
 		return 8 * time.Minute
+	default:
+		return 20 * time.Minute
+	}
+}
+
+// CommitmentConditionDesktopBusy names a wait parked on the person still
+// using the bot's desktop. The condition clears when they finish; the duty
+// checks itself and continues without a typed reply.
+const (
+	CommitmentConditionMachine       = "machine"
+	CommitmentConditionDesktopBusy   = "desktop_busy"
+	CommitmentDesktopBusyMaxAttempts = 6
+
+	commitmentEventDesktopBusyCheck  = "desktop_busy_check_scheduled"
+	commitmentDesktopBusyFirstDelay  = time.Minute
+	CommitmentDesktopBusyFallbackAsk = "桌面上你的事做完了吗？用完了桌面就跟我说一声，或者点下面的选项，我就接着做。"
+)
+
+// commitmentDesktopBusyWords are the host's own sentences for a desktop the
+// person is using, or a desktop already handed to the person. The duty stops
+// before its next step and waits for the desktop to come back.
+var commitmentDesktopBusyWords = []string{
+	"你正在用这个桌面", "你在用这个桌面", "你正在操作这个桌面", "你在操作这个桌面",
+	"桌面一直被占着", "用户正在操作这台桌面", "用户正在接管这个桌面",
+	"桌面已经交给你了", "等你交还", "交还桌面", "交还给我", "用完桌面",
+}
+
+func isCommitmentDesktopBusyQuestion(question string) bool {
+	text := strings.TrimSpace(question)
+	if text == "" {
+		return false
+	}
+	for _, word := range commitmentDesktopBusyWords {
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// runDesktopBusy reports whether the host recorded this run as stopped by a
+// person using the desktop.
+func runDesktopBusy(run *Run, question string) bool {
+	if run != nil && DesktopStopCause != nil {
+		if code, ok := DesktopStopCause(run.ID); ok && strings.TrimSpace(code) == "person_busy" {
+			return true
+		}
+	}
+	return isCommitmentDesktopBusyQuestion(question)
+}
+
+// parkDesktopBusyCommitment moves a person-busy wait onto the self-checking
+// condition wait and plans the first check. When the checks run out (or
+// cannot be planned) the person is asked in their own words with the
+// suggested resume answer, instead of leaving the duty waiting for a button.
+func (s *Service) parkDesktopBusyCommitment(ctx context.Context, db *SQLiteStore, lease WorkerLease, c Commitment, blocker string) {
+	question := "这一步在等你先用完桌面（你正在用这个桌面）。我会自己复查，桌面空出来就接着做。"
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	s.parkConditionCommitment(ctx, db, lease, c, CommitmentConditionDesktopBusy, question, CommitmentDesktopBusyFallbackAsk, "desktop_busy_wait_started",
+		func() (int, bool, error) {
+			return s.ScheduleDesktopBusyCheck(ctx, c.ID, blocker, instanceID)
+		})
+}
+
+// ScheduleDesktopBusyCheck plans the next self-check of a desktop-busy wait.
+// Its attempt count is separate from the machine wait, durable per
+// commitment, and never restarts on a re-park.
+func (s *Service) ScheduleDesktopBusyCheck(ctx context.Context, commitmentID, blocker, instanceID string) (int, bool, error) {
+	db, ok := s.store.(*SQLiteStore)
+	if !ok || db == nil {
+		return 0, false, fmt.Errorf("commitment store is unavailable")
+	}
+	commitmentID = strings.TrimSpace(commitmentID)
+	prior, err := db.CountCommitmentEvents(ctx, commitmentID, commitmentEventDesktopBusyCheck)
+	if err != nil {
+		return 0, false, err
+	}
+	attempt := prior + 1
+	if attempt > CommitmentDesktopBusyMaxAttempts {
+		return attempt, false, nil
+	}
+	c, err := db.GetCommitment(ctx, commitmentID)
+	if err != nil {
+		return attempt, false, err
+	}
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitRecheck {
+		return attempt, false, nil
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"condition_kind": CommitmentConditionDesktopBusy,
+		"blocker":        strings.TrimSpace(blocker),
+		"attempt":        strconv.Itoa(attempt),
+		"instance_id":    strings.TrimSpace(instanceID),
+		"tenant_id":      c.TenantID,
+		"user_id":        c.UserID,
+		"session_id":     c.SessionID,
+	})
+	fireKey := commitmentID + ":desktop-busy-recheck:" + strconv.Itoa(attempt)
+	delay := commitmentDesktopBusyFirstDelay
+	if prior > 0 {
+		delay = commitmentDesktopBusyRecheckDelay(attempt)
+	}
+	if _, created, err := db.EnsureWakeup(ctx, commitmentID, fireKey, CommitmentBlockerRecheckReason, string(payload), time.Now().UTC().Add(delay)); err != nil {
+		return attempt, false, err
+	} else if !created {
+		return attempt, true, nil
+	}
+	_ = db.AppendCommitmentEvent(ctx, commitmentID, commitmentEventDesktopBusyCheck, "maclawsrv", `{"attempt":`+strconv.Itoa(attempt)+`}`)
+	return attempt, true, nil
+}
+
+func commitmentDesktopBusyRecheckDelay(attempt int) time.Duration {
+	switch {
+	case attempt <= 2:
+		return 3 * time.Minute
+	case attempt <= 4:
+		return 10 * time.Minute
 	default:
 		return 20 * time.Minute
 	}
@@ -511,6 +687,9 @@ func (s *Service) FallbackCommitmentToPerson(ctx context.Context, commitmentID, 
 		question = "我一直没能连上那台机器。你确认一下它开着、和你这台电脑在同一个网段，我就接着做。"
 	}
 	nextAction := commitmentNextActionForProjection(CommitmentStatusWaiting, CommitmentWaitUserInput)
+	// SetCommitmentWait clears the answer policy in the same statement: the
+	// default that belonged to the machine wait must not fire on the person
+	// wait.
 	if err := db.SetCommitmentWait(ctx, c.ID, c.ExecutionEpoch, CommitmentWaitUserInput, nextAction, question); err != nil {
 		return err
 	}
@@ -543,22 +722,87 @@ func (s *Service) syncCommitmentOpenQuestion(db *SQLiteStore, lease WorkerLease,
 	if err != nil {
 		return
 	}
+	stillWaitingForAnswer := c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserInput
 	question := ""
 	if c.Status == CommitmentStatusWaiting && (c.WaitReason == CommitmentWaitUserInput || c.WaitReason == CommitmentWaitManualReview) {
 		// A run that parked without naming the question keeps the one on
-		// the record: it is still the question this duty is waiting on,
-		// and a question nobody can name helps nobody.
+		// the record (and its contract): it is still the question this duty
+		// is waiting on, and a question nobody can name helps nobody.
 		question = s.askQuestionOfRun(run)
 		if question == "" {
 			return
 		}
 	}
-	if strings.TrimSpace(c.OpenQuestion) == question {
+	if strings.TrimSpace(c.OpenQuestion) != question {
+		if err := db.SetCommitmentOpenQuestion(ctx, lease.CommitmentID, lease.ExecutionEpoch, question); err != nil {
+			log.Printf("[commitment] open question commitment=%s failed: %v", lease.CommitmentID, err)
+		}
+	}
+	if !stillWaitingForAnswer {
+		// The wait ended or changed kind: the old question's default must not
+		// fire on a later, different wait.
+		if err := db.SetCommitmentAnswerPolicy(ctx, c.ID, lease.ExecutionEpoch, AnswerRequirementRequired, "", time.Time{}); err != nil && err != ErrStaleCommitmentEpoch {
+			log.Printf("[commitment] clear answer policy commitment=%s failed: %v", c.ID, err)
+		}
 		return
 	}
-	if err := db.SetCommitmentOpenQuestion(ctx, lease.CommitmentID, lease.ExecutionEpoch, question); err != nil {
-		log.Printf("[commitment] open question commitment=%s failed: %v", lease.CommitmentID, err)
+	// The same question carries its waiting contract: whether the person
+	// must answer, or which safe option the host continues with when they
+	// stay silent. Questions without a declared default stay required.
+	requirement, defaultAnswer, applyAt := s.answerPolicyOfRun(c, run, question)
+	if err := db.SetCommitmentAnswerPolicy(ctx, c.ID, lease.ExecutionEpoch, requirement, defaultAnswer, applyAt); err != nil && err != ErrStaleCommitmentEpoch {
+		log.Printf("[commitment] answer policy commitment=%s failed: %v", c.ID, err)
 	}
+	if requirement == AnswerRequirementDefaultable && defaultAnswer != "" &&
+		(c.AnswerRequirement != AnswerRequirementDefaultable || c.DefaultAnswer != defaultAnswer || !c.DefaultApplyAt.Equal(applyAt)) {
+		// One event per offered default: the metrics denominator counts
+		// questions a default could have answered, not sync passes.
+		_ = db.AppendCommitmentEvent(ctx, c.ID, commitmentEventAnswerDefaultOffered, "maclawsrv", `{"answer":`+quoteJSON(defaultAnswer)+`,"apply_at":`+strconv.FormatInt(applyAt.Unix(), 10)+`}`)
+	}
+}
+
+// answerPolicyOfRun derives the waiting contract of the question this run
+// put to the person. The ask's own metadata is authoritative: a default is
+// only set when the model declared one, and the host safety gate still runs
+// here because the policy also guards a recovered question.
+func (s *Service) answerPolicyOfRun(c Commitment, run *Run, question string) (string, string, time.Time) {
+	var meta map[string]string
+	if msg, err := s.store.GetMessage(run.SessionID, run.AssistantMessageID); err == nil {
+		meta = msg.Metadata
+	}
+	inputType := strings.TrimSpace(meta[metaAskUserInputType])
+	options := parsePendingAskUserOptions(meta[metaAskUserOptionsJSON])
+	defaultOption := strings.TrimSpace(meta[metaAskUserDefaultAnswer])
+	askedAt := parsePendingAskTime(meta[metaAskUserAskedAt])
+	if askedAt.IsZero() {
+		// Fall back to the commitment's own timestamp, not now(): a moving
+		// fallback would shift applyAt on every sync pass and record the
+		// offered-default event again for the same question.
+		askedAt = c.UpdatedAt
+		if askedAt.IsZero() {
+			askedAt = time.Now().UTC()
+		}
+	}
+	applyAtHint := parsePendingAskTime(meta[metaAskUserDefaultApplyAt])
+	afterSeconds := 0
+	if applyAtHint.After(askedAt) {
+		afterSeconds = int(applyAtHint.Sub(askedAt).Seconds())
+	}
+	requirement, defaultAnswer, after := NormalizeAnswerRequirement(
+		inputType, question, options, defaultOption,
+		strings.TrimSpace(meta[metaAskUserTakeover]) == "1",
+		strings.TrimSpace(meta[metaAskUserHandoffAnswers]) == "1",
+		strings.TrimSpace(meta[metaAskUserSecretName]),
+		afterSeconds,
+	)
+	if requirement != AnswerRequirementDefaultable || defaultAnswer == "" {
+		return AnswerRequirementRequired, "", time.Time{}
+	}
+	applyAt := applyAtHint
+	if applyAt.IsZero() || !applyAt.After(askedAt) {
+		applyAt = askedAt.Add(after)
+	}
+	return requirement, defaultAnswer, applyAt
 }
 
 // askQuestionOfRun reads the question this run put to the person.
@@ -917,6 +1161,14 @@ func (s *Service) commitmentOpenQuestionFromChat(ctx context.Context, c Commitme
 	if err != nil {
 		return ""
 	}
+	return newestAssistantQuestion(msgs)
+}
+
+// newestAssistantQuestion reads the newest answerable line the bot sent the
+// person: the explicit ask when there was one, otherwise the last sentence it
+// delivered. The task list and the intake recovery share this one reading so
+// the question shown on the card is the same one the reply is routed to.
+func newestAssistantQuestion(msgs []Message) string {
 	fallback := ""
 	for i := len(msgs) - 1; i >= 0; i-- {
 		msg := msgs[i]
@@ -1981,6 +2233,8 @@ func (s *Service) handleCommitmentWakeup(ctx context.Context, db *SQLiteStore, c
 		return s.executeOpenCommitmentRecovery(ctx, db, c, wakeup)
 	case "user_input_reminder":
 		return s.executeUserInputReminder(context.Background(), db, c, wakeup)
+	case CommitmentAnswerDefaultReason:
+		return s.executeDefaultAnswerWakeup(context.Background(), db, c, wakeup)
 	case "question_answered":
 		return s.executeQuestionAnsweredRecovery(context.Background(), db, c, wakeup)
 	}
@@ -2054,8 +2308,9 @@ func (s *Service) executeOpenCommitmentRecovery(ctx context.Context, db *SQLiteS
 
 func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
 	var payload struct {
-		Answer    string `json:"answer"`
-		MessageID string `json:"message_id"`
+		Answer       string `json:"answer"`
+		MessageID    string `json:"message_id"`
+		AnswerSource string `json:"answer_source"`
 	}
 	_ = json.Unmarshal([]byte(wakeup.Payload), &payload)
 	answer := strings.TrimSpace(payload.Answer)
@@ -2066,7 +2321,7 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 	if messageID == "" {
 		messageID = wakeup.ID
 	}
-	return s.resumeCommitmentWithNote(ctx, db, c, answer, "answer", messageID)
+	return s.resumeCommitmentWithNoteSource(ctx, db, c, answer, "answer", messageID, payload.AnswerSource)
 }
 
 // resumeCommitmentWithNote posts the turn that continues a parked duty.
@@ -2075,6 +2330,10 @@ func (s *Service) executeQuestionAnsweredRecovery(ctx context.Context, db *SQLit
 // answered, or the machine the duty was waiting for came back. The origin
 // says which one it was, so the duty's own turn reads the right thing.
 func (s *Service) resumeCommitmentWithNote(ctx context.Context, db *SQLiteStore, c Commitment, note, origin, messageID string) error {
+	return s.resumeCommitmentWithNoteSource(ctx, db, c, note, origin, messageID, "")
+}
+
+func (s *Service) resumeCommitmentWithNoteSource(ctx context.Context, db *SQLiteStore, c Commitment, note, origin, messageID, source string) error {
 	if c.Status == CommitmentStatusCompleted || c.Status == CommitmentStatusClosed || c.WaitReason == CommitmentWaitUserPause {
 		return nil
 	}
@@ -2105,8 +2364,18 @@ func (s *Service) resumeCommitmentWithNote(ctx context.Context, db *SQLiteStore,
 	if spec := clipTaskRequest(c.CurrentSpec); spec != "" {
 		meta["commitment_current_spec"] = spec
 	}
+	if source = strings.TrimSpace(source); source != "" && source != "user" {
+		meta["commitment_answer_source"] = source
+	}
+	content := note
+	if source == "default" {
+		// The model must not read a host-applied default as the person's own
+		// strong confirmation: the person may still correct it.
+		meta["commitment_default_answer"] = note
+		content = "系统在等待回复超时后按默认选项「" + note + "」代为作出了如下回答（这不是用户原话，用户可能随后纠正）：\n" + note + "\n如果这一步仍有不可逆风险，请先向用户说明，不要把它当成强确认。"
+	}
 	addCommitmentCheckpointBrief(ctx, db, c.ID, meta)
-	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: note, ClientMessageID: recoveryMessageID, Metadata: meta}, messageID)
+	_, err = s.postCommitmentRecoveryTurn(context.WithoutCancel(ctx), Principal{TenantID: c.TenantID, UserID: c.UserID}, instanceID, c.SessionID, PostMessageInput{Content: content, ClientMessageID: recoveryMessageID, Metadata: meta}, messageID)
 	if err != nil {
 		if errors.Is(err, ErrInstanceNotFound) || errors.Is(err, ErrSessionNotFound) {
 			return s.CloseCommitmentUnrecoverable(ctx, c.ID, "执行机器人或会话已经删除，无法继续任务")
@@ -2189,20 +2458,230 @@ func (s *Service) ensureWaitingCommitmentReminder(ctx context.Context, db *SQLit
 	if db == nil || c.Status != CommitmentStatusWaiting || (c.WaitReason != CommitmentWaitUserInput && c.WaitReason != CommitmentWaitManualReview) {
 		return false
 	}
+	if AnswerRequirementOrDefault(c.AnswerRequirement) == AnswerRequirementOptional {
+		// An informational notice never waits on the person.
+		return false
+	}
+	scheduledDefault := s.ensureDefaultAnswerWakeup(ctx, db, c)
 	open, err := db.HasOpenWakeup(ctx, c.ID, "user_input_reminder")
 	if err != nil || open {
-		return false
+		return scheduledDefault
 	}
 	if delay < 0 {
 		delay = 0
 	}
-	wakeAt := time.Now().UTC().Add(delay)
+	now := time.Now().UTC()
+	if AnswerRequirementOrDefault(c.AnswerRequirement) == AnswerRequirementDefaultable && !c.DefaultApplyAt.IsZero() {
+		// The person should hear about the default before it applies, not
+		// after: keep the first reminder at least a minute ahead of the
+		// deadline (and never later than the regular first reminder).
+		lead := c.DefaultApplyAt.Sub(now) - time.Minute
+		if lead < 30*time.Second {
+			lead = 30 * time.Second
+		}
+		if delay > lead {
+			delay = lead
+		}
+	}
+	wakeAt := now.Add(delay)
 	fireKey := c.ID + ":user-input-reminder"
 	if _, err := db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, wakeAt); err != nil {
 		log.Printf("[commitment] schedule waiting reminder commitment=%s failed: %v", c.ID, err)
+		return scheduledDefault
+	}
+	return true
+}
+
+// ensureDefaultAnswerWakeup plans the one wakeup that applies a defaultable
+// answer. A required wait never gets one. The deadline is stored on the
+// commitment so the task list can show the countdown and a restart keeps the
+// same moment instead of restarting the grace window.
+func (s *Service) ensureDefaultAnswerWakeup(ctx context.Context, db *SQLiteStore, c Commitment) bool {
+	if db == nil || c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+		return false
+	}
+	if AnswerRequirementOrDefault(c.AnswerRequirement) != AnswerRequirementDefaultable || strings.TrimSpace(c.DefaultAnswer) == "" {
+		return false
+	}
+	now := time.Now().UTC()
+	applyAt := c.DefaultApplyAt
+	if applyAt.IsZero() {
+		applyAt = now.Add(commitmentDefaultAnswerAfter)
+		if err := db.SetCommitmentDefaultApplyAt(ctx, c.ID, c.ExecutionEpoch, applyAt); err != nil {
+			log.Printf("[commitment] default apply deadline commitment=%s failed: %v", c.ID, err)
+			return false
+		}
+	}
+	// The deadline is the identity of this wakeup: unrelated updates to the
+	// row change UpdatedAt, but the same wait keeps its one fire key so a
+	// restart (or a re-park) never schedules a second default. A different
+	// question gets a different deadline and therefore its own wakeup; the
+	// old timer must be retired instead of firing early against the new one.
+	stamp := applyAt.Unix()
+	if stamp <= 0 {
+		stamp = now.Unix()
+	}
+	fireKey := c.ID + ":default-answer:" + strconv.FormatInt(stamp, 10)
+	if open, err := db.HasOpenWakeupWithFireKey(ctx, c.ID, CommitmentAnswerDefaultReason, fireKey); err != nil {
+		log.Printf("[commitment] check default answer wakeup commitment=%s failed: %v", c.ID, err)
+		return false
+	} else if open {
+		return false
+	}
+	if err := db.SupersedeOpenWakeups(ctx, c.ID, CommitmentAnswerDefaultReason, fireKey); err != nil {
+		log.Printf("[commitment] supersede default answer wakeup commitment=%s failed: %v", c.ID, err)
+		return false
+	}
+	delay := applyAt.Sub(now)
+	if delay < 0 {
+		delay = 0
+	}
+	payload := `{"default_answer":` + quoteJSON(c.DefaultAnswer) + `,"requirement":"defaultable","apply_at":` + quoteJSON(strconv.FormatInt(stamp, 10)) + `}`
+	// EnsureWakeup never revives a row that already fired: a deadline that
+	// passed and was consumed must not reopen because a scan ran late.
+	if _, created, err := db.EnsureWakeup(ctx, c.ID, fireKey, CommitmentAnswerDefaultReason, payload, now.Add(delay)); err != nil {
+		log.Printf("[commitment] default answer wakeup commitment=%s failed: %v", c.ID, err)
+		return false
+	} else if !created {
 		return false
 	}
 	return true
+}
+
+// executeDefaultAnswerWakeup applies the declared default after the grace
+// window passed without a reply. The safety gate runs again here: a stored
+// policy never overrides the host's deny list, and an option that is no
+// longer offered is never sent as the person's answer.
+func (s *Service) executeDefaultAnswerWakeup(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
+	if db == nil {
+		return nil
+	}
+	// The scheduler prefetches the commitment before dispatching the wakeup;
+	// the person may have answered or the question may have been replaced in
+	// between. Re-read the authoritative row before deciding anything.
+	latest, err := db.GetCommitment(ctx, c.ID)
+	if errors.Is(err, ErrCommitmentNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	c = latest
+	if c.Status != CommitmentStatusWaiting || c.WaitReason != CommitmentWaitUserInput {
+		return nil
+	}
+	if AnswerRequirementOrDefault(c.AnswerRequirement) != AnswerRequirementDefaultable {
+		return nil
+	}
+	answer := strings.TrimSpace(c.DefaultAnswer)
+	if answer == "" {
+		return nil
+	}
+	var planned struct {
+		ApplyAt string `json:"apply_at"`
+	}
+	if err := json.Unmarshal([]byte(wakeup.Payload), &planned); err != nil {
+		_ = s.ensureDefaultAnswerWakeup(ctx, db, c)
+		return nil
+	}
+	plannedAt, _ := strconv.ParseInt(strings.TrimSpace(planned.ApplyAt), 10, 64)
+	// A wakeup belongs to one deadline. If the commitment's deadline moved
+	// (or its window has not closed yet), applying now would answer a newer
+	// question early: re-plan the current deadline instead of applying this
+	// stale timer. Once the deadline matches and is due, the live row is
+	// authoritative for which safe default applies, even when the timer was
+	// written before the default changed.
+	if plannedAt == 0 || c.DefaultApplyAt.IsZero() ||
+		plannedAt != c.DefaultApplyAt.Unix() || time.Now().UTC().Unix() < c.DefaultApplyAt.Unix() {
+		_ = s.ensureDefaultAnswerWakeup(ctx, db, c)
+		return nil
+	}
+	if !s.defaultAnswerStillSafe(ctx, db, c, answer) {
+		_ = db.AppendCommitmentEvent(ctx, c.ID, commitmentEventAnswerDefaultSkipped, "maclawsrv", `{"answer":`+quoteJSON(answer)+`,"reason":"unsafe"}`)
+		_ = db.SetCommitmentAnswerPolicy(ctx, c.ID, c.ExecutionEpoch, AnswerRequirementRequired, "", time.Time{})
+		return nil
+	}
+	messageID := "default:" + c.ID
+	applied, err := s.answerCommitmentQuestionWithSource(ctx, Principal{TenantID: c.TenantID, UserID: c.UserID}, c.ID, messageID, answer, "default")
+	if err != nil {
+		return err
+	}
+	if !applied {
+		// Someone answered (or the wait ended) between the read and the
+		// update. Nothing was applied by the host, so nothing may be
+		// announced as a default either.
+		return nil
+	}
+	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
+	body := "没等到你的回复，我先按默认选项「" + answer + "」继续了；想改随时告诉我。"
+	payload := `{"instance_id":` + quoteJSON(instanceID) + `,"answer_source":"default","wakeup_id":` + quoteJSON(wakeup.ID) + `}`
+	n := NotificationOutbox{
+		ID:           "notice:answer-default:" + c.ID,
+		CommitmentID: c.ID,
+		TenantID:     c.TenantID,
+		UserID:       c.UserID,
+		BotID:        c.BotID,
+		Kind:         "progress",
+		Body:         body,
+		Payload:      payload,
+	}
+	if _, err := db.QueueNotification(ctx, n); err != nil && !strings.Contains(strings.ToLower(err.Error()), "unique") {
+		log.Printf("[commitment] default answer notification commitment=%s failed: %v", c.ID, err)
+	}
+	s.processDueCommitmentNotifications(db)
+	_ = db.AppendCommitmentEvent(ctx, c.ID, commitmentEventAnswerDefaultApplied, "maclawsrv", `{"answer":`+quoteJSON(answer)+`,"message_id":`+quoteJSON(messageID)+`}`)
+	return nil
+}
+
+// defaultAnswerStillSafe re-checks the stored default against the question
+// and its offered choices before the host sends it as an answer.
+func (s *Service) defaultAnswerStillSafe(ctx context.Context, db *SQLiteStore, c Commitment, answer string) bool {
+	proj := commitmentProjection(c)
+	ask := pendingAskOfCommitmentSession(ctx, db, &proj)
+	inputType := ""
+	options := []string(nil)
+	if ask != nil {
+		inputType = strings.ToLower(strings.TrimSpace(ask.InputType))
+		options = ask.Options
+	}
+	switch inputType {
+	case "secret", "secret_fill", "multi_choice", "takeover":
+		return false
+	}
+	if len(options) > 0 {
+		found := false
+		for _, option := range options {
+			if strings.TrimSpace(option) == answer {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	question := strings.TrimSpace(c.OpenQuestion)
+	if question == "" && ask != nil {
+		question = strings.TrimSpace(ask.Question)
+	}
+	return answerDefaultSafe(question, answer, options)
+}
+
+// commitmentReminderInterval is how long the host waits between gentle
+// reminders for a duty left waiting on the person. A high-priority duty
+// is reminded more often; a low-priority one is left alone longer. The
+// default keeps the historical 24h rhythm.
+func commitmentReminderInterval(c Commitment) time.Duration {
+	switch {
+	case c.Priority >= 5:
+		return 6 * time.Hour
+	case c.Priority >= 1:
+		return 12 * time.Hour
+	case c.Priority <= -1:
+		return 48 * time.Hour
+	default:
+		return 24 * time.Hour
+	}
 }
 
 func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore, c Commitment, wakeup Wakeup) error {
@@ -2268,8 +2747,36 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	if body == "" {
 		body = "这项任务还在等你的输入。回复后我会继续。"
 	}
+	var reminderOptions []string
+	{
+		proj := commitmentProjection(c)
+		attachCommitmentPendingAsk(ctx, db, &proj)
+		if proj.PendingAsk != nil {
+			reminderOptions = proj.PendingAsk.Options
+		}
+	}
+	if len(reminderOptions) > 0 {
+		labels := make([]string, 0, len(reminderOptions))
+		for i, option := range reminderOptions {
+			option = strings.TrimSpace(option)
+			if option == "" {
+				continue
+			}
+			labels = append(labels, string(rune('A'+i%26))+". "+option)
+		}
+		if len(labels) > 0 {
+			body += "\n可回复的选项：" + strings.Join(labels, " / ")
+		}
+	}
+	if AnswerRequirementOrDefault(c.AnswerRequirement) == AnswerRequirementDefaultable && strings.TrimSpace(c.DefaultAnswer) != "" {
+		remaining := commitmentDefaultAnswerAfter
+		if !c.DefaultApplyAt.IsZero() {
+			remaining = c.DefaultApplyAt.Sub(now)
+		}
+		body += "\n如果你不回复，约 " + formatApproxWait(remaining) + "后我会按默认「" + strings.TrimSpace(c.DefaultAnswer) + "」继续；想改随时直接回复。"
+	}
 	instanceID, _ := db.InstanceIDForSession(ctx, c.TenantID, c.UserID, c.SessionID)
-	payload := `{"instance_id":` + quoteJSON(instanceID) + `,"reminder":true,"wakeup_id":` + quoteJSON(wakeup.ID) + `}`
+	payload := `{"instance_id":` + quoteJSON(instanceID) + `,"reminder":true,"wakeup_id":` + quoteJSON(wakeup.ID) + `,"commitment_id":` + quoteJSON(c.ID) + `,"session_id":` + quoteJSON(c.SessionID) + `,"bot_id":` + quoteJSON(c.BotID) + `,"timeout_sec":` + strconv.FormatInt(int64(commitmentWaitingCloseAfter/time.Second), 10) + `}`
 	n := NotificationOutbox{
 		ID:           "notice:remind:" + c.ID + ":" + wakeup.ID,
 		CommitmentID: c.ID,
@@ -2287,7 +2794,7 @@ func (s *Service) executeUserInputReminder(ctx context.Context, db *SQLiteStore,
 	// Waiting remains durable responsibility inside the bounded window. Schedule
 	// the next gentle reminder; if the user answers, the commitment leaves its
 	// waiting state and this wakeup becomes a no-op when it fires.
-	next := time.Now().UTC().Add(24 * time.Hour)
+	next := now.Add(commitmentReminderInterval(c))
 	fireKey := c.ID + ":user-input-reminder:" + strconv.FormatInt(next.Unix(), 10)
 	_, _ = db.ScheduleWakeup(ctx, c.ID, fireKey, "user_input_reminder", `{}`, next)
 	return nil
@@ -2830,6 +3337,16 @@ func (s *Service) ResumeCommitment(ctx context.Context, p Principal, commitmentI
 	if err != nil {
 		return nil, err
 	}
+	// A duty parked on a self-checking condition (desktop busy, machine
+	// unreachable) can be resumed right now: "立即继续" is the person asking
+	// the wait to stop and the work to go on without waiting for the next
+	// scheduled check.
+	if c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitRecheck {
+		if err := s.ResumeCommitmentAfterConditionCleared(ctx, c.ID, "用户让我立即继续。"); err != nil {
+			return nil, err
+		}
+		return &RunPauseState{Outcome: "resumed"}, nil
+	}
 	instanceID, runID, targetErr := s.commitmentExecutionTarget(ctx, db, c)
 	if targetErr != nil {
 		if errors.Is(targetErr, ErrRunNotRunning) && c.Status == CommitmentStatusWaiting && c.WaitReason == CommitmentWaitUserPause {
@@ -2970,18 +3487,32 @@ func (s *Service) ReportCommitmentResourceWait(runID string, waiting bool, detai
 }
 
 func (s *Service) AnswerCommitmentQuestion(ctx context.Context, p Principal, commitmentID, messageID, answer string) error {
+	_, err := s.answerCommitmentQuestionWithSource(ctx, p, commitmentID, messageID, answer, "user")
+	return err
+}
+
+// answerCommitmentQuestionWithSource records an answer and wakes the duty.
+// source is "user" for a real reply and "default" when the host applied a
+// declared default after the person did not answer in time. The bool reports
+// whether this call actually ended a waiting question, so a caller that
+// applied a default can avoid announcing one it did not apply.
+func (s *Service) answerCommitmentQuestionWithSource(ctx context.Context, p Principal, commitmentID, messageID, answer, source string) (bool, error) {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		source = "user"
+	}
 	_, db, err := s.commitmentOwnedByPrincipal(ctx, p, commitmentID)
 	if err != nil {
-		return err
+		return false, err
 	}
-	transitioned, err := db.AnswerCommitmentQuestionWithTransition(ctx, commitmentID, messageID, answer)
+	applied, err := db.AnswerCommitmentQuestionWithSourceTransition(ctx, commitmentID, messageID, answer, source)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if transitioned {
+	if applied {
 		go s.processDueCommitmentWakeups(db)
 	}
-	return nil
+	return applied, nil
 }
 
 type CommitmentProjection struct {
@@ -3000,6 +3531,12 @@ type CommitmentProjection struct {
 	NextAction      string `json:"next_action"`
 	OpenQuestion    string `json:"open_question"`
 	Blocker         string `json:"blocker"`
+	// AnswerRequirement / DefaultAnswer / DefaultApplyAt are the waiting
+	// contract of a person wait: required, defaultable with a safe option,
+	// or optional. The task list shows the default and its countdown.
+	AnswerRequirement string    `json:"answer_requirement,omitempty"`
+	DefaultAnswer     string    `json:"default_answer,omitempty"`
+	DefaultApplyAt    time.Time `json:"default_apply_at,omitempty"`
 	// PendingAsk is the question this duty is parked on, with the choices the
 	// bot offered. A duty that waits for the person used to say only
 	// 「等待回复」: the question lived in the chat, so a person who missed it
@@ -3026,7 +3563,8 @@ func commitmentProjection(c Commitment) CommitmentProjection {
 		ID: c.ID, TenantID: c.TenantID, UserID: c.UserID, BotID: c.BotID, SessionID: c.SessionID, Title: c.Title,
 		Status: c.Status, WaitReason: c.WaitReason, ExecutionHealth: c.ExecutionHealth, CloseReason: c.CloseReason,
 		Priority: c.Priority, ProgressSummary: c.ProgressSummary, NextAction: c.NextAction, OpenQuestion: c.OpenQuestion,
-		Blocker: c.Blocker, ActiveRunID: c.ActiveRunID, ExecutionEpoch: c.ExecutionEpoch, CheckpointVersion: c.CheckpointVersion,
+		Blocker: c.Blocker, AnswerRequirement: AnswerRequirementOrDefault(c.AnswerRequirement), DefaultAnswer: strings.TrimSpace(c.DefaultAnswer), DefaultApplyAt: c.DefaultApplyAt,
+		ActiveRunID: c.ActiveRunID, ExecutionEpoch: c.ExecutionEpoch, CheckpointVersion: c.CheckpointVersion,
 		UnverifiedReason: c.UnverifiedReason, CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt, CompletedAt: c.CompletedAt, ClosedAt: c.ClosedAt,
 		NextWakeAt: c.NextWakeAt, WakeReason: c.WakeReason,
 	}
@@ -3147,13 +3685,37 @@ func attachCommitmentPendingAsk(ctx context.Context, db *SQLiteStore, out *Commi
 		question = sessionAsk.Question
 	}
 	if question == "" {
-		return
+		// A duty that parked without recording a question — the desktop was
+		// in use by the person and the run ended on its report, for example —
+		// still has to say what it waits for. The newest line the bot sent
+		// the person is what they are answering, and without it the task
+		// list offers only 「等待回复」 next to a blank reply box.
+		question = commitmentChatQuestion(ctx, db, out.SessionID)
+	}
+	if question == "" {
+		// Nothing was asked and nothing was said: never hand the person a
+		// blank box. A plain hint still says the task is waiting for them.
+		question = commitmentWaitingHint
 	}
 	ask := &SessionPendingAsk{Question: question}
+	ask.Requirement = AnswerRequirementOrDefault(out.AnswerRequirement)
+	ask.DefaultAnswer = strings.TrimSpace(out.DefaultAnswer)
+	ask.AskedAt = out.UpdatedAt
+	ask.DefaultApplyAt = out.DefaultApplyAt
 	if pendingAskAnswersQuestion(sessionAsk, question) {
 		ask.InputType = sessionAsk.InputType
 		ask.Options = sessionAsk.Options
 		ask.HandoffAnswers = sessionAsk.HandoffAnswers
+		if ask.Requirement != AnswerRequirementDefaultable {
+			if req := AnswerRequirementOrDefault(sessionAsk.Requirement); req == AnswerRequirementDefaultable && strings.TrimSpace(sessionAsk.DefaultAnswer) != "" {
+				ask.Requirement = req
+				ask.DefaultAnswer = strings.TrimSpace(sessionAsk.DefaultAnswer)
+				if !sessionAsk.AskedAt.IsZero() {
+					ask.AskedAt = sessionAsk.AskedAt
+				}
+				ask.DefaultApplyAt = sessionAsk.DefaultApplyAt
+			}
+		}
 	}
 	// A handoff ask has exactly two real answers: the person did the step on
 	// the computer, or the step is not theirs to do. The chat keeps this ask
@@ -3165,7 +3727,56 @@ func attachCommitmentPendingAsk(ctx context.Context, db *SQLiteStore, out *Commi
 		ask.Options = commitmentHandoffAskOptions()
 		ask.InputType = "choice"
 	}
+	// A question this build knows the answer set of gets buttons too, even
+	// when it never came through ask_user (a duty parked because the person
+	// was using the desktop). The free-text entry stays beside them.
+	if len(ask.Options) == 0 {
+		if options := commitmentSuggestedAnswers(question); len(options) > 0 {
+			ask.Options = options
+			ask.InputType = "choice"
+		}
+	}
 	out.PendingAsk = ask
+}
+
+// commitmentWaitingHint is what a waiting duty says when neither the duty nor
+// the chat carries a question. It names the wait instead of leaving the reply
+// box empty.
+const commitmentWaitingHint = "这个任务在等你的回复。告诉我下一步怎么做，或者选下面的选项。"
+
+// commitmentChatQuestion reads the newest line the bot sent the person in the
+// session, so a duty parked without a recorded question can still show what it
+// waits for.
+func commitmentChatQuestion(ctx context.Context, db *SQLiteStore, sessionID string) string {
+	if db == nil || strings.TrimSpace(sessionID) == "" {
+		return ""
+	}
+	msgs, err := db.ListMessages(sessionID)
+	if err != nil {
+		return ""
+	}
+	return newestAssistantQuestion(msgs)
+}
+
+// commitmentSuggestedAnswers are the reply buttons a known wait carries. The
+// answer set has to be safe to send as the person's own words: each option
+// wakes the duty with a real answer, so only lines that clearly mean
+// 「go on with the work」 belong here. A pause or a cancel stays on the task
+// row's own controls.
+func commitmentSuggestedAnswers(question string) []string {
+	text := strings.TrimSpace(question)
+	if text == "" {
+		return nil
+	}
+	for _, word := range commitmentDesktopBusyWords {
+		if strings.Contains(text, word) {
+			return []string{"我已经用完桌面了，请继续"}
+		}
+	}
+	if strings.Contains(text, "一直没能连上那台机器") || strings.Contains(text, "连不上那台机器") {
+		return []string{"机器已经开着了，你再试一次"}
+	}
+	return nil
 }
 
 // commitmentHandoffAskOptions are the two answers a handoff ask has. They

@@ -1860,6 +1860,9 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 	var displayReasoning strings.Builder
 	workingState := loadInitialWorkingState(cb)
 	sessionFacts := loadInitialSessionFacts(cb)
+	// optionalNotices are informational ask_user notices (requirement=optional).
+	// They are shown to the person and the loop keeps going without pausing.
+	var optionalNotices []string
 	memoryRetractions := loadInitialMemoryRetractions(cb)
 	executedTools := 0
 	finish := func(r LoopResult) LoopResult {
@@ -1895,6 +1898,14 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 		} else if len(needles) > 0 {
 			if next, ok := RedactConversationEntries(r.HistoryDelta, needles); ok {
 				r.HistoryDelta = next
+			}
+		}
+		if len(optionalNotices) > 0 {
+			noticeText := strings.Join(optionalNotices, "\n")
+			if strings.TrimSpace(r.Text) == "" {
+				r.Text = noticeText
+			} else {
+				r.Text = noticeText + "\n" + r.Text
 			}
 		}
 		r.Text = RefuseUngroundedMeasureAnswer(r.Text, r.HistoryDelta)
@@ -4739,12 +4750,16 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 				}
 			}
 			if askReq, ok := ParseAskUserResult(result); ok {
-				// These returns sit above the post-batch continuation. A guide
-				// that became visible while this call was running has already
-				// replaced the question. Pausing would block the turn on it
-				// (coding reports waiting_for_user) and leave the marker as a
-				// pending ask for later trimming.
-				if llmReplanAlreadyRequested(cb) {
+				if askReq.IsOptionalNotice() {
+					// An optional notice is informational: show it, tell the model
+					// to keep going, and never pause the turn on it.
+					if notice := FormatAskUserOptionalNotice(askReq); notice != "" {
+						optionalNotices = append(optionalNotices, notice)
+					}
+					execResult.Result = AskUserOptionalToolNote(askReq)
+					result = execResult.Result
+					lastToolOutcome = toolOutcomeFromExecutionResult(execResult)
+				} else if llmReplanAlreadyRequested(cb) {
 					replacePausedToolResult(&execResult, &result)
 					lastToolOutcome = toolOutcomeFromExecutionResult(execResult)
 				} else if deferrer, ok := h.(AskUserDeferrer); ok && deferrer.DeferAskUser(askReq) {

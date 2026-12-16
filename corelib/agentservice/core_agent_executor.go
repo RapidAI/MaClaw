@@ -61,6 +61,14 @@ const (
 	// the person did the step on the computer, or the step is not theirs to
 	// do. The task list turns it into two buttons.
 	metaAskUserHandoffAnswers = "ask_user_handoff_answers"
+	// metaAskUserRequirement, metaAskUserDefaultAnswer and
+	// metaAskUserAskedAt carry the waiting contract of a question: whether a
+	// reply is required, which safe default applies if the person is silent,
+	// and when the question was asked.
+	metaAskUserRequirement    = "ask_user_requirement"
+	metaAskUserDefaultAnswer  = "ask_user_default_answer"
+	metaAskUserDefaultApplyAt = "ask_user_default_apply_at"
+	metaAskUserAskedAt        = "ask_user_asked_at"
 	// metaPartialResult marks an assistant message assembled from a run that
 	// ended in an error. The text is real output from earlier rounds, not a
 	// summary of the failure, so the reader can see how far the run got.
@@ -1075,20 +1083,40 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 	if result.HardExit {
 		metadata["hard_exit"] = "true"
 	}
-	if askUserAddressesPerson(result.AskUser) {
-		metadata[metaResponseSource] = string(responseSourceAskUser)
-		metadata[metaAskUserQuestion] = result.AskUser.Question
-		if context := strings.TrimSpace(result.AskUser.Context); context != "" {
-			metadata[metaAskUserContext] = context
-		}
-		metadata[metaAskUserInputType] = result.AskUser.InputType
-		if len(result.AskUser.Options) > 0 {
-			if data, err := json.Marshal(result.AskUser.Options); err == nil {
-				metadata[metaAskUserOptionsJSON] = string(data)
+	askRequirement := ""
+	var askDefaultAnswer string
+	var askDefaultAfter time.Duration
+	if result.AskUser != nil {
+		// Normalize before the person-address check: a safe optional notice
+		// does not address the person (no pending ask, no metadata), but its
+		// requirement still decides whether the notice is appended below.
+		askRequirement, askDefaultAnswer, askDefaultAfter = NormalizeAnswerRequirementFor(
+			result.AskUser.InputType, result.AskUser.Question, result.AskUser.Options,
+			result.AskUser.Requirement, result.AskUser.DefaultOption, result.AskUser.Takeover,
+			result.AskUser.HandoffAnswers, result.AskUser.SecretName, result.AskUser.DefaultAfterSeconds,
+		)
+		if askUserAddressesPerson(result.AskUser) {
+			metadata[metaResponseSource] = string(responseSourceAskUser)
+			metadata[metaAskUserQuestion] = result.AskUser.Question
+			if context := strings.TrimSpace(result.AskUser.Context); context != "" {
+				metadata[metaAskUserContext] = context
 			}
-		}
-		if name := strings.TrimSpace(result.AskUser.SecretName); name != "" {
-			metadata[metaAskUserSecretName] = name
+			metadata[metaAskUserInputType] = result.AskUser.InputType
+			if len(result.AskUser.Options) > 0 {
+				if data, err := json.Marshal(result.AskUser.Options); err == nil {
+					metadata[metaAskUserOptionsJSON] = string(data)
+				}
+			}
+			if name := strings.TrimSpace(result.AskUser.SecretName); name != "" {
+				metadata[metaAskUserSecretName] = name
+			}
+			askedAt := time.Now().UTC()
+			metadata[metaAskUserRequirement] = askRequirement
+			metadata[metaAskUserAskedAt] = strconv.FormatInt(askedAt.Unix(), 10)
+			if askDefaultAnswer != "" {
+				metadata[metaAskUserDefaultAnswer] = askDefaultAnswer
+				metadata[metaAskUserDefaultApplyAt] = strconv.FormatInt(askedAt.Add(askDefaultAfter).Unix(), 10)
+			}
 		}
 	}
 	if result.AskUser != nil && result.AskUser.Takeover {
@@ -1102,7 +1130,25 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 	}
 	cb.mergeConnectorAsk(metadata)
 	cb.mergeProgressCopy(metadata)
-	return &ExecuteResult{Content: textutil.SanitizeVisibleChatText(result.Text), OutputType: "text/plain", Metadata: metadata}, nil
+	content := textutil.SanitizeVisibleChatText(result.Text)
+	if result.AskUser != nil && askRequirement == AnswerRequirementOptional {
+		if notice := agent.FormatAskUserOptionalNotice(result.AskUser); notice != "" {
+			if strings.TrimSpace(content) == "" {
+				content = notice
+			} else {
+				content += "\n\n" + notice
+			}
+		}
+	} else if askRequirement == AnswerRequirementDefaultable && askDefaultAnswer != "" {
+		if note := AnswerDefaultVisibleNote(askDefaultAnswer, askDefaultAfter); note != "" {
+			if strings.TrimSpace(content) == "" {
+				content = note
+			} else {
+				content += "\n\n" + note
+			}
+		}
+	}
+	return &ExecuteResult{Content: content, OutputType: "text/plain", Metadata: metadata}, nil
 }
 
 // askUserAddressesPerson is an ask the next message should answer. A
@@ -1110,7 +1156,7 @@ func (e *CoreAgentExecutor) executeDirectWithRuntimeBinding(ctx context.Context,
 // the following command look like a reply to that placeholder. A secret or
 // a real choice still is. A placeholder label is not a choice.
 func askUserAddressesPerson(req *agent.AskUserRequest) bool {
-	if req == nil {
+	if req == nil || req.IsOptionalNotice() {
 		return false
 	}
 	if strings.TrimSpace(req.SecretName) != "" || askHasRealChoice(req.Options) {

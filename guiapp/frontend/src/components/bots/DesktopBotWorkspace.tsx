@@ -1373,6 +1373,12 @@ type DesktopBotActiveRunRow = {
         input_type?: string;
         options?: string[];
         handoff_answers?: boolean;
+        // The waiting contract: whether the task can go on without a reply,
+        // which choice it takes, and when (host-decided; never guessed here).
+        requirement?: string;
+        default_answer?: string;
+        asked_at?: string;
+        default_apply_at?: string;
     };
 };
 
@@ -1460,13 +1466,80 @@ function taskStepText(row: DesktopBotActiveRunRow): string {
     return '';
 }
 
+// The default answer the host will take when nobody replies. The host owns
+// the safety decision; the panel only renders what it was told, and only
+// when the contract is defaultable and a default answer is set.
+function taskDefaultAnswerOf(row: DesktopBotActiveRunRow): string {
+    const ask = row.commitment_pending_ask;
+    const requirement = String(ask?.requirement || '').trim().toLowerCase();
+    const answer = String(ask?.default_answer || '').trim();
+    if (requirement !== 'defaultable' || !answer) return '';
+    return answer;
+}
+
+export function taskDefaultCountdown(applyAt: string, nowMs: number, lang: string): string {
+    if (!applyAt) return '';
+    const at = new Date(applyAt).getTime();
+    if (Number.isNaN(at)) return '';
+    const diff = at - nowMs;
+    if (diff <= 0) return '';
+    const mins = Math.ceil(diff / 60000);
+    if (mins < 60) return localizeText(lang, `${mins} min`, `${mins} 分钟`, `${mins} 分鐘`);
+    const hours = Math.floor(mins / 60);
+    const rest = mins % 60;
+    if (rest === 0) return localizeText(lang, `${hours} h`, `${hours} 小时`, `${hours} 小時`);
+    return localizeText(lang, `${hours} h ${rest} min`, `${hours} 小时 ${rest} 分钟`, `${hours} 小時 ${rest} 分鐘`);
+}
+
+// The countdown re-renders itself so a task left open on screen does not
+// keep saying "in 10 minutes" until it is refreshed.
+function TaskDefaultNote(props: {
+    testId: string;
+    applyAt: string;
+    answer: string;
+    lang: string;
+    label: (answer: string, left: string) => string;
+    pendingLabel: (answer: string) => string;
+}) {
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => {
+        // A new question moves the deadline; the countdown must start from
+        // the current clock instead of the mount time of the previous ask.
+        setNow(Date.now());
+        if (!props.applyAt) return;
+        const timer = window.setInterval(() => setNow(Date.now()), 30000);
+        return () => window.clearInterval(timer);
+    }, [props.applyAt]);
+    const left = taskDefaultCountdown(props.applyAt, now, props.lang);
+    return (
+        <p className="desktop-bot-task__default" data-testid={props.testId}>
+            {left ? props.label(props.answer, left) : props.pendingLabel(props.answer)}
+        </p>
+    );
+}
+
+// A self-checking wait is either the desktop the person is still using or a
+// machine that is out of reach. The host's question wording is the signal the
+// task row has; the two waits look different to a person.
+function taskWaitsOnDesktop(row: DesktopBotActiveRunRow): boolean {
+    // Only the wait's own question is evidence: a task title that mentions
+    // the computer must not turn a machine wait into a desktop wait.
+    const text = [row.commitment_open_question, row.commitment_pending_ask?.question]
+        .map(value => String(value || ''))
+        .join(' ');
+    return /桌面|desktop|person[_ -]?busy/i.test(text);
+}
+
 function commitmentTaskState(row: DesktopBotActiveRunRow, fallback: string, lang: string): string {
     const status = (row.commitment_status || '').trim();
     const wait = (row.commitment_wait_reason || '').trim();
     if (!status) return fallback;
     if (status === 'waiting') {
         if (wait === 'user_input' || wait === 'manual_review') return localizeText(lang, 'Waiting for your answer', '等待回复', '等待回覆');
-        if (wait === 'recheck') return localizeText(lang, 'Waiting for the machine', '等机器回来', '等機器回來');
+        if (wait === 'recheck') {
+            if (taskWaitsOnDesktop(row)) return localizeText(lang, 'Waiting for the desktop, continues automatically', '等待桌面空闲，自动继续', '等待桌面空閒，自動繼續');
+            return localizeText(lang, 'Waiting for the machine', '等机器回来', '等機器回來');
+        }
         if (wait === 'user_pause') return localizeText(lang, 'Paused by you', '已暂停', '已暫停');
         if (wait === 'external_job') return localizeText(lang, 'Waiting for external job', '等待外部任务', '等待外部任務');
         if (wait === 'timer') return localizeText(lang, 'Waiting for timer', '等待定时唤醒', '等待定時喚醒');
@@ -1983,6 +2056,14 @@ ${command}`,
             taskResume: 'Resume',
             taskAnswer: 'Answer',
             taskAnswerTitle: 'Answer the MBot',
+            taskAnswerHint: 'This task is waiting for your reply. Tell the MBot what to do next, or pick an option below.',
+            taskAnswerPlaceholder: 'Type your reply…',
+            taskContinueNow: 'Continue now',
+            taskNeedReplyBadge: 'Reply needed',
+            taskWaitDesktopIdle: 'Waiting for the desktop, continues automatically',
+            taskDefaultBadge: 'Default',
+            taskDefaultAuto: (answer: string, left: string) => `No reply in ${left} — continues with "${answer}"`,
+            taskDefaultWillContinue: (answer: string) => `If you do not reply, it will continue with "${answer}"`,
             taskConfirmTitle: 'Answer this task',
             taskConfirmSend: 'Confirm',
             taskOtherAnswer: 'Other reply',
@@ -2386,6 +2467,14 @@ ${command}`,
             taskResume: '繼續',
             taskAnswer: '回覆',
             taskAnswerTitle: '回覆 MBot',
+            taskAnswerHint: '這項任務正在等你回覆。告訴我下一步怎麼做，或選下面的選項。',
+            taskAnswerPlaceholder: '寫下你的回覆…',
+            taskContinueNow: '立即繼續',
+            taskNeedReplyBadge: '需要你回覆',
+            taskWaitDesktopIdle: '等待桌面空閒，自動繼續',
+            taskDefaultBadge: '預設',
+            taskDefaultAuto: (answer: string, left: string) => `未回覆將在 ${left} 後按預設「${answer}」繼續`,
+            taskDefaultWillContinue: (answer: string) => `未回覆時將按預設「${answer}」繼續`,
             taskConfirmTitle: '回覆這項任務',
             taskConfirmSend: '確認',
             taskOtherAnswer: '其他回覆',
@@ -2796,6 +2885,14 @@ ${command}`,
         taskResume: '继续',
         taskAnswer: '回复',
         taskAnswerTitle: '回复 MBot',
+        taskAnswerHint: '这个任务正在等你回复。告诉我下一步怎么做，或选下面的选项。',
+        taskAnswerPlaceholder: '写下你的回复…',
+        taskContinueNow: '立即继续',
+        taskNeedReplyBadge: '需要你回复',
+        taskWaitDesktopIdle: '等待桌面空闲，自动继续',
+        taskDefaultBadge: '默认',
+        taskDefaultAuto: (answer: string, left: string) => `未回复将在 ${left} 后按默认「${answer}」继续`,
+        taskDefaultWillContinue: (answer: string) => `未回复时将按默认「${answer}」继续`,
         taskConfirmTitle: '回复这项任务',
         taskConfirmSend: '确认',
         taskOtherAnswer: '其他回复',
@@ -7572,7 +7669,21 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
     const answerCommitment = async (botId: string, row: DesktopBotActiveRunRow, preset = '') => {
         const commitmentId = (row.commitment_id || '').trim();
         if (!commitmentId) return;
-        const answer = preset.trim();
+        let answer = preset.trim();
+        if (!answer) {
+            // Without a recorded question the dialog still says what kind of
+            // reply is wanted and what the task is, instead of only the title:
+            // "回复" with nothing to answer is what left the person guessing.
+            const openQuestion = (row.commitment_open_question || row.commitment_pending_ask?.question || '').trim();
+            const promptMessage = openQuestion || [text.taskAnswerHint, row.task || ''].filter(Boolean).join('\n');
+            const typed = await showPrompt(promptMessage, text.taskAnswerTitle, {
+                confirmText: text.send,
+                cancelText: text.cancel,
+                placeholder: text.taskAnswerPlaceholder,
+            });
+            if (typed === null) return;
+            answer = typed.trim();
+        }
         if (!answer || userIdRef.current !== userId) return;
         const resumingStep = localizeText(lang, 'Answer sent, resuming…', '已收到回复，正在继续…', '已收到回覆，正在繼續…');
         await runCommitmentCommand(botId, row, () => AnswerDesktopBotCommitment(botId, commitmentId, answer), text.taskAnswered, () => {
@@ -11770,6 +11881,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const rawStep = taskStepText(row);
                                         const rawQuestion = String(row.commitment_open_question || '').trim();
                                         const pendingAsk = row.commitment_pending_ask;
+                                        const defaultAnswer = taskDefaultAnswerOf(row);
                                         const rawPendingQuestion = String(pendingAsk?.question || '').trim();
                                         const fullQuestion = rawQuestion || rawPendingQuestion;
                                         // Suppress step when it merely echoes the open question so the
@@ -11783,6 +11895,8 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         const priority = row.commitment_priority || 0;
                                         const waitReason = row.commitment_wait_reason || '';
                                         const userPaused = row.paused === true || waitReason === 'user_pause';
+                                        const needsReplyBadge = (waitReason === 'user_input' || waitReason === 'manual_review') && !defaultAnswer;
+                                        const recheckWait = waitReason === 'recheck' && row.commitment_status === 'waiting';
                                         const waitsOnPerson = waitReason === 'user_input' || waitReason === 'manual_review';
                                         const commitmentId = (row.commitment_id || '').trim();
                                         const commitmentLiveWait = row.commitment_status !== 'in_progress' && row.commitment_status !== 'completed' && row.commitment_status !== 'closed';
@@ -11797,7 +11911,10 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                         // checks without ending the work.
                                         const controlPausable = row.commitment_status === 'open' || (row.commitment_status === 'waiting' && (waitReason === 'external_job' || waitReason === 'timer' || waitReason === 'user_input' || waitReason === 'manual_review' || waitReason === 'recheck'));
                                         const canPause = !!commitmentId && !row.stale && !userPaused && ((!!row.run_id && row.status === 'running') || controlPausable);
-                                        const canResume = !!commitmentId && userPaused;
+                                        // A self-checking wait can also be pushed forward now: the
+                                        // person may know the desktop is free without waiting for the
+                                        // next check tick.
+                                        const canResume = !!commitmentId && (userPaused || recheckWait);
                                         const rowFlags = { queued, userPaused, needsAnswer };
                                         const tone = commitmentTaskTone(row, rowFlags);
                                         const glyph = commitmentTaskGlyph(row, rowFlags);
@@ -11833,7 +11950,7 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                                 </TaskIconButton>
                                                             ) : null}
                                                             {canResume ? (
-                                                                <TaskIconButton testId={`desktop-bot-task-resume-${commitmentId}`} label={text.taskResume} disabled={!!taskBusy[key]} onClick={() => { void resumeActiveRun(selected.id, row); }}>
+                                                                <TaskIconButton testId={`desktop-bot-task-resume-${commitmentId}`} label={recheckWait && !userPaused ? text.taskContinueNow : text.taskResume} disabled={!!taskBusy[key]} onClick={() => { void resumeActiveRun(selected.id, row); }}>
                                                                     <TaskPlayIcon />
                                                                 </TaskIconButton>
                                                             ) : null}
@@ -11849,12 +11966,16 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                     </div>
                                                     <div className="desktop-bot-schedule__when">
                                                         <span className={`desktop-bot-task__state ${tone}`}><i aria-hidden="true" />{state}</span>
+                                                        {needsReplyBadge ? <span className="desktop-bot-task__badge is-required" data-testid={`desktop-bot-task-required-${row.commitment_id}`}>{text.taskNeedReplyBadge}</span> : null}
                                                         {metaBits.length > 0 ? <span className="desktop-bot-task__meta">{metaBits.join(' · ')}</span> : null}
                                                         {row.run_id ? <span className="desktop-bot-task__run" title={row.run_id}>{shortRunId(row.run_id)}</span> : null}
                                                     </div>
                                                     {step ? <p className="desktop-bot-schedule__action">{step}</p> : null}
                                                     {!showConfirmBlock && rawQuestion ? (
                                                         <p className="desktop-bot-schedule__action" data-testid="desktop-bot-task-question">{rawQuestion}</p>
+                                                    ) : null}
+                                                    {needsAnswer && !rawQuestion && !rawPendingQuestion ? (
+                                                        <p className="desktop-bot-schedule__action desktop-bot-task__answer-hint" data-testid="desktop-bot-task-answer-hint">{text.taskAnswerHint}</p>
                                                     ) : null}
                                                     {showConfirmBlock ? (
                                                         <DesktopBotTaskConfirm
@@ -11866,6 +11987,18 @@ export function DesktopBotWorkspace({ lang, userId, listCollapsed = false }: { l
                                                             draft={draft}
                                                             freeOpen={inlineOpen}
                                                             multiPicks={multiPicks}
+                                                            defaultAnswer={defaultAnswer}
+                                                            defaultBadgeLabel={text.taskDefaultBadge}
+                                                            defaultNote={defaultAnswer ? (
+                                                                <TaskDefaultNote
+                                                                    testId={`desktop-bot-task-default-${commitmentId}`}
+                                                                    applyAt={pendingAsk?.default_apply_at || ''}
+                                                                    answer={defaultAnswer}
+                                                                    lang={lang}
+                                                                    label={text.taskDefaultAuto}
+                                                                    pendingLabel={text.taskDefaultWillContinue}
+                                                                />
+                                                            ) : null}
                                                             onDraftChange={value => setTaskReplyDrafts(prev => ({ ...prev, [commitmentId]: value }))}
                                                             onToggleFree={open => setTaskFreeReplyOpen(prev => ({ ...prev, [commitmentId]: open }))}
                                                             onToggleMulti={option => {

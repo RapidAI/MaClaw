@@ -16,6 +16,11 @@ const (
 	sessionMetaPendingAskUserOptions         = "pending_ask_user_options_json"
 	sessionMetaPendingRouteClarification     = "pending_route_clarification"
 	sessionMetaPendingRouteClarificationJSON = "pending_route_candidates_json"
+
+	sessionMetaPendingAskUserRequirement    = "pending_ask_user_requirement"
+	sessionMetaPendingAskUserDefaultAnswer  = "pending_ask_user_default_answer"
+	sessionMetaPendingAskUserAskedAt        = "pending_ask_user_asked_at"
+	sessionMetaPendingAskUserDefaultApplyAt = "pending_ask_user_default_apply_at"
 )
 
 // sessionMetaPendingAskUserHandoffAnswers marks a pending handoff ask whose
@@ -75,6 +80,10 @@ func pendingAskOfSession(sess Session) *SessionPendingAsk {
 		InputType:      strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserInputType]),
 		Options:        parsePendingAskUserOptions(sess.Metadata[sessionMetaPendingAskUserOptions]),
 		HandoffAnswers: strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserHandoffAnswers]) == "1",
+		Requirement:    strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserRequirement]),
+		DefaultAnswer:  strings.TrimSpace(sess.Metadata[sessionMetaPendingAskUserDefaultAnswer]),
+		AskedAt:        parsePendingAskTime(sess.Metadata[sessionMetaPendingAskUserAskedAt]),
+		DefaultApplyAt: parsePendingAskTime(sess.Metadata[sessionMetaPendingAskUserDefaultApplyAt]),
 	}
 	if ask.Question == "" && len(ask.Options) == 0 {
 		return nil
@@ -162,6 +171,10 @@ func clearPendingAskUserMetadata(metadata map[string]string) map[string]string {
 	delete(next, sessionMetaPendingAskUserHandoffAnswers)
 	delete(next, sessionMetaPendingRouteClarification)
 	delete(next, sessionMetaPendingRouteClarificationJSON)
+	delete(next, sessionMetaPendingAskUserRequirement)
+	delete(next, sessionMetaPendingAskUserDefaultAnswer)
+	delete(next, sessionMetaPendingAskUserAskedAt)
+	delete(next, sessionMetaPendingAskUserDefaultApplyAt)
 	return next
 }
 
@@ -181,6 +194,18 @@ func setPendingAskUserMetadata(metadata map[string]string, values map[string]str
 	}
 	if strings.TrimSpace(values[metaAskUserHandoffAnswers]) == "1" {
 		next[sessionMetaPendingAskUserHandoffAnswers] = "1"
+	}
+	if requirement := strings.TrimSpace(values[metaAskUserRequirement]); requirement != "" {
+		next[sessionMetaPendingAskUserRequirement] = requirement
+	}
+	if defaultAnswer := strings.TrimSpace(values[metaAskUserDefaultAnswer]); defaultAnswer != "" {
+		next[sessionMetaPendingAskUserDefaultAnswer] = defaultAnswer
+	}
+	if askedAt := strings.TrimSpace(values[metaAskUserAskedAt]); askedAt != "" {
+		next[sessionMetaPendingAskUserAskedAt] = askedAt
+	}
+	if applyAt := strings.TrimSpace(values[metaAskUserDefaultApplyAt]); applyAt != "" {
+		next[sessionMetaPendingAskUserDefaultApplyAt] = applyAt
 	}
 	return next
 }

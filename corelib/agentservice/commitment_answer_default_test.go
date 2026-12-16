@@ -1,0 +1,643 @@
+package agentservice
+
+import (
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestWaitingPolicyAndDefaultAnswerComeFromTheAsk(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	question := "这次用哪个路径？"
+	// The deadline has already passed so the wakeup is due the way it is in
+	// production; a future deadline is not allowed to apply.
+	askedAt := time.Now().UTC().Add(-12 * time.Minute)
+	assistant := Message{
+		ID:         "msg_default_ask",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       MessageRoleAssistant,
+		Content:    question,
+		Metadata: map[string]string{
+			metaAskUserQuestion:       question,
+			metaAskUserInputType:      "choice",
+			metaAskUserOptionsJSON:    "[" + strconv.Quote("继续用 InferX") + "," + strconv.Quote("先观察") + "]",
+			metaAskUserRequirement:    AnswerRequirementDefaultable,
+			metaAskUserDefaultAnswer:  "继续用 InferX",
+			metaAskUserAskedAt:        strconv.FormatInt(askedAt.Unix(), 10),
+			metaAskUserDefaultApplyAt: strconv.FormatInt(askedAt.Add(10*time.Minute).Unix(), 10),
+		},
+	}
+	if err := store.SaveMessage(assistant); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-default-policy",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "整理周报",
+		Request:   "帮我整理周报",
+	})
+	if err != nil || !ok {
+		t.Fatalf("CreateCommitmentIdempotent ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE commitments SET status=?,wait_reason=? WHERE id=?", CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+		t.Fatalf("park: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_default", CommitmentID: c.ID, RunID: "run_default", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{
+		ID:                 "run_default",
+		TenantID:           p.TenantID,
+		UserID:             p.UserID,
+		InstanceID:         inst.ID,
+		SessionID:          sess.ID,
+		AssistantMessageID: assistant.ID,
+		Status:             RunStatusPaused,
+	}
+	svc.syncCommitmentOpenQuestion(store, lease, run)
+
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.AnswerRequirement != AnswerRequirementDefaultable || got.DefaultAnswer != "继续用 InferX" {
+		t.Fatalf("policy = (%q,%q), want defaultable with the declared option", got.AnswerRequirement, got.DefaultAnswer)
+	}
+	if got.DefaultApplyAt.IsZero() || got.DefaultApplyAt.Sub(askedAt.Add(10*time.Minute)).Abs() > time.Second {
+		t.Fatalf("default apply at = %v, want askedAt+10m", got.DefaultApplyAt)
+	}
+
+	// The projection carries the contract so the task list can show the
+	// default choice and its countdown.
+	items, err := svc.ListCommitmentProjectionsForPrincipal(ctx, p, 10)
+	if err != nil {
+		t.Fatalf("ListCommitmentProjectionsForPrincipal: %v", err)
+	}
+	var proj *CommitmentProjection
+	for i := range items {
+		if items[i].ID == c.ID {
+			proj = &items[i]
+			break
+		}
+	}
+	if proj == nil || proj.PendingAsk == nil {
+		t.Fatalf("projection missing pending ask: %#v", items)
+	}
+	if proj.AnswerRequirement != AnswerRequirementDefaultable || proj.DefaultAnswer != "继续用 InferX" {
+		t.Fatalf("projection policy = (%q,%q)", proj.AnswerRequirement, proj.DefaultAnswer)
+	}
+	if proj.PendingAsk.Requirement != AnswerRequirementDefaultable || proj.PendingAsk.DefaultAnswer != "继续用 InferX" {
+		t.Fatalf("pending ask policy = (%q,%q)", proj.PendingAsk.Requirement, proj.PendingAsk.DefaultAnswer)
+	}
+	if proj.PendingAsk.DefaultApplyAt.IsZero() || proj.PendingAsk.AskedAt.IsZero() {
+		t.Fatalf("pending ask times = asked:%v apply:%v, want both set", proj.PendingAsk.AskedAt, proj.PendingAsk.DefaultApplyAt)
+	}
+
+	if !svc.ensureDefaultAnswerWakeup(ctx, store, got) {
+		t.Fatal("a defaultable wait must plan the default-answer wakeup")
+	}
+	var payloadRaw string
+	if err := store.db.QueryRowContext(ctx, "SELECT payload_json FROM wakeups WHERE commitment_id=? AND reason=?", c.ID, CommitmentAnswerDefaultReason).Scan(&payloadRaw); err != nil {
+		t.Fatalf("default wakeup missing: %v", err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(payloadRaw), &payload); err != nil {
+		t.Fatalf("decode wakeup payload: %v", err)
+	}
+	if payload["default_answer"] != "继续用 InferX" || payload["requirement"] != AnswerRequirementDefaultable {
+		t.Fatalf("wakeup payload = %#v", payload)
+	}
+	if payload["apply_at"] != strconv.FormatInt(got.DefaultApplyAt.Unix(), 10) {
+		t.Fatalf("wakeup apply_at = %q, want the commitment deadline %d", payload["apply_at"], got.DefaultApplyAt.Unix())
+	}
+
+	if err := svc.executeDefaultAnswerWakeup(ctx, store, got, Wakeup{ID: "wk_default", Payload: payloadRaw}); err != nil {
+		t.Fatalf("executeDefaultAnswerWakeup: %v", err)
+	}
+	after, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment after default: %v", err)
+	}
+	if after.AnswerRequirement != AnswerRequirementRequired || after.DefaultAnswer != "" || !after.DefaultApplyAt.IsZero() {
+		t.Fatalf("policy after default = (%q,%q,%v), want cleared", after.AnswerRequirement, after.DefaultAnswer, after.DefaultApplyAt)
+	}
+	var answerPayloadRaw string
+	if err := store.db.QueryRowContext(ctx, "SELECT payload_json FROM wakeups WHERE commitment_id=? AND reason='question_answered' AND payload_json LIKE '%answer_source%'", c.ID).Scan(&answerPayloadRaw); err != nil {
+		t.Fatalf("question_answered wakeup missing: %v", err)
+	}
+	var answerPayload map[string]string
+	if err := json.Unmarshal([]byte(answerPayloadRaw), &answerPayload); err != nil {
+		t.Fatalf("decode answer payload: %v", err)
+	}
+	if answerPayload["answer_source"] != "default" || answerPayload["answer"] != "继续用 InferX" {
+		t.Fatalf("answer payload = %#v, want the default with default provenance", answerPayload)
+	}
+	var applied int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type=?", c.ID, commitmentEventAnswerDefaultApplied).Scan(&applied); err != nil {
+		t.Fatalf("count applied events: %v", err)
+	}
+	if applied != 1 {
+		t.Fatalf("answer_default_applied events = %d, want 1", applied)
+	}
+	var notices int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM notification_outbox WHERE id=?", "notice:answer-default:"+c.ID).Scan(&notices); err != nil {
+		t.Fatalf("count notifications: %v", err)
+	}
+	if notices != 1 {
+		t.Fatalf("default-answer notifications = %d, want 1", notices)
+	}
+	snapshot, err := store.CommitmentMetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("CommitmentMetricsSnapshot: %v", err)
+	}
+	if snapshot.DefaultableQuestionsOfferedTotal != 1 || snapshot.DefaultAnswersAppliedTotal != 1 || snapshot.DefaultAnswersSkippedTotal != 0 || snapshot.DefaultAnswerAppliedRate != 1 {
+		t.Fatalf("metrics = %+v, want 1 offered / 1 applied / 0 skipped / rate 1", snapshot)
+	}
+}
+
+func TestWaitingPolicySurvivesARunWithoutANewQuestion(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	plain := Message{
+		ID: "msg_plain_report", SessionID: sess.ID, TenantID: p.TenantID,
+		UserID: p.UserID, InstanceID: inst.ID, Role: MessageRoleAssistant,
+		Content: "进度汇报：还在等你的回复。", Metadata: map[string]string{},
+	}
+	if err := store.SaveMessage(plain); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-keep-policy", TenantID: p.TenantID, UserID: p.UserID,
+		BotID: inst.ID, SessionID: sess.ID, Title: "整理周报", Request: "帮我整理周报",
+	})
+	if err != nil || !ok {
+		t.Fatalf("CreateCommitmentIdempotent ok=%v err=%v", ok, err)
+	}
+	applyAt := time.Now().UTC().Add(8 * time.Minute).Truncate(time.Second)
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE commitments SET status=?,wait_reason=?,open_question=?,answer_requirement=?,default_answer=?,default_apply_at=? WHERE id=?",
+		CommitmentStatusWaiting, CommitmentWaitUserInput, "这次用哪个路径？", AnswerRequirementDefaultable, "继续用 InferX", applyAt.Unix(), c.ID); err != nil {
+		t.Fatalf("seed policy: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_keep", CommitmentID: c.ID, RunID: "run_keep", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{ID: "run_keep", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID, AssistantMessageID: plain.ID, Status: RunStatusPaused}
+	svc.syncCommitmentOpenQuestion(store, lease, run)
+
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.OpenQuestion != "这次用哪个路径？" {
+		t.Fatalf("open question = %q, want the still-open one", got.OpenQuestion)
+	}
+	if got.AnswerRequirement != AnswerRequirementDefaultable || got.DefaultAnswer != "继续用 InferX" || got.DefaultApplyAt.Unix() != applyAt.Unix() {
+		t.Fatalf("policy = (%q,%q,%v), want the existing default kept", got.AnswerRequirement, got.DefaultAnswer, got.DefaultApplyAt)
+	}
+}
+
+func TestUnsafeQuestionNeverGetsADefault(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	question := "现在发布，还是先存草稿？"
+	assistant := Message{
+		ID:         "msg_unsafe_ask",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       MessageRoleAssistant,
+		Content:    question,
+		Metadata: map[string]string{
+			metaAskUserQuestion:       question,
+			metaAskUserInputType:      "choice",
+			metaAskUserOptionsJSON:    "[" + strconv.Quote("现在发布") + "," + strconv.Quote("先存草稿") + "]",
+			metaAskUserRequirement:    AnswerRequirementDefaultable,
+			metaAskUserDefaultAnswer:  "先存草稿",
+			metaAskUserAskedAt:        strconv.FormatInt(time.Now().UTC().Unix(), 10),
+			metaAskUserDefaultApplyAt: strconv.FormatInt(time.Now().UTC().Add(10*time.Minute).Unix(), 10),
+		},
+	}
+	if err := store.SaveMessage(assistant); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-unsafe-policy",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "发布周报",
+		Request:   "把周报发布出去",
+	})
+	if err != nil || !ok {
+		t.Fatalf("CreateCommitmentIdempotent ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE commitments SET status=?,wait_reason=? WHERE id=?", CommitmentStatusWaiting, CommitmentWaitUserInput, c.ID); err != nil {
+		t.Fatalf("park: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_unsafe", CommitmentID: c.ID, RunID: "run_unsafe", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{ID: "run_unsafe", TenantID: p.TenantID, UserID: p.UserID, InstanceID: inst.ID, SessionID: sess.ID, AssistantMessageID: assistant.ID, Status: RunStatusPaused}
+	svc.syncCommitmentOpenQuestion(store, lease, run)
+
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.AnswerRequirement != AnswerRequirementRequired || got.DefaultAnswer != "" || !got.DefaultApplyAt.IsZero() {
+		t.Fatalf("publishing question kept a default: (%q,%q,%v)", got.AnswerRequirement, got.DefaultAnswer, got.DefaultApplyAt)
+	}
+	if svc.ensureDefaultAnswerWakeup(ctx, store, got) {
+		t.Fatal("a required wait must not plan a default-answer wakeup")
+	}
+	var wakeups int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason=?", c.ID, CommitmentAnswerDefaultReason).Scan(&wakeups); err != nil {
+		t.Fatalf("count wakeups: %v", err)
+	}
+	if wakeups != 0 {
+		t.Fatalf("default wakeups = %d, want 0", wakeups)
+	}
+	snapshot, err := store.CommitmentMetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("CommitmentMetricsSnapshot: %v", err)
+	}
+	if snapshot.DefaultableQuestionsOfferedTotal != 0 || snapshot.DefaultAnswersAppliedTotal != 0 {
+		t.Fatalf("unsafe question metrics = %+v, want no defaultable event", snapshot)
+	}
+}
+
+func TestDefaultAnswerRechecksSafetyBeforeItApplies(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-unsafe-apply",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "发邮件",
+		Request:   "把这份周报发出去",
+	})
+	if err != nil || !ok {
+		t.Fatalf("CreateCommitmentIdempotent ok=%v err=%v", ok, err)
+	}
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE commitments SET status=?,wait_reason=?,open_question=?,answer_requirement=?,default_answer=?,default_apply_at=? WHERE id=?",
+		CommitmentStatusWaiting, CommitmentWaitUserInput, "现在发送邮件吗？", AnswerRequirementDefaultable, "先发送", time.Now().UTC().Add(-5*time.Minute).Unix(), c.ID); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	wakePayload := `{"default_answer":"先发送","requirement":"defaultable","apply_at":"` + strconv.FormatInt(got.DefaultApplyAt.Unix(), 10) + `"}`
+	if err := svc.executeDefaultAnswerWakeup(ctx, store, got, Wakeup{ID: "wk_unsafe", Payload: wakePayload}); err != nil {
+		t.Fatalf("executeDefaultAnswerWakeup: %v", err)
+	}
+	after, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment after: %v", err)
+	}
+	if after.Status != CommitmentStatusWaiting || after.WaitReason != CommitmentWaitUserInput {
+		t.Fatalf("unsafe default moved the commitment to (%q,%q)", after.Status, after.WaitReason)
+	}
+	if after.AnswerRequirement != AnswerRequirementRequired || after.DefaultAnswer != "" {
+		t.Fatalf("unsafe default stayed on the commitment: (%q,%q)", after.AnswerRequirement, after.DefaultAnswer)
+	}
+	var skipped, applied int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type=?", c.ID, commitmentEventAnswerDefaultSkipped).Scan(&skipped); err != nil {
+		t.Fatalf("count skipped events: %v", err)
+	}
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM commitment_events WHERE commitment_id=? AND type=?", c.ID, commitmentEventAnswerDefaultApplied).Scan(&applied); err != nil {
+		t.Fatalf("count applied events: %v", err)
+	}
+	if skipped != 1 || applied != 0 {
+		t.Fatalf("skipped=%d applied=%d, want 1/0", skipped, applied)
+	}
+	snapshot, err := store.CommitmentMetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("CommitmentMetricsSnapshot: %v", err)
+	}
+	if snapshot.DefaultAnswersSkippedTotal != 1 || snapshot.DefaultAnswersAppliedTotal != 0 || snapshot.DefaultAnswerAppliedRate != 0 {
+		t.Fatalf("unsafe apply metrics = %+v, want 1 skipped / 0 applied / rate 0", snapshot)
+	}
+}
+
+func TestDefaultAnswerSafetyReadsTheSessionQuestionWhenOpenQuestionIsEmpty(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	c := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess, "bot_default_question", "msg-default-question", "发送周报", "现在发送邮件吗？", []string{"先发送", "取消"})
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE commitments SET open_question='',answer_requirement=?,default_answer=?,default_apply_at=? WHERE id=?",
+		AnswerRequirementDefaultable, "先发送", time.Now().UTC().Add(5*time.Minute).Unix(), c.ID); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.OpenQuestion != "" {
+		t.Fatalf("open question = %q, want empty for the fallback case", got.OpenQuestion)
+	}
+	if svc.defaultAnswerStillSafe(ctx, store, got, "先发送") {
+		t.Fatal("the session ask's unsafe question must still reject the default when OpenQuestion is empty")
+	}
+}
+
+func TestDefaultAnswerAppliedRateIsClampedToOne(t *testing.T) {
+	ctx, store, _, p, inst, sess := notificationDelivererTestService(t)
+	c, ok, err := store.CreateCommitmentIdempotent(ctx, CreateCommitmentInput{
+		MessageID: "msg-rate-clamp",
+		TenantID:  p.TenantID,
+		UserID:    p.UserID,
+		BotID:     inst.ID,
+		SessionID: sess.ID,
+		Title:     "整理周报",
+		Request:   "帮我整理周报",
+	})
+	if err != nil || !ok {
+		t.Fatalf("CreateCommitmentIdempotent ok=%v err=%v", ok, err)
+	}
+	if err := store.AppendCommitmentEvent(ctx, c.ID, commitmentEventAnswerDefaultOffered, "test", `{}`); err != nil {
+		t.Fatalf("append offered: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := store.AppendCommitmentEvent(ctx, c.ID, commitmentEventAnswerDefaultApplied, "test", `{}`); err != nil {
+			t.Fatalf("append applied: %v", err)
+		}
+	}
+	snapshot, err := store.CommitmentMetricsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("CommitmentMetricsSnapshot: %v", err)
+	}
+	if snapshot.DefaultableQuestionsOfferedTotal != 1 || snapshot.DefaultAnswersAppliedTotal != 2 {
+		t.Fatalf("metrics = %+v, want 1 offered and 2 applied", snapshot)
+	}
+	if snapshot.DefaultAnswerAppliedRate != 1 {
+		t.Fatalf("applied rate = %v, want it clamped at 1", snapshot.DefaultAnswerAppliedRate)
+	}
+}
+
+func TestDesktopBusyCommitmentParksOnSelfCheckAndFallsBack(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+
+	const busyQuestion = "你正在用这个桌面，等你交还了我再接着做。"
+	if err := store.SaveMessage(Message{
+		ID:         "msg_busy_ask",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       MessageRoleAssistant,
+		Content:    busyQuestion,
+		Metadata: map[string]string{
+			metaAskUserQuestion:  busyQuestion,
+			metaAskUserInputType: "text",
+		},
+	}); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_busy", CommitmentID: c.ID, RunID: "run_busy", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{
+		ID:                 "run_busy",
+		TenantID:           p.TenantID,
+		UserID:             p.UserID,
+		InstanceID:         inst.ID,
+		SessionID:          sess.ID,
+		AssistantMessageID: "msg_busy_ask",
+		Status:             RunStatusPaused,
+		Metadata:           map[string]string{TaskOutcomeKey: TaskOutcomeBlocked},
+	}
+	svc.parkMachineConditionCommitment(store, lease, run)
+
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if got.WaitReason != CommitmentWaitRecheck {
+		t.Fatalf("wait reason = %q, want recheck for a desktop-busy wait", got.WaitReason)
+	}
+	var payloadRaw string
+	if err := store.db.QueryRowContext(ctx, "SELECT payload_json FROM wakeups WHERE commitment_id=? AND reason=? ORDER BY rowid DESC LIMIT 1", c.ID, CommitmentBlockerRecheckReason).Scan(&payloadRaw); err != nil {
+		t.Fatalf("desktop recheck wakeup missing: %v", err)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(payloadRaw), &payload); err != nil {
+		t.Fatalf("decode wakeup payload: %v", err)
+	}
+	if payload["condition_kind"] != CommitmentConditionDesktopBusy {
+		t.Fatalf("condition_kind = %q, want %q", payload["condition_kind"], CommitmentConditionDesktopBusy)
+	}
+	for attempt := 2; attempt <= CommitmentDesktopBusyMaxAttempts; attempt++ {
+		gotAttempt, planned, err := svc.ScheduleDesktopBusyCheck(ctx, c.ID, "person_busy", inst.ID)
+		if err != nil || !planned || gotAttempt != attempt {
+			t.Fatalf("attempt %d: planned=%v err=%v", gotAttempt, planned, err)
+		}
+	}
+	attempt, planned, err := svc.ScheduleDesktopBusyCheck(ctx, c.ID, "person_busy", inst.ID)
+	if err != nil {
+		t.Fatalf("exhausted ScheduleDesktopBusyCheck: %v", err)
+	}
+	if planned || attempt != CommitmentDesktopBusyMaxAttempts+1 {
+		t.Fatalf("exhausted check: attempt=%d planned=%v, want %d/false", attempt, planned, CommitmentDesktopBusyMaxAttempts+1)
+	}
+	if err := svc.FallbackCommitmentToPerson(ctx, c.ID, CommitmentDesktopBusyFallbackAsk); err != nil {
+		t.Fatalf("FallbackCommitmentToPerson: %v", err)
+	}
+	after, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment after fallback: %v", err)
+	}
+	if after.WaitReason != CommitmentWaitUserInput || after.AnswerRequirement != AnswerRequirementRequired {
+		t.Fatalf("fallback = (%q,%q), want a required person wait", after.WaitReason, after.AnswerRequirement)
+	}
+	if !strings.Contains(after.OpenQuestion, "用完了桌面") {
+		t.Fatalf("fallback question = %q, want the resume hint", after.OpenQuestion)
+	}
+}
+
+func TestDesktopBusyWaitResumesNowWhenThePersonAsks(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, inst, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+
+	const busyQuestion = "你正在用这个桌面，等你交还了我再接着做。"
+	if err := store.SaveMessage(Message{
+		ID:         "msg_busy_now",
+		SessionID:  sess.ID,
+		TenantID:   p.TenantID,
+		UserID:     p.UserID,
+		InstanceID: inst.ID,
+		Role:       MessageRoleAssistant,
+		Content:    busyQuestion,
+		Metadata: map[string]string{
+			metaAskUserQuestion:  busyQuestion,
+			metaAskUserInputType: "text",
+		},
+	}); err != nil {
+		t.Fatalf("SaveMessage: %v", err)
+	}
+	lease := WorkerLease{LeaseID: "lease_busy_now", CommitmentID: c.ID, RunID: "run_busy_now", ExecutionEpoch: c.ExecutionEpoch, WorkerType: "maclawsrv"}
+	run := &Run{
+		ID:                 "run_busy_now",
+		TenantID:           p.TenantID,
+		UserID:             p.UserID,
+		InstanceID:         inst.ID,
+		SessionID:          sess.ID,
+		AssistantMessageID: "msg_busy_now",
+		Status:             RunStatusPaused,
+		Metadata:           map[string]string{TaskOutcomeKey: TaskOutcomeBlocked},
+	}
+	svc.parkMachineConditionCommitment(store, lease, run)
+
+	state, err := svc.ResumeCommitment(ctx, p, c.ID)
+	if err != nil {
+		t.Fatalf("ResumeCommitment: %v", err)
+	}
+	if state == nil || state.Outcome != "resumed" {
+		t.Fatalf("resume state = %#v, want resumed", state)
+	}
+	var recoveryPayload string
+	if err := store.db.QueryRowContext(ctx, "SELECT payload_json FROM commitment_events WHERE commitment_id=? AND type='recovery_started' ORDER BY rowid DESC LIMIT 1", c.ID).Scan(&recoveryPayload); err != nil {
+		t.Fatalf("recovery event missing: %v", err)
+	}
+	if !strings.Contains(recoveryPayload, "condition_cleared") {
+		t.Fatalf("recovery event = %q, want condition_cleared", recoveryPayload)
+	}
+}
+
+func TestWaitingReminderListsOptionsDefaultAndRhythm(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	applyAt := time.Now().UTC().Add(8 * time.Minute).Truncate(time.Second)
+	c := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess, "bot_remind", "msg-remind-park", "整理周报", "这次用哪个路径？", []string{"继续用 InferX", "先观察"})
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE commitments SET priority=?, open_question=?, answer_requirement=?, default_answer=?, default_apply_at=?, updated_at=? WHERE id=?",
+		5, "这次用哪个路径？", AnswerRequirementDefaultable, "继续用 InferX", applyAt.Unix(), time.Now().UTC().Unix(), c.ID); err != nil {
+		t.Fatalf("seed reminder: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if err := svc.executeUserInputReminder(ctx, store, got, Wakeup{ID: "wk_remind"}); err != nil {
+		t.Fatalf("executeUserInputReminder: %v", err)
+	}
+	var body, payloadRaw string
+	if err := store.db.QueryRowContext(ctx, "SELECT body, payload_json FROM notification_outbox WHERE id=?", "notice:remind:"+c.ID+":wk_remind").Scan(&body, &payloadRaw); err != nil {
+		t.Fatalf("reminder outbox missing: %v", err)
+	}
+	if !strings.Contains(body, "可回复的选项：A. 继续用 InferX / B. 先观察") {
+		t.Fatalf("reminder body = %q, want the replyable options", body)
+	}
+	if !strings.Contains(body, "按默认「继续用 InferX」继续") {
+		t.Fatalf("reminder body = %q, want the default note", body)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(payloadRaw), &payload); err != nil {
+		t.Fatalf("decode reminder payload: %v", err)
+	}
+	for _, key := range []string{"commitment_id", "session_id", "bot_id", "timeout_sec"} {
+		if _, ok := payload[key]; !ok {
+			t.Errorf("reminder payload missing %q: %#v", key, payload)
+		}
+	}
+	if payload["commitment_id"] != c.ID || payload["session_id"] != sess.ID || payload["bot_id"] != "bot_remind" {
+		t.Fatalf("reminder payload ids = %#v", payload)
+	}
+	if timeout, ok := payload["timeout_sec"].(float64); !ok || int64(timeout) != int64(commitmentWaitingCloseAfter/time.Second) {
+		t.Fatalf("reminder timeout_sec = %v, want %v", payload["timeout_sec"], int64(commitmentWaitingCloseAfter/time.Second))
+	}
+	var wakeAt int64
+	if err := store.db.QueryRowContext(ctx, "SELECT wake_at FROM wakeups WHERE commitment_id=? AND reason='user_input_reminder' ORDER BY rowid DESC LIMIT 1", c.ID).Scan(&wakeAt); err != nil {
+		t.Fatalf("next reminder wakeup missing: %v", err)
+	}
+	next := time.Unix(wakeAt, 0).UTC()
+	want := time.Now().UTC().Add(6 * time.Hour)
+	if d := next.Sub(want); d < -3*time.Minute || d > 3*time.Minute {
+		t.Fatalf("next reminder at %v, want about 6h from now (%v)", next, want)
+	}
+}
+
+func TestWaitingReminderPolicyRespectsRequirement(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	optional := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess, "bot_remind_opt", "msg-remind-opt", "整理周报", "这次用哪个路径？", []string{"继续用 InferX", "先观察"})
+	if _, err := store.db.ExecContext(ctx, "UPDATE commitments SET answer_requirement=? WHERE id=?", AnswerRequirementOptional, optional.ID); err != nil {
+		t.Fatalf("seed optional: %v", err)
+	}
+	gotOptional, err := store.GetCommitment(ctx, optional.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment optional: %v", err)
+	}
+	if svc.ensureWaitingCommitmentReminder(ctx, store, gotOptional, time.Hour) {
+		t.Fatal("an optional notice must not schedule a reminder")
+	}
+	var count int
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1) FROM wakeups WHERE commitment_id=? AND reason='user_input_reminder'", optional.ID).Scan(&count); err != nil {
+		t.Fatalf("count optional reminders: %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("optional reminder wakeups = %d, want 0", count)
+	}
+}
+
+func TestDefaultableReminderFiresBeforeTheDeadline(t *testing.T) {
+	ctx, store, svc, p, inst, sess := notificationDelivererTestService(t)
+	applyAt := time.Now().UTC().Add(5 * time.Minute).Truncate(time.Second)
+	c := parkWaitingCommitmentForRoute(t, ctx, store, svc, p, inst, sess, "bot_remind_default", "msg-remind-default", "整理周报", "这次用哪个路径？", []string{"继续用 InferX", "先观察"})
+	if _, err := store.db.ExecContext(ctx,
+		"UPDATE commitments SET answer_requirement=?, default_answer=?, default_apply_at=? WHERE id=?",
+		AnswerRequirementDefaultable, "继续用 InferX", applyAt.Unix(), c.ID); err != nil {
+		t.Fatalf("seed defaultable: %v", err)
+	}
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	if !svc.ensureWaitingCommitmentReminder(ctx, store, got, time.Hour) {
+		t.Fatal("a defaultable wait must schedule its reminder")
+	}
+	var wakeAt int64
+	if err := store.db.QueryRowContext(ctx, "SELECT wake_at FROM wakeups WHERE commitment_id=? AND reason='user_input_reminder' ORDER BY rowid DESC LIMIT 1", c.ID).Scan(&wakeAt); err != nil {
+		t.Fatalf("reminder wakeup missing: %v", err)
+	}
+	next := time.Unix(wakeAt, 0).UTC()
+	want := applyAt.Add(-time.Minute)
+	if d := next.Sub(want); d < -30*time.Second || d > 30*time.Second {
+		t.Fatalf("reminder at %v, want about one minute before the default deadline %v", next, want)
+	}
+}
+
+func TestConditionWaitNoticeIsQueuedOnce(t *testing.T) {
+	ctx := context.Background()
+	store, svc, p, _, sess := newMachineWaitFixture(t)
+	c := createMachineWaitCommitment(t, store, p, sess.ID)
+	got, err := store.GetCommitment(ctx, c.ID)
+	if err != nil {
+		t.Fatalf("GetCommitment: %v", err)
+	}
+	svc.queueConditionWaitNotice(ctx, store, got, CommitmentConditionDesktopBusy)
+	svc.queueConditionWaitNotice(ctx, store, got, CommitmentConditionDesktopBusy)
+	var count int
+	var payloadRaw string
+	if err := store.db.QueryRowContext(ctx, "SELECT COUNT(1), MAX(payload_json) FROM notification_outbox WHERE id=?", "notice:condition-wait:"+c.ID+":"+CommitmentConditionDesktopBusy).Scan(&count, &payloadRaw); err != nil {
+		t.Fatalf("condition notice query: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("condition notices = %d, want 1 under the stable outbox id", count)
+	}
+	var payload map[string]string
+	if err := json.Unmarshal([]byte(payloadRaw), &payload); err != nil {
+		t.Fatalf("decode condition notice: %v", err)
+	}
+	if payload["condition_kind"] != CommitmentConditionDesktopBusy {
+		t.Fatalf("condition_kind = %q, want %q", payload["condition_kind"], CommitmentConditionDesktopBusy)
+	}
+}

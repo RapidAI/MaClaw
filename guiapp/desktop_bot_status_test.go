@@ -413,3 +413,26 @@ func TestMailboxPollSuccessDoesNotOpenABotLog(t *testing.T) {
 		t.Fatal("a failed mailbox poll must still be recorded")
 	}
 }
+
+// Hub sends the waiting contract with the pending ask; the GUI decodes Hub's
+// response through DesktopBotActiveRun, so these fields must survive that
+// decode or the task row cannot show the default badge or countdown.
+func TestDesktopBotPendingAskDecodesWaitingContract(t *testing.T) {
+	raw := `{"items":[{"run_id":"run_1","bot_id":"bot_1","source":"desktop","status":"running","task":"整理周报","step":"","next_step":"","phase":"","waiting_for_user":true,"stale":false,"started_at":"","commitment_id":"c_1","commitment_status":"waiting","commitment_wait_reason":"user_input","commitment_open_question":"这次用哪个路径？","commitment_pending_ask":{"question":"这次用哪个路径？","input_type":"choice","options":["继续用 InferX","先观察"],"requirement":"defaultable","default_answer":"继续用 InferX","asked_at":"2026-12-16T01:00:00Z","default_apply_at":"2026-12-16T01:10:00Z"}}]}`
+	var out struct {
+		Items []DesktopBotActiveRun `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatalf("decode active runs: %v", err)
+	}
+	if len(out.Items) != 1 || out.Items[0].CommitmentPendingAsk == nil {
+		t.Fatalf("decoded items = %#v, want one pending ask", out.Items)
+	}
+	ask := out.Items[0].CommitmentPendingAsk
+	if ask.Requirement != "defaultable" || ask.DefaultAnswer != "继续用 InferX" {
+		t.Fatalf("ask policy = (%q,%q), want defaultable with the default option", ask.Requirement, ask.DefaultAnswer)
+	}
+	if ask.AskedAt == "" || ask.DefaultApplyAt == "" || ask.AskedAt == ask.DefaultApplyAt {
+		t.Fatalf("ask times = asked:%q apply:%q, want both distinct timestamps", ask.AskedAt, ask.DefaultApplyAt)
+	}
+}
