@@ -402,4 +402,41 @@ describe("coding round order", () => {
         expect(thought).toHaveProperty("open", true);
         expect(screen.getByTestId("coding-agent-round-summary").textContent).toContain("正在调用工具 go test ./...");
     });
+
+    it("never paints a settled blank thought as a bare header", () => {
+        // A thought row whose text is only chrome (a rule, a step banner) is
+        // blank: a bare 思考过程 header with no body under it is stranded
+        // noise (the operator struck it through in the annotated trail).
+        render(
+            <CodingAgentProcessTimeline
+                items={[
+                    {
+                        id: "blank-thought",
+                        sequence: 1,
+                        kind: "thinking",
+                        content: "---",
+                        timestamp: 1_000,
+                    },
+                    {
+                        id: "think-2",
+                        sequence: 2,
+                        kind: "thinking",
+                        content: "压缩后重新开始思考。",
+                        timestamp: 3_000,
+                    },
+                ]}
+                theme={{ text: "#111827", fieldLabel: "#6b7280" } as never}
+                lang="zh-Hans"
+                lastThinkingIndex={-1}
+                goalText="修 DNS 解析"
+                live
+            />,
+        );
+
+        // Only the real thought paints; the blank row reserves no slot and
+        // does not split the two phases apart.
+        const thoughts = screen.getAllByTestId("coding-agent-thought");
+        expect(thoughts).toHaveLength(1);
+        expect(thoughts[0].textContent || "").toContain("压缩后重新开始思考");
+    });
 });
