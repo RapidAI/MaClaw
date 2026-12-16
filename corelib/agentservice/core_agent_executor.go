@@ -535,6 +535,12 @@ type coreAgentCallbacks struct {
 	onToken                          func(string)
 	onToolCall                       func(string)
 	onToolResult                     func(name, result string)
+	// toolArgsMu guards the ACP target note shared between OnToolArguments
+	// and OnToolCall/OnToolResult.
+	toolArgsMu       sync.Mutex
+	toolStartFields  map[string][]string
+	lastToolTarget   string
+	lastToolWasACP   bool
 	promptStats                      agent.PromptBundleTokenStats
 	promptStableCacheKey             string
 	// lastPromptProfile is set in BuildSystemPrompt so BuildTools can align the
@@ -1904,6 +1910,22 @@ func (c *coreAgentCallbacks) GetMaxIterations() int {
 	return config.EffectiveMaxIterations(c.appCfg.MaclawAgentMaxIterations)
 }
 
+// acpAgentPromptNote tells the model whether acp_agent is usable and how to
+// reach a local ACP target. The tool capability list may drop disabled tools
+// on some model adapters, so the unavailable reason also rides the prompt.
+func (c *coreAgentCallbacks) acpAgentPromptNote() string {
+	if c == nil {
+		return ""
+	}
+	if !c.acpAgentEnabled() {
+		return "[acp_agent 当前不可用] " + c.acpAgentDisabledReason() + "。用户要求通过 ACP 操作本机编程工具时，直接说明这个原因，不要用 local_task 或 bash 探查代替。"
+	}
+	if c.appCfg.AcpAgentTransportKind() == "localrelay" {
+		return "[acp_agent 本机 ACP] 用户要求通过 ACP 操作本机编程工具（如 Antigravity）时，用 acp_agent 并把 target 设为 local_computer action=status 返回的 acp_targets 中的 id；不要用 local_task 或 cloud desktop 的 bash 探查代替。编码任务需要本机项目目录 working_dir，不知道就先问用户。"
+	}
+	return ""
+}
+
 func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool) string {
 	if c != nil && c.runtimeReadOnlyChild {
 		// This callback is constructed only by serviceReadOnlyChildExecutor.
@@ -1985,6 +2007,9 @@ func (c *coreAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn bool
 	}
 	if c.runtimePrompt != "" {
 		bundle.SessionContext = strings.TrimSpace(bundle.SessionContext + "\n\n" + c.runtimePrompt)
+	}
+	if note := c.acpAgentPromptNote(); note != "" {
+		bundle.SessionContext = strings.TrimSpace(bundle.SessionContext + "\n\n" + note)
 	}
 	if note := c.remoteRuntimeSessionContextNote(); note != "" {
 		bundle.SessionContext = strings.TrimSpace(bundle.SessionContext + "\n\n" + note)
@@ -4172,22 +4197,65 @@ func (c *coreAgentCallbacks) OnProgress(text string) {
 	}
 	botlog.Write(c.botID, "srv.progress", nil, "text", text)
 }
+// OnToolArguments remembers per-call facts (currently the ACP target) so
+// OnToolCall / OnToolResult can include them in the bot trace log.
+func (c *coreAgentCallbacks) OnToolArguments(name, argsJSON string) {
+	if c == nil || strings.TrimSpace(name) != agent.ACPAgentToolName {
+		return
+	}
+	target := "maclaw"
+	if trimmed := strings.TrimSpace(argsJSON); trimmed != "" {
+		var args map[string]interface{}
+		if json.Unmarshal([]byte(trimmed), &args) == nil {
+			if t := strings.ToLower(strings.TrimSpace(stringArg(args, "target"))); t != "" {
+				target = t
+			}
+		}
+	}
+	c.toolArgsMu.Lock()
+	if c.toolStartFields == nil {
+		c.toolStartFields = map[string][]string{}
+	}
+	c.toolStartFields[name] = []string{"target", target}
+	c.lastToolTarget = target
+	c.lastToolWasACP = true
+	c.toolArgsMu.Unlock()
+}
+
 func (c *coreAgentCallbacks) OnToolCall(name string) {
 	if c != nil {
 		ClearRunRuntimeStatus(c.runID)
 	}
+	fields := []string{"tool", name, "loop", c.loopID}
+	if c != nil {
+		c.toolArgsMu.Lock()
+		if extra := c.toolStartFields[name]; len(extra) > 0 {
+			fields = append(fields, extra...)
+			delete(c.toolStartFields, name)
+		}
+		c.toolArgsMu.Unlock()
+	}
 	log.Printf("[tool-call] start name=%q loop=%s owner=%s", name, c.loopID, c.principal.UserID)
 	if c != nil && c.botID != "" {
-		botlog.Write(c.botID, "srv.tool_start", nil, "tool", name, "loop", c.loopID)
+		botlog.Write(c.botID, "srv.tool_start", nil, fields...)
 	}
 	if c.onToolCall != nil {
 		c.onToolCall(name)
 	}
 }
 func (c *coreAgentCallbacks) OnToolResult(name string) {
+	fields := []string{"tool", name, "loop", c.loopID}
+	if c != nil {
+		c.toolArgsMu.Lock()
+		if strings.TrimSpace(name) == agent.ACPAgentToolName && c.lastToolWasACP {
+			fields = append(fields, "target", c.lastToolTarget)
+			c.lastToolWasACP = false
+		}
+		c.toolArgsMu.Unlock()
+	}
 	log.Printf("[tool-call] done name=%q loop=%s owner=%s", name, c.loopID, c.principal.UserID)
 	if c != nil && c.botID != "" {
-		botlog.Write(c.botID, "srv.tool_done", nil, "tool", name, "loop", c.loopID)
+		botlog.Write(c.botID, "srv.tool_done", nil, fields...)
 	}
 	if c.onToolResult != nil {
 		// Full tool payload is not available on this callback surface; hosts that

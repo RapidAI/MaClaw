@@ -7,6 +7,8 @@ import {
     bubaoProfilePathTaken,
     bubaoProfileProjectId,
     bubaoProfileProjectNames,
+    bubaoProfileScenarioLabel,
+    bubaoProfileScenarios,
     bubaoProfileSummary,
     bubaoProfileUnionPaths,
     bubaoProfileUseDecision,
@@ -191,5 +193,67 @@ describe("布宝的画像卡", () => {
 
     it("合并时目录名单取并集", () => {
         expect(bubaoProfileUnionPaths(["D:/A"], ["d:/a", "D:/B"])).toEqual(["D:/A", "D:/B"]);
+    });
+});
+
+describe("布宝的画像卡：场景与兜底", () => {
+    it("新字段读得回来：origin、场景、缓存与兜底", () => {
+        const fallback = normalizeBubaoProfileBriefing({
+            key: "profile-2026-12-10-fallback",
+            source: "template",
+            fallback: true,
+            greeting: "",
+            profile: { projects: [] },
+            suggestions: [
+                { title: "写一篇对外发布稿", why: "", prompt: "用我手头的素材写一篇对外发布稿。", origin: "fallback", class: "content-piece" },
+            ],
+        });
+        expect(fallback?.fallback).toBe(true);
+        expect(fallback?.suggestions[0].origin).toBe("fallback");
+        expect(fallback?.suggestions[0].class).toBe("content-piece");
+        const switched = normalizeBubaoProfileBriefing({
+            key: "profile-2026-12-10-abcdef",
+            greeting: "这台机器上有 2 个项目。",
+            active_class: "finish",
+            scenarios: ["schedule", "finish", "content-piece"],
+            alternatives: {
+                schedule: [{ title: "排期", why: "依据", prompt: "排成定时任务", class: "schedule", origin: "profile" }],
+                finish: [],
+            },
+            profile: { projects: [{ name: "天气看板", path: "D:/work/weather" }] },
+            suggestions: [],
+        });
+        expect(switched).not.toBeNull();
+        expect(switched?.active_class).toBe("finish");
+        expect(switched?.scenarios).toEqual(["schedule", "finish", "content-piece"]);
+        expect(switched?.alternatives?.schedule?.[0].origin).toBe("profile");
+        expect(switched?.alternatives?.finish).toEqual([]);
+        expect(bubaoProfileScenarios(switched)).toEqual(["schedule", "finish", "content-piece"]);
+        // 普通卡没有建议仍是读不懂。
+        expect(normalizeBubaoProfileBriefing({ key: "k", profile: {} })).toBeNull();
+    });
+
+    it("兜底模板点选只给草稿：不发送、不带标记、不伪造目录", () => {
+        const fallback = normalizeBubaoProfileBriefing({
+            key: "profile-2026-12-10-fallback",
+            fallback: true,
+            profile: { projects: [] },
+            suggestions: [
+                { title: "写一篇对外发布稿", prompt: "用我手头的素材写一篇对外发布稿。", origin: "fallback", class: "content-piece" },
+            ],
+        })!;
+        const decision = bubaoProfileUseDecision(fallback, { kind: "suggestion", suggestion: fallback.suggestions[0] });
+        expect(decision.send).toBe(false);
+        expect(decision.mark).toBeUndefined();
+        expect(decision.workingDir).toBe("");
+        expect(decision.draft).toBe("用我手头的素材写一篇对外发布稿。");
+        expect(bubaoProfileUseDecision(fallback, { kind: "skip" }).mark?.skipped).toBe(true);
+    });
+
+    it("场景短名认得注册表里的七个类", () => {
+        expect(bubaoProfileScenarioLabel("content-piece", "zh")).toContain("内容创作");
+        expect(bubaoProfileScenarioLabel("news-brief", "zh")).toContain("新闻简报");
+        expect(bubaoProfileScenarioLabel("schedule", "en")).toContain("Schedule");
+        expect(bubaoProfileScenarioLabel("unknown", "zh")).toBe("unknown");
     });
 });

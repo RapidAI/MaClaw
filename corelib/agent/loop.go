@@ -4689,6 +4689,12 @@ func RunLoopWithUserContent(cb LoopCallbacks, userText string, userContent inter
 								execResult = ToolExecutionResult{}
 							}
 							if !policyRejected {
+								// Optional observer for hosts that want a tool's
+								// arguments in their start/trace log (e.g. the
+								// ACP target). Existing callbacks ignore it.
+								if obs, ok := cb.(interface{ OnToolArguments(string, string) }); ok {
+									obs.OnToolArguments(tc.Function.Name, argsJSON)
+								}
 								cb.OnToolCall(tc.Function.Name)
 								execResult = executeAuthorizedLoopToolCallWithContext(cb, tc.Function.Name, argsJSON, tc.ID, executionContext)
 								cb.OnToolResult(tc.Function.Name)

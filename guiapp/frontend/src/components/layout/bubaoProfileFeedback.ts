@@ -14,6 +14,8 @@ export const PROFILE_SUGGESTION_CLASSES: readonly string[] = [
     "closeout",
     "visible-result",
     "recent-visible",
+    "content-piece",
+    "news-brief",
 ];
 
 /** 回流的两种信号：接下了 / 跳过了。 */

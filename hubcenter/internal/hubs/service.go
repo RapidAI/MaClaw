@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -434,8 +435,11 @@ func (s *Service) verifyHubSecret(ctx context.Context, hubID, rawSecret string) 
 	// The previous `hub.HubSecretHash != hashToken(rawSecret)` alone also
 	// rejects empty, but only because no hub is registered with an empty
 	// hash; making the empty case explicit keeps the guard correct even if a
-	// record is ever created without a secret.
-	if rawSecret == "" || hub.HubSecretHash != hashToken(rawSecret) {
+	// record is ever created without a secret. Compare the digests in
+	// constant time so a mismatched prefix cannot be timed from the response.
+	storedHash := strings.TrimSpace(hub.HubSecretHash)
+	providedHash := hashToken(rawSecret)
+	if rawSecret == "" || len(storedHash) != len(providedHash) || subtle.ConstantTimeCompare([]byte(storedHash), []byte(providedHash)) != 1 {
 		return ErrHubUnauthorized
 	}
 	if hub.IsDisabled || hub.Status == "disabled" {

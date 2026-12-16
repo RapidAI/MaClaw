@@ -1685,6 +1685,55 @@
     font-size: 0.929em;
     line-height: 1.6;
 }
+.bubao-profile-card__scenarios {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.bubao-profile-card__scenarios-label {
+    font-size: 0.857em;
+    color: var(--theme-text-muted, #5b6b80);
+}
+.bubao-profile-card__scenario {
+    appearance: none;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: 999px;
+    background: var(--theme-surface, #fff);
+    color: var(--theme-text-muted, #5b6b80);
+    padding: 3px 10px;
+    font: inherit;
+    font-size: 0.857em;
+    line-height: 1.5;
+    cursor: pointer;
+    transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+.bubao-profile-card__scenario:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 38%, var(--theme-border, #e6edf5));
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-profile-card__scenario.is-active,
+.bubao-profile-card__scenario[aria-pressed="true"] {
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 45%, var(--theme-border, #e6edf5));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, var(--theme-surface, #fff));
+    color: var(--theme-primary-strong, #1e6bc5);
+    font-weight: 600;
+    cursor: default;
+}
+.bubao-profile-card__scenario:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 2px;
+}
+.bubao-profile-card__scenario:disabled:not(.is-active) {
+    opacity: 0.6;
+    cursor: default;
+}
+.bubao-profile-card__empty {
+    margin: 2px 0 0;
+    font-size: 0.929em;
+    line-height: 1.6;
+    color: var(--theme-text-muted, #5b6b80);
+}
 .bubao-profile-card__lead {
     margin: 2px 0 0;
     display: flex;
@@ -1860,6 +1909,7 @@
     .bubao-profile-card__item,
     .bubao-profile-card__go,
     .bubao-profile-card__other,
+    .bubao-profile-card__scenario,
     .bubao-profile-card__skip {
         transition: none;
     }
@@ -1982,6 +2032,44 @@
     font-size: 0.857em;
     line-height: 1.5;
     color: var(--theme-text-muted, #94a3b8);
+}
+/* P1-3 对话摘要只读块：历史对话框顶部 / 历史场次详情顶部。 */
+.bubao-history__digest {
+    margin: 0 0 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border, #e6edf5);
+    border-radius: var(--radius-md, 8px);
+    background: var(--theme-surface-muted, #f4f7fb);
+}
+.bubao-history__digest-title {
+    font-size: 0.786em;
+    font-weight: 600;
+    color: var(--theme-text-secondary, #5b6b80);
+    margin-bottom: 6px;
+}
+.bubao-history__digest-row {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    margin-top: 4px;
+    min-width: 0;
+}
+.bubao-history__digest-label {
+    flex: 0 0 auto;
+    font-size: 0.786em;
+    color: var(--theme-text-muted, #94a3b8);
+}
+.bubao-history__digest-items {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding-left: 16px;
+    font-size: 0.857em;
+    line-height: 1.5;
+    color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-history__digest-item {
+    overflow-wrap: break-word;
 }
 .bubao-history__more {
     display: block;
@@ -13554,6 +13642,15 @@ body.companion-pdf-translation-dragging * {
   background: transparent;
   color: var(--theme-text-primary, #1e293b);
 }
+/* The class-level `outline: none` above loses to style.css's
+   `textarea:focus-visible` ring (0,1,1 > 0,1,0), which then paints a second
+   blue outline INSIDE the composer box on top of the box's own :focus-within
+   ring — the doubled/messy border the companion reader sees while typing.
+   The box ring is the one focus indicator; re-suppress the textarea's own at
+   descendant specificity (same fight as the arxiv dialog input below). */
+textarea.file-companion-composer-input:focus-visible {
+  outline: none;
+}
 .file-companion-composer-input::placeholder {
   color: var(--theme-text-muted, #94a3b8);
 }
@@ -13763,6 +13860,12 @@ body.companion-pdf-translation-dragging * {
 .file-companion-queue-edit-input:focus {
   border-color: var(--mc-btn-primary-border);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme-primary) 12%, transparent);
+}
+/* Same global-ring fight as the composer input above: style.css's
+   `textarea:focus-visible` beats the class-level `outline: none` and would
+   stack a second outline outside this input's own border + halo. */
+textarea.file-companion-queue-edit-input:focus-visible {
+  outline: none;
 }
 .file-companion-split {
   flex: 1;
@@ -14242,3 +14345,134 @@ body.companion-pdf-translation-dragging * {
   opacity: 1;
   color: var(--theme-danger);
 }
+/* 布宝模型搭配（P1-1）：三档预设卡 + 自定义卡，卡面显示实际解析到的组合。 */
+.bubao-pairing-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 10px;
+}
+.bubao-pairing-card {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 10px 12px;
+    border: 1px solid var(--theme-border-subtle, #e2e9f3);
+    border-radius: 10px;
+    background: var(--theme-surface, #ffffff);
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
+}
+.bubao-pairing-card:hover:not(:disabled) {
+    border-color: var(--theme-primary, #2e75cb);
+}
+.bubao-pairing-card:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
+.bubao-pairing-card--active {
+    border-color: var(--theme-primary, #2e75cb);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--theme-primary, #2e75cb) 35%, transparent);
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, var(--theme-surface, #ffffff));
+}
+.bubao-pairing-card--invalid {
+    border-color: color-mix(in srgb, var(--theme-danger, #c43d34) 55%, var(--theme-border-subtle, #e2e9f3));
+}
+.bubao-pairing-card:disabled {
+    cursor: not-allowed;
+    opacity: 0.65;
+}
+.bubao-pairing-card__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+.bubao-pairing-card__name {
+    font-size: 13px;
+    font-weight: 700;
+}
+.bubao-pairing-card__badge {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.bubao-pairing-card--invalid .bubao-pairing-card__badge {
+    color: var(--theme-danger, #c43d34);
+}
+.bubao-pairing-card__desc {
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 11px;
+    line-height: 1.4;
+}
+.bubao-pairing-card__row {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 11px;
+}
+.bubao-pairing-card__tag {
+    flex: 0 0 auto;
+    color: var(--theme-text-secondary, #5b6b80);
+}
+.bubao-pairing-card__value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+}
+.bubao-pairing-custom {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+}
+.bubao-pairing-save {
+    align-self: flex-start;
+    padding: 6px 14px;
+    border: 1px solid var(--theme-primary, #2e75cb);
+    border-radius: 8px;
+    background: var(--theme-primary, #2e75cb);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.bubao-pairing-save:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+}
+
+/* 布宝工作线（P1-2）：板面分层、资料索引与编辑表单。 */
+.bubao-lines { gap: 8px; }
+.bubao-line { border: 1px solid var(--theme-border); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; background: var(--theme-surface); }
+.bubao-line__head { display: flex; align-items: center; gap: 6px; }
+.bubao-line__title { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.bubao-line__name { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubao-line__goal { font-size: 11px; opacity: 0.72; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubao-line__brief { margin: 0; font-size: 11px; opacity: 0.8; white-space: pre-wrap; max-height: 4.5em; overflow: hidden; }
+.bubao-line__btn, .bubao-line__new { display: inline-flex; align-items: center; gap: 3px; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 2px 4px; border-radius: 6px; font-size: 11px; }
+.bubao-line__btn:hover, .bubao-line__new:hover { background: var(--theme-hover, rgba(127, 127, 127, 0.14)); }
+.bubao-line__cards { display: flex; flex-direction: column; gap: 6px; }
+.bubao-line__empty { margin: 0; font-size: 11px; opacity: 0.65; }
+.bubao-line__materials { display: flex; flex-direction: column; gap: 4px; }
+.bubao-line__material-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.bubao-line__material { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
+.bubao-line__material-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bubao-line__material-state { flex: none; font-size: 10px; padding: 1px 5px; border-radius: 999px; background: var(--theme-hover, rgba(127, 127, 127, 0.14)); }
+.bubao-line__material-state[data-invalid='true'] { color: var(--theme-danger); }
+.bubao-line__attach { font-size: 11px; border-radius: 6px; border: 1px solid var(--theme-border); background: transparent; color: inherit; padding: 2px 4px; max-width: 100%; }
+.bubao-line__editor { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--theme-border); border-radius: 10px; }
+.bubao-line__input { width: 100%; box-sizing: border-box; font-size: 12px; padding: 4px 6px; border: 1px solid var(--theme-border); border-radius: 6px; background: transparent; color: inherit; resize: vertical; font-family: inherit; }
+.bubao-line__error { margin: 0; font-size: 11px; color: var(--theme-danger); }
+.bubao-line__actions { display: flex; gap: 6px; }
+.bubao-line__save { border: 1px solid var(--theme-primary, #2e75cb); border-radius: 6px; background: var(--theme-primary, #2e75cb); color: #fff; font-size: 12px; padding: 3px 10px; cursor: pointer; }
+.bubao-line__save:disabled, .bubao-line__cancel:disabled { opacity: 0.55; cursor: not-allowed; }
+.bubao-line__cancel { border: 1px solid var(--theme-border); border-radius: 6px; background: transparent; color: inherit; font-size: 12px; padding: 3px 10px; cursor: pointer; }

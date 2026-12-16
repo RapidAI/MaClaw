@@ -33,6 +33,7 @@ type Reply struct {
 	MaxBytes     int64    `json:"max_bytes,omitempty"`
 	Addr         string   `json:"addr,omitempty"`
 	Kind         string   `json:"kind,omitempty"`
+	Target       string   `json:"target,omitempty"`
 	Text         string   `json:"text,omitempty"`
 	IdleMin      int      `json:"idle_minutes,omitempty"`
 	Closed       bool     `json:"closed,omitempty"`

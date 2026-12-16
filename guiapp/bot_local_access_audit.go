@@ -27,6 +27,7 @@ type LocalRelayAuditEntry struct {
 	Port       int    `json:"port,omitempty"`
 	Server     string `json:"server,omitempty"`
 	Tool       string `json:"tool,omitempty"`
+	ACPTarget  string `json:"acp_target,omitempty"`
 	Result     string `json:"result"`
 	Error      string `json:"error,omitempty"`
 	DurationMs int64  `json:"duration_ms,omitempty"`
@@ -92,7 +93,7 @@ func recordLocalRelayAudit(ev localrelay.AuditEvent) {
 		At: ev.At.UTC().Format(time.RFC3339), Op: strings.TrimSpace(ev.Op), Caller: ev.Caller,
 		BotID: ev.BotID, BotName: ev.BotName, RunID: ev.RunID,
 		Path: ev.Path, Host: ev.Host, Port: ev.Port,
-		Server: ev.Server, Tool: ev.Tool, Result: ev.Result, Error: ev.Error,
+		Server: ev.Server, Tool: ev.Tool, ACPTarget: ev.ACPTarget, Result: ev.Result, Error: ev.Error,
 		DurationMs: ev.DurationMs,
 	}
 	if item.At == "" || strings.HasPrefix(item.At, "0001-") {

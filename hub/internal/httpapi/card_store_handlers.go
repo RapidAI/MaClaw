@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -15,6 +16,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -125,52 +127,7 @@ type cardStoreProduct struct {
 	PeriodLimits    llmservice.CreditPeriodLimits `json:"period_limits,omitempty"`
 }
 
-type cardStoreOrder struct {
-	OrderNo               string    `json:"order_no"`
-	TenantID              string    `json:"tenant_id,omitempty"`
-	UserID                string    `json:"user_id,omitempty"`
-	ProductID             string    `json:"product_id"`
-	ProductLabel          string    `json:"product_label,omitempty"`
-	Email                 string    `json:"email,omitempty"`
-	SecondaryEmail        string    `json:"secondary_email,omitempty"`
-	Amount                float64   `json:"amount"`
-	Status                string    `json:"status"`
-	PaymentMode           string    `json:"payment_mode,omitempty"`
-	PayType               string    `json:"pay_type,omitempty"`
-	PayChannel            string    `json:"pay_channel,omitempty"`
-	PayChannelLabel       string    `json:"pay_channel_label,omitempty"`
-	Payee                 string    `json:"payee,omitempty"`
-	PayCode               string    `json:"pay_code,omitempty"`
-	PayQRURL              string    `json:"pay_qr_url,omitempty"`
-	PayDeepLink           string    `json:"pay_deep_link,omitempty"`
-	PayInstruction        string    `json:"pay_instruction,omitempty"`
-	PaymentID             string    `json:"payment_id,omitempty"`
-	PayURL                string    `json:"pay_url,omitempty"`
-	PaymentMsg            string    `json:"payment_msg,omitempty"`
-	ActualPayAmount       string    `json:"actual_pay_amount,omitempty"`
-	PayTime               string    `json:"pay_time,omitempty"`
-	PlatformOrderNo       string    `json:"platform_order_no,omitempty"`
-	ChannelOrderNo        string    `json:"channel_order_no,omitempty"`
-	TradeType             string    `json:"trade_type,omitempty"`
-	CardID                string    `json:"card_id,omitempty"`
-	EncryptedCode         string    `json:"encrypted_code,omitempty"`
-	MailStatus            string    `json:"mail_status,omitempty"`
-	MailError             string    `json:"mail_error,omitempty"`
-	AutoRedeemedAt        time.Time `json:"auto_redeemed_at,omitempty"`
-	AutoRedeemError       string    `json:"auto_redeem_error,omitempty"`
-	AdminApproveTokenHash string    `json:"admin_approve_token_hash,omitempty"`
-	AdminDeleteTokenHash  string    `json:"admin_delete_token_hash,omitempty"`
-	OpenedPaymentAt       time.Time `json:"opened_payment_at,omitempty"`
-	ReminderMailStatus    string    `json:"reminder_mail_status,omitempty"`
-	ReminderMailError     string    `json:"reminder_mail_error,omitempty"`
-	ReminderMailSentAt    time.Time `json:"reminder_mail_sent_at,omitempty"`
-	ReviewedBy            string    `json:"reviewed_by,omitempty"`
-	ReviewedAt            time.Time `json:"reviewed_at,omitempty"`
-	ReviewNote            string    `json:"review_note,omitempty"`
-	PaidAt                time.Time `json:"paid_at,omitempty"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
-}
+type cardStoreOrder = store.CardStoreOrder
 
 type cardStoreOrders struct {
 	Orders []cardStoreOrder `json:"orders"`
@@ -1574,6 +1531,17 @@ func newCardStorePayCode(ctx context.Context, system store.SystemSettingsReposit
 }
 
 func cardStorePayCodeExists(ctx context.Context, system store.SystemSettingsRepository, code string) bool {
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		exists, err := repo.CardStorePayCodeExists(ctx, tenantID, code, []string{"paid", "issue_failed", cardStoreStatusPersonalRejected})
+		if err != nil {
+			// A failed lookup must not let a new order reuse a code that may
+			// already be live; fail the generation attempt instead.
+			log.Printf("[card-store] pay code lookup failed: %v", err)
+			return true
+		}
+		return exists
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	for _, order := range orders.Orders {
 		if strings.EqualFold(strings.TrimSpace(order.PayCode), strings.TrimSpace(code)) && !isCardStorePaidLikeStatus(order.Status) && order.Status != cardStoreStatusPersonalRejected {
@@ -1599,12 +1567,20 @@ func newCardStoreReviewToken() (string, string, error) {
 	return token, cardStoreTokenHash(token), nil
 }
 
+func cardStoreTokenHashMatches(hash, stored string) bool {
+	stored = strings.TrimSpace(stored)
+	if hash == "" || len(stored) != len(hash) {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(hash), []byte(stored)) == 1
+}
+
 func cardStoreReviewTokenMatches(order cardStoreOrder, action string, token string) bool {
 	hash := cardStoreTokenHash(token)
 	if action == "reject" {
-		return hash != "" && strings.EqualFold(hash, strings.TrimSpace(order.AdminDeleteTokenHash))
+		return cardStoreTokenHashMatches(hash, order.AdminDeleteTokenHash)
 	}
-	return hash != "" && strings.EqualFold(hash, strings.TrimSpace(order.AdminApproveTokenHash))
+	return cardStoreTokenHashMatches(hash, order.AdminApproveTokenHash)
 }
 
 func buildPersonalPaymentDeepLink(channel cardStorePersonalPaymentChannel, amount float64, payCode string) string {
@@ -2441,9 +2417,49 @@ func cardStoreOrderEmailMatches(order cardStoreOrder, email string) bool {
 	return email != "" && (normalizeCardStoreUserIdentity(order.Email) == email || normalizeCardStoreEmail(order.SecondaryEmail) == email)
 }
 
+func ensureCardStoreOrdersReady(ctx context.Context, system store.SystemSettingsRepository, repo store.CardStoreOrderRepository) string {
+	if err := ensureCardStoreOrdersImported(ctx, system, repo); err != nil {
+		log.Printf("[card-store] legacy order import failed: %v", err)
+	}
+	return systemSettingsTenantID(system)
+}
+
+const cardStoreOrderLockShards = 64
+
+// cardStoreOrderLocks serializes the read-modify-write cycle of one order
+// inside the process. Two requests touching the same order (payment start,
+// callback, review link) would otherwise interleave their find and save and
+// lose one update.
+var cardStoreOrderLocks [cardStoreOrderLockShards]sync.Mutex
+
+func cardStoreOrderLockShard(tenantID, orderNo string) uint32 {
+	key := store.NormalizeTenantID(tenantID) + "\x1f" + strings.TrimSpace(orderNo)
+	hash := uint32(2166136261)
+	for i := 0; i < len(key); i++ {
+		hash ^= uint32(key[i])
+		hash *= 16777619
+	}
+	return hash % cardStoreOrderLockShards
+}
+
+func lockCardStoreOrder(system store.SystemSettingsRepository, orderNo string) func() {
+	shard := &cardStoreOrderLocks[cardStoreOrderLockShard(systemSettingsTenantID(system), orderNo)]
+	shard.Lock()
+	return shard.Unlock
+}
+
 func loadCardStoreOrders(ctx context.Context, system store.SystemSettingsRepository) cardStoreOrders {
 	if system == nil {
 		return cardStoreOrders{}
+	}
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		orders, err := repo.ListCardStoreOrders(ctx, tenantID)
+		if err != nil {
+			log.Printf("[card-store] list orders failed: %v", err)
+			return cardStoreOrders{}
+		}
+		return cardStoreOrders{Orders: orders}
 	}
 	raw, err := system.Get(ctx, cardStoreOrdersKey)
 	if err != nil || strings.TrimSpace(raw) == "" {
@@ -2457,12 +2473,20 @@ func loadCardStoreOrders(ctx context.Context, system store.SystemSettingsReposit
 }
 
 func appendCardStoreOrder(ctx context.Context, system store.SystemSettingsRepository, order cardStoreOrder) error {
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		return repo.UpsertCardStoreOrder(ctx, tenantID, order)
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	orders.Orders = append(orders.Orders, order)
 	return saveCardStoreOrders(ctx, system, orders)
 }
 
 func saveCardStoreOrder(ctx context.Context, system store.SystemSettingsRepository, order cardStoreOrder) error {
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		return repo.UpsertCardStoreOrder(ctx, tenantID, order)
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	for i := range orders.Orders {
 		if strings.TrimSpace(orders.Orders[i].OrderNo) == strings.TrimSpace(order.OrderNo) {
@@ -2475,6 +2499,15 @@ func saveCardStoreOrder(ctx context.Context, system store.SystemSettingsReposito
 }
 
 func findCardStoreOrder(ctx context.Context, system store.SystemSettingsRepository, orderNo string) (cardStoreOrder, bool) {
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		order, ok, err := repo.GetCardStoreOrder(ctx, tenantID, orderNo)
+		if err != nil {
+			log.Printf("[card-store] get order %s failed: %v", strings.TrimSpace(orderNo), err)
+			return cardStoreOrder{}, false
+		}
+		return order, ok
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	for _, order := range orders.Orders {
 		if strings.TrimSpace(order.OrderNo) == strings.TrimSpace(orderNo) {
@@ -2485,6 +2518,25 @@ func findCardStoreOrder(ctx context.Context, system store.SystemSettingsReposito
 }
 
 func saveCardStorePaymentStarted(ctx context.Context, system store.SystemSettingsRepository, order cardStoreOrder) error {
+	unlock := lockCardStoreOrder(system, order.OrderNo)
+	defer unlock()
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		current, ok, err := repo.GetCardStoreOrder(ctx, tenantID, order.OrderNo)
+		if err != nil {
+			return err
+		}
+		if ok && isCardStorePaidLikeStatus(current.Status) {
+			if strings.TrimSpace(current.PaymentID) == "" {
+				current.PaymentID = order.PaymentID
+			}
+			if strings.TrimSpace(current.PayURL) == "" {
+				current.PayURL = order.PayURL
+			}
+			return repo.UpsertCardStoreOrder(ctx, tenantID, current)
+		}
+		return repo.UpsertCardStoreOrder(ctx, tenantID, order)
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	for i := range orders.Orders {
 		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(order.OrderNo) {
@@ -2507,6 +2559,22 @@ func saveCardStorePaymentStarted(ctx context.Context, system store.SystemSetting
 }
 
 func saveCardStorePaymentFailed(ctx context.Context, system store.SystemSettingsRepository, order cardStoreOrder) error {
+	unlock := lockCardStoreOrder(system, order.OrderNo)
+	defer unlock()
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		current, ok, err := repo.GetCardStoreOrder(ctx, tenantID, order.OrderNo)
+		if err != nil {
+			return err
+		}
+		if ok && isCardStorePaidLikeStatus(current.Status) {
+			if strings.TrimSpace(current.PaymentMsg) == "" {
+				current.PaymentMsg = order.PaymentMsg
+			}
+			return repo.UpsertCardStoreOrder(ctx, tenantID, current)
+		}
+		return repo.UpsertCardStoreOrder(ctx, tenantID, order)
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	for i := range orders.Orders {
 		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(order.OrderNo) {
@@ -2526,83 +2594,88 @@ func saveCardStorePaymentFailed(ctx context.Context, system store.SystemSettings
 }
 
 func updateCardStoreOrderPaymentMessage(ctx context.Context, system store.SystemSettingsRepository, orderNo string, message string) error {
-	orders := loadCardStoreOrders(ctx, system)
-	for i := range orders.Orders {
-		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(orderNo) {
-			continue
-		}
-		if isCardStorePaidLikeStatus(orders.Orders[i].Status) {
-			return nil
-		}
-		orders.Orders[i].PaymentMsg = strings.TrimSpace(message)
-		orders.Orders[i].UpdatedAt = time.Now().UTC()
-		return saveCardStoreOrders(ctx, system, orders)
+	unlock := lockCardStoreOrder(system, orderNo)
+	defer unlock()
+	order, ok := findCardStoreOrder(ctx, system, orderNo)
+	if !ok {
+		return fmt.Errorf("order not found")
 	}
-	return fmt.Errorf("order not found")
+	if isCardStorePaidLikeStatus(order.Status) {
+		return nil
+	}
+	order.PaymentMsg = strings.TrimSpace(message)
+	order.UpdatedAt = time.Now().UTC()
+	return saveCardStoreOrder(ctx, system, order)
 }
 
 func markCardStorePaymentOpened(ctx context.Context, system store.SystemSettingsRepository, cfg cardStoreConfig, orderNo, email, baseURL string, mailer cardStoreMailer) (cardStoreOrder, string, string, error) {
-	orders := loadCardStoreOrders(ctx, system)
+	unlock := lockCardStoreOrder(system, orderNo)
+	defer unlock()
+	order, ok := findCardStoreOrder(ctx, system, orderNo)
+	if !ok || !cardStoreOrderEmailMatches(order, email) {
+		return cardStoreOrder{}, "", "", fmt.Errorf("order not found")
+	}
+	if order.PaymentMode != cardStorePaymentModeManual {
+		return cardStoreOrder{}, "", "", fmt.Errorf("order is not personal payment")
+	}
+	if isCardStorePaidLikeStatus(order.Status) {
+		return order, "", "", nil
+	}
+	if order.Status == cardStoreStatusPersonalRejected {
+		return cardStoreOrder{}, "", "", fmt.Errorf("order was rejected")
+	}
 	now := time.Now().UTC()
-	var updated cardStoreOrder
 	var approveToken string
 	var deleteToken string
-	for i := range orders.Orders {
-		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(orderNo) || !cardStoreOrderEmailMatches(orders.Orders[i], email) {
-			continue
-		}
-		if orders.Orders[i].PaymentMode != cardStorePaymentModeManual {
-			return cardStoreOrder{}, "", "", fmt.Errorf("order is not personal payment")
-		}
-		if isCardStorePaidLikeStatus(orders.Orders[i].Status) {
-			return orders.Orders[i], "", "", nil
-		}
-		if orders.Orders[i].Status == cardStoreStatusPersonalRejected {
-			return cardStoreOrder{}, "", "", fmt.Errorf("order was rejected")
-		}
-		orders.Orders[i].Status = cardStoreStatusPersonalOpened
-		orders.Orders[i].OpenedPaymentAt = now
-		orders.Orders[i].UpdatedAt = now
-		if mailer == nil {
-			orders.Orders[i].ReminderMailStatus = "failed"
-			orders.Orders[i].ReminderMailError = "mail service is not configured"
-		}
-		shouldSend := mailer != nil && (orders.Orders[i].ReminderMailSentAt.IsZero() || now.Sub(orders.Orders[i].ReminderMailSentAt) > 5*time.Minute)
-		if shouldSend {
-			var approveHash, deleteHash string
-			var err error
-			approveToken, approveHash, err = newCardStoreReviewToken()
-			if err != nil {
-				return cardStoreOrder{}, "", "", err
-			}
-			deleteToken, deleteHash, err = newCardStoreReviewToken()
-			if err != nil {
-				return cardStoreOrder{}, "", "", err
-			}
-			orders.Orders[i].AdminApproveTokenHash = approveHash
-			orders.Orders[i].AdminDeleteTokenHash = deleteHash
-			if err := sendCardStorePersonalPaymentReminder(ctx, mailer, cfg, orders.Orders[i], baseURL, approveToken, deleteToken); err != nil {
-				orders.Orders[i].ReminderMailStatus = "failed"
-				orders.Orders[i].ReminderMailError = err.Error()
-			} else {
-				orders.Orders[i].ReminderMailStatus = "sent"
-				orders.Orders[i].ReminderMailError = ""
-				orders.Orders[i].ReminderMailSentAt = now
-			}
-		}
-		updated = orders.Orders[i]
-		if err := saveCardStoreOrders(ctx, system, orders); err != nil {
+	order.Status = cardStoreStatusPersonalOpened
+	order.OpenedPaymentAt = now
+	order.UpdatedAt = now
+	if mailer == nil {
+		order.ReminderMailStatus = "failed"
+		order.ReminderMailError = "mail service is not configured"
+	}
+	shouldSend := mailer != nil && (order.ReminderMailSentAt.IsZero() || now.Sub(order.ReminderMailSentAt) > 5*time.Minute)
+	if shouldSend {
+		var approveHash, deleteHash string
+		var err error
+		approveToken, approveHash, err = newCardStoreReviewToken()
+		if err != nil {
 			return cardStoreOrder{}, "", "", err
 		}
-		return updated, approveToken, deleteToken, nil
+		deleteToken, deleteHash, err = newCardStoreReviewToken()
+		if err != nil {
+			return cardStoreOrder{}, "", "", err
+		}
+		order.AdminApproveTokenHash = approveHash
+		order.AdminDeleteTokenHash = deleteHash
+		if err := sendCardStorePersonalPaymentReminder(ctx, mailer, cfg, order, baseURL, approveToken, deleteToken); err != nil {
+			order.ReminderMailStatus = "failed"
+			order.ReminderMailError = err.Error()
+		} else {
+			order.ReminderMailStatus = "sent"
+			order.ReminderMailError = ""
+			order.ReminderMailSentAt = now
+		}
 	}
-	return cardStoreOrder{}, "", "", fmt.Errorf("order not found")
+	if err := saveCardStoreOrder(ctx, system, order); err != nil {
+		return cardStoreOrder{}, "", "", err
+	}
+	return order, approveToken, deleteToken, nil
 }
 
 func saveCardStoreOrders(ctx context.Context, system store.SystemSettingsRepository, orders cardStoreOrders) error {
 	sort.SliceStable(orders.Orders, func(i, j int) bool { return orders.Orders[i].CreatedAt.After(orders.Orders[j].CreatedAt) })
 	if len(orders.Orders) > 500 {
 		orders.Orders = orders.Orders[:500]
+	}
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		for _, order := range orders.Orders {
+			if err := repo.UpsertCardStoreOrder(ctx, tenantID, order); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	data, err := json.Marshal(orders)
 	if err != nil {
@@ -2612,117 +2685,111 @@ func saveCardStoreOrders(ctx context.Context, system store.SystemSettingsReposit
 }
 
 func markCardStoreOrderPaid(ctx context.Context, system store.SystemSettingsRepository, cfg cardStoreConfig, update cardStoreOrder, mailer cardStoreMailer, identity *auth.IdentityService, tenantID string, hubBaseURL string) error {
-	orders := loadCardStoreOrders(ctx, system)
-	matched := false
-	var code string
-	var mailErr error
-	for i := range orders.Orders {
-		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(update.OrderNo) {
-			continue
-		}
-		matched = true
-		if roundMoney(orders.Orders[i].Amount) != roundMoney(update.Amount) {
-			return fmt.Errorf("payment amount mismatch")
-		}
-		if strings.EqualFold(strings.TrimSpace(orders.Orders[i].Status), "paid") && strings.TrimSpace(orders.Orders[i].EncryptedCode) != "" {
-			autoRedeemChanged := false
-			if orders.Orders[i].AutoRedeemedAt.IsZero() {
-				if redeemed, redeemErr := autoRedeemCardStoreOrder(ctx, identity, system, tenantID, orders.Orders[i], llmservice.DecryptCardCode(orders.Orders[i].EncryptedCode), hubBaseURL); redeemed {
-					orders.Orders[i].AutoRedeemedAt = update.UpdatedAt
-					orders.Orders[i].AutoRedeemError = ""
-					autoRedeemChanged = true
-				} else if redeemErr != nil {
-					orders.Orders[i].AutoRedeemError = redeemErr.Error()
-					autoRedeemChanged = true
-				}
-			}
-			paymentDetailsChanged := applyCardStorePaymentDetails(&orders.Orders[i], update)
-			paidAtChanged := false
-			if orders.Orders[i].PaidAt.IsZero() && !update.PaidAt.IsZero() {
-				orders.Orders[i].PaidAt = update.PaidAt
-				paidAtChanged = true
-			}
-			canSendCodeEmail := mailer != nil && len(cardStoreCodeEmailRecipients(orders.Orders[i])) > 0
-			if !canSendCodeEmail || (strings.EqualFold(strings.TrimSpace(orders.Orders[i].MailStatus), "sent") && !autoRedeemChanged) {
-				if autoRedeemChanged || paymentDetailsChanged || paidAtChanged {
-					orders.Orders[i].UpdatedAt = update.UpdatedAt
-					return saveCardStoreOrders(ctx, system, orders)
-				}
-				return nil
-			}
-			code = llmservice.DecryptCardCode(orders.Orders[i].EncryptedCode)
-			if code == "" {
-				return nil
-			}
-			if err := sendCardStoreCodeEmail(ctx, mailer, orders.Orders[i], code); err != nil {
-				orders.Orders[i].MailStatus = "failed"
-				orders.Orders[i].MailError = err.Error()
-			} else {
-				orders.Orders[i].MailStatus = "sent"
-				orders.Orders[i].MailError = ""
-			}
-			orders.Orders[i].UpdatedAt = update.UpdatedAt
-			return saveCardStoreOrders(ctx, system, orders)
-		}
-		if isCardStorePaidLikeStatus(orders.Orders[i].Status) {
-			return nil
-		}
-		if strings.TrimSpace(orders.Orders[i].EncryptedCode) == "" {
-			card, generatedCode, err := createCardStoreServiceCard(ctx, system, cfg, orders.Orders[i])
-			if err != nil {
-				orders.Orders[i].Status = "issue_failed"
-				orders.Orders[i].PaymentMsg = err.Error()
-				applyCardStorePaymentDetails(&orders.Orders[i], update)
-				if orders.Orders[i].PaymentMode == "" && update.PayType == cardStorePaymentModeManual {
-					orders.Orders[i].PaymentMode = cardStorePaymentModeManual
-				}
-				orders.Orders[i].PaidAt = update.PaidAt
-				orders.Orders[i].UpdatedAt = update.UpdatedAt
-				if data, marshalErr := json.Marshal(orders); marshalErr == nil {
-					_ = system.Set(ctx, cardStoreOrdersKey, string(data))
-				}
-				return err
-			}
-			orders.Orders[i].CardID = card.ID
-			orders.Orders[i].EncryptedCode = card.EncryptedCode
-			code = generatedCode
-		} else {
-			code = llmservice.DecryptCardCode(orders.Orders[i].EncryptedCode)
-		}
-		if redeemed, redeemErr := autoRedeemCardStoreOrder(ctx, identity, system, tenantID, orders.Orders[i], code, hubBaseURL); redeemed {
-			orders.Orders[i].AutoRedeemedAt = update.PaidAt
-			orders.Orders[i].AutoRedeemError = ""
-		} else if redeemErr != nil {
-			orders.Orders[i].AutoRedeemError = redeemErr.Error()
-		}
-		orders.Orders[i].Status = "paid"
-		orders.Orders[i].PaymentMsg = update.PaymentMsg
-		applyCardStorePaymentDetails(&orders.Orders[i], update)
-		if orders.Orders[i].PaymentMode == "" && update.PayType == cardStorePaymentModeManual {
-			orders.Orders[i].PaymentMode = cardStorePaymentModeManual
-		}
-		orders.Orders[i].PaidAt = update.PaidAt
-		orders.Orders[i].UpdatedAt = update.UpdatedAt
-		if code != "" && mailer != nil && len(cardStoreCodeEmailRecipients(orders.Orders[i])) > 0 {
-			mailErr = sendCardStoreCodeEmail(ctx, mailer, orders.Orders[i], code)
-			if mailErr != nil {
-				orders.Orders[i].MailStatus = "failed"
-				orders.Orders[i].MailError = mailErr.Error()
-			} else {
-				orders.Orders[i].MailStatus = "sent"
-				orders.Orders[i].MailError = ""
-			}
-		}
-		break
-	}
+	unlock := lockCardStoreOrder(system, update.OrderNo)
+	defer unlock()
+	return markCardStoreOrderPaidLocked(ctx, system, cfg, update, mailer, identity, tenantID, hubBaseURL)
+}
+
+func markCardStoreOrderPaidLocked(ctx context.Context, system store.SystemSettingsRepository, cfg cardStoreConfig, update cardStoreOrder, mailer cardStoreMailer, identity *auth.IdentityService, tenantID string, hubBaseURL string) error {
+	order, matched := findCardStoreOrder(ctx, system, update.OrderNo)
 	if !matched {
 		return fmt.Errorf("order not found")
 	}
-	data, err := json.Marshal(orders)
-	if err != nil {
-		return err
+	if roundMoney(order.Amount) != roundMoney(update.Amount) {
+		return fmt.Errorf("payment amount mismatch")
 	}
-	return system.Set(ctx, cardStoreOrdersKey, string(data))
+	if strings.EqualFold(strings.TrimSpace(order.Status), "paid") && strings.TrimSpace(order.EncryptedCode) != "" {
+		autoRedeemChanged := false
+		if order.AutoRedeemedAt.IsZero() {
+			if redeemed, redeemErr := autoRedeemCardStoreOrder(ctx, identity, system, tenantID, order, llmservice.DecryptCardCode(order.EncryptedCode), hubBaseURL); redeemed {
+				order.AutoRedeemedAt = update.UpdatedAt
+				order.AutoRedeemError = ""
+				autoRedeemChanged = true
+			} else if redeemErr != nil {
+				order.AutoRedeemError = redeemErr.Error()
+				autoRedeemChanged = true
+			}
+		}
+		paymentDetailsChanged := applyCardStorePaymentDetails(&order, update)
+		paidAtChanged := false
+		if order.PaidAt.IsZero() && !update.PaidAt.IsZero() {
+			order.PaidAt = update.PaidAt
+			paidAtChanged = true
+		}
+		canSendCodeEmail := mailer != nil && len(cardStoreCodeEmailRecipients(order)) > 0
+		if !canSendCodeEmail || (strings.EqualFold(strings.TrimSpace(order.MailStatus), "sent") && !autoRedeemChanged) {
+			if autoRedeemChanged || paymentDetailsChanged || paidAtChanged {
+				order.UpdatedAt = update.UpdatedAt
+				return saveCardStoreOrder(ctx, system, order)
+			}
+			return nil
+		}
+		code := llmservice.DecryptCardCode(order.EncryptedCode)
+		if code == "" {
+			return nil
+		}
+		if err := sendCardStoreCodeEmail(ctx, mailer, order, code); err != nil {
+			order.MailStatus = "failed"
+			order.MailError = err.Error()
+		} else {
+			order.MailStatus = "sent"
+			order.MailError = ""
+		}
+		order.UpdatedAt = update.UpdatedAt
+		return saveCardStoreOrder(ctx, system, order)
+	}
+	if isCardStorePaidLikeStatus(order.Status) {
+		return nil
+	}
+	var code string
+	var mailErr error
+	if strings.TrimSpace(order.EncryptedCode) == "" {
+		card, generatedCode, err := createCardStoreServiceCard(ctx, system, cfg, order)
+		if err != nil {
+			order.Status = "issue_failed"
+			order.PaymentMsg = err.Error()
+			applyCardStorePaymentDetails(&order, update)
+			if order.PaymentMode == "" && update.PayType == cardStorePaymentModeManual {
+				order.PaymentMode = cardStorePaymentModeManual
+			}
+			order.PaidAt = update.PaidAt
+			order.UpdatedAt = update.UpdatedAt
+			if saveErr := saveCardStoreOrder(ctx, system, order); saveErr != nil {
+				log.Printf("[card-store] persist issue_failed order %s failed: %v", order.OrderNo, saveErr)
+			}
+			return err
+		}
+		order.CardID = card.ID
+		order.EncryptedCode = card.EncryptedCode
+		code = generatedCode
+	} else {
+		code = llmservice.DecryptCardCode(order.EncryptedCode)
+	}
+	if redeemed, redeemErr := autoRedeemCardStoreOrder(ctx, identity, system, tenantID, order, code, hubBaseURL); redeemed {
+		order.AutoRedeemedAt = update.PaidAt
+		order.AutoRedeemError = ""
+	} else if redeemErr != nil {
+		order.AutoRedeemError = redeemErr.Error()
+	}
+	order.Status = "paid"
+	order.PaymentMsg = update.PaymentMsg
+	applyCardStorePaymentDetails(&order, update)
+	if order.PaymentMode == "" && update.PayType == cardStorePaymentModeManual {
+		order.PaymentMode = cardStorePaymentModeManual
+	}
+	order.PaidAt = update.PaidAt
+	order.UpdatedAt = update.UpdatedAt
+	if code != "" && mailer != nil && len(cardStoreCodeEmailRecipients(order)) > 0 {
+		mailErr = sendCardStoreCodeEmail(ctx, mailer, order, code)
+		if mailErr != nil {
+			order.MailStatus = "failed"
+			order.MailError = mailErr.Error()
+		} else {
+			order.MailStatus = "sent"
+			order.MailError = ""
+		}
+	}
+	return saveCardStoreOrder(ctx, system, order)
 }
 
 func applyCardStorePaymentDetails(order *cardStoreOrder, update cardStoreOrder) bool {
@@ -2762,6 +2829,8 @@ func applyCardStorePaymentDetails(order *cardStoreOrder, update cardStoreOrder) 
 }
 
 func approveCardStorePersonalOrder(ctx context.Context, system store.SystemSettingsRepository, cfg cardStoreConfig, update cardStoreOrder, mailer cardStoreMailer, identity *auth.IdentityService, tenantID string, hubBaseURL string) error {
+	unlock := lockCardStoreOrder(system, update.OrderNo)
+	defer unlock()
 	order, ok := findCardStoreOrder(ctx, system, update.OrderNo)
 	if !ok {
 		return fmt.Errorf("order not found")
@@ -2775,61 +2844,72 @@ func approveCardStorePersonalOrder(ctx context.Context, system store.SystemSetti
 	if roundMoney(order.Amount) != roundMoney(update.Amount) {
 		return fmt.Errorf("payment amount mismatch")
 	}
-	if err := markCardStoreOrderPaid(ctx, system, cfg, update, mailer, identity, tenantID, hubBaseURL); err != nil {
+	if err := markCardStoreOrderPaidLocked(ctx, system, cfg, update, mailer, identity, tenantID, hubBaseURL); err != nil {
 		return err
 	}
-	orders := loadCardStoreOrders(ctx, system)
-	for i := range orders.Orders {
-		if strings.TrimSpace(orders.Orders[i].OrderNo) == strings.TrimSpace(update.OrderNo) {
-			orders.Orders[i].ReviewedBy = update.ReviewedBy
-			orders.Orders[i].ReviewedAt = update.ReviewedAt
-			orders.Orders[i].ReviewNote = update.ReviewNote
-			orders.Orders[i].AdminApproveTokenHash = ""
-			orders.Orders[i].AdminDeleteTokenHash = ""
-			return saveCardStoreOrders(ctx, system, orders)
-		}
+	order, ok = findCardStoreOrder(ctx, system, update.OrderNo)
+	if !ok {
+		return nil
 	}
-	return nil
+	order.ReviewedBy = update.ReviewedBy
+	order.ReviewedAt = update.ReviewedAt
+	order.ReviewNote = update.ReviewNote
+	order.AdminApproveTokenHash = ""
+	order.AdminDeleteTokenHash = ""
+	return saveCardStoreOrder(ctx, system, order)
 }
 
 func rejectCardStorePersonalOrder(ctx context.Context, system store.SystemSettingsRepository, orderNo, reviewedBy, note string) (cardStoreOrder, error) {
-	orders := loadCardStoreOrders(ctx, system)
-	now := time.Now().UTC()
-	for i := range orders.Orders {
-		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(orderNo) {
-			continue
-		}
-		if orders.Orders[i].PaymentMode != cardStorePaymentModeManual {
-			return cardStoreOrder{}, fmt.Errorf("order is not personal payment")
-		}
-		if isCardStorePaidLikeStatus(orders.Orders[i].Status) {
-			return cardStoreOrder{}, fmt.Errorf("paid order cannot be rejected")
-		}
-		orders.Orders[i].Status = cardStoreStatusPersonalRejected
-		orders.Orders[i].ReviewedBy = reviewedBy
-		orders.Orders[i].ReviewedAt = now
-		orders.Orders[i].ReviewNote = note
-		orders.Orders[i].AdminApproveTokenHash = ""
-		orders.Orders[i].AdminDeleteTokenHash = ""
-		orders.Orders[i].UpdatedAt = now
-		updated := orders.Orders[i]
-		return updated, saveCardStoreOrders(ctx, system, orders)
+	unlock := lockCardStoreOrder(system, orderNo)
+	defer unlock()
+	order, ok := findCardStoreOrder(ctx, system, orderNo)
+	if !ok {
+		return cardStoreOrder{}, fmt.Errorf("order not found")
 	}
-	return cardStoreOrder{}, fmt.Errorf("order not found")
+	if order.PaymentMode != cardStorePaymentModeManual {
+		return cardStoreOrder{}, fmt.Errorf("order is not personal payment")
+	}
+	if isCardStorePaidLikeStatus(order.Status) {
+		return cardStoreOrder{}, fmt.Errorf("paid order cannot be rejected")
+	}
+	now := time.Now().UTC()
+	order.Status = cardStoreStatusPersonalRejected
+	order.ReviewedBy = reviewedBy
+	order.ReviewedAt = now
+	order.ReviewNote = note
+	order.AdminApproveTokenHash = ""
+	order.AdminDeleteTokenHash = ""
+	order.UpdatedAt = now
+	if err := saveCardStoreOrder(ctx, system, order); err != nil {
+		return cardStoreOrder{}, err
+	}
+	return order, nil
 }
 
 func deleteCardStoreOrder(ctx context.Context, system store.SystemSettingsRepository, orderNo string) (cardStoreOrder, error) {
+	unlock := lockCardStoreOrder(system, orderNo)
+	defer unlock()
+	order, ok := findCardStoreOrder(ctx, system, orderNo)
+	if !ok {
+		return cardStoreOrder{}, fmt.Errorf("order not found")
+	}
+	if isCardStorePaidLikeStatus(order.Status) {
+		return cardStoreOrder{}, fmt.Errorf("paid order cannot be deleted")
+	}
+	if repo := cardStoreOrderRepository(system); repo != nil {
+		tenantID := ensureCardStoreOrdersReady(ctx, system, repo)
+		if err := repo.DeleteCardStoreOrder(ctx, tenantID, orderNo); err != nil {
+			return cardStoreOrder{}, err
+		}
+		return order, nil
+	}
 	orders := loadCardStoreOrders(ctx, system)
 	for i := range orders.Orders {
-		if strings.TrimSpace(orders.Orders[i].OrderNo) != strings.TrimSpace(orderNo) {
-			continue
+		if strings.TrimSpace(orders.Orders[i].OrderNo) == strings.TrimSpace(orderNo) {
+			removed := orders.Orders[i]
+			orders.Orders = append(orders.Orders[:i], orders.Orders[i+1:]...)
+			return removed, saveCardStoreOrders(ctx, system, orders)
 		}
-		if isCardStorePaidLikeStatus(orders.Orders[i].Status) {
-			return cardStoreOrder{}, fmt.Errorf("paid order cannot be deleted")
-		}
-		removed := orders.Orders[i]
-		orders.Orders = append(orders.Orders[:i], orders.Orders[i+1:]...)
-		return removed, saveCardStoreOrders(ctx, system, orders)
 	}
 	return cardStoreOrder{}, fmt.Errorf("order not found")
 }
@@ -2851,19 +2931,16 @@ func GetCardStoreOrderHandler(system store.SystemSettingsRepository) http.Handle
 			return
 		}
 		tenantID := store.NormalizeTenantID(r.URL.Query().Get("tenant_id"))
-		orders := loadCardStoreOrders(r.Context(), scopedSystemSettingsForTenant(tenantID, system))
-		for _, order := range orders.Orders {
-			if strings.TrimSpace(order.OrderNo) != orderNo || !cardStoreOrderEmailMatches(order, email) {
-				continue
-			}
-			resp := cardStoreOrderCreateResponse(tenantID, order.Email, order)
-			if order.SecondaryEmail != "" {
-				resp["secondary_email"] = order.SecondaryEmail
-			}
-			writeJSON(w, http.StatusOK, resp)
+		order, ok := findCardStoreOrder(r.Context(), scopedSystemSettingsForTenant(tenantID, system), orderNo)
+		if !ok || !cardStoreOrderEmailMatches(order, email) {
+			writeError(w, http.StatusNotFound, "CARD_STORE_ORDER_NOT_FOUND", "order not found")
 			return
 		}
-		writeError(w, http.StatusNotFound, "CARD_STORE_ORDER_NOT_FOUND", "order not found")
+		resp := cardStoreOrderCreateResponse(tenantID, order.Email, order)
+		if order.SecondaryEmail != "" {
+			resp["secondary_email"] = order.SecondaryEmail
+		}
+		writeJSON(w, http.StatusOK, resp)
 	}
 }
 

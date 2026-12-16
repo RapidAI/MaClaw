@@ -103,8 +103,10 @@ export type BotLocalAccessPrompt = {
     bot_name: string;
     /** Who is asking: "mbot" or "cloud-agent". The person sees who it is. */
     caller?: string;
-    kind: 'read' | 'write' | 'list' | 'network' | 'mcp' | string;
+    kind: 'read' | 'write' | 'list' | 'network' | 'mcp' | 'acp' | string;
     target: string;
+    /** Local ACP target id for kind "acp" prompts. */
+    acp_target?: string;
     remote?: string;
     outside?: boolean;
     private?: boolean;

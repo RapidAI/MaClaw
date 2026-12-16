@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
-import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoPendingActions, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskProgress, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoPendingActions, BubaoProfileSwitchClass, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskProgress, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
 import { bubaoOpsBindingAvailable, bubaoOpsConfirm, bubaoOpsDisplayReply, bubaoOpsTurn } from "./bubaoOps";
 import { BubaoPermissionModeMenu } from "./BubaoPermissionModeMenu";
 import { BubaoPendingBar, type BubaoPendingItem } from "./BubaoPendingBar";
@@ -155,16 +155,18 @@ import {
     subscribeBubaoChat,
     updateBubaoChatMessage,
     upsertBubaoChatReport,
+    applyBubaoBriefingClass,
     bubaoChatSignature,
     bubaoTaskKeyForPath,
     markBubaoBriefingUsed,
 } from "./bubaoChat";
 import { BubaoProfileCard } from "./BubaoProfileCard";
-import { bubaoProfileUseDecision, type BubaoProfileBriefing, type BubaoProfileSuggestion } from "./bubaoProfile";
+import { bubaoProfileUseDecision, normalizeBubaoProfileBriefing, type BubaoProfileBriefing, type BubaoProfileSuggestion } from "./bubaoProfile";
 import { profileBriefingClass, profileSuggestionClass, reportProfileSuggestionFeedback } from "./bubaoProfileFeedback";
 import { BubaoReportCard } from "./BubaoReportCard";
 import { BubaoHistoryDialog } from "./BubaoHistoryDialog";
 import { BubaoSessionsDialog } from "./BubaoSessionsDialog";
+import { bubaoChatDigestForPrompt } from "./bubaoChatDigest";
 import {
     getBubaoInputEntries,
     historyAttachmentsToStewardFiles,
@@ -188,6 +190,7 @@ const BubaoProfileBubble = memo(function BubaoProfileBubble({
     onPick,
     onOther,
     onSkip,
+    onSwitchClass,
 }: {
     bubbleId: number;
     briefing: BubaoProfileBriefing;
@@ -195,6 +198,7 @@ const BubaoProfileBubble = memo(function BubaoProfileBubble({
     onPick: (bubbleId: number, briefing: BubaoProfileBriefing, suggestion: BubaoProfileSuggestion) => void;
     onOther: (bubbleId: number, briefing: BubaoProfileBriefing, text: string) => void;
     onSkip: (bubbleId: number, briefing: BubaoProfileBriefing) => void;
+    onSwitchClass: (bubbleId: number, cls: string) => void;
 }) {
     const handlePick = useCallback((suggestion: BubaoProfileSuggestion) => {
         onPick(bubbleId, briefing, suggestion);
@@ -205,6 +209,9 @@ const BubaoProfileBubble = memo(function BubaoProfileBubble({
     const handleSkip = useCallback(() => {
         onSkip(bubbleId, briefing);
     }, [bubbleId, briefing, onSkip]);
+    const handleSwitchClass = useCallback((cls: string) => {
+        onSwitchClass(bubbleId, cls);
+    }, [bubbleId, onSwitchClass]);
     return (
         <BubaoProfileCard
             briefing={briefing}
@@ -212,6 +219,7 @@ const BubaoProfileBubble = memo(function BubaoProfileBubble({
             onPick={handlePick}
             onOther={handleOther}
             onSkip={handleSkip}
+            onSwitchClass={handleSwitchClass}
         />
     );
 });
@@ -419,6 +427,9 @@ export function BubaoWorkbench({
     /** 这件活挑的模型。空 = 跟随布宝设置里那套默认。
      *  挑只对**下一件**活生效 —— 已经在跑的活不换模型。 */
     const [modelPick, setModelPick] = useState<{ provider: string; model: string }>({ provider: "", model: "" });
+    /** 设置里保存的模型搭配（任务半）解析出的默认标签：没临时挑模型时
+     *  输入区 chip 直接显示它，不再只说「跟随布宝设置」。 */
+    const [pairingTaskLabel, setPairingTaskLabel] = useState("");
     /** 工作台授权档位（会话级，重启回到「跟随全局」；不写全局完全访问配置）。 */
     const permissionChoice = useSyncExternalStore(subscribeBubaoPermission, getBubaoPermissionChoice, getBubaoPermissionChoice);
     const [globalFullAccess, setGlobalFullAccess] = useState(false);
@@ -638,6 +649,15 @@ export function BubaoWorkbench({
                 // 「跟随全局」档位要和 agent 输入区的全局完全访问开关同一口径。
                 const fullAccess = (cfg as { subagent_full_access?: unknown })?.subagent_full_access;
                 if (live && typeof fullAccess === "boolean") setGlobalFullAccess(fullAccess);
+                // 模型搭配（P1-1）：任务模型半是新建任务的默认模型。
+                const pairing = (cfg as {
+                    bubao_model_pairing?: { task?: { provider?: unknown; model?: unknown } };
+                })?.bubao_model_pairing;
+                if (live) {
+                    const provider = typeof pairing?.task?.provider === "string" ? pairing.task.provider.trim() : "";
+                    const model = typeof pairing?.task?.model === "string" ? pairing.task.model.trim() : "";
+                    setPairingTaskLabel(provider ? `${provider}${model ? ` · ${model}` : ""}` : "");
+                }
             }).catch(() => {});
         };
         load();
@@ -876,6 +896,8 @@ export function BubaoWorkbench({
     const modelPickLabel = modelPick.provider
         ? `${modelPick.provider}${modelPick.model ? ` · ${modelPick.model}` : ""}`
         : "";
+    // 没临时挑模型时显示设置里保存的模型搭配（P1-1）；没保存搭配才说「跟随布宝设置」。
+    const defaultModelLabel = modelPickLabel || pairingTaskLabel || "";
     const modelPickModels = taskProviders.find((option) => option.name === modelPick.provider)?.models || [];
 
     /** 换服务商：模型跟着换成那个服务商能用的第一个。 */
@@ -1513,6 +1535,12 @@ export function BubaoWorkbench({
         suggestion: BubaoProfileSuggestion,
     ) {
         const decision = bubaoProfileUseDecision(briefing, { kind: "suggestion", suggestion });
+        // 兜底模板只填草稿：用户改完再自己发，不直接建任务。
+        if (decision.draft !== undefined) {
+            setDraft(decision.draft);
+            draftRef.current?.focus({ preventScroll: true });
+            return;
+        }
         if (!decision.send) return;
         await sendText(decision.prompt, false, {
             kind: "create_task",
@@ -1562,6 +1590,18 @@ export function BubaoWorkbench({
         if (decision.mark && markBubaoBriefingUsed(briefingId, decision.mark)) {
             // 回流：跳过了哪一类建议 —— 一条证据，不进雷区（D15）。
             void reportProfileSuggestionFeedback("suggestion_skipped", profileBriefingClass(briefing));
+        }
+    }
+
+    /** 画像卡内切换场景：只换同一张卡的 suggestions，不产生第二张卡。 */
+    async function switchProfileClass(bubbleId: number, cls: string) {
+        try {
+            const raw = await BubaoProfileSwitchClass(cls);
+            const briefing = normalizeBubaoProfileBriefing(raw);
+            if (!briefing) return;
+            applyBubaoBriefingClass(bubbleId, briefing);
+        } catch {
+            // 切换失败：保持原场景。
         }
     }
 
@@ -2695,6 +2735,10 @@ export function BubaoWorkbench({
                 target: plan.place === "local" ? "" : stewardTargetName(plan, lang),
                 required: facts.required,
                 confirm: facts.confirm,
+                // P1-3：协调者提示词的上下文 = 摘要（较早记录）+ 最近原文。
+                // 摘要只承担会话记忆；任务进度/清单仍以宿主现查为准。
+                digest: bubaoChatDigestForPrompt(),
+                recent_chat: bubaoRecentChatTexts(),
             });
             const reply = String(result?.reply || "").trim();
             // 模型没回话时气泡停在宿主那句上 —— 这正是「套话」留在屏幕上的
@@ -3320,6 +3364,7 @@ export function BubaoWorkbench({
         runProfileSuggestion,
         runProfileOther,
         skipProfileBriefing,
+        switchProfileClass,
     });
     boardHandlersRef.current = {
         activate,
@@ -3329,6 +3374,7 @@ export function BubaoWorkbench({
         runProfileSuggestion,
         runProfileOther,
         skipProfileBriefing,
+        switchProfileClass,
     };
     const handleBoardActivate = useCallback((task: StewardTask) => {
         boardHandlersRef.current.activate(task);
@@ -3350,6 +3396,9 @@ export function BubaoWorkbench({
     }, []);
     const handleProfileSkip = useCallback((bubbleId: number, briefing: BubaoProfileBriefing) => {
         boardHandlersRef.current.skipProfileBriefing(bubbleId, briefing);
+    }, []);
+    const handleProfileSwitchClass = useCallback((bubbleId: number, cls: string) => {
+        void boardHandlersRef.current.switchProfileClass(bubbleId, cls);
     }, []);
     // 窗口控制对（AssistantTitleBar 同款：最大化在左、×在右）搬到任务段
     // 标题行的最右端 —— 那里才是窗口右上角。类名保持 bubao-chat__*：
@@ -3593,6 +3642,7 @@ export function BubaoWorkbench({
                                     onPick={handleProfilePick}
                                     onOther={handleProfileOther}
                                     onSkip={handleProfileSkip}
+                                    onSwitchClass={handleProfileSwitchClass}
                                 />
                             ) : bubble.report ? (
                                 <BubaoReportCard
@@ -3600,6 +3650,7 @@ export function BubaoWorkbench({
                                     report={bubble.report}
                                     lang={lang}
                                     theme={theme}
+                                    permissionMode={effectivePermission}
                                     onOpenTask={openReportTask}
                                 />
                             ) : bubble.role === "assistant" ? (
@@ -3852,20 +3903,20 @@ export function BubaoWorkbench({
                                     )}
                                     title={localizeText(
                                         lang,
-                                        modelPickLabel
-                                            ? `The next task runs on ${modelPickLabel}`
+                                        defaultModelLabel
+                                            ? `The next task runs on ${defaultModelLabel}`
                                             : "The next task follows the default model",
-                                        modelPickLabel
-                                            ? `下一件活跑在 ${modelPickLabel} 上`
+                                        defaultModelLabel
+                                            ? `下一件活跑在 ${defaultModelLabel} 上`
                                             : "下一件活跟随默认模型",
-                                        modelPickLabel
-                                            ? `下一件活跑在 ${modelPickLabel} 上`
+                                        defaultModelLabel
+                                            ? `下一件活跑在 ${defaultModelLabel} 上`
                                             : "下一件活跟隨預設模型",
                                     )}
                                     onClick={() => setModelPickOpen((open) => !open)}
                                 >
                                     <span className="bubao-model-chip__value" data-testid="bubao-model-value">
-                                        {modelPickLabel || localizeText(
+                                        {defaultModelLabel || localizeText(
                                             lang,
                                             "Follow the default",
                                             "跟随布宝设置",

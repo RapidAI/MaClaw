@@ -1390,7 +1390,10 @@ func (s *HTTPServer) handleIssueToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientIP := requestClientIP(r)
-	limitKey := clientIP + ":" + strings.TrimSpace(in.APIKey)
+	// Key the limiter on the connection address only. The API key is supplied
+	// by the caller, so rotating it must not buy a fresh bucket or let one
+	// client fill the shared limiter map with arbitrary keys.
+	limitKey := "issue-token-ip:" + clientIP
 	now := time.Now()
 	if allowed, retryAfter := s.authLimiter.AllowWithRetry(limitKey, now); !allowed {
 		_ = s.svc.RecordTokenRateLimit(r.Context(), in.APIKey, clientIP)

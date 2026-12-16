@@ -31,7 +31,10 @@ func main() {
 	}
 	addr := strings.TrimSpace(os.Getenv("DESKTOPD_ADDR"))
 	if addr == "" {
-		addr = ":18081"
+		// Loopback by default: the admin panel and /v1 API must not be
+		// exposed on every interface unless the operator asks for it with
+		// an explicit DESKTOPD_ADDR such as :18081 or 0.0.0.0:18081.
+		addr = "127.0.0.1:18081"
 	}
 	token := strings.TrimSpace(os.Getenv("DESKTOPD_TOKEN"))
 	if token == "" {

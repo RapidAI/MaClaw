@@ -10528,6 +10528,9 @@ func TestAdminSessionActorRecordedOnAdminAudit(t *testing.T) {
 	server := NewHTTPServer(svc, "admin-secret", nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/admin/bootstrap/initialize", bytes.NewBufferString(`{"username":"owner","password":"owner-password-123"}`))
+	// With no setup token configured, first-run setup is limited to a direct
+	// loopback operator.
+	req.RemoteAddr = "127.0.0.1:12345"
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	server.Handler().ServeHTTP(w, req)

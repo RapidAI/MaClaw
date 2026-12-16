@@ -138,7 +138,8 @@ func (a *App) ResolveBubaoAssistantModel(availability string) (map[string]any, e
 	if cfg.MaclawLLMProfiles != nil {
 		profile = cfg.MaclawLLMProfiles.Bubao
 	}
-	return bubaoChoiceMap(ResolveBubaoAssistantModel(profile, providers, availability)), nil
+	// 助手模型优先级：模型搭配 pairing.assistant → 原有 pin → 官方 auto。
+	return bubaoChoiceMap(ResolveBubaoPairingAssistantModel(cfg.BubaoModelPairing, profile, providers, availability)), nil
 }
 
 // normalizeBubaoProfile drops an official-auto row so an untouched save

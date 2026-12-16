@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
+import { BubaoChatDigestView } from "./BubaoChatDigestView";
 import { useAssistantTheme } from "../ai/useAssistantTheme";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { localizeText } from "../../i18n";
@@ -157,7 +158,10 @@ export function BubaoSessionsDialog({ lang, theme: themeProp, onClose, onResumed
                                 {localizeText(lang, "Loading...", "加载中…", "載入中…")}
                             </div>
                         ) : (
-                            (view.messages || []).map((message, index) => (
+                            <>
+                            {/* P1-3：这一场随快照归档的摘要（只读）。 */}
+                            <BubaoChatDigestView digest={view.digest} lang={lang} testId="bubao-session-digest" />
+                            {(view.messages || []).map((message, index) => (
                                 <div
                                     key={`${message.id}-${index}`}
                                     className="bubao-history__row"
@@ -177,7 +181,8 @@ export function BubaoSessionsDialog({ lang, theme: themeProp, onClose, onResumed
                                         )}
                                     </div>
                                 </div>
-                            ))
+                            ))}
+                            </>
                         )}
                     </div>
                 ) : (

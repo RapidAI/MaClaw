@@ -54,9 +54,12 @@ type Grant struct {
 	// Caller is the kind of caller the grant was minted for. It rides the
 	// grant because the connect path carries only a token: the person's
 	// computer must know who is asking.
-	Caller    string `json:"caller,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
-	Kind      string `json:"kind"`
+	Caller string `json:"caller,omitempty"`
+	RunID  string `json:"run_id,omitempty"`
+	Kind   string `json:"kind"`
+	// ACPTarget is the local ACP target id an ACP grant was minted for.
+	// Empty means the built-in default target (maclaw).
+	ACPTarget string `json:"acp_target,omitempty"`
 	LocalPath string `json:"local_path,omitempty"`
 	Name      string `json:"name,omitempty"`
 	Remote    string `json:"remote,omitempty"`
@@ -667,7 +670,7 @@ func (b *Broker) ServeConnect(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Op, req.Host, req.Port = OpDial, host, port
 	case KindACP:
-		req.Op = OpACP
+		req.Op, req.ACPTarget = OpACP, g.ACPTarget
 	default:
 		writeConnectErr(w, &Err{Code: CodeInvalid, Message: "unknown grant"})
 		return

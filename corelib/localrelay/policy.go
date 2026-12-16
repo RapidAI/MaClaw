@@ -54,6 +54,10 @@ type Settings struct {
 	Callers map[string]CallerAccess `json:"callers,omitempty"`
 	// Approved are "always allow" answers: "<caller>|<bot id>|<class>".
 	Approved []string `json:"approved"`
+	// ACPTargets is the local ACP target registry as injected by the GUI.
+	// It is deliberately not persisted with the relay policy: the registry
+	// lives in its own local file and must not sync to Hub.
+	ACPTargets []ACPTarget `json:"-"`
 }
 
 // AccessMode is one caller's permission for one kind of resource.
@@ -190,7 +194,70 @@ func (s Settings) Normalize() Settings {
 	s.NetAllow = cleanList(s.NetAllow)
 	s.MCPAllow = cleanList(s.MCPAllow)
 	s.Approved = cleanList(s.Approved)
+	s.ACPTargets = NormalizeACPTargets(s.ACPTargets)
 	return s
+}
+
+// NormalizeACPTargetID lowercases and trims a target id.
+func NormalizeACPTargetID(id string) string {
+	return strings.ToLower(strings.TrimSpace(id))
+}
+
+// NormalizeACPTargets trims, lowercases ids, fills defaults and drops
+// duplicate or empty entries. The input slice is never reused.
+func NormalizeACPTargets(list []ACPTarget) []ACPTarget {
+	if len(list) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]ACPTarget, 0, len(list))
+	for _, t := range list {
+		id := NormalizeACPTargetID(t.ID)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if strings.TrimSpace(t.Name) == "" {
+			t.Name = id
+		} else {
+			t.Name = strings.TrimSpace(t.Name)
+		}
+		t.ID = id
+		t.Kind = strings.ToLower(strings.TrimSpace(t.Kind))
+		if t.Kind == "" {
+			if id == ACPTargetDefault {
+				t.Kind = "host"
+			} else {
+				t.Kind = "stdio"
+			}
+		}
+		if t.AllowedRoots != nil {
+			roots := make([]string, 0, len(t.AllowedRoots))
+			for _, root := range t.AllowedRoots {
+				root = strings.TrimSpace(root)
+				if root != "" {
+					roots = append(roots, root)
+				}
+			}
+			t.AllowedRoots = roots
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// ACPTargetByID finds one configured target. Callers normalize the id first.
+func (s Settings) ACPTargetByID(id string) (ACPTarget, bool) {
+	id = NormalizeACPTargetID(id)
+	if id == "" {
+		return ACPTarget{}, false
+	}
+	for _, t := range s.ACPTargets {
+		if NormalizeACPTargetID(t.ID) == id {
+			return t, true
+		}
+	}
+	return ACPTarget{}, false
 }
 
 // MCPAllowed reports whether a stdio MCP server was allowed for every

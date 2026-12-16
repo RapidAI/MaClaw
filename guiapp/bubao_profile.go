@@ -66,7 +66,7 @@ const (
 	// bubaoProfileTextVersion marks the wording of the card. Bump it
 	// when the words the operator reads change: the card is then made
 	// again, and the old one is replaced in place instead of piling up.
-	bubaoProfileTextVersion = "v7"
+	bubaoProfileTextVersion = "v8"
 )
 
 // BubaoProfileProject is one project as the profile reads it.
@@ -147,9 +147,14 @@ type BubaoProfileSuggestion struct {
 	ProjectName string `json:"project_name,omitempty"`
 	// Mode is the task mode (coding_dev | chat).
 	Mode string `json:"mode,omitempty"`
-	// Class is the one kind of suggestion this card is allowed to carry
-	// (schedule, finish, closeout, visible-result, recent-visible).
+	// Class is the one kind of suggestion this card is allowed to carry.
+	// It is the scenario-registry id (schedule, finish, closeout,
+	// visible-result, recent-visible, content-piece, news-brief).
 	Class string `json:"class,omitempty"`
+	// Origin says where this row came from: "profile" (grown out of the
+	// profile) or "fallback" (a generic opening template shown only when
+	// the profile has nothing grounded to offer).
+	Origin string `json:"origin,omitempty"`
 }
 
 // BubaoProfileBriefing is the whole card: the profile and the things 布宝
@@ -191,6 +196,18 @@ type BubaoProfileBriefing struct {
 	PickedLegacy bool `json:"picked_legacy,omitempty"`
 	// Skipped says the operator dismissed this card.
 	Skipped bool `json:"skipped,omitempty"`
+	// ActiveClass is the scenario currently laid out on the card.
+	ActiveClass string `json:"active_class,omitempty"`
+	// Scenarios are the scenario ids this profile can offer (pre-screened
+	// from the profile facts; the card lets the operator switch between them).
+	Scenarios []string `json:"scenarios,omitempty"`
+	// Alternatives caches what each scenario was already generated as, so
+	// switching back does not call the model again. Keyed by class.
+	Alternatives map[string][]BubaoProfileSuggestion `json:"alternatives,omitempty"`
+	// Fallback says this card carries generic opening templates because the
+	// profile had no projects or no grounded suggestion. Clicking one only
+	// fills the draft; it never skips the confirmation gate.
+	Fallback bool `json:"fallback,omitempty"`
 }
 
 // bubaoProfileState is the briefing this process already made. The frontend
@@ -1170,6 +1187,7 @@ func bubaoProfileSystemPrompt(profile BubaoUserProfile) string {
 		"  事实里出现过的一条习惯。不许提事实里没有的东西。\n" +
 		"- 只写一件建议，而且只能是已经定下的那一类（class 字段写下面给出的那个词）。\n" +
 		"  别的类不要写。这一类没有合格项目时，suggestions 给空数组。\n" +
+		bubaoProfileScenarioPromptGuide() +
 		"- 每一条建议都要是**一件能省下用户以后时间的活**。能省时间的是这几种：\n" +
 		"  把一件反复做的活排成定时任务（从此不用人天天做）、把开了没收尾的做完、\n" +
 		"  把散着的东西归拢到一处、把下一次接手要重读的东西补上（说明、交接、\n" +
@@ -1214,6 +1232,7 @@ func bubaoProfilePoolSystemPrompt(profile BubaoUserProfile, pool []bubaoProfileC
 		"规则如下：\n" +
 		"- 下面有一份**候选单**：每一条都是一件具体的事，都点了名一个项目。\n" +
 		"  只从候选单里挑一条来写。\n" +
+		bubaoProfileScenarioPromptGuide() +
 		"- 候选单是**排好序**的：第一条是排序器认为最该做的那件。就写第一条；\n" +
 		"  它实在写不出来，才写下一条。\n" +
 		"- 每一条建议都必须从下面那份事实里长出来：要么点名某一个项目，要么点名\n" +
@@ -1283,6 +1302,14 @@ func parseBubaoProfileAnswer(raw string, profile BubaoUserProfile) (string, []Bu
 //
 // order 为空时逐字沿用旧逻辑：今天的行为一条不变。
 func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion) {
+	return parseBubaoProfileAnswerWithClass(raw, profile, "", order, guards)
+}
+
+// parseBubaoProfileAnswerWithClass is the same gate with an optional preferred
+// scenario. When preferredClass is set (the operator switched the scenario),
+// only rows for that class are kept; an empty result stays empty instead of
+// falling through to another class.
+func parseBubaoProfileAnswerWithClass(raw string, profile BubaoUserProfile, preferredClass string, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion) {
 	text := extractJSONObject(raw)
 	if text == "" {
 		return "", nil
@@ -1306,6 +1333,7 @@ func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, orde
 			ProjectName: strings.TrimSpace(raw.ProjectName),
 			Mode:        strings.TrimSpace(raw.Mode),
 			Class:       strings.TrimSpace(raw.Class),
+			Origin:      "profile",
 		}
 		if suggestion.Title == "" || suggestion.Prompt == "" {
 			continue
@@ -1347,6 +1375,9 @@ func parseBubaoProfileAnswerWithOrder(raw string, profile BubaoUserProfile, orde
 		if len(out) >= bubaoProfileMaxSuggestions {
 			break
 		}
+	}
+	if preferredClass != "" {
+		return greeting, bubaoProfileFilterSuggestionsForClass(out, profile, preferredClass, guards)
 	}
 	// 宿主只留一条：排序后第一条（没有排序时是赢的那一类里第一条）。
 	// 滤空时调用方退回规则建议。
@@ -1731,6 +1762,12 @@ func (a *App) bubaoProfileAsk(ctx context.Context, cfg corelib.MaclawLLMConfig, 
 // pool 非空时模型只从候选单里挑一条来写；写出来的那一条过不了守门就丢掉，
 // 调用方退回规则兜底（§11.6）。
 func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile, pool []bubaoProfileCandidate, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion, error) {
+	return a.bubaoProfileAskWithClassPool(ctx, cfg, profile, "", pool, order, guards)
+}
+
+// bubaoProfileAskWithClassPool is bubaoProfileAskWithPool with an optional
+// preferred scenario (used when the operator switches scenario on the card).
+func (a *App) bubaoProfileAskWithClassPool(ctx context.Context, cfg corelib.MaclawLLMConfig, profile BubaoUserProfile, preferredClass string, pool []bubaoProfileCandidate, order []string, guards bubaoProfileHumanGuards) (string, []BubaoProfileSuggestion, error) {
 	facts := bubaoProfileFactSheet(profile)
 	system := bubaoProfileSystemPrompt(profile)
 	if len(pool) > 0 {
@@ -1758,7 +1795,7 @@ func (a *App) bubaoProfileAskWithPool(ctx context.Context, cfg corelib.MaclawLLM
 	if resp == nil {
 		return "", nil, errors.New("bubao profile: empty response")
 	}
-	greeting, suggestions := parseBubaoProfileAnswerWithOrder(resp.Content, profile, order, guards)
+	greeting, suggestions := parseBubaoProfileAnswerWithClass(resp.Content, profile, preferredClass, order, guards)
 	return greeting, suggestions, nil
 }
 
@@ -1903,6 +1940,18 @@ func (a *App) startBubaoProfileBriefing() {
 			return
 		}
 		a.emitEvent(EventBubaoProfileBriefing, briefing)
+		if briefing.Fallback {
+			// 兜底卡先摆出来；索引可能只是还没加载好，稍后再看一次，
+			// 读到项目就换成画像卡（同一天原地替换，不堆第二张）。
+			go func() {
+				time.Sleep(bubaoProfileRetryDelay)
+				retry, retryErr := a.bubaoProfileBriefingNow()
+				if retryErr != nil || retry == nil || retry.Fallback || len(retry.Suggestions) == 0 {
+					return
+				}
+				a.emitEvent(EventBubaoProfileBriefing, retry)
+			}()
+		}
 	}()
 }
 
@@ -2009,7 +2058,8 @@ func (a *App) notifyProfileConsumersChanged() {
 func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	projects, truncation := bubaoProfileProjectsSource(a)
 	if len(projects) == 0 {
-		return nil, nil
+		// 新用户 / 没有项目：摆通用开场模板卡（兜底，不假装了解用户）。
+		return a.bubaoProfileFallbackNow()
 	}
 	key := bubaoProfileKey(projects)
 	// 定时任务也是事实：用户刚排上一件，早上那条「排成定时任务」就该换掉。
@@ -2044,6 +2094,16 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 			return nil, nil
 		}
 		briefing := existing.Briefing
+		if briefing.ActiveClass == "" && len(briefing.Suggestions) > 0 {
+			briefing.ActiveClass = strings.TrimSpace(briefing.Suggestions[0].Class)
+		}
+		if len(briefing.Scenarios) == 0 {
+			briefing.Scenarios = bubaoProfileApplicableScenarios(briefing.Profile)
+		}
+		if briefing.ActiveClass != "" && len(briefing.Alternatives[briefing.ActiveClass]) == 0 && len(briefing.Suggestions) > 0 {
+			briefing.Alternatives = bubaoProfileCloneAlternatives(briefing.Alternatives)
+			briefing.Alternatives[briefing.ActiveClass] = bubaoProfileCloneSuggestions(briefing.Suggestions)
+		}
 		// 这张卡用过没有？用过就照旧记着。重写时把摘要和次数一起抄回去，
 		// 否则下一次打开会以为事实变了。
 		if a.bubaoProfileApplySpentState(&briefing) {
@@ -2072,8 +2132,13 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 	defer cancel()
 	greeting, suggestions, source, rankingCalls := a.bubaoProfileSuggest(ctx, profile)
 	if len(suggestions) == 0 {
-		// 没有建议就不盖掉上一张卡。
-		return nil, nil
+		// 画像失败或全部建议都不接地：退回通用开场模板卡。
+		return a.bubaoProfileFallbackNow()
+	}
+	scenarios := bubaoProfileApplicableScenarios(profile)
+	activeClass := strings.TrimSpace(suggestions[0].Class)
+	if activeClass == "" {
+		activeClass = bubaoProfileClassOf(profile)
 	}
 	// 次数跟着键走。键里有日期，新的一天不继承昨天已经用完的名额。
 	previousCalls := bubaoProfileCarriedModelCalls(existing, key)
@@ -2086,6 +2151,11 @@ func (a *App) bubaoProfileBriefingNow() (*BubaoProfileBriefing, error) {
 		Suggestions: suggestions,
 		Source:      source,
 		GeneratedAt: time.Now().Format(time.RFC3339),
+		ActiveClass: activeClass,
+		Scenarios:   scenarios,
+		Alternatives: map[string][]BubaoProfileSuggestion{
+			activeClass: bubaoProfileCloneSuggestions(suggestions),
+		},
 	}
 	// 同一批项目之前那张卡：用户点过就记着，别让同一条建议再开一件活。
 	a.bubaoProfileApplySpentState(&briefing)

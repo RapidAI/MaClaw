@@ -5,6 +5,8 @@
 //
 // 后端给的是 snake_case，这里读成驼峰：卡、聊天存档和测试都用同一份。
 
+import { localizeText } from "../../i18n";
+
 /** 画像里的一个项目。 */
 export interface BubaoProfileProject {
     /** 用户叫它的名字。 */
@@ -41,8 +43,10 @@ export interface BubaoProfileSuggestion {
     project_name?: string;
     /** 任务的活儿类型。 */
     mode?: string;
-    /** 这一条属于哪一类（schedule / finish / closeout / visible-result / recent-visible）。 */
+    /** 这一条属于哪一类（场景注册表 id：schedule / finish / closeout / visible-result / recent-visible / content-piece / news-brief）。 */
     class?: string;
+    /** 来源：profile（从画像长出来）或 fallback（画像不足时的通用模板）。 */
+    origin?: string;
 }
 
 /** 用户画像。 */
@@ -93,6 +97,14 @@ export interface BubaoProfileBriefing {
     picked_legacy?: boolean;
     /** 用户跳过了这张卡。 */
     skipped?: boolean;
+    /** 当前摆出来的场景。 */
+    active_class?: string;
+    /** 这个画像可提供的场景列表（宿主按画像事实预筛）。 */
+    scenarios?: string[];
+    /** 按 class 缓存的候选：切场景只换 suggestions，不换卡。 */
+    alternatives?: Record<string, BubaoProfileSuggestion[]>;
+    /** 画像不足时的通用模板卡：点选只填草稿，不直接建任务。 */
+    fallback?: boolean;
 }
 
 /** 后端给的线形（snake_case，事件与绑定都是它）。 */
@@ -117,6 +129,14 @@ interface BubaoProfileBriefingWire {
     Picked?: string;
     skipped?: boolean;
     Skipped?: boolean;
+    active_class?: string;
+    ActiveClass?: string;
+    scenarios?: unknown;
+    Scenarios?: unknown;
+    alternatives?: unknown;
+    Alternatives?: unknown;
+    fallback?: boolean;
+    Fallback?: boolean;
 }
 
 function wireString(source: Record<string, unknown>, ...keys: string[]): string {
@@ -188,6 +208,7 @@ function normalizeProfileSuggestions(raw: unknown): BubaoProfileSuggestion[] {
             project_name: wireString(source, "project_name", "ProjectName") || undefined,
             mode: wireString(source, "mode", "Mode") || undefined,
             class: wireString(source, "class", "Class") || undefined,
+            origin: wireString(source, "origin", "Origin") || undefined,
         });
     }
     return out;
@@ -198,14 +219,31 @@ function normalizeProfileSuggestions(raw: unknown): BubaoProfileSuggestion[] {
  *
  * 读不懂就是没有：这张卡是布宝主动说的话，宁可不出，也不出一张半张的卡。
  */
+function normalizeProfileAlternatives(raw: unknown): Record<string, BubaoProfileSuggestion[]> | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const out: Record<string, BubaoProfileSuggestion[]> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        const classId = key.trim();
+        if (!classId) continue;
+        out[classId] = normalizeProfileSuggestions(value);
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function normalizeBubaoProfileBriefing(raw: unknown): BubaoProfileBriefing | null {
     const source = normalizeWireObject(raw);
     const key = wireString(source, "key", "Key");
     if (!key) return null;
     const suggestions = normalizeProfileSuggestions(source.suggestions ?? source.Suggestions);
-    if (suggestions.length === 0) return null;
+    const activeClass = wireString(source, "active_class", "ActiveClass") || undefined;
+    const fallback = source.fallback === true || source.Fallback === true;
+    // 普通卡没有建议就算读不懂；切到没有合格项目的场景时，卡片仍保留
+    // （active_class 在）并展示「这一类眼下没有合格项目」。
+    if (suggestions.length === 0 && !activeClass && !fallback) return null;
     const profileSource = normalizeWireObject(source.profile ?? source.Profile);
     const projects = normalizeProfileProjects(profileSource.projects ?? profileSource.Projects);
+    const scenarios = wireList(source, "scenarios", "Scenarios");
+    const alternatives = normalizeProfileAlternatives(source.alternatives ?? source.Alternatives);
     return {
         key,
         text_version: wireString(source, "text_version", "TextVersion") || undefined,
@@ -230,6 +268,10 @@ export function normalizeBubaoProfileBriefing(raw: unknown): BubaoProfileBriefin
         free_text_used: source.free_text_used === true || source.FreeTextUsed === true,
         picked_legacy: source.picked_legacy === true || source.PickedLegacy === true,
         skipped: source.skipped === true || source.Skipped === true,
+        active_class: activeClass,
+        scenarios: scenarios.length > 0 ? scenarios : undefined,
+        alternatives,
+        fallback: fallback || undefined,
     };
 }
 
@@ -307,6 +349,8 @@ export interface BubaoProfileUseDecision {
     send: boolean;
     prompt: string;
     workingDir: string;
+    /** 兜底模板点选：只把这段文本填进输入草稿，由用户改完再发。 */
+    draft?: string;
     /** 这一轮真的开出去之后才该落上去的标记。拒绝时没有标记。 */
     mark?: BubaoProfileUseMark;
 }
@@ -329,6 +373,12 @@ export function bubaoProfileUseDecision(
     }
     if (bubaoProfileCardRetired(briefing)) {
         return { send: false, prompt: "", workingDir: "" };
+    }
+    // 兜底模板卡：不伪造项目、不直接建任务，只把模板文本交给草稿。
+    if (briefing.fallback || (action.kind === "suggestion" && action.suggestion.origin === "fallback")) {
+        const text = action.kind === "suggestion" ? (action.suggestion.prompt || "").trim() : (action.text || "").trim();
+        if (!text) return { send: false, prompt: "", workingDir: "" };
+        return { send: false, prompt: "", workingDir: "", draft: text };
     }
     if (action.kind === "suggestion") {
         const id = bubaoProfileProjectId(action.suggestion.project_path, action.suggestion.project_name);
@@ -439,4 +489,48 @@ export function bubaoProfileProjectNames(briefing: BubaoProfileBriefing): string
  */
 export function bubaoProfileBriefingIsSpent(briefing: BubaoProfileBriefing): boolean {
     return bubaoProfileCardRetired(briefing);
+}
+
+/**
+ * 这张卡可切换的场景（注册表 id 的有序列表）。
+ *
+ * 宿主预筛的结果在前；再并上当前建议的 class 与已有缓存（alternatives）
+ * 的键，保证已生成的场景始终切得回去。兜底模板卡没有场景切换。
+ */
+export function bubaoProfileScenarios(briefing?: BubaoProfileBriefing | null): string[] {
+    if (!briefing || briefing.fallback) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (value?: string) => {
+        const trimmed = (value || "").trim();
+        if (!trimmed || seen.has(trimmed)) return;
+        seen.add(trimmed);
+        out.push(trimmed);
+    };
+    for (const id of briefing.scenarios || []) add(id);
+    for (const suggestion of briefing.suggestions || []) add(suggestion.class);
+    for (const key of Object.keys(briefing.alternatives || {})) add(key);
+    return out;
+}
+
+/** 场景 id 的界面短名。 */
+export function bubaoProfileScenarioLabel(id: string, lang?: string): string {
+    switch ((id || "").trim()) {
+        case "schedule":
+            return localizeText(lang, "Schedule", "定时", "定時");
+        case "finish":
+            return localizeText(lang, "Finish", "收尾", "收尾");
+        case "closeout":
+            return localizeText(lang, "Handoff", "交接", "交接");
+        case "visible-result":
+            return localizeText(lang, "Show result", "看产出", "看產出");
+        case "recent-visible":
+            return localizeText(lang, "Continue", "接着做", "接著做");
+        case "content-piece":
+            return localizeText(lang, "Content", "内容创作", "內容創作");
+        case "news-brief":
+            return localizeText(lang, "News brief", "新闻简报", "新聞簡報");
+        default:
+            return (id || "").trim();
+    }
 }

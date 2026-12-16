@@ -4080,10 +4080,6 @@ export function ListPetStorePacks(arg1, arg2, arg3, arg4, arg5) {
   return window['go']['main']['App']['ListPetStorePacks'](arg1, arg2, arg3, arg4, arg5);
 }
 
-export function ListPythonEnvironments() {
-  return window['go']['main']['App']['ListPythonEnvironments']();
-}
-
 export function ListPythonRuntimes() {
   return window['go']['main']['App']['ListPythonRuntimes']();
 }
@@ -6135,6 +6131,31 @@ export function BubaoTaskProgress(arg1) {
   return window['go']['main']['App']['BubaoTaskProgress'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_patrol.go BubaoPatrolConfirm.
+export function BubaoPatrolConfirm(arg1) {
+  return window['go']['main']['App']['BubaoPatrolConfirm'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLines.
+export function BubaoLines() {
+  return window['go']['main']['App']['BubaoLines']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLineCreate.
+export function BubaoLineCreate(arg1) {
+  return window['go']['main']['App']['BubaoLineCreate'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLineUpdate.
+export function BubaoLineUpdate(arg1) {
+  return window['go']['main']['App']['BubaoLineUpdate'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLineAssignTask.
+export function BubaoLineAssignTask(arg1) {
+  return window['go']['main']['App']['BubaoLineAssignTask'](arg1);
+}
+
 export function BubaoStopTask(arg1) {
   return window['go']['main']['App']['BubaoStopTask'](arg1);
 }
@@ -6180,6 +6201,11 @@ export function BubaoOpsConfirm(arg1) {
 
 export function ResolveBubaoAssistantModel(arg1) {
   return window['go']['main']['App']['ResolveBubaoAssistantModel'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_model_pairing.go ResolveBubaoModelPairing.
+export function ResolveBubaoModelPairing() {
+  return window['go']['main']['App']['ResolveBubaoModelPairing']();
 }
 
 export function SetDiarizationEnabled(arg1) {
@@ -7517,6 +7543,30 @@ export function GetPendingBotLocalAccessPrompts() {
   return window['go']['main']['App']['GetPendingBotLocalAccessPrompts']();
 }
 
+export function GetLocalACPTargets() {
+  return window['go']['main']['App']['GetLocalACPTargets']();
+}
+
+export function SaveLocalACPTargets(arg1) {
+  return window['go']['main']['App']['SaveLocalACPTargets'](arg1);
+}
+
+export function DiscoverLocalACPTargets() {
+  return window['go']['main']['App']['DiscoverLocalACPTargets']();
+}
+
+export function ProbeLocalACPTarget(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['ProbeLocalACPTarget'](arg1, arg2, arg3, arg4);
+}
+
+export function GetPendingLocalACPPermissions() {
+  return window['go']['main']['App']['GetPendingLocalACPPermissions']();
+}
+
+export function AnswerLocalACPPermission(arg1, arg2, arg3) {
+  return window['go']['main']['App']['AnswerLocalACPPermission'](arg1, arg2, arg3);
+}
+
 export function GetCloudAgentLocalAccess() {
   return window['go']['main']['App']['GetCloudAgentLocalAccess']();
 }
@@ -7663,6 +7713,21 @@ export function BubaoChatDeleteSession(arg1) {
   return window['go']['main']['App']['BubaoChatDeleteSession'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_chat_digest.go BubaoChatDigestGet.
+export function BubaoChatDigestGet(arg1) {
+  return window['go']['main']['App']['BubaoChatDigestGet'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_digest.go BubaoChatDigestUpdate.
+export function BubaoChatDigestUpdate(arg1) {
+  return window['go']['main']['App']['BubaoChatDigestUpdate'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_digest.go BubaoChatDigestResume.
+export function BubaoChatDigestResume(arg1) {
+  return window['go']['main']['App']['BubaoChatDigestResume'](arg1);
+}
+
 // MANUAL SYNC: mirrors guiapp/bubao_connectors.go BubaoConnectors.
 export function BubaoConnectors() {
   return window['go']['main']['App']['BubaoConnectors']();
@@ -7671,6 +7736,11 @@ export function BubaoConnectors() {
 // MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
 export function BubaoProfileBriefing() {
   return window['go']['main']['App']['BubaoProfileBriefing']();
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_profile_switch.go BubaoProfileSwitchClass.
+export function BubaoProfileSwitchClass(arg1) {
+  return window['go']['main']['App']['BubaoProfileSwitchClass'](arg1);
 }
 
 // MANUAL SYNC: mirrors guiapp/profile_shadow_log.go ProfileShadowLog.

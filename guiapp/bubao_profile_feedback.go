@@ -25,6 +25,10 @@ func bubaoProfileClassWorkPattern(class string) string {
 		return "先做出能看的结果"
 	case bubaoProfileClassRecentVisible:
 		return "先动最近还在动的那个"
+	case bubaoProfileClassContentPiece:
+		return "把素材整理成对外发布稿"
+	case bubaoProfileClassNewsBrief:
+		return "顺手整理新闻简报"
 	default:
 		return ""
 	}

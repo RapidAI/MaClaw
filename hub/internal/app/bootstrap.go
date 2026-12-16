@@ -686,6 +686,14 @@ func BootstrapWithOptions(cfg *config.Config, configPath string, opts BootstrapO
 	// The import must run before the first flush, because the legacy
 	// document holds the history the tables do not know yet.
 	httpapi.MigrateLLMEndpointAccessLogsToTables(context.Background(), st.System, st.Tenants, accessLogs)
+	// Card-store orders, platform providers, MaClawSrv runtimes and request
+	// nonces move from JSON documents in system_settings into relational rows.
+	// The legacy documents are imported before the first request.
+	cardStoreOrders := sqlite.NewCardStoreOrderRepository(provider.Write, provider.Read)
+	httpapi.RegisterCardStoreOrderRepository(cardStoreOrders)
+	platformRegistry := sqlite.NewPlatformRegistryRepository(provider.Write, provider.Read)
+	httpapi.RegisterPlatformRegistryRepository(platformRegistry)
+	httpapi.MigrateHubJSONRegistriesToTables(context.Background(), st.System, st.Tenants, cardStoreOrders, platformRegistry)
 	if cleaned, err := httpapi.CleanupExpiredUserReferrals(context.Background(), st.UserReferrals, st.Tenants, time.Now().UTC()); err != nil {
 		// Expiry cleanup is maintenance only. A failure must not prevent Hub
 		// startup; the next periodic pass will retry it.

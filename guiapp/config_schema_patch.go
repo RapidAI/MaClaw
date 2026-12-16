@@ -83,6 +83,8 @@ var schemaConfigStructuredSwitchKeys = map[string]bool{
 	"lansenger_group_allowed_directories":    true,
 	"hardware_device_aliases":                true,
 	"office_read_formats":                    true,
+	"bubao_model_pairing":                    true,
+	"bubao_patrol_config":                    true,
 	"model_routes":                           true,
 	"favorite_employees":                     true,
 	"favorite_employee_names":                true,

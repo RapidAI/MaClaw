@@ -95,6 +95,41 @@ const MaxListEntries = 500
 // MaxTextBytes bounds one small text file exchange (read_text/write_text).
 const MaxTextBytes = 256 << 10
 
+// ACPTargetDefault is the built-in local ACP target: the Mode B ACP host
+// that runs inside the person's MaClaw GUI. An empty Request.ACPTarget means
+// this target, so an older peer keeps working.
+const ACPTargetDefault = "maclaw"
+
+// ACPTarget is one local ACP endpoint the GUI offers to cloud bots.
+//
+// In Settings it carries the person's configuration (Command, Args, AllowCloudBots,
+// AutoApprove, AllowedRoots). In a Summary only ID, Name, Kind, Available and a
+// redacted Detail are filled in: the local command line, environment and
+// allowed roots stay on the computer.
+type ACPTarget struct {
+	ID   string `json:"id"`
+	Name string `json:"name,omitempty"`
+	// Kind is "host" (the built-in Mode B ACP host) or "stdio" (a local
+	// ACP agent process spoken to over stdin/stdout NDJSON).
+	Kind    string `json:"kind,omitempty"`
+	Builtin bool   `json:"builtin,omitempty"`
+	Enabled bool   `json:"enabled,omitempty"`
+	// AllowCloudBots lets a cloud caller open this target through the local
+	// relay. Defaults to false for targets the person adds; the built-in
+	// maclaw target is allowed by default for backward compatibility.
+	AllowCloudBots bool `json:"allow_cloud_bots,omitempty"`
+	// AutoApprove lets the GUI answer an external target's permission
+	// requests locally. It only takes effect while the caller has full file
+	// access; the cloud runner's own AutoApprove never applies here.
+	AutoApprove bool `json:"auto_approve,omitempty"`
+	// AllowedRoots confines session/new cwd on this computer when set.
+	AllowedRoots []string `json:"allowed_roots,omitempty"`
+	// Available reports whether the target looks ready on this computer.
+	Available bool `json:"available"`
+	// Detail is a redacted reason shown to the person / bot.
+	Detail string `json:"detail,omitempty"`
+}
+
 // Request is the first line Hub writes on a stream.
 type Request struct {
 	ID      string `json:"id,omitempty"`
@@ -143,6 +178,9 @@ type Request struct {
 	Server string `json:"server,omitempty"`
 	Tool   string `json:"tool,omitempty"`
 	Args   string `json:"args,omitempty"`
+	// ACPTarget names the local ACP target for OpCheckACP / OpACP. Empty
+	// means the built-in default target (maclaw).
+	ACPTarget string `json:"acp_target,omitempty"`
 }
 
 // Entry is one row of a folder listing.
@@ -172,6 +210,10 @@ type Summary struct {
 	// ask, full or denied.
 	FilePermission    string `json:"file_permission,omitempty"`
 	NetworkPermission string `json:"network_permission,omitempty"`
+	// ACPTargets lists the local ACP targets this caller may ask for. It is
+	// always present (possibly empty) on a new GUI so Hub can tell "no
+	// target enabled" from an old GUI that does not know targets at all.
+	ACPTargets []ACPTarget `json:"acp_targets"`
 }
 
 // Response is the GUI's answer line.

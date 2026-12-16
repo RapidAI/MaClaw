@@ -531,10 +531,6 @@ func createNpmInstallCmd(npmPath string, args []string) *exec.Cmd {
 	return exec.Command(npmPath, args...)
 }
 
-func createCondaEnvListCmd(condaPath string) *exec.Cmd {
-	return exec.Command(condaPath, "env", "list")
-}
-
 func getWindowsVersionHidden() string {
 	return ""
 }

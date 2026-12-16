@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS admin_users (
   updated_at TEXT NOT NULL DEFAULT '',
   last_login_at TEXT NOT NULL DEFAULT ''
 );
+CREATE INDEX IF NOT EXISTS idx_admin_users_username ON admin_users(username);
 CREATE TABLE IF NOT EXISTS admin_sessions (
   position INTEGER NOT NULL,
   id TEXT PRIMARY KEY,
@@ -734,6 +735,135 @@ func readAdminSessions(db *sql.DB) ([]adminSessionRecord, error) {
 		sessions = append(sessions, session)
 	}
 	return sessions, rows.Err()
+}
+
+// updateAdminUserLastLogin updates only the last-login timestamps instead of
+// rewriting the whole admin_users table on every login. It reports updated=false
+// for rows without a durable id (legacy synthetic rows), where the caller falls
+// back to the full list rewrite.
+func updateAdminUserLastLogin(dataRoot, userID string, now time.Time) (bool, error) {
+	if userID == "" {
+		return false, nil
+	}
+	db, release, err := acquireAdminStateDB(dataRoot)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	if _, _, err := importAdminUsers(db, dataRoot); err != nil {
+		return false, err
+	}
+	seal := adminLegacySeal(db, dataRoot, "users", "admin_users.json")
+	tx, err := db.Begin()
+	if err != nil {
+		return false, err
+	}
+	res, err := tx.Exec(`UPDATE admin_users SET last_login_at = ?, updated_at = ? WHERE id = ?`, formatAdminTime(now), formatAdminTime(now), userID)
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		_ = tx.Rollback()
+		return false, err
+	}
+	if affected == 0 {
+		_ = tx.Rollback()
+		return false, nil
+	}
+	if seal {
+		if err := setAdminMarker(tx, "users"); err != nil {
+			_ = tx.Rollback()
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if seal {
+		removeAdminJSON(dataRoot, "admin_users.json")
+	}
+	return true, nil
+}
+
+// appendAdminSession inserts one session and deletes only the rows that
+// pruneAdminSessions would drop (expired/revoked sessions and the oldest active
+// sessions beyond the per-user cap). Login therefore stops rewriting the whole
+// admin_sessions table. Legacy synthetic row ids keep the old full rewrite.
+func appendAdminSession(dataRoot string, session adminSessionRecord, userID string, now time.Time) error {
+	db, release, err := acquireAdminStateDB(dataRoot)
+	if err != nil {
+		return err
+	}
+	defer release()
+	sessions, imported, err := importAdminSessions(db, dataRoot)
+	if err != nil {
+		return err
+	}
+	if !imported {
+		sessions, err = readAdminSessions(db)
+		if err != nil {
+			return err
+		}
+	}
+	seal := adminLegacySeal(db, dataRoot, "sessions", "admin_sessions.json")
+	for _, existing := range sessions {
+		if existing.ID == "" {
+			pruned := pruneAdminSessions(append(sessions, session), userID, now)
+			if err := writeAdminSessions(db, pruned, seal); err != nil {
+				return err
+			}
+			if seal {
+				removeAdminJSON(dataRoot, "admin_sessions.json")
+			}
+			return nil
+		}
+	}
+	pruned := pruneAdminSessions(append(sessions, session), userID, now)
+	kept := make(map[string]struct{}, len(pruned))
+	for _, s := range pruned {
+		kept[s.ID] = struct{}{}
+	}
+	var removed []string
+	for _, s := range sessions {
+		if _, ok := kept[s.ID]; !ok {
+			removed = append(removed, s.ID)
+		}
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, id := range removed {
+		if _, err := tx.Exec(`DELETE FROM admin_sessions WHERE id = ?`, id); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	var nextPosition int
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(position), -1) + 1 FROM admin_sessions`).Scan(&nextPosition); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO admin_sessions(position, id, token_hash, user_id, username, role, created_at, expires_at, revoked_at, remote_ip, user_agent) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		nextPosition, session.ID, session.TokenHash, session.UserID, session.Username, session.Role, formatAdminTime(session.CreatedAt), formatAdminTime(session.ExpiresAt), formatAdminTime(session.RevokedAt), session.RemoteIP, session.UserAgent); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	if seal {
+		if err := setAdminMarker(tx, "sessions"); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if seal {
+		removeAdminJSON(dataRoot, "admin_sessions.json")
+	}
+	return nil
 }
 
 // lookupAdminSessionAndUser authenticates a session token on a single acquired

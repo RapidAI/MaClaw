@@ -132,6 +132,31 @@ func (s *Service) UpdateUserConfig(ctx context.Context, p Principal, next coreli
 	return &cfg, nil
 }
 
+// SetACPClientConfig turns the external ACP client on or off for one user
+// through the regular user-config save path (store + file + readiness +
+// audit). Only the ACP switch and transport change; every other setting and
+// secret stays untouched. An empty transport with enabled=true defaults to the
+// local relay transport, which is how cloud bots reach a person's computer.
+func (s *Service) SetACPClientConfig(ctx context.Context, p Principal, enabled bool, transport string) (*UserConfig, error) {
+	current, err := s.GetRawUserConfig(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	next := current.AppConfig
+	next.SetAcpClientEnabled(enabled)
+	if trimmed := strings.ToLower(strings.TrimSpace(transport)); trimmed != "" {
+		switch trimmed {
+		case "stdio", "tcp", "localrelay", "local-relay", "local_relay":
+			next.AcpAgentTransport = trimmed
+		default:
+			return nil, fmt.Errorf("unsupported acp_agent_transport %q", transport)
+		}
+	} else if enabled && strings.TrimSpace(next.AcpAgentTransport) == "" {
+		next.AcpAgentTransport = "localrelay"
+	}
+	return s.UpdateUserConfig(ctx, p, next)
+}
+
 func (s *Service) defaultClientConfigPath() string {
 	return filepath.Join(s.dataRoot, "config", "default_client_config.json")
 }

@@ -150,6 +150,9 @@ func cloneLocalRelaySettings(s localrelay.Settings) localrelay.Settings {
 			out.Callers[key] = access
 		}
 	}
+	if s.ACPTargets != nil {
+		out.ACPTargets = append([]localrelay.ACPTarget(nil), s.ACPTargets...)
+	}
 	return out
 }
 
@@ -419,8 +422,12 @@ func (a *App) startLocalRelay() {
 	ctx, cancel := context.WithCancel(context.Background())
 	localRelayState.cancel = cancel
 	localRelayState.agent = &localrelay.Agent{
-		Home:     localRelayHome(),
-		Load:     loadLocalRelaySettings,
+		Home: localRelayHome(),
+		// The ACP target registry is local to this computer and injected on
+		// every load; corelib/localrelay never reads local files itself.
+		Load: func() localrelay.Settings {
+			return localRelaySettingsWithACPTargets(a, loadLocalRelaySettings())
+		},
 		Remember: rememberLocalRelayApproval,
 		Ask:      a.askLocalRelay,
 		Notify: func(ev localrelay.TransferEvent) {
@@ -434,8 +441,8 @@ func (a *App) startLocalRelay() {
 		RefreshLink: a.botFileRefresh,
 		MCP:         a.localRelayMCP,
 		// A cloud bot's acp_agent (transport localrelay) drives the local
-		// ACP host on this computer; the host token never leaves it.
-		ACP: a.localRelayACP,
+		// ACP target on this computer; the host token never leaves it.
+		ACP: a.localRelayACPTarget,
 		// lan_copy pins the first SSH host key of each host on this computer
 		// and refuses a changed key.
 		HostKey: rememberLocalRelayHostKey,
@@ -662,6 +669,9 @@ func (a *App) askLocalRelay(ctx context.Context, p localrelay.Prompt) localrelay
 func localRelayPromptLine(p localrelay.Prompt) string {
 	switch p.Kind {
 	case "acp":
+		if strings.TrimSpace(p.Target) != "" {
+			return "使用本机的" + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+		}
 		return "使用本机的本地 ACP（编程工具），请在 MaClaw 窗口里允许或拒绝。"
 	case "network":
 		return "连接 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"

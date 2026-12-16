@@ -61,14 +61,15 @@ func (rl *gossipRateLimiter) allow(key string) bool {
 	return true
 }
 
-// gossipRateLimitMiddleware wraps a handler with rate limiting by machine_id (from JSON body)
-// or client IP as fallback. Returns 429 when limit exceeded.
+// gossipRateLimitMiddleware wraps a handler with rate limiting by client IP.
+// The key is derived from the connection/proxy chain only: client-supplied
+// headers such as X-Machine-ID are attacker-controlled and must not select the
+// bucket. Returns 429 when the limit is exceeded.
 func gossipRateLimitMiddleware(rl *gossipRateLimiter, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		// Use machine_id from query or X-Machine-ID header, fallback to client IP
-		key := r.Header.Get("X-Machine-ID")
+		key := clientIPFromRequest(r)
 		if key == "" {
-			key = clientIPFromRequest(r)
+			key = "unknown"
 		}
 		if !rl.allow(key) {
 			writeError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too many requests, please slow down")

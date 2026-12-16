@@ -111,17 +111,21 @@ type BubaoCreateTaskOptions struct {
 // arrange the work, so it also has to say when that work finished. The
 // watcher is independent of the workbench window.
 func (a *App) BubaoCreateTask(name, prompt, mode, workingDir, location string) (map[string]any, error) {
-	view, err := a.bubaoCreateTask(mcpCreateArgs{
+	// 工作线：派发前自动归入并注入简报（失败不阻断派发）。
+	linePlan := a.bubaoLinePlanDispatch(name, prompt, workingDir)
+	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
 		Name:       strings.TrimSpace(name),
-		Prompt:     prompt,
+		Prompt:     linePlan.Prompt,
 		Mode:       mode,
 		WorkingDir: workingDir,
 		Location:   location,
-	})
+	}, prompt)
 	if err != nil {
 		return nil, err
 	}
-	return bubaoTaskMap(view), nil
+	result := bubaoTaskMap(view)
+	a.bubaoLineFinishDispatch(linePlan, view.ProjectPath, result)
+	return result, nil
 }
 
 // bubaoProviderCatalogFunc returns the provider catalog a task may run
@@ -147,6 +151,11 @@ type bubaoTaskModelPick struct {
 	Model             string
 	FellBack          bool
 	Reason            string
+	// FromPairing is true when the pick came from the saved bubao model
+	// pairing (not an explicit per-task pick). PairingPreset carries the
+	// saved preset label for diagnostics.
+	FromPairing   bool
+	PairingPreset string
 }
 
 // bubaoResolveTaskModel resolves a per-task model pick against the live
@@ -245,12 +254,15 @@ func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any
 			return a.bubaoCreateRoutedTaskWithAttachments(opts, files, transferWarnings)
 		}
 	}
-	// 这件活自己挑的模型。挑不动就回落，并把回落写进结果里 ——
-	// 板面要能说清「你选的那个没赶上，它跑的是哪个」。
-	pick := a.bubaoResolveTaskModel(opts.Provider, opts.Model)
-	view, err := a.bubaoCreateTask(mcpCreateArgs{
+	// 这件活自己挑的模型（只对下一件活）；没挑时用设置里保存的模型搭配
+	// 任务半。挑不动就回落，并把回落写进结果里 —— 板面要能说清「你选的
+	// 那个没赶上，它跑的是哪个」。
+	pick := a.bubaoResolveDispatchTaskModel(opts.Provider, opts.Model)
+	// 工作线：派发前自动归入并注入简报（失败不阻断派发）。
+	linePlan := a.bubaoLinePlanDispatch(opts.Name, opts.Prompt, strings.TrimSpace(opts.WorkingDir))
+	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
 		Name:           strings.TrimSpace(opts.Name),
-		Prompt:         opts.Prompt,
+		Prompt:         linePlan.Prompt,
 		Mode:           opts.Mode,
 		WorkingDir:     strings.TrimSpace(opts.WorkingDir),
 		Location:       strings.TrimSpace(opts.Location),
@@ -259,11 +271,12 @@ func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any
 		Provider:       pick.Provider,
 		Model:          pick.Model,
 		PermissionMode: strings.TrimSpace(opts.PermissionMode),
-	})
+	}, opts.Prompt)
 	if err != nil {
 		return nil, err
 	}
 	result := bubaoTaskMap(view)
+	a.bubaoLineFinishDispatch(linePlan, view.ProjectPath, result)
 	bubaoStampTaskModel(result, pick)
 	if id := strings.TrimSpace(opts.CloudAgentID); id != "" {
 		result["cloud_agent_id"] = id
@@ -288,7 +301,10 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 		location = normalized
 	}
 	// 附件那一路也带着挑好的模型：先建再送，首条指令跑的还是它。
-	pick := a.bubaoResolveTaskModel(opts.Provider, opts.Model)
+	// 没挑时同样沿用保存的模型搭配任务半。
+	pick := a.bubaoResolveDispatchTaskModel(opts.Provider, opts.Model)
+	// 工作线：派发前自动归入；简报在附件路径替换之后再拼进首条指令。
+	linePlan := a.bubaoLinePlanDispatch(opts.Name, opts.Prompt, strings.TrimSpace(opts.WorkingDir))
 	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
 		Name:           strings.TrimSpace(opts.Name),
 		Prompt:         "",
@@ -326,6 +342,9 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 	allWarnings := append(warnings, transferWarnings...)
 	prompt := bubaoApplyAttachmentPaths(opts.Prompt, replacements)
 	prompt = bubaoApplyAttachmentFailures(prompt, opts.Attachments, replacements)
+	if linePlan.Applied {
+		prompt = bubaoLineApplyBriefToPrompt(prompt, linePlan.LineName, linePlan.Brief)
+	}
 	sent, sendErr := bubaoSendCommandFn(a, view.ProjectPath, prompt)
 	result := bubaoTaskMap(view)
 	if sendErr != nil {
@@ -334,6 +353,7 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 	} else {
 		result = bubaoTaskMap(sent)
 	}
+	a.bubaoLineFinishDispatch(linePlan, view.ProjectPath, result)
 	bubaoStampTaskModel(result, pick)
 	if warning := bubaoAttachmentWarnings(allWarnings); warning != "" {
 		result["warning"] = warning

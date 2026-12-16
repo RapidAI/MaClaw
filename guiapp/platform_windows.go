@@ -1749,12 +1749,6 @@ func resolveCmdExe() string {
 	return `C:\Windows\System32\cmd.exe`
 }
 
-func createCondaEnvListCmd(condaCmd string) *exec.Cmd {
-	cmd := exec.Command(resolveCmdExe(), "/c", condaCmd, "env", "list")
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: _CREATE_NO_WINDOW}
-	return cmd
-}
-
 func (a *App) ensureLocalNodeBinary() {
 	localNodeDir := privateToolsDirForApp(a)
 

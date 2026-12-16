@@ -9,6 +9,7 @@ import (
 
 	"github.com/RapidAI/CodeClaw/corelib/acpagent"
 	"github.com/RapidAI/CodeClaw/corelib/agent"
+	"github.com/RapidAI/CodeClaw/corelib/botlog"
 )
 
 const (
@@ -32,14 +33,16 @@ func (c *coreAgentCallbacks) acpAgentEnabled() bool {
 }
 
 // acpAgentDisabledReason explains why the ACP tool is unavailable here.
+// The text is returned to the model as the tool result and quoted in the
+// system prompt, so it names the concrete switch to turn on.
 func (c *coreAgentCallbacks) acpAgentDisabledReason() string {
 	if c == nil {
 		return "cloud instance is not initialized"
 	}
 	if !c.appCfg.IsAcpClientEnabled() {
-		return "external ACP agent calls are disabled for this MaClawSrv deployment"
+		return "ACP 外部 agent 调用未开启（acp_client_enabled=false）：请在服务端用户配置中开启 acp_client_enabled=true，并把 acp_agent_transport 设为 localrelay"
 	}
-	return "no external ACP agent is configured (acp_agent_command, acp_agent_host + acp_agent_port, or transport localrelay)"
+	return "没有可用的 ACP 外部 agent 配置：stdio 需要 acp_agent_command；tcp 需要 acp_agent_port；本机中继需要 acp_agent_transport=localrelay"
 }
 
 // executeACPAgent delegates one task to the configured external ACP agent.
@@ -57,7 +60,11 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 	if extra := strings.TrimSpace(stringArg(args, "context")); extra != "" {
 		task = task + "\n\n[上下文]\n" + extra
 	}
+	target := strings.TrimSpace(stringArg(args, "target"))
 	transport := c.appCfg.AcpAgentTransportKind()
+	if transport != "localrelay" && target != "" && !strings.EqualFold(target, "maclaw") {
+		return "target 参数只支持 localrelay 本机中继传输；当前 ACP 传输是 " + transport + "，不能指定本机目标 " + target + "。"
+	}
 	workingDir := ""
 	if transport == "localrelay" {
 		// The local ACP host runs on the person's computer. working_dir is a
@@ -101,7 +108,11 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 		if c.acpBridge == nil {
 			return "[acp] 本地桥不可用：这个部署没有接入本地桥，无法调用用户电脑上的本地 ACP。"
 		}
-		bridgeReq := c.acpBridgeRequest()
+		// The local target runs on the person's computer. Permission
+		// requests inside that session are decided by the local GUI; the
+		// cloud AutoApprove switch must never apply to a relayed target.
+		runnerCfg.AutoApprove = false
+		bridgeReq := c.acpBridgeRequest(target)
 		bridge := c.acpBridge
 		runnerCfg.DialContext = func(ctx context.Context) (net.Conn, error) {
 			return bridge(ctx, bridgeReq)
@@ -113,7 +124,9 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 
 	result, err := acpagent.RunTask(runCtx, runnerCfg, task)
 	if err != nil {
-		return "[acp] 外部 agent 调用失败：" + err.Error()
+		msg := "[acp] 外部 agent 调用失败：" + err.Error()
+		logACPAgentResult(c, target, err, msg)
+		return msg
 	}
 	var b strings.Builder
 	if text := strings.TrimSpace(result.Text); text != "" {
@@ -128,13 +141,32 @@ func (c *coreAgentCallbacks) executeACPAgent(args map[string]interface{}) string
 	if b.Len() == 0 {
 		b.WriteString(fmt.Sprintf("[acp] 外部 agent 没有返回文本（stop reason: %s）。", result.StopReason))
 	}
-	return b.String()
+	out := b.String()
+	logACPAgentResult(c, target, nil, out)
+	return out
+}
+
+// logACPAgentResult writes one trace line per ACP delegation with the target
+// and a bounded result summary (never the full transcript).
+func logACPAgentResult(c *coreAgentCallbacks, target string, err error, text string) {
+	if c == nil || strings.TrimSpace(c.botID) == "" {
+		return
+	}
+	if strings.TrimSpace(target) == "" {
+		target = "maclaw"
+	}
+	target = strings.ToLower(strings.TrimSpace(target))
+	summary := strings.Join(strings.Fields(text), " ")
+	if runes := []rune(summary); len(runes) > 160 {
+		summary = string(runes[:160]) + "…"
+	}
+	botlog.Write(c.botID, "srv.acp_result", err, "target", target, "run", c.runID, "summary", summary)
 }
 
 // acpBridgeRequest collects the Hub identity of this turn for the local
 // bridge. A Hub bot instance carries its person and tenant in metadata; the
 // computer the person's turn came from rides the message metadata.
-func (c *coreAgentCallbacks) acpBridgeRequest() ACPBridgeRequest {
+func (c *coreAgentCallbacks) acpBridgeRequest(target string) ACPBridgeRequest {
 	meta := c.instance.Metadata
 	return ACPBridgeRequest{
 		TenantID:   strings.TrimSpace(meta["hub_tenant_id"]),
@@ -142,6 +174,7 @@ func (c *coreAgentCallbacks) acpBridgeRequest() ACPBridgeRequest {
 		InstanceID: strings.TrimSpace(c.instance.ID),
 		RunID:      strings.TrimSpace(c.runID),
 		Machine:    strings.TrimSpace(c.messageMetadata["bot_sender_machine"]),
+		Target:     strings.ToLower(strings.TrimSpace(target)),
 	}
 }
 

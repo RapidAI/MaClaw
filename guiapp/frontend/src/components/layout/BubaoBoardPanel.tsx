@@ -38,6 +38,25 @@ import { stopWindowControlEvent } from "../ai/aiAssistantControls";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
 import { bubaoDeleteScope, deleteBubaoTask, pauseBubaoTask, renameBubaoTask, type BubaoDeleteScope } from "./bubaoTaskActions";
 import { BubaoTaskEditDialog } from "./BubaoTaskEditDialog";
+import {
+    assignBubaoLineTask,
+    bubaoLineActive,
+    bubaoLineForTask,
+    bubaoLineMaterialState,
+    bubaoLineProjectsText,
+    bubaoLineSplitProjects,
+    bubaoLineTaskKey,
+    BUBAO_LINES_CHANGED_EVENT,
+    createBubaoLine,
+    loadBubaoLines,
+    notifyBubaoLinesChanged,
+    updateBubaoLine,
+    type BubaoLineView,
+} from "./bubaoLine";
+
+/** 工作线编辑表单的草稿：项目一行一个目录。 */
+type LineDraft = { name: string; goal: string; projects: string; brief: string };
+const EMPTY_LINE_DRAFT: LineDraft = { name: "", goal: "", projects: "", brief: "" };
 
 /** One card: the task Bubao arranged, plus every row recorded against it.
  * A project path groups its rows (arrange, resume, cancel...); a path-less
@@ -386,7 +405,34 @@ function BubaoBoardPanelImpl({
     /** 正在编辑信息的那一行：路径 + 名字。空＝没在编辑。 */
     const [recordEditPath, setRecordEditPath] = useState("");
     const [recordEditName, setRecordEditName] = useState("");
+    /** 工作线（P1-2）：板面按工作线分层；资料与简报只在宿主侧持久。 */
+    const [lines, setLines] = useState<BubaoLineView[]>([]);
+    const [lineEditingId, setLineEditingId] = useState("");
+    const [lineDraft, setLineDraft] = useState<LineDraft>(EMPTY_LINE_DRAFT);
+    const [lineSaving, setLineSaving] = useState(false);
+    const [lineError, setLineError] = useState("");
+    const [materialsOpen, setMaterialsOpen] = useState<Record<string, boolean>>({});
     const dialog = useDialog();
+
+    // 工作线从宿主读取：挂载时取一次，任务板有变化或宿主通知时再取。
+    useEffect(() => {
+        let alive = true;
+        const refresh = () => {
+            void loadBubaoLines().then((next) => {
+                if (alive) setLines(next);
+            });
+        };
+        refresh();
+        if (typeof window !== "undefined") {
+            window.addEventListener(BUBAO_LINES_CHANGED_EVENT, refresh);
+        }
+        return () => {
+            alive = false;
+            if (typeof window !== "undefined") {
+                window.removeEventListener(BUBAO_LINES_CHANGED_EVENT, refresh);
+            }
+        };
+    }, [rows]);
 
     // 定时任务是调度器的只读视图：打开面板先取一次快照，之后靠
     // scheduled-tasks-changed 跟住别处（工作台创建、设置面板、agent 工具）
@@ -425,6 +471,42 @@ function BubaoBoardPanelImpl({
         ));
     }, [cards, needle]);
 
+    const activeLines = useMemo(() => bubaoLineActive(lines), [lines]);
+
+    /** 一张卡属于哪条工作线：卡里任一行落在该工作线的已挂任务里。 */
+    const cardLine = (card: BoardCard): BubaoLineView | undefined => {
+        for (const child of card.children) {
+            const line = bubaoLineForTask(activeLines, child.projectPath);
+            if (line) return line;
+        }
+        return undefined;
+    };
+
+    const visibleLineCards = useMemo(() => {
+        const byLine = new Map<string, BoardCard[]>();
+        const unassigned: BoardCard[] = [];
+        for (const card of visible) {
+            const line = cardLine(card);
+            if (line?.id) {
+                const list = byLine.get(line.id) || [];
+                list.push(card);
+                byLine.set(line.id, list);
+            } else {
+                unassigned.push(card);
+            }
+        }
+        const layers = activeLines
+            .filter((line) => {
+                if (byLine.has(line.id || "")) return true;
+                if (!needle) return true;
+                return (line.name || "").toLowerCase().includes(needle)
+                    || (line.goal || "").toLowerCase().includes(needle)
+                    || (line.brief || "").toLowerCase().includes(needle);
+            })
+            .map((line) => ({ line, cards: byLine.get(line.id || "") || [] }));
+        return { layers, unassigned };
+    }, [visible, activeLines, needle]);
+
     const visibleRecords = useMemo(() => {
         if (!needle) return records;
         return records.filter((record) => (
@@ -435,9 +517,29 @@ function BubaoBoardPanelImpl({
 
     const sections = useMemo(() => {
         const groups: Record<BubaoBoardSection, BoardCard[]> = { running: [], waiting: [], settled: [] };
-        for (const card of visible) groups[cardSection(card)].push(card);
+        for (const card of visibleLineCards.unassigned) groups[cardSection(card)].push(card);
         return groups;
-    }, [visible]);
+    }, [visibleLineCards]);
+
+    /** 可挂到工作线下的任务（按目录去重）：手动改挂时能选不该线的任务。 */
+    const attachableRows = useMemo(() => {
+        const seen = new Set<string>();
+        const out: Array<{ path: string; name: string; lineId: string; lineName: string }> = [];
+        for (const row of rows) {
+            const path = (row.projectPath || "").trim();
+            const key = bubaoLineTaskKey(path);
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            const line = bubaoLineForTask(activeLines, path);
+            out.push({
+                path,
+                name: (row.name || row.goal || path).trim(),
+                lineId: line?.id || "",
+                lineName: line?.name || "",
+            });
+        }
+        return out;
+    }, [rows, activeLines]);
 
     const isOpen = (card: BoardCard): boolean => {
         const choice = expanded[card.key];
@@ -1102,6 +1204,320 @@ function BubaoBoardPanelImpl({
         );
     };
 
+    function openNewLine() {
+        setLineEditingId("new");
+        setLineDraft(EMPTY_LINE_DRAFT);
+        setLineError("");
+    }
+
+    function openEditLine(line: BubaoLineView) {
+        if (!line.id) return;
+        setLineEditingId(line.id);
+        setLineDraft({
+            name: line.name || "",
+            goal: line.goal || "",
+            projects: bubaoLineProjectsText(line),
+            brief: line.brief || "",
+        });
+        setLineError("");
+    }
+
+    async function saveLine() {
+        if (lineSaving) return;
+        const name = lineDraft.name.trim();
+        if (!name) {
+            setLineError(localizeText(lang, "A work line needs a name", "工作线需要一个名字", "工作線需要一個名字"));
+            return;
+        }
+        setLineSaving(true);
+        setLineError("");
+        try {
+            const projects = bubaoLineSplitProjects(lineDraft.projects);
+            const goal = lineDraft.goal.trim();
+            const brief = lineDraft.brief.trim();
+            if (lineEditingId === "new") {
+                const created = await createBubaoLine({ name, goal, projects, brief });
+                if (created?.id) {
+                    setLines((prev) => [created, ...prev.filter((line) => line.id !== created.id)]);
+                }
+            } else {
+                const current = activeLines.find((line) => line.id === lineEditingId);
+                const result = await updateBubaoLine({
+                    id: lineEditingId,
+                    name,
+                    goal,
+                    projects,
+                    brief,
+                    expected_brief_rev: current?.brief_rev ?? 0,
+                });
+                if (result.conflict) {
+                    // 简报已被别处更新：载入最新内容让用户确认后再保存，不强行覆盖。
+                    const latest = result.latest;
+                    if (latest?.id) {
+                        setLines((prev) => prev.map((line) => (line.id === latest.id ? latest : line)));
+                        setLineDraft({
+                            name: latest.name || "",
+                            goal: latest.goal || "",
+                            projects: bubaoLineProjectsText(latest),
+                            brief: latest.brief || "",
+                        });
+                    }
+                    setLineError(localizeText(
+                        lang,
+                        "The brief was changed elsewhere; the latest content is loaded. Review it and save again.",
+                        "简报已被别处修改，已载入最新内容，请确认后再保存",
+                        "簡報已被別處修改，已載入最新內容，請確認後再儲存",
+                    ));
+                    return;
+                }
+                if (result.line?.id) {
+                    const next = result.line;
+                    setLines((prev) => prev.map((line) => (line.id === next.id ? next : line)));
+                }
+            }
+            setLineEditingId("");
+            notifyBubaoLinesChanged();
+        } catch (err) {
+            setLineError(String((err as Error)?.message || err || ""));
+        } finally {
+            setLineSaving(false);
+        }
+    }
+
+    async function attachTaskToLine(line: BubaoLineView, taskPath: string) {
+        if (!line.id || !taskPath) return;
+        try {
+            await assignBubaoLineTask({ line_id: line.id, task_path: taskPath });
+            notifyBubaoLinesChanged();
+        } catch (err) {
+            void dialog.showAlert(
+                String((err as Error)?.message || err || ""),
+                localizeText(lang, "Could not attach task", "没能挂上任务", "沒能掛上任務"),
+            );
+        }
+    }
+
+    const renderLineEditor = () => {
+        if (!lineEditingId) return null;
+        const editing = lineEditingId !== "new";
+        return (
+            <div className="bubao-line__editor" data-testid="bubao-line-editor" data-editing={lineEditingId}>
+                <input
+                    className="bubao-line__input"
+                    data-testid="bubao-line-input-name"
+                    aria-label={localizeText(lang, "Work line name", "工作线名字", "工作線名稱")}
+                    placeholder={localizeText(lang, "Work line name", "工作线名字", "工作線名稱")}
+                    value={lineDraft.name}
+                    disabled={lineSaving}
+                    onChange={(event) => setLineDraft((prev) => ({ ...prev, name: event.target.value }))}
+                />
+                <input
+                    className="bubao-line__input"
+                    data-testid="bubao-line-input-goal"
+                    aria-label={localizeText(lang, "Goal", "目标", "目標")}
+                    placeholder={localizeText(lang, "Goal (one sentence)", "这件事要达成什么", "這件事要達成什麼")}
+                    value={lineDraft.goal}
+                    disabled={lineSaving}
+                    onChange={(event) => setLineDraft((prev) => ({ ...prev, goal: event.target.value }))}
+                />
+                <textarea
+                    className="bubao-line__input"
+                    data-testid="bubao-line-input-projects"
+                    aria-label={localizeText(lang, "Projects (one directory per line)", "关联项目（每行一个目录）", "關聯專案（每行一個目錄）")}
+                    placeholder={localizeText(lang, "Projects, one directory per line", "关联项目目录，每行一个", "關聯專案目錄，每行一個")}
+                    rows={2}
+                    value={lineDraft.projects}
+                    disabled={lineSaving}
+                    onChange={(event) => setLineDraft((prev) => ({ ...prev, projects: event.target.value }))}
+                />
+                <textarea
+                    className="bubao-line__input"
+                    data-testid="bubao-line-input-brief"
+                    aria-label={localizeText(lang, "Brief (up to 800 characters)", "简报（最多 800 字）", "簡報（最多 800 字）")}
+                    placeholder={localizeText(lang, "Brief for new tasks (up to 800 characters)", "给新任务的简报口径（最多 800 字）", "給新任務的簡報口徑（最多 800 字）")}
+                    rows={3}
+                    maxLength={800}
+                    value={lineDraft.brief}
+                    disabled={lineSaving}
+                    onChange={(event) => setLineDraft((prev) => ({ ...prev, brief: event.target.value }))}
+                />
+                {lineError && (
+                    <p className="bubao-line__error" role="alert" data-testid="bubao-line-error">{lineError}</p>
+                )}
+                <div className="bubao-line__actions">
+                    <button
+                        type="button"
+                        className="bubao-line__save"
+                        data-testid="bubao-line-save"
+                        disabled={lineSaving}
+                        onClick={() => { void saveLine(); }}
+                    >
+                        {editing
+                            ? localizeText(lang, "Save work line", "保存工作线", "儲存工作線")
+                            : localizeText(lang, "Create work line", "新建工作线", "新建工作線")}
+                    </button>
+                    <button
+                        type="button"
+                        className="bubao-line__cancel"
+                        data-testid="bubao-line-cancel"
+                        disabled={lineSaving}
+                        onClick={() => {
+                            setLineEditingId("");
+                            setLineError("");
+                        }}
+                    >
+                        {localizeText(lang, "Cancel", "取消", "取消")}
+                    </button>
+                </div>
+            </div>
+        );
+    };
+
+    const renderLineLayers = () => {
+        if (!lineEditingId && activeLines.length === 0) return null;
+        return (
+            <section className="bubao-board__section bubao-lines" data-testid="bubao-lines">
+                <h3 className="bubao-board__section-title">
+                    <span className="bubao-board__section-icon" data-section="lines" aria-hidden="true">
+                        <AssistantInputIcon name="layers" size={13} />
+                    </span>
+                    {localizeText(lang, "Work lines", "工作线", "工作線")}
+                    <span className="bubao-board__section-count">{' · '}{activeLines.length}</span>
+                    <button
+                        type="button"
+                        className="bubao-line__new"
+                        data-testid="bubao-line-new"
+                        title={localizeText(lang, "New work line", "新建工作线", "新建工作線")}
+                        aria-label={localizeText(lang, "New work line", "新建工作线", "新建工作線")}
+                        onClick={openNewLine}
+                    >
+                        <AssistantInputIcon name="plus" size={12} />
+                    </button>
+                </h3>
+                {renderLineEditor()}
+                {visibleLineCards.layers.map(({ line, cards: lineCards }) => {
+                    const lineId = line.id || "";
+                    const materials = line.materials || [];
+                    const open = materialsOpen[lineId] === true;
+                    const attached = attachableRows.filter((item) => item.lineId !== lineId);
+                    return (
+                        <article
+                            key={lineId}
+                            className="bubao-line"
+                            data-testid="bubao-line"
+                            data-line-id={lineId}
+                            data-task-count={String(line.task_count || 0)}
+                            data-section={lineCards.length > 0 ? cardSection(lineCards[0]) : "empty"}
+                        >
+                            <div className="bubao-line__head">
+                                <span className="bubao-line__title">
+                                    <span className="bubao-line__name" data-testid="bubao-line-name">{line.name}</span>
+                                    {(line.goal || "").trim() && (
+                                        <span className="bubao-line__goal" data-testid="bubao-line-goal">{line.goal}</span>
+                                    )}
+                                </span>
+                                <button
+                                    type="button"
+                                    className="bubao-line__btn"
+                                    data-testid="bubao-line-edit"
+                                    aria-label={localizeText(lang, "Edit work line", "编辑工作线", "編輯工作線")}
+                                    title={localizeText(lang, "Edit name, goal, projects and brief", "改名字、目标、关联项目和简报", "改名字、目標、關聯專案和簡報")}
+                                    onClick={() => openEditLine(line)}
+                                >
+                                    <AssistantInputIcon name="edit" size={12} />
+                                </button>
+                                <button
+                                    type="button"
+                                    className="bubao-line__btn bubao-line__materials-btn"
+                                    data-testid="bubao-line-materials-toggle"
+                                    aria-expanded={open}
+                                    title={localizeText(lang, "Materials", "资料", "資料")}
+                                    onClick={() => setMaterialsOpen((prev) => ({ ...prev, [lineId]: !open }))}
+                                >
+                                    <AssistantInputIcon name="paperclip" size={11} />
+                                    <span>{localizeText(lang, "Materials", "资料", "資料")} · {materials.length}</span>
+                                </button>
+                            </div>
+                            {(line.brief || "").trim() && (
+                                <p className="bubao-line__brief" data-testid="bubao-line-brief" title={line.brief}>
+                                    {line.brief}
+                                </p>
+                            )}
+                            {open && (
+                                <div className="bubao-line__materials" data-testid="bubao-line-materials">
+                                    {materials.length === 0 ? (
+                                        <p className="bubao-line__empty" data-testid="bubao-line-materials-empty">
+                                            {localizeText(lang, "No materials indexed yet", "还没有登记资料", "還沒有登記資料")}
+                                        </p>
+                                    ) : (
+                                        <ul className="bubao-line__material-list">
+                                            {materials.map((material) => {
+                                                const state = bubaoLineMaterialState(material, lang);
+                                                const missing = material.exists === false;
+                                                return (
+                                                    <li
+                                                        key={(material.path || material.file_name || "") + (material.task_path || "")}
+                                                        className="bubao-line__material"
+                                                        data-testid="bubao-line-material"
+                                                        data-exists={missing ? "false" : "true"}
+                                                        title={material.path || material.file_name}
+                                                    >
+                                                        <span className="bubao-line__material-name">{material.file_name || material.path}</span>
+                                                        {state && (
+                                                            <span
+                                                                className="bubao-line__material-state"
+                                                                data-testid="bubao-line-material-state"
+                                                                data-invalid={missing ? "true" : undefined}
+                                                            >
+                                                                {state}
+                                                            </span>
+                                                        )}
+                                                    </li>
+                                                );
+                                            })}
+                                        </ul>
+                                    )}
+                                </div>
+                            )}
+                            {attached.length > 0 && (
+                                <select
+                                    className="bubao-line__attach"
+                                    data-testid="bubao-line-attach-select"
+                                    aria-label={localizeText(lang, "Attach a task to this work line", "把任务挂到这条工作线", "把任務掛到這條工作線")}
+                                    value=""
+                                    onChange={(event) => {
+                                        const path = event.target.value;
+                                        if (path) void attachTaskToLine(line, path);
+                                    }}
+                                >
+                                    <option value="">
+                                        {localizeText(lang, "Attach a task…", "挂上任务…", "掛上任務…")}
+                                    </option>
+                                    {attached.map((item) => (
+                                        <option key={item.path} value={item.path}>
+                                            {item.name}
+                                            {item.lineName
+                                                ? localizeText(lang, ` (currently: ${item.lineName})`, `（当前：${item.lineName}）`, `（目前：${item.lineName}）`)
+                                                : ""}
+                                        </option>
+                                    ))}
+                                </select>
+                            )}
+                            <div className="bubao-line__cards">
+                                {lineCards.map((card) => renderCard(card))}
+                            </div>
+                            {lineCards.length === 0 && (
+                                <p className="bubao-line__empty" data-testid="bubao-line-empty">
+                                    {localizeText(lang, "No tasks on this work line yet", "这条工作线下还没有任务", "這條工作線下還沒有任務")}
+                                </p>
+                            )}
+                        </article>
+                    );
+                })}
+            </section>
+        );
+    };
+
     const renderSection = (key: BubaoBoardSection, label: string) => {
         const list = sections[key];
         if (list.length === 0) return null;
@@ -1135,6 +1551,18 @@ function BubaoBoardPanelImpl({
             <header className="bubao-board__bar" {...headerBarProps}>
                 <h2>{boardTitle}</h2>
                 <div className="bubao-board__tools">
+                    <button
+                        type="button"
+                        className="bubao-board__tool"
+                        data-testid="bubao-board-line-new"
+                        aria-label={localizeText(lang, "New work line", "新建工作线", "新建工作線")}
+                        title={localizeText(lang, "New work line", "新建工作线", "新建工作線")}
+                        {...windowNoDragRegionProps()}
+                        onDoubleClick={stopWindowControlEvent}
+                        onClick={openNewLine}
+                    >
+                        <AssistantInputIcon name="layers" size={14} />
+                    </button>
                     <button
                         type="button"
                         className="bubao-board__tool"
@@ -1180,6 +1608,7 @@ function BubaoBoardPanelImpl({
                     onChange={(event) => setQuery(event.target.value)}
                 />
             )}
+            {renderLineLayers()}
             {rows.length === 0 ? (
                 <div className="bubao-board__idle">
                     <img className="bubao-board__pet" src={getPetSkinOption(savedPet?.skin).image} alt="" />

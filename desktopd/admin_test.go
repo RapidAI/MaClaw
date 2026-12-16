@@ -2,6 +2,7 @@ package desktopd
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"net/http"
 	"net/http/cookiejar"
@@ -279,6 +280,147 @@ func TestAdminSetupRejectsRemotePeersByDefault(t *testing.T) {
 		t.Fatalf("local setup refused: %d", code)
 	}
 	_ = connected
+}
+
+func TestAdminSetupRejectsPublicForwardedClientBehindLoopbackProxy(t *testing.T) {
+	cases := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"x-real-ip", map[string]string{"X-Real-IP": "203.0.113.10"}},
+		{"x-forwarded-for", map[string]string{"X-Forwarded-For": "203.0.113.10"}},
+		{"x-forwarded-for-chain", map[string]string{"X-Forwarded-For": "127.0.0.1, 203.0.113.10"}},
+		{"forwarded", map[string]string{"Forwarded": "for=203.0.113.11;proto=https"}},
+		{"x-real-ip-unparseable", map[string]string{"X-Real-IP": "unknown"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/admin/api/setup", strings.NewReader(`{"username":"ops","password":"correct horse battery"}`))
+			req.RemoteAddr = "127.0.0.1:50000"
+			for key, value := range tc.headers {
+				req.Header.Set(key, value)
+			}
+			if isLoopbackRemote(req) {
+				t.Fatalf("loopback proxy with %v treated as a local setup peer", tc.headers)
+			}
+			// Even a direct handler call (no nginx in front) must refuse.
+			srv := newAdminServer(&Service{}, "primary-token", t.TempDir(), nil, nil, nil)
+			rec := httptest.NewRecorder()
+			srv.handleSetup(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("setup with forwarded public client %v = %d, want 403", tc.headers, rec.Code)
+			}
+		})
+	}
+}
+
+func TestAdminSetupAllowsLocalPeerWithoutForwardingHeaders(t *testing.T) {
+	setup := func(headers map[string]string) int {
+		srv := newAdminServer(&Service{}, "primary-token", t.TempDir(), nil, nil, nil)
+		req := httptest.NewRequest(http.MethodPost, "/admin/api/setup", strings.NewReader(`{"username":"ops","password":"correct horse battery"}`))
+		req.RemoteAddr = "127.0.0.1:50000"
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		rec := httptest.NewRecorder()
+		srv.handleSetup(rec, req)
+		return rec.Code
+	}
+	if code := setup(nil); code != http.StatusOK {
+		t.Fatalf("plain loopback setup refused: %d", code)
+	}
+	// An SSH tunnel or local proxy presenting loopback addresses is local too.
+	if code := setup(map[string]string{"X-Real-IP": "127.0.0.1", "X-Forwarded-For": "127.0.0.1"}); code != http.StatusOK {
+		t.Fatalf("loopback forwarded setup refused: %d", code)
+	}
+}
+
+func TestAdminClientIPPrefersForwardedClientOnlyFromLoopbackProxy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/admin/api/login", nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("X-Real-IP", "203.0.113.7")
+	if got := clientIP(req); got != "203.0.113.7" {
+		t.Fatalf("clientIP behind loopback proxy = %q, want 203.0.113.7", got)
+	}
+
+	// A non-loopback peer is never attributed through forwarding headers.
+	req = httptest.NewRequest(http.MethodPost, "/admin/api/login", nil)
+	req.RemoteAddr = "198.51.100.9:443"
+	req.Header.Set("X-Real-IP", "203.0.113.7")
+	req.Header.Set("X-Forwarded-For", "203.0.113.8")
+	if got := clientIP(req); got != "198.51.100.9" {
+		t.Fatalf("clientIP for a public peer = %q, want 198.51.100.9", got)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/admin/api/login", nil)
+	req.RemoteAddr = "127.0.0.1:50000"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1, 203.0.113.8")
+	if got := clientIP(req); got != "203.0.113.8" {
+		t.Fatalf("clientIP from X-Forwarded-For chain = %q, want 203.0.113.8", got)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/admin/api/login", nil)
+	req.RemoteAddr = "[::1]:50000"
+	req.Header.Set("Forwarded", "for=203.0.113.9;proto=https")
+	if got := clientIP(req); got != "203.0.113.9" {
+		t.Fatalf("clientIP from Forwarded header = %q, want 203.0.113.9", got)
+	}
+}
+
+func TestAdminSessionCookieSecureOnlyBehindTLS(t *testing.T) {
+	cookieFor := func(headers map[string]string) *http.Cookie {
+		srv := newAdminServer(&Service{}, "primary-token", t.TempDir(), nil, nil, nil)
+		req := httptest.NewRequest(http.MethodPost, "/admin/api/setup", strings.NewReader(`{"username":"ops","password":"correct horse battery"}`))
+		req.RemoteAddr = "127.0.0.1:50000"
+		for key, value := range headers {
+			req.Header.Set(key, value)
+		}
+		rec := httptest.NewRecorder()
+		srv.handleSetup(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("setup failed: %d", rec.Code)
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == adminSessionCookie {
+				return c
+			}
+		}
+		t.Fatal("setup response did not set the session cookie")
+		return nil
+	}
+	if c := cookieFor(map[string]string{"X-Forwarded-Proto": "HTTPS"}); !c.Secure {
+		t.Fatal("session cookie must be Secure behind an https reverse proxy")
+	}
+	if c := cookieFor(nil); c.Secure {
+		t.Fatal("session cookie over plain loopback must not be Secure")
+	}
+	req := httptest.NewRequest(http.MethodPost, "/admin/api/login", nil)
+	req.TLS = &tls.ConnectionState{}
+	if !requestIsHTTPS(req) {
+		t.Fatal("TLS request not detected as https")
+	}
+}
+
+func TestNginxVhostRestrictsAdminToLoopback(t *testing.T) {
+	raw, err := os.ReadFile("deploy/nginx-dockerd.conf.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := string(raw)
+	admin := strings.Index(conf, "location /admin")
+	root := strings.Index(conf, "location / {")
+	if admin < 0 || root < 0 || admin > root {
+		t.Fatalf("location /admin must exist before location / (admin=%d root=%d)", admin, root)
+	}
+	block := conf[admin:]
+	if end := strings.Index(block, "}"); end >= 0 {
+		block = block[:end]
+	}
+	for _, want := range []string{"allow 127.0.0.1;", "deny all;", "proxy_pass http://127.0.0.1:18081;"} {
+		if !strings.Contains(block, want) {
+			t.Fatalf("location /admin missing %q", want)
+		}
+	}
 }
 
 func TestAdminClientIPParsesIPv6Loopback(t *testing.T) {

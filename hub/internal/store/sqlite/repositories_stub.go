@@ -401,6 +401,19 @@ func (r *systemRepo) LLMEndpointAccessLogRepository() store.LLMEndpointAccessLog
 	return NewLLMEndpointAccessLogRepository(r.db, r.readDB)
 }
 
+// CardStoreOrderRepository returns the repository that stores card-store
+// orders as rows instead of one JSON document per tenant.
+func (r *systemRepo) CardStoreOrderRepository() store.CardStoreOrderRepository {
+	return NewCardStoreOrderRepository(r.db, r.readDB)
+}
+
+// PlatformRegistryRepository returns the repository that stores platform
+// providers, MaClawSrv runtimes and signed-request nonces as rows instead of
+// JSON documents in system_settings.
+func (r *systemRepo) PlatformRegistryRepository() store.PlatformRegistryRepository {
+	return NewPlatformRegistryRepository(r.db, r.readDB)
+}
+
 func (r *systemRepo) Get(ctx context.Context, key string) (string, error) {
 	row := r.readDB.QueryRowContext(ctx, `SELECT value_json FROM system_settings WHERE key = ?`, key)
 	var value string

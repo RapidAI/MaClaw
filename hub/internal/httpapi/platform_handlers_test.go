@@ -4482,3 +4482,185 @@ func testPlatformPublicKeyPEM(t *testing.T, privateKey *rsa.PrivateKey) string {
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 }
+
+func TestPlatformProviderRegisterRejectsHijackWithDifferentKey(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	ownerKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate owner key: %v", err)
+	}
+	ownerPublicKey := testPlatformPublicKeyPEM(t, ownerKey)
+	seedReq := newSignedPlatformJSONRequest(t, http.MethodPost, "/api/platform/providers/register", "platform-1", ownerKey, map[string]any{
+		"platform_id": "platform-1",
+		"public_key":  ownerPublicKey,
+	})
+	seedRec := httptest.NewRecorder()
+	PlatformProviderRegisterHandler(settings)(seedRec, seedReq)
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed register status=%d body=%s", seedRec.Code, seedRec.Body.String())
+	}
+
+	attackerKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate attacker key: %v", err)
+	}
+	hijackReq := newSignedPlatformJSONRequest(t, http.MethodPost, "/api/platform/providers/register", "platform-1", attackerKey, map[string]any{
+		"platform_id": "platform-1",
+		"public_key":  testPlatformPublicKeyPEM(t, attackerKey),
+	})
+	hijackRec := httptest.NewRecorder()
+	PlatformProviderRegisterHandler(settings)(hijackRec, hijackReq)
+	if hijackRec.Code != http.StatusForbidden {
+		t.Fatalf("hijack register status=%d body=%s", hijackRec.Code, hijackRec.Body.String())
+	}
+	registry := loadPlatformProviderRegistry(context.Background(), settings)
+	idx := registry.find("platform-1")
+	if idx < 0 {
+		t.Fatal("provider was removed by rejected update")
+	}
+	if strings.TrimSpace(registry.Providers[idx].PublicKeyPEM) != strings.TrimSpace(ownerPublicKey) {
+		t.Fatal("rejected hijack replaced stored provider public key")
+	}
+}
+
+func TestPlatformProviderRegisterAllowsRotationSignedByExistingKey(t *testing.T) {
+	settings := &testSystemSettingsRepo{}
+	oldKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate old key: %v", err)
+	}
+	oldPublicKey := testPlatformPublicKeyPEM(t, oldKey)
+	seedReq := newSignedPlatformJSONRequest(t, http.MethodPost, "/api/platform/providers/register", "platform-1", oldKey, map[string]any{
+		"platform_id": "platform-1",
+		"public_key":  oldPublicKey,
+	})
+	seedRec := httptest.NewRecorder()
+	PlatformProviderRegisterHandler(settings)(seedRec, seedReq)
+	if seedRec.Code != http.StatusOK {
+		t.Fatalf("seed register status=%d body=%s", seedRec.Code, seedRec.Body.String())
+	}
+
+	newKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate new key: %v", err)
+	}
+	newPublicKey := testPlatformPublicKeyPEM(t, newKey)
+	rotateReq := newSignedPlatformJSONRequest(t, http.MethodPost, "/api/platform/providers/register", "platform-1", oldKey, map[string]any{
+		"platform_id": "platform-1",
+		"public_key":  newPublicKey,
+	})
+	rotateRec := httptest.NewRecorder()
+	PlatformProviderRegisterHandler(settings)(rotateRec, rotateReq)
+	if rotateRec.Code != http.StatusOK {
+		t.Fatalf("rotation register status=%d body=%s", rotateRec.Code, rotateRec.Body.String())
+	}
+	registry := loadPlatformProviderRegistry(context.Background(), settings)
+	idx := registry.find("platform-1")
+	if idx < 0 {
+		t.Fatal("provider missing after rotation")
+	}
+	if strings.TrimSpace(registry.Providers[idx].PublicKeyPEM) != strings.TrimSpace(newPublicKey) {
+		t.Fatal("rotation did not store the new public key")
+	}
+}
+
+func TestPlatformProviderRegisterRequiresConfiguredSecret(t *testing.T) {
+	const registrationSecret = "op-registration-secret"
+	t.Setenv("MACLAW_PLATFORM_REGISTRATION_SECRET", registrationSecret)
+	settings := &testSystemSettingsRepo{}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	publicKey := testPlatformPublicKeyPEM(t, key)
+	payload := map[string]any{
+		"platform_id": "platform-1",
+		"public_key":  publicKey,
+	}
+
+	cases := []struct {
+		name   string
+		secret string
+		want   int
+	}{
+		{name: "missing", secret: "", want: http.StatusForbidden},
+		{name: "wrong", secret: "wrong-secret", want: http.StatusForbidden},
+		{name: "correct", secret: registrationSecret, want: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := newSignedPlatformJSONRequest(t, http.MethodPost, "/api/platform/providers/register", "platform-1", key, payload)
+			if tc.secret != "" {
+				req.Header.Set("X-VE-Registration-Secret", tc.secret)
+			}
+			rec := httptest.NewRecorder()
+			PlatformProviderRegisterHandler(settings)(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("status=%d want=%d body=%s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+	registry := loadPlatformProviderRegistry(context.Background(), settings)
+	if registry.find("platform-1") < 0 {
+		t.Fatal("provider with correct registration secret was not stored")
+	}
+}
+
+type lockedTestSystemSettingsRepo struct {
+	mu     sync.Mutex
+	values map[string]string
+}
+
+func (r *lockedTestSystemSettingsRepo) Set(ctx context.Context, key, valueJSON string) error {
+	_ = ctx
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.values == nil {
+		r.values = map[string]string{}
+	}
+	r.values[key] = valueJSON
+	return nil
+}
+
+func (r *lockedTestSystemSettingsRepo) Get(ctx context.Context, key string) (string, error) {
+	_ = ctx
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.values[key], nil
+}
+
+func TestRecordPlatformRequestNonceConcurrentSameNonceOnlyOnce(t *testing.T) {
+	settings := &lockedTestSystemSettingsRepo{}
+	const workers = 16
+	now := time.Now().UTC()
+	var wg sync.WaitGroup
+	var resultMu sync.Mutex
+	storedCount := 0
+	errCount := 0
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			stored, err := recordPlatformRequestNonce(context.Background(), settings, "platform-1", "same-nonce", now)
+			resultMu.Lock()
+			defer resultMu.Unlock()
+			if err != nil {
+				errCount++
+				return
+			}
+			if stored {
+				storedCount++
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if errCount != 0 {
+		t.Fatalf("recordPlatformRequestNonce errors=%d", errCount)
+	}
+	if storedCount != 1 {
+		t.Fatalf("same nonce accepted %d times, want 1", storedCount)
+	}
+}

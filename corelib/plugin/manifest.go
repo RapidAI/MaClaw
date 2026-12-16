@@ -181,7 +181,7 @@ func validateModuleEntry(entry string) error {
 	if entry == "" || entry == "." {
 		return nil
 	}
-	if filepath.IsAbs(entry) || strings.Contains(entry, ":") {
+	if filepath.IsAbs(entry) || strings.Contains(entry, ":") || strings.HasPrefix(strings.TrimSpace(entry), "-") {
 		return fmt.Errorf("plugin manifest: entry must be a relative path")
 	}
 	clean := filepath.Clean(entry)

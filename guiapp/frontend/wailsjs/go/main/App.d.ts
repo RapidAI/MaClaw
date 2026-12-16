@@ -2046,8 +2046,6 @@ export function ListPetPacks():Promise<Array<petpack.PackInfo>>;
 
 export function ListPetStorePacks(arg1:string,arg2:string,arg3:string,arg4:number,arg5:number):Promise<Record<string, any>>;
 
-export function ListPythonEnvironments():Promise<Array<corelib.PythonEnvironment>>;
-
 export function ListPythonRuntimes():Promise<Array<pyenv.SharedPythonRuntimeStatus>>;
 
 export function ListReclaimableVirtualEmployees():Promise<Array<main.ReclaimableVirtualEmployee>>;
@@ -3067,7 +3065,7 @@ export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mod
 export function BubaoRunMBotTask(arg1:{ bot_id?: string; bot_name?: string; create?: boolean; name?: string; description?: string; text: string; request_id?: string; attachments?: Array<string> }):Promise<Record<string, any>>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_reply.go BubaoComposeReplyRequest.
-export function BubaoComposeReply(arg1:{ user_text?: string; lang?: string; intent?: string; task_name?: string; goal?: string; files?: Array<string>; schedule?: string; resume?: Array<string>; place?: string; target?: string; required?: Array<string>; progress?: string; confirm?: boolean }):Promise<{ reply?: string; source?: string }>;
+export function BubaoComposeReply(arg1:{ user_text?: string; lang?: string; intent?: string; task_name?: string; goal?: string; files?: Array<string>; schedule?: string; resume?: Array<string>; place?: string; target?: string; required?: Array<string>; progress?: string; confirm?: boolean; digest?: { session_id?: string; from_id?: number; to_id?: number; rev?: number; sections?: { decisions?: Array<string>; preferences?: Array<string>; open_questions?: Array<string>; files?: Array<string>; task_names?: Array<string> }; prompt_version?: string; updated_at?: string }; recent_chat?: Array<string> }):Promise<{ reply?: string; source?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_improve.go BubaoImproveTask.
 export function BubaoImproveTask(arg1:string):Promise<Record<string, any>>;
@@ -3075,11 +3073,26 @@ export function BubaoImproveTask(arg1:string):Promise<Record<string, any>>;
 // MANUAL SYNC: mirrors guiapp/bubao_pending.go BubaoPendingActions.
 export function BubaoPendingActions():Promise<Array<{ kind?: string; path?: string; run_id?: string; name?: string; confirmation_kind?: string; confirmation_id?: string; version?: number; reason_text?: string; can_steer?: boolean; updated_at?: string; token?: string; title?: string; actions?: Array<Record<string, any>>; reply?: string; expires_at?: string; created_at?: string }>>;
 
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLines.
+export function BubaoLines():Promise<Array<{ id?: string; name?: string; goal?: string; projects?: Array<string>; brief?: string; brief_rev?: number; status?: string; manual_fields?: Array<string>; created_at?: string; updated_at?: string; materials?: Array<{ task_path?: string; file_name?: string; path?: string; remote?: boolean; exists?: boolean }>; task_paths?: Array<string>; task_count?: number }>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLineCreate.
+export function BubaoLineCreate(arg1:{ name?: string; goal?: string; projects?: Array<string>; brief?: string }):Promise<{ id?: string; name?: string; goal?: string; projects?: Array<string>; brief?: string; brief_rev?: number; status?: string; manual_fields?: Array<string>; created_at?: string; updated_at?: string; materials?: Array<{ task_path?: string; file_name?: string; path?: string; remote?: boolean; exists?: boolean }>; task_paths?: Array<string>; task_count?: number }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLineUpdate.
+export function BubaoLineUpdate(arg1:{ id?: string; name?: string; goal?: string; projects?: Array<string>; brief?: string; status?: string; expected_brief_rev?: number }):Promise<{ line?: { id?: string; name?: string; goal?: string; projects?: Array<string>; brief?: string; brief_rev?: number; status?: string; manual_fields?: Array<string>; created_at?: string; updated_at?: string; materials?: Array<{ task_path?: string; file_name?: string; path?: string; remote?: boolean; exists?: boolean }>; task_paths?: Array<string>; task_count?: number }; conflict?: boolean; latest?: { id?: string; name?: string; goal?: string; projects?: Array<string>; brief?: string; brief_rev?: number; status?: string; manual_fields?: Array<string>; created_at?: string; updated_at?: string; materials?: Array<{ task_path?: string; file_name?: string; path?: string; remote?: boolean; exists?: boolean }>; task_paths?: Array<string>; task_count?: number }; skipped?: boolean; reason?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_line.go BubaoLineAssignTask.
+export function BubaoLineAssignTask(arg1:{ line_id?: string; task_path?: string }):Promise<{ task_path?: string; line_id?: string; source?: string }>;
+
 // MANUAL SYNC: mirrors guiapp/bubao_status.go BubaoTaskStatus.
 export function BubaoTaskStatus(arg1:string):Promise<{ project_path?: string; name?: string; status?: string; text?: string; error?: string; end_reason?: string; end_detail?: string; round?: number; location?: string; mode?: string; started_at?: string; finished_at?: string; permission?: { mode?: string; source?: string; dispatch_at?: string; enforced?: boolean } }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_progress.go BubaoTaskProgress.
 export function BubaoTaskProgress(arg1:{ project_path?: string; task_id?: string; name?: string; detail?: string }):Promise<{ project_path?: string; task_id?: string; run_id?: string; name?: string; mode?: string; location?: string; provider_effective?: string; model_effective?: string; permission?: { mode?: string; source?: string; dispatch_at?: string; enforced?: boolean }; status?: string; status_raw?: string; outcome?: string; waiting?: { confirmation_kind?: string; confirmation_id?: string; commands_summary?: string }; error?: string; end_reason?: string; end_detail?: string; stop?: { class?: string; source?: string; reason?: string; at?: string; step_id?: string; deadline?: string }; started_at?: string; finished_at?: string; elapsed_seconds?: number; last_activity_at?: string; last_activity_age_seconds?: number; steps?: Array<Record<string, any>>; step_counts?: { total?: number; done?: number; running?: number; failed?: number; pending?: number; blocked?: number }; check_counts?: { total?: number; ok?: number; failed?: number; stale?: number }; children?: Array<{ name?: string; status?: string; progress?: string; review_pending?: boolean }>; current?: { kind?: string; text?: string }; incidents?: Array<{ kind?: string; title?: string; attempts?: number; last_at?: string }>; candidates?: Array<{ project_path?: string; name?: string; status?: string }>; text?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_patrol.go BubaoPatrolConfirm.
+export function BubaoPatrolConfirm(arg1:{ suggestion_id?: string; permission_mode?: string }):Promise<{ ok?: boolean; suggestion_id?: string; status?: string; reply?: string; task?: Record<string, any> }>;
 
 export function BubaoStopTask(arg1:string):Promise<Record<string, any>>;
 
@@ -3107,6 +3120,9 @@ export function BubaoOpsTurn(arg1:{ text: string; lang?: string }):Promise<{ han
 export function BubaoOpsConfirm(arg1:string):Promise<{ handled?: boolean; status?: string; reply?: string; steps?: Array<{ action?: string; mode?: string; ok?: boolean; message?: string; error?: string }>; pending_token?: string; pending_actions?: Array<Record<string, any>> }>;
 
 export function ResolveBubaoAssistantModel(arg1:string):Promise<Record<string, any>>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_model_pairing.go ResolveBubaoModelPairing.
+export function ResolveBubaoModelPairing():Promise<Record<string, any>>;
 
 export function SetDiarizationEnabled(arg1:boolean):Promise<void>;
 
@@ -3735,6 +3751,18 @@ export function AnswerBotLocalAccessPrompt(arg1:string,arg2:string):Promise<void
 
 export function GetPendingBotLocalAccessPrompts():Promise<Array<any>>;
 
+export function GetLocalACPTargets():Promise<any>;
+
+export function SaveLocalACPTargets(arg1:Array<any>):Promise<any>;
+
+export function DiscoverLocalACPTargets():Promise<any>;
+
+export function ProbeLocalACPTarget(arg1:string, arg2:Array<string>, arg3:string, arg4:Record<string, string>):Promise<any>;
+
+export function GetPendingLocalACPPermissions():Promise<Array<any>>;
+
+export function AnswerLocalACPPermission(arg1:string, arg2:string, arg3:boolean):Promise<void>;
+
 export function GetCloudAgentLocalAccess():Promise<{ files: string; network: string; roots: Array<{ path: string; name?: string; write: boolean }>; net_allow: Array<string>; online: boolean }>;
 
 export function SaveCloudAgentLocalAccess(arg1:any):Promise<{ files: string; network: string; roots: Array<{ path: string; name?: string; write: boolean }>; net_allow: Array<string>; online: boolean }>;
@@ -3802,16 +3830,28 @@ export function BubaoChatRotateSession(arg1:{ reason?: string }):Promise<{ sessi
 export function BubaoChatListSessions():Promise<Array<{ session_id: string; started_at?: string; ended_at?: string; message_count?: number; summary?: string }>>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_chat_sessions.go BubaoChatLoadSession.
-export function BubaoChatLoadSession(arg1:string):Promise<{ session_id?: string; started_at?: string; ended_at?: string; message_count?: number; summary?: string; messages?: Array<{ id: number; role: string; text: string; report?: Record<string, any>; taskKey?: string }>; spoken_keys?: Array<string> }>;
+export function BubaoChatLoadSession(arg1:string):Promise<{ session_id?: string; started_at?: string; ended_at?: string; message_count?: number; summary?: string; messages?: Array<{ id: number; role: string; text: string; report?: Record<string, any>; taskKey?: string }>; spoken_keys?: Array<string>; digest?: { session_id?: string; from_id?: number; to_id?: number; rev?: number; sections?: { decisions?: Array<string>; preferences?: Array<string>; open_questions?: Array<string>; files?: Array<string>; task_names?: Array<string> }; prompt_version?: string; updated_at?: string } }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_chat_sessions.go BubaoChatDeleteSession.
 export function BubaoChatDeleteSession(arg1:string):Promise<void>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_digest.go BubaoChatDigestGet.
+export function BubaoChatDigestGet(arg1:string):Promise<{ session_id: string; from_id: number; to_id: number; rev: number; sections: { decisions: Array<string>; preferences: Array<string>; open_questions: Array<string>; files: Array<string>; task_names: Array<string> }; prompt_version?: string; updated_at?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_digest.go BubaoChatDigestUpdate.
+export function BubaoChatDigestUpdate(arg1:{ sessionId?: string; session_id?: string; expectedRev?: number; expected_rev?: number; messages?: Array<{ id: number; role: string; text: string; report?: Record<string, any>; taskKey?: string }> }):Promise<{ session_id: string; from_id: number; to_id: number; rev: number; sections: { decisions: Array<string>; preferences: Array<string>; open_questions: Array<string>; files: Array<string>; task_names: Array<string> }; prompt_version?: string; updated_at?: string }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_chat_digest.go BubaoChatDigestResume.
+export function BubaoChatDigestResume(arg1:string):Promise<{ session_id: string; from_id: number; to_id: number; rev: number; sections: { decisions: Array<string>; preferences: Array<string>; open_questions: Array<string>; files: Array<string>; task_names: Array<string> }; prompt_version?: string; updated_at?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_connectors.go BubaoConnectors.
 export function BubaoConnectors():Promise<Array<{ id?: string; name?: string; source?: string; endpoint?: string; health?: string; tools?: number }>>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_profile.go BubaoProfileBriefing.
-export function BubaoProfileBriefing():Promise<{ key: string; profile: { project_count: number; projects: Array<{ name: string; path: string; kind?: string; tags?: Array<string>; artifacts?: Array<string>; last_activity?: string; entry_count?: number; has_output?: boolean; stale?: boolean }>; focus?: string; threads?: Array<string>; stalled?: Array<string>; habits?: Array<string>; tendency?: string; facts?: Array<string> }; greeting: string; suggestions: Array<{ title: string; why: string; prompt: string; project_path?: string; project_name?: string; mode?: string }>; source: string; generated_at: string; picked?: string; skipped?: boolean }>;
+export function BubaoProfileBriefing():Promise<{ key: string; text_version?: string; day?: string; profile: { project_count: number; projects: Array<{ name: string; path: string; kind?: string; tags?: Array<string>; artifacts?: Array<string>; last_activity?: string; entry_count?: number; has_output?: boolean; stale?: boolean }>; focus?: string; threads?: Array<string>; stalled?: Array<string>; habits?: Array<string>; tendency?: string; facts?: Array<string> }; greeting: string; suggestions: Array<{ title: string; why: string; prompt: string; project_path?: string; project_name?: string; mode?: string; class?: string; origin?: string }>; active_class?: string; scenarios?: Array<string>; alternatives?: { [key: string]: Array<any> }; fallback?: boolean; source: string; generated_at: string; picked?: string; picked_paths?: Array<string>; free_text_used?: boolean; picked_legacy?: boolean; skipped?: boolean }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_profile_switch.go BubaoProfileSwitchClass.
+export function BubaoProfileSwitchClass(arg1:string):Promise<{ key: string; profile: Record<string, any>; greeting: string; suggestions: Array<Record<string, any>>; source: string; generated_at: string; active_class?: string; scenarios?: Array<string>; alternatives?: Record<string, any>; fallback?: boolean; picked?: string; skipped?: boolean }>;
 
 // MANUAL SYNC: mirrors guiapp/profile_shadow_log.go ProfileShadowLog.
 export function ProfileShadowLog(arg1:number):Promise<Array<{ kind?: string; owner_id?: string; at?: string; payload?: string }>>;

@@ -382,13 +382,42 @@ export interface StewardAttachment {
     remote?: boolean;
 }
 
+/** 巡场报告里的一条可确认建议（P1-4）。
+ *
+ * 只有 confirm_dispatch 模式的报告才带；用户点头前它只是建议，点确认后
+ * 宿主才建任务或给旧任务发命令。 */
+export interface StewardPatrolSuggestion {
+    /** 宿主生成的建议 id，确认时原样交回。 */
+    id: string;
+    /** new_task（新开任务）或 adjust_task（调整旧任务）。 */
+    kind: string;
+    /** 建议的任务名。 */
+    name: string;
+    /** 要做什么。 */
+    goal?: string;
+    /** 新任务落在哪个已有项目（项目名 / 目录）。 */
+    projectName?: string;
+    projectPath?: string;
+    /** 要调整的旧任务标识与目录。 */
+    taskId?: string;
+    taskPath?: string;
+    taskName?: string;
+    /** 要发给旧任务的话。 */
+    command?: string;
+    /** pending | confirmed | failed。 */
+    status?: string;
+    /** 确认后的结果说明。 */
+    result?: string;
+    createdAt?: string;
+}
+
 export interface StewardReport {
     /** 任务目录（project path）。 */
     projectPath: string;
     /** 任务名。 */
     name: string;
     /** 汇报原因：running / completed / failed / stalled / attention / cancelled /
-     * improving / improved / unimprovable。 */
+     * improving / improved / unimprovable / patrol。 */
     reason: string;
     /** 后端 MCP 的原始状态词。 */
     mcpStatus: string;
@@ -422,6 +451,10 @@ export interface StewardReport {
     attachmentsTruncated?: boolean;
     /** 这是补发的富汇报（结论 + 完整回答 + 产出物）。 */
     enriched?: boolean;
+    /** 巡场模式（reason === "patrol"）：observe / suggest / confirm_dispatch。 */
+    patrolMode?: string;
+    /** 巡场报告里的可确认建议（confirm_dispatch 才有）。 */
+    patrolSuggestions?: StewardPatrolSuggestion[];
     /** 到达时间戳（毫秒）。 */
     at: number;
     /** 去重键：任务 + 轮次 + 原因。 */
@@ -448,6 +481,8 @@ interface StewardReportPayload {
     attachments_total?: unknown;
     attachments_truncated?: unknown;
     enriched?: unknown;
+    patrol_mode?: unknown;
+    patrol_suggestions?: unknown;
 }
 
 function stewardReportField(value: unknown): string {
@@ -483,6 +518,35 @@ function stewardReportAttachments(value: unknown): StewardAttachment[] {
         out.push({ name, path, remote: source.remote === true });
     }
     return out;
+}
+
+/** 巡场报告里的建议清单。读不懂的条目不收：一条缺 id/kind 的建议没法确认。 */
+function stewardPatrolSuggestions(value: unknown): StewardPatrolSuggestion[] {
+    if (!Array.isArray(value)) return [];
+    const out: StewardPatrolSuggestion[] = [];
+    for (const item of value) {
+        if (!item || typeof item !== "object") continue;
+        const source = item as Record<string, unknown>;
+        const id = stewardReportField(source.id);
+        const kind = stewardReportField(source.kind);
+        if (!id || !kind) continue;
+        out.push({
+            id,
+            kind,
+            name: stewardReportField(source.name),
+            goal: stewardReportField(source.goal) || undefined,
+            projectName: stewardReportField(source.project_name) || undefined,
+            projectPath: stewardReportField(source.project_path) || undefined,
+            taskId: stewardReportField(source.task_id) || undefined,
+            taskPath: stewardReportField(source.task_path) || undefined,
+            taskName: stewardReportField(source.task_name) || undefined,
+            command: stewardReportField(source.command) || undefined,
+            status: stewardReportField(source.status) || undefined,
+            result: stewardReportField(source.result) || undefined,
+            createdAt: stewardReportField(source.created_at) || undefined,
+        });
+    }
+    return out.slice(0, 20);
 }
 
 /** 把后端的事件载荷读成一条汇报。
@@ -527,6 +591,8 @@ export function parseStewardReport(payload: unknown): StewardReport | null {
         attachmentsTotal: attachmentsTotal || attachments.length,
         attachmentsTruncated: source.attachments_truncated === true,
         enriched: source.enriched === true,
+        patrolMode: stewardReportField(source.patrol_mode) || undefined,
+        patrolSuggestions: stewardPatrolSuggestions(source.patrol_suggestions),
         at: Date.now(),
         key: "",
     };
@@ -557,6 +623,8 @@ export function stewardReportTone(reason: string): "done" | "attention" | "cance
     switch (reason) {
     case "completed": return "done";
     case "improved": return "done";
+    // 巡场是一次跑完的检查，不是还在跑的活。
+    case "patrol": return "done";
     // 改进中：任务还在跑，这一档是过程，不是结局。
     case "improving": return "running";
     case "failed": return "attention";
@@ -597,6 +665,8 @@ function mergeStewardReport(base: StewardReport, next: StewardReport): StewardRe
     if (next.attempts) merged.attempts = next.attempts;
     if (next.finishedAt) merged.finishedAt = next.finishedAt;
     if (next.enriched) merged.enriched = true;
+    if (next.patrolMode) merged.patrolMode = next.patrolMode;
+    if (next.patrolSuggestions?.length) merged.patrolSuggestions = next.patrolSuggestions;
     return merged;
 }
 
@@ -680,6 +750,10 @@ export function stewardReportStatusSentence(report: { name?: string; reason: str
     const quoted = name ? localizeText(lang, `"${name}"`, `「${name}」`, `「${name}」`) : "";
     let sentence = "";
     switch (report.reason) {
+    case "patrol":
+        // 巡场是布宝主动巡了一遍任务：正文里的结论点名了具体任务/项目。
+        sentence = localizeText(lang, "I looked over your tasks.", "我把任务巡了一遍。", "我把任務巡了一遍。");
+        break;
     case "completed":
         sentence = quoted
             ? localizeText(lang, `${quoted} is done.`, `${quoted}完成了。`, `${quoted}完成了。`)
@@ -813,6 +887,9 @@ export function stewardReportSentence(report: StewardReport, lang?: string): str
 export function stewardReportNeedsToast(reason: string): boolean {
     // 改进中（improving）不在这儿：布宝自己在改，不是要人管的事。终局
     // （改好了 / 改不动）自己会来一个要人看的汇报。
+    // 巡场（patrol）也不在这里：报告自己落在主对话里，未读角标照现有规则计，
+    // 不再多敲一次门（P1-4：不新增推送）。
+    if (reason === "patrol") return false;
     return reason === "failed" || reason === "stalled" || reason === "attention" || reason === "unimprovable" || reason === "takeover";
 }
 

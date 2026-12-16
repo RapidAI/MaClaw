@@ -14,5 +14,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates docker.io \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/desktopd /usr/local/bin/desktopd
+# The binary defaults to loopback; a published container port needs the
+# explicit all-interfaces bind it was built for.
+ENV DESKTOPD_ADDR=:18081
 EXPOSE 18081
 ENTRYPOINT ["desktopd"]

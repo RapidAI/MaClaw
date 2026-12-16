@@ -289,3 +289,130 @@ func openSchedulerTestDB(t *testing.T) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	return db
 }
+
+func TestScheduledTaskKindPersistsAcrossReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "scheduled_tasks.json")
+	manager, err := NewManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(manager.Stop)
+	addedID, err := manager.Add(ScheduledTask{
+		Name: "布宝巡场", Action: "bubao_patrol", Kind: "bubao_patrol",
+		Hour: 9, Minute: 0, DayOfWeek: -1, DayOfMonth: -1, TaskType: TaskTypeReminder,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added := manager.Get(addedID); added == nil || added.Kind != "bubao_patrol" {
+		t.Fatalf("added task = %+v", added)
+	}
+	if _, err := manager.Add(ScheduledTask{
+		Name: "普通任务", Action: "do things", Hour: 10, Minute: 0, DayOfWeek: -1, DayOfMonth: -1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := NewManager(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(reloaded.Stop)
+	var patrol, plain bool
+	for _, task := range reloaded.List() {
+		switch task.Name {
+		case "布宝巡场":
+			patrol = task.Kind == "bubao_patrol" && task.TaskType == TaskTypeReminder
+		case "普通任务":
+			plain = task.Kind == ""
+		}
+	}
+	if !patrol || !plain {
+		t.Fatalf("reloaded tasks = %+v", reloaded.List())
+	}
+	if err := reloaded.UpdateState(addedID, map[string]interface{}{
+		"kind":             "bubao_patrol",
+		"interval_minutes": 180,
+		"task_type":        TaskTypeProcess,
+	}, "active"); err != nil {
+		t.Fatal(err)
+	}
+	got := reloaded.Get(addedID)
+	if got == nil || got.Kind != "bubao_patrol" || got.TaskType != TaskTypeProcess || got.IntervalMinutes != 180 {
+		t.Fatalf("updated task = %+v", got)
+	}
+}
+
+func TestScheduledTaskKindColumnAddedToLegacyColumnStore(t *testing.T) {
+	db := openSchedulerTestDB(t)
+	if _, err := db.Exec(`CREATE TABLE scheduled_tasks (
+  id TEXT PRIMARY KEY,
+  position INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT '',
+  bot_profile_id TEXT NOT NULL DEFAULT '',
+  instance_id TEXT NOT NULL DEFAULT '',
+  owner_tenant_id TEXT NOT NULL DEFAULT '',
+  owner_user_id TEXT NOT NULL DEFAULT '',
+  desktop_bot_id TEXT NOT NULL DEFAULT '',
+  desktop_bot_owner TEXT NOT NULL DEFAULT '',
+  name TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL DEFAULT '',
+  hour INTEGER NOT NULL DEFAULT 0,
+  minute INTEGER NOT NULL DEFAULT 0,
+  day_of_week INTEGER NOT NULL DEFAULT -1,
+  day_of_month INTEGER NOT NULL DEFAULT -1,
+  interval_minutes INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT NOT NULL DEFAULT '',
+  end_date TEXT NOT NULL DEFAULT '',
+  task_type TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT '',
+  last_run_at TEXT NOT NULL DEFAULT '',
+  next_run_at TEXT NOT NULL DEFAULT '',
+  run_count INTEGER NOT NULL DEFAULT 0,
+  last_result TEXT NOT NULL DEFAULT '',
+  last_error TEXT NOT NULL DEFAULT '',
+  delivery_enabled INTEGER NOT NULL DEFAULT 0,
+  delivery_channel TEXT NOT NULL DEFAULT '',
+  delivery_bot_profile_id TEXT NOT NULL DEFAULT '',
+  delivery_on TEXT NOT NULL DEFAULT '',
+  delivery_prefix TEXT NOT NULL DEFAULT '',
+  delivery_fail_on_error INTEGER NOT NULL DEFAULT 0
+)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO scheduled_tasks(id, position, name, action, hour, minute, status) VALUES(?,?,?,?,?,?,?)`,
+		"legacy-1", 0, "旧任务", "check mail", 8, 30, "active"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureScheduledTaskSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	cols, err := sqliteTableColumns(db, "scheduled_tasks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cols["kind"] {
+		t.Fatalf("kind column missing after migration: %#v", cols)
+	}
+	loaded, err := LoadScheduledTaskRows(db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded) != 1 || loaded[0].ID != "legacy-1" || loaded[0].Kind != "" {
+		t.Fatalf("legacy row = %+v", loaded)
+	}
+	loaded[0].Kind = "bubao_patrol"
+	loaded[0].TaskType = TaskTypeProcess
+	if err := SaveScheduledTaskRows(db, loaded, true); err != nil {
+		t.Fatal(err)
+	}
+	again, err := LoadScheduledTaskRows(db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != 1 || again[0].Kind != "bubao_patrol" || again[0].TaskType != TaskTypeProcess {
+		t.Fatalf("round-trip = %+v", again)
+	}
+}
+

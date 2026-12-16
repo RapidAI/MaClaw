@@ -1,0 +1,688 @@
+package guiapp
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib/acpagent"
+	"github.com/RapidAI/CodeClaw/corelib/agentservice"
+	"github.com/RapidAI/CodeClaw/corelib/localrelay"
+	"github.com/RapidAI/CodeClaw/corelib/maclawpath"
+)
+
+// LocalACPTarget is one local ACP endpoint the person exposes to cloud bots.
+// The registry lives in <data>/local_acp_targets.json and never syncs to Hub.
+type LocalACPTarget struct {
+	ID             string            `json:"id"`
+	Name           string            `json:"name,omitempty"`
+	Kind           string            `json:"kind"`
+	Builtin        bool              `json:"builtin,omitempty"`
+	Enabled        bool              `json:"enabled"`
+	Command        string            `json:"command,omitempty"`
+	Args           []string          `json:"args,omitempty"`
+	Cwd            string            `json:"cwd,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	AllowCloudBots bool              `json:"allow_cloud_bots"`
+	AutoApprove    bool              `json:"auto_approve"`
+	AllowedRoots   []string          `json:"allowed_roots,omitempty"`
+}
+
+// LocalACPTargetView is one target as shown in the settings panel.
+type LocalACPTargetView struct {
+	LocalACPTarget
+	Available bool   `json:"available"`
+	Detail    string `json:"detail,omitempty"`
+}
+
+// LocalACPTargetCandidate is a discovered local ACP entry point. Discovery
+// only checks that the file exists (and PATH entries); it never runs it.
+type LocalACPTargetCandidate struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Kind    string   `json:"kind"`
+	Command string   `json:"command"`
+	Args    []string `json:"args,omitempty"`
+	Exists  bool     `json:"exists"`
+	Detail  string   `json:"detail,omitempty"`
+	// Verified is false until the person runs the explicit handshake test.
+	Verified bool `json:"verified"`
+}
+
+type localACPTargetsFile struct {
+	Version int              `json:"version"`
+	Targets []LocalACPTarget `json:"targets"`
+}
+
+var localACPTargetsMu sync.Mutex
+
+var localACPTargetIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
+
+func localACPTargetsPath() string {
+	return filepath.Join(maclawpath.DataDir(), "local_acp_targets.json")
+}
+
+func builtinLocalACPTarget() LocalACPTarget {
+	return LocalACPTarget{
+		ID: localrelay.ACPTargetDefault, Name: "MaClaw AI 助手", Kind: "host",
+		Builtin: true, Enabled: true, AllowCloudBots: true,
+	}
+}
+
+// normalizeLocalACPTargets is the lenient load path: lowercases ids, drops
+// duplicates, repairs the built-in target and fills default kinds/names.
+func normalizeLocalACPTargets(list []LocalACPTarget) []LocalACPTarget {
+	out := make([]LocalACPTarget, 0, len(list)+1)
+	seen := map[string]bool{}
+	builtinFound := false
+	add := func(t LocalACPTarget) {
+		id := strings.ToLower(strings.TrimSpace(t.ID))
+		if id == "" || seen[id] {
+			return
+		}
+		seen[id] = true
+		t.ID = id
+		t.Name = strings.TrimSpace(t.Name)
+		if t.Name == "" {
+			t.Name = id
+		}
+		t.Kind = strings.ToLower(strings.TrimSpace(t.Kind))
+		if id == localrelay.ACPTargetDefault {
+			builtinFound = true
+			b := builtinLocalACPTarget()
+			b.Enabled = t.Enabled
+			// A file that never stored the built-in entry has Enabled=false in
+			// the raw struct; treat a missing enable flag on maclaw as on to
+			// preserve the historical behaviour.
+			if !t.Enabled && t.Name == id {
+				b.Enabled = true
+			}
+			b.Name = "MaClaw AI 助手"
+			out = append(out, b)
+			return
+		}
+		t.Builtin = false
+		if t.Kind == "" {
+			t.Kind = "stdio"
+		}
+		t.Command = strings.TrimSpace(t.Command)
+		t.Cwd = strings.TrimSpace(t.Cwd)
+		if t.Args == nil {
+			t.Args = []string{}
+		}
+		if t.AllowedRoots != nil {
+			roots := make([]string, 0, len(t.AllowedRoots))
+			for _, root := range t.AllowedRoots {
+				if root = strings.TrimSpace(root); root != "" {
+					roots = append(roots, filepath.Clean(root))
+				}
+			}
+			t.AllowedRoots = roots
+		}
+		out = append(out, t)
+	}
+	for _, t := range list {
+		add(t)
+	}
+	if !builtinFound {
+		out = append([]LocalACPTarget{builtinLocalACPTarget()}, out...)
+	}
+	return out
+}
+
+// validateLocalACPTarget checks one target the person wants to save. The v1
+// registry supports the built-in host target and external stdio targets.
+func validateLocalACPTarget(t LocalACPTarget) (LocalACPTarget, error) {
+	id := strings.ToLower(strings.TrimSpace(t.ID))
+	if id == "" {
+		return t, errors.New("目标 id 不能为空")
+	}
+	if id == localrelay.ACPTargetDefault {
+		b := builtinLocalACPTarget()
+		b.Enabled = t.Enabled
+		return b, nil
+	}
+	if !localACPTargetIDPattern.MatchString(id) {
+		return t, fmt.Errorf("目标 id %q 无效：只能包含小写字母、数字、-、_ 和 .，且不超过 32 个字符", id)
+	}
+	kind := strings.ToLower(strings.TrimSpace(t.Kind))
+	if kind == "" {
+		kind = "stdio"
+	}
+	if kind != "stdio" {
+		return t, fmt.Errorf("目标 %q 的类型 %q 不受支持：v1 只支持 stdio 目标（host 只用于内置 maclaw）", id, kind)
+	}
+	name := strings.TrimSpace(t.Name)
+	if name == "" {
+		name = id
+	}
+	command := strings.TrimSpace(t.Command)
+	if command == "" {
+		return t, fmt.Errorf("目标 %q 缺少启动命令（command）", id)
+	}
+	if !filepath.IsAbs(command) {
+		return t, fmt.Errorf("目标 %q 的启动命令必须是绝对路径：%s", id, command)
+	}
+	if strings.ContainsAny(command, "\r\n\x00") {
+		return t, fmt.Errorf("目标 %q 的启动命令包含非法字符", id)
+	}
+	info, err := os.Stat(command)
+	if err != nil {
+		return t, fmt.Errorf("目标 %q 的启动命令不存在：%s", id, command)
+	}
+	if info.IsDir() || !info.Mode().IsRegular() {
+		return t, fmt.Errorf("目标 %q 的启动命令不是文件：%s", id, command)
+	}
+	cwd := strings.TrimSpace(t.Cwd)
+	if cwd != "" {
+		if !filepath.IsAbs(cwd) {
+			return t, fmt.Errorf("目标 %q 的工作目录必须是绝对路径：%s", id, cwd)
+		}
+		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+			return t, fmt.Errorf("目标 %q 的工作目录不存在：%s", id, cwd)
+		}
+	}
+	args := make([]string, 0, len(t.Args))
+	for _, a := range t.Args {
+		if strings.ContainsAny(a, "\x00") {
+			return t, fmt.Errorf("目标 %q 的参数包含非法字符", id)
+		}
+		args = append(args, a)
+	}
+	env := map[string]string{}
+	for key, value := range t.Env {
+		key = strings.TrimSpace(key)
+		if key == "" || strings.ContainsAny(key, "=\x00") {
+			continue
+		}
+		env[key] = value
+	}
+	roots := make([]string, 0, len(t.AllowedRoots))
+	for _, root := range t.AllowedRoots {
+		root = strings.TrimSpace(root)
+		if root == "" {
+			continue
+		}
+		if !filepath.IsAbs(root) {
+			return t, fmt.Errorf("目标 %q 的允许根目录必须是绝对路径：%s", id, root)
+		}
+		roots = append(roots, filepath.Clean(root))
+	}
+	return LocalACPTarget{
+		ID: id, Name: name, Kind: kind, Enabled: t.Enabled,
+		Command: command, Args: args, Cwd: cwd, Env: env,
+		AllowCloudBots: t.AllowCloudBots, AutoApprove: t.AutoApprove,
+		AllowedRoots: roots,
+	}, nil
+}
+
+func loadLocalACPTargetsLocked() []LocalACPTarget {
+	raw, err := os.ReadFile(localACPTargetsPath())
+	if err != nil {
+		return []LocalACPTarget{builtinLocalACPTarget()}
+	}
+	var file localACPTargetsFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		return []LocalACPTarget{builtinLocalACPTarget()}
+	}
+	return normalizeLocalACPTargets(file.Targets)
+}
+
+func loadLocalACPTargets() []LocalACPTarget {
+	localACPTargetsMu.Lock()
+	defer localACPTargetsMu.Unlock()
+	return loadLocalACPTargetsLocked()
+}
+
+func saveLocalACPTargets(list []LocalACPTarget) ([]LocalACPTarget, error) {
+	localACPTargetsMu.Lock()
+	defer localACPTargetsMu.Unlock()
+	seen := map[string]bool{}
+	validated := make([]LocalACPTarget, 0, len(list)+1)
+	builtinSeen := false
+	for _, t := range list {
+		v, err := validateLocalACPTarget(t)
+		if err != nil {
+			return nil, err
+		}
+		if seen[v.ID] {
+			return nil, fmt.Errorf("目标 id %q 重复", v.ID)
+		}
+		seen[v.ID] = true
+		if v.ID == localrelay.ACPTargetDefault {
+			builtinSeen = true
+		}
+		validated = append(validated, v)
+	}
+	if !builtinSeen {
+		validated = append([]LocalACPTarget{builtinLocalACPTarget()}, validated...)
+	}
+	normalized := normalizeLocalACPTargets(validated)
+	raw, err := json.MarshalIndent(localACPTargetsFile{Version: 1, Targets: normalized}, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	if err := writeLocalRelayFileAtomic(localACPTargetsPath(), raw, 0o600); err != nil {
+		return nil, err
+	}
+	return normalized, nil
+}
+
+// localACPTargetByID reads the registry and returns one target.
+func localACPTargetByID(id string) (LocalACPTarget, bool) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if id == "" {
+		id = localrelay.ACPTargetDefault
+	}
+	for _, t := range loadLocalACPTargets() {
+		if strings.EqualFold(t.ID, id) {
+			return t, true
+		}
+	}
+	return LocalACPTarget{}, false
+}
+
+// ---- local LLM health for the built-in Mode B target ----
+
+type localLLMHealthResult struct {
+	OK       bool
+	Provider string
+	URL      string
+	Detail   string
+}
+
+var localLLMHealthCache struct {
+	mu  sync.Mutex
+	key string
+	at  time.Time
+	res localLLMHealthResult
+}
+
+const localLLMHealthTTL = 3 * time.Second
+
+// localLLMHealth probes whether the local MaClaw assistant's configured model
+// endpoint accepts a TCP connection. It is a fast-fail signal for Mode B: an
+// unreachable endpoint (for example the self-ds 192.168.1.201:8888 that was
+// refusing connections) must not leave an ACP request hanging. When no model
+// configuration is available (first run, tests without config), it does not
+// block the legacy path.
+func localLLMHealth(a *App) localLLMHealthResult {
+	if a == nil {
+		return localLLMHealthResult{OK: true}
+	}
+	cfg, err := a.LoadConfig()
+	if err != nil {
+		return localLLMHealthResult{OK: true}
+	}
+	resolved, err := agentservice.ResolveLLMConfig(cfg)
+	if err != nil || strings.TrimSpace(resolved.URL) == "" {
+		return localLLMHealthResult{OK: true}
+	}
+	provider := strings.TrimSpace(resolved.ProviderName)
+	if provider == "" {
+		provider = strings.TrimSpace(cfg.MaclawLLMCurrentProvider)
+	}
+	if provider == "" {
+		provider = strings.TrimSpace(resolved.Model)
+	}
+	key := strings.TrimSpace(resolved.URL) + "|" + provider
+	now := time.Now()
+	localLLMHealthCache.mu.Lock()
+	if localLLMHealthCache.key == key && now.Sub(localLLMHealthCache.at) < localLLMHealthTTL {
+		res := localLLMHealthCache.res
+		localLLMHealthCache.mu.Unlock()
+		return res
+	}
+	localLLMHealthCache.mu.Unlock()
+
+	hostPort := localLLMHostPort(resolved.URL)
+	res := localLLMHealthResult{OK: true, Provider: provider, URL: resolved.URL}
+	if hostPort != "" {
+		dialer := net.Dialer{Timeout: 3 * time.Second}
+		conn, dialErr := dialer.Dial("tcp", hostPort)
+		if dialErr != nil {
+			res.OK = false
+			res.Detail = fmt.Sprintf("本机大模型不可达（%s %s）：%v", provider, resolved.URL, dialErr)
+		} else {
+			_ = conn.Close()
+		}
+	}
+	localLLMHealthCache.mu.Lock()
+	localLLMHealthCache.key = key
+	localLLMHealthCache.at = now
+	localLLMHealthCache.res = res
+	localLLMHealthCache.mu.Unlock()
+	return res
+}
+
+func localLLMHostPort(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" {
+		host := u.Host
+		if _, _, err := net.SplitHostPort(host); err == nil {
+			return host
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return net.JoinHostPort(host, "443")
+		}
+		return net.JoinHostPort(host, "80")
+	}
+	fallback := strings.TrimPrefix(strings.TrimPrefix(trimmed, "http://"), "https://")
+	if i := strings.IndexAny(fallback, "/?"); i >= 0 {
+		fallback = fallback[:i]
+	}
+	if fallback == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(fallback); err == nil {
+		return fallback
+	}
+	return net.JoinHostPort(fallback, "80")
+}
+
+// localACPTargetAvailability reports whether one registry target looks usable.
+func (a *App) localACPTargetAvailability(t LocalACPTarget) (bool, string) {
+	if !t.Enabled {
+		return false, "目标已停用"
+	}
+	kind := strings.ToLower(strings.TrimSpace(t.Kind))
+	if kind == "host" {
+		health := localLLMHealth(a)
+		if !health.OK {
+			return false, health.Detail
+		}
+		return true, ""
+	}
+	if kind != "stdio" {
+		return false, "不支持的 target 类型"
+	}
+	command := strings.TrimSpace(t.Command)
+	if command == "" {
+		return false, "未配置启动命令"
+	}
+	if !filepath.IsAbs(command) {
+		return false, "启动命令必须是绝对路径"
+	}
+	info, err := os.Stat(command)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return false, "目标程序不存在"
+	}
+	return true, ""
+}
+
+// localRelaySettingsWithACPTargets injects the local target registry into the
+// relay settings. corelib/localrelay never reads local files itself.
+func localRelaySettingsWithACPTargets(a *App, s localrelay.Settings) localrelay.Settings {
+	list := loadLocalACPTargets()
+	targets := make([]localrelay.ACPTarget, 0, len(list))
+	for _, t := range list {
+		available, detail := a.localACPTargetAvailability(t)
+		targets = append(targets, localrelay.ACPTarget{
+			ID: t.ID, Name: t.Name, Kind: t.Kind, Builtin: t.Builtin,
+			Enabled: t.Enabled, AllowCloudBots: t.AllowCloudBots, AutoApprove: t.AutoApprove,
+			AllowedRoots: append([]string(nil), t.AllowedRoots...),
+			Available:    available, Detail: detail,
+		})
+	}
+	s.ACPTargets = targets
+	return s
+}
+
+// ---- discovery (existence / PATH checks only, never runs a candidate) ----
+
+func localACPTargetDiscoveryCandidates() []LocalACPTargetCandidate {
+	home, _ := os.UserHomeDir()
+	localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA"))
+	if localAppData == "" && home != "" {
+		localAppData = filepath.Join(home, "AppData", "Local")
+	}
+	agy := ""
+	if localAppData != "" {
+		agy = filepath.Join(localAppData, "agy", "bin", "agy.exe")
+	}
+	agentapiCLI := ""
+	agentapiLS := ""
+	if home != "" {
+		agentapiCLI = filepath.Join(home, ".gemini", "antigravity-cli", "bin", "agentapi.bat")
+		agentapiLS = filepath.Join(home, ".gemini", "antigravity", "bin", "agentapi.bat")
+	}
+	out := []LocalACPTargetCandidate{
+		{ID: "antigravity", Name: "Antigravity (agy acp)", Kind: "stdio", Command: agy, Args: []string{"acp"}},
+		{ID: "antigravity-cli", Name: "Antigravity CLI agentapi", Kind: "stdio", Command: agentapiCLI},
+		{ID: "antigravity-agentapi", Name: "Antigravity agentapi", Kind: "stdio", Command: agentapiLS},
+	}
+	if gemini := lookPathNoExec("gemini"); gemini != "" {
+		out = append(out, LocalACPTargetCandidate{ID: "gemini", Name: "Gemini CLI", Kind: "stdio", Command: gemini, Args: []string{"--experimental-acp"}})
+	} else {
+		out = append(out, LocalACPTargetCandidate{ID: "gemini", Name: "Gemini CLI", Kind: "stdio", Command: "gemini", Detail: "PATH 中没有找到 gemini"})
+	}
+	for i := range out {
+		c := &out[i]
+		if strings.TrimSpace(c.Command) == "" {
+			c.Exists = false
+			c.Detail = "未找到"
+			continue
+		}
+		if info, err := os.Stat(c.Command); err == nil && info.Mode().IsRegular() {
+			c.Exists = true
+			c.Detail = "文件存在（未验证协议）"
+		} else {
+			c.Exists = false
+			c.Detail = "文件不存在"
+		}
+	}
+	return out
+}
+
+// lookPathNoExec resolves a bare executable name on PATH by checking files
+// only; it never starts the program.
+func lookPathNoExec(name string) string {
+	pathEnv := os.Getenv("PATH")
+	if strings.TrimSpace(pathEnv) == "" {
+		return ""
+	}
+	var exts []string
+	if len(os.Getenv("PATHEXT")) > 0 {
+		exts = strings.Split(os.Getenv("PATHEXT"), ";")
+	} else if os.PathSeparator == '\\' {
+		exts = []string{".exe", ".cmd", ".bat"}
+	} else {
+		exts = []string{""}
+	}
+	for _, dir := range filepath.SplitList(pathEnv) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			continue
+		}
+		for _, ext := range exts {
+			ext = strings.ToLower(strings.TrimSpace(ext))
+			if ext == "" {
+				continue
+			}
+			candidate := filepath.Join(dir, name+ext)
+			if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() {
+				return candidate
+			}
+		}
+	}
+	return ""
+}
+
+// ---- explicit handshake test ----
+
+// localACPProbeTimeout bounds the explicit test handshake.
+const localACPProbeTimeout = 60 * time.Second
+
+// probeLocalACPTarget spawns the candidate, sends ACP initialize and waits for
+// a result. It is only called from the explicit "Test" button, and always
+// tears the process tree down before returning.
+func probeLocalACPTarget(ctx context.Context, command string, args []string, cwd string, env map[string]string) (map[string]any, error) {
+	command = strings.TrimSpace(command)
+	if command == "" || !filepath.IsAbs(command) {
+		return nil, errors.New("启动命令必须是绝对路径")
+	}
+	info, err := os.Stat(command)
+	if err != nil || info.IsDir() || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("启动命令不存在：%s", command)
+	}
+	if cwd != "" {
+		if !filepath.IsAbs(cwd) {
+			return nil, errors.New("工作目录必须是绝对路径")
+		}
+		if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("工作目录不存在：%s", cwd)
+		}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, localACPProbeTimeout)
+	defer cancel()
+	proc, err := startLocalACPAgentProcess(command, args, cwd, env)
+	if err != nil {
+		return nil, err
+	}
+	defer proc.Close()
+	initReq := map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion":    acpagent.ProtocolVersion,
+			"clientCapabilities": map[string]any{},
+			"clientInfo":         map[string]any{"name": "maclaw", "title": "MaClaw", "version": "1"},
+		},
+	}
+	if err := writeJSONLine(proc.stdin, initReq); err != nil {
+		return nil, fmt.Errorf("发送 initialize 失败：%w", err)
+	}
+	type readResult struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan readResult, 1)
+	go func() {
+		line, rerr := bufio.NewReader(proc.stdout).ReadBytes('\n')
+		ch <- readResult{line: line, err: rerr}
+	}()
+	select {
+	case <-probeCtx.Done():
+		return nil, errors.New("握手测试超时（60s）：目标没有响应 initialize")
+	case res := <-ch:
+		if res.err != nil && len(res.line) == 0 {
+			detail := strings.TrimSpace(proc.stderrText())
+			if detail != "" {
+				return nil, fmt.Errorf("握手失败：目标已退出（%v）：%s", res.err, clipLocalRelayText(detail, 400))
+			}
+			return nil, fmt.Errorf("握手失败：目标已退出（%v）", res.err)
+		}
+		var msg map[string]json.RawMessage
+		if err := json.Unmarshal(res.line, &msg); err != nil {
+			return nil, fmt.Errorf("握手失败：目标输出不是 JSON：%s", clipLocalRelayText(string(res.line), 200))
+		}
+		if errRaw, ok := msg["error"]; ok && len(bytesTrimSpace(errRaw)) > 0 && string(bytesTrimSpace(errRaw)) != "null" {
+			return nil, fmt.Errorf("握手失败：目标返回错误：%s", clipLocalRelayText(string(errRaw), 300))
+		}
+		var result map[string]any
+		if raw, ok := msg["result"]; !ok || json.Unmarshal(raw, &result) != nil {
+			return nil, fmt.Errorf("握手失败：响应缺少 result：%s", clipLocalRelayText(string(res.line), 200))
+		}
+		out := map[string]any{"ok": true}
+		if pv, ok := result["protocolVersion"]; ok {
+			out["protocol_version"] = pv
+		}
+		if caps, ok := result["agentCapabilities"]; ok {
+			out["agent_capabilities"] = caps
+		}
+		return out, nil
+	}
+}
+
+// ---- Wails bindings for the settings panel ----
+
+// GetLocalACPTargets returns the local ACP target registry with availability.
+func (a *App) GetLocalACPTargets() map[string]any {
+	list := loadLocalACPTargets()
+	views := make([]LocalACPTargetView, 0, len(list))
+	for _, t := range list {
+		available, detail := a.localACPTargetAvailability(t)
+		views = append(views, LocalACPTargetView{LocalACPTarget: t, Available: available, Detail: detail})
+	}
+	return map[string]any{"ok": true, "path": localACPTargetsPath(), "targets": views}
+}
+
+// SaveLocalACPTargets validates and stores the local ACP target registry.
+func (a *App) SaveLocalACPTargets(targets []LocalACPTarget) map[string]any {
+	saved, err := saveLocalACPTargets(targets)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	views := make([]LocalACPTargetView, 0, len(saved))
+	for _, t := range saved {
+		available, detail := a.localACPTargetAvailability(t)
+		views = append(views, LocalACPTargetView{LocalACPTarget: t, Available: available, Detail: detail})
+	}
+	return map[string]any{"ok": true, "path": localACPTargetsPath(), "targets": views}
+}
+
+// DiscoverLocalACPTargets lists likely local ACP entry points without running
+// any of them.
+func (a *App) DiscoverLocalACPTargets() map[string]any {
+	return map[string]any{"ok": true, "candidates": localACPTargetDiscoveryCandidates()}
+}
+
+// ProbeLocalACPTarget runs the explicit ACP initialize handshake against a
+// candidate and tears the process tree down afterwards. It never adds or
+// enables a target on its own.
+func (a *App) ProbeLocalACPTarget(command string, args []string, cwd string, env map[string]string) map[string]any {
+	ctx, cancel := context.WithTimeout(context.Background(), localACPProbeTimeout)
+	defer cancel()
+	res, err := probeLocalACPTarget(ctx, command, args, cwd, env)
+	if err != nil {
+		return map[string]any{"ok": false, "error": err.Error()}
+	}
+	return res
+}
+
+func bytesTrimSpace(raw []byte) []byte {
+	return []byte(strings.TrimSpace(string(raw)))
+}
+
+func clipLocalRelayText(s string, max int) string {
+	s = strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	if max <= 0 {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
+// writeJSONLine writes one NDJSON message to w.
+func writeJSONLine(w io.Writer, v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	_, err = w.Write(raw)
+	return err
+}
+
+// keep exec import used on all platforms via process helpers in the other file.
+var _ = exec.Command

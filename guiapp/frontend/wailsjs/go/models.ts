@@ -2398,6 +2398,8 @@ export namespace corelib {
 	    recent_task_count?: number;
 	    bubao_retry_limit?: number;
     bubao_title_pet_animated?: boolean;
+	    bubao_model_pairing?: Record<string, any>;
+	    bubao_patrol_config?: Record<string, any>;
 	    show_assistant_entry: boolean;
 	    show_hub_ranking?: boolean;
 	    tray_task_completion_notify?: boolean;
@@ -2733,6 +2735,8 @@ export namespace corelib {
 	        this.recent_task_count = source["recent_task_count"];
 	        this.bubao_retry_limit = source["bubao_retry_limit"];
         this.bubao_title_pet_animated = source["bubao_title_pet_animated"];
+	        this.bubao_model_pairing = source["bubao_model_pairing"];
+	        this.bubao_patrol_config = source["bubao_patrol_config"];
 	        this.show_assistant_entry = source["show_assistant_entry"];
 	        this.show_hub_ranking = source["show_hub_ranking"];
 	        this.tray_task_completion_notify = source["tray_task_completion_notify"];
@@ -3047,23 +3051,6 @@ export namespace corelib {
 	
 	
 	
-	
-	export class PythonEnvironment {
-	    name: string;
-	    path: string;
-	    type: string;
-	
-	    static createFrom(source: any = {}) {
-	        return new PythonEnvironment(source);
-	    }
-	
-	    constructor(source: any = {}) {
-	        if ('string' === typeof source) source = JSON.parse(source);
-	        this.name = source["name"];
-	        this.path = source["path"];
-	        this.type = source["type"];
-	    }
-	}
 	
 	export class Skill {
 	    name: string;

@@ -887,8 +887,10 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", HealthHandler("MaClaw-hubcenter"))
 	mux.HandleFunc("GET /api/admin/status", AdminStatusHandler(adminService))
-	mux.HandleFunc("POST /api/admin/setup", SetupAdminHandler(adminService))
-	mux.HandleFunc("POST /api/admin/login", AdminLoginHandler(adminService))
+	// Brute-force protection for the unauthenticated admin bootstrap/login pair.
+	adminAuthRL := newGossipRateLimiter(20, time.Minute) // 20 attempts per minute per IP
+	mux.HandleFunc("POST /api/admin/setup", gossipRateLimitMiddleware(adminAuthRL, SetupAdminHandler(adminService)))
+	mux.HandleFunc("POST /api/admin/login", gossipRateLimitMiddleware(adminAuthRL, AdminLoginHandler(adminService)))
 	mux.HandleFunc("POST /api/admin/password", RequireAdmin(adminService, AdminChangePasswordHandler(adminService)))
 	mux.HandleFunc("POST /api/admin/profile", RequireAdmin(adminService, AdminUpdateProfileHandler(adminService)))
 	mux.HandleFunc("GET /api/admin/failure-logs", RequireAdmin(adminService, ListFailureLogsHandler(failureLogs)))
@@ -1152,9 +1154,15 @@ func NewRouter(adminService *auth.AdminService, hubService *hubs.Service, entryS
 		mux.HandleFunc("POST /api/v1/skills/submit", smHandlers.SubmitSkill)
 		mux.HandleFunc("POST /api/v1/skill-suites/submit", smHandlers.SubmitSkillSuite)
 		mux.HandleFunc("GET /api/v1/skill-submissions/{id}", smHandlers.GetSubmissionStatus)
-		mux.HandleFunc("POST /api/v1/account/ensure", smHandlers.EnsureAccount)
-		mux.HandleFunc("GET /api/v1/account/{email}", smHandlers.GetAccount)
-		mux.HandleFunc("POST /api/v1/account/verify", smHandlers.VerifyAccount)
+		// Public account endpoints remain unauthenticated for older clients, so
+		// bound anonymous enumeration/account-creation by client IP.
+		accountPublicRL := newGossipRateLimiter(60, time.Minute) // 60 requests per minute per IP
+		mux.HandleFunc("POST /api/v1/account/ensure", gossipRateLimitMiddleware(accountPublicRL, smHandlers.EnsureAccount))
+		mux.HandleFunc("GET /api/v1/account/{email}", gossipRateLimitMiddleware(accountPublicRL, smHandlers.GetAccount))
+		// Account verification upgrades a market account to "verified" and must
+		// never be self-service from an unauthenticated caller: only a platform
+		// administrator may mark an account verified.
+		mux.HandleFunc("POST /api/v1/account/verify", RequireAdmin(adminService, smHandlers.VerifyAccount))
 		// Legacy user_id-based Credits operations remain available only to platform
 		// administrators. End-user wallet access must use the session-bound account
 		// endpoints below, so a caller cannot read or mutate another user's balance.

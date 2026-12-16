@@ -360,7 +360,25 @@ func randomHex(bytes int) (string, error) {
 // ---------------------------------------------------------------------------
 // sessions
 
-func (a *adminServer) newSession(w http.ResponseWriter) {
+// requestIsHTTPS reports whether the browser reached the panel over TLS,
+// either directly or through the TLS-terminating nginx vhost that sets
+// X-Forwarded-Proto. Session cookies are marked Secure only in that case so
+// plain loopback/SSH-tunnel access over http://127.0.0.1 keeps working.
+func requestIsHTTPS(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if r.TLS != nil {
+		return true
+	}
+	proto := r.Header.Get("X-Forwarded-Proto")
+	if i := strings.Index(proto, ","); i >= 0 {
+		proto = proto[:i]
+	}
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
+}
+
+func (a *adminServer) newSession(w http.ResponseWriter, r *http.Request) {
 	token, err := randomHex(32)
 	if err != nil {
 		return
@@ -378,6 +396,7 @@ func (a *adminServer) newSession(w http.ResponseWriter) {
 		Value:    token,
 		Path:     "/admin",
 		HttpOnly: true,
+		Secure:   requestIsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(adminSessionTTL),
 	})
@@ -406,7 +425,7 @@ func (a *adminServer) endSession(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, &http.Cookie{
 		Name: adminSessionCookie, Value: "", Path: "/admin", HttpOnly: true,
-		SameSite: http.SameSiteLaxMode, MaxAge: -1,
+		Secure: requestIsHTTPS(r), SameSite: http.SameSiteLaxMode, MaxAge: -1,
 	})
 }
 
@@ -642,6 +661,8 @@ func (a *adminServer) handleSetup(w http.ResponseWriter, r *http.Request) {
 	// First-run admin setup is local-only: the deploy story is loopback or
 	// an SSH tunnel, and the first visitor to an exposed panel must not be
 	// able to claim the account the operator still needs to create.
+	// isLoopbackRemote also rejects a loopback peer whose forwarding headers
+	// name a public client (a local reverse proxy fronting the panel).
 	if !a.allowRemoteSetup && !isLoopbackRemote(r) {
 		writeErr(w, http.StatusForbidden, "admin setup is allowed from the server itself only; use loopback or an SSH tunnel")
 		return
@@ -690,7 +711,7 @@ func (a *adminServer) handleSetup(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "admin state is not writable")
 		return
 	}
-	a.newSession(w)
+	a.newSession(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -731,7 +752,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "wrong username or password")
 		return
 	}
-	a.newSession(w)
+	a.newSession(w, r)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -1349,7 +1370,13 @@ func (a *adminServer) handleTokens(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		entry := AdminToken{ID: id, Label: label, Token: token, CreatedAt: time.Now().UTC().Format(time.RFC3339)}
-		if err := a.saveTokens(append(existing, entry)); err != nil {
+		// existing may be the shared cache slice returned by tokens(); copy
+		// before appending so a concurrent reader never sees a write into
+		// its spare capacity.
+		updated := make([]AdminToken, 0, len(existing)+1)
+		updated = append(updated, existing...)
+		updated = append(updated, entry)
+		if err := a.saveTokens(updated); err != nil {
 			writeErr(w, http.StatusInternalServerError, "api tokens are not writable")
 			return
 		}
@@ -1448,29 +1475,136 @@ func (a *adminServer) desktops(r *http.Request) []overviewDesktop {
 // ---------------------------------------------------------------------------
 // login throttling
 
-// clientIP extracts the peer host for login throttling. Bracketed IPv6 stays
-// intact so loopback covers ::1.
-func clientIP(r *http.Request) string {
+// remoteHost returns the peer host of the TCP connection, unbracketed so
+// loopback checks cover ::1.
+func remoteHost(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return strings.TrimSpace(r.RemoteAddr)
+		host = strings.TrimSpace(r.RemoteAddr)
 	}
-	return host
+	return strings.Trim(host, "[]")
+}
+
+func isLoopbackHost(host string) bool {
+	ip := net.ParseIP(strings.Trim(strings.TrimSpace(host), "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// parseIPLiteral normalises one address from a forwarding header: optional
+// quotes, brackets and port. A value that is not an IP literal (for example
+// the "unknown" token some proxies send) is rejected so callers fail closed.
+func parseIPLiteral(raw string) (string, bool) {
+	raw = strings.Trim(strings.TrimSpace(raw), `"`)
+	if raw == "" {
+		return "", false
+	}
+	if host, _, err := net.SplitHostPort(raw); err == nil {
+		raw = host
+	}
+	raw = strings.Trim(raw, "[]")
+	ip := net.ParseIP(raw)
+	if ip == nil {
+		return "", false
+	}
+	return ip.String(), true
+}
+
+// forwardedClientIPs lists the client addresses named by proxy headers, hop
+// by hop: X-Real-IP, then X-Forwarded-For entries, then Forwarded for=
+// parameters. ok is false when a header is present but its address cannot be
+// parsed, which callers treat as an untrusted remote client.
+func forwardedClientIPs(r *http.Request) (ips []string, ok bool) {
+	ok = true
+	if raw := strings.TrimSpace(r.Header.Get("X-Real-IP")); raw != "" {
+		ip, valid := parseIPLiteral(raw)
+		if !valid {
+			return nil, false
+		}
+		ips = append(ips, ip)
+	}
+	for _, raw := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(raw, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			ip, valid := parseIPLiteral(part)
+			if !valid {
+				return nil, false
+			}
+			ips = append(ips, ip)
+		}
+	}
+	for _, raw := range r.Header.Values("Forwarded") {
+		seen := false
+		for _, element := range strings.Split(raw, ",") {
+			for _, param := range strings.Split(element, ";") {
+				name, value, hasValue := strings.Cut(strings.TrimSpace(param), "=")
+				if !hasValue || !strings.EqualFold(strings.TrimSpace(name), "for") {
+					continue
+				}
+				seen = true
+				ip, valid := parseIPLiteral(value)
+				if !valid {
+					return nil, false
+				}
+				ips = append(ips, ip)
+			}
+		}
+		if !seen {
+			return nil, false
+		}
+	}
+	return ips, true
+}
+
+// clientIP extracts the peer host for login throttling. A non-loopback peer
+// is always its own address: forwarding headers from an arbitrary peer are
+// not trusted. Only when the peer is a loopback proxy (the nginx vhost or an
+// SSH tunnel) do the forwarding headers take precedence, so every visitor no
+// longer collapses into the single 127.0.0.1 bucket.
+func clientIP(r *http.Request) string {
+	host := remoteHost(r)
+	if !isLoopbackHost(host) {
+		return host
+	}
+	if ip, ok := parseIPLiteral(r.Header.Get("X-Real-IP")); ok {
+		return ip
+	}
+	ips, ok := forwardedClientIPs(r)
+	if !ok || len(ips) == 0 {
+		return host
+	}
+	// The last hop is the address the trusted local proxy saw. Earlier
+	// entries can be supplied by the client itself ($proxy_add_x_forwarded_for
+	// appends the real peer), so a spoofed first entry must not choose the
+	// throttling bucket.
+	return ips[len(ips)-1]
 }
 
 // isLoopbackRemote reports whether the request reaches the server locally or
 // through an SSH tunnel (which presents the server's own loopback as the
-// peer). Used to gate first-run admin setup.
+// peer). Forwarding headers must also name only loopback clients: a local
+// reverse proxy turns a public request into RemoteAddr 127.0.0.1, so the peer
+// alone cannot prove the visitor is local. Used to gate first-run admin setup.
 func isLoopbackRemote(r *http.Request) bool {
-	host := clientIP(r)
-	if host == "" {
+	host := remoteHost(r)
+	if host == "" || !isLoopbackHost(host) {
 		return false
 	}
-	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = host[1 : len(host)-1]
+	ips, ok := forwardedClientIPs(r)
+	if !ok {
+		return false
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	for _, ip := range ips {
+		if !isLoopbackHost(ip) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *adminServer) allowLogin(ip string) bool {

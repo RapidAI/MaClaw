@@ -129,6 +129,26 @@ func clipRelayAuditField(s string, max int) string {
 	return string(runes[:max]) + "…"
 }
 
+// normalizeRelayACPTarget normalizes the acp_grant target field. Empty is
+// allowed on request but resolves to the built-in default target; an id with
+// characters outside the allowed set is rejected before it reaches a computer.
+func normalizeRelayACPTarget(raw string) (string, error) {
+	target := localrelay.ACPTargetDefault
+	if trimmed := strings.ToLower(strings.TrimSpace(raw)); trimmed != "" {
+		target = trimmed
+	}
+	if len(target) > 64 {
+		return "", &localrelay.Err{Code: localrelay.CodeInvalid, Message: "target 过长"}
+	}
+	for _, r := range target {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return "", &localrelay.Err{Code: localrelay.CodeInvalid, Message: "target 只能包含字母、数字、-、_ 和 ."}
+	}
+	return target, nil
+}
+
 type localRelayRequest struct {
 	TenantID   string `json:"tenant_id"`
 	UserID     string `json:"user_id"`
@@ -164,6 +184,9 @@ type localRelayRequest struct {
 	// Machine names one computer of this person to serve the request.
 	// Empty means the newest live computer of this person.
 	Machine string `json:"machine"`
+
+	// Target names the local ACP target for acp_grant (empty = maclaw).
+	Target string `json:"target"`
 
 	// SocksAllowed is the caller's SOCKS capability bit. It is not part of
 	// the wire body: each entry decides it from its own state (MBot keeps
@@ -219,8 +242,9 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 		if path == "" {
 			path = strings.TrimSpace(in.RemotePath)
 		}
-		log.Printf("[local-relay-audit] op=%q caller=%q bot=%q machine=%q path=%q host=%q port=%d server=%q tool=%q code=%q ms=%d",
+		log.Printf("[local-relay-audit] op=%q caller=%q bot=%q machine=%q target=%q path=%q host=%q port=%d server=%q tool=%q code=%q ms=%d",
 			clipRelayAuditField(in.Op, 64), clipRelayAuditField(base.Caller, 64), clipRelayAuditField(botID, 128), clipRelayAuditField(machine, 128),
+			clipRelayAuditField(strings.TrimSpace(in.Target), 64),
 			clipRelayAuditField(path, 512), clipRelayAuditField(in.Host, 256), in.Port,
 			clipRelayAuditField(in.Server, 128), clipRelayAuditField(in.Tool, 128), clipRelayAuditField(code, 64),
 			time.Since(started).Milliseconds())
@@ -435,19 +459,64 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 	case "acp_grant":
 		// The local ACP host stays on the person's computer and its token
 		// never leaves it. The grant only carries the approved stream.
+		target, terr := normalizeRelayACPTarget(in.Target)
+		if terr != nil {
+			return nil, terr
+		}
+		if target != localrelay.ACPTargetDefault {
+			// A non-default target must be advertised by a GUI that knows
+			// targets at all. An older GUI drops the unknown field and would
+			// silently connect the default Mode B host, so check the summary
+			// first and refuse with an upgrade hint when acp_targets is absent.
+			sum, _, perr := ping()
+			if perr != nil {
+				return nil, perr
+			}
+			if sum.ACPTargets == nil {
+				return nil, &localrelay.Err{
+					Code:    localrelay.CodeDisabled,
+					Message: "本机 MaClaw 需要升级以支持 ACP 目标（当前版本只支持默认 maclaw 目标）",
+				}
+			}
+			offered := false
+			for _, t := range sum.ACPTargets {
+				if !strings.EqualFold(strings.TrimSpace(t.ID), target) {
+					continue
+				}
+				offered = true
+				if !t.Available {
+					detail := strings.TrimSpace(t.Detail)
+					if detail == "" {
+						detail = "目标当前不可用"
+					}
+					return nil, &localrelay.Err{
+						Code:    localrelay.CodeFailed,
+						Message: fmt.Sprintf("本机的 ACP 目标 %q 当前不可用：%s", target, detail),
+					}
+				}
+				break
+			}
+			if !offered {
+				return nil, &localrelay.Err{
+					Code:    localrelay.CodeNotFound,
+					Message: fmt.Sprintf("本机的本地 ACP 目标里没有 %q（可能未注册、未启用或未允许云 Bot；请在本机 MaClaw 的 设置 → 编程工具 → 本地 ACP 目标 中检查）", target),
+				}
+			}
+		}
 		req := base
 		req.Op = localrelay.OpCheckACP
+		req.ACPTarget = target
 		resp, err := localRelay.Call(ctx, key, req)
 		if err != nil {
 			return nil, err
 		}
 		g := localRelay.Mint(localrelay.Grant{
 			Key: key, BotID: botID, BotName: botName, Caller: base.Caller, RunID: base.RunID,
-			Kind: localrelay.KindACP, Machine: resp.Machine,
+			Kind: localrelay.KindACP, Machine: resp.Machine, ACPTarget: target,
 		})
-		log.Printf("[local-relay] grant op=%s kind=%s caller=%s machine=%s id=%s", in.Op, g.Kind, g.Caller, g.Machine, g.ID)
+		log.Printf("[local-relay] grant op=%s kind=%s caller=%s machine=%s target=%s id=%s", in.Op, g.Kind, g.Caller, g.Machine, g.ACPTarget, g.ID)
 		return relayMachineField(map[string]any{
-			"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind,
+			"ok": true, "id": g.ID, "token": g.Token, "kind": g.Kind, "target": g.ACPTarget,
 			"idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339),
 		}, resp.Machine), nil
 	case "close":

@@ -1015,6 +1015,7 @@ func TestRegisterHubHandlerRejectsBlockedIP(t *testing.T) {
 		t.Fatalf("marshal request: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/hubs/register", bytes.NewReader(data))
+	req.RemoteAddr = "127.0.0.1:41001"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Forwarded-For", "10.0.0.7")
 	rr := httptest.NewRecorder()
@@ -1042,6 +1043,7 @@ func TestEntryResolveHandlerRejectsBlockedIP(t *testing.T) {
 		t.Fatalf("marshal request: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/entry/resolve", bytes.NewReader(data))
+	req.RemoteAddr = "127.0.0.1:41002"
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Real-IP", "10.0.0.8")
 	rr := httptest.NewRecorder()

@@ -357,8 +357,8 @@ func Compile(ctx context.Context, opt CompileOptions) (BuildRecord, error) {
 		Out:   newPath,
 		Env:   env,
 		Args: []string{
-			"build", "-mod=readonly", "-trimpath", "-ldflags", "-s -w",
-			"-o", newPath, entry,
+			"build", "-buildvcs=false", "-mod=readonly", "-trimpath", "-ldflags", "-s -w",
+			"-o", newPath, "--", entry,
 		},
 	}
 	buildCtx, buildCancel := context.WithTimeout(ctx, compileDeadline)
@@ -425,6 +425,8 @@ func compileEnv(root string) []string {
 		"GOPROXY=off",
 		"CGO_ENABLED=0",
 		"GO111MODULE=on",
+		"GOWORK=off",
+		"GOFLAGS=",
 		"GOMAXPROCS=1",
 		"GOCACHE=" + filepath.Join(cache, "build"),
 		"GOMODCACHE=" + filepath.Join(cache, "mod"),
@@ -508,6 +510,9 @@ func copyHashedTree(src, dst string) error {
 		}
 		if !strings.Contains(slash, "/") && sourceHashSkipRootFiles[slash] {
 			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("plugin source contains a symlink: %s", slash)
 		}
 		target := filepath.Join(dst, rel)
 		if d.IsDir() {
@@ -637,6 +642,14 @@ func inspectGoMod(path string) (goLine, module string, replaces []string, err er
 		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(fields[0], "replace"):
+			if strings.Contains(line, "(") {
+				inReplace = true
+			}
+			replaces = append(replaces, line)
 			continue
 		}
 		switch fields[0] {

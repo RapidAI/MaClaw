@@ -15,6 +15,8 @@ import { useAssistantTheme } from "../ai/useAssistantTheme";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { localizeText } from "../../i18n";
 import { getBubaoArchivedMessages, subscribeBubaoChat, type BubaoChatMessage } from "./bubaoChat";
+import { getBubaoChatDigest, subscribeBubaoChatDigest } from "./bubaoChatDigest";
+import { BubaoChatDigestView } from "./BubaoChatDigestView";
 
 /** 每页渲染的归档行数。归档最多 200 条，一次全量渲染 Markdown 会卡对话框。 */
 export const BUBAO_HISTORY_PAGE = 24;
@@ -54,6 +56,7 @@ const BubaoHistoryRow = memo(function BubaoHistoryRow({
 
 export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?: string; theme?: Theme; onClose: () => void }) {
     const archived = useSyncExternalStore(subscribeBubaoChat, getBubaoArchivedMessages, getBubaoArchivedMessages);
+    const digest = useSyncExternalStore(subscribeBubaoChatDigest, getBubaoChatDigest, getBubaoChatDigest);
     const [mountedCount, setMountedCount] = useState(BUBAO_HISTORY_PAGE);
     // 与工作台同一套主题来源：跟随助手的明暗模式与配色方案，
     // Markdown 渲染的观感和 agent 的历史对话框一致。
@@ -149,6 +152,8 @@ export function BubaoHistoryDialog({ lang, theme: themeProp, onClose }: { lang?:
                 </button>
             </div>
             <div ref={scrollerRef} className="bubao-history__scroll" data-testid="bubao-history-scroll">
+                {/* P1-3：当前摘要只读展示在历史顶部（较早记录的会话记忆）。 */}
+                <BubaoChatDigestView digest={digest} lang={lang} testId="bubao-history-digest" />
                 {archived.length === 0 ? (
                     <div className="bubao-history__empty">
                         {localizeText(lang, "No earlier messages", "没有更早的对话", "沒有更早的對話")}

@@ -16,6 +16,9 @@ type ACPBridgeRequest struct {
 	InstanceID string
 	RunID      string
 	Machine    string
+	// Target names the local ACP target on the person's computer (empty =
+	// the built-in default target, maclaw).
+	Target string
 }
 
 // ACPBridge dials the local ACP host of the person's computer through the

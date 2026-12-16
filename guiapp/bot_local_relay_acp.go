@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -42,10 +43,33 @@ func localRelayACPEndpoint(a *App) (addr, token string, ok bool) {
 	return net.JoinHostPort(host, strconv.Itoa(port)), tok, true
 }
 
-// localRelayACP opens the stream used for OpACP / OpCheckACP. The ACP host
+// localRelayACP opens the built-in Mode B stream used for OpACP / OpCheckACP.
+// It is also the DialContext the local acp_agent tool uses. The ACP host
 // token is injected here, on the person's computer: the cloud client never
 // receives it.
 func (a *App) localRelayACP(ctx context.Context) (net.Conn, error) {
+	if err := localACPHealthErr(a); err != nil {
+		return nil, err
+	}
+	return a.localRelayACPHostConn(ctx)
+}
+
+// localACPHealthErr is the Mode B fast-fail signal: when the local model
+// endpoint is unreachable the request fails immediately with the reason
+// instead of hanging while the ACP host retries.
+func localACPHealthErr(a *App) error {
+	health := localLLMHealth(a)
+	if health.OK {
+		return nil
+	}
+	msg := strings.TrimSpace(health.Detail)
+	if msg == "" {
+		msg = "本机大模型当前不可达"
+	}
+	return &localrelay.Err{Code: localrelay.CodeFailed, Message: msg}
+}
+
+func (a *App) localRelayACPHostConn(ctx context.Context) (net.Conn, error) {
 	addr, token, ok := localRelayACPEndpoint(a)
 	if !ok {
 		return nil, &localrelay.Err{
@@ -59,6 +83,149 @@ func (a *App) localRelayACP(ctx context.Context) (net.Conn, error) {
 		return nil, &localrelay.Err{Code: localrelay.CodeFailed, Message: "本机无法连接本地 ACP 服务：" + err.Error()}
 	}
 	return &acpTokenConn{Conn: conn, token: token}, nil
+}
+
+// localRelayACPTarget is the relay's ACP opener: it resolves the target in
+// this computer's registry and either dials the built-in Mode B host or
+// starts the configured stdio agent behind the local permission gate.
+func (a *App) localRelayACPTarget(ctx context.Context, req localrelay.ACPOpenRequest) (net.Conn, error) {
+	targetID := localrelay.ACPRequestTarget(req.Target)
+	target, ok := localACPTargetByID(targetID)
+	if !ok {
+		return nil, &localrelay.Err{
+			Code:    localrelay.CodeNotFound,
+			Message: fmt.Sprintf("本机没有名为 %q 的 ACP 目标", targetID),
+		}
+	}
+	if !target.Enabled {
+		return nil, &localrelay.Err{
+			Code:    localrelay.CodeDisabled,
+			Message: fmt.Sprintf("本机的 ACP 目标 %q 已停用（设置 → 编程工具 → 本地 ACP 目标）", targetID),
+		}
+	}
+	if target.ID != localrelay.ACPTargetDefault && !target.AllowCloudBots {
+		return nil, &localrelay.Err{
+			Code:    localrelay.CodeDisabled,
+			Message: fmt.Sprintf("本机的 ACP 目标 %q 没有允许云 Bot 使用", targetID),
+		}
+	}
+	kind := strings.ToLower(strings.TrimSpace(target.Kind))
+	if kind == "" {
+		if target.ID == localrelay.ACPTargetDefault {
+			kind = "host"
+		} else {
+			kind = "stdio"
+		}
+	}
+	switch kind {
+	case "host":
+		if err := localACPHealthErr(a); err != nil {
+			return nil, err
+		}
+		conn, err := a.localRelayACPHostConn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		recordLocalRelayAudit(localrelay.AuditEvent{
+			At: time.Now().UTC(), Op: "acp_open", Caller: req.Caller,
+			BotID: req.BotID, BotName: req.BotName, RunID: req.RunID,
+			ACPTarget: targetID, Result: "opened",
+		})
+		return conn, nil
+	case "stdio":
+		return a.openLocalACPStdioTarget(ctx, target, req)
+	default:
+		return nil, &localrelay.Err{
+			Code:    localrelay.CodeDisabled,
+			Message: fmt.Sprintf("本机的 ACP 目标 %q 类型 %q 不受支持（v1 只支持 stdio）", targetID, kind),
+		}
+	}
+}
+
+// localACPProcessSlots enforces one live session per stdio target so a
+// slow agent cannot be started over and over while it is still working.
+var localACPProcessSlots struct {
+	mu     sync.Mutex
+	active map[string]int
+}
+
+const localACPTargetMaxConcurrent = 1
+
+func acquireLocalACPTargetSlot(id string) bool {
+	localACPProcessSlots.mu.Lock()
+	defer localACPProcessSlots.mu.Unlock()
+	if localACPProcessSlots.active == nil {
+		localACPProcessSlots.active = map[string]int{}
+	}
+	if localACPProcessSlots.active[id] >= localACPTargetMaxConcurrent {
+		return false
+	}
+	localACPProcessSlots.active[id]++
+	return true
+}
+
+func releaseLocalACPTargetSlot(id string) {
+	localACPProcessSlots.mu.Lock()
+	defer localACPProcessSlots.mu.Unlock()
+	if localACPProcessSlots.active == nil {
+		return
+	}
+	if n := localACPProcessSlots.active[id]; n <= 1 {
+		delete(localACPProcessSlots.active, id)
+	} else {
+		localACPProcessSlots.active[id] = n - 1
+	}
+}
+
+func (a *App) openLocalACPStdioTarget(ctx context.Context, target LocalACPTarget, req localrelay.ACPOpenRequest) (net.Conn, error) {
+	targetID := target.ID
+	if !acquireLocalACPTargetSlot(targetID) {
+		return nil, &localrelay.Err{
+			Code:    localrelay.CodeFailed,
+			Message: fmt.Sprintf("本机的 ACP 目标 %q 正在处理另一个会话，请稍后再试", targetID),
+		}
+	}
+	release := func() { releaseLocalACPTargetSlot(targetID) }
+	auditOpen := func(result, errText string) {
+		recordLocalRelayAudit(localrelay.AuditEvent{
+			At: time.Now().UTC(), Op: "acp_open", Caller: req.Caller,
+			BotID: req.BotID, BotName: req.BotName, RunID: req.RunID,
+			ACPTarget: targetID, Result: result, Error: errText,
+		})
+	}
+	proc, err := startLocalACPAgentProcess(target.Command, target.Args, target.Cwd, target.Env)
+	if err != nil {
+		release()
+		auditOpen("failed", err.Error())
+		return nil, &localrelay.Err{Code: localrelay.CodeFailed, Message: "启动本机 ACP 目标失败：" + err.Error()}
+	}
+	roots := append([]string(nil), target.AllowedRoots...)
+	if len(roots) == 0 && len(req.AllowedRoots) > 0 {
+		roots = append([]string(nil), req.AllowedRoots...)
+	}
+	name := strings.TrimSpace(target.Name)
+	if name == "" {
+		name = targetID
+	}
+	autoApprove := req.AutoApprove && req.FilesFull && target.AutoApprove
+	cfg := localACPPermissionConfig{
+		TargetID:     targetID,
+		TargetName:   name,
+		AllowedRoots: roots,
+		TargetCwd:    target.Cwd,
+		AutoApprove:  autoApprove,
+		BotID:        req.BotID,
+		BotName:      req.BotName,
+		RunID:        req.RunID,
+		Caller:       req.Caller,
+		Audit:        recordLocalRelayAudit,
+		Ask: func(pctx context.Context, p LocalACPPermissionPrompt) LocalACPPermissionDecision {
+			return a.askLocalACPPermission(pctx, p)
+		},
+	}
+	conn := newLocalACPProcessConn(proc, cfg, release)
+	auditOpen("opened", "")
+	return conn, nil
 }
 
 // acpTokenConn rewrites the first request line (initialize) on its way to

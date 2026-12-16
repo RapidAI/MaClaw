@@ -170,4 +170,73 @@ describe("布宝的画像卡", () => {
         expect(done).not.toContain("把两个项目串起来");
         cleanup();
     });
+
+    it("换个方向：同一张卡里切换场景，当前场景高亮", () => {
+        const onSwitchClass = vi.fn();
+        render(
+            <BubaoProfileCard
+                briefing={briefing({
+                    active_class: "schedule",
+                    scenarios: ["schedule", "finish", "content-piece"],
+                })}
+                lang="zh"
+                onPick={vi.fn()}
+                onOther={vi.fn()}
+                onSkip={vi.fn()}
+                onSwitchClass={onSwitchClass}
+            />,
+        );
+        expect(screen.getByTestId("bubao-profile-scenarios").textContent).toContain("换个方向");
+        const active = screen.getByTestId("bubao-profile-scenario-schedule") as HTMLButtonElement;
+        expect(active.disabled).toBe(true);
+        expect(active.getAttribute("aria-pressed")).toBe("true");
+        const finish = screen.getByTestId("bubao-profile-scenario-finish") as HTMLButtonElement;
+        expect(finish.textContent).toContain("收尾");
+        fireEvent.click(finish);
+        expect(onSwitchClass).toHaveBeenCalledWith("finish");
+        cleanup();
+    });
+
+    it("这一类没有合格项目：空场景给提示，不悄悄换回别的类", () => {
+        render(
+            <BubaoProfileCard
+                briefing={briefing({
+                    active_class: "schedule",
+                    suggestions: [],
+                    scenarios: ["schedule", "finish"],
+                })}
+                lang="zh"
+                onPick={vi.fn()}
+                onOther={vi.fn()}
+                onSkip={vi.fn()}
+                onSwitchClass={vi.fn()}
+            />,
+        );
+        expect(screen.getByTestId("bubao-profile-empty-class").textContent).toContain("这一类眼下没有合格项目");
+        expect(screen.queryAllByTestId("bubao-profile-option")).toHaveLength(0);
+        cleanup();
+    });
+
+    it("兜底模板卡：不假装了解用户，点选仍交给父层（只填草稿）", () => {
+        const onPick = vi.fn();
+        const fallback = normalizeBubaoProfileBriefing({
+            key: "profile-2026-12-10-fallback",
+            fallback: true,
+            source: "template",
+            profile: { projects: [] },
+            suggestions: [
+                { title: "写一篇对外发布稿", why: "", prompt: "用我手头的素材写一篇对外发布稿。", class: "content-piece", origin: "fallback" },
+                { title: "整理一份今日新闻简报", why: "", prompt: "把我关心的主题整理成今天的新闻简报。", class: "news-brief", origin: "fallback" },
+            ],
+        })!;
+        render(<BubaoProfileCard briefing={fallback} lang="zh" onPick={onPick} onOther={vi.fn()} onSkip={vi.fn()} />);
+        expect(screen.getByTestId("bubao-profile-card").textContent).toContain("还没读到你的项目");
+        expect(screen.queryByTestId("bubao-profile-other")).toBeNull();
+        expect(screen.queryByTestId("bubao-profile-scenarios")).toBeNull();
+        const options = screen.getAllByTestId("bubao-profile-option");
+        expect(options[0].textContent).not.toContain("依据：");
+        fireEvent.click(options[0]);
+        expect(onPick).toHaveBeenCalledTimes(1);
+        cleanup();
+    });
 });

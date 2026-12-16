@@ -2,6 +2,7 @@ package desktopd
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -72,7 +73,8 @@ func (s *Service) serveRedroidH264(w http.ResponseWriter, r *http.Request, userK
 		return
 	}
 	want := s.redroidH264Token(userKey)
-	if want == "" || bearerToken(r) != want {
+	got := bearerToken(r)
+	if want == "" || len(got) != len(want) || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -112,14 +114,14 @@ func (s *Service) streamRedroidH264(w http.ResponseWriter, r *http.Request, view
 
 	width, height := redroidH264Scale(view.Width, view.Height, 0)
 	hello := map[string]any{
-		"type":         "hello",
-		"proto":        "maclaw-h264/1",
-		"width":        width,
-		"height":       height,
-		"fps":          redroidH264FPS,
-		"mode":         "annexb",
-		"input":        wantInput,
-		"clipboard":    false,
+		"type":          "hello",
+		"proto":         "maclaw-h264/1",
+		"width":         width,
+		"height":        height,
+		"fps":           redroidH264FPS,
+		"mode":          "annexb",
+		"input":         wantInput,
+		"clipboard":     false,
 		"display_state": "running",
 		// The device size is the adb coordinate space. The encoded
 		// picture is smaller, so a viewer that maps a touch needs this.

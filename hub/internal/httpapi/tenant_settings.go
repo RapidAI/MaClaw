@@ -111,6 +111,22 @@ func (s userReferralMetricSystemSettings) LLMEndpointAccessLogRepository() store
 	return provider.LLMEndpointAccessLogRepository()
 }
 
+func (s userReferralMetricSystemSettings) CardStoreOrderRepository() store.CardStoreOrderRepository {
+	provider, ok := s.SystemSettingsRepository.(cardStoreOrderRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.CardStoreOrderRepository()
+}
+
+func (s userReferralMetricSystemSettings) PlatformRegistryRepository() store.PlatformRegistryRepository {
+	provider, ok := s.SystemSettingsRepository.(platformRegistryRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.PlatformRegistryRepository()
+}
+
 func (s userReferralMetricSystemSettings) TenantID() string {
 	if scoped, ok := s.SystemSettingsRepository.(interface{ TenantID() string }); ok {
 		return scoped.TenantID()
@@ -219,6 +235,22 @@ func (s tenantScopedSystemSettings) LLMEndpointAccessLogRepository() store.LLMEn
 		return nil
 	}
 	return provider.LLMEndpointAccessLogRepository()
+}
+
+func (s tenantScopedSystemSettings) CardStoreOrderRepository() store.CardStoreOrderRepository {
+	provider, ok := s.base.(cardStoreOrderRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.CardStoreOrderRepository()
+}
+
+func (s tenantScopedSystemSettings) PlatformRegistryRepository() store.PlatformRegistryRepository {
+	provider, ok := s.base.(platformRegistryRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.PlatformRegistryRepository()
 }
 
 func (s tenantScopedSystemSettings) key(key string) string {

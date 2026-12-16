@@ -41,6 +41,25 @@ type AppConfigFieldMetadata struct {
 	ComplexUserField bool           `json:"complex_user_field"`
 }
 
+// appConfigFieldOverride supplies human-facing schema metadata for selected
+// fields. Everything else keeps the reflected title/description defaults.
+type appConfigFieldOverride struct {
+	Title           string
+	Description     string
+	RestartRequired bool
+}
+
+var appConfigFieldOverrides = map[string]appConfigFieldOverride{
+	"bubao_model_pairing": {
+		Title:       "布宝模型搭配",
+		Description: "布宝的助手模型 × 任务模型搭配预设（快速/均衡/极致/自定义），只作用于布宝之后的主对话与新派发任务，不改全局默认模型；缺失时保持原行为。",
+	},
+	"bubao_patrol_config": {
+		Title:       "布宝定时巡场",
+		Description: "布宝在设定的时间自动巡场：读任务板、任务进度与未结异常后给出报告与建议。默认关闭；派活仍须用户确认，不会自动建任务或改任务。",
+	},
+}
+
 // AppConfigSchema returns a deterministic, reflection-backed schema for all
 // exported JSON fields on corelib.AppConfig.  Reflection ensures newly added
 // fields cannot silently disappear from the schema; ownership and visibility
@@ -62,14 +81,27 @@ func AppConfigSchema() []AppConfigFieldMetadata {
 			scope = AppConfigScopeShared
 		}
 		complexField := IsUserWebComplexField(key)
+		title := titleFromConfigKey(key)
+		description := "Shared AppConfig field " + key + "."
+		restartRequired := false
+		if override, ok := appConfigFieldOverrides[key]; ok {
+			if override.Title != "" {
+				title = override.Title
+			}
+			if override.Description != "" {
+				description = override.Description
+			}
+			restartRequired = override.RestartRequired
+		}
 		fields = append(fields, AppConfigFieldMetadata{
 			Key:              key,
 			Scope:            scope,
 			Type:             appConfigFieldType(field.Type),
-			Title:            titleFromConfigKey(key),
-			Description:      "Shared AppConfig field " + key + ".",
+			Title:            title,
+			Description:      description,
 			Secret:           configKeyLooksSecret(key),
 			Mutable:          true,
+			RestartRequired:  restartRequired,
 			HeadlessSupport:  scope != AppConfigScopeGUIOnly,
 			UserWebVisible:   IsUserWebVisibleField(key),
 			ComplexUserField: complexField,
@@ -314,6 +346,11 @@ var maclawSrvHiddenConfigKeys = map[string]struct{}{
 	"bubao_retry_limit": {},
 	// 布宝 title-bar mascot motion is a desktop-window appearance switch.
 	"bubao_title_pet_animated": {},
+	// 布宝 model pairing is a desktop workbench setting; MaClawSrv has no
+	// steward that would consume it.
+	"bubao_model_pairing": {},
+	// 布宝 scheduled patrol is a desktop workbench setting.
+	"bubao_patrol_config": {},
 }
 
 var userWebComplexConfigKeys = map[string]struct{}{
@@ -352,4 +389,8 @@ var userWebHiddenConfigKeys = map[string]struct{}{
 	"bubao_retry_limit": {},
 	// 布宝 title-bar mascot motion is a desktop-window appearance switch.
 	"bubao_title_pet_animated": {},
+	// 布宝 model pairing is a desktop workbench setting.
+	"bubao_model_pairing": {},
+	// 布宝 scheduled patrol is a desktop workbench setting.
+	"bubao_patrol_config": {},
 }

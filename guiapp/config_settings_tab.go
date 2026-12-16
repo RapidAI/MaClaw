@@ -119,7 +119,7 @@ var settingsTabFieldKeys = map[string][]string{
 	"databaseProfiles": {},
 	"embedding":        {},
 	"migration":        {},
-	"llm":              {"codex"}, // models list for optional codexModels prop
+	"llm":              {"codex", "bubao_model_pairing"}, // models list for optional codexModels prop; 布宝模型搭配 belong to the LLM panel
 	"llmCache":         {"llm_prompt_cache"},
 	"pptStyles":        {},
 	"pdfStyles":        {},

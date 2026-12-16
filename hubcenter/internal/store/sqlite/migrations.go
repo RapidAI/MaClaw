@@ -139,6 +139,7 @@ func RunMigrations(db *sql.DB) error {
 			created_at TEXT NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_gossip_comments_post_id ON gossip_comments(post_id);`,
+		`CREATE INDEX IF NOT EXISTS idx_gossip_comments_post_created_at ON gossip_comments(post_id, created_at);`,
 		`CREATE TABLE IF NOT EXISTS hub_user_usage_daily (
 			hub_id TEXT NOT NULL,
 			tenant_id TEXT NOT NULL DEFAULT '',
@@ -370,6 +371,12 @@ func RunMigrations(db *sql.DB) error {
 	}
 	if err := ensureGossipFlaggedColumn(db); err != nil {
 		return err
+	}
+	// Public gossip listing filters flagged = 0 and orders by created_at; the
+	// admin list filters flagged = 1. The index must be created after the
+	// flagged column migration above, otherwise fresh databases fail here.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_gossip_posts_flagged_created_at ON gossip_posts(flagged, created_at DESC)`); err != nil {
+		return fmt.Errorf("create idx_gossip_posts_flagged_created_at: %w", err)
 	}
 	if err := ensureFailureLogsTenantIDColumn(db); err != nil {
 		return err

@@ -41,7 +41,14 @@ func NewAdminService(
 	}
 }
 
-const adminTokenSecretKey = "admin_token_secret"
+const (
+	adminTokenSecretKey = "admin_token_secret"
+	// adminTokenTTL matches the expires_in=7200 value advertised by the admin
+	// login handler. Tokens older than this are rejected even though their
+	// HMAC signature is still valid.
+	adminTokenTTL       = 2 * time.Hour
+	adminTokenClockSkew = time.Minute
+)
 
 type signedAdminTokenPayload struct {
 	Username       string `json:"username"`
@@ -191,6 +198,9 @@ func (s *AdminService) Authenticate(ctx context.Context, token string) (*store.A
 
 	payload, err := s.parseToken(ctx, token)
 	if err != nil {
+		return nil, ErrInvalidAdminCredentials
+	}
+	if adminTokenExpired(payload, time.Now()) {
 		return nil, ErrInvalidAdminCredentials
 	}
 	admin, err := s.admins.GetByUsername(ctx, payload.Username)
@@ -377,6 +387,17 @@ func (s *AdminService) parseToken(ctx context.Context, token string) (*signedAdm
 		return nil, ErrInvalidAdminCredentials
 	}
 	return &payload, nil
+}
+
+func adminTokenExpired(payload *signedAdminTokenPayload, now time.Time) bool {
+	if payload == nil || payload.IssuedAt <= 0 {
+		return true
+	}
+	age := now.Unix() - payload.IssuedAt
+	if age < -int64(adminTokenClockSkew/time.Second) {
+		return true
+	}
+	return age > int64(adminTokenTTL/time.Second)
 }
 
 func (s *AdminService) tokenSecret(ctx context.Context) (string, error) {

@@ -103,7 +103,8 @@ func localComputerRelayPrompt(hostOff bool) string {
 func localTaskTool() agentruntime.ToolDefinition {
 	return agentruntime.ToolDefinition{
 		Name: localTaskToolName,
-		Description: "Create and follow programming tasks on the person's own MaClaw app (the computer where that app is open). " +
+		Description: "For the person's own ACP programming tool (for example Antigravity, driven through acp_agent with a target id), use acp_agent instead of local_task: local_task creates MaClaw tasks on that computer and is not an ACP substitute. " +
+			"Create and follow programming tasks on the person's own MaClaw app (the computer where that app is open). " +
 			"This calls that app's MCP tools over the app's outbound connection to Hub. It works when this bot runs on the public server and when MaclawSrv is installed on the person's intranet: never dial the computer's MCP address, and do not open a tunnel to its port. Loopback, a private IP, and a firewall do not matter. " +
 			"The app must be signed in to the same Hub, and the person must turn the MCP service on in the app. If the app is offline or MCP is off, the result says so and nothing is created. " +
 			"The computer the person is talking from answers, unless machine= names another one of their computers (local_computer action=status lists them); the result names the computer that answered. " +

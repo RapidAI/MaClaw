@@ -23,6 +23,13 @@ function renderPanel(configPatch: Record<string, unknown> = {}) {
 
 const limitInput = () => screen.getByTestId('bubao-retry-limit') as HTMLInputElement;
 const animatedSwitch = () => screen.getByTestId('bubao-title-pet-animated') as HTMLInputElement;
+const patrolEnabled = () => screen.getByTestId('bubao-patrol-enabled') as HTMLInputElement;
+const patrolMode = () => screen.getByTestId('bubao-patrol-mode') as HTMLSelectElement;
+const patrolCadenceKind = () => screen.getByTestId('bubao-patrol-cadence-kind') as HTMLSelectElement;
+const patrolDailyTime = () => screen.getByTestId('bubao-patrol-daily-time') as HTMLInputElement;
+const patrolEveryHours = () => screen.getByTestId('bubao-patrol-every-hours') as HTMLInputElement;
+const patrolScope = () => screen.getByTestId('bubao-patrol-scope') as HTMLSelectElement;
+const patrolCatchUp = () => screen.getByTestId('bubao-patrol-catch-up') as HTMLInputElement;
 
 describe('BubaoSettingsPanel', () => {
     it('falls back to two retries when the limit was never set', () => {
@@ -77,5 +84,113 @@ describe('BubaoSettingsPanel', () => {
         const { saveRemoteConfigField } = renderPanel({ bubao_title_pet_animated: false });
         fireEvent.click(animatedSwitch());
         expect(saveRemoteConfigField).toHaveBeenCalledWith({ bubao_title_pet_animated: true });
+    });
+
+    it('renders the patrol card off by default with daily 09:00 and all scope', () => {
+        renderPanel();
+        expect(patrolEnabled().checked).toBe(false);
+        expect(patrolMode().value).toBe('suggest');
+        expect(patrolCadenceKind().value).toBe('daily');
+        expect(patrolDailyTime().value).toBe('09:00');
+        expect(patrolScope().value).toBe('all');
+        expect(patrolCatchUp().checked).toBe(false);
+        expect(screen.queryByTestId('bubao-patrol-projects')).toBeNull();
+    });
+
+    it('saves the whole patrol object when patrol is enabled', () => {
+        const { saveRemoteConfigField } = renderPanel();
+        fireEvent.click(patrolEnabled());
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({
+            bubao_patrol_config: {
+                enabled: true,
+                mode: 'suggest',
+                cadence: 'daily@09:00',
+                scope: 'all',
+                projects: [],
+                lines: [],
+                catch_up_on_startup: false,
+            },
+        });
+    });
+
+    it('saves mode and daily time edits into the structured patrol config', () => {
+        const { saveRemoteConfigField } = renderPanel({ bubao_patrol_config: { enabled: true } });
+        fireEvent.change(patrolMode(), { target: { value: 'confirm_dispatch' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({
+            bubao_patrol_config: expect.objectContaining({ enabled: true, mode: 'confirm_dispatch', cadence: 'daily@09:00' }),
+        });
+        fireEvent.change(patrolDailyTime(), { target: { value: '10:30' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({
+            bubao_patrol_config: expect.objectContaining({ mode: 'confirm_dispatch', cadence: 'daily@10:30' }),
+        });
+    });
+
+    it('switches patrol cadence to every N hours and saves the interval', () => {
+        const { saveRemoteConfigField } = renderPanel({ bubao_patrol_config: { enabled: true } });
+        fireEvent.change(patrolCadenceKind(), { target: { value: 'every' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({
+            bubao_patrol_config: expect.objectContaining({ cadence: 'every 3 h' }),
+        });
+        fireEvent.change(patrolEveryHours(), { target: { value: '6' } });
+        expect(saveRemoteConfigField).toHaveBeenLastCalledWith({
+            bubao_patrol_config: expect.objectContaining({ cadence: 'every 6 h' }),
+        });
+        expect(saveRemoteConfigField).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not save scope=projects until a project is given', () => {
+        const { saveRemoteConfigField } = renderPanel({ bubao_patrol_config: { enabled: true } });
+        fireEvent.change(patrolScope(), { target: { value: 'projects' } });
+        expect(saveRemoteConfigField).not.toHaveBeenCalled();
+        const projects = screen.getByTestId('bubao-patrol-projects') as HTMLInputElement;
+        fireEvent.change(projects, { target: { value: '甲项目, D:/t/alpha' } });
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({
+            bubao_patrol_config: expect.objectContaining({
+                scope: 'projects',
+                projects: ['甲项目', 'D:/t/alpha'],
+            }),
+        });
+        // 切到工作线同样要等清单填好才保存。
+        saveRemoteConfigField.mockClear();
+        fireEvent.change(patrolScope(), { target: { value: 'lines' } });
+        expect(saveRemoteConfigField).not.toHaveBeenCalled();
+        const lines = screen.getByTestId('bubao-patrol-lines') as HTMLInputElement;
+        fireEvent.change(lines, { target: { value: 'line-1，line-2' } });
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({
+            bubao_patrol_config: expect.objectContaining({
+                scope: 'lines',
+                lines: ['line-1', 'line-2'],
+            }),
+        });
+    });
+
+    it('loads a stored patrol config and saves the catch-up switch', () => {
+        const { saveRemoteConfigField } = renderPanel({
+            bubao_patrol_config: {
+                enabled: true,
+                mode: 'confirm_dispatch',
+                cadence: 'every 6 h',
+                scope: 'lines',
+                lines: ['line-1'],
+                catch_up_on_startup: true,
+            },
+        });
+        expect(patrolEnabled().checked).toBe(true);
+        expect(patrolMode().value).toBe('confirm_dispatch');
+        expect(patrolCadenceKind().value).toBe('every');
+        expect(patrolEveryHours().value).toBe('6');
+        expect(patrolScope().value).toBe('lines');
+        expect((screen.getByTestId('bubao-patrol-lines') as HTMLInputElement).value).toBe('line-1');
+        expect(patrolCatchUp().checked).toBe(true);
+        fireEvent.click(patrolCatchUp());
+        expect(saveRemoteConfigField).toHaveBeenCalledWith({
+            bubao_patrol_config: expect.objectContaining({
+                enabled: true,
+                cadence: 'every 6 h',
+                scope: 'lines',
+                lines: ['line-1'],
+                catch_up_on_startup: false,
+            }),
+        });
     });
 });

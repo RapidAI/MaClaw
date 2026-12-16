@@ -84,6 +84,14 @@ func (a *App) scheduledTaskHandler(task *scheduler.ScheduledTask, fallback *IMMe
 // This ensures scheduled tasks fire for desktop-only users.
 func (a *App) buildLocalScheduledTaskExecutor() scheduler.TaskExecutor {
 	return func(ctx context.Context, task *scheduler.ScheduledTask) (string, error) {
+		// 布宝巡场：独立 Kind 路由到宿主巡场流水线，不拼自动执行提示词，
+		// 不走意图分类，也不会被当成普通定时任务。
+		if task != nil && strings.TrimSpace(task.Kind) == bubaoPatrolTaskKind {
+			if bubaoPatrolExecutorHook != nil {
+				return bubaoPatrolExecutorHook(a, ctx, task)
+			}
+			return "巡场不可用", nil
+		}
 		// A bot schedule runs on that bot and reports in its chat. It does
 		// not enter the host agent.
 		// A desktop-bot due time is the server Manager's round. This process
@@ -163,6 +171,14 @@ func (a *App) buildLocalScheduledTaskExecutor() scheduler.TaskExecutor {
 // This upgrades the local executor when Hub connectivity is available.
 func (a *App) buildHubScheduledTaskExecutor(hubClient *RemoteHubClient) scheduler.TaskExecutor {
 	return func(ctx context.Context, task *scheduler.ScheduledTask) (string, error) {
+		// 布宝巡场：独立 Kind 路由到宿主巡场流水线，不拼自动执行提示词，
+		// 不走意图分类，也不推 Hub 通道（报告走工作台事件）。
+		if task != nil && strings.TrimSpace(task.Kind) == bubaoPatrolTaskKind {
+			if bubaoPatrolExecutorHook != nil {
+				return bubaoPatrolExecutorHook(a, ctx, task)
+			}
+			return "巡场不可用", nil
+		}
 		// A bot schedule runs on that bot and reports in its chat. It does
 		// not enter the host agent or the Hub owner channel.
 		// A desktop-bot due time is the server Manager's round. This process

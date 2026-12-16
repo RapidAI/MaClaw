@@ -47,6 +47,11 @@ func desktopACPBridgeDial(ctx context.Context, req agentservice.ACPBridgeRequest
 	if machine := strings.TrimSpace(req.Machine); machine != "" {
 		body["machine"] = machine
 	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "" {
+		target = localrelay.ACPTargetDefault
+	}
+	body["target"] = target
 	mint := func(mctx context.Context) (localrelay.Reply, error) {
 		reply, err := relayservice.PostHub(mctx, relayservice.PostOptions{
 			BaseURL: client.baseURL,
@@ -61,12 +66,26 @@ func desktopACPBridgeDial(ctx context.Context, req agentservice.ACPBridgeRequest
 		if !reply.OK {
 			msg := strings.TrimSpace(reply.Error)
 			if msg == "" {
-				msg = "the person's computer refused the local ACP request"
+				switch strings.TrimSpace(reply.Code) {
+				case localrelay.CodeNotFound:
+					msg = "本机的本地 ACP 目标里没有 \"" + target + "\"（可能未注册、未启用或未允许云 Bot）"
+				case localrelay.CodeDisabled:
+					msg = "本机的 ACP 目标未启用或未允许云 Bot（或本机 MaClaw 需要升级以支持 ACP 目标）"
+				case localrelay.CodeFailed:
+					msg = "本机的 ACP 目标当前不可用"
+				default:
+					msg = "the person's computer refused the local ACP request"
+				}
 			}
 			return reply, &localrelay.Err{Code: reply.Code, Message: msg}
 		}
 		if strings.TrimSpace(reply.Token) == "" {
 			return reply, &localrelay.Err{Code: localrelay.CodeFailed, Message: "Hub did not return a local ACP relay grant"}
+		}
+		// An older Hub ignores the target field and answers without it; that
+		// grant would silently open the default target. Refuse instead.
+		if target != localrelay.ACPTargetDefault && strings.ToLower(strings.TrimSpace(reply.Target)) != target {
+			return reply, &localrelay.Err{Code: localrelay.CodeDisabled, Message: "Hub 需要升级以支持 ACP 目标（当前 Hub 不支持指定本机 ACP 目标 " + target + "）"}
 		}
 		return reply, nil
 	}

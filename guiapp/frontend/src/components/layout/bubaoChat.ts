@@ -22,9 +22,20 @@
 // 水合开始后到落定前落进来的消息（事件比装载快的那一小段）在水合完成时
 // 按原顺序补回来，谁都不丢。
 
-import { BubaoChatDeleteSession, BubaoChatListSessions, BubaoChatLoadSession, BubaoChatRotateSession, LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
+import { BubaoChatDeleteSession, BubaoChatDigestGet, BubaoChatDigestResume, BubaoChatDigestUpdate, BubaoChatListSessions, BubaoChatLoadSession, BubaoChatRotateSession, LoadBubaoChatState, SaveBubaoChatState } from "../../../wailsjs/go/main/App";
+import {
+    carryBubaoChatDigestForSession,
+    clearBubaoChatDigestForNewSession,
+    configureBubaoChatDigestBridge,
+    hydrateBubaoChatDigestAfter,
+    noteBubaoChatDigestStoreChanged,
+    resetBubaoChatDigestForTests,
+    type BubaoChatDigest,
+    type BubaoChatDigestBridge,
+    type BubaoChatDigestUpdatePayload,
+} from "./bubaoChatDigest";
 import { PROMPT_HISTORY_LIMIT } from "../ai/promptHistory";
-import type { StewardAttachment } from "./bubaoSteward";
+import type { StewardAttachment, StewardPatrolSuggestion } from "./bubaoSteward";
 import {
     bubaoProfileBriefingDay,
     bubaoProfileTextVersionRank,
@@ -61,6 +72,10 @@ export interface BubaoChatReport {
     attachmentsTotal?: number;
     /** 文件太多没列全：卡片上得说清楚还剩几个。 */
     attachmentsTruncated?: boolean;
+    /** 巡场模式（reason === "patrol"）：observe / suggest / confirm_dispatch。 */
+    patrolMode?: string;
+    /** 巡场报告的可确认建议（confirm_dispatch 才有，P1-4）。 */
+    patrolSuggestions?: StewardPatrolSuggestion[];
 }
 
 export interface BubaoChatMessage {
@@ -122,6 +137,9 @@ function notify() {
     userPromptRowsCache = null;
     threadMessagesCache = null;
     threadListCache = null;
+    // P1-3：看一眼有没有新的定稿消息，有就排一次防抖摘要更新（旧通道无
+    // 摘要方法时 note 内部直接忽略）。
+    noteBubaoChatDigestStoreChanged(() => [...archived, ...messages]);
     listeners.forEach((listener) => listener());
 }
 
@@ -156,6 +174,8 @@ export interface BubaoChatSessionMeta {
 export interface BubaoChatSessionView extends BubaoChatSessionMeta {
     messages: BubaoChatMessage[];
     spoken_keys?: string[];
+    /** P1-3：随快照归档的对话摘要。 */
+    digest?: BubaoChatDigest | null;
 }
 
 export interface BubaoChatPersistBridge {
@@ -166,6 +186,10 @@ export interface BubaoChatPersistBridge {
     listSessions?(): Promise<BubaoChatSessionMeta[]>;
     loadSession?(sessionId: string): Promise<BubaoChatSessionView | null>;
     deleteSession?(sessionId: string): Promise<void>;
+    /** P1-3：摘要读取/增量更新/接着聊复制。旧假通道没有这三个方法时摘要停用。 */
+    getDigest?(sessionId: string): Promise<BubaoChatDigest | null | undefined>;
+    updateDigest?(req: BubaoChatDigestUpdatePayload): Promise<BubaoChatDigest | null | undefined>;
+    resumeDigest?(sourceSessionId: string): Promise<BubaoChatDigest | null | undefined>;
 }
 
 function defaultBubaoChatPersistBridge(): BubaoChatPersistBridge {
@@ -176,13 +200,29 @@ function defaultBubaoChatPersistBridge(): BubaoChatPersistBridge {
         listSessions: () => BubaoChatListSessions() as unknown as Promise<BubaoChatSessionMeta[]>,
         loadSession: (sessionId) => BubaoChatLoadSession(sessionId) as unknown as Promise<BubaoChatSessionView | null>,
         deleteSession: (sessionId) => BubaoChatDeleteSession(sessionId) as unknown as Promise<void>,
+        getDigest: (sessionId) => BubaoChatDigestGet(sessionId) as unknown as Promise<BubaoChatDigest | null | undefined>,
+        updateDigest: (req) => BubaoChatDigestUpdate(req as never) as unknown as Promise<BubaoChatDigest | null | undefined>,
+        resumeDigest: (sourceSessionId) => BubaoChatDigestResume(sourceSessionId) as unknown as Promise<BubaoChatDigest | null | undefined>,
+    };
+}
+
+function digestBridgeFor(bridge: BubaoChatPersistBridge): BubaoChatDigestBridge | null {
+    if (typeof bridge.getDigest !== "function" || typeof bridge.updateDigest !== "function" || typeof bridge.resumeDigest !== "function") {
+        return null;
+    }
+    return {
+        get: (sessionId) => bridge.getDigest!(sessionId),
+        update: (req) => bridge.updateDigest!(req),
+        resume: (sourceSessionId) => bridge.resumeDigest!(sourceSessionId),
     };
 }
 
 let persistBridge: BubaoChatPersistBridge = defaultBubaoChatPersistBridge();
+configureBubaoChatDigestBridge(digestBridgeFor(persistBridge));
 
 export function setBubaoChatPersistBridgeForTests(bridge: BubaoChatPersistBridge | null): void {
     persistBridge = bridge ?? defaultBubaoChatPersistBridge();
+    configureBubaoChatDigestBridge(digestBridgeFor(persistBridge));
 }
 
 let hydrated = false;
@@ -213,11 +253,18 @@ export function hydrateBubaoChatFromBackend(): void {
     hydrating = true;
     // 启动清史前先把上一场快照进历史表：后端读的是当前库里的那一份，
     // 这一步只读拷贝，不改当前存档（旧存档仍是后端读画像卡状态的来源）。
+    let startupRotate: Promise<unknown> | null = null;
     try {
-        void persistBridge.rotate?.("startup")?.catch(() => {});
+        const started = persistBridge.rotate?.("startup");
+        if (started && typeof (started as { then?: unknown }).then === "function") {
+            startupRotate = Promise.resolve(started).catch(() => {});
+        }
     } catch {
         // 旧通道/预览页没有 rotate：不影响启动。
     }
+    // P1-3：等快照落定再读当前场摘要（启动清史后当前摘要为空，旧场摘要
+    // 随快照归档在历史场次里）。
+    hydrateBubaoChatDigestAfter(startupRotate);
     let pending: Promise<BubaoChatPersistedState>;
     try {
         pending = persistBridge.load();
@@ -813,6 +860,29 @@ export function appendBubaoBriefingMessage(briefing: BubaoProfileBriefing): numb
     return row.id;
 }
 
+/** 画像卡内切换了场景：同一张卡（同一个 key）原地换 suggestions，
+ * 已接下的状态、目录名单、跳过与自写都不动；不产生第二张卡。 */
+export function applyBubaoBriefingClass(id: number, briefing: BubaoProfileBriefing): boolean {
+    const row = messages.find((item) => item.id === id) || archived.find((item) => item.id === id);
+    if (!row?.briefing) return false;
+    const base = row.briefing;
+    const next: BubaoProfileBriefing = {
+        ...briefing,
+        key: base.key || briefing.key,
+        picked: base.picked || briefing.picked,
+        picked_paths: bubaoProfileUnionPaths(base.picked_paths, briefing.picked_paths),
+        skipped: base.skipped || briefing.skipped,
+        free_text_used: base.free_text_used || briefing.free_text_used,
+        picked_legacy: base.picked_legacy || briefing.picked_legacy,
+    };
+    if (!next.picked) delete next.picked;
+    if (!next.picked_paths || next.picked_paths.length === 0) delete next.picked_paths;
+    if (!next.skipped) delete next.skipped;
+    if (!next.free_text_used) delete next.free_text_used;
+    if (!next.picked_legacy) delete next.picked_legacy;
+    return updateBubaoChatMessage(id, next.greeting || "", { briefing: next });
+}
+
 /** 用户接下了卡上的一件事（或者跳过了、或者用了自写）：就地改写这张卡。
  *
  * 编号记下那个目录，和已经记下的目录取并集。自写是另外一次，记下它不把
@@ -1000,6 +1070,7 @@ export async function snapshotBubaoChatSession(reason: "startup" | "new"): Promi
  * 任务板、任务记录、资料与磁盘文件都不动。 */
 export function newBubaoChatSession(): Promise<void> {
     if (messages.length === 0 && archived.length === 0 && cleared) {
+        clearBubaoChatDigestForNewSession();
         return Promise.resolve();
     }
     if (saveTimer != null) {
@@ -1010,6 +1081,9 @@ export function newBubaoChatSession(): Promise<void> {
     messages = [];
     archived = [];
     cleared = true;
+    // 新开一场：本地摘要缓存清空；后端在 rotate("new") 的同一临界区里把
+    // 当前摘要归档进旧场并清掉当前场摘要。
+    clearBubaoChatDigestForNewSession();
     if (hydrating) clearedDuringHydration = true;
     notify();
     return (async () => {
@@ -1065,6 +1139,11 @@ export function resumeBubaoChatSession(session: BubaoChatSessionView | null | un
     }
     cleared = false;
     lastPersistedFingerprint = "";
+    // 「接着聊」：由后端绑定把旧场摘要复制为当前场的初始摘要（不能前端读
+    // 摘要再写）。复制结果回来后替换当前摘要缓存。
+    if (session.session_id) {
+        void carryBubaoChatDigestForSession(session.session_id);
+    }
     persistBubaoChatSoon();
     notify();
     return true;
@@ -1085,6 +1164,9 @@ export function resetBubaoChatForTests(): void {
     // 存取通道也是模块级状态：连它一起复位，某个用例注入了假通道而忘了
     // 还，不至于让后面的用例读到别人的存档。
     persistBridge = defaultBubaoChatPersistBridge();
+    // 摘要通道同样复位并先停用：等用例注入带摘要方法的假通道再启用，
+    // 避免没装实现的用例触发摘要调用。
+    resetBubaoChatDigestForTests();
     if (saveTimer != null) {
         clearTimeout(saveTimer);
         saveTimer = null;

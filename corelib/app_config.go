@@ -48,6 +48,116 @@ func BubaoTitlePetAnimatedValue(cfg AppConfig) bool {
 	return *cfg.BubaoTitlePetAnimated
 }
 
+// BubaoModelPairingEntry is one half of 布宝's model pairing: the provider
+// (id or display name, matched against the configured provider catalog) and
+// the model.
+type BubaoModelPairingEntry struct {
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
+}
+
+// Assigned reports whether this half names a provider or a model.
+func (e BubaoModelPairingEntry) Assigned() bool {
+	return strings.TrimSpace(e.Provider) != "" || strings.TrimSpace(e.Model) != ""
+}
+
+// BubaoModelPairingConfig is 布宝's saved assistant × task model pairing.
+//
+// Preset is one of quick|balanced|max|custom. The stored assistant/task
+// entries are the concrete provider/model pair the operator picked from the
+// configured catalog (a preset is a saved combination, not a hard-coded model
+// name). A zero value (missing field) keeps the pre-pairing behavior:
+// assistant follows MaclawLLMProfiles.Bubao and tasks follow the current
+// provider default. Effort is deliberately absent: neither the assistant nor
+// the task creation chain carries an effort field.
+type BubaoModelPairingConfig struct {
+	Preset    string                `json:"preset,omitempty"`
+	Assistant BubaoModelPairingEntry `json:"assistant,omitempty"`
+	Task      BubaoModelPairingEntry `json:"task,omitempty"`
+}
+
+// Assigned reports whether any pairing half or preset is set.
+func (p BubaoModelPairingConfig) Assigned() bool {
+	return strings.TrimSpace(p.Preset) != "" || p.Assistant.Assigned() || p.Task.Assigned()
+}
+
+// BubaoPatrolConfig is 布宝's scheduled patrol (P1-4): whether it wakes up on
+// its own, what it may say, how often, and over which scope. The host keeps a
+// scheduler entry (Kind "bubao_patrol") in step with this object on save.
+// LastRunAt / LastFactKey survive restarts so a restart neither repeats a
+// report nor re-asks the model when nothing changed.
+type BubaoPatrolConfig struct {
+	Enabled          bool     `json:"enabled,omitempty"`
+	Mode             string   `json:"mode,omitempty"`   // observe | suggest | confirm_dispatch
+	Cadence          string   `json:"cadence,omitempty"` // daily@HH:MM | every N h
+	Scope            string   `json:"scope,omitempty"`   // all | projects | lines
+	Projects         []string `json:"projects,omitempty"`
+	Lines            []string `json:"lines,omitempty"`
+	CatchUpOnStartup bool     `json:"catch_up_on_startup,omitempty"`
+	LastRunAt        string   `json:"last_run_at,omitempty"`
+	LastFactKey      string   `json:"last_fact_key,omitempty"`
+}
+
+// UnmarshalJSON accepts both the persisted snake_case keys and the camelCase
+// keys an operator or an older note may write (lastRunAt / lastFactKey /
+// catchUpOnStartup). scope may also be a JSON array, which means "only these
+// projects".
+func (c *BubaoPatrolConfig) UnmarshalJSON(data []byte) error {
+	type alias struct {
+		Enabled            bool     `json:"enabled"`
+		Mode               string   `json:"mode"`
+		Cadence            string   `json:"cadence"`
+		Scope              string   `json:"scope"`
+		Projects           []string `json:"projects"`
+		Lines              []string `json:"lines"`
+		CatchUpOnStartup   bool     `json:"catch_up_on_startup"`
+		CatchUpOnStartupCC bool     `json:"catchUpOnStartup"`
+		LastRunAt          string   `json:"last_run_at"`
+		LastRunAtCC        string   `json:"lastRunAt"`
+		LastFactKey        string   `json:"last_fact_key"`
+		LastFactKeyCC      string   `json:"lastFactKey"`
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	var scopeProjects []string
+	if rawScope, ok := raw["scope"]; ok {
+		trimmed := strings.TrimSpace(string(rawScope))
+		if strings.HasPrefix(trimmed, "[") {
+			if err := json.Unmarshal(rawScope, &scopeProjects); err != nil {
+				return err
+			}
+			delete(raw, "scope")
+			data, _ = json.Marshal(raw)
+		}
+	}
+	var a alias
+	if err := json.Unmarshal(data, &a); err != nil {
+		return err
+	}
+	c.Enabled = a.Enabled
+	c.Mode = a.Mode
+	c.Cadence = a.Cadence
+	c.Scope = a.Scope
+	c.Projects = a.Projects
+	if len(scopeProjects) > 0 {
+		c.Scope = "projects"
+		c.Projects = append(c.Projects, scopeProjects...)
+	}
+	c.Lines = a.Lines
+	c.CatchUpOnStartup = a.CatchUpOnStartup || a.CatchUpOnStartupCC
+	c.LastRunAt = a.LastRunAt
+	if c.LastRunAt == "" {
+		c.LastRunAt = a.LastRunAtCC
+	}
+	c.LastFactKey = a.LastFactKey
+	if c.LastFactKey == "" {
+		c.LastFactKey = a.LastFactKeyCC
+	}
+	return nil
+}
+
 type AppConfig struct {
 	// DatabaseProfiles contains non-secret data-source profiles. Credentials
 	// are referenced through secret_ref and resolved by the host at runtime.
@@ -333,7 +443,14 @@ type AppConfig struct {
 	// title bar. Nil means animated (backward compatible); an explicit false
 	// keeps a single still portrait there.
 	BubaoTitlePetAnimated *bool  `json:"bubao_title_pet_animated,omitempty"`
-	ShowAssistantEntry    bool   `json:"show_assistant_entry"`
+	// BubaoModelPairing saves 布宝's assistant × task model pairing preset.
+	// Zero value keeps the pre-pairing behavior. It only affects 布宝's own
+	// calls and dispatched tasks, never the global default model.
+	BubaoModelPairing  BubaoModelPairingConfig `json:"bubao_model_pairing,omitempty"`
+	// BubaoPatrolConfig is 布宝's scheduled patrol settings (P1-4). Off by
+	// default: no schedule exists until the operator turns it on.
+	BubaoPatrolConfig  BubaoPatrolConfig `json:"bubao_patrol_config,omitempty"`
+	ShowAssistantEntry bool                    `json:"show_assistant_entry"`
 	ShowHubRanking        *bool  `json:"show_hub_ranking,omitempty"`
 	PetEnabled            bool   `json:"pet_enabled,omitempty"`
 	PetSkin               string `json:"pet_skin,omitempty"`

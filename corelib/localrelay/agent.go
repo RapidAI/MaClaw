@@ -25,6 +25,23 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// ACPOpenRequest names the local ACP target a relay request approved.
+// Target is normalized (never empty). FilesFull is the caller's file access;
+// AutoApprove is true only when the target enables it AND the caller has full
+// file access, so a cloud AutoApprove setting can never bypass the local gate.
+type ACPOpenRequest struct {
+	Target       string
+	TargetName   string
+	Kind         string
+	AllowedRoots []string
+	AutoApprove  bool
+	FilesFull    bool
+	BotID        string
+	BotName      string
+	RunID        string
+	Caller       string
+}
+
 // Answer is the person's reply to one Prompt.
 type Answer string
 
@@ -60,6 +77,8 @@ type Prompt struct {
 	Size    int64 `json:"size,omitempty"`
 	// Seconds the question waits before it counts as no.
 	Seconds int `json:"seconds"`
+	// ACPTarget is the local ACP target id for Kind "acp" prompts.
+	ACPTarget string `json:"acp_target,omitempty"`
 }
 
 // TransferEvent reports one transfer or tunnel connection for the bot chat.
@@ -103,6 +122,7 @@ type AuditEvent struct {
 	Port       int       `json:"port,omitempty"`
 	Server     string    `json:"server,omitempty"`
 	Tool       string    `json:"tool,omitempty"`
+	ACPTarget  string    `json:"acp_target,omitempty"`
 	Result     string    `json:"result"`
 	Error      string    `json:"error,omitempty"`
 	DurationMs int64     `json:"duration_ms,omitempty"`
@@ -131,10 +151,11 @@ type Agent struct {
 	RefreshLink func(ctx context.Context, ref string) (string, error)
 	// MCP runs one stdio MCP tool configured on this computer. Nil refuses.
 	MCP func(ctx context.Context, serverID, toolName, argsJSON string) (string, error)
-	// ACP opens the local ACP host connection on this computer. The caller's
-	// token is injected by this side; the cloud side never receives it.
-	// Nil refuses OpACP.
-	ACP func(ctx context.Context) (net.Conn, error)
+	// ACP opens a connection to one local ACP target on this computer. The
+	// GUI decides which target to start or dial, injects the Mode B token
+	// on this side, and keeps the cloud side from seeing it. Nil refuses
+	// OpACP.
+	ACP func(ctx context.Context, req ACPOpenRequest) (net.Conn, error)
 	// HostKey checks or pins the SSH host key of a lan_copy (trust on first
 	// use on the person's computer). Nil keeps the old behaviour of not
 	// verifying the host key.
@@ -326,6 +347,9 @@ func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 		// to see which call failed on the way across Hub.
 		fields = append(fields, "server", req.Server, "tool", req.Tool)
 	}
+	if req.Op == OpACP || req.Op == OpCheckACP {
+		fields = append(fields, "acp_target", ACPRequestTarget(req.ACPTarget))
+	}
 	var logErr error
 	if err != nil {
 		logErr = errors.New(redactRequestError(req, err))
@@ -343,7 +367,8 @@ func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 			BotID: clipAuditField(req.BotID, 128), BotName: clipAuditField(req.BotName, 128), RunID: clipAuditField(req.RunID, 128),
 			Path: clipAuditField(req.Path, 512), Host: clipAuditField(req.Host, 256), Port: req.Port,
 			Server: clipAuditField(req.Server, 128), Tool: clipAuditField(req.Tool, 128),
-			Result: result, Error: auditErrorText(req, err),
+			ACPTarget: clipAuditField(acpAuditTarget(req), 64),
+			Result:    result, Error: auditErrorText(req, err),
 			DurationMs: time.Since(started).Milliseconds(),
 		})
 	}
@@ -616,16 +641,113 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 	return &Err{Code: CodeInvalid, Message: "unknown request " + req.Op}
 }
 
-// acp approves the caller once for the local ACP host, then either answers an
-// availability check or pipes the ACP stream to the host connection.
+// ACPRequestTarget normalizes a request's ACP target id: empty means the
+// built-in default target.
+func ACPRequestTarget(target string) string {
+	target = NormalizeACPTargetID(target)
+	if target == "" {
+		return ACPTargetDefault
+	}
+	return target
+}
+
+func acpAuditTarget(req Request) string {
+	if req.Op != OpACP && req.Op != OpCheckACP {
+		return ""
+	}
+	return ACPRequestTarget(req.ACPTarget)
+}
+
+// resolveACPTarget applies the local registry and the cloud-exposure rules:
+//   - the built-in default target (maclaw) keeps its historical behaviour when
+//     the settings carry no target list; when listed it only has to be enabled;
+//   - any other target must exist, be enabled and explicitly allow cloud bots.
+//     Full file access is not a substitute for that permission.
+func (a *Agent) resolveACPTarget(s Settings, targetID string) (ACPTarget, error) {
+	target, found := s.ACPTargetByID(targetID)
+	if targetID == ACPTargetDefault {
+		if !found {
+			return ACPTarget{ID: ACPTargetDefault, Name: "MaClaw AI 助手", Kind: "host", Builtin: true, Enabled: true, AllowCloudBots: true, Available: true}, nil
+		}
+		if !target.Enabled {
+			return ACPTarget{}, &Err{Code: CodeDisabled, Message: "本机的默认 ACP 目标（maclaw）已在 设置 → 编程工具 → 本地 ACP 目标 里停用"}
+		}
+		// The built-in target is open to cloud bots by default even when an
+		// older config omits allow_cloud_bots.
+		target.AllowCloudBots = true
+		return target, nil
+	}
+	if !found {
+		return ACPTarget{}, &Err{Code: CodeNotFound, Message: fmt.Sprintf("本机没有名为 %q 的 ACP 目标（请在本机 MaClaw 的 设置 → 编程工具 → 本地 ACP 目标 中添加并启用）", targetID)}
+	}
+	if !target.Enabled {
+		return ACPTarget{}, &Err{Code: CodeDisabled, Message: fmt.Sprintf("本机的 ACP 目标 %q 已停用（设置 → 编程工具 → 本地 ACP 目标）", targetID)}
+	}
+	if !target.AllowCloudBots {
+		return ACPTarget{}, &Err{Code: CodeDisabled, Message: fmt.Sprintf("本机的 ACP 目标 %q 没有允许云 Bot 使用：请在本机 MaClaw 的 设置 → 编程工具 → 本地 ACP 目标 里勾选「允许云 Bot」", targetID)}
+	}
+	kind := strings.ToLower(strings.TrimSpace(target.Kind))
+	if kind == "" {
+		kind = "stdio"
+	}
+	if kind != "stdio" && kind != "host" {
+		return ACPTarget{}, &Err{Code: CodeDisabled, Message: fmt.Sprintf("本机的 ACP 目标 %q 类型 %q 不受支持（v1 只支持 stdio）", targetID, kind)}
+	}
+	if !target.Available {
+		detail := strings.TrimSpace(target.Detail)
+		if detail == "" {
+			detail = "目标不可用"
+		}
+		return ACPTarget{}, &Err{Code: CodeFailed, Message: fmt.Sprintf("本机的 ACP 目标 %q 当前不可用：%s", targetID, detail)}
+	}
+	target.Kind = kind
+	return target, nil
+}
+
+// acp approves the caller once per target, then either answers an
+// availability check or pipes the ACP stream to the target connection.
 func (a *Agent) acp(ctx context.Context, stream net.Conn, s Settings, req Request) error {
 	if a == nil || a.ACP == nil {
 		return &Err{Code: CodeDisabled, Message: "this computer cannot serve local ACP"}
 	}
-	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, "acp", Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "acp", Target: "本地 ACP（编程工具）"}); err != nil {
+	caller := CallerOf(req.Caller)
+	targetID := ACPRequestTarget(req.ACPTarget)
+	target, err := a.resolveACPTarget(s, targetID)
+	if err != nil {
 		return err
 	}
-	conn, err := a.ACP(ctx)
+	targetName := strings.TrimSpace(target.Name)
+	if targetName == "" {
+		targetName = targetID
+	}
+	// The default target keeps the old approval class so an existing
+	// "always allow" answer stays valid. Every external target has its own
+	// class and never shares an approval with another target.
+	class := "acp"
+	promptTarget := "本地 ACP（编程工具）"
+	if targetID != ACPTargetDefault {
+		class = "acp:" + targetID
+		promptTarget = "本地 ACP：" + targetName
+	}
+	if err := a.approve(ctx, s, caller, resourceFiles, req.BotID, class, Prompt{
+		BotID: req.BotID, BotName: req.BotName, Kind: "acp", Target: promptTarget, ACPTarget: targetID,
+	}); err != nil {
+		return err
+	}
+	filesFull := s.FileAccess(string(caller)) == AccessModeFull
+	openReq := ACPOpenRequest{
+		Target:       targetID,
+		TargetName:   targetName,
+		Kind:         target.Kind,
+		AllowedRoots: append([]string(nil), target.AllowedRoots...),
+		AutoApprove:  target.AutoApprove && filesFull,
+		FilesFull:    filesFull,
+		BotID:        req.BotID,
+		BotName:      req.BotName,
+		RunID:        req.RunID,
+		Caller:       string(caller),
+	}
+	conn, err := a.ACP(ctx, openReq)
 	if err != nil {
 		return err
 	}
@@ -637,7 +759,7 @@ func (a *Agent) acp(ctx context.Context, stream net.Conn, s Settings, req Reques
 	if err := WriteLine(stream, Response{OK: true}); err != nil {
 		return nil
 	}
-	ev := TransferEvent{ID: newID(), BotID: req.BotID, BotName: req.BotName, RunID: req.RunID, Direction: "acp", State: "running"}
+	ev := TransferEvent{ID: newID(), BotID: req.BotID, BotName: req.BotName, RunID: req.RunID, Direction: "acp", Target: targetID, State: "running"}
 	a.notify(ev)
 	up, down := Pipe(stream, conn)
 	ev.Done = up + down
@@ -686,7 +808,7 @@ func builtinRelayMCPServer(server string) bool {
 
 func (a *Agent) summary(s Settings, req Request) *Summary {
 	caller := CallerOf(req.Caller)
-	out := &Summary{FilesEnabled: s.FilesEnabled, NetworkEnabled: s.NetworkEnabled, MaxTransferMB: s.MaxTransferMB, OS: runtime.GOOS, TunnelIdleMinutes: s.TunnelIdleMinutes, Permission: s.Permission}
+	out := &Summary{FilesEnabled: s.FilesEnabled, NetworkEnabled: s.NetworkEnabled, MaxTransferMB: s.MaxTransferMB, OS: runtime.GOOS, TunnelIdleMinutes: s.TunnelIdleMinutes, Permission: s.Permission, ACPTargets: []ACPTarget{}}
 	out.Caller = string(caller)
 	out.FilePermission = string(s.FileAccess(string(caller)))
 	out.NetworkPermission = string(s.NetworkAccess(string(caller)))
@@ -698,6 +820,38 @@ func (a *Agent) summary(s Settings, req Request) *Summary {
 			out.Roots = append(out.Roots, Entry{Name: r.Path, Dir: true, Write: r.Write})
 		}
 		out.BotFolder = s.BotFolder(req.BotName, req.BotID)
+		out.ACPTargets = advertisedACPTargets(s.ACPTargets)
+	}
+	return out
+}
+
+// advertisedACPTargets builds the sanitized target list a bot may see: only
+// enabled targets, and only those allowed for cloud bots (the built-in
+// maclaw target is allowed by default). Command lines, environment and
+// allowed roots never leave the computer.
+func advertisedACPTargets(list []ACPTarget) []ACPTarget {
+	out := make([]ACPTarget, 0, len(list))
+	for _, t := range list {
+		id := NormalizeACPTargetID(t.ID)
+		if id == "" || !t.Enabled {
+			continue
+		}
+		if id != ACPTargetDefault && !t.AllowCloudBots {
+			continue
+		}
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			name = id
+		}
+		kind := strings.ToLower(strings.TrimSpace(t.Kind))
+		if kind == "" {
+			if id == ACPTargetDefault {
+				kind = "host"
+			} else {
+				kind = "stdio"
+			}
+		}
+		out = append(out, ACPTarget{ID: id, Name: name, Kind: kind, Available: t.Available, Detail: t.Detail})
 	}
 	return out
 }

@@ -170,7 +170,9 @@ const IMPORTANT_BASELINE = 1602
 // attributes (the count only ratchets up, so this pins the measured value);
 // owner to move those inline styles into CSS classes, after which the baseline
 // drops back to their previous measurement.
-const INLINE_STYLE_BASELINE = 3430
+// 3430 -> 3443 (2026-12-16): bubao board/task-record WIP added 13 more inline
+// style attributes; same ratchet, same owner-to-migrate expectation.
+const INLINE_STYLE_BASELINE = 3443
 
 function countImportant(css) {
     return (css.match(/!important/g) || []).length

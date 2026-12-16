@@ -362,6 +362,12 @@ type BubaoComposeReplyRequest struct {
 	Progress string `json:"progress,omitempty"`
 	// Confirm marks a turn that waits for the operator's confirmation.
 	Confirm bool `json:"confirm"`
+	// Digest is the P1-3 rolling session summary (session memory only; it
+	// never replaces live task facts).
+	Digest *BubaoChatDigest `json:"digest,omitempty"`
+	// RecentChat is the recent raw chat lines (newest first), kept verbatim
+	// so reference questions still point at what was actually said.
+	RecentChat []string `json:"recent_chat,omitempty"`
 }
 
 // BubaoComposeReplyResult carries the composed sentence. An empty Reply means
@@ -508,7 +514,8 @@ func (a *App) bubaoReplyLLMConfig(availability string) (corelib.MaclawLLMConfig,
 	if cfg.MaclawLLMProfiles != nil {
 		profile = cfg.MaclawLLMProfiles.Bubao
 	}
-	choice := ResolveBubaoAssistantModel(profile, cfg.MaclawLLMProviders, availability)
+	// 助手模型优先级：模型搭配 pairing.assistant → 原有 pin → 官方 auto。
+	choice := ResolveBubaoPairingAssistantModel(cfg.BubaoModelPairing, profile, cfg.MaclawLLMProviders, availability)
 	provider, ok := resolveMaclawLLMProviderByID(cfg.MaclawLLMProviders, choice.ProviderID)
 	if !ok {
 		return corelib.MaclawLLMConfig{}, false
@@ -546,6 +553,7 @@ func bubaoReplySystemPrompt(req BubaoComposeReplyRequest) string {
 		"- " + bubaoReplyWarmthRule(language) + "\n" +
 		"- " + bubaoReplyTermRule(language) + "\n" +
 		"- 下面必须原样保留的句子要一字不改地出现在回复里；别的信息可以换说法。\n" +
+		"- 上下文里可能带着「较早对话的摘要」和最近几句原文：只用来回答「刚才说过什么」「之前定的要求是什么」这类会话记忆；摘要不是事实源，任务进度/清单/件数仍以本回合给出的事实为准，用户当前这句话永远优先于摘要。\n" +
 		"- 只输出这一句回复本身，不要解释，不要在前后加引号。\n\n" +
 		"必须原样保留：\n" + required
 }
@@ -592,6 +600,14 @@ func bubaoReplyFactSheet(req BubaoComposeReplyRequest, goal string) string {
 	}
 	if progress := strings.TrimSpace(req.Progress); progress != "" {
 		lines = append(lines, "任务进度事实："+clipBubaoRunes(progress, 600))
+	}
+	if digestLines := bubaoChatDigestPromptLines(req.Digest); len(digestLines) > 0 {
+		lines = append(lines, "较早对话的摘要（仅作会话记忆，不是事实源；任务状态、进度、清单以本回合事实为准；与用户当前这句话冲突时以当前这句话为准）：")
+		lines = append(lines, digestLines...)
+	}
+	if recentLines := bubaoRecentChatPromptLines(req.RecentChat); len(recentLines) > 0 {
+		lines = append(lines, "最近几句原文（从新到旧，保留原话）：")
+		lines = append(lines, recentLines...)
 	}
 	return strings.Join(lines, "\n")
 }

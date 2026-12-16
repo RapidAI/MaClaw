@@ -501,10 +501,6 @@ func installerExtensionAllowed(path string) bool {
 // pathCaseInsensitive reports whether installer paths compare case-insensitively.
 func pathCaseInsensitive() bool { return false }
 
-func createCondaEnvListCmd(condaPath string) *exec.Cmd {
-	return exec.Command(condaPath, "env", "list")
-}
-
 func getWindowsVersionHidden() string {
 	return ""
 }

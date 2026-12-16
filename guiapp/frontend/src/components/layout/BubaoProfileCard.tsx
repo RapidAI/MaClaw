@@ -6,6 +6,8 @@ import {
     bubaoProfileHabits,
     bubaoProfilePathTaken,
     bubaoProfileProjectId,
+    bubaoProfileScenarioLabel,
+    bubaoProfileScenarios,
     bubaoProfileSummary,
     type BubaoProfileBriefing,
     type BubaoProfileSuggestion,
@@ -109,12 +111,14 @@ function BubaoProfileCardImpl({
     onPick,
     onOther,
     onSkip,
+    onSwitchClass,
 }: {
     briefing: BubaoProfileBriefing;
     lang?: string;
     onPick: (suggestion: BubaoProfileSuggestion) => void;
     onOther: (text: string) => void;
     onSkip: () => void;
+    onSwitchClass?: (cls: string) => void | Promise<void>;
 }) {
     const [typed, setTyped] = useState("");
     const summary = bubaoProfileSummary(briefing);
@@ -129,6 +133,10 @@ function BubaoProfileCardImpl({
     // 以为看错了。这种时候只说「今天已经接下过一件事」。
     const pickedHere =
         picked !== "" && briefing.suggestions.some((item) => (item.title || "").trim() === picked);
+    const scenarios = bubaoProfileScenarios(briefing);
+    const activeClass = (briefing.active_class || briefing.suggestions[0]?.class || "").trim();
+    const isFallback = !!briefing.fallback;
+    const hasSuggestions = briefing.suggestions.length > 0;
 
     const submitOther = () => {
         const text = typed.trim();
@@ -183,17 +191,58 @@ function BubaoProfileCardImpl({
                     {tendency}
                 </p>
             ) : null}
-            <p className="bubao-profile-card__lead">
-                <span className="bubao-profile-card__lead-icon" aria-hidden="true">
-                    <ProfileGlyph size={13}>{profileLeadIcon}</ProfileGlyph>
-                </span>
-                {localizeText(
-                    lang,
-                    "From that profile, these are the things worth doing next:",
-                    "按这份画像，我挑了这几件能省你时间的：",
-                    "按這份畫像，我挑了這幾件能省你時間的：",
-                )}
-            </p>
+            {!isFallback && scenarios.length > 1 ? (
+                <div className="bubao-profile-card__scenarios" data-testid="bubao-profile-scenarios">
+                    <span className="bubao-profile-card__scenarios-label">
+                        {localizeText(lang, "Switch direction:", "换个方向：", "換個方向：")}
+                    </span>
+                    {scenarios.map((id) => {
+                        const active = id === activeClass;
+                        return (
+                            <button
+                                type="button"
+                                key={id}
+                                className={`bubao-profile-card__scenario${active ? " is-active" : ""}`}
+                                data-testid={`bubao-profile-scenario-${id}`}
+                                aria-pressed={active}
+                                disabled={active || !onSwitchClass}
+                                onClick={() => onSwitchClass?.(id)}
+                            >
+                                {bubaoProfileScenarioLabel(id, lang)}
+                            </button>
+                        );
+                    })}
+                </div>
+            ) : null}
+            {hasSuggestions ? (
+                <p className="bubao-profile-card__lead">
+                    <span className="bubao-profile-card__lead-icon" aria-hidden="true">
+                        <ProfileGlyph size={13}>{profileLeadIcon}</ProfileGlyph>
+                    </span>
+                    {isFallback
+                        ? localizeText(
+                              lang,
+                              "I have not found any projects yet. Pick one to put in the draft — edit it before sending:",
+                              "还没读到你的项目。先挑一个填进草稿，改好再发：",
+                              "還沒讀到你的專案。先挑一個填進草稿，改好再發：",
+                          )
+                        : localizeText(
+                              lang,
+                              "From that profile, these are the things worth doing next:",
+                              "按这份画像，我挑了这几件能省你时间的：",
+                              "按這份畫像，我挑了這幾件能省你時間的：",
+                          )}
+                </p>
+            ) : (
+                <p className="bubao-profile-card__empty" data-testid="bubao-profile-empty-class">
+                    {localizeText(
+                        lang,
+                        "There is nothing eligible for this direction right now.",
+                        "这一类眼下没有合格项目。",
+                        "這一類眼下沒有合格項目。",
+                    )}
+                </p>
+            )}
             <div className="bubao-profile-card__list" role="group">
                 {briefing.suggestions.map((suggestion, index) => (
                     <button
@@ -201,10 +250,14 @@ function BubaoProfileCardImpl({
                         key={`${index}:${suggestion.title}`}
                         className="bubao-profile-card__item"
                         data-testid="bubao-profile-option"
-                        disabled={bubaoProfilePathTaken(
-                            briefing,
-                            bubaoProfileProjectId(suggestion.project_path, suggestion.project_name),
-                        )}
+                        disabled={
+                            isFallback
+                                ? retired || !!briefing.skipped
+                                : bubaoProfilePathTaken(
+                                      briefing,
+                                      bubaoProfileProjectId(suggestion.project_path, suggestion.project_name),
+                                  )
+                        }
                         onClick={() => onPick(suggestion)}
                     >
                         <span className="bubao-profile-card__item-icon" aria-hidden="true">
@@ -256,21 +309,23 @@ function BubaoProfileCardImpl({
                 </p>
             ) : null}
             <div className="bubao-profile-card__footer">
-                <input
-                    className="bubao-profile-card__other"
-                    data-testid="bubao-profile-other"
-                    value={typed}
-                    placeholder={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
-                    aria-label={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
-                    disabled={!freeTextOpen}
-                    onChange={event => setTyped(event.target.value)}
-                    onKeyDown={event => {
-                        if (event.key === "Enter") {
-                            event.preventDefault();
-                            submitOther();
-                        }
-                    }}
-                />
+                {isFallback ? null : (
+                    <input
+                        className="bubao-profile-card__other"
+                        data-testid="bubao-profile-other"
+                        value={typed}
+                        placeholder={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
+                        aria-label={localizeText(lang, "Say what to do instead", "输入其他答案", "輸入其他答案")}
+                        disabled={!freeTextOpen}
+                        onChange={event => setTyped(event.target.value)}
+                        onKeyDown={event => {
+                            if (event.key === "Enter") {
+                                event.preventDefault();
+                                submitOther();
+                            }
+                        }}
+                    />
+                )}
                 <button
                     type="button"
                     className="bubao-profile-card__skip"

@@ -9,12 +9,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -33,6 +35,11 @@ const (
 	maxAdminSessionsPerUser     = 20
 	adminBootstrapSetupTokenEnv = "MACLAW_ADMIN_SETUP_TOKEN"
 )
+
+// adminStateMu serialises read-modify-write sequences over the admin user and
+// session state in this process, so concurrent logins/logouts/password changes
+// cannot write a stale snapshot back over a revocation or password update.
+var adminStateMu sync.Mutex
 
 type adminAuditIdentity struct {
 	AuthType  string
@@ -163,11 +170,13 @@ func (s *HTTPServer) handleAdminBootstrapInitialize(w http.ResponseWriter, r *ht
 		writeAdminRateLimitError(w, retryAfter)
 		return
 	}
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	if adminBootstrapInitialized(s.svc.DataRoot()) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "admin already initialized"})
 		return
 	}
-	if !adminSetupTokenValid(in.SetupToken) {
+	if !adminSetupTokenValid(r, in.SetupToken) {
 		blockFor := s.authLimiter.RegisterFailure(limitKey, now)
 		_ = s.recordAdminAudit(r.Context(), "admin.bootstrap_failed", "admin_bootstrap", "", map[string]string{"remote_ip": clientIP, "reason": "invalid_setup_token"})
 		if blockFor > 0 {
@@ -229,6 +238,8 @@ func (s *HTTPServer) handleAdminAuthLogin(w http.ResponseWriter, r *http.Request
 		writeAdminRateLimitError(w, retryAfter)
 		return
 	}
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	user, users, err := findAdminUserByUsername(s.svc.DataRoot(), username)
 	if err != nil || user == nil || user.Status != "active" || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(in.Password)) != nil {
 		blockFor := s.authLimiter.RegisterFailure(limitKey, now)
@@ -245,25 +256,31 @@ func (s *HTTPServer) handleAdminAuthLogin(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create session"})
 		return
 	}
-	sessions, err := loadAdminSessions(s.svc.DataRoot())
+	if err := appendAdminSession(s.svc.DataRoot(), session, user.ID, now); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
+		return
+	}
+	updated, err := updateAdminUserLastLogin(s.svc.DataRoot(), user.ID, now)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
 		return
 	}
-	sessions = pruneAdminSessions(append(sessions, session), user.ID, now)
-	if err := saveAdminSessions(s.svc.DataRoot(), sessions); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
-		return
-	}
-	for i := range users {
-		if users[i].ID == user.ID {
-			users[i].LastLoginAt = now
-			users[i].UpdatedAt = now
-			*user = users[i]
-			break
+	if updated {
+		user.LastLoginAt = now
+		user.UpdatedAt = now
+	} else {
+		// Legacy synthetic rows have no durable id to update by; fall back to a
+		// full rewrite only for that compatibility case.
+		for i := range users {
+			if users[i].ID == user.ID {
+				users[i].LastLoginAt = now
+				users[i].UpdatedAt = now
+				*user = users[i]
+				break
+			}
 		}
+		_ = saveAdminUsers(s.svc.DataRoot(), users)
 	}
-	_ = saveAdminUsers(s.svc.DataRoot(), users)
 	s.authLimiter.ResetFailures(limitKey)
 	_ = s.recordAdminAudit(r.Context(), "admin.login", "admin_user", user.ID, map[string]string{"username": user.Username, "remote_ip": clientIP})
 	writeJSON(w, http.StatusOK, map[string]any{"token": token, "token_type": "admin_secret", "expires_at": session.ExpiresAt, "admin": publicAdminUser(*user), "session": publicAdminSession(session)})
@@ -319,6 +336,8 @@ func (s *HTTPServer) handleAdminAuthChangePassword(w http.ResponseWriter, r *htt
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to hash password"})
 		return
 	}
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	users, err := loadAdminUsers(s.svc.DataRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
@@ -344,7 +363,7 @@ func (s *HTTPServer) handleAdminAuthChangePassword(w http.ResponseWriter, r *htt
 		return
 	}
 	passwordChanged := true
-	revoked, err := revokeAdminUserSessionsExcept(s.svc.DataRoot(), user.ID, session.ID, now)
+	revoked, err := revokeAdminUserSessionsExceptLocked(s.svc.DataRoot(), user.ID, session.ID, now)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
 		return
@@ -471,6 +490,8 @@ func getAdminSessionUser(dataRoot, token string, now time.Time) (*adminSessionRe
 }
 
 func revokeAdminSession(dataRoot, token string, now time.Time) (*adminSessionRecord, error) {
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	tokenHash := hashAdminToken(token)
 	sessions, err := loadAdminSessions(dataRoot)
 	if err != nil {
@@ -489,6 +510,13 @@ func revokeAdminSession(dataRoot, token string, now time.Time) (*adminSessionRec
 }
 
 func revokeAdminUserSessionsExcept(dataRoot, userID, keepSessionID string, now time.Time) (int, error) {
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
+	return revokeAdminUserSessionsExceptLocked(dataRoot, userID, keepSessionID, now)
+}
+
+// revokeAdminUserSessionsExceptLocked requires adminStateMu to be held.
+func revokeAdminUserSessionsExceptLocked(dataRoot, userID, keepSessionID string, now time.Time) (int, error) {
 	sessions, err := loadAdminSessions(dataRoot)
 	if err != nil {
 		return 0, err
@@ -538,16 +566,71 @@ func pruneAdminSessions(sessions []adminSessionRecord, userID string, now time.T
 	return out
 }
 
-func adminSetupTokenValid(provided string) bool {
+func adminSetupTokenValid(r *http.Request, provided string) bool {
 	expected := strings.TrimSpace(os.Getenv(adminBootstrapSetupTokenEnv))
 	if expected == "" {
-		return true
+		// Without an explicit setup token, first-run setup stays available to
+		// the local operator only. A request that arrives through a reverse
+		// proxy (forwarding headers naming a non-loopback client) is refused;
+		// remote deployments must configure MACLAW_ADMIN_SETUP_TOKEN.
+		return adminSetupRequestIsLocal(r)
 	}
 	provided = strings.TrimSpace(provided)
 	if len(provided) != len(expected) {
 		return false
 	}
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+}
+
+// adminSetupRequestIsLocal reports whether the request originates from a direct
+// loopback client and carries no forwarding header naming a remote peer.
+func adminSetupRequestIsLocal(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	remote := net.ParseIP(strings.TrimSpace(requestClientIP(r)))
+	if remote == nil || !remote.IsLoopback() {
+		return false
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		for _, part := range strings.Split(xff, ",") {
+			ip := net.ParseIP(strings.TrimSpace(part))
+			if ip == nil || !ip.IsLoopback() {
+				return false
+			}
+		}
+	}
+	if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+		ip := net.ParseIP(realIP)
+		if ip == nil || !ip.IsLoopback() {
+			return false
+		}
+	}
+	if forwarded := strings.TrimSpace(r.Header.Get("Forwarded")); forwarded != "" {
+		for _, part := range strings.Split(forwarded, ",") {
+			found := false
+			for _, kv := range strings.Split(part, ";") {
+				key, value, ok := strings.Cut(strings.TrimSpace(kv), "=")
+				if !ok || !strings.EqualFold(strings.TrimSpace(key), "for") {
+					continue
+				}
+				found = true
+				value = strings.Trim(strings.TrimSpace(value), "\"")
+				if host, _, err := net.SplitHostPort(value); err == nil {
+					value = host
+				}
+				value = strings.Trim(value, "[]")
+				ip := net.ParseIP(value)
+				if ip == nil || !ip.IsLoopback() {
+					return false
+				}
+			}
+			if !found {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func readAdminJSON(dataRoot, name string, out any) error {
@@ -722,6 +805,8 @@ func (s *HTTPServer) handleAdminAuthCreateUser(w http.ResponseWriter, r *http.Re
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role must be owner or operator"})
 		return
 	}
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	users, err := loadAdminUsers(s.svc.DataRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
@@ -774,6 +859,8 @@ func (s *HTTPServer) handleAdminAuthUpdateUser(w http.ResponseWriter, r *http.Re
 		return
 	}
 	userID := r.PathValue("adminUserId")
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	users, err := loadAdminUsers(s.svc.DataRoot())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
@@ -830,7 +917,7 @@ func (s *HTTPServer) handleAdminAuthUpdateUser(w http.ResponseWriter, r *http.Re
 	}
 	revoked := 0
 	if (oldStatus == "active" && users[idx].Status != "active") || passwordChanged {
-		revoked, err = revokeAdminUserSessionsExcept(s.svc.DataRoot(), users[idx].ID, "", time.Now().UTC())
+		revoked, err = revokeAdminUserSessionsExceptLocked(s.svc.DataRoot(), users[idx].ID, "", time.Now().UTC())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": redactSupportBundleText(s.svc.DataRoot(), err.Error())})
 			return
@@ -963,6 +1050,8 @@ func activeOwnerCount(users []adminUserRecord) int {
 }
 
 func revokeAdminSessionByID(dataRoot, sessionID string, now time.Time) (*adminSessionRecord, error) {
+	adminStateMu.Lock()
+	defer adminStateMu.Unlock()
 	sessions, err := loadAdminSessions(dataRoot)
 	if err != nil {
 		return nil, err

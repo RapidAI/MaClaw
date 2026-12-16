@@ -3,6 +3,7 @@ import { GetACPHostStatus, RestartACPHost } from '../../../wailsjs/go/main/App';
 import { corelib } from '../../../wailsjs/go/models';
 import { localizeText } from '../../i18n';
 import { CodingKnowledgeSection } from './CodingKnowledgeSection';
+import { LocalACPTargetsSection } from './LocalACPTargetsSection';
 import { cfgVal, saveConfigPatch } from './programmingToolsConfig';
 
 type Props = {
@@ -167,6 +168,7 @@ export function ProgrammingToolsSettingsPanel({ config, setConfig, lang }: Props
                     <input id="acp-auto-approve" type="checkbox" checked={acpAutoApprove} onChange={(e) => patch({ acp_agent_auto_approve: e.target.checked })} />
                 </div>
             </section>
+            <LocalACPTargetsSection lang={lang} />
             <section>
                 <div className="prog-tools__section-title">{t(lang, 'Coding knowledge base', '编程知识库')}</div>
                 <CodingKnowledgeSection config={config} setConfig={setConfig} lang={lang} versionRef={versionRef} />

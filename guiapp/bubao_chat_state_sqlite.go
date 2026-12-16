@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS bubao_chat_session_messages (
     briefing_json TEXT,
     PRIMARY KEY(session_id, position)
 );
+CREATE TABLE IF NOT EXISTS bubao_chat_digest (
+    session_id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL DEFAULT ''
+);
 `
 
 type bubaoChatStateDatabase struct {
@@ -113,6 +117,12 @@ func (a *App) bubaoChatStateDBLocked() (*sql.DB, error) {
 		// 画像建议卡是后加的一列，道理一样：老库没有这一列，不补，
 		// 老存档读回来直接报错（那一屏就白了）。
 		if err := migrateBubaoChatBriefingColumn(db); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+		// P1-3 摘要表：CREATE TABLE IF NOT EXISTS 本身对老库幂等，这里再显式
+		// 补一次，老库打开后摘要读写不会因为缺表失败。
+		if err := migrateBubaoChatDigestTable(db); err != nil {
 			_ = db.Close()
 			return nil, err
 		}
@@ -198,6 +208,16 @@ func ensureBubaoChatColumn(db *sql.DB, name, ddl string) error {
 		return nil
 	}
 	_, err = db.Exec(ddl)
+	return err
+}
+
+// migrateBubaoChatDigestTable creates the P1-3 digest table on an older
+// database. It is idempotent: a fresh database already has it from the schema.
+func migrateBubaoChatDigestTable(db *sql.DB) error {
+	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS bubao_chat_digest (
+    session_id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL DEFAULT ''
+)`)
 	return err
 }
 

@@ -226,13 +226,6 @@ type ProjectConfig struct {
 	ProxyPassword string `json:"proxy_password"`
 }
 
-// PythonEnvironment 描述一个 Python 环境。
-type PythonEnvironment struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
-	Type string `json:"type"` // "conda", "venv", or "system"
-}
-
 // ToolConfig 描述一个工具的模型配置。
 type ToolConfig struct {
 	CurrentModel string        `json:"current_model"`

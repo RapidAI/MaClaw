@@ -58,6 +58,11 @@ type ScheduledTask struct {
 	StartDate       string `json:"start_date,omitempty"`       // "2006-01-02", empty=no limit
 	EndDate         string `json:"end_date,omitempty"`         // "2006-01-02", empty=no limit
 	TaskType        string `json:"task_type,omitempty"`        // "reminder" (default) or "process"
+	// Kind separates a host-owned task pipeline from a free-form agent
+	// action. Empty is an ordinary scheduled task (the legacy behavior);
+	// "bubao_patrol" routes to the patrol pipeline without building a
+	// "[自动执行定时任务]" prompt. TaskType still owns the catch-up policy.
+	Kind string `json:"kind,omitempty"`
 	// Delivery optionally pushes the agent result to an IM channel target
 	// (e.g. Lansenger group or user). Nil/disabled = no structured push.
 	Delivery   *TaskDelivery `json:"delivery,omitempty"`
@@ -1031,6 +1036,9 @@ func (m *Manager) writeTask(id string, args map[string]interface{}, status strin
 		}
 		if v, ok := args["task_type"].(string); ok {
 			next.TaskType = v
+		}
+		if v, ok := args["kind"].(string); ok {
+			next.Kind = strings.TrimSpace(v)
 		}
 		if raw, ok := args["delivery"]; ok {
 			// Explicit null / empty clears delivery.

@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -19,6 +20,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -39,6 +41,13 @@ const platformRequestNonceRegistryKey = "ve_platform_request_nonce_registry"
 const platformRequestReplayWindow = 10 * time.Minute
 const platformSignedBodyMaxBytes = int64(veAvatarDataURLMaxSize + 512*1024)
 const maclawSrvRuntimePlatformID = "maclawsrv"
+const platformRegistrationSecretEnv = "MACLAW_PLATFORM_REGISTRATION_SECRET"
+const platformRegistrationSecretHeader = "X-VE-Registration-Secret"
+
+// platformRequestNonceMu serializes the read-modify-write cycle of the nonce
+// registry so concurrent requests with the same nonce cannot both pass replay
+// detection within one process.
+var platformRequestNonceMu sync.Mutex
 
 var platformA2ADeliveryTimeout = time.Duration(veIntEnv("HUB_VE_RUNTIME_DELIVERY_TIMEOUT_SECONDS", int(corelib.DefaultAgentTimeoutSec), 1, 3600)) * time.Second
 
@@ -67,44 +76,14 @@ type macLawSrvRuntimeRegistry struct {
 	Runtimes []macLawSrvRuntimeEntry `json:"runtimes"`
 }
 
-type macLawSrvRuntimeEntry struct {
-	RuntimeID   string   `json:"runtime_id"`
-	BaseURL     string   `json:"base_url"`
-	AdminSecret string   `json:"admin_secret,omitempty"`
-	TenantIDs   []string `json:"tenant_ids,omitempty"`
-	CreatedAt   string   `json:"created_at,omitempty"`
-	UpdatedAt   string   `json:"updated_at,omitempty"`
-}
+type macLawSrvRuntimeEntry = store.MacLawSrvRuntimeEntry
 
 type platformRequestNonceRegistry struct {
 	Nonces map[string]string `json:"nonces"`
 }
 
-type platformProviderEntry struct {
-	PlatformID            string                 `json:"platform_id"`
-	PlatformName          string                 `json:"platform_name"`
-	CallbackBaseURL       string                 `json:"callback_base_url"`
-	PublicKeyPEM          string                 `json:"public_key"`
-	PublicKeyFingerprint  string                 `json:"public_key_fingerprint"`
-	VirtualMailDomain     string                 `json:"virtual_mail_domain"`
-	CallbackSecret        string                 `json:"callback_secret,omitempty"`
-	RegistrationStatus    string                 `json:"registration_status"`
-	RegistrationRequestID string                 `json:"registration_request_id"`
-	RequestedFeatures     []string               `json:"requested_features,omitempty"`
-	TenantDomains         []platformTenantDomain `json:"tenant_domains,omitempty"`
-	CreatedAt             string                 `json:"created_at,omitempty"`
-	UpdatedAt             string                 `json:"updated_at,omitempty"`
-}
-
-type platformTenantDomain struct {
-	TenantID          string `json:"tenant_id"`
-	TenantCode        string `json:"tenant_code"`
-	TenantName        string `json:"tenant_name"`
-	HubTenantID       string `json:"hub_tenant_id,omitempty"`
-	HubTenantCode     string `json:"hub_tenant_code,omitempty"`
-	VirtualMailDomain string `json:"virtual_mail_domain"`
-	Status            string `json:"status"`
-}
+type platformProviderEntry = store.PlatformProviderEntry
+type platformTenantDomain = store.PlatformTenantDomain
 
 type platformEmployeeRequest struct {
 	EmployeeID         string `json:"employee_id"`
@@ -158,11 +137,52 @@ func PlatformProviderRegisterHandler(system store.SystemSettingsRepository, tena
 			writeError(w, http.StatusBadRequest, "INVALID_PROVIDER", "platform_id and public_key are required")
 			return
 		}
-		if err := verifyPlatformSignature(platformSignaturePayload(r.Method, r.URL.RequestURI(), timestamp, nonce, body), r.Header.Get("X-VE-Signature"), req.PublicKey); err != nil {
-			writeError(w, http.StatusUnauthorized, "PLATFORM_SIGNATURE_INVALID", err.Error())
+		platformID := strings.TrimSpace(req.PlatformID)
+		publicKeyPEM := strings.TrimSpace(req.PublicKey)
+		existing, existingFound, existingErr := loadPlatformProviderEntry(r.Context(), system, platformID)
+		if existingErr != nil {
+			writeError(w, http.StatusInternalServerError, "PROVIDER_LOAD_FAILED", existingErr.Error())
 			return
 		}
-		stored, err := recordPlatformRequestNonce(r.Context(), system, req.PlatformID, nonce, time.Now().UTC())
+		sigPayload := platformSignaturePayload(r.Method, r.URL.RequestURI(), timestamp, nonce, body)
+		sigHeader := r.Header.Get("X-VE-Signature")
+		sigValidNew := verifyPlatformSignature(sigPayload, sigHeader, publicKeyPEM) == nil
+		sigValidOld := false
+		if existingFound {
+			sigValidOld = verifyPlatformSignature(sigPayload, sigHeader, existing.PublicKeyPEM) == nil
+		}
+		// With MACLAW_PLATFORM_REGISTRATION_SECRET set, every registration and
+		// update must present the matching operator secret. When it is unset the
+		// hub keeps the legacy compatibility mode where registration trusts the
+		// deployment trust boundary (new providers self-sign with their submitted
+		// key, and updates/rotations must be signed by the stored provider key).
+		registrationSecret := strings.TrimSpace(os.Getenv(platformRegistrationSecretEnv))
+		secretValid := false
+		if registrationSecret != "" {
+			provided := strings.TrimSpace(r.Header.Get(platformRegistrationSecretHeader))
+			secretValid = subtle.ConstantTimeCompare([]byte(provided), []byte(registrationSecret)) == 1
+			if !secretValid {
+				writeError(w, http.StatusForbidden, "PLATFORM_REGISTRATION_SECRET_INVALID", "registration secret is required or invalid")
+				return
+			}
+		}
+		if existingFound {
+			// Overwriting an existing provider requires either a valid operator
+			// registration secret or a signature made with the existing stored
+			// public key (the latter permits key rotation by the current owner).
+			if !secretValid && !sigValidOld {
+				writeError(w, http.StatusForbidden, "PLATFORM_UPDATE_UNAUTHORIZED", "provider update must be signed by the existing provider key or include the registration secret")
+				return
+			}
+			if !sigValidOld && !sigValidNew {
+				writeError(w, http.StatusUnauthorized, "PLATFORM_SIGNATURE_INVALID", "platform request signature is invalid")
+				return
+			}
+		} else if !sigValidNew {
+			writeError(w, http.StatusUnauthorized, "PLATFORM_SIGNATURE_INVALID", "platform request signature is invalid")
+			return
+		}
+		stored, err := recordPlatformRequestNonce(r.Context(), system, platformID, nonce, time.Now().UTC())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "PLATFORM_NONCE_STORE_FAILED", err.Error())
 			return
@@ -172,17 +192,23 @@ func PlatformProviderRegisterHandler(system store.SystemSettingsRepository, tena
 			return
 		}
 		now := time.Now().UTC().Format(time.RFC3339)
-		reg := loadPlatformProviderRegistry(r.Context(), system)
-		entry := platformProviderEntry{PlatformID: strings.TrimSpace(req.PlatformID), PlatformName: strings.TrimSpace(req.PlatformName), CallbackBaseURL: strings.TrimRight(strings.TrimSpace(req.CallbackBaseURL), "/"), PublicKeyPEM: strings.TrimSpace(req.PublicKey), PublicKeyFingerprint: strings.TrimSpace(req.PublicKeyFingerprint), VirtualMailDomain: strings.ToLower(strings.TrimSpace(req.VirtualMailDomain)), CallbackSecret: strings.TrimSpace(req.CallbackSecret), RegistrationStatus: "active", RegistrationRequestID: strings.TrimSpace(req.RegistrationRequestID), RequestedFeatures: req.RequestedFeatures, TenantDomains: sanitizePlatformTenantDomains(r.Context(), firstTenantRepo(tenants...), req.TenantDomains), CreatedAt: now, UpdatedAt: now}
-		if i := reg.find(entry.PlatformID); i >= 0 {
-			entry.CreatedAt = reg.Providers[i].CreatedAt
-			reg.Providers[i] = entry
+		entry := platformProviderEntry{PlatformID: platformID, PlatformName: strings.TrimSpace(req.PlatformName), CallbackBaseURL: strings.TrimRight(strings.TrimSpace(req.CallbackBaseURL), "/"), PublicKeyPEM: publicKeyPEM, PublicKeyFingerprint: strings.TrimSpace(req.PublicKeyFingerprint), VirtualMailDomain: strings.ToLower(strings.TrimSpace(req.VirtualMailDomain)), CallbackSecret: strings.TrimSpace(req.CallbackSecret), RegistrationStatus: "active", RegistrationRequestID: strings.TrimSpace(req.RegistrationRequestID), RequestedFeatures: req.RequestedFeatures, TenantDomains: sanitizePlatformTenantDomains(r.Context(), firstTenantRepo(tenants...), req.TenantDomains), CreatedAt: now, UpdatedAt: now}
+		if existingFound {
+			entry.CreatedAt = existing.CreatedAt
+			if err := savePlatformProviderEntry(r.Context(), system, entry); err != nil {
+				writeError(w, http.StatusInternalServerError, "PROVIDER_SAVE_FAILED", err.Error())
+				return
+			}
 		} else {
-			reg.Providers = append(reg.Providers, entry)
-		}
-		if err := savePlatformProviderRegistry(r.Context(), system, reg); err != nil {
-			writeError(w, http.StatusInternalServerError, "PROVIDER_SAVE_FAILED", err.Error())
-			return
+			created, err := createPlatformProviderEntry(r.Context(), system, entry)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "PROVIDER_SAVE_FAILED", err.Error())
+				return
+			}
+			if !created {
+				writeError(w, http.StatusConflict, "PLATFORM_ALREADY_REGISTERED", "platform provider was registered concurrently")
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "registration_status": "active", "platform_id": entry.PlatformID})
 	}
@@ -211,16 +237,15 @@ func PlatformTenantDomainsHandler(system store.SystemSettingsRepository, tenants
 			writeError(w, http.StatusBadRequest, "INVALID_JSON", "Invalid request body")
 			return
 		}
-		reg := loadPlatformProviderRegistry(r.Context(), system)
+		domains := sanitizePlatformTenantDomains(r.Context(), firstTenantRepo(tenants...), req.TenantDomains)
+		updated, err := savePlatformProviderTenantDomains(r.Context(), system, entry.PlatformID, domains, time.Now().UTC().Format(time.RFC3339))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "TENANT_DOMAINS_SAVE_FAILED", err.Error())
+			return
+		}
 		count := 0
-		if i := reg.find(entry.PlatformID); i >= 0 {
-			reg.Providers[i].TenantDomains = sanitizePlatformTenantDomains(r.Context(), firstTenantRepo(tenants...), req.TenantDomains)
-			reg.Providers[i].UpdatedAt = time.Now().UTC().Format(time.RFC3339)
-			count = len(reg.Providers[i].TenantDomains)
-			if err := savePlatformProviderRegistry(r.Context(), system, reg); err != nil {
-				writeError(w, http.StatusInternalServerError, "TENANT_DOMAINS_SAVE_FAILED", err.Error())
-				return
-			}
+		if updated {
+			count = len(domains)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tenant_domain_count": count})
 	}
@@ -1368,8 +1393,13 @@ func PlatformEmployeeRegisterHandler(system store.SystemSettingsRepository, tena
 		var previousRuntimeReg macLawSrvRuntimeRegistry
 		runtimeChanged := false
 		if runtimeBaseURL != "" {
+			// Hold the runtime registry lock across the update and the later
+			// entitlement check so a concurrent runtime update from another
+			// registration cannot be reverted by this request's rollback.
+			macLawSrvRuntimeRegistryUpdateMu.Lock()
+			defer macLawSrvRuntimeRegistryUpdateMu.Unlock()
 			previousRuntimeReg = loadMacLawSrvRuntimeRegistry(r.Context(), system)
-			if err := upsertMacLawSrvRuntimeRegistry(r.Context(), system, tenantID, runtimeBaseURL, req.RuntimeAPIKey); err != nil {
+			if err := upsertMacLawSrvRuntimeRegistryLocked(r.Context(), system, tenantID, runtimeBaseURL, req.RuntimeAPIKey); err != nil {
 				rollbackRegistration()
 				writeError(w, http.StatusInternalServerError, "MACLAWSRV_RUNTIME_REGISTRY_SAVE_FAILED", err.Error())
 				return
@@ -1378,7 +1408,7 @@ func PlatformEmployeeRegisterHandler(system store.SystemSettingsRepository, tena
 		}
 		if err := ensurePlatformEmployeeLLMEntitlementForUserID(r.Context(), tenantSystem, userID, email, firstNonEmpty(req.LLMServiceGroupID, req.DefaultLLM)); err != nil {
 			if runtimeChanged {
-				if restoreErr := saveMacLawSrvRuntimeRegistry(r.Context(), system, previousRuntimeReg); restoreErr != nil {
+				if restoreErr := saveMacLawSrvRuntimeRegistryLocked(r.Context(), system, previousRuntimeReg); restoreErr != nil {
 					log.Printf("[platform-employee-register] rollback runtime registry failed tenant=%s employee=%s err=%v", tenantID, platformEmployeeID, restoreErr)
 				}
 			}
@@ -2272,13 +2302,16 @@ func authenticatePlatformRequest(w http.ResponseWriter, r *http.Request, system 
 		writeError(w, http.StatusUnauthorized, "PLATFORM_SIGNATURE_REQUIRED", err.Error())
 		return platformProviderEntry{}, nil, false
 	}
-	reg := loadPlatformProviderRegistry(r.Context(), system)
-	idx := reg.find(platformID)
-	if idx < 0 {
+	entry, found, err := loadPlatformProviderEntry(r.Context(), system, platformID)
+	if err != nil {
+		log.Printf("[platform] load provider %s failed: %v", platformID, err)
+		writeError(w, http.StatusInternalServerError, "PLATFORM_PROVIDER_LOAD_FAILED", "failed to load platform provider")
+		return platformProviderEntry{}, nil, false
+	}
+	if !found {
 		writeError(w, http.StatusUnauthorized, "PLATFORM_NOT_REGISTERED", "platform provider is not registered")
 		return platformProviderEntry{}, nil, false
 	}
-	entry := reg.Providers[idx]
 	if entry.RegistrationStatus != "active" {
 		writeError(w, http.StatusForbidden, "PLATFORM_INACTIVE", "platform provider is not active")
 		return platformProviderEntry{}, nil, false
@@ -2390,6 +2423,14 @@ func recordPlatformRequestNonce(ctx context.Context, system store.SystemSettings
 	if system == nil {
 		return true, nil
 	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformRequestNoncesImported(ctx, system, repo, now); err != nil {
+			log.Printf("[platform] legacy nonce import failed: %v", err)
+		}
+		return repo.RecordPlatformRequestNonce(ctx, platformID, nonce, now, platformRequestReplayWindow)
+	}
+	platformRequestNonceMu.Lock()
+	defer platformRequestNonceMu.Unlock()
 	reg := loadPlatformRequestNonceRegistry(ctx, system)
 	cutoff := now.Add(-platformRequestReplayWindow)
 	for key, value := range reg.Nonces {
@@ -2414,6 +2455,20 @@ func loadPlatformProviderRegistry(ctx context.Context, system store.SystemSettin
 	if system == nil {
 		return platformProviderRegistry{Providers: []platformProviderEntry{}}
 	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformProviderRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy provider registry import failed: %v", err)
+		}
+		providers, err := repo.LoadPlatformProviders(ctx)
+		if err != nil {
+			log.Printf("[platform] load provider registry failed: %v", err)
+			return platformProviderRegistry{Providers: []platformProviderEntry{}}
+		}
+		if providers == nil {
+			providers = []platformProviderEntry{}
+		}
+		return platformProviderRegistry{Providers: providers}
+	}
 	raw, err := system.Get(ctx, platformProviderRegistryKey)
 	if err != nil || strings.TrimSpace(raw) == "" {
 		return platformProviderRegistry{Providers: []platformProviderEntry{}}
@@ -2428,11 +2483,40 @@ func loadPlatformProviderRegistry(ctx context.Context, system store.SystemSettin
 	return reg
 }
 
+// loadPlatformProviderEntry reads one provider. With the SQLite repository
+// the lookup hits the provider primary key (plus its child rows) instead of
+// loading every registered provider, which is what per-request platform
+// authentication needs.
+func loadPlatformProviderEntry(ctx context.Context, system store.SystemSettingsRepository, platformID string) (platformProviderEntry, bool, error) {
+	platformID = strings.TrimSpace(platformID)
+	if system == nil || platformID == "" {
+		return platformProviderEntry{}, false, nil
+	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformProviderRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy provider registry import failed: %v", err)
+		}
+		return repo.GetPlatformProvider(ctx, platformID)
+	}
+	reg := loadPlatformProviderRegistry(ctx, system)
+	idx := reg.find(platformID)
+	if idx < 0 {
+		return platformProviderEntry{}, false, nil
+	}
+	return reg.Providers[idx], true, nil
+}
+
 func savePlatformProviderRegistry(ctx context.Context, system store.SystemSettingsRepository, reg platformProviderRegistry) error {
 	if system == nil {
 		return nil
 	}
 	sort.SliceStable(reg.Providers, func(i, j int) bool { return reg.Providers[i].PlatformID < reg.Providers[j].PlatformID })
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformProviderRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy provider registry import failed: %v", err)
+		}
+		return repo.SavePlatformProviders(ctx, reg.Providers)
+	}
 	data, err := json.Marshal(reg)
 	if err != nil {
 		return err
@@ -2440,9 +2524,98 @@ func savePlatformProviderRegistry(ctx context.Context, system store.SystemSettin
 	return system.Set(ctx, platformProviderRegistryKey, string(data))
 }
 
+// savePlatformProviderEntry writes one provider. With the SQLite repository a
+// registration only touches its own provider row (and child rows) instead of
+// replacing the whole registry, so a concurrent update of another provider is
+// never overwritten.
+func savePlatformProviderEntry(ctx context.Context, system store.SystemSettingsRepository, provider platformProviderEntry) error {
+	if system == nil {
+		return nil
+	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformProviderRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy provider registry import failed: %v", err)
+		}
+		return repo.UpsertPlatformProvider(ctx, provider)
+	}
+	reg := loadPlatformProviderRegistry(ctx, system)
+	if idx := reg.find(provider.PlatformID); idx >= 0 {
+		reg.Providers[idx] = provider
+	} else {
+		reg.Providers = append(reg.Providers, provider)
+	}
+	return savePlatformProviderRegistry(ctx, system, reg)
+}
+
+// savePlatformProviderTenantDomains replaces one provider's tenant domains.
+// With the SQLite repository it updates only the child rows and updated_at,
+// so a concurrent key/name registration on the same provider is not reverted
+// by a stale full-row write.
+func savePlatformProviderTenantDomains(ctx context.Context, system store.SystemSettingsRepository, platformID string, domains []platformTenantDomain, updatedAt string) (bool, error) {
+	if system == nil {
+		return false, nil
+	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformProviderRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy provider registry import failed: %v", err)
+		}
+		return repo.UpdatePlatformProviderTenantDomains(ctx, platformID, domains, updatedAt)
+	}
+	reg := loadPlatformProviderRegistry(ctx, system)
+	idx := reg.find(platformID)
+	if idx < 0 {
+		return false, nil
+	}
+	reg.Providers[idx].TenantDomains = domains
+	reg.Providers[idx].UpdatedAt = updatedAt
+	if err := savePlatformProviderRegistry(ctx, system, reg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// createPlatformProviderEntry inserts a new provider atomically. With the
+// SQLite repository an existing provider (even one registered concurrently
+// after the caller checked) is never overwritten; the caller gets false and
+// can reject the registration.
+func createPlatformProviderEntry(ctx context.Context, system store.SystemSettingsRepository, provider platformProviderEntry) (bool, error) {
+	if system == nil {
+		return true, nil
+	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensurePlatformProviderRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy provider registry import failed: %v", err)
+		}
+		return repo.CreatePlatformProviderIfAbsent(ctx, provider)
+	}
+	reg := loadPlatformProviderRegistry(ctx, system)
+	if reg.find(provider.PlatformID) >= 0 {
+		return false, nil
+	}
+	reg.Providers = append(reg.Providers, provider)
+	if err := savePlatformProviderRegistry(ctx, system, reg); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func loadMacLawSrvRuntimeRegistry(ctx context.Context, system store.SystemSettingsRepository) macLawSrvRuntimeRegistry {
 	if system == nil {
 		return macLawSrvRuntimeRegistry{Runtimes: []macLawSrvRuntimeEntry{}}
+	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensureMacLawSrvRuntimeRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy runtime registry import failed: %v", err)
+		}
+		runtimes, err := repo.LoadMacLawSrvRuntimes(ctx)
+		if err != nil {
+			log.Printf("[platform] load runtime registry failed: %v", err)
+			return macLawSrvRuntimeRegistry{Runtimes: []macLawSrvRuntimeEntry{}}
+		}
+		if runtimes == nil {
+			runtimes = []macLawSrvRuntimeEntry{}
+		}
+		return macLawSrvRuntimeRegistry{Runtimes: runtimes}
 	}
 	raw, err := system.Get(ctx, macLawSrvRuntimeRegistryKey)
 	if err != nil || strings.TrimSpace(raw) == "" {
@@ -2458,16 +2631,68 @@ func loadMacLawSrvRuntimeRegistry(ctx context.Context, system store.SystemSettin
 	return reg
 }
 
+// macLawSrvRuntimeRegistryUpdateMu serializes the read-modify-write cycle of
+// runtime tenant bindings. Two platform employee registrations for different
+// tenants that share a runtime would otherwise load the same snapshot and
+// overwrite each other's tenant id on save.
+var macLawSrvRuntimeRegistryUpdateMu sync.Mutex
+
 func saveMacLawSrvRuntimeRegistry(ctx context.Context, system store.SystemSettingsRepository, reg macLawSrvRuntimeRegistry) error {
+	macLawSrvRuntimeRegistryUpdateMu.Lock()
+	defer macLawSrvRuntimeRegistryUpdateMu.Unlock()
+	return saveMacLawSrvRuntimeRegistryLocked(ctx, system, reg)
+}
+
+func saveMacLawSrvRuntimeRegistryLocked(ctx context.Context, system store.SystemSettingsRepository, reg macLawSrvRuntimeRegistry) error {
 	if system == nil {
 		return nil
 	}
 	sort.SliceStable(reg.Runtimes, func(i, j int) bool { return reg.Runtimes[i].RuntimeID < reg.Runtimes[j].RuntimeID })
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensureMacLawSrvRuntimeRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy runtime registry import failed: %v", err)
+		}
+		return repo.SaveMacLawSrvRuntimes(ctx, reg.Runtimes)
+	}
 	data, err := json.Marshal(reg)
 	if err != nil {
 		return err
 	}
 	return system.Set(ctx, macLawSrvRuntimeRegistryKey, string(data))
+}
+
+// saveMacLawSrvRuntimeEntry writes one runtime with the SQLite repository, or
+// merges it into the JSON registry when no table repository is installed.
+func saveMacLawSrvRuntimeEntry(ctx context.Context, system store.SystemSettingsRepository, runtime macLawSrvRuntimeEntry) error {
+	macLawSrvRuntimeRegistryUpdateMu.Lock()
+	defer macLawSrvRuntimeRegistryUpdateMu.Unlock()
+	return saveMacLawSrvRuntimeEntryLocked(ctx, system, runtime)
+}
+
+func saveMacLawSrvRuntimeEntryLocked(ctx context.Context, system store.SystemSettingsRepository, runtime macLawSrvRuntimeEntry) error {
+	if system == nil {
+		return nil
+	}
+	if repo := platformRegistryRepository(system); repo != nil {
+		if err := ensureMacLawSrvRuntimeRegistryImported(ctx, system, repo); err != nil {
+			log.Printf("[platform] legacy runtime registry import failed: %v", err)
+		}
+		return repo.UpsertMacLawSrvRuntime(ctx, runtime)
+	}
+	reg := loadMacLawSrvRuntimeRegistry(ctx, system)
+	idx := -1
+	for i := range reg.Runtimes {
+		if strings.EqualFold(strings.TrimSpace(reg.Runtimes[i].RuntimeID), strings.TrimSpace(runtime.RuntimeID)) {
+			idx = i
+			break
+		}
+	}
+	if idx >= 0 {
+		reg.Runtimes[idx] = runtime
+	} else {
+		reg.Runtimes = append(reg.Runtimes, runtime)
+	}
+	return saveMacLawSrvRuntimeRegistryLocked(ctx, system, reg)
 }
 
 func (r macLawSrvRuntimeRegistry) findForTenant(tenantID string) (macLawSrvRuntimeEntry, bool) {
@@ -2500,6 +2725,12 @@ func (r macLawSrvRuntimeRegistry) findForTenant(tenantID string) (macLawSrvRunti
 }
 
 func upsertMacLawSrvRuntimeRegistry(ctx context.Context, system store.SystemSettingsRepository, tenantID, baseURL, adminSecret string) error {
+	macLawSrvRuntimeRegistryUpdateMu.Lock()
+	defer macLawSrvRuntimeRegistryUpdateMu.Unlock()
+	return upsertMacLawSrvRuntimeRegistryLocked(ctx, system, tenantID, baseURL, adminSecret)
+}
+
+func upsertMacLawSrvRuntimeRegistryLocked(ctx context.Context, system store.SystemSettingsRepository, tenantID, baseURL, adminSecret string) error {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if baseURL == "" {
 		return nil
@@ -2540,12 +2771,7 @@ func upsertMacLawSrvRuntimeRegistry(ctx context.Context, system store.SystemSett
 			entry.TenantIDs = append(entry.TenantIDs, strings.TrimSpace(tenantID))
 		}
 	}
-	if idx >= 0 {
-		reg.Runtimes[idx] = entry
-	} else {
-		reg.Runtimes = append(reg.Runtimes, entry)
-	}
-	return saveMacLawSrvRuntimeRegistry(ctx, system, reg)
+	return saveMacLawSrvRuntimeEntryLocked(ctx, system, entry)
 }
 
 func macLawSrvRuntimeIDForBaseURL(reg macLawSrvRuntimeRegistry, baseURL string) string {

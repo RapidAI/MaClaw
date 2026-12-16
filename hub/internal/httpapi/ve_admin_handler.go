@@ -1908,12 +1908,14 @@ func postPlatformEmployeeActionCallback(ctx context.Context, system store.System
 	if system == nil || strings.TrimSpace(entry.PlatformID) == "" || strings.TrimSpace(entry.PlatformEmployeeID) == "" {
 		return
 	}
-	reg := loadPlatformProviderRegistry(ctx, system)
-	idx := reg.find(entry.PlatformID)
-	if idx < 0 {
+	provider, ok, err := loadPlatformProviderEntry(ctx, system, entry.PlatformID)
+	if err != nil {
+		log.Printf("[ve] load platform provider %s failed: %v", entry.PlatformID, err)
 		return
 	}
-	provider := reg.Providers[idx]
+	if !ok {
+		return
+	}
 	if strings.TrimSpace(provider.CallbackBaseURL) == "" || strings.TrimSpace(provider.CallbackSecret) == "" || strings.TrimSpace(provider.RegistrationStatus) != "active" {
 		return
 	}
@@ -2276,6 +2278,22 @@ func (s defaultTenantAwareSystemSettings) TenantID() string {
 
 func (s defaultTenantAwareSystemSettings) GlobalSystemSettings() store.SystemSettingsRepository {
 	return s.base
+}
+
+func (s defaultTenantAwareSystemSettings) CardStoreOrderRepository() store.CardStoreOrderRepository {
+	provider, ok := s.base.(cardStoreOrderRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.CardStoreOrderRepository()
+}
+
+func (s defaultTenantAwareSystemSettings) PlatformRegistryRepository() store.PlatformRegistryRepository {
+	provider, ok := s.base.(platformRegistryRepositoryProvider)
+	if !ok {
+		return nil
+	}
+	return provider.PlatformRegistryRepository()
 }
 
 func requireVEDigitalEmployeeAuthorization(w http.ResponseWriter, r *http.Request, system store.SystemSettingsRepository) bool {

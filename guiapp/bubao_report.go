@@ -273,6 +273,8 @@ func (a *App) emitBubaoTaskReport(view mcpTaskView, reason string, extra map[str
 		body := bubaoReportBody(items, view, reason)
 		remote := strings.TrimSpace(view.RemoteHost) != ""
 		attachments, attachmentsTotal := bubaoReportAttachments(items, remote)
+		// 任务挂着工作线时，交付的文件登记进该工作线的资料索引。
+		a.bubaoLineRecordTaskMaterials(view.ProjectPath, attachments)
 		goal := bubaoWatchGoalFor(path)
 		lang := bubaoReportLanguage(goal+"\n"+body, a.bubaoReportAppLanguage())
 		ctx, cancel := context.WithTimeout(context.Background(), bubaoReportTimeout)

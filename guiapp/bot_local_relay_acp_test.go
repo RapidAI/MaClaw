@@ -104,7 +104,9 @@ func TestLocalRelayACPInjectsProcessTokenAndForwards(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	h := &acpHost{listener: ln, token: "host-secret-token"}
-	app := &App{acpHost: h}
+	// Isolate the local model config: the Mode B fast-fail check reads it,
+	// and this test only covers the token injection and forwarding.
+	app := &App{acpHost: h, testHomeDir: t.TempDir()}
 
 	received := make(chan string, 1)
 	go func() {

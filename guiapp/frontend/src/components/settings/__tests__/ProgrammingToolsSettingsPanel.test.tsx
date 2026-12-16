@@ -1,14 +1,27 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { corelib } from '../../../../wailsjs/go/models';
 import { ProgrammingToolsSettingsPanel } from '../ProgrammingToolsSettingsPanel';
 
 const PatchConfigFieldsMock = vi.fn(async (patch: Record<string, unknown>) => new corelib.AppConfig(patch as never));
+const SaveLocalACPTargetsMock = vi.fn(async (targets: any[]) => ({ ok: true, path: 'C:/temp/local_acp_targets.json', targets }));
+const ProbeLocalACPTargetMock = vi.fn(async () => ({ ok: true, protocol_version: 1 }));
 
 vi.mock('../../../../wailsjs/go/main/App', () => ({
     GetACPHostStatus: vi.fn(async () => ({ ready: false })),
     RestartACPHost: vi.fn(async () => ({ ready: true })),
+    GetLocalACPTargets: vi.fn(async () => ({
+        ok: true,
+        path: 'C:/temp/local_acp_targets.json',
+        targets: [
+            { id: 'maclaw', name: 'MaClaw AI 助手', kind: 'host', builtin: true, enabled: true, allow_cloud_bots: true, auto_approve: false, available: true },
+            { id: 'antigravity', name: 'Antigravity', kind: 'stdio', enabled: false, allow_cloud_bots: false, auto_approve: false, command: 'C:/agy/bin/agy.exe', args: ['acp'], available: true },
+        ],
+    })),
+    SaveLocalACPTargets: (targets: any[]) => SaveLocalACPTargetsMock(targets),
+    DiscoverLocalACPTargets: vi.fn(async () => ({ ok: true, candidates: [] })),
+    ProbeLocalACPTarget: () => ProbeLocalACPTargetMock(),
     PatchConfigFields: (patch: Record<string, unknown>) => PatchConfigFieldsMock(patch),
     CodingKnowledgeStats: vi.fn(async () => ({})),
     CodingKnowledgeCapacity: vi.fn(async () => ({})),
@@ -186,6 +199,52 @@ describe('ProgrammingToolsSettingsPanel external ACP agent', () => {
         fireEvent.change(screen.getByLabelText('认证参数（JSON）'), { target: { value: '{"methodId":"gemini-api-key"}' } });
 
         expect(PatchConfigFieldsMock).toHaveBeenCalledWith({ acp_agent_auth_params: '{"methodId":"gemini-api-key"}' });
+    });
+});
+
+describe('ProgrammingToolsSettingsPanel local ACP targets', () => {
+    it('lists the built-in and external targets and saves the cloud-bot toggle', async () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        expect(await screen.findByTestId('local-acp-target-antigravity')).toBeTruthy();
+        expect(screen.getByTestId('local-acp-target-maclaw')).toBeTruthy();
+        expect(screen.getByText(/云 Bot 只能使用已启用并勾选「允许云 Bot」的目标/)).toBeTruthy();
+        expect((screen.getByLabelText(/允许云 Bot/) as HTMLInputElement).checked).toBe(false);
+
+        fireEvent.click(screen.getByLabelText(/允许云 Bot/));
+        fireEvent.click(screen.getByRole('button', { name: '保存目标' }));
+
+        await waitFor(() => expect(SaveLocalACPTargetsMock).toHaveBeenCalled());
+        const saved = SaveLocalACPTargetsMock.mock.calls[0][0] as any[];
+        const ag = saved.find((t) => t.id === 'antigravity');
+        expect(ag).toBeTruthy();
+        expect(ag.allow_cloud_bots).toBe(true);
+        expect(ag.builtin).toBeFalsy();
+        const builtin = saved.find((t) => t.id === 'maclaw');
+        expect(builtin.builtin).toBe(true);
+        expect(builtin.kind).toBe('host');
+    });
+
+    it('runs the explicit handshake test only when asked', async () => {
+        render(
+            <ProgrammingToolsSettingsPanel
+                config={new corelib.AppConfig({})}
+                setConfig={vi.fn()}
+                lang="zh-Hans"
+            />,
+        );
+
+        await screen.findByTestId('local-acp-target-antigravity');
+        expect(ProbeLocalACPTargetMock).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByRole('button', { name: '测试握手' }));
+        await waitFor(() => expect(ProbeLocalACPTargetMock).toHaveBeenCalled());
+        expect(await screen.findByText(/握手成功/)).toBeTruthy();
     });
 });
 

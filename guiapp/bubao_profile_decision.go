@@ -22,6 +22,8 @@ const (
 	bubaoProfileClassCloseout      = "closeout"
 	bubaoProfileClassVisibleResult = "visible-result"
 	bubaoProfileClassRecentVisible = "recent-visible"
+	bubaoProfileClassContentPiece  = "content-piece"
+	bubaoProfileClassNewsBrief     = "news-brief"
 )
 
 // 开场白怎么说项目数。空串与 none 同义：窗口没有被截断。
@@ -160,6 +162,10 @@ func bubaoProfileProjectInClass(project BubaoProfileProject, profile BubaoUserPr
 		return project.Stale
 	case bubaoProfileClassVisibleResult, bubaoProfileClassRecentVisible:
 		return true
+	case bubaoProfileClassContentPiece:
+		return bubaoProfileProjectHasMaterial(project)
+	case bubaoProfileClassNewsBrief:
+		return true
 	default:
 		return false
 	}
@@ -183,6 +189,10 @@ func bubaoProfileProjectForClass(profile BubaoUserProfile, class string) (BubaoP
 			return project.Stale
 		})
 	case bubaoProfileClassVisibleResult, bubaoProfileClassRecentVisible:
+		return bubaoProfileMostRecent(profile.Projects, nil)
+	case bubaoProfileClassContentPiece:
+		return bubaoProfileMostRecent(profile.Projects, bubaoProfileProjectHasMaterial)
+	case bubaoProfileClassNewsBrief:
 		return bubaoProfileMostRecent(profile.Projects, nil)
 	default:
 		return BubaoProfileProject{}, false
@@ -766,6 +776,10 @@ func bubaoProfileBriefRuleWhy(suggestion BubaoProfileSuggestion) string {
 		return fmt.Sprintf("「%s」还没收尾", name)
 	case bubaoProfileClassCloseout:
 		return fmt.Sprintf("「%s」很久没人动了", name)
+	case bubaoProfileClassContentPiece:
+		return fmt.Sprintf("「%s」已经有素材了", name)
+	case bubaoProfileClassNewsBrief:
+		return fmt.Sprintf("「%s」一直在做", name)
 	default:
 		return fmt.Sprintf("「%s」还在动", name)
 	}
@@ -877,7 +891,13 @@ func bubaoProfileSuggestionPushesSchedule(suggestion BubaoProfileSuggestion, pro
 //
 // 雷区是硬过滤：命中雷区的建议这里就丢（§11.5）。
 func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, guards bubaoProfileHumanGuards) []BubaoProfileSuggestion {
-	class := bubaoProfileClassOf(profile)
+	return bubaoProfileFilterSuggestionsForClass(suggestions, profile, bubaoProfileClassOf(profile), guards)
+}
+
+// bubaoProfileFilterSuggestionsForClass 按指定的场景过滤（用户切换场景时用）。
+// 指定的场景没有合格项目就返回空，不改落到别的类。
+func bubaoProfileFilterSuggestionsForClass(suggestions []BubaoProfileSuggestion, profile BubaoUserProfile, class string, guards bubaoProfileHumanGuards) []BubaoProfileSuggestion {
+	class = strings.TrimSpace(class)
 	if class == "" {
 		return nil
 	}
@@ -904,6 +924,7 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 			continue
 		}
 		suggestion.Class = class
+		suggestion.Origin = "profile"
 		suggestion.ProjectPath = project.Path
 		suggestion.ProjectName = project.Name
 		if bubaoProfileProjectKey(project) == winnerKey {
@@ -926,11 +947,16 @@ func bubaoProfileFilterSuggestions(suggestions []BubaoProfileSuggestion, profile
 // tone 是人层影响措辞的那两样（办事偏好换动词、协作节奏换钟点）。
 func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profile BubaoUserProfile, tone bubaoProfileHumanTone) BubaoProfileSuggestion {
 	verb := bubaoProfileHandVerb(project, tone.WorkPatterns)
+	mode := "coding_dev"
+	if scenario, ok := bubaoProfileScenarioFor(class); ok && scenario.DefaultMode != "" {
+		mode = scenario.DefaultMode
+	}
 	suggestion := BubaoProfileSuggestion{
 		ProjectPath: project.Path,
 		ProjectName: project.Name,
-		Mode:        "coding_dev",
+		Mode:        mode,
 		Class:       class,
+		Origin:      "profile",
 	}
 	switch class {
 	case bubaoProfileClassSchedule:
@@ -946,6 +972,20 @@ func bubaoProfileRuleSuggestion(class string, project BubaoProfileProject, profi
 		suggestion.Title = fmt.Sprintf("把「%s」交接掉：它冷了太久了", project.Name)
 		suggestion.Why = fmt.Sprintf("「%s」很久没人动了，再不收就得从头看", project.Name)
 		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，%s，并把现在的状态写成一份交接说明。", project.Name, verb)
+	case bubaoProfileClassContentPiece:
+		suggestion.Title = fmt.Sprintf("用「%s」的素材出一版对外发布稿", project.Name)
+		suggestion.Why = fmt.Sprintf("「%s」已经有产出和素材了，整理成能直接发出去的一版最省事", project.Name)
+		suggestion.Prompt = fmt.Sprintf("在「%s」这个项目里，把现有素材整理成一篇对外发布稿，先列提纲给我看。", project.Name)
+	case bubaoProfileClassNewsBrief:
+		topic := strings.TrimSpace(project.Name)
+		if len(profile.Threads) > 0 && strings.TrimSpace(profile.Threads[0]) != "" {
+			topic = strings.TrimSpace(profile.Threads[0])
+		} else if profile.Focus != "" {
+			topic = profile.Focus
+		}
+		suggestion.Title = fmt.Sprintf("围绕「%s」整理一份今天的新闻简报", topic)
+		suggestion.Why = fmt.Sprintf("「%s」这一摊一直在做，顺手把「%s」相关的新闻过一遍", project.Name, topic)
+		suggestion.Prompt = fmt.Sprintf("围绕「%s」整理一份今天的新闻简报，附上来源；在「%s」这个项目里把摘录归档。", topic, project.Name)
 	default:
 		suggestion.Title = fmt.Sprintf("把「%s」做出一个能看的结果", project.Name)
 		suggestion.Why = fmt.Sprintf("「%s」是最近还在动的那一个，先把它做出能看的结果", project.Name)

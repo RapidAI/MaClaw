@@ -9,6 +9,7 @@ import { presetProviderDisplayName } from "./presetProviderLabel";
 import { isQoderProvider } from "./providerLogos";
 import type { AgentProviderSwitchTarget } from "./agentProviderSwitchOffer";
 import { BubaoModelAssignment } from "./BubaoModelAssignment";
+import { BubaoModelPairingCard } from "./BubaoModelPairingCard";
 
 type Profile = { provider_id?: string; model?: string; inherit_assistant?: boolean };
 type RoleAssignment = { provider_id?: string; model?: string; inherit_hub?: boolean };
@@ -1208,6 +1209,14 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                     profile={draft.bubao}
                     disabled={controlsLocked}
                     onChange={(next) => updateDraft(prev => prev ? { ...prev, bubao: next ?? undefined } : prev)}
+                />
+            )}
+
+            {section !== "roles" && (
+                <BubaoModelPairingCard
+                    lang={lang}
+                    providers={providers}
+                    disabled={controlsLocked}
                 />
             )}
 

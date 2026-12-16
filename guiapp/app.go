@@ -473,6 +473,7 @@ type App struct {
 	answerCache           *answerCacheStore
 	aiAssistantUIStateDB  *aiAssistantUIStateDatabase
 	bubaoChatStateDB      *bubaoChatStateDatabase
+	bubaoLineDB           *bubaoLineDatabase
 	maclawAppRunHistoryDB *maclawAppRunHistoryDatabase
 	maclawAppApprovalDB   *maclawAppApprovalDatabase
 	maclawAppInstallDB    *maclawAppInstallDatabase
@@ -4170,6 +4171,9 @@ func (a *App) shutdown(ctx context.Context) {
 	bubaoChatStateMu.Lock()
 	a.closeBubaoChatStateDBLocked()
 	bubaoChatStateMu.Unlock()
+	bubaoLineMu.Lock()
+	a.closeBubaoLineDBLocked()
+	bubaoLineMu.Unlock()
 	maclawAppRunHistoryMu.Lock()
 	a.closeMaclawAppRunHistoryDB()
 	maclawAppRunHistoryMu.Unlock()
@@ -7413,6 +7417,9 @@ func (a *App) resetPathBoundStateForDataDirChange() {
 	bubaoChatStateMu.Lock()
 	a.closeBubaoChatStateDBLocked()
 	bubaoChatStateMu.Unlock()
+	bubaoLineMu.Lock()
+	a.closeBubaoLineDBLocked()
+	bubaoLineMu.Unlock()
 	maclawAppRunHistoryMu.Lock()
 	a.closeMaclawAppRunHistoryDB()
 	maclawAppRunHistoryMu.Unlock()
@@ -10125,6 +10132,18 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				return corelib.AppConfig{}, err
 			}
 			cfg.BubaoTitlePetAnimated = &v
+		case "bubao_model_pairing":
+			// 结构化字段：显式校验枚举与两半的 provider/model，不走通用
+			// Schema 整块反序列化（那条路径会跳过校验）。
+			if err := applyBubaoModelPairingPatch(&cfg, value); err != nil {
+				return corelib.AppConfig{}, err
+			}
+		case "bubao_patrol_config":
+			// 结构化字段（P1-4）：模式/节奏/范围显式校验，定时项由保存后
+			// 的宿主钩子同步（见 bubaoPatrolSyncSchedule）。
+			if err := applyBubaoPatrolConfigPatch(&cfg, value); err != nil {
+				return corelib.AppConfig{}, err
+			}
 		case "show_coding_tool_entry":
 			v, err := boolField(key, value)
 			if err != nil {
@@ -11224,6 +11243,9 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 	}
 	if _, ok := patch["plugins_enabled"]; ok {
 		a.syncGoModuleEnabled(&cfg)
+	}
+	if _, ok := patch["bubao_patrol_config"]; ok && bubaoPatrolConfigSavedHook != nil {
+		bubaoPatrolConfigSavedHook(a, &cfg)
 	}
 	log.Printf("[config] PatchConfigFields:done fields=%d keys=%v", len(patch), configPatchKeys(patch))
 	return cfg, nil
@@ -13185,300 +13207,6 @@ func (a *App) getLatestNpmVersion(npmPath string, packageName string) (string, e
 		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-// ListPythonEnvironments returns a list of all available Python environments
-func (a *App) ListPythonEnvironments() []corelib.PythonEnvironment {
-	envs := []corelib.PythonEnvironment{}
-	// Add default "None" option
-	envs = append(envs, corelib.PythonEnvironment{
-		Name: "None (Default)",
-		Path: "",
-		Type: "system",
-	})
-	// Detect Conda environments
-	condaEnvs := a.detectCondaEnvironments()
-	envs = append(envs, condaEnvs...)
-	// Could add detection for virtualenv, venv, etc. here
-	return envs
-}
-
-// detectCondaEnvironments finds all Anaconda/Miniconda environments
-func (a *App) detectCondaEnvironments() []corelib.PythonEnvironment {
-	envs := []corelib.PythonEnvironment{}
-	envMap := make(map[string]corelib.PythonEnvironment)
-	// Helper to add env
-	addEnv := func(name, path string) {
-		if name == "" || path == "" {
-			return
-		}
-		if _, exists := envMap[name]; !exists {
-			a.log(a.tr("Found conda environment: %s at %s", name, path))
-			envMap[name] = corelib.PythonEnvironment{
-				Name: name,
-				Path: path,
-				Type: "conda",
-			}
-		}
-	}
-	// 1. Try 'conda env list'
-	condaCmd := a.findCondaCommand()
-	if condaCmd != "" {
-		a.log(a.tr("Using conda command: ") + condaCmd)
-		var cmd *exec.Cmd
-		if goruntime.GOOS == "windows" {
-			// Use platform-specific function to create command with hidden window
-			cmd = createCondaEnvListCmd(condaCmd)
-		} else {
-			cmd = exec.Command(condaCmd, "env", "list")
-		}
-		output, err := cmd.CombinedOutput()
-		if err == nil {
-			lines := strings.Split(string(output), "\n")
-			for _, line := range lines {
-				line = strings.TrimSpace(line)
-				// Skip comments and empty lines
-				if line == "" || strings.HasPrefix(line, "#") {
-					continue
-				}
-				parts := strings.Fields(line)
-				if len(parts) == 0 {
-					continue
-				}
-				var name, path string
-				// Handle parsing
-				// Case 1: "* /path" (unnamed, active)
-				// Case 2: "/path" (unnamed)
-				// Case 3: "name * /path" (named, active)
-				// Case 4: "name /path" (named)
-				firstIsPath := strings.Contains(parts[0], "/") || strings.Contains(parts[0], "\\") || (goruntime.GOOS == "windows" && strings.Contains(parts[0], ":"))
-				if parts[0] == "*" {
-					// Case 1
-					if len(parts) > 1 {
-						path = strings.Join(parts[1:], " ")
-						name = filepath.Base(path)
-					}
-				} else if firstIsPath {
-					// Case 2
-					path = strings.Join(parts, " ")
-					name = filepath.Base(path)
-				} else {
-					// Case 3 or 4
-					name = parts[0]
-					if len(parts) > 1 {
-						startIdx := 1
-						if parts[1] == "*" {
-							startIdx = 2
-						}
-						if startIdx < len(parts) {
-							path = strings.Join(parts[startIdx:], " ")
-						}
-					}
-				}
-				addEnv(name, path)
-			}
-		} else {
-			// Only log as info, not error - conda command failed but this is not critical
-			a.log(a.tr("Note: Unable to list conda environments via command (conda may not be fully initialized): ") + err.Error())
-		}
-	}
-	// 2. Scan common env directories (Fallback/Augment)
-	roots := []string{}
-	// Conda installation root envs
-	condaRoot := a.getCondaRoot()
-	if condaRoot != "" {
-		roots = append(roots, filepath.Join(condaRoot, "envs"))
-		// Also add root environment (base)
-		addEnv("base", condaRoot)
-	}
-	// User .conda envs
-	home, _ := os.UserHomeDir()
-	roots = append(roots, filepath.Join(home, ".conda", "envs"))
-	for _, root := range roots {
-		entries, err := os.ReadDir(root)
-		if err == nil {
-			for _, entry := range entries {
-				if entry.IsDir() {
-					addEnv(entry.Name(), filepath.Join(root, entry.Name()))
-				}
-			}
-		}
-	}
-	// Convert map to slice
-	for _, env := range envMap {
-		envs = append(envs, env)
-	}
-	// Only log if conda environments were found
-	if len(envs) > 0 {
-		a.log(a.tr("Total conda environments found: %d", len(envs)))
-	}
-	return envs
-}
-
-// findCondaCommand tries to locate the conda executable
-func (a *App) findCondaCommand() string {
-	// Try common conda command names (include .bat for Windows)
-	condaCmds := []string{"conda.exe", "conda.bat", "conda"}
-	// First check CONDA_EXE environment variable
-	if condaExe := os.Getenv("CONDA_EXE"); condaExe != "" {
-		if _, err := os.Stat(condaExe); err == nil {
-			a.log(a.tr("Found conda from CONDA_EXE: ") + condaExe)
-			return condaExe
-		}
-	}
-	for _, cmd := range condaCmds {
-		// Check if command exists in PATH
-		if path, err := exec.LookPath(cmd); err == nil {
-			a.log(a.tr("Found conda in PATH: ") + path)
-			return path
-		}
-	}
-	// Try common installation paths
-	commonPaths := a.getCommonCondaPaths()
-	a.log(a.tr("Searching for conda in %d common paths...", len(commonPaths)))
-	for _, basePath := range commonPaths {
-		// Check if the base path exists first
-		if _, err := os.Stat(basePath); os.IsNotExist(err) {
-			continue
-		}
-		for _, cmd := range condaCmds {
-			fullPath := filepath.Join(basePath, cmd)
-			if _, err := os.Stat(fullPath); err == nil {
-				a.log(a.tr("Found conda at: ") + fullPath)
-				return fullPath
-			}
-			// Also check in Scripts subdirectory (Windows)
-			scriptsPath := filepath.Join(basePath, "Scripts", cmd)
-			if _, err := os.Stat(scriptsPath); err == nil {
-				a.log(a.tr("Found conda at: ") + scriptsPath)
-				return scriptsPath
-			}
-			// Check in condabin subdirectory (newer Anaconda installations)
-			condabinPath := filepath.Join(basePath, "condabin", cmd)
-			if _, err := os.Stat(condabinPath); err == nil {
-				a.log(a.tr("Found conda at: ") + condabinPath)
-				return condabinPath
-			}
-			// Check in bin subdirectory (Linux/macOS)
-			binPath := filepath.Join(basePath, "bin", cmd)
-			if _, err := os.Stat(binPath); err == nil {
-				a.log(a.tr("Found conda at: ") + binPath)
-				return binPath
-			}
-		}
-	}
-	// No need to log if conda not found - it's normal if user doesn't use conda
-	return ""
-}
-
-// getCommonCondaPaths returns platform-specific common conda installation paths
-func (a *App) getCommonCondaPaths() []string {
-	paths := []string{}
-	homeDir := a.GetUserHomeDir()
-	// Check CONDA_PREFIX environment variable first
-	if condaPrefix := os.Getenv("CONDA_PREFIX"); condaPrefix != "" {
-		paths = append(paths, condaPrefix)
-	}
-	// Check CONDA_EXE environment variable
-	if condaExe := os.Getenv("CONDA_EXE"); condaExe != "" {
-		// CONDA_EXE points to the conda executable, go up to get root
-		condaDir := filepath.Dir(condaExe)
-		if strings.HasSuffix(strings.ToLower(condaDir), "scripts") ||
-			strings.HasSuffix(strings.ToLower(condaDir), "library\\bin") {
-			paths = append(paths, filepath.Dir(condaDir))
-		} else {
-			paths = append(paths, condaDir)
-		}
-	}
-	// User home directory paths
-	paths = append(paths,
-		filepath.Join(homeDir, "anaconda3"),
-		filepath.Join(homeDir, "miniconda3"),
-		filepath.Join(homeDir, "Anaconda3"),
-		filepath.Join(homeDir, "Miniconda3"),
-	)
-	// macOS common paths
-	if goruntime.GOOS == "darwin" {
-		paths = append(paths,
-			"/opt/anaconda3",
-			"/opt/miniconda3",
-			"/usr/local/anaconda3",
-			"/usr/local/miniconda3",
-			"/opt/homebrew/anaconda3",
-			"/opt/homebrew/miniconda3",
-			"/opt/homebrew/Caskroom/miniconda/base",
-			"/opt/homebrew/Caskroom/anaconda/base",
-			"/usr/local/Caskroom/miniconda/base",
-			"/usr/local/Caskroom/anaconda/base",
-		)
-	}
-	// AppData Local paths (Windows common location)
-	appDataLocal := os.Getenv("LOCALAPPDATA")
-	if appDataLocal != "" {
-		paths = append(paths,
-			filepath.Join(appDataLocal, "anaconda3"),
-			filepath.Join(appDataLocal, "miniconda3"),
-			filepath.Join(appDataLocal, "Continuum", "anaconda3"),
-			filepath.Join(appDataLocal, "Continuum", "miniconda3"),
-		)
-	}
-	// ProgramData paths (all users installation)
-	programData := os.Getenv("ProgramData")
-	if programData == "" {
-		programData = "C:\\ProgramData"
-	}
-	paths = append(paths,
-		filepath.Join(programData, "anaconda3"),
-		filepath.Join(programData, "miniconda3"),
-		filepath.Join(programData, "Anaconda3"),
-		filepath.Join(programData, "Miniconda3"),
-	)
-	// Common drive root installations
-	for _, drive := range []string{"C:", "D:", "E:"} {
-		root := drive + string(filepath.Separator)
-		paths = append(paths,
-			filepath.Join(root, "anaconda3"),
-			filepath.Join(root, "miniconda3"),
-			filepath.Join(root, "Anaconda3"),
-			filepath.Join(root, "Miniconda3"),
-			filepath.Join(root, "ProgramData", "anaconda3"),
-			filepath.Join(root, "ProgramData", "miniconda3"),
-		)
-	}
-	return paths
-}
-
-// getCondaRoot finds the conda installation root directory
-func (a *App) getCondaRoot() string {
-	// First try to get from conda command location
-	condaCmd := a.findCondaCommand()
-	if condaCmd != "" {
-		// If conda is in PATH or found directly, parse its path
-		// Conda executable is usually in [root]/Scripts/conda.exe or [root]/bin/conda
-		condaDir := filepath.Dir(condaCmd)
-		// Check if we're in Scripts or bin directory
-		if strings.HasSuffix(strings.ToLower(condaDir), "scripts") ||
-			strings.HasSuffix(strings.ToLower(condaDir), "bin") {
-			// Go up one level to get the root
-			return filepath.Dir(condaDir)
-		}
-		// Otherwise, condaDir itself might be the root
-		return condaDir
-	}
-	// If not found, try common installation paths
-	commonPaths := a.getCommonCondaPaths()
-	for _, path := range commonPaths {
-		// Check if activate.bat exists (Windows) or activate exists (Unix)
-		activateScript := filepath.Join(path, "Scripts", "activate.bat")
-		if _, err := os.Stat(activateScript); err == nil {
-			return path
-		}
-		activateScript = filepath.Join(path, "bin", "activate")
-		if _, err := os.Stat(activateScript); err == nil {
-			return path
-		}
-	}
-	return ""
 }
 
 type SystemInfo struct {

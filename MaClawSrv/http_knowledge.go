@@ -551,6 +551,70 @@ func removeUploadedKnowledgeFiles(uploads []uploadedKnowledgeFile) {
 	}
 }
 
+// resolveKnowledgeImportDirectoryPath validates a caller-supplied directory
+// for knowledge import. A direct loopback operator may import arbitrary local
+// directories (except the server's own state/log directories), while remote
+// callers are confined to MACLAW_KNOWLEDGE_IMPORT_ROOTS. Symlinks are resolved
+// before the containment check so a link inside an allowed root cannot escape.
+func (s *HTTPServer) resolveKnowledgeImportDirectoryPath(r *http.Request, raw string) (string, int, string) {
+	abs, err := filepath.Abs(strings.TrimSpace(raw))
+	if err != nil {
+		return "", http.StatusBadRequest, "invalid directory path"
+	}
+	info, err := os.Stat(abs)
+	if err != nil {
+		return "", http.StatusBadRequest, "directory does not exist"
+	}
+	if !info.IsDir() {
+		return "", http.StatusBadRequest, "path is not a directory"
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", http.StatusBadRequest, "directory does not exist"
+	}
+	dataRoot := strings.TrimSpace(s.svc.DataRoot())
+	if dataRoot != "" {
+		rootResolved, rootErr := filepath.EvalSymlinks(dataRoot)
+		if rootErr != nil {
+			rootResolved = filepath.Clean(dataRoot)
+		}
+		if rel, relErr := filepath.Rel(rootResolved, resolved); relErr == nil && !filepath.IsAbs(rel) && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// The server's own data directory holds admin state, logs,
+			// databases and other tenants' content; never import from it.
+			return "", http.StatusForbidden, "directory is not available for knowledge import"
+		}
+	}
+	if adminSetupRequestIsLocal(r) {
+		return resolved, 0, ""
+	}
+	rawRoots := strings.TrimSpace(os.Getenv("MACLAW_KNOWLEDGE_IMPORT_ROOTS"))
+	if rawRoots == "" {
+		return "", http.StatusForbidden, "remote knowledge directory import is disabled; configure MACLAW_KNOWLEDGE_IMPORT_ROOTS or import from the local machine"
+	}
+	for _, entry := range filepath.SplitList(rawRoots) {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		root, err := filepath.Abs(entry)
+		if err != nil {
+			continue
+		}
+		if resolvedRoot, err := filepath.EvalSymlinks(root); err == nil {
+			root = resolvedRoot
+		}
+		rel, err := filepath.Rel(root, resolved)
+		if err != nil || filepath.IsAbs(rel) {
+			continue
+		}
+		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return resolved, 0, ""
+	}
+	return "", http.StatusForbidden, "directory is outside the allowed knowledge import roots"
+}
+
 func (s *HTTPServer) handleKnowledgeImportDirectory(w http.ResponseWriter, r *http.Request, p agentservice.Principal) {
 	if !s.requireKnowledge(w) {
 		return
@@ -568,8 +632,9 @@ func (s *HTTPServer) handleKnowledgeImportDirectory(w http.ResponseWriter, r *ht
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path is required"})
 		return
 	}
-	if _, err := os.Stat(req.Path); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "directory does not exist"})
+	importPath, status, reason := s.resolveKnowledgeImportDirectoryPath(r, req.Path)
+	if status != 0 {
+		writeJSON(w, status, map[string]string{"error": reason})
 		return
 	}
 	officeReadConfig, err := s.knowledgeOfficeReadConfigForPrincipal(r.Context(), p)
@@ -578,10 +643,10 @@ func (s *HTTPServer) handleKnowledgeImportDirectory(w http.ResponseWriter, r *ht
 		return
 	}
 
-	job, admissionErr := s.admitUserJob(r, p, "knowledge_import_directory", agentruntime.JobRecoveryPolicyReconcile, agentruntime.JobRetryPolicy{}, map[string]any{"path": req.Path, "topic_hint": req.TopicHint, "labels": req.Labels}, func(ctx context.Context) (any, error) {
-		return executeRecordedJobEffect(ctx, "knowledge.import.directory", map[string]any{"operation": "import_directory", "path_digest": shortSkillArchiveDigest(req.Path)}, true, func(ctx context.Context) (any, string, error) {
+	job, admissionErr := s.admitUserJob(r, p, "knowledge_import_directory", agentruntime.JobRecoveryPolicyReconcile, agentruntime.JobRetryPolicy{}, map[string]any{"path": importPath, "topic_hint": req.TopicHint, "labels": req.Labels}, func(ctx context.Context) (any, error) {
+		return executeRecordedJobEffect(ctx, "knowledge.import.directory", map[string]any{"operation": "import_directory", "path_digest": shortSkillArchiveDigest(importPath)}, true, func(ctx context.Context) (any, string, error) {
 			store := s.knowledgeMgr.Store()
-			result, err := store.ImportDirectory(ctx, knowledge.DirectoryImportRequest{RootPath: req.Path, OwnerID: p.UserID, TenantID: p.TenantID, TopicHint: req.TopicHint, Labels: splitLabels(req.Labels), Recursive: true, OfficeReadConfig: officeReadConfig})
+			result, err := store.ImportDirectory(ctx, knowledge.DirectoryImportRequest{RootPath: importPath, OwnerID: p.UserID, TenantID: p.TenantID, TopicHint: req.TopicHint, Labels: splitLabels(req.Labels), Recursive: true, OfficeReadConfig: officeReadConfig})
 			return sanitizeKnowledgeDirectoryImportResultForAPI(s.svc.DataRoot(), result), knowledgeEffectResourceID(result), err
 		})
 	})

@@ -391,8 +391,8 @@ func RunMigrations(db *sql.DB) error {
 	usage_weekly_used REAL NOT NULL DEFAULT 0,
 	usage_monthly_start TEXT NOT NULL DEFAULT '',
 	usage_monthly_used REAL NOT NULL DEFAULT 0
-);`, 
-		`CREATE INDEX IF NOT EXISTS idx_llm_service_grants_tenant ON llm_service_grants(tenant_id, seq);`, 
+);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_grants_tenant ON llm_service_grants(tenant_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS llm_service_grant_usage_events (
 	tenant_id TEXT NOT NULL,
 	grant_seq INTEGER NOT NULL,
@@ -400,7 +400,7 @@ func RunMigrations(db *sql.DB) error {
 	occurred_at TEXT NOT NULL DEFAULT '',
 	credits_used REAL NOT NULL DEFAULT 0,
 	PRIMARY KEY (tenant_id, grant_seq, seq)
-);`, 
+);`,
 		`CREATE TABLE IF NOT EXISTS llm_service_billing_reservations (
 	seq INTEGER PRIMARY KEY,
 	tenant_id TEXT NOT NULL,
@@ -416,8 +416,8 @@ func RunMigrations(db *sql.DB) error {
 	expires_at TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL DEFAULT ''
-);`, 
-		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_reservations_tenant ON llm_service_billing_reservations(tenant_id, seq);`, 
+);`,
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_reservations_tenant ON llm_service_billing_reservations(tenant_id, seq);`,
 		`CREATE TABLE IF NOT EXISTS llm_service_billing_ledger (
 	seq INTEGER PRIMARY KEY,
 	tenant_id TEXT NOT NULL,
@@ -447,13 +447,13 @@ func RunMigrations(db *sql.DB) error {
 	billing_group_multiplier REAL NOT NULL DEFAULT 0,
 	pricing_json TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL DEFAULT ''
-);`, 
+);`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_service_billing_ledger_request ON llm_service_billing_ledger(tenant_id, request_id);`,
 		// The settlement-entry lookup compares the request id case-insensitively,
 		// so the unique index above (BINARY collation) cannot serve it. Without
 		// this expression index every point lookup scans the tenant's whole
 		// ledger window, and the token-bank path does one lookup per request.
-		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_ledger_request_lower ON llm_service_billing_ledger(tenant_id, lower(request_id));`, 
+		`CREATE INDEX IF NOT EXISTS idx_llm_service_billing_ledger_request_lower ON llm_service_billing_ledger(tenant_id, lower(request_id));`,
 		`CREATE TABLE IF NOT EXISTS llm_service_registry_imports (
 	tenant_id TEXT NOT NULL,
 	settings_key TEXT NOT NULL,
@@ -462,7 +462,7 @@ func RunMigrations(db *sql.DB) error {
 	reservations INTEGER NOT NULL DEFAULT 0,
 	ledger INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (tenant_id, settings_key)
-);`, 
+);`,
 		`CREATE TABLE IF NOT EXISTS viewer_tokens (
 			id TEXT PRIMARY KEY,
 			user_id TEXT NOT NULL,
@@ -1340,6 +1340,119 @@ func RunMigrations(db *sql.DB) error {
 			source_bytes INTEGER NOT NULL DEFAULT 0,
 			imported_at TEXT NOT NULL DEFAULT ''
 		);`,
+		// Card-store orders used to live as one JSON document per tenant in
+		// system_settings, so every lookup parsed the whole history and every
+		// write rewrote it. Each order is one row now.
+		`CREATE TABLE IF NOT EXISTS card_store_orders (
+			seq INTEGER PRIMARY KEY AUTOINCREMENT,
+			tenant_id TEXT NOT NULL DEFAULT 'tenant_default',
+			order_no TEXT NOT NULL,
+			order_tenant_id TEXT NOT NULL DEFAULT '',
+			user_id TEXT NOT NULL DEFAULT '',
+			product_id TEXT NOT NULL DEFAULT '',
+			product_label TEXT NOT NULL DEFAULT '',
+			email TEXT NOT NULL DEFAULT '',
+			secondary_email TEXT NOT NULL DEFAULT '',
+			amount REAL NOT NULL DEFAULT 0,
+			status TEXT NOT NULL DEFAULT '',
+			payment_mode TEXT NOT NULL DEFAULT '',
+			pay_type TEXT NOT NULL DEFAULT '',
+			pay_channel TEXT NOT NULL DEFAULT '',
+			pay_channel_label TEXT NOT NULL DEFAULT '',
+			payee TEXT NOT NULL DEFAULT '',
+			pay_code TEXT NOT NULL DEFAULT '',
+			pay_qr_url TEXT NOT NULL DEFAULT '',
+			pay_deep_link TEXT NOT NULL DEFAULT '',
+			pay_instruction TEXT NOT NULL DEFAULT '',
+			payment_id TEXT NOT NULL DEFAULT '',
+			pay_url TEXT NOT NULL DEFAULT '',
+			payment_msg TEXT NOT NULL DEFAULT '',
+			actual_pay_amount TEXT NOT NULL DEFAULT '',
+			pay_time TEXT NOT NULL DEFAULT '',
+			platform_order_no TEXT NOT NULL DEFAULT '',
+			channel_order_no TEXT NOT NULL DEFAULT '',
+			trade_type TEXT NOT NULL DEFAULT '',
+			card_id TEXT NOT NULL DEFAULT '',
+			encrypted_code TEXT NOT NULL DEFAULT '',
+			mail_status TEXT NOT NULL DEFAULT '',
+			mail_error TEXT NOT NULL DEFAULT '',
+			auto_redeemed_at TEXT NOT NULL DEFAULT '',
+			auto_redeem_error TEXT NOT NULL DEFAULT '',
+			admin_approve_token_hash TEXT NOT NULL DEFAULT '',
+			admin_delete_token_hash TEXT NOT NULL DEFAULT '',
+			opened_payment_at TEXT NOT NULL DEFAULT '',
+			reminder_mail_status TEXT NOT NULL DEFAULT '',
+			reminder_mail_error TEXT NOT NULL DEFAULT '',
+			reminder_mail_sent_at TEXT NOT NULL DEFAULT '',
+			reviewed_by TEXT NOT NULL DEFAULT '',
+			reviewed_at TEXT NOT NULL DEFAULT '',
+			review_note TEXT NOT NULL DEFAULT '',
+			paid_at TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_card_store_orders_tenant_order ON card_store_orders(tenant_id, order_no);`,
+		`CREATE INDEX IF NOT EXISTS idx_card_store_orders_tenant_created ON card_store_orders(tenant_id, created_at DESC, seq ASC);`,
+		// CardStorePayCodeExists compares TRIM(pay_code), so the index has to
+		// index that same expression or the lookup scans the tenant partition.
+		`CREATE INDEX IF NOT EXISTS idx_card_store_orders_tenant_pay_code_trim ON card_store_orders(tenant_id, TRIM(pay_code) COLLATE NOCASE);`,
+		// The platform provider registry used to be one JSON document. Providers
+		// and their variable-length child lists are separate rows now.
+		`CREATE TABLE IF NOT EXISTS platform_providers (
+			platform_id TEXT PRIMARY KEY COLLATE NOCASE,
+			platform_name TEXT NOT NULL DEFAULT '',
+			callback_base_url TEXT NOT NULL DEFAULT '',
+			public_key_pem TEXT NOT NULL DEFAULT '',
+			public_key_fingerprint TEXT NOT NULL DEFAULT '',
+			virtual_mail_domain TEXT NOT NULL DEFAULT '',
+			callback_secret TEXT NOT NULL DEFAULT '',
+			registration_status TEXT NOT NULL DEFAULT '',
+			registration_request_id TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS platform_provider_features (
+			platform_id TEXT NOT NULL,
+			position INTEGER NOT NULL DEFAULT 0,
+			feature TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (platform_id, position)
+		);`,
+		`CREATE TABLE IF NOT EXISTS platform_provider_tenant_domains (
+			platform_id TEXT NOT NULL,
+			position INTEGER NOT NULL DEFAULT 0,
+			tenant_id TEXT NOT NULL DEFAULT '',
+			tenant_code TEXT NOT NULL DEFAULT '',
+			tenant_name TEXT NOT NULL DEFAULT '',
+			hub_tenant_id TEXT NOT NULL DEFAULT '',
+			hub_tenant_code TEXT NOT NULL DEFAULT '',
+			virtual_mail_domain TEXT NOT NULL DEFAULT '',
+			status TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (platform_id, position)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_platform_provider_tenant_domains_tenant ON platform_provider_tenant_domains(hub_tenant_id, tenant_id);`,
+		// Signed-request nonces are atomic primary-key rows instead of a JSON
+		// map rewritten by every signed request. platform_id is stored trimmed
+		// and lower-cased so a case-variant header cannot bypass replay checks.
+		`CREATE TABLE IF NOT EXISTS platform_request_nonces (
+			platform_id TEXT NOT NULL,
+			nonce TEXT NOT NULL,
+			created_at_ns INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (platform_id, nonce)
+		);`,
+		`CREATE INDEX IF NOT EXISTS idx_platform_request_nonces_created_at ON platform_request_nonces(created_at_ns);`,
+		`CREATE TABLE IF NOT EXISTS maclawsrv_runtimes (
+			runtime_id TEXT PRIMARY KEY,
+			base_url TEXT NOT NULL DEFAULT '',
+			admin_secret TEXT NOT NULL DEFAULT '',
+			created_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		);`,
+		`CREATE TABLE IF NOT EXISTS maclawsrv_runtime_tenants (
+			runtime_id TEXT NOT NULL,
+			position INTEGER NOT NULL DEFAULT 0,
+			tenant_id TEXT NOT NULL DEFAULT '',
+			PRIMARY KEY (runtime_id, position)
+		);`,
 	}
 
 	for _, stmt := range stmts {
@@ -1829,6 +1942,14 @@ func RunMigrations(db *sql.DB) error {
     ON github_repo_maint_deliveries(machine_id, status, created_at)`,
 		`ALTER TABLE capability_versions ADD COLUMN approved_permissions TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE capability_versions ADD COLUMN package_zip BLOB`,
+		// Superseded by idx_card_store_orders_tenant_pay_code_trim; the plain
+		// column index cannot serve the TRIM(pay_code) lookup.
+		`DROP INDEX IF EXISTS idx_card_store_orders_tenant_pay_code`,
+		// Nonces are keyed by the provider id folded to lower case. Fold any
+		// rows written with the raw header spelling and collapse duplicates so
+		// a case-variant replay cannot match a separate legacy row.
+		`DELETE FROM platform_request_nonces WHERE rowid NOT IN (SELECT MIN(rowid) FROM platform_request_nonces GROUP BY lower(trim(platform_id)), nonce)`,
+		`UPDATE platform_request_nonces SET platform_id = lower(trim(platform_id)) WHERE platform_id <> lower(trim(platform_id))`,
 	)
 
 	for _, stmt := range alterStmts {

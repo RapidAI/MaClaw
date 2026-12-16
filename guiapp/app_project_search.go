@@ -614,7 +614,7 @@ func (a *App) SearchTasks(query string, limit int) []ProjectSearchResult {
 		results = append(results, result)
 	}
 	if strings.TrimSpace(query) == "" {
-		return capTaskSearchResultsKeepingCloudWorkspaces(results, limit)
+		return capTaskSearchResultsKeepingCloudWorkspaces(sortTaskSearchResultsByRunRecency(results), limit)
 	}
 	if len(results) > limit {
 		return results[:limit]
@@ -5487,6 +5487,11 @@ type taskListStatusSource struct {
 	updated map[string]time.Time
 	shared  map[string]struct{}
 	live    map[string]struct{}
+	// runDone is each task's last finished foreground run; now is one clock
+	// read per pass so every live row in the same list carries the same
+	// "activity now" stamp. Both feed bumpTaskRowRunRecency.
+	runDone map[string]time.Time
+	now     time.Time
 }
 
 // collectTaskListStatusSource loads V2 snapshots, the coding ledger, shared
@@ -5509,12 +5514,15 @@ func (a *App) collectTaskListStatusSource(shareRecords []memory.ProjectRecord, i
 		updated: updated,
 		shared:  codingRuntimeRefShareCounts(shareRecords, include),
 		live:    taskListLiveOwners(),
+		runDone: taskListRunDoneTimes(),
+		now:     time.Now(),
 	}
 }
 
 // applyTaskListStatusSource writes one row from a collected status pass.
 func (a *App) applyTaskListStatusSource(result *ProjectSearchResult, workflowPath string, source taskListStatusSource) {
 	a.applyTaskListWorkflow(result, workflowPath, source.v2, source.active, source.updated, source.shared, source.live)
+	bumpTaskRowRunRecency(result, source.runDone, source.live, source.now)
 }
 
 // applyTaskListWorkflow attaches one task's status. The task's own snapshot
@@ -5575,6 +5583,76 @@ func (a *App) applyTaskListWorkflow(result *ProjectSearchResult, workflowPath st
 		rememberCloudWorkspaceLocalRun(id, result.ActiveWorkflow)
 		result.ActiveWorkflow = overlayRemoteCloudWorkspaceRunStatus(id, result.ActiveWorkflow)
 	}
+}
+
+// bumpTaskRowRunRecency moves the row's displayed time up to its last run.
+// The sidebar sorts and labels every row by `last_activity`, but the index
+// stamp behind it only advances when a memory entry is written for the
+// project — a turn that is still running, or a run whose facts live outside
+// the memory store, left the row parked at its creation-era time while
+// brand-new tasks floated above it. The run facts close that gap, and only
+// upward: a run in flight counts as activity now; a finished run counts at
+// its completion clock (the foreground loop's own last-done time, else the
+// newest dated snapshot/ledger/outcome the status pass already attached);
+// an older run never pulls the row back.
+func bumpTaskRowRunRecency(result *ProjectSearchResult, runDone map[string]time.Time, liveOwners map[string]struct{}, now time.Time) {
+	if result == nil || now.IsZero() {
+		return
+	}
+	var recency time.Time
+	if taskSessionIsExecuting(result.ProjectPath, liveOwners) {
+		recency = now
+	}
+	if done, ok := runDone[normalizeRecentTaskPathKey(result.ProjectPath)]; ok && done.After(recency) {
+		recency = done
+	}
+	if state := result.ActiveWorkflow; state != nil && state.UpdatedAt.After(recency) {
+		recency = state.UpdatedAt
+	}
+	if recency.IsZero() {
+		return
+	}
+	current := time.Time{}
+	if stamp := strings.TrimSpace(result.LastActivity); stamp != "" {
+		parsed, err := time.Parse(time.RFC3339, stamp)
+		if err != nil {
+			return
+		}
+		current = parsed
+	}
+	if recency.After(current) {
+		result.LastActivity = recency.Format(time.RFC3339)
+	}
+}
+
+// sortTaskSearchResultsByRunRecency orders the list newest-run first — the
+// same rule the sidebar applies to every row. The index hands records out in
+// memory-write order, and bumpTaskRowRunRecency may have moved a row's
+// displayed run time past its neighbours; the cap below keeps the FRONT of
+// the list, so it must judge recency by the run time, not the memory-write
+// clock, or a small limit still hides the most active task. Unparseable
+// stamps sort as the oldest.
+func sortTaskSearchResultsByRunRecency(results []ProjectSearchResult) []ProjectSearchResult {
+	if len(results) <= 1 {
+		return results
+	}
+	rows := make([]struct {
+		result ProjectSearchResult
+		at     time.Time
+	}, len(results))
+	for i := range results {
+		rows[i].result = results[i]
+		if parsed, err := time.Parse(time.RFC3339, results[i].LastActivity); err == nil {
+			rows[i].at = parsed
+		}
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rows[i].at.After(rows[j].at)
+	})
+	for i := range rows {
+		results[i] = rows[i].result
+	}
+	return results
 }
 
 // liveRunningTaskWorkflow reports a task that is executing right now as
@@ -5824,6 +5902,38 @@ func taskListLiveOwners() map[string]struct{} {
 			continue
 		}
 		out[key] = struct{}{}
+	}
+	return out
+}
+
+// taskListRunDoneTimes maps each task directory to when its foreground loop
+// last finished (an assistant turn, a coding run, a goal wave). The index's
+// LastActivity only advances when a memory entry is written for the project,
+// so a task whose runs never land an entry — remote deployments, tool-only
+// sessions — kept its creation-era stamp and sank below brand-new tasks even
+// while it was the most active thing on the machine. The run clock closes
+// that gap: the row's displayed time becomes the last run, not the last
+// memory write.
+func taskListRunDoneTimes() map[string]time.Time {
+	foregroundAgentOwners.mu.Lock()
+	defer foregroundAgentOwners.mu.Unlock()
+	if len(foregroundAgentOwners.lastDoneNs) == 0 {
+		return nil
+	}
+	out := make(map[string]time.Time, len(foregroundAgentOwners.lastDoneNs))
+	for owner, doneNs := range foregroundAgentOwners.lastDoneNs {
+		if doneNs <= 0 {
+			continue
+		}
+		key := normalizeRecentTaskPathKey(projectPathFromSessionOwnerID(owner))
+		if key == "" {
+			continue
+		}
+		done := time.Unix(0, doneNs)
+		if prev, ok := out[key]; ok && prev.After(done) {
+			continue
+		}
+		out[key] = done
 	}
 	return out
 }

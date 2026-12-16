@@ -15,6 +15,7 @@ import { resetCloudAgentsEnabledForTests } from '../cloudAgentAvailability';
 import { resetCloudTaskPlaceForTests } from '../taskPlace';
 import { applyStewardReport, applyStewardRoute, parseStewardReport, planStewardTurn, resetStewardForTests, stewardReportSentence, stewardTaskByMBotRequest, type BubaoProfileRef, type BubaoProviderRef, type StewardReport } from '../bubaoSteward';
 import { appendBubaoBriefingMessage, appendBubaoChatMessage, bubaoChatHydrationSettledForTests, getBubaoChatMessages, resetBubaoChatForTests, setBubaoChatPersistBridgeForTests, BUBAO_CHAT_HOT_MESSAGES, type BubaoChatPersistedState } from '../bubaoChat';
+import { flushBubaoChatDigestNow } from '../bubaoChatDigest';
 import { normalizeBubaoProfileBriefing, type BubaoProfileBriefing } from '../bubaoProfile';
 import { resetBubaoInputHistoryForTests } from '../bubaoInputHistory';
 import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
@@ -52,6 +53,7 @@ const {
     bubaoDispatchPlanMock,
     bubaoConnectorsMock,
     bubaoProfileBriefingMock,
+    bubaoProfileSwitchClassMock,
     bubaoRunMBotTaskMock,
     bubaoStopTaskMock,
     bubaoSendCommandMock,
@@ -60,13 +62,19 @@ const {
     bubaoOpsTurnMock,
     bubaoOpsConfirmMock,
     bubaoTaskStatusMock,
+    bubaoPatrolConfirmMock,
     bubaoChatRotateSessionMock,
     bubaoChatListSessionsMock,
     bubaoChatLoadSessionMock,
+    bubaoChatDigestGetMock,
+    bubaoChatDigestUpdateMock,
+    bubaoChatDigestResumeMock,
     listTasksMock,
     bubaoComposeReplyMock,
     setBubaoPetWorkingMock,
     resolveBubaoModelMock,
+    resolveBubaoPairingMock,
+    patchConfigFieldsMock,
     saveConfigMock,
     createScheduledTaskMock,
     pauseScheduledTaskMock,
@@ -110,6 +118,7 @@ const {
     bubaoDispatchPlanMock: vi.fn(),
     bubaoConnectorsMock: vi.fn(),
     bubaoProfileBriefingMock: vi.fn(),
+    bubaoProfileSwitchClassMock: vi.fn(),
     bubaoRunMBotTaskMock: vi.fn(),
     bubaoStopTaskMock: vi.fn(),
     bubaoSendCommandMock: vi.fn(),
@@ -118,13 +127,19 @@ const {
     bubaoOpsTurnMock: vi.fn(),
     bubaoOpsConfirmMock: vi.fn(),
     bubaoTaskStatusMock: vi.fn(),
+    bubaoPatrolConfirmMock: vi.fn(),
     bubaoChatRotateSessionMock: vi.fn(),
     bubaoChatListSessionsMock: vi.fn(),
     bubaoChatLoadSessionMock: vi.fn(),
+    bubaoChatDigestGetMock: vi.fn(),
+    bubaoChatDigestUpdateMock: vi.fn(),
+    bubaoChatDigestResumeMock: vi.fn(),
     listTasksMock: vi.fn(),
     bubaoComposeReplyMock: vi.fn(),
     setBubaoPetWorkingMock: vi.fn(),
     resolveBubaoModelMock: vi.fn(),
+    resolveBubaoPairingMock: vi.fn(),
+    patchConfigFieldsMock: vi.fn(),
     saveConfigMock: vi.fn(),
     createScheduledTaskMock: vi.fn(),
     pauseScheduledTaskMock: vi.fn(),
@@ -235,6 +250,7 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoDispatchPlan: (...args: unknown[]) => bubaoDispatchPlanMock(...args),
     BubaoConnectors: (...args: unknown[]) => bubaoConnectorsMock(...args),
     BubaoProfileBriefing: (...args: unknown[]) => bubaoProfileBriefingMock(...args),
+    BubaoProfileSwitchClass: (...args: unknown[]) => bubaoProfileSwitchClassMock(...args),
     BubaoRunMBotTask: (...args: unknown[]) => bubaoRunMBotTaskMock(...args),
     BubaoStopTask: (...args: unknown[]) => bubaoStopTaskMock(...args),
     BubaoSendTaskCommand: (...args: unknown[]) => bubaoSendCommandMock(...args),
@@ -242,9 +258,13 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     BubaoImproveTask: (...args: unknown[]) => bubaoImproveTaskMock(...args),
     BubaoTaskStatus: (...args: unknown[]) => bubaoTaskStatusMock(...args),
     BubaoTaskProgress: (...args: unknown[]) => bubaoTaskStatusMock(...args),
+    BubaoPatrolConfirm: (...args: unknown[]) => bubaoPatrolConfirmMock(...args),
     BubaoChatRotateSession: (...args: unknown[]) => bubaoChatRotateSessionMock(...args),
     BubaoChatListSessions: (...args: unknown[]) => bubaoChatListSessionsMock(...args),
     BubaoChatLoadSession: (...args: unknown[]) => bubaoChatLoadSessionMock(...args),
+    BubaoChatDigestGet: (...args: unknown[]) => bubaoChatDigestGetMock(...args),
+    BubaoChatDigestUpdate: (...args: unknown[]) => bubaoChatDigestUpdateMock(...args),
+    BubaoChatDigestResume: (...args: unknown[]) => bubaoChatDigestResumeMock(...args),
     BubaoChatDeleteSession: vi.fn().mockResolvedValue(undefined),
     BubaoPendingActions: vi.fn().mockResolvedValue([]),
     ListTasks: (...args: unknown[]) => listTasksMock(...args),
@@ -256,6 +276,8 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     GUIBugReportScreenshotDataURL: vi.fn().mockResolvedValue(''),
     SubmitGUIBugReport: vi.fn(),
     ResolveBubaoAssistantModel: (...args: unknown[]) => resolveBubaoModelMock(...args),
+    ResolveBubaoModelPairing: (...args: unknown[]) => resolveBubaoPairingMock(...args),
+    PatchConfigFields: (...args: unknown[]) => patchConfigFieldsMock(...args),
     GetMaclawLLMProfilePanelState: (...args: unknown[]) => getPanelMock(...args),
     GetMaclawLLMProviders: (...args: unknown[]) => getMaclawLLMProvidersMock(...args),
     SaveMaclawLLMProfiles: vi.fn().mockResolvedValue(undefined),
@@ -305,6 +327,7 @@ import { SidebarTaskManagement } from '../SidebarTaskManagement';
 import { BubaoWorkbench, type BubaoCatalogTask, type BubaoSavedPet } from '../BubaoWorkbench';
 import { BubaoWorkbenchHost } from '../BubaoWorkbenchHost';
 import { BubaoModelAssignment } from '../../remote/BubaoModelAssignment';
+import { BubaoModelPairingCard } from '../../remote/BubaoModelPairingCard';
 import { LLMProfileAssignments } from '../../remote/LLMProfileAssignments';
 
 const keptTask = {
@@ -525,6 +548,12 @@ describe('布宝工作台', () => {
         bubaoChatListSessionsMock.mockResolvedValue([]);
         bubaoChatLoadSessionMock.mockReset();
         bubaoChatLoadSessionMock.mockResolvedValue(null);
+        bubaoChatDigestGetMock.mockReset();
+        bubaoChatDigestGetMock.mockResolvedValue(null);
+        bubaoChatDigestUpdateMock.mockReset();
+        bubaoChatDigestUpdateMock.mockResolvedValue(null);
+        bubaoChatDigestResumeMock.mockReset();
+        bubaoChatDigestResumeMock.mockResolvedValue(null);
         // 任务清单：布宝数板面时现读这一份。
         listTasksMock.mockReset();
         listTasksMock.mockResolvedValue([]);
@@ -568,6 +597,8 @@ describe('布宝工作台', () => {
         bubaoOpsTurnMock.mockResolvedValue(null);
         bubaoOpsConfirmMock.mockReset();
         bubaoOpsConfirmMock.mockResolvedValue(null);
+        bubaoPatrolConfirmMock.mockReset();
+        bubaoPatrolConfirmMock.mockResolvedValue({ ok: true, status: 'confirmed', reply: '照你点头的办了。' });
         bubaoComposeReplyMock.mockReset();
     // 没有模型时后端回空：宿主那句留在屏幕上，不动。
     bubaoComposeReplyMock.mockResolvedValue({ reply: '', source: 'template' });
@@ -578,6 +609,10 @@ describe('布宝工作台', () => {
         setBubaoPetWorkingMock.mockResolvedValue(undefined);
         resolveBubaoModelMock.mockReset();
         resolveBubaoModelMock.mockImplementation(() => new Promise(() => {}));
+        resolveBubaoPairingMock.mockReset();
+        resolveBubaoPairingMock.mockResolvedValue({ saved: false, available: true, presets: [] });
+        patchConfigFieldsMock.mockReset();
+        patchConfigFieldsMock.mockResolvedValue({});
         saveConfigMock.mockReset();
         createScheduledTaskMock.mockReset();
         createScheduledTaskMock.mockResolvedValue('sched-1');
@@ -2478,6 +2513,104 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-model-readout').textContent).toContain('MaClaw 官方 · high');
     });
 
+    it('saves a whole model pairing preset atomically and shows the resolved combo', async () => {
+        const suggestions = [
+            { preset: 'quick', assistant: { provider: 'MaClaw官方', model: 'auto' }, task: { provider: 'MaClaw官方', model: 'low' }, available: true, assistant_resolved: { provider_name: 'MaClaw官方', model: 'auto' }, task_resolved: { provider: 'MaClaw官方', model: 'low', fell_back: false } },
+            { preset: 'balanced', assistant: { provider: 'MaClaw官方', model: 'auto' }, task: { provider: 'DeepSeek', model: 'deepseek-reasoner' }, available: true, assistant_resolved: { provider_name: 'MaClaw官方', model: 'auto' }, task_resolved: { provider: 'DeepSeek', model: 'deepseek-reasoner', fell_back: false } },
+            { preset: 'max', assistant: { provider: 'MaClaw官方', model: 'auto' }, task: { provider: 'MaClaw官方', model: 'high' }, available: true, assistant_resolved: { provider_name: 'MaClaw官方', model: 'auto' }, task_resolved: { provider: 'MaClaw官方', model: 'high', fell_back: false } },
+        ];
+        resolveBubaoPairingMock.mockResolvedValueOnce({ saved: false, available: true, presets: suggestions });
+        resolveBubaoPairingMock.mockResolvedValue({
+            saved: true,
+            available: true,
+            pairing: { preset: 'balanced', assistant: { provider: 'MaClaw官方', model: 'auto' }, task: { provider: 'DeepSeek', model: 'deepseek-reasoner' } },
+            assistant: { provider_name: 'MaClaw官方', model: 'auto', official: true, fell_back: false },
+            task: { provider: 'DeepSeek', model: 'deepseek-reasoner', fell_back: false, available: true },
+            presets: suggestions,
+        });
+        render(
+            <BubaoModelPairingCard
+                lang="zh"
+                providers={[hubProvider, { ...otherProvider, connection_test_passed: true } as BubaoProviderRef]}
+            />,
+        );
+        const balanced = await screen.findByTestId('bubao-pairing-preset-balanced');
+        expect(screen.getByTestId('bubao-pairing-task-balanced').textContent).toContain('DeepSeek · deepseek-reasoner');
+        expect(screen.getByTestId('bubao-pairing-assistant-balanced').textContent).toContain('MaClaw官方 · auto');
+        expect(screen.getByTestId('bubao-model-pairing-desc').textContent).toContain('消耗主要花在任务模型上');
+
+        fireEvent.click(balanced);
+        await waitFor(() => expect(patchConfigFieldsMock).toHaveBeenCalledWith({
+            bubao_model_pairing: {
+                preset: 'balanced',
+                assistant: { provider: 'MaClaw官方', model: 'auto' },
+                task: { provider: 'DeepSeek', model: 'deepseek-reasoner' },
+            },
+        }));
+        // 一次保存把助手与任务两半一起写下去。
+        expect(patchConfigFieldsMock).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(screen.getByTestId('bubao-pairing-active-balanced').textContent).toContain('生效中'));
+    });
+
+    it('marks the active model pairing unavailable when its provider is gone', async () => {
+        resolveBubaoPairingMock.mockResolvedValue({
+            saved: true,
+            available: false,
+            pairing: { preset: 'custom', assistant: { provider: 'MaClaw官方', model: 'auto' }, task: { provider: 'Gone', model: 'm' } },
+            assistant: { provider_name: 'MaClaw官方', model: 'auto', official: true, fell_back: false },
+            task: { provider: 'MaClaw官方', model: 'auto', fell_back: true, model_fell_back_reason: '没有找到可用的服务商', available: false },
+            presets: [],
+        });
+        render(<BubaoModelPairingCard lang="zh" providers={[hubProvider]} />);
+        const badge = await screen.findByTestId('bubao-pairing-active-custom');
+        expect(badge.textContent).toContain('已失效');
+        expect(screen.getByTestId('bubao-model-pairing-invalid').textContent).toContain('已回落');
+        expect(screen.getByTestId('bubao-pairing-task-custom').textContent).toContain('MaClaw官方 · auto');
+    });
+
+    it('saves a custom pairing with both halves from the configured providers', async () => {
+        resolveBubaoPairingMock.mockResolvedValue({
+            saved: false,
+            available: true,
+            presets: [
+                { preset: 'quick', assistant: { provider: 'MaClaw官方', model: 'auto' }, task: { provider: 'MaClaw官方', model: 'auto' }, available: true },
+            ],
+        });
+        render(
+            <BubaoModelPairingCard
+                lang="zh"
+                providers={[hubProvider, { ...otherProvider, connection_test_passed: true } as BubaoProviderRef]}
+            />,
+        );
+        fireEvent.click(await screen.findByTestId('bubao-pairing-preset-custom'));
+        const taskProvider = await screen.findByTestId('bubao-pairing-custom-task-provider');
+        fireEvent.change(taskProvider, { target: { value: 'Other' } });
+        fireEvent.change(screen.getByTestId('bubao-pairing-custom-task-model'), { target: { value: 'gpt' } });
+        fireEvent.click(screen.getByTestId('bubao-pairing-custom-save'));
+        await waitFor(() => expect(patchConfigFieldsMock).toHaveBeenCalledWith({
+            bubao_model_pairing: {
+                preset: 'custom',
+                assistant: { provider: '', model: 'auto' },
+                task: { provider: 'Other', model: 'gpt' },
+            },
+        }));
+    });
+
+    it('shows the saved model pairing task default on the composer chip', async () => {
+        loadConfigMock.mockResolvedValue({
+            bubao_model_pairing: {
+                preset: 'balanced',
+                assistant: { provider: 'MaClaw官方', model: 'auto' },
+                task: { provider: 'DeepSeek', model: 'deepseek-reasoner' },
+            },
+        });
+        renderDesk();
+        await openWorkbench();
+        await waitFor(() => {
+            expect(screen.getByTestId('bubao-model-value').textContent).toContain('DeepSeek · deepseek-reasoner');
+        });
+    });
+
     it('scrolls the chat log so the reply is in view', async () => {
         renderDesk();
         await openWorkbench();
@@ -3108,6 +3241,49 @@ describe('布宝工作台', () => {
             expect(bubble).toHaveAttribute('data-role', 'assistant');
         });
 
+
+        // P1-4 巡场：报告走既有汇报通道落回主对话；建议卡确认前不派活，
+        // 确认时才调 BubaoPatrolConfirm（并带上当前授权档位）。
+        it('巡场报告落在主对话并摆出建议卡，确认前不派活', async () => {
+            renderDesk();
+            await openWorkbench();
+            sendDraft('安排周报');
+            const row = await taskByGoal('安排周报');
+            const createdBefore = bubaoCreateRoutedTaskMock.mock.calls.length;
+            const report = parseStewardReport({
+                project_path: 'bubao://patrol',
+                name: '布宝巡场',
+                reason: 'patrol',
+                mcp_status: 'patrol',
+                text: '巡场报告（范围内 1 件任务）',
+                run_id: 'patrol:task-patrol-1:2026-12-15',
+                conclusion: '- 安排周报正在编译模块，失败 3 次',
+                patrol_mode: 'confirm_dispatch',
+                patrol_suggestions: [
+                    { id: 'patrol-1', kind: 'new_task', name: '补测试', goal: '给模块补单元测试', project_name: '甲项目', project_path: 'D:/work/tasks/made', status: 'pending' },
+                ],
+            });
+            expect(report?.reason).toBe('patrol');
+            act(() => {
+                applyStewardReport(report!);
+            });
+            const card = await screen.findByTestId('bubao-report');
+            expect(card.getAttribute('data-reason')).toBe('patrol');
+            expect(screen.getByTestId('bubao-report-conclusion').textContent).toContain('安排周报');
+            expect(screen.getByTestId('bubao-patrol-card')).toBeTruthy();
+            expect(screen.queryByTestId('bubao-report-open-task')).toBeNull();
+            // 巡场不改板面状态：原先的任务仍在进行中。
+            expect(row).toHaveAttribute('data-status', '进行中');
+            expect(bubaoPatrolConfirmMock).not.toHaveBeenCalled();
+            expect(bubaoCreateRoutedTaskMock.mock.calls.length).toBe(createdBefore);
+            bubaoPatrolConfirmMock.mockResolvedValueOnce({ ok: true, status: 'confirmed', reply: '照你点头的办了：新开了任务「补测试」。' });
+            fireEvent.click(screen.getByTestId('bubao-patrol-confirm'));
+            await waitFor(() => expect(bubaoPatrolConfirmMock).toHaveBeenCalledTimes(1));
+            expect(bubaoPatrolConfirmMock.mock.calls[0][0]).toEqual(expect.objectContaining({ suggestion_id: 'patrol-1' }));
+            expect(bubaoPatrolConfirmMock.mock.calls[0][0].permission_mode).toBe('request');
+            await waitFor(() => expect(screen.getByTestId('bubao-patrol-status').textContent).toContain('已确认'));
+            expect(bubaoCreateRoutedTaskMock.mock.calls.length).toBe(createdBefore);
+        });
         it('同一条汇报不刷屏', async () => {
             renderDesk();
             await openWorkbench();
@@ -3899,6 +4075,39 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-reply').textContent).not.toContain('事项');
     });
 
+    // P1-3：摘要与最近原文只随协调者改写请求发送（会话记忆，不是事实源）。
+    it('sends the chat digest and recent raw lines to the coordinator reply call', async () => {
+        const updateDigest = vi.fn(async () => ({
+            session_id: 'current',
+            from_id: 1,
+            to_id: 2,
+            rev: 1,
+            sections: { decisions: ['周报定在周五下午'], preferences: [], open_questions: [], files: [], task_names: [] },
+        }));
+        setBubaoChatPersistBridgeForTests({
+            load: async () => ({ messages: [], archived: [], spokenKeys: [], cleared: true, lastSeq: 0 }),
+            save: async () => {},
+            rotate: async () => ({ session_id: '', archived: false }),
+            getDigest: async () => null,
+            updateDigest,
+            resumeDigest: async () => null,
+        });
+        renderDesk();
+        await openWorkbench();
+        act(() => {
+            appendBubaoChatMessage('user', '以后周报都放周五下午');
+            appendBubaoChatMessage('assistant', '记住了，周报放周五下午');
+        });
+        await flushBubaoChatDigestNow();
+        await waitFor(() => expect(updateDigest).toHaveBeenCalled());
+        sendDraft('开发一个 c++ 的贪吃蛇游戏');
+        await waitFor(() => expect(bubaoComposeReplyMock).toHaveBeenCalled());
+        const request = bubaoComposeReplyMock.mock.calls[0][0] as Record<string, unknown>;
+        expect((request.digest as { sections?: { decisions?: string[] } } | undefined)?.sections?.decisions).toContain('周报定在周五下午');
+        expect(Array.isArray(request.recent_chat)).toBe(true);
+        expect((request.recent_chat as string[]).join('\n')).toContain('以后周报都放周五下午');
+    });
+
     // 跑完的结果必须看得见：汇报气泡停在折叠线以下，等于没送到。
     // 「贴底」要在内容变高之前判断 —— 汇报气泡有卡片高度，渲染完再量，
     // 一直贴着底的读者会被误判成「自己上翻过」。
@@ -4636,6 +4845,7 @@ describe('布宝开机给的那张画像卡', () => {
         bubaoProfileBriefingMock.mockReset();
         // 宿主挂载时会补拉一次那张卡：读不到不是错。
         bubaoProfileBriefingMock.mockResolvedValue({});
+        bubaoProfileSwitchClassMock.mockReset();
         loadConfigMock.mockReset();
         loadConfigMock.mockResolvedValue({});
     });
@@ -4782,6 +4992,94 @@ describe('布宝开机给的那张画像卡', () => {
         fireEvent.keyDown(other, { key: 'Enter' });
         expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
         expect(other.disabled).toBe(false);
+    });
+
+    it('兜底模板卡点选只把文本填进草稿，不直接建任务', async () => {
+        renderDesk();
+        await openWorkbench();
+        const fallback = normalizeBubaoProfileBriefing({
+            key: 'profile-2026-12-10-fallback',
+            fallback: true,
+            source: 'template',
+            profile: { projects: [] },
+            suggestions: [
+                {
+                    title: '写一篇对外发布稿',
+                    prompt: '用我手头的素材写一篇对外发布稿。',
+                    class: 'content-piece',
+                    origin: 'fallback',
+                },
+            ],
+        })!;
+        act(() => {
+            appendBubaoBriefingMessage(fallback);
+        });
+        fireEvent.click(screen.getAllByTestId('bubao-profile-option')[0]);
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect((screen.getByTestId('bubao-draft') as HTMLTextAreaElement).value).toBe('用我手头的素材写一篇对外发布稿。');
+        expect(screen.queryByTestId('bubao-profile-other')).toBeNull();
+    });
+
+    it('画像卡里换方向：只换同一张卡的建议，不新增第二张卡', async () => {
+        renderDesk();
+        await openWorkbench();
+        const initial: BubaoProfileBriefing = {
+            ...profileBriefing(),
+            active_class: 'schedule',
+            scenarios: ['schedule', 'finish', 'content-piece'],
+        };
+        act(() => {
+            appendBubaoBriefingMessage(initial);
+        });
+        bubaoProfileSwitchClassMock.mockResolvedValueOnce({
+            key: 'profile-2026-12-10-abcdef',
+            text_version: 'v8',
+            day: '2026-12-10',
+            greeting: '这台机器上有 2 个项目，最近在动「天气看板」。',
+            source: 'rules',
+            generated_at: '2026-12-10T04:00:00Z',
+            active_class: 'finish',
+            scenarios: ['schedule', 'finish', 'content-piece'],
+            profile: {
+                project_count: 2,
+                projects: [
+                    { name: '天气看板', path: 'D:/work/weather', kind: 'coding_dev' },
+                    { name: '报表工具', path: 'D:/work/report', kind: 'coding_dev' },
+                ],
+                focus: 'coding_dev',
+                threads: ['go'],
+            },
+            suggestions: [
+                {
+                    title: '把「报表工具」收尾：跑通一次，把结果交出来',
+                    why: '这几个项目里只有一部分做出了东西 —— 收尾比再开一件省时间',
+                    prompt: '在「报表工具」里跑通一次。',
+                    project_path: 'D:/work/report',
+                    project_name: '报表工具',
+                    class: 'finish',
+                    origin: 'profile',
+                },
+            ],
+            alternatives: {
+                schedule: [
+                    {
+                        title: '排期',
+                        why: '依据',
+                        prompt: '排成定时任务',
+                        class: 'schedule',
+                        origin: 'profile',
+                    },
+                ],
+                finish: [],
+            },
+        });
+        fireEvent.click(screen.getByTestId('bubao-profile-scenario-finish'));
+        await waitFor(() =>
+            expect(screen.getAllByTestId('bubao-profile-option')[0].textContent).toContain('把「报表工具」收尾'),
+        );
+        expect(bubaoProfileSwitchClassMock).toHaveBeenCalledWith('finish');
+        expect(screen.getAllByTestId('bubao-profile-card')).toHaveLength(1);
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
 
     it('跳过的卡不再摆同样的选项', async () => {

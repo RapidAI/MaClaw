@@ -175,7 +175,7 @@ func localComputerTool() agentruntime.ToolDefinition {
 		Name: localRelayToolName,
 		Description: "Reach the person's OWN computer (where their MaClaw app runs) and the network it sits on, relayed through that app. " +
 			"Use it when the person mentions a file on their computer, wants a result saved to their computer, or wants you to work on a machine in their office/home network (an intranet GPU server, a NAS, a lab web page) that this cloud desktop cannot reach directly. " +
-			"action=status first: whether the app is connected, which folders are allowed, size limit, and which of the person's computers are online. " +
+			"action=status first: whether the app is connected, which folders are allowed, size limit, which of the person's computers are online, and the local ACP targets it offers (acp_targets). To drive one of those local ACP programming tools (for example Antigravity) call acp_agent with target=<id>; do not use local_task or bash probing as a substitute for ACP. " +
 			"action=find_host host= port= asks which of the person's computers can reach an address (port= default 22): the person may have computers on different networks, and an address learned on one of them is unreachable from another. Find the owner of the address first, then pass machine=<id> to the tunnel, the task or the file on that network. Every computer comes back as CAN REACH, CANNOT REACH or UNKNOWN; a computer that did not answer is UNKNOWN, so report it as unknown and never as a computer that cannot reach the address. " +
 			"The person may have several computers online; the computer they are talking from answers unless the call names another one with machine=<id> (from action=status), for example the computer that sits on the network with the machine you want to reach. " +
 			"action=list path= lists a folder (empty path lists the allowed folders). " +
@@ -830,6 +830,23 @@ func localRelayStatus(ctx context.Context, scope agentruntime.Scope) (string, er
 			fmt.Fprintf(&b, "Network relay: on, full access (hosts do not ask; idle tunnels close after %d min).\n", s.TunnelIdleMinutes)
 		default:
 			fmt.Fprintf(&b, "Network relay: on (new hosts ask the person first; idle tunnels close after %d min).\n", s.TunnelIdleMinutes)
+		}
+		if s.ACPTargets != nil {
+			if len(s.ACPTargets) == 0 {
+				b.WriteString("Local ACP targets: none enabled for cloud bots (use acp_agent for local ACP; do not substitute local_task or bash probing).\n")
+			} else {
+				b.WriteString("Local ACP targets (use acp_agent with target=<id>; do not substitute local_task or bash probing):\n")
+				for _, target := range s.ACPTargets {
+					state := "available"
+					if !target.Available {
+						state = "unavailable"
+						if strings.TrimSpace(target.Detail) != "" {
+							state += " (" + strings.TrimSpace(target.Detail) + ")"
+						}
+					}
+					fmt.Fprintf(&b, "- %s (%s, %s): %s\n", target.ID, target.Name, target.Kind, state)
+				}
+			}
 		}
 	} else {
 		b.WriteString(".\n")

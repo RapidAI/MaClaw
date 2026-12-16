@@ -13,9 +13,55 @@ const DEFAULT_RETRY_LIMIT = 2;
 /** 上限：每一轮都是任务真跑一遍，次数得小。 */
 const MAX_RETRY_LIMIT = 10;
 
+type PatrolCadenceKind = "daily" | "every";
+
+interface PatrolDraft {
+    enabled: boolean;
+    mode: string;
+    cadenceKind: PatrolCadenceKind;
+    dailyTime: string;
+    everyHours: string;
+    scope: string;
+    projects: string;
+    lines: string;
+    catchUpOnStartup: boolean;
+}
+
+function patrolCadenceFromConfig(cadence: unknown): { cadenceKind: PatrolCadenceKind; dailyTime: string; everyHours: string } {
+    const raw = typeof cadence === "string" ? cadence.trim().toLowerCase() : "";
+    if (raw.startsWith("every")) {
+        const match = raw.match(/(\d+)/);
+        const parsed = match ? Number(match[1]) : 3;
+        const hours = Number.isFinite(parsed) ? Math.max(1, Math.min(24, parsed)) : 3;
+        return { cadenceKind: "every", dailyTime: "09:00", everyHours: String(hours) };
+    }
+    const time = raw.startsWith("daily@") ? raw.slice("daily@".length).trim() : "09:00";
+    return { cadenceKind: "daily", dailyTime: /^\d{2}:\d{2}$/.test(time) ? time : "09:00", everyHours: "3" };
+}
+
+function patrolSplitList(value: string): string[] {
+    return value.split(/[,，\n]/).map((item) => item.trim()).filter(Boolean);
+}
+
+function patrolDraftFromConfig(raw: any): PatrolDraft {
+    const cadence = patrolCadenceFromConfig(raw?.cadence);
+    return {
+        enabled: raw?.enabled === true,
+        mode: typeof raw?.mode === "string" && raw.mode ? raw.mode : "suggest",
+        cadenceKind: cadence.cadenceKind,
+        dailyTime: cadence.dailyTime,
+        everyHours: cadence.everyHours,
+        scope: typeof raw?.scope === "string" && raw.scope ? raw.scope : "all",
+        projects: Array.isArray(raw?.projects) ? raw.projects.join(", ") : "",
+        lines: Array.isArray(raw?.lines) ? raw.lines.join(", ") : "",
+        catchUpOnStartup: raw?.catch_up_on_startup === true,
+    };
+}
+
 /** 布宝设置。
  *
- * 两张卡：外观（标题栏宠物动画）和任务照看（异常失败后的自动重试）。
+ * 四张卡：外观（标题栏宠物动画）、任务照看（异常失败后的自动重试）、
+ * 启动声音和定时巡场（P1-4，bubao_patrol_config 结构化对象）。
  * 开关直接读写 config 里对应的键，保存走 saveRemoteConfigField（乐观更新
  * + PatchConfigFields），输入框保留本地 draft 以免逐字保存。
  */
@@ -32,6 +78,41 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
 
     // 标题栏宠物动画：null（没设置）与 true 都是动，显式 false 才是静止。
     const titlePetAnimated = (config as any)?.bubao_title_pet_animated !== false;
+
+    // 定时巡场（P1-4）：本地 draft 跟随后端配置回填；每次改动先校验再保存，
+    // 避免把不合法（如 scope=projects 但清单为空）的中间态发给宿主被拒。
+    const storedPatrol = (config as any)?.bubao_patrol_config;
+    const storedPatrolKey = JSON.stringify(storedPatrol ?? null);
+    const [patrol, setPatrol] = useState<PatrolDraft>(() => patrolDraftFromConfig(storedPatrol));
+    useEffect(() => {
+        setPatrol(patrolDraftFromConfig((config as any)?.bubao_patrol_config));
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [storedPatrolKey]);
+
+    const commitPatrol = (patch: Partial<PatrolDraft>) => {
+        const next = { ...patrol, ...patch };
+        setPatrol(next);
+        const projects = patrolSplitList(next.projects);
+        const lines = patrolSplitList(next.lines);
+        if (next.scope === "projects" && projects.length === 0) return;
+        if (next.scope === "lines" && lines.length === 0) return;
+        const hours = Number(next.everyHours);
+        if (next.cadenceKind === "every" && (!Number.isFinite(hours) || hours < 1 || hours > 24)) return;
+        const time = next.dailyTime.trim();
+        if (next.cadenceKind === "daily" && !/^\d{2}:\d{2}$/.test(time)) return;
+        const cadence = next.cadenceKind === "daily" ? "daily@" + time : "every " + Math.round(hours) + " h";
+        saveRemoteConfigField({
+            bubao_patrol_config: {
+                enabled: next.enabled,
+                mode: next.mode,
+                cadence,
+                scope: next.scope,
+                projects,
+                lines,
+                catch_up_on_startup: next.catchUpOnStartup,
+            },
+        });
+    };
 
     const commit = (raw: string) => {
         const parsed = Number(raw);
@@ -127,6 +208,163 @@ export const BubaoSettingsPanel = ({ config, lang, saveRemoteConfigField }: Buba
                             'Bubao watches the tasks it handed out. When one fails or stalls it retries on its own; once the retries are used up it reports the problem and asks you to take over the task yourself. The intermediate retries are not reported.',
                             '布宝会盯着自己交待出去的任务。任务失败或停滞时它自己重试；次数用完后，它会报告问题并请你亲自接管这个任务。中间的重试不会打扰你。',
                             '布寶會盯著自己交待出去的任務。任務失敗或停滯時它自己重試；次數用完後，它會報告問題並請你親自接管這個任務。中間的重試不會打擾你。',
+                        )}
+                    </span>
+                </div>
+            </section>
+
+            <section className="bubao-settings-card">
+                <header className="bubao-settings-card-head">
+                    <h4>{localizeText(lang, 'Scheduled Patrol', '定时巡场', '定時巡場')}</h4>
+                    <p>{localizeText(lang, 'At the set time Bubao wakes up on its own, looks over the task board, task progress and open incidents, and puts what it found back in the main chat. Off by default; nothing is created or changed until you confirm.', '到点布宝自己醒来巡一遍任务板、任务进度与未结异常，把看到的和可选的调整建议摆回主对话。默认关闭；派活要你点头确认，不会自动建任务或改任务。', '到點布寶自己醒來巡一遍任務板、任務進度與未結異常，把看到的和可選的調整建議擺回主對話。預設關閉；派活要你點頭確認，不會自動建任務或改任務。')}</p>
+                </header>
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-patrol-enabled">{localizeText(lang, 'Enable Patrol', '开启定时巡场', '開啟定時巡場')}</label></h5>
+                        <p>{localizeText(lang, 'Needs the computer awake and the app running. Missed slots are skipped by default; turn on catch-up to run once on the next start.', '需要电脑保持唤醒且客户端在运行。错过时段默认不补跑，打开「启动补跑一次」后才补。', '需要電腦保持喚醒且用戶端在執行。錯過時段預設不補跑，打開「啟動補跑一次」後才補。')}</p>
+                    </div>
+                    <label className="proxy-settings-switch">
+                        <input
+                            id="bubao-patrol-enabled"
+                            type="checkbox"
+                            role="switch"
+                            data-testid="bubao-patrol-enabled"
+                            checked={patrol.enabled}
+                            onChange={(event) => commitPatrol({ enabled: event.target.checked })}
+                        />
+                        <span aria-hidden="true" />
+                    </label>
+                </div>
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-patrol-mode">{localizeText(lang, 'Mode', '巡场模式', '巡場模式')}</label></h5>
+                        <p>{localizeText(lang, 'Observe stays silent; Summary + suggestions reports in chat; Summary + suggestion cards also shows cards you confirm one by one before anything is dispatched.', '静默只记录；摘要 + 建议在对话里报告；摘要 + 建议卡还会摆出可逐条确认的建议卡，确认后才会派活。', '靜默只記錄；摘要 + 建議在對話裡報告；摘要 + 建議卡還會擺出可逐條確認的建議卡，確認後才會派活。')}</p>
+                    </div>
+                    <select
+                        id="bubao-patrol-mode"
+                        className="form-input"
+                        data-testid="bubao-patrol-mode"
+                        value={patrol.mode}
+                        onChange={(event) => commitPatrol({ mode: event.target.value })}
+                    >
+                        <option value="observe">{localizeText(lang, 'Observe (silent)', '静默', '靜默')}</option>
+                        <option value="suggest">{localizeText(lang, 'Summary + suggestions', '摘要 + 建议', '摘要 + 建議')}</option>
+                        <option value="confirm_dispatch">{localizeText(lang, 'Summary + suggestion cards', '摘要 + 建议卡', '摘要 + 建議卡')}</option>
+                    </select>
+                </div>
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-patrol-cadence-kind">{localizeText(lang, 'When', '巡场时间', '巡場時間')}</label></h5>
+                        <p>{localizeText(lang, 'A local time every day, or every N hours (1–24).', '按本机时区每天固定时刻，或每隔 N 小时（1–24）。', '按本機時區每天固定時刻，或每隔 N 小時（1–24）。')}</p>
+                    </div>
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                        <select
+                            id="bubao-patrol-cadence-kind"
+                            className="form-input"
+                            data-testid="bubao-patrol-cadence-kind"
+                            value={patrol.cadenceKind}
+                            onChange={(event) => commitPatrol({ cadenceKind: event.target.value === 'every' ? 'every' : 'daily' })}
+                        >
+                            <option value="daily">{localizeText(lang, 'Daily at', '每天', '每天')}</option>
+                            <option value="every">{localizeText(lang, 'Every N hours', '每隔 N 小时', '每隔 N 小時')}</option>
+                        </select>
+                        {patrol.cadenceKind === 'daily' ? (
+                            <input
+                                id="bubao-patrol-daily-time"
+                                className="form-input bubao-settings-number"
+                                data-testid="bubao-patrol-daily-time"
+                                type="time"
+                                value={patrol.dailyTime}
+                                onChange={(event) => commitPatrol({ dailyTime: event.target.value })}
+                            />
+                        ) : (
+                            <input
+                                id="bubao-patrol-every-hours"
+                                className="form-input bubao-settings-number"
+                                data-testid="bubao-patrol-every-hours"
+                                type="number"
+                                min={1}
+                                max={24}
+                                step={1}
+                                value={patrol.everyHours}
+                                onChange={(event) => commitPatrol({ everyHours: event.target.value })}
+                            />
+                        )}
+                    </div>
+                </div>
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-patrol-scope">{localizeText(lang, 'Scope', '巡场范围', '巡場範圍')}</label></h5>
+                        <p>{localizeText(lang, 'All tasks, only the chosen projects, or only the chosen lines.', '全部任务、只看选定的项目，或只看选定的工作线。', '全部任務、只看選定的專案，或只看選定的工作線。')}</p>
+                    </div>
+                    <select
+                        id="bubao-patrol-scope"
+                        className="form-input"
+                        data-testid="bubao-patrol-scope"
+                        value={patrol.scope}
+                        onChange={(event) => commitPatrol({ scope: event.target.value })}
+                    >
+                        <option value="all">{localizeText(lang, 'All', '全部', '全部')}</option>
+                        <option value="projects">{localizeText(lang, 'Chosen projects', '指定项目', '指定專案')}</option>
+                        <option value="lines">{localizeText(lang, 'Chosen lines', '指定工作线', '指定工作線')}</option>
+                    </select>
+                </div>
+                {patrol.scope === 'projects' ? (
+                    <div className="bubao-setting-row">
+                        <div className="bubao-setting-copy">
+                            <h5><label htmlFor="bubao-patrol-projects">{localizeText(lang, 'Projects', '项目名或目录', '專案名稱或目錄')}</label></h5>
+                            <p>{localizeText(lang, 'Separate several with commas.', '多个用逗号分隔。', '多個用逗號分隔。')}</p>
+                        </div>
+                        <input
+                            id="bubao-patrol-projects"
+                            className="form-input"
+                            data-testid="bubao-patrol-projects"
+                            type="text"
+                            value={patrol.projects}
+                            onChange={(event) => commitPatrol({ projects: event.target.value })}
+                        />
+                    </div>
+                ) : null}
+                {patrol.scope === 'lines' ? (
+                    <div className="bubao-setting-row">
+                        <div className="bubao-setting-copy">
+                            <h5><label htmlFor="bubao-patrol-lines">{localizeText(lang, 'Lines', '工作线', '工作線')}</label></h5>
+                            <p>{localizeText(lang, 'Separate several with commas.', '多个用逗号分隔。', '多個用逗號分隔。')}</p>
+                        </div>
+                        <input
+                            id="bubao-patrol-lines"
+                            className="form-input"
+                            data-testid="bubao-patrol-lines"
+                            type="text"
+                            value={patrol.lines}
+                            onChange={(event) => commitPatrol({ lines: event.target.value })}
+                        />
+                    </div>
+                ) : null}
+                <div className="bubao-setting-row">
+                    <div className="bubao-setting-copy">
+                        <h5><label htmlFor="bubao-patrol-catch-up">{localizeText(lang, 'Catch up once on startup', '启动补跑一次', '啟動補跑一次')}</label></h5>
+                        <p>{localizeText(lang, 'When on, a slot missed while the app was closed runs once after the next start. Off by default.', '打开后，应用没开着而错过的时段在下次启动后补跑一次。默认关闭。', '打開後，應用沒開著而錯過的時段在下次啟動後補跑一次。預設關閉。')}</p>
+                    </div>
+                    <label className="proxy-settings-switch">
+                        <input
+                            id="bubao-patrol-catch-up"
+                            type="checkbox"
+                            role="switch"
+                            data-testid="bubao-patrol-catch-up"
+                            checked={patrol.catchUpOnStartup}
+                            onChange={(event) => commitPatrol({ catchUpOnStartup: event.target.checked })}
+                        />
+                        <span aria-hidden="true" />
+                    </label>
+                </div>
+                <div className="bubao-settings-help-row">
+                    <span>
+                        {localizeText(
+                            lang,
+                            'Patrol only reports and suggests; creating a task or adjusting an old one always waits for your confirmation on the suggestion card. Confirmed new tasks use the workbench authorization tier you have selected right now.',
+                            '巡场只报告和建议；新建任务或调整旧任务都要在建议卡上点头后宿主才动手，确认后新建的任务取工作台当前授权档位。',
+                            '巡場只報告和建議；新建任務或調整舊任務都要在建議卡上點頭後宿主才動手，確認後新建的任務取工作台目前授權檔位。',
                         )}
                     </span>
                 </div>

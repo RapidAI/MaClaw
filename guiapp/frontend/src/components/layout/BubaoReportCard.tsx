@@ -4,6 +4,7 @@ import { localizeText } from "../../i18n";
 import { MessageContentRenderer } from "../ai/MessageContentRenderer";
 import type { Theme } from "../ai/aiAssistantPanelTheme";
 import { stewardReportStatusSentence, stewardReportTone } from "./bubaoSteward";
+import { BubaoPatrolCard } from "./BubaoPatrolCard";
 import type { BubaoChatReport } from "./bubaoChat";
 
 /** 布宝汇报一张卡片。
@@ -19,11 +20,14 @@ export const BubaoReportCard = memo(function BubaoReportCard({
     lang,
     theme,
     onOpenTask,
+    permissionMode,
 }: {
     report: BubaoChatReport;
     lang?: string;
     theme: Theme;
     onOpenTask: (projectPath: string) => void;
+    /** 工作台当前授权档位：巡场建议确认后新建的任务取这一档（P0-3 快照规则）。 */
+    permissionMode?: string;
 }) {
     const status = stewardReportStatusSentence(report, lang);
     const conclusion = (report.conclusion || "").trim();
@@ -115,6 +119,13 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                     <MessageContentRenderer content={body} theme={theme} />
                 </div>
             ) : null}
+            {report.reason === "patrol" && (report.patrolSuggestions?.length || 0) > 0 ? (
+                <BubaoPatrolCard
+                    suggestions={report.patrolSuggestions || []}
+                    lang={lang}
+                    permissionMode={permissionMode}
+                />
+            ) : null}
             {attachments.length > 0 ? (
                 <div className="mc-task-artifacts bubao-report-artifacts" data-testid="bubao-report-artifacts">
                     <div className="mc-task-artifacts__head">
@@ -187,7 +198,7 @@ export const BubaoReportCard = memo(function BubaoReportCard({
                     ) : null}
                 </div>
             ) : null}
-            {report.projectPath && localTask ? (
+            {report.projectPath && localTask && report.reason !== "patrol" ? (
                 <div className="mc-task-result-card__actions">
                     <button
                         type="button"
