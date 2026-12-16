@@ -1,9 +1,9 @@
-//go:build !windows
+//go:build !windows && !linux && !(darwin && cgo)
 
 package guiapp
 
 import "fmt"
 
 func captureBugReportWindowPNG() ([]byte, error) {
-	return nil, fmt.Errorf("main window screenshot is only available on Windows")
+	return nil, fmt.Errorf("main window screenshot is not supported on this platform")
 }
