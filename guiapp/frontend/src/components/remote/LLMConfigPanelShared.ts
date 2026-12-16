@@ -220,7 +220,10 @@ export const readonlyStyle: CSSProperties = {
 
 const secretLikeFieldRe = /(api[_-]?key|authorization|bearer|token|secret|password)\s*[:=]\s*\S+/gi;
 
-function redactProviderTestError(text: string): string {
+// Exported for the assignment panel's manual catalog refresh: that failure
+// surface shows the backend error inline, and a non-OK model-list response
+// includes up to 256 chars of server-controlled body text.
+export function redactProviderTestError(text: string): string {
     return String(text || "").replace(secretLikeFieldRe, "[redacted]").trim();
 }
 

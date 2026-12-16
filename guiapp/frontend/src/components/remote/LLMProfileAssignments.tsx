@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { FetchMaclawLLMProfileModels, GetMaclawLLMProfilePanelState, SaveMaclawLLMProfiles, TestMaclawLLMProfile } from "../../../wailsjs/go/main/App";
 import { EventsOff, EventsOn } from "../../../wailsjs/runtime";
-import { inputStyle, labelStyle, profileSelectorsGridStyle } from "./LLMConfigPanelShared";
+import { inputStyle, labelStyle, profileSelectorsGridStyle, redactProviderTestError } from "./LLMConfigPanelShared";
 import { SuggestCombobox } from "../ui/SuggestCombobox";
 import { capabilityBandName, hubOfficialModelAliases, officialModelAlias } from "../../utils/capabilityModelLabel";
 import { panelText } from "../../i18n/mnPanel";
@@ -17,6 +17,11 @@ type RoleKey = "foreground" | "background" | "computer_use" | "grounder";
 type Provider = { id: string; name: string; model?: string; models?: string[]; connection_test_passed?: boolean; is_hub_service?: boolean; supports_vision?: boolean; vision_models?: string[]; vision_tested_models?: string[] };
 type Summary = { provider_id?: string; provider_name?: string; model?: string; inherit_assistant?: boolean; health?: string };
 type RoleSummary = { model?: string; inherit_hub?: boolean; provider_id?: string; provider_name?: string; configured?: boolean };
+// One live-catalog read's outcome, shared by the automatic hydration and the
+// manual refresh button. "superseded" means a newer read took the per-provider
+// slot; its result owns the catalog now.
+type CatalogFetchOutcome = { status: "applied" | "empty" | "error" | "superseded"; error?: string };
+
 type ProbeResult = {
     profile: "assistant" | "coding" | "caption";
     health?: string;
@@ -239,8 +244,13 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
     const [testingProfile, setTestingProfile] = useState<"assistant" | "coding" | "caption" | null>(null);
     const [probeResults, setProbeResults] = useState<Partial<Record<"assistant" | "coding" | "caption", ProbeResult>>>({});
     const [catalogByProvider, setCatalogByProvider] = useState<Record<string, string[]>>({});
+    // Manual refresh feedback, keyed by provider id: busy while the live fetch
+    // is in flight, then a one-line outcome under the model field. The
+    // automatic catalog hydration stays quiet — only the button reports.
+    const [catalogRefreshStatus, setCatalogRefreshStatus] = useState<Record<string, { busy?: boolean; error?: string; empty?: boolean }>>({});
     const [codingImplementOpen, setCodingImplementOpen] = useState(false);
     const catalogFetchSeqRef = useRef<Record<string, number>>({});
+    const catalogRefreshBusyRef = useRef<Record<string, boolean>>({});
     const dirtyRef = useRef(false);
     // Auto-save bookkeeping. `savingRef` guards re-entry between a click and
     // the render that flips `saving`; `autoSaveArmedRef` is cleared when a
@@ -565,6 +575,7 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         switchFocusTimersRef.current.forEach(timer => window.clearTimeout(timer));
         switchFocusTimersRef.current = [];
         catalogFetchSeqRef.current = {};
+        catalogRefreshBusyRef.current = {};
         eligibilityRefreshQueuedRef.current = false;
         eligibilityRefreshRunningRef.current = false;
         eligibilityRefreshRerunRef.current = false;
@@ -581,23 +592,58 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         return () => window.removeEventListener("beforeunload", onBeforeUnload);
     }, []);
 
-    const refreshProviderCatalog = useCallback(async (providerID: string) => {
+    // The shared live-catalog read for one provider: the automatic row
+    // hydration and the manual refresh button both land here, so the
+    // per-provider sequence guard keeps the newest read authoritative.
+    // "superseded" means a newer read took the slot and owns the catalog now.
+    const fetchProviderCatalogLive = useCallback(async (providerID: string): Promise<CatalogFetchOutcome> => {
         const id = String(providerID || "").trim();
-        if (!id) return;
+        if (!id) return { status: "empty" };
         const generation = (catalogFetchSeqRef.current[id] || 0) + 1;
         catalogFetchSeqRef.current[id] = generation;
         try {
             const items = await FetchMaclawLLMProfileModels(id) as Array<{ id?: string; ID?: string; name?: string; Name?: string }>;
-            if (catalogFetchSeqRef.current[id] !== generation) return;
+            if (catalogFetchSeqRef.current[id] !== generation) return { status: "superseded" };
             const ids = (Array.isArray(items) ? items : [])
                 .map(item => String(item?.id ?? item?.ID ?? "").trim())
                 .filter(Boolean);
-            if (ids.length === 0) return;
-            setCatalogByProvider(prev => ({ ...prev, [id]: ids }));
-        } catch {
+            if (ids.length > 0) setCatalogByProvider(prev => ({ ...prev, [id]: ids }));
+            return { status: ids.length > 0 ? "applied" : "empty" };
+        } catch (err) {
             // The persisted provider.models catalog remains the assignment list.
+            // The message can carry server-body text, so redact secret-shaped
+            // fragments before it reaches any UI surface.
+            return { status: catalogFetchSeqRef.current[id] === generation ? "error" : "superseded", error: redactProviderTestError(String(err)) };
         }
     }, []);
+
+    const refreshProviderCatalog = useCallback(async (providerID: string) => {
+        // Quiet path: a failed hydration keeps the persisted provider.models
+        // catalog as the assignment list and says nothing.
+        await fetchProviderCatalogLive(providerID);
+    }, [fetchProviderCatalogLive]);
+
+    // Manual refresh: same read, with operator-visible feedback. The outcome
+    // is keyed by provider, so every row bound to that provider shows it
+    // until the next refresh supersedes it.
+    const refreshProviderCatalogNow = useCallback(async (providerID: string) => {
+        const id = String(providerID || "").trim();
+        if (!id || catalogRefreshBusyRef.current[id]) return;
+        catalogRefreshBusyRef.current[id] = true;
+        setCatalogRefreshStatus(prev => ({ ...prev, [id]: { busy: true } }));
+        try {
+            const result = await fetchProviderCatalogLive(id);
+            setCatalogRefreshStatus(prev => {
+                const next = { ...prev };
+                if (result.status === "empty") next[id] = { empty: true };
+                else if (result.status === "error") next[id] = { error: result.error || "" };
+                else delete next[id];
+                return next;
+            });
+        } finally {
+            delete catalogRefreshBusyRef.current[id];
+        }
+    }, [fetchProviderCatalogLive]);
 
     useEffect(() => {
         const ids = [
@@ -956,6 +1002,52 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
         return kind === "provider" ? t("Review provider", "审查服务商") : t("Review model", "审查模型");
     };
     const cloudRowProfile = (profile: AssignmentRowKey): boolean => profile === "cloud_chat" || profile === "cloud_coding_review" || profile === "cloud_coding_implement";
+    // The live-catalog refresh only makes sense for providers whose model list
+    // is actually fetched from an endpoint. MaClaw Official's aliases are
+    // fixed by the hub billing model, and an unset provider has nothing to
+    // fetch.
+    const catalogRefreshAvailable = (providerID?: string) => {
+        const provider = providerByID.get(providerLookupKey(providerID));
+        return !!provider && !provider.is_hub_service;
+    };
+    const renderCatalogRefresh = (providerID: string | undefined) => {
+        const id = String(providerID || "").trim();
+        if (!catalogRefreshAvailable(id)) return null;
+        const busy = !!catalogRefreshStatus[id]?.busy;
+        return (
+            <button
+                type="button"
+                className="llm-profile-catalog-btn"
+                aria-label={t("Refresh model list", "刷新模型列表", "重新整理模型列表")}
+                title={t("Refresh model list", "刷新模型列表", "重新整理模型列表")}
+                aria-busy={busy || undefined}
+                disabled={busy}
+                onClick={() => void refreshProviderCatalogNow(id)}
+            >
+                <span aria-hidden="true">↻</span>
+            </button>
+        );
+    };
+    const renderCatalogRefreshStatus = (providerID: string | undefined) => {
+        const id = String(providerID || "").trim();
+        if (!catalogRefreshAvailable(id)) return null;
+        const status = catalogRefreshStatus[id];
+        if (!status?.error && !status?.empty) return null;
+        if (status.error !== undefined) {
+            return (
+                <span role="alert" className="llm-profile-catalog-status llm-profile-catalog-status--error">
+                    {status.error
+                        ? `${t("Refresh failed: ", "刷新失败：", "重新整理失敗：")}${status.error}`
+                        : t("Could not refresh the model list.", "无法刷新模型列表。", "無法重新整理模型列表。")}
+                </span>
+            );
+        }
+        return (
+            <span role="status" className="llm-profile-catalog-status">
+                {t("The provider returned no models; the list is unchanged.", "服务商没有返回模型，列表未更改。", "服務商沒有回傳模型，列表未更改。")}
+            </span>
+        );
+    };
     const renderSelectors = (profile: AssignmentRowKey, value: Profile) => (
         <div className="llm-profile-selectors" style={profileSelectorsGridStyle}>
             <div>
@@ -975,20 +1067,25 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
             </div>
             <div>
                 <label style={labelStyle}>{t("Model", "模型")}</label>
-                <SuggestCombobox
-                    listboxId={`${profile}-profile-models`}
-                    ariaLabel={selectorAria(profile, "model")}
-                    value={modelFieldValue(value.provider_id, value.model)}
-                    options={modelOptionsFor(profile, value.provider_id)}
-                    onChange={model => setModel(profile, model)}
-                    placeholder={t("Select or enter model ID", "选择或输入模型 ID")}
-                    disabled={(profile === "caption" || cloudRowProfile(profile)) && !value.provider_id}
-                    inputProps={profile === "assistant" ? { "data-field": "assistant-model" } : undefined}
-                    openOnEnter
-                    toggleLabel={t("Show model list", "显示模型列表", "顯示模型列表")}
-                    emptyText={t("No matching models", "没有匹配的模型", "沒有匹配的模型")}
-                    inputStyle={{ ...inputStyle, opacity: (profile === "caption" || cloudRowProfile(profile)) && !value.provider_id ? 0.6 : 1 }}
-                />
+                <div className="llm-profile-model-row">
+                    <SuggestCombobox
+                        listboxId={`${profile}-profile-models`}
+                        ariaLabel={selectorAria(profile, "model")}
+                        value={modelFieldValue(value.provider_id, value.model)}
+                        options={modelOptionsFor(profile, value.provider_id)}
+                        onChange={model => setModel(profile, model)}
+                        placeholder={t("Select or enter model ID", "选择或输入模型 ID")}
+                        disabled={(profile === "caption" || cloudRowProfile(profile)) && !value.provider_id}
+                        inputProps={profile === "assistant" ? { "data-field": "assistant-model" } : undefined}
+                        openOnEnter
+                        toggleLabel={t("Show model list", "显示模型列表", "顯示模型列表")}
+                        emptyText={t("No matching models", "没有匹配的模型", "沒有匹配的模型")}
+                        inputStyle={{ ...inputStyle, opacity: (profile === "caption" || cloudRowProfile(profile)) && !value.provider_id ? 0.6 : 1 }}
+                        shellStyle={{ flex: 1, minWidth: 0 }}
+                    />
+                    {renderCatalogRefresh(value.provider_id)}
+                </div>
+                {renderCatalogRefreshStatus(value.provider_id)}
             </div>
         </div>
     );
@@ -1147,18 +1244,23 @@ export function LLMProfileAssignments({ lang, onSaved, providerListRevision = 0,
                                 </div>
                                 <div>
                                     <label style={labelStyle}>{t("Model", "模型")}</label>
-                                    <SuggestCombobox
-                                        listboxId="coding-implement-profile-models"
-                                        ariaLabel={t("Coding model", "编码模型")}
-                                        value={modelFieldValue(codingProviderId, codingModelText)}
-                                        options={modelOptionsFor("coding", codingProviderId)}
-                                        onChange={model => writeCodingImplement(String(codingProviderId || ""), model)}
-                                        placeholder={t("Select or enter model ID", "选择或输入模型 ID")}
-                                        openOnEnter
-                                        toggleLabel={t("Show model list", "显示模型列表", "顯示模型列表")}
-                                        emptyText={t("No matching models", "没有匹配的模型", "沒有匹配的模型")}
-                                        inputStyle={inputStyle}
-                                    />
+                                    <div className="llm-profile-model-row">
+                                        <SuggestCombobox
+                                            listboxId="coding-implement-profile-models"
+                                            ariaLabel={t("Coding model", "编码模型")}
+                                            value={modelFieldValue(codingProviderId, codingModelText)}
+                                            options={modelOptionsFor("coding", codingProviderId)}
+                                            onChange={model => writeCodingImplement(String(codingProviderId || ""), model)}
+                                            placeholder={t("Select or enter model ID", "选择或输入模型 ID")}
+                                            openOnEnter
+                                            toggleLabel={t("Show model list", "显示模型列表", "顯示模型列表")}
+                                            emptyText={t("No matching models", "没有匹配的模型", "沒有匹配的模型")}
+                                            inputStyle={inputStyle}
+                                            shellStyle={{ flex: 1, minWidth: 0 }}
+                                        />
+                                        {renderCatalogRefresh(codingProviderId)}
+                                    </div>
+                                    {renderCatalogRefreshStatus(codingProviderId)}
                                 </div>
                             </div>
                         )}

@@ -948,6 +948,12 @@ describe("LLMProfileAssignments", () => {
         await awaitAutoSaveWindow();
         fireEvent.change(screen.getByLabelText("Caption provider"), { target: { value: "assistant" } });
         fireEvent.change(screen.getByLabelText("Caption model"), { target: { value: "gpt-5-mini" } });
+        // The caption edits arm their own auto-save; let it save and reload
+        // before the probes run. Otherwise the post-save read can land between
+        // the assistant probe click and its resolution, invalidate the probe
+        // generation (discarding the supported result), and strand the
+        // "Vision support: enabled" assertion below.
+        await awaitAutoSaveWindow();
         const visionButtons = screen.getAllByRole("button", { name: "Test connection and image support" });
         fireEvent.click(visionButtons[visionButtons.length - 1]);
         expect(await screen.findByText("Vision support: not confirmed; please retry")).toBeTruthy();
@@ -1280,5 +1286,125 @@ describe("LLMProfileAssignments", () => {
         expect(modelVisionStatus({ id: "p", name: "P", supports_vision: true, vision_models: ["gpt-5"], vision_tested_models: ["gpt-5"], connection_test_passed: true, model: "gpt-5" }, "gpt-5-mini")).toBe("untested");
         expect(modelVisionStatus({ id: "p", name: "P", supports_vision: false, vision_tested_models: ["text-only"], connection_test_passed: true, model: "gpt-5" }, "text-only")).toBe("unsupported");
         expect(modelVisionStatus({ id: "hub", name: "Hub", is_hub_service: true, connection_test_passed: true, model: "hub-model" }, "hub-model")).toBe("untested");
+    });
+
+    describe("manual model-catalog refresh", () => {
+        const optionValues = (id: string) => Array.from(document.getElementById(id)?.querySelectorAll("[data-value]") || []).map((node) => node.getAttribute("data-value"));
+        const openList = (id: string) => {
+            const toggle = document.querySelector<HTMLButtonElement>(`button[aria-controls="${id}"]`);
+            expect(toggle).toBeTruthy();
+            if (toggle?.getAttribute("aria-expanded") !== "true") fireEvent.click(toggle!);
+        };
+        const assistantBand = () => screen.getByText("Chat Agent").closest("section") as HTMLElement;
+        const refreshButton = () => within(assistantBand()).getByRole("button", { name: "Refresh model list" });
+
+        it("re-fetches the selected provider's live catalog and merges it into the model list", async () => {
+            // The mount hydration serves nothing; only the manual refresh does.
+            let manualArmed = false;
+            fetchProfileModels.mockImplementation(async (providerID: string) => {
+                if (providerID !== "assistant") return [];
+                return manualArmed ? [{ id: "gpt-5-nano-refreshed" }] : [];
+            });
+            getState.mockResolvedValue(state);
+            render(<LLMProfileAssignments lang="en" />);
+
+            await screen.findByRole("heading", { name: "Model assignments" });
+            await waitFor(() => expect(fetchProfileModels).toHaveBeenCalledWith("assistant"));
+            openList("assistant-profile-models");
+            expect(optionValues("assistant-profile-models")).not.toContain("gpt-5-nano-refreshed");
+
+            manualArmed = true;
+            fireEvent.click(refreshButton());
+            await waitFor(() => expect(optionValues("assistant-profile-models")).toContain("gpt-5-nano-refreshed"));
+            // A successful refresh leaves no one-line status behind.
+            expect(document.querySelector(".llm-profile-catalog-status")).toBeNull();
+        });
+
+        it("reports the failure and keeps the previous list when refresh errors", async () => {
+            let failRefresh = false;
+            fetchProfileModels.mockImplementation(async (providerID: string) => {
+                if (providerID !== "assistant") return [];
+                if (failRefresh) throw new Error("endpoint down");
+                return [{ id: "gpt-5-nano" }];
+            });
+            getState.mockResolvedValue(state);
+            render(<LLMProfileAssignments lang="en" />);
+
+            await screen.findByRole("heading", { name: "Model assignments" });
+            await waitFor(() => expect(fetchProfileModels).toHaveBeenCalledWith("assistant"));
+
+            failRefresh = true;
+            fireEvent.click(refreshButton());
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toContain("Refresh failed:");
+            expect(alert.textContent).toContain("endpoint down");
+            // The persisted catalog stays selectable after a failed refresh.
+            openList("assistant-profile-models");
+            expect(optionValues("assistant-profile-models")).toContain("gpt-5-nano");
+        });
+
+        it("redacts secret-shaped fragments from the refresh failure message", async () => {
+            let failRefresh = false;
+            fetchProfileModels.mockImplementation(async (providerID: string) => {
+                if (providerID !== "assistant") return [];
+                if (failRefresh) throw new Error('server returned HTTP 500: invalid api_key=sk-secret123456');
+                return [{ id: "gpt-5-nano" }];
+            });
+            getState.mockResolvedValue(state);
+            render(<LLMProfileAssignments lang="en" />);
+
+            await screen.findByRole("heading", { name: "Model assignments" });
+            await waitFor(() => expect(fetchProfileModels).toHaveBeenCalledWith("assistant"));
+
+            failRefresh = true;
+            fireEvent.click(refreshButton());
+            const alert = await screen.findByRole("alert");
+            expect(alert.textContent).toContain("Refresh failed:");
+            expect(alert.textContent).toContain("[redacted]");
+            expect(alert.textContent).not.toContain("sk-secret123456");
+        });
+
+        it("says the list is unchanged when the provider returns no models", async () => {
+            let armEmpty = false;
+            fetchProfileModels.mockImplementation(async (providerID: string) => {
+                if (providerID !== "assistant") return [];
+                return armEmpty ? [] : [{ id: "gpt-5-nano" }];
+            });
+            getState.mockResolvedValue(state);
+            render(<LLMProfileAssignments lang="en" />);
+
+            await screen.findByRole("heading", { name: "Model assignments" });
+            await waitFor(() => expect(fetchProfileModels).toHaveBeenCalledWith("assistant"));
+
+            armEmpty = true;
+            fireEvent.click(refreshButton());
+            await screen.findByText("The provider returned no models; the list is unchanged.");
+            // An empty result does not wipe the catalog the hydration fetched.
+            openList("assistant-profile-models");
+            expect(optionValues("assistant-profile-models")).toContain("gpt-5-nano");
+        });
+
+        it("hides the refresh button for hub service providers and unset providers", async () => {
+            const hubState = {
+                ...state,
+                providers: [{ id: "hub", name: "MaClaw official", is_hub_service: true, connection_test_passed: true }],
+                profiles: {
+                    ...state.profiles,
+                    assistant: { provider_id: "hub", model: "auto" },
+                    coding: { inherit_assistant: true },
+                },
+            };
+            fetchProfileModels.mockResolvedValue([]);
+            getState.mockResolvedValue(hubState);
+            render(<LLMProfileAssignments lang="en" />);
+
+            await screen.findByRole("heading", { name: "Model assignments" });
+            // MaClaw Official's aliases are fixed; no live catalog to refresh.
+            expect(screen.queryByRole("button", { name: "Refresh model list" })).toBeNull();
+
+            // Unsetting the chat provider removes the button with the catalog target.
+            fireEvent.change(screen.getByLabelText("Chat provider"), { target: { value: "" } });
+            expect(screen.queryByRole("button", { name: "Refresh model list" })).toBeNull();
+        });
     });
 });

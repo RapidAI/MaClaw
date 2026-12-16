@@ -2490,6 +2490,71 @@
     min-width: 0;
 }
 
+/* Model combobox + manual live-catalog refresh share one line; the button
+   stretches to the combobox height so the row reads as one field. */
+.llm-profile-model-row {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+}
+
+/* The two-class selector out-ranks `.settings-panel button` (min-height 36px)
+   and the office repainted button base, the same way the probe button does. */
+.llm-profile-assignments button.llm-profile-catalog-btn {
+    flex: 0 0 34px;
+    width: 34px;
+    min-height: 0;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1rem;
+    line-height: 1;
+    cursor: pointer;
+    background: var(--theme-surface);
+    color: var(--theme-text-muted);
+    border: 1px solid var(--theme-border);
+    border-radius: var(--radius-md);
+}
+
+.llm-profile-assignments button.llm-profile-catalog-btn:hover:not(:disabled) {
+    color: var(--theme-primary-strong);
+    border-color: color-mix(in srgb, var(--theme-primary) 34%, var(--theme-border));
+    background: var(--theme-primary-soft);
+}
+
+/* Busy (the only disabled state): the muted fill the usage-display refresh
+   button uses, with a wait cursor instead of its default one. */
+.llm-profile-assignments button.llm-profile-catalog-btn:disabled {
+    cursor: wait;
+    background: var(--theme-surface-muted);
+    color: var(--theme-text-muted);
+}
+
+.llm-profile-assignments button.llm-profile-catalog-btn:focus-visible {
+    outline: 2px solid var(--theme-primary);
+    outline-offset: 2px;
+}
+
+/* The glyph spins while the fetch runs; the button itself stays put. */
+.llm-profile-assignments button.llm-profile-catalog-btn[aria-busy] > span {
+    display: inline-block;
+    animation: spin 1s linear infinite;
+}
+
+.llm-profile-catalog-status {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.72rem;
+    line-height: 1.5;
+    color: var(--theme-text-muted);
+    overflow-wrap: anywhere;
+}
+
+.llm-profile-catalog-status--error {
+    color: var(--theme-danger);
+}
+
 /* Review / Coding sub-cards inside the Coding Agent band. */
 .llm-profile-role {
     display: grid;
