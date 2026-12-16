@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LocalACPPermissionPrompt } from './LocalACPPermissionPrompt';
 
-const answer = vi.fn(async () => undefined);
+const answer = vi.fn(async (_id: string, _optionId: string, _cancelled: boolean) => undefined);
 
 vi.mock('../../../wailsjs/go/main/App', () => ({
     AnswerLocalACPPermission: (id: string, optionId: string, cancelled: boolean) => answer(id, optionId, cancelled),
