@@ -142,6 +142,24 @@ describe('布宝工作台 board', () => {
         expect(records[0].textContent).toContain('知识库');
     });
 
+    it('shows the authorization tier badge on a task row, and remote tasks say decided remotely', () => {
+        render(
+            <BubaoBoardPanel
+                lang="zh"
+                rows={[
+                    row({ id: 'full', name: '始终授权任务', permission: { mode: 'full', source: 'workbench', enforced: true } }),
+                    row({ id: 'remote', name: '远端任务', permission: { source: 'remote', enforced: false } }),
+                ]}
+                onActivate={() => {}}
+                onRemove={() => {}}
+            />,
+        );
+        const badges = screen.getAllByTestId('bubao-task-permission');
+        expect(badges.map((badge) => badge.textContent)).toEqual(['始终授权', '由远端决定']);
+        expect(badges[0].getAttribute('data-mode')).toBe('full');
+        expect(badges[1].getAttribute('data-mode')).toBe('remote');
+    });
+
     it('opens the task behind a record row', () => {
         const onActivate = vi.fn();
         render(

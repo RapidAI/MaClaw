@@ -55,13 +55,5 @@ func rememberLocalRelayHostKey(host string, key ssh.PublicKey) error {
 	if err != nil {
 		return err
 	}
-	p := localRelayHostKeysPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return writeLocalRelayFileAtomic(localRelayHostKeysPath(), raw, 0o600)
 }

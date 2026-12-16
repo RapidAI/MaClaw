@@ -59,15 +59,7 @@ func writeLocalRelayCredentialsLocked(items []LocalRelayCredential) error {
 	if err != nil {
 		return err
 	}
-	p := localRelayCredentialsPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return writeLocalRelayFileAtomic(localRelayCredentialsPath(), raw, 0o600)
 }
 
 // saveLocalRelayCredential stores or replaces one named SSH login.

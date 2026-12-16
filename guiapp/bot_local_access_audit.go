@@ -65,9 +65,6 @@ func readLocalRelayAuditLocked() []LocalRelayAuditEntry {
 // The caller holds localRelayAuditMu.
 func writeLocalRelayAuditLocked(items []LocalRelayAuditEntry) error {
 	p := localRelayAuditPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
 	var b strings.Builder
 	for _, item := range items {
 		line, err := json.Marshal(item)
@@ -77,11 +74,7 @@ func writeLocalRelayAuditLocked(items []LocalRelayAuditEntry) error {
 		b.Write(line)
 		b.WriteByte('\n')
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return writeLocalRelayFileAtomic(p, []byte(b.String()), 0o600)
 }
 
 // trimLocalRelayAudit keeps the newest entries up to keep.

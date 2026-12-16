@@ -32,7 +32,7 @@ import {
     subscribeBubaoSchedules,
     type BubaoScheduleRow,
 } from "./bubaoSchedules";
-import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, type StewardFile, type StewardTask } from "./bubaoSteward";
+import { applyStewardTaskStatus, getStewardTasks, sameStewardPath, stewardPermissionLabel, type StewardFile, type StewardTask } from "./bubaoSteward";
 import { windowNoDragRegionProps } from "../../utils/windowDrag";
 import { stopWindowControlEvent } from "../ai/aiAssistantControls";
 import { bubaoTaskRecords, type BubaoTaskRecord } from "./bubaoTaskCensus";
@@ -741,6 +741,7 @@ function BubaoBoardPanelImpl({
         // 云端行点击就能开（activateCloudTask），不算是「别处」；tooltip 的
         // 「在别处执行」提示由 bubaoTaskTitle 只给 remote/mbot 的行加。
         const title = bubaoTaskTitle(task, lang);
+        const permissionLabel = stewardPermissionLabel(task.permission, lang);
         return (
             <li key={task.id} className="bubao-task-row" data-status={task.status}>
                 <button
@@ -803,6 +804,21 @@ function BubaoBoardPanelImpl({
                                     {localizeText(lang, "fell back", "已回落", "已回落")}
                                 </span>
                             )}
+                        </span>
+                    )}
+                    {permissionLabel && (
+                        <span
+                            className="bubao-task__permission"
+                            data-testid="bubao-task-permission"
+                            data-mode={task.permission?.enforced === false ? "remote" : (task.permission?.mode || "")}
+                            title={localizeText(
+                                lang,
+                                "The authorization tier this task runs with",
+                                "这件任务实际生效的授权档位",
+                                "這件任務實際生效的授權檔位",
+                            )}
+                        >
+                            {permissionLabel}
                         </span>
                     )}
                     <span className="bubao-task__status" data-tone={tone}>{bubaoStatusLabel(task.status, lang)}</span>

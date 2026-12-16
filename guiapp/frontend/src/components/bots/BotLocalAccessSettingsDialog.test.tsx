@@ -111,6 +111,19 @@ describe('Bot local access permission', () => {
         expect(saveAccess.mock.calls[0][0]).toMatchObject({ approved: [], mcp_allow: [] });
     });
 
+    it('clears allowed MCP servers even when no remembered answers remain', async () => {
+        getAccess.mockResolvedValue({
+            settings: { ...settings, approved: [], mcp_allow: ['files'] },
+            connected: true,
+            home: '',
+        });
+        render(<BotLocalAccessSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);
+        fireEvent.click(await screen.findByTestId('bot-local-clear'));
+        fireEvent.click(screen.getByTestId('bot-local-save'));
+        await waitFor(() => expect(saveAccess).toHaveBeenCalled());
+        expect(saveAccess.mock.calls[0][0]).toMatchObject({ approved: [], mcp_allow: [] });
+    });
+
     it('adds and deletes saved SSH logins', async () => {
         getAccess.mockResolvedValue({ settings, connected: true, home: '', credentials: [] });
         render(<BotLocalAccessSettingsDialog heading="设置" lang="zh" onClose={() => {}} />);

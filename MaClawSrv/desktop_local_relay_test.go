@@ -639,7 +639,9 @@ func TestLocalRelayReadWriteTextRoutes(t *testing.T) {
 	prev := localRelayPost
 	t.Cleanup(func() { localRelayPost = prev })
 	var got map[string]any
+	calls := 0
 	localRelayPost = func(_ context.Context, body map[string]any) (localRelayReply, error) {
+		calls++
 		got = body
 		if body["op"] == "read_text" {
 			return localRelayReply{OK: true, Path: `C:\Docs\note.txt`, Name: "note.txt", Size: 5, Text: "hello"}, nil
@@ -660,6 +662,24 @@ func TestLocalRelayReadWriteTextRoutes(t *testing.T) {
 	}
 	if got["op"] != "write_text" || got["name"] != "saved.txt" || got["text"] != "hello" || !strings.Contains(out, "Saved saved.txt") {
 		t.Fatalf("write_text body=%v out=%q", got, out)
+	}
+	_, err = localRelayWriteText(context.Background(), scope, "", "big.txt", strings.Repeat("a", localrelay.MaxTextBytes+1))
+	if localrelay.CodeOf(err) != localrelay.CodeTooLarge || calls != 2 {
+		t.Fatalf("oversized write_text err=%v calls=%d", err, calls)
+	}
+}
+
+func TestLocalRelayLogErrorRedactsToolArguments(t *testing.T) {
+	secret := "top-secret-ssh"
+	raw := `{"ssh":{"password":"` + secret + `"}}`
+	got := localRelayLogError(map[string]any{"args": raw}, fmt.Errorf("tool failed for args %s", raw))
+	if got == nil || strings.Contains(got.Error(), secret) || !strings.Contains(got.Error(), "••••") {
+		t.Fatalf("logged error = %v", got)
+	}
+	plain := "p&ss<word-secret"
+	got = localRelayLogError(map[string]any{"password": plain}, fmt.Errorf("auth failed for %s", plain))
+	if got == nil || strings.Contains(got.Error(), plain) || strings.Contains(got.Error(), "p&ss") {
+		t.Fatalf("logged error kept password: %v", got)
 	}
 }
 

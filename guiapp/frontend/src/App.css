@@ -34770,6 +34770,19 @@ textarea[placeholder*='办公任务'], textarea[placeholder*='完成什么'], in
     font-size: 0.786em;
     line-height: 1.5;
 }
+/* 板面行上的授权档位小标：任务实际生效的档位 / 由远端决定。 */
+.bubao-task__permission {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--theme-surface-muted, #f4f7fb);
+    color: var(--theme-text-secondary, #5b6b80);
+    font-size: 0.786em;
+    line-height: 1.5;
+}
+.bubao-task__permission[data-mode="full"] {
+    color: var(--theme-warning, #aa5d05);
+}
 .bubao-task__model-flag {
     flex: 0 0 auto;
     color: var(--theme-warning, #aa5d05);

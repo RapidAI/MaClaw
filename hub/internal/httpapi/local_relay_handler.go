@@ -114,6 +114,21 @@ func LocalRelayConnectHandler() http.HandlerFunc {
 	return localRelay.ServeConnect
 }
 
+// clipRelayAuditField keeps one audit log field bounded: a request can
+// carry an arbitrarily long path or name, and the log line must stay small
+// and on one line.
+func clipRelayAuditField(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
+}
+
 type localRelayRequest struct {
 	TenantID   string `json:"tenant_id"`
 	UserID     string `json:"user_id"`
@@ -204,10 +219,11 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 		if path == "" {
 			path = strings.TrimSpace(in.RemotePath)
 		}
-		log.Printf("[local-relay-audit] op=%s caller=%s bot=%s machine=%s path=%q host=%q port=%d server=%q tool=%q code=%s ms=%d",
-			strings.TrimSpace(in.Op), base.Caller, botID, strings.TrimSpace(machine),
-			path, strings.TrimSpace(in.Host), in.Port, strings.TrimSpace(in.Server), strings.TrimSpace(in.Tool),
-			code, time.Since(started).Milliseconds())
+		log.Printf("[local-relay-audit] op=%q caller=%q bot=%q machine=%q path=%q host=%q port=%d server=%q tool=%q code=%q ms=%d",
+			clipRelayAuditField(in.Op, 64), clipRelayAuditField(base.Caller, 64), clipRelayAuditField(botID, 128), clipRelayAuditField(machine, 128),
+			clipRelayAuditField(path, 512), clipRelayAuditField(in.Host, 256), in.Port,
+			clipRelayAuditField(in.Server, 128), clipRelayAuditField(in.Tool, 128), clipRelayAuditField(code, 64),
+			time.Since(started).Milliseconds())
 	}()
 	owner, _ := desktop.SplitDesktopUser(strings.TrimSpace(in.UserID))
 	ping := func() (*localrelay.Summary, string, error) {
@@ -235,6 +251,9 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 		}
 		return relayMachineField(map[string]any{"ok": true, "path": resp.Path, "name": resp.Name, "size": resp.Size, "text": resp.Text}, resp.Machine), nil
 	case "write_text":
+		if len(in.Text) > localrelay.MaxTextBytes {
+			return nil, &localrelay.Err{Code: localrelay.CodeTooLarge, Message: fmt.Sprintf("the text is %s, above the %d KB small-text limit; use upload for larger files", localrelay.HumanSize(int64(len(in.Text))), localrelay.MaxTextBytes>>10)}
+		}
 		req := base
 		req.Op, req.Path, req.Name, req.Text = localrelay.OpWriteText, in.Path, in.Name, in.Text
 		resp, err := localRelay.Call(ctx, key, req)

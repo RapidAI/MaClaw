@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -359,6 +360,14 @@ func TestLocalRelayReachCheckAndTextOps(t *testing.T) {
 	}
 	if len(asked) != 0 {
 		t.Fatalf("text ops on allowed folders asked the person: %v", <-asked)
+	}
+	// An oversized text is refused before it reaches a relay header line.
+	out = postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1", "instance_id": "bot-a", "op": "write_text",
+		"path": "", "name": "big.txt", "text": strings.Repeat("a", localrelay.MaxTextBytes+1),
+	})
+	if out["ok"] != false || out["code"] != localrelay.CodeTooLarge {
+		t.Fatalf("oversized write_text: %v", out)
 	}
 }
 func TestLocalRelayHandlerRoutesLanCopy(t *testing.T) {

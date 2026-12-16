@@ -153,6 +153,48 @@ func cloneLocalRelaySettings(s localrelay.Settings) localrelay.Settings {
 	return out
 }
 
+// writeLocalRelayFileAtomic replaces p with data through a unique temp file
+// in the same folder. A failed write or rename removes the temp file, so a
+// secret-bearing file (saved SSH logins) is never left behind under a temp
+// name, and two saves cannot clobber each other's temp file.
+func writeLocalRelayFileAtomic(p string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(p)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(mode); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 	s = s.Normalize()
 	// The legacy permission field is the MBot caller's answer. Keeping
@@ -169,14 +211,7 @@ func saveLocalRelaySettingsLocked(s localrelay.Settings) error {
 		return err
 	}
 	p := localRelaySettingsPath()
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, p); err != nil {
+	if err := writeLocalRelayFileAtomic(p, raw, 0o600); err != nil {
 		return err
 	}
 	localRelaySettingsCache.valid = true

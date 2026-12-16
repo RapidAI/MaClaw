@@ -336,9 +336,9 @@ export function BotLocalAccessSettingsDialog({ heading, tabs, lang, onClose }: P
                                     </ul>
                                 </div>
                             ) : null}
-                            {(draft.approved || []).length > 0 ? (
+                            {((draft.approved || []).length > 0 || mcpAllow.length > 0) ? (
                                 <p className="bot-llm-dialog__subhint">
-                                    {w.approved((draft.approved || []).length)}{' '}
+                                    {(draft.approved || []).length > 0 ? w.approved((draft.approved || []).length) + ' ' : ''}
                                     <button type="button" className="btn-link" data-testid="bot-local-clear" disabled={saving} onClick={() => patch({ approved: [], mcp_allow: [] })}>{w.clear}</button>
                                 </p>
                             ) : null}

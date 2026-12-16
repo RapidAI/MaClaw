@@ -326,8 +326,12 @@ func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 		// to see which call failed on the way across Hub.
 		fields = append(fields, "server", req.Server, "tool", req.Tool)
 	}
+	var logErr error
+	if err != nil {
+		logErr = errors.New(redactRequestError(req, err))
+	}
 	if req.Op != OpPing {
-		botlog.Write(firstNonEmpty(req.BotID, "localrelay"), "localrelay."+req.Op, err, fields...)
+		botlog.Write(firstNonEmpty(req.BotID, "localrelay"), "localrelay."+req.Op, logErr, fields...)
 	}
 	if a.Audit != nil && req.Op != OpPing {
 		result := "ok"
@@ -335,10 +339,10 @@ func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 			result = CodeOf(err)
 		}
 		a.Audit(AuditEvent{
-			At: time.Now().UTC(), Op: req.Op, Caller: string(CallerOf(req.Caller)),
-			BotID: req.BotID, BotName: req.BotName, RunID: req.RunID,
-			Path: req.Path, Host: req.Host, Port: req.Port,
-			Server: req.Server, Tool: req.Tool,
+			At: time.Now().UTC(), Op: clipAuditField(req.Op, 64), Caller: string(CallerOf(req.Caller)),
+			BotID: clipAuditField(req.BotID, 128), BotName: clipAuditField(req.BotName, 128), RunID: clipAuditField(req.RunID, 128),
+			Path: clipAuditField(req.Path, 512), Host: clipAuditField(req.Host, 256), Port: req.Port,
+			Server: clipAuditField(req.Server, 128), Tool: clipAuditField(req.Tool, 128),
 			Result: result, Error: auditErrorText(req, err),
 			DurationMs: time.Since(started).Milliseconds(),
 		})
@@ -348,10 +352,10 @@ func (a *Agent) ServeStream(ctx context.Context, stream net.Conn) {
 	}
 }
 
-// auditErrorText keeps an audit error on one line and bounded. Secrets a
-// request can carry are redacted first: an MCP tool that echoes its
-// arguments in an error must not write an SSH password into the audit log.
-func auditErrorText(req Request, err error) string {
+// redactRequestError removes the request's secrets from an error message
+// before it is written to a local log or the audit trail: an MCP tool that
+// echoes its arguments must not store an SSH password anywhere.
+func redactRequestError(req Request, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -359,11 +363,32 @@ func auditErrorText(req Request, err error) string {
 	for _, secret := range auditSecrets(req) {
 		msg = RedactSecret(msg, secret)
 	}
-	msg = strings.Join(strings.Fields(msg), " ")
+	return msg
+}
+
+// auditErrorText keeps an audit error on one line and bounded.
+func auditErrorText(req Request, err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.Join(strings.Fields(redactRequestError(req, err)), " ")
 	if runes := []rune(msg); len(runes) > 240 {
 		msg = string(runes[:240]) + "..."
 	}
 	return msg
+}
+
+// clipAuditField keeps one audit field bounded: an oversized path or host
+// from a request must not grow the local audit file without limit.
+func clipAuditField(s string, max int) string {
+	if max <= 0 || len(s) <= max {
+		return s
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
 }
 
 // auditSecrets collects every secret a request can carry. Credential names
@@ -783,9 +808,17 @@ func (a *Agent) readText(ctx context.Context, stream net.Conn, s Settings, req R
 	if err != nil {
 		return err
 	}
-	info, err := os.Stat(d.Resolved)
+	f, err := os.Open(d.Resolved)
 	if err != nil {
-		return &Err{Code: CodeNotFound, Message: err.Error()}
+		if os.IsNotExist(err) {
+			return &Err{Code: CodeNotFound, Message: err.Error()}
+		}
+		return &Err{Code: CodeFailed, Message: err.Error()}
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return &Err{Code: CodeFailed, Message: err.Error()}
 	}
 	if !info.Mode().IsRegular() {
 		return &Err{Code: CodeInvalid, Message: d.Resolved + " is not a regular file (a folder is listed with action=local_list)"}
@@ -796,7 +829,9 @@ func (a *Agent) readText(ctx context.Context, stream net.Conn, s Settings, req R
 	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "read", Target: d.Resolved, Folder: filepath.Dir(d.Resolved), Remote: req.Remote, Outside: d.Outside, Size: info.Size()}); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile(d.Resolved)
+	// Read through a hard cap from the same handle that was stat'ed, so a
+	// file that grows after approval cannot be pulled into memory whole.
+	raw, err := io.ReadAll(io.LimitReader(f, MaxTextBytes+1))
 	if err != nil {
 		return &Err{Code: CodeFailed, Message: err.Error()}
 	}

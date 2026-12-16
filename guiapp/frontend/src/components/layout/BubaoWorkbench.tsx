@@ -47,6 +47,7 @@ import {
     attachStewardScheduleId,
     attachStewardTaskGroup,
     attachStewardTaskModel,
+    attachStewardTaskPermission,
     catalogTaskLooksCancelled,
     catalogTaskLooksFinished,
     chooseStewardMBotReply,
@@ -2274,6 +2275,9 @@ export function BubaoWorkbench({
                     view?.model_fell_back === true,
                     String(view?.model_fell_back_reason || ""),
                 );
+                // 板面显示任务派发时的授权档位快照（P0-3 3B）：远端任务标
+                // 「由远端决定」，不显示本机根本无法生效的档位。
+                attachStewardTaskPermission(task.id, view?.permission);
                 if (view?.failed) {
                     applyStewardTaskStatus(task.id, "需要处理");
                 } else if (catalogTaskLooksFinished({ status: String(view?.status || "") })) {

@@ -214,6 +214,15 @@ export interface StewardReplyFacts {
     confirm: boolean;
 }
 
+/** 任务派发时的授权档位快照（P0-3 3B）。enforced=false 表示远端执行，
+ * 本机无法强制，界面显示「由远端决定」。 */
+export interface StewardTaskPermission {
+    mode?: string;
+    source?: string;
+    dispatch_at?: string;
+    enforced?: boolean;
+}
+
 export interface StewardTask {
     id: string;
     name: string;
@@ -246,6 +255,8 @@ export interface StewardTask {
     modelFellBack?: boolean;
     /** Why the pick was dropped ("没有找到可用的服务商" and the like). */
     modelFellBackReason?: string;
+    /** 任务派发时定死的授权档位快照（P0-3 3B）；缺省回落全局。 */
+    permission?: StewardTaskPermission;
     /** The assignment this row is one piece of. Empty = a whole assignment. */
     groupName?: string;
     /** What this piece produces (PPT, poster, speech, ...). */
@@ -906,6 +917,37 @@ export function attachStewardTaskModel(
             }
             : task
     )));
+}
+
+/** 记下任务实际生效的授权档位快照，板面据此显示档位小标。 */
+export function attachStewardTaskPermission(id: string, permission?: StewardTaskPermission | null) {
+    if (!permission || typeof permission !== "object") return;
+    if (!permission.mode && permission.enforced !== false && !permission.source) return;
+    replaceTasks(tasks.map((task) => (
+        task.id === id
+            ? { ...task, permission: { ...permission } }
+            : task
+    )));
+}
+
+/** 档位小标：任务实际生效的授权档位，或远端执行时的「由远端决定」。 */
+export function stewardPermissionLabel(permission: StewardTaskPermission | null | undefined, lang?: string): string {
+    if (!permission || typeof permission !== "object") return "";
+    if (permission.enforced === false) {
+        return localizeText(lang, "Decided remotely", "由远端决定", "由遠端決定");
+    }
+    switch ((permission.mode || "").toLowerCase()) {
+        case "full":
+            return localizeText(lang, "Always allow", "始终授权", "始終授權");
+        case "workspace":
+            return localizeText(lang, "Smart allow", "智能授权", "智慧授權");
+        case "request":
+            return localizeText(lang, "Ask first", "主动询问", "主動詢問");
+        case "":
+            return permission.source ? localizeText(lang, "Follow global", "跟随全局", "跟隨全域") : "";
+        default:
+            return "";
+    }
 }
 
 export function attachStewardScheduleId(id: string, scheduleId: string) {
@@ -3068,7 +3110,7 @@ export interface StewardTaskProgressView {
     location?: string;
     provider_effective?: string;
     model_effective?: string;
-    permission?: string;
+    permission?: StewardTaskPermission;
     status?: string;
     status_raw?: string;
     outcome?: string;
@@ -3172,6 +3214,10 @@ export function stewardProgressReplyFromView(
         : "";
     if (elapsedText) facts.push(elapsedText);
     if (activityText) facts.push(activityText);
+    const permissionLabel = stewardPermissionLabel(view.permission, lang);
+    if (permissionLabel) {
+        facts.push(localizeText(lang, `authorization: ${permissionLabel}`, `授权：${permissionLabel}`, `授權：${permissionLabel}`));
+    }
     const durationSuffix = facts.length > 0 ? localizeText(lang, ` (${facts.join(", ")})`, `（${facts.join("，")}）`, `（${facts.join("，")}）`) : "";
     const incidentNote = (() => {
         const list = Array.isArray(view.incidents) ? view.incidents.filter((item) => item && (item.title || item.kind)) : [];

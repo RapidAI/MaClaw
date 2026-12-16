@@ -3,6 +3,7 @@ package guiapp
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,6 +108,33 @@ func TestLocalRelayAuditRecordsAndTrims(t *testing.T) {
 	}
 	if trimmed := trimLocalRelayAudit(many, localRelayAuditKeep); len(trimmed) != localRelayAuditKeep {
 		t.Fatalf("trimmed to %d, want %d", len(trimmed), localRelayAuditKeep)
+	}
+}
+
+func TestLocalRelayAtomicWritesLeaveNoTempFiles(t *testing.T) {
+	withLocalRelayDataDir(t)
+	if err := saveLocalRelayCredential("lan-login", "tester", "secret-password", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	recordLocalRelayAudit(localrelay.AuditEvent{At: time.Now().UTC(), Op: localrelay.OpList, Result: "ok"})
+	localRelaySettingsMu.Lock()
+	err := saveLocalRelaySettingsLocked(localrelay.DefaultSettings(t.TempDir()))
+	localRelaySettingsMu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(localRelayCredentialsPath())
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), ".tmp") {
+			t.Fatalf("temp file left behind: %s", e.Name())
+		}
+	}
+	if cred, err := resolveLocalRelayCredential("lan-login"); err != nil || cred.Password != "secret-password" {
+		t.Fatalf("credential after atomic write: %+v err=%v", cred, err)
 	}
 }
 

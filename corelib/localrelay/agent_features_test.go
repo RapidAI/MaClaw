@@ -144,6 +144,75 @@ func TestReadTextAndWriteTextUseTheFilePolicy(t *testing.T) {
 	}
 }
 
+func TestReadTextAcceptsExactlyTheLimit(t *testing.T) {
+	r := newRig(t, Settings{}, nil)
+	settings := DefaultSettings(r.home)
+	r.agent.Load = func() Settings { return settings }
+	docs := filepath.Join(r.home, "Downloads")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exact := strings.Repeat("a", MaxTextBytes)
+	path := filepath.Join(docs, "exact.txt")
+	if err := os.WriteFile(path, []byte(exact), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := r.broker.Call(context.Background(), r.key, Request{Op: OpReadText, BotID: "b1", Path: path})
+	if err != nil || !resp.OK || len(resp.Text) != MaxTextBytes || resp.Size != int64(MaxTextBytes) {
+		t.Fatalf("exact limit ok=%v size=%d len=%d err=%v", resp.OK, resp.Size, len(resp.Text), err)
+	}
+}
+
+func TestAuditEventBoundsOversizedTargets(t *testing.T) {
+	r := newRig(t, Settings{}, nil)
+	settings := DefaultSettings(r.home)
+	r.agent.Load = func() Settings { return settings }
+	got := make(chan AuditEvent, 1)
+	r.agent.Audit = func(ev AuditEvent) {
+		select {
+		case got <- ev:
+		default:
+		}
+	}
+	_, _ = r.broker.Call(context.Background(), r.key, Request{
+		Op: OpReadText, BotID: "b1",
+		Path: strings.Repeat("a", 100000), Host: strings.Repeat("h", 50000),
+	})
+	var ev AuditEvent
+	select {
+	case ev = <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no audit event was recorded")
+	}
+	if len([]rune(ev.Path)) != 513 || !strings.HasSuffix(ev.Path, "…") {
+		t.Fatalf("audit path runes=%d, want 513", len([]rune(ev.Path)))
+	}
+	if len([]rune(ev.Host)) != 257 || !strings.HasSuffix(ev.Host, "…") {
+		t.Fatalf("audit host runes=%d, want 257", len([]rune(ev.Host)))
+	}
+}
+
+func TestBotlogErrorRedactsSecretsEchoedByATool(t *testing.T) {
+	logDir := t.TempDir()
+	t.Setenv("MACLAW_BOT_LOG_DIR", logDir)
+	r := newRig(t, Settings{}, nil)
+	settings := DefaultSettings(r.home)
+	r.agent.Load = func() Settings { return settings }
+	r.agent.MCP = func(ctx context.Context, serverID, toolName, argsJSON string) (string, error) {
+		return "", errors.New("tool failed for args " + argsJSON)
+	}
+	args := `{"ssh":{"secret":"hunter2-secret"}}`
+	_, _ = r.broker.Call(context.Background(), r.key, Request{Op: OpMCP, BotID: "botlog-redact", Server: "maclaw", Tool: "ssh", Args: args})
+	raw, err := os.ReadFile(filepath.Join(logDir, "botlog-redact.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if strings.Contains(text, "hunter2-secret") || !strings.Contains(text, "••••") {
+		t.Fatalf("bot log leaked a tool argument: %q", text)
+	}
+}
+
 func TestAuditEventRecordsRequestWithoutSecrets(t *testing.T) {
 	r := newRig(t, Settings{}, nil)
 	settings := DefaultSettings(r.home)

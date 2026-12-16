@@ -249,7 +249,7 @@ func (m localRelayModule) InvokeTool(ctx context.Context, request agentruntime.T
 	}
 	started := time.Now()
 	out, err := localRelayRun(ctx, scope, action, args)
-	log.Printf("[local-relay] run=%s action=%s ms=%d err=%v", scope.RunID, action, time.Since(started).Milliseconds(), err)
+	log.Printf("[local-relay] run=%s action=%s ms=%d err=%v", scope.RunID, action, time.Since(started).Milliseconds(), localRelayLogError(args, err))
 	if err != nil {
 		return out, err
 	}
@@ -397,6 +397,53 @@ func localRelayCall(ctx context.Context, scope agentruntime.Scope, op string, ex
 		return reply, err
 	}
 	return reply, nil
+}
+
+// localRelayLogError removes secrets from an error before it is written
+// to the server log. An MCP tool error can echo its arguments (an SSH
+// password, for example), and a plaintext lan_copy credential can appear
+// in an error from the computer; the log must not keep either.
+func localRelayLogError(args map[string]any, err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := err.Error()
+	secrets := make([]string, 0, 8)
+	add := func(s string) {
+		if s = strings.TrimSpace(s); s != "" {
+			secrets = append(secrets, s)
+		}
+	}
+	add(desktopArg(args, "password"))
+	add(desktopArg(args, "private_key"))
+	add(desktopArg(args, "key_passphrase"))
+	if raw := strings.TrimSpace(desktopArg(args, "args")); raw != "" {
+		var v any
+		if json.Unmarshal([]byte(raw), &v) == nil {
+			localRelayCollectArgStrings(v, add)
+		} else {
+			add(raw)
+		}
+	}
+	for _, secret := range secrets {
+		msg = localrelay.RedactSecret(msg, secret)
+	}
+	return errors.New(msg)
+}
+
+func localRelayCollectArgStrings(v any, add func(string)) {
+	switch x := v.(type) {
+	case string:
+		add(x)
+	case []any:
+		for _, item := range x {
+			localRelayCollectArgStrings(item, add)
+		}
+	case map[string]any:
+		for _, item := range x {
+			localRelayCollectArgStrings(item, add)
+		}
+	}
 }
 
 func localRelayIntArg(args map[string]any, key string) int {
@@ -1037,6 +1084,9 @@ func localRelayWriteText(ctx context.Context, scope agentruntime.Scope, p, name,
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "", fmt.Errorf("name is required for write_text")
+	}
+	if len(text) > localrelay.MaxTextBytes {
+		return "", &localrelay.Err{Code: localrelay.CodeTooLarge, Message: fmt.Sprintf("the text is %s, above the %d KB limit; use upload for larger files", localrelay.HumanSize(int64(len(text))), localrelay.MaxTextBytes>>10)}
 	}
 	r, err := localRelayCall(ctx, scope, "write_text", map[string]any{
 		"path": strings.TrimSpace(p), "name": name, "text": text,

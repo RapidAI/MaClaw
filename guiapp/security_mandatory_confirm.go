@@ -57,7 +57,7 @@ var (
 		"post_webhook", "send_notification",
 	}
 
-	mandatoryPersonOnlyCommandRe   = regexp.MustCompile(`(?i)(^|[;&|]\s*)(login|signin|passwd|chpasswd|sshpass)\b|\b(gh|npm|docker|az|aws|gcloud|firebase|vercel|netlify|wrangler|heroku)\s+login\b|\b(captcha|verification\s+code|verify\s+code)\b|\b(paypal|stripe\s+(charge|payment)|alipay|wechat\s+pay|checkout|purchase|payment)\b`)
+	mandatoryPersonOnlyCommandRe   = regexp.MustCompile(`(?i)(^|[;&|]\s*)(login|signin|passwd|chpasswd|sshpass)\b|\b(gh|npm|docker|az|aws|gcloud|firebase|vercel|netlify|wrangler|heroku)(\s+auth)?\s+login\b|\b(captcha|verification\s+code|verify\s+code)\b|\b(paypal|stripe\s+(charge|payment)|alipay|wechat\s+pay|checkout|purchase|payment)\b`)
 	mandatoryDeleteCommandRe       = regexp.MustCompile(`(?i)(^|[;&|]\s*)(rm|rmdir|unlink|del|erase|rd|remove-item|ri|truncate|shutil\.rmtree)\b|\bgit\s+clean\s+-[a-z]*f`)
 	mandatorySQLDestructiveRe      = regexp.MustCompile(`(?i)\b(delete\s+from|drop\s+(table|database|schema|index|view)|truncate\s+table|truncate\s+\w|alter\s+table\s+\S+\s+drop)\b`)
 	mandatoryMergeCommandRe        = regexp.MustCompile(`(?i)\b(git\s+merge|git\s+rebase|git\s+cherry-pick|gh\s+pr\s+merge)\b`)
