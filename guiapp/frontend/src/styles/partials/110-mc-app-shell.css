@@ -1591,8 +1591,8 @@
     align-items: center;
     justify-content: center;
     flex: 0 0 auto;
-    width: 28px;
-    height: 28px;
+    width: 30px;
+    height: 30px;
     border-radius: 10px;
     background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
     color: var(--theme-primary-strong, #1e6bc5);
@@ -1602,12 +1602,13 @@
     flex-direction: column;
     gap: 3px;
     min-width: 0;
-    padding-top: 4px;
+    padding-top: 3px;
 }
 .bubao-profile-card__greeting {
     margin: 0;
     font-size: 1em;
-    line-height: 1.6;
+    font-weight: 600;
+    line-height: 1.55;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
@@ -1635,7 +1636,7 @@
 .bubao-profile-card__habits {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     padding: 10px 12px;
     border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 14%, var(--theme-border-subtle, #e2e9f3));
     border-radius: 10px;
@@ -1645,14 +1646,22 @@
     margin: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     font-size: 0.857em;
     font-weight: 600;
     color: color-mix(in srgb, var(--theme-primary-strong, #1e6bc5) 65%, var(--theme-text-primary, #1a1a1a));
 }
+/* 标题图标收进一枚小芯片：与卡片徽标同一套图形语言。 */
 .bubao-profile-card__habits-icon {
     display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
+    color: var(--theme-primary-strong, #1e6bc5);
 }
 .bubao-profile-card__habit-list {
     margin: 0;
@@ -1696,21 +1705,35 @@
     color: var(--theme-text-muted, #5b6b80);
 }
 .bubao-profile-card__scenario {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     appearance: none;
     border: 1px solid var(--theme-border, #e6edf5);
     border-radius: 999px;
     background: var(--theme-surface, #fff);
     color: var(--theme-text-muted, #5b6b80);
-    padding: 3px 10px;
+    padding: 3px 10px 3px 8px;
     font: inherit;
     font-size: 0.857em;
     line-height: 1.5;
     cursor: pointer;
     transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
+.bubao-profile-card__scenario-icon {
+    display: inline-flex;
+    flex: 0 0 auto;
+    opacity: 0.75;
+}
 .bubao-profile-card__scenario:hover:not(:disabled) {
     border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 38%, var(--theme-border, #e6edf5));
     color: var(--theme-text-primary, #1a1a1a);
+}
+.bubao-profile-card__scenario:hover:not(:disabled) .bubao-profile-card__scenario-icon {
+    opacity: 1;
+}
+.bubao-profile-card__scenario.is-active .bubao-profile-card__scenario-icon {
+    opacity: 1;
 }
 .bubao-profile-card__scenario.is-active,
 .bubao-profile-card__scenario[aria-pressed="true"] {
@@ -1795,6 +1818,11 @@
     background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
     color: var(--theme-primary-strong, #1e6bc5);
 }
+/* 接着做完 / 收尾归档这两类：成功绿点出「把事情结掉」的进展。 */
+.bubao-profile-card__item-icon--ok {
+    background: var(--theme-success-bg, rgba(22, 163, 74, 0.07));
+    color: var(--theme-success, #11813a);
+}
 .bubao-profile-card__body {
     display: flex;
     flex-direction: column;
@@ -1833,6 +1861,10 @@
     display: flex;
     align-items: flex-start;
     gap: 6px;
+    align-self: flex-start;
+    padding: 5px 10px;
+    border-radius: 8px;
+    background: var(--theme-success-bg, rgba(22, 163, 74, 0.07));
     font-size: 0.857em;
     color: var(--theme-text-secondary, #46586f);
 }
@@ -1843,6 +1875,8 @@
     color: var(--theme-success, #11813a);
 }
 .bubao-profile-card__done--quiet {
+    background: transparent;
+    padding: 0;
     color: var(--theme-text-muted, #5b6b80);
 }
 .bubao-profile-card__footer {
@@ -2129,24 +2163,59 @@
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
 }
 
-/* 输入区上方的待处理状态条（P0-1）：固定一行、紧凑，空态不渲染。 */
+/* 输入区上方的待处理状态条（P0-1）：标题行 + 紧凑行列表，空态不渲染。
+   task 类是停在确认/审阅的活（主题蓝），ops 类是等你点头的运维提案
+   （警示琥珀 —— 真正需要人动的那一类才配琥珀）。 */
 .bubao-pending-bar {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 4px 10px;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 10px 8px;
     margin-bottom: 6px;
     border: 1px solid var(--theme-border, #e6edf5);
     border-radius: 10px;
-    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 6%, var(--theme-surface, #fff));
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 4%, var(--theme-surface, #fff));
     font-size: 12px;
     color: var(--theme-text-secondary, #5b6b80);
+}
+/* 标题行：小徽标 + 「等你处理」+ 件数徽章；有折叠时展开钮靠右。 */
+.bubao-pending-bar__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.bubao-pending-bar__badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
+    color: var(--theme-primary-strong, #1e6bc5);
+}
+.bubao-pending-bar__title {
+    font-weight: 600;
+    color: var(--theme-text-primary, #1f2d3d);
+}
+.bubao-pending-bar__count {
+    flex: 0 0 auto;
+    min-width: 16px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, var(--theme-surface, #fff));
+    color: var(--theme-primary-strong, #1e6bc5);
+    font-weight: 700;
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
 }
 .bubao-pending-bar__list {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    flex: 1;
+    gap: 2px;
     min-width: 0;
     margin: 0;
     padding: 0;
@@ -2157,6 +2226,23 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    padding: 2px 0;
+}
+/* 类别小芯片：任务=蓝，运维提案=琥珀（要人点头的那一类）。 */
+.bubao-pending-bar__kind {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: var(--theme-primary-soft, rgba(47, 120, 208, 0.1));
+    color: var(--theme-primary-strong, #1e6bc5);
+}
+.bubao-pending-bar__item[data-pending-kind='ops'] .bubao-pending-bar__kind {
+    background: var(--theme-warning-bg, rgba(217, 119, 6, 0.07));
+    color: var(--theme-warning, #aa5d05);
 }
 .bubao-pending-bar__name {
     font-weight: 600;
@@ -2172,25 +2258,54 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    color: var(--theme-text-muted, #5b6b80);
 }
 .bubao-pending-bar__actions {
     display: inline-flex;
-    gap: 4px;
+    gap: 5px;
     flex-shrink: 0;
 }
-.bubao-pending-bar__btn,
+/* 动作是真正的小按钮：细边框 + 悬停淡底，读得清点哪儿。 */
+.bubao-pending-bar__btn {
+    border: 1px solid color-mix(in srgb, var(--theme-primary, #2e75cb) 30%, transparent);
+    background: transparent;
+    cursor: pointer;
+    color: var(--theme-primary-strong, #1e6bc5);
+    font: inherit;
+    font-weight: 600;
+    line-height: 1;
+    padding: 4px 9px;
+    border-radius: var(--radius-sm, 6px);
+    transition: background 140ms ease, border-color 140ms ease;
+}
+.bubao-pending-bar__btn:hover {
+    background: color-mix(in srgb, var(--theme-primary, #2e75cb) 10%, transparent);
+    border-color: color-mix(in srgb, var(--theme-primary, #2e75cb) 45%, transparent);
+}
+.bubao-pending-bar__btn:focus-visible,
+.bubao-pending-bar__more:focus-visible {
+    outline: 2px solid var(--theme-primary, #2e75cb);
+    outline-offset: 1px;
+}
 .bubao-pending-bar__more {
+    flex: 0 0 auto;
+    margin-left: auto;
     border: 0;
     background: transparent;
     cursor: pointer;
-    color: var(--theme-primary, #2e75cb);
+    color: var(--theme-primary-strong, #1e6bc5);
     font: inherit;
+    font-size: 11px;
     padding: 2px 6px;
     border-radius: 4px;
 }
-.bubao-pending-bar__btn:hover,
 .bubao-pending-bar__more:hover {
     background: color-mix(in srgb, var(--theme-primary, #2e75cb) 12%, transparent);
+}
+@media (prefers-reduced-motion: reduce) {
+    .bubao-pending-bar__btn {
+        transition: none;
+    }
 }
 
 .bubao-composer {

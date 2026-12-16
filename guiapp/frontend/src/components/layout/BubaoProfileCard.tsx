@@ -86,6 +86,26 @@ const profileEyeIcon = (
     </>
 );
 const profileZapIcon = <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />;
+const profileRepeatIcon = (
+    <>
+        <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+        <path d="M21 3v5h-5" />
+    </>
+);
+const profilePenIcon = (
+    <>
+        <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+        <path d="m15 5 4 4" />
+    </>
+);
+const profileNewsIcon = (
+    <>
+        <path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9h2" />
+        <path d="M18 14h-8" />
+        <path d="M15 18h-5" />
+        <path d="M10 6h8v4h-8V6Z" />
+    </>
+);
 
 /** 建议的类别小图标：口径与后端 bubaoProfileClass* 常量一致，认不出就用火花。 */
 function profileSuggestionIcon(suggestion: BubaoProfileSuggestion): ReactNode {
@@ -100,8 +120,48 @@ function profileSuggestionIcon(suggestion: BubaoProfileSuggestion): ReactNode {
             return profileEyeIcon;
         case "recent-visible": // 最近有产出可看
             return profileFolderIcon;
+        case "content-piece": // 内容创作
+            return profilePenIcon;
+        case "news-brief": // 新闻简报
+            return profileNewsIcon;
         default:
             return profileZapIcon;
+    }
+}
+
+/**
+ * 建议 chip 的色调：接着做完 / 收尾归档这两类讲的是「把事情结掉」，
+ * 用成功绿点出进展；其余保持主题蓝，不抢成功的语义。
+ */
+function profileSuggestionIconTone(suggestion: BubaoProfileSuggestion): "ok" | null {
+    switch ((suggestion.class || "").trim()) {
+        case "finish":
+        case "closeout":
+            return "ok";
+        default:
+            return null;
+    }
+}
+
+/** 场景 chip 的小图标：与建议类别同一套图形语言，认不出就用火花。 */
+function profileScenarioIcon(id: string): ReactNode {
+    switch ((id || "").trim()) {
+        case "schedule":
+            return profileScheduleIcon;
+        case "finish":
+            return profileFinishIcon;
+        case "closeout":
+            return profileLeadIcon;
+        case "visible-result":
+            return profileEyeIcon;
+        case "recent-visible":
+            return profileRepeatIcon;
+        case "content-piece":
+            return profilePenIcon;
+        case "news-brief":
+            return profileNewsIcon;
+        default:
+            return profileSparklesIcon;
     }
 }
 
@@ -208,6 +268,9 @@ function BubaoProfileCardImpl({
                                 disabled={active || !onSwitchClass}
                                 onClick={() => onSwitchClass?.(id)}
                             >
+                                <span className="bubao-profile-card__scenario-icon" aria-hidden="true">
+                                    <ProfileGlyph size={12}>{profileScenarioIcon(id)}</ProfileGlyph>
+                                </span>
                                 {bubaoProfileScenarioLabel(id, lang)}
                             </button>
                         );
@@ -244,39 +307,45 @@ function BubaoProfileCardImpl({
                 </p>
             )}
             <div className="bubao-profile-card__list" role="group">
-                {briefing.suggestions.map((suggestion, index) => (
-                    <button
-                        type="button"
-                        key={`${index}:${suggestion.title}`}
-                        className="bubao-profile-card__item"
-                        data-testid="bubao-profile-option"
-                        disabled={
-                            isFallback
-                                ? retired || !!briefing.skipped
-                                : bubaoProfilePathTaken(
-                                      briefing,
-                                      bubaoProfileProjectId(suggestion.project_path, suggestion.project_name),
-                                  )
-                        }
-                        onClick={() => onPick(suggestion)}
-                    >
-                        <span className="bubao-profile-card__item-icon" aria-hidden="true">
-                            <ProfileGlyph size={14}>{profileSuggestionIcon(suggestion)}</ProfileGlyph>
-                        </span>
-                        <span className="bubao-profile-card__body">
-                            <span className="bubao-profile-card__title">{suggestion.title}</span>
-                            {suggestion.why ? (
-                                <span className="bubao-profile-card__why">
-                                    {localizeText(lang, "Why: ", "依据：", "依據：")}
-                                    {suggestion.why}
-                                </span>
-                            ) : null}
-                        </span>
-                        <span className="bubao-profile-card__go" aria-hidden="true">
-                            <ProfileGlyph size={15}>{profileGoIcon}</ProfileGlyph>
-                        </span>
-                    </button>
-                ))}
+                {briefing.suggestions.map((suggestion, index) => {
+                    const iconTone = profileSuggestionIconTone(suggestion);
+                    return (
+                        <button
+                            type="button"
+                            key={`${index}:${suggestion.title}`}
+                            className="bubao-profile-card__item"
+                            data-testid="bubao-profile-option"
+                            disabled={
+                                isFallback
+                                    ? retired || !!briefing.skipped
+                                    : bubaoProfilePathTaken(
+                                          briefing,
+                                          bubaoProfileProjectId(suggestion.project_path, suggestion.project_name),
+                                      )
+                            }
+                            onClick={() => onPick(suggestion)}
+                        >
+                            <span
+                                className={`bubao-profile-card__item-icon${iconTone ? ` bubao-profile-card__item-icon--${iconTone}` : ""}`}
+                                aria-hidden="true"
+                            >
+                                <ProfileGlyph size={14}>{profileSuggestionIcon(suggestion)}</ProfileGlyph>
+                            </span>
+                            <span className="bubao-profile-card__body">
+                                <span className="bubao-profile-card__title">{suggestion.title}</span>
+                                {suggestion.why ? (
+                                    <span className="bubao-profile-card__why">
+                                        {localizeText(lang, "Why: ", "依据：", "依據：")}
+                                        {suggestion.why}
+                                    </span>
+                                ) : null}
+                            </span>
+                            <span className="bubao-profile-card__go" aria-hidden="true">
+                                <ProfileGlyph size={15}>{profileGoIcon}</ProfileGlyph>
+                            </span>
+                        </button>
+                    );
+                })}
             </div>
             {picked ? (
                 <p className="bubao-profile-card__done" data-testid="bubao-profile-picked">

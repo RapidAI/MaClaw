@@ -56,6 +56,19 @@
         current: '\u672c\u5730 Ollama',
       });
     }
+    if (name === 'BubaoPendingActions') {
+      // ?pending=1 lights the 待处理状态条 above the composer: three task
+      // rows (one steerable) plus one unexpired ops proposal, so the header,
+      // kind chips and the 「还有 1 件待处理」 fold all get exercised. Other
+      // previews keep the composer area clean: the default stays empty.
+      if (new URLSearchParams(window.location.search).get('pending') !== '1') return Promise.resolve([]);
+      return Promise.resolve([
+        { kind: 'task', path: 'D:/work/tasks/cpp', name: 'C++手写多指令集推理算子', reason_text: '需要你确认开发计划', can_steer: true },
+        { kind: 'task', path: 'D:/work/tasks/gui', name: 'maclaw GUI 移植到', reason_text: '按所附正文给出的需求，在当前项目中得到对应的开发结果，这份材料就是界定需…', can_steer: true },
+        { kind: 'task', path: 'D:/work/tasks/mips', name: '优化mips服务器上的性能', reason_text: '停在审阅，等你点头' },
+        { kind: 'ops', token: 'ops-preview-1', title: '改模型服务商密钥', reply: '要改密钥，确认后生效', expires_at: '2027-01-01T00:00:00Z' },
+      ]);
+    }
     if (name === 'BubaoConnectors') {
       // \u8fd9\u53f0\u673a\u5668\u80fd\u63a5\u7684\u8fde\u63a5\u5668\uff1a\u672c\u5730\u52a0\u7684\u548c\u80fd\u529b\u5e02\u573a\u88c5\u7684\u90fd\u5728\u6e05\u5355\u91cc\u3002
       return Promise.resolve([

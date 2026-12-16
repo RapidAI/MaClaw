@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { localizeText } from "../../i18n";
 
 /** 后端 BubaoPendingActions 返回的一项：任务类（kind=task）或运维类（kind=ops）。 */
@@ -32,6 +32,45 @@ interface Props {
 }
 
 const PENDING_VISIBLE_LIMIT = 3;
+
+/** 卡内小图标：口径与画像卡一致（24 视窗、stroke 2、currentColor）。 */
+function PendingGlyph({ children, size = 14 }: { children: ReactNode; size?: number }) {
+    return (
+        <svg
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            focusable="false"
+        >
+            {children}
+        </svg>
+    );
+}
+
+const pendingBellIcon = (
+    <>
+        <path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+        <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
+    </>
+);
+const pendingTaskIcon = (
+    <>
+        <rect width="8" height="4" x="8" y="2" rx="1" ry="1" />
+        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+        <path d="m9 14 2 2 4-4" />
+    </>
+);
+const pendingKeyIcon = (
+    <>
+        <path d="m21 2-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0 3 3L22 7l-3-3m-3.5 3.5L19 4" />
+    </>
+);
 
 function pendingItemExpired(item: BubaoPendingItem, now: number): boolean {
     if ((item.kind || "") !== "ops") return false;
@@ -76,9 +115,25 @@ export function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocus
     );
     if (visible.length === 0) return null;
     const shown = expanded ? visible : visible.slice(0, PENDING_VISIBLE_LIMIT);
+    const heading = localizeText(lang, "Waiting for you", "等你处理", "等你處理");
+    const hasMore = visible.length > PENDING_VISIBLE_LIMIT;
     return (
-        <div className="bubao-pending-bar" data-testid="bubao-pending-bar" role="region"
-            aria-label={localizeText(lang, "Waiting for you", "等你处理", "等你處理")}>
+        <div className="bubao-pending-bar" data-testid="bubao-pending-bar" role="region" aria-label={heading}>
+            <div className="bubao-pending-bar__head">
+                <span className="bubao-pending-bar__badge" aria-hidden="true">
+                    <PendingGlyph size={13}>{pendingBellIcon}</PendingGlyph>
+                </span>
+                <span className="bubao-pending-bar__title">{heading}</span>
+                <span className="bubao-pending-bar__count">{visible.length}</span>
+                {hasMore && (
+                    <button type="button" className="bubao-pending-bar__more" data-testid="bubao-pending-more"
+                        onClick={() => setExpanded((value) => !value)}>
+                        {expanded
+                            ? localizeText(lang, "Collapse", "收起", "收起")
+                            : localizeText(lang, `${visible.length - PENDING_VISIBLE_LIMIT} more waiting`, `还有 ${visible.length - PENDING_VISIBLE_LIMIT} 件待处理`, `還有 ${visible.length - PENDING_VISIBLE_LIMIT} 件待處理`)}
+                    </button>
+                )}
+            </div>
             <ul className="bubao-pending-bar__list">
                 {shown.map((item, index) => {
                     const kind = item.kind === "ops" ? "ops" : "task";
@@ -88,7 +143,10 @@ export function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocus
                     return (
                         <li key={key} className="bubao-pending-bar__item" data-testid="bubao-pending-item"
                             data-pending-kind={kind}>
-                            {title && <span className="bubao-pending-bar__name">{title}</span>}
+                            <span className="bubao-pending-bar__kind" aria-hidden="true">
+                                <PendingGlyph size={12}>{kind === "ops" ? pendingKeyIcon : pendingTaskIcon}</PendingGlyph>
+                            </span>
+                            {title && <span className="bubao-pending-bar__name" title={title}>{title}</span>}
                             {reason && reason !== title && (
                                 <span className="bubao-pending-bar__reason" title={reason}>{reason}</span>
                             )}
@@ -117,14 +175,6 @@ export function BubaoPendingBar({ items, lang, now, onOpenTask, onSteer, onFocus
                     );
                 })}
             </ul>
-            {visible.length > PENDING_VISIBLE_LIMIT && (
-                <button type="button" className="bubao-pending-bar__more" data-testid="bubao-pending-more"
-                    onClick={() => setExpanded((value) => !value)}>
-                    {expanded
-                        ? localizeText(lang, "Collapse", "收起", "收起")
-                        : localizeText(lang, `${visible.length - PENDING_VISIBLE_LIMIT} more waiting`, `还有 ${visible.length - PENDING_VISIBLE_LIMIT} 件待处理`, `還有 ${visible.length - PENDING_VISIBLE_LIMIT} 件待處理`)}
-                </button>
-            )}
         </div>
     );
 }
