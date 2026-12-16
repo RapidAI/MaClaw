@@ -95,7 +95,7 @@ func (l *imInFlightLifecycle) SetOnce() {
 	}
 	log.Printf("[InFlightTask] set user=%q project=%q text_len=%d", l.userID, projectPath, len([]rune(l.userText)))
 	l.handler.detachProjectTabTranscript(l.userID)
-	l.handler.memory.SetInFlightTaskForRun(l.userID, truncateRunes(l.userText, 200), projectPath, l.loopID)
+	l.handler.memory.SetInFlightTaskForRun(l.userID, truncateUserRequestDisplay(l.userText, 200), projectPath, l.loopID)
 	if err := l.handler.memory.FlushUser(l.userID); err != nil {
 		log.Printf("[InFlightTask] flush failed: %v", err)
 	}

@@ -345,8 +345,8 @@ func (h *IMMessageHandler) extractMainAgentTurnExperience(evidence knowledge.Cod
 		result.Status = TaskExecFailed
 	}
 	task := &TaskItem{
-		Title:       truncateRunesForSubAgent(strings.TrimSpace(userText), 120),
-		Description: truncateRunesForSubAgent(strings.TrimSpace(userText), 300),
+		Title:       truncateUserRequestDisplay(strings.TrimSpace(userText), 120),
+		Description: truncateUserRequestForPrompt(strings.TrimSpace(userText), 300),
 		Files:       append([]string(nil), state.files...),
 	}
 	if result.Status == TaskExecPassed && state.failedVerificationCount > 0 {

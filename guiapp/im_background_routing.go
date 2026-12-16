@@ -55,7 +55,7 @@ func (h *IMMessageHandler) handleBackgroundIMRoute(msg IMUserMessage, providedLo
 		loopCtx.JobID = job.JobID
 		loopCtx.RunID = run.RunID
 		h.traceService.SetRunLoopID(run.RunID, loopCtx.ID)
-		h.appendTraceEvent(loopCtx, "request.accepted", "info", "Background task accepted", truncateTraceText(msg.Text, 180), "", "")
+		h.appendTraceEvent(loopCtx, "request.accepted", "info", "Background task accepted", truncateUserRequestDisplay(msg.Text, 180), "", "")
 	}
 
 	var systemPrompt string

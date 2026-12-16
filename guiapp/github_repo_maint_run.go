@@ -306,11 +306,7 @@ func applyCodingRepoMaintDirectTurn(loopCtx *LoopContext, userText string) (task
 	if text == "" {
 		text = "执行编程任务"
 	}
-	return []*v2.TaskItem{{
-		Index:       1,
-		Title:       truncateRunesV2(text, 80),
-		Description: text,
-	}}, codingRequestDecision{Kind: codingRequestImplementation, NeedsPlan: false}, true
+	return []*v2.TaskItem{newCodingUserTaskItem(1, text)}, codingRequestDecision{Kind: codingRequestImplementation, NeedsPlan: false}, true
 }
 
 // codingPrevOutputsForRepoMaintTurn keeps the user's ask out of an automatic

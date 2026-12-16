@@ -4424,7 +4424,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 		if resumeIncompletePlan {
 			return h.codingChildReviewHoldResponse(userID)
 		}
-		tasks = []*v2.TaskItem{{Index: 1, Title: truncateRunesV2(recordUserText, 80), Description: recordUserText}}
+		tasks = []*v2.TaskItem{newCodingUserTaskItem(1, recordUserText)}
 		// The plan sentence may already have been appended. This turn has no
 		// steps, so the contract is the stored restatement.
 		if planned && !resumeIncompletePlan && !repoMaintDirect {
@@ -4462,7 +4462,7 @@ func (h *IMMessageHandler) runCodingTemplateSubAgent(userID, userText, projectPa
 	sourcePreview := requestKind == codingRequestImplementation
 
 	log.Printf("[workflow-v2] pure coding: user=%s project=%s task=%q sticky_turn=%d prev_outputs=%d planned=%v steps=%d",
-		userID, projectPath, truncateRunesV2(userText, 80), sessionMem.TurnCount, len(prevOutputs), planned, len(tasks))
+		userID, projectPath, truncateUserRequestDisplay(userText, 80), sessionMem.TurnCount, len(prevOutputs), planned, len(tasks))
 
 	// Resume already announced the remaining steps. A second "继续第 N 轮"
 	// line reads like a new turn and the plan was replaced.
@@ -5201,7 +5201,7 @@ func buildRemoteCodingPlanStepText(
 		// Overall goal is context only; keep short so it does not dominate the step brief.
 		if userText != "" {
 			cont.WriteString("\n## Overall user request (context only — not a license to finish later steps)\n")
-			cont.WriteString(truncateRunesV2(userText, 600))
+			cont.WriteString(truncateUserRequestForPrompt(userText, 600))
 		}
 	} else {
 		cont.WriteString(userText)
@@ -5462,7 +5462,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 		if resumeIncompletePlan {
 			return h.codingChildReviewHoldResponse(userID)
 		}
-		tasks = []*v2.TaskItem{{Index: 1, Title: truncateRunesV2(recordUserText, 80), Description: recordUserText}}
+		tasks = []*v2.TaskItem{newCodingUserTaskItem(1, recordUserText)}
 		planned = false
 	}
 	planOutline = tasks
@@ -5540,7 +5540,7 @@ func (h *IMMessageHandler) runRemoteCodingTemplateSubAgent(userID, userText stri
 	}
 
 	log.Printf("[workflow-v2] pure remote coding: user=%s session=%s project=%s task=%q sticky_turn=%d planned=%v steps=%d acceptance=%s",
-		userID, remoteCtx.SessionID, remoteCtx.ProjectDir, truncateRunesV2(userText, 80), sessionMem.TurnCount, planned, len(tasks), remoteCtx.OperationalAcceptance)
+		userID, remoteCtx.SessionID, remoteCtx.ProjectDir, truncateUserRequestDisplay(userText, 80), sessionMem.TurnCount, planned, len(tasks), remoteCtx.OperationalAcceptance)
 	if planned {
 		memSteps := h.getStickyCodingWorkbenchMemory(userID).StepStatuses
 		if len(memSteps) == 0 {

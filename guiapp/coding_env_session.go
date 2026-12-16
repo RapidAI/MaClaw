@@ -735,7 +735,7 @@ func stickyRememberSessionPlan(mem *stickyCodingWorkbenchMemory, userText string
 	}
 	// Keep the original overall goal; follow-up turns only refresh LastUserText.
 	if strings.TrimSpace(mem.SessionPlan) == "" {
-		mem.SessionPlan = truncateRunesForSubAgent(userText, 800)
+		mem.SessionPlan = truncateUserRequestForPrompt(userText, 800)
 	}
 }
 

@@ -354,7 +354,7 @@ func (h *IMMessageHandler) retireUserCancelCheckpoint(userID, runID string) {
 }
 
 func cancelledTaskReplyText(userText string) string {
-	if taskPreview := truncateRunes(userText, 30); taskPreview != "" {
+	if taskPreview := truncateUserRequestDisplay(userText, 30); taskPreview != "" {
 		return fmt.Sprintf("Task cancelled: %s", taskPreview)
 	}
 	return "Task cancelled."
@@ -368,7 +368,7 @@ func cancelledTaskReplyText(userText string) string {
 // invalid. Do not save history or clear the marker on this path.
 func (h *IMMessageHandler) interruptedSharedLoopExitResponse(userText string) *IMAgentResponse {
 	message := "Task interrupted while a tool batch was in progress. Restart and use the recovery task to review the saved context before continuing."
-	if taskPreview := truncateRunes(userText, 30); taskPreview != "" {
+	if taskPreview := truncateUserRequestDisplay(userText, 30); taskPreview != "" {
 		message = fmt.Sprintf("Task interrupted while processing: %s\nRestart and use the recovery task to review the saved context before continuing.", taskPreview)
 	}
 	return &IMAgentResponse{Text: message}

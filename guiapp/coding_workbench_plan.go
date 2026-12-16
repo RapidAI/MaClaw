@@ -3198,6 +3198,20 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasks(
 	)
 }
 
+// newCodingUserTaskItem is the single constructor for a one-step task built
+// from a raw user turn. The Description keeps the full turn (attachment paths
+// included) for the coding prompt; the Title is a bounded label derived from
+// the user-authored instruction only, so host attachment paths can never be
+// cut into a broken path by the title budget.
+func newCodingUserTaskItem(index int, raw string) *v2.TaskItem {
+	raw = strings.TrimSpace(raw)
+	return &v2.TaskItem{
+		Index:       index,
+		Title:       codingTaskItemTitle(raw),
+		Description: raw,
+	}
+}
+
 // resolveCodingWorkbenchTasksWithDecision plans a request using the decision
 // made by its root runner. Keeping the decision as an input is important: the
 // planner and the subagent must act on the same interpretation of a turn.
@@ -3230,11 +3244,7 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 	// A host session wave carries a continuation header, not a user request.
 	// Titles, planning, and goal text use the task the wave repeats.
 	requestText := sessionRoundCodingTask(userText)
-	single := []*v2.TaskItem{{
-		Index:       1,
-		Title:       truncateRunesV2(requestText, 80),
-		Description: requestText,
-	}}
+	single := []*v2.TaskItem{newCodingUserTaskItem(1, requestText)}
 	fallbackSingle := func(reason string) ([]*v2.TaskItem, string, bool) {
 		if reason != "" {
 			log.Printf("[coding-plan] single-task path user=%s reason=%s", userID, reason)
@@ -3395,7 +3405,7 @@ func (h *IMMessageHandler) resolveCodingWorkbenchTasksWithDecision(
 				sessionSeed = ""
 			}
 			if sessionSeed == "" && !codingSessionContextLooksGeneric(requestText) && utf8.RuneCountInString(requestText) >= 12 {
-				sessionSeed = truncateRunesV2(requestText, 400)
+				sessionSeed = truncateUserRequestForPrompt(requestText, 400)
 			}
 		}
 		h.persistCodingWorkbenchPlans(userID, planMarkdown, sessionSeed)
@@ -3463,7 +3473,7 @@ func (h *IMMessageHandler) planCodingWorkbenchTasks(
 
 	var ctxBuilder strings.Builder
 	ctxBuilder.WriteString("User request:\n")
-	ctxBuilder.WriteString(truncateRunesV2(userText, 2000))
+	ctxBuilder.WriteString(truncateUserRequestForPrompt(userText, 2000))
 	ctxBuilder.WriteString("\n")
 	if p := strings.TrimSpace(projectPath); p != "" {
 		ctxBuilder.WriteString("\nProject path: ")
@@ -3677,7 +3687,7 @@ func finalizeCodingWorkbenchTasks(tasks []*v2.TaskItem, userText string) []*v2.T
 			desc = title
 		}
 		// Compact overall request footer (avoid duplicating the full user blob).
-		overall := truncateRunesV2(strings.TrimSpace(userText), 400)
+		overall := truncateUserRequestForPrompt(strings.TrimSpace(userText), 400)
 		if overall != "" && !strings.Contains(desc, overall) && !strings.Contains(desc, "## Overall request") {
 			desc = desc + "\n\n## Overall request\n" + overall
 		}
@@ -3823,7 +3833,7 @@ func parseCodingWorkbenchPlanNumbered(raw string, allowBullets bool) []*v2.TaskI
 func formatCodingWorkbenchPlanMarkdown(userText string, tasks []*v2.TaskItem) string {
 	var b strings.Builder
 	b.WriteString("**目标**: ")
-	b.WriteString(truncateRunesV2(strings.TrimSpace(userText), 200))
+	b.WriteString(truncateUserRequestDisplay(strings.TrimSpace(userText), 200))
 	b.WriteString("\n\n")
 	b.WriteString(formatCodingPlanStepsMarkdown(tasks))
 	return strings.TrimSpace(b.String())

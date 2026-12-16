@@ -2203,6 +2203,26 @@ func codingDroppedHostAttachment(userText string) bool {
 	return strings.Contains(userText, "--- image_ocr: begin ---") || strings.Contains(userText, "--- auto_extract: begin ")
 }
 
+// codingTaskItemTitle is the short title for a TaskItem built from a user
+// request. It must never be truncateRunesV2(userText, N): the host-appended
+// attachment block ("[用户选择的本地文件路径]" + path) sits at the end of the
+// raw text, so a blind rune cut can leave a broken path such as
+// "C:\...\maclaw-paste\p" in the task title and the coding prompt's Goal
+// section. Use the user-authored instruction instead, and name the attachment
+// kind when the turn carried nothing but files.
+func codingTaskItemTitle(userText string) string {
+	typed := codingTypedRequest(userText)
+	if typed == "" {
+		if attached := codingAttachedAsk(userText); attached != "" {
+			typed = attached
+		}
+	}
+	if typed == "" {
+		typed = "执行编程任务"
+	}
+	return truncateRunesV2(typed, 80)
+}
+
 // codingTypedRequest is the user-authored text. An attached file-picker
 // block is removed. Attachment-only turns return empty so a later echo
 // cannot quote the path.

@@ -208,7 +208,7 @@ func (a *App) generateTaskTitleWithLLM(instruction string) string {
 	}
 	messages := []interface{}{
 		map[string]string{"role": "system", "content": taskTitleSystemPrompt},
-		map[string]string{"role": "user", "content": "任务指令：\n" + truncateRunes(strings.TrimSpace(instruction), taskTitleInputMaxRunes)},
+		map[string]string{"role": "user", "content": "任务指令：\n" + truncateUserRequestDisplay(instruction, taskTitleInputMaxRunes)},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskTitleLLMTimeout)
 	defer cancel()

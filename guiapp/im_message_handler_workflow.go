@@ -47,7 +47,7 @@ func (h *IMMessageHandler) agentLoopUserTextForWorkflow(msg IMUserMessage, workf
 		originalText, _ := orig.(string)
 		if strings.TrimSpace(originalText) != "" {
 			log.Printf("[WorkflowInterception] cancel_execute: replacing %q with original request %q",
-				truncateRunes(msg.Text, 30), truncateRunes(originalText, 80))
+				truncateUserRequestDisplay(msg.Text, 30), truncateUserRequestDisplay(originalText, 80))
 			return originalText
 		}
 	}
@@ -58,7 +58,7 @@ func (h *IMMessageHandler) agentLoopUserTextForWorkflow(msg IMUserMessage, workf
 	if orig, ok := h.workflowOriginalRequest.LoadAndDelete(msg.UserID); ok {
 		agentLoopUserText, _ := orig.(string)
 		log.Printf("[WorkflowInterception] using original request as userText for agent loop: %q (msg.Text was %q)",
-			truncateRunes(agentLoopUserText, 80), truncateRunes(msg.Text, 30))
+			truncateUserRequestDisplay(agentLoopUserText, 80), truncateUserRequestDisplay(msg.Text, 30))
 		if strings.TrimSpace(agentLoopUserText) != "" {
 			return agentLoopUserText
 		}

@@ -368,20 +368,14 @@ const filePathPromptPrefixHistorical = "[之前选择的本地文件路径（仅
 // history turns), so the "user attached a file" signal survives without the
 // content polluting negation detection.
 func stripHostAttachmentSections(text string) string {
-	// 1. File picker block: everything from the marker on is host-appended.
-	cut := -1
-	for _, marker := range []string{filePathPromptPrefix, filePathPromptPrefixHistorical} {
-		if idx := strings.Index(text, marker); idx >= 0 && (cut < 0 || idx < cut) {
-			cut = idx
-		}
-	}
-	if cut >= 0 {
-		text = text[:cut]
-	}
-	// 2/3. OCR note bodies and auto-extract document bodies.
-	text = agent.StripImageOCRNotes(text)
-	text = agent.StripAutoExtractBodies(text)
-	return strings.TrimSpace(text)
+	// 1. Host-appended attachment sections: everything from the earliest marker
+	// on is host data (file picker block, OCR notes, auto-extracted bodies).
+	authored, _ := splitUserRequestHostSections(text)
+	// 2/3. OCR note bodies and auto-extract document bodies that might precede
+	// another host section still get stripped.
+	authored = agent.StripImageOCRNotes(authored)
+	authored = agent.StripAutoExtractBodies(authored)
+	return strings.TrimSpace(authored)
 }
 
 // historyContentForPersistence strips a freshly built user turn down to the

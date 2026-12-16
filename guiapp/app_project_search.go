@@ -7345,9 +7345,15 @@ func taskNameForCreate(name string, keepExplicit bool) string {
 }
 
 // recentTaskDisplayTitle extracts a short display title from a multi-line task command.
-// Uses the first non-empty line, truncated to 80 rune for sidebar display.
+// Uses the first non-empty line of the user-authored text, truncated to 80
+// rune for sidebar display. Host-appended attachment sections are never a
+// title; an attachment-only command uses the shared attachment label.
 func recentTaskDisplayTitle(fullCommand string) string {
-	for _, line := range strings.Split(fullCommand, "\n") {
+	authored, host := splitUserRequestHostSections(fullCommand)
+	if authored == "" && host != "" {
+		return truncateUserRequestDisplay(fullCommand, 80)
+	}
+	for _, line := range strings.Split(authored, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed != "" {
 			runes := []rune(trimmed)
