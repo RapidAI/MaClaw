@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +42,80 @@ func TestLLMRuntimeCacheKeyUnwrapsForeignTenantScope(t *testing.T) {
 	}
 	if llmRuntimeCacheKey(localA) == llmRuntimeCacheKey(localB) {
 		t.Fatalf("different local tenants collided on %q", llmRuntimeCacheKey(localA))
+	}
+}
+
+// gatedProviderSettings lets a test pause one registry read after it has
+// returned the stored (old) value, to interleave an invalidation with an
+// in-flight cache fill.
+type gatedProviderSettings struct {
+	store.SystemSettingsRepository
+	root    store.SystemSettingsRepository
+	key     string
+	entered chan struct{}
+	release chan struct{}
+	mu      sync.Mutex
+	armed   bool
+}
+
+func (s *gatedProviderSettings) GlobalSystemSettings() store.SystemSettingsRepository {
+	return s.root
+}
+
+func (s *gatedProviderSettings) Get(ctx context.Context, key string) (string, error) {
+	value, err := s.SystemSettingsRepository.Get(ctx, key)
+	if key == s.key {
+		s.mu.Lock()
+		armed := s.armed
+		if armed {
+			s.armed = false
+		}
+		s.mu.Unlock()
+		if armed {
+			close(s.entered)
+			<-s.release
+		}
+	}
+	return value, err
+}
+
+func TestLLMRuntimeCacheDoesNotRefillAfterConcurrentInvalidation(t *testing.T) {
+	ctx := context.Background()
+	base := newTestLLMServiceSystemSettings()
+	invalidateLLMRuntimeCaches(base)
+	if err := im.SaveLLMProviderRegistry(ctx, base, &im.LLMProviderRegistry{Providers: []im.LLMProvider{{ID: "old", Model: "gpt-test"}}}); err != nil {
+		t.Fatalf("save initial provider registry: %v", err)
+	}
+	invalidateLLMRuntimeCaches(base)
+
+	gated := &gatedProviderSettings{
+		SystemSettingsRepository: base,
+		root:                     base,
+		key:                      im.LLMProviderRegistryKey,
+		entered:                  make(chan struct{}),
+		release:                  make(chan struct{}),
+		armed:                    true,
+	}
+	errs := make(chan error, 1)
+	go func() {
+		_, err := loadCachedLLMProviderRegistry(ctx, gated)
+		errs <- err
+	}()
+	<-gated.entered
+	if err := im.SaveLLMProviderRegistry(ctx, base, &im.LLMProviderRegistry{Providers: []im.LLMProvider{{ID: "new", Model: "gpt-test"}}}); err != nil {
+		t.Fatalf("save updated provider registry: %v", err)
+	}
+	invalidateLLMRuntimeCaches(base)
+	close(gated.release)
+	if err := <-errs; err != nil {
+		t.Fatalf("in-flight load: %v", err)
+	}
+	loaded, err := loadCachedLLMProviderRegistry(ctx, base)
+	if err != nil {
+		t.Fatalf("reload provider registry: %v", err)
+	}
+	if len(loaded.Providers) != 1 || loaded.Providers[0].ID != "new" {
+		t.Fatalf("cache refilled with stale provider after invalidation: %+v", loaded.Providers)
 	}
 }
 

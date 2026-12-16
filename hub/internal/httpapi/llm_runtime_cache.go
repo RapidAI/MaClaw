@@ -27,9 +27,21 @@ const llmRuntimeCacheTTL = 60 * time.Second
 
 type llmRuntimeCacheState struct {
 	mu           sync.RWMutex
+	generation   uint64
 	providers    map[string]cachedLLMProviderRegistry
 	services     map[string]cachedLLMServiceRegistry
 	promptConfig map[string]cachedPromptCacheConfig
+}
+
+// llmRuntimeCacheGeneration returns the invalidation generation. A load
+// captures it before reading storage and stores its result only when the
+// generation is still the same, so an invalidation that lands while the load
+// is in flight cannot be undone by the load writing a stale value afterwards.
+func llmRuntimeCacheGeneration() uint64 {
+	globalLLMRuntimeCache.mu.RLock()
+	generation := globalLLMRuntimeCache.generation
+	globalLLMRuntimeCache.mu.RUnlock()
+	return generation
 }
 
 type cachedLLMProviderRegistry struct {
@@ -86,12 +98,15 @@ func loadCachedLLMProviderRegistry(ctx context.Context, system store.SystemSetti
 		return cloneLLMProviderRegistry(entry.value), entry.err
 	}
 	result, _, _ := llmProviderRegistryLoadFlight.Do(key, func() (any, error) {
+		generation := llmRuntimeCacheGeneration()
 		// Detach from the requesting context so one caller's cancellation
 		// cannot fail the shared load for every waiter; context values
 		// (e.g. tenant identity) are preserved.
 		reg, err := im.LoadLLMProviderRegistry(context.WithoutCancel(ctx), system)
 		globalLLMRuntimeCache.mu.Lock()
-		globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: cloneLLMProviderRegistry(reg), err: err}
+		if globalLLMRuntimeCache.generation == generation {
+			globalLLMRuntimeCache.providers[key] = cachedLLMProviderRegistry{loadedAt: time.Now(), value: cloneLLMProviderRegistry(reg), err: err}
+		}
 		globalLLMRuntimeCache.mu.Unlock()
 		return loadedLLMProviderRegistryResult{reg: reg, err: err}, nil
 	})
@@ -197,9 +212,12 @@ func loadLLMServiceRegistryOnce(ctx context.Context, system store.SystemSettings
 	// Ledger trimming is enforced by the SQL append path's retention window,
 	// and queued-grant promotion runs in the background maintenance loop,
 	// never on the request path.
+	generation := llmRuntimeCacheGeneration()
 	reg, err := llmservice.LoadServiceRegistry(context.WithoutCancel(ctx), system)
 	globalLLMRuntimeCache.mu.Lock()
-	globalLLMRuntimeCache.services[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: cloneLLMServiceRegistry(reg), err: err}
+	if globalLLMRuntimeCache.generation == generation {
+		globalLLMRuntimeCache.services[key] = cachedLLMServiceRegistry{loadedAt: time.Now(), value: cloneLLMServiceRegistry(reg), err: err}
+	}
 	globalLLMRuntimeCache.mu.Unlock()
 	return loadedLLMServiceRegistryResult{reg: reg, err: err}, nil
 }
@@ -216,9 +234,12 @@ func loadCachedHubLLMPromptCacheConfig(ctx context.Context, system store.SystemS
 	if ok && now.Sub(entry.loadedAt) < llmRuntimeCacheTTL {
 		return entry.value
 	}
+	generation := llmRuntimeCacheGeneration()
 	cfg := LoadHubLLMPromptCacheConfig(ctx, system)
 	globalLLMRuntimeCache.mu.Lock()
-	globalLLMRuntimeCache.promptConfig[key] = cachedPromptCacheConfig{loadedAt: now, value: cfg}
+	if globalLLMRuntimeCache.generation == generation {
+		globalLLMRuntimeCache.promptConfig[key] = cachedPromptCacheConfig{loadedAt: now, value: cfg}
+	}
 	globalLLMRuntimeCache.mu.Unlock()
 	return cfg
 }
@@ -229,6 +250,7 @@ func invalidateLLMRuntimeCaches(system store.SystemSettingsRepository) {
 	}
 	key := llmRuntimeCacheKey(system)
 	globalLLMRuntimeCache.mu.Lock()
+	globalLLMRuntimeCache.generation++
 	delete(globalLLMRuntimeCache.providers, key)
 	delete(globalLLMRuntimeCache.services, key)
 	delete(globalLLMRuntimeCache.promptConfig, key)
@@ -241,6 +263,7 @@ func invalidateLLMEntitlementCaches(system store.SystemSettingsRepository) {
 	}
 	key := llmRuntimeCacheKey(system)
 	globalLLMRuntimeCache.mu.Lock()
+	globalLLMRuntimeCache.generation++
 	delete(globalLLMRuntimeCache.providers, key)
 	delete(globalLLMRuntimeCache.services, key)
 	globalLLMRuntimeCache.mu.Unlock()
