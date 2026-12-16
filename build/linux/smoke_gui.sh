@@ -71,19 +71,56 @@ if [ ! -x "$ROOT/AppRun" ]; then
 fi
 
 echo "--- bundled WebKit ---"
-if [ -f "$ROOT/usr/share/maclaw/runtime.txt" ]; then
-  cat "$ROOT/usr/share/maclaw/runtime.txt"
+RUNTIME_TXT="$ROOT/usr/share/maclaw/runtime.txt"
+WANT_SONAME=""
+WANT_FLAVOR_RUNTIME=""
+if [ -f "$RUNTIME_TXT" ]; then
+  cat "$RUNTIME_TXT"
+  WANT_SONAME="$(sed -n 's/^webkit_soname=//p' "$RUNTIME_TXT" | head -n 1 || true)"
+  WANT_FLAVOR_RUNTIME="$(sed -n 's/^webkit_flavor=//p' "$RUNTIME_TXT" | head -n 1 || true)"
 fi
-if ! find "$ROOT/usr/lib" -name 'libwebkit2gtk-*.so*' | grep -q .; then
-  echo "FAIL: AppImage does not bundle libwebkit2gtk (remote hosts without the runner package will not start)" >&2
+if [ -n "$WANT_SONAME" ]; then
+  WEBKIT_LIB="$(find "$ROOT/usr/lib" -name "${WANT_SONAME}*" -type f | head -n 1 || true)"
+else
+  WEBKIT_LIB="$(find "$ROOT/usr/lib" \( -name 'libwebkitgtk-6.0.so*' -o -name 'libwebkit2gtk-4.1.so*' -o -name 'libwebkit2gtk-4.0.so*' \) -type f | head -n 1 || true)"
+fi
+if [ -z "$WEBKIT_LIB" ]; then
+  echo "FAIL: AppImage does not bundle ${WANT_SONAME:-a WebKitGTK library} (remote hosts without the runner package will not start)" >&2
   find "$ROOT/usr/lib" -name 'libwebkit*' -o -name 'libjavascriptcore*' >&2 || true
   exit 1
 fi
-if ! find "$ROOT/usr/lib" -name 'WebKitWebProcess' -executable | grep -q .; then
-  echo "FAIL: AppImage is missing WebKitWebProcess" >&2
+case "$(basename "$WEBKIT_LIB")" in
+  libwebkitgtk-6.0.so*)  WANT_FLAVOR=webkitgtk-6.0 ;;
+  libwebkit2gtk-4.1.so*) WANT_FLAVOR=webkit2gtk-4.1 ;;
+  libwebkit2gtk-4.0.so*) WANT_FLAVOR=webkit2gtk-4.0 ;;
+  *) echo "FAIL: unrecognized bundled WebKit library: $WEBKIT_LIB" >&2; exit 1 ;;
+esac
+if [ -n "$WANT_FLAVOR_RUNTIME" ] && [ "$WANT_FLAVOR_RUNTIME" != "$WANT_FLAVOR" ]; then
+  echo "FAIL: runtime.txt says webkit_flavor=${WANT_FLAVOR_RUNTIME} but bundled library is ${WANT_FLAVOR}" >&2
   exit 1
 fi
-echo "bundled WebKit library + WebKitWebProcess: OK"
+# The helper processes must belong to the SAME WebKit ABI as the bundled
+# library. A 6.0 library paired with webkit2gtk-4.1 helpers starts on Ubuntu
+# (where the system helpers exist) and dies on Arch/Fedora with
+# "Unable to spawn a new child process: .../webkitgtk-6.0/WebKitNetworkProcess".
+if ! find "$ROOT/usr/lib" -path "*/${WANT_FLAVOR}/WebKitWebProcess" -executable -print -quit | grep -q .; then
+  echo "FAIL: AppImage bundles $(basename "$WEBKIT_LIB") but no matching ${WANT_FLAVOR}/WebKitWebProcess" >&2
+  find "$ROOT/usr/lib" -name 'WebKit*Process' >&2 || true
+  exit 1
+fi
+if ! find "$ROOT/usr/lib" -path "*/${WANT_FLAVOR}/WebKitNetworkProcess" -executable -print -quit | grep -q .; then
+  echo "FAIL: AppImage is missing ${WANT_FLAVOR}/WebKitNetworkProcess" >&2
+  exit 1
+fi
+if ! find "$ROOT/usr/lib" -path "*/${WANT_FLAVOR}/injected-bundle/*.so" -print -quit | grep -q .; then
+  echo "FAIL: AppImage is missing the ${WANT_FLAVOR} injected bundle" >&2
+  exit 1
+fi
+if ! grep -a -q -F "././${WANT_FLAVOR}/" "$WEBKIT_LIB"; then
+  echo "FAIL: $(basename "$WEBKIT_LIB") still points at the builder's absolute ${WANT_FLAVOR} helper path; non-Ubuntu hosts cannot spawn its helpers" >&2
+  exit 1
+fi
+echo "bundled WebKit library + ${WANT_FLAVOR} helpers (relocated): OK"
 
 # Dynamic linker check using *only* bundled libs (plus the host glibc/GL).
 GUI_BIN=""

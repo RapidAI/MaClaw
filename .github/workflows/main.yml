@@ -1764,12 +1764,13 @@ jobs:
   # ============================================================
   # Linux: GUI (amd64, CGO native) + TUI/tool + AppImage
   # Build on multiple Ubuntu versions to produce binaries for:
-  #   - Ubuntu 24.04 (webkit2gtk-4.1)
-  #   - Ubuntu 26.04 (webkit2gtk-4.1)
+  #   - Ubuntu 24.04 (GTK4 + WebKitGTK 6.0, libwebkitgtk-6.0.so.4)
+  #   - Ubuntu 26.04 (GTK4 + WebKitGTK 6.0, libwebkitgtk-6.0.so.4)
   #
-  # AppImages bundle WebKit/GTK (see build/linux/package_appimage.sh) so a
-  # remote host — especially a typical Ubuntu 24.04/26.04 hub/VPS — can run the
-  # matching *-u2404.AppImage / *-u2604.AppImage without installing the runner's libwebkit2gtk.
+  # AppImages bundle WebKit/GTK + the matching WebKit helper processes
+  # (see build/linux/package_appimage.sh) so any host with a new-enough glibc —
+  # including Arch/Fedora, not just Ubuntu — can run the matching
+  # *-u2404.AppImage / *-u2604.AppImage without installing libwebkitgtk.
   # Each job smokes --version and an xvfb window start after packaging.
   # ============================================================
   build-linux:
@@ -1856,26 +1857,25 @@ jobs:
             sleep 10
           done
           sudo timeout 300 apt-get install -y --no-install-recommends ca-certificates curl 2>/dev/null || true
-          # Prefer 4.1 (Ubuntu 24.04/26.04), fall back to 4.0 (legacy)
-          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+          # wails3 on Linux renders with GTK4 + WebKitGTK 6.0 by default; the
+          # legacy `gtk3` build tag selects GTK3 + WebKit2GTK 4.1. Keep the
+          # build tags, pkg-config deps and the AppImage metadata in lockstep so
+          # the packaged helper processes match the linked WebKit soname.
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+            TAGS="desktop,production"
+            echo "WEBKIT_API=6.0" >> $GITHUB_ENV
+            echo "WEBKIT_SONAME=libwebkitgtk-6.0.so.4" >> $GITHUB_ENV
+            echo "WEBKIT_PKG=libwebkitgtk-6.0-4" >> $GITHUB_ENV
+          elif apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
             for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev && break || sleep 10; done
-            TAGS="desktop,production,webkit2_41"
+            TAGS="desktop,production,gtk3"
             echo "WEBKIT_API=4.1" >> $GITHUB_ENV
             echo "WEBKIT_SONAME=libwebkit2gtk-4.1.so.0" >> $GITHUB_ENV
             echo "WEBKIT_PKG=libwebkit2gtk-4.1-0" >> $GITHUB_ENV
           else
-            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev && break || sleep 10; done
-            TAGS="desktop,production"
-            echo "WEBKIT_API=4.0" >> $GITHUB_ENV
-            echo "WEBKIT_SONAME=libwebkit2gtk-4.0.so.37" >> $GITHUB_ENV
-            echo "WEBKIT_PKG=libwebkit2gtk-4.0-37" >> $GITHUB_ENV
-          fi
-          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
-          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
-          # its gtk4 default unless the gtk3 tag is set, so install it on every
-          # linux runner (guard: older runners may lack the package).
-          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
-            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+            echo "::error::neither libwebkitgtk-6.0-dev nor libwebkit2gtk-4.1-dev is available on this runner" >&2
+            exit 1
           fi
           if [ -n "$BRAND_TAG" ]; then TAGS="${TAGS},${BRAND_TAG}"; fi
           echo "WEBKIT_TAGS=${TAGS}" >> $GITHUB_ENV
@@ -2124,26 +2124,25 @@ jobs:
             sleep 10
           done
           sudo timeout 300 apt-get install -y --no-install-recommends ca-certificates curl 2>/dev/null || true
-          # Prefer 4.1 (Ubuntu 24.04/26.04), fall back to 4.0 (legacy)
-          if apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
+          # wails3 on Linux renders with GTK4 + WebKitGTK 6.0 by default; the
+          # legacy `gtk3` build tag selects GTK3 + WebKit2GTK 4.1. Keep the
+          # build tags, pkg-config deps and the AppImage metadata in lockstep so
+          # the packaged helper processes match the linked WebKit soname.
+          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
+            sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
+            TAGS="desktop,production"
+            echo "WEBKIT_SONAME=libwebkitgtk-6.0.so.4" >> $GITHUB_ENV
+            echo "WEBKIT_PKG=libwebkitgtk-6.0-4" >> $GITHUB_ENV
+            echo "WEBKIT_API=6.0" >> $GITHUB_ENV
+          elif apt-cache show libwebkit2gtk-4.1-dev >/dev/null 2>&1; then
             sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
-            TAGS="desktop,production,webkit2_41"
+            TAGS="desktop,production,gtk3"
             echo "WEBKIT_SONAME=libwebkit2gtk-4.1.so.0" >> $GITHUB_ENV
             echo "WEBKIT_PKG=libwebkit2gtk-4.1-0" >> $GITHUB_ENV
             echo "WEBKIT_API=4.1" >> $GITHUB_ENV
           else
-            sudo timeout 900 apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev
-            TAGS="desktop,production"
-            echo "WEBKIT_SONAME=libwebkit2gtk-4.0.so.37" >> $GITHUB_ENV
-            echo "WEBKIT_PKG=libwebkit2gtk-4.0-37" >> $GITHUB_ENV
-            echo "WEBKIT_API=4.0" >> $GITHUB_ENV
-          fi
-          # wails3 (shipped runtime) links gtk4 + WebKitGTK 6.0 on top of the
-          # legacy gtk3 stack. The webkit2_41/4.0 tags are v2-era; wails3 uses
-          # its gtk4 default unless the gtk3 tag is set, so install it on every
-          # linux runner (guard: older runners may lack the package).
-          if apt-cache show libwebkitgtk-6.0-dev >/dev/null 2>&1; then
-            for attempt in 1 2 3; do sudo timeout 900 apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev && break || sleep 10; done
+            echo "::error::neither libwebkitgtk-6.0-dev nor libwebkit2gtk-4.1-dev is available on this runner" >&2
+            exit 1
           fi
           if [ -n "$BRAND_TAG" ]; then TAGS="${TAGS},${BRAND_TAG}"; fi
           echo "WEBKIT_TAGS=${TAGS}" >> $GITHUB_ENV

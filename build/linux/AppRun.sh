@@ -2,15 +2,22 @@
 # AppImage entrypoint for MaClaw / TigerClaw / MetaStaff.
 # Placeholders (__BIN_NAME__, __WEBKIT_*) are substituted by package_appimage.sh.
 #
-# CI bundles WebKitGTK + GTK into usr/lib so this AppImage can start on a
-# remote host that does not have the GitHub runner's libwebkit2gtk package.
-# Pick the build that matches the host glibc/Ubuntu:
-#   Ubuntu 22.04  -> *-u2204.AppImage (WebKit 4.0)
-#   Ubuntu 24.04+ -> *-u2404.AppImage (WebKit 4.1)
+# CI bundles WebKitGTK + GTK + the matching WebKit helper processes into
+# usr/lib so this AppImage can start on a remote host that does not have the
+# GitHub runner's WebKit package (and is not Ubuntu/Debian).
+# Current builds link GTK4 + WebKitGTK 6.0 (__WEBKIT_FLAVOR__ /
+# __WEBKIT_SONAME__); legacy gtk3 builds use WebKit2GTK 4.1. Pick the build
+# that matches the host glibc/Ubuntu:
+#   Ubuntu 24.04+ -> *-u2404.AppImage / *-u2604.AppImage
 set -u
 
 HERE="$(dirname "$(readlink -f "${0}")")"
+# Preserve the caller's working directory for the app (wails3 AppRun parity);
+# the process itself has to start from usr/lib for WebKit's helper path.
+OWD="${OWD:-$PWD}"
+export OWD
 export PATH="${HERE}/usr/bin:${PATH}"
+export XDG_DATA_DIRS="${HERE}/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 # Prefer bundled shared libraries over the host. Host libc, libm, libGL stay
 # unresolved here on purpose so glibc and the GPU driver come from the system.
@@ -26,20 +33,29 @@ do
 done
 export LD_LIBRARY_PATH
 
-# WebKitGTK spawns WebKitWebProcess / WebKitNetworkProcess from this directory.
-WEBKIT_EXEC_PATH=""
+# WebKitGTK spawns WebKitWebProcess / WebKitNetworkProcess / WebKitGPUProcess
+# from the bundled helper directory. The bundled libwebkit*gtk was patched at
+# package time to resolve "././__WEBKIT_FLAVOR__/" relative to usr/lib (release
+# builds ignore WEBKIT_EXEC_PATH), so the app is started from usr/lib below.
+WEBKIT_HELPER_DIR=""
 for wdir in \
+  "${HERE}/usr/lib/__WEBKIT_FLAVOR__" \
+  "${HERE}/usr/lib/x86_64-linux-gnu/__WEBKIT_FLAVOR__" \
+  "${HERE}/usr/lib/aarch64-linux-gnu/__WEBKIT_FLAVOR__" \
+  "${HERE}/usr/lib/webkit2gtk-"* \
   "${HERE}/usr/lib/x86_64-linux-gnu/webkit2gtk-"* \
-  "${HERE}/usr/lib/aarch64-linux-gnu/webkit2gtk-"* \
-  "${HERE}/usr/lib/webkit2gtk-"*
+  "${HERE}/usr/lib/aarch64-linux-gnu/webkit2gtk-"*
 do
   if [ -x "${wdir}/WebKitWebProcess" ]; then
-    WEBKIT_EXEC_PATH="$wdir"
+    WEBKIT_HELPER_DIR="$wdir"
     break
   fi
 done
-if [ -n "$WEBKIT_EXEC_PATH" ]; then
-  export WEBKIT_EXEC_PATH
+if [ -n "$WEBKIT_HELPER_DIR" ]; then
+  export WEBKIT_EXEC_PATH="$WEBKIT_HELPER_DIR"
+  if [ -d "${WEBKIT_HELPER_DIR}/injected-bundle" ]; then
+    export WEBKIT_INJECTED_BUNDLE_PATH="${WEBKIT_HELPER_DIR}/injected-bundle/"
+  fi
 fi
 
 # bubblewrap cannot see helpers inside the AppImage squashfs.
@@ -90,26 +106,29 @@ fi
 
 if [ -z "$bundled_webkit" ] && [ -z "$host_webkit" ]; then
   echo "=========================================="
-  echo " Missing WebKit2GTK runtime (__WEBKIT_SONAME__)"
+  echo " Missing WebKitGTK runtime (__WEBKIT_SONAME__)"
   echo "=========================================="
   echo ""
-  echo "This AppImage was built for Ubuntu __UBUNTU_VER__ (WebKit2GTK __WEBKIT_API__)."
+  echo "This AppImage was built for Ubuntu __UBUNTU_VER__ (__WEBKIT_FLAVOR__, WebKitGTK __WEBKIT_API__)."
   echo "It normally bundles WebKit; this copy does not contain it."
   echo "Install the matching runtime, or download the CI AppImage:"
   echo ""
   echo "  sudo apt install __WEBKIT_PKG__"
   echo ""
-  echo "  Ubuntu 22.04           -> *-u2204.AppImage (webkit2gtk-4.0)"
-  echo "  Ubuntu 24.04 / 26.04   -> *-u2404.AppImage (webkit2gtk-4.1)"
+  echo "  Ubuntu 24.04 / 26.04   -> *-u2404.AppImage / *-u2604.AppImage (__WEBKIT_FLAVOR__)"
   echo ""
   if command -v zenity >/dev/null 2>&1; then
     zenity --error --title="Missing Dependency" \
-      --text="WebKit2GTK __WEBKIT_API__ is required.\n\nsudo apt install __WEBKIT_PKG__\n\nThis AppImage is for Ubuntu __UBUNTU_VER__." \
+      --text="WebKitGTK __WEBKIT_API__ (__WEBKIT_SONAME__) is required.\n\nsudo apt install __WEBKIT_PKG__\n\nThis AppImage is for Ubuntu __UBUNTU_VER__." \
       --width=400 2>/dev/null || true
   elif command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "WebKit2GTK __WEBKIT_API__ is required. sudo apt install __WEBKIT_PKG__" 2>/dev/null || true
+    kdialog --error "WebKitGTK __WEBKIT_API__ (__WEBKIT_SONAME__) is required. sudo apt install __WEBKIT_PKG__" 2>/dev/null || true
   fi
   exit 1
 fi
 
+# WebKit resolves the relocated helper path "././__WEBKIT_FLAVOR__/" against the
+# working directory (the path patched into libwebkit*gtk by package_appimage.sh).
+# usr/lib is created by the packager; failing here means the AppDir is corrupt.
+cd "${HERE}/usr/lib" || exit 1
 exec "${HERE}/usr/bin/__BIN_NAME__" "$@"

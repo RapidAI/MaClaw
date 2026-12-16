@@ -4,8 +4,10 @@
 # The GitHub runner's WebKit is dynamically linked. A bare AppDir that only
 # ships the binary will fail on a typical Ubuntu 24.04 VPS that does not have
 # libwebkit2gtk installed, and the old AppRun *exited* on that check.
-# This script copies WebKitGTK/GTK (and WebKit helper processes) into the
-# AppImage and points AppRun at them.
+# This script copies WebKitGTK/GTK (and the matching WebKit helper processes +
+# injected bundle) into the AppImage, relocates the helper path compiled into
+# libwebkit*gtk so the helpers resolve inside the AppImage on non-Ubuntu hosts,
+# and points AppRun at them.
 set -euo pipefail
 
 usage() {
@@ -22,9 +24,9 @@ Optional:
   --arch ARCH             x86_64 | aarch64 (auto)
   --ubuntu-ver VER        24.04 | 26.04
   --ubuntu-label LABEL    u2404 | u2604
-  --webkit-api VER        4.0 | 4.1 (auto from linked binary)
-  --webkit-soname NAME    libwebkit2gtk-4.1.so.0
-  --webkit-pkg DEB        libwebkit2gtk-4.1-0
+  --webkit-api VER        6.0 | 4.1 | 4.0 (auto from linked binary)
+  --webkit-soname NAME    libwebkitgtk-6.0.so.4
+  --webkit-pkg DEB        libwebkitgtk-6.0-4
   --output PATH           AppImage output path
   --appdir PATH           AppDir working directory
 EOF
@@ -92,26 +94,63 @@ if [ "$ARCH" = "aarch64" ]; then
   MULTIARCH="aarch64-linux-gnu"
 fi
 
-if [ -z "$WEBKIT_API" ]; then
-  if ldd "$BINARY" 2>/dev/null | grep -q 'libwebkit2gtk-4.0'; then
-    WEBKIT_API=4.0
-  else
-    WEBKIT_API=4.1
+# The linked WebKit soname is the source of truth: a wails3 Linux build uses
+# GTK4 + WebKitGTK 6.0 (libwebkitgtk-6.0.so.4) unless the legacy `gtk3` tag
+# selects GTK3 + WebKit2GTK 4.1. Soname, helper-process directory and
+# injected-bundle name all have to match that choice.
+WEBKIT_FLAVOR=""
+WEBKIT_INJECTED=""
+detect_webkit_flavor() {
+  local needed
+  needed="$(ldd "$BINARY" 2>/dev/null || true)"
+  case "$needed" in
+    *libwebkitgtk-6.0.so*)
+      echo "6.0|webkitgtk-6.0|libwebkitgtk-6.0.so.4|libwebkitgtk-6.0-4|libwebkitgtkinjectedbundle.so" ;;
+    *libwebkit2gtk-4.1.so*)
+      echo "4.1|webkit2gtk-4.1|libwebkit2gtk-4.1.so.0|libwebkit2gtk-4.1-0|libwebkit2gtkinjectedbundle.so" ;;
+    *libwebkit2gtk-4.0.so*)
+      echo "4.0|webkit2gtk-4.0|libwebkit2gtk-4.0.so.37|libwebkit2gtk-4.0-37|libwebkit2gtkinjectedbundle.so" ;;
+  esac
+}
+
+detected_webkit="$(detect_webkit_flavor)"
+if [ -n "$detected_webkit" ]; then
+  IFS='|' read -r d_api WEBKIT_FLAVOR d_soname d_pkg WEBKIT_INJECTED <<< "$detected_webkit"
+  if [ -n "$WEBKIT_API" ] && [ "$WEBKIT_API" != "$d_api" ]; then
+    echo "warning: --webkit-api $WEBKIT_API does not match the binary ($d_api); using $d_api" >&2
   fi
-fi
-if [ -z "$WEBKIT_SONAME" ]; then
-  if [ "$WEBKIT_API" = "4.0" ]; then
-    WEBKIT_SONAME="libwebkit2gtk-4.0.so.37"
-  else
-    WEBKIT_SONAME="libwebkit2gtk-4.1.so.0"
+  if [ -n "$WEBKIT_SONAME" ] && [ "$WEBKIT_SONAME" != "$d_soname" ]; then
+    echo "warning: --webkit-soname $WEBKIT_SONAME does not match the binary ($d_soname); using $d_soname" >&2
   fi
-fi
-if [ -z "$WEBKIT_PKG" ]; then
-  if [ "$WEBKIT_API" = "4.0" ]; then
-    WEBKIT_PKG="libwebkit2gtk-4.0-37"
-  else
-    WEBKIT_PKG="libwebkit2gtk-4.1-0"
-  fi
+  WEBKIT_API="$d_api"
+  WEBKIT_SONAME="$d_soname"
+  WEBKIT_PKG="$d_pkg"
+else
+  WEBKIT_API="${WEBKIT_API:-6.0}"
+  case "$WEBKIT_API" in
+    6.0)
+      WEBKIT_FLAVOR="webkitgtk-6.0"
+      WEBKIT_SONAME="${WEBKIT_SONAME:-libwebkitgtk-6.0.so.4}"
+      WEBKIT_PKG="${WEBKIT_PKG:-libwebkitgtk-6.0-4}"
+      WEBKIT_INJECTED="libwebkitgtkinjectedbundle.so"
+      ;;
+    4.1)
+      WEBKIT_FLAVOR="webkit2gtk-4.1"
+      WEBKIT_SONAME="${WEBKIT_SONAME:-libwebkit2gtk-4.1.so.0}"
+      WEBKIT_PKG="${WEBKIT_PKG:-libwebkit2gtk-4.1-0}"
+      WEBKIT_INJECTED="libwebkit2gtkinjectedbundle.so"
+      ;;
+    4.0)
+      WEBKIT_FLAVOR="webkit2gtk-4.0"
+      WEBKIT_SONAME="${WEBKIT_SONAME:-libwebkit2gtk-4.0.so.37}"
+      WEBKIT_PKG="${WEBKIT_PKG:-libwebkit2gtk-4.0-37}"
+      WEBKIT_INJECTED="libwebkit2gtkinjectedbundle.so"
+      ;;
+    *)
+      echo "unsupported --webkit-api: $WEBKIT_API (expected 6.0, 4.1 or 4.0)" >&2
+      exit 2
+      ;;
+  esac
 fi
 if [ -z "$UBUNTU_VER" ]; then
   if [ -f /etc/os-release ]; then
@@ -136,7 +175,7 @@ fi
 echo "Packaging $APP_NAME AppImage"
 echo "  binary:        $BINARY"
 echo "  arch:          $ARCH ($MULTIARCH)"
-echo "  webkit:        $WEBKIT_API ($WEBKIT_SONAME)"
+echo "  webkit:        $WEBKIT_API ($WEBKIT_SONAME, $WEBKIT_FLAVOR)"
 echo "  ubuntu label:  $UBUNTU_LABEL"
 echo "  appdir:        $APP_DIR"
 echo "  output:        $OUTPUT"
@@ -229,29 +268,45 @@ declare -A SEEN_FILES=()
 QUEUE=("$APP_DIR/usr/bin/$OUT_LOWER")
 
 # WebKit helper processes + injected bundle (dlopened, not in the GUI NEEDED).
+# Ubuntu/Debian install WebKitGTK 6.0 under /usr/lib/<triplet>/webkitgtk-6.0
+# (GTK3 builds: webkit2gtk-4.1); some distros use /usr/libexec/<flavor>. They
+# MUST match the linked WebKit soname — mixing 6.0 libs with 4.1 helpers
+# crashes at startup with "Unable to spawn a new child process".
 WEBKIT_HELPER_SRC=""
-dest_helper=""
 for candidate in \
-  "/usr/lib/${MULTIARCH}/webkit2gtk-${WEBKIT_API}" \
-  "/usr/lib/webkit2gtk-${WEBKIT_API}"
+  "/usr/lib/${MULTIARCH}/${WEBKIT_FLAVOR}" \
+  "/usr/lib/${WEBKIT_FLAVOR}" \
+  "/usr/libexec/${WEBKIT_FLAVOR}"
 do
-  if [ -d "$candidate" ]; then
+  if [ -x "$candidate/WebKitWebProcess" ]; then
     WEBKIT_HELPER_SRC="$candidate"
     break
   fi
 done
 if [ -z "$WEBKIT_HELPER_SRC" ]; then
-  WEBKIT_HELPER_SRC="$(find /usr/lib -type d -name "webkit2gtk-${WEBKIT_API}" 2>/dev/null | head -n 1 || true)"
+  WEBKIT_HELPER_SRC="$(find /usr/lib /usr/libexec -type d -name "$WEBKIT_FLAVOR" 2>/dev/null | while read -r d; do [ -x "$d/WebKitWebProcess" ] && { echo "$d"; break; }; done | head -n 1 || true)"
 fi
-if [ -n "$WEBKIT_HELPER_SRC" ]; then
-  dest_helper="$APP_DIR/usr/lib/${MULTIARCH}/webkit2gtk-${WEBKIT_API}"
-  mkdir -p "$dest_helper"
-  cp -a "$WEBKIT_HELPER_SRC/." "$dest_helper/"
-  echo "  bundled WebKit helpers from $WEBKIT_HELPER_SRC"
-  while IFS= read -r -d '' helper; do
-    QUEUE+=("$helper")
-  done < <(find "$dest_helper" -type f -executable -print0 2>/dev/null)
+if [ -z "$WEBKIT_HELPER_SRC" ]; then
+  echo "error: cannot find $WEBKIT_FLAVOR helper processes (WebKitWebProcess) for $WEBKIT_SONAME on the builder" >&2
+  echo "       install the matching runtime package (Ubuntu/Debian: $WEBKIT_PKG) and repackage" >&2
+  exit 1
 fi
+WEBKIT_HELPER_SRC="$(cd "$WEBKIT_HELPER_SRC" && pwd -P)"
+dest_helper="$APP_DIR/usr/lib/${WEBKIT_FLAVOR}"
+mkdir -p "$dest_helper"
+cp -a "$WEBKIT_HELPER_SRC/." "$dest_helper/"
+echo "  bundled WebKit helpers from $WEBKIT_HELPER_SRC -> usr/lib/${WEBKIT_FLAVOR}"
+if [ ! -x "$dest_helper/WebKitNetworkProcess" ]; then
+  echo "error: $WEBKIT_HELPER_SRC has no WebKitNetworkProcess; the packaged WebKit cannot spawn its network helper" >&2
+  exit 1
+fi
+if ! find "$dest_helper" -name "$WEBKIT_INJECTED" -print -quit | grep -q .; then
+  echo "error: $WEBKIT_HELPER_SRC has no injected bundle ($WEBKIT_INJECTED); WebKit cannot initialise its web process" >&2
+  exit 1
+fi
+while IFS= read -r -d '' helper; do
+  QUEUE+=("$helper")
+done < <(find "$dest_helper" -type f \( -executable -o -name '*.so' -o -name '*.so.*' \) -print0 2>/dev/null)
 
 idx=0
 while [ "$idx" -lt "${#QUEUE[@]}" ]; do
@@ -274,10 +329,92 @@ while [ "$idx" -lt "${#QUEUE[@]}" ]; do
 done
 
 if [ ! -e "$APP_DIR/usr/lib/$WEBKIT_SONAME" ] && [ ! -e "$APP_DIR/usr/lib/$MULTIARCH/$WEBKIT_SONAME" ]; then
-  echo "error: failed to bundle $WEBKIT_SONAME — is libwebkit2gtk installed on the builder?" >&2
+  echo "error: failed to bundle $WEBKIT_SONAME — is $WEBKIT_PKG installed on the builder?" >&2
   ldd "$BINARY" >&2 || true
   exit 1
 fi
+
+# WebKitGTK release builds look for helper processes in a directory compiled
+# into libwebkit*gtk-*.so and ignore WEBKIT_EXEC_PATH. The builder's path
+# (e.g. /usr/lib/x86_64-linux-gnu/webkitgtk-6.0) does not exist on Arch/Fedora,
+# which fails with "Unable to spawn a new child process". Point the bundled
+# library at "././<flavor>/" (same byte length, NUL-padded) and let AppRun
+# chdir to usr/lib, where the helpers were copied above. The injected bundle
+# path stays absolute; AppRun exports WEBKIT_INJECTED_BUNDLE_PATH for it.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required to relocate the WebKit helper path" >&2
+  exit 1
+fi
+python3 - "$APP_DIR/usr/lib" "$WEBKIT_FLAVOR" "$WEBKIT_HELPER_SRC" <<'PY'
+import os
+import sys
+
+lib_root, flavor, *fallback_dirs = sys.argv[1:]
+flavor_b = flavor.encode()
+marker = b"/" + flavor_b + b"\x00"
+rel = b"././" + flavor_b + b"/"
+
+targets = []
+seen = set()
+for dirpath, _dirs, names in os.walk(lib_root):
+    for name in names:
+        if not (name.startswith("libwebkit") and "gtk" in name and ".so" in name):
+            continue
+        path = os.path.join(dirpath, name)
+        if not os.path.isfile(path):
+            continue
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        targets.append(real)
+
+if not targets:
+    sys.exit("error: no bundled libwebkit*gtk library under " + lib_root)
+
+changed = 0
+for path in targets:
+    with open(path, "rb") as fh:
+        data = fh.read()
+    found = set()
+    pos = 0
+    while True:
+        idx = data.find(marker, pos)
+        if idx < 0:
+            break
+        start = data.rfind(b"\x00", 0, idx + 1) + 1
+        candidate = data[start:idx + len(marker) - 1]
+        # Require a real multi-component absolute path; this rejects stray
+        # occurrences like "\0/webkitgtk-6.0\0" in unrelated rodata.
+        if (candidate.startswith(b"/") and candidate.count(b"/") >= 2
+                and all(32 <= b < 127 for b in candidate)):
+            found.add(candidate)
+        pos = idx + 1
+    for candidate in fallback_dirs:
+        raw = candidate.rstrip("/").encode()
+        if data.count(raw + b"\x00"):
+            found.add(raw)
+    if not found:
+        continue
+    patched = data
+    for original in sorted(found, key=len, reverse=True):
+        old = original + b"\x00"
+        if len(rel) >= len(old):
+            sys.exit("error: WebKit helper path %r is too short to relocate in place" % original.decode("utf-8", "replace"))
+        new = rel + b"\x00" * (len(old) - len(rel))
+        if old in patched:
+            patched = patched.replace(old, new)
+            changed += 1
+    if patched != data:
+        st = os.stat(path)
+        with open(path, "wb") as fh:
+            fh.write(patched)
+        os.chmod(path, st.st_mode & 0o777)
+        print("  relocated WebKit helper path in %s" % os.path.relpath(path, lib_root))
+
+if changed == 0:
+    sys.exit("error: no bundled WebKit library referenced the %s helper directory" % flavor)
+PY
 
 # gdk-pixbuf loaders so GTK can decode the desktop icon / any PNG chrome.
 PIXBUF_LOADERS=""
@@ -347,6 +484,7 @@ fi
 sed \
   -e "s|__BIN_NAME__|${OUT_LOWER}|g" \
   -e "s|__WEBKIT_API__|${WEBKIT_API}|g" \
+  -e "s|__WEBKIT_FLAVOR__|${WEBKIT_FLAVOR}|g" \
   -e "s|__WEBKIT_SONAME__|${WEBKIT_SONAME}|g" \
   -e "s|__WEBKIT_PKG__|${WEBKIT_PKG}|g" \
   -e "s|__UBUNTU_VER__|${UBUNTU_VER}|g" \
@@ -359,7 +497,10 @@ chmod +x "$APP_DIR/AppRun"
   echo "arch=${ARCH}"
   echo "ubuntu_label=${UBUNTU_LABEL}"
   echo "webkit_api=${WEBKIT_API}"
+  echo "webkit_flavor=${WEBKIT_FLAVOR}"
   echo "webkit_soname=${WEBKIT_SONAME}"
+  echo "webkit_helper_dir=usr/lib/${WEBKIT_FLAVOR}"
+  echo "webkit_helpers=relocated"
   echo "bundled_webkit=yes"
 } > "$APP_DIR/usr/share/maclaw/runtime.txt"
 if [ -e "$APP_DIR/usr/lib/$WEBKIT_SONAME" ] || [ -e "$APP_DIR/usr/lib/$MULTIARCH/$WEBKIT_SONAME" ]; then
@@ -367,6 +508,15 @@ if [ -e "$APP_DIR/usr/lib/$WEBKIT_SONAME" ] || [ -e "$APP_DIR/usr/lib/$MULTIARCH
 fi
 if [ -x "${dest_helper:-/nonexistent}/WebKitWebProcess" ]; then
   echo "webkit_webprocess=present" >> "$APP_DIR/usr/share/maclaw/runtime.txt"
+fi
+if [ -x "${dest_helper:-/nonexistent}/WebKitNetworkProcess" ]; then
+  echo "webkit_networkprocess=present" >> "$APP_DIR/usr/share/maclaw/runtime.txt"
+fi
+if [ -x "${dest_helper:-/nonexistent}/WebKitGPUProcess" ]; then
+  echo "webkit_gpuprocess=present" >> "$APP_DIR/usr/share/maclaw/runtime.txt"
+fi
+if [ -n "${dest_helper:-}" ] && find "$dest_helper" -name "$WEBKIT_INJECTED" -print -quit | grep -q .; then
+  echo "webkit_injected_bundle=present" >> "$APP_DIR/usr/share/maclaw/runtime.txt"
 fi
 
 mkdir -p "$(dirname "$OUTPUT")"
