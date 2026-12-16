@@ -2741,10 +2741,11 @@ func (c *sharedAgentLoopCallbacks) GetLLMConfig() corelib.MaclawLLMConfig {
 }
 
 // RefreshLLMSelection implements agent.LLMSelectionRefresh. A retry keeps
-// the model captured at turn start unless the saved selection has changed.
-// Cancelling and sending again already resolves that selection; this makes
-// the in-flight wait do the same, including a companion tab left retrying
-// an unavailable model after the main window switched.
+// the model captured at turn start, including this task's model pin, unless
+// the saved selection it resolves from has actually changed. Cancelling and
+// sending again already resolves that selection; this makes the in-flight
+// wait do the same, including a companion tab left retrying an unavailable
+// model after the main window switched.
 func (c *sharedAgentLoopCallbacks) RefreshLLMSelection(current corelib.MaclawLLMConfig) (corelib.MaclawLLMConfig, bool) {
 	if c == nil || c.handler == nil || c.handler.app == nil {
 		return corelib.MaclawLLMConfig{}, false
@@ -2757,12 +2758,16 @@ func (c *sharedAgentLoopCallbacks) RefreshLLMSelection(current corelib.MaclawLLM
 	if c.roleBase.RouteSource == mcpCallerModelRoute {
 		return corelib.MaclawLLMConfig{}, false
 	}
+	// Resolve the same base the turn started from: a task pin takes
+	// precedence over the role assignment. Resolving only the role here made
+	// a task pinned to its own model look like a saved-selection change when
+	// that pin failed, so the retry adopted the global assistant model.
 	// A failed reread must not fall through to the assistant profile. That
 	// fallback is a different model for a background or computer-use turn,
 	// and the retry would treat the failure as a person switching models.
 	role := agentLoopLLMRole(c.handler, c.loopCtx)
-	base, err := c.handler.app.ResolveMaclawLLMRole(role)
-	if err != nil || strings.TrimSpace(base.Model) == "" || strings.TrimSpace(base.URL) == "" {
+	base, ok := c.handler.resolveAgentLoopRetryBaseLLMConfig(c.loopCtx, role)
+	if !ok {
 		return corelib.MaclawLLMConfig{}, false
 	}
 	if !agent.LLMSelectionChanged(c.roleBase, base) {

@@ -1681,6 +1681,56 @@ func TestRefreshLLMSelectionKeepsTheTurnUntilTheSavedModelChanges(t *testing.T) 
 	}
 }
 
+func TestRefreshLLMSelectionKeepsTaskPinnedModelOnRetry(t *testing.T) {
+	app := newTaskLLMTestApp(t)
+	projectPath := `D:\tasks\pinned-retry`
+	owner := projectSessionOwnerID(projectPath)
+	app.memoryStore.ProjectIndex().SetTaskLLM(projectPath, "hub", "pinned-model")
+	h := &IMMessageHandler{app: app}
+	ctx := &LoopContext{Kind: LoopKindChat, UserID: owner}
+	start := h.prepareAgentLoopConfig(ctx).Config
+	if start.ProviderID != "hub" || start.Model != "pinned-model" {
+		t.Fatalf("setup: start config = provider %q model %q", start.ProviderID, start.Model)
+	}
+	cb := &sharedAgentLoopCallbacks{
+		handler:  h,
+		userID:   owner,
+		userText: "北京天气，pdf",
+		loopCtx:  ctx,
+		roleBase: start,
+		llmCfg:   start,
+	}
+	if next, ok := cb.RefreshLLMSelection(start); ok {
+		t.Fatalf("retry replaced the unchanged task pin with %q/%q", next.ProviderName, next.Model)
+	}
+	// A global assistant change does not own a task that has its own pin.
+	loaded, err := app.LoadConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.MaclawLLMProfiles.Assistant.Model = "vision-model"
+	if err := app.SaveConfig(loaded); err != nil {
+		t.Fatal(err)
+	}
+	if next, ok := cb.RefreshLLMSelection(start); ok {
+		t.Fatalf("retry followed the global selection instead of the task pin: %q/%q", next.ProviderName, next.Model)
+	}
+	// Clearing the pin is the person giving up the task override; the retry
+	// follows the role selection.
+	app.memoryStore.ProjectIndex().SetTaskLLM(projectPath, "", "")
+	next, ok := cb.RefreshLLMSelection(start)
+	if !ok || next.ProviderID != "local" || next.Model != "vision-model" {
+		t.Fatalf("retry did not adopt the role selection after clearing the pin: ok=%v cfg=%+v", ok, next)
+	}
+	// Moving the pin itself is the person changing the task model; the
+	// retry adopts it.
+	app.memoryStore.ProjectIndex().SetTaskLLM(projectPath, "hub", "pinned-model")
+	changed, ok := cb.RefreshLLMSelection(next)
+	if !ok || changed.ProviderID != "hub" || changed.Model != "pinned-model" {
+		t.Fatalf("retry did not adopt a changed task pin: ok=%v cfg=%+v", ok, changed)
+	}
+}
+
 func TestPrepareAgentLoopStartStateKeepsStagedImageForRetryRoute(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "scan.png")

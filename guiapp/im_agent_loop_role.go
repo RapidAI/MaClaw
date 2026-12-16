@@ -51,38 +51,67 @@ func (h *IMMessageHandler) resolveAgentLoopLLMConfig(ctx *LoopContext) corelib.M
 	return h.applyWorkerRoleStartFallback(cfg, role)
 }
 
-func (h *IMMessageHandler) resolveAgentLoopBaseLLMConfig(ctx *LoopContext, role string) corelib.MaclawLLMConfig {
-	if mcpPinnedModelAllowed(role, ctx) && ctx != nil && h != nil && h.app != nil {
+// resolveAgentLoopConfiguredBaseLLMConfig is the single resolution order for
+// an agent-loop role: the MCP caller's live run pin, then this task's pin,
+// then the role assignment. Turn start and retry refresh both come through
+// here so a task pin cannot be silently replaced by the role selection when
+// the pinned model fails. ok is false when none of them yields a model.
+func (h *IMMessageHandler) resolveAgentLoopConfiguredBaseLLMConfig(ctx *LoopContext, role string) (corelib.MaclawLLMConfig, bool) {
+	if h == nil || h.app == nil {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	if mcpPinnedModelAllowed(role, ctx) && ctx != nil {
 		// The live run is the model send_command just wrote. The create-time
 		// pin is only the fallback when that run has no complete pair.
 		// RouteSource tells the later cost route to keep this pair.
 		if cfg, ok := h.app.mcpLoopModelConfig(ctx.UserID); ok && strings.TrimSpace(cfg.Model) != "" {
 			cfg.Profile = role
 			cfg.RouteSource = mcpCallerModelRoute
-			return cfg
+			return cfg, true
 		}
 	}
 	// A task pin replaces the role's model for this task only. It does not
 	// rewrite 模型分配. An empty pin keeps the role, including official auto.
-	if ctx != nil && h != nil && h.app != nil {
-		if cfg, ok := h.app.taskBoundLLMConfig(projectPathFromSessionOwnerID(ctx.UserID), role); ok {
-			return cfg
+	if ctx != nil {
+		if cfg, ok := h.app.taskBoundLLMConfig(projectPathFromSessionOwnerID(ctx.UserID), role); ok && strings.TrimSpace(cfg.Model) != "" {
+			return cfg, true
 		}
 	}
-	if h != nil && h.app != nil {
-		cfg, err := h.app.ResolveMaclawLLMRole(role)
-		if err == nil && strings.TrimSpace(cfg.Model) != "" {
-			return cfg
-		}
-		if err != nil {
-			log.Printf("[LLM] role %s resolve failed, using assistant: %v", role, err)
-		}
+	base, err := h.app.ResolveMaclawLLMRole(role)
+	if err == nil && strings.TrimSpace(base.Model) != "" {
+		return base, true
+	}
+	if err != nil {
+		log.Printf("[LLM] role %s resolve failed: %v", role, err)
+	}
+	return corelib.MaclawLLMConfig{}, false
+}
+
+func (h *IMMessageHandler) resolveAgentLoopBaseLLMConfig(ctx *LoopContext, role string) corelib.MaclawLLMConfig {
+	if cfg, ok := h.resolveAgentLoopConfiguredBaseLLMConfig(ctx, role); ok {
+		return cfg
+	}
+	if h == nil {
+		return corelib.MaclawLLMConfig{Profile: role}
 	}
 	cfg := h.getMaclawLLMConfig()
 	if strings.TrimSpace(cfg.Profile) == "" {
 		cfg.Profile = role
 	}
 	return cfg
+}
+
+// resolveAgentLoopRetryBaseLLMConfig resolves the base a retry compares with
+// the turn baseline. It uses the same precedence as turn start (including a
+// task pin and the worker start fallback), but an unresolved selection returns
+// ok=false instead of falling through to another assistant profile: a failed
+// reread must not be mistaken for a person switching models.
+func (h *IMMessageHandler) resolveAgentLoopRetryBaseLLMConfig(ctx *LoopContext, role string) (corelib.MaclawLLMConfig, bool) {
+	base, ok := h.resolveAgentLoopConfiguredBaseLLMConfig(ctx, role)
+	if !ok || strings.TrimSpace(base.URL) == "" {
+		return corelib.MaclawLLMConfig{}, false
+	}
+	return h.applyWorkerRoleStartFallback(base, role), true
 }
 
 // mcpCallerModelRoute marks a config the MCP client chose for this task.

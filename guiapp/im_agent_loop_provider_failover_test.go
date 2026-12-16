@@ -96,6 +96,10 @@ func TestResolveAgentLoopConfigSkipsRecentlyFailedBackgroundEndpoint(t *testing.
 	if got.ProviderName != "Local" || got.Model != "codegen-model" || got.Profile != maclawLLMRoleBackground {
 		t.Fatalf("config after a recent endpoint failure = %+v, want this turn on the foreground model", got)
 	}
+	retryBase, ok := h.resolveAgentLoopRetryBaseLLMConfig(ctx, maclawLLMRoleBackground)
+	if !ok || retryBase.ProviderID != got.ProviderID || retryBase.Model != got.Model || retryBase.Profile != got.Profile {
+		t.Fatalf("retry base = %+v ok=%v, want the turn-start fallback %+v", retryBase, ok, got)
+	}
 }
 
 // The desktop helper runs the computer-use role. It is a worker role like
