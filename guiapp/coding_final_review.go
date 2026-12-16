@@ -70,8 +70,8 @@ func codingFinalReviewMaterials(task *TaskItem, result *CodingSubAgentResult) st
 }
 
 type codingFinalReviewPayload struct {
-	Verdict string                    "json:\"verdict\""
-	Issues  []codingagent.ReviewIssue "json:\"issues\""
+	Verdict string                    `json:"verdict"`
+	Issues  []codingagent.ReviewIssue `json:"issues"`
 }
 
 func parseCodingFinalReview(raw string) (codingagent.ReviewVerdict, []codingagent.ReviewIssue, bool) {
@@ -130,9 +130,17 @@ func (j *codingFinalReviewJob) run() {
 			log.Printf("[coding-review] final_review panic recovered: %v", rec)
 		}
 	}()
+	model := strings.TrimSpace(j.cfg.Model)
+	if strings.TrimSpace(j.cfg.URL) != "" && model != "" {
+		log.Printf("[coding-role] task=%s kind=final_review role=review layer=%s model=%s same_model=%t caller=%q result=ok",
+			j.entry.TaskID, j.layer, model, j.entry.SameModel, "coding-final-review")
+	} else {
+		log.Printf("[coding-role] task=%s kind=final_review role=review layer=%s model= same_model=%t caller=%q result=unavailable",
+			j.entry.TaskID, j.layer, j.entry.SameModel, "coding-final-review")
+	}
 	started := time.Now()
 	raw := ""
-	if strings.TrimSpace(j.cfg.URL) != "" && strings.TrimSpace(j.cfg.Model) != "" && j.materials != "" {
+	if strings.TrimSpace(j.cfg.URL) != "" && model != "" && j.materials != "" {
 		ctx := llm.WithRequestTrace(context.Background(), llm.RequestTrace{
 			Caller:  "coding-final-review",
 			OwnerID: j.userID,

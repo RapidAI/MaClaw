@@ -405,7 +405,7 @@ func codingAdvisorSameModelAsTurn(advisor, turn corelib.MaclawLLMConfig) bool {
 // and the per-turn diagnostics cannot correlate the advisor call with the
 // turn that made it. Only the caller name is the advisor's own.
 func (c *codingSubAgentCallbacks) codingAdvisorRequestTrace() llm.RequestTrace {
-	trace := llm.RequestTrace{Caller: "coding-advisor"}
+	trace := llm.RequestTrace{Caller: "coding-advisor", Role: codingModelRoleReview}
 	if c == nil || c.subagent == nil {
 		return trace
 	}
@@ -413,36 +413,41 @@ func (c *codingSubAgentCallbacks) codingAdvisorRequestTrace() llm.RequestTrace {
 	// now. The advisor tool executes AFTER that round's request finished, so
 	// the scheduler lease slot is already released by then; the round trace is
 	// what still names the owner, the request, the loop and the iteration.
+	haveRound := false
 	if inherited := c.llmRoundTrace; strings.TrimSpace(inherited.Caller) != "" {
 		trace = inherited
-		trace.Caller = "coding-advisor"
-		return trace
-	}
-	if slot := c.llmLeaseSlot; slot != nil {
+		haveRound = true
+	} else if slot := c.llmLeaseSlot; slot != nil {
 		slot.mu.Lock()
 		inherited := slot.trace
 		slot.mu.Unlock()
 		if strings.TrimSpace(inherited.Caller) != "" {
 			trace = inherited
-			trace.Caller = "coding-advisor"
-			return trace
+			haveRound = true
 		}
 	}
-	// No round at all (the advisor ran outside a model round): fall back to
-	// the loop identity, which is the same source the round trace uses.
-	if loopCtx := c.subagent.loopCtx; loopCtx != nil {
-		trace.OwnerID = strings.TrimSpace(loopCtx.Runtime.PolicyOwnerID)
-		if trace.OwnerID == "" {
-			trace.OwnerID = strings.TrimSpace(loopCtx.UserID)
+	if !haveRound {
+		// No round at all (the advisor ran outside a model round): fall back
+		// to the loop identity, which is the same source the round trace uses.
+		if loopCtx := c.subagent.loopCtx; loopCtx != nil {
+			trace.OwnerID = strings.TrimSpace(loopCtx.Runtime.PolicyOwnerID)
+			if trace.OwnerID == "" {
+				trace.OwnerID = strings.TrimSpace(loopCtx.UserID)
+			}
+			trace.RequestID = strings.TrimSpace(loopCtx.Runtime.RequestID)
+			trace.LoopID = strings.TrimSpace(loopCtx.ID)
 		}
-		trace.RequestID = strings.TrimSpace(loopCtx.Runtime.RequestID)
-		trace.LoopID = strings.TrimSpace(loopCtx.ID)
 	}
 	if strings.TrimSpace(trace.OwnerID) == "" {
 		trace.OwnerID = c.codingAdvisorOwnerID()
 	}
+	// The advisor spends the review slot on every path, including the
+	// inherited-round path, so the trace must always say review and name the
+	// pin layer that supplied the advisor model.
+	trace.Caller = "coding-advisor"
 	trace.Role = codingModelRoleReview
-	if c != nil && c.subagent != nil && c.subagent.handler != nil {
+	trace.Layer = ""
+	if c.subagent.handler != nil {
 		trace.Layer = c.subagent.handler.codingRoleLayer(c.codingAdvisorOwnerID(), codingModelRoleReview)
 	}
 	return trace

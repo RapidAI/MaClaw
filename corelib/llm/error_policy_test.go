@@ -17,6 +17,8 @@ func TestClassifyLLMErrorText(t *testing.T) {
 		{"insufficient quota for this month", LLMErrorQuota},
 		{"HTTP 429 rate limit exceeded", LLMErrorRateLimit},
 		{"HTTP 503 service unavailable", LLMErrorServerBusy},
+		{"504 Gateway Timeout", LLMErrorServerBusy},
+		{"status code 429: slow down", LLMErrorRateLimit},
 		{"read tcp: connection reset by peer", LLMErrorNetwork},
 		{"sse idle timeout after 4m", LLMErrorStreamIdle},
 		{"timeout awaiting response headers", LLMErrorStreamTimeout},
@@ -30,6 +32,28 @@ func TestClassifyLLMErrorText(t *testing.T) {
 	}
 	if got := ClassifyLLMError(fmt.Errorf("wrapped: %w", context.Canceled)); got != LLMErrorCancelled {
 		t.Fatalf("context.Canceled class = %q", got)
+	}
+	if got := ClassifyLLMError(fmt.Errorf("wrapped: %w", context.DeadlineExceeded)); got != LLMErrorStreamTimeout {
+		t.Fatalf("context.DeadlineExceeded class = %q", got)
+	}
+	if got := ClassifyLLMError(&idleTimeoutError{cause: context.DeadlineExceeded}); got != LLMErrorStreamIdle {
+		t.Fatalf("idle timeout wrapping DeadlineExceeded class = %q", got)
+	}
+	statusCases := []struct {
+		code int
+		want LLMErrorClass
+	}{
+		{401, LLMErrorAuth},
+		{402, LLMErrorQuota},
+		{403, LLMErrorPermission},
+		{429, LLMErrorRateLimit},
+		{500, LLMErrorServerBusy},
+		{504, LLMErrorServerBusy},
+	}
+	for _, tc := range statusCases {
+		if got := ClassifyLLMError(&HTTPStatusError{StatusCode: tc.code}); got != tc.want {
+			t.Errorf("ClassifyLLMError(status %d) = %q, want %q", tc.code, got, tc.want)
+		}
 	}
 }
 

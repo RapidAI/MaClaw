@@ -876,7 +876,8 @@ built_at `2026-12-05T22:32:07Z`，MainPID 3898，备份 `maclawsrv.bak-12835-57c
 - 步骤契约：`v2.TaskItem.Kind` / guiapp `TaskItem.Kind`，计划 JSON schema 与 Markdown 均支持 `kind`；解析、finalize、soften、clone、v2→v1 转换全链路保留；旧计划缺失时按原启发式推断并写回 `explore|implement`。`explore`/`review` 步骤由宿主路由到 review 槽只读 explorer/reviewer 子代理（`ReadOnly` 准入 + 角色工具面），review 不可用回落编码槽并记录 `fallback_from=review fallback_to=coding`。
 - 统一 Review Ledger：`corelib/codingagent.ReviewLedgerEntry` 包含 `task_id, turn_id, trigger, reviewer_role, reviewer_model, same_model, duration_ms, materials_digest, verdict, issues, disposition`；`guiapp` 按会话持久化最近 100 条并统一打 `[coding-review]`；计划自审已入账。
 - 产出复核灰度：新增 `coding_final_review_enabled`（默认关，仅读 `PeekConfig`）；回合通过且有文件改动时用 review 槽做有界复核（任务/文件/摘要/diff/验证，120s 上限），结果入账且永不改任务状态，失败记 `unreviewed`。
-- 失败分类：`corelib/llm` 新增 `ClassifyLLMError` / `LLMErrorAttemptLimit` / `LLMErrorBackoff`（auth/quota/permission/cancelled 不重试；rate_limit/server_busy 1s/4s ≤2 次；network/stream_idle/stream_timeout 重试 1 次）；轻量/计划调用接入分类重试。
+- 失败分类：`corelib/llm` 新增 `ClassifyLLMError` / `LLMErrorAttemptLimit` / `LLMErrorBackoff`（auth/quota/permission/cancelled 不重试；rate_limit/server_busy 最多 3 次尝试、1s/4s 退避；network/stream_idle/stream_timeout 最多 2 次尝试）；轻量/计划调用接入分类重试。
+- 复核修正：产出复核改为异步快照执行，不阻塞 `completed` 事件与交付；`[coding-role]` 按实际模型对（是否 review 锁）归属角色，owner 解析统一为 permissionOwnerID → loop.UserID → PolicyOwnerID；顾问 trace 恒为 `role=review` 且不继承编码层；轻量/计划调用默认 3 次尝试以匹配错误分类上限（空响应仍只重试一次，退避等待可被 ctx 取消立即打断）；计划自审的 provider 失败/超时/无法解析改记 `unreviewed`；`codingPlanTasksSame` 纳入 `Kind` 与 `Files`；`ClassifyLLMError` 识别 `context.DeadlineExceeded` 与 `*llm.HTTPStatusError` 状态码。
 
 尚未落地（明确留待下一步）：
 

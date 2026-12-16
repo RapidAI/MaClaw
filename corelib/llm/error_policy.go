@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -33,8 +34,31 @@ func ClassifyLLMError(err error) LLMErrorClass {
 	if errors.Is(err, context.Canceled) {
 		return LLMErrorCancelled
 	}
+	// An idle-reader abort wraps the read error, which can itself be
+	// context.DeadlineExceeded. The typed idle marker wins so a stalled
+	// stream is not relabelled as a generic timeout.
 	if IsSSEIdleTimeoutError(err) {
 		return LLMErrorStreamIdle
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return LLMErrorStreamTimeout
+	}
+	var httpErr *HTTPStatusError
+	if errors.As(err, &httpErr) && httpErr != nil {
+		switch {
+		case httpErr.StatusCode == http.StatusUnauthorized:
+			return LLMErrorAuth
+		case httpErr.StatusCode == http.StatusPaymentRequired:
+			return LLMErrorQuota
+		case httpErr.StatusCode == http.StatusForbidden:
+			return LLMErrorPermission
+		case httpErr.StatusCode == http.StatusTooManyRequests:
+			return LLMErrorRateLimit
+		case httpErr.StatusCode == http.StatusRequestTimeout:
+			return LLMErrorStreamTimeout
+		case httpErr.StatusCode >= 500:
+			return LLMErrorServerBusy
+		}
 	}
 	return ClassifyLLMErrorText(err.Error())
 }
@@ -54,33 +78,36 @@ func ClassifyLLMErrorText(text string) LLMErrorClass {
 		strings.Contains(lower, "idle timeout") {
 		return LLMErrorStreamIdle
 	}
-	if strings.Contains(lower, "http 401") || strings.Contains(lower, "unauthorized") ||
+	if strings.Contains(lower, "http 401") || strings.Contains(lower, "status code 401") || strings.Contains(lower, "unauthorized") ||
 		strings.Contains(lower, "invalid api key") || strings.Contains(lower, "invalid_api_key") ||
 		strings.Contains(lower, "authentication failed") || strings.Contains(lower, "incorrect api key") {
 		return LLMErrorAuth
 	}
-	if strings.Contains(lower, "http 402") || strings.Contains(lower, "insufficient balance") ||
+	if strings.Contains(lower, "http 402") || strings.Contains(lower, "status code 402") || strings.Contains(lower, "insufficient balance") ||
 		strings.Contains(lower, "insufficient quota") || strings.Contains(lower, "quota exceeded") ||
 		strings.Contains(lower, "quota_exceeded") || strings.Contains(lower, "billing") ||
 		strings.Contains(lower, "payment required") || strings.Contains(lower, "credits exhausted") ||
 		strings.Contains(lower, "exceeded your current quota") {
 		return LLMErrorQuota
 	}
-	if strings.Contains(lower, "http 403") || strings.Contains(lower, "forbidden") ||
+	if strings.Contains(lower, "http 403") || strings.Contains(lower, "status code 403") || strings.Contains(lower, "forbidden") ||
 		strings.Contains(lower, "permission denied") || strings.Contains(lower, "model_forbidden") ||
 		strings.Contains(lower, "entitlement") {
 		return LLMErrorPermission
 	}
-	if strings.Contains(lower, "http 429") || strings.Contains(lower, "rate limit") ||
+	if strings.Contains(lower, "http 429") || strings.Contains(lower, "status code 429") || strings.Contains(lower, "rate limit") ||
 		strings.Contains(lower, "rate_limited") || strings.Contains(lower, "too many requests") ||
 		strings.Contains(lower, "user request rate exceeded") {
 		return LLMErrorRateLimit
 	}
 	if strings.Contains(lower, "http 500") || strings.Contains(lower, "http 502") ||
 		strings.Contains(lower, "http 503") || strings.Contains(lower, "http 504") ||
+		strings.Contains(lower, "status code 500") || strings.Contains(lower, "status code 502") ||
+		strings.Contains(lower, "status code 503") || strings.Contains(lower, "status code 504") ||
 		strings.Contains(lower, "internal server error") || strings.Contains(lower, "bad gateway") ||
-		strings.Contains(lower, "service unavailable") || strings.Contains(lower, "overloaded") ||
-		strings.Contains(lower, "server busy") || strings.Contains(lower, "temporarily unavailable") {
+		strings.Contains(lower, "gateway timeout") || strings.Contains(lower, "service unavailable") ||
+		strings.Contains(lower, "overloaded") || strings.Contains(lower, "server busy") ||
+		strings.Contains(lower, "temporarily unavailable") {
 		return LLMErrorServerBusy
 	}
 	if strings.Contains(lower, "connection reset") || strings.Contains(lower, "connection refused") ||
@@ -92,7 +119,7 @@ func ClassifyLLMErrorText(text string) LLMErrorClass {
 	if strings.Contains(lower, "context deadline exceeded") || strings.Contains(lower, "client.timeout") ||
 		strings.Contains(lower, "timeout awaiting response headers") || strings.Contains(lower, "i/o timeout") ||
 		strings.Contains(lower, "timed out") || strings.Contains(lower, "http 408") ||
-		strings.Contains(lower, "gateway timeout") {
+		strings.Contains(lower, "status code 408") {
 		return LLMErrorStreamTimeout
 	}
 	return LLMErrorUnknown

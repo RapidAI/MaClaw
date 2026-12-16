@@ -6107,7 +6107,11 @@ func codingWorkbenchCanRunParallelWriterWave(kind codingRequestKind, planned boo
 // callLightweightLLM makes a quick non-streaming LLM call for lightweight
 // workflow classification helpers.
 func (h *IMMessageHandler) callLightweightLLM(cfg corelib.MaclawLLMConfig, systemPrompt, userText string, timeoutSec int) string {
-	return h.callLightweightLLMWithAttempts(cfg, systemPrompt, userText, timeoutSec, 2)
+	// Three attempts let the error-class policy enforce its own caps: auth,
+	// quota, permission, cancelled and unknown still stop after one try,
+	// network/timeout after two, and rate_limit/server_busy after three
+	// (backoff 1s then 4s).
+	return h.callLightweightLLMWithAttempts(cfg, systemPrompt, userText, timeoutSec, 3)
 }
 
 // callLightweightLLMOnce is for latency-sensitive routing decisions. A failed
@@ -6137,6 +6141,12 @@ func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtx(baseCtx context.Con
 	if maxAttempts < 1 {
 		maxAttempts = 1
 	}
+	// An empty/nil response is not an error class, so keep its retry budget at
+	// one retry even when the caller allows three classified attempts.
+	contentRetryLimit := maxAttempts
+	if contentRetryLimit > 2 {
+		contentRetryLimit = 2
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		ctx := baseCtx
 		if ctx == nil {
@@ -6154,27 +6164,53 @@ func (h *IMMessageHandler) callLightweightLLMWithAttemptsCtx(baseCtx context.Con
 			}
 			log.Printf("[workflow-v2] callLightweightLLM: attempt %d/%d class=%s failed: %v", attempt, limit, class, err)
 			if attempt < limit {
-				time.Sleep(llm.LLMErrorBackoff(class, attempt))
+				if !sleepLightweightRetry(ctx, llm.LLMErrorBackoff(class, attempt)) {
+					return ""
+				}
 				continue
 			}
 			return ""
 		}
 		if resp == nil {
-			if attempt < maxAttempts {
-				time.Sleep(2 * time.Second)
+			if attempt < contentRetryLimit {
+				if !sleepLightweightRetry(ctx, 2*time.Second) {
+					return ""
+				}
 				continue
 			}
 			return ""
 		}
 		content := strings.TrimSpace(resp.Content)
-		if content == "" && attempt < maxAttempts {
-			// Model returned empty content — retry
-			time.Sleep(2 * time.Second)
+		if content == "" && attempt < contentRetryLimit {
+			// Model returned empty content — retry once.
+			if !sleepLightweightRetry(ctx, 2*time.Second) {
+				return ""
+			}
 			continue
 		}
 		return content
 	}
 	return ""
+}
+
+// sleepLightweightRetry waits before a retry and aborts as soon as the caller
+// cancels the request context, so a canceled plan or classification call does
+// not sit through the 1s/4s backoff window.
+func sleepLightweightRetry(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // --- Workflow Confirm Choice (user decides whether to enter workflow) ---

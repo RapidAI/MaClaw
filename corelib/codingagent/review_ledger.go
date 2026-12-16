@@ -76,8 +76,9 @@ type ReviewLedgerEntry struct {
 // Normalize enforces the review invariants and fills stable defaults:
 //   - a same-model entry can never carry verdict "pass" (downgraded to
 //     "self_check");
-//   - an empty/unknown verdict becomes "unreviewed" (or "skipped" passed in
-//     explicitly);
+//   - an empty verdict becomes "skipped" (the trigger was considered but no
+//     review entry was formed), and an unknown non-empty verdict becomes
+//     "unreviewed";
 //   - every issue gets a stable id when the reviewer omitted one.
 func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 	e.Trigger = strings.TrimSpace(e.Trigger)
@@ -101,10 +102,6 @@ func (e ReviewLedgerEntry) Normalize() ReviewLedgerEntry {
 	}
 	if e.SameModel && e.Verdict == ReviewVerdictPass {
 		e.Verdict = ReviewVerdictSelfCheck
-	}
-	if (e.Verdict == ReviewVerdictIssues || e.Verdict == ReviewVerdictNotPassed) && len(e.Issues) == 0 {
-		// Keep explicit "issues" only when it has at least an empty skeleton;
-		// an issues verdict with no item is still useful as a signal, so keep.
 	}
 	for i := range e.Issues {
 		e.Issues[i].ID = strings.TrimSpace(e.Issues[i].ID)

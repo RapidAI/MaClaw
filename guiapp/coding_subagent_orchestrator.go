@@ -152,7 +152,7 @@ func (r *SubAgentTaskRunner) runTaskHandle(task *TaskItem, runID int, prevOutput
 		}
 		log.Printf("[subagent-runner] T%d passed (%d iterations, %d tool calls, %d files, %d created)", displayIndex, result.Iterations, result.ToolCalls, len(result.FilesModified), len(result.FilesCreated))
 		turnCtx.Emit(onProgress, turnCtx.TaskEvent("completed", task, taskTitle))
-		// Advisory post-turn review runs in the background so It never delays
+		// Advisory post-turn review runs in the background so it never delays
 		// the completed event or the caller's delivery.
 		r.maybeRunCodingFinalReview(task, result)
 

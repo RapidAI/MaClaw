@@ -3587,7 +3587,7 @@ Alternatively Markdown:
 		Role:    codingModelRoleReview,
 		Layer:   layer,
 	})
-	raw := h.callLightweightLLMWithAttemptsCtx(planCtx, cfg, system, ctxBuilder.String(), 45, 2)
+	raw := h.callLightweightLLMWithAttemptsCtx(planCtx, cfg, system, ctxBuilder.String(), 45, 3)
 	if strings.TrimSpace(raw) == "" {
 		return "", nil
 	}

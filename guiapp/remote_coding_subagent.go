@@ -3724,15 +3724,33 @@ func (c *remoteCodingCallbacks) LLMRequestContext(iteration int) (context.Contex
 		executionCtx = c.agent.executionCtx
 	}
 	role := codingModelRoleCoding
-	if c != nil && c.agent != nil && (c.agent.cfg.RouteSource == codingReviewModelRoute || c.agent.reviewModelLocked) {
-		role = codingModelRoleReview
+	layer := ""
+	ownerID := ""
+	if c != nil && c.agent != nil {
+		role = codingSubAgentRoleLabel(c.agent.cfg.RouteSource, c.agent.reviewModelLocked)
+		ownerID = c.agent.taskPermissionOwnerID()
+		if ownerID == "" && c.agent.loopCtx != nil {
+			ownerID = strings.TrimSpace(c.agent.loopCtx.Runtime.PolicyOwnerID)
+		}
+		if c.agent.handler != nil {
+			layer = c.agent.handler.codingRoleLayer(ownerID, role)
+		}
 	}
-	ctx, finish, err := codingLoopLLMRequestContextWithRole(executionCtx, loopCtx, "remote-coding-subagent", role, "", iteration)
+	ctx, finish, err := codingLoopLLMRequestContextWithRole(executionCtx, loopCtx, "remote-coding-subagent", role, layer, iteration)
 	if err != nil {
 		return nil, nil, err
 	}
 	if c != nil {
 		c.llmLeaseSlot = codingLLMLeaseSlotFrom(ctx)
+	}
+	if c != nil && c.agent != nil {
+		model := strings.TrimSpace(c.agent.cfg.Model)
+		sameModel := true
+		if c.agent.handler != nil {
+			sameModel = !c.agent.handler.codingRolesDistinct(ownerID)
+		}
+		log.Printf("[coding-role] task=- kind=remote role=%s layer=%s model=%s same_model=%t caller=%q result=ok",
+			role, layer, model, sameModel, "remote-coding-subagent")
 	}
 	return ctx, func(err error) {
 		if c != nil {

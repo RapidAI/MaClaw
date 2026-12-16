@@ -498,6 +498,28 @@ func (o codingPlanSelfReviewOutcome) notPassed() bool {
 	return o.Verdict == codingReviewVerdictIssues || o.Verdict == codingReviewVerdictNotPassed
 }
 
+// codingPlanSelfReviewVerdict maps the review loop's facts to a ledger
+// verdict. A call that produced no parseable verdict (provider failure,
+// timeout, cancellation) is unreviewed rather than a failed review; a review
+// that ran and returned issues without settling is issues.
+func codingPlanSelfReviewVerdict(rounds int, passed, sameModel, lastParsed, lastClean bool) string {
+	switch {
+	case rounds == 0:
+		return codingReviewVerdictUnreviewed
+	case passed && sameModel:
+		// Invariant: the same model can never claim an independent pass.
+		return codingReviewVerdictSelfCheck
+	case passed:
+		return codingReviewVerdictPass
+	case !lastParsed:
+		return codingReviewVerdictUnreviewed
+	case !lastClean:
+		return codingReviewVerdictIssues
+	default:
+		return codingReviewVerdictNotPassed
+	}
+}
+
 func (h *IMMessageHandler) selfReviewCodingPlan(userID, goal, projectPath string, tasks []*v2.TaskItem, reviewSeq int64) ([]*v2.TaskItem, string) {
 	reviewed, note, _ := h.selfReviewCodingPlanDetailed(userID, goal, projectPath, tasks, reviewSeq)
 	return reviewed, note
@@ -542,19 +564,7 @@ func (h *IMMessageHandler) selfReviewCodingPlanDetailed(userID, goal, projectPat
 	outcome.Rounds = rounds
 	outcome.Issues = issues
 	outcome.DurationMS = time.Since(started).Milliseconds()
-	switch {
-	case rounds == 0:
-		outcome.Verdict = codingReviewVerdictUnreviewed
-	case passed && outcome.SameModel:
-		// Invariant: same model can never claim an independent pass.
-		outcome.Verdict = codingReviewVerdictSelfCheck
-	case passed:
-		outcome.Verdict = codingReviewVerdictPass
-	case lastParsed && !lastClean:
-		outcome.Verdict = codingReviewVerdictIssues
-	default:
-		outcome.Verdict = codingReviewVerdictNotPassed
-	}
+	outcome.Verdict = codingPlanSelfReviewVerdict(rounds, passed, outcome.SameModel, lastParsed, lastClean)
 	if strings.TrimSpace(userID) != "" {
 		h.updateIfCodingPlanReview(userID, reviewSeq, func(m *stickyCodingWorkbenchMemory) {
 			m.PlanSelfReviewVerdict = outcome.Verdict
@@ -1284,6 +1294,12 @@ func codingPlanTasksSame(a, b []*v2.TaskItem) bool {
 			return false
 		}
 		if codingPlanStepBody(at.Description) != codingPlanStepBody(bt.Description) {
+			return false
+		}
+		if v2.NormalizeTaskKind(at.Kind) != v2.NormalizeTaskKind(bt.Kind) {
+			return false
+		}
+		if strings.Join(uniqueSortedSubAgentStrings(at.Files), "\x00") != strings.Join(uniqueSortedSubAgentStrings(bt.Files), "\x00") {
 			return false
 		}
 	}
@@ -2116,7 +2132,7 @@ func (h *IMMessageHandler) callCodingPlanRevisionModel(userID, brief, latest, pr
 		Role:    codingModelRoleReview,
 		Layer:   layer,
 	})
-	return h.callLightweightLLMWithAttemptsCtx(revisionCtx, cfg, systemPrompt, b.String(), 45, 2)
+	return h.callLightweightLLMWithAttemptsCtx(revisionCtx, cfg, systemPrompt, b.String(), 45, 3)
 }
 
 func (h *IMMessageHandler) draftCodingPlanDialogue(userID, brief, latest, projectPath string) ([]*v2.TaskItem, string, bool) {

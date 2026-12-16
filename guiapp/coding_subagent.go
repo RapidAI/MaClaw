@@ -1656,9 +1656,7 @@ func (c *codingSubAgentCallbacks) LLMRequestContext(iteration int) (context.Cont
 			if n := taskDisplayNumber(c.task); n > 0 {
 				taskLabel = fmt.Sprintf("T%d", n)
 			}
-			if k := strings.TrimSpace(c.task.Kind); k != "" {
-				kind = k
-			}
+			kind = codingTaskKind(c.task)
 		}
 		log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=%t caller=%q result=ok",
 			taskLabel, kind, role, layer, model, !distinct, "coding-subagent")
@@ -1761,6 +1759,38 @@ func (s *codingLLMLeaseSlot) resume(ctx context.Context) error {
 	return nil
 }
 
+// codingSubAgentRoleLabel derives the model-role fact from the pair the call
+// actually runs on, not from the prompt role name. A read-only explorer or
+// reviewer child falls back to the coding model when the review pair is not
+// available, and its calls must then be attributed to coding.
+func codingSubAgentRoleLabel(routeSource string, reviewModelLocked bool) string {
+	if routeSource == codingReviewModelRoute || reviewModelLocked {
+		return codingModelRoleReview
+	}
+	return codingModelRoleCoding
+}
+
+// codingRoleSnapshotOwner resolves the session owner used to read the coding
+// role pins. It matches codingAdvisorOwnerID / taskPermissionOwnerID order so
+// the logged layer and model belong to the same session as the task.
+func codingRoleSnapshotOwner(subagent *CodingSubAgent) string {
+	if subagent == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(subagent.permissionOwnerID); id != "" {
+		return id
+	}
+	if subagent.loopCtx != nil {
+		if id := strings.TrimSpace(subagent.loopCtx.UserID); id != "" {
+			return id
+		}
+		if id := strings.TrimSpace(subagent.loopCtx.Runtime.PolicyOwnerID); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
 // codingRoleSnapshot resolves and caches the role facts of this task callback.
 // A task keeps one model pair for its lifetime; only the trace/reporting
 // fields depend on it.
@@ -1777,21 +1807,9 @@ func (c *codingSubAgentCallbacks) codingRoleSnapshot() (role, layer string, dist
 	c.llmRoleMu.Unlock()
 
 	role = codingModelRoleCoding
-	ownerID := ""
 	if c.subagent != nil {
-		if c.subagent.cfg.RouteSource == codingReviewModelRoute || c.subagent.reviewModelLocked ||
-			c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer {
-			role = codingModelRoleReview
-		}
-		if c.subagent.permissionOwnerID != "" {
-			ownerID = strings.TrimSpace(c.subagent.permissionOwnerID)
-		}
-		if ownerID == "" && c.subagent.loopCtx != nil {
-			ownerID = strings.TrimSpace(c.subagent.loopCtx.Runtime.PolicyOwnerID)
-			if ownerID == "" {
-				ownerID = strings.TrimSpace(c.subagent.loopCtx.UserID)
-			}
-		}
+		role = codingSubAgentRoleLabel(c.subagent.cfg.RouteSource, c.subagent.reviewModelLocked)
+		ownerID := codingRoleSnapshotOwner(c.subagent)
 		if h := c.subagent.handler; h != nil {
 			layer = h.codingRoleLayer(ownerID, role)
 			distinct = h.codingRolesDistinct(ownerID)
@@ -21306,18 +21324,22 @@ func runTaskWithSubAgentRuntimeOptions(
 		sa.nestDepth = 1
 		sa.reviewModelLocked = reviewLocked
 		if handler != nil {
-			layer := handler.codingRoleLayer(userID, codingModelRoleReview)
+			logRole := codingModelRoleCoding
+			if reviewLocked {
+				logRole = codingModelRoleReview
+			}
+			layer := handler.codingRoleLayer(userID, logRole)
 			sameModel := !handler.codingRolesDistinct(userID)
 			taskLabel := "-"
 			if task != nil && taskDisplayNumber(task) > 0 {
 				taskLabel = fmt.Sprintf("T%d", taskDisplayNumber(task))
 			}
 			if reviewLocked {
-				log.Printf("[coding-role] task=%s kind=%s role=review layer=%s model=%s same_model=%t source=host_dispatch result=ok",
-					taskLabel, taskKind, layer, strings.TrimSpace(cfg.Model), sameModel)
+				log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=%t source=host_dispatch result=ok",
+					taskLabel, taskKind, logRole, layer, strings.TrimSpace(cfg.Model), sameModel)
 			} else {
-				log.Printf("[coding-role] task=%s kind=%s role=review layer=%s model=%s same_model=%t fallback_from=%q fallback_to=%q source=host_dispatch result=fallback",
-					taskLabel, taskKind, layer, strings.TrimSpace(cfg.Model), sameModel, "review", "coding")
+				log.Printf("[coding-role] task=%s kind=%s role=%s layer=%s model=%s same_model=%t fallback_from=%q fallback_to=%q source=host_dispatch result=fallback",
+					taskLabel, taskKind, logRole, layer, strings.TrimSpace(cfg.Model), sameModel, "review", "coding")
 			}
 		}
 	}

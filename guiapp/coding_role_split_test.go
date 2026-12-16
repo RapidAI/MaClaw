@@ -1,10 +1,14 @@
 package guiapp
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/codingagent"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+	v2 "github.com/RapidAI/CodeClaw/corelib/workflow/v2"
 )
 
 func TestResolveCodingModelDistinctFlag(t *testing.T) {
@@ -117,5 +121,140 @@ func TestCodingFinalReviewMaterialsUsesDiffAndBounds(t *testing.T) {
 		if !strings.Contains(materials, want) {
 			t.Fatalf("materials missing %q:\n%s", want, materials)
 		}
+	}
+}
+
+func TestCodingRoleSnapshotUsesModelPairAndOwnerOrder(t *testing.T) {
+	if got := codingSubAgentRoleLabel("", false); got != codingModelRoleCoding {
+		t.Fatalf("unlocked fallback role = %q, want coding", got)
+	}
+	if got := codingSubAgentRoleLabel(codingReviewModelRoute, false); got != codingModelRoleReview {
+		t.Fatalf("codingReviewModelRoute role = %q, want review", got)
+	}
+	if got := codingSubAgentRoleLabel("", true); got != codingModelRoleReview {
+		t.Fatalf("locked review role = %q, want review", got)
+	}
+	// An explorer fallback runs on the coding pair and must not be labelled
+	// review merely because its prompt role is explorer.
+	cb := &codingSubAgentCallbacks{subagent: &CodingSubAgent{role: codingRoleExplorer}}
+	if role, _, _ := cb.codingRoleSnapshot(); role != codingModelRoleCoding {
+		t.Fatalf("fallback explorer role = %q, want coding", role)
+	}
+
+	sub := &CodingSubAgent{
+		permissionOwnerID: "perm",
+		loopCtx: &LoopContext{
+			UserID:  "user",
+			Runtime: RuntimeContext{PolicyOwnerID: "policy"},
+		},
+	}
+	if got := codingRoleSnapshotOwner(sub); got != "perm" {
+		t.Fatalf("owner = %q, want permission owner", got)
+	}
+	sub.permissionOwnerID = ""
+	if got := codingRoleSnapshotOwner(sub); got != "user" {
+		t.Fatalf("owner = %q, want loop user", got)
+	}
+	sub.loopCtx.UserID = ""
+	if got := codingRoleSnapshotOwner(sub); got != "policy" {
+		t.Fatalf("owner = %q, want policy owner fallback", got)
+	}
+}
+
+func TestCodingAdvisorRequestTraceAlwaysMarksReviewRole(t *testing.T) {
+	cb := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{handler: &IMMessageHandler{}},
+		llmRoundTrace: llm.RequestTrace{
+			Caller:    "coding-subagent",
+			OwnerID:   "owner-1",
+			RequestID: "req-1",
+			LoopID:    "loop-1",
+			Iteration: 2,
+			Role:      codingModelRoleCoding,
+			Layer:     codingModelLayerTask,
+		},
+	}
+	trace := cb.codingAdvisorRequestTrace()
+	if trace.Caller != "coding-advisor" || trace.Role != codingModelRoleReview {
+		t.Fatalf("advisor trace role/caller = %+v", trace)
+	}
+	if trace.Layer != "" {
+		t.Fatalf("advisor layer without app = %q, want empty (not the round's coding layer)", trace.Layer)
+	}
+	if trace.OwnerID != "owner-1" || trace.RequestID != "req-1" || trace.LoopID != "loop-1" || trace.Iteration != 2 {
+		t.Fatalf("advisor trace lost round identity: %+v", trace)
+	}
+}
+
+func TestCodingPlanSelfReviewVerdictMapsOutcomes(t *testing.T) {
+	cases := []struct {
+		name                        string
+		rounds                      int
+		passed, same, parsed, clean bool
+		want                        string
+	}{
+		{"no rounds", 0, false, false, false, false, codingReviewVerdictUnreviewed},
+		{"same model pass", 1, true, true, true, true, codingReviewVerdictSelfCheck},
+		{"distinct pass", 1, true, false, true, true, codingReviewVerdictPass},
+		{"provider failure", 1, false, false, false, false, codingReviewVerdictUnreviewed},
+		{"issues left", 2, false, false, true, false, codingReviewVerdictIssues},
+		{"parsed clean without pass", 1, false, false, true, true, codingReviewVerdictNotPassed},
+	}
+	for _, tc := range cases {
+		if got := codingPlanSelfReviewVerdict(tc.rounds, tc.passed, tc.same, tc.parsed, tc.clean); got != tc.want {
+			t.Errorf("%s: verdict = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestCodingPlanTasksSameDetectsKindAndFiles(t *testing.T) {
+	a := []*v2.TaskItem{{Title: "实现", Description: "改代码", Kind: "implement", Files: []string{"a.go"}}}
+	b := []*v2.TaskItem{{Title: "实现", Description: "改代码", Kind: "implement", Files: []string{"a.go"}}}
+	if !codingPlanTasksSame(a, b) {
+		t.Fatal("identical tasks reported different")
+	}
+	b[0].Kind = "review"
+	if codingPlanTasksSame(a, b) {
+		t.Fatal("kind-only change was not detected")
+	}
+	b[0].Kind = "implement"
+	b[0].Files = []string{"b.go"}
+	if codingPlanTasksSame(a, b) {
+		t.Fatal("files-only change was not detected")
+	}
+}
+
+func TestApplyCodingFinalReviewRawAndSameModelNormalize(t *testing.T) {
+	entry := codingagent.ReviewLedgerEntry{
+		Trigger:      codingagent.ReviewTriggerFinalReview,
+		TaskID:       "T1",
+		SameModel:    true,
+		Verdict:      codingagent.ReviewVerdictUnreviewed,
+		ReviewerRole: codingModelRoleReview,
+	}
+	got := applyCodingFinalReviewRaw(entry, `{"verdict":"pass","issues":[]}`, 1500*time.Millisecond)
+	if got.Verdict != codingagent.ReviewVerdictPass || got.DurationMS != 1500 {
+		t.Fatalf("parsed entry = %+v", got)
+	}
+	if normalized := got.Normalize(); normalized.Verdict != codingagent.ReviewVerdictSelfCheck {
+		t.Fatalf("same-model pass normalized to %q, want self_check", normalized.Verdict)
+	}
+	bad := applyCodingFinalReviewRaw(entry, "not json", 20*time.Millisecond)
+	if bad.Verdict != codingagent.ReviewVerdictUnreviewed {
+		t.Fatalf("invalid raw verdict = %q, want unreviewed", bad.Verdict)
+	}
+}
+
+func TestLightweightRetrySleepHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if sleepLightweightRetry(ctx, time.Hour) {
+		t.Fatal("cancelled context should abort the retry wait")
+	}
+	if !sleepLightweightRetry(context.Background(), time.Millisecond) {
+		t.Fatal("open context should complete the retry wait")
+	}
+	if !sleepLightweightRetry(nil, 0) {
+		t.Fatal("zero wait should return immediately")
 	}
 }
