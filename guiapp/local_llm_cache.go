@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/corelib/llm"
@@ -274,11 +275,12 @@ func localLLMCacheNormalizeStoredResponse(resp *llm.Response) bool {
 }
 
 func logLocalLLMCacheDecision(cfg corelib.MaclawLLMConfig, protocol string, key string, event string) {
-	log.Printf("[llm_cache] event=%s protocol=%s configured_protocol=%q wire_api=%q provider=%q model=%q base_url_hash=%s key=%s", event, protocol, strings.TrimSpace(cfg.Protocol), strings.TrimSpace(cfg.WireAPI), strings.TrimSpace(cfg.ProviderName), strings.TrimSpace(cfg.Model), shortLocalLLMCacheURLHash(cfg.URL), shortLocalLLMCacheKey(key))
+	hit := event == "hit" || event == "shared_hit"
+	log.Printf("[llm_cache] component=local event=%s hit=%t protocol=%s configured_protocol=%q wire_api=%q provider=%q model=%q base_url_hash=%s key=%s", event, hit, protocol, strings.TrimSpace(cfg.Protocol), strings.TrimSpace(cfg.WireAPI), strings.TrimSpace(cfg.ProviderName), strings.TrimSpace(cfg.Model), shortLocalLLMCacheURLHash(cfg.URL), shortLocalLLMCacheKey(key))
 }
 
 func logLocalLLMCacheSkip(cfg corelib.MaclawLLMConfig, protocol string, reason string) {
-	log.Printf("[llm_cache] event=skip protocol=%s configured_protocol=%q wire_api=%q provider=%q model=%q base_url_hash=%s responses_api=%t responses_ws=%t reason=%s", protocol, strings.TrimSpace(cfg.Protocol), strings.TrimSpace(cfg.WireAPI), strings.TrimSpace(cfg.ProviderName), strings.TrimSpace(cfg.Model), shortLocalLLMCacheURLHash(cfg.URL), cfg.IsResponsesAPI(), cfg.IsResponsesWebSocket(), sanitizeLocalLLMCacheLogValue(reason))
+	log.Printf("[llm_cache] component=local event=skip hit=false protocol=%s configured_protocol=%q wire_api=%q provider=%q model=%q base_url_hash=%s responses_api=%t responses_ws=%t reason=%s", protocol, strings.TrimSpace(cfg.Protocol), strings.TrimSpace(cfg.WireAPI), strings.TrimSpace(cfg.ProviderName), strings.TrimSpace(cfg.Model), shortLocalLLMCacheURLHash(cfg.URL), cfg.IsResponsesAPI(), cfg.IsResponsesWebSocket(), sanitizeLocalLLMCacheLogValue(reason))
 }
 
 func localLLMCacheStreamDisabledReason(cfg corelib.MaclawLLMConfig, cfgLoaded bool, cacheCfg corelib.LLMPromptCacheConfig) string {
@@ -336,9 +338,14 @@ func shortLocalLLMCacheKey(key string) string {
 }
 
 func sanitizeLocalLLMCacheLogValue(value string) string {
-	value = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(strings.TrimSpace(value))
+	value = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ", "\"", "'").Replace(strings.TrimSpace(value))
+	value = strings.Join(strings.Fields(value), "_")
 	if len(value) > 160 {
-		return value[:160]
+		end := 160
+		for end > 0 && !utf8.RuneStart(value[end]) {
+			end--
+		}
+		return value[:end]
 	}
 	return value
 }
@@ -477,7 +484,7 @@ func localLLMCacheOpenAIKey(cfg corelib.MaclawLLMConfig, messages []interface{},
 	if err := json.Unmarshal(data, &body); err != nil {
 		return nil, "", err
 	}
-	scope := localLLMCacheScope("openai", cfg, cacheCfg)
+	scope := localLLMCacheScope("openai", cfg)
 	key, _, err := corelib.LLMPromptCacheKey(scope, cfg.Model, body, cacheCfg.Options())
 	return body, key, err
 }
@@ -491,16 +498,22 @@ func localLLMCacheAnthropicKey(cfg corelib.MaclawLLMConfig, messages []interface
 	if err := json.Unmarshal(data, &body); err != nil {
 		return nil, "", err
 	}
-	scope := localLLMCacheScope("anthropic", cfg, cacheCfg)
+	scope := localLLMCacheScope("anthropic", cfg)
 	key, _, err := corelib.LLMPromptCacheKey(scope, cfg.Model, body, cacheCfg.Options())
 	return body, key, err
 }
 
-func localLLMCacheScope(protocol string, cfg corelib.MaclawLLMConfig, cacheCfg corelib.LLMPromptCacheConfig) string {
+func localLLMCacheScope(protocol string, cfg corelib.MaclawLLMConfig) string {
 	urlHash := sha256.Sum256([]byte(strings.TrimRight(strings.TrimSpace(cfg.URL), "/")))
-	parts := []string{strings.ToLower(strings.TrimSpace(protocol)), strings.TrimSpace(cfg.ProviderName), hex.EncodeToString(urlHash[:])}
-	if !cacheCfg.IgnoreModelField {
-		parts = append(parts, strings.TrimSpace(cfg.Model))
+	// The configured model always scopes the key: two models behind the same
+	// provider URL return different answers, so ignoring the model here would
+	// serve one model's cached completion for another. IgnoreModelField only
+	// drops the redundant model field inside the normalized request body.
+	parts := []string{
+		strings.ToLower(strings.TrimSpace(protocol)),
+		strings.TrimSpace(cfg.ProviderName),
+		hex.EncodeToString(urlHash[:]),
+		strings.TrimSpace(cfg.Model),
 	}
 	return strings.Join(parts, "|")
 }

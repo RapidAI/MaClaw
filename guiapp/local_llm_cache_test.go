@@ -486,37 +486,57 @@ func TestLocalLLMCacheDoesNotRecordUnstoredStreamResponse(t *testing.T) {
 	}
 }
 
-func TestLocalLLMCacheIgnoreModelFieldAffectsScope(t *testing.T) {
-	cfg := localLLMCacheTestConfig(t).WithDefaults()
-	cfg.IgnoreModelField = true
-	base := corelib.MaclawLLMConfig{URL: "http://local.test/v1", Key: "test", Model: "model-a", Protocol: "openai", ProviderName: "local"}
-	messages := []interface{}{map[string]interface{}{"role": "user", "content": "hello"}}
-	_, keyA, err := localLLMCacheOpenAIKey(base, messages, nil, cfg)
-	if err != nil {
-		t.Fatalf("keyA: %v", err)
+func TestLocalLLMCacheModelAlwaysScopesKey(t *testing.T) {
+	for _, ignoreModelField := range []bool{true, false} {
+		cfg := localLLMCacheTestConfig(t).WithDefaults()
+		cfg.IgnoreModelField = ignoreModelField
+		base := corelib.MaclawLLMConfig{URL: "http://local.test/v1", Key: "test", Model: "model-a", Protocol: "openai", ProviderName: "local"}
+		messages := []interface{}{map[string]interface{}{"role": "user", "content": "hello"}}
+		_, keyA, err := localLLMCacheOpenAIKey(base, messages, nil, cfg)
+		if err != nil {
+			t.Fatalf("keyA (ignore=%v): %v", ignoreModelField, err)
+		}
+		base.Model = "model-b"
+		_, keyB, err := localLLMCacheOpenAIKey(base, messages, nil, cfg)
+		if err != nil {
+			t.Fatalf("keyB (ignore=%v): %v", ignoreModelField, err)
+		}
+		if keyA == keyB {
+			t.Fatalf("keys for different models must differ even when ignore_model_field=%v: %q", ignoreModelField, keyA)
+		}
 	}
-	base.Model = "model-b"
-	_, keyB, err := localLLMCacheOpenAIKey(base, messages, nil, cfg)
-	if err != nil {
-		t.Fatalf("keyB: %v", err)
-	}
-	if keyA != keyB {
-		t.Fatalf("keys with ignored model differ: %q vs %q", keyA, keyB)
-	}
+}
 
-	cfg.IgnoreModelField = false
-	base.Model = "model-a"
-	_, keyA, err = localLLMCacheOpenAIKey(base, messages, nil, cfg)
-	if err != nil {
-		t.Fatalf("strict keyA: %v", err)
+func TestLocalLLMCacheDoesNotServeAnotherModelFromCache(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"answer-%d\"}}]}", calls.Load())
+	}))
+	defer server.Close()
+
+	app := &App{testHomeDir: t.TempDir()}
+	cfg := localLLMCacheTestConfig(t)
+	if err := app.SaveConfig(corelib.AppConfig{LLMPromptCache: cfg}); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
 	}
-	base.Model = "model-b"
-	_, keyB, err = localLLMCacheOpenAIKey(base, messages, nil, cfg)
+	llmCfg := corelib.MaclawLLMConfig{URL: server.URL, Key: "test", Model: "model-a", Protocol: "openai", ProviderName: "local"}
+	messages := []interface{}{map[string]interface{}{"role": "user", "content": "same prompt"}}
+	first, err := app.cachedOpenAIRequest(context.Background(), llmCfg, messages, nil, server.Client())
 	if err != nil {
-		t.Fatalf("strict keyB: %v", err)
+		t.Fatalf("first request: %v", err)
 	}
-	if keyA == keyB {
-		t.Fatalf("keys with model included should differ: %q", keyA)
+	llmCfg.Model = "model-b"
+	other, err := app.cachedOpenAIRequest(context.Background(), llmCfg, messages, nil, server.Client())
+	if err != nil {
+		t.Fatalf("second request: %v", err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("upstream calls = %d, want 2 (model-b must not reuse model-a cache)", calls.Load())
+	}
+	if first.Choices[0].Message.Content == other.Choices[0].Message.Content || other.LocalCacheHit {
+		t.Fatalf("model-b served cached model-a answer: first=%q other=%q hit=%v", first.Choices[0].Message.Content, other.Choices[0].Message.Content, other.LocalCacheHit)
 	}
 }
 
@@ -587,14 +607,16 @@ func TestSaveConfigMigratesLLMCacheDirOnChange(t *testing.T) {
 	}
 }
 
-func TestLocalLLMCacheDisabledByDefault(t *testing.T) {
+func TestLocalLLMCacheEnabledByDefault(t *testing.T) {
 	app := &App{testHomeDir: t.TempDir()}
-	if err := app.SaveConfig(corelib.AppConfig{}); err != nil {
+	cfg := corelib.DefaultLLMPromptCacheConfig()
+	cfg.CacheDir = t.TempDir()
+	if err := app.SaveConfig(corelib.AppConfig{LLMPromptCache: cfg}); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
 	cacheCfg, ok := app.effectiveLLMPromptCacheConfig()
-	if ok {
-		t.Fatalf("effectiveLLMPromptCacheConfig enabled = true, want false")
+	if !ok {
+		t.Fatalf("effectiveLLMPromptCacheConfig enabled = false, want true by default")
 	}
 	if cacheCfg.TTLSeconds != 1800 || cacheCfg.MemoryMaxEntries != 256 {
 		t.Fatalf("defaults = %+v", cacheCfg)

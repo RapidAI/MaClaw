@@ -4535,28 +4535,36 @@ func forwardAuthorizedModelRequestWithCache(r *http.Request, reg *im.LLMProvider
 		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, fmt.Errorf("provider registry is required")
 	}
 	promptCache := firstPromptCacheSource([]any{promptCacheSource})
-	if respBody, statusCode, providerID, serviceGroupIDs, usageStat, ok, err := getCachedAuthorizedModelResponse(r.Context(), promptCache, model, body, externalModel, cacheCfg); err != nil {
+	// The selected model's fitted output ceiling is written onto the request
+	// body before forwarding. Apply it before planning here so the outer cache
+	// lookup, the logs and the inner store all use the same key; otherwise a
+	// capped request would look up an uncapped key and log a false miss.
+	applySelectedModelOutputCeiling(r.Context(), body, model)
+	plan, planErr := planHubPromptCache(r.Context(), promptCache, model, body, externalModel, cacheCfg, true)
+	if planErr != nil {
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, planErr
+	}
+	if promptCache != nil && cacheCfg.Enabled && !plan.cacheable {
+		logHubAuthorizedModelPromptCacheEvent(r.Context(), "skip", false, model, externalModel, "", "", plan.reason, 0)
+	}
+	if respBody, statusCode, providerID, serviceGroupIDs, usageStat, ok, err := getCachedAuthorizedModelResponseWithPlan(r.Context(), promptCache, plan, externalModel); err != nil {
 		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, err
 	} else if ok {
+		logHubAuthorizedModelPromptCacheEvent(r.Context(), "hit", true, model, externalModel, plan.cacheKey, providerID, "", len(respBody))
 		return respBody, statusCode, providerID, serviceGroupIDs, usageStat, true, nil
 	}
-	cacheKey := ""
-	if promptCache != nil && llmPromptCacheableForTenant(r.Context(), body, cacheCfg) {
-		var err error
-		cacheKey, _, err = llmPromptCacheKey(model, body, externalModel, cacheCfg)
-		if err != nil {
-			return nil, 0, "", nil, corelib.TokenUsageStat{}, false, err
-		}
-		cacheKey = tenantScopedLLMPromptCacheKey(r.Context(), cacheKey)
+	cacheKey := plan.cacheKey
+	if cacheKey != "" {
+		logHubAuthorizedModelPromptCacheEvent(r.Context(), "miss", false, model, externalModel, cacheKey, "", "", 0)
 	}
 	var result authorizedModelForwardResult
 	var err error
 	if cacheKey != "" {
 		result, err = globalAuthorizedModelRequestFlights.do(r.Context(), cacheKey, time.Duration(cacheCfg.SingleflightWaitTimeoutMS)*time.Millisecond, func(ctx context.Context) (authorizedModelForwardResult, error) {
-			return executeAuthorizedModelRequestWithCache(ctx, r, reg, model, body, externalModel, promptCache, cacheCfg)
+			return executeAuthorizedModelRequestWithPlan(ctx, r, reg, model, body, externalModel, promptCache, plan, cacheCfg)
 		})
 	} else {
-		result, err = executeAuthorizedModelRequestWithCache(r.Context(), r, reg, model, body, externalModel, promptCache, cacheCfg)
+		result, err = executeAuthorizedModelRequestWithPlan(r.Context(), r, reg, model, body, externalModel, promptCache, plan, cacheCfg)
 	}
 	if err != nil {
 		return result.respBody, result.statusCode, result.providerID, result.serviceGroupIDs, result.usageStat, result.localCacheHit, err
@@ -4566,9 +4574,22 @@ func forwardAuthorizedModelRequestWithCache(r *http.Request, reg *im.LLMProvider
 
 func executeAuthorizedModelRequestWithCache(ctx context.Context, r *http.Request, reg *im.LLMProviderRegistry, model *llmservice.AuthorizedModel, body map[string]any, externalModel string, promptCache llmPromptCacheStore, cacheCfg HubLLMPromptCacheConfig) (authorizedModelForwardResult, error) {
 	applySelectedModelOutputCeiling(ctx, body, model)
-	if respBody, statusCode, providerID, serviceGroupIDs, usageStat, ok, err := getCachedAuthorizedModelResponse(ctx, promptCache, model, body, externalModel, cacheCfg); err != nil {
+	plan, planErr := planHubPromptCache(ctx, promptCache, model, body, externalModel, cacheCfg, false)
+	if planErr != nil {
+		return authorizedModelForwardResult{}, planErr
+	}
+	return executeAuthorizedModelRequestWithPlan(ctx, r, reg, model, body, externalModel, promptCache, plan, cacheCfg)
+}
+
+// executeAuthorizedModelRequestWithPlan runs the provider loop with a cache
+// plan already computed by the caller. Reusing the plan avoids re-normalizing
+// and re-hashing large request bodies (and re-applying the output ceiling) on
+// every cache miss.
+func executeAuthorizedModelRequestWithPlan(ctx context.Context, r *http.Request, reg *im.LLMProviderRegistry, model *llmservice.AuthorizedModel, body map[string]any, externalModel string, promptCache llmPromptCacheStore, plan hubPromptCachePlan, cacheCfg HubLLMPromptCacheConfig) (authorizedModelForwardResult, error) {
+	if respBody, statusCode, providerID, serviceGroupIDs, usageStat, ok, err := getCachedAuthorizedModelResponseWithPlan(ctx, promptCache, plan, externalModel); err != nil {
 		return authorizedModelForwardResult{}, err
 	} else if ok {
+		logHubAuthorizedModelPromptCacheEvent(ctx, "hit", true, model, externalModel, plan.cacheKey, providerID, "inner_hit", len(respBody))
 		return authorizedModelForwardResult{respBody: respBody, statusCode: statusCode, providerID: providerID, serviceGroupIDs: serviceGroupIDs, usageStat: usageStat, localCacheHit: true}, nil
 	}
 	var lastErr error
@@ -4623,7 +4644,7 @@ func executeAuthorizedModelRequestWithCache(ctx context.Context, r *http.Request
 					localCacheHit:   false,
 				}, nil
 			}
-			_ = putCachedAuthorizedModelResponse(ctx, promptCache, model, body, externalModel, respBody, statusCode, providerID, chargedIDs, usageStat, cacheCfg)
+			_ = putCachedAuthorizedModelResponseWithPlan(ctx, promptCache, plan, model, externalModel, respBody, statusCode, providerID, chargedIDs, usageStat, cacheCfg)
 			return authorizedModelForwardResult{
 				respBody:        respBody,
 				statusCode:      statusCode,
@@ -4672,7 +4693,7 @@ func executeAuthorizedModelRequestWithCache(ctx context.Context, r *http.Request
 		}
 		usageStat := applyProviderUsageCost(parseUsageStats(respBody), provider)
 		serviceGroupIDs := llmservice.ChargedServiceGroupIDs(model, provider.ID)
-		_ = putCachedAuthorizedModelResponse(ctx, promptCache, model, body, externalModel, respBody, statusCode, provider.ID, serviceGroupIDs, usageStat, cacheCfg)
+		_ = putCachedAuthorizedModelResponseWithPlan(ctx, promptCache, plan, model, externalModel, respBody, statusCode, provider.ID, serviceGroupIDs, usageStat, cacheCfg)
 		return authorizedModelForwardResult{
 			respBody:        respBody,
 			statusCode:      statusCode,

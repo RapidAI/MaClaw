@@ -263,16 +263,68 @@ func TestWriteLLMPromptResponseCacheFileAtomicOverwritesCleanly(t *testing.T) {
 	}
 }
 
-func TestLLMPromptResponseCachePruneDiskRemovesTempFiles(t *testing.T) {
+func TestLLMPromptResponseCachePruneDiskRemovesStaleTempFiles(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, ".llm_resp_leftover.tmp"), []byte("partial"), 0o600); err != nil {
+	tempPath := filepath.Join(dir, ".llm_resp_leftover.tmp")
+	if err := os.WriteFile(tempPath, []byte("partial"), 0o600); err != nil {
+		t.Fatalf("write temp: %v", err)
+	}
+	stale := time.Now().Add(-2 * llmPromptResponseCacheTempStaleAfter)
+	if err := os.Chtimes(tempPath, stale, stale); err != nil {
+		t.Fatalf("age temp file: %v", err)
+	}
+	cache := NewLLMPromptResponseCache(dir)
+	cache.Set("key", []byte("body"), LLMPromptCacheConfig{})
+
+	if _, err := os.Stat(tempPath); !os.IsNotExist(err) {
+		t.Fatalf("stale temp file still exists after prune: %v", err)
+	}
+}
+
+func TestLLMPromptResponseCachePruneDiskKeepsFreshTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	freshPath := filepath.Join(dir, ".llm_resp_active.tmp")
+	if err := os.WriteFile(freshPath, []byte("in-progress"), 0o600); err != nil {
 		t.Fatalf("write temp: %v", err)
 	}
 	cache := NewLLMPromptResponseCache(dir)
 	cache.Set("key", []byte("body"), LLMPromptCacheConfig{})
 
-	if _, err := os.Stat(filepath.Join(dir, ".llm_resp_leftover.tmp")); !os.IsNotExist(err) {
-		t.Fatalf("temp file still exists after prune: %v", err)
+	if _, err := os.Stat(freshPath); err != nil {
+		t.Fatalf("fresh temp file was removed by concurrent prune: %v", err)
+	}
+}
+
+func TestLLMPromptResponseCacheWriteDiskKeepsNewEntryWhenOlderEntryLooksNewer(t *testing.T) {
+	dir := t.TempDir()
+	cfg := DefaultLLMPromptCacheConfig().WithDefaults()
+	cfg.CacheDir = dir
+	cfg.MemoryMaxBytes = 1
+	cfg.DiskMaxBytes = 1 << 20
+	cache := NewLLMPromptResponseCache(dir)
+	if !cache.Set("entry-a", []byte(strings.Repeat("a", 100)), cfg) {
+		t.Fatal("seed Set entry-a = false, want true")
+	}
+	aPath := filepath.Join(dir, "entry-a.json")
+	info, err := os.Stat(aPath)
+	if err != nil {
+		t.Fatalf("stat entry-a: %v", err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(aPath, future, future); err != nil {
+		t.Fatalf("bump entry-a mtime: %v", err)
+	}
+	// One entry fits; two do not. entry-a looks newer by mtime, so the old
+	// prune logic would evict the just-written entry-b and report failure.
+	cfg.DiskMaxBytes = info.Size() * 3 / 2
+	if !cache.Set("entry-b", []byte(strings.Repeat("b", 100)), cfg) {
+		t.Fatal("Set entry-b = false; new entry was pruned by its own write pass")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "entry-b.json")); err != nil {
+		t.Fatalf("entry-b missing after Set: %v", err)
+	}
+	if _, err := os.Stat(aPath); !os.IsNotExist(err) {
+		t.Fatalf("older entry-a should have been pruned: %v", err)
 	}
 }
 
@@ -512,6 +564,31 @@ func TestMigrateLLMPromptResponseCacheDirSkipsInvalidAndExpiredEntries(t *testin
 		if _, err := os.Stat(filepath.Join(toDir, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s migrated, stat err=%v", name, err)
 		}
+	}
+}
+
+func TestLLMPromptResponseCacheEmptyDirIsMemoryOnly(t *testing.T) {
+	cfg := DefaultLLMPromptCacheConfig().WithDefaults()
+	cfg.TTLSeconds = 60
+	cache := NewLLMPromptResponseCache("")
+	key := "llm_resp_empty_dir_guard_7f3a"
+	if _, err := os.Stat(key + ".json"); err == nil {
+		t.Fatalf("unexpected pre-existing %s.json in cwd", key)
+	}
+	if !cache.Set(key, []byte("body"), cfg) {
+		t.Fatalf("memory set should succeed with empty cache dir")
+	}
+	if got, ok := cache.Get(key, cfg); !ok || string(got) != "body" {
+		t.Fatalf("memory get = %q/%v, want body/true", got, ok)
+	}
+	cache.Delete(key)
+	cache.Maintain(cfg)
+	cache.touchDisk(key, time.Now())
+	if _, err := os.Stat(key + ".json"); !os.IsNotExist(err) {
+		t.Fatalf("empty cache dir must not write %s.json in cwd, stat err=%v", key, err)
+	}
+	if _, ok := cache.Get(key, cfg); ok {
+		t.Fatalf("deleted key should be a miss")
 	}
 }
 

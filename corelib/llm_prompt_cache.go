@@ -1,6 +1,7 @@
 package corelib
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -46,6 +47,12 @@ func LLMPromptCacheable(body map[string]any, opts LLMPromptCacheOptions) LLMProm
 	if n, ok := promptCacheIntValue(body["n"]); ok && n > 1 {
 		return LLMPromptCacheDecision{Reason: "multi_choice"}
 	}
+	if n, ok := promptCacheIntValue(body["best_of"]); ok && n > 1 {
+		return LLMPromptCacheDecision{Reason: "multi_choice"}
+	}
+	if value, ok := promptCacheFloatValue(body["top_k"]); ok && value > 0 {
+		return LLMPromptCacheDecision{Reason: "top_k"}
+	}
 	if value, ok := promptCacheFloatValue(body["temperature"]); ok && value != 0 {
 		return LLMPromptCacheDecision{Reason: "temperature"}
 	}
@@ -61,6 +68,15 @@ func LLMPromptCacheable(body map[string]any, opts LLMPromptCacheOptions) LLMProm
 	if hasNonEmptyPromptCacheMap(body["logit_bias"]) {
 		return LLMPromptCacheDecision{Reason: "logit_bias"}
 	}
+	// A cached payload cannot reproduce per-token logprobs, and synthesized SSE
+	// hits omit them entirely. Serving such a hit would return a different
+	// response shape than the caller asked for.
+	if value, ok := body["logprobs"].(bool); ok && value {
+		return LLMPromptCacheDecision{Reason: "logprobs"}
+	}
+	if value, ok := promptCacheIntValue(body["top_logprobs"]); ok && value > 0 {
+		return LLMPromptCacheDecision{Reason: "logprobs"}
+	}
 	return LLMPromptCacheDecision{Cacheable: true}
 }
 
@@ -70,6 +86,21 @@ func LLMPromptCacheKey(authorizedModel string, requestedModel string, body map[s
 		return "", "", fmt.Errorf("authorized model is required")
 	}
 	normalizedBody := NormalizeLLMPromptCacheBody(body, opts)
+	return LLMPromptCacheKeyFromNormalized(authorizedModel, requestedModel, normalizedBody, opts)
+}
+
+// LLMPromptCacheKeyFromNormalized is LLMPromptCacheKey for callers that already
+// hold a normalized body (for example Hub, which also stores the normalized
+// request alongside the cached response). It avoids re-normalizing large
+// message arrays more than once per request.
+func LLMPromptCacheKeyFromNormalized(authorizedModel string, requestedModel string, normalizedBody map[string]any, opts LLMPromptCacheOptions) (string, string, error) {
+	authorizedModel = strings.TrimSpace(authorizedModel)
+	if authorizedModel == "" {
+		return "", "", fmt.Errorf("authorized model is required")
+	}
+	if normalizedBody == nil {
+		normalizedBody = map[string]any{}
+	}
 	canonicalBody, err := json.Marshal(normalizedBody)
 	if err != nil {
 		return "", "", err
@@ -78,18 +109,26 @@ func LLMPromptCacheKey(authorizedModel string, requestedModel string, body map[s
 	if opts.IgnoreModelField {
 		requestedModel = ""
 	}
-	fingerprint := map[string]any{
-		"authorized_model": authorizedModel,
-		"requested_model":  requestedModel,
-		"body":             json.RawMessage(canonicalBody),
-	}
-	payload, err := json.Marshal(fingerprint)
-	if err != nil {
-		return "", "", err
-	}
-	sum := sha256.Sum256(payload)
+	// Build the same JSON fingerprint as json.Marshal(map[string]any{...})
+	// directly into one buffer. Re-marshalling the map would copy the whole
+	// canonical body a second time on every request.
+	var fingerprint bytes.Buffer
+	fingerprint.Grow(len(canonicalBody) + len(authorizedModel) + len(requestedModel) + 64)
+	fingerprint.WriteString(`{"authorized_model":`)
+	writePromptCacheJSONString(&fingerprint, authorizedModel)
+	fingerprint.WriteString(`,"body":`)
+	fingerprint.Write(canonicalBody)
+	fingerprint.WriteString(`,"requested_model":`)
+	writePromptCacheJSONString(&fingerprint, requestedModel)
+	fingerprint.WriteByte('}')
+	sum := sha256.Sum256(fingerprint.Bytes())
 	hash := hex.EncodeToString(sum[:])
 	return "llm_resp_" + hash, hash, nil
+}
+
+func writePromptCacheJSONString(buf *bytes.Buffer, value string) {
+	encoded, _ := json.Marshal(value)
+	buf.Write(encoded)
 }
 
 func NormalizeLLMPromptCacheBody(body map[string]any, opts LLMPromptCacheOptions) map[string]any {
@@ -177,51 +216,121 @@ func LLMPromptCacheShouldStoreWithLimit(respBody []byte, statusCode int, maxByte
 	if len(respBody) > maxBytes {
 		return LLMPromptCacheStoreDecision{Reason: "too_large"}
 	}
-	if !json.Valid(respBody) {
+	envelope, ok := decodePromptCacheResponseEnvelope(respBody)
+	if !ok {
 		return LLMPromptCacheStoreDecision{Reason: "invalid_json"}
 	}
-	if LLMPromptCacheResponseHasToolCall(respBody) {
+	if envelope.hasToolCall() {
 		return LLMPromptCacheStoreDecision{Reason: "tool_calls"}
+	}
+	if !envelope.hasCompletionShape() {
+		// HTTP 200 bodies that are not a completion (for example a provider
+		// error object) must never poison future cache hits.
+		return LLMPromptCacheStoreDecision{Reason: "invalid_response"}
 	}
 	return LLMPromptCacheStoreDecision{Store: true}
 }
 
+// promptCacheResponseEnvelope captures only the completion-shape fields the
+// cache validates. Decoding into this small struct lets encoding/json skip
+// message text and other large response fields without allocating a full
+// map[string]any for bodies up to the 2 MB cache limit.
+type promptCacheResponseEnvelope struct {
+	Type    string                      `json:"type"`
+	Content json.RawMessage             `json:"content"`
+	Choices []promptCacheChoiceEnvelope `json:"choices"`
+	Output  []promptCacheOutputEnvelope `json:"output"`
+}
+
+type promptCacheChoiceEnvelope struct {
+	FinishReason string                      `json:"finish_reason"`
+	Message      *promptCacheMessageEnvelope `json:"message"`
+}
+
+type promptCacheMessageEnvelope struct {
+	ToolCalls    []json.RawMessage `json:"tool_calls"`
+	FunctionCall json.RawMessage   `json:"function_call"`
+}
+
+type promptCacheOutputEnvelope struct {
+	Type string `json:"type"`
+}
+
+func decodePromptCacheResponseEnvelope(respBody []byte) (*promptCacheResponseEnvelope, bool) {
+	if len(respBody) == 0 {
+		return nil, false
+	}
+	var envelope *promptCacheResponseEnvelope
+	if err := json.Unmarshal(respBody, &envelope); err != nil || envelope == nil {
+		return nil, false
+	}
+	return envelope, true
+}
+
 // LLMPromptCacheResponseHasToolCall detects chat-completion and responses-API tool/function calls.
 func LLMPromptCacheResponseHasToolCall(respBody []byte) bool {
-	var payload map[string]any
-	if len(respBody) == 0 || json.Unmarshal(respBody, &payload) != nil {
+	envelope, ok := decodePromptCacheResponseEnvelope(respBody)
+	if !ok {
 		return false
 	}
-	for _, rawChoice := range promptCacheAnySlice(payload["choices"]) {
-		choice, _ := rawChoice.(map[string]any)
-		if choice == nil {
-			continue
-		}
-		finish := strings.ToLower(strings.TrimSpace(promptCacheStringValue(choice["finish_reason"])))
+	return envelope.hasToolCall()
+}
+
+// hasCompletionShape accepts the completion envelopes the shared cache stores:
+// OpenAI chat completions, Responses API payloads, and Anthropic messages.
+// Everything else (error objects, empty choices) is not a reusable answer.
+func (e *promptCacheResponseEnvelope) hasCompletionShape() bool {
+	if e == nil {
+		return false
+	}
+	if len(e.Choices) > 0 || len(e.Output) > 0 {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(e.Type), "message") {
+		return e.Content != nil
+	}
+	return false
+}
+
+func (e *promptCacheResponseEnvelope) hasToolCall() bool {
+	if e == nil {
+		return false
+	}
+	for i := range e.Choices {
+		choice := &e.Choices[i]
+		finish := strings.ToLower(strings.TrimSpace(choice.FinishReason))
 		if finish == "tool_calls" || finish == "function_call" {
 			return true
 		}
-		message, _ := choice["message"].(map[string]any)
+		message := choice.Message
 		if message == nil {
 			continue
 		}
-		if len(promptCacheAnySlice(message["tool_calls"])) > 0 {
+		if len(message.ToolCalls) > 0 {
 			return true
 		}
-		if functionCall, _ := message["function_call"].(map[string]any); len(functionCall) > 0 {
+		if promptCacheRawJSONObjectNonEmpty(message.FunctionCall) {
 			return true
 		}
 	}
-	for _, rawOutput := range promptCacheAnySlice(payload["output"]) {
-		output, _ := rawOutput.(map[string]any)
-		if output == nil {
-			continue
-		}
-		if strings.EqualFold(strings.TrimSpace(promptCacheStringValue(output["type"])), "function_call") {
+	for i := range e.Output {
+		if strings.EqualFold(strings.TrimSpace(e.Output[i].Type), "function_call") {
 			return true
 		}
 	}
 	return false
+}
+
+func promptCacheRawJSONObjectNonEmpty(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return false
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &obj) != nil {
+		return false
+	}
+	return len(obj) > 0
 }
 
 // SynthesizeOpenAIChatCompletionSSE converts a cached non-streaming chat.completion
@@ -364,6 +473,9 @@ func deleteDefaultDeterministicParams(normalized map[string]any) {
 	if value, ok := promptCacheIntValue(normalized["n"]); ok && value <= 1 {
 		delete(normalized, "n")
 	}
+	if value, ok := promptCacheIntValue(normalized["best_of"]); ok && value <= 1 {
+		delete(normalized, "best_of")
+	}
 	if value, ok := promptCacheIntValue(normalized["seed"]); ok && value == 0 {
 		delete(normalized, "seed")
 	}
@@ -380,7 +492,22 @@ func normalizePromptCacheValue(value any) any {
 	case map[string]any:
 		out := make(map[string]any, len(typed))
 		for key, child := range typed {
-			normalized := normalizePromptCacheValue(child)
+			// cache_control is a provider-side prompt-cache hint (Anthropic system
+			// blocks, content parts, tools). It never changes the completion, so
+			// keeping it would split otherwise identical requests into separate
+			// cache entries whenever a client adds or moves a breakpoint.
+			if key == "cache_control" {
+				continue
+			}
+			var normalized any
+			switch key {
+			case "messages":
+				normalized = normalizePromptCacheMessages(child)
+			case "system":
+				normalized = normalizePromptCacheContentValue(child)
+			default:
+				normalized = normalizePromptCacheValue(child)
+			}
 			if normalized == nil {
 				continue
 			}
@@ -398,6 +525,68 @@ func normalizePromptCacheValue(value any) any {
 	default:
 		return typed
 	}
+}
+
+func normalizePromptCacheMessages(value any) any {
+	items, ok := value.([]any)
+	if !ok {
+		return normalizePromptCacheValue(value)
+	}
+	out := make([]any, 0, len(items))
+	for _, item := range items {
+		msg, ok := item.(map[string]any)
+		if !ok {
+			out = append(out, normalizePromptCacheValue(item))
+			continue
+		}
+		out = append(out, normalizePromptCacheMessage(msg))
+	}
+	return out
+}
+
+func normalizePromptCacheMessage(msg map[string]any) map[string]any {
+	out := make(map[string]any, len(msg))
+	for key, child := range msg {
+		if key == "cache_control" {
+			continue
+		}
+		var normalized any
+		if key == "content" {
+			normalized = normalizePromptCacheContentValue(child)
+		} else {
+			normalized = normalizePromptCacheValue(child)
+		}
+		if normalized == nil {
+			continue
+		}
+		out[key] = normalized
+	}
+	return out
+}
+
+// normalizePromptCacheContentValue collapses a single plain text block array
+// into the plain string form. Both OpenAI and Anthropic treat them as the same
+// content, but SDKs serialize them differently, which used to split identical
+// prompts into different cache keys. Multi-part or non-text content is kept as
+// an array so semantics are preserved.
+func normalizePromptCacheContentValue(value any) any {
+	normalized := normalizePromptCacheValue(value)
+	items, ok := normalized.([]any)
+	if !ok || len(items) != 1 {
+		return normalized
+	}
+	block, ok := items[0].(map[string]any)
+	if !ok || len(block) != 2 {
+		return normalized
+	}
+	if typ, _ := block["type"].(string); !strings.EqualFold(strings.TrimSpace(typ), "text") {
+		return normalized
+	}
+	text, ok := block["text"].(string)
+	if !ok {
+		return normalized
+	}
+	return text
 }
 
 func promptCacheStringValue(value any) string {

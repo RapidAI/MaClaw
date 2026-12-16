@@ -199,18 +199,34 @@ func (s *Server) extractAndReportUsage(body []byte) {
 	}
 	// Find the enclosing "data: " line.
 	start := bytes.LastIndex(body[:idx], []byte("data: "))
-	if start < 0 {
+	if start >= 0 {
+		line := body[start+6:] // skip "data: "
+		if end := bytes.IndexByte(line, '\n'); end > 0 {
+			line = line[:end]
+		}
+		var chunk struct {
+			Usage *openaiUsage `json:"usage"`
+		}
+		if json.Unmarshal(line, &chunk) == nil {
+			s.reportUsage(chunk.Usage)
+			return
+		}
+	}
+	// A truncated non-streaming JSON tail (for example an oversized response
+	// forwarded without caching) has no "data: " line. Decode the usage object
+	// directly from its last "usage" key; trailing content is harmless to a
+	// streaming JSON decoder.
+	usageKey := bytes.LastIndex(body[:idx], []byte(`"usage"`))
+	if usageKey < 0 {
 		return
 	}
-	line := body[start+6:] // skip "data: "
-	if end := bytes.IndexByte(line, '\n'); end > 0 {
-		line = line[:end]
+	rest := bytes.TrimSpace(body[usageKey+len(`"usage"`):])
+	if len(rest) == 0 || rest[0] != ':' {
+		return
 	}
-	var chunk struct {
-		Usage *openaiUsage `json:"usage"`
-	}
-	if json.Unmarshal(line, &chunk) == nil {
-		s.reportUsage(chunk.Usage)
+	var usage openaiUsage
+	if json.NewDecoder(bytes.NewReader(bytes.TrimSpace(rest[1:]))).Decode(&usage) == nil {
+		s.reportUsage(&usage)
 	}
 }
 
@@ -373,6 +389,23 @@ func (s *Server) notifyCacheDecision(evt CacheDecisionEvent) {
 	if cb != nil {
 		cb(evt)
 	}
+}
+
+func logCodegenPromptCacheEvent(protocol, event string, hit bool, provider, model, requestedModel, requestID, key, reason string, streaming bool, size int) {
+	corelib.LogLLMPromptCacheEvent(corelib.LLMPromptCacheLogEvent{
+		Component:      "codegenproxy",
+		Event:          event,
+		Hit:            hit,
+		Protocol:       protocol,
+		Provider:       provider,
+		Model:          model,
+		RequestedModel: requestedModel,
+		RequestID:      requestID,
+		Key:            key,
+		Reason:         reason,
+		Streaming:      streaming,
+		Bytes:          size,
+	})
 }
 
 // CacheHitMiss returns the cumulative cache hit and miss counts.
@@ -869,11 +902,16 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	body = s.injectStreamOptionsIfSupported(body)
 
 	// --- Prompt cache: check before forwarding upstream ---
-	// Detect streaming: SDK clients consistently serialize "stream":true.
-	// Also check "stream": true (one space) for hand-crafted requests.
-	// Cache keys ignore stream, so non-streaming stores can serve streaming hits via SSE synthesis.
-	isStreaming := bytes.Contains(body, []byte(`"stream":true`)) ||
-		bytes.Contains(body, []byte(`"stream": true`))
+	// Parse the body once: the JSON "stream" boolean drives the response path
+	// (a substring probe would misread prompts that quote "stream":true), and
+	// the same map feeds cache lookup. Cache keys ignore stream, so
+	// non-streaming stores can serve streaming hits via SSE synthesis.
+	var parsedRequest map[string]any
+	parseRequestErr := json.Unmarshal(body, &parsedRequest)
+	isStreaming := false
+	if parseRequestErr == nil {
+		isStreaming, _ = parsedRequest["stream"].(bool)
+	}
 	var cacheKey string
 	var (
 		cacheFlight       *promptCacheFlight
@@ -885,89 +923,87 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	promptCache := s.promptCache
 	s.mu.RUnlock()
 	if promptCache != nil {
-		var parsed map[string]any
-		if json.Unmarshal(body, &parsed) == nil {
-			opts := corelib.LLMPromptCacheOptions{
-				Enabled:                      true,
-				NormalizeDeterministicParams: true,
-				IgnoreModelField:             false,
+		cacheReason := ""
+		if parseRequestErr == nil {
+			cacheKey, cacheReason = resolvePromptCacheKeyFromParsed(parsedRequest, normalizedModel, originalModel)
+		}
+		if cacheKey != "" {
+			if entry, err := promptCache.Get(r.Context(), cacheKey); err == nil && entry != nil && len(entry.Payload) > 0 {
+				if valid, reason := validatePromptCacheChatPayload(entry.Payload, http.StatusOK); valid {
+					if writePromptCacheHitPayload(w, withClientModel(entry.Payload, aliasRewritten, clientModel), isStreaming) {
+						atomic.AddInt64(&s.cacheHits, 1)
+						s.notifyCacheEvent(true)
+						s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "hit", Streaming: isStreaming})
+						s.reportCacheHitUsage(entry.Payload)
+						logCodegenPromptCacheEvent("openai_chat", "hit", true, clientName, normalizedModel, originalModel, reqID, cacheKey, "", isStreaming, len(entry.Payload))
+						// NOTE: do NOT call extractAndReportUsage on cache hit —
+						// tokens were already counted on the original request.
+						return
+					}
+					// Bad streaming synthesis: drop entry and continue as miss.
+					log.Printf("[codegenproxy] openai chat cache hit stream synth failed id=%s key=%.16s",
+						reqID, cacheKey)
+				} else {
+					log.Printf("[codegenproxy] openai chat cache hit invalid id=%s key=%.16s reason=%s",
+						reqID, cacheKey, reason)
+				}
+				_ = promptCache.Delete(r.Context(), cacheKey)
 			}
-			decision := corelib.LLMPromptCacheable(parsed, opts)
-			if decision.Cacheable {
-				cacheKey, _, _ = corelib.LLMPromptCacheKey(normalizedModel, originalModel, parsed, opts)
-				if cacheKey != "" {
-					if entry, err := promptCache.Get(r.Context(), cacheKey); err == nil && entry != nil && len(entry.Payload) > 0 {
-						if writePromptCacheHitPayload(w, withClientModel(entry.Payload, aliasRewritten, clientModel), isStreaming) {
+			// Coalesce concurrent misses. Only non-streaming requests lead a
+			// fill (they can store a payload). Streaming clients may join an
+			// existing in-flight non-streaming fill.
+			if !isStreaming {
+				cacheFlight, cacheFlightLeader = s.joinPromptCacheFlight(cacheKey)
+				if !cacheFlightLeader {
+					if shared, ok := waitPromptCacheFlight(r, cacheFlight, promptCacheSingleflightWait); ok {
+						if writePromptCacheHitPayload(w, withClientModel(shared, aliasRewritten, clientModel), false) {
 							atomic.AddInt64(&s.cacheHits, 1)
+							atomic.AddInt64(&s.cacheSingleflightShared, 1)
 							s.notifyCacheEvent(true)
-							s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "hit", Streaming: isStreaming})
-							s.reportCacheHitUsage(entry.Payload)
-							log.Printf("[codegenproxy] openai chat cache hit id=%s key=%.16s model=%q stream=%v size=%d",
-								reqID, cacheKey, normalizedModel, isStreaming, len(entry.Payload))
-							// NOTE: do NOT call extractAndReportUsage on cache hit —
-							// tokens were already counted on the original request.
+							s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "shared_hit"})
+							s.reportCacheHitUsage(shared)
+							logCodegenPromptCacheEvent("openai_chat", "shared_hit", true, clientName, normalizedModel, originalModel, reqID, cacheKey, "", false, len(shared))
 							return
 						}
-						// Bad streaming synthesis: drop entry and continue as miss.
-						log.Printf("[codegenproxy] openai chat cache hit stream synth failed id=%s key=%.16s",
-							reqID, cacheKey)
-						_ = promptCache.Delete(r.Context(), cacheKey)
 					}
-					// Coalesce concurrent misses. Only non-streaming requests lead a
-					// fill (they can store a payload). Streaming clients may join an
-					// existing in-flight non-streaming fill.
-					if !isStreaming {
-						cacheFlight, cacheFlightLeader = s.joinPromptCacheFlight(cacheKey)
-						if !cacheFlightLeader {
-							if shared, ok := waitPromptCacheFlight(r, cacheFlight, promptCacheSingleflightWait); ok {
-								if writePromptCacheHitPayload(w, withClientModel(shared, aliasRewritten, clientModel), false) {
-									atomic.AddInt64(&s.cacheHits, 1)
-									atomic.AddInt64(&s.cacheSingleflightShared, 1)
-									s.notifyCacheEvent(true)
-									s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "shared_hit"})
-									s.reportCacheHitUsage(shared)
-									log.Printf("[codegenproxy] openai chat cache singleflight shared id=%s key=%.16s model=%q size=%d",
-										reqID, cacheKey, normalizedModel, len(shared))
-									return
-								}
-							}
-							if err := r.Context().Err(); err != nil {
-								writeError(w, http.StatusRequestTimeout, "cache singleflight wait: "+err.Error())
-								return
-							}
-						} else {
-							defer func() {
-								s.finishPromptCacheFlight(cacheKey, cacheFlight, cacheFlightBody, cacheFlightOK)
-							}()
-						}
-					} else {
-						s.promptCacheFlightMu.Lock()
-						existing := s.promptCacheFlights[cacheKey]
-						s.promptCacheFlightMu.Unlock()
-						if existing != nil {
-							if shared, ok := waitPromptCacheFlight(r, existing, promptCacheSingleflightWait); ok {
-								if writePromptCacheHitPayload(w, withClientModel(shared, aliasRewritten, clientModel), true) {
-									atomic.AddInt64(&s.cacheHits, 1)
-									atomic.AddInt64(&s.cacheSingleflightShared, 1)
-									s.notifyCacheEvent(true)
-									s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "shared_hit", Streaming: true})
-									s.reportCacheHitUsage(shared)
-									log.Printf("[codegenproxy] openai chat cache singleflight stream shared id=%s key=%.16s model=%q size=%d",
-										reqID, cacheKey, normalizedModel, len(shared))
-									return
-								}
-							}
-						}
+					if err := r.Context().Err(); err != nil {
+						writeError(w, http.StatusRequestTimeout, "cache singleflight wait: "+err.Error())
+						return
 					}
-					atomic.AddInt64(&s.cacheMisses, 1)
-					s.notifyCacheEvent(false)
-					s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "miss", Streaming: isStreaming})
+				} else {
+					defer func() {
+						s.finishPromptCacheFlight(cacheKey, cacheFlight, cacheFlightBody, cacheFlightOK)
+					}()
 				}
 			} else {
-				s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "skip_lookup", Reason: decision.Reason, Streaming: isStreaming})
+				s.promptCacheFlightMu.Lock()
+				existing := s.promptCacheFlights[cacheKey]
+				s.promptCacheFlightMu.Unlock()
+				if existing != nil {
+					if shared, ok := waitPromptCacheFlight(r, existing, promptCacheSingleflightWait); ok {
+						if writePromptCacheHitPayload(w, withClientModel(shared, aliasRewritten, clientModel), true) {
+							atomic.AddInt64(&s.cacheHits, 1)
+							atomic.AddInt64(&s.cacheSingleflightShared, 1)
+							s.notifyCacheEvent(true)
+							s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "shared_hit", Streaming: true})
+							s.reportCacheHitUsage(shared)
+							logCodegenPromptCacheEvent("openai_chat", "shared_hit", true, clientName, normalizedModel, originalModel, reqID, cacheKey, "", true, len(shared))
+							return
+						}
+					}
+				}
 			}
+			atomic.AddInt64(&s.cacheMisses, 1)
+			s.notifyCacheEvent(false)
+			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "miss", Streaming: isStreaming})
+			logCodegenPromptCacheEvent("openai_chat", "miss", false, clientName, normalizedModel, originalModel, reqID, cacheKey, "", isStreaming, 0)
 		} else {
-			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "skip_lookup", Reason: "invalid_json", Streaming: isStreaming})
+			reason := cacheReason
+			if parseRequestErr != nil {
+				reason = "invalid_json"
+			}
+			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "skip_lookup", Reason: reason, Streaming: isStreaming})
+			logCodegenPromptCacheEvent("openai_chat", "skip", false, clientName, normalizedModel, originalModel, reqID, "", reason, isStreaming, 0)
 		}
 	}
 
@@ -1064,22 +1100,41 @@ func (s *Server) handleOpenAIChatCompletions(w http.ResponseWriter, r *http.Requ
 	// Tool-call payloads are stored for exact-match retries (see storePromptCacheChatPayload).
 	if !isStreaming && cacheKey != "" && !retried && promptCache != nil && upResp.StatusCode == http.StatusOK {
 		maxCacheableResponseBytes := corelib.DefaultLLMPromptCacheMaxResponseBytes
-		respBody, _ := io.ReadAll(io.LimitReader(upResp.Body, int64(maxCacheableResponseBytes)+1))
-		respBody = withClientModel(respBody, aliasRewritten, clientModel)
-		_, _ = w.Write(respBody)
-		s.extractAndReportUsage(respBody)
-		if stored, reason := s.storePromptCacheChatPayload(r.Context(), promptCache, cacheKey, normalizedModel, respBody, upResp.StatusCode); stored {
-			if cacheFlightLeader {
-				cacheFlightBody = respBody
-				cacheFlightOK = true
+		prefix, _ := io.ReadAll(io.LimitReader(upResp.Body, int64(maxCacheableResponseBytes)+1))
+		if len(prefix) > maxCacheableResponseBytes {
+			// A response too large to cache must still reach the client intact.
+			// Forward the prefix and pass the remainder through without buffering.
+			if aliasRewritten {
+				rest, _ := io.ReadAll(io.LimitReader(upResp.Body, 10*1024*1024))
+				full := append(append([]byte(nil), prefix...), rest...)
+				full = withClientModel(full, true, clientModel)
+				_, _ = w.Write(full)
+				s.extractAndReportUsage(full)
+			} else {
+				_, _ = w.Write(prefix)
+				tail := &tailBuffer{max: 4096}
+				_, _ = io.Copy(w, io.TeeReader(upResp.Body, tail))
+				s.extractAndReportUsage(tail.Bytes())
 			}
-			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "store"})
-			log.Printf("[codegenproxy] openai chat cache store id=%s key=%.16s model=%q size=%d",
-				reqID, cacheKey, normalizedModel, len(respBody))
+			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "skip_store", Reason: "too_large"})
+			log.Printf("[codegenproxy] openai chat cache store skipped id=%s key=%.16s reason=too_large",
+				reqID, cacheKey)
 		} else {
-			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "skip_store", Reason: reason})
-			log.Printf("[codegenproxy] openai chat cache store skipped id=%s key=%.16s reason=%s",
-				reqID, cacheKey, reason)
+			respBody := withClientModel(prefix, aliasRewritten, clientModel)
+			_, _ = w.Write(respBody)
+			s.extractAndReportUsage(respBody)
+			if stored, reason := s.storePromptCacheChatPayload(r.Context(), promptCache, cacheKey, normalizedModel, respBody, upResp.StatusCode); stored {
+				if cacheFlightLeader {
+					cacheFlightBody = respBody
+					cacheFlightOK = true
+				}
+				s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "store"})
+				logCodegenPromptCacheEvent("openai_chat", "stored", false, clientName, normalizedModel, originalModel, reqID, cacheKey, "", isStreaming, len(respBody))
+			} else {
+				s.notifyCacheDecision(CacheDecisionEvent{Protocol: "chat", Outcome: "skip_store", Reason: reason})
+				log.Printf("[codegenproxy] openai chat cache store skipped id=%s key=%.16s reason=%s",
+					reqID, cacheKey, reason)
+			}
 		}
 	} else if !isStreaming && aliasRewritten && upResp.StatusCode == http.StatusOK {
 		respBody, _ := io.ReadAll(io.LimitReader(upResp.Body, 10*1024*1024))
@@ -1184,16 +1239,19 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 		cacheKey, cacheReason = resolvePromptCacheKey(chatBody, normalizedModel, originalModel)
 		if cacheKey != "" {
 			if entry, err := promptCache.Get(r.Context(), cacheKey); err == nil && entry != nil && len(entry.Payload) > 0 {
-				if writePromptCacheHitResponsesPayload(w, entry.Payload, clientModel, reqID, stream) {
-					atomic.AddInt64(&s.cacheHits, 1)
-					s.notifyCacheEvent(true)
-					s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "hit", Streaming: stream})
-					s.reportCacheHitUsage(entry.Payload)
-					log.Printf("[codegenproxy] openai responses cache hit id=%s key=%.16s model=%q stream=%v size=%d",
-						reqID, cacheKey, normalizedModel, stream, len(entry.Payload))
-					return
+				if valid, reason := validatePromptCacheChatPayload(entry.Payload, http.StatusOK); valid {
+					if writePromptCacheHitResponsesPayload(w, entry.Payload, clientModel, reqID, stream) {
+						atomic.AddInt64(&s.cacheHits, 1)
+						s.notifyCacheEvent(true)
+						s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "hit", Streaming: stream})
+						s.reportCacheHitUsage(entry.Payload)
+						logCodegenPromptCacheEvent("openai_responses", "hit", true, clientName, normalizedModel, originalModel, reqID, cacheKey, "", stream, len(entry.Payload))
+						return
+					}
+					log.Printf("[codegenproxy] openai responses cache hit write failed id=%s key=%.16s", reqID, cacheKey)
+				} else {
+					log.Printf("[codegenproxy] openai responses cache hit invalid id=%s key=%.16s reason=%s", reqID, cacheKey, reason)
 				}
-				log.Printf("[codegenproxy] openai responses cache hit write failed id=%s key=%.16s", reqID, cacheKey)
 				_ = promptCache.Delete(r.Context(), cacheKey)
 			}
 			// Coalesce concurrent non-streaming fills; streaming may join an in-flight fill.
@@ -1207,8 +1265,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 							s.notifyCacheEvent(true)
 							s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "shared_hit"})
 							s.reportCacheHitUsage(shared)
-							log.Printf("[codegenproxy] openai responses cache singleflight shared id=%s key=%.16s model=%q size=%d",
-								reqID, cacheKey, normalizedModel, len(shared))
+							logCodegenPromptCacheEvent("openai_responses", "shared_hit", true, clientName, normalizedModel, originalModel, reqID, cacheKey, "", false, len(shared))
 							return
 						}
 					}
@@ -1233,8 +1290,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 							s.notifyCacheEvent(true)
 							s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "shared_hit", Streaming: true})
 							s.reportCacheHitUsage(shared)
-							log.Printf("[codegenproxy] openai responses cache singleflight stream shared id=%s key=%.16s model=%q size=%d",
-								reqID, cacheKey, normalizedModel, len(shared))
+							logCodegenPromptCacheEvent("openai_responses", "shared_hit", true, clientName, normalizedModel, originalModel, reqID, cacheKey, "", true, len(shared))
 							return
 						}
 					}
@@ -1243,8 +1299,10 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt64(&s.cacheMisses, 1)
 			s.notifyCacheEvent(false)
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "miss", Streaming: stream})
+			logCodegenPromptCacheEvent("openai_responses", "miss", false, clientName, normalizedModel, originalModel, reqID, cacheKey, "", stream, 0)
 		} else {
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "skip_lookup", Reason: cacheReason, Streaming: stream})
+			logCodegenPromptCacheEvent("openai_responses", "skip", false, clientName, normalizedModel, originalModel, reqID, "", cacheReason, stream, 0)
 		}
 	}
 
@@ -1322,8 +1380,7 @@ func (s *Server) handleOpenAIResponses(w http.ResponseWriter, r *http.Request) {
 				cacheFlightOK = true
 			}
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "store"})
-			log.Printf("[codegenproxy] openai responses cache store id=%s key=%.16s model=%q size=%d",
-				reqID, cacheKey, normalizedModel, len(respBody))
+			logCodegenPromptCacheEvent("openai_responses", "stored", false, clientName, normalizedModel, originalModel, reqID, cacheKey, "", stream, len(respBody))
 		} else {
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "skip_store", Reason: reason})
 			log.Printf("[codegenproxy] openai responses cache store skipped id=%s key=%.16s",
@@ -1641,8 +1698,7 @@ func (s *Server) handleOpenAIResponsesStream(w http.ResponseWriter, upResp *http
 		chatPayload := buildChatCompletionFromResponsesStream(model, outputText, streamUsage, toolOrder, toolCalls)
 		if stored, reason := s.storePromptCacheChatPayload(context.Background(), promptCache, cacheKey, model, chatPayload, http.StatusOK); stored {
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "store", Streaming: true})
-			log.Printf("[codegenproxy] openai responses stream cache store id=%s key=%.16s model=%q size=%d",
-				reqID, cacheKey, model, len(chatPayload))
+			logCodegenPromptCacheEvent("openai_responses", "stored", false, "", model, "", reqID, cacheKey, "", true, len(chatPayload))
 		} else {
 			s.notifyCacheDecision(CacheDecisionEvent{Protocol: "responses", Outcome: "skip_store", Reason: reason, Streaming: true})
 			// Keep "cache store" substring so TigerProxy error-filter logs retain the skip reason.

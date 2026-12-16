@@ -304,52 +304,157 @@ func tenantScopedLLMPromptCacheKey(ctx context.Context, cacheKey string) string 
 	return "tenant:" + tenantID + ":" + cacheKey
 }
 
-func getCachedAuthorizedModelResponse(ctx context.Context, cache llmPromptCacheStore, model *llmservice.AuthorizedModel, body map[string]any, externalModel string, cfg HubLLMPromptCacheConfig) ([]byte, int, string, []string, corelib.TokenUsageStat, bool, error) {
-	if cache == nil || !llmPromptCacheableForTenant(ctx, body, cfg) {
+// hubPromptCachePlan holds the one-per-path cacheability decision, tenant
+// scoped key and normalized request body so read, log and store do not each
+// re-normalize large message arrays or re-count metrics.
+type hubPromptCachePlan struct {
+	cacheable      bool
+	reason         string
+	cacheKey       string
+	inputHash      string
+	normalizedBody map[string]any
+}
+
+func planHubPromptCache(ctx context.Context, cache llmPromptCacheStore, model *llmservice.AuthorizedModel, body map[string]any, externalModel string, cfg HubLLMPromptCacheConfig, recordMetrics bool) (hubPromptCachePlan, error) {
+	if cache == nil {
+		return hubPromptCachePlan{}, nil
+	}
+	reason, cacheable := llmPromptCacheDecision(body, cfg)
+	plan := hubPromptCachePlan{cacheable: cacheable, reason: reason}
+	if recordMetrics {
+		recordLLMPromptCacheDecisionForTenant(ctx, reason, cacheable)
+	}
+	if !cacheable {
+		return plan, nil
+	}
+	if model == nil {
+		return plan, fmt.Errorf("authorized model is required")
+	}
+	opts := hubPromptCacheOptions(cfg)
+	normalizedBody := corelib.NormalizeLLMPromptCacheBody(body, opts)
+	cacheKey, inputHash, err := corelib.LLMPromptCacheKeyFromNormalized(model.Name, externalModel, normalizedBody, opts)
+	if err != nil {
+		return plan, err
+	}
+	plan.cacheKey = tenantScopedLLMPromptCacheKey(ctx, cacheKey)
+	plan.inputHash = inputHash
+	plan.normalizedBody = normalizedBody
+	return plan, nil
+}
+
+func getCachedAuthorizedModelResponseWithPlan(ctx context.Context, cache llmPromptCacheStore, plan hubPromptCachePlan, externalModel string) ([]byte, int, string, []string, corelib.TokenUsageStat, bool, error) {
+	if cache == nil || !plan.cacheable || strings.TrimSpace(plan.cacheKey) == "" {
 		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
 	}
-	cacheKey, _, err := llmPromptCacheKey(model, body, externalModel, cfg)
+	entry, err := cache.Get(ctx, plan.cacheKey)
 	if err != nil {
-		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, err
+		// Cache is best-effort: a read failure must fall through to upstream
+		// instead of failing the LLM request.
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
 	}
-	cacheKey = tenantScopedLLMPromptCacheKey(ctx, cacheKey)
-	entry, err := cache.Get(ctx, cacheKey)
-	if err != nil || entry == nil {
-		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, err
+	if entry == nil {
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
 	}
 	var cached cachedAuthorizedModelResponse
 	if err := json.Unmarshal(entry.Payload, &cached); err != nil {
-		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, err
+		dropCorruptLLMPromptCacheEntry(ctx, cache, plan.cacheKey)
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
 	}
-	if cached.StatusCode <= 0 || len(cached.Body) == 0 {
+	if cached.StatusCode <= 0 {
+		dropCorruptLLMPromptCacheEntry(ctx, cache, plan.cacheKey)
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
+	}
+	if store := corelib.LLMPromptCacheShouldStore(cached.Body, cached.StatusCode); !store.Store {
+		// Invalid or now-disallowed cached payloads (old tool-call entries,
+		// non-2xx responses, oversized bodies) are dropped as a miss.
+		dropCorruptLLMPromptCacheEntry(ctx, cache, plan.cacheKey)
 		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
 	}
 	respBody := corelib.OverrideOpenAIResponseModel(append([]byte(nil), cached.Body...), strings.TrimSpace(externalModel))
 	return respBody, cached.StatusCode, strings.TrimSpace(cached.ProviderID), normalizeCacheServiceGroupIDs(cached.ServiceGroupIDs), cached.Usage, true, nil
 }
 
+// dropCorruptLLMPromptCacheEntry deletes one unusable entry when the store
+// supports single-key deletion. The cache remains usable for later requests
+// even when the backing store only implements the read/write interface.
+func dropCorruptLLMPromptCacheEntry(ctx context.Context, cache llmPromptCacheStore, cacheKey string) {
+	if cache == nil || strings.TrimSpace(cacheKey) == "" {
+		return
+	}
+	if deleter, ok := cache.(interface {
+		Delete(context.Context, string) error
+	}); ok {
+		_ = deleter.Delete(ctx, cacheKey)
+	}
+}
+
+func getCachedAuthorizedModelResponse(ctx context.Context, cache llmPromptCacheStore, model *llmservice.AuthorizedModel, body map[string]any, externalModel string, cfg HubLLMPromptCacheConfig) ([]byte, int, string, []string, corelib.TokenUsageStat, bool, error) {
+	if cache == nil {
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, nil
+	}
+	plan, err := planHubPromptCache(ctx, cache, model, body, externalModel, cfg, true)
+	if err != nil {
+		return nil, 0, "", nil, corelib.TokenUsageStat{}, false, err
+	}
+	return getCachedAuthorizedModelResponseWithPlan(ctx, cache, plan, externalModel)
+}
+
+func logHubAuthorizedModelPromptCacheEvent(ctx context.Context, event string, hit bool, model *llmservice.AuthorizedModel, externalModel, key, providerID, reason string, size int) {
+	authorized := ""
+	if model != nil {
+		authorized = strings.TrimSpace(model.Name)
+	}
+	corelib.LogLLMPromptCacheEvent(corelib.LLMPromptCacheLogEvent{
+		Component:      "hub",
+		Event:          event,
+		Hit:            hit,
+		Protocol:       "openai",
+		Provider:       providerID,
+		Model:          authorized,
+		RequestedModel: strings.TrimSpace(externalModel),
+		Tenant:         llmPromptCacheTenant(ctx),
+		Key:            key,
+		Reason:         reason,
+		Bytes:          size,
+	})
+}
+
 func putCachedAuthorizedModelResponse(ctx context.Context, cache llmPromptCacheStore, model *llmservice.AuthorizedModel, body map[string]any, externalModel string, respBody []byte, statusCode int, providerID string, serviceGroupIDs []string, usage corelib.TokenUsageStat, cfg HubLLMPromptCacheConfig) error {
-	if cache == nil || !llmPromptCacheableForTenant(ctx, body, cfg) {
+	if cache == nil {
+		return nil
+	}
+	plan, err := planHubPromptCache(ctx, cache, model, body, externalModel, cfg, true)
+	if err != nil {
+		return err
+	}
+	return putCachedAuthorizedModelResponseWithPlan(ctx, cache, plan, model, externalModel, respBody, statusCode, providerID, serviceGroupIDs, usage, cfg)
+}
+
+func putCachedAuthorizedModelResponseWithPlan(ctx context.Context, cache llmPromptCacheStore, plan hubPromptCachePlan, model *llmservice.AuthorizedModel, externalModel string, respBody []byte, statusCode int, providerID string, serviceGroupIDs []string, usage corelib.TokenUsageStat, cfg HubLLMPromptCacheConfig) error {
+	if cache == nil || !plan.cacheable {
 		return nil
 	}
 	if store := corelib.LLMPromptCacheShouldStore(respBody, statusCode); !store.Store {
+		logHubAuthorizedModelPromptCacheEvent(ctx, "store_skipped", false, model, externalModel, plan.cacheKey, strings.TrimSpace(providerID), store.Reason, len(respBody))
 		return nil
 	}
-	cacheKey, inputHash, err := llmPromptCacheKey(model, body, externalModel, cfg)
-	if err != nil {
-		return err
+	normalizedBody := plan.normalizedBody
+	if normalizedBody == nil {
+		normalizedBody = map[string]any{}
 	}
-	cacheKey = tenantScopedLLMPromptCacheKey(ctx, cacheKey)
 	now := time.Now().UTC()
 	orderedProviders := []string(nil)
 	if model != nil {
-		orderedProviders = llmservice.PeekProvidersForRequest(normalizePromptCacheBody(body, cfg), model)
+		orderedProviders = llmservice.PeekProvidersForRequest(normalizedBody, model)
 	}
 	serviceGroupIDs = normalizeCacheServiceGroupIDs(serviceGroupIDs)
-	normalizedBody := normalizePromptCacheBody(body, cfg)
 	normalizedPayload, err := json.Marshal(normalizedBody)
 	if err != nil {
 		return err
+	}
+	authorizedModel := ""
+	if model != nil {
+		authorizedModel = strings.TrimSpace(model.Name)
 	}
 	payload, err := json.Marshal(cachedAuthorizedModelResponse{
 		StatusCode:        statusCode,
@@ -358,7 +463,7 @@ func putCachedAuthorizedModelResponse(ctx context.Context, cache llmPromptCacheS
 		ServiceGroupIDs:   append([]string(nil), serviceGroupIDs...),
 		Usage:             usage,
 		CachedAt:          now.Format(time.RFC3339),
-		AuthorizedModel:   strings.TrimSpace(model.Name),
+		AuthorizedModel:   authorizedModel,
 		RequestedModel:    strings.TrimSpace(externalModel),
 		OrderedProviders:  orderedProviders,
 		NormalizedRequest: json.RawMessage(normalizedPayload),
@@ -368,11 +473,11 @@ func putCachedAuthorizedModelResponse(ctx context.Context, cache llmPromptCacheS
 	}
 	expiresAt := now.Add(time.Duration(cfg.TTLSeconds) * time.Second)
 	entry := &store.LLMPromptCacheEntry{
-		CacheKey:          cacheKey,
+		CacheKey:          plan.cacheKey,
 		ProviderID:        strings.TrimSpace(providerID),
-		Model:             strings.TrimSpace(model.Name),
+		Model:             authorizedModel,
 		Kind:              "chat_completion_response",
-		InputHash:         inputHash,
+		InputHash:         plan.inputHash,
 		Payload:           payload,
 		PayloadBytes:      int64(len(payload)),
 		CachedInputTokens: usage.CachedInputTokens,
@@ -382,8 +487,10 @@ func putCachedAuthorizedModelResponse(ctx context.Context, cache llmPromptCacheS
 		ExpiresAt:         &expiresAt,
 	}
 	if err := cache.Put(ctx, entry); err != nil {
+		logHubAuthorizedModelPromptCacheEvent(ctx, "store_failed", false, model, externalModel, plan.cacheKey, strings.TrimSpace(providerID), err.Error(), len(respBody))
 		return err
 	}
+	logHubAuthorizedModelPromptCacheEvent(ctx, "stored", false, model, externalModel, plan.cacheKey, strings.TrimSpace(providerID), "", len(respBody))
 	scheduleHubLLMPromptCacheMaintenance(cache, cfg)
 	return nil
 }

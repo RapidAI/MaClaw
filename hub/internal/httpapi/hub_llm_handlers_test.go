@@ -501,7 +501,7 @@ func TestGetHubLLMPromptCacheEntryHandlerReturnsStoredDetails(t *testing.T) {
 	}
 	model := &llmservice.AuthorizedModel{Name: "writer-auto", ProviderIDs: []string{"provider-a", "provider-b"}}
 	usage := corelib.TokenUsageStat{CachedInputTokens: 12, CacheWriteTokens: 6}
-	if err := putCachedAuthorizedModelResponse(context.Background(), cache, model, body, "gpt-4.1", []byte(`{"id":"resp_1"}`), http.StatusOK, "provider-a", []string{"sg-1", "sg-1"}, usage, cfg); err != nil {
+	if err := putCachedAuthorizedModelResponse(context.Background(), cache, model, body, "gpt-4.1", []byte(`{"id":"resp_1","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`), http.StatusOK, "provider-a", []string{"sg-1", "sg-1"}, usage, cfg); err != nil {
 		t.Fatalf("put cached response: %v", err)
 	}
 	cacheKey, _, err := llmPromptCacheKey(model, body, "gpt-4.1", cfg)

@@ -1500,7 +1500,7 @@ func (c SystemCleanupConfig) WithDefaults() SystemCleanupConfig {
 
 func DefaultLLMPromptCacheConfig() LLMPromptCacheConfig {
 	return LLMPromptCacheConfig{
-		Enabled:                      false,
+		Enabled:                      true,
 		OpenAIEnabled:                boolPtrValue(true),
 		AnthropicEnabled:             boolPtrValue(true),
 		StreamSynthesisEnabled:       boolPtrValue(true),
@@ -1523,6 +1523,15 @@ func DefaultLLMPromptCacheDir() string {
 
 func boolPtrValue(v bool) *bool {
 	return &v
+}
+
+// UnmarshalJSON seeds the default-enabled prompt cache before decoding so a
+// partial llm_prompt_cache object that omits "enabled" stays enabled, while an
+// explicit "enabled": false is preserved as the user's opt-out.
+func (c *LLMPromptCacheConfig) UnmarshalJSON(data []byte) error {
+	type alias LLMPromptCacheConfig
+	*c = DefaultLLMPromptCacheConfig()
+	return json.Unmarshal(data, (*alias)(c))
 }
 
 func (c LLMPromptCacheConfig) WithDefaults() LLMPromptCacheConfig {

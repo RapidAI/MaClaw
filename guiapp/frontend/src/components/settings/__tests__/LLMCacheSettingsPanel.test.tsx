@@ -143,6 +143,22 @@ describe("LLMCacheSettingsPanel", () => {
     expect(screen.getByDisplayValue("~/.maclaw/llm_prompt_cache")).toBeTruthy();
   });
 
+  it("defaults to enabled when llm_prompt_cache is missing", async () => {
+    render(
+      <LLMCacheSettingsPanel
+        config={new corelib.AppConfig({} as any)}
+        setConfig={vi.fn()}
+        lang="en"
+      />
+    );
+
+    fireEvent.click(screen.getByText("Save"));
+
+    await waitFor(() => expect(PatchConfigFields).toHaveBeenCalledTimes(1));
+    const patch = (PatchConfigFields as any).mock.calls[0][0];
+    expect(patch.llm_prompt_cache.enabled).toBe(true);
+  });
+
   it("renders cache directory as a full-width text input", () => {
     render(
       <LLMCacheSettingsPanel

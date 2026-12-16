@@ -543,46 +543,69 @@ func HandleProxyRequest(ctx context.Context, cfg *ProxyConfig, req *ProxyRequest
 	// 4. Check cache unless it belongs to a missing or paused provider, or to
 	// a private token-bank member this hub/tenant may not use. The entry is
 	// shared across tenants, so a hit must apply the same audience rule as dial.
+	if cfg.Cache != nil && req.Quote != nil {
+		logHubCenterPromptCacheEvent(req, matchedGroup.ID, "skip", false, "", "", model, "quote", 0)
+	}
 	if cfg.Cache != nil && req.Quote == nil {
-		cacheKey := buildServiceGroupCacheKey(matchedGroup.ID, model, req.Body)
-		if cached, _ := cfg.Cache.Get(ctx, cacheKey); cached != nil {
-			if provider := findProvider(reg, cached.ProviderID); provider != nil && !provider.Paused && tokenBankCachedMemberAllowed(provider, req) {
-				// The stored id is the member that produced the payload.
-				// Callers still see the array when this member belongs to one.
-				responseProviderID := canonicalProviderArrayID(*provider)
-				// Record cache hit usage (no credits deducted)
-				if cfg.Usage != nil {
-					if err := cfg.Usage.RecordUsage(ctx, &llmpool.UsageRecord{
-						RequestID:        req.RequestID,
-						ProviderID:       cached.ProviderID,
-						Model:            model,
-						ServiceGroupID:   billingGroupID,
-						WorkloadClass:    req.WorkloadClass,
-						ClassSource:      req.ClassSource,
-						Preview:          llmpool.RequestTextPreview(req.Body, 200),
-						CacheUsageSource: "local_cache",
-						CacheHit:         true,
-						Timestamp:        time.Now().UTC(),
-					}); err != nil {
-						log.Printf("[llm-proxy] WARN: record cache-hit usage failed provider=%s model=%s: %v", cached.ProviderID, model, err)
+		cacheKey, skipReason := buildServiceGroupPromptCacheKey(matchedGroup.ID, model, req.Body)
+		if cacheKey == "" && skipReason != "" {
+			logHubCenterPromptCacheEvent(req, matchedGroup.ID, "skip", false, "", "", model, skipReason, 0)
+		}
+		if cacheKey != "" {
+			cached, cacheErr := cfg.Cache.Get(ctx, cacheKey)
+			if cached != nil && cacheErr == nil {
+				if storeDecision := corelib.LLMPromptCacheShouldStore(cached.Payload, http.StatusOK); !storeDecision.Store {
+					// Never serve a poisoned legacy entry (error object, tool-call
+					// envelope or empty choices); evict it and refill upstream.
+					_ = cfg.Cache.Delete(ctx, cacheKey)
+					logHubCenterPromptCacheEvent(req, matchedGroup.ID, "miss", false, cacheKey, cached.ProviderID, model, "invalid_cached_response:"+storeDecision.Reason, 0)
+				} else if provider := findProvider(reg, cached.ProviderID); provider != nil && !provider.Paused && tokenBankCachedMemberAllowed(provider, req) {
+					// The stored id is the member that produced the payload.
+					// Callers still see the array when this member belongs to one.
+					responseProviderID := canonicalProviderArrayID(*provider)
+					// Record cache hit usage (no credits deducted)
+					if cfg.Usage != nil {
+						if err := cfg.Usage.RecordUsage(ctx, &llmpool.UsageRecord{
+							RequestID:        req.RequestID,
+							ProviderID:       cached.ProviderID,
+							Model:            model,
+							ServiceGroupID:   billingGroupID,
+							WorkloadClass:    req.WorkloadClass,
+							ClassSource:      req.ClassSource,
+							Preview:          llmpool.RequestTextPreview(req.Body, 200),
+							CacheUsageSource: "local_cache",
+							CacheHit:         true,
+							Timestamp:        time.Now().UTC(),
+						}); err != nil {
+							log.Printf("[llm-proxy] WARN: record cache-hit usage failed provider=%s model=%s: %v", cached.ProviderID, model, err)
+						}
 					}
+					// A cache hit costs the consumer nothing, so the owner is paid
+					// nothing (anti-inversion clamps to zero) — even though the
+					// price book would have priced the model. The usage row is
+					// still written so the owner can see that their model answered,
+					// and net_clamped marks it as a zero rather than a missing
+					// record. §5 calls this out as a deliberate consequence of
+					// free routes, not a bug. Settlement is keyed by the member id.
+					settleTokenBankUsageForProvider(ctx, cfg, req, cached.ProviderID, model, TokenBankSettlementInput{}, 0, nil)
+					recordProxyClassHeadSample(cfg, req, matchedGroup.ID)
+					logHubCenterPromptCacheEvent(req, matchedGroup.ID, "hit", true, cacheKey, cached.ProviderID, model, "", len(cached.Payload))
+					return &ProxyResponse{
+						StatusCode:       http.StatusOK,
+						Body:             stripProxyResponseUsage(cached.Payload),
+						ProviderID:       responseProviderID,
+						CacheHit:         true,
+						CreditMultiplier: proxyCacheHitCreditMultiplier(reg, dispatchModel, cached.ProviderID, startedAt),
+					}, nil
+				} else {
+					logHubCenterPromptCacheEvent(req, matchedGroup.ID, "miss", false, cacheKey, cached.ProviderID, model, "cached_provider_unavailable", 0)
 				}
-				// A cache hit costs the consumer nothing, so the owner is paid
-				// nothing (anti-inversion clamps to zero) — even though the
-				// price book would have priced the model. The usage row is
-				// still written so the owner can see that their model answered,
-				// and net_clamped marks it as a zero rather than a missing
-				// record. §5 calls this out as a deliberate consequence of
-				// free routes, not a bug. Settlement is keyed by the member id.
-				settleTokenBankUsageForProvider(ctx, cfg, req, cached.ProviderID, model, TokenBankSettlementInput{}, 0, nil)
-				recordProxyClassHeadSample(cfg, req, matchedGroup.ID)
-				return &ProxyResponse{
-					StatusCode:       http.StatusOK,
-					Body:             stripProxyResponseUsage(cached.Payload),
-					ProviderID:       responseProviderID,
-					CacheHit:         true,
-					CreditMultiplier: proxyCacheHitCreditMultiplier(reg, dispatchModel, cached.ProviderID, startedAt),
-				}, nil
+			} else {
+				reason := "miss"
+				if cacheErr != nil {
+					reason = "cache_get_error"
+				}
+				logHubCenterPromptCacheEvent(req, matchedGroup.ID, "miss", false, cacheKey, "", model, reason, 0)
 			}
 		}
 	}
@@ -908,16 +931,32 @@ func HandleProxyRequest(ctx context.Context, cfg *ProxyConfig, req *ProxyRequest
 			}
 		}
 		if cfg.Cache != nil && resp.StatusCode == http.StatusOK {
-			cacheKey := buildServiceGroupCacheKey(matchedGroup.ID, logicalModel, req.Body)
-			_ = cfg.Cache.Put(ctx, &llmpool.CacheEntry{
-				CacheKey:   cacheKey,
-				ProviderID: cacheProviderID,
-				Model:      logicalModel,
-				Kind:       "full",
-				Payload:    resp.Body,
-				CreatedAt:  time.Now().UTC(),
-				AccessedAt: time.Now().UTC(),
-			})
+			// The read path builds the key from the request-level model, before a
+			// route resolves its logical/quality tier. Use the same model here so
+			// an official-tier or quality fallback route cannot write entries
+			// under a key the next identical request will never look up.
+			if cacheKey, _ := buildServiceGroupPromptCacheKey(matchedGroup.ID, model, req.Body); cacheKey != "" {
+				if store := corelib.LLMPromptCacheShouldStore(resp.Body, resp.StatusCode); !store.Store {
+					logHubCenterPromptCacheEvent(req, matchedGroup.ID, "store_skipped", false, cacheKey, cacheProviderID, logicalModel, store.Reason, len(resp.Body))
+				} else {
+					now := time.Now().UTC()
+					expiresAt := now.Add(hubCenterPromptCacheTTL)
+					if putErr := cfg.Cache.Put(ctx, &llmpool.CacheEntry{
+						CacheKey:   cacheKey,
+						ProviderID: cacheProviderID,
+						Model:      logicalModel,
+						Kind:       "full",
+						Payload:    resp.Body,
+						CreatedAt:  now,
+						AccessedAt: now,
+						ExpiresAt:  &expiresAt,
+					}); putErr != nil {
+						logHubCenterPromptCacheEvent(req, matchedGroup.ID, "store_failed", false, cacheKey, cacheProviderID, logicalModel, putErr.Error(), 0)
+					} else {
+						logHubCenterPromptCacheEvent(req, matchedGroup.ID, "stored", false, cacheKey, cacheProviderID, logicalModel, "", len(resp.Body))
+					}
+				}
+			}
 		}
 
 		response := &ProxyResponse{
@@ -4605,33 +4644,80 @@ func buildCacheKey(model string, body map[string]any) string {
 	return buildServiceGroupCacheKey("", model, body)
 }
 
-func buildServiceGroupCacheKey(serviceGroupID, model string, body map[string]any) string {
-	// Normalize: remove non-deterministic fields, canonicalize defaults
-	normalized := make(map[string]any)
-	for k, v := range body {
-		switch k {
-		case "stream", "stream_options", "user", "n":
-			// Skip non-deterministic / stream-related fields
-			continue
-		case "temperature":
-			// Normalize: 0 and absent are semantically equivalent for caching
-			if f, ok := v.(float64); ok && f == 0 {
-				continue
-			}
-		default:
-			normalized[k] = v
-		}
+// hubCenterPromptCacheTTL keeps in-memory entries from being served forever
+// on a long-lived HubCenter. It follows the shared corelib default so desktop,
+// Hub and HubCenter expire cached answers on the same schedule.
+var hubCenterPromptCacheTTL = time.Duration(corelib.DefaultLLMPromptCacheConfig().TTLSeconds) * time.Second
+
+func hubCenterPromptCacheOptions() corelib.LLMPromptCacheOptions {
+	return corelib.LLMPromptCacheOptions{
+		Enabled:                      true,
+		NormalizeDeterministicParams: true,
+		IgnoreModelField:             false,
+		IgnoreUserField:              true,
+		IgnoreMetadataField:          true,
 	}
+}
+
+func buildServiceGroupCacheKey(serviceGroupID, model string, body map[string]any) string {
+	key, _ := buildServiceGroupPromptCacheKey(serviceGroupID, model, body)
+	return key
+}
+
+// buildServiceGroupPromptCacheKey returns the cache key plus the bypass reason
+// when the request is not cacheable. The reason feeds the shared [llm_cache]
+// status log so bypass causes can be counted without duplicating the rules.
+func buildServiceGroupPromptCacheKey(serviceGroupID, model string, body map[string]any) (string, string) {
+	if len(body) == 0 {
+		return "", "empty_body"
+	}
+	opts := hubCenterPromptCacheOptions()
+	// Use the same cacheability rules and body normalization as Hub and the
+	// desktop cache so a request either side considers non-deterministic is
+	// never served from a previous response here. An empty key means bypass.
+	if decision := corelib.LLMPromptCacheable(body, opts); !decision.Cacheable {
+		return "", decision.Reason
+	}
+	normalized := corelib.NormalizeLLMPromptCacheBody(body, opts)
+	normalized["model"] = model
 	if serviceGroupID != "" {
 		normalized["service_group_id"] = serviceGroupID
 	}
-	normalized["model"] = model
-	data, _ := json.Marshal(normalized)
+	data, err := json.Marshal(normalized)
+	if err != nil {
+		return "", "marshal_error"
+	}
 	h := fmt.Sprintf("%x", sha256Bytes(data))
 	if serviceGroupID != "" {
-		return "llm:" + serviceGroupID + ":" + model + ":" + h[:16]
+		return "llm:" + serviceGroupID + ":" + model + ":" + h[:16], ""
 	}
-	return "llm:" + model + ":" + h[:16]
+	return "llm:" + model + ":" + h[:16], ""
+}
+
+func logHubCenterPromptCacheEvent(req *ProxyRequest, groupID, event string, hit bool, key, provider, model, reason string, size int) {
+	if req == nil {
+		return
+	}
+	streaming := false
+	if req.Body != nil {
+		streaming, _ = req.Body["stream"].(bool)
+	}
+	corelib.LogLLMPromptCacheEvent(corelib.LLMPromptCacheLogEvent{
+		Component:      "hubcenter",
+		Event:          event,
+		Hit:            hit,
+		Protocol:       "openai",
+		Provider:       provider,
+		Model:          model,
+		RequestedModel: strings.TrimSpace(req.Model),
+		Group:          groupID,
+		Tenant:         req.TenantID,
+		RequestID:      req.RequestID,
+		Key:            key,
+		Reason:         reason,
+		Streaming:      streaming,
+		Bytes:          size,
+	})
 }
 
 func sha256Bytes(data []byte) [32]byte {

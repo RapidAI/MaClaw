@@ -3,7 +3,10 @@ package codegenproxy
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -169,6 +172,21 @@ func TestWritePromptCacheHitResponsesPayloadToolCallsSSE(t *testing.T) {
 	}
 }
 
+func TestStorePromptCacheChatPayloadRejectsMissingChoices(t *testing.T) {
+	s := NewServer("127.0.0.1:0")
+	cache := llmpool.NewCache(nil, llmpool.CacheConfig{MemoryMaxEntries: 8, MemoryMaxBytes: 1 << 20})
+	body := []byte(`{"error":{"message":"upstream rejected","type":"invalid_request_error"}}`)
+	stored, reason := s.storePromptCacheChatPayload(context.Background(), cache, "llm_resp_test_error", "m", body, 200)
+	if stored || reason != "invalid_response" {
+		t.Fatalf("store error-shaped JSON = stored:%v reason:%q, want false/invalid_response", stored, reason)
+	}
+	responsesShape := []byte(`{"id":"resp_1","object":"response","output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}]}`)
+	stored, reason = s.storePromptCacheChatPayload(context.Background(), cache, "llm_resp_test_responses", "m", responsesShape, 200)
+	if stored || reason != "missing_choices" {
+		t.Fatalf("store responses-shaped JSON = stored:%v reason:%q, want false/missing_choices", stored, reason)
+	}
+}
+
 func TestStorePromptCacheChatPayloadAllowsToolCalls(t *testing.T) {
 	s := NewServer("127.0.0.1:0")
 	cache := llmpool.NewCache(nil, llmpool.CacheConfig{MemoryMaxEntries: 8, MemoryMaxBytes: 1 << 20})
@@ -190,5 +208,116 @@ func TestResolvePromptCacheKeyIgnoresCodexTracingFields(t *testing.T) {
 	secondKey, secondReason := resolvePromptCacheKey(second, "m", "m")
 	if firstReason != "" || secondReason != "" || firstKey == "" || firstKey != secondKey {
 		t.Fatalf("keys = %q (%s), %q (%s)", firstKey, firstReason, secondKey, secondReason)
+	}
+}
+
+func TestOpenAIChatPromptCacheIgnoresUserAndMetadata(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-um","choices":[{"message":{"role":"assistant","content":"ignored noise answer"},"finish_reason":"stop"}]}`))
+	}))
+	defer upstream.Close()
+
+	srv, cancel := startTestServer(t)
+	defer cancel()
+	srv.SetClientAPIKey("local-key")
+	srv.SetUpstream(upstream.URL, "fallback-key")
+	srv.SetPromptCache(llmpool.NewCache(nil, llmpool.CacheConfig{MemoryMaxEntries: 8, MemoryMaxBytes: 1 << 20}))
+
+	do := func(payload string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, "http://"+srv.Addr().String()+"/v1/chat/completions", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer local-key")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp
+	}
+	first := do(`{"model":"qax-codegen/Auto","temperature":0,"messages":[{"role":"user","content":"same"}],"user":"user-a","metadata":{"trace_id":"a"}}`)
+	if first.StatusCode != http.StatusOK || first.Header.Get("X-Cache") != "MISS" {
+		t.Fatalf("first status=%d X-Cache=%q, want 200/MISS", first.StatusCode, first.Header.Get("X-Cache"))
+	}
+	second := do(`{"model":"qax-codegen/Auto","temperature":0,"messages":[{"role":"user","content":"same"}],"user":"user-b","metadata":{"trace_id":"b"}}`)
+	if second.Header.Get("X-Cache") != "HIT" {
+		t.Fatalf("second X-Cache=%q, want HIT (upstreamHits=%d)", second.Header.Get("X-Cache"), upstreamHits.Load())
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("upstream hits = %d, want 1", upstreamHits.Load())
+	}
+}
+
+func TestOpenAIChatPromptCacheQuotedStreamTextStillCaches(t *testing.T) {
+	var upstreamHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-quoted","choices":[{"message":{"role":"assistant","content":"quoted answer"},"finish_reason":"stop"}]}`))
+	}))
+	defer upstream.Close()
+
+	srv, cancel := startTestServer(t)
+	defer cancel()
+	srv.SetClientAPIKey("local-key")
+	srv.SetUpstream(upstream.URL, "fallback-key")
+	srv.SetPromptCache(llmpool.NewCache(nil, llmpool.CacheConfig{MemoryMaxEntries: 8, MemoryMaxBytes: 1 << 20}))
+
+	payload := `{"model":"qax-codegen/Auto","temperature":0,"messages":[{"role":"user","content":"quote \"stream\":true here"}]}`
+	do := func() *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, "http://"+srv.Addr().String()+"/v1/chat/completions", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer local-key")
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("request failed: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp
+	}
+	if first := do(); first.StatusCode != http.StatusOK || first.Header.Get("X-Cache") != "MISS" {
+		t.Fatalf("first status=%d X-Cache=%q, want 200/MISS", first.StatusCode, first.Header.Get("X-Cache"))
+	}
+	if second := do(); second.Header.Get("X-Cache") != "HIT" {
+		t.Fatalf("second X-Cache=%q, want HIT (upstreamHits=%d)", second.Header.Get("X-Cache"), upstreamHits.Load())
+	}
+	if upstreamHits.Load() != 1 {
+		t.Fatalf("upstream hits = %d, want 1", upstreamHits.Load())
+	}
+}
+
+func TestValidatePromptCacheChatPayload(t *testing.T) {
+	cases := []struct {
+		name       string
+		body       string
+		status     int
+		wantOK     bool
+		wantReason string
+	}{
+		{name: "valid", body: `{"choices":[{"message":{"content":"hi"}}]}`, status: 200, wantOK: true},
+		{name: "tool_call", body: `{"choices":[{"message":{"tool_calls":[{"id":"c1"}]},"finish_reason":"tool_calls"}]}`, status: 200, wantOK: true},
+		{name: "error_object", body: `{"error":{"message":"bad"}}`, status: 200, wantReason: "invalid_response"},
+		{name: "responses_shape", body: `{"output":[{"type":"message"}]}`, status: 200, wantReason: "missing_choices"},
+		{name: "empty_choices", body: `{"choices":[]}`, status: 200, wantReason: "invalid_response"},
+		{name: "empty", body: "", status: 200, wantReason: "empty_payload"},
+		{name: "non_200", body: `{"choices":[{"message":{"content":"hi"}}]}`, status: 500, wantReason: "status"},
+	}
+	for _, tc := range cases {
+		ok, reason := validatePromptCacheChatPayload([]byte(tc.body), tc.status)
+		if ok != tc.wantOK || reason != tc.wantReason {
+			t.Fatalf("%s: validate = (%v, %q), want (%v, %q)", tc.name, ok, reason, tc.wantOK, tc.wantReason)
+		}
 	}
 }

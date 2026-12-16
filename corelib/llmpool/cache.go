@@ -89,7 +89,8 @@ func (c *Cache) UpdateConfig(cfg CacheConfig) {
 
 // Get retrieves a cached entry, checking memory first then disk.
 func (c *Cache) Get(ctx context.Context, cacheKey string) (*CacheEntry, error) {
-	if entry := c.getMemory(cacheKey, time.Now().UTC()); entry != nil {
+	now := time.Now().UTC()
+	if entry := c.getMemory(cacheKey, now); entry != nil {
 		return entry, nil
 	}
 	if c.repo == nil {
@@ -98,6 +99,13 @@ func (c *Cache) Get(ctx context.Context, cacheKey string) (*CacheEntry, error) {
 	entry, err := c.repo.Get(ctx, cacheKey)
 	if err != nil || entry == nil {
 		return entry, err
+	}
+	// A repository may hand back a row whose expiry landed between its own
+	// read and ours. Never promote or serve an expired entry; drop it and let
+	// the caller refill as a miss.
+	if cacheEntryExpired(entry, now) {
+		_ = c.repo.Delete(ctx, cacheKey)
+		return nil, nil
 	}
 	c.putMemory(cloneCacheEntry(entry))
 	return cloneCacheEntry(entry), nil
@@ -108,21 +116,32 @@ func (c *Cache) Put(ctx context.Context, entry *CacheEntry) error {
 	if entry == nil {
 		return nil
 	}
+	now := time.Now().UTC()
 	copyEntry := cloneCacheEntry(entry)
 	if copyEntry.PayloadBytes <= 0 {
 		copyEntry.PayloadBytes = int64(len(copyEntry.Payload))
 	}
 	if copyEntry.AccessedAt.IsZero() {
-		copyEntry.AccessedAt = time.Now().UTC()
+		copyEntry.AccessedAt = now
 	}
 	if copyEntry.CreatedAt.IsZero() {
 		copyEntry.CreatedAt = copyEntry.AccessedAt
+	}
+	if cacheEntryExpired(copyEntry, now) {
+		c.deleteMemory(copyEntry.CacheKey)
+		return nil
+	}
+	var repoEntry *CacheEntry
+	if c.repo != nil {
+		// Clone before publishing to memory: getMemory mutates AccessedAt /
+		// HitCount under c.mu, so a later clone could race with a reader.
+		repoEntry = cloneCacheEntry(copyEntry)
 	}
 	c.putMemory(copyEntry)
 	if c.repo == nil {
 		return nil
 	}
-	return c.repo.Put(ctx, cloneCacheEntry(copyEntry))
+	return c.repo.Put(ctx, repoEntry)
 }
 
 // Delete removes an entry from both memory and disk.
@@ -161,6 +180,36 @@ func (c *Cache) DeleteExpired(ctx context.Context, now time.Time) (int64, error)
 	return c.repo.DeleteExpired(ctx, now)
 }
 
+// TrimDiskToBytes trims the persistent layer to maxBytes.
+func (c *Cache) TrimDiskToBytes(ctx context.Context, maxBytes int64) (int64, error) {
+	if c.repo == nil {
+		return 0, nil
+	}
+	return c.repo.TrimToBytes(ctx, maxBytes)
+}
+
+// PurgeMatching removes memory entries whose key satisfies match. It returns
+// the number of memory entries removed; persistent cleanup stays with the
+// caller's repository.
+func (c *Cache) PurgeMatching(match func(string) bool) int64 {
+	if c == nil || match == nil {
+		return 0
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var removed int64
+	for elem := c.ll.Back(); elem != nil; {
+		prev := elem.Prev()
+		item := elem.Value.(*memoryCacheEntry)
+		if match(item.entry.CacheKey) {
+			c.removeElement(elem)
+			removed++
+		}
+		elem = prev
+	}
+	return removed
+}
+
 // Status returns current cache metrics.
 func (c *Cache) Status(ctx context.Context, now time.Time) (*CacheStatus, error) {
 	st := &CacheStatus{}
@@ -192,7 +241,7 @@ func (c *Cache) Repository() CacheRepository {
 }
 
 // ---------------------------------------------------------------------------
-// memory layer
+// memory layer (putMemory takes ownership of entry; callers pass a private copy)
 // ---------------------------------------------------------------------------
 
 func (c *Cache) getMemory(cacheKey string, now time.Time) *CacheEntry {
@@ -227,12 +276,12 @@ func (c *Cache) putMemory(entry *CacheEntry) {
 	if elem := c.items[entry.CacheKey]; elem != nil {
 		item := elem.Value.(*memoryCacheEntry)
 		c.bytes -= item.size
-		item.entry = cloneCacheEntry(entry)
+		item.entry = entry
 		item.size = size
 		c.bytes += size
 		c.ll.MoveToFront(elem)
 	} else {
-		elem := c.ll.PushFront(&memoryCacheEntry{entry: cloneCacheEntry(entry), size: size})
+		elem := c.ll.PushFront(&memoryCacheEntry{entry: entry, size: size})
 		c.items[entry.CacheKey] = elem
 		c.bytes += size
 	}

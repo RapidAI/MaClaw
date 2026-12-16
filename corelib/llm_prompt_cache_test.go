@@ -1,10 +1,49 @@
 package corelib
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLLMPromptCacheKeyMatchesFingerprintJSON(t *testing.T) {
+	opts := LLMPromptCacheOptions{
+		Enabled:                      true,
+		NormalizeDeterministicParams: true,
+		IgnoreModelField:             false,
+		IgnoreUserField:              true,
+		IgnoreMetadataField:          true,
+	}
+	body := map[string]any{
+		"model":    "gpt-5.4",
+		"messages": []any{map[string]any{"role": "user", "content": []any{map[string]any{"type": "text", "text": "hello <tag> & more"}}}},
+	}
+	normalized := NormalizeLLMPromptCacheBody(body, opts)
+	key, hash, err := LLMPromptCacheKeyFromNormalized("authorized-model", "requested/model", normalized, opts)
+	if err != nil {
+		t.Fatalf("LLMPromptCacheKeyFromNormalized: %v", err)
+	}
+	canonicalBody, err := json.Marshal(normalized)
+	if err != nil {
+		t.Fatalf("marshal normalized body: %v", err)
+	}
+	reference, err := json.Marshal(map[string]any{
+		"authorized_model": "authorized-model",
+		"requested_model":  "requested/model",
+		"body":             json.RawMessage(canonicalBody),
+	})
+	if err != nil {
+		t.Fatalf("marshal reference fingerprint: %v", err)
+	}
+	sum := sha256.Sum256(reference)
+	wantHash := hex.EncodeToString(sum[:])
+	if hash != wantHash || key != "llm_resp_"+wantHash {
+		t.Fatalf("key/hash = %q/%q, want llm_resp_%s", key, hash, wantHash)
+	}
+}
 
 func TestLLMPromptCacheKeyNormalizesTransportAndDefaultNoise(t *testing.T) {
 	opts := LLMPromptCacheOptions{
@@ -58,6 +97,23 @@ func TestLLMPromptCacheableRejectsSampling(t *testing.T) {
 	if decision := LLMPromptCacheable(map[string]any{"messages": []any{}, "stream": true, "temperature": 0}, opts); !decision.Cacheable {
 		t.Fatalf("streaming transport preference should remain cacheable: %+v", decision)
 	}
+	if decision := LLMPromptCacheable(map[string]any{"messages": []any{}, "best_of": 2}, opts); decision.Cacheable || decision.Reason != "multi_choice" {
+		t.Fatalf("best_of decision = %+v, want uncacheable multi_choice", decision)
+	}
+	if decision := LLMPromptCacheable(map[string]any{"messages": []any{}, "top_k": 40}, opts); decision.Cacheable || decision.Reason != "top_k" {
+		t.Fatalf("top_k decision = %+v, want uncacheable top_k", decision)
+	}
+	if decision := LLMPromptCacheable(map[string]any{"messages": []any{}, "best_of": 1, "top_k": 0}, opts); !decision.Cacheable {
+		t.Fatalf("default best_of/top_k should remain cacheable: %+v", decision)
+	}
+}
+
+func TestLLMPromptCacheNormalizeDropsDefaultBestOf(t *testing.T) {
+	opts := LLMPromptCacheOptions{Enabled: true, NormalizeDeterministicParams: true}
+	normalized := NormalizeLLMPromptCacheBody(map[string]any{"messages": []any{}, "best_of": 1}, opts)
+	if _, ok := normalized["best_of"]; ok {
+		t.Fatalf("best_of=1 should be normalized away: %#v", normalized)
+	}
 }
 
 func TestLLMPromptCacheableRejectsStoreSideEffect(t *testing.T) {
@@ -83,6 +139,44 @@ func TestLLMPromptCacheKeyPreservesScopeAndModelCase(t *testing.T) {
 	}
 	if keyA == keyB {
 		t.Fatalf("case-distinct scope/model should not share cache key: %q", keyA)
+	}
+}
+
+func TestLLMPromptCacheConfigDefaultEnabledAndExplicitOptOutRoundTrip(t *testing.T) {
+	if !DefaultLLMPromptCacheConfig().Enabled {
+		t.Fatal("DefaultLLMPromptCacheConfig().Enabled = false, want true")
+	}
+	var missing AppConfig
+	if err := json.Unmarshal([]byte(`{}`), &missing); err != nil {
+		t.Fatalf("unmarshal empty config: %v", err)
+	}
+	if !missing.LLMPromptCache.Enabled {
+		t.Fatal("absent llm_prompt_cache should default enabled")
+	}
+	var partial AppConfig
+	if err := json.Unmarshal([]byte(`{"llm_prompt_cache":{"ttl_seconds":900}}`), &partial); err != nil {
+		t.Fatalf("unmarshal partial llm_prompt_cache: %v", err)
+	}
+	if !partial.LLMPromptCache.Enabled || partial.LLMPromptCache.TTLSeconds != 900 {
+		t.Fatalf("partial llm_prompt_cache = %#v, want enabled with ttl 900", partial.LLMPromptCache)
+	}
+	var optedOut AppConfig
+	if err := json.Unmarshal([]byte(`{"llm_prompt_cache":{"enabled":false}}`), &optedOut); err != nil {
+		t.Fatalf("unmarshal explicit opt-out: %v", err)
+	}
+	if optedOut.LLMPromptCache.Enabled {
+		t.Fatal("explicit enabled=false must stay disabled")
+	}
+	raw, err := json.Marshal(optedOut)
+	if err != nil {
+		t.Fatalf("marshal explicit opt-out: %v", err)
+	}
+	var roundTrip AppConfig
+	if err := json.Unmarshal(raw, &roundTrip); err != nil {
+		t.Fatalf("unmarshal round-trip: %v", err)
+	}
+	if roundTrip.LLMPromptCache.Enabled {
+		t.Fatalf("explicit enabled=false flipped back on after round-trip: %s", string(raw))
 	}
 }
 
@@ -181,8 +275,42 @@ func TestLLMPromptCacheShouldStoreRejectsToolCallsAndBadStatus(t *testing.T) {
 	if d := LLMPromptCacheShouldStore([]byte("not-json"), 200); d.Store || d.Reason != "invalid_json" {
 		t.Fatalf("invalid json decision = %+v", d)
 	}
+	errorBody := []byte(`{"error":{"message":"soft failure","type":"invalid_request_error"}}`)
+	if d := LLMPromptCacheShouldStore(errorBody, 200); d.Store || d.Reason != "invalid_response" {
+		t.Fatalf("error-shaped 200 body decision = %+v", d)
+	}
+	if d := LLMPromptCacheShouldStore([]byte(`{"choices":[]}`), 200); d.Store || d.Reason != "invalid_response" {
+		t.Fatalf("empty choices decision = %+v", d)
+	}
 	if d := LLMPromptCacheShouldStoreWithLimit(okBody, 200, 4); d.Store || d.Reason != "too_large" {
 		t.Fatalf("too large decision = %+v", d)
+	}
+}
+
+func TestLLMPromptCacheShouldStoreCompletionShapes(t *testing.T) {
+	anthropic := []byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"hi"}]}`)
+	if d := LLMPromptCacheShouldStore(anthropic, 200); !d.Store {
+		t.Fatalf("anthropic message should store: %+v", d)
+	}
+	if d := LLMPromptCacheShouldStore([]byte(`{"type":"message"}`), 200); d.Store || d.Reason != "invalid_response" {
+		t.Fatalf("message without content decision = %+v", d)
+	}
+	if d := LLMPromptCacheShouldStore([]byte(`{"type":"message","content":null}`), 200); !d.Store {
+		t.Fatalf("message with null content decision = %+v", d)
+	}
+	legacyFn := []byte(`{"choices":[{"message":{"role":"assistant","content":"","function_call":{"name":"lookup","arguments":"{}"}},"finish_reason":"function_call"}]}`)
+	if d := LLMPromptCacheShouldStore(legacyFn, 200); d.Store || d.Reason != "tool_calls" {
+		t.Fatalf("legacy function_call decision = %+v", d)
+	}
+	if !LLMPromptCacheResponseHasToolCall(legacyFn) {
+		t.Fatalf("legacy function_call not detected")
+	}
+	if LLMPromptCacheResponseHasToolCall([]byte(`[]`)) {
+		t.Fatalf("non-object body must not be reported as tool call")
+	}
+	emptyFn := []byte(`{"choices":[{"message":{"role":"assistant","content":"hi","function_call":{}},"finish_reason":"stop"}]}`)
+	if d := LLMPromptCacheShouldStore(emptyFn, 200); !d.Store {
+		t.Fatalf("empty function_call object should store: %+v", d)
 	}
 }
 

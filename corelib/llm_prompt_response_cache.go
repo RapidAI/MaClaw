@@ -171,7 +171,7 @@ func (c *LLMPromptResponseCache) Maintain(cfg LLMPromptCacheConfig) int {
 	}
 	cfg = cfg.WithDefaults()
 	deleted := c.DeleteExpired(cfg)
-	c.pruneDisk(cfg)
+	c.pruneDisk(cfg, "")
 	return deleted
 }
 
@@ -225,9 +225,15 @@ func (c *LLMPromptResponseCache) Set(key string, body []byte, cfg LLMPromptCache
 }
 
 func (c *LLMPromptResponseCache) Delete(key string) {
+	if c == nil {
+		return
+	}
 	c.mu.Lock()
 	delete(c.entries, key)
 	c.mu.Unlock()
+	if !c.hasDir() {
+		return
+	}
 	_ = os.Remove(c.path(key))
 }
 
@@ -246,8 +252,30 @@ func (c *LLMPromptResponseCache) DoSingleflightWithShared(ctx context.Context, k
 
 func (c *LLMPromptResponseCache) DoSingleflightWithSharedStore(ctx context.Context, key string, cfg LLMPromptCacheConfig, fn func() ([]byte, bool, error)) ([]byte, bool, bool, error) {
 	cfg = cfg.WithDefaults()
-	c.mu.Lock()
-	if flight := c.inflight[key]; flight != nil {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, false, err
+		}
+		c.mu.Lock()
+		flight := c.inflight[key]
+		if flight == nil {
+			flight = &llmPromptResponseCacheFlight{done: make(chan struct{})}
+			c.inflight[key] = flight
+			c.mu.Unlock()
+			body, store, err := fn()
+			stored := false
+			if err == nil && store {
+				stored = c.Set(key, body, cfg)
+			}
+			c.mu.Lock()
+			flight.body = append([]byte(nil), body...)
+			flight.stored = stored
+			flight.err = err
+			delete(c.inflight, key)
+			close(flight.done)
+			c.mu.Unlock()
+			return body, false, stored, err
+		}
 		wait := time.Duration(cfg.SingleflightWaitTimeoutMS) * time.Millisecond
 		done := flight.done
 		hook := c.waiterHook
@@ -257,10 +285,18 @@ func (c *LLMPromptResponseCache) DoSingleflightWithSharedStore(ctx context.Conte
 		}
 		select {
 		case <-done:
-			return append([]byte(nil), flight.body...), true, flight.stored, flight.err
+			if flight.err == nil {
+				return append([]byte(nil), flight.body...), true, flight.stored, nil
+			}
+			// The leader failed (cancelled client, upstream error). Loop instead
+			// of every waiter stampeding upstream at once: one waiter becomes the
+			// next leader and the rest join that fill. Each caller still gets its
+			// own attempt if the previous leader failed.
+			continue
 		case <-ctx.Done():
 			return nil, false, false, ctx.Err()
 		case <-time.After(wait):
+			// Timed out waiting on the leader; fill independently.
 			body, store, err := fn()
 			stored := false
 			if err == nil && store {
@@ -269,29 +305,18 @@ func (c *LLMPromptResponseCache) DoSingleflightWithSharedStore(ctx context.Conte
 			return body, false, stored, err
 		}
 	}
-	flight := &llmPromptResponseCacheFlight{done: make(chan struct{})}
-	c.inflight[key] = flight
-	c.mu.Unlock()
-	body, store, err := fn()
-	stored := false
-	if err == nil && store {
-		stored = c.Set(key, body, cfg)
-	}
-	c.mu.Lock()
-	flight.body = append([]byte(nil), body...)
-	flight.stored = stored
-	flight.err = err
-	delete(c.inflight, key)
-	close(flight.done)
-	c.mu.Unlock()
-	return body, false, flight.stored, err
 }
 
 func (c *LLMPromptResponseCache) pruneMemoryLocked(cfg LLMPromptCacheConfig) {
 	var total int64
-	items := make([]*LLMPromptResponseCacheEntry, 0, len(c.entries))
 	for _, entry := range c.entries {
 		total += entry.Size
+	}
+	if len(c.entries) <= cfg.MemoryMaxEntries && total <= cfg.MemoryMaxBytes {
+		return
+	}
+	items := make([]*LLMPromptResponseCacheEntry, 0, len(c.entries))
+	for _, entry := range c.entries {
 		items = append(items, entry)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].LastUsed.Before(items[j].LastUsed) })
@@ -331,7 +356,14 @@ func isSafeLLMPromptResponseCacheKey(key string) bool {
 	return true
 }
 
+func (c *LLMPromptResponseCache) hasDir() bool {
+	return c != nil && strings.TrimSpace(c.dir) != ""
+}
+
 func (c *LLMPromptResponseCache) readDisk(key string) (*LLMPromptResponseCacheEntry, bool) {
+	if !c.hasDir() {
+		return nil, false
+	}
 	path := c.path(key)
 	entry, ok := readLLMPromptResponseCacheDiskFile(path, key)
 	if !ok {
@@ -341,12 +373,18 @@ func (c *LLMPromptResponseCache) readDisk(key string) (*LLMPromptResponseCacheEn
 }
 
 func (c *LLMPromptResponseCache) touchDisk(key string, ts time.Time) {
+	if !c.hasDir() {
+		return
+	}
 	if err := os.Chtimes(c.path(key), ts, ts); err != nil && !os.IsNotExist(err) {
 		log.Printf("[llm_cache] touch failed: %v", err)
 	}
 }
 
 func (c *LLMPromptResponseCache) writeDisk(entry *LLMPromptResponseCacheEntry, cfg LLMPromptCacheConfig) bool {
+	if !c.hasDir() {
+		return false
+	}
 	if err := os.MkdirAll(c.dir, 0o755); err != nil {
 		log.Printf("[llm_cache] mkdir failed: %v", err)
 		return false
@@ -355,11 +393,16 @@ func (c *LLMPromptResponseCache) writeDisk(entry *LLMPromptResponseCacheEntry, c
 	if err != nil {
 		return false
 	}
+	if cfg.DiskMaxBytes > 0 && int64(len(data)) > cfg.DiskMaxBytes {
+		// The serialized envelope can exceed the body budget. Do not write an
+		// entry that the prune pass would immediately have to evict.
+		return false
+	}
 	if err := writeLLMPromptResponseCacheFileAtomic(c.path(entry.Key), data); err != nil {
 		log.Printf("[llm_cache] write failed: %v", err)
 		return false
 	}
-	c.pruneDisk(cfg)
+	c.pruneDisk(cfg, c.path(entry.Key))
 	if _, err := os.Stat(c.path(entry.Key)); err != nil {
 		if !os.IsNotExist(err) {
 			log.Printf("[llm_cache] stat after prune failed: %v", err)
@@ -400,7 +443,17 @@ func writeLLMPromptResponseCacheFileAtomic(path string, data []byte) error {
 	return nil
 }
 
-func (c *LLMPromptResponseCache) pruneDisk(cfg LLMPromptCacheConfig) {
+// pruneDisk keeps the cache directory within DiskMaxBytes using only file
+// metadata. It no longer reads and JSON-decodes every entry on each write:
+// expiration repair stays in DeleteExpired/Maintain and on-demand Get, while
+// the hot write path only stats files and evicts oldest by modification time
+// when the directory is actually over budget.
+const llmPromptResponseCacheTempStaleAfter = time.Hour
+
+func (c *LLMPromptResponseCache) pruneDisk(cfg LLMPromptCacheConfig, protectedPath string) {
+	if !c.hasDir() {
+		return
+	}
 	files, err := os.ReadDir(c.dir)
 	if err != nil {
 		return
@@ -410,32 +463,42 @@ func (c *LLMPromptResponseCache) pruneDisk(cfg LLMPromptCacheConfig) {
 		mod  time.Time
 		size int64
 	}
-	now := time.Now()
 	items := make([]diskItem, 0, len(files))
 	var total int64
 	for _, file := range files {
 		if file.IsDir() {
 			continue
 		}
-		if isLLMPromptResponseCacheTempFile(file.Name()) {
-			_ = os.Remove(filepath.Join(c.dir, file.Name()))
+		name := file.Name()
+		path := filepath.Join(c.dir, name)
+		if isLLMPromptResponseCacheTempFile(name) {
+			// A concurrent Set creates its temp file before renaming it into
+			// place. Only remove leftovers old enough that no live writer can
+			// still own them; deleting a fresh temp file makes that write fail.
+			info, err := file.Info()
+			if err != nil || time.Since(info.ModTime()) > llmPromptResponseCacheTempStaleAfter {
+				_ = os.Remove(path)
+			}
 			continue
 		}
-		if !strings.HasSuffix(file.Name(), ".json") {
-			continue
-		}
-		path := filepath.Join(c.dir, file.Name())
-		entry, ok := readLLMPromptResponseCacheDiskFile(path, "")
-		if !ok || now.After(entry.ExpiresAt) {
-			_ = os.Remove(path)
+		if !strings.HasSuffix(name, ".json") {
 			continue
 		}
 		info, err := file.Info()
 		if err != nil {
 			continue
 		}
-		items = append(items, diskItem{path: path, mod: info.ModTime(), size: info.Size()})
-		total += info.Size()
+		size := info.Size()
+		total += size
+		if protectedPath != "" && path == protectedPath {
+			// The entry just written by this Set must never be the victim of
+			// its own prune pass, even when a coarse mtime makes it look oldest.
+			continue
+		}
+		items = append(items, diskItem{path: path, mod: info.ModTime(), size: size})
+	}
+	if total <= cfg.DiskMaxBytes {
+		return
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].mod.Before(items[j].mod) })
 	for total > cfg.DiskMaxBytes && len(items) > 0 {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RapidAI/CodeClaw/corelib"
 	"github.com/RapidAI/CodeClaw/hub/internal/llmcache"
 	"github.com/RapidAI/CodeClaw/hub/internal/store"
 )
@@ -70,17 +71,20 @@ type hubLLMPromptCacheEntryDetailResponse struct {
 }
 
 func defaultHubLLMPromptCacheConfig() HubLLMPromptCacheConfig {
+	// Derive the shared defaults from corelib so desktop, Hub and HubCenter
+	// cannot drift apart on TTL, memory/disk limits or key options.
+	shared := corelib.DefaultLLMPromptCacheConfig()
 	return HubLLMPromptCacheConfig{
-		Enabled:                      true,
-		TTLSeconds:                   1800,
-		MemoryMaxEntries:             256,
-		MemoryMaxBytes:               8 << 20,
-		DiskMaxBytes:                 64 << 20,
-		NormalizeDeterministicParams: true,
-		IgnoreModelField:             true,
-		IgnoreUserField:              true,
-		IgnoreMetadataField:          true,
-		SingleflightWaitTimeoutMS:    15000,
+		Enabled:                      shared.Enabled,
+		TTLSeconds:                   shared.TTLSeconds,
+		MemoryMaxEntries:             shared.MemoryMaxEntries,
+		MemoryMaxBytes:               shared.MemoryMaxBytes,
+		DiskMaxBytes:                 shared.DiskMaxBytes,
+		NormalizeDeterministicParams: shared.NormalizeDeterministicParams,
+		IgnoreModelField:             shared.IgnoreModelField,
+		IgnoreUserField:              shared.IgnoreUserField,
+		IgnoreMetadataField:          shared.IgnoreMetadataField,
+		SingleflightWaitTimeoutMS:    shared.SingleflightWaitTimeoutMS,
 	}
 }
 

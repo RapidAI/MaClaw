@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,6 +42,18 @@ func (s *promptCacheMaintenanceStub) TrimDiskToBytes(context.Context, int64) (in
 
 func (s *promptCacheMaintenanceStub) Status(context.Context, time.Time) (*llmcache.Status, error) {
 	return &llmcache.Status{}, nil
+}
+
+func TestDefaultHubLLMPromptCacheConfigSharesCoreDefaults(t *testing.T) {
+	shared := corelib.DefaultLLMPromptCacheConfig()
+	cfg := defaultHubLLMPromptCacheConfig()
+	if cfg.Enabled != shared.Enabled || cfg.TTLSeconds != shared.TTLSeconds ||
+		cfg.MemoryMaxEntries != shared.MemoryMaxEntries || cfg.MemoryMaxBytes != shared.MemoryMaxBytes ||
+		cfg.DiskMaxBytes != shared.DiskMaxBytes || cfg.NormalizeDeterministicParams != shared.NormalizeDeterministicParams ||
+		cfg.IgnoreModelField != shared.IgnoreModelField || cfg.IgnoreUserField != shared.IgnoreUserField ||
+		cfg.IgnoreMetadataField != shared.IgnoreMetadataField || cfg.SingleflightWaitTimeoutMS != shared.SingleflightWaitTimeoutMS {
+		t.Fatalf("hub defaults drifted from corelib: %#v vs %#v", cfg, shared)
+	}
 }
 
 func TestLLMPromptCacheableRequiresDeterministicRequestShape(t *testing.T) {
@@ -265,6 +278,65 @@ func TestPromptCacheLookupIsTenantScoped(t *testing.T) {
 	}
 	if !ok || !strings.Contains(string(resp), "tenant-a") {
 		t.Fatalf("expected tenant a cache hit, ok=%v resp=%s", ok, string(resp))
+	}
+}
+
+func TestPromptCacheCorruptOrInvalidEntryIsDroppedAsMiss(t *testing.T) {
+	cache := llmcache.New(nil, llmcache.Config{MemoryMaxEntries: 8, MemoryMaxBytes: 1 << 20})
+	model := &llmservice.AuthorizedModel{Name: "auto", ProviderIDs: []string{"provider-a"}}
+	body := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "repeat this"}}}
+	cfg := defaultHubLLMPromptCacheConfig()
+	ctx := withLLMPromptCacheTenant(context.Background(), "tenant_a")
+	cacheKey, _, err := llmPromptCacheKey(model, body, "auto", cfg)
+	if err != nil {
+		t.Fatalf("cache key: %v", err)
+	}
+	key := tenantScopedLLMPromptCacheKey(ctx, cacheKey)
+	now := time.Now().UTC()
+	putRaw := func(payload string) {
+		t.Helper()
+		if err := cache.Put(ctx, &store.LLMPromptCacheEntry{
+			CacheKey: key, Payload: []byte(payload), PayloadBytes: int64(len(payload)), CreatedAt: now, AccessedAt: now,
+		}); err != nil {
+			t.Fatalf("put raw entry: %v", err)
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{name: "invalid json", payload: `{"status_code":200,"body":`},
+		{name: "old tool-call entry", payload: `{"status_code":200,"body":{"id":"old","choices":[{"index":0,"message":{"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}}`},
+		{name: "non-2xx entry", payload: `{"status_code":500,"body":{"error":"upstream failed"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			putRaw(tc.payload)
+			resp, _, _, _, _, ok, err := getCachedAuthorizedModelResponse(ctx, cache, model, body, "auto", cfg)
+			if err != nil || ok || len(resp) != 0 {
+				t.Fatalf("lookup ok=%v err=%v resp=%s, want clean miss", ok, err, resp)
+			}
+			if entry, err := cache.Get(ctx, key); err != nil || entry != nil {
+				t.Fatalf("invalid entry was not dropped: entry=%#v err=%v", entry, err)
+			}
+		})
+	}
+}
+
+type promptCacheErrorStub struct {
+	*promptCacheMaintenanceStub
+}
+
+func (promptCacheErrorStub) Get(context.Context, string) (*store.LLMPromptCacheEntry, error) {
+	return nil, io.ErrUnexpectedEOF
+}
+
+func TestPromptCacheReadErrorFallsBackToMiss(t *testing.T) {
+	model := &llmservice.AuthorizedModel{Name: "auto", ProviderIDs: []string{"provider-a"}}
+	body := map[string]any{"messages": []any{map[string]any{"role": "user", "content": "repeat this"}}}
+	resp, _, _, _, _, ok, err := getCachedAuthorizedModelResponse(context.Background(), promptCacheErrorStub{&promptCacheMaintenanceStub{}}, model, body, "auto", defaultHubLLMPromptCacheConfig())
+	if err != nil || ok || len(resp) != 0 {
+		t.Fatalf("cache read error = ok:%v err:%v resp:%s, want miss without error", ok, err, resp)
 	}
 }
 

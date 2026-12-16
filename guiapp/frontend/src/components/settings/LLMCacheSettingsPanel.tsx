@@ -15,7 +15,7 @@ type LLMCacheSettingsPanelProps = {
 const textForLang = localizeText;
 
 const defaults = {
-    enabled: false,
+    enabled: true,
     openai_enabled: true,
     anthropic_enabled: true,
     stream_synthesis_enabled: true,

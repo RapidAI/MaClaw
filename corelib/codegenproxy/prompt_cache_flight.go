@@ -369,6 +369,16 @@ func resolvePromptCacheKey(chatBody []byte, normalizedModel, originalModel strin
 	if json.Unmarshal(chatBody, &parsed) != nil {
 		return "", "invalid_json"
 	}
+	return resolvePromptCacheKeyFromParsed(parsed, normalizedModel, originalModel)
+}
+
+// resolvePromptCacheKeyFromParsed is the shared key decision for /v1/chat/completions
+// and /v1/responses. Both surfaces must use promptCacheOptions so user/metadata
+// tracing noise cannot split the same prompt into two cache entries.
+func resolvePromptCacheKeyFromParsed(parsed map[string]any, normalizedModel, originalModel string) (string, string) {
+	if parsed == nil {
+		return "", "invalid_json"
+	}
 	opts := promptCacheOptions()
 	if decision := corelib.LLMPromptCacheable(parsed, opts); !decision.Cacheable {
 		return "", decision.Reason
@@ -378,6 +388,28 @@ func resolvePromptCacheKey(chatBody []byte, normalizedModel, originalModel strin
 		return "", "key_error"
 	}
 	return key, ""
+}
+
+// validatePromptCacheChatPayload accepts chat.completion payloads that may be
+// stored or served by the exact-match codegen proxy cache. Tool-call payloads
+// are allowed here; error objects, Responses-shaped bodies and empty choice
+// arrays are rejected so a bad entry can never be stored or served as a hit.
+func validatePromptCacheChatPayload(chatRespBody []byte, statusCode int) (bool, string) {
+	if len(chatRespBody) == 0 {
+		return false, "empty_payload"
+	}
+	maxBytes := corelib.DefaultLLMPromptCacheMaxResponseBytes
+	store := corelib.LLMPromptCacheShouldStoreWithLimit(chatRespBody, statusCode, maxBytes)
+	if !store.Store && store.Reason != "tool_calls" {
+		return false, store.Reason
+	}
+	var chat struct {
+		Choices []json.RawMessage `json:"choices"`
+	}
+	if json.Unmarshal(chatRespBody, &chat) != nil || len(chat.Choices) == 0 {
+		return false, "missing_choices"
+	}
+	return true, ""
 }
 
 // storePromptCacheChatPayload stores an upstream chat.completion body when policy allows.
@@ -390,13 +422,10 @@ func (s *Server) storePromptCacheChatPayload(ctx context.Context, promptCache *l
 	if s == nil || promptCache == nil || cacheKey == "" || len(chatRespBody) == 0 {
 		return false, "empty_payload"
 	}
-	maxBytes := corelib.DefaultLLMPromptCacheMaxResponseBytes
-	store := corelib.LLMPromptCacheShouldStoreWithLimit(chatRespBody, statusCode, maxBytes)
-	if !store.Store {
-		// Allow tool_calls / function_call payloads through for exact-match proxy cache.
-		if store.Reason != "tool_calls" {
-			return false, store.Reason
-		}
+	// Tool-call payloads are allowed through for exact-match proxy cache;
+	// everything else must pass the shared store policy and chat shape check.
+	if ok, reason := validatePromptCacheChatPayload(chatRespBody, statusCode); !ok {
+		return false, reason
 	}
 	entry := &llmpool.CacheEntry{
 		CacheKey:     cacheKey,
