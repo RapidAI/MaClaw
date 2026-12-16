@@ -431,7 +431,7 @@ func codingRequestNeedsPlanFallback(userText string) bool {
 // read/search primitives.  It is used for both local and remote workbenches.
 func isCodingInquiryTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "list_directory", "glob", "read_file", "search_files", "search_file", "bash", "ocr_recognize",
+	case "list_directory", "glob", "read_file", "search_files", "search_file", "bash", "ssh", "ocr_recognize",
 		"ssh_read_file", "ssh_list_dir", "ssh_bash", "ssh_check_task",
 		codeNavigationToolName, codeSearchToolName, "coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
 		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
@@ -488,7 +488,7 @@ func filterCodingInquiryTools(tools []map[string]interface{}) []map[string]inter
 // workflow merely because it is executed locally.
 func isCodingOperationalTool(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "glob", "ripgrep", "read_file", "list_directory", "bash", "ocr_recognize", codeNavigationToolName, codeSearchToolName,
+	case "glob", "ripgrep", "read_file", "list_directory", "bash", "ssh", "ocr_recognize", codeNavigationToolName, codeSearchToolName,
 		"coding_knowledge_search", "knowledge_search", "knowledge_image_search", "memory_search",
 		"data_ontology_readiness", "data_ontology_search_terms", "data_ontology_get_term",
 		"data_ontology_check_answerable", "data_ontology_ask",

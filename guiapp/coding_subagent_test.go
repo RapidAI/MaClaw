@@ -402,18 +402,76 @@ func TestCodingSubAgentOperationalTaskUsesFocusedNonMutatingTools(t *testing.T) 
 		task:     &TaskItem{Index: 1, Title: "Run the app", Description: "run the app", RequestKind: codingRequestOperational},
 	}
 	names := codingSubAgentToolDefinitionNamesForTest(cb.BuildTools("run the app"))
-	for _, want := range []string{"bash", "read_file", "Glob", "ripgrep", codeNavigationToolName, codeSearchToolName} {
+	// bash is offered on an operational surface, and the bash guard rejects
+	// raw ssh/scp by redirecting to the builtin ssh tool. The builtin ssh
+	// tool must therefore accompany bash here; excluding it left the model
+	// with a redirect whose target did not exist.
+	for _, want := range []string{"bash", "ssh", "read_file", "Glob", "ripgrep", codeNavigationToolName, codeSearchToolName} {
 		if !containsStringForTest(names, want) {
 			t.Fatalf("operational BuildTools missing %q; got %#v", want, names)
 		}
 	}
-	for _, forbidden := range []string{"ssh", "web_search", "web_fetch", "write_file", "edit_file", "edit_lines", codingSubAgentSpawnToolName, codingAgentTodoToolName, "manage_skill", "call_mcp_tool"} {
+	for _, forbidden := range []string{"ssh_bash", "ssh_write_file", "web_search", "web_fetch", "write_file", "edit_file", "edit_lines", codingSubAgentSpawnToolName, codingAgentTodoToolName, "manage_skill", "call_mcp_tool"} {
 		if containsStringForTest(names, forbidden) {
 			t.Fatalf("operational BuildTools exposed %q; got %#v", forbidden, names)
 		}
 	}
 	if codingTaskShouldEnableSourcePreview(cb.task) {
 		t.Fatal("operational task must not open the source preview")
+	}
+}
+
+func TestCodingSubAgentCommandSurfacesPairBashWithBuiltinSSH(t *testing.T) {
+	// The bash guard rejects raw ssh/scp with a redirect to the builtin ssh
+	// tool. Any full-environment local posture that offers bash must offer
+	// that redirect target too; otherwise the guard dead-ends the model.
+	for _, kind := range []codingRequestKind{codingRequestImplementation, codingRequestOperational, codingRequestInquiry} {
+		cb := &codingSubAgentCallbacks{
+			subagent: &CodingSubAgent{projectPath: t.TempDir(), fullEnvironment: true},
+			task:     &TaskItem{Index: 1, Title: "task", Description: "work", RequestKind: kind},
+		}
+		names := codingSubAgentToolDefinitionNamesForTest(cb.BuildTools("work"))
+		if !containsStringForTest(names, "bash") || !containsStringForTest(names, "ssh") {
+			t.Fatalf("kind=%s surface must pair bash with builtin ssh; got %#v", kind, names)
+		}
+		if !isCodingOperationalTool("ssh") || !isCodingInquiryTool("ssh") {
+			t.Fatalf("kind=%s guard predicates must admit builtin ssh", kind)
+		}
+	}
+	goal := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir(), fullEnvironment: true},
+		task:     &TaskItem{Index: 1, Title: "plan", Description: "plan work"},
+		reqCtx:   "[系统续接][plan]",
+	}
+	goalNames := codingSubAgentToolDefinitionNamesForTest(goal.BuildTools("plan"))
+	if containsStringForTest(goalNames, "ssh") {
+		t.Fatalf("goal plan must not gain ssh: %#v", goalNames)
+	}
+
+	inquiry := &codingSubAgentCallbacks{
+		subagent: &CodingSubAgent{projectPath: t.TempDir(), fullEnvironment: true},
+		task:     &TaskItem{Index: 1, Title: "inspect remote host", Description: "answer read-only", RequestKind: codingRequestInquiry},
+	}
+	upload := inquiry.executeToolWithOutcome("ssh", `{"action":"upload","session_id":"s","local_path":"inside.txt","remote_path":"/tmp/inside.txt"}`)
+	if upload.Outcome != codingToolOutcomeBlocked {
+		t.Fatalf("inquiry ssh upload must be blocked: %#v", upload)
+	}
+	writeCmd := inquiry.executeToolWithOutcome("ssh", `{"action":"exec","session_id":"s","command":"rm -rf /tmp/x"}`)
+	if writeCmd.Outcome != codingToolOutcomeBlocked {
+		t.Fatalf("inquiry ssh mutating command must be blocked: %#v", writeCmd)
+	}
+	readCmd := inquiry.executeToolWithOutcome("ssh", `{"action":"exec","session_id":"s","command":"uname -m"}`)
+	if readCmd.Outcome == codingToolOutcomeBlocked || !strings.Contains(readCmd.Text, "host handler missing") {
+		t.Fatalf("inquiry ssh read-only command must reach the host client: %#v", readCmd)
+	}
+
+	opWithSSH := buildCodingSubAgentSystemPrompt(&TaskItem{Index: 1, Title: "run", RequestKind: codingRequestOperational}, t.TempDir(), "", "", nil, codingSystemPromptOptions{hostSSH: true})
+	if !strings.Contains(opWithSSH, "内置 ssh 工具") {
+		t.Fatalf("operational prompt with host ssh must mention the builtin ssh tool")
+	}
+	opLean := buildCodingSubAgentSystemPrompt(&TaskItem{Index: 1, Title: "run", RequestKind: codingRequestOperational}, t.TempDir(), "", "", nil)
+	if strings.Contains(opLean, "内置 ssh 工具") {
+		t.Fatalf("operational prompt without host ssh must not name an uncallable tool")
 	}
 }
 

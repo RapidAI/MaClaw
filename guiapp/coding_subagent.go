@@ -1968,7 +1968,7 @@ func (c *codingSubAgentCallbacks) BuildSystemPrompt(userText string, isFirstTurn
 	}
 	fullEnv := c != nil && c.subagent != nil && c.subagent.isFullEnvironment()
 	operational := c != nil && codingTaskLooksOperational(c.task)
-	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorSurfaceOffers()})
+	prompt := buildCodingSubAgentSystemPrompt(c.task, c.subagent.projectPath, c.reqCtx, c.designCtx, c.prevOutputs, codingSystemPromptOptions{advisorEnabled: c.codingAdvisorSurfaceOffers(), hostSSH: fullEnv})
 	inspectionRole := c != nil && c.subagent != nil && c.subagent.nestDepth > 0 &&
 		(c.subagent.role == codingRoleExplorer || c.subagent.role == codingRoleReviewer)
 	if c != nil && c.subagent != nil && c.subagent.nestDepth > 0 {
@@ -2304,6 +2304,15 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 	if c.codingAdvisorOn() && c.task != nil {
 		tools = append(tools, buildCodingAdvisorToolDefinition())
 	}
+	// The host SSH client is decided before posture filters, together with
+	// bash: every full-environment posture that may run a local command lists
+	// ssh as well, because the bash guard rejects raw ssh/scp and redirects
+	// to this tool. A posture or role that does not allow command execution
+	// (goal plan, read-only inspection roles) drops it through its own
+	// allow-list below instead of the surface contradicting the guard.
+	if c.subagent != nil && c.subagent.isFullEnvironment() {
+		tools = append(tools, buildCodingLocalSSHToolDefinition())
+	}
 	if c.task != nil && taskIsGoalPlanPhase(c.task, c.reqCtx) {
 		tools = filterGoalPlanPhaseTools(tools)
 		tools = filterCodingStaticCompatibilitySurface(codingStaticCompatibilityHostLocal, tools)
@@ -2327,7 +2336,6 @@ func (c *codingSubAgentCallbacks) BuildTools(userText string) []map[string]inter
 	// Always on for the full workbench; task wording cannot add or remove them.
 	if c.subagent != nil && c.subagent.isFullEnvironment() {
 		tools = append(tools, buildCodingFullEnvExtraToolDefinitions()...)
-		tools = append(tools, buildCodingLocalSSHToolDefinition())
 	}
 	// Nested explorer/reviewer still need research helpers even without full env.
 	if c.subagent != nil && !c.subagent.isFullEnvironment() && c.subagent.nestDepth > 0 {
@@ -19824,6 +19832,9 @@ func appendCodingWorkspaceProbe(prompt *string, c *codingSubAgentCallbacks) {
 type codingSystemPromptOptions struct {
 	// advisorEnabled lets the prompt mention the review-slot advisor.
 	advisorEnabled bool
+	// hostSSH reports that the rendered surface carries the builtin ssh tool,
+	// so the prompt may mention it without naming an uncallable tool.
+	hostSSH bool
 }
 
 func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, designCtx string, prevOutputs []string, opts ...codingSystemPromptOptions) string {
@@ -19851,7 +19862,11 @@ func buildCodingSubAgentSystemPrompt(task *TaskItem, projectPath, reqCtx, design
 
 ## 允许
 - list_directory / glob / read_file / bash（以及只读搜索）定位并启动程序。
-- 不知道名字、问的是行为或模块在哪时用 code_search。已知符号和调用边仍用 code_navigation。精确文本用 ripgrep。
+`)
+		if len(opts) > 0 && opts[0].hostSSH {
+			b.WriteString("- 需要连接其他主机或平台（如 Linux/macOS/远程构建机）时，用内置 ssh 工具（connect → exec/upload/download）；不要用 bash 直接执行 ssh/scp。\n")
+		}
+		b.WriteString(`- 不知道名字、问的是行为或模块在哪时用 code_search。已知符号和调用边仍用 code_navigation。精确文本用 ripgrep。
 - 仅当没有可执行产物时，用已有 build 脚本编译一次再运行。
 
 ## 禁止
@@ -20421,7 +20436,27 @@ func (c *codingSubAgentCallbacks) guardCodingSSHArgs(args map[string]interface{}
 	if c == nil {
 		return codingScopeReply{text: "coding subagent is unavailable"}
 	}
-	switch classifySSHToolAction(sshStringArg(args, "action")) {
+	action := classifySSHToolAction(sshStringArg(args, "action"))
+	// A repository inquiry is read-only by contract. ssh is offered there so
+	// the raw-ssh redirect has a target, but it must not become a write or
+	// file-transport channel on that posture.
+	if c.task != nil && codingTaskLooksInquiry(c.task) {
+		switch action {
+		case sshToolActionUpload, sshToolActionDownload:
+			return codingScopeReply{text: "ssh upload/download is unavailable for a read-only repository inquiry"}
+		case sshToolActionConnect:
+			if command := strings.TrimSpace(sshStringArg(args, "initial_command")); command != "" {
+				if msg := rejectCodingInquiryShellCommand(command); msg != "" {
+					return codingScopeReply{text: msg}
+				}
+			}
+		case sshToolActionExec, sshToolActionExecBackground:
+			if msg := rejectCodingInquiryShellCommand(sshStringArg(args, "command")); msg != "" {
+				return codingScopeReply{text: msg}
+			}
+		}
+	}
+	switch action {
 	case sshToolActionConnect:
 		if command := strings.TrimSpace(sshStringArg(args, "initial_command")); command != "" {
 			if msg := c.guardCodingRemoteShellCommand(command); msg != "" {
