@@ -68,6 +68,10 @@ type mcpCreateArgs struct {
 	// CloudAgentID reuses an existing cloud agent instead of creating one.
 	// It is set by 布宝's routed create path, not by the MCP tool schema.
 	CloudAgentID string
+	// PermissionMode is the workbench authorization tier pinned on the newly
+	// created local task at dispatch ("" = follow the global setting). It is
+	// set by 布宝's routed create path, not by the MCP tool schema.
+	PermissionMode string
 	// ArgError is a parse failure, such as an ssh_port outside 1..65535.
 	ArgError string
 }

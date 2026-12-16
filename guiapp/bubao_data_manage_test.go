@@ -19,14 +19,15 @@ func TestBubaoDataCatalogCoversEveryDomain(t *testing.T) {
 		t.Fatalf("catalog is empty")
 	}
 	want := map[string]bool{
-		"task":     false,
-		"schedule": false,
-		"config":   false,
-		"skill":    false,
-		"mcp":      false,
-		"session":  false,
-		"memory":   false,
+		"task":      false,
+		"schedule":  false,
+		"config":    false,
+		"skill":     false,
+		"mcp":       false,
+		"session":   false,
+		"memory":    false,
 		"knowledge": false,
+		"incident":  false,
 	}
 	seen := map[string]bool{}
 	for _, domain := range domains {
@@ -158,9 +159,10 @@ func TestBubaoDataCatalogActionsAreAllReachable(t *testing.T) {
 	for _, domain := range BubaoDataCatalog() {
 		for _, action := range domain.Actions {
 			switch action.ID {
-			case "task.list", "task.read", "schedule.list", "config.read",
+			case "task.list", "task.read", "schedule.list", "config.read", "config.schema",
 				"skill.list", "mcp.list", "session.list", "session.read",
-				"session.search", "memory.list", "knowledge.list":
+				"session.search", "memory.list", "knowledge.list",
+				"incident.list", "incident.read":
 				continue
 			}
 			// 其余都是写动作：写入口必须认得它。

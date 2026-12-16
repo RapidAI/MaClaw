@@ -21,6 +21,7 @@ import { resetBubaoMbotReportsForTests } from '../bubaoMbot';
 import { getBubaoUnreadCount, resetBubaoUnreadForTests } from '../bubaoUnread';
 import { getBubaoReturnCloudTask, getBubaoReturnTask, noteBubaoReturnTask, resetBubaoReturnTaskForTests } from '../bubaoReturn';
 import { dismissBubaoCover, getBubaoCoverOpen, resetBubaoCoverForTests } from '../bubaoCover';
+import { resetBubaoPermissionForTests } from '../bubaoPermission';
 import { BUBAO_VOICE_STORAGE_KEY } from '../bubaoVoice';
 import { BUBAO_BOARD_MAX_WIDTH, BUBAO_BOARD_MIN_WIDTH, BUBAO_BOARD_WIDTH_STORAGE_KEY, bubaoBoardWidthLimit, clampBubaoBoardWidth } from '../BubaoWorkbench';
 import { resetBubaoDefaultImageIconForTests } from '../bubaoFileIcon';
@@ -56,6 +57,8 @@ const {
     bubaoSendCommandMock,
     bubaoSteerTaskMock,
     bubaoImproveTaskMock,
+    bubaoOpsTurnMock,
+    bubaoOpsConfirmMock,
     bubaoTaskStatusMock,
     listTasksMock,
     bubaoComposeReplyMock,
@@ -109,6 +112,8 @@ const {
     bubaoSendCommandMock: vi.fn(),
     bubaoSteerTaskMock: vi.fn(),
     bubaoImproveTaskMock: vi.fn(),
+    bubaoOpsTurnMock: vi.fn(),
+    bubaoOpsConfirmMock: vi.fn(),
     bubaoTaskStatusMock: vi.fn(),
     listTasksMock: vi.fn(),
     bubaoComposeReplyMock: vi.fn(),
@@ -213,6 +218,8 @@ vi.mock('../../../../wailsjs/go/main/App', () => ({
     toolsCall: (...args: unknown[]) => toolsCallMock(...args),
     localRelayMCP: (...args: unknown[]) => localRelayMCPMock(...args),
     BubaoCreateTask: (...args: unknown[]) => bubaoCreateTaskMock(...args),
+    BubaoOpsTurn: (...args: unknown[]) => bubaoOpsTurnMock(...args),
+    BubaoOpsConfirm: (...args: unknown[]) => bubaoOpsConfirmMock(...args),
     BubaoAnalyzeIntent: (...args: unknown[]) => bubaoAnalyzeIntentMock(...args),
     BubaoAnalyzeBoardIntent: (...args: unknown[]) => bubaoAnalyzeBoardIntentMock(...args),
     BubaoInspectFiles: (...args: unknown[]) => bubaoInspectFilesMock(...args),
@@ -484,6 +491,8 @@ describe('布宝工作台', () => {
         resetBubaoReturnTaskForTests();
         // 盖子开闭的发布值同样住在模块级（bubaoCover.ts），面板标题条读它让位。
         resetBubaoCoverForTests();
+        // 授权档位住在模块内存（bubaoPermission.ts），每个用例从「跟随全局」开始。
+        resetBubaoPermissionForTests();
         // 右上角窗口控制对的回调也是跨用例共享的 mock。
         bubaoHideWindowMock.mockReset();
         bubaoMaximizeToggleMock.mockReset();
@@ -536,6 +545,11 @@ describe('布宝工作台', () => {
         bubaoSendCommandMock.mockResolvedValue({ project_path: 'D:/work/tasks/made', status: 'running', name: 'made', task_id: 'task-made' });
         bubaoImproveTaskMock.mockReset();
         bubaoImproveTaskMock.mockResolvedValue({ sent: true, satisfied: false, command: '把并发调到 16 再跑一遍', summary: '我把并发调大了' });
+        // 运维循环：默认不接手（返回 null），老用例照旧走派活路径。
+        bubaoOpsTurnMock.mockReset();
+        bubaoOpsTurnMock.mockResolvedValue(null);
+        bubaoOpsConfirmMock.mockReset();
+        bubaoOpsConfirmMock.mockResolvedValue(null);
         bubaoComposeReplyMock.mockReset();
     // 没有模型时后端回空：宿主那句留在屏幕上，不动。
     bubaoComposeReplyMock.mockResolvedValue({ reply: '', source: 'template' });
@@ -897,6 +911,68 @@ describe('布宝工作台', () => {
         expect(screen.getByTestId('bubao-model-pick')).toBeTruthy();
         fireEvent.mouseDown(screen.getByTestId('bubao-draft'));
         expect(screen.queryByTestId('bubao-model-pick')).toBeNull();
+    });
+
+    // P0-3 工作台授权选择框：四档与 agent 输入区同构；默认跟随全局保持旧调用
+    // 形状，明确选了档位才随任务带 permission_mode，且改档只影响之后的活。
+    it('授权选择框四档齐全，选了档位就随任务带 permission_mode', async () => {
+        renderDesk();
+        await openWorkbench();
+        const trigger = await screen.findByTestId('bubao-permission-mode');
+        expect(trigger).toHaveAttribute('data-permission-mode', 'global');
+        expect(trigger.textContent || '').toContain('跟随全局');
+        fireEvent.click(trigger);
+        expect(screen.getByTestId('bubao-permission-menu')).toBeTruthy();
+        for (const mode of ['global', 'request', 'workspace', 'full']) {
+            expect(screen.getByTestId(`bubao-permission-option-${mode}`)).toBeTruthy();
+        }
+        fireEvent.click(screen.getByTestId('bubao-permission-option-workspace'));
+        expect(screen.queryByTestId('bubao-permission-menu')).toBeNull();
+        expect(screen.getByTestId('bubao-permission-mode')).toHaveAttribute('data-permission-mode', 'workspace');
+        expect(screen.getByTestId('bubao-permission-mode').textContent || '').toContain('智能授权');
+        sendDraft('把材料整理成周报');
+        await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalled());
+        const opts = bubaoCreateRoutedTaskMock.mock.calls[0][0] as { permission_mode?: string };
+        expect(opts.permission_mode).toBe('workspace');
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+    });
+
+    it('选始终授权先过风险确认框，取消不生效，勾选确认后才生效', async () => {
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-permission-mode'));
+        fireEvent.click(screen.getByTestId('bubao-permission-option-full'));
+        const dialog = await screen.findByTestId('ai-full-control-confirm-dialog');
+        // 文案要说明这是工作台会话级，而不是全局持久化。
+        expect(dialog.textContent || '').toContain('只在布宝工作台生效');
+        fireEvent.click(screen.getByTestId('ai-full-control-confirm-cancel'));
+        await waitFor(() => expect(screen.queryByTestId('ai-full-control-confirm-dialog')).toBeNull());
+        expect(screen.getByTestId('bubao-permission-mode')).toHaveAttribute('data-permission-mode', 'global');
+
+        fireEvent.click(screen.getByTestId('bubao-permission-mode'));
+        fireEvent.click(screen.getByTestId('bubao-permission-option-full'));
+        const accept = await screen.findByTestId('ai-full-control-confirm-accept') as HTMLButtonElement;
+        expect(accept.disabled).toBe(true);
+        fireEvent.click(within(screen.getByTestId('ai-full-control-confirm-ack')).getByRole('checkbox'));
+        expect(accept.disabled).toBe(false);
+        fireEvent.click(accept);
+        await waitFor(() => expect(screen.queryByTestId('ai-full-control-confirm-dialog')).toBeNull());
+        expect(screen.getByTestId('bubao-permission-mode')).toHaveAttribute('data-permission-mode', 'full');
+        sendDraft('把材料整理成周报');
+        await waitFor(() => expect(bubaoCreateRoutedTaskMock).toHaveBeenCalled());
+        const opts = bubaoCreateRoutedTaskMock.mock.calls[0][0] as { permission_mode?: string };
+        expect(opts.permission_mode).toBe('full');
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+    });
+
+    it('Esc 只收授权菜单，不收盖子', async () => {
+        renderDesk();
+        await openWorkbench();
+        fireEvent.click(await screen.findByTestId('bubao-permission-mode'));
+        expect(screen.getByTestId('bubao-permission-menu')).toBeTruthy();
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByTestId('bubao-permission-menu')).toBeNull();
+        expect(screen.getByTestId('bubao-cover')).toBeTruthy();
     });
 
     it('挑的那个没赶上要说清楚', async () => {
@@ -1369,6 +1445,49 @@ describe('布宝工作台', () => {
         expect(replyText()).not.toContain('事项');
         expect(toolsCallMock).not.toHaveBeenCalled();
         expect(localRelayMCPMock).not.toHaveBeenCalled();
+    });
+
+    it('配置意图交给布宝运维循环直接处理，不派活也不调工具', async () => {
+        bubaoOpsTurnMock.mockResolvedValueOnce({
+            handled: true,
+            status: 'done',
+            reply: '设置改好了，启动弹窗以后不再出现。',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把设置里的启动弹窗关掉');
+        await waitFor(() => expect(bubaoOpsTurnMock).toHaveBeenCalled());
+        const req = bubaoOpsTurnMock.mock.calls[0][0] as { text?: string; lang?: string };
+        expect(req.text).toBe('把设置里的启动弹窗关掉');
+        expect(typeof req.lang).toBe('string');
+        await waitFor(() => expect(replyText()).toContain('设置改好了'));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
+        expect(saveConfigMock).not.toHaveBeenCalled();
+        expect(toolsCallMock).not.toHaveBeenCalled();
+    });
+
+    it('运维循环停在确认门时，点头后调用确认绑定而不是派活', async () => {
+        bubaoOpsTurnMock.mockResolvedValueOnce({
+            handled: true,
+            status: 'needs_confirm',
+            reply: '这一步要你点头：改配置。',
+            pending_token: 'ops-token-1',
+        });
+        bubaoOpsConfirmMock.mockResolvedValueOnce({
+            handled: true,
+            status: 'done',
+            reply: '照你点头的办了：配置改好了。',
+        });
+        renderDesk();
+        await openWorkbench();
+        sendDraft('把设置里的机器人令牌换成新的');
+        await screen.findByTestId('bubao-confirm');
+        expect(document.getElementById('bubao-confirm-question')?.textContent || '').toContain('要你点头');
+        expect(bubaoOpsConfirmMock).not.toHaveBeenCalled();
+        fireEvent.click(screen.getByTestId('bubao-confirm'));
+        await waitFor(() => expect(bubaoOpsConfirmMock).toHaveBeenCalledWith('ops-token-1'));
+        await waitFor(() => expect(replyText()).toContain('照你点头的办了'));
+        expect(bubaoCreateTaskMock).not.toHaveBeenCalled();
     });
 
     it('pauses a scheduled task through the existing scheduler', async () => {

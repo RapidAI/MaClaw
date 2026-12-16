@@ -203,9 +203,17 @@ func (h *IMMessageHandler) stampFullControl(ctx *SecurityCallContext) {
 	}
 	global := h.app != nil && h.app.isSubAgentFullAccessGranted()
 	userID := strings.TrimSpace(ctx.UserID)
-	if userID != "" && h.isPureCodingWorkbenchSession(userID) {
-		ctx.FullControl = h.stickyCodingEffectiveFullAccess(userID, global)
-		return
+	if userID != "" {
+		// 纯编程页签按输入框档位裁决；布宝工作台派发时钉在任务上的档位同样
+		// 作数（即使这件活是聊天任务），但不改变普通聊天的既有规则。
+		if h.isPureCodingWorkbenchSession(userID) {
+			ctx.FullControl = h.stickyCodingEffectiveFullAccess(userID, global)
+			return
+		}
+		if h.stickyCodingMemoryForPermission(userID).TaskPermissionPinned {
+			ctx.FullControl = h.pinnedTaskFullAccess(userID, global)
+			return
+		}
 	}
 	ctx.FullControl = global
 }

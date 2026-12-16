@@ -10996,7 +10996,11 @@ func (a *App) PatchConfigFields(patch map[string]interface{}) (corelib.AppConfig
 				cfg.Kilo = tc
 			}
 		default:
-			return corelib.AppConfig{}, fmt.Errorf("unsupported config patch field: %s", key)
+			// Schema 里有、显式 switch 没写的字段走通用写入（config_schema_patch.go）；
+			// 未登记、受保护、只读的键仍然按原样拒绝。
+			if err := applySchemaConfigField(&cfg, key, value); err != nil {
+				return corelib.AppConfig{}, err
+			}
 		}
 	}
 	if a.shouldPreserveHubManagedSecurity(current) {

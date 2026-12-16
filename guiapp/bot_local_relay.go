@@ -217,6 +217,42 @@ func applyLegacyPermission(s localrelay.Settings) localrelay.Settings {
 	return s
 }
 
+// foldLegacyPermissionForSave folds the legacy Permission field a settings
+// dialog sends into the MBot caller's bucket, without widening a caller the
+// person turned off.
+//
+// The legacy field only knows ask and full, so a policy whose MBot bucket is
+// denied is stored with permission "ask". A dialog that loads that policy
+// and saves it back (changing roots, the size limit or nothing at all) sends
+// "ask"; applying that blindly would silently turn denied into ask. The
+// legacy answer is therefore only applied when it differs from the stored
+// legacy answer. A real change still wins: full -> ask keeps working.
+func foldLegacyPermissionForSave(cur, in localrelay.Settings) localrelay.Settings {
+	perm := strings.TrimSpace(in.Permission)
+	if perm == "" {
+		return in
+	}
+	curPerm := strings.TrimSpace(cur.Permission)
+	if curPerm == "" {
+		curPerm = localrelay.PermissionAsk
+	}
+	if strings.EqualFold(perm, curPerm) &&
+		cur.FileAccess(string(localrelay.CallerMBot)) == localrelay.AccessModeDenied {
+		out := in
+		out.Callers = make(map[string]localrelay.CallerAccess, len(in.Callers)+1)
+		for k, v := range in.Callers {
+			out.Callers[k] = v
+		}
+		out.Callers[string(localrelay.CallerMBot)] = localrelay.CallerAccess{
+			Files:   cur.FileAccess(string(localrelay.CallerMBot)),
+			Network: cur.NetworkAccess(string(localrelay.CallerMBot)),
+		}
+		out.Permission = cur.Permission
+		return out
+	}
+	return applyLegacyPermission(in)
+}
+
 // rememberLocalRelayApproval stores one "always allow" answer.
 //
 // The answer also lands in the shared whitelist: the person said this
@@ -229,7 +265,23 @@ func rememberLocalRelayApproval(key string, whitelist localrelay.WhitelistEntry)
 	s := loadLocalRelaySettingsLocked()
 	s.Approved = append(s.Approved, key)
 	if p := strings.TrimSpace(whitelist.Path); p != "" {
-		if !localRelayRootListed(s.Roots, p) {
+		found := false
+		for i := range s.Roots {
+			if strings.EqualFold(strings.TrimSpace(s.Roots[i].Path), p) {
+				found = true
+				// A folder that was allowed read-only (Downloads, Desktop and
+				// Documents start that way) becomes writable when the person
+				// answers "always allow" to a write. The whitelist is shared,
+				// so the write has to land on the root for the next caller too;
+				// keeping only the per-bot Approved key left every other bot
+				// asking again.
+				if whitelist.Write {
+					s.Roots[i].Write = true
+				}
+				break
+			}
+		}
+		if !found {
 			s.Roots = append(s.Roots, localrelay.Root{Path: p, Write: whitelist.Write})
 		}
 	}
@@ -290,6 +342,9 @@ func (a *App) startLocalRelay() {
 		// A cloud bot's acp_agent (transport localrelay) drives the local
 		// ACP host on this computer; the host token never leaves it.
 		ACP: a.localRelayACP,
+		// lan_copy pins the first SSH host key of each host on this computer
+		// and refuses a changed key.
+		HostKey: rememberLocalRelayHostKey,
 	}
 	agent := localRelayState.agent
 	localRelayState.mu.Unlock()
@@ -515,6 +570,8 @@ func localRelayPromptLine(p localrelay.Prompt) string {
 		return "保存文件到 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
 	case "list":
 		return "查看文件夹 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
+	case "mcp":
+		return "使用本机 MCP 服务 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
 	}
 	return "读取 " + p.Target + "，请在 MaClaw 窗口里允许或拒绝。"
 }
@@ -575,35 +632,59 @@ func (a *App) SaveBotLocalAccess(in localrelay.Settings) (*BotLocalAccessState, 
 	for i := range in.Roots {
 		in.Roots[i].Path = localrelay.ExpandHome(in.Roots[i].Path, localRelayHome())
 	}
-	in = applyLegacyPermission(in)
 	localRelaySettingsMu.Lock()
+	in = foldLegacyPermissionForSave(loadLocalRelaySettingsLocked(), in)
 	err := saveLocalRelaySettingsLocked(in)
 	s := loadLocalRelaySettingsLocked()
 	localRelaySettingsMu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	if s.FullAccess() {
-		// A question already on screen would otherwise time out as a deny.
-		settleLocalRelayPrompts(localrelay.AnswerOnce)
-	}
+	// Questions from the MBot caller that the new settings already answer
+	// are released: full allows them, denied refuses them. Questions from
+	// another caller (the cloud agent) or for the other half of the access
+	// keep waiting for the person.
+	settleLocalRelayPromptsFor(s, localrelay.CallerMBot)
 	a.startLocalRelay()
 	nudgeLocalRelay()
 	return localRelaySnapshot(s), nil
 }
 
-// settleLocalRelayPrompts releases every question still waiting. The lock is
-// not held across the send: the waiter locks it again while finishing.
-func settleLocalRelayPrompts(ans localrelay.Answer) {
+// settleLocalRelayPromptsFor releases the questions of one caller that the
+// saved settings already answer: a question whose resource kind is now full
+// gets "once" (approve re-reads the settings and lets it in), and one whose
+// kind is now denied gets "deny" so it leaves the screen. A question from
+// another caller is never answered here: switching the MBot to full access
+// must not silently approve a pending cloud agent question. The lock is not
+// held across the send: the waiter locks it again while finishing.
+func settleLocalRelayPromptsFor(s localrelay.Settings, caller localrelay.Caller) {
 	localRelayState.mu.Lock()
-	pending := make([]chan localrelay.Answer, 0, len(localRelayState.pending))
+	var allow, deny []chan localrelay.Answer
 	for _, p := range localRelayState.pending {
-		pending = append(pending, p.answer)
+		if localrelay.CallerOf(p.prompt.Caller) != caller {
+			continue
+		}
+		mode := s.FileAccess(string(caller))
+		if p.prompt.Kind == "network" {
+			mode = s.NetworkAccess(string(caller))
+		}
+		switch mode {
+		case localrelay.AccessModeFull:
+			allow = append(allow, p.answer)
+		case localrelay.AccessModeDenied:
+			deny = append(deny, p.answer)
+		}
 	}
 	localRelayState.mu.Unlock()
-	for _, ch := range pending {
+	for _, ch := range allow {
 		select {
-		case ch <- ans:
+		case ch <- localrelay.AnswerOnce:
+		default:
+		}
+	}
+	for _, ch := range deny {
+		select {
+		case ch <- localrelay.AnswerDeny:
 		default:
 		}
 	}

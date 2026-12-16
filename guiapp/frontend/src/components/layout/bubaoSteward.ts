@@ -130,6 +130,9 @@ export interface StewardPlan {
      * the operator reads one precise question instead of the same sentence
      * twice. */
     confirmQuestion?: string;
+    /** 运维循环停在确认门上时后端给的令牌。确认后交给 BubaoOpsConfirm，
+     * 不再走任务派发路径。 */
+    opsToken?: string;
     /** The host's fact sheet for the reply model. Every string in the
      * required list has to survive the composed reply. */
     facts?: StewardReplyFacts;

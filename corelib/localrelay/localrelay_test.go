@@ -378,7 +378,7 @@ func TestRelayAlwaysIsRemembered(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if r.prompts.Load() != 1 || len(s.Approved) != 1 || !strings.HasPrefix(s.Approved[0], "b1|path:read:") {
+	if r.prompts.Load() != 1 || len(s.Approved) != 1 || !strings.HasPrefix(s.Approved[0], "mbot|b1|path:read:") {
 		t.Fatalf("prompts=%d approved=%v", r.prompts.Load(), s.Approved)
 	}
 	// The answer put the folder on the shared whitelist, so another

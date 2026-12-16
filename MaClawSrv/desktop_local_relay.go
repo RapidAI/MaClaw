@@ -702,6 +702,24 @@ func localRelayProbeError(err error) string {
 	return msg
 }
 
+// localRelayCallerMode is one caller's access for one kind of resource: the
+// caller's own answer (ask, full or denied) when the app sends it, else the
+// legacy MBot permission an older app only knows.
+func localRelayCallerMode(mode, legacy string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case string(localrelay.AccessModeFull):
+		return string(localrelay.AccessModeFull)
+	case string(localrelay.AccessModeDenied):
+		return string(localrelay.AccessModeDenied)
+	case string(localrelay.AccessModeAsk):
+		return string(localrelay.AccessModeAsk)
+	}
+	if strings.EqualFold(strings.TrimSpace(legacy), localrelay.PermissionFull) {
+		return string(localrelay.AccessModeFull)
+	}
+	return string(localrelay.AccessModeAsk)
+}
+
 func localRelayStatus(ctx context.Context, scope agentruntime.Scope) (string, error) {
 	r, err := localRelayCall(ctx, scope, "status", nil)
 	if err != nil {
@@ -717,34 +735,37 @@ func localRelayStatus(ctx context.Context, scope agentruntime.Scope) (string, er
 			fmt.Fprintf(&b, " (%s)", s.OS)
 		}
 		b.WriteString(".\n")
-		if s.FilesEnabled {
-			if s.Permission == localrelay.PermissionFull {
-				fmt.Fprintf(&b, "Files: on, full access, up to %d MB per file. Reading and writing do not ask, including folders that are not listed. Your own folder there: %s\nDefault folders:\n", s.MaxTransferMB, s.BotFolder)
-			} else {
-				fmt.Fprintf(&b, "Files: on, up to %d MB per file. Your own folder there: %s\nAllowed folders (anything else asks the person):\n", s.MaxTransferMB, s.BotFolder)
-			}
+		fileMode := localRelayCallerMode(s.FilePermission, s.Permission)
+		netMode := localRelayCallerMode(s.NetworkPermission, s.Permission)
+		switch {
+		case !s.FilesEnabled:
+			b.WriteString("Files: turned off by the person.\n")
+		case fileMode == string(localrelay.AccessModeDenied):
+			b.WriteString("Files: refused for bots on this computer (turned off in MBot管理 → 设置 → 本地访问). File requests are refused; do not retry them until the person turns it back on.\n")
+		case fileMode == string(localrelay.AccessModeFull):
+			fmt.Fprintf(&b, "Files: on, full access, up to %d MB per file. Reading and writing do not ask, including folders that are not listed. Your own folder there: %s\nDefault folders:\n", s.MaxTransferMB, s.BotFolder)
 			for _, root := range s.Roots {
-				if s.Permission == localrelay.PermissionFull {
-					fmt.Fprintf(&b, "- %s\n", root.Name)
-					continue
-				}
+				fmt.Fprintf(&b, "- %s\n", root.Name)
+			}
+		default:
+			fmt.Fprintf(&b, "Files: on, up to %d MB per file. Your own folder there: %s\nAllowed folders (anything else asks the person):\n", s.MaxTransferMB, s.BotFolder)
+			for _, root := range s.Roots {
 				mode := "read"
 				if root.Write {
 					mode = "read+write"
 				}
 				fmt.Fprintf(&b, "- %s (%s)\n", root.Name, mode)
 			}
-		} else {
-			b.WriteString("Files: turned off by the person.\n")
 		}
-		if s.NetworkEnabled {
-			if s.Permission == localrelay.PermissionFull {
-				fmt.Fprintf(&b, "Network relay: on, full access (hosts do not ask; idle tunnels close after %d min).\n", s.TunnelIdleMinutes)
-			} else {
-				fmt.Fprintf(&b, "Network relay: on (new hosts ask the person first; idle tunnels close after %d min).\n", s.TunnelIdleMinutes)
-			}
-		} else {
+		switch {
+		case !s.NetworkEnabled:
 			b.WriteString("Network relay: turned off by the person.\n")
+		case netMode == string(localrelay.AccessModeDenied):
+			b.WriteString("Network relay: refused for bots on this computer (turned off in MBot管理 → 设置 → 本地访问). Connections and probes are refused; do not retry them until the person turns it back on.\n")
+		case netMode == string(localrelay.AccessModeFull):
+			fmt.Fprintf(&b, "Network relay: on, full access (hosts do not ask; idle tunnels close after %d min).\n", s.TunnelIdleMinutes)
+		default:
+			fmt.Fprintf(&b, "Network relay: on (new hosts ask the person first; idle tunnels close after %d min).\n", s.TunnelIdleMinutes)
 		}
 	} else {
 		b.WriteString(".\n")
@@ -769,7 +790,8 @@ func localRelayList(ctx context.Context, scope agentruntime.Scope, p string) (st
 	}
 	var b strings.Builder
 	if strings.TrimSpace(p) == "" {
-		if r.Summary != nil && r.Summary.Permission == localrelay.PermissionFull {
+		full := r.Summary != nil && localRelayCallerMode(r.Summary.FilePermission, r.Summary.Permission) == string(localrelay.AccessModeFull)
+		if full {
 			b.WriteString("Folders on the person's computer (full access; other folders can be used without asking):\n")
 			for _, e := range r.Entries {
 				fmt.Fprintf(&b, "%s\n", e.Name)

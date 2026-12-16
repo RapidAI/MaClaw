@@ -528,12 +528,34 @@ func (b *Broker) release(token string, up, down int64, target string) {
 }
 
 // Revoke drops one grant of this person by id (or token). It reports
-// whether one was found.
+// whether one was found. It is the owner's panel closing a grant, so any bot
+// of this person is matched.
 func (b *Broker) Revoke(key, id string) bool {
+	return b.revoke(key, "", id)
+}
+
+// RevokeForBot drops one grant of this person only when it belongs to botID.
+// A caller only lists its own grants (List is filtered by bot id), and closing
+// follows the same boundary: one bot of the account must not end another
+// bot's or a cloud agent's tunnel by naming its id.
+func (b *Broker) RevokeForBot(key, botID, id string) bool {
+	if strings.TrimSpace(botID) == "" {
+		return false
+	}
+	return b.revoke(key, botID, id)
+}
+
+func (b *Broker) revoke(key, botID, id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for tok, g := range b.grants {
-		if g.Key == key && (g.ID == id || tok == id) {
+		if g.Key != key {
+			continue
+		}
+		if botID != "" && g.BotID != botID {
+			continue
+		}
+		if g.ID == id || tok == id {
 			delete(b.grants, tok)
 			return true
 		}

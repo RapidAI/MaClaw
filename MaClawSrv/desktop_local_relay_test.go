@@ -318,6 +318,51 @@ func TestLocalRelayListFullAccessDoesNotMarkFoldersReadOnly(t *testing.T) {
 	}
 }
 
+func TestLocalRelayStatusReportsDeniedCallerInsteadOfEmptyFolders(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
+		return localRelayReply{OK: true, Online: true, Summary: &localrelay.Summary{
+			FilesEnabled: true, NetworkEnabled: true, Permission: localrelay.PermissionAsk,
+			FilePermission: string(localrelay.AccessModeDenied), NetworkPermission: string(localrelay.AccessModeDenied),
+			MaxTransferMB: 200, TunnelIdleMinutes: 30,
+		}}, nil
+	}
+	text, err := localRelayStatus(context.Background(), agentruntime.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "Files: refused for bots") || !strings.Contains(text, "Network relay: refused for bots") {
+		t.Fatalf("denied status:\n%s", text)
+	}
+	if strings.Contains(text, "Allowed folders") || strings.Contains(text, "Your own folder") {
+		t.Fatalf("denied status still lists folders:\n%s", text)
+	}
+}
+
+func TestLocalRelayStatusPrefersTheCallersOwnPermission(t *testing.T) {
+	prev := localRelayPost
+	t.Cleanup(func() { localRelayPost = prev })
+	localRelayPost = func(context.Context, map[string]any) (localRelayReply, error) {
+		return localRelayReply{OK: true, Online: true, Summary: &localrelay.Summary{
+			FilesEnabled: true, NetworkEnabled: true, Permission: localrelay.PermissionFull,
+			FilePermission: string(localrelay.AccessModeAsk), NetworkPermission: string(localrelay.AccessModeDenied),
+			MaxTransferMB: 200, TunnelIdleMinutes: 30,
+			Roots: []localrelay.Entry{{Name: `C:\Users\me\Downloads`}},
+		}}, nil
+	}
+	text, err := localRelayStatus(context.Background(), agentruntime.Scope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, "full access") || !strings.Contains(text, "asks the person") {
+		t.Fatalf("legacy full overrode the caller's ask:\n%s", text)
+	}
+	if !strings.Contains(text, "Network relay: refused for bots") {
+		t.Fatalf("network denied missing:\n%s", text)
+	}
+}
+
 func TestLocalRelayForwardTunnel(t *testing.T) {
 	r := newRelayRig(t)
 	ln, _ := net.Listen("tcp", "127.0.0.1:0")

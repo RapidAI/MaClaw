@@ -84,21 +84,34 @@ func lanAuthMethods(req Request) ([]ssh.AuthMethod, error) {
 	return out, nil
 }
 
-func lanHostKeyCallback(req Request) ssh.HostKeyCallback {
-	want := strings.TrimSpace(req.HostKeyFingerprint)
-	if want == "" {
-		// The write/host consent is the security envelope for v1, as in the
-		// app's other ad-hoc LAN SSH paths. Supplying host_key_fingerprint
-		// upgrades the same call to a pinned check.
-		return ssh.InsecureIgnoreHostKey()
-	}
-	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
-		got := ssh.FingerprintSHA256(key)
-		if !strings.EqualFold(got, want) {
-			return fmt.Errorf("SSH host key mismatch: expected %s, received %s", want, got)
+// lanHostKeyCallback verifies the SSH host key of a lan_copy. An explicit
+// host_key_fingerprint pins one key; otherwise the app's HostKey hook pins
+// the first key it sees for host:port (trust on first use). Only when no
+// hook is installed does it fall back to no verification.
+func (a *Agent) lanHostKeyCallback(req Request) ssh.HostKeyCallback {
+	if want := strings.TrimSpace(req.HostKeyFingerprint); want != "" {
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			got := ssh.FingerprintSHA256(key)
+			if !strings.EqualFold(got, want) {
+				return fmt.Errorf("SSH host key mismatch: expected %s, received %s", want, got)
+			}
+			return nil
 		}
-		return nil
 	}
+	if a != nil && a.HostKey != nil {
+		port := req.Port
+		if port <= 0 {
+			port = 22
+		}
+		host := net.JoinHostPort(strings.TrimSpace(req.Host), strconv.Itoa(port))
+		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			if err := a.HostKey(host, key); err != nil {
+				return fmt.Errorf("SSH host key for %s was refused: %w", host, err)
+			}
+			return nil
+		}
+	}
+	return ssh.InsecureIgnoreHostKey()
 }
 
 func (a *Agent) dialLANSSH(ctx context.Context, addr string, req Request) (*ssh.Client, func(), error) {
@@ -133,7 +146,7 @@ func (a *Agent) dialLANSSH(ctx context.Context, addr string, req Request) (*ssh.
 	}()
 	var stopOnce sync.Once
 	stopWatch := func() { stopOnce.Do(func() { close(watchDone) }) }
-	cfg := &ssh.ClientConfig{User: user, Auth: auth, HostKeyCallback: lanHostKeyCallback(req), Timeout: 15 * time.Second}
+	cfg := &ssh.ClientConfig{User: user, Auth: auth, HostKeyCallback: a.lanHostKeyCallback(req), Timeout: 15 * time.Second}
 	sshConn, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
 	if err != nil {
 		_ = conn.Close()
@@ -453,6 +466,20 @@ func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Re
 	if req.Port <= 0 {
 		req.Port = 22
 	}
+	// Resolve the local destination before touching the network: a folder
+	// that does not exist or is not a folder refuses the copy without
+	// opening SSH to the remote machine (and without prompting for it).
+	folder, err := a.writeFolder(s, req)
+	if err != nil {
+		return err
+	}
+	d, err := s.CheckPath(folder, a.Home, AccessWrite)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Stat(d.Resolved); err != nil || !info.IsDir() {
+		return &Err{Code: CodeInvalid, Message: d.Resolved + " is not a folder"}
+	}
 	nd, err := s.CheckNet(req.Host, req.Port, a.Lookup)
 	if err != nil {
 		return err
@@ -476,23 +503,12 @@ func (a *Agent) lanCopy(ctx context.Context, stream net.Conn, s Settings, req Re
 	if pull.size >= 0 && pull.size > s.MaxBytes() {
 		return &Err{Code: CodeTooLarge, Message: fmt.Sprintf("the remote file is %s, above the %d MB limit set on this computer", HumanSize(pull.size), s.MaxTransferMB)}
 	}
-	folder, err := a.writeFolder(s, req)
-	if err != nil {
-		return err
-	}
-	d, err := s.CheckPath(folder, a.Home, AccessWrite)
-	if err != nil {
-		return err
-	}
-	if info, err := os.Stat(d.Resolved); err != nil || !info.IsDir() {
-		return &Err{Code: CodeInvalid, Message: d.Resolved + " is not a folder"}
-	}
 	shownSize := pull.size
 	if shownSize < 0 {
 		shownSize = 0
 	}
 	remoteShown := target + ":" + remote
-	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Remote: remoteShown, Outside: d.Outside, Size: shownSize}); err != nil {
+	if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, d.Class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "write", Target: filepath.Join(d.Resolved, name), Folder: d.Resolved, Remote: remoteShown, Outside: d.Outside, Size: shownSize}); err != nil {
 		return err
 	}
 	if err := WriteLine(stream, Response{OK: true, Path: d.Resolved, Name: name, Size: shownSize, State: "running"}); err != nil {

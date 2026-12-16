@@ -55,6 +55,12 @@ describe('access prompt full permission', () => {
         expect(await screen.findByText(/想使用这台电脑上的本地 ACP（编程工具）/)).toBeTruthy();
     });
 
+    it('describes an MCP request as using the local MCP server', async () => {
+        getPending.mockResolvedValue([{ ...prompt, kind: 'mcp', target: 'files · list' }]);
+        render(<BotLocalAccessPrompt lang="zh" />);
+        expect(await screen.findByText(/想使用这台电脑上的本地 MCP 服务 files · list/)).toBeTruthy();
+    });
+
     it('switches to full access from the question and keeps the other settings', async () => {
         render(<BotLocalAccessPrompt lang="zh" />);
         fireEvent.click(await screen.findByTestId('bot-local-full'));

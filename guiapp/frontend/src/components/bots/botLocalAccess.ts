@@ -53,7 +53,7 @@ export type BotLocalAccessPrompt = {
     bot_name: string;
     /** Who is asking: "mbot" or "cloud-agent". The person sees who it is. */
     caller?: string;
-    kind: 'read' | 'write' | 'list' | 'network' | string;
+    kind: 'read' | 'write' | 'list' | 'network' | 'mcp' | string;
     target: string;
     remote?: string;
     outside?: boolean;

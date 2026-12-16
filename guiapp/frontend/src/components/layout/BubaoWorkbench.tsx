@@ -2,6 +2,9 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from "react-dom";
 import { clampDropdownLeft, computeProviderDropdownPos, providerDropdownPosEqual, type ProviderDropdownPos } from "./sidebarProviderDropdownPos";
 import { BubaoAnalyzeBoardIntent, BubaoAnalyzeIntent, BubaoBreakdown, BubaoComposeReply, BubaoCreateRoutedTask, BubaoCreateTask, BubaoDispatchPlan, BubaoDispatchTrigger, BubaoImproveTask, BubaoInspectFiles, BubaoRunMBotTask, BubaoSendTaskCommand, BubaoSteerTask, BubaoStopTask, BubaoTaskStatus, CancelAIAssistantSessionForSession, CreateScheduledTask, DeleteScheduledTask, ListCloudAgents, LoadConfig, PauseScheduledTask, ResumeScheduledTask, SelectAIAssistantFiles, SetBubaoPetWorking } from "../../../wailsjs/go/main/App";
+import { bubaoOpsBindingAvailable, bubaoOpsConfirm, bubaoOpsDisplayReply, bubaoOpsTurn } from "./bubaoOps";
+import { BubaoPermissionModeMenu } from "./BubaoPermissionModeMenu";
+import { bubaoEffectivePermission, getBubaoPermissionChoice, setBubaoPermissionChoice, subscribeBubaoPermission } from "./bubaoPermission";
 import { EventsEmit, EventsOff, EventsOn } from "../../../wailsjs/runtime";
 import { BugReportButton } from "../ai/BugReportButton";
 import {
@@ -405,6 +408,12 @@ export function BubaoWorkbench({
     /** 这件活挑的模型。空 = 跟随布宝设置里那套默认。
      *  挑只对**下一件**活生效 —— 已经在跑的活不换模型。 */
     const [modelPick, setModelPick] = useState<{ provider: string; model: string }>({ provider: "", model: "" });
+    /** 工作台授权档位（会话级，重启回到「跟随全局」；不写全局完全访问配置）。 */
+    const permissionChoice = useSyncExternalStore(subscribeBubaoPermission, getBubaoPermissionChoice, getBubaoPermissionChoice);
+    const [globalFullAccess, setGlobalFullAccess] = useState(false);
+    const permissionMenuOpenRef = useRef(false);
+    /** 派发这一刻真正要钉在任务上的档位；「跟随全局」时按全局完全访问解析。 */
+    const effectivePermission = bubaoEffectivePermission(permissionChoice, globalFullAccess);
     /** 模型选择器开没开。 */
     const [modelPickOpen, setModelPickOpen] = useState(false);
     /** 弹层的 fixed 坐标（portal 到 body，锚在 chip 上）。 */
@@ -580,6 +589,9 @@ export function BubaoWorkbench({
             LoadConfig().then((cfg) => {
                 const id = (cfg as { audio_input_device_id?: unknown })?.audio_input_device_id;
                 if (live && typeof id === "string") setVoiceDeviceId(id);
+                // 「跟随全局」档位要和 agent 输入区的全局完全访问开关同一口径。
+                const fullAccess = (cfg as { subagent_full_access?: unknown })?.subagent_full_access;
+                if (live && typeof fullAccess === "boolean") setGlobalFullAccess(fullAccess);
             }).catch(() => {});
         };
         load();
@@ -1071,6 +1083,8 @@ export function BubaoWorkbench({
             // 模型弹层开着时让位：这一下 Esc 归弹层（它先注册先跑，收了
             // 弹层；ref 要到下一帧才翻 false，正好压住这一次收盖）。
             if (modelPickOpenRef.current) return;
+            // 授权菜单开着时同样让位：这一下 Esc 归菜单，不收盖子。
+            if (permissionMenuOpenRef.current) return;
             event.preventDefault();
             requestClose();
         };
@@ -1519,10 +1533,13 @@ export function BubaoWorkbench({
     ) {
         const routed = plan.place !== "local" || plan.location !== "";
         const withModel = !!(modelPick.provider || modelPick.model);
+        // 只在用户明确选了档位时带上授权快照：「跟随全局」保持老的调用形状，
+        // 任务照旧跟随全局设置。档位在这一刻定死，之后改选择不影响这件活。
+        const explicitPermission = permissionChoice !== "global" ? effectivePermission : "";
         // 画像卡上的建议点名了项目：活儿落在那个项目里。空的时候还是老
         // 样子（空目录由后端按当前工作目录定）。
         const workingDir = plan.place === "local" ? (plan.workingDir || "") : "";
-        if (routed || withModel) {
+        if (routed || withModel || explicitPermission) {
             return await BubaoCreateRoutedTask({
                 name,
                 prompt,
@@ -1534,6 +1551,7 @@ export function BubaoWorkbench({
                 attachments,
                 provider: modelPick.provider,
                 model: modelPick.model,
+                ...(explicitPermission ? { permission_mode: explicitPermission } : {}),
             });
         }
         return await BubaoCreateTask(name, prompt, plan.mode, workingDir, plan.location);
@@ -2844,6 +2862,38 @@ export function BubaoWorkbench({
             return;
         }
         if (!routeEligible) {
+            // 配置意图先交给后端的运维执行循环：它按目录里的动作读现状、改配置、
+            // 读回校验，失败记台账；碰到密钥类字段会在确认门停下（pending token）。
+            // 模型不可用或没接手时回退到原来的派活路径。
+            if (plan.kind === "config" && bubaoOpsBindingAvailable()) {
+                // 等后端运维循环时别停在宿主旧话（「配置交给任务去调」）上：
+                // 先显示「工作中」，结果回来再落那一句。
+                updateBubaoChatMessage(replyId, "", { composing: true, thinking: true });
+                const ops = await bubaoOpsTurn(text ?? "", lang ?? "");
+                if (turn !== turnSeqRef.current) return;
+                if (ops && ops.handled && ops.status !== "not_handled") {
+                    const opsReply = bubaoOpsDisplayReply(ops, plan.reply);
+                    updateBubaoChatMessage(replyId, opsReply, { composing: false, thinking: false });
+                    if (ops.status === "needs_confirm" && ops.pending_token) {
+                        const gatePlan: StewardPlan = {
+                            ...plan,
+                            needsConfirm: true,
+                            reply: opsReply,
+                            confirmQuestion: opsReply,
+                            opsToken: ops.pending_token,
+                        };
+                        pendingRef.current = gatePlan;
+                        pendingFilesRef.current = files;
+                        setPending(gatePlan);
+                        setEffects([]);
+                        return;
+                    }
+                    markIdle();
+                    return;
+                }
+                // 没接手/绑定失败：回退到原来的派活路径，并把宿主那句放回气泡。
+                updateBubaoChatMessage(replyId, plan.reply, { composing: initialComposing, thinking: thinkingReply });
+            }
             if (plan.needsConfirm) {
                 pendingRef.current = plan;
                 pendingFilesRef.current = files;
@@ -2959,6 +3009,13 @@ export function BubaoWorkbench({
         pendingFilesRef.current = [];
         setPending(null);
         try {
+            if (plan.opsToken) {
+                // 运维循环停在确认门上的动作：交给后端执行，不再派活。
+                const result = await bubaoOpsConfirm(plan.opsToken);
+                const reply = (result?.reply || "").trim();
+                if (reply) appendBubaoChatMessage("assistant", reply);
+                return;
+            }
             await finish(plan, files);
         } finally {
             markIdle();
@@ -3637,6 +3694,16 @@ export function BubaoWorkbench({
                                     <AssistantInputIcon name="mic" size={13} />
                                 )}
                             </button>
+                            {/* 授权档位：与 agent 输入区同构的选择框，跟在左侧语音键后面。 */}
+                            <BubaoPermissionModeMenu
+                                active
+                                lang={lang}
+                                choice={permissionChoice}
+                                onChange={setBubaoPermissionChoice}
+                                theme={theme}
+                                themeMode={theme.isDark ? "dark" : "light"}
+                                onOpenChange={(openMenu) => { permissionMenuOpenRef.current = openMenu; }}
+                            />
                             <span
                                 className="bubao-composer__hint"
                                 data-bubao-hint="true"

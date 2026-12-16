@@ -541,6 +541,11 @@ func (a *App) mcpCreateTaskBody(ctx context.Context, args mcpCreateArgs, prompt 
 	if strings.TrimSpace(created.ProjectPath) == "" {
 		return mcpTaskView{}, errors.New("没有创建任务")
 	}
+	// 布宝工作台派发时选的授权档位在派发这一刻钉在这件任务上（只写该任务
+	// 自己的会话级黏性权限记录，不碰全局完全访问开关）。
+	if strings.TrimSpace(args.PermissionMode) != "" {
+		bubaoPinTaskPermissionFn(a, created.ProjectPath, args.PermissionMode)
+	}
 	a.recordMCPAccess(ctx, "create_task", firstNonEmpty(created.Name, name), created.ProjectPath)
 	if accept != nil {
 		accept(created.ProjectPath)

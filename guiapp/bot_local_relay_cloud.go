@@ -97,6 +97,10 @@ func (a *App) SaveCloudAgentLocalAccess(in CloudAgentLocalAccessState) (*CloudAg
 	if err != nil {
 		return nil, err
 	}
+	// A question of the cloud agent that the new permission already answers
+	// is released (full allows it, denied refuses it); the MBot's questions
+	// and the other kind of access keep waiting.
+	settleLocalRelayPromptsFor(loadLocalRelaySettings(), localrelay.CallerCloudAgent)
 	a.startLocalRelay()
 	nudgeLocalRelay()
 	return a.GetCloudAgentLocalAccess()

@@ -92,6 +92,40 @@ func TestLocalRelayHandlerOfflineAndOnline(t *testing.T) {
 	}
 }
 
+// Closing is scoped to the calling bot: one bot of the person cannot end
+// another bot's or cloud agent's grant by naming its id.
+func TestLocalRelayCloseIsScopedToTheCallingBot(t *testing.T) {
+	t.Setenv("MACLAW_DESKTOP_API_TOKEN", "relay-test-token")
+	old := localRelay
+	broker := &localrelay.Broker{}
+	localRelay = broker
+	defer func() { localRelay = old }()
+	h := PostLocalRelayHandler(nil)
+
+	key := localRelayKey("t1", "u1")
+	mine := broker.Mint(localrelay.Grant{Key: key, BotID: "bot-a", Kind: localrelay.KindForward, Host: "10.0.0.5", Port: 22})
+	other := broker.Mint(localrelay.Grant{Key: key, BotID: "bot-b", Kind: localrelay.KindForward, Host: "10.0.0.5", Port: 22})
+
+	out := postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1::desk::bot-a", "instance_id": "bot-a", "op": "close", "id": other.ID,
+	})
+	if out["ok"] != true || out["closed"] != false {
+		t.Fatalf("another bot's grant was closed: %v", out)
+	}
+	if len(broker.List(key, "bot-b")) != 1 {
+		t.Fatal("bot-b's grant is gone")
+	}
+	out = postRelay(t, h, map[string]any{
+		"tenant_id": "t1", "user_id": "u1::desk::bot-a", "instance_id": "bot-a", "op": "close", "id": mine.ID,
+	})
+	if out["ok"] != true || out["closed"] != true {
+		t.Fatalf("the bot could not close its own grant: %v", out)
+	}
+	if len(broker.List(key, "bot-a")) != 0 {
+		t.Fatal("bot-a's own grant was not closed")
+	}
+}
+
 func TestWireLocalRelaySSHProjectsAndClosesPort22Forward(t *testing.T) {
 	old := localRelay
 	localRelay = &localrelay.Broker{}

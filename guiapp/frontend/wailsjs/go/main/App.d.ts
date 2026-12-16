@@ -3058,7 +3058,7 @@ export function BubaoDispatchTrigger(arg1:{ text?: string; lang?: string; rows?:
 export function BubaoDispatchPlan(arg1:{ text?: string; lang?: string; rows?: Array<{ name?: string; project_path?: string; working_dir?: string; project?: string; status?: string; recency?: number }>; focus?: Array<string> }):Promise<{ survey?: Array<{ project_path?: string; name?: string; label?: string; project?: string; status?: string; location?: string; working_dir?: string; mode?: string; round?: number; started_at?: string; finished_at?: string; output?: string; error?: string; end_reason?: string; end_detail?: string; goal?: string; read_error?: string }>; findings?: Array<{ scope?: string; note?: string }>; new_tasks?: Array<{ name?: string; goal?: string; project?: string; why?: string }>; adjustments?: Array<{ task?: string; command?: string; why?: string; project_path?: string; status?: string }>; source?: string; reason?: string }>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoCreateRoutedTask.
-export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; grant_id?: string; cloud_agent_id?: string; attachments?: Array<string>; provider?: string; model?: string }):Promise<Record<string, any>>;
+export function BubaoCreateRoutedTask(arg1:{ name?: string; prompt?: string; mode?: string; working_dir?: string; location?: string; grant_id?: string; cloud_agent_id?: string; attachments?: Array<string>; provider?: string; model?: string; permission_mode?: string }):Promise<Record<string, any>>;
 
 // MANUAL SYNC: mirrors guiapp/bubao_tasks.go BubaoRunMBotTask.
 export function BubaoRunMBotTask(arg1:{ bot_id?: string; bot_name?: string; create?: boolean; name?: string; description?: string; text: string; request_id?: string; attachments?: Array<string> }):Promise<Record<string, any>>;
@@ -3090,6 +3090,12 @@ export function BubaoDataRead(arg1:{ action?: string; id?: string; query?: strin
 
 // MANUAL SYNC: mirrors guiapp/bubao_data_manage.go BubaoDataWrite.
 export function BubaoDataWrite(arg1:{ action?: string; id?: string; name?: string; description?: string; working_dir?: string; provider?: string; model?: string; ssh_host?: string; ssh_user?: string; ssh_port?: number; ssh_work_dir?: string; content?: string; tags?: Array<string>; category?: string; fields?: Record<string, any>; entry?: Record<string, any>; kind?: string; confirm?: boolean }):Promise<{ action?: string; ok?: boolean; message?: string; changed?: Record<string, any> }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_ops.go BubaoOpsTurn.
+export function BubaoOpsTurn(arg1:{ text: string; lang?: string }):Promise<{ handled?: boolean; status?: string; reply?: string; steps?: Array<{ action?: string; mode?: string; ok?: boolean; message?: string; error?: string }>; pending_token?: string; pending_actions?: Array<Record<string, any>> }>;
+
+// MANUAL SYNC: mirrors guiapp/bubao_ops.go BubaoOpsConfirm.
+export function BubaoOpsConfirm(arg1:string):Promise<{ handled?: boolean; status?: string; reply?: string; steps?: Array<{ action?: string; mode?: string; ok?: boolean; message?: string; error?: string }>; pending_token?: string; pending_actions?: Array<Record<string, any>> }>;
 
 export function ResolveBubaoAssistantModel(arg1:string):Promise<Record<string, any>>;
 

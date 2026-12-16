@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -78,6 +77,8 @@ func BubaoDataCatalog() []BubaoDataDomain {
 				{ID: "task.read", Domain: "task", Title: "读任务", Summary: "读一件活的详情：状态、说明、跑的地点。"},
 				{ID: "task.rename", Domain: "task", Title: "给任务改名", Summary: "换一个显示名；给空名就是恢复自动名。"},
 				{ID: "task.edit", Domain: "task", Title: "改任务信息", Summary: "改这件活的说明、工作目录、模型、远端目标。"},
+				{ID: "task.retry", Domain: "task", Title: "重试任务", Summary: "任务失败或停下时，让它按上一轮的原因再跑一遍。"},
+				{ID: "task.improve", Domain: "task", Title: "改进任务", Summary: "拿用户当初的要求量结果，差在哪就让任务再改一轮。"},
 				{ID: "task.stop", Domain: "task", Title: "停掉这一轮", Summary: "停掉正在跑的那一轮；任务和产出物都留着。"},
 				{ID: "task.delete", Domain: "task", Title: "删除任务", Summary: "删掉这一件活；托管目录连产出物一起没。", RequiresConfirm: true, Destructive: true},
 			},
@@ -99,8 +100,9 @@ func BubaoDataCatalog() []BubaoDataDomain {
 			Title:   "配置",
 			Summary: "应用的设置：界面、语言、模型分配、开关等等。",
 			Actions: []BubaoDataAction{
-				{ID: "config.read", Domain: "config", Title: "读配置", Summary: "读一遍当前设置。"},
-				{ID: "config.patch", Domain: "config", Title: "改配置", Summary: "按字段改设置；只认白名单里的键。"},
+				{ID: "config.read", Domain: "config", Title: "读配置", Summary: "读一遍当前设置（密钥只显示有没有配，不显示值）。"},
+				{ID: "config.schema", Domain: "config", Title: "读配置字段表", Summary: "列出所有设置字段：类型、所属面板、改不改得、是不是密钥。"},
+				{ID: "config.patch", Domain: "config", Title: "改配置", Summary: "按字段改设置；写完会读回来核对，不对就改回去。"},
 			},
 		},
 		{
@@ -155,6 +157,16 @@ func BubaoDataCatalog() []BubaoDataDomain {
 				{ID: "knowledge.save", Domain: "knowledge", Title: "存进知识库", Summary: "把一段内容存进知识库。"},
 				{ID: "knowledge.update", Domain: "knowledge", Title: "改知识库条目", Summary: "改一份资料的元数据或标签。"},
 				{ID: "knowledge.delete", Domain: "knowledge", Title: "删除知识库条目", Summary: "删掉一份资料。", RequiresConfirm: true, Destructive: true},
+			},
+		},
+		{
+			ID:      "incident",
+			Title:   "异常",
+			Summary: "布宝经手的异常台账：任务失败、配置没改成、运维动作报错，都记在这里，处理完可以标掉。",
+			Actions: []BubaoDataAction{
+				{ID: "incident.list", Domain: "incident", Title: "列出异常", Summary: "读一遍异常台账（可按 open / resolved 过滤）。"},
+				{ID: "incident.read", Domain: "incident", Title: "读异常", Summary: "读一条异常的细节和出现次数。"},
+				{ID: "incident.resolve", Domain: "incident", Title: "处理异常", Summary: "把一条异常标成已处理。"},
 			},
 		},
 	}
@@ -264,7 +276,13 @@ func (a *App) BubaoDataRead(req BubaoDataReadRequest) (map[string]interface{}, e
 	case "schedule.list":
 		return a.bubaoDataReadScheduleList()
 	case "config.read":
-		return a.bubaoDataReadConfig()
+		return a.bubaoDataReadConfigQuery(req.Query)
+	case "config.schema":
+		return a.bubaoDataReadConfigSchema()
+	case "incident.list":
+		return a.bubaoDataReadIncidentList(req.Query, req.Limit)
+	case "incident.read":
+		return a.bubaoDataReadIncident(req.ID)
 	case "skill.list":
 		return a.bubaoDataReadSkillList()
 	case "mcp.list":
@@ -298,6 +316,14 @@ func (a *App) BubaoDataWrite(req BubaoDataWriteRequest) (BubaoDataWriteResult, e
 			Message: "这一步要你点头：布宝不能自己替你做。",
 		}, fmt.Errorf("这个动作需要确认：%s", action.ID)
 	}
+	// 密钥类配置改动要人确认：config.patch 本身不是危险动作（普通设置直接改），
+	// 但碰到密钥键就要过门 —— 这一位同样是**人**给的。
+	if !req.Confirm && bubaoDataWriteNeedsSecretConfirm(action.ID, req) {
+		return BubaoDataWriteResult{
+			Action:  action.ID,
+			Message: "这一步要你点头：改动密钥类配置需要你确认。",
+		}, fmt.Errorf("这个动作需要确认：%s", action.ID)
+	}
 	result, err := a.bubaoDataApply(action, req)
 	if err != nil {
 		return BubaoDataWriteResult{Action: action.ID}, err
@@ -320,6 +346,10 @@ func (a *App) bubaoDataApply(action BubaoDataAction, req BubaoDataWriteRequest) 
 		return a.bubaoDataApplyTaskRename(req)
 	case "task.edit":
 		return a.bubaoDataApplyTaskEdit(req)
+	case "task.retry":
+		return a.bubaoDataApplyTaskRetry(req)
+	case "task.improve":
+		return a.bubaoDataApplyTaskImprove(req)
 	case "task.stop":
 		return a.bubaoDataApplyTaskStop(req)
 	case "task.delete":
@@ -358,6 +388,8 @@ func (a *App) bubaoDataApply(action BubaoDataAction, req BubaoDataWriteRequest) 
 		return a.bubaoDataApplyKnowledgeUpdate(req)
 	case "knowledge.delete":
 		return a.bubaoDataApplyKnowledgeDelete(req)
+	case "incident.resolve":
+		return a.bubaoDataApplyIncidentResolve(req)
 	default:
 		return BubaoDataWriteResult{}, fmt.Errorf("这个动作没有落到后端：%s", action.ID)
 	}
@@ -517,21 +549,21 @@ func (a *App) bubaoDataReadScheduleList() (map[string]interface{}, error) {
 	items := make([]map[string]interface{}, 0, len(tasks))
 	for _, task := range tasks {
 		items = append(items, map[string]interface{}{
-			"id":              task.ID,
-			"name":            task.Name,
-			"action":          task.Action,
-			"hour":            task.Hour,
-			"minute":          task.Minute,
-			"day_of_week":     task.DayOfWeek,
-			"day_of_month":    task.DayOfMonth,
+			"id":               task.ID,
+			"name":             task.Name,
+			"action":           task.Action,
+			"hour":             task.Hour,
+			"minute":           task.Minute,
+			"day_of_week":      task.DayOfWeek,
+			"day_of_month":     task.DayOfMonth,
 			"interval_minutes": task.IntervalMinutes,
-			"start_date":      task.StartDate,
-			"end_date":        task.EndDate,
-			"task_type":       task.TaskType,
-			"status":          task.Status,
-			"next_run_at":     task.NextRunAt,
-			"last_run_at":     task.LastRunAt,
-			"run_count":       task.RunCount,
+			"start_date":       task.StartDate,
+			"end_date":         task.EndDate,
+			"task_type":        task.TaskType,
+			"status":           task.Status,
+			"next_run_at":      task.NextRunAt,
+			"last_run_at":      task.LastRunAt,
+			"run_count":        task.RunCount,
 		})
 	}
 	return map[string]interface{}{"items": items, "count": len(items)}, nil
@@ -598,6 +630,14 @@ func (a *App) bubaoDataApplyScheduleDelete(req BubaoDataWriteRequest) (BubaoData
 // --- 配置 ---
 
 func (a *App) bubaoDataReadConfig() (map[string]interface{}, error) {
+	return a.bubaoDataReadConfigQuery("")
+}
+
+// bubaoDataReadConfigQuery 读配置；query 非空时只留顶层键名包含这些词的项
+// （逗号或空白分隔），免得把整份 200 多项的设置一次灌给模型。
+//
+// 密钥类字段一律脱敏：读得到「配没配」，读不到密钥本身。
+func (a *App) bubaoDataReadConfigQuery(query string) (map[string]interface{}, error) {
 	cfg, err := a.LoadConfigForUI()
 	if err != nil {
 		return nil, err
@@ -610,6 +650,20 @@ func (a *App) bubaoDataReadConfig() (map[string]interface{}, error) {
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
 	}
+	bubaoDataRedactConfigMap(out)
+	if tokens := bubaoDataQueryTokens(query); len(tokens) > 0 {
+		filtered := map[string]interface{}{}
+		for key, value := range out {
+			lower := strings.ToLower(key)
+			for _, token := range tokens {
+				if strings.Contains(lower, token) {
+					filtered[key] = value
+					break
+				}
+			}
+		}
+		out = filtered
+	}
 	return map[string]interface{}{"config": out}, nil
 }
 
@@ -617,21 +671,17 @@ func (a *App) bubaoDataReadConfig() (map[string]interface{}, error) {
 //
 // 落到 PatchConfigFields —— 它只认白名单里的键，不在白名单里的键会被拒。
 // 布宝不能通过这个面改白名单外的设置。
+// bubaoDataApplyConfigPatch 按字段改设置。
+//
+// 落到 PatchConfigFields，但多走一步：写前快照 → 写后读回逐键核对 → 不对
+// 的键改回去 → 记异常台账。布宝不能说「改好了」而面板上没变。
 func (a *App) bubaoDataApplyConfigPatch(req BubaoDataWriteRequest) (BubaoDataWriteResult, error) {
 	if len(req.Fields) == 0 {
 		return BubaoDataWriteResult{}, errors.New("没有要改的配置")
 	}
-	if _, err := a.PatchConfigFields(req.Fields); err != nil {
+	changed, err := a.bubaoDataConfigPatchVerified(req.Fields)
+	if err != nil {
 		return BubaoDataWriteResult{}, err
-	}
-	changed := map[string]interface{}{}
-	keys := make([]string, 0, len(req.Fields))
-	for key := range req.Fields {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		changed[key] = req.Fields[key]
 	}
 	return BubaoDataWriteResult{
 		Message: "配置改好了。",
@@ -742,11 +792,11 @@ func (a *App) bubaoDataReadMCPList() (map[string]interface{}, error) {
 	}
 	for _, server := range local {
 		items = append(items, map[string]interface{}{
-			"kind":    "local",
-			"id":      server.ID,
-			"name":    server.Name,
-			"command": server.Command,
-			"args":    server.Args,
+			"kind":     "local",
+			"id":       server.ID,
+			"name":     server.Name,
+			"command":  server.Command,
+			"args":     server.Args,
 			"disabled": server.Disabled,
 		})
 	}
@@ -901,12 +951,12 @@ func (a *App) bubaoDataReadSessionList(limit int) (map[string]interface{}, error
 	items := make([]map[string]interface{}, 0, len(sessions))
 	for _, item := range sessions {
 		items = append(items, map[string]interface{}{
-			"id":       item.SessionID,
-			"topic":    item.Topic,
-			"platform": item.Platform,
+			"id":        item.SessionID,
+			"topic":     item.Topic,
+			"platform":  item.Platform,
 			"timestamp": item.Timestamp,
-			"snippet":  item.Snippet,
-			"text_len": item.TextLen,
+			"snippet":   item.Snippet,
+			"text_len":  item.TextLen,
 		})
 	}
 	return map[string]interface{}{"items": items, "count": len(items)}, nil

@@ -1280,8 +1280,53 @@
   `RenameTask`、`UpdateScheduledTask`… 不另写一份业务逻辑，也不另造一套
   「布宝专属的删除」—— 布宝改的和用户在面板上改的是同一件事，走的是同一段
   代码。
-- **配置只认白名单**（落到 `PatchConfigFields`）：布宝带来的键由后端白名单裁决，
-  白名单外的键改不了。
+- **配置字段来自 Schema**（`guiapp/config_schema_patch.go` + `corelib/config.AppConfigSchema`）：
+  `PatchConfigFields` 的显式 switch 仍先命中（保留各自的校验和副作用），switch 没写的
+  字段走 `applySchemaConfigField` 按反射 Schema 写入。不在 Schema、在保护名单
+  （`schemaConfigFieldPatchDenied`：`data_dir` / `answer_cache` / 迁移标记 / 机器身份 /
+  运行时缓存）或只读的键一律拒绝（文案仍是 `unsupported config patch field`）。
+  **结构化字段（object / array）默认不走通用写入**（fail closed）：只有
+  `schemaConfigStructuredSwitchKeys` 里登记的、在 `PatchConfigFields` 有显式 switch
+  分支的字段（如 `office_read_formats` / `model_routes` / `claude`）才标可改；数据库/邮箱/
+  模型供应商/SSH/MCP/技能源等有专门保存入口的大块配置不能被整块 JSON 绕过，新复杂字段
+  要走专用 API 或补显式 case 再登记。
+  配置域新增 `config.schema`（字段表：类型、所属面板、是否可改、是否密钥）；
+  `config.read` 递归脱敏密钥并支持 `query` 过滤顶层键（免把整份设置灌给模型）。
+  脱敏不只认字段名：`bubaoConfigSecretKey` 额外把 `acp_agent_env` / `acp_agent_auth_params`
+  与 authorization/cookie/passwd 类键当密钥；`headers` / `env` / `auth_params` 这类
+  凭据容器的每个非空值都遮掉（保留键名）；URL 类字段里的 `user:pass@` 也遮掉。
+- **改配置要读回核对**（`bubaoDataConfigPatchVerified`，`bubao_data_manage_ext.go`）：
+  写前快照 → `PatchConfigFields` → 写后快照 → 按请求键逐个比对（容忍后端归一化：
+  裁剪空白/大小写/数字/列表前导点与去重）→ 不一致的键用快照值回滚 → 记
+  `config_patch_failed` 异常并返回明确错误。不能嘴上说改好了而面板没变。
+  `bubaoConfigPatchApplyFn` 是测试接缝。
+- **密钥类配置改动要人确认**：`config.patch` 动作本身不标 `RequiresConfirm`（普通设置
+  直接改），但 `BubaoDataWrite` 按请求字段检查 `bubaoConfigSecretKey`，碰到密钥且未
+  `Confirm` 就拒绝 —— 确认位只能由人给。
+- **任务恢复动作**：`task.retry`（失败/停滞任务按上一轮原因再跑一遍；还在跑就拒绝）、
+  `task.improve`（拿用户当初的要求量结果，落到 `BubaoImproveTask`）。
+- **异常台账**（`guiapp/bubao_incident.go`）：`<data_dir>/bubao_incidents.json`；同
+  `kind|target` 的未处理异常只累加 `attempts`，处理完标 `resolved` 留时间不删历史。
+  watcher 在失败/停滞最终上报时记 `task_failed`/`task_stalled`，completed 时结案；
+  配置写失败记 `config_patch_failed`；运维动作失败记 `ops_action_failed`。数据面新增
+  `incident` 域（`incident.list` / `incident.read` / `incident.resolve`）。
+  台账字段有长度上限（target 500 / title 200 / detail 2000 runes），`incident.list` 支持
+  `all`/留空读全部、非法状态直接报错、limit 默认 50 上限 500。
+- **布宝运维执行循环**（`guiapp/bubao_ops.go`，借鉴 Bunny）：`BubaoOpsTurn` 是有界
+  ReAct 循环（最多 5 轮、每轮 6 个动作、全程 12 个动作）。系统提示由
+  `BubaoDataCatalog()` 现拼，模型只输出严格 JSON `{handled, reply, actions}`，动作只
+  认目录里登记过的；读动作宿主直接读并回填观察，写动作宿主执行（配置带读回校验与
+  回滚），失败写异常台账；碰到 `RequiresConfirm` 或 `config.patch` 的密钥字段就停下
+  生成 `pending_token`（10 分钟 TTL、单次使用、进程内），**模型自己写的 confirm
+  不算数**；`BubaoOpsConfirm` 执行人点过头的待确认动作。回给前端的
+  `PendingActions` 是脱敏副本（真实值只留在进程内提案里）；动作预算用完/轮数用尽走
+  `bubaoOpsConcludeInterrupted`（已执行动作全成功算完成并总结，否则如实失败并记异常）。
+  模型不可用/没接手返回 `not_handled`，前端回退老路径。模型调用有
+  `bubaoOpsLLMConfigFn` / `bubaoOpsAskLLM` 测试接缝。
+- **工作台接线**：`config` 意图先走 `BubaoOpsTurn`（`bubaoOps.ts` 安全读绑定；老宿主
+  或测试部分 mock 访问缺失导出会抛错，所以探测必须 try/catch，拿不到就返回 null
+  回退）；`needs_confirm` 用既有确认框显示、确认时调用 `BubaoOpsConfirm`
+  （`StewardPlan.opsToken`），不再建任务。`secret` 等其它意图保持原来的确认门路径。
 - **整组生效的字段不能只送一半**：模型那对（服务商 + 模型）和远端目标那组
   （主机 + 用户 + 端口 + 远程目录）是**一起生效**的东西。半对半错要么被
   后端当成「清掉」（`SetTaskLLMChoice` 空的那半就是清空这任务钉的模型），
@@ -1336,7 +1381,10 @@
   一起改、远端目标缺的部分从现状补、没说的分类和标签留着原来的、知识库的
   kind 不是分类）、`bubaoDataManage.test.ts`（目录读成好用的形状、按组求差）、
   `bubaoTaskEdit.test.tsx`（点开编辑先读回来、只送改过的字段、只改端口也整组送、
-  换了服务商要重选模型、没做成不说成做成了）。
+  换了服务商要重选模型、没做成不说成做成了）、`guiapp/bubao_ops_test.go`（配置
+  Schema/脱敏/写后读回回滚、密钥确认门、运维循环、确认门单次使用、异常台账落盘
+  与解决）、`bubaoOps.test.ts` / `bubaoOpsMissing.test.ts`（绑定安全探测与回退）、
+  `bubaoWorkbench.test.tsx`（config 意图走运维循环不派活、确认门后调确认绑定）。
 
 ## 布宝的回话：不能是模板 (guiapp)
 

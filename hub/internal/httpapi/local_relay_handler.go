@@ -376,7 +376,9 @@ func serveLocalRelayOp(ctx context.Context, key string, base localrelay.Request,
 			"idle_minutes": g.IdleMin, "expires": g.Expires.Format(time.RFC3339),
 		}, resp.Machine), nil
 	case "close":
-		found := localRelay.Revoke(key, strings.TrimSpace(in.ID))
+		// A caller closes only a grant of its own bot / instance: List is
+		// filtered by bot id, and closing must not reach another bot's tunnel.
+		found := localRelay.RevokeForBot(key, botID, strings.TrimSpace(in.ID))
 		return map[string]any{"ok": true, "closed": found}, nil
 	case "grants":
 		return map[string]any{"ok": true, "grants": localRelay.List(key, botID)}, nil

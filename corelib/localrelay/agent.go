@@ -15,10 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/RapidAI/CodeClaw/corelib/botlog"
 	"github.com/hashicorp/yamux"
+	"golang.org/x/crypto/ssh"
 )
 
 // Answer is the person's reply to one Prompt.
@@ -35,7 +37,7 @@ type Prompt struct {
 	ID      string `json:"id"`
 	BotID   string `json:"bot_id"`
 	BotName string `json:"bot_name"`
-	// Kind is read, write, list, network or acp.
+	// Kind is read, write, list, network, acp or mcp.
 	Kind string `json:"kind"`
 	// Caller is the kind of caller asking: "mbot" or "cloud-agent".
 	// The person sees who is asking.
@@ -102,6 +104,10 @@ type Agent struct {
 	// token is injected by this side; the cloud side never receives it.
 	// Nil refuses OpACP.
 	ACP func(ctx context.Context) (net.Conn, error)
+	// HostKey checks or pins the SSH host key of a lan_copy (trust on first
+	// use on the person's computer). Nil keeps the old behaviour of not
+	// verifying the host key.
+	HostKey func(host string, key ssh.PublicKey) error
 
 	mu     sync.Mutex
 	grants map[string]time.Time
@@ -172,8 +178,9 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 	if whitelistHit(class) {
 		return nil
 	}
-	key := strings.TrimSpace(botID) + "|" + class
-	if a.granted(key, s) {
+	key := approvalKey(caller, botID, class)
+	legacyKey := legacyApprovalKey(botID, class)
+	if a.granted(key, s) || (caller == CallerMBot && a.granted(legacyKey, s)) {
 		return nil
 	}
 	l := a.keyLock(key)
@@ -183,7 +190,7 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 	if a.accessFor(fresh, caller, kind) == AccessModeDenied {
 		return errCallerDeniedForKind(caller, kind)
 	}
-	if a.accessFor(fresh, caller, kind) == AccessModeFull || a.granted(key, fresh) {
+	if a.accessFor(fresh, caller, kind) == AccessModeFull || a.granted(key, fresh) || (caller == CallerMBot && a.granted(legacyKey, fresh)) {
 		return nil
 	}
 	if a.Ask == nil {
@@ -227,6 +234,20 @@ func (a *Agent) approve(ctx context.Context, s Settings, caller Caller, kind, bo
 		return &Err{Code: CodeTimeout, Message: "the request was cancelled before the person answered"}
 	}
 	return &Err{Code: CodeDenied, Message: "the person declined this on their computer"}
+}
+
+// approvalKey names one remembered answer. The caller kind is part of the
+// key so an MBot and a cloud agent that happen to share an id can never use
+// each other's answer.
+func approvalKey(caller Caller, botID, class string) string {
+	return string(caller) + "|" + strings.TrimSpace(botID) + "|" + class
+}
+
+// legacyApprovalKey is the key format older versions stored. It stays valid
+// for the MBot caller only: a cloud agent's old key is indistinguishable from
+// an MBot's with the same id, so a cloud agent asks once more instead.
+func legacyApprovalKey(botID, class string) string {
+	return strings.TrimSpace(botID) + "|" + class
 }
 
 func newID() string {
@@ -429,7 +450,7 @@ func (a *Agent) handle(ctx context.Context, stream net.Conn, req Request) error 
 		}
 		return a.dial(ctx, stream, s, req)
 	case OpMCP:
-		return a.mcp(ctx, stream, req)
+		return a.mcp(ctx, stream, s, req)
 	case OpCheckACP, OpACP:
 		return a.acp(ctx, stream, s, req)
 	}
@@ -466,15 +487,42 @@ func (a *Agent) acp(ctx context.Context, stream net.Conn, s Settings, req Reques
 	return nil
 }
 
-func (a *Agent) mcp(ctx context.Context, stream net.Conn, req Request) error {
+func (a *Agent) mcp(ctx context.Context, stream net.Conn, s Settings, req Request) error {
 	if a == nil || a.MCP == nil {
 		return &Err{Code: CodeFailed, Message: "this computer cannot run MCP tools"}
 	}
-	text, err := a.MCP(ctx, strings.TrimSpace(req.Server), strings.TrimSpace(req.Tool), req.Args)
+	server := strings.TrimSpace(req.Server)
+	tool := strings.TrimSpace(req.Tool)
+	// The app's own task service ("maclaw") has its own switch (the MCP host
+	// setting) and local_task drives it on every task. Any other stdio MCP
+	// server configured on this computer can run local commands, so it goes
+	// through the same consent as files: full access skips the question, ask
+	// confirms each server once, denied is already refused in handle.
+	if !builtinRelayMCPServer(server) {
+		class := "mcp:" + strings.ToLower(server)
+		target := server
+		if tool != "" {
+			target += " · " + tool
+		}
+		if err := a.approve(ctx, s, CallerOf(req.Caller), resourceFiles, req.BotID, class, Prompt{BotID: req.BotID, BotName: req.BotName, Kind: "mcp", Target: target}); err != nil {
+			return err
+		}
+	}
+	text, err := a.MCP(ctx, server, tool, req.Args)
 	if err != nil {
 		return err
 	}
 	return WriteLine(stream, Response{OK: true, Text: fitMCPText(text)})
+}
+
+// builtinRelayMCPServer names the app's own task service. It is gated by the
+// MCP host switch and is not asked about per call.
+func builtinRelayMCPServer(server string) bool {
+	switch strings.ToLower(strings.TrimSpace(server)) {
+	case "maclaw", "maclaw-gui":
+		return true
+	}
+	return false
 }
 
 func (a *Agent) summary(s Settings, req Request) *Summary {
@@ -483,7 +531,10 @@ func (a *Agent) summary(s Settings, req Request) *Summary {
 	out.Caller = string(caller)
 	out.FilePermission = string(s.FileAccess(string(caller)))
 	out.NetworkPermission = string(s.NetworkAccess(string(caller)))
-	if s.FilesEnabled {
+	// A caller whose file access is turned off gets no folder list: the
+	// summary is returned by ping/status even when every file op is refused,
+	// and the folders on this computer are not the denied caller's business.
+	if s.FilesEnabled && s.FileAccess(string(caller)) != AccessModeDenied {
 		for _, r := range s.Roots {
 			out.Roots = append(out.Roots, Entry{Name: r.Path, Dir: true, Write: r.Write})
 		}
@@ -601,12 +652,59 @@ func (a *Agent) writeFolder(s Settings, req Request) (string, error) {
 	}
 	folder = ExpandHome(folder, a.Home)
 	if botFolder != "" && filepath.IsAbs(folder) && Within(botFolder, filepath.Clean(folder)) {
-		// The bot's own folder (and subfolders) are made on first use.
-		if err := os.MkdirAll(folder, 0o755); err != nil {
-			return "", &Err{Code: CodeFailed, Message: err.Error()}
+		// The bot's own folder (and subfolders) are made on first use, but
+		// only while the deepest existing ancestor still resolves inside the
+		// configured writable root: a symlink or junction under the bot
+		// folder must not make MkdirAll create folders outside the root
+		// before the path policy ever sees the target.
+		if a.mayCreateBotFolder(s, folder) {
+			if err := os.MkdirAll(folder, 0o755); err != nil {
+				return "", &Err{Code: CodeFailed, Message: err.Error()}
+			}
 		}
 	}
 	return folder, nil
+}
+
+// mayCreateBotFolder reports whether creating folder (and its missing
+// parents) stays inside a configured writable root. A root that does not
+// exist yet is safe: nothing under it can be a symlink.
+func (a *Agent) mayCreateBotFolder(s Settings, folder string) bool {
+	folder = filepath.Clean(folder)
+	root := ""
+	for _, r := range s.Roots {
+		if r.Write && Within(r.Path, folder) && len(r.Path) > len(root) {
+			root = r.Path
+		}
+	}
+	if root == "" {
+		return false
+	}
+	if _, err := os.Lstat(root); err != nil {
+		return os.IsNotExist(err)
+	}
+	cur := folder
+	for {
+		if _, err := os.Lstat(cur); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+	realAnc, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return false
+	}
+	realRoot := root
+	if rr, err := filepath.EvalSymlinks(root); err == nil {
+		realRoot = rr
+	}
+	return Within(realRoot, realAnc)
 }
 
 func (a *Agent) write(ctx context.Context, stream net.Conn, s Settings, req Request) error {
@@ -716,15 +814,20 @@ func (a *Agent) notify(ev TransferEvent) {
 
 // Pipe copies both ways until either side ends and returns bytes a→b, b→a.
 func Pipe(a, b net.Conn) (int64, int64) {
-	var ab, ba int64
+	// The counters are written by the copy goroutines and read here, possibly
+	// while the second direction is still draining after the timeout: they
+	// are atomics so that read never races with the other copy.
+	var ab, ba atomic.Int64
 	done := make(chan struct{}, 2)
 	go func() {
-		ab, _ = io.Copy(b, a)
+		n, _ := io.Copy(b, a)
+		ab.Store(n)
 		closeWrite(b)
 		done <- struct{}{}
 	}()
 	go func() {
-		ba, _ = io.Copy(a, b)
+		n, _ := io.Copy(a, b)
+		ba.Store(n)
 		closeWrite(a)
 		done <- struct{}{}
 	}()
@@ -736,7 +839,7 @@ func Pipe(a, b net.Conn) (int64, int64) {
 	}
 	a.Close()
 	b.Close()
-	return ab, ba
+	return ab.Load(), ba.Load()
 }
 
 func closeWrite(c net.Conn) {

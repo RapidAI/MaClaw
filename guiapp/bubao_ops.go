@@ -1,0 +1,664 @@
+package guiapp
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/RapidAI/CodeClaw/corelib"
+	"github.com/RapidAI/CodeClaw/corelib/llm"
+)
+
+// 布宝的运维执行循环。
+//
+// 借鉴 Bunny 的做法：管家不是「把话转给模型就完了」，而是——
+//
+//   - 宿主给出事实和边界：目录（BubaoDataCatalog）是布宝能做的全部动作，
+//     模型只在登记过的动作里规划，没登记的它调不动；
+//   - 宿主执行、校验：动作由宿主去跑，配置写后有读回核对与回滚，异常进台账；
+//   - 有界循环：最多几轮、每轮几个动作、全程动作有上限，不让模型无限试；
+//   - 确认门：删除、密钥、部署、花钱这类动作停下来等人点头（pending token），
+//     模型自己写的 confirm 不算数，只有人点过确认才执行；
+//   - 模型不可用或没接手时如实返回 not_handled，交给前端走原来的派活路径。
+
+const (
+	// bubaoOpsTimeout 是一次模型规划调用的上限。
+	bubaoOpsTimeout = 25 * time.Second
+	// bubaoOpsTurnTimeout 是一整个运维回合的上限。
+	bubaoOpsTurnTimeout = 100 * time.Second
+	// bubaoOpsMaxRounds 是一次运维回合最多问模型几次。
+	bubaoOpsMaxRounds = 5
+	// bubaoOpsMaxActionsPerRound 是每轮最多执行几个动作。
+	bubaoOpsMaxActionsPerRound = 6
+	// bubaoOpsMaxActionsTotal 是一整个回合最多执行几个动作。
+	bubaoOpsMaxActionsTotal = 12
+	// bubaoOpsObservationMaxRunes 是回填给模型的动作结果长度上限。
+	bubaoOpsObservationMaxRunes = 6000
+	// bubaoOpsReplyMaxRunes 是给用户看的回复长度上限。
+	bubaoOpsReplyMaxRunes = 400
+	// bubaoOpsPendingTTL 是待确认动作的有效期。
+	bubaoOpsPendingTTL = 10 * time.Minute
+)
+
+// 运维回合的状态。
+const (
+	// bubaoOpsStatusDone 办完了。
+	bubaoOpsStatusDone = "done"
+	// bubaoOpsStatusNeedsConfirm 停在确认门上等用户点头。
+	bubaoOpsStatusNeedsConfirm = "needs_confirm"
+	// bubaoOpsStatusFailed 没办成（照实说原因）。
+	bubaoOpsStatusFailed = "failed"
+	// bubaoOpsStatusNotHandled 模型没接手，调用方走回退路径。
+	bubaoOpsStatusNotHandled = "not_handled"
+)
+
+const (
+	// bubaoOpsIncidentActionFailed 是运维动作没做成的异常种类。
+	bubaoOpsIncidentActionFailed = "ops_action_failed"
+	// bubaoOpsIncidentTurnFailed 是整个运维回合没处理完的异常种类。
+	bubaoOpsIncidentTurnFailed = "ops_turn_failed"
+)
+
+// BubaoOpsStep 是模型规划出来的一个动作。
+//
+// 字段和 BubaoDataReadRequest / BubaoDataWriteRequest 对齐：模型只填它
+// 要什么，怎么执行由宿主决定（mode 也不作数 —— 读/写由目录里的动作定）。
+type BubaoOpsStep struct {
+	Mode        string                 `json:"mode,omitempty"`
+	Action      string                 `json:"action"`
+	ID          string                 `json:"id,omitempty"`
+	Name        string                 `json:"name,omitempty"`
+	Description string                 `json:"description,omitempty"`
+	WorkingDir  string                 `json:"working_dir,omitempty"`
+	Provider    string                 `json:"provider,omitempty"`
+	Model       string                 `json:"model,omitempty"`
+	SSHHost     string                 `json:"ssh_host,omitempty"`
+	SSHUser     string                 `json:"ssh_user,omitempty"`
+	SSHPort     int                    `json:"ssh_port,omitempty"`
+	SSHWorkDir  string                 `json:"ssh_work_dir,omitempty"`
+	Content     string                 `json:"content,omitempty"`
+	Tags        []string               `json:"tags,omitempty"`
+	Category    string                 `json:"category,omitempty"`
+	Query       string                 `json:"query,omitempty"`
+	Fields      map[string]interface{} `json:"fields,omitempty"`
+	Entry       map[string]interface{} `json:"entry,omitempty"`
+	Kind        string                 `json:"kind,omitempty"`
+	Limit       int                    `json:"limit,omitempty"`
+	Confirm     bool                   `json:"confirm,omitempty"`
+}
+
+// BubaoOpsTurnRequest 是用户这一轮的请求。
+type BubaoOpsTurnRequest struct {
+	// Text 是用户说的话。
+	Text string `json:"text"`
+	// Lang 是界面语言（回复用同一种语言）。
+	Lang string `json:"lang,omitempty"`
+}
+
+// BubaoOpsStepResult 是一个动作的执行结果。
+type BubaoOpsStepResult struct {
+	Action  string `json:"action"`
+	Mode    string `json:"mode,omitempty"`
+	OK      bool   `json:"ok"`
+	Message string `json:"message,omitempty"`
+	Error   string `json:"error,omitempty"`
+}
+
+// BubaoOpsTurnResult 是一个运维回合的结果。
+type BubaoOpsTurnResult struct {
+	// Handled 是布宝接下了这一轮没有（false 时调用方走回退路径）。
+	Handled bool `json:"handled"`
+	// Status 是 done / needs_confirm / failed / not_handled。
+	Status string `json:"status"`
+	// Reply 是给用户看的那句话。
+	Reply string `json:"reply,omitempty"`
+	// Steps 是这一轮已经执行的动作结果。
+	Steps []BubaoOpsStepResult `json:"steps,omitempty"`
+	// PendingToken 是确认门用的令牌（Status == needs_confirm 时有值）。
+	PendingToken string `json:"pending_token,omitempty"`
+	// PendingActions 是等用户点头才做的动作。
+	PendingActions []BubaoOpsStep `json:"pending_actions,omitempty"`
+}
+
+// bubaoOpsPlan 是模型一次回答的结构。
+type bubaoOpsPlan struct {
+	Handled *bool          `json:"handled"`
+	Reply   string         `json:"reply"`
+	Actions []BubaoOpsStep `json:"actions"`
+}
+
+// bubaoOpsPendingProposal 是等用户确认的动作提案。
+type bubaoOpsPendingProposal struct {
+	token     string
+	actions   []BubaoOpsStep
+	reply     string
+	createdAt time.Time
+}
+
+// bubaoOpsPendingStore 存待确认的提案（进程内，有 TTL，单次使用）。
+var bubaoOpsPendingStore = struct {
+	sync.Mutex
+	items map[string]*bubaoOpsPendingProposal
+}{items: map[string]*bubaoOpsPendingProposal{}}
+
+// 模型调用与模型配置的测试接缝。
+var (
+	bubaoOpsLLMConfigFn = func(a *App, availability string) (corelib.MaclawLLMConfig, bool) {
+		return a.bubaoReplyLLMConfig(availability)
+	}
+	bubaoOpsAskLLM = func(ctx context.Context, a *App, cfg corelib.MaclawLLMConfig, messages []interface{}) (string, error) {
+		traceCtx := llm.WithRequestTrace(ctx, llm.RequestTrace{Caller: "bubao-ops"})
+		client := &http.Client{Timeout: bubaoOpsTimeout}
+		resp, err := doSimpleLLMRequest(traceCtx, cfg, messages, client, bubaoOpsTimeout)
+		if err != nil {
+			return "", err
+		}
+		if resp == nil {
+			return "", errors.New("bubao ops: empty response")
+		}
+		return resp.Content, nil
+	}
+)
+
+// BubaoOpsTurn 跑一个受控的运维回合。
+//
+// 读动作直接执行并把结果回填给模型；写动作在目录里登记过才执行，执行后
+// 由宿主校验；碰到要确认的动作就停下、生成 pending token，等用户点头。
+func (a *App) BubaoOpsTurn(req BubaoOpsTurnRequest) BubaoOpsTurnResult {
+	if a == nil {
+		return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bubaoOpsTurnTimeout)
+	defer cancel()
+	messages := []interface{}{
+		map[string]string{"role": "system", "content": bubaoOpsSystemPrompt()},
+		map[string]string{"role": "user", "content": bubaoOpsUserPrompt(text, req.Lang)},
+	}
+	result := BubaoOpsTurnResult{Handled: true}
+	totalActions := 0
+	lastReply := ""
+	for round := 1; round <= bubaoOpsMaxRounds; round++ {
+		raw, err := a.bubaoOpsCallLLM(ctx, messages)
+		if err != nil {
+			if round == 1 {
+				// 模型不可用不算办砸了：这一轮交给老路径，用户照常能派活。
+				return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+			}
+			a.bubaoOpsConcludeInterrupted(&result, lastReply, "模型没回上来："+clipBubaoRunes(err.Error(), 160), err.Error())
+			return result
+		}
+		plan, err := parseBubaoOpsPlan(raw)
+		if err != nil {
+			if round == 1 {
+				return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+			}
+			a.bubaoOpsConcludeInterrupted(&result, lastReply, "模型的回答我没看懂："+clipBubaoRunes(err.Error(), 160), err.Error())
+			return result
+		}
+		if round == 1 && (plan.Handled == nil || !*plan.Handled) {
+			return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+		}
+		if reply := strings.TrimSpace(plan.Reply); reply != "" {
+			lastReply = reply
+		}
+		if len(plan.Actions) == 0 {
+			// 第一轮一个动作都没做却声称办好了：没有宿主执行过的事实作依据，
+			// 不能当成办完 —— 交回老路径，不让模型空口报成。
+			if round == 1 {
+				return BubaoOpsTurnResult{Handled: false, Status: bubaoOpsStatusNotHandled}
+			}
+			result.Status = bubaoOpsStatusDone
+			result.Reply = bubaoOpsFinalReply(lastReply, result.Steps)
+			a.bubaoIncidentResolve(bubaoOpsIncidentTurnFailed, "turn")
+			return result
+		}
+		if len(plan.Actions) > bubaoOpsMaxActionsPerRound {
+			plan.Actions = plan.Actions[:bubaoOpsMaxActionsPerRound]
+		}
+		observations := make([]string, 0, len(plan.Actions))
+		pendingFrom := -1
+		for i, step := range plan.Actions {
+			// 模型自己写的 confirm 不算数：确认只能由人在确认门之后给。
+			step.Confirm = false
+			if bubaoOpsStepRequiresConfirm(step) {
+				pendingFrom = i
+				break
+			}
+			if totalActions >= bubaoOpsMaxActionsTotal {
+				a.bubaoOpsConcludeInterrupted(&result, lastReply, "这次要做的动作太多，我先停在这里。", "动作数超过上限")
+				return result
+			}
+			totalActions++
+			sr, obs := a.bubaoOpsExecuteStep(step, false)
+			result.Steps = append(result.Steps, sr)
+			observations = append(observations, bubaoOpsObservationLine(i+1, step, sr, obs))
+		}
+		if pendingFrom >= 0 {
+			pending := make([]BubaoOpsStep, 0, len(plan.Actions)-pendingFrom)
+			for _, step := range plan.Actions[pendingFrom:] {
+				step.Confirm = false
+				pending = append(pending, step)
+			}
+			token := bubaoOpsStorePending(pending, lastReply)
+			result.Status = bubaoOpsStatusNeedsConfirm
+			result.PendingToken = token
+			// 回给调用方的提案遮掉密钥值：真实值只留在宿主进程内的 pending
+			// 提案里，用户点头后由宿主执行。
+			result.PendingActions = bubaoOpsRedactSteps(pending)
+			result.Reply = bubaoOpsConfirmPrompt(lastReply, pending)
+			return result
+		}
+		messages = append(messages,
+			map[string]string{"role": "assistant", "content": raw},
+			map[string]string{"role": "user", "content": "动作执行结果：\n" + strings.Join(observations, "\n") + "\n\n如果没有下一步，就只输出最终回复（actions 为空数组）；还有下一步就继续给动作。"},
+		)
+	}
+	// 轮数用完：照实说办到哪了，能总结的总结，不能的如实说没做完。
+	fallback := bubaoOpsFallbackReply(bubaoOpsStepsSummary(result.Steps), "这件事我查了几轮还没处理完，先停在这里。")
+	a.bubaoOpsConcludeInterrupted(&result, lastReply, fallback, "轮数用完了")
+	return result
+}
+
+// bubaoOpsConcludeInterrupted 处理「中途断了」的收尾：已经执行过的动作都成功
+// 就按已完成的算并总结；有失败或没做过事就照实说没做完并记异常台账。
+func (a *App) bubaoOpsConcludeInterrupted(result *BubaoOpsTurnResult, lastReply, fallback, detail string) {
+	if len(result.Steps) > 0 && bubaoOpsStepsAllOK(result.Steps) {
+		result.Status = bubaoOpsStatusDone
+		result.Reply = bubaoOpsFinalReply(lastReply, result.Steps)
+		a.bubaoIncidentResolve(bubaoOpsIncidentTurnFailed, "turn")
+		return
+	}
+	result.Status = bubaoOpsStatusFailed
+	result.Reply = bubaoOpsFallbackReply(lastReply, fallback)
+	if detail == "" {
+		detail = fallback
+	}
+	a.bubaoIncidentRecord(bubaoOpsIncidentTurnFailed, "turn", "运维回合没处理完", detail)
+}
+
+// BubaoOpsConfirm 执行用户在确认门上点过头的动作。
+func (a *App) BubaoOpsConfirm(token string) BubaoOpsTurnResult {
+	if a == nil {
+		return BubaoOpsTurnResult{Handled: true, Status: bubaoOpsStatusFailed, Reply: "现在没法确认。"}
+	}
+	proposal, ok := bubaoOpsTakePending(token)
+	if !ok {
+		return BubaoOpsTurnResult{Handled: true, Status: bubaoOpsStatusFailed, Reply: "这条确认已经过期或者不存在了。"}
+	}
+	result := BubaoOpsTurnResult{Handled: true, Status: bubaoOpsStatusDone}
+	for _, step := range proposal.actions {
+		sr, _ := a.bubaoOpsExecuteStep(step, true)
+		result.Steps = append(result.Steps, sr)
+	}
+	summary := bubaoOpsStepsSummary(result.Steps)
+	if bubaoOpsStepsAllOK(result.Steps) && len(result.Steps) > 0 {
+		if summary == "" {
+			result.Reply = "照你点头的办好了。"
+		} else {
+			result.Reply = "照你点头的办了：" + summary
+		}
+		a.bubaoIncidentResolve(bubaoOpsIncidentTurnFailed, "turn")
+		return result
+	}
+	result.Status = bubaoOpsStatusFailed
+	if summary != "" {
+		result.Reply = "没全办成：" + summary
+	} else {
+		result.Reply = "没办成。"
+	}
+	return result
+}
+
+// bubaoOpsCallLLM 取布宝绑的模型问一次；限流/临时故障时退回官方 auto。
+func (a *App) bubaoOpsCallLLM(ctx context.Context, messages []interface{}) (string, error) {
+	cfg, ok := bubaoOpsLLMConfigFn(a, "")
+	if !ok {
+		return "", errors.New("布宝没有可用的模型")
+	}
+	raw, err := bubaoOpsAskLLM(ctx, a, cfg, messages)
+	if err != nil && (isSubAgentRateLimitError(err.Error()) || isSubAgentTransientProviderError(err.Error())) {
+		if fallback, found := bubaoOpsLLMConfigFn(a, "rate_limited"); found && !sameBubaoReplyEndpoint(cfg, fallback) {
+			raw, err = bubaoOpsAskLLM(ctx, a, fallback, messages)
+		}
+	}
+	return raw, err
+}
+
+// bubaoOpsSystemPrompt 告诉模型它是谁、能做什么、边界在哪。
+//
+// 目录是从 BubaoDataCatalog 现拼的：目录里没有的动作，提示词里就没有，
+// 宿主执行时也会再拒一次。
+func bubaoOpsSystemPrompt() string {
+	var b strings.Builder
+	b.WriteString("你是布宝的运维执行器。用户让你管这台电脑上的配置、任务和其他数据，你只能使用下面登记过的动作，一步一步来：先读现状，再改，再看结果。\n\n")
+	b.WriteString("规则：\n")
+	b.WriteString("- 只输出一个 JSON 对象，不要解释，不要加代码块标记。\n")
+	b.WriteString("- 格式：{\"handled\": true, \"reply\": \"给用户的一句话\", \"actions\": [动作, ...]}。\n")
+	b.WriteString("- handled 表示这件事该你管：该你管就 true；不该你管（例如要派一个新任务去做）就 false，actions 留空。\n")
+	b.WriteString("- 每轮只给这一步要做的动作；动作执行结果会在下一轮告诉你。没有下一步时 actions 留空数组，reply 写最终一句。\n")
+	b.WriteString("- 动作字段：action（必填）, id, query, limit, name, description, working_dir, provider, model, ssh_host, ssh_user, ssh_port, ssh_work_dir, content, tags, category, fields, entry, kind。\n")
+	b.WriteString("- 改配置用 config.patch，fields 里是「配置键: 值」；键必须是 config.schema 里 patchable 为 true 的。不确定当前值就先 config.read（可用 query 过滤键）。\n")
+	b.WriteString("- config.read 里密钥显示为 ***，不要试图改密钥；确实要改密钥类字段时把动作交出来，宿主会停下来问用户。\n")
+	b.WriteString("- 删除、断开、改密钥这类动作要用户点头：你只管把动作交出来，不要自己写 confirm，也不要假装已经做了。\n")
+	b.WriteString("- 动作失败时看错误原因调整；同一件事不要反复试同一个动作。\n")
+	b.WriteString("- reply 用用户用的语言写，一两句话；不要编造动作没做出来的结果。\n")
+	b.WriteString("- 异常台账用 incident.list / incident.read 查，处理完用 incident.resolve 标掉。\n\n")
+	b.WriteString("登记过的动作：\n")
+	for _, domain := range BubaoDataCatalog() {
+		fmt.Fprintf(&b, "- %s（%s）：%s\n", domain.ID, domain.Title, domain.Summary)
+		for _, action := range domain.Actions {
+			fmt.Fprintf(&b, "  - %s：%s —— %s", action.ID, action.Title, action.Summary)
+			if action.RequiresConfirm {
+				b.WriteString("【需要用户确认】")
+			}
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+func bubaoOpsUserPrompt(text, lang string) string {
+	var b strings.Builder
+	b.WriteString("用户说：")
+	b.WriteString(clipBubaoRunes(strings.TrimSpace(text), 1200))
+	b.WriteString("\n回复语言：")
+	b.WriteString(bubaoReplyLanguage(lang))
+	return b.String()
+}
+
+func parseBubaoOpsPlan(raw string) (bubaoOpsPlan, error) {
+	text := extractJSONObject(raw)
+	if text == "" {
+		return bubaoOpsPlan{}, errors.New("回答里没有 JSON")
+	}
+	var plan bubaoOpsPlan
+	if err := json.Unmarshal([]byte(text), &plan); err != nil {
+		return bubaoOpsPlan{}, err
+	}
+	plan.Reply = clipBubaoRunes(strings.TrimSpace(plan.Reply), bubaoOpsReplyMaxRunes)
+	for i := range plan.Actions {
+		plan.Actions[i].Action = strings.TrimSpace(plan.Actions[i].Action)
+		plan.Actions[i].Mode = strings.ToLower(strings.TrimSpace(plan.Actions[i].Mode))
+	}
+	return plan, nil
+}
+
+// bubaoOpsStepRequiresConfirm 报告一个动作要不要人在确认门上点头。
+func bubaoOpsStepRequiresConfirm(step BubaoOpsStep) bool {
+	action := strings.TrimSpace(step.Action)
+	meta, ok := bubaoDataAction(action)
+	if !ok || bubaoDataActionIsRead(action) {
+		return false
+	}
+	if meta.RequiresConfirm {
+		return true
+	}
+	if action == "config.patch" {
+		for key := range step.Fields {
+			if bubaoConfigSecretKey(key) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bubaoOpsExecuteStep 执行一个动作。confirmed 只能由宿主给（确认门之后）。
+func (a *App) bubaoOpsExecuteStep(step BubaoOpsStep, confirmed bool) (BubaoOpsStepResult, string) {
+	action := strings.TrimSpace(step.Action)
+	res := BubaoOpsStepResult{Action: action}
+	if action == "" {
+		res.Error = "动作是空的"
+		res.Message = res.Error
+		return res, res.Error
+	}
+	if _, ok := bubaoDataAction(action); !ok {
+		res.Error = fmt.Sprintf("布宝不认识这个动作：%s", action)
+		res.Message = res.Error
+		a.bubaoIncidentRecord(bubaoOpsIncidentActionFailed, action, "运维动作没做成", res.Error)
+		return res, res.Error
+	}
+	if bubaoDataActionIsRead(action) {
+		res.Mode = "read"
+		data, err := a.BubaoDataRead(bubaoOpsStepToReadRequest(step))
+		if err != nil {
+			res.Error = err.Error()
+			res.Message = "读取失败：" + res.Error
+			a.bubaoIncidentRecord(bubaoOpsIncidentActionFailed, action, "运维动作没做成", res.Error)
+			return res, "读取失败：" + res.Error
+		}
+		res.OK = true
+		res.Message = "读取成功"
+		raw, err := json.Marshal(data)
+		if err != nil {
+			return res, "读取成功"
+		}
+		return res, clipBubaoRunes(string(raw), bubaoOpsObservationMaxRunes)
+	}
+	res.Mode = "write"
+	if bubaoOpsStepRequiresConfirm(step) && !confirmed {
+		res.Error = "这一步要用户确认：" + action
+		res.Message = res.Error
+		return res, res.Error
+	}
+	target := action + "|" + strings.TrimSpace(step.ID)
+	out, err := a.BubaoDataWrite(bubaoOpsStepToWriteRequest(step, confirmed))
+	if err != nil {
+		res.Error = err.Error()
+		res.Message = "没做成：" + res.Error
+		a.bubaoIncidentRecord(bubaoOpsIncidentActionFailed, target, "运维动作没做成", res.Error)
+		return res, fmt.Sprintf("动作 %s 失败：%s", action, res.Error)
+	}
+	res.OK = true
+	res.Message = out.Message
+	a.bubaoIncidentResolve(bubaoOpsIncidentActionFailed, target)
+	raw, err := json.Marshal(map[string]interface{}{"message": out.Message, "changed": out.Changed})
+	if err != nil {
+		return res, out.Message
+	}
+	return res, clipBubaoRunes(string(raw), bubaoOpsObservationMaxRunes)
+}
+
+func bubaoOpsStepToReadRequest(step BubaoOpsStep) BubaoDataReadRequest {
+	return BubaoDataReadRequest{
+		Action:   step.Action,
+		ID:       step.ID,
+		Query:    step.Query,
+		Category: step.Category,
+		Limit:    step.Limit,
+	}
+}
+
+func bubaoOpsStepToWriteRequest(step BubaoOpsStep, confirmed bool) BubaoDataWriteRequest {
+	return BubaoDataWriteRequest{
+		Action:      step.Action,
+		ID:          step.ID,
+		Name:        step.Name,
+		Description: step.Description,
+		WorkingDir:  step.WorkingDir,
+		Provider:    step.Provider,
+		Model:       step.Model,
+		SSHHost:     step.SSHHost,
+		SSHUser:     step.SSHUser,
+		SSHPort:     step.SSHPort,
+		SSHWorkDir:  step.SSHWorkDir,
+		Content:     step.Content,
+		Tags:        step.Tags,
+		Category:    step.Category,
+		Fields:      step.Fields,
+		Entry:       step.Entry,
+		Kind:        step.Kind,
+		Confirm:     confirmed,
+	}
+}
+
+// bubaoOpsRedactSteps 生成待确认动作的脱敏副本（不改动宿主存着的原动作）。
+func bubaoOpsRedactSteps(steps []BubaoOpsStep) []BubaoOpsStep {
+	out := make([]BubaoOpsStep, len(steps))
+	for i, step := range steps {
+		out[i] = step
+		if len(step.Fields) > 0 {
+			out[i].Fields = bubaoOpsRedactedMap(step.Fields)
+		}
+		if len(step.Entry) > 0 {
+			out[i].Entry = bubaoOpsRedactedMap(step.Entry)
+		}
+	}
+	return out
+}
+
+func bubaoOpsRedactedMap(m map[string]interface{}) map[string]interface{} {
+	clone := bubaoOpsCloneMap(m)
+	if clone == nil {
+		// 复制不出来就整块不给：宁可少给字段，也不能把密钥原样带出去。
+		return nil
+	}
+	bubaoDataRedactConfigMap(clone)
+	return clone
+}
+
+func bubaoOpsCloneMap(m map[string]interface{}) map[string]interface{} {
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	var out map[string]interface{}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func bubaoOpsObservationLine(index int, step BubaoOpsStep, res BubaoOpsStepResult, obs string) string {
+	status := "成功"
+	if !res.OK {
+		status = "失败"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d. %s（%s）%s：%s", index, step.Action, res.Mode, status, clipBubaoRunes(obs, 1500))
+	return b.String()
+}
+
+func bubaoOpsStepsAllOK(steps []BubaoOpsStepResult) bool {
+	for _, s := range steps {
+		if !s.OK {
+			return false
+		}
+	}
+	return true
+}
+
+// bubaoOpsStepsSummary 把动作结果收成一句给人看的话。
+func bubaoOpsStepsSummary(steps []BubaoOpsStepResult) string {
+	msgs := make([]string, 0, len(steps))
+	seen := map[string]bool{}
+	for _, s := range steps {
+		text := strings.TrimSpace(s.Message)
+		if !s.OK {
+			if strings.TrimSpace(s.Error) != "" {
+				text = "没做成：" + strings.TrimSpace(s.Error)
+			}
+		}
+		if text == "" || seen[text] {
+			continue
+		}
+		seen[text] = true
+		msgs = append(msgs, strings.TrimSuffix(text, "。"))
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	return strings.Join(msgs, "；") + "。"
+}
+
+func bubaoOpsFinalReply(lastReply string, steps []BubaoOpsStepResult) string {
+	if reply := strings.TrimSpace(lastReply); reply != "" {
+		return clipBubaoRunes(reply, bubaoOpsReplyMaxRunes)
+	}
+	if summary := bubaoOpsStepsSummary(steps); summary != "" {
+		return clipBubaoRunes(summary, bubaoOpsReplyMaxRunes)
+	}
+	return "处理完了。"
+}
+
+func bubaoOpsFallbackReply(lastReply, fallback string) string {
+	if reply := strings.TrimSpace(lastReply); reply != "" {
+		return clipBubaoRunes(reply, bubaoOpsReplyMaxRunes)
+	}
+	return clipBubaoRunes(strings.TrimSpace(fallback), bubaoOpsReplyMaxRunes)
+}
+
+func bubaoOpsConfirmPrompt(lastReply string, actions []BubaoOpsStep) string {
+	titles := make([]string, 0, len(actions))
+	for _, step := range actions {
+		title := strings.TrimSpace(step.Action)
+		if meta, ok := bubaoDataAction(step.Action); ok {
+			title = meta.Title
+		}
+		if strings.TrimSpace(step.ID) != "" {
+			title += "（" + clipBubaoRunes(step.ID, 60) + "）"
+		}
+		titles = append(titles, title)
+	}
+	base := strings.TrimSpace(lastReply)
+	if base == "" {
+		base = "这一步要你点头我才能做：" + strings.Join(titles, "、") + "。"
+	}
+	return clipBubaoRunes(base, bubaoOpsReplyMaxRunes)
+}
+
+func bubaoOpsStorePending(actions []BubaoOpsStep, reply string) string {
+	token := bubaoOpsNewToken()
+	now := time.Now()
+	bubaoOpsPendingStore.Lock()
+	defer bubaoOpsPendingStore.Unlock()
+	for key, item := range bubaoOpsPendingStore.items {
+		if now.Sub(item.createdAt) > bubaoOpsPendingTTL {
+			delete(bubaoOpsPendingStore.items, key)
+		}
+	}
+	bubaoOpsPendingStore.items[token] = &bubaoOpsPendingProposal{
+		token:     token,
+		actions:   actions,
+		reply:     reply,
+		createdAt: now,
+	}
+	return token
+}
+
+func bubaoOpsTakePending(token string) (bubaoOpsPendingProposal, bool) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return bubaoOpsPendingProposal{}, false
+	}
+	bubaoOpsPendingStore.Lock()
+	defer bubaoOpsPendingStore.Unlock()
+	item, ok := bubaoOpsPendingStore.items[token]
+	if !ok {
+		return bubaoOpsPendingProposal{}, false
+	}
+	delete(bubaoOpsPendingStore.items, token)
+	if time.Since(item.createdAt) > bubaoOpsPendingTTL {
+		return bubaoOpsPendingProposal{}, false
+	}
+	return *item, true
+}
+
+func bubaoOpsNewToken() string {
+	var buf [12]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return fmt.Sprintf("ops-%d", time.Now().UnixNano())
+	}
+	return "ops-" + hex.EncodeToString(buf[:])
+}

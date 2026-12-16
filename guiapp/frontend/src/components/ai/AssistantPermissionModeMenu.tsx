@@ -27,10 +27,12 @@ interface FullControlConfirmDialogProps {
     themeMode: "light" | "dark";
     /** Mirrors the menu: only surfaces with a Workspace option mention it in copy. */
     showWorkspaceOption?: boolean;
+    /** Override the persistence note for surfaces whose full-access choice is not global. */
+    persistenceNote?: string;
 }
 
 /** Risk-warning dialog shown before switching into full-control mode. */
-function FullControlConfirmDialog({ lang, onCancel, onConfirm, theme, themeMode, showWorkspaceOption = false }: FullControlConfirmDialogProps) {
+export function FullControlConfirmDialog({ lang, onCancel, onConfirm, theme, themeMode, showWorkspaceOption = false, persistenceNote }: FullControlConfirmDialogProps) {
     const [acknowledged, setAcknowledged] = useState(false);
     const dark = themeMode === "dark";
     const titleId = useId();
@@ -116,9 +118,11 @@ function FullControlConfirmDialog({ lang, onCancel, onConfirm, theme, themeMode,
                         ))}
                     </div>
                     <p style={{ margin: "0 0 14px", color: theme.textMuted, fontSize: "12px", lineHeight: 1.5 }}>
-                        {showWorkspaceOption
-                            ? localizeText(lang, "This setting is persisted globally until you switch back to Ask or Workspace trust.", "该设置全局持久生效，直到你手动切回「请求授权」或「工作区信任」。", "此設定全域持久生效，直到你手動切回「請求授權」或「工作區信任」。")
-                            : localizeText(lang, "This setting is persisted globally until you switch back to Ask.", "该设置全局持久生效，直到你手动切回「请求授权」。", "此設定全域持久生效，直到你手動切回「請求授權」。")}
+                        {persistenceNote
+                            ? persistenceNote
+                            : showWorkspaceOption
+                                ? localizeText(lang, "This setting is persisted globally until you switch back to Ask or Workspace trust.", "该设置全局持久生效，直到你手动切回「请求授权」或「工作区信任」。", "此設定全域持久生效，直到你手動切回「請求授權」或「工作區信任」。")
+                                : localizeText(lang, "This setting is persisted globally until you switch back to Ask.", "该设置全局持久生效，直到你手动切回「请求授权」。", "此設定全域持久生效，直到你手動切回「請求授權」。")}
                     </p>
                 </div>
                 <label className="apmm-ack" data-testid="ai-full-control-confirm-ack">

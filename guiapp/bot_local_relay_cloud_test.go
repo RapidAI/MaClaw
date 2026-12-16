@@ -57,6 +57,49 @@ func TestRememberLocalRelayApprovalLandsInTheSharedWhitelist(t *testing.T) {
 	}
 }
 
+// "always allow" on a write to a read-only root (Downloads, Desktop and
+// Documents start that way) upgrades the root to writable, so the shared
+// whitelist opens it for the next caller instead of only remembering one bot.
+func TestRememberLocalRelayApprovalUpgradesAReadOnlyRootForWrites(t *testing.T) {
+	withLocalRelayDataDir(t)
+	folder := filepath.Join(t.TempDir(), "Downloads")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	localRelaySettingsMu.Lock()
+	s := loadLocalRelaySettingsLocked()
+	s.Roots = []localrelay.Root{{Path: folder, Write: false}}
+	if err := saveLocalRelaySettingsLocked(s); err != nil {
+		localRelaySettingsMu.Unlock()
+		t.Fatal(err)
+	}
+	localRelaySettingsMu.Unlock()
+
+	if err := rememberLocalRelayApproval("b1|path:write:"+folder, localrelay.WhitelistEntry{Path: folder, Write: true}); err != nil {
+		t.Fatal(err)
+	}
+	got := loadLocalRelaySettings()
+	count, write := 0, false
+	for _, r := range got.Roots {
+		if strings.EqualFold(r.Path, folder) {
+			count++
+			write = write || r.Write
+		}
+	}
+	if count != 1 || !write {
+		t.Fatalf("root after always-write: count=%d write=%v roots=%+v", count, write, got.Roots)
+	}
+	// A later read-only answer must not take the write away again.
+	if err := rememberLocalRelayApproval("b2|path:read:"+folder, localrelay.WhitelistEntry{Path: folder, Write: false}); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range loadLocalRelaySettings().Roots {
+		if strings.EqualFold(r.Path, folder) && !r.Write {
+			t.Fatalf("a read answer downgraded the writable root: %+v", r)
+		}
+	}
+}
+
 // The legacy permission field stays in sync with the MBot caller, so an
 // older GUI reads the same answer. The cloud agent bucket is its own.
 func TestSaveLocalRelaySettingsKeepsTheLegacyPermission(t *testing.T) {

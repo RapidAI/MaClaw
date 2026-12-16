@@ -1057,6 +1057,75 @@ func bubaoWatchReason(view mcpTaskView) string {
 	return ""
 }
 
+// bubaoWatchIncidentKind 把汇报原因映射成异常台账里的种类。
+func bubaoWatchIncidentKind(reason string) string {
+	switch reason {
+	case bubaoReasonStalled:
+		return "task_stalled"
+	case bubaoReasonTakeover:
+		return "task_takeover"
+	case bubaoReasonUnimprovable:
+		return "task_unimprovable"
+	default:
+		return "task_failed"
+	}
+}
+
+// bubaoWatchIncidentTitle 是台账里这件异常的一句标题。
+func bubaoWatchIncidentTitle(view mcpTaskView, reason string) string {
+	name := strings.TrimSpace(view.Name)
+	if name == "" {
+		name = "这个任务"
+	}
+	switch reason {
+	case bubaoReasonStalled:
+		return name + " 长时间没有进展"
+	case bubaoReasonTakeover:
+		return name + " 重试用完了还没成"
+	case bubaoReasonUnimprovable:
+		return name + " 的结果没能改进到要求"
+	default:
+		return name + " 没有跑成"
+	}
+}
+
+// bubaoWatchIncidentDetail 是台账里的异常细节。
+func bubaoWatchIncidentDetail(view mcpTaskView) string {
+	detail := strings.TrimSpace(view.Error)
+	if detail == "" {
+		detail = strings.TrimSpace(view.Text)
+	}
+	if detail == "" {
+		detail = "任务没有给出可用的结果"
+	}
+	return clipBubaoRunes(detail, 600)
+}
+
+// bubaoWatchNoteIncident 把最终上报的异常记进台账 / 把已恢复的同目标异常标掉。
+//
+// 放在唯一的汇报出口（emitBubaoTaskStatus），而不是各条判定分支：失败、停滞、
+// 重试用完的接管、改进不动，最后都从这里发给用户 —— 只有这一个入口不会漏记，
+// 也不会因为两条路径各记一次而把次数翻倍。
+func (a *App) bubaoWatchNoteIncident(view mcpTaskView, reason string) {
+	path := normalizeProjectSessionPath(view.ProjectPath)
+	if path == "" {
+		return
+	}
+	switch reason {
+	case bubaoReasonCompleted, bubaoReasonImproved:
+		for _, kind := range []string{"task_failed", "task_stalled", "task_takeover", "task_unimprovable"} {
+			a.bubaoIncidentResolve(kind, path)
+		}
+	case bubaoReasonFailed, bubaoReasonStalled, bubaoReasonTakeover, bubaoReasonUnimprovable:
+		kind := bubaoWatchIncidentKind(reason)
+		if reason == bubaoReasonTakeover {
+			// 接管是「失败重试用完了」的另一种说法：归到它原本是失败还是停滞。
+			kind = bubaoWatchIncidentKind(bubaoWatchReason(view))
+		}
+		a.bubaoIncidentRecord(kind, path, bubaoWatchIncidentTitle(view, reason), bubaoWatchIncidentDetail(view))
+	}
+}
+
 // bubaoWatchClaim 认领这次汇报。同一个 run + 同一个原因只认领一次。
 // 返回 false 表示这次已经报过了。
 func bubaoWatchClaim(entry *bubaoWatchEntry, view mcpTaskView, reason string) bool {
@@ -1113,6 +1182,8 @@ func (a *App) emitBubaoTaskStatus(view mcpTaskView, reason string, extra map[str
 	if path == "" {
 		return
 	}
+	// 每条最终汇报都在这里落一次异常台账 / 结案：这是唯一的汇报出口。
+	a.bubaoWatchNoteIncident(view, reason)
 	name := strings.TrimSpace(view.Name)
 	if name == "" {
 		name = strings.TrimSpace(filepath.Base(path))

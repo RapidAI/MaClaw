@@ -68,8 +68,8 @@ func bubaoTaskMap(view mcpTaskView) map[string]any {
 		"grant_id":     view.GrantID,
 		// 实际生效的模型：板面要显示它。请求的那个不作数 —— 服务端
 		// 落回官方 auto 时，用户得看见「它跑的是哪个」。
-		"provider":         view.ProviderEffective,
-		"model":            view.ModelEffective,
+		"provider":           view.ProviderEffective,
+		"model":              view.ModelEffective,
 		"provider_requested": view.ProviderRequested,
 		"model_requested":    view.ModelRequested,
 	}
@@ -96,6 +96,10 @@ type BubaoCreateTaskOptions struct {
 	// cheap one. An unusable pick falls back and says so — never silently.
 	Provider string `json:"provider,omitempty"`
 	Model    string `json:"model,omitempty"`
+	// PermissionMode is the workbench authorization tier chosen at dispatch:
+	// request | workspace | full. Empty follows the global setting / today's
+	// behavior.
+	PermissionMode string `json:"permission_mode,omitempty"`
 }
 
 // BubaoCreateTask creates a task through the same function the MCP host
@@ -243,15 +247,16 @@ func (a *App) BubaoCreateRoutedTask(opts BubaoCreateTaskOptions) (map[string]any
 	// 板面要能说清「你选的那个没赶上，它跑的是哪个」。
 	pick := a.bubaoResolveTaskModel(opts.Provider, opts.Model)
 	view, err := a.bubaoCreateTask(mcpCreateArgs{
-		Name:         strings.TrimSpace(opts.Name),
-		Prompt:       opts.Prompt,
-		Mode:         opts.Mode,
-		WorkingDir:   strings.TrimSpace(opts.WorkingDir),
-		Location:     strings.TrimSpace(opts.Location),
-		GrantID:      strings.TrimSpace(opts.GrantID),
-		CloudAgentID: strings.TrimSpace(opts.CloudAgentID),
-		Provider:     pick.Provider,
-		Model:        pick.Model,
+		Name:           strings.TrimSpace(opts.Name),
+		Prompt:         opts.Prompt,
+		Mode:           opts.Mode,
+		WorkingDir:     strings.TrimSpace(opts.WorkingDir),
+		Location:       strings.TrimSpace(opts.Location),
+		GrantID:        strings.TrimSpace(opts.GrantID),
+		CloudAgentID:   strings.TrimSpace(opts.CloudAgentID),
+		Provider:       pick.Provider,
+		Model:          pick.Model,
+		PermissionMode: strings.TrimSpace(opts.PermissionMode),
 	})
 	if err != nil {
 		return nil, err
@@ -283,15 +288,16 @@ func (a *App) bubaoCreateRoutedTaskWithAttachments(opts BubaoCreateTaskOptions, 
 	// 附件那一路也带着挑好的模型：先建再送，首条指令跑的还是它。
 	pick := a.bubaoResolveTaskModel(opts.Provider, opts.Model)
 	view, err := a.bubaoCreateTaskWithGoal(mcpCreateArgs{
-		Name:         strings.TrimSpace(opts.Name),
-		Prompt:       "",
-		Mode:         opts.Mode,
-		WorkingDir:   strings.TrimSpace(opts.WorkingDir),
-		Location:     strings.TrimSpace(opts.Location),
-		GrantID:      strings.TrimSpace(opts.GrantID),
-		CloudAgentID: strings.TrimSpace(opts.CloudAgentID),
-		Provider:     pick.Provider,
-		Model:        pick.Model,
+		Name:           strings.TrimSpace(opts.Name),
+		Prompt:         "",
+		Mode:           opts.Mode,
+		WorkingDir:     strings.TrimSpace(opts.WorkingDir),
+		Location:       strings.TrimSpace(opts.Location),
+		GrantID:        strings.TrimSpace(opts.GrantID),
+		CloudAgentID:   strings.TrimSpace(opts.CloudAgentID),
+		Provider:       pick.Provider,
+		Model:          pick.Model,
+		PermissionMode: strings.TrimSpace(opts.PermissionMode),
 	}, opts.Prompt)
 	if err != nil {
 		return nil, err

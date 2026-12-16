@@ -6158,6 +6158,16 @@ export function BubaoDataWrite(arg1) {
   return window['go']['main']['App']['BubaoDataWrite'](arg1);
 }
 
+// MANUAL SYNC: mirrors guiapp/bubao_ops.go BubaoOpsTurn.
+export function BubaoOpsTurn(arg1) {
+  return window['go']['main']['App']['BubaoOpsTurn'](arg1);
+}
+
+// MANUAL SYNC: mirrors guiapp/bubao_ops.go BubaoOpsConfirm.
+export function BubaoOpsConfirm(arg1) {
+  return window['go']['main']['App']['BubaoOpsConfirm'](arg1);
+}
+
 export function ResolveBubaoAssistantModel(arg1) {
   return window['go']['main']['App']['ResolveBubaoAssistantModel'](arg1);
 }

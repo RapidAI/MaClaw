@@ -72,6 +72,12 @@ type stickyCodingWorkbenchMemory struct {
 	// Prevents Ensure from re-granting SessionFullAccess after the user
 	// deliberately selected "请求授权".
 	SessionPermissionMode string `json:"session_permission_mode,omitempty"`
+	// TaskPermissionPinned marks an explicit tier pinned on one dispatched
+	// task (布宝 workbench). Unlike a coding tab's own input-box choice, it is
+	// honored for chat tasks too: request overrides global full, full skips
+	// routine prompts without touching global full access, workspace keeps
+	// working-directory trust. Never set by the ordinary input-box menu.
+	TaskPermissionPinned bool `json:"task_permission_pinned,omitempty"`
 	// ApprovedDirs carries allow_dir grants across multi-turn re-arms.
 	ApprovedDirs []string `json:"approved_dirs,omitempty"`
 	// PlanMode: "auto" | "approve" | "off" — multi-step plan policy.
@@ -1112,6 +1118,34 @@ func (h *IMMessageHandler) setStickyCodingSessionPermissionMode(userID, mode, ki
 	})
 }
 
+// pinTaskPermissionMode pins an explicit permission tier on one dispatched
+// task's owner without touching global config. Used when 布宝 workbench
+// creates a task with an authorization choice; later workbench changes do not
+// retroactively alter already-dispatched tasks.
+func (h *IMMessageHandler) pinTaskPermissionMode(userID, mode string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "request", "ask":
+		mode = "request"
+	case "workspace":
+		mode = "workspace"
+	case "full":
+		mode = "full"
+	default:
+		return
+	}
+	h.setStickyCodingSessionPermissionMode(userID, mode, "", "")
+	h.updateStickyCodingWorkbenchMemory(userID, func(mem *stickyCodingWorkbenchMemory) {
+		mem.TaskPermissionPinned = true
+	})
+}
+
 // clearStickyCodingSessionFullAccess drops session path full-access and
 // session high-risk auto-allow (request-authorization posture).
 func (h *IMMessageHandler) clearStickyCodingSessionFullAccess(userID string) {
@@ -1319,6 +1353,21 @@ func codingWorkbenchPermissionModeFromMemory(mem stickyCodingWorkbenchMemory, gl
 // high-risk commands, and human-call shapes.
 func (h *IMMessageHandler) stickyCodingEffectiveFullAccess(userID string, globalFullAccess bool) bool {
 	return h.codingWorkbenchPermissionMode(userID, globalFullAccess) == "full"
+}
+
+// pinnedTaskFullAccess resolves the tier 布宝 workbench pinned on one task at
+// dispatch. Unlike a pure-coding tab, an explicit workspace/request pin narrows
+// the global full-access switch instead of being overridden by it; only a
+// missing pin falls back to the global setting.
+func (h *IMMessageHandler) pinnedTaskFullAccess(userID string, globalFullAccess bool) bool {
+	switch strings.ToLower(strings.TrimSpace(h.stickyCodingMemoryForPermission(userID).SessionPermissionMode)) {
+	case "full":
+		return true
+	case "request", "ask", "workspace":
+		return false
+	default:
+		return globalFullAccess
+	}
 }
 
 // codingTaskFullControlGranted reports whether this task tab is in 完全控制

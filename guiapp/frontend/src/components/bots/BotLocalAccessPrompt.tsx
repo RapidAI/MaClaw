@@ -60,7 +60,9 @@ export function BotLocalAccessPrompt({ lang }: { lang: string }) {
             ? L(`${who} wants to save a file here: ${p.target}`, `${who} 想把文件保存到：${p.target}`, `${who} 想把檔案儲存到：${p.target}`)
             : p.kind === 'list'
                 ? L(`${who} wants to see the folder ${p.target}`, `${who} 想查看文件夹 ${p.target}`, `${who} 想查看資料夾 ${p.target}`)
-                : L(`${who} wants to copy ${p.target} to its cloud desktop`, `${who} 想把 ${p.target} 复制到云端电脑`, `${who} 想把 ${p.target} 複製到雲端電腦`);
+                : p.kind === 'mcp'
+                    ? L(`${who} wants to use the local MCP server ${p.target}`, `${who} 想使用这台电脑上的本地 MCP 服务 ${p.target}`, `${who} 想使用這台電腦上的本機 MCP 服務 ${p.target}`)
+                    : L(`${who} wants to copy ${p.target} to its cloud desktop`, `${who} 想把 ${p.target} 复制到云端电脑`, `${who} 想把 ${p.target} 複製到雲端電腦`);
     const notes: string[] = [];
     if (p.outside) notes.push(L('This is outside the folders you allowed.', '这个位置不在你允许的文件夹里。', '這個位置不在你允許的資料夾裡。'));
     if (p.local) notes.push(L('This is a service on this computer itself.', '这是本机自身的服务。', '這是本機自身的服務。'));

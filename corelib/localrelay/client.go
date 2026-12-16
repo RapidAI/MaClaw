@@ -138,6 +138,15 @@ func (d *ConnDialer) open(ctx context.Context, token, target string, size int64)
 	if strings.TrimSpace(token) == "" {
 		return nil, &Err{Code: CodeExpired, Message: "the relay grant is missing"}
 	}
+	// Token and target are written into the upgrade request as header lines.
+	// A line break in either would inject another header into the request Hub
+	// parses, and the target comes from the SOCKS client.
+	if strings.ContainsAny(token, "\r\n") {
+		return nil, &Err{Code: CodeInvalid, Message: "the relay token is not valid"}
+	}
+	if target != "" && !validRelayTarget(target) {
+		return nil, &Err{Code: CodeInvalid, Message: "the relay target is not a host:port"}
+	}
 	addr, host, secure, err := d.hubAddr()
 	if err != nil {
 		return nil, err
@@ -264,6 +273,33 @@ type relayConn struct {
 
 func (c *relayConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
+// validRelayHost reports whether host can be written into the upgrade
+// request's X-Relay-Target header. The host comes from the SOCKS client, so
+// control characters or spaces would let it inject another header line into
+// the request Hub parses.
+func validRelayHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for _, r := range host {
+		if r <= 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// validRelayTarget reports whether target is one host:port pair that can be
+// put in the X-Relay-Target header.
+func validRelayTarget(target string) bool {
+	host, portText, err := net.SplitHostPort(target)
+	if err != nil || !validRelayHost(host) {
+		return false
+	}
+	port, err := strconv.Atoi(portText)
+	return err == nil && port > 0 && port <= 65535
+}
+
 // socks5Target reads the SOCKS5 greeting and request and returns
 // "host:port". Only "no authentication" and "connect" are answered.
 func socks5Target(conn net.Conn) (string, error) {
@@ -314,6 +350,9 @@ func socks5Target(conn net.Conn) (string, error) {
 		host = net.IP(raw).String()
 	default:
 		return "", fmt.Errorf("unknown SOCKS5 address type")
+	}
+	if !validRelayHost(host) {
+		return "", fmt.Errorf("invalid SOCKS5 host name")
 	}
 	portRaw := make([]byte, 2)
 	if _, err := io.ReadFull(conn, portRaw); err != nil {
